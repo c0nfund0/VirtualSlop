@@ -86,6 +86,14 @@ static void     hv_intr_window(void);            /* ask for an exit once hv_intr
  * and DS/ES/SS/FS/GS = 18h, all flat 4 GB, GDT at gdt_base, EIP and ESI as
  * given, every other general register zero. (Linux 32-bit boot protocol.) */
 static void     cpu_enter_pm32(uint32_t eip, uint32_t esi, uint32_t gdt_base, uint16_t gdt_limit);
+/* Device memory the guest sees as ordinary RAM (a framebuffer), so using it
+ * costs no exits. host_ram_alloc(): zeroed, page-aligned host memory (dies if
+ * there is none). hv_map_ram(id, host, gpa, size): map `size` bytes of it at
+ * guest-physical `gpa` as mapping number `id` (0-3), removing that mapping's
+ * previous place first; size 0 only removes it. The platform keeps the
+ * mappings across vm_destroy()/vm_create(). Returns 1 if mapped (or removed). */
+static void    *host_ram_alloc(uint64_t size);
+static int      hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size);
 
 /* guest memory */
 static uint8_t  rd8(uint32_t a)  { return ram[a]; }
@@ -833,6 +841,7 @@ static void pci_register(void);   /* dev_pci.h */
 static void ata_register(void);   /* dev_ata.h */
 static void crtc_register(void);  /* video section */
 static void ioapic_register(void); /* dev_ioapic.h */
+static void vga_register(void);    /* dev_vga.h */
 
 /* Call after the disk images are opened: the IDE controller attaches them. */
 static void fwcfg_register(void);
@@ -845,6 +854,7 @@ static void legacy_devices_register(void)
     cmos_register();
     i8042_register();
     com1_register();
+    vga_register();     /* PCI 00:02.0, before pci_register() creates the functions */
     pci_register();
     ata_register();
     crtc_register();
@@ -1343,6 +1353,7 @@ static void int13(Regs *r)
 #include "dev_ioapic.h"
 #include "dev_acpi.h"
 #include "dev_fwcfg.h"
+#include "dev_vga.h"
 
 /* ------------------------------------------------------------------ boot */
 /* Equipment word (BDA 40:10, also what INT 11h returns) and the CMOS bytes

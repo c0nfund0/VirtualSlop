@@ -227,8 +227,9 @@ static uint32_t acpi_dsdt(void)
     res_word(1, 3, 0x0D00, 0xFFFF);
     res_mem32(3, 0xA0000, 0xBFFFF);             /* VGA window */
     {   /* the hole between RAM and the I/O APIC, for device memory */
-        uint32_t lo = (ram_size + 0x0FFFFFFFu) & ~0x0FFFFFFFu;
-        if (lo < 0xC0000000u) lo = 0xC0000000u;
+        /* from 2 GB, or 3 GB with more RAM: where OVMF places BARs on this
+         * chipset, so the OS keeps them (and the GOP framebuffer) there */
+        uint32_t lo = ram_size <= 0x80000000u ? 0x80000000u : 0xC0000000u;
         res_mem32(1, lo, 0xFEBFFFFFu);
     }
     aml_res_end();

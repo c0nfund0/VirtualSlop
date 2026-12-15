@@ -359,6 +359,34 @@ static void hv_msi_pin(int pin, uint64_t addr, uint32_t data)
     kioctl(vm_fd, KVM_IRQ_LINE, &l);
 }
 
+/* hv_map_ram(): device memory as RAM slots 8-11, kept here so that
+ * vm_create() can put them back in a fresh VM. */
+static struct { void *host; uint64_t gpa, size; } hv_maps[4];
+static int hv_map_apply(int id, uint64_t size)
+{
+    struct kvm_userspace_memory_region m = {
+        .slot = (uint32_t)(8 + id), .guest_phys_addr = hv_maps[id].gpa, .memory_size = size,
+        .userspace_addr = (uint64_t)(uintptr_t)hv_maps[id].host };
+    if (kioctl(vm_fd, KVM_SET_USER_MEMORY_REGION, &m) == 0) return 1;
+    fprintf(stderr, "vslop: cannot map device memory at 0x%llX: %s\n", (unsigned long long)m.guest_phys_addr, strerror(errno));
+    return 0;
+}
+static int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size)
+{
+    if (vm_fd >= 0 && hv_maps[id].size) hv_map_apply(id, 0);   /* remove the old place */
+    hv_maps[id].host = host; hv_maps[id].gpa = gpa; hv_maps[id].size = size;
+    if (vm_fd < 0 || !size) return 1;
+    if (hv_map_apply(id, size)) return 1;
+    hv_maps[id].size = 0;
+    return 0;
+}
+static void *host_ram_alloc(uint64_t size)
+{
+    void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) die("cannot allocate %llu MB of device memory", (unsigned long long)(size >> 20));
+    return p;
+}
+
 static void vm_create(void)
 {
     vm_fd = kioctl(kvm_fd, KVM_CREATE_VM, NULL);
@@ -397,6 +425,8 @@ static void vm_create(void)
             .userspace_addr = (uint64_t)(uintptr_t)fw_mem };
         KCHECK(kioctl(vm_fd, KVM_SET_USER_MEMORY_REGION, &fw), "KVM_SET_USER_MEMORY_REGION (firmware)");
     }
+    for (int i = 0; i < 4; i++)   /* device memory (hv_map_ram) */
+        if (hv_maps[i].size && !hv_map_apply(i, hv_maps[i].size)) hv_maps[i].size = 0;
 
     vcpu_fd = kioctl(vm_fd, KVM_CREATE_VCPU, NULL);
     KCHECK(vcpu_fd, "KVM_CREATE_VCPU");
@@ -882,6 +912,8 @@ static void usage(void)
          "  -timeout  give up after SEC seconds (default 20)\n"
          "  -settle   how long the screen must be unchanged to count as quiet (default 300)\n"
          "  -batch    batch mode with no keys: run until quiet or timeout, print the screen\n"
+         "  -screenshot F  when the run ends, save the graphics screen (framebuffer or\n"
+         "            mode 13h) to F: PNG if F ends in .png, else PPM\n"
          "  -trace    log every BIOS call the guest makes to stderr (implies -nofast)\n"
          "  -nofast   answer every BIOS call in the host (slower; for comparison)\n"
          "  -iotrace  log every port access to stderr\n"
@@ -894,6 +926,7 @@ static void usage(void)
 int main(int argc, char **argv)
 {
     const char *hda = NULL, *fda = NULL, *iso = NULL, *kernel = NULL, *initrd = NULL, *append = NULL, *bios = NULL;
+    const char *screenshot = NULL;
     int batch = 0, ram_given = 0;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -921,6 +954,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "-failon") && i + 1 < argc) { g_failon = argv[++i]; batch = 1; }
         else if (!strcmp(a, "-timeout") && i + 1 < argc) { g_timeout = atof(argv[++i]); batch = 1; }
         else if (!strcmp(a, "-settle") && i + 1 < argc) g_settle_ns = (uint64_t)atoi(argv[++i]) * 1000000ULL;
+        else if (!strcmp(a, "-screenshot") && i + 1 < argc) screenshot = argv[++i];
         else if (!strcmp(a, "-batch")) batch = 1;
         else if (!strcmp(a, "-trace")) { g_trace = 1; g_bios_fast = 0; }  /* a trace should show every call */
         else if (!strcmp(a, "-nofast")) g_bios_fast = 0;
@@ -1038,6 +1072,7 @@ int main(int argc, char **argv)
     }
 
     term_restore();
+    if (screenshot && vga_screenshot(screenshot)) fprintf(stderr, "vslop: screen saved to %s\n", screenshot);
     if (g_serial) {
         if (g_dead_halt) fprintf(stderr, "\nvslop: guest halted with interrupts disabled\n");
         if (g_poweroff) fprintf(stderr, "\nvslop: guest powered off\n");
@@ -1054,6 +1089,7 @@ int main(int argc, char **argv)
     for (int row = 0; row < 25; row++) { screen_row(row, line); if (line[0]) printf("%s\n", line); }
     printf("-----------------------\n");
     if (vga_mode == 0x13) printf("(guest is in graphics mode 13h)\n");
+    { int w, h; if (vga_fb_mode(&w, &h)) printf("(guest shows a %dx%d framebuffer: see -screenshot)\n", w, h); }
     if (g_dead_halt) printf("guest halted with interrupts disabled\n");
     if (g_poweroff) printf("guest powered off\n");
     if (g_timed_out) printf("stopped at the %.0f s timeout\n", g_timeout);

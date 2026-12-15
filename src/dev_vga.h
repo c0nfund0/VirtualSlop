@@ -1,0 +1,415 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * dev_vga.h - framebuffer display: the bochs/QEMU "standard VGA".
+ *
+ * Included by vslop_core.h. PCI function 00:02.0, 1234:1111, class 0300
+ * (VGA-compatible display), revision 2, as QEMU's "-vga std" presents it, so
+ * stock drivers bind: OVMF's QemuVideoDxe (a UEFI GOP, which Windows' Basic
+ * Display Adapter and Linux's efifb/simpledrm then use) and Linux's
+ * bochs-drm.
+ *
+ *   BAR0  16 MB linear framebuffer, prefetchable. Host memory mapped into the
+ *         guest as RAM (hv_map_ram()), so drawing costs no exits; it moves
+ *         when the guest moves the BAR.
+ *   BAR2  4 KB of registers:
+ *           000h-3FFh  EDID (none: reads 0, drivers fall back to their modes)
+ *           400h-41Fh  the VGA ports 3C0h-3DFh
+ *           500h-515h  the bochs VBE "DISPI" registers, 16 bits each
+ *           600h-607h  QEMU extension: its size (8), framebuffer byte order
+ *
+ * The DISPI registers are also at ports 1CEh (index) and 1CFh (data). With
+ * DISPI enabled the display shows the framebuffer (vga_fb_render()); without
+ * it, the text screen at B8000h or mode 13h at A0000h as before (those are
+ * ordinary guest RAM, unchanged by this module). Not implemented: the banked
+ * window at A0000h (BANK is stored but A0000h stays RAM; the linear
+ * framebuffer is what drivers use), 4 bpp planar modes, and the VGA's own
+ * registers beyond storing them (the DAC palette at 3C8h/3C9h is real: 8 bpp
+ * modes use it).
+ */
+
+#define VGA_FB_SIZE   (16u << 20)
+#define VGA_MMIO_SIZE 0x1000u
+#define VGA_MAP_ID    0            /* hv_map_ram() mapping number */
+
+enum { DISPI_ID, DISPI_XRES, DISPI_YRES, DISPI_BPP, DISPI_ENABLE, DISPI_BANK, DISPI_VIRT_WIDTH,
+       DISPI_VIRT_HEIGHT, DISPI_X_OFFSET, DISPI_Y_OFFSET, DISPI_VIDEO_MEMORY_64K, DISPI_NREGS };
+#define DISPI_ENABLED    0x01
+#define DISPI_GETCAPS    0x02
+#define DISPI_8BIT_DAC   0x20
+#define DISPI_LFB        0x40
+#define DISPI_NOCLEARMEM 0x80
+#define DISPI_MAX_XRES   16000
+#define DISPI_MAX_YRES   12000
+
+static struct {
+    PciFn *pci;
+    uint8_t *fb;               /* the framebuffer, host side */
+    uint64_t fb_at;            /* guest-physical address it is mapped at, 0 = nowhere */
+    int mmio;                  /* bus handle of BAR2 */
+    uint16_t idx, reg[DISPI_NREGS];
+    uint8_t seq_idx, seq[8], gr_idx, gr[16], ar_idx, ar_data, ar[32], misc;
+    uint8_t dac_w, dac_r, dac_c, pel_mask;
+} vga;
+
+static int vga_bytespp(int bpp) { return bpp == 15 ? 2 : bpp / 8; }
+
+/* Make the registers describe a mode that fits, as QEMU does. */
+static void dispi_fixup(void)
+{
+    uint16_t *r = vga.reg;
+    if (!(r[DISPI_ENABLE] & DISPI_ENABLED)) return;
+    switch (r[DISPI_BPP]) { case 8: case 15: case 16: case 24: case 32: break; default: r[DISPI_BPP] = 8; }
+    int bpp = r[DISPI_BPP];
+    r[DISPI_XRES] &= (uint16_t)~7u;
+    if (!r[DISPI_XRES]) r[DISPI_XRES] = 8;
+    if (r[DISPI_XRES] > DISPI_MAX_XRES) r[DISPI_XRES] = DISPI_MAX_XRES;
+    r[DISPI_VIRT_WIDTH] &= (uint16_t)~7u;
+    if (r[DISPI_VIRT_WIDTH] > DISPI_MAX_XRES) r[DISPI_VIRT_WIDTH] = DISPI_MAX_XRES;
+    if (r[DISPI_VIRT_WIDTH] < r[DISPI_XRES]) r[DISPI_VIRT_WIDTH] = r[DISPI_XRES];
+    uint32_t line = (uint32_t)r[DISPI_VIRT_WIDTH] * (uint32_t)vga_bytespp(bpp);
+    uint32_t maxy = VGA_FB_SIZE / line;
+    if (!r[DISPI_YRES]) r[DISPI_YRES] = 1;
+    if (r[DISPI_YRES] > DISPI_MAX_YRES) r[DISPI_YRES] = DISPI_MAX_YRES;
+    if (r[DISPI_YRES] > maxy) {   /* does not fit: fall back to 640x480 */
+        r[DISPI_VIRT_WIDTH] = r[DISPI_XRES] = 640; r[DISPI_YRES] = 480;
+        line = 640u * (uint32_t)vga_bytespp(bpp);
+        maxy = VGA_FB_SIZE / line;
+    }
+    uint32_t off = (uint32_t)r[DISPI_X_OFFSET] * (uint32_t)vga_bytespp(bpp) + (uint32_t)r[DISPI_Y_OFFSET] * line;
+    if (r[DISPI_X_OFFSET] > DISPI_MAX_XRES || off + r[DISPI_YRES] * line > VGA_FB_SIZE) {
+        r[DISPI_X_OFFSET] = 0;
+        off = (uint32_t)r[DISPI_Y_OFFSET] * line;
+        if (off + r[DISPI_YRES] * line > VGA_FB_SIZE) r[DISPI_Y_OFFSET] = 0;
+    }
+    r[DISPI_VIRT_HEIGHT] = (uint16_t)(maxy > 0xFFFF ? 0xFFFF : maxy);
+}
+
+static uint16_t dispi_read(uint16_t i)
+{
+    if (i == DISPI_VIDEO_MEMORY_64K) return (uint16_t)(VGA_FB_SIZE >> 16);
+    if (i >= DISPI_NREGS) return 0;
+    if (vga.reg[DISPI_ENABLE] & DISPI_GETCAPS) {   /* capabilities instead of the mode */
+        if (i == DISPI_XRES) return DISPI_MAX_XRES;
+        if (i == DISPI_YRES) return DISPI_MAX_YRES;
+        if (i == DISPI_BPP) return 32;
+    }
+    return vga.reg[i];
+}
+
+static void dispi_write(uint16_t i, uint16_t v)
+{
+    uint16_t *r = vga.reg;
+    switch (i) {
+    case DISPI_ID: if (v >= 0xB0C0 && v <= 0xB0C5) r[i] = v; return;
+    case DISPI_XRES: case DISPI_YRES: case DISPI_BPP: case DISPI_VIRT_WIDTH:
+    case DISPI_X_OFFSET: case DISPI_Y_OFFSET: case DISPI_BANK:
+        r[i] = v; dispi_fixup(); return;
+    case DISPI_ENABLE:
+        if ((v & DISPI_ENABLED) && !(r[DISPI_ENABLE] & DISPI_ENABLED)) {
+            r[DISPI_VIRT_WIDTH] = r[DISPI_XRES];
+            r[DISPI_X_OFFSET] = r[DISPI_Y_OFFSET] = 0;
+            r[DISPI_ENABLE] = v;
+            dispi_fixup();
+            if (!(v & DISPI_NOCLEARMEM) && vga.fb)
+                memset(vga.fb, 0, (size_t)r[DISPI_YRES] * r[DISPI_VIRT_WIDTH] * (size_t)vga_bytespp(r[DISPI_BPP]));
+        }
+        r[DISPI_ENABLE] = v;
+        dispi_fixup();
+        return;
+    default: return;   /* VIRT_HEIGHT and VIDEO_MEMORY_64K are read-only */
+    }
+}
+
+/* ---- the VGA's own ports, 3C0h-3CFh (3D4h/3D5h/3DAh are the video section's) */
+static uint8_t vga_port_in(uint16_t port)
+{
+    switch (port) {
+    case 0x3C0: return vga.ar_idx;
+    case 0x3C1: return vga.ar[vga.ar_idx & 0x1F];
+    case 0x3C2: return 0;                       /* input status 0 */
+    case 0x3C4: return vga.seq_idx;
+    case 0x3C5: return vga.seq[vga.seq_idx & 7];
+    case 0x3C6: return vga.pel_mask;
+    case 0x3C7: return 3;                       /* DAC state: reading */
+    case 0x3C8: return vga.dac_w;
+    case 0x3C9: {
+        uint8_t v = dac[vga.dac_r][vga.dac_c];
+        if (vga.reg[DISPI_ENABLE] & DISPI_8BIT_DAC) v = (uint8_t)(v << 2 | v >> 4);
+        if (++vga.dac_c == 3) { vga.dac_c = 0; vga.dac_r++; }
+        return v; }
+    case 0x3CA: return 0;
+    case 0x3CC: return vga.misc;
+    case 0x3CE: return vga.gr_idx;
+    case 0x3CF: return vga.gr[vga.gr_idx & 15];
+    case 0x3DA: vga.ar_data = 0; return (uint8_t)crtc_in(NULL, port, 1);   /* also resets 3C0h's flip-flop */
+    case 0x3D4: case 0x3D5: return (uint8_t)crtc_in(NULL, port, 1);
+    }
+    return 0xFF;
+}
+static void vga_port_out(uint16_t port, uint8_t v)
+{
+    switch (port) {
+    case 0x3C0:   /* index and data alternate */
+        if (!vga.ar_data) vga.ar_idx = v; else vga.ar[vga.ar_idx & 0x1F] = v;
+        vga.ar_data ^= 1;
+        return;
+    case 0x3C2: vga.misc = v; return;
+    case 0x3C4: vga.seq_idx = v; return;
+    case 0x3C5: vga.seq[vga.seq_idx & 7] = v; return;
+    case 0x3C6: vga.pel_mask = v; return;
+    case 0x3C7: vga.dac_r = v; vga.dac_c = 0; return;
+    case 0x3C8: vga.dac_w = v; vga.dac_c = 0; return;
+    case 0x3C9:
+        dac[vga.dac_w][vga.dac_c] = (vga.reg[DISPI_ENABLE] & DISPI_8BIT_DAC) ? (uint8_t)(v >> 2) : (uint8_t)(v & 63);
+        if (++vga.dac_c == 3) { vga.dac_c = 0; vga.dac_w++; }
+        return;
+    case 0x3CE: vga.gr_idx = v; return;
+    case 0x3CF: vga.gr[vga.gr_idx & 15] = v; return;
+    case 0x3D4: case 0x3D5: crtc_out(NULL, port, 1, v); return;
+    }
+}
+static uint32_t vga_in(void *ctx, uint16_t port, int sz)
+{
+    (void)ctx;
+    uint32_t v = 0;
+    for (int i = 0; i < sz; i++) v |= (uint32_t)vga_port_in((uint16_t)(port + i)) << (8 * i);
+    return v;
+}
+static void vga_out(void *ctx, uint16_t port, int sz, uint32_t v)
+{
+    (void)ctx;
+    for (int i = 0; i < sz; i++) vga_port_out((uint16_t)(port + i), (uint8_t)(v >> (8 * i)));
+}
+
+/* ---- DISPI at ports 1CEh/1CFh (1D0h: the old data port) */
+static uint32_t dispi_in(void *ctx, uint16_t port, int sz)
+{
+    (void)ctx; (void)sz;
+    return port == 0x1CE ? vga.idx : dispi_read(vga.idx);
+}
+static void dispi_out(void *ctx, uint16_t port, int sz, uint32_t v)
+{
+    (void)ctx; (void)sz;
+    if (port == 0x1CE) vga.idx = (uint16_t)v; else dispi_write(vga.idx, (uint16_t)v);
+}
+
+/* ---- BAR2 */
+static uint64_t vga_mmio_rd(void *ctx, uint64_t a, int sz)
+{
+    (void)ctx;
+    uint32_t off = (uint32_t)(a - pci_bar_addr(vga.pci, 2)) & (VGA_MMIO_SIZE - 1);
+    uint64_t v = 0;
+    if (off >= 0x400 && off < 0x420) {
+        for (int i = 0; i < sz; i++) v |= (uint64_t)vga_port_in((uint16_t)(0x3C0 + off - 0x400 + i)) << (8 * i);
+    } else if (off >= 0x500 && off < 0x500 + 2 * DISPI_NREGS) {
+        for (int i = 0; i < sz; i += 2) v |= (uint64_t)dispi_read((uint16_t)((off - 0x500 + i) / 2)) << (8 * i);
+        if (off & 1) v >>= 8;
+    } else if (off >= 0x600 && off < 0x608) {
+        uint64_t q = 8 | (uint64_t)0x1E1E1E1Eu << 32;   /* size; little-endian framebuffer */
+        v = q >> (8 * (off - 0x600));
+    }
+    return sz >= 8 ? v : v & ((1ull << (8 * sz)) - 1);
+}
+static void vga_mmio_wr(void *ctx, uint64_t a, int sz, uint64_t v)
+{
+    (void)ctx;
+    uint32_t off = (uint32_t)(a - pci_bar_addr(vga.pci, 2)) & (VGA_MMIO_SIZE - 1);
+    if (off >= 0x400 && off < 0x420) {
+        for (int i = 0; i < sz; i++) vga_port_out((uint16_t)(0x3C0 + off - 0x400 + i), (uint8_t)(v >> (8 * i)));
+    } else if (off >= 0x500 && off < 0x500 + 2 * DISPI_NREGS && !(off & 1)) {
+        if (sz == 1) return;   /* byte writes to a 16-bit register: ignored */
+        for (int i = 0; i < sz; i += 2) dispi_write((uint16_t)((off - 0x500 + i) / 2), (uint16_t)(v >> (8 * i)));
+    }
+}
+
+/* The framebuffer BAR moved (or decoding changed): map it there, if it is a
+ * sensible place (not over RAM, the firmware or the APICs - a BAR can pass
+ * through such places while an OS sizes it). */
+static void vga_place_fb(uint64_t at)
+{
+    uint64_t end = at + VGA_FB_SIZE;
+    if (at && ((at < ram_size) || (at < 0x100000000ull && end > 0xFEC00000ull) ||
+               (ram_high && end > RAM_HIGH_BASE && at < RAM_HIGH_BASE + ram_high)))
+        at = 0;
+    if (at == vga.fb_at) return;
+    vga.fb_at = hv_map_ram(VGA_MAP_ID, vga.fb, at, at ? VGA_FB_SIZE : 0) && at ? at : 0;
+}
+static void vga_cfg_written(PciFn *f)
+{
+    vga_place_fb(pci_bar_addr(f, 0));
+    uint64_t m = pci_bar_addr(f, 2);
+    if (m) bus_move_mmio(vga.mmio, m, m + VGA_MMIO_SIZE - 1); else bus_move_mmio(vga.mmio, 1, 0);
+}
+
+/* Power-on state; called by pci_reset() */
+static void vga_pci_add(void)
+{
+    PciFn *f = pci_fn_new(2, 0, 0x1234, 0x1111, 0x03000002u, 0x00);
+    pci_put16(f, 0x2C, 0x1AF4);                /* subsystem: Red Hat, QEMU (as QEMU sets it) */
+    pci_put16(f, 0x2E, 0x1100);
+    pci_bar_mem(f, 0, VGA_FB_SIZE, 0, 1);
+    pci_bar_mem(f, 2, VGA_MMIO_SIZE, 0, 0);
+    f->cfg_written = vga_cfg_written;
+    vga.pci = f;
+    vga_place_fb(0);                           /* unmapped until placed again */
+    bus_move_mmio(vga.mmio, 1, 0);
+    memset(vga.reg, 0, sizeof vga.reg);
+    vga.reg[DISPI_ID] = 0xB0C5;
+    vga.reg[DISPI_XRES] = 640; vga.reg[DISPI_YRES] = 480; vga.reg[DISPI_BPP] = 32;
+    vga.idx = 0;
+    vga.seq_idx = vga.gr_idx = vga.ar_idx = vga.ar_data = 0;
+    vga.dac_w = vga.dac_r = vga.dac_c = 0;
+    vga.pel_mask = 0xFF;
+    vga.misc = 0x67;
+}
+
+static void vga_register(void)
+{
+    vga.fb = (uint8_t *)host_ram_alloc(VGA_FB_SIZE);
+    vga.mmio = bus_add_mmio(1, 0, vga_mmio_rd, vga_mmio_wr, NULL);
+    bus_add_port(0x3C0, 0x3CF, vga_in, vga_out, NULL);
+    bus_add_port(0x1CE, 0x1D0, dispi_in, dispi_out, NULL);
+    pci_add_device(vga_pci_add);
+}
+
+/* ---- for the displays */
+/* The mode the screen shows: 1 and its size if the framebuffer (DISPI) is
+ * on, else 0. */
+MAYBE_UNUSED static int vga_fb_mode(int *w, int *h)
+{
+    if (!(vga.reg[DISPI_ENABLE] & DISPI_ENABLED)) return 0;
+    *w = vga.reg[DISPI_XRES]; *h = vga.reg[DISPI_YRES];
+    return 1;
+}
+/* Draw the framebuffer into out (w * h pixels, 0x00RRGGBB, as vga_fb_mode()
+ * gave them). May run on any thread: it only reads. */
+MAYBE_UNUSED static void vga_fb_render(uint32_t *out, int w, int h)
+{
+    uint16_t r[DISPI_NREGS];
+    memcpy(r, vga.reg, sizeof r);
+    int bpp = r[DISPI_BPP], bp = vga_bytespp(bpp);
+    if (bp < 1 || bp > 4 || w > r[DISPI_VIRT_WIDTH] || w > r[DISPI_XRES] || h > r[DISPI_YRES]) {
+        memset(out, 0, (size_t)w * (size_t)h * 4);
+        return;
+    }
+    uint32_t line = (uint32_t)r[DISPI_VIRT_WIDTH] * (uint32_t)bp;
+    uint32_t start = (uint32_t)r[DISPI_Y_OFFSET] * line + (uint32_t)r[DISPI_X_OFFSET] * (uint32_t)bp;
+    for (int y = 0; y < h; y++) {
+        uint32_t *o = out + (size_t)y * (size_t)w;
+        uint64_t at = start + (uint64_t)y * line;
+        if (at + (uint64_t)w * (uint64_t)bp > VGA_FB_SIZE) { memset(o, 0, (size_t)w * 4); continue; }
+        const uint8_t *p = vga.fb + at;
+        switch (bpp) {
+        case 32: for (int x = 0; x < w; x++) o[x] = rd32_p(p + 4 * x) & 0xFFFFFF; break;
+        case 24: for (int x = 0; x < w; x++) o[x] = (uint32_t)p[3 * x] | (uint32_t)p[3 * x + 1] << 8 | (uint32_t)p[3 * x + 2] << 16; break;
+        case 16: for (int x = 0; x < w; x++) {
+                     uint32_t c = rd16_p(p + 2 * x), R = c >> 11, G = (c >> 5) & 63, B = c & 31;
+                     o[x] = (R << 3 | R >> 2) << 16 | (G << 2 | G >> 4) << 8 | (B << 3 | B >> 2); }
+                 break;
+        case 15: for (int x = 0; x < w; x++) {
+                     uint32_t c = rd16_p(p + 2 * x), R = (c >> 10) & 31, G = (c >> 5) & 31, B = c & 31;
+                     o[x] = (R << 3 | R >> 2) << 16 | (G << 3 | G >> 2) << 8 | (B << 3 | B >> 2); }
+                 break;
+        default: for (int x = 0; x < w; x++) {
+                     const uint8_t *d = dac[p[x]];
+                     o[x] = (uint32_t)(d[0] << 2 | d[0] >> 4) << 16 | (uint32_t)(d[1] << 2 | d[1] >> 4) << 8 |
+                            (uint32_t)(d[2] << 2 | d[2] >> 4); }
+                 break;
+        }
+    }
+}
+
+/* ---- screenshots (-screenshot FILE): the framebuffer, or mode 13h; .png or
+ * .ppm by the file name. Text mode has no font here: nothing is written. */
+static uint32_t png_crc(uint32_t c, const uint8_t *p, size_t n)
+{
+    static uint32_t t[256];
+    if (!t[1]) for (uint32_t i = 0; i < 256; i++) {
+        uint32_t k = i;
+        for (int j = 0; j < 8; j++) k = (k & 1) ? 0xEDB88320u ^ (k >> 1) : k >> 1;
+        t[i] = k;
+    }
+    c = ~c;
+    while (n--) c = t[(c ^ *p++) & 0xFF] ^ (c >> 8);
+    return ~c;
+}
+static void png_chunk(FILE *f, const char *type, const uint8_t *d, uint32_t n)
+{
+    uint8_t b[4] = { (uint8_t)(n >> 24), (uint8_t)(n >> 16), (uint8_t)(n >> 8), (uint8_t)n };
+    fwrite(b, 1, 4, f);
+    fwrite(type, 1, 4, f);
+    if (n) fwrite(d, 1, n, f);
+    uint32_t c = png_crc(png_crc(0, (const uint8_t *)type, 4), d, n);
+    uint8_t cb[4] = { (uint8_t)(c >> 24), (uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c };
+    fwrite(cb, 1, 4, f);
+}
+/* Returns 1 if a picture was written. */
+MAYBE_UNUSED static int vga_screenshot(const char *path)
+{
+    int w, h;
+    uint32_t *px;
+    if (vga_fb_mode(&w, &h)) {
+        px = (uint32_t *)malloc((size_t)w * (size_t)h * 4);
+        if (!px) return 0;
+        vga_fb_render(px, w, h);
+    } else if (vga_mode == 0x13) {
+        w = 320; h = 200;
+        px = (uint32_t *)malloc(320 * 200 * 4);
+        if (!px) return 0;
+        for (int i = 0; i < 64000; i++) {
+            const uint8_t *d = dac[ram[0xA0000 + i]];
+            px[i] = (uint32_t)(d[0] << 2 | d[0] >> 4) << 16 | (uint32_t)(d[1] << 2 | d[1] >> 4) << 8 | (uint32_t)(d[2] << 2 | d[2] >> 4);
+        }
+    } else {
+        fprintf(stderr, "vslop: no screenshot: the guest is in text mode\n");
+        return 0;
+    }
+    FILE *f = fopen(path, "wb");
+    if (!f) { free(px); fprintf(stderr, "vslop: cannot write %s\n", path); return 0; }
+    size_t n = strlen(path);
+    if (n >= 4 && !strcmp(path + n - 4, ".png")) {
+        /* RGB, 8 bits, no filtering, zlib with stored (uncompressed) blocks */
+        size_t row = 1 + 3 * (size_t)w, raw_n = row * (size_t)h;
+        size_t nblk = (raw_n + 65534) / 65535, z_n = 2 + raw_n + 5 * nblk + 4;
+        uint8_t *z = (uint8_t *)malloc(z_n), *raw = (uint8_t *)malloc(raw_n);
+        if (!z || !raw) { free(z); free(raw); free(px); fclose(f); return 0; }
+        for (int y = 0; y < h; y++) {
+            uint8_t *o = raw + row * (size_t)y;
+            *o++ = 0;
+            for (int x = 0; x < w; x++) {
+                uint32_t c = px[(size_t)y * (size_t)w + (size_t)x];
+                *o++ = (uint8_t)(c >> 16); *o++ = (uint8_t)(c >> 8); *o++ = (uint8_t)c;
+            }
+        }
+        uint8_t *q = z;
+        *q++ = 0x78; *q++ = 0x01;
+        uint32_t a1 = 1, a2 = 0;
+        for (size_t i = 0; i < raw_n; i++) { a1 = (a1 + raw[i]) % 65521; a2 = (a2 + a1) % 65521; }
+        for (size_t at = 0; at < raw_n; ) {
+            size_t len = raw_n - at > 65535 ? 65535 : raw_n - at;
+            *q++ = at + len == raw_n ? 1 : 0;      /* last block? */
+            *q++ = (uint8_t)len; *q++ = (uint8_t)(len >> 8);
+            *q++ = (uint8_t)~len; *q++ = (uint8_t)(~len >> 8);
+            memcpy(q, raw + at, len); q += len; at += len;
+        }
+        uint32_t ad = a2 << 16 | a1;
+        *q++ = (uint8_t)(ad >> 24); *q++ = (uint8_t)(ad >> 16); *q++ = (uint8_t)(ad >> 8); *q++ = (uint8_t)ad;
+        static const uint8_t sig[8] = { 0x89, 'P', 'N', 'G', 13, 10, 26, 10 };
+        uint8_t ihdr[13] = { (uint8_t)(w >> 24), (uint8_t)(w >> 16), (uint8_t)(w >> 8), (uint8_t)w,
+                             (uint8_t)(h >> 24), (uint8_t)(h >> 16), (uint8_t)(h >> 8), (uint8_t)h, 8, 2, 0, 0, 0 };
+        fwrite(sig, 1, 8, f);
+        png_chunk(f, "IHDR", ihdr, 13);
+        png_chunk(f, "IDAT", z, (uint32_t)(q - z));
+        png_chunk(f, "IEND", NULL, 0);
+        free(z); free(raw);
+    } else {
+        fprintf(f, "P6\n%d %d\n255\n", w, h);
+        for (size_t i = 0; i < (size_t)w * (size_t)h; i++) {
+            uint8_t b[3] = { (uint8_t)(px[i] >> 16), (uint8_t)(px[i] >> 8), (uint8_t)px[i] };
+            fwrite(b, 1, 3, f);
+        }
+    }
+    fclose(f);
+    free(px);
+    return 1;
+}

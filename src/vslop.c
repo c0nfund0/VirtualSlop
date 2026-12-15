@@ -3,7 +3,7 @@
  * vslop - a minimal PC virtual machine monitor for Windows (WHP)
  *
  * This file is the Windows platform layer only: the WHP partition and vCPU
- * loop, the window (80x25 text + VGA mode 13h), host keyboard/mouse input,
+ * loop, the window (80x25 text, VGA mode 13h, or the framebuffer), host keyboard/mouse input,
  * timers and file I/O. The machine itself - device bus, legacy device modules,
  * built-in BIOS, boot logic - is in vslop_core.h, shared unchanged with the
  * Linux/KVM build (vslop_kvm.c) so it can be tested without Windows.
@@ -236,6 +236,33 @@ static int g_cpuid_exits, g_noapic;
 static void ap_start(int i);
 static void ap_stop(int i);
 
+/* hv_map_ram(): device memory (the framebuffer) mapped as RAM; kept here
+ * so that vm_create() can map it again in a fresh partition. */
+static struct { void *host; uint64_t gpa, size; } hv_maps[4];
+static int hv_map_apply(WHV_PARTITION_HANDLE p, int id)
+{
+    HRESULT hr = WHvMapGpaRange(p, hv_maps[id].host, hv_maps[id].gpa, hv_maps[id].size,
+                                WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute);
+    if (SUCCEEDED(hr)) return 1;
+    fprintf(stderr, "vslop: cannot map device memory at 0x%llX: 0x%08lX\n",
+            (unsigned long long)hv_maps[id].gpa, (unsigned long)hr);
+    hv_maps[id].size = 0;
+    return 0;
+}
+static int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size)
+{
+    if (g_part && hv_maps[id].size) WHvUnmapGpaRange(g_part, hv_maps[id].gpa, hv_maps[id].size);
+    hv_maps[id].host = host; hv_maps[id].gpa = gpa; hv_maps[id].size = size;
+    if (!g_part || !size) return 1;
+    return hv_map_apply(g_part, id);
+}
+static void *host_ram_alloc(uint64_t size)
+{
+    void *p = VirtualAlloc(NULL, (SIZE_T)size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!p) die("cannot allocate %llu MB of device memory", (unsigned long long)(size >> 20));
+    return p;
+}
+
 static void vm_create(void)
 {
     WHV_PARTITION_HANDLE p;
@@ -291,6 +318,7 @@ static void vm_create(void)
     if (fw_size)    /* firmware just below 4 GB */
         CHECK(WHvMapGpaRange(p, fw_mem, FW_BASE, fw_size,
               WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute));
+    for (int i = 0; i < 4; i++) if (hv_maps[i].size) hv_map_apply(p, i);   /* device memory */
     for (int i = 0; i < g_ncpu; i++) CHECK(WHvCreateVirtualProcessor(p, (UINT32)i, 0));
     g_part = p;
     for (int i = 1; i < g_ncpu; i++) {
@@ -311,6 +339,7 @@ static void vm_destroy(void)
     WHvUnmapGpaRange(g_part, 0, ram_size);
     if (ram_high) WHvUnmapGpaRange(g_part, RAM_HIGH_BASE, ram_high);
     if (fw_size) WHvUnmapGpaRange(g_part, FW_BASE, fw_size);
+    for (int i = 0; i < 4; i++) if (hv_maps[i].size) WHvUnmapGpaRange(g_part, hv_maps[i].gpa, hv_maps[i].size);
     WHvDeletePartition(g_part);
     g_part = NULL;
 }
@@ -699,8 +728,56 @@ static void cp_init(void)
     }
 }
 
+/* The framebuffer (dev_vga.h), when the guest has switched it on: the window
+ * takes the mode's size, scaled down if the screen is smaller. */
+static int fb_w, fb_h;              /* mode the window is sized for; 0 = text/13h */
+static void win_fit(HWND h)
+{
+    int w = WIN_W, ht = WIN_H, mw, mh;
+    if (vga_fb_mode(&mw, &mh)) { w = mw; ht = mh; } else mw = mh = 0;
+    if (mw == fb_w && mh == fb_h) return;
+    fb_w = mw; fb_h = mh;
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    RECT wa, fr = { 0, 0, 0, 0 };
+    SystemParametersInfoA(SPI_GETWORKAREA, 0, &wa, 0);
+    AdjustWindowRect(&fr, style, FALSE);   /* the frame's own size */
+    int fw = fr.right - fr.left, fh = fr.bottom - fr.top;
+    int aw = wa.right - wa.left - fw, ah = wa.bottom - wa.top - fh;
+    if (aw > 0 && ah > 0 && (w > aw || ht > ah)) {   /* scale down, same shape */
+        if ((int64_t)w * ah > (int64_t)ht * aw) { ht = (int)((int64_t)ht * aw / w); w = aw; }
+        else { w = (int)((int64_t)w * ah / ht); ht = ah; }
+    }
+    SetWindowPos(h, NULL, 0, 0, w + fw, ht + fh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+static int render_fb(HDC dc)
+{
+    static uint32_t *pix;
+    static size_t pix_n;
+    int w, h;
+    if (!vga_fb_mode(&w, &h)) return 0;
+    if ((size_t)w * (size_t)h > pix_n) {
+        free(pix);
+        pix_n = (size_t)w * (size_t)h;
+        pix = (uint32_t *)malloc(pix_n * 4);
+        if (!pix) { pix_n = 0; return 0; }
+    }
+    vga_fb_render(pix, w, h);
+    RECT rc;
+    GetClientRect(g_hwnd, &rc);
+    BITMAPINFO bi;
+    memset(&bi, 0, sizeof bi);
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+    bi.bmiHeader.biWidth = w; bi.bmiHeader.biHeight = -h;   /* top-down */
+    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+    SetStretchBltMode(dc, (rc.right == w && rc.bottom == h) ? COLORONCOLOR : HALFTONE);
+    SetBrushOrgEx(dc, 0, 0, NULL);
+    StretchDIBits(dc, 0, 0, rc.right, rc.bottom, 0, 0, w, h, pix, &bi, DIB_RGB_COLORS, SRCCOPY);
+    return 1;
+}
+
 static void render(HDC dc)
 {
+    if (render_fb(dc)) return;
     static HDC mdc;
     static HBITMAP bmp;
     static HFONT font;
@@ -795,7 +872,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
     switch (m) {
     case WM_PAINT: { PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); render(dc); EndPaint(h, &ps); return 0; }
     case WM_ERASEBKGND: return 1;
-    case WM_TIMER: InvalidateRect(h, NULL, FALSE); return 0;
+    case WM_TIMER: win_fit(h); InvalidateRect(h, NULL, FALSE); return 0;
     case WM_KEYDOWN: case WM_SYSKEYDOWN: {
         if (w == VK_F11) { InterlockedExchange(&g_reset, 1); kick(); return 0; }
         if (w == VK_F12) { mouse_grab(h, 0); return 0; }
@@ -870,7 +947,8 @@ static void usage(void)
          "  -nofast  answer every BIOS call in the host (slower; for comparison)\n"
          "  -noapic  no local or I/O APIC: interrupts through the PIC only\n"
          "  -smp N   N virtual CPUs (default 1; needs the APIC)\n"
-         "  -bios F  start firmware image F (e.g. OVMF.fd, UEFI) instead of the built-in BIOS\n"
+         "  -bios F  start firmware image F (e.g. OVMF.fd, UEFI) instead of the built-in BIOS;\n"
+         "           the window shows its screen, this console its serial port\n"
          "  -accel   hypervisor to use: whp (the only one on Windows; kvm on Linux)\n"
          "  F11 = reset, F12 = release mouse, click window = capture mouse");
 }
@@ -904,6 +982,9 @@ static void serial_console(void)
     }
     for (;;) Sleep(1000);   /* no input to give; the guest runs until it halts */
 }
+/* -bios: the serial console as well as the window (UEFI firmware draws on the
+ * framebuffer and also writes to COM1) */
+static DWORD WINAPI serial_thread(LPVOID p) { (void)p; serial_console(); return 0; }
 
 int main(int argc, char **argv)
 {
@@ -972,7 +1053,7 @@ int main(int argc, char **argv)
     legacy_devices_register();
     cp_init();
 
-    if (g_serial) {
+    if (g_serial && !bios) {   /* -kernel alone: no window */
         machine_reset();
         CreateThread(NULL, 0, vcpu_thread, NULL, 0, NULL);
         CreateThread(NULL, 0, timer_thread, NULL, 0, NULL);
@@ -992,6 +1073,7 @@ int main(int argc, char **argv)
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE,
         CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top, NULL, NULL, wc.hInstance, NULL);
     SetTimer(g_hwnd, 1, 33, NULL);
+    if (bios) CreateThread(NULL, 0, serial_thread, NULL, 0, NULL);
 
     machine_reset();
     CreateThread(NULL, 0, vcpu_thread, NULL, 0, NULL);
