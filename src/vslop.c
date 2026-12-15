@@ -254,6 +254,9 @@ static void vm_create(void)
     CHECK(WHvSetupPartition(p));
     CHECK(WHvMapGpaRange(p, ram, 0, ram_size,
           WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute));
+    if (ram_high)   /* the rest of RAM, from 4 GB up */
+        CHECK(WHvMapGpaRange(p, ram + ram_size, RAM_HIGH_BASE, ram_high,
+              WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute));
     CHECK(WHvCreateVirtualProcessor(p, 0, 0));
     g_part = p;
 }
@@ -262,6 +265,7 @@ static void vm_destroy(void)
     if (!g_part) return;
     WHvDeleteVirtualProcessor(g_part, 0);
     WHvUnmapGpaRange(g_part, 0, ram_size);
+    if (ram_high) WHvUnmapGpaRange(g_part, RAM_HIGH_BASE, ram_high);
     WHvDeletePartition(g_part);
     g_part = NULL;
 }
@@ -446,6 +450,11 @@ static WHV_EMULATOR_HANDLE emu(void)
     }
     return h;
 }
+
+/* The guest has no local APIC on Windows yet (g_apic stays 0), so the
+ * I/O APIC never delivers anything. WHP's own local APIC emulation is the
+ * next step there. */
+static void hv_msi_pin(int pin, uint64_t addr, uint32_t data) { (void)pin; (void)addr; (void)data; (void)ioapic_eoi; }
 
 static DWORD WINAPI vcpu_thread(LPVOID unused)
 {
@@ -766,7 +775,7 @@ int main(int argc, char **argv)
             printf("created %s (%s MB)\n", argv[i + 1], argv[i + 2]);
             return 0;
         }
-        else if (!strcmp(argv[i], "-m") && i + 1 < argc) { ram_size = (uint32_t)atoi(argv[++i]) << 20; ram_given = 1; }
+        else if (!strcmp(argv[i], "-m") && i + 1 < argc) { ram_set_mb(_strtoui64(argv[++i], NULL, 10)); ram_given = 1; }
         else if (!strcmp(argv[i], "-kernel") && i + 1 < argc) kernel = argv[++i];
         else if (!strcmp(argv[i], "-initrd") && i + 1 < argc) initrd = argv[++i];
         else if (!strcmp(argv[i], "-append") && i + 1 < argc) append = argv[++i];
@@ -790,7 +799,7 @@ int main(int argc, char **argv)
         com1_tx = serial_tx;
         linux_setup(kernel, initrd, append, ram_given);
     }
-    if (ram_size < (2u << 20) || ram_size > (3584u << 20)) die("-m must be between 2 and 3584 MB");
+    if (ram_size < (2u << 20)) die("-m must be at least 2 MB");
 
     WHV_CAPABILITY cap;
     memset(&cap, 0, sizeof cap);
@@ -801,8 +810,8 @@ int main(int argc, char **argv)
 
     InitializeCriticalSection(&g_lock);
     g_evt = CreateEventA(NULL, FALSE, FALSE, NULL);
-    ram = (uint8_t *)VirtualAlloc(NULL, ram_size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    if (!ram) die("cannot allocate %u MB of guest RAM", ram_size >> 20);
+    ram = (uint8_t *)VirtualAlloc(NULL, (SIZE_T)(ram_size + ram_high), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!ram) die("cannot allocate %llu MB of guest RAM", (unsigned long long)((ram_size + ram_high) >> 20));
 
     if (hda) { if (!disk_open(&hd, hda, 1, 512)) die("cannot open %s", hda); hd_geom(&hd); }
     if (fda) { if (!disk_open(&fd_user, fda, 1, 512)) die("cannot open %s", fda); fd_geom(&fd_user); }

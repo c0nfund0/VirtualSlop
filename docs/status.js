@@ -56,7 +56,7 @@ window.VSLOP_STATUS = {
     title: "vslop boots FreeDOS on Windows, and Linux with an IDE disk and CD on its KVM build.",
     detail: "On Windows with the Hypervisor Platform enabled, the project owner has booted the test image and FreeDOS and run the benchmark (manual sessions, 2026-12-15). The machine itself - built-in BIOS, devices, boot logic - is shared with a Linux/KVM build. There a stock Linux kernel boots to a shell, either directly or from Alpine's ISO through the built-in BIOS, and Linux's own IDE driver reads and writes the virtual hard disk and mounts the virtual CD. None of the Linux work has been run on Windows yet. Still missing: network, APIC and ACPI, booting DOS from hard disk, and everything a Windows guest needs.",
     currentStage: "L",
-    nextStep: "Current focus: the path to Windows 11 - memory-mapped devices (done on KVM), APIC interrupts, two CPUs, UEFI firmware (OVMF) with ACPI tables, an AHCI disk and a framebuffer display, then a first Windows 11 boot with setup's TPM/Secure Boot bypasses, then a real TPM 2.0. Windows testing happens on the owner's machine."
+    nextStep: "Current focus: the path to Windows 11 - memory-mapped devices and APIC interrupts (both done on KVM, not yet on Windows), then two CPUs, UEFI firmware (OVMF) with ACPI tables, an AHCI disk and a framebuffer display, then a first Windows 11 boot with setup's TPM/Secure Boot bypasses, then a real TPM 2.0. Windows testing happens on the owner's machine."
   },
 
   /* ---- "what has actually been run" ---------------------------------------
@@ -265,8 +265,8 @@ window.VSLOP_STATUS = {
           note: "A Linux guest sets its clock from it (Linux/KVM), two hours off because it reports local time where Linux expects UTC. 128-byte NVRAM; date and time read live from the host clock; BCD/binary and 12h/24h honoured; memory-size bytes mirror the BIOS data area. Model: `tests/test_cmos.py`." },
         { id: "2.vga", title: "VGA register set (CRTC cursor, 3DAh retrace, DAC ports)", status: "in-progress",
           note: "The CRT controller's display start and cursor work (Linux's text console scrolls with them), and 3DAh toggles. DAC ports and the rest not started." },
-        { id: "2.ata", title: "IDE controller on PCI: ATA hard disk and ATAPI CD (PIO)", status: "drafted",
-          note: "`src/dev_pci.h` and `src/dev_ata.h`. Linux's `ata_piix` driver finds both drives, reads and writes the disk, mounts the CD (Linux/KVM, 2026-12-15). PIO only, no DMA; writes are slow, about 0.4 MB/s. Not run on Windows." },
+        { id: "2.ata", title: "IDE controller on PCI: ATA hard disk and ATAPI CD (PIO and DMA)", status: "drafted",
+          note: "`src/dev_pci.h` and `src/dev_ata.h`. Linux's `ata_piix` driver finds both drives, reads and writes the disk, mounts the CD (Linux/KVM, 2026-12-15). Bus-master DMA: disk reads about 950 MB/s, writes 500 MB/s, CD 230 MB/s on KVM, checksums matching the image files (PIO alone was about 20 MB/s reads, 0.4 MB/s writes). Not run on Windows." },
         { id: "2.uart", title: "16550 UART, COM1 (ports 3F8h-3FFh)", status: "drafted",
           note: "Works both ways on Linux/KVM (2026-12-15): it is the console of a directly booted Linux kernel, with receive and transmit interrupts. Transmit also seen working on Windows (benchmark output). Receive and interrupts not yet run on Windows. Model: `tests/test_uart.py`." }
       ],
@@ -302,8 +302,10 @@ window.VSLOP_STATUS = {
       items: [
         { id: "3.mmio", title: "MMIO dispatch with WinHvEmulation; `bus_add_mmio`", status: "drafted",
           note: "Works on Linux/KVM (2026-12-15): a Linux guest's reads and writes outside RAM reach the device bus. The Windows side uses Microsoft's instruction emulator; compiles, not run." },
-        { id: "3.lapic", title: "Local APIC (WHP `LocalApicEmulationMode`)", status: "not-started", note: "" },
-        { id: "3.ioapic", title: "I/O APIC", status: "not-started", note: "" },
+        { id: "3.lapic", title: "Local APIC (WHP `LocalApicEmulationMode`)", status: "drafted",
+          note: "Works on Linux/KVM (2026-12-15) with KVM's in-kernel local APIC: Linux uses the local APIC timer. The WHP side is not started; guests on Windows still get the PIC only." },
+        { id: "3.ioapic", title: "I/O APIC", status: "drafted",
+          note: "`src/dev_ioapic.h`, found through an ACPI MADT (`src/dev_acpi.h`) or an MP table. On Linux/KVM every interrupt (timer, keyboard, serial, IDE) runs through it. Level-triggered inputs written, not yet used by any device." },
         { id: "3.seabios", title: "Replace the built-in BIOS with SeaBIOS", status: "not-started",
           note: "Needs fw_cfg or enough chipset, a PCI host bridge, CMOS, PIC and PIT." }
       ],
@@ -319,7 +321,8 @@ window.VSLOP_STATUS = {
       note: "",
       items: [
         { id: "4.ovmf", title: "UEFI via an OVMF firmware image", status: "not-started", note: "" },
-        { id: "4.acpi", title: "ACPI tables", status: "not-started", note: "" },
+        { id: "4.acpi", title: "ACPI tables", status: "in-progress",
+          note: "RSDP, RSDT/XSDT and MADT exist (2026-12-15). FADT and DSDT do not, so Linux reports 'Unable to enable ACPI' and Windows would not boot yet." },
         { id: "4.pci", title: "PCI bus with configuration space", status: "not-started", note: "" },
         { id: "4.blk", title: "virtio-blk", status: "not-started", note: "" },
         { id: "4.net", title: "virtio-net (or e1000)", status: "not-started", note: "" },

@@ -9,7 +9,7 @@
  *
  *   00.0  8086:1237  host bridge (i440FX)
  *   01.0  8086:7000  ISA bridge (PIIX3)
- *   01.1  8086:7010  IDE controller (PIIX3), legacy ports, PIO only
+ *   01.1  8086:7010  IDE controller (PIIX3), legacy ports, bus-master DMA
  *
  * Each function has a 256-byte configuration space and a per-byte mask of
  * which bits the guest may change; base address registers report their size
@@ -17,13 +17,15 @@
  * chipset's reset control register.
  */
 
-typedef struct {
+typedef struct PciFn {
     uint8_t dev, fn;
     uint8_t cfg[256];
     uint8_t wmask[256];
+    void (*cfg_written)(struct PciFn *f);   /* device hook: command or a BAR changed */
 } PciFn;
 
 static PciFn pci_fns[3];
+static PciFn *pci_ide;       /* the IDE function, for dev_ata.h */
 static int pci_nfns;
 static uint32_t pci_addr;    /* CF8h */
 
@@ -83,6 +85,14 @@ static void pci_out(void *ctx, uint16_t port, int sz, uint32_t v)
         uint8_t m = f->wmask[off + i], b = (uint8_t)(v >> (8 * i));
         f->cfg[off + i] = (uint8_t)((f->cfg[off + i] & ~m) | (b & m));
     }
+    if (f->cfg_written && (off < 0x08 || (off >= 0x10 && off < 0x28))) f->cfg_written(f);
+}
+
+/* An I/O BAR's current base, or 0 if I/O decoding is off. */
+static uint16_t pci_io_bar(const PciFn *f, int off)
+{
+    if (!(f->cfg[0x04] & 1)) return 0;
+    return (uint16_t)((f->cfg[off] | (f->cfg[off + 1] << 8)) & 0xFFFC);
 }
 
 static void pci_reset(void)
@@ -93,9 +103,12 @@ static void pci_reset(void)
     pci_fn_new(1, 0, 0x8086, 0x7000, 0x06010000u, 0x80);         /* ISA bridge; multi-function */
     PciFn *ide = pci_fn_new(1, 1, 0x8086, 0x7010, 0x01018000u, 0x00);
     /* Programming interface 80h: both channels in legacy mode (fixed ports
-     * 1F0h/170h, IRQ 14/15), bus mastering advertised but BAR4 left
-     * unimplemented, so drivers fall back to PIO. */
-    pci_put16(ide, 0x04, 0x0001);              /* I/O decoding on */
+     * 1F0h/170h, IRQ 14/15), with bus-master DMA through BAR4: 16 I/O ports,
+     * placed at C000h the way a BIOS would. */
+    pci_put16(ide, 0x04, 0x0005);              /* I/O decoding and bus mastering on */
+    pci_put16(ide, 0x20, 0xC001);              /* BAR4: I/O space */
+    ide->wmask[0x20] = 0xF0; ide->wmask[0x21] = 0xFF;   /* 16 ports: low 4 bits fixed */
+    pci_ide = ide;
     ide->cfg[0x41] = 0x80;                     /* IDETIM: primary channel decode enable */
     ide->cfg[0x43] = 0x80;                     /* ... secondary */
 }

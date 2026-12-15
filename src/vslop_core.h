@@ -35,7 +35,21 @@ static uint8_t bcd(int v) { return (uint8_t)(((v / 10) << 4) | (v % 10)); }
 
 static volatile atom_t g_quit, g_reset;
 static uint8_t *ram;
+/* Guest RAM is one host buffer, `ram`, mapped in two parts as on a PC:
+ * ram_size bytes from address 0 (at most RAM_LOW_MAX, so the top 1 GB below
+ * 4 GB stays free for devices), and ram_high bytes from 4 GB, stored in the
+ * buffer right after the low part. Everything the core touches is low. */
+#define RAM_LOW_MAX   0xC0000000u
+#define RAM_HIGH_BASE 0x100000000ull
 static uint32_t ram_size = 32u << 20;
+static uint64_t ram_high;
+/* -m: split a total size in MB into the two parts */
+static void ram_set_mb(uint64_t mb)
+{
+    uint64_t total = mb << 20;
+    ram_size = (uint32_t)(total > RAM_LOW_MAX ? RAM_LOW_MAX : total);
+    ram_high = total - ram_size;
+}
 
 /* ------------------------------------------------------ platform contract */
 typedef struct { int year, month, day, dow, hour, min, sec; } HostTime;  /* dow: 0 = Sunday */
@@ -84,15 +98,19 @@ typedef struct {
 static PortDev devs[64];
 static int ndevs;
 
-static void bus_add_port(uint16_t lo, uint16_t hi,
-                         uint32_t (*in)(void *, uint16_t, int),
-                         void (*out)(void *, uint16_t, int, uint32_t), void *ctx)
+/* Returns a handle for bus_move_port(). */
+static int bus_add_port(uint16_t lo, uint16_t hi,
+                        uint32_t (*in)(void *, uint16_t, int),
+                        void (*out)(void *, uint16_t, int, uint32_t), void *ctx)
 {
     if (ndevs >= 64) die("too many devices");
     devs[ndevs].lo = lo; devs[ndevs].hi = hi;
     devs[ndevs].in = in; devs[ndevs].out = out; devs[ndevs].ctx = ctx;
-    ndevs++;
+    return ndevs++;
 }
+/* A PCI device whose base address register the guest reprogrammed: claim the
+ * new range instead (lo > hi claims nothing). */
+static void bus_move_port(int h, uint16_t lo, uint16_t hi) { devs[h].lo = lo; devs[h].hi = hi; }
 static uint32_t bus_in(uint16_t p, int sz)
 {
     for (int i = 0; i < ndevs; i++)
@@ -180,8 +198,10 @@ typedef struct {
 static Pic pic_m, pic_s;  /* master (20h/21h), slave (A0h/A1h) */
 
 
+static void ioapic_isa_irq(int irq, int level);   /* dev_ioapic.h */
 static void pic_set_irq(int irq, int level)
 {
+    ioapic_isa_irq(irq, level);   /* the same line goes to the I/O APIC, if there is one */
     Pic *p = irq < 8 ? &pic_m : &pic_s;
     uint8_t m = (uint8_t)(1u << (irq & 7));
     if (level) { if (!(p->line & m)) p->irr |= m; p->line |= m; }
@@ -788,6 +808,7 @@ static void com1_register(void)
 static void pci_register(void);   /* dev_pci.h */
 static void ata_register(void);   /* dev_ata.h */
 static void crtc_register(void);  /* video section */
+static void ioapic_register(void); /* dev_ioapic.h */
 
 /* Call after the disk images are opened: the IDE controller attaches them. */
 static void legacy_devices_register(void)
@@ -802,6 +823,7 @@ static void legacy_devices_register(void)
     pci_register();
     ata_register();
     crtc_register();
+    ioapic_register();
 }
 
 /* ------------------------------------------------------------- registers */
@@ -1288,6 +1310,8 @@ static void int13(Regs *r)
 /* Devices that live in their own files */
 #include "dev_pci.h"
 #include "dev_ata.h"
+#include "dev_ioapic.h"
+#include "dev_acpi.h"
 
 /* ------------------------------------------------------------------ boot */
 /* Equipment word (BDA 40:10, also what INT 11h returns) and the CMOS bytes
@@ -1402,17 +1426,18 @@ static void int15(Regs *r)
     case 0xE8:
         if (W16(r->rax) == 0xE820) {
             if ((uint32_t)r->rdx != 0x534D4150 || W16(r->rcx) < 20) { SETH(r->rax, 0x86); CF_SET(r); return; }
-            static const uint64_t tab[3][3] = {
-                {0, 0x9FC00, 1}, {0x9FC00, 0x60400, 2}, {0x100000, 0, 1} };
-            uint32_t i = (uint32_t)r->rbx;
-            if (i >= 3) { SETH(r->rax, 0x86); CF_SET(r); return; }
+            static const uint64_t tab[4][3] = {
+                {0, 0x9FC00, 1}, {0x9FC00, 0x60400, 2}, {0x100000, 0, 1}, {RAM_HIGH_BASE, 0, 1} };
+            uint32_t i = (uint32_t)r->rbx, last = ram_high ? 3 : 2;
+            if (i > last) { SETH(r->rax, 0x86); CF_SET(r); return; }
             uint64_t e[3] = { tab[i][0], tab[i][1], tab[i][2] };
             if (i == 2) e[1] = ram_size - 0x100000;
+            if (i == 3) e[1] = ram_high;
             uint32_t a = ((uint32_t)r->es.Selector << 4) + W16(r->rdi);
             if (!chk(a, 20)) { SETH(r->rax, 0x86); CF_SET(r); return; }
             memcpy(ram + a, &e[0], 8); memcpy(ram + a + 8, &e[1], 8);
             uint32_t ty = (uint32_t)e[2]; memcpy(ram + a + 16, &ty, 4);
-            r->rax = 0x534D4150; r->rcx = 20; r->rbx = (i == 2) ? 0 : i + 1;
+            r->rax = 0x534D4150; r->rcx = 20; r->rbx = (i == last) ? 0 : i + 1;
             CF_CLR(r);
             return;
         }
@@ -1565,6 +1590,13 @@ static void bios_init(void)
     { uint32_t ext_kb = ram_size / 1024 - 1024;
       if (ext_kb > 0x3C00) ext_kb = 0x3C00;       /* same cap as INT 15h/88h */
       cmos[0x17] = L8(ext_kb); cmos[0x18] = H8(ext_kb); }
+    { /* RAM above 16 MB (below 4 GB) in 64 KB units, and above 4 GB in the
+       * same units over three bytes - where SeaBIOS and OVMF look */
+      uint32_t above16 = ram_size > (16u << 20) ? (ram_size - (16u << 20)) >> 16 : 0;
+      if (above16 > 0xFFFF) above16 = 0xFFFF;
+      cmos[0x34] = L8(above16); cmos[0x35] = H8(above16);
+      uint64_t hi = ram_high >> 16;
+      cmos[0x5B] = (uint8_t)hi; cmos[0x5C] = (uint8_t)(hi >> 8); cmos[0x5D] = (uint8_t)(hi >> 16); }
     equip_update();
     /* Interrupt hardware set up the way a PC BIOS leaves it: IRQ 0-7 at
      * vectors 08h-0Fh, 8-15 at 70h-77h, timer at 18.2 Hz, and only the
@@ -1682,7 +1714,10 @@ static void linux_boot(void)
         uint32_t a = i < 3 ? fixed[i].a : 0x100000, n = i < 3 ? fixed[i].n : ram_size - 0x100000;
         wr32(e, a); wr32(e + 4, 0); wr32(e + 8, n); wr32(e + 12, 0); wr32(e + 16, i < 3 ? fixed[i].type : 1);
     }
-    wr8(LX_ZP + 0x1E8, 4);
+    if (ram_high) {   /* the part above 4 GB */
+        wr32(e, 0); wr32(e + 4, 1); wr32(e + 8, (uint32_t)ram_high); wr32(e + 12, (uint32_t)(ram_high >> 32)); wr32(e + 16, 1);
+    }
+    wr8(LX_ZP + 0x1E8, ram_high ? 5 : 4);
 
     static const uint8_t gdt[32] = { 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,
         0xFF,0xFF,0,0,0,0x9B,0xCF,0,      /* 10h: 4 GB code */
@@ -1701,7 +1736,7 @@ static void machine_reset(void)
 {
     LOCK();
     vm_destroy();
-    memset(ram, 0, ram_size);
+    memset(ram, 0, ram_size + ram_high);
     mq_n = 0; mh_seg = mh_off = 0; m_en = 0;
     /* devices back to power-on state */
     pic_reset(&pic_m); pic_reset(&pic_s);
@@ -1710,11 +1745,16 @@ static void machine_reset(void)
     pci_reset();
     ata_reset();
     crtc_reset();
-    vm_create();
+    ioapic_reset();
+    vm_create();          /* the platform sets g_apic here */
     if (lx_kernel) {
         linux_boot();
+        mp_table_write();
+        acpi_tables_write();
     } else {
         bios_init();
+        mp_table_write();
+        acpi_tables_write();
         Regs r;
         regs_get(&r);
         do_boot(&r);

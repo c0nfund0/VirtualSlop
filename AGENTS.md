@@ -104,17 +104,26 @@ Device status in one line each (Linux/KVM):
 - CMOS/RTC: works for Linux; reports host local time (docs/QUESTIONS.md 9).
 - VGA CRT controller: display start and cursor (Linux text console).
 - PCI config space with i440FX/PIIX3 and a PIIX3 IDE controller
-  (`src/dev_pci.h`); ATA disk + ATAPI CD on it (`src/dev_ata.h`), PIO only.
-- Not written: APIC, ACPI, memory-mapped I/O, network, DMA.
+  (`src/dev_pci.h`); ATA disk + ATAPI CD on it (`src/dev_ata.h`), PIO and
+  bus-master DMA (BAR4).
+- RAM: any size (`-m`), up to 3 GB below 4 GB and the rest above 4 GB.
+- Memory-mapped device bus (`bus_add_mmio()`); on Windows through WinHvEmulation
+  (compiles, never run).
+- APIC (KVM only so far): local APIC in the kernel (split irqchip), I/O APIC
+  in `src/dev_ioapic.h`, ACPI MADT in `src/dev_acpi.h`, MP table. `-noapic`
+  turns it off. On Windows guests still get the PIC only.
+- Not written: FADT/DSDT (ACPI power management and devices), UEFI, more than
+  one CPU, network, DMA.
 
 Linux guests that load kernel modules crash intermittently on this
 development machine because of nested KVM under VirtualBox (QUESTIONS.md
 11), so module-heavy Linux tests run in CI (`tests/test_iso_boot.sh`).
 
-Roadmap position: Stage 0 passed, Stage 1 (DOS from hard disk and ISO) is
-open, and "Stage L" (Linux by direct kernel boot) was done ahead of Stages 2-3
-on purpose. Windows 11 + TPM 2.0 is a confirmed goal (Stage 4b). See
-docs/ROADMAP.md.
+Roadmap position: current focus (owner, 2026-12-15) is the path to Windows
+11, seven steps at the top of docs/ROADMAP.md; steps 1 (memory-mapped I/O)
+and 2 (APIC) are done on KVM, both untested on Windows. The owner tests on
+Windows later, in a batch. Stage 1 (DOS from hard disk) is set aside: FDISK
+partitions a vslop disk now, formatting and booting from it not yet tried.
 
 ## Files
 - `src/vslop_core.h` - the machine. No host or hypervisor calls in here; new

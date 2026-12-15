@@ -23,7 +23,7 @@ fi
 
 LOG=build/test-iso-boot.log
 if build/vslop -cdrom "$ISO" -boot d -m 512 -timeout 120 -settle 3000 -waitfor 'login:' -failon 'Call Trace:' \
-       -keys 'root\rgrep -c -E "ata_piix|XT-PIC" /proc/interrupts; ls /sys/bus/pci/devices; mount | grep -c iso9660; echo vslop-$((6*7))\r' \
+       -keys 'root\rgrep -c -E "ata_piix|IO-APIC" /proc/interrupts; ls /sys/bus/pci/devices; mount | grep -c iso9660; echo vslop-$((6*7))\r' \
        -expect 'vslop-42' >"$LOG" 2>&1; then
     echo "PASS: Alpine ISO boots through the BIOS to a login and a shell"
 else

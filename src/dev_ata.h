@@ -10,12 +10,14 @@
  *   secondary  170h-177h, control 376h, IRQ 15   master: the -cdrom image
  *
  * Commands complete at once: a read has its data ready when the guest looks,
- * a write reaches the image file when its last word arrives. Only PIO; no
- * DMA. The built-in BIOS still serves INT 13h from the same image files
- * directly, so a guest can use either path, or both.
+ * a write reaches the image file when its last word arrives. Both PIO and
+ * bus-master DMA (PIIX: the guest gives a list of memory buffers, the "PRD
+ * table", and the whole transfer is copied in one go with one interrupt).
+ * The built-in BIOS still serves INT 13h from the same image files directly,
+ * so a guest can use either path, or both.
  *
  * ATA: IDENTIFY, READ/WRITE SECTORS (LBA28, LBA48, CHS, single and
- * MULTIPLE), the usual housekeeping commands. ATAPI: the PACKET command with
+ * MULTIPLE), READ/WRITE DMA (LBA28, LBA48), the usual housekeeping commands. ATAPI: the PACKET command with
  * the SCSI/MMC commands Linux and DOS CD drivers send while probing and
  * reading a data CD: INQUIRY, READ CAPACITY, READ(10/12), READ TOC, MODE
  * SENSE (capabilities page), REQUEST SENSE, GET CONFIGURATION, GET EVENT
@@ -58,9 +60,17 @@ typedef struct {
     int pk_disk;
     uint32_t pk_limit;
     uint8_t pk_data[256];
+    int pk_dma;                                /* this PACKET command moves its data by DMA */
+    /* bus-master DMA */
+    uint8_t bm_cmd, bm_status;                 /* command (start 01h, to-memory 08h), status */
+    uint32_t bm_prd;                           /* PRD table address */
+    int dma;                                   /* a DMA transfer the device is waiting to do */
 } AtaChan;
+enum { DMA_NONE, DMA_READ, DMA_WRITE, DMA_PKT_IN };
 
 static AtaChan ata_ch[2];
+static int bm_handle;                          /* bus_move_port() handle of the bus-master ports */
+static void bm_run(AtaChan *c);
 
 static AtaDev *ata_cur(AtaChan *c) { return &c->d[c->sel]; }
 
@@ -115,11 +125,13 @@ static void ata_identify(AtaChan *c, AtaDev *d)
         id_str(w, 10, 10, "VSLOP-CD-0001");
         id_str(w, 23, 4, "1.0");
         id_str(w, 27, 20, "vslop CD-ROM");
-        w[49] = 0x0200;     /* LBA */
+        w[49] = 0x0300;     /* LBA, DMA */
         w[53] = 0x0006;
+        w[63] = 0x0407;     /* multiword DMA 0-2, mode 2 selected */
         w[64] = 0x0003;     /* PIO modes 3 and 4 */
         w[65] = w[66] = w[67] = w[68] = 120;
         w[80] = 0x0070;
+        w[88] = 0x003F;     /* Ultra DMA 0-5 (the PIIX3 itself has none) */
     } else {
         uint64_t n = d->disk->nsec;
         uint32_t cyl = (uint32_t)(n / (16 * 63));
@@ -132,9 +144,11 @@ static void ata_identify(AtaChan *c, AtaDev *d)
         id_str(w, 23, 4, "1.0");
         id_str(w, 27, 20, "vslop hard disk");
         w[47] = 0x8010;     /* READ/WRITE MULTIPLE: up to 16 sectors */
-        w[49] = 0x0200;     /* LBA */
+        w[49] = 0x0300;     /* LBA, DMA */
         w[50] = 0x4000;
         w[53] = 0x0007;
+        w[63] = 0x0407;     /* multiword DMA 0-2, mode 2 selected */
+        w[88] = 0x003F;
         w[54] = (uint16_t)cyl; w[55] = 16; w[56] = 63;
         w[57] = (uint16_t)chs; w[58] = (uint16_t)(chs >> 16);
         w[59] = (uint16_t)(0x0100 | d->mult);
@@ -175,7 +189,8 @@ static void ata_out_block(AtaChan *c, int irq)
     d->status = ATA_IDLE | ATA_DRQ;
     if (irq) ata_irq(c);
 }
-static void ata_rw_start(AtaChan *c, AtaDev *d, int ext, int multi, int write)
+/* The sectors a READ/WRITE command names; 0 (and the command aborted) if invalid. */
+static int ata_range(AtaChan *c, AtaDev *d, int ext, int write, uint64_t *plba, uint32_t *pcnt)
 {
     uint64_t lba;
     uint32_t cnt;
@@ -188,16 +203,33 @@ static void ata_rw_start(AtaChan *c, AtaDev *d, int ext, int multi, int write)
         if (d->dev & 0x40) lba = ((uint32_t)(d->dev & 0x0F) << 24) | ((uint32_t)d->lbah << 16) | ((uint32_t)d->lbam << 8) | d->lbal;
         else {   /* CHS, with the geometry IDENTIFY reports */
             uint32_t cyl = ((uint32_t)d->lbah << 8) | d->lbam, head = d->dev & 0x0F, sec = d->lbal;
-            if (!sec || sec > 63) { ata_abort(c, 0x10); return; }
+            if (!sec || sec > 63) { ata_abort(c, 0x10); return 0; }
             lba = ((uint64_t)cyl * 16 + head) * 63 + sec - 1;
         }
         cnt = d->nsect ? d->nsect : 256;
     }
+    if (lba + cnt > d->disk->nsec || (write && d->disk->ro)) { ata_abort(c, write && d->disk->ro ? 0x04 : 0x10); return 0; }
+    *plba = lba; *pcnt = cnt;
+    return 1;
+}
+static void ata_rw_start(AtaChan *c, AtaDev *d, int ext, int multi, int write)
+{
+    uint64_t lba;
+    uint32_t cnt;
     if (multi && !d->mult) { ata_abort(c, 0x04); return; }
-    if (lba + cnt > d->disk->nsec || (write && d->disk->ro)) { ata_abort(c, write && d->disk->ro ? 0x04 : 0x10); return; }
+    if (!ata_range(c, d, ext, write, &lba, &cnt)) return;
     c->lba = lba; c->left = cnt; c->block = multi ? (uint32_t)d->mult : 1; c->rw = 1;
     if (write) ata_out_block(c, 0);   /* the first block is asked for without an interrupt */
     else ata_in_block(c);
+}
+/* READ/WRITE DMA: the device is ready; data moves when the guest starts the
+ * bus master (it may already have). */
+static void ata_dma_start(AtaChan *c, AtaDev *d, int ext, int write)
+{
+    if (!ata_range(c, d, ext, write, &c->lba, &c->left)) return;
+    c->dma = write ? DMA_WRITE : DMA_READ;
+    d->status = ATA_IDLE | ATA_DRQ;
+    bm_run(c);
 }
 
 /* -------------------------------------------------------------- ATAPI */
@@ -214,6 +246,13 @@ static void atapi_chunk(AtaChan *c)
     AtaDev *d = ata_cur(c);
     uint64_t rest = c->pk_total - c->pk_pos;
     if (!rest) { d->nsect = 0x03; ata_done(c, 1); return; }
+    if (c->pk_dma) {                      /* all of it, by DMA */
+        c->dma = DMA_PKT_IN;
+        d->nsect = 0x02;
+        d->status = ATA_IDLE | ATA_DRQ;
+        bm_run(c);
+        return;
+    }
     uint32_t n = c->pk_limit;
     if (c->pk_disk && n >= 2048) n -= n % 2048;   /* whole sectors where the limit allows */
     if (n > ATA_BUFSZ) n = ATA_BUFSZ;
@@ -338,6 +377,7 @@ static void ata_command(AtaChan *c, uint8_t cmd)
         case 0xA1: ata_identify(c, d); return;                /* IDENTIFY PACKET DEVICE */
         case 0xA0:                                            /* PACKET */
             c->len = 12; c->pos = 0; c->xfer = X_PACKET;
+            c->pk_dma = d->feat & 1;                          /* features bit 0: data by DMA */
             d->nsect = 0x01;                                  /* C/D: send the command packet */
             d->status = ATA_IDLE | ATA_DRQ;
             return;
@@ -359,6 +399,10 @@ static void ata_command(AtaChan *c, uint8_t cmd)
     case 0x34: ata_rw_start(c, d, 1, 0, 1); return;
     case 0xC5: ata_rw_start(c, d, 0, 1, 1); return;
     case 0x39: ata_rw_start(c, d, 1, 1, 1); return;
+    case 0xC8: case 0xC9: ata_dma_start(c, d, 0, 0); return;  /* READ DMA */
+    case 0x25: ata_dma_start(c, d, 1, 0); return;
+    case 0xCA: case 0xCB: ata_dma_start(c, d, 0, 1); return;  /* WRITE DMA */
+    case 0x35: ata_dma_start(c, d, 1, 1); return;
     case 0xC6:                                                /* SET MULTIPLE MODE */
         if (d->nsect && d->nsect <= 16 && !(d->nsect & (d->nsect - 1))) { d->mult = d->nsect; ata_done(c, 1); }
         else ata_abort(c, 0x04);
@@ -399,6 +443,114 @@ static void ata_buffer_done(AtaChan *c)
     case X_PKT_IN: c->pk_pos += c->len; atapi_chunk(c); return;
     default: return;
     }
+}
+
+/* ------------------------------------------------------- bus-master DMA
+ * Registers per channel (primary at BAR4+0, secondary at +8): command at +0,
+ * status at +2, PRD table address at +4. A PRD entry is 8 bytes: buffer
+ * address, byte count (0 = 64 KB), and bit 15 of the last word marks the end.
+ * The whole transfer goes through one host buffer, so scattered guest
+ * buffers and sectors split across them need no special care. */
+#define DMA_MAX (64u << 20)
+
+static void bm_run(AtaChan *c)
+{
+    AtaDev *d = ata_cur(c);
+    if (!c->dma || !(c->bm_cmd & 1) || !pci_ide || !(pci_ide->cfg[0x04] & 4)) return;
+    Disk *dk = d->disk;
+    uint64_t off, total;
+    if (c->dma == DMA_PKT_IN) { off = c->pk_lba * 2048 + c->pk_pos; total = c->pk_total - c->pk_pos; }
+    else { off = c->lba * dk->ssz; total = (uint64_t)c->left * dk->ssz; }
+    int ok = total <= DMA_MAX;
+    uint8_t *buf = ok ? malloc((size_t)total + 2048) : NULL;
+    if (!buf) ok = 0;
+
+    /* data from the device first: read the whole range */
+    if (ok && c->dma == DMA_READ) ok = disk_rw(dk, c->lba, c->left, buf, 0);
+    if (ok && c->dma == DMA_PKT_IN) {
+        if (c->pk_disk) {
+            uint64_t s0 = off / 2048, s1 = (off + total + 2047) / 2048;
+            uint8_t *tmp = malloc((size_t)(s1 - s0) * 2048);
+            ok = tmp && disk_rw(dk, s0, (uint32_t)(s1 - s0), tmp, 0);
+            if (ok) memcpy(buf, tmp + off % 2048, (size_t)total);
+            free(tmp);
+        } else memcpy(buf, c->pk_data + c->pk_pos, (size_t)total);
+    }
+    /* walk the PRD table */
+    uint64_t done = 0;
+    uint32_t prd = c->bm_prd;
+    for (int n = 0; ok && done < total && n < 65536; n++, prd += 8) {
+        if (!chk(prd, 8)) { ok = 0; break; }
+        uint32_t a = rd32(prd), cnt = rd16(prd + 4), eot = rd16(prd + 6) & 0x8000;
+        if (!cnt) cnt = 65536;
+        if (cnt > total - done) cnt = (uint32_t)(total - done);
+        if (!chk(a, cnt)) { ok = 0; break; }
+        if (c->dma == DMA_WRITE) memcpy(buf + done, ram + a, cnt);
+        else memcpy(ram + a, buf + done, cnt);
+        done += cnt;
+        if (eot) break;
+    }
+    if (ok && done < total) ok = 0;                 /* the guest's buffers were too small */
+    if (ok && c->dma == DMA_WRITE) ok = disk_rw(dk, c->lba, c->left, buf, 1);
+    free(buf);
+
+    int kind = c->dma;
+    c->dma = DMA_NONE;
+    c->bm_status &= (uint8_t)~1;                    /* no longer active */
+    c->bm_status |= ok ? 4 : 6;                     /* interrupt (+ error) */
+    if (!ok) {
+        if (kind == DMA_PKT_IN) atapi_error(c, 3, 0x11, 0);
+        else ata_abort(c, 0x10);
+        return;
+    }
+    if (kind == DMA_PKT_IN) d->nsect = 0x03;
+    ata_done(c, 1);
+}
+
+static uint32_t bm_in(void *ctx, uint16_t port, int sz)
+{
+    (void)ctx;
+    uint16_t base = pci_ide ? pci_io_bar(pci_ide, 0x20) : 0;
+    int off = port - base;
+    AtaChan *c = &ata_ch[off >= 8];
+    off &= 7;
+    uint32_t v = 0;
+    for (int i = 0; i < sz; i++, off++) {
+        uint8_t b = off == 0 ? c->bm_cmd : off == 2 ? c->bm_status
+                  : off >= 4 ? (uint8_t)(c->bm_prd >> (8 * (off - 4))) : 0;
+        v |= (uint32_t)b << (8 * i);
+    }
+    return v;
+}
+static void bm_out(void *ctx, uint16_t port, int sz, uint32_t v)
+{
+    (void)ctx;
+    uint16_t base = pci_ide ? pci_io_bar(pci_ide, 0x20) : 0;
+    int off = port - base;
+    AtaChan *c = &ata_ch[off >= 8];
+    off &= 7;
+    for (int i = 0; i < sz; i++, off++) {
+        uint8_t b = (uint8_t)(v >> (8 * i));
+        if (off == 0) {
+            uint8_t was = c->bm_cmd;
+            c->bm_cmd = b & 0x09;
+            if ((b & 1) && !(was & 1)) { c->bm_status |= 1; bm_run(c); }
+            if (!(b & 1)) c->bm_status &= (uint8_t)~1;
+        } else if (off == 2) {
+            c->bm_status = (uint8_t)((c->bm_status & 0x01) | (c->bm_status & 0x06 & ~b) | (b & 0x60));
+        } else if (off >= 4) {
+            int sh = 8 * (off - 4);
+            c->bm_prd = (c->bm_prd & ~(0xFFu << sh)) | ((uint32_t)b << sh);
+            c->bm_prd &= ~3u;
+        }
+    }
+}
+/* the guest moved BAR4 or switched I/O decoding */
+static void bm_cfg_written(PciFn *f)
+{
+    uint16_t base = pci_io_bar(f, 0x20);
+    if (base) bus_move_port(bm_handle, base, (uint16_t)(base + 15));
+    else bus_move_port(bm_handle, 1, 0);
 }
 
 /* ---------------------------------------------------------------- ports */
@@ -476,8 +628,13 @@ static void ata_reset(void)
     }
     if (hd.present) ata_ch[0].d[0].disk = &hd;
     if (cd.present) { ata_ch[1].d[0].disk = &cd; ata_ch[1].d[0].atapi = 1; }
-    for (int i = 0; i < 2; i++)
-        for (int k = 0; k < 2; k++) { ata_ch[i].d[k].mult = 16; ata_signature(&ata_ch[i].d[k]); }
+    for (int i = 0; i < 2; i++) {
+        AtaChan *c = &ata_ch[i];
+        for (int k = 0; k < 2; k++) { c->d[k].mult = 16; ata_signature(&c->d[k]); }
+        c->bm_cmd = 0; c->bm_prd = 0; c->dma = DMA_NONE; c->pk_dma = 0;
+        c->bm_status = (uint8_t)((c->d[0].disk ? 0x20 : 0) | (c->d[1].disk ? 0x40 : 0));  /* drives DMA-capable */
+    }
+    if (pci_ide) { pci_ide->cfg_written = bm_cfg_written; if (bm_handle) bm_cfg_written(pci_ide); }
 }
 
 static void ata_register(void)
@@ -487,4 +644,6 @@ static void ata_register(void)
     bus_add_port(0x3F6, 0x3F6, ata_in, ata_out, &ata_ch[0]);
     bus_add_port(0x170, 0x177, ata_in, ata_out, &ata_ch[1]);
     bus_add_port(0x376, 0x376, ata_in, ata_out, &ata_ch[1]);
+    bm_handle = bus_add_port(1, 0, bm_in, bm_out, NULL);   /* placed by bm_cfg_written() */
+    bm_cfg_written(pci_ide);
 }

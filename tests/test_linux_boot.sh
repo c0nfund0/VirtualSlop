@@ -24,18 +24,26 @@ fi
 python3 tests/make_initrd.py build/test-initrd.gz "$BB" >/dev/null
 
 LOG=build/test-linux-boot.log
-if build/vslop -kernel "$K" -initrd build/test-initrd.gz -timeout 90 -settle 2500 \
-       -keys 'echo vslop-$((6*7)); grep -E "timer|ttyS0" /proc/interrupts; poweroff -f\r' \
-       -expect 'vslop-42' </dev/null >"$LOG" 2>&1 &&
-   grep -q 'XT-PIC *timer' "$LOG" && grep -q 'guest halted' "$LOG"; then
+LOG2=build/test-linux-boot-noapic.log
+boot() {  # $1 = log, then extra vslop options
+    log=$1; shift
+    build/vslop "$@" -kernel "$K" -initrd build/test-initrd.gz -timeout 90 -settle 2500 \
+        -failon 'Oops|Kernel panic|general protection fault|BUG: unable to handle' \
+        -keys 'echo vslop-$((6*7)); grep -E "timer|ttyS0|LOC" /proc/interrupts; poweroff -f\r' \
+        -expect 'vslop-42' </dev/null >"$log" 2>&1 && grep -q 'guest halted' "$log"
+}
+# Default: local APIC (hypervisor) and I/O APIC (vslop), found through ACPI.
+# Then -noapic: the 8259 PIC alone, as on Windows until its APIC step.
+if boot "$LOG" && grep -q 'IO-APIC *2-edge *timer' "$LOG" &&
+   boot "$LOG2" -noapic && grep -q 'XT-PIC *timer' "$LOG2"; then
     # Not a pass/fail condition: whether the kernel managed to time the CPU
     # against the PIT. It rejects the measurement if any poll was delayed,
     # which host scheduling noise causes now and then (often, when this
     # machine is itself a VM); it then runs on a coarser clock.
     grep -q 'Switched to clocksource tsc' "$LOG" && C="TSC calibrated" || C="TSC calibration rejected by the kernel this run"
-    echo "PASS: Linux boots to a shell ($(grep -a -o 'Linux version [^ ]*' "$LOG" | head -1); $C)"
+    echo "PASS: Linux boots to a shell with the APIC and with the PIC only ($(grep -a -o 'Linux version [^ ]*' "$LOG" | head -1); $C)"
 else
-    tail -25 "$LOG"
+    tail -n 25 "$LOG" "$LOG2"
     echo "FAIL: Linux boot test (full log: $LOG)"
     exit 1
 fi

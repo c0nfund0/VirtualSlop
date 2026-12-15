@@ -181,10 +181,46 @@ static int kioctl(int f, unsigned long req, void *arg)
 
 #define KCHECK(x, what) do { if ((x) < 0) die("%s: %s", what, strerror(errno)); } while (0)
 
+/* I/O APIC input n is KVM GSI n, routed as an MSI to the in-kernel local
+ * APIC. KVM needs the routes (not just the message) to know which vectors
+ * are level-triggered and must report their EOI (KVM_EXIT_IOAPIC_EOI). */
+static int g_noapic;
+static struct { uint64_t addr; uint32_t data; int set; } msi_route[IOAPIC_PINS];
+static void hv_msi_pin(int pin, uint64_t addr, uint32_t data)
+{
+    if (!msi_route[pin].set || msi_route[pin].addr != addr || msi_route[pin].data != data) {
+        msi_route[pin].addr = addr; msi_route[pin].data = data; msi_route[pin].set = 1;
+        static struct { struct kvm_irq_routing h; struct kvm_irq_routing_entry e[IOAPIC_PINS]; } rt;
+        memset(&rt, 0, sizeof rt);
+        for (int i = 0; i < IOAPIC_PINS; i++) {
+            if (!msi_route[i].set) continue;
+            struct kvm_irq_routing_entry *e = &rt.e[rt.h.nr++];
+            e->gsi = (uint32_t)i;
+            e->type = KVM_IRQ_ROUTING_MSI;
+            e->u.msi.address_lo = (uint32_t)msi_route[i].addr;
+            e->u.msi.address_hi = (uint32_t)(msi_route[i].addr >> 32);
+            e->u.msi.data = msi_route[i].data;
+        }
+        KCHECK(kioctl(vm_fd, KVM_SET_GSI_ROUTING, &rt), "KVM_SET_GSI_ROUTING");
+    }
+    struct kvm_irq_level l = { .irq = (uint32_t)pin, .level = 1 };
+    KCHECK(kioctl(vm_fd, KVM_IRQ_LINE, &l), "KVM_IRQ_LINE");
+    l.level = 0;
+    kioctl(vm_fd, KVM_IRQ_LINE, &l);
+}
+
 static void vm_create(void)
 {
     vm_fd = kioctl(kvm_fd, KVM_CREATE_VM, NULL);
     KCHECK(vm_fd, "KVM_CREATE_VM");
+    /* Local APIC in the kernel, I/O APIC and PIC in vslop ("split irqchip"):
+     * the same division of work as WHP's local APIC emulation. */
+    g_apic = 0;
+    if (!g_noapic && kioctl(vm_fd, KVM_CHECK_EXTENSION, (void *)(uintptr_t)KVM_CAP_SPLIT_IRQCHIP) > 0) {
+        struct kvm_enable_cap cap = { .cap = KVM_CAP_SPLIT_IRQCHIP, .args = { IOAPIC_PINS } };
+        if (kioctl(vm_fd, KVM_ENABLE_CAP, &cap) == 0) g_apic = 1;
+    }
+    memset(msi_route, 0, sizeof msi_route);
     /* Intel needs three pages for a real-mode TSS and one for an identity map,
      * somewhere the guest doesn't use: just under 4 GB, above the largest -m.
      * AMD ignores or rejects these; either is fine. */
@@ -195,6 +231,12 @@ static void vm_create(void)
     struct kvm_userspace_memory_region reg = {
         .slot = 0, .guest_phys_addr = 0, .memory_size = ram_size, .userspace_addr = (uint64_t)(uintptr_t)ram };
     KCHECK(kioctl(vm_fd, KVM_SET_USER_MEMORY_REGION, &reg), "KVM_SET_USER_MEMORY_REGION");
+    if (ram_high) {   /* the rest of RAM, from 4 GB up */
+        struct kvm_userspace_memory_region hi = {
+            .slot = 1, .guest_phys_addr = RAM_HIGH_BASE, .memory_size = ram_high,
+            .userspace_addr = (uint64_t)(uintptr_t)(ram + ram_size) };
+        KCHECK(kioctl(vm_fd, KVM_SET_USER_MEMORY_REGION, &hi), "KVM_SET_USER_MEMORY_REGION (above 4 GB)");
+    }
 
     vcpu_fd = kioctl(vm_fd, KVM_CREATE_VCPU, NULL);
     KCHECK(vcpu_fd, "KVM_CREATE_VCPU");
@@ -210,16 +252,16 @@ static void vm_create(void)
     memset(&cp, 0, sizeof cp);
     cp.h.nent = 256;
     if (kioctl(kvm_fd, KVM_GET_SUPPORTED_CPUID, &cp) == 0) {
-        /* Two things this machine does not have, so must not advertise: a
-         * local APIC (interrupts come from the PIC only), and KVM's
-         * paravirtual interfaces - WHP has none of those, and a guest should
-         * take the same paths on both hosts (e.g. time the CPU with the PIT). */
+        /* Not advertised: KVM's paravirtual interfaces (WHP has none, and a
+         * guest should take the same paths on both hosts, e.g. time the CPU
+         * with the PIT), x2APIC and the TSC-deadline timer (WHP's xAPIC mode
+         * has neither), and without g_apic the local APIC itself. */
         uint32_t n = 0;
         for (uint32_t i = 0; i < cp.h.nent; i++) {
             struct kvm_cpuid_entry2 e = cp.e[i];
             if ((e.function & 0xFFFFFF00u) == 0x40000000u) continue;
-            if (e.function == 1) { e.edx &= ~(1u << 9); e.ecx &= ~((1u << 21) | (1u << 24)); }
-            if (e.function == 0x80000001u) e.edx &= ~(1u << 9);
+            if (e.function == 1) { if (!g_apic) e.edx &= ~(1u << 9); e.ecx &= ~((1u << 21) | (1u << 24)); }
+            if (e.function == 0x80000001u && !g_apic) e.edx &= ~(1u << 9);
             cp.e[n++] = e;
         }
         cp.h.nent = n;
@@ -228,9 +270,11 @@ static void vm_create(void)
     /* KVM derives CPUID's "has a local APIC" bit from the APIC base MSR's
      * enable bit rather than from what KVM_SET_CPUID2 was given, so turn
      * that off too. */
-    KCHECK(kioctl(vcpu_fd, KVM_GET_SREGS, &k_sregs), "KVM_GET_SREGS");
-    k_sregs.apic_base &= ~(1ULL << 11);
-    KCHECK(kioctl(vcpu_fd, KVM_SET_SREGS, &k_sregs), "KVM_SET_SREGS");
+    if (!g_apic) {
+        KCHECK(kioctl(vcpu_fd, KVM_GET_SREGS, &k_sregs), "KVM_GET_SREGS");
+        k_sregs.apic_base &= ~(1ULL << 11);
+        KCHECK(kioctl(vcpu_fd, KVM_SET_SREGS, &k_sregs), "KVM_SET_SREGS");
+    }
     flags_stale = 1;
 }
 static void vm_destroy(void)
@@ -362,6 +406,18 @@ static void on_alarm(int sig)
  * signal causes. So: one-shot timer, re-armed for the PIT deadline or 10 ms
  * of housekeeping, whichever is sooner - and housekeeping waits (60 ms, longer
  * than one such measurement) while the guest is polling port 61h. */
+/* With the local APIC in the kernel, KVM handles HLT itself and the timer
+ * signal is what brings control back here. A guest halted with interrupts
+ * off can never wake: report it, as the KVM_EXIT_HLT case does without APIC. */
+static int dead_halt_apic(void)
+{
+    struct kvm_mp_state mp;
+    if (kioctl(vcpu_fd, KVM_GET_MP_STATE, &mp) < 0 || mp.mp_state != KVM_MP_STATE_HALTED) return 0;
+    struct kvm_regs r;
+    if (kioctl(vcpu_fd, KVM_GET_REGS, &r) < 0) return 0;
+    return !(r.rflags & 0x200);
+}
+
 static timer_t wake_timer;
 static uint64_t wake_at;
 
@@ -534,8 +590,20 @@ static const char *g_keys = "";
 static size_t g_keys_len, g_key_pos;
 static const char *g_expect;
 static const char *g_waitfor;   /* type nothing until this text has appeared */
-static const char *g_failon;    /* stop at once, as a failure, when this text appears */
+static const char *g_failon;    /* stop at once, as a failure, when this text appears ('|' separates alternatives) */
 static int g_failed;
+/* Does any '|'-separated alternative of `alts` satisfy has()? */
+static int has_any(const char *alts, int (*has)(const char *))
+{
+    char one[128];
+    for (const char *p = alts; *p;) {
+        size_t n = strcspn(p, "|");
+        if (n && n < sizeof one) { memcpy(one, p, n); one[n] = 0; if (has(one)) return 1; }
+        p += n + (p[n] == '|');
+    }
+    return 0;
+}
+static int serial_has(const char *t);
 static double g_timeout = 20.0;
 static uint64_t g_settle_ns = 300000000ULL;
 static int g_dead_halt, g_timed_out;
@@ -583,6 +651,7 @@ static void serial_tx(uint8_t c)
     if (serial_log_n < sizeof serial_log - 1) serial_log[serial_log_n++] = c ? (char)c : ' ';
     t_serial_out = host_ns();
 }
+static int serial_has(const char *t) { return strstr(serial_log, t) != NULL; }
 static void serial_poll(uint64_t now)
 {
     if (g_interactive) {
@@ -596,7 +665,7 @@ static void serial_poll(uint64_t now)
     }
     if (t_serial_out > t_change) t_change = t_serial_out;
     int quiet = now - t_change >= g_settle_ns;
-    if (g_failon && strstr(serial_log, g_failon)) { g_failed = 1; ATOM_XCHG(&g_quit, 1); }
+    if (g_failon && has_any(g_failon, serial_has)) { g_failed = 1; ATOM_XCHG(&g_quit, 1); }
     if (g_waitfor && strstr(serial_log, g_waitfor)) g_waitfor = NULL;
     if (g_waitfor) quiet = 0;
     if (g_key_pos < g_keys_len) {
@@ -628,7 +697,7 @@ static void host_poll(void)
     if (h != last_hash) { last_hash = h; t_change = now; }
     int quiet = now - t_change >= g_settle_ns;
     int buf_empty = rd16(0x41A) == rd16(0x41C) && !kbd_pending();
-    if (g_failon && screen_has(g_failon)) { g_failed = 1; ATOM_XCHG(&g_quit, 1); }
+    if (g_failon && has_any(g_failon, screen_has)) { g_failed = 1; ATOM_XCHG(&g_quit, 1); }
     if (g_waitfor && screen_has(g_waitfor)) g_waitfor = NULL;
     if (g_waitfor) quiet = 0;
     if (g_key_pos < g_keys_len) {
@@ -659,12 +728,14 @@ static void usage(void)
          "  -keys     keys to type once the screen is quiet; \\r \\n \\t \\e \\xHH escapes\n"
          "  -expect   text that must be on the final screen (exit 0 if found, 1 if not)\n"
          "  -waitfor  type no keys, and do not stop, until this text has appeared\n"
-         "  -failon   stop at once and exit 1 when this text appears (a crash message, say)\n"
+         "  -failon   stop at once and exit 1 when this text appears (a crash message, say);\n"
+         "            'a|b' means either\n"
          "  -timeout  give up after SEC seconds (default 20)\n"
          "  -settle   how long the screen must be unchanged to count as quiet (default 300)\n"
          "  -batch    batch mode with no keys: run until quiet or timeout, print the screen\n"
          "  -trace    log every BIOS call the guest makes to stderr (implies -nofast)\n"
          "  -nofast   answer every BIOS call in the host (slower; for comparison)\n"
+         "  -noapic   no local or I/O APIC: interrupts through the PIC only\n"
          "  -accel    hypervisor to use: kvm (the only one on Linux; whp on Windows)");
 }
 
@@ -683,7 +754,7 @@ int main(int argc, char **argv)
             printf("created %s (%s MB)\n", argv[i + 1], argv[i + 2]);
             return 0;
         }
-        else if (!strcmp(a, "-m") && i + 1 < argc) { ram_size = (uint32_t)atoi(argv[++i]) << 20; ram_given = 1; }
+        else if (!strcmp(a, "-m") && i + 1 < argc) { ram_set_mb(strtoull(argv[++i], NULL, 10)); ram_given = 1; }
         else if (!strcmp(a, "-kernel") && i + 1 < argc) kernel = argv[++i];
         else if (!strcmp(a, "-initrd") && i + 1 < argc) initrd = argv[++i];
         else if (!strcmp(a, "-append") && i + 1 < argc) append = argv[++i];
@@ -700,6 +771,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "-batch")) batch = 1;
         else if (!strcmp(a, "-trace")) { g_trace = 1; g_bios_fast = 0; }  /* a trace should show every call */
         else if (!strcmp(a, "-nofast")) g_bios_fast = 0;
+        else if (!strcmp(a, "-noapic")) g_noapic = 1;
         else if (!strcmp(a, "-accel") && i + 1 < argc) {
             if (strcmp(argv[++i], "kvm") && strcmp(argv[i], "auto"))
                 die("-accel %s is not available in the Linux build (only kvm)", argv[i]);
@@ -709,7 +781,7 @@ int main(int argc, char **argv)
     }
     if (!hda && !fda && !iso && !kernel) { usage(); return 1; }
     if (kernel) { linux_setup(kernel, initrd, append, ram_given); g_serial = 1; com1_tx = serial_tx; }
-    if (ram_size < (2u << 20) || ram_size > (3584u << 20)) die("-m must be between 2 and 3584 MB");
+    if (ram_size < (2u << 20)) die("-m must be at least 2 MB");
     g_interactive = !batch && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO);
 
     kvm_fd = open("/dev/kvm", O_RDWR | O_CLOEXEC);
@@ -717,8 +789,8 @@ int main(int argc, char **argv)
                         strerror(errno));
     if (ioctl(kvm_fd, KVM_GET_API_VERSION, 0) != 12) die("unexpected KVM API version");
 
-    ram = mmap(NULL, ram_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (ram == MAP_FAILED) die("cannot allocate %u MB of guest RAM", ram_size >> 20);
+    ram = mmap(NULL, ram_size + ram_high, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (ram == MAP_FAILED) die("cannot allocate %llu MB of guest RAM", (unsigned long long)((ram_size + ram_high) >> 20));
 
     if (hda) { if (!disk_open(&hd, hda, 1, 512)) die("cannot open %s", hda); hd_geom(&hd); }
     if (fda) { if (!disk_open(&fd_user, fda, 1, 512)) die("cannot open %s", fda); fd_geom(&fd_user); }
@@ -752,6 +824,9 @@ int main(int argc, char **argv)
         k->immediate_exit = 0;
         k->request_interrupt_window = 0;
         if (rc < 0) {
+            if (errno == EINTR && g_apic && (!g_interactive || g_serial) && dead_halt_apic()) {
+                g_dead_halt = 1; ATOM_XCHG(&g_quit, 1);
+            }
             if (errno == EINTR || errno == EAGAIN) continue;
             die("KVM_RUN: %s", strerror(errno));
         }
@@ -776,6 +851,7 @@ int main(int argc, char **argv)
             }
             break;
         case KVM_EXIT_IRQ_WINDOW_OPEN: case KVM_EXIT_INTR: break;
+        case KVM_EXIT_IOAPIC_EOI: ioapic_eoi(k->eoi.vector); break;
         case KVM_EXIT_MMIO: {   /* KVM has decoded the instruction; data is little-endian */
             int n = (int)k->mmio.len;
             uint64_t v = 0;

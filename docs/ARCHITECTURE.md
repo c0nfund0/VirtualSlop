@@ -18,10 +18,15 @@ Shared state is protected by one `CRITICAL_SECTION` (`g_lock`). Other threads wa
 vCPU with `kick()` (set an event and call `WHvCancelRunVirtualProcessor`).
 
 ## Guest memory
-One flat RAM block (`-m MB`, default 32) allocated with `VirtualAlloc` and mapped at
-guest physical 0 with `WHvMapGpaRange`. VGA memory (A0000, B8000) is plain RAM that
-the window reads directly. There is no ROM; the BIOS lives in RAM at F000:0000.
-Any access outside RAM is an MMIO exit and currently stops the VM.
+One RAM block (`-m MB`, default 32; no upper limit beyond the host's)
+allocated with `VirtualAlloc` (`mmap` on Linux) and mapped in two parts, as
+on a PC: up to 3 GB from guest physical 0, the rest from 4 GB up
+(`ram_size`/`ram_high` in the core); the gap below 4 GB is for devices (I/O
+APIC, local APIC, later PCI memory). The BIOS memory map (INT 15h E820), the
+Linux boot memory map and the CMOS memory bytes all report both parts. VGA
+memory (A0000, B8000) is plain RAM that the window reads directly. There is
+no ROM; the BIOS lives in RAM at F000:0000. Any other access outside RAM goes
+to the memory-mapped device bus.
 
 ## Built-in BIOS (high-level emulation)
 - Every interrupt vector 0-255 points to a stub at F000:(0100 + n*8):
@@ -47,6 +52,19 @@ can. The built-in BIOS programs the PICs (08h and 70h) and the PIT (18.2 Hz)
 the way a PC BIOS does, and its own handlers send EOI: INT 08h (timer), INT
 09h (keyboard), INT 74h (mouse). An operating system reprograms them as it
 likes.
+
+With a local APIC (KVM today; `-noapic` turns it off; WHP not yet), the
+hypervisor emulates the local APIC and vslop adds an I/O APIC
+(`src/dev_ioapic.h`, 24 inputs at FEC00000h). Every PIC line also drives the
+I/O APIC input of the same number (the timer, IRQ0, drives input 2). The PIC
+still reaches the CPU through the local APIC's LINT0 in "virtual wire" mode,
+so DOS sees no difference; an OS that switches to the I/O APIC masks the PIC.
+The I/O APIC sends each interrupt to the platform as an APIC message
+(`hv_msi_pin()`: on KVM a GSI routed as an MSI); for level-triggered inputs
+the platform reports the guest's end-of-interrupt back (`ioapic_eoi()`).
+Guests find the I/O APIC through ACPI (`src/dev_acpi.h`: RSDP, RSDT/XSDT,
+MADT, written at every reset) or an MP table, for kernels built with MP-table
+support.
 
 Everything that touches devices runs on the vCPU thread. `machine_poll()`,
 called before every guest entry, lets the PIT raise IRQ0 when its programmed
@@ -100,16 +118,21 @@ In their own files:
 - **`src/dev_ata.h`**: two IDE channels, legacy ports, IRQ 14/15. Primary
   master is the `-hda` image (ATA, LBA28/LBA48/CHS, PIO single and
   multiple), secondary master the `-cdrom` image (ATAPI, the MMC commands
-  Linux needs to find and read a data CD). PIO only.
+  Linux needs to find and read a data CD). PIO, and bus-master DMA through
+  the PIIX's BAR4: the guest lists its buffers (PRD table) and the whole
+  transfer is copied in one step with one interrupt. On Linux/KVM: about
+  950 MB/s disk reads, 500 MB/s writes, 230 MB/s CD reads (PIO: about 20).
 
 Each core device also has a Python model of its logic in `tests/`.
 
 ## Device registry (the extension point)
 `bus_add_port(lo, hi, in_fn, out_fn, ctx)` claims an I/O port range. Unclaimed reads
 return all ones, unclaimed writes are ignored. String I/O (`rep ins/outs`) is handled
-in `io_string` (real mode and flat 32-bit without paging only). MMIO is not
-implemented; it needs WinHvEmulation (instruction decoding) and a similar
-`bus_add_mmio`. Firmware is likewise meant to be swappable: the built-in BIOS is
+in `io_string` (real mode and flat 32-bit without paging only).
+`bus_add_mmio(lo, hi, rd, wr, ctx)` does the same for guest-physical memory
+outside RAM. KVM decodes the guest's instruction itself; on Windows the WHP
+instruction emulator (WinHvEmulation) does, through callbacks in `vslop.c`.
+Unclaimed memory reads return all ones and the first few are reported. Firmware is likewise meant to be swappable: the built-in BIOS is
 stage 1; a real image (SeaBIOS, OVMF) maps at the top of 4 GB.
 
 ## Display and input
