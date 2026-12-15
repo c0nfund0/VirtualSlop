@@ -56,6 +56,7 @@ test: all
 	./tests/test_linux_boot.sh
 	./tests/test_vdi.sh
 	./tests/test_ahci.sh
+	./tests/test_usb.sh
 
 clean:
 	rm -rf $(B)

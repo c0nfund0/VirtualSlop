@@ -883,6 +883,15 @@ static char *unescape(const char *s, size_t *len)
         case 'x':
             if (p[1] && p[2]) { *o++ = (char)strtol((char[]){ p[1], p[2], 0 }, NULL, 16); p += 2; }
             break;
+        /* script commands, kept as a 0 byte + letter (+ text up to ';'):
+         * \U keys to the USB keyboard from here on, \S back to the usual
+         * place, \pX,Y,B[,W]; a USB tablet event (-usb) */
+        case 'U': case 'S': *o++ = 0; *o++ = *p; break;
+        case 'p':
+            *o++ = 0; *o++ = 'p';
+            while (p[1] && p[1] != ';') *o++ = *++p;
+            if (p[1]) *o++ = *++p;
+            break;
         default: *o++ = *p; break;
         }
     }
@@ -893,6 +902,25 @@ static char *unescape(const char *s, size_t *len)
 
 /* keys typed but not yet taken by the guest's keyboard controller */
 static int kbd_pending(void) { return kq_r != kq_w; }
+
+/* Script commands (see unescape()) at the current position: carry them out.
+ * Returns 1 if one was done. */
+static int g_keys_usb;   /* \U: scripted keys go to the USB keyboard */
+static int script_command(void)
+{
+    if (g_key_pos + 1 >= g_keys_len || g_keys[g_key_pos]) return 0;
+    char c = g_keys[g_key_pos + 1];
+    g_key_pos += 2;
+    if (c == 'U') g_keys_usb = 1;
+    else if (c == 'S') g_keys_usb = 0;
+    else if (c == 'p') {
+        int x = 0, y = 0, b = 0, w = 0;
+        sscanf(g_keys + g_key_pos, "%d,%d,%d,%d", &x, &y, &b, &w);
+        while (g_key_pos < g_keys_len && g_keys[g_key_pos++] != ';') { }
+        if (g_usb) usb_tablet_event(x, y, b, w);
+    }
+    return 1;
+}
 
 /* ------------------------------------------------------------- host poll
  * Runs between VM exits: BIOS timer tick, input, display, batch end test. */
@@ -935,10 +963,13 @@ static void serial_poll(uint64_t now)
     if (g_failon && has_any(g_failon, serial_has)) { g_failed = 1; ATOM_XCHG(&g_quit, 1); }
     if (g_waitfor && strstr(serial_log, g_waitfor)) g_waitfor = NULL;
     if (g_waitfor) quiet = 0;
-    if (g_key_pos < g_keys_len) {
-        if (!com1_rx_ready() && (!wait_quiet || quiet)) {
+    if (g_key_pos < g_keys_len && (!wait_quiet || quiet) && script_command()) {
+        t_change = now;
+    } else if (g_key_pos < g_keys_len) {
+        if (!com1_rx_ready() && !(g_keys_usb && usb_kbd_pending()) && (!wait_quiet || quiet)) {
             uint8_t c = (uint8_t)g_keys[g_key_pos++];
-            com1_push(c);
+            if (g_keys_usb) usb_kbd_keyword(key_from_char(c));
+            else com1_push(c);
             wait_quiet = (c == '\r' || c == '\n');
             t_change = now;
         }
@@ -967,10 +998,13 @@ static void host_poll(void)
     if (g_failon && has_any(g_failon, screen_has)) { g_failed = 1; ATOM_XCHG(&g_quit, 1); }
     if (g_waitfor && screen_has(g_waitfor)) g_waitfor = NULL;
     if (g_waitfor) quiet = 0;
-    if (g_key_pos < g_keys_len) {
-        if (buf_empty && (!wait_quiet || quiet)) {
+    if (g_key_pos < g_keys_len && (!wait_quiet || quiet) && script_command()) {
+        t_change = now;
+    } else if (g_key_pos < g_keys_len) {
+        if (buf_empty && !(g_keys_usb && usb_kbd_pending()) && (!wait_quiet || quiet)) {
             uint8_t c = (uint8_t)g_keys[g_key_pos++];
-            kbd_push(key_from_char(c));
+            if (g_keys_usb) usb_kbd_keyword(key_from_char(c));
+            else kbd_push(key_from_char(c));
             wait_quiet = (c == '\r' || c == '\n');  /* let a command run before typing on */
             t_change = now;
         }
@@ -1012,7 +1046,10 @@ static void usage(void)
          "            (the default with -bios); -ide: on the IDE controller (default otherwise)\n"
          "  -accel    hypervisor to use: kvm (the only one on Linux; whp on Windows)\n"
          "  -net user network card (Intel 82574L, e1000e) with user-mode NAT: the guest\n"
-         "            gets 10.0.2.15 by DHCP, 10.0.2.2 is this host; -net none: no card (default)");
+         "            gets 10.0.2.15 by DHCP, 10.0.2.2 is this host; -net none: no card (default)\n"
+         "  -usb      USB 3 (xHCI) controller with a USB tablet and keyboard; in -keys,\n"
+         "            \\U types on the USB keyboard, \\S back, \\pX,Y,B; moves the tablet\n"
+         "            to X,Y (0-32767) with buttons B");
 }
 
 int main(int argc, char **argv)
@@ -1058,6 +1095,7 @@ int main(int argc, char **argv)
             const char *m = argv[++i];
             if (!strcmp(m, "user")) g_net = 1; else if (!strcmp(m, "none")) g_net = 0; else die("-net: user or none");
         }
+        else if (!strcmp(a, "-usb")) g_usb = 1;
         else if (!strcmp(a, "-smp") && i + 1 < argc) {
             g_ncpu = atoi(argv[++i]);
             if (g_ncpu < 1 || g_ncpu > 64) die("-smp must be between 1 and 64");
