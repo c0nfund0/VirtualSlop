@@ -102,5 +102,15 @@ not a flag to flip. In order:
 - Test: Windows 11 installer's hardware check passes and setup proceeds past
   the TPM/Secure Boot gate.
 
+No custom code signing is needed anywhere in this: vmmin.exe itself is a
+plain user-mode EXE calling WHP (no kernel driver, same category as WSL2 or
+QEMU's whpx backend), Secure Boot validates the *guest's* boot chain using
+Microsoft's standard keys already in OVMF's default varstore (not anything
+vmmin produces), and Windows' own built-in `tpm.sys` talks to the emulated
+CRB device using the standard protocol without knowing or caring it's
+emulated. The only tangential signing topic is SmartScreen possibly flagging
+an unsigned `vmmin.exe` if it's ever distributed to other people - unrelated
+to any of the above, and not something this roadmap needs to solve for.
+
 ## Later
 Snapshots, shared folders, multi-vCPU, configuration file, disk formats (qcow2, vhdx).

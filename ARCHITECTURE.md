@@ -31,13 +31,40 @@ Any access outside RAM is an MMIO exit and currently stops the VM.
   image, set registers, start. There is no POST.
 
 ## Interrupts
-There is no PIC. `irq_vec(vector)` queues a vector; `inject()` delivers it with
-`WHvRegisterPendingInterruption` when RFLAGS.IF=1, no interrupt shadow and nothing
-pending, otherwise it asks for an interrupt-window exit. No EOI is needed.
+The actual interrupt-delivery path has no PIC in the loop: `irq_vec(vector)` queues
+a raw vector; `inject()` delivers it with `WHvRegisterPendingInterruption` when
+RFLAGS.IF=1, no interrupt shadow and nothing pending, otherwise it asks for an
+interrupt-window exit. No EOI is needed. A register-level 8259 PIC *has* been
+drafted since (see "Stage 2 modules" below) but is deliberately not wired into this
+path - guest code can program it, but it doesn't gate or generate anything real yet.
 Known uncertainty: a Halt exit may report RIP at or after the HLT; the Halt case has a
 workaround for the BIOS wait loop only. See WHP_VERIFY.md for two more open items
 found in a static review (a register name already changed, and a bitfield shift
 amount that's still unverified and would fail silently rather than at compile time).
+
+## Stage 2 modules (drafted, additive, register-level only)
+Four of five Stage 2 legacy device modules exist in `vmmin.c`, all registered from
+`legacy_devices_register()` (called once from `main()`, alongside `debugcon_register()`).
+Each is purely additive - new, previously-unclaimed I/O ports - so none of them can
+regress the BIOS-driven paths above, which remain untouched and still do the real
+work. None have been run on real hardware; each has a Python model
+(`test_pic_pit.py`, `test_cmos.py`, `test_i8042.py`, `test_uart.py`) checking its
+state machine instead. Full detail and exact gaps in ROADMAP.md Stage 2 - summary:
+- **PIC (8259)** at 20h/21h + A0h/A1h, **PIT (8254)** at 40h-43h, **port 61h** -
+  full init/command sequencing; PIT counters read real elapsed time from the host
+  clock. Not wired to interrupt delivery (see above).
+- **i8042** at 60h/64h - full controller protocol (self-test, command byte, output
+  port); the output port's reset bit is the one place this module does something
+  real, reusing the existing `g_reset` flag. Does not deliver real keystrokes -
+  BDA-based `kbd_push`/`kbd_get` above remains the only path that does.
+- **CMOS/RTC** at 70h/71h - 128-byte NVRAM, RTC fields read live from the host
+  clock, memory-size/equipment bytes mirror the BDA values `bios_init()` already
+  sets rather than being computed a second time.
+- **16550 UART (COM1)** at 3F8h-3FFh - the one module with a real, working side
+  effect: THR writes go straight to stderr, the same idea as the `debugcon`
+  example at port 0xE9.
+- **Not yet drafted**: ATA/ATAPI (left for its own pass, meaningfully bigger
+  scope) and the VGA register set.
 
 ## Device registry (the extension point)
 `bus_add_port(lo, hi, in_fn, out_fn, ctx)` claims an I/O port range. Unclaimed reads

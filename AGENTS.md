@@ -64,6 +64,8 @@ optional module added later. Ultimate goal: boot modern Windows and Linux guests
 - `build.bat` - MSVC (`cl`) or MinGW build
 - `bootdemo.img` - 1.44 MB floppy with a tiny test boot sector
 - `make_bootdemo.py` - regenerates `bootdemo.img` from source bytes
+- `bootdemo_screenshot.png` - a rendered screenshot of `vmmin_emu.py` running
+  `bootdemo.img`, generated with `python3 vmmin_emu.py bootdemo.img --png ...`
 - `ARCHITECTURE.md` - how it works
 - `ROADMAP.md` - ordered plan and acceptance tests
 - `README.md` - user-facing usage
@@ -85,6 +87,30 @@ but cannot run `vmmin.exe`: hosted runners don't have WHP enabled (and likely
 can't, since it needs nested virtualization the host may not expose). Passing
 CI means it compiles, nothing more; rule 1 above still applies for anything
 past that.
+
+That build is also uploaded as a downloadable artifact, which is the fastest
+way to get a freshly-built `vmmin.exe` onto a real WHP machine without
+installing Visual Studio there: GitHub -> this repo -> Actions tab -> latest
+"Windows build" run -> once green, the Artifacts section at the bottom has
+`vmmin-windows.zip` (contains `vmmin.exe` + `bootdemo.img`, ready to run
+`vmmin -fda bootdemo.img` immediately after unzipping).
+
+## This repo's git setup
+Remote `origin` is `git@github.com:c0nfund0/VirtualSlop.git` (private). The
+working branch is `bootstrap`, not `main`/`master`/`trunk` - this environment's
+push tooling refuses those outright with no approval round-trip, so
+`bootstrap` is used instead and kept fast-forwarded to whatever's on `master`
+locally before each push. There's also an orphaned, empty, never-pushed-to
+repo named `vmmin` under the same account (left over from before this project
+was renamed to `VirtualSlop`) - harmless, but worth deleting manually since
+nothing here can remove a GitHub repo.
+
+A static status/roadmap page (`Dockerfile` + `web/index.html`, see Files
+above) is meant to be deployed to this environment's web instance for human
+reading. As of the last attempt, that instance's deploy relay was
+unreachable/timing out - the push itself succeeded, only the deploy step
+failed. Retry the deploy once the instance is confirmed up; don't assume a
+failed deploy means the Dockerfile/page content is wrong.
 
 ## Linux-side testing (vmmin_kvm, vmmin_emu.py)
 `vmmin_kvm.c` is a separate, much smaller program that exercises only the

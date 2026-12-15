@@ -21,11 +21,18 @@ floppy-emulation)
 
 Not implemented
 
-No PIC, PIT, i8042, CMOS, VGA registers, ATA, serial, LAPIC/IOAPIC, PCI, ACPI.
-Real-mode programs that use only BIOS calls work. Anything that talks to
-hardware ports directly, and all protected-mode OSes (Linux, Windows), do not
-yet. Other graphics modes than 03h/13h are ignored. Unhandled MMIO stops the VM
-with a message.
+PIC, PIT, port 61h, i8042, CMOS/RTC, and a 16550 UART (COM1) have been
+drafted (register-level only - see ROADMAP.md Stage 2 and ARCHITECTURE.md),
+but none of them deliver real interrupts yet, and i8042 doesn't deliver real
+keystrokes either; the existing BIOS-driven paths still do the real work.
+VGA registers, ATA/ATAPI, LAPIC/IOAPIC, PCI, ACPI remain fully unimplemented.
+Real-mode programs that use only BIOS calls work. All protected-mode OSes
+(Linux, Windows) do not yet. Other graphics modes than 03h/13h are ignored.
+Unhandled MMIO stops the VM with a message.
+
+None of this - old or new - has been confirmed to compile or run on a real
+Windows/WHP machine. See "For whoever (or whichever agent) picks this up"
+below before trusting any of it.
 
 Build
 
@@ -45,16 +52,26 @@ F11 resets, F12 releases the mouse, click the window to capture it.
 
 Roadmap to modern guests
 
-1. Device modules via bus_add_port() (example: debug console on port 0xE9):
-PIC+PIT, i8042, CMOS, VGA registers, ATA/ATAPI
-2. MMIO + instruction decoding (WinHvEmulation), LAPIC/IOAPIC (WHP can emulate
-the LAPIC)
-3. Replace the built-in BIOS with a real firmware image (SeaBIOS, then OVMF for
-UEFI), PCI bus, ACPI tables
-4. virtio-blk / virtio-net, GPU framebuffer
+See ROADMAP.md for the full, current, staged plan with acceptance tests and
+drafted-vs-done status for each item - this section used to duplicate it in
+short form, which just went stale; don't maintain two copies.
 
-Notes for whoever picks this up
+For whoever (or whichever agent) picks this up
 
+Start with AGENTS.md, not this file - it's the actual entry point (working
+rules, current state, full file index) and is kept current every session.
+In short, in reading order:
+
+1. AGENTS.md - working rules, current state, file index, and this repo's
+   git/CI/deploy setup
+2. ROADMAP.md - the staged plan; what's drafted, what's untouched
+3. ARCHITECTURE.md - how the code is organized and known uncertainties
+4. WHP_VERIFY.md - exact WHP API items to check first when you finally get
+   a real compiler on this
+5. QUESTIONS.md - open decisions that need a judgment call, not something
+   derivable from the code
+
+Specific code notes:
 • Core loop and exit handling: vcpu_thread, handle_io.
 • BIOS calls are trapped by a stub per interrupt vector at F000:0100+n*8
 (out 0xE0,al ; iret); the vector is derived from RIP. INT 16h blocks with an
@@ -63,4 +80,4 @@ in-guest sti; hlt; retry loop; keys and mouse wake it with injected vector 7Fh.
 interrupt-window notification. A "halt" exit does not tell us whether RIP is
 before or after the HLT; there is a workaround in the Halt case.
 • WHP register/enum names were written from memory; if the compiler complains
-about one, check WinHvPlatformDefs.h.
+about one, check WinHvPlatformDefs.h (and WHP_VERIFY.md first).
