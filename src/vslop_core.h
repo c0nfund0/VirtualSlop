@@ -601,8 +601,10 @@ static uint8_t kbd_modifier(uint16_t key)
     if (c >= 1 && c <= 26 && sc != 0x0E && sc != 0x0F && sc != 0x1C) return 0x1D;  /* Ctrl, not BS/Tab/Enter */
     return 0;
 }
+static int usb_kbd_take(uint16_t key);   /* dev_xhci.h */
 static void kbd_push(uint16_t key)
 {
+    if (usb_kbd_take(key)) return;           /* the guest is reading the USB keyboard */
     uint8_t sc = H8(key), mod = kbd_modifier(key);
     LOCK();
     if (kq_w - kq_r <= 124) {
@@ -836,6 +838,8 @@ static void ioapic_register(void); /* dev_ioapic.h */
 
 /* Call after the disk images are opened: the IDE controller attaches them. */
 static void fwcfg_register(void);
+static void xhci_register(void);   /* dev_xhci.h, with -usb */
+static int g_usb;                  /* -usb: xHCI controller with a USB tablet and keyboard */
 static void legacy_devices_register(void)
 {
     pic_register(&pic_m, 0x20);
@@ -850,6 +854,7 @@ static void legacy_devices_register(void)
     crtc_register();
     ioapic_register();
     fwcfg_register();   /* only with -bios */
+    if (g_usb) xhci_register();
 }
 
 /* ------------------------------------------------------------- registers */
@@ -1343,6 +1348,8 @@ static void int13(Regs *r)
 #include "dev_ioapic.h"
 #include "dev_acpi.h"
 #include "dev_fwcfg.h"
+#include "usb_hid.h"
+#include "dev_xhci.h"
 
 /* ------------------------------------------------------------------ boot */
 /* Equipment word (BDA 40:10, also what INT 11h returns) and the CMOS bytes
@@ -1519,6 +1526,7 @@ static void machine_poll(void)
     com_irq();
     i8042_fill();
     mouse_poll();
+    xhci_poll();
 }
 
 static int bios_call(Regs *r, int vec)

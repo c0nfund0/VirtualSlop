@@ -790,8 +790,45 @@ static void update_shift(void)
     wr8(0x417, f);
 }
 
+/* -usb: while the guest reads the USB tablet, the pointer is not captured:
+ * its position in the window goes to the guest as absolute coordinates. */
+static int tab_btn;
+static void tablet_send(HWND h, LPARAM l, int wheel)
+{
+    RECT rc;
+    GetClientRect(h, &rc);
+    int x = (short)LOWORD(l), y = (short)HIWORD(l);
+    int cw = rc.right > 1 ? rc.right - 1 : 1, ch = rc.bottom > 1 ? rc.bottom - 1 : 1;
+    usb_tablet_event((int)((int64_t)x * 32767 / cw), (int)((int64_t)y * 32767 / ch), tab_btn, wheel);
+}
+
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
+    /* -usb: keys go to the USB keyboard while the guest reads it, as make and
+     * break scan codes (F11 and F12 stay the window's own) */
+    if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN || m == WM_KEYUP || m == WM_SYSKEYUP) &&
+        w != VK_F11 && w != VK_F12 && usb_kbd_active()) {
+        if (m == WM_SYSKEYDOWN && w == VK_F4) return DefWindowProcA(h, m, w, l);
+        usb_kbd_scan((uint8_t)((l >> 16) & 0xFF), (int)((l >> 24) & 1), m == WM_KEYDOWN || m == WM_SYSKEYDOWN);
+        return 0;
+    }
+    if ((m == WM_CHAR || m == WM_SYSCHAR) && usb_kbd_active()) return 0;
+    if (!mouse_cap && usb_tablet_active()) {
+        switch (m) {
+        case WM_LBUTTONDOWN: tab_btn |= 1; SetCapture(h); tablet_send(h, l, 0); return 0;
+        case WM_RBUTTONDOWN: tab_btn |= 2; SetCapture(h); tablet_send(h, l, 0); return 0;
+        case WM_MBUTTONDOWN: tab_btn |= 4; SetCapture(h); tablet_send(h, l, 0); return 0;
+        case WM_LBUTTONUP: tab_btn &= ~1; if (!tab_btn) ReleaseCapture(); tablet_send(h, l, 0); return 0;
+        case WM_RBUTTONUP: tab_btn &= ~2; if (!tab_btn) ReleaseCapture(); tablet_send(h, l, 0); return 0;
+        case WM_MBUTTONUP: tab_btn &= ~4; if (!tab_btn) ReleaseCapture(); tablet_send(h, l, 0); return 0;
+        case WM_MOUSEMOVE: tablet_send(h, l, 0); return 0;
+        case WM_MOUSEWHEEL: {
+            POINT p = { (short)LOWORD(l), (short)HIWORD(l) };   /* screen coordinates here */
+            ScreenToClient(h, &p);
+            tablet_send(h, MAKELPARAM(p.x, p.y), GET_WHEEL_DELTA_WPARAM(w) / WHEEL_DELTA);
+            return 0; }
+        }
+    }
     switch (m) {
     case WM_PAINT: { PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); render(dc); EndPaint(h, &ps); return 0; }
     case WM_ERASEBKGND: return 1;
@@ -872,6 +909,8 @@ static void usage(void)
          "  -smp N   N virtual CPUs (default 1; needs the APIC)\n"
          "  -bios F  start firmware image F (e.g. OVMF.fd, UEFI) instead of the built-in BIOS\n"
          "  -accel   hypervisor to use: whp (the only one on Windows; kvm on Linux)\n"
+         "  -usb     USB 3 (xHCI) controller with a USB tablet and keyboard: once the\n"
+         "           guest drives them, the pointer follows the host's, no capture\n"
          "  F11 = reset, F12 = release mouse, click window = capture mouse");
 }
 
@@ -929,6 +968,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-boot") && i + 1 < argc) boot_order = argv[++i];
         else if (!strcmp(argv[i], "-nofast")) g_bios_fast = 0;
         else if (!strcmp(argv[i], "-noapic")) g_noapic = 1;
+        else if (!strcmp(argv[i], "-usb")) g_usb = 1;
         else if (!strcmp(argv[i], "-smp") && i + 1 < argc) {
             g_ncpu = atoi(argv[++i]);
             if (g_ncpu < 1 || g_ncpu > 64) die("-smp must be between 1 and 64");
