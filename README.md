@@ -22,17 +22,21 @@ developed and tested.
 
 Early. What has actually been run, as of 2026-12-15:
 
-| Guest                                   | Windows (WHP)      | Linux (KVM) |
-|-----------------------------------------|--------------------|-------------|
-| Test boot image (`tests/bootdemo.img`)  | works              | works       |
-| FreeDOS from floppy, to a prompt        | works              | works       |
-| Benchmark image (`bench/`)              | works              | works       |
-| Linux kernel to a shell, serial console | written, never run | works       |
-| Hard disk boot, ISO boot, mouse, mode 13h graphics | not demonstrated | not demonstrated |
+| Guest                                          | Windows (WHP)      | Linux (KVM) |
+|------------------------------------------------|--------------------|-------------|
+| Test boot image (`tests/bootdemo.img`)         | works              | works       |
+| FreeDOS from floppy, to a prompt               | works              | works       |
+| Benchmark image (`bench/`)                     | works              | works       |
+| Linux kernel started directly, serial console  | written, never run | works       |
+| Linux from an ISO through the BIOS, VGA console, IDE disk and CD | written, never run | works, with a caveat below |
+| Hard disk boot, mouse, mode 13h graphics       | not demonstrated   | not demonstrated |
 
 The Windows results are single manual sessions reported by the project owner.
-There is no disk or network for Linux guests yet, and nothing here can install
-or run Windows. [docs/ROADMAP.md](docs/ROADMAP.md) has the plan.
+Caveat: on the development machine, itself a VirtualBox guest, Linux guests
+that load kernel modules crash intermittently because of VirtualBox's nested
+virtualization (QEMU crashes there the same way), so the full ISO boot is
+verified in CI. There is no network yet, and nothing here can install or run
+Windows. [docs/ROADMAP.md](docs/ROADMAP.md) has the plan.
 
 ## Quick start
 
@@ -138,7 +142,7 @@ no hypervisor, so a green build means it compiles, not that it runs.
 - [bench/README.md](bench/README.md) - benchmark method and results
 - [AGENTS.md](AGENTS.md) - working rules and current state, for whoever (or
   whichever agent) continues the work
-- `docs/index.html` - the project website (not published yet)
+- [Project website](https://c0nfund0.github.io/VirtualSlop/) (source in `docs/`)
 
 ## License
 

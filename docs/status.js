@@ -53,10 +53,10 @@ window.VSLOP_STATUS = {
   /* ---- the one-paragraph truth, shown at the top of the Overview page ---- */
   headline: {
     status: "in-progress",
-    title: "vslop boots FreeDOS on Windows, and Linux on its KVM build.",
-    detail: "On Windows with the Hypervisor Platform enabled, the project owner has booted the test image and FreeDOS and run the benchmark (manual sessions, 2026-12-15). The machine itself - built-in BIOS, devices, boot logic - is shared with a Linux/KVM build, where a stock Linux kernel now also boots to a shell on a serial console. That Linux path has not been run on Windows yet. Still missing: a disk or network for Linux guests, booting DOS from hard disk or ISO, and everything a Windows guest needs.",
+    title: "vslop boots FreeDOS on Windows, and Linux with an IDE disk and CD on its KVM build.",
+    detail: "On Windows with the Hypervisor Platform enabled, the project owner has booted the test image and FreeDOS and run the benchmark (manual sessions, 2026-12-15). The machine itself - built-in BIOS, devices, boot logic - is shared with a Linux/KVM build. There a stock Linux kernel boots to a shell, either directly or from Alpine's ISO through the built-in BIOS, and Linux's own IDE driver reads and writes the virtual hard disk and mounts the virtual CD. None of the Linux work has been run on Windows yet. Still missing: network, APIC and ACPI, booting DOS from hard disk, and everything a Windows guest needs.",
     currentStage: "L",
-    nextStep: "Run the direct Linux boot (`vslop -kernel`) on Windows: it works on Linux/KVM and its Windows side has never run. Then a disk for Linux guests, and FreeDOS from hard disk and ISO."
+    nextStep: "Run the Linux work on Windows: `vslop -kernel` and the Alpine ISO, and re-check FreeDOS now that its keyboard goes through the emulated keyboard controller. Then FreeDOS from hard disk."
   },
 
   /* ---- "what has actually been run" ---------------------------------------
@@ -134,6 +134,20 @@ window.VSLOP_STATUS = {
       where: "Linux + KVM",
       status: "passed", date: "2026-12-15",
       note: "`tests/test_linux_boot.sh`: Alpine Linux's 6.6 \"virt\" kernel, loaded directly with a BusyBox initramfs, boots to a shell on the serial console, runs a typed command, shows timer and serial interrupts arriving through the PIC, and powers off. No BIOS, disk, network or display is involved. The kernel's CPU-clock calibration against the PIT is rejected on some runs on the development machine, which is itself a virtual machine; the kernel then uses a coarser clock."
+    },
+    {
+      id: "lin-ide", target: false,
+      what: "Linux's IDE driver (`ata_piix`) on vslop's PCI IDE controller: hard disk and CD",
+      where: "Linux + KVM",
+      status: "passed", date: "2026-12-15",
+      note: "Alpine's 6.6 kernel finds the disk (ATA, LBA48) and the CD (ATAPI), mounts the CD and lists the ISO's files, reads the disk and writes 1 MB to it; afterwards a checksum of the whole disk taken in the guest matches the image file on the host. PIO only. Loading the needed kernel modules often crashes on the development machine; see open issues."
+    },
+    {
+      id: "lin-iso", target: false,
+      what: "Alpine Linux ISO through the built-in BIOS to a login (`tests/test_iso_boot.sh`)",
+      where: "Linux + KVM",
+      status: "in-progress", date: "2026-12-15",
+      note: "ISOLINUX runs on the built-in BIOS, loads the kernel and initramfs over INT 13h, and the kernel starts and runs its init. On the development machine every run then crashes while loading kernel modules, which QEMU does there too (nested virtualization in VirtualBox; see open issues). The full test runs in CI on a real KVM host."
     },
     {
       id: "win-linux", target: true,
@@ -241,18 +255,18 @@ window.VSLOP_STATUS = {
       id: "2", title: "Legacy device modules",
       status: "in-progress",
       summary: "Emulate the classic PC chipset as optional modules that register I/O port ranges with `bus_add_port()`.",
-      note: "Started early, on purpose. The interrupt controller, timer, clock and serial port now work for a directly booted Linux kernel on Linux/KVM (see Stage L); on Windows only serial output has been seen working. The keyboard controller delivers no real keys, and there is no disk controller or VGA register set yet.",
+      note: "Started early, on purpose. On Linux/KVM every module here works with Linux, and the PIC is the only interrupt path for every guest, DOS included. On Windows only serial output has been seen working.",
       items: [
         { id: "2.pic", title: "PIC (8259) + PIT (8254) + port 61h", status: "drafted",
-          note: "Delivers real interrupts for a directly booted Linux kernel (seen working on Linux/KVM, 2026-12-15: timer on IRQ0, serial on IRQ4, the kernel times the CPU against counter 2). Guests on the built-in BIOS still get interrupts from the older fixed-vector path, not from the PIC. Not yet run on Windows. Logic also checked against a Python model (`tests/test_pic_pit.py`)." },
+          note: "The only interrupt path, for every guest (Linux/KVM, 2026-12-15): the built-in BIOS programs it like a PC BIOS and FreeDOS and Linux both run on it. Not yet run on Windows. Model: `tests/test_pic_pit.py`." },
         { id: "2.i8042", title: "i8042 keyboard/mouse controller (ports 60h/64h)", status: "drafted",
-          note: "Linux probes it without complaint and its reset pulse resets the machine. Controller protocol only (self-test, command byte, output port). Does not deliver real keystrokes - a guest reading scan codes from port 60h gets ACKs, never key data. The reset-line bit is wired to the existing reset flag. Model: `tests/test_i8042.py`." },
+          note: "Keys arrive as scan codes on IRQ1: DOS gets them through the BIOS's INT 09h handler, Linux directly (Linux/KVM, 2026-12-15). Keyboard and mouse answer the probing commands drivers send. No mouse movement through it yet, no extended keys. Model: `tests/test_i8042.py`." },
         { id: "2.cmos", title: "CMOS/RTC (ports 70h/71h)", status: "drafted",
           note: "A Linux guest sets its clock from it (Linux/KVM), two hours off because it reports local time where Linux expects UTC. 128-byte NVRAM; date and time read live from the host clock; BCD/binary and 12h/24h honoured; memory-size bytes mirror the BIOS data area. Model: `tests/test_cmos.py`." },
-        { id: "2.vga", title: "VGA register set (CRTC cursor, 3DAh retrace, DAC ports)", status: "not-started",
-          note: "Today the display is driven only through INT 10h and direct writes to video memory." },
-        { id: "2.ata", title: "ATA/ATAPI primary channel (PIO) for hard disk and CD", status: "not-started",
-          note: "The largest remaining piece of this stage. Needs string I/O, and probably instruction emulation for 32-bit guests with paging." },
+        { id: "2.vga", title: "VGA register set (CRTC cursor, 3DAh retrace, DAC ports)", status: "in-progress",
+          note: "The CRT controller's display start and cursor work (Linux's text console scrolls with them), and 3DAh toggles. DAC ports and the rest not started." },
+        { id: "2.ata", title: "IDE controller on PCI: ATA hard disk and ATAPI CD (PIO)", status: "drafted",
+          note: "`src/dev_pci.h` and `src/dev_ata.h`. Linux's `ata_piix` driver finds both drives, reads and writes the disk, mounts the CD (Linux/KVM, 2026-12-15). PIO only, no DMA; writes are slow, about 0.4 MB/s. Not run on Windows." },
         { id: "2.uart", title: "16550 UART, COM1 (ports 3F8h-3FFh)", status: "drafted",
           note: "Works both ways on Linux/KVM (2026-12-15): it is the console of a directly booted Linux kernel, with receive and transmit interrupts. Transmit also seen working on Windows (benchmark output). Receive and interrupts not yet run on Windows. Model: `tests/test_uart.py`." }
       ],
@@ -337,6 +351,19 @@ window.VSLOP_STATUS = {
       ]
     },
     {
+      id: "N", title: "Nested virtualization",
+      status: "not-started",
+      summary: "A guest can run its own hypervisor: KVM in a Linux guest, WSL2 or Hyper-V in a Windows guest. What VirtualBox gets wrong.",
+      note: "Owner's requirement (2026-12-15). On the development setup, KVM inside a VirtualBox guest corrupts its own guests' memory while they load kernel modules. vslop must not. Comes after Linux guests have storage and modules.",
+      items: [
+        { id: "N.whp", title: "WHP: enable `WHvPartitionPropertyCodeNestedVirtualization`; KVM: leave VMX/SVM visible", status: "not-started", note: "" }
+      ],
+      tests: [
+        { text: "Inside a vslop Linux guest, QEMU with KVM boots a module-heavy Linux (the Alpine ISO) repeatedly with no crashes, matching QEMU in software mode",
+          status: "not-run", note: "" }
+      ]
+    },
+    {
       id: "later", title: "Later",
       status: "not-started",
       summary: "Useful, but not on the path to a first modern boot.",
@@ -354,6 +381,9 @@ window.VSLOP_STATUS = {
 
   /* ---- open issues and known risks ---------------------------------------- */
   issues: [
+    { title: "Linux guests crash while loading kernel modules on the development machine",
+      status: "open", source: "QUESTIONS.md 11",
+      note: "The development machine is a VirtualBox guest, and KVM inside it corrupts guest memory intermittently while the kernel loads modules. QEMU with KVM crashes there the same way; QEMU in software mode never does. A VirtualBox nested-virtualization fault, not a vslop bug, but it means module-heavy Linux tests run in CI. It is also why nested virtualization is on the roadmap." },
     { title: "FreeDOS FDISK refuses to partition a vslop hard disk",
       status: "open", source: "KVM run, 2026-12-15",
       note: "`fdisk /auto 1` on a blank 64 MB image stops with 'The FLAG_SECTOR value in the fdisk.ini file is out of range'. The INT 13h geometry answers look correct in the BIOS trace (130 cylinders, 16 heads, 63 sectors). Not yet compared against the same floppy under QEMU, so it is unknown whether this is a vslop BIOS problem or that disk's fdisk.ini." },
@@ -377,7 +407,7 @@ window.VSLOP_STATUS = {
       note: "Now spelled `WHvX64RegisterDeliverabilityNotifications`, which compiles against MinGW-w64. The MSVC build in CI accepts it too." },
     { title: "RIP after a Halt exit",
       status: "open", source: "ARCHITECTURE.md",
-      note: "It is not known whether WHP reports RIP at or after the HLT. The Halt case has a workaround that covers the BIOS wait loop only." },
+      note: "It is not known whether WHP reports RIP at or after the HLT. The halt handler checks the instruction RIP points to, for every guest." },
     { title: "Mouse callback calling convention (`int74()`)",
       status: "open", source: "QUESTIONS.md 3",
       note: "The packet is pushed on the guest stack and the registers are left alone. Whether real INT 15h/AX=C207h handlers expect that is unverified. Not exercised by `bootdemo.img`." },

@@ -96,15 +96,20 @@ Written but never run on Windows (everything since the fast path):
 Not demonstrated anywhere: hard disk boot, ISO boot, the mouse, mode 13h,
 string I/O on WHP (`io_string()`).
 
-Device status in one line each:
-- PIC, PIT, port 61h: real interrupt delivery for a directly booted kernel
-  (`g_pic_live`). BIOS guests still get interrupts from the older fixed-vector
-  queue (`irq_vec()`), not from the PIC.
+Device status in one line each (Linux/KVM):
+- PIC, PIT, port 61h: the only interrupt path, for every guest.
+- i8042: keys arrive as scan codes on IRQ1 (DOS via INT 09h, and Linux);
+  no mouse movement through it yet.
 - COM1: transmit, receive and interrupts.
 - CMOS/RTC: works for Linux; reports host local time (docs/QUESTIONS.md 9).
-- i8042: controller protocol only, no real keystrokes; reset pulse works.
-- Not written: ATA/ATAPI, VGA registers, APIC, PCI, ACPI, any disk or network
-  a protected-mode OS could use.
+- VGA CRT controller: display start and cursor (Linux text console).
+- PCI config space with i440FX/PIIX3 and a PIIX3 IDE controller
+  (`src/dev_pci.h`); ATA disk + ATAPI CD on it (`src/dev_ata.h`), PIO only.
+- Not written: APIC, ACPI, memory-mapped I/O, network, DMA.
+
+Linux guests that load kernel modules crash intermittently on this
+development machine because of nested KVM under VirtualBox (QUESTIONS.md
+11), so module-heavy Linux tests run in CI (`tests/test_iso_boot.sh`).
 
 Roadmap position: Stage 0 passed, Stage 1 (DOS from hard disk and ISO) is
 open, and "Stage L" (Linux by direct kernel boot) was done ahead of Stages 2-3
@@ -130,6 +135,10 @@ docs/ROADMAP.md.
 - `tests/test_linux_boot.sh` - boots a real Linux kernel to a shell (needs
   `/dev/kvm` and a static busybox; downloads Alpine's kernel into `build/`
   once); `tests/make_initrd.py` builds its initramfs
+- `tests/test_iso_boot.sh` - boots Alpine's ISO through the BIOS to a login
+  and a shell (CI only, see above; downloads 64 MB into `build/`)
+- `src/dev_pci.h`, `src/dev_ata.h` - PCI configuration space and the IDE
+  controller, included by `vslop_core.h`
 - `tests/test_pic_pit.py`, `test_cmos.py`, `test_i8042.py`, `test_uart.py` -
   Python models of device logic. They check the design is self-consistent;
   they do not run the C code
@@ -144,7 +153,8 @@ docs/ROADMAP.md.
   `docs/WHP_VERIFY.md` - design, plan, open questions, settled WHP API checks
 - `docs/*.html`, `docs/assets/`, `docs/status.js` - the project website for
   GitHub Pages. Every status shown there comes from `docs/status.js`; edit
-  that one file when the state changes. Not published yet
+  that one file when the state changes. Published with GitHub Pages from
+  `docs/` on `bootstrap`: https://c0nfund0.github.io/VirtualSlop/
 - `.github/workflows/` - `linux-tests.yml` and `windows-build.yml`
 
 ## Build and run
@@ -167,7 +177,7 @@ Linux:
     python3 tools/vslop_emu.py tests/bootdemo.img      # no hypervisor needed; boot sector only
 
 ## Git setup
-Remote `origin` is the private GitHub repository `c0nfund0/VirtualSlop`. The
+Remote `origin` is the public GitHub repository (public since 2026-12-15) `c0nfund0/VirtualSlop`. The
 working branch is `bootstrap`, not `main`/`master`: this environment's push
 tooling refuses those. Commit and push only when the owner asks. There is also
 an orphaned, empty repo named `vmmin` under the same account, left over from
