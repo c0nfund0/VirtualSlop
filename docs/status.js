@@ -56,7 +56,7 @@ window.VSLOP_STATUS = {
     title: "vslop boots FreeDOS on Windows, and Linux with an IDE disk and CD on its KVM build.",
     detail: "On Windows with the Hypervisor Platform enabled, the project owner has booted the test image and FreeDOS and run the benchmark (manual sessions, 2026-12-15). The machine itself - built-in BIOS, devices, boot logic - is shared with a Linux/KVM build. There a stock Linux kernel boots to a shell, either directly or from Alpine's ISO through the built-in BIOS, and Linux's own IDE driver reads and writes the virtual hard disk and mounts the virtual CD. None of the Linux work has been run on Windows yet. Still missing: network, APIC and ACPI, booting DOS from hard disk, and everything a Windows guest needs.",
     currentStage: "L",
-    nextStep: "Run the Linux work on Windows: `vslop -kernel` and the Alpine ISO, and re-check FreeDOS now that its keyboard goes through the emulated keyboard controller. Then FreeDOS from hard disk."
+    nextStep: "Current focus: the path to Windows 11 - memory-mapped devices (done on KVM), APIC interrupts, two CPUs, UEFI firmware (OVMF) with ACPI tables, an AHCI disk and a framebuffer display, then a first Windows 11 boot with setup's TPM/Secure Boot bypasses, then a real TPM 2.0. Windows testing happens on the owner's machine."
   },
 
   /* ---- "what has actually been run" ---------------------------------------
@@ -145,9 +145,9 @@ window.VSLOP_STATUS = {
     {
       id: "lin-iso", target: false,
       what: "Alpine Linux ISO through the built-in BIOS to a login (`tests/test_iso_boot.sh`)",
-      where: "Linux + KVM",
-      status: "in-progress", date: "2026-12-15",
-      note: "ISOLINUX runs on the built-in BIOS, loads the kernel and initramfs over INT 13h, and the kernel starts and runs its init. On the development machine every run then crashes while loading kernel modules, which QEMU does there too (nested virtualization in VirtualBox; see open issues). The full test runs in CI on a real KVM host."
+      where: "Linux + KVM (CI)",
+      status: "passed", date: "2026-12-15",
+      note: "Passes in CI on a real KVM host: ISOLINUX on the built-in BIOS, the kernel boots from the CD over IDE, loads its modules, reaches the login prompt on the VGA console; the test logs in with the keyboard and runs commands. On the development machine module loads crash instead (nested virtualization in VirtualBox; see open issues)."
     },
     {
       id: "win-linux", target: true,
@@ -235,7 +235,7 @@ window.VSLOP_STATUS = {
         { id: "1.floppy", title: "Boot from a floppy image", status: "in-progress",
           note: "FreeDOS boots under Linux/KVM and, owner-reported, on Windows. Geometry is guessed from file size. The floppy parameter table is fixed at 1.44 MB regardless of the image." },
         { id: "1.hdd", title: "Boot from a raw hard disk image", status: "drafted",
-          note: "Under KVM, FreeDOS sees the disk (INT 13h 08h/41h/48h/42h answered) but FDISK refused to partition it, so no disk boot yet - see open issues. INT 13h CHS plus LBA extensions (41h-48h). Synthetic geometry: 16 heads, 63 sectors, at most 1024 cylinders." },
+          note: "FreeDOS FDISK now partitions a vslop disk (Linux/KVM, 2026-12-15, after a BIOS fix); formatting and booting from it not yet tried. Set aside for the Windows 11 path. INT 13h CHS plus LBA extensions (41h-48h). Synthetic geometry: 16 heads, 63 sectors, at most 1024 cylinders." },
         { id: "1.cd", title: "Boot from an ISO (El Torito)", status: "drafted",
           note: "No-emulation and floppy-emulation boot are written. Hard-disk-emulation boot is not supported." },
         { id: "1.video", title: "80x25 text mode and VGA mode 13h in the window", status: "drafted",
@@ -300,8 +300,8 @@ window.VSLOP_STATUS = {
       summary: "Everything a 32-bit or 64-bit kernel expects once it stops calling the BIOS: memory-mapped I/O, the APIC interrupt architecture, and real firmware.",
       note: "",
       items: [
-        { id: "3.mmio", title: "MMIO dispatch with WinHvEmulation; `bus_add_mmio`", status: "not-started",
-          note: "Today any access outside RAM stops the VM with a message." },
+        { id: "3.mmio", title: "MMIO dispatch with WinHvEmulation; `bus_add_mmio`", status: "drafted",
+          note: "Works on Linux/KVM (2026-12-15): a Linux guest's reads and writes outside RAM reach the device bus. The Windows side uses Microsoft's instruction emulator; compiles, not run." },
         { id: "3.lapic", title: "Local APIC (WHP `LocalApicEmulationMode`)", status: "not-started", note: "" },
         { id: "3.ioapic", title: "I/O APIC", status: "not-started", note: "" },
         { id: "3.seabios", title: "Replace the built-in BIOS with SeaBIOS", status: "not-started",
@@ -384,9 +384,9 @@ window.VSLOP_STATUS = {
     { title: "Linux guests crash while loading kernel modules on the development machine",
       status: "open", source: "QUESTIONS.md 11",
       note: "The development machine is a VirtualBox guest, and KVM inside it corrupts guest memory intermittently while the kernel loads modules. QEMU with KVM crashes there the same way; QEMU in software mode never does. A VirtualBox nested-virtualization fault, not a vslop bug, but it means module-heavy Linux tests run in CI. It is also why nested virtualization is on the roadmap." },
-    { title: "FreeDOS FDISK refuses to partition a vslop hard disk",
-      status: "open", source: "KVM run, 2026-12-15",
-      note: "`fdisk /auto 1` on a blank 64 MB image stops with 'The FLAG_SECTOR value in the fdisk.ini file is out of range'. The INT 13h geometry answers look correct in the BIOS trace (130 cylinders, 16 heads, 63 sectors). Not yet compared against the same floppy under QEMU, so it is unknown whether this is a vslop BIOS problem or that disk's fdisk.ini." },
+    { title: "FreeDOS FDISK refused to partition a vslop hard disk",
+      status: "resolved", source: "KVM run, 2026-12-15",
+      note: "Fixed: the BIOS's INT 13h AH=08h cleared ES:DI for hard disks, and FDISK keeps a variable in DI. Original report: `fdisk /auto 1` on a blank 64 MB image stops with 'The FLAG_SECTOR value in the fdisk.ini file is out of range'. The INT 13h geometry answers look correct in the BIOS trace (130 cylinders, 16 heads, 63 sectors). Not yet compared against the same floppy under QEMU, so it is unknown whether this is a vslop BIOS problem or that disk's fdisk.ini." },
     { title: "FreeDOS MEM reports 128K conventional memory",
       status: "open", source: "KVM run, 2026-12-15",
       note: "QEMU with the same floppy reports 639K. Programs still get the full 500K, and MEM 1.12's changelog describes a similar misreport on 'some machines' fixed by a rebuild, so this looks like a MEM 1.11 quirk - but what about vslop's BIOS triggers it was not found. It is not the BDA memory word, INT 12h, the E820 map or the RAM size." },
