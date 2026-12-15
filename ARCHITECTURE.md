@@ -35,7 +35,9 @@ There is no PIC. `irq_vec(vector)` queues a vector; `inject()` delivers it with
 `WHvRegisterPendingInterruption` when RFLAGS.IF=1, no interrupt shadow and nothing
 pending, otherwise it asks for an interrupt-window exit. No EOI is needed.
 Known uncertainty: a Halt exit may report RIP at or after the HLT; the Halt case has a
-workaround for the BIOS wait loop only.
+workaround for the BIOS wait loop only. See WHP_VERIFY.md for two more open items
+found in a static review (a register name already changed, and a bitfield shift
+amount that's still unverified and would fail silently rather than at compile time).
 
 ## Device registry (the extension point)
 `bus_add_port(lo, hi, in_fn, out_fn, ctx)` claims an I/O port range. Unclaimed reads
@@ -54,9 +56,21 @@ stage 1; a real image (SeaBIOS, OVMF) maps at the top of 4 GB.
 - Mouse: click to capture, relative deltas by re-centring the cursor. Packets are
   PS/2 3-byte style, delivered to the guest handler registered with INT 15h/C2/07.
   F12 releases, F11 resets.
+  Known uncertainty: `int74()` jumps into the registered handler with the mouse
+  packet (status/X/Y) pushed onto the stack and never sets AX/BX/CX/DX. Whether
+  the real INT 15h/AX=C207h convention expects the packet in registers or on the
+  stack (and in what order) is unverified - see QUESTIONS.md. Not exercised by
+  `bootdemo.img`, so it doesn't block Stage 0.
 
 ## Disks
 Raw image files via Win32 file APIs. HDD CHS geometry is synthetic (16 heads, 63
 sectors, capped at 1024 cylinders). Floppy geometry is guessed from file size. CD uses
 2048-byte sectors on drive E0h; El Torito no-emulation and floppy emulation are
 supported, hard-disk emulation is not.
+Known limitation: the floppy disk parameter table written by `bios_init()`
+(`fdt`, at F000:0B00) is a fixed 1.44 MB/18-sectors-per-track table regardless of
+the actual mounted floppy image's geometry; only `fd.type` (returned in BL by
+INT 13h AH=08h) varies per image. A 360K/720K/2.88M floppy would report the wrong
+sectors-per-track to any code that reads the table directly instead of trusting
+CH/CL/DH from AH=08h. Low priority: doesn't affect `bootdemo.img`, and most guest
+code trusts the register values over the table.

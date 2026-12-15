@@ -1,0 +1,31 @@
+name: Linux tests
+
+# This only exercises the Linux-side test tooling (vmmin_kvm.c, vmmin_emu.py)
+# against bootdemo.img. It says nothing about whether vmmin.c itself builds
+# or runs - that requires a Windows machine with WHP enabled; see AGENTS.md
+# rule 1 and QUESTIONS.md item 1.
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  linux-harnesses:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile vmmin_kvm.c
+        run: gcc -O2 -Wall -Wextra -o vmmin_kvm vmmin_kvm.c
+
+      - name: Software emulator test (authoritative - no hardware virt needed)
+        run: python3 vmmin_emu.py bootdemo.img
+
+      - name: KVM harness test (best-effort - some runners don't expose /dev/kvm)
+        run: |
+          if [ -e /dev/kvm ]; then
+            ./vmmin_kvm bootdemo.img
+          else
+            echo "/dev/kvm not available on this runner, skipping"
+          fi
+        continue-on-error: true

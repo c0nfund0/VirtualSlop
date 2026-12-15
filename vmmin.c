@@ -207,7 +207,11 @@ static void inject(void)
         pvv.Reg64 = 1ULL | ((uint64_t)vec << 16);
         CHECK(WHvSetVirtualProcessorRegisters(g_part, 0, &pn, 1, &pvv));
     } else {
-        WHV_REGISTER_NAME dn = WHvX64RegisterDeliverabilityNotifications;
+        /* No X64 prefix: this is one of the partition-wide interrupt/event
+         * registers, like WHvRegisterInterruptState and
+         * WHvRegisterPendingInterruption just above - unverified against a
+         * real WinHvPlatformDefs.h, see WHP_VERIFY.md item 1. */
+        WHV_REGISTER_NAME dn = WHvRegisterDeliverabilityNotifications;
         WHV_REGISTER_VALUE dv;
         memset(&dv, 0, sizeof dv);
         dv.Reg64 = 2;  /* InterruptNotification */
@@ -943,7 +947,8 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
             WaitForSingleObject(g_evt, 10);
             break; }
         case WHvRunVpExitReasonX64InterruptWindow: {
-            WHV_REGISTER_NAME dn = WHvX64RegisterDeliverabilityNotifications;
+            /* See WHP_VERIFY.md item 1: no X64 prefix, matching inject(). */
+            WHV_REGISTER_NAME dn = WHvRegisterDeliverabilityNotifications;
             WHV_REGISTER_VALUE dv;
             memset(&dv, 0, sizeof dv);
             CHECK(WHvSetVirtualProcessorRegisters(g_part, 0, &dn, 1, &dv));

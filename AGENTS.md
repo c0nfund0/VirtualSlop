@@ -12,6 +12,11 @@ optional module added later. Ultimate goal: boot modern Windows and Linux guests
   memory; check `WinHvPlatformDefs.h`) and runtime bugs.
 - Target first milestone: `vmmin -fda bootdemo.img` prints "vmmin test OK" and echoes
   typed keys. Then boot FreeDOS (floppy, hard disk, ISO).
+- A static review pass (from this same sandbox, still no Windows machine involved)
+  found one likely-wrong WHP register name (now fixed, see `WHP_VERIFY.md`) and one
+  bitfield shift amount that's still unresolved and worth checking first during
+  Stage 0. See `WHP_VERIFY.md` for the checklist and `QUESTIONS.md` for open
+  decisions, including whether to start Stage 2 before Stage 0 passes.
 
 ## Working rules
 1. Do the work on a real Windows machine: build, run, fix. Do not claim something works
@@ -28,12 +33,19 @@ optional module added later. Ultimate goal: boot modern Windows and Linux guests
 - `vmmin.c` - the VMM (Windows/WHP, the real target)
 - `vmmin_kvm.c` - headless Linux/KVM test harness for the BIOS call logic only
   (no window, disks, VGA mode 13h, or mouse); see the file header for scope
+- `vmmin_emu.py` - pure-software fallback for the same test, for when neither
+  WHP nor KVM hardware virtualization is available; see the file header for scope
+- `test.sh` - runs the bootdemo.img test with whichever of the two is available
+- `.github/workflows/linux-tests.yml` - CI for the Linux-side tooling only
 - `build.bat` - MSVC (`cl`) or MinGW build
 - `bootdemo.img` - 1.44 MB floppy with a tiny test boot sector
 - `make_bootdemo.py` - regenerates `bootdemo.img` from source bytes
 - `ARCHITECTURE.md` - how it works
 - `ROADMAP.md` - ordered plan and acceptance tests
 - `README.md` - user-facing usage
+- `WHP_VERIFY.md` - WHP API items to double check first during Stage 0
+- `QUESTIONS.md` - open questions needing a decision, not something I could
+  verify or resolve myself
 
 ## Build and run
     build.bat
@@ -43,7 +55,7 @@ optional module added later. Ultimate goal: boot modern Windows and Linux guests
 
 Requires the Windows feature "Windows Hypervisor Platform" (reboot after enabling).
 
-## Linux-side testing (vmmin_kvm)
+## Linux-side testing (vmmin_kvm, vmmin_emu.py)
 `vmmin_kvm.c` is a separate, much smaller program that exercises only the
 BIOS call plumbing (INT 10h teletype, INT 16h keyboard, the out-0xE0
 trampoline, boot-sector loading) on Linux via KVM, so changes to that logic
@@ -57,3 +69,16 @@ the shared BIOS semantics are plausible.
 
 Requires `/dev/kvm` (kvm group membership or root, CPU with VT-x/AMD-V
 exposed to the process - nested virtualization if run inside a VM already).
+
+When even that isn't available (e.g. this sandbox: no `/dev/kvm`, no VT-x/AMD-V
+exposed to it at all), `vmmin_emu.py` does the same test by decoding the boot
+sector's instructions in plain Python - no hardware virtualization needed,
+works anywhere Python 3 does:
+
+    python3 vmmin_emu.py bootdemo.img
+    python3 vmmin_emu.py bootdemo.img --png out.png   # also renders a screenshot (needs Pillow)
+
+`./test.sh` picks whichever of the two is available automatically. CI
+(`.github/workflows/linux-tests.yml`) runs the compile + the software-emulator
+test on every push; the KVM test runs too if the runner happens to expose
+`/dev/kvm`, but doesn't fail the job if it doesn't.
