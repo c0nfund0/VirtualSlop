@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 KURL=https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/x86_64/netboot/vmlinuz-virt
 K=${VSLOP_TEST_KERNEL:-build/test-vmlinuz}
 
-[ -e /dev/kvm ] || { echo "SKIP: Linux boot test (no /dev/kvm)"; exit 0; }
+[ -r /dev/kvm ] && [ -w /dev/kvm ] || { echo "SKIP: Linux boot test (no usable /dev/kvm)"; exit 0; }
 BB=$(command -v busybox || true)
 [ -n "$BB" ] && file -L "$BB" | grep -q 'statically linked' ||
     { echo "SKIP: Linux boot test (needs a statically linked busybox)"; exit 0; }

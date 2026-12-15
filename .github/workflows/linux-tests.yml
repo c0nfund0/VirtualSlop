@@ -15,6 +15,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Hosted runners have /dev/kvm but only root may open it. This is the
+      # usual way to let the job's user at it; harmless if there is none.
+      - name: Allow KVM access, install test dependencies
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+          fi
+          sudo apt-get update -q
+          sudo apt-get install -y -q busybox-static qemu-system-x86
+
       - name: Build the Linux vslop and the benchmark image
         run: make build/vslop build/vslbench.img
 
@@ -39,11 +51,5 @@ jobs:
       - name: Linux boot under vslop on Linux/KVM (skips without /dev/kvm or busybox-static)
         run: ./tests/test_linux_boot.sh
 
-      - name: KVM harness test (best-effort - some runners don't expose /dev/kvm)
-        run: |
-          if [ -e /dev/kvm ]; then
-            build/vslop -fda tests/bootdemo.img -keys 'ABC\e' -expect 'vslop test OK'
-          else
-            echo "/dev/kvm not available on this runner, skipping"
-          fi
-        continue-on-error: true
+      - name: Boot image test (KVM if available, else the software emulator)
+        run: ./tests/test_bootdemo.sh

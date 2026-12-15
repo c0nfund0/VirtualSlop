@@ -6,11 +6,11 @@
 set -e
 cd "$(dirname "$0")/.."
 
-if [ -e /dev/kvm ]; then
+if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
     make -s build/vslop
     [ $# -gt 0 ] && exec build/vslop -fda tests/bootdemo.img "$@"
     exec build/vslop -fda tests/bootdemo.img -keys 'ABC\e' -expect 'vslop test OK'
 else
-    echo "No /dev/kvm: using tools/vslop_emu.py (pure software)"
+    echo "No usable /dev/kvm: using tools/vslop_emu.py (pure software)"
     exec python3 tools/vslop_emu.py tests/bootdemo.img "$@"
 fi
