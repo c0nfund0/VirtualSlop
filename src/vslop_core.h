@@ -108,6 +108,13 @@ static void     host_sock_close(intptr_t s);
 /* want[i]/got[i]: 1 readable (or closed), 2 writable (connected), 4 error. Never waits. */
 static int      host_sock_poll(const intptr_t *s, const uint8_t *want, uint8_t *got, int n);
 static uint32_t host_dns_server(void);                            /* the host's resolver, 0 = none */
+/* ping from the host, no privileges needed: send an ICMP echo request (whole
+ * ICMP message, guest's identifier and sequence; <0 = this host cannot);
+ * collect a reply (ICMP message with the guest's identifier restored, length,
+ * <0 = none yet); is a request still out? */
+static int      host_ping_send(uint32_t ip, const uint8_t *icmp, int n);
+static int      host_ping_recv(uint32_t *ip, uint8_t *icmp, int max);
+static int      host_ping_busy(void);
 
 /* guest memory */
 static uint8_t  rd8(uint32_t a)  { return ram[a]; }
@@ -624,6 +631,24 @@ static uint8_t kbd_modifier(uint16_t key)
     return 0;
 }
 static int usb_kbd_take(uint16_t key);   /* dev_xhci.h */
+static const char SC_PLAIN[] = "\1\0331234567890-=\b\tqwertyuiop[]\r\1asdfghjkl;'`\1\\zxcvbnm,./\1*\1 ";
+static const char SC_SHIFT[] = "\1\033!@#$%^&*()_+\b\tQWERTYUIOP{}\r\1ASDFGHJKL:\"~\1|ZXCVBNM<>?\1*\1 ";
+
+/* A character as a BIOS key word (scan code << 8 | ASCII), US layout: what
+ * -keys and paste-by-typing send. */
+MAYBE_UNUSED static uint16_t key_from_char(uint8_t c)
+{
+    if (c == '\n') c = '\r';
+    if (c == 0x7F) c = 8;
+    if (c != 1)
+        for (int sc = 1; sc < (int)sizeof SC_PLAIN - 1; sc++)
+            if ((uint8_t)SC_PLAIN[sc] == c || (uint8_t)SC_SHIFT[sc] == c) return (uint16_t)((sc << 8) | c);
+    if (c >= 1 && c <= 26)  /* Ctrl+letter: that letter's scan code, control character as ASCII */
+        for (int sc = 1; sc < (int)sizeof SC_PLAIN - 1; sc++)
+            if (SC_PLAIN[sc] == (char)('a' + c - 1)) return (uint16_t)((sc << 8) | c);
+    return c;  /* no scan code known; ASCII alone still works for most software */
+}
+
 static void kbd_push(uint16_t key)
 {
     if (usb_kbd_take(key)) return;           /* the guest is reading the USB keyboard */
@@ -641,6 +666,18 @@ static void kbd_push(uint16_t key)
     kick();
 }
 
+static void kick(void);   /* platform: wake the vCPU loop */
+/* Keys still waiting for the guest (PS/2 bytes, USB reports): paste-by-
+ * typing waits while there are many. */
+static int usb_kbd_pending(void);
+MAYBE_UNUSED static int kbd_backlog(void)
+{
+    LOCK();
+    int n = (int)(kq_w - kq_r);
+    UNLOCK();
+    return n + 3 * usb_kbd_pending();
+}
+
 static uint32_t i8042_in(void *ctx, uint16_t port, int sz)
 {
     (void)ctx; (void)sz;
@@ -652,6 +689,11 @@ static uint32_t i8042_in(void *ctx, uint16_t port, int sz)
             kbd_last_valid = i8042_out.has_key;
             kbd_last_key = i8042_out.key;
             i8042_irq();
+            /* More bytes waiting (a key's break code, a modifier): get the
+             * vCPU loop to hand over the next one now. On WHP an idle CPU 0
+             * can stay halted inside the hypervisor; without this a key's
+             * release could arrive late enough for the guest to auto-repeat. */
+            if (i8042_qn || kq_r != kq_w) kick();
         }
         return i8042_out.b;
     }

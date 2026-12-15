@@ -12,7 +12,10 @@
  * What it does:
  *  - ARP: answers for 10.0.2.2 and 10.0.2.3.
  *  - DHCP: offers and acknowledges 10.0.2.15/24, router 10.0.2.2, DNS 10.0.2.3.
- *  - ICMP echo (ping) to 10.0.2.2 and 10.0.2.3, answered here.
+ *  - ICMP echo (ping) to 10.0.2.2 and 10.0.2.3, answered here; to anywhere
+ *    else, sent from the host with host_ping_send() (no raw sockets: on
+ *    Windows IcmpSendEcho2, on Linux an unprivileged ping socket) and the
+ *    replies handed back with the guest's own identifier and sequence.
  *  - UDP: each guest port gets a host socket; datagrams to anywhere go out
  *    through it and replies come back. Port 53 at 10.0.2.3 goes to the host's
  *    DNS server (host_dns_server()).
@@ -20,7 +23,8 @@
  *    own (no window scaling, SACK or timestamps; go-back-N retransmission),
  *    and their data is relayed over a host socket connected to the same
  *    address and port.
- * Not done: IPv6, IP fragments, ICMP to the outside (needs raw sockets),
+ * Not done: IPv6, IP fragments, ICMP other than echo (no "unreachable" or
+ * "time exceeded" back to the guest, so traceroute shows nothing),
  * connections from the outside in (port forwarding).
  *
  * All of it runs on the vCPU thread with the device lock held: frames from
@@ -65,7 +69,7 @@ static struct {
     uint16_t ip_id;
     uint32_t dns;                 /* host's DNS server, host byte order */
     uint64_t t_poll;
-    int ready;
+    int ready, ping_off;          /* ping_off: the host cannot ping, stop trying */
     uint8_t fb[2048];             /* frame being built */
     uint8_t io[NU_BUF];
     uint32_t iss_seed;
@@ -454,7 +458,12 @@ static void nu_arp(const uint8_t *a, uint32_t n)
 }
 static void nu_icmp(uint32_t dst, const uint8_t *p, uint32_t n)
 {
-    if (n < 8 || p[0] != 8 || (dst != NU_GW && dst != NU_DNS) || n > 1472) return;   /* echo request to us */
+    if (n < 8 || p[0] != 8 || n > 1472) return;   /* echo requests only */
+    if (dst != NU_GW && dst != NU_DNS) {          /* to the outside: the host pings it */
+        if ((dst & 0xFFFFFF00u) != NU_NET && !nu.ping_off && host_ping_send(dst, p, (int)n) < 0 && !nu.ping_off++)
+            fprintf(stderr, "vslop: ping to the outside is not available on this host\n");
+        return;
+    }
     uint8_t *r = nu.fb + 34;
     memcpy(r, p, n);
     r[0] = 0; r[2] = r[3] = 0;
@@ -491,6 +500,17 @@ static void net_poll(void)
     uint64_t now = host_ns();
     if (now - nu.t_poll < 500000ULL) return;
     nu.t_poll = now;
+    if (e1k_rx_room(2)) {   /* echo replies from the outside */
+        uint32_t from;
+        int k;
+        while ((k = host_ping_recv(&from, nu.fb + 34, 1472)) >= 8) {
+            uint8_t *r = nu.fb + 34;
+            r[0] = 0; r[1] = 0; r[2] = r[3] = 0;
+            nu_put16(r + 2, csum_fold(csum_add(0, r, (uint32_t)k)));
+            nu_ip_out(from, 1, (uint32_t)k);
+            if (!e1k_rx_room(2)) break;
+        }
+    }
     intptr_t hs[NU_MAXTCP + NU_MAXUDP];
     uint8_t want[NU_MAXTCP + NU_MAXUDP], got[NU_MAXTCP + NU_MAXUDP];
     void *who[NU_MAXTCP + NU_MAXUDP];
@@ -550,7 +570,7 @@ static int net_active(void)
     if (!nu.ready) return 0;
     for (int i = 0; i < NU_MAXTCP; i++) if (nu.tcp[i].used) return 1;
     for (int i = 0; i < NU_MAXUDP; i++) if (nu.udp[i].used) return 1;
-    return 0;
+    return host_ping_busy();
 }
 
 static void net_backend_reset(void)

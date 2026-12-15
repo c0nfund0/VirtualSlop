@@ -222,6 +222,58 @@ static int host_sock_recvfrom(intptr_t s, void *p, int n, uint32_t *ip, uint16_t
     *ip = ntohl(a.sin_addr.s_addr); *port = ntohs(a.sin_port);
     return (int)k;
 }
+/* Ping through a Linux "ping socket" (SOCK_DGRAM, IPPROTO_ICMP): no root
+ * needed where net.ipv4.ping_group_range includes this user (the default on
+ * most distributions). The kernel puts its own identifier in the request;
+ * replies are matched by address and sequence to get the guest's back. */
+#define PING_MAX 32
+static int ping_fd = -1, ping_tried;
+static struct { int used; uint32_t dst; uint8_t id[2], seq[2]; uint64_t t; } ping_out[PING_MAX];
+static int host_ping_send(uint32_t ip, const uint8_t *icmp, int n)
+{
+    if (!ping_tried) {
+        ping_tried = 1;
+        ping_fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_ICMP);
+    }
+    if (ping_fd < 0) return -1;
+    uint64_t now = host_ns();
+    int at = 0;
+    for (int i = 0; i < PING_MAX; i++) {
+        if (!ping_out[i].used || now - ping_out[i].t > 10000000000ULL) { at = i; break; }
+        if (ping_out[i].t < ping_out[at].t) at = i;   /* all busy: reuse the oldest */
+    }
+    ping_out[at].used = 1; ping_out[at].dst = ip; ping_out[at].t = now;
+    memcpy(ping_out[at].id, icmp + 4, 2); memcpy(ping_out[at].seq, icmp + 6, 2);
+    struct sockaddr_in a = sin_of(ip, 0);
+    sendto(ping_fd, icmp, (size_t)n, MSG_NOSIGNAL, (struct sockaddr *)&a, sizeof a);
+    return 0;
+}
+static int host_ping_recv(uint32_t *ip, uint8_t *icmp, int max)
+{
+    if (ping_fd < 0) return -1;
+    for (;;) {
+        struct sockaddr_in a;
+        socklen_t al = sizeof a;
+        ssize_t k = recvfrom(ping_fd, icmp, (size_t)max, 0, (struct sockaddr *)&a, &al);
+        if (k < 0) return -1;
+        if (k < 8 || icmp[0] != 0) continue;   /* echo replies only */
+        uint32_t from = ntohl(a.sin_addr.s_addr);
+        for (int i = 0; i < PING_MAX; i++)
+            if (ping_out[i].used && ping_out[i].dst == from && !memcmp(ping_out[i].seq, icmp + 6, 2)) {
+                memcpy(icmp + 4, ping_out[i].id, 2);
+                ping_out[i].used = 0;
+                *ip = from;
+                return (int)k;
+            }
+    }
+}
+static int host_ping_busy(void)
+{
+    uint64_t now = host_ns();
+    for (int i = 0; i < PING_MAX; i++)
+        if (ping_out[i].used && now - ping_out[i].t < 10000000000ULL) return 1;
+    return 0;
+}
 static void host_sock_shutdown(intptr_t s) { shutdown((int)s, SHUT_WR); }
 static void host_sock_close(intptr_t s) { close((int)s); }
 static int host_sock_poll(const intptr_t *s, const uint8_t *want, uint8_t *got, int n)
@@ -786,22 +838,6 @@ static uint32_t screen_hash(void)
 /* ------------------------------------------------------- keys -> BIOS codes
  * US layout: index = scan code, value = the character that key produces
  * (\1 marks scan codes with no character, so they never match). */
-static const char SC_PLAIN[] = "\1\0331234567890-=\b\tqwertyuiop[]\r\1asdfghjkl;'`\1\\zxcvbnm,./\1*\1 ";
-static const char SC_SHIFT[] = "\1\033!@#$%^&*()_+\b\tQWERTYUIOP{}\r\1ASDFGHJKL:\"~\1|ZXCVBNM<>?\1*\1 ";
-
-static uint16_t key_from_char(uint8_t c)
-{
-    if (c == '\n') c = '\r';
-    if (c == 0x7F) c = 8;
-    if (c != 1)
-        for (int sc = 1; sc < (int)sizeof SC_PLAIN - 1; sc++)
-            if ((uint8_t)SC_PLAIN[sc] == c || (uint8_t)SC_SHIFT[sc] == c) return (uint16_t)((sc << 8) | c);
-    if (c >= 1 && c <= 26)  /* Ctrl+letter: that letter's scan code, control character as ASCII */
-        for (int sc = 1; sc < (int)sizeof SC_PLAIN - 1; sc++)
-            if (SC_PLAIN[sc] == (char)('a' + c - 1)) return (uint16_t)((sc << 8) | c);
-    return c;  /* no scan code known; ASCII alone still works for most software */
-}
-
 /* Decode terminal input into BIOS key words (scan code << 8 | ASCII). */
 static void term_keys(void)
 {

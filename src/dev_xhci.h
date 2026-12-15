@@ -110,17 +110,45 @@ static uint64_t xhci_rd64(uint64_t a) { uint64_t v; xhci_read(a, &v, 8); return 
 typedef struct { uint64_t param; uint32_t status, ctrl; } Trb;
 static int trb_type(const Trb *t) { return (t->ctrl >> 10) & 0x3F; }
 
+/* VSLOP_DEBUG=xhci: log register writes, commands, events and interrupts
+ * (the first few thousand lines, unbuffered) */
+static int xhci_dbg(void)
+{
+    static int on = -1, left = 3000;
+    if (on < 0) {
+        const char *e = getenv("VSLOP_DEBUG");
+        on = e && strstr(e, "xhci");
+        if (on) setvbuf(stderr, NULL, _IONBF, 0);
+    }
+    return on && left > 0 && left--;
+}
+
 /* ---- interrupts and events */
 static void xhci_irq_update(void)
 {
     Xhci *x = &xhci;
     if (!x->pci) return;
     int lvl = (x->iman & 3) == 3 && (x->usbcmd & 4);
+    if (xhci_dbg()) fprintf(stderr, "xhci: irq update iman=%X usbcmd=%X msi=%d -> %d\n", (unsigned)x->iman,
+                            (unsigned)x->usbcmd, pci_msi_on(x->pci), lvl);
     if (pci_msi_on(x->pci)) {
         if (lvl) { pci_irq(x->pci, 1); pci_irq(x->pci, 0); x->iman &= ~1u; }   /* MSI clears IP once sent */
         return;
     }
     pci_irq(x->pci, lvl);
+}
+
+/* Interrupts were just enabled (USBCMD INTE or IMAN IE 0 -> 1): events the
+ * guest has not read yet must still interrupt. Without this, an event that
+ * came while they were off leaves Event Handler Busy set with IP cleared by
+ * the guest's own enable sequence, and no event ever interrupts again
+ * (Linux root-hub suspend/resume on WHP, owner's trace 2026-12-15). */
+static void xhci_irq_enabled(void)
+{
+    Xhci *x = &xhci;
+    if (x->er_seg_size && (x->iman & 2) && (x->usbcmd & 4) && (x->erdp & ~0xFull) != x->er_enq) {
+        x->erdp |= 8; x->iman |= 1;
+    }
 }
 
 static void xhci_er_init(void)
@@ -152,6 +180,8 @@ static void xhci_event(uint64_t param, uint32_t status, uint32_t ctrl)
         if (!x->er_full_warned++) fprintf(stderr, "vslop: xHCI event ring full, events dropped\n");
         return;
     }
+    if (xhci_dbg()) fprintf(stderr, "xhci: event type %u cc %u at %llX (erdp %llX)\n", (unsigned)((ctrl >> 10) & 0x3F),
+                            (unsigned)(status >> 24), (unsigned long long)x->er_enq, (unsigned long long)x->erdp);
     uint8_t t[16];
     memcpy(t, &param, 8);
     memcpy(t + 8, &status, 4);
@@ -347,9 +377,11 @@ static void xhci_commands(void)
     Xhci *x = &xhci;
     Trb t;
     uint64_t at;
+    if (xhci_dbg()) fprintf(stderr, "xhci: command ring at %llX, cycle %d\n", (unsigned long long)x->cr.deq, (int)x->cr.ccs);
     for (int n = 0; n < 256 && (x->usbcmd & 1) && ring_peek(&x->cr, &t, &at); n++) {
         x->cr.deq = at + 16;
         int type = trb_type(&t), slot = (int)(t.ctrl >> 24), cc = CC_SUCCESS;
+        if (xhci_dbg()) fprintf(stderr, "xhci: command type %d slot %d at %llX\n", type, slot, (unsigned long long)at);
         int dci = (int)((t.ctrl >> 16) & 0x1F);
         int slot_ok = slot >= 1 && slot <= XHCI_SLOTS && x->slot_on[slot];
         switch (type) {
@@ -589,6 +621,14 @@ static void xhci_input(void) { ATOM_XCHG(&xhci_input_waiting, 1); kick(); }
 static int xhci_listening(const UsbDev *d)
 {
     if (!g_usb || !(xhci.usbcmd & 1)) return 0;
+    /* A guest driver keeps a transfer queued on the interrupt endpoint and
+     * waits: an endpoint in the Running state counts as reading, however
+     * long ago the last report went. */
+    for (int s = 1; s <= XHCI_SLOTS; s++) {
+        if (!xhci.slot_on[s] || xhci.slot_dev[s] != d || !d->config) continue;
+        for (int dci = 3; dci < 32; dci += 2)
+            if (ep_state(s, dci) == 1) return 1;
+    }
     for (int p = 0; p < XHCI_PORTS; p++)
         if (xhci.port_dev[p] == d && xhci.t_listen[p] && host_ns() - xhci.t_listen[p] < 1000000000ull)
             return d->config != 0;
@@ -695,6 +735,7 @@ static void xhci_wr32(uint32_t off, uint32_t v)
             x->usbcmd = v & 0x2F0D;
             if ((v & 1) && !(was & 1)) x->usbsts &= ~1u;     /* run */
             if (!(v & 1) && (was & 1)) { x->usbsts |= 1; x->crr = 0; }   /* stop */
+            if ((v & 4) && !(was & 4)) xhci_irq_enabled();
             xhci_irq_update();
             return; }
         case 0x04: x->usbsts &= ~(v & 0x041C); xhci_irq_update(); return;   /* HSE, EINT, PCD, SRE: write 1 to clear */
@@ -724,7 +765,11 @@ static void xhci_wr32(uint32_t off, uint32_t v)
     if (off >= XHCI_RT && off < XHCI_RT + 0x40) {
         switch (off - XHCI_RT) {
         case 0x20:                                           /* IMAN: IP is write-1-to-clear */
-            x->iman = (x->iman & ~2u & ~(v & 1)) | (v & 2);
+            {
+                uint32_t was = x->iman;
+                x->iman = (x->iman & ~2u & ~(v & 1)) | (v & 2);
+                if ((v & 2) && !(was & 2)) xhci_irq_enabled();
+            }
             xhci_irq_update();
             return;
         case 0x24: x->imod = v; return;
@@ -760,6 +805,7 @@ static void xhci_mmio_wr(void *ctx, uint64_t a, int sz, uint64_t v)
 {
     (void)ctx;
     uint32_t off = (uint32_t)(a - xhci.base);
+    if (xhci_dbg()) fprintf(stderr, "xhci: write +%X size %d value %llX\n", (unsigned)off, sz, (unsigned long long)v);
     if (sz == 8) { xhci_wr32(off, (uint32_t)v); xhci_wr32(off + 4, (uint32_t)(v >> 32)); }
     else if (sz == 4) xhci_wr32(off, (uint32_t)v);
     /* narrower writes: no register here takes them */

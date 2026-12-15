@@ -19,6 +19,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
+#include <icmpapi.h>
 #include <windows.h>
 #include <mmsystem.h>   /* timeBeginPeriod; excluded by WIN32_LEAN_AND_MEAN */
 #include <WinHvPlatform.h>
@@ -200,6 +201,59 @@ static int host_sock_recvfrom(intptr_t s, void *p, int n, uint32_t *ip, uint16_t
     *ip = ntohl(a.sin_addr.s_addr); *port = ntohs(a.sin_port);
     return k;
 }
+/* Ping with the ICMP helper API (IcmpSendEcho2): no administrator rights.
+ * Each request in flight has its own reply buffer and event; the reply's
+ * data comes back without the ICMP header, which is rebuilt from the
+ * guest's identifier and sequence. */
+#define PING_MAX 16
+static HANDLE ping_h = INVALID_HANDLE_VALUE;
+static int ping_tried;
+static struct {
+    HANDLE ev; int busy; uint8_t id[2], seq[2];
+    uint64_t reply[(sizeof(ICMP_ECHO_REPLY) + 1480 + 8 + 64) / 8 + 1];   /* aligned: holds pointers */
+} ping_q[PING_MAX];
+static int host_ping_send(uint32_t ip, const uint8_t *icmp, int n)
+{
+    if (!ping_tried) {
+        ping_tried = 1;
+        ping_h = IcmpCreateFile();
+        for (int i = 0; i < PING_MAX && ping_h != INVALID_HANDLE_VALUE; i++)
+            if (!(ping_q[i].ev = CreateEventA(NULL, TRUE, FALSE, NULL))) { IcmpCloseHandle(ping_h); ping_h = INVALID_HANDLE_VALUE; }
+    }
+    if (ping_h == INVALID_HANDLE_VALUE) return -1;
+    if (n < 8 || n - 8 > 1480) return 0;
+    for (int i = 0; i < PING_MAX; i++) {
+        if (ping_q[i].busy) continue;
+        ResetEvent(ping_q[i].ev);
+        memcpy(ping_q[i].id, icmp + 4, 2); memcpy(ping_q[i].seq, icmp + 6, 2);
+        DWORD r = IcmpSendEcho2(ping_h, ping_q[i].ev, NULL, NULL, htonl(ip), (LPVOID)(icmp + 8), (WORD)(n - 8),
+                                NULL, ping_q[i].reply, (DWORD)sizeof ping_q[i].reply, 4000);
+        if (r || GetLastError() == ERROR_IO_PENDING) ping_q[i].busy = 1;
+        return 0;
+    }
+    return 0;   /* all 16 in flight: drop this one, as a busy network would */
+}
+static int host_ping_recv(uint32_t *ip, uint8_t *icmp, int max)
+{
+    for (int i = 0; i < PING_MAX; i++) {
+        if (!ping_q[i].busy || WaitForSingleObject(ping_q[i].ev, 0) != WAIT_OBJECT_0) continue;
+        ping_q[i].busy = 0;
+        if (!IcmpParseReplies(ping_q[i].reply, (DWORD)sizeof ping_q[i].reply)) continue;   /* timed out */
+        ICMP_ECHO_REPLY *r = (ICMP_ECHO_REPLY *)ping_q[i].reply;
+        if (r->Status != IP_SUCCESS || 8 + (int)r->DataSize > max) continue;
+        icmp[0] = 0; icmp[1] = 0; icmp[2] = icmp[3] = 0;
+        memcpy(icmp + 4, ping_q[i].id, 2); memcpy(icmp + 6, ping_q[i].seq, 2);
+        memcpy(icmp + 8, r->Data, r->DataSize);
+        *ip = ntohl(r->Address);
+        return 8 + (int)r->DataSize;
+    }
+    return -1;
+}
+static int host_ping_busy(void)
+{
+    for (int i = 0; i < PING_MAX; i++) if (ping_q[i].busy) return 1;
+    return 0;
+}
 static void host_sock_shutdown(intptr_t s) { shutdown((SOCKET)s, SD_SEND); }
 static void host_sock_close(intptr_t s) { closesocket((SOCKET)s); }
 /* select(), not WSAPoll(): WSAPoll does not report a failed connect() on
@@ -263,17 +317,43 @@ static void regs_set(const struct Regs *r)
 }
 
 /* ------------------------------------------------ interrupt injection */
-/* Without APIC emulation a PIC interrupt is injected through the pending-
- * interruption register; with it, as an "ExtInt" pending event, which the
- * hypervisor delivers through the local APIC's LINT0 (virtual wire). */
+/* Without APIC emulation a PIC interrupt goes in through the pending-
+ * interruption register. With it, as an "ExtInt" pending event: the virtual
+ * wire through CPU 0's LINT0 (set up in vm_create()), as QEMU's WHPX does.
+ * Through the pending-interruption register the APIC would mark the vector
+ * in service and, as DOS acknowledges only the PIC, block every later one
+ * (owner's test 2026-12-15: one key, then nothing). */
+/* With the APIC, readiness is not read from the pending-event register
+ * (with that, FreeDOS got one key and no more): as in QEMU, vslop asks for an
+ * interrupt-window exit and injects after it, when the hypervisor - which
+ * knows the local APIC's state - has said an external interrupt can go in. */
+static int win_ready;
+/* set VSLOP_DEBUG=intr to log the first few hundred injection decisions */
+static int intr_dbg = -1;
+static int intr_left = 400;   /* lines still to log; each keyboard interrupt adds 300 */
+static int intr_log(void)
+{
+    if (intr_dbg < 0) {
+        const char *e = getenv("VSLOP_DEBUG");
+        intr_dbg = e && strstr(e, "intr");
+        if (intr_dbg) setvbuf(stderr, NULL, _IONBF, 0);   /* nothing lost if the program is closed or hangs */
+    }
+    return intr_dbg && intr_left > 0 && intr_left--;
+}
 static int hv_intr_ready(void)
 {
-    WHV_REGISTER_NAME nm[3] = { WHvX64RegisterRflags, WHvRegisterInterruptState,
-                                g_apic ? WHvRegisterPendingEvent : WHvRegisterPendingInterruption };
-    WHV_REGISTER_VALUE v[3];
+    WHV_REGISTER_NAME nm[4] = { WHvX64RegisterRflags, WHvRegisterInterruptState,
+                                WHvRegisterPendingInterruption, WHvRegisterPendingEvent };
+    WHV_REGISTER_VALUE v[4];
     memset(v, 0, sizeof v);
-    CHECK(WHvGetVirtualProcessorRegisters(g_part, 0, nm, 3, v));
-    return (v[0].Reg64 & 0x200) && !(v[1].Reg64 & 1) && !(v[2].Reg64 & 1);
+    CHECK(WHvGetVirtualProcessorRegisters(g_part, 0, nm, 4, v));
+    int ok = (v[0].Reg64 & 0x200) && !(v[1].Reg64 & 1) && !(v[2].Reg64 & 1);
+    if (g_apic) ok = ok && win_ready;
+    if (intr_log())
+        fprintf(stderr, "intr: ready=%d if=%d shadow=%d pending-int=%llx pending-event=%llx window=%d\n", ok,
+                (int)((v[0].Reg64 >> 9) & 1), (int)(v[1].Reg64 & 1), (unsigned long long)v[2].Reg64,
+                (unsigned long long)v[3].Reg64, win_ready);
+    return ok;
 }
 static void hv_intr_inject(uint8_t vec)
 {
@@ -288,10 +368,30 @@ static void hv_intr_inject(uint8_t vec)
         pvv.ExtIntEvent.EventPending = 1;
         pvv.ExtIntEvent.EventType = WHvX64PendingEventExtInt;
         pvv.ExtIntEvent.Vector = vec;
+        win_ready = 0;
     } else {
         pvv.Reg64 = 1ULL | ((uint64_t)vec << 16);
     }
+    if (intr_log()) fprintf(stderr, "intr: inject vector %02X\n", vec);
+    if (intr_dbg > 0 && vec == 0x09) intr_left = 300;   /* follow what the guest does with a key */
     CHECK(WHvSetVirtualProcessorRegisters(g_part, 0, &pn, 1, &pvv));
+    if (g_apic) {
+        /* With APIC emulation the hypervisor runs HLT itself and keeps the
+         * CPU halted until its local APIC has something; an ExtInt event does
+         * not count, so the CPU would sleep on with the interrupt pending
+         * (owner's trace 2026-12-15: BIOS keyboard wait, timer never taken).
+         * Clear the halt as the interrupt's arrival would; RIP is already
+         * past the HLT. */
+        WHV_REGISTER_NAME an = WHvRegisterInternalActivityState;
+        WHV_REGISTER_VALUE av;
+        memset(&av, 0, sizeof av);
+        CHECK(WHvGetVirtualProcessorRegisters(g_part, 0, &an, 1, &av));
+        if (av.InternalActivity.HaltSuspend) {
+            av.InternalActivity.HaltSuspend = 0;
+            CHECK(WHvSetVirtualProcessorRegisters(g_part, 0, &an, 1, &av));
+            if (intr_log()) fprintf(stderr, "intr: woke CPU 0 from HLT\n");
+        }
+    }
 }
 static void hv_intr_window(void)
 {
@@ -375,13 +475,24 @@ static void vm_create(void)
          * this Windows can; vslop provides the I/O APIC and the PIC. */
         WHV_CAPABILITY cap;
         memset(&cap, 0, sizeof cap);
+        static int told;
+        const char *why = "turned off with -noapic";
+        HRESULT hr = 0;
         g_apic = 0;
-        if (!g_noapic && SUCCEEDED(WHvGetCapability(WHvCapabilityCodeFeatures, &cap, sizeof cap, NULL)) &&
-            cap.Features.LocalApicEmulation) {
-            memset(&pp, 0, sizeof pp);
-            pp.LocalApicEmulationMode = WHvX64LocalApicEmulationModeXApic;
-            if (SUCCEEDED(WHvSetPartitionProperty(p, WHvPartitionPropertyCodeLocalApicEmulationMode, &pp, sizeof pp)))
-                g_apic = 1;
+        if (!g_noapic) {
+            hr = WHvGetCapability(WHvCapabilityCodeFeatures, &cap, sizeof cap, NULL);
+            why = FAILED(hr) ? "cannot read the hypervisor's features" : "this Windows does not offer it";
+            if (SUCCEEDED(hr) && cap.Features.LocalApicEmulation) {
+                memset(&pp, 0, sizeof pp);
+                pp.LocalApicEmulationMode = WHvX64LocalApicEmulationModeXApic;
+                hr = WHvSetPartitionProperty(p, WHvPartitionPropertyCodeLocalApicEmulationMode, &pp, sizeof pp);
+                why = "WHvSetPartitionProperty refused it";
+                if (SUCCEEDED(hr)) g_apic = 1;
+            }
+        }
+        if (!told++) {   /* once per run: says which interrupt path the guest gets */
+            if (g_apic) fprintf(stderr, "vslop: APIC: on (WHP local APIC emulation, %d CPU%s)\n", g_ncpu, g_ncpu > 1 ? "s" : "");
+            else fprintf(stderr, "vslop: APIC: off, %s (0x%08lX); interrupts through the PIC only\n", why, (unsigned long)hr);
         }
         if (!g_apic && g_ncpu > 1) {
             fprintf(stderr, "vslop: more than one CPU needs the APIC; running with one\n");
@@ -422,6 +533,27 @@ static void vm_create(void)
     for (int i = 0; i < 4; i++) if (hv_maps[i].size) hv_map_apply(p, i);   /* device memory */
     for (int i = 0; i < g_ncpu; i++) CHECK(WHvCreateVirtualProcessor(p, (UINT32)i, 0));
     g_part = p;
+    win_ready = 0;
+    if (g_apic) {
+        /* CPU 0's local APIC in "virtual wire" mode, as a PC BIOS leaves it
+         * (and KVM and QEMU preset it): enabled, LINT0 = ExtINT so the PIC's
+         * interrupts reach the CPU, LINT1 = NMI. At reset LINT0 is masked and
+         * the built-in BIOS, DOS and boot loaders would get no timer or keys;
+         * an OS reprograms all of it. The state is the 4 KB xAPIC register
+         * page, one 32-bit register per 16 bytes. */
+        static uint32_t la[1024];
+        UINT32 got = 0;
+        HRESULT hr = WHvGetVirtualProcessorInterruptControllerState2(p, 0, la, sizeof la, &got);
+        if (SUCCEEDED(hr)) {
+            la[0xF0 / 4] = 0x1FF;    /* spurious-interrupt vector register: APIC on, vector FFh */
+            la[0x350 / 4] = 0x700;   /* LVT LINT0: ExtINT, unmasked */
+            la[0x360 / 4] = 0x400;   /* LVT LINT1: NMI */
+            hr = WHvSetVirtualProcessorInterruptControllerState2(p, 0, la, sizeof la);
+        }
+        if (FAILED(hr))
+            fprintf(stderr, "vslop: cannot set up CPU 0's local APIC (0x%08lX): the PIC's interrupts may not arrive; try -noapic\n",
+                    (unsigned long)hr);
+    }
     for (int i = 1; i < g_ncpu; i++) {
         /* other CPUs wait for the guest's INIT/startup IPIs, as on hardware */
         WHV_REGISTER_NAME an = WHvRegisterInternalActivityState;
@@ -445,37 +577,19 @@ static void vm_destroy(void)
     g_part = NULL;
 }
 
+static WHV_EMULATOR_HANDLE emu(void);
+
+/* INS/OUTS, with or without REP: Microsoft's instruction emulator does the
+ * address arithmetic (any CPU mode, address-size prefixes, paging) and calls
+ * emu_io() and emu_memory() for each element. */
 static void io_string(WHV_RUN_VP_EXIT_CONTEXT *ex)
 {
-    WHV_X64_IO_PORT_ACCESS_CONTEXT *io = &ex->IoPortAccess;
-    int sz = io->AccessInfo.AccessSize;
-    int d32 = (ex->VpContext.Cs.Attributes >> 14) & 1;
-    uint64_t mask = d32 ? 0xFFFFFFFFULL : 0xFFFFULL;
-    uint64_t cnt = io->AccessInfo.RepPrefix ? (io->Rcx & mask) : 1;
-    int df = (ex->VpContext.Rflags >> 10) & 1;
-    uint64_t rsi = io->Rsi, rdi = io->Rdi;
-    for (uint64_t i = 0; i < cnt; i++) {
-        if (io->AccessInfo.IsWrite) {
-            uint64_t a = io->Ds.Base + (rsi & mask);
-            uint32_t v = 0;
-            if (a + sz <= ram_size) memcpy(&v, ram + a, (size_t)sz);
-            bus_out(io->PortNumber, sz, v);
-            rsi = df ? rsi - sz : rsi + sz;
-        } else {
-            uint32_t v = bus_in(io->PortNumber, sz);
-            uint64_t a = io->Es.Base + (rdi & mask);
-            if (a + sz <= ram_size) memcpy(ram + a, &v, (size_t)sz);
-            rdi = df ? rdi - sz : rdi + sz;
-        }
-    }
-    WHV_REGISTER_NAME nm[4] = { WHvX64RegisterRsi, WHvX64RegisterRdi, WHvX64RegisterRcx, WHvX64RegisterRip };
-    WHV_REGISTER_VALUE v[4];
-    memset(v, 0, sizeof v);
-    v[0].Reg64 = (io->Rsi & ~mask) | (rsi & mask);
-    v[1].Reg64 = (io->Rdi & ~mask) | (rdi & mask);
-    v[2].Reg64 = io->AccessInfo.RepPrefix ? (io->Rcx & ~mask) : io->Rcx;
-    v[3].Reg64 = ex->VpContext.Rip + ex->VpContext.InstructionLength;
-    CHECK(WHvSetVirtualProcessorRegisters(g_part, 0, nm, 4, v));
+    WHV_EMULATOR_STATUS st;
+    st.AsUINT32 = 0;
+    HRESULT hr = WHvEmulatorTryIoEmulation(emu(), (VOID *)(uintptr_t)0, &ex->VpContext, &ex->IoPortAccess, &st);
+    if (FAILED(hr) || !st.EmulationSuccessful)
+        die("Could not emulate string I/O on port 0x%X (rip=0x%llX, status 0x%X)", (unsigned)ex->IoPortAccess.PortNumber,
+            (unsigned long long)ex->VpContext.Rip, (unsigned)st.AsUINT32);
 }
 
 static void handle_io(WHV_RUN_VP_EXIT_CONTEXT *ex)
@@ -582,9 +696,14 @@ static HRESULT CALLBACK emu_memory(VOID *ctx, WHV_EMULATOR_MEMORY_ACCESS_INFO *m
     (void)ctx;
     int n = m->AccessSize;
     if (n < 1 || n > 8) return E_INVALIDARG;
-    if (m->GpaAddress + (uint64_t)n <= ram_size && !mmio_find(m->GpaAddress)) {
-        if (m->Direction) memcpy(ram + m->GpaAddress, m->Data, (size_t)n);
-        else memcpy(m->Data, ram + m->GpaAddress, (size_t)n);
+    uint64_t g = m->GpaAddress;
+    uint8_t *h = NULL;   /* RAM below 4 GB, or the part above it */
+    if (g + (uint64_t)n <= ram_size && !mmio_find(g)) h = ram + g;
+    else if (ram_high && g >= RAM_HIGH_BASE && g - RAM_HIGH_BASE + (uint64_t)n <= ram_high)
+        h = ram + ram_size + (g - RAM_HIGH_BASE);
+    if (h) {
+        if (m->Direction) memcpy(h, m->Data, (size_t)n);
+        else memcpy(m->Data, h, (size_t)n);
         return S_OK;
     }
     uint64_t v = 0;
@@ -747,6 +866,12 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
         UNLOCK();
         HRESULT hr = WHvRunVirtualProcessor(g_part, 0, &ex, sizeof ex);
         LOCK();
+        if (intr_log())
+            fprintf(stderr, "exit %u at %04X:%llX if=%d\n", (unsigned)ex.ExitReason, (unsigned)ex.VpContext.Cs.Selector,
+                    (unsigned long long)ex.VpContext.Rip, (int)((ex.VpContext.Rflags >> 9) & 1));
+        if (intr_dbg > 0 && intr_left > 0 && ex.ExitReason == WHvRunVpExitReasonX64IoPortAccess)
+            fprintf(stderr, "  port %X %s size %d\n", (unsigned)ex.IoPortAccess.PortNumber,
+                    ex.IoPortAccess.AccessInfo.IsWrite ? "out" : "in", (int)ex.IoPortAccess.AccessInfo.AccessSize);
         if (FAILED(hr)) die("WHvRunVirtualProcessor failed: 0x%08lX", (unsigned long)hr);
         switch (ex.ExitReason) {
         case WHvRunVpExitReasonX64IoPortAccess: handle_io(&ex); break;
@@ -755,6 +880,8 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
             halt_wait(&ex);
             break; }
         case WHvRunVpExitReasonX64InterruptWindow: {
+            win_ready = 1;
+            if (intr_log()) fprintf(stderr, "intr: window exit, deliverable type %d\n", (int)ex.InterruptWindow.DeliverableType);
             /* See WHP_VERIFY.md item 1: X64-prefixed name, matching inject(). */
             WHV_REGISTER_NAME dn = WHvX64RegisterDeliverabilityNotifications;
             WHV_REGISTER_VALUE dv;
@@ -790,6 +917,42 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
 }
 
 /* -------------------------------------------------------- timer thread */
+/* ---------------------------------------------------- paste by typing
+ * Ctrl+Shift+V in the window types the Windows clipboard's text into the
+ * guest as keystrokes (US layout), through the PS/2 or USB keyboard like
+ * real keys: works in any guest, with no guest software. The timer thread
+ * types it, a key every 4 ms while the guest keeps up. */
+static char paste_text[65536];
+static volatile LONG paste_len, paste_at;
+static void paste_start(HWND h)
+{
+    if (paste_at < paste_len || !OpenClipboard(h)) return;   /* one paste at a time */
+    HANDLE d = GetClipboardData(CF_TEXT);
+    const char *t = d ? (const char *)GlobalLock(d) : NULL;
+    LONG n = 0;
+    for (; t && *t && n < (LONG)sizeof paste_text; t++) {
+        unsigned char c = (unsigned char)*t;
+        if (c == '\r') { if (t[1] != '\n') paste_text[n++] = '\n'; continue; }   /* CRLF or CR -> one Enter */
+        if (c == '\n' || c == '\t' || (c >= 0x20 && c < 0x7F)) paste_text[n++] = (char)c;
+    }
+    if (d) GlobalUnlock(d);
+    CloseClipboard();
+    InterlockedExchange(&paste_at, 0);
+    InterlockedExchange(&paste_len, n);
+    if (n) fprintf(stderr, "vslop: typing %ld characters from the clipboard\n", (long)n);
+}
+static void paste_step(void)
+{
+    static int tick;
+    if (paste_at >= paste_len || ++tick < 4) return;
+    tick = 0;
+    /* not while Ctrl, Shift or Alt are still held from the shortcut */
+    if ((GetAsyncKeyState(VK_CONTROL) | GetAsyncKeyState(VK_SHIFT) | GetAsyncKeyState(VK_MENU)) & 0x8000) return;
+    if (kbd_backlog() > 6) return;
+    kbd_push(key_from_char((uint8_t)paste_text[paste_at]));
+    InterlockedIncrement(&paste_at);
+}
+
 static DWORD WINAPI timer_thread(LPVOID unused)
 {
     (void)unused;
@@ -803,6 +966,7 @@ static DWORD WINAPI timer_thread(LPVOID unused)
         uint64_t at = pit_irq_at;
         if ((at && host_ns() >= at) || net_active()) kick();   /* -net user: poll its sockets every 1 ms */
         if (++n >= 10) { n = 0; mouse_flush(); }
+        paste_step();
     }
     return 0;
 }
@@ -982,6 +1146,12 @@ static void tablet_send(HWND h, LPARAM l, int wheel)
 
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
+    /* Ctrl+Shift+V: paste by typing (the guest never sees the V) */
+    if ((m == WM_KEYDOWN || m == WM_KEYUP || m == WM_CHAR) && (GetKeyState(VK_CONTROL) & 0x8000) &&
+        (GetKeyState(VK_SHIFT) & 0x8000) && (w == 'V' || (m == WM_CHAR && w == 0x16))) {
+        if (m == WM_KEYDOWN && !(l & (1 << 30))) paste_start(h);   /* not on auto-repeat */
+        return 0;
+    }
     /* -usb: keys go to the USB keyboard while the guest reads it, as make and
      * break scan codes (F11 and F12 stay the window's own) */
     if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN || m == WM_KEYUP || m == WM_SYSKEYUP) &&
@@ -991,7 +1161,10 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     }
     if ((m == WM_CHAR || m == WM_SYSCHAR) && usb_kbd_active()) return 0;
-    if (!mouse_cap && usb_tablet_active()) {
+    if (usb_tablet_active()) {
+        /* the tablet wins: a capture made earlier (a click before the guest's
+         * USB driver ran) would send the pointer to the PS/2 mouse instead */
+        if (mouse_cap) mouse_grab(h, 0);
         switch (m) {
         case WM_LBUTTONDOWN: tab_btn |= 1; SetCapture(h); tablet_send(h, l, 0); return 0;
         case WM_RBUTTONDOWN: tab_btn |= 2; SetCapture(h); tablet_send(h, l, 0); return 0;
@@ -1043,7 +1216,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (w < 128) { update_shift(); kbd_push((uint16_t)((((l >> 16) & 0xFF) << 8) | (w & 0xFF))); }
         return 0;
     case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN:
-        if (!mouse_cap) { mouse_grab(h, 1); return 0; }
+        if (!mouse_cap && !g_usb) { mouse_grab(h, 1); return 0; }   /* -usb: the tablet, no capture */
         InterlockedOr(&m_btn, m == WM_LBUTTONDOWN ? 1 : m == WM_RBUTTONDOWN ? 2 : 4);
         return 0;
     case WM_LBUTTONUP: InterlockedAnd(&m_btn, ~1L); return 0;
