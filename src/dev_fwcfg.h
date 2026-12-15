@@ -33,6 +33,7 @@ static uint32_t fw_dma_hi;
 static uint8_t fw_dir[4 + FWCFG_MAX_ITEMS * 64];
 
 static void be32put(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
+static uint32_t fw_bswap32(uint32_t v) { return (v >> 24) | ((v >> 8) & 0xFF00u) | ((v << 8) & 0xFF0000u) | (v << 24); }
 static uint32_t be32get(const uint8_t *p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
 
 /* Add an item; the data is copied (freed at the next fwcfg_reset). */
@@ -133,8 +134,8 @@ static void fwcfg_out(void *ctx, uint16_t port, int sz, uint32_t v)
 {
     (void)ctx;
     if (port == 0x510 && sz >= 2) { fw_sel = (uint16_t)(v & 0x3FFF); fw_off = 0; return; }
-    if (port == 0x514 && sz == 4) { fw_dma_hi = __builtin_bswap32(v); return; }
-    if (port == 0x518 && sz == 4) fwcfg_dma(((uint64_t)fw_dma_hi << 32) | __builtin_bswap32(v));
+    if (port == 0x514 && sz == 4) { fw_dma_hi = fw_bswap32(v); return; }
+    if (port == 0x518 && sz == 4) fwcfg_dma(((uint64_t)fw_dma_hi << 32) | fw_bswap32(v));
 }
 
 static void fwcfg_reset(void)
