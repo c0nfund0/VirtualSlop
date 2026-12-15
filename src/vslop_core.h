@@ -831,6 +831,7 @@ static void com1_register(void)
 
 static void pci_register(void);   /* dev_pci.h */
 static void ata_register(void);   /* dev_ata.h */
+static void ahci_register(void);  /* dev_ahci.h */
 static void crtc_register(void);  /* video section */
 static void ioapic_register(void); /* dev_ioapic.h */
 
@@ -847,6 +848,7 @@ static void legacy_devices_register(void)
     com1_register();
     pci_register();
     ata_register();
+    ahci_register();
     crtc_register();
     ioapic_register();
     fwcfg_register();   /* only with -bios */
@@ -1207,6 +1209,10 @@ typedef struct {
 } Disk;
 #include "disk_vdi.h"
 static Disk hd, fd_user, fd, cd;
+/* Which controller -hda and -cdrom are on: -ahci (1), -ide (0), or by
+ * default (-1) the AHCI one with a UEFI firmware (-bios), else IDE. */
+static int g_ahci = -1;
+static int ahci_has_disks(void) { return g_ahci > 0 || (g_ahci < 0 && fw_size); }
 static const char *boot_order = "cda";
 static int et_valid, et_media, et_seg, et_cnt;
 static uint32_t et_rba;
@@ -1339,6 +1345,7 @@ static void int13(Regs *r)
 /* Devices that live in their own files */
 #include "dev_pci.h"
 #include "dev_ata.h"
+#include "dev_ahci.h"
 #include "dev_pm.h"
 #include "dev_ioapic.h"
 #include "dev_acpi.h"

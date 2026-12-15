@@ -157,7 +157,7 @@ static uint32_t pci_bar_size(const PciFn *f, int i)
     int off = 0x10 + 4 * i;
     uint32_t m = (uint32_t)f->wmask[off] | (uint32_t)f->wmask[off + 1] << 8 | (uint32_t)f->wmask[off + 2] << 16 | (uint32_t)f->wmask[off + 3] << 24;
     if (!m) return 0;
-    if (f->cfg[off] & 1) m |= 0xFFFF0003u; else m |= 0xFu;
+    if (f->cfg[off] & 1) m |= 0xFFFF0000u;   /* I/O: 16-bit; the low flag bits are 0 in the mask */
     return ~m + 1;
 }
 
