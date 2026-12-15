@@ -1,8 +1,8 @@
+build/
 *.exe
 *.o
 *.obj
 *.pdb
-vmmin_kvm
 __pycache__/
 *.pyc
 CLAUDE.local.md

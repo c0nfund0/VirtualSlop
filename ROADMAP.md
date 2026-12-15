@@ -4,11 +4,16 @@ Each stage has an acceptance test. Do not start the next stage until the current
 one passes on real Windows.
 
 ## Stage 0 - get the draft running
+Status 2026-12-15: the bootdemo test passes on Windows + WHP (reported by the
+owner) and under Linux/KVM. F11 reset and clean window close not yet reported.
 - Compile with MSVC or MinGW; fix API name and type errors.
 - Test: `vmmin -fda bootdemo.img` shows "vmmin test OK", echoes typed keys, ESC halts.
 - Test: F11 resets; closing the window exits cleanly.
 
 ## Stage 1 - real-mode DOS with BIOS services only
+Status 2026-12-15: FreeDOS boots on Windows + WHP (reported by the owner) and
+under Linux/KVM (1.3 boot floppy, to a prompt, commands run). Hard disk boot
+is blocked on QUESTIONS.md item 6; ISO boot, mouse and mode 13h are untried.
 - FreeDOS floppy, then hard disk image, then bootable ISO (El Torito).
 - Test: boots to a prompt, `dir`, text editor, keyboard repeat, Ctrl combos.
 - Test: mouse with a PS/2 DOS driver (CTMOUSE `/P`); mode 13h demo program.

@@ -3,11 +3,26 @@ vmmin - minimal PC virtual machine for Windows
 > **Disclaimer:** This project is fully created by a clanker (an AI coding agent) and has never been reviewed by a human. Use at your own risk.
 
 A tiny hypervisor front end on the Windows Hypervisor Platform (WHP), the same
-API QEMU uses on Windows. One C file, no dependencies besides the Windows SDK.
+API QEMU uses on Windows. Two C files (`vmmin.c` + `vmmin_core.h`), no
+dependencies besides the Windows SDK.
 
-Status: first draft, never compiled or run on Windows. It was written in a
-Linux sandbox and only syntax-checked against a stand-in header. Expect to fix
-compile errors and bugs on first contact.
+Why: to replace VirtualBox on Windows. VirtualBox brings its own hypervisor,
+which runs poorly once the Windows hypervisor is active, and keeping that off
+is increasingly impractical (WSL2, Docker Desktop and Windows security
+features all turn it on). vmmin is built on the Windows hypervisor instead, so
+there is nothing to conflict with. It therefore requires the "Windows
+Hypervisor Platform" feature and cannot run without it.
+
+Status: early. On Windows it boots the test image and FreeDOS (one manual
+session so far). The machine itself (BIOS, devices, boot logic in
+`vmmin_core.h`) also builds for Linux/KVM as `vmmin_kvm`, where the same two
+boot. Booting from hard disk or ISO, the mouse and graphics mode are not yet
+demonstrated, and nothing newer than real-mode DOS can run.
+
+Try it on Linux (needs access to /dev/kvm)
+
+    make
+    build/vmmin_kvm -fda bootdemo.img          (type keys; ESC halts the guest; Ctrl-] quits)
 
 What works (by design)
 
@@ -18,6 +33,12 @@ What works (by design)
 floppy-emulation)
 • Window: 80x25 text (CP437) and VGA mode 13h (320x200x256, DAC palette)
 • Keyboard through the BIOS buffer, mouse through INT 15h/C2
+
+Benchmark
+
+build/vslbench.img (built by `make` from bench/) is a bootable floppy that times CPU, memory, VM exits,
+BIOS calls, text, video memory and disk, for comparing vmmin with VirtualBox
+on the same machine. See bench/README.md.
 
 Not implemented
 
@@ -38,8 +59,11 @@ Build
 
 Install the Windows SDK, then in an "x64 Native Tools" prompt: build.bat
 (or MinGW-w64 gcc, which build.bat also tries).
-Enable Windows Hypervisor Platform in "Turn Windows features on or off",
-then reboot.
+Enable Windows Hypervisor Platform in "Turn Windows features on or off"
+(or, in an Administrator PowerShell:
+Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All),
+then reboot. Without it vmmin stops at startup with "Windows Hypervisor
+Platform is not available".
 
 Run
 

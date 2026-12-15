@@ -29,6 +29,6 @@ jobs:
         with:
           name: vmmin-windows
           path: |
-            vmmin.exe
-            bootdemo.img
+            build/vmmin.exe
+            build/bootdemo.img
           if-no-files-found: error

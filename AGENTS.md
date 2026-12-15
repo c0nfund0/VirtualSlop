@@ -5,18 +5,48 @@
 Hypervisor Platform (WHP). Start with a bare-minimum core. Everything else is an
 optional module added later. Ultimate goal: boot modern Windows and Linux guests.
 
+Why (confirmed by the owner, 2026-12-15): a replacement for VirtualBox on
+Windows. VirtualBox runs poorly once the Windows hypervisor is active, and
+that is hard to keep off (WSL2, Docker Desktop, Windows security features).
+vmmin works with the Windows hypervisor rather than against it, so requiring
+the "Windows Hypervisor Platform" feature is by design, not a limitation to
+engineer around.
+
 ## Current state
-- `vmmin.c` (single file, C) is a **first draft that has never been compiled or run
-  on Windows.** It was written in a Linux sandbox and only syntax-checked against a
-  stand-in header. Assume there are compile errors (WHP names were written from
-  memory; check `WinHvPlatformDefs.h`) and runtime bugs.
-- Target first milestone: `vmmin -fda bootdemo.img` prints "vmmin test OK" and echoes
-  typed keys. Then boot FreeDOS (floppy, hard disk, ISO).
-- A static review pass (from this same sandbox, still no Windows machine involved)
-  found one likely-wrong WHP register name (now fixed, see `WHP_VERIFY.md`) and one
-  bitfield shift amount that's still unresolved and worth checking first during
-  Stage 0. See `WHP_VERIFY.md` for the checklist and `QUESTIONS.md` for open
-  decisions.
+- The code is split in three: `vmmin_core.h` is the portable machine (device
+  bus, legacy device modules, built-in BIOS, boot logic), included by one
+  platform file - `vmmin.c` (Windows: WHP + window) or `vmmin_kvm.c` (Linux:
+  KVM + terminal). Both compile the same core, so what runs under KVM on Linux
+  is the BIOS/device code Windows will run.
+- **What has actually been run (Linux/KVM, 2026-12-15):** `bootdemo.img`
+  passes, and the official FreeDOS 1.3 boot floppy boots on the built-in BIOS
+  to a working `A:\>` prompt (`ver`, `dir`, `mem`). Hard disk and ISO boot
+  have not been demonstrated; see QUESTIONS.md items 6-7 for two oddities
+  seen in that FreeDOS session.
+- **Run on Windows + WHP (owner-reported, 2026-12-15):** after enabling the
+  Hypervisor Platform feature, `vmmin.exe` booted both `bootdemo.img` and
+  FreeDOS, "the same way as in Linux". That was one manual session reported
+  Details from the owner: the exe was the MinGW cross-build made on Linux;
+  FreeDOS was the 1.4 floppy edition (`144m/x86BOOT.img`), taken through the
+  language menu and "No" at the install question to the prompt; F11 (reset)
+  and F12 (release mouse) work. Not reported on: commands run in FreeDOS,
+  clean window close, mouse movement in a guest, mode 13h. The owner's
+  Windows machine is the only WHP test bed; ask them to run things and
+  report, there is no automated way to run on WHP.
+- **The Linux development machine is a VirtualBox guest on that same Windows
+  host.** Since the owner enabled the Windows hypervisor there (needed for
+  vmmin), VirtualBox no longer passes VT-x through, so this Linux has no
+  `/dev/kvm`: `vmmin_kvm` cannot run here any more. Linux-side checks are
+  down to compiling, `vmmin_emu.py`, the model tests, and QEMU in software
+  mode (`-accel tcg`) for boot images. The KVM results above predate that.
+- The in-guest BIOS fast path (`bios_fast.S`) has also run on Windows + WHP
+  (owner-reported, 2026-12-15): bootdemo and FreeDOS boot and type normally
+  with it, and the benchmark's BIOS-call rate rose from about 300 thousand
+  to about 10 million per second.
+- Stage 0's main test has therefore passed; current work is Stage 1 (FreeDOS
+  from hard disk and ISO, on both platforms).
+- `WHP_VERIFY.md`: both items are settled against the real header, and the
+  Windows run (keys and timer ticks reaching the guest) bears them out.
 - Stage 2 has been started ahead of Stage 0 passing (deliberate call, not an
   oversight): PIC (8259) + PIT (8254) + port 61h, i8042 (60h/64h), CMOS/RTC
   (70h/71h), and the COM1 UART (3F8h-3FFh) are drafted in
@@ -41,9 +71,16 @@ optional module added later. Ultimate goal: boot modern Windows and Linux guests
 5. Report honestly: what compiled, what ran, what is still untested.
 
 ## Files
-- `vmmin.c` - the VMM (Windows/WHP, the real target)
-- `vmmin_kvm.c` - headless Linux/KVM test harness for the BIOS call logic only
-  (no window, disks, VGA mode 13h, or mouse); see the file header for scope
+- `vmmin_core.h` - the machine: bus, device modules, BIOS, boot. No host or
+  hypervisor calls allowed in here; new hardware goes here as a module
+- `bios_fast.S` - source of the few BIOS calls answered inside the guest
+  with no VM exit (key poll, shift flags, tick count); its assembled bytes
+  are embedded in `vmmin_core.h` as `BIOS_FAST[]`. `-nofast` turns it off
+- `tests/test_bios_fast.sh` - checks those embedded bytes match the source
+  and runs them on a real-mode CPU under QEMU (16 checks)
+- `vmmin.c` - Windows platform layer (WHP, window, input), the real target
+- `vmmin_kvm.c` - Linux platform layer (KVM, terminal). Interactive in a
+  terminal, or scripted with `-keys`/`-expect`; `-trace` logs every BIOS call
 - `vmmin_emu.py` - pure-software fallback for the same test, for when neither
   WHP nor KVM hardware virtualization is available; see the file header for scope
 - `test.sh` - runs the bootdemo.img test with whichever of the two is available
@@ -55,13 +92,22 @@ optional module added later. Ultimate goal: boot modern Windows and Linux guests
   command-byte/output-port sequencing, keyboard-vs-mouse ACK tagging)
 - `test_uart.py` - same idea for the COM1 UART logic (DLAB-dependent register
   addressing, LSR, SCR/MCR readback)
-- `Dockerfile` + `web/index.html` - a static status/roadmap page (not part of
-  vmmin itself), deployed separately for human reading; regenerate `web/index.html`
-  by hand when the state it describes changes, it isn't built from the .md files
+- `docs/` - the project site for GitHub Pages (overview, progress, how it
+  works). All status shown there comes from `docs/status.js`; edit that one
+  file when the state changes. Not published anywhere yet
+- `Dockerfile` + `web/index.html` - the older single status page, now stale
+  and superseded by `docs/`
 - `.github/workflows/linux-tests.yml` - CI for the Linux-side tooling only
 - `.github/workflows/windows-build.yml` - CI that compiles vmmin.c with MSVC
   (compile-only, can't run it; see "Build and run" below)
-- `build.bat` - MSVC (`cl`) or MinGW build
+- `bench/` - source of `vslbench.img`, a bootable benchmark floppy for
+  comparing vmmin with VirtualBox; results and method in `bench/README.md`
+- `Makefile` - Linux-side build. **All build output goes to `build/`
+  (gitignored)**: `vmmin_kvm`, the MinGW cross-built `vmmin.exe`,
+  `vslbench.img` and a copy of `bootdemo.img`. `build/` is therefore also
+  the folder to hand to a Windows machine. `make test` runs every check that
+  works without a hypervisor. Never write build products anywhere else
+- `build.bat` - MSVC (`cl`) or MinGW build on Windows, into `build\`
 - `bootdemo.img` - 1.44 MB floppy with a tiny test boot sector
 - `make_bootdemo.py` - regenerates `bootdemo.img` from source bytes
 - `bootdemo_screenshot.png` - a rendered screenshot of `vmmin_emu.py` running
@@ -74,10 +120,15 @@ optional module added later. Ultimate goal: boot modern Windows and Linux guests
   verify or resolve myself
 
 ## Build and run
+On Windows:
+
     build.bat
-    vmmin -fda bootdemo.img
-    vmmin -create disk.img 512
-    vmmin -hda disk.img -cdrom freedos.iso -boot dc
+    build\vmmin -fda bootdemo.img
+    build\vmmin -create disk.img 512
+    build\vmmin -hda disk.img -cdrom freedos.iso -boot dc
+
+On Linux, `make` builds everything into `build/`, including a Windows
+`vmmin.exe` if MinGW-w64 (`gcc-mingw-w64`) is installed.
 
 Requires the Windows feature "Windows Hypervisor Platform" (reboot after enabling).
 
@@ -113,29 +164,25 @@ failed. Retry the deploy once the instance is confirmed up; don't assume a
 failed deploy means the Dockerfile/page content is wrong.
 
 ## Linux-side testing (vmmin_kvm, vmmin_emu.py)
-`vmmin_kvm.c` is a separate, much smaller program that exercises only the
-BIOS call plumbing (INT 10h teletype, INT 16h keyboard, the out-0xE0
-trampoline, boot-sector loading) on Linux via KVM, so changes to that logic
-can be sanity-checked without a Windows machine. It is not a substitute for
-rule 1 above: passing here does not mean `vmmin.c` works on WHP, only that
-the shared BIOS semantics are plausible.
+`vmmin_kvm` is vmmin's real machine on KVM, so BIOS, disk and device changes
+can be tested here before Windows. It is still not a substitute for rule 1:
+it shares none of `vmmin.c`'s WHP/window code.
 
-    gcc -O2 -Wall -o vmmin_kvm vmmin_kvm.c
-    ./vmmin_kvm bootdemo.img                    # expects "vmmin test OK", exit 0
-    ./vmmin_kvm bootdemo.img --keys "hi\x1b"     # custom scripted keys
+    make
+    build/vmmin_kvm -fda bootdemo.img                  # interactive, Ctrl-] quits
+    build/vmmin_kvm -fda bootdemo.img -keys 'hi\e' -expect 'vmmin test OK'
+    build/vmmin_kvm -fda freedos.img -keys 'dir\r' -timeout 60 -settle 2500 -trace 2>bios.log
+    make test                                          # everything that needs no hypervisor
 
-Requires `/dev/kvm` (kvm group membership or root, CPU with VT-x/AMD-V
-exposed to the process - nested virtualization if run inside a VM already).
+Requires read/write access to `/dev/kvm`. `make` also cross-compiles
+`build/vmmin.exe`, which is the check that the Windows side still builds
+after touching the core.
 
-When even that isn't available (e.g. this sandbox: no `/dev/kvm`, no VT-x/AMD-V
-exposed to it at all), `vmmin_emu.py` does the same test by decoding the boot
-sector's instructions in plain Python - no hardware virtualization needed,
-works anywhere Python 3 does:
+Without KVM, `vmmin_emu.py` runs only the boot sector against a Python
+re-implementation of INT 10h/16h (none of the C code):
 
     python3 vmmin_emu.py bootdemo.img
-    python3 vmmin_emu.py bootdemo.img --png out.png   # also renders a screenshot (needs Pillow)
 
-`./test.sh` picks whichever of the two is available automatically. CI
-(`.github/workflows/linux-tests.yml`) runs the compile + the software-emulator
-test on every push; the KVM test runs too if the runner happens to expose
-`/dev/kvm`, but doesn't fail the job if it doesn't.
+`./test.sh` picks whichever is available. CI (`linux-tests.yml`) builds
+`build/vmmin_kvm` and runs the emulator and model tests on every push; the KVM
+test runs too if the runner exposes `/dev/kvm`.

@@ -1,176 +1,483 @@
 /*
- * vmmin_kvm - headless Linux/KVM test harness for vmmin's BIOS core.
+ * vmmin_kvm - vmmin for Linux/KVM, without a window.
  *
- * This is NOT a port of vmmin.c's window, disks, VGA mode 13h, mouse, or
- * device bus. It exists purely so the real-mode BIOS call semantics that
- * vmmin.c implements on top of WHP (INT 10h teletype output, INT 16h
- * keyboard read, the out-0xE0 trampoline trick, boot-sector loading) can be
- * exercised and regression-tested on Linux via KVM, without a Windows
- * machine. See AGENTS.md / ROADMAP.md Stage 0 for the acceptance test this
- * covers: "vmmin -fda bootdemo.img" prints a banner, echoes keys, ESC halts.
+ * Linux platform layer for the same machine vmmin.c runs on Windows: the
+ * device bus, legacy device modules, built-in BIOS and boot logic all come
+ * from vmmin_core.h, unchanged. Only the hypervisor (KVM instead of WHP) and
+ * the host side (a terminal instead of a Win32 window) differ. Its purpose is
+ * testing the shared core on a machine without Windows; it is not a substitute
+ * for running vmmin.c itself on WHP (AGENTS.md rule 1), because the WHP run
+ * loop, window, and input code in vmmin.c are not exercised here at all.
  *
- * Deliberate simplifications vs. vmmin.c:
- *   - INT 16h never blocks. vmmin.c's real keyboard driver returns a special
- *     "block" status so the guest spins in sti;hlt until a real key or timer
- *     interrupt wakes it (see irq_vec/inject in vmmin.c). A scripted headless
- *     test has no human at a keyboard, so INT 16h here always returns the
- *     next byte of -keys immediately (or ESC once the script is exhausted),
- *     and no interrupt injection, PIT, or async wake-up path is implemented.
- *   - Only INT 10h AH=0x0E (teletype) and INT 16h AH=0x00/0x10 are handled.
- *     Any other BIOS vector trap is a no-op IRET, same "unknown vector is
- *     harmless" policy as vmmin.c's bios_call() default case.
- *   - Only the first 512-byte boot sector of the image is loaded; no hard
- *     disk/CD/El Torito path.
+ * Two ways to run it:
+ *   interactive  (stdin and stdout are a terminal, and no batch option given)
+ *                The 80x25 text screen is drawn live in the terminal, typed
+ *                keys go to the guest. Ctrl-] quits.
+ *   batch        (-keys / -expect / -timeout / -batch, or not a terminal)
+ *                Scripted keys are typed whenever the guest's screen has gone
+ *                quiet; the run ends when the script is used up and the screen
+ *                is stable (and -expect, if given, is on screen), or when the
+ *                guest halts with interrupts off, or at -timeout. The final
+ *                screen is printed and the exit status says whether -expect
+ *                was found.
  *
- * Build:   gcc -O2 -Wall -o vmmin_kvm vmmin_kvm.c
- * Run:     ./vmmin_kvm bootdemo.img [--keys "ABC\x1b"] [--expect "STRING"]
- * Requires /dev/kvm (kvm group membership or root, and a CPU with VT-x/AMD-V
- * exposed to this process - nested virtualization if this runs inside a VM).
+ * Not available here: mode 13h graphics display, mouse input, F11 reset.
+ * Single-threaded: a 5 ms interval timer interrupts KVM_RUN so the loop can
+ * poll the clock and the terminal, so LOCK()/UNLOCK()/kick() are no-ops.
+ *
+ * Build:  make                (output in build/)
+ * Run:    build/vmmin_kvm -fda bootdemo.img
+ *         build/vmmin_kvm -fda bootdemo.img -keys 'hi\e' -expect 'vmmin test OK'
+ * Requires read/write access to /dev/kvm and a CPU with VT-x/AMD-V.
  */
 #define _GNU_SOURCE
 #include <linux/kvm.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <stdarg.h>
-#include <fcntl.h>
-#include <unistd.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdint.h>
+#include <termios.h>
+#include <time.h>
+#include <unistd.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/time.h>
 
-#define RAM_SIZE  (1u << 20)   /* 1 MiB: covers IVT, BDA, boot sector, VGA text buffer, BIOS stubs */
-#define L8(x)  ((uint8_t)(x))
-#define H8(x)  ((uint8_t)((x) >> 8))
-#define SETL(x, v) ((x) = ((x) & ~0xFFULL) | (uint8_t)(v))
-#define SETH(x, v) ((x) = ((x) & ~0xFF00ULL) | ((uint64_t)(uint8_t)(v) << 8))
-#define SETW(x, v) ((x) = ((x) & ~0xFFFFULL) | (uint16_t)(v))
+/* ------------------------------------------- what vmmin_core.h asks for */
+#define LOCK()   ((void)0)
+#define UNLOCK() ((void)0)
+typedef int atom_t;
+#define ATOM_XCHG(p, v) __atomic_exchange_n((p), (v), __ATOMIC_SEQ_CST)
+typedef struct { uint16_t Selector; uint64_t Base; } SegReg;
+typedef int HostFile;
 
-static uint8_t *ram;
+#include "vmmin_core.h"
+
+/* --------------------------------------------------------------- terminal */
+static int g_interactive;
+static struct termios g_tio_saved;
+static int g_tio_active;
+
+static void term_restore(void)
+{
+    if (!g_tio_active) return;
+    g_tio_active = 0;
+    tcsetattr(STDIN_FILENO, TCSANOW, &g_tio_saved);
+    /* leave the alternate screen, show the cursor, reset colours */
+    static const char s[] = "\x1b[0m\x1b[?25h\x1b[?1049l";
+    if (write(STDOUT_FILENO, s, sizeof s - 1) < 0) { /* nothing useful to do */ }
+}
+static void term_raw(void)
+{
+    if (tcgetattr(STDIN_FILENO, &g_tio_saved) < 0) return;
+    struct termios t = g_tio_saved;
+    cfmakeraw(&t);
+    t.c_cc[VMIN] = 0; t.c_cc[VTIME] = 0;
+    tcsetattr(STDIN_FILENO, TCSANOW, &t);
+    g_tio_active = 1;
+    atexit(term_restore);
+    static const char s[] = "\x1b[?1049h\x1b[2J";
+    if (write(STDOUT_FILENO, s, sizeof s - 1) < 0) { /* ignore */ }
+}
 
 static void die(const char *fmt, ...)
 {
+    term_restore();
     va_list a;
     va_start(a, fmt);
-    fprintf(stderr, "vmmin_kvm: ");
+    fprintf(stderr, "vmmin: ");
     vfprintf(stderr, fmt, a);
     fprintf(stderr, "\n");
     va_end(a);
-    exit(1);
+    exit(2);
 }
-#define CHECK(x, msg) do { if ((x) < 0) die("%s: %s", msg, strerror(errno)); } while (0)
+static void kick(void) { }  /* single-threaded: nothing to wake */
 
-/* -------------------------------------------------------- guest memory */
-static void     wr16(uint32_t a, uint16_t v) { memcpy(ram + a, &v, 2); }
-static uint8_t  rd8(uint32_t a) { return ram[a]; }
-static void     wr8(uint32_t a, uint8_t v) { ram[a] = v; }
-
-/* ------------------------------------------------------------------ video
- * Same BDA/VGA-text conventions as vmmin.c's tty_at()/scroll(): 80x25 text
- * at 0xB8000, cursor row/col in the BDA at 0x450/0x451. */
-static uint16_t *vram(void) { return (uint16_t *)(ram + 0xB8000); }
-static void get_cur(int *row, int *col) { *col = rd8(0x450); *row = rd8(0x451); }
-static void set_cur(int row, int col) { wr8(0x450, (uint8_t)col); wr8(0x451, (uint8_t)row); }
-
-static void scroll_up_one(void)
+/* ------------------------------------------------------- host services */
+static uint64_t host_ns(void)
 {
-    uint16_t *v = vram();
-    memmove(v, v + 80, 24 * 80 * sizeof(uint16_t));
-    for (int c = 0; c < 80; c++) v[24 * 80 + c] = 0x0720;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+static void host_time(HostTime *t)
+{
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    t->year = tm.tm_year + 1900; t->month = tm.tm_mon + 1; t->day = tm.tm_mday; t->dow = tm.tm_wday;
+    t->hour = tm.tm_hour; t->min = tm.tm_min; t->sec = tm.tm_sec;
+}
+static void host_sleep_ms(uint32_t ms)
+{
+    uint64_t end = host_ns() + (uint64_t)ms * 1000000ULL;
+    for (;;) {  /* the interval timer's signal cuts nanosleep short, so loop */
+        uint64_t now = host_ns();
+        if (now >= end) return;
+        struct timespec ts = { (time_t)((end - now) / 1000000000ULL), (long)((end - now) % 1000000000ULL) };
+        nanosleep(&ts, NULL);
+    }
+}
+static int host_open(HostFile *f, const char *path, int rw, int *ro)
+{
+    *ro = 0;
+    int fd_ = open(path, (rw ? O_RDWR : O_RDONLY) | O_CLOEXEC);
+    if (fd_ < 0 && rw) { fd_ = open(path, O_RDONLY | O_CLOEXEC); *ro = 1; }
+    if (fd_ < 0) return 0;
+    *f = fd_;
+    return 1;
+}
+static uint64_t host_size(HostFile f)
+{
+    struct stat st;
+    if (fstat(f, &st) < 0) return 0;
+    return (uint64_t)st.st_size;
+}
+static int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
+{
+    uint8_t *p = buf;
+    while (n) {
+        ssize_t k = pread(f, p, n, (off_t)off);
+        if (k < 0 && errno == EINTR) continue;
+        if (k <= 0) return 0;
+        p += k; off += (uint64_t)k; n -= (uint32_t)k;
+    }
+    return 1;
+}
+static int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
+{
+    const uint8_t *p = buf;
+    while (n) {
+        ssize_t k = pwrite(f, p, n, (off_t)off);
+        if (k < 0 && errno == EINTR) continue;
+        if (k <= 0) return 0;
+        p += k; off += (uint64_t)k; n -= (uint32_t)k;
+    }
+    return 1;
 }
 
-static void tty(uint8_t ch)
+/* -------------------------------------------------------------------- KVM */
+static int kvm_fd = -1, vm_fd = -1, vcpu_fd = -1;
+static struct kvm_run *volatile run;
+static size_t run_size;
+static struct kvm_regs  k_regs;    /* as of the last regs_get() */
+static struct kvm_sregs k_sregs;
+static int flags_stale;            /* regs_set() ran since the last exit: run->if_flag can't be trusted */
+
+/* Every ioctl except KVM_RUN goes through this: the 5 ms interval timer's
+ * signal can interrupt slow ones (KVM_CREATE_VM in particular, about 3% of
+ * the time), and for these that just means "try again". */
+static int kioctl(int f, unsigned long req, void *arg)
 {
+    int rc;
+    do rc = ioctl(f, req, arg); while (rc < 0 && errno == EINTR);
+    return rc;
+}
+
+#define KCHECK(x, what) do { if ((x) < 0) die("%s: %s", what, strerror(errno)); } while (0)
+
+static void vm_create(void)
+{
+    vm_fd = kioctl(kvm_fd, KVM_CREATE_VM, NULL);
+    KCHECK(vm_fd, "KVM_CREATE_VM");
+    /* Intel needs three pages for a real-mode TSS and one for an identity map,
+     * somewhere the guest doesn't use: just under 4 GB, above the largest -m.
+     * AMD ignores or rejects these; either is fine. */
+    uint64_t idmap = 0xFFFBC000ULL;
+    kioctl(vm_fd, KVM_SET_IDENTITY_MAP_ADDR, &idmap);
+    kioctl(vm_fd, KVM_SET_TSS_ADDR, (void *)0xFFFBD000UL);
+
+    struct kvm_userspace_memory_region reg = {
+        .slot = 0, .guest_phys_addr = 0, .memory_size = ram_size, .userspace_addr = (uint64_t)(uintptr_t)ram };
+    KCHECK(kioctl(vm_fd, KVM_SET_USER_MEMORY_REGION, &reg), "KVM_SET_USER_MEMORY_REGION");
+
+    vcpu_fd = kioctl(vm_fd, KVM_CREATE_VCPU, NULL);
+    KCHECK(vcpu_fd, "KVM_CREATE_VCPU");
+    int sz = kioctl(kvm_fd, KVM_GET_VCPU_MMAP_SIZE, NULL);
+    KCHECK(sz, "KVM_GET_VCPU_MMAP_SIZE");
+    run_size = (size_t)sz;
+    struct kvm_run *r = mmap(NULL, run_size, PROT_READ | PROT_WRITE, MAP_SHARED, vcpu_fd, 0);
+    if (r == MAP_FAILED) die("mmap kvm_run: %s", strerror(errno));
+    run = r;
+
+    /* Give the guest the host's CPUID so CPU-detection code sees a real CPU. */
+    static struct { struct kvm_cpuid2 h; struct kvm_cpuid_entry2 e[256]; } cp;
+    memset(&cp, 0, sizeof cp);
+    cp.h.nent = 256;
+    if (kioctl(kvm_fd, KVM_GET_SUPPORTED_CPUID, &cp) == 0)
+        KCHECK(kioctl(vcpu_fd, KVM_SET_CPUID2, &cp), "KVM_SET_CPUID2");
+    flags_stale = 1;
+}
+static void vm_destroy(void)
+{
+    if (vcpu_fd < 0) return;
+    struct kvm_run *r = run;
+    run = NULL;
+    munmap(r, run_size);
+    close(vcpu_fd); close(vm_fd);
+    vcpu_fd = vm_fd = -1;
+}
+
+static void seg_out(SegReg *d, const struct kvm_segment *s) { d->Selector = s->selector; d->Base = s->base; }
+static int seg_in(struct kvm_segment *d, const SegReg *s)
+{
+    if (d->selector == s->Selector && d->base == s->Base) return 0;
+    d->selector = s->Selector; d->base = s->Base;
+    return 1;
+}
+static void regs_get(struct Regs *r)
+{
+    KCHECK(kioctl(vcpu_fd, KVM_GET_REGS, &k_regs), "KVM_GET_REGS");
+    KCHECK(kioctl(vcpu_fd, KVM_GET_SREGS, &k_sregs), "KVM_GET_SREGS");
+    r->rax = k_regs.rax; r->rcx = k_regs.rcx; r->rdx = k_regs.rdx; r->rbx = k_regs.rbx;
+    r->rsp = k_regs.rsp; r->rbp = k_regs.rbp; r->rsi = k_regs.rsi; r->rdi = k_regs.rdi;
+    r->rip = k_regs.rip; r->rfl = k_regs.rflags;
+    seg_out(&r->es, &k_sregs.es); seg_out(&r->cs, &k_sregs.cs);
+    seg_out(&r->ss, &k_sregs.ss); seg_out(&r->ds, &k_sregs.ds);
+}
+static void regs_set(const struct Regs *r)
+{
+    k_regs.rax = r->rax; k_regs.rcx = r->rcx; k_regs.rdx = r->rdx; k_regs.rbx = r->rbx;
+    k_regs.rsp = r->rsp; k_regs.rbp = r->rbp; k_regs.rsi = r->rsi; k_regs.rdi = r->rdi;
+    k_regs.rip = r->rip; k_regs.rflags = r->rfl | 2;
+    KCHECK(kioctl(vcpu_fd, KVM_SET_REGS, &k_regs), "KVM_SET_REGS");
+    int ch = seg_in(&k_sregs.es, &r->es);
+    ch |= seg_in(&k_sregs.cs, &r->cs);
+    ch |= seg_in(&k_sregs.ss, &r->ss);
+    ch |= seg_in(&k_sregs.ds, &r->ds);
+    if (ch) KCHECK(kioctl(vcpu_fd, KVM_SET_SREGS, &k_sregs), "KVM_SET_SREGS");
+    flags_stale = 1;
+}
+
+/* With no in-kernel interrupt controller, KVM reports after every exit whether
+ * an external interrupt could be taken right now, and KVM_INTERRUPT queues one
+ * vector for the next entry. */
+static int hv_intr_ready(void)
+{
+    return !flags_stale && run->ready_for_interrupt_injection && run->if_flag;
+}
+static void hv_intr_inject(uint8_t vec)
+{
+    struct kvm_interrupt irq = { .irq = vec };
+    KCHECK(kioctl(vcpu_fd, KVM_INTERRUPT, &irq), "KVM_INTERRUPT");
+    flags_stale = 1;  /* one per entry */
+}
+static void hv_intr_window(void) { run->request_interrupt_window = 1; }
+
+static void handle_io(void)
+{
+    struct kvm_run *k = run;
+    uint8_t *data = (uint8_t *)k + k->io.data_offset;
+    int sz = k->io.size, out = k->io.direction == KVM_EXIT_IO_OUT;
+    uint16_t port = k->io.port;
+
+    if (port == 0xE0 && out && sz == 1 && k->io.count == 1) {
+        Regs r;
+        regs_get(&r);
+        if (r.cs.Base == 0xF0000 && r.rip >= 0x100 && r.rip < 0x900) {
+            /* Built-in BIOS service. Where RIP points at this exit depends on
+             * the KVM version and path: current kernels' fast-PIO path leaves
+             * it AT the 2-byte OUT and skips it on the next KVM_RUN only if
+             * RIP hasn't moved; the instruction-emulator path has already
+             * advanced it to the IRET. Stubs are 8 bytes apart and both
+             * candidates fall inside the same stub, so round down to find the
+             * vector, then always write an explicit RIP: past the OUT, or
+             * wherever the handler redirected to. */
+            int vec = (int)(((uint32_t)r.rip - 0x100) / 8);
+            r.rip = 0x100 + (uint64_t)vec * 8 + 2;
+            bios_trap(&r, vec);
+            regs_set(&r);
+            return;
+        }
+    }
+    /* KVM does the register and memory side of IN/OUT and REP INS/OUTS itself;
+     * all it wants is the data for each of io.count transfers. */
+    for (uint32_t i = 0; i < k->io.count; i++, data += sz) {
+        if (out) {
+            uint32_t v = 0;
+            memcpy(&v, data, (size_t)sz);
+            bus_out(port, sz, v);
+        } else {
+            uint32_t v = bus_in(port, sz);
+            memcpy(data, &v, (size_t)sz);
+        }
+    }
+}
+
+static void on_alarm(int sig)
+{
+    (void)sig;
+    struct kvm_run *r = run;
+    if (r) r->immediate_exit = 1;  /* makes a KVM_RUN we are about to enter return at once, too */
+}
+
+/* -------------------------------------------------------- screen -> text */
+static const uint16_t CP437_LO[32] = { 0x20,0x263A,0x263B,0x2665,0x2666,0x2663,0x2660,0x2022,0x25D8,0x25CB,
+    0x25D9,0x2642,0x2640,0x266A,0x266B,0x263C,0x25BA,0x25C4,0x2195,0x203C,0xB6,0xA7,0x25AC,0x21A8,
+    0x2191,0x2193,0x2192,0x2190,0x221F,0x2194,0x25B2,0x25BC };
+static const uint16_t CP437_HI[128] = {
+    0xC7,0xFC,0xE9,0xE2,0xE4,0xE0,0xE5,0xE7,0xEA,0xEB,0xE8,0xEF,0xEE,0xEC,0xC4,0xC5,
+    0xC9,0xE6,0xC6,0xF4,0xF6,0xF2,0xFB,0xF9,0xFF,0xD6,0xDC,0xA2,0xA3,0xA5,0x20A7,0x192,
+    0xE1,0xED,0xF3,0xFA,0xF1,0xD1,0xAA,0xBA,0xBF,0x2310,0xAC,0xBD,0xBC,0xA1,0xAB,0xBB,
+    0x2591,0x2592,0x2593,0x2502,0x2524,0x2561,0x2562,0x2556,0x2555,0x2563,0x2551,0x2557,0x255D,0x255C,0x255B,0x2510,
+    0x2514,0x2534,0x252C,0x251C,0x2500,0x253C,0x255E,0x255F,0x255A,0x2554,0x2569,0x2566,0x2560,0x2550,0x256C,0x2567,
+    0x2568,0x2564,0x2565,0x2559,0x2558,0x2552,0x2553,0x256B,0x256A,0x2518,0x250C,0x2588,0x2584,0x258C,0x2590,0x2580,
+    0x3B1,0xDF,0x393,0x3C0,0x3A3,0x3C3,0xB5,0x3C4,0x3A6,0x398,0x3A9,0x3B4,0x221E,0x3C6,0x3B5,0x2229,
+    0x2261,0xB1,0x2265,0x2264,0x2320,0x2321,0xF7,0x2248,0xB0,0x2219,0xB7,0x221A,0x207F,0xB2,0x25A0,0xA0 };
+
+static char *utf8_put(char *o, uint8_t ch)
+{
+    uint32_t u = ch < 0x20 ? CP437_LO[ch] : ch == 0x7F ? 0x2302 : ch < 0x80 ? ch : CP437_HI[ch - 0x80];
+    if (u < 0x80) *o++ = (char)u;
+    else if (u < 0x800) { *o++ = (char)(0xC0 | (u >> 6)); *o++ = (char)(0x80 | (u & 0x3F)); }
+    else { *o++ = (char)(0xE0 | (u >> 12)); *o++ = (char)(0x80 | ((u >> 6) & 0x3F)); *o++ = (char)(0x80 | (u & 0x3F)); }
+    return o;
+}
+
+/* Live view: redraw only the cells that changed since the last call. */
+static void term_draw(void)
+{
+    static uint16_t shown[2000];
+    static int first = 1, shown_mode = 3;
+    static char out[2000 * 40 + 256];
+    static const uint8_t ansi[8] = { 0, 4, 2, 6, 1, 5, 3, 7 };  /* IBM colour order -> ANSI */
+    char *o = out;
+    if (vga_mode != shown_mode) {
+        shown_mode = vga_mode; first = 1;
+        o += sprintf(o, "\x1b[0m\x1b[2J");
+        if (vga_mode == 0x13) o += sprintf(o, "\x1b[12;12H[ guest is in graphics mode 13h - not shown in a terminal ]");
+    }
+    if (vga_mode == 0x13) {
+        if (o != out && write(STDOUT_FILENO, out, (size_t)(o - out)) < 0) { }
+        return;
+    }
+    const uint16_t *v = vram();
+    int last_at = -1, cur = -1;
+    for (int i = 0; i < 2000; i++) {
+        if (!first && v[i] == shown[i]) continue;
+        shown[i] = v[i];
+        if (cur != i) o += sprintf(o, "\x1b[%d;%dH", i / 80 + 1, i % 80 + 1);
+        int at = v[i] >> 8;
+        if (at != last_at) {
+            o += sprintf(o, "\x1b[0;38;5;%d;48;5;%dm", ansi[at & 7] + ((at & 8) ? 8 : 0), ansi[(at >> 4) & 7]);
+            last_at = at;
+        }
+        o = utf8_put(o, (uint8_t)v[i]);
+        cur = (i % 80 == 79) ? -1 : i + 1;
+    }
+    first = 0;
+    static int shown_row = -1, shown_col = -1;
     int row, col;
     get_cur(&row, &col);
-    uint16_t *v = vram();
-    switch (ch) {
-    case 8: if (col) col--; break;
-    case 10: row++; break;
-    case 13: col = 0; break;
-    default:
-        v[row * 80 + col] = (uint16_t)(ch | (7 << 8));
-        if (++col >= 80) { col = 0; row++; }
-    }
-    if (row >= 25) { scroll_up_one(); row = 24; }
-    set_cur(row, col);
-}
-
-/* --------------------------------------------------------------- script
- * INT 16h never blocks here: it hands back the next byte of -keys, or ESC
- * once the script runs out, so the guest always makes forward progress. */
-static const char *g_keys = "ABC\x1b";
-static size_t g_key_pos;
-
-static uint8_t next_key(void)
-{
-    if (g_keys[g_key_pos]) return (uint8_t)g_keys[g_key_pos++];
-    return 0x1B;
-}
-
-/* ------------------------------------------------------------- bios_call
- * `regs`/`sregs` are the live KVM register state for this exit; mutate the
- * fields that matter (rax here) and let the trampoline's IRET return us to
- * the caller, exactly like vmmin.c's bios_call(). */
-static void bios_call(int vec, struct kvm_regs *r)
-{
-    switch (vec) {
-    case 0x10:
-        if (H8(r->rax) == 0x0E) tty(L8(r->rax));
-        break;
-    case 0x16:
-        if (H8(r->rax) == 0x00 || H8(r->rax) == 0x10) SETW(r->rax, next_key());
-        break;
-    default:
-        break;  /* unknown vector: harmless no-op, same policy as vmmin.c */
+    if (o != out || row != shown_row || col != shown_col) {
+        shown_row = row; shown_col = col;
+        if (row > 24) row = 24;
+        if (col > 79) col = 79;
+        o += sprintf(o, "\x1b[0m\x1b[%d;%dH", row + 1, col + 1);
+        if (write(STDOUT_FILENO, out, (size_t)(o - out)) < 0) { }
     }
 }
 
-/* --------------------------------------------------------------- setup */
-static void real_mode_seg(struct kvm_segment *s, uint16_t sel, int code)
+static void screen_row(int row, char *buf /* 81 bytes */)
 {
-    memset(s, 0, sizeof *s);
-    s->selector = sel;
-    s->base = (uint32_t)sel << 4;
-    s->limit = 0xFFFF;
-    s->type = code ? 0xB : 0x3;
-    s->present = 1;
-    s->s = 1;
-    s->dpl = 0;
-}
-
-static void bios_init(void)
-{
-    /* out 0xE0,al ; iret ; sti ; hlt ; jmp $-7 ; nop -- same trampoline vmmin.c
-     * uses at F000:0100+n*8: the OUT causes the I/O exit, the IRET (left
-     * untouched by us) returns control to the caller afterwards. */
-    static const uint8_t stub[8] = { 0xE6, 0xE0, 0xCF, 0xFB, 0xF4, 0xEB, 0xF9, 0x90 };
-    for (int n = 0; n < 256; n++) {
-        memcpy(ram + 0xF0000 + 0x100 + n * 8, stub, 8);
-        wr16((uint32_t)n * 4, (uint16_t)(0x100 + n * 8));
-        wr16((uint32_t)n * 4 + 2, 0xF000);
+    const uint16_t *v = vram();
+    int end = -1;
+    for (int col = 0; col < 80; col++) {
+        uint8_t ch = (uint8_t)v[row * 80 + col];
+        buf[col] = (ch >= 0x20 && ch < 0x7F) ? (char)ch : ' ';
+        if (buf[col] != ' ') end = col;
     }
-    uint16_t *v = vram();
-    for (int i = 0; i < 2000; i++) v[i] = 0x0720;
-    set_cur(0, 0);
+    buf[end + 1] = 0;
+}
+static int screen_has(const char *s)
+{
+    char line[81];
+    for (int row = 0; row < 25; row++) { screen_row(row, line); if (strstr(line, s)) return 1; }
+    return 0;
+}
+static uint32_t screen_hash(void)
+{
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < 4000; i++) h = (h ^ ram[0xB8000 + i]) * 16777619u;
+    return (h ^ rd16(0x450)) * 16777619u;
 }
 
-/* ------------------------------------------------------------------ main */
-static void usage(void)
+/* ------------------------------------------------------- keys -> BIOS codes
+ * US layout: index = scan code, value = the character that key produces
+ * (\1 marks scan codes with no character, so they never match). */
+static const char SC_PLAIN[] = "\1\0331234567890-=\b\tqwertyuiop[]\r\1asdfghjkl;'`\1\\zxcvbnm,./\1*\1 ";
+static const char SC_SHIFT[] = "\1\033!@#$%^&*()_+\b\tQWERTYUIOP{}\r\1ASDFGHJKL:\"~\1|ZXCVBNM<>?\1*\1 ";
+
+static uint16_t key_from_char(uint8_t c)
 {
-    fprintf(stderr,
-        "usage: vmmin_kvm <floppy.img> [--keys STRING] [--expect STRING]\n"
-        "  --keys STRING    bytes fed to INT 16h, in order (default \"ABC\\x1b\")\n"
-        "                   supports \\n \\r \\t \\e \\xHH \\\\ escapes\n"
-        "  --expect STRING  substring to look for in the final screen\n"
-        "                   (default \"vmmin test OK\"); sets exit status\n");
+    if (c == '\n') c = '\r';
+    if (c == 0x7F) c = 8;
+    if (c != 1)
+        for (int sc = 1; sc < (int)sizeof SC_PLAIN - 1; sc++)
+            if ((uint8_t)SC_PLAIN[sc] == c || (uint8_t)SC_SHIFT[sc] == c) return (uint16_t)((sc << 8) | c);
+    if (c >= 1 && c <= 26)  /* Ctrl+letter: that letter's scan code, control character as ASCII */
+        for (int sc = 1; sc < (int)sizeof SC_PLAIN - 1; sc++)
+            if (SC_PLAIN[sc] == (char)('a' + c - 1)) return (uint16_t)((sc << 8) | c);
+    return c;  /* no scan code known; ASCII alone still works for most software */
 }
 
-static char *unescape(const char *s)
+/* Decode terminal input into BIOS key words (scan code << 8 | ASCII). */
+static void term_keys(void)
 {
-    char *out = malloc(strlen(s) + 1);
-    char *o = out;
+    uint8_t b[64];
+    ssize_t n = read(STDIN_FILENO, b, sizeof b);
+    for (ssize_t i = 0; i < n; i++) {
+        uint8_t c = b[i];
+        if (c == 0x1D) { ATOM_XCHG(&g_quit, 1); return; }  /* Ctrl-] */
+        if (c != 0x1B || i + 1 >= n) { kbd_push(key_from_char(c)); continue; }
+        uint8_t d = b[++i];
+        if (d != '[' && d != 'O') {  /* Alt+key: scan code only */
+            kbd_push((uint16_t)(key_from_char(d) & 0xFF00));
+            continue;
+        }
+        int num = 0;
+        uint8_t fin = 0;
+        while (++i < n) {
+            if (b[i] >= '0' && b[i] <= '9') num = num * 10 + (b[i] - '0');
+            else if (b[i] == ';') { /* modifier follows; keep the key number */ while (i + 1 < n && b[i + 1] >= '0' && b[i + 1] <= '9') i++; }
+            else { fin = b[i]; break; }
+        }
+        uint16_t key = 0;
+        switch (fin) {
+        case 'A': key = 0x4800; break;  case 'B': key = 0x5000; break;
+        case 'C': key = 0x4D00; break;  case 'D': key = 0x4B00; break;
+        case 'H': key = 0x4700; break;  case 'F': key = 0x4F00; break;
+        case 'P': key = 0x3B00; break;  case 'Q': key = 0x3C00; break;
+        case 'R': key = 0x3D00; break;  case 'S': key = 0x3E00; break;
+        case '~':
+            switch (num) {
+            case 1: case 7: key = 0x4700; break;  case 2: key = 0x5200; break;
+            case 3: key = 0x5300; break;          case 4: case 8: key = 0x4F00; break;
+            case 5: key = 0x4900; break;          case 6: key = 0x5100; break;
+            case 11: key = 0x3B00; break; case 12: key = 0x3C00; break; case 13: key = 0x3D00; break;
+            case 14: key = 0x3E00; break; case 15: key = 0x3F00; break; case 17: key = 0x4000; break;
+            case 18: key = 0x4100; break; case 19: key = 0x4200; break; case 20: key = 0x4300; break;
+            case 21: key = 0x4400; break; case 23: key = 0x8500; break; case 24: key = 0x8600; break;
+            }
+            break;
+        }
+        if (key) kbd_push(key);
+    }
+}
+
+/* ------------------------------------------------------------ batch script */
+static const char *g_keys = "";
+static size_t g_keys_len, g_key_pos;
+static const char *g_expect;
+static double g_timeout = 20.0;
+static uint64_t g_settle_ns = 300000000ULL;
+static int g_dead_halt, g_timed_out;
+
+static char *unescape(const char *s, size_t *len)
+{
+    char *out = malloc(strlen(s) + 1), *o = out;
     for (const char *p = s; *p; p++) {
         if (*p != '\\' || !p[1]) { *o++ = *p; continue; }
         p++;
@@ -179,116 +486,182 @@ static char *unescape(const char *s)
         case 'r': *o++ = '\r'; break;
         case 't': *o++ = '\t'; break;
         case 'e': *o++ = 0x1B; break;
-        case '\\': *o++ = '\\'; break;
         case 'x':
-            if (p[1] && p[2]) {
-                *o++ = (char)strtol((char[]){ p[1], p[2], 0 }, NULL, 16);
-                p += 2;
-            }
+            if (p[1] && p[2]) { *o++ = (char)strtol((char[]){ p[1], p[2], 0 }, NULL, 16); p += 2; }
             break;
         default: *o++ = *p; break;
         }
     }
     *o = 0;
+    *len = (size_t)(o - out);
     return out;
+}
+
+/* ------------------------------------------------------------- host poll
+ * Runs between VM exits: BIOS timer tick, input, display, batch end test. */
+static uint64_t t_start, t_tick, t_slow, t_change;
+static uint32_t last_hash;
+static int wait_quiet = 1;  /* next scripted key waits for the screen to settle */
+#define TICK_NS 54925493ULL  /* 65536 / 1193182 s */
+
+static void host_poll(void)
+{
+    uint64_t now = host_ns();
+    if (now >= t_tick) {
+        irq_vec(VEC_TIMER, 1);
+        t_tick += TICK_NS;
+        if (now > t_tick + 2 * TICK_NS) t_tick = now + TICK_NS;
+    }
+    if (now < t_slow) return;
+    t_slow = now + 10000000ULL;
+    mouse_flush();
+    if (g_interactive) { term_keys(); term_draw(); return; }
+
+    uint32_t h = screen_hash();
+    if (h != last_hash) { last_hash = h; t_change = now; }
+    int quiet = now - t_change >= g_settle_ns;
+    int buf_empty = rd16(0x41A) == rd16(0x41C);
+    if (g_key_pos < g_keys_len) {
+        if (buf_empty && (!wait_quiet || quiet)) {
+            uint8_t c = (uint8_t)g_keys[g_key_pos++];
+            kbd_push(key_from_char(c));
+            wait_quiet = (c == '\r' || c == '\n');  /* let a command run before typing on */
+            t_change = now;
+        }
+    } else if (buf_empty && quiet && (!g_expect || screen_has(g_expect))) {
+        ATOM_XCHG(&g_quit, 1);
+    }
+    if ((double)(now - t_start) / 1e9 >= g_timeout) { g_timed_out = 1; ATOM_XCHG(&g_quit, 1); }
+}
+
+/* ------------------------------------------------------------------ main */
+static void usage(void)
+{
+    puts("vmmin_kvm - vmmin's machine on Linux/KVM, in a terminal\n\n"
+         "  vmmin_kvm [-m MB] [-hda disk.img] [-fda floppy.img] [-cdrom disc.iso] [-boot cda]\n"
+         "            [-keys STRING] [-expect STRING] [-timeout SEC] [-settle MS] [-batch] [-trace]\n"
+         "  vmmin_kvm -create disk.img SIZE_MB\n\n"
+         "  -boot     boot order letters: a=floppy c=hard disk d=cdrom (default cda)\n"
+         "  Interactive in a terminal (Ctrl-] quits) unless a batch option is given:\n"
+         "  -keys     keys to type once the screen is quiet; \\r \\n \\t \\e \\xHH escapes\n"
+         "  -expect   text that must be on the final screen (exit 0 if found, 1 if not)\n"
+         "  -timeout  give up after SEC seconds (default 20)\n"
+         "  -settle   how long the screen must be unchanged to count as quiet (default 300)\n"
+         "  -batch    batch mode with no keys: run until quiet or timeout, print the screen\n"
+         "  -trace    log every BIOS call the guest makes to stderr (implies -nofast)\n"
+         "  -nofast   answer every BIOS call in the host (slower; for comparison)");
 }
 
 int main(int argc, char **argv)
 {
-    const char *img_path = NULL, *expect = "vmmin test OK";
+    const char *hda = NULL, *fda = NULL, *iso = NULL;
+    int batch = 0;
     for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--keys") && i + 1 < argc) g_keys = unescape(argv[++i]);
-        else if (!strcmp(argv[i], "--expect") && i + 1 < argc) expect = argv[++i];
-        else if (!img_path) img_path = argv[i];
+        const char *a = argv[i];
+        if (a[0] == '-' && a[1] == '-') a++;  /* accept --opt as well as -opt */
+        if (!strcmp(a, "-create") && i + 2 < argc) {
+            int f = open(argv[i + 1], O_WRONLY | O_CREAT | O_EXCL, 0644);
+            if (f < 0) die("cannot create %s: %s", argv[i + 1], strerror(errno));
+            if (ftruncate(f, (off_t)atoll(argv[i + 2]) * 1024 * 1024) < 0) die("ftruncate: %s", strerror(errno));
+            close(f);
+            printf("created %s (%s MB)\n", argv[i + 1], argv[i + 2]);
+            return 0;
+        }
+        else if (!strcmp(a, "-m") && i + 1 < argc) ram_size = (uint32_t)atoi(argv[++i]) << 20;
+        else if (!strcmp(a, "-hda") && i + 1 < argc) hda = argv[++i];
+        else if (!strcmp(a, "-fda") && i + 1 < argc) fda = argv[++i];
+        else if (!strcmp(a, "-cdrom") && i + 1 < argc) iso = argv[++i];
+        else if (!strcmp(a, "-boot") && i + 1 < argc) boot_order = argv[++i];
+        else if (!strcmp(a, "-keys") && i + 1 < argc) { g_keys = unescape(argv[++i], &g_keys_len); batch = 1; }
+        else if (!strcmp(a, "-expect") && i + 1 < argc) { g_expect = argv[++i]; batch = 1; }
+        else if (!strcmp(a, "-timeout") && i + 1 < argc) { g_timeout = atof(argv[++i]); batch = 1; }
+        else if (!strcmp(a, "-settle") && i + 1 < argc) g_settle_ns = (uint64_t)atoi(argv[++i]) * 1000000ULL;
+        else if (!strcmp(a, "-batch")) batch = 1;
+        else if (!strcmp(a, "-trace")) { g_trace = 1; g_bios_fast = 0; }  /* a trace should show every call */
+        else if (!strcmp(a, "-nofast")) g_bios_fast = 0;
+        else if (a[0] != '-' && !fda) fda = a;  /* bare image name = floppy, as the old harness took it */
         else { usage(); return 1; }
     }
-    if (!img_path) { usage(); return 1; }
+    if (ram_size < (2u << 20) || ram_size > (3584u << 20)) die("-m must be between 2 and 3584 MB");
+    if (!hda && !fda && !iso) { usage(); return 1; }
+    g_interactive = !batch && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO);
 
-    FILE *f = fopen(img_path, "rb");
-    if (!f) die("cannot open %s", img_path);
-    uint8_t boot[512];
-    if (fread(boot, 1, sizeof boot, f) != sizeof boot) die("%s is shorter than one sector", img_path);
-    fclose(f);
-    if (boot[510] != 0x55 || boot[511] != 0xAA)
-        die("%s: missing 0x55AA boot signature at offset 510", img_path);
-
-    int kvm_fd = open("/dev/kvm", O_RDWR | O_CLOEXEC);
-    if (kvm_fd < 0) die("open /dev/kvm: %s (is KVM enabled and are you in the kvm group?)", strerror(errno));
+    kvm_fd = open("/dev/kvm", O_RDWR | O_CLOEXEC);
+    if (kvm_fd < 0) die("open /dev/kvm: %s\n(needs KVM enabled and read/write access, e.g. membership of the kvm group)",
+                        strerror(errno));
     if (ioctl(kvm_fd, KVM_GET_API_VERSION, 0) != 12) die("unexpected KVM API version");
 
-    int vm_fd = ioctl(kvm_fd, KVM_CREATE_VM, 0);
-    CHECK(vm_fd, "KVM_CREATE_VM");
+    ram = mmap(NULL, ram_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (ram == MAP_FAILED) die("cannot allocate %u MB of guest RAM", ram_size >> 20);
 
-    ram = mmap(NULL, RAM_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (ram == MAP_FAILED) die("mmap guest RAM: %s", strerror(errno));
-    memcpy(ram + 0x7C00, boot, sizeof boot);
-    bios_init();
+    if (hda) { if (!disk_open(&hd, hda, 1, 512)) die("cannot open %s", hda); hd_geom(&hd); }
+    if (fda) { if (!disk_open(&fd_user, fda, 1, 512)) die("cannot open %s", fda); fd_geom(&fd_user); }
+    if (iso) { if (!disk_open(&cd, iso, 0, 2048)) die("cannot open %s", iso); }
 
-    struct kvm_userspace_memory_region region = {
-        .slot = 0, .guest_phys_addr = 0, .memory_size = RAM_SIZE, .userspace_addr = (uint64_t)ram
-    };
-    CHECK(ioctl(vm_fd, KVM_SET_USER_MEMORY_REGION, &region), "KVM_SET_USER_MEMORY_REGION");
+    debugcon_register();
+    legacy_devices_register();
 
-    int vcpu_fd = ioctl(vm_fd, KVM_CREATE_VCPU, 0);
-    CHECK(vcpu_fd, "KVM_CREATE_VCPU");
-    int mmap_size = ioctl(kvm_fd, KVM_GET_VCPU_MMAP_SIZE, NULL);
-    CHECK(mmap_size, "KVM_GET_VCPU_MMAP_SIZE");
-    struct kvm_run *run = mmap(NULL, (size_t)mmap_size, PROT_READ | PROT_WRITE, MAP_SHARED, vcpu_fd, 0);
-    if (run == MAP_FAILED) die("mmap vcpu run struct: %s", strerror(errno));
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_alarm;  /* no SA_RESTART: the point is to interrupt KVM_RUN */
+    sigaction(SIGALRM, &sa, NULL);
+    struct itimerval it = { { 0, 5000 }, { 0, 5000 } };
+    setitimer(ITIMER_REAL, &it, NULL);
 
-    struct kvm_sregs sregs;
-    CHECK(ioctl(vcpu_fd, KVM_GET_SREGS, &sregs), "KVM_GET_SREGS");
-    real_mode_seg(&sregs.cs, 0x0000, 1);
-    real_mode_seg(&sregs.ds, 0x0000, 0);
-    real_mode_seg(&sregs.es, 0x0000, 0);
-    real_mode_seg(&sregs.ss, 0x0000, 0);
-    real_mode_seg(&sregs.fs, 0x0000, 0);
-    real_mode_seg(&sregs.gs, 0x0000, 0);
-    sregs.cr0 &= ~1u;  /* PE=0: real mode */
-    CHECK(ioctl(vcpu_fd, KVM_SET_SREGS, &sregs), "KVM_SET_SREGS");
+    if (g_interactive) term_raw();
+    machine_reset();
+    t_start = t_change = host_ns();
+    t_tick = t_start + TICK_NS;
 
-    struct kvm_regs regs;
-    memset(&regs, 0, sizeof regs);
-    regs.rip = 0x7C00;
-    regs.rsp = 0x7C00;
-    regs.rflags = 0x202;
-    CHECK(ioctl(vcpu_fd, KVM_SET_REGS, &regs), "KVM_SET_REGS");
-
-    for (;;) {
-        CHECK(ioctl(vcpu_fd, KVM_RUN, 0), "KVM_RUN");
-        if (run->exit_reason == KVM_EXIT_HLT) break;
-        if (run->exit_reason != KVM_EXIT_IO) die("unhandled KVM exit reason %d", run->exit_reason);
-        if (run->io.port != 0xE0 || run->io.direction != KVM_EXIT_IO_OUT || run->io.size != 1) {
-            fprintf(stderr, "vmmin_kvm: ignoring unexpected I/O port 0x%X\n", run->io.port);
-            continue;
+    while (!g_quit) {
+        host_poll();
+        if (g_quit) break;
+        if (ATOM_XCHG(&g_reset, 0)) machine_reset();
+        inject();
+        int rc = ioctl(vcpu_fd, KVM_RUN, 0);
+        struct kvm_run *k = run;
+        k->immediate_exit = 0;
+        k->request_interrupt_window = 0;
+        if (rc < 0) {
+            if (errno == EINTR || errno == EAGAIN) continue;
+            die("KVM_RUN: %s", strerror(errno));
         }
-        CHECK(ioctl(vcpu_fd, KVM_GET_REGS, &regs), "KVM_GET_REGS");
-        /* KVM already advances RIP past the 2-byte OUT before returning here,
-         * so RIP points at the stub's IRET; the stub starts 2 bytes earlier. */
-        uint32_t vec = ((uint32_t)regs.rip - 2 - 0x100) / 8;
-        bios_call((int)vec, &regs);
-        CHECK(ioctl(vcpu_fd, KVM_SET_REGS, &regs), "KVM_SET_REGS");
+        flags_stale = 0;
+        switch (k->exit_reason) {
+        case KVM_EXIT_IO: handle_io(); break;
+        case KVM_EXIT_HLT:
+            /* Halted with interrupts off: nothing can ever wake this guest. */
+            if (!k->if_flag && !g_interactive) { g_dead_halt = 1; ATOM_XCHG(&g_quit, 1); break; }
+            if (g_interactive) { struct pollfd p = { STDIN_FILENO, POLLIN, 0 }; poll(&p, 1, 5); }
+            else host_sleep_ms(1);
+            break;
+        case KVM_EXIT_IRQ_WINDOW_OPEN: case KVM_EXIT_INTR: break;
+        case KVM_EXIT_MMIO:
+            die("Unhandled MMIO access at guest address 0x%llX.\n"
+                "This guest needs a device that is not implemented yet.",
+                (unsigned long long)k->mmio.phys_addr);
+            break;
+        case KVM_EXIT_SHUTDOWN: die("Guest triple fault"); break;
+        case KVM_EXIT_FAIL_ENTRY:
+            die("KVM entry failed, hardware reason 0x%llX",
+                (unsigned long long)k->fail_entry.hardware_entry_failure_reason);
+            break;
+        case KVM_EXIT_INTERNAL_ERROR: die("KVM internal error, suberror %u", k->internal.suberror); break;
+        default: die("Unhandled KVM exit reason %u", k->exit_reason);
+        }
     }
 
-    char screen[25][81];
-    const uint16_t *v = vram();
-    for (int row = 0; row < 25; row++) {
-        for (int col = 0; col < 80; col++) {
-            uint8_t ch = v[row * 80 + col] & 0xFF;
-            screen[row][col] = (ch >= 0x20 && ch < 0x7F) ? (char)ch : ' ';
-        }
-        screen[row][80] = 0;
-        int end = 79;
-        while (end >= 0 && screen[row][end] == ' ') end--;
-        screen[row][end + 1] = 0;
-    }
-
+    term_restore();
+    if (g_interactive) return 0;
+    char line[81];
     printf("---- final screen ----\n");
-    for (int row = 0; row < 25; row++) if (screen[row][0]) printf("%s\n", screen[row]);
+    for (int row = 0; row < 25; row++) { screen_row(row, line); if (line[0]) printf("%s\n", line); }
     printf("-----------------------\n");
-
-    int found = 0;
-    for (int row = 0; row < 25 && !found; row++) if (strstr(screen[row], expect)) found = 1;
-    printf("%s: %s\n", found ? "PASS" : "FAIL", expect);
+    if (vga_mode == 0x13) printf("(guest is in graphics mode 13h)\n");
+    if (g_dead_halt) printf("guest halted with interrupts disabled\n");
+    if (g_timed_out) printf("stopped at the %.0f s timeout\n", g_timeout);
+    if (!g_expect) return 0;
+    int found = screen_has(g_expect);
+    printf("%s: %s\n", found ? "PASS" : "FAIL", g_expect);
     return found ? 0 : 1;
 }

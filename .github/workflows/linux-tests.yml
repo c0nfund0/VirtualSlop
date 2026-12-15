@@ -15,8 +15,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Compile vmmin_kvm.c
-        run: gcc -O2 -Wall -Wextra -o vmmin_kvm vmmin_kvm.c
+      - name: Build vmmin_kvm and the benchmark image
+        run: make build/vmmin_kvm build/vslbench.img
 
       - name: Software emulator test (authoritative - no hardware virt needed)
         run: python3 vmmin_emu.py bootdemo.img
@@ -33,10 +33,13 @@ jobs:
       - name: UART (COM1) register model test
         run: python3 test_uart.py
 
+      - name: BIOS fast path (embedded bytes match bios_fast.S; runs under QEMU if installed)
+        run: ./tests/test_bios_fast.sh
+
       - name: KVM harness test (best-effort - some runners don't expose /dev/kvm)
         run: |
           if [ -e /dev/kvm ]; then
-            ./vmmin_kvm bootdemo.img
+            build/vmmin_kvm -fda bootdemo.img -keys 'ABC\e' -expect 'vmmin test OK'
           else
             echo "/dev/kvm not available on this runner, skipping"
           fi

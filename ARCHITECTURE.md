@@ -1,6 +1,14 @@
 # Architecture
 
-## Overview
+## Source layout
+`vmmin_core.h` holds everything described below except "Overview", the
+hypervisor calls, and "Display and input": it is the machine, and makes no
+host or hypervisor calls. A platform file includes it and supplies those:
+`vmmin.c` (WHP + Win32, described in this document) or `vmmin_kvm.c` (KVM + a
+terminal, single-threaded, no mouse or graphics display). The contract is the
+list of prototypes at the top of `vmmin_core.h`.
+
+## Overview (Windows platform, `vmmin.c`)
 One process, four threads:
 - **main**: Win32 window, message loop, rendering, keyboard and mouse input
 - **vcpu_thread**: runs `WHvRunVirtualProcessor` in a loop and handles exits
@@ -38,9 +46,7 @@ interrupt-window exit. No EOI is needed. A register-level 8259 PIC *has* been
 drafted since (see "Stage 2 modules" below) but is deliberately not wired into this
 path - guest code can program it, but it doesn't gate or generate anything real yet.
 Known uncertainty: a Halt exit may report RIP at or after the HLT; the Halt case has a
-workaround for the BIOS wait loop only. See WHP_VERIFY.md for two more open items
-found in a static review (a register name already changed, and a bitfield shift
-amount that's still unverified and would fail silently rather than at compile time).
+workaround for the BIOS wait loop only. See WHP_VERIFY.md.
 
 ## Stage 2 modules (drafted, additive, register-level only)
 Four of five Stage 2 legacy device modules exist in `vmmin.c`, all registered from

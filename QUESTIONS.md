@@ -2,9 +2,13 @@
 
 Things that came up while continuing the project autonomously and need your
 input or a judgment call, rather than something I could resolve or verify
-myself from this sandbox (no Windows, no WHP SDK, no `/dev/kvm`).
+myself. (Earlier entries were written in a sandbox with no KVM; since
+2026-12-15 the shared core does run under Linux/KVM, see AGENTS.md.)
 
-## 1. Access to a real Windows + WHP machine (blocks everything past Stage 0)
+## 1. Access to a real Windows + WHP machine (resolved 2026-12-15)
+
+Resolved: the owner has one and ran vmmin on it; bootdemo and FreeDOS boot.
+Original text kept below for context.
 
 Every roadmap stage after 0 depends on actually compiling and running
 `vmmin.c` on Windows with Hyper-V Platform enabled. I can keep doing static
@@ -72,3 +76,27 @@ private repo named `vmmin` (from before the project was renamed to
 `VirtualSlop`) still exists under c0nfund0 on GitHub. I have no delete
 capability through the tools available to me - you'll need to remove it
 manually if you don't want it lying around.
+
+## 6. FreeDOS FDISK refuses to partition a vmmin hard disk (open)
+
+Under `vmmin_kvm` with the FreeDOS 1.3 boot floppy and a blank 64 MB `-hda`
+image, `fdisk /auto 1` stops with "The FLAG_SECTOR value in the fdisk.ini
+file is out of range". The BIOS trace shows sane INT 13h answers (AH=08h:
+130 cylinders, 16 heads, 63 sectors; AH=41h/48h/42h succeed). Not yet run
+under QEMU with the same floppy, which would say whether this is vmmin's BIOS
+or that disk's `fdisk.ini`. Until it is resolved, hard-disk boot is
+undemonstrated.
+
+## 7. FreeDOS MEM shows 128K conventional memory (open, probably cosmetic)
+
+QEMU with the same floppy shows 639K. Programs still get the full ~500K, and
+MEM 1.12's changelog mentions a similar misreport "on some machines" fixed by
+rebuilding, so this is likely a quirk of the MEM 1.11 on that floppy. What in
+vmmin's BIOS triggers it is unknown: changing the BDA memory word, the E820
+map or the RAM size makes no difference, and MEM never calls INT 12h.
+
+## 8. Publishing the site in `docs/`
+
+The GitHub Pages site is built but not pushed or enabled. The repo is
+private; Pages on a private repo needs a paid GitHub plan, and the published
+site is public either way.

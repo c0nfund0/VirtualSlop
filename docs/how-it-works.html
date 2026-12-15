@@ -1,0 +1,1134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How it works - VirtualSlop / vmmin</title>
+<meta name="description" content="What it takes to build virtualization software: hypervisors and VMMs, the vCPU run loop, guest memory, the PC boot process, BIOS emulation, device emulation, interrupts, and what modern guests require.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230b5d6b'/%3E%3Cpath d='M3.5 4.5l3 3.5-3 3.5M8.5 11.5h4' stroke='%23fff' stroke-width='1.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<script>(function(){try{var q=/[?&]theme=(dark|light)/.exec(location.search);var t=q?q[1]:localStorage.getItem("vmmin-theme");if(t==="dark"||t==="light")document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-head">
+  <div class="shell">
+    <a class="brand" href="index.html"><b>VirtualSlop</b><span>vmmin</span></a>
+    <nav class="site-nav" aria-label="Site">
+      <a href="index.html">Overview</a>
+      <a href="progress.html">Progress</a>
+      <a href="how-it-works.html" aria-current="page">How it works</a>
+      <button class="theme-btn" id="theme-btn" type="button" hidden>dark</button>
+    </nav>
+  </div>
+</header>
+
+<div class="shell doc">
+
+  <nav class="toc" aria-label="On this page">
+    <p>On this page</p>
+    <ol>
+      <li><a href="#vmm">Hypervisor and VMM</a></li>
+      <li><a href="#runloop">The run loop and VM exits</a></li>
+      <li><a href="#memory">Guest memory</a></li>
+      <li><a href="#boot">How a PC boots</a></li>
+      <li><a href="#bios">Faking the BIOS</a></li>
+      <li><a href="#devices">Device emulation</a></li>
+      <li><a href="#interrupts">Interrupt delivery</a></li>
+      <li><a href="#modern">What modern guests add</a></li>
+      <li><a href="#reading">Further reading</a></li>
+    </ol>
+  </nav>
+
+  <main id="main" class="doc-main">
+
+    <div class="pagehead">
+      <p class="eyebrow">How it works</p>
+      <h1>What it takes to build virtualization software</h1>
+      <p class="lede">A virtual machine looks like magic until you see how little the hypervisor actually does
+        and how much is left to an ordinary program. This page walks through the pieces, from the first
+        instruction a virtual CPU executes to what Windows 11 expects to find, using this project's code as the
+        running example.</p>
+      <div class="note caution">
+        <span class="tag">Read this first</span>
+        <p>Wherever this page says what <code>vmmin</code> does, it means what the source code is written to do.
+          Only part of that has been seen running: on Windows and on Linux/KVM it boots the test image and
+          FreeDOS, which exercises the BIOS, boot and interrupt paths but not every feature described here. The
+          <a href="progress.html">progress page</a> says exactly what has been tested. Status badges on this
+          page are read live from the same data.</p>
+      </div>
+    </div>
+
+    <!-- =============================================================== 1 -->
+    <section id="vmm">
+      <h2>Hypervisor and VMM: who does what</h2>
+
+      <p>Modern x86 processors can run a complete guest operating system directly on the hardware, in a
+        restricted CPU mode provided by Intel VT-x or AMD-V. Guest code in this mode executes at full speed. It
+        is not interpreted and not translated. What makes it a guest is that certain events, chosen by whoever
+        set it up, make the CPU stop, save the guest's state and hand control back. That hand-back is called a
+        <strong>VM exit</strong>.</p>
+
+      <p>Two pieces of software cooperate around that mechanism, and the split between them is the most
+        important idea on this page.</p>
+
+      <dl class="defs">
+        <dt>The hypervisor</dt>
+        <dd>Privileged code that owns the virtualization hardware. It switches the CPU in and out of guest mode,
+          maintains the second set of page tables that confines a guest to its own memory, and decides which
+          events cause exits. On Windows this is the Hyper-V hypervisor; on Linux it is the KVM kernel
+          module.</dd>
+        <dt>The virtual machine monitor (VMM)</dt>
+        <dd>An ordinary user-mode program that builds the rest of the computer: how much memory there is and
+          what is in it, the firmware, the disks, the display, the keyboard, the timers. It asks the hypervisor
+          to run the guest, and each time the guest exits it works out what the guest was trying to do and
+          emulates it. QEMU, VirtualBox and <code>vmmin</code> are VMMs.</dd>
+      </dl>
+
+      <p>The hypervisor is deliberately small and knows nothing about PCs. It has no idea what a hard disk or a
+        VGA card is. Everything that makes a virtual machine feel like a particular computer is emulated in the
+        VMM, in user mode, where a bug crashes one process instead of the host.</p>
+
+      <p>The <strong>Windows Hypervisor Platform</strong> (WHP) is the API that exposes the Windows hypervisor to
+        user-mode programs. When the feature is enabled, the hypervisor sits beneath Windows itself, which runs
+        in a privileged "root partition"; a program can then create further partitions through
+        <code>WinHvPlatform.dll</code>. The KVM equivalent is a set of <code>ioctl</code> calls on
+        <code>/dev/kvm</code>. The two APIs differ in detail and are the same in shape:</p>
+
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Step</th><th>WHP (Windows)</th><th>KVM (Linux)</th></tr></thead>
+          <tbody>
+            <tr><td>Create a VM</td><td><code>WHvCreatePartition</code>, <code>WHvSetupPartition</code></td><td><code>KVM_CREATE_VM</code></td></tr>
+            <tr><td>Give it memory</td><td><code>WHvMapGpaRange</code></td><td><code>KVM_SET_USER_MEMORY_REGION</code></td></tr>
+            <tr><td>Create a virtual CPU</td><td><code>WHvCreateVirtualProcessor</code></td><td><code>KVM_CREATE_VCPU</code></td></tr>
+            <tr><td>Set initial registers</td><td><code>WHvSetVirtualProcessorRegisters</code></td><td><code>KVM_SET_REGS</code>, <code>KVM_SET_SREGS</code></td></tr>
+            <tr><td>Run until the next exit</td><td><code>WHvRunVirtualProcessor</code></td><td><code>KVM_RUN</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <figure>
+        <div class="diagram">
+          <svg viewBox="0 0 760 416" role="img" aria-labelledby="d1t d1d">
+            <title id="d1t">Architecture layers</title>
+            <desc id="d1d">Hardware at the bottom, the Windows hypervisor above it, and on top two partitions side by side: Windows containing vmmin.exe and the WHP API, and the guest partition containing guest code, one virtual CPU and guest RAM. vmmin runs the guest and receives VM exits.</desc>
+            <defs>
+              <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="ah-a"/></marker>
+            </defs>
+
+            <rect class="bx-p" x="10" y="10" width="440" height="250" rx="5"/>
+            <text class="tt" x="26" y="33">Windows (root partition)</text>
+
+            <rect class="bx-a" x="26" y="46" width="408" height="150" rx="4"/>
+            <text class="tt" x="40" y="68">vmmin.exe</text>
+            <text class="ts" x="132" y="68">user-mode VMM, one ordinary process</text>
+            <rect class="bx-p" x="40" y="82" width="120" height="44" rx="3"/>
+            <text x="100" y="109" text-anchor="middle">run loop</text>
+            <rect class="bx-p" x="168" y="82" width="126" height="44" rx="3"/>
+            <text x="231" y="109" text-anchor="middle">built-in BIOS</text>
+            <rect class="bx-p" x="302" y="82" width="120" height="44" rx="3"/>
+            <text x="362" y="109" text-anchor="middle">device modules</text>
+            <rect class="bx-p" x="40" y="134" width="120" height="44" rx="3"/>
+            <text x="100" y="161" text-anchor="middle">disk images</text>
+            <rect class="bx-p" x="168" y="134" width="254" height="44" rx="3"/>
+            <text x="295" y="161" text-anchor="middle">window: display, keyboard, mouse</text>
+
+            <rect class="bx" x="26" y="206" width="408" height="40" rx="4"/>
+            <text class="tt" x="40" y="231">WHP API</text>
+            <text class="tmd" x="112" y="231">WinHvPlatform.dll: partitions, memory, vCPUs</text>
+
+            <rect class="bx-p" x="510" y="10" width="240" height="250" rx="5"/>
+            <text class="tt" x="526" y="33">Guest partition</text>
+            <rect class="bx" x="526" y="46" width="208" height="62" rx="3"/>
+            <text x="540" y="70">Guest code</text>
+            <text class="ts" x="540" y="90">boot sector, DOS, later a kernel</text>
+            <rect class="bx" x="526" y="118" width="208" height="38" rx="3"/>
+            <text x="540" y="142">vCPU 0</text>
+            <rect class="bx" x="526" y="166" width="208" height="80" rx="3"/>
+            <text x="540" y="190">Guest RAM</text>
+            <text class="ts" x="540" y="210">memory allocated by vmmin,</text>
+            <text class="ts" x="540" y="226">mapped at guest-physical 0</text>
+
+            <line class="ln-a" x1="454" y1="98" x2="506" y2="98" marker-end="url(#a1)"/>
+            <text class="ts ta" x="480" y="89" text-anchor="middle">run</text>
+            <line class="ln-a" x1="506" y1="150" x2="454" y2="150" marker-end="url(#a1)"/>
+            <text class="ts ta" x="480" y="141" text-anchor="middle">VM exit</text>
+
+            <rect class="bx" x="10" y="280" width="740" height="60" rx="5"/>
+            <text class="tt" x="26" y="305">Windows hypervisor (Hyper-V)</text>
+            <text class="ts" x="26" y="325">switches the CPU into and out of guest mode &#183; second-level address translation &#183; chooses what causes an exit</text>
+
+            <rect class="bx" x="10" y="356" width="740" height="50" rx="5"/>
+            <text class="tt" x="26" y="380">Hardware</text>
+            <text class="ts" x="26" y="397">CPU with Intel VT-x or AMD-V &#183; physical memory &#183; real devices</text>
+          </svg>
+        </div>
+        <figcaption><b>Figure 1.</b> The layers. Guest code runs on the real CPU; <code>vmmin.exe</code> never
+          executes guest instructions itself. It only sees the guest when the hypervisor reports an
+          exit.</figcaption>
+      </figure>
+
+      <div class="note">
+        <span class="tag">In this project</span>
+        <p><code>vm_create()</code> in <code>vmmin.c</code> is the first three steps in a dozen lines: one
+          partition, <code>ProcessorCount = 1</code>, one <code>WHvMapGpaRange</code> call for all of RAM, one
+          virtual processor. The code is organised around this split. Everything that is "the PC" lives in
+          <code>vmmin_core.h</code> and calls no host or hypervisor API; a platform file supplies a dozen
+          small functions such as <code>vm_create()</code>, <code>regs_get()</code> and
+          <code>hv_intr_inject()</code>. <code>vmmin.c</code> implements them on WHP and
+          <code>vmmin_kvm.c</code> on KVM, which is what lets the same machine be tested on Linux.
+          <code>vmmin.exe</code> needs no kernel driver; it is a plain executable calling a documented API,
+          the same one QEMU uses for its WHPX accelerator.</p>
+      </div>
+    </section>
+
+    <!-- =============================================================== 2 -->
+    <section id="runloop">
+      <h2>The run loop and VM exits</h2>
+
+      <p>The heart of every VMM is a loop on a dedicated thread: tell the hypervisor to run the virtual CPU,
+        wait, and when the call returns look at why. The guest may execute billions of instructions inside one
+        call, or two. Either way the VMM gets back an <em>exit reason</em> and a snapshot of relevant CPU
+        state, handles it, and loops.</p>
+
+      <p>This is the Windows loop, <code>vcpu_thread()</code> in <code>vmmin.c</code>, lightly condensed:</p>
+
+<pre><code>while (!g_quit) {
+    if (InterlockedExchange(&amp;g_reset, 0)) machine_reset();
+    inject();                    <span class="c">/* deliver a queued interrupt if the guest can take one */</span>
+    WHvRunVirtualProcessor(g_part, 0, &amp;ex, sizeof ex);        <span class="c">/* the guest runs here */</span>
+
+    switch (ex.ExitReason) {
+    case WHvRunVpExitReasonX64IoPortAccess:        <span class="c">/* IN or OUT */</span>
+        handle_io(&amp;ex);
+        break;
+    case WHvRunVpExitReasonX64Halt:                <span class="c">/* HLT: sleep until an event, at most 10 ms */</span>
+        WaitForSingleObject(g_evt, 10);
+        break;
+    case WHvRunVpExitReasonX64InterruptWindow:     <span class="c">/* the guest can take an interrupt now */</span>
+        <span class="c">/* clear the notification request; inject() runs at the top of the loop */</span>
+        break;
+    case WHvRunVpExitReasonCanceled:               <span class="c">/* another thread called kick() */</span>
+        break;
+    case WHvRunVpExitReasonMemoryAccess:           <span class="c">/* MMIO: not implemented */</span>
+        die("Unhandled MMIO access ...");
+    case WHvRunVpExitReasonUnrecoverableException: <span class="c">/* triple fault */</span>
+        die("Guest triple fault ...");
+    default:
+        die("Unhandled exit reason ...");
+    }
+}</code></pre>
+
+      <p>Each case corresponds to something the guest did that real hardware would have handled and that now
+        has to be faked:</p>
+
+      <dl class="defs">
+        <dt>I/O port access</dt>
+        <dd>The guest executed <code>in</code> or <code>out</code>. x86 has a separate 16-bit address space of
+          "ports", and almost every legacy PC device lives there. The exit reports the port number, the access
+          size, the direction and the value. The VMM finds the device that owns the port, performs the read or
+          write against its emulated state, puts the result in the guest's <code>AL</code>/<code>AX</code>/<code>EAX</code>
+          for a read, and moves the instruction pointer past the instruction.</dd>
+        <dt>Memory access (MMIO)</dt>
+        <dd>The guest touched a guest-physical address with no RAM behind it. Devices newer than the original
+          PC expose their registers as memory rather than ports, so this is how they are reached. It is harder
+          than port I/O: any instruction that can touch memory can cause it, so the VMM has to decode the
+          faulting instruction to learn what was being read or written.</dd>
+        <dt>Halt</dt>
+        <dd>The guest executed <code>hlt</code>, meaning "nothing to do until the next interrupt". This is how an
+          idle guest avoids burning a host core: the VMM blocks its vCPU thread until it has an interrupt to
+          deliver.</dd>
+        <dt>Interrupt window</dt>
+        <dd>The VMM had an interrupt to deliver while the guest had interrupts disabled, and asked to be told
+          when that changes. This exit is that notification. Section 7 covers it.</dd>
+        <dt>Canceled</dt>
+        <dd>Not caused by the guest. Another host thread asked for the vCPU to stop so the loop can notice
+          something new, such as a key press or a timer tick.</dd>
+        <dt>Unrecoverable exception</dt>
+        <dd>The guest triple-faulted: a fault while delivering a fault while delivering a fault. A real PC
+          resets at this point.</dd>
+      </dl>
+
+      <figure>
+        <div class="diagram">
+          <svg viewBox="0 0 760 372" role="img" aria-labelledby="d2t d2d">
+            <title id="d2t">The vCPU run loop</title>
+            <desc id="d2d">A cycle: inject a pending interrupt, run the virtual processor, receive a VM exit, dispatch on the exit reason to one of five handlers, write state back, and repeat. The memory access handler stops the VM instead.</desc>
+            <defs>
+              <marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="ah"/></marker>
+            </defs>
+
+            <rect class="bx" x="40" y="20" width="250" height="56" rx="4"/>
+            <text class="tm" x="56" y="43">inject()</text>
+            <text class="ts" x="56" y="62">deliver one queued interrupt if possible</text>
+
+            <rect class="bx-a" x="40" y="112" width="250" height="66" rx="4"/>
+            <text class="tm" x="56" y="135">WHvRunVirtualProcessor()</text>
+            <text class="ts" x="56" y="153">guest code runs on the real CPU</text>
+            <text class="ts" x="56" y="168">until something needs the VMM</text>
+
+            <rect class="bx" x="40" y="214" width="250" height="56" rx="4"/>
+            <text class="tt" x="56" y="237">VM exit</text>
+            <text class="ts" x="56" y="256">exit reason + snapshot of CPU state</text>
+
+            <line class="ln" x1="165" y1="76" x2="165" y2="109" marker-end="url(#a2)"/>
+            <line class="ln" x1="165" y1="178" x2="165" y2="211" marker-end="url(#a2)"/>
+
+            <path class="ln" d="M290 242 H325"/>
+            <path class="ln" d="M325 43 V267"/>
+            <line class="ln" x1="325" y1="43" x2="347" y2="43" marker-end="url(#a2)"/>
+            <line class="ln" x1="325" y1="99" x2="347" y2="99" marker-end="url(#a2)"/>
+            <line class="ln" x1="325" y1="155" x2="347" y2="155" marker-end="url(#a2)"/>
+            <line class="ln" x1="325" y1="211" x2="347" y2="211" marker-end="url(#a2)"/>
+            <line class="ln" x1="325" y1="267" x2="347" y2="267" marker-end="url(#a2)"/>
+
+            <rect class="bx-p" x="350" y="20" width="390" height="46" rx="4"/>
+            <text class="tt" x="364" y="39">I/O port access</text>
+            <text class="ts" x="364" y="56">BIOS trap on port E0h, or a device module's handler</text>
+
+            <rect class="bx-p" x="350" y="76" width="390" height="46" rx="4"/>
+            <text class="tt" x="364" y="95">Halt</text>
+            <text class="ts" x="364" y="112">guest ran HLT: sleep until an event, at most 10 ms</text>
+
+            <rect class="bx-p" x="350" y="132" width="390" height="46" rx="4"/>
+            <text class="tt" x="364" y="151">Interrupt window</text>
+            <text class="ts" x="364" y="168">guest can take an interrupt now: clear the request</text>
+
+            <rect class="bx-p" x="350" y="188" width="390" height="46" rx="4"/>
+            <text class="tt" x="364" y="207">Canceled</text>
+            <text class="ts" x="364" y="224">another thread called kick(): new input or a timer tick</text>
+
+            <rect class="bx-w" x="350" y="244" width="390" height="46" rx="4"/>
+            <text class="tt" x="364" y="263">Memory access</text>
+            <text class="ts" x="364" y="280">access outside RAM (MMIO): not implemented, the VM stops</text>
+
+            <rect class="bx-d" x="350" y="318" width="390" height="40" rx="4"/>
+            <text class="ts" x="364" y="343">registers written back, RIP moved past the instruction</text>
+            <path class="ln" d="M740 43 H751 V338 H743" marker-end="url(#a2)"/>
+            <path class="ln" d="M740 99 H751 M740 155 H751 M740 211 H751"/>
+            <path class="ln" d="M350 338 H16 V48 H37" marker-end="url(#a2)"/>
+          </svg>
+        </div>
+        <figcaption><b>Figure 2.</b> The run loop as written in <code>vcpu_thread()</code>. Every pass costs a
+          round trip from guest mode through the hypervisor to user mode and back, which is far more expensive
+          than the instruction that caused it. Much of virtual machine performance work is about causing fewer
+          exits.</figcaption>
+      </figure>
+
+      <h3>A detail that bites: who advances the instruction pointer</h3>
+      <p>After emulating an <code>out</code>, the guest must continue at the <em>next</em> instruction. The two
+        hypervisor APIs differ here. WHP reports the exit with RIP still pointing at the I/O instruction and
+        supplies its length; the VMM is expected to add the two and write RIP back, which is what
+        <code>handle_io()</code> in <code>vmmin.c</code> does. KVM completes the instruction on the VMM's
+        behalf, and depending on the kernel version and code path RIP may or may not have moved yet when the
+        exit is reported, so the KVM layer in <code>vmmin_kvm.c</code> avoids relying on it and always writes
+        an explicit RIP for BIOS traps. The same question for <code>hlt</code> on WHP is one of this
+        project's open items: the draft carries a workaround in case RIP is reported at the halt rather than
+        after it.</p>
+
+      <div class="note">
+        <span class="tag">In this project</span>
+        <p>On Windows the process has three threads. The main thread owns the window, input and rendering.
+          <code>vcpu_thread</code> runs the loop above. <code>timer_thread</code> queues the 18.2&nbsp;Hz BIOS
+          timer tick and flushes mouse movement roughly a hundred times a second. Threads that need the vCPU's
+          attention call <code>kick()</code>, which sets an event and calls
+          <code>WHvCancelRunVirtualProcessor</code>, producing the Canceled exit. Shared state is guarded by a
+          single critical section. The KVM build is single-threaded instead: a 5&nbsp;ms interval timer
+          interrupts <code>KVM_RUN</code> so the loop can poll the clock and the terminal.</p>
+      </div>
+    </section>
+
+    <!-- =============================================================== 3 -->
+    <section id="memory">
+      <h2>Guest memory</h2>
+
+      <p>A guest believes it has physical memory starting at address zero. In reality the VMM allocates a block
+        of ordinary virtual memory in its own process and tells the hypervisor, "make this block appear at
+        guest-physical address <em>X</em>". The hypervisor enforces that with a second level of page tables
+        (Intel calls it EPT, AMD calls it NPT): the guest's own page tables translate guest-virtual to
+        guest-physical addresses, and the hypervisor's translate guest-physical to real memory. The guest
+        cannot see or reach anything that was not mapped for it.</p>
+
+      <p>Two consequences shape VMM design:</p>
+      <ul>
+        <li><strong>RAM is shared, not copied.</strong> The VMM can read and write guest memory through a plain
+          pointer, at any time, with no exit. Loading a boot sector is a <code>memcpy</code>. Drawing the guest's
+          screen is reading an array.</li>
+        <li><strong>Holes are how devices work.</strong> A guest-physical address with nothing mapped causes a
+          memory-access exit when touched. The VMM leaves holes on purpose wherever a memory-mapped device
+          register should be, and emulates the access when the exit arrives.</li>
+      </ul>
+
+      <p>A real PC's physical address space is not one contiguous block. The first megabyte has a fixed layout
+        inherited from 1981 (Figure 4, below). RAM continues above it up to a point below 4&nbsp;GiB, where a
+        hole is reserved for memory-mapped devices: PCI device registers, the I/O APIC at
+        <code>FEC00000</code>, the local APIC at <code>FEE00000</code>, and the firmware flash chip, which ends
+        exactly at 4&nbsp;GiB. Any remaining RAM reappears above 4&nbsp;GiB. Firmware describes all this to the
+        operating system as a memory map; on a BIOS machine the boot loader fetches it with
+        <code>INT 15h, AX=E820h</code>.</p>
+
+      <div class="note">
+        <span class="tag">In this project</span>
+        <p>Guest RAM is one flat block (<code>-m MB</code>, 32&nbsp;MB by default), allocated with
+          <code>VirtualAlloc</code> on Windows and mapped at guest-physical 0 with read, write and execute
+          permission. There is no ROM: the BIOS area at
+          <code>F0000</code> is ordinary RAM that the host fills in. Video memory at <code>A0000</code> and
+          <code>B8000</code> is also plain RAM, so a guest writing to the text screen causes no exit at all;
+          the window thread simply reads those bytes when it repaints. Any access beyond the end of RAM is
+          reported as a memory-access exit and stops the VM with a message, because MMIO dispatch is a
+          Stage&nbsp;3 item: <span data-status-ref="3.mmio"></span></p>
+      </div>
+    </section>
+
+    <!-- =============================================================== 4 -->
+    <section id="boot">
+      <h2>How a PC boots</h2>
+
+      <p>To boot an operating system, a VMM has to reproduce the environment the OS's first instructions
+        expect. That environment is defined by forty years of accumulated convention. Here is the classic BIOS
+        path, in order.</p>
+
+      <h3>1. Reset: the first instruction</h3>
+      <p>An x86 CPU comes out of reset in <strong>real mode</strong>, the 16-bit mode of the original 8086. It
+        begins executing at the <em>reset vector</em>: the instruction pointer is <code>FFF0</code> and the code
+        segment is set up so that the first fetch comes from physical address <code>FFFFFFF0</code>, sixteen
+        bytes below 4&nbsp;GiB. The motherboard maps the firmware's flash chip there. Sixteen bytes is only
+        room for a jump into the rest of the firmware.</p>
+
+      <h3>2. Real mode</h3>
+      <p>In real mode an address is written <code>segment:offset</code> and means
+        <code>segment &times; 16 + offset</code>. Both parts are 16 bits, so a program can reach about one
+        megabyte. There is no memory protection and no privilege separation. Interrupts are dispatched through
+        the <strong>interrupt vector table</strong> (IVT) at the very bottom of memory: 256 entries of four
+        bytes each, every entry a far pointer (offset, then segment) to a handler. The instruction
+        <code>int 10h</code> pushes FLAGS, CS and IP, clears the interrupt flag and jumps through entry
+        <code>10h</code>; the handler ends with <code>iret</code>, which pops all three.</p>
+
+      <h3>3. POST</h3>
+      <p>The firmware runs its power-on self-test: it initialises the chipset and memory controller, sizes RAM,
+        programs the interrupt controller and timer, finds the video card and runs its option ROM, and detects
+        disks. It fills in the IVT so that the BIOS interrupt services work, and writes what it learned into the
+        <strong>BIOS data area</strong> (BDA) at <code>0040:0000</code>: equipment flags, memory size, the
+        keyboard buffer, the cursor position, a timer tick counter.</p>
+
+      <h3>4. Loading the boot sector</h3>
+      <p>The firmware then tries each boot device in order. For a disk it reads the first sector, 512 bytes,
+        into memory at <code>0000:7C00</code>, and checks that the last two bytes are <code>55 AA</code>. If
+        so, it puts the BIOS drive number in <code>DL</code> (<code>00h</code> for the first floppy,
+        <code>80h</code> for the first hard disk) and jumps to <code>0000:7C00</code>. That is the whole
+        contract. The firmware does not know or care what the code does next.</p>
+      <p>Bootable CDs follow the El Torito specification instead: a boot record at sector 17 of the disc points
+        to a boot catalog, which says where the boot image is and whether to load it directly ("no emulation")
+        or present it to the BIOS as if it were a floppy or hard disk.</p>
+
+      <h3>5. BIOS services</h3>
+      <p>512 bytes is not enough to contain a disk driver, so the boot sector leans on the firmware. BIOS
+        services are called with software interrupts, with a function number in <code>AH</code>:</p>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Interrupt</th><th>Service</th><th>Typical use during boot</th></tr></thead>
+          <tbody>
+            <tr><td class="nowrap"><code>INT 10h</code></td><td>Video</td><td>Print a character (<code>AH=0Eh</code>, "teletype"), set the video mode, move the cursor</td></tr>
+            <tr><td class="nowrap"><code>INT 13h</code></td><td>Disk</td><td>Read sectors by cylinder/head/sector (<code>AH=02h</code>) or by logical block address (<code>AH=42h</code>)</td></tr>
+            <tr><td class="nowrap"><code>INT 15h</code></td><td>System</td><td>Get the memory map (<code>AX=E820h</code>), control the A20 line, PS/2 mouse</td></tr>
+            <tr><td class="nowrap"><code>INT 16h</code></td><td>Keyboard</td><td>Wait for a key (<code>AH=00h</code>), check whether one is waiting (<code>AH=01h</code>)</td></tr>
+            <tr><td class="nowrap"><code>INT 1Ah</code></td><td>Time</td><td>Read the tick counter and the real-time clock</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>This project's test image is about the smallest program that uses the contract. Its entire code, from
+        <code>make_bootdemo.py</code>:</p>
+<pre><code>        xor  ax, ax
+        mov  ds, ax
+        mov  si, 0x7C29        <span class="c">; address of the message, right after this code</span>
+print:  lodsb                  <span class="c">; AL = next character</span>
+        or   al, al
+        jz   wait
+        mov  ah, 0x0E
+        mov  bx, 0x0007
+        int  0x10              <span class="c">; BIOS teletype output</span>
+        jmp  print
+wait:   mov  ah, 0x00
+        int  0x16              <span class="c">; BIOS: block until a key is pressed</span>
+        cmp  al, 0x1B          <span class="c">; ESC?</span>
+        jz   halt
+        mov  ah, 0x0E
+        mov  bx, 0x0007
+        int  0x10              <span class="c">; echo the key</span>
+        jmp  wait
+halt:   hlt
+        jmp  halt</code></pre>
+
+      <h3>6. Boot loader, protected mode, long mode, kernel</h3>
+      <p>A real boot sector uses <code>INT 13h</code> to load a larger second stage (GRUB, or the Windows boot
+        manager), which is where the serious work happens. While still in real mode it collects the memory map
+        and any other information only the BIOS can provide. Then it leaves real mode for good:</p>
+      <ol>
+        <li>Enable the A20 address line, a compatibility switch that otherwise forces address bit 20 to zero as
+          on an 8086.</li>
+        <li>Load a global descriptor table and set the PE bit in control register <code>CR0</code>. The CPU is
+          now in 32-bit <strong>protected mode</strong>, with segments defined by descriptors and privilege
+          levels enforced.</li>
+        <li>For a 64-bit kernel: build page tables, enable PAE, set the long-mode-enable bit in the
+          <code>EFER</code> register and turn on paging. The CPU is now in <strong>long mode</strong>.</li>
+        <li>Jump to the kernel's entry point, passing it the memory map and boot parameters.</li>
+      </ol>
+      <p>BIOS interrupt services are real-mode code. Once the kernel is running in protected or long mode it
+        cannot call them, and does not want to. From here on it drives hardware directly with its own drivers:
+        it reprograms the interrupt controller, sets up timers, talks to the disk controller. This is the cliff
+        every simple VMM meets. Faking BIOS calls is enough for DOS; a protected-mode kernel needs the actual
+        devices to be there.</p>
+
+      <h3>The UEFI path</h3>
+      <p>Current machines, and current Windows, boot through UEFI instead. The reset vector is the same, but the
+        rest differs:</p>
+      <ul>
+        <li>The firmware itself leaves real mode within its first few hundred instructions and runs as 64-bit
+          code. Its startup is organised in phases: SEC and PEI bring up the CPU and memory, DXE loads firmware
+          drivers and brings up the UEFI services, and BDS selects what to boot.</li>
+        <li>There is no boot sector. Disks use a GPT partition table, and one FAT-formatted partition is the
+          <strong>EFI System Partition</strong>. The firmware reads the file system itself and loads a boot
+          loader from it as an ordinary PE executable, either the one named by a boot entry stored in
+          non-volatile variables or the fallback path <code>\EFI\BOOT\BOOTX64.EFI</code>.</li>
+        <li>The loader starts already in long mode. It calls firmware <em>boot services</em> through function
+          tables, not software interrupts, to read files, get the memory map and locate the ACPI tables. Then
+          it calls <code>ExitBootServices()</code> and hands over to the kernel. A small set of runtime
+          services, such as variable access, stays available afterwards.</li>
+        <li>With <strong>Secure Boot</strong> enabled, the firmware verifies a cryptographic signature on each
+          executable it loads against key databases held in its variables, and refuses unsigned loaders.</li>
+      </ul>
+      <p>For virtual machines the usual UEFI firmware is <strong>OVMF</strong>, a build of the open-source EDK
+        II firmware for virtual hardware. A VMM does not reimplement UEFI. It maps the OVMF image at the top of
+        the 4&nbsp;GiB address space, starts the vCPU at the reset vector, and then has to provide the virtual
+        hardware that OVMF expects to find. That last part is the real cost of the UEFI route.</p>
+
+      <figure>
+        <div class="diagram">
+          <svg viewBox="0 0 760 584" role="img" aria-labelledby="d3t d3d">
+            <title id="d3t">Boot sequence, BIOS and UEFI</title>
+            <desc id="d3d">Two columns of six steps. Legacy BIOS: CPU reset, POST, load the boot sector to 0000:7C00, boot sector and boot loader in real mode, switch to protected and long mode, kernel. UEFI: CPU reset, SEC and PEI, DXE, boot manager loading an EFI file, OS loader in long mode, kernel. The third BIOS step is highlighted as the point where vmmin's built-in BIOS starts.</desc>
+            <defs>
+              <marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="ah"/></marker>
+            </defs>
+
+            <text class="tt" x="20" y="24">Legacy BIOS</text>
+            <text class="tt" x="400" y="24">UEFI</text>
+
+            <!-- legacy column -->
+            <g>
+              <rect class="bx" x="20" y="38" width="340" height="66" rx="4"/>
+              <text class="tt" x="34" y="60">CPU reset</text>
+              <text class="ts" x="34" y="78">16-bit real mode; first instruction fetched</text>
+              <text class="ts" x="34" y="93">from the reset vector just below 4 GiB</text>
+
+              <rect class="bx" x="20" y="120" width="340" height="66" rx="4"/>
+              <text class="tt" x="34" y="142">BIOS POST</text>
+              <text class="ts" x="34" y="160">initialise chipset and RAM, fill the IVT and</text>
+              <text class="ts" x="34" y="175">BIOS data area, find boot devices</text>
+
+              <rect class="bx-a" x="20" y="202" width="340" height="66" rx="4"/>
+              <text class="tt" x="34" y="224">Load the boot sector</text>
+              <text class="ts" x="34" y="242">sector 0 to 0000:7C00, check for 55 AA,</text>
+              <text class="ts" x="34" y="257">DL = drive number, jump</text>
+
+              <rect class="bx" x="20" y="284" width="340" height="66" rx="4"/>
+              <text class="tt" x="34" y="306">Boot sector, then boot loader</text>
+              <text class="ts" x="34" y="324">still real mode; INT 13h reads the disk,</text>
+              <text class="ts" x="34" y="339">INT 15h E820 gets the memory map</text>
+
+              <rect class="bx" x="20" y="366" width="340" height="66" rx="4"/>
+              <text class="tt" x="34" y="388">Protected mode, then long mode</text>
+              <text class="ts" x="34" y="406">A20, GDT, CR0.PE; then page tables,</text>
+              <text class="ts" x="34" y="421">EFER.LME and paging</text>
+
+              <rect class="bx" x="20" y="448" width="340" height="66" rx="4"/>
+              <text class="tt" x="34" y="470">Kernel</text>
+              <text class="ts" x="34" y="488">its own drivers talk to the hardware;</text>
+              <text class="ts" x="34" y="503">BIOS services are never called again</text>
+
+              <line class="ln" x1="190" y1="104" x2="190" y2="117" marker-end="url(#a3)"/>
+              <line class="ln" x1="190" y1="186" x2="190" y2="199" marker-end="url(#a3)"/>
+              <line class="ln" x1="190" y1="268" x2="190" y2="281" marker-end="url(#a3)"/>
+              <line class="ln" x1="190" y1="350" x2="190" y2="363" marker-end="url(#a3)"/>
+              <line class="ln" x1="190" y1="432" x2="190" y2="445" marker-end="url(#a3)"/>
+            </g>
+
+            <!-- UEFI column -->
+            <g>
+              <rect class="bx" x="400" y="38" width="340" height="66" rx="4"/>
+              <text class="tt" x="414" y="60">CPU reset</text>
+              <text class="ts" x="414" y="78">same reset vector; the firmware image is</text>
+              <text class="ts" x="414" y="93">mapped just below 4 GiB</text>
+
+              <rect class="bx" x="400" y="120" width="340" height="66" rx="4"/>
+              <text class="tt" x="414" y="142">SEC and PEI</text>
+              <text class="ts" x="414" y="160">firmware switches itself to 64-bit mode</text>
+              <text class="ts" x="414" y="175">and sets up memory</text>
+
+              <rect class="bx" x="400" y="202" width="340" height="66" rx="4"/>
+              <text class="tt" x="414" y="224">DXE</text>
+              <text class="ts" x="414" y="242">firmware drivers for disk, display, input;</text>
+              <text class="ts" x="414" y="257">UEFI services become available</text>
+
+              <rect class="bx" x="400" y="284" width="340" height="66" rx="4"/>
+              <text class="tt" x="414" y="306">Boot manager (BDS)</text>
+              <text class="ts" x="414" y="324">load a .efi file from the EFI System Partition;</text>
+              <text class="ts" x="414" y="339">Secure Boot checks its signature</text>
+
+              <rect class="bx" x="400" y="366" width="340" height="66" rx="4"/>
+              <text class="tt" x="414" y="388">OS loader</text>
+              <text class="ts" x="414" y="406">already in long mode; uses boot services,</text>
+              <text class="ts" x="414" y="421">then calls ExitBootServices()</text>
+
+              <rect class="bx" x="400" y="448" width="340" height="66" rx="4"/>
+              <text class="tt" x="414" y="470">Kernel</text>
+              <text class="ts" x="414" y="488">discovers hardware through ACPI;</text>
+              <text class="ts" x="414" y="503">UEFI runtime services remain</text>
+
+              <line class="ln" x1="570" y1="104" x2="570" y2="117" marker-end="url(#a3)"/>
+              <line class="ln" x1="570" y1="186" x2="570" y2="199" marker-end="url(#a3)"/>
+              <line class="ln" x1="570" y1="268" x2="570" y2="281" marker-end="url(#a3)"/>
+              <line class="ln" x1="570" y1="350" x2="570" y2="363" marker-end="url(#a3)"/>
+              <line class="ln" x1="570" y1="432" x2="570" y2="445" marker-end="url(#a3)"/>
+            </g>
+
+            <rect class="bx-a" x="20" y="542" width="14" height="14" rx="2"/>
+            <text class="ts" x="42" y="553">Where vmmin's built-in BIOS begins: the host performs this step itself. There is no reset vector and no POST.</text>
+          </svg>
+        </div>
+        <figcaption><b>Figure 3.</b> The two boot paths. The left column is what Stages 0 to 3 of the roadmap
+          deal with; the right column is Stage 4.</figcaption>
+      </figure>
+
+      <figure>
+        <div class="diagram">
+          <svg class="narrow" viewBox="0 0 700 490" role="img" aria-labelledby="d4t d4d">
+            <title id="d4t">Real-mode memory map: the first megabyte</title>
+            <desc id="d4d">From the bottom: interrupt vector table at 00000, BIOS data area at 00400, free memory, the boot sector at 07C00, conventional memory, the extended BIOS data area at 9FC00, graphics memory at A0000, the colour text screen at B8000, option ROM space at C0000 and the BIOS area at F0000.</desc>
+
+            <g>
+              <rect class="bx-a" x="150" y="16" width="200" height="70"/>
+              <text class="tmd" x="140" y="55" text-anchor="end">F0000&#8211;FFFFF</text>
+              <text x="366" y="46">BIOS area</text>
+              <text class="ts" x="366" y="63">vmmin: 256 trap stubs from F000:0100,</text>
+              <text class="ts" x="366" y="78">written into plain RAM (no ROM)</text>
+
+              <rect class="bx" x="150" y="86" width="200" height="44"/>
+              <text class="tmd" x="140" y="112" text-anchor="end">C0000&#8211;EFFFF</text>
+              <text x="366" y="104">Option ROMs</text>
+              <text class="ts" x="366" y="121">video BIOS at C0000 on a real PC</text>
+
+              <rect class="bx" x="150" y="130" width="200" height="40"/>
+              <text class="tmd" x="140" y="154" text-anchor="end">B8000&#8211;BFFFF</text>
+              <text x="366" y="147">Colour text screen</text>
+              <text class="ts" x="366" y="163">80 &#215; 25 cells, character byte + attribute byte</text>
+
+              <rect class="bx" x="150" y="170" width="200" height="44"/>
+              <text class="tmd" x="140" y="196" text-anchor="end">A0000&#8211;B7FFF</text>
+              <text x="366" y="188">Graphics memory</text>
+              <text class="ts" x="366" y="205">mode 13h: 320 &#215; 200, one byte per pixel at A0000</text>
+
+              <rect class="bx" x="150" y="214" width="200" height="34"/>
+              <text class="tmd" x="140" y="235" text-anchor="end">9FC00&#8211;9FFFF</text>
+              <text x="366" y="229">Extended BIOS data area</text>
+              <text class="ts" x="366" y="244">by convention; INT 12h reports 639 KB below it</text>
+
+              <rect class="bx-p" x="150" y="248" width="200" height="80"/>
+              <text class="tmd" x="140" y="292" text-anchor="end">07E00&#8211;9FBFF</text>
+              <text x="366" y="284">Conventional memory</text>
+              <text class="ts" x="366" y="301">free for the boot loader and DOS</text>
+
+              <rect class="bx-a" x="150" y="328" width="200" height="34"/>
+              <text class="tmd" x="140" y="349" text-anchor="end">07C00&#8211;07DFF</text>
+              <text x="366" y="343">Boot sector</text>
+              <text class="ts" x="366" y="358">512 bytes, ending in 55 AA</text>
+
+              <rect class="bx-p" x="150" y="362" width="200" height="44"/>
+              <text class="tmd" x="140" y="388" text-anchor="end">00500&#8211;07BFF</text>
+              <text x="366" y="380">Free</text>
+              <text class="ts" x="366" y="397">vmmin starts the guest with SP = 7C00</text>
+
+              <rect class="bx" x="150" y="406" width="200" height="34"/>
+              <text class="tmd" x="140" y="427" text-anchor="end">00400&#8211;004FF</text>
+              <text x="366" y="421">BIOS data area</text>
+              <text class="ts" x="366" y="436">keyboard buffer, cursor position, tick count</text>
+
+              <rect class="bx" x="150" y="440" width="200" height="34"/>
+              <text class="tmd" x="140" y="461" text-anchor="end">00000&#8211;003FF</text>
+              <text x="366" y="455">Interrupt vector table</text>
+              <text class="ts" x="366" y="470">256 entries &#215; 4 bytes (offset, segment)</text>
+            </g>
+          </svg>
+        </div>
+        <figcaption><b>Figure 4.</b> The first megabyte as a real-mode program sees it (not to scale).
+          Highlighted regions are the two that matter most to <code>vmmin</code>'s boot path. Addresses are
+          physical, in hexadecimal.</figcaption>
+      </figure>
+
+      <div class="note">
+        <span class="tag">In this project</span>
+        <p>The built-in BIOS skips steps 1 to 3 entirely. On start and on every reset, the host function
+          <code>do_boot()</code> walks the boot order, copies sector 0 of the chosen image straight into guest
+          RAM at <code>7C00</code>, checks for <code>55 AA</code>, and sets the vCPU's registers as a BIOS would
+          have left them: <code>CS:IP = 0000:7C00</code>, <code>DL</code> = drive, stack pointer
+          <code>7C00</code>, interrupts enabled. For a CD it parses the El Torito boot record at sector 17 and
+          the boot catalog; no-emulation and floppy-emulation images are handled, hard-disk emulation is not.
+          The guest's very first instruction is the boot sector's.</p>
+      </div>
+    </section>
+
+    <!-- =============================================================== 5 -->
+    <section id="bios">
+      <h2>Faking the BIOS</h2>
+
+      <p>There are two ways to give a guest a BIOS. One is to run a real firmware image, such as SeaBIOS, inside
+        the guest; it then needs realistic virtual hardware to initialise and drive. The other is
+        <strong>high-level emulation</strong>: let the guest make its BIOS call, intercept it, and carry out
+        the service in the VMM's own code. No firmware binary and no emulated disk controller are needed. The
+        host reads the disk image file and copies the bytes into guest memory. <code>vmmin</code> starts with
+        the second approach because it needs the least machinery.</p>
+
+      <p>The difficulty is the interception. A software interrupt is not an event the hypervisor reports; in
+        real mode <code>int 10h</code> is an ordinary jump through the IVT that never leaves the guest. So the
+        VMM arranges for the place it jumps <em>to</em> to cause an exit.</p>
+
+      <h3>The trap stub</h3>
+      <p>At start-up, <code>bios_init()</code> writes 256 identical eight-byte stubs into guest memory, one per
+        interrupt vector, and points every IVT entry at its own stub. The stub for vector <em>n</em> is at
+        <code>F000:(0100h + n &times; 8)</code>:</p>
+
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Offset</th><th>Bytes</th><th>Instruction</th><th>Purpose</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">+0</td><td class="mono nowrap">E6 E0</td><td class="nowrap"><code>out 0E0h, al</code></td><td>Port I/O always causes a VM exit. This is the trap.</td></tr>
+            <tr><td class="mono">+2</td><td class="mono nowrap">CF</td><td class="nowrap"><code>iret</code></td><td>Return to the caller. Executed by the guest after the host has done the work.</td></tr>
+            <tr><td class="mono">+3</td><td class="mono nowrap">FB</td><td class="nowrap"><code>sti</code></td><td rowspan="3">Wait loop, used only when a service has to block: enable interrupts, sleep until one arrives, then jump back to <code>+0</code> and try the call again.</td></tr>
+            <tr><td class="mono">+4</td><td class="mono nowrap">F4</td><td class="nowrap"><code>hlt</code></td></tr>
+            <tr><td class="mono">+5</td><td class="mono nowrap">EB F9</td><td class="nowrap"><code>jmp -7</code></td></tr>
+            <tr><td class="mono">+7</td><td class="mono nowrap">90</td><td class="nowrap"><code>nop</code></td><td>Padding to eight bytes.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>Because every vector has its own stub at a predictable address, the host can tell which interrupt was
+        called from nothing but the instruction pointer at the time of the exit. A BIOS call then goes like
+        this:</p>
+
+      <figure>
+        <div class="diagram">
+          <svg viewBox="0 0 760 344" role="img" aria-labelledby="d5t d5d">
+            <title id="d5t">A BIOS call through the trap stub</title>
+            <desc id="d5d">Sequence between the guest program, the stub at F000:0180 and vmmin on the host. One: the guest executes int 10h and the CPU jumps to the stub. Two: the stub's OUT to port E0h causes a VM exit. Three: vmmin computes the vector from RIP and runs the service in C. Four: vmmin resumes the guest past the OUT. Five: the stub's IRET returns to the guest program.</desc>
+            <defs>
+              <marker id="a5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="ah"/></marker>
+              <marker id="a5a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="ah-a"/></marker>
+            </defs>
+
+            <rect class="bx" x="20" y="10" width="200" height="44" rx="4"/>
+            <text class="tt" x="120" y="29" text-anchor="middle">Guest program</text>
+            <text class="ts" x="120" y="45" text-anchor="middle">real-mode code</text>
+
+            <rect class="bx" x="280" y="10" width="200" height="44" rx="4"/>
+            <text class="tt" x="380" y="29" text-anchor="middle">Stub for vector 10h</text>
+            <text class="ts" x="380" y="45" text-anchor="middle">guest memory, F000:0180</text>
+
+            <rect class="bx-a" x="540" y="10" width="200" height="44" rx="4"/>
+            <text class="tt" x="640" y="29" text-anchor="middle">vmmin</text>
+            <text class="ts" x="640" y="45" text-anchor="middle">host process</text>
+
+            <line class="ln-d" x1="120" y1="54" x2="120" y2="330"/>
+            <line class="ln-d" x1="380" y1="54" x2="380" y2="330"/>
+            <line class="ln-d" x1="640" y1="54" x2="640" y2="330"/>
+
+            <text class="tm" x="250" y="86" text-anchor="middle">1  int 10h</text>
+            <line class="ln" x1="122" y1="94" x2="376" y2="94" marker-end="url(#a5)"/>
+            <text class="ts" x="250" y="110" text-anchor="middle">CPU pushes FLAGS, CS, IP; jumps via the IVT</text>
+
+            <text class="tm ta" x="510" y="136" text-anchor="middle">2  out 0E0h, al</text>
+            <line class="ln-a" x1="382" y1="144" x2="636" y2="144" marker-end="url(#a5a)"/>
+            <text class="ts" x="510" y="160" text-anchor="middle">VM exit: I/O port access</text>
+
+            <rect class="bx-p" x="548" y="172" width="184" height="66" rx="4"/>
+            <text class="tm" x="560" y="192">3  handle_io()</text>
+            <text class="ts" x="560" y="209">vector = (RIP - 100h) / 8</text>
+            <text class="ts" x="560" y="225">bios_call(): service runs in C</text>
+
+            <text class="tm" x="510" y="262" text-anchor="middle">4  resume</text>
+            <line class="ln" x1="636" y1="270" x2="384" y2="270" marker-end="url(#a5)"/>
+            <text class="ts" x="510" y="286" text-anchor="middle">registers updated, RIP past the OUT</text>
+
+            <text class="tm" x="250" y="302" text-anchor="middle">5  iret</text>
+            <line class="ln" x1="376" y1="310" x2="124" y2="310" marker-end="url(#a5)"/>
+            <text class="ts" x="250" y="326" text-anchor="middle">back to the instruction after int 10h</text>
+          </svg>
+        </div>
+        <figcaption><b>Figure 5.</b> One BIOS call. Only step 3 runs on the host. The guest performs its own
+          <code>iret</code>, so the interrupt stack frame is consumed by real CPU semantics, not by emulation
+          of them.</figcaption>
+      </figure>
+
+      <p>In each platform's <code>handle_io()</code> the recognition test is: a write to port
+        <code>E0h</code>, with the code segment base at <code>F0000</code> and RIP inside the stub table. The
+        vector is <code>(RIP &minus; 100h) / 8</code>. The host reads the guest's registers, calls
+        <code>bios_trap()</code> in the shared core, which dispatches to the C function for that service
+        (<code>int10()</code>, <code>int13()</code>, <code>int16()</code> and so on), writes the registers
+        back with RIP moved past the two-byte <code>out</code>, and resumes. The guest executes
+        <code>iret</code> and is back in its own code with the results in its registers. A vector with no
+        handler simply returns.</p>
+
+      <h3>Returning flags through a stack frame</h3>
+      <p>Many BIOS services report success or failure in the carry flag. But the guest's <code>iret</code> is
+        about to overwrite FLAGS with the copy the CPU pushed when the interrupt was taken, so changing the
+        live flags register would have no effect. The handlers therefore edit the saved FLAGS word on the
+        guest's stack; that is what the <code>CF_SET</code>, <code>CF_CLR</code> and <code>ZF</code> helpers
+        in the core do.</p>
+
+      <h3>Blocking without spinning</h3>
+      <p><code>INT 16h, AH=00h</code> means "wait for a key". If none is available the host cannot simply sit
+        in the handler: the vCPU thread would be stuck, and timer ticks could not be delivered to the guest
+        while it waits. Instead <code>int16()</code> reports "would block", and <code>bios_trap()</code>
+        points the guest at stub offset <code>+3</code> instead of at the <code>iret</code>. The guest
+        executes <code>sti; hlt</code>, which produces a Halt exit, and the vCPU thread sleeps.</p>
+      <p>When a key is pressed, the host's input code writes it directly into the guest's keyboard ring buffer in
+        the BIOS data area (the head and tail pointers live at <code>0040:001A</code> and
+        <code>0040:001C</code>) and queues interrupt vector <code>7Fh</code>. That vector's handler is just
+        another stub and does nothing, but taking an interrupt is what ends a <code>hlt</code>. The guest
+        returns to the <code>jmp</code>, loops back to the <code>out</code>, the call is retried, and this
+        time the buffer has a key in it.</p>
+
+      <h3>What this buys and what it costs</h3>
+      <ul>
+        <li>The whole BIOS is a few hundred lines of C running on the host. Disk reads are file reads. There is
+          no firmware image to obtain or build.</li>
+        <li>The timer is host code too: it queues vector <code>08h</code> about 18.2 times a second, the
+          handler increments the tick counter in the BIOS data area and chains to <code>INT 1Ch</code> if the
+          guest has hooked it.</li>
+        <li>It works only while the guest calls the BIOS. A protected-mode kernel never reaches the stubs, so
+          everything in this section stops mattering the moment an operating system switches modes. That is
+          why the roadmap replaces the built-in BIOS with SeaBIOS in Stage&nbsp;3 and OVMF in Stage&nbsp;4.</li>
+      </ul>
+
+      <div class="note">
+        <span class="tag">How this has been tested</span>
+        <p>Everything in this section except the exit handling itself is in <code>vmmin_core.h</code>, so
+          the KVM build runs the very same stubs, services and wait loop. Under KVM,
+          <code>bootdemo.img</code> prints its banner and echoes keys that are typed only after the screen
+          has gone quiet, which means the guest really does park in <code>sti; hlt</code> and is woken by an
+          injected interrupt. That shows the mechanism and the shared code work. It does not show that the
+          WHP side is correct: recognising the trap, moving RIP, and injecting interrupts are written
+          separately for each hypervisor, and the WHP versions have never run.</p>
+      </div>
+    </section>
+
+    <!-- =============================================================== 6 -->
+    <section id="devices">
+      <h2>Device emulation</h2>
+
+      <p>Once an operating system stops calling the BIOS, it expects to find the chips of an IBM PC/AT, or
+        their descendants, at their traditional addresses. It will write initialisation sequences to them and
+        read back status, and if the answers are wrong it will hang or panic. Emulating a device means keeping
+        a small state machine per chip and making its registers respond the way the datasheet says.</p>
+
+      <p>In <code>vmmin</code> a device is a pair of callbacks registered for a port range:</p>
+<pre><code>bus_add_port(lo, hi, in_fn, out_fn, ctx);
+
+<span class="c">/* the complete debug-console module: bytes written to port E9h appear on the host's stderr */</span>
+static void debugcon_out(void *c, uint16_t p, int sz, uint32_t v) { fputc(v &amp; 0xFF, stderr); }
+static void debugcon_register(void) { bus_add_port(0xE9, 0xE9, NULL, debugcon_out, NULL); }</code></pre>
+      <p>Reads from ports nobody claimed return all ones, which is what an empty bus does on real hardware;
+        writes to them are ignored. Guests routinely probe for hardware this way.</p>
+
+      <p>These are the classic devices, why guests need each, and where each stands here.</p>
+
+      <div class="devices">
+
+        <article class="dev">
+          <header><h3>PIC (8259A)</h3><span data-status-ref="2.pic"></span>
+            <span class="ports">ports 20h-21h, A0h-A1h</span></header>
+          <p>The interrupt controller. Two chips cascaded give fifteen interrupt request lines (IRQs). It
+            prioritises them, lets the OS mask individual lines, tells the CPU which vector to run, and waits
+            for an end-of-interrupt command before sending another. Every OS reprograms it during boot, if
+            only to turn it off in favour of the APIC.</p>
+          <p class="here"><b>Here</b> Accepts the initialisation and command sequences and reads back
+            mask, request and in-service registers. Not connected to interrupt delivery.</p>
+        </article>
+
+        <article class="dev">
+          <header><h3>PIT (8254)</h3><span data-status-ref="2.pic"></span>
+            <span class="ports">ports 40h-43h, 61h</span></header>
+          <p>The interval timer: three counters driven by a 1.193182&nbsp;MHz clock. Channel 0 raises IRQ 0
+            and is the traditional system tick (18.2&nbsp;Hz with the default divisor of 65536). Channel 2
+            drives the PC speaker, gated through port <code>61h</code>. Kernels also use it as a known-rate
+            reference to calibrate faster timers.</p>
+          <p class="here"><b>Here</b> Counters are derived from the host's high-resolution clock, so reads
+            show real elapsed time. Modelled as free-running for every mode, which is exact for the periodic
+            modes and an approximation for the one-shot modes. Raises no IRQ.</p>
+        </article>
+
+        <article class="dev">
+          <header><h3>i8042 keyboard controller</h3><span data-status-ref="2.i8042"></span>
+            <span class="ports">ports 60h, 64h</span></header>
+          <p>The PS/2 controller, through which the keyboard and mouse deliver bytes (IRQ 1 and IRQ 12). For
+            historical reasons it also controls the A20 line and has a pin wired to CPU reset, so operating
+            systems poke it even when no PS/2 device is in use.</p>
+          <p class="here"><b>Here</b> Implements the controller's own commands (self-test, command byte,
+            output port). Writing the output port with the reset bit clear triggers a machine reset. It does
+            not carry keystrokes: keys reach the guest only through the BIOS buffer, so a kernel reading scan
+            codes from port 60h would see none.</p>
+        </article>
+
+        <article class="dev">
+          <header><h3>CMOS / RTC (MC146818)</h3><span data-status-ref="2.cmos"></span>
+            <span class="ports">ports 70h-71h</span></header>
+          <p>The battery-backed clock and a small block of non-volatile configuration bytes, accessed by
+            writing an index to one port and reading or writing data at the next. Operating systems read the
+            date and time from it at boot; firmware stores memory size and boot settings in it.</p>
+          <p class="here"><b>Here</b> 128 bytes. Time fields are computed from the host clock on each read,
+            in BCD or binary and 12- or 24-hour form according to status register B. Memory-size bytes mirror
+            what the BIOS data area reports.</p>
+        </article>
+
+        <article class="dev">
+          <header><h3>UART (16550), COM1</h3><span data-status-ref="2.uart"></span>
+            <span class="ports">ports 3F8h-3FFh</span></header>
+          <p>The serial port. It is the simplest possible output device, one register write per character,
+            which makes it the standard channel for kernel logs during early boot (<code>console=ttyS0</code>
+            on Linux). When a guest fails before it has a working display, the serial log is usually the only
+            evidence.</p>
+          <p class="here"><b>Here</b> Bytes written to the transmit register go to the host's stderr. The
+            line-status register always says "ready to send, nothing received". No receive path and no
+            interrupts.</p>
+        </article>
+
+        <article class="dev">
+          <header><h3>VGA</h3><span data-status-ref="2.vga"></span>
+            <span class="ports">memory A0000-BFFFF, ports 3C0h-3DFh</span></header>
+          <p>The display adapter has two halves. The frame buffer is memory: text cells at <code>B8000</code>,
+            pixels at <code>A0000</code>. The registers are ports, and control the video mode, the palette,
+            the hardware cursor and the retrace status that old programs poll for timing.</p>
+          <p class="here"><b>Here</b> The memory half exists, as plain RAM that the window renders: 80&times;25
+            text and mode 13h, with mode and palette set through <code>INT 10h</code>. The register half is
+            not written, so programs that program the card directly will not work yet.</p>
+        </article>
+
+        <article class="dev">
+          <header><h3>ATA / ATAPI</h3><span data-status-ref="2.ata"></span>
+            <span class="ports">ports 1F0h-1F7h, 3F6h</span></header>
+          <p>The IDE disk interface. The OS writes a command and a block address to the task-file registers,
+            then transfers 512-byte sectors through the data port, typically with a repeated string
+            instruction (<code>rep insw</code>), and gets IRQ 14 on completion. ATAPI carries SCSI-style
+            packet commands over the same interface for CD drives. Without it, a kernel that has left the
+            BIOS behind has no disk.</p>
+          <p class="here"><b>Here</b> Disks are reachable only through <code>INT 13h</code>. The Windows
+            layer already handles string I/O exits (<code>io_string()</code>), which this module will
+            need.</p>
+        </article>
+
+      </div>
+
+      <p>Port I/O is the easy case. Devices designed after the mid-1990s mostly use memory-mapped registers,
+        which arrive as memory-access exits and require decoding the faulting instruction. Windows provides a
+        companion library for exactly that, WinHvEmulation, and the roadmap adds it together with a
+        <code>bus_add_mmio()</code> registry in Stage&nbsp;3.</p>
+
+      <div class="note">
+        <span class="tag">In this project</span>
+        <p>The Stage 2 modules were written ahead of the roadmap's order, so each one claims only ports that
+          nothing used before and leaves the BIOS-driven paths alone. Their register logic was checked by
+          writing each state machine a second time in Python and testing that
+          (<code>test_pic_pit.py</code>, <code>test_cmos.py</code>, <code>test_i8042.py</code>,
+          <code>test_uart.py</code>). According to the project notes this caught a wrong default value in the
+          i8042 output port that would have reported the reset line as asserted at every start. The models
+          check the design; they do not run the C code.</p>
+      </div>
+    </section>
+
+    <!-- =============================================================== 7 -->
+    <section id="interrupts">
+      <h2>Interrupt delivery</h2>
+
+      <p>Devices get the CPU's attention with interrupts, and a guest that never receives one will boot only
+        as far as its first wait. Delivering an interrupt into a virtual CPU has two parts: deciding
+        <em>which</em> vector to deliver, and finding a moment when the guest can accept it.</p>
+
+      <h3>When the guest can take an interrupt</h3>
+      <p>An external interrupt can be delivered only if the guest's interrupt flag is set, it is not in the
+        one-instruction "interrupt shadow" that follows <code>sti</code> or a load of the stack segment, and
+        no other event is already waiting to be delivered. If all three hold, the VMM writes the vector into a
+        pending-event register and the hypervisor delivers it when the guest next runs, exactly as the CPU
+        would: push the return frame, jump through the IVT or IDT.</p>
+      <p>If the guest is not ready, the VMM must not busy-wait. It asks the hypervisor for an
+        <strong>interrupt-window exit</strong>, the notification that the guest has become interruptible, and
+        delivers then.</p>
+
+      <div class="note">
+        <span class="tag">In this project</span>
+        <p><code>irq_vec()</code> appends a raw vector number to a small queue and kicks the vCPU.
+          <code>inject()</code>, called before every run, asks the platform layer whether the guest is ready.
+          On WHP that means reading RFLAGS, the interrupt-shadow state and the pending-interruption register;
+          if all is clear the first queued vector is written into
+          <code>WHvRegisterPendingInterruption</code>, and otherwise an interrupt-window notification is
+          requested. On KVM the same three operations are <code>ready_for_interrupt_injection</code>,
+          <code>KVM_INTERRUPT</code> and <code>request_interrupt_window</code>. There is no interrupt
+          controller in this path and no end-of-interrupt handshake: the timer queues vector
+          <code>08h</code>, the mouse queues <code>74h</code>, wake-ups use <code>7Fh</code>. The WHP half is
+          the part of the project most likely to hide a silent bug; see the
+          <a href="progress.html#h-issues">open issues</a>.</p>
+      </div>
+
+      <h3>Which vector: the PIC</h3>
+      <p>On a real PC a device does not choose its vector. It raises an IRQ line into the 8259 PIC. The PIC
+        records the request, checks it against the mask and against any higher-priority interrupt still being
+        serviced, and signals the CPU. The CPU acknowledges and the PIC replies with a vector: its programmed
+        base plus the IRQ number. Under BIOS conventions IRQ 0 to 7 map to vectors <code>08h</code> to
+        <code>0Fh</code> and IRQ 8 to 15 to <code>70h</code> to <code>77h</code>, which is why the timer tick is
+        <code>INT 08h</code> and the PS/2 mouse is <code>INT 74h</code>. Protected-mode kernels move those
+        bases elsewhere, because the low vectors collide with CPU exceptions. The handler finishes by sending
+        the PIC an end-of-interrupt command, and until then lower-priority lines stay blocked.</p>
+      <p>An emulated PIC has to model all of that, since a guest kernel depends on the masking and
+        acknowledgement behaviour. The VMM's injection logic then asks the PIC model "is anything deliverable,
+        and at what vector?" in place of taking vectors from a queue.</p>
+
+      <h3>The APIC architecture</h3>
+      <p>The PIC supports one CPU and fifteen lines. Its replacement has two parts:</p>
+      <ul>
+        <li>A <strong>local APIC</strong> inside each CPU, with memory-mapped registers at
+          <code>FEE00000</code>. It accepts interrupts for that CPU, has its own timer (the main scheduler
+          tick on modern kernels), and sends inter-processor interrupts, which is how one CPU starts and
+          signals the others.</li>
+        <li>An <strong>I/O APIC</strong> on the motherboard, at <code>FEC00000</code>, with 24 input pins and a
+          redirection table that says, per pin, which vector to raise on which CPU.</li>
+      </ul>
+      <p>Newer PCI devices skip pins altogether with message-signalled interrupts (MSI): the device is told an
+        address and value to write, and that write <em>is</em> the interrupt.</p>
+      <p>Local APIC emulation is performance-critical, since the guest touches it on every interrupt, so
+        hypervisors offer to do it themselves. WHP has a partition property,
+        <code>LocalApicEmulationMode</code>; with it enabled the hypervisor emulates each vCPU's local APIC
+        and the VMM delivers interrupts by request rather than by writing a pending-event register. KVM goes
+        further and can emulate the PIC and I/O APIC in the kernel as well. The I/O APIC remains the VMM's
+        job on WHP.</p>
+
+      <div class="note">
+        <span class="tag">Roadmap</span>
+        <p>Wiring the drafted PIC into real delivery is the unfinished half of the Stage 2 PIC item
+          (<span data-status-ref="2.pic"></span>). Local APIC and I/O APIC are Stage 3:
+          <span data-status-ref="3.lapic"></span></p>
+      </div>
+    </section>
+
+    <!-- =============================================================== 8 -->
+    <section id="modern">
+      <h2>What modern guests add</h2>
+
+      <p>Everything so far describes a PC from about 1990. Current operating systems assume a good deal more,
+        and each item below is a subsystem the VMM must supply before an installer gets as far as its first
+        screen.</p>
+
+      <dl class="defs">
+        <dt>ACPI</dt>
+        <dd>A set of tables that firmware places in memory to describe the machine: how many CPUs and which
+          APIC IDs, where the I/O APICs are, how interrupts are routed, which devices exist that cannot be
+          discovered any other way, and how to power off. Part of it is bytecode (AML) that the OS interprets.
+          Modern kernels will not guess any of this. A VMM generates the tables to match the hardware it
+          emulates, or supplies the data from which the firmware builds them.</dd>
+
+        <dt>PCI</dt>
+        <dd>The bus on which nearly every device since the mid-1990s sits. Each device has a
+          <em>configuration space</em>, a standard block of registers holding vendor and device IDs, a class
+          code, and base address registers through which the OS assigns the device its I/O and memory ranges.
+          The OS enumerates the bus by reading configuration space, through ports <code>CF8h</code>/<code>CFCh</code>
+          or a memory-mapped window. For a VMM this means a host bridge, configuration-space emulation for
+          every device, and device mappings that move when the guest reprograms them.</dd>
+
+        <dt>Paravirtual devices: virtio</dt>
+        <dd>Emulating a real disk controller or network card means an exit for almost every register access.
+          Virtio devices are designed for virtual machines instead: guest and VMM share queues of buffers in
+          guest memory, the guest fills in many requests and then notifies the VMM with a single write. One
+          exit can carry a whole batch of disk or network operations. Linux has virtio drivers built in.
+          Windows does not ship them, so a Windows guest needs either the drivers supplied at install time or
+          an emulated real device that Windows already supports, which is why the roadmap lists e1000 as the
+          alternative network card.</dd>
+
+        <dt>A graphics device</dt>
+        <dd>Legacy VGA is enough for a text console. Beyond that, guests expect a linear frame buffer at a
+          high resolution, announced by the firmware or by a simple PCI display device.</dd>
+
+        <dt>UEFI firmware</dt>
+        <dd>64-bit Windows on current hardware assumes UEFI, and Windows 11 requires it. In practice this
+          means running OVMF, described in section 4, and emulating the platform it was built for.</dd>
+
+        <dt>Secure Boot</dt>
+        <dd>A UEFI feature, not a separate device. The firmware holds key databases in authenticated
+          variables and checks each boot loader's signature against them. For a VMM the work is to use a
+          firmware build with Secure Boot support, give it a variable store containing the standard
+          Microsoft keys, and keep that store persistent and protected from the guest OS. The VMM signs
+          nothing itself: the keys vouch for the guest's boot loader, not for the VMM.</dd>
+
+        <dt>TPM 2.0</dt>
+        <dd>A security chip that holds keys and records measurements of the boot sequence. Windows 11 setup
+          refuses to proceed without one, alongside Secure Boot capability. A virtual TPM has two layers: the
+          command processor, which implements the large TPM 2.0 command set and must keep its state across
+          reboots, and the hardware interface through which the guest reaches it, a small set of
+          memory-mapped registers that the guest discovers through ACPI.</dd>
+      </dl>
+
+      <p>Microsoft's published minimum for Windows 11 also includes a 64-bit processor with at least two cores,
+        4&nbsp;GB of memory and 64&nbsp;GB of storage, so a VMM aiming at it needs more than one virtual CPU,
+        which in turn makes the APIC work of the previous section mandatory.</p>
+
+      <div class="note">
+        <span class="tag">In this project</span>
+        <p>The roadmap orders this work by dependency. Stage 3 (<span data-status-ref="stage:3"></span>)
+          adds MMIO dispatch, the APICs and SeaBIOS, aiming at a Linux text console. Stage 4
+          (<span data-status-ref="stage:4"></span>) adds OVMF, ACPI, PCI and virtio, aiming at Linux and
+          Windows 10 installers, using an OVMF build with Secure Boot support from the start. Stage 4b
+          (<span data-status-ref="stage:4b"></span>) is Windows 11: the plan is to embed an existing TPM 2.0
+          implementation, most likely the open-source reference implementation <code>ms-tpm-20-ref</code>,
+          and write only the Command Response Buffer (CRB) register interface plus the ACPI <code>TPM2</code>
+          table around it. WHP does not expose Hyper-V's own virtual TPM, so there is nothing to borrow from
+          the host. Multiple vCPUs are currently listed under "Later".</p>
+      </div>
+    </section>
+
+    <!-- =============================================================== 9 -->
+    <section id="reading">
+      <h2>Further reading</h2>
+      <p>Primary sources for the topics above. Titles only, so that this page depends on nothing external.</p>
+      <ul>
+        <li><em>Intel 64 and IA-32 Architectures Software Developer's Manual</em>, volume 3: operating modes,
+          interrupts, the APIC, and VMX.</li>
+        <li>Microsoft's <em>Windows Hypervisor Platform API</em> reference, and the headers
+          <code>WinHvPlatform.h</code> and <code>WinHvPlatformDefs.h</code> in the Windows SDK.</li>
+        <li>The Linux kernel's <em>KVM API</em> documentation.</li>
+        <li><em>Ralf Brown's Interrupt List</em>: the reference for BIOS and DOS interrupt services.</li>
+        <li>The <em>El Torito Bootable CD-ROM Format Specification</em>.</li>
+        <li>The OSDev wiki: practical descriptions of the PIC, PIT, PS/2 controller, CMOS, ATA and the boot
+          process.</li>
+        <li>The <em>UEFI Specification</em> and the <em>ACPI Specification</em> from the UEFI Forum; the
+          EDK II / OVMF and SeaBIOS projects.</li>
+        <li>The OASIS <em>Virtual I/O Device (VIRTIO)</em> specification.</li>
+        <li>The Trusted Computing Group's <em>TPM 2.0 Library Specification</em> and <em>PC Client Platform
+          TPM Profile</em>.</li>
+        <li>In this repository: <code>ARCHITECTURE.md</code>, <code>ROADMAP.md</code> and the comments in
+          <code>vmmin_core.h</code> and <code>vmmin.c</code>.</li>
+      </ul>
+    </section>
+
+  </main>
+</div>
+
+<footer class="site-foot">
+  <div class="shell">
+    <p>VirtualSlop / <span class="mono">vmmin</span>. Status data last updated <span class="mono" data-updated>&mdash;</span>.
+      Source: <a href="https://github.com/c0nfund0/VirtualSlop">c0nfund0/VirtualSlop</a> (private repository).</p>
+    <p>Static page. No trackers, no external resources.</p>
+  </div>
+</footer>
+
+<script src="status.js"></script>
+<script src="assets/site.js"></script>
+</body>
+</html>

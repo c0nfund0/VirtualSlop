@@ -1,60 +1,34 @@
 # WHP verification checklist
 
-Found during a static review of `vmmin.c` from this Linux sandbox (no Windows
-SDK, no WHP headers, no way to compile or run it here). These are the items
-most likely to need a fix during Stage 0 ("fix API name and type errors").
-Check these *first* - before a general line-by-line diff against
-`WinHvPlatformDefs.h` - since they're the most likely compile errors or,
-worse, silent logic bugs.
+Items in `vmmin.c` that were written from memory and needed checking against
+the real `WinHvPlatformDefs.h`. Both were checked on 2026-12-15 against the
+MinGW-w64 copy of the header (first real compile of the file). Neither has
+been exercised on a running WHP partition yet.
 
-## 1. `WHvRegisterDeliverabilityNotifications` (done, unverified)
+## 1. Deliverability-notifications register name - settled
+The name is `WHvX64RegisterDeliverabilityNotifications`. An earlier pass had
+removed the `X64` prefix on a guess; MinGW-w64 rejects the unprefixed name.
+MSVC in CI had accepted the unprefixed one, so the current SDK evidently has
+both; the prefixed spelling is the one that builds everywhere. Used in
+`hv_intr_window()` and the interrupt-window exit case.
 
-Already changed in this pass: `WHvX64RegisterDeliverabilityNotifications` -&gt;
-`WHvRegisterDeliverabilityNotifications` in two places (`inject()` and the
-`WHvRunVpExitReasonX64InterruptWindow` case in `vcpu_thread`).
+## 2. Vector position in `WHV_X64_PENDING_INTERRUPTION_REGISTER` - settled
+The header's layout is: InterruptionPending:1, InterruptionType:3,
+DeliverErrorCode:1, InstructionLength:4, NestedEvent:1, Reserved:6,
+InterruptionVector:16, then a 32-bit ErrorCode. So the vector is at bit 16
+and `1 | (vec << 16)` in `hv_intr_inject()` is right (type 0 = external
+interrupt). Still worth watching on the first WHP run, since a mistake here
+would show up as wrong or missing interrupts, not as an error.
 
-Reasoning: `inject()` already used `WHvRegisterInterruptState` and
-`WHvRegisterPendingInterruption` - both *without* an X64 prefix - right next
-to the one that had the prefix. These three registers are conceptually the
-same family (partition-wide interrupt/event state, not general-purpose or
-segment registers), so the inconsistency looked like a transcription slip
-rather than an intentional difference. Confidence: moderate-high, not
-certain. If the build fails on this symbol, try adding the X64 prefix back;
-if it fails on the other two, remove their prefix too - whichever direction
-is wrong, the compiler will say so immediately, this is a MSVC/header lookup
-away from certainty either way.
+## 3. Also found by that first compile
+`timeBeginPeriod` needs `<mmsystem.h>`, which `WIN32_LEAN_AND_MEAN` leaves
+out. Fixed.
 
-## 2. `WHV_X64_PENDING_INTERRUPTION_REGISTER` vector field position
-
-In `inject()`:
-
-```c
-pvv.Reg64 = 1ULL | ((uint64_t)vec << 16);
-```
-
-This sets bit 0 (InterruptionPending) and places `vec` at bit offset 16.
-I have two plausible, conflicting memories of this bitfield's layout and
-can't resolve which is right without the real header:
-
-- Layout A (vector right after the low control bits + a 32-bit ErrorCode,
-  i.e. vector in the *top* 16 bits): `InterruptionVector` at bit 48, meaning
-  the shift should be `<< 48`, not `<< 16`.
-- Layout B (vector right after the low control bits, error code afterward):
-  `InterruptionVector` at bit 16, matching what's in the code now.
-
-**This one is dangerous if wrong in a way a compile error won't catch**: a
-wrong shift still builds and runs, it just delivers interrupts with the
-wrong vector number (or corrupts the error-code field), so keyboard/mouse/
-timer interrupts would look "stuck" or garbled with no compiler diagnostic
-to point at this line. Before trusting interrupt delivery (anything past
-plain BIOS teletype output), print or inspect the actual
-`WHV_X64_PENDING_INTERRUPTION_REGISTER` struct layout from
-`WinHvPlatformDefs.h` and fix the shift amount if it's wrong.
-
-## 3. Everything else
-
-No other register names, struct field names, or function signatures stood
-out as questionable in this pass - but "written from memory" per the file's
-own header comment means a plain compile pass will likely still turn up a
-few more. Fix those as they come up; they should be ordinary name/type
-mismatches rather than silent-logic-bug territory like item 2.
+## 4. Still unverified until it runs on WHP
+- Where RIP points after a Halt exit (the Halt case has a workaround for the
+  BIOS wait loop either way).
+- The initial register state of a fresh WHP virtual processor: `do_boot()`
+  only sets selector and base of CS/DS/ES/SS and relies on the rest being a
+  normal real-mode reset state.
+- `io_string()` (REP INS/OUTS): no guest has exercised it. KVM does string
+  I/O itself, so the Linux build never runs this function.
