@@ -1,0 +1,7 @@
+*.exe
+*.o
+*.obj
+*.pdb
+vmmin_kvm
+__pycache__/
+*.pyc
