@@ -920,6 +920,8 @@ static void usage(void)
          "  -noapic   no local or I/O APIC: interrupts through the PIC only\n"
          "  -smp N    N virtual CPUs (default 1; needs the APIC)\n"
          "  -bios F   start firmware image F (e.g. OVMF.fd, UEFI) instead of the built-in BIOS\n"
+         "  -ahci     -hda and -cdrom on the AHCI (SATA) controller, ports 0 and 1\n"
+         "            (the default with -bios); -ide: on the IDE controller (default otherwise)\n"
          "  -accel    hypervisor to use: kvm (the only one on Linux; whp on Windows)");
 }
 
@@ -960,6 +962,8 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "-nofast")) g_bios_fast = 0;
         else if (!strcmp(a, "-iotrace")) g_iotrace = 1;
         else if (!strcmp(a, "-noapic")) g_noapic = 1;
+        else if (!strcmp(a, "-ahci")) g_ahci = 1;
+        else if (!strcmp(a, "-ide")) g_ahci = 0;
         else if (!strcmp(a, "-smp") && i + 1 < argc) {
             g_ncpu = atoi(argv[++i]);
             if (g_ncpu < 1 || g_ncpu > 64) die("-smp must be between 1 and 64");

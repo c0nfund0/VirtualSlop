@@ -949,6 +949,8 @@ static void usage(void)
          "  -smp N   N virtual CPUs (default 1; needs the APIC)\n"
          "  -bios F  start firmware image F (e.g. OVMF.fd, UEFI) instead of the built-in BIOS;\n"
          "           the window shows its screen, this console its serial port\n"
+         "  -ahci    -hda and -cdrom on the AHCI (SATA) controller, ports 0 and 1\n"
+         "           (the default with -bios); -ide: on the IDE controller (default otherwise)\n"
          "  -accel   hypervisor to use: whp (the only one on Windows; kvm on Linux)\n"
          "  F11 = reset, F12 = release mouse, click window = capture mouse");
 }
@@ -1010,6 +1012,8 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-boot") && i + 1 < argc) boot_order = argv[++i];
         else if (!strcmp(argv[i], "-nofast")) g_bios_fast = 0;
         else if (!strcmp(argv[i], "-noapic")) g_noapic = 1;
+        else if (!strcmp(argv[i], "-ahci")) g_ahci = 1;
+        else if (!strcmp(argv[i], "-ide")) g_ahci = 0;
         else if (!strcmp(argv[i], "-smp") && i + 1 < argc) {
             g_ncpu = atoi(argv[++i]);
             if (g_ncpu < 1 || g_ncpu > 64) die("-smp must be between 1 and 64");

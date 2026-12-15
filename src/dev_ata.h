@@ -626,8 +626,8 @@ static void ata_reset(void)
         c->sel = 0; c->ctl = 0; c->xfer = X_NONE;
         c->irq = i ? 15 : 14;
     }
-    if (hd.present) ata_ch[0].d[0].disk = &hd;
-    if (cd.present) { ata_ch[1].d[0].disk = &cd; ata_ch[1].d[0].atapi = 1; }
+    if (hd.present && !ahci_has_disks()) ata_ch[0].d[0].disk = &hd;   /* else on AHCI (dev_ahci.h) */
+    if (cd.present && !ahci_has_disks()) { ata_ch[1].d[0].disk = &cd; ata_ch[1].d[0].atapi = 1; }
     for (int i = 0; i < 2; i++) {
         AtaChan *c = &ata_ch[i];
         for (int k = 0; k < 2; k++) { c->d[k].mult = 16; ata_signature(&c->d[k]); }
