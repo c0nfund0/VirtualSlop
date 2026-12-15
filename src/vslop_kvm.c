@@ -35,6 +35,7 @@
 #define _GNU_SOURCE
 #include <linux/kvm.h>
 #include <errno.h>
+#include <pthread.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
@@ -48,8 +49,12 @@
 #include <sys/time.h>
 
 /* ------------------------------------------- what vslop_core.h asks for */
-#define LOCK()   ((void)0)
-#define UNLOCK() ((void)0)
+/* One lock for all device state. CPU 0's thread holds it except while inside
+ * KVM_RUN; the other CPUs' threads take it to handle an exit. Recursive,
+ * because machine_reset() and kbd_push() take it again. */
+static pthread_mutex_t g_mtx;
+#define LOCK()   pthread_mutex_lock(&g_mtx)
+#define UNLOCK() pthread_mutex_unlock(&g_mtx)
 typedef int atom_t;
 #define ATOM_XCHG(p, v) __atomic_exchange_n((p), (v), __ATOMIC_SEQ_CST)
 typedef struct { uint16_t Selector; uint64_t Base; } SegReg;
@@ -181,6 +186,141 @@ static int kioctl(int f, unsigned long req, void *arg)
 
 #define KCHECK(x, what) do { if ((x) < 0) die("%s: %s", what, strerror(errno)); } while (0)
 
+/* The host's CPUID, so CPU-detection code sees a real CPU, minus what this
+ * machine lacks: KVM's paravirtual interfaces (WHP has none, and a guest
+ * should take the same paths on both hosts, e.g. time the CPU with the PIT),
+ * x2APIC and the TSC-deadline timer (WHP's xAPIC mode has neither), and
+ * without g_apic the local APIC itself. Plus each CPU's APIC id and a
+ * topology of g_ncpu cores in one package, one thread per core. */
+static void cpuid_set(int fd, int id)
+{
+    static struct { struct kvm_cpuid2 h; struct kvm_cpuid_entry2 e[256]; } cp;
+    memset(&cp, 0, sizeof cp);
+    cp.h.nent = 256;
+    if (kioctl(kvm_fd, KVM_GET_SUPPORTED_CPUID, &cp) != 0) return;
+    uint32_t bits = 0;
+    while ((1 << bits) < g_ncpu) bits++;                 /* APIC id bits for the core number */
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < cp.h.nent; i++) {
+        struct kvm_cpuid_entry2 e = cp.e[i];
+        if ((e.function & 0xFFFFFF00u) == 0x40000000u) continue;
+        switch (e.function) {
+        case 1:
+            if (!g_apic) e.edx &= ~(1u << 9);
+            e.ecx &= ~((1u << 21) | (1u << 24));
+            e.ebx = (e.ebx & 0x0000FFFFu) | ((uint32_t)id << 24) | ((uint32_t)(1 << bits) << 16);
+            if (g_ncpu > 1) e.edx |= 1u << 28; else e.edx &= ~(1u << 28);   /* HTT: several logical CPUs */
+            break;
+        case 4:                                          /* Intel: cores per package */
+            if (e.eax & 0x1F) e.eax = (e.eax & 0x03FFFFFFu) | ((uint32_t)((1 << bits) - 1) << 26);
+            break;
+        case 0xB: case 0x1F:                             /* Intel: x2APIC topology (SMT, core) */
+            e.edx = (uint32_t)id;
+            if (e.index == 0) { e.eax = 0; e.ebx = 1; e.ecx = 0x100; }
+            else if (e.index == 1) { e.eax = bits; e.ebx = (uint32_t)g_ncpu; e.ecx = 0x201; }
+            else { e.eax = e.ebx = 0; e.ecx = e.index; }
+            break;
+        case 0x80000001u:
+            if (!g_apic) e.edx &= ~(1u << 9);
+            if (g_ncpu > 1) e.ecx |= 1u << 1;            /* AMD CmpLegacy: cores, not threads */
+            break;
+        case 0x80000008u:                                /* AMD: cores per package */
+            e.ecx = (e.ecx & ~0xF0FFu) | (bits << 12) | (uint32_t)(g_ncpu - 1);
+            break;
+        case 0x8000001Eu:                                /* AMD: this CPU's ids */
+            e.eax = (uint32_t)id; e.ebx = (uint32_t)id & 0xFF; e.ecx = 0;
+            break;
+        }
+        cp.e[n++] = e;
+    }
+    cp.h.nent = n;
+    KCHECK(kioctl(fd, KVM_SET_CPUID2, &cp), "KVM_SET_CPUID2");
+}
+
+/* ------------------------------------------------- the other CPUs (SMP)
+ * CPU 0 runs on the main thread (BIOS, PIC, timer, terminal). Each other CPU
+ * has a thread that only runs the guest and hands port and memory accesses
+ * to the devices under the lock. KVM's local APIC keeps it waiting for the
+ * guest's INIT/startup IPIs, as on real hardware. */
+typedef struct { int fd; struct kvm_run *run; pthread_t th; volatile int stop; } ApCpu;
+static ApCpu aps[64];
+static __thread struct kvm_run *volatile my_run;   /* this thread's vCPU, for the signal handler */
+
+/* Take the lock, unless told to stop while waiting (vm_destroy holds it). */
+static int ap_lock(ApCpu *a)
+{
+    for (;;) {
+        struct timespec t;
+        clock_gettime(CLOCK_REALTIME, &t);
+        t.tv_nsec += 10000000;
+        if (t.tv_nsec >= 1000000000) { t.tv_sec++; t.tv_nsec -= 1000000000; }
+        if (pthread_mutex_timedlock(&g_mtx, &t) == 0) return 1;
+        if (a->stop) return 0;
+    }
+}
+static void *ap_main(void *arg)
+{
+    ApCpu *a = arg;
+    sigset_t ss;
+    sigemptyset(&ss);
+    sigaddset(&ss, SIGALRM);
+    pthread_sigmask(SIG_BLOCK, &ss, NULL);   /* the PIT timer is CPU 0's business */
+    my_run = a->run;
+    while (!a->stop && !g_quit) {
+        int rc = ioctl(a->fd, KVM_RUN, 0);
+        struct kvm_run *k = a->run;
+        k->immediate_exit = 0;
+        if (rc < 0) {
+            if (errno == EINTR || errno == EAGAIN) continue;
+            die("KVM_RUN (CPU %d): %s", (int)(a - aps), strerror(errno));
+        }
+        if (k->exit_reason == KVM_EXIT_INTR || k->exit_reason == KVM_EXIT_IRQ_WINDOW_OPEN) continue;
+        if (k->exit_reason == KVM_EXIT_SHUTDOWN) die("Guest triple fault on CPU %d", (int)(a - aps));
+        if (!ap_lock(a)) break;
+        switch (k->exit_reason) {
+        case KVM_EXIT_IO: {
+            uint8_t *data = (uint8_t *)k + k->io.data_offset;
+            int sz = k->io.size;
+            for (uint32_t i = 0; i < k->io.count; i++, data += sz) {
+                uint32_t v = 0;
+                if (k->io.direction == KVM_EXIT_IO_OUT) { memcpy(&v, data, (size_t)sz); bus_out(k->io.port, sz, v); }
+                else { v = bus_in(k->io.port, sz); memcpy(data, &v, (size_t)sz); }
+            }
+            break; }
+        case KVM_EXIT_MMIO: {
+            int n = (int)k->mmio.len;
+            uint64_t v = 0;
+            if (k->mmio.is_write) { memcpy(&v, k->mmio.data, (size_t)n); mmio_write(k->mmio.phys_addr, n, v); }
+            else { v = mmio_read(k->mmio.phys_addr, n); memcpy(k->mmio.data, &v, (size_t)n); }
+            break; }
+        case KVM_EXIT_IOAPIC_EOI: ioapic_eoi(k->eoi.vector); break;
+        default: die("Unhandled KVM exit reason %u on CPU %d", k->exit_reason, (int)(a - aps));
+        }
+        UNLOCK();
+    }
+    return NULL;
+}
+static void ap_start(int i)
+{
+    ApCpu *a = &aps[i];
+    a->fd = kioctl(vm_fd, KVM_CREATE_VCPU, (void *)(uintptr_t)i);
+    KCHECK(a->fd, "KVM_CREATE_VCPU");
+    a->run = mmap(NULL, run_size, PROT_READ | PROT_WRITE, MAP_SHARED, a->fd, 0);
+    if (a->run == MAP_FAILED) die("mmap kvm_run: %s", strerror(errno));
+    cpuid_set(a->fd, i);
+    a->stop = 0;
+    if (pthread_create(&a->th, NULL, ap_main, a)) die("cannot start the thread for CPU %d", i);
+}
+static void ap_stop(int i)
+{
+    ApCpu *a = &aps[i];
+    a->stop = 1;
+    pthread_kill(a->th, SIGUSR1);   /* out of KVM_RUN */
+    pthread_join(a->th, NULL);
+    munmap(a->run, run_size);
+    close(a->fd);
+}
+
 /* I/O APIC input n is KVM GSI n, routed as an MSI to the in-kernel local
  * APIC. KVM needs the routes (not just the message) to know which vectors
  * are level-triggered and must report their EOI (KVM_EXIT_IOAPIC_EOI). */
@@ -220,6 +360,10 @@ static void vm_create(void)
         struct kvm_enable_cap cap = { .cap = KVM_CAP_SPLIT_IRQCHIP, .args = { IOAPIC_PINS } };
         if (kioctl(vm_fd, KVM_ENABLE_CAP, &cap) == 0) g_apic = 1;
     }
+    if (!g_apic && g_ncpu > 1) {
+        fprintf(stderr, "vslop: more than one CPU needs the APIC; running with one\n");
+        g_ncpu = 1;
+    }
     memset(msi_route, 0, sizeof msi_route);
     /* Intel needs three pages for a real-mode TSS and one for an identity map,
      * somewhere the guest doesn't use: just under 4 GB, above the largest -m.
@@ -247,26 +391,7 @@ static void vm_create(void)
     if (r == MAP_FAILED) die("mmap kvm_run: %s", strerror(errno));
     run = r;
 
-    /* Give the guest the host's CPUID so CPU-detection code sees a real CPU. */
-    static struct { struct kvm_cpuid2 h; struct kvm_cpuid_entry2 e[256]; } cp;
-    memset(&cp, 0, sizeof cp);
-    cp.h.nent = 256;
-    if (kioctl(kvm_fd, KVM_GET_SUPPORTED_CPUID, &cp) == 0) {
-        /* Not advertised: KVM's paravirtual interfaces (WHP has none, and a
-         * guest should take the same paths on both hosts, e.g. time the CPU
-         * with the PIT), x2APIC and the TSC-deadline timer (WHP's xAPIC mode
-         * has neither), and without g_apic the local APIC itself. */
-        uint32_t n = 0;
-        for (uint32_t i = 0; i < cp.h.nent; i++) {
-            struct kvm_cpuid_entry2 e = cp.e[i];
-            if ((e.function & 0xFFFFFF00u) == 0x40000000u) continue;
-            if (e.function == 1) { if (!g_apic) e.edx &= ~(1u << 9); e.ecx &= ~((1u << 21) | (1u << 24)); }
-            if (e.function == 0x80000001u && !g_apic) e.edx &= ~(1u << 9);
-            cp.e[n++] = e;
-        }
-        cp.h.nent = n;
-        KCHECK(kioctl(vcpu_fd, KVM_SET_CPUID2, &cp), "KVM_SET_CPUID2");
-    }
+    cpuid_set(vcpu_fd, 0);
     /* KVM derives CPUID's "has a local APIC" bit from the APIC base MSR's
      * enable bit rather than from what KVM_SET_CPUID2 was given, so turn
      * that off too. */
@@ -276,10 +401,12 @@ static void vm_create(void)
         KCHECK(kioctl(vcpu_fd, KVM_SET_SREGS, &k_sregs), "KVM_SET_SREGS");
     }
     flags_stale = 1;
+    for (int i = 1; i < g_ncpu; i++) ap_start(i);
 }
 static void vm_destroy(void)
 {
     if (vcpu_fd < 0) return;
+    for (int i = 1; i < g_ncpu; i++) ap_stop(i);
     struct kvm_run *r = run;
     run = NULL;
     munmap(r, run_size);
@@ -395,7 +522,7 @@ static void handle_io(void)
 static void on_alarm(int sig)
 {
     (void)sig;
-    struct kvm_run *r = run;
+    struct kvm_run *r = my_run ? my_run : run;
     if (r) r->immediate_exit = 1;  /* makes a KVM_RUN we are about to enter return at once, too */
 }
 
@@ -736,6 +863,7 @@ static void usage(void)
          "  -trace    log every BIOS call the guest makes to stderr (implies -nofast)\n"
          "  -nofast   answer every BIOS call in the host (slower; for comparison)\n"
          "  -noapic   no local or I/O APIC: interrupts through the PIC only\n"
+         "  -smp N    N virtual CPUs (default 1; needs the APIC)\n"
          "  -accel    hypervisor to use: kvm (the only one on Linux; whp on Windows)");
 }
 
@@ -772,6 +900,10 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "-trace")) { g_trace = 1; g_bios_fast = 0; }  /* a trace should show every call */
         else if (!strcmp(a, "-nofast")) g_bios_fast = 0;
         else if (!strcmp(a, "-noapic")) g_noapic = 1;
+        else if (!strcmp(a, "-smp") && i + 1 < argc) {
+            g_ncpu = atoi(argv[++i]);
+            if (g_ncpu < 1 || g_ncpu > 64) die("-smp must be between 1 and 64");
+        }
         else if (!strcmp(a, "-accel") && i + 1 < argc) {
             if (strcmp(argv[++i], "kvm") && strcmp(argv[i], "auto"))
                 die("-accel %s is not available in the Linux build (only kvm)", argv[i]);
@@ -803,12 +935,19 @@ int main(int argc, char **argv)
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = on_alarm;  /* no SA_RESTART: the point is to interrupt KVM_RUN */
     sigaction(SIGALRM, &sa, NULL);
+    sigaction(SIGUSR1, &sa, NULL);   /* stops another CPU's thread */
+    pthread_mutexattr_t ma;
+    pthread_mutexattr_init(&ma);
+    pthread_mutexattr_settype(&ma, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&g_mtx, &ma);
     struct sigevent sev;
     memset(&sev, 0, sizeof sev);
-    sev.sigev_notify = SIGEV_SIGNAL; sev.sigev_signo = SIGALRM;
+    sev.sigev_notify = SIGEV_THREAD_ID; sev.sigev_signo = SIGALRM;   /* to this thread (CPU 0) only */
+    sev._sigev_un._tid = (int)gettid();
     if (timer_create(CLOCK_MONOTONIC, &sev, &wake_timer) < 0) die("timer_create: %s", strerror(errno));
 
     if (g_interactive) term_raw();
+    LOCK();
     machine_reset();
     t_start = t_change = host_ns();
 
@@ -819,7 +958,9 @@ int main(int argc, char **argv)
         machine_poll();
         inject();
         wake_arm();
+        UNLOCK();                 /* the other CPUs may touch devices while this one runs */
         int rc = ioctl(vcpu_fd, KVM_RUN, 0);
+        LOCK();
         struct kvm_run *k = run;
         k->immediate_exit = 0;
         k->request_interrupt_window = 0;

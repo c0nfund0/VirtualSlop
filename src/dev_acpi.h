@@ -62,11 +62,13 @@ static uint32_t acpi_madt(void)
     uint32_t a = acpi_begin("APIC", 3);
     acpi_put32(0xFEE00000u);              /* local APIC address */
     acpi_put32(1);                        /* PCAT_COMPAT: there are 8259s too */
-    const uint8_t cpu[]    = { 0, 8, 0, 0, 1, 0, 0, 0 };                    /* processor 0, APIC id 0, enabled */
-    const uint8_t ioapic[] = { 1, 12, 1, 0, 0x00, 0x00, 0xC0, 0xFE, 0, 0, 0, 0 };  /* I/O APIC 1 at FEC00000, GSI 0 */
+    for (int c = 0; c < g_ncpu; c++) {                                       /* processor c, APIC id c, enabled */
+        const uint8_t cpu[] = { 0, 8, (uint8_t)c, (uint8_t)c, 1, 0, 0, 0 };
+        acpi_put(cpu, sizeof cpu);
+    }
+    const uint8_t ioapic[] = { 1, 12, (uint8_t)g_ncpu, 0, 0x00, 0x00, 0xC0, 0xFE, 0, 0, 0, 0 };  /* I/O APIC at FEC00000, GSI 0 */
     const uint8_t irq0[]   = { 2, 10, 0, 0, 2, 0, 0, 0, 0, 0 };             /* ISA IRQ0 -> GSI 2 */
     const uint8_t nmi[]    = { 4, 6, 0xFF, 0, 0, 1 };                       /* NMI on every CPU's LINT1 */
-    acpi_put(cpu, sizeof cpu);
     acpi_put(ioapic, sizeof ioapic);
     acpi_put(irq0, sizeof irq0);
     acpi_put(nmi, sizeof nmi);

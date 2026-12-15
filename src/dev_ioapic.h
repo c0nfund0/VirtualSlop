@@ -18,6 +18,7 @@
 #define IOAPIC_PINS 24
 
 static int g_apic;   /* set by the platform before machine_reset(): the guest has local APICs */
+static int g_ncpu = 1;   /* virtual CPUs; APIC ids 0..g_ncpu-1; more than one needs g_apic */
 
 /* platform: deliver the APIC message (MSI address/data form) for I/O APIC input `pin` */
 static void hv_msi_pin(int pin, uint64_t addr, uint32_t data);
@@ -118,15 +119,17 @@ static void mp_table_write(void)
     const uint32_t fp = 0xF0E00, ct = 0xF0E10;
     uint8_t *t = ram + ct;
     int n = 0, len = 44;
+    uint8_t ioapic_id = (uint8_t)g_ncpu;   /* after the CPUs' APIC ids */
     memset(ram + fp, 0, 0x200);
     #define MP_ENT(...) do { uint8_t e_[] = { __VA_ARGS__ }; memcpy(t + len, e_, sizeof e_); len += (int)sizeof e_; n++; } while (0)
-    MP_ENT(0, 0, 0x14, 0x03, 0x00, 0x06, 0, 0, 0x01, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);   /* CPU 0: enabled, boot */
+    for (int c = 0; c < g_ncpu; c++)   /* CPU c: enabled (+ boot processor for 0) */
+        MP_ENT(0, (uint8_t)c, 0x14, (uint8_t)(c ? 0x01 : 0x03), 0x00, 0x06, 0, 0, 0x01, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     MP_ENT(1, 0, 'P', 'C', 'I', ' ', ' ', ' ');
     MP_ENT(1, 1, 'I', 'S', 'A', ' ', ' ', ' ');
-    MP_ENT(2, 1, 0x11, 0x01, 0x00, 0x00, 0xC0, 0xFE);                                    /* I/O APIC 1 at FEC00000 */
-    MP_ENT(3, 3, 0, 0, 1, 0, 1, 0);                                                      /* ExtINT: PIC on input 0 */
+    MP_ENT(2, ioapic_id, 0x11, 0x01, 0x00, 0x00, 0xC0, 0xFE);                            /* I/O APIC at FEC00000 */
+    MP_ENT(3, 3, 0, 0, 1, 0, ioapic_id, 0);                                              /* ExtINT: PIC on input 0 */
     for (int irq = 0; irq < 16; irq++)
-        if (irq != 2) MP_ENT(3, 0, 0, 0, 1, (uint8_t)irq, 1, (uint8_t)(irq == 0 ? 2 : irq));
+        if (irq != 2) MP_ENT(3, 0, 0, 0, 1, (uint8_t)irq, ioapic_id, (uint8_t)(irq == 0 ? 2 : irq));
     MP_ENT(4, 3, 0, 0, 1, 0, 0xFF, 0);                                                   /* ExtINT on every LINT0 */
     MP_ENT(4, 1, 0, 0, 1, 0, 0xFF, 1);                                                   /* NMI on every LINT1 */
     #undef MP_ENT
@@ -153,7 +156,7 @@ static void mp_table_write(void)
 static void ioapic_reset(void)
 {
     memset(&ioa, 0, sizeof ioa);
-    ioa.id = 1;
+    ioa.id = (uint8_t)g_ncpu;   /* APIC ids 0..g_ncpu-1 are the CPUs' */
     for (int i = 0; i < IOAPIC_PINS; i++) ioa.redir[i] = RE_MASKED;
 }
 static void ioapic_register(void)

@@ -23,14 +23,14 @@ all: $(B)/vslop $(B)/vslbench.img $(B)/bootdemo.img windows
 $(B):
 	mkdir -p $(B)
 
-$(B)/vslop: src/vslop_kvm.c src/vslop_core.h src/dev_pci.h src/dev_ata.h | $(B)
-	$(CC) $(CFLAGS) -o $@ src/vslop_kvm.c
+$(B)/vslop: src/vslop_kvm.c src/vslop_core.h $(wildcard src/dev_*.h) | $(B)
+	$(CC) $(CFLAGS) -pthread -o $@ src/vslop_kvm.c
 
 windows: | $(B)
 	@if command -v $(MINGW) >/dev/null && [ -e $(WHPHDR) ]; then $(MAKE) --no-print-directory $(B)/vslop.exe; \
 	 else echo "MinGW-w64 not found: skipping $(B)/vslop.exe"; fi
 
-$(B)/vslop.exe: src/vslop.c src/vslop_core.h src/dev_pci.h src/dev_ata.h | $(B)
+$(B)/vslop.exe: src/vslop.c src/vslop_core.h $(wildcard src/dev_*.h) | $(B)
 	mkdir -p $(B)/whp-shim
 	ln -sf $(WHPHDR) $(B)/whp-shim/WinHvPlatform.h
 	ln -sf $(dir $(WHPHDR))winhvemulation.h $(B)/whp-shim/WinHvEmulation.h

@@ -66,7 +66,15 @@ Guests find the I/O APIC through ACPI (`src/dev_acpi.h`: RSDP, RSDT/XSDT,
 MADT, written at every reset) or an MP table, for kernels built with MP-table
 support.
 
-Everything that touches devices runs on the vCPU thread. `machine_poll()`,
+Several CPUs (`-smp N`, KVM only so far, needs the APIC): CPU 0 runs on the
+main thread as before and is the only one that runs BIOS code and takes the
+PIC's interrupts; each other CPU has its own thread that runs the guest and
+passes its port and memory accesses to the devices. One recursive lock
+(`LOCK()`) guards all device state: CPU 0 holds it except while inside the
+hypervisor, the other threads take it per exit.
+
+Everything that touches devices runs on the vCPU thread (with several CPUs:
+under the device lock). `machine_poll()`,
 called before every guest entry, lets the PIT raise IRQ0 when its programmed
 time has come, the UART update IRQ4, the keyboard controller take the next
 waiting byte, and the mouse raise IRQ12. Other threads (the window, the

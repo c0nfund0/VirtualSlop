@@ -32,16 +32,17 @@ boot() {  # $1 = log, then extra vslop options
         -keys 'echo vslop-$((6*7)); grep -E "timer|ttyS0|LOC" /proc/interrupts; poweroff -f\r' \
         -expect 'vslop-42' </dev/null >"$log" 2>&1 && grep -q 'guest halted' "$log"
 }
-# Default: local APIC (hypervisor) and I/O APIC (vslop), found through ACPI.
+# Default: local APIC (hypervisor) and I/O APIC (vslop), found through ACPI;
+# two CPUs.
 # Then -noapic: the 8259 PIC alone, as on Windows until its APIC step.
-if boot "$LOG" && grep -q 'IO-APIC *2-edge *timer' "$LOG" &&
+if boot "$LOG" -smp 2 && grep -q 'IO-APIC *2-edge *timer' "$LOG" && grep -q 'Brought up 1 node, 2 CPUs' "$LOG" &&
    boot "$LOG2" -noapic && grep -q 'XT-PIC *timer' "$LOG2"; then
     # Not a pass/fail condition: whether the kernel managed to time the CPU
     # against the PIT. It rejects the measurement if any poll was delayed,
     # which host scheduling noise causes now and then (often, when this
     # machine is itself a VM); it then runs on a coarser clock.
     grep -q 'Switched to clocksource tsc' "$LOG" && C="TSC calibrated" || C="TSC calibration rejected by the kernel this run"
-    echo "PASS: Linux boots to a shell with the APIC and with the PIC only ($(grep -a -o 'Linux version [^ ]*' "$LOG" | head -1); $C)"
+    echo "PASS: Linux boots to a shell with the APIC and 2 CPUs, and with the PIC only ($(grep -a -o 'Linux version [^ ]*' "$LOG" | head -1); $C)"
 else
     tail -n 25 "$LOG" "$LOG2"
     echo "FAIL: Linux boot test (full log: $LOG)"

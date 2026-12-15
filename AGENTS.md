@@ -112,8 +112,8 @@ Device status in one line each (Linux/KVM):
 - APIC (KVM only so far): local APIC in the kernel (split irqchip), I/O APIC
   in `src/dev_ioapic.h`, ACPI MADT in `src/dev_acpi.h`, MP table. `-noapic`
   turns it off. On Windows guests still get the PIC only.
-- Not written: FADT/DSDT (ACPI power management and devices), UEFI, more than
-  one CPU, network, DMA.
+- Several CPUs (KVM only): `-smp N`; one thread per extra CPU, one device lock.
+- Not written: FADT/DSDT (ACPI power management and devices), UEFI, network.
 
 Linux guests that load kernel modules crash intermittently on this
 development machine because of nested KVM under VirtualBox (QUESTIONS.md
