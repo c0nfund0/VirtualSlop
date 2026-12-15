@@ -40,14 +40,27 @@ silently (wrong mouse data, no crash) rather than loudly. Options:
   current allowlist.
 Not urgent either way: `bootdemo.img` doesn't exercise the mouse at all.
 
-## 4. CI scope
+## 4. CI scope (partially resolved: Windows compile check added)
 
-I added `.github/workflows/linux-tests.yml` (compiles `vmmin_kvm.c`, runs
-`vmmin_emu.py` against `bootdemo.img` on every push - both Linux-only, no
-Windows involved). Do you want this to stay Linux-only as a baseline smoke
-test, or would it be worth adding a self-hosted Windows runner later to
-actually build `vmmin.c` and (eventually) run it headless, once Stage 0 is
-further along?
+Added `.github/workflows/windows-build.yml`: compiles `vmmin.c` with MSVC on
+GitHub's hosted `windows-latest` runner via `ilammy/msvc-dev-cmd` + `build.bat`
+on every push. This should catch the "fix API name and type errors" class of
+bugs automatically. Caveat - genuinely unverified, flagging rather than
+claiming it works: I can't confirm from this sandbox that the hosted runner's
+Windows SDK actually includes `WinHvPlatform.h`/`WinHvPlatform.lib` (they've
+shipped in the SDK since roughly 10.0.17134.0, and hosted images track fairly
+current SDKs, so I'd expect yes, but "I'd expect" isn't "I checked"). First
+push will settle it one way or the other - if it fails on a missing header
+instead of a code error, that's the answer.
+
+It's compile-only and can't become more than that in hosted CI: running
+`vmmin.exe` needs the Hypervisor Platform feature enabled on a real machine
+(AGENTS.md rule 1), which no hosted runner offers, and likely no nested-virt
+self-hosted runner reliably exposes either. A self-hosted Windows runner (your
+own machine, registered as a GitHub Actions runner) is the only way to get
+real run-and-report CI, and it would tie up that machine whenever a workflow
+fires - worth it once Stage 1+ needs repeated FreeDOS boot verification, probably
+not worth the setup cost just for Stage 0.
 
 ## 5. Housekeeping: the orphaned `vmmin` GitHub repo
 

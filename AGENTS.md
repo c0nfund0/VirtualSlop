@@ -37,6 +37,8 @@ optional module added later. Ultimate goal: boot modern Windows and Linux guests
   WHP nor KVM hardware virtualization is available; see the file header for scope
 - `test.sh` - runs the bootdemo.img test with whichever of the two is available
 - `.github/workflows/linux-tests.yml` - CI for the Linux-side tooling only
+- `.github/workflows/windows-build.yml` - CI that compiles vmmin.c with MSVC
+  (compile-only, can't run it; see "Build and run" below)
 - `build.bat` - MSVC (`cl`) or MinGW build
 - `bootdemo.img` - 1.44 MB floppy with a tiny test boot sector
 - `make_bootdemo.py` - regenerates `bootdemo.img` from source bytes
@@ -54,6 +56,13 @@ optional module added later. Ultimate goal: boot modern Windows and Linux guests
     vmmin -hda disk.img -cdrom freedos.iso -boot dc
 
 Requires the Windows feature "Windows Hypervisor Platform" (reboot after enabling).
+
+CI (`.github/workflows/windows-build.yml`) runs `build.bat` on a hosted
+`windows-latest` runner on every push - catches compile errors automatically,
+but cannot run `vmmin.exe`: hosted runners don't have WHP enabled (and likely
+can't, since it needs nested virtualization the host may not expose). Passing
+CI means it compiles, nothing more; rule 1 above still applies for anything
+past that.
 
 ## Linux-side testing (vmmin_kvm, vmmin_emu.py)
 `vmmin_kvm.c` is a separate, much smaller program that exercises only the

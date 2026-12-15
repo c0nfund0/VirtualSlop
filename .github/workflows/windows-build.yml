@@ -1,0 +1,24 @@
+name: Windows build
+
+# Compile-only: catches the "fix API name and type errors" class of bugs
+# AGENTS.md already expects (see WHP_VERIFY.md). It cannot run vmmin.exe -
+# that needs the Windows Hypervisor Platform feature enabled on a real
+# machine (AGENTS.md rule 1), which hosted runners don't provide, so this
+# workflow says nothing about whether vmmin.c actually works, only whether
+# it builds.
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  msvc-build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - name: build.bat
+        shell: cmd
+        run: build.bat

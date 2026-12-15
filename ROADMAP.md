@@ -34,8 +34,16 @@ one passes on real Windows.
 ## Stage 4 - modern guests
 - UEFI via OVMF image; ACPI tables; PCI bus with config space
 - virtio-blk, virtio-net (or e1000), a framebuffer GPU (bochs/std-VGA or virtio-gpu)
-- Test: Linux installer with a disk; Windows 10/11 installer (needs TPM/Secure Boot
-  decisions or bypass)
+- Test: Linux installer with a disk; Windows 10 installer
+- Secure Boot is not expected to be a blocker for this stage: OVMF builds fine
+  without it, and Linux/Windows 10 boot and install on such a build with no
+  Secure Boot or TPM involved at all. Windows 11 is the one guest that is
+  genuinely gated - its installer checks for Secure-Boot-capable firmware plus
+  a TPM 2.0 device before it will proceed, and vmmin has no TPM emulation
+  (WHP partitions don't get Hyper-V's vTPM for free; it would need to be built,
+  which is more work than Secure Boot itself). Treat Windows 10 + Linux as the
+  bar for this stage's "modern guest" test; decide on Windows 11 (installer
+  bypass vs. real TPM 2.0 emulation) only once this stage is otherwise done.
 
 ## Later
 Snapshots, shared folders, multi-vCPU, configuration file, disk formats (qcow2, vhdx).
