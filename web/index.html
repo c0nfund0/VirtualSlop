@@ -102,7 +102,7 @@
     <tr>
       <td>2</td>
       <td>Legacy device modules: PIC + PIT + port 61h, i8042, CMOS/RTC, VGA registers, ATA/ATAPI, serial</td>
-      <td><span class="status s-warn">PIC/PIT and CMOS/RTC drafted (register-level only); rest not started</span></td>
+      <td><span class="status s-warn">4 of 5 drafted (register-level only); only ATA/ATAPI left, as its own pass</span></td>
     </tr>
     <tr>
       <td>3</td>
@@ -138,9 +138,27 @@
        already computes (one source of truth, not two), checksum over the standard byte range.</p>
   </div>
   <div class="card">
+    <h3>i8042 keyboard/mouse controller (ports 60h/64h)</h3>
+    <p>Full controller protocol: self-test, command-byte and output-port read/write, keyboard/mouse port
+       enable-disable. Does not implement the simulated devices' real command sets (every plain data write
+       just gets a generic ACK); does not deliver real keystrokes through this path at all &mdash; the
+       existing host-to-BDA keyboard pipeline is untouched and remains the only way keys actually reach the
+       guest. One thing that is real rather than stubbed: the output port's reset bit reuses the same reset
+       flag F11 already triggers, the classic "pulse the keyboard controller's reset line" trick.</p>
+  </div>
+  <div class="card">
+    <h3>16550 UART / COM1 (ports 3F8h-3FFh)</h3>
+    <p>Full register set. Transmit is genuinely functional, not a stub &mdash; a byte written to THR goes
+       straight to stderr, so this is already to ready catch <code>console=ttyS0</code>-style kernel log
+       output the moment there's a protected-mode guest to produce any. Receive is a permanent no-op, since
+       there's no real serial input source to back it.</p>
+  </div>
+  <div class="card">
     <h3>Verification without Windows</h3>
     <p>Every module above is checked by reimplementing its state machine in a small, independent Python
-       model and asserting against it (caught a real bug on first try for the PIT). Separately,
+       model and asserting against it before porting to C &mdash; this has caught real bugs, not just style
+       nits: a test-ordering mistake in the PIT model, and a genuinely wrong default value in the i8042
+       output port that would have reported "CPU reset asserted" at every startup. Separately,
        <code>vmmin_kvm.c</code> (Linux/KVM) and <code>vmmin_emu.py</code> (pure-software x86 interpreter, no
        hardware virtualization at all) independently re-verify the BIOS call semantics against
        <code>bootdemo.img</code>. None of this proves <code>vmmin.c</code> works on WHP &mdash; it proves the
@@ -157,6 +175,10 @@
     <li>Everything in Stage 2 is accumulating ahead of Stage 0 passing &mdash; a deliberate choice to keep making
       progress while waiting for machine access, at the cost of a larger backlog to debug once real testing
       starts.</li>
+    <li>ATA/ATAPI, the one remaining Stage 2 item, is a meaningfully bigger lift than the four modules
+      above: a real command protocol instead of just register read/write, and only genuinely useful once
+      wired to real IRQ14/15 completion interrupts &mdash; deliberately deferred to its own pass rather than
+      rushed alongside the others.</li>
   </ul>
 
   <footer>
