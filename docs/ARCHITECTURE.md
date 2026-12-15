@@ -34,62 +34,75 @@ Any access outside RAM is an MMIO exit and currently stops the VM.
   extensions 41-48h, El Torito 4Bh), 15h (E820, E801, 88h, 24h, 86h, 87h, C2 mouse),
   16h (keyboard), 18h, 19h (reset), 1Ah (time), 74h (mouse callback).
 - INT 16h with no key returns "block": RIP is set to the stub's `sti; hlt; retry`
-  loop. Key and mouse events inject vector 7Fh (harmless) to wake it.
+  loop. The next keyboard interrupt (IRQ1) wakes it.
 - Booting is done by the host (`do_boot`): load sector 0 to 7C00, or the El Torito
   image, set registers, start. There is no POST.
 
 ## Interrupts
-There are two delivery paths, chosen by `g_pic_live`.
+One path for every guest. Devices raise interrupt lines with `pic_set_irq()`;
+`inject()` delivers whatever the 8259 PIC pair has pending, at the vector the
+guest programmed, when the CPU can take it (IF=1, no interrupt shadow, nothing
+already pending), and otherwise asks the hypervisor for an exit as soon as it
+can. The built-in BIOS programs the PICs (08h and 70h) and the PIT (18.2 Hz)
+the way a PC BIOS does, and its own handlers send EOI: INT 08h (timer), INT
+09h (keyboard), INT 74h (mouse). An operating system reprograms them as it
+likes.
 
-Guests on the built-in BIOS use the original one, which has no PIC in the loop:
-`irq_vec(vector)` queues a raw vector and `inject()` delivers it when the CPU
-can take an interrupt (IF=1, no interrupt shadow, nothing pending), otherwise
-it asks the hypervisor for an exit when that becomes true. No EOI is needed.
-The PIC's registers exist and can be programmed, but they decide nothing here.
-
-A directly booted kernel gets real 8259 behaviour; see the next section.
+Everything that touches devices runs on the vCPU thread. `machine_poll()`,
+called before every guest entry, lets the PIT raise IRQ0 when its programmed
+time has come, the UART update IRQ4, the keyboard controller take the next
+waiting byte, and the mouse raise IRQ12. Other threads (the window, the
+terminal) only put input into a queue and `kick()` the vCPU. The platform
+must also make the vCPU loop run when `pit_irq_at` passes: KVM arms a
+one-shot timer for it, Windows' timer thread cancels the run.
 
 Known uncertainty on WHP: a Halt exit may report RIP at or after the HLT. The
-BIOS wait loop and the Linux idle loop each have a workaround that looks at
-the instruction RIP points to. See WHP_VERIFY.md.
+halt handler looks at the instruction RIP points to, through the guest's page
+tables if paging is on. See WHP_VERIFY.md.
 
-## Direct Linux boot and real interrupts
+## Keyboard
+Keys travel as on a PC. The platform hands BIOS key words (scan code << 8 |
+ASCII) to `kbd_push()`; the keyboard controller turns each into a make and a
+break code (scan code set 1), delivers them one at a time through port 60h and
+IRQ1. The BIOS's INT 09h handler reads the make code and puts the key word
+into the BIOS keyboard buffer, so DOS gets exact characters while a program
+that hooks INT 09h, or Linux's keyboard driver, sees real scan codes.
+
+## Direct Linux boot
 `-kernel` bypasses the BIOS entirely. `linux_boot()` copies the kernel's
 protected-mode part to 1 MB and the initrd to the top of RAM, fills in the
 "zero page" (the kernel's own setup header, command line pointer, initrd
 location, memory map), and asks the platform for a vCPU in flat 32-bit
 protected mode (`cpu_enter_pm32()`), which is where the Linux boot protocol
-says to start. The kernel switches itself to 64-bit mode from there.
-
-Such a guest programs the interrupt hardware itself, so `linux_boot()` sets
-`g_pic_live`. From then on devices raise lines with `pic_set_irq()`,
-`machine_poll()` (called before every guest entry) lets the PIT raise IRQ0
-when its programmed time has come and the UART update IRQ4, and `inject()`
-delivers whatever the PIC has pending at the vector the guest gave it. All of
-that runs on the vCPU thread. The platform's only extra duty is to make the
-vCPU loop run when `pit_irq_at` passes (KVM: a one-shot timer; Windows: the
-timer thread cancels the run) and to feed terminal input to `com1_push()`.
-BIOS guests are unaffected: with `g_pic_live` off, `inject()` uses the
-`irq_vec()` queue as before.
+says to start. The kernel switches itself to 64-bit mode from there. The
+console is COM1; the platform connects it to its terminal.
 
 The guest must not be told about hardware that is not there, so both
 platforms hide the local APIC and the host hypervisor's own guest interface
-(KVM's, Hyper-V's) in CPUID.
+(KVM's, Hyper-V's) in CPUID, for every guest.
 
-## Legacy device modules
-All live in `src/vslop_core.h` and are registered from `legacy_devices_register()`.
-Each also has a Python model of its logic in `tests/`. State by module is in
-ROADMAP.md Stage 2; in short:
-- **PIC (8259)** at 20h/21h + A0h/A1h, **PIT (8254)** at 40h-43h, **port 61h**:
-  counters follow the host clock; with `g_pic_live` they deliver real
-  interrupts.
-- **16550 UART (COM1)** at 3F8h-3FFh: transmit goes to `com1_tx` (stderr by
-  default, the terminal in `-kernel` mode), receive comes from `com1_push()`,
-  interrupts on IRQ4 when the PIC is live.
+## Devices
+In `src/vslop_core.h`, registered from `legacy_devices_register()`:
+- **PIC (8259)** at 20h/21h + A0h/A1h, **PIT (8254)** at 40h-43h, **port 61h**
+  (counter 2's output, which kernels time the CPU with).
+- **i8042** at 60h/64h: keyboard and the controller protocol; keyboard and
+  mouse answer the probing commands drivers send. The mouse sends no
+  movement through it yet (DOS gets mouse packets through INT 15h/C2).
 - **CMOS/RTC** at 70h/71h: 128-byte NVRAM, clock fields read live from the host.
-- **i8042** at 60h/64h: controller protocol and the reset line only. No real
-  keystrokes; BIOS guests get keys through the BIOS keyboard buffer instead.
-- **Not written:** ATA/ATAPI and the VGA register set.
+- **16550 UART (COM1)** at 3F8h-3FFh, transmit, receive, IRQ4.
+- **VGA CRT controller** at 3D4h/3D5h and 3DAh: display start (how an OS
+  console scrolls) and cursor; the displays draw through it.
+
+In their own files:
+- **`src/dev_pci.h`**: PCI configuration space (CF8h/CFCh) with an i440FX host
+  bridge, a PIIX3 ISA bridge and a PIIX3 IDE controller, so stock drivers
+  (Linux `ata_piix`) bind. No memory-mapped BARs.
+- **`src/dev_ata.h`**: two IDE channels, legacy ports, IRQ 14/15. Primary
+  master is the `-hda` image (ATA, LBA28/LBA48/CHS, PIO single and
+  multiple), secondary master the `-cdrom` image (ATAPI, the MMC commands
+  Linux needs to find and read a data CD). PIO only.
+
+Each core device also has a Python model of its logic in `tests/`.
 
 ## Device registry (the extension point)
 `bus_add_port(lo, hi, in_fn, out_fn, ctx)` claims an I/O port range. Unclaimed reads

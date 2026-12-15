@@ -23,8 +23,9 @@
  *                was found.
  *
  * Not available here: mode 13h graphics display, mouse input, F11 reset.
- * Single-threaded: a 5 ms interval timer interrupts KVM_RUN so the loop can
- * poll the clock and the terminal, so LOCK()/UNLOCK()/kick() are no-ops.
+ * Single-threaded: a one-shot timer interrupts KVM_RUN when the guest's next
+ * timer interrupt is due and every 10 ms for the terminal, so LOCK(),
+ * UNLOCK() and kick() are no-ops.
  *
  * Build:  make                (output in build/)
  * Run:    build/vslop -fda tests/bootdemo.img
@@ -224,6 +225,12 @@ static void vm_create(void)
         cp.h.nent = n;
         KCHECK(kioctl(vcpu_fd, KVM_SET_CPUID2, &cp), "KVM_SET_CPUID2");
     }
+    /* KVM derives CPUID's "has a local APIC" bit from the APIC base MSR's
+     * enable bit rather than from what KVM_SET_CPUID2 was given, so turn
+     * that off too. */
+    KCHECK(kioctl(vcpu_fd, KVM_GET_SREGS, &k_sregs), "KVM_GET_SREGS");
+    k_sregs.apic_base &= ~(1ULL << 11);
+    KCHECK(kioctl(vcpu_fd, KVM_SET_SREGS, &k_sregs), "KVM_SET_SREGS");
     flags_stale = 1;
 }
 static void vm_destroy(void)
@@ -294,9 +301,6 @@ static void cpu_enter_pm32(uint32_t eip, uint32_t esi, uint32_t gdt_base, uint16
     k_sregs.idt.base = 0; k_sregs.idt.limit = 0;
     k_sregs.cr0 = 0x11;  /* PE + ET */
     k_sregs.cr3 = 0; k_sregs.cr4 = 0; k_sregs.efer = 0;
-    /* KVM derives CPUID's "has a local APIC" bit from this register rather
-     * than from what KVM_SET_CPUID2 was given, so turn it off here too. */
-    k_sregs.apic_base &= ~(1ULL << 11);
     KCHECK(kioctl(vcpu_fd, KVM_SET_SREGS, &k_sregs), "KVM_SET_SREGS");
     memset(&k_regs, 0, sizeof k_regs);
     k_regs.rip = eip; k_regs.rsi = esi; k_regs.rflags = 2;
@@ -351,8 +355,8 @@ static void on_alarm(int sig)
     if (r) r->immediate_exit = 1;  /* makes a KVM_RUN we are about to enter return at once, too */
 }
 
-/* For a directly booted kernel the loop must get control exactly when the
- * PIT's next interrupt is due, and otherwise be left alone: a kernel measures
+/* The loop must get control exactly when the PIT's next interrupt is due,
+ * and otherwise be left alone: a kernel measures
  * the CPU's clock rate by polling the PIT in a tight loop and rejects the
  * result if any one poll took much longer than the rest, which a fixed 1 ms
  * signal causes. So: one-shot timer, re-armed for the PIT deadline or 10 ms
@@ -412,24 +416,24 @@ static void term_draw(void)
         if (o != out && write(STDOUT_FILENO, out, (size_t)(o - out)) < 0) { }
         return;
     }
-    const uint16_t *v = vram();
     int last_at = -1, cur = -1;
     for (int i = 0; i < 2000; i++) {
-        if (!first && v[i] == shown[i]) continue;
-        shown[i] = v[i];
+        uint16_t cell = disp_cell(i);
+        if (!first && cell == shown[i]) continue;
+        shown[i] = cell;
         if (cur != i) o += sprintf(o, "\x1b[%d;%dH", i / 80 + 1, i % 80 + 1);
-        int at = v[i] >> 8;
+        int at = cell >> 8;
         if (at != last_at) {
             o += sprintf(o, "\x1b[0;38;5;%d;48;5;%dm", ansi[at & 7] + ((at & 8) ? 8 : 0), ansi[(at >> 4) & 7]);
             last_at = at;
         }
-        o = utf8_put(o, (uint8_t)v[i]);
+        o = utf8_put(o, (uint8_t)cell);
         cur = (i % 80 == 79) ? -1 : i + 1;
     }
     first = 0;
     static int shown_row = -1, shown_col = -1;
     int row, col;
-    get_cur(&row, &col);
+    disp_cursor(&row, &col);
     if (o != out || row != shown_row || col != shown_col) {
         shown_row = row; shown_col = col;
         if (row > 24) row = 24;
@@ -441,10 +445,9 @@ static void term_draw(void)
 
 static void screen_row(int row, char *buf /* 81 bytes */)
 {
-    const uint16_t *v = vram();
     int end = -1;
     for (int col = 0; col < 80; col++) {
-        uint8_t ch = (uint8_t)v[row * 80 + col];
+        uint8_t ch = (uint8_t)disp_cell(row * 80 + col);
         buf[col] = (ch >= 0x20 && ch < 0x7F) ? (char)ch : ' ';
         if (buf[col] != ' ') end = col;
     }
@@ -459,7 +462,7 @@ static int screen_has(const char *s)
 static uint32_t screen_hash(void)
 {
     uint32_t h = 2166136261u;
-    for (int i = 0; i < 4000; i++) h = (h ^ ram[0xB8000 + i]) * 16777619u;
+    for (int i = 0; i < 2000; i++) h = (h ^ disp_cell(i)) * 16777619u;
     return (h ^ rd16(0x450)) * 16777619u;
 }
 
@@ -530,6 +533,9 @@ static void term_keys(void)
 static const char *g_keys = "";
 static size_t g_keys_len, g_key_pos;
 static const char *g_expect;
+static const char *g_waitfor;   /* type nothing until this text has appeared */
+static const char *g_failon;    /* stop at once, as a failure, when this text appears */
+static int g_failed;
 static double g_timeout = 20.0;
 static uint64_t g_settle_ns = 300000000ULL;
 static int g_dead_halt, g_timed_out;
@@ -556,12 +562,14 @@ static char *unescape(const char *s, size_t *len)
     return out;
 }
 
+/* keys typed but not yet taken by the guest's keyboard controller */
+static int kbd_pending(void) { return kq_r != kq_w; }
+
 /* ------------------------------------------------------------- host poll
  * Runs between VM exits: BIOS timer tick, input, display, batch end test. */
-static uint64_t t_start, t_tick, t_slow, t_change;
+static uint64_t t_start, t_slow, t_change;
 static uint32_t last_hash;
 static int wait_quiet = 1;  /* next scripted key waits for the screen to settle */
-#define TICK_NS 54925493ULL  /* 65536 / 1193182 s */
 
 /* Serial console mode (-kernel): guest serial output goes to stdout and is
  * kept for -expect; the terminal's keys, or the -keys script, go in. */
@@ -588,6 +596,9 @@ static void serial_poll(uint64_t now)
     }
     if (t_serial_out > t_change) t_change = t_serial_out;
     int quiet = now - t_change >= g_settle_ns;
+    if (g_failon && strstr(serial_log, g_failon)) { g_failed = 1; ATOM_XCHG(&g_quit, 1); }
+    if (g_waitfor && strstr(serial_log, g_waitfor)) g_waitfor = NULL;
+    if (g_waitfor) quiet = 0;
     if (g_key_pos < g_keys_len) {
         if (!com1_rx_ready() && (!wait_quiet || quiet)) {
             uint8_t c = (uint8_t)g_keys[g_key_pos++];
@@ -608,11 +619,6 @@ static void host_poll(void)
         if (now >= t_slow) { t_slow = now + 10000000ULL; serial_poll(now); }
         return;
     }
-    if (now >= t_tick) {
-        irq_vec(VEC_TIMER, 1);
-        t_tick += TICK_NS;
-        if (now > t_tick + 2 * TICK_NS) t_tick = now + TICK_NS;
-    }
     if (now < t_slow) return;
     t_slow = now + 10000000ULL;
     mouse_flush();
@@ -621,7 +627,10 @@ static void host_poll(void)
     uint32_t h = screen_hash();
     if (h != last_hash) { last_hash = h; t_change = now; }
     int quiet = now - t_change >= g_settle_ns;
-    int buf_empty = rd16(0x41A) == rd16(0x41C);
+    int buf_empty = rd16(0x41A) == rd16(0x41C) && !kbd_pending();
+    if (g_failon && screen_has(g_failon)) { g_failed = 1; ATOM_XCHG(&g_quit, 1); }
+    if (g_waitfor && screen_has(g_waitfor)) g_waitfor = NULL;
+    if (g_waitfor) quiet = 0;
     if (g_key_pos < g_keys_len) {
         if (buf_empty && (!wait_quiet || quiet)) {
             uint8_t c = (uint8_t)g_keys[g_key_pos++];
@@ -649,6 +658,8 @@ static void usage(void)
          "  Interactive in a terminal (Ctrl-] quits) unless a batch option is given:\n"
          "  -keys     keys to type once the screen is quiet; \\r \\n \\t \\e \\xHH escapes\n"
          "  -expect   text that must be on the final screen (exit 0 if found, 1 if not)\n"
+         "  -waitfor  type no keys, and do not stop, until this text has appeared\n"
+         "  -failon   stop at once and exit 1 when this text appears (a crash message, say)\n"
          "  -timeout  give up after SEC seconds (default 20)\n"
          "  -settle   how long the screen must be unchanged to count as quiet (default 300)\n"
          "  -batch    batch mode with no keys: run until quiet or timeout, print the screen\n"
@@ -682,6 +693,8 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "-boot") && i + 1 < argc) boot_order = argv[++i];
         else if (!strcmp(a, "-keys") && i + 1 < argc) { g_keys = unescape(argv[++i], &g_keys_len); batch = 1; }
         else if (!strcmp(a, "-expect") && i + 1 < argc) { g_expect = argv[++i]; batch = 1; }
+        else if (!strcmp(a, "-waitfor") && i + 1 < argc) { g_waitfor = argv[++i]; batch = 1; }
+        else if (!strcmp(a, "-failon") && i + 1 < argc) { g_failon = argv[++i]; batch = 1; }
         else if (!strcmp(a, "-timeout") && i + 1 < argc) { g_timeout = atof(argv[++i]); batch = 1; }
         else if (!strcmp(a, "-settle") && i + 1 < argc) g_settle_ns = (uint64_t)atoi(argv[++i]) * 1000000ULL;
         else if (!strcmp(a, "-batch")) batch = 1;
@@ -718,20 +731,14 @@ int main(int argc, char **argv)
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = on_alarm;  /* no SA_RESTART: the point is to interrupt KVM_RUN */
     sigaction(SIGALRM, &sa, NULL);
-    if (g_serial) {
-        struct sigevent sev;
-        memset(&sev, 0, sizeof sev);
-        sev.sigev_notify = SIGEV_SIGNAL; sev.sigev_signo = SIGALRM;
-        if (timer_create(CLOCK_MONOTONIC, &sev, &wake_timer) < 0) die("timer_create: %s", strerror(errno));
-    } else {
-        struct itimerval it = { { 0, 5000 }, { 0, 5000 } };
-        setitimer(ITIMER_REAL, &it, NULL);
-    }
+    struct sigevent sev;
+    memset(&sev, 0, sizeof sev);
+    sev.sigev_notify = SIGEV_SIGNAL; sev.sigev_signo = SIGALRM;
+    if (timer_create(CLOCK_MONOTONIC, &sev, &wake_timer) < 0) die("timer_create: %s", strerror(errno));
 
     if (g_interactive) term_raw();
     machine_reset();
     t_start = t_change = host_ns();
-    t_tick = t_start + TICK_NS;
 
     while (!g_quit) {
         host_poll();
@@ -739,7 +746,7 @@ int main(int argc, char **argv)
         if (ATOM_XCHG(&g_reset, 0)) machine_reset();
         machine_poll();
         inject();
-        if (g_serial) wake_arm();
+        wake_arm();
         int rc = ioctl(vcpu_fd, KVM_RUN, 0);
         struct kvm_run *k = run;
         k->immediate_exit = 0;
@@ -754,19 +761,19 @@ int main(int argc, char **argv)
         case KVM_EXIT_HLT:
             /* Halted with interrupts off: nothing can ever wake this guest. */
             if (!k->if_flag && (!g_interactive || g_serial)) { g_dead_halt = 1; ATOM_XCHG(&g_quit, 1); break; }
-            if (g_serial) {
+            {
                 /* Sleep until the next timer interrupt is due or input arrives
-                 * (interactive), at most 10 ms. */
-                if (pic_pending()) break;
-                uint64_t now = host_ns(), at = pit_irq_at, ns = 10000000;
+                 * (interactive), at most 10 ms. Halted with interrupts off
+                 * (interactive only): nothing will come, just keep the
+                 * terminal responsive. */
+                uint64_t now = host_ns(), at = k->if_flag ? pit_irq_at : 0, ns = 10000000;
+                if (k->if_flag && pic_pending()) break;
                 if (at && at <= now) break;
                 if (at && at - now < ns) ns = at - now;
                 struct timespec ts = { 0, (long)ns };
                 struct pollfd p = { STDIN_FILENO, POLLIN, 0 };
                 ppoll(&p, g_interactive ? 1 : 0, &ts, NULL);
             }
-            else if (g_interactive) { struct pollfd p = { STDIN_FILENO, POLLIN, 0 }; poll(&p, 1, 5); }
-            else host_sleep_ms(1);
             break;
         case KVM_EXIT_IRQ_WINDOW_OPEN: case KVM_EXIT_INTR: break;
         case KVM_EXIT_MMIO:
@@ -788,6 +795,7 @@ int main(int argc, char **argv)
     if (g_serial) {
         if (g_dead_halt) fprintf(stderr, "\nvslop: guest halted with interrupts disabled\n");
         if (g_timed_out) fprintf(stderr, "\nvslop: stopped at the %.0f s timeout\n", g_timeout);
+        if (g_failed) { printf("\nFAIL: guest printed \"%s\"\n", g_failon); return 1; }
         if (g_interactive || !g_expect) return 0;
         int found = strstr(serial_log, g_expect) != NULL;
         printf("\n%s: %s\n", found ? "PASS" : "FAIL", g_expect);
@@ -801,6 +809,7 @@ int main(int argc, char **argv)
     if (vga_mode == 0x13) printf("(guest is in graphics mode 13h)\n");
     if (g_dead_halt) printf("guest halted with interrupts disabled\n");
     if (g_timed_out) printf("stopped at the %.0f s timeout\n", g_timeout);
+    if (g_failed) { printf("FAIL: guest printed \"%s\"\n", g_failon); return 1; }
     if (!g_expect) return 0;
     int found = screen_has(g_expect);
     printf("%s: %s\n", found ? "PASS" : "FAIL", g_expect);

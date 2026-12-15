@@ -230,12 +230,11 @@ static void vm_create(void)
     CHECK(WHvCreatePartition(&p));
     pp.ProcessorCount = 1;
     CHECK(WHvSetPartitionProperty(p, WHvPartitionPropertyCodeProcessorCount, &pp, sizeof pp));
-    if (g_serial) {
-        /* A directly booted kernel must not be told about hardware this
-         * machine lacks. Ask to see CPUID for the three leaves that could do
-         * so (see the exit handler). Left alone for BIOS guests, which never
-         * look. Not fatal if this Windows can't: the kernel may then need
-         * "nolapic" on its command line. */
+    {
+        /* An operating system must not be told about hardware this machine
+         * lacks. Ask to see CPUID for the three leaves that could do so (see
+         * the exit handler). Not fatal if this Windows can't: a Linux guest
+         * may then need "nolapic" on its command line. */
         WHV_CAPABILITY cap;
         memset(&cap, 0, sizeof cap);
         g_cpuid_exits = 0;
@@ -334,15 +333,20 @@ static void handle_io(WHV_RUN_VP_EXIT_CONTEXT *ex)
     CHECK(WHvSetVirtualProcessorRegisters(g_part, 0, nm, (uint32_t)n, v));
 }
 
-/* HLT from a directly booted kernel: its idle loop, or its last act. */
-static void halt_pic(const WHV_RUN_VP_EXIT_CONTEXT *ex)
+/* HLT: the BIOS's keyboard wait, an OS idle loop, or a guest's last act. */
+static void halt_wait(const WHV_RUN_VP_EXIT_CONTEXT *ex)
 {
     if (!(ex->VpContext.Rflags & 0x200)) {
-        /* Halted with interrupts off: nothing can wake it. This is how a
-         * kernel with no power management "powers off". */
-        console_restore();
-        fprintf(stderr, "\nvslop: guest halted with interrupts disabled\n");
-        ExitProcess(0);
+        /* Halted with interrupts off: nothing can wake it. A Linux kernel
+         * with no power management "powers off" this way; with a window,
+         * leave it on screen until F11 or the window is closed. */
+        if (g_serial) {
+            console_restore();
+            fprintf(stderr, "\nvslop: guest halted with interrupts disabled\n");
+            ExitProcess(0);
+        }
+        WaitForSingleObject(g_evt, 50);
+        return;
     }
     /* Resume after the HLT, whether or not WHP already stepped past it:
      * look at the instruction RIP points to. With paging on, that takes a
@@ -411,18 +415,7 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
             CHECK(WHvSetVirtualProcessorRegisters(g_part, 0, nm, 5, v));
             break; }
         case WHvRunVpExitReasonX64Halt: {
-            if (g_pic_live) { halt_pic(&ex); break; }
-            /* Make sure the BIOS wait loop resumes after its HLT whether or not
-             * WHP already advanced RIP past it. */
-            uint64_t lin = ex.VpContext.Cs.Base + ex.VpContext.Rip;
-            if (lin >= 0xF0100 && lin < 0xF0900 && ram[lin] == 0xF4) {
-                WHV_REGISTER_NAME rn = WHvX64RegisterRip;
-                WHV_REGISTER_VALUE rv;
-                memset(&rv, 0, sizeof rv);
-                rv.Reg64 = ex.VpContext.Rip + 1;
-                CHECK(WHvSetVirtualProcessorRegisters(g_part, 0, &rn, 1, &rv));
-            }
-            WaitForSingleObject(g_evt, 10);
+            halt_wait(&ex);
             break; }
         case WHvRunVpExitReasonX64InterruptWindow: {
             /* See WHP_VERIFY.md item 1: X64-prefixed name, matching inject(). */
@@ -450,28 +443,15 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
 static DWORD WINAPI timer_thread(LPVOID unused)
 {
     (void)unused;
-    LARGE_INTEGER f, c;
-    QueryPerformanceFrequency(&f);
     timeBeginPeriod(1);
-    QueryPerformanceCounter(&c);
-    LONGLONG period = f.QuadPart * 65536 / 1193182, next = c.QuadPart + period;
     int n = 0;
     while (!g_quit) {
         Sleep(1);
-        if (g_pic_live) {
-            /* The guest programs its own timer (the PIT); the vCPU thread
-             * raises the interrupt, this thread only makes sure it gets
-             * control when one is due. */
-            uint64_t at = pit_irq_at;
-            if (at && host_ns() >= at) kick();
-            continue;
-        }
-        QueryPerformanceCounter(&c);
-        if (c.QuadPart >= next) {
-            irq_vec(VEC_TIMER, 1);
-            next += period;
-            if (c.QuadPart > next + period * 2) next = c.QuadPart + period;
-        }
+        /* The guest programs its own timer (the PIT); the vCPU thread
+         * raises the interrupt, this thread only makes sure it gets control
+         * when one is due. */
+        uint64_t at = pit_irq_at;
+        if (at && host_ns() >= at) kick();
         if (++n >= 10) { n = 0; mouse_flush(); }
     }
     return 0;
@@ -529,11 +509,10 @@ static void render(HDC dc)
         bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
         StretchDIBits(mdc, (WIN_W - 640) / 2, 0, 640, 400, 0, 0, 320, 200, pix, &bi, DIB_RGB_COLORS, SRCCOPY);
     } else {
-        const uint16_t *v = vram();
         int phase = (int)((GetTickCount() >> 9) & 1);
         for (int row = 0; row < 25; row++)
             for (int col = 0; col < 80; col++) {
-                uint16_t cell = v[row * 80 + col];
+                uint16_t cell = disp_cell(row * 80 + col);
                 int at = cell >> 8, fg = at & 15, bg = (at >> 4) & 7;
                 if (!blink_on) bg = (at >> 4) & 15;
                 else if ((at & 0x80) && !phase) fg = bg;
@@ -544,7 +523,7 @@ static void render(HDC dc)
                 ExtTextOutW(mdc, rc.left, rc.top, ETO_OPAQUE | ETO_CLIPPED, &rc, &ch, 1, NULL);
             }
         int row, col;
-        get_cur(&row, &col);
+        disp_cursor(&row, &col);
         uint16_t shape = rd16(0x460);
         int cs = shape >> 8, ce = shape & 0xFF;
         if (!(cs & 0x20) && cs <= ce && phase == 0 && row < 25 && col < 80) {

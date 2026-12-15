@@ -51,5 +51,8 @@ jobs:
       - name: Linux boot under vslop on Linux/KVM (skips without /dev/kvm or busybox-static)
         run: ./tests/test_linux_boot.sh
 
+      - name: Alpine ISO through the BIOS to a shell, on IDE (skips without /dev/kvm)
+        run: ./tests/test_iso_boot.sh
+
       - name: Boot image test (KVM if available, else the software emulator)
         run: ./tests/test_bootdemo.sh

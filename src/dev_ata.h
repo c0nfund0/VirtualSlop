@@ -1,0 +1,490 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * dev_ata.h - IDE controller: two ATA channels with an ATA hard disk and an
+ * ATAPI CD-ROM, programmed I/O only.
+ *
+ * Included by vslop_core.h. The PCI side of the controller (PIIX3 IDE,
+ * legacy mode) is in dev_pci.h; here are the legacy register blocks:
+ *
+ *   primary    1F0h-1F7h, control 3F6h, IRQ 14   master: the -hda disk
+ *   secondary  170h-177h, control 376h, IRQ 15   master: the -cdrom image
+ *
+ * Commands complete at once: a read has its data ready when the guest looks,
+ * a write reaches the image file when its last word arrives. Only PIO; no
+ * DMA. The built-in BIOS still serves INT 13h from the same image files
+ * directly, so a guest can use either path, or both.
+ *
+ * ATA: IDENTIFY, READ/WRITE SECTORS (LBA28, LBA48, CHS, single and
+ * MULTIPLE), the usual housekeeping commands. ATAPI: the PACKET command with
+ * the SCSI/MMC commands Linux and DOS CD drivers send while probing and
+ * reading a data CD: INQUIRY, READ CAPACITY, READ(10/12), READ TOC, MODE
+ * SENSE (capabilities page), REQUEST SENSE, GET CONFIGURATION, GET EVENT
+ * STATUS NOTIFICATION, and a few that need only an OK.
+ */
+
+#define ATA_BUFSZ (64 * 1024)
+
+/* status register bits */
+#define ATA_ERR  0x01
+#define ATA_DRQ  0x08
+#define ATA_DSC  0x10
+#define ATA_DRDY 0x40
+#define ATA_BSY  0x80
+#define ATA_IDLE (ATA_DRDY | ATA_DSC)
+
+typedef struct {
+    Disk *disk;                                /* NULL: no device in this position */
+    int atapi;
+    uint8_t feat, nsect, lbal, lbam, lbah;     /* task file as last written */
+    uint8_t hfeat, hnsect, hlbal, hlbam, hlbah;/* the write before that (LBA48 high bytes) */
+    uint8_t dev, status, err;
+    int mult;                                  /* READ/WRITE MULTIPLE block size */
+    uint8_t sense, asc, ascq;                  /* ATAPI sense data for REQUEST SENSE */
+} AtaDev;
+
+enum { X_NONE, X_IN, X_OUT, X_PACKET, X_PKT_IN };
+
+typedef struct {
+    AtaDev d[2];
+    int sel, irq;
+    uint8_t ctl;                               /* device control: nIEN 02h, SRST 04h, HOB 80h */
+    int xfer;                                  /* what the data port is doing */
+    uint8_t buf[ATA_BUFSZ];
+    uint32_t len, pos;                         /* bytes in buf, bytes moved so far */
+    int rw;                                    /* X_IN/X_OUT belong to a READ/WRITE command */
+    uint64_t lba; uint32_t left, block;        /* sectors still to move, sectors per DRQ block */
+    /* ATAPI data-in: pk_total bytes, from the CD image (pk_disk) or pk_data */
+    uint64_t pk_pos, pk_total, pk_lba;
+    int pk_disk;
+    uint32_t pk_limit;
+    uint8_t pk_data[256];
+} AtaChan;
+
+static AtaChan ata_ch[2];
+
+static AtaDev *ata_cur(AtaChan *c) { return &c->d[c->sel]; }
+
+static void ata_irq(AtaChan *c)
+{
+    if (c->ctl & 0x02) return;   /* nIEN: interrupts off */
+    pic_set_irq(c->irq, 0);
+    pic_set_irq(c->irq, 1);
+}
+
+static void ata_signature(AtaDev *d)
+{
+    d->nsect = 1; d->lbal = 1; d->err = 1;   /* "diagnostics passed" */
+    d->lbam = d->atapi ? 0x14 : 0;
+    d->lbah = d->atapi ? 0xEB : 0;
+    d->dev = 0;
+    d->status = !d->disk ? 0 : d->atapi ? 0 : ATA_IDLE;
+}
+
+static void ata_done(AtaChan *c, int irq)
+{
+    AtaDev *d = ata_cur(c);
+    c->xfer = X_NONE;
+    d->status = ATA_IDLE;
+    d->err = 0;
+    if (irq) ata_irq(c);
+}
+static void ata_abort(AtaChan *c, uint8_t err)
+{
+    AtaDev *d = ata_cur(c);
+    c->xfer = X_NONE;
+    d->status = ATA_IDLE | ATA_ERR;
+    d->err = err;
+    ata_irq(c);
+}
+
+/* -------------------------------------------------------- IDENTIFY data */
+static void id_str(uint16_t *w, int first, int nwords, const char *s)
+{
+    size_t n = strlen(s);
+    for (int i = 0; i < nwords; i++) {
+        char a = (size_t)(2 * i) < n ? s[2 * i] : ' ', b = (size_t)(2 * i + 1) < n ? s[2 * i + 1] : ' ';
+        w[first + i] = (uint16_t)(((uint8_t)a << 8) | (uint8_t)b);
+    }
+}
+static void ata_identify(AtaChan *c, AtaDev *d)
+{
+    uint16_t w[256];
+    memset(w, 0, sizeof w);
+    if (d->atapi) {
+        w[0] = 0x85C0;      /* ATAPI, CD-ROM, removable, DRQ within 50 us, 12-byte packets */
+        id_str(w, 10, 10, "VSLOP-CD-0001");
+        id_str(w, 23, 4, "1.0");
+        id_str(w, 27, 20, "vslop CD-ROM");
+        w[49] = 0x0200;     /* LBA */
+        w[53] = 0x0006;
+        w[64] = 0x0003;     /* PIO modes 3 and 4 */
+        w[65] = w[66] = w[67] = w[68] = 120;
+        w[80] = 0x0070;
+    } else {
+        uint64_t n = d->disk->nsec;
+        uint32_t cyl = (uint32_t)(n / (16 * 63));
+        if (cyl > 16383) cyl = 16383;
+        if (!cyl) cyl = 1;
+        uint32_t chs = cyl * 16 * 63, l28 = n > 0x0FFFFFFF ? 0x0FFFFFFF : (uint32_t)n;
+        w[0] = 0x0040;      /* fixed disk */
+        w[1] = (uint16_t)cyl; w[3] = 16; w[6] = 63;
+        id_str(w, 10, 10, "VSLOP-HD-0001");
+        id_str(w, 23, 4, "1.0");
+        id_str(w, 27, 20, "vslop hard disk");
+        w[47] = 0x8010;     /* READ/WRITE MULTIPLE: up to 16 sectors */
+        w[49] = 0x0200;     /* LBA */
+        w[50] = 0x4000;
+        w[53] = 0x0007;
+        w[54] = (uint16_t)cyl; w[55] = 16; w[56] = 63;
+        w[57] = (uint16_t)chs; w[58] = (uint16_t)(chs >> 16);
+        w[59] = (uint16_t)(0x0100 | d->mult);
+        w[60] = (uint16_t)l28; w[61] = (uint16_t)(l28 >> 16);
+        w[64] = 0x0003;
+        w[65] = w[66] = w[67] = w[68] = 120;
+        w[80] = 0x00F0;     /* ATA-4 to ATA-7 */
+        w[83] = 0x7400;     /* LBA48, FLUSH CACHE (EXT) */
+        w[84] = 0x4000;
+        w[86] = 0x3400;
+        w[87] = 0x4000;
+        for (int i = 0; i < 4; i++) w[100 + i] = (uint16_t)(n >> (16 * i));
+    }
+    for (int i = 0; i < 256; i++) { c->buf[2 * i] = L8(w[i]); c->buf[2 * i + 1] = H8(w[i]); }
+    c->len = 512; c->pos = 0; c->rw = 0;
+    c->xfer = X_IN;
+    d->status = ATA_IDLE | ATA_DRQ;
+    ata_irq(c);
+}
+
+/* ------------------------------------------------------ ATA read / write */
+static void ata_in_block(AtaChan *c)
+{
+    AtaDev *d = ata_cur(c);
+    uint32_t n = c->left < c->block ? c->left : c->block;
+    if (!disk_rw(d->disk, c->lba, n, c->buf, 0)) { ata_abort(c, 0x10); return; }  /* IDNF */
+    c->len = n * 512; c->pos = 0;
+    c->xfer = X_IN;
+    d->status = ATA_IDLE | ATA_DRQ;
+    ata_irq(c);
+}
+static void ata_out_block(AtaChan *c, int irq)
+{
+    AtaDev *d = ata_cur(c);
+    uint32_t n = c->left < c->block ? c->left : c->block;
+    c->len = n * 512; c->pos = 0;
+    c->xfer = X_OUT;
+    d->status = ATA_IDLE | ATA_DRQ;
+    if (irq) ata_irq(c);
+}
+static void ata_rw_start(AtaChan *c, AtaDev *d, int ext, int multi, int write)
+{
+    uint64_t lba;
+    uint32_t cnt;
+    if (ext) {
+        lba = (uint64_t)d->hlbah << 40 | (uint64_t)d->hlbam << 32 | (uint64_t)d->hlbal << 24 |
+              (uint32_t)d->lbah << 16 | (uint32_t)d->lbam << 8 | d->lbal;
+        cnt = ((uint32_t)d->hnsect << 8) | d->nsect;
+        if (!cnt) cnt = 65536;
+    } else {
+        if (d->dev & 0x40) lba = ((uint32_t)(d->dev & 0x0F) << 24) | ((uint32_t)d->lbah << 16) | ((uint32_t)d->lbam << 8) | d->lbal;
+        else {   /* CHS, with the geometry IDENTIFY reports */
+            uint32_t cyl = ((uint32_t)d->lbah << 8) | d->lbam, head = d->dev & 0x0F, sec = d->lbal;
+            if (!sec || sec > 63) { ata_abort(c, 0x10); return; }
+            lba = ((uint64_t)cyl * 16 + head) * 63 + sec - 1;
+        }
+        cnt = d->nsect ? d->nsect : 256;
+    }
+    if (multi && !d->mult) { ata_abort(c, 0x04); return; }
+    if (lba + cnt > d->disk->nsec || (write && d->disk->ro)) { ata_abort(c, write && d->disk->ro ? 0x04 : 0x10); return; }
+    c->lba = lba; c->left = cnt; c->block = multi ? (uint32_t)d->mult : 1; c->rw = 1;
+    if (write) ata_out_block(c, 0);   /* the first block is asked for without an interrupt */
+    else ata_in_block(c);
+}
+
+/* -------------------------------------------------------------- ATAPI */
+static void atapi_error(AtaChan *c, uint8_t key, uint8_t asc, uint8_t ascq)
+{
+    AtaDev *d = ata_cur(c);
+    d->sense = key; d->asc = asc; d->ascq = ascq;
+    d->nsect = 0x03;                      /* I/O + C/D: status phase */
+    ata_abort(c, (uint8_t)(key << 4 | 0x04));
+}
+/* Next piece of an ATAPI data-in transfer, or the status phase at the end. */
+static void atapi_chunk(AtaChan *c)
+{
+    AtaDev *d = ata_cur(c);
+    uint64_t rest = c->pk_total - c->pk_pos;
+    if (!rest) { d->nsect = 0x03; ata_done(c, 1); return; }
+    uint32_t n = c->pk_limit;
+    if (c->pk_disk && n >= 2048) n -= n % 2048;   /* whole sectors where the limit allows */
+    if (n > ATA_BUFSZ) n = ATA_BUFSZ;
+    if (n > rest) n = (uint32_t)rest;
+    if (c->pk_disk) {
+        uint8_t sec[2048];
+        for (uint32_t done = 0; done < n;) {
+            uint64_t p = c->pk_pos + done, s = c->pk_lba + p / 2048;
+            uint32_t o = (uint32_t)(p % 2048), k = n - done;
+            if (!o && k >= 2048) {
+                k -= k % 2048;
+                if (!disk_rw(d->disk, s, k / 2048, c->buf + done, 0)) { atapi_error(c, 3, 0x11, 0); return; }
+            } else {
+                if (k > 2048 - o) k = 2048 - o;
+                if (!disk_rw(d->disk, s, 1, sec, 0)) { atapi_error(c, 3, 0x11, 0); return; }
+                memcpy(c->buf + done, sec + o, k);
+            }
+            done += k;
+        }
+    } else {
+        memcpy(c->buf, c->pk_data + c->pk_pos, n);
+    }
+    c->len = n; c->pos = 0;
+    d->lbam = L8(n); d->lbah = H8(n);
+    d->nsect = 0x02;                      /* I/O: data to the host */
+    c->xfer = X_PKT_IN;
+    d->status = ATA_IDLE | ATA_DRQ;
+    ata_irq(c);
+}
+static void atapi_reply(AtaChan *c, const uint8_t *data, uint32_t n, uint32_t alloc)
+{
+    if (n > alloc) n = alloc;
+    if (n > sizeof c->pk_data) n = sizeof c->pk_data;
+    memcpy(c->pk_data, data, n);
+    c->pk_disk = 0; c->pk_pos = 0; c->pk_total = n;
+    atapi_chunk(c);
+}
+static void put_be32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
+static uint32_t get_be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+static void cd_addr(uint8_t *p, uint32_t lba, int msf)
+{
+    if (!msf) { put_be32(p, lba); return; }
+    lba += 150;
+    p[0] = 0; p[1] = (uint8_t)(lba / 75 / 60); p[2] = (uint8_t)(lba / 75 % 60); p[3] = (uint8_t)(lba % 75);
+}
+static void atapi_packet(AtaChan *c)
+{
+    AtaDev *d = ata_cur(c);
+    uint8_t p[12], r[64];
+    memcpy(p, c->buf, 12);
+    c->pk_limit = ((uint32_t)d->lbah << 8 | d->lbam) & ~1u;
+    if (!c->pk_limit) c->pk_limit = 0xFFFE;
+    uint32_t nsec = (uint32_t)d->disk->nsec, alloc10 = (uint32_t)p[7] << 8 | p[8];
+    memset(r, 0, sizeof r);
+    switch (p[0]) {
+    case 0x00: case 0x1B: case 0x1E: case 0x2B: case 0x35: case 0xBB:  /* ready? start/stop, lock, seek, sync, speed */
+        d->nsect = 0x03; ata_done(c, 1); return;
+    case 0x03: {                                              /* REQUEST SENSE */
+        r[0] = 0x70; r[2] = d->sense; r[7] = 10; r[12] = d->asc; r[13] = d->ascq;
+        d->sense = d->asc = d->ascq = 0;
+        atapi_reply(c, r, 18, p[4]); return; }
+    case 0x12: {                                              /* INQUIRY */
+        r[0] = 0x05; r[1] = 0x80; r[3] = 0x21; r[4] = 31;
+        memcpy(r + 8, "VSLOP   vslop CD-ROM    1.0 ", 28);
+        atapi_reply(c, r, 36, p[4]); return; }
+    case 0x1A: case 0x5A: {                                   /* MODE SENSE (6) / (10) */
+        int page = p[2] & 0x3F, ten = p[0] == 0x5A, h = ten ? 8 : 4;
+        if (page != 0x2A && page != 0x3F) { atapi_error(c, 5, 0x24, 0); return; }
+        static const uint8_t cap[22] = { 0x2A, 0x14, 0, 0, 0x71, 0, 0x29, 0, 0x02, 0xC2, 0, 2, 0, 0x80, 0x02, 0xC2 };
+        memcpy(r + h, cap, sizeof cap);
+        uint32_t n = h + (uint32_t)sizeof cap;
+        if (ten) { r[0] = H8(n - 2); r[1] = L8(n - 2); } else r[0] = (uint8_t)(n - 1);
+        atapi_reply(c, r, n, ten ? alloc10 : p[4]); return; }
+    case 0x25:                                                /* READ CAPACITY */
+        put_be32(r, nsec ? nsec - 1 : 0); put_be32(r + 4, 2048);
+        atapi_reply(c, r, 8, 8); return;
+    case 0x28: case 0xA8: {                                   /* READ (10) / (12) */
+        uint32_t lba = get_be32(p + 2), cnt = p[0] == 0x28 ? alloc10 : get_be32(p + 6);
+        if ((uint64_t)lba + cnt > nsec) { atapi_error(c, 5, 0x21, 0); return; }
+        c->pk_disk = 1; c->pk_lba = lba; c->pk_pos = 0; c->pk_total = (uint64_t)cnt * 2048;
+        atapi_chunk(c); return; }
+    case 0x43: {                                              /* READ TOC */
+        int msf = p[1] & 2, fmt = p[2] & 0x0F;
+        if (!fmt && (p[9] >> 6)) fmt = p[9] >> 6;
+        uint32_t n;
+        if (fmt == 0) {
+            uint8_t *q = r + 4;
+            if (p[6] > 1 && p[6] != 0xAA) { atapi_error(c, 5, 0x24, 0); return; }
+            if (p[6] <= 1) { q[1] = 0x14; q[2] = 1; cd_addr(q + 4, 0, msf); q += 8; }
+            q[1] = 0x14; q[2] = 0xAA; cd_addr(q + 4, nsec, msf); q += 8;
+            n = (uint32_t)(q - r);
+            r[2] = 1; r[3] = 1;
+        } else if (fmt == 1) {                                /* session information */
+            r[2] = 1; r[3] = 1; r[5] = 0x14; r[6] = 1; cd_addr(r + 8, 0, msf);
+            n = 12;
+        } else { atapi_error(c, 5, 0x24, 0); return; }
+        r[0] = H8(n - 2); r[1] = L8(n - 2);
+        atapi_reply(c, r, n, alloc10); return; }
+    case 0x46:                                                /* GET CONFIGURATION: profile CD-ROM */
+        r[3] = 4; r[7] = 0x08;
+        atapi_reply(c, r, 8, alloc10); return;
+    case 0x4A:                                                /* GET EVENT STATUS NOTIFICATION */
+        if (!(p[1] & 1)) { atapi_error(c, 5, 0x24, 0); return; }   /* only polled mode exists */
+        r[1] = 6; r[2] = 0x04; r[3] = 0x10; r[5] = 0x02;      /* media class: no change, medium present */
+        atapi_reply(c, r, 8, alloc10); return;
+    case 0xBD:                                                /* MECHANISM STATUS */
+        r[5] = 0; atapi_reply(c, r, 8, (uint32_t)p[8] << 8 | p[9]); return;
+    default:
+        atapi_error(c, 5, 0x20, 0); return;                   /* invalid command operation code */
+    }
+}
+
+/* ------------------------------------------------------------- commands */
+static void ata_command(AtaChan *c, uint8_t cmd)
+{
+    AtaDev *d = ata_cur(c);
+    if (!d->disk) return;
+    d->err = 0;
+    c->xfer = X_NONE;
+    if (d->atapi) {
+        switch (cmd) {
+        case 0xA1: ata_identify(c, d); return;                /* IDENTIFY PACKET DEVICE */
+        case 0xA0:                                            /* PACKET */
+            c->len = 12; c->pos = 0; c->xfer = X_PACKET;
+            d->nsect = 0x01;                                  /* C/D: send the command packet */
+            d->status = ATA_IDLE | ATA_DRQ;
+            return;
+        case 0x08: ata_signature(d); return;                  /* DEVICE RESET */
+        case 0xEF: case 0xE0: case 0xE1: case 0xE3: case 0xE7: ata_done(c, 1); return;
+        default:
+            ata_abort(c, 0x04);
+            if (cmd == 0xEC) { d->lbam = 0x14; d->lbah = 0xEB; }  /* "I am ATAPI" */
+            return;
+        }
+    }
+    switch (cmd) {
+    case 0xEC: ata_identify(c, d); return;
+    case 0x20: case 0x21: ata_rw_start(c, d, 0, 0, 0); return;
+    case 0x24: ata_rw_start(c, d, 1, 0, 0); return;
+    case 0xC4: ata_rw_start(c, d, 0, 1, 0); return;
+    case 0x29: ata_rw_start(c, d, 1, 1, 0); return;
+    case 0x30: case 0x31: ata_rw_start(c, d, 0, 0, 1); return;
+    case 0x34: ata_rw_start(c, d, 1, 0, 1); return;
+    case 0xC5: ata_rw_start(c, d, 0, 1, 1); return;
+    case 0x39: ata_rw_start(c, d, 1, 1, 1); return;
+    case 0xC6:                                                /* SET MULTIPLE MODE */
+        if (d->nsect && d->nsect <= 16 && !(d->nsect & (d->nsect - 1))) { d->mult = d->nsect; ata_done(c, 1); }
+        else ata_abort(c, 0x04);
+        return;
+    case 0x90:                                                /* EXECUTE DEVICE DIAGNOSTIC */
+        ata_signature(&c->d[0]); ata_signature(&c->d[1]);
+        c->sel = 0;
+        ata_irq(c);
+        return;
+    case 0xE5: d->nsect = 0xFF; ata_done(c, 1); return;       /* CHECK POWER MODE: active */
+    case 0x40: case 0x41: case 0x42: case 0x70: case 0x91: case 0xEF:
+    case 0xE0: case 0xE1: case 0xE2: case 0xE3: case 0xE7: case 0xEA:
+        ata_done(c, 1); return;                               /* verify, seek, geometry, features, power, flush */
+    default:
+        if ((cmd & 0xF0) == 0x10) { ata_done(c, 1); return; }  /* RECALIBRATE */
+        ata_abort(c, 0x04);
+        return;
+    }
+}
+
+/* the data port's buffer is used up: what comes next */
+static void ata_buffer_done(AtaChan *c)
+{
+    AtaDev *d = ata_cur(c);
+    switch (c->xfer) {
+    case X_IN:
+        if (!c->rw) { ata_done(c, 0); return; }
+        c->lba += c->len / 512; c->left -= c->len / 512;
+        if (c->left) ata_in_block(c); else ata_done(c, 0);
+        return;
+    case X_OUT: {
+        uint32_t n = c->len / 512;
+        if (!disk_rw(d->disk, c->lba, n, c->buf, 1)) { ata_abort(c, 0x10); return; }
+        c->lba += n; c->left -= n;
+        if (c->left) ata_out_block(c, 1); else ata_done(c, 1);
+        return; }
+    case X_PACKET: atapi_packet(c); return;
+    case X_PKT_IN: c->pk_pos += c->len; atapi_chunk(c); return;
+    default: return;
+    }
+}
+
+/* ---------------------------------------------------------------- ports */
+static uint32_t ata_in(void *ctx, uint16_t port, int sz)
+{
+    AtaChan *c = (AtaChan *)ctx;
+    AtaDev *d = ata_cur(c);
+    int reg = port & 7, hob = c->ctl & 0x80;
+    if (port == 0x3F6 || port == 0x376) return d->disk ? d->status : 0;   /* alternate status */
+    if (!d->disk) return 0;
+    switch (reg) {
+    case 0: {
+        if (c->xfer != X_IN && c->xfer != X_PKT_IN) return sz == 2 ? 0xFFFF : 0xFFFFFFFFu;
+        uint32_t v = 0;
+        for (int i = 0; i < sz && c->pos < c->len; i++) v |= (uint32_t)c->buf[c->pos++] << (8 * i);
+        if (c->pos >= c->len) ata_buffer_done(c);
+        return v; }
+    case 1: return d->err;
+    case 2: return hob ? d->hnsect : d->nsect;
+    case 3: return hob ? d->hlbal : d->lbal;
+    case 4: return hob ? d->hlbam : d->lbam;
+    case 5: return hob ? d->hlbah : d->lbah;
+    case 6: return d->dev | 0xA0;
+    default:
+        pic_set_irq(c->irq, 0);          /* reading status acknowledges the interrupt */
+        return d->status;
+    }
+}
+static void ata_out(void *ctx, uint16_t port, int sz, uint32_t v)
+{
+    AtaChan *c = (AtaChan *)ctx;
+    uint8_t b = (uint8_t)v;
+    if (port == 0x3F6 || port == 0x376) {                    /* device control */
+        uint8_t old = c->ctl;
+        c->ctl = b;
+        if ((b & 0x04) && !(old & 0x04)) {                   /* SRST on: busy */
+            for (int i = 0; i < 2; i++) if (c->d[i].disk) c->d[i].status = ATA_BSY;
+            c->xfer = X_NONE;
+        } else if (!(b & 0x04) && (old & 0x04)) {            /* SRST off: reset done */
+            ata_signature(&c->d[0]); ata_signature(&c->d[1]);
+            c->sel = 0;
+        }
+        return;
+    }
+    int reg = port & 7;
+    if (reg == 0) {
+        if (c->xfer != X_OUT && c->xfer != X_PACKET) return;
+        for (int i = 0; i < sz && c->pos < c->len; i++) c->buf[c->pos++] = (uint8_t)(v >> (8 * i));
+        if (c->pos >= c->len) ata_buffer_done(c);
+        return;
+    }
+    if (reg == 7) { ata_command(c, b); return; }
+    for (int i = 0; i < 2; i++) {        /* both devices latch the task file */
+        AtaDev *d = &c->d[i];
+        switch (reg) {
+        case 1: d->hfeat = d->feat; d->feat = b; break;
+        case 2: d->hnsect = d->nsect; d->nsect = b; break;
+        case 3: d->hlbal = d->lbal; d->lbal = b; break;
+        case 4: d->hlbam = d->lbam; d->lbam = b; break;
+        case 5: d->hlbah = d->lbah; d->lbah = b; break;
+        case 6: d->dev = b; break;
+        }
+    }
+    if (reg == 6) c->sel = (b >> 4) & 1;
+    c->ctl &= 0x7F;                      /* a task file write clears HOB */
+}
+
+static void ata_reset(void)
+{
+    for (int i = 0; i < 2; i++) {
+        AtaChan *c = &ata_ch[i];
+        memset(c->d, 0, sizeof c->d);
+        c->sel = 0; c->ctl = 0; c->xfer = X_NONE;
+        c->irq = i ? 15 : 14;
+    }
+    if (hd.present) ata_ch[0].d[0].disk = &hd;
+    if (cd.present) { ata_ch[1].d[0].disk = &cd; ata_ch[1].d[0].atapi = 1; }
+    for (int i = 0; i < 2; i++)
+        for (int k = 0; k < 2; k++) { ata_ch[i].d[k].mult = 16; ata_signature(&ata_ch[i].d[k]); }
+}
+
+static void ata_register(void)
+{
+    ata_reset();
+    bus_add_port(0x1F0, 0x1F7, ata_in, ata_out, &ata_ch[0]);
+    bus_add_port(0x3F6, 0x3F6, ata_in, ata_out, &ata_ch[0]);
+    bus_add_port(0x170, 0x177, ata_in, ata_out, &ata_ch[1]);
+    bus_add_port(0x376, 0x376, ata_in, ata_out, &ata_ch[1]);
+}

@@ -115,12 +115,12 @@ static void debugcon_out(void *c, uint16_t p, int sz, uint32_t v)
 static void debugcon_register(void) { bus_add_port(0xE9, 0xE9, NULL, debugcon_out, NULL); }
 
 /* ---------------------------------------- PIC (8259), ports 20h/21h, A0h/A1h
- * Stage 2 module. The registers are always there for a guest to program and
- * read back. Whether the PIC also decides which interrupts the guest gets
- * depends on g_pic_live, below: guests on the built-in BIOS keep the older
- * irq_vec()/inject() path with fixed vectors (the one bootdemo.img and
- * FreeDOS were tested on), and a directly booted kernel gets real 8259
- * behaviour. Moving BIOS guests over is follow-up work. */
+ * Stage 2 module, and the only way interrupts reach the guest: devices raise
+ * lines with pic_set_irq(), and inject() delivers whatever the PIC has
+ * pending at the vector the guest programmed (the built-in BIOS programs
+ * 08h and 70h, as a PC BIOS does). Edge-triggered, fully nested, cascade on
+ * IR2; no auto-EOI, special mask mode or rotation. vCPU thread only: other
+ * threads hand their input to a device's queue and kick() the vCPU. */
 typedef struct {
     uint8_t irr, isr, imr;
     int init, icw_idx, icw_n;
@@ -130,14 +130,6 @@ typedef struct {
 } Pic;
 static Pic pic_m, pic_s;  /* master (20h/21h), slave (A0h/A1h) */
 
-/* Real interrupt delivery through the PIC. Off for guests that run on the
- * built-in BIOS, which still get their interrupts from irq_vec() below; on
- * for a directly booted kernel (linux_boot()), where devices drive IR lines
- * with pic_set_irq() and inject() delivers whatever the PIC has pending, at
- * the vector the guest programmed. Edge-triggered, fully nested, cascade on
- * IR2; no auto-EOI, no special mask mode, no rotation. Only ever called on
- * the vCPU thread. */
-static int g_pic_live;
 
 static void pic_set_irq(int irq, int level)
 {
@@ -159,6 +151,12 @@ static int pic_top(const Pic *p, uint8_t irr)
 static int pic_pending(void)
 {
     return pic_top(&pic_m, (uint8_t)(pic_m.irr | (pic_top(&pic_s, pic_s.irr) >= 0 ? 4 : 0))) >= 0;
+}
+/* end of interrupt, as the BIOS's own handlers send it */
+static void pic_eoi(int irq)
+{
+    if (irq >= 8) { pic_s.isr &= (uint8_t)~(1u << (irq & 7)); irq = 2; }
+    pic_m.isr &= (uint8_t)~(1u << irq);
 }
 /* the CPU's interrupt acknowledge: returns the vector to deliver */
 static uint8_t pic_ack(void)
@@ -438,99 +436,182 @@ static void cmos_register(void)
 }
 
 /* ------------------------------------------------------- i8042, ports 60h/64h
- * Stage 2 module. Implements the *controller* protocol (self-test, command
- * byte read/write, output port read/write, keyboard/mouse port enable
- * disable via the command byte) faithfully enough that guest init code
- * probing/configuring the controller gets sane, standards-correct answers
- * instead of talking to an unclaimed port.
+ * Stage 2 module: the keyboard controller, with a keyboard and a PS/2 mouse
+ * behind it. Every byte for the guest - a scan code, a reply to a command -
+ * waits in a short queue, moves into the one-byte output buffer when that is
+ * free, and raises IRQ1 (keyboard) or IRQ12 (mouse) if the command byte
+ * enables it. That is how both DOS and Linux expect to receive keys.
  *
- * Does NOT implement the simulated keyboard/mouse *devices'* real command
- * sets (0xFF reset, 0xF2 identify, 0xED set LEDs, etc.) - every plain data
- * write to 0x60 (not a pending command-byte/output-port write) just gets a
- * generic 0xFA ACK, tagged as keyboard or mouse depending on whether 0xD4
- * primed it. That satisfies most init-sequence probing without modeling the
- * full PS/2 protocol.
+ * Keys come from the platform as BIOS key words (scan code << 8 | ASCII)
+ * through kbd_push(). Each becomes a make code and a break code (scan code
+ * set 1, which is what a PC controller delivers with translation on). The
+ * BIOS's own INT 09h handler (int09() below) puts the key word into the BIOS
+ * keyboard buffer when it reads the make code, so a program that takes over
+ * INT 09h sees the same scan codes it would on a real PC, and DOS still gets
+ * exact characters without the BIOS translating scan codes itself.
  *
- * Also does NOT deliver real keystrokes through this path: the existing
- * host-to-BDA keyboard pipeline (kbd_push/kbd_get, driven directly from
- * Win32 key messages) is untouched and remains the only way keys actually
- * reach the guest. A protected-mode guest that reads raw scan codes from
- * port 0x60 instead of calling the BIOS would get ACKs and self-test
- * results, never real key data - this is the single biggest gap in this
- * module, parallel to the PIC's "not wired into real interrupt delivery"
- * caveat. Closing it would mean teaching the window's keyboard handler to
- * also feed a separate raw-scan-code queue, which hasn't been done.
- *
- * One exception where this module does something real rather than inert:
- * the output port's reset bit (0xD1 then a data write with bit 0 clear) is
- * wired to the same g_reset flag F11 already uses, since that's a genuine,
- * zero-risk reuse of plumbing that already exists - a cheap, real win
- * instead of another stub, for the classic "pulse the keyboard controller's
- * reset line" trick some real-mode/protected-mode switch code uses. */
-static uint8_t i8042_outbuf;
-static int i8042_obf, i8042_obf_is_aux, i8042_last_cmd, i8042_pending, i8042_next_is_aux;
+ * The keyboard and mouse answer the commands drivers send while probing
+ * (reset, identify, set LEDs/rate/scan set, enable/disable) with the replies a
+ * real device gives. The mouse reports no movement through this path: DOS
+ * gets mouse packets through INT 15h/C2 instead (see the mouse section). The
+ * reset line (command FEh, or the output port's bit 0) resets the machine. */
+typedef struct { uint8_t b; uint8_t aux; uint8_t has_key; uint16_t key; } KbdByte;
+static KbdByte i8042_q[16];                  /* replies to commands, ahead of keys */
+static int i8042_qn;
+static KbdByte i8042_out;                    /* the output buffer */
+static int i8042_obf, i8042_last_cmd, i8042_pending, i8042_dev_arg;
 static uint8_t i8042_cmdbyte, i8042_outport;
+static uint16_t kbd_last_key;                /* key word of the make code the guest last read */
+static int kbd_last_valid;
 
-static void i8042_queue(uint8_t v, int aux)
+static KbdByte kq[128];                      /* keys from the host; any thread */
+static unsigned kq_r, kq_w;
+
+static void i8042_irq(void)
 {
-    i8042_outbuf = v; i8042_obf = 1; i8042_obf_is_aux = aux;
+    pic_set_irq(1, i8042_obf && !i8042_out.aux && (i8042_cmdbyte & 1));
+    pic_set_irq(12, i8042_obf && i8042_out.aux && (i8042_cmdbyte & 2));
 }
+static void i8042_reply(uint8_t b, int aux)
+{
+    if (i8042_qn < 16) { KbdByte k = { b, (uint8_t)aux, 0, 0 }; i8042_q[i8042_qn++] = k; }
+}
+/* Move the next waiting byte into the output buffer. vCPU thread only. */
+static void i8042_fill(void)
+{
+    if (i8042_obf) return;
+    if (i8042_qn) {
+        i8042_out = i8042_q[0];
+        memmove(i8042_q, i8042_q + 1, (size_t)(--i8042_qn) * sizeof *i8042_q);
+    } else {
+        if (i8042_cmdbyte & 0x10) return;    /* keyboard disabled */
+        LOCK();
+        int have = kq_r != kq_w;
+        if (have) i8042_out = kq[kq_r++ % 128];
+        UNLOCK();
+        if (!have) return;
+    }
+    i8042_obf = 1;
+    i8042_irq();
+}
+
+/* Host -> guest keyboard. Any thread. */
+static void kbd_push(uint16_t key)
+{
+    uint8_t sc = H8(key);
+    LOCK();
+    if (kq_w - kq_r <= 126) {
+        KbdByte mk = { sc, 0, 1, key }, br = { (uint8_t)(sc | 0x80), 0, 0, 0 };
+        kq[kq_w++ % 128] = mk;
+        if (sc) kq[kq_w++ % 128] = br;
+    }
+    UNLOCK();
+    kick();
+}
+
 static uint32_t i8042_in(void *ctx, uint16_t port, int sz)
 {
     (void)ctx; (void)sz;
-    if (port == 0x60) { i8042_obf = 0; return i8042_outbuf; }
-    /* status register: bit4 is a fixed conventional default (its exact
-     * meaning varies across chipset generations and isn't confidently
-     * modeled here); bit2 = system flag (POST passed, always true for us). */
-    uint8_t s = 0x14;
-    if (i8042_obf) s |= 0x01;
-    if (i8042_obf && i8042_obf_is_aux) s |= 0x20;
-    if (i8042_last_cmd) s |= 0x08;
-    return s;
+    if (port == 0x60) {
+        /* Reading empties the buffer; reading again returns the same byte,
+         * as on real hardware (a hooked INT 09h often reads, then chains). */
+        if (i8042_obf) {
+            i8042_obf = 0;
+            kbd_last_valid = i8042_out.has_key;
+            kbd_last_key = i8042_out.key;
+            i8042_irq();
+        }
+        return i8042_out.b;
+    }
+    uint8_t st = 0x14;                         /* bit 4: keyboard not inhibited; bit 2: self-test passed */
+    if (i8042_obf) st |= 0x01;
+    if (i8042_obf && i8042_out.aux) st |= 0x20;
+    if (i8042_last_cmd) st |= 0x08;
+    return st;
 }
-static void i8042_out(void *ctx, uint16_t port, int sz, uint32_t v)
+/* A byte the guest wrote to port 60h for the keyboard or the mouse. */
+static void i8042_device(uint8_t v, int aux)
+{
+    if (i8042_dev_arg) { i8042_dev_arg = 0; i8042_reply(0xFA, aux); return; }  /* argument of the last command */
+    i8042_reply(0xFA, aux);
+    switch (v) {
+    case 0xFF:                                  /* reset: self-test passed (+ mouse ID) */
+        i8042_reply(0xAA, aux);
+        if (aux) i8042_reply(0x00, 1);
+        break;
+    case 0xF2:                                  /* identify: MF2 keyboard / standard mouse */
+        if (aux) i8042_reply(0x00, 1);
+        else { i8042_reply(0xAB, 0); i8042_reply(0x41, 0); }   /* 41h: as seen through translation */
+        break;
+    case 0xE9:                                  /* mouse status: stream mode, 100 samples/s */
+        if (aux) { i8042_reply(0x00, 1); i8042_reply(0x02, 1); i8042_reply(0x64, 1); }
+        break;
+    case 0xEB:                                  /* mouse: read data, nothing moved */
+        if (aux) { i8042_reply(0x08, 1); i8042_reply(0x00, 1); i8042_reply(0x00, 1); }
+        break;
+    case 0xED: case 0xF3: case 0xF0:            /* keyboard LEDs / typematic / scan set: one argument byte */
+        if (!aux) i8042_dev_arg = 1;
+        break;
+    case 0xE8:                                  /* mouse resolution / sample rate: one argument byte */
+        if (aux) i8042_dev_arg = 1;
+        break;
+    default: break;                             /* enable, disable, defaults, scaling: ACK only */
+    }
+}
+static void i8042_out_fn(void *ctx, uint16_t port, int sz, uint32_t v)
 {
     (void)ctx; (void)sz;
     uint8_t val = (uint8_t)v;
     if (port == 0x60) {
         i8042_last_cmd = 0;
-        if (i8042_pending == 1) { i8042_cmdbyte = val; i8042_pending = 0; return; }
-        if (i8042_pending == 2) {
-            i8042_outport = val;
-            if (!(val & 1)) ATOM_XCHG(&g_reset, 1);  /* reset line asserted (active low) */
-            i8042_pending = 0;
-            return;
+        int p = i8042_pending;
+        i8042_pending = 0;
+        switch (p) {
+        case 1: i8042_cmdbyte = val; i8042_irq(); break;                         /* command byte */
+        case 2: i8042_outport = val; if (!(val & 1)) ATOM_XCHG(&g_reset, 1); break;  /* output port */
+        case 3: i8042_reply(val, 0); break;                                       /* echo as keyboard data */
+        case 4: i8042_reply(val, 1); break;                                       /* echo as mouse data */
+        case 5: i8042_device(val, 1); break;                                      /* to the mouse */
+        default: i8042_device(val, 0); break;                                     /* to the keyboard */
         }
-        { int aux = i8042_next_is_aux; i8042_next_is_aux = 0; i8042_queue(0xFA, aux); }
+        i8042_fill();
         return;
     }
     i8042_last_cmd = 1;
-    i8042_next_is_aux = 0;
     switch (val) {
-    case 0x20: i8042_queue(i8042_cmdbyte, 0); break;               /* read command byte */
+    case 0x20: i8042_reply(i8042_cmdbyte, 0); break;               /* read command byte */
     case 0x60: i8042_pending = 1; break;                            /* write command byte next */
     case 0xA7: i8042_cmdbyte |= 0x20; break;                        /* disable mouse port */
     case 0xA8: i8042_cmdbyte &= (uint8_t)~0x20; break;              /* enable mouse port */
-    case 0xA9: i8042_queue(0x00, 0); break;                         /* test mouse port: no error */
-    case 0xAA: i8042_queue(0x55, 0); break;                         /* controller self-test: passed */
-    case 0xAB: i8042_queue(0x00, 0); break;                         /* test keyboard interface: no error */
+    case 0xA9: i8042_reply(0x00, 0); break;                         /* test mouse port: no error */
+    case 0xAA: i8042_reply(0x55, 0); break;                         /* controller self-test: passed */
+    case 0xAB: i8042_reply(0x00, 0); break;                         /* test keyboard interface: no error */
     case 0xAD: i8042_cmdbyte |= 0x10; break;                        /* disable keyboard */
     case 0xAE: i8042_cmdbyte &= (uint8_t)~0x10; break;              /* enable keyboard */
-    case 0xD0: i8042_queue(i8042_outport, 0); break;                /* read output port */
+    case 0xD0: i8042_reply(i8042_outport, 0); break;                /* read output port */
     case 0xD1: i8042_pending = 2; break;                            /* write output port next */
-    case 0xD4: i8042_next_is_aux = 1; break;                        /* next plain data write targets the mouse */
+    case 0xD2: i8042_pending = 3; break;                            /* next data byte comes back as keyboard input */
+    case 0xD3: i8042_pending = 4; break;                            /* ... as mouse input */
+    case 0xD4: i8042_pending = 5; break;                            /* next data byte goes to the mouse */
     case 0xFE: ATOM_XCHG(&g_reset, 1); break;                       /* pulse the reset line: how a PC OS reboots */
-    default: break;  /* unrecognized command: no response queued, harmless */
+    default: break;
     }
+    i8042_fill();
+}
+static void i8042_reset(void)
+{
+    i8042_qn = 0; i8042_obf = 0; i8042_last_cmd = i8042_pending = i8042_dev_arg = 0;
+    memset(&i8042_out, 0, sizeof i8042_out);
+    i8042_cmdbyte = 0x45;  /* keyboard interrupt on, system flag, translation on */
+    i8042_outport = 0x03;  /* bit 0 = 1: reset line not asserted; bit 1: A20 on */
+    kbd_last_valid = 0;
+    LOCK(); kq_r = kq_w = 0; UNLOCK();
 }
 static void i8042_register(void)
 {
-    i8042_outbuf = 0; i8042_obf = i8042_obf_is_aux = i8042_last_cmd = 0;
-    i8042_pending = 0; i8042_next_is_aux = 0;
-    i8042_cmdbyte = 0x45;
-    i8042_outport = 0x03;  /* bit0 = 1 (reset line not asserted), bit1 = 1 (A20 reported enabled) */
-    bus_add_port(0x60, 0x60, i8042_in, i8042_out, NULL);
-    bus_add_port(0x64, 0x64, i8042_in, i8042_out, NULL);
+    i8042_reset();
+    bus_add_port(0x60, 0x60, i8042_in, i8042_out_fn, NULL);
+    bus_add_port(0x64, 0x64, i8042_in, i8042_out_fn, NULL);
 }
 
 /* ---------------------------------------------- 16550 UART, COM1 (3F8h-3FFh)
@@ -575,7 +656,7 @@ static uint8_t com_iir(void)
 }
 static void com_irq(void)
 {
-    if (g_pic_live) pic_set_irq(4, (com1.mcr & 0x08) && com_iir() != 0x01);
+    pic_set_irq(4, (com1.mcr & 0x08) && com_iir() != 0x01);
 }
 static uint32_t com_in(void *ctx, uint16_t port, int sz)
 {
@@ -640,15 +721,11 @@ static void com1_register(void)
     bus_add_port(0x3F8, 0x3FF, com_in, com_out, NULL);
 }
 
-/* Device work that depends on time or on other threads' input. The platform
- * calls it on the vCPU thread before each guest entry, ahead of inject(). */
-static void machine_poll(void)
-{
-    if (!g_pic_live) return;
-    pit_poll();
-    com_irq();
-}
+static void pci_register(void);   /* dev_pci.h */
+static void ata_register(void);   /* dev_ata.h */
+static void crtc_register(void);  /* video section */
 
+/* Call after the disk images are opened: the IDE controller attaches them. */
 static void legacy_devices_register(void)
 {
     pic_register(&pic_m, 0x20);
@@ -658,6 +735,9 @@ static void legacy_devices_register(void)
     cmos_register();
     i8042_register();
     com1_register();
+    pci_register();
+    ata_register();
+    crtc_register();
 }
 
 /* ------------------------------------------------------------- registers */
@@ -686,42 +766,13 @@ static void stk_flags(Regs *r, uint16_t set, uint16_t clr)
 #define ZF(r, on) do { if (on) stk_flags(r, 0x40, 0); else stk_flags(r, 0, 0x40); } while (0)
 
 /* ------------------------------------------------ interrupt injection */
-#define VEC_TIMER 0x08
-#define VEC_WAKE  0x7F  /* harmless vector used to wake the guest from HLT */
-#define VEC_MOUSE 0x74
-static uint8_t pv[16];
-static int pv_n;
-
-static void irq_vec(uint8_t v, int once)
-{
-    LOCK();
-    int dup = 0;
-    if (once) for (int i = 0; i < pv_n; i++) if (pv[i] == v) dup = 1;
-    if (!dup && pv_n < 16) pv[pv_n++] = v;
-    UNLOCK();
-    kick();
-}
-
+/* Deliver the PIC's highest-priority request if the CPU can take it now,
+ * else ask the hypervisor for an exit as soon as it can. vCPU thread. */
 static void inject(void)
 {
-    if (g_pic_live) {
-        if (!pic_pending()) return;
-        if (hv_intr_ready()) hv_intr_inject(pic_ack());
-        else hv_intr_window();
-        return;
-    }
-    LOCK(); int n = pv_n; UNLOCK();
-    if (!n) return;
-    if (hv_intr_ready()) {
-        LOCK();
-        uint8_t vec = pv[0];
-        memmove(pv, pv + 1, (size_t)(pv_n - 1));
-        pv_n--;
-        UNLOCK();
-        hv_intr_inject(vec);
-    } else {
-        hv_intr_window();
-    }
+    if (!pic_pending()) return;
+    if (hv_intr_ready()) hv_intr_inject(pic_ack());
+    else hv_intr_window();
 }
 
 /* push an INT frame and enter guest vector `vec`, returning to F000:retoff */
@@ -746,6 +797,52 @@ static const uint8_t EGA[16][3] = {
 
 static uint16_t *vram(void) { return (uint16_t *)(ram + 0xB8000); }
 static void get_cur(int *row, int *col) { *col = rd8(0x450); *row = rd8(0x451); }
+
+/* VGA CRT controller, ports 3D4h/3D5h, and input status at 3DAh: only what
+ * a text console programs directly - the display start address (an OS
+ * scrolls by moving it) and the cursor position. Everything else is stored
+ * and read back. The displays draw through disp_cell()/disp_cursor(). */
+static uint8_t crtc_idx, crtc[0x19];
+static int crtc_cursor_set;            /* the guest moved the cursor itself, not through INT 10h */
+static uint32_t crtc_in(void *ctx, uint16_t port, int sz)
+{
+    (void)ctx; (void)sz;
+    static uint8_t flip;
+    if (port == 0x3D4) return crtc_idx;
+    if (port == 0x3D5) return crtc_idx < sizeof crtc ? crtc[crtc_idx] : 0xFF;
+    flip ^= 0x09;                      /* 3DAh: retrace bits toggle, for programs that wait on them */
+    return flip;
+}
+static void crtc_out(void *ctx, uint16_t port, int sz, uint32_t v)
+{
+    (void)ctx;
+    if (port == 0x3D4) {
+        crtc_idx = (uint8_t)v;
+        if (sz == 2) crtc_out(ctx, 0x3D5, 1, v >> 8);  /* outw: index and data together */
+        return;
+    }
+    if (port == 0x3D5 && crtc_idx < sizeof crtc) {
+        crtc[crtc_idx] = (uint8_t)v;
+        if (crtc_idx == 0x0E || crtc_idx == 0x0F) crtc_cursor_set = 1;
+    }
+}
+static void crtc_reset(void) { memset(crtc, 0, sizeof crtc); crtc_idx = 0; crtc_cursor_set = 0; }
+static void crtc_register(void)
+{
+    crtc_reset();
+    bus_add_port(0x3D4, 0x3D5, crtc_in, crtc_out, NULL);
+    bus_add_port(0x3DA, 0x3DA, crtc_in, NULL, NULL);
+}
+static uint32_t disp_start(void) { return ((uint32_t)crtc[0x0C] << 8) | crtc[0x0D]; }
+/* text cell i (0-1999) of what is on screen now */
+static uint16_t disp_cell(int i) { return rd16(0xB8000 + ((disp_start() + (uint32_t)i) & 0x3FFF) * 2); }
+static void disp_cursor(int *row, int *col)
+{
+    if (!crtc_cursor_set) { get_cur(row, col); return; }
+    uint32_t c = ((((uint32_t)crtc[0x0E] << 8) | crtc[0x0F]) - disp_start()) & 0x3FFF;
+    *row = (int)(c / 80); *col = (int)(c % 80);
+    if (*row > 24) { *row = 24; *col = 79; }
+}
 static void set_cur(int row, int col) { wr8(0x450, (uint8_t)col); wr8(0x451, (uint8_t)row); }
 
 static void dac_init(void)
@@ -884,26 +981,32 @@ static void int10(Regs *r)
 }
 
 /* --------------------------------------------------------------- keyboard */
-static void kbd_push(uint16_t key)
+/* The BIOS keyboard buffer in the BDA. Keys reach it through int09() (from
+ * the keyboard controller) or INT 16h AH=05h; guests and the in-guest fast
+ * path read it directly. vCPU thread. */
+static void bda_key_put(uint16_t key)
 {
-    LOCK();
     uint16_t head = rd16(0x41A), tail = rd16(0x41C), next = (uint16_t)(tail + 2);
     if (next >= 0x3E) next = 0x1E;
     if (next != head) { wr16(0x400 + tail, key); wr16(0x41C, next); }
-    UNLOCK();
-    irq_vec(VEC_WAKE, 1);
+}
+/* IRQ1: read the scan code like a PC BIOS; a make code that came from
+ * kbd_push() carries its key word, which goes into the buffer. */
+static void int09(void)
+{
+    i8042_in(NULL, 0x60, 1);
+    if (kbd_last_valid) { kbd_last_valid = 0; bda_key_put(kbd_last_key); }
+    pic_eoi(1);
 }
 /* returns 1 and the key if available; pops if `pop` */
 static int kbd_get(uint16_t *key, int pop)
 {
-    LOCK();
     uint16_t head = rd16(0x41A), tail = rd16(0x41C);
     int have = head != tail;
     if (have) {
         *key = rd16(0x400 + head);
         if (pop) { head += 2; if (head >= 0x3E) head = 0x1E; wr16(0x41A, head); }
     }
-    UNLOCK();
     return have;
 }
 
@@ -920,7 +1023,7 @@ static int int16(Regs *r)
         return 0;
     case 0x02: SETL(r->rax, rd8(0x417)); return 0;
     case 0x12: SETL(r->rax, rd8(0x417)); SETH(r->rax, rd8(0x418)); return 0;
-    case 0x05: kbd_push(W16(r->rcx)); SETL(r->rax, 0); return 0;
+    case 0x05: bda_key_put(W16(r->rcx)); SETL(r->rax, 0); return 0;
     default: return 0;
     }
 }
@@ -953,8 +1056,17 @@ static void mouse_flush(void)
         LOCK();
         if (mq_n < 16) mq[mq_n++] = p;
         UNLOCK();
-        irq_vec(VEC_MOUSE, 0);
     }
+    kick();
+}
+/* One mouse packet per IRQ12; the next is raised once int74() has handled
+ * this one (vCPU thread, from machine_poll()). These packets bypass the
+ * keyboard controller: only DOS, through INT 15h/C2, asks for them. */
+static void mouse_poll(void)
+{
+    LOCK(); int n = mq_n; UNLOCK();
+    if (!n || (pic_s.irr | pic_s.isr) & 0x10) return;
+    pic_set_irq(12, 0); pic_set_irq(12, 1); pic_set_irq(12, 0);
 }
 
 static void int74(Regs *r)
@@ -964,6 +1076,7 @@ static void int74(Regs *r)
     LOCK();
     if (mq_n) { p = mq[0]; memmove(mq, mq + 1, (size_t)(mq_n - 1) * sizeof(MPkt)); mq_n--; have = 1; }
     UNLOCK();
+    pic_eoi(12);
     if (!have || !m_en || (!mh_seg && !mh_off)) return;
     push16(r, p.st);
     push16(r, (uint16_t)p.x);
@@ -1106,6 +1219,10 @@ static void int13(Regs *r)
     default: fail(r, 1); break;
     }
 }
+
+/* Devices that live in their own files */
+#include "dev_pci.h"
+#include "dev_ata.h"
 
 /* ------------------------------------------------------------------ boot */
 /* Equipment word (BDA 40:10, also what INT 11h returns) and the CMOS bytes
@@ -1265,6 +1382,7 @@ static void int1a(Regs *r)
 
 static void int08(Regs *r)
 {
+    pic_eoi(0);
     uint32_t t = rd32(0x46C) + 1;
     if (t >= 0x1800B0) { t = 0; wr8(0x470, 1); }
     wr32(0x46C, t);
@@ -1272,10 +1390,21 @@ static void int08(Regs *r)
         guest_int(r, 0x1C, 0x100 + 8 * 8 + 2);
 }
 
+/* Device work that depends on time or on other threads' input. The platform
+ * calls it on the vCPU thread before each guest entry, ahead of inject(). */
+static void machine_poll(void)
+{
+    pit_poll();
+    com_irq();
+    i8042_fill();
+    mouse_poll();
+}
+
 static int bios_call(Regs *r, int vec)
 {
     switch (vec) {
     case 0x08: int08(r); break;
+    case 0x09: int09(); break;
     case 0x10: int10(r); break;
     case 0x11: SETW(r->rax, equip_word()); break;
     case 0x12: SETW(r->rax, 639); break;
@@ -1363,6 +1492,20 @@ static void bios_init(void)
       if (ext_kb > 0x3C00) ext_kb = 0x3C00;       /* same cap as INT 15h/88h */
       cmos[0x17] = L8(ext_kb); cmos[0x18] = H8(ext_kb); }
     equip_update();
+    /* Interrupt hardware set up the way a PC BIOS leaves it: IRQ 0-7 at
+     * vectors 08h-0Fh, 8-15 at 70h-77h, timer at 18.2 Hz, and only the
+     * timer, keyboard, cascade and mouse lines unmasked. */
+    static const uint8_t pic_init[2][4] = { { 0x11, 0x08, 0x04, 0x01 }, { 0x11, 0x70, 0x02, 0x01 } };
+    for (int i = 0; i < 2; i++) {
+        uint16_t base = i ? 0xA0 : 0x20;
+        pic_out(i ? &pic_s : &pic_m, base, 1, pic_init[i][0]);
+        for (int k = 1; k < 4; k++) pic_out(i ? &pic_s : &pic_m, (uint16_t)(base + 1), 1, pic_init[i][k]);
+    }
+    pic_out(&pic_m, 0x21, 1, 0xF8);
+    pic_out(&pic_s, 0xA1, 1, 0xEF);
+    pit_out(NULL, 0x43, 1, 0x36);   /* counter 0, LSB then MSB, mode 3 */
+    pit_out(NULL, 0x40, 1, 0);
+    pit_out(NULL, 0x40, 1, 0);      /* reload 0 = 65536: 18.2 Hz */
     dac_init();
     vga_mode = 3;
     uint16_t *v = vram();
@@ -1379,7 +1522,7 @@ static void bios_trap(Regs *r, int vec)
     Regs in = *r;
     int blocked = bios_call(r, vec);
     if (blocked) r->rip = 0x100 + (uint64_t)vec * 8 + 3;
-    if (g_trace && vec != VEC_TIMER && vec != VEC_WAKE && !blocked) {
+    if (g_trace && vec != 0x08 && vec != 0x09 && !blocked) {
         uint32_t sp = ((uint32_t)in.ss.Selector << 4) + (uint16_t)in.rsp;
         fprintf(stderr, "int %02X ax=%04X bx=%04X cx=%04X dx=%04X es=%04X from %04X:%04X -> ax=%04X bx=%04X cx=%04X dx=%04X cf=%d\n",
                 vec, W16(in.rax), W16(in.rbx), W16(in.rcx), W16(in.rdx), in.es.Selector,
@@ -1477,9 +1620,6 @@ static void linux_boot(void)
     for (int i = 0; i < 2000; i++) wr16(0xB8000 + (uint32_t)i * 2, 0x0720);
     for (int i = 0; note[i]; i++) wr8(0xB8000 + (uint32_t)i * 2, (uint8_t)note[i]);
 
-    pic_reset(&pic_m); pic_reset(&pic_s);
-    pit_irq_at = 0;
-    g_pic_live = 1;
     cpu_enter_pm32(LX_LOAD, LX_ZP, LX_GDT, sizeof gdt - 1);
 }
 
@@ -1488,7 +1628,14 @@ static void machine_reset(void)
     LOCK();
     vm_destroy();
     memset(ram, 0, ram_size);
-    pv_n = 0; mq_n = 0; mh_seg = mh_off = 0; m_en = 0;
+    mq_n = 0; mh_seg = mh_off = 0; m_en = 0;
+    /* devices back to power-on state */
+    pic_reset(&pic_m); pic_reset(&pic_s);
+    pit_irq_at = 0;
+    i8042_reset();
+    pci_reset();
+    ata_reset();
+    crtc_reset();
     vm_create();
     if (lx_kernel) {
         linux_boot();

@@ -22,49 +22,42 @@ is blocked on QUESTIONS.md item 6; ISO boot, mouse and mode 13h are untried.
 - Known gaps to check: INT 16h wait loop and HLT/RIP behaviour, timer tick rate,
   mouse capture feel.
 
-## Stage 2 - legacy device modules (each optional, own section of the core)
-Status 2026-12-15: items 1 and 5 work for a directly booted Linux kernel on
-Linux/KVM (Stage L); nothing in this stage has been exercised on Windows
-beyond serial output. Each module's logic also has a Python model in `tests/`.
-1. PIC (8259) + PIT (8254) + port 61h. **Working on KVM for Linux guests:**
-   real interrupt delivery with guest-programmed vectors, masking, EOI and
-   cascade; PIT counter 0 raises IRQ0 in periodic and one-shot modes; counter
-   2's output is readable at port 61h, which is what a kernel times the CPU
-   with. Guests on the built-in BIOS do not use it yet: they still get
-   interrupts from the fixed-vector queue (`irq_vec()`). Moving them over is
-   the remaining work here.
-2. i8042 keyboard/mouse controller (ports 60h/64h). **Drafted:** controller
-   protocol only (self-test, command byte, output port, port enable/disable);
-   every device command gets a plain ACK. It delivers no real keystrokes or
-   mouse data, so only BIOS guests (which use the BIOS keyboard buffer) have a
-   keyboard. The reset pulse (command FEh, or the output port's reset bit)
-   resets the machine; Linux probes the controller without complaint.
-3. CMOS/RTC (ports 70h/71h). **Working on KVM for Linux guests** (the kernel
-   sets its clock from it): 128-byte NVRAM, time read live from the host,
-   BCD/binary and 12h/24h honoured, memory-size bytes mirror the BIOS data
-   area. No alarm or periodic interrupt. Reports local time (QUESTIONS.md 9).
-   VGA register set (CRTC cursor, 3DAh retrace, DAC ports): not started.
-4. ATA/ATAPI primary channel (PIO) for hard disk and CD: not started. Needs
-   string I/O, which has never run on WHP.
-5. Serial port, COM1 (3F8h-3FFh). **Working on KVM for Linux guests:**
-   transmit, receive, and both interrupts; identifies as a 16550A. It is the
-   Linux console. Transmit has also been seen working on Windows.
+## Stage 2 - legacy device modules (each optional)
+Status 2026-12-15, all on Linux/KVM only; on Windows only serial output has
+been seen working. Each core module also has a Python model in `tests/`.
+1. PIC (8259) + PIT (8254) + port 61h. **Working:** the only interrupt path,
+   for BIOS guests and operating systems alike (FreeDOS, Linux).
+2. i8042 keyboard controller (60h/64h). **Working:** keys arrive as scan
+   codes on IRQ1, for DOS (through the BIOS's INT 09h) and Linux. Keyboard
+   and mouse answer probing commands. Not yet: mouse movement through the
+   controller (Linux has no mouse), key repeat, extended (E0) keys.
+3. CMOS/RTC (70h/71h). **Working** for Linux (sets its clock from it); no
+   alarm or periodic interrupt; reports local time (QUESTIONS.md 9).
+   VGA registers: the CRT controller's display start and cursor work (Linux's
+   text console scrolls with them); DAC and the rest not started.
+4. IDE controller with ATA disk and ATAPI CD-ROM (`src/dev_ata.h`), on PCI
+   (`src/dev_pci.h`). **Working:** Linux's `ata_piix` driver finds both,
+   reads and writes the disk (whole-disk checksum matches the image file),
+   mounts the CD. PIO only, no DMA; writes are slow (about 0.4 MB/s).
+5. Serial port, COM1 (3F8h-3FFh). **Working:** transmit, receive, both
+   interrupts; the Linux console in `-kernel` mode.
 
 ## Stage L - Linux by direct kernel boot (a shortcut, taken ahead of Stage 3)
 The shortest route to a real protected-mode OS: load the kernel ourselves
 (`-kernel`, Linux 32-bit boot protocol) instead of waiting for SeaBIOS, a boot
 loader and a disk controller. Needs only what Stage 2 already has, made real.
 - Direct loader: kernel + initrd + command line + memory map (`linux_boot()`)
-- PIC and PIT deliver real interrupts (`g_pic_live`)
+- PIC and PIT deliver real interrupts
 - COM1 receive and interrupts; the host terminal is the serial console
 - Test: a distribution kernel boots to a shell on the serial console, accepts
   typed commands, powers off
 - Status (2026-12-15): **passes on Linux/KVM** (Alpine 6.6 "virt" kernel +
   BusyBox initramfs, `tests/test_linux_boot.sh`). The Windows/WHP side is
   written, compiles, and has not been run.
-- Not covered, and still needed for an installed distribution: a disk (virtio
-  or ATA), PCI, APIC/ACPI (the kernel currently finds a PIC-only, ACPI-less
-  machine), networking, a display, more than one CPU.
+- Since then (2026-12-15): Linux also boots from an ISO through the BIOS
+  (ISOLINUX), with a disk and CD on IDE and the VGA text console; see Stage 2.
+  Still missing for an installed distribution: APIC/ACPI (the kernel finds a
+  PIC-only, ACPI-less machine), networking, more than one CPU.
 
 ## Stage 3 - platform for protected-mode OSes
 - MMIO dispatch with WinHvEmulation; `bus_add_mmio`
@@ -113,6 +106,19 @@ CRB device using the standard protocol without knowing or caring it's
 emulated. The only tangential signing topic is SmartScreen possibly flagging
 an unsigned `vslop.exe` if it's ever distributed to other people - unrelated
 to any of the above, and not something this roadmap needs to solve for.
+
+## Stage N - nested virtualization (owner's requirement, 2026-12-15)
+A guest must be able to run its own hypervisor (KVM in a Linux guest, WSL2 or
+Hyper-V in a Windows guest), because that is what VirtualBox gets wrong: on
+the development setup, KVM inside a VirtualBox guest corrupts its own guests'
+memory while they load kernel modules (docs/QUESTIONS.md 11).
+- WHP: `WHvPartitionPropertyCodeNestedVirtualization` (in the SDK and MinGW
+  headers); KVM: the host's `kvm_intel`/`kvm_amd` `nested` parameter, and
+  VMX/SVM left visible in CPUID.
+- Needs a Linux guest with storage and modules first (Stages L, 2 and 3).
+- Test: inside a vslop Linux guest, run QEMU with KVM on a stock Linux
+  kernel and initramfs that load many modules (the Alpine ISO), repeatedly,
+  with no crashes; compare against QEMU in software mode as the reference.
 
 ## Later
 Snapshots, shared folders, multi-vCPU, configuration file, disk formats (qcow2, vhdx).

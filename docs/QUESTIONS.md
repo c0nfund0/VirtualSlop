@@ -113,3 +113,16 @@ Stage 3 because it was the shortest path to a real OS. Raised with the owner
 on 2026-12-15, who said to continue but did not comment on the reordering as
 such. The open part is what follows it: a disk for Linux guests (virtio needs
 PCI or virtio-mmio; ATA needs neither) versus going back to SeaBIOS first.
+
+## 11. Linux guests crash while loading modules on the development machine
+Found 2026-12-15. On the Linux development machine (a VirtualBox guest on
+the owner's Windows host, AMD Ryzen 7 7800X3D), Linux guests under KVM
+intermittently crash inside the kernel's module loader: page faults on
+addresses that should be mapped, corrupted pointers in the module list.
+Seen identically with QEMU + KVM, with and without an APIC; never with QEMU in
+software mode, and never with guests that load no modules. Conclusion: a
+nested-virtualization fault in VirtualBox's emulation of AMD-V (most likely
+missed TLB or nested-paging invalidation), not a vslop bug. Not proven at the
+root-cause level. Consequences: module-heavy Linux tests (tests/test_iso_boot.sh)
+run in CI, not here; and nested virtualization became a roadmap stage (N)
+with its own test.
