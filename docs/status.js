@@ -326,6 +326,8 @@ window.VSLOP_STATUS = {
           note: "FACS, FADT, DSDT (hand-assembled AML), MADT, RSDT/XSDT, RSDP; the PIIX4 power-management function with the ACPI PM timer. Linux: 'ACPI: Interpreter enabled', power-off through S5 (2026-12-15, KVM)." },
         { id: "4.pci", title: "PCI bus with configuration space", status: "not-started", note: "" },
         { id: "4.blk", title: "virtio-blk", status: "not-started", note: "" },
+        { id: "4.vdi", title: "VirtualBox .vdi disk images", status: "drafted",
+          note: "Read and written in place (2026-12-15), checked against qemu-img's VDI code; a VDI floppy boots on KVM. Snapshots (differencing images) not yet." },
         { id: "4.net", title: "virtio-net (or e1000)", status: "not-started", note: "" },
         { id: "4.gpu", title: "Framebuffer GPU (bochs/std-VGA or virtio-gpu)", status: "not-started", note: "" },
         { id: "4.secureboot", title: "OVMF built with `SECURE_BOOT_ENABLE=TRUE` and the default Microsoft KEK/db variable store", status: "not-started",

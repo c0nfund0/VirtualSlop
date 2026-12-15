@@ -1191,7 +1191,9 @@ static void int74(Regs *r)
 /* ------------------------------------------------------------------ disks */
 typedef struct {
     HostFile h; uint64_t off, nsec; uint32_t ssz, cyl, heads, spt; int present, ro, type;
+    struct Vdi *vdi;   /* a VirtualBox image (disk_vdi.h), or NULL for a raw one */
 } Disk;
+#include "disk_vdi.h"
 static Disk hd, fd_user, fd, cd;
 static const char *boot_order = "cda";
 static int et_valid, et_media, et_seg, et_cnt;
@@ -1202,7 +1204,7 @@ static int disk_open(Disk *d, const char *path, int rw, uint32_t ssz)
     memset(d, 0, sizeof *d);
     if (!host_open(&d->h, path, rw, &d->ro)) return 0;
     d->ssz = ssz;
-    d->nsec = host_size(d->h) / ssz;
+    if (!vdi_open(d, path)) d->nsec = host_size(d->h) / ssz;
     d->present = 1;
     return 1;
 }
@@ -1227,6 +1229,7 @@ static int disk_rw(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr)
     if (!d->present || lba + cnt > d->nsec || (wr && d->ro)) return 0;
     uint64_t off = d->off + lba * d->ssz;
     uint32_t n = cnt * d->ssz;
+    if (d->vdi) return vdi_rw(d, off, buf, n, wr);
     return wr ? host_pwrite(d->h, off, buf, n) : host_pread(d->h, off, buf, n);
 }
 

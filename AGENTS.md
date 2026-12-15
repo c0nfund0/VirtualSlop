@@ -119,6 +119,9 @@ Device status in one line each (Linux/KVM):
   `src/dev_fwcfg.h`, power management/PM timer in `src/dev_pm.h`; ACPI FACS,
   FADT, DSDT (hand-built AML) and MADT in `src/dev_acpi.h`. Firmware console
   is serial only until there is a framebuffer.
+- VirtualBox disks: `.vdi` (dynamic and fixed) read and written in place
+  (`src/disk_vdi.h`, `tests/test_vdi.sh` against qemu-img). Snapshots
+  (differencing images) not yet: refused with a message.
 - Not written: framebuffer display, AHCI, SMBIOS, network, Secure Boot/TPM.
 
 Linux guests that load kernel modules crash intermittently on this

@@ -54,6 +54,7 @@ test: all
 	./tests/test_bios_fast.sh
 	./tests/test_bootdemo.sh
 	./tests/test_linux_boot.sh
+	./tests/test_vdi.sh
 
 clean:
 	rm -rf $(B)

@@ -74,14 +74,18 @@ The guest's text screen is drawn in the terminal. Ctrl-] quits.
 
     vslop [-m MB] [-fda floppy.img] [-hda disk.img] [-cdrom disc.iso] [-boot cda]
     vslop -kernel bzImage [-initrd FILE] [-append "CMDLINE"] [-m MB]
+    vslop -bios OVMF.fd [-cdrom disc.iso] [-hda disk.img] [-kernel bzImage ...]
     vslop -create disk.img SIZE_MB
 
 | Option     | Meaning |
 |------------|---------|
-| `-fda`, `-hda`, `-cdrom` | Floppy image, raw hard disk image, ISO image |
+| `-fda`, `-hda`, `-cdrom` | Floppy image, hard disk image (raw, or a VirtualBox `.vdi`), ISO image |
 | `-boot`    | Boot order, letters `a` floppy, `c` hard disk, `d` CD (default `cda`) |
 | `-m`       | Guest RAM in MB (default 32; 256 with `-kernel`) |
 | `-kernel`, `-initrd`, `-append` | Start a Linux kernel directly; see below |
+| `-bios`    | Start a UEFI firmware image (OVMF) instead of the built-in BIOS; its console is the serial port for now |
+| `-smp`     | Number of virtual CPUs (needs the APIC; default 1) |
+| `-noapic`  | No local or I/O APIC, no ACPI tables: the 8259 PIC only |
 | `-create`  | Make a blank disk image and exit |
 | `-nofast`  | Answer every BIOS call in the host (slower; for comparison) |
 | `-accel`   | Hypervisor: `whp` on Windows, `kvm` on Linux. Each build has only its own, and uses it by default |
@@ -94,9 +98,16 @@ The Linux build adds options for scripted runs (`-keys`, `-expect`,
     vslop -kernel bzImage -initrd initrd.gz
 
 The kernel is started directly, with no BIOS and no window: the terminal
-`vslop` was started from is the guest's serial console, and Ctrl-] quits. The
-machine the kernel sees is deliberately tiny (one CPU, PIC, PIT, CMOS clock,
-one serial port), so the root filesystem has to be the initrd.
+`vslop` was started from is the guest's serial console, and Ctrl-] quits.
+With `-bios OVMF.fd` as well, the UEFI firmware starts the kernel instead.
+
+### VirtualBox disks
+
+`-hda MyVM.vdi` uses a VirtualBox disk as it is, reading and writing it in
+place (shut the VM down in VirtualBox first). Snapshots (differencing images)
+are not supported yet. A Windows guest installed on VirtualBox's SATA
+controller needs vslop's AHCI controller, which is not written yet; Linux
+guests switch to IDE by themselves.
 
 `tests/test_linux_boot.sh` does this end to end: it downloads Alpine Linux's
 kernel, builds a BusyBox initrd with `tests/make_initrd.py`, and boots it to a
