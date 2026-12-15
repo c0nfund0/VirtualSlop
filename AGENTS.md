@@ -16,7 +16,13 @@ optional module added later. Ultimate goal: boot modern Windows and Linux guests
   found one likely-wrong WHP register name (now fixed, see `WHP_VERIFY.md`) and one
   bitfield shift amount that's still unresolved and worth checking first during
   Stage 0. See `WHP_VERIFY.md` for the checklist and `QUESTIONS.md` for open
-  decisions, including whether to start Stage 2 before Stage 0 passes.
+  decisions.
+- Stage 2 has been started ahead of Stage 0 passing (deliberate call, not an
+  oversight): PIC (8259) + PIT (8254) + port 61h are drafted in
+  `legacy_devices_register()`, register-level only, not wired into real
+  interrupt delivery. See ROADMAP.md Stage 2 item 1 and `test_pic_pit.py`.
+  Windows 11 + TPM 2.0 is a confirmed goal (Stage 4b), blocked on Stage 3's
+  MMIO/ACPI work first - see ROADMAP.md for the dependency chain.
 
 ## Working rules
 1. Do the work on a real Windows machine: build, run, fix. Do not claim something works
@@ -36,6 +42,8 @@ optional module added later. Ultimate goal: boot modern Windows and Linux guests
 - `vmmin_emu.py` - pure-software fallback for the same test, for when neither
   WHP nor KVM hardware virtualization is available; see the file header for scope
 - `test.sh` - runs the bootdemo.img test with whichever of the two is available
+- `test_pic_pit.py` - verifies the PIC/PIT state-machine logic against a
+  Python model; doesn't touch vmmin.c, just checks the design is self-consistent
 - `.github/workflows/linux-tests.yml` - CI for the Linux-side tooling only
 - `.github/workflows/windows-build.yml` - CI that compiles vmmin.c with MSVC
   (compile-only, can't run it; see "Build and run" below)

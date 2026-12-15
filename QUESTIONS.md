@@ -14,15 +14,18 @@ machine, and if so, is there anything useful I can prep to make that session
 faster (e.g. a short compile-error-triage checklist, which I've started in
 WHP_VERIFY.md)?
 
-## 2. Should Stage 2 work start before Stage 0 passes?
+## 2. Resolved: yes, keep going ahead of Stage 0 passing
 
-AGENTS.md rule 3 says "fix one thing at a time; re-run bootdemo.img after
-each change," and ROADMAP.md says not to start a stage until the current one
-passes on real Windows. I've been holding off on writing any Stage 2 device
-modules (PIC/PIT/i8042/CMOS/VGA registers/ATA) for that reason - everything
-I've done this pass is review and tooling, not new emulated hardware. Confirm
-that's the right call, or tell me if you'd rather I draft Stage 2 modules now
-(untested) so they're ready to try once Stage 0 lands.
+You confirmed continuing is fine even without Windows testing yet. Drafted
+Stage 2 item 1 (PIC+PIT+port 61h) as a result - see ROADMAP.md and
+`legacy_devices_register()` in vmmin.c. Kept it deliberately additive (new,
+unclaimed I/O ports only; `irq_vec()`/`inject()` untouched) so it can't
+regress the one thing that has any test coverage right now. The real risk
+of working this far ahead: every one of these modules is accumulating
+without ever having been run once, so when Stage 0 finally happens there
+could be a backlog of interacting bugs to untangle at once instead of one
+at a time per AGENTS.md rule 3. Flagging that cost, not objecting to it -
+your call stands.
 
 ## 3. Mouse callback calling convention (`int74` in vmmin.c)
 

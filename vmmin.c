@@ -117,6 +117,199 @@ static void debugcon_out(void *c, uint16_t p, int sz, uint32_t v)
 { (void)c; (void)p; (void)sz; fputc((int)(v & 0xFF), stderr); }
 static void debugcon_register(void) { bus_add_port(0xE9, 0xE9, NULL, debugcon_out, NULL); }
 
+/* ---------------------------------------- PIC (8259), ports 20h/21h, A0h/A1h
+ * Stage 2 module (ROADMAP.md): register-level emulation only. Deliberately
+ * NOT wired into the interrupt-injection path yet - irq_vec()/inject() below
+ * are untouched, so the existing BIOS-driven timer/keyboard/mouse delivery
+ * (which bootdemo.img and the BIOS's own INT 08h/16h/74h rely on) behaves
+ * exactly as before. Guest code can now initialize and query a real 8259
+ * instead of talking to an unclaimed port, but the PIC doesn't yet gate or
+ * generate any actual interrupt: that wiring is follow-up work for once
+ * there's a real guest to validate it against (untestable from a Linux
+ * sandbox, and risky to bolt onto the one path that currently has any test
+ * coverage without a real machine to check it on). */
+typedef struct {
+    uint8_t irr, isr, imr;
+    int init, icw_idx, icw_n;
+    uint8_t vector_base;
+    int read_isr;  /* OCW3 read-select: 0 = next command-port read gives IRR, 1 = ISR */
+} Pic;
+static Pic pic_m, pic_s;  /* master (20h/21h), slave (A0h/A1h) */
+
+static void pic_reset(Pic *p)
+{
+    memset(p, 0, sizeof *p);
+    p->imr = 0xFF;  /* real 8259 powers up with every line masked */
+}
+static uint32_t pic_in(void *ctx, uint16_t port, int sz)
+{
+    (void)sz;
+    Pic *p = (Pic *)ctx;
+    if (port & 1) return p->imr;
+    return p->read_isr ? p->isr : p->irr;
+}
+static void pic_out(void *ctx, uint16_t port, int sz, uint32_t v)
+{
+    (void)sz;
+    Pic *p = (Pic *)ctx;
+    uint8_t val = (uint8_t)v;
+    if (port & 1) {
+        if (p->init) {
+            if (p->icw_idx == 0) p->vector_base = val & 0xF8;  /* ICW2 */
+            p->icw_idx++;
+            if (p->icw_idx >= p->icw_n) p->init = 0;
+            return;
+        }
+        p->imr = val;  /* OCW1 */
+        return;
+    }
+    if (val & 0x10) {  /* ICW1: starts the init sequence */
+        p->init = 1; p->icw_idx = 0;
+        /* ICW2 always follows; ICW3 always follows too (both PC PICs are
+         * wired cascaded); ICW4 follows only if IC4 (bit 0) is set. */
+        p->icw_n = 1 + 1 + (val & 1);
+        p->irr = p->isr = 0;
+        return;
+    }
+    if (val & 0x08) {  /* OCW3 */
+        if (val & 2) p->read_isr = val & 1;
+        return;
+    }
+    if ((val & 0xE0) == 0x60) p->isr &= (uint8_t)~(1u << (val & 7));        /* specific EOI */
+    else if (val & 0x20) for (int i = 0; i < 8; i++)                        /* non-specific EOI */
+        if (p->isr & (1u << i)) { p->isr &= (uint8_t)~(1u << i); break; }
+}
+static void pic_register(Pic *p, uint16_t base)
+{
+    pic_reset(p);
+    bus_add_port(base, (uint16_t)(base + 1), pic_in, pic_out, p);
+}
+
+/* ---------------------------------------------- PIT (8254), ports 40h-43h
+ * Stage 2 module. Counts down in real time (QueryPerformanceCounter-based)
+ * so "programs that read the timer directly" (polling counter 0/2 instead of
+ * waiting for an IRQ0 that nothing generates yet) get a correct answer, with
+ * no interrupt wiring needed for that to work. Modeled as a free-running
+ * periodic countdown for every mode; exact for modes 2/3 (system tick, PC
+ * speaker - overwhelmingly the common case) and an approximation for the
+ * one-shot modes (0,1,4,5), which don't auto-restart on real hardware the
+ * way this always does. BCD mode (command register bit 0) is accepted but
+ * ignored; counting is always binary. */
+typedef struct {
+    uint16_t reload;      /* 0 means 65536, per real 8254 semantics */
+    uint8_t rl;           /* 1 = LSB only, 2 = MSB only, 3 = LSB then MSB */
+    uint8_t mode;
+    uint8_t write_phase;  /* rl==3 writes: 0 = next byte is LSB, 1 = next is MSB */
+    uint8_t write_lo;
+    uint8_t read_phase;   /* rl==3 reads: 0 = next byte is LSB, 1 = next is MSB */
+    int latched;
+    uint16_t latch_val;
+    LARGE_INTEGER t0;
+} Counter;
+static Counter pit_ctr[3];
+static LARGE_INTEGER pit_freq;
+
+static uint16_t pit_count(const Counter *c)
+{
+    uint32_t reload = c->reload ? c->reload : 65536u;
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    double secs = (double)(now.QuadPart - c->t0.QuadPart) / (double)pit_freq.QuadPart;
+    uint64_t ticks = (uint64_t)(secs * 1193182.0);
+    return (uint16_t)(reload - (ticks % reload));
+}
+static uint32_t pit_in(void *ctx, uint16_t port, int sz)
+{
+    (void)ctx; (void)sz;
+    if (port == 0x43) return 0xFF;  /* command register is write-only */
+    Counter *c = &pit_ctr[port - 0x40];
+    uint16_t v = c->latched ? c->latch_val : pit_count(c);
+    uint8_t byte;
+    if (c->rl == 2) byte = H8(v);
+    else if (c->rl == 1) byte = L8(v);
+    else { byte = c->read_phase ? H8(v) : L8(v); c->read_phase ^= 1; }
+    if (c->rl != 3 || c->read_phase == 0) c->latched = 0;  /* fully consumed */
+    return byte;
+}
+static void pit_out(void *ctx, uint16_t port, int sz, uint32_t v)
+{
+    (void)ctx; (void)sz;
+    uint8_t val = (uint8_t)v;
+    if (port == 0x43) {
+        int sel = val >> 6;
+        if (sel == 3) return;  /* 8254-only read-back command: not implemented */
+        Counter *c = &pit_ctr[sel];
+        int rl = (val >> 4) & 3;
+        if (rl == 0) {  /* latch current count; does not touch rl/mode */
+            if (!c->latched) { c->latch_val = pit_count(c); c->latched = 1; c->read_phase = 0; }
+            return;
+        }
+        c->rl = (uint8_t)rl;
+        c->mode = (val >> 1) & 7;
+        c->write_phase = c->read_phase = 0;
+        c->latched = 0;
+        return;
+    }
+    Counter *c = &pit_ctr[port - 0x40];
+    if (c->rl == 2) c->reload = (uint16_t)(val << 8);
+    else if (c->rl == 1) c->reload = val;
+    else if (!c->write_phase) { c->write_lo = val; c->write_phase = 1; return; }
+    else { c->reload = (uint16_t)((val << 8) | c->write_lo); c->write_phase = 0; }
+    QueryPerformanceCounter(&c->t0);
+}
+static void pit_init(void)
+{
+    QueryPerformanceFrequency(&pit_freq);
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    for (int i = 0; i < 3; i++) {
+        memset(&pit_ctr[i], 0, sizeof pit_ctr[i]);
+        pit_ctr[i].rl = 3;
+        pit_ctr[i].t0 = now;
+    }
+    bus_add_port(0x40, 0x43, pit_in, pit_out, NULL);
+}
+
+/* ------------------------------------------------------- port 61h (PC/XT)
+ * Stage 2 module. Bit 0 = PIT channel 2 gate, bit 1 = speaker data enable
+ * (both just stored, no audio output exists to drive). Bit 4 = DRAM refresh
+ * toggle, which flips roughly every 15us on real hardware; some old DOS
+ * programs busy-loop on it as a crude timing source instead of the PIT.
+ * Speaker-output-state readback bits vary across chipset generations and
+ * aren't confidently implemented here - unwritten bits just echo back
+ * whatever was last written. */
+static uint8_t port61;
+static LARGE_INTEGER port61_t0;
+
+static uint32_t port61_in(void *ctx, uint16_t port, int sz)
+{
+    (void)ctx; (void)port; (void)sz;
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    double secs = (double)(now.QuadPart - port61_t0.QuadPart) / (double)pit_freq.QuadPart;
+    uint64_t toggles = (uint64_t)(secs / 15e-6);
+    uint8_t refresh = (toggles & 1) ? 0x10 : 0;
+    return (uint8_t)((port61 & ~0x10u) | refresh);
+}
+static void port61_out(void *ctx, uint16_t port, int sz, uint32_t v)
+{
+    (void)ctx; (void)port; (void)sz;
+    port61 = (uint8_t)v;
+}
+static void port61_init(void)
+{
+    QueryPerformanceCounter(&port61_t0);
+    bus_add_port(0x61, 0x61, port61_in, port61_out, NULL);
+}
+
+static void legacy_devices_register(void)
+{
+    pic_register(&pic_m, 0x20);
+    pic_register(&pic_s, 0xA0);
+    pit_init();       /* must run before port61_init(): sets pit_freq */
+    port61_init();
+}
+
 /* ------------------------------------------------------------- registers */
 typedef struct {
     uint64_t rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi, rip, rfl;
@@ -1220,6 +1413,7 @@ int main(int argc, char **argv)
     if (iso) { if (!disk_open(&cd, iso, 0, 2048)) die("cannot open %s", iso); }
 
     debugcon_register();   /* optional modules register themselves here */
+    legacy_devices_register();
     cp_init();
 
     WNDCLASSA wc;

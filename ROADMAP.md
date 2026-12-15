@@ -16,7 +16,14 @@ one passes on real Windows.
   mouse capture feel.
 
 ## Stage 2 - legacy device modules (each optional, own file or section)
-1. PIC (8259) + PIT (8254) + port 61h: programs that read the timer directly
+1. PIC (8259) + PIT (8254) + port 61h: programs that read the timer directly.
+   **Drafted** in vmmin.c (`legacy_devices_register()`), register-level only:
+   guest code can initialize/query a real 8259 and read a real counting
+   8254, but neither is wired into actual interrupt delivery yet (irq_vec()/
+   inject() are untouched - the existing BIOS-driven INT 08h/16h/74h path
+   still does the delivering). State-machine logic checked against a Python
+   model in test_pic_pit.py (run in CI); still entirely unverified on real
+   Windows/WHP, and the IRQ-routing half of this item is unstarted.
 2. i8042 keyboard/mouse controller: games and protected-mode kernels
 3. CMOS/RTC; VGA register set (CRTC cursor, 3DA retrace, DAC ports)
 4. ATA/ATAPI primary channel (PIO) for hard disk and CD; needs string I/O and
