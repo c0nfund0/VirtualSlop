@@ -27,6 +27,9 @@ jobs:
       - name: CMOS/RTC model test
         run: python3 test_cmos.py
 
+      - name: i8042 controller model test
+        run: python3 test_i8042.py
+
       - name: KVM harness test (best-effort - some runners don't expose /dev/kvm)
         run: |
           if [ -e /dev/kvm ]; then

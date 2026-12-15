@@ -364,6 +364,101 @@ static void cmos_register(void)
     bus_add_port(0x70, 0x71, cmos_in, cmos_out, NULL);
 }
 
+/* ------------------------------------------------------- i8042, ports 60h/64h
+ * Stage 2 module. Implements the *controller* protocol (self-test, command
+ * byte read/write, output port read/write, keyboard/mouse port enable
+ * disable via the command byte) faithfully enough that guest init code
+ * probing/configuring the controller gets sane, standards-correct answers
+ * instead of talking to an unclaimed port.
+ *
+ * Does NOT implement the simulated keyboard/mouse *devices'* real command
+ * sets (0xFF reset, 0xF2 identify, 0xED set LEDs, etc.) - every plain data
+ * write to 0x60 (not a pending command-byte/output-port write) just gets a
+ * generic 0xFA ACK, tagged as keyboard or mouse depending on whether 0xD4
+ * primed it. That satisfies most init-sequence probing without modeling the
+ * full PS/2 protocol.
+ *
+ * Also does NOT deliver real keystrokes through this path: the existing
+ * host-to-BDA keyboard pipeline (kbd_push/kbd_get, driven directly from
+ * Win32 key messages) is untouched and remains the only way keys actually
+ * reach the guest. A protected-mode guest that reads raw scan codes from
+ * port 0x60 instead of calling the BIOS would get ACKs and self-test
+ * results, never real key data - this is the single biggest gap in this
+ * module, parallel to the PIC's "not wired into real interrupt delivery"
+ * caveat. Closing it would mean teaching the window's keyboard handler to
+ * also feed a separate raw-scan-code queue, which hasn't been done.
+ *
+ * One exception where this module does something real rather than inert:
+ * the output port's reset bit (0xD1 then a data write with bit 0 clear) is
+ * wired to the same g_reset flag F11 already uses, since that's a genuine,
+ * zero-risk reuse of plumbing that already exists - a cheap, real win
+ * instead of another stub, for the classic "pulse the keyboard controller's
+ * reset line" trick some real-mode/protected-mode switch code uses. */
+static uint8_t i8042_outbuf;
+static int i8042_obf, i8042_obf_is_aux, i8042_last_cmd, i8042_pending, i8042_next_is_aux;
+static uint8_t i8042_cmdbyte, i8042_outport;
+
+static void i8042_queue(uint8_t v, int aux)
+{
+    i8042_outbuf = v; i8042_obf = 1; i8042_obf_is_aux = aux;
+}
+static uint32_t i8042_in(void *ctx, uint16_t port, int sz)
+{
+    (void)ctx; (void)sz;
+    if (port == 0x60) { i8042_obf = 0; return i8042_outbuf; }
+    /* status register: bit4 is a fixed conventional default (its exact
+     * meaning varies across chipset generations and isn't confidently
+     * modeled here); bit2 = system flag (POST passed, always true for us). */
+    uint8_t s = 0x14;
+    if (i8042_obf) s |= 0x01;
+    if (i8042_obf && i8042_obf_is_aux) s |= 0x20;
+    if (i8042_last_cmd) s |= 0x08;
+    return s;
+}
+static void i8042_out(void *ctx, uint16_t port, int sz, uint32_t v)
+{
+    (void)ctx; (void)sz;
+    uint8_t val = (uint8_t)v;
+    if (port == 0x60) {
+        i8042_last_cmd = 0;
+        if (i8042_pending == 1) { i8042_cmdbyte = val; i8042_pending = 0; return; }
+        if (i8042_pending == 2) {
+            i8042_outport = val;
+            if (!(val & 1)) InterlockedExchange(&g_reset, 1);  /* reset line asserted (active low) */
+            i8042_pending = 0;
+            return;
+        }
+        { int aux = i8042_next_is_aux; i8042_next_is_aux = 0; i8042_queue(0xFA, aux); }
+        return;
+    }
+    i8042_last_cmd = 1;
+    i8042_next_is_aux = 0;
+    switch (val) {
+    case 0x20: i8042_queue(i8042_cmdbyte, 0); break;               /* read command byte */
+    case 0x60: i8042_pending = 1; break;                            /* write command byte next */
+    case 0xA7: i8042_cmdbyte |= 0x20; break;                        /* disable mouse port */
+    case 0xA8: i8042_cmdbyte &= (uint8_t)~0x20; break;              /* enable mouse port */
+    case 0xA9: i8042_queue(0x00, 0); break;                         /* test mouse port: no error */
+    case 0xAA: i8042_queue(0x55, 0); break;                         /* controller self-test: passed */
+    case 0xAB: i8042_queue(0x00, 0); break;                         /* test keyboard interface: no error */
+    case 0xAD: i8042_cmdbyte |= 0x10; break;                        /* disable keyboard */
+    case 0xAE: i8042_cmdbyte &= (uint8_t)~0x10; break;              /* enable keyboard */
+    case 0xD0: i8042_queue(i8042_outport, 0); break;                /* read output port */
+    case 0xD1: i8042_pending = 2; break;                            /* write output port next */
+    case 0xD4: i8042_next_is_aux = 1; break;                        /* next plain data write targets the mouse */
+    default: break;  /* unrecognized command: no response queued, harmless */
+    }
+}
+static void i8042_register(void)
+{
+    i8042_outbuf = 0; i8042_obf = i8042_obf_is_aux = i8042_last_cmd = 0;
+    i8042_pending = 0; i8042_next_is_aux = 0;
+    i8042_cmdbyte = 0x45;
+    i8042_outport = 0x03;  /* bit0 = 1 (reset line not asserted), bit1 = 1 (A20 reported enabled) */
+    bus_add_port(0x60, 0x60, i8042_in, i8042_out, NULL);
+    bus_add_port(0x64, 0x64, i8042_in, i8042_out, NULL);
+}
+
 static void legacy_devices_register(void)
 {
     pic_register(&pic_m, 0x20);
@@ -371,6 +466,7 @@ static void legacy_devices_register(void)
     pit_init();       /* must run before port61_init(): sets pit_freq */
     port61_init();
     cmos_register();
+    i8042_register();
 }
 
 /* ------------------------------------------------------------- registers */

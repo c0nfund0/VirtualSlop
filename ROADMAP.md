@@ -24,7 +24,24 @@ one passes on real Windows.
    still does the delivering). State-machine logic checked against a Python
    model in test_pic_pit.py (run in CI); still entirely unverified on real
    Windows/WHP, and the IRQ-routing half of this item is unstarted.
-2. i8042 keyboard/mouse controller: games and protected-mode kernels
+2. i8042 keyboard/mouse controller (**drafted**: `i8042_register()`/`i8042_in()`/
+   `i8042_out()` in vmmin.c, ports 60h/64h). Implements the controller
+   protocol correctly (self-test, command-byte and output-port read/write,
+   keyboard/mouse port enable/disable) so guest init code probing it gets
+   sane answers. Does NOT implement the simulated devices' real command sets
+   - every plain data write just gets a generic 0xFA ACK, tagged keyboard or
+   mouse depending on whether 0xD4 primed it. **Does not deliver real
+   keystrokes through this path at all** - the existing host-to-BDA pipeline
+   (kbd_push/kbd_get) is untouched and remains the only way keys reach the
+   guest; a protected-mode guest reading raw scan codes from port 0x60
+   instead of calling the BIOS would get ACKs, never real key data. That's
+   the single biggest gap here, same category as the PIC's unwired interrupt
+   delivery. One real (not stubbed) behavior: the output port's reset bit
+   is wired to the same g_reset flag F11 uses, for the classic "pulse the
+   keyboard controller's reset line" trick. Logic checked against
+   `test_i8042.py` (caught a real bug: the default output-port value had the
+   reset-line bit backwards, which would have reported "reset asserted" at
+   every startup).
 3. CMOS/RTC (**drafted**, same basis as item 1: `cmos_register()`/`cmos_in()`/
    `cmos_out()` in vmmin.c, ports 70h/71h, 128-byte NVRAM, RTC date/time
    fields computed live from the host clock, BCD/binary and 12h/24h modes
