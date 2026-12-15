@@ -47,6 +47,9 @@ optional module added later. Ultimate goal: boot modern Windows and Linux guests
   Python model; doesn't touch vmmin.c, just checks the design is self-consistent
 - `test_cmos.py` - same idea for the CMOS/RTC logic (BCD/binary and
   12h/24h mode switching, checksum math)
+- `Dockerfile` + `web/index.html` - a static status/roadmap page (not part of
+  vmmin itself), deployed separately for human reading; regenerate `web/index.html`
+  by hand when the state it describes changes, it isn't built from the .md files
 - `.github/workflows/linux-tests.yml` - CI for the Linux-side tooling only
 - `.github/workflows/windows-build.yml` - CI that compiles vmmin.c with MSVC
   (compile-only, can't run it; see "Build and run" below)

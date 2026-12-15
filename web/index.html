@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VirtualSlop / vmmin — status</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --panel: #161b22;
+    --border: #30363d;
+    --text: #c9d1d9;
+    --dim: #8b949e;
+    --accent: #58a6ff;
+    --ok: #3fb950;
+    --warn: #d29922;
+    --todo: #6e7681;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    line-height: 1.55;
+  }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+  h1 { font-size: 1.6rem; margin-bottom: 0.2rem; }
+  h2 { font-size: 1.15rem; margin-top: 2.2rem; border-bottom: 1px solid var(--border); padding-bottom: 0.4rem; }
+  .tagline { color: var(--dim); margin-top: 0; }
+  .disclaimer {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--warn);
+    padding: 0.8rem 1rem;
+    border-radius: 6px;
+    font-size: 0.92rem;
+    color: var(--dim);
+    margin: 1.2rem 0 2rem;
+  }
+  table { width: 100%; border-collapse: collapse; margin: 0.8rem 0 1.4rem; font-size: 0.95rem; }
+  th, td { text-align: left; padding: 0.45rem 0.6rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--dim); font-weight: 600; font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.03em; }
+  .status { display: inline-block; padding: 0.1rem 0.55rem; border-radius: 999px; font-size: 0.78rem; font-weight: 600; white-space: nowrap; }
+  .s-ok   { background: rgba(63,185,80,0.15);  color: var(--ok); }
+  .s-warn { background: rgba(210,153,34,0.15); color: var(--warn); }
+  .s-todo { background: rgba(110,118,129,0.15); color: var(--todo); }
+  code { background: rgba(110,118,129,0.15); padding: 0.1rem 0.35rem; border-radius: 4px; font-size: 0.88em; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 1rem 1.2rem;
+    margin-bottom: 1rem;
+  }
+  .card h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+  .card p { margin: 0.3rem 0; color: var(--dim); font-size: 0.92rem; }
+  ul { margin: 0.4rem 0; padding-left: 1.3rem; }
+  li { margin: 0.2rem 0; }
+  footer { margin-top: 3rem; color: var(--dim); font-size: 0.85rem; border-top: 1px solid var(--border); padding-top: 1rem; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <h1>VirtualSlop <span style="color:var(--dim); font-weight: 400;">/ vmmin</span></h1>
+  <p class="tagline">A minimal PC virtual machine monitor for Windows, built on the Windows Hypervisor Platform (WHP).</p>
+
+  <div class="disclaimer">
+    This project is fully created by a clanker (an AI coding agent) and has never been reviewed by a human.
+    Nothing described below has been confirmed to run on real Windows hardware yet &mdash; see "Where things actually
+    stand" below before trusting any of it.
+  </div>
+
+  <h2>Where things actually stand</h2>
+  <div class="card">
+    <h3>Zero lines of <code>vmmin.c</code> have executed on real hardware</h3>
+    <p>
+      The core (~1,300 lines of C) was written against the Windows Hypervisor Platform API from memory, in a
+      Linux sandbox with no Windows SDK available. It has been statically reviewed, syntax-checked against
+      stand-in headers, and partially verified via independent Linux-side harnesses (KVM and a pure-software
+      x86 interpreter) &mdash; but none of that is a substitute for compiling and running it on a real
+      WHP-enabled Windows machine, which has not happened yet. That single step is the actual bottleneck,
+      not missing code.
+    </p>
+  </div>
+
+  <h2>Roadmap</h2>
+  <table>
+    <tr><th>Stage</th><th>What</th><th>Status</th></tr>
+    <tr>
+      <td>0</td>
+      <td>Compile &amp; run <code>bootdemo.img</code> &mdash; prints a banner, echoes keys, ESC halts</td>
+      <td><span class="status s-warn">drafted, unverified</span></td>
+    </tr>
+    <tr>
+      <td>1</td>
+      <td>Real-mode DOS via BIOS calls only &mdash; FreeDOS floppy / HDD / CD</td>
+      <td><span class="status s-warn">code exists, unverified</span></td>
+    </tr>
+    <tr>
+      <td>2</td>
+      <td>Legacy device modules: PIC + PIT + port 61h, i8042, CMOS/RTC, VGA registers, ATA/ATAPI, serial</td>
+      <td><span class="status s-warn">PIC/PIT and CMOS/RTC drafted (register-level only); rest not started</span></td>
+    </tr>
+    <tr>
+      <td>3</td>
+      <td>MMIO dispatch, LAPIC/IOAPIC, real firmware (SeaBIOS), PCI, protected-mode OSes</td>
+      <td><span class="status s-todo">not started</span></td>
+    </tr>
+    <tr>
+      <td>4</td>
+      <td>UEFI (OVMF) + ACPI + PCI config space + virtio-blk/net + GPU framebuffer &mdash; Linux and Windows 10 installers</td>
+      <td><span class="status s-todo">not started</span></td>
+    </tr>
+    <tr>
+      <td>4b</td>
+      <td>Windows 11: TPM 2.0 (embedded <code>ms-tpm-20-ref</code>) + Secure Boot&ndash;enabled OVMF</td>
+      <td><span class="status s-todo">confirmed goal, blocked on Stage 3/4</span></td>
+    </tr>
+  </table>
+
+  <h2>Stage 2 detail: what's actually drafted</h2>
+  <div class="card">
+    <h3>PIC (8259) + PIT (8254) + port 61h</h3>
+    <p>Full ICW1-4 init sequence, OCW1 mask register, OCW2 EOI, OCW3 IRR/ISR read-select for the PIC.
+       All three PIT counters with binary counting (BCD mode accepted but ignored), the latch command,
+       and RL (LSB/MSB/both) modes, backed by the host's high-resolution clock so counter reads reflect
+       real elapsed time. Port 61h's DRAM-refresh toggle bit.</p>
+    <p><strong>Deliberately not wired into interrupt delivery</strong> &mdash; the existing BIOS-driven timer/keyboard
+       path is untouched, so this can't regress the one thing with any test coverage.</p>
+  </div>
+  <div class="card">
+    <h3>CMOS/RTC (ports 70h/71h)</h3>
+    <p>128-byte NVRAM, index/data port pair, live date/time read from the host clock honoring BCD/binary
+       and 12h/24h mode bits, memory-size and equipment bytes mirrored from the same values the BIOS/BDA
+       already computes (one source of truth, not two), checksum over the standard byte range.</p>
+  </div>
+  <div class="card">
+    <h3>Verification without Windows</h3>
+    <p>Every module above is checked by reimplementing its state machine in a small, independent Python
+       model and asserting against it (caught a real bug on first try for the PIT). Separately,
+       <code>vmmin_kvm.c</code> (Linux/KVM) and <code>vmmin_emu.py</code> (pure-software x86 interpreter, no
+       hardware virtualization at all) independently re-verify the BIOS call semantics against
+       <code>bootdemo.img</code>. None of this proves <code>vmmin.c</code> works on WHP &mdash; it proves the
+       underlying logic is internally consistent, which is the most that's checkable without the real thing.</p>
+  </div>
+
+  <h2>Known open risks</h2>
+  <ul>
+    <li>At least one WHP register name was wrong and has been fixed (unverified); a bitfield shift amount
+      used for interrupt vector injection is still unresolved and could silently misdeliver interrupts
+      rather than fail to compile.</li>
+    <li>The mouse callback's calling convention (register- vs. stack-based) is unverified against the real
+      BIOS INT 15h/AX=C207h spec.</li>
+    <li>Everything in Stage 2 is accumulating ahead of Stage 0 passing &mdash; a deliberate choice to keep making
+      progress while waiting for machine access, at the cost of a larger backlog to debug once real testing
+      starts.</li>
+  </ul>
+
+  <footer>
+    Generated from the project's own README/ROADMAP/AGENTS/QUESTIONS notes. Private repo:
+    <code>c0nfund0/VirtualSlop</code>.
+  </footer>
+</div>
+</body>
+</html>
