@@ -459,6 +459,61 @@ static void i8042_register(void)
     bus_add_port(0x64, 0x64, i8042_in, i8042_out, NULL);
 }
 
+/* ---------------------------------------------- 16550 UART, COM1 (3F8h-3FFh)
+ * Stage 2 module. Transmit "just works": a byte written to THR is written
+ * straight to stderr, same idea as the debugcon example at 0xE9, so
+ * anything that logs to a serial console (Linux's console=ttyS0 being the
+ * obvious future case) is visible immediately. Line Status Register always
+ * reports the transmitter ready and empty (THRE/TEMT set) and never reports
+ * received data (DR clear) - there is no real serial cable behind this, so
+ * receive is a permanent no-op rather than a believable fake. No interrupt
+ * is ever raised (IIR always reads "no interrupt pending"), consistent with
+ * every other Stage 2 module so far not touching real interrupt delivery;
+ * IER is stored and readable but nothing acts on it. Baud rate divisor
+ * (DLL/DLM, selected via LCR's DLAB bit) is stored and readable but not
+ * applied to anything - there's no timing to throttle. */
+typedef struct { uint8_t ier, lcr, mcr, scr, dll, dlm; } Uart;
+static Uart com1;
+
+static uint32_t com_in(void *ctx, uint16_t port, int sz)
+{
+    (void)ctx; (void)sz;
+    switch (port - 0x3F8) {
+    case 0: return (com1.lcr & 0x80) ? com1.dll : 0;   /* RBR (DLAB=0): never has data */
+    case 1: return (com1.lcr & 0x80) ? com1.dlm : com1.ier;
+    case 2: return 0x01;       /* IIR: no interrupt pending, ever */
+    case 3: return com1.lcr;
+    case 4: return com1.mcr;
+    case 5: return 0x60;       /* LSR: THRE+TEMT always set, DR always clear */
+    case 6: return 0x00;       /* MSR: no real modem lines */
+    case 7: return com1.scr;
+    default: return 0xFF;
+    }
+}
+static void com_out(void *ctx, uint16_t port, int sz, uint32_t v)
+{
+    (void)ctx; (void)sz;
+    uint8_t val = (uint8_t)v;
+    switch (port - 0x3F8) {
+    case 0:
+        if (com1.lcr & 0x80) { com1.dll = val; return; }
+        fputc((int)val, stderr);   /* THR: "transmit" by echoing to stderr */
+        return;
+    case 1: if (com1.lcr & 0x80) com1.dlm = val; else com1.ier = val; return;
+    case 2: return;   /* FCR: FIFO control, accepted and ignored */
+    case 3: com1.lcr = val; return;
+    case 4: com1.mcr = val; return;
+    case 5: case 6: return;   /* LSR/MSR are read-only on real hardware */
+    case 7: com1.scr = val; return;
+    default: return;
+    }
+}
+static void com1_register(void)
+{
+    memset(&com1, 0, sizeof com1);
+    bus_add_port(0x3F8, 0x3FF, com_in, com_out, NULL);
+}
+
 static void legacy_devices_register(void)
 {
     pic_register(&pic_m, 0x20);
@@ -467,6 +522,7 @@ static void legacy_devices_register(void)
     port61_init();
     cmos_register();
     i8042_register();
+    com1_register();
 }
 
 /* ------------------------------------------------------------- registers */

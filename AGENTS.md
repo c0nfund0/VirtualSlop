@@ -18,13 +18,16 @@ optional module added later. Ultimate goal: boot modern Windows and Linux guests
   Stage 0. See `WHP_VERIFY.md` for the checklist and `QUESTIONS.md` for open
   decisions.
 - Stage 2 has been started ahead of Stage 0 passing (deliberate call, not an
-  oversight): PIC (8259) + PIT (8254) + port 61h, i8042 (60h/64h), and CMOS/RTC
-  (70h/71h) are drafted in `legacy_devices_register()`. All register-level
-  only; none of them deliver real interrupts or (for i8042) real keystrokes
-  yet - the existing BIOS-driven paths are untouched and still do the real
-  work. See ROADMAP.md Stage 2 items 1-3, `test_pic_pit.py`, `test_i8042.py`,
-  `test_cmos.py`. Windows 11 + TPM 2.0 is a confirmed goal (Stage 4b), blocked
-  on Stage 3's MMIO/ACPI work first - see ROADMAP.md for the dependency chain.
+  oversight): PIC (8259) + PIT (8254) + port 61h, i8042 (60h/64h), CMOS/RTC
+  (70h/71h), and the COM1 UART (3F8h-3FFh) are drafted in
+  `legacy_devices_register()`. All register-level only; none deliver real
+  interrupts, and i8042 doesn't deliver real keystrokes either - the existing
+  BIOS-driven paths are untouched and still do the real work. UART transmit
+  is the one exception that's actually functional end to end (writes go to
+  stderr). Remaining Stage 2 item: ATA/ATAPI. See ROADMAP.md Stage 2,
+  `test_pic_pit.py`, `test_i8042.py`, `test_cmos.py`, `test_uart.py`. Windows
+  11 + TPM 2.0 is a confirmed goal (Stage 4b), blocked on Stage 3's MMIO/ACPI
+  work first - see ROADMAP.md for the dependency chain.
 
 ## Working rules
 1. Do the work on a real Windows machine: build, run, fix. Do not claim something works
@@ -50,6 +53,8 @@ optional module added later. Ultimate goal: boot modern Windows and Linux guests
   12h/24h mode switching, checksum math)
 - `test_i8042.py` - same idea for the i8042 controller logic (self-test,
   command-byte/output-port sequencing, keyboard-vs-mouse ACK tagging)
+- `test_uart.py` - same idea for the COM1 UART logic (DLAB-dependent register
+  addressing, LSR, SCR/MCR readback)
 - `Dockerfile` + `web/index.html` - a static status/roadmap page (not part of
   vmmin itself), deployed separately for human reading; regenerate `web/index.html`
   by hand when the state it describes changes, it isn't built from the .md files

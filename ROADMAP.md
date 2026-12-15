@@ -51,8 +51,18 @@ one passes on real Windows.
    in CI. Entirely unverified on real hardware); VGA register set (CRTC
    cursor, 3DA retrace, DAC ports) still unstarted
 4. ATA/ATAPI primary channel (PIO) for hard disk and CD; needs string I/O and
-   probably WinHvEmulation for 32-bit paging guests
-5. Serial port (debug)
+   probably WinHvEmulation for 32-bit paging guests - still unstarted, the
+   one real piece of this stage left that's genuinely useful before Stage 3
+5. Serial port (**drafted**: `com1_register()`/`com_in()`/`com_out()` in
+   vmmin.c, COM1 at 3F8h-3FFh, 16550-compatible register set). Transmit
+   actually works end to end - a byte written to THR goes straight to
+   stderr, same idea as the existing debugcon example at port 0xE9 - so
+   this is ready to catch `console=ttyS0`-style kernel log output once
+   there's a protected-mode guest to produce any. Receive is a permanent
+   no-op (LSR always reports "no data waiting") rather than a believable
+   fake, since there's no real serial input source to back it. No interrupt
+   is ever raised, same as every other module this stage. Logic checked
+   against `test_uart.py`.
 
 ## Stage 3 - platform for protected-mode OSes
 - MMIO dispatch with WinHvEmulation; `bus_add_mmio`
