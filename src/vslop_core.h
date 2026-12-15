@@ -1386,6 +1386,8 @@ static int disk_open(Disk *d, const char *path, int rw, uint32_t ssz)
     if (!host_open(&d->h, path, rw, &d->ro)) return 0;
     d->ssz = ssz;
     if (!vdi_open(d, path)) d->nsec = host_size(d->h) / ssz;
+    if (!d->nsec) fprintf(stderr, "vslop: warning: %s is empty (smaller than one %u-byte sector); the guest sees a 0-byte disk\n", path, ssz);
+    if (d->ro && rw) fprintf(stderr, "vslop: warning: %s opened read-only (in use, or no write permission)\n", path);
     d->present = 1;
     return 1;
 }

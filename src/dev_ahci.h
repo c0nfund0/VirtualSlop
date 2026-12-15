@@ -61,6 +61,19 @@ static struct {
     size_t bufsz;
 } ahci;
 
+/* VSLOP_DEBUG=ahci: one line per command (first 2000), for guests whose
+ * driver disagrees with the device model */
+static int ahci_dbg(void)
+{
+    static int on = -1, left = 2000;
+    if (on < 0) {
+        const char *e = getenv("VSLOP_DEBUG");
+        on = e && strstr(e, "ahci");
+        if (on) setvbuf(stderr, NULL, _IONBF, 0);
+    }
+    return on && left > 0 && left--;
+}
+
 /* Guest RAM at a guest-physical address (low or above 4 GB), or NULL. */
 static uint8_t *ahci_mem(uint64_t a, uint64_t n)
 {
@@ -253,6 +266,8 @@ static int ahci_ncq(AhciPort *p, int slot, const uint8_t *fis, const uint8_t *t,
     int64_t m = -1;
     if (lba + cnt <= d->disk->nsec && !(wr && d->disk->ro)) m = ahci_disk_xfer(t, prdtl, d->disk, lba, cnt, wr);
     if (m < 0) {
+        if (ahci_dbg()) fprintf(stderr, "ahci: port %d NCQ %s lba %llX count %u FAILED (prdtl %d)\n", (int)(p - ahci.p),
+                                wr ? "write" : "read", (unsigned long long)lba, (unsigned)cnt, prdtl);
         d->status = ATA_IDLE | ATA_ERR; d->err = (wr && d->disk->ro) ? 0x04 : 0x10;
         ahci_d2h(p);
         p->is |= PIS_TFES;
@@ -260,6 +275,8 @@ static int ahci_ncq(AhciPort *p, int slot, const uint8_t *fis, const uint8_t *t,
     }
     uint32_t bc = (uint32_t)m;
     memcpy(hdr + 4, &bc, 4);
+    if (ahci_dbg()) fprintf(stderr, "ahci: port %d NCQ %s tag %u lba %llX count %u -> %u bytes\n", (int)(p - ahci.p),
+                            wr ? "write" : "read", (unsigned)tag, (unsigned long long)lba, (unsigned)cnt, (unsigned)bc);
     d->status = ATA_IDLE; d->err = 0;
     ahci_sdb(p, 1u << tag);
     return 1;
@@ -323,6 +340,16 @@ static int ahci_exec(AhciPort *p, int slot)
         if (m < 0) ata_abort(c, 0x04); else ata_done(c, 0);
     }
     c->xfer = X_NONE;
+    if (ahci_dbg()) {
+        fprintf(stderr, "ahci: port %d cmd %02X feat %02X lba %02X%02X%02X%02X%02X%02X count %02X%02X dev %02X prdtl %d"
+                " -> %lld bytes, status %02X error %02X%s", (int)(p - ahci.p), cmd, fis[3], fis[10], fis[9], fis[8],
+                fis[6], fis[5], fis[4], fis[13], fis[12], fis[7], prdtl, (long long)m, d->status, d->err,
+                d->atapi ? " (ATAPI)" : "");
+        if (d->atapi && cmd == 0xA0)
+            fprintf(stderr, " packet %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X", t[0x40], t[0x41], t[0x42],
+                    t[0x43], t[0x44], t[0x45], t[0x46], t[0x47], t[0x48], t[0x49]);
+        fprintf(stderr, "\n");
+    }
     if (m > 0) { uint32_t bc = (uint32_t)m; memcpy(h + 4, &bc, 4); }
     if (pio && m > 0) ahci_pio_setup(p, (uint32_t)m, to_host);
     ahci_d2h(p);

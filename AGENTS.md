@@ -93,7 +93,10 @@ Run on Windows + WHP (owner-run, 2026-12-15/16):
   goes to the guest). `VSLOP_DEBUG=stat` prints where CPU 0 is every 2 s and,
   when the guest goes quiet with interrupts off, dumps code, registers and
   any Windows bug check frames (KeBugCheckEx code and parameters).
-  Setup's devices without drivers: the e1000e and the std-VGA.
+  Setup's devices without drivers: the e1000e and the std-VGA. Windows saw a
+  0-byte disk because `-create` silently made a 0-byte file (NTFS reserves the
+  whole size; not enough free space); `-create` now makes a sparse file and
+  checks each step. `VSLOP_DEBUG=ahci` traces SATA commands.
 Earlier single sessions:
 - `bootdemo.img` and the FreeDOS 1.4 floppy (`144m/x86BOOT.img`, to the
   prompt) boot; F11 and F12 work. Built with the MinGW cross-compiler.

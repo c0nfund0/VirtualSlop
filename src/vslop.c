@@ -21,6 +21,7 @@
 #include <iphlpapi.h>
 #include <icmpapi.h>
 #include <windows.h>
+#include <winioctl.h>
 #include <mmsystem.h>   /* timeBeginPeriod; excluded by WIN32_LEAN_AND_MEAN */
 #include <WinHvPlatform.h>
 #include <WinHvEmulation.h>
@@ -1547,11 +1548,27 @@ int main(int argc, char **argv)
     int ram_given = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-create") && i + 2 < argc) {
-            HANDLE h = CreateFileA(argv[i + 1], GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
-            if (h == INVALID_HANDLE_VALUE) die("cannot create %s (exists?)", argv[i + 1]);
-            LARGE_INTEGER sz; sz.QuadPart = (LONGLONG)atoi(argv[i + 2]) * 1024 * 1024;
-            SetFilePointerEx(h, sz, NULL, FILE_BEGIN); SetEndOfFile(h); CloseHandle(h);
-            printf("created %s (%s MB)\n", argv[i + 1], argv[i + 2]);
+            /* A sparse file: it takes host disk space only as the guest
+             * writes. Without it NTFS reserves the whole size at once, and
+             * SetEndOfFile failed - unchecked - on a drive with less free
+             * space, leaving a 0-byte image (owner, 2026-12-16). */
+            long long mb = _atoi64(argv[i + 2]);
+            if (mb <= 0) die("-create: size in MB must be a positive number, not \"%s\"", argv[i + 2]);
+            HANDLE h = CreateFileA(argv[i + 1], GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (h == INVALID_HANDLE_VALUE) die("cannot create %s (error %lu; does it exist already?)", argv[i + 1], GetLastError());
+            DWORD ret = 0;
+            int sparse = DeviceIoControl(h, FSCTL_SET_SPARSE, NULL, 0, NULL, 0, &ret, NULL) != 0;
+            LARGE_INTEGER sz; sz.QuadPart = (LONGLONG)mb * 1024 * 1024;
+            if (!SetFilePointerEx(h, sz, NULL, FILE_BEGIN) || !SetEndOfFile(h)) {
+                DWORD e = GetLastError();
+                CloseHandle(h);
+                DeleteFileA(argv[i + 1]);
+                die("cannot make %s %lld MB (error %lu%s)", argv[i + 1], mb, e,
+                    e == ERROR_DISK_FULL ? ": not enough free space on the drive" : "");
+            }
+            CloseHandle(h);
+            printf("created %s (%lld MB%s)\n", argv[i + 1], mb,
+                   sparse ? ", sparse: it uses host disk space only as the guest writes" : "");
             return 0;
         }
         else if (!strcmp(argv[i], "-m") && i + 1 < argc) { ram_set_mb(_strtoui64(argv[++i], NULL, 10)); ram_given = 1; }
