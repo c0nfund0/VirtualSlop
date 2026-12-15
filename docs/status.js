@@ -1,6 +1,6 @@
 /*
  * ===========================================================================
- *  VirtualSlop / vmmin - PROJECT STATUS DATA
+ *  VirtualSlop / vslop - PROJECT STATUS DATA
  *  This is the ONLY file to edit when the project's state changes.
  *  index.html, progress.html and how-it-works.html all render from it.
  * ===========================================================================
@@ -31,7 +31,7 @@
  *  that has not actually been run. "drafted" is the honest word for code that
  *  exists but has only been read, syntax-checked or modelled.
  */
-window.VMMIN_STATUS = {
+window.VSLOP_STATUS = {
 
   lastUpdated: "2026-12-15",
 
@@ -53,10 +53,10 @@ window.VMMIN_STATUS = {
   /* ---- the one-paragraph truth, shown at the top of the Overview page ---- */
   headline: {
     status: "in-progress",
-    title: "vmmin runs on Windows: the test image and FreeDOS both boot.",
-    detail: "The machine itself - built-in BIOS, device modules, boot logic (`vmmin_core.h`) - is shared with a Linux/KVM build, and that build boots the test image. On 2026-12-15 the project owner ran `vmmin.exe` on a Windows machine with the Hypervisor Platform enabled and reported that `bootdemo.img` and FreeDOS both boot, behaving as they do under Linux/KVM. That is one manual session, reported in a sentence: hard disk and ISO boot, the mouse inside a guest and graphics mode have not been tried, and everything past real-mode DOS is still unwritten.",
-    currentStage: "1",
-    nextStep: "Run the benchmark image (`bench/vslbench.img`) under vmmin and VirtualBox on the same machine; then boot FreeDOS from a hard disk image and from an ISO."
+    title: "vslop boots FreeDOS on Windows, and Linux on its KVM build.",
+    detail: "On Windows with the Hypervisor Platform enabled, the project owner has booted the test image and FreeDOS and run the benchmark (manual sessions, 2026-12-15). The machine itself - built-in BIOS, devices, boot logic - is shared with a Linux/KVM build, where a stock Linux kernel now also boots to a shell on a serial console. That Linux path has not been run on Windows yet. Still missing: a disk or network for Linux guests, booting DOS from hard disk or ISO, and everything a Windows guest needs.",
+    currentStage: "L",
+    nextStep: "Run the direct Linux boot (`vslop -kernel`) on Windows: it works on Linux/KVM and its Windows side has never run. Then a disk for Linux guests, and FreeDOS from hard disk and ISO."
   },
 
   /* ---- "what has actually been run" ---------------------------------------
@@ -67,84 +67,112 @@ window.VMMIN_STATUS = {
   evidence: [
     {
       id: "win-compile", target: true,
-      what: "Compile `vmmin.c` with MSVC and the Windows SDK",
+      what: "Compile `src/vslop.c` with MSVC and the Windows SDK",
       where: "Windows CI runner",
-      status: "unknown", date: "",
-      note: "The compile-only CI workflow passed for the last pushed commit (`551dd61`, the old single-file `vmmin.c`). The current tree (split into `vmmin_core.h` + platform layers) has not been pushed, so MSVC has not compiled it yet; it does compile with MinGW-w64, see below."
+      status: "passed", date: "2026-12-15",
+      note: "The CI workflow built the program with MSVC for the last pushed commit (`eca19b1`). Work since then - Linux direct boot, the rename to vslop, the move to `src/` - has been cross-compiled with MinGW-w64 only until it is pushed."
     },
     {
       id: "win-run", target: true,
-      what: "Run `vmmin.exe` at all",
+      what: "Run `vslop.exe` at all",
       where: "Windows + WHP",
       status: "passed", date: "2026-12-15",
       note: "Reported by the project owner after enabling the Windows Hypervisor Platform feature. Before that, the program stopped at its own startup check with 'Windows Hypervisor Platform is not available', as designed. Hosted CI runners cannot do this, so it stays a manual check."
     },
     {
       id: "win-stage0", target: true,
-      what: "Stage 0 acceptance test: `vmmin -fda bootdemo.img`",
+      what: "Stage 0 acceptance test: `vslop -fda tests/bootdemo.img`",
       where: "Windows + WHP",
       status: "passed", date: "2026-12-15",
       note: "Owner-reported, using the MinGW cross-build: the boot demo came up and worked the same way as under Linux, and F11 (reset) and F12 (release mouse) work. Closing the window cleanly was not reported on."
     },
     {
       id: "win-freedos", target: true,
-      what: "FreeDOS boots under `vmmin.exe`",
+      what: "FreeDOS boots under `vslop.exe`",
       where: "Windows + WHP",
       status: "passed", date: "2026-12-15",
       note: "Owner-reported: the FreeDOS 1.4 floppy edition (`144m/x86BOOT.img`) boots; language chosen from the menu, 'No' at the install question, down to the prompt. Commands run at the prompt were not reported."
     },
     {
+      id: "win-fastpath", target: true,
+      what: "BIOS fast path on Windows (`src/bios_fast.S`)",
+      where: "Windows + WHP",
+      status: "passed", date: "2026-12-15",
+      note: "Owner-reported, with console output: the benchmark's BIOS key-poll rate rose from 310 thousand to 10.2 million calls per second, the other seven tests stayed within 3%, and the boot demo and FreeDOS still boot and take typing normally."
+    },
+    {
+      id: "win-bench", target: true,
+      what: "Benchmark image under vslop and under VirtualBox",
+      where: "Windows + WHP, same machine",
+      status: "passed", date: "2026-12-15",
+      note: "Owner-run, screenshots in `bench/results/`. With the Windows hypervisor on, VirtualBox interpreted guest code about 200 times slower than vslop ran it until the guest enabled the A20 line, and matched vslop on raw CPU speed after that. Single runs; see `bench/README.md`."
+    },
+    {
       id: "lin-mingw", target: false,
-      what: "Cross-compile and link `vmmin.c` with MinGW-w64 (its own WHP headers)",
+      what: "Cross-compile and link `src/vslop.c` with MinGW-w64 (its own WHP headers)",
       where: "Linux, cross build",
       status: "passed", date: "2026-12-15",
       note: "Builds a Windows x64 executable with no warnings at `-Wall`. Shows the WHP names and types match the MinGW-w64 headers. The resulting program was not run."
     },
     {
       id: "lin-emu", target: false,
-      what: "`bootdemo.img` under `vmmin_emu.py` (pure-software Python interpreter)",
+      what: "`bootdemo.img` under `tools/vslop_emu.py` (pure-software Python interpreter)",
       where: "Linux, no virtualization",
       status: "passed", date: "2026-12-15",
       note: "Prints the banner, echoes scripted keys A B C, halts on ESC. Exercises the boot sector against a Python re-implementation of INT 10h/16h - none of the project's C code."
     },
     {
       id: "lin-kvm", target: false,
-      what: "`bootdemo.img` under `vmmin_kvm` (the shared core on Linux/KVM)",
+      what: "`bootdemo.img` under vslop on Linux/KVM (the shared core on Linux/KVM)",
       where: "Linux + KVM",
       status: "passed", date: "2026-12-15",
-      note: "`vmmin_kvm -fda bootdemo.img -keys 'ABC\\e' -expect 'vmmin test OK'`: banner printed, keys echoed, exit status 0. This runs the same `vmmin_core.h` the Windows build uses (BIOS, boot logic, interrupt queue), on real hardware virtualization. It does not run the WHP run loop, the window or the input code in `vmmin.c`."
+      note: "`vslop -fda tests/bootdemo.img -keys 'ABC\\e' -expect 'vslop test OK'`: banner printed, keys echoed, exit status 0. This runs the same `src/vslop_core.h` the Windows build uses (BIOS, boot logic, interrupt queue), on real hardware virtualization. It does not run the WHP run loop, the window or the input code in `src/vslop.c`."
+    },
+    {
+      id: "lin-linux", target: false,
+      what: "Linux kernel to a shell under `vslop -kernel`",
+      where: "Linux + KVM",
+      status: "passed", date: "2026-12-15",
+      note: "`tests/test_linux_boot.sh`: Alpine Linux's 6.6 \"virt\" kernel, loaded directly with a BusyBox initramfs, boots to a shell on the serial console, runs a typed command, shows timer and serial interrupts arriving through the PIC, and powers off. No BIOS, disk, network or display is involved. The kernel's CPU-clock calibration against the PIT is rejected on some runs on the development machine, which is itself a virtual machine; the kernel then uses a coarser clock."
+    },
+    {
+      id: "win-linux", target: true,
+      what: "Linux kernel to a shell under `vslop.exe -kernel`",
+      where: "Windows + WHP",
+      status: "not-run", date: "",
+      note: "The Windows side of the same feature (protected-mode entry, CPUID filtering, HLT handling, console input) is written and compiles. Never run."
     },
     {
       id: "lin-freedos", target: false,
-      what: "FreeDOS 1.3 boot floppy under `vmmin_kvm`",
+      what: "FreeDOS 1.3 boot floppy under vslop on Linux/KVM",
       where: "Linux + KVM",
       status: "passed", date: "2026-12-15",
-      note: "The official FreeDOS 1.3 Floppy Edition boot disk (`144m/x86BOOT.img`) boots on vmmin's built-in BIOS to the installer prompt and then to `A:\\>`; `ver`, `dir` and `mem` run. First real operating system this code has booted. Same shared core as Windows; still nothing run on WHP. Two oddities are listed under open issues."
+      note: "The official FreeDOS 1.3 Floppy Edition boot disk (`144m/x86BOOT.img`) boots on vslop's built-in BIOS to the installer prompt and then to `A:\\>`; `ver`, `dir` and `mem` run. First real operating system this code has booted. Same shared core as Windows; still nothing run on WHP. Two oddities are listed under open issues."
     },
     {
       id: "lin-model-pic", target: false,
-      what: "`test_pic_pit.py` - PIC/PIT state-machine model",
+      what: "`tests/test_pic_pit.py` - PIC/PIT state-machine model",
       where: "Linux, Python",
       status: "passed", date: "2026-12-15",
       note: "Checks a Python re-implementation of the logic. It does not execute the project's C code."
     },
     {
       id: "lin-model-cmos", target: false,
-      what: "`test_cmos.py` - CMOS/RTC model",
+      what: "`tests/test_cmos.py` - CMOS/RTC model",
       where: "Linux, Python",
       status: "passed", date: "2026-12-15",
       note: "Python model only (BCD/binary, 12h/24h, checksum range)."
     },
     {
       id: "lin-model-i8042", target: false,
-      what: "`test_i8042.py` - i8042 controller model",
+      what: "`tests/test_i8042.py` - i8042 controller model",
       where: "Linux, Python",
       status: "passed", date: "2026-12-15",
       note: "Python model only (self-test, command byte, output port, keyboard/mouse ACK tagging)."
     },
     {
       id: "lin-model-uart", target: false,
-      what: "`test_uart.py` - COM1 UART model",
+      what: "`tests/test_uart.py` - COM1 UART model",
       where: "Linux, Python",
       status: "passed", date: "2026-12-15",
       note: "Python model only (DLAB register addressing, LSR, SCR/MCR readback)."
@@ -160,12 +188,12 @@ window.VMMIN_STATUS = {
     {
       id: "0", title: "Get the draft running",
       status: "in-progress",
-      summary: "Compile `vmmin.c` on Windows, fix the API name and type errors, and get the boot demo on screen.",
+      summary: "Compile `src/vslop.c` on Windows, fix the API name and type errors, and get the boot demo on screen.",
       note: "The boot demo runs on Windows and F11 reset works (owner-reported, 2026-12-15). Only a clean exit on closing the window is unconfirmed.",
       items: [
         { id: "0.compile", title: "Compile with MSVC or MinGW; fix API name and type errors",
-          status: "in-progress",
-          note: "Cross-compiles and links cleanly with MinGW-w64 on Linux (2026-12-15). The MSVC build in CI has not been confirmed here." },
+          status: "done",
+          note: "Builds with MSVC in CI and with MinGW-w64; the MinGW build is the one that has been run on Windows." },
         { id: "0.whp-regname", title: "WHP_VERIFY item 1: deliverability-notifications register name",
           status: "done",
           note: "The code now uses `WHvX64RegisterDeliverabilityNotifications`, the only spelling in the MinGW-w64 header, and compiles against it. Interrupt-window requests are part of every keyboard wait, so the Windows run exercised it." },
@@ -174,10 +202,10 @@ window.VMMIN_STATUS = {
           note: "Code uses `vec << 16`. The MinGW-w64 `winhvplatformdefs.h` puts `InterruptionVector` after 16 bits of flags, which agrees. Keys and timer ticks reaching the guest in the Windows run confirm vectors are delivered correctly." },
         { id: "0.halt-rip", title: "Confirm where RIP points after a Halt exit",
           status: "drafted",
-          note: "A workaround for the BIOS wait loop is in place; the underlying WHP behaviour is unverified." }
+          note: "The BIOS wait loop's workaround works on Windows (keyboard waits behave). Which of the two WHP does is still not known, and the separate workaround for a Linux guest's idle loop has not run." }
       ],
       tests: [
-        { text: "`vmmin -fda bootdemo.img` shows \"vmmin test OK\", echoes typed keys, ESC halts",
+        { text: "`vslop -fda tests/bootdemo.img` shows \"vslop test OK\", echoes typed keys, ESC halts",
           status: "passed",
           note: "Owner-reported on Windows + WHP, 2026-12-15: worked the same way as under Linux/KVM." },
         { text: "F11 resets; closing the window exits cleanly",
@@ -213,23 +241,43 @@ window.VMMIN_STATUS = {
       id: "2", title: "Legacy device modules",
       status: "in-progress",
       summary: "Emulate the classic PC chipset as optional modules that register I/O port ranges with `bus_add_port()`.",
-      note: "Started ahead of Stage 0 passing - a deliberate decision, at the cost of a backlog of code that has never run. Four modules are drafted at register level only: guests can program them and read back sane values, but none raises a real interrupt. They are part of the shared core and are registered in the KVM build too, though the boot demo never touches their ports. ROADMAP.md lists no stage-level acceptance test beyond \"programs that read the timer directly\".",
+      note: "Started early, on purpose. The interrupt controller, timer, clock and serial port now work for a directly booted Linux kernel on Linux/KVM (see Stage L); on Windows only serial output has been seen working. The keyboard controller delivers no real keys, and there is no disk controller or VGA register set yet.",
       items: [
         { id: "2.pic", title: "PIC (8259) + PIT (8254) + port 61h", status: "drafted",
-          note: "Register-level only. PIT counters follow the host clock. Not wired into interrupt delivery: `irq_vec()`/`inject()` do not consult it, and the IRQ-routing half of this item is unstarted. Logic checked against a Python model (`test_pic_pit.py`)." },
+          note: "Delivers real interrupts for a directly booted Linux kernel (seen working on Linux/KVM, 2026-12-15: timer on IRQ0, serial on IRQ4, the kernel times the CPU against counter 2). Guests on the built-in BIOS still get interrupts from the older fixed-vector path, not from the PIC. Not yet run on Windows. Logic also checked against a Python model (`tests/test_pic_pit.py`)." },
         { id: "2.i8042", title: "i8042 keyboard/mouse controller (ports 60h/64h)", status: "drafted",
-          note: "Controller protocol only (self-test, command byte, output port). Does not deliver real keystrokes - a guest reading scan codes from port 60h gets ACKs, never key data. The reset-line bit is wired to the existing reset flag. Model: `test_i8042.py`." },
+          note: "Linux probes it without complaint and its reset pulse resets the machine. Controller protocol only (self-test, command byte, output port). Does not deliver real keystrokes - a guest reading scan codes from port 60h gets ACKs, never key data. The reset-line bit is wired to the existing reset flag. Model: `tests/test_i8042.py`." },
         { id: "2.cmos", title: "CMOS/RTC (ports 70h/71h)", status: "drafted",
-          note: "128-byte NVRAM; date and time read live from the host clock; BCD/binary and 12h/24h honoured; memory-size bytes mirror the BIOS data area. Model: `test_cmos.py`." },
+          note: "A Linux guest sets its clock from it (Linux/KVM), two hours off because it reports local time where Linux expects UTC. 128-byte NVRAM; date and time read live from the host clock; BCD/binary and 12h/24h honoured; memory-size bytes mirror the BIOS data area. Model: `tests/test_cmos.py`." },
         { id: "2.vga", title: "VGA register set (CRTC cursor, 3DAh retrace, DAC ports)", status: "not-started",
           note: "Today the display is driven only through INT 10h and direct writes to video memory." },
         { id: "2.ata", title: "ATA/ATAPI primary channel (PIO) for hard disk and CD", status: "not-started",
           note: "The largest remaining piece of this stage. Needs string I/O, and probably instruction emulation for 32-bit guests with paging." },
         { id: "2.uart", title: "16550 UART, COM1 (ports 3F8h-3FFh)", status: "drafted",
-          note: "Transmit is written end to end: bytes written to the transmit register go to the host's stderr. Receive is a permanent no-op; no interrupt is ever raised. Model: `test_uart.py`." }
+          note: "Works both ways on Linux/KVM (2026-12-15): it is the console of a directly booted Linux kernel, with receive and transmit interrupts. Transmit also seen working on Windows (benchmark output). Receive and interrupts not yet run on Windows. Model: `tests/test_uart.py`." }
       ],
       tests: [
         { text: "Programs that read the timer directly get correct values", status: "not-run", note: "" }
+      ]
+    },
+    {
+      id: "L", title: "Linux by direct kernel boot",
+      status: "in-progress",
+      summary: "The shortest route to a real protected-mode operating system: load a Linux kernel directly (`-kernel`), with no BIOS, boot loader or disk, and give it a serial console.",
+      note: "Taken ahead of Stage 3 on purpose. It passes on Linux/KVM; the Windows side is written and compiles but has never run. The guest sees a deliberately tiny machine - one CPU, PIC, PIT, CMOS clock, one serial port - so its root filesystem has to be an initrd.",
+      items: [
+        { id: "L.loader", title: "Kernel loader: image, initrd, command line, memory map (Linux 32-bit boot protocol)", status: "drafted",
+          note: "Works on Linux/KVM with Alpine's 6.6 kernel. On Windows, starting the CPU in protected mode has not run." },
+        { id: "L.irq", title: "PIC and PIT deliver real interrupts", status: "drafted",
+          note: "Works on Linux/KVM: the kernel runs tickless on PIT interrupts and can time the CPU against the PIT. Not run on Windows." },
+        { id: "L.serial", title: "Serial console in both directions; the host terminal is the console", status: "drafted",
+          note: "Works on Linux/KVM, interactively and scripted. Console input on Windows has not run." },
+        { id: "L.cpuid", title: "Hide hardware the machine lacks (local APIC, the host hypervisor's guest interface)", status: "drafted",
+          note: "Works on Linux/KVM. The Windows version uses CPUID exits and has not run." }
+      ],
+      tests: [
+        { text: "A distribution kernel boots to a shell on the serial console, accepts typed commands, powers off", status: "in-progress",
+          note: "Passes on Linux/KVM (`tests/test_linux_boot.sh`). Not run on Windows." }
       ]
     },
     {
@@ -274,7 +322,7 @@ window.VMMIN_STATUS = {
       id: "4b", title: "Windows 11 (TPM 2.0 + Secure Boot)",
       status: "blocked",
       summary: "Windows 11 setup additionally requires a TPM 2.0 device and Secure Boot. A confirmed goal, and real new work rather than a flag to flip.",
-      note: "Blocked on Stage 3 (MMIO dispatch) and Stage 4 (ACPI). WHP does not expose Hyper-V's own virtual TPM, so vmmin needs its own software TPM.",
+      note: "Blocked on Stage 3 (MMIO dispatch) and Stage 4 (ACPI). WHP does not expose Hyper-V's own virtual TPM, so vslop needs its own software TPM.",
       items: [
         { id: "4b.prereq", title: "Prerequisite: Stage 3 MMIO dispatch and Stage 4 ACPI tables working", status: "blocked",
           note: "A TPM 2.0 device is MMIO-only and is discovered through ACPI." },
@@ -306,21 +354,27 @@ window.VMMIN_STATUS = {
 
   /* ---- open issues and known risks ---------------------------------------- */
   issues: [
-    { title: "FreeDOS FDISK refuses to partition a vmmin hard disk",
+    { title: "FreeDOS FDISK refuses to partition a vslop hard disk",
       status: "open", source: "KVM run, 2026-12-15",
-      note: "`fdisk /auto 1` on a blank 64 MB image stops with 'The FLAG_SECTOR value in the fdisk.ini file is out of range'. The INT 13h geometry answers look correct in the BIOS trace (130 cylinders, 16 heads, 63 sectors). Not yet compared against the same floppy under QEMU, so it is unknown whether this is a vmmin BIOS problem or that disk's fdisk.ini." },
+      note: "`fdisk /auto 1` on a blank 64 MB image stops with 'The FLAG_SECTOR value in the fdisk.ini file is out of range'. The INT 13h geometry answers look correct in the BIOS trace (130 cylinders, 16 heads, 63 sectors). Not yet compared against the same floppy under QEMU, so it is unknown whether this is a vslop BIOS problem or that disk's fdisk.ini." },
     { title: "FreeDOS MEM reports 128K conventional memory",
       status: "open", source: "KVM run, 2026-12-15",
-      note: "QEMU with the same floppy reports 639K. Programs still get the full 500K, and MEM 1.12's changelog describes a similar misreport on 'some machines' fixed by a rebuild, so this looks like a MEM 1.11 quirk - but what about vmmin's BIOS triggers it was not found. It is not the BDA memory word, INT 12h, the E820 map or the RAM size." },
+      note: "QEMU with the same floppy reports 639K. Programs still get the full 500K, and MEM 1.12's changelog describes a similar misreport on 'some machines' fixed by a rebuild, so this looks like a MEM 1.11 quirk - but what about vslop's BIOS triggers it was not found. It is not the BDA memory word, INT 12h, the E820 map or the RAM size." },
     { title: "No session on a real Windows + WHP machine yet",
       status: "resolved", source: "QUESTIONS.md 1",
-      note: "The owner has a Windows machine with the Hypervisor Platform enabled and ran vmmin on it on 2026-12-15. Testing there is manual: results reach the project as reports, not as CI." },
+      note: "The owner has a Windows machine with the Hypervisor Platform enabled and ran vslop on it on 2026-12-15. Testing there is manual: results reach the project as reports, not as CI." },
+    { title: "Linux guest: CPU clock calibration sometimes rejected",
+      status: "open", source: "KVM runs, 2026-12-15",
+      note: "The kernel times the CPU against the PIT and discards the result if any one poll was delayed. On the development machine, itself a virtual machine, that happens on roughly one boot in three; the kernel then uses a coarser clock and still works. Expected to be rarer on Windows, where exits are faster, but not measured." },
+    { title: "Linux guest clock is off by the host's UTC offset",
+      status: "open", source: "QUESTIONS.md 9",
+      note: "The CMOS clock reports local time, which DOS and Windows expect; Linux assumes UTC." },
     { title: "Interrupt vector bit position in `WHV_X64_PENDING_INTERRUPTION_REGISTER`",
-      status: "open", source: "WHP_VERIFY.md 2",
-      note: "`hv_intr_inject()` uses `vec << 16`, which matches the bitfield layout in the MinGW-w64 header. Left open until interrupts have actually been delivered on WHP: if it were wrong it would fail silently, delivering the wrong vector with no compiler diagnostic." },
+      status: "resolved", source: "WHP_VERIFY.md 2",
+      note: "`hv_intr_inject()` uses `vec << 16`, which matches the bitfield layout in the MinGW-w64 header. Keys and timer ticks reach the guest on Windows, so it is right. Had it been wrong: if it were wrong it would fail silently, delivering the wrong vector with no compiler diagnostic." },
     { title: "Deliverability-notifications register name",
-      status: "open", source: "WHP_VERIFY.md 1",
-      note: "Now spelled `WHvX64RegisterDeliverabilityNotifications`, which compiles against MinGW-w64. Close this once the MSVC build is confirmed as well." },
+      status: "resolved", source: "WHP_VERIFY.md 1",
+      note: "Now spelled `WHvX64RegisterDeliverabilityNotifications`, which compiles against MinGW-w64. The MSVC build in CI accepts it too." },
     { title: "RIP after a Halt exit",
       status: "open", source: "ARCHITECTURE.md",
       note: "It is not known whether WHP reports RIP at or after the HLT. The Halt case has a workaround that covers the BIOS wait loop only." },

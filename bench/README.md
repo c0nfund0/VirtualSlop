@@ -2,15 +2,15 @@
 
 `build/vslbench.img` (made by `make`) is a bootable 1.44 MB floppy image that runs eight short tests
 and prints a table. It uses only standard PC BIOS services, so the same image
-runs under vmmin, VirtualBox, QEMU or real hardware. Purpose: put numbers on
-vmmin versus VirtualBox when the Windows hypervisor is enabled (VirtualBox's
+runs under vslop, VirtualBox, QEMU or real hardware. Purpose: put numbers on
+vslop versus VirtualBox when the Windows hypervisor is enabled (VirtualBox's
 slow "turtle" mode).
 
 ## Running it
 
-vmmin (Windows):
+vslop (Windows):
 
-    vmmin -fda vslbench.img
+    vslop -fda vslbench.img
 
 VirtualBox: create a VM (type "Other", "DOS" is fine; 32 MB RAM), add a
 floppy controller under Storage, attach `vslbench.img` to it, put Floppy first
@@ -19,8 +19,8 @@ icon in the VM window's status bar confirms VirtualBox is running on top of
 the Windows hypervisor.
 
 Results stay on screen. They are also written to COM1 if one exists: in
-VirtualBox enable Serial Port 1 as "Raw File"; vmmin prints COM1 on stderr,
-so `vmmin -fda vslbench.img 2> result.txt` captures the table.
+VirtualBox enable Serial Port 1 as "Raw File"; vslop prints COM1 on stderr,
+so `vslop -fda vslbench.img 2> result.txt` captures the table.
 
 ## What each test means
 
@@ -45,12 +45,12 @@ A full run takes about 35 seconds.
 ## Results: version 2, 2026-12-15
 
 Same Windows machine, Windows hypervisor enabled, VirtualBox in turtle mode.
-One run each; clocks agreed within 5 ms (vmmin) and 13 ms (VirtualBox).
-Screenshots: `results/vmmin-v2.png`, `results/virtualbox-v2.png`. vmmin has no A20 gate (always on), so its two passes are the
+One run each; clocks agreed within 5 ms (vslop) and 13 ms (VirtualBox).
+Screenshots: `results/vslop-v2.png`, `results/virtualbox-v2.png`. vslop has no A20 gate (always on), so its two passes are the
 same thing twice; they differ by under 1%, which is the run-to-run noise.
 VirtualBox booted with A20 off.
 
-| test   | unit     |     vmmin | VirtualBox, as booted (A20 off) | VirtualBox, A20 on |
+| test   | unit     |     vslop | VirtualBox, as booted (A20 off) | VirtualBox, A20 on |
 |--------|----------|----------:|--------------------------------:|-------------------:|
 | cpu    | k-iter/s |   703,632 |                           3,538 |            705,876 |
 | memory | MB/s     |    17,076 |                          11,706 |             16,569 |
@@ -64,34 +64,34 @@ VirtualBox booted with A20 off.
 Established by this run:
 
 - **A20 is the switch.** With A20 off VirtualBox interprets everything
-  (`cpu` 200x slower than vmmin). Turn A20 on and its `cpu` and `memory`
-  match vmmin to within 3%: both are then running the guest natively on the
+  (`cpu` 200x slower than vslop). Turn A20 on and its `cpu` and `memory`
+  match vslop to within 3%: both are then running the guest natively on the
   same hypervisor. A guest that leaves A20 off - plain DOS without HIMEM,
   boot loaders, anything early in boot - gets the 200x-slower mode.
-- **vmmin's weak spot is the cost of leaving the guest.** Every port write
+- **vslop's weak spot is the cost of leaving the guest.** Every port write
   and every BIOS call costs it about 3 microseconds (342k and 310k per
-  second: the same number, because a vmmin BIOS call *is* one exit).
+  second: the same number, because a vslop BIOS call *is* one exit).
 - **VirtualBox's BIOS key poll needs no exit at all** once it runs natively:
-  6.4 million per second, 20x vmmin. The earlier expectation that vmmin would
+  6.4 million per second, 20x vslop. The earlier expectation that vslop would
   win the BIOS tests was wrong for this call.
-- **vmmin wins where VirtualBox has to emulate hardware per access**: text
+- **vslop wins where VirtualBox has to emulate hardware per access**: text
   output 19x, direct video memory 420x, floppy reads 35x (A20-on column).
 
 Inferred, not established: VirtualBox's `port` and `cpuid` rates with A20 on
-(150-180 ns each) are still too fast to be real exits - vmmin's hypervisor-
+(150-180 ns each) are still too fast to be real exits - vslop's hypervisor-
 answered CPUID takes 430 ns on the same machine - and are nearly identical
 to its interpreted rates. That fits VirtualBox noticing a loop that exits
 constantly and keeping it in its interpreter instead, but nothing here
 proves that is the mechanism.
 
-Done since (2026-12-15, `bios_fast.S`): the INT 16h key poll, shift-flags
+Done since (2026-12-15, `src/bios_fast.S`): the INT 16h key poll, shift-flags
 call and INT 1Ah tick count are now answered inside the guest, with no exit.
-`vmmin -nofast` gives the old behaviour.
+`vslop -nofast` gives the old behaviour.
 
-## Results: vmmin with the BIOS fast path, 2026-12-15
+## Results: vslop with the BIOS fast path, 2026-12-15
 
-Same machine, vmmin on Windows + WHP, default settings. Copied from the
-console (the benchmark's COM1 output, which vmmin prints on stderr). Clocks
+Same machine, vslop on Windows + WHP, default settings. Copied from the
+console (the benchmark's COM1 output, which vslop prints on stderr). Clocks
 agreed within 1 ms.
 
 | test   | unit     | as booted |     A20 on | before the fast path |
@@ -112,7 +112,7 @@ agreed within 1 ms.
   that reads as run-to-run variation (machine load) rather than a cost of
   the fast path. One run each; not enough to say more.
 - `bootdemo.img` and FreeDOS still boot and take typing normally.
-- Side result: the console capture shows vmmin's COM1 output works on WHP.
+- Side result: the console capture shows vslop's COM1 output works on WHP.
 
 ## Results: version 1 (single pass), 2026-12-15
 
@@ -120,10 +120,10 @@ Kept for the record; version 2 repeats and explains it.
 
 Same Windows machine, Windows hypervisor enabled, VirtualBox in turtle mode.
 One run each. Version 1 had a single pass (as booted). Clocks agreed within
-10 ms on both. Screenshots: `results/vmmin-v1.png` and
+10 ms on both. Screenshots: `results/vslop-v1.png` and
 `results/virtualbox-v1.png`.
 
-| test   | unit      |     vmmin | VirtualBox | vmmin / VirtualBox |
+| test   | unit      |     vslop | VirtualBox | vslop / VirtualBox |
 |--------|-----------|----------:|-----------:|-------------------:|
 | cpu    | k-iter/s  |   696,762 |      3,531 | 197x faster        |
 | memory | MB/s      |    17,050 |     11,772 | 1.4x faster        |
@@ -138,26 +138,26 @@ What these say:
 
 - **VirtualBox was not using the hypervisor for this code.** It answered a
   port write in 140 ns and a CPUID in 170 ns. A real exit to a user-mode VM
-  program costs microseconds (vmmin's `port`: 2.9 us each), so those cannot be
+  program costs microseconds (vslop's `port`: 2.9 us each), so those cannot be
   exits. Together with plain arithmetic running 197x slower than native, the
   consistent reading is that VirtualBox interpreted every instruction in
   software (roughly 20 million instructions per second). In an interpreter an
   I/O instruction costs the same as an add, which is why it "wins" `cpuid`
   and `port`.
-- **vmmin ran the guest at native speed**: 6 CPU cycles per loop iteration is
+- **vslop ran the guest at native speed**: 6 CPU cycles per loop iteration is
   what that loop costs on bare metal.
 - `memory` is close because an interpreter can do a whole `rep movs` with one
   host memory copy.
 - `video`: VirtualBox routes every write to text memory through its display
-  emulation; in vmmin it is ordinary RAM.
+  emulation; in vslop it is ordinary RAM.
 - `disk`: both read from the host's file cache; this measures the path, not a
   disk.
 
 Why VirtualBox interprets here is not established. The leading suspect is
 A20: a PC boots with A20 off, plain DOS leaves it off, and VirtualBox's
 Hyper-V backend is believed to fall back to its interpreter while A20 is off.
-(vmmin has no A20 gate at all; it is always on.) Version 2 adds the second
-pass to test exactly that. If VirtualBox's `cpu` figure jumps to vmmin's
+(vslop has no A20 gate at all; it is always on.) Version 2 adds the second
+pass to test exactly that. If VirtualBox's `cpu` figure jumps to vslop's
 level in the "A20 on" column, that is the cause, and that column becomes the
 like-for-like comparison of the two programs on the same hypervisor. Either
 way the "as booted" column stays relevant: it is what a DOS guest gets.
@@ -166,10 +166,10 @@ way the "as booted" column stays relevant: it is what a DOS guest gets.
 
 - These are single runs on one machine. Repeat two or three times with the
   machine idle before quoting numbers.
-- The benchmark is real-mode code using the BIOS, the one kind of guest vmmin
+- The benchmark is real-mode code using the BIOS, the one kind of guest vslop
   can run today. It says nothing about Windows or Linux guests, which
-  VirtualBox runs and vmmin cannot yet.
-- `bios`, `text` and `disk` are not like for like: vmmin answers a BIOS call
+  VirtualBox runs and vslop cannot yet.
+- `bios`, `text` and `disk` are not like for like: vslop answers a BIOS call
   directly in the host with one exit, VirtualBox runs real BIOS code against
   emulated hardware. That advantage disappears for any guest that stops
   calling the BIOS (every protected-mode OS).
@@ -177,8 +177,8 @@ way the "as booted" column stays relevant: it is what a DOS guest gets.
 
 ## Verified so far
 
-- Version 1: ran to completion under vmmin (Windows + WHP) and VirtualBox.
-- Version 2: ran to completion under vmmin (Windows + WHP), VirtualBox
+- Version 1: ran to completion under vslop (Windows + WHP) and VirtualBox.
+- Version 2: ran to completion under vslop (Windows + WHP), VirtualBox
   (where it detected A20 off at boot and enabled it), and QEMU.
 
 ## Building

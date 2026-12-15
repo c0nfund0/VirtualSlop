@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """
-vmmin_emu - pure-software fallback for testing bootdemo.img when neither
-Hyper-V (vmmin.c) nor KVM (vmmin_kvm.c) hardware virtualization is available,
+vslop_emu - pure-software fallback for testing bootdemo.img when neither
+Hyper-V (vslop.c) nor KVM (vslop_kvm.c) hardware virtualization is available,
 e.g. this sandbox, which has no /dev/kvm and no VT-x/AMD-V exposed to it.
 
 This is NOT a general x86 emulator. It decodes exactly the handful of 8086
 opcodes bootdemo.img's boot sector uses (register-direct operands only -
 see OPCODES below) and raises clearly on anything else, rather than silently
 misinterpreting an instruction it wasn't built for. INT 10h/16h handling
-mirrors vmmin_kvm.c: AH=0x0E teletype output onto an 80x25 text buffer, and
+mirrors vslop_kvm.c: AH=0x0E teletype output onto an 80x25 text buffer, and
 INT 16h always returns the next scripted key immediately (never blocks).
 
 Usage:
-    python3 vmmin_emu.py bootdemo.img [--keys "ABC\\x1b"] [--expect STRING]
+    python3 tools/vslop_emu.py tests/bootdemo.img [--keys "ABC\\x1b"] [--expect STRING]
                                        [--png out.png]
 """
 import argparse
@@ -67,7 +67,7 @@ class Cpu:
         self.ip += 2
         return v
 
-    # ---- screen (80x25 text, same conventions as vmmin.c/vmmin_kvm.c) ----
+    # ---- screen (80x25 text, same conventions as vslop.c/vslop_kvm.c) ----
     def putc(self, ch):
         if ch == 13:
             self.cur_col = 0
@@ -187,7 +187,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("image")
     ap.add_argument("--keys", default="ABC\\x1b")
-    ap.add_argument("--expect", default="vmmin test OK")
+    ap.add_argument("--expect", default="vslop test OK")
     ap.add_argument("--png", default=None)
     args = ap.parse_args()
 

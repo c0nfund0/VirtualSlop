@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Verifies the 16550 UART (COM1) register logic in vmmin.c (com_in()/
+Verifies the 16550 UART (COM1) register logic in vslop.c (com_in()/
 com_out()): DLAB-dependent register addressing (offsets 0/1 mean DLL/DLM
 when LCR bit 7 is set, RBR/IER otherwise), that LSR always reports the
 transmitter ready/empty and never reports received data, and that SCR/MCR

@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>How it works - VirtualSlop / vmmin</title>
+<title>How it works - VirtualSlop / vslop</title>
 <meta name="description" content="What it takes to build virtualization software: hypervisors and VMMs, the vCPU run loop, guest memory, the PC boot process, BIOS emulation, device emulation, interrupts, and what modern guests require.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230b5d6b'/%3E%3Cpath d='M3.5 4.5l3 3.5-3 3.5M8.5 11.5h4' stroke='%23fff' stroke-width='1.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-<script>(function(){try{var q=/[?&]theme=(dark|light)/.exec(location.search);var t=q?q[1]:localStorage.getItem("vmmin-theme");if(t==="dark"||t==="light")document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+<script>(function(){try{var q=/[?&]theme=(dark|light)/.exec(location.search);var t=q?q[1]:localStorage.getItem("vslop-theme");if(t==="dark"||t==="light")document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
 <link rel="stylesheet" href="assets/style.css">
 </head>
 <body>
@@ -14,7 +14,7 @@
 
 <header class="site-head">
   <div class="shell">
-    <a class="brand" href="index.html"><b>VirtualSlop</b><span>vmmin</span></a>
+    <a class="brand" href="index.html"><b>VirtualSlop</b><span>vslop</span></a>
     <nav class="site-nav" aria-label="Site">
       <a href="index.html">Overview</a>
       <a href="progress.html">Progress</a>
@@ -52,7 +52,7 @@
         running example.</p>
       <div class="note caution">
         <span class="tag">Read this first</span>
-        <p>Wherever this page says what <code>vmmin</code> does, it means what the source code is written to do.
+        <p>Wherever this page says what <code>vslop</code> does, it means what the source code is written to do.
           Only part of that has been seen running: on Windows and on Linux/KVM it boots the test image and
           FreeDOS, which exercises the BIOS, boot and interrupt paths but not every feature described here. The
           <a href="progress.html">progress page</a> says exactly what has been tested. Status badges on this
@@ -83,7 +83,7 @@
         <dd>An ordinary user-mode program that builds the rest of the computer: how much memory there is and
           what is in it, the firmware, the disks, the display, the keyboard, the timers. It asks the hypervisor
           to run the guest, and each time the guest exits it works out what the guest was trying to do and
-          emulates it. QEMU, VirtualBox and <code>vmmin</code> are VMMs.</dd>
+          emulates it. QEMU, VirtualBox and <code>vslop</code> are VMMs.</dd>
       </dl>
 
       <p>The hypervisor is deliberately small and knows nothing about PCs. It has no idea what a hard disk or a
@@ -113,7 +113,7 @@
         <div class="diagram">
           <svg viewBox="0 0 760 416" role="img" aria-labelledby="d1t d1d">
             <title id="d1t">Architecture layers</title>
-            <desc id="d1d">Hardware at the bottom, the Windows hypervisor above it, and on top two partitions side by side: Windows containing vmmin.exe and the WHP API, and the guest partition containing guest code, one virtual CPU and guest RAM. vmmin runs the guest and receives VM exits.</desc>
+            <desc id="d1d">Hardware at the bottom, the Windows hypervisor above it, and on top two partitions side by side: Windows containing vslop.exe and the WHP API, and the guest partition containing guest code, one virtual CPU and guest RAM. vslop runs the guest and receives VM exits.</desc>
             <defs>
               <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="ah-a"/></marker>
             </defs>
@@ -122,7 +122,7 @@
             <text class="tt" x="26" y="33">Windows (root partition)</text>
 
             <rect class="bx-a" x="26" y="46" width="408" height="150" rx="4"/>
-            <text class="tt" x="40" y="68">vmmin.exe</text>
+            <text class="tt" x="40" y="68">vslop.exe</text>
             <text class="ts" x="132" y="68">user-mode VMM, one ordinary process</text>
             <rect class="bx-p" x="40" y="82" width="120" height="44" rx="3"/>
             <text x="100" y="109" text-anchor="middle">run loop</text>
@@ -148,7 +148,7 @@
             <text x="540" y="142">vCPU 0</text>
             <rect class="bx" x="526" y="166" width="208" height="80" rx="3"/>
             <text x="540" y="190">Guest RAM</text>
-            <text class="ts" x="540" y="210">memory allocated by vmmin,</text>
+            <text class="ts" x="540" y="210">memory allocated by vslop,</text>
             <text class="ts" x="540" y="226">mapped at guest-physical 0</text>
 
             <line class="ln-a" x1="454" y1="98" x2="506" y2="98" marker-end="url(#a1)"/>
@@ -165,21 +165,21 @@
             <text class="ts" x="26" y="397">CPU with Intel VT-x or AMD-V &#183; physical memory &#183; real devices</text>
           </svg>
         </div>
-        <figcaption><b>Figure 1.</b> The layers. Guest code runs on the real CPU; <code>vmmin.exe</code> never
+        <figcaption><b>Figure 1.</b> The layers. Guest code runs on the real CPU; <code>vslop.exe</code> never
           executes guest instructions itself. It only sees the guest when the hypervisor reports an
           exit.</figcaption>
       </figure>
 
       <div class="note">
         <span class="tag">In this project</span>
-        <p><code>vm_create()</code> in <code>vmmin.c</code> is the first three steps in a dozen lines: one
+        <p><code>vm_create()</code> in <code>vslop.c</code> is the first three steps in a dozen lines: one
           partition, <code>ProcessorCount = 1</code>, one <code>WHvMapGpaRange</code> call for all of RAM, one
           virtual processor. The code is organised around this split. Everything that is "the PC" lives in
-          <code>vmmin_core.h</code> and calls no host or hypervisor API; a platform file supplies a dozen
+          <code>vslop_core.h</code> and calls no host or hypervisor API; a platform file supplies a dozen
           small functions such as <code>vm_create()</code>, <code>regs_get()</code> and
-          <code>hv_intr_inject()</code>. <code>vmmin.c</code> implements them on WHP and
-          <code>vmmin_kvm.c</code> on KVM, which is what lets the same machine be tested on Linux.
-          <code>vmmin.exe</code> needs no kernel driver; it is a plain executable calling a documented API,
+          <code>hv_intr_inject()</code>. <code>vslop.c</code> implements them on WHP and
+          <code>vslop_kvm.c</code> on KVM, which is what lets the same machine be tested on Linux.
+          <code>vslop.exe</code> needs no kernel driver; it is a plain executable calling a documented API,
           the same one QEMU uses for its WHPX accelerator.</p>
       </div>
     </section>
@@ -193,7 +193,7 @@
         call, or two. Either way the VMM gets back an <em>exit reason</em> and a snapshot of relevant CPU
         state, handles it, and loops.</p>
 
-      <p>This is the Windows loop, <code>vcpu_thread()</code> in <code>vmmin.c</code>, lightly condensed:</p>
+      <p>This is the Windows loop, <code>vcpu_thread()</code> in <code>vslop.c</code>, lightly condensed:</p>
 
 <pre><code>while (!g_quit) {
     if (InterlockedExchange(&amp;g_reset, 0)) machine_reset();
@@ -321,9 +321,9 @@
       <p>After emulating an <code>out</code>, the guest must continue at the <em>next</em> instruction. The two
         hypervisor APIs differ here. WHP reports the exit with RIP still pointing at the I/O instruction and
         supplies its length; the VMM is expected to add the two and write RIP back, which is what
-        <code>handle_io()</code> in <code>vmmin.c</code> does. KVM completes the instruction on the VMM's
+        <code>handle_io()</code> in <code>vslop.c</code> does. KVM completes the instruction on the VMM's
         behalf, and depending on the kernel version and code path RIP may or may not have moved yet when the
-        exit is reported, so the KVM layer in <code>vmmin_kvm.c</code> avoids relying on it and always writes
+        exit is reported, so the KVM layer in <code>vslop_kvm.c</code> avoids relying on it and always writes
         an explicit RIP for BIOS traps. The same question for <code>hlt</code> on WHP is one of this
         project's open items: the draft carries a workaround in case RIP is reported at the halt rather than
         after it.</p>
@@ -508,7 +508,7 @@ halt:   hlt
         <div class="diagram">
           <svg viewBox="0 0 760 584" role="img" aria-labelledby="d3t d3d">
             <title id="d3t">Boot sequence, BIOS and UEFI</title>
-            <desc id="d3d">Two columns of six steps. Legacy BIOS: CPU reset, POST, load the boot sector to 0000:7C00, boot sector and boot loader in real mode, switch to protected and long mode, kernel. UEFI: CPU reset, SEC and PEI, DXE, boot manager loading an EFI file, OS loader in long mode, kernel. The third BIOS step is highlighted as the point where vmmin's built-in BIOS starts.</desc>
+            <desc id="d3d">Two columns of six steps. Legacy BIOS: CPU reset, POST, load the boot sector to 0000:7C00, boot sector and boot loader in real mode, switch to protected and long mode, kernel. UEFI: CPU reset, SEC and PEI, DXE, boot manager loading an EFI file, OS loader in long mode, kernel. The third BIOS step is highlighted as the point where vslop's built-in BIOS starts.</desc>
             <defs>
               <marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="ah"/></marker>
             </defs>
@@ -595,7 +595,7 @@ halt:   hlt
             </g>
 
             <rect class="bx-a" x="20" y="542" width="14" height="14" rx="2"/>
-            <text class="ts" x="42" y="553">Where vmmin's built-in BIOS begins: the host performs this step itself. There is no reset vector and no POST.</text>
+            <text class="ts" x="42" y="553">Where vslop's built-in BIOS begins: the host performs this step itself. There is no reset vector and no POST.</text>
           </svg>
         </div>
         <figcaption><b>Figure 3.</b> The two boot paths. The left column is what Stages 0 to 3 of the roadmap
@@ -612,7 +612,7 @@ halt:   hlt
               <rect class="bx-a" x="150" y="16" width="200" height="70"/>
               <text class="tmd" x="140" y="55" text-anchor="end">F0000&#8211;FFFFF</text>
               <text x="366" y="46">BIOS area</text>
-              <text class="ts" x="366" y="63">vmmin: 256 trap stubs from F000:0100,</text>
+              <text class="ts" x="366" y="63">vslop: 256 trap stubs from F000:0100,</text>
               <text class="ts" x="366" y="78">written into plain RAM (no ROM)</text>
 
               <rect class="bx" x="150" y="86" width="200" height="44"/>
@@ -648,7 +648,7 @@ halt:   hlt
               <rect class="bx-p" x="150" y="362" width="200" height="44"/>
               <text class="tmd" x="140" y="388" text-anchor="end">00500&#8211;07BFF</text>
               <text x="366" y="380">Free</text>
-              <text class="ts" x="366" y="397">vmmin starts the guest with SP = 7C00</text>
+              <text class="ts" x="366" y="397">vslop starts the guest with SP = 7C00</text>
 
               <rect class="bx" x="150" y="406" width="200" height="34"/>
               <text class="tmd" x="140" y="427" text-anchor="end">00400&#8211;004FF</text>
@@ -663,7 +663,7 @@ halt:   hlt
           </svg>
         </div>
         <figcaption><b>Figure 4.</b> The first megabyte as a real-mode program sees it (not to scale).
-          Highlighted regions are the two that matter most to <code>vmmin</code>'s boot path. Addresses are
+          Highlighted regions are the two that matter most to <code>vslop</code>'s boot path. Addresses are
           physical, in hexadecimal.</figcaption>
       </figure>
 
@@ -687,7 +687,7 @@ halt:   hlt
         the guest; it then needs realistic virtual hardware to initialise and drive. The other is
         <strong>high-level emulation</strong>: let the guest make its BIOS call, intercept it, and carry out
         the service in the VMM's own code. No firmware binary and no emulated disk controller are needed. The
-        host reads the disk image file and copies the bytes into guest memory. <code>vmmin</code> starts with
+        host reads the disk image file and copies the bytes into guest memory. <code>vslop</code> starts with
         the second approach because it needs the least machinery.</p>
 
       <p>The difficulty is the interception. A software interrupt is not an event the hypervisor reports; in
@@ -721,7 +721,7 @@ halt:   hlt
         <div class="diagram">
           <svg viewBox="0 0 760 344" role="img" aria-labelledby="d5t d5d">
             <title id="d5t">A BIOS call through the trap stub</title>
-            <desc id="d5d">Sequence between the guest program, the stub at F000:0180 and vmmin on the host. One: the guest executes int 10h and the CPU jumps to the stub. Two: the stub's OUT to port E0h causes a VM exit. Three: vmmin computes the vector from RIP and runs the service in C. Four: vmmin resumes the guest past the OUT. Five: the stub's IRET returns to the guest program.</desc>
+            <desc id="d5d">Sequence between the guest program, the stub at F000:0180 and vslop on the host. One: the guest executes int 10h and the CPU jumps to the stub. Two: the stub's OUT to port E0h causes a VM exit. Three: vslop computes the vector from RIP and runs the service in C. Four: vslop resumes the guest past the OUT. Five: the stub's IRET returns to the guest program.</desc>
             <defs>
               <marker id="a5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="ah"/></marker>
               <marker id="a5a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="ah-a"/></marker>
@@ -736,7 +736,7 @@ halt:   hlt
             <text class="ts" x="380" y="45" text-anchor="middle">guest memory, F000:0180</text>
 
             <rect class="bx-a" x="540" y="10" width="200" height="44" rx="4"/>
-            <text class="tt" x="640" y="29" text-anchor="middle">vmmin</text>
+            <text class="tt" x="640" y="29" text-anchor="middle">vslop</text>
             <text class="ts" x="640" y="45" text-anchor="middle">host process</text>
 
             <line class="ln-d" x1="120" y1="54" x2="120" y2="330"/>
@@ -808,18 +808,20 @@ halt:   hlt
           guest has hooked it.</li>
         <li>It works only while the guest calls the BIOS. A protected-mode kernel never reaches the stubs, so
           everything in this section stops mattering the moment an operating system switches modes. That is
-          why the roadmap replaces the built-in BIOS with SeaBIOS in Stage&nbsp;3 and OVMF in Stage&nbsp;4.</li>
+          why the roadmap replaces the built-in BIOS with SeaBIOS in Stage&nbsp;3 and OVMF in Stage&nbsp;4.
+          Until then, a Linux kernel can be started without any BIOS at all: <code>-kernel</code> loads it
+          the way a boot loader would and hands it a serial console (Stage&nbsp;L on the progress page).</li>
       </ul>
 
       <div class="note">
         <span class="tag">How this has been tested</span>
-        <p>Everything in this section except the exit handling itself is in <code>vmmin_core.h</code>, so
+        <p>Everything in this section except the exit handling itself is in <code>vslop_core.h</code>, so
           the KVM build runs the very same stubs, services and wait loop. Under KVM,
           <code>bootdemo.img</code> prints its banner and echoes keys that are typed only after the screen
           has gone quiet, which means the guest really does park in <code>sti; hlt</code> and is woken by an
-          injected interrupt. That shows the mechanism and the shared code work. It does not show that the
-          WHP side is correct: recognising the trap, moving RIP, and injecting interrupts are written
-          separately for each hypervisor, and the WHP versions have never run.</p>
+          injected interrupt. The WHP side - recognising the trap, moving RIP, injecting interrupts - is
+          written separately for each hypervisor; it has since run on Windows too, where the boot demo and
+          FreeDOS behave the same way.</p>
       </div>
     </section>
 
@@ -832,7 +834,7 @@ halt:   hlt
         read back status, and if the answers are wrong it will hang or panic. Emulating a device means keeping
         a small state machine per chip and making its registers respond the way the datasheet says.</p>
 
-      <p>In <code>vmmin</code> a device is a pair of callbacks registered for a port range:</p>
+      <p>In <code>vslop</code> a device is a pair of callbacks registered for a port range:</p>
 <pre><code>bus_add_port(lo, hi, in_fn, out_fn, ctx);
 
 <span class="c">/* the complete debug-console module: bytes written to port E9h appear on the host's stderr */</span>
@@ -1113,7 +1115,7 @@ static void debugcon_register(void) { bus_add_port(0xE9, 0xE9, NULL, debugcon_ou
         <li>The Trusted Computing Group's <em>TPM 2.0 Library Specification</em> and <em>PC Client Platform
           TPM Profile</em>.</li>
         <li>In this repository: <code>ARCHITECTURE.md</code>, <code>ROADMAP.md</code> and the comments in
-          <code>vmmin_core.h</code> and <code>vmmin.c</code>.</li>
+          <code>vslop_core.h</code> and <code>vslop.c</code>.</li>
       </ul>
     </section>
 
@@ -1122,7 +1124,7 @@ static void debugcon_register(void) { bus_add_port(0xE9, 0xE9, NULL, debugcon_ou
 
 <footer class="site-foot">
   <div class="shell">
-    <p>VirtualSlop / <span class="mono">vmmin</span>. Status data last updated <span class="mono" data-updated>&mdash;</span>.
+    <p>VirtualSlop / <span class="mono">vslop</span>. Status data last updated <span class="mono" data-updated>&mdash;</span>.
       Source: <a href="https://github.com/c0nfund0/VirtualSlop">c0nfund0/VirtualSlop</a> (private repository).</p>
     <p>Static page. No trackers, no external resources.</p>
   </div>

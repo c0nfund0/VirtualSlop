@@ -1,8 +1,15 @@
+# All build output
 build/
+
+# Stray compiler output
 *.exe
 *.o
 *.obj
 *.pdb
+
+# Python
 __pycache__/
 *.pyc
+
+# Local agent notes
 CLAUDE.local.md

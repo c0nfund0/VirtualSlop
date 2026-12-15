@@ -1,9 +1,9 @@
-/* VirtualSlop / vmmin - page behaviour. Renders everything status-related
- * from window.VMMIN_STATUS (docs/status.js). No dependencies. */
+/* VirtualSlop / vslop - page behaviour. Renders everything status-related
+ * from window.VSLOP_STATUS (docs/status.js). No dependencies. */
 (function () {
   "use strict";
 
-  var S = window.VMMIN_STATUS || null;
+  var S = window.VSLOP_STATUS || null;
   var doc = document;
 
   /* ------------------------------------------------------------ helpers */
@@ -249,7 +249,7 @@
     btn.addEventListener("click", function () {
       var next = current() === "dark" ? "light" : "dark";
       root.setAttribute("data-theme", next);
-      try { localStorage.setItem("vmmin-theme", next); } catch (e) { /* file:// or blocked storage */ }
+      try { localStorage.setItem("vslop-theme", next); } catch (e) { /* file:// or blocked storage */ }
       label();
     });
     label();

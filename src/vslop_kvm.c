@@ -1,13 +1,13 @@
 /*
- * vmmin_kvm - vmmin for Linux/KVM, without a window.
+ * vslop - vslop for Linux/KVM, without a window.
  *
- * Linux platform layer for the same machine vmmin.c runs on Windows: the
+ * Linux platform layer for the same machine vslop.c runs on Windows: the
  * device bus, legacy device modules, built-in BIOS and boot logic all come
- * from vmmin_core.h, unchanged. Only the hypervisor (KVM instead of WHP) and
+ * from vslop_core.h, unchanged. Only the hypervisor (KVM instead of WHP) and
  * the host side (a terminal instead of a Win32 window) differ. Its purpose is
  * testing the shared core on a machine without Windows; it is not a substitute
- * for running vmmin.c itself on WHP (AGENTS.md rule 1), because the WHP run
- * loop, window, and input code in vmmin.c are not exercised here at all.
+ * for running vslop.c itself on WHP (AGENTS.md rule 1), because the WHP run
+ * loop, window, and input code in vslop.c are not exercised here at all.
  *
  * Two ways to run it:
  *   interactive  (stdin and stdout are a terminal, and no batch option given)
@@ -26,8 +26,8 @@
  * poll the clock and the terminal, so LOCK()/UNLOCK()/kick() are no-ops.
  *
  * Build:  make                (output in build/)
- * Run:    build/vmmin_kvm -fda bootdemo.img
- *         build/vmmin_kvm -fda bootdemo.img -keys 'hi\e' -expect 'vmmin test OK'
+ * Run:    build/vslop -fda tests/bootdemo.img
+ *         build/vslop -fda tests/bootdemo.img -keys 'hi\e' -expect 'vslop test OK'
  * Requires read/write access to /dev/kvm and a CPU with VT-x/AMD-V.
  */
 #define _GNU_SOURCE
@@ -45,7 +45,7 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 
-/* ------------------------------------------- what vmmin_core.h asks for */
+/* ------------------------------------------- what vslop_core.h asks for */
 #define LOCK()   ((void)0)
 #define UNLOCK() ((void)0)
 typedef int atom_t;
@@ -53,10 +53,11 @@ typedef int atom_t;
 typedef struct { uint16_t Selector; uint64_t Base; } SegReg;
 typedef int HostFile;
 
-#include "vmmin_core.h"
+#include "vslop_core.h"
 
 /* --------------------------------------------------------------- terminal */
 static int g_interactive;
+static int g_serial;   /* -kernel: the terminal is the guest's serial port, not a drawing of its screen */
 static struct termios g_tio_saved;
 static int g_tio_active;
 
@@ -67,7 +68,7 @@ static void term_restore(void)
     tcsetattr(STDIN_FILENO, TCSANOW, &g_tio_saved);
     /* leave the alternate screen, show the cursor, reset colours */
     static const char s[] = "\x1b[0m\x1b[?25h\x1b[?1049l";
-    if (write(STDOUT_FILENO, s, sizeof s - 1) < 0) { /* nothing useful to do */ }
+    if (!g_serial && write(STDOUT_FILENO, s, sizeof s - 1) < 0) { /* nothing useful to do */ }
 }
 static void term_raw(void)
 {
@@ -79,7 +80,7 @@ static void term_raw(void)
     g_tio_active = 1;
     atexit(term_restore);
     static const char s[] = "\x1b[?1049h\x1b[2J";
-    if (write(STDOUT_FILENO, s, sizeof s - 1) < 0) { /* ignore */ }
+    if (!g_serial && write(STDOUT_FILENO, s, sizeof s - 1) < 0) { /* ignore */ }
 }
 
 static void die(const char *fmt, ...)
@@ -87,7 +88,7 @@ static void die(const char *fmt, ...)
     term_restore();
     va_list a;
     va_start(a, fmt);
-    fprintf(stderr, "vmmin: ");
+    fprintf(stderr, "vslop: ");
     vfprintf(stderr, fmt, a);
     fprintf(stderr, "\n");
     va_end(a);
@@ -206,8 +207,22 @@ static void vm_create(void)
     static struct { struct kvm_cpuid2 h; struct kvm_cpuid_entry2 e[256]; } cp;
     memset(&cp, 0, sizeof cp);
     cp.h.nent = 256;
-    if (kioctl(kvm_fd, KVM_GET_SUPPORTED_CPUID, &cp) == 0)
+    if (kioctl(kvm_fd, KVM_GET_SUPPORTED_CPUID, &cp) == 0) {
+        /* Two things this machine does not have, so must not advertise: a
+         * local APIC (interrupts come from the PIC only), and KVM's
+         * paravirtual interfaces - WHP has none of those, and a guest should
+         * take the same paths on both hosts (e.g. time the CPU with the PIT). */
+        uint32_t n = 0;
+        for (uint32_t i = 0; i < cp.h.nent; i++) {
+            struct kvm_cpuid_entry2 e = cp.e[i];
+            if ((e.function & 0xFFFFFF00u) == 0x40000000u) continue;
+            if (e.function == 1) { e.edx &= ~(1u << 9); e.ecx &= ~((1u << 21) | (1u << 24)); }
+            if (e.function == 0x80000001u) e.edx &= ~(1u << 9);
+            cp.e[n++] = e;
+        }
+        cp.h.nent = n;
         KCHECK(kioctl(vcpu_fd, KVM_SET_CPUID2, &cp), "KVM_SET_CPUID2");
+    }
     flags_stale = 1;
 }
 static void vm_destroy(void)
@@ -266,6 +281,28 @@ static void hv_intr_inject(uint8_t vec)
 }
 static void hv_intr_window(void) { run->request_interrupt_window = 1; }
 
+static void cpu_enter_pm32(uint32_t eip, uint32_t esi, uint32_t gdt_base, uint16_t gdt_limit)
+{
+    KCHECK(kioctl(vcpu_fd, KVM_GET_SREGS, &k_sregs), "KVM_GET_SREGS");
+    struct kvm_segment s = { .base = 0, .limit = 0xFFFFFFFFu, .selector = 0x10, .type = 0xB,
+                             .present = 1, .dpl = 0, .db = 1, .s = 1, .l = 0, .g = 1 };
+    k_sregs.cs = s;
+    s.selector = 0x18; s.type = 3;
+    k_sregs.ds = k_sregs.es = k_sregs.ss = k_sregs.fs = k_sregs.gs = s;
+    k_sregs.gdt.base = gdt_base; k_sregs.gdt.limit = gdt_limit;
+    k_sregs.idt.base = 0; k_sregs.idt.limit = 0;
+    k_sregs.cr0 = 0x11;  /* PE + ET */
+    k_sregs.cr3 = 0; k_sregs.cr4 = 0; k_sregs.efer = 0;
+    /* KVM derives CPUID's "has a local APIC" bit from this register rather
+     * than from what KVM_SET_CPUID2 was given, so turn it off here too. */
+    k_sregs.apic_base &= ~(1ULL << 11);
+    KCHECK(kioctl(vcpu_fd, KVM_SET_SREGS, &k_sregs), "KVM_SET_SREGS");
+    memset(&k_regs, 0, sizeof k_regs);
+    k_regs.rip = eip; k_regs.rsi = esi; k_regs.rflags = 2;
+    KCHECK(kioctl(vcpu_fd, KVM_SET_REGS, &k_regs), "KVM_SET_REGS");
+    flags_stale = 1;
+}
+
 static void handle_io(void)
 {
     struct kvm_run *k = run;
@@ -311,6 +348,27 @@ static void on_alarm(int sig)
     (void)sig;
     struct kvm_run *r = run;
     if (r) r->immediate_exit = 1;  /* makes a KVM_RUN we are about to enter return at once, too */
+}
+
+/* For a directly booted kernel the loop must get control exactly when the
+ * PIT's next interrupt is due, and otherwise be left alone: a kernel measures
+ * the CPU's clock rate by polling the PIT in a tight loop and rejects the
+ * result if any one poll took much longer than the rest, which a fixed 1 ms
+ * signal causes. So: one-shot timer, re-armed for the PIT deadline or 10 ms
+ * of housekeeping, whichever is sooner - and housekeeping waits (60 ms, longer
+ * than one such measurement) while the guest is polling port 61h. */
+static timer_t wake_timer;
+static uint64_t wake_at;
+
+static void wake_arm(void)
+{
+    uint64_t now = host_ns(), pit = pit_irq_at, at = wake_at;
+    if (at <= now) at = now + (now - port61_read_at < 1000000ULL ? 60000000ULL : 10000000ULL);
+    if (pit && pit < at) at = pit > now ? pit : now + 1;
+    if (at == wake_at) return;
+    wake_at = at;
+    struct itimerspec its = { { 0, 0 }, { (time_t)(at / 1000000000ULL), (long)(at % 1000000000ULL) } };
+    timer_settime(wake_timer, TIMER_ABSTIME, &its, NULL);
 }
 
 /* -------------------------------------------------------- screen -> text */
@@ -504,9 +562,51 @@ static uint32_t last_hash;
 static int wait_quiet = 1;  /* next scripted key waits for the screen to settle */
 #define TICK_NS 54925493ULL  /* 65536 / 1193182 s */
 
+/* Serial console mode (-kernel): guest serial output goes to stdout and is
+ * kept for -expect; the terminal's keys, or the -keys script, go in. */
+static char serial_log[1 << 20];
+static size_t serial_log_n;
+static uint64_t t_serial_out;
+
+static void serial_tx(uint8_t c)
+{
+    if (write(STDOUT_FILENO, &c, 1) < 0) { /* nowhere better to report it */ }
+    if (serial_log_n < sizeof serial_log - 1) serial_log[serial_log_n++] = c ? (char)c : ' ';
+    t_serial_out = host_ns();
+}
+static void serial_poll(uint64_t now)
+{
+    if (g_interactive) {
+        uint8_t b[64];
+        ssize_t n = read(STDIN_FILENO, b, sizeof b);
+        for (ssize_t i = 0; i < n; i++) {
+            if (b[i] == 0x1D) { ATOM_XCHG(&g_quit, 1); return; }  /* Ctrl-] */
+            com1_push(b[i]);
+        }
+        return;
+    }
+    if (t_serial_out > t_change) t_change = t_serial_out;
+    int quiet = now - t_change >= g_settle_ns;
+    if (g_key_pos < g_keys_len) {
+        if (!com1_rx_ready() && (!wait_quiet || quiet)) {
+            uint8_t c = (uint8_t)g_keys[g_key_pos++];
+            com1_push(c);
+            wait_quiet = (c == '\r' || c == '\n');
+            t_change = now;
+        }
+    } else if (quiet && (!g_expect || strstr(serial_log, g_expect))) {
+        ATOM_XCHG(&g_quit, 1);
+    }
+    if ((double)(now - t_start) / 1e9 >= g_timeout) { g_timed_out = 1; ATOM_XCHG(&g_quit, 1); }
+}
+
 static void host_poll(void)
 {
     uint64_t now = host_ns();
+    if (g_serial) {
+        if (now >= t_slow) { t_slow = now + 10000000ULL; serial_poll(now); }
+        return;
+    }
     if (now >= t_tick) {
         irq_vec(VEC_TIMER, 1);
         t_tick += TICK_NS;
@@ -537,10 +637,13 @@ static void host_poll(void)
 /* ------------------------------------------------------------------ main */
 static void usage(void)
 {
-    puts("vmmin_kvm - vmmin's machine on Linux/KVM, in a terminal\n\n"
-         "  vmmin_kvm [-m MB] [-hda disk.img] [-fda floppy.img] [-cdrom disc.iso] [-boot cda]\n"
+    puts("vslop - vslop's machine on Linux/KVM, in a terminal\n\n"
+         "  vslop [-m MB] [-hda disk.img] [-fda floppy.img] [-cdrom disc.iso] [-boot cda]\n"
          "            [-keys STRING] [-expect STRING] [-timeout SEC] [-settle MS] [-batch] [-trace]\n"
-         "  vmmin_kvm -create disk.img SIZE_MB\n\n"
+         "  vslop -kernel bzImage [-initrd FILE] [-append \"CMDLINE\"] [-m MB]\n"
+         "  vslop -create disk.img SIZE_MB\n\n"
+         "  -kernel   start a Linux kernel directly; the terminal becomes its serial\n"
+         "            console (default command line: console=ttyS0; default RAM 256 MB)\n"
          "  -boot     boot order letters: a=floppy c=hard disk d=cdrom (default cda)\n"
          "  Interactive in a terminal (Ctrl-] quits) unless a batch option is given:\n"
          "  -keys     keys to type once the screen is quiet; \\r \\n \\t \\e \\xHH escapes\n"
@@ -549,13 +652,14 @@ static void usage(void)
          "  -settle   how long the screen must be unchanged to count as quiet (default 300)\n"
          "  -batch    batch mode with no keys: run until quiet or timeout, print the screen\n"
          "  -trace    log every BIOS call the guest makes to stderr (implies -nofast)\n"
-         "  -nofast   answer every BIOS call in the host (slower; for comparison)");
+         "  -nofast   answer every BIOS call in the host (slower; for comparison)\n"
+         "  -accel    hypervisor to use: kvm (the only one on Linux; whp on Windows)");
 }
 
 int main(int argc, char **argv)
 {
-    const char *hda = NULL, *fda = NULL, *iso = NULL;
-    int batch = 0;
+    const char *hda = NULL, *fda = NULL, *iso = NULL, *kernel = NULL, *initrd = NULL, *append = NULL;
+    int batch = 0, ram_given = 0;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (a[0] == '-' && a[1] == '-') a++;  /* accept --opt as well as -opt */
@@ -567,7 +671,10 @@ int main(int argc, char **argv)
             printf("created %s (%s MB)\n", argv[i + 1], argv[i + 2]);
             return 0;
         }
-        else if (!strcmp(a, "-m") && i + 1 < argc) ram_size = (uint32_t)atoi(argv[++i]) << 20;
+        else if (!strcmp(a, "-m") && i + 1 < argc) { ram_size = (uint32_t)atoi(argv[++i]) << 20; ram_given = 1; }
+        else if (!strcmp(a, "-kernel") && i + 1 < argc) kernel = argv[++i];
+        else if (!strcmp(a, "-initrd") && i + 1 < argc) initrd = argv[++i];
+        else if (!strcmp(a, "-append") && i + 1 < argc) append = argv[++i];
         else if (!strcmp(a, "-hda") && i + 1 < argc) hda = argv[++i];
         else if (!strcmp(a, "-fda") && i + 1 < argc) fda = argv[++i];
         else if (!strcmp(a, "-cdrom") && i + 1 < argc) iso = argv[++i];
@@ -579,11 +686,16 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "-batch")) batch = 1;
         else if (!strcmp(a, "-trace")) { g_trace = 1; g_bios_fast = 0; }  /* a trace should show every call */
         else if (!strcmp(a, "-nofast")) g_bios_fast = 0;
+        else if (!strcmp(a, "-accel") && i + 1 < argc) {
+            if (strcmp(argv[++i], "kvm") && strcmp(argv[i], "auto"))
+                die("-accel %s is not available in the Linux build (only kvm)", argv[i]);
+        }
         else if (a[0] != '-' && !fda) fda = a;  /* bare image name = floppy, as the old harness took it */
         else { usage(); return 1; }
     }
+    if (!hda && !fda && !iso && !kernel) { usage(); return 1; }
+    if (kernel) { linux_setup(kernel, initrd, append, ram_given); g_serial = 1; com1_tx = serial_tx; }
     if (ram_size < (2u << 20) || ram_size > (3584u << 20)) die("-m must be between 2 and 3584 MB");
-    if (!hda && !fda && !iso) { usage(); return 1; }
     g_interactive = !batch && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO);
 
     kvm_fd = open("/dev/kvm", O_RDWR | O_CLOEXEC);
@@ -605,8 +717,15 @@ int main(int argc, char **argv)
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = on_alarm;  /* no SA_RESTART: the point is to interrupt KVM_RUN */
     sigaction(SIGALRM, &sa, NULL);
-    struct itimerval it = { { 0, 5000 }, { 0, 5000 } };
-    setitimer(ITIMER_REAL, &it, NULL);
+    if (g_serial) {
+        struct sigevent sev;
+        memset(&sev, 0, sizeof sev);
+        sev.sigev_notify = SIGEV_SIGNAL; sev.sigev_signo = SIGALRM;
+        if (timer_create(CLOCK_MONOTONIC, &sev, &wake_timer) < 0) die("timer_create: %s", strerror(errno));
+    } else {
+        struct itimerval it = { { 0, 5000 }, { 0, 5000 } };
+        setitimer(ITIMER_REAL, &it, NULL);
+    }
 
     if (g_interactive) term_raw();
     machine_reset();
@@ -617,7 +736,9 @@ int main(int argc, char **argv)
         host_poll();
         if (g_quit) break;
         if (ATOM_XCHG(&g_reset, 0)) machine_reset();
+        machine_poll();
         inject();
+        if (g_serial) wake_arm();
         int rc = ioctl(vcpu_fd, KVM_RUN, 0);
         struct kvm_run *k = run;
         k->immediate_exit = 0;
@@ -631,8 +752,19 @@ int main(int argc, char **argv)
         case KVM_EXIT_IO: handle_io(); break;
         case KVM_EXIT_HLT:
             /* Halted with interrupts off: nothing can ever wake this guest. */
-            if (!k->if_flag && !g_interactive) { g_dead_halt = 1; ATOM_XCHG(&g_quit, 1); break; }
-            if (g_interactive) { struct pollfd p = { STDIN_FILENO, POLLIN, 0 }; poll(&p, 1, 5); }
+            if (!k->if_flag && (!g_interactive || g_serial)) { g_dead_halt = 1; ATOM_XCHG(&g_quit, 1); break; }
+            if (g_serial) {
+                /* Sleep until the next timer interrupt is due or input arrives
+                 * (interactive), at most 10 ms. */
+                if (pic_pending()) break;
+                uint64_t now = host_ns(), at = pit_irq_at, ns = 10000000;
+                if (at && at <= now) break;
+                if (at && at - now < ns) ns = at - now;
+                struct timespec ts = { 0, (long)ns };
+                struct pollfd p = { STDIN_FILENO, POLLIN, 0 };
+                ppoll(&p, g_interactive ? 1 : 0, &ts, NULL);
+            }
+            else if (g_interactive) { struct pollfd p = { STDIN_FILENO, POLLIN, 0 }; poll(&p, 1, 5); }
             else host_sleep_ms(1);
             break;
         case KVM_EXIT_IRQ_WINDOW_OPEN: case KVM_EXIT_INTR: break;
@@ -652,6 +784,14 @@ int main(int argc, char **argv)
     }
 
     term_restore();
+    if (g_serial) {
+        if (g_dead_halt) fprintf(stderr, "\nvslop: guest halted with interrupts disabled\n");
+        if (g_timed_out) fprintf(stderr, "\nvslop: stopped at the %.0f s timeout\n", g_timeout);
+        if (g_interactive || !g_expect) return 0;
+        int found = strstr(serial_log, g_expect) != NULL;
+        printf("\n%s: %s\n", found ? "PASS" : "FAIL", g_expect);
+        return found ? 0 : 1;
+    }
     if (g_interactive) return 0;
     char line[81];
     printf("---- final screen ----\n");

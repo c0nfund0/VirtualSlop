@@ -1,14 +1,14 @@
 # Architecture
 
 ## Source layout
-`vmmin_core.h` holds everything described below except "Overview", the
+`src/vslop_core.h` holds everything described below except "Overview", the
 hypervisor calls, and "Display and input": it is the machine, and makes no
 host or hypervisor calls. A platform file includes it and supplies those:
-`vmmin.c` (WHP + Win32, described in this document) or `vmmin_kvm.c` (KVM + a
+`src/vslop.c` (WHP + Win32, described in this document) or `src/vslop_kvm.c` (KVM + a
 terminal, single-threaded, no mouse or graphics display). The contract is the
-list of prototypes at the top of `vmmin_core.h`.
+list of prototypes at the top of `src/vslop_core.h`.
 
-## Overview (Windows platform, `vmmin.c`)
+## Overview (Windows platform, `src/vslop.c`)
 One process, four threads:
 - **main**: Win32 window, message loop, rendering, keyboard and mouse input
 - **vcpu_thread**: runs `WHvRunVirtualProcessor` in a loop and handles exits
@@ -39,38 +39,57 @@ Any access outside RAM is an MMIO exit and currently stops the VM.
   image, set registers, start. There is no POST.
 
 ## Interrupts
-The actual interrupt-delivery path has no PIC in the loop: `irq_vec(vector)` queues
-a raw vector; `inject()` delivers it with `WHvRegisterPendingInterruption` when
-RFLAGS.IF=1, no interrupt shadow and nothing pending, otherwise it asks for an
-interrupt-window exit. No EOI is needed. A register-level 8259 PIC *has* been
-drafted since (see "Stage 2 modules" below) but is deliberately not wired into this
-path - guest code can program it, but it doesn't gate or generate anything real yet.
-Known uncertainty: a Halt exit may report RIP at or after the HLT; the Halt case has a
-workaround for the BIOS wait loop only. See WHP_VERIFY.md.
+There are two delivery paths, chosen by `g_pic_live`.
 
-## Stage 2 modules (drafted, additive, register-level only)
-Four of five Stage 2 legacy device modules exist in `vmmin.c`, all registered from
-`legacy_devices_register()` (called once from `main()`, alongside `debugcon_register()`).
-Each is purely additive - new, previously-unclaimed I/O ports - so none of them can
-regress the BIOS-driven paths above, which remain untouched and still do the real
-work. None have been run on real hardware; each has a Python model
-(`test_pic_pit.py`, `test_cmos.py`, `test_i8042.py`, `test_uart.py`) checking its
-state machine instead. Full detail and exact gaps in ROADMAP.md Stage 2 - summary:
-- **PIC (8259)** at 20h/21h + A0h/A1h, **PIT (8254)** at 40h-43h, **port 61h** -
-  full init/command sequencing; PIT counters read real elapsed time from the host
-  clock. Not wired to interrupt delivery (see above).
-- **i8042** at 60h/64h - full controller protocol (self-test, command byte, output
-  port); the output port's reset bit is the one place this module does something
-  real, reusing the existing `g_reset` flag. Does not deliver real keystrokes -
-  BDA-based `kbd_push`/`kbd_get` above remains the only path that does.
-- **CMOS/RTC** at 70h/71h - 128-byte NVRAM, RTC fields read live from the host
-  clock, memory-size/equipment bytes mirror the BDA values `bios_init()` already
-  sets rather than being computed a second time.
-- **16550 UART (COM1)** at 3F8h-3FFh - the one module with a real, working side
-  effect: THR writes go straight to stderr, the same idea as the `debugcon`
-  example at port 0xE9.
-- **Not yet drafted**: ATA/ATAPI (left for its own pass, meaningfully bigger
-  scope) and the VGA register set.
+Guests on the built-in BIOS use the original one, which has no PIC in the loop:
+`irq_vec(vector)` queues a raw vector and `inject()` delivers it when the CPU
+can take an interrupt (IF=1, no interrupt shadow, nothing pending), otherwise
+it asks the hypervisor for an exit when that becomes true. No EOI is needed.
+The PIC's registers exist and can be programmed, but they decide nothing here.
+
+A directly booted kernel gets real 8259 behaviour; see the next section.
+
+Known uncertainty on WHP: a Halt exit may report RIP at or after the HLT. The
+BIOS wait loop and the Linux idle loop each have a workaround that looks at
+the instruction RIP points to. See WHP_VERIFY.md.
+
+## Direct Linux boot and real interrupts
+`-kernel` bypasses the BIOS entirely. `linux_boot()` copies the kernel's
+protected-mode part to 1 MB and the initrd to the top of RAM, fills in the
+"zero page" (the kernel's own setup header, command line pointer, initrd
+location, memory map), and asks the platform for a vCPU in flat 32-bit
+protected mode (`cpu_enter_pm32()`), which is where the Linux boot protocol
+says to start. The kernel switches itself to 64-bit mode from there.
+
+Such a guest programs the interrupt hardware itself, so `linux_boot()` sets
+`g_pic_live`. From then on devices raise lines with `pic_set_irq()`,
+`machine_poll()` (called before every guest entry) lets the PIT raise IRQ0
+when its programmed time has come and the UART update IRQ4, and `inject()`
+delivers whatever the PIC has pending at the vector the guest gave it. All of
+that runs on the vCPU thread. The platform's only extra duty is to make the
+vCPU loop run when `pit_irq_at` passes (KVM: a one-shot timer; Windows: the
+timer thread cancels the run) and to feed terminal input to `com1_push()`.
+BIOS guests are unaffected: with `g_pic_live` off, `inject()` uses the
+`irq_vec()` queue as before.
+
+The guest must not be told about hardware that is not there, so both
+platforms hide the local APIC and the host hypervisor's own guest interface
+(KVM's, Hyper-V's) in CPUID.
+
+## Legacy device modules
+All live in `src/vslop_core.h` and are registered from `legacy_devices_register()`.
+Each also has a Python model of its logic in `tests/`. State by module is in
+ROADMAP.md Stage 2; in short:
+- **PIC (8259)** at 20h/21h + A0h/A1h, **PIT (8254)** at 40h-43h, **port 61h**:
+  counters follow the host clock; with `g_pic_live` they deliver real
+  interrupts.
+- **16550 UART (COM1)** at 3F8h-3FFh: transmit goes to `com1_tx` (stderr by
+  default, the terminal in `-kernel` mode), receive comes from `com1_push()`,
+  interrupts on IRQ4 when the PIC is live.
+- **CMOS/RTC** at 70h/71h: 128-byte NVRAM, clock fields read live from the host.
+- **i8042** at 60h/64h: controller protocol and the reset line only. No real
+  keystrokes; BIOS guests get keys through the BIOS keyboard buffer instead.
+- **Not written:** ATA/ATAPI and the VGA register set.
 
 ## Device registry (the extension point)
 `bus_add_port(lo, hi, in_fn, out_fn, ctx)` claims an I/O port range. Unclaimed reads

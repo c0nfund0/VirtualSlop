@@ -1,7 +1,7 @@
 name: Linux tests
 
-# This only exercises the Linux-side test tooling (vmmin_kvm.c, vmmin_emu.py)
-# against bootdemo.img. It says nothing about whether vmmin.c itself builds
+# This only exercises the Linux-side test tooling (vslop_kvm.c, vslop_emu.py)
+# against bootdemo.img. It says nothing about whether vslop.c itself builds
 # or runs - that requires a Windows machine with WHP enabled; see AGENTS.md
 # rule 1 and QUESTIONS.md item 1.
 
@@ -15,31 +15,34 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build vmmin_kvm and the benchmark image
-        run: make build/vmmin_kvm build/vslbench.img
+      - name: Build the Linux vslop and the benchmark image
+        run: make build/vslop build/vslbench.img
 
       - name: Software emulator test (authoritative - no hardware virt needed)
-        run: python3 vmmin_emu.py bootdemo.img
+        run: python3 tools/vslop_emu.py tests/bootdemo.img
 
       - name: PIC/PIT state-machine model test
-        run: python3 test_pic_pit.py
+        run: python3 tests/test_pic_pit.py
 
       - name: CMOS/RTC model test
-        run: python3 test_cmos.py
+        run: python3 tests/test_cmos.py
 
       - name: i8042 controller model test
-        run: python3 test_i8042.py
+        run: python3 tests/test_i8042.py
 
       - name: UART (COM1) register model test
-        run: python3 test_uart.py
+        run: python3 tests/test_uart.py
 
       - name: BIOS fast path (embedded bytes match bios_fast.S; runs under QEMU if installed)
         run: ./tests/test_bios_fast.sh
 
+      - name: Linux boot under vslop on Linux/KVM (skips without /dev/kvm or busybox-static)
+        run: ./tests/test_linux_boot.sh
+
       - name: KVM harness test (best-effort - some runners don't expose /dev/kvm)
         run: |
           if [ -e /dev/kvm ]; then
-            build/vmmin_kvm -fda bootdemo.img -keys 'ABC\e' -expect 'vmmin test OK'
+            build/vslop -fda tests/bootdemo.img -keys 'ABC\e' -expect 'vslop test OK'
           else
             echo "/dev/kvm not available on this runner, skipping"
           fi

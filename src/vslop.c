@@ -1,11 +1,11 @@
 /*
- * vmmin - a minimal PC virtual machine monitor for Windows (WHP)
+ * vslop - a minimal PC virtual machine monitor for Windows (WHP)
  *
  * This file is the Windows platform layer only: the WHP partition and vCPU
  * loop, the window (80x25 text + VGA mode 13h), host keyboard/mouse input,
  * timers and file I/O. The machine itself - device bus, legacy device modules,
- * built-in BIOS, boot logic - is in vmmin_core.h, shared unchanged with the
- * Linux/KVM build (vmmin_kvm.c) so it can be tested without Windows.
+ * built-in BIOS, boot logic - is in vslop_core.h, shared unchanged with the
+ * Linux/KVM build (vslop_kvm.c) so it can be tested without Windows.
  *
  * Status: runs on Windows + WHP - boots bootdemo.img and FreeDOS (one manual
  * session, 2026-12-15). Not yet reported on: F11 reset, mouse, mode 13h,
@@ -23,7 +23,7 @@
 #pragma comment(lib, "winmm.lib")
 #endif
 
-/* ------------------------------------------- what vmmin_core.h asks for */
+/* ------------------------------------------- what vslop_core.h asks for */
 static CRITICAL_SECTION g_lock;
 #define LOCK()   EnterCriticalSection(&g_lock)
 #define UNLOCK() LeaveCriticalSection(&g_lock)
@@ -32,11 +32,24 @@ typedef LONG atom_t;
 typedef WHV_X64_SEGMENT_REGISTER SegReg;
 typedef HANDLE HostFile;
 
-#include "vmmin_core.h"
+#include "vslop_core.h"
 
 static HANDLE g_evt;
 static WHV_PARTITION_HANDLE g_part;
 static HWND g_hwnd;
+
+/* -kernel mode: no window; this program's console is the guest's serial port. */
+static int g_serial;
+static HANDLE con_in, con_out;
+static DWORD con_in_mode, con_out_mode;
+static int con_in_saved, con_out_saved;
+
+static void console_restore(void)
+{
+    if (con_in_saved) SetConsoleMode(con_in, con_in_mode);
+    if (con_out_saved) SetConsoleMode(con_out, con_out_mode);
+    con_in_saved = con_out_saved = 0;
+}
 
 static void die(const char *fmt, ...)
 {
@@ -45,8 +58,9 @@ static void die(const char *fmt, ...)
     va_start(a, fmt);
     vsnprintf(b, sizeof b, fmt, a);
     va_end(a);
-    fprintf(stderr, "vmmin: %s\n", b);
-    MessageBoxA(NULL, b, "vmmin", MB_ICONERROR);
+    console_restore();
+    fprintf(stderr, "%svslop: %s\n", g_serial ? "\n" : "", b);
+    if (!g_serial) MessageBoxA(NULL, b, "vslop", MB_ICONERROR);
     ExitProcess(1);
 }
 #define CHECK(x) do { HRESULT _h = (x); if (FAILED(_h)) \
@@ -176,7 +190,37 @@ static void hv_intr_window(void)
     CHECK(WHvSetVirtualProcessorRegisters(g_part, 0, &dn, 1, &dv));
 }
 
+/* Only ever called on a vCPU fresh from vm_create(), so CR3, CR4 and EFER
+ * are still at their reset value of zero and are left alone. */
+static void cpu_enter_pm32(uint32_t eip, uint32_t esi, uint32_t gdt_base, uint16_t gdt_limit)
+{
+    static const WHV_REGISTER_NAME nm[19] = {
+        WHvX64RegisterCs, WHvX64RegisterDs, WHvX64RegisterEs, WHvX64RegisterSs,
+        WHvX64RegisterFs, WHvX64RegisterGs, WHvX64RegisterGdtr, WHvX64RegisterIdtr,
+        WHvX64RegisterCr0, WHvX64RegisterRip, WHvX64RegisterRflags, WHvX64RegisterRsi,
+        WHvX64RegisterRax, WHvX64RegisterRcx, WHvX64RegisterRdx, WHvX64RegisterRbx,
+        WHvX64RegisterRsp, WHvX64RegisterRbp, WHvX64RegisterRdi };
+    WHV_REGISTER_VALUE v[19];
+    memset(v, 0, sizeof v);
+    for (int i = 0; i < 6; i++) {
+        v[i].Segment.Base = 0;
+        v[i].Segment.Limit = 0xFFFFFFFFu;
+        v[i].Segment.Selector = i ? 0x18 : 0x10;
+        /* type (code Bh / data 3h), non-system, present, 32-bit, 4K granular */
+        v[i].Segment.Attributes = i ? 0xC093 : 0xC09B;
+    }
+    v[6].Table.Base = gdt_base; v[6].Table.Limit = gdt_limit;
+    v[7].Table.Base = 0; v[7].Table.Limit = 0;
+    v[8].Reg64 = 0x11;   /* CR0: PE + ET */
+    v[9].Reg64 = eip;
+    v[10].Reg64 = 2;     /* RFLAGS: interrupts off */
+    v[11].Reg64 = esi;
+    CHECK(WHvSetVirtualProcessorRegisters(g_part, 0, nm, 19, v));
+}
+
 /* ------------------------------------------------------------- VM + loop */
+static int g_cpuid_exits;
+
 static void vm_create(void)
 {
     WHV_PARTITION_HANDLE p;
@@ -185,6 +229,26 @@ static void vm_create(void)
     CHECK(WHvCreatePartition(&p));
     pp.ProcessorCount = 1;
     CHECK(WHvSetPartitionProperty(p, WHvPartitionPropertyCodeProcessorCount, &pp, sizeof pp));
+    if (g_serial) {
+        /* A directly booted kernel must not be told about hardware this
+         * machine lacks. Ask to see CPUID for the three leaves that could do
+         * so (see the exit handler). Left alone for BIOS guests, which never
+         * look. Not fatal if this Windows can't: the kernel may then need
+         * "nolapic" on its command line. */
+        WHV_CAPABILITY cap;
+        memset(&cap, 0, sizeof cap);
+        g_cpuid_exits = 0;
+        if (SUCCEEDED(WHvGetCapability(WHvCapabilityCodeExtendedVmExits, &cap, sizeof cap, NULL)) &&
+            cap.ExtendedVmExits.X64CpuidExit) {
+            static const UINT32 leaves[3] = { 1, 0x40000000u, 0x80000001u };
+            memset(&pp, 0, sizeof pp);
+            pp.ExtendedVmExits.X64CpuidExit = 1;
+            if (SUCCEEDED(WHvSetPartitionProperty(p, WHvPartitionPropertyCodeExtendedVmExits, &pp, sizeof pp)) &&
+                SUCCEEDED(WHvSetPartitionProperty(p, WHvPartitionPropertyCodeCpuidExitList, leaves, sizeof leaves)))
+                g_cpuid_exits = 1;
+        }
+        if (!g_cpuid_exits) fprintf(stderr, "vslop: note: cannot filter CPUID on this system\n");
+    }
     CHECK(WHvSetupPartition(p));
     CHECK(WHvMapGpaRange(p, ram, 0, ram_size,
           WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute));
@@ -269,18 +333,84 @@ static void handle_io(WHV_RUN_VP_EXIT_CONTEXT *ex)
     CHECK(WHvSetVirtualProcessorRegisters(g_part, 0, nm, (uint32_t)n, v));
 }
 
+/* HLT from a directly booted kernel: its idle loop, or its last act. */
+static void halt_pic(const WHV_RUN_VP_EXIT_CONTEXT *ex)
+{
+    if (!(ex->VpContext.Rflags & 0x200)) {
+        /* Halted with interrupts off: nothing can wake it. This is how a
+         * kernel with no power management "powers off". */
+        console_restore();
+        fprintf(stderr, "\nvslop: guest halted with interrupts disabled\n");
+        ExitProcess(0);
+    }
+    /* Resume after the HLT, whether or not WHP already stepped past it:
+     * look at the instruction RIP points to. With paging on, that takes a
+     * page-table walk. */
+    WHV_REGISTER_NAME cn = WHvX64RegisterCr0;
+    WHV_REGISTER_VALUE cv;
+    memset(&cv, 0, sizeof cv);
+    CHECK(WHvGetVirtualProcessorRegisters(g_part, 0, &cn, 1, &cv));
+    uint64_t lin = ex->VpContext.Cs.Base + ex->VpContext.Rip, gpa = lin;
+    int ok = 1;
+    if (cv.Reg64 & 0x80000000ULL) {
+        WHV_TRANSLATE_GVA_RESULT tr;
+        memset(&tr, 0, sizeof tr);
+        ok = SUCCEEDED(WHvTranslateGva(g_part, 0, lin, WHvTranslateGvaFlagValidateRead | WHvTranslateGvaFlagPrivilegeExempt,
+                                       &tr, &gpa)) && tr.ResultCode == WHvTranslateGvaResultSuccess;
+    }
+    if (ok && gpa < ram_size && ram[gpa] == 0xF4) {
+        WHV_REGISTER_NAME rn = WHvX64RegisterRip;
+        WHV_REGISTER_VALUE rv;
+        memset(&rv, 0, sizeof rv);
+        rv.Reg64 = ex->VpContext.Rip + 1;
+        CHECK(WHvSetVirtualProcessorRegisters(g_part, 0, &rn, 1, &rv));
+    }
+    /* Sleep until the next timer interrupt is due or something kicks us. */
+    machine_poll();
+    if (pic_pending()) return;
+    uint64_t at = pit_irq_at, now = host_ns();
+    DWORD ms = 10;
+    if (at) {
+        if (at <= now) return;
+        if (at - now < 10000000ULL) ms = (DWORD)((at - now) / 1000000ULL);
+    }
+    if (ms) WaitForSingleObject(g_evt, ms);
+}
+
 static DWORD WINAPI vcpu_thread(LPVOID unused)
 {
     (void)unused;
     static WHV_RUN_VP_EXIT_CONTEXT ex;
     while (!g_quit) {
         if (InterlockedExchange(&g_reset, 0)) machine_reset();
+        machine_poll();
         inject();
         HRESULT hr = WHvRunVirtualProcessor(g_part, 0, &ex, sizeof ex);
         if (FAILED(hr)) die("WHvRunVirtualProcessor failed: 0x%08lX", (unsigned long)hr);
         switch (ex.ExitReason) {
         case WHvRunVpExitReasonX64IoPortAccess: handle_io(&ex); break;
+        case WHvRunVpExitReasonX64Cpuid: {
+            /* Only the leaves vm_create() asked for arrive here. Start from
+             * what the hypervisor would have answered and remove: the local
+             * APIC (this machine has only a PIC), and the Hyper-V guest
+             * interface (there is no VMBus here for a guest to use). */
+            WHV_X64_CPUID_ACCESS_CONTEXT *c = &ex.CpuidAccess;
+            WHV_REGISTER_NAME nm[5] = { WHvX64RegisterRax, WHvX64RegisterRbx, WHvX64RegisterRcx,
+                                        WHvX64RegisterRdx, WHvX64RegisterRip };
+            WHV_REGISTER_VALUE v[5];
+            memset(v, 0, sizeof v);
+            v[0].Reg64 = c->DefaultResultRax; v[1].Reg64 = c->DefaultResultRbx;
+            v[2].Reg64 = c->DefaultResultRcx; v[3].Reg64 = c->DefaultResultRdx;
+            switch ((uint32_t)c->Rax) {
+            case 1: v[3].Reg64 &= ~(1ULL << 9); v[2].Reg64 &= ~((1ULL << 21) | (1ULL << 24)); break;
+            case 0x80000001u: v[3].Reg64 &= ~(1ULL << 9); break;
+            case 0x40000000u: v[0].Reg64 = 0x40000000u; v[1].Reg64 = v[2].Reg64 = v[3].Reg64 = 0; break;
+            }
+            v[4].Reg64 = ex.VpContext.Rip + ex.VpContext.InstructionLength;
+            CHECK(WHvSetVirtualProcessorRegisters(g_part, 0, nm, 5, v));
+            break; }
         case WHvRunVpExitReasonX64Halt: {
+            if (g_pic_live) { halt_pic(&ex); break; }
             /* Make sure the BIOS wait loop resumes after its HLT whether or not
              * WHP already advanced RIP past it. */
             uint64_t lin = ex.VpContext.Cs.Base + ex.VpContext.Rip;
@@ -327,6 +457,14 @@ static DWORD WINAPI timer_thread(LPVOID unused)
     int n = 0;
     while (!g_quit) {
         Sleep(1);
+        if (g_pic_live) {
+            /* The guest programs its own timer (the PIT); the vCPU thread
+             * raises the interrupt, this thread only makes sure it gets
+             * control when one is due. */
+            uint64_t at = pit_irq_at;
+            if (at && host_ns() >= at) kick();
+            continue;
+        }
         QueryPerformanceCounter(&c);
         if (c.QuadPart >= next) {
             irq_vec(VEC_TIMER, 1);
@@ -431,11 +569,11 @@ static void mouse_grab(HWND h, int on)
         ClipCursor(&cl);
         ShowCursor(FALSE);
         SetCursorPos(p.x + cap_cx, p.y + cap_cy);
-        SetWindowTextA(h, "vmmin - mouse captured (F12 releases, F11 resets)");
+        SetWindowTextA(h, "vslop - mouse captured (F12 releases, F11 resets)");
     } else {
         ClipCursor(NULL);
         ShowCursor(TRUE);
-        SetWindowTextA(h, "vmmin - click to capture mouse (F11 reset)");
+        SetWindowTextA(h, "vslop - click to capture mouse (F11 reset)");
     }
 }
 
@@ -521,17 +659,53 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 /* ------------------------------------------------------------------ main */
 static void usage(void)
 {
-    puts("vmmin - minimal PC virtual machine (Windows Hypervisor Platform)\n\n"
-         "  vmmin [-m MB] [-hda disk.img] [-fda floppy.img] [-cdrom disc.iso] [-boot cda] [-nofast]\n"
-         "  vmmin -create disk.img SIZE_MB\n\n"
+    puts("vslop - minimal PC virtual machine (Windows Hypervisor Platform)\n\n"
+         "  vslop [-m MB] [-hda disk.img] [-fda floppy.img] [-cdrom disc.iso] [-boot cda] [-nofast]\n"
+         "  vslop -kernel bzImage [-initrd FILE] [-append \"CMDLINE\"] [-m MB]\n"
+         "  vslop -create disk.img SIZE_MB\n\n"
+         "  -kernel  start a Linux kernel directly, no window: this console is its\n"
+         "           serial console (default command line: console=ttyS0; default\n"
+         "           RAM 256 MB). Ctrl-] quits\n"
          "  -boot  boot order letters: a=floppy c=hard disk d=cdrom (default cda)\n"
          "  -nofast  answer every BIOS call in the host (slower; for comparison)\n"
+         "  -accel   hypervisor to use: whp (the only one on Windows; kvm on Linux)\n"
          "  F11 = reset, F12 = release mouse, click window = capture mouse");
+}
+
+/* -kernel mode: guest serial output -> this console */
+static void serial_tx(uint8_t c)
+{
+    DWORD n;
+    WriteFile(con_out, &c, 1, &n, NULL);
+}
+/* -kernel mode: this console's keys -> guest serial input. Runs on the main
+ * thread in place of the window's message loop. */
+static void serial_console(void)
+{
+    if (GetConsoleMode(con_out, &con_out_mode)) {
+        con_out_saved = 1;   /* let the guest's terminal escape sequences work */
+        SetConsoleMode(con_out, con_out_mode | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    }
+    if (GetConsoleMode(con_in, &con_in_mode)) {
+        con_in_saved = 1;    /* raw keys, arrows as escape sequences, Ctrl-C to the guest */
+        SetConsoleMode(con_in, ENABLE_VIRTUAL_TERMINAL_INPUT);
+    }
+    for (;;) {
+        uint8_t b[64];
+        DWORD n = 0;
+        if (!ReadFile(con_in, b, sizeof b, &n, NULL) || !n) break;  /* input closed or redirected and used up */
+        for (DWORD i = 0; i < n; i++) {
+            if (b[i] == 0x1D) { console_restore(); ExitProcess(0); }  /* Ctrl-] */
+            com1_push(b[i]);
+        }
+    }
+    for (;;) Sleep(1000);   /* no input to give; the guest runs until it halts */
 }
 
 int main(int argc, char **argv)
 {
-    const char *hda = NULL, *fda = NULL, *iso = NULL;
+    const char *hda = NULL, *fda = NULL, *iso = NULL, *kernel = NULL, *initrd = NULL, *append = NULL;
+    int ram_given = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-create") && i + 2 < argc) {
             HANDLE h = CreateFileA(argv[i + 1], GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -541,16 +715,31 @@ int main(int argc, char **argv)
             printf("created %s (%s MB)\n", argv[i + 1], argv[i + 2]);
             return 0;
         }
-        else if (!strcmp(argv[i], "-m") && i + 1 < argc) ram_size = (uint32_t)atoi(argv[++i]) << 20;
+        else if (!strcmp(argv[i], "-m") && i + 1 < argc) { ram_size = (uint32_t)atoi(argv[++i]) << 20; ram_given = 1; }
+        else if (!strcmp(argv[i], "-kernel") && i + 1 < argc) kernel = argv[++i];
+        else if (!strcmp(argv[i], "-initrd") && i + 1 < argc) initrd = argv[++i];
+        else if (!strcmp(argv[i], "-append") && i + 1 < argc) append = argv[++i];
         else if (!strcmp(argv[i], "-hda") && i + 1 < argc) hda = argv[++i];
         else if (!strcmp(argv[i], "-fda") && i + 1 < argc) fda = argv[++i];
         else if (!strcmp(argv[i], "-cdrom") && i + 1 < argc) iso = argv[++i];
         else if (!strcmp(argv[i], "-boot") && i + 1 < argc) boot_order = argv[++i];
         else if (!strcmp(argv[i], "-nofast")) g_bios_fast = 0;
+        else if (!strcmp(argv[i], "-accel") && i + 1 < argc) {
+            i++;
+            if (strcmp(argv[i], "whp") && strcmp(argv[i], "hyperv") && strcmp(argv[i], "auto"))
+                die("-accel %s is not available in the Windows build (only whp)", argv[i]);
+        }
         else { usage(); return 1; }
     }
+    if (!hda && !fda && !iso && !kernel) { usage(); return 1; }
+    if (kernel) {
+        g_serial = 1;
+        con_in = GetStdHandle(STD_INPUT_HANDLE);
+        con_out = GetStdHandle(STD_OUTPUT_HANDLE);
+        com1_tx = serial_tx;
+        linux_setup(kernel, initrd, append, ram_given);
+    }
     if (ram_size < (2u << 20) || ram_size > (3584u << 20)) die("-m must be between 2 and 3584 MB");
-    if (!hda && !fda && !iso) { usage(); return 1; }
 
     WHV_CAPABILITY cap;
     memset(&cap, 0, sizeof cap);
@@ -572,16 +761,23 @@ int main(int argc, char **argv)
     legacy_devices_register();
     cp_init();
 
+    if (g_serial) {
+        machine_reset();
+        CreateThread(NULL, 0, vcpu_thread, NULL, 0, NULL);
+        CreateThread(NULL, 0, timer_thread, NULL, 0, NULL);
+        serial_console();
+    }
+
     WNDCLASSA wc;
     memset(&wc, 0, sizeof wc);
     wc.lpfnWndProc = wndproc;
     wc.hInstance = GetModuleHandleA(NULL);
     wc.hCursor = LoadCursorA(NULL, IDC_ARROW);
-    wc.lpszClassName = "vmmin";
+    wc.lpszClassName = "vslop";
     RegisterClassA(&wc);
     RECT rc = { 0, 0, WIN_W, WIN_H };
     AdjustWindowRect(&rc, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
-    g_hwnd = CreateWindowA("vmmin", "vmmin - click to capture mouse (F11 reset)",
+    g_hwnd = CreateWindowA("vslop", "vslop - click to capture mouse (F11 reset)",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE,
         CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top, NULL, NULL, wc.hInstance, NULL);
     SetTimer(g_hwnd, 1, 33, NULL);

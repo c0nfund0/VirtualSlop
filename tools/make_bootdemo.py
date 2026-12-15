@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Regenerates bootdemo.img: a 1.44 MB floppy image with a 16-bit real-mode
+Regenerates tests/bootdemo.img: a 1.44 MB floppy image with a 16-bit real-mode
 boot sector that prints a message via INT 10h, echoes keystrokes via INT 16h,
 and halts on ESC.
 
@@ -29,17 +29,18 @@ Boot sector (loaded by the BIOS at 0000:7C00):
     F4               hlt
     EB FD            jmp short halt
 
-Run: python3 make_bootdemo.py
+Run: python3 tools/make_bootdemo.py   (writes tests/bootdemo.img)
 """
+import os
 CODE = bytes([
     0x31, 0xC0, 0x8E, 0xD8, 0xBE, 0x29, 0x7C,
     0xAC, 0x08, 0xC0, 0x74, 0x09, 0xB4, 0x0E, 0xBB, 0x07, 0x00, 0xCD, 0x10, 0xEB, 0xF2,
     0xB4, 0x00, 0xCD, 0x16, 0x3C, 0x1B, 0x74, 0x09, 0xB4, 0x0E, 0xBB, 0x07, 0x00, 0xCD, 0x10, 0xEB, 0xEF,
     0xF4, 0xEB, 0xFD,
 ])
-MESSAGE = b"vmmin test OK. Type keys, ESC halts.\r\n\x00"
+MESSAGE = b"vslop test OK. Type keys, ESC halts.\r\n\x00"
 IMAGE_SIZE = 1474560  # 1.44 MB floppy (2880 sectors x 512 bytes)
-OUT_PATH = "bootdemo.img"
+OUT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tests", "bootdemo.img")
 
 def build_image():
     if len(CODE) + len(MESSAGE) > 510:

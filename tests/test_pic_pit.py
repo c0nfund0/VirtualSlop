@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """
-Verifies the PIC (8259) and PIT (8254) state-machine logic in vmmin.c's
+Verifies the PIC (8259) and PIT (8254) state-machine logic in vslop.c's
 legacy_devices_register() module by reimplementing it here and exercising it
-with a mockable clock - the same model (see vmmin_emu.py) used elsewhere in
+with a mockable clock - the same model (see vslop_emu.py) used elsewhere in
 this project to check Windows-only C logic from Linux. This caught a real
 test-ordering bug on first write (not a logic bug, but still: run it, don't
 just read it).
 
 This only proves the state machine is internally consistent; it says
-nothing about vmmin.c actually compiling or running on Windows, and nothing
+nothing about vslop.c actually compiling or running on Windows, and nothing
 about the PIC/PIT being wired into real interrupt delivery (deliberately
-not yet, see the comment above the Pic typedef in vmmin.c).
+not yet, see the comment above the Pic typedef in vslop.c).
 """
 
 

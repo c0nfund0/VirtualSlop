@@ -1,6 +1,6 @@
 # WHP verification checklist
 
-Items in `vmmin.c` that were written from memory and needed checking against
+Items in `src/vslop.c` that were written from memory and needed checking against
 the real `WinHvPlatformDefs.h`. Both were checked on 2026-12-15 against the
 MinGW-w64 copy of the header (first real compile of the file). Neither has
 been exercised on a running WHP partition yet.

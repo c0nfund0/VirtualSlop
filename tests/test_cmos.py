@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Verifies the CMOS/RTC logic in vmmin.c's cmos_in()/bios_init() additions:
+Verifies the CMOS/RTC logic in vslop.c's cmos_in()/bios_init() additions:
 BCD-vs-binary and 12h-vs-24h mode switching (status register B bits 1/2),
 the 12-hour-clock edge cases (midnight, noon), and the 0x2E/0x2F checksum
 range. Same approach as test_pic_pit.py - reimplemented here with injectable

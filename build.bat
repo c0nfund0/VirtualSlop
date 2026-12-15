@@ -1,16 +1,18 @@
 @echo off
-rem Build build\vmmin.exe. Use "x64 Native Tools Command Prompt for VS" (MSVC), or MinGW-w64 gcc.
+rem Build build\vslop.exe from src\. Run from an "x64 Native Tools Command Prompt for VS" (MSVC),
+rem or with MinGW-w64 gcc on the PATH.
+cd /d "%~dp0"
 if not exist build mkdir build
-if exist build\vmmin.exe del build\vmmin.exe
+if exist build\vslop.exe del build\vslop.exe
 where cl >nul 2>nul
 if %errorlevel%==0 (
-    cl /nologo /O2 /W3 vmmin.c /Fe:build\vmmin.exe /Fo:build\
+    cl /nologo /O2 /W3 src\vslop.c /Fe:build\vslop.exe /Fo:build\
 ) else (
-    gcc -O2 -Wall -o build\vmmin.exe vmmin.c -lwinhvplatform -luser32 -lgdi32 -lwinmm
+    gcc -O2 -Wall -o build\vslop.exe src\vslop.c -lwinhvplatform -luser32 -lgdi32 -lwinmm
 )
-if not exist build\vmmin.exe (
+if not exist build\vslop.exe (
     echo Build failed
     exit /b 1
 )
-copy /y bootdemo.img build\ >nul
-echo Built build\vmmin.exe
+copy /y tests\bootdemo.img build\ >nul
+echo Built build\vslop.exe

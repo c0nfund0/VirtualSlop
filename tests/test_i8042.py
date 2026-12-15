@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Verifies the i8042 controller state machine in vmmin.c (i8042_in()/
+Verifies the i8042 controller state machine in vslop.c (i8042_in()/
 i8042_out() in i8042_register()'s section): self-test responses, the
 command-byte and output-port pending-write sequencing, enable/disable
 bits, and the keyboard-vs-mouse ACK tagging via the 0xD4 prefix. Same

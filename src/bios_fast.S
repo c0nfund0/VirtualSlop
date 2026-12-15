@@ -1,7 +1,7 @@
 /*
  * bios_fast.S - BIOS calls answered inside the guest, without a VM exit.
  *
- * Leaving the guest costs vmmin about 3 microseconds (measured, see
+ * Leaving the guest costs vslop about 3 microseconds (measured, see
  * bench/README.md), and that is the whole cost of a simple BIOS call. The
  * calls here only read the BIOS data area, so a few real-mode instructions
  * can answer them in place. Anything else jumps to the vector's ordinary
@@ -9,12 +9,12 @@
  * usual path through bios_call().
  *
  * Lives at F000:0C00. INT 16h's handler is at offset 0, INT 1Ah's at 50h.
- * The assembled bytes are embedded in vmmin_core.h as BIOS_FAST[];
+ * The assembled bytes are embedded in vslop_core.h as BIOS_FAST[];
  * tests/test_bios_fast.sh rebuilds this file, checks the two are identical,
  * and runs these exact bytes under QEMU.
  *
  * Handlers are entered by INT, so IF is 0 throughout: nothing can change the
- * data area underneath them (vmmin only updates the tick count while the
+ * data area underneath them (vslop only updates the tick count while the
  * guest is inside the INT 08h stub).
  */
         .code16

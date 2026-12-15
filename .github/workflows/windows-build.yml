@@ -1,11 +1,11 @@
 name: Windows build
 
 # Compile-only: catches the "fix API name and type errors" class of bugs
-# AGENTS.md already expects (see WHP_VERIFY.md). It cannot run vmmin.exe -
+# AGENTS.md already expects (see WHP_VERIFY.md). It cannot run vslop.exe -
 # that needs the Windows Hypervisor Platform feature enabled on a real
 # machine (AGENTS.md rule 1), which hosted runners don't provide, so this
-# workflow says nothing about whether vmmin.c actually works, only whether
-# it builds. The resulting vmmin.exe is uploaded as a workflow artifact so
+# workflow says nothing about whether vslop.c actually works, only whether
+# it builds. The resulting vslop.exe is uploaded as a workflow artifact so
 # it can be downloaded straight onto a real WHP-enabled machine for Stage 0
 # testing without needing Visual Studio installed there too.
 
@@ -27,8 +27,8 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: vmmin-windows
+          name: vslop-windows
           path: |
-            build/vmmin.exe
+            build/vslop.exe
             build/bootdemo.img
           if-no-files-found: error

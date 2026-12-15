@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>VirtualSlop - vmmin, a minimal virtual machine monitor for Windows</title>
-<meta name="description" content="vmmin is a minimal PC virtual machine monitor for Windows built on the Windows Hypervisor Platform. Project status, roadmap, and an explanation of how virtualization software is built.">
+<title>VirtualSlop - vslop, a minimal virtual machine monitor for Windows</title>
+<meta name="description" content="vslop is a minimal PC virtual machine monitor for Windows built on the Windows Hypervisor Platform. Project status, roadmap, and an explanation of how virtualization software is built.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230b5d6b'/%3E%3Cpath d='M3.5 4.5l3 3.5-3 3.5M8.5 11.5h4' stroke='%23fff' stroke-width='1.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-<script>(function(){try{var q=/[?&]theme=(dark|light)/.exec(location.search);var t=q?q[1]:localStorage.getItem("vmmin-theme");if(t==="dark"||t==="light")document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+<script>(function(){try{var q=/[?&]theme=(dark|light)/.exec(location.search);var t=q?q[1]:localStorage.getItem("vslop-theme");if(t==="dark"||t==="light")document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
 <link rel="stylesheet" href="assets/style.css">
 </head>
 <body>
@@ -14,7 +14,7 @@
 
 <header class="site-head">
   <div class="shell">
-    <a class="brand" href="index.html"><b>VirtualSlop</b><span>vmmin</span></a>
+    <a class="brand" href="index.html"><b>VirtualSlop</b><span>vslop</span></a>
     <nav class="site-nav" aria-label="Site">
       <a href="index.html" aria-current="page">Overview</a>
       <a href="progress.html">Progress</a>
@@ -30,13 +30,13 @@
     <section class="hero">
       <p class="eyebrow">Windows Hypervisor Platform &middot; plain C &middot; work in progress</p>
       <h1>A minimal PC virtual machine monitor for Windows.</h1>
-      <p class="lede"><code>vmmin</code> is a small user-mode program that creates a virtual PC on top of the
+      <p class="lede"><code>vslop</code> is a small user-mode program that creates a virtual PC on top of the
         Windows Hypervisor Platform: a bare-minimum core first, every piece of hardware an optional module after
         that. The long-term aim is to boot modern Windows and Linux guests and stand in for VirtualBox on its
         owner's machine.</p>
 
       <div class="truth" id="status-headline" data-needs-status>
-        <noscript>Project status is rendered from <a href="status.js">status.js</a>. In short: vmmin boots its
+        <noscript>Project status is rendered from <a href="status.js">status.js</a>. In short: vslop boots its
         test image and FreeDOS on Windows and on Linux/KVM; little else has been demonstrated yet.</noscript>
       </div>
     </section>
@@ -63,21 +63,21 @@
       <p>The aim is to replace VirtualBox on Windows. VirtualBox brings its own hypervisor, and that runs
         poorly once the Windows hypervisor is active. Keeping the Windows hypervisor switched off is
         increasingly impractical: WSL2, Docker Desktop and several Windows security features all turn it on.</p>
-      <p><code>vmmin</code> takes the opposite approach and is built directly on the Windows hypervisor, so
+      <p><code>vslop</code> takes the opposite approach and is built directly on the Windows hypervisor, so
         there is nothing to conflict with. The consequence is that it <em>requires</em> the
         &ldquo;Windows Hypervisor Platform&rdquo; feature to be enabled; it cannot run without it, and it needs
         no kernel driver of its own.</p>
     </section>
 
     <section class="section" aria-labelledby="h-what">
-      <h2 id="h-what">What vmmin is</h2>
+      <h2 id="h-what">What vslop is</h2>
       <div class="cols">
         <div>
           <p>Windows ships a hypervisor. The Windows Hypervisor Platform (WHP) is the API that lets an ordinary
             program use it: create a virtual machine, give it memory and a virtual CPU, and run guest code at
             native speed. What WHP does <em>not</em> provide is a computer. There is no firmware, no disk, no
             screen, no keyboard and no timer. Supplying those is the job of a virtual machine monitor, and
-            <code>vmmin</code> is an attempt to write the smallest one that is still useful.</p>
+            <code>vslop</code> is an attempt to write the smallest one that is still useful.</p>
           <p>As drafted, the core consists of:</p>
           <ul>
             <li>a WHP partition with one virtual CPU and one flat block of guest RAM;</li>
@@ -88,9 +88,9 @@
             <li>a window showing 80&times;25 text or VGA mode 13h, with keyboard and mouse input;</li>
             <li>a device registry, <code>bus_add_port()</code>, through which everything else plugs in.</li>
           </ul>
-          <p>The code is split in two. <code>vmmin_core.h</code> is the machine: BIOS, devices and boot
-            logic, with no host or hypervisor calls in it. <code>vmmin.c</code> is the Windows layer around
-            it. A second layer, <code>vmmin_kvm.c</code>, wraps the same core for Linux/KVM so that it can be
+          <p>The code is split in two. <code>vslop_core.h</code> is the machine: BIOS, devices and boot
+            logic, with no host or hypervisor calls in it. <code>vslop.c</code> is the Windows layer around
+            it. A second layer, <code>vslop_kvm.c</code>, wraps the same core for Linux/KVM so that it can be
             tested without Windows.</p>
           <p class="dim small">"As drafted" is meant literally. See the notice above and the
             <a href="progress.html">progress page</a> before relying on any of this.</p>
@@ -98,9 +98,9 @@
         <div>
           <figure style="margin-top:0">
             <div class="shot"><img src="assets/bootdemo_screenshot.png" width="720" height="400"
-              alt="A black 80 by 25 text screen. First line: vmmin test OK. Type keys, ESC halts. Second line: ABC."></div>
-            <figcaption><b>Not a screenshot of vmmin on Windows.</b> This is the test boot sector
-              (<code>bootdemo.img</code>) executed by <code>vmmin_emu.py</code>, a pure-software Python interpreter
+              alt="A black 80 by 25 text screen. First line: vslop test OK. Type keys, ESC halts. Second line: ABC."></div>
+            <figcaption><b>Not a screenshot of vslop on Windows.</b> This is the test boot sector
+              (<code>bootdemo.img</code>) executed by <code>vslop_emu.py</code>, a pure-software Python interpreter
               used for off-target testing, and rendered to an image with <code>--png</code>. "ABC" is scripted
               keyboard input being echoed. It shows what the Stage 0 acceptance test is expected to look like,
               not that it has passed.</figcaption>
@@ -135,9 +135,9 @@
           <p>On Windows, with the Windows SDK installed, from an "x64 Native Tools" prompt (MinGW-w64 gcc is the
             fallback <code>build.bat</code> tries):</p>
 <pre><code>build.bat
-build\vmmin -fda bootdemo.img
-build\vmmin -create disk.img 512
-build\vmmin -hda disk.img -cdrom freedos.iso -boot dc</code></pre>
+build\vslop -fda build\bootdemo.img
+build\vslop -create disk.img 512
+build\vslop -hda disk.img -cdrom freedos.iso -boot dc</code></pre>
           <p class="small dim">Requires the Windows feature "Windows Hypervisor Platform" (reboot after enabling
             it). Options: <code>-m MB</code> for guest RAM (default 32), <code>-boot</code> with an order made of
             <code>a</code>, <code>c</code>, <code>d</code>. In the window, <kbd>F11</kbd> resets and
@@ -148,10 +148,10 @@ build\vmmin -hda disk.img -cdrom freedos.iso -boot dc</code></pre>
           <p>On Linux, the shared core runs under KVM in a terminal. This tests the machine, not the
             Windows layer:</p>
 <pre><code>make                                           <span class="c"># everything lands in build/</span>
-build/vmmin_kvm -fda bootdemo.img              <span class="c"># interactive; Ctrl-] quits</span>
-build/vmmin_kvm -fda bootdemo.img -keys 'ABC\e' -expect 'vmmin test OK'
-python3 vmmin_emu.py bootdemo.img              <span class="c"># no KVM needed; boot sector only</span></code></pre>
-          <p class="small dim">Continuous integration compiles <code>vmmin.c</code> with MSVC on a hosted Windows
+build/vslop -fda tests/bootdemo.img              <span class="c"># interactive; Ctrl-] quits</span>
+build/vslop -fda tests/bootdemo.img -keys 'ABC\e' -expect 'vslop test OK'
+python3 tools/vslop_emu.py tests/bootdemo.img              <span class="c"># no KVM needed; boot sector only</span></code></pre>
+          <p class="small dim">Continuous integration compiles <code>vslop.c</code> with MSVC on a hosted Windows
             runner and runs the Linux-side tests. Hosted runners do not offer WHP, so CI can show that the
             program builds, never that it runs.</p>
         </div>
@@ -164,11 +164,11 @@ python3 vmmin_emu.py bootdemo.img              <span class="c"># no KVM needed; 
         <table>
           <thead><tr><th>File</th><th>Purpose</th></tr></thead>
           <tbody>
-            <tr><td class="nowrap"><code>vmmin_core.h</code></td><td>The machine: device registry, legacy device modules, built-in BIOS, boot logic and the interrupt queue. Portable C with no host or hypervisor calls.</td></tr>
-            <tr><td class="nowrap"><code>vmmin.c</code></td><td>The Windows platform layer and the real target: WHP partition and run loop, the window, keyboard and mouse input, timers, file I/O. No dependencies beyond the Windows SDK.</td></tr>
+            <tr><td class="nowrap"><code>vslop_core.h</code></td><td>The machine: device registry, legacy device modules, built-in BIOS, boot logic and the interrupt queue. Portable C with no host or hypervisor calls.</td></tr>
+            <tr><td class="nowrap"><code>vslop.c</code></td><td>The Windows platform layer and the real target: WHP partition and run loop, the window, keyboard and mouse input, timers, file I/O. No dependencies beyond the Windows SDK.</td></tr>
             <tr><td class="nowrap"><code>bootdemo.img</code>, <code>make_bootdemo.py</code></td><td>A 1.44&nbsp;MB floppy image whose 41-byte boot program prints a message and echoes keys, and the script that generates it byte for byte.</td></tr>
-            <tr><td class="nowrap"><code>vmmin_kvm.c</code></td><td>The Linux/KVM platform layer for the same core, drawing the text screen in a terminal or running scripted in batch mode. No graphics display or mouse.</td></tr>
-            <tr><td class="nowrap"><code>vmmin_emu.py</code></td><td>Pure-software check of the boot demo for machines without KVM. Decodes only the handful of 8086 opcodes that boot sector uses; shares no code with the rest.</td></tr>
+            <tr><td class="nowrap"><code>vslop_kvm.c</code></td><td>The Linux/KVM platform layer for the same core, drawing the text screen in a terminal or running scripted in batch mode. No graphics display or mouse.</td></tr>
+            <tr><td class="nowrap"><code>vslop_emu.py</code></td><td>Pure-software check of the boot demo for machines without KVM. Decodes only the handful of 8086 opcodes that boot sector uses; shares no code with the rest.</td></tr>
             <tr><td class="nowrap"><code>test_pic_pit.py</code>, <code>test_cmos.py</code>, <code>test_i8042.py</code>, <code>test_uart.py</code></td><td>Python models of the Stage 2 device state machines. They check that the design is self-consistent; the models do not execute the C code.</td></tr>
             <tr><td class="nowrap"><code>ROADMAP.md</code>, <code>ARCHITECTURE.md</code></td><td>The ordered plan with acceptance tests, and how the code is organised.</td></tr>
             <tr><td class="nowrap"><code>WHP_VERIFY.md</code>, <code>QUESTIONS.md</code></td><td>WHP API details to double-check on first compile, and open decisions.</td></tr>
@@ -189,7 +189,7 @@ python3 vmmin_emu.py bootdemo.img              <span class="c"># no KVM needed; 
 
 <footer class="site-foot">
   <div class="shell">
-    <p>VirtualSlop / <span class="mono">vmmin</span>. Status data last updated <span class="mono" data-updated>&mdash;</span>.
+    <p>VirtualSlop / <span class="mono">vslop</span>. Status data last updated <span class="mono" data-updated>&mdash;</span>.
       Source: <a href="https://github.com/c0nfund0/VirtualSlop">c0nfund0/VirtualSlop</a> (private repository).</p>
     <p>Static page. No trackers, no external resources.</p>
   </div>

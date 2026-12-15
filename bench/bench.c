@@ -2,14 +2,14 @@
  * vslbench - a bootable benchmark for comparing virtual machine programs.
  *
  * Boots from a 1.44 MB floppy image in real mode and uses only what any PC
- * BIOS provides, so the same image runs under vmmin, VirtualBox, QEMU or on
+ * BIOS provides, so the same image runs under vslop, VirtualBox, QEMU or on
  * real hardware. Each test repeats a fixed unit of work for about two seconds
  * and reports units per second.
  *
  * The whole set runs twice: first with the machine exactly as the BIOS handed
  * it over, then after enabling address line 20 (A20). Version 1 showed why
  * that matters: with the Windows hypervisor active, VirtualBox ran the "as
- * booted" code about 200 times slower than vmmin while answering "VM exits"
+ * booted" code about 200 times slower than vslop while answering "VM exits"
  * faster than any hypervisor can, i.e. it was not using the hypervisor for
  * this code at all but interpreting it instruction by instruction. The
  * suspected trigger is A20 being off, which is how a PC starts and how plain
@@ -55,7 +55,7 @@ static inline u8 inb(u16 port) { u8 v; __asm__ volatile("inb %1, %0" : "=a"(v) :
 /* ------------------------------------------------------------------ output
  * Everything goes to the screen and, if a COM1 exists, to it as well, so the
  * results can be captured as text (VirtualBox: enable serial port 1 to a
- * file; vmmin prints COM1 on stderr). */
+ * file; vslop prints COM1 on stderr). */
 static int have_serial;
 
 static void serial_init(void)

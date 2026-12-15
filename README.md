@@ -1,107 +1,145 @@
-vmmin - minimal PC virtual machine for Windows
+# VirtualSlop
 
-> **Disclaimer:** This project is fully created by a clanker (an AI coding agent) and has never been reviewed by a human. Use at your own risk.
+A small PC virtual machine for Windows, built on the Windows Hypervisor
+Platform. The program is called `vslop`.
 
-A tiny hypervisor front end on the Windows Hypervisor Platform (WHP), the same
-API QEMU uses on Windows. Two C files (`vmmin.c` + `vmmin_core.h`), no
-dependencies besides the Windows SDK.
+> **Disclaimer:** This project is fully created by a clanker (an AI coding
+> agent) and has never been reviewed by a human. Use at your own risk.
 
-Why: to replace VirtualBox on Windows. VirtualBox brings its own hypervisor,
-which runs poorly once the Windows hypervisor is active, and keeping that off
-is increasingly impractical (WSL2, Docker Desktop and Windows security
-features all turn it on). vmmin is built on the Windows hypervisor instead, so
-there is nothing to conflict with. It therefore requires the "Windows
-Hypervisor Platform" feature and cannot run without it.
+## Why
 
-Status: early. On Windows it boots the test image and FreeDOS (one manual
-session so far). The machine itself (BIOS, devices, boot logic in
-`vmmin_core.h`) also builds for Linux/KVM as `vmmin_kvm`, where the same two
-boot. Booting from hard disk or ISO, the mouse and graphics mode are not yet
-demonstrated, and nothing newer than real-mode DOS can run.
+To replace VirtualBox on Windows. VirtualBox brings its own hypervisor, which
+runs poorly once the Windows hypervisor is active, and keeping that off is
+increasingly impractical: WSL2, Docker Desktop and Windows security features
+all turn it on. `vslop` is built on the Windows hypervisor instead, so there is
+nothing to conflict with. It therefore needs the "Windows Hypervisor Platform"
+feature and cannot run without it.
 
-Try it on Linux (needs access to /dev/kvm)
+The same machine also builds for Linux on KVM, which is where most of it is
+developed and tested.
+
+## Status
+
+Early. What has actually been run, as of 2026-12-15:
+
+| Guest                                   | Windows (WHP)      | Linux (KVM) |
+|-----------------------------------------|--------------------|-------------|
+| Test boot image (`tests/bootdemo.img`)  | works              | works       |
+| FreeDOS from floppy, to a prompt        | works              | works       |
+| Benchmark image (`bench/`)              | works              | works       |
+| Linux kernel to a shell, serial console | written, never run | works       |
+| Hard disk boot, ISO boot, mouse, mode 13h graphics | not demonstrated | not demonstrated |
+
+The Windows results are single manual sessions reported by the project owner.
+There is no disk or network for Linux guests yet, and nothing here can install
+or run Windows. [docs/ROADMAP.md](docs/ROADMAP.md) has the plan.
+
+## Quick start
+
+### Windows
+
+1. Enable the hypervisor feature, then reboot. In an Administrator PowerShell:
+
+       Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All
+
+2. Build, from an "x64 Native Tools Command Prompt" (Visual Studio with the
+   Windows SDK) or with MinGW-w64 `gcc` on the PATH:
+
+       build.bat
+
+3. Run:
+
+       build\vslop -fda build\bootdemo.img
+
+   A window opens, prints "vslop test OK" and echoes what you type.
+   F11 resets, F12 releases the mouse, clicking the window captures it.
+
+### Linux
+
+Needs `gcc`, `make` and read/write access to `/dev/kvm`.
 
     make
-    build/vmmin_kvm -fda bootdemo.img          (type keys; ESC halts the guest; Ctrl-] quits)
+    build/vslop -fda tests/bootdemo.img
 
-What works (by design)
+The guest's text screen is drawn in the terminal. Ctrl-] quits.
 
-• Built-in BIOS: INT 10h video, 11h/12h, 13h disk (CHS + LBA extensions),
-15h (E820/E801/88h, A20, block move, PS/2 mouse C2), 16h keyboard,
-18h/19h, 1Ah time, 08h timer tick (chains INT 1Ch)
-• Hard disk image, floppy image, ISO with El Torito boot (no-emulation and
-floppy-emulation)
-• Window: 80x25 text (CP437) and VGA mode 13h (320x200x256, DAC palette)
-• Keyboard through the BIOS buffer, mouse through INT 15h/C2
+`make` also cross-compiles `build/vslop.exe` when MinGW-w64 is installed, so
+`build/` can be copied to a Windows machine as it is.
 
-Benchmark
+## Usage
 
-build/vslbench.img (built by `make` from bench/) is a bootable floppy that times CPU, memory, VM exits,
-BIOS calls, text, video memory and disk, for comparing vmmin with VirtualBox
-on the same machine. See bench/README.md.
+    vslop [-m MB] [-fda floppy.img] [-hda disk.img] [-cdrom disc.iso] [-boot cda]
+    vslop -kernel bzImage [-initrd FILE] [-append "CMDLINE"] [-m MB]
+    vslop -create disk.img SIZE_MB
 
-Not implemented
+| Option     | Meaning |
+|------------|---------|
+| `-fda`, `-hda`, `-cdrom` | Floppy image, raw hard disk image, ISO image |
+| `-boot`    | Boot order, letters `a` floppy, `c` hard disk, `d` CD (default `cda`) |
+| `-m`       | Guest RAM in MB (default 32; 256 with `-kernel`) |
+| `-kernel`, `-initrd`, `-append` | Start a Linux kernel directly; see below |
+| `-create`  | Make a blank disk image and exit |
+| `-nofast`  | Answer every BIOS call in the host (slower; for comparison) |
+| `-accel`   | Hypervisor: `whp` on Windows, `kvm` on Linux. Each build has only its own, and uses it by default |
 
-PIC, PIT, port 61h, i8042, CMOS/RTC, and a 16550 UART (COM1) have been
-drafted (register-level only - see ROADMAP.md Stage 2 and ARCHITECTURE.md),
-but none of them deliver real interrupts yet, and i8042 doesn't deliver real
-keystrokes either; the existing BIOS-driven paths still do the real work.
-VGA registers, ATA/ATAPI, LAPIC/IOAPIC, PCI, ACPI remain fully unimplemented.
-Real-mode programs that use only BIOS calls work. All protected-mode OSes
-(Linux, Windows) do not yet. Other graphics modes than 03h/13h are ignored.
-Unhandled MMIO stops the VM with a message.
+The Linux build adds options for scripted runs (`-keys`, `-expect`,
+`-timeout`, `-trace`); `build/vslop` with no arguments lists them.
 
-None of this - old or new - has been confirmed to compile or run on a real
-Windows/WHP machine. See "For whoever (or whichever agent) picks this up"
-below before trusting any of it.
+### Booting Linux
 
-Build
+    vslop -kernel bzImage -initrd initrd.gz
 
-Install the Windows SDK, then in an "x64 Native Tools" prompt: build.bat
-(or MinGW-w64 gcc, which build.bat also tries).
-Enable Windows Hypervisor Platform in "Turn Windows features on or off"
-(or, in an Administrator PowerShell:
-Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All),
-then reboot. Without it vmmin stops at startup with "Windows Hypervisor
-Platform is not available".
+The kernel is started directly, with no BIOS and no window: the terminal
+`vslop` was started from is the guest's serial console, and Ctrl-] quits. The
+machine the kernel sees is deliberately tiny (one CPU, PIC, PIT, CMOS clock,
+one serial port), so the root filesystem has to be the initrd.
 
-Run
+`tests/test_linux_boot.sh` does this end to end: it downloads Alpine Linux's
+kernel, builds a BusyBox initrd with `tests/make_initrd.py`, and boots it to a
+shell.
 
-vmmin -fda bootdemo.img                     (should print a message and echo keys)
-vmmin -create disk.img 512                  (blank 512 MB image)
-vmmin -hda disk.img -cdrom freedos.iso -boot dc
-options: -m MB (default 32)  -boot order using a/c/d
+Known gaps: the guest's clock is off by the host's UTC offset, and this mode
+has not been run on Windows yet.
 
-F11 resets, F12 releases the mouse, click the window to capture it.
+## How it performs
 
-Roadmap to modern guests
+`bench/` builds a bootable benchmark floppy. On the owner's machine, with the
+Windows hypervisor on, `vslop` ran guest code at full speed from the first
+instruction, where VirtualBox interpreted it about 200 times slower until the
+guest enabled the A20 line. Numbers, method and caveats are in
+[bench/README.md](bench/README.md).
 
-See ROADMAP.md for the full, current, staged plan with acceptance tests and
-drafted-vs-done status for each item - this section used to duplicate it in
-short form, which just went stale; don't maintain two copies.
+## Repository layout
 
-For whoever (or whichever agent) picks this up
+| Path     | Contents |
+|----------|----------|
+| `src/`   | The program: `vslop_core.h` (the machine: devices, BIOS, boot logic), `vslop.c` (Windows), `vslop_kvm.c` (Linux), `bios_fast.S` |
+| `tests/` | Test scripts, the device model tests and the test boot image |
+| `tools/` | Scripts that generate or run test material |
+| `bench/` | The benchmark image and its results |
+| `docs/`  | Design documents and the project website |
+| `build/` | All build output (not in git) |
 
-Start with AGENTS.md, not this file - it's the actual entry point (working
-rules, current state, full file index) and is kept current every session.
-In short, in reading order:
+## Testing
 
-1. AGENTS.md - working rules, current state, file index, and this repo's
-   git/CI/deploy setup
-2. ROADMAP.md - the staged plan; what's drafted, what's untouched
-3. ARCHITECTURE.md - how the code is organized and known uncertainties
-4. WHP_VERIFY.md - exact WHP API items to check first when you finally get
-   a real compiler on this
-5. QUESTIONS.md - open decisions that need a judgment call, not something
-   derivable from the code
+    make test
 
-Specific code notes:
-• Core loop and exit handling: vcpu_thread, handle_io.
-• BIOS calls are trapped by a stub per interrupt vector at F000:0100+n*8
-(out 0xE0,al ; iret); the vector is derived from RIP. INT 16h blocks with an
-in-guest sti; hlt; retry loop; keys and mouse wake it with injected vector 7Fh.
-• Interrupt injection: inject() uses PendingInterruption plus an
-interrupt-window notification. A "halt" exit does not tell us whether RIP is
-before or after the HLT; there is a workaround in the Halt case.
-• WHP register/enum names were written from memory; if the compiler complains
-about one, check WinHvPlatformDefs.h (and WHP_VERIFY.md first).
+runs everything that can run on the machine at hand: device model tests, the
+BIOS fast-path check (under QEMU), the boot image, and a real Linux boot. The
+last two need `/dev/kvm`; tests skip themselves when something they need is
+missing. CI builds on Linux and with MSVC on Windows, but hosted runners have
+no hypervisor, so a green build means it compiles, not that it runs.
+
+## Documentation
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) - how it works
+- [docs/ROADMAP.md](docs/ROADMAP.md) - staged plan and acceptance tests
+- [docs/QUESTIONS.md](docs/QUESTIONS.md) - open questions and known oddities
+- [bench/README.md](bench/README.md) - benchmark method and results
+- [AGENTS.md](AGENTS.md) - working rules and current state, for whoever (or
+  whichever agent) continues the work
+- `docs/index.html` - the project website (not published yet)
+
+## License
+
+No license has been chosen yet, so the default applies: all rights reserved.

@@ -1,8 +1,8 @@
 /*
  * Boot sector that tests the BIOS fast-path code (bios_fast.bin, the exact
- * bytes vmmin installs) on a real-mode CPU with a real BIOS data area.
+ * bytes vslop installs) on a real-mode CPU with a real BIOS data area.
  * The blob is copied to 5000:0C00 with fake trap stubs at 5000:01B0 and
- * 5000:01D0 - the same offsets it jumps to inside vmmin's F000 segment - and
+ * 5000:01D0 - the same offsets it jumps to inside vslop's F000 segment - and
  * reached through INT 60h / INT 61h. One 'P' or 'F' per check goes to COM1,
  * then "END".
  */

@@ -1,11 +1,11 @@
 /*
- * vmmin_core.h - the portable machine: device bus, legacy device modules,
+ * vslop_core.h - the portable machine: device bus, legacy device modules,
  * built-in BIOS (INT 10h/13h/15h/16h/1Ah...), boot logic, interrupt queue.
  *
  * Included exactly once by a platform file, which supplies the hypervisor and
  * the host side:
- *   vmmin.c      Windows: WHP + a Win32 window          (the real target)
- *   vmmin_kvm.c  Linux:   KVM + a terminal / batch mode (headless testing)
+ *   vslop.c      Windows: WHP + a Win32 window          (the real target)
+ *   vslop_kvm.c  Linux:   KVM + a terminal / batch mode (headless testing)
  * Nothing in here may call a host or hypervisor API directly. Because both
  * platforms compile this same file, anything exercised under KVM on Linux is
  * the code that runs on Windows too - only the thin platform layer differs.
@@ -55,6 +55,10 @@ static void     regs_set(const struct Regs *r);
 static int      hv_intr_ready(void);             /* IF=1, no interrupt shadow, nothing pending */
 static void     hv_intr_inject(uint8_t vec);     /* deliver an external interrupt on next entry */
 static void     hv_intr_window(void);            /* ask for an exit once hv_intr_ready() would hold */
+/* Put the vCPU in 32-bit protected mode, paging off, interrupts off: CS = 10h
+ * and DS/ES/SS/FS/GS = 18h, all flat 4 GB, GDT at gdt_base, EIP and ESI as
+ * given, every other general register zero. (Linux 32-bit boot protocol.) */
+static void     cpu_enter_pm32(uint32_t eip, uint32_t esi, uint32_t gdt_base, uint16_t gdt_limit);
 
 /* guest memory */
 static uint8_t  rd8(uint32_t a)  { return ram[a]; }
@@ -64,6 +68,8 @@ static void     wr16(uint32_t a, uint16_t v) { memcpy(ram + a, &v, 2); }
 static uint32_t rd32(uint32_t a) { uint32_t v; memcpy(&v, ram + a, 4); return v; }
 static void     wr32(uint32_t a, uint32_t v) { memcpy(ram + a, &v, 4); }
 static int      chk(uint64_t a, uint64_t n) { return a + n <= ram_size; }
+static uint16_t rd16_p(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
+static uint32_t rd32_p(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 
 /* ------------------------------------------------------- device registry */
 /* Optional modules register I/O port ranges here. MMIO needs WinHvEmulation
@@ -108,23 +114,65 @@ static void debugcon_out(void *c, uint16_t p, int sz, uint32_t v)
 static void debugcon_register(void) { bus_add_port(0xE9, 0xE9, NULL, debugcon_out, NULL); }
 
 /* ---------------------------------------- PIC (8259), ports 20h/21h, A0h/A1h
- * Stage 2 module (ROADMAP.md): register-level emulation only. Deliberately
- * NOT wired into the interrupt-injection path yet - irq_vec()/inject() below
- * are untouched, so the existing BIOS-driven timer/keyboard/mouse delivery
- * (which bootdemo.img and the BIOS's own INT 08h/16h/74h rely on) behaves
- * exactly as before. Guest code can now initialize and query a real 8259
- * instead of talking to an unclaimed port, but the PIC doesn't yet gate or
- * generate any actual interrupt: that wiring is follow-up work for once
- * there's a real guest to validate it against (untestable from a Linux
- * sandbox, and risky to bolt onto the one path that currently has any test
- * coverage without a real machine to check it on). */
+ * Stage 2 module. The registers are always there for a guest to program and
+ * read back. Whether the PIC also decides which interrupts the guest gets
+ * depends on g_pic_live, below: guests on the built-in BIOS keep the older
+ * irq_vec()/inject() path with fixed vectors (the one bootdemo.img and
+ * FreeDOS were tested on), and a directly booted kernel gets real 8259
+ * behaviour. Moving BIOS guests over is follow-up work. */
 typedef struct {
     uint8_t irr, isr, imr;
     int init, icw_idx, icw_n;
     uint8_t vector_base;
     int read_isr;  /* OCW3 read-select: 0 = next command-port read gives IRR, 1 = ISR */
+    uint8_t line;  /* current level of each IR input, for edge detection */
 } Pic;
 static Pic pic_m, pic_s;  /* master (20h/21h), slave (A0h/A1h) */
+
+/* Real interrupt delivery through the PIC. Off for guests that run on the
+ * built-in BIOS, which still get their interrupts from irq_vec() below; on
+ * for a directly booted kernel (linux_boot()), where devices drive IR lines
+ * with pic_set_irq() and inject() delivers whatever the PIC has pending, at
+ * the vector the guest programmed. Edge-triggered, fully nested, cascade on
+ * IR2; no auto-EOI, no special mask mode, no rotation. Only ever called on
+ * the vCPU thread. */
+static int g_pic_live;
+
+static void pic_set_irq(int irq, int level)
+{
+    Pic *p = irq < 8 ? &pic_m : &pic_s;
+    uint8_t m = (uint8_t)(1u << (irq & 7));
+    if (level) { if (!(p->line & m)) p->irr |= m; p->line |= m; }
+    else p->line &= (uint8_t)~m;
+}
+/* highest-priority unmasked request not blocked by one in service, or -1 */
+static int pic_top(const Pic *p, uint8_t irr)
+{
+    uint8_t req = irr & (uint8_t)~p->imr;
+    for (int i = 0; i < 8; i++) {
+        if (p->isr & (1u << i)) return -1;
+        if (req & (1u << i)) return i;
+    }
+    return -1;
+}
+static int pic_pending(void)
+{
+    return pic_top(&pic_m, (uint8_t)(pic_m.irr | (pic_top(&pic_s, pic_s.irr) >= 0 ? 4 : 0))) >= 0;
+}
+/* the CPU's interrupt acknowledge: returns the vector to deliver */
+static uint8_t pic_ack(void)
+{
+    int s = pic_top(&pic_s, pic_s.irr);
+    int i = pic_top(&pic_m, (uint8_t)(pic_m.irr | (s >= 0 ? 4 : 0)));
+    if (i < 0) return (uint8_t)(pic_m.vector_base + 7);  /* spurious */
+    pic_m.isr |= (uint8_t)(1u << i);
+    if (i == 2 && s >= 0) {
+        pic_s.isr |= (uint8_t)(1u << s); pic_s.irr &= (uint8_t)~(1u << s);
+        return (uint8_t)(pic_s.vector_base + s);
+    }
+    pic_m.irr &= (uint8_t)~(1u << i);
+    return (uint8_t)(pic_m.vector_base + i);
+}
 
 static void pic_reset(Pic *p)
 {
@@ -197,13 +245,51 @@ typedef struct {
     uint64_t t0;          /* host_ns() when the count was last (re)loaded */
 } Counter;
 static Counter pit_ctr[3];
+/* host_ns() at which counter 0 next raises IRQ0, 0 = nothing scheduled.
+ * Written on the vCPU thread; a platform's timer thread may read it to know
+ * when to wake the vCPU loop. */
+static volatile uint64_t pit_irq_at;
+
+static uint64_t pit_ticks(const Counter *c)  /* input clock ticks since the count was loaded */
+{ return (uint64_t)((double)(host_ns() - c->t0) / 1e9 * 1193182.0); }
+static int pit_periodic(const Counter *c) { return (c->mode & 3) >= 2; }  /* modes 2, 3 (and aliases 6, 7) */
+static uint64_t pit_period_ns(const Counter *c)
+{ return (uint64_t)((double)(c->reload ? c->reload : 65536u) * 1e9 / 1193182.0); }
 
 static uint16_t pit_count(const Counter *c)
 {
     uint32_t reload = c->reload ? c->reload : 65536u;
-    double secs = (double)(host_ns() - c->t0) / 1e9;
-    uint64_t ticks = (uint64_t)(secs * 1193182.0);
+    uint64_t ticks = pit_ticks(c);
+    if (!pit_periodic(c)) return (uint16_t)(reload - ticks);  /* one-shot: runs on through zero */
     return (uint16_t)(reload - (ticks % reload));
+}
+/* Counter 2's output pin, readable at port 61h bit 5. Operating systems time
+ * a known interval with it to measure the CPU's clock rate. */
+static int pit_out2(void)
+{
+    const Counter *c = &pit_ctr[2];
+    uint32_t reload = c->reload ? c->reload : 65536u;
+    uint64_t ticks = pit_ticks(c);
+    if ((c->mode & 3) == 3) return (ticks % reload) < (reload + 1) / 2;
+    if (c->mode == 0) return ticks >= reload;
+    return 1;
+}
+/* Raise IRQ0 when counter 0's time has come. Called from machine_poll(). */
+static void pit_poll(void)
+{
+    uint64_t at = pit_irq_at, now;
+    if (!at || (now = host_ns()) < at) return;
+    pic_set_irq(0, 0);
+    pic_set_irq(0, 1);
+    const Counter *c = &pit_ctr[0];
+    if (!pit_periodic(c)) { pit_irq_at = 0; return; }
+    /* One tick per call: the PIC holds only one pending IRQ0, and the loop
+     * calls again before every guest entry, so missed ticks are made up one
+     * at a time - unless we are hopelessly behind, then drop them. */
+    uint64_t period = pit_period_ns(c);
+    at += period;
+    if (now > at + 200000000ULL) at = now + period;
+    pit_irq_at = at;
 }
 static uint32_t pit_in(void *ctx, uint16_t port, int sz)
 {
@@ -235,6 +321,7 @@ static void pit_out(void *ctx, uint16_t port, int sz, uint32_t v)
         c->mode = (val >> 1) & 7;
         c->write_phase = c->read_phase = 0;
         c->latched = 0;
+        if (sel == 0) pit_irq_at = 0;  /* nothing fires until a count is written */
         return;
     }
     Counter *c = &pit_ctr[port - 0x40];
@@ -243,6 +330,7 @@ static void pit_out(void *ctx, uint16_t port, int sz, uint32_t v)
     else if (!c->write_phase) { c->write_lo = val; c->write_phase = 1; return; }
     else { c->reload = (uint16_t)((val << 8) | c->write_lo); c->write_phase = 0; }
     c->t0 = host_ns();
+    if (c == &pit_ctr[0]) pit_irq_at = c->t0 + pit_period_ns(c);
 }
 static void pit_init(void)
 {
@@ -265,14 +353,16 @@ static void pit_init(void)
  * whatever was last written. */
 static uint8_t port61;
 static uint64_t port61_t0;
+static uint64_t port61_read_at;  /* host_ns() of the last read: a guest polling this port is timing something */
 
 static uint32_t port61_in(void *ctx, uint16_t port, int sz)
 {
     (void)ctx; (void)port; (void)sz;
-    double secs = (double)(host_ns() - port61_t0) / 1e9;
+    port61_read_at = host_ns();
+    double secs = (double)(port61_read_at - port61_t0) / 1e9;
     uint64_t toggles = (uint64_t)(secs / 15e-6);
     uint8_t refresh = (toggles & 1) ? 0x10 : 0;
-    return (uint8_t)((port61 & ~0x10u) | refresh);
+    return (uint8_t)((port61 & ~0x30u) | refresh | (pit_out2() ? 0x20 : 0));
 }
 static void port61_out(void *ctx, uint16_t port, int sz, uint32_t v)
 {
@@ -428,6 +518,7 @@ static void i8042_out(void *ctx, uint16_t port, int sz, uint32_t v)
     case 0xD0: i8042_queue(i8042_outport, 0); break;                /* read output port */
     case 0xD1: i8042_pending = 2; break;                            /* write output port next */
     case 0xD4: i8042_next_is_aux = 1; break;                        /* next plain data write targets the mouse */
+    case 0xFE: ATOM_XCHG(&g_reset, 1); break;                       /* pulse the reset line: how a PC OS reboots */
     default: break;  /* unrecognized command: no response queued, harmless */
     }
 }
@@ -442,32 +533,73 @@ static void i8042_register(void)
 }
 
 /* ---------------------------------------------- 16550 UART, COM1 (3F8h-3FFh)
- * Stage 2 module. Transmit "just works": a byte written to THR is written
- * straight to stderr, same idea as the debugcon example at 0xE9, so
- * anything that logs to a serial console (Linux's console=ttyS0 being the
- * obvious future case) is visible immediately. Line Status Register always
- * reports the transmitter ready and empty (THRE/TEMT set) and never reports
- * received data (DR clear) - there is no real serial cable behind this, so
- * receive is a permanent no-op rather than a believable fake. No interrupt
- * is ever raised (IIR always reads "no interrupt pending"), consistent with
- * every other Stage 2 module so far not touching real interrupt delivery;
- * IER is stored and readable but nothing acts on it. Baud rate divisor
- * (DLL/DLM, selected via LCR's DLAB bit) is stored and readable but not
- * applied to anything - there's no timing to throttle. */
-typedef struct { uint8_t ier, lcr, mcr, scr, dll, dlm; } Uart;
+ * Stage 2 module. Transmit is instant: a byte written to THR goes straight
+ * to com1_tx (stderr unless the platform points it elsewhere), so the
+ * transmitter always reads as empty. Receive: the platform hands bytes to
+ * com1_push(), the guest reads them from RBR. With the PIC live (a directly
+ * booted kernel), receive-data and transmitter-empty interrupts are raised on
+ * IRQ4, gated by MCR's OUT2 bit as on a PC; a BIOS guest gets no serial
+ * interrupts and can only poll. The FIFO is reported present (IIR bits 6-7)
+ * so drivers identify a 16550A, loopback mode reflects MCR into MSR because
+ * drivers probe with it, and outside loopback MSR reports carrier, DSR and
+ * CTS so the far end always looks connected. Baud rate divisor and line
+ * format are stored and read back but mean nothing. */
+typedef struct {
+    uint8_t ier, lcr, mcr, scr, dll, dlm, fcr;
+    int thr_ipending;          /* "transmitter empty" interrupt condition not yet seen by the guest */
+    uint8_t rx[1024];          /* bytes from the host waiting to be read */
+    unsigned rx_r, rx_w;       /* free-running; index is % sizeof rx */
+} Uart;
 static Uart com1;
+static void com1_tx_stderr(uint8_t c) { fputc(c, stderr); }
+static void (*com1_tx)(uint8_t) = com1_tx_stderr;
 
+/* Host -> guest. May be called from any thread; the interrupt follows at the
+ * vCPU loop's next machine_poll(). Returns 0 if the buffer is full. */
+static int com1_push(uint8_t c)
+{
+    LOCK();
+    int ok = com1.rx_w - com1.rx_r < sizeof com1.rx;
+    if (ok) com1.rx[com1.rx_w++ % sizeof com1.rx] = c;
+    UNLOCK();
+    if (ok) kick();
+    return ok;
+}
+static int com1_rx_ready(void) { LOCK(); int n = com1.rx_w != com1.rx_r; UNLOCK(); return n; }
+static uint8_t com_iir(void)
+{
+    if ((com1.ier & 1) && com1_rx_ready()) return 0x04;
+    if ((com1.ier & 2) && com1.thr_ipending) return 0x02;
+    return 0x01;  /* nothing pending */
+}
+static void com_irq(void)
+{
+    if (g_pic_live) pic_set_irq(4, (com1.mcr & 0x08) && com_iir() != 0x01);
+}
 static uint32_t com_in(void *ctx, uint16_t port, int sz)
 {
     (void)ctx; (void)sz;
     switch (port - 0x3F8) {
-    case 0: return (com1.lcr & 0x80) ? com1.dll : 0;   /* RBR (DLAB=0): never has data */
+    case 0: {
+        if (com1.lcr & 0x80) return com1.dll;
+        uint8_t c = 0;
+        LOCK();
+        if (com1.rx_w != com1.rx_r) c = com1.rx[com1.rx_r++ % sizeof com1.rx];
+        UNLOCK();
+        com_irq();
+        return c; }
     case 1: return (com1.lcr & 0x80) ? com1.dlm : com1.ier;
-    case 2: return 0x01;       /* IIR: no interrupt pending, ever */
+    case 2: {
+        uint8_t v = com_iir();
+        if (v == 0x02) { com1.thr_ipending = 0; com_irq(); }  /* reading it acknowledges it */
+        return (uint8_t)(v | ((com1.fcr & 1) ? 0xC0 : 0)); }
     case 3: return com1.lcr;
     case 4: return com1.mcr;
-    case 5: return 0x60;       /* LSR: THRE+TEMT always set, DR always clear */
-    case 6: return 0x00;       /* MSR: no real modem lines */
+    case 5: return (uint8_t)(0x60 | (com1_rx_ready() ? 1 : 0));   /* THRE+TEMT always, DR when data waits */
+    case 6:
+        if (com1.mcr & 0x10)   /* loopback: DTR->DSR, RTS->CTS, OUT1->RI, OUT2->DCD */
+            return (uint8_t)(((com1.mcr & 0x0C) << 4) | ((com1.mcr & 0x02) << 3) | ((com1.mcr & 0x01) << 5));
+        return 0xB0;           /* DCD, DSR, CTS */
     case 7: return com1.scr;
     default: return 0xFF;
     }
@@ -479,12 +611,23 @@ static void com_out(void *ctx, uint16_t port, int sz, uint32_t v)
     switch (port - 0x3F8) {
     case 0:
         if (com1.lcr & 0x80) { com1.dll = val; return; }
-        fputc((int)val, stderr);   /* THR: "transmit" by echoing to stderr */
+        if (!(com1.mcr & 0x10)) com1_tx(val);
+        com1.thr_ipending = 1;    /* sent at once, so the transmitter is empty again */
+        com_irq();
         return;
-    case 1: if (com1.lcr & 0x80) com1.dlm = val; else com1.ier = val; return;
-    case 2: return;   /* FCR: FIFO control, accepted and ignored */
+    case 1:
+        if (com1.lcr & 0x80) { com1.dlm = val; return; }
+        if ((val & 2) && !(com1.ier & 2)) com1.thr_ipending = 1;  /* enabling it while empty raises it */
+        com1.ier = val & 0x0F;
+        com_irq();
+        return;
+    case 2:
+        com1.fcr = val & 0xC9;
+        if (val & 0x02) { LOCK(); com1.rx_r = com1.rx_w; UNLOCK(); }  /* clear receive FIFO */
+        com_irq();
+        return;
     case 3: com1.lcr = val; return;
-    case 4: com1.mcr = val; return;
+    case 4: com1.mcr = val & 0x1F; com_irq(); return;
     case 5: case 6: return;   /* LSR/MSR are read-only on real hardware */
     case 7: com1.scr = val; return;
     default: return;
@@ -494,6 +637,15 @@ static void com1_register(void)
 {
     memset(&com1, 0, sizeof com1);
     bus_add_port(0x3F8, 0x3FF, com_in, com_out, NULL);
+}
+
+/* Device work that depends on time or on other threads' input. The platform
+ * calls it on the vCPU thread before each guest entry, ahead of inject(). */
+static void machine_poll(void)
+{
+    if (!g_pic_live) return;
+    pit_poll();
+    com_irq();
 }
 
 static void legacy_devices_register(void)
@@ -551,6 +703,12 @@ static void irq_vec(uint8_t v, int once)
 
 static void inject(void)
 {
+    if (g_pic_live) {
+        if (!pic_pending()) return;
+        if (hv_intr_ready()) hv_intr_inject(pic_ack());
+        else hv_intr_window();
+        return;
+    }
     LOCK(); int n = pv_n; UNLOCK();
     if (!n) return;
     if (hv_intr_ready()) {
@@ -1135,7 +1293,7 @@ static int bios_call(Regs *r, int vec)
         static int warned[256];
         if (warned[vec]++ < 3) {
             uint32_t sp = ((uint32_t)r->ss.Selector << 4) + (uint16_t)r->rsp;
-            fprintf(stderr, "vmmin: guest took unhandled CPU exception %02Xh at %04X:%04X\n",
+            fprintf(stderr, "vslop: guest took unhandled CPU exception %02Xh at %04X:%04X\n",
                     vec, rd16(sp + 2), rd16(sp));
         }
         break; }
@@ -1228,6 +1386,102 @@ static void bios_trap(Regs *r, int vec)
     }
 }
 
+/* ------------------------------------------------- direct Linux boot
+ * `-kernel bzImage [-initrd file] [-append "..."]`: start a Linux kernel
+ * the way a boot loader would, with no BIOS involved at all (Linux "32-bit
+ * boot protocol", Documentation/arch/x86/boot.rst). The kernel is entered in
+ * protected mode, finds its memory map and command line in a "zero page" we
+ * fill in, and from then on uses only real hardware interfaces: PIC, PIT,
+ * CMOS clock, serial port. Nothing here emulates a display or a disk; the
+ * console is COM1 and the root filesystem is the initrd. */
+#define LX_GDT   0x8000u
+#define LX_ZP    0x10000u    /* boot_params, the "zero page" */
+#define LX_CMD   0x20000u    /* command line */
+#define LX_LOAD  0x100000u   /* protected-mode kernel image */
+static uint8_t *lx_kernel, *lx_initrd;
+static uint32_t lx_kernel_n, lx_initrd_n;
+static const char *lx_cmdline = "console=ttyS0";
+
+static uint8_t *file_load(const char *path, uint32_t *n)
+{
+    HostFile f;
+    int ro;
+    if (!host_open(&f, path, 0, &ro)) die("cannot open %s", path);
+    uint64_t sz = host_size(f);
+    if (!sz || sz > 0x7FFFFFFFu) die("%s: empty or too large", path);
+    uint8_t *p = malloc((size_t)sz);
+    if (!p || !host_pread(f, 0, p, (uint32_t)sz)) die("cannot read %s", path);
+    *n = (uint32_t)sz;
+    return p;   /* the file stays open; it is loaded once per run */
+}
+/* Call before guest RAM is allocated. ram_given: the user chose -m. */
+static void linux_setup(const char *kernel, const char *initrd, const char *append, int ram_given)
+{
+    lx_kernel = file_load(kernel, &lx_kernel_n);
+    if (lx_kernel_n < 0x1000 || memcmp(lx_kernel + 0x202, "HdrS", 4) || rd16_p(lx_kernel + 0x206) < 0x020A ||
+        !(lx_kernel[0x211] & 1))
+        die("%s is not a Linux bzImage this loader can start (needs boot protocol 2.10 or later)", kernel);
+    if (initrd) lx_initrd = file_load(initrd, &lx_initrd_n);
+    if (append) lx_cmdline = append;
+    if (!ram_given) ram_size = 256u << 20;
+}
+static void linux_boot(void)
+{
+    const uint8_t *k = lx_kernel;
+    uint32_t pm_off = ((k[0x1F1] ? k[0x1F1] : 4u) + 1) * 512;
+    if (pm_off >= lx_kernel_n) die("kernel image is truncated");
+    uint32_t pm_n = lx_kernel_n - pm_off;
+    /* The kernel unpacks itself into init_size bytes at its preferred
+     * address (or where it was loaded, if that is higher). */
+    uint64_t pref = rd32_p(k + 0x258) | ((uint64_t)rd32_p(k + 0x25C) << 32);
+    uint64_t need = (pref > LX_LOAD ? pref : LX_LOAD) + rd32_p(k + 0x260);
+    if (need < (uint64_t)LX_LOAD + pm_n) need = (uint64_t)LX_LOAD + pm_n;
+    uint64_t top = ram_size, rd_max = (uint64_t)rd32_p(k + 0x22C) + 1;
+    if (top > rd_max) top = rd_max;
+    uint64_t rd_at = lx_initrd ? (top - lx_initrd_n) & ~0xFFFULL : top;
+    if (need > ram_size || rd_at < need || rd_at > top)
+        die("this kernel%s needs more than %u MB of guest RAM (-m)", lx_initrd ? " and initrd" : "", ram_size >> 20);
+
+    memcpy(ram + LX_LOAD, k + pm_off, pm_n);
+    if (lx_initrd) memcpy(ram + rd_at, lx_initrd, lx_initrd_n);
+
+    /* zero page: the kernel's own setup header, plus what a loader fills in */
+    uint32_t hdr_end = 0x202u + k[0x201];
+    if (hdr_end > 0x290) hdr_end = 0x290;
+    memcpy(ram + LX_ZP + 0x1F1, k + 0x1F1, hdr_end - 0x1F1);
+    wr8(LX_ZP + 0x210, 0xFF);                 /* type_of_loader: not a registered one */
+    wr16(LX_ZP + 0x1FA, 0xFFFF);              /* vid_mode: leave the display alone */
+    wr32(LX_ZP + 0x228, LX_CMD);
+    uint32_t cmd_max = rd32_p(k + 0x238);
+    if (strlen(lx_cmdline) > cmd_max || strlen(lx_cmdline) >= 0x10000) die("kernel command line is too long");
+    strcpy((char *)ram + LX_CMD, lx_cmdline);
+    if (lx_initrd) { wr32(LX_ZP + 0x218, (uint32_t)rd_at); wr32(LX_ZP + 0x21C, lx_initrd_n); }
+    /* memory map (E820 format), same shape the BIOS reports */
+    static const struct { uint32_t a, n, type; } fixed[3] =
+        { { 0, 0x9FC00, 1 }, { 0x9FC00, 0x400, 2 }, { 0xF0000, 0x10000, 2 } };
+    uint32_t e = LX_ZP + 0x2D0;
+    for (int i = 0; i < 4; i++, e += 20) {
+        uint32_t a = i < 3 ? fixed[i].a : 0x100000, n = i < 3 ? fixed[i].n : ram_size - 0x100000;
+        wr32(e, a); wr32(e + 4, 0); wr32(e + 8, n); wr32(e + 12, 0); wr32(e + 16, i < 3 ? fixed[i].type : 1);
+    }
+    wr8(LX_ZP + 0x1E8, 4);
+
+    static const uint8_t gdt[32] = { 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,
+        0xFF,0xFF,0,0,0,0x9B,0xCF,0,      /* 10h: 4 GB code */
+        0xFF,0xFF,0,0,0,0x93,0xCF,0 };    /* 18h: 4 GB data */
+    memcpy(ram + LX_GDT, gdt, sizeof gdt);
+
+    /* There is no display in this mode; say so for anyone looking at one. */
+    static const char note[] = "Linux direct boot: the console is on the serial port (this program's terminal).";
+    for (int i = 0; i < 2000; i++) wr16(0xB8000 + (uint32_t)i * 2, 0x0720);
+    for (int i = 0; note[i]; i++) wr8(0xB8000 + (uint32_t)i * 2, (uint8_t)note[i]);
+
+    pic_reset(&pic_m); pic_reset(&pic_s);
+    pit_irq_at = 0;
+    g_pic_live = 1;
+    cpu_enter_pm32(LX_LOAD, LX_ZP, LX_GDT, sizeof gdt - 1);
+}
+
 static void machine_reset(void)
 {
     LOCK();
@@ -1235,10 +1489,14 @@ static void machine_reset(void)
     memset(ram, 0, ram_size);
     pv_n = 0; mq_n = 0; mh_seg = mh_off = 0; m_en = 0;
     vm_create();
-    bios_init();
-    Regs r;
-    regs_get(&r);
-    do_boot(&r);
-    regs_set(&r);
+    if (lx_kernel) {
+        linux_boot();
+    } else {
+        bios_init();
+        Regs r;
+        regs_get(&r);
+        do_boot(&r);
+        regs_set(&r);
+    }
     UNLOCK();
 }
