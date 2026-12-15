@@ -5,7 +5,9 @@ name: Windows build
 # that needs the Windows Hypervisor Platform feature enabled on a real
 # machine (AGENTS.md rule 1), which hosted runners don't provide, so this
 # workflow says nothing about whether vmmin.c actually works, only whether
-# it builds.
+# it builds. The resulting vmmin.exe is uploaded as a workflow artifact so
+# it can be downloaded straight onto a real WHP-enabled machine for Stage 0
+# testing without needing Visual Studio installed there too.
 
 on:
   push:
@@ -22,3 +24,11 @@ jobs:
       - name: build.bat
         shell: cmd
         run: build.bat
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vmmin-windows
+          path: |
+            vmmin.exe
+            bootdemo.img
+          if-no-files-found: error
