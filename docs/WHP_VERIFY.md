@@ -53,3 +53,11 @@ uses the same API; compiles; not run. What to watch on the first runs:
   ones should come back as `WHvRunVpExitReasonX64ApicEoi`.
 - **Memory-mapped I/O** goes through WinHvEmulation (`WHvEmulatorTryMmioEmulation`),
   and so does all port I/O of CPUs other than 0 (`WHvEmulatorTryIoEmulation`).
+
+## 6. UEFI firmware (-bios), written 2026-12-15, never run
+- vslop maps the image just below 4 GB and relies on a fresh WHP virtual
+  processor starting at the reset vector (CS base FFFF0000h, RIP FFF0h)
+  without setting any register. If `-bios OVMF.fd` shows nothing on the
+  console at all, check this first.
+- OVMF's console is the serial port: the Windows build runs it in the
+  console window, like `-kernel`.

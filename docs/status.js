@@ -56,7 +56,7 @@ window.VSLOP_STATUS = {
     title: "vslop boots FreeDOS on Windows, and Linux with an IDE disk and CD on its KVM build.",
     detail: "On Windows with the Hypervisor Platform enabled, the project owner has booted the test image and FreeDOS and run the benchmark (manual sessions, 2026-12-15). The machine itself - built-in BIOS, devices, boot logic - is shared with a Linux/KVM build. There a stock Linux kernel boots to a shell, either directly or from Alpine's ISO through the built-in BIOS, and Linux's own IDE driver reads and writes the virtual hard disk and mounts the virtual CD. None of the Linux work has been run on Windows yet. Still missing: network, APIC and ACPI, booting DOS from hard disk, and everything a Windows guest needs.",
     currentStage: "L",
-    nextStep: "Current focus: the path to Windows 11 - memory-mapped devices, APIC interrupts and several CPUs (all done on KVM; written for Windows but not yet run there), then UEFI firmware (OVMF) with ACPI tables, an AHCI disk and a framebuffer display, then a first Windows 11 boot with setup's TPM/Secure Boot bypasses, then a real TPM 2.0. Windows testing happens on the owner's machine."
+    nextStep: "Current focus: the path to Windows 11 - memory-mapped devices, APIC interrupts and several CPUs (all done on KVM; written for Windows but not yet run there), UEFI firmware (OVMF) with full ACPI tables (done on KVM), then an AHCI disk and a framebuffer display, then a first Windows 11 boot with setup's TPM/Secure Boot bypasses, then a real TPM 2.0. Windows testing happens on the owner's machine."
   },
 
   /* ---- "what has actually been run" ---------------------------------------
@@ -320,9 +320,10 @@ window.VSLOP_STATUS = {
       summary: "UEFI firmware, ACPI, a PCI bus and paravirtual devices - the platform current Linux and Windows installers assume.",
       note: "",
       items: [
-        { id: "4.ovmf", title: "UEFI via an OVMF firmware image", status: "not-started", note: "" },
-        { id: "4.acpi", title: "ACPI tables", status: "in-progress",
-          note: "RSDP, RSDT/XSDT and MADT exist (2026-12-15). FADT and DSDT do not, so Linux reports 'Unable to enable ACPI' and Windows would not boot yet." },
+        { id: "4.ovmf", title: "UEFI via an OVMF firmware image", status: "drafted",
+          note: "Works on Linux/KVM (2026-12-15): `-bios OVMF.fd`, with fw_cfg. OVMF reaches its shell, boots a CD's GRUB, and starts a Linux kernel (`-kernel` through fw_cfg). Console is serial until there is a framebuffer. Windows side written, never run." },
+        { id: "4.acpi", title: "ACPI tables", status: "drafted",
+          note: "FACS, FADT, DSDT (hand-assembled AML), MADT, RSDT/XSDT, RSDP; the PIIX4 power-management function with the ACPI PM timer. Linux: 'ACPI: Interpreter enabled', power-off through S5 (2026-12-15, KVM)." },
         { id: "4.pci", title: "PCI bus with configuration space", status: "not-started", note: "" },
         { id: "4.blk", title: "virtio-blk", status: "not-started", note: "" },
         { id: "4.net", title: "virtio-net (or e1000)", status: "not-started", note: "" },

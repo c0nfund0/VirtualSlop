@@ -44,6 +44,10 @@ static uint8_t *ram;
 static uint32_t ram_size = 32u << 20;
 static uint64_t ram_high;
 /* -m: split a total size in MB into the two parts */
+/* An external firmware image (-bios), see fw_load(); fw_size 0 = built-in BIOS. */
+static uint8_t *fw_img, *fw_mem;
+static uint32_t fw_size;
+
 static void ram_set_mb(uint64_t mb)
 {
     uint64_t total = mb << 20;
@@ -111,15 +115,21 @@ static int bus_add_port(uint16_t lo, uint16_t hi,
 /* A PCI device whose base address register the guest reprogrammed: claim the
  * new range instead (lo > hi claims nothing). */
 static void bus_move_port(int h, uint16_t lo, uint16_t hi) { devs[h].lo = lo; devs[h].hi = hi; }
+static int g_iotrace;   /* -iotrace: log every port access to stderr */
 static uint32_t bus_in(uint16_t p, int sz)
 {
+    uint32_t v = sz == 1 ? 0xFF : sz == 2 ? 0xFFFF : 0xFFFFFFFFu;
     for (int i = 0; i < ndevs; i++)
-        if (p >= devs[i].lo && p <= devs[i].hi && devs[i].in)
-            return devs[i].in(devs[i].ctx, p, sz);
-    return sz == 1 ? 0xFF : sz == 2 ? 0xFFFF : 0xFFFFFFFFu;
+        if (p >= devs[i].lo && p <= devs[i].hi && devs[i].in) {
+            v = devs[i].in(devs[i].ctx, p, sz);
+            break;
+        }
+    if (g_iotrace) fprintf(stderr, "in%d  %04X = %X\n", sz, p, v);
+    return v;
 }
 static void bus_out(uint16_t p, int sz, uint32_t v)
 {
+    if (g_iotrace) fprintf(stderr, "out%d %04X , %X\n", sz, p, v);
     for (int i = 0; i < ndevs; i++)
         if (p >= devs[i].lo && p <= devs[i].hi && devs[i].out) {
             devs[i].out(devs[i].ctx, p, sz, v);
@@ -492,7 +502,9 @@ static void cmos_out(void *ctx, uint16_t port, int sz, uint32_t v)
 {
     (void)ctx; (void)sz;
     if (port == 0x70) { cmos_idx = (uint8_t)v; return; }
-    cmos[cmos_idx & 0x7F] = (uint8_t)v;  /* writes to the RTC fields don't stick, see above */
+    uint8_t idx = cmos_idx & 0x7F;
+    if (idx == 0x0C || idx == 0x0D) return;   /* status C and D are read-only (D: "valid RAM and time") */
+    cmos[idx] = (uint8_t)v;  /* writes to the RTC fields don't stick, see above */
 }
 static void cmos_register(void)
 {
@@ -811,6 +823,7 @@ static void crtc_register(void);  /* video section */
 static void ioapic_register(void); /* dev_ioapic.h */
 
 /* Call after the disk images are opened: the IDE controller attaches them. */
+static void fwcfg_register(void);
 static void legacy_devices_register(void)
 {
     pic_register(&pic_m, 0x20);
@@ -824,6 +837,7 @@ static void legacy_devices_register(void)
     ata_register();
     crtc_register();
     ioapic_register();
+    fwcfg_register();   /* only with -bios */
 }
 
 /* ------------------------------------------------------------- registers */
@@ -1310,8 +1324,10 @@ static void int13(Regs *r)
 /* Devices that live in their own files */
 #include "dev_pci.h"
 #include "dev_ata.h"
+#include "dev_pm.h"
 #include "dev_ioapic.h"
 #include "dev_acpi.h"
+#include "dev_fwcfg.h"
 
 /* ------------------------------------------------------------------ boot */
 /* Equipment word (BDA 40:10, also what INT 11h returns) and the CMOS bytes
@@ -1541,6 +1557,51 @@ static const uint8_t BIOS_FAST[] = {
 };
 static int g_bios_fast = 1;  /* 0: every BIOS call traps, as before (for comparison and for -trace) */
 
+/* CMOS memory-size bytes. They mirror the BDA/INT 15h-88h values rather
+ * than being computed independently, so the two can't disagree. */
+static void cmos_mem_sizes(void)
+{
+    cmos[0x15] = L8(639); cmos[0x16] = H8(639);  /* base memory KB, matches 0x413 */
+    { uint32_t ext_kb = ram_size / 1024 - 1024;
+      if (ext_kb > 0x3C00) ext_kb = 0x3C00;       /* same cap as INT 15h/88h */
+      cmos[0x17] = L8(ext_kb); cmos[0x18] = H8(ext_kb); }
+    { /* RAM above 16 MB (below 4 GB) in 64 KB units, and above 4 GB in the
+       * same units over three bytes - where SeaBIOS and OVMF look */
+      uint32_t above16 = ram_size > (16u << 20) ? (ram_size - (16u << 20)) >> 16 : 0;
+      if (above16 > 0xFFFF) above16 = 0xFFFF;
+      cmos[0x34] = L8(above16); cmos[0x35] = H8(above16);
+      uint64_t hi = ram_high >> 16;
+      cmos[0x5B] = (uint8_t)hi; cmos[0x5C] = (uint8_t)(hi >> 8); cmos[0x5D] = (uint8_t)(hi >> 16); }
+}
+
+/* ------------------------------------------------ external firmware (-bios)
+ * A PC firmware image such as OVMF (UEFI) instead of the built-in BIOS. It
+ * sits just below 4 GB, where the CPU's first instruction (FFFFFFF0h) is,
+ * and its last 128 KB also appear at E0000h-FFFFFh, as on a PC. The guest
+ * sees writable memory there (no flash emulation): OVMF detects that and
+ * keeps its UEFI variables in memory, so they last until vslop exits.
+ * The platform allocates fw_mem right after RAM and maps it. */
+#define FW_BASE (0x100000000ULL - fw_size)
+
+static void fw_load(const char *path)
+{
+    HostFile f;
+    int ro;
+    if (!host_open(&f, path, 0, &ro)) die("cannot open %s", path);
+    uint64_t n = host_size(f);
+    if (n < (128u << 10) || n > (16u << 20) || (n & 0xFFF))
+        die("%s: a firmware image must be 128 KB to 16 MB, in whole 4 KB pages", path);
+    fw_size = (uint32_t)n;
+    fw_img = (uint8_t *)malloc(fw_size);
+    if (!fw_img || !host_pread(f, 0, fw_img, fw_size)) die("cannot read %s", path);
+}
+static void fw_init(void)
+{
+    memcpy(fw_mem, fw_img, fw_size);
+    memcpy(ram + 0xE0000, fw_img + fw_size - 0x20000, 0x20000);
+    cmos_mem_sizes();
+}
+
 static void bios_init(void)
 {
     /* The floppy the guest sees starts as the user's image; booting a CD in
@@ -1584,19 +1645,7 @@ static void bios_init(void)
     wr16(0x460, 0x0E0F); wr16(0x463, 0x3D4);
     wr8(0x475, hd.present ? 1 : 0);
     wr8(0x484, 24); wr16(0x485, 16);
-    /* CMOS memory-size bytes mirror the BDA/INT 15h-88h values rather than
-     * being computed independently, so the two can't disagree. */
-    cmos[0x15] = L8(639); cmos[0x16] = H8(639);  /* base memory KB, matches 0x413 above */
-    { uint32_t ext_kb = ram_size / 1024 - 1024;
-      if (ext_kb > 0x3C00) ext_kb = 0x3C00;       /* same cap as INT 15h/88h */
-      cmos[0x17] = L8(ext_kb); cmos[0x18] = H8(ext_kb); }
-    { /* RAM above 16 MB (below 4 GB) in 64 KB units, and above 4 GB in the
-       * same units over three bytes - where SeaBIOS and OVMF look */
-      uint32_t above16 = ram_size > (16u << 20) ? (ram_size - (16u << 20)) >> 16 : 0;
-      if (above16 > 0xFFFF) above16 = 0xFFFF;
-      cmos[0x34] = L8(above16); cmos[0x35] = H8(above16);
-      uint64_t hi = ram_high >> 16;
-      cmos[0x5B] = (uint8_t)hi; cmos[0x5C] = (uint8_t)(hi >> 8); cmos[0x5D] = (uint8_t)(hi >> 16); }
+    cmos_mem_sizes();
     equip_update();
     /* Interrupt hardware set up the way a PC BIOS leaves it: IRQ 0-7 at
      * vectors 08h-0Fh, 8-15 at 70h-77h, timer at 18.2 Hz, and only the
@@ -1675,6 +1724,25 @@ static void linux_setup(const char *kernel, const char *initrd, const char *appe
     if (append) lx_cmdline = append;
     if (!ram_given) ram_size = 256u << 20;
 }
+/* With a UEFI firmware (-bios), -kernel/-initrd/-append go to it through
+ * fw_cfg, as QEMU does: the firmware starts the kernel as a UEFI program.
+ * The bzImage is split into its real-mode setup part and the rest. */
+static void fwcfg_kernel(void)
+{
+    if (!lx_kernel) return;
+    uint32_t setup = ((lx_kernel[0x1F1] ? lx_kernel[0x1F1] : 4u) + 1) * 512;
+    if (setup >= lx_kernel_n) die("kernel image is truncated");
+    uint32_t ksz = lx_kernel_n - setup, isz = lx_initrd_n, csz = (uint32_t)strlen(lx_cmdline) + 1;
+    fwcfg_add(0x17, NULL, &setup, 4);                       /* setup size, data */
+    fwcfg_add(0x18, NULL, lx_kernel, setup);
+    fwcfg_add(0x08, NULL, &ksz, 4);                         /* kernel size, data */
+    fwcfg_add(0x11, NULL, lx_kernel + setup, ksz);
+    fwcfg_add(0x0B, NULL, &isz, 4);                         /* initrd size, data */
+    if (lx_initrd) fwcfg_add(0x12, NULL, lx_initrd, isz);
+    fwcfg_add(0x14, NULL, &csz, 4);                         /* command line size, text */
+    fwcfg_add(0x15, NULL, lx_cmdline, csz);
+}
+
 static void linux_boot(void)
 {
     const uint8_t *k = lx_kernel;
@@ -1708,7 +1776,7 @@ static void linux_boot(void)
     if (lx_initrd) { wr32(LX_ZP + 0x218, (uint32_t)rd_at); wr32(LX_ZP + 0x21C, lx_initrd_n); }
     /* memory map (E820 format), same shape the BIOS reports */
     static const struct { uint32_t a, n, type; } fixed[3] =
-        { { 0, 0x9FC00, 1 }, { 0x9FC00, 0x400, 2 }, { 0xF0000, 0x10000, 2 } };
+        { { 0, 0x9FC00, 1 }, { 0x9FC00, 0x400, 2 }, { 0xE0000, 0x20000, 2 } };   /* E0000h: ACPI tables */
     uint32_t e = LX_ZP + 0x2D0;
     for (int i = 0; i < 4; i++, e += 20) {
         uint32_t a = i < 3 ? fixed[i].a : 0x100000, n = i < 3 ? fixed[i].n : ram_size - 0x100000;
@@ -1747,7 +1815,12 @@ static void machine_reset(void)
     crtc_reset();
     ioapic_reset();
     vm_create();          /* the platform sets g_apic here */
-    if (lx_kernel) {
+    if (!fw_size) pm_enable_default();   /* a firmware places it itself */
+    if (fw_size) {
+        fw_init();        /* the CPU starts at its reset vector, in the firmware */
+        fwcfg_reset();    /* the firmware gets the ACPI tables from it */
+        fwcfg_kernel();
+    } else if (lx_kernel) {
         linux_boot();
         mp_table_write();
         acpi_tables_write();

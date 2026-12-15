@@ -30,21 +30,29 @@ boot() {  # $1 = log, then extra vslop options
     build/vslop "$@" -kernel "$K" -initrd build/test-initrd.gz -timeout 90 -settle 2500 \
         -failon 'Oops|Kernel panic|general protection fault|BUG: unable to handle' \
         -keys 'echo vslop-$((6*7)); grep -E "timer|ttyS0|LOC" /proc/interrupts; poweroff -f\r' \
-        -expect 'vslop-42' </dev/null >"$log" 2>&1 && grep -q 'guest halted' "$log"
+        -expect 'vslop-42' </dev/null >"$log" 2>&1
 }
 # Default: local APIC (hypervisor) and I/O APIC (vslop), found through ACPI;
-# two CPUs.
-# Then -noapic: the 8259 PIC alone, as on Windows until its APIC step.
+# two CPUs; "poweroff" switches the machine off through ACPI (S5).
+# Then -noapic: the 8259 PIC alone and no ACPI, so the kernel just halts.
+# Then, if OVMF is installed, the same kernel started by UEFI firmware
+# (-bios), which gets it and the ACPI tables through fw_cfg.
+OVMF=/usr/share/ovmf/OVMF.fd
+LOG3=build/test-linux-boot-uefi.log
 if boot "$LOG" -smp 2 && grep -q 'IO-APIC *2-edge *timer' "$LOG" && grep -q 'Brought up 1 node, 2 CPUs' "$LOG" &&
-   boot "$LOG2" -noapic && grep -q 'XT-PIC *timer' "$LOG2"; then
+   grep -q 'ACPI: Interpreter enabled' "$LOG" && grep -q 'guest powered off' "$LOG" &&
+   boot "$LOG2" -noapic && grep -q 'XT-PIC *timer' "$LOG2" && grep -q 'guest halted' "$LOG2" &&
+   { [ ! -f "$OVMF" ] || { boot "$LOG3" -bios "$OVMF" -smp 2 && grep -q 'efi: EFI v' "$LOG3" &&
+                          grep -q 'ACPI: Interpreter enabled' "$LOG3" && grep -q 'guest powered off' "$LOG3"; }; }; then
     # Not a pass/fail condition: whether the kernel managed to time the CPU
     # against the PIT. It rejects the measurement if any poll was delayed,
     # which host scheduling noise causes now and then (often, when this
     # machine is itself a VM); it then runs on a coarser clock.
     grep -q 'Switched to clocksource tsc' "$LOG" && C="TSC calibrated" || C="TSC calibration rejected by the kernel this run"
-    echo "PASS: Linux boots to a shell with the APIC and 2 CPUs, and with the PIC only ($(grep -a -o 'Linux version [^ ]*' "$LOG" | head -1); $C)"
+    [ -f "$OVMF" ] && U=", and through UEFI (OVMF)" || U=" (OVMF not installed: UEFI boot not tried)"
+    echo "PASS: Linux boots to a shell with ACPI, the APIC and 2 CPUs, and with the PIC only$U ($(grep -a -o 'Linux version [^ ]*' "$LOG" | head -1); $C)"
 else
-    tail -n 25 "$LOG" "$LOG2"
+    tail -n 25 "$LOG" "$LOG2" "$LOG3" 2>/dev/null
     echo "FAIL: Linux boot test (full log: $LOG)"
     exit 1
 fi

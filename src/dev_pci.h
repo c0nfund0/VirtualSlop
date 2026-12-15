@@ -10,6 +10,7 @@
  *   00.0  8086:1237  host bridge (i440FX)
  *   01.0  8086:7000  ISA bridge (PIIX3)
  *   01.1  8086:7010  IDE controller (PIIX3), legacy ports, bus-master DMA
+ *   01.3  8086:7113  power management (PIIX4), ACPI registers (dev_pm.h)
  *
  * Each function has a 256-byte configuration space and a per-byte mask of
  * which bits the guest may change; base address registers report their size
@@ -21,14 +22,15 @@ typedef struct PciFn {
     uint8_t dev, fn;
     uint8_t cfg[256];
     uint8_t wmask[256];
-    void (*cfg_written)(struct PciFn *f);   /* device hook: command or a BAR changed */
+    void (*cfg_written)(struct PciFn *f);   /* device hook: after any write */
 } PciFn;
 
-static PciFn pci_fns[3];
+static PciFn pci_fns[8];
 static PciFn *pci_ide;       /* the IDE function, for dev_ata.h */
 static int pci_nfns;
 static uint32_t pci_addr;    /* CF8h */
 
+static void pm_pci_add(void);
 static void pci_put16(PciFn *f, int off, uint16_t v) { f->cfg[off] = L8(v); f->cfg[off + 1] = H8(v); }
 
 static PciFn *pci_fn_new(uint8_t dev, uint8_t fn, uint16_t vendor, uint16_t device,
@@ -85,7 +87,7 @@ static void pci_out(void *ctx, uint16_t port, int sz, uint32_t v)
         uint8_t m = f->wmask[off + i], b = (uint8_t)(v >> (8 * i));
         f->cfg[off + i] = (uint8_t)((f->cfg[off + i] & ~m) | (b & m));
     }
-    if (f->cfg_written && (off < 0x08 || (off >= 0x10 && off < 0x28))) f->cfg_written(f);
+    if (f->cfg_written) f->cfg_written(f);
 }
 
 /* An I/O BAR's current base, or 0 if I/O decoding is off. */
@@ -111,6 +113,7 @@ static void pci_reset(void)
     pci_ide = ide;
     ide->cfg[0x41] = 0x80;                     /* IDETIM: primary channel decode enable */
     ide->cfg[0x43] = 0x80;                     /* ... secondary */
+    pm_pci_add();                              /* 01.3, power management (dev_pm.h) */
 }
 
 static void pci_register(void)

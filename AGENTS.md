@@ -115,7 +115,11 @@ Device status in one line each (Linux/KVM):
   compiles but has never run (docs/WHP_VERIFY.md item 5).
 - Several CPUs: `-smp N`; one thread per extra CPU, one device lock. Runs on
   KVM; WHP side written, never run.
-- Not written: FADT/DSDT (ACPI power management and devices), UEFI, network.
+- UEFI: `-bios OVMF.fd` (KVM-tested; Windows written, never run). fw_cfg in
+  `src/dev_fwcfg.h`, power management/PM timer in `src/dev_pm.h`; ACPI FACS,
+  FADT, DSDT (hand-built AML) and MADT in `src/dev_acpi.h`. Firmware console
+  is serial only until there is a framebuffer.
+- Not written: framebuffer display, AHCI, SMBIOS, network, Secure Boot/TPM.
 
 Linux guests that load kernel modules crash intermittently on this
 development machine because of nested KVM under VirtualBox (QUESTIONS.md

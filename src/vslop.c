@@ -288,6 +288,9 @@ static void vm_create(void)
     if (ram_high)   /* the rest of RAM, from 4 GB up */
         CHECK(WHvMapGpaRange(p, ram + ram_size, RAM_HIGH_BASE, ram_high,
               WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute));
+    if (fw_size)    /* firmware just below 4 GB */
+        CHECK(WHvMapGpaRange(p, fw_mem, FW_BASE, fw_size,
+              WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute));
     for (int i = 0; i < g_ncpu; i++) CHECK(WHvCreateVirtualProcessor(p, (UINT32)i, 0));
     g_part = p;
     for (int i = 1; i < g_ncpu; i++) {
@@ -307,6 +310,7 @@ static void vm_destroy(void)
     for (int i = g_ncpu - 1; i >= 0; i--) WHvDeleteVirtualProcessor(g_part, (UINT32)i);
     WHvUnmapGpaRange(g_part, 0, ram_size);
     if (ram_high) WHvUnmapGpaRange(g_part, RAM_HIGH_BASE, ram_high);
+    if (fw_size) WHvUnmapGpaRange(g_part, FW_BASE, fw_size);
     WHvDeletePartition(g_part);
     g_part = NULL;
 }
@@ -645,6 +649,11 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
         default: die("Unhandled exit reason 0x%X", (unsigned)ex.ExitReason);
         }
     }
+    if (g_poweroff) {   /* the guest switched the machine off (ACPI S5) */
+        console_restore();
+        fprintf(stderr, "\nvslop: guest powered off\n");
+        ExitProcess(0);
+    }
     UNLOCK();
     return 0;
 }
@@ -860,6 +869,7 @@ static void usage(void)
          "  -nofast  answer every BIOS call in the host (slower; for comparison)\n"
          "  -noapic  no local or I/O APIC: interrupts through the PIC only\n"
          "  -smp N   N virtual CPUs (default 1; needs the APIC)\n"
+         "  -bios F  start firmware image F (e.g. OVMF.fd, UEFI) instead of the built-in BIOS\n"
          "  -accel   hypervisor to use: whp (the only one on Windows; kvm on Linux)\n"
          "  F11 = reset, F12 = release mouse, click window = capture mouse");
 }
@@ -896,7 +906,7 @@ static void serial_console(void)
 
 int main(int argc, char **argv)
 {
-    const char *hda = NULL, *fda = NULL, *iso = NULL, *kernel = NULL, *initrd = NULL, *append = NULL;
+    const char *hda = NULL, *fda = NULL, *iso = NULL, *kernel = NULL, *initrd = NULL, *append = NULL, *bios = NULL;
     int ram_given = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-create") && i + 2 < argc) {
@@ -909,6 +919,7 @@ int main(int argc, char **argv)
         }
         else if (!strcmp(argv[i], "-m") && i + 1 < argc) { ram_set_mb(_strtoui64(argv[++i], NULL, 10)); ram_given = 1; }
         else if (!strcmp(argv[i], "-kernel") && i + 1 < argc) kernel = argv[++i];
+        else if (!strcmp(argv[i], "-bios") && i + 1 < argc) bios = argv[++i];
         else if (!strcmp(argv[i], "-initrd") && i + 1 < argc) initrd = argv[++i];
         else if (!strcmp(argv[i], "-append") && i + 1 < argc) append = argv[++i];
         else if (!strcmp(argv[i], "-hda") && i + 1 < argc) hda = argv[++i];
@@ -928,13 +939,14 @@ int main(int argc, char **argv)
         }
         else { usage(); return 1; }
     }
-    if (!hda && !fda && !iso && !kernel) { usage(); return 1; }
-    if (kernel) {
+    if (!hda && !fda && !iso && !kernel && !bios) { usage(); return 1; }
+    if (bios) fw_load(bios);
+    if (kernel || bios) {   /* a firmware's console is the serial port for now */
         g_serial = 1;
         con_in = GetStdHandle(STD_INPUT_HANDLE);
         con_out = GetStdHandle(STD_OUTPUT_HANDLE);
         com1_tx = serial_tx;
-        linux_setup(kernel, initrd, append, ram_given);
+        if (kernel) linux_setup(kernel, initrd, append, ram_given);
     }
     if (ram_size < (2u << 20)) die("-m must be at least 2 MB");
 
@@ -947,8 +959,9 @@ int main(int argc, char **argv)
 
     InitializeCriticalSection(&g_lock);
     g_evt = CreateEventA(NULL, FALSE, FALSE, NULL);
-    ram = (uint8_t *)VirtualAlloc(NULL, (SIZE_T)(ram_size + ram_high), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    ram = (uint8_t *)VirtualAlloc(NULL, (SIZE_T)(ram_size + ram_high + fw_size), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (!ram) die("cannot allocate %llu MB of guest RAM", (unsigned long long)((ram_size + ram_high) >> 20));
+    fw_mem = fw_size ? ram + ram_size + ram_high : NULL;
 
     if (hda) { if (!disk_open(&hd, hda, 1, 512)) die("cannot open %s", hda); hd_geom(&hd); }
     if (fda) { if (!disk_open(&fd_user, fda, 1, 512)) die("cannot open %s", fda); fd_geom(&fd_user); }

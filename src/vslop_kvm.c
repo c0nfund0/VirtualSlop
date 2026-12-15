@@ -381,6 +381,12 @@ static void vm_create(void)
             .userspace_addr = (uint64_t)(uintptr_t)(ram + ram_size) };
         KCHECK(kioctl(vm_fd, KVM_SET_USER_MEMORY_REGION, &hi), "KVM_SET_USER_MEMORY_REGION (above 4 GB)");
     }
+    if (fw_size) {    /* firmware just below 4 GB */
+        struct kvm_userspace_memory_region fw = {
+            .slot = 2, .guest_phys_addr = FW_BASE, .memory_size = fw_size,
+            .userspace_addr = (uint64_t)(uintptr_t)fw_mem };
+        KCHECK(kioctl(vm_fd, KVM_SET_USER_MEMORY_REGION, &fw), "KVM_SET_USER_MEMORY_REGION (firmware)");
+    }
 
     vcpu_fd = kioctl(vm_fd, KVM_CREATE_VCPU, NULL);
     KCHECK(vcpu_fd, "KVM_CREATE_VCPU");
@@ -774,8 +780,14 @@ static uint64_t t_serial_out;
 
 static void serial_tx(uint8_t c)
 {
+    static int esc;   /* inside an escape sequence: 1 after ESC, 2 inside ESC [ ... */
     if (write(STDOUT_FILENO, &c, 1) < 0) { /* nowhere better to report it */ }
-    if (serial_log_n < sizeof serial_log - 1) serial_log[serial_log_n++] = c ? (char)c : ' ';
+    /* The log that -expect/-waitfor/-failon search leaves out terminal
+     * escape sequences (colours, cursor moves), as a reader sees the text. */
+    if (c == 0x1B) esc = 1;
+    else if (esc == 1) esc = c == '[' ? 2 : 0;
+    else if (esc == 2) { if (c >= 0x40 && c <= 0x7E) esc = 0; }
+    else if (serial_log_n < sizeof serial_log - 1) serial_log[serial_log_n++] = c ? (char)c : ' ';
     t_serial_out = host_ns();
 }
 static int serial_has(const char *t) { return strstr(serial_log, t) != NULL; }
@@ -862,14 +874,16 @@ static void usage(void)
          "  -batch    batch mode with no keys: run until quiet or timeout, print the screen\n"
          "  -trace    log every BIOS call the guest makes to stderr (implies -nofast)\n"
          "  -nofast   answer every BIOS call in the host (slower; for comparison)\n"
+         "  -iotrace  log every port access to stderr\n"
          "  -noapic   no local or I/O APIC: interrupts through the PIC only\n"
          "  -smp N    N virtual CPUs (default 1; needs the APIC)\n"
+         "  -bios F   start firmware image F (e.g. OVMF.fd, UEFI) instead of the built-in BIOS\n"
          "  -accel    hypervisor to use: kvm (the only one on Linux; whp on Windows)");
 }
 
 int main(int argc, char **argv)
 {
-    const char *hda = NULL, *fda = NULL, *iso = NULL, *kernel = NULL, *initrd = NULL, *append = NULL;
+    const char *hda = NULL, *fda = NULL, *iso = NULL, *kernel = NULL, *initrd = NULL, *append = NULL, *bios = NULL;
     int batch = 0, ram_given = 0;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -884,6 +898,7 @@ int main(int argc, char **argv)
         }
         else if (!strcmp(a, "-m") && i + 1 < argc) { ram_set_mb(strtoull(argv[++i], NULL, 10)); ram_given = 1; }
         else if (!strcmp(a, "-kernel") && i + 1 < argc) kernel = argv[++i];
+        else if (!strcmp(a, "-bios") && i + 1 < argc) bios = argv[++i];
         else if (!strcmp(a, "-initrd") && i + 1 < argc) initrd = argv[++i];
         else if (!strcmp(a, "-append") && i + 1 < argc) append = argv[++i];
         else if (!strcmp(a, "-hda") && i + 1 < argc) hda = argv[++i];
@@ -899,6 +914,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "-batch")) batch = 1;
         else if (!strcmp(a, "-trace")) { g_trace = 1; g_bios_fast = 0; }  /* a trace should show every call */
         else if (!strcmp(a, "-nofast")) g_bios_fast = 0;
+        else if (!strcmp(a, "-iotrace")) g_iotrace = 1;
         else if (!strcmp(a, "-noapic")) g_noapic = 1;
         else if (!strcmp(a, "-smp") && i + 1 < argc) {
             g_ncpu = atoi(argv[++i]);
@@ -911,8 +927,9 @@ int main(int argc, char **argv)
         else if (a[0] != '-' && !fda) fda = a;  /* bare image name = floppy, as the old harness took it */
         else { usage(); return 1; }
     }
-    if (!hda && !fda && !iso && !kernel) { usage(); return 1; }
+    if (!hda && !fda && !iso && !kernel && !bios) { usage(); return 1; }
     if (kernel) { linux_setup(kernel, initrd, append, ram_given); g_serial = 1; com1_tx = serial_tx; }
+    if (bios) { fw_load(bios); g_serial = 1; com1_tx = serial_tx; }   /* firmware console: serial for now */
     if (ram_size < (2u << 20)) die("-m must be at least 2 MB");
     g_interactive = !batch && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO);
 
@@ -921,8 +938,9 @@ int main(int argc, char **argv)
                         strerror(errno));
     if (ioctl(kvm_fd, KVM_GET_API_VERSION, 0) != 12) die("unexpected KVM API version");
 
-    ram = mmap(NULL, ram_size + ram_high, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    ram = mmap(NULL, ram_size + ram_high + fw_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (ram == MAP_FAILED) die("cannot allocate %llu MB of guest RAM", (unsigned long long)((ram_size + ram_high) >> 20));
+    fw_mem = fw_size ? ram + ram_size + ram_high : NULL;
 
     if (hda) { if (!disk_open(&hd, hda, 1, 512)) die("cannot open %s", hda); hd_geom(&hd); }
     if (fda) { if (!disk_open(&fd_user, fda, 1, 512)) die("cannot open %s", fda); fd_geom(&fd_user); }
@@ -1012,6 +1030,7 @@ int main(int argc, char **argv)
     term_restore();
     if (g_serial) {
         if (g_dead_halt) fprintf(stderr, "\nvslop: guest halted with interrupts disabled\n");
+        if (g_poweroff) fprintf(stderr, "\nvslop: guest powered off\n");
         if (g_timed_out) fprintf(stderr, "\nvslop: stopped at the %.0f s timeout\n", g_timeout);
         if (g_failed) { printf("\nFAIL: guest printed \"%s\"\n", g_failon); return 1; }
         if (g_interactive || !g_expect) return 0;
@@ -1026,6 +1045,7 @@ int main(int argc, char **argv)
     printf("-----------------------\n");
     if (vga_mode == 0x13) printf("(guest is in graphics mode 13h)\n");
     if (g_dead_halt) printf("guest halted with interrupts disabled\n");
+    if (g_poweroff) printf("guest powered off\n");
     if (g_timed_out) printf("stopped at the %.0f s timeout\n", g_timeout);
     if (g_failed) { printf("FAIL: guest printed \"%s\"\n", g_failon); return 1; }
     if (!g_expect) return 0;
