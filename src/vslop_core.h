@@ -1179,7 +1179,8 @@ static void int13(Regs *r)
         SETH(r->rdx, d->heads - 1);
         SETL(r->rdx, 1);
         if (d == &fd) { SETL(r->rbx, fd.type); set_seg(&r->es, 0xF000); SETW(r->rdi, 0x0B00); }
-        else { SETL(r->rbx, 0); set_seg(&r->es, 0); SETW(r->rdi, 0); }
+        /* hard disk: ES:DI and BX are left alone, as real BIOSes do; DOS
+         * programs keep variables in DI (FreeDOS FDISK fails otherwise) */
         CF_CLR(r);
         break;
     case 0x15:
@@ -1487,6 +1488,15 @@ static void bios_init(void)
     memcpy(ram + 0xF0A10, hs, sizeof hs);
     memcpy(ram + 0xF0B00, fdt, sizeof fdt);
     wr16(0x1E * 4, 0x0B00); wr16(0x1E * 4 + 2, 0xF000);
+    if (hd.present) {   /* fixed disk parameter table for the first hard disk, at INT 41h */
+        uint32_t t = 0xF0B20;
+        memset(ram + t, 0, 16);
+        wr16(t, (uint16_t)hd.cyl); wr8(t + 2, (uint8_t)hd.heads);
+        wr16(t + 5, 0xFFFF);                          /* no write precompensation */
+        wr8(t + 8, hd.heads > 8 ? 0x08 : 0);
+        wr16(t + 12, (uint16_t)hd.cyl); wr8(t + 14, (uint8_t)hd.spt);
+        wr16(0x41 * 4, 0x0B20); wr16(0x41 * 4 + 2, 0xF000);
+    }
     if (g_bios_fast) {
         memcpy(ram + 0xF0C00, BIOS_FAST, sizeof BIOS_FAST);
         wr16(0x16 * 4, 0x0C00);  /* segment stays F000, set by the loop above */
