@@ -109,10 +109,12 @@ Device status in one line each (Linux/KVM):
 - RAM: any size (`-m`), up to 3 GB below 4 GB and the rest above 4 GB.
 - Memory-mapped device bus (`bus_add_mmio()`); on Windows through WinHvEmulation
   (compiles, never run).
-- APIC (KVM only so far): local APIC in the kernel (split irqchip), I/O APIC
-  in `src/dev_ioapic.h`, ACPI MADT in `src/dev_acpi.h`, MP table. `-noapic`
-  turns it off. On Windows guests still get the PIC only.
-- Several CPUs (KVM only): `-smp N`; one thread per extra CPU, one device lock.
+- APIC: local APIC in the hypervisor (KVM split irqchip; WHP xAPIC
+  emulation), I/O APIC in `src/dev_ioapic.h`, ACPI MADT in `src/dev_acpi.h`,
+  MP table. `-noapic` turns it off. Runs on KVM; the WHP side is written and
+  compiles but has never run (docs/WHP_VERIFY.md item 5).
+- Several CPUs: `-smp N`; one thread per extra CPU, one device lock. Runs on
+  KVM; WHP side written, never run.
 - Not written: FADT/DSDT (ACPI power management and devices), UEFI, network.
 
 Linux guests that load kernel modules crash intermittently on this

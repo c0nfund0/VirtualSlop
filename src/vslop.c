@@ -162,10 +162,13 @@ static void regs_set(const struct Regs *r)
 }
 
 /* ------------------------------------------------ interrupt injection */
+/* Without APIC emulation a PIC interrupt is injected through the pending-
+ * interruption register; with it, as an "ExtInt" pending event, which the
+ * hypervisor delivers through the local APIC's LINT0 (virtual wire). */
 static int hv_intr_ready(void)
 {
     WHV_REGISTER_NAME nm[3] = { WHvX64RegisterRflags, WHvRegisterInterruptState,
-                                WHvRegisterPendingInterruption };
+                                g_apic ? WHvRegisterPendingEvent : WHvRegisterPendingInterruption };
     WHV_REGISTER_VALUE v[3];
     memset(v, 0, sizeof v);
     CHECK(WHvGetVirtualProcessorRegisters(g_part, 0, nm, 3, v));
@@ -179,7 +182,14 @@ static void hv_intr_inject(uint8_t vec)
     WHV_REGISTER_NAME pn = WHvRegisterPendingInterruption;
     WHV_REGISTER_VALUE pvv;
     memset(&pvv, 0, sizeof pvv);
-    pvv.Reg64 = 1ULL | ((uint64_t)vec << 16);
+    if (g_apic) {
+        pn = WHvRegisterPendingEvent;
+        pvv.ExtIntEvent.EventPending = 1;
+        pvv.ExtIntEvent.EventType = WHvX64PendingEventExtInt;
+        pvv.ExtIntEvent.Vector = vec;
+    } else {
+        pvv.Reg64 = 1ULL | ((uint64_t)vec << 16);
+    }
     CHECK(WHvSetVirtualProcessorRegisters(g_part, 0, &pn, 1, &pvv));
 }
 static void hv_intr_window(void)
@@ -222,7 +232,9 @@ static void cpu_enter_pm32(uint32_t eip, uint32_t esi, uint32_t gdt_base, uint16
 }
 
 /* ------------------------------------------------------------- VM + loop */
-static int g_cpuid_exits;
+static int g_cpuid_exits, g_noapic;
+static void ap_start(int i);
+static void ap_stop(int i);
 
 static void vm_create(void)
 {
@@ -230,7 +242,26 @@ static void vm_create(void)
     WHV_PARTITION_PROPERTY pp;
     memset(&pp, 0, sizeof pp);
     CHECK(WHvCreatePartition(&p));
-    pp.ProcessorCount = 1;
+    {
+        /* The hypervisor emulates each CPU's local APIC (xAPIC mode), when
+         * this Windows can; vslop provides the I/O APIC and the PIC. */
+        WHV_CAPABILITY cap;
+        memset(&cap, 0, sizeof cap);
+        g_apic = 0;
+        if (!g_noapic && SUCCEEDED(WHvGetCapability(WHvCapabilityCodeFeatures, &cap, sizeof cap, NULL)) &&
+            cap.Features.LocalApicEmulation) {
+            memset(&pp, 0, sizeof pp);
+            pp.LocalApicEmulationMode = WHvX64LocalApicEmulationModeXApic;
+            if (SUCCEEDED(WHvSetPartitionProperty(p, WHvPartitionPropertyCodeLocalApicEmulationMode, &pp, sizeof pp)))
+                g_apic = 1;
+        }
+        if (!g_apic && g_ncpu > 1) {
+            fprintf(stderr, "vslop: more than one CPU needs the APIC; running with one\n");
+            g_ncpu = 1;
+        }
+    }
+    memset(&pp, 0, sizeof pp);
+    pp.ProcessorCount = (UINT32)g_ncpu;
     CHECK(WHvSetPartitionProperty(p, WHvPartitionPropertyCodeProcessorCount, &pp, sizeof pp));
     {
         /* An operating system must not be told about hardware this machine
@@ -257,13 +288,23 @@ static void vm_create(void)
     if (ram_high)   /* the rest of RAM, from 4 GB up */
         CHECK(WHvMapGpaRange(p, ram + ram_size, RAM_HIGH_BASE, ram_high,
               WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute));
-    CHECK(WHvCreateVirtualProcessor(p, 0, 0));
+    for (int i = 0; i < g_ncpu; i++) CHECK(WHvCreateVirtualProcessor(p, (UINT32)i, 0));
     g_part = p;
+    for (int i = 1; i < g_ncpu; i++) {
+        /* other CPUs wait for the guest's INIT/startup IPIs, as on hardware */
+        WHV_REGISTER_NAME an = WHvRegisterInternalActivityState;
+        WHV_REGISTER_VALUE av;
+        memset(&av, 0, sizeof av);
+        av.InternalActivity.StartupSuspend = 1;
+        CHECK(WHvSetVirtualProcessorRegisters(p, (UINT32)i, &an, 1, &av));
+        ap_start(i);
+    }
 }
 static void vm_destroy(void)
 {
     if (!g_part) return;
-    WHvDeleteVirtualProcessor(g_part, 0);
+    for (int i = 1; i < g_ncpu; i++) ap_stop(i);
+    for (int i = g_ncpu - 1; i >= 0; i--) WHvDeleteVirtualProcessor(g_part, (UINT32)i);
     WHvUnmapGpaRange(g_part, 0, ram_size);
     if (ram_high) WHvUnmapGpaRange(g_part, RAM_HIGH_BASE, ram_high);
     WHvDeletePartition(g_part);
@@ -351,7 +392,7 @@ static void halt_wait(const WHV_RUN_VP_EXIT_CONTEXT *ex)
             fprintf(stderr, "\nvslop: guest halted with interrupts disabled\n");
             ExitProcess(0);
         }
-        WaitForSingleObject(g_evt, 50);
+        UNLOCK(); WaitForSingleObject(g_evt, 50); LOCK();
         return;
     }
     /* Resume after the HLT, whether or not WHP already stepped past it:
@@ -380,12 +421,14 @@ static void halt_wait(const WHV_RUN_VP_EXIT_CONTEXT *ex)
     machine_poll();
     if (pic_pending()) return;
     uint64_t at = pit_irq_at, now = host_ns();
-    DWORD ms = 10;
+    /* With APIC emulation the guest's local APIC timer is the hypervisor's
+     * and invisible here: wait at most 1 ms (see WHP_VERIFY.md, item 5). */
+    DWORD ms = g_apic ? 1 : 10;
     if (at) {
         if (at <= now) return;
-        if (at - now < 10000000ULL) ms = (DWORD)((at - now) / 1000000ULL);
+        if (at - now < (uint64_t)ms * 1000000ULL) ms = (DWORD)((at - now) / 1000000ULL);
     }
-    if (ms) WaitForSingleObject(g_evt, ms);
+    if (ms) { UNLOCK(); WaitForSingleObject(g_evt, ms); LOCK(); }
 }
 
 /* ---------------------------------------------- WHP instruction emulator
@@ -415,22 +458,20 @@ static HRESULT CALLBACK emu_memory(VOID *ctx, WHV_EMULATOR_MEMORY_ACCESS_INFO *m
     else { v = mmio_read(m->GpaAddress, n); memcpy(m->Data, &v, (size_t)n); }
     return S_OK;
 }
+/* The emulator's context argument is the virtual processor's index. */
 static HRESULT CALLBACK emu_get_regs(VOID *ctx, const WHV_REGISTER_NAME *names, UINT32 n, WHV_REGISTER_VALUE *vals)
 {
-    (void)ctx;
-    return WHvGetVirtualProcessorRegisters(g_part, 0, names, n, vals);
+    return WHvGetVirtualProcessorRegisters(g_part, (UINT32)(uintptr_t)ctx, names, n, vals);
 }
 static HRESULT CALLBACK emu_set_regs(VOID *ctx, const WHV_REGISTER_NAME *names, UINT32 n, const WHV_REGISTER_VALUE *vals)
 {
-    (void)ctx;
-    return WHvSetVirtualProcessorRegisters(g_part, 0, names, n, vals);
+    return WHvSetVirtualProcessorRegisters(g_part, (UINT32)(uintptr_t)ctx, names, n, vals);
 }
 static HRESULT CALLBACK emu_translate(VOID *ctx, WHV_GUEST_VIRTUAL_ADDRESS gva, WHV_TRANSLATE_GVA_FLAGS flags,
                                       WHV_TRANSLATE_GVA_RESULT_CODE *code, WHV_GUEST_PHYSICAL_ADDRESS *gpa)
 {
-    (void)ctx;
     WHV_TRANSLATE_GVA_RESULT r;
-    HRESULT hr = WHvTranslateGva(g_part, 0, gva, flags, &r, gpa);
+    HRESULT hr = WHvTranslateGva(g_part, (UINT32)(uintptr_t)ctx, gva, flags, &r, gpa);
     if (SUCCEEDED(hr)) *code = r.ResultCode;
     return hr;
 }
@@ -451,43 +492,130 @@ static WHV_EMULATOR_HANDLE emu(void)
     return h;
 }
 
-/* The guest has no local APIC on Windows yet (g_apic stays 0), so the
- * I/O APIC never delivers anything. WHP's own local APIC emulation is the
- * next step there. */
-static void hv_msi_pin(int pin, uint64_t addr, uint32_t data) { (void)pin; (void)addr; (void)data; (void)ioapic_eoi; }
+/* An I/O APIC interrupt, as the APIC message it stands for, to the
+ * hypervisor's local APICs. Level-triggered ones come back as an ApicEoi
+ * exit when the guest acknowledges them. */
+static void hv_msi_pin(int pin, uint64_t addr, uint32_t data)
+{
+    (void)pin;
+    WHV_INTERRUPT_CONTROL ic;
+    memset(&ic, 0, sizeof ic);
+    uint32_t mode = (data >> 8) & 7;
+    ic.Type = mode == 1 ? WHvX64InterruptTypeLowestPriority : mode == 4 ? WHvX64InterruptTypeNmi
+            : WHvX64InterruptTypeFixed;
+    ic.DestinationMode = (addr >> 2) & 1 ? WHvX64InterruptDestinationModeLogical : WHvX64InterruptDestinationModePhysical;
+    ic.TriggerMode = (data >> 15) & 1 ? WHvX64InterruptTriggerModeLevel : WHvX64InterruptTriggerModeEdge;
+    ic.Destination = (uint32_t)(addr >> 12) & 0xFF;
+    ic.Vector = data & 0xFF;
+    CHECK(WHvRequestInterrupt(g_part, &ic, sizeof ic));
+}
+
+/* Only the CPUID leaves vm_create() asked for arrive here. Start from what
+ * the hypervisor would have answered and remove what this machine lacks:
+ * x2APIC and the TSC-deadline timer (the emulated APIC is xAPIC), without
+ * APIC emulation the local APIC itself, and the Hyper-V guest interface
+ * (there is no VMBus here for a guest to use). */
+static void cpuid_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
+{
+    WHV_X64_CPUID_ACCESS_CONTEXT *c = &ex->CpuidAccess;
+    WHV_REGISTER_NAME nm[5] = { WHvX64RegisterRax, WHvX64RegisterRbx, WHvX64RegisterRcx,
+                                WHvX64RegisterRdx, WHvX64RegisterRip };
+    WHV_REGISTER_VALUE v[5];
+    memset(v, 0, sizeof v);
+    v[0].Reg64 = c->DefaultResultRax; v[1].Reg64 = c->DefaultResultRbx;
+    v[2].Reg64 = c->DefaultResultRcx; v[3].Reg64 = c->DefaultResultRdx;
+    switch ((uint32_t)c->Rax) {
+    case 1:
+        if (!g_apic) v[3].Reg64 &= ~(1ULL << 9);
+        v[2].Reg64 &= ~((1ULL << 21) | (1ULL << 24));
+        break;
+    case 0x80000001u: if (!g_apic) v[3].Reg64 &= ~(1ULL << 9); break;
+    case 0x40000000u: v[0].Reg64 = 0x40000000u; v[1].Reg64 = v[2].Reg64 = v[3].Reg64 = 0; break;
+    }
+    v[4].Reg64 = ex->VpContext.Rip + ex->VpContext.InstructionLength;
+    CHECK(WHvSetVirtualProcessorRegisters(g_part, vp, nm, 5, v));
+}
+
+/* ------------------------------------------------ the other CPUs (SMP)
+ * Virtual processor 0 runs on vcpu_thread (BIOS, PIC, timer). Each other one
+ * has a thread that runs it and hands its exits to the devices under the
+ * lock; port and memory accesses both go through Microsoft's emulator. The
+ * hypervisor's local APIC keeps it suspended until the guest's INIT and
+ * startup IPIs (StartupSuspend, set in vm_create). */
+typedef struct { HANDLE th; volatile LONG stop; } ApCpu;
+static ApCpu aps[64];
+
+/* Take the lock unless told to stop meanwhile (vm_destroy holds it then). */
+static int ap_lock(ApCpu *a)
+{
+    for (int n = 0; !TryEnterCriticalSection(&g_lock); n++) {
+        if (a->stop) return 0;
+        if (n > 50) Sleep(1); else SwitchToThread();
+    }
+    return 1;
+}
+static DWORD WINAPI ap_thread(LPVOID arg)
+{
+    UINT32 vp = (UINT32)(uintptr_t)arg;
+    ApCpu *a = &aps[vp];
+    WHV_RUN_VP_EXIT_CONTEXT ex;
+    while (!a->stop && !g_quit) {
+        HRESULT hr = WHvRunVirtualProcessor(g_part, vp, &ex, sizeof ex);
+        if (FAILED(hr)) die("WHvRunVirtualProcessor (CPU %u) failed: 0x%08lX", vp, (unsigned long)hr);
+        if (ex.ExitReason == WHvRunVpExitReasonCanceled) continue;
+        if (ex.ExitReason == WHvRunVpExitReasonX64Halt) { Sleep(1); continue; }   /* see WHP_VERIFY.md */
+        if (ex.ExitReason == WHvRunVpExitReasonUnrecoverableException) die("Guest triple fault on CPU %u", vp);
+        if (!ap_lock(a)) break;
+        WHV_EMULATOR_STATUS st;
+        st.AsUINT32 = 0;
+        switch (ex.ExitReason) {
+        case WHvRunVpExitReasonX64IoPortAccess:
+            hr = WHvEmulatorTryIoEmulation(emu(), (VOID *)(uintptr_t)vp, &ex.VpContext, &ex.IoPortAccess, &st);
+            if (FAILED(hr) || !st.EmulationSuccessful) die("Could not emulate port I/O on CPU %u (status 0x%X)", vp, (unsigned)st.AsUINT32);
+            break;
+        case WHvRunVpExitReasonMemoryAccess:
+            hr = WHvEmulatorTryMmioEmulation(emu(), (VOID *)(uintptr_t)vp, &ex.VpContext, &ex.MemoryAccess, &st);
+            if (FAILED(hr) || !st.EmulationSuccessful)
+                die("Could not emulate the access to guest address 0x%llX on CPU %u", (unsigned long long)ex.MemoryAccess.Gpa, vp);
+            break;
+        case WHvRunVpExitReasonX64ApicEoi: ioapic_eoi((uint8_t)ex.ApicEoi.InterruptVector); break;
+        case WHvRunVpExitReasonX64Cpuid: cpuid_exit(vp, &ex); break;
+        default: die("Unhandled exit reason 0x%X on CPU %u", (unsigned)ex.ExitReason, vp);
+        }
+        UNLOCK();
+    }
+    return 0;
+}
+static void ap_start(int i)
+{
+    aps[i].stop = 0;
+    aps[i].th = CreateThread(NULL, 0, ap_thread, (LPVOID)(uintptr_t)i, 0, NULL);
+    if (!aps[i].th) die("cannot start the thread for CPU %d", i);
+}
+static void ap_stop(int i)
+{
+    aps[i].stop = 1;
+    WHvCancelRunVirtualProcessor(g_part, (UINT32)i, 0);
+    WaitForSingleObject(aps[i].th, INFINITE);
+    CloseHandle(aps[i].th);
+}
 
 static DWORD WINAPI vcpu_thread(LPVOID unused)
 {
     (void)unused;
     static WHV_RUN_VP_EXIT_CONTEXT ex;
+    LOCK();   /* held except while the guest runs, so other CPUs' threads can use the devices */
     while (!g_quit) {
         if (InterlockedExchange(&g_reset, 0)) machine_reset();
         machine_poll();
         inject();
+        UNLOCK();
         HRESULT hr = WHvRunVirtualProcessor(g_part, 0, &ex, sizeof ex);
+        LOCK();
         if (FAILED(hr)) die("WHvRunVirtualProcessor failed: 0x%08lX", (unsigned long)hr);
         switch (ex.ExitReason) {
         case WHvRunVpExitReasonX64IoPortAccess: handle_io(&ex); break;
-        case WHvRunVpExitReasonX64Cpuid: {
-            /* Only the leaves vm_create() asked for arrive here. Start from
-             * what the hypervisor would have answered and remove: the local
-             * APIC (this machine has only a PIC), and the Hyper-V guest
-             * interface (there is no VMBus here for a guest to use). */
-            WHV_X64_CPUID_ACCESS_CONTEXT *c = &ex.CpuidAccess;
-            WHV_REGISTER_NAME nm[5] = { WHvX64RegisterRax, WHvX64RegisterRbx, WHvX64RegisterRcx,
-                                        WHvX64RegisterRdx, WHvX64RegisterRip };
-            WHV_REGISTER_VALUE v[5];
-            memset(v, 0, sizeof v);
-            v[0].Reg64 = c->DefaultResultRax; v[1].Reg64 = c->DefaultResultRbx;
-            v[2].Reg64 = c->DefaultResultRcx; v[3].Reg64 = c->DefaultResultRdx;
-            switch ((uint32_t)c->Rax) {
-            case 1: v[3].Reg64 &= ~(1ULL << 9); v[2].Reg64 &= ~((1ULL << 21) | (1ULL << 24)); break;
-            case 0x80000001u: v[3].Reg64 &= ~(1ULL << 9); break;
-            case 0x40000000u: v[0].Reg64 = 0x40000000u; v[1].Reg64 = v[2].Reg64 = v[3].Reg64 = 0; break;
-            }
-            v[4].Reg64 = ex.VpContext.Rip + ex.VpContext.InstructionLength;
-            CHECK(WHvSetVirtualProcessorRegisters(g_part, 0, nm, 5, v));
-            break; }
+        case WHvRunVpExitReasonX64Cpuid: cpuid_exit(0, &ex); break;
         case WHvRunVpExitReasonX64Halt: {
             halt_wait(&ex);
             break; }
@@ -499,6 +627,7 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
             CHECK(WHvSetVirtualProcessorRegisters(g_part, 0, &dn, 1, &dv));
             break; }
         case WHvRunVpExitReasonCanceled: break;
+        case WHvRunVpExitReasonX64ApicEoi: ioapic_eoi((uint8_t)ex.ApicEoi.InterruptVector); break;
         case WHvRunVpExitReasonMemoryAccess: {
             /* Memory outside RAM: Microsoft's emulator decodes the instruction
              * and calls emu_memory() for the device access. */
@@ -516,6 +645,7 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
         default: die("Unhandled exit reason 0x%X", (unsigned)ex.ExitReason);
         }
     }
+    UNLOCK();
     return 0;
 }
 
@@ -728,6 +858,8 @@ static void usage(void)
          "           RAM 256 MB). Ctrl-] quits\n"
          "  -boot  boot order letters: a=floppy c=hard disk d=cdrom (default cda)\n"
          "  -nofast  answer every BIOS call in the host (slower; for comparison)\n"
+         "  -noapic  no local or I/O APIC: interrupts through the PIC only\n"
+         "  -smp N   N virtual CPUs (default 1; needs the APIC)\n"
          "  -accel   hypervisor to use: whp (the only one on Windows; kvm on Linux)\n"
          "  F11 = reset, F12 = release mouse, click window = capture mouse");
 }
@@ -784,6 +916,11 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-cdrom") && i + 1 < argc) iso = argv[++i];
         else if (!strcmp(argv[i], "-boot") && i + 1 < argc) boot_order = argv[++i];
         else if (!strcmp(argv[i], "-nofast")) g_bios_fast = 0;
+        else if (!strcmp(argv[i], "-noapic")) g_noapic = 1;
+        else if (!strcmp(argv[i], "-smp") && i + 1 < argc) {
+            g_ncpu = atoi(argv[++i]);
+            if (g_ncpu < 1 || g_ncpu > 64) die("-smp must be between 1 and 64");
+        }
         else if (!strcmp(argv[i], "-accel") && i + 1 < argc) {
             i++;
             if (strcmp(argv[i], "whp") && strcmp(argv[i], "hyperv") && strcmp(argv[i], "auto"))

@@ -32,3 +32,24 @@ out. Fixed.
   normal real-mode reset state.
 - `io_string()` (REP INS/OUTS): no guest has exercised it. KVM does string
   I/O itself, so the Linux build never runs this function.
+
+## 5. APIC emulation, several CPUs, memory-mapped I/O (written 2026-12-15, never run)
+Written against the MinGW-w64 headers, modelled on how QEMU's WHPX backend
+uses the same API; compiles; not run. What to watch on the first runs:
+- **HLT with APIC emulation on.** Unknown whether WHP still returns a Halt
+  exit or keeps the processor halted inside the hypervisor until an
+  interrupt. vslop handles both: CPU 0 waits at most 1 ms per Halt exit,
+  other CPUs `Sleep(1)`. If Halt exits do happen, a guest's local APIC timer
+  can be up to 1 ms late, and an idle guest costs some host CPU.
+- **PIC interrupts with APIC emulation on** go in as a `WHvRegisterPendingEvent`
+  of type ExtInt (not `WHvRegisterPendingInterruption`). If DOS or the BIOS
+  stops getting timer ticks or keys with the APIC on, this is the suspect;
+  `-noapic` is the comparison.
+- **Other CPUs start suspended** (`WHvRegisterInternalActivityState`,
+  StartupSuspend) and are meant to be started by the guest's INIT/SIPI
+  through the emulated local APIC. If a Linux guest with `-smp 2` reports
+  only one CPU, or "CPU1 failed to boot", this is the suspect.
+- **I/O APIC interrupts** go out with `WHvRequestInterrupt`; level-triggered
+  ones should come back as `WHvRunVpExitReasonX64ApicEoi`.
+- **Memory-mapped I/O** goes through WinHvEmulation (`WHvEmulatorTryMmioEmulation`),
+  and so does all port I/O of CPUs other than 0 (`WHvEmulatorTryIoEmulation`).

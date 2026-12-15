@@ -56,7 +56,7 @@ window.VSLOP_STATUS = {
     title: "vslop boots FreeDOS on Windows, and Linux with an IDE disk and CD on its KVM build.",
     detail: "On Windows with the Hypervisor Platform enabled, the project owner has booted the test image and FreeDOS and run the benchmark (manual sessions, 2026-12-15). The machine itself - built-in BIOS, devices, boot logic - is shared with a Linux/KVM build. There a stock Linux kernel boots to a shell, either directly or from Alpine's ISO through the built-in BIOS, and Linux's own IDE driver reads and writes the virtual hard disk and mounts the virtual CD. None of the Linux work has been run on Windows yet. Still missing: network, APIC and ACPI, booting DOS from hard disk, and everything a Windows guest needs.",
     currentStage: "L",
-    nextStep: "Current focus: the path to Windows 11 - memory-mapped devices, APIC interrupts and several CPUs (all done on KVM, not yet on Windows), then UEFI firmware (OVMF) with ACPI tables, an AHCI disk and a framebuffer display, then a first Windows 11 boot with setup's TPM/Secure Boot bypasses, then a real TPM 2.0. Windows testing happens on the owner's machine."
+    nextStep: "Current focus: the path to Windows 11 - memory-mapped devices, APIC interrupts and several CPUs (all done on KVM; written for Windows but not yet run there), then UEFI firmware (OVMF) with ACPI tables, an AHCI disk and a framebuffer display, then a first Windows 11 boot with setup's TPM/Secure Boot bypasses, then a real TPM 2.0. Windows testing happens on the owner's machine."
   },
 
   /* ---- "what has actually been run" ---------------------------------------
@@ -303,7 +303,7 @@ window.VSLOP_STATUS = {
         { id: "3.mmio", title: "MMIO dispatch with WinHvEmulation; `bus_add_mmio`", status: "drafted",
           note: "Works on Linux/KVM (2026-12-15): a Linux guest's reads and writes outside RAM reach the device bus. The Windows side uses Microsoft's instruction emulator; compiles, not run." },
         { id: "3.lapic", title: "Local APIC (WHP `LocalApicEmulationMode`)", status: "drafted",
-          note: "Works on Linux/KVM (2026-12-15) with KVM's in-kernel local APIC: Linux uses the local APIC timer. The WHP side is not started; guests on Windows still get the PIC only." },
+          note: "Works on Linux/KVM (2026-12-15) with KVM's in-kernel local APIC: Linux uses the local APIC timer. The WHP side (xAPIC emulation) is written and compiles, never run." },
         { id: "3.ioapic", title: "I/O APIC", status: "drafted",
           note: "`src/dev_ioapic.h`, found through an ACPI MADT (`src/dev_acpi.h`) or an MP table. On Linux/KVM every interrupt (timer, keyboard, serial, IDE) runs through it. Level-triggered inputs written, not yet used by any device." },
         { id: "3.seabios", title: "Replace the built-in BIOS with SeaBIOS", status: "not-started",
@@ -374,7 +374,7 @@ window.VSLOP_STATUS = {
       items: [
         { id: "later.snap", title: "Snapshots", status: "not-started", note: "" },
         { id: "later.share", title: "Shared folders", status: "not-started", note: "" },
-        { id: "later.smp", title: "Multiple vCPUs", status: "drafted", note: "Moved up for Windows 11. Works on Linux/KVM (2026-12-15): `-smp N`, Linux brings up 4 CPUs and scales 3.7x on 4 parallel jobs. Windows still creates one virtual processor." },
+        { id: "later.smp", title: "Multiple vCPUs", status: "drafted", note: "Moved up for Windows 11. Works on Linux/KVM (2026-12-15): `-smp N`, Linux brings up 4 CPUs and scales 3.7x on 4 parallel jobs. The WHP side is written and compiles, never run." },
         { id: "later.config", title: "Configuration file", status: "not-started", note: "" },
         { id: "later.formats", title: "Disk formats (qcow2, vhdx)", status: "not-started", note: "Only raw images today." }
       ],
