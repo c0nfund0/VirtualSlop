@@ -13,7 +13,12 @@
  * hard disk and ISO boot. io_string() has never been exercised by a guest.
  */
 #define _CRT_SECURE_NO_WARNINGS
+#define _WINSOCK_DEPRECATED_NO_WARNINGS   /* inet_addr() */
 #define WIN32_LEAN_AND_MEAN
+#define FD_SETSIZE 256  /* select() over the user-mode network's sockets */
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <iphlpapi.h>
 #include <windows.h>
 #include <mmsystem.h>   /* timeBeginPeriod; excluded by WIN32_LEAN_AND_MEAN */
 #include <WinHvPlatform.h>
@@ -24,6 +29,8 @@
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "winmm.lib")
+#pragma comment(lib, "ws2_32.lib")
+#pragma comment(lib, "iphlpapi.lib")
 #endif
 
 /* ------------------------------------------- what vslop_core.h asks for */
@@ -131,6 +138,100 @@ static int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
 {
     DWORD got = 0;
     return host_seek(f, off) && WriteFile(f, buf, n, &got, NULL) && got == n;
+}
+
+/* ------------------------------------------- host sockets (-net user) */
+static int host_net_init(void)
+{
+    WSADATA w;
+    return WSAStartup(MAKEWORD(2, 2), &w) == 0;
+}
+static struct sockaddr_in sin_of(uint32_t ip, uint16_t port)
+{
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(ip); a.sin_port = htons(port);
+    return a;
+}
+static intptr_t sock_nb(SOCKET s)
+{
+    u_long one = 1;
+    if (s == INVALID_SOCKET) return -1;
+    if (ioctlsocket(s, FIONBIO, &one) != 0) { closesocket(s); return -1; }
+    return (intptr_t)s;
+}
+static intptr_t host_tcp_connect(uint32_t ip, uint16_t port)
+{
+    intptr_t s = sock_nb(socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
+    if (s == -1) return -1;
+    BOOL nd = TRUE;
+    setsockopt((SOCKET)s, IPPROTO_TCP, TCP_NODELAY, (const char *)&nd, sizeof nd);
+    struct sockaddr_in a = sin_of(ip, port);
+    if (connect((SOCKET)s, (struct sockaddr *)&a, sizeof a) != 0 && WSAGetLastError() != WSAEWOULDBLOCK) {
+        closesocket((SOCKET)s); return -1;
+    }
+    return s;
+}
+static intptr_t host_udp_open(void) { return sock_nb(socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)); }
+static int host_sock_send(intptr_t s, const void *p, int n)
+{
+    int k = send((SOCKET)s, (const char *)p, n, 0);
+    if (k >= 0) return k;
+    return WSAGetLastError() == WSAEWOULDBLOCK ? 0 : -1;
+}
+static int host_sock_recv(intptr_t s, void *p, int n)
+{
+    int k = recv((SOCKET)s, (char *)p, n, 0);
+    if (k >= 0) return k;
+    return WSAGetLastError() == WSAEWOULDBLOCK ? -1 : -2;
+}
+static int host_sock_sendto(intptr_t s, const void *p, int n, uint32_t ip, uint16_t port)
+{
+    struct sockaddr_in a = sin_of(ip, port);
+    return sendto((SOCKET)s, (const char *)p, n, 0, (struct sockaddr *)&a, sizeof a);
+}
+static int host_sock_recvfrom(intptr_t s, void *p, int n, uint32_t *ip, uint16_t *port)
+{
+    struct sockaddr_in a;
+    int al = sizeof a;
+    int k = recvfrom((SOCKET)s, (char *)p, n, 0, (struct sockaddr *)&a, &al);
+    /* WSAECONNRESET: an earlier datagram got "port unreachable"; nothing to read */
+    if (k < 0 || a.sin_family != AF_INET) return -1;
+    *ip = ntohl(a.sin_addr.s_addr); *port = ntohs(a.sin_port);
+    return k;
+}
+static void host_sock_shutdown(intptr_t s) { shutdown((SOCKET)s, SD_SEND); }
+static void host_sock_close(intptr_t s) { closesocket((SOCKET)s); }
+/* select(), not WSAPoll(): WSAPoll does not report a failed connect() on
+ * older Windows 10 builds; select() reports it in the exception set. */
+static int host_sock_poll(const intptr_t *s, const uint8_t *want, uint8_t *got, int n)
+{
+    fd_set r, w, e;
+    FD_ZERO(&r); FD_ZERO(&w); FD_ZERO(&e);
+    if (n > FD_SETSIZE) n = FD_SETSIZE;
+    for (int i = 0; i < n; i++) {
+        if (want[i] & 1) FD_SET((SOCKET)s[i], &r);
+        if (want[i] & 2) { FD_SET((SOCKET)s[i], &w); FD_SET((SOCKET)s[i], &e); }
+    }
+    struct timeval tv = { 0, 0 };
+    int k = select(0, &r, &w, &e, &tv);
+    for (int i = 0; i < n; i++)
+        got[i] = (uint8_t)(k > 0 ? ((FD_ISSET((SOCKET)s[i], &r) ? 1 : 0) | (FD_ISSET((SOCKET)s[i], &w) ? 2 : 0) |
+                                    (FD_ISSET((SOCKET)s[i], &e) ? 4 : 0)) : 0);
+    return k;
+}
+static uint32_t host_dns_server(void)
+{
+    ULONG sz = 0;
+    uint32_t ip = 0;
+    if (GetNetworkParams(NULL, &sz) != ERROR_BUFFER_OVERFLOW) return 0;
+    FIXED_INFO *fi = (FIXED_INFO *)malloc(sz);
+    if (fi && GetNetworkParams(fi, &sz) == NO_ERROR) {
+        unsigned long a = inet_addr(fi->DnsServerList.IpAddress.String);
+        if (a != INADDR_NONE) ip = ntohl(a);
+    }
+    free(fi);
+    return ip;
 }
 
 /* ------------------------------------------------------------- registers */
@@ -671,7 +772,7 @@ static DWORD WINAPI timer_thread(LPVOID unused)
          * raises the interrupt, this thread only makes sure it gets control
          * when one is due. */
         uint64_t at = pit_irq_at;
-        if (at && host_ns() >= at) kick();
+        if ((at && host_ns() >= at) || net_active()) kick();   /* -net user: poll its sockets every 1 ms */
         if (++n >= 10) { n = 0; mouse_flush(); }
     }
     return 0;
@@ -872,6 +973,8 @@ static void usage(void)
          "  -smp N   N virtual CPUs (default 1; needs the APIC)\n"
          "  -bios F  start firmware image F (e.g. OVMF.fd, UEFI) instead of the built-in BIOS\n"
          "  -accel   hypervisor to use: whp (the only one on Windows; kvm on Linux)\n"
+         "  -net user  network card (Intel 82574L, e1000e) with user-mode NAT: the guest\n"
+         "           gets 10.0.2.15 by DHCP, 10.0.2.2 is this host; -net none: no card (default)\n"
          "  F11 = reset, F12 = release mouse, click window = capture mouse");
 }
 
@@ -929,6 +1032,10 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-boot") && i + 1 < argc) boot_order = argv[++i];
         else if (!strcmp(argv[i], "-nofast")) g_bios_fast = 0;
         else if (!strcmp(argv[i], "-noapic")) g_noapic = 1;
+        else if (!strcmp(argv[i], "-net") && i + 1 < argc) {
+            const char *m = argv[++i];
+            if (!strcmp(m, "user")) g_net = 1; else if (!strcmp(m, "none")) g_net = 0; else die("-net: user or none");
+        }
         else if (!strcmp(argv[i], "-smp") && i + 1 < argc) {
             g_ncpu = atoi(argv[++i]);
             if (g_ncpu < 1 || g_ncpu > 64) die("-smp must be between 1 and 64");
