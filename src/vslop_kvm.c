@@ -321,6 +321,16 @@ static void ap_stop(int i)
     close(a->fd);
 }
 
+/* A device's MSI (PCI message-signalled interrupt), edge-triggered. */
+static void hv_msi(uint64_t addr, uint32_t data)
+{
+    if (!g_apic) return;
+    struct kvm_msi m;
+    memset(&m, 0, sizeof m);
+    m.address_lo = (uint32_t)addr; m.address_hi = (uint32_t)(addr >> 32); m.data = data;
+    if (kioctl(vm_fd, KVM_SIGNAL_MSI, &m) < 0) fprintf(stderr, "vslop: KVM_SIGNAL_MSI: %s\n", strerror(errno));
+}
+
 /* I/O APIC input n is KVM GSI n, routed as an MSI to the in-kernel local
  * APIC. KVM needs the routes (not just the message) to know which vectors
  * are level-triggered and must report their EOI (KVM_EXIT_IOAPIC_EOI). */

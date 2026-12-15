@@ -499,9 +499,9 @@ static WHV_EMULATOR_HANDLE emu(void)
 /* An I/O APIC interrupt, as the APIC message it stands for, to the
  * hypervisor's local APICs. Level-triggered ones come back as an ApicEoi
  * exit when the guest acknowledges them. */
-static void hv_msi_pin(int pin, uint64_t addr, uint32_t data)
+static void hv_msi(uint64_t addr, uint32_t data)
 {
-    (void)pin;
+    if (!g_apic) return;
     WHV_INTERRUPT_CONTROL ic;
     memset(&ic, 0, sizeof ic);
     uint32_t mode = (data >> 8) & 7;
@@ -513,6 +513,7 @@ static void hv_msi_pin(int pin, uint64_t addr, uint32_t data)
     ic.Vector = data & 0xFF;
     CHECK(WHvRequestInterrupt(g_part, &ic, sizeof ic));
 }
+static void hv_msi_pin(int pin, uint64_t addr, uint32_t data) { (void)pin; hv_msi(addr, data); }
 
 /* Only the CPUID leaves vm_create() asked for arrive here. Start from what
  * the hypervisor would have answered and remove what this machine lacks:

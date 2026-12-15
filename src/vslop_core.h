@@ -55,6 +55,13 @@ static void ram_set_mb(uint64_t mb)
     ram_high = total - ram_size;
 }
 
+/* Helpers for device modules that may not all be in use yet. */
+#if defined(__GNUC__)
+#define MAYBE_UNUSED __attribute__((unused))
+#else
+#define MAYBE_UNUSED
+#endif
+
 /* ------------------------------------------------------ platform contract */
 typedef struct { int year, month, day, dow, hour, min, sec; } HostTime;  /* dow: 0 = Sunday */
 struct Regs;
@@ -68,6 +75,7 @@ static uint64_t host_size(HostFile f);
 static int      host_pread(HostFile f, uint64_t off, void *buf, uint32_t n);        /* 1 = all read */
 static int      host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n); /* 1 = all written */
 static void     vm_create(void);                 /* fresh VM + vCPU in reset state, `ram` mapped at 0 */
+static void     hv_msi(uint64_t addr, uint32_t data);   /* send an MSI (APIC message) to the local APICs */
 static void     vm_destroy(void);
 static void     regs_get(struct Regs *r);
 static void     regs_set(const struct Regs *r);
@@ -151,14 +159,18 @@ typedef struct {
 static MmioDev mmio_devs[32];
 static int nmmio, mmio_unclaimed;
 
-static void bus_add_mmio(uint64_t lo, uint64_t hi,
-                         uint64_t (*rd)(void *, uint64_t, int),
-                         void (*wr)(void *, uint64_t, int, uint64_t), void *ctx)
+/* Returns a handle for bus_move_mmio(). */
+static int bus_add_mmio(uint64_t lo, uint64_t hi,
+                        uint64_t (*rd)(void *, uint64_t, int),
+                        void (*wr)(void *, uint64_t, int, uint64_t), void *ctx)
 {
     if (nmmio >= 32) die("too many memory-mapped devices");
     MmioDev m = { lo, hi, rd, wr, ctx };
-    mmio_devs[nmmio++] = m;
+    mmio_devs[nmmio] = m;
+    return nmmio++;
 }
+/* Move a range, e.g. when the guest reprograms a PCI BAR; lo > hi = off. */
+MAYBE_UNUSED static void bus_move_mmio(int h, uint64_t lo, uint64_t hi) { mmio_devs[h].lo = lo; mmio_devs[h].hi = hi; }
 static MmioDev *mmio_find(uint64_t a)
 {
     for (int i = 0; i < nmmio; i++)
@@ -1818,7 +1830,7 @@ static void machine_reset(void)
     crtc_reset();
     ioapic_reset();
     vm_create();          /* the platform sets g_apic here */
-    if (!fw_size) pm_enable_default();   /* a firmware places it itself */
+    if (!fw_size) { pm_enable_default(); pci_bios_place(); }   /* a firmware places these itself */
     if (fw_size) {
         fw_init();        /* the CPU starts at its reset vector, in the firmware */
         fwcfg_reset();    /* the firmware gets the ACPI tables from it */
