@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Boots a real Linux kernel with `vslop -kernel` to a BusyBox shell on the
 # serial console, types a command, and checks its output. Exercises the direct
 # kernel loader, PIC + PIT interrupt delivery, and two-way serial I/O in

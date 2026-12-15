@@ -142,4 +142,9 @@ no hypervisor, so a green build means it compiles, not that it runs.
 
 ## License
 
-No license has been chosen yet, so the default applies: all rights reserved.
+GNU General Public License, version 2 or (at your option) any later version,
+which keeps it compatible with QEMU (licensed under GPL version 2), so code
+can move between the two projects.
+See [LICENSE](LICENSE). In short: you may use, change and redistribute
+VirtualSlop, but if you distribute a modified version or a program built from
+it, you must make its source available under the same license.

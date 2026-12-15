@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * bios_fast.S - BIOS calls answered inside the guest, without a VM exit.
  *

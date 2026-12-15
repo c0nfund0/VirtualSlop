@@ -20,6 +20,12 @@ Naming: until 2026-12-15 the program and its sources were called `vmmin`;
 older commits, CI runs and the owner's earlier Windows test reports use that
 name. Same thing.
 
+License: GPL-2.0-or-later (owner's choice, 2026-12-15: GPL, compatible
+with QEMU, most of which is GPL-2.0-only; "or later" keeps GPLv3 code
+usable too). Every source file
+starts with an `SPDX-License-Identifier: GPL-2.0-or-later` line; give new
+files one too. Do not copy in code under an incompatible license.
+
 ## Working rules
 1. Do the work on a real Windows machine: build, run, fix. Do not claim
    something works until it has been run.

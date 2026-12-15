@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * Boot sector that tests the BIOS fast-path code (bios_fast.bin, the exact
  * bytes vslop installs) on a real-mode CPU with a real BIOS data area.

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """
 Verifies the PIC (8259) and PIT (8254) state-machine logic in vslop.c's
 legacy_devices_register() module by reimplementing it here and exercising it

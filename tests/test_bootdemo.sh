@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Boots tests/bootdemo.img and checks its banner and key echo. Uses vslop's
 # real machine on KVM when /dev/kvm exists; otherwise the pure-software
 # emulator, which runs only the boot sector and none of the C code. Neither

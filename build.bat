@@ -1,4 +1,5 @@
 @echo off
+rem SPDX-License-Identifier: GPL-2.0-or-later
 rem Build build\vslop.exe from src\. Run from an "x64 Native Tools Command Prompt for VS" (MSVC),
 rem or with MinGW-w64 gcc on the PATH.
 cd /d "%~dp0"

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * vslop_core.h - the portable machine: device bus, legacy device modules,
  * built-in BIOS (INT 10h/13h/15h/16h/1Ah...), boot logic, interrupt queue.
