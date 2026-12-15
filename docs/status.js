@@ -53,10 +53,10 @@ window.VSLOP_STATUS = {
   /* ---- the one-paragraph truth, shown at the top of the Overview page ---- */
   headline: {
     status: "in-progress",
-    title: "vslop runs Ubuntu 24.04 desktop on Windows: UEFI, SATA, USB mouse and keyboard, network, 2 CPUs.",
-    detail: "On Windows with the Hypervisor Platform enabled, the project owner has booted the Ubuntu 24.04.1 desktop live ISO through UEFI firmware (OVMF) to a working desktop with mouse, keyboard and internet, and booted the Linux disk of an existing VirtualBox VM unchanged (2026-12-15/16). FreeDOS and the built-in BIOS work with the APIC on. The machine is shared with a Linux/KVM build, where most development and automated testing happens. Not yet: a Windows guest (TPM 2.0, Secure Boot), snapshots, sound.",
+    title: "Windows 11 setup runs in vslop on Windows, with vslop's own TPM 2.0; Ubuntu 24.04 desktop runs too.",
+    detail: "On Windows with the Hypervisor Platform enabled, the project owner has booted the Ubuntu 24.04.1 desktop live ISO through UEFI firmware (OVMF) to a working desktop with mouse, keyboard and internet, and booted the Linux disk of an existing VirtualBox VM unchanged (2026-12-15/16). The Windows 11 23H2 installer starts, takes mouse and keyboard, and passes its hardware check with vslop's software TPM 2.0 (`-tpm`), no bypasses (2026-12-16); a finished installation is still to come. FreeDOS and the built-in BIOS work with the APIC on. The machine is shared with a Linux/KVM build, where most development and automated testing happens. Not yet: Secure Boot, SMBIOS, a Windows network driver, snapshots, sound.",
     currentStage: "4b",
-    nextStep: "Next on the path to Windows 11: a first Windows 11 boot with setup's TPM/Secure Boot bypasses, then a software TPM 2.0 and Secure Boot. Every step is developed on KVM first and then run by the owner on Windows."
+    nextStep: "Next on the path to Windows 11: finish an installation and boot it from disk, then SMBIOS tables, a network card Windows has a driver for, and Secure Boot (an OVMF build without SMM plus writable firmware flash). Every step is developed on KVM first and then run by the owner on Windows."
   },
 
   /* ---- "what has actually been run" ---------------------------------------
@@ -148,6 +148,13 @@ window.VSLOP_STATUS = {
       where: "Linux + KVM (CI)",
       status: "passed", date: "2026-12-15",
       note: "Passes in CI on a real KVM host: ISOLINUX on the built-in BIOS, the kernel boots from the CD over IDE, loads its modules, reaches the login prompt on the VGA console; the test logs in with the keyboard and runs commands. On the development machine module loads crash instead (nested virtualization in VirtualBox; see open issues)."
+    },
+    {
+      id: "win-win11", target: true,
+      what: "Windows 11 23H2 installer ISO through UEFI (`-bios OVMF.fd -m 8192 -smp 2 -usb -net user -tpm FILE`)",
+      where: "Windows + WHP",
+      status: "passed", date: "2026-12-16",
+      note: "Owner-run: setup starts, USB mouse and PS/2 keyboard work, and its hardware check passes with vslop's TPM 2.0 (it had reported TBS_E_TPM_NOT_FOUND without it; the LabConfig bypasses were not honoured). Getting there: AMD MSRs WHP does not implement (DE_CFG C0011029h, perf counters) now exit to vslop instead of #GP; CPUID hides the hypervisor completely; the RTC got its periodic and update interrupts; the xHCI no longer leaves Event Handler Busy set when ERDP is written before ERSTBA; real key events on the PS/2 path. The installation itself is not finished yet. Setup's devices without drivers: the e1000e network card and the std-VGA (shown through the firmware framebuffer)."
     },
     {
       id: "win-ubuntu", target: true,
@@ -372,23 +379,24 @@ window.VSLOP_STATUS = {
       id: "4b", title: "Windows 11 (TPM 2.0 + Secure Boot)",
       status: "in-progress",
       summary: "Windows 11 setup additionally requires a TPM 2.0 device and Secure Boot. A confirmed goal, and real new work rather than a flag to flip.",
-      note: "WHP does not expose Hyper-V's own virtual TPM, so vslop has its own: `-tpm FILE` (2026-12-16), libtpms behind a CRB interface. Checked by a unit test on Linux only; no guest (OVMF, Linux, Windows) has used it yet. Secure Boot not started.",
+      note: "WHP does not expose Hyper-V's own virtual TPM, so vslop has its own: `-tpm FILE` (2026-12-16), libtpms behind a CRB interface. Windows 11 setup finds it and its hardware check passes (owner, Windows + WHP, 2026-12-16). Secure Boot not started.",
       items: [
         { id: "4b.prereq", title: "Prerequisite: Stage 3 MMIO dispatch and Stage 4 ACPI tables working", status: "done",
           note: "Both run on Windows (owner, 2026-12-15/16): OVMF and Ubuntu use vslop's ACPI tables and memory-mapped devices." },
-        { id: "4b.tpmlib", title: "Embed an existing TPM 2.0 implementation: libtpms (TCG reference code, as in QEMU's swtpm)", status: "drafted",
-          note: "Linked statically with OpenSSL 3 when available (Linux: `tools/fetch_libtpms.sh`; Windows: MinGW cross-build, `tools/build_mingw_tpm.sh`); a build with it is distributed under GPLv3 (README). Unit test passes on Linux; never run in a guest or on Windows." },
-        { id: "4b.crb", title: "CRB (Command Response Buffer) MMIO register emulation", status: "drafted",
-          note: "`src/dev_tpm.h`, FED40000h: locality 0, cmdReady/goIdle, START, interface id, a 3968-byte buffer; state kept in the -tpm file. Driven by the unit test only." },
-        { id: "4b.acpi", title: "ACPI `TPM2` table and a DSDT device with `_HID MSFT0101`", status: "drafted",
-          note: "TPM2 (revision 4, start method 7 = CRB) and `\\_SB.TPM_` with `_CRS` FED40000h/5000h, in `src/dev_acpi.h`; checked by the unit test and with `iasl -d`. Not yet read by OVMF, Linux or Windows." },
+        { id: "4b.tpmlib", title: "Embed an existing TPM 2.0 implementation: libtpms (TCG reference code, as in QEMU's swtpm)", status: "done",
+          note: "Linked statically with OpenSSL 3 when available (Linux: `tools/fetch_libtpms.sh`; Windows: MinGW cross-build, `tools/build_mingw_tpm.sh`); a build with it is distributed under GPLv3 (README). Windows (owner, 2026-12-16): used by Windows 11 setup. Unit test passes on Linux." },
+        { id: "4b.crb", title: "CRB (Command Response Buffer) MMIO register emulation", status: "done",
+          note: "Windows (owner, 2026-12-16): Windows 11 setup's TPM check passes. `src/dev_tpm.h`, FED40000h: locality 0, cmdReady/goIdle, START, interface id, a 3968-byte buffer; state kept in the -tpm file. Not yet run: an installed Windows (tpm.msc, BitLocker, Hello), Linux tpm_crb." },
+        { id: "4b.acpi", title: "ACPI `TPM2` table and a DSDT device with `_HID MSFT0101`", status: "done",
+          note: "Windows (owner, 2026-12-16): Windows 11 setup finds the TPM through them (via OVMF). TPM2 (revision 4, start method 7 = CRB) and `\\_SB.TPM_` with `_CRS` FED40000h/5000h, in `src/dev_acpi.h`; also checked with `iasl -d`." },
         { id: "4b.ppi", title: "Physical presence interface (fw_cfg `etc/tpm/config`, ACPI `_DSM`)", status: "not-started",
           note: "Optional: without it, Windows cannot clear the TPM from tpm.msc." },
         { id: "4b.secureboot", title: "Secure Boot", status: "not-started", note: "" }
       ],
       tests: [
         { text: "Windows 11 installer's hardware check passes and setup proceeds past the TPM / Secure Boot gate",
-          status: "not-run", note: "" }
+          status: "passed", note: "Owner, Windows + WHP, 2026-12-16, with -tpm and no bypasses." },
+        { text: "Windows 11 installs to disk and boots to the desktop", status: "not-run", note: "" }
       ]
     },
     {

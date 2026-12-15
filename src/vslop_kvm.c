@@ -750,7 +750,7 @@ static uint64_t wake_at;
 
 static void wake_arm(void)
 {
-    uint64_t now = host_ns(), pit = pit_irq_at, at = wake_at;
+    uint64_t now = host_ns(), pit = timer_next_at(), at = wake_at;
     if (at <= now) at = now + (now - port61_read_at < 1000000ULL ? 60000000ULL : net_active() ? 1000000ULL : 10000000ULL);
     if (pit && pit < at) at = pit > now ? pit : now + 1;
     if (at == wake_at) return;
@@ -1233,7 +1233,7 @@ int main(int argc, char **argv)
                  * (interactive), at most 10 ms. Halted with interrupts off
                  * (interactive only): nothing will come, just keep the
                  * terminal responsive. */
-                uint64_t now = host_ns(), at = k->if_flag ? pit_irq_at : 0, ns = 10000000;
+                uint64_t now = host_ns(), at = k->if_flag ? timer_next_at() : 0, ns = 10000000;
                 if (k->if_flag && pic_pending()) break;
                 if (at && at <= now) break;
                 if (at && at - now < ns) ns = at - now;

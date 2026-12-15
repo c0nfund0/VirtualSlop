@@ -527,12 +527,33 @@ static void vm_create(void)
         g_cpuid_exits = 0;
         if (SUCCEEDED(WHvGetCapability(WHvCapabilityCodeExtendedVmExits, &cap, sizeof cap, NULL)) &&
             cap.ExtendedVmExits.X64CpuidExit) {
-            static const UINT32 leaves[3] = { 1, 0x40000000u, 0x80000001u };
+            /* leaf 1, 80000001h, and the whole hypervisor range 40000000h-40000010h */
+            static UINT32 leaves[2 + 17];
+            leaves[0] = 1; leaves[1] = 0x80000001u;
+            for (int i = 0; i < 17; i++) leaves[2 + i] = 0x40000000u + (UINT32)i;
             memset(&pp, 0, sizeof pp);
             pp.ExtendedVmExits.X64CpuidExit = 1;
-            if (SUCCEEDED(WHvSetPartitionProperty(p, WHvPartitionPropertyCodeExtendedVmExits, &pp, sizeof pp)) &&
+            pp.ExtendedVmExits.X64MsrExit = cap.ExtendedVmExits.X64MsrExit;
+            HRESULT hx = WHvSetPartitionProperty(p, WHvPartitionPropertyCodeExtendedVmExits, &pp, sizeof pp);
+            if (FAILED(hx) && pp.ExtendedVmExits.X64MsrExit) {   /* CPUID exits alone, then */
+                pp.ExtendedVmExits.X64MsrExit = 0;
+                hx = WHvSetPartitionProperty(p, WHvPartitionPropertyCodeExtendedVmExits, &pp, sizeof pp);
+            }
+            if (SUCCEEDED(hx) &&
                 SUCCEEDED(WHvSetPartitionProperty(p, WHvPartitionPropertyCodeCpuidExitList, leaves, sizeof leaves)))
                 g_cpuid_exits = 1;
+            /* MSRs the hypervisor does not implement come to msr_exit()
+             * instead of raising #GP in the guest: Windows' kernel on AMD
+             * reads and writes DE_CFG (C0011029h) before it can survive a
+             * fault, and died with bug check 1AA (owner's Windows 11 test,
+             * 2026-12-16). */
+            if (SUCCEEDED(hx) && pp.ExtendedVmExits.X64MsrExit) {
+                WHV_PARTITION_PROPERTY mp;
+                memset(&mp, 0, sizeof mp);
+                mp.X64MsrExitBitmap.UnhandledMsrs = 1;
+                if (FAILED(WHvSetPartitionProperty(p, WHvPartitionPropertyCodeX64MsrExitBitmap, &mp, sizeof mp)))
+                    fprintf(stderr, "vslop: note: cannot catch unimplemented MSRs on this system\n");
+            } else fprintf(stderr, "vslop: note: no MSR exits on this system; Windows guests may fail\n");
         }
         if (!g_cpuid_exits) fprintf(stderr, "vslop: note: cannot filter CPUID on this system\n");
     }
@@ -683,7 +704,7 @@ static void halt_wait(const WHV_RUN_VP_EXIT_CONTEXT *ex)
     /* Sleep until the next timer interrupt is due or something kicks us. */
     machine_poll();
     if (pic_pending()) return;
-    uint64_t at = pit_irq_at, now = host_ns();
+    uint64_t at = timer_next_at(), now = host_ns();
     /* With APIC emulation the guest's local APIC timer is the hypervisor's
      * and invisible here: wait at most 1 ms (see WHP_VERIFY.md, item 5). */
     DWORD ms = g_apic ? 1 : 10;
@@ -793,16 +814,53 @@ static void cpuid_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
     memset(v, 0, sizeof v);
     v[0].Reg64 = c->DefaultResultRax; v[1].Reg64 = c->DefaultResultRbx;
     v[2].Reg64 = c->DefaultResultRcx; v[3].Reg64 = c->DefaultResultRdx;
-    switch ((uint32_t)c->Rax) {
-    case 1:
+    uint32_t leaf = (uint32_t)c->Rax;
+    if (leaf == 1) {
         if (!g_apic) v[3].Reg64 &= ~(1ULL << 9);
-        v[2].Reg64 &= ~((1ULL << 21) | (1ULL << 24));
-        break;
-    case 0x80000001u: if (!g_apic) v[3].Reg64 &= ~(1ULL << 9); break;
-    case 0x40000000u: v[0].Reg64 = 0x40000000u; v[1].Reg64 = v[2].Reg64 = v[3].Reg64 = 0; break;
+        /* no x2APIC, no TSC-deadline timer, and no "hypervisor present": the
+         * guest must see plain hardware. With the bit set, Windows reads the
+         * Hyper-V leaves (as WHP fills them, "Hv#1") and expects hypercalls
+         * and synthetic timers this partition does not give it; its kernel
+         * then stopped with interrupts off at the firmware logo (owner's
+         * Windows 11 test, 2026-12-16). */
+        v[2].Reg64 &= ~((1ULL << 21) | (1ULL << 24) | (1ULL << 31));
+    } else if (leaf == 0x80000001u) {
+        if (!g_apic) v[3].Reg64 &= ~(1ULL << 9);
+    } else if ((leaf & 0xFFFFFF00u) == 0x40000000u) {
+        v[0].Reg64 = v[1].Reg64 = v[2].Reg64 = v[3].Reg64 = 0;   /* no hypervisor leaves */
     }
     v[4].Reg64 = ex->VpContext.Rip + ex->VpContext.InstructionLength;
     CHECK(WHvSetVirtualProcessorRegisters(g_part, vp, nm, 5, v));
+}
+
+/* An MSR the hypervisor does not implement: reads give the last value
+ * written (0 at first), writes are kept and otherwise ignored. A real CPU
+ * would act on some of these; none matter to a guest here. Each MSR number
+ * is reported once. */
+static struct { uint32_t msr; uint64_t val; } msr_tab[64];
+static int msr_n;
+static void msr_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
+{
+    WHV_X64_MSR_ACCESS_CONTEXT *m = &ex->MsrAccess;
+    int i;
+    for (i = 0; i < msr_n && msr_tab[i].msr != m->MsrNumber; i++) {}
+    if (i == msr_n && msr_n < 64) {
+        msr_tab[msr_n].msr = m->MsrNumber; msr_tab[msr_n].val = 0; msr_n++;
+        fprintf(stderr, "vslop: MSR %08X (not implemented by the hypervisor) %s on CPU %u: %s\n", (unsigned)m->MsrNumber,
+                m->AccessInfo.IsWrite ? "written" : "read", vp, m->AccessInfo.IsWrite ? "ignored" : "reads 0");
+    }
+    WHV_REGISTER_NAME nm[3] = { WHvX64RegisterRip, WHvX64RegisterRax, WHvX64RegisterRdx };
+    WHV_REGISTER_VALUE v[3];
+    memset(v, 0, sizeof v);
+    v[0].Reg64 = ex->VpContext.Rip + ex->VpContext.InstructionLength;
+    if (m->AccessInfo.IsWrite) {
+        if (i < 64) msr_tab[i].val = (m->Rdx << 32) | (uint32_t)m->Rax;
+        CHECK(WHvSetVirtualProcessorRegisters(g_part, vp, nm, 1, v));
+    } else {
+        uint64_t val = i < 64 ? msr_tab[i].val : 0;
+        v[1].Reg64 = (uint32_t)val; v[2].Reg64 = val >> 32;
+        CHECK(WHvSetVirtualProcessorRegisters(g_part, vp, nm, 3, v));
+    }
 }
 
 /* ------------------------------------------------ the other CPUs (SMP)
@@ -849,6 +907,7 @@ static DWORD WINAPI ap_thread(LPVOID arg)
             break;
         case WHvRunVpExitReasonX64ApicEoi: ioapic_eoi((uint8_t)ex.ApicEoi.InterruptVector); break;
         case WHvRunVpExitReasonX64Cpuid: cpuid_exit(vp, &ex); break;
+        case WHvRunVpExitReasonX64MsrAccess: msr_exit(vp, &ex); break;
         default: die("Unhandled exit reason 0x%X on CPU %u", (unsigned)ex.ExitReason, vp);
         }
         UNLOCK();
@@ -869,6 +928,157 @@ static void ap_stop(int i)
     CloseHandle(aps[i].th);
 }
 
+/* VSLOP_DEBUG=stat: every 2 s, where CPU 0 is and what it has been doing
+ * (exits by kind since the last line, the PIC's state, the bytes at RIP) -
+ * for finding where a guest hangs. */
+static int stat_dbg = -1;
+static struct { unsigned io, mmio, cpuid, halt, win, cancel, eoi, other; unsigned port; uint64_t gpa; } st_n;
+/* guest virtual address -> bytes, through CPU 0's page tables; zeros if unmapped */
+static void stat_read(uint64_t lin, uint8_t *b, unsigned n)
+{
+    memset(b, 0, n);
+    for (unsigned i = 0; i < n; i++) {
+        uint64_t gpa;
+        WHV_TRANSLATE_GVA_RESULT tr;
+        memset(&tr, 0, sizeof tr);
+        if (FAILED(WHvTranslateGva(g_part, 0, lin + i, WHvTranslateGvaFlagValidateRead | WHvTranslateGvaFlagPrivilegeExempt,
+                                   &tr, &gpa)) || tr.ResultCode != WHvTranslateGvaResultSuccess) return;
+        if (gpa < ram_size) b[i] = ram[gpa];
+        else if (ram_high && gpa >= RAM_HIGH_BASE && gpa - RAM_HIGH_BASE < ram_high) b[i] = ram[ram_size + gpa - RAM_HIGH_BASE];
+    }
+}
+static void stat_exit(const WHV_RUN_VP_EXIT_CONTEXT *ex)
+{
+    if (stat_dbg < 0) {
+        const char *e = getenv("VSLOP_DEBUG");
+        stat_dbg = e && strstr(e, "stat");
+        if (stat_dbg) setvbuf(stderr, NULL, _IONBF, 0);
+    }
+    if (!stat_dbg) return;
+    switch (ex->ExitReason) {
+    case WHvRunVpExitReasonX64IoPortAccess: st_n.io++; st_n.port = ex->IoPortAccess.PortNumber; break;
+    case WHvRunVpExitReasonMemoryAccess: st_n.mmio++; st_n.gpa = ex->MemoryAccess.Gpa; break;
+    case WHvRunVpExitReasonX64Cpuid: st_n.cpuid++; break;
+    case WHvRunVpExitReasonX64Halt: st_n.halt++; break;
+    case WHvRunVpExitReasonX64InterruptWindow: st_n.win++; break;
+    case WHvRunVpExitReasonCanceled: st_n.cancel++; break;
+    case WHvRunVpExitReasonX64ApicEoi: st_n.eoi++; break;
+    default: st_n.other++; break;
+    }
+    static uint64_t last;
+    uint64_t now = host_ns();
+    if (now - last < 2000000000ULL) return;
+    last = now;
+    uint8_t code[12], stk[48];
+    stat_read(ex->VpContext.Cs.Base + ex->VpContext.Rip, code, sizeof code);
+    WHV_REGISTER_NAME rn[8] = { WHvX64RegisterRsp, WHvX64RegisterRax, WHvX64RegisterRcx, WHvX64RegisterRdx,
+                                WHvX64RegisterR8, WHvX64RegisterCr8, WHvRegisterInternalActivityState, WHvX64RegisterCr3 };
+    WHV_REGISTER_VALUE rv[8];
+    memset(rv, 0, sizeof rv);
+    WHvGetVirtualProcessorRegisters(g_part, 0, rn, 8, rv);
+    stat_read(rv[0].Reg64, stk, sizeof stk);
+    fprintf(stderr, "stat: rip %04X:%llX if=%d | io %u (port %X) mmio %u (%llX) cpuid %u halt %u window %u cancel %u eoi %u other %u"
+            " | pic irr %02X isr %02X imr %02X | code",
+            (unsigned)ex->VpContext.Cs.Selector, (unsigned long long)ex->VpContext.Rip, (int)((ex->VpContext.Rflags >> 9) & 1),
+            st_n.io, st_n.port, st_n.mmio, (unsigned long long)st_n.gpa, st_n.cpuid, st_n.halt, st_n.win, st_n.cancel, st_n.eoi,
+            st_n.other, pic_m.irr, pic_m.isr, pic_m.imr);
+    for (unsigned i = 0; i < sizeof code; i++) fprintf(stderr, " %02X", code[i]);
+    fprintf(stderr, "\n      rax %llX rcx %llX rdx %llX r8 %llX cr8 %llX cr3 %llX halted %d | stack",
+            (unsigned long long)rv[1].Reg64, (unsigned long long)rv[2].Reg64, (unsigned long long)rv[3].Reg64,
+            (unsigned long long)rv[4].Reg64, (unsigned long long)rv[5].Reg64, (unsigned long long)rv[7].Reg64,
+            (int)rv[6].InternalActivity.HaltSuspend);
+    for (unsigned i = 0; i < sizeof stk; i += 8) { uint64_t q; memcpy(&q, stk + i, 8); fprintf(stderr, " %llX", (unsigned long long)q); }
+    fprintf(stderr, "\n");
+    /* stuck in one place for three lines: dump, once, the code before and at
+     * RIP and before the return address on the stack, for disassembly */
+    static int same, dumped;
+    uint64_t rip = ex->VpContext.Rip;
+    int quiet = !(st_n.io | st_n.mmio | st_n.cpuid | st_n.halt | st_n.win | st_n.eoi | st_n.other) &&
+                !((ex->VpContext.Rflags >> 9) & 1);
+    same = quiet ? same + 1 : 0;
+    if (same == 3 && !dumped) {
+        dumped = 1;
+        uint64_t ret;
+        memcpy(&ret, stk, 8);
+        /* also: the code around the address in each bug check's 4th
+         * parameter (stack 0x7D8 and 0x2548 = KeBugCheckEx's 5th argument for
+         * this kernel's frame sizes; harmless if not) */
+        uint8_t sb[8];
+        uint64_t p4a = 0, p4b = 0;
+        stat_read(rv[0].Reg64 + 0x7D8, sb, 8); memcpy(&p4a, sb, 8);
+        stat_read(rv[0].Reg64 + 0x2548, sb, 8); memcpy(&p4b, sb, 8);
+        uint64_t at[4] = { rip, ret, p4a, p4b };
+        for (int k = 0; k < 4; k++) {
+            if (k >= 2 && at[k] >> 48 != 0xFFFF) continue;
+            uint8_t b[256];
+            stat_read(at[k] - 192, b, sizeof b);
+            fprintf(stderr, "dump %s %llX-192:", k == 0 ? "rip" : k == 1 ? "caller" : "p4", (unsigned long long)at[k]);
+            for (unsigned i = 0; i < sizeof b; i++) fprintf(stderr, "%s%02X", i % 32 ? "" : "\n  ", b[i]);
+            fprintf(stderr, "\n");
+        }
+        WHV_REGISTER_NAME gn[14] = { WHvX64RegisterRbx, WHvX64RegisterRbp, WHvX64RegisterRsi, WHvX64RegisterRdi,
+                                     WHvX64RegisterR9, WHvX64RegisterR10, WHvX64RegisterR11, WHvX64RegisterR12,
+                                     WHvX64RegisterR13, WHvX64RegisterR14, WHvX64RegisterR15, WHvX64RegisterCr0,
+                                     WHvX64RegisterCr4, WHvX64RegisterEfer };
+        WHV_REGISTER_VALUE gv[14];
+        memset(gv, 0, sizeof gv);
+        WHvGetVirtualProcessorRegisters(g_part, 0, gn, 14, gv);
+        fprintf(stderr, "dump regs rbx rbp rsi rdi r9-r15 cr0 cr4 efer:");
+        for (int i = 0; i < 14; i++) fprintf(stderr, " %llX", (unsigned long long)gv[i].Reg64);
+        /* up to 64 KB of stack: (1) every quadword that looks like a return
+         * address into the kernel image (within 32 MB of RIP), the call
+         * chain; (2) each KeBugCheckEx frame, found by the return address
+         * KeBugCheck2 -> KeBugCheckEx seen at stack+0x770 in the first dump:
+         * the bug check code and its four parameters follow it at +0x48. */
+        static uint8_t deep[65536];
+        stat_read(rv[0].Reg64, deep, sizeof deep);
+        uint64_t kbce_ret;
+        memcpy(&kbce_ret, deep + 0x770, 8);
+        fprintf(stderr, "dump chain (offset=value):");
+        int k2 = 0;
+        for (unsigned i = 0; i < sizeof deep; i += 8) {
+            uint64_t q;
+            memcpy(&q, deep + i, 8);
+            if (q >> 48 == 0xFFFF && q - (rip & ~0x1FFFFFFULL) < 0x4000000ULL)
+                fprintf(stderr, "%s%X=%llX", k2++ % 6 ? " " : "\n  ", i, (unsigned long long)q);
+        }
+        fprintf(stderr, "\n");
+        (void)kbce_ret;
+        /* a return address whose call (E8 rel32) went to a function that
+         * begins as KeBugCheckEx does - storing rcx, rdx, r8, r9 in its home
+         * area - marks a KeBugCheckEx frame: code and parameters follow */
+        static const uint8_t kbce_pro[15] = { 0x48,0x89,0x4C,0x24,0x08, 0x48,0x89,0x54,0x24,0x10, 0x4C,0x89,0x44,0x24,0x18 };
+        for (unsigned i = 0; i + 0x30 <= sizeof deep; i += 8) {
+            uint64_t q[6];
+            memcpy(q, deep + i, sizeof q);
+            if (q[0] >> 48 != 0xFFFF) continue;
+            uint8_t cb[5], pro[15];
+            stat_read(q[0] - 5, cb, 5);
+            if (cb[0] != 0xE8) continue;
+            int32_t rel;
+            memcpy(&rel, cb + 1, 4);
+            uint64_t tgt = q[0] + (int64_t)rel;
+            stat_read(tgt, pro, sizeof pro);
+            if (memcmp(pro, kbce_pro, sizeof pro)) continue;
+            fprintf(stderr, "dump bugcheck at %X: caller %llX code %llX params %llX %llX %llX %llX\n", i,
+                    (unsigned long long)q[0], (unsigned long long)q[1], (unsigned long long)q[2],
+                    (unsigned long long)q[3], (unsigned long long)q[4], (unsigned long long)q[5]);
+        }
+        /* and the last 2 KB of what was read, whatever it is */
+        fprintf(stderr, "dump tail (offset=value):");
+        k2 = 0;
+        unsigned top = 0;
+        for (unsigned i = 0; i < sizeof deep; i += 8) { uint64_t q; memcpy(&q, deep + i, 8); if (q) top = i; }
+        for (unsigned i = top > 2048 ? top - 2048 : 0; i <= top; i += 8) {
+            uint64_t q;
+            memcpy(&q, deep + i, 8);
+            if (q) fprintf(stderr, "%s%X=%llX", k2++ % 6 ? " " : "\n  ", i, (unsigned long long)q);
+        }
+        fprintf(stderr, "\n");
+    }
+    memset(&st_n, 0, sizeof st_n);
+}
+
 static DWORD WINAPI vcpu_thread(LPVOID unused)
 {
     (void)unused;
@@ -881,6 +1091,7 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
         UNLOCK();
         HRESULT hr = WHvRunVirtualProcessor(g_part, 0, &ex, sizeof ex);
         LOCK();
+        stat_exit(&ex);
         if (intr_log())
             fprintf(stderr, "exit %u at %04X:%llX if=%d\n", (unsigned)ex.ExitReason, (unsigned)ex.VpContext.Cs.Selector,
                     (unsigned long long)ex.VpContext.Rip, (int)((ex.VpContext.Rflags >> 9) & 1));
@@ -891,6 +1102,7 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
         switch (ex.ExitReason) {
         case WHvRunVpExitReasonX64IoPortAccess: handle_io(&ex); break;
         case WHvRunVpExitReasonX64Cpuid: cpuid_exit(0, &ex); break;
+        case WHvRunVpExitReasonX64MsrAccess: msr_exit(0, &ex); break;
         case WHvRunVpExitReasonX64Halt: {
             halt_wait(&ex);
             break; }
@@ -972,16 +1184,17 @@ static DWORD WINAPI timer_thread(LPVOID unused)
 {
     (void)unused;
     timeBeginPeriod(1);
-    int n = 0;
+    int n = 0, n2 = 0;
     while (!g_quit) {
         Sleep(1);
         /* The guest programs its own timer (the PIT); the vCPU thread
          * raises the interrupt, this thread only makes sure it gets control
          * when one is due. */
-        uint64_t at = pit_irq_at;
+        uint64_t at = timer_next_at();
         if ((at && host_ns() >= at) || net_active()) kick();   /* -net user: poll its sockets every 1 ms */
         if (++n >= 10) { n = 0; mouse_flush(); }
         paste_step();
+        if (stat_dbg > 0 && n == 0 && !(n2++ % 50)) kick();   /* stat: an exit at least every 0.5 s */
     }
     return 0;
 }
@@ -1171,7 +1384,6 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
      * break scan codes (F11 and F12 stay the window's own) */
     if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN || m == WM_KEYUP || m == WM_SYSKEYUP) &&
         w != VK_F11 && w != VK_F12 && usb_kbd_active()) {
-        if (m == WM_SYSKEYDOWN && w == VK_F4) return DefWindowProcA(h, m, w, l);
         usb_kbd_scan((uint8_t)((l >> 16) & 0xFF), (int)((l >> 24) & 1), m == WM_KEYDOWN || m == WM_SYSKEYDOWN);
         return 0;
     }
@@ -1202,7 +1414,9 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_KEYDOWN: case WM_SYSKEYDOWN: {
         if (w == VK_F11) { InterlockedExchange(&g_reset, 1); kick(); return 0; }
         if (w == VK_F12) { mouse_grab(h, 0); return 0; }
-        if (m == WM_SYSKEYDOWN && w == VK_F4) break;
+        /* every key goes to the guest as its own make code (Alt+F4 too: the
+         * window's close button closes vslop), with the BIOS key word for
+         * INT 09h attached; WM_CHAR is not used */
         update_shift();
         uint8_t sc = (uint8_t)((l >> 16) & 0xFF);
         uint16_t key = 0;
@@ -1219,17 +1433,24 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
             case VK_PRIOR: key = 0x4900; break; case VK_NEXT: key = 0x5100; break;
             case VK_INSERT: key = 0x5200; break; case VK_DELETE: key = 0x5300; break;
         }
-        if (key) { kbd_push(key); return 0; }
-        if (m == WM_SYSKEYDOWN) {
-            if ((w >= 'A' && w <= 'Z') || (w >= '0' && w <= '9')) kbd_push((uint16_t)(sc << 8));
-            return 0;
+        if (!key) {
+            if ((f & 8) && ((w >= 'A' && w <= 'Z') || (w >= '0' && w <= '9'))) key = (uint16_t)(sc << 8);   /* Alt+key */
+            else {
+                BYTE ks[256];
+                WORD ch = 0;
+                GetKeyboardState(ks);
+                if (ToAscii((UINT)w, sc, ks, &ch, 0) == 1 && (ch & 0xFF) < 128) key = (uint16_t)((sc << 8) | (ch & 0xFF));
+            }
         }
-        break; }
-    case WM_SYSKEYUP: return 0;
-    case WM_SYSCHAR: return 0;
-    case WM_CHAR:
-        if (w < 128) { update_shift(); kbd_push((uint16_t)((((l >> 16) & 0xFF) << 8) | (w & 0xFF))); }
+        kbd_raw(sc, (int)((l >> 24) & 1), 1, key);
+        return 0; }
+    case WM_KEYUP: case WM_SYSKEYUP:
+        if (w == VK_F11 || w == VK_F12) return 0;
+        update_shift();
+        kbd_raw((uint8_t)((l >> 16) & 0xFF), (int)((l >> 24) & 1), 0, 0);
         return 0;
+    case WM_SYSCHAR: return 0;
+    case WM_CHAR: return 0;
     case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN:
         if (!mouse_cap && !g_usb) { mouse_grab(h, 1); return 0; }   /* -usb: the tablet, no capture */
         InterlockedOr(&m_btn, m == WM_LBUTTONDOWN ? 1 : m == WM_RBUTTONDOWN ? 2 : 4);

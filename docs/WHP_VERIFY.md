@@ -83,3 +83,27 @@ uses the same API; compiles; not run. What to watch on the first runs:
   console at all, check this first.
 - OVMF's console is the serial port: the Windows build runs it in the
   console window, like `-kernel`.
+
+## 7. Windows 11 as a guest (owner's runs, 2026-12-16) - settled
+- **MSRs WHP does not implement raise #GP in the guest** unless the partition
+  asks for MSR exits (`ExtendedVmExits.X64MsrExit` plus
+  `X64MsrExitBitmap.UnhandledMsrs`). Windows' kernel on AMD reads DE_CFG
+  (C0011029h) and writes the perf counters C0010000h-C0010003h before it can
+  survive a fault: bug check 1AA (EXCEPTION_ON_INVALID_STACK), then nested
+  0xA bug checks, then `jmp $` with nothing on screen. `msr_exit()` now keeps
+  them as plain registers and names each one once on stderr.
+- **CPUID**: leaf 1 ECX bit 31 (hypervisor present) is cleared and all of
+  40000000h-40000010h reads zero, so a guest sees plain hardware and does
+  not look for Hyper-V's enlightenments.
+- **No HPET**: Windows then times itself with the RTC's periodic and update
+  interrupts (IRQ 8) and status A's UIP bit; vslop's RTC had none of them
+  and the kernel waited forever. Implemented in `vslop_core.h`.
+- **xHCI**: Windows writes ERDP before ERSTBA. vslop took that as unread
+  events, set Event Handler Busy, and no later event interrupted. EHB is now
+  cleared when the event ring is (re)initialised.
+- **Keyboard**: on the PS/2 path keys are now real make/break events
+  (`kbd_raw()`), so modifiers reach a guest that decodes scan codes.
+- **TPM**: with `-tpm FILE` setup's hardware check passes; without it,
+  setup logs `Tbsi_GetDeviceInfo` 0x8028400F (no TPM) and refuses, and the
+  LabConfig bypasses were not honoured on 23H2 here.
+- How these were found: `VSLOP_DEBUG=stat` (see `stat_exit()` in vslop.c).

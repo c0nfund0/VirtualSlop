@@ -83,6 +83,17 @@ Run on Windows + WHP (owner-run, 2026-12-15/16):
   APIC on. Seven Windows-only bugs were fixed on the way (docs/WHP_VERIFY.md
   item 5); `VSLOP_DEBUG=intr` and `VSLOP_DEBUG=xhci` trace interrupts and USB.
   Window keys: F11 reset, F12 release mouse, Ctrl+Shift+V types the clipboard.
+- Windows 11 23H2 installer ISO (`-bios OVMF.fd -m 8192 -smp 2 -usb -net user
+  -tpm FILE`, 2026-12-16): setup starts, mouse and keyboard work, and its
+  hardware check passes with vslop's TPM, no bypasses (LabConfig was not
+  honoured). Installation not finished yet. Fixes on the way: unimplemented
+  MSRs exit to vslop (`msr_exit()`; AMD DE_CFG and perf counters), CPUID hides
+  the hypervisor, RTC periodic/update interrupts, xHCI EHB when ERDP is
+  written before ERSTBA, real key events on the PS/2 path (Shift+F10; Alt+F4
+  goes to the guest). `VSLOP_DEBUG=stat` prints where CPU 0 is every 2 s and,
+  when the guest goes quiet with interrupts off, dumps code, registers and
+  any Windows bug check frames (KeBugCheckEx code and parameters).
+  Setup's devices without drivers: the e1000e and the std-VGA.
 Earlier single sessions:
 - `bootdemo.img` and the FreeDOS 1.4 floppy (`144m/x86BOOT.img`, to the
   prompt) boot; F11 and F12 work. Built with the MinGW cross-compiler.
@@ -148,9 +159,11 @@ Device status in one line each (Linux/KVM):
   behind it, ACPI `TPM2` + DSDT `MSFT0101`, permanent state in FILE. Only in
   builds linked with libtpms + OpenSSL 3 (then GPLv3, README.md); Linux:
   `tools/fetch_libtpms.sh`, Windows/MinGW: `tools/build_mingw_tpm.sh`.
-  Unit test only (`tests/test_tpm.sh`, also under Wine with `TPM_WINE=1`);
-  never used by a guest, never run on WHP. Needs the APIC (ACPI) to be found.
-- Not written: SMBIOS, HD Audio, Secure Boot, TPM physical presence (PPI).
+  Unit test (`tests/test_tpm.sh`, also under Wine with `TPM_WINE=1`); on
+  WHP Windows 11 setup finds and uses it (2026-12-16); not yet used by Linux.
+  Needs the APIC (ACPI) to be found.
+- Not written: SMBIOS (Windows setup logs "Failed to compute installed
+  memory" without it), HD Audio, Secure Boot, TPM physical presence (PPI).
 
 Linux guests that load kernel modules crash intermittently on this
 development machine because of nested KVM under VirtualBox (QUESTIONS.md
@@ -159,8 +172,10 @@ development machine because of nested KVM under VirtualBox (QUESTIONS.md
 Roadmap position: current focus (owner, 2026-12-15) is the path to Windows
 11, seven steps at the top of docs/ROADMAP.md; steps 1-5 (memory-mapped I/O,
 APIC, several CPUs, UEFI/ACPI, AHCI/display/USB/network) are done on KVM and
-run on Windows with Ubuntu (2026-12-16). Next: step 6, a first Windows 11
-boot with setup's bypasses. The owner tests on Windows in batches. Stage 1 (DOS from hard disk) is set aside: FDISK
+run on Windows with Ubuntu (2026-12-16). Step 6 is reached and the TPM half
+of step 7 works: Windows 11 setup runs and passes its check with `-tpm`.
+Next: finish an installation, then SMBIOS, a network card Windows 11 has a
+driver for, and Secure Boot. The owner tests on Windows in batches. Stage 1 (DOS from hard disk) is set aside: FDISK
 partitions a vslop disk now, formatting and booting from it not yet tried.
 
 ## Files

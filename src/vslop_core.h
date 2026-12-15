@@ -512,9 +512,61 @@ static void port61_init(void)
  * there's no tearing for a guest to need to avoid. The 0x2E/0x2F checksum
  * is computed correctly over 0x10-0x2D but nothing on the host side
  * validates it; it exists so guest code that *does* check it sees something
- * consistent rather than garbage. */
+ * consistent rather than garbage.
+ *
+ * Interrupts (IRQ 8): the periodic interrupt at status A's rate (PIE), the
+ * update-ended interrupt once a second (UIE) and an alarm whose fields are
+ * all "don't care" (AIE), with their flags in status C (read clears them
+ * and drops IRQ 8). Status A's update-in-progress bit is set for the last
+ * 244 us of each second. Windows, with no HPET, times its clocks with these;
+ * without them its kernel waited forever (owner's Windows 11 test,
+ * 2026-12-16). Seconds here follow host_ns(), not the wall clock's second
+ * boundary. */
 static uint8_t cmos[128];
 static uint8_t cmos_idx;
+static uint64_t rtc_per_next, rtc_upd_next;   /* host_ns() of the next periodic / update event, 0 = none */
+static volatile uint64_t rtc_irq_at;          /* host_ns() at which IRQ 8 is next due, 0 = nothing scheduled */
+
+static uint64_t rtc_period_ns(void)
+{
+    int rate = cmos[0x0A] & 0x0F;
+    if (!rate || ((cmos[0x0A] >> 4) & 7) != 2) return 0;   /* off, or the divider not at 32.768 kHz */
+    if (rate < 3) rate += 7;
+    return (1000000000ULL << (rate - 1)) / 32768;
+}
+/* bring status C up to now and raise IRQ 8 if an enabled flag is set */
+static void rtc_poll(void)
+{
+    uint64_t now = host_ns(), per = rtc_period_ns();
+    if (!per) rtc_per_next = 0;
+    else {
+        if (!rtc_per_next) rtc_per_next = now + per;
+        if (now >= rtc_per_next) {
+            cmos[0x0C] |= 0x40;
+            rtc_per_next += per * ((now - rtc_per_next) / per + 1);
+        }
+    }
+    if (!rtc_upd_next) rtc_upd_next = (now / 1000000000ULL + 1) * 1000000000ULL;
+    if (now >= rtc_upd_next && !(cmos[0x0B] & 0x80)) {
+        cmos[0x0C] |= 0x10;
+        if (cmos[0x01] >= 0xC0 && cmos[0x03] >= 0xC0 && cmos[0x05] >= 0xC0) cmos[0x0C] |= 0x20;
+        rtc_upd_next = (now / 1000000000ULL + 1) * 1000000000ULL;
+    }
+    if ((cmos[0x0C] & cmos[0x0B] & 0x70) && !(cmos[0x0C] & 0x80)) {
+        cmos[0x0C] |= 0x80;
+        pic_set_irq(8, 1);
+    }
+    uint64_t at = 0;
+    if ((cmos[0x0B] & 0x40) && rtc_per_next) at = rtc_per_next;
+    if ((cmos[0x0B] & 0x30) && (!at || rtc_upd_next < at)) at = rtc_upd_next;
+    rtc_irq_at = at;
+}
+/* the earliest timer interrupt due, PIT or RTC: platform layers sleep until it */
+static uint64_t timer_next_at(void)
+{
+    uint64_t a = pit_irq_at, b = rtc_irq_at;
+    return !a ? b : !b ? a : a < b ? a : b;
+}
 
 static uint32_t cmos_in(void *ctx, uint16_t port, int sz)
 {
@@ -539,7 +591,18 @@ static uint32_t cmos_in(void *ctx, uint16_t port, int sz)
         }
         return bcd_mode ? bcd(val) : (uint8_t)val;
     }
-    case 0x0A: return (uint8_t)(cmos[idx] & 0x7F);  /* UIP (bit 7) always reports clear */
+    case 0x0A: {
+        uint64_t ns = host_ns() % 1000000000ULL;
+        return (uint8_t)((cmos[idx] & 0x7F) | (ns >= 1000000000ULL - 244000 && !(cmos[0x0B] & 0x80) ? 0x80 : 0));
+    }
+    case 0x0C: {
+        rtc_poll();
+        uint8_t v = cmos[0x0C];
+        cmos[0x0C] = 0;
+        pic_set_irq(8, 0);
+        rtc_poll();   /* reschedule */
+        return v;
+    }
     default: return cmos[idx];
     }
 }
@@ -550,6 +613,8 @@ static void cmos_out(void *ctx, uint16_t port, int sz, uint32_t v)
     uint8_t idx = cmos_idx & 0x7F;
     if (idx == 0x0C || idx == 0x0D) return;   /* status C and D are read-only (D: "valid RAM and time") */
     cmos[idx] = (uint8_t)v;  /* writes to the RTC fields don't stick, see above */
+    if (idx == 0x0A) rtc_per_next = 0;   /* new rate: restart the periodic timer */
+    if (idx == 0x0A || idx == 0x0B) rtc_poll();
 }
 static void cmos_register(void)
 {
@@ -558,6 +623,8 @@ static void cmos_register(void)
     cmos[0x0B] = 0x02;  /* status B: 24-hour mode, BCD data mode */
     cmos[0x0D] = 0x80;  /* status D: battery/CMOS data valid */
     cmos_idx = 0;
+    rtc_per_next = rtc_upd_next = 0;
+    rtc_irq_at = 0;
     bus_add_port(0x70, 0x71, cmos_in, cmos_out, NULL);
 }
 
@@ -665,6 +732,23 @@ static void kbd_push(uint16_t key)
         kq[kq_w++ % 128] = mk;
         if (sc) kq[kq_w++ % 128] = br;
         if (mod) kq[kq_w++ % 128] = mb;
+    }
+    UNLOCK();
+    kick();
+}
+
+/* Host -> guest keyboard, one real key event: the make or break scan code
+ * (set 1, E0 prefix for extended keys) exactly as the host keyboard sent it,
+ * with `key` - the BIOS key word, 0 for none - riding on a make code for
+ * INT 09h. Modifiers come as their own events, so a guest that decodes scan
+ * codes (Windows, Linux) sees Shift+F10 or Ctrl+Alt+Del as typed. Any thread. */
+MAYBE_UNUSED static void kbd_raw(uint8_t sc, int ext, int down, uint16_t key)
+{
+    LOCK();
+    if (kq_w - kq_r <= 125) {
+        if (ext) { KbdByte e = { 0xE0, 0, 0, 0 }; kq[kq_w++ % 128] = e; }
+        KbdByte b = { (uint8_t)(down ? sc & 0x7F : sc | 0x80), 0, (uint8_t)(down && key), down ? key : 0 };
+        kq[kq_w++ % 128] = b;
     }
     UNLOCK();
     kick();
@@ -1608,6 +1692,7 @@ static void int08(Regs *r)
 static void machine_poll(void)
 {
     pit_poll();
+    if (rtc_irq_at && host_ns() >= rtc_irq_at) rtc_poll();
     com_irq();
     i8042_fill();
     mouse_poll();

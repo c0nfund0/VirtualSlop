@@ -162,6 +162,11 @@ static void xhci_er_init(void)
     x->er_seg_base = rd32_p(e) & ~0x3Fu; x->er_seg_base |= (uint64_t)rd32_p(e + 4) << 32;
     x->er_seg_size = rd32_p(e + 8) & 0xFFFF;
     x->er_enq = x->er_seg_base;
+    /* a new ring holds no events: nothing is being handled. Windows writes
+     * ERDP before ERSTBA; the check above then saw "unread events" in a ring
+     * not yet set up, left Event Handler Busy set, and no event ever raised
+     * an interrupt (owner's Windows 11 trace, 2026-12-16). */
+    x->erdp &= ~8ull;
 }
 
 static void xhci_event(uint64_t param, uint32_t status, uint32_t ctrl)
@@ -783,7 +788,7 @@ static void xhci_wr32(uint32_t off, uint32_t v)
             if (off == XHCI_RT + 0x38 && (v & 8)) ehb = 0;   /* EHB: write 1 to clear */
             x->erdp = (n & ~0xFull) | (n & 7) | ehb;
             /* events the guest has not read yet: interrupt again */
-            if (!ehb && (x->erdp & ~0xFull) != x->er_enq && off == XHCI_RT + 0x38) {
+            if (!ehb && x->er_seg_size && (x->erdp & ~0xFull) != x->er_enq && off == XHCI_RT + 0x38) {
                 x->erdp |= 8; x->iman |= 1; xhci_irq_update();
             }
             return; }

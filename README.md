@@ -31,7 +31,7 @@ Early, but Linux desktops run. What has actually been run, as of 2026-12-16:
 | Linux disk of an existing VirtualBox VM (`.vdi`) | works            | works       |
 | Linux kernel started directly, serial console  | written, never run | works       |
 | Linux from an ISO through the built-in BIOS, IDE disk and CD | written, never run | works, with a caveat below |
-| Windows guests (need TPM 2.0 and Secure Boot)  | not yet            | not yet     |
+| Windows 11 installer through UEFI with `-tpm`: setup runs and passes its hardware check | works (installation not finished yet) | not tried |
 
 The Windows results are manual sessions run by the project owner.
 Caveat: on the development machine, itself a VirtualBox guest, Linux guests

@@ -14,7 +14,8 @@ on the owner's Windows machine.
 **Windows status (owner, 2026-12-16):** steps 1-5 run on WHP: Ubuntu 24.04
 desktop through OVMF with the APIC, 2 CPUs, SATA, USB and network, and a
 VirtualBox VM's `.vdi`. Where a step below still says "not run" on Windows,
-this supersedes it.
+this supersedes it. Windows 11 23H2 setup runs and passes its hardware check
+with `-tpm` (2026-12-16; installation not finished yet).
 
 1. Memory-mapped device bus. **Done on KVM** (`bus_add_mmio()`; WHP through
    WinHvEmulation, compiles, not run).
@@ -57,9 +58,12 @@ this supersedes it.
    tablet and keyboard (00:05.0, `-usb`). **Windows: written, compiles, never
    run.**
 6. First Windows 11 boot, using setup's documented `LabConfig` registry
-   bypasses for the TPM, Secure Boot and CPU checks.
+   bypasses for the TPM, Secure Boot and CPU checks. **Reached on Windows
+   (2026-12-16)**, after fixes for unimplemented MSRs, CPUID, RTC interrupts,
+   xHCI and keyboard; the bypasses turned out not to be needed (see 7).
 7. Software TPM 2.0 and Secure Boot, so it installs without bypasses.
-   **TPM: drafted (2026-12-16), not run in any guest.** `-tpm FILE`
+   **TPM: works with Windows 11 setup on WHP (2026-12-16): its hardware check
+   passes with no bypasses.** `-tpm FILE`
    (`src/dev_tpm.h`): a CRB interface at FED40000h with libtpms (TCG
    reference code, as in swtpm) behind it, ACPI `TPM2` table and DSDT device
    `MSFT0101`, permanent state kept in FILE. `tests/test_tpm.sh` drives the
