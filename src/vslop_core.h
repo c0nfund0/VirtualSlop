@@ -94,6 +94,20 @@ static void     cpu_enter_pm32(uint32_t eip, uint32_t esi, uint32_t gdt_base, ui
  * mappings across vm_destroy()/vm_create(). Returns 1 if mapped (or removed). */
 static void    *host_ram_alloc(uint64_t size);
 static int      hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size);
+/* Host sockets, for user-mode networking (net_user.h). All non-blocking;
+ * addresses and ports in host byte order; a socket handle is -1 if invalid. */
+static int      host_net_init(void);                              /* 1 = ok */
+static intptr_t host_tcp_connect(uint32_t ip, uint16_t port);     /* connect started */
+static intptr_t host_udp_open(void);
+static int      host_sock_send(intptr_t s, const void *p, int n); /* bytes, 0 = would block, -1 = error */
+static int      host_sock_recv(intptr_t s, void *p, int n);       /* bytes, 0 = end, -1 = would block, -2 = error */
+static int      host_sock_sendto(intptr_t s, const void *p, int n, uint32_t ip, uint16_t port);
+static int      host_sock_recvfrom(intptr_t s, void *p, int n, uint32_t *ip, uint16_t *port);  /* -1 = none */
+static void     host_sock_shutdown(intptr_t s);                   /* no more sending */
+static void     host_sock_close(intptr_t s);
+/* want[i]/got[i]: 1 readable (or closed), 2 writable (connected), 4 error. Never waits. */
+static int      host_sock_poll(const intptr_t *s, const uint8_t *want, uint8_t *got, int n);
+static uint32_t host_dns_server(void);                            /* the host's resolver, 0 = none */
 
 /* guest memory */
 static uint8_t  rd8(uint32_t a)  { return ram[a]; }
@@ -843,6 +857,7 @@ static void ahci_register(void);  /* dev_ahci.h */
 static void crtc_register(void);  /* video section */
 static void ioapic_register(void); /* dev_ioapic.h */
 static void vga_register(void);    /* dev_vga.h */
+static void e1k_register(void);    /* dev_e1000e.h */
 
 /* Call after the disk images are opened: the IDE controller attaches them. */
 static void fwcfg_register(void);
@@ -862,6 +877,7 @@ static void legacy_devices_register(void)
     crtc_register();
     ioapic_register();
     fwcfg_register();   /* only with -bios */
+    e1k_register();     /* only with -net user */
 }
 
 /* ------------------------------------------------------------- registers */
@@ -1361,6 +1377,8 @@ static void int13(Regs *r)
 #include "dev_acpi.h"
 #include "dev_fwcfg.h"
 #include "dev_vga.h"
+#include "dev_e1000e.h"
+#include "net_user.h"
 
 /* ------------------------------------------------------------------ boot */
 /* Equipment word (BDA 40:10, also what INT 11h returns) and the CMOS bytes
@@ -1537,6 +1555,7 @@ static void machine_poll(void)
     com_irq();
     i8042_fill();
     mouse_poll();
+    net_poll();
 }
 
 static int bios_call(Regs *r, int vec)

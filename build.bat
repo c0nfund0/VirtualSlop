@@ -9,7 +9,7 @@ where cl >nul 2>nul
 if %errorlevel%==0 (
     cl /nologo /O2 /W3 src\vslop.c /Fe:build\vslop.exe /Fo:build\
 ) else (
-    gcc -O2 -Wall -o build\vslop.exe src\vslop.c -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lwinmm
+    gcc -O2 -Wall -o build\vslop.exe src\vslop.c -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lwinmm -lws2_32 -liphlpapi
 )
 if not exist build\vslop.exe (
     echo Build failed

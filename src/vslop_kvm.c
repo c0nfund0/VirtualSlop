@@ -47,6 +47,10 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <arpa/inet.h>
 
 /* ------------------------------------------- what vslop_core.h asks for */
 /* One lock for all device state. CPU 0's thread holds it except while inside
@@ -164,6 +168,90 @@ static int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
         p += k; off += (uint64_t)k; n -= (uint32_t)k;
     }
     return 1;
+}
+
+/* ------------------------------------------- host sockets (-net user) */
+static int host_net_init(void) { return 1; }
+static int sock_nb(int s)
+{
+    if (s < 0) return -1;
+    int fl = fcntl(s, F_GETFL);
+    if (fl < 0 || fcntl(s, F_SETFL, fl | O_NONBLOCK) < 0) { close(s); return -1; }
+    return s;
+}
+static struct sockaddr_in sin_of(uint32_t ip, uint16_t port)
+{
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(ip); a.sin_port = htons(port);
+    return a;
+}
+static intptr_t host_tcp_connect(uint32_t ip, uint16_t port)
+{
+    int s = sock_nb(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)), one = 1;
+    if (s < 0) return -1;
+    setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    struct sockaddr_in a = sin_of(ip, port);
+    if (connect(s, (struct sockaddr *)&a, sizeof a) < 0 && errno != EINPROGRESS) { close(s); return -1; }
+    return s;
+}
+static intptr_t host_udp_open(void) { return sock_nb(socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)); }
+static int host_sock_send(intptr_t s, const void *p, int n)
+{
+    ssize_t k = send((int)s, p, (size_t)n, MSG_NOSIGNAL);
+    if (k >= 0) return (int)k;
+    return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? 0 : -1;
+}
+static int host_sock_recv(intptr_t s, void *p, int n)
+{
+    ssize_t k = recv((int)s, p, (size_t)n, 0);
+    if (k >= 0) return (int)k;
+    return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? -1 : -2;
+}
+static int host_sock_sendto(intptr_t s, const void *p, int n, uint32_t ip, uint16_t port)
+{
+    struct sockaddr_in a = sin_of(ip, port);
+    return (int)sendto((int)s, p, (size_t)n, MSG_NOSIGNAL, (struct sockaddr *)&a, sizeof a);
+}
+static int host_sock_recvfrom(intptr_t s, void *p, int n, uint32_t *ip, uint16_t *port)
+{
+    struct sockaddr_in a;
+    socklen_t al = sizeof a;
+    ssize_t k = recvfrom((int)s, p, (size_t)n, 0, (struct sockaddr *)&a, &al);
+    if (k < 0 || a.sin_family != AF_INET) return -1;
+    *ip = ntohl(a.sin_addr.s_addr); *port = ntohs(a.sin_port);
+    return (int)k;
+}
+static void host_sock_shutdown(intptr_t s) { shutdown((int)s, SHUT_WR); }
+static void host_sock_close(intptr_t s) { close((int)s); }
+static int host_sock_poll(const intptr_t *s, const uint8_t *want, uint8_t *got, int n)
+{
+    struct pollfd p[128];
+    if (n > 128) n = 128;
+    for (int i = 0; i < n; i++) {
+        p[i].fd = (int)s[i]; p[i].revents = 0;
+        p[i].events = (short)(((want[i] & 1) ? POLLIN : 0) | ((want[i] & 2) ? POLLOUT : 0));
+    }
+    int r = poll(p, (nfds_t)n, 0);
+    for (int i = 0; i < n; i++) {
+        short e = r > 0 ? p[i].revents : 0;
+        got[i] = (uint8_t)(((e & (POLLIN | POLLHUP)) ? 1 : 0) | ((e & POLLOUT) ? 2 : 0) | ((e & (POLLERR | POLLNVAL)) ? 4 : 0));
+    }
+    return r;
+}
+/* The first IPv4 name server in /etc/resolv.conf (often 127.0.0.53, systemd's stub: fine). */
+static uint32_t host_dns_server(void)
+{
+    FILE *f = fopen("/etc/resolv.conf", "r");
+    char line[256];
+    uint32_t ip = 0;
+    while (f && !ip && fgets(line, sizeof line, f)) {
+        char addr[64];
+        struct in_addr a;
+        if (sscanf(line, " nameserver %63s", addr) == 1 && inet_pton(AF_INET, addr, &a) == 1) ip = ntohl(a.s_addr);
+    }
+    if (f) fclose(f);
+    return ip;
 }
 
 /* -------------------------------------------------------------------- KVM */
@@ -597,7 +685,7 @@ static uint64_t wake_at;
 static void wake_arm(void)
 {
     uint64_t now = host_ns(), pit = pit_irq_at, at = wake_at;
-    if (at <= now) at = now + (now - port61_read_at < 1000000ULL ? 60000000ULL : 10000000ULL);
+    if (at <= now) at = now + (now - port61_read_at < 1000000ULL ? 60000000ULL : net_active() ? 1000000ULL : 10000000ULL);
     if (pit && pit < at) at = pit > now ? pit : now + 1;
     if (at == wake_at) return;
     wake_at = at;
@@ -922,7 +1010,9 @@ static void usage(void)
          "  -bios F   start firmware image F (e.g. OVMF.fd, UEFI) instead of the built-in BIOS\n"
          "  -ahci     -hda and -cdrom on the AHCI (SATA) controller, ports 0 and 1\n"
          "            (the default with -bios); -ide: on the IDE controller (default otherwise)\n"
-         "  -accel    hypervisor to use: kvm (the only one on Linux; whp on Windows)");
+         "  -accel    hypervisor to use: kvm (the only one on Linux; whp on Windows)\n"
+         "  -net user network card (Intel 82574L, e1000e) with user-mode NAT: the guest\n"
+         "            gets 10.0.2.15 by DHCP, 10.0.2.2 is this host; -net none: no card (default)");
 }
 
 int main(int argc, char **argv)
@@ -964,6 +1054,10 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "-noapic")) g_noapic = 1;
         else if (!strcmp(a, "-ahci")) g_ahci = 1;
         else if (!strcmp(a, "-ide")) g_ahci = 0;
+        else if (!strcmp(a, "-net") && i + 1 < argc) {
+            const char *m = argv[++i];
+            if (!strcmp(m, "user")) g_net = 1; else if (!strcmp(m, "none")) g_net = 0; else die("-net: user or none");
+        }
         else if (!strcmp(a, "-smp") && i + 1 < argc) {
             g_ncpu = atoi(argv[++i]);
             if (g_ncpu < 1 || g_ncpu > 64) die("-smp must be between 1 and 64");

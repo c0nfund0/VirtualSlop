@@ -1,0 +1,568 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * net_user.h - user-mode networking (`-net user`): the network card's cable
+ * ends in a small NAT inside vslop, so a guest reaches the outside world
+ * through the host's ordinary sockets, with no administrator rights and no
+ * host network setup. Same addresses as QEMU's "user" networking:
+ *
+ *   10.0.2.15  the guest (handed out by DHCP)
+ *   10.0.2.2   gateway; connections to it go to the host itself (127.0.0.1)
+ *   10.0.2.3   DNS; queries are forwarded to the host's resolver
+ *
+ * What it does:
+ *  - ARP: answers for 10.0.2.2 and 10.0.2.3.
+ *  - DHCP: offers and acknowledges 10.0.2.15/24, router 10.0.2.2, DNS 10.0.2.3.
+ *  - ICMP echo (ping) to 10.0.2.2 and 10.0.2.3, answered here.
+ *  - UDP: each guest port gets a host socket; datagrams to anywhere go out
+ *    through it and replies come back. Port 53 at 10.0.2.3 goes to the host's
+ *    DNS server (host_dns_server()).
+ *  - TCP: the guest's connections are terminated here, in a small TCP of our
+ *    own (no window scaling, SACK or timestamps; go-back-N retransmission),
+ *    and their data is relayed over a host socket connected to the same
+ *    address and port.
+ * Not done: IPv6, IP fragments, ICMP to the outside (needs raw sockets),
+ * connections from the outside in (port forwarding).
+ *
+ * All of it runs on the vCPU thread with the device lock held: frames from
+ * the card through net_backend_tx(), socket work from net_poll() (called by
+ * machine_poll()). Host sockets are non-blocking, behind the host_sock_*()
+ * functions of the platform contract.
+ */
+
+#define NU_NET      0x0A000200u   /* 10.0.2.0/24 */
+#define NU_GW       0x0A000202u
+#define NU_DNS      0x0A000203u
+#define NU_GUEST    0x0A00020Fu
+#define NU_MAXTCP   64
+#define NU_MAXUDP   32
+#define NU_BUF      65536u        /* per connection, each direction */
+#define NU_MSS      1460u
+
+typedef struct {
+    int used, state;
+    intptr_t s;
+    uint16_t gport, rport;
+    uint32_t rip;                 /* the remote address as the guest sees it */
+    /* host -> guest: tx ring holds bytes from snd_una on (sent but unacked, then unsent) */
+    uint8_t *tx; uint32_t tx_head, tx_n;
+    uint32_t iss, snd_una, snd_nxt, snd_max;   /* snd_max: the highest sequence sent so far */
+    uint32_t gwnd, mss;
+    int syn_acked, host_eof, fin_sent, fin_acked;
+    /* guest -> host: rx ring of bytes accepted from the guest, not yet sent on */
+    uint8_t *rx; uint32_t rx_head, rx_n;
+    uint32_t rcv_nxt, wnd_told;
+    int guest_fin, host_shut;
+    uint64_t t_sent, t_active, t_start;
+} NuTcp;
+enum { NU_CONNECTING = 1, NU_OPEN };
+
+typedef struct { int used; intptr_t s; uint16_t gport; uint64_t t_active; } NuUdp;
+
+static struct {
+    NuTcp tcp[NU_MAXTCP];
+    NuUdp udp[NU_MAXUDP];
+    uint8_t gmac[6]; int gmac_known;
+    uint16_t ip_id;
+    uint32_t dns;                 /* host's DNS server, host byte order */
+    uint64_t t_poll;
+    int ready;
+    uint8_t fb[2048];             /* frame being built */
+    uint8_t io[NU_BUF];
+    uint32_t iss_seed;
+} nu;
+static const uint8_t nu_mac[6] = { 0x52, 0x55, 0x0A, 0x00, 0x02, 0x02 };
+
+static uint16_t nu_get16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
+static uint32_t nu_get32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+static void nu_put16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
+static void nu_put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
+static int seq_lt(uint32_t a, uint32_t b) { return (int32_t)(a - b) < 0; }
+static int seq_le(uint32_t a, uint32_t b) { return (int32_t)(a - b) <= 0; }
+
+/* Ethernet + IPv4 header around nu.fb[34...34+plen), from `src` to the guest; send it. */
+static int nu_ip_out(uint32_t src, uint8_t proto, uint32_t plen)
+{
+    if (!nu.gmac_known) return 1;
+    uint8_t *f = nu.fb, *ip = f + 14;
+    memcpy(f, nu.gmac, 6); memcpy(f + 6, nu_mac, 6); nu_put16(f + 12, 0x0800);
+    ip[0] = 0x45; ip[1] = 0; nu_put16(ip + 2, 20 + plen); nu_put16(ip + 4, nu.ip_id++);
+    nu_put16(ip + 6, 0x4000); ip[8] = 64; ip[9] = proto; ip[10] = ip[11] = 0;
+    nu_put32(ip + 12, src); nu_put32(ip + 16, NU_GUEST);
+    nu_put16(ip + 10, csum_fold(csum_add(0, ip, 20)));
+    return e1k_receive(f, 34 + plen);
+}
+static uint32_t nu_pseudo(uint32_t src, uint32_t dst, uint8_t proto, uint32_t len)
+{
+    return (src >> 16) + (src & 0xFFFF) + (dst >> 16) + (dst & 0xFFFF) + proto + len;
+}
+/* UDP datagram (payload already at nu.fb + 42) to the guest */
+static int nu_udp_out(uint32_t src, uint16_t sport, uint16_t dport, uint32_t dst, uint32_t n)
+{
+    uint8_t *u = nu.fb + 34;
+    nu_put16(u, sport); nu_put16(u + 2, dport); nu_put16(u + 4, 8 + n); u[6] = u[7] = 0;
+    uint16_t c = csum_fold(csum_add(nu_pseudo(src, dst, 17, 8 + n), u, 8 + n));
+    nu_put16(u + 6, c ? c : 0xFFFF);
+    if (dst != NU_GUEST) {   /* DHCP's broadcast: build by hand with the other destination */
+        if (!nu.gmac_known) return 1;
+        uint8_t *f = nu.fb, *ip = f + 14;
+        memcpy(f, nu.gmac, 6); memcpy(f + 6, nu_mac, 6); nu_put16(f + 12, 0x0800);
+        ip[0] = 0x45; ip[1] = 0x10; nu_put16(ip + 2, 28 + n); nu_put16(ip + 4, nu.ip_id++);
+        nu_put16(ip + 6, 0); ip[8] = 64; ip[9] = 17; ip[10] = ip[11] = 0;
+        nu_put32(ip + 12, src); nu_put32(ip + 16, dst);
+        nu_put16(ip + 10, csum_fold(csum_add(0, ip, 20)));
+        return e1k_receive(f, 42 + n);
+    }
+    return nu_ip_out(src, 17, 8 + n);
+}
+
+/* ---------------------------------------------------------------- DHCP */
+static void nu_dhcp(const uint8_t *b, uint32_t n)
+{
+    if (n < 240 || b[0] != 1 || nu_get32(b + 236) != 0x63825363u) return;
+    int type = 0;
+    uint32_t req = 0;
+    for (uint32_t i = 240; i < n && b[i] != 255; ) {
+        if (b[i] == 0) { i++; continue; }
+        if (i + 1 >= n || i + 2 + b[i + 1] > n) break;
+        if (b[i] == 53 && b[i + 1] >= 1) type = b[i + 2];
+        if (b[i] == 50 && b[i + 1] == 4) req = nu_get32(b + i + 2);
+        i += 2u + b[i + 1];
+    }
+    int reply = type == 1 ? 2 : type == 3 ? (req && req != NU_GUEST ? 6 : 5) : 0;   /* OFFER, ACK or NAK */
+    if (!reply) return;
+    uint8_t *d = nu.fb + 42;
+    memset(d, 0, 300);
+    d[0] = 2; d[1] = 1; d[2] = 6;                 /* reply, Ethernet */
+    memcpy(d + 4, b + 4, 4);                      /* transaction id */
+    memcpy(d + 10, b + 10, 2);                    /* flags */
+    if (reply != 6) nu_put32(d + 16, NU_GUEST);   /* your address */
+    nu_put32(d + 20, NU_GW);                      /* server */
+    memcpy(d + 28, b + 28, 16);                   /* client hardware address */
+    nu_put32(d + 236, 0x63825363u);
+    uint8_t *o = d + 240;
+    *o++ = 53; *o++ = 1; *o++ = (uint8_t)reply;
+    *o++ = 54; *o++ = 4; nu_put32(o, NU_GW); o += 4;
+    if (reply != 6) {
+        *o++ = 51; *o++ = 4; nu_put32(o, 86400); o += 4;          /* lease: a day */
+        *o++ = 1; *o++ = 4; nu_put32(o, 0xFFFFFF00u); o += 4;     /* netmask */
+        *o++ = 3; *o++ = 4; nu_put32(o, NU_GW); o += 4;           /* router */
+        *o++ = 6; *o++ = 4; nu_put32(o, NU_DNS); o += 4;          /* DNS */
+        *o++ = 28; *o++ = 4; nu_put32(o, NU_NET | 0xFF); o += 4;  /* broadcast */
+    }
+    *o++ = 255;
+    uint32_t len = (uint32_t)(o - d) < 300 ? 300 : (uint32_t)(o - d);
+    nu_udp_out(NU_GW, 67, 68, 0xFFFFFFFFu, len);
+}
+
+/* ---------------------------------------------------------------- UDP */
+static uint32_t nu_host_addr(uint32_t dst, uint16_t port, int *ok)
+{
+    *ok = 1;
+    if (dst == NU_GW) return 0x7F000001u;
+    if (dst == NU_DNS) { *ok = port == 53 && nu.dns; return nu.dns; }
+    if ((dst & 0xFFFFFF00u) == NU_NET || (dst >> 24) == 127 || (dst >> 28) >= 14 || !dst) *ok = 0;
+    return dst;
+}
+static void nu_udp_close(NuUdp *u) { host_sock_close(u->s); u->used = 0; }
+static void nu_udp_in(uint32_t dst, const uint8_t *u, uint32_t n)
+{
+    uint16_t sport = nu_get16(u), dport = nu_get16(u + 2), ul = nu_get16(u + 4);
+    if (ul < 8 || ul > n) return;
+    if (dport == 67) { nu_dhcp(u + 8, ul - 8u); return; }
+    int ok;
+    uint32_t hip = nu_host_addr(dst, dport, &ok);
+    if (!ok) return;
+    NuUdp *s = NULL, *fr = NULL;
+    for (int i = 0; i < NU_MAXUDP; i++) {
+        if (nu.udp[i].used && nu.udp[i].gport == sport) s = &nu.udp[i];
+        else if (!nu.udp[i].used && !fr) fr = &nu.udp[i];
+    }
+    if (!s) {
+        if (!fr) {   /* full: reuse the one idle longest */
+            fr = &nu.udp[0];
+            for (int i = 1; i < NU_MAXUDP; i++) if (nu.udp[i].t_active < fr->t_active) fr = &nu.udp[i];
+            nu_udp_close(fr);
+        }
+        intptr_t h = host_udp_open();
+        if (h == -1) return;
+        fr->used = 1; fr->s = h; fr->gport = sport;
+        s = fr;
+    }
+    s->t_active = host_ns();
+    host_sock_sendto(s->s, u + 8, ul - 8u, hip, dport);
+}
+static void nu_udp_poll(NuUdp *u)
+{
+    for (int k = 0; k < 16; k++) {
+        if (!e1k_rx_room(2)) return;   /* leave it in the socket until the guest has buffers */
+        uint32_t ip; uint16_t port;
+        int n = host_sock_recvfrom(u->s, nu.fb + 42, 1472, &ip, &port);
+        if (n < 0) return;
+        /* the reply's source, as the guest addressed it */
+        uint32_t src = ip;
+        if (ip == nu.dns && port == 53) src = NU_DNS;
+        else if ((ip >> 24) == 127) src = NU_GW;
+        u->t_active = host_ns();
+        nu_udp_out(src, port, u->gport, NU_GUEST, (uint32_t)n);
+    }
+}
+
+/* ---------------------------------------------------------------- TCP */
+#define TH_FIN 0x01
+#define TH_SYN 0x02
+#define TH_RST 0x04
+#define TH_PSH 0x08
+#define TH_ACK 0x10
+
+static uint32_t nu_wnd(const NuTcp *c) { uint32_t w = NU_BUF - c->rx_n; return w > 65535 ? 65535 : w; }
+
+/* A segment to the guest: `n` bytes of data from the tx ring at offset `at`
+ * (from snd_una), sequence number `seq`. 1 = handed to the card. */
+static int nu_tcp_send(NuTcp *c, uint8_t flags, uint32_t seq, uint32_t at, uint32_t n)
+{
+    uint8_t *t = nu.fb + 34;
+    uint32_t hl = (flags & TH_SYN) ? 24 : 20;
+    nu_put16(t, c->rport); nu_put16(t + 2, c->gport);
+    nu_put32(t + 4, seq); nu_put32(t + 8, (flags & TH_ACK) ? c->rcv_nxt : 0);
+    t[12] = (uint8_t)((hl / 4) << 4); t[13] = flags;
+    uint32_t w = nu_wnd(c);
+    nu_put16(t + 14, w); t[16] = t[17] = 0; t[18] = t[19] = 0;
+    if (flags & TH_SYN) { t[20] = 2; t[21] = 4; nu_put16(t + 22, NU_MSS); }   /* our MSS */
+    for (uint32_t i = 0, p = (c->tx_head + at) % NU_BUF; i < n; ) {   /* data, from the ring */
+        uint32_t k = NU_BUF - p < n - i ? NU_BUF - p : n - i;
+        memcpy(t + hl + i, c->tx + p, k);
+        i += k; p = (p + k) % NU_BUF;
+    }
+    nu_put16(t + 16, csum_fold(csum_add(nu_pseudo(c->rip, NU_GUEST, 6, hl + n), t, hl + n)));
+    if (!nu_ip_out(c->rip, 6, hl + n)) return 0;
+    c->wnd_told = w;
+    return 1;
+}
+/* A reply to a segment with no connection: RST. */
+static void nu_tcp_rst(uint32_t src, uint16_t sport, uint16_t dport, uint32_t seq, uint32_t ack, int with_ack)
+{
+    NuTcp t;
+    memset(&t, 0, sizeof t);
+    t.rip = src; t.rport = sport; t.gport = dport; t.rcv_nxt = ack; t.rx_n = NU_BUF;
+    nu_tcp_send(&t, (uint8_t)(TH_RST | (with_ack ? TH_ACK : 0)), seq, 0, 0);
+}
+static void nu_tcp_free(NuTcp *c)
+{
+    if (c->s != -1) host_sock_close(c->s);
+    free(c->tx); free(c->rx);
+    memset(c, 0, sizeof *c);
+    c->s = -1;
+}
+static void nu_tcp_abort(NuTcp *c)   /* the host side failed: reset the guest's connection */
+{
+    nu_tcp_send(c, TH_RST | TH_ACK, c->snd_nxt, 0, 0);
+    nu_tcp_free(c);
+}
+
+/* Send what the guest's window allows; then a FIN once the host side ended
+ * and everything before it is out. */
+static void nu_tcp_output(NuTcp *c)
+{
+    if (c->state != NU_OPEN || !c->syn_acked) return;
+    uint64_t now = host_ns();
+    for (;;) {
+        uint32_t inflight = c->snd_nxt - c->snd_una, unsent = c->tx_n - (inflight <= c->tx_n ? inflight : c->tx_n);
+        if (c->fin_sent || c->fin_acked) break;
+        if (!unsent) {
+            if (c->host_eof) {
+                if (!nu_tcp_send(c, TH_FIN | TH_ACK, c->snd_nxt, 0, 0)) break;
+                if (c->snd_nxt == c->snd_una) c->t_sent = now;
+                c->snd_nxt++; c->fin_sent = 1;
+                if (seq_lt(c->snd_max, c->snd_nxt)) c->snd_max = c->snd_nxt;
+            }
+            break;
+        }
+        uint32_t room = c->gwnd > inflight ? c->gwnd - inflight : 0;
+        uint32_t n = unsent < c->mss ? unsent : c->mss;
+        if (n > room) n = room;
+        if (!n) break;
+        if (!nu_tcp_send(c, (uint8_t)(TH_ACK | (n == unsent ? TH_PSH : 0)), c->snd_nxt, inflight, n)) break;
+        if (c->snd_nxt == c->snd_una) c->t_sent = now;
+        c->snd_nxt += n;
+        if (seq_lt(c->snd_max, c->snd_nxt)) c->snd_max = c->snd_nxt;
+    }
+}
+/* Read from the host socket into the tx ring, as far as there is room. */
+static void nu_tcp_read_host(NuTcp *c)
+{
+    while (c->state == NU_OPEN && !c->host_eof && c->tx_n < NU_BUF) {
+        uint32_t p = (c->tx_head + c->tx_n) % NU_BUF, k = NU_BUF - c->tx_n;
+        if (k > NU_BUF - p) k = NU_BUF - p;
+        int r = host_sock_recv(c->s, c->tx + p, (int)k);
+        if (r == -1) break;                       /* nothing more for now */
+        if (r == -2) { nu_tcp_abort(c); return; }
+        if (r == 0) { c->host_eof = 1; break; }
+        c->tx_n += (uint32_t)r;
+        c->t_active = host_ns();
+    }
+}
+/* Pass the guest's bytes on to the host socket; half-close it after the guest's FIN. */
+static void nu_tcp_write_host(NuTcp *c)
+{
+    while (c->state == NU_OPEN && c->rx_n) {
+        uint32_t k = NU_BUF - c->rx_head < c->rx_n ? NU_BUF - c->rx_head : c->rx_n;
+        int r = host_sock_send(c->s, c->rx + c->rx_head, (int)k);
+        if (r < 0) { nu_tcp_abort(c); return; }
+        if (!r) break;
+        c->rx_head = (c->rx_head + (uint32_t)r) % NU_BUF;
+        c->rx_n -= (uint32_t)r;
+        c->t_active = host_ns();
+    }
+    if (c->state != NU_OPEN) return;
+    if (c->guest_fin && !c->rx_n && !c->host_shut) { host_sock_shutdown(c->s); c->host_shut = 1; }
+    /* the guest may be waiting for room: tell it once there is plenty */
+    if (c->wnd_told < 2 * NU_MSS && nu_wnd(c) >= NU_BUF / 2) nu_tcp_send(c, TH_ACK, c->snd_nxt, 0, 0);
+}
+static int nu_tcp_done(const NuTcp *c)
+{
+    return c->guest_fin && c->host_shut && c->fin_acked;
+}
+
+static void nu_tcp_in(uint32_t src, uint32_t dst, const uint8_t *t, uint32_t n)
+{
+    if (n < 20) return;
+    uint32_t hl = (uint32_t)(t[12] >> 4) * 4;
+    if (hl < 20 || hl > n) return;
+    uint16_t sport = nu_get16(t), dport = nu_get16(t + 2);
+    uint32_t seq = nu_get32(t + 4), ack = nu_get32(t + 8), len = n - hl;
+    uint8_t fl = t[13];
+    const uint8_t *data = t + hl;
+    (void)src;
+    NuTcp *c = NULL;
+    for (int i = 0; i < NU_MAXTCP; i++)
+        if (nu.tcp[i].used && nu.tcp[i].gport == sport && nu.tcp[i].rport == dport && nu.tcp[i].rip == dst) { c = &nu.tcp[i]; break; }
+    uint32_t seg_len = len + ((fl & TH_SYN) ? 1 : 0) + ((fl & TH_FIN) ? 1 : 0);
+    if (!c) {
+        if (fl & TH_RST) return;
+        if ((fl & (TH_SYN | TH_ACK)) != TH_SYN) {   /* not a connection we know */
+            if (fl & TH_ACK) nu_tcp_rst(dst, dport, sport, ack, 0, 0);
+            else nu_tcp_rst(dst, dport, sport, 0, seq + seg_len, 1);
+            return;
+        }
+        int ok;
+        uint32_t hip = nu_host_addr(dst, dport, &ok);
+        for (int i = 0; i < NU_MAXTCP && ok && !c; i++) if (!nu.tcp[i].used) c = &nu.tcp[i];
+        intptr_t h = c ? host_tcp_connect(hip, dport) : -1;
+        if (h == -1) { nu_tcp_rst(dst, dport, sport, 0, seq + 1, 1); return; }
+        memset(c, 0, sizeof *c);
+        c->tx = (uint8_t *)malloc(NU_BUF); c->rx = (uint8_t *)malloc(NU_BUF);
+        if (!c->tx || !c->rx) { free(c->tx); free(c->rx); host_sock_close(h); c->s = -1; return; }
+        c->used = 1; c->state = NU_CONNECTING; c->s = h;
+        c->gport = sport; c->rport = dport; c->rip = dst;
+        c->rcv_nxt = seq + 1;
+        nu.iss_seed = nu.iss_seed * 1103515245u + 12345u + (uint32_t)host_ns();
+        c->iss = nu.iss_seed; c->snd_una = c->snd_nxt = c->iss;
+        c->mss = 536; c->gwnd = nu_get16(t + 14);
+        for (uint32_t i = 20; i < hl; ) {   /* the guest's MSS option */
+            if (t[i] == 0) break;
+            if (t[i] == 1) { i++; continue; }
+            if (i + 1 >= hl || t[i + 1] < 2) break;
+            if (t[i] == 2 && t[i + 1] == 4 && i + 4 <= hl) c->mss = nu_get16(t + i + 2);
+            i += t[i + 1];
+        }
+        if (c->mss > NU_MSS) c->mss = NU_MSS;
+        if (c->mss < 64) c->mss = 64;
+        c->t_start = c->t_active = host_ns();
+        return;   /* the SYN-ACK goes out once the host's connect() completes */
+    }
+    c->t_active = host_ns();
+    if (fl & TH_RST) { nu_tcp_free(c); return; }
+    if (c->state == NU_CONNECTING) return;   /* a repeated SYN: still connecting */
+    if (fl & TH_SYN) {   /* our SYN-ACK was lost */
+        if (!c->syn_acked) { nu_tcp_send(c, TH_SYN | TH_ACK, c->iss, 0, 0); c->t_sent = host_ns(); }
+        return;
+    }
+    if (!(fl & TH_ACK)) return;
+    /* acknowledgement of what we sent */
+    if (seq_lt(c->snd_una, ack) && seq_le(ack, c->snd_max)) {
+        uint32_t k = ack - c->snd_una;
+        if (!c->syn_acked) { c->syn_acked = 1; k--; }     /* our SYN */
+        if (k > c->tx_n) { c->fin_acked = 1; k = c->tx_n; }   /* our FIN, after all the data */
+        c->tx_head = (c->tx_head + k) % NU_BUF;
+        c->tx_n -= k;
+        c->snd_una = ack;
+        if (seq_lt(c->snd_nxt, ack)) c->snd_nxt = ack;
+        c->t_sent = host_ns();
+    }
+    if (c->syn_acked) c->gwnd = nu_get16(t + 14);
+    /* the guest's data */
+    int need_ack = 0;
+    if (len || (fl & TH_FIN)) {
+        need_ack = 1;
+        if (seq == c->rcv_nxt && !c->guest_fin) {
+            uint32_t take = len, room = NU_BUF - c->rx_n;
+            if (take > room) take = room;
+            for (uint32_t i = 0, p = (c->rx_head + c->rx_n) % NU_BUF; i < take; ) {
+                uint32_t k = NU_BUF - p < take - i ? NU_BUF - p : take - i;
+                memcpy(c->rx + p, data + i, k);
+                i += k; p = (p + k) % NU_BUF;
+            }
+            c->rx_n += take;
+            c->rcv_nxt += take;
+            if ((fl & TH_FIN) && take == len) { c->rcv_nxt++; c->guest_fin = 1; }
+        }
+    }
+    nu_tcp_write_host(c);
+    if (!c->used) return;
+    if (need_ack) nu_tcp_send(c, TH_ACK, c->snd_nxt, 0, 0);
+    nu_tcp_read_host(c);
+    if (!c->used) return;
+    nu_tcp_output(c);
+    if (nu_tcp_done(c)) nu_tcp_free(c);
+}
+
+/* Timers: retransmission after 300 ms without progress (go back to the
+ * oldest unacknowledged byte); give up on connections stuck for long. */
+static void nu_tcp_timers(NuTcp *c, uint64_t now)
+{
+    if (c->state == NU_CONNECTING) {
+        if (now - c->t_start > 30000000000ULL) nu_tcp_abort(c);
+        return;
+    }
+    if (!c->syn_acked) {
+        if (now - c->t_sent > 300000000ULL) { nu_tcp_send(c, TH_SYN | TH_ACK, c->iss, 0, 0); c->t_sent = now; }
+        if (now - c->t_start > 30000000000ULL) nu_tcp_abort(c);
+        return;
+    }
+    if (c->snd_nxt != c->snd_una && now - c->t_sent > 300000000ULL) {
+        c->snd_nxt = c->snd_una;
+        c->fin_sent = 0;
+        c->t_sent = now;
+        if (!c->gwnd) nu_tcp_send(c, TH_ACK, c->snd_nxt, 0, 0);
+    }
+    /* both sides closed, or the guest went quiet with one side closed */
+    if ((c->guest_fin || c->host_eof) && now - c->t_active > 60000000000ULL) nu_tcp_abort(c);
+}
+
+/* ---------------------------------------------------------------- input */
+static void nu_arp(const uint8_t *a, uint32_t n)
+{
+    if (n < 28 || nu_get16(a) != 1 || nu_get16(a + 2) != 0x0800 || nu_get16(a + 6) != 1) return;
+    uint32_t sip = nu_get32(a + 14), tip = nu_get32(a + 24);
+    if ((tip != NU_GW && tip != NU_DNS) || !sip) return;
+    uint8_t *f = nu.fb, *r = f + 14;
+    memcpy(f, a + 8, 6); memcpy(f + 6, nu_mac, 6); nu_put16(f + 12, 0x0806);
+    nu_put16(r, 1); nu_put16(r + 2, 0x0800); r[4] = 6; r[5] = 4; nu_put16(r + 6, 2);
+    memcpy(r + 8, nu_mac, 6); nu_put32(r + 14, tip);
+    memcpy(r + 18, a + 8, 6); nu_put32(r + 24, sip);
+    e1k_receive(f, 42);
+}
+static void nu_icmp(uint32_t dst, const uint8_t *p, uint32_t n)
+{
+    if (n < 8 || p[0] != 8 || (dst != NU_GW && dst != NU_DNS) || n > 1472) return;   /* echo request to us */
+    uint8_t *r = nu.fb + 34;
+    memcpy(r, p, n);
+    r[0] = 0; r[2] = r[3] = 0;
+    nu_put16(r + 2, csum_fold(csum_add(0, r, n)));
+    nu_ip_out(dst, 1, n);
+}
+
+/* A frame the guest sent. */
+static void net_backend_tx(const uint8_t *f, uint32_t len)
+{
+    if (!nu.ready || len < 14) return;
+    if (!(f[6] & 1)) { memcpy(nu.gmac, f + 6, 6); nu.gmac_known = 1; }
+    uint16_t type = nu_get16(f + 12);
+    if (type == 0x0806) { nu_arp(f + 14, len - 14); return; }
+    if (type != 0x0800 || len < 34) return;   /* IPv4 only */
+    const uint8_t *ip = f + 14;
+    uint32_t ihl = (uint32_t)(ip[0] & 15) * 4, tl = nu_get16(ip + 2);
+    if ((ip[0] >> 4) != 4 || ihl < 20 || tl < ihl || tl > len - 14) return;
+    if (nu_get16(ip + 6) & 0x3FFF) return;    /* a fragment */
+    uint32_t src = nu_get32(ip + 12), dst = nu_get32(ip + 16);
+    const uint8_t *p = ip + ihl;
+    uint32_t n = tl - ihl;
+    switch (ip[9]) {
+    case 1: nu_icmp(dst, p, n); break;
+    case 6: if (src == NU_GUEST) nu_tcp_in(src, dst, p, n); break;
+    case 17: if (n >= 8) nu_udp_in(dst, p, n); break;
+    }
+}
+
+/* Socket work, from machine_poll(): at most every 0.5 ms. */
+static void net_poll(void)
+{
+    if (!nu.ready) return;
+    uint64_t now = host_ns();
+    if (now - nu.t_poll < 500000ULL) return;
+    nu.t_poll = now;
+    intptr_t hs[NU_MAXTCP + NU_MAXUDP];
+    uint8_t want[NU_MAXTCP + NU_MAXUDP], got[NU_MAXTCP + NU_MAXUDP];
+    void *who[NU_MAXTCP + NU_MAXUDP];
+    int nh = 0;
+    for (int i = 0; i < NU_MAXTCP; i++) {
+        NuTcp *c = &nu.tcp[i];
+        if (!c->used) continue;
+        uint8_t w = 0;
+        if (c->state == NU_CONNECTING) w = 2;
+        else {
+            if (!c->host_eof && c->tx_n < NU_BUF) w |= 1;
+            if (c->rx_n) w |= 2;
+        }
+        if (!w) continue;
+        hs[nh] = c->s; want[nh] = w; who[nh] = c; nh++;
+    }
+    int nt = nh;
+    if (e1k_rx_room(2))
+        for (int i = 0; i < NU_MAXUDP; i++)
+            if (nu.udp[i].used) { hs[nh] = nu.udp[i].s; want[nh] = 1; who[nh] = &nu.udp[i]; nh++; }
+    if (nh && host_sock_poll(hs, want, got, nh) > 0) {
+        for (int i = 0; i < nh; i++) {
+            if (!got[i]) continue;
+            if (i >= nt) { nu_udp_poll((NuUdp *)who[i]); continue; }
+            NuTcp *c = (NuTcp *)who[i];
+            if (!c->used) continue;
+            if (c->state == NU_CONNECTING) {
+                if (got[i] & 4) {   /* refused or unreachable */
+                    nu_tcp_rst(c->rip, c->rport, c->gport, 0, c->rcv_nxt, 1);
+                    nu_tcp_free(c);
+                    continue;
+                }
+                c->state = NU_OPEN;
+                nu_tcp_send(c, TH_SYN | TH_ACK, c->iss, 0, 0);
+                c->snd_nxt = c->snd_max = c->iss + 1;
+                c->t_sent = now;
+                continue;
+            }
+            if (got[i] & 2) nu_tcp_write_host(c);
+            if (c->used && (got[i] & 5)) nu_tcp_read_host(c);
+        }
+    }
+    for (int i = 0; i < NU_MAXTCP; i++) {
+        NuTcp *c = &nu.tcp[i];
+        if (!c->used) continue;
+        nu_tcp_output(c);
+        if (c->used) nu_tcp_timers(c, now);
+        if (c->used && nu_tcp_done(c)) nu_tcp_free(c);
+    }
+    for (int i = 0; i < NU_MAXUDP; i++)
+        if (nu.udp[i].used && now - nu.udp[i].t_active > 60000000000ULL) nu_udp_close(&nu.udp[i]);
+}
+
+/* Something to do soon? The platform polls more often while connections are open. */
+static int net_active(void)
+{
+    if (!nu.ready) return 0;
+    for (int i = 0; i < NU_MAXTCP; i++) if (nu.tcp[i].used) return 1;
+    for (int i = 0; i < NU_MAXUDP; i++) if (nu.udp[i].used) return 1;
+    return 0;
+}
+
+static void net_backend_reset(void)
+{
+    for (int i = 0; i < NU_MAXTCP; i++) if (nu.tcp[i].used) nu_tcp_free(&nu.tcp[i]);
+    for (int i = 0; i < NU_MAXUDP; i++) if (nu.udp[i].used) nu_udp_close(&nu.udp[i]);
+    nu.gmac_known = 0;
+    if (nu.ready) return;
+    for (int i = 0; i < NU_MAXTCP; i++) nu.tcp[i].s = -1;
+    if (!host_net_init()) { fprintf(stderr, "vslop: cannot start host networking; the network card has no connection\n"); return; }
+    nu.dns = host_dns_server();
+    if (!nu.dns) fprintf(stderr, "vslop: no DNS server found on the host; DNS through 10.0.2.3 will not answer\n");
+    nu.iss_seed = (uint32_t)host_ns();
+    nu.ready = 1;
+}

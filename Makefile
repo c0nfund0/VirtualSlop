@@ -23,18 +23,18 @@ all: $(B)/vslop $(B)/vslbench.img $(B)/bootdemo.img windows
 $(B):
 	mkdir -p $(B)
 
-$(B)/vslop: src/vslop_kvm.c src/vslop_core.h $(wildcard src/dev_*.h) | $(B)
+$(B)/vslop: src/vslop_kvm.c src/vslop_core.h $(wildcard src/dev_*.h) $(wildcard src/net_*.h) | $(B)
 	$(CC) $(CFLAGS) -pthread -o $@ src/vslop_kvm.c
 
 windows: | $(B)
 	@if command -v $(MINGW) >/dev/null && [ -e $(WHPHDR) ]; then $(MAKE) --no-print-directory $(B)/vslop.exe; \
 	 else echo "MinGW-w64 not found: skipping $(B)/vslop.exe"; fi
 
-$(B)/vslop.exe: src/vslop.c src/vslop_core.h $(wildcard src/dev_*.h) | $(B)
+$(B)/vslop.exe: src/vslop.c src/vslop_core.h $(wildcard src/dev_*.h) $(wildcard src/net_*.h) | $(B)
 	mkdir -p $(B)/whp-shim
 	ln -sf $(WHPHDR) $(B)/whp-shim/WinHvPlatform.h
 	ln -sf $(dir $(WHPHDR))winhvemulation.h $(B)/whp-shim/WinHvEmulation.h
-	$(MINGW) $(CFLAGS) -I$(B)/whp-shim -o $@ src/vslop.c -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lwinmm
+	$(MINGW) $(CFLAGS) -I$(B)/whp-shim -o $@ src/vslop.c -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lwinmm -lws2_32 -liphlpapi
 
 $(B)/vslbench.img: bench/boot.S bench/bench.c bench/bench.ld | $(B)
 	$(CC) $(M16) -c bench/bench.c -o $(B)/bench.o
