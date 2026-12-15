@@ -5,3 +5,4 @@
 vmmin_kvm
 __pycache__/
 *.pyc
+CLAUDE.local.md
