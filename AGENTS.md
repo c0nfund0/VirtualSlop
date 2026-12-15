@@ -64,7 +64,7 @@ files one too. Do not copy in code under an incompatible license.
   Windows workflow uploads `vslop-windows` (`vslop.exe` + `bootdemo.img`) as
   an artifact, a way to get a fresh MSVC build without Visual Studio.
 
-## Current state (2026-12-15)
+## Current state (2026-12-16)
 Run on Linux/KVM:
 - `tests/bootdemo.img` passes (`make test`).
 - FreeDOS 1.3 boot floppy boots to a working `A:\>` (`ver`, `dir`, `mem`).
@@ -75,7 +75,15 @@ Run on Linux/KVM:
   CPU-clock calibration against the PIT is rejected on some runs here
   (timing noise; this machine is itself a VM); it then uses a coarser clock.
 
-Run on Windows + WHP (owner-reported, single manual sessions):
+Run on Windows + WHP (owner-run, 2026-12-15/16):
+- Ubuntu 24.04.1 desktop live ISO through OVMF (`-bios OVMF.fd -m 4096 -smp 2
+  -usb -net user`) to a working desktop: SATA CD, USB mouse and keyboard,
+  web pages, ping to internet hosts. The Linux `.vdi` disk of a VirtualBox VM
+  boots unchanged. FreeDOS and GRUB on the built-in BIOS take keys with the
+  APIC on. Seven Windows-only bugs were fixed on the way (docs/WHP_VERIFY.md
+  item 5); `VSLOP_DEBUG=intr` and `VSLOP_DEBUG=xhci` trace interrupts and USB.
+  Window keys: F11 reset, F12 release mouse, Ctrl+Shift+V types the clipboard.
+Earlier single sessions:
 - `bootdemo.img` and the FreeDOS 1.4 floppy (`144m/x86BOOT.img`, to the
   prompt) boot; F11 and F12 work. Built with the MinGW cross-compiler.
 - The benchmark runs; results in `bench/README.md`.
@@ -84,14 +92,10 @@ Run on Windows + WHP (owner-reported, single manual sessions):
 - Not reported on: commands inside FreeDOS, clean window close, the mouse in
   a guest, mode 13h.
 
-Written but never run on Windows (everything since the fast path):
-- Linux direct boot in `vslop.c`: protected-mode entry (`cpu_enter_pm32`),
-  CPUID filtering through CPUID exits, HLT handling (`halt_pic`), console
-  input and output, the timer thread's PIT wake-ups.
-- The shared-core changes underneath BIOS guests (PIC/PIT/UART rework), the
-  `-accel` option, the rename to `vslop`, and `build.bat` after the move to
-  `src/`. The next Windows session should re-check bootdemo and FreeDOS as
-  well as try Linux.
+Written but never run on Windows: Linux direct boot (`-kernel`), Linux from
+an ISO through the built-in BIOS to a shell (GRUB's menu works; the IDE CD
+path after the string I/O fix is untried), `build.bat`, checking the CPU
+count inside an `-smp 2` guest.
 
 Not demonstrated anywhere: hard disk boot, ISO boot, the mouse, mode 13h,
 string I/O on WHP (`io_string()`).
@@ -147,9 +151,10 @@ development machine because of nested KVM under VirtualBox (QUESTIONS.md
 11), so module-heavy Linux tests run in CI (`tests/test_iso_boot.sh`).
 
 Roadmap position: current focus (owner, 2026-12-15) is the path to Windows
-11, seven steps at the top of docs/ROADMAP.md; steps 1 (memory-mapped I/O)
-and 2 (APIC) are done on KVM, both untested on Windows. The owner tests on
-Windows later, in a batch. Stage 1 (DOS from hard disk) is set aside: FDISK
+11, seven steps at the top of docs/ROADMAP.md; steps 1-5 (memory-mapped I/O,
+APIC, several CPUs, UEFI/ACPI, AHCI/display/USB/network) are done on KVM and
+run on Windows with Ubuntu (2026-12-16). Next: step 6, a first Windows 11
+boot with setup's bypasses. The owner tests on Windows in batches. Stage 1 (DOS from hard disk) is set aside: FDISK
 partitions a vslop disk now, formatting and booting from it not yet tried.
 
 ## Files

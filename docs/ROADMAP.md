@@ -10,6 +10,12 @@ Stages 3, 4 and 4b below, in this order. Each step is checked with a Linux
 guest on KVM first, because Windows guests are unreliable on the development
 machine (nested virtualization, QUESTIONS.md 11); Windows guests are tested
 on the owner's Windows machine.
+
+**Windows status (owner, 2026-12-16):** steps 1-5 run on WHP: Ubuntu 24.04
+desktop through OVMF with the APIC, 2 CPUs, SATA, USB and network, and a
+VirtualBox VM's `.vdi`. Where a step below still says "not run" on Windows,
+this supersedes it.
+
 1. Memory-mapped device bus. **Done on KVM** (`bus_add_mmio()`; WHP through
    WinHvEmulation, compiles, not run).
 2. APIC interrupts: each CPU's local APIC emulated by the hypervisor (WHP
@@ -203,6 +209,37 @@ for debugging vslop itself (e.g. where a Windows boot stops).
 Out of scope with hardware virtualization: tracing every instruction, taint
 tracking, deterministic record/replay. Those need an emulator (QEMU TCG,
 PANDA, Bochs).
+
+## Stage S - security hardening: safe enough for hostile guests (owner, 2026-12-15)
+Goal: vslop as a sandbox for malware analysis. The hypervisor already
+isolates the guest's CPU and memory; the risk is vslop's own code. Device
+models, the user-mode network and disk-image parsers all read values the
+guest controls (DMA descriptors, ring pointers, lengths), and one missing
+bounds check is an escape to the host with the user's rights. Until this
+stage is done, run hostile guests only inside a disposable environment (a
+dedicated machine, or a Hyper-V VM with nested virtualization and no shared
+folders). Pairs with Stage R; detection-hiding (R.5) does not make a guest
+safe to run.
+1. **Fuzz the device models.** `vslop_core.h` makes no host calls, so each
+   device can be driven by libFuzzer/AFL with random port, memory-mapped and
+   DMA input, no hypervisor needed: AHCI, ATA/ATAPI, xHCI and the USB
+   devices, e1000e, the user-mode NAT (TCP, UDP, DHCP, DNS), fw_cfg, VGA, the
+   I/O APIC, PCI configuration space, and the `.vdi` parser. Run in CI with
+   AddressSanitizer and UndefinedBehaviorSanitizer.
+2. **Security review** of every place a guest value becomes a length, an
+   index, an offset or a guest-physical address; one checked accessor for
+   guest memory used by every device (today each device has its own).
+3. **Network modes for analysis:** `-net none` (no card), internet without
+   the host's loopback (today 10.0.2.2 reaches the host's 127.0.0.1), and
+   isolated with a fake internet (DNS and HTTP answered locally, as INetSim
+   does); a packet capture of everything the guest sends.
+4. **Sandbox vslop itself:** run as a low-privilege or AppContainer process
+   on Windows (seccomp and no new privileges on Linux), with only the files
+   it was given; process mitigations on (ASLR, DEP, CFG).
+5. **A minimal machine profile:** only the devices a run asks for, disks
+   read-only or thrown away after the run (with R.4 snapshots).
+6. **Threat model document:** what is trusted, what the guest controls, and
+   which configurations are supported for hostile guests.
 
 ## Later
 Snapshots, shared folders, multi-vCPU, configuration file, disk formats (qcow2, vhdx).

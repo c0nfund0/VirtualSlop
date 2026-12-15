@@ -33,7 +33,13 @@ out. Fixed.
 - `io_string()` (REP INS/OUTS): no guest has exercised it. KVM does string
   I/O itself, so the Linux build never runs this function.
 
-## 5. APIC emulation, several CPUs, memory-mapped I/O (written 2026-12-15, never run)
+## 5. APIC emulation, several CPUs, memory-mapped I/O (written 2026-12-15; runs since 2026-12-16)
+Result: Ubuntu 24.04 desktop runs on WHP with the APIC, 2 CPUs, OVMF, SATA,
+USB and network (owner, 2026-12-16), after the fixes recorded below. Also
+fixed on the way: string I/O (REP INS/OUTS) cut 64-bit addresses to 16 bits
+and ignored paging - now through WinHvEmulation; PS/2 bytes waited for a CPU
+wake-up (doubled keys); the mouse capture overrode the USB tablet; xHCI
+events that arrived while interrupts were off never interrupted.
 Written against the MinGW-w64 headers, modelled on how QEMU's WHPX backend
 uses the same API; compiles; not run. What to watch on the first runs:
 - **HLT with APIC emulation on.** Unknown whether WHP still returns a Halt
@@ -41,10 +47,26 @@ uses the same API; compiles; not run. What to watch on the first runs:
   interrupt. vslop handles both: CPU 0 waits at most 1 ms per Halt exit,
   other CPUs `Sleep(1)`. If Halt exits do happen, a guest's local APIC timer
   can be up to 1 ms late, and an idle guest costs some host CPU.
-- **PIC interrupts with APIC emulation on** go in as a `WHvRegisterPendingEvent`
-  of type ExtInt (not `WHvRegisterPendingInterruption`). If DOS or the BIOS
-  stops getting timer ticks or keys with the APIC on, this is the suspect;
-  `-noapic` is the comparison.
+- **PIC interrupts with APIC emulation on** - settled 2026-12-15: as a
+  `WHvRegisterPendingEvent` of type ExtInt they never reached the guest (the
+  built-in BIOS got no keys in GRUB; with `-noapic` it did). They now go in
+  through `WHvRegisterPendingInterruption`, as without the APIC. That alone
+  did not help either (owner's next test): the cause is CPU 0's LINT0, masked
+  at reset on WHP. KVM presets it to ExtINT; QEMU's WHPX backend does the same
+  through `WHvSetVirtualProcessorInterruptControllerState2`, and so does
+  vslop's vm_create() now (APIC on, LINT0 ExtINT, LINT1 NMI). With that,
+  FreeDOS got exactly one key through the pending-interruption register: the
+  APIC then holds the vector in service, since DOS acknowledges only the PIC.
+  So PIC interrupts go back to the ExtInt pending event (QEMU's way), now
+  with LINT0 open. Still one key only (next test): readiness had been read
+  from the pending-event register. Now, as in QEMU, an ExtInt goes in only
+  after an interrupt-window exit. `VSLOP_DEBUG=intr` logs the decisions.
+  The trace then showed the real stop: with APIC emulation WHP runs HLT
+  itself (no Halt exit) and an ExtInt pending event does not wake the
+  halted CPU. vslop now clears HaltSuspend in `WHvRegisterInternalActivityState`
+  when it injects. Not yet run.
+- **Halt exits with APIC emulation** (see the first point): answered by the
+  same trace - there are none for CPU 0 in the BIOS's HLT.
 - **Other CPUs start suspended** (`WHvRegisterInternalActivityState`,
   StartupSuspend) and are meant to be started by the guest's INIT/SIPI
   through the emulated local APIC. If a Linux guest with `-smp 2` reports

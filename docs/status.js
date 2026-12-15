@@ -33,7 +33,7 @@
  */
 window.VSLOP_STATUS = {
 
-  lastUpdated: "2026-12-15",
+  lastUpdated: "2026-12-16",
 
   /* ---- status vocabulary: label shown on the badge, tone = colour family -- */
   statuses: {
@@ -53,10 +53,10 @@ window.VSLOP_STATUS = {
   /* ---- the one-paragraph truth, shown at the top of the Overview page ---- */
   headline: {
     status: "in-progress",
-    title: "vslop boots FreeDOS on Windows, and Linux with an IDE disk and CD on its KVM build.",
-    detail: "On Windows with the Hypervisor Platform enabled, the project owner has booted the test image and FreeDOS and run the benchmark (manual sessions, 2026-12-15). The machine itself - built-in BIOS, devices, boot logic - is shared with a Linux/KVM build. There a stock Linux kernel boots to a shell, either directly or from Alpine's ISO through the built-in BIOS, and Linux's own IDE driver reads and writes the virtual hard disk and mounts the virtual CD. None of the Linux work has been run on Windows yet. Still missing: network, APIC and ACPI, booting DOS from hard disk, and everything a Windows guest needs.",
-    currentStage: "L",
-    nextStep: "Current focus: the path to Windows 11 - memory-mapped devices, APIC interrupts and several CPUs (all done on KVM; written for Windows but not yet run there), UEFI firmware (OVMF) with full ACPI tables (done on KVM), then an AHCI disk and a framebuffer display, then a first Windows 11 boot with setup's TPM/Secure Boot bypasses, then a real TPM 2.0. Windows testing happens on the owner's machine."
+    title: "vslop runs Ubuntu 24.04 desktop on Windows: UEFI, SATA, USB mouse and keyboard, network, 2 CPUs.",
+    detail: "On Windows with the Hypervisor Platform enabled, the project owner has booted the Ubuntu 24.04.1 desktop live ISO through UEFI firmware (OVMF) to a working desktop with mouse, keyboard and internet, and booted the Linux disk of an existing VirtualBox VM unchanged (2026-12-15/16). FreeDOS and the built-in BIOS work with the APIC on. The machine is shared with a Linux/KVM build, where most development and automated testing happens. Not yet: a Windows guest (TPM 2.0, Secure Boot), snapshots, sound.",
+    currentStage: "4b",
+    nextStep: "Next on the path to Windows 11: a first Windows 11 boot with setup's TPM/Secure Boot bypasses, then a software TPM 2.0 and Secure Boot. Every step is developed on KVM first and then run by the owner on Windows."
   },
 
   /* ---- "what has actually been run" ---------------------------------------
@@ -150,6 +150,27 @@ window.VSLOP_STATUS = {
       note: "Passes in CI on a real KVM host: ISOLINUX on the built-in BIOS, the kernel boots from the CD over IDE, loads its modules, reaches the login prompt on the VGA console; the test logs in with the keyboard and runs commands. On the development machine module loads crash instead (nested virtualization in VirtualBox; see open issues)."
     },
     {
+      id: "win-ubuntu", target: true,
+      what: "Ubuntu 24.04.1 desktop live ISO through UEFI (`-bios OVMF.fd -m 4096 -smp 2 -usb -net user`)",
+      where: "Windows + WHP",
+      status: "passed", date: "2026-12-16",
+      note: "Owner-run: boots to the Ubuntu desktop; mouse and keyboard over USB, web pages load, ping to internet hosts works. Getting there found and fixed seven Windows-only bugs: string I/O (REP INS/OUTS) addressing, PIC interrupt delivery with the APIC on (three parts), PS/2 bytes waiting for a CPU wake-up, mouse capture overriding the USB tablet, and xHCI events left without an interrupt."
+    },
+    {
+      id: "win-vdi", target: true,
+      what: "A VirtualBox VM's Linux disk (`-hda vm.vdi`)",
+      where: "Windows + WHP",
+      status: "passed", date: "2026-12-16",
+      note: "Owner-run, on a copy of the disk: boots just fine, unchanged."
+    },
+    {
+      id: "win-freedos-apic", target: true,
+      what: "FreeDOS and GRUB on the built-in BIOS with the APIC on",
+      where: "Windows + WHP",
+      status: "passed", date: "2026-12-16",
+      note: "Owner-run: keys work in FreeDOS and in GRUB's menu, with and without -noapic. The `VSLOP_DEBUG=intr` trace located the last fault."
+    },
+    {
       id: "win-linux", target: true,
       what: "Linux kernel to a shell under `vslop.exe -kernel`",
       where: "Windows + WHP",
@@ -240,7 +261,7 @@ window.VSLOP_STATUS = {
           note: "No-emulation and floppy-emulation boot are written. Hard-disk-emulation boot is not supported." },
         { id: "1.video", title: "80x25 text mode and VGA mode 13h in the window", status: "drafted",
           note: "Other graphics modes are ignored." },
-        { id: "1.kbd", title: "Keyboard through the BIOS buffer (INT 16h)", status: "drafted", note: "" },
+        { id: "1.kbd", title: "Keyboard through the BIOS buffer (INT 16h)", status: "done", note: "Windows (owner, 2026-12-15/16): FreeDOS and GRUB on the built-in BIOS take typing, with the APIC on and with -noapic." },
         { id: "1.mouse", title: "PS/2 mouse through INT 15h/C2", status: "drafted",
           note: "The callback calling convention in `int74()` is unverified (see open issues)." }
       ],
@@ -257,10 +278,10 @@ window.VSLOP_STATUS = {
       summary: "Emulate the classic PC chipset as optional modules that register I/O port ranges with `bus_add_port()`.",
       note: "Started early, on purpose. On Linux/KVM every module here works with Linux, and the PIC is the only interrupt path for every guest, DOS included. On Windows only serial output has been seen working.",
       items: [
-        { id: "2.pic", title: "PIC (8259) + PIT (8254) + port 61h", status: "drafted",
-          note: "The only interrupt path, for every guest (Linux/KVM, 2026-12-15): the built-in BIOS programs it like a PC BIOS and FreeDOS and Linux both run on it. Not yet run on Windows. Model: `tests/test_pic_pit.py`." },
-        { id: "2.i8042", title: "i8042 keyboard/mouse controller (ports 60h/64h)", status: "drafted",
-          note: "Keys arrive as scan codes on IRQ1: DOS gets them through the BIOS's INT 09h handler, Linux directly (Linux/KVM, 2026-12-15). Keyboard and mouse answer the probing commands drivers send. No mouse movement through it yet, no extended keys. Model: `tests/test_i8042.py`." },
+        { id: "2.pic", title: "PIC (8259) + PIT (8254) + port 61h", status: "done",
+          note: "Windows (owner, 2026-12-15/16): FreeDOS keyboard and timer work through the PIC with the APIC on (after three WHP fixes: LINT0 virtual wire, ExtInt after an interrupt-window exit, waking the CPU from its in-hypervisor HLT). The only interrupt path, for every guest (Linux/KVM, 2026-12-15): the built-in BIOS programs it like a PC BIOS and FreeDOS and Linux both run on it. Not yet run on Windows. Model: `tests/test_pic_pit.py`." },
+        { id: "2.i8042", title: "i8042 keyboard/mouse controller (ports 60h/64h)", status: "done",
+          note: "Windows (owner, 2026-12-15/16): keys reach FreeDOS, GRUB and Ubuntu through it; no doubled characters since the vCPU wake-up fix. Keys arrive as scan codes on IRQ1: DOS gets them through the BIOS's INT 09h handler, Linux directly (Linux/KVM, 2026-12-15). Keyboard and mouse answer the probing commands drivers send. No mouse movement through it yet, no extended keys. Model: `tests/test_i8042.py`." },
         { id: "2.cmos", title: "CMOS/RTC (ports 70h/71h)", status: "drafted",
           note: "A Linux guest sets its clock from it (Linux/KVM), two hours off because it reports local time where Linux expects UTC. 128-byte NVRAM; date and time read live from the host clock; BCD/binary and 12h/24h honoured; memory-size bytes mirror the BIOS data area. Model: `tests/test_cmos.py`." },
         { id: "2.vga", title: "VGA register set (CRTC cursor, 3DAh retrace, DAC ports)", status: "in-progress",
@@ -300,12 +321,12 @@ window.VSLOP_STATUS = {
       summary: "Everything a 32-bit or 64-bit kernel expects once it stops calling the BIOS: memory-mapped I/O, the APIC interrupt architecture, and real firmware.",
       note: "",
       items: [
-        { id: "3.mmio", title: "MMIO dispatch with WinHvEmulation; `bus_add_mmio`", status: "drafted",
-          note: "Works on Linux/KVM (2026-12-15): a Linux guest's reads and writes outside RAM reach the device bus. The Windows side uses Microsoft's instruction emulator; compiles, not run." },
-        { id: "3.lapic", title: "Local APIC (WHP `LocalApicEmulationMode`)", status: "drafted",
-          note: "Works on Linux/KVM (2026-12-15) with KVM's in-kernel local APIC: Linux uses the local APIC timer. The WHP side (xAPIC emulation) is written and compiles, never run." },
-        { id: "3.ioapic", title: "I/O APIC", status: "drafted",
-          note: "`src/dev_ioapic.h`, found through an ACPI MADT (`src/dev_acpi.h`) or an MP table. On Linux/KVM every interrupt (timer, keyboard, serial, IDE) runs through it. Level-triggered inputs written, not yet used by any device." },
+        { id: "3.mmio", title: "MMIO dispatch with WinHvEmulation; `bus_add_mmio`", status: "done",
+          note: "Windows (owner, 2026-12-15/16): carries every memory-mapped device of an Ubuntu 24.04 desktop boot (AHCI, e1000e, xHCI, VGA). String I/O now goes through WinHvEmulation too. Works on Linux/KVM (2026-12-15): a Linux guest's reads and writes outside RAM reach the device bus. The Windows side uses Microsoft's instruction emulator; compiles, not run." },
+        { id: "3.lapic", title: "Local APIC (WHP `LocalApicEmulationMode`)", status: "done",
+          note: "Windows (owner, 2026-12-15/16): WHP xAPIC emulation on; Ubuntu 24.04 desktop runs with it. Works on Linux/KVM (2026-12-15) with KVM's in-kernel local APIC: Linux uses the local APIC timer. The WHP side (xAPIC emulation) is written and compiles, never run." },
+        { id: "3.ioapic", title: "I/O APIC", status: "done",
+          note: "Windows (owner, 2026-12-15/16): legacy interrupts of Ubuntu 24.04 (keyboard, serial) arrive through it and WHvRequestInterrupt. `src/dev_ioapic.h`, found through an ACPI MADT (`src/dev_acpi.h`) or an MP table. On Linux/KVM every interrupt (timer, keyboard, serial, IDE) runs through it. Level-triggered inputs written, not yet used by any device." },
         { id: "3.seabios", title: "Replace the built-in BIOS with SeaBIOS", status: "not-started",
           note: "Needs fw_cfg or enough chipset, a PCI host bridge, CMOS, PIC and PIT." }
       ],
@@ -320,18 +341,18 @@ window.VSLOP_STATUS = {
       summary: "UEFI firmware, ACPI, a PCI bus and paravirtual devices - the platform current Linux and Windows installers assume.",
       note: "",
       items: [
-        { id: "4.ovmf", title: "UEFI via an OVMF firmware image", status: "drafted",
-          note: "Works on Linux/KVM (2026-12-15): `-bios OVMF.fd`, with fw_cfg. OVMF reaches its shell, boots a CD's GRUB, and starts a Linux kernel (`-kernel` through fw_cfg). Console is serial until there is a framebuffer. Windows side written, never run." },
-        { id: "4.acpi", title: "ACPI tables", status: "drafted",
-          note: "FACS, FADT, DSDT (hand-assembled AML), MADT, RSDT/XSDT, RSDP; the PIIX4 power-management function with the ACPI PM timer. Linux: 'ACPI: Interpreter enabled', power-off through S5 (2026-12-15, KVM)." },
-        { id: "4.pci", title: "PCI bus with configuration space", status: "drafted", note: "i440FX/PIIX3 with BARs, INTx routing and MSI for device modules (2026-12-15); KVM-tested, WHP written." },
-        { id: "4.ahci", title: "AHCI (SATA) disk and CD-ROM controller", status: "drafted", note: "ICH9 AHCI at 00:03.0, NCQ, MSI (2026-12-15). OVMF boots GRUB from the SATA CD (1.3 s vs 2.2 s on IDE); Linux reads both drives with matching checksums and writes the disk. Default with -bios. Windows untested." },
-        { id: "4.usb", title: "USB 3 (xHCI) with a tablet and keyboard: mouse without capture", status: "drafted", note: "-usb (2026-12-15). OVMF reads the USB keyboard; Linux enumerates both devices and receives pointer and key events. Windows host and guest untested." },
+        { id: "4.ovmf", title: "UEFI via an OVMF firmware image", status: "done",
+          note: "Windows (owner, 2026-12-15/16): Ubuntu 24.04.1 desktop ISO boots through OVMF to the desktop; also a VirtualBox VM's Linux disk. Works on Linux/KVM (2026-12-15): `-bios OVMF.fd`, with fw_cfg. OVMF reaches its shell, boots a CD's GRUB, and starts a Linux kernel (`-kernel` through fw_cfg). Console is serial until there is a framebuffer. Windows side written, never run." },
+        { id: "4.acpi", title: "ACPI tables", status: "done",
+          note: "Windows (owner, 2026-12-15/16): OVMF installs vslop's FADT/DSDT/MADT from fw_cfg (once string I/O was fixed) and Ubuntu runs on them. FACS, FADT, DSDT (hand-assembled AML), MADT, RSDT/XSDT, RSDP; the PIIX4 power-management function with the ACPI PM timer. Linux: 'ACPI: Interpreter enabled', power-off through S5 (2026-12-15, KVM)." },
+        { id: "4.pci", title: "PCI bus with configuration space", status: "done", note: "Windows (owner, 2026-12-15/16): Ubuntu finds and uses every device on it, with MSI. i440FX/PIIX3 with BARs, INTx routing and MSI for device modules (2026-12-15); KVM-tested, WHP written." },
+        { id: "4.ahci", title: "AHCI (SATA) disk and CD-ROM controller", status: "done", note: "Windows (owner, 2026-12-15/16): Ubuntu's live CD on the SATA CD-ROM, and a VirtualBox VM's .vdi disk on the SATA disk. ICH9 AHCI at 00:03.0, NCQ, MSI (2026-12-15). OVMF boots GRUB from the SATA CD (1.3 s vs 2.2 s on IDE); Linux reads both drives with matching checksums and writes the disk. Default with -bios. Windows untested." },
+        { id: "4.usb", title: "USB 3 (xHCI) with a tablet and keyboard: mouse without capture", status: "done", note: "Windows (owner, 2026-12-15/16): Ubuntu's mouse and keyboard work after the xHCI interrupt fix (unread events now interrupt when the guest re-enables interrupts). -usb (2026-12-15). OVMF reads the USB keyboard; Linux enumerates both devices and receives pointer and key events. Windows host and guest untested." },
         { id: "4.blk", title: "virtio-blk", status: "not-started", note: "" },
-        { id: "4.vdi", title: "VirtualBox .vdi disk images", status: "drafted",
-          note: "Read and written in place (2026-12-15), checked against qemu-img's VDI code; a VDI floppy boots on KVM. Snapshots (differencing images) not yet." },
-        { id: "4.net", title: "Network card: Intel 82574L (e1000e) with built-in NAT", status: "drafted", note: "-net user (2026-12-15): DHCP 10.0.2.15, DNS, TCP/UDP through host sockets. Linux driver: ping, DNS, HTTP downloads with matching checksums; internet downloads as fast as the host (fast.com servers). Winsock side and Windows driver untested." },
-        { id: "4.gpu", title: "Framebuffer display (bochs/std-VGA)", status: "drafted", note: "PCI 00:02.0, 16 MB framebuffer mapped as guest RAM (2026-12-15). OVMF draws its logo and shell at 1280x800 on KVM (screenshot). Windows window display written, never run." },
+        { id: "4.vdi", title: "VirtualBox .vdi disk images", status: "done",
+          note: "Windows (owner, 2026-12-15/16): a Linux VM's .vdi from VirtualBox boots unchanged. Read and written in place (2026-12-15), checked against qemu-img's VDI code; a VDI floppy boots on KVM. Snapshots (differencing images) not yet." },
+        { id: "4.net", title: "Network card: Intel 82574L (e1000e) with built-in NAT", status: "done", note: "Windows (owner, 2026-12-15/16): Ubuntu loads web pages; ping to the gateway and, through IcmpSendEcho2, to internet hosts. -net user (2026-12-15): DHCP 10.0.2.15, DNS, TCP/UDP through host sockets. Linux driver: ping, DNS, HTTP downloads with matching checksums; internet downloads as fast as the host (fast.com servers). Winsock side and Windows driver untested." },
+        { id: "4.gpu", title: "Framebuffer display (bochs/std-VGA)", status: "done", note: "Windows (owner, 2026-12-15/16): Ubuntu 24.04 desktop shown in the window. PCI 00:02.0, 16 MB framebuffer mapped as guest RAM (2026-12-15). OVMF draws its logo and shell at 1280x800 on KVM (screenshot). Windows window display written, never run." },
         { id: "4.secureboot", title: "OVMF built with `SECURE_BOOT_ENABLE=TRUE` and the default Microsoft KEK/db variable store", status: "not-started",
           note: "So that Secure-Boot-capable firmware is there from the start instead of retrofitted for Stage 4b." }
       ],
@@ -389,6 +410,24 @@ window.VSLOP_STATUS = {
       ]
     },
     {
+      id: "S", title: "Security hardening: safe enough for hostile guests",
+      status: "not-started",
+      summary: "Make vslop fit to run malware: the hypervisor isolates CPU and memory, but vslop's device models read guest-controlled data and have had no security review or fuzzing yet.",
+      note: "Owner's request (2026-12-15). Until this is done, run hostile guests only inside a disposable environment (a dedicated machine, or a Hyper-V VM with nested virtualization and no shared folders).",
+      items: [
+        { id: "S.fuzz", title: "Fuzz every device model and the .vdi parser (libFuzzer/AFL, sanitizers, in CI): the core has no host calls, so no hypervisor is needed", status: "not-started", note: "" },
+        { id: "S.review", title: "Security review of guest-controlled lengths, indexes and addresses; one checked guest-memory accessor for all devices", status: "not-started", note: "" },
+        { id: "S.net", title: "Network modes: none, internet without host loopback, isolated with fake DNS/HTTP; packet capture", status: "not-started", note: "" },
+        { id: "S.sandbox", title: "Sandbox vslop itself: low-privilege/AppContainer on Windows, seccomp on Linux; ASLR, DEP, CFG", status: "not-started", note: "" },
+        { id: "S.minimal", title: "Minimal machine profile: only requested devices, throw-away or read-only disks", status: "not-started", note: "" },
+        { id: "S.threat", title: "Threat model: what the guest controls, supported configurations for hostile guests", status: "not-started", note: "" }
+      ],
+      tests: [
+        { text: "Each device model's fuzzer runs in CI for a fixed time with AddressSanitizer and finds nothing",
+          status: "not-run", note: "" }
+      ]
+    },
+    {
       id: "later", title: "Later",
       status: "not-started",
       summary: "Useful, but not on the path to a first modern boot.",
@@ -396,7 +435,7 @@ window.VSLOP_STATUS = {
       items: [
         { id: "later.snap", title: "Snapshots", status: "not-started", note: "" },
         { id: "later.share", title: "Shared folders", status: "not-started", note: "" },
-        { id: "later.smp", title: "Multiple vCPUs", status: "drafted", note: "Moved up for Windows 11. Works on Linux/KVM (2026-12-15): `-smp N`, Linux brings up 4 CPUs and scales 3.7x on 4 parallel jobs. The WHP side is written and compiles, never run." },
+        { id: "later.smp", title: "Multiple vCPUs", status: "drafted", note: "Windows (owner, 2026-12-15/16): every Ubuntu run used -smp 2 and works; the CPU count inside the guest was not checked yet. Moved up for Windows 11. Works on Linux/KVM (2026-12-15): `-smp N`, Linux brings up 4 CPUs and scales 3.7x on 4 parallel jobs. The WHP side is written and compiles, never run." },
         { id: "later.config", title: "Configuration file", status: "not-started", note: "" },
         { id: "later.formats", title: "Disk formats (qcow2, vhdx)", status: "not-started", note: "Only raw images today." }
       ],

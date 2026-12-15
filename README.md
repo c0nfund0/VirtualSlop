@@ -20,23 +20,25 @@ developed and tested.
 
 ## Status
 
-Early. What has actually been run, as of 2026-12-15:
+Early, but Linux desktops run. What has actually been run, as of 2026-12-16:
 
 | Guest                                          | Windows (WHP)      | Linux (KVM) |
 |------------------------------------------------|--------------------|-------------|
 | Test boot image (`tests/bootdemo.img`)         | works              | works       |
 | FreeDOS from floppy, to a prompt               | works              | works       |
 | Benchmark image (`bench/`)                     | works              | works       |
+| Ubuntu 24.04 desktop live ISO through UEFI (OVMF): SATA, USB mouse and keyboard, network, 2 CPUs | works | works |
+| Linux disk of an existing VirtualBox VM (`.vdi`) | works            | works       |
 | Linux kernel started directly, serial console  | written, never run | works       |
-| Linux from an ISO through the BIOS, VGA console, IDE disk and CD | written, never run | works, with a caveat below |
-| Hard disk boot, mouse, mode 13h graphics       | not demonstrated   | not demonstrated |
+| Linux from an ISO through the built-in BIOS, IDE disk and CD | written, never run | works, with a caveat below |
+| Windows guests (need TPM 2.0 and Secure Boot)  | not yet            | not yet     |
 
-The Windows results are single manual sessions reported by the project owner.
+The Windows results are manual sessions run by the project owner.
 Caveat: on the development machine, itself a VirtualBox guest, Linux guests
 that load kernel modules crash intermittently because of VirtualBox's nested
 virtualization (QEMU crashes there the same way), so the full ISO boot is
-verified in CI. There is no network yet, and nothing here can install or run
-Windows. [docs/ROADMAP.md](docs/ROADMAP.md) has the plan.
+verified in CI. Not for malware analysis yet: see Stage S in
+[docs/ROADMAP.md](docs/ROADMAP.md), which has the plan.
 
 ## Quick start
 
@@ -57,6 +59,7 @@ Windows. [docs/ROADMAP.md](docs/ROADMAP.md) has the plan.
 
    A window opens, prints "vslop test OK" and echoes what you type.
    F11 resets, F12 releases the mouse, clicking the window captures it.
+   Ctrl+Shift+V types the Windows clipboard's text into the guest (US layout).
 
 ### Linux
 
