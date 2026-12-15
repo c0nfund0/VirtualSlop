@@ -41,7 +41,7 @@ static uint8_t *ram;
  * buffer right after the low part. Everything the core touches is low. */
 #define RAM_LOW_MAX   0xC0000000u
 #define RAM_HIGH_BASE 0x100000000ull
-static uint32_t ram_size = 32u << 20;
+static uint32_t ram_size = 512u << 20;   /* default -m 512 */
 static uint64_t ram_high;
 /* -m: split a total size in MB into the two parts */
 /* An external firmware image (-bios), see fw_load(); fw_size 0 = built-in BIOS. */
@@ -1782,7 +1782,7 @@ static void linux_setup(const char *kernel, const char *initrd, const char *appe
         die("%s is not a Linux bzImage this loader can start (needs boot protocol 2.10 or later)", kernel);
     if (initrd) lx_initrd = file_load(initrd, &lx_initrd_n);
     if (append) lx_cmdline = append;
-    if (!ram_given) ram_size = 256u << 20;
+    (void)ram_given;     /* the default (512 MB) suits Linux too */
 }
 /* With a UEFI firmware (-bios), -kernel/-initrd/-append go to it through
  * fw_cfg, as QEMU does: the firmware starts the kernel as a UEFI program.

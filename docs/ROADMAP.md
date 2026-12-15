@@ -40,12 +40,16 @@ on the owner's Windows machine.
    interrupt routing, ISA devices, CPUs, `_S5`). OVMF reaches its shell and
    boots the Alpine CD's GRUB; Linux started by OVMF reports "ACPI:
    Interpreter enabled", brings up 4 CPUs and powers the machine off through
-   ACPI. The same tables serve the built-in BIOS and `-kernel`. The
-   firmware's console is the serial port until step 5's framebuffer.
+   ACPI. The same tables serve the built-in BIOS and `-kernel`.
    **Windows: written, compiles, never run.**
 5. Devices with in-box Windows drivers: AHCI disk controller, PCI
    framebuffer display (bochs VGA, supported by OVMF), PS/2 keyboard and
    mouse; network after that.
+   **Done on KVM (2026-12-15):** std-VGA framebuffer (00:02.0, OVMF draws at
+   1280x800), AHCI (00:03.0, OVMF and Linux read and write through it), e1000e
+   network with built-in NAT (00:04.0, `-net user`) and xHCI USB 3 with a
+   tablet and keyboard (00:05.0, `-usb`). **Windows: written, compiles, never
+   run.**
 6. First Windows 11 boot, using setup's documented `LabConfig` registry
    bypasses for the TPM, Secure Boot and CPU checks.
 7. Software TPM 2.0 and Secure Boot, so it installs without bypasses.
@@ -165,6 +169,40 @@ memory while they load kernel modules (docs/QUESTIONS.md 11).
 - Test: inside a vslop Linux guest, run QEMU with KVM on a stock Linux
   kernel and initramfs that load many modules (the Alpine ISO), repeatedly,
   with no crashes; compare against QEMU in software mode as the reference.
+
+## Stage R - debugging and reverse-engineering tools (owner, 2026-12-15)
+A debugger in the monitor sees what an in-guest debugger cannot: firmware,
+boot loaders and kernels from their first instruction, the whole machine at
+once, and a guest with no debugger inside it to detect. Planned after the
+Windows 11 path; each item is a separate, optional module. Also the tools
+for debugging vslop itself (e.g. where a Windows boot stops).
+1. **GDB remote stub** (`-gdb tcp::1234`, optionally `-S` to start paused):
+   the GDB remote serial protocol, so gdb, radare2 (`r2 -d gdb://...`), IDA,
+   Ghidra and Binary Ninja attach to the guest: registers, memory (virtual
+   through the guest's page tables, and physical), software and hardware
+   breakpoints, watchpoints, single-step, all CPUs as threads. KVM:
+   `KVM_SET_GUEST_DEBUG`; WHP: exception exits (#DB, #BP) plus the debug
+   registers and the trap flag.
+2. **Tracing**, beside today's `-iotrace`: process switches (CR3 writes),
+   exceptions and interrupts, MSR accesses, memory-mapped device accesses;
+   filters, a compact log format.
+3. **Physical memory dumps** (raw, and ELF core with CPU state) on demand or
+   on an event, readable by Volatility and similar memory-forensics tools.
+4. **Snapshots with fast restore**: full machine state (RAM, CPUs, every
+   device) saved and restored; with the hypervisor's dirty-page tracking a
+   restore copies only what changed, fast enough to "run, inspect, go back"
+   repeatedly and for snapshot-based fuzzing (in the style of kAFL / Nyx).
+   Shares its device save/restore with the Later "Snapshots" item; best done
+   once the device set is stable.
+5. **Less detectable VM**: present as ordinary hardware where possible
+   (CPUID hypervisor bit and leaves, device and firmware identity strings,
+   ACPI OEM ids), for analysing software that behaves differently in a VM.
+   Timing differences cannot be hidden completely with hardware
+   virtualization.
+
+Out of scope with hardware virtualization: tracing every instruction, taint
+tracking, deterministic record/replay. Those need an emulator (QEMU TCG,
+PANDA, Bochs).
 
 ## Later
 Snapshots, shared folders, multi-vCPU, configuration file, disk formats (qcow2, vhdx).

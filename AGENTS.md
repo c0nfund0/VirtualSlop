@@ -117,12 +117,30 @@ Device status in one line each (Linux/KVM):
   KVM; WHP side written, never run.
 - UEFI: `-bios OVMF.fd` (KVM-tested; Windows written, never run). fw_cfg in
   `src/dev_fwcfg.h`, power management/PM timer in `src/dev_pm.h`; ACPI FACS,
-  FADT, DSDT (hand-built AML) and MADT in `src/dev_acpi.h`. Firmware console
-  is serial only until there is a framebuffer.
+  FADT, DSDT (hand-built AML) and MADT in `src/dev_acpi.h`.
 - VirtualBox disks: `.vdi` (dynamic and fixed) read and written in place
   (`src/disk_vdi.h`, `tests/test_vdi.sh` against qemu-img). Snapshots
   (differencing images) not yet: refused with a message.
-- Not written: framebuffer display, AHCI, SMBIOS, network, Secure Boot/TPM.
+- Display: std VGA in `src/dev_vga.h` (PCI 00:02.0, 1234:1111): DISPI modes
+  8-32 bpp, 16 MB framebuffer mapped as RAM through `hv_map_ram()` (KVM slot /
+  WHvMapGpaRange). OVMF draws at 1280x800 on KVM; `-screenshot` saves it.
+  Windows window display written, never run.
+- AHCI (`src/dev_ahci.h`): ICH9 SATA at 00:03.0; `-ahci` (default with
+  `-bios`) puts -hda/-cdrom on ports 0/1 instead of IDE; ATA/ATAPI commands are
+  dev_ata.h's; NCQ, MSI. Runs on KVM (OVMF, Linux; `tests/test_ahci.sh`).
+- Network (`-net user`): e1000e (82574L) at 00:04.0 in `src/dev_e1000e.h`;
+  user-mode NAT in `src/net_user.h` (ARP/DHCP/ICMP to the gateway, UDP + DNS,
+  TCP proxy) over `host_sock_*()` platform functions. Runs on KVM with Linux's
+  e1000e (`tests/test_net.sh`, needs build/test-alpine.iso; CI). Guests that
+  load it crashed more often here than with QEMU's e1000e: nested-KVM noise or
+  a device bug, CI will tell. Winsock side compiles, never run.
+- USB (`-usb`): xHCI at 00:05.0 (`src/dev_xhci.h`, 1B36:000D), HID tablet and
+  boot keyboard (`src/usb_hid.h`); keys go to the USB keyboard while the guest
+  reads it, else PS/2. OVMF and Linux use it on KVM (`tests/test_usb.sh`).
+- Default RAM is 512 MB for every boot path.
+- Known gaps: with `-noapic` the new PCI devices get no interrupts (the
+  built-in BIOS does not route PIRQs); network upload is slow (about 10 MB/s).
+- Not written: SMBIOS, HD Audio, Secure Boot/TPM.
 
 Linux guests that load kernel modules crash intermittently on this
 development machine because of nested KVM under VirtualBox (QUESTIONS.md

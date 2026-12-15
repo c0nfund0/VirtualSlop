@@ -25,7 +25,7 @@ jobs:
             sudo udevadm trigger --name-match=kvm
           fi
           sudo apt-get update -q
-          sudo apt-get install -y -q busybox-static qemu-system-x86 qemu-utils ovmf
+          sudo apt-get install -y -q busybox-static qemu-system-x86 qemu-utils ovmf mtools libarchive-tools squashfs-tools
 
       - name: Build the Linux vslop and the benchmark image
         run: make build/vslop build/vslbench.img
@@ -56,6 +56,15 @@ jobs:
 
       - name: Alpine ISO through the BIOS to a shell, on IDE (skips without /dev/kvm)
         run: ./tests/test_iso_boot.sh
+
+      - name: AHCI under OVMF (GRUB from the SATA CD, reads the SATA disk)
+        run: ./tests/test_ahci.sh
+
+      - name: Network (e1000e + user NAT) with Linux's driver (uses the ISO downloaded above)
+        run: ./tests/test_net.sh
+
+      - name: USB (xHCI, tablet, keyboard) under OVMF and Linux (uses the ISO downloaded above)
+        run: ./tests/test_usb.sh
 
       - name: Boot image test (KVM if available, else the software emulator)
         run: ./tests/test_bootdemo.sh

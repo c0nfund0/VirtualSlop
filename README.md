@@ -81,9 +81,12 @@ The guest's text screen is drawn in the terminal. Ctrl-] quits.
 |------------|---------|
 | `-fda`, `-hda`, `-cdrom` | Floppy image, hard disk image (raw, or a VirtualBox `.vdi`), ISO image |
 | `-boot`    | Boot order, letters `a` floppy, `c` hard disk, `d` CD (default `cda`) |
-| `-m`       | Guest RAM in MB (default 32; 256 with `-kernel`) |
+| `-m`       | Guest RAM in MB (default 512) |
 | `-kernel`, `-initrd`, `-append` | Start a Linux kernel directly; see below |
-| `-bios`    | Start a UEFI firmware image (OVMF) instead of the built-in BIOS; its console is the serial port for now |
+| `-bios`    | Start a UEFI firmware image (OVMF) instead of the built-in BIOS; the window shows its screen, the console its serial port |
+| `-ahci`, `-ide` | Controller for the hard disk and CD: AHCI (SATA; default with `-bios`) or IDE (default otherwise) |
+| `-net user` | Intel 82574L network card with built-in NAT: the guest gets 10.0.2.15 by DHCP, reaches the internet through the host and the host itself at 10.0.2.2; no admin rights needed. Default `-net none` |
+| `-usb`     | USB 3 controller with a tablet and keyboard: once the guest has a USB driver, the pointer follows the host's without capture |
 | `-smp`     | Number of virtual CPUs (needs the APIC; default 1) |
 | `-noapic`  | No local or I/O APIC, no ACPI tables: the 8259 PIC only |
 | `-create`  | Make a blank disk image and exit |
@@ -91,7 +94,7 @@ The guest's text screen is drawn in the terminal. Ctrl-] quits.
 | `-accel`   | Hypervisor: `whp` on Windows, `kvm` on Linux. Each build has only its own, and uses it by default |
 
 The Linux build adds options for scripted runs (`-keys`, `-expect`,
-`-timeout`, `-trace`); `build/vslop` with no arguments lists them.
+`-timeout`, `-trace`, `-screenshot FILE.png`); `build/vslop` with no arguments lists them.
 
 ### Booting Linux
 

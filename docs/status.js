@@ -324,12 +324,14 @@ window.VSLOP_STATUS = {
           note: "Works on Linux/KVM (2026-12-15): `-bios OVMF.fd`, with fw_cfg. OVMF reaches its shell, boots a CD's GRUB, and starts a Linux kernel (`-kernel` through fw_cfg). Console is serial until there is a framebuffer. Windows side written, never run." },
         { id: "4.acpi", title: "ACPI tables", status: "drafted",
           note: "FACS, FADT, DSDT (hand-assembled AML), MADT, RSDT/XSDT, RSDP; the PIIX4 power-management function with the ACPI PM timer. Linux: 'ACPI: Interpreter enabled', power-off through S5 (2026-12-15, KVM)." },
-        { id: "4.pci", title: "PCI bus with configuration space", status: "not-started", note: "" },
+        { id: "4.pci", title: "PCI bus with configuration space", status: "drafted", note: "i440FX/PIIX3 with BARs, INTx routing and MSI for device modules (2026-12-15); KVM-tested, WHP written." },
+        { id: "4.ahci", title: "AHCI (SATA) disk and CD-ROM controller", status: "drafted", note: "ICH9 AHCI at 00:03.0, NCQ, MSI (2026-12-15). OVMF boots GRUB from the SATA CD (1.3 s vs 2.2 s on IDE); Linux reads both drives with matching checksums and writes the disk. Default with -bios. Windows untested." },
+        { id: "4.usb", title: "USB 3 (xHCI) with a tablet and keyboard: mouse without capture", status: "drafted", note: "-usb (2026-12-15). OVMF reads the USB keyboard; Linux enumerates both devices and receives pointer and key events. Windows host and guest untested." },
         { id: "4.blk", title: "virtio-blk", status: "not-started", note: "" },
         { id: "4.vdi", title: "VirtualBox .vdi disk images", status: "drafted",
           note: "Read and written in place (2026-12-15), checked against qemu-img's VDI code; a VDI floppy boots on KVM. Snapshots (differencing images) not yet." },
-        { id: "4.net", title: "virtio-net (or e1000)", status: "not-started", note: "" },
-        { id: "4.gpu", title: "Framebuffer GPU (bochs/std-VGA or virtio-gpu)", status: "not-started", note: "" },
+        { id: "4.net", title: "Network card: Intel 82574L (e1000e) with built-in NAT", status: "drafted", note: "-net user (2026-12-15): DHCP 10.0.2.15, DNS, TCP/UDP through host sockets. Linux driver: ping, DNS, HTTP downloads with matching checksums; internet downloads as fast as the host (fast.com servers). Winsock side and Windows driver untested." },
+        { id: "4.gpu", title: "Framebuffer display (bochs/std-VGA)", status: "drafted", note: "PCI 00:02.0, 16 MB framebuffer mapped as guest RAM (2026-12-15). OVMF draws its logo and shell at 1280x800 on KVM (screenshot). Windows window display written, never run." },
         { id: "4.secureboot", title: "OVMF built with `SECURE_BOOT_ENABLE=TRUE` and the default Microsoft KEK/db variable store", status: "not-started",
           note: "So that Secure-Boot-capable firmware is there from the start instead of retrofitted for Stage 4b." }
       ],
@@ -366,6 +368,23 @@ window.VSLOP_STATUS = {
       ],
       tests: [
         { text: "Inside a vslop Linux guest, QEMU with KVM boots a module-heavy Linux (the Alpine ISO) repeatedly with no crashes, matching QEMU in software mode",
+          status: "not-run", note: "" }
+      ]
+    },
+    {
+      id: "R", title: "Debugging and reverse-engineering tools",
+      status: "not-started",
+      summary: "A debugger in the monitor: firmware, boot loaders and kernels from their first instruction, the whole machine at once, and nothing inside the guest to detect.",
+      note: "Owner's request (2026-12-15). Planned after the Windows 11 path; each item an optional module. Out of scope with hardware virtualization: per-instruction tracing, taint tracking, record/replay (emulators such as QEMU TCG, PANDA or Bochs do those).",
+      items: [
+        { id: "R.gdb", title: "GDB remote stub: gdb, radare2, IDA, Ghidra, Binary Ninja attach to the guest (breakpoints, watchpoints, single-step, all CPUs)", status: "not-started", note: "" },
+        { id: "R.trace", title: "Tracing: process switches (CR3), exceptions and interrupts, MSRs, memory-mapped I/O, beside today's -iotrace", status: "not-started", note: "" },
+        { id: "R.dump", title: "Physical memory dumps (raw, ELF core) for Volatility and similar tools", status: "not-started", note: "" },
+        { id: "R.snap", title: "Snapshots with fast restore (dirty-page tracking), for run-inspect-revert and snapshot fuzzing", status: "not-started", note: "" },
+        { id: "R.stealth", title: "Less detectable VM: ordinary-looking CPUID, device and firmware identities", status: "not-started", note: "" }
+      ],
+      tests: [
+        { text: "gdb and radare2 attach over the GDB stub, stop a Linux guest at a kernel function, single-step and read memory",
           status: "not-run", note: "" }
       ]
     },
