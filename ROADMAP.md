@@ -34,16 +34,32 @@ one passes on real Windows.
 ## Stage 4 - modern guests
 - UEFI via OVMF image; ACPI tables; PCI bus with config space
 - virtio-blk, virtio-net (or e1000), a framebuffer GPU (bochs/std-VGA or virtio-gpu)
+- Build OVMF with `SECURE_BOOT_ENABLE=TRUE` and ship its default Microsoft-signed
+  KEK/db varstore template, so Secure-Boot-capable firmware is there from the
+  start rather than retrofitted later for Stage 4b.
 - Test: Linux installer with a disk; Windows 10 installer
-- Secure Boot is not expected to be a blocker for this stage: OVMF builds fine
-  without it, and Linux/Windows 10 boot and install on such a build with no
-  Secure Boot or TPM involved at all. Windows 11 is the one guest that is
-  genuinely gated - its installer checks for Secure-Boot-capable firmware plus
-  a TPM 2.0 device before it will proceed, and vmmin has no TPM emulation
-  (WHP partitions don't get Hyper-V's vTPM for free; it would need to be built,
-  which is more work than Secure Boot itself). Treat Windows 10 + Linux as the
-  bar for this stage's "modern guest" test; decide on Windows 11 (installer
-  bypass vs. real TPM 2.0 emulation) only once this stage is otherwise done.
+
+## Stage 4b - Windows 11 (confirmed goal: TPM 2.0 + Secure Boot)
+Windows 11 setup additionally requires a TPM 2.0 device, which is real new work,
+not a flag to flip. In order:
+1. **Prerequisite, not parallelizable:** Stage 3's MMIO dispatch (`bus_add_mmio`,
+   WinHvEmulation) and Stage 4's ACPI tables must both already work. A TPM 2.0
+   device is MMIO-only (no legacy BIOS/port-I/O path exists for it) and is
+   discovered by the guest via an ACPI `TPM2` table plus a DSDT device with
+   `_HID MSFT0101` - without ACPI there's no way for the guest to even find it.
+2. **WHP gives none of this for free.** Hyper-V's own vTPM (for Hyper-V VMs)
+   runs through VBS and is not reachable via the WHP API; vmmin needs its own
+   independent software TPM, it cannot borrow the host's.
+3. **Don't write a TPM 2.0 command processor from scratch** - the spec surface
+   (hierarchies, PCRs, NV storage, sessions, crypto suites) is too large to be
+   worth reimplementing. Embed an existing one, most likely Microsoft's own
+   `ms-tpm-20-ref` (TCG reference implementation, open source C); vmmin's own
+   code is then "just" the CRB (Command Response Buffer) MMIO register
+   emulation wiring command/response buffers in and out of that library. CRB is
+   simpler than the older TIS register interface and is what OVMF's TPM2
+   support expects.
+- Test: Windows 11 installer's hardware check passes and setup proceeds past
+  the TPM/Secure Boot gate.
 
 ## Later
 Snapshots, shared folders, multi-vCPU, configuration file, disk formats (qcow2, vhdx).
