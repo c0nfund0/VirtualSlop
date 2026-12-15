@@ -24,6 +24,9 @@ jobs:
       - name: PIC/PIT state-machine model test
         run: python3 test_pic_pit.py
 
+      - name: CMOS/RTC model test
+        run: python3 test_cmos.py
+
       - name: KVM harness test (best-effort - some runners don't expose /dev/kvm)
         run: |
           if [ -e /dev/kvm ]; then

@@ -25,7 +25,14 @@ one passes on real Windows.
    model in test_pic_pit.py (run in CI); still entirely unverified on real
    Windows/WHP, and the IRQ-routing half of this item is unstarted.
 2. i8042 keyboard/mouse controller: games and protected-mode kernels
-3. CMOS/RTC; VGA register set (CRTC cursor, 3DA retrace, DAC ports)
+3. CMOS/RTC (**drafted**, same basis as item 1: `cmos_register()`/`cmos_in()`/
+   `cmos_out()` in vmmin.c, ports 70h/71h, 128-byte NVRAM, RTC date/time
+   fields computed live from the host clock, BCD/binary and 12h/24h modes
+   honored per status register B, memory-size/equipment bytes mirror the
+   BDA/INT 15h-88h values already set in `bios_init()` so the two can't
+   disagree, checksum at 0x2E/0x2F. Logic checked against `test_cmos.py`
+   in CI. Entirely unverified on real hardware); VGA register set (CRTC
+   cursor, 3DA retrace, DAC ports) still unstarted
 4. ATA/ATAPI primary channel (PIO) for hard disk and CD; needs string I/O and
    probably WinHvEmulation for 32-bit paging guests
 5. Serial port (debug)

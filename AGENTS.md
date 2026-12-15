@@ -18,11 +18,12 @@ optional module added later. Ultimate goal: boot modern Windows and Linux guests
   Stage 0. See `WHP_VERIFY.md` for the checklist and `QUESTIONS.md` for open
   decisions.
 - Stage 2 has been started ahead of Stage 0 passing (deliberate call, not an
-  oversight): PIC (8259) + PIT (8254) + port 61h are drafted in
-  `legacy_devices_register()`, register-level only, not wired into real
-  interrupt delivery. See ROADMAP.md Stage 2 item 1 and `test_pic_pit.py`.
-  Windows 11 + TPM 2.0 is a confirmed goal (Stage 4b), blocked on Stage 3's
-  MMIO/ACPI work first - see ROADMAP.md for the dependency chain.
+  oversight): PIC (8259) + PIT (8254) + port 61h, and now CMOS/RTC (70h/71h),
+  are drafted in `legacy_devices_register()`, register-level only, not wired
+  into real interrupt delivery. See ROADMAP.md Stage 2 items 1 and 3,
+  `test_pic_pit.py`, `test_cmos.py`. Windows 11 + TPM 2.0 is a confirmed goal
+  (Stage 4b), blocked on Stage 3's MMIO/ACPI work first - see ROADMAP.md for
+  the dependency chain.
 
 ## Working rules
 1. Do the work on a real Windows machine: build, run, fix. Do not claim something works
@@ -44,6 +45,8 @@ optional module added later. Ultimate goal: boot modern Windows and Linux guests
 - `test.sh` - runs the bootdemo.img test with whichever of the two is available
 - `test_pic_pit.py` - verifies the PIC/PIT state-machine logic against a
   Python model; doesn't touch vmmin.c, just checks the design is self-consistent
+- `test_cmos.py` - same idea for the CMOS/RTC logic (BCD/binary and
+  12h/24h mode switching, checksum math)
 - `.github/workflows/linux-tests.yml` - CI for the Linux-side tooling only
 - `.github/workflows/windows-build.yml` - CI that compiles vmmin.c with MSVC
   (compile-only, can't run it; see "Build and run" below)

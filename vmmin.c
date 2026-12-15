@@ -35,6 +35,7 @@
 #define SETL(x, v) ((x) = ((x) & ~0xFFULL) | (uint8_t)(v))
 #define SETH(x, v) ((x) = ((x) & ~0xFF00ULL) | ((uint64_t)(uint8_t)(v) << 8))
 #define SETW(x, v) ((x) = ((x) & ~0xFFFFULL) | (uint16_t)(v))
+static uint8_t bcd(int v) { return (uint8_t)(((v / 10) << 4) | (v % 10)); }
 
 static CRITICAL_SECTION g_lock;
 static HANDLE g_evt;
@@ -302,12 +303,74 @@ static void port61_init(void)
     bus_add_port(0x61, 0x61, port61_in, port61_out, NULL);
 }
 
+/* ------------------------------------------------------- CMOS/RTC, ports 70h/71h
+ * Stage 2 module. 128-byte NVRAM (MC146818-compatible baseline), index/data
+ * port pair. The RTC date/time fields (00h,02h,04h,06h-09h) are computed
+ * fresh from the host clock on every read rather than stored - same policy
+ * as int1a()'s existing time handling elsewhere in this file: the host
+ * clock is authoritative and not actually settable from the guest, so
+ * writes to those offsets are accepted (so guest code doesn't choke on a
+ * failing I/O write) but silently don't stick. Status B's BCD/binary (bit
+ * 2) and 24h/12h (bit 1) mode bits are honored since guest RTC drivers
+ * commonly check them. Update-in-progress (status A bit 7) always reads
+ * as clear: every read is computed atomically from GetLocalTime(), so
+ * there's no tearing for a guest to need to avoid. The 0x2E/0x2F checksum
+ * is computed correctly over 0x10-0x2D but nothing on the host side
+ * validates it; it exists so guest code that *does* check it sees something
+ * consistent rather than garbage. */
+static uint8_t cmos[128];
+static uint8_t cmos_idx;
+
+static uint32_t cmos_in(void *ctx, uint16_t port, int sz)
+{
+    (void)ctx; (void)sz;
+    if (port == 0x70) return 0xFF;  /* index register is conventionally write-only */
+    uint8_t idx = cmos_idx & 0x7F;
+    switch (idx) {
+    case 0x00: case 0x02: case 0x04: case 0x06: case 0x07: case 0x08: case 0x09: {
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        int bcd_mode = !(cmos[0x0B] & 4);  /* status B bit 2: 0 = BCD, 1 = binary */
+        int h24 = cmos[0x0B] & 2;          /* status B bit 1: 24-hour mode */
+        int val;
+        switch (idx) {
+        case 0x00: val = t.wSecond; break;
+        case 0x02: val = t.wMinute; break;
+        case 0x04: val = h24 ? t.wHour : (t.wHour % 12 ? t.wHour % 12 : 12); break;
+        case 0x06: val = t.wDayOfWeek + 1; break;
+        case 0x07: val = t.wDay; break;
+        case 0x08: val = t.wMonth; break;
+        default:   val = t.wYear % 100; break;  /* 0x09 */
+        }
+        return bcd_mode ? bcd(val) : (uint8_t)val;
+    }
+    case 0x0A: return (uint8_t)(cmos[idx] & 0x7F);  /* UIP (bit 7) always reports clear */
+    default: return cmos[idx];
+    }
+}
+static void cmos_out(void *ctx, uint16_t port, int sz, uint32_t v)
+{
+    (void)ctx; (void)sz;
+    if (port == 0x70) { cmos_idx = (uint8_t)v; return; }
+    cmos[cmos_idx & 0x7F] = (uint8_t)v;  /* writes to the RTC fields don't stick, see above */
+}
+static void cmos_register(void)
+{
+    memset(cmos, 0, sizeof cmos);
+    cmos[0x0A] = 0x26;  /* status A: conventional default divider/rate */
+    cmos[0x0B] = 0x02;  /* status B: 24-hour mode, BCD data mode */
+    cmos[0x0D] = 0x80;  /* status D: battery/CMOS data valid */
+    cmos_idx = 0;
+    bus_add_port(0x70, 0x71, cmos_in, cmos_out, NULL);
+}
+
 static void legacy_devices_register(void)
 {
     pic_register(&pic_m, 0x20);
     pic_register(&pic_s, 0xA0);
     pit_init();       /* must run before port61_init(): sets pit_freq */
     port61_init();
+    cmos_register();
 }
 
 /* ------------------------------------------------------------- registers */
@@ -933,7 +996,6 @@ static void int15(Regs *r)
     }
 }
 
-static uint8_t bcd(int v) { return (uint8_t)(((v / 10) << 4) | (v % 10)); }
 static void int1a(Regs *r)
 {
     SYSTEMTIME t;
@@ -1002,6 +1064,17 @@ static void bios_init(void)
     wr16(0x460, 0x0E0F); wr16(0x463, 0x3D4);
     wr8(0x475, hd.present ? 1 : 0);
     wr8(0x484, 24); wr16(0x485, 16);
+    /* CMOS 0x14/0x15-16/0x17-18 mirror the BDA/INT 15h-88h values just set
+     * above rather than being computed independently, so the two can't
+     * disagree. */
+    cmos[0x14] = (uint8_t)rd16(0x410);
+    cmos[0x15] = L8(639); cmos[0x16] = H8(639);  /* base memory KB, matches 0x413 above */
+    { uint32_t ext_kb = ram_size / 1024 - 1024;
+      if (ext_kb > 0x3C00) ext_kb = 0x3C00;       /* same cap as INT 15h/88h */
+      cmos[0x17] = L8(ext_kb); cmos[0x18] = H8(ext_kb); }
+    { uint16_t sum = 0;
+      for (int i = 0x10; i <= 0x2D; i++) sum = (uint16_t)(sum + cmos[i]);
+      cmos[0x2E] = H8(sum); cmos[0x2F] = L8(sum); }
     dac_init();
     vga_mode = 3;
     uint16_t *v = vram();
