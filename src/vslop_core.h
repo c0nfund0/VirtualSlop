@@ -496,14 +496,29 @@ static void i8042_fill(void)
 }
 
 /* Host -> guest keyboard. Any thread. */
+/* The modifier a key word implies: a guest that decodes scan codes itself
+ * (Linux) must see Shift held for 'A' or '|', and Ctrl for Ctrl+C. Returns
+ * the modifier's make code, or 0. */
+static uint8_t kbd_modifier(uint16_t key)
+{
+    uint8_t sc = H8(key), c = L8(key);
+    if (!sc) return 0;
+    if (c >= 'A' && c <= 'Z') return 0x2A;                       /* left Shift */
+    if (c && strchr("!@#$%^&*()_+{}:\"~|<>?", c)) return 0x2A;
+    if (c >= 1 && c <= 26 && sc != 0x0E && sc != 0x0F && sc != 0x1C) return 0x1D;  /* Ctrl, not BS/Tab/Enter */
+    return 0;
+}
 static void kbd_push(uint16_t key)
 {
-    uint8_t sc = H8(key);
+    uint8_t sc = H8(key), mod = kbd_modifier(key);
     LOCK();
-    if (kq_w - kq_r <= 126) {
+    if (kq_w - kq_r <= 124) {
         KbdByte mk = { sc, 0, 1, key }, br = { (uint8_t)(sc | 0x80), 0, 0, 0 };
+        KbdByte mm = { mod, 0, 0, 0 }, mb = { (uint8_t)(mod | 0x80), 0, 0, 0 };
+        if (mod) kq[kq_w++ % 128] = mm;
         kq[kq_w++ % 128] = mk;
         if (sc) kq[kq_w++ % 128] = br;
+        if (mod) kq[kq_w++ % 128] = mb;
     }
     UNLOCK();
     kick();
