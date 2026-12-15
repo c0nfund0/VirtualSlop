@@ -33,7 +33,8 @@ windows: | $(B)
 $(B)/vslop.exe: src/vslop.c src/vslop_core.h src/dev_pci.h src/dev_ata.h | $(B)
 	mkdir -p $(B)/whp-shim
 	ln -sf $(WHPHDR) $(B)/whp-shim/WinHvPlatform.h
-	$(MINGW) $(CFLAGS) -I$(B)/whp-shim -o $@ src/vslop.c -lwinhvplatform -luser32 -lgdi32 -lwinmm
+	ln -sf $(dir $(WHPHDR))winhvemulation.h $(B)/whp-shim/WinHvEmulation.h
+	$(MINGW) $(CFLAGS) -I$(B)/whp-shim -o $@ src/vslop.c -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lwinmm
 
 $(B)/vslbench.img: bench/boot.S bench/bench.c bench/bench.ld | $(B)
 	$(CC) $(M16) -c bench/bench.c -o $(B)/bench.o

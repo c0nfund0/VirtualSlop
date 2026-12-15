@@ -776,11 +776,12 @@ int main(int argc, char **argv)
             }
             break;
         case KVM_EXIT_IRQ_WINDOW_OPEN: case KVM_EXIT_INTR: break;
-        case KVM_EXIT_MMIO:
-            die("Unhandled MMIO access at guest address 0x%llX.\n"
-                "This guest needs a device that is not implemented yet.",
-                (unsigned long long)k->mmio.phys_addr);
-            break;
+        case KVM_EXIT_MMIO: {   /* KVM has decoded the instruction; data is little-endian */
+            int n = (int)k->mmio.len;
+            uint64_t v = 0;
+            if (k->mmio.is_write) { memcpy(&v, k->mmio.data, (size_t)n); mmio_write(k->mmio.phys_addr, n, v); }
+            else { v = mmio_read(k->mmio.phys_addr, n); memcpy(k->mmio.data, &v, (size_t)n); }
+            break; }
         case KVM_EXIT_SHUTDOWN: die("Guest triple fault"); break;
         case KVM_EXIT_FAIL_ENTRY:
             die("KVM entry failed, hardware reason 0x%llX",

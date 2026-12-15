@@ -17,8 +17,10 @@
 #include <windows.h>
 #include <mmsystem.h>   /* timeBeginPeriod; excluded by WIN32_LEAN_AND_MEAN */
 #include <WinHvPlatform.h>
+#include <WinHvEmulation.h>
 #ifdef _MSC_VER
 #pragma comment(lib, "WinHvPlatform.lib")
+#pragma comment(lib, "WinHvEmulation.lib")
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "winmm.lib")
@@ -382,6 +384,69 @@ static void halt_wait(const WHV_RUN_VP_EXIT_CONTEXT *ex)
     if (ms) WaitForSingleObject(g_evt, ms);
 }
 
+/* ---------------------------------------------- WHP instruction emulator
+ * Used for memory-mapped device accesses. The emulator reads the instruction
+ * from the exit context, asks for registers and address translations through
+ * these callbacks, and calls emu_memory() for the access itself (and for any
+ * operand in ordinary RAM, as a string instruction may have). */
+static HRESULT CALLBACK emu_io(VOID *ctx, WHV_EMULATOR_IO_ACCESS_INFO *io)
+{
+    (void)ctx;
+    if (io->Direction) bus_out(io->Port, io->AccessSize, io->Data);
+    else io->Data = bus_in(io->Port, io->AccessSize);
+    return S_OK;
+}
+static HRESULT CALLBACK emu_memory(VOID *ctx, WHV_EMULATOR_MEMORY_ACCESS_INFO *m)
+{
+    (void)ctx;
+    int n = m->AccessSize;
+    if (n < 1 || n > 8) return E_INVALIDARG;
+    if (m->GpaAddress + (uint64_t)n <= ram_size && !mmio_find(m->GpaAddress)) {
+        if (m->Direction) memcpy(ram + m->GpaAddress, m->Data, (size_t)n);
+        else memcpy(m->Data, ram + m->GpaAddress, (size_t)n);
+        return S_OK;
+    }
+    uint64_t v = 0;
+    if (m->Direction) { memcpy(&v, m->Data, (size_t)n); mmio_write(m->GpaAddress, n, v); }
+    else { v = mmio_read(m->GpaAddress, n); memcpy(m->Data, &v, (size_t)n); }
+    return S_OK;
+}
+static HRESULT CALLBACK emu_get_regs(VOID *ctx, const WHV_REGISTER_NAME *names, UINT32 n, WHV_REGISTER_VALUE *vals)
+{
+    (void)ctx;
+    return WHvGetVirtualProcessorRegisters(g_part, 0, names, n, vals);
+}
+static HRESULT CALLBACK emu_set_regs(VOID *ctx, const WHV_REGISTER_NAME *names, UINT32 n, const WHV_REGISTER_VALUE *vals)
+{
+    (void)ctx;
+    return WHvSetVirtualProcessorRegisters(g_part, 0, names, n, vals);
+}
+static HRESULT CALLBACK emu_translate(VOID *ctx, WHV_GUEST_VIRTUAL_ADDRESS gva, WHV_TRANSLATE_GVA_FLAGS flags,
+                                      WHV_TRANSLATE_GVA_RESULT_CODE *code, WHV_GUEST_PHYSICAL_ADDRESS *gpa)
+{
+    (void)ctx;
+    WHV_TRANSLATE_GVA_RESULT r;
+    HRESULT hr = WHvTranslateGva(g_part, 0, gva, flags, &r, gpa);
+    if (SUCCEEDED(hr)) *code = r.ResultCode;
+    return hr;
+}
+static WHV_EMULATOR_HANDLE emu(void)
+{
+    static WHV_EMULATOR_HANDLE h;
+    if (!h) {
+        WHV_EMULATOR_CALLBACKS cb;
+        memset(&cb, 0, sizeof cb);
+        cb.Size = sizeof cb;
+        cb.WHvEmulatorIoPortCallback = emu_io;
+        cb.WHvEmulatorMemoryCallback = emu_memory;
+        cb.WHvEmulatorGetVirtualProcessorRegisters = emu_get_regs;
+        cb.WHvEmulatorSetVirtualProcessorRegisters = emu_set_regs;
+        cb.WHvEmulatorTranslateGvaPage = emu_translate;
+        CHECK(WHvEmulatorCreateEmulator(&cb, &h));
+    }
+    return h;
+}
+
 static DWORD WINAPI vcpu_thread(LPVOID unused)
 {
     (void)unused;
@@ -425,11 +490,17 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
             CHECK(WHvSetVirtualProcessorRegisters(g_part, 0, &dn, 1, &dv));
             break; }
         case WHvRunVpExitReasonCanceled: break;
-        case WHvRunVpExitReasonMemoryAccess:
-            die("Unhandled MMIO access at guest address 0x%llX (rip=0x%llX).\n"
-                "This guest needs a device that is not implemented yet.",
-                (unsigned long long)ex.MemoryAccess.Gpa, (unsigned long long)ex.VpContext.Rip);
-            break;
+        case WHvRunVpExitReasonMemoryAccess: {
+            /* Memory outside RAM: Microsoft's emulator decodes the instruction
+             * and calls emu_memory() for the device access. */
+            WHV_EMULATOR_STATUS st;
+            st.AsUINT32 = 0;
+            HRESULT hr = WHvEmulatorTryMmioEmulation(emu(), NULL, &ex.VpContext, &ex.MemoryAccess, &st);
+            if (FAILED(hr) || !st.EmulationSuccessful)
+                die("Could not emulate the access to guest address 0x%llX (rip=0x%llX, status 0x%X)",
+                    (unsigned long long)ex.MemoryAccess.Gpa, (unsigned long long)ex.VpContext.Rip,
+                    (unsigned)st.AsUINT32);
+            break; }
         case WHvRunVpExitReasonUnrecoverableException:
             die("Guest triple fault at rip=0x%llX", (unsigned long long)ex.VpContext.Rip);
             break;

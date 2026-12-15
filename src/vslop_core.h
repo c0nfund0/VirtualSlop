@@ -73,8 +73,8 @@ static uint16_t rd16_p(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return 
 static uint32_t rd32_p(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 
 /* ------------------------------------------------------- device registry */
-/* Optional modules register I/O port ranges here. MMIO needs WinHvEmulation
- * (instruction decoding) and is a later step; unhandled MMIO stops the VM. */
+/* Optional modules register I/O port ranges here, and memory-mapped ranges
+ * with bus_add_mmio() below. */
 typedef struct {
     uint16_t lo, hi;
     uint32_t (*in)(void *ctx, uint16_t port, int size);
@@ -107,6 +107,55 @@ static void bus_out(uint16_t p, int sz, uint32_t v)
             devs[i].out(devs[i].ctx, p, sz, v);
             return;
         }
+}
+
+/* Memory-mapped devices: any guest-physical range outside RAM. The platform
+ * decodes the guest's instruction (KVM does it itself, Windows through the
+ * WHP emulator) and calls mmio_read()/mmio_write() with the address and an
+ * access size of 1, 2, 4 or 8 bytes. Unclaimed reads return all ones and
+ * unclaimed writes are dropped, as on a PC; the first few are reported. */
+typedef struct {
+    uint64_t lo, hi;
+    uint64_t (*rd)(void *ctx, uint64_t addr, int size);
+    void (*wr)(void *ctx, uint64_t addr, int size, uint64_t val);
+    void *ctx;
+} MmioDev;
+static MmioDev mmio_devs[32];
+static int nmmio, mmio_unclaimed;
+
+static void bus_add_mmio(uint64_t lo, uint64_t hi,
+                         uint64_t (*rd)(void *, uint64_t, int),
+                         void (*wr)(void *, uint64_t, int, uint64_t), void *ctx)
+{
+    if (nmmio >= 32) die("too many memory-mapped devices");
+    MmioDev m = { lo, hi, rd, wr, ctx };
+    mmio_devs[nmmio++] = m;
+}
+static MmioDev *mmio_find(uint64_t a)
+{
+    for (int i = 0; i < nmmio; i++)
+        if (a >= mmio_devs[i].lo && a <= mmio_devs[i].hi) return &mmio_devs[i];
+    return NULL;
+}
+static void mmio_note(const char *what, uint64_t a, int sz, uint64_t v)
+{
+    if (mmio_unclaimed++ < 8)
+        fprintf(stderr, "vslop: unclaimed memory %s at 0x%llX, %d bytes, value 0x%llX\n",
+                what, (unsigned long long)a, sz, (unsigned long long)v);
+}
+static uint64_t mmio_read(uint64_t a, int sz)
+{
+    MmioDev *m = mmio_find(a);
+    if (m && m->rd) return m->rd(m->ctx, a, sz);
+    uint64_t v = sz >= 8 ? ~0ull : (1ull << (8 * sz)) - 1;
+    mmio_note("read", a, sz, v);
+    return v;
+}
+static void mmio_write(uint64_t a, int sz, uint64_t v)
+{
+    MmioDev *m = mmio_find(a);
+    if (m && m->wr) { m->wr(m->ctx, a, sz, v); return; }
+    mmio_note("write", a, sz, v);
 }
 
 /* example module: debug console, port 0xE9 (bochs style) */
