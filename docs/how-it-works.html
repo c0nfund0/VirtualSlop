@@ -1087,10 +1087,11 @@ static void debugcon_register(void) { bus_add_port(0xE9, 0xE9, NULL, debugcon_ou
           adds MMIO dispatch, the APICs and SeaBIOS, aiming at a Linux text console. Stage 4
           (<span data-status-ref="stage:4"></span>) adds OVMF, ACPI, PCI and virtio, aiming at Linux and
           Windows 10 installers, using an OVMF build with Secure Boot support from the start. Stage 4b
-          (<span data-status-ref="stage:4b"></span>) is Windows 11: the plan is to embed an existing TPM 2.0
-          implementation, most likely the open-source reference implementation <code>ms-tpm-20-ref</code>,
-          and write only the Command Response Buffer (CRB) register interface plus the ACPI <code>TPM2</code>
-          table around it. WHP does not expose Hyper-V's own virtual TPM, so there is nothing to borrow from
+          (<span data-status-ref="stage:4b"></span>) is Windows 11. Its TPM (<code>-tpm FILE</code>) embeds
+          libtpms, the TCG reference implementation packaged as a library (the one QEMU's swtpm uses), and
+          vslop writes only the Command Response Buffer (CRB) register interface, the ACPI <code>TPM2</code>
+          table and DSDT device around it, and keeps the TPM's permanent state in the file. So far it has
+          been checked by a unit test that plays the guest driver, not yet by a guest. WHP does not expose Hyper-V's own virtual TPM, so there is nothing to borrow from
           the host. Multiple vCPUs are currently listed under "Later".</p>
       </div>
     </section>

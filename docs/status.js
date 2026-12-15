@@ -211,6 +211,13 @@ window.VSLOP_STATUS = {
       where: "Linux, Python",
       status: "passed", date: "2026-12-15",
       note: "Python model only (DLAB register addressing, LSR, SCR/MCR readback)."
+    },
+    {
+      id: "lin-tpm", target: false,
+      what: "`tests/test_tpm.sh` - TPM 2.0 device (`src/dev_tpm.h` + libtpms) driven through its registers",
+      where: "Linux, no virtualization (unit test)",
+      status: "passed", date: "2026-12-16",
+      note: "A C harness plays the guest driver: locality request, cmdReady, command into the CRB buffer, START, response, goIdle. Startup, SelfTest, GetCapability, GetRandom, PCR_Extend/PCR_Read (checked against SHA-256), CreatePrimary ECC P-256 and RSA 2048, an NV index defined and written; it survives a TPM reset and a new process started from the state file. Also checks the ACPI TPM2 table and the DSDT device. No guest has used the TPM yet."
     }
   ],
 
@@ -363,16 +370,21 @@ window.VSLOP_STATUS = {
     },
     {
       id: "4b", title: "Windows 11 (TPM 2.0 + Secure Boot)",
-      status: "blocked",
+      status: "in-progress",
       summary: "Windows 11 setup additionally requires a TPM 2.0 device and Secure Boot. A confirmed goal, and real new work rather than a flag to flip.",
-      note: "Blocked on Stage 3 (MMIO dispatch) and Stage 4 (ACPI). WHP does not expose Hyper-V's own virtual TPM, so vslop needs its own software TPM.",
+      note: "WHP does not expose Hyper-V's own virtual TPM, so vslop has its own: `-tpm FILE` (2026-12-16), libtpms behind a CRB interface. Checked by a unit test on Linux only; no guest (OVMF, Linux, Windows) has used it yet. Secure Boot not started.",
       items: [
-        { id: "4b.prereq", title: "Prerequisite: Stage 3 MMIO dispatch and Stage 4 ACPI tables working", status: "blocked",
-          note: "A TPM 2.0 device is MMIO-only and is discovered through ACPI." },
-        { id: "4b.tpmlib", title: "Embed an existing TPM 2.0 implementation (most likely `ms-tpm-20-ref`)", status: "not-started",
-          note: "Writing a TPM 2.0 command processor from scratch is explicitly ruled out." },
-        { id: "4b.crb", title: "CRB (Command Response Buffer) MMIO register emulation", status: "not-started", note: "" },
-        { id: "4b.acpi", title: "ACPI `TPM2` table and a DSDT device with `_HID MSFT0101`", status: "not-started", note: "" }
+        { id: "4b.prereq", title: "Prerequisite: Stage 3 MMIO dispatch and Stage 4 ACPI tables working", status: "done",
+          note: "Both run on Windows (owner, 2026-12-15/16): OVMF and Ubuntu use vslop's ACPI tables and memory-mapped devices." },
+        { id: "4b.tpmlib", title: "Embed an existing TPM 2.0 implementation: libtpms (TCG reference code, as in QEMU's swtpm)", status: "drafted",
+          note: "Linked statically with OpenSSL 3 when available (Linux: `tools/fetch_libtpms.sh`; Windows: MinGW cross-build, `tools/build_mingw_tpm.sh`); a build with it is distributed under GPLv3 (README). Unit test passes on Linux; never run in a guest or on Windows." },
+        { id: "4b.crb", title: "CRB (Command Response Buffer) MMIO register emulation", status: "drafted",
+          note: "`src/dev_tpm.h`, FED40000h: locality 0, cmdReady/goIdle, START, interface id, a 3968-byte buffer; state kept in the -tpm file. Driven by the unit test only." },
+        { id: "4b.acpi", title: "ACPI `TPM2` table and a DSDT device with `_HID MSFT0101`", status: "drafted",
+          note: "TPM2 (revision 4, start method 7 = CRB) and `\\_SB.TPM_` with `_CRS` FED40000h/5000h, in `src/dev_acpi.h`; checked by the unit test and with `iasl -d`. Not yet read by OVMF, Linux or Windows." },
+        { id: "4b.ppi", title: "Physical presence interface (fw_cfg `etc/tpm/config`, ACPI `_DSM`)", status: "not-started",
+          note: "Optional: without it, Windows cannot clear the TPM from tpm.msc." },
+        { id: "4b.secureboot", title: "Secure Boot", status: "not-started", note: "" }
       ],
       tests: [
         { text: "Windows 11 installer's hardware check passes and setup proceeds past the TPM / Secure Boot gate",

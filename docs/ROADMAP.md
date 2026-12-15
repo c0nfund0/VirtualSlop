@@ -59,6 +59,15 @@ this supersedes it.
 6. First Windows 11 boot, using setup's documented `LabConfig` registry
    bypasses for the TPM, Secure Boot and CPU checks.
 7. Software TPM 2.0 and Secure Boot, so it installs without bypasses.
+   **TPM: drafted (2026-12-16), not run in any guest.** `-tpm FILE`
+   (`src/dev_tpm.h`): a CRB interface at FED40000h with libtpms (TCG
+   reference code, as in swtpm) behind it, ACPI `TPM2` table and DSDT device
+   `MSFT0101`, permanent state kept in FILE. `tests/test_tpm.sh` drives the
+   registers like a guest driver (Startup, SelfTest, GetCapability,
+   GetRandom, PCR_Extend/Read, ECC and RSA CreatePrimary, an NV index that
+   survives a reset and a restart) and checks the tables; it passes. Not yet
+   run under OVMF, Linux or Windows (no `/dev/kvm` at the time). Secure Boot:
+   not started.
 
 ## Stage 0 - get the draft running
 Status 2026-12-15: the bootdemo test passes on Windows + WHP (reported by the
@@ -152,6 +161,28 @@ not a flag to flip. In order:
    support expects.
 - Test: Windows 11 installer's hardware check passes and setup proceeds past
   the TPM/Secure Boot gate.
+
+State of the TPM (2026-12-16): drafted as decided with the owner, with
+libtpms rather than `ms-tpm-20-ref` (libtpms is that reference code packaged
+as a library, the one QEMU's swtpm uses; it needs OpenSSL 3).
+- Done: `src/dev_tpm.h` (CRB registers: locality request/relinquish,
+  cmdReady/goIdle, START, interface id; one 3968-byte command/response
+  buffer; commands run synchronously in the START write), `TPM2` table and
+  `\_SB.TPM_` (`_HID MSFT0101`, `_CRS` FED40000h/5000h) in `src/dev_acpi.h`,
+  state in the `-tpm` file (written atomically by the platform's
+  `host_save_file()` whenever libtpms stores it). Optional at build time:
+  `make` uses libtpms from `build/third_party/libtpms`
+  (`tools/fetch_libtpms.sh`); without it `-tpm` says the build has none.
+  `tests/test_tpm.sh` passes on Linux. The Windows build gets the TPM from a
+  MinGW cross-build of OpenSSL and libtpms (`tools/build_mingw_tpm.sh`).
+- Not run: OVMF finding the TPM (its Tcg2 PEI/DXE drivers, measured boot),
+  Linux's `tpm_crb`, Windows' `tpm.sys`, anything on WHP.
+- Left out: physical presence interface (QEMU's fw_cfg `etc/tpm/config` and
+  an ACPI `_DSM`; OVMF works without it, Windows then cannot clear the TPM
+  from tpm.msc), the ACPI event-log area (UEFI hands the log over itself),
+  localities 1-4, interrupts (drivers poll), an EK certificate in NV.
+- A long command (RSA key generation) holds the device lock while it runs;
+  a worker thread would fix that if it matters.
 
 No custom code signing is needed anywhere in this: vslop.exe itself is a
 plain user-mode EXE calling WHP (no kernel driver, same category as WSL2 or

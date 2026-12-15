@@ -1,0 +1,362 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * test_tpm.c - the TPM 2.0 device (src/dev_tpm.h) with libtpms behind it,
+ * driven through its memory-mapped registers the way a guest driver (Linux
+ * tpm_crb, OVMF's Tcg2) does: request locality 0, cmdReady, command into the
+ * buffer, START, wait for START to clear, read the response, goIdle. Also
+ * checks the ACPI parts (dev_acpi.h): the TPM2 table and the DSDT device.
+ *
+ *   test_tpm first STATEFILE    new TPM: Startup, SelfTest, GetCapability,
+ *                               GetRandom, PCR_Extend/PCR_Read,
+ *                               CreatePrimary (ECC P-256 and RSA 2048), an NV
+ *                               index defined and written; a reset (power
+ *                               cycle) and the NV index read back
+ *   test_tpm again STATEFILE    a new process from the saved state: the NV
+ *                               index is still there, PCR 16 is reset
+ *
+ * tests/test_tpm.sh runs both, with the Linux build and, if there is one, the
+ * Windows build (build/test_tpm.exe, MinGW libtpms) under Wine.
+ */
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+#include <openssl/sha.h>
+#ifndef O_BINARY
+#define O_BINARY 0
+#endif
+
+/* ---- what dev_tpm.h and dev_acpi.h need from vslop_core.h and the platform */
+typedef int HostFile;
+#define MAYBE_UNUSED __attribute__((unused))
+#define L8(x) ((uint8_t)(x))
+#define H8(x) ((uint8_t)((x) >> 8))
+static void die(const char *fmt, ...)
+{
+    va_list a;
+    va_start(a, fmt);
+    fprintf(stderr, "test_tpm: ");
+    vfprintf(stderr, fmt, a);
+    va_end(a);
+    fputc('\n', stderr);
+    exit(1);
+}
+static int host_open(HostFile *f, const char *path, int rw, int *ro)
+{
+    *ro = 0;
+    int h = open(path, (rw ? O_RDWR : O_RDONLY) | O_BINARY);
+    if (h < 0) return 0;
+    *f = h;
+    return 1;
+}
+static uint64_t host_size(HostFile f) { struct stat st; return fstat(f, &st) ? 0 : (uint64_t)st.st_size; }
+static int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
+{ return lseek(f, (off_t)off, SEEK_SET) == (off_t)off && read(f, buf, n) == (int)n; }
+static void host_close(HostFile f) { close(f); }
+static int saves;
+static int host_save_file(const char *path, const void *p, uint32_t n)
+{
+    char tmp[4096];
+    snprintf(tmp, sizeof tmp, "%s.new", path);
+    int f = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY, 0600);
+    if (f < 0) return 0;
+    int ok = write(f, p, n) == (int)n;
+    close(f);
+    saves++;
+#ifdef _WIN32
+    remove(path);       /* rename() does not replace a file there (vslop.c uses MoveFileEx) */
+#endif
+    return ok && rename(tmp, path) == 0;
+}
+typedef struct { uint64_t lo, hi; uint64_t (*rd)(void *, uint64_t, int); void (*wr)(void *, uint64_t, int, uint64_t); } MmioDev;
+static MmioDev dev;
+static int bus_add_mmio(uint64_t lo, uint64_t hi, uint64_t (*rd)(void *, uint64_t, int),
+                        void (*wr)(void *, uint64_t, int, uint64_t), void *ctx)
+{
+    (void)ctx;
+    dev.lo = lo; dev.hi = hi; dev.rd = rd; dev.wr = wr;
+    return 0;
+}
+static int g_ncpu = 1, g_apic = 1;
+static uint32_t ram_size = 512u << 20;
+static uint8_t *ram;
+#define PM_IO_DEFAULT 0xB000u
+#include "../src/dev_tpm.h"
+#include "../src/dev_acpi.h"
+
+static const void *find(const void *hay, size_t n, const void *needle, size_t k)
+{
+    for (size_t i = 0; i + k <= n; i++)
+        if (!memcmp((const uint8_t *)hay + i, needle, k)) return (const uint8_t *)hay + i;
+    return NULL;
+}
+
+/* ---- the guest driver's side */
+static int fails;
+#define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL: "); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+static uint64_t mrd(uint32_t off, int sz)
+{
+    uint64_t a = TPM_MMIO_BASE + off;
+    if (a < dev.lo || a + (uint64_t)sz - 1 > dev.hi) die("read outside the device at %X", off);
+    return dev.rd(NULL, a, sz);
+}
+static void mwr(uint32_t off, int sz, uint64_t v)
+{
+    uint64_t a = TPM_MMIO_BASE + off;
+    if (a < dev.lo || a + (uint64_t)sz - 1 > dev.hi) die("write outside the device at %X", off);
+    dev.wr(NULL, a, sz, v);
+}
+static uint32_t r32(uint32_t off) { return (uint32_t)mrd(off, 4); }
+static void w32(uint32_t off, uint32_t v) { mwr(off, 4, v); }
+
+static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+static uint16_t be16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
+
+static void locality_request(void)
+{
+    w32(CRB_LOC_CTRL, 1);
+    CHECK(r32(CRB_LOC_STS) & 1, "locality 0 not granted");
+    CHECK((r32(CRB_LOC_STATE) & 0x9E) == 0x82, "LOC_STATE %X after the request", r32(CRB_LOC_STATE));
+}
+
+/* One command, as Linux's tpm_crb sends it: returns the response code;
+ * the response is in rsp (rsp_n bytes). */
+static uint8_t rsp[4096];
+static uint32_t rsp_n;
+static double cmd_ms;
+static uint32_t tpm_cmd(const uint8_t *cmd, uint32_t n)
+{
+    if (n != be32(cmd + 2)) die("command size field %u, built %u", be32(cmd + 2), n);
+    w32(CRB_CTRL_REQ, 1);                                     /* cmdReady */
+    CHECK(r32(CRB_CTRL_REQ) == 0, "CTRL_REQ did not clear");
+    CHECK(!(r32(CRB_CTRL_STS) & 3), "CTRL_STS %X after cmdReady", r32(CRB_CTRL_STS));
+    uint64_t buf = (uint64_t)r32(CRB_CMD_HADDR) << 32 | r32(CRB_CMD_LADDR);
+    uint32_t off = (uint32_t)(buf - TPM_MMIO_BASE), size = r32(CRB_CMD_SIZE);
+    CHECK(off == CRB_DATA && size == CRB_DATA_SIZE, "buffer at %X, %u bytes", off, size);
+    CHECK(n <= size, "command does not fit");
+    /* mixed access sizes, as memcpy_toio may make */
+    uint32_t i = 0;
+    for (; i + 8 <= n; i += 8) { uint64_t v; memcpy(&v, cmd + i, 8); mwr(off + i, 8, v); }
+    for (; i < n; i++) mwr(off + i, 1, cmd[i]);
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    w32(CRB_CTRL_START, 1);
+    int polls = 0;
+    while (r32(CRB_CTRL_START) & 1) if (++polls > 1000000) die("START never cleared");
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    cmd_ms = (double)(t1.tv_sec - t0.tv_sec) * 1e3 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
+    CHECK(!(r32(CRB_CTRL_STS) & 1), "tpmSts (fatal error) set");
+    uint64_t rbuf = (uint64_t)mrd(CRB_RSP_ADDR + 4, 4) << 32 | r32(CRB_RSP_ADDR);
+    uint32_t roff = (uint32_t)(rbuf - TPM_MMIO_BASE);
+    for (i = 0; i < 6; i++) rsp[i] = (uint8_t)mrd(roff + i, 1);
+    rsp_n = be32(rsp + 2);
+    if (rsp_n < 10 || rsp_n > r32(CRB_RSP_SIZE)) die("response size %u", rsp_n);
+    for (i = 6; i + 4 <= rsp_n; i += 4) { uint32_t v = r32(roff + i); memcpy(rsp + i, &v, 4); }
+    for (; i < rsp_n; i++) rsp[i] = (uint8_t)mrd(roff + i, 1);
+    w32(CRB_CTRL_REQ, 2);                                     /* goIdle */
+    CHECK(r32(CRB_CTRL_STS) & 2, "not idle after goIdle");
+    return be32(rsp + 6);
+}
+
+/* Command builder: big-endian fields, size patched in at the end. */
+static uint8_t cb[1024];
+static uint32_t cn;
+static void p8(uint32_t v) { cb[cn++] = (uint8_t)v; }
+static void p16(uint32_t v) { p8(v >> 8); p8(v); }
+static void p32(uint32_t v) { p16(v >> 16); p16(v); }
+static void pbytes(const void *p, uint32_t n) { memcpy(cb + cn, p, n); cn += n; }
+static void begin(uint16_t tag, uint32_t cc) { cn = 0; p16(tag); p32(0); p32(cc); }
+static void pw_session(void) { p32(9); p32(0x40000009); p16(0); p8(0); p16(0); }  /* empty password */
+static uint32_t run(void) { cb[2] = (uint8_t)(cn >> 24); cb[3] = (uint8_t)(cn >> 16); cb[4] = (uint8_t)(cn >> 8); cb[5] = (uint8_t)cn; return tpm_cmd(cb, cn); }
+
+#define NV_INDEX 0x01500016u
+static const uint8_t nv_data[16] = "vslop TPM state";
+
+static void startup(void)
+{
+    begin(0x8001, 0x144); p16(0);                             /* TPM2_Startup(SU_CLEAR) */
+    uint32_t rc = run();
+    CHECK(rc == 0, "Startup: rc %X", rc);
+}
+static void pcr16(uint8_t out[32])
+{
+    begin(0x8001, 0x17E);                                     /* TPM2_PCR_Read */
+    p32(1); p16(0x000B); p8(3); p8(0); p8(0); p8(1);          /* SHA-256, PCR 16 */
+    uint32_t rc = run();
+    CHECK(rc == 0, "PCR_Read: rc %X", rc);
+    /* updateCounter, selection (4+2+1+3), count, TPM2B digest */
+    const uint8_t *p = rsp + 10 + 4 + 10;
+    CHECK(be32(p) == 1 && be16(p + 4) == 32, "PCR_Read: %u digests, size %u", be32(p), be16(p + 4));
+    memcpy(out, p + 6, 32);
+}
+static void nv_read(uint8_t out[16])
+{
+    begin(0x8002, 0x14E); p32(NV_INDEX); p32(NV_INDEX); pw_session(); p16(16); p16(0);   /* TPM2_NV_Read */
+    uint32_t rc = run();
+    CHECK(rc == 0, "NV_Read: rc %X", rc);
+    CHECK(be16(rsp + 14) == 16, "NV_Read: %u bytes", be16(rsp + 14));
+    memcpy(out, rsp + 16, 16);
+}
+static uint32_t prop(uint32_t pt)
+{
+    begin(0x8001, 0x17A); p32(6); p32(pt); p32(1);            /* GetCapability(TPM_PROPERTIES) */
+    uint32_t rc = run();
+    CHECK(rc == 0, "GetCapability: rc %X", rc);
+    /* moreData, capability, count, { property, value } */
+    CHECK(be32(rsp + 11) == 6 && be32(rsp + 15) == 1 && be32(rsp + 19) == pt, "GetCapability: wrong answer");
+    return be32(rsp + 23);
+}
+static void create_primary(int rsa)
+{
+    begin(0x8002, 0x131); p32(0x40000001); pw_session();      /* TPM2_CreatePrimary, owner hierarchy */
+    p16(4); p16(0); p16(0);                                   /* inSensitive: no auth, no data */
+    p16(26);                                                  /* inPublic */
+    p16(rsa ? 0x0001 : 0x0023); p16(0x000B); p32(0x00030072); /* restricted decryption key (storage) */
+    p16(0);                                                   /* no policy */
+    p16(0x0006); p16(128); p16(0x0043);                       /* AES-128-CFB */
+    p16(0x0010);                                              /* scheme: none */
+    if (rsa) { p16(2048); p32(0); p16(0); }                   /* 2048 bits, default exponent, unique empty */
+    else { p16(0x0003); p16(0x0010); p16(0); p16(0); }        /* NIST P-256, no KDF, unique empty */
+    p16(0); p32(0);                                           /* outsideInfo, creationPCR */
+    uint32_t rc = run();
+    CHECK(rc == 0, "CreatePrimary %s: rc %X", rsa ? "RSA" : "ECC", rc);
+    if (rc) return;
+    uint32_t h = be32(rsp + 10);
+    const uint8_t *pub = rsp + 18;                            /* TPM2B_PUBLIC after the parameter size */
+    uint32_t keylen = rsa ? be16(pub + 2 + 26 - 2) : be16(pub + 2 + 26 - 4);
+    /* the unique field now holds the key: 256-byte modulus, or x (32) then y */
+    CHECK(keylen == (rsa ? 256u : 32u), "CreatePrimary %s: key %u bytes", rsa ? "RSA" : "ECC", keylen);
+    printf("CreatePrimary %s: handle %08X, %u-byte public key, %.0f ms\n", rsa ? "RSA 2048" : "ECC P-256", h, keylen, cmd_ms);
+    begin(0x8001, 0x165); p32(h);                             /* FlushContext */
+    rc = run();
+    CHECK(rc == 0, "FlushContext: rc %X", rc);
+}
+
+static void acpi_check(void)
+{
+    acpi_build();
+    int tpm2 = 0, dev = 0;
+    for (uint32_t a = 0; a + 36 <= acpi_next; a += 16) {
+        if (!memcmp(acpi_buf + a, "TPM2", 4)) {
+            const uint8_t *t = acpi_buf + a;
+            uint32_t len, sm; uint64_t ctl;
+            memcpy(&len, t + 4, 4); memcpy(&ctl, t + 40, 8); memcpy(&sm, t + 48, 4);
+            CHECK(len == 76 && t[8] == 4 && ctl == 0xFED40040u && sm == 7, "TPM2 table: len %u rev %u control %llX start %u",
+                  len, t[8], (unsigned long long)ctl, sm);
+            tpm2 = 1;
+        }
+        if (!memcmp(acpi_buf + a, "DSDT", 4)) {
+            uint32_t len; memcpy(&len, acpi_buf + a + 4, 4);
+            static const uint8_t mem[] = { 0x86, 0x09, 0x00, 0x01, 0x00, 0x00, 0xD4, 0xFE, 0x00, 0x50, 0x00, 0x00 };
+            int hid = find(acpi_buf + a, len, "_HID\x0DMSFT0101", 13) != NULL;
+            int crs = find(acpi_buf + a, len, mem, sizeof mem) != NULL;
+            int dn = find(acpi_buf + a, len, "TPM_\x08_HID", 9) != NULL;
+            CHECK(hid && crs && dn, "DSDT: TPM_ device %d, _HID MSFT0101 %d, Memory32Fixed FED40000/5000 %d", dn, hid, crs);
+            dev = hid && crs && dn;
+        }
+    }
+    CHECK(tpm2, "no TPM2 table");
+    /* the RSDT lists it */
+    int listed = 0;
+    for (int i = 0; i < acpi_nptrs; i++)
+        if (!acpi_ptrs[i].in_rsdp && acpi_ptrs[i].size == 4) {
+            uint32_t to; memcpy(&to, acpi_buf + acpi_ptrs[i].off, 4);
+            if (!memcmp(acpi_buf + to, "TPM2", 4)) listed = 1;
+        }
+    CHECK(listed, "TPM2 table not in the RSDT");
+    if (tpm2 && dev && listed) printf("ACPI: TPM2 table (CRB, control area FED40040h) in RSDT/XSDT; DSDT \\_SB.TPM_ MSFT0101\n");
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 3 || (strcmp(argv[1], "first") && strcmp(argv[1], "again"))) die("usage: test_tpm first|again STATEFILE");
+    int first = !strcmp(argv[1], "first");
+    g_tpm_path = argv[2];
+    tpm_register();
+    CHECK(g_tpm && dev.lo == 0xFED40000u && dev.hi == 0xFED44FFFu, "device not at FED40000h-FED44FFFh");
+    tpm_reset();                                              /* power on, as machine_reset() does */
+
+    uint32_t id = r32(CRB_INTF_ID);
+    CHECK((id & 0xF) == 1 && (id >> 4 & 0xF) == 1 && (id >> 14 & 1) && (id >> 17 & 3) == 1, "INTF_ID %08X is not CRB", id);
+    CHECK((r32(CRB_LOC_STATE) & 0xFF) == 0x81, "LOC_STATE %X at power-on", r32(CRB_LOC_STATE));
+    CHECK(mrd(0x1000, 4) == 0x81 && mrd(0x1030, 4) == 0, "locality 1's page");
+    CHECK(r32(CRB_CTRL_STS) == 2, "not idle at power-on");
+    locality_request();
+    w32(CRB_LOC_CTRL, 2);
+    CHECK(!(r32(CRB_LOC_STATE) & 2) && !(r32(CRB_LOC_STS) & 1), "relinquish");
+    locality_request();
+
+    startup();
+    uint8_t pcr[32], zero[32] = { 0 };
+    if (first) {
+        begin(0x8001, 0x143); p8(1);                          /* TPM2_SelfTest(full) */
+        uint32_t rc = run();
+        CHECK(rc == 0, "SelfTest: rc %X", rc);
+
+        uint32_t man = prop(0x105), maxcmd = prop(0x11E), fam = prop(0x100);
+        char m[5] = { (char)(man >> 24), (char)(man >> 16), (char)(man >> 8), (char)man, 0 };
+        printf("GetCapability: family \"%c%c%c\", manufacturer \"%s\", max command %u bytes\n",
+               (char)(fam >> 24), (char)(fam >> 16), (char)(fam >> 8), m, maxcmd);
+        CHECK(fam == 0x322E3000u, "family %08X is not \"2.0\"", fam);
+        CHECK(maxcmd <= CRB_DATA_SIZE && maxcmd >= 1024, "max command size %u vs buffer %u", maxcmd, CRB_DATA_SIZE);
+
+        uint8_t r1[16], r2[16];
+        for (int k = 0; k < 2; k++) {
+            begin(0x8001, 0x17B); p16(16);                    /* TPM2_GetRandom(16) */
+            rc = run();
+            CHECK(rc == 0 && be16(rsp + 10) == 16, "GetRandom: rc %X", rc);
+            memcpy(k ? r2 : r1, rsp + 12, 16);
+        }
+        CHECK(memcmp(r1, r2, 16), "GetRandom gave the same bytes twice");
+        printf("GetRandom: %02x%02x%02x%02x... (16 bytes, twice, different)\n", r1[0], r1[1], r1[2], r1[3]);
+
+        uint8_t d[32], cat[64], want[32];
+        for (int k = 0; k < 32; k++) d[k] = (uint8_t)k;
+        pcr16(pcr);
+        CHECK(!memcmp(pcr, zero, 32), "PCR 16 not zero after Startup");
+        begin(0x8002, 0x182); p32(16); pw_session(); p32(1); p16(0x000B); pbytes(d, 32);   /* TPM2_PCR_Extend */
+        rc = run();
+        CHECK(rc == 0, "PCR_Extend: rc %X", rc);
+        pcr16(pcr);
+        memcpy(cat, zero, 32); memcpy(cat + 32, d, 32);
+        SHA256(cat, 64, want);
+        CHECK(!memcmp(pcr, want, 32), "PCR 16 after the extend is not SHA-256(0...0 || digest)");
+        printf("PCR_Extend + PCR_Read: PCR 16 = %02x%02x%02x%02x... = SHA-256(old || digest)\n", pcr[0], pcr[1], pcr[2], pcr[3]);
+
+        create_primary(0);
+        create_primary(1);
+
+        begin(0x8002, 0x12A); p32(0x40000001); pw_session();  /* TPM2_NV_DefineSpace */
+        p16(0);                                               /* auth: empty */
+        p16(14); p32(NV_INDEX); p16(0x000B); p32(0x02060006); p16(0); p16(16);   /* owner/auth read+write, no DA */
+        rc = run();
+        CHECK(rc == 0, "NV_DefineSpace: rc %X", rc);
+        begin(0x8002, 0x137); p32(NV_INDEX); p32(NV_INDEX); pw_session(); p16(16); pbytes(nv_data, 16); p16(0);   /* TPM2_NV_Write */
+        rc = run();
+        CHECK(rc == 0, "NV_Write: rc %X", rc);
+
+        /* guest reset: a power cycle; NV stays, PCRs start over */
+        tpm_reset();
+        locality_request();
+        startup();
+    }
+    uint8_t got[16];
+    nv_read(got);
+    CHECK(!memcmp(got, nv_data, 16), "NV index content differs");
+    pcr16(pcr);
+    CHECK(!memcmp(pcr, zero, 32), "PCR 16 survived a power cycle");
+    printf("%s: NV index %08X reads \"%s\", PCR 16 back to zero\n",
+           first ? "after a reset" : "new process from the state file", NV_INDEX, (const char *)got);
+
+    if (first) acpi_check();
+    printf("state saved %d times this run\n", saves);
+    if (fails) { printf("FAIL: %d checks failed\n", fails); return 1; }
+    return 0;
+}

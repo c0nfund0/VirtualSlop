@@ -90,6 +90,7 @@ The guest's text screen is drawn in the terminal. Ctrl-] quits.
 | `-ahci`, `-ide` | Controller for the hard disk and CD: AHCI (SATA; default with `-bios`) or IDE (default otherwise) |
 | `-net user` | Intel 82574L network card with built-in NAT: the guest gets 10.0.2.15 by DHCP, reaches the internet through the host and the host itself at 10.0.2.2; no admin rights needed. Default `-net none` |
 | `-usb`     | USB 3 controller with a tablet and keyboard: once the guest has a USB driver, the pointer follows the host's without capture |
+| `-tpm FILE` | TPM 2.0 (for UEFI firmware and the OS; Windows 11 needs one). Its permanent state (keys, NV memory) is kept in FILE, created if missing. Only in builds made with libtpms (see "Licences of linked libraries") |
 | `-smp`     | Number of virtual CPUs (needs the APIC; default 1) |
 | `-noapic`  | No local or I/O APIC, no ACPI tables: the 8259 PIC only |
 | `-create`  | Make a blank disk image and exit |
@@ -169,3 +170,17 @@ can move between the two projects.
 See [LICENSE](LICENSE). In short: you may use, change and redistribute
 VirtualSlop, but if you distribute a modified version or a program built from
 it, you must make its source available under the same license.
+
+### Licences of linked libraries
+
+The TPM (`-tpm`) is libtpms (https://github.com/stefanberger/libtpms; its
+TPM 2.0 code is the TCG reference implementation under the TCG/IBM BSD-style
+licence, whose notices must be kept), which uses OpenSSL 3 (Apache License
+2.0). The Apache licence is compatible with GPL version 3 but not with
+version 2, so a vslop program built with the TPM (linked with libtpms and
+OpenSSL) is distributed under the GPL version 3. vslop's own source stays
+GPL-2.0-or-later, and a build without libtpms has no such dependency.
+`make` links libtpms when it finds it in `build/third_party/libtpms`
+(`tools/fetch_libtpms.sh` puts Ubuntu's package there); for the Windows build,
+`tools/build_mingw_tpm.sh` cross-compiles OpenSSL and libtpms into
+`build/third_party/mingw`.

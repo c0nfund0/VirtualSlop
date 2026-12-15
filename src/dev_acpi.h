@@ -11,6 +11,8 @@
  *   FADT  where the power-management registers are (dev_pm.h), SCI = IRQ 9,
  *         reset through port CF9h
  *   MADT  local APICs (one per CPU), the I/O APIC, ISA IRQ0 -> GSI 2, NMI
+ *   TPM2  with -tpm: the TPM 2.0's CRB control area (dev_tpm.h); the DSDT
+ *         then has the device \_SB.TPM_ (MSFT0101) too
  *   RSDT, XSDT and the root pointer (RSDP, ACPI 2.0 form)
  *
  * The tables are built in one buffer with offsets for pointers; the list of
@@ -187,6 +189,12 @@ static void res_mem32(uint8_t tflags, uint32_t min, uint32_t max)
     acpi_put8(0); acpi_put8(0x0C); acpi_put8(tflags);
     acpi_put32(0); acpi_put32(min); acpi_put32(max); acpi_put32(0); acpi_put32(max - min + 1);
 }
+/* Memory32Fixed: rw 1 = read/write */
+static void res_mem32_fixed(uint8_t rw, uint32_t base, uint32_t len)
+{
+    acpi_put8(0x86); acpi_put16(9); acpi_put8(rw);
+    acpi_put32(base); acpi_put32(len);
+}
 /* One ISA device: _HID, optional _UID, resources. */
 static void aml_isa_dev(const char *n, const char *hid, int uid, const uint16_t *io, const uint8_t *iolen, int nio, int irq)
 {
@@ -262,6 +270,16 @@ static uint32_t acpi_dsdt(void)
       aml_isa_dev("TMR_", "PNP0100", -1, io, l, 1, 0); }
     aml_close();   /* ISA_ */
     aml_close();   /* PCI0 */
+
+    if (g_tpm) {   /* TPM 2.0, CRB interface (dev_tpm.h): what Windows and Linux bind their driver to */
+        aml_device("TPM_");
+        acpi_put8(0x08); aml_name("_HID"); aml_string("MSFT0101");
+        aml_name_int("_STA", 0x0F);
+        aml_res_begin("_CRS");
+        res_mem32_fixed(1, TPM_MMIO_BASE, TPM_MMIO_SIZE);
+        aml_res_end();
+        aml_close();
+    }
     aml_close();   /* \_SB_ */
 
     /* Sleep type for S5 (soft off): PIIX4 SLP_TYP 0 */
@@ -340,6 +358,23 @@ static uint32_t acpi_facs(void)
     return a;                             /* no checksum */
 }
 
+/* TPM2: where the TPM 2.0's control area is and how to start a command
+ * (TCG ACPI Specification, table revision 4). No event-log area: UEFI
+ * firmware hands its event log to the OS itself (EFI_TCG2_PROTOCOL). */
+static uint32_t acpi_tpm2(void)
+{
+    uint32_t a = acpi_begin("TPM2", 4);
+    acpi_put16(0);                        /* platform class: client */
+    acpi_put16(0);
+    acpi_put64(TPM_CTRL_AREA);            /* address of the CRB control area */
+    acpi_put32(7);                        /* start method: Command Response Buffer */
+    acpi_zero(12);                        /* start method parameters: none for CRB */
+    acpi_put32(0);                        /* LAML, LASA: no log area */
+    acpi_put64(0);
+    acpi_end(a);
+    return a;
+}
+
 static uint32_t acpi_madt(void)
 {
     uint32_t a = acpi_begin("APIC", 3);
@@ -373,6 +408,7 @@ static void acpi_build(void)
     int n = 0;
     tables[n++] = acpi_fadt(facs, dsdt);
     tables[n++] = acpi_madt();
+    if (g_tpm) tables[n++] = acpi_tpm2();
 
     uint32_t rsdt = acpi_begin("RSDT", 1);
     for (int i = 0; i < n; i++) acpi_ptr(tables[i], 4);

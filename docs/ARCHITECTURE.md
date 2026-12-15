@@ -131,6 +131,16 @@ In their own files:
   transfer is copied in one step with one interrupt. On Linux/KVM: about
   950 MB/s disk reads, 500 MB/s writes, 230 MB/s CD reads (PIO: about 20).
 
+- **`src/dev_tpm.h`** (`-tpm FILE`): TPM 2.0 with the CRB interface at
+  FED40000h (locality 0; locality request/relinquish, cmdReady/goIdle,
+  START, one 3968-byte command/response buffer). The TPM itself is libtpms
+  (TCG reference code, linked when the build finds it; see README.md for the
+  licence consequence). A command runs to completion inside the guest's
+  write to START. The permanent state is read from FILE at start and
+  rewritten whole, atomically, through the platform's `host_save_file()`
+  each time libtpms stores it; a machine reset is a TPM power cycle. ACPI:
+  a `TPM2` table and `\_SB.TPM_` (`MSFT0101`) in the DSDT (`src/dev_acpi.h`).
+
 Each core device also has a Python model of its logic in `tests/`.
 
 ## Device registry (the extension point)

@@ -15,6 +15,22 @@ MINGW  := x86_64-w64-mingw32-gcc
 # MinGW-w64 ships the WHP header in lowercase; src/vslop.c includes it the way
 # the Windows SDK spells it, so give the cross-compiler a correctly-cased alias.
 WHPHDR := /usr/x86_64-w64-mingw32/include/winhvplatform.h
+# TPM 2.0 (-tpm) needs libtpms, linked statically, and OpenSSL's libcrypto.
+# libtpms is looked for in LIBTPMS_DIR (include/libtpms/, lib/libtpms.a);
+# tools/fetch_libtpms.sh puts Ubuntu's package there. Without it vslop builds
+# with no TPM, and -tpm says so.
+LIBTPMS_DIR ?= $(B)/third_party/libtpms
+TPM_A  := $(wildcard $(LIBTPMS_DIR)/lib/libtpms.a)
+TPM    := $(if $(and $(TPM_A),$(wildcard $(LIBTPMS_DIR)/include/libtpms/tpm_library.h),$(wildcard /usr/include/openssl/evp.h)),1)
+TPM_CFLAGS := $(if $(TPM),-DVSLOP_TPM -I$(LIBTPMS_DIR)/include)
+TPM_LIBS   := $(if $(TPM),$(TPM_A) -lcrypto)
+# The Windows build's TPM: OpenSSL and libtpms cross-compiled for MinGW-w64 by
+# tools/build_mingw_tpm.sh into MINGW_TPM_DIR.
+MINGW_TPM_DIR ?= $(B)/third_party/mingw
+MTPM_A := $(wildcard $(MINGW_TPM_DIR)/lib/libtpms.a)
+MTPM   := $(if $(and $(MTPM_A),$(wildcard $(MINGW_TPM_DIR)/lib/libcrypto.a)),1)
+MTPM_CFLAGS := $(if $(MTPM),-DVSLOP_TPM -I$(MINGW_TPM_DIR)/include)
+MTPM_LIBS   := $(if $(MTPM),$(MTPM_A) $(MINGW_TPM_DIR)/lib/libcrypto.a -lcrypt32 -lbcrypt -ladvapi32 -lws2_32 -luser32 -l:libssp.a -l:libwinpthread.a)
 M16    := -m16 -march=i386 -Os -ffreestanding -fno-pic -fno-stack-protector \
           -fno-asynchronous-unwind-tables -fno-builtin -Wall -Wextra
 
@@ -23,18 +39,30 @@ all: $(B)/vslop $(B)/vslbench.img $(B)/bootdemo.img windows
 $(B):
 	mkdir -p $(B)
 
-$(B)/vslop: src/vslop_kvm.c src/vslop_core.h $(wildcard src/dev_*.h) $(wildcard src/net_*.h) | $(B)
-	$(CC) $(CFLAGS) -pthread -o $@ src/vslop_kvm.c
+$(B)/vslop: src/vslop_kvm.c src/vslop_core.h $(wildcard src/dev_*.h) $(wildcard src/net_*.h) $(TPM_A) | $(B)
+	$(CC) $(CFLAGS) $(TPM_CFLAGS) -pthread -o $@ src/vslop_kvm.c $(TPM_LIBS)
+	@$(if $(TPM),echo "$@: with TPM 2.0 (libtpms from $(LIBTPMS_DIR))",echo "$@: without TPM (no libtpms in $(LIBTPMS_DIR), or no OpenSSL headers; see tools/fetch_libtpms.sh)")
+
+# The TPM's unit test (tests/test_tpm.sh): the CRB device and its ACPI
+# tables with libtpms behind them, driven the way a guest driver does.
+tpm-check:
+	@test -n "$(TPM)"
+$(B)/test_tpm: tests/test_tpm.c src/dev_tpm.h src/dev_acpi.h $(TPM_A) | $(B)
+	$(CC) $(CFLAGS) $(TPM_CFLAGS) -Wno-unused-function -o $@ tests/test_tpm.c $(TPM_LIBS)
+# the same test built for Windows, to run under Wine (or on Windows)
+$(B)/test_tpm.exe: tests/test_tpm.c src/dev_tpm.h src/dev_acpi.h $(MTPM_A) | $(B)
+	$(MINGW) $(CFLAGS) $(MTPM_CFLAGS) -Wno-unused-function -o $@ tests/test_tpm.c $(MTPM_LIBS)
 
 windows: | $(B)
 	@if command -v $(MINGW) >/dev/null && [ -e $(WHPHDR) ]; then $(MAKE) --no-print-directory $(B)/vslop.exe; \
 	 else echo "MinGW-w64 not found: skipping $(B)/vslop.exe"; fi
 
-$(B)/vslop.exe: src/vslop.c src/vslop_core.h $(wildcard src/dev_*.h) $(wildcard src/net_*.h) | $(B)
+$(B)/vslop.exe: src/vslop.c src/vslop_core.h $(wildcard src/dev_*.h) $(wildcard src/net_*.h) $(MTPM_A) | $(B)
 	mkdir -p $(B)/whp-shim
 	ln -sf $(WHPHDR) $(B)/whp-shim/WinHvPlatform.h
 	ln -sf $(dir $(WHPHDR))winhvemulation.h $(B)/whp-shim/WinHvEmulation.h
-	$(MINGW) $(CFLAGS) -I$(B)/whp-shim -o $@ src/vslop.c -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lwinmm -lws2_32 -liphlpapi
+	$(MINGW) $(CFLAGS) $(MTPM_CFLAGS) -I$(B)/whp-shim -o $@ src/vslop.c $(MTPM_LIBS) -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lwinmm -lws2_32 -liphlpapi
+	@$(if $(MTPM),echo "$@: with TPM 2.0 (OpenSSL + libtpms from $(MINGW_TPM_DIR))",echo "$@: without TPM (see tools/build_mingw_tpm.sh)")
 
 $(B)/vslbench.img: bench/boot.S bench/bench.c bench/bench.ld | $(B)
 	$(CC) $(M16) -c bench/bench.c -o $(B)/bench.o
@@ -57,8 +85,9 @@ test: all
 	./tests/test_vdi.sh
 	./tests/test_ahci.sh
 	./tests/test_usb.sh
+	./tests/test_tpm.sh
 
 clean:
 	rm -rf $(B)
 
-.PHONY: all windows test clean
+.PHONY: all windows test clean tpm-check

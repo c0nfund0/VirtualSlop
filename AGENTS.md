@@ -144,7 +144,13 @@ Device status in one line each (Linux/KVM):
 - Default RAM is 512 MB for every boot path.
 - Known gaps: with `-noapic` the new PCI devices get no interrupts (the
   built-in BIOS does not route PIRQs); network upload is slow (about 10 MB/s).
-- Not written: SMBIOS, HD Audio, Secure Boot/TPM.
+- TPM 2.0 (`-tpm FILE`): CRB at FED40000h (`src/dev_tpm.h`) with libtpms
+  behind it, ACPI `TPM2` + DSDT `MSFT0101`, permanent state in FILE. Only in
+  builds linked with libtpms + OpenSSL 3 (then GPLv3, README.md); Linux:
+  `tools/fetch_libtpms.sh`, Windows/MinGW: `tools/build_mingw_tpm.sh`.
+  Unit test only (`tests/test_tpm.sh`, also under Wine with `TPM_WINE=1`);
+  never used by a guest, never run on WHP. Needs the APIC (ACPI) to be found.
+- Not written: SMBIOS, HD Audio, Secure Boot, TPM physical presence (PPI).
 
 Linux guests that load kernel modules crash intermittently on this
 development machine because of nested KVM under VirtualBox (QUESTIONS.md
@@ -183,6 +189,11 @@ partitions a vslop disk now, formatting and booting from it not yet tried.
 - `tests/test_pic_pit.py`, `test_cmos.py`, `test_i8042.py`, `test_uart.py` -
   Python models of device logic. They check the design is self-consistent;
   they do not run the C code
+- `src/dev_tpm.h` - TPM 2.0 (CRB interface over libtpms); `tests/test_tpm.sh`
+  + `tests/test_tpm.c` drive it like a guest driver with no hypervisor
+- `tools/fetch_libtpms.sh` - Ubuntu's libtpms into `build/third_party/libtpms`
+  (what `make` links); `tools/build_mingw_tpm.sh` - OpenSSL + libtpms
+  cross-compiled for `vslop.exe` into `build/third_party/mingw`
 - `tools/vslop_emu.py` - pure-software interpreter for the boot sector, for
   machines with no hypervisor at all; also renders the site's screenshot
   (`--png`)

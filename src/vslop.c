@@ -141,6 +141,21 @@ static int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
     return host_seek(f, off) && WriteFile(f, buf, n, &got, NULL) && got == n;
 }
 
+static void host_close(HostFile f) { CloseHandle(f); }
+static int host_save_file(const char *path, const void *p, uint32_t n)
+{
+    char tmp[MAX_PATH + 8];
+    if (snprintf(tmp, sizeof tmp, "%s.new", path) >= (int)sizeof tmp) return 0;
+    HANDLE h = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    DWORD got = 0;
+    BOOL ok = WriteFile(h, p, n, &got, NULL) && got == n && FlushFileBuffers(h);
+    if (!CloseHandle(h)) ok = FALSE;
+    if (ok && MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return 1;
+    DeleteFileA(tmp);
+    return 0;
+}
+
 /* ------------------------------------------- host sockets (-net user) */
 static int host_net_init(void)
 {
@@ -1267,6 +1282,8 @@ static void usage(void)
          "           gets 10.0.2.15 by DHCP, 10.0.2.2 is this host; -net none: no card (default)\n"
          "  -usb     USB 3 (xHCI) controller with a USB tablet and keyboard: once the\n"
          "           guest drives them, the pointer follows the host's, no capture\n"
+         "  -tpm F   TPM 2.0 (CRB interface, for UEFI and the OS); its permanent state\n"
+         "           (keys, NV memory) is kept in file F, created if missing\n"
          "  F11 = reset, F12 = release mouse, click window = capture mouse");
 }
 
@@ -1334,6 +1351,7 @@ int main(int argc, char **argv)
             if (!strcmp(m, "user")) g_net = 1; else if (!strcmp(m, "none")) g_net = 0; else die("-net: user or none");
         }
         else if (!strcmp(argv[i], "-usb")) g_usb = 1;
+        else if (!strcmp(argv[i], "-tpm") && i + 1 < argc) g_tpm_path = argv[++i];
         else if (!strcmp(argv[i], "-smp") && i + 1 < argc) {
             g_ncpu = atoi(argv[++i]);
             if (g_ncpu < 1 || g_ncpu > 64) die("-smp must be between 1 and 64");

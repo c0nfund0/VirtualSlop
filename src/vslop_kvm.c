@@ -170,6 +170,20 @@ static int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
     return 1;
 }
 
+static void host_close(HostFile f) { close(f); }
+static int host_save_file(const char *path, const void *p, uint32_t n)
+{
+    char tmp[4096];
+    if (snprintf(tmp, sizeof tmp, "%s.new", path) >= (int)sizeof tmp) return 0;
+    int f = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (f < 0) return 0;
+    int ok = host_pwrite(f, 0, p, n) && fsync(f) == 0;
+    if (close(f) != 0) ok = 0;
+    if (ok && rename(tmp, path) == 0) return 1;
+    unlink(tmp);
+    return 0;
+}
+
 /* ------------------------------------------- host sockets (-net user) */
 static int host_net_init(void) { return 1; }
 static int sock_nb(int s)
@@ -1085,7 +1099,9 @@ static void usage(void)
          "            gets 10.0.2.15 by DHCP, 10.0.2.2 is this host; -net none: no card (default)\n"
          "  -usb      USB 3 (xHCI) controller with a USB tablet and keyboard; in -keys,\n"
          "            \\U types on the USB keyboard, \\S back, \\pX,Y,B; moves the tablet\n"
-         "            to X,Y (0-32767) with buttons B");
+         "            to X,Y (0-32767) with buttons B\n"
+         "  -tpm F    TPM 2.0 (CRB interface, for UEFI and the OS); its permanent state\n"
+         "            (keys, NV memory) is kept in file F, created if missing");
 }
 
 int main(int argc, char **argv)
@@ -1132,6 +1148,7 @@ int main(int argc, char **argv)
             if (!strcmp(m, "user")) g_net = 1; else if (!strcmp(m, "none")) g_net = 0; else die("-net: user or none");
         }
         else if (!strcmp(a, "-usb")) g_usb = 1;
+        else if (!strcmp(a, "-tpm") && i + 1 < argc) g_tpm_path = argv[++i];
         else if (!strcmp(a, "-smp") && i + 1 < argc) {
             g_ncpu = atoi(argv[++i]);
             if (g_ncpu < 1 || g_ncpu > 64) die("-smp must be between 1 and 64");

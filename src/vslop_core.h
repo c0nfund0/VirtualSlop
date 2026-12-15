@@ -74,6 +74,10 @@ static int      host_open(HostFile *f, const char *path, int rw, int *ro);  /* 1
 static uint64_t host_size(HostFile f);
 static int      host_pread(HostFile f, uint64_t off, void *buf, uint32_t n);        /* 1 = all read */
 static int      host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n); /* 1 = all written */
+MAYBE_UNUSED static void host_close(HostFile f);
+/* Replace the file at `path` with these bytes, atomically (a crash leaves the
+ * old or the new contents, never a mix); creates it if missing. 1 = ok. */
+MAYBE_UNUSED static int  host_save_file(const char *path, const void *p, uint32_t n);
 static void     vm_create(void);                 /* fresh VM + vCPU in reset state, `ram` mapped at 0 */
 static void     hv_msi(uint64_t addr, uint32_t data);   /* send an MSI (APIC message) to the local APICs */
 static void     vm_destroy(void);
@@ -906,6 +910,7 @@ static void e1k_register(void);    /* dev_e1000e.h */
 /* Call after the disk images are opened: the IDE controller attaches them. */
 static void fwcfg_register(void);
 static void xhci_register(void);   /* dev_xhci.h, with -usb */
+static void tpm_register(void);    /* dev_tpm.h, with -tpm */
 static int g_usb;                  /* -usb: xHCI controller with a USB tablet and keyboard */
 static void legacy_devices_register(void)
 {
@@ -925,6 +930,7 @@ static void legacy_devices_register(void)
     fwcfg_register();   /* only with -bios */
     e1k_register();     /* only with -net user */
     if (g_usb) xhci_register();
+    tpm_register();     /* only with -tpm */
 }
 
 /* ------------------------------------------------------------- registers */
@@ -1421,6 +1427,7 @@ static void int13(Regs *r)
 #include "dev_ahci.h"
 #include "dev_pm.h"
 #include "dev_ioapic.h"
+#include "dev_tpm.h"
 #include "dev_acpi.h"
 #include "dev_fwcfg.h"
 #include "dev_vga.h"
@@ -1916,6 +1923,7 @@ static void machine_reset(void)
     ata_reset();
     crtc_reset();
     ioapic_reset();
+    tpm_reset();          /* a TPM power cycle */
     vm_create();          /* the platform sets g_apic here */
     if (!fw_size) { pm_enable_default(); pci_bios_place(); }   /* a firmware places these itself */
     if (fw_size) {
