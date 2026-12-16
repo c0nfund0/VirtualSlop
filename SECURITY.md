@@ -74,7 +74,7 @@ clang 14 static analyser. No product code was changed; the review added only
 | SEC-008 | Low | disk I/O (`vslop_core.h`) | `lba + cnt` range check can wrap | review | fixed |
 | SEC-009 | Low | platform layers | Guest-triggerable process exit (`die()`) | review | partially fixed (triple fault only; see finding) |
 | SEC-010 | Low | consoles | Guest output reaches the host terminal unfiltered | review | open |
-| SEC-011 | Medium | NAT (`net_user.h`) | Guest reaches the host's loopback-only services through 10.0.2.2 | review | open |
+| SEC-011 | Medium | NAT (`net_user.h`) | Guest reaches the host's loopback-only services through 10.0.2.2 | review | option: `-net user,nohost` (2026-12-17); default unchanged |
 | SEC-012 | Low | VDI parser (`disk_vdi.h`) | Header values drive huge allocations; 32-bit size wrap | review; fuzzer (out-of-memory) | fixed |
 | SEC-013 | Info | various | Hardening notes (emu_memory check, TPM state file writes, unchecked malloc, unlocked GUI reads) | review; gcc -fanalyzer | open |
 
@@ -462,6 +462,14 @@ SEC-003 as fixed and reported four new items. Fixes and assessment:
 - **Fix direction:** a `-net user,restrict` (or default-deny for "Stage S")
   that drops gateway-to-loopback and optionally all outbound traffic, with an
   explicit allow list.
+- **Status (2026-12-17):** `-net user,nohost` (`src/net_nohost.h`) refuses
+  10.0.2.2, 127.0.0.0/8 and every address the host owns (asked of the host's
+  stack by binding a UDP socket to it, cached 2 s), for TCP, UDP and ping;
+  DNS through 10.0.2.3 still goes to the host's resolver. Not covered: a
+  path back to the host from outside (a router's port forward), and
+  services on all addresses reached through such a path. The default stays
+  as QEMU's; an outbound allow list is not written. Tested on the NAT with
+  a stub platform (`tests/test_nohost.sh`); not yet with a real guest.
 
 ### SEC-012 - Untrusted `.vdi` images: header values drive huge allocations
 
@@ -522,6 +530,40 @@ SEC-003 as fixed and reported four new items. Fixes and assessment:
   for the text screen) while vCPUs change it. A torn read can only give a
   wrong picture: `vga_fb_render()` re-checks the mode with 64-bit arithmetic
   before reading the framebuffer. Data race, no memory hazard found.
+
+## The instance manager (tools/vslop_mgr.py, 2026-12-17)
+
+`tools/vslop_mgr.py` runs on the host and starts vslop processes for a
+client in a vslop guest. Whoever reaches it with its token runs vslop builds
+of their choosing on the host, with arguments of their choosing: that is its
+purpose, so the token and network position are the whole boundary. Design:
+
+- Listens on 127.0.0.1 only unless `--listen` says otherwise (warned). Only
+  guests with plain `-net user` reach it, through 10.0.2.2; every instance it
+  starts gets `-net user,nohost` (SEC-011's mitigation), so test guests -
+  which run untrusted builds and guests - cannot reach it, their own control
+  port, or other instances'. The stable development instance is the only one
+  that should run without nohost.
+- Token first, compared with `hmac.compare_digest`; 16-128 characters;
+  random if not given. Lines limited to 4 KB, at most 4 clients, an
+  unauthenticated connection is closed after 10 s.
+- Uploads: size limited (64 MB), SHA256 checked, stored by hash, never
+  overwritten, must be a 64-bit PE file (`--exe *.exe`).
+- Starts: an argument list without a shell; only vslop's options; files
+  resolved with `os.path.realpath` (symlinks, junctions) and required inside
+  the allowed folders, read-only use separated from writable; Windows device
+  names, streams (`a:b`), UNC and `\\?\` forms, and names ending in a dot or
+  space refused; `--protect` paths refused also through hard links (same
+  device and inode); a file in use by another running instance refused;
+  `-control` and `-serial tcp:` forced to 127.0.0.1, `-control` given a
+  random token.
+- Every command and its result in `DIR/audit.log` (tokens masked).
+- Not covered: the traffic is not encrypted (it stays on the host); a file
+  could be swapped for a link between the check and vslop opening it, but
+  nothing the client controls can create links in the allowed folders; a
+  vslop build itself is trusted code once started - a malicious build runs
+  with the user's rights (the client could upload any 64-bit program; the
+  PE check only stops accidents). Tested on Linux only (`tests/test_mgr.sh`).
 
 ## Patterns
 

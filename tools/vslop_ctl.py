@@ -48,8 +48,13 @@ class Ctl:
         except OSError as e:
             raise CtlError("cannot connect to %s: %s" % (addr, e))
         self.f = self.s.makefile("rb")
-        kind, text, _ = self.cmd(token)
+        try:
+            kind, text, _ = self.cmd(token)
+        except (CtlError, OSError):
+            self.s.close()
+            raise
         if kind != "OK":
+            self.s.close()
             raise CtlError("not accepted: wrong token? (%s %s)" % (kind, text))
 
     def cmd(self, line):

@@ -327,6 +327,7 @@ static void nu_dhcp(const uint8_t *b, uint32_t n)
 static uint32_t nu_host_addr(uint32_t dst, uint16_t port, int *ok)
 {
     *ok = 1;
+    if (nu_nohost_blocks(dst)) { *ok = 0; return dst; }   /* -net user,nohost (net_nohost.h) */
     if (dst == NU_GW) return 0x7F000001u;
     if (dst == NU_DNS) { *ok = port == 53 && nu.dns; return nu.dns; }
     if ((dst & 0xFFFFFF00u) == NU_NET || (dst >> 24) == 127 || (dst >> 28) >= 14 || !dst) *ok = 0;
@@ -767,7 +768,7 @@ static void nu_icmp(uint32_t dst, const uint8_t *p, uint32_t n)
 {
     if (n < 8 || p[0] != 8 || n > 1472) return;   /* echo requests only */
     if (dst != NU_GW && dst != NU_DNS) {          /* to the outside: the host pings it */
-        if ((dst & 0xFFFFFF00u) != NU_NET && !nu.ping_off && host_ping_send(dst, p, (int)n) < 0 && !nu.ping_off++)
+        if ((dst & 0xFFFFFF00u) != NU_NET && !nu_nohost_blocks(dst) && !nu.ping_off && host_ping_send(dst, p, (int)n) < 0 && !nu.ping_off++)
             fprintf(stderr, "vslop: ping to the outside is not available on this host\n");
         return;
     }

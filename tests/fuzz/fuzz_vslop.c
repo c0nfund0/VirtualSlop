@@ -169,6 +169,7 @@ static int host_ping_recv(uint32_t *ip, uint8_t *icmp, int max)
     return fz_take(icmp, max);
 }
 static int host_ping_busy(void) { return 0; }
+static int host_addr_is_local(uint32_t ip) { (void)ip; return 0; }
 
 /* ------------------------------------------------------------ the machine */
 #define FZ_RAM_LOW  (2u << 20)

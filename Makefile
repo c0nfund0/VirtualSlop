@@ -107,6 +107,8 @@ test: all
 	./tests/test_control_net.sh
 	./tests/test_gdb.sh
 	./tests/test_nested.sh
+	./tests/test_nohost.sh
+	./tests/test_mgr.sh
 
 # Network throughput benchmark: the e1000e and the NAT driven by a simulated
 # guest over loopback sockets, no hypervisor needed (not part of `test`).

@@ -457,6 +457,7 @@ static const char CTL_HELP[] =
     "  mouse X Y [BUTTONS [WHEEL]]  pointer to pixel X,Y of the screen; BUTTONS bit 0 left, 1 right,\n"
     "                         2 middle; USB tablet with -usb, else PS/2 (relative, DOS only)\n"
     "  reset                  reset the machine (F11)\n"
+    "  poweroff               switch the machine off now, as pulling the plug: vslop exits\n"
     "  pause / resume         stop / restart every virtual CPU\n"
     "  regs                   CPU 0's registers\n"
     "  read GPA LEN           hex dump of guest-physical memory (GPA hex, LEN <= 65536)\n"
@@ -759,6 +760,12 @@ static void ctl_command(CtlConn *c, const char *line)
         ctl_plat_kick(0);
         ctl_reply(c, ctl_paused ? "OK reset when resumed" : "OK reset");
     }
+    else if (ctl_is(w, n, "poweroff") && noarg) {   /* as the guest's ACPI S5: the platform's loops end and vslop exits */
+        ctl_reply(c, "OK poweroff");
+        ATOM_XCHG(&g_poweroff, 1);
+        ATOM_XCHG(&g_quit, 1);
+        ctl_plat_kick(1);
+    }
     else if (ctl_is(w, n, "pause") && noarg) ctl_cmd_pause(c, 1);
     else if (ctl_is(w, n, "resume") && noarg) ctl_cmd_pause(c, 0);
     else if (ctl_is(w, n, "regs") && noarg) ctl_cmd_regs(c);
@@ -769,7 +776,7 @@ static void ctl_command(CtlConn *c, const char *line)
     else if (ctl_is(w, n, "quit") && noarg) { ctl_reply(c, "OK bye"); c->closing = 1; }
     else if (ctl_is(w, n, "help") || ctl_is(w, n, "text") || ctl_is(w, n, "reset") || ctl_is(w, n, "pause") ||
              ctl_is(w, n, "resume") || ctl_is(w, n, "regs") || ctl_is(w, n, "stat") || ctl_is(w, n, "quit") ||
-             ctl_is(w, n, "gdb"))
+             ctl_is(w, n, "gdb") || ctl_is(w, n, "poweroff"))
         ctl_reply(c, "ERR %.*s takes no arguments", (int)n, w);
     else ctl_reply(c, "ERR unknown command (try help)");
 }

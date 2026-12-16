@@ -1856,6 +1856,8 @@ static void usage(void)
          "  -accel   hypervisor to use: whp (the only one on Windows; kvm on Linux)\n"
          "  -net user  network card (Intel 82574L, e1000e) with user-mode NAT: the guest\n"
          "           gets 10.0.2.15 by DHCP, 10.0.2.2 is this host; -net none: no card (default)\n"
+         "  -net user,nohost  the same, but the guest cannot reach this host: not 10.0.2.2,\n"
+         "           not the host's own addresses (DNS and the internet still work)\n"
          "  -usb     USB 3 (xHCI) controller with a USB tablet and keyboard: once the\n"
          "           guest drives them, the pointer follows the host's, no capture\n"
          "  -kbd L   the guest's keyboard layout, for typing text into it (Ctrl+Shift+V,\n"
@@ -1954,7 +1956,10 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-ide")) g_ahci = 0;
         else if (!strcmp(argv[i], "-net") && i + 1 < argc) {
             const char *m = argv[++i];
-            if (!strcmp(m, "user")) g_net = 1; else if (!strcmp(m, "none")) g_net = 0; else die("-net: user or none");
+            if (!strcmp(m, "user")) g_net = 1;
+            else if (!strcmp(m, "user,nohost")) g_net = g_net_nohost = 1;
+            else if (!strcmp(m, "none")) g_net = g_net_nohost = 0;
+            else die("-net: user, user,nohost or none");
         }
         else if (!strcmp(argv[i], "-usb")) g_usb = 1;
         else if (!strcmp(argv[i], "-kbd") && i + 1 < argc) {

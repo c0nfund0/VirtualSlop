@@ -397,6 +397,11 @@ static void test_machine_commands(void)
     g_reset = 0;
     r = cmd("reset now");
     CHECK(starts(r, "ERR") && g_reset == 0, "reset with argument");
+    r = cmd("poweroff now");
+    CHECK(starts(r, "ERR") && !g_quit && !g_poweroff, "poweroff with argument: %s", r);
+    r = cmd("poweroff");
+    CHECK(starts(r, "OK poweroff") && g_quit && g_poweroff, "poweroff: %s", r);
+    ATOM_XCHG(&g_quit, 0); ATOM_XCHG(&g_poweroff, 0);
 
     size_t n;
     r = cmd("regs");

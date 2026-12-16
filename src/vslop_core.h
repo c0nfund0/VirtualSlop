@@ -156,6 +156,9 @@ static uint32_t host_dns_server(void);                            /* the host's 
 static int      host_ping_send(uint32_t ip, const uint8_t *icmp, int n);
 static int      host_ping_recv(uint32_t *ip, uint8_t *icmp, int max);
 static int      host_ping_busy(void);
+/* -net user,nohost: 1 = ip (host byte order) is one of the host's own
+ * addresses, 0 = not, -1 = cannot tell. host_posix.h / host_win.h. */
+static int      host_addr_is_local(uint32_t ip);
 
 /* guest memory: the only code that turns guest addresses into host pointers */
 #include "guest_mem.h"
@@ -1684,6 +1687,7 @@ static void int13(Regs *r)
 #include "dev_vga.h"
 #include "dev_display.h"
 #include "dev_e1000e.h"
+#include "net_nohost.h"
 #include "net_user.h"
 #include "usb_hid.h"
 #include "dev_xhci.h"

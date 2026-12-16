@@ -110,6 +110,7 @@ With only the SDL2 runtime library installed and no root,
 | `-bios`    | Start a UEFI firmware image (OVMF) instead of the built-in BIOS; the window shows its screen, the console its serial port |
 | `-ahci`, `-ide` | Controller for the hard disk and CD: AHCI (SATA; default with `-bios`) or IDE (default otherwise) |
 | `-net user` | Intel 82574L network card with built-in NAT: the guest gets 10.0.2.15 by DHCP, reaches the internet through the host and the host itself at 10.0.2.2; no admin rights needed. Default `-net none` |
+| `-net user,nohost` | The same, but the guest cannot reach this host: 10.0.2.2 and the host's own addresses (its LAN address too) are refused; DNS (10.0.2.3), the LAN and the internet still work. For guests that must not reach control ports or `vslop_mgr.py` |
 | `-usb`     | USB 3 controller with a tablet and keyboard: once the guest has a USB driver, the pointer follows the host's without capture |
 | `-tpm FILE` | TPM 2.0 (for UEFI firmware and the OS; Windows 11 needs one). Its permanent state (keys, NV memory) is kept in FILE, created if missing. Only in builds made with libtpms (see "Licences of linked libraries") |
 | `-smp`     | Number of virtual CPUs (needs the APIC; default 1) |
@@ -208,6 +209,7 @@ From inside another vslop guest with `-net user`, use `10.0.2.2:5555`: that
 address reaches the host's 127.0.0.1. Commands (`help` lists them): `screen`
 (PNG or PPM), `text` (the text screen), `keys`, `key NAME down|up|press`,
 `mouse X Y [BUTTONS [WHEEL]]` (pixels; the USB tablet with `-usb`), `reset`,
+`poweroff` (vslop exits, as when the guest switches itself off),
 `pause`, `resume`, `regs` (CPU 0), `read GPA LEN` (hex dump of guest
 memory), `stat`, `debug FLAGS` (switch `VSLOP_DEBUG` traces on and off while
 running), `gdb` (see below), `quit`. Replies are `OK ...`, `ERR ...`, or `DATA n` followed by n
@@ -233,6 +235,68 @@ kernel debugger over serial (`bcdedit /debug on`, `bcdedit /dbgsettings
 serial debugport:1 baudrate:115200` in the guest), connect WinDbg through a
 TCP-to-named-pipe bridge; for a Linux guest, `console=ttyS0` and `nc
 127.0.0.1 5556`.
+
+### Running test instances from a guest (vslop_mgr.py)
+
+`tools/vslop_mgr.py` runs on the Windows host and starts and stops vslop
+instances there for a client inside a vslop guest: the owner's development
+VM runs in one long-lived ("stable") vslop, and from inside it an agent
+uploads new vslop builds, starts test guests with them (Windows 11, Ubuntu),
+drives them through their control ports and stops them, without ever
+restarting the stable instance. Python 3.8 or later, standard library only.
+**Not yet run on Windows** (tested on Linux, see `tests/test_mgr.sh`).
+
+On the host (PowerShell; folders are examples):
+
+    python tools\vslop_mgr.py --dir D:\vslop-mgr --port 5599 `
+        --images D:\iso --disks D:\vm-test --protect D:\vm\dev.vdi
+    vslop_mgr: listening on 127.0.0.1:5599, token 5be1...07c2, folder D:\vslop-mgr
+    .\vslop.exe -bios OVMF.fd -m 8192 -smp 4 -usb -net user -hda D:\vm\dev.vdi
+
+In the stable guest (10.0.2.2 is the host's 127.0.0.1):
+
+    export VSLOP_MGR=10.0.2.2:5599 VSLOP_MGR_TOKEN=5be1...07c2
+    python3 tools/vslop_mgrctl.py env env deploy build/vslop.exe w11 -- \
+        -bios images:OVMF.fd -m 8192 -smp 2 -usb -net user \
+        -hda disks:w11.vdi -tpm w11.tpm
+    OK started w11 pid 4242 control 127.0.0.1:50123 token 9d0e...
+    python3 tools/vslop_ctl.py 10.0.2.2:50123 9d0e... screen w11.png
+    python3 tools/vslop_mgrctl.py env env stop w11
+
+`deploy` uploads the build (stored once under its SHA256) and starts it,
+adding `-control auto`; `start NAME BUILD -- ARGS` starts a stored build
+(`latest`, or 8+ digits of its SHA256). Also `list`, `log NAME`, `kill
+NAME`, `builds`, `rmbuild`, `files` (what is in the image folders),
+`rminst NAME`. Every command and its result go to `DIR\audit.log`.
+
+What the manager enforces, and why: a guest that can reach the manager can
+run vslop builds on the host - that is its purpose - so only the stable
+development instance may reach the host at all. Every test instance runs
+with `-net user,nohost` (added to `-net user`; anything else refused), so
+it cannot reach the manager, its own control port or anyone else's, or any
+other service on the host. Further:
+
+- Only vslop's own options; every file argument must resolve (symlinks and
+  junctions followed) inside `--images` (read only), `--disks` or the
+  instance's own folder `DIR\instances\NAME` (writable: `-hda`, `-fda`,
+  `-tpm`, `-create`, `-screenshot`). Paths are absolute, relative to the
+  instance folder, or `images:REL` / `disks:REL`.
+- Nothing under `--protect` (the stable instance's disk), hard links
+  included; no file another running instance uses.
+- `-control` and `-serial tcp:` on 127.0.0.1 only; `-control` gets a random
+  token if none is given. `auto` picks a free port.
+- The manager listens on 127.0.0.1 only (`--listen ADDR:PORT` for another
+  address, with a warning), wants the token first (compared in constant
+  time; `--token`, `--token-file`, or a random one printed at start), and
+  limits lines (4 KB), uploads (64 MB, 64-bit PE files only), builds (32),
+  running instances (4) and clients (4). Uploads are checked against their
+  SHA256 and never overwrite a stored build. Processes start from an
+  argument list, never through a shell.
+- `stop` asks the instance's control port to `poweroff`, then terminates
+  it, then kills it. Instances keep running when the manager ends; a new
+  manager does not know them.
+- The traffic is not encrypted; the token travels in clear between the
+  stable guest and the host, which is the same machine.
 
 ### Debugging the guest with gdb
 
