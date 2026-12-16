@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Compare: vslop and other VMs for Windows - VirtualSlop</title>
+<meta name="description" content="An honest comparison of vslop with VirtualBox, VMware Workstation Pro, Hyper-V, QEMU with WHPX, Windows Sandbox and WSL2 on Windows with the hypervisor on: price, features, debugging and customization.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230b5d6b'/%3E%3Cpath d='M3.5 4.5l3 3.5-3 3.5M8.5 11.5h4' stroke='%23fff' stroke-width='1.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<script>(function(){try{var q=/[?&]theme=(dark|light)/.exec(location.search);var t=q?q[1]:localStorage.getItem("vslop-theme");if(t==="dark"||t==="light")document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-head">
+  <div class="shell">
+    <a class="brand" href="index.html"><b>VirtualSlop</b><span>vslop</span></a>
+    <nav class="site-nav" aria-label="Site">
+      <a href="index.html">Overview</a>
+      <a href="progress.html">Progress</a>
+      <a href="how-it-works.html">How it works</a>
+      <a href="compare.html" aria-current="page">Compare</a>
+      <a href="security.html">Security lessons</a>
+      <button class="theme-btn" id="theme-btn" type="button" hidden>dark</button>
+    </nav>
+  </div>
+</header>
+
+<div class="shell doc">
+
+  <nav class="toc" aria-label="On this page">
+    <p>On this page</p>
+    <ol>
+      <li><a href="#gap">The gap</a></li>
+      <li><a href="#measured">What was measured</a></li>
+      <li><a href="#price">Price</a></li>
+      <li><a href="#features">Features</a></li>
+      <li><a href="#debug">Debugging and control</a></li>
+      <li><a href="#custom">Customization</a></li>
+      <li><a href="#against">Why not to use it yet</a></li>
+      <li><a href="#niche">Where vslop could be best</a></li>
+      <li><a href="#sources">Sources</a></li>
+    </ol>
+  </nav>
+
+  <main id="main" class="doc-main">
+
+    <div class="pagehead">
+      <p class="eyebrow">Compare</p>
+      <h1>vslop and the other ways to run a VM on Windows</h1>
+      <p class="lede">An honest comparison with VirtualBox, VMware Workstation Pro, Hyper-V, QEMU with WHPX,
+        Windows Sandbox and WSL2, on a Windows host where the Windows hypervisor is switched on (WSL2, Docker
+        Desktop or Memory Integrity turn it on). Price comes first. Facts about other products link to their
+        sources; claims that could not be checked are marked <em>not verified</em>.</p>
+      <div class="note caution">
+        <span class="tag">Read this first</span>
+        <p>vslop is an early prototype. No human has reviewed its code, security findings are still open, and it is
+          not a safe boundary for untrusted guests (<a href="security.html">security lessons</a>). All vslop
+          numbers here are single runs by the owner on one machine. Written 2026-12-16; prices and terms of other
+          products change.</p>
+      </div>
+    </div>
+
+    <h2 id="gap">The gap</h2>
+    <p>More and more Windows machines run the Windows hypervisor all the time. Then VirtualBox cannot use the
+      CPU's virtualization directly; it runs on top of Microsoft's hypervisor (the green "turtle" icon), and
+      Oracle warns of "significant performance degradation" [1]. vslop is built on the Windows Hypervisor
+      Platform (WHP) API from the start, so there is nothing to clash with.</p>
+
+    <h2 id="measured">What was measured</h2>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Same host, hypervisor on</th><th class="num">Download</th><th class="num">Upload</th></tr></thead>
+      <tbody>
+        <tr><th>Host</th><td class="num">2.5 Gbps</td><td class="num">2.2 Gbps</td></tr>
+        <tr><th>vslop, Windows 11 guest</th><td class="num">1.1 Gbps</td><td class="num">310 Mbps</td></tr>
+        <tr><th>VirtualBox, turtle mode</th><td class="num">15 Mbps</td><td class="num">not measured</td></tr>
+      </tbody>
+    </table></div>
+    <p>fast.com, one run each. Upload is vslop's weak side (about 14% of the host) and is being worked on. The
+      <a href="index.html#h-bench">real-mode benchmark</a> gives a mixed picture: with A20 on, turtle-mode
+      VirtualBox runs plain CPU work as fast as vslop; vslop is far faster at emulated hardware (19&times; BIOS
+      text, 420&times; video memory, 35&times; floppy reads) but 20&times; slower at port I/O, because each exit
+      to vslop costs about 3&nbsp;&micro;s. Turtle mode is slow for some workloads, not for all.</p>
+
+    <h2 id="price">Price</h2>
+    <div class="tablewrap"><table>
+      <thead><tr><th></th><th>Personal</th><th>Commercial</th><th>Windows edition</th><th>Licence</th></tr></thead>
+      <tbody>
+        <tr><th>vslop</th><td>Free</td><td>Free</td><td>Any with WHP <span class="sub">Home: not verified</span></td><td>GPL-2.0+, open source</td></tr>
+        <tr><th>QEMU + WHPX</th><td>Free</td><td>Free</td><td>Any with WHP</td><td>GPL-2.0, open source</td></tr>
+        <tr><th>VMware Workstation Pro</th><td>Free</td><td>Free since March 2025 [5]</td><td>Any</td><td>Closed source; no support for free users, Broadcom account to download</td></tr>
+        <tr><th>VirtualBox</th><td>Free</td><td>Base package free; Extension Pack paid, min. 100 users, price not published [6]</td><td>Any</td><td>Base GPLv3; Extension Pack proprietary. vTPM, Secure Boot and USB 2/3 are in the free base since 7.0 [7]</td></tr>
+        <tr><th>Hyper-V Manager</th><td colspan="2">No separate charge, but needs Pro/Enterprise/Education [2]: about US$99 to upgrade from Home [4]</td><td>Pro and up</td><td>Closed source</td></tr>
+        <tr><th>Windows Sandbox</th><td colspan="2">No separate charge, but needs Pro/Enterprise/Education [3]: about US$99 from Home [4]</td><td>Pro and up</td><td>Closed source</td></tr>
+        <tr><th>WSL2 (Linux only)</th><td>Free</td><td>Free</td><td>Home included <span class="sub">not verified</span></td><td>Open source <span class="sub">not verified</span></td></tr>
+      </tbody>
+    </table></div>
+
+    <h2 id="features">Features</h2>
+    <div class="tablewrap"><table>
+      <thead><tr><th></th><th>Speed, hypervisor on</th><th>Windows 11 guest</th><th>USB</th><th>3D</th><th>Snapshots</th><th>Ease of use</th><th>Maturity</th></tr></thead>
+      <tbody>
+        <tr><th>vslop</th><td>Guest code at native speed; net as above; exits ~3&nbsp;&micro;s</td><td>TPM 2.0 yes, Secure Boot no; 23H2 installed</td><td>Emulated tablet and keyboard</td><td>No</td><td>No</td><td>Command line</td><td>Very early, one tester</td></tr>
+        <tr><th>VirtualBox 7</th><td>Often poor [1]; 15 Mbps in the owner's test</td><td>vTPM and Secure Boot [7]</td><td>USB 2/3 [7]</td><td>Basic</td><td>Yes</td><td>Easy GUI</td><td>Mature</td></tr>
+        <tr><th>VMware Workstation Pro</th><td>Slower than its native mode [10][11]; no nested virtualization</td><td>vTPM (encrypted VM) and Secure Boot [9]</td><td>Passthrough</td><td>Yes</td><td>Yes</td><td>Polished GUI</td><td>Mature</td></tr>
+        <tr><th>Hyper-V</th><td>Best: it is the hypervisor</td><td>Gen 2: vTPM and Secure Boot [12]</td><td>Limited <span class="sub">not verified</span></td><td>GPU partitioning via PowerShell <span class="sub">not verified</span></td><td>Checkpoints</td><td>Dated GUI</td><td>Mature</td></tr>
+        <tr><th>QEMU + WHPX</th><td>CPU good; legacy VGA and MMIO slow [13]</td><td>Secure Boot via OVMF; vTPM unclear on Windows</td><td>Emulated</td><td>No <span class="sub">not verified</span></td><td>Disk only; no state save with WHPX [13]</td><td>Command line, steep</td><td>Mature core, younger WHPX</td></tr>
+        <tr><th>Windows Sandbox</th><td>Fast</td><td>Throwaway copy of the host's Windows only</td><td>No</td><td>vGPU</td><td>No</td><td>One click</td><td>Mature, one instance at a time [3]</td></tr>
+        <tr><th>WSL2</th><td>Near native (Linux)</td><td>n/a</td><td>usbipd-win</td><td>GPU compute</td><td>Export only</td><td>Very easy</td><td>Mature</td></tr>
+      </tbody>
+    </table></div>
+
+    <h2 id="debug">Debugging and control</h2>
+    <div class="tablewrap"><table>
+      <thead><tr><th></th><th>Scripting and control</th><th>Debugger</th></tr></thead>
+      <tbody>
+        <tr><th>vslop</th><td>Runs today: <code>VSLOP_DEBUG</code> traces (<code>stat</code> finds Windows bug check codes with no debugger), <code>-screenshot</code>, <code>-keys</code>/<code>-expect</code> (Linux build). <strong>Being written, not yet run:</strong> a <code>-control</code> port (screen, keys, mouse, reset, registers, memory, pause), localhost only with a token</td><td>Planned, not yet run: COM1 over TCP for WinDbg, then a GDB stub</td></tr>
+        <tr><th>QEMU</th><td>QMP and HMP monitors: the reference for automation</td><td>gdbstub; serial to TCP; WHPX breakpoints since 2022 [25] <span class="sub">current state not verified</span></td></tr>
+        <tr><th>VirtualBox</th><td><code>VBoxManage</code> for everything</td><td>Built-in debugger and <code>debugvm</code> [16][17]; gdb provider in newer versions [18] <span class="sub">not verified in stable</span></td></tr>
+        <tr><th>VMware</th><td><code>vmrun</code>: screenshots, typed keys, guest commands (most need VMware Tools) [19][20]</td><td>gdb stub [21], but <strong>not in Hyper-V mode</strong> [22]; serial to pipe</td></tr>
+        <tr><th>Hyper-V</th><td>PowerShell module</td><td>COM port to named pipe for WinDbg [23]; KDNET [24]</td></tr>
+        <tr><th>Sandbox / WSL2</th><td><code>.wsb</code> file / <code>wsl.exe</code></td><td>None at VM level</td></tr>
+      </tbody>
+    </table></div>
+    <p>QEMU leads here today. If vslop's control port and GDB stub work, it would be one of two options (with
+      QEMU) offering a guest-agent-free screen, key, register and memory interface with the hypervisor on, which
+      fits automated testing. It is also new attack surface, so it stays off by default, bound to localhost,
+      behind a token.</p>
+
+    <h2 id="custom">Customization</h2>
+    <p>VMware, Hyper-V and Sandbox are closed source with a fixed device set. VirtualBox is open but large. QEMU
+      is the most configurable (CPU flags, firmware, SMBIOS, hundreds of devices) but changing its code is a big
+      job. vslop is the opposite: a small GPL C codebase where each device is a module on a port/MMIO bus,
+      CPUID and MSR handling are readable C, and any firmware can be loaded (built-in BIOS or your own OVMF).
+      One person can read it and add a device in an afternoon. That smallness is also the limit: few options,
+      no config file, a narrow device range, and every change is unreviewed code in a security boundary.</p>
+
+    <h2 id="against">Why not to use it yet</h2>
+    <ul>
+      <li><strong>Security:</strong> two reviews found 17 issues, including two guest-to-host escapes (fixed);
+        several are still open.</li>
+      <li><strong>Maturity:</strong> Windows 11 has only just installed; many WHP paths have never run; no
+        snapshots, Secure Boot, SMBIOS, 3D, audio, shared folders or GUI.</li>
+      <li><strong>The gap is largely covered already:</strong> VMware Workstation Pro is free for everyone and
+        runs on WHP with far more features; Hyper-V is free on Pro; QEMU with WHPX covers the open-source case.
+        What vslop adds is free and open for any use, a small codebase, and (in the owner's runs) far better
+        speed than VirtualBox in turtle mode.</li>
+    </ul>
+
+    <h2 id="niche">Where vslop could be best</h2>
+    <ol>
+      <li>The free, open-source VM for Windows (Home included, if WHP is available there) with the hypervisor
+        on: VirtualBox is slow there, VMware is closed and unsupported, Hyper-V needs Pro, QEMU is hard to use.</li>
+      <li>A scriptable test and debugging VM with the hypervisor on, once the control port and debugger run.</li>
+      <li>A VM you can change by reading the code; teaching and research.</li>
+    </ol>
+    <p>What it needs, in order: security hardening; reliability on more hosts with repeated measurements; exit
+      cost and network speed; SMBIOS and Secure Boot; usability (config files, snapshots, clipboard, shared
+      folders); finishing the control interfaces; a GUI last.</p>
+
+    <h2 id="sources">Sources</h2>
+    <ol>
+      <li><a href="https://docs.oracle.com/en/virtualization/virtualbox/6.0/admin/hyperv-support.html">Oracle: Using Hyper-V with VirtualBox</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/virtualization/hyper-v-on-windows/reference/hyper-v-requirements">Microsoft: Hyper-V requirements</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-overview">Microsoft: Windows Sandbox overview</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/answers/questions/4002980/upgrade-windows-11-home-to-windows-11-pro">Microsoft Q&amp;A: Home to Pro upgrade</a> (price varies by region)</li>
+      <li><a href="https://www.vmware.com/docs/desktop-hypervisor-faqs">VMware desktop hypervisor FAQ</a></li>
+      <li><a href="https://www.virtualbox.org/wiki/Licensing_FAQ">VirtualBox licensing FAQ</a></li>
+      <li><a href="https://docs.oracle.com/en/virtualization/virtualbox/7.0/relnotes/ChangeLog.html">VirtualBox 7.0 change log</a></li>
+      <li><a href="https://blogs.vmware.com/workstation/2020/05/vmware-workstation-now-supports-hyper-v-mode.html">VMware: Workstation supports Hyper-V mode</a></li>
+      <li><a href="https://knowledge.broadcom.com/external/article/315650/installing-windows-11-as-a-guest-os-on-v.html">Broadcom: Windows 11 guest on Workstation</a></li>
+      <li><a href="https://docs.vmware.com/en/VMware-Workstation-Pro/17/com.vmware.ws.using.doc/GUID-778DD0ED-6FC9-415F-B071-0CEC127BE719.html">VMware Workstation 17: Host VBS mode</a></li>
+      <li><a href="https://knowledge.broadcom.com/external/article/389469/virtualized-intelvtxept-is-not-supporte.html">Broadcom KB 389469</a></li>
+      <li><a href="https://techcommunity.microsoft.com/blog/itopstalkblog/how-to-run-a-windows-11-vm-on-hyper-v/3713948">Microsoft: Windows 11 VM on Hyper-V</a></li>
+      <li><a href="https://www.qemu.org/docs/master/system/whpx.html">QEMU: Windows Hypervisor Platform</a></li>
+      <li><a href="https://learn.microsoft.com/en-us/answers/questions/2185416/i-am-running-unbuntu-24-04-on-hyper-v-and-unable-t">Microsoft Q&amp;A: USB in a Hyper-V VM</a> (anecdotal)</li>
+      <li><a href="https://forums.whonix.org/t/proof-of-concept-whonix-on-qemu-on-windows/22606">Whonix forum: QEMU on Windows</a> (user report)</li>
+      <li><a href="https://sources.debian.org/src/virtualbox/7.1.12-dfsg-2/doc/manual/en_US/dita/topics/ts_debugger.dita">VirtualBox manual: built-in debugger</a></li>
+      <li><a href="https://docs.oracle.com/en/virtualization/virtualbox/6.0/user/vboxmanage-debugvm.html">VirtualBox: VBoxManage debugvm</a></li>
+      <li><a href="https://manpages.ubuntu.com/manpages/lunar/man1/VBoxManage.1.html">VBoxManage man page</a></li>
+      <li><a href="https://docs.vmware.com/en/VMware-Fusion/13/com.vmware.fusion.using.doc/GUID-24F54E24-EFB0-4E94-8A07-2AD791F0E497.html">VMware: vmrun examples</a></li>
+      <li><a href="https://communities.vmware.com/wbsdv95928/attachments/wbsdv95928/10021/15496/1/vix160_vmrun_command.pdf">VIX vmrun reference</a></li>
+      <li><a href="https://docs.hex-rays.com/core/debugger/concepts/remote-debugging/remote-gdb-debugger/debugging-with-vmware">Hex-Rays: VMware gdb stub</a></li>
+      <li><a href="https://communities.vmware.com/thread/639020">VMware Communities: debugStub in Hyper-V mode</a></li>
+      <li><a href="https://learn.microsoft.com/en-gb/windows-hardware/drivers/debugger/attaching-to-a-virtual-machine--kernel-mode-">Microsoft: kernel debugging a VM over COM</a></li>
+      <li><a href="https://learn.microsoft.com/en-sg/WINDOWS-HARDWARE/DRIVERS/debugger/setting-up-network-debugging-of-a-virtual-machine-host">Microsoft: KDNET for VMs</a></li>
+      <li><a href="https://qemu.googlesource.com/qemu/+/d7482ffe9756919531307330fd1c6dbec66e8c32">QEMU commit: WHPX breakpoints and stepping</a></li>
+    </ol>
+    <div class="note"><span class="tag">Not verified</span><p>Whether WHP can be enabled on Windows Home; Hyper-V GPU and USB details; QEMU's
+      TPM, USB and graphics on Windows hosts; VirtualBox 3D under the hypervisor; the Extension Pack's price;
+      WSL2 licence details.</p></div>
+
+  </main>
+</div>
+
+<footer class="site-foot">
+  <div class="shell">
+    <p>VirtualSlop / <span class="mono">vslop</span>. Status data last updated <span class="mono" data-updated>&mdash;</span>.
+      Source: <a href="https://github.com/c0nfund0/VirtualSlop">c0nfund0/VirtualSlop</a>.</p>
+    <p>Static page. No trackers, no external resources.</p>
+  </div>
+</footer>
+
+<script src="status.js"></script>
+<script src="assets/site.js"></script>
+</body>
+</html>
