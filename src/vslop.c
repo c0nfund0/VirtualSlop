@@ -131,15 +131,33 @@ static int host_seek(HostFile f, uint64_t off)
     p.QuadPart = (LONGLONG)off;
     return SetFilePointerEx(f, p, NULL, FILE_BEGIN) != 0;
 }
+/* A failed disk read or write reaches the guest only as a disk error, which
+ * guests often retry quietly; say so on the console (first 10, then every
+ * 1000th), with Windows' reason, e.g. a full host drive. */
+static void host_io_failed(const char *what, uint64_t off, uint32_t n, DWORD got)
+{
+    static unsigned count;
+    DWORD e = GetLastError();
+    if (++count > 10 && count % 1000) return;
+    char msg[256] = "";
+    if (FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, e, 0, msg, sizeof msg, NULL))
+        msg[strcspn(msg, "\r\n")] = 0;
+    fprintf(stderr, "vslop: disk %s of %u bytes at offset %llu failed (%u done): error %lu %s [%u so far]\n",
+            what, (unsigned)n, (unsigned long long)off, (unsigned)got, (unsigned long)e, msg, count);
+}
 static int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
 {
     DWORD got = 0;
-    return host_seek(f, off) && ReadFile(f, buf, n, &got, NULL) && got == n;
+    if (host_seek(f, off) && ReadFile(f, buf, n, &got, NULL) && got == n) return 1;
+    host_io_failed("read", off, n, got);
+    return 0;
 }
 static int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
 {
     DWORD got = 0;
-    return host_seek(f, off) && WriteFile(f, buf, n, &got, NULL) && got == n;
+    if (host_seek(f, off) && WriteFile(f, buf, n, &got, NULL) && got == n) return 1;
+    host_io_failed("write", off, n, got);
+    return 0;
 }
 
 static void host_close(HostFile f) { CloseHandle(f); }
