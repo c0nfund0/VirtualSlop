@@ -1012,6 +1012,13 @@ static void stat_exit(const WHV_RUN_VP_EXIT_CONTEXT *ex)
             (unsigned long long)rv[4].Reg64, (unsigned long long)rv[5].Reg64, (unsigned long long)rv[7].Reg64,
             (int)rv[6].InternalActivity.HaltSuspend);
     for (unsigned i = 0; i < sizeof stk; i += 8) { uint64_t q; memcpy(&q, stk + i, 8); fprintf(stderr, " %llX", (unsigned long long)q); }
+    /* disk activity since the last line: reads and writes, MB, failures */
+    static uint64_t p_rd, p_wr, p_rdb, p_wrb, p_fail;
+    fprintf(stderr, "\n      disk: %llu reads (%.1f MB), %llu writes (%.1f MB), %llu failed",
+            (unsigned long long)(disk_st_rd - p_rd), (double)(disk_st_rd_b - p_rdb) / 1048576.0,
+            (unsigned long long)(disk_st_wr - p_wr), (double)(disk_st_wr_b - p_wrb) / 1048576.0,
+            (unsigned long long)(disk_st_fail - p_fail));
+    p_rd = disk_st_rd; p_wr = disk_st_wr; p_rdb = disk_st_rd_b; p_wrb = disk_st_wr_b; p_fail = disk_st_fail;
     fprintf(stderr, "\n");
     /* stuck in one place for three lines: dump, once, the code before and at
      * RIP and before the return address on the stack, for disassembly */

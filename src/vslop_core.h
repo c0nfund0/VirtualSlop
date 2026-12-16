@@ -1399,7 +1399,18 @@ static void fd_geom(Disk *d)
     for (int i = 0; i < 8; i++) if (t[i].sz == bytes) k = i;
     d->cyl = t[k].c; d->heads = t[k].h; d->spt = t[k].s; d->type = t[k].t;
 }
+/* Totals for VSLOP_DEBUG=stat: is the guest still using its disks? */
+static uint64_t disk_st_rd, disk_st_wr, disk_st_rd_b, disk_st_wr_b, disk_st_fail;
+static int disk_rw_do(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr);
 static int disk_rw(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr)
+{
+    int ok = disk_rw_do(d, lba, cnt, buf, wr);
+    if (!ok) disk_st_fail++;
+    else if (wr) { disk_st_wr++; disk_st_wr_b += (uint64_t)cnt * d->ssz; }
+    else { disk_st_rd++; disk_st_rd_b += (uint64_t)cnt * d->ssz; }
+    return ok;
+}
+static int disk_rw_do(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr)
 {
     /* SECURITY.md SEC-008: lba is guest-controlled (INT 13h AH=42h/43h's
      * packet carries a 64-bit LBA) and "lba + cnt" wraps for lba near 2^64,
