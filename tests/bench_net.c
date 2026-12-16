@@ -20,9 +20,15 @@
  * The exit and interrupt counts matter most on WHP, where each costs
  * microseconds that this machine does not see.
  *
- *   build/bench_net [-mb N] [-notso] [-up|-down]       (make bench)
+ *   build/bench_net [-mb N] [-notso] [-up|-down] [-wnd BYTES] [-rate MB/s]
+ *     -notso  the guest sends 1460-byte frames instead of 64000-byte TSO packets
+ *     -wnd    the guest's receive window (scaled), for download; default 65535
+ *     -rate   the host-side peer reads (upload) or writes (download) no faster
+ *             than this, as a real link would; e.g. 262 for 2.2 Gbit/s
+ *   (make bench runs it with no options)
  */
 #define _GNU_SOURCE
+#include <sched.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -168,15 +174,34 @@ static uint16_t bn_port;
 static uint64_t bn_total;                 /* bytes to move */
 static volatile uint64_t bn_sunk;         /* upload: bytes the sink has received */
 static volatile int bn_stop;
+static double bn_rate;                    /* -rate: the peer's MB/s, as a real link's (0 = as fast as it can) */
+/* Hold the peer to bn_rate: sleep until `done` bytes are due. */
+static void pace(uint64_t t0, uint64_t done)
+{
+    if (bn_rate <= 0) return;
+    uint64_t due = t0 + (uint64_t)((double)done / (bn_rate * 1048576.0) * 1e9), now = host_ns();
+    if (due > now) { struct timespec ts = { (time_t)((due - now) / 1000000000u), (long)((due - now) % 1000000000u) }; nanosleep(&ts, NULL); }
+}
+/* The peer thread and the "vCPU" each on a core of their own, when there are
+ * cores to spare: less scheduling noise between runs. */
+static void pin(int cpu)
+{
+    cpu_set_t m;
+    CPU_ZERO(&m); CPU_SET(cpu, &m);
+    if (sysconf(_SC_NPROCESSORS_ONLN) > 2) pthread_setaffinity_np(pthread_self(), sizeof m, &m);
+}
 static void *sink_thread(void *u)
 {
     (void)u;
+    pin(2);
     int s = accept(bn_lfd, NULL, NULL);
     static uint8_t b[1 << 18];
+    uint64_t t0 = host_ns();
     for (;;) {
-        ssize_t k = recv(s, b, sizeof b, 0);
+        ssize_t k = recv(s, b, bn_rate > 0 ? 16384 : sizeof b, 0);
         if (k <= 0) break;
         bn_sunk += (uint64_t)k;
+        pace(t0, bn_sunk);
     }
     close(s);
     return NULL;
@@ -184,14 +209,17 @@ static void *sink_thread(void *u)
 static void *source_thread(void *u)
 {
     (void)u;
+    pin(2);
     int s = accept(bn_lfd, NULL, NULL);
     static uint8_t b[1 << 16];
     for (size_t i = 0; i < sizeof b; i++) b[i] = (uint8_t)(i * 7);
-    uint64_t left = bn_total;
+    uint64_t left = bn_total, t0 = host_ns();
+    size_t chunk = bn_rate > 0 ? 16384 : sizeof b;
     while (left && !bn_stop) {
-        ssize_t k = send(s, b, left < sizeof b ? (size_t)left : sizeof b, MSG_NOSIGNAL);
+        ssize_t k = send(s, b, left < chunk ? (size_t)left : chunk, MSG_NOSIGNAL);
         if (k <= 0) break;
         left -= (uint64_t)k;
+        pace(t0, bn_total - left);
     }
     shutdown(s, SHUT_WR);
     char c;
@@ -538,7 +566,8 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-up")) down = 0;
         else if (!strcmp(argv[i], "-down")) up = 0;
         else if (!strcmp(argv[i], "-wnd") && i + 1 < argc) g_my_wnd = (uint32_t)strtoul(argv[++i], NULL, 10);
-        else { fprintf(stderr, "usage: %s [-mb N] [-notso] [-up|-down] [-wnd BYTES]\n", argv[0]); return 2; }
+        else if (!strcmp(argv[i], "-rate") && i + 1 < argc) bn_rate = strtod(argv[++i], NULL);
+        else { fprintf(stderr, "usage: %s [-mb N] [-notso] [-up|-down] [-wnd BYTES] [-rate MB/s]\n", argv[0]); return 2; }
     }
     bn_total = mb << 20;
     bn_lfd = socket(AF_INET, SOCK_STREAM, 0);
@@ -547,6 +576,7 @@ int main(int argc, char **argv)
     if (bind(bn_lfd, (struct sockaddr *)&a, sizeof a) || listen(bn_lfd, 4) || getsockname(bn_lfd, (struct sockaddr *)&a, &al))
         die("listen: %s", strerror(errno));
     bn_port = ntohs(a.sin_port);
+    pin(1);
     setup();
     /* each direction on a fresh machine and connection: run them in separate processes */
     if (up && down) {
