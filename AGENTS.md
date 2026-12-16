@@ -158,6 +158,14 @@ Device status in one line each (Linux/KVM):
   grow to 256 KB. `tests/bench_net.c` (`make bench`, no hypervisor) drives
   card + NAT like a guest over loopback: upload 95 -> about 2000 MB/s, exits
   and interrupts per MB down 4x. Not yet measured in a real guest.
+  Sender thread (2026-12-17): guest -> host TCP data is copied into the
+  connection's ring on the vCPU and sent by one NAT thread
+  (`nu_sender_main()`), so the guest no longer waits in the host's send()
+  (~30 us per 16 KB on WHP); the rules for what it may touch are at the top
+  of `net_user.h` and in SECURITY.md ("The NAT's sender thread"). Inline
+  sends as before if the thread cannot start. `tests/test_net_thread.sh`
+  (in `make test`) runs it under load with ASan/UBSan and TSan. Compiled
+  for Windows, never run there.
 - USB (`-usb`): xHCI at 00:05.0 (`src/dev_xhci.h`, 1B36:000D), HID tablet and
   boot keyboard (`src/usb_hid.h`); keys go to the USB keyboard while the guest
   reads it, else PS/2. OVMF and Linux use it on KVM (`tests/test_usb.sh`).
@@ -304,6 +312,9 @@ partitions a vslop disk now, formatting and booting from it not yet tried.
 - `tests/bench_net.c` - network throughput benchmark (`make bench`): the
   e1000e and NAT driven by a simulated guest over loopback sockets; reports
   MB/s, vslop time, exits, interrupts, frames and syscalls per MB
+- `tests/test_net_thread.c` (+ `.sh`) - the NAT's sender thread under load:
+  several "vCPU" threads, real sockets, resets, full sockets, a small
+  buffer budget; every byte checked; plain, ASan+UBSan and TSan builds
 - `Makefile` - Linux-side build and `make test`
 - `build.bat` - MSVC (`cl`) or MinGW build on Windows
 - `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/QUESTIONS.md`,

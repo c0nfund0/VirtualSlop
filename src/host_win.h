@@ -2,7 +2,8 @@
 /*
  * host_win.h - control.h's host contract on Windows: blocking listening
  * sockets (Winsock), a thread, secure random bytes (BCryptGenRandom). For
- * the control port and COM1 over TCP (serial_tcp.h). Included by vslop.c,
+ * the control port and COM1 over TCP (serial_tcp.h); the thread and an
+ * event also for the NAT's sender thread (net_user.h). Included by vslop.c,
  * and by tests/test_control_net.c's Windows build (run under Wine by
  * tests/test_control_net.sh) so the same code is tested without WHP.
  * Needs <winsock2.h>, <windows.h> and <bcrypt.h> included first; link
@@ -71,6 +72,11 @@ static int host_thread(void (*fn)(void *), void *arg)
     CloseHandle(h);
     return 1;
 }
+/* An event for the NAT's sender thread (vslop_core.h's contract): an
+ * auto-reset event stays set until one wait returns because of it. */
+static void *host_event_new(void) { return CreateEventA(NULL, FALSE, FALSE, NULL); }
+static void host_event_set(void *e) { SetEvent((HANDLE)e); }
+static void host_event_wait(void *e, uint32_t ms) { WaitForSingleObject((HANDLE)e, ms); }
 static int host_random(void *p, size_t n)
 {
     return BCryptGenRandom(NULL, (PUCHAR)p, (ULONG)n, BCRYPT_USE_SYSTEM_PREFERRED_RNG) >= 0;

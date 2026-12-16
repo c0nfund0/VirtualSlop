@@ -5,24 +5,29 @@
  * driven the way a guest driver drives them, against real loopback sockets.
  *
  * Includes src/vslop_core.h with a stub platform layer (as the fuzz harness
- * does) and real non-blocking POSIX sockets. A "guest" written here sets up
+ * does), real non-blocking POSIX sockets, a real device lock and the NAT's
+ * real sender thread (src/host_posix.h). A "guest" written here sets up
  * the card's rings, runs a minimal TCP of its own over it, and either sends
  * (upload: guest -> NAT -> host socket -> a sink thread) or receives
  * (download: a source thread -> host socket -> NAT -> guest).
  *
  * What it reports per direction:
- *  - MB/s on this machine, single-threaded (the guest is simulated on the same
- *    thread, so its own work is in the wall time too)
- *  - vmm us/MB: time spent inside vslop's code (register accesses that would
- *    be VM exits, and machine_poll()), including the host socket syscalls
+ *  - MB/s on this machine (the guest is simulated on the vCPU's thread, so
+ *    its own work is in the wall time too; upload sends run on the sender)
+ *  - vmm us/MB: time the vCPU thread spends inside vslop's code (register
+ *    accesses that would be VM exits, and machine_poll()), including the
+ *    host socket syscalls made there; "host send on the vCPU" is the part
+ *    of it in send() (0 with the sender thread)
  *  - per MB: register accesses ("exits"), interrupts (MSIs), frames into the
  *    guest, frames out of the guest, host send()/recv() calls
  * The exit and interrupt counts matter most on WHP, where each costs
  * microseconds that this machine does not see.
  *
- *   build/bench_net [-mb N] [-notso] [-seg BYTES] [-up|-down] [-wnd BYTES] [-rate MB/s]
+ *   build/bench_net [-mb N] [-notso] [-seg BYTES] [-perpkt] [-up|-down] [-wnd BYTES] [-rate MB/s]
  *     -notso  the guest sends 1460-byte frames instead of 64000-byte TSO packets
  *     -seg    the largest TSO packet (default 64000; Windows 11 sends about 16384)
+ *     -perpkt upload: write TDT after every packet (and take interrupts), as
+ *             Windows 11 does, instead of once per batch
  *     -wnd    the guest's receive window (scaled), for download; default 65535
  *     -rate   the host-side peer reads (upload) or writes (download) no faster
  *             than this, as a real link would; e.g. 262 for 2.2 Gbit/s
@@ -46,8 +51,20 @@
 #include <time.h>
 #include <unistd.h>
 
-#define LOCK()   ((void)0)
-#define UNLOCK() ((void)0)
+/* a real device lock, as vslop_kvm.c has it: the NAT's sender thread takes it */
+static pthread_mutex_t bn_mtx;
+static uint64_t bn_lock_wait_ns;   /* the vCPU thread's time waiting for the lock (the sender had it) */
+static uint64_t bn_now(void);
+static int bn_on_vcpu(void);
+static void bn_lock(void)
+{
+    if (pthread_mutex_trylock(&bn_mtx) == 0) return;
+    uint64_t t0 = bn_now();
+    pthread_mutex_lock(&bn_mtx);
+    if (bn_on_vcpu()) bn_lock_wait_ns += bn_now() - t0;
+}
+#define LOCK()   bn_lock()
+#define UNLOCK() pthread_mutex_unlock(&bn_mtx)
 typedef int atom_t;
 static inline atom_t bn_xchg(volatile atom_t *p, atom_t v) { atom_t o = *p; *p = v; return o; }
 #define ATOM_XCHG(p, v) bn_xchg((p), (v))
@@ -55,6 +72,7 @@ typedef struct { uint16_t Selector; uint64_t Base; } SegReg;
 typedef int HostFile;
 
 #include "../src/vslop_core.h"
+#include "../src/host_posix.h"   /* host_thread(), host_event_*(): the NAT's sender thread */
 
 /* ------------------------------------------------------- the stub platform */
 static void die(const char *fmt, ...)
@@ -106,6 +124,8 @@ static int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size) { (void)i
 /* Real sockets, as src/vslop_kvm.c has them, with call counters. */
 static unsigned long bn_sends, bn_recvs;
 static pthread_t bn_vcpu;          /* the simulated guest's (and vCPU's) thread */
+static int bn_on_vcpu(void) { return pthread_equal(pthread_self(), bn_vcpu); }
+static uint64_t bn_now(void) { return host_ns(); }
 static uint64_t bn_vcpu_send_ns;   /* time in host send() on that thread */
 static int host_net_init(void) { return 1; }
 static intptr_t sock_nb(int s)
@@ -247,24 +267,35 @@ static unsigned long bn_exits;
 static uint64_t bn_vmm_ns;
 static int g_tso = 1;
 static uint32_t g_seg = 64000;   /* -seg: largest TSO packet the guest makes */
+static int g_perpkt;              /* -perpkt: a TDT write after each packet */
 
 static uint32_t rd(uint32_t off)
 {
     uint64_t t = host_ns();
+    LOCK();
     uint32_t v = (uint32_t)mmio_read(bar0 + off, 4);
+    UNLOCK();
     bn_vmm_ns += host_ns() - t; bn_exits++;
     return v;
 }
 static void wr(uint32_t off, uint32_t v)
 {
     uint64_t t = host_ns();
+    LOCK();
     mmio_write(bar0 + off, 4, v);
+    UNLOCK();
     bn_vmm_ns += host_ns() - t; bn_exits++;
 }
+/* Nothing to do: as a guest would halt (and its vCPU wait without the
+ * device lock), let the other threads run before polling again. */
+static void poll_vmm(void);
+static void idle_vmm(void) { poll_vmm(); sched_yield(); }
 static void poll_vmm(void)
 {
     uint64_t t = host_ns();
+    LOCK();
     machine_poll();
+    UNLOCK();
     bn_vmm_ns += host_ns() - t;
 }
 
@@ -443,8 +474,14 @@ static void setup(void)
     ram_size = RAM; ram_high = 0;
     ram = calloc(1, RAM);
     g_net = 1;
+    pthread_mutexattr_t ma;
+    pthread_mutexattr_init(&ma);
+    pthread_mutexattr_settype(&ma, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&bn_mtx, &ma);
+    LOCK();
     legacy_devices_register();
     machine_reset();
+    UNLOCK();
     PciFn *f = e1k.fn;
     f->cfg[0x04] |= 7;
     uint8_t *m = f->cfg + f->msi_cap;
@@ -500,15 +537,15 @@ static void connect_guest(void)
 static void report(const char *what, uint64_t bytes, uint64_t ns)
 {
     double mb = (double)bytes / 1048576.0;
-    printf("%-26s %8.1f MB/s  vmm %6.0f us/MB (host send on the vCPU %5.0f)  per MB: exits %6.1f  irqs %6.1f  frames in %6.1f  out %6.1f  send() %6.1f  recv() %6.1f\n",
-           what, mb / ((double)ns / 1e9), (double)bn_vmm_ns / 1e3 / mb, (double)bn_vcpu_send_ns / 1e3 / mb, bn_exits / mb, bn_msis / mb,
+    printf("%-26s %8.1f MB/s  vmm %6.0f us/MB (host send on the vCPU %5.0f, lock wait %5.0f)  per MB: exits %6.1f  irqs %6.1f  frames in %6.1f  out %6.1f  send() %6.1f  recv() %6.1f\n",
+           what, mb / ((double)ns / 1e9), (double)bn_vmm_ns / 1e3 / mb, (double)bn_vcpu_send_ns / 1e3 / mb, (double)bn_lock_wait_ns / 1e3 / mb, bn_exits / mb, bn_msis / mb,
            e1k.rx_frames / mb, e1k.tx_frames / mb, bn_sends / mb, bn_recvs / mb);
 }
 static void counters_zero(void)
 {
     int gd;
     service(&gd);   /* nothing left pending from the handshake */
-    bn_exits = 0; bn_vmm_ns = 0; bn_vcpu_send_ns = 0; bn_msis = seen_msis = 0; bn_sends = bn_recvs = 0;
+    bn_exits = 0; bn_vmm_ns = 0; bn_vcpu_send_ns = 0; bn_lock_wait_ns = 0; bn_msis = seen_msis = 0; bn_sends = bn_recvs = 0;
     e1k.rx_frames = e1k.tx_frames = 0;
 }
 
@@ -518,7 +555,7 @@ static void run_upload(void)
     pthread_create(&th, NULL, sink_thread, NULL);
     connect_guest();
     counters_zero();
-    uint64_t t0 = host_ns(), end = t0 + 60000000000ull, sent = 0;
+    uint64_t t0 = host_ns(), end = t0 + 20000000000ull, sent = 0;
     while (bn_sunk < bn_total) {
         int queued = 0, gd;
         while (sent < bn_total) {
@@ -532,10 +569,22 @@ static void run_upload(void)
             uint32_t k = send_data(n);
             if (!k) break;
             sent += k; queued = 1;
+            if (g_perpkt) { kick_tx(); queued = 0; int gd2; service(&gd2); }   /* as Windows does: TDT per packet */
         }
         if (queued) kick_tx();
-        if (!service(&gd) && !queued) poll_vmm();
-        if (host_ns() > end) die("upload stalled: %llu of %llu bytes", (unsigned long long)bn_sunk, (unsigned long long)bn_total);
+        if (!service(&gd) && !queued) idle_vmm();
+        if (host_ns() > end) {
+#ifdef NU_SEND_MAX   /* (a NAT with the sender thread) */
+            LOCK();
+            NU_FOR_TCP(c) if (c->used)
+                fprintf(stderr, "nat: rx.n %u cap %u, busy %d full %d queued %d err %d, told %u, window now %u, rcv_nxt %u, guest_fin %d\n",
+                        c->rx.n, c->rx.cap, c->sbusy, c->sblocked, c->sq.on, c->serr, c->wnd_told, nu_wnd(c), c->rcv_nxt, c->guest_fin);
+            fprintf(stderr, "sender idle %d, queue %p; guest snd_una %u snd_nxt %u wnd %u, tx free %u\n",
+                    nu.sidle, (void *)nu.sq.head, g_snd_una, g_snd_nxt, g_wnd, tx_free());
+            UNLOCK();
+#endif
+            die("upload stalled: %llu of %llu bytes", (unsigned long long)bn_sunk, (unsigned long long)bn_total);
+        }
     }
     uint64_t ns = host_ns() - t0;
     report(g_tso ? "upload (TSO)" : "upload (1460-byte frames)", bn_total, ns);
@@ -554,7 +603,7 @@ static void run_download(void)
         int gd;
         if (service(&gd)) {
             if (gd) { send_ctl(0x10); kick_tx(); }   /* one ACK per interrupt (GRO / delayed ACK) */
-        } else poll_vmm();
+        } else idle_vmm();
         if (host_ns() > end) die("download stalled: %llu of %llu bytes", (unsigned long long)g_rcvd, (unsigned long long)bn_total);
     }
     uint64_t ns = host_ns() - t0;
@@ -575,8 +624,9 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-down")) up = 0;
         else if (!strcmp(argv[i], "-wnd") && i + 1 < argc) g_my_wnd = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "-rate") && i + 1 < argc) bn_rate = strtod(argv[++i], NULL);
+        else if (!strcmp(argv[i], "-perpkt")) g_perpkt = 1;
         else if (!strcmp(argv[i], "-seg") && i + 1 < argc) { g_seg = (uint32_t)strtoul(argv[++i], NULL, 10); if (g_seg < 1460 || g_seg > 64000) g_seg = 64000; }
-        else { fprintf(stderr, "usage: %s [-mb N] [-notso] [-seg BYTES] [-up|-down] [-wnd BYTES] [-rate MB/s]\n", argv[0]); return 2; }
+        else { fprintf(stderr, "usage: %s [-mb N] [-notso] [-seg BYTES] [-perpkt] [-up|-down] [-wnd BYTES] [-rate MB/s]\n", argv[0]); return 2; }
     }
     bn_total = mb << 20;
     bn_lfd = socket(AF_INET, SOCK_STREAM, 0);
@@ -585,9 +635,9 @@ int main(int argc, char **argv)
     if (bind(bn_lfd, (struct sockaddr *)&a, sizeof a) || listen(bn_lfd, 4) || getsockname(bn_lfd, (struct sockaddr *)&a, &al))
         die("listen: %s", strerror(errno));
     bn_port = ntohs(a.sin_port);
-    pin(1);
     bn_vcpu = pthread_self();
-    setup();
+    setup();   /* before pin(): the NAT's sender thread starts here and should not share the vCPU's core */
+    pin(1);
     /* each direction on a fresh machine and connection: run them in separate processes */
     if (up && down) {
         fflush(stdout);

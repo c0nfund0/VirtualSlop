@@ -2,7 +2,8 @@
 /*
  * host_posix.h - control.h's host contract on Linux (and other POSIX
  * systems): blocking listening sockets, a thread, secure random bytes. For
- * the control port and COM1 over TCP (serial_tcp.h). Included by
+ * the control port and COM1 over TCP (serial_tcp.h); the thread and an
+ * event also for the NAT's sender thread (net_user.h). Included by
  * vslop_kvm.c, and by tests/test_control_net.c so the same code is tested
  * without a hypervisor.
  */
@@ -11,6 +12,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -79,6 +81,40 @@ static int host_thread(void (*fn)(void *), void *arg)
     if (!ok) { free(t); return 0; }
     pthread_detach(th);
     return 1;
+}
+/* An event for the NAT's sender thread (vslop_core.h's contract): a flag
+ * under a mutex, a condition variable on the monotonic clock. */
+typedef struct { pthread_mutex_t m; pthread_cond_t c; int set; } HostEvent;
+static void *host_event_new(void)
+{
+    HostEvent *e = calloc(1, sizeof *e);
+    if (!e) return NULL;
+    pthread_condattr_t a;
+    int ok = pthread_condattr_init(&a) == 0;
+    if (ok && (pthread_condattr_setclock(&a, CLOCK_MONOTONIC) != 0 || pthread_cond_init(&e->c, &a) != 0)) ok = 0;
+    if (ok && pthread_mutex_init(&e->m, NULL) != 0) { pthread_cond_destroy(&e->c); ok = 0; }
+    if (!ok) { free(e); return NULL; }
+    return e;
+}
+static void host_event_set(void *p)
+{
+    HostEvent *e = p;
+    pthread_mutex_lock(&e->m);
+    e->set = 1;
+    pthread_cond_signal(&e->c);
+    pthread_mutex_unlock(&e->m);
+}
+static void host_event_wait(void *p, uint32_t ms)
+{
+    HostEvent *e = p;
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    t.tv_sec += ms / 1000; t.tv_nsec += (long)(ms % 1000) * 1000000L;
+    if (t.tv_nsec >= 1000000000L) { t.tv_sec++; t.tv_nsec -= 1000000000L; }
+    pthread_mutex_lock(&e->m);
+    while (!e->set && pthread_cond_timedwait(&e->c, &e->m, &t) == 0) { }
+    e->set = 0;
+    pthread_mutex_unlock(&e->m);
 }
 static int host_random(void *p, size_t n)
 {

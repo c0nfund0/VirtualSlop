@@ -57,6 +57,9 @@ jobs:
       - name: Linux boot under vslop on Linux/KVM (skips without /dev/kvm or busybox-static)
         run: ./tests/test_linux_boot.sh
 
+      - name: The NAT's sender thread under load (plain, ASan+UBSan, ThreadSanitizer; no hypervisor needed)
+        run: ./tests/test_net_thread.sh
+
       - name: VirtualBox .vdi disks, checked against qemu-img
         run: ./tests/test_vdi.sh
 

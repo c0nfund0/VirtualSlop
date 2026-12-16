@@ -328,7 +328,8 @@ static uint32_t host_dns_server(void)
     return ip;
 }
 
-/* listening ports (-control, -serial tcp:): sockets, threads, randomness */
+/* listening ports (-control, -serial tcp:): sockets, threads, randomness;
+ * the NAT's sender thread and its event */
 #include "host_posix.h"
 
 /* -------------------------------------------------------------------- KVM */
@@ -1425,7 +1426,9 @@ int main(int argc, char **argv)
                 if (at && at - now < ns) ns = at - now;
                 struct timespec ts = { 0, (long)ns };
                 struct pollfd p = { STDIN_FILENO, POLLIN, 0 };
+                UNLOCK();   /* as in KVM_RUN: other threads (CPUs, the NAT's sender) may use the devices */
                 ppoll(&p, g_interactive ? 1 : 0, &ts, NULL);
+                LOCK();
             }
             break;
         case KVM_EXIT_IRQ_WINDOW_OPEN: case KVM_EXIT_INTR: break;

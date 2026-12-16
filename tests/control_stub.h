@@ -130,6 +130,9 @@ static int host_recv_wait(intptr_t s, void *p, int n, int ms) { (void)s; (void)p
 static int host_send_all(intptr_t s, const void *p, size_t n) { (void)s; (void)p; (void)n; return 0; }
 static int host_thread(void (*fn)(void *), void *arg) { (void)fn; (void)arg; return 0; }
 static int host_random(void *p, size_t n) { memset(p, 0xA5, n); return 1; }
+static void *host_event_new(void) { return NULL; }   /* the NAT sends on the CPU's thread */
+static void host_event_set(void *e) { (void)e; }
+static void host_event_wait(void *e, uint32_t ms) { (void)e; (void)ms; }
 #endif
 /* gdbstub.h's contract */
 static GdbRegs stub_gr[64];

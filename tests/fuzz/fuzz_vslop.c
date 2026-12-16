@@ -17,7 +17,10 @@
  *   IDE     PIIX IDE (ATA + ATAPI, PIO and bus-master DMA)
  *   AHCI    ICH9 AHCI (command lists, PRDTs, NCQ, ATAPI)
  *   E1000E  82574L network card, with the user-mode NAT behind it
- *   NET     the NAT alone (net_user.h): guest frames and host socket events
+ *   NET     the NAT alone (net_user.h): guest frames and host socket events,
+ *           with the sender thread's steps (take a job, send, hand it back)
+ *           interleaved with the rest as the input says (E1000E: no sender
+ *           thread, sends run inline as on a host with no thread)
  *   XHCI    xHCI controller + USB HID tablet/keyboard
  *   FWCFG   fw_cfg ports and DMA (as with -bios)
  *   TPM     TPM 2.0 CRB (with libtpms if built with VSLOP_TPM)
@@ -117,7 +120,23 @@ static int fz_nsock;
 static int host_net_init(void) { return 1; }
 static intptr_t host_tcp_connect(uint32_t ip, uint16_t port) { (void)ip; (void)port; return 100 + (fz_nsock++ & 0xFFFF); }
 static intptr_t host_udp_open(void) { return 100 + (fz_nsock++ & 0xFFFF); }
-static int host_sock_send(intptr_t s, const void *p, int n) { (void)s; (void)p; return n; }
+static int fz_send_mode;           /* 0 all, 1 part, 2 would block, 3 error */
+static uint32_t fz_send_sum;       /* the bytes the last send() saw */
+static uint32_t fz_frame_n;        /* the last frame's length (fz_frame, below) */
+static uint32_t fz_send_part;
+static int host_sock_send(intptr_t s, const void *p, int n)
+{
+    (void)s;
+    uint32_t h = 0;   /* every byte read, as send() would (ASan: still there?) */
+    for (int i = 0; i < n; i++) h = h * 31 + ((const uint8_t *)p)[i];
+    fz_send_sum = h;
+    switch (fz_send_mode) {
+    case 1: return n > 0 ? (int)(fz_send_part % (uint32_t)n) + 1 : 0;
+    case 2: return 0;
+    case 3: return -1;
+    }
+    return n;
+}
 static int fz_take(void *p, int n)
 {
     int k = (int)(fz_hrx_n - fz_hrx_at);
@@ -160,6 +179,35 @@ static int host_ping_recv(uint32_t *ip, uint8_t *icmp, int max)
     return fz_take(icmp, max);
 }
 static int host_ping_busy(void) { return 0; }
+/* The NAT's sender thread: NET pretends one started and plays its part
+ * itself (fz_job_*); E1000E has none, so sends run on the "vCPU". */
+#if defined(FZ_NET)
+static int host_thread(void (*fn)(void *), void *arg) { (void)fn; (void)arg; return 1; }
+#else
+static int host_thread(void (*fn)(void *), void *arg) { (void)fn; (void)arg; return 0; }
+#endif
+static void *host_event_new(void) { static int e; return &e; }
+static void host_event_set(void *e) { (void)e; }
+static void host_event_wait(void *e, uint32_t ms) { (void)e; (void)ms; }
+static NuJob fz_job;
+static int fz_job_held;
+static uint32_t fz_job_sum;
+static uint32_t fz_sum(const uint8_t *p, uint32_t n) { uint32_t h = 0; for (uint32_t i = 0; i < n; i++) h = h * 31 + p[i]; return h; }
+static void fz_job_take(void)
+{
+    if (fz_job_held || !(fz_job_held = nu_job_take(&fz_job))) return;
+    fz_job_sum = fz_sum(fz_job.p, fz_job.k);
+}
+/* The send happens here, after whatever ran since the take: the bytes must
+ * still be there and unchanged (nothing may write the range a job holds). */
+static void fz_job_finish(void)
+{
+    if (!fz_job_held) return;
+    fz_job_held = 0;
+    int r = nu_job_send(&fz_job);
+    if (fz_send_sum != fz_job_sum) { fprintf(stderr, "fuzz: a sender job's bytes changed under it\n"); abort(); }
+    nu_job_done(&fz_job, r, 1000);
+}
 
 /* ------------------------------------------------------------ the machine */
 #define FZ_RAM_LOW  (2u << 20)
@@ -247,6 +295,7 @@ static void fz_reset_misc(void)
     memset(&ahci.p, 0, sizeof ahci.p);
     fz_hrx_n = fz_hrx_at = 0; fz_hrx_mode = 0; fz_poll_mask = 3;
     fz_from_ip = 0x08080808u; fz_from_port = 53;
+    fz_send_mode = 0; fz_send_part = 0; fz_frame_n = 0;
     nu.ip_id = 0; nu.t_poll = 0; nu.iss_seed = 1;   /* connections: freed by net_backend_reset() */
 }
 
@@ -353,10 +402,11 @@ static void fz_extra(In *in)
     case 5: { Regs r = fz_regs; int v = u8(in) & 1 ? 0x09 : 0x74; bios_trap(&r, v); break; }
     }
 #elif defined(FZ_E1000E) || defined(FZ_NET)
-    switch (sub % 5) {
+    switch (sub % 8) {
     case 0: {   /* a frame from the guest, straight into the NAT */
         uint32_t n = u16(in) % sizeof fz_frame;
         for (uint32_t i = 0; i < n; i++) fz_frame[i] = u8(in);
+        fz_frame_n = n;
         net_backend_tx(fz_frame, n);
         if (n & 1) net_backend_flush();   /* else the next poll's */
         break; }
@@ -372,6 +422,28 @@ static void fz_extra(In *in)
         uint32_t n = u16(in) % sizeof fz_frame;
         for (uint32_t i = 0; i < n; i++) fz_frame[i] = u8(in);
         e1k_receive(fz_frame, n);
+        break; }
+    case 5: fz_job_take(); break;   /* the sender takes the next job (NET) */
+    case 6:                         /* how the host takes sends from now on; the sender's job ends */
+        fz_send_mode = u8(in) & 3; fz_send_part = u16(in);
+        fz_job_finish();
+        break;
+    case 7: {   /* the last frame again, k times, each with the TCP sequence number moved past
+                 * the one before: a bulk upload (rings that grow) from a short input */
+        uint32_t k = u8(in), n = fz_frame_n;
+        if (n < 54 || fz_frame[12] != 8 || fz_frame[13] != 0 || fz_frame[23] != 6) break;
+        uint32_t ihl = (fz_frame[14] & 15u) * 4, tl = (uint32_t)fz_frame[16] << 8 | fz_frame[17];
+        if (ihl < 20 || 14 + ihl + 20 > n || tl > n - 14 || tl < ihl + 20) break;
+        uint8_t *t = fz_frame + 14 + ihl;
+        uint32_t thl = (uint32_t)(t[12] >> 4) * 4;
+        if (thl < 20 || ihl + thl > tl) break;
+        uint32_t pay = tl - ihl - thl;
+        for (uint32_t i = 0; i < k; i++) {
+            uint32_t seq = ((uint32_t)t[4] << 24 | (uint32_t)t[5] << 16 | (uint32_t)t[6] << 8 | t[7]) + pay;
+            t[4] = (uint8_t)(seq >> 24); t[5] = (uint8_t)(seq >> 16); t[6] = (uint8_t)(seq >> 8); t[7] = (uint8_t)seq;
+            net_backend_tx(fz_frame, n);
+            if (i & 1) net_backend_flush();
+        }
         break; }
     }
 #elif defined(FZ_XHCI)
@@ -463,6 +535,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     In in = { data, size };
     uint8_t flags = u8(&in);
     fz_resets = 0;
+    fz_job_finish();   /* the last input's job, if it held one (as the thread would end it) */
     fz_machine_reset(flags & 1);
     /* guest RAM: tiled with a pattern from the input, so DMA structures at
      * any address the fuzzer guesses hold fuzzer data */
