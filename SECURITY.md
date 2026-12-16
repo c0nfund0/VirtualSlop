@@ -2,9 +2,10 @@
 
 This file is the result of a security review of vslop's own code. It is a
 list of findings, not a disclosure policy. SEC-001, SEC-002 and SEC-003 were
-fixed on 2026-12-16, before this file was published (see each finding's
-**Status** line); the rest are **open**. Whether to fix them in C or to move to Rust
-is a later decision; the section "Patterns" collects what bears on it.
+fixed on 2026-12-16, before this file was published; SEC-007 and SEC-008
+were fixed on 2026-12-17 (see each finding's **Status** line); the rest are
+**open**. Whether to fix them in C or to move to Rust is a later decision;
+the section "Patterns" collects what bears on it.
 
 ## Scope, threat model, method
 
@@ -67,15 +68,16 @@ clang 14 static analyser. No product code was changed; the review added only
 | SEC-004 | Medium | xHCI (`dev_xhci.h`) | Endless loop on an OUT endpoint ring that links to itself | review; confirmed by reproducer | open |
 | SEC-005 | Medium | AHCI (`dev_ahci.h`) | PRD table fetched twice from guest memory, unbounded second pass: OOB read past guest RAM | review; confirmed by two-thread reproducer | open |
 | SEC-006 | Low | BIOS, fw_cfg, TPM, e1000e | Device lock held across long or guest-chosen waits | review | open |
-| SEC-007 | Low | IDE bus master (`dev_ata.h`) | Shift by 32+ bits (undefined behaviour) | review; fuzzer (UBSan) | open |
-| SEC-008 | Low | disk I/O (`vslop_core.h`) | `lba + cnt` range check can wrap | review | open |
+| SEC-007 | Low | IDE bus master (`dev_ata.h`) | Shift by 32+ bits (undefined behaviour) | review; fuzzer (UBSan) | fixed |
+| SEC-008 | Low | disk I/O (`vslop_core.h`) | `lba + cnt` range check can wrap | review | fixed |
 | SEC-009 | Low | platform layers | Guest-triggerable process exit (`die()`) | review | open |
 | SEC-010 | Low | consoles | Guest output reaches the host terminal unfiltered | review | open |
 | SEC-011 | Medium | NAT (`net_user.h`) | Guest reaches the host's loopback-only services through 10.0.2.2 | review | open |
 | SEC-012 | Low | VDI parser (`disk_vdi.h`) | Header values drive huge allocations; 32-bit size wrap | review; fuzzer (out-of-memory) | open |
 | SEC-013 | Info | various | Hardening notes (emu_memory check, TPM state file writes, unchecked malloc, unlocked GUI reads) | review; gcc -fanalyzer | open |
 
-Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info.
+Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info. Fixed so far (5 of 13):
+SEC-001, SEC-002, SEC-003, SEC-007, SEC-008.
 
 ## Findings
 
@@ -287,6 +289,13 @@ Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info.
 - **Impact:** none on memory; the PRD address register takes a wrong value.
 - **Evidence:** confirmed by running: UBSan "shift exponent 32 is too large
   for 32-bit type" at `dev_ata.h:520`, found by the fuzzer in seconds.
+- **Status: fixed** (2026-12-17). Both `bm_in()` and `bm_out()` now stop
+  their byte loop at `off < 8`. Re-verified with a standalone harness
+  reproducing the exact loop (not the full fuzz toolchain, which needs
+  clang/libFuzzer not available in this environment): every `(off, sz)`
+  combination reachable from a 1-4 byte access at offsets 4-7 runs clean
+  under `-fsanitize=undefined -fno-sanitize-recover=undefined`, where the
+  unfixed loop trips "shift exponent 32 is too large" on the same inputs.
 - **Fix direction:** stop the loop at `off < 8`.
 
 ### SEC-008 - Disk range check `lba + cnt > nsec` can wrap
@@ -302,6 +311,12 @@ Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info.
 - **Guest trigger:** INT 13h extended call with LBA near 2^64.
 - **Impact:** none found beyond an error return.
 - **Evidence:** by reading only.
+- **Status: fixed** (2026-12-17). `disk_rw()`'s check is now `lba > d->nsec ||
+  cnt > d->nsec - lba`, no sum to wrap. Re-verified with a standalone harness
+  comparing old vs. fixed logic: the fixed check refuses `lba = 2^64-1, cnt =
+  1` (the old check wrongly allowed it through), while both checks still
+  agree on ordinary in-range, out-of-range and last-sector-of-the-disk cases
+  - the fix does not change any legitimate request's outcome.
 - **Fix direction:** `lba > nsec || cnt > nsec - lba`.
 
 ### SEC-009 - Guest-triggerable process exit (`die()`)

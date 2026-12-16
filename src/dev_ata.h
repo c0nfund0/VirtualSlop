@@ -517,7 +517,10 @@ static uint32_t bm_in(void *ctx, uint16_t port, int sz)
     AtaChan *c = &ata_ch[off >= 8];
     off &= 7;
     uint32_t v = 0;
-    for (int i = 0; i < sz; i++, off++) {
+    /* SECURITY.md SEC-007: off can reach 8+ for a 2/4-byte access starting at
+     * offset 6 or 7, making 8*(off-4) a shift of 32 or more - undefined
+     * behaviour on a 32-bit value. Stop at the 8-byte block boundary instead. */
+    for (int i = 0; i < sz && off < 8; i++, off++) {
         uint8_t b = off == 0 ? c->bm_cmd : off == 2 ? c->bm_status
                   : off >= 4 ? (uint8_t)(c->bm_prd >> (8 * (off - 4))) : 0;
         v |= (uint32_t)b << (8 * i);
@@ -531,7 +534,8 @@ static void bm_out(void *ctx, uint16_t port, int sz, uint32_t v)
     int off = port - base;
     AtaChan *c = &ata_ch[off >= 8];
     off &= 7;
-    for (int i = 0; i < sz; i++, off++) {
+    /* SECURITY.md SEC-007: same out-of-range shift as bm_in() above. */
+    for (int i = 0; i < sz && off < 8; i++, off++) {
         uint8_t b = (uint8_t)(v >> (8 * i));
         if (off == 0) {
             uint8_t was = c->bm_cmd;

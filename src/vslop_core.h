@@ -1411,7 +1411,11 @@ static void fd_geom(Disk *d)
 }
 static int disk_rw(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr)
 {
-    if (!d->present || lba + cnt > d->nsec || (wr && d->ro)) return 0;
+    /* SECURITY.md SEC-008: lba is guest-controlled (INT 13h AH=42h/43h's
+     * packet carries a 64-bit LBA) and "lba + cnt" wraps for lba near 2^64,
+     * same class of bug as SEC-001/SEC-002's address checks - no sum, so
+     * nothing to wrap. */
+    if (!d->present || lba > d->nsec || cnt > d->nsec - lba || (wr && d->ro)) return 0;
     uint64_t off = d->off + lba * d->ssz;
     uint32_t n = cnt * d->ssz;
     if (d->vdi) return vdi_rw(d, off, buf, n, wr);
