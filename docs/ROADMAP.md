@@ -97,12 +97,31 @@ been seen working. Each core module also has a Python model in `tests/`.
    for BIOS guests and operating systems alike (FreeDOS, Linux).
 2. i8042 keyboard controller (60h/64h). **Working:** keys arrive as scan
    codes on IRQ1, for DOS (through the BIOS's INT 09h) and Linux. Keyboard
-   and mouse answer probing commands. Not yet: mouse movement through the
-   controller (Linux has no mouse), key repeat, extended (E0) keys.
+   and mouse answer probing commands. **Correction (2026-12-17):** this line
+   used to say key repeat and extended (E0) keys were not done - both are,
+   and have been since at least the Ubuntu/Windows 11 sessions:
+   `kbd_raw()` (`src/vslop_core.h`) takes an explicit extended-key flag and
+   emits the E0 prefix byte, and Windows' `WM_KEYDOWN` handler forwards every
+   host auto-repeat event to it unconditionally (`src/vslop.c`) - repeat is
+   host-OS passthrough, not something the emulated controller needs its own
+   typematic timer for. Mouse movement through this controller specifically
+   stays out of scope **by design**, not a gap: the code's own comment says
+   so - DOS gets mouse packets through INT 15h/C2 instead, and modern guests
+   (Linux, Windows) get a mouse through USB HID (`-usb`, Stage 4 item 5)
+   instead of PS/2. Implementing PS/2 mouse movement here would duplicate
+   both of those already-working paths for no guest that needs it.
 3. CMOS/RTC (70h/71h). **Working** for Linux (sets its clock from it); no
    alarm or periodic interrupt; reports local time (QUESTIONS.md 9).
    VGA registers: the CRT controller's display start and cursor work (Linux's
-   text console scrolls with them); DAC and the rest not started.
+   text console scrolls with them). **Correction (2026-12-17):** this line
+   was stale - the DAC palette (3C7h-3C9h, `src/dev_vga.h`) is implemented
+   and used by every 8bpp framebuffer mode, 6-bit and 8-bit (`DISPI_8BIT_DAC`).
+   Not implemented, by design, not oversight (`dev_vga.h`'s own header
+   comment says so): the banked window at A0000h for the sequencer/graphics/
+   attribute controller registers beyond storing them, and 4bpp planar
+   modes - the module targets the bochs/std-VGA linear framebuffer path
+   (DISPI) that OVMF's GOP and Linux's bochs-drm actually use, not
+   byte-for-byte real VGA register semantics modern guests don't need.
 4. IDE controller with ATA disk and ATAPI CD-ROM (`src/dev_ata.h`), on PCI
    (`src/dev_pci.h`). **Working:** Linux's `ata_piix` driver finds both,
    reads and writes the disk (whole-disk checksum matches the image file),
