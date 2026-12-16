@@ -257,6 +257,8 @@ th, td { text-align: left; vertical-align: top; padding: 0.6rem 0.85rem; border-
 thead th { border-top: 0; font-family: var(--mono); font-size: 0.7rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim); font-weight: 600; background: var(--surface-2); white-space: nowrap; }
 tbody th { font-weight: 600; }
 td.nowrap, th.nowrap { white-space: nowrap; }
+td.num, th.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+td.num { font-family: var(--mono); font-size: 0.86rem; }
 td .sub { display: block; color: var(--dim); font-size: 0.86rem; margin-top: 0.2rem; }
 tr.group th { background: var(--surface-2); font-family: var(--mono); font-size: 0.72rem; letter-spacing: 0.07em; text-transform: uppercase; color: var(--text); padding-top: 0.5rem; padding-bottom: 0.5rem; }
 

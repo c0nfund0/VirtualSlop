@@ -70,6 +70,92 @@
         no kernel driver of its own.</p>
     </section>
 
+    <section class="section" aria-labelledby="h-bench">
+      <h2 id="h-bench">First benchmark: vslop against VirtualBox in &ldquo;turtle mode&rdquo;</h2>
+      <p class="prose">When the Windows hypervisor is on, VirtualBox cannot use its own hypervisor and runs on
+        top of Microsoft's instead; its status bar then shows a green turtle. That is the situation vslop is
+        meant for, so the first measurement compares the two there: same Windows machine, hypervisor enabled,
+        the same boot floppy (<code>vslbench.img</code>, source in <code>bench/</code>) in both. Each test runs
+        about two seconds and reports work per second; <strong>higher is better</strong>.</p>
+
+      <div class="note caution">
+        <span class="tag">Read this before the numbers</span>
+        <p>The benchmark is a <strong>16-bit real-mode</strong> program that talks to the hardware through the
+          PC BIOS, like DOS does. It never switches to protected mode or long mode, never turns on paging, and
+          uses no drivers of its own. Windows, Linux and every other modern operating system spend almost all
+          their time in protected/long mode, with their own drivers and no BIOS calls. These figures therefore
+          say very little about how fast Windows 11 or Ubuntu runs in either program. That has not been
+          measured yet.</p>
+      </div>
+
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Test</th><th>What it does</th><th>Unit</th><th class="num">vslop</th><th class="num">vslop, BIOS fast path</th><th class="num">VirtualBox, as booted (A20 off)</th><th class="num">VirtualBox, A20 on</th></tr></thead>
+          <tbody>
+            <tr><td class="nowrap"><code>cpu</code></td><td>integer arithmetic loop</td><td class="nowrap">k-iter/s</td><td class="num">703,632</td><td class="num">694,287</td><td class="num">3,538</td><td class="num">705,876</td></tr>
+            <tr><td class="nowrap"><code>memory</code></td><td>32 KB block copies</td><td class="nowrap">MB/s</td><td class="num">17,076</td><td class="num">17,039</td><td class="num">11,706</td><td class="num">16,569</td></tr>
+            <tr><td class="nowrap"><code>cpuid</code></td><td>CPUID instruction (exit the hypervisor answers)</td><td class="nowrap">calls/s</td><td class="num">2,310,297</td><td class="num">2,308,948</td><td class="num">5,964,863</td><td class="num">5,493,832</td></tr>
+            <tr><td class="nowrap"><code>port</code></td><td>OUT to port 80h (exit the VM program answers)</td><td class="nowrap">calls/s</td><td class="num">342,381</td><td class="num">332,135</td><td class="num">7,310,566</td><td class="num">6,674,038</td></tr>
+            <tr><td class="nowrap"><code>bios</code></td><td>INT 16h &ldquo;key waiting?&rdquo;</td><td class="nowrap">calls/s</td><td class="num">310,136</td><td class="num">10,181,718</td><td class="num">149,180</td><td class="num">6,392,138</td></tr>
+            <tr><td class="nowrap"><code>text</code></td><td>INT 10h teletype with scrolling</td><td class="nowrap">chars/s</td><td class="num">309,182</td><td class="num">301,740</td><td class="num">40,282</td><td class="num">16,511</td></tr>
+            <tr><td class="nowrap"><code>video</code></td><td>writes to text memory at B800:0</td><td class="nowrap">fills/s</td><td class="num">2,193,030</td><td class="num">2,140,591</td><td class="num">5,320</td><td class="num">5,209</td></tr>
+            <tr><td class="nowrap"><code>disk</code></td><td>INT 13h floppy track reads</td><td class="nowrap">KB/s</td><td class="num">1,253,915</td><td class="num">1,219,513</td><td class="num">68,041</td><td class="num">35,306</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="small dim">2026-12-15, one Windows machine, one run of each. The first vslop column and both
+        VirtualBox columns are benchmark version 2, run back to back; the fast-path column is the same benchmark
+        after the BIOS key poll was moved into the guest (<code>src/bios_fast.S</code>). vslop has no A20 gate,
+        so its two passes are the same thing; the as-booted pass is shown. Full tables, screenshots and method:
+        <code>bench/README.md</code>.</p>
+
+      <div class="cols">
+        <div>
+          <h3>What the numbers do tell</h3>
+          <ul>
+            <li><strong>On the same hypervisor, guest code runs at the same speed.</strong> With A20 on,
+              VirtualBox's <code>cpu</code> and <code>memory</code> results match vslop's within 3%. Neither
+              program is involved there: the CPU runs the guest natively, so there was never much to win.</li>
+            <li><strong>VirtualBox has a slow mode vslop does not.</strong> As booted (address line A20 off),
+              VirtualBox interprets every instruction in software, and plain arithmetic runs about 200 times
+              slower. That hits DOS without HIMEM, boot loaders and early boot. vslop has no A20 gate and always
+              runs natively.</li>
+            <li><strong>vslop's leaving-the-guest cost is about 3 microseconds.</strong> Every port access or
+              BIOS call that exits to vslop costs that much (the <code>port</code> row). That is vslop's weak
+              spot, and the reason the BIOS fast path exists: answering the key poll inside the guest took it
+              from 0.3 to 10.2 million calls per second.</li>
+            <li><strong>Old-style hardware paths are much faster in vslop:</strong> text output, writes to text
+              video memory and floppy reads, by 19x to 420x against VirtualBox with A20 on.</li>
+          </ul>
+        </div>
+        <div>
+          <h3>What they do not tell</h3>
+          <ul>
+            <li><strong>Nothing about protected-mode operating systems.</strong> The A20 effect, the BIOS rows
+              and the text and video rows belong to the real-mode world. Every modern OS turns A20 on, stops
+              calling the BIOS and drives the hardware itself in its first second, so the big ratios above
+              disappear for Windows and Linux guests.</li>
+            <li><strong>Nothing about the devices modern guests use:</strong> SATA/AHCI disks, the network
+              card, USB, the graphics framebuffer, interrupts through the APIC, several CPUs, or paging-heavy
+              work. Those are where real-world speed is decided, and none of them is measured here.</li>
+            <li><strong>The <code>bios</code>, <code>text</code> and <code>disk</code> rows are not like for
+              like.</strong> vslop's BIOS is C code in the host, one exit per call; VirtualBox runs a real BIOS
+              against emulated hardware. That is a shortcut vslop takes, not a better device model.</li>
+            <li><strong>VirtualBox's <code>port</code> and <code>cpuid</code> wins are suspicious.</strong>
+              At 150-180 ns each they are too fast to be real exits (vslop's hypervisor-answered CPUID takes
+              430 ns on the same machine), so VirtualBox is probably interpreting those loops. It is a
+              plausible reading, not proven.</li>
+            <li><strong>Floppy speed says nothing about hard disk speed</strong>; both read from the host's
+              file cache.</li>
+            <li><strong>One run, one machine.</strong> Differences of a few percent are noise.</li>
+          </ul>
+        </div>
+      </div>
+      <p class="prose">In short: on legacy real-mode code vslop never falls into a slow interpreter, and its
+        shortcuts make BIOS-era I/O fast. Whether vslop is faster than VirtualBox at what matters (a Windows
+        or Linux desktop) is still an open question. The next benchmark has to run inside such a guest.</p>
+    </section>
+
     <section class="section" aria-labelledby="h-what">
       <h2 id="h-what">What vslop is</h2>
       <div class="cols">
