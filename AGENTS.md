@@ -153,12 +153,18 @@ Device status in one line each (Linux/KVM):
   e1000e (`tests/test_net.sh`, needs build/test-alpine.iso; CI). Guests that
   load it crashed more often here than with QEMU's e1000e: nested-KVM noise or
   a device bug, CI will tell. Winsock side compiles, never run.
+  Speed (2026-12-16): IPv4 TCP TSO packets go to the NAT whole, one host
+  send() and one ACK per transmit batch, window scaling with buffers that
+  grow to 256 KB. `tests/bench_net.c` (`make bench`, no hypervisor) drives
+  card + NAT like a guest over loopback: upload 95 -> about 2000 MB/s, exits
+  and interrupts per MB down 4x. Not yet measured in a real guest.
 - USB (`-usb`): xHCI at 00:05.0 (`src/dev_xhci.h`, 1B36:000D), HID tablet and
   boot keyboard (`src/usb_hid.h`); keys go to the USB keyboard while the guest
   reads it, else PS/2. OVMF and Linux use it on KVM (`tests/test_usb.sh`).
 - Default RAM is 512 MB for every boot path.
 - Known gaps: with `-noapic` the new PCI devices get no interrupts (the
-  built-in BIOS does not route PIRQs); network upload is slow (about 10 MB/s).
+  built-in BIOS does not route PIRQs). Network: owner measured 1.1 Gbit/s
+  down, 310 Mbit/s up on Windows 11/WHP before the speed work above.
 - TPM 2.0 (`-tpm FILE`): CRB at FED40000h (`src/dev_tpm.h`) with libtpms
   behind it, ACPI `TPM2` + DSDT `MSFT0101`, permanent state in FILE. Only in
   builds linked with libtpms + OpenSSL 3 (then GPLv3, README.md); Linux:
@@ -264,6 +270,9 @@ partitions a vslop disk now, formatting and booting from it not yet tried.
   (`--png`)
 - `bench/` - source of `vslbench.img`, the benchmark floppy; results and
   method in `bench/README.md`, screenshots in `bench/results/`
+- `tests/bench_net.c` - network throughput benchmark (`make bench`): the
+  e1000e and NAT driven by a simulated guest over loopback sockets; reports
+  MB/s, vslop time, exits, interrupts, frames and syscalls per MB
 - `Makefile` - Linux-side build and `make test`
 - `build.bat` - MSVC (`cl`) or MinGW build on Windows
 - `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/QUESTIONS.md`,

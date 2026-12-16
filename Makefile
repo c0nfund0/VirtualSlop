@@ -91,6 +91,13 @@ test: all
 	./tests/test_control.sh
 	./tests/test_control_net.sh
 
+# Network throughput benchmark: the e1000e and the NAT driven by a simulated
+# guest over loopback sockets, no hypervisor needed (not part of `test`).
+bench: $(B)/bench_net
+	$(B)/bench_net
+$(B)/bench_net: tests/bench_net.c src/vslop_core.h $(wildcard src/dev_*.h) $(wildcard src/net_*.h) | $(B)
+	$(CC) $(CFLAGS) -Wno-unused-function -pthread -o $@ tests/bench_net.c
+
 # libFuzzer targets for the device models (needs clang; not part of `test`).
 # Run them with tests/fuzz/run.sh; see SECURITY.md.
 fuzz:
@@ -99,4 +106,4 @@ fuzz:
 clean:
 	rm -rf $(B)
 
-.PHONY: all windows test clean tpm-check fuzz
+.PHONY: all windows test clean tpm-check fuzz bench
