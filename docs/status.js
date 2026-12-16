@@ -263,18 +263,18 @@ window.VSLOP_STATUS = {
     },
     {
       id: "1", title: "Real-mode DOS with BIOS services only",
-      status: "drafted",
+      status: "in-progress",
       summary: "Boot FreeDOS from a floppy image, then a hard disk image, then a bootable ISO, using nothing but the built-in BIOS interrupt services.",
-      note: "The BIOS services this needs are written (INT 10h, 13h, 15h, 16h, 1Ah, El Torito boot, mode 13h, PS/2 mouse via INT 15h/C2) and live in the shared core, so they can be tried under Linux/KVM first. FreeDOS boots under Linux/KVM (1.3 floppy, to a working prompt) and, owner-reported, on Windows (2026-12-15). Hard disk and ISO boot have not been demonstrated anywhere. Known gaps to check on first run: the INT 16h wait loop and HLT/RIP behaviour, timer tick rate, mouse capture feel.",
+      note: "The BIOS services this needs are written (INT 10h, 13h, 15h, 16h, 1Ah, El Torito boot, mode 13h, PS/2 mouse via INT 15h/C2) and live in the shared core, so they can be tried under Linux/KVM first. FreeDOS boots under Linux/KVM (1.3 floppy, to a working prompt) and, owner-reported, on Windows (2026-12-15). ISO boot through the built-in BIOS works on Linux/KVM (Alpine, in CI); hard disk boot has not been demonstrated. Known gaps to check on first run: the INT 16h wait loop and HLT/RIP behaviour, timer tick rate, mouse capture feel.",
       items: [
-        { id: "1.floppy", title: "Boot from a floppy image", status: "in-progress",
+        { id: "1.floppy", title: "Boot from a floppy image", status: "done",
           note: "FreeDOS boots under Linux/KVM and, owner-reported, on Windows. Geometry is guessed from file size. The floppy parameter table is fixed at 1.44 MB regardless of the image." },
         { id: "1.hdd", title: "Boot from a raw hard disk image", status: "drafted",
           note: "FreeDOS FDISK now partitions a vslop disk (Linux/KVM, 2026-12-15, after a BIOS fix); formatting and booting from it not yet tried. Set aside for the Windows 11 path. INT 13h CHS plus LBA extensions (41h-48h). Synthetic geometry: 16 heads, 63 sectors, at most 1024 cylinders." },
-        { id: "1.cd", title: "Boot from an ISO (El Torito)", status: "drafted",
-          note: "No-emulation and floppy-emulation boot are written. Hard-disk-emulation boot is not supported." },
-        { id: "1.video", title: "80x25 text mode and VGA mode 13h in the window", status: "drafted",
-          note: "Other graphics modes are ignored." },
+        { id: "1.cd", title: "Boot from an ISO (El Torito)", status: "done",
+          note: "Alpine's ISO boots through the built-in BIOS to a login on Linux/KVM (`tests/test_iso_boot.sh`, CI); GRUB's menu from an ISO also shows on Windows. On Windows the full ISO boots so far went through UEFI (OVMF) instead. No-emulation and floppy-emulation boot; hard-disk-emulation boot is not supported." },
+        { id: "1.video", title: "80x25 text mode and VGA mode 13h in the window", status: "in-progress",
+          note: "Text mode works on Windows (bootdemo, FreeDOS, the benchmark). Mode 13h has not been shown. Other legacy graphics modes are ignored (UEFI guests use the std-VGA framebuffer, item 4.gpu)." },
         { id: "1.kbd", title: "Keyboard through the BIOS buffer (INT 16h)", status: "done", note: "Windows (owner, 2026-12-15/16): FreeDOS and GRUB on the built-in BIOS take typing, with the APIC on and with -noapic." },
         { id: "1.mouse", title: "PS/2 mouse through INT 15h/C2", status: "drafted",
           note: "The callback calling convention in `int74()` is unverified (see open issues)." }
@@ -290,19 +290,19 @@ window.VSLOP_STATUS = {
       id: "2", title: "Legacy device modules",
       status: "in-progress",
       summary: "Emulate the classic PC chipset as optional modules that register I/O port ranges with `bus_add_port()`.",
-      note: "Started early, on purpose. On Linux/KVM every module here works with Linux, and the PIC is the only interrupt path for every guest, DOS included. On Windows only serial output has been seen working.",
+      note: "Started early, on purpose. On Linux/KVM every module here works with Linux. On Windows the PIC, i8042, CMOS/RTC and COM1 output are in daily use by FreeDOS, Ubuntu and Windows 11 setup.",
       items: [
         { id: "2.pic", title: "PIC (8259) + PIT (8254) + port 61h", status: "done",
-          note: "Windows (owner, 2026-12-15/16): FreeDOS keyboard and timer work through the PIC with the APIC on (after three WHP fixes: LINT0 virtual wire, ExtInt after an interrupt-window exit, waking the CPU from its in-hypervisor HLT). The only interrupt path, for every guest (Linux/KVM, 2026-12-15): the built-in BIOS programs it like a PC BIOS and FreeDOS and Linux both run on it. Not yet run on Windows. Model: `tests/test_pic_pit.py`." },
+          note: "Windows (owner, 2026-12-15/16): FreeDOS keyboard and timer work through the PIC with the APIC on (after three WHP fixes: LINT0 virtual wire, ExtInt after an interrupt-window exit, waking the CPU from its in-hypervisor HLT). The only interrupt path, for every guest (Linux/KVM, 2026-12-15): the built-in BIOS programs it like a PC BIOS and FreeDOS and Linux both run on it. Model: `tests/test_pic_pit.py`." },
         { id: "2.i8042", title: "i8042 keyboard/mouse controller (ports 60h/64h)", status: "done",
-          note: "Windows (owner, 2026-12-15/16): keys reach FreeDOS, GRUB and Ubuntu through it; no doubled characters since the vCPU wake-up fix. Keys arrive as scan codes on IRQ1: DOS gets them through the BIOS's INT 09h handler, Linux directly (Linux/KVM, 2026-12-15). Keyboard and mouse answer the probing commands drivers send. No mouse movement through it yet, no extended keys. Model: `tests/test_i8042.py`." },
-        { id: "2.cmos", title: "CMOS/RTC (ports 70h/71h)", status: "drafted",
-          note: "A Linux guest sets its clock from it (Linux/KVM), two hours off because it reports local time where Linux expects UTC. 128-byte NVRAM; date and time read live from the host clock; BCD/binary and 12h/24h honoured; memory-size bytes mirror the BIOS data area. Model: `tests/test_cmos.py`." },
+          note: "Windows (owner, 2026-12-15/16): keys reach FreeDOS, GRUB and Ubuntu through it; no doubled characters since the vCPU wake-up fix. Keys arrive as scan codes on IRQ1: DOS gets them through the BIOS's INT 09h handler, Linux directly (Linux/KVM, 2026-12-15). Keyboard and mouse answer the probing commands drivers send. Extended keys arrive with their E0 prefix, and key-up events are real (Shift+F10 works in Windows setup, 2026-12-16). No mouse movement through it yet. Model: `tests/test_i8042.py`." },
+        { id: "2.cmos", title: "CMOS/RTC (ports 70h/71h)", status: "done",
+          note: "Windows (owner, 2026-12-16): Windows 11 setup runs on its periodic and update interrupts (IRQ 8), added because Windows stalled without them. A Linux guest sets its clock from it, off by the UTC offset because it reports local time where Linux expects UTC (open issue). 128-byte NVRAM; date and time read live from the host clock; BCD/binary and 12h/24h honoured; memory-size bytes mirror the BIOS data area. Model: `tests/test_cmos.py`." },
         { id: "2.vga", title: "VGA register set (CRTC cursor, 3DAh retrace, DAC ports)", status: "in-progress",
           note: "The CRT controller's display start and cursor work (Linux's text console scrolls with them), and 3DAh toggles. DAC ports and the rest not started." },
-        { id: "2.ata", title: "IDE controller on PCI: ATA hard disk and ATAPI CD (PIO and DMA)", status: "drafted",
-          note: "`src/dev_pci.h` and `src/dev_ata.h`. Linux's `ata_piix` driver finds both drives, reads and writes the disk, mounts the CD (Linux/KVM, 2026-12-15). Bus-master DMA: disk reads about 950 MB/s, writes 500 MB/s, CD 230 MB/s on KVM, checksums matching the image files (PIO alone was about 20 MB/s reads, 0.4 MB/s writes). Not run on Windows." },
-        { id: "2.uart", title: "16550 UART, COM1 (ports 3F8h-3FFh)", status: "drafted",
+        { id: "2.ata", title: "IDE controller on PCI: ATA hard disk and ATAPI CD (PIO and DMA)", status: "done",
+          note: "`src/dev_pci.h` and `src/dev_ata.h`. Linux's `ata_piix` driver finds both drives, reads and writes the disk, mounts the CD (Linux/KVM, 2026-12-15). Bus-master DMA: disk reads about 950 MB/s, writes 500 MB/s, CD 230 MB/s on KVM, checksums matching the image files (PIO alone was about 20 MB/s reads, 0.4 MB/s writes). Alpine's ISO boots from the IDE CD in CI. No guest driver has used it on Windows yet (UEFI guests use AHCI there). A guest crash through an empty drive slot (SEC-003) was fixed 2026-12-16." },
+        { id: "2.uart", title: "16550 UART, COM1 (ports 3F8h-3FFh)", status: "done",
           note: "Works both ways on Linux/KVM (2026-12-15): it is the console of a directly booted Linux kernel, with receive and transmit interrupts. Transmit also seen working on Windows (benchmark output). Receive and interrupts not yet run on Windows. Model: `tests/test_uart.py`." }
       ],
       tests: [
@@ -313,15 +313,15 @@ window.VSLOP_STATUS = {
       id: "L", title: "Linux by direct kernel boot",
       status: "in-progress",
       summary: "The shortest route to a real protected-mode operating system: load a Linux kernel directly (`-kernel`), with no BIOS, boot loader or disk, and give it a serial console.",
-      note: "Taken ahead of Stage 3 on purpose. It passes on Linux/KVM; the Windows side is written and compiles but has never run. The guest sees a deliberately tiny machine - one CPU, PIC, PIT, CMOS clock, one serial port - so its root filesystem has to be an initrd.",
+      note: "Taken ahead of Stage 3 on purpose. It passes on Linux/KVM; `-kernel` on Windows has never been run (Linux guests on Windows boot from ISOs through UEFI instead), so the stage stays open for that one check. The guest sees a deliberately tiny machine - one CPU, PIC, PIT, CMOS clock, one serial port - so its root filesystem has to be an initrd.",
       items: [
-        { id: "L.loader", title: "Kernel loader: image, initrd, command line, memory map (Linux 32-bit boot protocol)", status: "drafted",
+        { id: "L.loader", title: "Kernel loader: image, initrd, command line, memory map (Linux 32-bit boot protocol)", status: "done",
           note: "Works on Linux/KVM with Alpine's 6.6 kernel. On Windows, starting the CPU in protected mode has not run." },
-        { id: "L.irq", title: "PIC and PIT deliver real interrupts", status: "drafted",
+        { id: "L.irq", title: "PIC and PIT deliver real interrupts", status: "done",
           note: "Works on Linux/KVM: the kernel runs tickless on PIT interrupts and can time the CPU against the PIT. Not run on Windows." },
-        { id: "L.serial", title: "Serial console in both directions; the host terminal is the console", status: "drafted",
+        { id: "L.serial", title: "Serial console in both directions; the host terminal is the console", status: "done",
           note: "Works on Linux/KVM, interactively and scripted. Console input on Windows has not run." },
-        { id: "L.cpuid", title: "Hide hardware the machine lacks (local APIC, the host hypervisor's guest interface)", status: "drafted",
+        { id: "L.cpuid", title: "Hide hardware the machine lacks (local APIC, the host hypervisor's guest interface)", status: "done",
           note: "Works on Linux/KVM. The Windows version uses CPUID exits and has not run." }
       ],
       tests: [
@@ -331,42 +331,43 @@ window.VSLOP_STATUS = {
     },
     {
       id: "3", title: "Platform for protected-mode operating systems",
-      status: "not-started",
+      status: "done",
       summary: "Everything a 32-bit or 64-bit kernel expects once it stops calling the BIOS: memory-mapped I/O, the APIC interrupt architecture, and real firmware.",
-      note: "",
+      note: "Done in practice: Ubuntu and Windows 11 setup run on Windows with MMIO, the APIC and UEFI firmware (OVMF, Stage 4). SeaBIOS was the planned firmware; OVMF took its place, so that item is no longer needed.",
       items: [
         { id: "3.mmio", title: "MMIO dispatch with WinHvEmulation; `bus_add_mmio`", status: "done",
-          note: "Windows (owner, 2026-12-15/16): carries every memory-mapped device of an Ubuntu 24.04 desktop boot (AHCI, e1000e, xHCI, VGA). String I/O now goes through WinHvEmulation too. Works on Linux/KVM (2026-12-15): a Linux guest's reads and writes outside RAM reach the device bus. The Windows side uses Microsoft's instruction emulator; compiles, not run." },
+          note: "Windows (owner, 2026-12-15/16): carries every memory-mapped device of an Ubuntu 24.04 desktop boot (AHCI, e1000e, xHCI, VGA). String I/O now goes through WinHvEmulation too. Works on Linux/KVM (2026-12-15): a Linux guest's reads and writes outside RAM reach the device bus. The Windows side uses Microsoft's instruction emulator." },
         { id: "3.lapic", title: "Local APIC (WHP `LocalApicEmulationMode`)", status: "done",
-          note: "Windows (owner, 2026-12-15/16): WHP xAPIC emulation on; Ubuntu 24.04 desktop runs with it. Works on Linux/KVM (2026-12-15) with KVM's in-kernel local APIC: Linux uses the local APIC timer. The WHP side (xAPIC emulation) is written and compiles, never run." },
+          note: "Windows (owner, 2026-12-15/16): WHP xAPIC emulation on; Ubuntu 24.04 desktop runs with it. Works on Linux/KVM (2026-12-15) with KVM's in-kernel local APIC: Linux uses the local APIC timer." },
         { id: "3.ioapic", title: "I/O APIC", status: "done",
           note: "Windows (owner, 2026-12-15/16): legacy interrupts of Ubuntu 24.04 (keyboard, serial) arrive through it and WHvRequestInterrupt. `src/dev_ioapic.h`, found through an ACPI MADT (`src/dev_acpi.h`) or an MP table. On Linux/KVM every interrupt (timer, keyboard, serial, IDE) runs through it. Level-triggered inputs written, not yet used by any device." },
         { id: "3.seabios", title: "Replace the built-in BIOS with SeaBIOS", status: "not-started",
-          note: "Needs fw_cfg or enough chipset, a PCI host bridge, CMOS, PIC and PIT." }
+          note: "Probably not needed: UEFI (OVMF, item 4.ovmf) boots every modern guest tried, and the built-in BIOS covers DOS. Would matter only for legacy-BIOS-only operating systems." }
       ],
       tests: [
-        { text: "Boot a Linux live ISO to a text console", status: "not-run", note: "" },
+        { text: "Boot a Linux live ISO to a text console", status: "passed",
+          note: "Alpine's ISO through the built-in BIOS to a login and shell (Linux/KVM, CI, `tests/test_iso_boot.sh`); Ubuntu 24.04's ISO through OVMF to the desktop on Windows (owner, 2026-12-16)." },
         { text: "Boot a Windows 7/XP-era installer (if attempted)", status: "not-run", note: "" }
       ]
     },
     {
       id: "4", title: "Modern guests",
-      status: "not-started",
+      status: "in-progress",
       summary: "UEFI firmware, ACPI, a PCI bus and paravirtual devices - the platform current Linux and Windows installers assume.",
       note: "",
       items: [
         { id: "4.ovmf", title: "UEFI via an OVMF firmware image", status: "done",
-          note: "Windows (owner, 2026-12-15/16): Ubuntu 24.04.1 desktop ISO boots through OVMF to the desktop; also a VirtualBox VM's Linux disk. Works on Linux/KVM (2026-12-15): `-bios OVMF.fd`, with fw_cfg. OVMF reaches its shell, boots a CD's GRUB, and starts a Linux kernel (`-kernel` through fw_cfg). Console is serial until there is a framebuffer. Windows side written, never run." },
+          note: "Windows (owner, 2026-12-15/16): Ubuntu 24.04.1 desktop ISO boots through OVMF to the desktop; also a VirtualBox VM's Linux disk. Works on Linux/KVM (2026-12-15): `-bios OVMF.fd`, with fw_cfg. OVMF reaches its shell, boots a CD's GRUB, and starts a Linux kernel (`-kernel` through fw_cfg). Windows 11 setup boots through it too (2026-12-16)." },
         { id: "4.acpi", title: "ACPI tables", status: "done",
           note: "Windows (owner, 2026-12-15/16): OVMF installs vslop's FADT/DSDT/MADT from fw_cfg (once string I/O was fixed) and Ubuntu runs on them. FACS, FADT, DSDT (hand-assembled AML), MADT, RSDT/XSDT, RSDP; the PIIX4 power-management function with the ACPI PM timer. Linux: 'ACPI: Interpreter enabled', power-off through S5 (2026-12-15, KVM)." },
         { id: "4.pci", title: "PCI bus with configuration space", status: "done", note: "Windows (owner, 2026-12-15/16): Ubuntu finds and uses every device on it, with MSI. i440FX/PIIX3 with BARs, INTx routing and MSI for device modules (2026-12-15); KVM-tested, WHP written." },
-        { id: "4.ahci", title: "AHCI (SATA) disk and CD-ROM controller", status: "done", note: "Windows (owner, 2026-12-15/16): Ubuntu's live CD on the SATA CD-ROM, and a VirtualBox VM's .vdi disk on the SATA disk. ICH9 AHCI at 00:03.0, NCQ, MSI (2026-12-15). OVMF boots GRUB from the SATA CD (1.3 s vs 2.2 s on IDE); Linux reads both drives with matching checksums and writes the disk. Default with -bios. Windows untested." },
-        { id: "4.usb", title: "USB 3 (xHCI) with a tablet and keyboard: mouse without capture", status: "done", note: "Windows (owner, 2026-12-15/16): Ubuntu's mouse and keyboard work after the xHCI interrupt fix (unread events now interrupt when the guest re-enables interrupts). -usb (2026-12-15). OVMF reads the USB keyboard; Linux enumerates both devices and receives pointer and key events. Windows host and guest untested." },
+        { id: "4.ahci", title: "AHCI (SATA) disk and CD-ROM controller", status: "done", note: "Windows (owner, 2026-12-15/16): Ubuntu's live CD on the SATA CD-ROM, and a VirtualBox VM's .vdi disk on the SATA disk. ICH9 AHCI at 00:03.0, NCQ, MSI (2026-12-15). OVMF boots GRUB from the SATA CD (1.3 s vs 2.2 s on IDE); Linux reads both drives with matching checksums and writes the disk. Default with -bios. Windows 11 setup reads its DVD and sees its install disk on it (2026-12-16)." },
+        { id: "4.usb", title: "USB 3 (xHCI) with a tablet and keyboard: mouse without capture", status: "done", note: "Windows (owner, 2026-12-15/16): Ubuntu's mouse and keyboard work after the xHCI interrupt fix (unread events now interrupt when the guest re-enables interrupts). -usb (2026-12-15). OVMF reads the USB keyboard; Linux enumerates both devices and receives pointer and key events. Windows 11 setup uses both (2026-12-16, after an event-ring fix)." },
         { id: "4.blk", title: "virtio-blk", status: "not-started", note: "" },
         { id: "4.vdi", title: "VirtualBox .vdi disk images", status: "done",
           note: "Windows (owner, 2026-12-15/16): a Linux VM's .vdi from VirtualBox boots unchanged. Read and written in place (2026-12-15), checked against qemu-img's VDI code; a VDI floppy boots on KVM. Snapshots (differencing images) not yet." },
-        { id: "4.net", title: "Network card: Intel 82574L (e1000e) with built-in NAT", status: "done", note: "Windows (owner, 2026-12-15/16): Ubuntu loads web pages; ping to the gateway and, through IcmpSendEcho2, to internet hosts. -net user (2026-12-15): DHCP 10.0.2.15, DNS, TCP/UDP through host sockets. Linux driver: ping, DNS, HTTP downloads with matching checksums; internet downloads as fast as the host (fast.com servers). Winsock side and Windows driver untested." },
-        { id: "4.gpu", title: "Framebuffer display (bochs/std-VGA)", status: "done", note: "Windows (owner, 2026-12-15/16): Ubuntu 24.04 desktop shown in the window. PCI 00:02.0, 16 MB framebuffer mapped as guest RAM (2026-12-15). OVMF draws its logo and shell at 1280x800 on KVM (screenshot). Windows window display written, never run." },
+        { id: "4.net", title: "Network card: Intel 82574L (e1000e) with built-in NAT", status: "done", note: "Windows (owner, 2026-12-15/16): Ubuntu loads web pages; ping to the gateway and, through IcmpSendEcho2, to internet hosts. -net user (2026-12-15): DHCP 10.0.2.15, DNS, TCP/UDP through host sockets. Linux driver: ping, DNS, HTTP downloads with matching checksums; internet downloads as fast as the host (fast.com servers). Windows 11 setup has no driver for this card (Device Manager: no driver); a card Windows supports out of the box is still needed." },
+        { id: "4.gpu", title: "Framebuffer display (bochs/std-VGA)", status: "done", note: "Windows (owner, 2026-12-15/16): Ubuntu 24.04 desktop shown in the window. PCI 00:02.0, 16 MB framebuffer mapped as guest RAM (2026-12-15). OVMF draws its logo and shell at 1280x800 on KVM (screenshot). Windows 11 setup draws through the firmware's framebuffer; it has no driver for the device itself." },
         { id: "4.secureboot", title: "OVMF built with `SECURE_BOOT_ENABLE=TRUE` and the default Microsoft KEK/db variable store", status: "not-started",
           note: "So that Secure-Boot-capable firmware is there from the start instead of retrofitted for Stage 4b." }
       ],
@@ -455,9 +456,9 @@ window.VSLOP_STATUS = {
       items: [
         { id: "later.snap", title: "Snapshots", status: "not-started", note: "" },
         { id: "later.share", title: "Shared folders", status: "not-started", note: "" },
-        { id: "later.smp", title: "Multiple vCPUs", status: "drafted", note: "Windows (owner, 2026-12-15/16): every Ubuntu run used -smp 2 and works; the CPU count inside the guest was not checked yet. Moved up for Windows 11. Works on Linux/KVM (2026-12-15): `-smp N`, Linux brings up 4 CPUs and scales 3.7x on 4 parallel jobs. The WHP side is written and compiles, never run." },
+        { id: "later.smp", title: "Multiple vCPUs", status: "done", note: "Windows (owner, 2026-12-15/16): every Ubuntu run and Windows 11 setup used -smp 2 and works; the CPU count inside the guest was not checked yet. Moved up for Windows 11. Works on Linux/KVM (2026-12-15): `-smp N`, Linux brings up 4 CPUs and scales 3.7x on 4 parallel jobs." },
         { id: "later.config", title: "Configuration file", status: "not-started", note: "" },
-        { id: "later.formats", title: "Disk formats (qcow2, vhdx)", status: "not-started", note: "Only raw images today." }
+        { id: "later.formats", title: "Disk formats (qcow2, vhdx)", status: "not-started", note: "Raw images and VirtualBox .vdi work today (item 4.vdi); qcow2 and vhdx not started." }
       ],
       tests: []
     }
@@ -496,11 +497,11 @@ window.VSLOP_STATUS = {
       status: "open", source: "QUESTIONS.md 3",
       note: "The packet is pushed on the guest stack and the registers are left alone. Whether real INT 15h/AX=C207h handlers expect that is unverified. Not exercised by `bootdemo.img`." },
     { title: "Stage 2 code is accumulating ahead of Stage 0",
-      status: "open", source: "QUESTIONS.md 2",
-      note: "A deliberate choice. The cost: when Stage 0 is finally run on Windows there may be several interacting bugs to untangle at once. The modules only claim previously unused ports, to limit that." },
+      status: "resolved", source: "QUESTIONS.md 2",
+      note: "Settled: Stage 0 runs on Windows (2026-12-15), and the Stage 2 modules are in use there. Original note: a deliberate choice. The cost: when Stage 0 is finally run on Windows there may be several interacting bugs to untangle at once. The modules only claim previously unused ports, to limit that." },
     { title: "Does the hosted CI runner's SDK include `WinHvPlatform.h`?",
-      status: "open", source: "QUESTIONS.md 4",
-      note: "Expected, not confirmed here. If the Windows build fails on a missing header rather than a code error, that is the answer." },
+      status: "resolved", source: "QUESTIONS.md 4",
+      note: "Yes: the Windows workflow compiles `src/vslop.c` with MSVC against it and uploads the resulting vslop.exe." },
     { title: "Floppy parameter table is fixed at 1.44 MB",
       status: "open", source: "ARCHITECTURE.md",
       note: "Low priority. Affects only code that reads the table directly for 360K/720K/2.88M images instead of trusting INT 13h AH=08h." }
