@@ -23,6 +23,7 @@
 #include <windows.h>
 #include <winioctl.h>
 #include <mmsystem.h>   /* timeBeginPeriod; excluded by WIN32_LEAN_AND_MEAN */
+#include <bcrypt.h>     /* BCryptGenRandom: the control port's token */
 #include <WinHvPlatform.h>
 #include <WinHvEmulation.h>
 #ifdef _MSC_VER
@@ -33,6 +34,7 @@
 #pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "iphlpapi.lib")
+#pragma comment(lib, "bcrypt.lib")
 #endif
 
 /* ------------------------------------------- what vslop_core.h asks for */
@@ -45,6 +47,8 @@ typedef WHV_X64_SEGMENT_REGISTER SegReg;
 typedef HANDLE HostFile;
 
 #include "vslop_core.h"
+#include "control.h"
+#include "serial_tcp.h"
 
 static HANDLE g_evt;
 static WHV_PARTITION_HANDLE g_part;
@@ -327,6 +331,9 @@ static uint32_t host_dns_server(void)
     return ip;
 }
 
+/* listening ports (-control, -serial tcp:): sockets, threads, randomness */
+#include "host_win.h"
+
 /* ------------------------------------------------------------- registers */
 static const WHV_REGISTER_NAME RN[14] = {
     WHvX64RegisterRax, WHvX64RegisterRcx, WHvX64RegisterRdx, WHvX64RegisterRbx,
@@ -368,16 +375,11 @@ static void regs_set(const struct Regs *r)
  * knows the local APIC's state - has said an external interrupt can go in. */
 static int win_ready;
 /* set VSLOP_DEBUG=intr to log the first few hundred injection decisions */
-static int intr_dbg = -1;
+static int intr_dbg, intr_seen;
 static int intr_left = 400;   /* lines still to log; each keyboard interrupt adds 300 */
 static int intr_log(void)
 {
-    if (intr_dbg < 0) {
-        const char *e = getenv("VSLOP_DEBUG");
-        intr_dbg = e && strstr(e, "intr");
-        if (intr_dbg) setvbuf(stderr, NULL, _IONBF, 0);   /* nothing lost if the program is closed or hangs */
-    }
-    return intr_dbg && intr_left > 0 && intr_left--;
+    return debug_on("intr", &intr_seen, &intr_dbg) && intr_left > 0 && intr_left--;
 }
 static int hv_intr_ready(void)
 {
@@ -912,6 +914,8 @@ static DWORD WINAPI ap_thread(LPVOID arg)
     ApCpu *a = &aps[vp];
     WHV_RUN_VP_EXIT_CONTEXT ex;
     while (!a->stop && !g_quit) {
+        ctl_ap_point((int)vp, &a->stop);   /* control port: paused */
+        if (a->stop || g_quit) break;
         HRESULT hr = WHvRunVirtualProcessor(g_part, vp, &ex, sizeof ex);
         if (FAILED(hr)) die("WHvRunVirtualProcessor (CPU %u) failed: 0x%08lX", vp, (unsigned long)hr);
         if (ex.ExitReason == WHvRunVpExitReasonCanceled) continue;
@@ -961,8 +965,11 @@ static void ap_stop(int i)
 /* VSLOP_DEBUG=stat: every 2 s, where CPU 0 is and what it has been doing
  * (exits by kind since the last line, the PIC's state, the bytes at RIP) -
  * for finding where a guest hangs. */
-static int stat_dbg = -1;
-static struct { unsigned io, mmio, cpuid, halt, win, cancel, eoi, other; unsigned port; uint64_t gpa; } st_n;
+static int stat_dbg, stat_seen;
+/* exits by kind: since the last stat line (st_n), and since the last time
+ * the control port's "stat" asked (st_c) */
+typedef struct { unsigned io, mmio, cpuid, halt, win, cancel, eoi, other; unsigned port; uint64_t gpa; } StatCount;
+static StatCount st_n, st_c;
 /* guest virtual address -> bytes, through CPU 0's page tables; zeros if unmapped */
 static void stat_read(uint64_t lin, uint8_t *b, unsigned n)
 {
@@ -978,22 +985,18 @@ static void stat_read(uint64_t lin, uint8_t *b, unsigned n)
 }
 static void stat_exit(const WHV_RUN_VP_EXIT_CONTEXT *ex)
 {
-    if (stat_dbg < 0) {
-        const char *e = getenv("VSLOP_DEBUG");
-        stat_dbg = e && strstr(e, "stat");
-        if (stat_dbg) setvbuf(stderr, NULL, _IONBF, 0);
-    }
-    if (!stat_dbg) return;
-    switch (ex->ExitReason) {
-    case WHvRunVpExitReasonX64IoPortAccess: st_n.io++; st_n.port = ex->IoPortAccess.PortNumber; break;
-    case WHvRunVpExitReasonMemoryAccess: st_n.mmio++; st_n.gpa = ex->MemoryAccess.Gpa; break;
-    case WHvRunVpExitReasonX64Cpuid: st_n.cpuid++; break;
-    case WHvRunVpExitReasonX64Halt: st_n.halt++; break;
-    case WHvRunVpExitReasonX64InterruptWindow: st_n.win++; break;
-    case WHvRunVpExitReasonCanceled: st_n.cancel++; break;
-    case WHvRunVpExitReasonX64ApicEoi: st_n.eoi++; break;
-    default: st_n.other++; break;
-    }
+    for (StatCount *c = &st_n; c; c = c == &st_n ? &st_c : NULL)
+        switch (ex->ExitReason) {
+        case WHvRunVpExitReasonX64IoPortAccess: c->io++; c->port = ex->IoPortAccess.PortNumber; break;
+        case WHvRunVpExitReasonMemoryAccess: c->mmio++; c->gpa = ex->MemoryAccess.Gpa; break;
+        case WHvRunVpExitReasonX64Cpuid: c->cpuid++; break;
+        case WHvRunVpExitReasonX64Halt: c->halt++; break;
+        case WHvRunVpExitReasonX64InterruptWindow: c->win++; break;
+        case WHvRunVpExitReasonCanceled: c->cancel++; break;
+        case WHvRunVpExitReasonX64ApicEoi: c->eoi++; break;
+        default: c->other++; break;
+        }
+    if (!debug_on("stat", &stat_seen, &stat_dbg)) return;
     static uint64_t last;
     uint64_t now = host_ns();
     if (now - last < 2000000000ULL) return;
@@ -1115,12 +1118,67 @@ static void stat_exit(const WHV_RUN_VP_EXIT_CONTEXT *ex)
     memset(&st_n, 0, sizeof st_n);
 }
 
+/* ------------------------------------------- control port (control.h) */
+static int ctl_plat_regs(CtlRegs *r)
+{
+    static const WHV_REGISTER_NAME nm[29] = {
+        WHvX64RegisterRax, WHvX64RegisterRcx, WHvX64RegisterRdx, WHvX64RegisterRbx,
+        WHvX64RegisterRsp, WHvX64RegisterRbp, WHvX64RegisterRsi, WHvX64RegisterRdi,
+        WHvX64RegisterR8, WHvX64RegisterR9, WHvX64RegisterR10, WHvX64RegisterR11,
+        WHvX64RegisterR12, WHvX64RegisterR13, WHvX64RegisterR14, WHvX64RegisterR15,
+        WHvX64RegisterRip, WHvX64RegisterRflags, WHvX64RegisterCr0, WHvX64RegisterCr2,
+        WHvX64RegisterCr3, WHvX64RegisterCr4, WHvX64RegisterEfer,
+        WHvX64RegisterCs, WHvX64RegisterSs, WHvX64RegisterDs, WHvX64RegisterEs,
+        WHvX64RegisterFs, WHvX64RegisterGs };
+    WHV_REGISTER_VALUE v[29];
+    memset(v, 0, sizeof v);
+    if (!g_part || FAILED(WHvGetVirtualProcessorRegisters(g_part, 0, nm, 29, v))) return 0;
+    for (int i = 0; i < 16; i++) r->gpr[i] = v[i].Reg64;
+    r->rip = v[16].Reg64; r->rflags = v[17].Reg64; r->cr0 = v[18].Reg64; r->cr2 = v[19].Reg64;
+    r->cr3 = v[20].Reg64; r->cr4 = v[21].Reg64; r->efer = v[22].Reg64;
+    for (int i = 0; i < 6; i++) { r->sel[i] = v[23 + i].Segment.Selector; r->base[i] = v[23 + i].Segment.Base; }
+    return 1;
+}
+/* What VSLOP_DEBUG=stat prints, on request: CPU 0's place, its exits by
+ * kind since the last request, the code at RIP. */
+static void ctl_plat_stat(CtlOut *o)
+{
+    CtlRegs r;
+    if (!ctl_plat_regs(&r)) { co_printf(o, "cpu 0: cannot read its registers\n"); return; }
+    WHV_REGISTER_NAME an = WHvRegisterInternalActivityState;
+    WHV_REGISTER_VALUE av;
+    memset(&av, 0, sizeof av);
+    WHvGetVirtualProcessorRegisters(g_part, 0, &an, 1, &av);
+    uint8_t code[12];
+    stat_read(r.base[0] + r.rip, code, sizeof code);
+    co_printf(o, "cpu 0: rip %04X:%llX if=%d halted %d | code", r.sel[0], (unsigned long long)r.rip,
+              (int)((r.rflags >> 9) & 1), (int)av.InternalActivity.HaltSuspend);
+    for (unsigned i = 0; i < sizeof code; i++) co_printf(o, " %02X", code[i]);
+    co_printf(o, "\n      rax %llX rcx %llX rdx %llX rsp %llX cr0 %llX cr3 %llX\n",
+              (unsigned long long)r.gpr[0], (unsigned long long)r.gpr[1], (unsigned long long)r.gpr[2],
+              (unsigned long long)r.gpr[4], (unsigned long long)r.cr0, (unsigned long long)r.cr3);
+    co_printf(o, "      exits since the last stat: io %u (port %X) mmio %u (%llX) cpuid %u halt %u window %u cancel %u eoi %u other %u\n",
+              st_c.io, st_c.port, st_c.mmio, (unsigned long long)st_c.gpa, st_c.cpuid, st_c.halt, st_c.win, st_c.cancel,
+              st_c.eoi, st_c.other);
+    memset(&st_c, 0, sizeof st_c);
+}
+static void ctl_plat_kick(int all)
+{
+    kick();
+    if (!all) return;
+    LOCK();   /* the partition exists as long as this is held */
+    for (int i = 1; i < g_ncpu && g_part; i++) WHvCancelRunVirtualProcessor(g_part, (UINT32)i, 0);
+    UNLOCK();
+}
+
 static DWORD WINAPI vcpu_thread(LPVOID unused)
 {
     (void)unused;
     static WHV_RUN_VP_EXIT_CONTEXT ex;
     LOCK();   /* held except while the guest runs, so other CPUs' threads can use the devices */
     while (!g_quit) {
+        ctl_cpu0_point(NULL);   /* control port: requests; stay here while paused */
+        if (g_quit) break;
         if (InterlockedExchange(&g_reset, 0)) machine_reset();
         machine_poll();
         inject();
@@ -1560,6 +1618,11 @@ static void usage(void)
          "           guest drives them, the pointer follows the host's, no capture\n"
          "  -tpm F   TPM 2.0 (CRB interface, for UEFI and the OS); its permanent state\n"
          "           (keys, NV memory) is kept in file F, created if missing\n"
+         "  -control [ADDR:]PORT[,token=SECRET]  control port: another program types, clicks,\n"
+         "           takes screenshots, reads registers and memory (tools\\vslop_ctl.py);\n"
+         "           127.0.0.1 unless ADDR given; a random token is printed if none is given.\n"
+         "           Full control of this machine: see README.md\n"
+         "  -serial tcp:[ADDR:]PORT  COM1 on a TCP port (one client) instead of this console\n"
          "  F11 = reset, F12 = release mouse, click window = capture mouse");
 }
 
@@ -1573,6 +1636,7 @@ static void serial_tx(uint8_t c)
  * thread in place of the window's message loop. */
 static void serial_console(void)
 {
+    if (stcp.on) for (;;) Sleep(1000);   /* -serial tcp: COM1 is the socket's; Ctrl-C ends vslop */
     if (GetConsoleMode(con_out, &con_out_mode)) {
         con_out_saved = 1;   /* let the guest's terminal escape sequences work */
         SetConsoleMode(con_out, con_out_mode | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
@@ -1644,6 +1708,13 @@ int main(int argc, char **argv)
         }
         else if (!strcmp(argv[i], "-usb")) g_usb = 1;
         else if (!strcmp(argv[i], "-tpm") && i + 1 < argc) g_tpm_path = argv[++i];
+        else if (!strcmp(argv[i], "-control") && i + 1 < argc) {
+            char err[200];
+            if (!ctl_parse_opt(argv[++i], err, sizeof err)) die("%s", err);
+        }
+        else if (!strcmp(argv[i], "-serial") && i + 1 < argc) {
+            if (!stcp_parse_opt(argv[++i])) die("-serial: expected tcp:[ADDR:]PORT");
+        }
         else if (!strcmp(argv[i], "-smp") && i + 1 < argc) {
             g_ncpu = atoi(argv[++i]);
             if (g_ncpu < 1 || g_ncpu > 64) die("-smp must be between 1 and 64");
@@ -1686,6 +1757,8 @@ int main(int argc, char **argv)
     debugcon_register();   /* optional modules register themselves here */
     legacy_devices_register();
     cp_init();
+    ctl_start();    /* -control */
+    stcp_start();   /* -serial tcp: (after -kernel/-bios pointed COM1 at the console) */
 
     if (g_serial && !bios) {   /* -kernel alone: no window */
         machine_reset();

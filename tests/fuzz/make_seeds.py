@@ -546,10 +546,30 @@ def repros():
     return out
 
 
+def seeds_control():
+    """The control port (fuzz_control.c): u8 flags, then what a client sends.
+    flags: bit 0 -usb, 1 the guest reads keys, 2 CPU 0 does not answer,
+    3 two CPUs, 4 framebuffer on, 5 already authenticated, 6-7 chunk size."""
+    tok = b"fuzz-token-1234\n"
+    every = (b"help\ntext\nscreen\nscreen ppm\nkeys ab\\r\\x41\\e\nkey shift down\nkey f10\nkey shift up\n"
+             b"mouse 10 20 1 -1\nreset\npause\nstat\nregs\nresume\nread b8000 64\nread 0x1000 0x10\n"
+             b"debug stat,keys\ndebug\ndebug off\ngdb\nquit\n")
+    return {
+        "auth-all": bytes([0x02]) + tok + every,
+        "authed-all-usb-fb": bytes([0x3B]) + every,
+        "bytewise": bytes([0x62]) + tok + b"keys hello\\r\nkey ctrl down\nkey c\nkey ctrl up\n",
+        "wrong-token": bytes([0x00]) + b"nope\nhelp\n",
+        "long-line": bytes([0x20]) + b"keys " + b"x" * 5000 + b"\nhelp\n",
+        "stuck-cpu": bytes([0x2C]) + b"regs\nstat\npause\nresume\n",
+        "options": bytes([0xFF]) + b"10.0.2.2:5555,token=abcdefgh\n",
+    }
+
+
 def main():
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "corpus")
     sets = dict(legacy=seeds_legacy, ide=seeds_ide, ahci=seeds_ahci, e1000e=seeds_e1000e, net=seeds_net,
-                xhci=seeds_xhci, fwcfg=seeds_fwcfg, tpm=seeds_tpm, bios=seeds_bios, vdi=seeds_vdi)
+                xhci=seeds_xhci, fwcfg=seeds_fwcfg, tpm=seeds_tpm, bios=seeds_bios, vdi=seeds_vdi,
+                control=seeds_control)
     if sys.argv[1:] == ["repro"]:
         d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "repro")
         os.makedirs(d, exist_ok=True)

@@ -65,13 +65,8 @@ static struct {
  * driver disagrees with the device model */
 static int ahci_dbg(void)
 {
-    static int on = -1, left = 200000;   /* enough for a whole Windows setup */
-    if (on < 0) {
-        const char *e = getenv("VSLOP_DEBUG");
-        on = e && strstr(e, "ahci");
-        if (on) setvbuf(stderr, NULL, _IONBF, 0);
-    }
-    return on && left > 0 && left--;
+    static int seen, on, left = 200000;   /* enough for a whole Windows setup */
+    return debug_on("ahci", &seen, &on) && left > 0 && left--;
 }
 
 static uint8_t *ahci_buffer(uint64_t n)

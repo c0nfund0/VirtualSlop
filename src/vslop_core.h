@@ -63,6 +63,30 @@ static void ram_set_mb(uint64_t mb)
 #define MAYBE_UNUSED
 #endif
 
+/* VSLOP_DEBUG: names of the traces to switch on ("stat,keys"). Read from the
+ * environment once at start (debug_load()); the control port (control.h) can
+ * replace it while the machine runs, and bumps dbg_gen so that each trace's
+ * debug_on() looks at it again. g_debug[127] is never written: the string
+ * always ends inside the array, even while being replaced. */
+static char g_debug[128];
+static volatile int dbg_gen = 1;
+static void debug_load(void)
+{
+    const char *e = getenv("VSLOP_DEBUG");
+    if (e) snprintf(g_debug, sizeof g_debug - 1, "%s", e);
+}
+/* Is trace `name` on? `seen` and `on` are the caller's own statics. */
+static int debug_on(const char *name, int *seen, int *on)
+{
+    if (*seen != dbg_gen) {
+        *seen = dbg_gen;
+        *on = strstr(g_debug, name) != NULL;
+        static int unbuffered;
+        if (*on && !unbuffered++) setvbuf(stderr, NULL, _IONBF, 0);   /* nothing lost if vslop hangs or is closed */
+    }
+    return *on;
+}
+
 /* ------------------------------------------------------ platform contract */
 typedef struct { int year, month, day, dow, hour, min, sec; } HostTime;  /* dow: 0 = Sunday */
 struct Regs;
@@ -880,16 +904,30 @@ static void i8042_register(void)
  * so drivers identify a 16550A, loopback mode reflects MCR into MSR because
  * drivers probe with it, and outside loopback MSR reports carrier, DSR and
  * CTS so the far end always looks connected. Baud rate divisor and line
- * format are stored and read back but mean nothing. */
+ * format are stored and read back but mean nothing.
+ * A transmit sink that can fill up (serial_tcp.h, -serial tcp:) sets
+ * com1_tx_room: while it returns 0 the transmitter reads as busy (LSR THRE
+ * and TEMT clear), so a driver waits as on a slow line, and the sink calls
+ * com1_tx_resume() once it has room, which raises the transmitter-empty
+ * interrupt the guest was owed. */
 typedef struct {
     uint8_t ier, lcr, mcr, scr, dll, dlm, fcr;
     int thr_ipending;          /* "transmitter empty" interrupt condition not yet seen by the guest */
+    int tx_held;               /* ... owed, but the sink is full: raised by com1_tx_resume() */
     uint8_t rx[1024];          /* bytes from the host waiting to be read */
     unsigned rx_r, rx_w;       /* free-running; index is % sizeof rx */
 } Uart;
 static Uart com1;
 static void com1_tx_stderr(uint8_t c) { fputc(c, stderr); }
 static void (*com1_tx)(uint8_t) = com1_tx_stderr;
+static int (*com1_tx_room)(void);  /* NULL: the sink always has room */
+static int com1_thre(void) { return !com1_tx_room || com1_tx_room(); }
+/* The transmitter is empty: interrupt now if the sink has room, else later. */
+static void com1_thr_empty(void)
+{
+    if (com1_thre()) com1.thr_ipending = 1;
+    else com1.tx_held = 1;
+}
 
 /* Host -> guest. May be called from any thread; the interrupt follows at the
  * vCPU loop's next machine_poll(). Returns 0 if the buffer is full. */
@@ -903,6 +941,15 @@ static int com1_push(uint8_t c)
     return ok;
 }
 static int com1_rx_ready(void) { LOCK(); int n = com1.rx_w != com1.rx_r; UNLOCK(); return n; }
+/* The sink has room again (any thread). */
+MAYBE_UNUSED static void com1_tx_resume(void)
+{
+    LOCK();
+    int was = com1.tx_held;
+    if (was) { com1.tx_held = 0; com1.thr_ipending = 1; }
+    UNLOCK();
+    if (was) kick();
+}
 static uint8_t com_iir(void)
 {
     if ((com1.ier & 1) && com1_rx_ready()) return 0x04;
@@ -932,7 +979,7 @@ static uint32_t com_in(void *ctx, uint16_t port, int sz)
         return (uint8_t)(v | ((com1.fcr & 1) ? 0xC0 : 0)); }
     case 3: return com1.lcr;
     case 4: return com1.mcr;
-    case 5: return (uint8_t)(0x60 | (com1_rx_ready() ? 1 : 0));   /* THRE+TEMT always, DR when data waits */
+    case 5: return (uint8_t)((com1_thre() ? 0x60 : 0) | (com1_rx_ready() ? 1 : 0));   /* THRE+TEMT, DR when data waits */
     case 6:
         if (com1.mcr & 0x10)   /* loopback: DTR->DSR, RTS->CTS, OUT1->RI, OUT2->DCD */
             return (uint8_t)(((com1.mcr & 0x0C) << 4) | ((com1.mcr & 0x02) << 3) | ((com1.mcr & 0x01) << 5));
@@ -949,12 +996,12 @@ static void com_out(void *ctx, uint16_t port, int sz, uint32_t v)
     case 0:
         if (com1.lcr & 0x80) { com1.dll = val; return; }
         if (!(com1.mcr & 0x10)) com1_tx(val);
-        com1.thr_ipending = 1;    /* sent at once, so the transmitter is empty again */
+        com1_thr_empty();         /* sent at once, so the transmitter is empty again */
         com_irq();
         return;
     case 1:
         if (com1.lcr & 0x80) { com1.dlm = val; return; }
-        if ((val & 2) && !(com1.ier & 2)) com1.thr_ipending = 1;  /* enabling it while empty raises it */
+        if ((val & 2) && !(com1.ier & 2)) com1_thr_empty();  /* enabling it while empty raises it */
         com1.ier = val & 0x0F;
         com_irq();
         return;
@@ -991,6 +1038,7 @@ static void tpm_register(void);    /* dev_tpm.h, with -tpm */
 static int g_usb;                  /* -usb: xHCI controller with a USB tablet and keyboard */
 static void legacy_devices_register(void)
 {
+    debug_load();
     pic_register(&pic_m, 0x20);
     pic_register(&pic_s, 0xA0);
     pit_init();

@@ -39,7 +39,8 @@ all: $(B)/vslop $(B)/vslbench.img $(B)/bootdemo.img windows
 $(B):
 	mkdir -p $(B)
 
-$(B)/vslop: src/vslop_kvm.c src/vslop_core.h $(wildcard src/dev_*.h) $(wildcard src/net_*.h) $(TPM_A) | $(B)
+SRC_H  := src/vslop_core.h $(wildcard src/*.h)
+$(B)/vslop: src/vslop_kvm.c $(SRC_H) $(TPM_A) | $(B)
 	$(CC) $(CFLAGS) $(TPM_CFLAGS) -pthread -o $@ src/vslop_kvm.c $(TPM_LIBS)
 	@$(if $(TPM),echo "$@: with TPM 2.0 (libtpms from $(LIBTPMS_DIR))",echo "$@: without TPM (no libtpms in $(LIBTPMS_DIR), or no OpenSSL headers; see tools/fetch_libtpms.sh)")
 
@@ -57,11 +58,11 @@ windows: | $(B)
 	@if command -v $(MINGW) >/dev/null && [ -e $(WHPHDR) ]; then $(MAKE) --no-print-directory $(B)/vslop.exe; \
 	 else echo "MinGW-w64 not found: skipping $(B)/vslop.exe"; fi
 
-$(B)/vslop.exe: src/vslop.c src/vslop_core.h $(wildcard src/dev_*.h) $(wildcard src/net_*.h) $(MTPM_A) | $(B)
+$(B)/vslop.exe: src/vslop.c $(SRC_H) $(MTPM_A) | $(B)
 	mkdir -p $(B)/whp-shim
 	ln -sf $(WHPHDR) $(B)/whp-shim/WinHvPlatform.h
 	ln -sf $(dir $(WHPHDR))winhvemulation.h $(B)/whp-shim/WinHvEmulation.h
-	$(MINGW) $(CFLAGS) $(MTPM_CFLAGS) -I$(B)/whp-shim -o $@ src/vslop.c $(MTPM_LIBS) -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lwinmm -lws2_32 -liphlpapi
+	$(MINGW) $(CFLAGS) $(MTPM_CFLAGS) -I$(B)/whp-shim -o $@ src/vslop.c $(MTPM_LIBS) -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lwinmm -lws2_32 -liphlpapi -lbcrypt
 	@$(if $(MTPM),echo "$@: with TPM 2.0 (OpenSSL + libtpms from $(MINGW_TPM_DIR))",echo "$@: without TPM (see tools/build_mingw_tpm.sh)")
 
 $(B)/vslbench.img: bench/boot.S bench/bench.c bench/bench.ld | $(B)
@@ -87,6 +88,8 @@ test: all
 	./tests/test_ahci.sh
 	./tests/test_usb.sh
 	./tests/test_tpm.sh
+	./tests/test_control.sh
+	./tests/test_control_net.sh
 
 # libFuzzer targets for the device models (needs clang; not part of `test`).
 # Run them with tests/fuzz/run.sh; see SECURITY.md.

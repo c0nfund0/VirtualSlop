@@ -177,6 +177,24 @@ Device status in one line each (Linux/KVM):
   run clean. README starts with a warning that vslop is not a safe
   boundary. `docs/security.html` explains SEC-001/002 as a tutorial (cause,
   impact, other languages, rules for C); read it before writing device code.
+- Control port (`-control [ADDR:]PORT[,token=SECRET]`, `src/control.h`):
+  a TCP line protocol for another program - an agent in a second vslop
+  guest, through 10.0.2.2 - to type, click, take screenshots (PNG), read
+  the text screen, CPU 0's registers and guest memory, pause/resume, reset,
+  and switch `VSLOP_DEBUG` traces at run time (`debug`). Token required;
+  127.0.0.1 by default. Client: `tools/vslop_ctl.py`. Register reads and
+  `stat` run on CPU 0's thread (`ctl_cpu0_point()` in each platform's loop);
+  pause parks every CPU there and in `ctl_ap_point()`. The `gdb` command is
+  reserved for a GDB stub (not written). COM1 over TCP (`-serial
+  tcp:[ADDR:]PORT`, `src/serial_tcp.h`): back-pressure through the UART's
+  THRE/TEMT bits (`com1_tx_room`, `com1_tx_resume` in vslop_core.h).
+  Tested without a hypervisor (2026-12-16): the protocol on the machine
+  model (`tests/test_control.sh`, ASan+UBSan), real sockets and threads end
+  to end with the Python client (`tests/test_control_net.sh`; Linux, and
+  the Winsock code under Wine with `CONTROL_WINE=1`), a fuzz target
+  (`tests/fuzz/fuzz_control.c`). **Never run inside vslop on KVM or WHP**:
+  the CPU loop hooks, pause, `regs`/`stat` through the hypervisor, and
+  `-serial tcp:` with a real guest driver are untested on both.
 - Not written: SMBIOS (Windows setup logs "Failed to compute installed
   memory" without it), HD Audio, Secure Boot, TPM physical presence (PPI).
 
@@ -225,6 +243,19 @@ partitions a vslop disk now, formatting and booting from it not yet tried.
   (in `make test`) fails if you do
 - `src/dev_tpm.h` - TPM 2.0 (CRB interface over libtpms); `tests/test_tpm.sh`
   + `tests/test_tpm.c` drive it like a guest driver with no hypervisor
+- `src/control.h` - the control port (`-control`): protocol, session, CPU 0
+  requests and pause; platform contract at its top, implemented by
+  `src/host_posix.h` / `src/host_win.h` (listening sockets, thread, random)
+  and `ctl_plat_*()` in each platform file. `src/serial_tcp.h` - COM1 on a
+  TCP port (`-serial tcp:`)
+- `tests/test_control.sh` (+ `.c`) - the control protocol and serial
+  back-pressure on the machine model, no hypervisor; `tests/control_stub.h`
+  is its stub platform, shared with `tests/fuzz/fuzz_control.c` and
+  `tests/test_control_net.c`; `tests/test_control_net.sh` - real sockets
+  end to end with `tools/vslop_ctl.py` (`CONTROL_WINE=1`: the Windows build
+  under Wine too)
+- `tools/vslop_ctl.py` - the control port's client (Python 3, standard
+  library only); `screen FILE.png` saves the display
 - `tools/fetch_libtpms.sh` - Ubuntu's libtpms into `build/third_party/libtpms`
   (what `make` links); `tools/build_mingw_tpm.sh` - OpenSSL + libtpms
   cross-compiled for `vslop.exe` into `build/third_party/mingw`

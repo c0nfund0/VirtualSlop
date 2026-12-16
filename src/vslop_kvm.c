@@ -51,6 +51,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
+#include <sys/types.h>
 
 /* ------------------------------------------- what vslop_core.h asks for */
 /* One lock for all device state. CPU 0's thread holds it except while inside
@@ -65,6 +66,8 @@ typedef struct { uint16_t Selector; uint64_t Base; } SegReg;
 typedef int HostFile;
 
 #include "vslop_core.h"
+#include "control.h"
+#include "serial_tcp.h"
 
 /* --------------------------------------------------------------- terminal */
 static int g_interactive;
@@ -325,6 +328,9 @@ static uint32_t host_dns_server(void)
     return ip;
 }
 
+/* listening ports (-control, -serial tcp:): sockets, threads, randomness */
+#include "host_posix.h"
+
 /* -------------------------------------------------------------------- KVM */
 static int kvm_fd = -1, vm_fd = -1, vcpu_fd = -1;
 static struct kvm_run *volatile run;
@@ -401,7 +407,7 @@ static void cpuid_set(int fd, int id)
  * has a thread that only runs the guest and hands port and memory accesses
  * to the devices under the lock. KVM's local APIC keeps it waiting for the
  * guest's INIT/startup IPIs, as on real hardware. */
-typedef struct { int fd; struct kvm_run *run; pthread_t th; volatile int stop; } ApCpu;
+typedef struct { int fd; struct kvm_run *run; pthread_t th; volatile atom_t stop; } ApCpu;
 static ApCpu aps[64];
 static __thread struct kvm_run *volatile my_run;   /* this thread's vCPU, for the signal handler */
 
@@ -426,6 +432,8 @@ static void *ap_main(void *arg)
     pthread_sigmask(SIG_BLOCK, &ss, NULL);   /* the PIT timer is CPU 0's business */
     my_run = a->run;
     while (!a->stop && !g_quit) {
+        ctl_ap_point((int)(a - aps), &a->stop);   /* control port: paused */
+        if (a->stop || g_quit) break;
         int rc = ioctl(a->fd, KVM_RUN, 0);
         struct kvm_run *k = a->run;
         k->immediate_exit = 0;
@@ -672,6 +680,60 @@ static void hv_intr_inject(uint8_t vec)
     flags_stale = 1;  /* one per entry */
 }
 static void hv_intr_window(void) { run->request_interrupt_window = 1; }
+
+/* ------------------------------------------- control port (control.h) */
+static pthread_t main_th;   /* CPU 0's thread */
+static int ctl_plat_regs(CtlRegs *r)
+{
+    struct kvm_regs g;
+    struct kvm_sregs sr;
+    if (vcpu_fd < 0 || kioctl(vcpu_fd, KVM_GET_REGS, &g) < 0 || kioctl(vcpu_fd, KVM_GET_SREGS, &sr) < 0) return 0;
+    const uint64_t q[16] = { g.rax, g.rcx, g.rdx, g.rbx, g.rsp, g.rbp, g.rsi, g.rdi,
+                             g.r8, g.r9, g.r10, g.r11, g.r12, g.r13, g.r14, g.r15 };
+    memcpy(r->gpr, q, sizeof q);
+    r->rip = g.rip; r->rflags = g.rflags;
+    r->cr0 = sr.cr0; r->cr2 = sr.cr2; r->cr3 = sr.cr3; r->cr4 = sr.cr4; r->efer = sr.efer;
+    const struct kvm_segment *sg[6] = { &sr.cs, &sr.ss, &sr.ds, &sr.es, &sr.fs, &sr.gs };
+    for (int i = 0; i < 6; i++) { r->sel[i] = sg[i]->selector; r->base[i] = sg[i]->base; }
+    return 1;
+}
+/* guest virtual address -> bytes, through CPU 0's page tables; zeros where unmapped */
+static void ctl_read_virt(uint64_t lin, uint8_t *b, unsigned n)
+{
+    memset(b, 0, n);
+    for (unsigned i = 0; i < n; i++) {
+        struct kvm_translation t;
+        memset(&t, 0, sizeof t);
+        t.linear_address = lin + i;
+        if (kioctl(vcpu_fd, KVM_TRANSLATE, &t) < 0 || !t.valid) return;
+        gpa_read(t.physical_address, b + i, 1);
+    }
+}
+static void ctl_plat_stat(CtlOut *o)
+{
+    CtlRegs r;
+    if (!ctl_plat_regs(&r)) { co_printf(o, "cpu 0: cannot read its registers\n"); return; }
+    struct kvm_mp_state mp;
+    memset(&mp, 0, sizeof mp);
+    kioctl(vcpu_fd, KVM_GET_MP_STATE, &mp);
+    uint8_t code[12];
+    ctl_read_virt(r.base[0] + r.rip, code, sizeof code);
+    co_printf(o, "cpu 0: rip %04X:%llX if=%d halted %d | code", r.sel[0], (unsigned long long)r.rip,
+              (int)((r.rflags >> 9) & 1), mp.mp_state == KVM_MP_STATE_HALTED);
+    for (unsigned i = 0; i < sizeof code; i++) co_printf(o, " %02X", code[i]);
+    co_printf(o, "\n      rax %llX rcx %llX rdx %llX rsp %llX cr0 %llX cr3 %llX\n",
+              (unsigned long long)r.gpr[0], (unsigned long long)r.gpr[1], (unsigned long long)r.gpr[2],
+              (unsigned long long)r.gpr[4], (unsigned long long)r.cr0, (unsigned long long)r.cr3);
+}
+static void ctl_plat_kick(int all)
+{
+    LOCK();   /* the CPU threads exist as long as the VM, and machine_reset() holds the lock while it replaces them */
+    if (vcpu_fd >= 0) {
+        pthread_kill(main_th, SIGALRM);   /* on_alarm(): out of KVM_RUN, or straight out of the next one */
+        if (all) for (int i = 1; i < g_ncpu; i++) pthread_kill(aps[i].th, SIGUSR1);
+    }
+    UNLOCK();
+}
 
 static void cpu_enter_pm32(uint32_t eip, uint32_t esi, uint32_t gdt_base, uint16_t gdt_limit)
 {
@@ -932,6 +994,7 @@ static int has_any(const char *alts, int (*has)(const char *))
 }
 static int serial_has(const char *t);
 static double g_timeout = 20.0;
+static int g_hold;   /* -control with no batch option: run until stopped, not until the screen is quiet */
 static uint64_t g_settle_ns = 300000000ULL;
 static int g_dead_halt, g_timed_out;
 
@@ -1020,10 +1083,11 @@ static void serial_poll(uint64_t now)
         ssize_t n = read(STDIN_FILENO, b, sizeof b);
         for (ssize_t i = 0; i < n; i++) {
             if (b[i] == 0x1D) { ATOM_XCHG(&g_quit, 1); return; }  /* Ctrl-] */
-            com1_push(b[i]);
+            if (!stcp.on) com1_push(b[i]);   /* -serial tcp: COM1 is the socket's */
         }
         return;
     }
+    if (g_hold) return;
     if (t_serial_out > t_change) t_change = t_serial_out;
     int quiet = now - t_change >= g_settle_ns;
     if (g_failon && has_any(g_failon, serial_has)) { g_failed = 1; ATOM_XCHG(&g_quit, 1); }
@@ -1056,6 +1120,7 @@ static void host_poll(void)
     t_slow = now + 10000000ULL;
     mouse_flush();
     if (g_interactive) { term_keys(); term_draw(); return; }
+    if (g_hold) return;
 
     uint32_t h = screen_hash();
     if (h != last_hash) { last_hash = h; t_change = now; }
@@ -1117,7 +1182,13 @@ static void usage(void)
          "            \\U types on the USB keyboard, \\S back, \\pX,Y,B; moves the tablet\n"
          "            to X,Y (0-32767) with buttons B\n"
          "  -tpm F    TPM 2.0 (CRB interface, for UEFI and the OS); its permanent state\n"
-         "            (keys, NV memory) is kept in file F, created if missing");
+         "            (keys, NV memory) is kept in file F, created if missing\n"
+         "  -control [ADDR:]PORT[,token=SECRET]  control port: another program types, clicks,\n"
+         "            takes screenshots, reads registers and memory (tools/vslop_ctl.py);\n"
+         "            127.0.0.1 unless ADDR given; a random token is printed if none is given.\n"
+         "            Full control of this machine: see README.md. Without a batch option\n"
+         "            and a terminal, runs until stopped\n"
+         "  -serial tcp:[ADDR:]PORT  COM1 on a TCP port (one client) instead of the terminal");
 }
 
 int main(int argc, char **argv)
@@ -1165,6 +1236,13 @@ int main(int argc, char **argv)
         }
         else if (!strcmp(a, "-usb")) g_usb = 1;
         else if (!strcmp(a, "-tpm") && i + 1 < argc) g_tpm_path = argv[++i];
+        else if (!strcmp(a, "-control") && i + 1 < argc) {
+            char err[200];
+            if (!ctl_parse_opt(argv[++i], err, sizeof err)) die("%s", err);
+        }
+        else if (!strcmp(a, "-serial") && i + 1 < argc) {
+            if (!stcp_parse_opt(argv[++i])) die("-serial: expected tcp:[ADDR:]PORT");
+        }
         else if (!strcmp(a, "-smp") && i + 1 < argc) {
             g_ncpu = atoi(argv[++i]);
             if (g_ncpu < 1 || g_ncpu > 64) die("-smp must be between 1 and 64");
@@ -1181,6 +1259,7 @@ int main(int argc, char **argv)
     if (bios) { fw_load(bios); g_serial = 1; com1_tx = serial_tx; }   /* firmware console: serial for now */
     if (ram_size < (2u << 20)) die("-m must be at least 2 MB");
     g_interactive = !batch && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO);
+    g_hold = ctl_cfg.on && !batch && !g_interactive;
 
     kvm_fd = open("/dev/kvm", O_RDWR | O_CLOEXEC);
     if (kvm_fd < 0) die("open /dev/kvm: %s\n(needs KVM enabled and read/write access, e.g. membership of the kvm group)",
@@ -1212,6 +1291,9 @@ int main(int argc, char **argv)
     sev.sigev_notify = SIGEV_THREAD_ID; sev.sigev_signo = SIGALRM;   /* to this thread (CPU 0) only */
     sev._sigev_un._tid = (int)gettid();
     if (timer_create(CLOCK_MONOTONIC, &sev, &wake_timer) < 0) die("timer_create: %s", strerror(errno));
+    main_th = pthread_self();
+    ctl_start();    /* -control */
+    stcp_start();   /* -serial tcp: */
 
     if (g_interactive) term_raw();
     LOCK();
@@ -1220,6 +1302,7 @@ int main(int argc, char **argv)
 
     while (!g_quit) {
         host_poll();
+        ctl_cpu0_point(host_poll);   /* control port: requests; stay here while paused */
         if (g_quit) break;
         if (ATOM_XCHG(&g_reset, 0)) machine_reset();
         machine_poll();
@@ -1232,7 +1315,7 @@ int main(int argc, char **argv)
         k->immediate_exit = 0;
         k->request_interrupt_window = 0;
         if (rc < 0) {
-            if (errno == EINTR && g_apic && (!g_interactive || g_serial) && dead_halt_apic()) {
+            if (errno == EINTR && g_apic && (!g_interactive || g_serial) && !g_hold && dead_halt_apic()) {
                 g_dead_halt = 1; ATOM_XCHG(&g_quit, 1);
             }
             if (errno == EINTR || errno == EAGAIN) continue;
@@ -1243,7 +1326,7 @@ int main(int argc, char **argv)
         case KVM_EXIT_IO: handle_io(); break;
         case KVM_EXIT_HLT:
             /* Halted with interrupts off: nothing can ever wake this guest. */
-            if (!k->if_flag && (!g_interactive || g_serial)) { g_dead_halt = 1; ATOM_XCHG(&g_quit, 1); break; }
+            if (!k->if_flag && (!g_interactive || g_serial) && !g_hold) { g_dead_halt = 1; ATOM_XCHG(&g_quit, 1); break; }
             {
                 /* Sleep until the next timer interrupt is due or input arrives
                  * (interactive), at most 10 ms. Halted with interrupts off
