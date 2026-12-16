@@ -72,6 +72,34 @@ verified in CI. Not for malware analysis yet: see Stage S in
    and in screenshots); `-gditext` draws it with Windows' Consolas font
    instead, as earlier versions did.
 
+### The VM manager (Windows)
+
+`vslop-manager.exe` is a window for people who would rather not type command
+lines, like VirtualBox's manager. **Not yet run on Windows** (tested under
+Wine only, 2026-12-17).
+
+1. Put `vslop.exe`, `vslop-manager.exe` and `OVMF.fd` (UEFI firmware, see
+   [the guide](docs/guide.html#need)) in one folder and start
+   `vslop-manager.exe`.
+2. **New...**: a name, the type (Windows 11, Linux, Other), a new disk (size
+   in GB; a sparse file) or an existing `.img`/`.vdi`, and an install ISO.
+3. **Start**. The VM's window opens; its console output goes to
+   `console.log` (**Log** shows it). **Stop** closes the VM's window, which
+   is like pulling the plug: shut the guest down from inside first.
+
+Each VM is a folder in the library (`%USERPROFILE%\vslop VMs` unless
+**Preferences** says otherwise) holding `vm.cfg` (the VM's options, see
+"Config files" below), its disk, TPM state and `console.log`. **Settings**
+covers memory, CPUs, firmware, disk, CD (Eject), boot order, network, USB,
+TPM, keyboard layout, nested virtualization, the control port (127.0.0.1,
+random token), shared folders (`share = TAG=DIR` lines; they need a vslop
+with `-share`), `VSLOP_DEBUG` traces and extra command-line options.
+**Import from VirtualBox...** reads a `.vbox` file and uses its disk where
+it is: never run such a VM in VirtualBox and vslop at the same time. Disks
+with VirtualBox snapshots are refused. The manager refuses to start two VMs
+on one disk; VMs keep running when the manager is closed and are found again
+when it starts.
+
 ### Linux
 
 Needs `gcc`, `make` and read/write access to `/dev/kvm`.
@@ -91,18 +119,21 @@ With only the SDL2 runtime library installed and no root,
 `tools/fetch_sdl2.sh` puts the headers into `build/third_party/sdl2`, where
 `make` finds them. `make NOSDL=1` builds without.
 
-`make` also cross-compiles `build/vslop.exe` when MinGW-w64 is installed, so
-`build/` can be copied to a Windows machine as it is.
+`make` also cross-compiles `build/vslop.exe` and `build/vslop-manager.exe`
+when MinGW-w64 is installed, so `build/` can be copied to a Windows machine
+as it is.
 
 ## Usage
 
     vslop [-m MB] [-fda floppy.img] [-hda disk.img] [-cdrom disc.iso] [-boot cda]
     vslop -kernel bzImage [-initrd FILE] [-append "CMDLINE"] [-m MB]
     vslop -bios OVMF.fd [-cdrom disc.iso] [-hda disk.img] [-kernel bzImage ...]
+    vslop -config vm.cfg [more options]
     vslop -create disk.img SIZE_MB
 
 | Option     | Meaning |
 |------------|---------|
+| `-config FILE` | Options from a config file (below); options after it on the command line win |
 | `-fda`, `-hda`, `-cdrom` | Floppy image, hard disk image (raw, or a VirtualBox `.vdi`), ISO image |
 | `-boot`    | Boot order, letters `a` floppy, `c` hard disk, `d` CD (default `cda`) |
 | `-m`       | Guest RAM in MB (default 512) |
@@ -127,6 +158,37 @@ The Linux build adds options for scripted runs (`-keys`, `-expect`,
 `-timeout`, `-trace`, `-screenshot FILE.png` - any mode, text included);
 `build/vslop` with no arguments lists them.
 With `-control` and none of those, and no terminal, it runs until stopped.
+
+### Config files
+
+`-config FILE` reads a VM's options from a text file (UTF-8), one per line,
+named as on the command line without the dash. A switch is the bare name (or
+`= on`/`= off`); `#` at the start of a line is a comment. Paths that are not
+absolute are relative to the file's folder, and may contain spaces, `#` and
+any characters; a value in double quotes keeps spaces at its ends.
+
+    # Windows 11
+    name   = Windows 11
+    m      = 8192
+    smp    = 2
+    bios   = C:\vslop\OVMF.fd
+    hda    = win11.img
+    cdrom  = D:\iso\Win11_23H2.iso
+    tpm    = win11.tpm
+    usb
+    net    = user
+    kbd    = fi
+    control = 5555,token=0123456789abcdef
+
+    vslop -config "C:\Users\me\vslop VMs\Windows 11\vm.cfg" -m 4096
+
+Keys: `m smp bios kernel initrd append hda fda cdrom boot tpm net kbd
+control serial accel display share usb nested ahci ide noapic nofast
+gditext`, plus `name` and `os`, which describe the VM for the manager and
+are ignored by vslop. Anything else is refused with the line number; a config
+file cannot load another one or create files. Limits: 64 KB, 4096 bytes a
+line, 256 options. The manager writes these files; they can be edited by
+hand too.
 
 ### Booting Linux
 
@@ -253,7 +315,7 @@ guest enabled the A20 line. Numbers, method and caveats are in
 
 | Path     | Contents |
 |----------|----------|
-| `src/`   | The program: `vslop_core.h` (the machine: devices, BIOS, boot logic), `vslop.c` (Windows), `vslop_kvm.c` (Linux), `bios_fast.S` |
+| `src/`   | The program: `vslop_core.h` (the machine: devices, BIOS, boot logic), `vslop.c` (Windows), `vslop_kvm.c` (Linux), `bios_fast.S`, `vslop_config.h` (`-config`); the VM manager: `manager_win.c` (window), `manager_core.h` (its logic), `manager.rc` |
 | `tests/` | Test scripts, the device model tests and the test boot image |
 | `tools/` | Scripts that generate or run test material; `vslop_ctl.py`, the control port's client |
 | `bench/` | The benchmark image and its results |

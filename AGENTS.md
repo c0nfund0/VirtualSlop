@@ -261,6 +261,33 @@ Device status in one line each (Linux/KVM):
   `tools/nested_check.sh`. **Never run on WHP or KVM** (no `/dev/kvm` here
   when written). Without `-nested`, KVM guests no longer see the host's
   VMX/SVM (before, they did when the host had nested=1).
+- VM manager and config files (2026-12-17): `-config FILE` (both builds,
+  `src/vslop_config.h`) turns `key = value` lines into argv entries in
+  place of `-config FILE`, so main()'s parser reads them; keys are the
+  existing option names only (no `-config`, no `-create`), paths relative
+  to the file, 64 KB / 4096 bytes a line / 256 options, UTF-8. vslop.exe
+  now carries a manifest (`src/vslop.rc`, `src/vslop.manifest`) setting the
+  UTF-8 process code page (Windows 10 1903+) so UTF-8 paths reach
+  CreateFileA(); Wine 6 ignores it, so non-ASCII paths are untested.
+  `vslop-manager.exe` (`src/manager_win.c`, dialogs in `src/manager.rc`,
+  logic in `src/manager_core.h`): a library of VM folders (`vm.cfg`,
+  `manager.cfg` for debug flags and extra options, disk, TPM state,
+  `console.log`, `running.pid`), New VM with OS presets and `vslop -create`,
+  Settings for every option, Start (CreateProcessW, `-config`, output to
+  console.log, VSLOP_DEBUG in the environment, one VM per disk), Stop
+  (WM_CLOSE to the VM's window, then terminate on confirmation), Reset over
+  the control port, Log (tails console.log), Delete, Import from VirtualBox
+  (.vbox; refuses DOCTYPE/entities and snapshot disks). Tested: unit tests
+  with ASan+UBSan (`tests/test_config.sh`, `tests/test_manager.sh`), and
+  `vslop-manager.exe --selftest` under Wine with a stand-in child
+  (`tests/test_mgr_child.c`): create, save/load of every setting, quoting
+  against CommandLineToArgvW, start, console.log, environment, working
+  folder, WM_CLOSE stop, disk-in-use refusal, import, delete; window
+  pictures in `build/manager-test/lib/*.bmp`. **Never run on Windows**, and
+  the MSVC build (build.bat, CI) has not been compiled yet. Shared folders
+  are written as `share = ...` lines, which vslop refuses until `-share`
+  exists; there is no second hard disk option (`-hdb`) yet, so the
+  manager has none either.
 - Not written: SMBIOS (Windows setup logs "Failed to compute installed
   memory" without it), HD Audio, Secure Boot, TPM physical presence (PPI).
 
@@ -333,6 +360,12 @@ partitions a vslop disk now, formatting and booting from it not yet tried.
 - `src/cpu_nested.h` - `-nested`: CPUID VMX/SVM filter and VMX/SVM MSR
   names, shared by both platform files; `tests/test_nested.sh` (+ `.c`);
   `tools/nested_check.sh` runs inside a guest
+- `src/vslop_config.h` - `-config FILE` (lexer shared with the manager);
+  `tests/test_config.sh` (+ `.c`)
+- `src/manager_win.c`, `src/manager_core.h`, `src/manager.rc`,
+  `src/manager_res.h`, `src/manager.manifest` - `vslop-manager.exe`, the VM
+  manager window (Windows); `tests/test_manager.sh` (+ `test_manager.c`,
+  `test_mgr_child.c`; `--selftest` under Wine)
 - `tools/vslop_ctl.py` - the control port's client (Python 3, standard
   library only); `screen FILE.png` saves the display; `gdb-proxy PORT` /
   `gdb-stdio` connect stock gdb to the GDB stub
@@ -360,7 +393,9 @@ partitions a vslop disk now, formatting and booting from it not yet tried.
 ## Build and run
 Windows:
 
-    build.bat
+    build.bat                                   (vslop.exe and vslop-manager.exe)
+    build\vslop-manager.exe                     (the VM manager window)
+    build\vslop -config "%USERPROFILE%\vslop VMs\My VM\vm.cfg"
     build\vslop -fda build\bootdemo.img
     build\vslop -create disk.img 512
     build\vslop -hda disk.img -cdrom freedos.iso -boot dc
