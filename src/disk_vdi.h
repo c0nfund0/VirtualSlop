@@ -345,6 +345,83 @@ static void vdi_set_dirs(VdiFind *f, const char *top)
     }
 }
 
+/* VirtualBox's global settings file, VirtualBox.xml: $VBOX_USER_HOME, else
+ * %USERPROFILE%\.VirtualBox (Windows), ~/.config/VirtualBox or ~/.VirtualBox. */
+static char *vdi_global_xml(void)
+{
+    const char *home = getenv("VBOX_USER_HOME");
+    if (home && *home) return vdi_join(home, "VirtualBox.xml");
+#ifdef _WIN32
+    home = getenv("USERPROFILE");
+    const char *sub[] = { ".VirtualBox" };
+#else
+    home = getenv("HOME");
+    const char *sub[] = { ".config/VirtualBox", ".VirtualBox" };
+#endif
+    if (!home || !*home) return NULL;
+    for (size_t i = 0; i < sizeof sub / sizeof sub[0]; i++) {
+        char *d = vdi_join(home, sub[i]), *p = vdi_join(d, "VirtualBox.xml");
+        free(d);
+        HostFile h;
+        int ro;
+        if (host_open(&h, p, 0, &ro)) { host_close(h); return p; }
+        free(p);
+    }
+    return NULL;
+}
+
+/* Add the global media registry to f->vb: VirtualBox keeps a VM's disks
+ * there instead of in its .vbox when the VM has linked clones (and for VMs
+ * made by old versions). Images already listed keep their entry; relative
+ * locations are made absolute against the global file's folder. Nothing is
+ * read if there is no such file; a broken one is ignored with a note. */
+static void vdi_add_global(VdiFind *f)
+{
+    char *gp = vdi_global_xml();
+    if (!gp) return;
+    VbMachine g;
+    const char *err = vb_load_any(gp, &g, 1);
+    if (err) { fprintf(stderr, "vslop: note: ignoring %s: %s\n", gp, err); free(gp); return; }
+    if (!g.ndisk) { vb_free(&g); free(gp); return; }
+    if (!f->have_vb) {   /* no .vbox: the global registry alone */
+        memset(&f->vb, 0, sizeof f->vb);
+        f->vb.disk = (VbDisk *)calloc(VB_MAX_ITEMS, sizeof *f->vb.disk);
+        f->vb.snap = (VbSnap *)calloc(VB_MAX_ITEMS, sizeof *f->vb.snap);
+        f->vb.att = (VbAtt *)calloc(VB_MAX_ITEMS, sizeof *f->vb.att);
+        if (!f->vb.disk || !f->vb.snap || !f->vb.att) die("out of memory");
+        f->have_vb = 1;
+        f->vbpath = vdi_strdup(gp);
+        f->vbdir = vdi_dirname(gp);
+    }
+    char *gdir = vdi_dirname(gp);
+    int *map = (int *)malloc((size_t)g.ndisk * sizeof *map);
+    if (!map) die("out of memory");
+    int added = 0;
+    for (int j = 0; j < g.ndisk; j++) {   /* parents come before their children */
+        map[j] = -1;
+        for (int i = 0; i < f->vb.ndisk; i++) if (vdi_uuid_eq(f->vb.disk[i].uuid, g.disk[j].uuid)) { map[j] = i; break; }
+        if (map[j] >= 0) {
+            VbDisk *e = &f->vb.disk[map[j]];   /* known: keep it; take the parent from here if it has none */
+            if (e->parent < 0 && g.disk[j].parent >= 0 && map[g.disk[j].parent] >= 0 && map[g.disk[j].parent] != map[j])
+                e->parent = map[g.disk[j].parent];
+            continue;
+        }
+        if (f->vb.ndisk >= VB_MAX_ITEMS) break;
+        VbDisk *d = &f->vb.disk[f->vb.ndisk];
+        memcpy(d->uuid, g.disk[j].uuid, 16);
+        d->loc = !g.disk[j].loc ? NULL : vdi_is_abs(g.disk[j].loc) ? vdi_strdup(g.disk[j].loc) : vdi_join(gdir, g.disk[j].loc);
+        d->fmt = g.disk[j].fmt ? vdi_strdup(g.disk[j].fmt) : NULL;
+        d->parent = g.disk[j].parent >= 0 ? map[g.disk[j].parent] : -1;
+        map[j] = f->vb.ndisk++;
+        added++;
+    }
+    if (added) fprintf(stderr, "vslop: %d disk image%s from VirtualBox's media registry in %s\n", added, added > 1 ? "s" : "", gp);
+    free(map);
+    free(gdir);
+    vb_free(&g);
+    free(gp);
+}
+
 /* registry index of the image with this (file) UUID, or -1 */
 static int vdi_vb_disk(VdiFind *f, const uint8_t *uuid)
 {
@@ -544,7 +621,8 @@ static char *vdi_vbox_pick(VdiFind *f, const char *path, uint8_t uuid_out[16])
     const uint8_t *u = m->att[first].uuid;
     int d = -1;
     for (int i = 0; i < m->ndisk; i++) if (vdi_uuid_eq(m->disk[i].uuid, u)) { d = i; break; }
-    if (d < 0 || !m->disk[d].loc) die("%s: the attached disk %s is not in the file's media registry", path, vdi_uuid_str(u, us));
+    if (d < 0 || !m->disk[d].loc)
+        die("%s: the attached disk %s is in neither the file's media registry nor VirtualBox's (VirtualBox.xml)", path, vdi_uuid_str(u, us));
     if (m->disk[d].fmt && !vdi_ends_ci(m->disk[d].fmt, "vdi"))
         die("%s: the VM's disk %s is a %s image; vslop reads VDI images only", path, m->disk[d].loc, m->disk[d].fmt);
     memcpy(uuid_out, u, 16);
@@ -569,6 +647,7 @@ static int vdi_open(Disk *d, const char *path, int rw)
         f->have_vb = 1;
         f->vbpath = vdi_strdup(path);
         f->vbdir = vdi_dirname(path);
+        vdi_add_global(f);
         top_path = f->top_path = vdi_vbox_pick(f, path, want);
         snap = vdi_snapshot != NULL;
         if (snap) vdi_snapshot_used = 1;
@@ -598,6 +677,7 @@ static int vdi_open(Disk *d, const char *path, int rw)
     Vdi *top = vdi_level(h, top_path, &hd, 1);
     vdi_set_dirs(f, top_path);
     if (!f->have_vb && !vdi_uuid_zero(top->uuid)) vdi_find_vbox(f, top->uuid);
+    if (!vbox && !vdi_uuid_zero(top->uuid)) vdi_add_global(f);
     int depth = vdi_chain(f, top);
     const char *child = vdi_child(f, top->uuid);
     int overlay = rw && (snap || child);

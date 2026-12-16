@@ -149,7 +149,9 @@ static int vb_is(const char *p, size_t n, const char *lit)
 }
 
 /* Parse the text s[0..n) into m. NULL = ok, else what is wrong. */
-static const char *vb_parse(VbMachine *m, const char *s, size_t n)
+/* global: VirtualBox's own VirtualBox.xml (no <Machine>; its media registry
+ * holds the disks of VMs with linked clones and of older VMs). */
+static const char *vb_parse(VbMachine *m, const char *s, size_t n, int global)
 {
     struct { const char *name; size_t nlen; int kind, idx; } *st;
     int depth = 0;
@@ -280,7 +282,8 @@ static const char *vb_parse(VbMachine *m, const char *s, size_t n)
         i = j;
     }
     if (depth) VB_FAIL("unterminated element");
-    if (m->machine != 1) VB_FAIL("not a VirtualBox machine file (no single <Machine> element)");
+    if (!global && m->machine != 1) VB_FAIL("not a VirtualBox machine file (no single <Machine> element)");
+    if (global && m->machine) VB_FAIL("not VirtualBox's global settings file");
 out:
 #undef VB_FAIL
     free(st);
@@ -289,7 +292,7 @@ out:
 }
 
 /* Read and parse a .vbox file. NULL = ok, else what is wrong. */
-static const char *vb_load(const char *path, VbMachine *m)
+static const char *vb_load_any(const char *path, VbMachine *m, int global)
 {
     HostFile f;
     int ro;
@@ -303,7 +306,8 @@ static const char *vb_load(const char *path, VbMachine *m)
     host_close(f);
     if (!ok) { free(s); return "cannot read it"; }
     s[n] = 0;
-    const char *err = vb_parse(m, s, (size_t)n);
+    const char *err = vb_parse(m, s, (size_t)n, global);
     free(s);
     return err;
 }
+static const char *vb_load(const char *path, VbMachine *m) { return vb_load_any(path, m, 0); }

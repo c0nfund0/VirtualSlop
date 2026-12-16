@@ -469,14 +469,70 @@ def entity_names():
     check("snapshot name with entities and a character reference", *run("-s", 'Before "update" & \u00e4', "read", vbox, e))
 
 
+def global_registry_tests():
+    """The disks only in VirtualBox's global VirtualBox.xml, as VirtualBox
+    keeps them for a VM with linked clones: the .vbox has an empty media
+    registry. One image also has a child from another VM (a linked clone)."""
+    root = os.path.join(WORK, "global")
+    imgs, vbox = make_vm(root, 4)
+    paths = [x.path for x in imgs]
+    text = readf(vbox).decode()
+    a = text.index("<HardDisks>") + len("<HardDisks>")
+    b = text.index("</HardDisks>")
+    reg = text[a:b]
+    folder = os.path.dirname(vbox)
+    for x in imgs:   # absolute, forward slashes, as VirtualBox writes them
+        reg = reg.replace('location="%s"' % os.path.relpath(x.path, folder), 'location="%s"' % os.path.abspath(x.path))
+    clone = Img(4, imgs[1].size, MB, imgs[1]).fill(0.1, 0)
+    clone.write(os.path.join(root, "Clone", "Snapshots", "{%s}.vdi" % clone.uuid))
+    reg = reg.replace('<HardDisk uuid="{%s}"' % imgs[2].uuid,
+                      '<HardDisk uuid="{%s}" location="%s" format="VDI"/><HardDisk uuid="{%s}"' % (clone.uuid, os.path.abspath(clone.path), imgs[2].uuid))
+    with open(vbox, "w") as f:
+        f.write(text[:a] + text[b:])
+    home = os.path.abspath(os.path.join(root, "vboxhome"))
+    os.makedirs(home)
+    with open(os.path.join(home, "VirtualBox.xml"), "w") as f:
+        f.write('<?xml version="1.0"?>\n<VirtualBox xmlns="http://www.virtualbox.org/" version="1.12-windows">\n'
+                '  <Global><MachineRegistry><MachineEntry uuid="{%s}" src="%s"/></MachineRegistry>\n'
+                '    <MediaRegistry><HardDisks>%s</HardDisks><DVDImages/></MediaRegistry></Global>\n</VirtualBox>\n'
+                % (new_uuid(), vbox, reg))
+    old = os.environ.get("VBOX_USER_HOME")
+    os.environ["VBOX_USER_HOME"] = home
+    try:
+        r = raw(os.path.join(root, "expected.raw"), imgs[-1].expected())
+        check("global registry: read the current state through the .vbox", *run("read", vbox, r))
+        e = raw(os.path.join(root, "snap.raw"), imgs[1].expected())
+        check("global registry: read snapshot 2 through the .vbox", *run("-s", "Snapshot 2", "read", vbox, e))
+        before = sha(paths + [vbox, clone.path])
+        m = raw(os.path.join(root, "model.raw"), imgs[1].expected())
+        g, out = run("-n", 20, "write", imgs[1].path, m, expect="writes in memory")
+        check("global registry: an image with a linked clone on top: memory overlay", g, out)
+        check("global registry: ... and no file changed", sha(paths + [vbox, clone.path]) == before)
+        m = raw(os.path.join(root, "model.raw"), imgs[-1].expected())
+        g, out = run("-n", 40, "write", vbox, m, expect="writes to the file")
+        after = sha(paths + [vbox, clone.path])
+        check("global registry: current state writes only the newest image", g and
+              all(after[p] == before[p] for p in paths[:-1] + [vbox, clone.path]) and after[paths[-1]] != before[paths[-1]], out)
+        os.environ["VBOX_USER_HOME"] = os.path.join(root, "nowhere")
+        g, out = run("read", vbox, r, ok=False, expect="nor VirtualBox's")
+        check("global registry missing: refused with a message naming both", g, out)
+    finally:
+        if old is None:
+            os.environ.pop("VBOX_USER_HOME", None)
+        else:
+            os.environ["VBOX_USER_HOME"] = old
+
+
 def main():
     os.makedirs(WORK, exist_ok=True)
+    os.environ["VBOX_USER_HOME"] = os.path.join(WORK, "no-vbox-home")   # never the user's own VirtualBox.xml
     for levels in (1, 2, 3, 4):
         chain_tests("chain%d" % levels, levels)
     chain_tests("fixed-base", 3, base_typ=2)
     chain_tests("mixed-blocks", 3, bsizes=[64 * 1024, MB, 256 * 1024])
     refusal_tests()
     entity_names()
+    global_registry_tests()
     if failures:
         print("FAIL: %d VDI chain check(s): %s" % (len(failures), "; ".join(failures)))
         sys.exit(1)
