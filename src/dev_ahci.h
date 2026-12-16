@@ -90,7 +90,17 @@ static void ahci_update_irq(void)
     int level = 0;
     for (int i = 0; i < AHCI_PORTS; i++)
         if (ahci.p[i].is & ahci.p[i].ie) level = 1;
-    pci_irq(ahci.pci, level && (ahci.ghc & 2));
+    int on = level && (ahci.ghc & 2), was = ahci.pci->irq_level;
+    pci_irq(ahci.pci, on);
+    /* An MSI is a message, not a line: pci_irq() sends one only when the
+     * level rises. With both ports busy that loses completions: port 1's
+     * interrupt is still pending when port 0 finishes a command, so no new
+     * message; the driver then clears port 1 and returns, and port 0's
+     * completion waits forever (Windows setup stuck copying from DVD to
+     * disk). So send again whenever something is still pending after a
+     * change, as QEMU's ahci_check_irq() does; a spare message is harmless,
+     * the driver finds nothing new and returns. */
+    if (on && was && pci_msi_on(ahci.pci)) pci_msi_send(ahci.pci);
 }
 static uint32_t ahci_is(void)
 {
