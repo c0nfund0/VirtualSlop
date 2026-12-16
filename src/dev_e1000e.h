@@ -32,7 +32,8 @@
  *  - Statistics registers read as 0. Everything else is plain storage.
  *
  * The other end of the cable is a backend (net_user.h): frames the guest
- * sends go to net_backend_tx(); the backend delivers frames with
+ * sends go to net_backend_tx(), and net_backend_flush() follows each batch
+ * (one pass over the transmit ring); the backend delivers frames with
  * e1k_receive(), which refuses them (returns 0) while the guest has no
  * receive buffers free, so the backend can hold them back.
  */
@@ -87,6 +88,7 @@ static uint8_t e1k_mac[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
 static int g_net;   /* -net user: the card and its backend are in the machine */
 
 static void net_backend_tx(const uint8_t *frame, uint32_t len);   /* net_user.h */
+static void net_backend_flush(void);                               /* end of a batch of net_backend_tx() */
 static void net_backend_reset(void);
 
 #define E1KR(off) e1k.r[(off) >> 2]
@@ -422,6 +424,7 @@ static void e1k_tx_run(void)
         if (cmd & 0x08) { d[12] |= 1; cause |= E1K_ICR_TXDW; }   /* report status: descriptor done */
         E1KR(E1K_TDH) = (h + 1) % n;
     }
+    net_backend_flush();   /* the batch is over: one host send and one ACK per connection */
     if (E1KR(E1K_TDH) == E1KR(E1K_TDT)) cause |= E1K_ICR_TXQE;
     if (cause) e1k_cause(cause);
 }

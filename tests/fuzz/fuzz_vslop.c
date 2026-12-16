@@ -358,6 +358,7 @@ static void fz_extra(In *in)
         uint32_t n = u16(in) % sizeof fz_frame;
         for (uint32_t i = 0; i < n; i++) fz_frame[i] = u8(in);
         net_backend_tx(fz_frame, n);
+        if (n & 1) net_backend_flush();   /* else the next poll's */
         break; }
     case 1: {   /* the outside world sends something */
         fz_hrx_mode = u8(in) & 3;

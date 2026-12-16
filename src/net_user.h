@@ -44,7 +44,10 @@
  *
  * All of it runs on the vCPU thread with the device lock held: frames from
  * the card through net_backend_tx(), socket work from net_poll() (called by
- * machine_poll()). Host sockets are non-blocking, behind the host_sock_*()
+ * machine_poll()). Work a TCP segment from the guest causes (sending on to
+ * the host, the ACK) waits for net_backend_flush(), which the card calls
+ * after each pass over its transmit ring: a burst of segments then costs one
+ * host send() and one ACK per connection, not one each. Host sockets are non-blocking, behind the host_sock_*()
  * functions of the platform contract.
  */
 
@@ -55,6 +58,7 @@
 #define NU_BUF      65536u        /* per connection, each direction, while in use */
 #define NU_BUF_BUDGET (256u << 20)   /* all connections' buffers together */
 #define NU_MSS      1460u
+#define NU_DIRECT   8192u         /* guest segments this big go to the host socket uncopied */
 
 typedef struct NuTcp {
     struct NuTcp *hnext;          /* hash chain */
@@ -71,6 +75,9 @@ typedef struct NuTcp {
     uint8_t *rx; uint32_t rx_head, rx_n;
     uint32_t rcv_nxt, wnd_told;
     int guest_fin, host_shut;
+    int pend;                     /* on nu.pend: work left from this batch of guest frames */
+    int ack_due;                  /* the guest's last segment wants an ACK (cleared by any ACK sent) */
+    int una_moved;                /* the guest acknowledged data: room in tx, maybe more to read */
     uint64_t t_sent, t_active, t_start;
 } NuTcp;
 enum { NU_CONNECTING = 1, NU_OPEN };
@@ -94,8 +101,10 @@ static struct {
     uint64_t t_poll;
     int ready, ping_off;          /* ping_off: the host cannot ping, stop trying */
     uint8_t fb[2048];             /* frame being built */
-    uint8_t io[NU_BUF];
     uint32_t iss_seed;
+    /* connections with work left from the guest's current batch of frames,
+     * done by net_backend_flush() (at the end of the batch) */
+    NuTcp **pend; uint32_t pend_n, pend_cap;
 } nu;
 static const uint8_t nu_mac[6] = { 0x52, 0x55, 0x0A, 0x00, 0x02, 0x02 };
 
@@ -349,6 +358,7 @@ static int nu_tcp_send(NuTcp *c, uint8_t flags, uint32_t seq, uint32_t at, uint3
     nu_put16(t + 16, csum_fold(csum_add(nu_pseudo(c->rip, NU_GUEST, 6, hl + n), t, hl + n)));
     if (!nu_ip_out(c->rip, 6, hl + n)) return 0;
     c->wnd_told = w;
+    if (flags & TH_ACK) c->ack_due = 0;
     return 1;
 }
 /* A reply to a segment with no connection: RST. */
@@ -377,6 +387,7 @@ static NuTcp *nu_tcp_find(uint32_t rip, uint16_t gport, uint16_t rport)
         if (c->gport == gport && c->rport == rport && c->rip == rip) return c;
     return NULL;
 }
+static void nu_tcp_pend(NuTcp *c);
 static void nu_tcp_abort(NuTcp *c)   /* the host side failed: reset the guest's connection */
 {
     nu_tcp_send(c, TH_RST | TH_ACK, c->snd_nxt, 0, 0);
@@ -435,6 +446,7 @@ static void nu_tcp_write_host(NuTcp *c)
         if (!r) break;
         c->rx_head = (c->rx_head + (uint32_t)r) % NU_BUF;
         c->rx_n -= (uint32_t)r;
+        if (!c->rx_n) c->rx_head = 0;   /* empty: start at the front, so the next burst goes out in one piece */
         c->t_active = host_ns();
     }
     if (c->state != NU_OPEN) return;
@@ -512,35 +524,84 @@ static void nu_tcp_in(uint32_t src, uint32_t dst, const uint8_t *t, uint32_t n)
         if (k > c->tx_n) { c->fin_acked = 1; k = c->tx_n; }   /* our FIN, after all the data */
         c->tx_head = (c->tx_head + k) % NU_BUF;
         c->tx_n -= k;
+        if (!c->tx_n) c->tx_head = 0;   /* empty: the next read fills it in one piece */
         c->snd_una = ack;
         if (seq_lt(c->snd_nxt, ack)) c->snd_nxt = ack;
         c->t_sent = host_ns();
+        c->una_moved = 1;
     }
     if (c->syn_acked) c->gwnd = nu_get16(t + 14);
     /* the guest's data */
-    int need_ack = 0;
     if (len || (fl & TH_FIN)) {
-        need_ack = 1;
+        c->ack_due = 1;
         if (seq == c->rcv_nxt && !c->guest_fin) {
-            uint32_t take = len, room = len && nu_buf(&c->rx) ? NU_BUF - c->rx_n : 0;
-            if (take > room) take = room;
-            for (uint32_t i = 0, p = (c->rx_head + c->rx_n) % NU_BUF; i < take; ) {
-                uint32_t k = NU_BUF - p < take - i ? NU_BUF - p : take - i;
-                memcpy(c->rx + p, data + i, k);
+            uint32_t take = 0;
+            /* a big segment (TSO) with nothing queued before it: straight to
+             * the host socket, no copy; what the socket does not take is
+             * queued like any other data */
+            if (len >= NU_DIRECT && !c->rx_n) {
+                int r = host_sock_send(c->s, data, (int)len);
+                if (r < 0) { nu_tcp_abort(c); return; }
+                take = (uint32_t)r;
+            }
+            uint32_t more = len - take, room = more && nu_buf(&c->rx) ? NU_BUF - c->rx_n : 0;
+            if (more > room) more = room;
+            for (uint32_t i = 0, p = (c->rx_head + c->rx_n) % NU_BUF; i < more; ) {
+                uint32_t k = NU_BUF - p < more - i ? NU_BUF - p : more - i;
+                memcpy(c->rx + p, data + take + i, k);
                 i += k; p = (p + k) % NU_BUF;
             }
-            c->rx_n += take;
+            c->rx_n += more;
+            take += more;
             c->rcv_nxt += take;
             if ((fl & TH_FIN) && take == len) { c->rcv_nxt++; c->guest_fin = 1; }
         }
     }
+    nu_tcp_pend(c);
+}
+
+/* The rest of the work for a connection the guest sent to: once per batch
+ * of frames, not per frame, so a burst of segments costs one host send()
+ * and one ACK. */
+static void nu_tcp_finish(NuTcp *c)
+{
     nu_tcp_write_host(c);
     if (!c->used) return;
-    if (need_ack) nu_tcp_send(c, TH_ACK, c->snd_nxt, 0, 0);
-    nu_tcp_read_host(c);
-    if (!c->used) return;
-    nu_tcp_output(c);
+    if (c->una_moved) {   /* room in the tx ring: more from the host */
+        c->una_moved = 0;
+        nu_tcp_read_host(c);
+        if (!c->used) return;
+    }
+    nu_tcp_output(c);                                           /* data carries the ACK, */
+    if (c->ack_due) nu_tcp_send(c, TH_ACK, c->snd_nxt, 0, 0);   /* or a bare one */
     if (nu_tcp_done(c)) nu_tcp_free(c);
+}
+static void nu_tcp_pend(NuTcp *c)
+{
+    if (c->pend) return;
+    if (nu.pend_n == nu.pend_cap) {
+        uint32_t cap = nu.pend_cap ? nu.pend_cap * 2 : 64;
+        NuTcp **np = (NuTcp **)realloc(nu.pend, cap * sizeof *np);
+        if (!np) { nu_tcp_finish(c); return; }   /* no memory: do it now */
+        nu.pend = np; nu.pend_cap = cap;
+    }
+    c->pend = 1;
+    nu.pend[nu.pend_n++] = c;
+}
+/* The guest's batch of frames is over (the card has gone through its
+ * transmit ring): finish what those frames started. */
+static void net_backend_flush(void)
+{
+    /* a record on the list may have closed (pend is then 0) or closed and
+     * been reused by a new connection that put itself on the list again
+     * (pend 1, listed twice: the first visit clears it) */
+    for (uint32_t i = 0; i < nu.pend_n; i++) {
+        NuTcp *c = nu.pend[i];
+        if (!c->used || !c->pend) continue;
+        c->pend = 0;
+        nu_tcp_finish(c);
+    }
+    nu.pend_n = 0;
 }
 
 /* Timers: retransmission after 300 ms without progress (go back to the
@@ -620,6 +681,7 @@ static void net_backend_tx(const uint8_t *f, uint32_t len)
 static void net_poll(void)
 {
     if (!nu.ready) return;
+    net_backend_flush();   /* frames that came in without a flush after them */
     uint64_t now = host_ns();
     if (now - nu.t_poll < 500000ULL) return;
     nu.t_poll = now;
@@ -708,6 +770,7 @@ static int net_active(void)
 
 static void net_backend_reset(void)
 {
+    nu.pend_n = 0;
     NU_FOR_TCP(c) if (c->used) nu_tcp_free(c);
     NU_FOR_UDP(u) if (u->used) nu_udp_close(u);
     nu.gmac_known = 0;
