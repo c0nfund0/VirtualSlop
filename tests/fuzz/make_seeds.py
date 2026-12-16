@@ -557,7 +557,7 @@ def seeds_control():
     return {
         "auth-all": bytes([0x02]) + tok + every,
         "authed-all-usb-fb": bytes([0x3B]) + every,
-        "bytewise": bytes([0x62]) + tok + b"keys hello\r\nkey ctrl down\nkey c\nkey ctrl up\n",
+        "bytewise": bytes([0x62]) + tok + b"keys hello\\r\nkey ctrl down\nkey c\nkey ctrl up\n",
         "wrong-token": bytes([0x00]) + b"nope\nhelp\n",
         "long-line": bytes([0x20]) + b"keys " + b"x" * 5000 + b"\nhelp\n",
         "stuck-cpu": bytes([0x2C]) + b"regs\nstat\npause\nresume\n",
