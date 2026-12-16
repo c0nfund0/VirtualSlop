@@ -1,0 +1,51 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Build the libFuzzer targets for vslop's device models into build/fuzz/.
+#
+#   tests/fuzz/build.sh            every target
+#   tests/fuzz/build.sh ahci xhci  just these
+#
+# Needs clang with libFuzzer (-fsanitize=fuzzer). CLANG=... picks the
+# compiler; without one on PATH, a clang unpacked by
+#   apt-get download clang-14 libclang-common-14-dev && dpkg -x ... build/toolchain/root
+# is used (libllvm14 and libclang-cpp14 must be installed). The TPM target
+# links libtpms + OpenSSL when LIBTPMS_DIR (default build/third_party/libtpms)
+# has them, else it is built against the "no TPM" stub.
+set -e
+cd "$(dirname "$0")/../.."
+OUT=${OUT:-build/fuzz}     # OUT=... EXTRA_CFLAGS=... for variants
+mkdir -p "$OUT"
+if [ -z "$CLANG" ]; then
+    if command -v clang >/dev/null 2>&1; then CLANG=clang
+    elif [ -x build/toolchain/root/usr/lib/llvm-14/bin/clang ]; then CLANG=build/toolchain/root/usr/lib/llvm-14/bin/clang
+    else echo "no clang: set CLANG=, see the comment at the top of $0" >&2; exit 1; fi
+fi
+# UBSan reports and goes on (run.sh collects them); ASan and SEGVs stop the input
+SAN="-fsanitize=fuzzer,address,undefined -fsanitize-recover=undefined -fno-sanitize=function"
+CF="-g -O1 -std=gnu11 -fno-omit-frame-pointer -Wno-unused-function -Wno-unused-parameter $SAN $EXTRA_CFLAGS"
+LIBTPMS_DIR=${LIBTPMS_DIR:-build/third_party/libtpms}
+
+ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi race_ahci"
+TARGETS=${*:-$ALL}
+for t in $TARGETS; do
+    case $t in
+    vdi) $CLANG $CF -o "$OUT/fuzz_vdi" tests/fuzz/fuzz_vdi.c ;;
+    race_ahci)   # SEC-005: two threads, no libFuzzer
+        $CLANG -g -O1 -std=gnu11 -fsanitize=address -Wno-unused-function -pthread $EXTRA_CFLAGS \
+            -o "$OUT/race_ahci" tests/fuzz/race_ahci.c ;;
+    ide2)   # IDE with the master always selected, past SEC-003 (SECURITY.md)
+        $CLANG $CF -DFZ_IDE -DFZ_AVOID_KNOWN -o "$OUT/fuzz_ide2" tests/fuzz/fuzz_vslop.c ;;
+    tpm)
+        if [ -f "$LIBTPMS_DIR/lib/libtpms.a" ] && [ -f /usr/include/openssl/evp.h ]; then
+            $CLANG $CF -DFZ_TPM -DVSLOP_TPM -I"$LIBTPMS_DIR/include" -o "$OUT/fuzz_tpm" tests/fuzz/fuzz_vslop.c \
+                "$LIBTPMS_DIR/lib/libtpms.a" -lcrypto
+            echo "fuzz_tpm: with libtpms"
+        else
+            echo "fuzz_tpm: no libtpms in $LIBTPMS_DIR, skipped (see tools/fetch_libtpms.sh)"
+        fi ;;
+    *)
+        U=$(echo "$t" | tr a-z A-Z)
+        $CLANG $CF -DFZ_$U -o "$OUT/fuzz_$t" tests/fuzz/fuzz_vslop.c ;;
+    esac
+    case $t in race_*) echo "built $OUT/$t" ;; *) echo "built $OUT/fuzz_$t" ;; esac
+done

@@ -1,0 +1,576 @@
+# VirtualSlop security review
+
+This file is the result of a security review of vslop's own code. It is a
+list of findings, not a disclosure policy. Nothing listed here has been fixed
+yet; every finding is **open**. Whether to fix them in C or to move to Rust
+is a later decision; the section "Patterns" collects what bears on it.
+
+## Scope, threat model, method
+
+**Code:** commit `0840c70` (branch `bootstrap`), everything under `src/`:
+`vslop_core.h` (bus, legacy devices, built-in BIOS, Linux loader), the
+device modules `dev_*.h`, `usb_hid.h`, `net_user.h`, `disk_vdi.h`, and the
+two platform layers `vslop_kvm.c` (Linux/KVM) and `vslop.c` (Windows/WHP).
+`bios_fast.S` and the guest-side BIOS bytes were not reviewed as host code
+(they run inside the guest). Third-party code (libtpms, OpenSSL, OVMF) is
+out of scope.
+
+**Threat model.** The guest is the attacker: its kernel can program every
+emulated device with any value at any time, from several vCPUs at once, and
+owns every byte of guest RAM that devices read as DMA structures. This is the
+"Stage S" goal in docs/ROADMAP.md (running untrusted software, malware
+analysis). Severity is judged for that use:
+
+| Severity | Meaning here |
+|---|---|
+| Critical | The guest can write or read host memory outside guest RAM in a normal configuration: a VM escape primitive. |
+| High | The same, but needing an unusual configuration or a hard race; or a reliable leak of host memory. |
+| Medium | The guest can crash or hang the vslop process (host-side denial of service), or get at host resources it should not reach. |
+| Low | Bugs with a small or theoretical effect: undefined behaviour without memory damage, slowdowns, trouble from untrusted image files. |
+| Info | Hardening notes and design choices worth knowing. |
+
+Secondary inputs, ranked lower: untrusted disk images given to `-hda` /
+`-cdrom` / `-fda` (raw, ISO, `.vdi`), data arriving from the network into the
+user-mode NAT, the TPM state file, and the command line (trusted).
+
+**Method.**
+1. Reading all of `src/` (about 10,400 lines), with every guest-reachable
+   entry point (port and MMIO handlers, DMA engines, BIOS calls, VM-exit
+   handlers) followed to the memory it touches.
+2. Fuzzing the device models with libFuzzer + AddressSanitizer +
+   UndefinedBehaviorSanitizer (harness in `tests/fuzz/`, section "Fuzzing").
+3. A reproducer input for every memory-safety finding from step 1, run under
+   the same sanitizers (`tests/fuzz/repro/`).
+4. Static analysis: `gcc -fanalyzer` (GCC 11.4) and `clang --analyze`
+   (clang 14) on `src/vslop_kvm.c` (which includes the whole core).
+
+"Confirmed by running" below means a sanitizer report from the actual
+vslop code (compiled into the harness with a stub platform layer); "by
+reading only" means no run reproduced it. Nothing was run against a real
+hypervisor; on WHP and KVM the bugs land in the real process the same way,
+since the core is the same code.
+
+**Effort.** Fuzzing: 11 targets, about 4.5 CPU-hours in total (15-30 minutes
+per target; details in "Fuzzing"). Tools: clang 14 libFuzzer with
+AddressSanitizer and UndefinedBehaviorSanitizer, GCC 11.4 `-fanalyzer`,
+clang 14 static analyser. No product code was changed; the review added only
+`tests/fuzz/`, a `make fuzz` target and this file.
+
+## Summary
+
+| ID | Severity | Component (file) | Title | Found by | Status |
+|---|---|---|---|---|---|
+| SEC-001 | Critical | BIOS INT 13h (`vslop_core.h`) | Extended disk read/write: 64-bit buffer address wraps the RAM check; host memory read and write | review; confirmed by reproducer | open |
+| SEC-002 | Critical | fw_cfg DMA (`dev_fwcfg.h`) | DMA address wraps the RAM check; host memory write | review; confirmed by reproducer; also found by the fuzzer | open |
+| SEC-003 | Medium | IDE (`dev_ata.h`) | NULL dereference when an empty device is selected mid-command | review; confirmed; also found by the fuzzer | open |
+| SEC-004 | Medium | xHCI (`dev_xhci.h`) | Endless loop on an OUT endpoint ring that links to itself | review; confirmed by reproducer | open |
+| SEC-005 | Medium | AHCI (`dev_ahci.h`) | PRD table fetched twice from guest memory, unbounded second pass: OOB read past guest RAM | review; confirmed by two-thread reproducer | open |
+| SEC-006 | Low | BIOS, fw_cfg, TPM, e1000e | Device lock held across long or guest-chosen waits | review | open |
+| SEC-007 | Low | IDE bus master (`dev_ata.h`) | Shift by 32+ bits (undefined behaviour) | review; fuzzer (UBSan) | open |
+| SEC-008 | Low | disk I/O (`vslop_core.h`) | `lba + cnt` range check can wrap | review | open |
+| SEC-009 | Low | platform layers | Guest-triggerable process exit (`die()`) | review | open |
+| SEC-010 | Low | consoles | Guest output reaches the host terminal unfiltered | review | open |
+| SEC-011 | Medium | NAT (`net_user.h`) | Guest reaches the host's loopback-only services through 10.0.2.2 | review | open |
+| SEC-012 | Low | VDI parser (`disk_vdi.h`) | Header values drive huge allocations; 32-bit size wrap | review; fuzzer (out-of-memory) | open |
+| SEC-013 | Info | various | Hardening notes (emu_memory check, TPM state file writes, unchecked malloc, unlocked GUI reads) | review; gcc -fanalyzer | open |
+
+Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info.
+
+## Findings
+
+### SEC-001 - INT 13h extended read/write: 64-bit buffer address wraps the RAM check (host memory read and write)
+
+- **Severity:** Critical. **Component:** built-in BIOS, `src/vslop_core.h`.
+- **Location:** `src/vslop_core.h:130` (`chk()`), `src/vslop_core.h:1473-1477` (INT 13h AH=42h/43h).
+- **Description:** the Enhanced Disk Drive packet may carry a 64-bit flat
+  buffer address (segment:offset FFFF:FFFF, packet size >= 18h). The address
+  is checked with `chk(a, cnt * ssz)`, which is `a + n <= ram_size` with no
+  overflow check, so an address such as `2^64 - 16` passes (`a + n` wraps to
+  a small number). `disk_rw(d, lba, cnt, ram + a, ...)` then reads disk
+  sectors to, or writes them from, `ram - 16`, i.e. host memory just before
+  guest RAM. The offset is any 64-bit value, so the target is anywhere in the
+  host process's address space relative to the guest RAM mapping, and the
+  length is up to 65535 sectors.
+- **Guest trigger:** any real-mode code calls INT 13h AH=42h (read) or 43h
+  (write) with such a packet; DOS programs and boot sectors can do so
+  directly. Guests that do not use the built-in BIOS (UEFI with `-bios`,
+  `-kernel`) can still reach it: the BIOS trap is any `OUT 0E0h, AL` executed
+  with a code segment base of F0000h and RIP between 100h and 900h
+  (`src/vslop_kvm.c:689-703`, `src/vslop.c:639-648`), which a guest kernel can
+  set up with its own GDT and page tables. Disk data is guest-controlled (the
+  guest writes the sector first through the normal path).
+- **Impact:** AH=42h writes guest-chosen bytes at a guest-chosen offset from
+  the RAM mapping (write-what-where); AH=43h copies host memory onto the
+  virtual disk, from where the guest reads it back (information leak, which
+  defeats ASLR). Together: code execution in the vslop process, i.e. a full
+  VM escape with the user's privileges.
+- **Evidence:** confirmed by running. `tests/fuzz/repro/bios-int13-flat-wrap`
+  gives "AddressSanitizer: heap-buffer-overflow ... WRITE of size 512 ... 16
+  bytes to the left of" the guest RAM buffer, from `disk_rw` <- `int13`
+  `vslop_core.h:1477`; `...-wrap-write` gives the matching READ of size 512
+  (UBSan first notes "addition of unsigned offset ... overflowed" on line
+  1477).
+- **Fix direction:** make `chk()` overflow-safe (`a <= ram_size && n <=
+  ram_size - a`), and since the whole BIOS assumes RAM below 1 MB for real
+  mode buffers, refuse flat addresses that do not fit in RAM at all. Accept
+  the BIOS trap only when the built-in BIOS is the firmware (not with `-bios`
+  or `-kernel`) and the vCPU is in real or virtual-8086 mode.
+
+### SEC-002 - fw_cfg DMA: guest-physical address wraps the RAM check (host memory write)
+
+- **Severity:** Critical. **Component:** fw_cfg, `src/dev_fwcfg.h`.
+- **Location:** `src/dev_fwcfg.h:82-87` (`fwcfg_gpa()`), used at lines 91, 99-101 and 108.
+- **Description:** `fwcfg_gpa(a, n)` returns `ram + a` when `a + n <=
+  ram_size`, again without an overflow check (the copies of the same helper
+  in `dev_ahci.h:67`, `dev_xhci.h:90` and `dev_e1000e.h:97` do check). The
+  DMA descriptor address (ports 514h/518h) and the transfer address inside
+  the descriptor are both 64-bit guest values. With a descriptor at
+  `2^64 - 8`, vslop reads the descriptor from, and writes the 4-byte status
+  to, host memory before guest RAM. With a transfer address of `2^64 - X`
+  and a read control, the selected item's bytes (and zeros past its end) are
+  written to `ram - X`, for up to 4 GB.
+- **Guest trigger:** with `-bios` (UEFI, the configuration used for Ubuntu
+  and the Windows 11 path), any guest kernel writes the descriptor's address
+  to I/O ports 514h/518h. No PCI or bus mastering setup is needed.
+- **Impact:** host memory write at a guest-chosen offset. The data comes from
+  fw_cfg items (ACPI tables, the file directory, `etc/` files, kernel image
+  with `-kernel`) and zeros; with the "skip" control bit the guest positions
+  `fw_off` byte by byte, so it can pick any byte value that occurs in any
+  item and write it one byte at a time: effectively arbitrary content. VM
+  escape, as SEC-001.
+- **Evidence:** confirmed by running. `tests/fuzz/repro/fwcfg-dma-wrap`:
+  "heap-buffer-overflow ... WRITE of size 1 ... 16 bytes to the left of" the
+  RAM buffer in `fwcfg_dma` `dev_fwcfg.h:101`;
+  `tests/fuzz/repro/fwcfg-dma-desc-wrap`: READ 5 bytes to the left, in
+  `be32get` <- `fwcfg_dma` `dev_fwcfg.h:93`.
+- **Fix direction:** one shared, overflow-safe guest-physical-to-host helper
+  for every device (see "Patterns"), and use it here.
+
+### SEC-003 - IDE: NULL pointer dereference when the selected device is switched to an empty position mid-command
+
+- **Severity:** Medium. **Component:** IDE controller, `src/dev_ata.h`.
+- **Location:** `src/dev_ata.h:308` (`atapi_packet`: `d->disk->nsec`),
+  `:438` (`ata_buffer_done` X_OUT -> `disk_rw(d->disk ...)`, which reads
+  `d->present` at `src/vslop_core.h:1410`), `:460-463` (`bm_run`: `dk =
+  d->disk; ... dk->ssz`), and `ata_in_block`/`atapi_chunk` the same way.
+- **Description:** a command is started on the device that exists (master),
+  then the guest writes the drive/head register (`reg 6`, bit 4) to select
+  the empty slave position. `ata_out` changes `c->sel` at once
+  (`dev_ata.h:617`), but the transfer state (`c->xfer`, `c->dma`) stays.
+  The next data-port write (`dev_ata.h:598-602`) or bus-master start
+  (`:536`) completes the command on `ata_cur(c)`, the slave, whose `disk` is
+  NULL. `ata_in` guards this case (`:563`), `ata_out`'s data path and
+  `bm_run` do not.
+- **Guest trigger:** a few port writes, ring 0 (or any program under DOS),
+  whenever a disk or CD is on the IDE controller (the built-in BIOS default;
+  with `-bios` the disks are on AHCI and the IDE channels are empty, so
+  nothing can be started there).
+- **Impact:** the vslop process crashes (reads at address 0x10 and similar):
+  host-side denial of service; not exploitable beyond that on systems that
+  do not map page 0.
+- **Evidence:** confirmed by running: `tests/fuzz/repro/ide-pio-write-empty-slave`
+  (SEGV in `disk_rw` <- `ata_buffer_done`), `tests/fuzz/repro/ide-dma-empty-slave`
+  (`bm_run` `dev_ata.h:463`); the fuzzer found the ATAPI variant
+  (`atapi_packet` `dev_ata.h:308`) by itself within a minute, and many
+  duplicates (see "Fuzzing").
+- **Fix direction:** check `d->disk` at the top of every path that completes
+  a command (`ata_buffer_done`, `bm_run`, `atapi_packet`), or abort the
+  transfer when the selection changes, as a real drive would (the command
+  belongs to the device that accepted it).
+
+### SEC-004 - xHCI: endless loop on an OUT endpoint ring that links back to itself
+
+- **Severity:** Medium. **Component:** xHCI, `src/dev_xhci.h`.
+- **Location:** `src/dev_xhci.h:600-607` (`xhci_doorbell`, OUT endpoints).
+- **Description:** for an OUT endpoint, the doorbell handler drains the ring
+  with `while (ring_peek(r, &t, &at)) r->deq = at + 16;`. `ring_peek()`
+  follows Link TRBs and only stops on a cycle bit mismatch. A ring of one
+  Normal TRB followed by a Link TRB back to it (no toggle) never presents a
+  mismatch, so the loop never ends. Every other ring walk in the file has a
+  bound (256 commands, 64 TDs, guard counters); this one does not.
+- **Guest trigger:** with `-usb`: enable a slot, address the device,
+  configure an OUT endpoint (any endpoint context the guest supplies is
+  accepted), put the two TRBs in RAM, ring the doorbell.
+- **Impact:** the vCPU thread spins forever while holding the device lock;
+  the other vCPUs, the timer, and on Windows the window thread (which takes
+  the lock in `kick()`, `vslop.c:80-86`) stop. The VM is dead and the process
+  has to be killed. Host-side denial of service.
+- **Evidence:** confirmed by running: `tests/fuzz/repro/xhci-out-ring-loop`
+  -> "libFuzzer: timeout" with the stack in `ring_peek` <- `xhci_doorbell`
+  `dev_xhci.h:603`.
+- **Fix direction:** bound the loop like the others (e.g. 256 TRBs per
+  doorbell), and complete OUT TDs with an error once instead of re-reading.
+
+### SEC-005 - AHCI: PRD table read twice from guest memory; the second pass has no bound
+
+- **Severity:** Medium. **Component:** AHCI, `src/dev_ahci.h`.
+- **Location:** `src/dev_ahci.h:184-201` (`ahci_disk_xfer`, direct read path).
+- **Description:** for reads, the first loop walks the PRD table (in guest
+  RAM, via the pointer `t`) and decides that every buffer is whole sectors
+  and valid RAM; the second loop walks the table again and does the
+  transfer. The second loop is bounded only by `done < n`, not by `i <
+  prdtl`, and uses `ahci_mem(a, k)` without checking it for NULL. Another
+  vCPU can change the table between the two loops (the device lock does not
+  stop vCPUs from writing their own RAM). With byte counts changed to 1, the
+  second loop advances one byte per entry and reads `t + 0x80 + 16 * i` far
+  past the table, up to 16 times the transfer size (4 MB transfers: up to
+  64 MB), past the end of guest RAM into host memory; with an address changed
+  to non-RAM, `disk_rw()` gets a NULL buffer.
+- **Guest trigger:** two vCPUs (`-smp 2`, the documented configuration for
+  Ubuntu and Windows): one issues AHCI reads in a loop, the other flips PRD
+  entries. A race, but one the guest can retry without limit.
+- **Impact:** out-of-bounds read of host memory beyond the guest RAM mapping
+  (the values are used as guest addresses, and `ahci_mem()` validates those,
+  so the read itself does not leak data directly); a crash when the read runs
+  off the mapping, or with a NULL buffer when the disk is a VDI image
+  (`vdi_rw` `memcpy`s into it; raw images go to `pread`/`ReadFile`, which
+  fail with EFAULT). Host-side denial of service; leak potential low.
+- **Evidence:** confirmed by running, with a two-thread reproducer rather
+  than the (single-threaded) fuzzer: `tests/fuzz/race_ahci.c` calls the real
+  `ahci_disk_xfer()` for a 16-sector read whose one-entry PRD table sits at
+  the end of guest RAM, while a second thread flips the entry's byte count.
+  It hits the race within a second: "heap-buffer-overflow ... READ of size 4
+  ... 0 bytes to the right of" the guest RAM buffer, in `rd32_p` <-
+  `ahci_disk_xfer` `dev_ahci.h:196`. Run: `tests/fuzz/build.sh race_ahci &&
+  build/fuzz/race_ahci`.
+- **Fix direction:** copy the PRD table out of guest memory once (it is at
+  most 65535 * 16 bytes; or process it in chunks), then validate and use only
+  the copy. Same rule everywhere a device reads a structure from guest RAM
+  more than once.
+
+### SEC-006 - Device lock held across long or guest-chosen waits
+
+- **Severity:** Low. **Component:** BIOS, fw_cfg, TPM, e1000e.
+- **Location:** `src/vslop_core.h:1609-1610` (INT 15h AH=86h),
+  `src/dev_fwcfg.h:101` (byte loop up to the RAM size),
+  `src/dev_tpm.h:141` (`TPMLIB_Process` under the lock),
+  `src/dev_e1000e.h:339-346` (TSO with MSS 1).
+- **Description:** INT 15h AH=86h sleeps `CX:DX` microseconds with
+  `host_sleep_ms()`, i.e. up to 71 minutes, while the vCPU holds the device
+  lock. A fw_cfg DMA read copies byte by byte for as long as the destination
+  is RAM (gigabytes). Expensive TPM commands (RSA key generation) run inside
+  the MMIO write. A TSO descriptor with MSS 1 turns one 64 KB packet into
+  65,000 segments, each checksummed and passed through the NAT, and one TX
+  doorbell may process 65,536 descriptors.
+- **Guest trigger:** one BIOS call, one DMA descriptor, one TPM command, one
+  TX descriptor ring.
+- **Impact:** the VM freezes for seconds to an hour; on Windows the window
+  stops responding while the lock is held (`kick()` takes the lock). The
+  guest hurts only its own VM, but for malware analysis it is a cheap way to
+  stall the analysis.
+- **Evidence:** by reading only.
+- **Fix direction:** answer AH=86h with a timer instead of sleeping (or
+  release the lock, or cap it); cap per-exit work (DMA lengths, segments per
+  doorbell) and continue later; run TPM commands outside the lock (the CRB
+  protocol allows "command still running").
+
+### SEC-007 - IDE bus-master registers: shift by 32 or more (undefined behaviour)
+
+- **Severity:** Low. **Component:** `src/dev_ata.h`.
+- **Location:** `src/dev_ata.h:520` (`bm_in`), `src/dev_ata.h:542-543` (`bm_out`).
+- **Description:** a 2- or 4-byte access at offset 6 or 7 of a channel's
+  bus-master block makes `off` reach 8-10, so the shift is `8 * (off - 4)` =
+  32-48 bits on a 32-bit value. Undefined in C; on x86 the count is masked,
+  so the value written to `bm_prd` is wrong but stays inside the variable.
+- **Guest trigger:** `out dx, eax` to BAR4 + 6.
+- **Impact:** none on memory; the PRD address register takes a wrong value.
+- **Evidence:** confirmed by running: UBSan "shift exponent 32 is too large
+  for 32-bit type" at `dev_ata.h:520`, found by the fuzzer in seconds.
+- **Fix direction:** stop the loop at `off < 8`.
+
+### SEC-008 - Disk range check `lba + cnt > nsec` can wrap
+
+- **Severity:** Low. **Component:** `src/vslop_core.h`.
+- **Location:** `src/vslop_core.h:1410` (`disk_rw`).
+- **Description:** `lba` is 64-bit and guest-controlled through INT 13h
+  AH=42h/43h (the packet's LBA is 64-bit); `lba = 2^64 - 1, cnt = 1` passes
+  the check. The byte offset `lba * ssz` then wraps to a huge value, which
+  `pread`/`ReadFile` and `vdi_rw` (block index >= `nblocks`) reject, so no
+  memory is touched today. The check is the last line of defence for every
+  disk path and should not depend on that.
+- **Guest trigger:** INT 13h extended call with LBA near 2^64.
+- **Impact:** none found beyond an error return.
+- **Evidence:** by reading only.
+- **Fix direction:** `lba > nsec || cnt > nsec - lba`.
+
+### SEC-009 - Guest-triggerable process exit (`die()`)
+
+- **Severity:** Low. **Component:** platform layers.
+- **Location:** `src/vslop_kvm.c:432,451,1253-1259` (triple fault, unknown
+  exit, KVM internal error/emulation failure); `src/vslop.c:894,1131-1132`
+  (triple fault); `src/vslop.c:799` (`CHECK(WHvRequestInterrupt(...))` with a
+  guest-chosen MSI vector, destination and delivery mode); failed instruction
+  emulation in `vslop.c` (`io_string()`, MMIO emulation) also ends in `die()`.
+- **Description:** several guest-caused conditions end the process instead
+  of resetting or ignoring. A triple fault resets a real PC; here it exits.
+  For `WHvRequestInterrupt`, an MSI with a vector below 16 or an unsupported
+  delivery mode may be rejected by WHP; `CHECK` turns that into an exit. That
+  last one was not tried (no WHP machine in this review).
+- **Guest trigger:** a triple fault (load an empty IDT, raise an exception),
+  or programming an MSI with odd values on WHP.
+- **Impact:** the guest ends its own VM. For malware analysis: an easy way to
+  stop the run and lose state.
+- **Evidence:** by reading only.
+- **Fix direction:** reset the machine on triple fault (`g_reset`, already
+  there for keyboard-controller resets); log and drop interrupts WHP refuses.
+
+### SEC-010 - Guest output reaches the host terminal unfiltered
+
+- **Severity:** Low. **Component:** `src/vslop_kvm.c`, `src/vslop.c`, `src/vslop_core.h`.
+- **Location:** `src/vslop_kvm.c:987-990` (`serial_tx` writes every COM1 byte
+  to stdout), `src/vslop_core.h:235-237` (debug console port E9h writes every
+  byte to stderr, registered on Linux at `vslop_kvm.c:1182`),
+  `src/vslop.c:1521-1523` (Windows console switched to
+  `ENABLE_VIRTUAL_TERMINAL_PROCESSING`).
+- **Description:** escape sequences from the guest are interpreted by the
+  host terminal. Depending on the terminal that allows changing the window
+  title, writing to the clipboard (OSC 52), forging output that looks like
+  vslop's own messages, and on old or buggy terminals more. Port E9h is one
+  unbuffered write per byte, with no limit, to stderr (often a log file).
+- **Guest trigger:** write bytes to COM1 or port E9h.
+- **Impact:** host terminal manipulation; log flooding.
+- **Evidence:** by reading only.
+- **Fix direction:** an option (default for untrusted guests) that passes
+  only printable text and a safe subset of CSI sequences; rate-limit or drop
+  the E9h console unless asked for.
+
+### SEC-011 - NAT gives the guest the host's loopback services
+
+- **Severity:** Medium (for the malware-analysis use; Info otherwise).
+  **Component:** user-mode NAT, `src/net_user.h`.
+- **Location:** `src/net_user.h:9`, `src/net_user.h:165` (10.0.2.2 ->
+  127.0.0.1).
+- **Description:** connections to the gateway address are made to the host's
+  127.0.0.1. Services that listen only on loopback because they trust local
+  callers (development servers, database consoles, Docker or WSL APIs,
+  browser debugging ports, local admin UIs) become reachable from the guest.
+  The rest of the internet is reachable too; there is no way to turn either
+  off other than `-net none`. QEMU's slirp does the same by default
+  (`restrict=off`), so this is a design choice, not a bug, but it does not
+  fit running untrusted guests.
+- **Guest trigger:** `connect(10.0.2.2, port)`.
+- **Impact:** the guest talks to host services that assume a trusted caller.
+- **Evidence:** by reading only.
+- **Fix direction:** a `-net user,restrict` (or default-deny for "Stage S")
+  that drops gateway-to-loopback and optionally all outbound traffic, with an
+  explicit allow list.
+
+### SEC-012 - Untrusted `.vdi` images: header values drive huge allocations
+
+- **Severity:** Low. **Component:** VDI parser, `src/disk_vdi.h`.
+- **Location:** `src/disk_vdi.h:55-58` (block map), `:86-88` (first write to a block).
+- **Description:** `nblocks` from the header sizes the block map
+  (`malloc(nblocks * 4 + 4)`, up to 16 GB), but the read uses the 32-bit
+  product `v->nblocks * 4`, which wraps for `nblocks >= 2^30`: the map is
+  then only partly read, and the rest is uninitialised heap (each entry is
+  still range-checked, so a wrong entry points to another block of the same
+  file). `bsize + extra` (each up to 4 GB) is allocated with `calloc` on the
+  first write to every unallocated block, and the 32-bit sum used for the
+  write wraps. No out-of-bounds access was found, by reading or by fuzzing.
+- **Guest trigger:** none; the input is an image file the user opens.
+- **Impact:** an image file can make vslop allocate (and on Linux, with
+  overcommit, touch) many gigabytes: the host runs out of memory.
+- **Evidence:** confirmed by running for the allocations (libFuzzer
+  "out-of-memory (malloc(17112760324))" from `vdi_open`); the wrap by
+  reading.
+- **Fix direction:** reject headers whose map or block size exceed sane
+  limits (VirtualBox uses 1 MB blocks), compute sizes in 64 bits, and check
+  that the map and data areas lie inside the file.
+
+### SEC-013 - Minor robustness and hardening notes
+
+- **Severity:** Info.
+- **Windows `emu_memory()`** (`src/vslop.c:737`) has the same unchecked
+  `g + n <= ram_size` as SEC-001; the address comes from WHP's instruction
+  emulator and is below 2^52, so it cannot wrap today. Use the shared safe
+  helper anyway.
+- **TPM state file** (`src/dev_tpm.h:108-122`): every NV write by the guest
+  rewrites the whole state file on the host (guest-driven host disk writes;
+  a guest can wear an SSD or fill a slow disk with I/O); `host_save_file()`
+  replaces the path given on the command line and follows symbolic links.
+  The state file is parsed by libtpms (third party), so a hostile state file
+  is libtpms's attack surface.
+- **Unchecked `malloc()` results** in host-side helpers (e.g.
+  `src/vslop_kvm.c:924` `unescape()`), found by
+  `gcc -fanalyzer`; command-line inputs only.
+- **GUI thread reads device state without the lock** (`vga.reg`, guest RAM
+  for the text screen) while vCPUs change it. A torn read can only give a
+  wrong picture: `vga_fb_render()` re-checks the mode with 64-bit arithmetic
+  before reading the framebuffer. Data race, no memory hazard found.
+
+## Patterns
+
+What the findings have in common, and which of them a memory-safe language
+would have prevented. This is meant as input for the C-or-Rust decision, not
+as a recommendation.
+
+**1. Guest address -> host pointer, written six times.** Each DMA-capable
+device has its own "guest-physical range to host pointer" helper: `chk()`
+(core BIOS), `fwcfg_gpa()`, `ahci_mem()`, `xhci_ptr()`, `e1k_dma()`, and
+`emu_memory()` on Windows. `ahci_mem()`, `xhci_ptr()` and `e1k_dma()` check
+`a + n` for overflow; `chk()`, `fwcfg_gpa()` and `emu_memory()` do not, and the first two
+of those are the two Critical findings (SEC-001, SEC-002). One shared, tested
+helper would have prevented both.
+
+**2. Raw pointers into guest RAM.** Devices keep `uint8_t *` pointers into
+guest memory and read structures (PRD tables, descriptors, TRBs, packets)
+through them, sometimes more than once (SEC-005). In the multi-vCPU
+configuration, guest RAM changes under the device's feet: anything read twice
+can differ. Reading each structure once into a local copy, as xHCI does for
+TRBs, removes the class.
+
+**3. State that assumes "the device that started the command is still
+selected"** (SEC-003): a NULL pointer that one entry point checks and the
+next does not.
+
+**4. Unbounded work per VM exit** (SEC-004, SEC-006): loops whose bound comes
+from guest data, and waits done while holding the single device lock.
+
+**5. Integer width and wrap** (SEC-007, SEC-008, SEC-012): 32-bit products
+of 32-bit header or register values, shifts by computed amounts.
+
+**What Rust would change, finding by finding** (safe Rust, guest RAM as a
+slice `&mut [u8]` or a bounds-checked accessor type, as in rust-vmm's
+`vm-memory`):
+
+| Finding | Class | In safe Rust |
+|---|---|---|
+| SEC-001, SEC-002 | out-of-bounds write/read via wrapped bounds check | Prevented as memory corruption: `ram[a..a+n]` panics (or `checked_add` fails); in release builds `a + n` wraps silently as in C, but the slice index then catches it. The escape becomes a crash (DoS) unless the code is also written correctly. |
+| SEC-003 | NULL dereference | Prevented at compile time: `Option<&Disk>` must be matched. |
+| SEC-005 | double fetch from shared guest memory, then OOB read | The OOB read is prevented (bounds-checked indexing). The double fetch itself is not: guest memory shared with a running vCPU is outside Rust's aliasing model and needs volatile/explicit copies in any language (`vm-memory` makes the copy explicit). |
+| SEC-007 | shift overflow | Debug builds panic; release builds mask like x86. `checked_shl` / `wrapping_shl` make the intent explicit. Not a memory issue in either language. |
+| SEC-008, SEC-012 | integer wrap | Debug builds panic on overflow, release builds wrap (unless `overflow-checks = true`). Allocation of guest-sized buffers fails the same way. |
+| SEC-004, SEC-006 | unbounded loop, lock held | Not prevented. |
+| SEC-009 | process exit on guest events | Not prevented (a `panic!` is the Rust equivalent of `die()`). |
+| SEC-010, SEC-011 | terminal escapes, NAT policy | Not prevented (design). |
+
+Of the 12 findings SEC-001 to SEC-012 (SEC-013 is notes), 4 are
+memory-safety bugs in the strict sense (SEC-001, -002, -003, -005); safe Rust
+would have turned the first two from code execution into a crash and made the
+other two impossible or a panic. Those 4 include both Critical findings. The
+remaining 8 (hangs, lock holding, process exits, integer logic, policy) would
+need the same fixes in Rust. A port also brings costs this review did not
+weigh: the hypervisor APIs (WHP, KVM ioctls), libtpms and the Win32 GUI are C
+interfaces and would be `unsafe` FFI, and the existing code (about 10,000
+lines) would have to be rewritten and re-tested on both platforms.
+
+Staying in C, the findings suggest a small set of rules that would have
+caught most of them: one overflow-safe guest-memory accessor that returns a
+copy or a checked span; every loop over guest data bounded by a constant;
+fuzz harnesses (this one) kept building in CI; `-fsanitize=address,undefined`
+builds for the test suite.
+
+## Fuzzing
+
+### Harness
+
+`tests/fuzz/fuzz_vslop.c` includes `src/vslop_core.h` unchanged, with a stub
+platform layer: guest RAM is a `malloc`'d buffer (2 MB low + 64 KB above
+4 GB, plus 128 KB firmware for fw_cfg), so AddressSanitizer flags any access
+outside it; disks are memory images (512 sectors of hard disk, a 512 KB CD,
+a floppy, optionally the hard disk as a dynamic VDI); time is a virtual clock;
+host sockets return data and events the input supplies; `die()` aborts, so a
+guest-reachable `die()` is reported as a crash. Each input resets the machine
+(`machine_reset()` plus the state it leaves alone), places the PCI BARs, turns
+bus mastering on, tiles guest RAM with an input-supplied pattern (so DMA
+structures at any guessed address hold fuzzer data), then runs up to 1000
+operations: port in/out within the target's port ranges, MMIO at the
+target's BARs, PCI configuration of any function, writes into guest RAM,
+clock steps, `machine_poll()`, and target-specific host events (keys, mouse,
+serial input, network data, BIOS calls with chosen registers). The format is
+documented at the top of `tests/fuzz/make_seeds.py`, which also writes the
+seed corpora (`tests/fuzz/corpus/<target>/`, 59 driver-like inputs: an AHCI
+command list with PRDs, xHCI enumeration of the tablet, e1000e TX/RX rings
+and TSO, a NAT TCP session, fw_cfg DMA, TPM2_Startup/GetRandom, BIOS calls)
+and the reproducers (`tests/fuzz/repro/`). `tests/fuzz/fuzz_vdi.c` fuzzes
+the VDI parser on its own (image bytes + read/write requests).
+
+Targets: `legacy` (PIC, PIT, port 61h, CMOS/RTC, i8042 + host key/mouse
+input, UART, CRTC, VGA ports/DISPI/MMIO + the renderer, PCI configuration, PM,
+I/O APIC), `ide`, `ide2` (IDE with the master always selected, so the fuzzer
+gets past SEC-003), `ahci`, `e1000e` (with the NAT behind it), `net` (NAT
+alone: guest frames and host socket events), `xhci` (+ HID tablet and
+keyboard), `fwcfg`, `tpm` (CRB over libtpms, which is not instrumented),
+`bios` (INT 08h-1Ah, 74h with chosen registers), `vdi`.
+
+### Build and run
+
+    tests/fuzz/build.sh                  # all targets -> build/fuzz/fuzz_<target>  (also: make fuzz)
+    tests/fuzz/run.sh xhci 900           # 15 minutes; artifacts and log in build/fuzz/xhci/
+    tests/fuzz/run.sh all 300            # every target, one after the other
+    build/fuzz/fuzz_bios tests/fuzz/repro/bios-int13-flat-wrap      # one reproducer
+    OUT=build/fuzz/asan EXTRA_CFLAGS=-fno-sanitize=undefined tests/fuzz/build.sh bios
+                                         # a variant build (other flags, other directory)
+    tests/fuzz/build.sh race_ahci && build/fuzz/race_ahci           # SEC-005
+
+The toolchain needs clang with libFuzzer. This machine had none installed, so
+clang 14 was unpacked from Ubuntu's packages into `build/toolchain/` (no root
+needed; `build.sh` finds it there). Sanitizers: `-fsanitize=fuzzer,address,undefined`
+with UBSan in recover mode (it reports and continues; `run.sh` restarts
+libFuzzer after each crash, so a known bug does not end a run; LeakSanitizer
+is off). libFuzzer's `-fork` mode lost crash files and crashed at start for
+some targets here, so the restart loop is the default.
+
+### Runs (2026-12-16, 8 cores, up to 10 targets at once)
+
+| Target | Time | Executions | Edges (whole binary) | Crashes / hangs / OOM | Root causes |
+|---|---|---|---|---|---|
+| legacy | 30 min | 1.58 M | 2027 | 0 | - |
+| ide | 15 min | 0.81 M | 1964 | 90 crash files | all SEC-003 (`atapi_packet` :308, `bm_run` :463); UBSan SEC-007 |
+| ide2 | 15 min | 1.17 M | 1988 | 0 | UBSan SEC-007 only |
+| ahci | 30 min | 2.00 M | 2442 | 0 | - |
+| e1000e | 30 min | 1.19 M | 2478 | 0 | - |
+| net | 30 min | 1.46 M | 2152 | 0 | - |
+| xhci | 30 min | 2.23 M | 2358 | 0 | - |
+| fwcfg | 15 min | 0.45 M | 1085 | 7 crash files | all SEC-002 (`fwcfg_dma` :101), first after about 8 minutes |
+| tpm | 30 min | 0.51 M | 1282 | 0 | - |
+| bios | 30 min | 0.53 M | 2033 | 0 | - |
+| vdi | 15 min | 0.21 M | 204 | 32 OOM | all SEC-012 (`vdi_open` map allocation) |
+
+In all about 4.5 CPU-hours (35 minutes of wall time in two rounds). Speeds
+were 250-1,400 executions per second per target (each input resets the
+machine and rewrites 2 MB of RAM). Every saved crash was re-run and sorted by
+sanitizer report and stack; there was no crash without a root cause listed
+here (some re-runs printed only "Segmentation fault" because ASan's handler
+itself failed under load; run alone, they gave the same SEC-003 stacks).
+After the runs every final corpus was replayed with UBSan in report mode: the
+only undefined behaviour reported is SEC-007.
+
+Coverage of the device code reached by the final corpora (functions / edges
+of the device's own file, from `-print_coverage=1`): `dev_xhci.h` all 19
+functions, 691/1010 edges; `dev_ahci.h` 19 functions, 617/1077; `dev_e1000e.h`
+20, 523/873; `net_user.h` 688/1321 edges (all functions but `nu_udp_close`);
+`dev_ata.h` 791/1524 (ide2); `dev_fwcfg.h` 118/193; `dev_vga.h` 225/339;
+`dev_ioapic.h` 46/61; `dev_pm.h` 41/62; `usb_hid.h` 170/359; the BIOS part of
+`vslop_core.h` 1219/3209 (the file also holds the loader and device code the
+`bios` target does not drive).
+
+**What the fuzzer found and did not find.** Found by itself: SEC-002,
+SEC-003, SEC-007, SEC-012. Not found in its time, though reachable from the
+inputs it can express: SEC-001 (needs a 64-bit address near 2^64 inside a
+correct EDD packet) and SEC-004 (needs a configured OUT endpoint and a Link
+TRB pointing back); both were found by reading and confirmed with the
+hand-written reproducers. SEC-005 cannot be found by a single-threaded
+harness.
+
+**Not covered by fuzzing:** the platform layers (`vslop.c`, `vslop_kvm.c`:
+VM-exit decoding, WHP instruction emulation, MSR/CPUID exits, the window and
+clipboard paste); several vCPUs and every race other than SEC-005; the Linux
+loader and El Torito boot (host files, trusted); `-net user` against real
+sockets (the stub returns whatever the fuzzer says, which covers parsing but
+not host socket behaviour); libtpms internals and the TPM state file parser
+(third party, not instrumented); OVMF/firmware images; raw and ISO images
+(they are not parsed by vslop beyond El Torito).
+
+### Static analysis
+
+- `gcc -fanalyzer` (GCC 11.4) on `src/vslop_kvm.c` (with the whole core):
+  10 warnings, all "possibly-NULL" from the unchecked `malloc()` in
+  `unescape()` (`vslop_kvm.c:924`, command-line input; SEC-013).
+- `clang --analyze` (clang 14) on the same: 7 warnings. `disk_vdi.h:46,58`
+  (null `v` after `die()`; uninitialised map entry): the first is a false
+  positive because the analyser does not know `die()` does not return, the
+  second is the 32-bit wrap in SEC-012. `vslop_core.h:1785,1903` and
+  `vslop_kvm.c:235,274`: false positives of the same kind (a value used after
+  a `die()` or after a successful `recvfrom()`).
+- cppcheck and scan-build were not available.

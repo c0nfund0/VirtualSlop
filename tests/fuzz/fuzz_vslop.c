@@ -1,0 +1,478 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * fuzz_vslop.c - libFuzzer harness for vslop's device models.
+ *
+ * Includes src/vslop_core.h with a stub platform layer (no hypervisor, no
+ * sockets, no files): guest RAM is a malloc'd buffer (so AddressSanitizer
+ * sees any access outside it), disks are memory images, time is a virtual
+ * clock the input advances, and host sockets return what the input says.
+ * The fuzzer input is a small program of guest actions - port I/O, MMIO at a
+ * device's BAR, writes into guest RAM (DMA structures), time steps, device
+ * polls and host-side events - run against a freshly reset machine.
+ *
+ * One source, one binary per target (compile with -DFZ_<TARGET>):
+ *   LEGACY  PIC, PIT, port 61h, CMOS/RTC, i8042, UART, VGA CRTC, VGA ports and
+ *           DISPI, PCI config space, PM, I/O APIC; host keyboard/mouse/serial
+ *           input and the display renderer
+ *   IDE     PIIX IDE (ATA + ATAPI, PIO and bus-master DMA)
+ *   AHCI    ICH9 AHCI (command lists, PRDTs, NCQ, ATAPI)
+ *   E1000E  82574L network card, with the user-mode NAT behind it
+ *   NET     the NAT alone (net_user.h): guest frames and host socket events
+ *   XHCI    xHCI controller + USB HID tablet/keyboard
+ *   FWCFG   fw_cfg ports and DMA (as with -bios)
+ *   TPM     TPM 2.0 CRB (with libtpms if built with VSLOP_TPM)
+ *   BIOS    the built-in BIOS's INT handlers with guest-chosen registers
+ * Input format: see the top of tests/fuzz/make_seeds.py. Build with
+ * tests/fuzz/build.sh, run with tests/fuzz/run.sh; findings in SECURITY.md.
+ */
+#define _GNU_SOURCE
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ---------------------------------------- what vslop_core.h asks for first */
+#define LOCK()   ((void)0)
+#define UNLOCK() ((void)0)
+typedef int atom_t;
+static inline atom_t fz_xchg(volatile atom_t *p, atom_t v) { atom_t o = *p; *p = v; return o; }
+#define ATOM_XCHG(p, v) fz_xchg((p), (v))
+typedef struct { uint16_t Selector; uint64_t Base; } SegReg;
+typedef int HostFile;
+
+#include "../../src/vslop_core.h"
+
+/* ------------------------------------------------------- the stub platform */
+static void die(const char *fmt, ...)
+{
+    va_list a;
+    va_start(a, fmt);
+    fprintf(stderr, "fuzz: die() reached: ");
+    vfprintf(stderr, fmt, a);
+    va_end(a);
+    fputc('\n', stderr);
+    /* die() during a run is a guest-triggered VMM exit: report it as a crash */
+    abort();
+}
+static void kick(void) { }
+static uint64_t fz_now;
+static uint64_t host_ns(void) { return fz_now; }
+static void host_time(HostTime *t) { HostTime h = { 2026, 12, 16, 3, 12, 34, 56 }; *t = h; }
+static uint64_t fz_slept_ms;
+static void host_sleep_ms(uint32_t ms) { fz_slept_ms += ms; }
+
+/* memory-backed files: 0 hd, 1 cd, 2 fd, 3 hd as VDI */
+typedef struct { uint8_t *p; uint64_t n, cap; } MemFile;
+static MemFile fz_file[4];
+static int host_open(HostFile *f, const char *path, int rw, int *ro) { (void)f; (void)path; (void)rw; (void)ro; return 0; }
+static uint64_t host_size(HostFile f) { return fz_file[f].n; }
+static int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
+{
+    MemFile *m = &fz_file[f];
+    if (off > m->n || n > m->n - off) return 0;
+    memcpy(buf, m->p + off, n);
+    return 1;
+}
+static int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
+{
+    MemFile *m = &fz_file[f];
+    if (off > m->cap || n > m->cap - off) return 0;   /* the "disk" is full */
+    memcpy(m->p + off, buf, n);
+    if (off + n > m->n) m->n = off + n;
+    return 1;
+}
+static void host_close(HostFile f) { (void)f; }
+static int host_save_file(const char *path, const void *p, uint32_t n) { (void)path; (void)p; (void)n; return 1; }
+
+static Regs fz_regs;
+static void vm_create(void) { g_apic = 1; }
+static void vm_destroy(void) { }
+static unsigned fz_msis, fz_injects;
+static void hv_msi(uint64_t addr, uint32_t data) { (void)addr; (void)data; fz_msis++; }
+static void hv_msi_pin(int pin, uint64_t addr, uint32_t data) { (void)pin; hv_msi(addr, data); }
+static void regs_get(struct Regs *r) { *r = fz_regs; }
+static void regs_set(const struct Regs *r) { fz_regs = *r; }
+static int hv_intr_ready(void) { return 1; }
+static void hv_intr_inject(uint8_t vec) { (void)vec; fz_injects++; }
+static void hv_intr_window(void) { }
+static void cpu_enter_pm32(uint32_t eip, uint32_t esi, uint32_t gdt_base, uint16_t gdt_limit)
+{ (void)eip; (void)esi; (void)gdt_base; (void)gdt_limit; }
+static void *host_ram_alloc(uint64_t size)
+{
+    void *p = calloc(1, (size_t)size);
+    if (!p) die("host_ram_alloc");
+    return p;
+}
+static int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size) { (void)id; (void)host; (void)gpa; (void)size; return 1; }
+
+/* Host sockets: what the "outside world" sends is queued by the input. */
+static uint8_t fz_hrx[4096];
+static uint32_t fz_hrx_n, fz_hrx_at;
+static int fz_hrx_mode;            /* 0 data, 1 end of stream, 2 error, 3 would block */
+static uint8_t fz_poll_mask = 3;
+static uint32_t fz_from_ip = 0x08080808u;
+static uint16_t fz_from_port = 53;
+static int fz_nsock;
+static int host_net_init(void) { return 1; }
+static intptr_t host_tcp_connect(uint32_t ip, uint16_t port) { (void)ip; (void)port; return 100 + (fz_nsock++ & 0xFFFF); }
+static intptr_t host_udp_open(void) { return 100 + (fz_nsock++ & 0xFFFF); }
+static int host_sock_send(intptr_t s, const void *p, int n) { (void)s; (void)p; return n; }
+static int fz_take(void *p, int n)
+{
+    int k = (int)(fz_hrx_n - fz_hrx_at);
+    if (k > n) k = n;
+    memcpy(p, fz_hrx + fz_hrx_at, (size_t)k);
+    fz_hrx_at += (uint32_t)k;
+    return k;
+}
+static int host_sock_recv(intptr_t s, void *p, int n)
+{
+    (void)s;
+    if (fz_hrx_mode == 1) return 0;
+    if (fz_hrx_mode == 2) return -2;
+    if (fz_hrx_mode == 3 || fz_hrx_at >= fz_hrx_n) return -1;
+    return fz_take(p, n);
+}
+static int host_sock_sendto(intptr_t s, const void *p, int n, uint32_t ip, uint16_t port) { (void)s; (void)p; (void)ip; (void)port; return n; }
+static int host_sock_recvfrom(intptr_t s, void *p, int n, uint32_t *ip, uint16_t *port)
+{
+    (void)s;
+    if (fz_hrx_at >= fz_hrx_n) return -1;
+    *ip = fz_from_ip; *port = fz_from_port;
+    return fz_take(p, n);
+}
+static void host_sock_shutdown(intptr_t s) { (void)s; }
+static void host_sock_close(intptr_t s) { (void)s; }
+static int host_sock_poll(const intptr_t *s, const uint8_t *want, uint8_t *got, int n)
+{
+    (void)s;
+    int r = 0;
+    for (int i = 0; i < n; i++) { got[i] = (uint8_t)((want[i] & fz_poll_mask) | (fz_poll_mask & 4)); if (got[i]) r++; }
+    return r;
+}
+static uint32_t host_dns_server(void) { return 0x08080808u; }
+static int host_ping_send(uint32_t ip, const uint8_t *icmp, int n) { (void)ip; (void)icmp; (void)n; return 0; }
+static int host_ping_recv(uint32_t *ip, uint8_t *icmp, int max)
+{
+    if (fz_hrx_at >= fz_hrx_n) return -1;
+    *ip = fz_from_ip;
+    return fz_take(icmp, max);
+}
+static int host_ping_busy(void) { return 0; }
+
+/* ------------------------------------------------------------ the machine */
+#define FZ_RAM_LOW  (2u << 20)
+#define FZ_RAM_HIGH (64u << 10)
+#define FZ_HD_SIZE  (256u << 10)
+#define FZ_CD_SIZE  (512u << 10)
+#define FZ_FD_SIZE  163840u
+#define FZ_VDI_CAP  (1u << 20)
+static uint8_t *fz_tmpl[4];
+static uint64_t fz_tmpl_n[4];
+
+static void fz_file_init(int i, uint64_t size, uint64_t cap)
+{
+    fz_file[i].p = calloc(1, (size_t)cap);
+    fz_tmpl[i] = calloc(1, (size_t)cap);
+    fz_file[i].cap = cap;
+    fz_tmpl_n[i] = size;
+}
+/* A small dynamic VDI: 4 blocks of 64 KB, blocks 0 and 2 allocated, 3 zero. */
+static void fz_make_vdi(uint8_t *p)
+{
+    uint32_t v;
+#define P32(o, x) (v = (x), memcpy(p + (o), &v, 4))
+    P32(0x40, 0xBEDA107Fu); P32(0x44, 0x00010001u); P32(0x4C, 1);
+    P32(0x154, 0x200); P32(0x158, 0x400);
+    P32(0x170, 4u << 16); P32(0x174, 0);
+    P32(0x178, 1u << 16); P32(0x17C, 0); P32(0x180, 4); P32(0x184, 2);
+    P32(0x200, 0); P32(0x204, 0xFFFFFFFFu); P32(0x208, 1); P32(0x20C, 0xFFFFFFFEu);
+#undef P32
+    for (uint32_t i = 0; i < 2u << 16; i++) p[0x400 + i] = (uint8_t)(i * 7 + (i >> 9));
+}
+
+static void fz_tx_none(uint8_t c) { (void)c; }
+static void fz_init_once(void)
+{
+    ram_size = FZ_RAM_LOW; ram_high = FZ_RAM_HIGH;
+#if defined(FZ_AHCI)
+    g_ahci = 1;
+#else
+    g_ahci = 0;
+#endif
+#if defined(FZ_E1000E) || defined(FZ_NET)
+    g_net = 1;
+#endif
+#if defined(FZ_XHCI)
+    g_usb = 1;
+#endif
+#if defined(FZ_FWCFG)
+    fw_size = 128u << 10;
+    fw_img = calloc(1, fw_size);
+    for (uint32_t i = 0; i < fw_size; i++) fw_img[i] = (uint8_t)(i * 31 + 7);
+#endif
+#if defined(FZ_TPM)
+    g_tpm_path = "fuzz-tpm-state";
+#endif
+    ram = malloc((size_t)ram_size + ram_high + fw_size);
+    fw_mem = fw_size ? ram + ram_size + ram_high : NULL;
+    /* disk images: a pattern, so reads are not all zero */
+    fz_file_init(0, FZ_HD_SIZE, FZ_HD_SIZE);
+    fz_file_init(1, FZ_CD_SIZE, FZ_CD_SIZE);
+    fz_file_init(2, FZ_FD_SIZE, FZ_FD_SIZE);
+    fz_file_init(3, 0x400 + (2u << 16), FZ_VDI_CAP);
+    for (uint32_t i = 0; i < FZ_HD_SIZE; i++) fz_tmpl[0][i] = (uint8_t)(i ^ (i >> 9));
+    for (uint32_t i = 0; i < FZ_CD_SIZE; i++) fz_tmpl[1][i] = (uint8_t)(i * 3 ^ (i >> 11));
+    for (uint32_t i = 0; i < FZ_FD_SIZE; i++) fz_tmpl[2][i] = (uint8_t)(i * 5 ^ (i >> 9));
+    fz_make_vdi(fz_tmpl[3]);
+    hd.h = 0; hd.ssz = 512; hd.nsec = FZ_HD_SIZE / 512; hd.present = 1; hd_geom(&hd);
+    cd.h = 1; cd.ssz = 2048; cd.nsec = FZ_CD_SIZE / 2048; cd.present = 1; cd.ro = 1;
+    fd_user.h = 2; fd_user.ssz = 512; fd_user.nsec = FZ_FD_SIZE / 512; fd_user.present = 1; fd_geom(&fd_user);
+    legacy_devices_register();
+}
+
+/* Device state that machine_reset() leaves alone (a real VM keeps it across
+ * a guest reset; here every input starts from the same state). */
+static void fz_reset_misc(void)
+{
+    memset(cmos, 0, sizeof cmos);
+    cmos[0x0A] = 0x26; cmos[0x0B] = 0x02; cmos[0x0D] = 0x80;
+    cmos_idx = 0; rtc_per_next = rtc_upd_next = 0; rtc_irq_at = 0;
+    memset(&com1, 0, sizeof com1);
+    for (int i = 0; i < 3; i++) { memset(&pit_ctr[i], 0, sizeof pit_ctr[i]); pit_ctr[i].rl = 3; pit_ctr[i].t0 = fz_now; }
+    port61 = 0; port61_t0 = fz_now;
+    acc_dx = acc_dy = m_btn = 0; m_last_btn = 0;
+    vga_mode = 3; blink_on = 1;
+    memset(&ahci.p, 0, sizeof ahci.p);
+    fz_hrx_n = fz_hrx_at = 0; fz_hrx_mode = 0; fz_poll_mask = 3;
+    fz_from_ip = 0x08080808u; fz_from_port = 53;
+    nu.ip_id = 0; nu.t_poll = 0; nu.iss_seed = 1;   /* connections: freed by net_backend_reset() */
+}
+
+static void fz_machine_reset(int vdi)
+{
+    fz_now = 1000000000ull;
+    for (int i = 0; i < 4; i++) { memcpy(fz_file[i].p, fz_tmpl[i], (size_t)fz_tmpl_n[i]); fz_file[i].n = fz_tmpl_n[i]; }
+    if (hd.vdi) { free(hd.vdi->map); free(hd.vdi); hd.vdi = NULL; }
+    hd.h = 0; hd.nsec = FZ_HD_SIZE / 512;
+    if (vdi) { hd.h = 3; vdi_open(&hd, "fuzz.vdi"); }
+    hd_geom(&hd);
+    fz_reset_misc();
+    memset(&fz_regs, 0, sizeof fz_regs);
+    ATOM_XCHG(&g_reset, 0);
+    machine_reset();
+    /* A firmware or OS would place the BARs and turn bus mastering on; do it
+     * so the fuzzer starts with working devices (it can still undo both). */
+    pci_bios_place();
+    for (int n = 0; n < pci_nfns; n++) {
+        pci_fns[n].cfg[0x04] |= 7;
+        if (pci_fns[n].cfg_written) pci_fns[n].cfg_written(&pci_fns[n]);
+    }
+}
+
+/* ---------------------------------------------------------- input reading */
+typedef struct { const uint8_t *p; size_t n; } In;
+static int in_left(const In *in) { return in->n > 0; }
+static uint8_t u8(In *in) { if (!in->n) return 0; in->n--; return *in->p++; }
+static uint16_t u16(In *in) { uint16_t a = u8(in); return (uint16_t)(a | u8(in) << 8); }
+static uint32_t u32(In *in) { uint32_t a = u16(in); return a | (uint32_t)u16(in) << 16; }
+static uint64_t u64(In *in) { uint64_t a = u32(in); return a | (uint64_t)u32(in) << 32; }
+
+/* ------------------------------------------------------ what can be reached */
+typedef struct { uint16_t base, size; } PortRange;
+static uint16_t pm_base(void);
+static uint16_t fz_bm_base(void) { return pci_ide ? pci_io_bar(pci_ide, 0x20) : 0; }
+static int fz_ports(PortRange *r)
+{
+    int n = 0;
+#define PR(b, s) do { r[n].base = (uint16_t)(b); r[n].size = (uint16_t)(s); n++; } while (0)
+    PR(0xCF8, 8);                                   /* PCI configuration: every target */
+#if defined(FZ_LEGACY)
+    PR(0x20, 2); PR(0xA0, 2); PR(0x40, 4); PR(0x61, 1); PR(0x70, 2); PR(0x60, 1); PR(0x64, 1);
+    PR(0x3F8, 8); PR(0x3D4, 2); PR(0x3DA, 1); PR(0x3C0, 16); PR(0x1CE, 3); PR(pm_base(), 64);
+#endif
+#if defined(FZ_IDE)
+    PR(0x1F0, 8); PR(0x3F6, 1); PR(0x170, 8); PR(0x376, 1); PR(fz_bm_base(), 16);
+#endif
+#if defined(FZ_E1000E)
+    PR(e1k.fn ? pci_bar_addr(e1k.fn, 2) : 0, 32);
+#endif
+#if defined(FZ_FWCFG)
+    PR(0x510, 12);
+#endif
+#undef PR
+    return n;
+}
+typedef struct { uint64_t base; uint32_t size; } MmioRange;
+static int fz_mmio(MmioRange *r)
+{
+    int n = 0;
+#define MR(b, s) do { r[n].base = (b); r[n].size = (s); n++; } while (0)
+#if defined(FZ_LEGACY)
+    MR(IOAPIC_BASE, 0x1000); MR(vga.pci ? pci_bar_addr(vga.pci, 2) : 0, VGA_MMIO_SIZE);
+#endif
+#if defined(FZ_AHCI)
+    MR(ahci.pci ? pci_bar_addr(ahci.pci, 5) : 0, AHCI_BAR);
+#endif
+#if defined(FZ_E1000E)
+    MR(e1k.fn ? pci_bar_addr(e1k.fn, 0) : 0, E1K_MMIO_SIZE);
+#endif
+#if defined(FZ_XHCI)
+    MR(xhci.base, XHCI_BAR);
+#endif
+#if defined(FZ_TPM)
+    MR(TPM_MMIO_BASE, 0x5000);
+#endif
+#undef MR
+    return n;
+}
+
+static uint32_t fz_render_buf[1 << 20];
+static void fz_render(void)
+{
+    int w, h;
+    if (vga_fb_mode(&w, &h) && (uint64_t)w * (uint64_t)h <= (1u << 20)) vga_fb_render(fz_render_buf, w, h);
+    for (int i = 0; i < 2000; i++) fz_render_buf[i] = disp_cell(i);
+    int row, col;
+    disp_cursor(&row, &col);
+}
+
+static uint8_t fz_frame[20000];
+static void fz_extra(In *in)
+{
+    uint8_t sub = u8(in);
+    (void)sub;
+#if defined(FZ_LEGACY)
+    switch (sub % 6) {
+    case 0: kbd_push(u16(in)); break;
+    case 1: { uint8_t sc = u8(in), ext = u8(in), down = u8(in); kbd_raw(sc, ext & 1, down & 1, u16(in)); break; }
+    case 2: acc_dx += (int8_t)u8(in); acc_dy += (int8_t)u8(in); m_btn = u8(in) & 7; m_en = 1; mouse_flush(); break;
+    case 3: com1_push(u8(in)); break;
+    case 4: fz_render(); break;
+    case 5: { Regs r = fz_regs; int v = u8(in) & 1 ? 0x09 : 0x74; bios_trap(&r, v); break; }
+    }
+#elif defined(FZ_E1000E) || defined(FZ_NET)
+    switch (sub % 5) {
+    case 0: {   /* a frame from the guest, straight into the NAT */
+        uint32_t n = u16(in) % sizeof fz_frame;
+        for (uint32_t i = 0; i < n; i++) fz_frame[i] = u8(in);
+        net_backend_tx(fz_frame, n);
+        break; }
+    case 1: {   /* the outside world sends something */
+        fz_hrx_mode = u8(in) & 3;
+        uint32_t n = u16(in) % sizeof fz_hrx;
+        for (uint32_t i = 0; i < n; i++) fz_hrx[i] = u8(in);
+        fz_hrx_n = n; fz_hrx_at = 0;
+        break; }
+    case 2: fz_poll_mask = u8(in) & 7; break;
+    case 3: fz_from_ip = u32(in); fz_from_port = u16(in); break;
+    case 4: {   /* a frame from the backend to the card */
+        uint32_t n = u16(in) % sizeof fz_frame;
+        for (uint32_t i = 0; i < n; i++) fz_frame[i] = u8(in);
+        e1k_receive(fz_frame, n);
+        break; }
+    }
+#elif defined(FZ_XHCI)
+    switch (sub % 3) {
+    case 0: { int x = (int16_t)u16(in), y = (int16_t)u16(in), b = u8(in); usb_tablet_event(x, y, b, (int8_t)u8(in)); break; }
+    case 1: { uint8_t sc = u8(in), ext = u8(in); usb_kbd_scan(sc, ext & 1, u8(in) & 1); break; }
+    case 2: usb_kbd_keyword(u16(in)); break;
+    }
+#elif defined(FZ_BIOS)
+    {   /* a BIOS call: real-mode registers, then the INT */
+        static const uint8_t vecs[] = { 0x08, 0x09, 0x10, 0x11, 0x12, 0x13, 0x15, 0x16, 0x18, 0x1A, 0x74, 0x00, 0x06 };
+        Regs r = fz_regs;
+        int vec = vecs[sub % sizeof vecs];
+        r.rax = u16(in); r.rbx = u16(in); r.rcx = u16(in); r.rdx = u16(in);
+        r.rsi = u16(in); r.rdi = u16(in); r.rbp = u16(in); r.rsp = u16(in);
+        set_seg(&r.es, u16(in)); set_seg(&r.ds, u16(in)); set_seg(&r.ss, u16(in)); set_seg(&r.cs, 0xF000);
+        r.rip = 0x100 + (uint64_t)vec * 8 + 2;
+        r.rfl = 0x202;
+        bios_trap(&r, vec);
+        fz_regs = r;
+        }
+#endif
+}
+
+static int fz_resets;
+static void fz_run(In *in)
+{
+    PortRange pr[24];
+    MmioRange mr[8];
+    for (int ops = 0; ops < 1000 && in_left(in); ops++) {
+        uint8_t op = u8(in);
+        switch (op % 10) {
+        case 0: case 1: {   /* port out / in */
+            int n = fz_ports(pr);
+            uint8_t sel = u8(in), off = u8(in), szb = u8(in);
+            PortRange *r = &pr[sel % n];
+            uint16_t port = (uint16_t)(r->base + off % (r->size ? r->size : 1));
+            int sz = 1 << (szb & 3); if (sz > 4) sz = 4;
+            uint32_t v = op % 10 == 0 ? u32(in) : 0;
+#if defined(FZ_AVOID_KNOWN) && defined(FZ_IDE)
+            /* SEC-003 (empty slave selected mid-command) ends most inputs;
+             * this variant keeps the master selected to get past it. */
+            if (op % 10 == 0 && (port == 0x1F6 || port == 0x176)) v &= ~0x10u;
+#endif
+            if (op % 10 == 0) bus_out(port, sz, v); else (void)bus_in(port, sz);
+            break; }
+        case 2: case 3: {   /* MMIO write / read */
+            int n = fz_mmio(mr);
+            uint8_t sel = u8(in);
+            uint32_t off = u32(in);
+            int sz = 1 << (u8(in) & 3);
+            if (!n) { if (op % 10 == 2) (void)u64(in); break; }
+            MmioRange *r = &mr[sel % n];
+            uint64_t a = r->base + off % r->size;
+            if (op % 10 == 2) mmio_write(a, sz, u64(in)); else (void)mmio_read(a, sz);
+            break; }
+        case 4: {   /* guest RAM write */
+            uint32_t a = u32(in) % (ram_size + (uint32_t)ram_high);
+            uint32_t n = u8(in);
+            for (uint32_t i = 0; i < n; i++) { uint8_t b = u8(in); if (a + i < ram_size + ram_high) ram[a + i] = b; }
+            break; }
+        case 5: fz_now += (uint64_t)u32(in) * 1000u; break;
+        case 6: machine_poll(); inject(); break;
+        case 7: fz_extra(in); break;
+        case 8: case 9: {   /* PCI configuration space of function n */
+            uint8_t fn = u8(in), off = u8(in), szb = u8(in);
+            if (!pci_nfns) break;
+            PciFn *f = &pci_fns[fn % pci_nfns];
+            int sz = 1 << (szb & 3); if (sz > 4) sz = 4;
+            uint32_t v = op % 10 == 8 ? u32(in) : 0;
+            bus_out(0xCF8, 4, 0x80000000u | (uint32_t)f->dev << 11 | (uint32_t)f->fn << 8 | (off & 0xFCu));
+            if (op % 10 == 8) bus_out((uint16_t)(0xCFC + (off & 3)), sz, v); else (void)bus_in((uint16_t)(0xCFC + (off & 3)), sz);
+            break; }
+        }
+        if (ATOM_XCHG(&g_reset, 0) && fz_resets++ < 2) fz_machine_reset(hd.vdi != NULL);
+    }
+}
+
+int LLVMFuzzerInitialize(int *argc, char ***argv)
+{
+    (void)argc; (void)argv;
+    com1_tx = fz_tx_none;
+    fz_init_once();
+    return 0;
+}
+
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
+{
+    In in = { data, size };
+    uint8_t flags = u8(&in);
+    fz_resets = 0;
+    fz_machine_reset(flags & 1);
+    /* guest RAM: tiled with a pattern from the input, so DMA structures at
+     * any address the fuzzer guesses hold fuzzer data */
+    uint32_t tl = u16(&in) % 1025;
+    if (tl) {
+        uint8_t tile[1024];
+        for (uint32_t i = 0; i < tl; i++) tile[i] = u8(&in);
+        uint64_t total = (uint64_t)ram_size + ram_high;
+        for (uint64_t a = (flags & 2) ? 0x100000 : 0; a < total; a += tl)
+            memcpy(ram + a, tile, (size_t)(total - a < tl ? total - a : tl));
+    }
+    fz_run(&in);
+    return 0;
+}
