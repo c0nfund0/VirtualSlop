@@ -12,6 +12,7 @@ B      := build
 CFLAGS ?= -O2
 CFLAGS += -std=gnu11 -Wall -Wextra
 MINGW  := x86_64-w64-mingw32-gcc
+WINDRES := x86_64-w64-mingw32-windres
 # MinGW-w64 ships the WHP header in lowercase; src/vslop.c includes it the way
 # the Windows SDK spells it, so give the cross-compiler a correctly-cased alias.
 WHPHDR := /usr/x86_64-w64-mingw32/include/winhvplatform.h
@@ -67,11 +68,15 @@ windows: | $(B)
 	@if command -v $(MINGW) >/dev/null && [ -e $(WHPHDR) ]; then $(MAKE) --no-print-directory $(B)/vslop.exe; \
 	 else echo "MinGW-w64 not found: skipping $(B)/vslop.exe"; fi
 
-$(B)/vslop.exe: src/vslop.c $(SRC_H) $(MTPM_A) | $(B)
+# vslop.exe's manifest: UTF-8 process code page (paths from -config files)
+$(B)/vslop_res.o: src/vslop.rc src/vslop.manifest | $(B)
+	$(WINDRES) src/vslop.rc -O coff -o $@
+
+$(B)/vslop.exe: src/vslop.c $(SRC_H) $(MTPM_A) $(B)/vslop_res.o | $(B)
 	mkdir -p $(B)/whp-shim
 	ln -sf $(WHPHDR) $(B)/whp-shim/WinHvPlatform.h
 	ln -sf $(dir $(WHPHDR))winhvemulation.h $(B)/whp-shim/WinHvEmulation.h
-	$(MINGW) $(CFLAGS) $(MTPM_CFLAGS) -I$(B)/whp-shim -o $@ src/vslop.c $(MTPM_LIBS) -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lwinmm -lws2_32 -liphlpapi -lbcrypt
+	$(MINGW) $(CFLAGS) $(MTPM_CFLAGS) -I$(B)/whp-shim -o $@ src/vslop.c $(B)/vslop_res.o $(MTPM_LIBS) -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lwinmm -lws2_32 -liphlpapi -lbcrypt
 	@$(if $(MTPM),echo "$@: with TPM 2.0 (OpenSSL + libtpms from $(MINGW_TPM_DIR))",echo "$@: without TPM (see tools/build_mingw_tpm.sh)")
 
 # for tests/test_display.sh: the SDL2 compiler flags, then the libraries
@@ -96,6 +101,7 @@ test: all
 	./tests/test_guest_mem.sh
 	./tests/test_display.sh
 	./tests/test_bios_fast.sh
+	./tests/test_config.sh
 	./tests/test_bootdemo.sh
 	./tests/test_linux_boot.sh
 	./tests/test_vdi.sh
