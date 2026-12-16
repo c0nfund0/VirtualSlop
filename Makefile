@@ -2,8 +2,9 @@
 # VirtualSlop - Linux-side build. Everything built lands in build/ (gitignored),
 # which is also the folder to copy to a Windows machine.
 #
-#   make            build/vslop (Linux, KVM), build/vslop.exe (Windows, cross-
-#                   compiled if MinGW-w64 is installed), build/vslbench.img,
+#   make            build/vslop (Linux, KVM), build/vslop.exe and
+#                   build/vslop-manager.exe (Windows, cross-compiled if
+#                   MinGW-w64 is installed), build/vslbench.img,
 #                   and a copy of the test boot image
 #   make test       every check that can run here; the ones that need /dev/kvm,
 #                   QEMU or busybox-static skip themselves when it is missing
@@ -12,6 +13,7 @@ B      := build
 CFLAGS ?= -O2
 CFLAGS += -std=gnu11 -Wall -Wextra
 MINGW  := x86_64-w64-mingw32-gcc
+WINDRES := x86_64-w64-mingw32-windres
 # MinGW-w64 ships the WHP header in lowercase; src/vslop.c includes it the way
 # the Windows SDK spells it, so give the cross-compiler a correctly-cased alias.
 WHPHDR := /usr/x86_64-w64-mingw32/include/winhvplatform.h
@@ -64,15 +66,26 @@ $(B)/test_tpm.exe: tests/test_tpm.c src/dev_tpm.h src/dev_acpi.h $(MTPM_A) | $(B
 	$(MINGW) $(CFLAGS) $(MTPM_CFLAGS) -Wno-unused-function -o $@ tests/test_tpm.c $(MTPM_LIBS)
 
 windows: | $(B)
-	@if command -v $(MINGW) >/dev/null && [ -e $(WHPHDR) ]; then $(MAKE) --no-print-directory $(B)/vslop.exe; \
+	@if command -v $(MINGW) >/dev/null && [ -e $(WHPHDR) ]; then $(MAKE) --no-print-directory $(B)/vslop.exe $(B)/vslop-manager.exe; \
 	 else echo "MinGW-w64 not found: skipping $(B)/vslop.exe"; fi
 
-$(B)/vslop.exe: src/vslop.c $(SRC_H) $(MTPM_A) | $(B)
+# vslop.exe's manifest: UTF-8 process code page (paths from -config files)
+$(B)/vslop_res.o: src/vslop.rc src/vslop.manifest | $(B)
+	$(WINDRES) src/vslop.rc -O coff -o $@
+
+$(B)/vslop.exe: src/vslop.c $(SRC_H) $(MTPM_A) $(B)/vslop_res.o | $(B)
 	mkdir -p $(B)/whp-shim
 	ln -sf $(WHPHDR) $(B)/whp-shim/WinHvPlatform.h
 	ln -sf $(dir $(WHPHDR))winhvemulation.h $(B)/whp-shim/WinHvEmulation.h
-	$(MINGW) $(CFLAGS) $(MTPM_CFLAGS) -I$(B)/whp-shim -o $@ src/vslop.c $(MTPM_LIBS) -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lwinmm -lws2_32 -liphlpapi -lbcrypt
+	$(MINGW) $(CFLAGS) $(MTPM_CFLAGS) -I$(B)/whp-shim -o $@ src/vslop.c $(B)/vslop_res.o $(MTPM_LIBS) -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lwinmm -lws2_32 -liphlpapi -lbcrypt
 	@$(if $(MTPM),echo "$@: with TPM 2.0 (OpenSSL + libtpms from $(MINGW_TPM_DIR))",echo "$@: without TPM (see tools/build_mingw_tpm.sh)")
+
+# The VM manager (Windows GUI): plain Win32 + common controls; dialogs and
+# manifest in src/manager.rc
+$(B)/manager_res.o: src/manager.rc src/manager_res.h src/manager.manifest | $(B)
+	$(WINDRES) -Isrc src/manager.rc -O coff -o $@
+$(B)/vslop-manager.exe: src/manager_win.c src/manager_core.h src/manager_res.h src/vslop_config.h $(B)/manager_res.o | $(B)
+	$(MINGW) $(CFLAGS) -municode -mwindows -o $@ src/manager_win.c $(B)/manager_res.o -lcomctl32 -lcomdlg32 -lshell32 -lole32 -lws2_32 -lbcrypt -lgdi32 -luser32
 
 # for tests/test_display.sh: the SDL2 compiler flags, then the libraries
 sdl-flags:
@@ -96,6 +109,8 @@ test: all
 	./tests/test_guest_mem.sh
 	./tests/test_display.sh
 	./tests/test_bios_fast.sh
+	./tests/test_config.sh
+	./tests/test_manager.sh
 	./tests/test_bootdemo.sh
 	./tests/test_linux_boot.sh
 	./tests/test_vdi.sh

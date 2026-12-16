@@ -50,6 +50,7 @@ typedef HANDLE HostFile;
 #include "control.h"
 #include "serial_tcp.h"
 #include "cpu_nested.h"
+#include "vslop_config.h"   /* -config FILE */
 
 static HANDLE g_evt;
 static WHV_PARTITION_HANDLE g_part;
@@ -1839,7 +1840,10 @@ static void usage(void)
     puts("vslop - minimal PC virtual machine (Windows Hypervisor Platform)\n\n"
          "  vslop [-m MB] [-hda disk.img] [-fda floppy.img] [-cdrom disc.iso] [-boot cda] [-nofast]\n"
          "  vslop -kernel bzImage [-initrd FILE] [-append \"CMDLINE\"] [-m MB]\n"
+         "  vslop -config vm.cfg [more options]\n"
          "  vslop -create disk.img SIZE_MB\n\n"
+         "  -config F  options from file F, one per line (\"m = 4096\", \"usb\"; see README.md);\n"
+         "           options after it on the command line win\n"
          "  -kernel  start a Linux kernel directly, no window: this console is its\n"
          "           serial console (default command line: console=ttyS0; default\n"
          "           RAM 256 MB). Ctrl-] quits\n"
@@ -1914,6 +1918,8 @@ int main(int argc, char **argv)
 {
     const char *hda = NULL, *fda = NULL, *iso = NULL, *kernel = NULL, *initrd = NULL, *append = NULL, *bios = NULL;
     int ram_given = 0;
+    char cfg_err[400];
+    if (!cfg_expand_argv(&argc, &argv, cfg_err, sizeof cfg_err)) die("%s", cfg_err);   /* -config FILE: its options, in place */
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-create") && i + 2 < argc) {
             /* A sparse file: it takes host disk space only as the guest

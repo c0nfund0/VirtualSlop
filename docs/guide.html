@@ -33,6 +33,8 @@
     <p>On this page</p>
     <ol>
       <li><a href="#need">What you need</a></li>
+      <li><a href="#manager">The VM manager</a></li>
+      <li><a href="#config">Config files</a></li>
       <li><a href="#window">The window and its keys</a></li>
       <li><a href="#linux">Linux from an ISO</a></li>
       <li><a href="#win11">Windows 11</a></li>
@@ -70,8 +72,10 @@
       <li><strong>Windows 10 or 11 with the Windows Hypervisor Platform.</strong> In an Administrator
         PowerShell, then reboot:
         <pre><code>Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All</code></pre></li>
-      <li><strong><code>vslop.exe</code>.</strong> Build it (<code>build.bat</code> on Windows, or
-        <code>make</code> on Linux with MinGW-w64, which also builds <code>build/vslop.exe</code>), or take the
+      <li><strong><code>vslop.exe</code></strong>, and <code>vslop-manager.exe</code> for the
+        <a href="#manager">VM manager</a>. Build them (<code>build.bat</code> on Windows, or
+        <code>make</code> on Linux with MinGW-w64, which also builds <code>build/vslop.exe</code> and
+        <code>build/vslop-manager.exe</code>), or take the
         <code>vslop-windows</code> artifact of the latest
         <a href="https://github.com/c0nfund0/VirtualSlop/actions">Windows CI run</a>. Windows 11 needs a build
         with TPM support (made with <code>tools/build_mingw_tpm.sh</code>); <code>vslop -h</code> lists
@@ -82,6 +86,79 @@
       <li><strong>Disk space</strong> on the drive that holds the guest's disk image: as much as the guest
         will write (Windows 11: plan for 30 GB or more). A full host drive makes the guest's disk writes fail.</li>
     </ol>
+
+    <h2 id="manager">The VM manager <span class="sub">untested on Windows</span></h2>
+    <p><code>vslop-manager.exe</code> creates, configures, starts and stops VMs from a window, so you do not need
+      the command lines in the rest of this guide. It has been tested under Wine only so far; please report what
+      goes wrong on Windows.</p>
+    <ol>
+      <li><strong>One folder for the programs.</strong> Put <code>vslop.exe</code>, <code>vslop-manager.exe</code>
+        and <code>OVMF.fd</code> (see <a href="#need">What you need</a>) in the same folder, for example
+        <code>C:\vslop</code>. The manager starts the <code>vslop.exe</code> next to it, and finds
+        <code>OVMF.fd</code> there by itself.</li>
+      <li><strong>Start <code>vslop-manager.exe</code>.</strong> The list is empty at first. Your VMs will live in
+        <code>%USERPROFILE%\vslop VMs</code>, one folder each; <strong>Preferences...</strong> changes that folder
+        and where <code>OVMF.fd</code> is.</li>
+      <li><strong>New...</strong>: give the VM a name (it becomes its folder's name), choose the type, and either
+        <em>Create a new disk</em> (size in GB; the file is sparse, so it takes host disk space only as the guest
+        writes), <em>Use an existing disk</em> (<code>.img</code> or a VirtualBox <code>.vdi</code>), or no disk.
+        Add the install ISO. The types fill in sensible settings:
+        <div class="tablewrap"><table>
+          <thead><tr><th>Type</th><th>Settings</th></tr></thead>
+          <tbody>
+            <tr><th>Windows 11</th><td>UEFI (OVMF.fd), 8 GB memory, 2 CPUs, TPM 2.0, USB, network; disk 64 GB</td></tr>
+            <tr><th>Linux</th><td>UEFI (OVMF.fd), 4 GB, 2 CPUs, USB, network; disk 32 GB</td></tr>
+            <tr><th>Other</th><td>The built-in BIOS, 512 MB, 1 CPU (DOS and older systems)</td></tr>
+          </tbody>
+        </table></div></li>
+      <li><strong>Start</strong> (or double-click the VM, or Enter). The VM's window opens as with the command
+        line. Its console output goes to <code>console.log</code> in the VM's folder; <strong>Log</strong> shows it
+        and follows it as it grows. If vslop stops with an error, the manager offers the log.</li>
+      <li><strong>Stop</strong> closes the VM's window. That is like pulling the plug: shut the guest down from
+        inside first. If vslop does not end within 10 seconds, the manager asks whether to terminate it.
+        <strong>Reset</strong> works when the VM has a control port (Settings).</li>
+    </ol>
+    <p><strong>Settings...</strong> covers memory, CPUs, firmware (built-in BIOS or UEFI with its OVMF.fd), the
+      hard disk, the CD/DVD image (<em>Eject</em> empties it), boot order, network, USB, TPM 2.0 and its state
+      file, the guest's keyboard layout (for pasted text), nested virtualization (experimental), a control port
+      (127.0.0.1 only, with a random token), shared folders (lines of <code>TAG=FOLDER</code> or
+      <code>TAG=FOLDER,ro</code>; they need a vslop with <code>-share</code>, which is still being written), the
+      <code>VSLOP_DEBUG</code> traces of <a href="#trouble">When something goes wrong</a> (into
+      <code>console.log</code>), and extra command-line options. Changes apply at the next start.</p>
+    <p><strong>Import from VirtualBox...</strong> reads a VirtualBox <code>.vbox</code> file: name, memory, CPUs,
+      BIOS or EFI, the first hard disk and DVD, network, USB, TPM. The disk is used where it is, not copied:
+      <strong>never run the VM in VirtualBox and in vslop at the same time</strong>. A disk with VirtualBox
+      snapshots is refused (vslop cannot read them yet). A VirtualBox TPM's keys are not carried over.</p>
+    <p>The manager will not start two VMs on the same disk. VMs keep running when you close the manager; it finds
+      them again the next time it starts. <strong>Delete...</strong> removes a VM and asks separately whether to
+      delete its disk and TPM state (only files inside the VM's folder; an imported VirtualBox disk is never
+      deleted). <strong>Open folder</strong> shows the VM's folder in Explorer.</p>
+
+    <h2 id="config">Config files</h2>
+    <p>The manager keeps each VM's options in <code>vm.cfg</code>; vslop reads it with <code>-config</code>. You
+      can write such files by hand and use them without the manager:</p>
+    <pre><code># one option per line, named as on the command line without the dash
+name   = Ubuntu
+m      = 4096
+smp    = 2
+bios   = C:\vslop\OVMF.fd
+hda    = ubuntu.img
+cdrom  = D:\iso\ubuntu-24.04.1-desktop-amd64.iso
+usb
+net    = user</code></pre>
+    <pre><code>.\vslop.exe -config "C:\Users\me\vslop VMs\Ubuntu\vm.cfg"
+.\vslop.exe -config vm.cfg -m 8192          # options after -config win</code></pre>
+    <ul>
+      <li>A switch (<code>usb</code>, <code>nested</code>, <code>ahci</code>...) is just its name, or
+        <code>= on</code> / <code>= off</code>. <code>#</code> at the start of a line is a comment.</li>
+      <li>Paths that are not absolute are relative to the config file's folder. They may contain spaces,
+        <code>#</code> and non-English letters (save the file as UTF-8). A value in double quotes keeps spaces at
+        its ends.</li>
+      <li>Keys: <code>m smp bios kernel initrd append hda fda cdrom boot tpm net kbd control serial accel display
+        share usb nested ahci ide noapic nofast gditext</code>, and <code>name</code> and <code>os</code>, which only
+        describe the VM. Anything else stops vslop with the line number. A config file cannot load another one or
+        create files.</li>
+    </ul>
 
     <h2 id="window">The window and its keys</h2>
     <div class="tablewrap"><table>

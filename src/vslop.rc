@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// vslop.exe's resources: only its manifest (UTF-8 code page)
+#include <winuser.h>
+CREATE_PROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "vslop.manifest"

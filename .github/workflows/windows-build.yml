@@ -5,7 +5,8 @@ name: Windows build
 # that needs the Windows Hypervisor Platform feature enabled on a real
 # machine (AGENTS.md rule 1), which hosted runners don't provide, so this
 # workflow says nothing about whether vslop.c actually works, only whether
-# it builds. The resulting vslop.exe is uploaded as a workflow artifact so
+# it builds. build.bat also builds vslop-manager.exe, the VM manager GUI.
+# The resulting vslop.exe is uploaded as a workflow artifact so
 # it can be downloaded straight onto a real WHP-enabled machine for Stage 0
 # testing without needing Visual Studio installed there too.
 
@@ -30,5 +31,6 @@ jobs:
           name: vslop-windows
           path: |
             build/vslop.exe
+            build/vslop-manager.exe
             build/bootdemo.img
           if-no-files-found: error

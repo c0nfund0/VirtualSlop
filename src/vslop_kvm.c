@@ -70,6 +70,7 @@ typedef int HostFile;
 #include "control.h"
 #include "serial_tcp.h"
 #include "cpu_nested.h"
+#include "vslop_config.h"   /* -config FILE */
 #ifdef HAVE_SDL2
 #include "ui_sdl.h"
 #endif
@@ -1273,7 +1274,10 @@ static void usage(void)
          "  vslop [-m MB] [-hda disk.img] [-fda floppy.img] [-cdrom disc.iso] [-boot cda]\n"
          "            [-keys STRING] [-expect STRING] [-timeout SEC] [-settle MS] [-batch] [-trace]\n"
          "  vslop -kernel bzImage [-initrd FILE] [-append \"CMDLINE\"] [-m MB]\n"
+         "  vslop -config vm.cfg [more options]\n"
          "  vslop -create disk.img SIZE_MB\n\n"
+         "  -config F options from file F, one per line (\"m = 4096\", \"usb\"; see README.md);\n"
+         "            options after it on the command line win\n"
          "  -kernel   start a Linux kernel directly; the terminal becomes its serial\n"
          "            console (default command line: console=ttyS0; default RAM 256 MB)\n"
          "  -boot     boot order letters: a=floppy c=hard disk d=cdrom (default cda)\n"
@@ -1328,6 +1332,8 @@ int main(int argc, char **argv)
     const char *hda = NULL, *fda = NULL, *iso = NULL, *kernel = NULL, *initrd = NULL, *append = NULL, *bios = NULL;
     const char *screenshot = NULL, *display = NULL;
     int batch = 0, ram_given = 0;
+    char cfg_err[400];
+    if (!cfg_expand_argv(&argc, &argv, cfg_err, sizeof cfg_err)) die("%s", cfg_err);   /* -config FILE: its options, in place */
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (a[0] == '-' && a[1] == '-') a++;  /* accept --opt as well as -opt */

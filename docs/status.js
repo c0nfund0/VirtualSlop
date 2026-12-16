@@ -418,6 +418,23 @@ window.VSLOP_STATUS = {
       ]
     },
     {
+      id: "M", title: "VM manager window and VM config files",
+      status: "in-progress",
+      summary: "So Windows users need no command lines: `vslop-manager.exe` lists, creates, configures, starts and stops VMs, and `-config FILE` keeps each VM's options in a text file. Written 2026-12-17; tested on Linux and under Wine, never run on Windows.",
+      note: "Each VM is a folder in a library (default `%USERPROFILE%\\vslop VMs`) with `vm.cfg`, its disk, TPM state and `console.log`. The manager starts `vslop.exe -config vm.cfg` as a child process with its output in console.log. Logic without UI in `src/manager_core.h` (unit-tested with ASan+UBSan); the window in `src/manager_win.c`; `--selftest` runs it under Wine with a stand-in for vslop.exe.",
+      items: [
+        { id: "M.config", title: "`-config FILE`: one option per line (`m = 8192`, `usb`), paths relative to the file, command-line options after it win", status: "drafted",
+          note: "Both builds. Unit test (`tests/test_config.sh`, ASan+UBSan, and the Windows path rules under Wine); `build/vslop` reads it on Linux. vslop.exe now has a manifest that sets the UTF-8 code page, for non-ASCII paths: Wine ignores it, so that part is untested." },
+        { id: "M.manager", title: "`vslop-manager.exe`: VM list, New VM (OS presets, disk through `vslop -create`), Settings, Start/Stop/Reset, Log, Delete", status: "drafted",
+          note: "Under Wine (2026-12-17): `--selftest` creates, saves and reloads every setting, starts a stand-in child and checks its command line, folder, environment and console.log, stops it through WM_CLOSE, refuses a second VM on the same disk. Not yet run on Windows." },
+        { id: "M.import", title: "Import a VirtualBox machine (.vbox): memory, CPUs, firmware, disk and DVD in place, network, USB, TPM", status: "drafted",
+          note: "Small XML reader that refuses DOCTYPE and entities; refuses disks with snapshots. Unit-tested with good, snapshot and hostile files." }
+      ],
+      tests: [
+        { text: "On Windows: install vslop, vslop-manager and OVMF.fd in one folder, create a Linux VM in the manager, boot its ISO, stop it", status: "not-run", note: "" }
+      ]
+    },
+    {
       id: "N", title: "Nested virtualization",
       status: "in-progress",
       summary: "A guest can run its own hypervisor: KVM in a Linux guest, WSL2 or Hyper-V in a Windows guest. What VirtualBox gets wrong. Written behind `-nested` (2026-12-17); never run yet.",
