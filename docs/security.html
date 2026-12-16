@@ -58,8 +58,9 @@
         <span class="tag">Status</span>
         <p>Both bugs (SEC-001 and SEC-002 in <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/SECURITY.md">SECURITY.md</a>)
           are fixed in commit <code>95a6fe0</code>. Their reproducer inputs in <code>tests/fuzz/repro/</code>
-          fail on the old code and run clean on the new. The review found 11 more issues, most of them still
-          open, and there are surely more it did not find. <strong>vslop is not a safe boundary for hostile
+          fail on the old code and run clean on the new. The review found 11 more issues: six of them are fixed
+          since (SEC-003, 004, 005, 007, 008, 012), one partly, and the rest are open. A second, independent
+          review added four smaller ones, also addressed. There are surely more that neither found. <strong>vslop is not a safe boundary for hostile
           guests.</strong></p>
       </div>
     </div>

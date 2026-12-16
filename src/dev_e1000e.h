@@ -342,6 +342,9 @@ static void e1k_tx_packet(void)
     uint16_t id0 = (uint16_t)(p[ipcss + 4] << 8 | p[ipcss + 5]);
     uint8_t flags0 = is_tcp ? p[tucss + 13] : 0;
     /* the guest's seed: the pseudo-header checksum without the length */
+    /* tucso comes from the guest's context descriptor: it must point inside
+     * this packet, not at stale bytes after it (second review NEW-3) */
+    if ((uint32_t)e1k.ctx.tucso + 2 > hl) { e1k_send(p, len); return; }
     uint32_t seed = (uint32_t)(p[e1k.ctx.tucso] << 8 | p[e1k.ctx.tucso + 1]);
     for (uint32_t off = 0; off < pay || (pay == 0 && nseg == 0); off += mss, nseg++) {
         uint32_t chunk = pay - off < mss ? pay - off : mss, sl = hl + chunk;

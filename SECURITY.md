@@ -2,10 +2,11 @@
 
 This file is the result of a security review of vslop's own code. It is a
 list of findings, not a disclosure policy. SEC-001, SEC-002 and SEC-003 were
-fixed on 2026-12-16, before this file was published; SEC-004, SEC-007,
-SEC-008 and SEC-012 were fixed on 2026-12-17, and SEC-009 partially (see
+fixed on 2026-12-16, before this file was published; SEC-004, SEC-005,
+SEC-007, SEC-008 and SEC-012 were fixed next, and SEC-009 partially (see
 each finding's **Status** line for what is and is not covered); the rest are
-**open**. Whether to fix them in C or to move to Rust is a later decision;
+**open**. A second, independent review found four more issues (NEW-1 to
+NEW-4, section "Second review"); all four are addressed. Whether to fix them in C or to move to Rust is a later decision;
 the section "Patterns" collects what bears on it.
 
 ## Scope, threat model, method
@@ -67,7 +68,7 @@ clang 14 static analyser. No product code was changed; the review added only
 | SEC-002 | Critical | fw_cfg DMA (`dev_fwcfg.h`) | DMA address wraps the RAM check; host memory write | review; confirmed by reproducer; also found by the fuzzer | fixed |
 | SEC-003 | Medium | IDE (`dev_ata.h`) | NULL dereference when an empty device is selected mid-command | review; confirmed; also found by the fuzzer | fixed |
 | SEC-004 | Medium | xHCI (`dev_xhci.h`) | Endless loop on an OUT endpoint ring that links to itself | review; confirmed by reproducer | fixed |
-| SEC-005 | Medium | AHCI (`dev_ahci.h`) | PRD table fetched twice from guest memory, unbounded second pass: OOB read past guest RAM | review; confirmed by two-thread reproducer | open |
+| SEC-005 | Medium | AHCI (`dev_ahci.h`) | PRD table fetched twice from guest memory, unbounded second pass: OOB read past guest RAM | review; confirmed by two-thread reproducer | fixed |
 | SEC-006 | Low | BIOS, fw_cfg, TPM, e1000e | Device lock held across long or guest-chosen waits | review | open |
 | SEC-007 | Low | IDE bus master (`dev_ata.h`) | Shift by 32+ bits (undefined behaviour) | review; fuzzer (UBSan) | fixed |
 | SEC-008 | Low | disk I/O (`vslop_core.h`) | `lba + cnt` range check can wrap | review | fixed |
@@ -77,10 +78,45 @@ clang 14 static analyser. No product code was changed; the review added only
 | SEC-012 | Low | VDI parser (`disk_vdi.h`) | Header values drive huge allocations; 32-bit size wrap | review; fuzzer (out-of-memory) | fixed |
 | SEC-013 | Info | various | Hardening notes (emu_memory check, TPM state file writes, unchecked malloc, unlocked GUI reads) | review; gcc -fanalyzer | open |
 
-Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info. Fixed so far (7 of 13):
-SEC-001, SEC-002, SEC-003, SEC-004, SEC-007, SEC-008, SEC-012; SEC-009
+Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info. Fixed so far (8 of 13):
+SEC-001, SEC-002, SEC-003, SEC-004, SEC-005, SEC-007, SEC-008, SEC-012; SEC-009
 partially (the triple-fault sites only - see the finding for what is not
 covered).
+
+## Second review (2026-12-16)
+
+An independent second pass (another agent, same threat model, gcc ASan/UBSan
+harnesses, pattern scans; not run on a hypervisor) re-verified SEC-001 to
+SEC-003 as fixed and reported four new items. Fixes and assessment:
+
+| ID | Severity (theirs) | Where | Issue | Status |
+|---|---|---|---|---|
+| NEW-1 | High | `vslop_kvm.c` port I/O exits | `uint32_t v` filled with `memcpy(&v, data, io.size)`: an 8-byte size would overflow it | hardened; see below |
+| NEW-2 | Low | `vslop.c` `handle_io`, `emu_io` | 8-byte access: shift by 64 (UB), RAX truncated | hardened |
+| NEW-3 | Low | `dev_e1000e.h` TSO | checksum seed read at guest-chosen `tucso`, not checked against the packet | fixed |
+| NEW-4 | Info | `dev_vga.h` `vga_place_fb` | `at + VGA_FB_SIZE` wraps for a BAR near 2^64 | fixed |
+| (SEC-013) | Info | `vslop.c` `emu_memory` | `g + n <= ram_size` wraps (bounded by WHP's GPA limit) | fixed |
+
+- **NEW-1 / NEW-2, assessment:** the review's trigger (`out dx, rax` /
+  `in rax, dx`) does not exist on x86: IN and OUT take only AL, AX or EAX,
+  and REX.W is ignored for them, so KVM and WHP report sizes of 1, 2 or 4
+  only. Neither finding is reachable from a guest as far as we know, so the
+  High rating does not apply. The code still trusted the size field, though,
+  and checking costs nothing: the KVM exits now ignore any size other than
+  1, 2 or 4, and the WHP handlers treat one as 4.
+- **NEW-3:** the TSO path now requires `tucso + 2 <= hdrlen` (the checksum
+  field lies in the headers) and otherwise sends the packet unsegmented, as
+  for other malformed contexts. It never left the static packet buffer, so
+  this was a correctness fix more than a memory-safety one.
+- **NEW-4:** a framebuffer BAR within 16 MB of 2^64 is now refused before
+  the end address is computed.
+- **`emu_memory`:** the last hand-written `a + n <= limit` check found in the
+  tree, now in the overflow-safe form, for both low and high RAM.
+- **Re-checked after these changes:** `make test`; all 9 reproducers clean;
+  `race_ahci` clean; 90 s fuzz runs of `ahci`, `e1000e`, `net`, `xhci` and
+  `legacy`, and 60 s of `ide` and `vdi`, with nothing found. NEW-1/2 are in
+  the platform layers, which the harness does not cover; they were checked
+  by reading and by compiling both builds.
 
 ## Findings
 
@@ -263,6 +299,14 @@ covered).
   ... 0 bytes to the right of" the guest RAM buffer, in `rd32_p` <-
   `ahci_disk_xfer` `dev_ahci.h:196`. Run: `tests/fuzz/build.sh race_ahci &&
   build/fuzz/race_ahci`.
+- **Status: fixed.** `ahci_exec()` copies the command table (FIS, ATAPI
+  packet and all PRD entries, at most 128 + 16 * 65535 bytes) out of guest
+  memory once and runs the command on the copy only. As a second guard,
+  `ahci_disk_xfer()`'s direct-read pass is bounded by `prdtl` and re-checks
+  each buffer, so even a caller passing live guest memory cannot overrun.
+  `race_ahci` (which calls `ahci_disk_xfer()` on live guest memory) now runs
+  clean: three runs of about 650 million attempts each, no hit; a 90 s AHCI
+  fuzz run found nothing.
 - **Fix direction:** copy the PRD table out of guest memory once (it is at
   most 65535 * 16 bytes; or process it in chunks), then validate and use only
   the copy. Same rule everywhere a device reads a structure from guest RAM

@@ -227,6 +227,7 @@ static void vga_mmio_wr(void *ctx, uint64_t a, int sz, uint64_t v)
  * through such places while an OS sizes it). */
 static void vga_place_fb(uint64_t at)
 {
+    if (at > UINT64_MAX - VGA_FB_SIZE) at = 0;  /* end must not wrap (second review NEW-4) */
     uint64_t end = at + VGA_FB_SIZE;
     if (at && ((at < ram_size) || (at < 0x100000000ull && end > 0xFEC00000ull) ||
                (ram_high && end > RAM_HIGH_BASE && at < RAM_HIGH_BASE + ram_high)))

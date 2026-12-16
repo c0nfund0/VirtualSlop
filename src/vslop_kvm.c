@@ -440,6 +440,9 @@ static void *ap_main(void *arg)
         case KVM_EXIT_IO: {
             uint8_t *data = (uint8_t *)k + k->io.data_offset;
             int sz = k->io.size;
+            /* x86 port I/O is 1, 2 or 4 bytes; anything else would overrun
+             * v below (second review NEW-1: defensive, see handle_io) */
+            if (sz != 1 && sz != 2 && sz != 4) break;
             for (uint32_t i = 0; i < k->io.count; i++, data += sz) {
                 uint32_t v = 0;
                 if (k->io.direction == KVM_EXIT_IO_OUT) { memcpy(&v, data, (size_t)sz); bus_out(k->io.port, sz, v); }
@@ -711,7 +714,10 @@ static void handle_io(void)
         }
     }
     /* KVM does the register and memory side of IN/OUT and REP INS/OUTS itself;
-     * all it wants is the data for each of io.count transfers. */
+     * all it wants is the data for each of io.count transfers. Port I/O on
+     * x86 is 1, 2 or 4 bytes (IN/OUT ignore REX.W); refuse any other size
+     * rather than trust it, since v is 4 bytes (second review NEW-1). */
+    if (sz != 1 && sz != 2 && sz != 4) return;
     for (uint32_t i = 0; i < k->io.count; i++, data += sz) {
         if (out) {
             uint32_t v = 0;

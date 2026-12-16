@@ -636,6 +636,7 @@ static void handle_io(WHV_RUN_VP_EXIT_CONTEXT *ex)
     int sz = io->AccessInfo.AccessSize;
     uint16_t port = io->PortNumber;
     uint64_t rip = ex->VpContext.Rip + ex->VpContext.InstructionLength;
+    if (sz != 1 && sz != 2 && sz != 4) sz = 4;   /* x86 port I/O has no other size (second review NEW-2) */
 
     if (port == 0xE0 && io->AccessInfo.IsWrite && ex->VpContext.Cs.Base == 0xF0000 &&
         ex->VpContext.Rip >= 0x100 && ex->VpContext.Rip < 0x900) {
@@ -724,8 +725,9 @@ static void halt_wait(const WHV_RUN_VP_EXIT_CONTEXT *ex)
 static HRESULT CALLBACK emu_io(VOID *ctx, WHV_EMULATOR_IO_ACCESS_INFO *io)
 {
     (void)ctx;
-    if (io->Direction) bus_out(io->Port, io->AccessSize, io->Data);
-    else io->Data = bus_in(io->Port, io->AccessSize);
+    int sz = io->AccessSize == 1 || io->AccessSize == 2 ? io->AccessSize : 4;   /* see handle_io */
+    if (io->Direction) bus_out(io->Port, sz, io->Data);
+    else io->Data = bus_in(io->Port, sz);
     return S_OK;
 }
 static HRESULT CALLBACK emu_memory(VOID *ctx, WHV_EMULATOR_MEMORY_ACCESS_INFO *m)
@@ -735,8 +737,10 @@ static HRESULT CALLBACK emu_memory(VOID *ctx, WHV_EMULATOR_MEMORY_ACCESS_INFO *m
     if (n < 1 || n > 8) return E_INVALIDARG;
     uint64_t g = m->GpaAddress;
     uint8_t *h = NULL;   /* RAM below 4 GB, or the part above it */
-    if (g + (uint64_t)n <= ram_size && !mmio_find(g)) h = ram + g;
-    else if (ram_high && g >= RAM_HIGH_BASE && g - RAM_HIGH_BASE + (uint64_t)n <= ram_high)
+    /* no g + n: it would wrap for g near 2^64 (SEC-001/002 pattern) */
+    if (g <= ram_size && (uint64_t)n <= ram_size - g && !mmio_find(g)) h = ram + g;
+    else if (ram_high && g >= RAM_HIGH_BASE && g - RAM_HIGH_BASE <= ram_high &&
+             (uint64_t)n <= ram_high - (g - RAM_HIGH_BASE))
         h = ram + ram_size + (g - RAM_HIGH_BASE);
     if (h) {
         if (m->Direction) memcpy(h, m->Data, (size_t)n);

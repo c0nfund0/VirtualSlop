@@ -203,15 +203,21 @@ static int64_t ahci_disk_xfer(const uint8_t *t, int prdtl, Disk *dk, uint64_t lb
             s += k;
         }
         if (direct) {
+            /* Bounded by prdtl and re-checked entry by entry on its own, not
+             * by the pass above: the table may have changed in between if a
+             * caller passes guest memory rather than ahci_exec()'s copy
+             * (SECURITY.md SEC-005). */
             uint64_t done = 0;
-            for (int i = 0; done < n; i++) {
+            for (int i = 0; i < prdtl && done < n; i++) {
                 const uint8_t *e = t + 0x80 + 16 * i;
                 uint64_t a = (rd32_p(e) & ~1u) | (uint64_t)rd32_p(e + 4) << 32, k = (rd32_p(e + 12) & 0x3FFFFF) + 1;
                 if (k > n - done) k = n - done;
-                if (!disk_rw(dk, lba + done / dk->ssz, (uint32_t)(k / dk->ssz), ahci_mem(a, k), 0)) return -1;
+                uint8_t *g = ahci_mem(a, k);
+                if (!g || k % dk->ssz) return -1;
+                if (!disk_rw(dk, lba + done / dk->ssz, (uint32_t)(k / dk->ssz), g, 0)) return -1;
                 done += k;
             }
-            return (int64_t)n;
+            return done == n ? (int64_t)n : -1;
         }
     }
     uint8_t *b = ahci_buffer(n);
@@ -291,8 +297,18 @@ static int ahci_exec(AhciPort *p, int slot)
     if (!h) { p->is |= PIS_HBFS; return 0; }
     uint32_t dw0 = rd32_p(h);
     int prdtl = (int)(dw0 >> 16);
-    uint8_t *t = ahci_mem((rd32_p(h + 8) & ~0x7Fu) | (uint64_t)rd32_p(h + 12) << 32, 0x80 + 16u * (uint32_t)prdtl);
-    if (!t) { p->is |= PIS_HBFS; return 0; }
+    uint32_t tlen = 0x80 + 16u * (uint32_t)prdtl;
+    const uint8_t *tg = ahci_mem((rd32_p(h + 8) & ~0x7Fu) | (uint64_t)rd32_p(h + 12) << 32, tlen);
+    if (!tg) { p->is |= PIS_HBFS; return 0; }
+    /* Work on a copy of the command table (FIS, ATAPI packet, PRD entries),
+     * taken once: another guest CPU can rewrite the original while this
+     * command runs, and the transfer code reads the PRD entries more than
+     * once (size check, then copy). Reading them twice from guest memory let
+     * the second pass outrun the first one's bounds (SECURITY.md SEC-005).
+     * At most 128 + 16 * 65535 bytes; the device lock serialises users. */
+    static uint8_t tcopy[0x80 + 16u * 65536];
+    memcpy(tcopy, tg, tlen);
+    const uint8_t *t = tcopy;
     memset(h + 4, 0, 4);                      /* PRDBC: bytes transferred */
     const uint8_t *fis = t;
     if (fis[0] != 0x27 || !d->disk) { p->ci &= ~(1u << slot); return 1; }   /* not a host-to-device register FIS */
