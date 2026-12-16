@@ -6,8 +6,15 @@
  * and tests/fuzz/fuzz_control.c.
  *
  * What the stub does in place of the real thing:
- *  - CPU 0: ctl_plat_kick() answers a waiting request at once and parks or
- *    unparks every CPU as ctl_paused says, as the CPU threads would.
+ *  - CPU 0: ctl_plat_kick() answers a waiting request at once and takes
+ *    every CPU through its stopping point once (stub_cpu_pass), as the CPU
+ *    threads would.
+ *  - the CPUs, for the GDB stub (src/gdbstub.h): registers in stub_gr[]; a
+ *    CPU let through "runs" by moving RIP one byte at a time, up to 64
+ *    bytes a pass, through guest RAM (via its page tables) and stops at an
+ *    INT3 (with RIP on it, as KVM reports, or past it with stub_bp_after,
+ *    as WHP might), at an execute breakpoint in its debug registers, or
+ *    after one byte when single-stepping.
  *  - the guest's keyboard driver: host_sleep_ms() empties the PS/2 queue
  *    into stub_kbd[] when stub_guest_reads is set (keys only go on while it
  *    takes them, as with a real guest).
@@ -124,6 +131,49 @@ static int host_send_all(intptr_t s, const void *p, size_t n) { (void)s; (void)p
 static int host_thread(void (*fn)(void *), void *arg) { (void)fn; (void)arg; return 0; }
 static int host_random(void *p, size_t n) { memset(p, 0xA5, n); return 1; }
 #endif
+/* gdbstub.h's contract */
+static GdbRegs stub_gr[64];
+static GdbDebug stub_dbg[64];
+static int stub_caps = 7, stub_bp_after, stub_injected, stub_kick_runs = 1;
+static int gdb_plat_get(int cpu, GdbRegs *r) { *r = stub_gr[cpu]; return 1; }
+static int gdb_plat_set(int cpu, const GdbRegs *r)
+{
+    memcpy(stub_gr[cpu].gpr, r->gpr, sizeof r->gpr);
+    stub_gr[cpu].rip = r->rip; stub_gr[cpu].rflags = r->rflags;
+    return 1;
+}
+static void gdb_plat_debug(int cpu, const GdbDebug *d) { stub_dbg[cpu] = *d; }
+static int gdb_plat_caps(void) { return stub_caps; }
+/* CPU i once: its stopping point, then, if let through with a debugger
+ * attached, a little of the guest. */
+static void stub_cpu_pass(int i)
+{
+    if (ctl_park_step(i, 0)) return;
+    gdb_sync(i);
+    if (!gdb.on) return;
+    GdbRegs *r = &stub_gr[i];
+    const GdbDebug *d = &stub_dbg[i];
+    int at;
+    if (d->step) { r->rip++; gdb_exit(i, 1, 0x4000, &at); return; }
+    for (int n = 0; n < 64; n++) {
+        uint64_t lin = r->base[0] + r->rip, pa, left;
+        for (int j = 0; j < 4; j++)
+            if (((d->dr7 >> (2 * j)) & 1) && !((d->dr7 >> (16 + 4 * j)) & 3) && d->dr[j] == lin && gdb_exit(i, 1, 1u << j, &at)) return;
+        uint8_t b = 0;
+        const uint8_t *g = gdb_v2p(r, lin, &pa, &left) ? gpa_ptr(pa, 1) : NULL;
+        if (g) b = *g;
+        if (b == 0xCC && d->sw) {
+            if (stub_bp_after) r->rip++;
+            if (gdb_exit(i, 3, 0, &at)) return;
+            stub_injected++;
+            if (!stub_bp_after) r->rip++;
+            continue;
+        }
+        r->rip++;
+    }
+}
+static void stub_cpus_pass(void) { for (int i = 0; i < g_ncpu; i++) stub_cpu_pass(i); }
+
 static int stub_cpu0_answers = 1;      /* 0: CPU 0 is stuck, requests time out */
 static int ctl_plat_regs(CtlRegs *r)
 {
@@ -137,8 +187,10 @@ static void ctl_plat_kick(int all)
 {
     (void)all;
     if (!stub_cpu0_answers) return;
+    LOCK();
     ctl_service();
-    for (int i = 0; i < g_ncpu; i++) ctl_parked[i] = ctl_paused;
+    if (stub_kick_runs) stub_cpus_pass();   /* else the test's own "CPU thread" does */
+    UNLOCK();
 }
 
 /* a client: what vslop sent it */

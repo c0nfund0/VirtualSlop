@@ -10,8 +10,14 @@ guest with -net user, the host's 127.0.0.1 is 10.0.2.2. TOKEN is the one
 vslop printed at start ("control: listening on ..., token ..."); "env" reads
 it from $VSLOP_TOKEN instead, which keeps it off the command line.
 
-Commands are vslop's (run "help"), sent as given, plus one local form:
+Commands are vslop's (run "help"), sent as given, plus local forms:
   screen FILE.png | FILE.ppm    save the display to FILE
+  gdb-proxy [ADDR:]LOCALPORT    for stock gdb: listen on LOCALPORT (127.0.0.1
+                                unless ADDR), and for each gdb that connects
+                                log in, send "gdb" (this stops the guest) and
+                                relay; in gdb: target remote :LOCALPORT
+  gdb-stdio                     the same over stdin/stdout, for
+                                gdb's target remote | vslop_ctl.py ... gdb-stdio
 Examples:
   vslop_ctl.py 10.0.2.2:5555 env screen shot.png
   vslop_ctl.py 10.0.2.2:5555 env keys 'dir\\r'
@@ -22,8 +28,10 @@ As a module: Ctl(addr, token).cmd("text") returns (kind, text, data) with
 kind "OK", "ERR" or "DATA" (data: the bytes).
 """
 import os
+import select
 import socket
 import sys
+import threading
 
 
 class CtlError(Exception):
@@ -70,6 +78,113 @@ class Ctl:
         self.s.close()
 
 
+def gdb_connect(addr, token, timeout=30):
+    """Log in, send "gdb"; returns the socket, now speaking GDB's protocol."""
+    host, sep, port = addr.rpartition(":")
+    if not sep or not port.isdigit():
+        raise CtlError("address must be HOST:PORT, not %r" % addr)
+    try:
+        s = socket.create_connection((host or "127.0.0.1", int(port)), timeout=timeout)
+    except OSError as e:
+        raise CtlError("cannot connect to %s: %s" % (addr, e))
+
+    def line():   # byte by byte: nothing after the line may be read here
+        b = b""
+        while not b.endswith(b"\n"):
+            c = s.recv(1)
+            if not c:
+                raise CtlError("vslop closed the connection")
+            b += c
+        return b.decode("latin-1").rstrip("\r\n")
+
+    s.sendall(token.encode("latin-1") + b"\n")
+    r = line()
+    if not r.startswith("OK"):
+        raise CtlError("not accepted: wrong token? (%s)" % r)
+    s.sendall(b"gdb\n")
+    r = line()
+    if not r.startswith("OK gdb"):
+        raise CtlError(r)
+    s.settimeout(None)
+    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    return s, r
+
+
+def relay(a, b):
+    """Copy between two sockets until either side closes."""
+    try:
+        while True:
+            r, _, _ = select.select([a, b], [], [])
+            for s in r:
+                d = s.recv(65536)
+                if not d:
+                    return
+                (b if s is a else a).sendall(d)
+    except OSError:
+        pass
+    finally:
+        for s in (a, b):
+            try:
+                s.close()
+            except OSError:
+                pass
+
+
+def gdb_proxy(addr, token, local):
+    host, sep, port = local.rpartition(":")
+    if not port.isdigit() or not 0 < int(port) < 65536:
+        raise CtlError("gdb-proxy wants [ADDR:]PORT, not %r" % local)
+    ls = socket.socket()
+    ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        ls.bind((host or "127.0.0.1", int(port)))
+    except OSError as e:
+        raise CtlError("cannot listen on %s: %s" % (local, e))
+    ls.listen(1)
+    print("gdb-proxy: listening on %s:%s for gdb (target remote %s:%s); Ctrl-C ends"
+          % (host or "127.0.0.1", port, host or "", port), flush=True)
+    while True:
+        g, peer = ls.accept()
+        try:
+            v, hello = gdb_connect(addr, token)
+        except CtlError as e:
+            print("gdb-proxy: %s" % e, file=sys.stderr, flush=True)
+            g.close()
+            continue
+        g.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        print("gdb-proxy: gdb from %s:%d; vslop: %s" % (peer[0], peer[1], hello), flush=True)
+        relay(g, v)
+        print("gdb-proxy: session ended; the guest runs on", flush=True)
+
+
+def gdb_stdio(addr, token):
+    v, _ = gdb_connect(addr, token)
+    inp, out = sys.stdin.buffer, sys.stdout.buffer
+
+    def up():
+        try:
+            while True:
+                d = inp.read1(65536) if hasattr(inp, "read1") else os.read(inp.fileno(), 65536)
+                if not d:
+                    break
+                v.sendall(d)
+        except OSError:
+            pass
+        try:
+            v.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+    threading.Thread(target=up, daemon=True).start()
+    while True:
+        d = v.recv(65536)
+        if not d:
+            break
+        out.write(d)
+        out.flush()
+    return 0
+
+
 def run(c, line, out=sys.stdout):
     """One command; prints the reply. Returns 0 (done) or 1 (ERR)."""
     words = line.split()
@@ -108,6 +223,10 @@ def main(argv):
     if token == "env":
         token = os.environ.get("VSLOP_TOKEN", "")
     try:
+        if words[0] == "gdb-proxy" and len(words) == 2:
+            gdb_proxy(addr, token, words[1])
+        if words == ["gdb-stdio"]:
+            return gdb_stdio(addr, token)
         c = Ctl(addr, token)
         if words == ["-"]:
             rc = 0
@@ -125,4 +244,7 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    try:
+        sys.exit(main(sys.argv))
+    except KeyboardInterrupt:
+        sys.exit(0)

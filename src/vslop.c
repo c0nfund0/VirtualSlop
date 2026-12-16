@@ -334,6 +334,14 @@ static uint32_t host_dns_server(void)
 /* listening ports (-control, -serial tcp:): sockets, threads, randomness */
 #include "host_win.h"
 
+/* GDB stub (gdbstub.h): what this partition can intercept, per-CPU state */
+static WHV_EXTENDED_VM_EXITS whp_ext;     /* the extended exits vm_create got */
+static int whp_exc_ok;                    /* #BP/#DB can exit to us (ExceptionExit) */
+static volatile UINT64 whp_exc_bitmap;    /* the exceptions intercepted now */
+typedef struct { int tf_ours, tf_guest, dr_ours; UINT64 guest_dr[5]; } WhpDbg;
+static WhpDbg whp_dbg[64];
+static void whp_exception(UINT32 vp, const WHV_RUN_VP_EXIT_CONTEXT *ex);
+
 /* ------------------------------------------------------------- registers */
 static const WHV_REGISTER_NAME RN[14] = {
     WHvX64RegisterRax, WHvX64RegisterRcx, WHvX64RegisterRdx, WHvX64RegisterRbx,
@@ -565,6 +573,7 @@ static void vm_create(void)
                 pp.ExtendedVmExits.X64MsrExit = 0;
                 hx = WHvSetPartitionProperty(p, WHvPartitionPropertyCodeExtendedVmExits, &pp, sizeof pp);
             }
+            if (SUCCEEDED(hx)) whp_ext = pp.ExtendedVmExits;
             if (SUCCEEDED(hx) &&
                 SUCCEEDED(WHvSetPartitionProperty(p, WHvPartitionPropertyCodeCpuidExitList, leaves, sizeof leaves)))
                 g_cpuid_exits = 1;
@@ -583,6 +592,29 @@ static void vm_create(void)
         }
         if (!g_cpuid_exits) fprintf(stderr, "vslop: note: cannot filter CPUID on this system\n");
     }
+    /* The GDB stub (control port only): let #BP and #DB exit to vslop, with
+     * nothing intercepted until a debugger asks (the bitmap is set later,
+     * as QEMU's WHPX does). */
+    whp_exc_ok = 0;
+    whp_exc_bitmap = 0;
+    memset(whp_dbg, 0, sizeof whp_dbg);
+    if (ctl_cfg.on) {
+        WHV_CAPABILITY cap;
+        memset(&cap, 0, sizeof cap);
+        static int told;
+        if (SUCCEEDED(WHvGetCapability(WHvCapabilityCodeExtendedVmExits, &cap, sizeof cap, NULL)) &&
+            cap.ExtendedVmExits.ExceptionExit) {
+            memset(&pp, 0, sizeof pp);
+            pp.ExtendedVmExits = whp_ext;
+            pp.ExtendedVmExits.ExceptionExit = 1;
+            if (SUCCEEDED(WHvSetPartitionProperty(p, WHvPartitionPropertyCodeExtendedVmExits, &pp, sizeof pp))) {
+                memset(&pp, 0, sizeof pp);
+                pp.ExceptionExitBitmap = 0;
+                whp_exc_ok = SUCCEEDED(WHvSetPartitionProperty(p, WHvPartitionPropertyCodeExceptionExitBitmap, &pp, sizeof pp));
+            }
+        }
+        if (!whp_exc_ok && !told++) fprintf(stderr, "vslop: note: no exception exits on this system: gdb gets no breakpoints or stepping\n");
+    }
     CHECK(WHvSetupPartition(p));
     CHECK(WHvMapGpaRange(p, ram, 0, ram_size,   /* guest-ram-setup */
           WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute));
@@ -595,6 +627,7 @@ static void vm_create(void)
     for (int i = 0; i < 4; i++) if (hv_maps[i].size) hv_map_apply(p, i);   /* device memory */
     for (int i = 0; i < g_ncpu; i++) CHECK(WHvCreateVirtualProcessor(p, (UINT32)i, 0));
     g_part = p;
+    gdb_vm_created();   /* new CPUs: no debug set-up yet */
     win_ready = 0;
     if (g_apic) {
         /* CPU 0's local APIC in "virtual wire" mode, as a PC BIOS leaves it
@@ -942,6 +975,7 @@ static DWORD WINAPI ap_thread(LPVOID arg)
         case WHvRunVpExitReasonX64ApicEoi: ioapic_eoi((uint8_t)ex.ApicEoi.InterruptVector); break;
         case WHvRunVpExitReasonX64Cpuid: cpuid_exit(vp, &ex); break;
         case WHvRunVpExitReasonX64MsrAccess: msr_exit(vp, &ex); break;
+        case WHvRunVpExitReasonException: whp_exception(vp, &ex); break;
         default: die("Unhandled exit reason 0x%X on CPU %u", (unsigned)ex.ExitReason, vp);
         }
         UNLOCK();
@@ -1171,6 +1205,121 @@ static void ctl_plat_kick(int all)
     UNLOCK();
 }
 
+/* ------------------------------------------------- GDB stub (gdbstub.h)
+ * Called on the CPU's own thread. Software breakpoints: #BP exits
+ * (exception bitmap bit 3); single step: TF in RFLAGS and #DB exits (bit
+ * 1); hardware breakpoints: DR0-DR3/DR7, the guest's own values kept and
+ * put back when gdb no longer uses them. */
+static int gdb_plat_get(int cpu, GdbRegs *r)
+{
+    static const WHV_REGISTER_NAME nm[31] = {
+        WHvX64RegisterRax, WHvX64RegisterRcx, WHvX64RegisterRdx, WHvX64RegisterRbx,
+        WHvX64RegisterRsp, WHvX64RegisterRbp, WHvX64RegisterRsi, WHvX64RegisterRdi,
+        WHvX64RegisterR8, WHvX64RegisterR9, WHvX64RegisterR10, WHvX64RegisterR11,
+        WHvX64RegisterR12, WHvX64RegisterR13, WHvX64RegisterR14, WHvX64RegisterR15,
+        WHvX64RegisterRip, WHvX64RegisterRflags, WHvX64RegisterCr0, WHvX64RegisterCr2,
+        WHvX64RegisterCr3, WHvX64RegisterCr4, WHvX64RegisterEfer,
+        WHvX64RegisterCs, WHvX64RegisterSs, WHvX64RegisterDs, WHvX64RegisterEs,
+        WHvX64RegisterFs, WHvX64RegisterGs, WHvX64RegisterCr8, WHvX64RegisterKernelGsBase };
+    WHV_REGISTER_VALUE v[31];
+    memset(v, 0, sizeof v);
+    if (!g_part || cpu < 0 || cpu >= g_ncpu || FAILED(WHvGetVirtualProcessorRegisters(g_part, (UINT32)cpu, nm, 31, v))) return 0;
+    for (int i = 0; i < 16; i++) r->gpr[i] = v[i].Reg64;
+    r->rip = v[16].Reg64; r->rflags = v[17].Reg64; r->cr0 = v[18].Reg64; r->cr2 = v[19].Reg64;
+    r->cr3 = v[20].Reg64; r->cr4 = v[21].Reg64; r->efer = v[22].Reg64;
+    for (int i = 0; i < 6; i++) { r->sel[i] = v[23 + i].Segment.Selector; r->base[i] = v[23 + i].Segment.Base; }
+    r->cr8 = v[29].Reg64; r->k_gs_base = v[30].Reg64;
+    r->bits = (r->efer & 0x400) && v[23].Segment.Long ? 64 : v[23].Segment.Default ? 32 : 16;
+    return 1;
+}
+static int gdb_plat_set(int cpu, const GdbRegs *r)
+{
+    static const WHV_REGISTER_NAME nm[18] = {
+        WHvX64RegisterRax, WHvX64RegisterRcx, WHvX64RegisterRdx, WHvX64RegisterRbx,
+        WHvX64RegisterRsp, WHvX64RegisterRbp, WHvX64RegisterRsi, WHvX64RegisterRdi,
+        WHvX64RegisterR8, WHvX64RegisterR9, WHvX64RegisterR10, WHvX64RegisterR11,
+        WHvX64RegisterR12, WHvX64RegisterR13, WHvX64RegisterR14, WHvX64RegisterR15,
+        WHvX64RegisterRip, WHvX64RegisterRflags };
+    WHV_REGISTER_VALUE v[18];
+    memset(v, 0, sizeof v);
+    for (int i = 0; i < 16; i++) v[i].Reg64 = r->gpr[i];
+    v[16].Reg64 = r->rip; v[17].Reg64 = r->rflags | 2;
+    return g_part && cpu >= 0 && cpu < g_ncpu && SUCCEEDED(WHvSetVirtualProcessorRegisters(g_part, (UINT32)cpu, nm, 18, v));
+}
+static void gdb_plat_debug(int cpu, const GdbDebug *d)
+{
+    if (!g_part || !whp_exc_ok || cpu < 0 || cpu >= g_ncpu) return;
+    UINT32 vp = (UINT32)cpu;
+    WhpDbg *w = &whp_dbg[cpu];
+    /* exceptions: one bitmap for the partition, the same from every CPU */
+    UINT64 want = (d->sw ? 1u << 3 : 0) | (d->steps_any || d->dr7 ? 1u << 1 : 0);
+    if (want != whp_exc_bitmap) {
+        WHV_PARTITION_PROPERTY pp;
+        memset(&pp, 0, sizeof pp);
+        pp.ExceptionExitBitmap = want;
+        if (SUCCEEDED(WHvSetPartitionProperty(g_part, WHvPartitionPropertyCodeExceptionExitBitmap, &pp, sizeof pp)))
+            whp_exc_bitmap = want;
+    }
+    static const WHV_REGISTER_NAME dn[5] = { WHvX64RegisterDr0, WHvX64RegisterDr1, WHvX64RegisterDr2, WHvX64RegisterDr3, WHvX64RegisterDr7 };
+    if (d->dr7 || w->dr_ours) {
+        WHV_REGISTER_VALUE v[5];
+        memset(v, 0, sizeof v);
+        if (!w->dr_ours) {
+            if (SUCCEEDED(WHvGetVirtualProcessorRegisters(g_part, vp, dn, 5, v)))
+                for (int i = 0; i < 5; i++) w->guest_dr[i] = v[i].Reg64;
+            else w->guest_dr[4] = 0x400;
+        }
+        for (int i = 0; i < 4; i++) v[i].Reg64 = d->dr7 ? d->dr[i] : w->guest_dr[i];
+        v[4].Reg64 = d->dr7 ? d->dr7 | 0x400 : w->guest_dr[4];
+        if (SUCCEEDED(WHvSetVirtualProcessorRegisters(g_part, vp, dn, 5, v))) w->dr_ours = d->dr7 != 0;
+    }
+    if (d->step != w->tf_ours) {
+        WHV_REGISTER_NAME fn = WHvX64RegisterRflags;
+        WHV_REGISTER_VALUE fv;
+        memset(&fv, 0, sizeof fv);
+        if (SUCCEEDED(WHvGetVirtualProcessorRegisters(g_part, vp, &fn, 1, &fv))) {
+            if (d->step) { w->tf_guest = (fv.Reg64 & 0x100) != 0; fv.Reg64 |= 0x100; }
+            else if (!w->tf_guest) fv.Reg64 &= ~0x100ull;
+            if (SUCCEEDED(WHvSetVirtualProcessorRegisters(g_part, vp, &fn, 1, &fv))) w->tf_ours = d->step;
+        }
+    }
+}
+static int gdb_plat_caps(void) { return whp_exc_ok ? GDB_CAN_SW | GDB_CAN_HW | GDB_CAN_STEP : 0; }
+/* An exception exit (#BP or #DB: the only ones in the bitmap), lock held. */
+static void whp_exception(UINT32 vp, const WHV_RUN_VP_EXIT_CONTEXT *ex)
+{
+    int cpu = (int)vp, at = 0;
+    unsigned type = ex->VpException.ExceptionType;
+    UINT64 dr6 = 0;
+    if (type == 1) {
+        WHV_REGISTER_NAME n = WHvX64RegisterDr6;
+        WHV_REGISTER_VALUE v;
+        memset(&v, 0, sizeof v);
+        if (SUCCEEDED(WHvGetVirtualProcessorRegisters(g_part, vp, &n, 1, &v))) dr6 = v.Reg64;
+        if (cpu < 64 && whp_dbg[cpu].tf_ours) {          /* our step is done: TF back as the guest had it */
+            WHV_REGISTER_NAME fn = WHvX64RegisterRflags;
+            WHV_REGISTER_VALUE fv;
+            memset(&fv, 0, sizeof fv);
+            if (SUCCEEDED(WHvGetVirtualProcessorRegisters(g_part, vp, &fn, 1, &fv)) && !whp_dbg[cpu].tf_guest) {
+                fv.Reg64 &= ~0x100ull;
+                WHvSetVirtualProcessorRegisters(g_part, vp, &fn, 1, &fv);
+            }
+            whp_dbg[cpu].tf_ours = 0;
+        }
+    }
+    if ((type == 1 || type == 3) && gdb_exit(cpu, (int)type, dr6, &at)) return;
+    /* The guest's own: deliver it. A #BP with RIP still on the INT3 must
+     * come back to the instruction after it, as INT3 itself would. */
+    WHV_REGISTER_NAME nm[2] = { WHvRegisterPendingEvent, WHvX64RegisterRip };
+    WHV_REGISTER_VALUE v[2];
+    memset(v, 0, sizeof v);
+    v[0].ExceptionEvent.EventPending = 1;
+    v[0].ExceptionEvent.EventType = WHvX64PendingEventException;
+    v[0].ExceptionEvent.Vector = type;
+    v[1].Reg64 = ex->VpContext.Rip + 1;
+    WHvSetVirtualProcessorRegisters(g_part, vp, nm, type == 3 && at ? 2 : 1, v);
+}
+
 static DWORD WINAPI vcpu_thread(LPVOID unused)
 {
     (void)unused;
@@ -1229,6 +1378,7 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
         case WHvRunVpExitReasonUnrecoverableException:
             InterlockedExchange(&g_reset, 1);
             break;
+        case WHvRunVpExitReasonException: whp_exception(0, &ex); break;
         default: die("Unhandled exit reason 0x%X", (unsigned)ex.ExitReason);
         }
     }

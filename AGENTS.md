@@ -190,8 +190,7 @@ Device status in one line each (Linux/KVM):
   and switch `VSLOP_DEBUG` traces at run time (`debug`). Token required;
   127.0.0.1 by default. Client: `tools/vslop_ctl.py`. Register reads and
   `stat` run on CPU 0's thread (`ctl_cpu0_point()` in each platform's loop);
-  pause parks every CPU there and in `ctl_ap_point()`. The `gdb` command is
-  reserved for a GDB stub (not written). COM1 over TCP (`-serial
+  pause parks every CPU there and in `ctl_ap_point()`. COM1 over TCP (`-serial
   tcp:[ADDR:]PORT`, `src/serial_tcp.h`): back-pressure through the UART's
   THRE/TEMT bits (`com1_tx_room`, `com1_tx_resume` in vslop_core.h).
   Tested without a hypervisor (2026-12-16): the protocol on the machine
@@ -201,6 +200,33 @@ Device status in one line each (Linux/KVM):
   (`tests/fuzz/fuzz_control.c`). **Never run inside vslop on KVM or WHP**:
   the CPU loop hooks, pause, `regs`/`stat` through the hypervisor, and
   `-serial tcp:` with a real guest driver are untested on both.
+- GDB stub (`src/gdbstub.h`, 2026-12-16): the control port's `gdb` command
+  stops every CPU and switches the connection to GDB's remote protocol;
+  `tools/vslop_ctl.py ... gdb-proxy PORT` (or `gdb-stdio`) for stock gdb.
+  One thread per CPU, x86-64 target description with CR0-4/CR8/EFER and
+  segment bases, memory through the selected CPU's page tables (walked in
+  gdbstub.h over guest_mem.h; `monitor phys`), Z0 (INT3 in guest RAM), Z1,
+  Z2, Z4 (debug registers), c/s/vCont (a step moves one CPU), ^C, D/k
+  (detach, never kill). Stopping uses the control port's stopping point:
+  `ctl_park_step()` saves a CPU's registers on its own thread when it parks
+  and writes back gdb's changes when it leaves; `gdb_sync()` applies the
+  debug set-up before each guest entry (KVM: `KVM_SET_GUEST_DEBUG`,
+  `KVM_EXIT_DEBUG`; WHP: `ExceptionExit` + exception bitmap for #BP/#DB,
+  TF, DR0-3/DR7, `WHvRegisterPendingEvent` to hand the guest's own
+  exceptions back). Nothing is intercepted unless a debugger has asked; on
+  WHP `ExceptionExit` is only switched on with `-control`. Tested without a
+  hypervisor (2026-12-16): `tests/test_gdb.sh` (unit tests on the stub
+  platform with ASan+UBSan; then stock gdb 12 in batch mode through the
+  proxy against `tests/test_gdb_net.c`, a simulated two-CPU machine:
+  registers, memory through 4-level tables, break, continue, stepi, hbreak,
+  register write, monitor, threads, detach; `GDB_WINE=1` repeats it with the
+  Windows build of the socket side under Wine), and `tests/fuzz/fuzz_gdb.c`.
+  **Never run on KVM or WHP**: the platform parts (`gdb_plat_*`,
+  `kvm_debug_exit`, `whp_exception`) are compiled only. Open questions for
+  the first real run: where WHP leaves RIP on a #BP exit (handled either
+  way: `gdb_exit()` checks RIP and RIP-1), whether re-injecting the guest's
+  own #BP/#DB through the pending-event register behaves, and TF leaking
+  into a stepped PUSHF on WHP.
 - Not written: SMBIOS (Windows setup logs "Failed to compute installed
   memory" without it), HD Audio, Secure Boot, TPM physical presence (PPI).
 
@@ -260,8 +286,13 @@ partitions a vslop disk now, formatting and booting from it not yet tried.
   `tests/test_control_net.c`; `tests/test_control_net.sh` - real sockets
   end to end with `tools/vslop_ctl.py` (`CONTROL_WINE=1`: the Windows build
   under Wine too)
+- `src/gdbstub.h` - the GDB remote stub, included at the end of
+  `control.h`; platform contract (`gdb_plat_get/set/debug/caps`) at its
+  top. `tests/test_gdb.sh` (+ `test_gdb.c`, `test_gdb_net.c`) tests it,
+  `tests/fuzz/fuzz_gdb.c` fuzzes it
 - `tools/vslop_ctl.py` - the control port's client (Python 3, standard
-  library only); `screen FILE.png` saves the display
+  library only); `screen FILE.png` saves the display; `gdb-proxy PORT` /
+  `gdb-stdio` connect stock gdb to the GDB stub
 - `tools/fetch_libtpms.sh` - Ubuntu's libtpms into `build/third_party/libtpms`
   (what `make` links); `tools/build_mingw_tpm.sh` - OpenSSL + libtpms
   cross-compiled for `vslop.exe` into `build/third_party/mingw`
