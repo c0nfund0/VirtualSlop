@@ -109,6 +109,9 @@ static uint64_t host_size(HostFile f);
 static int      host_pread(HostFile f, uint64_t off, void *buf, uint32_t n);        /* 1 = all read */
 static int      host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n); /* 1 = all written */
 MAYBE_UNUSED static void host_close(HostFile f);
+/* Call fn(ctx, name) for each file in folder dir (names only, no path)
+ * until it returns 0. 0 = the folder cannot be read. */
+MAYBE_UNUSED static int  host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void *ctx);
 /* Replace the file at `path` with these bytes, atomically (a crash leaves the
  * old or the new contents, never a mix); creates it if missing. 1 = ok. */
 MAYBE_UNUSED static int  host_save_file(const char *path, const void *p, uint32_t n);
@@ -1525,9 +1528,11 @@ static uint32_t et_rba;
 static int disk_open(Disk *d, const char *path, int rw, uint32_t ssz)
 {
     memset(d, 0, sizeof *d);
-    if (!host_open(&d->h, path, rw, &d->ro)) return 0;
     d->ssz = ssz;
-    if (!vdi_open(d, path)) d->nsec = host_size(d->h) / ssz;
+    if (!vdi_open(d, path, rw)) {   /* a VirtualBox image or VM (disk_vdi.h), else a raw image */
+        if (!host_open(&d->h, path, rw, &d->ro)) return 0;
+        d->nsec = host_size(d->h) / ssz;
+    }
     if (!d->nsec) fprintf(stderr, "vslop: warning: %s is empty (smaller than one %u-byte sector); the guest sees a 0-byte disk\n", path, ssz);
     if (d->ro && rw) fprintf(stderr, "vslop: warning: %s opened read-only (in use, or no write permission)\n", path);
     d->present = 1;

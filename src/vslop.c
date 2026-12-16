@@ -166,6 +166,19 @@ static int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
 }
 
 static void host_close(HostFile f) { CloseHandle(f); }
+static int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void *ctx)
+{
+    char pat[MAX_PATH + 4];
+    WIN32_FIND_DATAA fd;
+    if (snprintf(pat, sizeof pat, "%s\\*", dir) >= (int)sizeof pat) return 0;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !fn(ctx, fd.cFileName)) break;
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    return 1;
+}
 static int host_save_file(const char *path, const void *p, uint32_t n)
 {
     char tmp[MAX_PATH + 8];
@@ -1856,6 +1869,8 @@ static void usage(void)
          "  -serial tcp:[ADDR:]PORT  COM1 on a TCP port (one client) instead of this console\n"
          "  -gditext text mode (and mode 13h) drawn by Windows with the Consolas font, the\n"
          "           old way, instead of vslop's built-in VGA font (the same on every platform)\n"
+         "  -hda MyVM.vbox  a VirtualBox VM's disk in its current state (snapshots included);\n"
+         "           -vbox-snapshot NAME: as in that snapshot instead, writes kept in memory only\n"
          "  F11 = reset, F12 = release mouse, click window = capture mouse");
 }
 
@@ -1928,6 +1943,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-initrd") && i + 1 < argc) initrd = argv[++i];
         else if (!strcmp(argv[i], "-append") && i + 1 < argc) append = argv[++i];
         else if (!strcmp(argv[i], "-hda") && i + 1 < argc) hda = argv[++i];
+        else if (!strcmp(argv[i], "-vbox-snapshot") && i + 1 < argc) vdi_snapshot = argv[++i];
         else if (!strcmp(argv[i], "-fda") && i + 1 < argc) fda = argv[++i];
         else if (!strcmp(argv[i], "-cdrom") && i + 1 < argc) iso = argv[++i];
         else if (!strcmp(argv[i], "-boot") && i + 1 < argc) boot_order = argv[++i];
@@ -1993,6 +2009,7 @@ int main(int argc, char **argv)
     if (hda) { if (!disk_open(&hd, hda, 1, 512)) die("cannot open %s", hda); hd_geom(&hd); }
     if (fda) { if (!disk_open(&fd_user, fda, 1, 512)) die("cannot open %s", fda); fd_geom(&fd_user); }
     if (iso) { if (!disk_open(&cd, iso, 0, 2048)) die("cannot open %s", iso); }
+    if (vdi_snapshot && !vdi_snapshot_used) die("-vbox-snapshot needs the VM's .vbox file as the disk (-hda MyVM.vbox)");
 
     debugcon_register();   /* optional modules register themselves here */
     legacy_devices_register();

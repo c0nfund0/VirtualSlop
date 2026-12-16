@@ -473,24 +473,64 @@ def seeds_legacy():
     return out
 
 
-def vdi_image(typ=1, nblocks=4, bsize=1 << 12, extra=0, nalloc=2, mp=(0, 0xFFFFFFFF, 1, 0xFFFFFFFE)):
+def vdi_image(typ=1, nblocks=4, bsize=1 << 12, extra=0, nalloc=2, mp=(0, 0xFFFFFFFF, 1, 0xFFFFFFFE),
+              uuid=b"", modify=b"", link=b"", pmod=b""):
     h = bytearray(0x200)
     h[0x40:0x44] = le32(0xBEDA107F); h[0x44:0x48] = le32(0x00010001); h[0x4C:0x50] = le32(typ)
+    h[0x48:0x4C] = le32(0x190 if uuid else 0)
     h[0x154:0x158] = le32(0x200); h[0x158:0x15C] = le32(0x400)
     h[0x170:0x178] = le64(nblocks * bsize)
     h[0x178:0x17C] = le32(bsize); h[0x17C:0x180] = le32(extra); h[0x180:0x184] = le32(nblocks); h[0x184:0x188] = le32(nalloc)
+    for off, u in ((0x188, uuid), (0x198, modify), (0x1A8, link), (0x1B8, pmod)):
+        h[off:off + len(u)] = u
     m = b"".join(le32(x) for x in mp)
     img = bytes(h) + m + bytes(0x200 - len(m)) + bytes(range(256)) * (nalloc * (bsize + extra) // 256)
     return img
 
 
 def seeds_vdi():
+    # cfg, then five files (u24 length + bytes): /vm/m.vbox /vm/a.vdi
+    # /vm/Snapshots/b.vdi /vm/Snapshots/c.vdi /d.vdi; then operations
+    # (tests/fuzz/fuzz_vdi.c)
+    def pack(cfg, files, ops):
+        files = list(files) + [b""] * (5 - len(files))
+        out = bytes([cfg]) + b"".join(le32(len(f))[:3] + f for f in files)
+        return out + b"".join(bytes([k]) + le32(off) + struct.pack("<H", n) for k, off, n in ops)
+    ops = ((0, 0, 512), (0, 512 - 256, 1024), (1, 512, 512), (1, 1024 + 256, 256), (0, 0, 2048), (1, 1536, 512), (0, 0, 2048))
+    big = ((0, 0, 512), (0, 4096 - 512, 1024), (1, 4096, 512), (1, 8192 + 512, 2048), (0, 4096, 4096), (1, 12288, 512))
     out = {}
     for name, img in (("dynamic", vdi_image()), ("fixed", vdi_image(typ=2, mp=(0, 1, 2, 3), nalloc=4)),
                       ("extra", vdi_image(extra=512))):
-        ops = b"".join(bytes([k]) + le32(off) + struct.pack("<H", n) for k, off, n in
-                       ((0, 0, 512), (0, 4096 - 512, 1024), (1, 4096, 512), (1, 8192 + 512, 2048), (0, 4096, 4096), (1, 12288, 512)))
-        out[name] = struct.pack("<H", len(img)) + img + ops
+        out[name] = pack(0x20, (b"", img), big)
+    U = [bytes([i] * 16) for i in range(1, 7)]    # uuids, modify uuids
+    F, Z = 0xFFFFFFFF, 0xFFFFFFFE
+    a = vdi_image(nblocks=4, bsize=512, nalloc=2, mp=(0, F, 1, Z), uuid=U[0], modify=U[1])
+    b = vdi_image(typ=4, nblocks=4, bsize=512, nalloc=1, mp=(F, 0, Z, F), uuid=U[2], modify=U[3], link=U[0], pmod=U[1])
+    c = vdi_image(typ=4, nblocks=4, bsize=512, nalloc=1, mp=(0, F, F, F), uuid=U[4], modify=U[5], link=U[2], pmod=U[3])
+
+    def us(u):
+        h = u.hex()
+        h = h[6:8] + h[4:6] + h[2:4] + h[0:2] + h[10:12] + h[8:10] + h[14:16] + h[12:14] + h[16:]
+        return "{%s-%s-%s-%s-%s}" % (h[0:8], h[8:12], h[12:16], h[16:20], h[20:32])
+
+    def att(u):
+        return '<StorageControllers><StorageController name="SATA"><AttachedDevice type="HardDisk" port="0">' \
+               '<Image uuid="%s"/></AttachedDevice></StorageController></StorageControllers>' % us(u)
+    vbox = ('<?xml version="1.0"?><!-- c --><VirtualBox><Machine uuid="%s" name="m"><MediaRegistry><HardDisks>'
+            '<HardDisk uuid="%s" location="a.vdi" format="VDI"><HardDisk uuid="%s" location="Snapshots/b.vdi" format="VDI">'
+            '<HardDisk uuid="%s" location="Snapshots\\c.vdi" format="VDI"/></HardDisk></HardDisk></HardDisks></MediaRegistry>'
+            '<Snapshot uuid="%s" name="S">%s<Snapshots><Snapshot uuid="%s" name="T &amp; &#x55;">%s</Snapshot></Snapshots></Snapshot>'
+            '%s</Machine></VirtualBox>' % (us(U[5]), us(U[0]), us(U[2]), us(U[4]), us(U[1]), att(U[0]), us(U[3]), att(U[2]), att(U[4]))).encode()
+    files = (vbox, a, b, c)
+    out["chain-vbox"] = pack(0x21, files, ops)
+    out["chain-vbox-snapshot"] = pack(0x31, files, ops)
+    out["chain-top"] = pack(0x20 | 2 << 1, files, ops)
+    out["chain-base-has-children"] = pack(0x20, files, ops)
+    out["chain-scan-only"] = pack(0x20 | 2 << 1, (b"",) + files[1:], ops)
+    # a snapshot image whose parent is in the folder above its own
+    out["chain-parent-above"] = pack(0x20, (b"", vdi_image(typ=4, nblocks=4, bsize=512, nalloc=1, mp=(0, F, F, F),
+                                                           uuid=U[4], modify=U[5], link=U[0], pmod=U[1]), b"", b"",
+                                            vdi_image(nblocks=4, bsize=512, nalloc=2, mp=(0, F, 1, Z), uuid=U[0], modify=U[1])), ops)
     return out
 
 

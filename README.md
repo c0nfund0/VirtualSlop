@@ -139,10 +139,46 @@ With `-bios OVMF.fd` as well, the UEFI firmware starts the kernel instead.
 ### VirtualBox disks
 
 `-hda MyVM.vdi` uses a VirtualBox disk as it is, reading and writing it in
-place (shut the VM down in VirtualBox first). Snapshots (differencing images)
-are not supported yet. A Windows guest installed on VirtualBox's SATA
-controller needs vslop's AHCI controller, which is not written yet; Linux
-guests switch to IDE by themselves.
+place (shut the VM down in VirtualBox first, and keep a copy).
+
+VMs with snapshots work too. Each snapshot freezes the disk image it was
+taken on and puts a differencing image on top (in the VM's `Snapshots`
+folder); the VM runs on the newest one. vslop reads a block from the newest
+image that has it, down to the base image, and writes only to the newest:
+
+    vslop -hda "VirtualBox VMs/MyVM/MyVM.vbox"                    # the VM as it is now
+    vslop -hda "VirtualBox VMs/MyVM/Snapshots/{uuid}.vdi"         # the same, by its newest disk
+    vslop -hda "VirtualBox VMs/MyVM/MyVM.vbox" -vbox-snapshot "Snapshot 1"
+
+- **The current state** (`-hda MyVM.vbox`, or the newest `.vdi`): the disk
+  the VM would boot (the first hard disk attached, if it has several; vslop
+  says so). Writes go to the newest image only, as in VirtualBox; the older
+  images are opened read-only and never changed. The parents are found
+  through the `.vbox` file (given, or found next to the disk), else by
+  looking at the `.vdi` files in the disk's folder, its `Snapshots` folder
+  and the folder above.
+- **An older snapshot** (`-vbox-snapshot NAME`, the name shown in
+  VirtualBox, or the snapshot's UUID): starts from the disk as it was when
+  the snapshot was taken. Nothing in the VM's folder is written: the guest's
+  writes are kept in memory and lost when vslop exits. A snapshot taken
+  while the VM was running starts like after a power cut (vslop does not
+  restore the saved memory).
+- **An image with snapshots on top** (`-hda MyVM.vdi` when the VM has
+  snapshots, or any older image of the chain) is never written: changing it
+  would change every snapshot above it. vslop says so and keeps the guest's
+  writes in memory, as for an older snapshot. Pass the `.vbox` file or the
+  newest disk to run the VM's current state.
+- Refused, with a message: a parent image that is missing, one that has
+  been changed since the snapshot was taken (its modification UUID differs
+  from the one the snapshot recorded), more than 64 images, a chain that
+  loops, and damaged headers or block maps. An image whose snapshots live
+  somewhere vslop does not look (a VM with a snapshot folder elsewhere, and
+  no `.vbox` next to the disk) cannot be recognised as having snapshots:
+  pass the `.vbox` file.
+
+Only VDI images: a VM whose disk is a `.vmdk` or `.vhd` is refused. Tested
+against images and `.vbox` files written to VirtualBox's format by
+`tests/test_vdi_chain.py`, not yet against ones VirtualBox itself made.
 
 `tests/test_linux_boot.sh` does this end to end: it downloads Alpine Linux's
 kernel, builds a BusyBox initrd with `tests/make_initrd.py`, and boots it to a

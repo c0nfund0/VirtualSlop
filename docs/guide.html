@@ -132,9 +132,22 @@
 
     <h2 id="vdi">A VirtualBox disk</h2>
     <p><code>-hda MyVM.vdi</code> uses a VirtualBox disk in place, reading and writing it. Shut the VM down in
-      VirtualBox first and keep a copy. Snapshots (differencing images) are not supported. Tested with a Linux
-      guest's disk:</p>
+      VirtualBox first and keep a copy. Tested with a Linux guest's disk:</p>
     <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -smp 2 -usb -net user -hda "C:\Users\me\VirtualBox VMs\Ubuntu\Ubuntu.vdi"</code></pre>
+    <p>A VM with snapshots: give vslop the VM's <code>.vbox</code> file. It boots the disk as the VM has it now;
+      writes go only to the newest snapshot image, as in VirtualBox, and the older images are not changed.</p>
+    <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -smp 2 -usb -net user -hda "C:\Users\me\VirtualBox VMs\Ubuntu\Ubuntu.vbox"</code></pre>
+    <p>To start from an older snapshot, add its name (as VirtualBox shows it) or UUID. Nothing in the VM's folder
+      is written then: the guest's writes are kept in memory and lost when vslop exits.</p>
+    <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -smp 2 -usb -net user -hda "C:\Users\me\VirtualBox VMs\Ubuntu\Ubuntu.vbox" -vbox-snapshot "Before update"</code></pre>
+    <ul>
+      <li>Giving the newest <code>.vdi</code> in the <code>Snapshots</code> folder instead of the <code>.vbox</code>
+        works too: vslop finds the older images next to it.</li>
+      <li>Giving <code>Ubuntu.vdi</code> of a VM that has snapshots does not write to it (that would break the
+        snapshots): vslop says so and keeps the writes in memory.</li>
+      <li>A parent image that is missing or has been changed since the snapshot was taken is refused with a message.</li>
+      <li>Not yet tried with snapshots VirtualBox itself made; only with images written to its format by the tests.</li>
+    </ul>
 
     <h2 id="nested">Nested virtualization <span class="sub">experimental, untested</span></h2>
     <p><code>-nested</code> gives the guest the processor's virtualization extensions (VT-x or AMD-V), so it can

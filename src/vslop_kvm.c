@@ -52,6 +52,7 @@
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <sys/types.h>
+#include <dirent.h>
 
 /* ------------------------------------------- what vslop_core.h asks for */
 /* One lock for all device state. CPU 0's thread holds it except while inside
@@ -179,6 +180,16 @@ static int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
 }
 
 static void host_close(HostFile f) { close(f); }
+static int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void *ctx)
+{
+    DIR *dp = opendir(dir);
+    if (!dp) return 0;
+    struct dirent *e;
+    while ((e = readdir(dp)))
+        if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..") && !fn(ctx, e->d_name)) break;
+    closedir(dp);
+    return 1;
+}
 static int host_save_file(const char *path, const void *p, uint32_t n)
 {
     char tmp[4096];
@@ -1305,7 +1316,9 @@ static void usage(void)
          "            127.0.0.1 unless ADDR given; a random token is printed if none is given.\n"
          "            Full control of this machine: see README.md. Without a batch option\n"
          "            and a terminal, runs until stopped\n"
-         "  -serial tcp:[ADDR:]PORT  COM1 on a TCP port (one client) instead of the terminal");
+         "  -serial tcp:[ADDR:]PORT  COM1 on a TCP port (one client) instead of the terminal\n"
+         "  -hda MyVM.vbox  a VirtualBox VM's disk in its current state (snapshots included);\n"
+         "            -vbox-snapshot NAME: as in that snapshot instead, writes kept in memory only");
 }
 
 int main(int argc, char **argv)
@@ -1330,6 +1343,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "-initrd") && i + 1 < argc) initrd = argv[++i];
         else if (!strcmp(a, "-append") && i + 1 < argc) append = argv[++i];
         else if (!strcmp(a, "-hda") && i + 1 < argc) hda = argv[++i];
+        else if (!strcmp(a, "-vbox-snapshot") && i + 1 < argc) vdi_snapshot = argv[++i];
         else if (!strcmp(a, "-fda") && i + 1 < argc) fda = argv[++i];
         else if (!strcmp(a, "-cdrom") && i + 1 < argc) iso = argv[++i];
         else if (!strcmp(a, "-boot") && i + 1 < argc) boot_order = argv[++i];
@@ -1417,6 +1431,7 @@ int main(int argc, char **argv)
     if (hda) { if (!disk_open(&hd, hda, 1, 512)) die("cannot open %s", hda); hd_geom(&hd); }
     if (fda) { if (!disk_open(&fd_user, fda, 1, 512)) die("cannot open %s", fda); fd_geom(&fd_user); }
     if (iso) { if (!disk_open(&cd, iso, 0, 2048)) die("cannot open %s", iso); }
+    if (vdi_snapshot && !vdi_snapshot_used) die("-vbox-snapshot needs the VM's .vbox file as the disk (-hda MyVM.vbox)");
 
     debugcon_register();
     legacy_devices_register();

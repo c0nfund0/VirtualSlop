@@ -99,6 +99,7 @@ test: all
 	./tests/test_bootdemo.sh
 	./tests/test_linux_boot.sh
 	./tests/test_vdi.sh
+	./tests/test_vdi_chain.sh
 	./tests/test_ahci.sh
 	./tests/test_usb.sh
 	./tests/test_tpm.sh
