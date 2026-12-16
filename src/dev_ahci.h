@@ -61,11 +61,11 @@ static struct {
     size_t bufsz;
 } ahci;
 
-/* VSLOP_DEBUG=ahci: one line per command (first 2000), for guests whose
+/* VSLOP_DEBUG=ahci: one line per command (first 200000), for guests whose
  * driver disagrees with the device model */
 static int ahci_dbg(void)
 {
-    static int on = -1, left = 2000;
+    static int on = -1, left = 200000;   /* enough for a whole Windows setup */
     if (on < 0) {
         const char *e = getenv("VSLOP_DEBUG");
         on = e && strstr(e, "ahci");
@@ -350,14 +350,15 @@ static int ahci_exec(AhciPort *p, int slot)
     }
     c->xfer = X_NONE;
     if (ahci_dbg()) {
-        fprintf(stderr, "ahci: port %d cmd %02X feat %02X lba %02X%02X%02X%02X%02X%02X count %02X%02X dev %02X prdtl %d"
-                " -> %lld bytes, status %02X error %02X%s", (int)(p - ahci.p), cmd, fis[3], fis[10], fis[9], fis[8],
-                fis[6], fis[5], fis[4], fis[13], fis[12], fis[7], prdtl, (long long)m, d->status, d->err,
-                d->atapi ? " (ATAPI)" : "");
+        /* one write per line: PowerShell's 2> makes every write a line of its own */
+        char pk[48] = "";
         if (d->atapi && cmd == 0xA0)
-            fprintf(stderr, " packet %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X", t[0x40], t[0x41], t[0x42],
-                    t[0x43], t[0x44], t[0x45], t[0x46], t[0x47], t[0x48], t[0x49]);
-        fprintf(stderr, "\n");
+            snprintf(pk, sizeof pk, " packet %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X", t[0x40], t[0x41],
+                     t[0x42], t[0x43], t[0x44], t[0x45], t[0x46], t[0x47], t[0x48], t[0x49]);
+        fprintf(stderr, "ahci: port %d cmd %02X feat %02X lba %02X%02X%02X%02X%02X%02X count %02X%02X dev %02X prdtl %d"
+                " -> %lld bytes, status %02X error %02X%s%s\n", (int)(p - ahci.p), cmd, fis[3], fis[10], fis[9], fis[8],
+                fis[6], fis[5], fis[4], fis[13], fis[12], fis[7], prdtl, (long long)m, d->status, d->err,
+                d->atapi ? " (ATAPI)" : "", pk);
     }
     if (m > 0) { uint32_t bc = (uint32_t)m; memcpy(h + 4, &bc, 4); }
     if (pio && m > 0) ahci_pio_setup(p, (uint32_t)m, to_host);
