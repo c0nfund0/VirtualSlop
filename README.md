@@ -1,10 +1,18 @@
 # VirtualSlop
 
+> [!CAUTION]
+> **This is a really dangerous project. Expect it to have many security
+> vulnerabilities.** vslop is written entirely by an AI coding agent and has
+> never been reviewed by a human. A virtual machine is a security boundary,
+> and this one is not to be trusted as one: software inside the guest may be
+> able to crash vslop, or break out of the VM and run code on your machine
+> with your rights. Its first security review found two such escapes
+> ([SECURITY.md](SECURITY.md)). They are fixed, but there are certainly more.
+> Do not run untrusted guests, malware or anything you would not run on the
+> host itself, and do not use it where security matters. Use at your own risk.
+
 A small PC virtual machine for Windows, built on the Windows Hypervisor
 Platform. The program is called `vslop`.
-
-> **Disclaimer:** This project is fully created by a clanker (an AI coding
-> agent) and has never been reviewed by a human. Use at your own risk.
 
 ## Why
 

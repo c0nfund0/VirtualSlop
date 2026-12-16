@@ -427,6 +427,7 @@ static void ata_command(AtaChan *c, uint8_t cmd)
 static void ata_buffer_done(AtaChan *c)
 {
     AtaDev *d = ata_cur(c);
+    if (!d->disk) { c->xfer = X_NONE; return; }
     switch (c->xfer) {
     case X_IN:
         if (!c->rw) { ata_done(c, 0); return; }
@@ -458,6 +459,7 @@ static void bm_run(AtaChan *c)
     AtaDev *d = ata_cur(c);
     if (!c->dma || !(c->bm_cmd & 1) || !pci_ide || !(pci_ide->cfg[0x04] & 4)) return;
     Disk *dk = d->disk;
+    if (!dk) { c->dma = DMA_NONE; return; }
     uint64_t off, total;
     if (c->dma == DMA_PKT_IN) { off = c->pk_lba * 2048 + c->pk_pos; total = c->pk_total - c->pk_pos; }
     else { off = c->lba * dk->ssz; total = (uint64_t)c->left * dk->ssz; }
@@ -614,7 +616,12 @@ static void ata_out(void *ctx, uint16_t port, int sz, uint32_t v)
         case 6: d->dev = b; break;
         }
     }
-    if (reg == 6) c->sel = (b >> 4) & 1;
+    if (reg == 6 && c->sel != ((b >> 4) & 1)) {
+        /* a command belongs to the device that took it: switching devices
+         * drops it, so it cannot finish on an empty position (SEC-003) */
+        c->sel = (b >> 4) & 1;
+        c->xfer = X_NONE; c->dma = DMA_NONE;
+    }
     c->ctl &= 0x7F;                      /* a task file write clears HOB */
 }
 

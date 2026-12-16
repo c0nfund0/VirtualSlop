@@ -165,6 +165,12 @@ Device status in one line each (Linux/KVM):
   Unit test (`tests/test_tpm.sh`, also under Wine with `TPM_WINE=1`); on
   WHP Windows 11 setup finds and uses it (2026-12-16); not yet used by Linux.
   Needs the APIC (ACPI) to be found.
+- Security: `SECURITY.md` is the first review (2026-12-16; 13 findings).
+  SEC-001/002 (host memory writes through INT 13h and fw_cfg DMA) and
+  SEC-003 (IDE crash) are fixed, the rest open. Fuzz harness in
+  `tests/fuzz/` (`make fuzz`, clang from `build/toolchain/`); each
+  reproducer in `tests/fuzz/repro/` must run clean once its finding is
+  fixed. README starts with a warning that vslop is not a safe boundary.
 - Not written: SMBIOS (Windows setup logs "Failed to compute installed
   memory" without it), HD Audio, Secure Boot, TPM physical presence (PPI).
 

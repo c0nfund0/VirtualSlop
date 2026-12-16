@@ -431,12 +431,12 @@ window.VSLOP_STATUS = {
     },
     {
       id: "S", title: "Security hardening: safe enough for hostile guests",
-      status: "not-started",
-      summary: "Make vslop fit to run malware: the hypervisor isolates CPU and memory, but vslop's device models read guest-controlled data and have had no security review or fuzzing yet.",
+      status: "in-progress",
+      summary: "Make vslop fit to run malware: the hypervisor isolates CPU and memory, but vslop's device models read guest-controlled data. The first review (SECURITY.md, 2026-12-16) found 13 issues, two of them VM escapes (now fixed); expect more.",
       note: "Owner's request (2026-12-15). Until this is done, run hostile guests only inside a disposable environment (a dedicated machine, or a Hyper-V VM with nested virtualization and no shared folders).",
       items: [
-        { id: "S.fuzz", title: "Fuzz every device model and the .vdi parser (libFuzzer/AFL, sanitizers, in CI): the core has no host calls, so no hypervisor is needed", status: "not-started", note: "" },
-        { id: "S.review", title: "Security review of guest-controlled lengths, indexes and addresses; one checked guest-memory accessor for all devices", status: "not-started", note: "" },
+        { id: "S.fuzz", title: "Fuzz every device model and the .vdi parser (libFuzzer/AFL, sanitizers, in CI): the core has no host calls, so no hypervisor is needed", status: "in-progress", note: "libFuzzer harness for 11 targets in tests/fuzz/ (make fuzz), about 4.5 CPU-hours run (2026-12-16); not in CI yet." },
+        { id: "S.review", title: "Security review of guest-controlled lengths, indexes and addresses; one checked guest-memory accessor for all devices", status: "in-progress", note: "First review done: SECURITY.md, 2 Critical, 4 Medium, 6 Low, 1 Info. SEC-001 (BIOS INT 13h) and SEC-002 (fw_cfg DMA), both host memory writes, and SEC-003 (IDE crash) fixed 2026-12-16; the rest open. The shared accessor is not written yet." },
         { id: "S.net", title: "Network modes: none, internet without host loopback, isolated with fake DNS/HTTP; packet capture", status: "not-started", note: "" },
         { id: "S.sandbox", title: "Sandbox vslop itself: low-privilege/AppContainer on Windows, seccomp on Linux; ASLR, DEP, CFG", status: "not-started", note: "" },
         { id: "S.minimal", title: "Minimal machine profile: only requested devices, throw-away or read-only disks", status: "not-started", note: "" },

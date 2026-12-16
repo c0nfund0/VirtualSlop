@@ -127,7 +127,9 @@ static uint16_t rd16(uint32_t a) { uint16_t v; memcpy(&v, ram + a, 2); return v;
 static void     wr16(uint32_t a, uint16_t v) { memcpy(ram + a, &v, 2); }
 static uint32_t rd32(uint32_t a) { uint32_t v; memcpy(&v, ram + a, 4); return v; }
 static void     wr32(uint32_t a, uint32_t v) { memcpy(ram + a, &v, 4); }
-static int      chk(uint64_t a, uint64_t n) { return a + n <= ram_size; }
+/* guest buffer [a, a+n) lies in low RAM; written so a + n cannot wrap
+ * (a guest-chosen 64-bit address near 2^64 must fail, SECURITY.md SEC-001) */
+static int      chk(uint64_t a, uint64_t n) { return a <= ram_size && n <= ram_size - a; }
 static uint16_t rd16_p(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
 static uint32_t rd32_p(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 

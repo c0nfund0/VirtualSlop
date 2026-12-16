@@ -81,8 +81,10 @@ static FwItem *fwcfg_find(uint16_t key)
 /* Host pointer to guest-physical [a, a+n) in RAM, or NULL. */
 static uint8_t *fwcfg_gpa(uint64_t a, uint32_t n)
 {
-    if (a + n <= ram_size) return ram + a;
-    if (a >= RAM_HIGH_BASE && a - RAM_HIGH_BASE + n <= ram_high) return ram + ram_size + (a - RAM_HIGH_BASE);
+    /* no a + n: it wraps for addresses near 2^64 (SECURITY.md SEC-002) */
+    if (a <= ram_size && n <= ram_size - a) return ram + a;
+    if (a >= RAM_HIGH_BASE && a - RAM_HIGH_BASE <= ram_high && n <= ram_high - (a - RAM_HIGH_BASE))
+        return ram + ram_size + (a - RAM_HIGH_BASE);
     return NULL;
 }
 

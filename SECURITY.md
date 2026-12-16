@@ -1,8 +1,9 @@
 # VirtualSlop security review
 
 This file is the result of a security review of vslop's own code. It is a
-list of findings, not a disclosure policy. Nothing listed here has been fixed
-yet; every finding is **open**. Whether to fix them in C or to move to Rust
+list of findings, not a disclosure policy. SEC-001, SEC-002 and SEC-003 were
+fixed on 2026-12-16, before this file was published (see each finding's
+**Status** line); the rest are **open**. Whether to fix them in C or to move to Rust
 is a later decision; the section "Patterns" collects what bears on it.
 
 ## Scope, threat model, method
@@ -60,9 +61,9 @@ clang 14 static analyser. No product code was changed; the review added only
 
 | ID | Severity | Component (file) | Title | Found by | Status |
 |---|---|---|---|---|---|
-| SEC-001 | Critical | BIOS INT 13h (`vslop_core.h`) | Extended disk read/write: 64-bit buffer address wraps the RAM check; host memory read and write | review; confirmed by reproducer | open |
-| SEC-002 | Critical | fw_cfg DMA (`dev_fwcfg.h`) | DMA address wraps the RAM check; host memory write | review; confirmed by reproducer; also found by the fuzzer | open |
-| SEC-003 | Medium | IDE (`dev_ata.h`) | NULL dereference when an empty device is selected mid-command | review; confirmed; also found by the fuzzer | open |
+| SEC-001 | Critical | BIOS INT 13h (`vslop_core.h`) | Extended disk read/write: 64-bit buffer address wraps the RAM check; host memory read and write | review; confirmed by reproducer | fixed |
+| SEC-002 | Critical | fw_cfg DMA (`dev_fwcfg.h`) | DMA address wraps the RAM check; host memory write | review; confirmed by reproducer; also found by the fuzzer | fixed |
+| SEC-003 | Medium | IDE (`dev_ata.h`) | NULL dereference when an empty device is selected mid-command | review; confirmed; also found by the fuzzer | fixed |
 | SEC-004 | Medium | xHCI (`dev_xhci.h`) | Endless loop on an OUT endpoint ring that links to itself | review; confirmed by reproducer | open |
 | SEC-005 | Medium | AHCI (`dev_ahci.h`) | PRD table fetched twice from guest memory, unbounded second pass: OOB read past guest RAM | review; confirmed by two-thread reproducer | open |
 | SEC-006 | Low | BIOS, fw_cfg, TPM, e1000e | Device lock held across long or guest-chosen waits | review | open |
@@ -110,6 +111,10 @@ Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info.
   `vslop_core.h:1477`; `...-wrap-write` gives the matching READ of size 512
   (UBSan first notes "addition of unsigned offset ... overflowed" on line
   1477).
+- **Status: fixed** (2026-12-16). `chk()` is now `a <= ram_size && n <= ram_size - a`, so no
+  sum can wrap; both reproducers run clean (and fail on the code before the fix).
+  The BIOS trap is still reachable from any guest (see below), which now
+  only reaches correctly checked code.
 - **Fix direction:** make `chk()` overflow-safe (`a <= ram_size && n <=
   ram_size - a`), and since the whole BIOS assumes RAM below 1 MB for real
   mode buffers, refuse flat addresses that do not fit in RAM at all. Accept
@@ -143,6 +148,9 @@ Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info.
   RAM buffer in `fwcfg_dma` `dev_fwcfg.h:101`;
   `tests/fuzz/repro/fwcfg-dma-desc-wrap`: READ 5 bytes to the left, in
   `be32get` <- `fwcfg_dma` `dev_fwcfg.h:93`.
+- **Status: fixed** (2026-12-16). `fwcfg_gpa()` checks `a <= ram_size && n <= ram_size - a`
+  and the same for high RAM; the three reproducers run clean (and fail on the
+  code before the fix). The shared helper is still a good idea.
 - **Fix direction:** one shared, overflow-safe guest-physical-to-host helper
   for every device (see "Patterns"), and use it here.
 
@@ -173,6 +181,9 @@ Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info.
   (`bm_run` `dev_ata.h:463`); the fuzzer found the ATAPI variant
   (`atapi_packet` `dev_ata.h:308`) by itself within a minute, and many
   duplicates (see "Fuzzing").
+- **Status: fixed** (2026-12-16). Selecting the other device drops the command in progress
+  (`ata_out`), and `ata_buffer_done` and `bm_run` also refuse a position with
+  no disk; the three reproducers run clean (and fail on the code before the fix).
 - **Fix direction:** check `d->disk` at the top of every path that completes
   a command (`ata_buffer_done`, `bm_run`, `atapi_packet`), or abort the
   transfer when the selection changes, as a real drive would (the command
@@ -510,6 +521,11 @@ with UBSan in recover mode (it reports and continues; `run.sh` restarts
 libFuzzer after each crash, so a known bug does not end a run; LeakSanitizer
 is off). libFuzzer's `-fork` mode lost crash files and crashed at start for
 some targets here, so the restart loop is the default.
+
+On this machine (kernel 6.8) the clang 14 binaries crash at start, before
+any output, in about one run in four: ASan's start-up does not cope with the
+kernel's larger address randomisation. That is not a vslop bug. Run a single
+reproducer as `setarch -R build/fuzz/fuzz_bios FILE` to avoid it.
 
 ### Runs (2026-12-16, 8 cores, up to 10 targets at once)
 
