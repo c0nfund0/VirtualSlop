@@ -27,6 +27,21 @@
  * "time exceeded" back to the guest, so traceroute shows nothing),
  * connections from the outside in (port forwarding).
  *
+ * How many connections: no fixed number (a Windows desktop with a browser
+ * keeps hundreds open; a fixed table of 64 refused the rest and broke web
+ * pages). What bounds it instead:
+ *  - the host: a connection is a host socket; when the host will not give
+ *    one, the guest's connection is reset.
+ *  - memory: a connection's two 64 KB buffers exist only while it moves
+ *    data and go back after a second idle; all of them together stay under
+ *    NU_BUF_BUDGET. At the budget, connections slow down (no reading from the
+ *    host; the guest's data is not taken and its TCP sends it again), none
+ *    is refused.
+ *  - records are never freed while vslop runs, only reused once closed, so a
+ *    pointer to a closed connection still points at a valid record whose
+ *    `used` is 0 (callers check it after anything that may close).
+ * Lookups go through hash tables, not a scan.
+ *
  * All of it runs on the vCPU thread with the device lock held: frames from
  * the card through net_backend_tx(), socket work from net_poll() (called by
  * machine_poll()). Host sockets are non-blocking, behind the host_sock_*()
@@ -37,15 +52,12 @@
 #define NU_GW       0x0A000202u
 #define NU_DNS      0x0A000203u
 #define NU_GUEST    0x0A00020Fu
-/* A Windows guest with a browser open holds a few hundred TCP connections
- * (keep-alive, background services); with 64, new ones were refused and
- * parts of web pages failed. Buffers are allocated per connection in use. */
-#define NU_MAXTCP   1024
-#define NU_MAXUDP   256
-#define NU_BUF      65536u        /* per connection, each direction */
+#define NU_BUF      65536u        /* per connection, each direction, while in use */
+#define NU_BUF_BUDGET (256u << 20)   /* all connections' buffers together */
 #define NU_MSS      1460u
 
-typedef struct {
+typedef struct NuTcp {
+    struct NuTcp *hnext;          /* hash chain */
     int used, state;
     intptr_t s;
     uint16_t gport, rport;
@@ -63,11 +75,19 @@ typedef struct {
 } NuTcp;
 enum { NU_CONNECTING = 1, NU_OPEN };
 
-typedef struct { int used; intptr_t s; uint16_t gport; uint64_t t_active; } NuUdp;
+typedef struct NuUdp { struct NuUdp *hnext; int used; intptr_t s; uint16_t gport; uint64_t t_active; } NuUdp;
+
+/* A pool of records of one kind: grows, never shrinks, never frees one. */
+typedef struct {
+    void **rec; uint32_t n, cap;  /* rec[0..n): every record made so far */
+    void **hash; uint32_t hn;     /* buckets, a power of two (0 = none yet) */
+    uint32_t live;                /* records in use */
+} NuPool;
 
 static struct {
-    NuTcp tcp[NU_MAXTCP];
-    NuUdp udp[NU_MAXUDP];
+    NuPool tcp, udp;
+    uint64_t buf_bytes;           /* all buffers now allocated */
+    int budget_warned;
     uint8_t gmac[6]; int gmac_known;
     uint16_t ip_id;
     uint32_t dns;                 /* host's DNS server, host byte order */
@@ -78,6 +98,87 @@ static struct {
     uint32_t iss_seed;
 } nu;
 static const uint8_t nu_mac[6] = { 0x52, 0x55, 0x0A, 0x00, 0x02, 0x02 };
+
+/* ---------------------------------------------------------- tables */
+static uint32_t nu_hash3(uint32_t ip, uint16_t a, uint16_t b)
+{
+    uint32_t h = ip * 0x9E3779B1u ^ ((uint32_t)a << 16 | b) * 0x85EBCA77u;
+    return h ^ h >> 15;
+}
+#define NU_TCP_H(c) nu_hash3((c)->rip, (c)->gport, (c)->rport)
+#define NU_UDP_H(u) nu_hash3(0, (u)->gport, 0)
+/* hnext is the first member of both record kinds, `used` the second */
+typedef char nu_layout_check[offsetof(NuTcp, used) == sizeof(void *) && offsetof(NuUdp, used) == sizeof(void *) ? 1 : -1];
+static int nu_rec_used(void *r) { return *(int *)((char *)r + sizeof(void *)); }
+static void **nu_hnext(void *r) { return (void **)r; }
+static void nu_hash_add(NuPool *p, void *r, uint32_t h)
+{
+    void **b = &p->hash[h & (p->hn - 1)];
+    *nu_hnext(r) = *b; *b = r;
+}
+static void nu_hash_del(NuPool *p, void *r, uint32_t h)
+{
+    for (void **b = &p->hash[h & (p->hn - 1)]; *b; b = nu_hnext(*b))
+        if (*b == r) { *b = *nu_hnext(r); return; }
+}
+/* Room for one more live record: bigger hash table, bigger index. 0 = no memory. */
+static int nu_pool_grow(NuPool *p, int tcp)
+{
+    if (p->live + 1 > p->hn) {   /* keep chains short: at most one record per bucket on average */
+        uint32_t hn = p->hn ? p->hn * 2 : 256;
+        void **nh = (void **)calloc(hn, sizeof *nh);
+        if (!nh) return 0;
+        void **old = p->hash; uint32_t on = p->hn;
+        p->hash = nh; p->hn = hn;
+        for (uint32_t i = 0; i < on; i++)
+            for (void *r = old[i], *nx; r; r = nx) {
+                nx = *nu_hnext(r);
+                nu_hash_add(p, r, tcp ? NU_TCP_H((NuTcp *)r) : NU_UDP_H((NuUdp *)r));
+            }
+        free(old);
+    }
+    return 1;
+}
+/* A free record (zeroed, socket -1), new or reused. NULL = no memory. */
+static void *nu_pool_take(NuPool *p, size_t sz, int tcp)
+{
+    if (!nu_pool_grow(p, tcp)) return NULL;
+    void *r = NULL;
+    if (p->live < p->n)   /* a closed one to reuse */
+        for (uint32_t i = 0; i < p->n && !r; i++) if (!nu_rec_used(p->rec[i])) r = p->rec[i];
+    if (!r) {
+        if (p->n == p->cap) {
+            uint32_t cap = p->cap ? p->cap * 2 : 64;
+            void **nr = (void **)realloc(p->rec, cap * sizeof *nr);
+            if (!nr) return NULL;
+            p->rec = nr; p->cap = cap;
+        }
+        if (!(r = malloc(sz))) return NULL;
+        p->rec[p->n++] = r;
+    }
+    memset(r, 0, sz);
+    return r;
+}
+/* A connection's buffer, allocated on first use within the budget. NULL = not now. */
+static uint8_t *nu_buf(uint8_t **b)
+{
+    if (*b) return *b;
+    if (nu.buf_bytes + NU_BUF > NU_BUF_BUDGET) {
+        if (!nu.budget_warned++) fprintf(stderr, "net: %u MB of connection buffers in use; slowing connections down\n",
+                                         (unsigned)(NU_BUF_BUDGET >> 20));
+        return NULL;
+    }
+    if ((*b = (uint8_t *)malloc(NU_BUF)) != NULL) nu.buf_bytes += NU_BUF;
+    return *b;
+}
+static void nu_buf_free(uint8_t **b)
+{
+    if (*b) { free(*b); *b = NULL; nu.buf_bytes -= NU_BUF; }
+}
+#define NU_FOR_TCP(c) for (uint32_t nu_i_ = 0; nu_i_ < nu.tcp.n; nu_i_++) \
+                          for (NuTcp *c = (NuTcp *)nu.tcp.rec[nu_i_]; c; c = NULL)
+#define NU_FOR_UDP(u) for (uint32_t nu_i_ = 0; nu_i_ < nu.udp.n; nu_i_++) \
+                          for (NuUdp *u = (NuUdp *)nu.udp.rec[nu_i_]; u; u = NULL)
 
 static uint16_t nu_get16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
 static uint32_t nu_get32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
@@ -170,7 +271,19 @@ static uint32_t nu_host_addr(uint32_t dst, uint16_t port, int *ok)
     if ((dst & 0xFFFFFF00u) == NU_NET || (dst >> 24) == 127 || (dst >> 28) >= 14 || !dst) *ok = 0;
     return dst;
 }
-static void nu_udp_close(NuUdp *u) { host_sock_close(u->s); u->used = 0; }
+static void nu_udp_close(NuUdp *u)
+{
+    host_sock_close(u->s);
+    nu_hash_del(&nu.udp, u, NU_UDP_H(u));
+    u->used = 0; u->s = -1; nu.udp.live--;
+}
+static NuUdp *nu_udp_find(uint16_t gport)
+{
+    if (!nu.udp.hn) return NULL;
+    for (NuUdp *u = (NuUdp *)nu.udp.hash[nu_hash3(0, gport, 0) & (nu.udp.hn - 1)]; u; u = u->hnext)
+        if (u->gport == gport) return u;
+    return NULL;
+}
 static void nu_udp_in(uint32_t dst, const uint8_t *u, uint32_t n)
 {
     uint16_t sport = nu_get16(u), dport = nu_get16(u + 2), ul = nu_get16(u + 4);
@@ -179,21 +292,14 @@ static void nu_udp_in(uint32_t dst, const uint8_t *u, uint32_t n)
     int ok;
     uint32_t hip = nu_host_addr(dst, dport, &ok);
     if (!ok) return;
-    NuUdp *s = NULL, *fr = NULL;
-    for (int i = 0; i < NU_MAXUDP; i++) {
-        if (nu.udp[i].used && nu.udp[i].gport == sport) s = &nu.udp[i];
-        else if (!nu.udp[i].used && !fr) fr = &nu.udp[i];
-    }
+    NuUdp *s = nu_udp_find(sport);
     if (!s) {
-        if (!fr) {   /* full: reuse the one idle longest */
-            fr = &nu.udp[0];
-            for (int i = 1; i < NU_MAXUDP; i++) if (nu.udp[i].t_active < fr->t_active) fr = &nu.udp[i];
-            nu_udp_close(fr);
-        }
         intptr_t h = host_udp_open();
-        if (h == -1) return;
-        fr->used = 1; fr->s = h; fr->gport = sport;
-        s = fr;
+        if (h == -1) return;   /* the host has no socket for us: the datagram is lost */
+        if (!(s = (NuUdp *)nu_pool_take(&nu.udp, sizeof *s, 0))) { host_sock_close(h); return; }
+        s->used = 1; s->s = h; s->gport = sport;
+        nu_hash_add(&nu.udp, s, NU_UDP_H(s));
+        nu.udp.live++;
     }
     s->t_active = host_ns();
     host_sock_sendto(s->s, u + 8, ul - 8u, hip, dport);
@@ -253,12 +359,23 @@ static void nu_tcp_rst(uint32_t src, uint16_t sport, uint16_t dport, uint32_t se
     t.rip = src; t.rport = sport; t.gport = dport; t.rcv_nxt = ack; t.rx_n = NU_BUF;
     nu_tcp_send(&t, (uint8_t)(TH_RST | (with_ack ? TH_ACK : 0)), seq, 0, 0);
 }
+/* Close: the record stays (used = 0) for callers that still hold it. */
 static void nu_tcp_free(NuTcp *c)
 {
+    if (!c->used) return;
     if (c->s != -1) host_sock_close(c->s);
-    free(c->tx); free(c->rx);
+    nu_buf_free(&c->tx); nu_buf_free(&c->rx);
+    nu_hash_del(&nu.tcp, c, NU_TCP_H(c));
+    nu.tcp.live--;
     memset(c, 0, sizeof *c);
     c->s = -1;
+}
+static NuTcp *nu_tcp_find(uint32_t rip, uint16_t gport, uint16_t rport)
+{
+    if (!nu.tcp.hn) return NULL;
+    for (NuTcp *c = (NuTcp *)nu.tcp.hash[nu_hash3(rip, gport, rport) & (nu.tcp.hn - 1)]; c; c = c->hnext)
+        if (c->gport == gport && c->rport == rport && c->rip == rip) return c;
+    return NULL;
 }
 static void nu_tcp_abort(NuTcp *c)   /* the host side failed: reset the guest's connection */
 {
@@ -297,7 +414,7 @@ static void nu_tcp_output(NuTcp *c)
 /* Read from the host socket into the tx ring, as far as there is room. */
 static void nu_tcp_read_host(NuTcp *c)
 {
-    while (c->state == NU_OPEN && !c->host_eof && c->tx_n < NU_BUF) {
+    while (c->state == NU_OPEN && !c->host_eof && c->tx_n < NU_BUF && nu_buf(&c->tx)) {
         uint32_t p = (c->tx_head + c->tx_n) % NU_BUF, k = NU_BUF - c->tx_n;
         if (k > NU_BUF - p) k = NU_BUF - p;
         int r = host_sock_recv(c->s, c->tx + p, (int)k);
@@ -340,9 +457,7 @@ static void nu_tcp_in(uint32_t src, uint32_t dst, const uint8_t *t, uint32_t n)
     uint8_t fl = t[13];
     const uint8_t *data = t + hl;
     (void)src;
-    NuTcp *c = NULL;
-    for (int i = 0; i < NU_MAXTCP; i++)
-        if (nu.tcp[i].used && nu.tcp[i].gport == sport && nu.tcp[i].rport == dport && nu.tcp[i].rip == dst) { c = &nu.tcp[i]; break; }
+    NuTcp *c = nu_tcp_find(dst, sport, dport);
     uint32_t seg_len = len + ((fl & TH_SYN) ? 1 : 0) + ((fl & TH_FIN) ? 1 : 0);
     if (!c) {
         if (fl & TH_RST) return;
@@ -353,18 +468,19 @@ static void nu_tcp_in(uint32_t src, uint32_t dst, const uint8_t *t, uint32_t n)
         }
         int ok;
         uint32_t hip = nu_host_addr(dst, dport, &ok);
-        for (int i = 0; i < NU_MAXTCP && ok && !c; i++) if (!nu.tcp[i].used) c = &nu.tcp[i];
-        intptr_t h = c ? host_tcp_connect(hip, dport) : -1;
-        if (!c && ok) {
+        intptr_t h = ok ? host_tcp_connect(hip, dport) : -1;
+        if (h != -1 && !(c = (NuTcp *)nu_pool_take(&nu.tcp, sizeof *c, 1))) { host_sock_close(h); h = -1; }
+        if (h == -1) {   /* not allowed, or the host has no socket for us */
             static int warned;
-            if (!warned++) fprintf(stderr, "net: all %d TCP connections in use; refusing new ones\n", NU_MAXTCP);
+            if (ok && !warned++) fprintf(stderr, "net: the host refused a socket (%u connections open); resetting new ones\n",
+                                         (unsigned)nu.tcp.live);
+            nu_tcp_rst(dst, dport, sport, 0, seq + 1, 1);
+            return;
         }
-        if (h == -1) { nu_tcp_rst(dst, dport, sport, 0, seq + 1, 1); return; }
-        memset(c, 0, sizeof *c);
-        c->tx = (uint8_t *)malloc(NU_BUF); c->rx = (uint8_t *)malloc(NU_BUF);
-        if (!c->tx || !c->rx) { free(c->tx); free(c->rx); host_sock_close(h); c->s = -1; return; }
         c->used = 1; c->state = NU_CONNECTING; c->s = h;
         c->gport = sport; c->rport = dport; c->rip = dst;
+        nu_hash_add(&nu.tcp, c, NU_TCP_H(c));
+        nu.tcp.live++;
         c->rcv_nxt = seq + 1;
         nu.iss_seed = nu.iss_seed * 1103515245u + 12345u + (uint32_t)host_ns();
         c->iss = nu.iss_seed; c->snd_una = c->snd_nxt = c->iss;
@@ -406,7 +522,7 @@ static void nu_tcp_in(uint32_t src, uint32_t dst, const uint8_t *t, uint32_t n)
     if (len || (fl & TH_FIN)) {
         need_ack = 1;
         if (seq == c->rcv_nxt && !c->guest_fin) {
-            uint32_t take = len, room = NU_BUF - c->rx_n;
+            uint32_t take = len, room = len && nu_buf(&c->rx) ? NU_BUF - c->rx_n : 0;
             if (take > room) take = room;
             for (uint32_t i = 0, p = (c->rx_head + c->rx_n) % NU_BUF; i < take; ) {
                 uint32_t k = NU_BUF - p < take - i ? NU_BUF - p : take - i;
@@ -518,17 +634,24 @@ static void net_poll(void)
             if (!e1k_rx_room(2)) break;
         }
     }
-    static intptr_t hs[NU_MAXTCP + NU_MAXUDP];   /* static: big; the device lock serialises callers */
-    static uint8_t want[NU_MAXTCP + NU_MAXUDP], got[NU_MAXTCP + NU_MAXUDP];
-    static void *who[NU_MAXTCP + NU_MAXUDP];
+    /* the sockets to ask about: arrays as big as both pools (the device
+     * lock serialises callers, so one set of them serves) */
+    static intptr_t *hs; static uint8_t *want, *got; static void **who; static uint32_t hcap;
+    uint32_t need = nu.tcp.n + nu.udp.n;
+    if (need > hcap) {
+        intptr_t *a = (intptr_t *)realloc(hs, need * sizeof *a); if (a) hs = a;
+        uint8_t *b = (uint8_t *)realloc(want, need); if (b) want = b;
+        uint8_t *g = (uint8_t *)realloc(got, need); if (g) got = g;
+        void **w = (void **)realloc(who, need * sizeof *w); if (w) who = w;
+        if (a && b && g && w) hcap = need;
+    }
     int nh = 0;
-    for (int i = 0; i < NU_MAXTCP; i++) {
-        NuTcp *c = &nu.tcp[i];
-        if (!c->used) continue;
+    NU_FOR_TCP(c) {
+        if (!c->used || (uint32_t)nh >= hcap) continue;
         uint8_t w = 0;
         if (c->state == NU_CONNECTING) w = 2;
         else {
-            if (!c->host_eof && c->tx_n < NU_BUF) w |= 1;
+            if (!c->host_eof && c->tx_n < NU_BUF && (c->tx || nu.buf_bytes + NU_BUF <= NU_BUF_BUDGET)) w |= 1;
             if (c->rx_n) w |= 2;
         }
         if (!w) continue;
@@ -536,12 +659,12 @@ static void net_poll(void)
     }
     int nt = nh;
     if (e1k_rx_room(2))
-        for (int i = 0; i < NU_MAXUDP; i++)
-            if (nu.udp[i].used) { hs[nh] = nu.udp[i].s; want[nh] = 1; who[nh] = &nu.udp[i]; nh++; }
+        NU_FOR_UDP(u)
+            if (u->used && (uint32_t)nh < hcap) { hs[nh] = u->s; want[nh] = 1; who[nh] = u; nh++; }
     if (nh && host_sock_poll(hs, want, got, nh) > 0) {
         for (int i = 0; i < nh; i++) {
             if (!got[i]) continue;
-            if (i >= nt) { nu_udp_poll((NuUdp *)who[i]); continue; }
+            if (i >= nt) { if (((NuUdp *)who[i])->used) nu_udp_poll((NuUdp *)who[i]); continue; }
             NuTcp *c = (NuTcp *)who[i];
             if (!c->used) continue;
             if (c->state == NU_CONNECTING) {
@@ -560,33 +683,35 @@ static void net_poll(void)
             if (c->used && (got[i] & 5)) nu_tcp_read_host(c);
         }
     }
-    for (int i = 0; i < NU_MAXTCP; i++) {
-        NuTcp *c = &nu.tcp[i];
+    NU_FOR_TCP(c) {
         if (!c->used) continue;
         nu_tcp_output(c);
         if (c->used) nu_tcp_timers(c, now);
-        if (c->used && nu_tcp_done(c)) nu_tcp_free(c);
+        if (c->used && nu_tcp_done(c)) { nu_tcp_free(c); continue; }
+        /* buffers back after a second with nothing in them */
+        if (c->used && now - c->t_active > 1000000000ULL) {
+            if (c->tx && !c->tx_n) { nu_buf_free(&c->tx); c->tx_head = 0; }
+            if (c->rx && !c->rx_n) { nu_buf_free(&c->rx); c->rx_head = 0; }
+        }
     }
-    for (int i = 0; i < NU_MAXUDP; i++)
-        if (nu.udp[i].used && now - nu.udp[i].t_active > 60000000000ULL) nu_udp_close(&nu.udp[i]);
+    NU_FOR_UDP(u)
+        if (u->used && now - u->t_active > 60000000000ULL) nu_udp_close(u);
 }
 
 /* Something to do soon? The platform polls more often while connections are open. */
 static int net_active(void)
 {
     if (!nu.ready) return 0;
-    for (int i = 0; i < NU_MAXTCP; i++) if (nu.tcp[i].used) return 1;
-    for (int i = 0; i < NU_MAXUDP; i++) if (nu.udp[i].used) return 1;
+    if (nu.tcp.live || nu.udp.live) return 1;
     return host_ping_busy();
 }
 
 static void net_backend_reset(void)
 {
-    for (int i = 0; i < NU_MAXTCP; i++) if (nu.tcp[i].used) nu_tcp_free(&nu.tcp[i]);
-    for (int i = 0; i < NU_MAXUDP; i++) if (nu.udp[i].used) nu_udp_close(&nu.udp[i]);
+    NU_FOR_TCP(c) if (c->used) nu_tcp_free(c);
+    NU_FOR_UDP(u) if (u->used) nu_udp_close(u);
     nu.gmac_known = 0;
     if (nu.ready) return;
-    for (int i = 0; i < NU_MAXTCP; i++) nu.tcp[i].s = -1;
     if (!host_net_init()) { fprintf(stderr, "vslop: cannot start host networking; the network card has no connection\n"); return; }
     nu.dns = host_dns_server();
     if (!nu.dns) fprintf(stderr, "vslop: no DNS server found on the host; DNS through 10.0.2.3 will not answer\n");

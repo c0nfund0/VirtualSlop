@@ -15,7 +15,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 #define _WINSOCK_DEPRECATED_NO_WARNINGS   /* inet_addr() */
 #define WIN32_LEAN_AND_MEAN
-#define FD_SETSIZE 1280 /* select() over the user-mode network's sockets: NU_MAXTCP + NU_MAXUDP */
+#define FD_SETSIZE 1024 /* sockets per select() call; host_sock_poll() asks in groups this big */
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
@@ -294,19 +294,24 @@ static void host_sock_close(intptr_t s) { closesocket((SOCKET)s); }
  * older Windows 10 builds; select() reports it in the exception set. */
 static int host_sock_poll(const intptr_t *s, const uint8_t *want, uint8_t *got, int n)
 {
-    fd_set r, w, e;
-    FD_ZERO(&r); FD_ZERO(&w); FD_ZERO(&e);
-    if (n > FD_SETSIZE) n = FD_SETSIZE;
-    for (int i = 0; i < n; i++) {
-        if (want[i] & 1) FD_SET((SOCKET)s[i], &r);
-        if (want[i] & 2) { FD_SET((SOCKET)s[i], &w); FD_SET((SOCKET)s[i], &e); }
+    static fd_set r, w, e;   /* 8 KB each: static; the device lock serialises callers */
+    int total = 0;
+    for (int at = 0; at < n; at += FD_SETSIZE) {   /* any number: FD_SETSIZE at a time, no waiting */
+        int m = n - at < FD_SETSIZE ? n - at : FD_SETSIZE;
+        const intptr_t *ss = s + at;
+        FD_ZERO(&r); FD_ZERO(&w); FD_ZERO(&e);
+        for (int i = 0; i < m; i++) {
+            if (want[at + i] & 1) FD_SET((SOCKET)ss[i], &r);
+            if (want[at + i] & 2) { FD_SET((SOCKET)ss[i], &w); FD_SET((SOCKET)ss[i], &e); }
+        }
+        struct timeval tv = { 0, 0 };
+        int k = select(0, &r, &w, &e, &tv);
+        for (int i = 0; i < m; i++)
+            got[at + i] = (uint8_t)(k > 0 ? ((FD_ISSET((SOCKET)ss[i], &r) ? 1 : 0) | (FD_ISSET((SOCKET)ss[i], &w) ? 2 : 0) |
+                                             (FD_ISSET((SOCKET)ss[i], &e) ? 4 : 0)) : 0);
+        if (k > 0) total += k;
     }
-    struct timeval tv = { 0, 0 };
-    int k = select(0, &r, &w, &e, &tv);
-    for (int i = 0; i < n; i++)
-        got[i] = (uint8_t)(k > 0 ? ((FD_ISSET((SOCKET)s[i], &r) ? 1 : 0) | (FD_ISSET((SOCKET)s[i], &w) ? 2 : 0) |
-                                    (FD_ISSET((SOCKET)s[i], &e) ? 4 : 0)) : 0);
-    return k;
+    return total;
 }
 static uint32_t host_dns_server(void)
 {
