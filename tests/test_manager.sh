@@ -1,0 +1,29 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The VM manager's logic (src/manager_core.h): tests/test_manager.c with
+# ASan and UBSan. Then, when MinGW-w64 and Wine are here (MANAGER_WINE=0
+# skips it), build/vslop-manager.exe --selftest under Wine: it creates a VM
+# in a scratch library, reads it back, checks its quoting against Windows'
+# own CommandLineToArgvW, starts a child (tests/test_mgr_child.c, which
+# echoes its command line) the way it starts vslop.exe, checks console.log,
+# and draws its main window into a BMP (build/manager-test/window.bmp).
+set -e
+cd "$(dirname "$0")/.."
+B=build/manager-test
+rm -rf $B; mkdir -p $B
+SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
+if ! echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; then SAN=""; fi
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -o $B/test_manager tests/test_manager.c
+RUN=""; [ -n "$SAN" ] && setarch -R true 2>/dev/null && RUN="setarch -R"
+$RUN $B/test_manager >$B/log 2>&1 || { cat $B/log; echo "FAIL: manager unit test"; exit 1; }
+msg="$(tail -n 1 $B/log)"
+
+if [ "$MANAGER_WINE" != 0 ] && command -v wine >/dev/null && [ -f build/vslop-manager.exe ]; then
+    x86_64-w64-mingw32-gcc -std=gnu11 -O1 -Wall -Wextra -Werror -municode -o $B/test_mgr_child.exe tests/test_mgr_child.c
+    cp build/vslop-manager.exe $B/
+    WINEDEBUG=-all timeout 180 wine $B/vslop-manager.exe --selftest 'build\manager-test\lib' --vslop 'build\manager-test\test_mgr_child.exe' \
+        >$B/wlog 2>&1 || { tr -d '\r' <$B/wlog; echo "FAIL: vslop-manager.exe --selftest under Wine"; exit 1; }
+    tr -d '\r' <$B/wlog | grep -q "^selftest: PASS" || { tr -d '\r' <$B/wlog; echo "FAIL: no PASS from --selftest"; exit 1; }
+    msg="$msg; vslop-manager.exe --selftest under Wine: $(tr -d '\r' <$B/wlog | grep '^selftest: PASS' | sed 's/^selftest: PASS *//')"
+fi
+echo "PASS: VM manager: $msg"

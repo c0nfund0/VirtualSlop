@@ -1,0 +1,413 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Unit test of src/manager_core.h, the VM manager's logic: vm.cfg round
+ * trips of every setting, the manager's side files, VM name rules, Windows
+ * command-line quoting against a split that follows CommandLineToArgvW's
+ * rules, the one-disk-one-VM check, and .vbox import with good, snapshot and
+ * hostile files (plus random corruptions of a good one). Built with ASan and
+ * UBSan by tests/test_manager.sh.
+ */
+#include "../src/manager_core.h"
+
+static int fails, checks;
+#define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+static int parse_text(const char *text, MgrVm *vm, char *err, size_t errn)
+{
+    size_t n = strlen(text);
+    char *b = (char *)malloc(n + 1);
+    memcpy(b, text, n);
+    memset(vm->debug, 0, sizeof vm->debug);   /* kept by mgr_vm_parse: manager.cfg's */
+    memset(vm->extra, 0, sizeof vm->extra);
+    int ok = mgr_vm_parse(b, n, vm, err, errn);
+    free(b);
+    return ok;
+}
+
+static void fill(MgrVm *vm)
+{
+    memset(vm, 0, sizeof *vm);
+    snprintf(vm->name, sizeof vm->name, "Työ kone #1");
+    snprintf(vm->os, sizeof vm->os, "windows11");
+    vm->ram_mb = 8192; vm->cpus = 4;
+    snprintf(vm->bios, sizeof vm->bios, "C:\\vslop tools\\OVMF.fd");
+    snprintf(vm->hda, sizeof vm->hda, " disk with spaces at both ends.img ");
+    snprintf(vm->cdrom, sizeof vm->cdrom, "\"quoted\" name.iso");
+    snprintf(vm->boot, sizeof vm->boot, "dc");
+    snprintf(vm->net, sizeof vm->net, "user,nohost");
+    vm->usb = 1; vm->nested = 1;
+    snprintf(vm->tpm, sizeof vm->tpm, "tpm.state");
+    snprintf(vm->kbd, sizeof vm->kbd, "fi");
+    vm->control_port = 5555;
+    snprintf(vm->control_token, sizeof vm->control_token, "0123456789abcdef");
+    vm->nshare = 2;
+    snprintf(vm->share[0], MGR_PATH, "home=C:\\Users\\me,ro");
+    snprintf(vm->share[1], MGR_PATH, "data=D:\\ä ö 💾");
+    vm->nother = 3;
+    snprintf(vm->other[0].key, 32, "fda"); snprintf(vm->other[0].val, MGR_PATH, "floppy.img"); vm->other[0].has_val = 1;
+    snprintf(vm->other[1].key, 32, "ahci"); vm->other[1].has_val = 0;
+    snprintf(vm->other[2].key, 32, "append"); snprintf(vm->other[2].val, MGR_PATH, "console=ttyS0 quiet"); vm->other[2].has_val = 1;
+    snprintf(vm->note, sizeof vm->note, "# my note\n#second line\n");
+}
+
+static void vm_cfg_tests(void)
+{
+    MgrVm a, b;
+    char out[CFG_MAX_FILE], err[300];
+    fill(&a);
+    CHECK(mgr_vm_write(&a, out, sizeof out, err, sizeof err), "write: %s", err);
+    memset(&b, 0x55, sizeof b);
+    b.debug[0] = b.extra[0] = 0;
+    CHECK(parse_text(out, &b, err, sizeof err), "read back: %s\n%s", err, out);
+    CHECK(!memcmp(&a, &b, sizeof a), "round trip differs:\n%s", out);
+    if (memcmp(&a, &b, sizeof a)) {
+        printf(" name [%s] [%s]\n hda [%s] [%s]\n cdrom [%s] [%s]\n note [%s] [%s]\n", a.name, b.name, a.hda, b.hda, a.cdrom, b.cdrom, a.note, b.note);
+    }
+    /* the written file is what vslop itself accepts */
+    {
+        size_t n = strlen(out);
+        char *cp = (char *)malloc(n + 1);
+        memcpy(cp, out, n);
+        int cnt = 0;
+        char **v = cfg_parse("/vm/vm.cfg", cp, n, &cnt, err, sizeof err);
+        CHECK(v != NULL, "vslop refuses the manager's file: %s", err);
+        if (v) {
+            int seen_hda = 0;
+            for (int i = 0; i < cnt; i++) {
+                if (!strcmp(v[i], "-hda") && i + 1 < cnt) seen_hda = !strcmp(v[i + 1], "/vm/ disk with spaces at both ends.img ");
+                free(v[i]);
+            }
+            CHECK(seen_hda, "hda through vslop's parser");
+            free(v);
+        }
+        free(cp);
+    }
+    /* a second write of what was read gives the same text */
+    char out2[CFG_MAX_FILE];
+    CHECK(mgr_vm_write(&b, out2, sizeof out2, err, sizeof err) && !strcmp(out, out2), "second write differs");
+
+    /* empty VM */
+    memset(&a, 0, sizeof a);
+    CHECK(mgr_vm_write(&a, out, sizeof out, err, sizeof err), "empty write");
+    CHECK(parse_text(out, &b, err, sizeof err) && !memcmp(&a, &b, sizeof a), "empty round trip");
+
+    /* every preset round trips */
+    for (int os = 0; os < 3; os++) {
+        memset(&a, 0, sizeof a);
+        snprintf(a.name, sizeof a.name, "p%d", os);
+        mgr_preset(&a, os, "C:\\fw\\OVMF.fd");
+        CHECK(mgr_vm_write(&a, out, sizeof out, err, sizeof err) && parse_text(out, &b, err, sizeof err) && !memcmp(&a, &b, sizeof a), "preset %d", os);
+    }
+
+    /* switches off, net none, control forms */
+    CHECK(parse_text("usb = off\nnested = no\nnet = none\ncontrol = 6000\n", &b, err, sizeof err) &&
+          !b.usb && !b.nested && !b.net[0] && b.control_port == 6000 && !b.control_token[0], "switch forms: %s", err);
+    CHECK(parse_text("control = 0.0.0.0:6000,token=abcdefgh\n", &b, err, sizeof err) && !b.control_port && b.nother == 1 &&
+          !strcmp(b.other[0].key, "control"), "an unusual control value is kept as it is");
+    /* errors */
+    CHECK(!parse_text("m = lots\n", &b, err, sizeof err) && strstr(err, "line 1") && strstr(err, "'m'"), "bad m: %s", err);
+    CHECK(!parse_text("m = 0\n", &b, err, sizeof err), "m 0");
+    CHECK(!parse_text("smp = 65\n", &b, err, sizeof err), "smp 65");
+    CHECK(!parse_text("smp = -1\n", &b, err, sizeof err), "smp -1");
+    CHECK(!parse_text("\nwhatever = 1\n", &b, err, sizeof err) && strstr(err, "line 2: unknown option 'whatever'"), "unknown: %s", err);
+    CHECK(!parse_text("usb = sometimes\n", &b, err, sizeof err), "bad switch");
+    CHECK(!parse_text("share = a=1\nshare = a=2\nshare = a=3\nshare = a=4\nshare = a=5\nshare = a=6\nshare = a=7\nshare = a=8\nshare = a=9\n",
+                      &b, err, sizeof err) && strstr(err, "more than 8"), "too many shares: %s", err);
+    {
+        char big[MGR_PATH + 40];
+        memset(big, 'x', sizeof big); memcpy(big, "hda = ", 6); big[sizeof big - 2] = '\n'; big[sizeof big - 1] = 0;
+        CHECK(!parse_text(big, &b, err, sizeof err) && strstr(err, "too long"), "long hda: %s", err);
+    }
+    /* values the manager refuses to write */
+    fill(&a);
+    snprintf(a.hda, sizeof a.hda, "bad\nline");
+    CHECK(!mgr_vm_write(&a, out, sizeof out, err, sizeof err) && strstr(err, "'hda'"), "newline in a value");
+    fill(&a);
+    snprintf(a.hda, sizeof a.hda, "bad\xC3");
+    CHECK(!mgr_vm_write(&a, out, sizeof out, err, sizeof err), "broken UTF-8 in a value");
+    CHECK(!mgr_vm_write(&b, out, 100, err, sizeof err) || 1, "small buffer does not overflow");
+    fill(&a);
+    CHECK(!mgr_vm_write(&a, out, 300, err, sizeof err), "too small a buffer fails");
+
+    /* side files */
+    memset(&a, 0, sizeof a);
+    snprintf(a.debug, sizeof a.debug, "stat,net");
+    snprintf(a.extra, sizeof a.extra, "-gditext -serial tcp:5556");
+    CHECK(mgr_vmside_write(&a, out, sizeof out), "side write");
+    memset(&b, 0, sizeof b);
+    { size_t n = strlen(out); char *cp = malloc(n + 1); memcpy(cp, out, n);
+      CHECK(mgr_vmside_parse(cp, n, &b, err, sizeof err) && !strcmp(b.debug, a.debug) && !strcmp(b.extra, a.extra), "side round trip: %s", err); free(cp); }
+    MgrSettings s1, s2;
+    memset(&s1, 0, sizeof s1); memset(&s2, 0, sizeof s2);
+    snprintf(s1.library, sizeof s1.library, "C:\\Users\\Jörg\\vslop VMs");
+    snprintf(s1.ovmf, sizeof s1.ovmf, "C:\\vslop\\OVMF.fd");
+    CHECK(mgr_settings_write(&s1, out, sizeof out), "settings write");
+    { size_t n = strlen(out); char *cp = malloc(n + 1); memcpy(cp, out, n);
+      CHECK(mgr_settings_parse(cp, n, &s2, err, sizeof err) && !memcmp(&s1, &s2, sizeof s1), "settings round trip: %s", err); free(cp); }
+    { char t[] = "library = x\nbogus = 1\n";
+      CHECK(!mgr_settings_parse(t, strlen(t), &s2, err, sizeof err) && strstr(err, "line 2"), "settings unknown key"); }
+}
+
+static void name_tests(void)
+{
+    static const char *const good[] = { "Windows 11", "Ubuntu 24.04", "Työ", "a", "con1", "COM10", "CONSOLE", "my.vm", "💾 disk", "LPT", NULL };
+    static const char *const bad[] = { "", "a/b", "a\\b", "c:", "x*", "q?", "\"q\"", "<", ">", "a|b", "dot.", "space ", " lead",
+                                       ".", "..", "CON", "con", "nul.txt", "Com1", "LPT9", "aux .x", "COM\xC2\xB9", "tab\tname", "ctl\x01", "bad\xC3", NULL };
+    char why[200];
+    for (int i = 0; good[i]; i++) CHECK(mgr_name_ok(good[i], why, sizeof why), "good name [%s]: %s", good[i], why);
+    for (int i = 0; bad[i]; i++) CHECK(!mgr_name_ok(bad[i], why, sizeof why), "bad name [%s] accepted", bad[i]);
+    char longn[200];
+    memset(longn, 'a', sizeof longn); longn[sizeof longn - 1] = 0;
+    CHECK(!mgr_name_ok(longn, why, sizeof why), "long name");
+}
+
+static void quote_tests(void)
+{
+    static const char *const args[] = {
+        "plain", "", "with space", "C:\\Program Files\\vslop\\vslop.exe", "trailing\\", "trailing space\\",
+        "a\"b", "\"", "\\\"", "a\\\\\"b", "end\\\\", "\\\\server\\share\\x y", "tab\there", "ä ö 💾", "\\", "\\\\",
+        "\"\"", "a b\\\\", "-config", "x\\\"y z", NULL };
+    char line[8192];
+    static char back[64][MGR_PATH];
+    const char *list[32];
+    int n = 0;
+    for (int i = 0; args[i]; i++) list[n++] = args[i];
+    CHECK(mgr_cmdline(list, n, line, sizeof line), "cmdline");
+    int m = mgr_split_args(line, back, 64);
+    CHECK(m == n, "split gives %d of %d: %s", m, n, line);
+    for (int i = 0; i < n && i < m; i++) CHECK(!strcmp(back[i], list[i]), "arg %d [%s] came back as [%s] from %s", i, list[i], back[i], line);
+    /* simple ones stay unquoted */
+    char q[100];
+    CHECK(mgr_quote_arg("-m", q, sizeof q) && !strcmp(q, "-m"), "-m");
+    CHECK(mgr_quote_arg("a b", q, sizeof q) && !strcmp(q, "\"a b\""), "a b -> %s", q);
+    CHECK(mgr_quote_arg("C:\\x y\\", q, sizeof q) && !strcmp(q, "\"C:\\x y\\\\\""), "trailing backslash -> %s", q);
+    CHECK(mgr_quote_arg("", q, sizeof q) && !strcmp(q, "\"\""), "empty -> %s", q);
+    CHECK(!mgr_quote_arg("a long argument", q, 8), "small buffer");
+    CHECK(!mgr_cmdline(list, n, line, 20), "small buffer cmdline");
+    /* reference cases from Microsoft's documentation of the rules */
+    struct { const char *in; int n; const char *a[4]; } ref[] = {
+        { "\"abc\" d e", 3, { "abc", "d", "e" } },
+        { "a\\\\b d\"e f\"g h", 3, { "a\\\\b", "de fg", "h" } },
+        { "a\\\\\\\"b c d", 3, { "a\\\"b", "c", "d" } },
+        { "a\\\\\\\\\"b c\" d e", 3, { "a\\\\b c", "d", "e" } },
+        { "a\"b\"\" c d", 1, { "ab\" c d" } },
+    };
+    for (size_t i = 0; i < sizeof ref / sizeof ref[0]; i++) {
+        int k = mgr_split_args(ref[i].in, back, 64);
+        int ok = k == ref[i].n;
+        for (int j = 0; ok && j < k; j++) ok = !strcmp(back[j], ref[i].a[j]);
+        CHECK(ok, "split of [%s]: %d pieces, first [%s]", ref[i].in, k, k > 0 ? back[0] : "");
+    }
+    char why[200];
+    CHECK(mgr_extra_ok("-gditext -serial tcp:5556", why, sizeof why), "extra ok");
+    CHECK(mgr_extra_ok("", why, sizeof why), "extra empty");
+    CHECK(!mgr_extra_ok("-m 4 -config x.cfg", why, sizeof why) && strstr(why, "-config"), "extra -config");
+    CHECK(!mgr_extra_ok("--config x.cfg", why, sizeof why), "extra --config");
+    CHECK(!mgr_extra_ok("\"-config\" x", why, sizeof why), "extra quoted -config");
+    CHECK(!mgr_extra_ok("-create a 1", why, sizeof why), "extra -create");
+    CHECK(!mgr_extra_ok("a\nb", why, sizeof why), "extra newline");
+}
+
+static void path_tests(void)
+{
+    char out[MGR_PATH];
+    cfg_win_paths = 1;
+    CHECK(mgr_join("C:\\vms\\a", "disk.img", out, sizeof out) && !strcmp(out, "C:\\vms\\a\\disk.img"), "join %s", out);
+    CHECK(mgr_join("C:\\vms\\a\\", "disk.img", out, sizeof out) && !strcmp(out, "C:\\vms\\a\\disk.img"), "join sep %s", out);
+    CHECK(mgr_join("C:\\vms", "D:\\x.img", out, sizeof out) && !strcmp(out, "D:\\x.img"), "join abs");
+    mgr_dirname("C:\\vms\\a\\vm.vbox", out, sizeof out);
+    CHECK(!strcmp(out, "C:\\vms\\a"), "dirname %s", out);
+    const char *used[] = { "C:\\VMs\\Win\\disk.img", NULL, "D:/x/y.vdi" };
+    CHECK(mgr_disk_in_use("c:/vms/win/DISK.IMG", used, 3) == 0, "same disk, other case and slashes");
+    CHECK(mgr_disk_in_use("D:\\X\\y.vdi", used, 3) == 2, "same vdi");
+    CHECK(mgr_disk_in_use("C:\\VMs\\Win\\disk2.img", used, 3) == -1, "other disk");
+    CHECK(mgr_disk_in_use("", used, 3) == -1, "no disk");
+    cfg_win_paths = 0;
+    CHECK(mgr_disk_in_use("/vms/Win/disk.img", (const char *[]){ "/vms/win/disk.img" }, 1) == -1, "POSIX is case-sensitive");
+    CHECK(mgr_join("/v", "d.img", out, sizeof out) && !strcmp(out, "/v/d.img"), "posix join");
+    char tiny[8];
+    CHECK(!mgr_join("/a/long/dir", "file.img", tiny, sizeof tiny), "join overflow refused");
+}
+
+/* ------------------------------------------------------------ .vbox */
+static const char vbox_good[] =
+    "<?xml version=\"1.0\"?>\n"
+    "<!-- DO NOT EDIT THIS FILE. -->\n"
+    "<VirtualBox xmlns=\"http://www.virtualbox.org/\" version=\"1.19-windows\">\n"
+    "  <Machine uuid=\"{11111111-2222-3333-4444-555555555555}\" name=\"Win &amp; 11 &#xE4;\" OSType=\"Windows11_64\" snapshotFolder=\"Snapshots\">\n"
+    "    <MediaRegistry>\n"
+    "      <HardDisks>\n"
+    "        <HardDisk uuid=\"{AAAAAAAA-0000-0000-0000-000000000001}\" location=\"Win 11.vdi\" format=\"VDI\" type=\"Normal\"/>\n"
+    "        <HardDisk uuid=\"{aaaaaaaa-0000-0000-0000-000000000002}\" location=\"D:\\data.vdi\" format=\"VDI\" type=\"Normal\"/>\n"
+    "      </HardDisks>\n"
+    "      <DVDImages>\n"
+    "        <Image uuid=\"{bbbbbbbb-0000-0000-0000-000000000001}\" location=\"C:\\iso\\Win11_23H2.iso\"/>\n"
+    "      </DVDImages>\n"
+    "    </MediaRegistry>\n"
+    "    <ExtraData><ExtraDataItem name=\"GUI/x\" value=\"a&lt;b&gt;c&quot;&apos;\"/></ExtraData>\n"
+    "    <Hardware>\n"
+    "      <CPU count=\"4\"><PAE enabled=\"false\"/></CPU>\n"
+    "      <Memory RAMSize=\"8192\"/>\n"
+    "      <Firmware type=\"EFI\"/>\n"
+    "      <TrustedPlatformModule type=\"v2_0\"/>\n"
+    "      <USB><Controllers><Controller name=\"xHCI\" type=\"XHCI\"/></Controllers></USB>\n"
+    "      <Network><Adapter slot=\"0\" enabled=\"true\" type=\"82540EM\"><NAT/></Adapter>"
+    "<Adapter slot=\"1\" type=\"Am79C973\"/></Network>\n"
+    "      <StorageControllers>\n"
+    "        <StorageController name=\"SATA\" type=\"AHCI\" PortCount=\"3\">\n"
+    "          <AttachedDevice passthrough=\"false\" type=\"DVD\" port=\"1\" device=\"0\"><Image uuid=\"{BBBBBBBB-0000-0000-0000-000000000001}\"/></AttachedDevice>\n"
+    "          <AttachedDevice type=\"HardDisk\" hotpluggable=\"false\" port=\"0\" device=\"0\"><Image uuid=\"{aaaaaaaa-0000-0000-0000-000000000001}\"/></AttachedDevice>\n"
+    "          <AttachedDevice type=\"HardDisk\" port=\"2\" device=\"0\"><Image uuid=\"{aaaaaaaa-0000-0000-0000-000000000002}\"/></AttachedDevice>\n"
+    "        </StorageController>\n"
+    "      </StorageControllers>\n"
+    "    </Hardware>\n"
+    "  </Machine>\n"
+    "</VirtualBox>\n";
+
+static int vbox(const char *text, MgrVbox *b, char *err, size_t errn)
+{
+    return mgr_vbox_parse(text, strlen(text), "C:\\Users\\me\\VirtualBox VMs\\Win 11", b, err, errn);
+}
+
+static void vbox_tests(void)
+{
+    MgrVbox b;
+    char err[400];
+    cfg_win_paths = 1;
+    CHECK(vbox(vbox_good, &b, err, sizeof err), "good .vbox: %s", err);
+    CHECK(!strcmp(b.name, "Win & 11 \xC3\xA4"), "name [%s]", b.name);
+    CHECK(b.ram_mb == 8192 && b.cpus == 4 && b.efi && b.tpm && b.usb && b.nic, "hardware %u %d %d %d %d %d", b.ram_mb, b.cpus, b.efi, b.tpm, b.usb, b.nic);
+    CHECK(!strcmp(b.hda, "C:\\Users\\me\\VirtualBox VMs\\Win 11\\Win 11.vdi"), "hda [%s]", b.hda);
+    CHECK(!strcmp(b.cdrom, "C:\\iso\\Win11_23H2.iso"), "cdrom [%s]", b.cdrom);
+    CHECK(strstr(b.warn, "Only the first of 2 disks"), "warn [%s]", b.warn);
+    MgrVm vm;
+    char out[CFG_MAX_FILE];
+    mgr_vbox_to_vm(&b, "C:\\vslop\\OVMF.fd", &vm);
+    CHECK(mgr_vm_write(&vm, out, sizeof out, err, sizeof err) && strstr(out, "never run this VM") &&
+          strstr(out, "bios = C:\\vslop\\OVMF.fd") && strstr(out, "tpm = tpm.state") && strstr(out, "usb\n") && strstr(out, "net = user"), "import as vm.cfg:\n%s", out);
+    { MgrVm back; CHECK(parse_text(out, &back, err, sizeof err) && strstr(back.note, "never run"), "imported vm.cfg reads back: %s", err); }
+
+    /* a minimal BIOS machine: defaults */
+    CHECK(vbox("<VirtualBox><Machine name='Old'><Hardware><Memory RAMSize='512'/></Hardware></Machine></VirtualBox>", &b, err, sizeof err) &&
+          b.cpus == 1 && !b.efi && !b.tpm && !b.usb && !b.nic && !b.hda[0], "minimal: %s", err);
+
+    /* the current state on a snapshot (differencing image): refused */
+    static const char snap[] =
+        "<VirtualBox><Machine name='S' currentSnapshot='{s1}'><MediaRegistry><HardDisks>"
+        "<HardDisk uuid='{base}' location='base.vdi'><HardDisk uuid='{diff}' location='Snapshots/{diff}.vdi'/></HardDisk>"
+        "</HardDisks></MediaRegistry>"
+        "<Snapshot uuid='{s1}' name='before'><Hardware><Memory RAMSize='64'/><CPU count='9'/></Hardware>"
+        "<StorageControllers><StorageController name='S'><AttachedDevice type='HardDisk'><Image uuid='{base}'/></AttachedDevice></StorageController></StorageControllers></Snapshot>"
+        "<Hardware><Memory RAMSize='2048'/></Hardware>"
+        "<StorageControllers><StorageController name='S'><AttachedDevice type='HardDisk'><Image uuid='{diff}'/></AttachedDevice></StorageController></StorageControllers>"
+        "</Machine></VirtualBox>";
+    CHECK(!vbox(snap, &b, err, sizeof err) && strstr(err, "snapshots"), "snapshot disk: %s", err);
+    /* the base attached while it has a child: refused too */
+    static const char snap2[] =
+        "<VirtualBox><Machine name='S'><MediaRegistry><HardDisks>"
+        "<HardDisk uuid='{base}' location='base.vdi'><HardDisk uuid='{diff}' location='d.vdi'/></HardDisk>"
+        "</HardDisks></MediaRegistry><Hardware/>"
+        "<StorageControllers><StorageController name='S'><AttachedDevice type='HardDisk'><Image uuid='{base}'/></AttachedDevice></StorageController></StorageControllers>"
+        "</Machine></VirtualBox>";
+    CHECK(!vbox(snap2, &b, err, sizeof err) && strstr(err, "snapshots"), "base with children: %s", err);
+    /* snapshot hardware ignored */
+    static const char snap3[] =
+        "<VirtualBox><Machine name='S'><Snapshot name='x'><Hardware><Memory RAMSize='64'/><CPU count='9'/></Hardware></Snapshot>"
+        "<Hardware><Memory RAMSize='2048'/></Hardware></Machine></VirtualBox>";
+    CHECK(vbox(snap3, &b, err, sizeof err) && b.ram_mb == 2048 && b.cpus == 1, "snapshot hardware leaked: %u %d", b.ram_mb, b.cpus);
+    CHECK(!vbox("<VirtualBox><Machine name='S'><StorageControllers><StorageController><AttachedDevice type='HardDisk'><Image uuid='{x}'/></AttachedDevice></StorageController></StorageControllers></Machine></VirtualBox>",
+                &b, err, sizeof err) && strstr(err, "not listed"), "unregistered disk: %s", err);
+
+    /* hostile or broken files */
+    static const char *const bad[] = {
+        "<?xml version='1.0'?><!DOCTYPE lolz [<!ENTITY lol 'lol'><!ENTITY lol2 '&lol;&lol;&lol;'>]><VirtualBox><Machine name='&lol2;'/></VirtualBox>",
+        "<!DOCTYPE x SYSTEM 'file:///etc/passwd'><VirtualBox/>",
+        "<VirtualBox><Machine name='&xxe;'/></VirtualBox>",
+        "<VirtualBox><Machine name='&#0;'/></VirtualBox>",
+        "<VirtualBox><Machine name='&#x110000;'/></VirtualBox>",
+        "<VirtualBox><Machine name='&#xD800;'/></VirtualBox>",
+        "<VirtualBox><Machine name='&#1;'/></VirtualBox>",
+        "<VirtualBox><Machine name='&#;'/></VirtualBox>",
+        "<VirtualBox><Machine name='&#x;'/></VirtualBox>",
+        "<VirtualBox><Machine name='&amp'/></VirtualBox>",
+        "<VirtualBox><Machine name='\xC3'/></VirtualBox>",
+        "<VirtualBox><Machine name='a<b'/></VirtualBox>",
+        "<VirtualBox><Machine name=noquote/></VirtualBox>",
+        "<VirtualBox><Machine name='unterminated/></VirtualBox>",
+        "<VirtualBox><Machine name='x'></VirtualBox>",
+        "<VirtualBox><Machine name='x'/></Machine></VirtualBox>",
+        "<VirtualBox><Machine name='x'/>",
+        "<VirtualBox><Machine name='a'/><Machine name='b'/></VirtualBox>",
+        "<VirtualBox/>",
+        "",
+        "not xml at all",
+        "< VirtualBox/>",
+        "<VirtualBox><!-- unterminated </VirtualBox>",
+        "<VirtualBox><![CDATA[ x </VirtualBox>",
+        "<?xml unterminated",
+        "<VirtualBox><Machine =\"x\"/></VirtualBox>",
+        NULL };
+    for (int i = 0; bad[i]; i++) CHECK(!vbox(bad[i], &b, err, sizeof err), "bad .vbox %d accepted: %s", i, bad[i]);
+    CHECK(!vbox("<!DOCTYPE x><VirtualBox/>", &b, err, sizeof err) && strstr(err, "DOCTYPE"), "DOCTYPE message: %s", err);
+    /* attribute value just over the limit; element and attribute names; depth; counts */
+    {
+        size_t n = VBOX_MAX_ATTR + 200;
+        char *t = (char *)malloc(n);
+        int k = snprintf(t, n, "<VirtualBox><Machine name='");
+        memset(t + k, 'a', VBOX_MAX_ATTR + 1);
+        snprintf(t + k + VBOX_MAX_ATTR + 1, n - k - VBOX_MAX_ATTR - 1, "'/></VirtualBox>");
+        CHECK(!vbox(t, &b, err, sizeof err) && strstr(err, "too long"), "long attribute: %s", err);
+        free(t);
+        char deep[VBOX_MAX_DEPTH * 8 + 100] = "";
+        for (int i = 0; i <= VBOX_MAX_DEPTH; i++) strcat(deep, "<a>");
+        CHECK(!vbox(deep, &b, err, sizeof err) && strstr(err, "deeply"), "deep: %s", err);
+        char many[VBOX_MAX_ATTRS * 12 + 100];
+        int o = snprintf(many, sizeof many, "<VirtualBox><Machine");
+        for (int i = 0; i <= VBOX_MAX_ATTRS; i++) o += snprintf(many + o, sizeof many - o, " a%d='1'", i);
+        snprintf(many + o, sizeof many - o, "/></VirtualBox>");
+        CHECK(!vbox(many, &b, err, sizeof err) && strstr(err, "too many attributes"), "many attributes: %s", err);
+        char *media = (char *)malloc(80 * (VBOX_MAX_MEDIA + 2) + 200);
+        o = sprintf(media, "<VirtualBox><Machine name='m'><MediaRegistry><HardDisks>");
+        for (int i = 0; i <= VBOX_MAX_MEDIA; i++) o += sprintf(media + o, "<HardDisk uuid='{%d}' location='d%d.vdi'/>", i, i);
+        sprintf(media + o, "</HardDisks></MediaRegistry></Machine></VirtualBox>");
+        CHECK(!vbox(media, &b, err, sizeof err) && strstr(err, "too many media"), "many media: %s", err);
+        free(media);
+        CHECK(mgr_vbox_parse("<a/>", VBOX_MAX_FILE + 1, "", &b, err, sizeof err) == 0 && strstr(err, "larger"), "big file");
+    }
+    /* random corruption of the good file: must never crash or overrun */
+    {
+        size_t n = sizeof vbox_good - 1;
+        char *t = (char *)malloc(n);
+        unsigned seed = 12345;
+        int accepted = 0;
+        for (int it = 0; it < 20000; it++) {
+            memcpy(t, vbox_good, n);
+            int flips = 1 + it % 8;
+            for (int f = 0; f < flips; f++) {
+                seed = seed * 1103515245u + 12345u;
+                size_t pos = (seed >> 8) % n;
+                seed = seed * 1103515245u + 12345u;
+                static const char pick[] = "<>/'\"&#;=!?- a\xC3\xFF";
+                t[pos] = (seed >> 16) & 1 ? (char)(seed >> 8) : pick[(seed >> 9) % (sizeof pick - 1)];
+            }
+            seed = seed * 1103515245u + 12345u;
+            size_t len = it % 3 ? n : (seed >> 8) % n;   /* sometimes cut short */
+            accepted += mgr_vbox_parse(t, len, "C:\\x", &b, err, sizeof err);
+            CHECK(strlen(b.hda) < sizeof b.hda && strlen(b.name) < sizeof b.name, "lengths");
+        }
+        free(t);
+        printf("random corruptions: %d of 20000 still parsed\n", accepted);
+    }
+    cfg_win_paths = 0;
+}
+
+int main(void)
+{
+    vm_cfg_tests();
+    name_tests();
+    quote_tests();
+    path_tests();
+    vbox_tests();
+    printf("%d checks, %d failed\n", checks, fails);
+    return fails != 0;
+}

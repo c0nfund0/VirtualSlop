@@ -304,6 +304,9 @@ static char *cfg_read_file(const char *path, size_t *n, char *err, size_t errn)
 /* Replace "-config FILE" (or "--config FILE") in *argv by the file's options.
  * Nothing to do without one. 1 = ok, 0 = err says why. The new argv and its
  * strings live as long as the process. */
+#ifdef __GNUC__
+__attribute__((unused))
+#endif
 static int cfg_expand_argv(int *argc, char ***argv, char *err, size_t errn)
 {
     int at = -1;
