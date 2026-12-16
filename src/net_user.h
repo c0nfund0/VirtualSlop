@@ -526,6 +526,15 @@ static void nu_stat_line(uint64_t now)
             " | recv %.0f/s %.1f MB/s | conns %u, scaled %u, waiting to send %u, guest window max %u\n",
             PER(nus.seg), (unsigned long long)(nus.seg ? nus.seg_b / nus.seg : 0), PER(nus.snd), MBS(nus.snd_b),
             PER(nus.snd_full), PER(nus.rcv), MBS(nus.rcv_b), open, ws, held, gwmax);
+    if (xst.mmio || xst.io)   /* filled by the Windows layer only */
+        fprintf(stderr, "     exits timed: mmio %.0f/s avg %.1f us (device code %.1f us; emulator callbacks %.1f regs + %.1f translate each)"
+                " | port io %.0f/s avg %.1f us | host send avg %.1f us\n",
+                PER(xst.mmio), xst.mmio ? (double)xst.mmio_ns / (double)xst.mmio / 1000.0 : 0.0,
+                xst.mmio ? (double)xst.dev_ns / (double)xst.mmio / 1000.0 : 0.0,
+                xst.mmio ? (double)xst.cb_reg / (double)xst.mmio : 0.0, xst.mmio ? (double)xst.cb_xlate / (double)xst.mmio : 0.0,
+                PER(xst.io), xst.io ? (double)xst.io_ns / (double)xst.io / 1000.0 : 0.0,
+                nus.snd ? (double)xst.snd_ns / (double)nus.snd / 1000.0 : 0.0);
+    memset(&xst, 0, sizeof xst);
 #undef PER
 #undef MBS
     memset(&nst, 0, sizeof nst);
@@ -552,7 +561,9 @@ static void nu_tcp_write_host(NuTcp *c)
 {
     while (c->state == NU_OPEN && c->rx.n) {
         uint32_t k = c->rx.cap - c->rx.head < c->rx.n ? c->rx.cap - c->rx.head : c->rx.n;
+        uint64_t t0 = xt_on() ? host_ns() : 0;
         int r = host_sock_send(c->s, c->rx.p + c->rx.head, (int)k);
+        if (t0) xst.snd_ns += host_ns() - t0;
         if (r < 0) { nu_tcp_abort(c); return; }
         nus.snd++; nus.snd_b += (uint32_t)r;
         if (!r) { nus.snd_full++; break; }
@@ -650,7 +661,9 @@ static void nu_tcp_in(uint32_t src, uint32_t dst, const uint8_t *t, uint32_t n)
              * the host socket, no copy; what the socket does not take is
              * queued like any other data */
             if (len >= NU_DIRECT && !c->rx.n) {
+                uint64_t t0 = xt_on() ? host_ns() : 0;
                 int r = host_sock_send(c->s, data, (int)len);
+                if (t0) xst.snd_ns += host_ns() - t0;
                 if (r < 0) { nu_tcp_abort(c); return; }
                 nus.snd++; nus.snd_b += (uint32_t)r;
                 if (!r) nus.snd_full++;

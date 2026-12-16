@@ -87,6 +87,15 @@ static int debug_on(const char *name, int *seen, int *on)
     return *on;
 }
 
+/* VSLOP_DEBUG=net also times exits (the platform layer fills these; the
+ * network's line prints them): memory-mapped and port I/O exits, the time
+ * spent emulating them, the part of it in vslop's device code, and the
+ * emulator's calls back for registers and address translation. Debug
+ * counters only: CPU threads add to them without a lock. */
+static struct { uint64_t mmio, mmio_ns, io, io_ns, dev_ns, cb_reg, cb_xlate, snd_ns; } xst;
+static int xt_dbg, xt_seen;
+static int xt_on(void) { return debug_on("net", &xt_seen, &xt_dbg); }
+
 /* ------------------------------------------------------ platform contract */
 typedef struct { int year, month, day, dow, hour, min, sec; } HostTime;  /* dow: 0 = Sunday */
 struct Regs;

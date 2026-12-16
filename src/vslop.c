@@ -681,7 +681,9 @@ static void io_string(WHV_RUN_VP_EXIT_CONTEXT *ex)
 {
     WHV_EMULATOR_STATUS st;
     st.AsUINT32 = 0;
+    uint64_t t0 = xt_on() ? host_ns() : 0;
     HRESULT hr = WHvEmulatorTryIoEmulation(emu(), (VOID *)(uintptr_t)0, &ex->VpContext, &ex->IoPortAccess, &st);
+    if (t0) { xst.io++; xst.io_ns += host_ns() - t0; }
     if (FAILED(hr) || !st.EmulationSuccessful)
         die("Could not emulate string I/O on port 0x%X (rip=0x%llX, status 0x%X)", (unsigned)ex->IoPortAccess.PortNumber,
             (unsigned long long)ex->VpContext.Rip, (unsigned)st.AsUINT32);
@@ -802,24 +804,28 @@ static HRESULT CALLBACK emu_memory(VOID *ctx, WHV_EMULATOR_MEMORY_ACCESS_INFO *m
         else memcpy(m->Data, h, (size_t)n);
         return S_OK;
     }
-    uint64_t v = 0;
+    uint64_t v = 0, t0 = xt_on() ? host_ns() : 0;
     if (m->Direction) { memcpy(&v, m->Data, (size_t)n); mmio_write(m->GpaAddress, n, v); }
     else { v = mmio_read(m->GpaAddress, n); memcpy(m->Data, &v, (size_t)n); }
+    if (t0) xst.dev_ns += host_ns() - t0;
     return S_OK;
 }
 /* The emulator's context argument is the virtual processor's index. */
 static HRESULT CALLBACK emu_get_regs(VOID *ctx, const WHV_REGISTER_NAME *names, UINT32 n, WHV_REGISTER_VALUE *vals)
 {
+    xst.cb_reg++;
     return WHvGetVirtualProcessorRegisters(g_part, (UINT32)(uintptr_t)ctx, names, n, vals);
 }
 static HRESULT CALLBACK emu_set_regs(VOID *ctx, const WHV_REGISTER_NAME *names, UINT32 n, const WHV_REGISTER_VALUE *vals)
 {
+    xst.cb_reg++;
     return WHvSetVirtualProcessorRegisters(g_part, (UINT32)(uintptr_t)ctx, names, n, vals);
 }
 static HRESULT CALLBACK emu_translate(VOID *ctx, WHV_GUEST_VIRTUAL_ADDRESS gva, WHV_TRANSLATE_GVA_FLAGS flags,
                                       WHV_TRANSLATE_GVA_RESULT_CODE *code, WHV_GUEST_PHYSICAL_ADDRESS *gpa)
 {
     WHV_TRANSLATE_GVA_RESULT r;
+    xst.cb_xlate++;
     HRESULT hr = WHvTranslateGva(g_part, (UINT32)(uintptr_t)ctx, gva, flags, &r, gpa);
     if (SUCCEEDED(hr)) *code = r.ResultCode;
     return hr;
@@ -964,11 +970,15 @@ static DWORD WINAPI ap_thread(LPVOID arg)
         st.AsUINT32 = 0;
         switch (ex.ExitReason) {
         case WHvRunVpExitReasonX64IoPortAccess:
+            { uint64_t t0 = xt_on() ? host_ns() : 0;
             hr = WHvEmulatorTryIoEmulation(emu(), (VOID *)(uintptr_t)vp, &ex.VpContext, &ex.IoPortAccess, &st);
+            if (t0) { xst.io++; xst.io_ns += host_ns() - t0; } }
             if (FAILED(hr) || !st.EmulationSuccessful) die("Could not emulate port I/O on CPU %u (status 0x%X)", vp, (unsigned)st.AsUINT32);
             break;
         case WHvRunVpExitReasonMemoryAccess:
+            { uint64_t t0 = xt_on() ? host_ns() : 0;
             hr = WHvEmulatorTryMmioEmulation(emu(), (VOID *)(uintptr_t)vp, &ex.VpContext, &ex.MemoryAccess, &st);
+            if (t0) { xst.mmio++; xst.mmio_ns += host_ns() - t0; } }
             if (FAILED(hr) || !st.EmulationSuccessful)
                 die("Could not emulate the access to guest address 0x%llX on CPU %u", (unsigned long long)ex.MemoryAccess.Gpa, vp);
             break;
@@ -1365,7 +1375,9 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
              * and calls emu_memory() for the device access. */
             WHV_EMULATOR_STATUS st;
             st.AsUINT32 = 0;
+            uint64_t t0 = xt_on() ? host_ns() : 0;
             HRESULT hr = WHvEmulatorTryMmioEmulation(emu(), NULL, &ex.VpContext, &ex.MemoryAccess, &st);
+            if (t0) { xst.mmio++; xst.mmio_ns += host_ns() - t0; }
             if (FAILED(hr) || !st.EmulationSuccessful)
                 die("Could not emulate the access to guest address 0x%llX (rip=0x%llX, status 0x%X)",
                     (unsigned long long)ex.MemoryAccess.Gpa, (unsigned long long)ex.VpContext.Rip,
