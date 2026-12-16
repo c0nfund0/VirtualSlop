@@ -49,6 +49,7 @@ typedef HANDLE HostFile;
 #include "vslop_core.h"
 #include "control.h"
 #include "serial_tcp.h"
+#include "cpu_nested.h"
 
 static HANDLE g_evt;
 static WHV_PARTITION_HANDLE g_part;
@@ -482,7 +483,43 @@ static void cpu_enter_pm32(uint32_t eip, uint32_t esi, uint32_t gdt_base, uint16
 }
 
 /* ------------------------------------------------------------- VM + loop */
-static int g_cpuid_exits, g_noapic;
+/* -nested: let the guest run its own hypervisor (KVM, Hyper-V). One
+ * partition property, set before WHvSetupPartition(); the hypervisor then
+ * gives the guest VT-x or AMD-V and implements the VMX/SVM instructions and
+ * MSRs itself. Needs the hypervisor's local APIC (WHP refuses the partition
+ * otherwise) and a Windows that offers it: Intel on Windows 10 and later,
+ * AMD on Windows 11 / Server 2022 and later. docs/WHP_VERIFY.md item 8. */
+static void nested_enable(WHV_PARTITION_HANDLE p)
+{
+    static int told;
+    WHV_CAPABILITY cap;
+    WHV_PARTITION_PROPERTY pp;
+    const char *vendor = "unknown";
+    memset(&cap, 0, sizeof cap);
+    if (SUCCEEDED(WHvGetCapability(WHvCapabilityCodeProcessorVendor, &cap, sizeof cap, NULL)))
+        vendor = cap.ProcessorVendor == WHvProcessorVendorIntel ? "Intel"
+               : cap.ProcessorVendor == WHvProcessorVendorAmd ? "AMD"
+               : cap.ProcessorVendor == WHvProcessorVendorHygon ? "Hygon" : "unknown";
+    /* NestedVirtSupport is bit 6 of the second feature bank (newer SDK
+     * headers name it; older MinGW-w64 ones do not, hence the number). */
+    int bank1 = -1;   /* -1: this Windows cannot say */
+    memset(&cap, 0, sizeof cap);
+    if (SUCCEEDED(WHvGetCapability(WHvCapabilityCodeProcessorFeaturesBanks, &cap, sizeof cap, NULL)) &&
+        cap.ProcessorFeaturesBanks.BanksCount >= 2)
+        bank1 = (int)((cap.ProcessorFeaturesBanks.AsUINT64[1] >> 6) & 1);
+    memset(&pp, 0, sizeof pp);
+    pp.NestedVirtualization = TRUE;
+    HRESULT hr = WHvSetPartitionProperty(p, WHvPartitionPropertyCodeNestedVirtualization, &pp, sizeof pp);
+    if (FAILED(hr))
+        die("-nested: this Windows refused nested virtualization (0x%08lX; CPU %s, NestedVirtSupport %s).\n"
+            "Needed: Intel VT-x with EPT on Windows 10 or later, or AMD on Windows 11 / Server 2022 or later",
+            (unsigned long)hr, vendor, bank1 < 0 ? "not reported" : bank1 ? "1" : "0");
+    if (!told++)
+        fprintf(stderr, "vslop: nested virtualization: on (CPU %s, NestedVirtSupport %s)\n",
+                vendor, bank1 < 0 ? "not reported" : bank1 ? "1" : "0");
+}
+
+static int g_cpuid_exits, g_noapic, g_nested;
 static void ap_start(int i);
 static void ap_stop(int i);
 
@@ -519,6 +556,7 @@ static void vm_create(void)
     WHV_PARTITION_PROPERTY pp;
     memset(&pp, 0, sizeof pp);
     CHECK(WHvCreatePartition(&p));
+    if (g_nested) nested_enable(p);
     {
         /* The hypervisor emulates each CPU's local APIC (xAPIC mode), when
          * this Windows can; vslop provides the I/O APIC and the PIC. */
@@ -543,6 +581,8 @@ static void vm_create(void)
             if (g_apic) fprintf(stderr, "vslop: APIC: on (WHP local APIC emulation, %d CPU%s)\n", g_ncpu, g_ncpu > 1 ? "s" : "");
             else fprintf(stderr, "vslop: APIC: off, %s (0x%08lX); interrupts through the PIC only\n", why, (unsigned long)hr);
         }
+        if (!g_apic && g_nested)   /* WHP refuses it at WHvSetupPartition */
+            die("-nested needs the hypervisor's local APIC emulation, which is off (%s)", why);
         if (!g_apic && g_ncpu > 1) {
             fprintf(stderr, "vslop: more than one CPU needs the APIC; running with one\n");
             g_ncpu = 1;
@@ -615,7 +655,13 @@ static void vm_create(void)
         }
         if (!whp_exc_ok && !told++) fprintf(stderr, "vslop: note: no exception exits on this system: gdb gets no breakpoints or stepping\n");
     }
-    CHECK(WHvSetupPartition(p));
+    {
+        HRESULT hs = WHvSetupPartition(p);
+        if (FAILED(hs) && g_nested)
+            die("WHvSetupPartition failed with -nested: 0x%08lX; try without -nested "
+                "(see docs/WHP_VERIFY.md item 8)", (unsigned long)hs);
+        CHECK(hs);
+    }
     CHECK(WHvMapGpaRange(p, ram, 0, ram_size,   /* guest-ram-setup */
           WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute));
     if (ram_high)   /* the rest of RAM, from 4 GB up */
@@ -895,6 +941,15 @@ static void cpuid_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
     } else if ((leaf & 0xFFFFFF00u) == 0x40000000u) {
         v[0].Reg64 = v[1].Reg64 = v[2].Reg64 = v[3].Reg64 = 0;   /* no hypervisor leaves */
     }
+    {   /* VT-x / AMD-V only with -nested; says once what the guest got */
+        uint32_t r[4] = { (uint32_t)v[0].Reg64, (uint32_t)v[1].Reg64, (uint32_t)v[2].Reg64, (uint32_t)v[3].Reg64 };
+        static int told[2];
+        cpuid_nested_filter(leaf, r, g_nested);
+        if (g_nested && (leaf == 1 || leaf == 0x80000001u) && !told[leaf != 1]++)
+            fprintf(stderr, "vslop: nested: CPUID %s %s %s\n", leaf == 1 ? "1" : "80000001h",
+                    leaf == 1 ? "VMX" : "SVM", cpuid_has_virt(leaf, r) ? "on" : "off");
+        v[2].Reg64 = r[2];
+    }
     v[4].Reg64 = ex->VpContext.Rip + ex->VpContext.InstructionLength;
     CHECK(WHvSetVirtualProcessorRegisters(g_part, vp, nm, 5, v));
 }
@@ -914,6 +969,9 @@ static void msr_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
         msr_tab[msr_n].msr = m->MsrNumber; msr_tab[msr_n].val = 0; msr_n++;
         fprintf(stderr, "vslop: MSR %08X (not implemented by the hypervisor) %s on CPU %u: %s\n", (unsigned)m->MsrNumber,
                 m->AccessInfo.IsWrite ? "written" : "read", vp, m->AccessInfo.IsWrite ? "ignored" : "reads 0");
+        if (g_nested && msr_virt_name(m->MsrNumber))
+            fprintf(stderr, "vslop: nested: %s is not implemented by the hypervisor: the guest's own hypervisor may not work\n",
+                    msr_virt_name(m->MsrNumber));
     }
     WHV_REGISTER_NAME nm[3] = { WHvX64RegisterRip, WHvX64RegisterRax, WHvX64RegisterRdx };
     WHV_REGISTER_VALUE v[3];
@@ -1769,6 +1827,8 @@ static void usage(void)
          "  -nofast  answer every BIOS call in the host (slower; for comparison)\n"
          "  -noapic  no local or I/O APIC: interrupts through the PIC only\n"
          "  -smp N   N virtual CPUs (default 1; needs the APIC)\n"
+         "  -nested  nested virtualization (experimental): the guest gets VT-x or AMD-V and\n"
+         "           can run its own hypervisor (KVM, Hyper-V); needs the APIC\n"
          "  -bios F  start firmware image F (e.g. OVMF.fd, UEFI) instead of the built-in BIOS;\n"
          "           the window shows its screen, this console its serial port\n"
          "  -ahci    -hda and -cdrom on the AHCI (SATA) controller, ports 0 and 1\n"
@@ -1862,6 +1922,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-boot") && i + 1 < argc) boot_order = argv[++i];
         else if (!strcmp(argv[i], "-nofast")) g_bios_fast = 0;
         else if (!strcmp(argv[i], "-noapic")) g_noapic = 1;
+        else if (!strcmp(argv[i], "-nested")) g_nested = 1;
         else if (!strcmp(argv[i], "-ahci")) g_ahci = 1;
         else if (!strcmp(argv[i], "-ide")) g_ahci = 0;
         else if (!strcmp(argv[i], "-net") && i + 1 < argc) {

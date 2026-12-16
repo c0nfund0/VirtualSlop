@@ -101,6 +101,7 @@ The guest's text screen is drawn in the terminal. Ctrl-] quits.
 | `-tpm FILE` | TPM 2.0 (for UEFI firmware and the OS; Windows 11 needs one). Its permanent state (keys, NV memory) is kept in FILE, created if missing. Only in builds made with libtpms (see "Licences of linked libraries") |
 | `-smp`     | Number of virtual CPUs (needs the APIC; default 1) |
 | `-noapic`  | No local or I/O APIC, no ACPI tables: the 8259 PIC only |
+| `-nested`  | Experimental, untested: nested virtualization. The guest gets VT-x or AMD-V and can run its own hypervisor (KVM in a Linux guest). Windows: Intel on Windows 10+, AMD on Windows 11 / Server 2022+; needs the APIC. Linux: the host's `kvm_intel`/`kvm_amd` must have `nested=1`. Without it the guest sees no VT-x/AMD-V. `tools/nested_check.sh` checks from inside the guest |
 | `-control [ADDR:]PORT[,token=SECRET]` | Control port: another program types, clicks, takes screenshots, pauses the machine and reads registers and memory over TCP (see "Remote control" below). Off by default |
 | `-serial tcp:[ADDR:]PORT` | COM1 on a TCP port (one client) instead of the console: a Linux serial console, or Windows' kernel debugger over serial |
 | `-create`  | Make a blank disk image and exit |

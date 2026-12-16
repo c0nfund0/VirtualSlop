@@ -107,3 +107,96 @@ uses the same API; compiles; not run. What to watch on the first runs:
   setup logs `Tbsi_GetDeviceInfo` 0x8028400F (no TPM) and refuses, and the
   LabConfig bypasses were not honoured on 23H2 here.
 - How these were found: `VSLOP_DEBUG=stat` (see `stat_exit()` in vslop.c).
+
+## 8. Nested virtualization (`-nested`), researched and written 2026-12-17, never run
+What the API says and what other WHP users do, checked 2026-12-17. Nothing
+here has run on a WHP partition yet; the open points at the end are what
+the first run must answer.
+
+**The switch.** `WHvPartitionPropertyCodeNestedVirtualization` = `0x00000004`,
+a `BOOL` in `WHV_PARTITION_PROPERTY.NestedVirtualization`. It is one of the
+processor-related properties that "can only be configured during the
+initial creation of the partition, prior to calling `WHvSetupPartition`"
+(Microsoft Learn, *Partition Property Data Types*). `WHvSetPartitionProperty`
+returns `WHV_E_UNKNOWN_PROPERTY` where the system does not offer a property.
+The current pages give no minimum Windows build for this property alone
+(a search-engine excerpt of an older revision called it "Experimental" in
+the 19H2 Insider builds; not confirmed on the page itself). The value is
+the same in the MinGW-w64 header this project builds with (checked by
+`tests/test_nested.sh`).
+
+**Is it there?** `WHvGetCapability(WHvCapabilityCodeProcessorFeaturesBanks)`
+reports `Bank1.NestedVirtSupport`, bit 6 of the second bank (named in
+current MinGW-w64 and SDK headers; the older MinGW header here has no name
+for it, so vslop reads the bit by number). QEMU's WHPX sets the property
+only when that bit is 1 (`target/i386/whpx/whpx-all.c`, QEMU 11.x).
+vslop prints the bit and tries the property either way: the HRESULT is the
+real answer. The processor-feature banks need not be changed: OpenVMM
+(Microsoft's own VMM on WHP, `vmm_core/virt_whp`) sets only this property
+and leaves the feature banks at their defaults.
+
+**Intel and AMD.** Both. The API has both halves: VMX capability codes
+(`WHvCapabilityCodeVmxBasic` 0x2000 ... `VmxTrueEntryCtls` 0x2010, the
+values of the IA32_VMX_* MSRs the guest will see) and pending-event types
+for both `WHvX64PendingEventSvmNestedExit` (7) and `...VmxNestedExit` (8),
+plus a nested state type that is "a union of `WHV_X64_VMX_NESTED_STATE`
+and `WHV_X64_SVM_NESTED_STATE`" (OpenVMM's `vm/whp/src/abi.rs`). Host
+requirements are Hyper-V's own for nested (Microsoft Learn, *Enable nested
+virtualization*): Intel VT-x with EPT on Windows 10 / Server 2016 or later;
+**AMD EPYC/Ryzen on Windows 11 / Server 2022 or later**. The owner's
+machine is an AMD Ryzen 7 7800X3D (Zen 4; QUESTIONS.md 11) on Windows 11,
+so it qualifies. Evidence that a Linux KVM guest works on AMD + WHP:
+the `devvm` project (github.com/bindreams/devvm issue 215) runs nested VMs
+in a Linux guest under QEMU/WHPX on an AMD host, 27 of 27 boots once one
+Hyper-V enlightenment was hidden (below); Intel unmeasured there.
+OpenVMM's nested prototype (microsoft/nvx PR 121) reached `/dev/kvm`,
+KVM API 12, and a `KVM_RUN` exit in an L2 VM.
+
+**CPUID and MSRs.** With the property set the hypervisor itself gives the
+guest VMX (leaf 1 ECX bit 5) or SVM (80000001h ECX bit 2, leaf 8000000Ah)
+and implements VMXON/VMRUN, the IA32_VMX_* MSRs, VM_CR, VM_HSAVE_PA and
+EFER.SVME; QEMU only reads the VMX MSR values from the capability codes
+above for its CPU model, it does not emulate them. vslop's own filters
+never touched those bits: `cpuid_exit()` changes only APIC, x2APIC,
+TSC-deadline and "hypervisor present" in leaf 1, the APIC bit in
+80000001h, and zeroes 40000000h-40000010h; 8000000Ah is not in the exit
+list at all. `cpu_nested.h` now makes the rule explicit (VMX/SVM and leaf
+8000000Ah only with `-nested`, the same on KVM) and vslop prints once what
+the guest got (`vslop: nested: CPUID 1 VMX on|off`, `... 80000001h SVM
+on|off`). `msr_exit()` only sees MSRs the hypervisor does *not* implement;
+if a VMX/SVM MSR ever arrives there with `-nested`, vslop names it ("the
+guest's own hypervisor may not work"). IA32_FEATURE_CONTROL (3Ah), if
+unimplemented, behaves well anyway: it reads 0 (unlocked), Linux writes
+lock + VMX-outside-SMX, `msr_exit()` keeps the value, KVM reads it back.
+
+**Hiding the hypervisor helps here.** Hyper-V advertises in leaf 4000000Ah
+(nested features) the enlightened GPA-flush hypercalls (Intel EAX bit 18,
+AMD "enlightened NPT TLB" bit 22) to nested-capable partitions, but rejects
+them for WHP partitions: an L1 Linux that uses them leaves its own guests
+on stale page tables (devvm issue 215: L2 panics in `hv_send_ipi`; OpenVMM
+masks both bits with a "WORKAROUND" comment). vslop zeroes every
+4000000xh leaf and clears the hypervisor bit, so the guest's KVM does not
+know it runs on Hyper-V and never uses them. A Windows guest with Hyper-V
+(WSL2) would likewise run as on bare metal, without Hyper-V-on-Hyper-V
+enlightenments: slower, possibly fine; untested.
+
+**Known limits.**
+- Needs the hypervisor's local APIC: QEMU found that nested + no in-kernel
+  irqchip "is not allowed as of build 26300.7939" (`WHvSetupPartition`
+  fails, `0xC0350005`), and OpenVMM refuses the combination
+  ("nested_virt requires the in-hypervisor APIC"). vslop stops with a
+  message for `-nested -noapic` or when APIC emulation is unavailable.
+- OpenVMM: "The HV rejects the generic hypercall intercept on nested
+  partitions" (vslop does not use hypercall exits). Nested state is not
+  saved/restored by QEMU's WHPX (no snapshots of a running nested guest).
+- Microsoft supports only Hyper-V-in-Hyper-V and WSL2 nested; "Non-Microsoft
+  virtualization on Hyper-V virtualization isn't supported" (Microsoft
+  Learn, *What is nested virtualization for Hyper-V?*), i.e. KVM in the
+  guest works by the evidence above but without a vendor promise.
+- The host's own settings are unchanged: WHP itself must be on, as always.
+
+**Open until the first run.** Whether WHP's CPUID default for leaf 1 /
+80000001h really carries VMX/SVM with the property set (vslop's log line
+says); whether any VMX/SVM MSR reaches `msr_exit()`; whether F11 (a fresh
+partition) works with the property; whether the GDB stub's exception
+exits coexist with it; how fast an L2 guest runs.

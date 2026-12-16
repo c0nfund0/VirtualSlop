@@ -305,6 +305,19 @@ picks this up next, with KVM available to test against before anything goes
 to the owner for a Windows comparison.
 
 ## Stage N - nested virtualization (owner's requirement, 2026-12-15)
+**Status (2026-12-17): researched and written behind `-nested`, never run.**
+The open WHP question below is answered from Microsoft's docs, the headers,
+QEMU's WHPX and OpenVMM (docs/WHP_VERIFY.md item 8): the property exposes
+real VT-x (Intel, Windows 10+) or AMD-V (AMD, Windows 11 / Server 2022+) to
+any guest, needs the hypervisor's local APIC, and a Linux guest's KVM is
+reported working on it (AMD host, QEMU/WHPX). vslop sets it with
+`-nested`; `src/cpu_nested.h` hides VMX/SVM without the option on both
+hosts and passes them through with it (KVM: when the host's module has
+`nested=1`); `tests/test_nested.sh` checks the decisions without a
+hypervisor; `tools/nested_check.sh` is the in-guest check (flags, modprobe,
+`/dev/kvm`, then vslop booting `bootdemo.img` inside the guest). Next: the
+owner's first run on WHP, then the module-loading test below.
+
 A guest must be able to run its own hypervisor (KVM in a Linux guest, WSL2 or
 Hyper-V in a Windows guest), because that is what VirtualBox gets wrong: on
 the development setup, KVM inside a VirtualBox guest corrupts its own guests'

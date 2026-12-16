@@ -33,7 +33,7 @@
  */
 window.VSLOP_STATUS = {
 
-  lastUpdated: "2026-12-16",
+  lastUpdated: "2026-12-17",
 
   /* ---- status vocabulary: label shown on the badge, tone = colour family -- */
   statuses: {
@@ -419,12 +419,13 @@ window.VSLOP_STATUS = {
     },
     {
       id: "N", title: "Nested virtualization",
-      status: "not-started",
-      summary: "A guest can run its own hypervisor: KVM in a Linux guest, WSL2 or Hyper-V in a Windows guest. What VirtualBox gets wrong.",
-      note: "Owner's requirement (2026-12-15). On the development setup, KVM inside a VirtualBox guest corrupts its own guests' memory while they load kernel modules. vslop must not. Comes after Linux guests have storage and modules. Design expanded 2026-12-17 (docs/ROADMAP.md): WHP's WHvPartitionPropertyCodeNestedVirtualization exists for Microsoft's own nested scenarios (Windows Sandbox, WSL2, Hyper-V-in-Hyper-V) and what it exposes to an arbitrary guest hypervisor once set is not yet confirmed - first thing to check when this is picked up, not assumed. KVM's half is better understood: stop masking VMX/SVM CPUID bits that today's hypervisor-hiding logic likely filters unconditionally (needs confirming which bits are filtered today, too).",
+      status: "in-progress",
+      summary: "A guest can run its own hypervisor: KVM in a Linux guest, WSL2 or Hyper-V in a Windows guest. What VirtualBox gets wrong. Written behind `-nested` (2026-12-17); never run yet.",
+      note: "Owner's requirement (2026-12-15). On the development setup, KVM inside a VirtualBox guest corrupts its own guests' memory while they load kernel modules. vslop must not. Researched 2026-12-17 (docs/WHP_VERIFY.md item 8): WHvPartitionPropertyCodeNestedVirtualization (4), set before WHvSetupPartition, gives any guest real VT-x (Intel, Windows 10+) or AMD-V (AMD, Windows 11 / Server 2022+); it needs the hypervisor's local APIC; KVM in a Linux guest is reported working on an AMD host under QEMU/WHPX. vslop's CPUID hiding never touched VMX/SVM; with the hypervisor leaves hidden, the guest also avoids a Hyper-V enlightenment that is broken for WHP partitions.",
       items: [
-        { id: "N.whp", title: "WHP: enable WHvPartitionPropertyCodeNestedVirtualization; confirm what it actually exposes to a guest hypervisor", status: "not-started", note: "" },
-        { id: "N.kvm", title: "KVM: leave VMX (CPUID leaf 1) / SVM (leaf 0x80000001 + 0x8000000A) visible without disturbing the separate hypervisor-presence hiding", status: "not-started", note: "" }
+        { id: "N.whp", title: "WHP: enable WHvPartitionPropertyCodeNestedVirtualization; confirm what it actually exposes to a guest hypervisor", status: "drafted", note: "`-nested` sets it, reports the CPU vendor and NestedVirtSupport, stops with the HRESULT if refused, logs whether the guest's CPUID has VMX/SVM. Compiled (MinGW); never run on WHP." },
+        { id: "N.kvm", title: "KVM: leave VMX (CPUID leaf 1) / SVM (leaf 0x80000001 + 0x8000000A) visible without disturbing the separate hypervisor-presence hiding", status: "drafted", note: "`src/cpu_nested.h`: shown with `-nested` when the host's kvm_intel/kvm_amd has nested=1, hidden otherwise on both hosts. Unit-tested (`tests/test_nested.sh`); never run on KVM (no /dev/kvm when written)." },
+        { id: "N.check", title: "In-guest check: CPU flags, modprobe, /dev/kvm, then vslop booting bootdemo.img inside the guest", status: "drafted", note: "`tools/nested_check.sh`." }
       ],
       tests: [
         { text: "Inside a vslop Linux guest, QEMU with KVM boots a module-heavy Linux (the Alpine ISO) repeatedly with no crashes, matching QEMU in software mode",

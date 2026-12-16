@@ -68,6 +68,7 @@ typedef int HostFile;
 #include "vslop_core.h"
 #include "control.h"
 #include "serial_tcp.h"
+#include "cpu_nested.h"
 
 /* --------------------------------------------------------------- terminal */
 static int g_interactive;
@@ -356,7 +357,11 @@ static int kioctl(int f, unsigned long req, void *arg)
  * should take the same paths on both hosts, e.g. time the CPU with the PIT),
  * x2APIC and the TSC-deadline timer (WHP's xAPIC mode has neither), and
  * without g_apic the local APIC itself. Plus each CPU's APIC id and a
- * topology of g_ncpu cores in one package, one thread per core. */
+ * topology of g_ncpu cores in one package, one thread per core. VT-x /
+ * AMD-V only with -nested, and then only if this host's KVM offers them to
+ * its guests (kvm_intel or kvm_amd loaded with nested=1: the default for
+ * kvm_intel since Linux 4.20, for kvm_amd much longer). */
+static int g_nested;
 static void cpuid_set(int fd, int id)
 {
     static struct { struct kvm_cpuid2 h; struct kvm_cpuid_entry2 e[256]; } cp;
@@ -366,6 +371,7 @@ static void cpuid_set(int fd, int id)
     uint32_t bits = 0;
     while ((1 << bits) < g_ncpu) bits++;                 /* APIC id bits for the core number */
     uint32_t n = 0;
+    int vmx = 0, svm = 0;
     for (uint32_t i = 0; i < cp.h.nent; i++) {
         struct kvm_cpuid_entry2 e = cp.e[i];
         if ((e.function & 0xFFFFFF00u) == 0x40000000u) continue;
@@ -396,8 +402,18 @@ static void cpuid_set(int fd, int id)
             e.eax = (uint32_t)id; e.ebx = (uint32_t)id & 0xFF; e.ecx = 0;
             break;
         }
+        uint32_t r[4] = { e.eax, e.ebx, e.ecx, e.edx };
+        cpuid_nested_filter(e.function, r, g_nested);
+        e.eax = r[0]; e.ebx = r[1]; e.ecx = r[2]; e.edx = r[3];
+        if (e.function == 1) vmx |= cpuid_has_virt(1, r);
+        if (e.function == 0x80000001u) svm |= cpuid_has_virt(0x80000001u, r);
         cp.e[n++] = e;
     }
+    if (g_nested && id == 0)
+        fprintf(stderr, vmx || svm ? "vslop: nested virtualization: on (the guest sees %s)\n"
+                : "vslop: -nested: this host's KVM offers no VMX/SVM to guests%s; see\n"
+                  "  /sys/module/kvm_intel/parameters/nested or kvm_amd's (needs Y or 1)\n",
+                vmx ? "VMX" : svm ? "SVM" : "");
     cp.h.nent = n;
     KCHECK(kioctl(fd, KVM_SET_CPUID2, &cp), "KVM_SET_CPUID2");
 }
@@ -1259,6 +1275,8 @@ static void usage(void)
          "  -iotrace  log every port access to stderr\n"
          "  -noapic   no local or I/O APIC: interrupts through the PIC only\n"
          "  -smp N    N virtual CPUs (default 1; needs the APIC)\n"
+         "  -nested   nested virtualization (experimental): the guest gets VT-x or AMD-V\n"
+         "            if this host's kvm_intel/kvm_amd has nested=1\n"
          "  -bios F   start firmware image F (e.g. OVMF.fd, UEFI) instead of the built-in BIOS\n"
          "  -ahci     -hda and -cdrom on the AHCI (SATA) controller, ports 0 and 1\n"
          "            (the default with -bios); -ide: on the IDE controller (default otherwise)\n"
@@ -1315,6 +1333,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "-nofast")) g_bios_fast = 0;
         else if (!strcmp(a, "-iotrace")) g_iotrace = 1;
         else if (!strcmp(a, "-noapic")) g_noapic = 1;
+        else if (!strcmp(a, "-nested")) g_nested = 1;
         else if (!strcmp(a, "-ahci")) g_ahci = 1;
         else if (!strcmp(a, "-ide")) g_ahci = 0;
         else if (!strcmp(a, "-net") && i + 1 < argc) {
