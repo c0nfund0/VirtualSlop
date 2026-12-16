@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Security lessons: two VM escapes in vslop - VirtualSlop</title>
+<meta name="description" content="A tutorial on two VM-escape bugs found in vslop's first security review: what caused them, what an attacker could do with them, how other languages would have stopped them, and how to avoid them in C.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230b5d6b'/%3E%3Cpath d='M3.5 4.5l3 3.5-3 3.5M8.5 11.5h4' stroke='%23fff' stroke-width='1.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<script>(function(){try{var q=/[?&]theme=(dark|light)/.exec(location.search);var t=q?q[1]:localStorage.getItem("vslop-theme");if(t==="dark"||t==="light")document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-head">
+  <div class="shell">
+    <a class="brand" href="index.html"><b>VirtualSlop</b><span>vslop</span></a>
+    <nav class="site-nav" aria-label="Site">
+      <a href="index.html">Overview</a>
+      <a href="progress.html">Progress</a>
+      <a href="how-it-works.html">How it works</a>
+      <a href="security.html" aria-current="page">Security lessons</a>
+      <button class="theme-btn" id="theme-btn" type="button" hidden>dark</button>
+    </nav>
+  </div>
+</header>
+
+<div class="shell doc">
+
+  <nav class="toc" aria-label="On this page">
+    <p>On this page</p>
+    <ol>
+      <li><a href="#boundary">The boundary being attacked</a></li>
+      <li><a href="#memory">Guest memory is a host pointer</a></li>
+      <li><a href="#wrap">The bug: a check that wraps</a></li>
+      <li><a href="#sec001">SEC-001: the BIOS disk call</a></li>
+      <li><a href="#sec002">SEC-002: fw_cfg DMA</a></li>
+      <li><a href="#attacker">What an attacker gets</a></li>
+      <li><a href="#why">Why it happened</a></li>
+      <li><a href="#languages">What other languages would do</a></li>
+      <li><a href="#rules">How to avoid it in C</a></li>
+      <li><a href="#checklist">Checklist</a></li>
+    </ol>
+  </nav>
+
+  <main id="main" class="doc-main">
+
+    <div class="pagehead">
+      <p class="eyebrow">Security lessons</p>
+      <h1>Two VM escapes, and how not to write the next one</h1>
+      <p class="lede">vslop's first security review (December 2026) found two bugs that let software inside the
+        virtual machine read and write memory of the <code>vslop</code> process on the host. That is a
+        <strong>VM escape</strong>: the worst kind of bug a virtual machine can have. Both came from the same
+        one-line mistake. This page explains the mistake, what an attacker could have done with it, how other
+        languages would have handled it, and the habits that prevent it. It is written for whoever works on this
+        code next.</p>
+      <div class="note caution">
+        <span class="tag">Status</span>
+        <p>Both bugs (SEC-001 and SEC-002 in <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/SECURITY.md">SECURITY.md</a>)
+          are fixed in commit <code>95a6fe0</code>. Their reproducer inputs in <code>tests/fuzz/repro/</code>
+          fail on the old code and run clean on the new. The review found 11 more issues, most of them still
+          open, and there are surely more it did not find. <strong>vslop is not a safe boundary for hostile
+          guests.</strong></p>
+      </div>
+    </div>
+
+    <!-- =============================================================== 1 -->
+    <section id="boundary">
+      <h2>The boundary being attacked</h2>
+
+      <p>A virtual machine is useful for security only if the guest stays inside it. Two different programs
+        enforce that, and they fail in different ways.</p>
+
+      <dl class="defs">
+        <dt>The hypervisor</dt>
+        <dd>Hyper-V or KVM. It confines the guest's CPU and memory in hardware: the guest's page tables can
+          only point into memory the hypervisor gave it. vslop does not write this part, and bugs in it are
+          rare and very valuable.</dd>
+        <dt>The VMM (vslop)</dt>
+        <dd>An ordinary user-mode program that pretends to be every piece of hardware: disks, network card,
+          USB, firmware. Every time the guest touches a device, the CPU stops the guest and vslop's C code runs
+          with <em>the full rights of the user who started it</em>, reading values the guest chose.</dd>
+      </dl>
+
+      <p>The second one is where nearly all real-world VM escapes live, in QEMU, VirtualBox and VMware alike.
+        The guest cannot break the hardware confinement, so it attacks the program that interprets its device
+        requests instead. Every register value, every DMA descriptor, every BIOS call argument is attacker
+        input. The guest's kernel can set them to anything, at any time, from several CPUs at once.</p>
+    </section>
+
+    <!-- =============================================================== 2 -->
+    <section id="memory">
+      <h2>Guest memory is a host pointer</h2>
+
+      <p>When vslop starts, it allocates the guest's RAM as one ordinary block of its own memory and hands it
+        to the hypervisor:</p>
+
+<pre><code><span class="c">/* vslop.c (Windows) */</span>
+ram = VirtualAlloc(NULL, ram_size + ram_high + fw_size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+<span class="c">/* vslop_kvm.c (Linux) */</span>
+ram = mmap(NULL, ram_size + ram_high + fw_size, PROT_READ | PROT_WRITE, ...);</code></pre>
+
+      <p>The guest sees that block as its physical memory starting at address 0. When a device emulated by
+        vslop needs to read or write guest memory (a disk controller doing DMA, for example), it turns the
+        guest-physical address <code>a</code> into a host pointer by plain addition: <code>ram + a</code>.
+        That is fast and simple, and it is safe <em>only if <code>a</code> really lies inside the block</em>.
+        Every byte outside the block is vslop's own memory: its heap, its stack, its code pointers, the
+        hypervisor handles.</p>
+
+      <figure>
+        <div class="diagram">
+          <svg viewBox="0 0 760 210" role="img" aria-labelledby="m1t m1d">
+            <title id="m1t">Guest RAM inside the vslop process</title>
+            <desc id="m1d">The vslop process address space: other heap data on the left, the guest RAM block in the middle from ram to ram plus ram_size, more host data on the right. ram plus a is safe for a inside the block; ram minus 16, reached through a wrapped address, lands in host data.</desc>
+            <defs>
+              <marker id="s1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="ah"/></marker>
+            </defs>
+            <text class="tt" x="10" y="22">vslop process memory (host)</text>
+            <rect class="bx-w" x="10" y="40" width="170" height="70" rx="3"/>
+            <text x="95" y="70" text-anchor="middle">host heap data</text>
+            <text class="ts" x="95" y="90" text-anchor="middle">allocator metadata, pointers</text>
+            <rect class="bx-a" x="180" y="40" width="400" height="70" rx="0"/>
+            <text class="tt" x="380" y="70" text-anchor="middle">guest RAM</text>
+            <text class="ts" x="380" y="90" text-anchor="middle">what the guest may touch</text>
+            <rect class="bx-w" x="580" y="40" width="170" height="70" rx="3"/>
+            <text x="665" y="70" text-anchor="middle">more host data</text>
+            <text class="ts" x="665" y="90" text-anchor="middle">other allocations, libraries</text>
+            <text class="tm" x="180" y="130" text-anchor="middle">ram</text>
+            <text class="tm" x="580" y="130" text-anchor="middle">ram + ram_size</text>
+            <path class="ln" d="M380 175 L380 116" marker-end="url(#s1)"/>
+            <text class="tm" x="380" y="195" text-anchor="middle">ram + a   (a &lt; ram_size: fine)</text>
+            <path class="ln" d="M150 175 L165 116" marker-end="url(#s1)"/>
+            <text class="tw" x="40" y="195">ram - 16: escape</text>
+          </svg>
+        </div>
+        <figcaption><b>One allocation, one boundary.</b> The hypervisor keeps the guest's CPU inside the middle
+          block. Nothing but vslop's own range checks keeps vslop's device code inside it.</figcaption>
+      </figure>
+
+      <p>So every place in vslop that computes <code>ram + a</code> from a guest-supplied <code>a</code> is a
+        security check, and every such check has to be exactly right.</p>
+    </section>
+
+    <!-- =============================================================== 3 -->
+    <section id="wrap">
+      <h2>The bug: a check that wraps</h2>
+
+      <p>Here is the check that guarded the built-in BIOS, as it was before the fix:</p>
+
+<pre><code><span class="c">/* is the guest buffer [a, a+n) inside guest RAM? */</span>
+static int chk(uint64_t a, uint64_t n) { return a + n &lt;= ram_size; }</code></pre>
+
+      <p>It reads naturally: "the end of the buffer is not past the end of RAM". The trap is that
+        <code>a + n</code> is computed in a 64-bit unsigned integer, and in C unsigned arithmetic is defined to
+        <strong>wrap around</strong> modulo 2<sup>64</sup>. A large enough <code>a</code> makes the sum come out
+        small. A worked example with 512 MB of guest RAM:</p>
+
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Value</th><th>Hex</th><th>Meaning</th></tr></thead>
+          <tbody>
+            <tr><td><code>ram_size</code></td><td><code>0x0000000020000000</code></td><td>512 MB</td></tr>
+            <tr><td><code>a</code> (from the guest)</td><td><code>0xFFFFFFFFFFFFFFF0</code></td><td>2<sup>64</sup> &minus; 16</td></tr>
+            <tr><td><code>n</code></td><td><code>0x0000000000000200</code></td><td>one 512-byte sector</td></tr>
+            <tr><td><code>a + n</code></td><td><code>0x00000000000001F0</code></td><td>wrapped: 496</td></tr>
+            <tr><td><code>a + n &lt;= ram_size</code></td><td colspan="2"><strong>true: the check passes</strong></td></tr>
+            <tr><td><code>ram + a</code></td><td colspan="2">pointer arithmetic wraps the same way: <code>ram - 16</code>, outside guest RAM</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>The check and the access agree with each other, and both are wrong. Any <code>a</code> between
+        2<sup>64</sup> &minus; <code>n</code> and 2<sup>64</sup> &minus; 1 passes, and each one is a different
+        offset <em>before</em> guest RAM. Combined with large <code>n</code> values the reachable range
+        covers a large part of the address space. In practice that means "anywhere the attacker wants",
+        relative to where guest RAM was allocated.</p>
+
+      <p>The correct check never forms the sum:</p>
+
+<pre><code><span class="c">/* a + n cannot wrap here: each comparison stays within [0, ram_size] */</span>
+static int chk(uint64_t a, uint64_t n) { return a &lt;= ram_size &amp;&amp; n &lt;= ram_size - a; }</code></pre>
+
+      <p>Because <code>a &lt;= ram_size</code> is tested first, <code>ram_size - a</code> cannot go below zero,
+        and comparing <code>n</code> against the room that is left is the same question asked without
+        overflow.</p>
+    </section>
+
+    <!-- =============================================================== 4 -->
+    <section id="sec001">
+      <h2>SEC-001: the BIOS disk call (INT 13h)</h2>
+
+      <p>vslop has a built-in BIOS. When old-style boot code asks it to read disk sectors (INT 13h, function
+        42h "extended read", or 43h "extended write"), it passes a small structure, the <em>disk address
+        packet</em>, that says which sectors and where in memory. The Enhanced Disk Drive specification lets
+        that packet carry a full 64-bit flat buffer address. vslop read it straight out of guest memory:</p>
+
+<pre><code>uint64_t a = (rd16(pk + 4) == 0xFFFF &amp;&amp; rd16(pk + 6) == 0xFFFF &amp;&amp; rd8(pk) &gt;= 0x18)
+             ? (rd32(pk + 0x10) | ((uint64_t)rd32(pk + 0x14) &lt;&lt; 32))     <span class="c">/* 64-bit, guest's choice */</span>
+             : (((uint32_t)rd16(pk + 6) &lt;&lt; 4) + rd16(pk + 4));
+if (!chk(a, (uint64_t)cnt * d-&gt;ssz)) { fail(r, 9); break; }           <span class="c">/* the wrapping check */</span>
+disk_rw(d, lba, cnt, ram + a, ah == 0x43);                             <span class="c">/* host memory &lt;-&gt; disk */</span></code></pre>
+
+      <ul>
+        <li><strong>Function 42h</strong> (read) copies disk sectors <em>into</em> <code>ram + a</code>. The
+          guest first writes whatever bytes it likes to the virtual disk, then "reads" them to an address
+          before guest RAM: a <strong>write-what-where</strong> into the host process.</li>
+        <li><strong>Function 43h</strong> (write) copies <em>from</em> <code>ram + a</code> to the disk. The
+          guest then reads that sector back normally: a <strong>leak</strong> of host memory.</li>
+      </ul>
+
+      <p>One more detail made this worse than it looks. "Only DOS-era guests use the BIOS" is not a defence:
+        the BIOS call reaches vslop through a trap, an <code>OUT</code> to port 0E0h from a code address in the
+        BIOS segment. A modern guest kernel booted with UEFI can build that situation itself (its own segment
+        and page tables) and call the vulnerable code anyway. Code paths that "nobody uses" are still attack
+        surface if the guest can reach them.</p>
+    </section>
+
+    <!-- =============================================================== 5 -->
+    <section id="sec002">
+      <h2>SEC-002: fw_cfg DMA</h2>
+
+      <p>fw_cfg is the channel QEMU-style firmware (OVMF, which vslop uses for UEFI and Windows 11) uses to
+        fetch ACPI tables, the boot order and similar items from the VMM. The fast form is DMA: the guest
+        writes the address of a 16-byte descriptor to I/O port 514h/518h, and vslop reads the descriptor,
+        copies the requested item to the address inside it, and writes a status word back. The helper that
+        turned both addresses into pointers had exactly the same check:</p>
+
+<pre><code>static uint8_t *fwcfg_gpa(uint64_t a, uint32_t n)
+{
+    if (a + n &lt;= ram_size) return ram + a;      <span class="c">/* wraps for a near 2^64 */</span>
+    ...</code></pre>
+
+      <p>With the transfer address set just below 2<sup>64</sup>, vslop copies the selected fw_cfg item to a
+        host address before guest RAM. That looks limited, because the guest does not choose the item's bytes.
+        But the protocol also has a "skip" operation that moves the read position byte by byte, so the guest
+        can pick any byte that appears in any item (ACPI tables contain plenty of variety) and write it one
+        byte at a time. The result is again an arbitrary write. The fuzzer found this one on its own within
+        about eight minutes.</p>
+
+      <p>This bug matters most for the configuration people actually use for modern guests:
+        <code>-bios OVMF.fd</code>, Ubuntu and Windows 11. No PCI setup and no special privileges inside the
+        guest are needed, just two port writes from its kernel.</p>
+    </section>
+
+    <!-- =============================================================== 6 -->
+    <section id="attacker">
+      <h2>What an attacker gets</h2>
+
+      <p>Assume malware has full control of the guest's kernel (it is malware, it will). With either bug, the
+        standard path from "memory corruption" to "code running on the host" is short:</p>
+
+      <ol>
+        <li><strong>Leak.</strong> Read host memory near guest RAM (SEC-001 function 43h; or read back
+          structures the write corrupted). Find heap pointers and code pointers. That defeats ASLR, which
+          relies on the attacker not knowing where things are.</li>
+        <li><strong>Overwrite.</strong> Write a chosen value over something the host will use later: a
+          function pointer in a device table, allocator metadata, a saved return address. vslop keeps device
+          handlers as function pointers in its bus tables, so there are good targets.</li>
+        <li><strong>Trigger.</strong> Touch the device whose handler was replaced. vslop calls the attacker's
+          address with the attacker's data.</li>
+        <li><strong>Done.</strong> Code now runs as the <code>vslop</code> process, with the rights of the
+          user who started the VM: their files, their browser sessions, their network, and a foothold for
+          attacking the rest of the machine.</li>
+      </ol>
+
+      <p>A guest crashing vslop is a nuisance. A guest writing to vslop's memory turns "I opened a suspicious
+        file inside a VM" into "my computer is compromised". That difference is why these two were rated
+        Critical while the IDE NULL-pointer crash found in the same review was Medium.</p>
+    </section>
+
+    <!-- =============================================================== 7 -->
+    <section id="why">
+      <h2>Why it happened</h2>
+
+      <ul>
+        <li><strong>C trusts the programmer with arithmetic.</strong> Unsigned overflow is defined to wrap
+          silently. Pointer arithmetic is not checked at all. Nothing at compile time or run time objected.</li>
+        <li><strong>The natural way to write the check is the wrong way.</strong> <code>a + n &lt;= limit</code>
+          is how a person thinks about ranges. It is correct in mathematics and wrong in 64-bit registers.</li>
+        <li><strong>The helper was copied, not shared.</strong> vslop had four separate "guest address to
+          host pointer" helpers. Two (AHCI and xHCI) had the extra <code>a + n &gt;= a</code> overflow test;
+          the e1000e one tested it on its own line; fw_cfg's and the BIOS's did not. Four copies means four
+          chances to get it wrong, and the review has to find every one.</li>
+        <li><strong>"Small" values were assumed.</strong> Real-mode BIOS buffers are below 1 MB, so the code
+          never imagined a 64-bit address there. The guest is not bound by what is normal; it sends whatever
+          the field can hold.</li>
+        <li><strong>Normal guests never trigger it.</strong> Ubuntu and Windows booted fine. Functional
+          testing cannot find a bug that only an adversary exercises; it takes review and fuzzing.</li>
+      </ul>
+    </section>
+
+    <!-- =============================================================== 8 -->
+    <section id="languages">
+      <h2>What other languages would have done</h2>
+
+      <p>The two escapes are memory-safety bugs: an out-of-bounds read and write. That is the class of bug
+        memory-safe languages are designed to stop. What they stop is the <em>escape</em>. A bounds-checked
+        language turns the same mistake into a crash (a "panic" or an exception), which is still a bug (the
+        guest can kill the VM), but not a takeover of the host.</p>
+
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Language</th><th>The wrapping sum <code>a + n</code></th><th>The access <code>ram[a..]</code></th><th>Result of these bugs</th></tr></thead>
+          <tbody>
+            <tr><td>C, C++</td><td>wraps silently (unsigned)</td><td>raw pointer, no check</td><td><strong>host memory corruption: VM escape</strong></td></tr>
+            <tr><td>Rust</td><td>panics in debug builds; wraps in release unless <code>overflow-checks = true</code>; <code>checked_add</code> makes it explicit</td><td>slice indexing always bounds-checked</td><td>crash (panic): denial of service</td></tr>
+            <tr><td>Go</td><td>wraps silently</td><td>slice indexing always bounds-checked</td><td>crash (panic)</td></tr>
+            <tr><td>Java, C#</td><td>wraps (C#: traps inside <code>checked</code>)</td><td>array indexing always bounds-checked</td><td>exception</td></tr>
+            <tr><td>Swift</td><td>traps by default (<code>&amp;+</code> to wrap on purpose)</td><td>bounds-checked</td><td>crash</td></tr>
+            <tr><td>Zig</td><td>detected in Debug and ReleaseSafe builds</td><td>slices bounds-checked in safe builds</td><td>crash in safe builds; like C in ReleaseFast</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>In Rust, for example, guest RAM would be a <code>&amp;mut [u8]</code>, and the natural code is
+        <code>&amp;mut ram[a..a + n]</code>. Even if <code>a + n</code> wrapped in a release build, the range
+        would have its start after its end, and the slice operation panics. There is no way to produce
+        <code>ram - 16</code> without writing <code>unsafe</code>.</p>
+
+      <p>Three honest caveats, so nobody reads this table as "rewrite it and the problem is gone":</p>
+      <ul>
+        <li><strong>A VMM's guest memory is special.</strong> It is a raw memory mapping that the guest's CPUs
+          write to at the same time as vslop reads it. In Rust that memory cannot simply be an ordinary slice
+          without breaking the language's own rules about data races, so real Rust VMMs (Firecracker, Cloud
+          Hypervisor, via the rust-vmm <code>vm-memory</code> crate) put it behind a small layer of
+          <code>unsafe</code> code with checked accessors. The safety then rests on that one layer being right,
+          which is exactly the lesson below for C too. The difference is that the compiler forces every other
+          piece of code through it.</li>
+        <li><strong>A panic is still a bug.</strong> The guest can stop the VM at will. For a malware lab that
+          is acceptable; for a server it is not.</li>
+        <li><strong>Many of the other findings are not memory-safety bugs.</strong> The xHCI endless loop
+          (SEC-004), the lock held during long waits (SEC-006), the NAT reaching host loopback services
+          (SEC-011): a safe language prevents none of them. The review's
+          <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/SECURITY.md#patterns">Patterns</a>
+          section counts four of twelve real findings as memory-safety bugs, including both Critical ones.</li>
+      </ul>
+    </section>
+
+    <!-- =============================================================== 9 -->
+    <section id="rules">
+      <h2>How to avoid it in C</h2>
+
+      <p>Staying in C is a legitimate choice, but then the discipline the compiler does not enforce has to come
+        from the code's structure and from tooling. These are the rules for vslop's device code.</p>
+
+      <h3>1. Never write <code>a + n &lt;= limit</code> on guest values</h3>
+      <p>Write the subtraction form, <code>a &lt;= limit &amp;&amp; n &lt;= limit - a</code>, or let the
+        compiler detect the overflow:</p>
+<pre><code>uint64_t end;
+if (__builtin_add_overflow(a, n, &amp;end) || end &gt; ram_size) return NULL;   <span class="c">/* GCC, Clang */</span></code></pre>
+      <p>The same applies to every derived quantity: <code>lba + count</code> against the disk size,
+        <code>index * entry_size</code> against a table, <code>count * sector_size</code> as a length. If any
+        input is guest-controlled, assume it is the value that makes the arithmetic overflow.</p>
+
+      <h3>2. One accessor for guest memory, and nothing else</h3>
+      <p>All of vslop's devices should translate guest addresses through a single function, for example
+        <code>guest_ptr(gpa, len)</code>, that returns <code>NULL</code> unless the whole range lies in low or
+        high RAM. Then there is one check to get right, one to review and one to fuzz. A simple CI rule
+        enforces it: <code>grep</code> for <code>ram +</code> outside that function and fail the build. (This
+        shared helper is the review's main recommendation and is not written yet.)</p>
+
+      <h3>3. Use exactly what was checked</h3>
+      <p>The pointer from the accessor is valid for exactly <code>len</code> bytes. Do not check one length and
+        then copy another, and do not check a structure and then read a field from a different address. If the
+        copy length is computed later, check again.</p>
+
+      <h3>4. Read guest structures once</h3>
+      <p>Guest memory changes under you: another guest CPU can rewrite a descriptor between two reads of it.
+        Copy a guest structure into a local variable once, validate the copy, and use only the copy. Reading
+        it twice is how SEC-005 (the AHCI PRD table) happened. This "double fetch" bug is the multi-CPU cousin
+        of the range check.</p>
+
+      <h3>5. Treat every field as hostile, especially "impossible" ones</h3>
+      <p>A 64-bit field can hold any 64-bit value, whatever the spec says real hardware or a real BIOS would
+        use. Narrow values to what the device can actually handle (a real-mode BIOS buffer must be below
+        1 MB) and refuse everything else.</p>
+
+      <h3>6. Shrink the attack surface</h3>
+      <p>Code that is not reachable cannot be attacked. The BIOS trap should only be accepted when the built-in
+        BIOS is the firmware and the CPU is in real mode; devices a configuration does not need should not
+        exist. Then a bug in a legacy path cannot be reached from a Windows 11 guest at all.</p>
+
+      <h3>7. Let tools look for it</h3>
+      <ul>
+        <li><strong>Fuzz every device model</strong> with AddressSanitizer and UndefinedBehaviorSanitizer
+          (<code>tests/fuzz/</code>, <code>make fuzz</code>). It found SEC-002 by itself.</li>
+        <li>Clang's <code>-fsanitize=unsigned-integer-overflow</code> flags wrapping unsigned arithmetic. It
+          is noisy (some wrapping is intended) but points straight at this bug class.</li>
+        <li><strong>Keep every reproducer as a regression test.</strong> Each file in
+          <code>tests/fuzz/repro/</code> must keep running clean.</li>
+        <li>Static analysers (<code>gcc -fanalyzer</code>, <code>clang --analyze</code>) and compiler warnings
+          (<code>-Wall -Wextra -Wconversion</code>) catch some of the rest.</li>
+      </ul>
+
+      <h3>8. Assume something will still get through</h3>
+      <p>Defence in depth: run vslop itself with as few rights as possible (a low-privilege or AppContainer
+        token on Windows, seccomp on Linux), so an escape lands somewhere with nothing worth having. That is
+        planned under roadmap stage S and not done yet.</p>
+    </section>
+
+    <!-- =============================================================== 10 -->
+    <section id="checklist">
+      <h2>Checklist for device code</h2>
+
+      <div class="note">
+        <span class="tag">Before merging a change that touches guest input</span>
+        <ul>
+          <li>Every guest address goes through the one guest-memory accessor; no new <code>ram + x</code>.</li>
+          <li>No <code>x + y &lt;= limit</code> or <code>x * y</code> on guest values without an overflow
+            check.</li>
+          <li>Guest structures are copied once and validated before use; nothing is read twice.</li>
+          <li>Loops driven by guest data (rings, lists, chains) have a hard upper bound.</li>
+          <li>A device position, slot or index the guest selects is checked to exist before it is used.</li>
+          <li>The device's fuzz target covers the new path, and it has run under the sanitizers.</li>
+          <li>Any bug found gets a reproducer in <code>tests/fuzz/repro/</code>.</li>
+        </ul>
+      </div>
+
+      <p>The full review, with all thirteen findings, the fuzzing method and the evidence for each, is
+        <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/SECURITY.md">SECURITY.md</a> in the
+        repository.</p>
+    </section>
+
+  </main>
+</div>
+
+<footer class="site-foot">
+  <div class="shell">
+    <p>VirtualSlop / <span class="mono">vslop</span>. Status data last updated <span class="mono" data-updated>&mdash;</span>.
+      Source: <a href="https://github.com/c0nfund0/VirtualSlop">c0nfund0/VirtualSlop</a>.</p>
+    <p>Static page. No trackers, no external resources.</p>
+  </div>
+</footer>
+
+<script src="status.js"></script>
+<script src="assets/site.js"></script>
+</body>
+</html>

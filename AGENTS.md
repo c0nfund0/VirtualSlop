@@ -171,6 +171,8 @@ Device status in one line each (Linux/KVM):
   `tests/fuzz/` (`make fuzz`, clang from `build/toolchain/`); each
   reproducer in `tests/fuzz/repro/` must run clean once its finding is
   fixed. README starts with a warning that vslop is not a safe boundary.
+  `docs/security.html` explains SEC-001/002 as a tutorial (cause, impact,
+  other languages, rules for C); read it before writing device code.
 - Not written: SMBIOS (Windows setup logs "Failed to compute installed
   memory" without it), HD Audio, Secure Boot, TPM physical presence (PPI).
 
