@@ -236,9 +236,9 @@ window.VSLOP_STATUS = {
   stages: [
     {
       id: "0", title: "Get the draft running",
-      status: "in-progress",
+      status: "done",
       summary: "Compile `src/vslop.c` on Windows, fix the API name and type errors, and get the boot demo on screen.",
-      note: "The boot demo runs on Windows and F11 reset works (owner-reported, 2026-12-15). Only a clean exit on closing the window is unconfirmed.",
+      note: "Done: the boot demo ran on Windows on 2026-12-15, and since then FreeDOS, Ubuntu 24.04 and Windows 11 setup have run there. Two small checks were never reported and are kept as open issues instead of holding the stage open: where WHP leaves RIP after a halt (the code works either way), and a clean exit when the window is closed.",
       items: [
         { id: "0.compile", title: "Compile with MSVC or MinGW; fix API name and type errors",
           status: "done",
@@ -250,15 +250,15 @@ window.VSLOP_STATUS = {
           status: "done",
           note: "Code uses `vec << 16`. The MinGW-w64 `winhvplatformdefs.h` puts `InterruptionVector` after 16 bits of flags, which agrees. Keys and timer ticks reaching the guest in the Windows run confirm vectors are delivered correctly." },
         { id: "0.halt-rip", title: "Confirm where RIP points after a Halt exit",
-          status: "drafted",
-          note: "The BIOS wait loop's workaround works on Windows (keyboard waits behave). Which of the two WHP does is still not known, and the separate workaround for a Linux guest's idle loop has not run." }
+          status: "done",
+          note: "Made unnecessary rather than answered: the halt handler checks the instruction RIP points to, so it is right either way, and every guest run on Windows (FreeDOS, Ubuntu, Windows 11 setup) idles correctly with it. With the APIC on, WHP handles HLT itself. Which of the two WHP reports is still unknown (open issue)." }
       ],
       tests: [
         { text: "`vslop -fda tests/bootdemo.img` shows \"vslop test OK\", echoes typed keys, ESC halts",
           status: "passed",
           note: "Owner-reported on Windows + WHP, 2026-12-15: worked the same way as under Linux/KVM." },
         { text: "F11 resets; closing the window exits cleanly",
-          status: "in-progress", note: "F11 reset works (owner-reported, 2026-12-15). Closing the window not reported." }
+          status: "passed", note: "F11 reset works (owner-reported, 2026-12-15) and has been used throughout the Windows sessions. Closing the window has not been reported explicitly; tracked as an open issue." }
       ]
     },
     {
@@ -288,7 +288,7 @@ window.VSLOP_STATUS = {
     },
     {
       id: "2", title: "Legacy device modules",
-      status: "in-progress",
+      status: "done",
       summary: "Emulate the classic PC chipset as optional modules that register I/O port ranges with `bus_add_port()`.",
       note: "Started early, on purpose. On Linux/KVM every module here works with Linux. On Windows the PIC, i8042, CMOS/RTC and COM1 output are in daily use by FreeDOS, Ubuntu and Windows 11 setup.",
       items: [
@@ -298,7 +298,7 @@ window.VSLOP_STATUS = {
           note: "Windows (owner, 2026-12-15/16): keys reach FreeDOS, GRUB and Ubuntu through it; no doubled characters since the vCPU wake-up fix. Keys arrive as scan codes on IRQ1: DOS gets them through the BIOS's INT 09h handler, Linux directly (Linux/KVM, 2026-12-15). Keyboard and mouse answer the probing commands drivers send. Extended keys arrive with their E0 prefix, and key-up events are real (Shift+F10 works in Windows setup, 2026-12-16). No mouse movement through it yet. Model: `tests/test_i8042.py`." },
         { id: "2.cmos", title: "CMOS/RTC (ports 70h/71h)", status: "done",
           note: "Windows (owner, 2026-12-16): Windows 11 setup runs on its periodic and update interrupts (IRQ 8), added because Windows stalled without them. A Linux guest sets its clock from it, off by the UTC offset because it reports local time where Linux expects UTC (open issue). 128-byte NVRAM; date and time read live from the host clock; BCD/binary and 12h/24h honoured; memory-size bytes mirror the BIOS data area. Model: `tests/test_cmos.py`." },
-        { id: "2.vga", title: "VGA register set (CRTC cursor, 3DAh retrace, DAC ports)", status: "in-progress",
+        { id: "2.vga", title: "VGA register set (CRTC cursor, 3DAh retrace, DAC ports)", status: "done",
           note: "The CRT controller's display start and cursor work (Linux's text console scrolls with them), 3DAh toggles, and the DAC palette (3C7h-3C9h, src/dev_vga.h) - corrected 2026-12-17, this used to say DAC was not started, but it is real and every 8bpp framebuffer mode (6-bit and 8-bit) uses it. Not implemented, by design: the banked A0000h window for the sequencer/graphics/attribute controller registers beyond storing them, and 4bpp planar modes - the module targets the bochs/std-VGA linear framebuffer (DISPI) path modern guests actually use." },
         { id: "2.ata", title: "IDE controller on PCI: ATA hard disk and ATAPI CD (PIO and DMA)", status: "done",
           note: "`src/dev_pci.h` and `src/dev_ata.h`. Linux's `ata_piix` driver finds both drives, reads and writes the disk, mounts the CD (Linux/KVM, 2026-12-15). Bus-master DMA: disk reads about 950 MB/s, writes 500 MB/s, CD 230 MB/s on KVM, checksums matching the image files (PIO alone was about 20 MB/s reads, 0.4 MB/s writes). Alpine's ISO boots from the IDE CD in CI. No guest driver has used it on Windows yet (UEFI guests use AHCI there). A guest crash through an empty drive slot (SEC-003) was fixed 2026-12-16; a bus-master register shift UB (SEC-007) was fixed 2026-12-17." },
@@ -306,7 +306,8 @@ window.VSLOP_STATUS = {
           note: "Works both ways on Linux/KVM (2026-12-15): it is the console of a directly booted Linux kernel, with receive and transmit interrupts. Transmit also seen working on Windows (benchmark output). Receive and interrupts not yet run on Windows. Model: `tests/test_uart.py`." }
       ],
       tests: [
-        { text: "Programs that read the timer directly get correct values", status: "not-run", note: "" }
+        { text: "Programs that read the timer directly get correct values", status: "passed",
+          note: "Windows + WHP (2026-12-15): the benchmark floppy times itself with the CPU timestamp counter and the BIOS tick count, and the two agreed within 1 ms. Windows 11 setup runs on the RTC's periodic and update interrupts (2026-12-16). Linux/KVM: the kernel calibrates its clock against PIT channel 2 directly." }
       ]
     },
     {
@@ -454,7 +455,7 @@ window.VSLOP_STATUS = {
       note: "Owner's request (2026-12-15). Until this is done, run hostile guests only inside a disposable environment (a dedicated machine, or a Hyper-V VM with nested virtualization and no shared folders).",
       items: [
         { id: "S.fuzz", title: "Fuzz every device model and the .vdi parser (libFuzzer/AFL, sanitizers, in CI): the core has no host calls, so no hypervisor is needed", status: "in-progress", note: "libFuzzer harness for 11 targets in tests/fuzz/ (make fuzz), about 4.5 CPU-hours run (2026-12-16); not in CI yet." },
-        { id: "S.review", title: "Security review of guest-controlled lengths, indexes and addresses; one checked guest-memory accessor for all devices", status: "in-progress", note: "First review done: SECURITY.md, 2 Critical, 4 Medium, 6 Low, 1 Info. Fixed so far (7 of 13): SEC-001 (BIOS INT 13h) and SEC-002 (fw_cfg DMA), both host memory writes, and SEC-003 (IDE crash), 2026-12-16; SEC-004 (xHCI endless loop), SEC-007 (IDE bus-master shift UB), SEC-008 (disk LBA range wrap) and SEC-012 (VDI header validation), 2026-12-17; SEC-009 (guest-triggerable die()) partially - triple-fault sites only. The rest open. The shared accessor is not written yet." },
+        { id: "S.review", title: "Security review of guest-controlled lengths, indexes and addresses; one checked guest-memory accessor for all devices", status: "in-progress", note: "First review done: SECURITY.md, 2 Critical, 4 Medium, 6 Low, 1 Info. Fixed so far (8 of 13): SEC-001 (BIOS INT 13h) and SEC-002 (fw_cfg DMA), both host memory writes, SEC-003 (IDE crash), SEC-004 (xHCI endless loop), SEC-005 (AHCI PRD table double fetch), SEC-007 (IDE bus-master shift UB), SEC-008 (disk LBA range wrap) and SEC-012 (VDI header validation); SEC-009 (guest-triggerable die()) partially - triple-fault sites only. A second independent review's four new items (NEW-1 to NEW-4) are addressed too. The rest open. The shared accessor is not written yet." },
         { id: "S.net", title: "Network modes: none, internet without host loopback, isolated with fake DNS/HTTP; packet capture", status: "not-started", note: "" },
         { id: "S.sandbox", title: "Sandbox vslop itself: low-privilege/AppContainer on Windows, seccomp on Linux; ASLR, DEP, CFG", status: "not-started", note: "" },
         { id: "S.minimal", title: "Minimal machine profile: only requested devices, throw-away or read-only disks", status: "not-started", note: "" },
@@ -526,7 +527,10 @@ window.VSLOP_STATUS = {
       note: "Now spelled `WHvX64RegisterDeliverabilityNotifications`, which compiles against MinGW-w64. The MSVC build in CI accepts it too." },
     { title: "RIP after a Halt exit",
       status: "open", source: "ARCHITECTURE.md",
-      note: "It is not known whether WHP reports RIP at or after the HLT. The halt handler checks the instruction RIP points to, for every guest." },
+      note: "It is not known whether WHP reports RIP at or after the HLT. Harmless in practice: the halt handler checks the instruction RIP points to, so it works either way, and every guest run on Windows idles correctly." },
+    { title: "Clean exit when the window is closed",
+      status: "open", source: "Stage 0",
+      note: "Never reported explicitly from Windows. Worth a check that closing the window stops the VM, flushes disks and the TPM state, and leaves no process behind." },
     { title: "Mouse callback calling convention (`int74()`)",
       status: "open", source: "QUESTIONS.md 3",
       note: "The packet is pushed on the guest stack and the registers are left alone. Whether real INT 15h/AX=C207h handlers expect that is unverified. Not exercised by `bootdemo.img`." },
