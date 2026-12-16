@@ -53,10 +53,10 @@ window.VSLOP_STATUS = {
   /* ---- the one-paragraph truth, shown at the top of the Overview page ---- */
   headline: {
     status: "in-progress",
-    title: "Windows 11 setup runs in vslop on Windows, with vslop's own TPM 2.0; Ubuntu 24.04 desktop runs too.",
-    detail: "On Windows with the Hypervisor Platform enabled, the project owner has booted the Ubuntu 24.04.1 desktop live ISO through UEFI firmware (OVMF) to a working desktop with mouse, keyboard and internet, and booted the Linux disk of an existing VirtualBox VM unchanged (2026-12-15/16). The Windows 11 23H2 installer starts, takes mouse and keyboard, and passes its hardware check with vslop's software TPM 2.0 (`-tpm`), no bypasses (2026-12-16); a finished installation is still to come. FreeDOS and the built-in BIOS work with the APIC on. The machine is shared with a Linux/KVM build, where most development and automated testing happens. Not yet: Secure Boot, SMBIOS, a Windows network driver, snapshots, sound.",
+    title: "Windows 11 installs and runs in vslop on Windows, with vslop's own TPM 2.0; Ubuntu runs, and so does a VirtualBox VM with snapshots.",
+    detail: "On Windows with the Hypervisor Platform enabled, the project owner has booted the Ubuntu 24.04.1 desktop live ISO through UEFI firmware (OVMF) to a working desktop with mouse, keyboard and internet, and booted the Linux disk of an existing VirtualBox VM unchanged (2026-12-15/16). Windows 11 23H2 installs with vslop's software TPM 2.0 (`-tpm`), no bypasses, and runs with network at 1.4-1.7 Gbit/s down (2026-12-16/17). An existing VirtualBox VM with snapshots and a linked clone boots from its own files, unchanged (2026-12-17). FreeDOS and the built-in BIOS work with the APIC on. The machine is shared with a Linux/KVM build, where most development and automated testing happens. Not yet: Secure Boot, SMBIOS, sound, vslop's own machine snapshots.",
     currentStage: "4b",
-    nextStep: "Next on the path to Windows 11: finish an installation and boot it from disk, then SMBIOS tables, a network card Windows has a driver for, and Secure Boot (an OVMF build without SMM plus writable firmware flash). Every step is developed on KVM first and then run by the owner on Windows."
+    nextStep: "Next: move the development machine itself into vslop (a VirtualBox VM with snapshots, booted from its .vbox) so test guests can be started and driven from there through the instance manager and control port; then SMBIOS tables, Secure Boot, faster upload (fewer exits per packet), and the open freeze after repeated network speed tests."
   },
 
   /* ---- "what has actually been run" ---------------------------------------
@@ -153,8 +153,8 @@ window.VSLOP_STATUS = {
       id: "win-win11", target: true,
       what: "Windows 11 23H2 installer ISO through UEFI (`-bios OVMF.fd -m 8192 -smp 2 -usb -net user -tpm FILE`)",
       where: "Windows + WHP",
-      status: "passed", date: "2026-12-16",
-      note: "Owner-run: setup starts, USB mouse and PS/2 keyboard work, and its hardware check passes with vslop's TPM 2.0 (it had reported TBS_E_TPM_NOT_FOUND without it; the LabConfig bypasses were not honoured). Getting there: AMD MSRs WHP does not implement (DE_CFG C0011029h, perf counters) now exit to vslop instead of #GP; CPUID hides the hypervisor completely; the RTC got its periodic and update interrupts; the xHCI no longer leaves Event Handler Busy set when ERDP is written before ERSTBA; real key events on the PS/2 path. The installation itself is not finished yet. Setup's devices without drivers: the e1000e network card and the std-VGA (shown through the firmware framebuffer)."
+      status: "passed", date: "2026-12-17",
+      note: "Owner-run: installed and runs (2026-12-17; a local account through Shift+F10 and OOBE\\BYPASSNRO); its network works through the e1000e: fast.com 1.4-1.7 Gbit/s down (peaks 2.6), 300-430 Mbit/s up. Found on the way: a lost AHCI MSI (now re-sent while anything is pending), USB keys stuck after Shift+F10 (every key-up now releases the USB key), and a host disk that ran full. Earlier: setup starts, USB mouse and PS/2 keyboard work, and its hardware check passes with vslop's TPM 2.0 (it had reported TBS_E_TPM_NOT_FOUND without it; the LabConfig bypasses were not honoured). Getting there: AMD MSRs WHP does not implement (DE_CFG C0011029h, perf counters) now exit to vslop instead of #GP; CPUID hides the hypervisor completely; the RTC got its periodic and update interrupts; the xHCI no longer leaves Event Handler Busy set when ERDP is written before ERSTBA; real key events on the PS/2 path. The installation itself is not finished yet. Setup's devices without drivers: the e1000e network card and the std-VGA (shown through the firmware framebuffer)."
     },
     {
       id: "win-ubuntu", target: true,
@@ -169,6 +169,13 @@ window.VSLOP_STATUS = {
       where: "Windows + WHP",
       status: "passed", date: "2026-12-16",
       note: "Owner-run, on a copy of the disk: boots just fine, unchanged."
+    },
+    {
+      id: "win-vbox-snap", target: true,
+      what: "A VirtualBox VM with snapshots and a linked clone, from its .vbox (`-hda DEV.vbox -vbox-snapshot NAME`)",
+      where: "Windows + WHP",
+      status: "passed", date: "2026-12-17",
+      note: "Owner-run: the project's own Ubuntu 22.04 development VM (3 images in the chain) boots to its desktop with mouse and keyboard, its files untouched. Found on the way: its disks live in VirtualBox's global registry (VirtualBox.xml, because of the linked clone), its base image is bigger than the snapshots on top, and Linux put the xHCI event ring above 4 GB, which stopped every USB interrupt (all fixed)."
     },
     {
       id: "win-freedos-apic", target: true,
@@ -363,10 +370,10 @@ window.VSLOP_STATUS = {
           note: "Windows (owner, 2026-12-15/16): OVMF installs vslop's FADT/DSDT/MADT from fw_cfg (once string I/O was fixed) and Ubuntu runs on them. FACS, FADT, DSDT (hand-assembled AML), MADT, RSDT/XSDT, RSDP; the PIIX4 power-management function with the ACPI PM timer. Linux: 'ACPI: Interpreter enabled', power-off through S5 (2026-12-15, KVM)." },
         { id: "4.pci", title: "PCI bus with configuration space", status: "done", note: "Windows (owner, 2026-12-15/16): Ubuntu finds and uses every device on it, with MSI. i440FX/PIIX3 with BARs, INTx routing and MSI for device modules (2026-12-15); KVM-tested, WHP written." },
         { id: "4.ahci", title: "AHCI (SATA) disk and CD-ROM controller", status: "done", note: "Windows (owner, 2026-12-15/16): Ubuntu's live CD on the SATA CD-ROM, and a VirtualBox VM's .vdi disk on the SATA disk. ICH9 AHCI at 00:03.0, NCQ, MSI (2026-12-15). OVMF boots GRUB from the SATA CD (1.3 s vs 2.2 s on IDE); Linux reads both drives with matching checksums and writes the disk. Default with -bios. Windows 11 setup reads its DVD and sees its install disk on it (2026-12-16)." },
-        { id: "4.usb", title: "USB 3 (xHCI) with a tablet and keyboard: mouse without capture", status: "done", note: "Windows (owner, 2026-12-15/16): Ubuntu's mouse and keyboard work after the xHCI interrupt fix (unread events now interrupt when the guest re-enables interrupts). -usb (2026-12-15). OVMF reads the USB keyboard; Linux enumerates both devices and receives pointer and key events. Windows 11 setup uses both (2026-12-16, after an event-ring fix). A guest-triggerable endless loop on a self-linking OUT endpoint ring (SEC-004) was fixed 2026-12-17." },
+        { id: "4.usb", title: "USB 3 (xHCI) with a tablet and keyboard: mouse without capture", status: "done", note: "Windows (owner, 2026-12-15/16): Ubuntu's mouse and keyboard work after the xHCI interrupt fix (unread events now interrupt when the guest re-enables interrupts). -usb (2026-12-15). OVMF reads the USB keyboard; Linux enumerates both devices and receives pointer and key events. Windows 11 setup uses both (2026-12-16, after an event-ring fix). A guest-triggerable endless loop on a self-linking OUT endpoint ring (SEC-004) was fixed 2026-12-17. An event ring above 4 GB (ERDP written in two halves) stopped all USB interrupts in a Linux guest with 4 GB of RAM; fixed 2026-12-17 (tests/test_xhci.sh), mouse confirmed on Windows." },
         { id: "4.blk", title: "virtio-blk", status: "not-started", note: "" },
         { id: "4.vdi", title: "VirtualBox .vdi disk images", status: "done",
-          note: "Windows (owner, 2026-12-15/16): a Linux VM's .vdi from VirtualBox boots unchanged. Read and written in place (2026-12-15), checked against qemu-img's VDI code; a VDI floppy boots on KVM. VMs with snapshots (differencing image chains, 2026-12-17): the current state through the .vbox or the newest image, older snapshots with writes kept in memory, images with children never written; tested on generated chains, not yet on images VirtualBox made. A malformed header could wrap 32-bit arithmetic and drive huge allocations (SEC-012, untrusted image files, not guest-triggerable); fixed 2026-12-17 with sane header limits and file-bounds checks." },
+          note: "Windows (owner, 2026-12-17): a VM with snapshots and a linked clone boots from its .vbox (global media registry, a resized base). Windows (owner, 2026-12-15/16): a Linux VM's .vdi from VirtualBox boots unchanged. Read and written in place (2026-12-15), checked against qemu-img's VDI code; a VDI floppy boots on KVM. VMs with snapshots (differencing image chains, 2026-12-17): the current state through the .vbox or the newest image, older snapshots with writes kept in memory, images with children never written; tested on generated chains, not yet on images VirtualBox made. A malformed header could wrap 32-bit arithmetic and drive huge allocations (SEC-012, untrusted image files, not guest-triggerable); fixed 2026-12-17 with sane header limits and file-bounds checks." },
         { id: "4.net", title: "Network card: Intel 82574L (e1000e) with built-in NAT", status: "done", note: "Windows (owner, 2026-12-15/16): Ubuntu loads web pages; ping to the gateway and, through IcmpSendEcho2, to internet hosts. -net user (2026-12-15): DHCP 10.0.2.15, DNS, TCP/UDP through host sockets. Linux driver: ping, DNS, HTTP downloads with matching checksums; internet downloads as fast as the host (fast.com servers). Windows 11 setup has no driver for this card (Device Manager: no driver); a card Windows supports out of the box is still needed." },
         { id: "4.gpu", title: "Framebuffer display (bochs/std-VGA)", status: "done", note: "Windows (owner, 2026-12-15/16): Ubuntu 24.04 desktop shown in the window. PCI 00:02.0, 16 MB framebuffer mapped as guest RAM (2026-12-15). OVMF draws its logo and shell at 1280x800 on KVM (screenshot). Windows 11 setup draws through the firmware's framebuffer; it has no driver for the device itself." },
         { id: "4.secureboot", title: "OVMF built with `SECURE_BOOT_ENABLE=TRUE` and the default Microsoft KEK/db variable store", status: "not-started",
@@ -403,14 +410,14 @@ window.VSLOP_STATUS = {
     },
     {
       id: "G", title: "One GUI, not two",
-      status: "not-started",
+      status: "in-progress",
       summary: "Windows has a real Win32 window; Linux only draws text into the terminal and cannot show graphics mode interactively at all. Design only so far (docs/ROADMAP.md, 2026-12-17) - no code yet.",
       note: "Graphics mode already has the right shape to copy: `vga_fb_render()` in src/dev_vga.h is a shared, portable rasteriser both platforms could blit from, and Windows already does. Text mode has no equivalent - GDI font rendering on Windows vs. a terminal's own font on Linux can never match pixel-for-pixel. Design: add a second portable renderer (`text_fb_render()`, an embedded CP437 bitmap font instead of a host font) and a real SDL2 window on Linux that blits both; keep the terminal path for headless/CI use. Moving Windows onto SDL2 too is a separate, later, bigger decision - not bundled with giving Linux parity.",
       items: [
-        { id: "G.font", title: "Source or re-derive the IBM VGA ROM's 8x16 CP437 bitmap font (public-domain dumps exist; not yet in the tree)", status: "not-started", note: "" },
-        { id: "G.textfb", title: "Portable text_fb_render(), next to vga_fb_render(): one shared pixel source for both platforms", status: "not-started", note: "" },
-        { id: "G.sdl2", title: "SDL2 window on Linux (additive: keeps the terminal path for -keys/-expect/CI)", status: "not-started", note: "" },
-        { id: "G.input", title: "Matching input semantics: capture/release, F11 reset, Ctrl+Shift+V paste, via SDL2's cross-platform clipboard/keyboard APIs", status: "not-started", note: "" }
+        { id: "G.font", title: "Source or re-derive the IBM VGA ROM's 8x16 CP437 bitmap font (public-domain dumps exist; not yet in the tree)", status: "done", note: "u_vga16 (MIT/X11 licence) from Ubuntu's console fonts, generated into src/font_vga16.h by tools/make_font.py (2026-12-17)." },
+        { id: "G.textfb", title: "Portable text_fb_render(), next to vga_fb_render(): one shared pixel source for both platforms", status: "done", note: "src/dev_display.h (2026-12-17); Windows draws text with it (owner: looks right; -gditext keeps the old drawing); screenshots and the control port's screen work in text mode." },
+        { id: "G.sdl2", title: "SDL2 window on Linux (additive: keeps the terminal path for -keys/-expect/CI)", status: "drafted", note: "src/ui_sdl.h, -display sdl|term (2026-12-17); tested with SDL's dummy driver and an X display, never with a guest on KVM." },
+        { id: "G.input", title: "Matching input semantics: capture/release, F11 reset, Ctrl+Shift+V paste, via SDL2's cross-platform clipboard/keyboard APIs", status: "drafted", note: "Same keys in the SDL window (2026-12-17); paste honours -kbd fi." }
       ],
       tests: [
         { text: "A screenshot of the same guest screen taken on Windows and on Linux is visually identical (same font, same colours, same cursor)",
@@ -510,7 +517,7 @@ window.VSLOP_STATUS = {
       items: [
         { id: "later.share", title: "Shared folders", status: "not-started", note: "" },
         { id: "later.smp", title: "Multiple vCPUs", status: "done", note: "Windows (owner, 2026-12-15/16): every Ubuntu run and Windows 11 setup used -smp 2 and works; the CPU count inside the guest was not checked yet. Moved up for Windows 11. Works on Linux/KVM (2026-12-15): `-smp N`, Linux brings up 4 CPUs and scales 3.7x on 4 parallel jobs." },
-        { id: "later.config", title: "Configuration file", status: "not-started", note: "" },
+        { id: "later.config", title: "Configuration file", status: "drafted", note: "-config FILE (Stage M)." },
         { id: "later.formats", title: "Disk formats (qcow2, vhdx)", status: "not-started", note: "Raw images and VirtualBox .vdi work today (item 4.vdi); qcow2 and vhdx not started." }
       ],
       tests: []
