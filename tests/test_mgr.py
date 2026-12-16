@@ -89,7 +89,7 @@ def main():
     write(tokfile, tok + "\n")
     mgr = start_mgr(["--dir", os.path.join(B, "mgr"), "--port", str(port), "--token-file", tokfile,
                      "--images", img, "--disks", dsk, "--disks", os.path.join(B, "stable"), "--protect", stable,
-                     "--max-instances", "3", "--max-upload-mb", "1"], port)
+                     "--max-instances", "3", "--max-upload-mb", "16"], port)
     addr = "127.0.0.1:%d" % port
     try:
         run_cases(addr, tok, port)
@@ -147,7 +147,7 @@ def run_cases(addr, tok, port):
     case(k == "OK" and t.startswith("send"), "upload header: %s %s" % (k, t))
     c.s.sendall(fake)
     case(c.f.readline().startswith(b"ERR hash mismatch"), "hash mismatch refused")
-    k, t, _ = c.cmd("upload %s %d" % (sha, 2 << 20))
+    k, t, _ = c.cmd("upload %s %d" % (sha, 17 << 20))
     case(k == "ERR" and "size" in t, "oversized upload refused: %s" % t)
     k, t, _ = c.cmd("upload nothex 100")
     case(k == "ERR", "bad upload line")
