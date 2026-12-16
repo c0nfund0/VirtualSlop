@@ -261,6 +261,23 @@ Device status in one line each (Linux/KVM):
   `tools/nested_check.sh`. **Never run on WHP or KVM** (no `/dev/kvm` here
   when written). Without `-nested`, KVM guests no longer see the host's
   VMX/SVM (before, they did when the host had nested=1).
+- `-net user,nohost` (`src/net_nohost.h`, 2026-12-17): the NAT refuses
+  10.0.2.2, 127/8 and every address the host owns (`host_addr_is_local()`
+  binds a UDP socket to it; cached 2 s): TCP reset, UDP and ping dropped;
+  DNS through 10.0.2.3 still works. Two checks in `net_user.h`
+  (`nu_host_addr()`, `nu_icmp()`). Tested on the NAT with a stub platform
+  and the real bind check (`tests/test_nohost.sh`); never with a real guest
+  on KVM or WHP. The control port has `poweroff` (vslop exits as on the
+  guest's ACPI S5); unit-tested only.
+- Instance manager (`tools/vslop_mgr.py` + client `tools/vslop_mgrctl.py`,
+  2026-12-17): runs on the Windows host; the agent in the stable development
+  guest uploads builds, starts/stops test instances (forced to
+  `-net user,nohost`, files only in `--images`/`--disks`/the instance's
+  folder, `--protect` for the stable disk) and drives them through their
+  control ports at 10.0.2.2. README "Running test instances from a guest".
+  Tested on Linux only (`tests/test_mgr.sh`: a fake vslop and build/vslop;
+  the PE check with build/vslop.exe); **never run on Windows** (process
+  flags, junctions, Windows path checks, `poweroff` on WHP).
 - Not written: SMBIOS (Windows setup logs "Failed to compute installed
   memory" without it), HD Audio, Secure Boot, TPM physical presence (PPI).
 
@@ -333,6 +350,10 @@ partitions a vslop disk now, formatting and booting from it not yet tried.
 - `src/cpu_nested.h` - `-nested`: CPUID VMX/SVM filter and VMX/SVM MSR
   names, shared by both platform files; `tests/test_nested.sh` (+ `.c`);
   `tools/nested_check.sh` runs inside a guest
+- `src/net_nohost.h` - `-net user,nohost`; `tests/test_nohost.sh` (+ `.c`)
+- `tools/vslop_mgr.py` - host-side instance manager (start/stop vslop
+  builds for a client in a guest); `tools/vslop_mgrctl.py` its client;
+  `tests/test_mgr.sh` (+ `test_mgr.py`, `mgr_fake_vslop.py`)
 - `tools/vslop_ctl.py` - the control port's client (Python 3, standard
   library only); `screen FILE.png` saves the display; `gdb-proxy PORT` /
   `gdb-stdio` connect stock gdb to the GDB stub

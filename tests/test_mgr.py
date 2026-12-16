@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""tests/test_mgr.py - tools/vslop_mgr.py on Linux, against a fake vslop
+(tests/mgr_fake_vslop.py) and, when built, the real build/vslop (which
+exits at once here without /dev/kvm: an instance that ends by itself).
+Run by tests/test_mgr.sh under python3 -X dev. Every case talks to a real
+manager process over TCP with tools/vslop_mgrctl.py's code."""
+import hashlib
+import os
+import random
+import shutil
+import socket
+import subprocess
+import sys
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+from vslop_ctl import Ctl, CtlError          # noqa: E402
+import vslop_mgrctl                         # noqa: E402
+
+B = os.path.join(ROOT, "build", "mgr-test")
+FAILS = []
+
+
+def write(p, data):
+    with open(p, "wb" if isinstance(data, bytes) else "w") as f:
+        f.write(data)
+
+
+def read(p, mode="rb"):
+    with open(p, mode) as f:
+        return f.read()
+
+
+def check(ok, what):
+    if not ok:
+        FAILS.append(what)
+        print("FAIL: " + what, flush=True)
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+def start_mgr(args, port):
+    log = open(os.path.join(B, "mgr-%d.log" % port), "w")
+    p = subprocess.Popen([sys.executable, "-X", "dev", os.path.join(ROOT, "tools", "vslop_mgr.py")] + args,
+                         stdout=log, stderr=subprocess.STDOUT)
+    log.close()
+    for _ in range(100):
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+            return p
+        except OSError:
+            if p.poll() is not None:
+                break
+            time.sleep(0.1)
+    raise SystemExit("manager did not start: " + read(os.path.join(B, "mgr-%d.log" % port), "r"))
+
+
+def ctl(addr, tok):
+    return Ctl(addr, tok, timeout=30)
+
+
+def main():
+    shutil.rmtree(B, ignore_errors=True)
+    for d in ("mgr", "images", "disks", "outside", "stable"):
+        os.makedirs(os.path.join(B, d))
+    img, dsk, out = (os.path.join(B, d) for d in ("images", "disks", "outside"))
+    write(os.path.join(img, "boot.iso"), b"iso" * 100)
+    write(os.path.join(dsk, "a.img"), b"\0" * 4096)
+    write(os.path.join(dsk, "b.img"), b"\0" * 4096)
+    write(os.path.join(out, "secret.img"), b"secret")
+    stable = os.path.join(B, "stable", "dev.vdi")
+    write(stable, b"stable disk")
+    os.symlink(os.path.join(out, "secret.img"), os.path.join(img, "escape.iso"))
+    os.symlink(out, os.path.join(dsk, "outdir"))
+    os.symlink(stable, os.path.join(dsk, "stable-link.vdi"))
+    os.link(stable, os.path.join(dsk, "stable-hard.vdi"))
+    shutil.copy(os.path.join(ROOT, "tests", "bootdemo.img"), os.path.join(dsk, "bootdemo.img"))
+
+    port, tok = free_port(), "test-token-" + "x" * 20
+    tokfile = os.path.join(B, "token")
+    write(tokfile, tok + "\n")
+    mgr = start_mgr(["--dir", os.path.join(B, "mgr"), "--port", str(port), "--token-file", tokfile,
+                     "--images", img, "--disks", dsk, "--disks", os.path.join(B, "stable"), "--protect", stable,
+                     "--max-instances", "3", "--max-upload-mb", "1"], port)
+    addr = "127.0.0.1:%d" % port
+    try:
+        run_cases(addr, tok, port)
+    finally:
+        try:
+            c = ctl(addr, tok)
+            for n in ("t1", "t2", "t3", "t4", "real"):
+                c.cmd("kill " + n)
+            c.close()
+        except Exception:
+            pass
+        mgr.terminate()
+        mgr.wait(10)
+    pe_cases()
+    log = read(os.path.join(B, "mgr", "audit.log"), "r")
+    check("start t1" in log and "OK started t1" in log, "audit log records commands and results")
+    check(tok not in log and "token=secret-token" not in log, "audit log holds no tokens")
+    if FAILS:
+        print("%d failed" % len(FAILS))
+        return 1
+    print("ok: %d manager cases" % CASES[0])
+    return 0
+
+
+CASES = [0]
+
+
+def run_cases(addr, tok, port):
+    def case(ok, what):
+        CASES[0] += 1
+        check(ok, what)
+
+    # --- login
+    try:
+        ctl(addr, "wrong-token-123456")
+        case(False, "wrong token accepted")
+    except CtlError:
+        case(True, "")
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "vslop_mgrctl.py"), addr, "bad-token-1234567", "list"],
+                       capture_output=True)
+    case(r.returncode == 2, "client exit status 2 for a wrong token")
+    lan = lan_addr()
+    if lan:
+        try:
+            socket.create_connection((lan, port), timeout=2).close()
+            case(False, "manager reachable on %s" % lan)
+        except OSError:
+            case(True, "")
+    c = ctl(addr, tok)
+
+    # --- uploads
+    fake = read(os.path.join(ROOT, "tests", "mgr_fake_vslop.py"))
+    sha = hashlib.sha256(fake).hexdigest()
+    k, t, _ = c.cmd("upload %s %d" % ("0" * 64, len(fake)))
+    case(k == "OK" and t.startswith("send"), "upload header: %s %s" % (k, t))
+    c.s.sendall(fake)
+    case(c.f.readline().startswith(b"ERR hash mismatch"), "hash mismatch refused")
+    k, t, _ = c.cmd("upload %s %d" % (sha, 2 << 20))
+    case(k == "ERR" and "size" in t, "oversized upload refused: %s" % t)
+    k, t, _ = c.cmd("upload nothex 100")
+    case(k == "ERR", "bad upload line")
+    junk = os.urandom(5000)
+    k, t, _ = c.cmd("upload %s %d" % (hashlib.sha256(junk).hexdigest(), len(junk)))
+    c.s.sendall(junk)
+    case(c.f.readline().startswith(b"ERR not an executable"), "non-executable refused")
+    path = os.path.join(B, "fake")
+    write(path, fake)
+    case(vslop_mgrctl.upload(c, path) == (sha, "stored"), "upload stored")
+    case(vslop_mgrctl.upload(c, path) == (sha, "exists"), "second upload: exists")
+    k, t, d = c.cmd("builds")
+    case(k == "DATA" and d.startswith(sha.encode()), "builds lists it: %r" % d)
+    stored = os.path.join(B, "mgr", "builds", sha, "vslop")
+    case(read(stored) == fake and os.access(stored, os.X_OK), "stored file intact and executable")
+
+    def start(line):
+        return c.cmd("start " + line)
+
+    # --- refused starts
+    bad = [
+        ("BAD %s" % sha[:8], "NAME"),
+        ("t1 %s" % sha[:6], "prefix"),
+        ("t1 %s -monitor stdio" % sha[:8], "unknown option"),
+        ("t1 %s whatever" % sha[:8], "positional"),
+        ("t1 %s -hda" % sha[:8], "missing value"),
+        ("t1 %s -cdrom ../../outside/secret.img" % sha[:8], "relative escape"),
+        ("t1 %s -cdrom %s" % (sha[:8], os.path.join(out_dir(), "secret.img")), "absolute outside"),
+        ("t1 %s -cdrom /etc/passwd" % sha[:8], "absolute system file"),
+        ("t1 %s -cdrom images:escape.iso" % sha[:8], "symlink escape"),
+        ("t1 %s -cdrom images:../outside/secret.img" % sha[:8], "images:.. escape"),
+        ("t1 %s -hda disks:outdir/secret.img" % sha[:8], "symlinked folder escape"),
+        ("t1 %s -hda images:boot.iso" % sha[:8], "writable disk in read-only folder"),
+        ("t1 %s -hda %s" % (sha[:8], os.path.join(B, "stable", "dev.vdi")), "protected disk"),
+        ("t1 %s -cdrom disks:stable-link.vdi" % sha[:8], "protected disk through a symlink"),
+        ("t1 %s -hda disks:stable-hard.vdi" % sha[:8], "protected disk through a hard link"),
+        ("t1 %s -hda disks:nul" % sha[:8], "device name"),
+        ("t1 %s -hda disks:a.img:stream" % sha[:8], "stream"),
+        ("t1 %s -hda disks:nosuchdir/x.img" % sha[:8], "missing folder"),
+        ("t1 %s -cdrom images:none.iso" % sha[:8], "missing read-only file"),
+        ("t1 %s -net user,host" % sha[:8], "-net user,host"),
+        ("t1 %s -net tap" % sha[:8], "-net tap"),
+        ("t1 %s -control 0.0.0.0:5000" % sha[:8], "-control on all addresses"),
+        ("t1 %s -control 10.0.0.1:5000,token=abcdefgh1" % sha[:8], "-control on another address"),
+        ("t1 %s -control 5000,token=short" % sha[:8], "-control short token"),
+        ("t1 %s -control 5000,foo=bar" % sha[:8], "-control unknown setting"),
+        ("t1 %s -serial tcp:0.0.0.0:5000" % sha[:8], "-serial on all addresses"),
+        ("t1 %s -serial file:x" % sha[:8], "-serial file"),
+        ("t1 %s -smp 99" % sha[:8], "-smp 99"),
+        ("t1 %s -m 1;rm" % sha[:8], "-m not a number"),
+        ("t1 %s -append 'a" % sha[:8], "unbalanced quote"),
+        ("t1 %s -create disks:a.img 10" % sha[:8], "-create over an existing file"),
+        ("t1 %s -screenshot images:shot.ppm" % sha[:8], "-screenshot into read-only folder"),
+    ]
+    for line, what in bad:
+        k, t, _ = start(line)
+        case(k == "ERR", "start refused (%s): %s %s" % (what, k, t))
+
+    # --- good starts
+    k, t, _ = start("t1 %s -m 64 -hda disks:a.img -cdrom images:boot.iso -net user -control auto -append 'console=ttyS0 quiet'" % sha[:10])
+    case(k == "OK" and "control 127.0.0.1:" in t and " token " in t, "start t1: %s %s" % (k, t))
+    k, t, _ = start("t2 latest -hda disks:a.img")
+    case(k == "ERR" and "in use" in t, "disk in use by t1 refused: %s" % t)
+    k, t, _ = start("t2 latest -cdrom disks:a.img")
+    case(k == "ERR" and "in use" in t, "disk in use (read-only) refused: %s" % t)
+    k, t, _ = start("t1 latest -fda disks:b.img")
+    case(k == "ERR" and "running" in t, "name running refused")
+    k, t, _ = start("t2 %s -m 2 -fda disks:b.img -cdrom images:boot.iso -net user,nohost -control 127.0.0.1:%d,token=secret-token-1 -serial tcp:auto"
+                    % (sha, free_port()))
+    case(k == "OK" and "serial 127.0.0.1:" in t and "token secret-token-1" in t, "start t2: %s" % t)
+    k, t, _ = start("t3 latest -m 1")
+    case(k == "OK", "start t3 (exits 3)")
+    time.sleep(1.0)
+    k, t, d = c.cmd("list")
+    d = d.decode() if d else ""
+    case(k == "DATA" and "t1 build" in d and "t3 build" in d and "exited_3" in d, "list: %r" % d)
+    k, t, d = c.cmd("log t1")
+    log = d.decode() if d else ""
+    case(k == "DATA" and '"user,nohost"' in log and '"console=ttyS0 quiet"' in log and
+         os.path.join(B, "disks", "a.img") in log, "t1 got nohost, quoted -append and the real disk path: %r" % log)
+    k, t, d = c.cmd("log t2 100000")
+    case(k == "DATA" and '"user,nohost"' in d.decode() and '"tcp:127.0.0.1:' in d.decode(), "t2 args: %r" % d)
+    k, t, d = c.cmd("files")
+    case(k == "DATA" and b"images:boot.iso 300 " in d and b"disks:a.img 4096" in d and b"secret" not in d, "files: %r" % d)
+
+    # 4 running at most 3: t1, t2 (+t3 exited) -> t4 may start, a fifth not
+    k, t, _ = start("t4 latest -cdrom images:boot.iso")
+    k2, t2, _ = start("t5 latest -cdrom images:boot.iso")
+    case(k == "OK" and k2 == "ERR" and "max-instances" in t2, "max instances 3: %s / %s" % (t, t2))
+
+    # rmbuild while in use
+    k, t, _ = c.cmd("rmbuild " + sha[:8])
+    case(k == "ERR" and "in use" in t, "rmbuild in use refused")
+
+    # --- stops
+    k, t, _ = c.cmd("stop t1")
+    case(k == "OK" and "powered off" in t and "exit 0" in t, "stop t1 through its control port: %s" % t)
+    k, t, _ = c.cmd("stop t2")
+    case(k == "OK" and "terminated" in t, "stop t2 (refuses poweroff): %s" % t)
+    k, t, _ = c.cmd("kill t4")
+    case(k == "OK" and "killed" in t, "kill t4: %s" % t)
+    k, t, _ = c.cmd("stop nosuch")
+    case(k == "ERR", "stop unknown")
+    k, t, _ = c.cmd("rminst t1")
+    case(k == "OK" and not os.path.exists(os.path.join(B, "mgr", "instances", "t1")), "rminst t1")
+    # the folder is gone, the disk is free again
+    k, t, _ = start("t1 latest -hda disks:a.img -create new.img 1")
+    case(k == "OK", "start with -create in the instance folder: %s" % t)
+    time.sleep(1.0)
+    case(os.path.getsize(os.path.join(B, "mgr", "instances", "t1", "new.img")) == 1 << 20, "-create made the file")
+
+    # the real vslop, if built: exits by itself here (no /dev/kvm)
+    real = os.path.join(ROOT, "build", "vslop")
+    if os.path.exists(real):
+        sha_r, _ = vslop_mgrctl.upload(c, real)
+        k, t, _ = start("real %s -fda disks:bootdemo.img -net user" % sha_r)
+        case(k == "OK", "start real vslop: %s" % t)
+        for _ in range(50):
+            d = c.cmd("list")[2].decode()
+            if "real build" in d and "exited" in d.split("real build")[1].split("\n")[0]:
+                break
+            time.sleep(0.1)
+        line = d.split("real build")[1].split("\n")[0]
+        case("exited" in line or os.path.exists("/dev/kvm"), "real vslop ended without /dev/kvm: %s" % line)
+        k, t, d = c.cmd("log real")
+        case(k == "DATA" and len(d) > 0, "real vslop's console.log: %r" % d[:200])
+    k, t, _ = c.cmd("rmbuild " + sha)
+    case(k == "OK", "rmbuild once stopped: %s %s" % (k, t))
+
+    # --- garbage
+    rnd = random.Random(1)
+    c2 = ctl(addr, tok)
+    for i in range(300):
+        n = rnd.randrange(1, 200)
+        line = bytes(rnd.randrange(1, 256) for _ in range(n)).replace(b"\n", b" ")
+        if rnd.random() < 0.3:
+            line = rnd.choice([b"start ", b"upload ", b"log ", b"stop ", b"rmbuild ", b"start t9 latest "]) + line
+        c2.s.sendall(line + b"\n")
+        raw = c2.f.readline()
+        if raw.startswith(b"DATA "):
+            c2.f.read(int(raw.split()[1]))
+            raw = b"OK"
+        if raw.startswith(b"OK send"):     # a random upload line that parsed: abort it
+            break
+        if not (raw.startswith(b"ERR") or raw.startswith(b"OK")):
+            case(False, "garbage line %d got %r" % (i, raw))
+            break
+    case(True, "")
+    k, t, _ = c.cmd("help")
+    case(k == "DATA", "still answers after garbage")
+    c3 = socket.create_connection(("127.0.0.1", port))
+    c3.sendall(tok.encode() + b"\n" + b"x" * 10000)
+    f3 = c3.makefile("rb")
+    r1, r2 = f3.readline(), f3.readline()
+    case(r1.startswith(b"OK") and r2.startswith(b"ERR line too long"), "long line: %r %r" % (r1, r2))
+    case(f3.readline() == b"", "long line closes the connection")
+    c4 = socket.create_connection(("127.0.0.1", port))
+    c4.sendall(os.urandom(3000) + b"\n")
+    case(c4.makefile("rb").readline().startswith(b"ERR wrong token"), "random login refused")
+    k, t, d = c.cmd("list")
+    case(k == "DATA", "manager alive after it all")
+    for x in (c, c2):
+        x.close()
+    for x in (c3, c4):
+        x.close()
+    f3.close()
+
+
+def pe_cases():
+    """--exe vslop.exe: only 64-bit PE files are taken."""
+    port, tok = free_port(), "pe-token-" + "y" * 20
+    mgr = start_mgr(["--dir", os.path.join(B, "mgr-pe"), "--port", str(port), "--token", tok, "--exe", "vslop.exe"], port)
+    try:
+        c = ctl("127.0.0.1:%d" % port, tok)
+        k, t, _ = c.cmd("upload %s 100" % ("1" * 64))
+        c.s.sendall(b"\x7fELF" + b"\0" * 96)
+        r = c.f.readline()
+        CASES[0] += 1
+        check(r.startswith(b"ERR hash") or r.startswith(b"ERR not a 64-bit"), "PE: non-PE refused: %r" % r)
+        fake = os.path.join(ROOT, "tests", "mgr_fake_vslop.py")
+        try:
+            vslop_mgrctl.upload(c, fake)
+            check(False, "PE: a script was taken")
+        except CtlError as e:
+            check("PE" in str(e), "PE: script refused: %s" % e)
+        exe = os.path.join(ROOT, "build", "vslop.exe")
+        if os.path.exists(exe) and os.path.getsize(exe) <= 64 << 20:
+            sha, how = vslop_mgrctl.upload(c, exe)
+            CASES[0] += 1
+            check(how == "stored" and os.path.isfile(os.path.join(B, "mgr-pe", "builds", sha, "vslop.exe")), "PE: build/vslop.exe stored")
+        c.close()
+    finally:
+        mgr.terminate()
+        mgr.wait(10)
+
+
+def out_dir():
+    return os.path.join(B, "outside")
+
+
+def lan_addr():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("192.0.2.1", 9))
+        a = s.getsockname()[0]
+        s.close()
+        return None if a.startswith("127.") else a
+    except OSError:
+        return None
+
+
+if __name__ == "__main__":
+    sys.exit(main())

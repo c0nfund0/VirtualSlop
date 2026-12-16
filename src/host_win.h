@@ -86,7 +86,10 @@ static int host_addr_is_local(uint32_t ip)
     struct sockaddr_in a;
     memset(&a, 0, sizeof a);
     a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(ip); a.sin_port = 0;
-    int r = bind(s, (struct sockaddr *)&a, sizeof a) == 0 ? 1 : WSAGetLastError() == WSAEADDRNOTAVAIL ? 0 : -1;
+    /* WSAEINVAL: what Wine gives for a foreign address (a new socket cannot
+     * be "already bound", the other meaning of WSAEINVAL) */
+    int r = bind(s, (struct sockaddr *)&a, sizeof a) == 0 ? 1 :
+            (WSAGetLastError() == WSAEADDRNOTAVAIL || WSAGetLastError() == WSAEINVAL) ? 0 : -1;
     closesocket(s);
     return r;
 }

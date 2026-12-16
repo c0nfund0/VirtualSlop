@@ -77,3 +77,9 @@ jobs:
 
       - name: Boot image test (KVM if available, else the software emulator)
         run: ./tests/test_bootdemo.sh
+
+      - name: -net user,nohost (the NAT with a stub platform)
+        run: ./tests/test_nohost.sh
+
+      - name: vslop_mgr.py instance manager (fake vslop, real sockets)
+        run: ./tests/test_mgr.sh

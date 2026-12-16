@@ -1,0 +1,809 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""vslop_mgr.py - start and stop vslop instances on this host for a client in
+a vslop guest (Python 3, standard library only; Windows, and Linux for tests).
+
+The owner's development machine runs in one long-lived ("stable") vslop
+instance with -net user: it reaches this host's 127.0.0.1 as 10.0.2.2, and so
+this manager. Through it an agent in that guest uploads new vslop builds,
+starts test instances with them (Windows, Ubuntu, ...), drives them through
+their control ports (tools/vslop_ctl.py, 10.0.2.2:PORT) and stops them. The
+stable instance itself is never touched: its disk is given with --protect.
+
+  vslop_mgr.py --dir DIR [--port PORT | --listen ADDR:PORT]
+               [--token SECRET | --token-file FILE]
+               [--images DIR]... [--disks DIR]... [--protect PATH]...
+               [--max-instances N] [--max-upload-mb N] [--max-builds N]
+               [--exe NAME]
+
+  --dir DIR         the manager's own folder: DIR/builds/<sha256>/vslop.exe,
+                    DIR/instances/NAME/ (each instance's working folder and
+                    console.log), DIR/audit.log
+  --port PORT       listen on 127.0.0.1:PORT (default 5599)
+  --listen A:P      listen on another address: anyone who can reach it and
+                    knows the token can run programs on this host; warned
+  --token / --token-file   the secret a client must send first; without
+                    either a random one is made and printed
+  --images DIR      a folder of images instances may READ (ISOs, firmware,
+                    kernels); repeatable
+  --disks DIR       a folder of images instances may WRITE (hard disks, TPM
+                    state); repeatable. Each instance may also write in its
+                    own folder DIR/instances/NAME
+  --protect PATH    a file or folder no instance may use at all (the stable
+                    instance's disk); repeatable
+  --exe NAME        the program's name inside a build folder (default
+                    vslop.exe on Windows, vslop elsewhere). A name ending in
+                    .exe must be a 64-bit PE executable; others must start
+                    with an ELF header or #! (for tests on Linux)
+
+Protocol (as vslop's control port, tools/vslop_ctl.py): lines of text, at
+most 4096 bytes; the first line is the token. Each command gets one reply:
+  OK [text] | ERR text | DATA n [what] followed by exactly n bytes.
+Commands:
+  help                       this list
+  upload SHA256 SIZE         -> "OK send SIZE", then the client sends SIZE
+                             bytes, -> "OK stored SHA256"; or "OK exists
+                             SHA256" at once (nothing to send)
+  builds                     the stored builds (DATA)
+  rmbuild SHA                remove a build no running instance uses
+  start NAME BUILD ARG...    start a build (full SHA256, a unique prefix of
+                             8+ digits, or "latest") with vslop's arguments,
+                             quoted as a shell would ('...' or "...", no
+                             backslash escapes); -> "OK started NAME pid N
+                             [control 127.0.0.1:P token T] [serial
+                             127.0.0.1:P]"
+  stop NAME                  power off through its control port, else
+                             terminate; then kill if it does not end
+  kill NAME                  end it at once
+  list                       instances (DATA): name, build, pid, state,
+                             uptime, control port and token
+  log NAME [BYTES]           the end of its console.log (DATA)
+  files                      images in the allowed folders (DATA)
+  rminst NAME                delete a stopped instance's folder
+  quit                       close the connection
+
+Rules start enforces (each instance is a vslop the guest may not escape):
+  - only options vslop knows; every file argument resolves (symlinks and
+    junctions followed) inside an allowed folder: read-only use in --images,
+    --disks or the instance's folder; writing (-hda, -fda, -tpm, -create,
+    -screenshot) in --disks or the instance's folder. A path is absolute, or
+    relative to the instance's folder, or images:REL / disks:REL
+  - nothing under --protect; no disk another running instance uses
+  - -net user becomes -net user,nohost: a test instance cannot reach this
+    host (this manager, control ports, other services on 127.0.0.1)
+  - -control and -serial tcp: listen on 127.0.0.1 only; -control gets a
+    random token if none is given; PORT may be "auto"
+Instances keep running if the manager ends; a new manager does not know them.
+"""
+import argparse
+import datetime
+import hashlib
+import hmac
+import os
+import re
+import secrets
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+WINDOWS = os.name == "nt"
+LINE_MAX = 4096
+MAX_CLIENTS = 4
+LOGIN_TIMEOUT = 10
+IDLE_TIMEOUT = 600
+NAME_RE = re.compile(r"^[a-z0-9-]{1,32}$")
+SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+TOKEN_RE = re.compile(r"^[A-Za-z0-9._~+/=-]{8,128}$")
+WIN_DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$"} | \
+    {"COM%d" % i for i in range(10)} | {"LPT%d" % i for i in range(10)}
+
+# vslop's options (src/vslop.c and src/vslop_kvm.c usage). Kind of value:
+#   None  a flag;  "ro"/"rw" a file read / written;  "out" a file vslop
+#   creates;  other strings: checked by check_value()
+OPTIONS = {
+    "-m": "uint", "-smp": "smp", "-boot": "boot", "-append": "text",
+    "-kernel": "ro", "-initrd": "ro", "-bios": "ro", "-cdrom": "ro",
+    "-hda": "rw", "-fda": "rw", "-tpm": "rw", "-screenshot": "out",
+    "-create": "create",           # -create PATH MB: two values
+    "-net": "net", "-control": "control", "-serial": "serial", "-accel": "accel",
+    "-nofast": None, "-noapic": None, "-ahci": None, "-ide": None, "-usb": None,
+    # Linux build only (scripted runs)
+    "-keys": "text", "-expect": "text", "-waitfor": "text", "-failon": "text",
+    "-timeout": "uint", "-settle": "uint", "-batch": None, "-trace": None, "-iotrace": None,
+}
+
+
+class Refused(Exception):
+    pass
+
+
+def norm(p):
+    return os.path.normcase(os.path.realpath(p))
+
+
+def inside(path, root):
+    """path and root normalised (norm()); 1 if path is root or under it."""
+    try:
+        return os.path.commonpath([path, root]) == root
+    except ValueError:      # other drive
+        return False
+
+
+def file_key(p):
+    """What makes two names the same file: (device, inode) if it exists
+    (hard links too), else the normalised path."""
+    try:
+        st = os.stat(p)
+        if st.st_ino:
+            return ("id", st.st_dev, st.st_ino)
+    except OSError:
+        pass
+    return ("path", norm(p))
+
+
+def tcp_free_port():
+    s = socket.socket()
+    try:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+    finally:
+        s.close()
+
+
+def is_executable(head, exe_name):
+    """head: the file's first 4 KB at least, or all of it."""
+    if exe_name.lower().endswith(".exe"):
+        if len(head) < 0x40 or head[:2] != b"MZ":
+            return False
+        pe = int.from_bytes(head[0x3C:0x40], "little")
+        if pe + 6 > len(head) or head[pe:pe + 4] != b"PE\0\0":
+            return False
+        return int.from_bytes(head[pe + 4:pe + 6], "little") == 0x8664   # AMD64
+    return head[:4] == b"\x7fELF" or head[:2] == b"#!"
+
+
+class Instance:
+    def __init__(self, name, build, folder):
+        self.name, self.build, self.folder = name, build, folder
+        self.proc = None
+        self.t0 = time.time()
+        self.ctl_port = self.ctl_token = self.serial_port = None
+        self.ro, self.rw = set(), set()     # file_key()s
+        self.log = None
+        self.how = ""
+
+    def running(self):
+        return self.proc is not None and self.proc.poll() is None
+
+
+class Manager:
+    def __init__(self, a):
+        self.dir = os.path.realpath(a.dir)
+        self.builds_dir = os.path.join(self.dir, "builds")
+        self.inst_dir = os.path.join(self.dir, "instances")
+        for d in (self.dir, self.builds_dir, self.inst_dir):
+            os.makedirs(d, exist_ok=True)
+        self.images = [self._root(d, "--images") for d in a.images]
+        self.disks = [self._root(d, "--disks") for d in a.disks]
+        self.protect = []
+        for p in a.protect:
+            if not os.path.exists(p):
+                raise SystemExit("vslop_mgr: --protect %s: no such file or folder" % p)
+            self.protect.append((norm(p), file_key(p), os.path.isdir(p)))
+        self.exe = a.exe
+        self.max_inst = a.max_instances
+        self.max_upload = a.max_upload_mb << 20
+        self.max_builds = a.max_builds
+        self.token = a.token
+        self.lock = threading.Lock()          # the state below
+        self.inst = {}
+        self.clients = 0
+        self.audit_lock = threading.Lock()
+        self.audit_f = open(os.path.join(self.dir, "audit.log"), "a", encoding="utf-8")
+
+    def _root(self, d, opt):
+        if not os.path.isdir(d):
+            raise SystemExit("vslop_mgr: %s %s: no such folder" % (opt, d))
+        r = norm(d)
+        me = os.path.normcase(self.dir)
+        if inside(r, me) or inside(me, r):
+            raise SystemExit("vslop_mgr: %s %s overlaps the manager's own folder %s" % (opt, d, self.dir))
+        return r
+
+    # ------------------------------------------------------------ audit log
+    def audit(self, peer, cmd, result):
+        cmd = re.sub(r"token=\S+", "token=*", cmd)[:300]
+        result = re.sub(r"token \S+", "token *", result.split("\n", 1)[0])[:300]
+        line = "%s %s %r -> %s\n" % (datetime.datetime.now().isoformat(timespec="seconds"), peer, cmd, result)
+        with self.audit_lock:
+            self.audit_f.write(line)
+            self.audit_f.flush()
+
+    # --------------------------------------------------------------- builds
+    def build_path(self, sha):
+        return os.path.join(self.builds_dir, sha, self.exe)
+
+    def list_builds(self):
+        out = []
+        for sha in os.listdir(self.builds_dir):
+            p = self.build_path(sha)
+            if SHA_RE.match(sha) and os.path.isfile(p):
+                out.append((os.path.getmtime(p), sha, os.path.getsize(p)))
+        return sorted(out)
+
+    def find_build(self, b):
+        bl = self.list_builds()
+        if b == "latest":
+            if not bl:
+                raise Refused("no builds; upload one")
+            return bl[-1][1]
+        if not re.match(r"^[0-9a-f]{8,64}$", b or ""):
+            raise Refused("BUILD: a SHA256, a prefix of 8 or more hex digits, or latest")
+        m = [sha for _, sha, _ in bl if sha.startswith(b)]
+        if len(m) != 1:
+            raise Refused("no such build" if not m else "ambiguous build prefix")
+        return m[0]
+
+    def in_use(self, sha):
+        return [i.name for i in self.inst.values() if i.build == sha and i.running()]
+
+    # ----------------------------------------------------------- arguments
+    def resolve(self, value, inst, mode):
+        """mode "ro", "rw" or "out" (created by vslop, must not be a
+        directory; "create": must not exist). Returns the real path."""
+        if not value or len(value) > 1024 or any(ord(c) < 32 for c in value):
+            raise Refused("bad file name %r" % value[:80])
+        ro_roots = self.images + self.disks + [norm(inst.folder)]
+        rw_roots = self.disks + [norm(inst.folder)]
+        roots = ro_roots if mode == "ro" else rw_roots
+        if value.startswith("images:") or value.startswith("disks:"):
+            kind, rel = value.split(":", 1)
+            base = self.images if kind == "images" else self.disks
+            if not base:
+                raise Refused("no --%s folder given to the manager" % kind)
+            cands = [os.path.join(b, rel) for b in base]
+            p = next((c for c in cands if os.path.exists(c)), cands[0])
+        elif os.path.isabs(value) or (WINDOWS and re.match(r"^[A-Za-z]:", value)):
+            p = value
+        else:
+            p = os.path.join(inst.folder, value)
+        # Windows: no streams (a:b), devices (NUL, COM1), \\?\ or UNC forms,
+        # no names Windows would quietly change (trailing dot or space)
+        drive, rest = os.path.splitdrive(p)
+        if WINDOWS and (not re.match(r"^[A-Za-z]:$", drive) or p.startswith("\\\\")):
+            raise Refused("%s: only paths on a drive letter" % value)
+        if ":" in rest:
+            raise Refused("%s: ':' is not allowed in a path" % value)
+        for comp in re.split(r"[\\/]", rest):
+            if comp.split(".")[0].upper().rstrip(" ") in WIN_DEVICES or (comp not in ("", ".", "..") and comp[-1] in ". "):
+                raise Refused("%s: device names and names ending in '.' or ' ' are not allowed" % value)
+        real = norm(p)
+        if not any(inside(real, r) for r in roots):
+            raise Refused("%s: outside the folders an instance may %s" % (value, "read" if mode == "ro" else "write"))
+        if mode == "ro" and not os.path.isfile(real):
+            raise Refused("%s: no such file" % value)
+        if os.path.isdir(real):
+            raise Refused("%s: is a folder" % value)
+        if mode == "create" and os.path.lexists(real):
+            raise Refused("%s: exists already" % value)
+        if mode != "ro" and not os.path.isdir(os.path.dirname(real)):
+            raise Refused("%s: no such folder" % value)
+        k = file_key(real)
+        for pn, pk, pdir in self.protect:
+            if k == pk or real == pn or (pdir and inside(real, pn)):
+                raise Refused("%s: protected" % value)
+        (inst.ro if mode == "ro" else inst.rw).add(k)
+        return os.path.realpath(p)
+
+    def check_value(self, kind, opt, v, inst):
+        if kind == "uint":
+            if not re.match(r"^[0-9]{1,7}$", v):
+                raise Refused("%s wants a number" % opt)
+        elif kind == "smp":
+            if not re.match(r"^[0-9]{1,2}$", v) or not 1 <= int(v) <= 64:
+                raise Refused("-smp wants 1 to 64")
+        elif kind == "boot":
+            if not re.match(r"^[acdn]{1,4}$", v):
+                raise Refused("-boot wants letters a c d")
+        elif kind == "text":
+            if len(v) > 1024 or "\n" in v or "\r" in v or "\0" in v:
+                raise Refused("%s: text too long or with line breaks" % opt)
+        elif kind == "accel":
+            if v not in ("whp", "hyperv", "kvm", "auto"):
+                raise Refused("-accel: whp, kvm or auto")
+        elif kind == "net":
+            if v in ("user", "user,nohost"):
+                return "user,nohost"
+            if v == "none":
+                return v
+            raise Refused("-net: user (made user,nohost) or none; test instances may not reach this host")
+        elif kind == "control":
+            addr, _, tok = v.partition(",")
+            if tok and not tok.startswith("token="):
+                raise Refused("-control: [127.0.0.1:]PORT[,token=SECRET]")
+            tok = tok[6:] if tok else secrets.token_hex(16)
+            if not TOKEN_RE.match(tok):
+                raise Refused("-control: the token must be 8 to 128 of A-Z a-z 0-9 . _ ~ + / = -")
+            inst.ctl_port = self._port(addr, "-control")
+            inst.ctl_token = tok
+            return "127.0.0.1:%d,token=%s" % (inst.ctl_port, tok)
+        elif kind == "serial":
+            if not v.startswith("tcp:"):
+                raise Refused("-serial: tcp:[127.0.0.1:]PORT only")
+            inst.serial_port = self._port(v[4:], "-serial")
+            return "tcp:127.0.0.1:%d" % inst.serial_port
+        else:
+            raise Refused("internal: unknown kind %s" % kind)
+        return v
+
+    def _port(self, addr, opt):
+        host, _, port = addr.rpartition(":")
+        if host not in ("", "127.0.0.1"):
+            raise Refused("%s: listens on 127.0.0.1 only" % opt)
+        if port in ("auto", "0"):
+            return tcp_free_port()
+        if not re.match(r"^[0-9]{1,5}$", port) or not 1 <= int(port) <= 65535:
+            raise Refused("%s: PORT 1-65535 or auto" % opt)
+        return int(port)
+
+    def check_args(self, args, inst):
+        out, i = [], 0
+        while i < len(args):
+            opt = args[i]
+            if opt not in OPTIONS:
+                raise Refused("unknown or not allowed: %r" % opt[:60])
+            kind = OPTIONS[opt]
+            if kind is None:
+                out.append(opt); i += 1; continue
+            need = 2 if kind == "create" else 1
+            if i + need >= len(args):
+                raise Refused("%s needs %d value%s" % (opt, need, "s" if need > 1 else ""))
+            if kind == "create":
+                path = self.resolve(args[i + 1], inst, "create")
+                self.check_value("uint", opt, args[i + 2], inst)
+                out += [opt, path, args[i + 2]]
+            elif kind in ("ro", "rw", "out"):
+                out += [opt, self.resolve(args[i + 1], inst, kind)]
+            else:
+                out += [opt, self.check_value(kind, opt, args[i + 1], inst)]
+            i += 1 + need
+        return out
+
+    # ------------------------------------------------------------ commands
+    def cmd_start(self, words):
+        if len(words) < 2:
+            raise Refused("start NAME BUILD ARG...")
+        name, build = words[0], words[1]
+        if not NAME_RE.match(name):
+            raise Refused("NAME: 1 to 32 of a-z 0-9 -")
+        sha = self.find_build(build)
+        old = self.inst.get(name)
+        if old and old.running():
+            raise Refused("%s is running" % name)
+        if sum(1 for i in self.inst.values() if i.running()) >= self.max_inst:
+            raise Refused("already %d instances running (--max-instances)" % self.max_inst)
+        folder = os.path.join(self.inst_dir, name)
+        os.makedirs(folder, exist_ok=True)
+        if os.path.islink(folder) or not inside(norm(folder), norm(self.inst_dir)):
+            raise Refused("instance folder is not a plain folder")
+        inst = Instance(name, sha, os.path.realpath(folder))
+        args = self.check_args(words[2:], inst)
+        if len(args) > 64:
+            raise Refused("too many arguments")
+        for o in self.inst.values():
+            if o.running() and (inst.rw & (o.rw | o.ro) or inst.ro & o.rw):
+                raise Refused("a file is in use by running instance %s" % o.name)
+        logp = os.path.join(folder, "console.log")
+        if os.path.exists(logp):
+            os.replace(logp, logp + ".1")
+        inst.log = open(logp, "wb")
+        kw = {}
+        if WINDOWS:
+            kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+        else:
+            kw["start_new_session"] = True
+        try:
+            inst.proc = subprocess.Popen([self.build_path(sha)] + args, cwd=folder, stdin=subprocess.DEVNULL,
+                                         stdout=inst.log, stderr=subprocess.STDOUT, close_fds=True, shell=False, **kw)
+        except OSError as e:
+            raise Refused("cannot start: %s" % e)
+        finally:
+            inst.log.close()     # the child has its own handle
+            inst.log = None
+        inst.t0 = time.time()
+        self.inst[name] = inst
+        r = "started %s pid %d" % (name, inst.proc.pid)
+        if inst.ctl_port:
+            r += " control 127.0.0.1:%d token %s" % (inst.ctl_port, inst.ctl_token)
+        if inst.serial_port:
+            r += " serial 127.0.0.1:%d" % inst.serial_port
+        return r
+
+    def _get(self, words, usage):
+        if len(words) != 1 or not NAME_RE.match(words[0]):
+            raise Refused(usage)
+        i = self.inst.get(words[0])
+        if not i:
+            raise Refused("no instance %s" % words[0])
+        return i
+
+    def _finish(self, i, how):
+        i.how = how
+
+    def cmd_stop(self, i, grace=15):
+        """Called without self.lock (it waits)."""
+        if not i.running():
+            return "%s was not running (exit %s)" % (i.name, i.proc.returncode)
+        how = "terminated"
+        if i.ctl_port:
+            try:
+                with socket.create_connection(("127.0.0.1", i.ctl_port), timeout=5) as s:
+                    f = s.makefile("rb")
+                    s.sendall(i.ctl_token.encode() + b"\n")
+                    if f.readline().startswith(b"OK"):
+                        s.sendall(b"poweroff\n")
+                        if f.readline().startswith(b"OK"):
+                            how = "powered off"
+            except OSError:
+                pass
+        if how == "powered off":
+            try:
+                i.proc.wait(grace)
+            except subprocess.TimeoutExpired:
+                how = "terminated"
+        if how == "terminated":
+            i.proc.terminate()
+            try:
+                i.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                i.proc.kill()
+                i.proc.wait(5)
+                how = "killed"
+        self._finish(i, how)
+        return "stopped %s exit %s (%s)" % (i.name, i.proc.returncode, how)
+
+    def cmd_kill(self, i):
+        if not i.running():
+            return "%s was not running (exit %s)" % (i.name, i.proc.returncode)
+        i.proc.kill()
+        i.proc.wait(10)
+        self._finish(i, "killed")
+        return "killed %s exit %s" % (i.name, i.proc.returncode)
+
+    def cmd_list(self):
+        rows = []
+        now = time.time()
+        for n in sorted(self.inst):
+            i = self.inst[n]
+            run = i.running()
+            state = "running" if run else "exited %s%s" % (i.proc.returncode, " (%s)" % i.how if i.how else "")
+            rows.append("%s build %s pid %d %s up %ds control %s token %s serial %s" % (
+                n, i.build[:12], i.proc.pid, state.replace(" ", "_"), int(now - i.t0),
+                "127.0.0.1:%d" % i.ctl_port if i.ctl_port else "-", i.ctl_token or "-",
+                "127.0.0.1:%d" % i.serial_port if i.serial_port else "-"))
+        return "".join(r + "\n" for r in rows)
+
+    def cmd_log(self, words):
+        if not 1 <= len(words) <= 2 or not NAME_RE.match(words[0]):
+            raise Refused("log NAME [BYTES]")
+        n = 8192
+        if len(words) == 2:
+            if not re.match(r"^[0-9]{1,8}$", words[1]):
+                raise Refused("BYTES: a number")
+            n = min(int(words[1]), 1 << 20)
+        p = os.path.join(self.inst_dir, words[0], "console.log")
+        if not os.path.isfile(p):
+            raise Refused("no log for %s" % words[0])
+        with open(p, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - n))
+            return f.read(n)
+
+    def cmd_files(self):
+        out, count = [], 0
+        for kind, roots in (("images", self.images), ("disks", self.disks)):
+            for r in roots:
+                for top, dirs, files in os.walk(r):
+                    depth = os.path.relpath(top, r).count(os.sep)
+                    if depth >= 3:
+                        dirs[:] = []
+                    for fn in sorted(files):
+                        p = os.path.join(top, fn)
+                        if os.path.islink(p) or not os.path.isfile(p):
+                            continue
+                        count += 1
+                        if count > 2000:
+                            out.append("... more not shown\n")
+                            return "".join(out)
+                        rel = os.path.relpath(p, r).replace(os.sep, "/")
+                        out.append("%s:%s %d %s\n" % (kind, rel, os.path.getsize(p), p))
+        return "".join(out)
+
+    def cmd_rminst(self, words):
+        if len(words) != 1 or not NAME_RE.match(words[0]):
+            raise Refused("rminst NAME")
+        i = self.inst.get(words[0])
+        if i and i.running():
+            raise Refused("%s is running" % words[0])
+        folder = os.path.join(self.inst_dir, words[0])
+        if not os.path.isdir(folder) or os.path.islink(folder):
+            raise Refused("no folder for %s" % words[0])
+        shutil.rmtree(folder)
+        self.inst.pop(words[0], None)
+        return "removed %s" % words[0]
+
+
+# ------------------------------------------------------------- connection
+class Conn:
+    def __init__(self, m, s, peer):
+        self.m, self.s, self.peer = m, s, "%s:%d" % peer
+        self.buf = b""
+
+    def line(self):
+        """The next line, or None at the end. Refused if too long."""
+        while b"\n" not in self.buf:
+            if len(self.buf) > LINE_MAX:
+                raise Refused("line too long")
+            d = self.s.recv(65536)
+            if not d:
+                return None
+            self.buf += d
+        ln, self.buf = self.buf.split(b"\n", 1)
+        if len(ln) > LINE_MAX:
+            raise Refused("line too long")
+        return ln.rstrip(b"\r").decode("latin-1")
+
+    def send(self, text):
+        self.s.sendall(text.encode("utf-8", "replace") + b"\n")
+
+    def data(self, what, b):
+        if isinstance(b, str):
+            b = b.encode("utf-8", "replace")
+        self.s.sendall(("DATA %d %s\n" % (len(b), what)).encode() + b)
+
+    def run(self):
+        m = self.m
+        try:
+            self.s.settimeout(LOGIN_TIMEOUT)
+            tok = self.line()
+            if tok is None:
+                return
+            if not hmac.compare_digest(tok.encode("latin-1"), m.token.encode("latin-1")):
+                m.audit(self.peer, "(login)", "ERR wrong token")
+                self.send("ERR wrong token")
+                return
+            m.audit(self.peer, "(login)", "OK")
+            self.send("OK vslop_mgr")
+            self.s.settimeout(IDLE_TIMEOUT)
+            while True:
+                ln = self.line()
+                if ln is None:
+                    return
+                if not ln.strip():
+                    continue
+                try:
+                    kind, text = self.command(ln)
+                except Refused as e:
+                    kind, text = "ERR", str(e)
+                    self.send("ERR " + text)
+                except (OSError, ValueError, subprocess.SubprocessError) as e:
+                    kind, text = "ERR", "%s: %s" % (type(e).__name__, e)
+                    self.send("ERR " + text)
+                m.audit(self.peer, ln, "%s %s" % (kind, text if kind != "DATA" else ""))
+                if kind == "QUIT":
+                    self.send("OK bye")
+                    return
+        except Refused as e:
+            m.audit(self.peer, "(input)", "ERR %s; closed" % e)
+            try:
+                self.send("ERR %s; closing" % e)
+            except OSError:
+                pass
+        except (OSError, socket.timeout):
+            pass
+        finally:
+            self.s.close()
+            with m.lock:
+                m.clients -= 1
+
+    def command(self, ln):
+        """Runs one command, sends the reply; returns (kind, text) for the log."""
+        m = self.m
+        words = ln.split()
+        cmd, rest = words[0], words[1:]
+        if cmd == "help" and not rest:
+            self.data("text", __doc__[__doc__.index("Commands:"):__doc__.index("Rules start")])
+            return "DATA", ""
+        if cmd == "quit" and not rest:
+            return "QUIT", ""
+        if cmd == "upload":
+            return self.upload(rest)
+        if cmd == "start":
+            lx = shlex.shlex(ln[len("start"):], posix=True)
+            lx.whitespace_split, lx.escape, lx.commenters = True, "", ""
+            try:
+                args = list(lx)
+            except ValueError as e:
+                raise Refused("quoting: %s" % e)
+            with m.lock:
+                r = m.cmd_start(args)
+            self.send("OK " + r)
+            return "OK", r
+        if cmd in ("stop", "kill"):
+            with m.lock:
+                i = m._get(rest, "%s NAME" % cmd)
+                if cmd == "kill":
+                    r = m.cmd_kill(i)
+            if cmd == "stop":
+                r = m.cmd_stop(i)
+            self.send("OK " + r)
+            return "OK", r
+        if cmd in ("list", "builds", "files", "log") or cmd in ("rmbuild", "rminst"):
+            with m.lock:
+                if cmd == "list" and not rest:
+                    b = m.cmd_list()
+                elif cmd == "builds" and not rest:
+                    b = "".join("%s %d %s inuse %s\n" % (sha, size, time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(t)),
+                                                       ",".join(m.in_use(sha)) or "-")
+                                for t, sha, size in m.list_builds())
+                elif cmd == "files" and not rest:
+                    b = m.cmd_files()
+                elif cmd == "log":
+                    b = m.cmd_log(rest)
+                elif cmd == "rmbuild" and len(rest) == 1:
+                    sha = m.find_build(rest[0])
+                    if m.in_use(sha):
+                        raise Refused("in use by %s" % ",".join(m.in_use(sha)))
+                    shutil.rmtree(os.path.join(m.builds_dir, sha))
+                    self.send("OK removed %s" % sha)
+                    return "OK", "removed %s" % sha
+                elif cmd == "rminst":
+                    r = m.cmd_rminst(rest)
+                    self.send("OK " + r)
+                    return "OK", r
+                else:
+                    raise Refused("%s: wrong arguments (try help)" % cmd)
+            self.data("log" if cmd == "log" else "text", b)
+            return "DATA", ""
+        raise Refused("unknown command (try help)")
+
+    def upload(self, rest):
+        m = self.m
+        if len(rest) != 2 or not SHA_RE.match(rest[0].lower()) or not re.match(r"^[0-9]{1,10}$", rest[1]):
+            raise Refused("upload SHA256 SIZE")
+        sha, size = rest[0].lower(), int(rest[1])
+        if size < 64 or size > m.max_upload:
+            raise Refused("size must be 64 bytes to %d MB" % (m.max_upload >> 20))
+        with m.lock:
+            if os.path.exists(os.path.join(m.builds_dir, sha)):
+                self.send("OK exists %s" % sha)
+                return "OK", "exists"
+            if len(m.list_builds()) >= m.max_builds:
+                raise Refused("already %d builds (--max-builds); rmbuild one" % m.max_builds)
+        self.send("OK send %d" % size)
+        tmp = os.path.join(m.builds_dir, ".upload-%s" % secrets.token_hex(8))
+        h = hashlib.sha256()
+        head = b""
+        try:
+            with open(tmp, "wb") as f:
+                left = size
+                if self.buf:
+                    d, self.buf = self.buf[:left], self.buf[left:]
+                    f.write(d); h.update(d); head += d[:4096]; left -= len(d)
+                self.s.settimeout(60)
+                while left:
+                    d = self.s.recv(min(left, 1 << 20))
+                    if not d:
+                        raise OSError("connection closed during upload")
+                    f.write(d); h.update(d)
+                    if len(head) < 4096:
+                        head += d[:4096 - len(head)]
+                    left -= len(d)
+                self.s.settimeout(IDLE_TIMEOUT)
+            if h.hexdigest() != sha:
+                raise Refused("hash mismatch: got %s" % h.hexdigest())
+            if not is_executable(head, m.exe):
+                raise Refused("not %s" % ("a 64-bit Windows executable (PE, AMD64)" if m.exe.lower().endswith(".exe")
+                                          else "an executable (ELF or #!)"))
+            with m.lock:
+                d = os.path.join(m.builds_dir, sha)
+                if os.path.exists(d):
+                    self.send("OK exists %s" % sha)
+                    return "OK", "exists"
+                os.mkdir(d)
+                if not WINDOWS:
+                    os.chmod(tmp, 0o755)
+                os.replace(tmp, os.path.join(d, m.exe))
+            self.send("OK stored %s" % sha)
+            return "OK", "stored %s" % sha
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+
+
+def serve(m, ls):
+    while True:
+        s, peer = ls.accept()
+        with m.lock:
+            busy = m.clients >= MAX_CLIENTS
+            if not busy:
+                m.clients += 1
+        if busy:
+            try:
+                s.sendall(b"ERR busy: too many clients\n")
+            except OSError:
+                pass
+            s.close()
+            m.audit("%s:%d" % peer, "(connect)", "ERR busy")
+            continue
+        threading.Thread(target=Conn(m, s, peer).run, daemon=True).start()
+
+
+def main(argv=None):
+    if sys.version_info < (3, 8):
+        raise SystemExit("vslop_mgr: needs Python 3.8 or later (os.path.realpath must follow links)")
+    ap = argparse.ArgumentParser(description="vslop instance manager (see the top of this file)")
+    ap.add_argument("--dir", required=True)
+    ap.add_argument("--port", type=int, default=5599)
+    ap.add_argument("--listen", help="ADDR:PORT, other than 127.0.0.1 (warned)")
+    ap.add_argument("--token")
+    ap.add_argument("--token-file")
+    ap.add_argument("--images", action="append", default=[])
+    ap.add_argument("--disks", action="append", default=[])
+    ap.add_argument("--protect", action="append", default=[])
+    ap.add_argument("--max-instances", type=int, default=4)
+    ap.add_argument("--max-upload-mb", type=int, default=64)
+    ap.add_argument("--max-builds", type=int, default=32)
+    ap.add_argument("--exe", default="vslop.exe" if WINDOWS else "vslop")
+    a = ap.parse_args(argv)
+    if not re.match(r"^[A-Za-z0-9._-]{1,64}$", a.exe) or a.exe in (".", ".."):
+        ap.error("--exe: a plain file name")
+    host, port = "127.0.0.1", a.port
+    if a.listen:
+        host, _, p = a.listen.rpartition(":")
+        if not host or not p.isdigit():
+            ap.error("--listen ADDR:PORT")
+        port = int(p)
+        if host != "127.0.0.1":
+            print("vslop_mgr: WARNING: listening on %s: anyone who reaches it and has the token can run "
+                  "programs on this host" % host, file=sys.stderr, flush=True)
+    if a.token and a.token_file:
+        ap.error("--token or --token-file, not both")
+    if a.token_file:
+        with open(a.token_file, encoding="utf-8") as f:
+            a.token = f.readline().strip()
+    made = not a.token
+    if made:
+        a.token = secrets.token_hex(16)
+    if not TOKEN_RE.match(a.token) or len(a.token) < 16:
+        ap.error("the token must be 16 to 128 of A-Z a-z 0-9 . _ ~ + / = -")
+    m = Manager(a)
+    ls = socket.socket()
+    if not WINDOWS:
+        ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    else:   # no other program may take the port over
+        ls.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_EXCLUSIVEADDRUSE", -5), 1)
+    try:
+        ls.bind((host, port))
+    except OSError as e:
+        raise SystemExit("vslop_mgr: cannot listen on %s:%d: %s" % (host, port, e))
+    ls.listen(8)
+    m.audit("-", "(start)", "listening on %s:%d" % (host, ls.getsockname()[1]))
+    print("vslop_mgr: listening on %s:%d%s, folder %s" % (host, ls.getsockname()[1],
+          ", token " + a.token if made else "", m.dir), flush=True)
+    try:
+        serve(m, ls)
+    except KeyboardInterrupt:
+        with m.lock:
+            n = [i.name for i in m.inst.values() if i.running()]
+        print("vslop_mgr: ended; still running: %s" % (", ".join(n) or "none"), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

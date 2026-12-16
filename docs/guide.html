@@ -42,6 +42,8 @@
       <li><a href="#trouble">When something goes wrong</a></li>
       <li><a href="#control">Remote control</a></li>
       <li><a href="#serial">Serial port over TCP</a></li>
+      <li><a href="#nohost">Keeping a guest off the host</a></li>
+      <li><a href="#mgr">Test instances from a guest</a></li>
       <li><a href="#gdb">Debugger</a></li>
     </ol>
   </nav>
@@ -210,6 +212,7 @@ python vslop_ctl.py 127.0.0.1:5555 env stat</code></pre></li>
         <tr><th><code>regs</code>, <code>read GPA LEN</code></th><td>CPU 0's registers; hex dump of guest memory (up to 64 KB)</td></tr>
         <tr><th><code>stat</code>, <code>debug FLAGS</code></th><td>Where CPU 0 is; switch <code>VSLOP_DEBUG</code> traces on or off</td></tr>
         <tr><th><code>reset</code>, <code>quit</code></th><td>Reset the guest; close the connection (the guest keeps running)</td></tr>
+        <tr><th><code>poweroff</code></th><td>Switch the machine off at once; vslop exits</td></tr>
       </tbody>
     </table></div>
     <div class="note caution">
@@ -227,6 +230,57 @@ python vslop_ctl.py 127.0.0.1:5555 env stat</code></pre></li>
       client is connected; without one, the newest 64 KB are kept. For Windows' kernel debugger over serial
       (<code>bcdedit /debug on</code> and <code>bcdedit /dbgsettings serial debugport:1 baudrate:115200</code>
       in the guest), WinDbg needs a TCP-to-named-pipe bridge, which is not written yet.</p>
+
+    <h2 id="nohost">Keeping a guest off the host <span class="sub">untested with a real guest</span></h2>
+    <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -usb -net user,nohost -cdrom ubuntu-24.04.1-desktop-amd64.iso</code></pre>
+    <p>With <code>-net user,nohost</code> the guest has the internet and the LAN but not this host: connections to
+      10.0.2.2 (the host's 127.0.0.1), to 127.0.0.0/8 and to any address of the host's own (its LAN address too)
+      are refused (TCP gets a reset, UDP and ping are dropped). DNS through 10.0.2.3 still works. Use it for every
+      guest that must not reach control ports, <code>vslop_mgr.py</code> or other services on the host.</p>
+    <p>What it cannot stop: a way back to the host from outside it, such as a router that forwards a port to
+      the host. Services listening on 127.0.0.1 only (the control port, the manager) are not reachable that way.</p>
+
+    <h2 id="mgr">Test instances from a guest <span class="sub">not yet run on Windows</span></h2>
+    <p><code>tools\vslop_mgr.py</code> (Python 3.8+, nothing to install) runs on the host and starts and stops vslop
+      instances for a client inside one vslop guest, the long-lived development machine. From there an agent
+      uploads a new <code>vslop.exe</code>, starts test guests with it, drives them through their control ports
+      and stops them; the development machine itself keeps running.</p>
+    <ol>
+      <li>On the host, start the manager. It prints a token:
+        <pre><code>python tools\vslop_mgr.py --dir D:\vslop-mgr --port 5599 --images D:\iso --disks D:\vm-test `
+    --protect D:\vm\dev.vdi
+vslop_mgr: listening on 127.0.0.1:5599, token 5be1...07c2, folder D:\vslop-mgr</code></pre></li>
+      <li>Start the development machine with plain <code>-net user</code> (it must reach the manager):
+        <pre><code>.\vslop.exe -bios OVMF.fd -m 8192 -smp 4 -usb -net user -hda D:\vm\dev.vdi</code></pre></li>
+      <li>Inside it, through 10.0.2.2:
+        <pre><code>export VSLOP_MGR=10.0.2.2:5599 VSLOP_MGR_TOKEN=5be1...07c2
+python3 tools/vslop_mgrctl.py env env deploy build/vslop.exe w11 -- -bios images:OVMF.fd \
+    -m 8192 -smp 2 -usb -net user -hda disks:w11.vdi -tpm w11.tpm
+OK started w11 pid 4242 control 127.0.0.1:50123 token 9d0e...
+python3 tools/vslop_ctl.py 10.0.2.2:50123 9d0e... screen w11.png
+python3 tools/vslop_mgrctl.py env env stop w11</code></pre></li>
+    </ol>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Command</th><th>Does</th></tr></thead>
+      <tbody>
+        <tr><th><code>upload FILE</code></th><td>Store a build under its SHA256 (never overwritten; 64-bit PE files up to 64 MB)</td></tr>
+        <tr><th><code>start NAME BUILD -- ARGS</code></th><td>Start a stored build (<code>latest</code> or 8+ digits of its SHA256) in <code>DIR\instances\NAME</code>, output to <code>console.log</code> there</td></tr>
+        <tr><th><code>deploy FILE NAME -- ARGS</code></th><td>Upload and start, with <code>-control auto</code> added</td></tr>
+        <tr><th><code>stop NAME</code>, <code>kill NAME</code></th><td>Power off through the control port (then terminate, then kill); end at once</td></tr>
+        <tr><th><code>list</code>, <code>log NAME</code></th><td>Instances with their control ports and tokens; the end of one's console output</td></tr>
+        <tr><th><code>builds</code>, <code>rmbuild SHA</code>, <code>files</code>, <code>rminst NAME</code></th><td>Stored builds; remove an unused one; images in the allowed folders; delete a stopped instance's folder</td></tr>
+      </tbody>
+    </table></div>
+    <div class="note caution">
+      <span class="tag">Security</span>
+      <p>Whoever reaches the manager with its token can run vslop builds on this host: that is what it is for.
+        So only the development machine may reach the host. Every test instance gets <code>-net user,nohost</code>
+        (the manager adds it and refuses anything else), so it cannot reach the manager or any control port. The
+        manager also allows only vslop's own options, only files inside <code>--images</code> (read only),
+        <code>--disks</code> and the instance's folder (symlinks followed), nothing under <code>--protect</code>,
+        no disk another instance uses, and control and serial ports on 127.0.0.1 only. It listens on 127.0.0.1
+        only and logs every command to <code>DIR\audit.log</code>.</p>
+    </div>
 
     <h2 id="gdb">Debugger <span class="sub">being written</span></h2>
     <p>A GDB stub on the control port is being written: after the token, the <code>gdb</code> command will
