@@ -812,8 +812,16 @@ static void xhci_wr32(uint32_t off, uint32_t v)
             uint64_t ehb = x->erdp & 8;
             if (off == XHCI_RT + 0x38 && (v & 8)) ehb = 0;   /* EHB: write 1 to clear */
             x->erdp = (n & ~0xFull) | (n & 7) | ehb;
-            /* events the guest has not read yet: interrupt again */
-            if (!ehb && x->er_seg_size && (x->erdp & ~0xFull) != x->er_enq && off == XHCI_RT + 0x38) {
+            /* events the guest has not read yet: interrupt again. A 64-bit
+             * pointer comes as two writes, low half first (Linux): after the
+             * low one the high half is still the old one, so compare only
+             * the low 32 bits there, and the whole pointer after the high
+             * one. Comparing it all after the low write saw a ring above
+             * 4 GB as unread events, set Event Handler Busy for nothing, and
+             * no event interrupted again (owner's Ubuntu 22.04, 2026-12-17). */
+            int unread = off == XHCI_RT + 0x38 ? ((uint32_t)x->erdp & ~0xFu) != ((uint32_t)x->er_enq & ~0xFu)
+                                               : (x->erdp & ~0xFull) != x->er_enq;
+            if (!ehb && x->er_seg_size && unread) {
                 x->erdp |= 8; x->iman |= 1; xhci_irq_update();
             }
             return; }
