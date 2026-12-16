@@ -892,7 +892,12 @@ static DWORD WINAPI ap_thread(LPVOID arg)
         if (FAILED(hr)) die("WHvRunVirtualProcessor (CPU %u) failed: 0x%08lX", vp, (unsigned long)hr);
         if (ex.ExitReason == WHvRunVpExitReasonCanceled) continue;
         if (ex.ExitReason == WHvRunVpExitReasonX64Halt) { Sleep(1); continue; }   /* see WHP_VERIFY.md */
-        if (ex.ExitReason == WHvRunVpExitReasonUnrecoverableException) die("Guest triple fault on CPU %u", vp);
+        /* SECURITY.md SEC-009: reset, don't exit the process - see the KVM
+         * side (src/vslop_kvm.c) for the full reasoning. CPU 0's loop
+         * already resets on g_reset; this thread just stops touching its
+         * own (about to be destroyed) vCPU, same as it already does for
+         * a->stop/g_quit. */
+        if (ex.ExitReason == WHvRunVpExitReasonUnrecoverableException) { InterlockedExchange(&g_reset, 1); break; }
         if (!ap_lock(a)) break;
         WHV_EMULATOR_STATUS st;
         st.AsUINT32 = 0;
@@ -1129,8 +1134,12 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
                     (unsigned long long)ex.MemoryAccess.Gpa, (unsigned long long)ex.VpContext.Rip,
                     (unsigned)st.AsUINT32);
             break; }
+        /* SECURITY.md SEC-009: reset instead of exiting the process - a
+         * triple fault resets a real PC, and g_reset is already checked at
+         * the top of this same loop, so this is a same-thread, same-
+         * iteration reset request, not a new synchronization path. */
         case WHvRunVpExitReasonUnrecoverableException:
-            die("Guest triple fault at rip=0x%llX", (unsigned long long)ex.VpContext.Rip);
+            InterlockedExchange(&g_reset, 1);
             break;
         default: die("Unhandled exit reason 0x%X", (unsigned)ex.ExitReason);
         }

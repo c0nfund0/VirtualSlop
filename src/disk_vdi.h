@@ -52,6 +52,23 @@ static int vdi_open(Disk *d, const char *path)
     v->nalloc = vdi_rd32(h + 0x184);
     if (!v->bsize || (v->bsize & 511) || (v->extra & 511) || (uint64_t)v->nblocks * v->bsize < size)
         die("%s: damaged VDI header", path);
+    /* SECURITY.md SEC-012: nblocks/bsize/extra come straight from the header
+     * and feed 32-bit arithmetic downstream (the block map's read length
+     * just below, vdi_block_at()'s per-block stride) - reject anything that
+     * could make that arithmetic wrap instead of widening every site that
+     * uses it. VirtualBox's own default block size is 1 MiB; these caps are
+     * generously above any real image (a 16 M block, 64 MiB-block image is
+     * a petabyte-scale disk) while keeping every downstream computation far
+     * from 32-bit overflow. */
+    if (v->bsize > (64u << 20) || v->extra > (1u << 20) || v->nblocks > (16u << 20))
+        die("%s: VDI block size or count exceeds a sane limit", path);
+    {
+        uint64_t fsize = host_size(d->h);
+        if (v->off_map + (uint64_t)v->nblocks * 4 > fsize)
+            die("%s: VDI block map runs past the end of the file", path);
+        if (v->off_data + (uint64_t)v->nalloc * ((uint64_t)v->bsize + v->extra) > fsize)
+            die("%s: VDI data area runs past the end of the file", path);
+    }
     v->map = (uint32_t *)malloc((size_t)v->nblocks * 4 + 4);
     if (!v->map || !host_pread(d->h, v->off_map, v->map, v->nblocks * 4)) die("%s: cannot read the VDI block map", path);
     for (uint32_t i = 0; i < v->nblocks; i++)
@@ -63,7 +80,10 @@ static int vdi_open(Disk *d, const char *path)
 
 static uint64_t vdi_block_at(const Vdi *v, uint32_t idx)
 {
-    return v->off_data + (uint64_t)idx * (v->bsize + v->extra) + v->extra;
+    /* (uint64_t) first: SEC-012's header-time caps make bsize+extra safe in
+     * 32 bits today, but compute this in 64 bits anyway rather than rely on
+     * the caps never changing. */
+    return v->off_data + (uint64_t)idx * ((uint64_t)v->bsize + v->extra) + v->extra;
 }
 
 /* Bytes [off, off+n) of the virtual disk. */
