@@ -87,7 +87,12 @@ test: all
 	./tests/test_usb.sh
 	./tests/test_tpm.sh
 
+# libFuzzer targets for the device models (needs clang; not part of `test`).
+# Run them with tests/fuzz/run.sh; see SECURITY.md.
+fuzz:
+	./tests/fuzz/build.sh
+
 clean:
 	rm -rf $(B)
 
-.PHONY: all windows test clean tpm-check
+.PHONY: all windows test clean tpm-check fuzz
