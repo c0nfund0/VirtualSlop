@@ -21,10 +21,10 @@
  * lengths are bounded, numbers are parsed strictly, guest memory is read
  * only through guest_mem.h.
  *
- * Room for a GDB remote stub (not written yet): the "gdb" command is
- * reserved to switch an authenticated connection to GDB's remote protocol,
- * so the stub inherits the token check; gdb's `target remote | COMMAND`
- * would reach it through tools/vslop_ctl.py.
+ * GDB: the "gdb" command stops the machine and switches an authenticated
+ * connection to GDB's remote protocol (src/gdbstub.h, included at the end
+ * of this file), so the stub inherits the token check; tools/vslop_ctl.py
+ * gdb-proxy relays a plain local port for stock gdb.
  *
  * Threads. The server runs on its own thread. Commands that only feed input
  * (keys, mouse) or read device state take the device lock like any host
@@ -63,6 +63,23 @@ typedef struct {
     uint16_t sel[6];                 /* cs ss ds es fs gs */
     uint64_t base[6];
 } CtlRegs;
+
+/* For the GDB stub (gdbstub.h): one CPU's registers, as a debugger sees them */
+typedef struct {
+    uint64_t gpr[16];                /* as CtlRegs: rax rcx rdx rbx rsp rbp rsi rdi r8-r15 */
+    uint64_t rip, rflags;
+    uint16_t sel[6];                 /* cs ss ds es fs gs */
+    uint64_t base[6];
+    uint64_t k_gs_base, cr0, cr2, cr3, cr4, cr8, efer;
+    int bits;                        /* code size now: 16, 32 or 64 */
+} GdbRegs;
+/* ... and the debug set-up a CPU is to run with (all zero: none) */
+typedef struct {
+    int sw;                          /* software breakpoints exist: intercept #BP */
+    int step;                        /* single-step this CPU */
+    int steps_any;                   /* some CPU steps (WHP: #DB interception is per machine) */
+    uint64_t dr[4], dr7;             /* hardware breakpoints; dr7 0 = none */
+} GdbDebug;
 
 /* ------------------------------------------------- platform contract
  * Sockets for the listening ports (this one and serial_tcp.h), blocking: */
@@ -188,6 +205,13 @@ static CtlRegs ctl_req_regs;
 static CtlOut *ctl_req_out;
 static volatile int ctl_paused;                 /* written under LOCK(), read anywhere */
 static volatile atom_t ctl_parked[64];          /* CPU i is waiting in a ctl_*_point() */
+static volatile atom_t gdb_hold;                /* the debugger stopped the machine */
+static volatile atom_t gdb_released[64];        /* ... but lets CPU i run (one step) */
+/* gdbstub.h's side of the stopping point */
+static void gdb_park_enter(int cpu);
+static void gdb_park_leave(int cpu);
+static void gdb_sync(int cpu);
+static int  gdb_parked_ready(int cpu);
 
 /* CPU 0, lock held: answer a waiting request. */
 static void ctl_service(void)
@@ -202,30 +226,53 @@ static void ctl_service(void)
     }
     ctl_req_done = 1;
 }
+static int ctl_held(int cpu) { return (ctl_paused || gdb_hold) && !gdb_released[cpu]; }
+/* One look at the stopping point for CPU `cpu`, on its own thread: park
+ * (saving its registers for the debugger first), stay, or leave (writing
+ * back what the debugger changed). 1 = stays parked. `go`: leave now
+ * (quitting, or the CPU is being taken down).
+ * Whoever stops the machine sets the hold and then reads ctl_parked; a CPU
+ * clears ctl_parked and then reads the hold again before it really leaves.
+ * Both are full barriers (ATOM_XCHG), so once every CPU reads as parked,
+ * none can slip into the guest. */
+static int ctl_park_step(int cpu, int go)
+{
+    if (!ctl_parked[cpu]) {
+        if (go || !ctl_held(cpu)) return 0;
+        gdb_park_enter(cpu);
+        ATOM_XCHG(&ctl_parked[cpu], 1);
+        return 1;
+    }
+    if (!go && ctl_held(cpu)) {
+        if (!gdb_parked_ready(cpu)) gdb_park_enter(cpu);   /* a debugger came while paused */
+        return 1;
+    }
+    ATOM_XCHG(&ctl_parked[cpu], 0);
+    if (!go && ctl_held(cpu)) { ATOM_XCHG(&ctl_parked[cpu], 1); return 1; }
+    gdb_park_leave(cpu);
+    return 0;
+}
 /* CPU 0's loop, lock held, before each guest entry. While paused, stay here
  * (lock released between looks), answering requests; `idle` is the
  * platform's own housekeeping meanwhile (or NULL). */
 static void ctl_cpu0_point(void (*idle)(void))
 {
     ctl_service();
-    if (!ctl_paused) return;
-    ATOM_XCHG(&ctl_parked[0], 1);
-    while (ctl_paused && !g_quit) {
+    while (ctl_park_step(0, g_quit != 0)) {
         if (idle) idle();
         UNLOCK();
         host_sleep_ms(2);
         LOCK();
         ctl_service();
     }
-    ATOM_XCHG(&ctl_parked[0], 0);
+    gdb_sync(0);
 }
 /* Another CPU's loop, lock NOT held, before each guest entry. */
 MAYBE_UNUSED static void ctl_ap_point(int cpu, volatile atom_t *stop)
 {
-    if (!ctl_paused || cpu < 1 || cpu >= 64) return;
-    ATOM_XCHG(&ctl_parked[cpu], 1);
-    while (ctl_paused && !*stop && !g_quit) host_sleep_ms(2);
-    ATOM_XCHG(&ctl_parked[cpu], 0);
+    if (cpu < 1 || cpu >= 64) return;
+    while (ctl_park_step(cpu, *stop || g_quit)) host_sleep_ms(2);
+    gdb_sync(cpu);
 }
 /* Server thread, lock NOT held: have CPU 0 run a request. 1 = answered. */
 static int ctl_cpu0_call(int req, CtlOut *o)
@@ -370,7 +417,12 @@ typedef struct CtlConn {
     intptr_t sock;
     int mx, my;                      /* PS/2 pointer: where the last "mouse" put it */
     uint8_t mods;                    /* modifiers "key" holds down: 1 shift, 2 ctrl, 4 alt */
+    int gdb;                         /* speaking GDB's remote protocol (gdbstub.h) */
 } CtlConn;
+static void gdb_attach(CtlConn *c);
+static void gdb_feed(CtlConn *c, const uint8_t *p, size_t n);
+static void gdb_poll(CtlConn *c);
+static void gdb_detach(void);
 
 static void ctl_reply(CtlConn *c, const char *fmt, ...) CTL_PRINTF(2, 3);
 static void ctl_reply(CtlConn *c, const char *fmt, ...)
@@ -410,6 +462,8 @@ static const char CTL_HELP[] =
     "  read GPA LEN           hex dump of guest-physical memory (GPA hex, LEN <= 65536)\n"
     "  stat                   where CPU 0 is and what it has been doing (as VSLOP_DEBUG=stat)\n"
     "  debug [FLAGS|off]      show or set VSLOP_DEBUG traces (stat,intr,keys,xhci,ahci) on vslop's console\n"
+    "  gdb                    stop the machine; this connection then speaks GDB's remote protocol\n"
+    "                         (for stock gdb: tools/vslop_ctl.py ... gdb-proxy PORT)\n"
     "  quit                   close this connection (the machine runs on)\n";
 
 static void ctl_cmd_text(CtlConn *c)
@@ -706,10 +760,11 @@ static void ctl_command(CtlConn *c, const char *line)
     else if (ctl_is(w, n, "read")) ctl_cmd_read(c, p);
     else if (ctl_is(w, n, "stat") && noarg) ctl_cmd_stat(c);
     else if (ctl_is(w, n, "debug")) ctl_cmd_debug(c, p);
-    else if (ctl_is(w, n, "gdb")) ctl_reply(c, "ERR gdb: no GDB stub in this build yet");
+    else if (ctl_is(w, n, "gdb") && noarg) gdb_attach(c);
     else if (ctl_is(w, n, "quit") && noarg) { ctl_reply(c, "OK bye"); c->closing = 1; }
     else if (ctl_is(w, n, "help") || ctl_is(w, n, "text") || ctl_is(w, n, "reset") || ctl_is(w, n, "pause") ||
-             ctl_is(w, n, "resume") || ctl_is(w, n, "regs") || ctl_is(w, n, "stat") || ctl_is(w, n, "quit"))
+             ctl_is(w, n, "resume") || ctl_is(w, n, "regs") || ctl_is(w, n, "stat") || ctl_is(w, n, "quit") ||
+             ctl_is(w, n, "gdb"))
         ctl_reply(c, "ERR %.*s takes no arguments", (int)n, w);
     else ctl_reply(c, "ERR unknown command (try help)");
 }
@@ -734,6 +789,7 @@ static void ctl_conn_init(CtlConn *c, int (*send)(CtlConn *, const void *, size_
 static int ctl_feed(CtlConn *c, const uint8_t *p, size_t n)
 {
     for (size_t i = 0; i < n && !c->closing; i++) {
+        if (c->gdb) { gdb_feed(c, p + i, n - i); break; }   /* the rest is RSP */
         uint8_t b = p[i];
         size_t lim = c->authed ? CTL_LINE_MAX : CTL_TOKEN_MAX + 2;
         if (b != '\n') {
@@ -777,14 +833,17 @@ static void ctl_server(void *arg)
         uint64_t t0 = host_ns();
         for (;;) {
             uint8_t b[4096];
-            int k = host_recv_wait(s, b, (int)sizeof b, 1000);
+            int k = host_recv_wait(s, b, (int)sizeof b, conn.gdb ? 10 : 1000);
             if (k == 0) break;
             if (k < 0) {
                 if (!conn.authed && host_ns() - t0 > 10000000000ULL) break;   /* no token within 10 s */
+                if (conn.gdb) gdb_poll(&conn);        /* the guest stopped: tell gdb */
                 continue;
             }
             if (!ctl_feed(&conn, b, (size_t)k)) break;
         }
+        if (conn.gdb) gdb_detach();                  /* gone without D: the guest runs on */
+        conn.gdb = 0;
         host_sock_close(s);
     }
 }
@@ -802,3 +861,5 @@ static void ctl_start(void)
         fprintf(stderr, "control: WARNING: not a loopback address; anyone who reaches it and has the token controls this machine\n");
     if (!host_thread(ctl_server, NULL)) die("-control: cannot start its thread");
 }
+
+#include "gdbstub.h"

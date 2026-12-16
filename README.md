@@ -157,7 +157,7 @@ address reaches the host's 127.0.0.1. Commands (`help` lists them): `screen`
 `mouse X Y [BUTTONS [WHEEL]]` (pixels; the USB tablet with `-usb`), `reset`,
 `pause`, `resume`, `regs` (CPU 0), `read GPA LEN` (hex dump of guest
 memory), `stat`, `debug FLAGS` (switch `VSLOP_DEBUG` traces on and off while
-running), `quit`. Replies are `OK ...`, `ERR ...`, or `DATA n` followed by n
+running), `gdb` (see below), `quit`. Replies are `OK ...`, `ERR ...`, or `DATA n` followed by n
 bytes, so `nc` works too. Pass `env` instead of the token to read it from
 `$VSLOP_TOKEN`.
 
@@ -181,8 +181,48 @@ serial debugport:1 baudrate:115200` in the guest), connect WinDbg through a
 TCP-to-named-pipe bridge; for a Linux guest, `console=ttyS0` and `nc
 127.0.0.1 5556`.
 
-A GDB stub on the control port is planned (the `gdb` command is reserved
-for it); it is not written yet.
+### Debugging the guest with gdb
+
+The control port has a GDB stub. Stock gdb cannot send the token, so
+`vslop_ctl.py` relays a plain local port to it:
+
+    vslop -kernel bzImage -initrd initrd.gz -smp 2 -control 5555,token=SECRET123
+    python3 tools/vslop_ctl.py 127.0.0.1:5555 SECRET123 gdb-proxy 1234
+    gdb vmlinux -ex 'target remote :1234'
+
+(`target remote | python3 tools/vslop_ctl.py 127.0.0.1:5555 SECRET123
+gdb-stdio` works too, without the extra port.) When gdb connects, every
+virtual CPU stops; each is a gdb thread (`info threads`, `thread 2`). Then:
+registers (`info registers`, also `$cr0`, `$cr3`, `$cr4`, `$efer`,
+`$fs_base`, `$gs_base`), memory (`x`, `set *(int *)ADDR = 1`), `break`
+(an INT3 written into guest memory), `hbreak`, `watch` and `awatch` (the
+four debug registers; no `rwatch`, x86 has no read-only watchpoint),
+`continue`, `stepi` (only the selected CPU moves), Ctrl-C, `detach` or
+quitting gdb (breakpoints removed, the guest runs on; it is never killed).
+
+Notes:
+- Addresses are linear: gdb's `$pc` is RIP without the CS base, and memory
+  addresses go through the selected CPU's page tables (none, 32-bit, PAE,
+  4- or 5-level). `monitor phys` makes them guest-physical, `monitor virt`
+  turns that off, `monitor v2p ADDR` translates one. A software breakpoint
+  sits at the physical page its address mapped to when it was set, so in a
+  user process it stops in that process only.
+- The register layout is always x86-64's. For real-mode or 32-bit code use
+  `set architecture i8086` / `i386` to disassemble, and `hbreak` or linear
+  addresses (`break *0x7c00`).
+- x87/SSE registers read as zero. Writable: the general registers, RIP and
+  EFLAGS.
+- A guest reset (F11, `reset`) clears memory and with it the software
+  breakpoints; continue once more for gdb to put them back.
+- While gdb has software breakpoints set, every INT3 the guest executes
+  exits to vslop; the guest's own are handed back to it. The same holds for
+  single steps and debug exceptions. The guest's own debug registers are
+  replaced while gdb uses hardware breakpoints.
+- For the Windows kernel, WinDbg over `-serial tcp:` (above) understands
+  Windows and its symbols far better; the stub is for firmware, boot loaders,
+  Linux and anything without a debugger of its own.
+- Never run on KVM or WHP yet (see AGENTS.md): only against a simulated
+  machine, with stock gdb.
 
 ## How it performs
 

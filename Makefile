@@ -90,6 +90,7 @@ test: all
 	./tests/test_tpm.sh
 	./tests/test_control.sh
 	./tests/test_control_net.sh
+	./tests/test_gdb.sh
 
 # libFuzzer targets for the device models (needs clang; not part of `test`).
 # Run them with tests/fuzz/run.sh; see SECURITY.md.

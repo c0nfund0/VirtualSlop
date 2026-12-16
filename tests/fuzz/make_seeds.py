@@ -565,11 +565,43 @@ def seeds_control():
     }
 
 
+def seeds_gdb():
+    """The GDB stub (fuzz_gdb.c): u8 flags, then RSP from a logged-in client.
+    flags: bits 0-1 paging (none, 32, PAE, 4-level; tables at 0x10000), 2 two
+    CPUs, 3 RIP past INT3, 4 no capabilities, 5 5-level, 6-7 chunk size."""
+    def pk(body):
+        return b"$" + body + b"#%02x" % (sum(body) & 255)
+
+    def rcmd(t):
+        return pk(b"qRcmd," + t.hex().encode())
+    q8 = lambda v: v.to_bytes(8, "little").hex().encode()
+    # 4-level tables at 0x10000: va 0 -> 0x7000 (identity-ish for low memory)
+    tables = (pk(b"M10000,8:" + q8(0x11003)) + pk(b"M11000,8:" + q8(0x12003)) +
+              pk(b"M12000,8:" + q8(0x13003)) + pk(b"M13038,8:" + q8(0x7003)))
+    session = (pk(b"qSupported:multiprocess+;swbreak+;hwbreak+") + pk(b"vMustReplyEmpty") +
+               pk(b"QStartNoAckMode") + pk(b"qXfer:features:read:target.xml:0,ffb") + pk(b"?") +
+               pk(b"qfThreadInfo") + pk(b"qsThreadInfo") + pk(b"qAttached") + pk(b"Hg0") + pk(b"g") +
+               pk(b"m7c00,40") + pk(b"Z0,7c20,1") + pk(b"Z1,7c30,1") + pk(b"Z2,8000,4") + pk(b"Z4,8008,8") +
+               pk(b"c") + pk(b"g") + b"\x03" + pk(b"vCont;s:1;c") + pk(b"p10") + pk(b"P0=0102030405060708") +
+               pk(b"z0,7c20,1") + pk(b"D"))
+    regs = pk(b"g") + pk(b"G" + b"00" * 608) + pk(b"G" + b"11" * 607) + pk(b"p41") + pk(b"P11=00020000")
+    return {
+        "session-real": bytes([0x04]) + session,
+        "session-4level": bytes([0x07]) + rcmd(b"phys") + tables + rcmd(b"virt") + rcmd(b"v2p 7c00") + session,
+        "session-5level-bytewise": bytes([0x67]) + session,
+        "pae-after": bytes([0x8A]) + session,
+        "regs": bytes([0x00]) + regs,
+        "nocaps": bytes([0x10]) + pk(b"Z0,7c20,1") + pk(b"s") + pk(b"c") + b"\x03",
+        "garbage": bytes([0x00]) + b"$m7c00,4#00$#$$$}}#zz-+-" + pk(b"m" + b"f" * 20 + b",1") + b"$" + b"x" * 17000 + b"#00",
+        "bp-table": bytes([0x01]) + b"".join(pk(b"Z0,%x,1" % (0x7c00 + i)) for i in range(260)) + pk(b"c") + pk(b"k"),
+    }
+
+
 def main():
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "corpus")
     sets = dict(legacy=seeds_legacy, ide=seeds_ide, ahci=seeds_ahci, e1000e=seeds_e1000e, net=seeds_net,
                 xhci=seeds_xhci, fwcfg=seeds_fwcfg, tpm=seeds_tpm, bios=seeds_bios, vdi=seeds_vdi,
-                control=seeds_control)
+                control=seeds_control, gdb=seeds_gdb)
     if sys.argv[1:] == ["repro"]:
         d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "repro")
         os.makedirs(d, exist_ok=True)

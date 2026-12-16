@@ -149,8 +149,13 @@ static void test_lines(void)
     CHECK(data_body(r, NULL), "line of exactly %d bytes", CTL_LINE_MAX);
     r = feed("he\0lp\n", 6);
     CHECK(starts(r, "ERR NUL"), "NUL in a line: %s", r);
-    r = cmd("gdb");
-    CHECK(starts(r, "ERR gdb"), "gdb reserved");
+    r = cmd("gdb x");
+    CHECK(starts(r, "ERR gdb takes no arguments"), "gdb with an argument: %s", r);
+    r = cmd("gdb");                                 /* tests/test_gdb.c tests the rest */
+    CHECK(starts(r, "OK gdb") && conn.gdb && gdb_hold, "gdb: %s", r);
+    r = feed("$D#44", 5);
+    CHECK(!conn_open && !strcmp(r, "+$OK#9a") && !gdb_hold && !gdb.on, "gdb detach: %s", r);
+    login();
     /* a client that stops reading: the session closes */
     stub_send_fails = 1;
     r = cmd("help");

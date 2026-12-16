@@ -409,6 +409,7 @@ static void cpuid_set(int fd, int id)
  * guest's INIT/startup IPIs, as on real hardware. */
 typedef struct { int fd; struct kvm_run *run; pthread_t th; volatile atom_t stop; } ApCpu;
 static ApCpu aps[64];
+static void kvm_debug_exit(int fd, int cpu, const struct kvm_run *k);   /* GDB stub, below */
 static __thread struct kvm_run *volatile my_run;   /* this thread's vCPU, for the signal handler */
 
 /* Take the lock, unless told to stop while waiting (vm_destroy holds it). */
@@ -469,6 +470,7 @@ static void *ap_main(void *arg)
             else { v = mmio_read(k->mmio.phys_addr, n); memcpy(k->mmio.data, &v, (size_t)n); }
             break; }
         case KVM_EXIT_IOAPIC_EOI: ioapic_eoi(k->eoi.vector); break;
+        case KVM_EXIT_DEBUG: kvm_debug_exit(a->fd, (int)(a - aps), k); break;
         default: die("Unhandled KVM exit reason %u on CPU %d", k->exit_reason, (int)(a - aps));
         }
         UNLOCK();
@@ -622,6 +624,7 @@ static void vm_create(void)
         KCHECK(kioctl(vcpu_fd, KVM_SET_SREGS, &k_sregs), "KVM_SET_SREGS");
     }
     flags_stale = 1;
+    gdb_vm_created();   /* new CPUs: no debug set-up yet */
     for (int i = 1; i < g_ncpu; i++) ap_start(i);
 }
 static void vm_destroy(void)
@@ -733,6 +736,90 @@ static void ctl_plat_kick(int all)
         if (all) for (int i = 1; i < g_ncpu; i++) pthread_kill(aps[i].th, SIGUSR1);
     }
     UNLOCK();
+}
+
+/* ------------------------------------------------- GDB stub (gdbstub.h)
+ * Called on the CPU's own thread (vCPU ioctls belong there). */
+static int gdb_fd(int cpu) { return cpu == 0 ? vcpu_fd : cpu > 0 && cpu < g_ncpu ? aps[cpu].fd : -1; }
+static int gdb_plat_get(int cpu, GdbRegs *r)
+{
+    int fd = gdb_fd(cpu);
+    struct kvm_regs g;
+    struct kvm_sregs sr;
+    if (fd < 0 || kioctl(fd, KVM_GET_REGS, &g) < 0 || kioctl(fd, KVM_GET_SREGS, &sr) < 0) return 0;
+    const uint64_t q[16] = { g.rax, g.rcx, g.rdx, g.rbx, g.rsp, g.rbp, g.rsi, g.rdi,
+                             g.r8, g.r9, g.r10, g.r11, g.r12, g.r13, g.r14, g.r15 };
+    memcpy(r->gpr, q, sizeof q);
+    r->rip = g.rip; r->rflags = g.rflags;
+    r->cr0 = sr.cr0; r->cr2 = sr.cr2; r->cr3 = sr.cr3; r->cr4 = sr.cr4; r->cr8 = sr.cr8; r->efer = sr.efer;
+    const struct kvm_segment *sg[6] = { &sr.cs, &sr.ss, &sr.ds, &sr.es, &sr.fs, &sr.gs };
+    for (int i = 0; i < 6; i++) { r->sel[i] = sg[i]->selector; r->base[i] = sg[i]->base; }
+    r->bits = (sr.efer & 0x400) && sr.cs.l ? 64 : sr.cs.db ? 32 : 16;
+    struct { struct kvm_msrs h; struct kvm_msr_entry e; } m;
+    memset(&m, 0, sizeof m);
+    m.h.nmsrs = 1; m.e.index = 0xC0000102u;   /* KERNEL_GS_BASE */
+    if (kioctl(fd, KVM_GET_MSRS, &m) == 1) r->k_gs_base = m.e.data;
+    return 1;
+}
+static int gdb_plat_set(int cpu, const GdbRegs *r)
+{
+    int fd = gdb_fd(cpu);
+    struct kvm_regs g;
+    if (fd < 0 || kioctl(fd, KVM_GET_REGS, &g) < 0) return 0;
+    g.rax = r->gpr[0]; g.rcx = r->gpr[1]; g.rdx = r->gpr[2]; g.rbx = r->gpr[3];
+    g.rsp = r->gpr[4]; g.rbp = r->gpr[5]; g.rsi = r->gpr[6]; g.rdi = r->gpr[7];
+    g.r8 = r->gpr[8]; g.r9 = r->gpr[9]; g.r10 = r->gpr[10]; g.r11 = r->gpr[11];
+    g.r12 = r->gpr[12]; g.r13 = r->gpr[13]; g.r14 = r->gpr[14]; g.r15 = r->gpr[15];
+    g.rip = r->rip; g.rflags = r->rflags | 2;
+    if (kioctl(fd, KVM_SET_REGS, &g) < 0) return 0;
+    if (cpu == 0) flags_stale = 1;
+    return 1;
+}
+/* KVM_SET_GUEST_DEBUG: KVM sets TF for a step and loads our debug
+ * registers itself, and gives #BP/#DB to us as KVM_EXIT_DEBUG. */
+static void gdb_plat_debug(int cpu, const GdbDebug *d)
+{
+    int fd = gdb_fd(cpu);
+    if (fd < 0) return;
+    struct kvm_guest_debug g;
+    memset(&g, 0, sizeof g);
+    if (d->sw || d->step || d->dr7) {
+        g.control = KVM_GUESTDBG_ENABLE | (d->sw ? KVM_GUESTDBG_USE_SW_BP : 0) |
+                    (d->step ? KVM_GUESTDBG_SINGLESTEP : 0) | (d->dr7 ? KVM_GUESTDBG_USE_HW_BP : 0);
+        for (int i = 0; i < 4; i++) g.arch.debugreg[i] = d->dr[i];
+        g.arch.debugreg[7] = d->dr7;
+    }
+    static int told;
+    if (kioctl(fd, KVM_SET_GUEST_DEBUG, &g) < 0 && !told++)
+        fprintf(stderr, "vslop: gdb: KVM_SET_GUEST_DEBUG failed: %s\n", strerror(errno));
+}
+static int gdb_plat_caps(void)
+{
+    static int caps = -1;
+    if (caps < 0) caps = kvm_fd >= 0 && kioctl(kvm_fd, KVM_CHECK_EXTENSION, (void *)(uintptr_t)KVM_CAP_SET_GUEST_DEBUG) > 0 ? 7 : 0;
+    return caps;
+}
+/* KVM_EXIT_DEBUG on CPU `cpu`, lock held. Not the debugger's: give the
+ * exception back to the guest, as QEMU does (KVM re-delivers an injected
+ * #BP as the software exception it was, RIP past the INT3). */
+static void kvm_debug_exit(int fd, int cpu, const struct kvm_run *k)
+{
+    int at;
+    uint32_t ex = k->debug.arch.exception;
+    if (gdb_exit(cpu, (int)ex, k->debug.arch.dr6, &at)) return;
+    if (ex != 1 && ex != 3) return;
+    struct kvm_vcpu_events ev;
+    memset(&ev, 0, sizeof ev);
+    if (kioctl(fd, KVM_GET_VCPU_EVENTS, &ev) < 0) return;
+    ev.exception.injected = 1;
+    ev.exception.nr = (uint8_t)ex;
+    ev.exception.has_error_code = 0;
+    ev.exception.pending = 0;
+    if (ex == 1) {
+        struct kvm_debugregs dr;
+        if (kioctl(fd, KVM_GET_DEBUGREGS, &dr) == 0) { dr.dr6 = k->debug.arch.dr6; kioctl(fd, KVM_SET_DEBUGREGS, &dr); }
+    }
+    kioctl(fd, KVM_SET_VCPU_EVENTS, &ev);
 }
 
 static void cpu_enter_pm32(uint32_t eip, uint32_t esi, uint32_t gdt_base, uint16_t gdt_limit)
@@ -1343,6 +1430,7 @@ int main(int argc, char **argv)
             break;
         case KVM_EXIT_IRQ_WINDOW_OPEN: case KVM_EXIT_INTR: break;
         case KVM_EXIT_IOAPIC_EOI: ioapic_eoi(k->eoi.vector); break;
+        case KVM_EXIT_DEBUG: kvm_debug_exit(vcpu_fd, 0, k); break;
         case KVM_EXIT_MMIO: {   /* KVM has decoded the instruction; data is little-endian */
             int n = (int)k->mmio.len;
             uint64_t v = 0;

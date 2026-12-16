@@ -56,7 +56,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n)
     stub_cpu0_answers = !((f >> 2) & 1);
     g_ncpu = (f & 8) ? 2 : 1;
     ctl_paused = 0;
+    gdb_hold = 0;
     memset((void *)ctl_parked, 0, sizeof ctl_parked);
+    memset((void *)gdb_released, 0, sizeof gdb_released);
     kq_r = kq_w = 0;
     stub_kbd_n = 0;
     acc_dx = acc_dy = m_btn = 0;
@@ -79,6 +81,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n)
         stub_out_n = 0;
         if (!ctl_feed(&c, d + at, k)) break;
     }
+    if (c.gdb) gdb_detach();                       /* "gdb": the rest was RSP (fuzz_gdb.c goes deeper) */
     stub_out_n = 0;
     return 0;
 }
