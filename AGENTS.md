@@ -81,7 +81,8 @@ Run on Windows + WHP (owner-run, 2026-12-15/16):
   web pages, ping to internet hosts. The Linux `.vdi` disk of a VirtualBox VM
   boots unchanged. FreeDOS and GRUB on the built-in BIOS take keys with the
   APIC on. Seven Windows-only bugs were fixed on the way (docs/WHP_VERIFY.md
-  item 5); `VSLOP_DEBUG=intr` and `VSLOP_DEBUG=xhci` trace interrupts and USB.
+  item 5); `VSLOP_DEBUG=intr` and `VSLOP_DEBUG=xhci` trace interrupts and USB;
+  `VSLOP_DEBUG=keys` logs where each key went and USB suspends, for long runs.
   Window keys: F11 reset, F12 release mouse, Ctrl+Shift+V types the clipboard.
 - Windows 11 23H2 installer ISO (`-bios OVMF.fd -m 8192 -smp 2 -usb -net user
   -tpm FILE`, 2026-12-16): setup starts, mouse and keyboard work, and its

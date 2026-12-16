@@ -112,7 +112,7 @@ static int trb_type(const Trb *t) { return (t->ctrl >> 10) & 0x3F; }
  * (the first few thousand lines, unbuffered) */
 static int xhci_dbg(void)
 {
-    static int on = -1, left = 3000;
+    static int on = -1, left = 3000;   /* VSLOP_DEBUG=keys for long runs */
     if (on < 0) {
         const char *e = getenv("VSLOP_DEBUG");
         on = e && strstr(e, "xhci");
@@ -233,6 +233,31 @@ static void xhci_port_init(int p)
     x->portsc[p] = v;
 }
 
+/* VSLOP_DEBUG=keys: one line per key and per USB port suspend/resume or
+ * endpoint command, small enough to run for hours (the xhci trace is used up
+ * in seconds). For "the keyboard stopped working" cases. */
+static int keys_dbg(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("VSLOP_DEBUG"); on = e && strstr(e, "keys"); }
+    return on;
+}
+static int ep_state(int slot, int dci);
+/* Where a USB device stands: port link state and its endpoints' states. */
+MAYBE_UNUSED static void xhci_dev_state(const UsbDev *d, char *o, size_t n)
+{
+    int k = snprintf(o, n, "usbcmd %X", (unsigned)xhci.usbcmd);
+    for (int p = 0; p < XHCI_PORTS; p++)
+        if (xhci.port_dev[p] == d && k > 0 && (size_t)k < n)
+            k += snprintf(o + k, n - (size_t)k, " port %d pls %u ped %u", p + 1,
+                          (unsigned)((xhci.portsc[p] >> 5) & 0xF), (unsigned)((xhci.portsc[p] >> 1) & 1));
+    for (int sl = 1; sl <= XHCI_SLOTS; sl++) {
+        if (!xhci.slot_on[sl] || xhci.slot_dev[sl] != d) continue;
+        if (k > 0 && (size_t)k < n) k += snprintf(o + k, n - (size_t)k, " slot %d config %d ep", sl, (int)d->config);
+        for (int dci = 3; dci < 32 && k > 0 && (size_t)k < n; dci += 2)
+            if (ep_state(sl, dci)) k += snprintf(o + k, n - (size_t)k, " %d:%d", dci, ep_state(sl, dci));
+    }
+}
 static void xhci_port_write(int p, uint32_t v)
 {
     Xhci *x = &xhci;
@@ -245,6 +270,8 @@ static void xhci_port_write(int p, uint32_t v)
         uint32_t cur = (s >> 5) & 0xF;
         s = (s & ~(0xFu << 5)) | pls << 5;
         if (pls == 0 && cur == 3) s |= 1u << 22;   /* resumed to U0: PLC */
+        if (keys_dbg()) fprintf(stderr, "keys: port %d link state %u -> %u%s\n", p + 1, (unsigned)cur, (unsigned)pls,
+                                pls == 3 ? " (suspended)" : "");
     }
     int changed = 0;
     if (((v & 0x10) || (v & 0x80000000u)) && (s & 1)) {   /* PR (or WPR): reset the device, enable the port */
@@ -385,6 +412,8 @@ static void xhci_commands(void)
         x->cr.deq = at + 16;
         int type = trb_type(&t), slot = (int)(t.ctrl >> 24), cc = CC_SUCCESS;
         if (xhci_dbg()) fprintf(stderr, "xhci: command type %d slot %d at %llX\n", type, slot, (unsigned long long)at);
+        if (keys_dbg() && type != 23)        /* not No Op */
+            fprintf(stderr, "keys: xhci command type %d slot %d dci %d\n", type, slot, (int)((t.ctrl >> 16) & 0x1F));
         int dci = (int)((t.ctrl >> 16) & 0x1F);
         int slot_ok = slot >= 1 && slot <= XHCI_SLOTS && x->slot_on[slot];
         switch (type) {

@@ -1416,6 +1416,13 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (m == WM_KEYDOWN && !(l & (1 << 30))) paste_start(h);   /* not on auto-repeat */
         return 0;
     }
+    if (keys_dbg() && (m == WM_KEYDOWN || m == WM_SYSKEYDOWN)) {
+        char st[256] = "";
+        int usb = g_usb && usb_kbd_active();
+        if (g_usb) xhci_dev_state(&usb_kbd.u, st, sizeof st);
+        fprintf(stderr, "keys: vk %02X scan %02X%s -> %s | %s\n", (unsigned)w, (unsigned)((l >> 16) & 0xFF),
+                (l >> 24) & 1 ? " E0" : "", usb ? "USB keyboard" : "PS/2", st);
+    }
     /* -usb: keys go to the USB keyboard while the guest reads it, as make and
      * break scan codes (F11 and F12 stay the window's own) */
     if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN || m == WM_KEYUP || m == WM_SYSKEYUP) &&
