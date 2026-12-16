@@ -232,6 +232,13 @@ window.VSLOP_STATUS = {
       where: "Linux, no virtualization (unit test)",
       status: "passed", date: "2026-12-16",
       note: "A C harness plays the guest driver: locality request, cmdReady, command into the CRB buffer, START, response, goIdle. Startup, SelfTest, GetCapability, GetRandom, PCR_Extend/PCR_Read (checked against SHA-256), CreatePrimary ECC P-256 and RSA 2048, an NV index defined and written; it survives a TPM reset and a new process started from the state file. Also checks the ACPI TPM2 table and the DSDT device. No guest has used the TPM yet."
+    },
+    {
+      id: "lin-virtiofs", target: false,
+      what: "`tests/test_virtiofs.sh` - shared folders (virtio transport + virtio-fs FUSE server) driven like a guest driver",
+      where: "Linux, no virtualization (unit test, ASan+UBSan); Windows build under Wine",
+      status: "passed", date: "2026-12-17",
+      note: "About 760 checks: feature negotiation, queues, MSI-X and INTx, FUSE round trips against real folders, a read-only share, and an escape suite (.. and / in names, links pointing out, a folder swapped for a link after lookup, FIFOs, forged ids, full tables, malformed descriptor chains and headers). No guest driver has used it yet."
     }
   ],
 
@@ -515,7 +522,7 @@ window.VSLOP_STATUS = {
       summary: "Useful, but not on the path to a first modern boot.",
       note: "",
       items: [
-        { id: "later.share", title: "Shared folders", status: "not-started", note: "" },
+        { id: "later.share", title: "Shared folders", status: "in-progress", note: "Written (2026-12-17): `-share TAG=DIR[,ro]`, a virtio-fs device with a FUSE server in vslop, so stock guest drivers work (Linux `mount -t virtiofs`, Windows virtio-win viofs + WinFsp). Containment: one name at a time relative to vslop's own directory handles, symbolic links and reparse points never followed (SECURITY.md). Tested without a hypervisor only (unit and escape tests, fuzzing); not yet run with a real guest driver." },
         { id: "later.smp", title: "Multiple vCPUs", status: "done", note: "Windows (owner, 2026-12-15/16): every Ubuntu run and Windows 11 setup used -smp 2 and works; the CPU count inside the guest was not checked yet. Moved up for Windows 11. Works on Linux/KVM (2026-12-15): `-smp N`, Linux brings up 4 CPUs and scales 3.7x on 4 parallel jobs." },
         { id: "later.config", title: "Configuration file", status: "drafted", note: "-config FILE (Stage M)." },
         { id: "later.formats", title: "Disk formats (qcow2, vhdx)", status: "not-started", note: "Raw images and VirtualBox .vdi work today (item 4.vdi); qcow2 and vhdx not started." }

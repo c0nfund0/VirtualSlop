@@ -73,6 +73,11 @@ typedef int HostFile;
 
 #include "../src/vslop_core.h"
 #include "../src/host_posix.h"   /* host_thread(), host_event_*(): the NAT's sender thread */
+#ifdef _WIN32
+#include "../src/host_fs_win.h"   /* -share (dev_virtiofs.h) */
+#else
+#include "../src/host_fs_posix.h"
+#endif
 
 /* ------------------------------------------------------- the stub platform */
 static void die(const char *fmt, ...)

@@ -41,6 +41,7 @@
       <li><a href="#vdi">A VirtualBox disk</a></li>
       <li><a href="#nested">Nested virtualization</a></li>
       <li><a href="#kernel">A Linux kernel directly</a></li>
+      <li><a href="#share">Shared folders</a></li>
       <li><a href="#trouble">When something goes wrong</a></li>
       <li><a href="#control">Remote control</a></li>
       <li><a href="#serial">Serial port over TCP</a></li>
@@ -173,9 +174,8 @@ net    = user</code></pre>
     <p>With <code>-usb</code> the guest gets a USB tablet and keyboard: the pointer follows the host's with no
       capture once the guest has its USB driver.</p>
     <p>Text mode is drawn with vslop's own 8x16 VGA font, so it looks the same on Windows, on Linux and in
-      screenshots. <code>-gditext</code> draws it with Windows' Consolas font instead, the way earlier versions
-      did; <strong>untested</strong>: the built-in font in the Windows window has not run on WHP yet, so if it
-      looks wrong, <code>-gditext</code> is the fallback (and please report it).</p>
+      screenshots (checked on Windows, 2026-12-17). <code>-gditext</code> draws it with Windows' Consolas font
+      instead, the way earlier versions did.</p>
     <p><strong>Linux (untested with a guest):</strong> a build with SDL2 opens the same window, with the same
       keys and mouse handling, when there is a desktop and no scripted run (<code>-keys</code>,
       <code>-expect</code>...); <code>-display term</code> draws the text screen in the terminal instead, and
@@ -225,7 +225,15 @@ net    = user</code></pre>
       <li>Giving <code>Ubuntu.vdi</code> of a VM that has snapshots does not write to it (that would break the
         snapshots): vslop says so and keeps the writes in memory.</li>
       <li>A parent image that is missing or has been changed since the snapshot was taken is refused with a message.</li>
-      <li>Not yet tried with snapshots VirtualBox itself made; only with images written to its format by the tests.</li>
+      <li>Disks VirtualBox keeps in its own list instead of the VM's file (VMs with linked clones, older VMs) are
+        found in <code>%USERPROFILE%\.VirtualBox\VirtualBox.xml</code>, and a clone's images count as snapshots
+        that must not be written under.</li>
+      <li>A base image bigger than the snapshots on top (the VM was resized) is fine: the newest image's size counts.</li>
+      <li>Tried with a real VM (2026-12-17): an Ubuntu 22.04 VM with three snapshots and a linked clone booted
+        from <code>-vbox-snapshot</code> to its desktop, its files untouched.</li>
+      <li><strong>Never run the same VM in VirtualBox and vslop at the same time:</strong> both would write the
+        newest image. Older snapshots (<code>-vbox-snapshot</code>) are safe to boot while VirtualBox runs the VM,
+        if VirtualBox lets vslop open its files.</li>
     </ul>
 
     <h2 id="nested">Nested virtualization <span class="sub">experimental, untested</span></h2>
@@ -244,6 +252,40 @@ net    = user</code></pre>
     <pre><code>.\vslop.exe -kernel bzImage -initrd initrd.gz -append "console=ttyS0"</code></pre>
     <p>No firmware, no window: the console vslop was started from is the guest's serial console. Run on Linux/KVM;
       <strong>untested on Windows</strong>.</p>
+
+    <h2 id="share">Shared folders <span class="sub">untested with a real guest</span></h2>
+    <p>Like VirtualBox's shared folders: <code>-share TAG=DIR</code> gives the guest the host folder
+      <code>DIR</code> under the name <code>TAG</code>. Add <code>,ro</code> to make it read-only; repeat the option
+      for more folders (up to 8).</p>
+    <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -smp 2 -usb -net user -hda ubuntu.vdi -share work=C:\Users\me\work</code></pre>
+    <p>vslop presents a <em>virtio-fs</em> device, so the guest needs no vslop-specific software:</p>
+    <ol>
+      <li><strong>Ubuntu and other Linux guests</strong> have the driver built in. In the guest:
+        <pre><code>sudo mkdir -p /mnt/work
+sudo mount -t virtiofs work /mnt/work</code></pre>
+        To mount it at every boot, add this line to <code>/etc/fstab</code>:
+        <pre><code>work  /mnt/work  virtiofs  defaults,nofail  0  0</code></pre></li>
+      <li><strong>Windows 10 and 11 guests</strong> need two free downloads: the virtio-win drivers
+        (<a href="https://github.com/virtio-win/virtio-win-pkg-scripts">virtio-win.iso</a>) and
+        <a href="https://winfsp.dev/rel/">WinFsp</a>. Install WinFsp, then run
+        <code>virtio-win-guest-tools.exe</code> from the ISO (or, in Device Manager, update the driver of the
+        "Mass Storage Controller" from the ISO's <code>viofs\w11\amd64</code> folder). Start the
+        virtio-fs service (<code>VirtioFsSvc</code>) in Services and set it to start automatically. The folder
+        appears as drive <code>Z:</code>. Details, several folders and other drive letters:
+        <a href="https://github.com/virtio-win/kvm-guest-drivers-windows/wiki/Virtiofs:-Shared-file-system">virtio-win's
+        Virtiofs page</a>.</li>
+    </ol>
+    <div class="note">
+      <span class="tag">What the guest can do there</span>
+      <p>Read, write, create, rename and delete files and folders inside <code>DIR</code>, and change sizes and
+        times. It cannot leave <code>DIR</code>: not with <code>..</code>, not through a symbolic link or junction
+        (those show as empty files that cannot be opened), and it cannot create links or change owners. Names must
+        be valid UTF-8, and on a Windows host names Windows forbids (<code>CON</code>, <code>a:b</code>, a trailing
+        dot) are refused. Still: anything inside <code>DIR</code> is the guest's to change or delete, so share only
+        what the guest may have, and use <code>,ro</code> where it only needs to read.</p>
+    </div>
+    <p>Moving files between guests: share the same host folder with each (one of them read-only if it only
+      collects). Changes made on the host show up in the guest within about a second.</p>
 
     <h2 id="trouble">When something goes wrong</h2>
     <p>Set <code>VSLOP_DEBUG</code> before starting vslop and send its console output to a file. Several flags
@@ -372,10 +414,18 @@ python3 tools/vslop_mgrctl.py env env stop w11</code></pre></li>
         only and logs every command to <code>DIR\audit.log</code>.</p>
     </div>
 
-    <h2 id="gdb">Debugger <span class="sub">being written</span></h2>
-    <p>A GDB stub on the control port is being written: after the token, the <code>gdb</code> command will
-      switch the connection to GDB's protocol, and <code>vslop_ctl.py</code> will relay a local port to it so
-      stock <code>gdb</code> can use <code>target remote</code>. This section will say how once it exists.</p>
+    <h2 id="gdb">Debugger <span class="sub">untested with a real guest</span></h2>
+    <p>The control port has a GDB stub. Stock <code>gdb</code> cannot send the token, so <code>vslop_ctl.py</code>
+      relays a plain local port to it:</p>
+    <pre><code>.\vslop.exe ...your options... -control 5555,token=SECRET123
+python tools\vslop_ctl.py 127.0.0.1:5555 SECRET123 gdb-proxy 1234
+gdb vmlinux -ex "target remote :1234"</code></pre>
+    <p>When gdb connects, every virtual CPU stops; each is a gdb thread (<code>info threads</code>). Then registers
+      (also <code>$cr3</code>, <code>$efer</code>), memory through the guest's page tables (<code>monitor phys</code>
+      for physical addresses), <code>break</code>, <code>hbreak</code>, <code>watch</code>, <code>continue</code>,
+      <code>stepi</code>, Ctrl-C, and <code>detach</code> (the guest runs on). For the Windows kernel, WinDbg over
+      <code>-serial tcp:</code> is the better tool. Tested against a simulated two-CPU machine with stock gdb;
+      never yet against a real guest on KVM or WHP. Details in the README.</p>
 
   </main>
 </div>

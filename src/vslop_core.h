@@ -1147,6 +1147,7 @@ static void e1k_register(void);    /* dev_e1000e.h */
 static void fwcfg_register(void);
 static void xhci_register(void);   /* dev_xhci.h, with -usb */
 static void tpm_register(void);    /* dev_tpm.h, with -tpm */
+static void virtiofs_register(void); /* dev_virtiofs.h, with -share */
 static int g_usb;                  /* -usb: xHCI controller with a USB tablet and keyboard */
 static void legacy_devices_register(void)
 {
@@ -1168,6 +1169,7 @@ static void legacy_devices_register(void)
     e1k_register();     /* only with -net user */
     if (g_usb) xhci_register();
     tpm_register();     /* only with -tpm */
+    virtiofs_register(); /* one device per -share */
 }
 
 /* ------------------------------------------------------------- registers */
@@ -1698,6 +1700,8 @@ static void int13(Regs *r)
 #include "net_user.h"
 #include "usb_hid.h"
 #include "dev_xhci.h"
+#include "dev_virtio.h"
+#include "dev_virtiofs.h"
 
 /* ------------------------------------------------------------------ boot */
 /* Equipment word (BDA 40:10, also what INT 11h returns) and the CMOS bytes

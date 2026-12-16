@@ -144,6 +144,7 @@ as it is.
 | `-net user,nohost` | The same, but the guest cannot reach this host: 10.0.2.2 and the host's own addresses (its LAN address too) are refused; DNS (10.0.2.3), the LAN and the internet still work. For guests that must not reach control ports or `vslop_mgr.py` |
 | `-usb`     | USB 3 controller with a tablet and keyboard: once the guest has a USB driver, the pointer follows the host's without capture |
 | `-tpm FILE` | TPM 2.0 (for UEFI firmware and the OS; Windows 11 needs one). Its permanent state (keys, NV memory) is kept in FILE, created if missing. Only in builds made with libtpms (see "Licences of linked libraries") |
+| `-share TAG=DIR[,ro]` | Shared folder: host folder DIR appears in the guest under the name TAG (virtio-fs; see "Shared folders" below). `,ro` makes it read-only. Up to 8 |
 | `-smp`     | Number of virtual CPUs (needs the APIC; default 1) |
 | `-noapic`  | No local or I/O APIC, no ACPI tables: the 8259 PIC only |
 | `-nested`  | Experimental, untested: nested virtualization. The guest gets VT-x or AMD-V and can run its own hypervisor (KVM in a Linux guest). Windows: Intel on Windows 10+, AMD on Windows 11 / Server 2022+; needs the APIC. Linux: the host's `kvm_intel`/`kvm_amd` must have `nested=1`. Without it the guest sees no VT-x/AMD-V. `tools/nested_check.sh` checks from inside the guest |
@@ -249,6 +250,47 @@ shell.
 
 Known gaps: the guest's clock is off by the host's UTC offset, and this mode
 has not been run on Windows yet.
+
+### Shared folders
+
+    vslop -bios OVMF.fd -m 4096 -usb -net user -hda ubuntu.vdi -share work=C:\Users\me\work
+    vslop ... -share iso=D:\images,ro -share work=C:\Users\me\work
+
+Each `-share TAG=DIR` adds a virtio-fs device (PCI 1AF4:105A, one per share,
+up to 8) that serves host folder DIR to the guest, like VirtualBox's shared
+folders. Guests use their standard drivers:
+
+- **Linux** (kernel 5.4 or newer with `CONFIG_VIRTIO_FS`, which Ubuntu has):
+
+      sudo mount -t virtiofs work /mnt/work
+      # /etc/fstab:
+      work  /mnt/work  virtiofs  defaults,nofail  0  0
+
+- **Windows** (10/11): install the virtio-fs driver from the virtio-win
+  drivers (https://github.com/virtio-win/virtio-win-pkg-scripts, the
+  `virtio-win.iso`; in Device Manager the device shows as "Mass storage
+  controller", update its driver from the ISO's `viofs\w11\amd64` folder) and
+  WinFsp (https://winfsp.dev/rel/). The virtio-win guest tools installer
+  (`virtio-win-guest-tools.exe` on the ISO) installs both the driver and the
+  VirtioFsSvc service; with the driver alone, register the service by hand
+  (PowerShell as administrator, path to where `virtiofs.exe` is):
+
+      sc.exe create VirtioFsSvc binpath= "C:\Program Files\Virtio-Win\VioFS\virtiofs.exe" start= auto depend= "WinFsp.Launcher/VirtioFsDrv" DisplayName= "Virtio FS Service"
+      sc.exe start VirtioFsSvc
+
+  The folder appears as drive Z:. See
+  https://github.com/virtio-win/kvm-guest-drivers-windows/wiki/Virtiofs:-Shared-file-system
+  for several shares and drive letters.
+
+What the guest can and cannot do: it reads, writes, creates, renames and
+deletes files and folders in DIR, and changes sizes, times and (Linux hosts)
+permission bits; it cannot change owners, create symbolic or hard links, or
+reach anything outside DIR. Symbolic links, junctions and other special files
+inside DIR show as empty files that cannot be opened. With `,ro` nothing can
+be changed. Names must be valid UTF-8; on a Windows host the guest also
+cannot use names Windows forbids (`:`, `CON`, trailing dots...). Status: the
+device and its FUSE server are tested without a hypervisor (see SECURITY.md,
+"Shared folders"); **not yet run with a real guest driver**.
 
 ### Remote control
 

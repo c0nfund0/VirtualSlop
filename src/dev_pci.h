@@ -31,6 +31,10 @@
  *    (s + p - 1) & 3, which reaches I/O APIC input 16 + that (the DSDT's _PRT
  *    says the same) and, if the guest routed it (ISA bridge 60h-63h), a PIC
  *    IRQ. Lines are shared: the level is the OR of every function on it.
+ *  - MSI-X (pci_add_msix()): the table and pending bits live in one of the
+ *    device's memory BARs; the device passes accesses there to
+ *    pci_msix_mmio() and raises vectors with pci_msix_send(). While MSI-X is
+ *    enabled the INTx line stays low.
  */
 
 typedef struct PciFn {
@@ -40,12 +44,13 @@ typedef struct PciFn {
     void (*cfg_written)(struct PciFn *f);   /* device hook: after any write */
     void *ctx;                               /* the device module's own state */
     uint8_t msi_cap;                         /* offset of the MSI capability, 0 = none */
+    uint8_t msix_cap;                        /* offset of the MSI-X capability, 0 = none */
     uint8_t irq_level;                       /* pci_irq() state */
 } PciFn;
 
-static PciFn pci_fns[16];
+static PciFn pci_fns[32];
 static PciFn *pci_isa;       /* the ISA bridge: PIRQ routing registers 60h-63h */
-static void (*pci_adders[8])(void);
+static void (*pci_adders[16])(void);
 static int pci_nadders;
 static PciFn *pci_ide;       /* the IDE function, for dev_ata.h */
 static int pci_nfns;
@@ -215,6 +220,95 @@ static void pci_msi_send(PciFn *f)
     hv_msi(a, (uint32_t)(c[12] | c[13] << 8));
 }
 
+/* ---- MSI-X capability: up to PCI_MSIX_MAX vectors, table and pending bit
+ * array (PBA) in the device's memory BAR `bar` at tab_off / pba_off. The
+ * device owns the PciMsix (it must outlive the PciFn: keep it in the
+ * module's state), sends with pci_msix_send() and calls pci_msix_poll()
+ * from its cfg_written hook so unmasking delivers what is pending. */
+#define PCI_MSIX_MAX 8
+typedef struct {
+    PciFn *f;
+    int nvec;
+    uint32_t tab_off, pba_off;
+    uint8_t tab[PCI_MSIX_MAX * 16];   /* address (8), data (4), vector control (4) per vector */
+    uint8_t pending[PCI_MSIX_MAX];
+} PciMsix;
+MAYBE_UNUSED static void pci_add_msix(PciFn *f, PciMsix *m, uint8_t at, int nvec, int bar,
+                                      uint32_t tab_off, uint32_t pba_off)
+{
+    if (nvec < 1 || nvec > PCI_MSIX_MAX) die("internal: MSI-X vector count %d", nvec);
+    memset(m, 0, sizeof *m);
+    m->f = f; m->nvec = nvec; m->tab_off = tab_off; m->pba_off = pba_off;
+    for (int i = 0; i < nvec; i++) m->tab[16 * i + 12] = 1;   /* every vector masked at reset */
+    f->cfg[at] = 0x11;                    /* capability id: MSI-X */
+    f->cfg[at + 1] = f->cfg[0x34];
+    f->cfg[0x34] = at;
+    f->cfg[0x06] |= 0x10;
+    pci_put16(f, at + 2, (uint16_t)(nvec - 1));   /* table size - 1 */
+    f->wmask[at + 3] = 0xC0;              /* enable, function mask */
+    uint32_t t = tab_off | (uint32_t)bar, p = pba_off | (uint32_t)bar;
+    for (int k = 0; k < 4; k++) { f->cfg[at + 4 + k] = (uint8_t)(t >> (8 * k)); f->cfg[at + 8 + k] = (uint8_t)(p >> (8 * k)); }
+    f->msix_cap = at;
+}
+static int pci_msix_on(const PciFn *f) { return f && f->msix_cap && (f->cfg[f->msix_cap + 3] & 0x80); }
+static int pci_msix_masked(const PciMsix *m, int vec)
+{
+    return (m->f->cfg[m->f->msix_cap + 3] & 0x40) || (m->tab[16 * vec + 12] & 1);
+}
+static void pci_msix_fire(PciMsix *m, int vec)
+{
+    const uint8_t *e = m->tab + 16 * vec;
+    uint64_t a = (uint64_t)rd32_p(e) | (uint64_t)rd32_p(e + 4) << 32;
+    hv_msi(a, rd32_p(e + 8));
+}
+/* Raise vector `vec` (out-of-range vectors are ignored); a masked vector
+ * is remembered in the PBA and sent when unmasked. */
+MAYBE_UNUSED static void pci_msix_send(PciMsix *m, int vec)
+{
+    if (!m->f || vec < 0 || vec >= m->nvec || !pci_msix_on(m->f)) return;
+    if (pci_msix_masked(m, vec)) { m->pending[vec] = 1; return; }
+    pci_msix_fire(m, vec);
+}
+/* Deliver pending vectors that are no longer masked. */
+MAYBE_UNUSED static void pci_msix_poll(PciMsix *m)
+{
+    if (!m->f || !pci_msix_on(m->f)) return;
+    for (int i = 0; i < m->nvec; i++)
+        if (m->pending[i] && !pci_msix_masked(m, i)) { m->pending[i] = 0; pci_msix_fire(m, i); }
+}
+/* An access at offset `off` of the BAR holding the table: 1 if it was the
+ * table's or the PBA's (*v read or written), 0 if not. Any size, any
+ * alignment; only the vector control's mask bit is writable there. */
+MAYBE_UNUSED static int pci_msix_mmio(PciMsix *m, uint64_t off, int sz, uint64_t *v, int write)
+{
+    uint64_t tn = 16u * (uint64_t)m->nvec, pn = 8;
+    if (off >= m->tab_off && off - m->tab_off < tn) {
+        uint64_t o = off - m->tab_off, r = 0;
+        for (int i = 0; i < sz; i++) {
+            uint64_t b = o + (uint64_t)i;
+            if (b >= tn) break;
+            if (write) {
+                uint8_t x = (uint8_t)(*v >> (8 * i));
+                if ((b & 15) == 12) x &= 1; else if ((b & 15) > 12) x = 0;
+                m->tab[b] = x;
+            } else r |= (uint64_t)m->tab[b] << (8 * i);
+        }
+        if (write) pci_msix_poll(m); else *v = r;
+        return 1;
+    }
+    if (off >= m->pba_off && off - m->pba_off < pn) {
+        if (!write) {
+            uint64_t bits = 0, r = 0;
+            for (int i = 0; i < m->nvec; i++) if (m->pending[i]) bits |= 1ull << i;
+            uint64_t o = off - m->pba_off;
+            for (int i = 0; i < sz && o + (uint64_t)i < pn; i++) r |= ((bits >> (8 * (o + (uint64_t)i))) & 0xFF) << (8 * i);
+            *v = r;
+        }
+        return 1;
+    }
+    return 0;
+}
+
 /* ---- INTx */
 static void pci_intx_update(int line)
 {
@@ -222,7 +316,7 @@ static void pci_intx_update(int line)
     for (int n = 0; n < pci_nfns; n++) {
         PciFn *f = &pci_fns[n];
         if (f->cfg[0x3D] && ((f->dev + f->cfg[0x3D] - 1) & 3) == line && f->irq_level &&
-            !pci_msi_on(f) && !(f->cfg[0x05] & 4)) level = 1;
+            !pci_msi_on(f) && !(f->msix_cap && (f->cfg[f->msix_cap + 3] & 0x80)) && !(f->cfg[0x05] & 4)) level = 1;
     }
     ioapic_set_irq(16 + line, level);
     uint8_t route = pci_isa ? pci_isa->cfg[0x60 + line] : 0x80;

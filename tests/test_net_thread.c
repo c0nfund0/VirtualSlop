@@ -60,6 +60,7 @@ typedef int HostFile;
 #define NU_BUF_BUDGET TN_BUDGET   /* small: connections run into it */
 
 #include "../src/vslop_core.h"
+#include "../src/host_fs_posix.h"   /* -share (dev_virtiofs.h) */
 /* host_thread() and the event, as vslop_kvm.c has them; -nothread makes
  * host_thread() fail, as on a host that will not start one */
 #define host_thread host_thread_real

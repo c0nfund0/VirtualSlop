@@ -64,7 +64,7 @@ files one too. Do not copy in code under an incompatible license.
   Windows workflow uploads `vslop-windows` (`vslop.exe` + `bootdemo.img`) as
   an artifact, a way to get a fresh MSVC build without Visual Studio.
 
-## Current state (2026-12-16)
+## Current state (2026-12-17)
 Run on Linux/KVM:
 - `tests/bootdemo.img` passes (`make test`).
 - FreeDOS 1.3 boot floppy boots to a working `A:\>` (`ver`, `dir`, `mem`).
@@ -75,6 +75,23 @@ Run on Linux/KVM:
   CPU-clock calibration against the PIT is rejected on some runs here
   (timing noise; this machine is itself a VM); it then uses a coarser clock.
 
+Run on Windows + WHP (owner-run, 2026-12-17):
+- Windows 11 23H2 **installed** and runs (local account via Shift+F10 and
+  OOBE\BYPASSNRO); fast.com 1.4-1.7 Gbit/s down (peaks 2.6), 300-430 up.
+- The owner's own Ubuntu 22.04 development VM (this machine, a VirtualBox VM
+  with 3 snapshot images and a linked clone; disks in VirtualBox.xml) boots
+  from `-hda DEV.vbox -vbox-snapshot "Snapshot 2"` to its desktop, mouse and
+  keyboard working, files untouched. Fixed on the way: VirtualBox's global
+  media registry, a base bigger than its snapshots, and an xHCI event ring
+  above 4 GB that stopped all USB interrupts (tests/test_xhci.sh).
+- The new text-mode renderer (built-in VGA font) looks right; the control
+  port's screenshot works from another guest through 10.0.2.2.
+- Paste for a Finnish guest: `-kbd fi` (a US guest needs none).
+- Plan (owner, 2026-12-17): this development VM moves into vslop as the
+  "stable" instance (`-hda D:\VirtualVM\DEV\DEV.vbox`, plain `-net user`),
+  with `tools/vslop_mgr.py` on the host so the agent starts and drives test
+  guests (always `-net user,nohost`) itself. Never run DEV in VirtualBox and
+  vslop at the same time.
 Run on Windows + WHP (owner-run, 2026-12-15/16):
 - Ubuntu 24.04.1 desktop live ISO through OVMF (`-bios OVMF.fd -m 4096 -smp 2
   -usb -net user`) to a working desktop: SATA CD, USB mouse and keyboard,
@@ -319,6 +336,22 @@ Device status in one line each (Linux/KVM):
   are written as `share = ...` lines, which vslop refuses until `-share`
   exists; there is no second hard disk option (`-hdb`) yet, so the
   manager has none either.
+- Shared folders (`-share TAG=DIR[,ro]`, 2026-12-17): virtio 1.x PCI
+  transport in `src/dev_virtio.h` (modern only, split queues, MSI-X + INTx;
+  reusable: virtio-serial can sit on it) and virtio-fs (1AF4:105A, one
+  device per share at slots 08h-0Fh) with a FUSE server in
+  `src/dev_virtiofs.h` over a host file system contract implemented by
+  `src/host_fs_posix.h` (openat/O_NOFOLLOW walks) and `src/host_fs_win.h`
+  (NtCreateFile relative to the parent handle, FILE_OPEN_REPARSE_POINT).
+  MSI-X helper added to `dev_pci.h` (`pci_add_msix()` etc.). Threat model
+  and defences: SECURITY.md "Shared folders". Tested without a hypervisor:
+  `tests/test_virtiofs.sh` (in `make test`, ASan+UBSan, about 760 checks
+  incl. the escape suite; `VIRTIOFS_WINE=1` runs the Windows build under
+  Wine 6, where reparse points cannot be tested), fuzz target
+  `tests/fuzz/fuzz_virtiofs.c`. **Never run with a real guest driver** on
+  KVM or WHP: `tests/test_virtiofs_linux.sh` (Linux's virtiofs module,
+  needs /dev/kvm and build/test-alpine.iso) is written but not run; the
+  Windows viofs driver + WinFsp service has not seen it at all.
 - Not written: SMBIOS (Windows setup logs "Failed to compute installed
   memory" without it), HD Audio, Secure Boot, TPM physical presence (PPI).
 
@@ -331,8 +364,10 @@ Roadmap position: current focus (owner, 2026-12-15) is the path to Windows
 APIC, several CPUs, UEFI/ACPI, AHCI/display/USB/network) are done on KVM and
 run on Windows with Ubuntu (2026-12-16). Step 6 is reached and the TPM half
 of step 7 works: Windows 11 setup runs and passes its check with `-tpm`.
-Next: finish an installation, then SMBIOS, a network card Windows 11 has a
-driver for, and Secure Boot. The owner tests on Windows in batches. Stage 1 (DOS from hard disk) is set aside: FDISK
+Windows 11 installs and runs (2026-12-17). Next: run this development VM
+inside vslop and test from there (the stable instance + instance manager),
+then SMBIOS, Secure Boot, upload speed (exits per packet), and the open
+freeze after repeated network tests. The owner tests on Windows in batches. Stage 1 (DOS from hard disk) is set aside: FDISK
 partitions a vslop disk now, formatting and booting from it not yet tried.
 
 ## Files
@@ -405,6 +440,12 @@ partitions a vslop disk now, formatting and booting from it not yet tried.
   `src/manager_res.h`, `src/manager.manifest` - `vslop-manager.exe`, the VM
   manager window (Windows); `tests/test_manager.sh` (+ `test_manager.c`,
   `test_mgr_child.c`; `--selftest` under Wine)
+- `src/dev_virtio.h` - virtio over PCI (transport for virtio devices);
+  `src/dev_virtiofs.h` - shared folders (virtio-fs + FUSE server, `-share`),
+  host side in `src/host_fs_posix.h` / `src/host_fs_win.h` (included by the
+  platform files and by the test stubs); `tests/test_virtiofs.sh` (+ `.c`),
+  `tests/test_virtiofs_linux.sh` (real Linux driver, needs /dev/kvm),
+  `tests/fuzz/fuzz_virtiofs.c`
 - `tools/vslop_ctl.py` - the control port's client (Python 3, standard
   library only); `screen FILE.png` saves the display; `gdb-proxy PORT` /
   `gdb-stdio` connect stock gdb to the GDB stub

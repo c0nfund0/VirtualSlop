@@ -348,6 +348,8 @@ static uint32_t host_dns_server(void)
 
 /* listening ports (-control, -serial tcp:): sockets, threads, randomness */
 #include "host_win.h"
+/* shared folders (-share): the host file system, one checked name at a time */
+#include "host_fs_win.h"
 
 /* GDB stub (gdbstub.h): what this partition can intercept, per-CPU state */
 static WHV_EXTENDED_VM_EXITS whp_ext;     /* the extended exits vm_create got */
@@ -1868,6 +1870,9 @@ static void usage(void)
          "           the control port's keys): us (default) or fi (Finnish/Swedish)\n"
          "  -tpm F   TPM 2.0 (CRB interface, for UEFI and the OS); its permanent state\n"
          "           (keys, NV memory) is kept in file F, created if missing\n"
+         "  -share TAG=DIR[,ro]  shared folder (virtio-fs): host folder DIR; Windows guests:\n"
+         "           virtio-win viofs + WinFsp; Linux: mount -t virtiofs TAG /mnt;\n"
+         "           ,ro = read-only; up to 8 shares\n"
          "  -control [ADDR:]PORT[,token=SECRET]  control port: another program types, clicks,\n"
          "           takes screenshots, reads registers and memory (tools\\vslop_ctl.py);\n"
          "           127.0.0.1 unless ADDR given; a random token is printed if none is given.\n"
@@ -1975,6 +1980,10 @@ int main(int argc, char **argv)
         }
         else if (!strcmp(argv[i], "-gditext")) g_gditext = 1;
         else if (!strcmp(argv[i], "-tpm") && i + 1 < argc) g_tpm_path = argv[++i];
+        else if (!strcmp(argv[i], "-share") && i + 1 < argc) {
+            char err[200];
+            if (!vfs_parse_opt(argv[++i], err, sizeof err)) die("%s", err);
+        }
         else if (!strcmp(argv[i], "-control") && i + 1 < argc) {
             char err[200];
             if (!ctl_parse_opt(argv[++i], err, sizeof err)) die("%s", err);

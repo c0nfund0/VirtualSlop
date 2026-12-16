@@ -73,11 +73,13 @@
       <thead><tr><th>Same host, hypervisor on</th><th class="num">Download</th><th class="num">Upload</th></tr></thead>
       <tbody>
         <tr><th>Host</th><td class="num">2.5 Gbps</td><td class="num">2.2 Gbps</td></tr>
-        <tr><th>vslop, Windows 11 guest</th><td class="num">1.1 Gbps</td><td class="num">310 Mbps</td></tr>
+        <tr><th>vslop, Windows 11 guest</th><td class="num">1.4&ndash;1.7 Gbps <span class="sub">peaks 2.6</span></td><td class="num">300&ndash;430 Mbps</td></tr>
         <tr><th>VirtualBox, turtle mode</th><td class="num">15 Mbps</td><td class="num">not measured</td></tr>
       </tbody>
     </table></div>
-    <p>fast.com, one run each. Upload is vslop's weak side (about 14% of the host) and is being worked on. The
+    <p>fast.com, several runs (2026-12-17; the first measurement was 1.1 Gbps / 310 Mbps). Upload is vslop's weak
+      side (14&ndash;20% of the host): each 16 KB packet costs about 7 exits to vslop, half of each spent in
+      Microsoft's instruction emulator; the host send now runs on a thread of its own, not yet measured. The
       <a href="index.html#h-bench">real-mode benchmark</a> gives a mixed picture: with A20 on, turtle-mode
       VirtualBox runs plain CPU work as fast as vslop; vslop is far faster at emulated hardware (19&times; BIOS
       text, 420&times; video memory, 35&times; floppy reads) but 20&times; slower at port I/O, because each exit
@@ -101,7 +103,7 @@
     <div class="tablewrap"><table>
       <thead><tr><th></th><th>Speed, hypervisor on</th><th>Windows 11 guest</th><th>USB</th><th>3D</th><th>Snapshots</th><th>Ease of use</th><th>Maturity</th></tr></thead>
       <tbody>
-        <tr><th>vslop</th><td>Guest code at native speed; net as above; exits ~3&nbsp;&micro;s</td><td>TPM 2.0 yes, Secure Boot no; 23H2 installed</td><td>Emulated tablet and keyboard</td><td>No</td><td>No</td><td>Command line</td><td>Very early, one tester</td></tr>
+        <tr><th>vslop</th><td>Guest code at native speed; net as above; exits ~3&nbsp;&micro;s</td><td>TPM 2.0 yes, Secure Boot no; 23H2 installed</td><td>Emulated tablet and keyboard</td><td>No</td><td>Its own: no. Boots VirtualBox VMs with their snapshots</td><td>Command line, config files; a VM manager window (new, untested)</td><td>Very early, one tester</td></tr>
         <tr><th>VirtualBox 7</th><td>Often poor [1]; 15 Mbps in the owner's test</td><td>vTPM and Secure Boot [7]</td><td>USB 2/3 [7]</td><td>Basic</td><td>Yes</td><td>Easy GUI</td><td>Mature</td></tr>
         <tr><th>VMware Workstation Pro</th><td>Slower than its native mode [10][11]; no nested virtualization</td><td>vTPM (encrypted VM) and Secure Boot [9]</td><td>Passthrough</td><td>Yes</td><td>Yes</td><td>Polished GUI</td><td>Mature</td></tr>
         <tr><th>Hyper-V</th><td>Best: it is the hypervisor</td><td>Gen 2: vTPM and Secure Boot [12]</td><td>Limited <span class="sub">not verified</span></td><td>GPU partitioning via PowerShell <span class="sub">not verified</span></td><td>Checkpoints</td><td>Dated GUI</td><td>Mature</td></tr>
@@ -115,7 +117,7 @@
     <div class="tablewrap"><table>
       <thead><tr><th></th><th>Scripting and control</th><th>Debugger</th></tr></thead>
       <tbody>
-        <tr><th>vslop</th><td>Runs today: <code>VSLOP_DEBUG</code> traces (<code>stat</code> finds Windows bug check codes with no debugger), <code>-screenshot</code>, <code>-keys</code>/<code>-expect</code> (Linux build). <strong>Being written, not yet run:</strong> a <code>-control</code> port (screen, keys, mouse, reset, registers, memory, pause), localhost only with a token</td><td>Planned, not yet run: COM1 over TCP for WinDbg, then a GDB stub</td></tr>
+        <tr><th>vslop</th><td>Runs today: <code>VSLOP_DEBUG</code> traces (<code>stat</code> finds Windows bug check codes with no debugger; <code>net</code> times exits), <code>-screenshot</code>, a <code>-control</code> port (screen, keys, mouse, reset, registers, memory, pause; screenshots from another guest confirmed on Windows), localhost only with a token; an instance manager to start test VMs from a guest</td><td>Written, not yet run on a real guest: a GDB stub on the control port; COM1 over TCP for WinDbg</td></tr>
         <tr><th>QEMU</th><td>QMP and HMP monitors: the reference for automation</td><td>gdbstub; serial to TCP; WHPX breakpoints since 2022 [25] <span class="sub">current state not verified</span></td></tr>
         <tr><th>VirtualBox</th><td><code>VBoxManage</code> for everything</td><td>Built-in debugger and <code>debugvm</code> [16][17]; gdb provider in newer versions [18] <span class="sub">not verified in stable</span></td></tr>
         <tr><th>VMware</th><td><code>vmrun</code>: screenshots, typed keys, guest commands (most need VMware Tools) [19][20]</td><td>gdb stub [21], but <strong>not in Hyper-V mode</strong> [22]; serial to pipe</td></tr>
@@ -141,7 +143,8 @@
       <li><strong>Security:</strong> two reviews found 17 issues, including two guest-to-host escapes (fixed);
         several are still open.</li>
       <li><strong>Maturity:</strong> Windows 11 has only just installed; many WHP paths have never run; no
-        snapshots, Secure Boot, SMBIOS, 3D, audio, shared folders or GUI.</li>
+        Secure Boot, SMBIOS, 3D, audio or snapshots of its own; shared folders and the VM manager are new and
+        untested with real guests.</li>
       <li><strong>The gap is largely covered already:</strong> VMware Workstation Pro is free for everyone and
         runs on WHP with far more features; Hyper-V is free on Pro; QEMU with WHPX covers the open-source case.
         What vslop adds is free and open for any use, a small codebase, and (in the owner's runs) far better
@@ -156,8 +159,8 @@
       <li>A VM you can change by reading the code; teaching and research.</li>
     </ol>
     <p>What it needs, in order: security hardening; reliability on more hosts with repeated measurements; exit
-      cost and network speed; SMBIOS and Secure Boot; usability (config files, snapshots, clipboard, shared
-      folders); finishing the control interfaces; a GUI last.</p>
+      cost and upload speed; SMBIOS and Secure Boot; usability (its own snapshots, clipboard both ways); proving
+      the new pieces (shared folders, VM manager, debugger) with real guests.</p>
 
     <h2 id="sources">Sources</h2>
     <ol>

@@ -30,6 +30,7 @@ typedef struct { uint16_t Selector; uint64_t Base; } SegReg;
 typedef int HostFile;
 
 #include "../src/vslop_core.h"
+#include "../src/host_fs_posix.h"   /* -share (dev_virtiofs.h) */
 #include "../src/host_posix.h"
 
 static void die(const char *fmt, ...)

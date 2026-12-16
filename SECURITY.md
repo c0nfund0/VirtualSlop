@@ -243,6 +243,138 @@ as supported, but it has not been exercised here. Process exit while the
 sender is inside `send()` or holds the lock is not handled specially (the
 process ends; no shared state is written at exit). UDP sends, ICMP and
 everything host -> guest still run on the vCPU as before.
+## Shared folders (virtio-fs, 2026-12-17)
+
+`-share TAG=DIR[,ro]` (`src/dev_virtio.h`, `src/dev_virtiofs.h`,
+`src/host_fs_posix.h`, `src/host_fs_win.h`) is the device with the most
+direct reach into the host: it opens, writes and deletes host files on the
+guest's request. It is off unless `-share` is given.
+
+**Threat model.** The guest kernel is hostile and controls everything it
+sends: the virtio queue set-up (sizes, addresses), the rings and descriptor
+chains (from several CPUs at once), the FUSE headers, node ids, file handles,
+offsets, sizes and names. Host-side, other processes may change the shared
+folder at any time, including swapping a folder or file for a symbolic link
+between two guest requests. What must hold: the guest cannot read, write,
+create, delete, rename, change attributes of, or learn the name of anything
+outside DIR; cannot change anything in a `,ro` share; cannot make vslop
+crash, hang, read or write host memory outside guest RAM, or grow its memory
+or open-file use without bound. Out of scope: what the guest does inside DIR
+(it owns it), and the host user making DIR itself a link (the root is opened
+as given, links and all).
+
+**How it is held:**
+
+- *No paths from the guest.* FUSE requests name a node id plus at most two
+  single components. Node ids and file handles are indexes into fixed-size
+  tables (65536 nodes, 4096 handles per share) with a generation number in
+  the upper 32 bits, checked on every request; a stale, forged or reused id
+  gets ENOENT / EBADF. FORGET counts are clamped; the root cannot be
+  forgotten; BATCH_FORGET's count is bounded by its body. "." and ".." in
+  LOOKUP are answered from vslop's own table (".." of the root is the root),
+  never on the host. Directory depth is capped at 128.
+- *Names.* 1-255 bytes, strict UTF-8 (no overlong forms, surrogates or
+  values past U+10FFFF), no `/`, `\` or NUL, not `.` or `..`. Windows hosts
+  also refuse control characters, `<>:"|?*` (`:` = alternate data streams,
+  drive letters), trailing dots and spaces, and the reserved device names
+  (CON, PRN, AUX, NUL, CONIN$, CONOUT$, COM0-9, LPT0-9, also with
+  superscript digits, with any extension). Host entries whose names fail
+  these rules are left out of listings.
+- *Every host access is relative and link-free.* Each request walks from the
+  share root's handle, opening one validated component at a time relative to
+  the previous directory: POSIX `openat(O_PATH|O_DIRECTORY|O_NOFOLLOW)`;
+  Windows `NtCreateFile` with `RootDirectory` = the parent handle and
+  `FILE_OPEN_REPARSE_POINT`, then a reparse-point check on the opened handle.
+  A symbolic link (or junction, or any reparse point) anywhere on the way
+  stops the request (ENOTDIR / EACCES), whenever it appeared: there is no
+  check-then-use of a path to race. Final operations use the parent's
+  handle: `fstatat`/`utimensat(AT_SYMLINK_NOFOLLOW)`, `openat(O_NOFOLLOW)`,
+  `unlinkat`, `renameat`, `mkdirat`; chmod through a descriptor of the
+  entry itself (`O_PATH|O_NOFOLLOW` + `/proc/self/fd`) after `fstat` shows a
+  regular file or folder; truncation through an `O_NOFOLLOW` descriptor.
+  On Windows, delete and rename go through a handle to the entry opened as
+  itself; the new name of a rename is one component relative to the target
+  folder's handle (`FileRenameInformation.RootDirectory`).
+- *Special files.* Links, devices, FIFOs and sockets (POSIX) and reparse
+  points (Windows) are shown as empty files of mode 0. Opening one is
+  refused before the host open (and checked again after it: opens are
+  `O_NONBLOCK`, so a FIFO swapped in cannot block a vCPU). They can be
+  deleted or renamed, which acts on the link itself. SYMLINK and LINK
+  return EPERM, MKNOD makes regular files only, setuid/setgid/sticky bits
+  are dropped, owner changes are refused.
+- *Read-only shares.* Every modifying operation returns EROFS before
+  touching the host; files are opened for reading only.
+- *Guest memory.* The transport reads each descriptor once into a local
+  copy, checks head and `next` against the queue size, treats a chain longer
+  than the queue as a loop, refuses indirect descriptors (not offered),
+  readable-after-writable and an available index more than a queue ahead;
+  every range goes through `gpa_ptr()`/`gpa_read()` with its exact length,
+  checked again at copy time; no DMA while bus mastering is off. Any
+  violation sets DEVICE_NEEDS_RESET and the device does nothing more until
+  reset. Queue sizes must be powers of two up to the device maximum (1024);
+  ring addresses are fixed while the queue is enabled.
+- *FUSE parsing.* The readable part of a chain is copied out of guest memory
+  once (at most 1 MB + 4 KB), then parsed from the copy: the header length
+  must cover the header and fit in what was copied, every body field is
+  checked against the body length, names must be NUL-terminated inside it,
+  WRITE's size must fit in its data. Replies are built in a host buffer
+  and written only into the chain's writable ranges, never past them; READ
+  and READDIR are capped at 1 MB and at the guest's buffer. Offsets and
+  sizes near 2^64 are refused (EINVAL / EFBIG). Directory offsets are
+  entry counts, validated by re-reading the listing from the start when
+  they do not match.
+- *Errors* are fixed Linux errno numbers; no host path or host error text is
+  ever sent.
+
+**Testing.** `tests/test_virtiofs.sh` (`make test`, ASan + UBSan): about
+760 checks driving PCI, the virtio transport and FUSE as a guest driver
+would, including the escape suite: `..`, absolute, `/`-, `\`-containing,
+empty, 256-byte and invalid-UTF-8 names in LOOKUP/CREATE/MKDIR/RENAME;
+absolute and relative links pointing out (file and folder) and a FIFO
+(lookup, open for read/write/truncate, opendir, lookups/creates through
+them, setattr, create over them with and without O_EXCL); a folder, an
+intermediate folder and a file swapped for links after the guest looked them
+up; forged node ids and handles, full node and handle tables, depth limit;
+descriptor loops, out-of-RAM and near-2^64 addresses, 4 GB lengths, bad
+heads and next indexes, indirect descriptors, readable-after-writable,
+runaway available index, zero-length pieces, bus mastering off; FUSE headers
+shorter or longer than their buffers, reply buffers too small (guard bytes
+checked), every opcode 1-52 with empty and 3-byte bodies; a `,ro` share;
+INTx, MSI-X with masking and the configuration interrupt; reset.
+`VIRTIOFS_WINE=1` runs the Windows build of the same test (host_fs_win.h)
+under Wine; Wine cannot model Windows reparse points or POSIX-semantics
+delete, so the Windows link checks there rest on reading, not on a run (see
+AGENTS.md). Fuzzing: `tests/fuzz/fuzz_virtiofs.c` (FUSE requests with ids
+and handles carried between them, raw descriptor chains, BAR and PCI
+configuration writes, resets) over a fresh folder tree per input with a link
+and a FIFO in it, checking after every input that the folder outside the
+share is unchanged (an escape aborts). Runs (2026-12-17, clang 14,
+ASan+UBSan): 11 minutes, 1.29 million inputs (about 1,950 per second), no
+crash, no escape, no UBSan report; with the corpus it built, every FUSE
+operation is reached (`vfs_dispatch` 488/962 edges, `vfs_op_rename` 70/130,
+`vfs_op_readdir` 92/176, `hfs_setattr` 81/150; counts include sanitizer
+edges). An earlier 11-minute run (0.67 million inputs, also clean) had a
+harness bug that kept INIT from succeeding, so it only exercised the
+transport and the pre-INIT refusal.
+
+**Known limits and risks:**
+
+- Requests are served on the vCPU thread under the device lock (SEC-006
+  applies): a slow host disk or network folder stalls the guest's CPU and
+  every device while it runs.
+- Hard links made on the host from inside DIR to files outside it are
+  followed like any file (a link to the same inode is not distinguishable on
+  POSIX); only the host user can make one.
+- Mount points inside DIR are crossed (POSIX: no `RESOLVE_NO_XDEV`).
+- The POSIX RENAME_NOREPLACE fallback (no `renameat2`) checks then renames;
+  a host process could race it (inside DIR only).
+- The guest can fill the host disk through DIR (no quota), and can keep up
+  to 4096 host files open per share (vslop raises its own descriptor limit
+  to 8192 on POSIX).
+- Windows: names are compared case-insensitively by the host; files that
+  differ only in case on a case-sensitive folder can only be reached by one
+  of the names.
+- Untested with a real guest driver on either OS.
 
 ## Findings
 
