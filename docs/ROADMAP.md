@@ -217,18 +217,139 @@ emulated. The only tangential signing topic is SmartScreen possibly flagging
 an unsigned `vslop.exe` if it's ever distributed to other people - unrelated
 to any of the above, and not something this roadmap needs to solve for.
 
+## Stage G - one GUI, not two (design only - 2026-12-17, no code yet)
+Today the two platforms do not look or feel the same, and it is worse than a
+cosmetic gap:
+
+- **Windows** (`src/vslop.c`) has a real Win32 window. Text mode is rasterised
+  by GDI: a `cp437w[]` table maps CP437 to Unicode, `CreateFontW(..., L"Consolas")`
+  picks a host font, `ExtTextOutW()` draws each cell. Graphics mode (VGA mode
+  13h and the std-VGA framebuffer) goes through `vga_fb_render()` in
+  `src/dev_vga.h` - already a **shared, portable** function, part of the
+  core, that rasterises the framebuffer into a `0x00RRGGBB` pixel array -
+  and `render_fb()` blits that with `StretchDIBits`.
+- **Linux** (`src/vslop_kvm.c`) has no window at all. Text mode is written
+  straight into the terminal as characters; whatever font and colours the
+  user's terminal happens to have is what it looks like. Graphics mode
+  cannot be shown interactively - the code's own message is
+  "`guest is in graphics mode 13h - not shown in a terminal`" - only
+  `-screenshot` (which does call `vga_fb_render()`) gets it to a file.
+
+So graphics mode already has the right shape - one portable renderer, each
+platform just a thin blitter - and text mode does not: two unrelated
+rendering paths (GDI font metrics vs. a terminal's own font) that cannot be
+made to match pixel-for-pixel, on top of Linux simply not having a window to
+show either mode in. This is also most of why the two input paths differ:
+Windows maps `WM_KEYDOWN`/`WM_CHAR` and Win32 mouse messages to scan codes
+(`AGENTS.md`'s "send Shift and Ctrl around keys that need them" note is a
+Windows-only fixup); Linux's terminal has no concept of mouse capture or a
+window to click on at all.
+
+**Design: extend the pattern that already works, rather than invent one.**
+
+1. **A second portable renderer, next to `vga_fb_render()`.** A
+   `text_fb_render(uint32_t *out, int cell_w, int cell_h)` function in the
+   core (`src/vslop_core.h`, or a new `src/dev_display.h` if it gets long
+   enough to warrant its own file - `vga_fb_render()` would move there too,
+   for one obvious place that owns "pixels out"), rasterising the 80x25
+   `vram()` buffer - characters, attributes, the blink bit, the CRTC cursor
+   shape and position already tracked for the terminal renderer - using an
+   **embedded bitmap font**, not whatever font each host happens to have.
+   This is the part that actually buys "looks the same": font hinting,
+   anti-aliasing and default typefaces differ enough between GDI and
+   anything Linux-side that two independently-chosen *vector* fonts would
+   never match pixel-for-pixel, but a shared bitmap blitted identically on
+   both platforms will. The natural choice is the original IBM VGA ROM's
+   8x16 CP437 font (256 glyphs x 16 bytes, 4 KB total): it is what `cp437w[]`
+   was already trying to approximate by asking Windows for a monospace font,
+   it matches the project's existing `CELL_W`/`CELL_H` = 9x16 cell geometry
+   closely enough (8-wide glyphs, one column of padding), and dumps of it are
+   long-standing public-domain/freely-redistributable artifacts (it has been
+   reverse-engineered and re-published many times over, e.g. in FreeDOS,
+   ToaruOS, and various "VGA font" GitHub repos) - the actual 4 KB byte table
+   needs sourcing or re-deriving before this is implementable, flagged here
+   rather than assumed.
+2. **A real window on Linux.** Once there is one shared pixel source for
+   both modes, Linux needs a window to put it in, which it does not have
+   today. Recommend **SDL2**: it is the same choice QEMU made, ships on both
+   platforms (`libsdl2-dev` on Linux; a prebuilt dev package or vcpkg on
+   Windows), and its event model (window/key/mouse events, clipboard text)
+   maps directly onto what `vslop.c`'s `wndproc` already does by hand with
+   Win32 messages. First step: add an SDL2 path to `vslop_kvm.c` for
+   interactive mode (keep the existing terminal path too - it is genuinely
+   useful for headless/CI/`-keys`/`-expect` scripted runs, so this is additive,
+   not a replacement), blitting `text_fb_render()`/`vga_fb_render()`'s output
+   and translating SDL2 key/mouse/clipboard events into the same BDA/i8042
+   input path Windows already feeds.
+3. **Input and window-chrome parity**, once both platforms can show a
+   window: the same semantics, not necessarily the same code -
+   click-to-capture and F12 to release the mouse, F11 to reset, Ctrl+Shift+V
+   to type the host clipboard's text, the same window title conventions.
+   SDL2's clipboard and keyboard APIs are already cross-platform, which
+   removes most of the Windows-only fixup code in the process rather than
+   duplicating it for Linux.
+4. **Optional, later, bigger, separately decided: move Windows onto SDL2
+   too.** Steps 1-3 get both platforms looking and feeling the same without
+   touching `vslop.c`'s Win32 window at all, which matters because that code
+   is the one thing in this whole project confirmed working in owner-run
+   WHP sessions - lower risk to leave it alone for this pass. A fully shared
+   windowing layer (one input/event codebase instead of two) is a real
+   simplification worth doing eventually, but it is a separate, larger, and
+   separately-risked change from giving Linux parity, and should not be
+   bundled with it.
+
+Not attempted here: an actual implementation. This section is scoped
+precisely so it needs none - sourcing the font data and writing
+`text_fb_render()`/the SDL2 path are first implementation steps for whoever
+picks this up next, with KVM available to test against before anything goes
+to the owner for a Windows comparison.
+
 ## Stage N - nested virtualization (owner's requirement, 2026-12-15)
 A guest must be able to run its own hypervisor (KVM in a Linux guest, WSL2 or
 Hyper-V in a Windows guest), because that is what VirtualBox gets wrong: on
 the development setup, KVM inside a VirtualBox guest corrupts its own guests'
 memory while they load kernel modules (docs/QUESTIONS.md 11).
-- WHP: `WHvPartitionPropertyCodeNestedVirtualization` (in the SDK and MinGW
-  headers); KVM: the host's `kvm_intel`/`kvm_amd` `nested` parameter, and
-  VMX/SVM left visible in CPUID.
-- Needs a Linux guest with storage and modules first (Stages L, 2 and 3).
+
+**WHP side.** `WHvPartitionPropertyCodeNestedVirtualization` (present in
+recent Windows SDK and MinGW-w64 headers) is the documented switch, set
+before `WHvSetupPartition()`. Flagged here rather than assumed, in the same
+spirit as `docs/WHP_VERIFY.md`: this property exists because WHP itself
+needs it internally (Windows Sandbox, WSL2, and Hyper-V-in-Hyper-V all use
+nested WHP partitions), but public documentation of exactly which guest
+hypervisors it supports once exposed to an *arbitrary* guest OS - as opposed
+to Microsoft's own nested-Hyper-V scenarios - is thin. It may turn out to
+expose a usable VMX surface to a Linux guest's KVM, or it may be narrower
+than that (e.g. tied to Hyper-V's own nested enlightenments, a different
+thing from raw Intel VMX passthrough). This needs confirming against a real
+build, not assumed from the property's existence alone - first thing to
+check once this stage is picked up, before any guest-visible work.
+
+**KVM side** is the better-understood half: the host's `kvm_intel`/`kvm_amd`
+kernel module `nested=1` parameter is what exposes VMX (Intel) or SVM (AMD)
+to a KVM guest at all, independent of vslop; what vslop must do is stop
+*hiding* those features, which today's CPUID handling likely does
+unconditionally (not yet confirmed either - worth checking what's currently
+filtered). Concretely: leave VMX (leaf 1, ECX bit 5) or SVM (leaf
+0x80000001, ECX bit 2, plus the nested-paging and SVM feature leaf
+0x8000000A) visible in the CPUID vslop hands the guest, instead of masking
+them the way the hypervisor-presence bit is already hidden for other
+reasons (`AGENTS.md`'s "CPUID hides the hypervisor" note from the Windows 11
+work - the two are different leaves and should not be confused with each
+other when this is implemented).
+
+**Scope and order.**
+- Needs a Linux guest with storage and modules first (Stages L, 2 and 3) -
+  there has to be something to load a nested hypervisor *into*.
 - Test: inside a vslop Linux guest, run QEMU with KVM on a stock Linux
   kernel and initramfs that load many modules (the Alpine ISO), repeatedly,
-  with no crashes; compare against QEMU in software mode as the reference.
+  with no crashes; compare against QEMU in software mode as the reference
+  (this is precisely the bug this stage exists to not reproduce -
+  `docs/QUESTIONS.md` item 11 describes VirtualBox failing that same test).
+- Out of scope for this stage specifically: nested WHP-in-WHP (a Windows
+  guest running Hyper-V/WSL2) was not the owner's stated requirement
+  (Linux-in-Linux and Linux's own KVM were) and is a separate, likely
+  harder, question about what `WHvPartitionPropertyCodeNestedVirtualization`
+  actually exposes once set.
 
 ## Stage R - debugging and reverse-engineering tools (owner, 2026-12-15)
 A debugger in the monitor sees what an in-guest debugger cannot: firmware,
@@ -252,8 +373,7 @@ for debugging vslop itself (e.g. where a Windows boot stops).
    device) saved and restored; with the hypervisor's dirty-page tracking a
    restore copies only what changed, fast enough to "run, inspect, go back"
    repeatedly and for snapshot-based fuzzing (in the style of kAFL / Nyx).
-   Shares its device save/restore with the Later "Snapshots" item; best done
-   once the device set is stable.
+   Design in Stage V, below; best done once the device set is stable.
 5. **Less detectable VM**: present as ordinary hardware where possible
    (CPUID hypervisor bit and leaves, device and firmware identity strings,
    ACPI OEM ids), for analysing software that behaves differently in a VM.
@@ -291,9 +411,135 @@ safe to run.
    on Windows (seccomp and no new privileges on Linux), with only the files
    it was given; process mitigations on (ASLR, DEP, CFG).
 5. **A minimal machine profile:** only the devices a run asks for, disks
-   read-only or thrown away after the run (with R.4 snapshots).
+   read-only or thrown away after the run (with R.4/Stage V snapshots).
 6. **Threat model document:** what is trusted, what the guest controls, and
    which configurations are supported for hostile guests.
 
+## Stage V - snapshots and fast restore (design only - 2026-12-17, no code yet)
+Full machine state - RAM, every vCPU, every device - saved and later restored
+to resume exactly where it left off. Two consumers already named elsewhere in
+this file want it: Stage R.4 ("run, inspect, go back" for a debugger, and
+snapshot-based fuzzing in the style of kAFL/Nyx) and Stage S.5 (disposable,
+throwaway machine state for malware analysis). Both can share one mechanism;
+this section is that mechanism's design.
+
+**What has to be captured, module by module.**
+- **Guest RAM**: the flat block(s) already backing the machine - low RAM and,
+  since multi-GB support landed, the region above 4 GB. A whole-RAM copy is
+  the simple baseline and is enough to make "run, inspect, go back" work at
+  all; see "Fast restore" below for the optimisation once that baseline
+  exists and is trusted.
+- **Per-vCPU state**: everything `WHvGetVirtualProcessorRegisters`/
+  `KVM_GET_REGS`+`KVM_GET_SREGS` (+ `KVM_GET_FPU`, `KVM_GET_MSRS` for the MSRs
+  vslop actually virtualises - RTC/perf/DE_CFG per `AGENTS.md`'s MSR-exit
+  note - and the matching WHP register classes) return: general and segment
+  registers, control registers, FPU/SSE state, the APIC base and any pending
+  interrupt/exception state the hypervisor exposes. Missing any one of these
+  is a guest that resumes subtly wrong rather than visibly broken - worth a
+  deliberate checklist against each platform's full register-class
+  enumeration when this is implemented, not assembled from memory of what
+  "seems obviously needed."
+- **Device state, one struct per module** - this is most of the work, because
+  there are now many modules, each with its own internal state: PIC, PIT and
+  port 61h; CMOS/RTC (the NVRAM bytes, *not* a captured wall-clock instant -
+  see "Clocks" below); i8042; UART; the VGA/CRTC registers and DISPI state in
+  `src/dev_vga.h`; PCI configuration space for every function; AHCI and IDE
+  controller/command state (not the disk *contents* - see "Disks" below);
+  xHCI and the USB HID devices' state; e1000e's registers and descriptor ring
+  positions (not open connections - see "Network" below); the I/O APIC and
+  local APIC state; the TPM (see "TPM" below). Each module already owns its
+  state in one place (a struct or a handful of statics), which is precisely
+  what makes this tractable: a snapshot writer that calls one `_save()`
+  function per module and a loader that calls one `_load()`, rather than
+  reaching into module internals from outside.
+
+**Clocks: the one non-obvious correctness trap.** PIT counters and the CMOS
+RTC do not store "the current time" - they compute it from elapsed real time
+against a `t0` timestamp taken when they were last programmed (this is by
+design, documented in their own code: it is what makes `pit_count()` return a
+correct answer without a timer interrupt firing to update it). Saved and
+restored naively, every `t0` is now in the past by however long the machine
+was paused, and the very next read makes the PIT counter and the RTC appear
+to have jumped forward by that amount - possibly producing a timer interrupt
+storm as the PIT "catches up," or a CMOS clock that is momentarily wrong. The
+fix is restore-time, not save-time: re-anchor every stored `t0` to the
+restore instant, preserving only the *offset* each had from "now" when saved
+(i.e. save `now - t0` instead of `t0` itself, or save `t0` and shift all of
+them by the same amount on load). A tested restore needs to check this
+specifically - the PIT/CMOS Python models (`tests/test_pic_pit.py`,
+`tests/test_cmos.py`) are the natural place to add it, mocking the clock the
+same way they already do.
+
+**Disks.** Not embedded in the snapshot file by default - disk images are
+already large and separately managed. The simple, correct-but-limited
+version: a snapshot records which image files were attached and refuses to
+restore if they have changed size or are missing (a checksum of just the
+header/first block is cheap insurance against the wrong file being
+substituted). That version has a real gap though: if the guest keeps running
+and writing to the same raw image after a snapshot, "restore" does not
+actually go back for disk contents, only for RAM/CPU/device state - the disk
+has moved on. True point-in-time disk restore needs a copy-on-write layer so
+writes after the snapshot land in an overlay instead of the base image. This
+is exactly what qcow2 already provides natively (its own internal snapshot
+feature), and qcow2 is separately listed as a wanted disk format in this
+file's history - when qcow2 support is added, it should be the backing
+format this stage's "real" disk snapshots use, rather than vslop inventing
+its own copy-on-write image format. Until then: document the raw/`.vdi`
+limitation plainly rather than silently getting it wrong.
+
+**Network.** e1000e with `-net user` has open host sockets behind it
+(`src/net_user.h`); OS-level socket state cannot be meaningfully serialised
+and restored. Policy: a snapshot captures the device's own registers and
+ring state (so the guest driver's view of the card is consistent) but not
+in-flight connections - on restore, in-progress TCP connections simply stop
+responding, which looks to the guest like the network dropped momentarily
+(unsurprising and already how a real NIC behaves across a suspend/resume).
+Worth an explicit warning if a snapshot is taken with active connections,
+not a silent gap.
+
+**TPM.** Already persists its own state independently (`-tpm FILE`, written
+by libtpms through `host_save_file()` on every NV write, per the Stage 4b
+section above). A snapshot should reference that file's path and a
+content hash, not re-implement TPM state capture - restoring a snapshot
+whose TPM file does not match is a correctness problem (PCR values, keys)
+worth refusing loudly rather than silently proceeding with a mismatched TPM.
+
+**Format.** A versioned container: a header (format version, vslop version,
+machine configuration summary) followed by length-prefixed, tagged sections,
+one per module, in the style already used for `-tpm`'s state file. Tagged
+and length-prefixed specifically so a future vslop with new or changed
+device modules can skip sections it does not recognise instead of failing to
+parse the whole file, and so a snapshot from an older vslop fails to load
+with a clear version error instead of silently misreading new-format data as
+old-format data.
+
+**Pausing to snapshot.** The machine already has a clean "everything stops"
+precedent in `machine_reset()` (it already quiesces the device lock and
+vCPU state to reset safely); snapshotting reuses the same quiesce point
+rather than inventing a second one - take the snapshot where `machine_reset()`
+already knows it is safe to touch every device's state at once.
+
+**Fast restore (the second half of Stage R.4).** Once whole-RAM save/restore
+works and is trusted, the optimisation is hypervisor-level dirty-page
+tracking - WHP's `WHvQueryGpaRangeDirtyBitmap` and KVM's `KVM_GET_DIRTY_LOG`
+(with `KVM_MEM_LOG_DIRTY_PAGES` set on the memory region) both report which
+guest pages changed since the last query, so a second and later snapshot
+only needs to write pages that actually changed, and a restore to a nearby
+point only needs to reapply those pages over the base snapshot. This is
+what makes "run a bit, inspect, go back, run differently" and
+snapshot-based fuzzing (kAFL/Nyx-style) fast enough to repeat thousands of
+times; it is explicitly **not** needed for the first, correctness-first
+version of this stage, and should not block it.
+
+**Not attempted here:** an implementation, or even a concrete file format
+byte layout - this section fixes the hard design questions (what state,
+the clock trap, why disks and network are handled the way they are, how it
+connects to Stage R.4 and to qcow2) so whoever implements it is not
+re-deriving them from scratch, deliberately short of writing code that
+would need testing.
+
 ## Later
-Snapshots, shared folders, multi-vCPU, configuration file, disk formats (qcow2, vhdx).
+Shared folders, configuration file, disk formats (qcow2, vhdx - see Stage V's
+"Disks" above for why qcow2 in particular matters beyond just being another
+format). Multi-vCPU was listed here before `-smp` landed (Stage 3 step 3);
+removed as done.

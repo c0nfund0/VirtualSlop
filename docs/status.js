@@ -401,12 +401,29 @@ window.VSLOP_STATUS = {
       ]
     },
     {
+      id: "G", title: "One GUI, not two",
+      status: "not-started",
+      summary: "Windows has a real Win32 window; Linux only draws text into the terminal and cannot show graphics mode interactively at all. Design only so far (docs/ROADMAP.md, 2026-12-17) - no code yet.",
+      note: "Graphics mode already has the right shape to copy: `vga_fb_render()` in src/dev_vga.h is a shared, portable rasteriser both platforms could blit from, and Windows already does. Text mode has no equivalent - GDI font rendering on Windows vs. a terminal's own font on Linux can never match pixel-for-pixel. Design: add a second portable renderer (`text_fb_render()`, an embedded CP437 bitmap font instead of a host font) and a real SDL2 window on Linux that blits both; keep the terminal path for headless/CI use. Moving Windows onto SDL2 too is a separate, later, bigger decision - not bundled with giving Linux parity.",
+      items: [
+        { id: "G.font", title: "Source or re-derive the IBM VGA ROM's 8x16 CP437 bitmap font (public-domain dumps exist; not yet in the tree)", status: "not-started", note: "" },
+        { id: "G.textfb", title: "Portable text_fb_render(), next to vga_fb_render(): one shared pixel source for both platforms", status: "not-started", note: "" },
+        { id: "G.sdl2", title: "SDL2 window on Linux (additive: keeps the terminal path for -keys/-expect/CI)", status: "not-started", note: "" },
+        { id: "G.input", title: "Matching input semantics: capture/release, F11 reset, Ctrl+Shift+V paste, via SDL2's cross-platform clipboard/keyboard APIs", status: "not-started", note: "" }
+      ],
+      tests: [
+        { text: "A screenshot of the same guest screen taken on Windows and on Linux is visually identical (same font, same colours, same cursor)",
+          status: "not-run", note: "" }
+      ]
+    },
+    {
       id: "N", title: "Nested virtualization",
       status: "not-started",
       summary: "A guest can run its own hypervisor: KVM in a Linux guest, WSL2 or Hyper-V in a Windows guest. What VirtualBox gets wrong.",
-      note: "Owner's requirement (2026-12-15). On the development setup, KVM inside a VirtualBox guest corrupts its own guests' memory while they load kernel modules. vslop must not. Comes after Linux guests have storage and modules.",
+      note: "Owner's requirement (2026-12-15). On the development setup, KVM inside a VirtualBox guest corrupts its own guests' memory while they load kernel modules. vslop must not. Comes after Linux guests have storage and modules. Design expanded 2026-12-17 (docs/ROADMAP.md): WHP's WHvPartitionPropertyCodeNestedVirtualization exists for Microsoft's own nested scenarios (Windows Sandbox, WSL2, Hyper-V-in-Hyper-V) and what it exposes to an arbitrary guest hypervisor once set is not yet confirmed - first thing to check when this is picked up, not assumed. KVM's half is better understood: stop masking VMX/SVM CPUID bits that today's hypervisor-hiding logic likely filters unconditionally (needs confirming which bits are filtered today, too).",
       items: [
-        { id: "N.whp", title: "WHP: enable `WHvPartitionPropertyCodeNestedVirtualization`; KVM: leave VMX/SVM visible", status: "not-started", note: "" }
+        { id: "N.whp", title: "WHP: enable WHvPartitionPropertyCodeNestedVirtualization; confirm what it actually exposes to a guest hypervisor", status: "not-started", note: "" },
+        { id: "N.kvm", title: "KVM: leave VMX (CPUID leaf 1) / SVM (leaf 0x80000001 + 0x8000000A) visible without disturbing the separate hypervisor-presence hiding", status: "not-started", note: "" }
       ],
       tests: [
         { text: "Inside a vslop Linux guest, QEMU with KVM boots a module-heavy Linux (the Alpine ISO) repeatedly with no crashes, matching QEMU in software mode",
@@ -422,7 +439,7 @@ window.VSLOP_STATUS = {
         { id: "R.gdb", title: "GDB remote stub: gdb, radare2, IDA, Ghidra, Binary Ninja attach to the guest (breakpoints, watchpoints, single-step, all CPUs)", status: "not-started", note: "" },
         { id: "R.trace", title: "Tracing: process switches (CR3), exceptions and interrupts, MSRs, memory-mapped I/O, beside today's -iotrace", status: "not-started", note: "" },
         { id: "R.dump", title: "Physical memory dumps (raw, ELF core) for Volatility and similar tools", status: "not-started", note: "" },
-        { id: "R.snap", title: "Snapshots with fast restore (dirty-page tracking), for run-inspect-revert and snapshot fuzzing", status: "not-started", note: "" },
+        { id: "R.snap", title: "Snapshots with fast restore (dirty-page tracking), for run-inspect-revert and snapshot fuzzing", status: "not-started", note: "Design in Stage V, below." },
         { id: "R.stealth", title: "Less detectable VM: ordinary-looking CPUID, device and firmware identities", status: "not-started", note: "" }
       ],
       tests: [
@@ -449,12 +466,29 @@ window.VSLOP_STATUS = {
       ]
     },
     {
+      id: "V", title: "Snapshots and fast restore",
+      status: "not-started",
+      summary: "Full machine state - RAM, every vCPU, every device - saved and restored to resume exactly where it left off. Feeds Stage R.4 (run-inspect-revert, snapshot fuzzing) and Stage S.5 (throwaway machine state). Design only so far (docs/ROADMAP.md, 2026-12-17) - no code yet.",
+      note: "One save/load function per device module (each already owns its state in one place), a versioned tagged-section file format, and a hard correctness trap documented up front: the PIT and CMOS/RTC compute time from a host-clock timestamp, so a naive restore makes both appear to jump forward by however long the machine was paused unless every stored timestamp is re-anchored to the restore instant. Disk contents are not embedded by default; true point-in-time disk restore wants qcow2's own copy-on-write snapshots once qcow2 support exists (later.formats), rather than a new image format invented here. Network connections cannot be meaningfully snapshotted (OS socket state); a restore just looks like the network dropped momentarily. Reuses machine_reset()'s existing quiesce point rather than a new pause mechanism. Dirty-page tracking (WHvQueryGpaRangeDirtyBitmap / KVM_GET_DIRTY_LOG) is the fast-restore optimisation, explicitly not required for a first, correctness-first version.",
+      items: [
+        { id: "V.ram", title: "Whole-RAM save/restore (the simple baseline; dirty-page tracking is a later optimisation, not a blocker)", status: "not-started", note: "" },
+        { id: "V.vcpu", title: "Per-vCPU state: GPRs, segment/control registers, FPU/SSE, MSRs vslop virtualises, APIC/pending-interrupt state", status: "not-started", note: "" },
+        { id: "V.devices", title: "One save()/load() per device module (PIC/PIT/CMOS/i8042/UART/VGA/PCI/AHCI/IDE/xHCI/e1000e/APIC/TPM)", status: "not-started", note: "" },
+        { id: "V.clock", title: "Re-anchor PIT/CMOS host-clock timestamps on restore (correctness trap, not optional)", status: "not-started", note: "Needs a corresponding case in tests/test_pic_pit.py / test_cmos.py's mocked-clock models." },
+        { id: "V.disk", title: "Disk policy: reference + checksum the backing image; true point-in-time restore deferred to qcow2 (later.formats)", status: "not-started", note: "" },
+        { id: "V.format", title: "Versioned, tagged-section file format: unknown sections skip instead of failing to parse", status: "not-started", note: "" }
+      ],
+      tests: [
+        { text: "Save a snapshot mid-boot, keep running, restore it, and the guest resumes correctly with no PIT/CMOS time jump",
+          status: "not-run", note: "" }
+      ]
+    },
+    {
       id: "later", title: "Later",
       status: "not-started",
       summary: "Useful, but not on the path to a first modern boot.",
       note: "",
       items: [
-        { id: "later.snap", title: "Snapshots", status: "not-started", note: "" },
         { id: "later.share", title: "Shared folders", status: "not-started", note: "" },
         { id: "later.smp", title: "Multiple vCPUs", status: "done", note: "Windows (owner, 2026-12-15/16): every Ubuntu run and Windows 11 setup used -smp 2 and works; the CPU count inside the guest was not checked yet. Moved up for Windows 11. Works on Linux/KVM (2026-12-15): `-smp N`, Linux brings up 4 CPUs and scales 3.7x on 4 parallel jobs." },
         { id: "later.config", title: "Configuration file", status: "not-started", note: "" },
