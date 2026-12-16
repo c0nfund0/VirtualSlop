@@ -707,6 +707,32 @@ not host socket behaviour); libtpms internals and the TPM state file parser
 (third party, not instrumented); OVMF/firmware images; raw and ISO images
 (they are not parsed by vslop beyond El Torito).
 
+### VirtualBox snapshot chains (2026-12-17)
+
+`-hda` now also takes chains of differencing `.vdi` images and a VM's
+`.vbox` file (`src/disk_vdi.h`, `src/disk_vbox.h`): more untrusted input,
+from several files. Rules in the code: every header value and block map
+entry is checked as before (SEC-012), plus no overlap of header, block map
+and data, no data block used twice, allocated count within the block count;
+chains are at most 64 images, loops are refused, each parent must carry the
+UUID and modification UUID its child recorded; parents and any image with
+children are opened read-only and never written (an in-memory overlay takes
+the guest's writes, capped at 4 GB); the image to be written is re-opened
+and its header compared again before use. The `.vbox` reader bounds file
+size (16 MB), nesting (256), items (4096 each) and attribute values (4 KB)
+and refuses malformed XML instead of guessing. A `.vbox` location can name
+any path on the host; vslop only uses a file there whose VDI header carries
+the UUID the chain asks for, so a VM folder cannot pull in an unrelated disk
+without knowing its UUID. Not handled: a location naming a FIFO or device
+would be opened (read-only) and could block.
+
+`tests/fuzz/fuzz_vdi.c` now builds chains from up to five in-memory files
+(a `.vbox` and four `.vdi`, in a VM folder layout), emulates Windows' file
+share rules, and aborts on a broken write rule (a write through a read-only
+handle, a writable handle other than the disk's own, any other file
+changed). Runs: 2 x 5 minutes, 4.06 M executions, no crash, no UBSan report
+(the second run on the final harness: 2.25 M, coverage 1773 edges).
+
 ### Static analysis
 
 - `gcc -fanalyzer` (GCC 11.4) on `src/vslop_kvm.c` (with the whole core):

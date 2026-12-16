@@ -65,7 +65,15 @@ static void host_sleep_ms(uint32_t ms) { fz_slept_ms += ms; }
 /* memory-backed files: 0 hd, 1 cd, 2 fd, 3 hd as VDI */
 typedef struct { uint8_t *p; uint64_t n, cap; } MemFile;
 static MemFile fz_file[4];
-static int host_open(HostFile *f, const char *path, int rw, int *ro) { (void)f; (void)path; (void)rw; (void)ro; return 0; }
+/* only the VDI hard disk is opened by name (disk_vdi.h's vdi_open()) */
+static int host_open(HostFile *f, const char *path, int rw, int *ro)
+{
+    (void)rw;
+    *ro = 0;
+    if (strcmp(path, "fuzz.vdi")) return 0;
+    *f = 3;
+    return 1;
+}
 static uint64_t host_size(HostFile f) { return fz_file[f].n; }
 static int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
 {
@@ -83,6 +91,7 @@ static int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
     return 1;
 }
 static void host_close(HostFile f) { (void)f; }
+static int host_list_dir(const char *dir, int (*fn)(void *, const char *), void *ctx) { (void)dir; (void)fn; (void)ctx; return 0; }
 static int host_save_file(const char *path, const void *p, uint32_t n) { (void)path; (void)p; (void)n; return 1; }
 
 static Regs fz_regs;
@@ -254,9 +263,10 @@ static void fz_machine_reset(int vdi)
 {
     fz_now = 1000000000ull;
     for (int i = 0; i < 4; i++) { memcpy(fz_file[i].p, fz_tmpl[i], (size_t)fz_tmpl_n[i]); fz_file[i].n = fz_tmpl_n[i]; }
-    if (hd.vdi) { free(hd.vdi->map); free(hd.vdi); hd.vdi = NULL; }
+    vdi_release_all();
+    hd.vdi = NULL; hd.ro = 0;
     hd.h = 0; hd.nsec = FZ_HD_SIZE / 512;
-    if (vdi) { hd.h = 3; vdi_open(&hd, "fuzz.vdi"); }
+    if (vdi && !vdi_open(&hd, "fuzz.vdi", 1)) abort();
     hd_geom(&hd);
     fz_reset_misc();
     memset(&fz_regs, 0, sizeof fz_regs);

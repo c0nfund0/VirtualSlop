@@ -139,7 +139,13 @@ Device status in one line each (Linux/KVM):
   FADT, DSDT (hand-built AML) and MADT in `src/dev_acpi.h`.
 - VirtualBox disks: `.vdi` (dynamic and fixed) read and written in place
   (`src/disk_vdi.h`, `tests/test_vdi.sh` against qemu-img). Snapshots
-  (differencing images) not yet: refused with a message.
+  (chains of differencing images): `-hda MyVM.vbox` or the newest `.vdi`
+  runs the current state, writing only the newest image; `-vbox-snapshot
+  NAME` starts from an older one with writes in memory; an image with
+  children is never written. `.vbox` reader in `src/disk_vbox.h`;
+  `tests/test_vdi_chain.sh` (generated chains, own reference reader), fuzz
+  target `vdi` covers chains and `.vbox` files. Not yet tried with images
+  VirtualBox itself made.
 - Display: std VGA in `src/dev_vga.h` (PCI 00:02.0, 1234:1111): DISPI modes
   8-32 bpp, 16 MB framebuffer mapped as RAM through `hv_map_ram()` (KVM slot /
   WHvMapGpaRange). OVMF draws at 1280x800 on KVM; `-screenshot` saves it.
@@ -269,6 +275,10 @@ partitions a vslop disk now, formatting and booting from it not yet tried.
 - `tests/test_pic_pit.py`, `test_cmos.py`, `test_i8042.py`, `test_uart.py` -
   Python models of device logic. They check the design is self-consistent;
   they do not run the C code
+- `src/disk_vdi.h`, `src/disk_vbox.h` - VirtualBox `.vdi` images and
+  snapshot chains, and the `.vbox` machine file reader; `tests/test_vdi.sh`
+  (against qemu-img) and `tests/test_vdi_chain.sh` (+ `test_vdi_chain.py`,
+  which writes VMs with snapshots and reads them with its own reader)
 - `src/guest_mem.h` - the only code that turns guest-physical addresses
   into host pointers (`gpa_ptr`, `gpa_read`, `gpa_fixed`, checked `rd8`...).
   Never write `ram + x` or `ram[x]` elsewhere; `tests/test_guest_mem.sh`
