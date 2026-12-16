@@ -140,6 +140,7 @@
         <tr><th><code>stat</code></th><td>Every 2 s: where CPU 0 is, what it did, disk reads and writes; Windows bug check codes when the guest stops</td><td>The guest looks frozen or slow. Start with this.</td></tr>
         <tr><th><code>ahci</code></th><td>Every disk and CD command (up to 200&nbsp;000)</td><td>Disk or install problems</td></tr>
         <tr><th><code>keys</code></th><td>Where each key went (USB or PS/2) and USB suspends</td><td>The keyboard stops working</td></tr>
+        <tr><th><code>net</code></th><td>Once a second: packets each way and their size, large-send (TSO) use, exits and interrupts, host socket calls, window scaling</td><td>The network is slow or pages fail</td></tr>
         <tr><th><code>xhci</code></th><td>USB controller detail (first 3000 lines)</td><td>USB devices not found</td></tr>
         <tr><th><code>intr</code></th><td>Interrupt injection</td><td>Very early boot problems</td></tr>
       </tbody>
