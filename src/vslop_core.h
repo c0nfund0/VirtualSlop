@@ -92,9 +92,9 @@ static int debug_on(const char *name, int *seen, int *on)
  * spent emulating them, the part of it in vslop's device code, and the
  * emulator's calls back for registers and address translation. Debug
  * counters only: CPU threads add to them without a lock. */
-static struct { uint64_t mmio, mmio_ns, io, io_ns, dev_ns, cb_reg, cb_xlate, snd_ns; } xst;
+static struct { uint64_t mmio, mmio_ns, io, io_ns, dev_ns, cb_reg, cb_xlate; } xst;
 static int xt_dbg, xt_seen;
-static int xt_on(void) { return debug_on("net", &xt_seen, &xt_dbg); }
+MAYBE_UNUSED static int xt_on(void) { return debug_on("net", &xt_seen, &xt_dbg); }
 
 /* ------------------------------------------------------ platform contract */
 typedef struct { int year, month, day, dow, hour, min, sec; } HostTime;  /* dow: 0 = Sunday */
@@ -159,6 +159,13 @@ static int      host_ping_busy(void);
 /* -net user,nohost: 1 = ip (host byte order) is one of the host's own
  * addresses, 0 = not, -1 = cannot tell. host_posix.h / host_win.h. */
 static int      host_addr_is_local(uint32_t ip);
+/* The NAT's sender thread (net_user.h): host_thread() starts a thread
+ * (1 = started; the same function control.h uses). An event wakes it: set
+ * from any thread, it stays set until a wait returns because of it. */
+static int      host_thread(void (*fn)(void *), void *arg);
+static void    *host_event_new(void);                             /* NULL = none */
+static void     host_event_set(void *e);
+static void     host_event_wait(void *e, uint32_t ms);            /* until set (and clears it) or ms passed */
 
 /* guest memory: the only code that turns guest addresses into host pointers */
 #include "guest_mem.h"

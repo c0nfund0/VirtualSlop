@@ -118,6 +118,132 @@ SEC-003 as fixed and reported four new items. Fixes and assessment:
   the platform layers, which the harness does not cover; they were checked
   by reading and by compiling both builds.
 
+## The NAT's sender thread (2026-12-17)
+
+Not a finding: a threat note for a change. `-net user` now sends the guest's
+TCP data to the host from a thread of its own (`nu_sender_main()` in
+`src/net_user.h`), so the vCPU no longer waits in the host's `send()` (about
+30 us per 16 KB on Windows, inside the guest's TDT write). This adds the
+first thread besides the vCPUs and the control port's server that touches
+device state, so here is what it shares and why that is safe as far as we
+can tell. The top of `net_user.h` has the same rules next to the code.
+
+**What is shared.** Everything in `nu`, in every TCP record and in every
+ring buffer is read and written only with the device lock held, by the vCPU
+threads and by the sender alike. The sender takes the lock to pick a job
+(`nu_job_take()`: the oldest connection on the send queue `nu.sq`, marked
+`sbusy`; a copy of its socket handle and a pointer + length into its rx
+ring), drops it for the one `host_sock_send()`, and takes it again to hand
+the connection back (`nu_job_done()`). Without the lock it uses only those
+copies. There is one sender, and it holds at most one job, so at most one
+connection is ever busy.
+
+**Invariants while a connection is busy** (each checked by a test, below):
+1. Nobody writes the bytes the sender is reading. The vCPU side only
+   appends to the rx ring past `head + n` and never beyond its capacity;
+   only the sender drops bytes from the head. The bytes were written under
+   the lock before the sender took them, so the mutex orders those writes
+   before the `send()` (no C11 data race: the two sides touch disjoint
+   bytes, and every other shared field is under the lock).
+2. The buffer stays allocated. Growing a busy connection's rx ring copies it
+   into a new buffer and parks the old one in `rx_old`, freed and taken off
+   the budget at the hand-back. A second growth during the same send is not
+   needed: the first goes straight to the largest size the window offers.
+3. The socket is neither closed nor shut down, so its handle cannot be
+   reused by another connection while `send()` uses it (a reused handle
+   would send one connection's data down another). `nu_tcp_free()` of a
+   busy connection (guest RST, abort, timers, `net_backend_reset()` on
+   machine reset or F11) takes it off the hash table, the queues and the
+   live count and marks it unused, but leaves the socket and the rx ring to
+   `nu_job_done()`, which closes and frees them. `nu_pool_take()` never
+   reuses a busy record. Shutdown after the guest's FIN happens only with
+   the ring empty and the connection not busy (by the vCPU side, or by the
+   sender as it hands back an empty ring), so the FIN reaches the host after
+   all data before it.
+4. The sender never touches the card, guest memory or the guest's frames.
+   What it learns (send failed, socket full, window opened) goes into the
+   record (`serr`, `sblocked`, `wupd`) and on an attention list `nu.aq`;
+   `net_poll()` on a vCPU acts on it (RST to the guest, poll for
+   writability, window update) and the sender `kick()`s the vCPU after
+   dropping the lock.
+
+**Lock order.** The sender holds nothing but the device lock, never across
+`send()`, `kick()` (which takes the lock itself on Windows) or its wait. The
+vCPU side sets the sender's event with the device lock held; the event's own
+mutex (POSIX) is taken last and never held while waiting for the device
+lock. The control port's pause and the GDB stub park the CPUs with the lock
+released, so the sender keeps draining already-accepted data while the
+guest is stopped; it starts nothing new.
+
+**What a malicious guest can try, and what happens:**
+- *Fill the rings / huge windows.* What the guest sends is copied into the
+  rx ring only up to its capacity, which is bounded per connection (256 KB)
+  and by the global budget (`NU_BUF_BUDGET`, 256 MB; the old buffer of a
+  growth counts until freed). The advertised window is the ring's free
+  space, so a guest that respects it never loses data; one that does not
+  has the excess dropped unacknowledged. The guest's own receive window only
+  affects the other direction, which did not change.
+- *FIN/RST races.* A FIN while the sender is mid-send is recorded
+  (`guest_fin`); no more data is accepted after it, and the host socket is
+  half-closed only once the ring is empty and the connection is not busy. A
+  RST (or anything else that closes the connection) while busy leaves the
+  socket and buffer to the sender, as in 3. A new connection with the same
+  addresses gets a new record.
+- *Budget starvation.* Every guest byte now goes through an rx ring (the
+  old code sent in-order data straight from the frame), so rings are held
+  more often. The test found a stall at the budget: idle connections kept
+  their rings because any segment, even a keepalive ACK, counted as
+  activity, and a connection waiting for the host's EOF needs tx room to
+  read it. Rings now go back once empty and closed that way (FIN / EOF) or
+  after a second with no data through them, whatever else arrives. A guest
+  can still fill the budget with data the host does not read; that slows
+  its own connections, which is what the budget is for.
+- *Reset storms.* Each `net_backend_reset()` closes every connection; the
+  busy one, if any, waits for its `send()` to return. Since there is one
+  sender with one job, at most one record and one ring wait like that at any
+  time; the rest is freed at once.
+- *Starving the sender of the lock.* The vCPUs take the device lock for
+  every exit, so a guest that makes many exits delays the sender; that slows
+  its own upload and nothing else.
+- *Clock skew.* The sender stamps `t_active` on its own thread; clocks read
+  on different CPUs can disagree by microseconds (measured: up to 10 us on
+  this development VM's CLOCK_MONOTONIC), which made `now - t_active` wrap
+  and reset idle-looking connections. Every age in `net_user.h` is now
+  computed with `nu_age()`, which treats a later stamp as age 0.
+
+**Tests.** `tests/test_net_thread.c` (`tests/test_net_thread.sh`, in `make
+test` and CI): three "vCPU" threads run a guest TCP over the e1000e's rings
+against the real sender thread and loopback sockets: 240 connections of up
+to 1 MB, 12 at a time (fewer under the sanitizers), TSO and MSS frames, with and without window scaling,
+FIN on the last data segment or after it, `net_backend_reset()` every 0.1-0.5
+s, sinks that read slowly and host sockets with small send buffers (full
+sockets), a 2 MB buffer budget (exhausted), and the sender sleeping inside
+some `send()` calls so connections are closed, reset and grown while it
+holds them. Every byte is checked in order at the host end, every
+connection no reset touched must arrive whole with a clean end, no RST
+without a reset, nothing may stall, and afterwards the NAT must be empty (no
+record, no busy record, no buffer bytes, empty queues). Run plain, with
+ASan+UBSan and with ThreadSanitizer (gcc 11), and with no sender thread
+(`-nothread`). Each of these deliberate bugs made it fail: closing a busy
+connection's socket and buffer at once (TSan data race; ASan
+use-after-free), freeing the old buffer at a growth (ASan and TSan
+use-after-free), reusing a busy record (wrong bytes / FPE), handing back
+without the lock (TSan race, wrong bytes), shutting the socket down while
+busy (lost data, resets). The fuzz targets: `net` now plays the sender
+itself, taking a job, running other input in between and then finishing it
+with an input-chosen result (all, part, socket full, error); the job's
+bytes are hashed at the take and must be unchanged and readable at the
+send. `e1000e` runs with no sender thread, so the inline path is fuzzed too.
+
+**Not covered / not sure:** the Windows side (`host_win.h` event, Winsock
+`send()` on one thread while another `recv()`s and `poll()`s the same
+socket, `closesocket()` from the sender, `kick()` from the sender) is
+compiled only, never run; Winsock documents concurrent send/recv on a socket
+as supported, but it has not been exercised here. Process exit while the
+sender is inside `send()` or holds the lock is not handled specially (the
+process ends; no shared state is written at exit). UDP sends, ICMP and
+everything host -> guest still run on the vCPU as before.
+
 ## Findings
 
 ### SEC-001 - INT 13h extended read/write: 64-bit buffer address wraps the RAM check (host memory read and write)

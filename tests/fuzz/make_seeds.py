@@ -154,6 +154,37 @@ def seeds_net():
     fin = eth(GW_MAC, 0x0800, tcp(GUEST, GW, 40002, 80, 1019, iss + 41, 0x11))
     p.extra(0, struct.pack("<H", len(fin)) + fin).extra(1, bytes([1, 0, 0])).tick(1000).poll().tick(400000).poll()
     out["tcp"] = p
+    # the same, with the sender thread's steps in between (fuzz_vslop.c plays
+    # the thread for this target): it takes the queued data, the guest sends
+    # more and its FIN while the send is "in progress", then the send takes
+    # part; next job, a reset from the guest while it is held, then the end
+    p = P().extra(0, struct.pack("<H", len(f["syn"])) + f["syn"]).extra(2, [3]).tick(1000).poll()
+    p.extra(0, struct.pack("<H", len(ack)) + ack)
+    p.extra(0, struct.pack("<H", len(data)) + data).poll()
+    p.extra(5)
+    more = eth(GW_MAC, 0x0800, tcp(GUEST, GW, 40002, 80, 1019, iss + 1, 0x18, bytes(range(256)) * 5))
+    fin2 = eth(GW_MAC, 0x0800, tcp(GUEST, GW, 40002, 80, 1019 + 1280, iss + 1, 0x11))
+    p.extra(0, struct.pack("<H", len(more)) + more).poll()
+    p.extra(0, struct.pack("<H", len(fin2)) + fin2).poll()
+    p.extra(6, bytes([1]) + struct.pack("<H", 7))
+    p.extra(5)
+    rst = eth(GW_MAC, 0x0800, tcp(GUEST, GW, 40002, 80, 1019 + 1281, iss + 1, 0x14))
+    p.extra(0, struct.pack("<H", len(rst)) + rst).poll()
+    p.extra(6, bytes([0, 0, 0])).tick(1000).poll()
+    out["tcp_sender"] = p
+    # bulk: window scaling, then 4 KB segments repeated (extra 7) while the
+    # sender holds a job, so the rx ring grows under it; then the job ends
+    syn_ws = eth(GW_MAC, 0x0800, tcp(GUEST, GW, 40003, 80, 5000, 0, 0x02, opts=bytes([2, 4, 5, 0xB4, 1, 3, 3, 7])))
+    p = P().extra(0, struct.pack("<H", len(syn_ws)) + syn_ws).extra(2, [3]).tick(1000).poll()
+    ack3 = eth(GW_MAC, 0x0800, tcp(GUEST, GW, 40003, 80, 5001, iss + 1, 0x10))
+    seg = eth(GW_MAC, 0x0800, tcp(GUEST, GW, 40003, 80, 5001, iss + 1, 0x18, bytes(range(256)) * 16))
+    p.extra(0, struct.pack("<H", len(ack3)) + ack3)
+    p.extra(0, struct.pack("<H", len(seg)) + seg).poll().extra(5)
+    seg2 = eth(GW_MAC, 0x0800, tcp(GUEST, GW, 40003, 80, 5001 + 4096, iss + 1, 0x18, bytes(range(256)) * 16))
+    p.extra(0, struct.pack("<H", len(seg2)) + seg2).extra(7, [40]).poll()
+    p.extra(6, bytes([1]) + struct.pack("<H", 1000)).extra(5).extra(7, [20]).poll().extra(6, bytes([2, 0, 0]))
+    p.tick(1000).poll().extra(5).extra(6, bytes([0, 0, 0])).tick(1000).poll()
+    out["tcp_bulk"] = p
     # a DNS answer coming back
     out["dns_reply"] = P().extra(0, struct.pack("<H", len(f["dns"])) + f["dns"]).extra(3, le32(0x08080808) + struct.pack("<H", 53)) \
         .extra(1, bytes([0]) + struct.pack("<H", 12) + b"\x12\x34\x81\x80\0\x01\0\x01\0\0\0\0").tick(1000).poll()
@@ -198,6 +229,10 @@ def seeds_e1000e():
     # receive: a frame from the NAT (ARP reply) lands in the guest's ring
     p = e1k_setup(P()).extra(4, struct.pack("<H", 60) + bytes(range(60))).mr(0, 0x2810, 4).mr(0, 0x00C0, 4)
     out["rx"] = p
+    # the NAT's TCP sessions (fz_extra is shared): with no sender thread here
+    n = seeds_net()
+    for k in ("tcp", "tcp_sender", "tcp_bulk"):
+        out["nat_" + k] = n[k]
     # registers through the I/O BAR, EEPROM and PHY
     p = P().out(1, 0, 4, 0x14).out(1, 4, 4, 0x1).inp(1, 4, 4).out(1, 0, 4, 0x20).out(1, 4, 4, 0x08220000).inp(1, 4, 4)
     p.mw(0, 0x20, 4, 0x0C3F0000 | 1 << 21).mr(0, 0x20, 4).mw(0, 0, 4, 0x04000000)

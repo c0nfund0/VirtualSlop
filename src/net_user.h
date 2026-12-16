@@ -33,7 +33,8 @@
  *  - the host: a connection is a host socket; when the host will not give
  *    one, the guest's connection is reset.
  *  - memory: a connection's two buffers (one each way) exist only while it
- *    moves data and go back after a second idle. Each starts at 64 KB and
+ *    moves data: one goes back once empty and closed that way (FIN/EOF), or
+ *    after a second with no data through it (pure ACKs do not count). Each starts at 64 KB and
  *    grows, up to 256 KB, only when a bulk transfer keeps it full; all of
  *    them together stay under NU_BUF_BUDGET. At the budget, connections slow down (no reading from the
  *    host; the guest's data is not taken and its TCP sends it again), none
@@ -43,13 +44,50 @@
  *    `used` is 0 (callers check it after anything that may close).
  * Lookups go through hash tables, not a scan.
  *
- * All of it runs on the vCPU thread with the device lock held: frames from
- * the card through net_backend_tx(), socket work from net_poll() (called by
- * machine_poll()). Work a TCP segment from the guest causes (sending on to
- * the host, the ACK) waits for net_backend_flush(), which the card calls
- * after each pass over its transmit ring: a burst of segments then costs one
- * host send() and one ACK per connection, not one each. Host sockets are
- * non-blocking, behind the host_sock_*() functions of the platform contract.
+ * Everything except one thing runs on a vCPU thread with the device lock
+ * held: frames from the card through net_backend_tx(), socket work from
+ * net_poll() (called by machine_poll()). Work a TCP segment from the guest
+ * causes (the ACK) waits for net_backend_flush(), which the card calls after
+ * each pass over its transmit ring: a burst of segments costs one ACK per
+ * connection, not one each. Host sockets are non-blocking, behind the
+ * host_sock_*() functions of the platform contract.
+ *
+ * The one thing: TCP data from the guest goes to the host from a thread of
+ * its own, the sender (one per vslop, started with -net user), so the guest
+ * is not stopped while the host's send() runs (on Windows about 30 us per
+ * 16 KB, inside the guest's write to the card's TDT register). The vCPU
+ * thread copies the guest's bytes into the connection's rx ring, ACKs them
+ * with a window of the ring's free space, puts the connection on the send
+ * queue (nu.sq) and wakes the sender. Without a thread (host_thread()
+ * failed) the same queue is worked through on the vCPU thread instead
+ * (nu_send_sync()), as before.
+ *
+ * Threads, precisely. Every field of `nu`, of every record and every ring is
+ * read and written only with the device lock held, by either side. The one
+ * exception is a job (NuJob) the sender has taken: it copies the socket
+ * handle and a pointer + length into the rx ring under the lock, sets
+ * c->sbusy, drops the lock for host_sock_send(), and takes it again to hand
+ * the connection back (nu_job_done()). Only one connection is ever busy.
+ * While c->sbusy is set:
+ *  - the bytes the sender reads, rx.p[head .. head+k), are written by no one:
+ *    the vCPU side only appends past head + rx.n (rx.n >= k, and appends
+ *    stop at the ring's capacity), and only the sender drops from the head.
+ *    They were written under the lock before the sender took them, so the
+ *    lock orders the writes before the send() that reads them.
+ *  - the socket is not closed or shut down, the rx buffer is not freed, and
+ *    the record is not reused: nu_tcp_free() of a busy connection takes it
+ *    off the tables (used = 0) but leaves the socket and the rx ring for
+ *    nu_job_done() to close and free; nu_pool_take() skips busy records.
+ *  - growing the rx ring makes a new buffer (the old one is only read, to
+ *    copy it) and parks the old one in c->rx_old, freed at the hand-back;
+ *    a second growth waits until then.
+ * The sender never touches the card or guest memory: what it finds out (the
+ * host refused the data, the socket is full, there is room to tell the guest
+ * about) it leaves in the record (serr, sblocked, wupd) for net_poll() on the
+ * vCPU thread, and kick()s it when the guest should hear soon. Lock order:
+ * the sender holds nothing but the device lock, never across send() or
+ * kick(); the vCPU side sets the wake-up event with the device lock held
+ * (the event's own lock is taken last). SECURITY.md has the threat notes.
  */
 
 #define NU_NET      0x0A000200u   /* 10.0.2.0/24 */
@@ -60,13 +98,21 @@
 #define NU_TXMAX    (256u << 10)  /* ...growing to this (host -> guest) */
 #define NU_RXMAX    (256u << 10)  /* and this (guest -> host) for bulk transfers */
 #define NU_WS       2u            /* our window scale: 65535 << 2 covers NU_RXMAX */
-#define NU_BUF_BUDGET (256u << 20)   /* all connections' buffers together */
+#ifndef NU_BUF_BUDGET
+#define NU_BUF_BUDGET (256u << 20)   /* all connections' buffers together (tests make it smaller) */
+#endif
 typedef char nu_ws_check[NU_RXMAX <= (65535u << NU_WS) + 4 ? 1 : -1];
 #define NU_MSS      1460u
-#define NU_DIRECT   8192u         /* guest segments this big go to the host socket uncopied */
+#ifndef NU_SEND_MAX
+#define NU_SEND_MAX (64u << 10)   /* most bytes one host send() takes: the window reopens as they go */
+#endif
 
 /* A byte ring: head is the oldest byte, n bytes from there are in it. */
 typedef struct { uint8_t *p; uint32_t cap, head, n; } NuRing;
+/* Links of a connection on a list (nu.sq, nu.aq) */
+struct NuTcp;
+typedef struct { struct NuTcp *prev, *next; int on; } NuLink;
+typedef struct { struct NuTcp *head, *tail; } NuList;
 
 typedef struct NuTcp {
     struct NuTcp *hnext;          /* hash chain */
@@ -88,6 +134,15 @@ typedef struct NuTcp {
     int ack_due;                  /* the guest's last segment wants an ACK (cleared by any ACK sent) */
     int una_moved;                /* the guest acknowledged data: room in tx, maybe more to read */
     uint64_t t_sent, t_active, t_start;
+    uint64_t t_data;              /* last time bytes moved through a buffer (t_active: any segment) */
+    /* the sender (see the top of the file; all under the device lock) */
+    NuLink sq;                    /* on nu.sq: bytes for the sender */
+    NuLink aq;                    /* on nu.aq: the sender left something for the vCPU side */
+    int sbusy;                    /* the sender is in send() with this socket and rx's bytes */
+    int sblocked;                 /* the host socket was full: net_poll() waits until it is writable */
+    int serr;                     /* the host socket failed a send: net_poll() resets the connection */
+    int wupd;                     /* the sender made room: net_poll() may tell the guest */
+    uint8_t *rx_old; uint32_t rx_old_cap;   /* rx's buffer before it grew during a send */
 } NuTcp;
 enum { NU_CONNECTING = 1, NU_OPEN };
 
@@ -114,6 +169,12 @@ static struct {
     /* connections with work left from the guest's current batch of frames,
      * done by net_backend_flush() (at the end of the batch) */
     NuTcp **pend; uint32_t pend_n, pend_cap;
+    /* the sender's lists */
+    NuList sq;                    /* connections with bytes for the host, oldest first */
+    NuList aq;                    /* connections the sender wants net_poll() to look at */
+    void *sev;                    /* wakes the sender; set once, before its thread starts */
+    int sthread;                  /* the sender thread runs (0: sends happen on the vCPU thread) */
+    int sidle;                    /* the sender found nothing and waits for sev */
 } nu;
 static const uint8_t nu_mac[6] = { 0x52, 0x55, 0x0A, 0x00, 0x02, 0x02 };
 
@@ -162,8 +223,9 @@ static void *nu_pool_take(NuPool *p, size_t sz, int tcp)
 {
     if (!nu_pool_grow(p, tcp)) return NULL;
     void *r = NULL;
-    if (p->live < p->n)   /* a closed one to reuse */
-        for (uint32_t i = 0; i < p->n && !r; i++) if (!nu_rec_used(p->rec[i])) r = p->rec[i];
+    if (p->live < p->n)   /* a closed one to reuse (not one the sender still holds) */
+        for (uint32_t i = 0; i < p->n && !r; i++)
+            if (!nu_rec_used(p->rec[i]) && !(tcp && ((NuTcp *)p->rec[i])->sbusy)) r = p->rec[i];
     if (!r) {
         if (p->n == p->cap) {
             uint32_t cap = p->cap ? p->cap * 2 : 64;
@@ -180,8 +242,11 @@ static void *nu_pool_take(NuPool *p, size_t sz, int tcp)
 /* Can a ring of capacity `cap` grow to `to` within the budget? */
 static int nu_budget_ok(uint32_t cap, uint32_t to) { return nu.buf_bytes - cap + to <= NU_BUF_BUDGET; }
 /* Make the ring's capacity at least `want` (NU_BUF_MIN, doubled as needed,
- * at most `max`), within the budget. Returns the capacity now; 0 = none. */
-static uint32_t nu_ring_reserve(NuRing *r, uint32_t want, uint32_t max)
+ * at most `max`), within the budget. Returns the capacity now; 0 = none.
+ * keep: the old buffer is still being read (by the sender): hand it over in
+ * *keep instead of freeing it; it stays counted in the budget until the
+ * keeper frees it. */
+static uint32_t nu_ring_reserve(NuRing *r, uint32_t want, uint32_t max, uint8_t **keep)
 {
     if (want > max) want = max;
     if (r->cap >= want) return r->cap;
@@ -189,7 +254,8 @@ static uint32_t nu_ring_reserve(NuRing *r, uint32_t want, uint32_t max)
     while (cap < want) cap *= 2;
     if (cap > max) cap = max;
     if (cap <= r->cap) return r->cap;
-    if (!nu_budget_ok(r->cap, cap)) {
+    uint64_t grow = keep ? cap : cap - r->cap;   /* what the budget gains */
+    if (nu.buf_bytes + grow > NU_BUF_BUDGET) {
         if (!nu.budget_warned++) fprintf(stderr, "net: %u MB of connection buffers in use; slowing connections down\n",
                                          (unsigned)(NU_BUF_BUDGET >> 20));
         return r->cap;
@@ -201,8 +267,8 @@ static uint32_t nu_ring_reserve(NuRing *r, uint32_t want, uint32_t max)
         memcpy(np + i, r->p + p, k);
         i += k;
     }
-    free(r->p);
-    nu.buf_bytes += cap - r->cap;
+    if (keep) *keep = r->p; else free(r->p);
+    nu.buf_bytes += grow;
     r->p = np; r->cap = cap; r->head = 0;
     return cap;
 }
@@ -245,6 +311,10 @@ static uint16_t nu_get16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1])
 static uint32_t nu_get32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 static void nu_put16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
 static void nu_put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
+/* How long since t: 0 if t is later than now. Clocks read on different
+ * threads can disagree by microseconds (seen on a VM's CLOCK_MONOTONIC),
+ * and the sender stamps t_active on its own thread. */
+static uint64_t nu_age(uint64_t now, uint64_t t) { return now > t ? now - t : 0; }
 static int seq_lt(uint32_t a, uint32_t b) { return (int32_t)(a - b) < 0; }
 static int seq_le(uint32_t a, uint32_t b) { return (int32_t)(a - b) <= 0; }
 
@@ -383,6 +453,15 @@ static void nu_udp_poll(NuUdp *u)
 }
 
 /* ---------------------------------------------------------------- TCP */
+/* VSLOP_DEBUG=net: the NAT's side of the counters (nst is the card's) */
+static struct {
+    uint64_t seg, seg_b;                  /* TCP segments with data from the guest, their bytes */
+    uint64_t snd, snd_b, snd_full, snd_ns;   /* host send() calls, bytes taken, calls that took nothing, time in them */
+    uint64_t rcv, rcv_b;                  /* host recv() calls that returned data, bytes */
+    uint64_t polls;                       /* net_poll() passes that did socket work */
+    uint64_t busy_close, busy_grow;       /* connections closed / rx rings grown while the sender had them */
+} nus;
+
 #define TH_FIN 0x01
 #define TH_SYN 0x02
 #define TH_RST 0x04
@@ -439,14 +518,46 @@ static void nu_tcp_rst(uint32_t src, uint16_t sport, uint16_t dport, uint32_t se
     t.rip = src; t.rport = sport; t.gport = dport; t.rcv_nxt = ack;
     nu_tcp_send(&t, (uint8_t)(TH_RST | (with_ack ? TH_ACK : 0)), seq, 0, 0);
 }
-/* Close: the record stays (used = 0) for callers that still hold it. */
+/* The sender's lists (device lock held). A record is on one only while
+ * used: nu_tcp_free() takes it off both. */
+#define NU_LINK(c, off) ((NuLink *)((char *)(c) + (off)))
+static void nu_list_add(NuList *l, NuTcp *c, size_t off)
+{
+    NuLink *k = NU_LINK(c, off);
+    if (k->on) return;
+    k->on = 1; k->next = NULL; k->prev = l->tail;
+    if (l->tail) NU_LINK(l->tail, off)->next = c; else l->head = c;
+    l->tail = c;
+}
+static void nu_list_del(NuList *l, NuTcp *c, size_t off)
+{
+    NuLink *k = NU_LINK(c, off);
+    if (!k->on) return;
+    if (k->prev) NU_LINK(k->prev, off)->next = k->next; else l->head = k->next;
+    if (k->next) NU_LINK(k->next, off)->prev = k->prev; else l->tail = k->prev;
+    memset(k, 0, sizeof *k);
+}
+#define nu_sq_add(c) nu_list_add(&nu.sq, (c), offsetof(NuTcp, sq))
+#define nu_sq_del(c) nu_list_del(&nu.sq, (c), offsetof(NuTcp, sq))
+#define nu_aq_add(c) nu_list_add(&nu.aq, (c), offsetof(NuTcp, aq))
+#define nu_aq_del(c) nu_list_del(&nu.aq, (c), offsetof(NuTcp, aq))
+/* Close: the record stays (used = 0) for callers that still hold it. If the
+ * sender is in send() with it, the socket and the rx ring stay too, for
+ * nu_job_done() to close and free: nothing else may touch them meanwhile. */
 static void nu_tcp_free(NuTcp *c)
 {
     if (!c->used) return;
-    if (c->s != -1) host_sock_close(c->s);
-    nu_ring_free(&c->tx); nu_ring_free(&c->rx);
+    nu_sq_del(c); nu_aq_del(c);
     nu_hash_del(&nu.tcp, c, NU_TCP_H(c));
     nu.tcp.live--;
+    nu_ring_free(&c->tx);
+    if (c->sbusy) {
+        nus.busy_close++;
+        c->used = 0; c->state = 0;
+        return;
+    }
+    if (c->s != -1) host_sock_close(c->s);
+    nu_ring_free(&c->rx);
     memset(c, 0, sizeof *c);
     c->s = -1;
 }
@@ -492,29 +603,22 @@ static void nu_tcp_output(NuTcp *c)
         if (seq_lt(c->snd_max, c->snd_nxt)) c->snd_max = c->snd_nxt;
     }
 }
-/* Read from the host socket into the tx ring, as far as there is room. */
-/* VSLOP_DEBUG=net: the NAT's side of the counters (nst is the card's) */
-static struct {
-    uint64_t seg, seg_b;                  /* TCP segments with data from the guest, their bytes */
-    uint64_t snd, snd_b, snd_full;        /* host send() calls, bytes taken, calls that took nothing */
-    uint64_t rcv, rcv_b;                  /* host recv() calls that returned data, bytes */
-    uint64_t polls;                       /* net_poll() passes that did socket work */
-} nus;
 static int net_dbg, net_seen;
 static void nu_stat_line(uint64_t now)
 {
     static uint64_t last;
     if (!debug_on("net", &net_seen, &net_dbg)) { last = now; return; }
-    if (now - last < 1000000000ULL) return;
+    if (nu_age(now, last) < 1000000000ULL) return;
     double s = last ? (double)(now - last) / 1e9 : 1.0;
     last = now;
-    uint32_t open = 0, ws = 0, gwmax = 0, held = 0;
+    uint32_t open = 0, ws = 0, gwmax = 0, held = 0, full = 0;
     NU_FOR_TCP(c) {
         if (!c->used) continue;
         open++;
         if (c->ws_ok) ws++;
         if (c->gwnd > gwmax) gwmax = c->gwnd;
         if (c->rx.n) held++;
+        if (c->sblocked) full++;
     }
 #define PER(x) ((double)(x) / s)
 #define MBS(x) ((double)(x) / s / 1048576.0)
@@ -523,18 +627,20 @@ static void nu_stat_line(uint64_t now)
             PER(nst.pk), MBS(nst.pk_b), (unsigned long long)(nst.pk ? nst.pk_b / nst.pk : 0), PER(nst.tso),
             PER(nst.tso_whole), PER(nst.out), PER(nst.in), MBS(nst.in_b), PER(nst.in_refused), PER(nst.rd),
             PER(nst.wr), PER(nst.irqs), PER(nst.batches));
-    fprintf(stderr, "     tcp segs from guest %.0f/s (avg %llu B) | host send %.0f/s %.1f MB/s, %.0f full"
-            " | recv %.0f/s %.1f MB/s | conns %u, scaled %u, waiting to send %u, guest window max %u\n",
+    fprintf(stderr, "     tcp segs from guest %.0f/s (avg %llu B) | host send %.0f/s %.1f MB/s, %.0f full, avg %.1f us (%s)"
+            " | recv %.0f/s %.1f MB/s | conns %u, scaled %u, waiting to send %u (socket full %u), guest window max %u"
+            " | closed/grown mid-send %llu/%llu\n",
             PER(nus.seg), (unsigned long long)(nus.seg ? nus.seg_b / nus.seg : 0), PER(nus.snd), MBS(nus.snd_b),
-            PER(nus.snd_full), PER(nus.rcv), MBS(nus.rcv_b), open, ws, held, gwmax);
+            PER(nus.snd_full), nus.snd ? (double)nus.snd_ns / (double)nus.snd / 1000.0 : 0.0,
+            nu.sthread ? "sender thread" : "on the vCPU", PER(nus.rcv), MBS(nus.rcv_b), open, ws, held, full, gwmax,
+            (unsigned long long)nus.busy_close, (unsigned long long)nus.busy_grow);
     if (xst.mmio || xst.io)   /* filled by the Windows layer only */
         fprintf(stderr, "     exits timed: mmio %.0f/s avg %.1f us (device code %.1f us; emulator callbacks %.1f regs + %.1f translate each)"
-                " | port io %.0f/s avg %.1f us | host send avg %.1f us\n",
+                " | port io %.0f/s avg %.1f us\n",
                 PER(xst.mmio), xst.mmio ? (double)xst.mmio_ns / (double)xst.mmio / 1000.0 : 0.0,
                 xst.mmio ? (double)xst.dev_ns / (double)xst.mmio / 1000.0 : 0.0,
                 xst.mmio ? (double)xst.cb_reg / (double)xst.mmio : 0.0, xst.mmio ? (double)xst.cb_xlate / (double)xst.mmio : 0.0,
-                PER(xst.io), xst.io ? (double)xst.io_ns / (double)xst.io / 1000.0 : 0.0,
-                nus.snd ? (double)xst.snd_ns / (double)nus.snd / 1000.0 : 0.0);
+                PER(xst.io), xst.io ? (double)xst.io_ns / (double)xst.io / 1000.0 : 0.0);
     memset(&xst, 0, sizeof xst);
 #undef PER
 #undef MBS
@@ -542,10 +648,11 @@ static void nu_stat_line(uint64_t now)
     memset(&nus, 0, sizeof nus);
 }
 
+/* Read from the host socket into the tx ring, as far as there is room. */
 static void nu_tcp_read_host(NuTcp *c)
 {
     while (c->state == NU_OPEN && !c->host_eof) {
-        if (c->tx.n == c->tx.cap && nu_ring_reserve(&c->tx, nu_tx_want(c), NU_TXMAX) <= c->tx.n) break;
+        if (c->tx.n == c->tx.cap && nu_ring_reserve(&c->tx, nu_tx_want(c), NU_TXMAX, NULL) <= c->tx.n) break;
         uint32_t p = (c->tx.head + c->tx.n) % c->tx.cap, k = c->tx.cap - c->tx.n;
         if (k > c->tx.cap - p) k = c->tx.cap - p;
         int r = host_sock_recv(c->s, c->tx.p + p, (int)k);
@@ -554,27 +661,135 @@ static void nu_tcp_read_host(NuTcp *c)
         if (r == 0) { c->host_eof = 1; break; }
         nus.rcv++; nus.rcv_b += (uint32_t)r;
         c->tx.n += (uint32_t)r;
-        c->t_active = host_ns();
+        c->t_active = c->t_data = host_ns();
     }
 }
-/* Pass the guest's bytes on to the host socket; half-close it after the guest's FIN. */
-static void nu_tcp_write_host(NuTcp *c)
+/* ------------------------------------------------- the sender
+ * Guest bytes to the host. The vCPU side: nu_tcp_queue(). The sender's
+ * side: nu_job_take(), the send with no lock held, nu_job_done(). See the
+ * top of the file for who may touch what. */
+typedef struct { NuTcp *c; intptr_t s; const uint8_t *p; uint32_t k; } NuJob;
+
+/* Is the window worth a segment of its own? When the guest was told less
+ * than half the ring (it may be waiting) and it has opened by a quarter of
+ * the ring since. Its ordinary ACKs carry the window too, so while the
+ * guest sends and the sender keeps up this does not come up. */
+static int nu_wnd_news(const NuTcp *c)
 {
-    while (c->state == NU_OPEN && c->rx.n) {
-        uint32_t k = c->rx.cap - c->rx.head < c->rx.n ? c->rx.cap - c->rx.head : c->rx.n;
-        uint64_t t0 = xt_on() ? host_ns() : 0;
-        int r = host_sock_send(c->s, c->rx.p + c->rx.head, (int)k);
-        if (t0) xst.snd_ns += host_ns() - t0;
-        if (r < 0) { nu_tcp_abort(c); return; }
-        nus.snd++; nus.snd_b += (uint32_t)r;
-        if (!r) { nus.snd_full++; break; }
-        nu_ring_drop(&c->rx, (uint32_t)r);
-        c->t_active = host_ns();
+    uint32_t cap = c->rx.cap > NU_BUF_MIN ? c->rx.cap : NU_BUF_MIN;
+    return c->wnd_told < cap / 2 && nu_wnd(c) >= c->wnd_told + cap / 4;
+}
+/* vCPU, lock held: is there someone to wake? */
+static void nu_sender_wake(void)
+{
+    if (nu.sthread && nu.sidle) { nu.sidle = 0; host_event_set(nu.sev); }
+}
+/* vCPU, lock held: the connection's bytes go to the sender; once there are
+ * none left and the guest has sent its FIN, the host socket is half-closed
+ * (never while the sender has the connection: it does that itself when it
+ * hands back an empty ring). */
+static void nu_tcp_queue(NuTcp *c)
+{
+    if (!c->used || c->state != NU_OPEN || c->serr || c->sbusy) return;
+    if (c->rx.n) {
+        if (!c->sblocked && !c->sq.on) { nu_sq_add(c); nu_sender_wake(); }
+    } else if (c->guest_fin && !c->host_shut) { host_sock_shutdown(c->s); c->host_shut = 1; }
+}
+/* Sender, lock held: the oldest queued connection, now busy; 0 = none (the
+ * sender is then idle until woken). */
+static int nu_job_take(NuJob *j)
+{
+    NuTcp *c;
+    while ((c = nu.sq.head)) {
+        nu_sq_del(c);
+        if (!c->used || c->state != NU_OPEN || c->sbusy || c->serr || c->sblocked || !c->rx.n) continue;
+        c->sbusy = 1;
+        j->c = c; j->s = c->s;
+        j->k = c->rx.cap - c->rx.head < c->rx.n ? c->rx.cap - c->rx.head : c->rx.n;
+        if (j->k > NU_SEND_MAX) j->k = NU_SEND_MAX;
+        j->p = c->rx.p + c->rx.head;
+        nu.sidle = 0;
+        return 1;
     }
-    if (c->state != NU_OPEN) return;
-    if (c->guest_fin && !c->rx.n && !c->host_shut) { host_sock_shutdown(c->s); c->host_shut = 1; }
-    /* the guest may be waiting for room: tell it once there is plenty */
-    if (c->wnd_told < 2 * NU_MSS && nu_wnd(c) >= NU_BUF_MIN / 2) nu_tcp_send(c, TH_ACK, c->snd_nxt, 0, 0);
+    nu.sidle = 1;
+    return 0;
+}
+/* Sender, NO lock held: only the job's copies are used. */
+static int nu_job_send(const NuJob *j)
+{
+    return host_sock_send(j->s, j->p, (int)j->k);
+}
+/* Sender, lock held: hand the connection back after the send returned r
+ * (bytes taken, 0 = socket full, < 0 = failed) in ns. 1 = the vCPU thread
+ * has something to tell the guest: kick() it (after dropping the lock). */
+static int nu_job_done(NuJob *j, int r, uint64_t ns)
+{
+    NuTcp *c = j->c;
+    c->sbusy = 0;
+    if (c->rx_old) {   /* rx grew meanwhile: the old buffer is ours to free */
+        free(c->rx_old);
+        nu.buf_bytes -= c->rx_old_cap;
+        c->rx_old = NULL; c->rx_old_cap = 0;
+    }
+    if (!c->used) {    /* closed meanwhile: nu_tcp_free() left these for us */
+        if (c->s != -1) host_sock_close(c->s);
+        nu_ring_free(&c->rx);
+        memset(c, 0, sizeof *c);
+        c->s = -1;
+        return 0;
+    }
+    nus.snd++; nus.snd_ns += ns;
+    if (r < 0) { c->serr = 1; nu_aq_add(c); return 1; }
+    if (r == 0) { nus.snd_full++; c->sblocked = 1; return 0; }
+    uint32_t k = (uint32_t)r < j->k ? (uint32_t)r : j->k;
+    nus.snd_b += k;
+    nu_ring_drop(&c->rx, k);
+    c->t_active = c->t_data = host_ns();
+    if (c->rx.n) nu_sq_add(c);
+    else if (c->guest_fin && !c->host_shut) { host_sock_shutdown(c->s); c->host_shut = 1; }
+    /* the guest may be waiting for room: it should hear soon */
+    if (nu_wnd_news(c)) { c->wupd = 1; nu_aq_add(c); return 1; }
+    return 0;
+}
+/* vCPU, lock held: act on what the sender left in the record. */
+static void nu_tcp_attn(NuTcp *c)
+{
+    if (c->serr) { nu_tcp_abort(c); return; }
+    if (c->wupd) {
+        c->wupd = 0;
+        if (nu_wnd_news(c)) nu_tcp_send(c, TH_ACK, c->snd_nxt, 0, 0);
+    }
+}
+/* vCPU, lock held, no sender thread: work through the queue here. */
+static void nu_send_sync(void)
+{
+    NuJob j;
+    while (nu_job_take(&j)) {
+        uint64_t t0 = host_ns();
+        int r = nu_job_send(&j);
+        nu_job_done(&j, r, host_ns() - t0);
+        if (j.c->used) { nu_aq_del(j.c); nu_tcp_attn(j.c); }
+    }
+}
+/* The sender thread. Never returns; holds the device lock only between
+ * sends. */
+static void nu_sender_main(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        NuJob j;
+        LOCK();
+        int got = nu_job_take(&j);
+        UNLOCK();
+        if (!got) { host_event_wait(nu.sev, 100); continue; }
+        uint64_t t0 = host_ns();
+        int r = nu_job_send(&j);
+        uint64_t ns = host_ns() - t0;
+        LOCK();
+        int tell = nu_job_done(&j, r, ns);
+        UNLOCK();
+        if (tell) kick();
+    }
 }
 static int nu_tcp_done(const NuTcp *c)
 {
@@ -629,7 +844,7 @@ static void nu_tcp_in(uint32_t src, uint32_t dst, const uint8_t *t, uint32_t n)
         }
         if (c->mss > NU_MSS) c->mss = NU_MSS;
         if (c->mss < 64) c->mss = 64;
-        c->t_start = c->t_active = host_ns();
+        c->t_start = c->t_active = c->t_data = host_ns();
         return;   /* the SYN-ACK goes out once the host's connect() completes */
     }
     c->t_active = host_ns();
@@ -657,26 +872,24 @@ static void nu_tcp_in(uint32_t src, uint32_t dst, const uint8_t *t, uint32_t n)
     if (len || (fl & TH_FIN)) {
         c->ack_due = 1;
         if (seq == c->rcv_nxt && !c->guest_fin) {
-            uint32_t take = 0;
-            /* a big segment (TSO) with nothing queued before it: straight to
-             * the host socket, no copy; what the socket does not take is
-             * queued like any other data */
-            if (len >= NU_DIRECT && !c->rx.n) {
-                uint64_t t0 = xt_on() ? host_ns() : 0;
-                int r = host_sock_send(c->s, data, (int)len);
-                if (t0) xst.snd_ns += host_ns() - t0;
-                if (r < 0) { nu_tcp_abort(c); return; }
-                nus.snd++; nus.snd_b += (uint32_t)r;
-                if (!r) nus.snd_full++;
-                take = (uint32_t)r;
+            /* into the rx ring, for the sender; what does not fit is not
+             * acknowledged and the guest sends it again */
+            uint32_t take = len;
+            if (take) {
+                uint32_t cap;
+                if (!c->sbusy) cap = nu_ring_reserve(&c->rx, c->rx.n + take, NU_RXMAX, NULL);
+                else if (c->rx_old || c->rx.n + take <= c->rx.cap) cap = c->rx.cap;   /* (grown once during this send already) */
+                else {   /* the sender reads the buffer now: a new one, the old one freed when it is
+                          * done; straight to the most the window offers, so once is enough */
+                    uint32_t old = c->rx.cap;
+                    cap = nu_ring_reserve(&c->rx, NU_RXMAX, NU_RXMAX, &c->rx_old);
+                    if (c->rx_old) { c->rx_old_cap = old; nus.busy_grow++; }
+                }
+                uint32_t room = cap - c->rx.n;
+                if (take > room) take = room;
+                nu_ring_put(&c->rx, data, take);
+                c->t_data = c->t_active;
             }
-            uint32_t more = len - take;
-            if (more) {
-                uint32_t room = nu_ring_reserve(&c->rx, c->rx.n + more, NU_RXMAX) - c->rx.n;
-                if (more > room) more = room;
-                nu_ring_put(&c->rx, data + take, more);
-            }
-            take += more;
             c->rcv_nxt += take;
             if ((fl & TH_FIN) && take == len) { c->rcv_nxt++; c->guest_fin = 1; }
         }
@@ -689,8 +902,8 @@ static void nu_tcp_in(uint32_t src, uint32_t dst, const uint8_t *t, uint32_t n)
  * and one ACK. */
 static void nu_tcp_finish(NuTcp *c)
 {
-    nu_tcp_write_host(c);
-    if (!c->used) return;
+    nu_tcp_queue(c);
+    if (!nu.sthread) { nu_send_sync(); if (!c->used) return; }
     if (c->una_moved) {   /* room in the tx ring: more from the host */
         c->una_moved = 0;
         nu_tcp_read_host(c);
@@ -733,22 +946,22 @@ static void net_backend_flush(void)
 static void nu_tcp_timers(NuTcp *c, uint64_t now)
 {
     if (c->state == NU_CONNECTING) {
-        if (now - c->t_start > 30000000000ULL) nu_tcp_abort(c);
+        if (nu_age(now, c->t_start) > 30000000000ULL) nu_tcp_abort(c);
         return;
     }
     if (!c->syn_acked) {
-        if (now - c->t_sent > 300000000ULL) { nu_tcp_send(c, TH_SYN | TH_ACK, c->iss, 0, 0); c->t_sent = now; }
-        if (now - c->t_start > 30000000000ULL) nu_tcp_abort(c);
+        if (nu_age(now, c->t_sent) > 300000000ULL) { nu_tcp_send(c, TH_SYN | TH_ACK, c->iss, 0, 0); c->t_sent = now; }
+        if (nu_age(now, c->t_start) > 30000000000ULL) nu_tcp_abort(c);
         return;
     }
-    if (c->snd_nxt != c->snd_una && now - c->t_sent > 300000000ULL) {
+    if (c->snd_nxt != c->snd_una && nu_age(now, c->t_sent) > 300000000ULL) {
         c->snd_nxt = c->snd_una;
         c->fin_sent = 0;
         c->t_sent = now;
         if (!c->gwnd) nu_tcp_send(c, TH_ACK, c->snd_nxt, 0, 0);
     }
     /* both sides closed, or the guest went quiet with one side closed */
-    if ((c->guest_fin || c->host_eof) && now - c->t_active > 60000000000ULL) nu_tcp_abort(c);
+    if ((c->guest_fin || c->host_eof) && nu_age(now, c->t_active) > 60000000000ULL) nu_tcp_abort(c);
 }
 
 /* ---------------------------------------------------------------- input */
@@ -811,9 +1024,10 @@ static void net_poll(void)
 {
     if (!nu.ready) return;
     net_backend_flush();   /* frames that came in without a flush after them */
+    for (NuTcp *c; (c = nu.aq.head); ) { nu_aq_del(c); nu_tcp_attn(c); }   /* what the sender left */
     uint64_t now = host_ns();
     nu_stat_line(now);
-    if (now - nu.t_poll < 500000ULL) return;
+    if (nu_age(now, nu.t_poll) < 500000ULL) return;
     nu.t_poll = now;
     if (e1k_rx_room(2)) {   /* echo replies from the outside */
         uint32_t from;
@@ -844,7 +1058,7 @@ static void net_poll(void)
         if (c->state == NU_CONNECTING) w = 2;
         else {
             if (!c->host_eof && (c->tx.n < c->tx.cap || (nu_tx_want(c) > c->tx.cap && nu_budget_ok(c->tx.cap, nu_tx_want(c))))) w |= 1;
-            if (c->rx.n) w |= 2;
+            if (c->sblocked) w |= 2;   /* full when the sender tried: room again? */
         }
         if (!w) continue;
         hs[nh] = c->s; want[nh] = w; who[nh] = c; nh++;
@@ -871,23 +1085,31 @@ static void net_poll(void)
                 c->t_sent = now;
                 continue;
             }
-            if (got[i] & 2) nu_tcp_write_host(c);
+            if ((got[i] & 2) && c->sblocked) { c->sblocked = 0; nu_tcp_queue(c); }
             if (c->used && (got[i] & 5)) nu_tcp_read_host(c);
         }
     }
     NU_FOR_TCP(c) {
         if (!c->used) continue;
+        if (c->serr) { nu_tcp_abort(c); continue; }
+        nu_tcp_queue(c);   /* nothing is queued twice; this only catches what waits */
         nu_tcp_output(c);
         if (c->used) nu_tcp_timers(c, now);
         if (c->used && nu_tcp_done(c)) { nu_tcp_free(c); continue; }
-        /* buffers back after a second with nothing in them */
-        if (c->used && now - c->t_active > 1000000000ULL) {
-            if (c->tx.p && !c->tx.n) nu_ring_free(&c->tx);
-            if (c->rx.p && !c->rx.n) nu_ring_free(&c->rx);
+        /* Buffers back once empty and no more can come that way (FIN), or
+         * after a second with no data through them. Pure ACKs (keepalives,
+         * window probes) do not keep a buffer: at the budget, idle
+         * connections holding buffers could otherwise starve the ones that
+         * need one to finish (reading the host's EOF needs tx room). */
+        if (c->used) {
+            int idle = nu_age(now, c->t_data) > 1000000000ULL;
+            if (c->tx.p && !c->tx.n && (idle || c->host_eof)) nu_ring_free(&c->tx);
+            if (c->rx.p && !c->rx.n && !c->sbusy && (idle || c->guest_fin)) nu_ring_free(&c->rx);
         }
     }
+    if (!nu.sthread) nu_send_sync();
     NU_FOR_UDP(u)
-        if (u->used && now - u->t_active > 60000000000ULL) nu_udp_close(u);
+        if (u->used && nu_age(now, u->t_active) > 60000000000ULL) nu_udp_close(u);
 }
 
 /* Something to do soon? The platform polls more often while connections are open. */
@@ -910,4 +1132,7 @@ static void net_backend_reset(void)
     if (!nu.dns) fprintf(stderr, "vslop: no DNS server found on the host; DNS through 10.0.2.3 will not answer\n");
     nu.iss_seed = (uint32_t)host_ns();
     nu.ready = 1;
+    /* the sender: its event first (it reads nu.sev without the lock), then the thread */
+    if ((nu.sev = host_event_new()) != NULL && host_thread(nu_sender_main, NULL)) nu.sthread = 1;
+    else fprintf(stderr, "vslop: no thread for network sends; they run on the virtual CPU's thread\n");
 }
