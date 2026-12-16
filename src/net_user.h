@@ -37,8 +37,11 @@
 #define NU_GW       0x0A000202u
 #define NU_DNS      0x0A000203u
 #define NU_GUEST    0x0A00020Fu
-#define NU_MAXTCP   64
-#define NU_MAXUDP   32
+/* A Windows guest with a browser open holds a few hundred TCP connections
+ * (keep-alive, background services); with 64, new ones were refused and
+ * parts of web pages failed. Buffers are allocated per connection in use. */
+#define NU_MAXTCP   1024
+#define NU_MAXUDP   256
 #define NU_BUF      65536u        /* per connection, each direction */
 #define NU_MSS      1460u
 
@@ -352,6 +355,10 @@ static void nu_tcp_in(uint32_t src, uint32_t dst, const uint8_t *t, uint32_t n)
         uint32_t hip = nu_host_addr(dst, dport, &ok);
         for (int i = 0; i < NU_MAXTCP && ok && !c; i++) if (!nu.tcp[i].used) c = &nu.tcp[i];
         intptr_t h = c ? host_tcp_connect(hip, dport) : -1;
+        if (!c && ok) {
+            static int warned;
+            if (!warned++) fprintf(stderr, "net: all %d TCP connections in use; refusing new ones\n", NU_MAXTCP);
+        }
         if (h == -1) { nu_tcp_rst(dst, dport, sport, 0, seq + 1, 1); return; }
         memset(c, 0, sizeof *c);
         c->tx = (uint8_t *)malloc(NU_BUF); c->rx = (uint8_t *)malloc(NU_BUF);
@@ -511,9 +518,9 @@ static void net_poll(void)
             if (!e1k_rx_room(2)) break;
         }
     }
-    intptr_t hs[NU_MAXTCP + NU_MAXUDP];
-    uint8_t want[NU_MAXTCP + NU_MAXUDP], got[NU_MAXTCP + NU_MAXUDP];
-    void *who[NU_MAXTCP + NU_MAXUDP];
+    static intptr_t hs[NU_MAXTCP + NU_MAXUDP];   /* static: big; the device lock serialises callers */
+    static uint8_t want[NU_MAXTCP + NU_MAXUDP], got[NU_MAXTCP + NU_MAXUDP];
+    static void *who[NU_MAXTCP + NU_MAXUDP];
     int nh = 0;
     for (int i = 0; i < NU_MAXTCP; i++) {
         NuTcp *c = &nu.tcp[i];

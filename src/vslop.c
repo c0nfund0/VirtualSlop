@@ -15,7 +15,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 #define _WINSOCK_DEPRECATED_NO_WARNINGS   /* inet_addr() */
 #define WIN32_LEAN_AND_MEAN
-#define FD_SETSIZE 256  /* select() over the user-mode network's sockets */
+#define FD_SETSIZE 1280 /* select() over the user-mode network's sockets: NU_MAXTCP + NU_MAXUDP */
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <iphlpapi.h>

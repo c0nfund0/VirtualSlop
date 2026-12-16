@@ -292,8 +292,8 @@ static void host_sock_shutdown(intptr_t s) { shutdown((int)s, SHUT_WR); }
 static void host_sock_close(intptr_t s) { close((int)s); }
 static int host_sock_poll(const intptr_t *s, const uint8_t *want, uint8_t *got, int n)
 {
-    struct pollfd p[128];
-    if (n > 128) n = 128;
+    static struct pollfd p[1280];   /* NU_MAXTCP + NU_MAXUDP */
+    if (n > 1280) n = 1280;
     for (int i = 0; i < n; i++) {
         p[i].fd = (int)s[i]; p[i].revents = 0;
         p[i].events = (short)(((want[i] & 1) ? POLLIN : 0) | ((want[i] & 2) ? POLLOUT : 0));
