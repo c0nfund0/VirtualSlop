@@ -2,7 +2,8 @@
 /*
  * host_win.h - control.h's host contract on Windows: blocking listening
  * sockets (Winsock), a thread, secure random bytes (BCryptGenRandom). For
- * the control port and COM1 over TCP (serial_tcp.h). Included by vslop.c,
+ * the control port and COM1 over TCP (serial_tcp.h), and the host-address
+ * test of -net user,nohost (net_nohost.h). Included by vslop.c,
  * and by tests/test_control_net.c's Windows build (run under Wine by
  * tests/test_control_net.sh) so the same code is tested without WHP.
  * Needs <winsock2.h>, <windows.h> and <bcrypt.h> included first; link
@@ -74,4 +75,18 @@ static int host_thread(void (*fn)(void *), void *arg)
 static int host_random(void *p, size_t n)
 {
     return BCryptGenRandom(NULL, (PUCHAR)p, (ULONG)n, BCRYPT_USE_SYSTEM_PREFERRED_RNG) >= 0;
+}
+/* -net user,nohost (net_nohost.h): is ip one of this host's own addresses?
+ * Winsock answers: binding a socket to an address works only if the
+ * address is local. 1 = local, 0 = not, -1 = cannot tell (no socket). */
+static int host_addr_is_local(uint32_t ip)
+{
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) return -1;
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(ip); a.sin_port = 0;
+    int r = bind(s, (struct sockaddr *)&a, sizeof a) == 0 ? 1 : WSAGetLastError() == WSAEADDRNOTAVAIL ? 0 : -1;
+    closesocket(s);
+    return r;
 }

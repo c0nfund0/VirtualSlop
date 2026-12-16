@@ -167,6 +167,7 @@ static uint32_t host_dns_server(void) { return 0; }
 static int host_ping_send(uint32_t ip, const uint8_t *icmp, int n) { (void)ip; (void)icmp; (void)n; return -1; }
 static int host_ping_recv(uint32_t *ip, uint8_t *icmp, int max) { (void)ip; (void)icmp; (void)max; return -1; }
 static int host_ping_busy(void) { return 0; }
+static int host_addr_is_local(uint32_t ip) { (void)ip; return 0; }
 
 /* ---------------------------------------------------- the host-side peer */
 static int bn_lfd;

@@ -2,7 +2,8 @@
 /*
  * host_posix.h - control.h's host contract on Linux (and other POSIX
  * systems): blocking listening sockets, a thread, secure random bytes. For
- * the control port and COM1 over TCP (serial_tcp.h). Included by
+ * the control port and COM1 over TCP (serial_tcp.h), and the host-address
+ * test of -net user,nohost (net_nohost.h). Included by
  * vslop_kvm.c, and by tests/test_control_net.c so the same code is tested
  * without a hypervisor.
  */
@@ -87,4 +88,20 @@ static int host_random(void *p, size_t n)
     int ok = read(f, p, n) == (ssize_t)n;
     close(f);
     return ok;
+}
+/* -net user,nohost (net_nohost.h): is ip one of this host's own addresses?
+ * The kernel answers: binding a socket to an address works only if the
+ * address is local. 1 = local, 0 = not, -1 = cannot tell (no socket).
+ * With the sysctl net.ipv4.ip_nonlocal_bind=1 every address binds, so
+ * every address counts as local and nohost blocks everything. */
+static int host_addr_is_local(uint32_t ip)
+{
+    int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (s < 0) return -1;
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(ip); a.sin_port = 0;
+    int r = bind(s, (struct sockaddr *)&a, sizeof a) == 0 ? 1 : errno == EADDRNOTAVAIL ? 0 : -1;
+    close(s);
+    return r;
 }
