@@ -69,6 +69,10 @@ typedef int HostFile;
 #include "control.h"
 #include "serial_tcp.h"
 #include "cpu_nested.h"
+#ifdef HAVE_SDL2
+#include "ui_sdl.h"
+#endif
+static int g_sdl;      /* the screen is shown in an SDL window (-display sdl) */
 
 /* --------------------------------------------------------------- terminal */
 static int g_interactive;
@@ -1215,6 +1219,9 @@ static void serial_poll(uint64_t now)
 static void host_poll(void)
 {
     uint64_t now = host_ns();
+#ifdef HAVE_SDL2
+    if (g_sdl) sdl_poll(now);   /* the window: its events and frames */
+#endif
     if (g_serial) {
         if (now >= t_slow) { t_slow = now + 10000000ULL; serial_poll(now); }
         return;
@@ -1268,8 +1275,11 @@ static void usage(void)
          "  -timeout  give up after SEC seconds (default 20)\n"
          "  -settle   how long the screen must be unchanged to count as quiet (default 300)\n"
          "  -batch    batch mode with no keys: run until quiet or timeout, print the screen\n"
-         "  -screenshot F  when the run ends, save the graphics screen (framebuffer or\n"
-         "            mode 13h) to F: PNG if F ends in .png, else PPM\n"
+         "  -screenshot F  when the run ends, save the screen (text, mode 13h or the\n"
+         "            framebuffer) to F: PNG if F ends in .png, else PPM\n"
+         "  -display sdl|term  show the screen in a window (SDL2; the default with a\n"
+         "            graphical desktop and no batch option) or in this terminal.\n"
+         "            Window: F11 reset, F12 release mouse, Ctrl+Shift+V types the clipboard\n"
          "  -trace    log every BIOS call the guest makes to stderr (implies -nofast)\n"
          "  -nofast   answer every BIOS call in the host (slower; for comparison)\n"
          "  -iotrace  log every port access to stderr\n"
@@ -1286,7 +1296,7 @@ static void usage(void)
          "  -usb      USB 3 (xHCI) controller with a USB tablet and keyboard; in -keys,\n"
          "            \\U types on the USB keyboard, \\S back, \\pX,Y,B; moves the tablet\n"
          "            to X,Y (0-32767) with buttons B\n"
-         "  -kbd L    the guest's keyboard layout, for the control port's keys: us\n"
+         "  -kbd L    the guest's keyboard layout, for typing text (Ctrl+Shift+V, keys): us\n"
          "            (default) or fi (Finnish/Swedish)\n"
          "  -tpm F    TPM 2.0 (CRB interface, for UEFI and the OS); its permanent state\n"
          "            (keys, NV memory) is kept in file F, created if missing\n"
@@ -1301,7 +1311,7 @@ static void usage(void)
 int main(int argc, char **argv)
 {
     const char *hda = NULL, *fda = NULL, *iso = NULL, *kernel = NULL, *initrd = NULL, *append = NULL, *bios = NULL;
-    const char *screenshot = NULL;
+    const char *screenshot = NULL, *display = NULL;
     int batch = 0, ram_given = 0;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -1330,6 +1340,10 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "-timeout") && i + 1 < argc) { g_timeout = atof(argv[++i]); batch = 1; }
         else if (!strcmp(a, "-settle") && i + 1 < argc) g_settle_ns = (uint64_t)atoi(argv[++i]) * 1000000ULL;
         else if (!strcmp(a, "-screenshot") && i + 1 < argc) screenshot = argv[++i];
+        else if (!strcmp(a, "-display") && i + 1 < argc) {
+            display = argv[++i];
+            if (strcmp(display, "sdl") && strcmp(display, "term")) die("-display: sdl or term");
+        }
         else if (!strcmp(a, "-batch")) batch = 1;
         else if (!strcmp(a, "-trace")) { g_trace = 1; g_bios_fast = 0; }  /* a trace should show every call */
         else if (!strcmp(a, "-nofast")) g_bios_fast = 0;
@@ -1371,13 +1385,30 @@ int main(int argc, char **argv)
     if (kernel) { linux_setup(kernel, initrd, append, ram_given); g_serial = 1; com1_tx = serial_tx; }
     if (bios) { fw_load(bios); g_serial = 1; com1_tx = serial_tx; }   /* firmware console: serial for now */
     if (ram_size < (2u << 20)) die("-m must be at least 2 MB");
-    g_interactive = !batch && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO);
-    g_hold = ctl_cfg.on && !batch && !g_interactive;
-
     kvm_fd = open("/dev/kvm", O_RDWR | O_CLOEXEC);
     if (kvm_fd < 0) die("open /dev/kvm: %s\n(needs KVM enabled and read/write access, e.g. membership of the kvm group)",
                         strerror(errno));
     if (ioctl(kvm_fd, KVM_GET_API_VERSION, 0) != 12) die("unexpected KVM API version");
+
+    /* a window: when asked for, or by default when there is a desktop to put
+     * it on and nothing is scripted (-kernel has no screen: serial only) */
+    g_sdl = display ? !strcmp(display, "sdl")
+                    : !batch && !kernel && ((getenv("DISPLAY") && *getenv("DISPLAY")) ||
+                                            (getenv("WAYLAND_DISPLAY") && *getenv("WAYLAND_DISPLAY")));
+#ifdef HAVE_SDL2
+    if (g_sdl && !sdl_open()) {
+        if (display) die("-display sdl: cannot open a window");
+        g_sdl = 0;   /* the terminal, then */
+    }
+#else
+    if (g_sdl && display) die("-display sdl: this vslop was built without SDL2 (see README.md)");
+    g_sdl = 0;
+#endif
+    /* the terminal is interactive unless scripted; with a window it is only
+     * the serial console (-bios), if anything */
+    g_interactive = !batch && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO) && (!g_sdl || g_serial);
+    g_hold = (ctl_cfg.on || g_sdl) && !batch && !g_interactive;   /* run until stopped */
+    if (g_sdl && !batch && !g_serial) fprintf(stderr, "vslop: running in a window; close it to quit\n");
 
     ram = mmap(NULL, ram_size + ram_high + fw_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);   /* guest-ram-setup */
     if (ram == MAP_FAILED) die("cannot allocate %llu MB of guest RAM", (unsigned long long)((ram_size + ram_high) >> 20));   /* guest-ram-setup */
@@ -1478,6 +1509,9 @@ int main(int argc, char **argv)
     }
 
     term_restore();
+#ifdef HAVE_SDL2
+    sdl_close();
+#endif
     if (screenshot && vga_screenshot(screenshot)) fprintf(stderr, "vslop: screen saved to %s\n", screenshot);
     if (g_serial) {
         if (g_dead_halt) fprintf(stderr, "\nvslop: guest halted with interrupts disabled\n");
@@ -1489,7 +1523,7 @@ int main(int argc, char **argv)
         printf("\n%s: %s\n", found ? "PASS" : "FAIL", g_expect);
         return found ? 0 : 1;
     }
-    if (g_interactive) return 0;
+    if (g_interactive || (g_sdl && !batch)) return 0;
     char line[81];
     printf("---- final screen ----\n");
     for (int row = 0; row < 25; row++) { screen_row(row, line); if (line[0]) printf("%s\n", line); }

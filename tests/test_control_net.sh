@@ -35,7 +35,7 @@ print(" ".join(str(x.getsockname()[1]) for x in s))')
     $C text | grep -q "^NET TEST" || fail "text"
     $C keys 'hi\r' | grep -q "^OK typed 3" || fail "keys"
     $C key shift down | grep -q "^OK" || fail "key"
-    if $C screen $B/x.png 2>/dev/null; then fail "screen in text mode should fail"; fi
+    $C screen $B/text.png | grep -q "^saved $B/text.png (png 720x400" || fail "screen in text mode"
     VSLOP_TOKEN=$TOKEN python3 tools/vslop_ctl.py 127.0.0.1:$P1 env regs | grep -q "^rip 0000000000001234" || fail "regs, token from env"
     set +e
     python3 tools/vslop_ctl.py 127.0.0.1:$P1 wrong-token help 2>/dev/null

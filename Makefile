@@ -31,6 +31,14 @@ MTPM_A := $(wildcard $(MINGW_TPM_DIR)/lib/libtpms.a)
 MTPM   := $(if $(and $(MTPM_A),$(wildcard $(MINGW_TPM_DIR)/lib/libcrypto.a)),1)
 MTPM_CFLAGS := $(if $(MTPM),-DVSLOP_TPM -I$(MINGW_TPM_DIR)/include)
 MTPM_LIBS   := $(if $(MTPM),$(MTPM_A) $(MINGW_TPM_DIR)/lib/libcrypto.a -lcrypt32 -lbcrypt -ladvapi32 -lws2_32 -luser32 -l:libssp.a -l:libwinpthread.a)
+# The Linux build's window (-display sdl) needs SDL2: from pkg-config
+# (libsdl2-dev), else from SDL_DIR (tools/fetch_sdl2.sh puts the headers
+# there). Without it vslop builds as before, terminal only. NOSDL=1: never.
+SDL_DIR ?= $(B)/third_party/sdl2
+SDL2_PC := $(if $(NOSDL),,$(shell pkg-config --exists sdl2 2>/dev/null && echo 1))
+SDL2_LOCAL := $(if $(NOSDL)$(SDL2_PC),,$(wildcard $(SDL_DIR)/include/SDL2/SDL.h))
+SDL_CFLAGS := $(if $(SDL2_PC),-DHAVE_SDL2 $(shell pkg-config --cflags sdl2),$(if $(SDL2_LOCAL),-DHAVE_SDL2 -D_REENTRANT -I$(SDL_DIR)/include/SDL2 -I$(SDL_DIR)/include))
+SDL_LIBS   := $(if $(SDL2_PC),$(shell pkg-config --libs sdl2),$(if $(SDL2_LOCAL),-L$(SDL_DIR)/lib -lSDL2))
 M16    := -m16 -march=i386 -Os -ffreestanding -fno-pic -fno-stack-protector \
           -fno-asynchronous-unwind-tables -fno-builtin -Wall -Wextra
 
@@ -41,8 +49,9 @@ $(B):
 
 SRC_H  := src/vslop_core.h $(wildcard src/*.h)
 $(B)/vslop: src/vslop_kvm.c $(SRC_H) $(TPM_A) | $(B)
-	$(CC) $(CFLAGS) $(TPM_CFLAGS) -pthread -o $@ src/vslop_kvm.c $(TPM_LIBS)
+	$(CC) $(CFLAGS) $(TPM_CFLAGS) $(SDL_CFLAGS) -pthread -o $@ src/vslop_kvm.c $(TPM_LIBS) $(SDL_LIBS)
 	@$(if $(TPM),echo "$@: with TPM 2.0 (libtpms from $(LIBTPMS_DIR))",echo "$@: without TPM (no libtpms in $(LIBTPMS_DIR), or no OpenSSL headers; see tools/fetch_libtpms.sh)")
+	@$(if $(SDL_CFLAGS),echo "$@: with an SDL2 window (-display sdl)",echo "$@: terminal only (no SDL2: install libsdl2-dev or see tools/fetch_sdl2.sh)")
 
 # The TPM's unit test (tests/test_tpm.sh): the CRB device and its ACPI
 # tables with libtpms behind them, driven the way a guest driver does.
@@ -65,6 +74,10 @@ $(B)/vslop.exe: src/vslop.c $(SRC_H) $(MTPM_A) | $(B)
 	$(MINGW) $(CFLAGS) $(MTPM_CFLAGS) -I$(B)/whp-shim -o $@ src/vslop.c $(MTPM_LIBS) -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lwinmm -lws2_32 -liphlpapi -lbcrypt
 	@$(if $(MTPM),echo "$@: with TPM 2.0 (OpenSSL + libtpms from $(MINGW_TPM_DIR))",echo "$@: without TPM (see tools/build_mingw_tpm.sh)")
 
+# for tests/test_display.sh: the SDL2 compiler flags, then the libraries
+sdl-flags:
+	@$(if $(SDL_CFLAGS),echo "$(SDL_CFLAGS)"; echo "$(SDL_LIBS)",true)
+
 $(B)/vslbench.img: bench/boot.S bench/bench.c bench/bench.ld | $(B)
 	$(CC) $(M16) -c bench/bench.c -o $(B)/bench.o
 	$(CC) -m16 -c bench/boot.S -o $(B)/bench_boot.o
@@ -81,6 +94,7 @@ test: all
 	python3 tests/test_i8042.py
 	python3 tests/test_uart.py
 	./tests/test_guest_mem.sh
+	./tests/test_display.sh
 	./tests/test_bios_fast.sh
 	./tests/test_bootdemo.sh
 	./tests/test_linux_boot.sh
@@ -108,4 +122,4 @@ fuzz:
 clean:
 	rm -rf $(B)
 
-.PHONY: all windows test clean tpm-check fuzz bench
+.PHONY: all windows test clean tpm-check fuzz bench sdl-flags

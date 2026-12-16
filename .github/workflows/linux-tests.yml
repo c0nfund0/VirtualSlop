@@ -25,7 +25,7 @@ jobs:
             sudo udevadm trigger --name-match=kvm
           fi
           sudo apt-get update -q
-          sudo apt-get install -y -q busybox-static qemu-system-x86 qemu-utils ovmf mtools libarchive-tools squashfs-tools libssl-dev
+          sudo apt-get install -y -q busybox-static qemu-system-x86 qemu-utils ovmf mtools libarchive-tools squashfs-tools libssl-dev libsdl2-dev
 
       - name: libtpms for the TPM (into build/third_party, linked statically)
         run: ./tools/fetch_libtpms.sh
@@ -50,6 +50,9 @@ jobs:
 
       - name: UART (COM1) register model test
         run: python3 tests/test_uart.py
+
+      - name: Screen renderer (text font, colours, cursor) and the SDL2 window under the dummy video driver
+        run: ./tests/test_display.sh
 
       - name: BIOS fast path (embedded bytes match bios_fast.S; runs under QEMU if installed)
         run: ./tests/test_bios_fast.sh
