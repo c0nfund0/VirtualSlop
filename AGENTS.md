@@ -164,7 +164,21 @@ Device status in one line each (Linux/KVM):
 - Default RAM is 512 MB for every boot path.
 - Known gaps: with `-noapic` the new PCI devices get no interrupts (the
   built-in BIOS does not route PIRQs). Network: owner measured 1.1 Gbit/s
-  down, 310 Mbit/s up on Windows 11/WHP before the speed work above.
+  down, 310 Mbit/s up on Windows 11/WHP before the speed work above;
+  after it (2026-12-17) 1.4-1.7 Gbit/s down (peaks 2.6), 300-430 Mbit/s up.
+  Upload is bounded by per-packet cost: one 16 KB TSO packet per transmit
+  pass, ~7 MMIO exits of 5-8 us each (half of it Microsoft's instruction
+  emulator) plus a ~29 us host send() on the vCPU thread (VSLOP_DEBUG=net).
+- **Open bug, to trace (owner, 2026-12-17):** a Windows 11 guest froze on
+  WHP after several fast.com runs in a row: the last run got slower and
+  slower, then nothing worked and vslop had to be killed. Not reproduced or
+  traced yet. When it happens: `VSLOP_DEBUG=stat,net` logs (is CPU 0 still
+  running? interrupts? the NAT's connection count, refused frames, full
+  sends, waiting bytes), the control port's `stat`/`regs`, and suspects:
+  NAT connection or buffer exhaustion (256 MB budget), the e1000e rx ring
+  stuck (refused frames, lost interrupt as with AHCI MSI), a socket stuck
+  in back-pressure. Plan: trace it from the dev VM once it runs inside
+  vslop and can drive a Windows test guest through the control port.
 - TPM 2.0 (`-tpm FILE`): CRB at FED40000h (`src/dev_tpm.h`) with libtpms
   behind it, ACPI `TPM2` + DSDT `MSFT0101`, permanent state in FILE. Only in
   builds linked with libtpms + OpenSSL 3 (then GPLv3, README.md); Linux:
