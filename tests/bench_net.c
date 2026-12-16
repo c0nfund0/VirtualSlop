@@ -20,8 +20,9 @@
  * The exit and interrupt counts matter most on WHP, where each costs
  * microseconds that this machine does not see.
  *
- *   build/bench_net [-mb N] [-notso] [-up|-down] [-wnd BYTES] [-rate MB/s]
+ *   build/bench_net [-mb N] [-notso] [-seg BYTES] [-up|-down] [-wnd BYTES] [-rate MB/s]
  *     -notso  the guest sends 1460-byte frames instead of 64000-byte TSO packets
+ *     -seg    the largest TSO packet (default 64000; Windows 11 sends about 16384)
  *     -wnd    the guest's receive window (scaled), for download; default 65535
  *     -rate   the host-side peer reads (upload) or writes (download) no faster
  *             than this, as a real link would; e.g. 262 for 2.2 Gbit/s
@@ -104,6 +105,8 @@ static int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size) { (void)i
 
 /* Real sockets, as src/vslop_kvm.c has them, with call counters. */
 static unsigned long bn_sends, bn_recvs;
+static pthread_t bn_vcpu;          /* the simulated guest's (and vCPU's) thread */
+static uint64_t bn_vcpu_send_ns;   /* time in host send() on that thread */
 static int host_net_init(void) { return 1; }
 static intptr_t sock_nb(int s)
 {
@@ -132,7 +135,10 @@ static intptr_t host_udp_open(void) { return sock_nb(socket(AF_INET, SOCK_DGRAM 
 static int host_sock_send(intptr_t s, const void *p, int n)
 {
     bn_sends++;
+    int on_vcpu = pthread_equal(pthread_self(), bn_vcpu);
+    uint64_t t0 = on_vcpu ? host_ns() : 0;
     ssize_t k = send((int)s, p, (size_t)n, MSG_NOSIGNAL);
+    if (on_vcpu) bn_vcpu_send_ns += host_ns() - t0;
     if (k >= 0) return (int)k;
     return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? 0 : -1;
 }
@@ -240,6 +246,7 @@ static uint64_t bar0;
 static unsigned long bn_exits;
 static uint64_t bn_vmm_ns;
 static int g_tso = 1;
+static uint32_t g_seg = 64000;   /* -seg: largest TSO packet the guest makes */
 
 static uint32_t rd(uint32_t off)
 {
@@ -493,15 +500,15 @@ static void connect_guest(void)
 static void report(const char *what, uint64_t bytes, uint64_t ns)
 {
     double mb = (double)bytes / 1048576.0;
-    printf("%-26s %8.1f MB/s  vmm %6.0f us/MB  per MB: exits %6.1f  irqs %6.1f  frames in %6.1f  out %6.1f  send() %6.1f  recv() %6.1f\n",
-           what, mb / ((double)ns / 1e9), (double)bn_vmm_ns / 1e3 / mb, bn_exits / mb, bn_msis / mb,
+    printf("%-26s %8.1f MB/s  vmm %6.0f us/MB (host send on the vCPU %5.0f)  per MB: exits %6.1f  irqs %6.1f  frames in %6.1f  out %6.1f  send() %6.1f  recv() %6.1f\n",
+           what, mb / ((double)ns / 1e9), (double)bn_vmm_ns / 1e3 / mb, (double)bn_vcpu_send_ns / 1e3 / mb, bn_exits / mb, bn_msis / mb,
            e1k.rx_frames / mb, e1k.tx_frames / mb, bn_sends / mb, bn_recvs / mb);
 }
 static void counters_zero(void)
 {
     int gd;
     service(&gd);   /* nothing left pending from the handshake */
-    bn_exits = 0; bn_vmm_ns = 0; bn_msis = seen_msis = 0; bn_sends = bn_recvs = 0;
+    bn_exits = 0; bn_vmm_ns = 0; bn_vcpu_send_ns = 0; bn_msis = seen_msis = 0; bn_sends = bn_recvs = 0;
     e1k.rx_frames = e1k.tx_frames = 0;
 }
 
@@ -518,7 +525,7 @@ static void run_upload(void)
             uint32_t inflight = g_snd_nxt - g_snd_una;
             uint32_t room = g_wnd > inflight ? g_wnd - inflight : 0;
             uint64_t want = bn_total - sent;
-            uint32_t n = room < 64000 ? room : 64000;
+            uint32_t n = room < g_seg ? room : g_seg;
             if (n > want) n = (uint32_t)want;
             if (!g_tso && n > 1460) n = 1460;
             if (n < 1460 && n < want) break;     /* wait for a fuller window, as senders do */
@@ -568,7 +575,8 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-down")) up = 0;
         else if (!strcmp(argv[i], "-wnd") && i + 1 < argc) g_my_wnd = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "-rate") && i + 1 < argc) bn_rate = strtod(argv[++i], NULL);
-        else { fprintf(stderr, "usage: %s [-mb N] [-notso] [-up|-down] [-wnd BYTES] [-rate MB/s]\n", argv[0]); return 2; }
+        else if (!strcmp(argv[i], "-seg") && i + 1 < argc) { g_seg = (uint32_t)strtoul(argv[++i], NULL, 10); if (g_seg < 1460 || g_seg > 64000) g_seg = 64000; }
+        else { fprintf(stderr, "usage: %s [-mb N] [-notso] [-seg BYTES] [-up|-down] [-wnd BYTES] [-rate MB/s]\n", argv[0]); return 2; }
     }
     bn_total = mb << 20;
     bn_lfd = socket(AF_INET, SOCK_STREAM, 0);
@@ -578,6 +586,7 @@ int main(int argc, char **argv)
         die("listen: %s", strerror(errno));
     bn_port = ntohs(a.sin_port);
     pin(1);
+    bn_vcpu = pthread_self();
     setup();
     /* each direction on a fresh machine and connection: run them in separate processes */
     if (up && down) {
