@@ -384,8 +384,11 @@ def refusal_tests():
     expect_fail("block map overlapping the header", ["open", vbox], "overlap")
 
     imgs, vbox = vm()
-    patch(imgs[1].path, 0x170, struct.pack("<Q", 8 * MB))   # a parent bigger than its child
-    expect_fail("child smaller than its parent", ["open", imgs[2].path], "bigger disk")
+    patch(imgs[2].path, 0x170, struct.pack("<Q", 8 * MB))   # the newest image smaller than its parent
+    g, out = run("open", imgs[2].path, expect="disk is smaller than its parent")
+    check("a child smaller than its parent (a VM resized in VirtualBox): opened, with a note", g, out)
+    e = raw(os.path.join(root, "half.raw"), imgs[2].expected()[:8 * MB])
+    check("... and reads as the child's size", *run("read", imgs[2].path, e))
 
     # a loop: two differencing images naming each other as parent
     if os.path.exists(root):

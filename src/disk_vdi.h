@@ -564,9 +564,9 @@ static int vdi_chain(VdiFind *f, Vdi *top)
                 "  (the parent's modification UUID is %s, the snapshot expects %s).\n"
                 "  The snapshot's data no longer fits its parent; vslop will not use the chain.",
                 v->path, p->path, vdi_uuid_str(p->modify, a), vdi_uuid_str(v->pmodify, b));
-        if (p->size > v->size)
-            die("%s: its parent %s is a bigger disk (%llu bytes, this one %llu); the images do not belong together",
-                v->path, p->path, (unsigned long long)p->size, (unsigned long long)v->size);
+        if (p->size > v->size)   /* VirtualBox allows it (a resize); the disk is the newest image's size */
+            fprintf(stderr, "vslop: note: %s: the disk is smaller than its parent %s (%llu bytes, the parent %llu); using the smaller size\n",
+                    v->path, p->path, (unsigned long long)v->size, (unsigned long long)p->size);
         v->parent = p;
         v = p;
     }
