@@ -83,13 +83,11 @@ static Xhci xhci;
 
 static volatile atom_t xhci_input_waiting;
 
-/* ---- guest memory (DMA) */
+/* ---- guest memory (DMA): only while the guest lets the device master the bus */
 static uint8_t *xhci_ptr(uint64_t a, uint64_t n)
 {
     if (!xhci.pci || !(xhci.pci->cfg[0x04] & 4)) return NULL;   /* bus mastering off */
-    if (a + n >= a && a + n <= ram_size) return ram + a;
-    if (a >= RAM_HIGH_BASE && a - RAM_HIGH_BASE + n <= ram_high) return ram + ram_size + (a - RAM_HIGH_BASE);
-    return NULL;
+    return gpa_ptr(a, n);
 }
 static int xhci_read(uint64_t a, void *buf, uint32_t n)
 {

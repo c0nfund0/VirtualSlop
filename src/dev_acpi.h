@@ -493,7 +493,8 @@ static void acpi_tables_write(void)
 {
     if (!g_apic) return;
     acpi_build();
-    memcpy(ram + ACPI_AREA, acpi_buf, acpi_next);
-    memcpy(ram + ACPI_RSDP, acpi_rsdp, sizeof acpi_rsdp);
-    acpi_relocate(ram + ACPI_AREA, ram + ACPI_RSDP, ACPI_AREA);
+    uint8_t *area = gpa_fixed(ACPI_AREA, acpi_next), *rsdp = gpa_fixed(ACPI_RSDP, sizeof acpi_rsdp);
+    memcpy(area, acpi_buf, acpi_next);
+    memcpy(rsdp, acpi_rsdp, sizeof acpi_rsdp);
+    acpi_relocate(area, rsdp, ACPI_AREA);
 }

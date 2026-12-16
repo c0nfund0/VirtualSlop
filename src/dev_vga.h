@@ -357,8 +357,9 @@ MAYBE_UNUSED static int vga_screenshot(const char *path)
         w = 320; h = 200;
         px = (uint32_t *)malloc(320 * 200 * 4);
         if (!px) return 0;
+        const uint8_t *vm = gpa_fixed(0xA0000, 64000);
         for (int i = 0; i < 64000; i++) {
-            const uint8_t *d = dac[ram[0xA0000 + i]];
+            const uint8_t *d = dac[vm[i]];
             px[i] = (uint32_t)(d[0] << 2 | d[0] >> 4) << 16 | (uint32_t)(d[1] << 2 | d[1] >> 4) << 8 | (uint32_t)(d[2] << 2 | d[2] >> 4);
         }
     } else {

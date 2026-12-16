@@ -34,7 +34,7 @@
 static uint8_t bcd(int v) { return (uint8_t)(((v / 10) << 4) | (v % 10)); }
 
 static volatile atom_t g_quit, g_reset;
-static uint8_t *ram;
+static uint8_t *ram;   /* guest-ram-setup */
 /* Guest RAM is one host buffer, `ram`, mapped in two parts as on a PC:
  * ram_size bytes from address 0 (at most RAM_LOW_MAX, so the top 1 GB below
  * 4 GB stays free for devices), and ram_high bytes from 4 GB, stored in the
@@ -120,18 +120,8 @@ static int      host_ping_send(uint32_t ip, const uint8_t *icmp, int n);
 static int      host_ping_recv(uint32_t *ip, uint8_t *icmp, int max);
 static int      host_ping_busy(void);
 
-/* guest memory */
-static uint8_t  rd8(uint32_t a)  { return ram[a]; }
-static void     wr8(uint32_t a, uint8_t v) { ram[a] = v; }
-static uint16_t rd16(uint32_t a) { uint16_t v; memcpy(&v, ram + a, 2); return v; }
-static void     wr16(uint32_t a, uint16_t v) { memcpy(ram + a, &v, 2); }
-static uint32_t rd32(uint32_t a) { uint32_t v; memcpy(&v, ram + a, 4); return v; }
-static void     wr32(uint32_t a, uint32_t v) { memcpy(ram + a, &v, 4); }
-/* guest buffer [a, a+n) lies in low RAM; written so a + n cannot wrap
- * (a guest-chosen 64-bit address near 2^64 must fail, SECURITY.md SEC-001) */
-static int      chk(uint64_t a, uint64_t n) { return a <= ram_size && n <= ram_size - a; }
-static uint16_t rd16_p(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
-static uint32_t rd32_p(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+/* guest memory: the only code that turns guest addresses into host pointers */
+#include "guest_mem.h"
 
 /* ------------------------------------------------------- device registry */
 /* Optional modules register I/O port ranges here, and memory-mapped ranges
@@ -1074,7 +1064,7 @@ static const uint8_t EGA[16][3] = {
     {0,0,0},{0,0,170},{0,170,0},{0,170,170},{170,0,0},{170,0,170},{170,85,0},{170,170,170},
     {85,85,85},{85,85,255},{85,255,85},{85,255,255},{255,85,85},{255,85,255},{255,255,85},{255,255,255} };
 
-static uint16_t *vram(void) { return (uint16_t *)(ram + 0xB8000); }
+static uint16_t *vram(void) { return (uint16_t *)gpa_fixed(0xB8000, 0x8000); }
 static void get_cur(int *row, int *col) { *col = rd8(0x450); *row = rd8(0x451); }
 
 /* VGA CRT controller, ports 3D4h/3D5h, and input status at 3DAh: only what
@@ -1178,7 +1168,7 @@ static void set_mode(int m)
 {
     if (m == 0x13) {
         vga_mode = 0x13;
-        memset(ram + 0xA0000, 0, 64000);
+        memset(gpa_fixed(0xA0000, 64000), 0, 64000);
         dac_init();
     } else if (m <= 3 || m == 7) {
         vga_mode = 3;
@@ -1214,10 +1204,10 @@ static void int10(Regs *r)
         }
         break; }
     case 0x0C: if (vga_mode == 0x13 && W16(r->rcx) < 320 && W16(r->rdx) < 200)
-                   ram[0xA0000 + W16(r->rdx) * 320 + W16(r->rcx)] = al;
+                   wr8(0xA0000 + W16(r->rdx) * 320 + W16(r->rcx), al);
         break;
     case 0x0D: if (vga_mode == 0x13 && W16(r->rcx) < 320 && W16(r->rdx) < 200)
-                   SETL(r->rax, ram[0xA0000 + W16(r->rdx) * 320 + W16(r->rcx)]);
+                   SETL(r->rax, rd8(0xA0000 + W16(r->rdx) * 320 + W16(r->rcx)));
         break;
     case 0x0E: tty(al); break;
     case 0x0F: SETL(r->rax, rd8(0x449)); SETH(r->rax, 80); SETH(r->rbx, 0); break;
@@ -1444,8 +1434,9 @@ static void int13(Regs *r)
         uint64_t lba = ((uint64_t)cyl * d->heads + head) * d->spt + sec - 1;
         if (ah == 4) { if (lba + cnt <= d->nsec) okr(r); else fail(r, 4); break; }
         uint32_t a = ((uint32_t)r->es.Selector << 4) + W16(r->rbx);
-        if (!chk(a, (uint64_t)cnt * 512)) { fail(r, 9); break; }
-        if (disk_rw(d, lba, cnt, ram + a, ah == 3)) { okr(r); SETL(r->rax, cnt); }
+        uint8_t *g = gpa_low(a, (uint64_t)cnt * 512);
+        if (!g) { fail(r, 9); break; }
+        if (disk_rw(d, lba, cnt, g, ah == 3)) { okr(r); SETL(r->rax, cnt); }
         else fail(r, ah == 3 && d->ro ? 3 : 4);
         break; }
     case 0x08:
@@ -1481,8 +1472,9 @@ static void int13(Regs *r)
         uint64_t a = (rd16(pk + 4) == 0xFFFF && rd16(pk + 6) == 0xFFFF && rd8(pk) >= 0x18)
                      ? (rd32(pk + 0x10) | ((uint64_t)rd32(pk + 0x14) << 32))
                      : (((uint32_t)rd16(pk + 6) << 4) + rd16(pk + 4));
-        if (!chk(a, (uint64_t)cnt * d->ssz)) { fail(r, 9); break; }
-        if (!cnt || disk_rw(d, lba, cnt, ram + a, ah == 0x43)) okr(r); else fail(r, 4);
+        uint8_t *g = gpa_low(a, (uint64_t)cnt * d->ssz);
+        if (!g) { fail(r, 9); break; }
+        if (!cnt || disk_rw(d, lba, cnt, g, ah == 0x43)) okr(r); else fail(r, 4);
         break; }
     case 0x48: {
         if (!d || dl < 0x80) { fail(r, 1); break; }
@@ -1501,8 +1493,9 @@ static void int13(Regs *r)
         if (!et_valid || dl < 0x80) { fail(r, 1); break; }
         if (L8(r->rax) == 1) {
             uint32_t b = ((uint32_t)r->ds.Selector << 4) + W16(r->rsi);
-            if (chk(b, 0x13)) {
-                memset(ram + b, 0, 0x13);
+            uint8_t *g = gpa_low(b, 0x13);
+            if (g) {
+                memset(g, 0, 0x13);
                 wr8(b, 0x13); wr8(b + 1, (uint8_t)et_media); wr8(b + 2, 0xE0);
                 wr32(b + 4, et_rba); wr16(b + 0xC, (uint16_t)et_seg); wr16(b + 0xE, (uint16_t)et_cnt);
             }
@@ -1555,7 +1548,7 @@ static void guest_halt(Regs *r)
 }
 static int boot_sector(Disk *d, int drive, Regs *r, int check)
 {
-    uint8_t *b = ram + 0x7C00;
+    uint8_t *b = gpa_fixed(0x7C00, 512);
     if (!disk_rw(d, 0, 1, b, 0)) return 0;
     if (check && (b[510] != 0x55 || b[511] != 0xAA)) return 0;
     guest_start(r, 0, 0x7C00, (uint8_t)drive);
@@ -1578,8 +1571,9 @@ static int boot_cd(Regs *r)
         if (!cnt) cnt = 1;
         uint32_t bytes = (uint32_t)cnt * 512, secs = (bytes + 2047) / 2048;
         uint8_t *tmp = (uint8_t *)malloc((size_t)secs * 2048);
-        if (!tmp || !chk(((uint32_t)seg << 4), bytes) || !disk_rw(&cd, rba, secs, tmp, 0)) { free(tmp); return 0; }
-        memcpy(ram + ((uint32_t)seg << 4), tmp, bytes);
+        uint8_t *g = gpa_low((uint32_t)seg << 4, bytes);
+        if (!tmp || !g || !disk_rw(&cd, rba, secs, tmp, 0)) { free(tmp); return 0; }
+        memcpy(g, tmp, bytes);
         free(tmp);
         guest_start(r, seg, 0, 0xE0);
         return 1;
@@ -1622,8 +1616,9 @@ static void int15(Regs *r)
         uint32_t src = rd16(g + 0x12) | ((uint32_t)rd8(g + 0x14) << 16) | ((uint32_t)rd8(g + 0x17) << 24);
         uint32_t dst = rd16(g + 0x1A) | ((uint32_t)rd8(g + 0x1C) << 16) | ((uint32_t)rd8(g + 0x1F) << 24);
         uint32_t n = (uint32_t)W16(r->rcx) * 2;
-        if (!chk(src, n) || !chk(dst, n)) { SETH(r->rax, 2); CF_SET(r); return; }
-        memmove(ram + dst, ram + src, n);
+        uint8_t *gs = gpa_low(src, n), *gd = gpa_low(dst, n);
+        if (!gs || !gd) { SETH(r->rax, 2); CF_SET(r); return; }
+        memmove(gd, gs, n);
         SETH(r->rax, 0); CF_CLR(r); return; }
     case 0x88: { uint32_t kb = ram_size / 1024 - 1024; SETW(r->rax, kb > 0x3C00 ? 0x3C00 : kb);
         CF_CLR(r); return; }
@@ -1649,9 +1644,10 @@ static void int15(Regs *r)
             if (i == 2) e[1] = ram_size - 0x100000;
             if (i == 3) e[1] = ram_high;
             uint32_t a = ((uint32_t)r->es.Selector << 4) + W16(r->rdi);
-            if (!chk(a, 20)) { SETH(r->rax, 0x86); CF_SET(r); return; }
-            memcpy(ram + a, &e[0], 8); memcpy(ram + a + 8, &e[1], 8);
-            uint32_t ty = (uint32_t)e[2]; memcpy(ram + a + 16, &ty, 4);
+            uint8_t *g = gpa_low(a, 20);
+            if (!g) { SETH(r->rax, 0x86); CF_SET(r); return; }
+            memcpy(g, &e[0], 8); memcpy(g + 8, &e[1], 8);
+            uint32_t ty = (uint32_t)e[2]; memcpy(g + 16, &ty, 4);
             r->rax = 0x534D4150; r->rcx = 20; r->rbx = (i == last) ? 0 : i + 1;
             CF_CLR(r);
             return;
@@ -1800,7 +1796,7 @@ static void fw_load(const char *path)
 static void fw_init(void)
 {
     memcpy(fw_mem, fw_img, fw_size);
-    memcpy(ram + 0xE0000, fw_img + fw_size - 0x20000, 0x20000);
+    memcpy(gpa_fixed(0xE0000, 0x20000), fw_img + fw_size - 0x20000, 0x20000);
     cmos_mem_sizes();
 }
 
@@ -1814,20 +1810,20 @@ static void bios_init(void)
     et_valid = 0;
     static const uint8_t stub[8] = { 0xE6, 0xE0, 0xCF, 0xFB, 0xF4, 0xEB, 0xF9, 0x90 };
     for (int n = 0; n < 256; n++) {
-        memcpy(ram + 0xF0000 + 0x100 + n * 8, stub, 8);
+        memcpy(gpa_fixed(0xF0000 + 0x100 + n * 8, 8), stub, 8);
         wr16((uint32_t)n * 4, (uint16_t)(0x100 + n * 8));
         wr16((uint32_t)n * 4 + 2, 0xF000);
     }
     static const uint8_t ms[] = { 0x83, 0xC4, 0x08, 0xCF };   /* add sp,8 ; iret */
     static const uint8_t hs[] = { 0xFA, 0xF4, 0xEB, 0xFD };   /* cli ; hlt ; jmp  */
     static const uint8_t fdt[] = { 0xDF, 0x02, 0x25, 0x02, 18, 0x1B, 0xFF, 0x54, 0xF6, 0x0F, 0x08 };
-    memcpy(ram + 0xF0A00, ms, sizeof ms);
-    memcpy(ram + 0xF0A10, hs, sizeof hs);
-    memcpy(ram + 0xF0B00, fdt, sizeof fdt);
+    memcpy(gpa_fixed(0xF0A00, sizeof ms), ms, sizeof ms);
+    memcpy(gpa_fixed(0xF0A10, sizeof hs), hs, sizeof hs);
+    memcpy(gpa_fixed(0xF0B00, sizeof fdt), fdt, sizeof fdt);
     wr16(0x1E * 4, 0x0B00); wr16(0x1E * 4 + 2, 0xF000);
     if (hd.present) {   /* fixed disk parameter table for the first hard disk, at INT 41h */
         uint32_t t = 0xF0B20;
-        memset(ram + t, 0, 16);
+        memset(gpa_fixed(t, 16), 0, 16);
         wr16(t, (uint16_t)hd.cyl); wr8(t + 2, (uint8_t)hd.heads);
         wr16(t + 5, 0xFFFF);                          /* no write precompensation */
         wr8(t + 8, hd.heads > 8 ? 0x08 : 0);
@@ -1835,7 +1831,7 @@ static void bios_init(void)
         wr16(0x41 * 4, 0x0B20); wr16(0x41 * 4 + 2, 0xF000);
     }
     if (g_bios_fast) {
-        memcpy(ram + 0xF0C00, BIOS_FAST, sizeof BIOS_FAST);
+        memcpy(gpa_fixed(0xF0C00, sizeof BIOS_FAST), BIOS_FAST, sizeof BIOS_FAST);
         wr16(0x16 * 4, 0x0C00);  /* segment stays F000, set by the loop above */
         wr16(0x1A * 4, 0x0C50);
     }
@@ -1962,19 +1958,19 @@ static void linux_boot(void)
     if (need > ram_size || rd_at < need || rd_at > top)
         die("this kernel%s needs more than %u MB of guest RAM (-m)", lx_initrd ? " and initrd" : "", ram_size >> 20);
 
-    memcpy(ram + LX_LOAD, k + pm_off, pm_n);
-    if (lx_initrd) memcpy(ram + rd_at, lx_initrd, lx_initrd_n);
+    memcpy(gpa_fixed(LX_LOAD, pm_n), k + pm_off, pm_n);
+    if (lx_initrd) memcpy(gpa_fixed(rd_at, lx_initrd_n), lx_initrd, lx_initrd_n);
 
     /* zero page: the kernel's own setup header, plus what a loader fills in */
     uint32_t hdr_end = 0x202u + k[0x201];
     if (hdr_end > 0x290) hdr_end = 0x290;
-    memcpy(ram + LX_ZP + 0x1F1, k + 0x1F1, hdr_end - 0x1F1);
+    memcpy(gpa_fixed(LX_ZP + 0x1F1, hdr_end - 0x1F1), k + 0x1F1, hdr_end - 0x1F1);
     wr8(LX_ZP + 0x210, 0xFF);                 /* type_of_loader: not a registered one */
     wr16(LX_ZP + 0x1FA, 0xFFFF);              /* vid_mode: leave the display alone */
     wr32(LX_ZP + 0x228, LX_CMD);
     uint32_t cmd_max = rd32_p(k + 0x238);
     if (strlen(lx_cmdline) > cmd_max || strlen(lx_cmdline) >= 0x10000) die("kernel command line is too long");
-    strcpy((char *)ram + LX_CMD, lx_cmdline);
+    memcpy(gpa_fixed(LX_CMD, strlen(lx_cmdline) + 1), lx_cmdline, strlen(lx_cmdline) + 1);
     if (lx_initrd) { wr32(LX_ZP + 0x218, (uint32_t)rd_at); wr32(LX_ZP + 0x21C, lx_initrd_n); }
     /* memory map (E820 format), same shape the BIOS reports */
     static const struct { uint32_t a, n, type; } fixed[3] =
@@ -1992,7 +1988,7 @@ static void linux_boot(void)
     static const uint8_t gdt[32] = { 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,
         0xFF,0xFF,0,0,0,0x9B,0xCF,0,      /* 10h: 4 GB code */
         0xFF,0xFF,0,0,0,0x93,0xCF,0 };    /* 18h: 4 GB data */
-    memcpy(ram + LX_GDT, gdt, sizeof gdt);
+    memcpy(gpa_fixed(LX_GDT, sizeof gdt), gdt, sizeof gdt);
 
     /* There is no display in this mode; say so for anyone looking at one. */
     static const char note[] = "Linux direct boot: the console is on the serial port (this program's terminal).";
@@ -2006,7 +2002,7 @@ static void machine_reset(void)
 {
     LOCK();
     vm_destroy();
-    memset(ram, 0, ram_size + ram_high);
+    gpa_clear_all();
     mq_n = 0; mh_seg = mh_off = 0; m_en = 0;
     /* devices back to power-on state */
     pic_reset(&pic_m); pic_reset(&pic_s);

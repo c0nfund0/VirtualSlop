@@ -354,11 +354,14 @@ if (__builtin_add_overflow(a, n, &amp;end) || end &gt; ram_size) return NULL;   
         input is guest-controlled, assume it is the value that makes the arithmetic overflow.</p>
 
       <h3>2. One accessor for guest memory, and nothing else</h3>
-      <p>All of vslop's devices should translate guest addresses through a single function, for example
-        <code>guest_ptr(gpa, len)</code>, that returns <code>NULL</code> unless the whole range lies in low or
-        high RAM. Then there is one check to get right, one to review and one to fuzz. A simple CI rule
-        enforces it: <code>grep</code> for <code>ram +</code> outside that function and fail the build. (This
-        shared helper is the review's main recommendation and is not written yet.)</p>
+      <p>All of vslop's devices translate guest addresses through one small file,
+        <code>src/guest_mem.h</code>: <code>gpa_ptr(gpa, len)</code> returns <code>NULL</code> unless the whole
+        range lies in low or high RAM, <code>gpa_read</code> and <code>gpa_write</code> copy, and
+        <code>gpa_fixed</code> is for addresses vslop picks itself. Then there is one check to get right, one
+        to review and one to test. <code>make test</code> enforces it: <code>tests/test_guest_mem.sh</code>
+        fails if any other file uses the <code>ram</code> pointer directly, and checks the helpers against a
+        reference that cannot overflow. (Added after the review, 2026-12-16; before that there were six
+        separately written copies of the check, two of them wrong.)</p>
 
       <h3>3. Use exactly what was checked</h3>
       <p>The pointer from the accessor is valid for exactly <code>len</code> bytes. Do not check one length and

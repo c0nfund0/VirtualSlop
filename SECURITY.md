@@ -191,7 +191,8 @@ SEC-003 as fixed and reported four new items. Fixes and assessment:
   `be32get` <- `fwcfg_dma` `dev_fwcfg.h:93`.
 - **Status: fixed** (2026-12-16). `fwcfg_gpa()` checks `a <= ram_size && n <= ram_size - a`
   and the same for high RAM; the three reproducers run clean (and fail on the
-  code before the fix). The shared helper is still a good idea.
+  code before the fix). The shared helper now exists: `src/guest_mem.h`
+  (see "Patterns").
 - **Fix direction:** one shared, overflow-safe guest-physical-to-host helper
   for every device (see "Patterns"), and use it here.
 
@@ -583,6 +584,21 @@ caught most of them: one overflow-safe guest-memory accessor that returns a
 copy or a checked span; every loop over guest data bounded by a constant;
 fuzz harnesses (this one) kept building in CI; `-fsanitize=address,undefined`
 builds for the test suite.
+
+**Done (2026-12-16): the shared accessor.** `src/guest_mem.h` is now the only
+code that turns a guest-physical address into a host pointer: `gpa_ptr()`
+(low or high RAM), `gpa_low()` (low RAM), `gpa_read()`/`gpa_write()`
+(copies), `gpa_fixed()` (addresses vslop chooses; stops vslop if out of
+range) and checked `rd8`...`wr32` (outside RAM: loads read as all ones,
+stores are dropped). The six separately written checks (`chk()`,
+`ahci_mem()`, `xhci_ptr()`, `e1k_dma()`, `fwcfg_gpa()`, `emu_memory()`) and
+all 45 direct `ram + x` / `ram[x]` uses now go through it; `xhci_ptr()`
+remains as a wrapper that adds the bus-mastering check.
+`tests/test_guest_mem.sh` (part of `make test`) tests the helpers at every
+RAM edge, the hole below 4 GB, addresses near 2^64 and 2 million random
+ranges against a 128-bit reference, under ASan/UBSan, and fails the build if
+any source file other than `guest_mem.h` uses `ram` directly (the platform
+layers' allocation and mapping lines are marked `guest-ram-setup`).
 
 ## Fuzzing
 

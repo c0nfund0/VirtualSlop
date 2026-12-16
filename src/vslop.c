@@ -559,10 +559,10 @@ static void vm_create(void)
         if (!g_cpuid_exits) fprintf(stderr, "vslop: note: cannot filter CPUID on this system\n");
     }
     CHECK(WHvSetupPartition(p));
-    CHECK(WHvMapGpaRange(p, ram, 0, ram_size,
+    CHECK(WHvMapGpaRange(p, ram, 0, ram_size,   /* guest-ram-setup */
           WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute));
     if (ram_high)   /* the rest of RAM, from 4 GB up */
-        CHECK(WHvMapGpaRange(p, ram + ram_size, RAM_HIGH_BASE, ram_high,
+        CHECK(WHvMapGpaRange(p, ram + ram_size, RAM_HIGH_BASE, ram_high,   /* guest-ram-setup */
               WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute));
     if (fw_size)    /* firmware just below 4 GB */
         CHECK(WHvMapGpaRange(p, fw_mem, FW_BASE, fw_size,
@@ -696,7 +696,8 @@ static void halt_wait(const WHV_RUN_VP_EXIT_CONTEXT *ex)
         ok = SUCCEEDED(WHvTranslateGva(g_part, 0, lin, WHvTranslateGvaFlagValidateRead | WHvTranslateGvaFlagPrivilegeExempt,
                                        &tr, &gpa)) && tr.ResultCode == WHvTranslateGvaResultSuccess;
     }
-    if (ok && gpa < ram_size && ram[gpa] == 0xF4) {
+    uint8_t op = 0;
+    if (ok && gpa_read(gpa, &op, 1) && op == 0xF4) {
         WHV_REGISTER_NAME rn = WHvX64RegisterRip;
         WHV_REGISTER_VALUE rv;
         memset(&rv, 0, sizeof rv);
@@ -736,12 +737,8 @@ static HRESULT CALLBACK emu_memory(VOID *ctx, WHV_EMULATOR_MEMORY_ACCESS_INFO *m
     int n = m->AccessSize;
     if (n < 1 || n > 8) return E_INVALIDARG;
     uint64_t g = m->GpaAddress;
-    uint8_t *h = NULL;   /* RAM below 4 GB, or the part above it */
-    /* no g + n: it would wrap for g near 2^64 (SEC-001/002 pattern) */
-    if (g <= ram_size && (uint64_t)n <= ram_size - g && !mmio_find(g)) h = ram + g;
-    else if (ram_high && g >= RAM_HIGH_BASE && g - RAM_HIGH_BASE <= ram_high &&
-             (uint64_t)n <= ram_high - (g - RAM_HIGH_BASE))
-        h = ram + ram_size + (g - RAM_HIGH_BASE);
+    uint8_t *h = gpa_ptr(g, (uint64_t)n);   /* RAM below 4 GB or above it */
+    if (h && g < RAM_HIGH_BASE && mmio_find(g)) h = NULL;   /* a device placed over low RAM */
     if (h) {
         if (m->Direction) memcpy(h, m->Data, (size_t)n);
         else memcpy(m->Data, h, (size_t)n);
@@ -953,8 +950,7 @@ static void stat_read(uint64_t lin, uint8_t *b, unsigned n)
         memset(&tr, 0, sizeof tr);
         if (FAILED(WHvTranslateGva(g_part, 0, lin + i, WHvTranslateGvaFlagValidateRead | WHvTranslateGvaFlagPrivilegeExempt,
                                    &tr, &gpa)) || tr.ResultCode != WHvTranslateGvaResultSuccess) return;
-        if (gpa < ram_size) b[i] = ram[gpa];
-        else if (ram_high && gpa >= RAM_HIGH_BASE && gpa - RAM_HIGH_BASE < ram_high) b[i] = ram[ram_size + gpa - RAM_HIGH_BASE];
+        gpa_read(gpa, b + i, 1);   /* not RAM: b[i] keeps its value */
     }
 }
 static void stat_exit(const WHV_RUN_VP_EXIT_CONTEXT *ex)
@@ -1301,8 +1297,9 @@ static void render(HDC dc)
     if (vga_mode == 0x13) {
         RECT all = { 0, 0, WIN_W, WIN_H };
         FillRect(mdc, &all, (HBRUSH)GetStockObject(BLACK_BRUSH));
+        const uint8_t *vm = gpa_fixed(0xA0000, 64000);
         for (int i = 0; i < 64000; i++) {
-            const uint8_t *p = dac[ram[0xA0000 + i]];
+            const uint8_t *p = dac[vm[i]];
             pix[i] = ((uint32_t)((p[0] << 2) | (p[0] >> 4)) << 16) |
                      ((uint32_t)((p[1] << 2) | (p[1] >> 4)) << 8) | ((p[2] << 2) | (p[2] >> 4));
         }
@@ -1634,9 +1631,9 @@ int main(int argc, char **argv)
 
     InitializeCriticalSection(&g_lock);
     g_evt = CreateEventA(NULL, FALSE, FALSE, NULL);
-    ram = (uint8_t *)VirtualAlloc(NULL, (SIZE_T)(ram_size + ram_high + fw_size), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    if (!ram) die("cannot allocate %llu MB of guest RAM", (unsigned long long)((ram_size + ram_high) >> 20));
-    fw_mem = fw_size ? ram + ram_size + ram_high : NULL;
+    ram = (uint8_t *)VirtualAlloc(NULL, (SIZE_T)(ram_size + ram_high + fw_size), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);   /* guest-ram-setup */
+    if (!ram) die("cannot allocate %llu MB of guest RAM", (unsigned long long)((ram_size + ram_high) >> 20));   /* guest-ram-setup */
+    fw_mem = fw_size ? ram + ram_size + ram_high : NULL;   /* guest-ram-setup */
 
     if (hda) { if (!disk_open(&hd, hda, 1, 512)) die("cannot open %s", hda); hd_geom(&hd); }
     if (fda) { if (!disk_open(&fd_user, fda, 1, 512)) die("cannot open %s", fda); fd_geom(&fd_user); }

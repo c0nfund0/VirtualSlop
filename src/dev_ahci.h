@@ -74,13 +74,6 @@ static int ahci_dbg(void)
     return on && left > 0 && left--;
 }
 
-/* Guest RAM at a guest-physical address (low or above 4 GB), or NULL. */
-static uint8_t *ahci_mem(uint64_t a, uint64_t n)
-{
-    if (a + n >= a && a + n <= ram_size) return ram + a;
-    if (a >= RAM_HIGH_BASE && a - RAM_HIGH_BASE + n <= ram_high) return ram + ram_size + (a - RAM_HIGH_BASE);
-    return NULL;
-}
 static uint8_t *ahci_buffer(uint64_t n)
 {
     if (n > ahci.bufsz) {
@@ -111,7 +104,7 @@ static uint32_t ahci_is(void)
 static uint8_t *ahci_rfis(AhciPort *p, uint32_t off, uint32_t n)
 {
     if (!(p->cmd & PCMD_FRE)) return NULL;
-    return ahci_mem(((uint64_t)p->fbu << 32 | p->fb) + off, n);
+    return gpa_ptr(((uint64_t)p->fbu << 32 | p->fb) + off, n);
 }
 /* Device-to-host register FIS: the task file after a command. */
 static void ahci_d2h(AhciPort *p)
@@ -178,7 +171,7 @@ static int64_t ahci_prdt_copy(const uint8_t *t, int prdtl, uint8_t *buf, uint64_
         uint64_t a = (rd32_p(e) & ~1u) | (uint64_t)rd32_p(e + 4) << 32;
         uint64_t k = (rd32_p(e + 12) & 0x3FFFFF) + 1;
         if (k > n - done) k = n - done;
-        uint8_t *g = ahci_mem(a, k);
+        uint8_t *g = gpa_ptr(a, k);
         if (!g) return -1;
         if (to_guest) memcpy(g, buf + done, (size_t)k); else memcpy(buf + done, g, (size_t)k);
         done += k;
@@ -199,7 +192,7 @@ static int64_t ahci_disk_xfer(const uint8_t *t, int prdtl, Disk *dk, uint64_t lb
             const uint8_t *e = t + 0x80 + 16 * i;
             uint64_t a = (rd32_p(e) & ~1u) | (uint64_t)rd32_p(e + 4) << 32, k = (rd32_p(e + 12) & 0x3FFFFF) + 1;
             if (k > n - s) k = n - s;
-            if (k % dk->ssz || !ahci_mem(a, k)) direct = 0;
+            if (k % dk->ssz || !gpa_ptr(a, k)) direct = 0;
             s += k;
         }
         if (direct) {
@@ -212,7 +205,7 @@ static int64_t ahci_disk_xfer(const uint8_t *t, int prdtl, Disk *dk, uint64_t lb
                 const uint8_t *e = t + 0x80 + 16 * i;
                 uint64_t a = (rd32_p(e) & ~1u) | (uint64_t)rd32_p(e + 4) << 32, k = (rd32_p(e + 12) & 0x3FFFFF) + 1;
                 if (k > n - done) k = n - done;
-                uint8_t *g = ahci_mem(a, k);
+                uint8_t *g = gpa_ptr(a, k);
                 if (!g || k % dk->ssz) return -1;
                 if (!disk_rw(dk, lba + done / dk->ssz, (uint32_t)(k / dk->ssz), g, 0)) return -1;
                 done += k;
@@ -293,12 +286,12 @@ static int ahci_exec(AhciPort *p, int slot)
 {
     AtaChan *c = &p->ch;
     AtaDev *d = &c->d[0];
-    uint8_t *h = ahci_mem(((uint64_t)p->clbu << 32 | p->clb) + 32u * (uint32_t)slot, 32);
+    uint8_t *h = gpa_ptr(((uint64_t)p->clbu << 32 | p->clb) + 32u * (uint32_t)slot, 32);
     if (!h) { p->is |= PIS_HBFS; return 0; }
     uint32_t dw0 = rd32_p(h);
     int prdtl = (int)(dw0 >> 16);
     uint32_t tlen = 0x80 + 16u * (uint32_t)prdtl;
-    const uint8_t *tg = ahci_mem((rd32_p(h + 8) & ~0x7Fu) | (uint64_t)rd32_p(h + 12) << 32, tlen);
+    const uint8_t *tg = gpa_ptr((rd32_p(h + 8) & ~0x7Fu) | (uint64_t)rd32_p(h + 12) << 32, tlen);
     if (!tg) { p->is |= PIS_HBFS; return 0; }
     /* Work on a copy of the command table (FIS, ATAPI packet, PRD entries),
      * taken once: another guest CPU can rewrite the original while this

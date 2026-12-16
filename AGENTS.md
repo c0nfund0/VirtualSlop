@@ -165,14 +165,17 @@ Device status in one line each (Linux/KVM):
   Unit test (`tests/test_tpm.sh`, also under Wine with `TPM_WINE=1`); on
   WHP Windows 11 setup finds and uses it (2026-12-16); not yet used by Linux.
   Needs the APIC (ACPI) to be found.
-- Security: `SECURITY.md` is the first review (2026-12-16; 13 findings).
-  SEC-001/002 (host memory writes through INT 13h and fw_cfg DMA) and
-  SEC-003 (IDE crash) are fixed, the rest open. Fuzz harness in
-  `tests/fuzz/` (`make fuzz`, clang from `build/toolchain/`); each
-  reproducer in `tests/fuzz/repro/` must run clean once its finding is
-  fixed. README starts with a warning that vslop is not a safe boundary.
-  `docs/security.html` explains SEC-001/002 as a tutorial (cause, impact,
-  other languages, rules for C); read it before writing device code.
+- Security: `SECURITY.md` holds two reviews (2026-12-16; 13 findings plus
+  4 from a second pass). Fixed: SEC-001/002 (host memory writes through
+  INT 13h and fw_cfg DMA), 003, 004, 005, 007, 008, 012 and NEW-1..4;
+  SEC-009 partly; the rest open (current list in SECURITY.md). All guest
+  memory access goes through `src/guest_mem.h`. Fuzz harness in
+  `tests/fuzz/` (`make fuzz`, clang from `build/toolchain/`; run single
+  inputs under `setarch -R`, clang 14's ASan crashes at start otherwise
+  about one run in four here); each reproducer in `tests/fuzz/repro/` must
+  run clean. README starts with a warning that vslop is not a safe
+  boundary. `docs/security.html` explains SEC-001/002 as a tutorial (cause,
+  impact, other languages, rules for C); read it before writing device code.
 - Not written: SMBIOS (Windows setup logs "Failed to compute installed
   memory" without it), HD Audio, Secure Boot, TPM physical presence (PPI).
 
@@ -215,6 +218,10 @@ partitions a vslop disk now, formatting and booting from it not yet tried.
 - `tests/test_pic_pit.py`, `test_cmos.py`, `test_i8042.py`, `test_uart.py` -
   Python models of device logic. They check the design is self-consistent;
   they do not run the C code
+- `src/guest_mem.h` - the only code that turns guest-physical addresses
+  into host pointers (`gpa_ptr`, `gpa_read`, `gpa_fixed`, checked `rd8`...).
+  Never write `ram + x` or `ram[x]` elsewhere; `tests/test_guest_mem.sh`
+  (in `make test`) fails if you do
 - `src/dev_tpm.h` - TPM 2.0 (CRB interface over libtpms); `tests/test_tpm.sh`
   + `tests/test_tpm.c` drive it like a guest driver with no hypervisor
 - `tools/fetch_libtpms.sh` - Ubuntu's libtpms into `build/third_party/libtpms`

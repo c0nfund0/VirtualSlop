@@ -78,19 +78,10 @@ static FwItem *fwcfg_find(uint16_t key)
     return NULL;
 }
 
-/* Host pointer to guest-physical [a, a+n) in RAM, or NULL. */
-static uint8_t *fwcfg_gpa(uint64_t a, uint32_t n)
-{
-    /* no a + n: it wraps for addresses near 2^64 (SECURITY.md SEC-002) */
-    if (a <= ram_size && n <= ram_size - a) return ram + a;
-    if (a >= RAM_HIGH_BASE && a - RAM_HIGH_BASE <= ram_high && n <= ram_high - (a - RAM_HIGH_BASE))
-        return ram + ram_size + (a - RAM_HIGH_BASE);
-    return NULL;
-}
 
 static void fwcfg_dma(uint64_t a)
 {
-    uint8_t *d = fwcfg_gpa(a, 16);
+    uint8_t *d = gpa_ptr(a, 16);
     if (!d) return;
     uint32_t ctl = be32get(d), len = be32get(d + 4);
     uint64_t addr = ((uint64_t)be32get(d + 8) << 32) | be32get(d + 12);
@@ -98,7 +89,7 @@ static void fwcfg_dma(uint64_t a)
     if (ctl & 8) { fw_sel = (uint16_t)(ctl >> 16); fw_off = 0; }
     FwItem *it = fwcfg_find(fw_sel);
     if (ctl & 2) {                       /* read: past the end reads as zeros */
-        uint8_t *dst = fwcfg_gpa(addr, len);
+        uint8_t *dst = gpa_ptr(addr, len);
         if (!dst) err = 1;
         else for (uint32_t i = 0; i < len; i++) dst[i] = it && fw_off + i < it->size ? it->data[fw_off + i] : 0;
         fw_off += len;

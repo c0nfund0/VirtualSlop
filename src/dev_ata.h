@@ -482,13 +482,15 @@ static void bm_run(AtaChan *c)
     uint64_t done = 0;
     uint32_t prd = c->bm_prd;
     for (int n = 0; ok && done < total && n < 65536; n++, prd += 8) {
-        if (!chk(prd, 8)) { ok = 0; break; }
-        uint32_t a = rd32(prd), cnt = rd16(prd + 4), eot = rd16(prd + 6) & 0x8000;
+        uint8_t e[8];                    /* the entry, read once */
+        if (!gpa_read(prd, e, 8)) { ok = 0; break; }
+        uint32_t a = rd32_p(e), cnt = rd16_p(e + 4), eot = rd16_p(e + 6) & 0x8000;
         if (!cnt) cnt = 65536;
         if (cnt > total - done) cnt = (uint32_t)(total - done);
-        if (!chk(a, cnt)) { ok = 0; break; }
-        if (c->dma == DMA_WRITE) memcpy(buf + done, ram + a, cnt);
-        else memcpy(ram + a, buf + done, cnt);
+        uint8_t *g = gpa_low(a, cnt);
+        if (!g) { ok = 0; break; }
+        if (c->dma == DMA_WRITE) memcpy(buf + done, g, cnt);
+        else memcpy(g, buf + done, cnt);
         done += cnt;
         if (eot) break;
     }

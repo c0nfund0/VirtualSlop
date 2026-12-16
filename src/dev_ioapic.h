@@ -117,10 +117,10 @@ static void mp_table_write(void)
 {
     if (!g_apic) return;
     const uint32_t fp = 0xF0E00, ct = 0xF0E10;
-    uint8_t *t = ram + ct;
+    memset(gpa_fixed(fp, 0x200), 0, 0x200);
+    uint8_t *t = gpa_fixed(ct, 0x200 - (ct - fp));     /* the table stays inside that area */
     int n = 0, len = 44;
     uint8_t ioapic_id = (uint8_t)g_ncpu;   /* after the CPUs' APIC ids */
-    memset(ram + fp, 0, 0x200);
     #define MP_ENT(...) do { uint8_t e_[] = { __VA_ARGS__ }; memcpy(t + len, e_, sizeof e_); len += (int)sizeof e_; n++; } while (0)
     for (int c = 0; c < g_ncpu; c++)   /* CPU c: enabled (+ boot processor for 0) */
         MP_ENT(0, (uint8_t)c, 0x14, (uint8_t)(c ? 0x01 : 0x03), 0x00, 0x06, 0, 0, 0x01, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
@@ -144,7 +144,7 @@ static void mp_table_write(void)
     for (int i = 0; i < len; i++) sum = (uint8_t)(sum + t[i]);
     t[7] = (uint8_t)-sum;
 
-    uint8_t *f = ram + fp;
+    uint8_t *f = gpa_fixed(fp, 16);
     memcpy(f, "_MP_", 4);
     wr32(fp + 4, ct);
     f[8] = 1; f[9] = 4;                                /* 16 bytes, spec 1.4; feature bytes 0: virtual wire */

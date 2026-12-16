@@ -573,12 +573,12 @@ static void vm_create(void)
     kioctl(vm_fd, KVM_SET_TSS_ADDR, (void *)0xFFFBD000UL);
 
     struct kvm_userspace_memory_region reg = {
-        .slot = 0, .guest_phys_addr = 0, .memory_size = ram_size, .userspace_addr = (uint64_t)(uintptr_t)ram };
+        .slot = 0, .guest_phys_addr = 0, .memory_size = ram_size, .userspace_addr = (uint64_t)(uintptr_t)ram };   /* guest-ram-setup */
     KCHECK(kioctl(vm_fd, KVM_SET_USER_MEMORY_REGION, &reg), "KVM_SET_USER_MEMORY_REGION");
     if (ram_high) {   /* the rest of RAM, from 4 GB up */
         struct kvm_userspace_memory_region hi = {
             .slot = 1, .guest_phys_addr = RAM_HIGH_BASE, .memory_size = ram_high,
-            .userspace_addr = (uint64_t)(uintptr_t)(ram + ram_size) };
+            .userspace_addr = (uint64_t)(uintptr_t)(ram + ram_size) };   /* guest-ram-setup */
         KCHECK(kioctl(vm_fd, KVM_SET_USER_MEMORY_REGION, &hi), "KVM_SET_USER_MEMORY_REGION (above 4 GB)");
     }
     if (fw_size) {    /* firmware just below 4 GB */
@@ -1182,9 +1182,9 @@ int main(int argc, char **argv)
                         strerror(errno));
     if (ioctl(kvm_fd, KVM_GET_API_VERSION, 0) != 12) die("unexpected KVM API version");
 
-    ram = mmap(NULL, ram_size + ram_high + fw_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (ram == MAP_FAILED) die("cannot allocate %llu MB of guest RAM", (unsigned long long)((ram_size + ram_high) >> 20));
-    fw_mem = fw_size ? ram + ram_size + ram_high : NULL;
+    ram = mmap(NULL, ram_size + ram_high + fw_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);   /* guest-ram-setup */
+    if (ram == MAP_FAILED) die("cannot allocate %llu MB of guest RAM", (unsigned long long)((ram_size + ram_high) >> 20));   /* guest-ram-setup */
+    fw_mem = fw_size ? ram + ram_size + ram_high : NULL;   /* guest-ram-setup */
 
     if (hda) { if (!disk_open(&hd, hda, 1, 512)) die("cannot open %s", hda); hd_geom(&hd); }
     if (fda) { if (!disk_open(&fd_user, fda, 1, 512)) die("cannot open %s", fda); fd_geom(&fd_user); }

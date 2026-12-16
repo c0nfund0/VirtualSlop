@@ -91,14 +91,6 @@ static void net_backend_reset(void);
 
 #define E1KR(off) e1k.r[(off) >> 2]
 
-/* Guest-physical address range -> host pointer, or NULL if it is not RAM. */
-static uint8_t *e1k_dma(uint64_t a, uint32_t n)
-{
-    if (a + n < a) return NULL;
-    if (a + n <= ram_size) return ram + a;
-    if (a >= RAM_HIGH_BASE && a - RAM_HIGH_BASE + n <= ram_high) return ram + ram_size + (a - RAM_HIGH_BASE);
-    return NULL;
-}
 static int e1k_dma_ok(void) { return e1k.fn && (e1k.fn->cfg[0x04] & 4); }   /* bus mastering on */
 
 /* ---- interrupts */
@@ -252,11 +244,11 @@ static int e1k_receive(const uint8_t *frame, uint32_t len)
     uint64_t base = (uint64_t)E1KR(E1K_RDBAH) << 32 | (E1KR(E1K_RDBAL) & ~0xFu);
     int ext = (E1KR(E1K_RFCTL) & 0x8000u) != 0;
     for (uint32_t done = 0; done < len; ) {
-        uint8_t *d = e1k_dma(base + (uint64_t)h * 16, 16);
+        uint8_t *d = gpa_ptr(base + (uint64_t)h * 16, 16);
         if (!d) return 1;
         uint64_t ba; memcpy(&ba, d, 8);
         uint32_t chunk = len - done < bs ? len - done : bs;
-        uint8_t *b = e1k_dma(ba, chunk);
+        uint8_t *b = gpa_ptr(ba, chunk);
         if (b) memcpy(b, src + done, chunk);
         done += chunk;
         int eop = done == len;
@@ -391,7 +383,7 @@ static void e1k_tx_run(void)
     for (int guard = 0; E1KR(E1K_TDH) != E1KR(E1K_TDT) && guard < 65536; guard++) {
         uint32_t h = E1KR(E1K_TDH);
         if (h >= n) { E1KR(E1K_TDH) = 0; break; }
-        uint8_t *d = e1k_dma(base + (uint64_t)h * 16, 16);
+        uint8_t *d = gpa_ptr(base + (uint64_t)h * 16, 16);
         if (!d) break;
         uint64_t addr; memcpy(&addr, d, 8);
         uint32_t lo = rd32_p(d + 8), hi = rd32_p(d + 12);
@@ -418,7 +410,7 @@ static void e1k_tx_run(void)
             if (cmd & 0x40) { e1k.tx_vle = 1; e1k.tx_vlan = (uint16_t)(hi >> 16); }
             if (e1k.txp_n + dl > sizeof e1k.txp) e1k.txp_over = 1;
             else if (dl) {
-                uint8_t *b = e1k_dma(addr, dl);
+                uint8_t *b = gpa_ptr(addr, dl);
                 if (b) memcpy(e1k.txp + e1k.txp_n, b, dl); else e1k.txp_over = 1;
                 e1k.txp_n += dl;
             }
