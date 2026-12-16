@@ -301,7 +301,8 @@ static void vbox_tests(void)
         "<Hardware><Memory RAMSize='2048'/></Hardware>"
         "<StorageControllers><StorageController name='S'><AttachedDevice type='HardDisk'><Image uuid='{diff}'/></AttachedDevice></StorageController></StorageControllers>"
         "</Machine></VirtualBox>";
-    CHECK(!vbox(snap, &b, err, sizeof err) && strstr(err, "snapshots"), "snapshot disk: %s", err);
+    CHECK(vbox(snap, &b, err, sizeof err) && b.use_vbox && !b.hda[0] && strstr(b.warn, "snapshots") && b.ram_mb == 2048,
+          "snapshot disk: the .vbox is used (%s)", err);
     /* the base attached while it has a child: refused too */
     static const char snap2[] =
         "<VirtualBox><Machine name='S'><MediaRegistry><HardDisks>"
@@ -309,14 +310,20 @@ static void vbox_tests(void)
         "</HardDisks></MediaRegistry><Hardware/>"
         "<StorageControllers><StorageController name='S'><AttachedDevice type='HardDisk'><Image uuid='{base}'/></AttachedDevice></StorageController></StorageControllers>"
         "</Machine></VirtualBox>";
-    CHECK(!vbox(snap2, &b, err, sizeof err) && strstr(err, "snapshots"), "base with children: %s", err);
+    CHECK(vbox(snap2, &b, err, sizeof err) && b.use_vbox && !b.hda[0], "base with children: the .vbox is used (%s)", err);
+    /* a disk registered only in VirtualBox's global registry (linked clones): the .vbox too */
+    static const char glob[] =
+        "<VirtualBox><Machine name='G'><MediaRegistry><HardDisks/></MediaRegistry><Hardware/>"
+        "<StorageControllers><StorageController name='S'><AttachedDevice type='HardDisk'><Image uuid='{elsewhere}'/></AttachedDevice></StorageController></StorageControllers>"
+        "</Machine></VirtualBox>";
+    CHECK(vbox(glob, &b, err, sizeof err) && b.use_vbox && !b.hda[0], "globally registered disk: the .vbox is used (%s)", err);
     /* snapshot hardware ignored */
     static const char snap3[] =
         "<VirtualBox><Machine name='S'><Snapshot name='x'><Hardware><Memory RAMSize='64'/><CPU count='9'/></Hardware></Snapshot>"
         "<Hardware><Memory RAMSize='2048'/></Hardware></Machine></VirtualBox>";
     CHECK(vbox(snap3, &b, err, sizeof err) && b.ram_mb == 2048 && b.cpus == 1, "snapshot hardware leaked: %u %d", b.ram_mb, b.cpus);
-    CHECK(!vbox("<VirtualBox><Machine name='S'><StorageControllers><StorageController><AttachedDevice type='HardDisk'><Image uuid='{x}'/></AttachedDevice></StorageController></StorageControllers></Machine></VirtualBox>",
-                &b, err, sizeof err) && strstr(err, "not listed"), "unregistered disk: %s", err);
+    CHECK(vbox("<VirtualBox><Machine name='S'><StorageControllers><StorageController><AttachedDevice type='HardDisk'><Image uuid='{x}'/></AttachedDevice></StorageController></StorageControllers></Machine></VirtualBox>",
+                &b, err, sizeof err) && b.use_vbox, "unregistered disk: the .vbox is used, vslop looks it up (%s)", err);
 
     /* hostile or broken files */
     static const char *const bad[] = {

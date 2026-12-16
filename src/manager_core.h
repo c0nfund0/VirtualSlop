@@ -504,6 +504,8 @@ typedef struct {
     int cpus, efi, tpm, usb, nic;
     char hda[MGR_PATH], cdrom[MGR_PATH];   /* absolute */
     char warn[512];                        /* things not imported */
+    int use_vbox;                          /* the disk is a snapshot chain or registered globally:
+                                              hda must be the .vbox itself (vslop opens the chain) */
 } MgrVbox;
 
 typedef struct { char uuid[48]; char loc[MGR_PATH]; int dvd, diff, children; } VboxMedium;
@@ -723,16 +725,16 @@ static int mgr_vbox_parse(const char *buf, size_t n, const char *dir, MgrVbox *o
         for (int i = 0; i < c->nmedia; i++) {
             VboxMedium *m = &c->media[i];
             if (m->dvd || !vbox_uuid_eq(m->uuid, c->attached_hd[0])) continue;
-            if (m->diff || m->children) {
-                snprintf(err, errn, "the VM's disk has snapshots (differencing images), which vslop cannot use yet. "
-                                    "Delete the snapshots in VirtualBox first, or clone the disk.");
-                return 0;
-            }
-            snprintf(out->hda, sizeof out->hda, "%s", m->loc);
             found = 1;
+            if (m->diff || m->children) out->use_vbox = 1;   /* snapshots: vslop follows the chain */
+            else snprintf(out->hda, sizeof out->hda, "%s", m->loc);
             break;
         }
-        if (!found) { snprintf(err, errn, "the attached disk %s is not listed in the .vbox file (registered globally in VirtualBox?): choose the disk file in Settings instead", c->attached_hd[0]); return 0; }
+        if (!found) out->use_vbox = 1;   /* in VirtualBox's global registry (linked clones, older VMs): vslop reads it */
+        if (out->use_vbox)
+            snprintf(out->warn + strlen(out->warn), sizeof out->warn - strlen(out->warn),
+                     "The disk has snapshots or is registered in VirtualBox's own list: the VM uses its .vbox file, and vslop "
+                     "runs its current state, writing only into the newest snapshot file. ");
         if (c->nhd > 1) snprintf(out->warn + strlen(out->warn), sizeof out->warn - strlen(out->warn), "Only the first of %d disks was imported. ", c->nhd);
     }
     for (int j = 0; j < c->ndvd && !out->cdrom[0]; j++)

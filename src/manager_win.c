@@ -1306,6 +1306,7 @@ static int import_vbox(const wchar_t *path, wchar_t *dirout, char *msg, size_t m
     int ok = mgr_vbox_parse(b, n, dir8, &x, err, sizeof err);
     free(b);
     if (!ok) { snprintf(msg, msgn, "Cannot import %s:\n%s", p8, err); return 0; }
+    if (x.use_vbox) snprintf(x.hda, sizeof x.hda, "%s", p8);   /* vslop opens the chain from the .vbox */
     MgrVm vm;
     mgr_vbox_to_vm(&x, g_set.ovmf, &vm);
     /* the folder name: the VM's, made valid and unused */
