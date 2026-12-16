@@ -42,6 +42,11 @@ typedef int HostFile;
 #include "../src/vslop_core.h"
 #include "../src/control.h"
 #include "../src/serial_tcp.h"
+#ifdef _WIN32
+#include "../src/host_fs_win.h"   /* -share (dev_virtiofs.h) */
+#else
+#include "../src/host_fs_posix.h"
+#endif
 
 static void die(const char *fmt, ...)
 {
@@ -86,7 +91,10 @@ static void host_close(HostFile f) { (void)f; }
 static int host_save_file(const char *path, const void *p, uint32_t n) { (void)path; (void)p; (void)n; return 1; }
 static void vm_create(void) { g_apic = 1; }
 static void vm_destroy(void) { }
-static void hv_msi(uint64_t addr, uint32_t data) { (void)addr; (void)data; }
+static unsigned stub_msi_n;               /* MSIs sent, and the last one (tests/test_virtiofs.c) */
+static uint64_t stub_msi_addr;
+static uint32_t stub_msi_data;
+static void hv_msi(uint64_t addr, uint32_t data) { stub_msi_n++; stub_msi_addr = addr; stub_msi_data = data; }
 static void hv_msi_pin(int pin, uint64_t addr, uint32_t data) { (void)pin; (void)addr; (void)data; }
 static Regs stub_regs;
 static void regs_get(struct Regs *r) { *r = stub_regs; }

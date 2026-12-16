@@ -38,6 +38,7 @@
       <li><a href="#win11">Windows 11</a></li>
       <li><a href="#vdi">A VirtualBox disk</a></li>
       <li><a href="#kernel">A Linux kernel directly</a></li>
+      <li><a href="#share">Shared folders</a></li>
       <li><a href="#trouble">When something goes wrong</a></li>
       <li><a href="#control">Remote control</a></li>
       <li><a href="#serial">Serial port over TCP</a></li>
@@ -130,6 +131,40 @@
     <pre><code>.\vslop.exe -kernel bzImage -initrd initrd.gz -append "console=ttyS0"</code></pre>
     <p>No firmware, no window: the console vslop was started from is the guest's serial console. Run on Linux/KVM;
       <strong>untested on Windows</strong>.</p>
+
+    <h2 id="share">Shared folders <span class="sub">untested with a real guest</span></h2>
+    <p>Like VirtualBox's shared folders: <code>-share TAG=DIR</code> gives the guest the host folder
+      <code>DIR</code> under the name <code>TAG</code>. Add <code>,ro</code> to make it read-only; repeat the option
+      for more folders (up to 8).</p>
+    <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -smp 2 -usb -net user -hda ubuntu.vdi -share work=C:\Users\me\work</code></pre>
+    <p>vslop presents a <em>virtio-fs</em> device, so the guest needs no vslop-specific software:</p>
+    <ol>
+      <li><strong>Ubuntu and other Linux guests</strong> have the driver built in. In the guest:
+        <pre><code>sudo mkdir -p /mnt/work
+sudo mount -t virtiofs work /mnt/work</code></pre>
+        To mount it at every boot, add this line to <code>/etc/fstab</code>:
+        <pre><code>work  /mnt/work  virtiofs  defaults,nofail  0  0</code></pre></li>
+      <li><strong>Windows 10 and 11 guests</strong> need two free downloads: the virtio-win drivers
+        (<a href="https://github.com/virtio-win/virtio-win-pkg-scripts">virtio-win.iso</a>) and
+        <a href="https://winfsp.dev/rel/">WinFsp</a>. Install WinFsp, then run
+        <code>virtio-win-guest-tools.exe</code> from the ISO (or, in Device Manager, update the driver of the
+        "Mass Storage Controller" from the ISO's <code>viofs\w11\amd64</code> folder). Start the
+        virtio-fs service (<code>VirtioFsSvc</code>) in Services and set it to start automatically. The folder
+        appears as drive <code>Z:</code>. Details, several folders and other drive letters:
+        <a href="https://github.com/virtio-win/kvm-guest-drivers-windows/wiki/Virtiofs:-Shared-file-system">virtio-win's
+        Virtiofs page</a>.</li>
+    </ol>
+    <div class="note">
+      <span class="tag">What the guest can do there</span>
+      <p>Read, write, create, rename and delete files and folders inside <code>DIR</code>, and change sizes and
+        times. It cannot leave <code>DIR</code>: not with <code>..</code>, not through a symbolic link or junction
+        (those show as empty files that cannot be opened), and it cannot create links or change owners. Names must
+        be valid UTF-8, and on a Windows host names Windows forbids (<code>CON</code>, <code>a:b</code>, a trailing
+        dot) are refused. Still: anything inside <code>DIR</code> is the guest's to change or delete, so share only
+        what the guest may have, and use <code>,ro</code> where it only needs to read.</p>
+    </div>
+    <p>Moving files between guests: share the same host folder with each (one of them read-only if it only
+      collects). Changes made on the host show up in the guest within about a second.</p>
 
     <h2 id="trouble">When something goes wrong</h2>
     <p>Set <code>VSLOP_DEBUG</code> before starting vslop and send its console output to a file. Several flags

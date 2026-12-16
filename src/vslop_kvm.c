@@ -330,6 +330,8 @@ static uint32_t host_dns_server(void)
 
 /* listening ports (-control, -serial tcp:): sockets, threads, randomness */
 #include "host_posix.h"
+/* shared folders (-share): the host file system, one checked name at a time */
+#include "host_fs_posix.h"
 
 /* -------------------------------------------------------------------- KVM */
 static int kvm_fd = -1, vm_fd = -1, vcpu_fd = -1;
@@ -1270,6 +1272,9 @@ static void usage(void)
          "            to X,Y (0-32767) with buttons B\n"
          "  -tpm F    TPM 2.0 (CRB interface, for UEFI and the OS); its permanent state\n"
          "            (keys, NV memory) is kept in file F, created if missing\n"
+         "  -share TAG=DIR[,ro]  shared folder (virtio-fs): host folder DIR, mounted in the\n"
+         "            guest by TAG (Linux: mount -t virtiofs TAG /mnt);\n"
+         "            ,ro = read-only; up to 8 shares\n"
          "  -control [ADDR:]PORT[,token=SECRET]  control port: another program types, clicks,\n"
          "            takes screenshots, reads registers and memory (tools/vslop_ctl.py);\n"
          "            127.0.0.1 unless ADDR given; a random token is printed if none is given.\n"
@@ -1323,6 +1328,10 @@ int main(int argc, char **argv)
         }
         else if (!strcmp(a, "-usb")) g_usb = 1;
         else if (!strcmp(a, "-tpm") && i + 1 < argc) g_tpm_path = argv[++i];
+        else if (!strcmp(a, "-share") && i + 1 < argc) {
+            char err[200];
+            if (!vfs_parse_opt(argv[++i], err, sizeof err)) die("%s", err);
+        }
         else if (!strcmp(a, "-control") && i + 1 < argc) {
             char err[200];
             if (!ctl_parse_opt(argv[++i], err, sizeof err)) die("%s", err);

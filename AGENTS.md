@@ -227,6 +227,22 @@ Device status in one line each (Linux/KVM):
   way: `gdb_exit()` checks RIP and RIP-1), whether re-injecting the guest's
   own #BP/#DB through the pending-event register behaves, and TF leaking
   into a stepped PUSHF on WHP.
+- Shared folders (`-share TAG=DIR[,ro]`, 2026-12-17): virtio 1.x PCI
+  transport in `src/dev_virtio.h` (modern only, split queues, MSI-X + INTx;
+  reusable: virtio-serial can sit on it) and virtio-fs (1AF4:105A, one
+  device per share at slots 08h-0Fh) with a FUSE server in
+  `src/dev_virtiofs.h` over a host file system contract implemented by
+  `src/host_fs_posix.h` (openat/O_NOFOLLOW walks) and `src/host_fs_win.h`
+  (NtCreateFile relative to the parent handle, FILE_OPEN_REPARSE_POINT).
+  MSI-X helper added to `dev_pci.h` (`pci_add_msix()` etc.). Threat model
+  and defences: SECURITY.md "Shared folders". Tested without a hypervisor:
+  `tests/test_virtiofs.sh` (in `make test`, ASan+UBSan, about 760 checks
+  incl. the escape suite; `VIRTIOFS_WINE=1` runs the Windows build under
+  Wine 6, where reparse points cannot be tested), fuzz target
+  `tests/fuzz/fuzz_virtiofs.c`. **Never run with a real guest driver** on
+  KVM or WHP: `tests/test_virtiofs_linux.sh` (Linux's virtiofs module,
+  needs /dev/kvm and build/test-alpine.iso) is written but not run; the
+  Windows viofs driver + WinFsp service has not seen it at all.
 - Not written: SMBIOS (Windows setup logs "Failed to compute installed
   memory" without it), HD Audio, Secure Boot, TPM physical presence (PPI).
 
@@ -290,6 +306,12 @@ partitions a vslop disk now, formatting and booting from it not yet tried.
   `control.h`; platform contract (`gdb_plat_get/set/debug/caps`) at its
   top. `tests/test_gdb.sh` (+ `test_gdb.c`, `test_gdb_net.c`) tests it,
   `tests/fuzz/fuzz_gdb.c` fuzzes it
+- `src/dev_virtio.h` - virtio over PCI (transport for virtio devices);
+  `src/dev_virtiofs.h` - shared folders (virtio-fs + FUSE server, `-share`),
+  host side in `src/host_fs_posix.h` / `src/host_fs_win.h` (included by the
+  platform files and by the test stubs); `tests/test_virtiofs.sh` (+ `.c`),
+  `tests/test_virtiofs_linux.sh` (real Linux driver, needs /dev/kvm),
+  `tests/fuzz/fuzz_virtiofs.c`
 - `tools/vslop_ctl.py` - the control port's client (Python 3, standard
   library only); `screen FILE.png` saves the display; `gdb-proxy PORT` /
   `gdb-stdio` connect stock gdb to the GDB stub

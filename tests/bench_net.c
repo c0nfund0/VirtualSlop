@@ -54,6 +54,11 @@ typedef struct { uint16_t Selector; uint64_t Base; } SegReg;
 typedef int HostFile;
 
 #include "../src/vslop_core.h"
+#ifdef _WIN32
+#include "../src/host_fs_win.h"   /* -share (dev_virtiofs.h) */
+#else
+#include "../src/host_fs_posix.h"
+#endif
 
 /* ------------------------------------------------------- the stub platform */
 static void die(const char *fmt, ...)
