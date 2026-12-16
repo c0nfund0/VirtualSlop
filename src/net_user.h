@@ -655,6 +655,11 @@ static void nu_icmp(uint32_t dst, const uint8_t *p, uint32_t n)
     nu_ip_out(dst, 1, n);
 }
 
+/* The card may hand over a TSO packet unsegmented: TCP from the guest ends
+ * here, so one 64 KB segment is as good as 45 small ones, and cheaper. Its
+ * TCP checksum is not filled in (nothing here checks checksums). */
+static int net_backend_whole_tso(void) { return 1; }
+
 /* A frame the guest sent. */
 static void net_backend_tx(const uint8_t *f, uint32_t len)
 {
