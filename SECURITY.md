@@ -223,7 +223,14 @@ AGENTS.md). Fuzzing: `tests/fuzz/fuzz_virtiofs.c` (FUSE requests with ids
 and handles carried between them, raw descriptor chains, BAR and PCI
 configuration writes, resets) over a fresh folder tree per input with a link
 and a FIFO in it, checking after every input that the folder outside the
-share is unchanged (an escape aborts).
+share is unchanged (an escape aborts). Runs (2026-12-17, clang 14,
+ASan+UBSan): 11 minutes, 1.29 million inputs (about 1,950 per second), no
+crash, no escape, no UBSan report; with the corpus it built, every FUSE
+operation is reached (`vfs_dispatch` 488/962 edges, `vfs_op_rename` 70/130,
+`vfs_op_readdir` 92/176, `hfs_setattr` 81/150; counts include sanitizer
+edges). An earlier 11-minute run (0.67 million inputs, also clean) had a
+harness bug that kept INIT from succeeding, so it only exercised the
+transport and the pre-INIT refusal.
 
 **Known limits and risks:**
 

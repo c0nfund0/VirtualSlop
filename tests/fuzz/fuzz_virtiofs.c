@@ -19,6 +19,9 @@
  *   3  BAR0 read: u16 offset, u8 size
  *   4  PCI configuration write: u8 offset, u8 size, u32 value
  *   5  device reset and set-up again
+ *   6  a well-formed FUSE request from a template: u8 template, u8 node,
+ *      u8 fh, u8 name, u8 name2, u32 a, u32 b, u8 reply cap (names from a
+ *      list with hostile ones in it), so every operation is reached
  *
  * After each input, outside/ must hold exactly what it started with (one
  * file, unchanged contents and mode): any difference is an escape and
@@ -199,7 +202,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     size_t i = 0;
     int steps = 0;
     while (i < size && steps++ < 64) {
-        uint8_t op = data[i++] % 6;
+        uint8_t op = data[i++] % 7;
         if (op == 0) {
             if (size - i < 5) break;
             uint32_t opc = (uint32_t)data[i] % 53;
@@ -250,6 +253,50 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             if (off >= 0x10 && off < 0x18) off = 0x40;   /* keep BAR0 where it is */
             cfg_wr(off, 1 << (data[i + 1] % 3), v);
             i += 6;
+        } else if (op == 6) {
+            if (size - i < 14) break;
+            const uint8_t *t = data + i;
+            i += 14;
+            static const char *const names[] = { "a", "b", "d", "c", "l", "dl", "f", "new", "n2", "..", ".", "x/y",
+                                                 "", "a\\b", "\xC0\xAE", "d/../../outside" };
+            static const uint32_t ops[] = { 1, 3, 4, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 20, 25, 27, 28, 29, 35,
+                                            43, 44, 45, 2, 42 };
+            uint32_t opc = ops[t[0] % (sizeof ops / sizeof ops[0])];
+            uint64_t node = (t[1] & 0x80) ? (uint64_t)t[1] << 32 | (t[1] & 7) : ids[t[1] % nids];
+            uint64_t fh = (t[2] & 0x80) || !nfhs ? (uint64_t)t[2] : fhs[t[2] % nfhs];
+            const char *n1 = names[t[3] % 16], *n2 = names[t[4] % 16];
+            uint32_t a, b;
+            memcpy(&a, t + 5, 4); memcpy(&b, t + 9, 4);
+            uint8_t body[600];
+            uint32_t bl = 0;
+            memset(body, 0, sizeof body);
+            size_t l1 = strlen(n1) + 1, l2 = strlen(n2) + 1;
+            uint64_t a64 = a, b64 = b;
+            switch (opc) {
+            case 1: case 10: case 11: memcpy(body, n1, l1); bl = (uint32_t)l1; break;          /* name */
+            case 3: memcpy(body, &a, 4); memcpy(body + 8, &fh, 8); bl = 16; break;
+            case 4: memcpy(body, &a, 4); memcpy(body + 8, &fh, 8); memcpy(body + 16, &b64, 8);
+                    memcpy(body + 40, &a64, 8); memcpy(body + 68, &b, 4); bl = 88; break;
+            case 8: case 35: memcpy(body, &a, 4); memcpy(body + 4, &b, 4); memcpy(body + 16, n1, l1); bl = (uint32_t)(16 + l1); break;
+            case 9: memcpy(body, &b, 4); memcpy(body + 8, n1, l1); bl = (uint32_t)(8 + l1); break;
+            case 12: case 45: memcpy(body, &ids[t[4] % nids], 8); memcpy(body + 8, &a, 4);
+                    { uint32_t h = opc == 45 ? 16 : 8; memcpy(body + h, n1, l1); memcpy(body + h + l1, n2, l2); bl = (uint32_t)(h + l1 + l2); }
+                    break;
+            case 14: case 27: memcpy(body, &a, 4); bl = 8; break;
+            case 15: case 28: case 44: memcpy(body, &fh, 8); memcpy(body + 8, &b64, 8); a &= 0x1FFFFF; memcpy(body + 16, &a, 4); bl = 40; break;
+            case 16: { memcpy(body, &fh, 8); memcpy(body + 8, &b64, 8); uint32_t n = a % 200; memcpy(body + 16, &n, 4);
+                       memset(body + 40, 'w', n); bl = 40 + n; } break;
+            case 43: memcpy(body, &fh, 8); memcpy(body + 8, &b64, 8); memcpy(body + 16, &a64, 8); { uint32_t m = a & 3; memcpy(body + 24, &m, 4); } bl = 32; break;
+            case 2: memcpy(body, &a64, 8); bl = 8; break;
+            case 42: { uint32_t n = 2; memcpy(body, &n, 4); memcpy(body + 8, &node, 8); memcpy(body + 16, &a64, 8);
+                       memcpy(body + 24, &ids[t[4] % nids], 8); memcpy(body + 32, &b64, 8); bl = 40; } break;
+            default: memcpy(body, &fh, 8); bl = 24; break;   /* release, flush, fsync, releasedir */
+            }
+            static const uint32_t caps[4] = { 16 + 8, 16 + 144, 4096, 1u << 20 };
+            int r = fuse(opc, node, body, bl, caps[t[13] & 3]);
+            if (r == 0 && (opc == 1 || opc == 9 || opc == 35 || opc == 8) && nids < 16) memcpy(&ids[nids++], rep + 16, 8);
+            if (r == 0 && (opc == 14 || opc == 27) && nfhs < 16) memcpy(&fhs[nfhs++], rep + 16, 8);
+            if (r == 0 && opc == 35 && nfhs < 16) { uint64_t f; if (gpa_read(REP_AT + 16 + 128, &f, 8)) fhs[nfhs++] = f; }
         } else {
             setup();
             fuse(26, 0, (const uint8_t *)"\x07\0\0\0\x1f\0\0\0\0\0\0\0\0\0\0\0", 16, 80);
