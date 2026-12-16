@@ -101,12 +101,15 @@ The guest's text screen is drawn in the terminal. Ctrl-] quits.
 | `-tpm FILE` | TPM 2.0 (for UEFI firmware and the OS; Windows 11 needs one). Its permanent state (keys, NV memory) is kept in FILE, created if missing. Only in builds made with libtpms (see "Licences of linked libraries") |
 | `-smp`     | Number of virtual CPUs (needs the APIC; default 1) |
 | `-noapic`  | No local or I/O APIC, no ACPI tables: the 8259 PIC only |
+| `-control [ADDR:]PORT[,token=SECRET]` | Control port: another program types, clicks, takes screenshots, pauses the machine and reads registers and memory over TCP (see "Remote control" below). Off by default |
+| `-serial tcp:[ADDR:]PORT` | COM1 on a TCP port (one client) instead of the console: a Linux serial console, or Windows' kernel debugger over serial |
 | `-create`  | Make a blank disk image and exit |
 | `-nofast`  | Answer every BIOS call in the host (slower; for comparison) |
 | `-accel`   | Hypervisor: `whp` on Windows, `kvm` on Linux. Each build has only its own, and uses it by default |
 
 The Linux build adds options for scripted runs (`-keys`, `-expect`,
 `-timeout`, `-trace`, `-screenshot FILE.png`); `build/vslop` with no arguments lists them.
+With `-control` and none of those, and no terminal, it runs until stopped.
 
 ### Booting Linux
 
@@ -131,6 +134,56 @@ shell.
 Known gaps: the guest's clock is off by the host's UTC offset, and this mode
 has not been run on Windows yet.
 
+### Remote control
+
+    vslop -bios OVMF.fd -cdrom win11.iso -usb -net user -control 5555
+    control: listening on 127.0.0.1:5555, token 3f0c...e91a
+
+`-control` lets another program drive this machine: a script on the host,
+or an agent in a second vslop guest that tests the first. The client sends
+the token, then one command per line; `tools/vslop_ctl.py` (Python 3,
+standard library only) does that:
+
+    python3 tools/vslop_ctl.py 127.0.0.1:5555 TOKEN screen shot.png
+    python3 tools/vslop_ctl.py 127.0.0.1:5555 TOKEN keys 'dir\r'
+    python3 tools/vslop_ctl.py 127.0.0.1:5555 TOKEN key shift down
+    python3 tools/vslop_ctl.py 127.0.0.1:5555 TOKEN key f10
+    python3 tools/vslop_ctl.py 127.0.0.1:5555 TOKEN key shift up
+    python3 tools/vslop_ctl.py 127.0.0.1:5555 TOKEN mouse 640 400 1
+
+From inside another vslop guest with `-net user`, use `10.0.2.2:5555`: that
+address reaches the host's 127.0.0.1. Commands (`help` lists them): `screen`
+(PNG or PPM), `text` (the text screen), `keys`, `key NAME down|up|press`,
+`mouse X Y [BUTTONS [WHEEL]]` (pixels; the USB tablet with `-usb`), `reset`,
+`pause`, `resume`, `regs` (CPU 0), `read GPA LEN` (hex dump of guest
+memory), `stat`, `debug FLAGS` (switch `VSLOP_DEBUG` traces on and off while
+running), `quit`. Replies are `OK ...`, `ERR ...`, or `DATA n` followed by n
+bytes, so `nc` works too. Pass `env` instead of the token to read it from
+`$VSLOP_TOKEN`.
+
+> [!WARNING]
+> The control port gives **full control of the guest**: anything a person at
+> the keyboard could do, plus reading its memory. It listens on 127.0.0.1
+> only, unless you give another address, but **every vslop guest with `-net
+> user` on this host reaches the host's 127.0.0.1 through 10.0.2.2** - the
+> controlled guest itself included. The token is what keeps them out: keep
+> it secret, and give it to the agent's guest only. A random token is made at
+> each start unless `token=` sets one (8 to 128 characters). The traffic is
+> not encrypted. `-serial tcp:` has no token at all: whoever connects is on
+> the serial line, so the same applies.
+
+`-serial tcp:5556` puts COM1 on a TCP port. One client at a time, bytes
+unchanged. While a client is connected no byte is lost: when it reads more
+slowly than the guest writes, the UART tells the guest to wait. With no
+client the newest 64 KB of output are kept for the next one. For Windows'
+kernel debugger over serial (`bcdedit /debug on`, `bcdedit /dbgsettings
+serial debugport:1 baudrate:115200` in the guest), connect WinDbg through a
+TCP-to-named-pipe bridge; for a Linux guest, `console=ttyS0` and `nc
+127.0.0.1 5556`.
+
+A GDB stub on the control port is planned (the `gdb` command is reserved
+for it); it is not written yet.
+
 ## How it performs
 
 `bench/` builds a bootable benchmark floppy. On the owner's machine, with the
@@ -145,7 +198,7 @@ guest enabled the A20 line. Numbers, method and caveats are in
 |----------|----------|
 | `src/`   | The program: `vslop_core.h` (the machine: devices, BIOS, boot logic), `vslop.c` (Windows), `vslop_kvm.c` (Linux), `bios_fast.S` |
 | `tests/` | Test scripts, the device model tests and the test boot image |
-| `tools/` | Scripts that generate or run test material |
+| `tools/` | Scripts that generate or run test material; `vslop_ctl.py`, the control port's client |
 | `bench/` | The benchmark image and its results |
 | `docs/`  | Design documents and the project website |
 | `build/` | All build output (not in git) |
