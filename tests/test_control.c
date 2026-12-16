@@ -1,0 +1,507 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * test_control.c - the control port's protocol (src/control.h) and COM1 over
+ * TCP (src/serial_tcp.h), driven without a hypervisor or sockets: a stub
+ * client feeds command lines to a session on the real machine model
+ * (tests/control_stub.h) and checks every reply and its effect - on the
+ * keyboard queue, the USB tablet, guest RAM, the debug flags, pause state.
+ * Also: option parsing, authentication, malformed and oversized input, and
+ * the UART's back-pressure with a slow TCP client.
+ *
+ *   test_control PNGFILE    writes the "screen" reply's PNG there for
+ *                           tests/test_control.sh to check
+ */
+#include "control_stub.h"
+
+static int fails, checks;
+#define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; fprintf(stderr, "FAIL line %d: ", __LINE__); \
+    fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } while (0)
+
+static CtlConn conn;
+static int conn_open;
+
+static void out_reset(void) { stub_out_n = 0; if (stub_out) stub_out[0] = 0; }
+/* Feed raw bytes; returns the reply text (as a C string, binary may cut it). */
+static const char *feed(const void *p, size_t n)
+{
+    out_reset();
+    conn_open = ctl_feed(&conn, (const uint8_t *)p, n);
+    return stub_out ? (const char *)stub_out : "";
+}
+static const char *cmd(const char *line)
+{
+    char b[CTL_LINE_MAX + 8];
+    snprintf(b, sizeof b, "%s\n", line);
+    return feed(b, strlen(b));
+}
+static int starts(const char *s, const char *p) { return !strncmp(s, p, strlen(p)); }
+static void login(void)
+{
+    ctl_conn_init(&conn, stub_send, 0);
+    const char *r = cmd(ctl_cfg.token);
+    CHECK(starts(r, "OK vslop control"), "login: %s", r);
+}
+/* A DATA reply: its length matches the bytes that came; returns the body. */
+static const char *data_body(const char *r, size_t *n)
+{
+    unsigned long long len = 0;
+    const char *nl = strchr(r, '\n');
+    if (!starts(r, "DATA ") || !nl || sscanf(r + 5, "%llu", &len) != 1) return NULL;
+    size_t at = (size_t)(nl + 1 - r);
+    if (at + len != stub_out_n) return NULL;
+    if (n) *n = (size_t)len;
+    return nl + 1;
+}
+
+static void test_options(void)
+{
+    char err[200];
+    CHECK(ctl_parse_opt("5555", err, sizeof err) && ctl_cfg.ip == 0x7F000001u && ctl_cfg.port == 5555 && !ctl_cfg.token[0], "port only");
+    CHECK(ctl_parse_opt(":6000", err, sizeof err) && ctl_cfg.ip == 0x7F000001u && ctl_cfg.port == 6000, ":port");
+    CHECK(ctl_parse_opt("0.0.0.0:80,token=abcdefgh", err, sizeof err) && ctl_cfg.ip == 0 && ctl_cfg.port == 80 &&
+          !strcmp(ctl_cfg.token, "abcdefgh"), "addr:port,token");
+    CHECK(ctl_parse_opt("10.0.2.15:65535", err, sizeof err) && ctl_cfg.ip == 0x0A00020Fu && ctl_cfg.port == 65535, "addr");
+    static const char *const bad[] = {
+        "", ":", "0", "65536", "70000", "123456", "-1", "55x", "1.2.3:5", "1.2.3.4.5:5", "256.1.1.1:5", "1.2.3.:5",
+        ".1.2.3:5", "1..2.3:5", "a.b.c.d:5", "1.2.3.4:", "5555,", "5555,token=", "5555,token=short", "5555,tok=abcdefgh",
+        "5555,token=has space1", "5555,token=semi;colon", "1.2.3.4:5:6",
+        "5555,token=0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789",
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++)
+        CHECK(!ctl_parse_opt(bad[i], err, sizeof err) && err[0], "bad option accepted: \"%s\"", bad[i]);
+    ctl_cfg.token[0] = 0;
+    CHECK(ctl_make_token() && strlen(ctl_cfg.token) == 32 && !strcmp(ctl_cfg.token, "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"), "random token");
+    CHECK(stcp_parse_opt("tcp:5556") && stcp.ip == 0x7F000001u && stcp.port == 5556, "serial tcp");
+    CHECK(stcp_parse_opt("tcp:0.0.0.0:7") && stcp.ip == 0 && stcp.port == 7, "serial tcp addr");
+    CHECK(!stcp_parse_opt("udp:5556") && !stcp_parse_opt("tcp:") && !stcp_parse_opt("tcp:x") && !stcp_parse_opt("5556"), "serial bad");
+    stcp.on = 0;
+}
+
+static void test_auth(void)
+{
+    strcpy(ctl_cfg.token, "s3cret-token");
+    ctl_conn_init(&conn, stub_send, 0);
+    const char *r = cmd("wrong");
+    CHECK(!conn_open && starts(r, "ERR auth"), "wrong token: %s", r);
+    ctl_conn_init(&conn, stub_send, 0);
+    r = cmd("help");
+    CHECK(!conn_open && starts(r, "ERR auth"), "command before the token");
+    ctl_conn_init(&conn, stub_send, 0);
+    r = cmd("s3cret-token2");
+    CHECK(!conn_open, "longer token");
+    ctl_conn_init(&conn, stub_send, 0);
+    r = cmd("s3cret-toke");
+    CHECK(!conn_open, "prefix of the token");
+    ctl_conn_init(&conn, stub_send, 0);
+    r = feed("s3cret-token\0", 13);   /* NUL is not the end */
+    CHECK(conn_open && !conn.authed, "token + NUL without newline: still waiting");
+    r = feed("\n", 1);
+    CHECK(!conn_open, "token with a NUL after it");
+    ctl_conn_init(&conn, stub_send, 0);
+    char big[400];
+    memset(big, 'a', sizeof big);
+    r = feed(big, sizeof big);
+    CHECK(!conn_open && starts(r, "ERR auth"), "long line before the token closes");
+    ctl_conn_init(&conn, stub_send, 0);
+    r = feed("s3cret-token\r\n", 14);
+    CHECK(conn_open && conn.authed && starts(r, "OK"), "token with CRLF");
+    /* byte by byte */
+    ctl_conn_init(&conn, stub_send, 0);
+    const char *t = "s3cret-token\nhelp\n";
+    for (const char *p = t; *p; p++) feed(p, 1);
+    CHECK(conn_open && conn.authed && starts((const char *)stub_out, "DATA "), "one byte at a time");
+    /* no token configured: nothing gets in */
+    ctl_cfg.token[0] = 0;
+    ctl_conn_init(&conn, stub_send, 0);
+    r = cmd("");
+    CHECK(!conn_open, "empty token must never match");
+    strcpy(ctl_cfg.token, "s3cret-token");
+}
+
+static void test_lines(void)
+{
+    login();
+    const char *r = cmd("");
+    CHECK(conn_open && stub_out_n == 0, "empty line: no reply");
+    r = cmd("frobnicate");
+    CHECK(starts(r, "ERR unknown"), "unknown: %s", r);
+    r = cmd("help me");
+    CHECK(starts(r, "ERR help takes no arguments"), "help with argument: %s", r);
+    size_t n;
+    r = cmd("help");
+    CHECK(data_body(r, &n) && strstr(r, "keys STRING"), "help");
+    r = cmd("  help  ");
+    CHECK(data_body(r, &n), "help with spaces around");
+    /* over-long line: an error, then the session goes on */
+    static char big[CTL_LINE_MAX * 3];
+    memset(big, 'k', sizeof big);
+    r = feed(big, sizeof big);
+    CHECK(conn_open && starts(r, "ERR line longer"), "long line: %s", r);
+    r = feed("\n", 1);
+    CHECK(conn_open && stub_out_n == 0, "end of the long line: no second reply");
+    r = cmd("help");
+    CHECK(data_body(r, NULL), "after a long line");
+    /* exactly CTL_LINE_MAX is fine */
+    memset(big, ' ', CTL_LINE_MAX);
+    memcpy(big, "help", 4);
+    big[CTL_LINE_MAX] = '\n';
+    r = feed(big, CTL_LINE_MAX + 1);
+    CHECK(data_body(r, NULL), "line of exactly %d bytes", CTL_LINE_MAX);
+    r = feed("he\0lp\n", 6);
+    CHECK(starts(r, "ERR NUL"), "NUL in a line: %s", r);
+    r = cmd("gdb");
+    CHECK(starts(r, "ERR gdb"), "gdb reserved");
+    /* a client that stops reading: the session closes */
+    stub_send_fails = 1;
+    r = cmd("help");
+    stub_send_fails = 0;
+    CHECK(!conn_open, "send failure closes");
+    login();
+    r = cmd("quit");
+    CHECK(!conn_open && starts(r, "OK bye"), "quit");
+    login();
+    r = cmd("quit now");
+    CHECK(conn_open && starts(r, "ERR"), "quit with argument");
+}
+
+static void test_text_screen(const char *png_path)
+{
+    login();
+    const char *msg = "Hello, control";
+    for (int i = 0; msg[i]; i++) wr16(0xB8000 + 2 * (uint32_t)i, (uint16_t)(0x0700 | (uint8_t)msg[i]));
+    wr16(0xB8000 + 2 * 80, 0x07B3);   /* a CP437 line drawing character */
+    size_t n;
+    const char *r = cmd("text");
+    const char *b = data_body(r, &n);
+    CHECK(b && starts(b, "Hello, control\n.\n"), "text: %s", r);
+    r = cmd("text x");
+    CHECK(starts(r, "ERR"), "text with argument");
+    r = cmd("screen");
+    CHECK(starts(r, "ERR the guest is in text mode"), "screen in text mode: %s", r);
+    /* a 64x48, 32-bit framebuffer mode through the DISPI ports */
+    bus_out(0x1CE, 2, 1); bus_out(0x1CF, 2, 64);
+    bus_out(0x1CE, 2, 2); bus_out(0x1CF, 2, 48);
+    bus_out(0x1CE, 2, 3); bus_out(0x1CF, 2, 32);
+    bus_out(0x1CE, 2, 4); bus_out(0x1CF, 2, DISPI_ENABLED | DISPI_LFB);
+    int w, h;
+    CHECK(vga_fb_mode(&w, &h) && w == 64 && h == 48, "framebuffer mode set");
+    for (uint32_t i = 0; i < 64 * 48; i++) { uint32_t c = 0x00102030u + i; memcpy(vga.fb + 4 * i, &c, 4); }
+    r = cmd("text");
+    CHECK(starts(r, "ERR graphics mode 64x48"), "text in graphics: %s", r);
+    r = cmd("screen");
+    b = data_body(r, &n);
+    CHECK(b && strstr(r, "png 64x48") && n > 8 && !memcmp(b, "\x89PNG\r\n\x1a\n", 8), "screen png");
+    if (b && png_path) {
+        FILE *f = fopen(png_path, "wb");
+        if (f) { fwrite(b, 1, n, f); fclose(f); }
+    }
+    r = cmd("screen ppm");
+    b = data_body(r, &n);
+    CHECK(b && starts(b, "P6\n64 48\n255\n") && n == 13 + 64 * 48 * 3 && (uint8_t)b[13] == 0x10 &&
+          (uint8_t)b[14] == 0x20 && (uint8_t)b[15] == 0x30, "screen ppm");
+    r = cmd("screen gif");
+    CHECK(starts(r, "ERR"), "screen gif");
+    r = cmd("screen png extra");
+    CHECK(starts(r, "ERR"), "screen extra");
+    /* mouse coordinates are this screen's pixels */
+    g_usb = 1;
+    r = cmd("mouse 63 47 1");
+    CHECK(starts(r, "OK tablet 63,47 of 64x48") && usb_tablet.cur[1] == 0xFF && usb_tablet.cur[2] == 0x7F &&
+          usb_tablet.cur[3] == 0xFF && usb_tablet.cur[4] == 0x7F && usb_tablet.cur[0] == 1, "tablet corner: %s", r);
+    r = cmd("mouse 1000 1000");
+    CHECK(starts(r, "OK tablet 63,47"), "tablet clamps to the screen: %s", r);
+    r = cmd("mouse 0 0 0 -3");
+    CHECK(starts(r, "OK tablet 0,0") && usb_tablet.cur[1] == 0 && usb_tablet.cur[3] == 0, "tablet origin");
+    g_usb = 0;
+    bus_out(0x1CE, 2, 4); bus_out(0x1CF, 2, 0);
+}
+
+/* the PS/2 bytes the guest got (stub_kbd, with stub_guest_reads) and those
+ * still waiting, in order; both emptied */
+static unsigned kq_take(KbdByte *o, unsigned max)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < stub_kbd_n && n < max; i++) o[n++] = stub_kbd[i];
+    stub_kbd_n = 0;
+    while (kq_r != kq_w && n < max) o[n++] = kq[kq_r++ % 128];
+    kq_r = kq_w;
+    return n;
+}
+
+static void test_keys(void)
+{
+    login();
+    KbdByte k[256];
+    kq_r = kq_w = 0;
+    stub_guest_reads = 1;   /* "keys" types on only while the guest takes them */
+    const char *r = cmd("keys ab\\r");
+    unsigned n = kq_take(k, 256);
+    CHECK(starts(r, "OK typed 3") && n == 6 && k[0].b == 0x1E && k[1].b == 0x9E && k[2].b == 0x30 && k[3].b == 0xB0 &&
+          k[4].b == 0x1C && k[5].b == 0x9C && k[0].has_key && k[0].key == 0x1E61, "keys ab\\r: %s (%u bytes)", r, n);
+    r = cmd("keys A");
+    n = kq_take(k, 256);
+    CHECK(n == 4 && k[0].b == 0x2A && k[1].b == 0x1E && k[1].key == 0x1E41 && k[3].b == 0xAA, "shifted A");
+    r = cmd("keys  two  spaces ");
+    n = kq_take(k, 256);
+    CHECK(starts(r, "OK typed 13"), "spaces kept: %s", r);
+    r = cmd("keys \\x41\\e\\\\\\t\\n");
+    n = kq_take(k, 256);
+    CHECK(starts(r, "OK typed 5") && k[1].b == 0x1E && k[4].b == 0x01 && k[6].b == 0x2B && k[8].b == 0x0F && k[10].b == 0x1C,
+          "escapes: %s", r);
+    r = cmd("keys \\x");
+    n = kq_take(k, 256);
+    CHECK(starts(r, "OK typed 1"), "lone \\x types x: %s", r);
+    r = cmd("keys \\xZZ");
+    n = kq_take(k, 256);
+    CHECK(starts(r, "OK typed 3"), "\\xZZ types xZZ: %s", r);
+    r = cmd("keys \\x80");
+    CHECK(starts(r, "ERR keys: no key types byte 0x80") && kq_r == kq_w, "untypable byte: %s", r);
+    r = cmd("keys");
+    CHECK(starts(r, "ERR keys: nothing"), "keys with nothing: %s", r);
+    /* more than the queue holds: typed as the guest takes them */
+    stub_kbd_n = 0;
+    char line[2100] = "keys ";
+    for (int i = 0; i < 2000; i++) line[5 + i] = (char)('a' + i % 26);
+    line[2005] = 0;
+    r = cmd(line);
+    CHECK(starts(r, "OK typed 2000") && stub_kbd_n + (kq_w - kq_r) == 4000, "2000 keys with a reading guest: %s %u", r, stub_kbd_n);
+    stub_guest_reads = 0;
+    kq_r = kq_w;
+    stub_kbd_n = 0;
+    r = cmd(line);
+    CHECK(starts(r, "ERR keys: the guest stopped taking keys; typed 4 of 2000"), "keys with no reader: %s", r);
+    kq_r = kq_w;
+
+    /* key: Shift+F10, as Windows setup wants for a command prompt */
+    r = cmd("key shift down");
+    CHECK(starts(r, "OK"), "shift down");
+    r = cmd("key F10");
+    r = cmd("key shift up");
+    n = kq_take(k, 256);
+    CHECK(n == 4 && k[0].b == 0x2A && !k[0].has_key && k[1].b == 0x44 && k[1].key == 0x5D00 && k[2].b == 0xC4 && k[3].b == 0xAA,
+          "Shift+F10 (%u bytes, key %04X)", n, n > 1 ? k[1].key : 0);
+    r = cmd("key rctrl down");
+    n = kq_take(k, 256);
+    CHECK(n == 2 && k[0].b == 0xE0 && k[1].b == 0x1D, "right Ctrl is E0 1D");
+    cmd("key ctrl down");
+    r = cmd("key c press");
+    n = kq_take(k, 256);
+    CHECK(n == 3 && k[1].b == 0x2E && k[1].key == 0x2E03 && k[2].b == 0xAE, "Ctrl+C key word (%04X)", n > 1 ? k[1].key : 0);
+    cmd("key ctrl up"); cmd("key rctrl up");
+    n = kq_take(k, 256);
+    r = cmd("key alt down"); cmd("key x");
+    cmd("key alt up");
+    n = kq_take(k, 256);
+    CHECK(n == 4 && k[1].key == 0x2D00, "Alt+X key word");
+    r = cmd("key delete");
+    n = kq_take(k, 256);
+    CHECK(n == 4 && k[0].b == 0xE0 && k[1].b == 0x53 && k[2].b == 0xE0 && k[3].b == 0xD3, "Delete is extended");
+    r = cmd("key ESC up");
+    n = kq_take(k, 256);
+    CHECK(starts(r, "OK") && n == 1 && k[0].b == 0x81, "names ignore case");
+    static const char *const badk[] = { "key", "key nosuchkey", "key a sideways", "key a down extra", "key aa",
+                                        "key f13", "key verylongnamethatisnotakey", "key \x01" };
+    for (size_t i = 0; i < sizeof badk / sizeof badk[0]; i++) {
+        r = cmd(badk[i]);
+        CHECK(starts(r, "ERR key"), "%s: %s", badk[i], r);
+    }
+    CHECK(kq_r == kq_w, "bad key commands typed nothing");
+    /* every name in the table works */
+    for (size_t i = 0; i < sizeof CTL_KEYS / sizeof CTL_KEYS[0]; i++) {
+        char c[64];
+        snprintf(c, sizeof c, "key %s", CTL_KEYS[i].name);
+        r = cmd(c);
+        CHECK(starts(r, "OK"), "%s", c);
+        kq_r = kq_w;
+    }
+}
+
+static void test_mouse_ps2(void)
+{
+    login();
+    acc_dx = acc_dy = m_btn = 0;
+    const char *r = cmd("mouse 10 20");
+    CHECK(starts(r, "OK ps2 moved 10,20") && acc_dx == 10 && acc_dy == 20 && m_btn == 0, "ps2: %s", r);
+    r = cmd("mouse 5 25 3");
+    CHECK(starts(r, "OK ps2 moved -5,5") && acc_dx == 5 && acc_dy == 25 && m_btn == 3, "ps2 relative: %s", r);
+    static const char *const bad[] = { "mouse", "mouse 1", "mouse -1 2", "mouse 1 -2", "mouse 1 2 8", "mouse 1 2 -1",
+        "mouse 1 2 0 128", "mouse 1 2 0 -128", "mouse x 2", "mouse 1 2 3 4 5", "mouse 99999999999 1", "mouse 0x10 1",
+        "mouse 1 2 0 -", "mouse 1 2 0 --1" };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        r = cmd(bad[i]);
+        CHECK(starts(r, "ERR mouse"), "%s: %s", bad[i], r);
+    }
+    CHECK(acc_dx == 5 && acc_dy == 25, "bad mouse commands moved nothing");
+}
+
+static void test_read(void)
+{
+    login();
+    for (int i = 0; i < 64; i++) wr8(0x1000 + (uint32_t)i, (uint8_t)i);
+    wr8(0x1010, 'A');
+    size_t n;
+    const char *r = cmd("read 1000 32");
+    const char *b = data_body(r, &n);
+    CHECK(b && starts(b, "0000000000001000: 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f  ................\n"
+                         "0000000000001010: 41 11"), "read: %s", r);
+    r = cmd("read 0x1000 0x20");
+    CHECK(data_body(r, &n) && n == 2 * 84, "read with 0x: %s", r);
+    r = cmd("read 1001 3");
+    b = data_body(r, &n);
+    CHECK(b && starts(b, "0000000000001001: 01 02 03                                         ...\n"), "short read: %s", r);
+    r = cmd("read 0 65536");
+    CHECK(data_body(r, &n) && n == 4096 * 84, "64 KB read");
+    r = cmd("read 1ffff0 16");
+    CHECK(data_body(r, NULL), "last 16 bytes of RAM");
+    static const char *const bad[] = { "read", "read 1000", "read 1000 0", "read 1000 65537", "read 1000 -1",
+        "read zz 1", "read 1000 1 2", "read 1fffff 2", "read 200000 1", "read ffffffffffffffff 16",
+        "read 1ffffffffffffffff 1", "read 1000 99999999999999999999999", "read 0x 1", "read 1000 0x",
+        "read 100000000 1", "read -1000 1", "read 1000 1e3" };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        r = cmd(bad[i]);
+        CHECK(starts(r, "ERR read"), "%s: %s", bad[i], r);
+    }
+}
+
+static void test_machine_commands(void)
+{
+    login();
+    g_reset = 0;
+    const char *r = cmd("reset");
+    CHECK(starts(r, "OK reset") && g_reset == 1, "reset: %s", r);
+    g_reset = 0;
+    r = cmd("reset now");
+    CHECK(starts(r, "ERR") && g_reset == 0, "reset with argument");
+
+    size_t n;
+    r = cmd("regs");
+    const char *b = data_body(r, &n);
+    CHECK(b && strstr(b, "rip 0000000000001234") && strstr(b, "rax 1111111111111111") && strstr(b, "r15 1111111111111111") &&
+          strstr(b, "cs 0010") && strstr(b, "efer 0000000000000500"), "regs: %s", b ? b : r);
+    stub_cpu0_answers = 0;
+    r = cmd("regs");
+    CHECK(starts(r, "ERR CPU 0 did not answer"), "regs, CPU 0 stuck: %s", r);
+    r = cmd("stat");
+    CHECK(data_body(r, NULL) && strstr(r, "cpu 0: did not answer"), "stat, CPU 0 stuck");
+    stub_cpu0_answers = 1;
+    r = cmd("stat");
+    b = data_body(r, &n);
+    CHECK(b && strstr(b, "paused 0") && strstr(b, "cpu 0: stub") && strstr(b, "display: text"), "stat: %s", r);
+
+    g_ncpu = 2;
+    r = cmd("pause");
+    CHECK(starts(r, "OK paused") && ctl_paused, "pause: %s", r);
+    r = cmd("stat");
+    CHECK(strstr(r, "paused 1"), "stat while paused");
+    r = cmd("reset");
+    CHECK(starts(r, "OK reset when resumed"), "reset while paused: %s", r);
+    g_reset = 0;
+    r = cmd("resume");
+    CHECK(starts(r, "OK resumed") && !ctl_paused && !ctl_parked[0] && !ctl_parked[1], "resume: %s", r);
+    r = cmd("resume");
+    CHECK(starts(r, "OK was not paused"), "resume twice");
+    stub_cpu0_answers = 0;   /* CPUs that do not stop */
+    r = cmd("pause");
+    CHECK(starts(r, "ERR not every CPU stopped"), "pause timeout: %s", r);
+    stub_cpu0_answers = 1;
+    cmd("resume");
+    g_ncpu = 1;
+
+    int gen = dbg_gen;
+    r = cmd("debug");
+    CHECK(starts(r, "OK off"), "debug shows off: %s", r);
+    r = cmd("debug stat,keys");
+    CHECK(starts(r, "OK debug stat,keys") && !strcmp(g_debug, "stat,keys") && dbg_gen != gen, "debug set: %s", r);
+    int seen = 0, on = 0;
+    CHECK(debug_on("keys", &seen, &on) && !debug_on("ahci", &(int){ 0 }, &(int){ 0 }), "debug_on sees it");
+    r = cmd("debug");
+    CHECK(starts(r, "OK stat,keys"), "debug shows: %s", r);
+    static const char *const bad[] = { "debug Stat", "debug a b", "debug %s%s%n", "debug stat;rm",
+        "debug aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        r = cmd(bad[i]);
+        CHECK(starts(r, "ERR debug") && !strcmp(g_debug, "stat,keys"), "%s: %s", bad[i], r);
+    }
+    gen = dbg_gen;
+    r = cmd("debug off");
+    CHECK(starts(r, "OK debug off") && !g_debug[0] && dbg_gen != gen && !debug_on("keys", &seen, &on), "debug off: %s", r);
+}
+
+/* COM1 with a TCP client that takes bytes slower than the guest sends. */
+static void test_serial(void)
+{
+    memset(&com1, 0, sizeof com1);
+    memset(&stcp, 0, sizeof stcp);
+    com1_tx = stcp_tx;
+    com1_tx_room = stcp_room;
+    stcp_set_client(1);
+    static uint8_t got[300000];
+    size_t got_n = 0, sent = 0, busy_seen = 0;
+    uint32_t seed = 1;
+    while (sent < 200000) {
+        if (!(bus_in(0x3FD, 1) & 0x20)) {       /* transmitter busy: the client takes a little */
+            busy_seen++;
+            CHECK(!(bus_in(0x3FD, 1) & 0x40), "TEMT clear with THRE");
+            got_n += (size_t)stcp_take(got + got_n, 3000);
+            continue;
+        }
+        for (int f = 0; f < 16 && sent < 200000; f++) {   /* a FIFO's worth, as Linux's 8250 driver writes */
+            seed = seed * 1103515245u + 12345u;
+            bus_out(0x3F8, 1, (uint8_t)(seed >> 16));
+            sent++;
+        }
+    }
+    int k;
+    while ((k = stcp_take(got + got_n, 4096)) > 0) got_n += (size_t)k;
+    seed = 1;
+    int same = got_n == sent;
+    for (size_t i = 0; same && i < got_n; i++) { seed = seed * 1103515245u + 12345u; same = got[i] == (uint8_t)(seed >> 16); }
+    CHECK(same && !stcp.dropped && busy_seen > 10, "serial: %zu of %zu bytes in order, %u dropped, busy %zu times",
+          got_n, sent, stcp.dropped, busy_seen);
+
+    /* the transmitter-empty interrupt waits for room */
+    bus_out(0x3F9, 1, 0);                        /* IER: none */
+    bus_out(0x3FB, 1, 0x03);                     /* 8N1, DLAB off */
+    while (bus_in(0x3FD, 1) & 0x20) bus_out(0x3F8, 1, 'x');
+    com1.thr_ipending = 0;
+    bus_out(0x3F9, 1, 2);                        /* enable THRI while the line is busy */
+    CHECK(!com1.thr_ipending && com1.tx_held, "THR interrupt held while busy");
+    CHECK((bus_in(0x3FA, 1) & 0x0F) == 0x01, "IIR: nothing pending while busy");
+    while (stcp_take(got, 4096) > 0) { }
+    CHECK(com1.thr_ipending && !com1.tx_held && (bus_in(0x3FA, 1) & 0x0F) == 0x02, "THR interrupt once the client took it");
+
+    /* no client: never busy, keeps the newest 64 KB */
+    stcp_set_client(0);
+    for (uint32_t i = 0; i < 70000; i++) {
+        CHECK(i % 1000 || (bus_in(0x3FD, 1) & 0x60) == 0x60, "no client: never busy");
+        bus_out(0x3F8, 1, (uint8_t)i);
+    }
+    got_n = 0;
+    while ((k = stcp_take(got + got_n, 4096)) > 0) got_n += (size_t)k;
+    CHECK(got_n == STCP_BUF && got[0] == (uint8_t)(70000 - STCP_BUF) && got[got_n - 1] == (uint8_t)69999, "no client: newest kept");
+    /* receive: back-pressure through the UART's buffer */
+    int pushed = 0;
+    while (com1_push('r')) pushed++;
+    CHECK(pushed == (int)sizeof com1.rx && (bus_in(0x3FD, 1) & 1), "receive buffer fills");
+    for (int i = 0; i < pushed; i++) bus_in(0x3F8, 1);
+    CHECK(!(bus_in(0x3FD, 1) & 1) && com1_push('s'), "receive buffer drains");
+    com1_tx = com1_tx_stderr;
+    com1_tx_room = NULL;
+}
+
+int main(int argc, char **argv)
+{
+    stub_machine(1);   /* with the xHCI controller, so the tablet exists; g_usb switched per test */
+    g_usb = 0;
+    test_options();
+    test_auth();
+    test_lines();
+    test_text_screen(argc > 1 ? argv[1] : NULL);
+    test_keys();
+    test_mouse_ps2();
+    test_read();
+    test_machine_commands();
+    test_serial();
+    printf("%d checks, %d failed\n", checks, fails);
+    return fails ? 1 : 0;
+}

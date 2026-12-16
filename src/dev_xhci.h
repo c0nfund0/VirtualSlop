@@ -112,13 +112,8 @@ static int trb_type(const Trb *t) { return (t->ctrl >> 10) & 0x3F; }
  * (the first few thousand lines, unbuffered) */
 static int xhci_dbg(void)
 {
-    static int on = -1, left = 3000;   /* VSLOP_DEBUG=keys for long runs */
-    if (on < 0) {
-        const char *e = getenv("VSLOP_DEBUG");
-        on = e && strstr(e, "xhci");
-        if (on) setvbuf(stderr, NULL, _IONBF, 0);
-    }
-    return on && left > 0 && left--;
+    static int seen, on, left = 3000;   /* VSLOP_DEBUG=keys for long runs */
+    return debug_on("xhci", &seen, &on) && left > 0 && left--;
 }
 
 /* ---- interrupts and events */
@@ -238,9 +233,8 @@ static void xhci_port_init(int p)
  * in seconds). For "the keyboard stopped working" cases. */
 static int keys_dbg(void)
 {
-    static int on = -1;
-    if (on < 0) { const char *e = getenv("VSLOP_DEBUG"); on = e && strstr(e, "keys"); }
-    return on;
+    static int seen, on;
+    return debug_on("keys", &seen, &on);
 }
 static int ep_state(int slot, int dci);
 /* Where a USB device stands: port link state and its endpoints' states. */

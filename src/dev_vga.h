@@ -320,8 +320,8 @@ MAYBE_UNUSED static void vga_fb_render(uint32_t *out, int w, int h)
     }
 }
 
-/* ---- screenshots (-screenshot FILE): the framebuffer, or mode 13h; .png or
- * .ppm by the file name. Text mode has no font here: nothing is written. */
+/* ---- screenshots (-screenshot FILE, the control port's "screen"): the
+ * framebuffer, or mode 13h; PNG or PPM. Text mode has no font here. */
 static uint32_t png_crc(uint32_t c, const uint8_t *p, size_t n)
 {
     static uint32_t t[256];
@@ -334,84 +334,114 @@ static uint32_t png_crc(uint32_t c, const uint8_t *p, size_t n)
     while (n--) c = t[(c ^ *p++) & 0xFF] ^ (c >> 8);
     return ~c;
 }
-static void png_chunk(FILE *f, const char *type, const uint8_t *d, uint32_t n)
+static uint8_t *be32_put(uint8_t *o, uint32_t v)
 {
-    uint8_t b[4] = { (uint8_t)(n >> 24), (uint8_t)(n >> 16), (uint8_t)(n >> 8), (uint8_t)n };
-    fwrite(b, 1, 4, f);
-    fwrite(type, 1, 4, f);
-    if (n) fwrite(d, 1, n, f);
-    uint32_t c = png_crc(png_crc(0, (const uint8_t *)type, 4), d, n);
-    uint8_t cb[4] = { (uint8_t)(c >> 24), (uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c };
-    fwrite(cb, 1, 4, f);
+    o[0] = (uint8_t)(v >> 24); o[1] = (uint8_t)(v >> 16); o[2] = (uint8_t)(v >> 8); o[3] = (uint8_t)v;
+    return o + 4;
 }
+static uint8_t *png_chunk(uint8_t *o, const char *type, const uint8_t *d, uint32_t n)
+{
+    o = be32_put(o, n);
+    memcpy(o, type, 4);
+    if (n) memcpy(o + 4, d, n);
+    uint32_t c = png_crc(png_crc(0, (const uint8_t *)type, 4), d, n);
+    return be32_put(o + 4 + n, c);
+}
+
+/* The picture on screen: w * h pixels, 0x00RRGGBB, malloc'd; NULL in text
+ * mode (or out of memory). */
+MAYBE_UNUSED static uint32_t *vga_capture(int *w, int *h)
+{
+    uint32_t *px;
+    if (vga_fb_mode(w, h)) {
+        px = (uint32_t *)malloc((size_t)*w * (size_t)*h * 4 + 4);
+        if (px) vga_fb_render(px, *w, *h);
+        return px;
+    }
+    if (vga_mode != 0x13) return NULL;
+    *w = 320; *h = 200;
+    px = (uint32_t *)malloc(320 * 200 * 4);
+    if (!px) return NULL;
+    const uint8_t *vm = gpa_fixed(0xA0000, 64000);
+    for (int i = 0; i < 64000; i++) {
+        const uint8_t *d = dac[vm[i]];
+        px[i] = (uint32_t)(d[0] << 2 | d[0] >> 4) << 16 | (uint32_t)(d[1] << 2 | d[1] >> 4) << 8 | (uint32_t)(d[2] << 2 | d[2] >> 4);
+    }
+    return px;
+}
+
+/* Pixels as a PNG file image (RGB, 8 bits, no filtering, zlib with stored
+ * blocks) or, ppm = 1, a binary PPM. Returns malloc'd bytes, *n their count;
+ * NULL if out of memory. */
+MAYBE_UNUSED static uint8_t *img_encode(const uint32_t *px, int w, int h, int ppm, size_t *n)
+{
+    size_t npx = (size_t)w * (size_t)h;
+    if (ppm) {
+        char hd[48];
+        int k = snprintf(hd, sizeof hd, "P6\n%d %d\n255\n", w, h);
+        uint8_t *b = (uint8_t *)malloc((size_t)k + 3 * npx), *o;
+        if (!b) return NULL;
+        memcpy(b, hd, (size_t)k);
+        o = b + k;
+        for (size_t i = 0; i < npx; i++) { *o++ = (uint8_t)(px[i] >> 16); *o++ = (uint8_t)(px[i] >> 8); *o++ = (uint8_t)px[i]; }
+        *n = (size_t)(o - b);
+        return b;
+    }
+    size_t row = 1 + 3 * (size_t)w, raw_n = row * (size_t)h;
+    size_t nblk = (raw_n + 65534) / 65535, z_n = 2 + raw_n + 5 * nblk + 4;
+    uint8_t *z = (uint8_t *)malloc(z_n), *raw = (uint8_t *)malloc(raw_n);
+    uint8_t *out = (uint8_t *)malloc(8 + 25 + 12 + z_n + 12);
+    if (!z || !raw || !out) { free(z); free(raw); free(out); return NULL; }
+    for (int y = 0; y < h; y++) {
+        uint8_t *o = raw + row * (size_t)y;
+        *o++ = 0;
+        for (int x = 0; x < w; x++) {
+            uint32_t c = px[(size_t)y * (size_t)w + (size_t)x];
+            *o++ = (uint8_t)(c >> 16); *o++ = (uint8_t)(c >> 8); *o++ = (uint8_t)c;
+        }
+    }
+    uint8_t *q = z;
+    *q++ = 0x78; *q++ = 0x01;
+    uint32_t a1 = 1, a2 = 0;
+    for (size_t i = 0; i < raw_n; i++) { a1 = (a1 + raw[i]) % 65521; a2 = (a2 + a1) % 65521; }
+    for (size_t at = 0; at < raw_n; ) {
+        size_t len = raw_n - at > 65535 ? 65535 : raw_n - at;
+        *q++ = at + len == raw_n ? 1 : 0;      /* last block? */
+        *q++ = (uint8_t)len; *q++ = (uint8_t)(len >> 8);
+        *q++ = (uint8_t)~len; *q++ = (uint8_t)(~len >> 8);
+        memcpy(q, raw + at, len); q += len; at += len;
+    }
+    q = be32_put(q, a2 << 16 | a1);
+    static const uint8_t sig[8] = { 0x89, 'P', 'N', 'G', 13, 10, 26, 10 };
+    uint8_t ihdr[13] = { 0, 0, 0, 0, 0, 0, 0, 0, 8, 2, 0, 0, 0 };
+    be32_put(ihdr, (uint32_t)w); be32_put(ihdr + 4, (uint32_t)h);
+    uint8_t *o = out;
+    memcpy(o, sig, 8); o += 8;
+    o = png_chunk(o, "IHDR", ihdr, 13);
+    o = png_chunk(o, "IDAT", z, (uint32_t)(q - z));
+    o = png_chunk(o, "IEND", NULL, 0);
+    free(z); free(raw);
+    *n = (size_t)(o - out);
+    return out;
+}
+
 /* Returns 1 if a picture was written. */
 MAYBE_UNUSED static int vga_screenshot(const char *path)
 {
     int w, h;
-    uint32_t *px;
-    if (vga_fb_mode(&w, &h)) {
-        px = (uint32_t *)malloc((size_t)w * (size_t)h * 4);
-        if (!px) return 0;
-        vga_fb_render(px, w, h);
-    } else if (vga_mode == 0x13) {
-        w = 320; h = 200;
-        px = (uint32_t *)malloc(320 * 200 * 4);
-        if (!px) return 0;
-        const uint8_t *vm = gpa_fixed(0xA0000, 64000);
-        for (int i = 0; i < 64000; i++) {
-            const uint8_t *d = dac[vm[i]];
-            px[i] = (uint32_t)(d[0] << 2 | d[0] >> 4) << 16 | (uint32_t)(d[1] << 2 | d[1] >> 4) << 8 | (uint32_t)(d[2] << 2 | d[2] >> 4);
-        }
-    } else {
+    uint32_t *px = vga_capture(&w, &h);
+    if (!px) {
         fprintf(stderr, "vslop: no screenshot: the guest is in text mode\n");
         return 0;
     }
-    FILE *f = fopen(path, "wb");
-    if (!f) { free(px); fprintf(stderr, "vslop: cannot write %s\n", path); return 0; }
-    size_t n = strlen(path);
-    if (n >= 4 && !strcmp(path + n - 4, ".png")) {
-        /* RGB, 8 bits, no filtering, zlib with stored (uncompressed) blocks */
-        size_t row = 1 + 3 * (size_t)w, raw_n = row * (size_t)h;
-        size_t nblk = (raw_n + 65534) / 65535, z_n = 2 + raw_n + 5 * nblk + 4;
-        uint8_t *z = (uint8_t *)malloc(z_n), *raw = (uint8_t *)malloc(raw_n);
-        if (!z || !raw) { free(z); free(raw); free(px); fclose(f); return 0; }
-        for (int y = 0; y < h; y++) {
-            uint8_t *o = raw + row * (size_t)y;
-            *o++ = 0;
-            for (int x = 0; x < w; x++) {
-                uint32_t c = px[(size_t)y * (size_t)w + (size_t)x];
-                *o++ = (uint8_t)(c >> 16); *o++ = (uint8_t)(c >> 8); *o++ = (uint8_t)c;
-            }
-        }
-        uint8_t *q = z;
-        *q++ = 0x78; *q++ = 0x01;
-        uint32_t a1 = 1, a2 = 0;
-        for (size_t i = 0; i < raw_n; i++) { a1 = (a1 + raw[i]) % 65521; a2 = (a2 + a1) % 65521; }
-        for (size_t at = 0; at < raw_n; ) {
-            size_t len = raw_n - at > 65535 ? 65535 : raw_n - at;
-            *q++ = at + len == raw_n ? 1 : 0;      /* last block? */
-            *q++ = (uint8_t)len; *q++ = (uint8_t)(len >> 8);
-            *q++ = (uint8_t)~len; *q++ = (uint8_t)(~len >> 8);
-            memcpy(q, raw + at, len); q += len; at += len;
-        }
-        uint32_t ad = a2 << 16 | a1;
-        *q++ = (uint8_t)(ad >> 24); *q++ = (uint8_t)(ad >> 16); *q++ = (uint8_t)(ad >> 8); *q++ = (uint8_t)ad;
-        static const uint8_t sig[8] = { 0x89, 'P', 'N', 'G', 13, 10, 26, 10 };
-        uint8_t ihdr[13] = { (uint8_t)(w >> 24), (uint8_t)(w >> 16), (uint8_t)(w >> 8), (uint8_t)w,
-                             (uint8_t)(h >> 24), (uint8_t)(h >> 16), (uint8_t)(h >> 8), (uint8_t)h, 8, 2, 0, 0, 0 };
-        fwrite(sig, 1, 8, f);
-        png_chunk(f, "IHDR", ihdr, 13);
-        png_chunk(f, "IDAT", z, (uint32_t)(q - z));
-        png_chunk(f, "IEND", NULL, 0);
-        free(z); free(raw);
-    } else {
-        fprintf(f, "P6\n%d %d\n255\n", w, h);
-        for (size_t i = 0; i < (size_t)w * (size_t)h; i++) {
-            uint8_t b[3] = { (uint8_t)(px[i] >> 16), (uint8_t)(px[i] >> 8), (uint8_t)px[i] };
-            fwrite(b, 1, 3, f);
-        }
-    }
-    fclose(f);
+    size_t pl = strlen(path), n = 0;
+    uint8_t *img = img_encode(px, w, h, !(pl >= 4 && !strcmp(path + pl - 4, ".png")), &n);
     free(px);
-    return 1;
+    if (!img) return 0;
+    FILE *f = fopen(path, "wb");
+    int ok = f && fwrite(img, 1, n, f) == n;
+    if (f && fclose(f)) ok = 0;
+    free(img);
+    if (!ok) fprintf(stderr, "vslop: cannot write %s\n", path);
+    return ok;
 }

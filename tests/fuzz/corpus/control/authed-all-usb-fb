@@ -1,0 +1,21 @@
+;help
+text
+screen
+screen ppm
+keys ab\r\x41\e
+key shift down
+key f10
+key shift up
+mouse 10 20 1 -1
+reset
+pause
+stat
+regs
+resume
+read b8000 64
+read 0x1000 0x10
+debug stat,keys
+debug
+debug off
+gdb
+quit
