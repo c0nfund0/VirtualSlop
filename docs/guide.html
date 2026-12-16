@@ -92,6 +92,15 @@
     </table></div>
     <p>With <code>-usb</code> the guest gets a USB tablet and keyboard: the pointer follows the host's with no
       capture once the guest has its USB driver.</p>
+    <p>Text mode is drawn with vslop's own 8x16 VGA font, so it looks the same on Windows, on Linux and in
+      screenshots. <code>-gditext</code> draws it with Windows' Consolas font instead, the way earlier versions
+      did; <strong>untested</strong>: the built-in font in the Windows window has not run on WHP yet, so if it
+      looks wrong, <code>-gditext</code> is the fallback (and please report it).</p>
+    <p><strong>Linux (untested with a guest):</strong> a build with SDL2 opens the same window, with the same
+      keys and mouse handling, when there is a desktop and no scripted run (<code>-keys</code>,
+      <code>-expect</code>...); <code>-display term</code> draws the text screen in the terminal instead, and
+      <code>-display sdl</code> asks for the window. With <code>-bios</code> the terminal stays the serial console
+      next to the window.</p>
 
     <h2 id="linux">Linux from an ISO</h2>
     <p>Tested with the Ubuntu 24.04 desktop live ISO:</p>

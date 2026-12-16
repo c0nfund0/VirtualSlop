@@ -48,6 +48,7 @@ static struct {
     int mmio;                  /* bus handle of BAR2 */
     uint16_t idx, reg[DISPI_NREGS];
     uint8_t seq_idx, seq[8], gr_idx, gr[16], ar_idx, ar_data, ar[32], misc;
+    uint8_t ar_set;            /* the guest wrote: bit 0 an attribute palette register, bit 1 mode control (10h) */
     uint8_t dac_w, dac_r, dac_c, pel_mask;
 } vga;
 
@@ -150,7 +151,12 @@ static void vga_port_out(uint16_t port, uint8_t v)
 {
     switch (port) {
     case 0x3C0:   /* index and data alternate */
-        if (!vga.ar_data) vga.ar_idx = v; else vga.ar[vga.ar_idx & 0x1F] = v;
+        if (!vga.ar_data) vga.ar_idx = v;
+        else {
+            vga.ar[vga.ar_idx & 0x1F] = v;
+            if ((vga.ar_idx & 0x1F) < 16) vga.ar_set |= 1;
+            else if ((vga.ar_idx & 0x1F) == 0x10) vga.ar_set |= 2;
+        }
         vga.ar_data ^= 1;
         return;
     case 0x3C2: vga.misc = v; return;
@@ -258,7 +264,7 @@ static void vga_pci_add(void)
     vga.reg[DISPI_ID] = 0xB0C5;
     vga.reg[DISPI_XRES] = 640; vga.reg[DISPI_YRES] = 480; vga.reg[DISPI_BPP] = 32;
     vga.idx = 0;
-    vga.seq_idx = vga.gr_idx = vga.ar_idx = vga.ar_data = 0;
+    vga.seq_idx = vga.gr_idx = vga.ar_idx = vga.ar_data = vga.ar_set = 0;
     vga.dac_w = vga.dac_r = vga.dac_c = 0;
     vga.pel_mask = 0xFF;
     vga.misc = 0x67;
@@ -321,7 +327,7 @@ MAYBE_UNUSED static void vga_fb_render(uint32_t *out, int w, int h)
 }
 
 /* ---- screenshots (-screenshot FILE, the control port's "screen"): the
- * framebuffer, or mode 13h; PNG or PPM. Text mode has no font here. */
+ * the encoder; dev_display.h draws the picture. */
 static uint32_t png_crc(uint32_t c, const uint8_t *p, size_t n)
 {
     static uint32_t t[256];
@@ -346,28 +352,6 @@ static uint8_t *png_chunk(uint8_t *o, const char *type, const uint8_t *d, uint32
     if (n) memcpy(o + 4, d, n);
     uint32_t c = png_crc(png_crc(0, (const uint8_t *)type, 4), d, n);
     return be32_put(o + 4 + n, c);
-}
-
-/* The picture on screen: w * h pixels, 0x00RRGGBB, malloc'd; NULL in text
- * mode (or out of memory). */
-MAYBE_UNUSED static uint32_t *vga_capture(int *w, int *h)
-{
-    uint32_t *px;
-    if (vga_fb_mode(w, h)) {
-        px = (uint32_t *)malloc((size_t)*w * (size_t)*h * 4 + 4);
-        if (px) vga_fb_render(px, *w, *h);
-        return px;
-    }
-    if (vga_mode != 0x13) return NULL;
-    *w = 320; *h = 200;
-    px = (uint32_t *)malloc(320 * 200 * 4);
-    if (!px) return NULL;
-    const uint8_t *vm = gpa_fixed(0xA0000, 64000);
-    for (int i = 0; i < 64000; i++) {
-        const uint8_t *d = dac[vm[i]];
-        px[i] = (uint32_t)(d[0] << 2 | d[0] >> 4) << 16 | (uint32_t)(d[1] << 2 | d[1] >> 4) << 8 | (uint32_t)(d[2] << 2 | d[2] >> 4);
-    }
-    return px;
 }
 
 /* Pixels as a PNG file image (RGB, 8 bits, no filtering, zlib with stored
@@ -423,25 +407,4 @@ MAYBE_UNUSED static uint8_t *img_encode(const uint32_t *px, int w, int h, int pp
     free(z); free(raw);
     *n = (size_t)(o - out);
     return out;
-}
-
-/* Returns 1 if a picture was written. */
-MAYBE_UNUSED static int vga_screenshot(const char *path)
-{
-    int w, h;
-    uint32_t *px = vga_capture(&w, &h);
-    if (!px) {
-        fprintf(stderr, "vslop: no screenshot: the guest is in text mode\n");
-        return 0;
-    }
-    size_t pl = strlen(path), n = 0;
-    uint8_t *img = img_encode(px, w, h, !(pl >= 4 && !strcmp(path + pl - 4, ".png")), &n);
-    free(px);
-    if (!img) return 0;
-    FILE *f = fopen(path, "wb");
-    int ok = f && fwrite(img, 1, n, f) == n;
-    if (f && fclose(f)) ok = 0;
-    free(img);
-    if (!ok) fprintf(stderr, "vslop: cannot write %s\n", path);
-    return ok;
 }

@@ -1466,6 +1466,7 @@ static DWORD WINAPI timer_thread(LPVOID unused)
 #define WIN_H  (25 * CELL_H)
 static wchar_t cp437w[256];
 static int mouse_cap, cap_cx, cap_cy;
+static int g_gditext;   /* -gditext: text and mode 13h drawn by GDI with a host font (the old way) */
 
 static void cp_init(void)
 {
@@ -1502,19 +1503,22 @@ static void win_fit(HWND h)
     }
     SetWindowPos(h, NULL, 0, 0, w + fw, ht + fh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
+/* Every mode is drawn by dev_display.h, as on Linux and in screenshots, and
+ * stretched to the window; with -gditext only the framebuffer is (text and
+ * mode 13h then go to render()'s GDI code below). */
 static int render_fb(HDC dc)
 {
     static uint32_t *pix;
     static size_t pix_n;
     int w, h;
-    if (!vga_fb_mode(&w, &h)) return 0;
+    if (display_size(&w, &h) != DISPLAY_FB && g_gditext) return 0;
     if ((size_t)w * (size_t)h > pix_n) {
         free(pix);
         pix_n = (size_t)w * (size_t)h;
         pix = (uint32_t *)malloc(pix_n * 4);
         if (!pix) { pix_n = 0; return 0; }
     }
-    vga_fb_render(pix, w, h);
+    display_render(pix, w, h, GetTickCount() | 1);
     RECT rc;
     GetClientRect(g_hwnd, &rc);
     BITMAPINFO bi;
@@ -1522,7 +1526,7 @@ static int render_fb(HDC dc)
     bi.bmiHeader.biSize = sizeof bi.bmiHeader;
     bi.bmiHeader.biWidth = w; bi.bmiHeader.biHeight = -h;   /* top-down */
     bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
-    SetStretchBltMode(dc, (rc.right == w && rc.bottom == h) ? COLORONCOLOR : HALFTONE);
+    SetStretchBltMode(dc, (rc.right >= w && rc.bottom >= h) ? COLORONCOLOR : HALFTONE);   /* smooth only when shrinking */
     SetBrushOrgEx(dc, 0, 0, NULL);
     StretchDIBits(dc, 0, 0, rc.right, rc.bottom, 0, 0, w, h, pix, &bi, DIB_RGB_COLORS, SRCCOPY);
     return 1;
@@ -1785,6 +1789,8 @@ static void usage(void)
          "           127.0.0.1 unless ADDR given; a random token is printed if none is given.\n"
          "           Full control of this machine: see README.md\n"
          "  -serial tcp:[ADDR:]PORT  COM1 on a TCP port (one client) instead of this console\n"
+         "  -gditext text mode (and mode 13h) drawn by Windows with the Consolas font, the\n"
+         "           old way, instead of vslop's built-in VGA font (the same on every platform)\n"
          "  F11 = reset, F12 = release mouse, click window = capture mouse");
 }
 
@@ -1869,6 +1875,7 @@ int main(int argc, char **argv)
             if (!strcmp(m, "user")) g_net = 1; else if (!strcmp(m, "none")) g_net = 0; else die("-net: user or none");
         }
         else if (!strcmp(argv[i], "-usb")) g_usb = 1;
+        else if (!strcmp(argv[i], "-gditext")) g_gditext = 1;
         else if (!strcmp(argv[i], "-tpm") && i + 1 < argc) g_tpm_path = argv[++i];
         else if (!strcmp(argv[i], "-control") && i + 1 < argc) {
             char err[200];

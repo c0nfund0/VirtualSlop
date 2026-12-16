@@ -1131,6 +1131,7 @@ static void get_cur(int *row, int *col) { *col = rd8(0x450); *row = rd8(0x451); 
  * and read back. The displays draw through disp_cell()/disp_cursor(). */
 static uint8_t crtc_idx, crtc[0x19];
 static int crtc_cursor_set;            /* the guest moved the cursor itself, not through INT 10h */
+static int crtc_shape_set;             /* ... or set its shape (0Ah/0Bh) */
 static uint32_t crtc_in(void *ctx, uint16_t port, int sz)
 {
     (void)ctx; (void)sz;
@@ -1151,9 +1152,10 @@ static void crtc_out(void *ctx, uint16_t port, int sz, uint32_t v)
     if (port == 0x3D5 && crtc_idx < sizeof crtc) {
         crtc[crtc_idx] = (uint8_t)v;
         if (crtc_idx == 0x0E || crtc_idx == 0x0F) crtc_cursor_set = 1;
+        if (crtc_idx == 0x0A || crtc_idx == 0x0B) crtc_shape_set = 1;
     }
 }
-static void crtc_reset(void) { memset(crtc, 0, sizeof crtc); crtc_idx = 0; crtc_cursor_set = 0; }
+static void crtc_reset(void) { memset(crtc, 0, sizeof crtc); crtc_idx = 0; crtc_cursor_set = crtc_shape_set = 0; }
 static void crtc_register(void)
 {
     crtc_reset();
@@ -1585,6 +1587,7 @@ static void int13(Regs *r)
 #include "dev_acpi.h"
 #include "dev_fwcfg.h"
 #include "dev_vga.h"
+#include "dev_display.h"
 #include "dev_e1000e.h"
 #include "net_user.h"
 #include "usb_hid.h"

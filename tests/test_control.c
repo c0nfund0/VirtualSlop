@@ -181,8 +181,12 @@ static void test_text_screen(const char *png_path)
     CHECK(b && starts(b, "Hello, control\n.\n"), "text: %s", r);
     r = cmd("text x");
     CHECK(starts(r, "ERR"), "text with argument");
-    r = cmd("screen");
-    CHECK(starts(r, "ERR the guest is in text mode"), "screen in text mode: %s", r);
+    r = cmd("screen");   /* text mode: drawn with the built-in font, 720x400 */
+    b = data_body(r, &n);
+    CHECK(b && strstr(r, "png 720x400") && n > 8 && !memcmp(b, "\x89PNG\r\n\x1a\n", 8), "screen in text mode: %.40s", r);
+    r = cmd("screen ppm");
+    b = data_body(r, &n);
+    CHECK(b && starts(b, "P6\n720 400\n255\n") && n == 15 + 720 * 400 * 3, "screen ppm in text mode");
     /* a 64x48, 32-bit framebuffer mode through the DISPI ports */
     bus_out(0x1CE, 2, 1); bus_out(0x1CF, 2, 64);
     bus_out(0x1CE, 2, 2); bus_out(0x1CF, 2, 48);

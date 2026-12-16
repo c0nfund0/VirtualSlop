@@ -448,7 +448,7 @@ static void ctl_data(CtlConn *c, CtlOut *o, const char *what)
 static const char CTL_HELP[] =
     "commands (one reply each: OK ..., ERR ..., or DATA n followed by n bytes):\n"
     "  help                   this list\n"
-    "  screen [ppm]           the display as a PNG (or PPM) image; not in text mode\n"
+    "  screen [ppm]           the display as a PNG (or PPM) image (text mode: 720x400)\n"
     "  text                   the 80x25 text screen as text; not in graphics modes\n"
     "  keys STRING            type STRING (US layout); escapes \\r \\n \\t \\e \\\\ \\xHH\n"
     "  key NAME [down|up|press]  one key by name: a-z 0-9 f1-f12 esc enter tab space backspace\n"
@@ -497,7 +497,7 @@ static void ctl_cmd_screen(CtlConn *c, int ppm)
     LOCK();
     uint32_t *px = vga_capture(&w, &h);
     UNLOCK();
-    if (!px) { ctl_reply(c, "ERR the guest is in text mode: use text"); return; }
+    if (!px) { ctl_reply(c, "ERR out of memory"); return; }
     CtlOut o = { 0 };
     o.p = img_encode(px, w, h, ppm, &o.n);
     free(px);
