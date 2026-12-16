@@ -429,7 +429,12 @@ static void *ap_main(void *arg)
             die("KVM_RUN (CPU %d): %s", (int)(a - aps), strerror(errno));
         }
         if (k->exit_reason == KVM_EXIT_INTR || k->exit_reason == KVM_EXIT_IRQ_WINDOW_OPEN) continue;
-        if (k->exit_reason == KVM_EXIT_SHUTDOWN) die("Guest triple fault on CPU %d", (int)(a - aps));
+        /* SECURITY.md SEC-009: a triple fault resets a real PC; exiting the
+         * whole process over it is a guest-triggerable denial of service.
+         * CPU 0's loop already resets on g_reset; this thread just needs to
+         * stop touching its own (about to be destroyed) vCPU, same as it
+         * already does for a->stop/g_quit. */
+        if (k->exit_reason == KVM_EXIT_SHUTDOWN) { ATOM_XCHG(&g_reset, 1); break; }
         if (!ap_lock(a)) break;
         switch (k->exit_reason) {
         case KVM_EXIT_IO: {
@@ -1250,7 +1255,11 @@ int main(int argc, char **argv)
             if (k->mmio.is_write) { memcpy(&v, k->mmio.data, (size_t)n); mmio_write(k->mmio.phys_addr, n, v); }
             else { v = mmio_read(k->mmio.phys_addr, n); memcpy(k->mmio.data, &v, (size_t)n); }
             break; }
-        case KVM_EXIT_SHUTDOWN: die("Guest triple fault"); break;
+        /* SECURITY.md SEC-009: reset instead of exiting the process - a
+         * triple fault resets a real PC, and g_reset is already checked at
+         * the top of this same loop (line above), so this is a same-thread,
+         * same-iteration reset request, not a new synchronization path. */
+        case KVM_EXIT_SHUTDOWN: ATOM_XCHG(&g_reset, 1); break;
         case KVM_EXIT_FAIL_ENTRY:
             die("KVM entry failed, hardware reason 0x%llX",
                 (unsigned long long)k->fail_entry.hardware_entry_failure_reason);

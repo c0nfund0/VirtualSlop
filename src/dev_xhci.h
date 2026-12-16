@@ -600,7 +600,11 @@ static void xhci_doorbell(int slot, uint32_t v)
     else {                                       /* OUT endpoints: nothing here has one */
         Trb t; uint64_t at;
         XhciRing *r = &x->ep[slot][dci];
-        while (ring_peek(r, &t, &at)) {
+        /* SECURITY.md SEC-004: a ring of one Normal TRB followed by a Link
+         * TRB back to it (no cycle-bit toggle) never gives ring_peek() a
+         * mismatch to stop on. Bounded like every other ring walk in this
+         * file (the command ring above is 256 per doorbell too). */
+        for (int n = 0; n < 256 && ring_peek(r, &t, &at); n++) {
             r->deq = at + 16;
             if (t.ctrl & (1u << 5)) xhci_xfer_event(at, CC_TX_ERROR, trb_len(&t), slot, dci, 0);
         }

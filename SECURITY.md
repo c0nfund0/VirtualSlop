@@ -2,9 +2,11 @@
 
 This file is the result of a security review of vslop's own code. It is a
 list of findings, not a disclosure policy. SEC-001, SEC-002 and SEC-003 were
-fixed on 2026-12-16, before this file was published (see each finding's
-**Status** line); the rest are **open**. Whether to fix them in C or to move to Rust
-is a later decision; the section "Patterns" collects what bears on it.
+fixed on 2026-12-16, before this file was published; SEC-004 and SEC-012
+were fixed on 2026-12-17, and SEC-009 partially (see each finding's
+**Status** line for what is and is not covered); the rest are **open**.
+Whether to fix them in C or to move to Rust is a later decision; the
+section "Patterns" collects what bears on it.
 
 ## Scope, threat model, method
 
@@ -64,18 +66,20 @@ clang 14 static analyser. No product code was changed; the review added only
 | SEC-001 | Critical | BIOS INT 13h (`vslop_core.h`) | Extended disk read/write: 64-bit buffer address wraps the RAM check; host memory read and write | review; confirmed by reproducer | fixed |
 | SEC-002 | Critical | fw_cfg DMA (`dev_fwcfg.h`) | DMA address wraps the RAM check; host memory write | review; confirmed by reproducer; also found by the fuzzer | fixed |
 | SEC-003 | Medium | IDE (`dev_ata.h`) | NULL dereference when an empty device is selected mid-command | review; confirmed; also found by the fuzzer | fixed |
-| SEC-004 | Medium | xHCI (`dev_xhci.h`) | Endless loop on an OUT endpoint ring that links to itself | review; confirmed by reproducer | open |
+| SEC-004 | Medium | xHCI (`dev_xhci.h`) | Endless loop on an OUT endpoint ring that links to itself | review; confirmed by reproducer | fixed |
 | SEC-005 | Medium | AHCI (`dev_ahci.h`) | PRD table fetched twice from guest memory, unbounded second pass: OOB read past guest RAM | review; confirmed by two-thread reproducer | open |
 | SEC-006 | Low | BIOS, fw_cfg, TPM, e1000e | Device lock held across long or guest-chosen waits | review | open |
 | SEC-007 | Low | IDE bus master (`dev_ata.h`) | Shift by 32+ bits (undefined behaviour) | review; fuzzer (UBSan) | open |
 | SEC-008 | Low | disk I/O (`vslop_core.h`) | `lba + cnt` range check can wrap | review | open |
-| SEC-009 | Low | platform layers | Guest-triggerable process exit (`die()`) | review | open |
+| SEC-009 | Low | platform layers | Guest-triggerable process exit (`die()`) | review | partially fixed (triple fault only; see finding) |
 | SEC-010 | Low | consoles | Guest output reaches the host terminal unfiltered | review | open |
 | SEC-011 | Medium | NAT (`net_user.h`) | Guest reaches the host's loopback-only services through 10.0.2.2 | review | open |
-| SEC-012 | Low | VDI parser (`disk_vdi.h`) | Header values drive huge allocations; 32-bit size wrap | review; fuzzer (out-of-memory) | open |
+| SEC-012 | Low | VDI parser (`disk_vdi.h`) | Header values drive huge allocations; 32-bit size wrap | review; fuzzer (out-of-memory) | fixed |
 | SEC-013 | Info | various | Hardening notes (emu_memory check, TPM state file writes, unchecked malloc, unlocked GUI reads) | review; gcc -fanalyzer | open |
 
-Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info.
+Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info. Fixed so far: SEC-001,
+SEC-002, SEC-003, SEC-004, SEC-012 (5 of 13); SEC-009 partially (the
+triple-fault sites only - see the finding for what is not covered).
 
 ## Findings
 
@@ -209,6 +213,20 @@ Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info.
 - **Evidence:** confirmed by running: `tests/fuzz/repro/xhci-out-ring-loop`
   -> "libFuzzer: timeout" with the stack in `ring_peek` <- `xhci_doorbell`
   `dev_xhci.h:603`.
+- **Status: fixed** (2026-12-17), the bound only - the loop is now
+  `for (int n = 0; n < 256 && ring_peek(r, &t, &at); n++)`, matching the
+  command ring's existing bound, which closes the DoS (the loop now always
+  terminates). The fix direction's second half - completing OUT TDs with an
+  error once instead of re-reading a stuck ring - is not done, so a
+  pathological ring still re-does up to 256 iterations of wasted work on
+  every subsequent doorbell ring rather than being resolved once; cheap, not
+  a hang, but worth the follow-up. Re-verified with a standalone harness
+  reproducing the exact pathological ring (a Normal TRB followed by a Link
+  TRB back to itself, no cycle-bit toggle): the old loop logic does not stop
+  within 100,000 iterations (the test's safety cap, to avoid actually
+  hanging), the fixed logic stops at exactly 256 -
+  `tests/fuzz/repro/xhci-out-ring-loop` itself was not re-run (no
+  clang/libFuzzer in this environment).
 - **Fix direction:** bound the loop like the others (e.g. 256 TRBs per
   doorbell), and complete OUT TDs with an error once instead of re-reading.
 
@@ -322,6 +340,26 @@ Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info.
 - **Impact:** the guest ends its own VM. For malware analysis: an easy way to
   stop the run and lose state.
 - **Evidence:** by reading only.
+- **Status: partially fixed** (2026-12-17) - the triple-fault sites only, not
+  the whole finding. `src/vslop_kvm.c:432` (an AP thread) and the CPU 0 loop's
+  `KVM_EXIT_SHUTDOWN` case, and the matching pair in `src/vslop.c`
+  (`WHvRunVpExitReasonUnrecoverableException`), now set `g_reset` instead of
+  calling `die()`: CPU 0's own loop already checks `g_reset` at the top of
+  the same loop (a same-thread, same-iteration request, nothing new to
+  synchronize), and an AP thread that hits its own triple fault just stops
+  touching its about-to-be-destroyed vCPU, the same way it already does for
+  `a->stop`/`g_quit` - reusing `ap_stop()`'s existing, already-proven
+  teardown path rather than inventing a second one. Not fixed: the "unknown
+  exit reason" and KVM internal-error `die()` calls (genuine emulator bugs,
+  not obviously something to silently reset past) and
+  `WHvRequestInterrupt`'s MSI-rejection case (Windows/WHP-specific; "log and
+  drop" needs deciding what WHP actually returns on rejection, not
+  guessable blind). Verified by compiling the full Linux core clean
+  (`-Wall -Wextra`); the Windows side could not be compiled at all in this
+  environment (no Windows SDK, no MinGW), and the actual dynamic behaviour -
+  does a real triple fault under multi-CPU KVM or WHP cleanly reset rather
+  than crash or hang - needs a running session to confirm, which this
+  sandbox cannot provide either.
 - **Fix direction:** reset the machine on triple fault (`g_reset`, already
   there for keyboard-controller resets); log and drop interrupts WHP refuses.
 
@@ -384,6 +422,23 @@ Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info.
 - **Evidence:** confirmed by running for the allocations (libFuzzer
   "out-of-memory (malloc(17112760324))" from `vdi_open`); the wrap by
   reading.
+- **Status: fixed** (2026-12-17), exactly as specified in "Fix direction".
+  `vdi_open()` now rejects `bsize > 64 MiB`, `extra > 1 MiB` or
+  `nblocks > 16 Mi` (generously above VirtualBox's real 1 MiB default and
+  far below where any downstream 32-bit arithmetic could wrap), and checks
+  that `off_map + nblocks*4` and `off_data + nalloc*(bsize+extra)` both fit
+  within the actual file size. `vdi_block_at()`'s own per-block stride is
+  also computed in 64 bits now, defense in depth on top of the caps rather
+  than relying on them never changing. Re-verified with a standalone
+  harness: the pathological `nblocks = 2^30` header from this finding's own
+  description (whose 32-bit `nblocks*4` wraps to 0) is now rejected before
+  reaching that line, a realistic 1 MiB-block/64 GB-disk header is still
+  accepted (no regression), a `bsize+extra` near 2^32 is rejected, and a
+  header claiming map/data areas past a small real file is rejected.
+  `tests/fuzz/fuzz_vdi.c` itself was not re-run (no clang/libFuzzer in this
+  environment); `tests/test_vdi.sh` needs `qemu-img`, also not available
+  here, so the fix was not exercised through the real end-to-end VDI test
+  either - only the standalone harness and a full-core compile.
 - **Fix direction:** reject headers whose map or block size exceed sane
   limits (VirtualBox uses 1 MB blocks), compute sizes in 64 bits, and check
   that the map and data areas lie inside the file.
