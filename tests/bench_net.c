@@ -560,6 +560,7 @@ int main(int argc, char **argv)
 {
     int up = 1, down = 1;
     uint64_t mb = 256;
+    debug_load();   /* VSLOP_DEBUG=net prints the counters once a second */
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-mb") && i + 1 < argc) mb = strtoull(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "-notso")) g_tso = 0;

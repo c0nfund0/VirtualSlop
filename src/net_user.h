@@ -492,6 +492,46 @@ static void nu_tcp_output(NuTcp *c)
     }
 }
 /* Read from the host socket into the tx ring, as far as there is room. */
+/* VSLOP_DEBUG=net: the NAT's side of the counters (nst is the card's) */
+static struct {
+    uint64_t seg, seg_b;                  /* TCP segments with data from the guest, their bytes */
+    uint64_t snd, snd_b, snd_full;        /* host send() calls, bytes taken, calls that took nothing */
+    uint64_t rcv, rcv_b;                  /* host recv() calls that returned data, bytes */
+    uint64_t polls;                       /* net_poll() passes that did socket work */
+} nus;
+static int net_dbg, net_seen;
+static void nu_stat_line(uint64_t now)
+{
+    static uint64_t last;
+    if (!debug_on("net", &net_seen, &net_dbg)) { last = now; return; }
+    if (now - last < 1000000000ULL) return;
+    double s = last ? (double)(now - last) / 1e9 : 1.0;
+    last = now;
+    uint32_t open = 0, ws = 0, gwmax = 0, held = 0;
+    NU_FOR_TCP(c) {
+        if (!c->used) continue;
+        open++;
+        if (c->ws_ok) ws++;
+        if (c->gwnd > gwmax) gwmax = c->gwnd;
+        if (c->rx.n) held++;
+    }
+#define PER(x) ((double)(x) / s)
+#define MBS(x) ((double)(x) / s / 1048576.0)
+    fprintf(stderr, "net: from guest %.0f pk/s %.1f MB/s (avg %llu B; TSO %.0f/s, %.0f whole) -> %.0f frames/s"
+            " | to guest %.0f/s %.1f MB/s, %.0f refused | exits rd %.0f wr %.0f/s, irqs %.0f/s, tx passes %.0f/s\n",
+            PER(nst.pk), MBS(nst.pk_b), (unsigned long long)(nst.pk ? nst.pk_b / nst.pk : 0), PER(nst.tso),
+            PER(nst.tso_whole), PER(nst.out), PER(nst.in), MBS(nst.in_b), PER(nst.in_refused), PER(nst.rd),
+            PER(nst.wr), PER(nst.irqs), PER(nst.batches));
+    fprintf(stderr, "     tcp segs from guest %.0f/s (avg %llu B) | host send %.0f/s %.1f MB/s, %.0f full"
+            " | recv %.0f/s %.1f MB/s | conns %u, scaled %u, waiting to send %u, guest window max %u\n",
+            PER(nus.seg), (unsigned long long)(nus.seg ? nus.seg_b / nus.seg : 0), PER(nus.snd), MBS(nus.snd_b),
+            PER(nus.snd_full), PER(nus.rcv), MBS(nus.rcv_b), open, ws, held, gwmax);
+#undef PER
+#undef MBS
+    memset(&nst, 0, sizeof nst);
+    memset(&nus, 0, sizeof nus);
+}
+
 static void nu_tcp_read_host(NuTcp *c)
 {
     while (c->state == NU_OPEN && !c->host_eof) {
@@ -502,6 +542,7 @@ static void nu_tcp_read_host(NuTcp *c)
         if (r == -1) break;                       /* nothing more for now */
         if (r == -2) { nu_tcp_abort(c); return; }
         if (r == 0) { c->host_eof = 1; break; }
+        nus.rcv++; nus.rcv_b += (uint32_t)r;
         c->tx.n += (uint32_t)r;
         c->t_active = host_ns();
     }
@@ -513,7 +554,8 @@ static void nu_tcp_write_host(NuTcp *c)
         uint32_t k = c->rx.cap - c->rx.head < c->rx.n ? c->rx.cap - c->rx.head : c->rx.n;
         int r = host_sock_send(c->s, c->rx.p + c->rx.head, (int)k);
         if (r < 0) { nu_tcp_abort(c); return; }
-        if (!r) break;
+        nus.snd++; nus.snd_b += (uint32_t)r;
+        if (!r) { nus.snd_full++; break; }
         nu_ring_drop(&c->rx, (uint32_t)r);
         c->t_active = host_ns();
     }
@@ -599,6 +641,7 @@ static void nu_tcp_in(uint32_t src, uint32_t dst, const uint8_t *t, uint32_t n)
     }
     if (c->syn_acked) c->gwnd = (uint32_t)nu_get16(t + 14) << (c->ws_ok ? c->gws : 0);
     /* the guest's data */
+    if (len) { nus.seg++; nus.seg_b += len; }
     if (len || (fl & TH_FIN)) {
         c->ack_due = 1;
         if (seq == c->rcv_nxt && !c->guest_fin) {
@@ -609,6 +652,8 @@ static void nu_tcp_in(uint32_t src, uint32_t dst, const uint8_t *t, uint32_t n)
             if (len >= NU_DIRECT && !c->rx.n) {
                 int r = host_sock_send(c->s, data, (int)len);
                 if (r < 0) { nu_tcp_abort(c); return; }
+                nus.snd++; nus.snd_b += (uint32_t)r;
+                if (!r) nus.snd_full++;
                 take = (uint32_t)r;
             }
             uint32_t more = len - take;
@@ -753,6 +798,7 @@ static void net_poll(void)
     if (!nu.ready) return;
     net_backend_flush();   /* frames that came in without a flush after them */
     uint64_t now = host_ns();
+    nu_stat_line(now);
     if (now - nu.t_poll < 500000ULL) return;
     nu.t_poll = now;
     if (e1k_rx_room(2)) {   /* echo replies from the outside */

@@ -95,13 +95,26 @@ static void net_backend_reset(void);
 
 #define E1KR(off) e1k.r[(off) >> 2]
 
+/* VSLOP_DEBUG=net: counters since the last line (net_user.h prints them
+ * once a second), to see where a guest's network speed goes. */
+static struct {
+    uint64_t rd, wr, irqs;                /* register reads / writes (each a VM exit), interrupts raised */
+    uint64_t pk, pk_b;                    /* packets the guest handed over (after gathering), their bytes */
+    uint64_t tso, tso_whole;              /* of those, TSO packets; given to the NAT whole */
+    uint64_t out, out_b;                  /* frames to the backend (segments count one each), bytes */
+    uint64_t in, in_b, in_refused;        /* frames into the guest, bytes; refused for want of buffers */
+    uint64_t batches;                     /* passes over the transmit ring with work in them */
+} nst;
+
 static int e1k_dma_ok(void) { return e1k.fn && (e1k.fn->cfg[0x04] & 4); }   /* bus mastering on */
 
 /* ---- interrupts */
 static void e1k_irq_update(void)
 {
     if (!e1k.fn) return;
-    pci_irq(e1k.fn, (E1KR(E1K_ICR) & E1KR(E1K_IMS) & ~E1K_ICR_ASSERTED) != 0);
+    int lv = (E1KR(E1K_ICR) & E1KR(E1K_IMS) & ~E1K_ICR_ASSERTED) != 0;
+    if (lv && !e1k.fn->irq_level) nst.irqs++;
+    pci_irq(e1k.fn, lv);
 }
 static void e1k_cause(uint32_t c) { E1KR(E1K_ICR) |= c; e1k_irq_update(); }
 static uint32_t e1k_icr_read(void)
@@ -243,7 +256,7 @@ static int e1k_receive(const uint8_t *frame, uint32_t len)
         src = e1k.rxb; len += 4;
     }
     uint32_t bs = e1k_rx_bufsize(), need = (len + bs - 1) / bs;
-    if (e1k_rx_free() < need) { e1k_cause(E1K_ICR_RXO); return 0; }
+    if (e1k_rx_free() < need) { nst.in_refused++; e1k_cause(E1K_ICR_RXO); return 0; }
     uint32_t n = e1k_ring_n(E1K_RDLEN), h = E1KR(E1K_RDH);
     uint64_t base = (uint64_t)E1KR(E1K_RDBAH) << 32 | (E1KR(E1K_RDBAL) & ~0xFu);
     int ext = (E1KR(E1K_RFCTL) & 0x8000u) != 0;
@@ -271,6 +284,7 @@ static int e1k_receive(const uint8_t *frame, uint32_t len)
         E1KR(E1K_RDH) = h;
     }
     e1k.rx_frames++;
+    nst.in++; nst.in_b += len;
     uint32_t cause = E1K_ICR_RXT0, thr = n >> (1 + ((E1KR(E1K_RCTL) >> 8) & 3));
     if (e1k_rx_free() <= thr) cause |= E1K_ICR_RXDMT0;
     e1k_cause(cause);
@@ -323,6 +337,7 @@ static void e1k_send(uint8_t *p, uint32_t len)
         p = q; len += 4;
     }
     e1k.tx_frames++;
+    nst.out++; nst.out_b += len;
     net_backend_tx(p, len);
 }
 /* A whole packet has been gathered: segment it and/or insert checksums. */
@@ -331,6 +346,8 @@ static void e1k_tx_packet(void)
     uint8_t *p = e1k.txp;
     uint32_t len = e1k.txp_n;
     int ixsm = e1k.tx_popts & 1, txsm = (e1k.tx_popts & 2) != 0;
+    nst.pk++; nst.pk_b += len;
+    if (e1k.tx_tse) nst.tso++;
     if (e1k.tx_legacy_ic) {
         e1k_csum_insert(p, len, e1k.tx_css, e1k.tx_cso, 0, 0);
         e1k_send(p, len);
@@ -354,6 +371,7 @@ static void e1k_tx_packet(void)
     if (is_ip4 && is_tcp && ipcss == 14 && len - ipcss <= 65535 && !e1k.tx_vle && net_backend_whole_tso()) {
         p[ipcss + 2] = (uint8_t)((len - ipcss) >> 8); p[ipcss + 3] = (uint8_t)(len - ipcss);
         e1k.tx_frames++;
+        nst.tso_whole++; nst.out++; nst.out_b += len;
         net_backend_tx(p, len);
         return;
     }
@@ -451,6 +469,7 @@ static void e1k_tx_run(void)
         if (cmd & 0x08) { dg[12] |= 1; cause |= E1K_ICR_TXDW; }   /* report status: descriptor done */
         E1KR(E1K_TDH) = (h + 1) % n;
     }
+    nst.batches++;
     net_backend_flush();   /* the batch is over: one host send and one ACK per connection */
     if (E1KR(E1K_TDH) == E1KR(E1K_TDT)) cause |= E1K_ICR_TXQE;
     if (cause) e1k_cause(cause);
@@ -509,6 +528,7 @@ static void e1k_reg_write(uint32_t off, uint32_t v)
 static uint64_t e1k_mmio_rd(void *ctx, uint64_t a, int sz)
 {
     (void)ctx;
+    nst.rd++;
     uint32_t off = (uint32_t)(a - pci_bar_addr(e1k.fn, 0));
     if (sz == 8) return e1k_reg_read(off) | (uint64_t)e1k_reg_read(off + 4) << 32;
     uint32_t v = e1k_reg_read(off & ~3u) >> (8 * (off & 3));
@@ -517,6 +537,7 @@ static uint64_t e1k_mmio_rd(void *ctx, uint64_t a, int sz)
 static void e1k_mmio_wr(void *ctx, uint64_t a, int sz, uint64_t v)
 {
     (void)ctx;
+    nst.wr++;
     uint32_t off = (uint32_t)(a - pci_bar_addr(e1k.fn, 0));
     if (sz == 8) { e1k_reg_write(off, (uint32_t)v); e1k_reg_write(off + 4, (uint32_t)(v >> 32)); return; }
     if (sz < 4) {   /* partial: merge into the stored value */
