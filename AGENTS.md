@@ -227,6 +227,17 @@ Device status in one line each (Linux/KVM):
   way: `gdb_exit()` checks RIP and RIP-1), whether re-injecting the guest's
   own #BP/#DB through the pending-event register behaves, and TF leaking
   into a stepped PUSHF on WHP.
+- Nested virtualization (`-nested`, 2026-12-17): WHP's
+  `WHvPartitionPropertyCodeNestedVirtualization` before setup (refused
+  clearly with the HRESULT; needs the APIC), CPUID VMX/SVM only with the
+  option on both hosts (`src/cpu_nested.h`; on KVM the host's
+  `kvm_intel`/`kvm_amd` needs `nested=1`), a note if a VMX/SVM MSR reaches
+  `msr_exit()`. Research and sources in docs/WHP_VERIFY.md item 8 (AMD
+  needs Windows 11 / Server 2022+; the owner's Ryzen 7800X3D on Windows 11
+  qualifies). Unit test `tests/test_nested.sh`; in-guest check
+  `tools/nested_check.sh`. **Never run on WHP or KVM** (no `/dev/kvm` here
+  when written). Without `-nested`, KVM guests no longer see the host's
+  VMX/SVM (before, they did when the host had nested=1).
 - Not written: SMBIOS (Windows setup logs "Failed to compute installed
   memory" without it), HD Audio, Secure Boot, TPM physical presence (PPI).
 
@@ -290,6 +301,9 @@ partitions a vslop disk now, formatting and booting from it not yet tried.
   `control.h`; platform contract (`gdb_plat_get/set/debug/caps`) at its
   top. `tests/test_gdb.sh` (+ `test_gdb.c`, `test_gdb_net.c`) tests it,
   `tests/fuzz/fuzz_gdb.c` fuzzes it
+- `src/cpu_nested.h` - `-nested`: CPUID VMX/SVM filter and VMX/SVM MSR
+  names, shared by both platform files; `tests/test_nested.sh` (+ `.c`);
+  `tools/nested_check.sh` runs inside a guest
 - `tools/vslop_ctl.py` - the control port's client (Python 3, standard
   library only); `screen FILE.png` saves the display; `gdb-proxy PORT` /
   `gdb-stdio` connect stock gdb to the GDB stub

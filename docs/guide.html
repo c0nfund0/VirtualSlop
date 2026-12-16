@@ -37,6 +37,7 @@
       <li><a href="#linux">Linux from an ISO</a></li>
       <li><a href="#win11">Windows 11</a></li>
       <li><a href="#vdi">A VirtualBox disk</a></li>
+      <li><a href="#nested">Nested virtualization</a></li>
       <li><a href="#kernel">A Linux kernel directly</a></li>
       <li><a href="#trouble">When something goes wrong</a></li>
       <li><a href="#control">Remote control</a></li>
@@ -125,6 +126,18 @@
       VirtualBox first and keep a copy. Snapshots (differencing images) are not supported. Tested with a Linux
       guest's disk:</p>
     <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -smp 2 -usb -net user -hda "C:\Users\me\VirtualBox VMs\Ubuntu\Ubuntu.vdi"</code></pre>
+
+    <h2 id="nested">Nested virtualization <span class="sub">experimental, untested</span></h2>
+    <p><code>-nested</code> gives the guest the processor's virtualization extensions (VT-x or AMD-V), so it can
+      run a hypervisor of its own: KVM in a Linux guest, later Hyper-V or WSL2 in a Windows guest. Windows must
+      offer it: Intel on Windows 10 or later, AMD on Windows 11 or Server 2022 or later. It needs the APIC (no
+      <code>-noapic</code>). Without <code>-nested</code> the guest sees no VT-x or AMD-V.</p>
+    <pre><code>.\vslop.exe -bios OVMF.fd -m 8192 -smp 4 -usb -net user -nested -hda "C:\Users\me\VirtualBox VMs\Ubuntu\Ubuntu.vdi"</code></pre>
+    <p>vslop's console says whether the guest got it (<code>vslop: nested: CPUID ... on</code>). Inside a Linux
+      guest, <code>sudo sh nested_check.sh ./vslop</code> (from <code>tools/</code>, with a Linux build of vslop
+      and <code>bootdemo.img</code> beside it) checks the CPU flags, loads KVM, and boots a small guest inside the
+      guest. On a Linux host, the host's <code>kvm_intel</code> or <code>kvm_amd</code> needs
+      <code>nested=1</code>.</p>
 
     <h2 id="kernel">A Linux kernel directly</h2>
     <pre><code>.\vslop.exe -kernel bzImage -initrd initrd.gz -append "console=ttyS0"</code></pre>
