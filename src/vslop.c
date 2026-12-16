@@ -1416,12 +1416,14 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (m == WM_KEYDOWN && !(l & (1 << 30))) paste_start(h);   /* not on auto-repeat */
         return 0;
     }
-    if (keys_dbg() && (m == WM_KEYDOWN || m == WM_SYSKEYDOWN)) {
+    if (keys_dbg() && (m == WM_KEYDOWN || m == WM_SYSKEYDOWN || m == WM_KEYUP || m == WM_SYSKEYUP)) {
         char st[256] = "";
         int usb = g_usb && usb_kbd_active();
         if (g_usb) xhci_dev_state(&usb_kbd.u, st, sizeof st);
-        fprintf(stderr, "keys: vk %02X scan %02X%s -> %s | %s\n", (unsigned)w, (unsigned)((l >> 16) & 0xFF),
-                (l >> 24) & 1 ? " E0" : "", usb ? "USB keyboard" : "PS/2", st);
+        const uint8_t *c = usb_kbd.cur;   /* keys the USB keyboard reports held: modifiers, then up to six */
+        fprintf(stderr, "keys: %s vk %02X scan %02X%s -> %s | held %02X: %02X %02X %02X %02X %02X %02X | %s\n",
+                m == WM_KEYDOWN || m == WM_SYSKEYDOWN ? "down" : "up  ", (unsigned)w, (unsigned)((l >> 16) & 0xFF), (l >> 24) & 1 ? " E0" : "", usb ? "USB keyboard" : "PS/2",
+                c[0], c[2], c[3], c[4], c[5], c[6], c[7], st);
     }
     /* -usb: keys go to the USB keyboard while the guest reads it, as make and
      * break scan codes (F11 and F12 stay the window's own) */
@@ -1489,6 +1491,11 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0; }
     case WM_KEYUP: case WM_SYSKEYUP:
         if (w == VK_F11 || w == VK_F12) return 0;
+        /* a key that went down to the USB keyboard comes up there too, or it
+         * would stay held in its report (six such keys and no key gets in);
+         * the guest's USB driver may stop reading for a moment between the
+         * two, which sends this key-up here, to PS/2. A key not held: no-op. */
+        if (g_usb) usb_kbd_scan((uint8_t)((l >> 16) & 0xFF), (int)((l >> 24) & 1), 0);
         update_shift();
         kbd_raw((uint8_t)((l >> 16) & 0xFF), (int)((l >> 24) & 1), 0, 0);
         return 0;
