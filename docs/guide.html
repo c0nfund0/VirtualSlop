@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Guide: how to use vslop - VirtualSlop</title>
+<meta name="description" content="Step-by-step instructions for vslop: Linux and Windows 11 guests, VirtualBox disks, debug traces, the control port and serial over TCP.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230b5d6b'/%3E%3Cpath d='M3.5 4.5l3 3.5-3 3.5M8.5 11.5h4' stroke='%23fff' stroke-width='1.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<script>(function(){try{var q=/[?&]theme=(dark|light)/.exec(location.search);var t=q?q[1]:localStorage.getItem("vslop-theme");if(t==="dark"||t==="light")document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-head">
+  <div class="shell">
+    <a class="brand" href="index.html"><b>VirtualSlop</b><span>vslop</span></a>
+    <nav class="site-nav" aria-label="Site">
+      <a href="index.html">Overview</a>
+      <a href="guide.html" aria-current="page">Guide</a>
+      <a href="progress.html">Progress</a>
+      <a href="how-it-works.html">How it works</a>
+      <a href="compare.html">Compare</a>
+      <a href="security.html">Security lessons</a>
+      <button class="theme-btn" id="theme-btn" type="button" hidden>dark</button>
+    </nav>
+  </div>
+</header>
+
+<div class="shell doc">
+
+  <nav class="toc" aria-label="On this page">
+    <p>On this page</p>
+    <ol>
+      <li><a href="#need">What you need</a></li>
+      <li><a href="#window">The window and its keys</a></li>
+      <li><a href="#linux">Linux from an ISO</a></li>
+      <li><a href="#win11">Windows 11</a></li>
+      <li><a href="#vdi">A VirtualBox disk</a></li>
+      <li><a href="#kernel">A Linux kernel directly</a></li>
+      <li><a href="#trouble">When something goes wrong</a></li>
+      <li><a href="#control">Remote control</a></li>
+      <li><a href="#serial">Serial port over TCP</a></li>
+      <li><a href="#gdb">Debugger</a></li>
+    </ol>
+  </nav>
+
+  <main id="main" class="doc-main">
+
+    <div class="pagehead">
+      <p class="eyebrow">Guide</p>
+      <h1>How to use vslop</h1>
+      <p class="lede">Step-by-step instructions for the things vslop does today: run Linux and Windows 11 guests,
+        find out why a guest is stuck, and drive a guest from another program. All commands are for Windows
+        PowerShell unless marked otherwise. For every option in one table, see the
+        <a href="https://github.com/c0nfund0/VirtualSlop#usage">README</a>.</p>
+      <div class="note caution">
+        <span class="tag">Before you start</span>
+        <p>vslop is an early prototype and not a safe boundary: only run guests you trust
+          (<a href="security.html">why</a>). Sections marked <strong>untested</strong> describe code that has
+          passed its own tests but has not yet run with a real guest.</p>
+      </div>
+    </div>
+
+    <h2 id="need">What you need</h2>
+    <ol>
+      <li><strong>Windows 10 or 11 with the Windows Hypervisor Platform.</strong> In an Administrator
+        PowerShell, then reboot:
+        <pre><code>Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All</code></pre></li>
+      <li><strong><code>vslop.exe</code>.</strong> Build it (<code>build.bat</code> on Windows, or
+        <code>make</code> on Linux with MinGW-w64, which also builds <code>build/vslop.exe</code>), or take the
+        <code>vslop-windows</code> artifact of the latest
+        <a href="https://github.com/c0nfund0/VirtualSlop/actions">Windows CI run</a>. Windows 11 needs a build
+        with TPM support (made with <code>tools/build_mingw_tpm.sh</code>); <code>vslop -h</code> lists
+        <code>-tpm</code> if yours has it.</li>
+      <li><strong>UEFI firmware, <code>OVMF.fd</code></strong>, for Windows 11 and modern Linux ISOs. The tested
+        one is Ubuntu's: package <code>ovmf</code>, file <code>/usr/share/ovmf/OVMF.fd</code> (2 MB). Copy it
+        next to <code>vslop.exe</code>.</li>
+      <li><strong>Disk space</strong> on the drive that holds the guest's disk image: as much as the guest
+        will write (Windows 11: plan for 30 GB or more). A full host drive makes the guest's disk writes fail.</li>
+    </ol>
+
+    <h2 id="window">The window and its keys</h2>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Key</th><th>Does</th></tr></thead>
+      <tbody>
+        <tr><th>F11</th><td>Reset the guest</td></tr>
+        <tr><th>F12</th><td>Release the mouse (without <code>-usb</code>, clicking the window captures it)</td></tr>
+        <tr><th>Ctrl+Shift+V</th><td>Type the host clipboard's text into the guest (US layout)</td></tr>
+        <tr><th>Everything else</th><td>Goes to the guest, including Alt+F4 and Shift+F10. Close the window to stop vslop.</td></tr>
+      </tbody>
+    </table></div>
+    <p>With <code>-usb</code> the guest gets a USB tablet and keyboard: the pointer follows the host's with no
+      capture once the guest has its USB driver.</p>
+
+    <h2 id="linux">Linux from an ISO</h2>
+    <p>Tested with the Ubuntu 24.04 desktop live ISO:</p>
+    <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -smp 2 -usb -net user -cdrom ubuntu-24.04.1-desktop-amd64.iso</code></pre>
+    <p>To install it, add a disk: <code>.\vslop.exe -create D:\vm\ubuntu.img 40000</code> (size in MB; the file
+      is sparse, so it only uses what is written), then add <code>-hda D:\vm\ubuntu.img</code>.</p>
+
+    <h2 id="win11">Windows 11</h2>
+    <p>Installed with the Windows 11 23H2 ISO, December 2026.</p>
+    <ol>
+      <li>Make a disk image on a drive with enough free space:
+        <pre><code>.\vslop.exe -create D:\vm\win11.img 64000</code></pre></li>
+      <li>Start the installer. <code>-tpm</code> names a file for the TPM's state; keep it with the disk image,
+        the installed Windows needs the same one later.
+        <pre><code>.\vslop.exe -bios OVMF.fd -m 8192 -smp 2 -usb -net user -tpm D:\vm\win11.tpm `
+  -hda D:\vm\win11.img -cdrom Win11_23H2.iso</code></pre>
+        Press a key when the firmware asks to boot from the CD. Setup's hardware check passes with no
+        workarounds.</li>
+      <li>Setup takes a while: "Getting files ready" can sit at a few percent for 10-20 minutes.</li>
+      <li><strong>Local account</strong> (no Microsoft account): at "Let's connect you to a network", press
+        Shift+F10, type <code>OOBE\BYPASSNRO</code> and Enter. Setup restarts; at the network screen choose
+        "I don't have internet", then "Continue with limited setup". If that link is missing, in the same
+        Shift+F10 window: <code>start ms-cxh:localonly</code>.</li>
+      <li>Afterwards, start it the same way without <code>-cdrom</code>.</li>
+    </ol>
+    <p>Not there yet: Secure Boot, SMBIOS (Windows logs it cannot compute installed memory), a display driver
+      beyond the basic one, sound.</p>
+
+    <h2 id="vdi">A VirtualBox disk</h2>
+    <p><code>-hda MyVM.vdi</code> uses a VirtualBox disk in place, reading and writing it. Shut the VM down in
+      VirtualBox first and keep a copy. Snapshots (differencing images) are not supported. Tested with a Linux
+      guest's disk:</p>
+    <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -smp 2 -usb -net user -hda "C:\Users\me\VirtualBox VMs\Ubuntu\Ubuntu.vdi"</code></pre>
+
+    <h2 id="kernel">A Linux kernel directly</h2>
+    <pre><code>.\vslop.exe -kernel bzImage -initrd initrd.gz -append "console=ttyS0"</code></pre>
+    <p>No firmware, no window: the console vslop was started from is the guest's serial console. Run on Linux/KVM;
+      <strong>untested on Windows</strong>.</p>
+
+    <h2 id="trouble">When something goes wrong</h2>
+    <p>Set <code>VSLOP_DEBUG</code> before starting vslop and send its console output to a file. Several flags
+      can be combined with commas.</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Flag</th><th>Shows</th><th>Use when</th></tr></thead>
+      <tbody>
+        <tr><th><code>stat</code></th><td>Every 2 s: where CPU 0 is, what it did, disk reads and writes; Windows bug check codes when the guest stops</td><td>The guest looks frozen or slow. Start with this.</td></tr>
+        <tr><th><code>ahci</code></th><td>Every disk and CD command (up to 200&nbsp;000)</td><td>Disk or install problems</td></tr>
+        <tr><th><code>keys</code></th><td>Where each key went (USB or PS/2) and USB suspends</td><td>The keyboard stops working</td></tr>
+        <tr><th><code>xhci</code></th><td>USB controller detail (first 3000 lines)</td><td>USB devices not found</td></tr>
+        <tr><th><code>intr</code></th><td>Interrupt injection</td><td>Very early boot problems</td></tr>
+      </tbody>
+    </table></div>
+    <pre><code>$env:VSLOP_DEBUG = "stat"
+.\vslop.exe ...your options... 2&gt; stat.log
+# when it is stuck, in another window:
+Select-String -Path stat.log -Pattern "^stat:|disk:" | Select-Object -Last 6 | ForEach-Object { $_.Line }
+# afterwards:
+Remove-Item Env:VSLOP_DEBUG</code></pre>
+    <p>vslop also prints failed host disk reads and writes (for example a full drive) on its console without
+      any flag. With <code>-control</code>, traces can be switched on while the guest runs (<code>debug stat</code>).</p>
+
+    <h2 id="control">Remote control <span class="sub">untested with a real guest</span></h2>
+    <p><code>-control</code> lets another program drive a running guest: take screenshots, type, click, pause it,
+      read its registers and memory. Typical use: a test script on the host, or an agent inside a second vslop
+      guest testing the first.</p>
+    <ol>
+      <li>Start the guest with a control port. vslop prints a token:
+        <pre><code>.\vslop.exe -bios OVMF.fd -m 8192 -smp 2 -usb -net user -tpm D:\vm\win11.tpm -hda D:\vm\win11.img -control 5555
+control: listening on 127.0.0.1:5555, token 3f0c...e91a</code></pre></li>
+      <li>In another window, with Python 3 and <code>tools\vslop_ctl.py</code>:
+        <pre><code>$env:VSLOP_TOKEN = "3f0c...e91a"
+python vslop_ctl.py 127.0.0.1:5555 env help
+python vslop_ctl.py 127.0.0.1:5555 env screen shot.png
+python vslop_ctl.py 127.0.0.1:5555 env keys "notepad\r"
+python vslop_ctl.py 127.0.0.1:5555 env key shift down
+python vslop_ctl.py 127.0.0.1:5555 env key f10
+python vslop_ctl.py 127.0.0.1:5555 env key shift up
+python vslop_ctl.py 127.0.0.1:5555 env mouse 640 400 1
+python vslop_ctl.py 127.0.0.1:5555 env mouse 640 400 0
+python vslop_ctl.py 127.0.0.1:5555 env stat</code></pre></li>
+      <li>From inside another vslop guest started with <code>-net user</code>, use <code>10.0.2.2:5555</code>: that
+        address reaches the host's 127.0.0.1.</li>
+    </ol>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Command</th><th>Does</th></tr></thead>
+      <tbody>
+        <tr><th><code>screen [ppm]</code></th><td>The display as PNG (or PPM); the client saves it to a file</td></tr>
+        <tr><th><code>text</code></th><td>The 80&times;25 text screen</td></tr>
+        <tr><th><code>keys STRING</code></th><td>Type text (US layout); <code>\r</code> Enter, <code>\e</code> Esc, <code>\t</code> Tab</td></tr>
+        <tr><th><code>key NAME [down|up|press]</code></th><td>One key: <code>a</code>-<code>z</code>, <code>f1</code>-<code>f12</code>, <code>shift</code>, <code>ctrl</code>, <code>alt</code>, <code>win</code>, <code>enter</code>, arrows... (<code>help</code> lists all)</td></tr>
+        <tr><th><code>mouse X Y [BUTTONS]</code></th><td>Pointer to pixel X,Y; buttons bit 0 left, 1 right (USB tablet with <code>-usb</code>)</td></tr>
+        <tr><th><code>pause</code> / <code>resume</code></th><td>Stop / restart every virtual CPU</td></tr>
+        <tr><th><code>regs</code>, <code>read GPA LEN</code></th><td>CPU 0's registers; hex dump of guest memory (up to 64 KB)</td></tr>
+        <tr><th><code>stat</code>, <code>debug FLAGS</code></th><td>Where CPU 0 is; switch <code>VSLOP_DEBUG</code> traces on or off</td></tr>
+        <tr><th><code>reset</code>, <code>quit</code></th><td>Reset the guest; close the connection (the guest keeps running)</td></tr>
+      </tbody>
+    </table></div>
+    <div class="note caution">
+      <span class="tag">Security</span>
+      <p>The control port gives full control of the guest. It listens on 127.0.0.1 only, but every vslop guest
+        with <code>-net user</code> on the same host can reach the host's 127.0.0.1 through 10.0.2.2, the
+        controlled guest included. The token keeps them out: keep it secret. A new random token is made at each
+        start unless <code>token=SECRET</code> sets one. The connection is not encrypted.</p>
+    </div>
+
+    <h2 id="serial">Serial port over TCP <span class="sub">untested with a real guest</span></h2>
+    <pre><code>.\vslop.exe -kernel bzImage -initrd initrd.gz -append "console=ttyS0" -serial tcp:5556</code></pre>
+    <p>COM1 goes to TCP port 5556 (127.0.0.1, one client, no token: same caution as above). Connect with PuTTY
+      (connection type Raw, 127.0.0.1, port 5556) or <code>nc 127.0.0.1 5556</code>. No byte is lost while a
+      client is connected; without one, the newest 64 KB are kept. For Windows' kernel debugger over serial
+      (<code>bcdedit /debug on</code> and <code>bcdedit /dbgsettings serial debugport:1 baudrate:115200</code>
+      in the guest), WinDbg needs a TCP-to-named-pipe bridge, which is not written yet.</p>
+
+    <h2 id="gdb">Debugger <span class="sub">being written</span></h2>
+    <p>A GDB stub on the control port is being written: after the token, the <code>gdb</code> command will
+      switch the connection to GDB's protocol, and <code>vslop_ctl.py</code> will relay a local port to it so
+      stock <code>gdb</code> can use <code>target remote</code>. This section will say how once it exists.</p>
+
+  </main>
+</div>
+
+<footer class="site-foot">
+  <div class="shell">
+    <p>VirtualSlop / <span class="mono">vslop</span>. Status data last updated <span class="mono" data-updated>&mdash;</span>.
+      Source: <a href="https://github.com/c0nfund0/VirtualSlop">c0nfund0/VirtualSlop</a>.</p>
+    <p>Static page. No trackers, no external resources.</p>
+  </div>
+</footer>
+
+<script src="status.js"></script>
+<script src="assets/site.js"></script>
+</body>
+</html>
