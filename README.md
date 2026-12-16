@@ -67,7 +67,7 @@ verified in CI. Not for malware analysis yet: see Stage S in
 
    A window opens, prints "vslop test OK" and echoes what you type.
    F11 resets, F12 releases the mouse, clicking the window captures it.
-   Ctrl+Shift+V types the Windows clipboard's text into the guest (US layout).
+   Ctrl+Shift+V types the Windows clipboard's text into the guest (US layout; `-kbd fi` for a guest set to Finnish/Swedish).
 
 ### Linux
 

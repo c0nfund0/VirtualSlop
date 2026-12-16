@@ -780,6 +780,96 @@ MAYBE_UNUSED static void kbd_raw(uint8_t sc, int ext, int down, uint16_t key)
     kick();
 }
 
+/* ------------------------------------------ typing text for a layout
+ * -kbd LAYOUT: the keyboard layout the guest is set to, so that text typed
+ * into it (Ctrl+Shift+V, the control port's "keys") comes out as written.
+ * us (default: the BIOS key words above, unchanged) or fi (Finnish and
+ * Swedish, as Windows and Linux lay them out). A character is a key - its
+ * set 1 make code, i.e. its place on a PC keyboard - with Shift and/or
+ * AltGr held, and for a dead key a Space after it. */
+static int g_kbd_fi;
+#define KT_SHIFT 1
+#define KT_ALTGR 2
+#define KT_DEAD  4
+typedef struct { uint16_t ch; uint8_t sc, how; } KbdType;
+static const KbdType KBD_FI[] = {
+    { 0xA7, 0x29, 0 }, { 0xBD, 0x29, KT_SHIFT },                                  /* section, half */
+    { '!', 0x02, KT_SHIFT }, { '"', 0x03, KT_SHIFT }, { '#', 0x04, KT_SHIFT }, { 0xA4, 0x05, KT_SHIFT },
+    { '%', 0x06, KT_SHIFT }, { '&', 0x07, KT_SHIFT }, { '/', 0x08, KT_SHIFT }, { '(', 0x09, KT_SHIFT },
+    { ')', 0x0A, KT_SHIFT }, { '=', 0x0B, KT_SHIFT },
+    { '@', 0x03, KT_ALTGR }, { 0xA3, 0x04, KT_ALTGR }, { '$', 0x05, KT_ALTGR }, { '{', 0x08, KT_ALTGR },
+    { '[', 0x09, KT_ALTGR }, { ']', 0x0A, KT_ALTGR }, { '}', 0x0B, KT_ALTGR },
+    { '+', 0x0C, 0 }, { '?', 0x0C, KT_SHIFT }, { '\\', 0x0C, KT_ALTGR },
+    { 0xB4, 0x0D, KT_DEAD }, { '`', 0x0D, KT_SHIFT | KT_DEAD },                   /* acute, grave */
+    { 0xE5, 0x1A, 0 }, { 0xC5, 0x1A, KT_SHIFT },                                  /* a ring */
+    { 0xA8, 0x1B, KT_DEAD }, { '^', 0x1B, KT_SHIFT | KT_DEAD }, { '~', 0x1B, KT_ALTGR | KT_DEAD },
+    { 0xF6, 0x27, 0 }, { 0xD6, 0x27, KT_SHIFT }, { 0xE4, 0x28, 0 }, { 0xC4, 0x28, KT_SHIFT },   /* o, a umlaut */
+    { '\'', 0x2B, 0 }, { '*', 0x2B, KT_SHIFT },
+    { '<', 0x56, 0 }, { '>', 0x56, KT_SHIFT }, { '|', 0x56, KT_ALTGR },
+    { ',', 0x33, 0 }, { ';', 0x33, KT_SHIFT }, { '.', 0x34, 0 }, { ':', 0x34, KT_SHIFT },
+    { '-', 0x35, 0 }, { '_', 0x35, KT_SHIFT },
+    { 0x20AC, 0x12, KT_ALTGR }, { 0xB5, 0x32, KT_ALTGR },                         /* euro, micro */
+};
+/* The key for a character in the -kbd layout. 1 = it can be typed. */
+static int kbd_type_find(uint32_t ch, uint8_t *sc, uint8_t *how)
+{
+    if (!g_kbd_fi || ch == '\n' || ch == '\t' || ch == ' ' || ch == 8 || (ch >= '0' && ch <= '9') ||
+        (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
+        if (ch >= 0x80) return 0;
+        uint16_t k = key_from_char((uint8_t)ch);
+        *sc = H8(k);
+        *how = kbd_modifier(k) == 0x2A ? KT_SHIFT : 0;
+        return *sc != 0;
+    }
+    for (size_t i = 0; i < sizeof KBD_FI / sizeof KBD_FI[0]; i++)
+        if (KBD_FI[i].ch == ch) { *sc = KBD_FI[i].sc; *how = KBD_FI[i].how; return 1; }
+    return 0;
+}
+MAYBE_UNUSED static int kbd_can_type(uint32_t ch) { uint8_t s, h; return kbd_type_find(ch, &s, &h); }
+
+static int g_usb;                                        /* -usb (declared again below) */
+static int usb_kbd_active(void);                         /* dev_xhci.h */
+static void usb_kbd_scan(uint8_t sc, int ext, int down); /* usb_hid.h */
+static void kbd_type_ev(int usb, uint8_t sc, int ext, int down, uint16_t key)
+{
+    if (usb) usb_kbd_scan(sc, ext, down);
+    else kbd_raw(sc, ext, down, key);
+}
+/* Type one character, as the -kbd layout needs it. 1 = typed. Any thread. */
+MAYBE_UNUSED static int kbd_type_char(uint32_t ch)
+{
+    uint8_t sc, how;
+    if (!kbd_type_find(ch, &sc, &how)) return 0;
+    if (!g_kbd_fi) { kbd_push(key_from_char((uint8_t)ch)); return 1; }   /* us: as before */
+    uint16_t key = ch < 0x80 ? key_from_char((uint8_t)ch) : 0;       /* for the BIOS: ASCII only */
+    int usb = g_usb && usb_kbd_active();
+    if (how & KT_SHIFT) kbd_type_ev(usb, 0x2A, 0, 1, 0);
+    if (how & KT_ALTGR) kbd_type_ev(usb, 0x38, 1, 1, 0);             /* right Alt */
+    kbd_type_ev(usb, sc, 0, 1, key);
+    kbd_type_ev(usb, sc, 0, 0, 0);
+    if (how & KT_ALTGR) kbd_type_ev(usb, 0x38, 1, 0, 0);
+    if (how & KT_SHIFT) kbd_type_ev(usb, 0x2A, 0, 0, 0);
+    if (how & KT_DEAD) { kbd_type_ev(usb, 0x39, 0, 1, 0x3920); kbd_type_ev(usb, 0x39, 0, 0, 0); }
+    return 1;
+}
+/* One character from UTF-8: its length (1 for a bad byte, which gives
+ * U+FFFD). n >= 1. */
+MAYBE_UNUSED static size_t utf8_next(const uint8_t *s, size_t n, uint32_t *cp)
+{
+    uint8_t b = s[0];
+    size_t len = b < 0x80 ? 1 : (b & 0xE0) == 0xC0 ? 2 : (b & 0xF0) == 0xE0 ? 3 : (b & 0xF8) == 0xF0 ? 4 : 0;
+    if (len == 1) { *cp = b; return 1; }
+    if (!len || len > n) { *cp = 0xFFFD; return 1; }
+    uint32_t v = b & (0x7F >> len);
+    for (size_t i = 1; i < len; i++) {
+        if ((s[i] & 0xC0) != 0x80) { *cp = 0xFFFD; return 1; }
+        v = v << 6 | (s[i] & 0x3F);
+    }
+    static const uint32_t min[5] = { 0, 0, 0x80, 0x800, 0x10000 };
+    *cp = v < min[len] || v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF) ? 0xFFFD : v;
+    return len;
+}
+
 static void kick(void);   /* platform: wake the vCPU loop */
 /* Keys still waiting for the guest (PS/2 bytes, USB reports): paste-by-
  * typing waits while there are many. */

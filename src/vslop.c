@@ -1409,24 +1409,27 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
  * guest as keystrokes (US layout), through the PS/2 or USB keyboard like
  * real keys: works in any guest, with no guest software. The timer thread
  * types it, a key every 4 ms while the guest keeps up. */
-static char paste_text[65536];
+static uint32_t paste_text[65536];
 static volatile LONG paste_len, paste_at;
 static void paste_start(HWND h)
 {
     if (paste_at < paste_len || !OpenClipboard(h)) return;   /* one paste at a time */
-    HANDLE d = GetClipboardData(CF_TEXT);
-    const char *t = d ? (const char *)GlobalLock(d) : NULL;
-    LONG n = 0;
-    for (; t && *t && n < (LONG)sizeof paste_text; t++) {
-        unsigned char c = (unsigned char)*t;
+    HANDLE d = GetClipboardData(CF_UNICODETEXT);
+    const wchar_t *t = d ? (const wchar_t *)GlobalLock(d) : NULL;
+    LONG n = 0, skipped = 0;
+    for (; t && *t && n < (LONG)(sizeof paste_text / sizeof paste_text[0]); t++) {
+        uint32_t c = (uint16_t)*t;
         if (c == '\r') { if (t[1] != '\n') paste_text[n++] = '\n'; continue; }   /* CRLF or CR -> one Enter */
-        if (c == '\n' || c == '\t' || (c >= 0x20 && c < 0x7F)) paste_text[n++] = (char)c;
+        if (c >= 0xD800 && c <= 0xDBFF && t[1] >= 0xDC00 && t[1] <= 0xDFFF) { t++; skipped++; continue; }
+        if (c == '\n' || c == '\t' || (c >= 0x20 && c != 0x7F && kbd_can_type(c))) paste_text[n++] = c;
+        else skipped++;
     }
     if (d) GlobalUnlock(d);
     CloseClipboard();
     InterlockedExchange(&paste_at, 0);
     InterlockedExchange(&paste_len, n);
-    if (n) fprintf(stderr, "vslop: typing %ld characters from the clipboard\n", (long)n);
+    if (n) fprintf(stderr, "vslop: typing %ld characters from the clipboard (-kbd %s)\n", (long)n, g_kbd_fi ? "fi" : "us");
+    if (skipped) fprintf(stderr, "vslop: %ld characters have no key in that layout and were left out\n", (long)skipped);
 }
 static void paste_step(void)
 {
@@ -1435,8 +1438,8 @@ static void paste_step(void)
     tick = 0;
     /* not while Ctrl, Shift or Alt are still held from the shortcut */
     if ((GetAsyncKeyState(VK_CONTROL) | GetAsyncKeyState(VK_SHIFT) | GetAsyncKeyState(VK_MENU)) & 0x8000) return;
-    if (kbd_backlog() > 6) return;
-    kbd_push(key_from_char((uint8_t)paste_text[paste_at]));
+    if (kbd_backlog() > 4) return;
+    kbd_type_char(paste_text[paste_at]);
     InterlockedIncrement(&paste_at);
 }
 
@@ -1778,6 +1781,8 @@ static void usage(void)
          "           gets 10.0.2.15 by DHCP, 10.0.2.2 is this host; -net none: no card (default)\n"
          "  -usb     USB 3 (xHCI) controller with a USB tablet and keyboard: once the\n"
          "           guest drives them, the pointer follows the host's, no capture\n"
+         "  -kbd L   the guest's keyboard layout, for typing text into it (Ctrl+Shift+V,\n"
+         "           the control port's keys): us (default) or fi (Finnish/Swedish)\n"
          "  -tpm F   TPM 2.0 (CRB interface, for UEFI and the OS); its permanent state\n"
          "           (keys, NV memory) is kept in file F, created if missing\n"
          "  -control [ADDR:]PORT[,token=SECRET]  control port: another program types, clicks,\n"
@@ -1869,6 +1874,11 @@ int main(int argc, char **argv)
             if (!strcmp(m, "user")) g_net = 1; else if (!strcmp(m, "none")) g_net = 0; else die("-net: user or none");
         }
         else if (!strcmp(argv[i], "-usb")) g_usb = 1;
+        else if (!strcmp(argv[i], "-kbd") && i + 1 < argc) {
+            const char *m = argv[++i];
+            if (!strcmp(m, "fi") || !strcmp(m, "se")) g_kbd_fi = 1; else if (!strcmp(m, "us")) g_kbd_fi = 0;
+            else die("-kbd: us or fi (Finnish/Swedish)");
+        }
         else if (!strcmp(argv[i], "-tpm") && i + 1 < argc) g_tpm_path = argv[++i];
         else if (!strcmp(argv[i], "-control") && i + 1 < argc) {
             char err[200];

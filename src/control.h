@@ -514,9 +514,14 @@ static void ctl_cmd_keys(CtlConn *c, const char *arg)
     static uint8_t buf[CTL_LINE_MAX];
     size_t n = ctl_unescape(arg, strlen(arg), buf);
     if (!n) { ctl_reply(c, "ERR keys: nothing to type"); return; }
-    for (size_t i = 0; i < n; i++)
-        if (!H8(key_from_char(buf[i]))) { ctl_reply(c, "ERR keys: no key types byte 0x%02X (at %u)", buf[i], (unsigned)i); return; }
-    for (size_t i = 0; i < n; i++) {
+    for (size_t i = 0, k; i < n; i += k) {   /* UTF-8; -kbd says which characters have keys */
+        uint32_t cp;
+        k = utf8_next(buf + i, n - i, &cp);
+        if (!kbd_can_type(cp)) { ctl_reply(c, "ERR keys: no key types byte 0x%02X (at %u)", buf[i], (unsigned)i); return; }
+    }
+    for (size_t i = 0, k; i < n; i += k) {
+        uint32_t cp;
+        k = utf8_next(buf + i, n - i, &cp);
         int waited = 0;
         while (kbd_backlog() > 6) {
             if (waited >= CTL_WAIT_MS) {
@@ -527,7 +532,7 @@ static void ctl_cmd_keys(CtlConn *c, const char *arg)
             host_sleep_ms(4);
             waited += 4;
         }
-        kbd_push(key_from_char(buf[i]));
+        kbd_type_char(cp);
     }
     ctl_reply(c, "OK typed %u", (unsigned)n);
 }

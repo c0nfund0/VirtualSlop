@@ -1268,6 +1268,8 @@ static void usage(void)
          "  -usb      USB 3 (xHCI) controller with a USB tablet and keyboard; in -keys,\n"
          "            \\U types on the USB keyboard, \\S back, \\pX,Y,B; moves the tablet\n"
          "            to X,Y (0-32767) with buttons B\n"
+         "  -kbd L    the guest's keyboard layout, for the control port's keys: us\n"
+         "            (default) or fi (Finnish/Swedish)\n"
          "  -tpm F    TPM 2.0 (CRB interface, for UEFI and the OS); its permanent state\n"
          "            (keys, NV memory) is kept in file F, created if missing\n"
          "  -control [ADDR:]PORT[,token=SECRET]  control port: another program types, clicks,\n"
@@ -1322,6 +1324,11 @@ int main(int argc, char **argv)
             if (!strcmp(m, "user")) g_net = 1; else if (!strcmp(m, "none")) g_net = 0; else die("-net: user or none");
         }
         else if (!strcmp(a, "-usb")) g_usb = 1;
+        else if (!strcmp(a, "-kbd") && i + 1 < argc) {
+            const char *m = argv[++i];
+            if (!strcmp(m, "fi") || !strcmp(m, "se")) g_kbd_fi = 1; else if (!strcmp(m, "us")) g_kbd_fi = 0;
+            else die("-kbd: us or fi (Finnish/Swedish)");
+        }
         else if (!strcmp(a, "-tpm") && i + 1 < argc) g_tpm_path = argv[++i];
         else if (!strcmp(a, "-control") && i + 1 < argc) {
             char err[200];

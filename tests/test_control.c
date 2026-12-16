@@ -263,6 +263,22 @@ static void test_keys(void)
     CHECK(starts(r, "ERR keys: no key types byte 0x80") && kq_r == kq_w, "untypable byte: %s", r);
     r = cmd("keys");
     CHECK(starts(r, "ERR keys: nothing"), "keys with nothing: %s", r);
+    /* -kbd fi: AltGr and Shift where a Finnish keyboard has them, UTF-8, dead keys + Space */
+    g_kbd_fi = 1;
+    r = cmd("keys @\xc3\xa4|");
+    n = kq_take(k, 256);
+    CHECK(starts(r, "OK typed 4") && n == 14 && k[0].b == 0xE0 && k[1].b == 0x38 && k[2].b == 0x03 && k[2].key == 0x0340 &&
+          k[3].b == 0x83 && k[4].b == 0xE0 && k[5].b == 0xB8 && k[6].b == 0x28 && k[7].b == 0xA8 &&
+          k[8].b == 0xE0 && k[10].b == 0x56 && k[11].b == 0xD6 && k[13].b == 0xB8, "fi @a-umlaut|: %s (%u bytes)", r, n);
+    r = cmd("keys ~");
+    n = kq_take(k, 256);
+    CHECK(n == 8 && k[2].b == 0x1B && k[6].b == 0x39 && k[7].b == 0xB9, "fi ~ is dead: AltGr+key then Space (%u)", n);
+    r = cmd("keys \xc3\xa4");
+    CHECK(starts(r, "OK"), "fi: a-umlaut types");
+    kq_take(k, 256);
+    g_kbd_fi = 0;
+    r = cmd("keys \xc3\xa4");
+    CHECK(starts(r, "ERR keys: no key types byte 0xC3") && kq_r == kq_w, "us: a-umlaut has no key: %s", r);
     /* more than the queue holds: typed as the guest takes them */
     stub_kbd_n = 0;
     char line[2100] = "keys ";

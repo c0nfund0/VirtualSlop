@@ -83,7 +83,7 @@ Run on Windows + WHP (owner-run, 2026-12-15/16):
   APIC on. Seven Windows-only bugs were fixed on the way (docs/WHP_VERIFY.md
   item 5); `VSLOP_DEBUG=intr` and `VSLOP_DEBUG=xhci` trace interrupts and USB;
   `VSLOP_DEBUG=keys` logs where each key went and USB suspends, for long runs.
-  Window keys: F11 reset, F12 release mouse, Ctrl+Shift+V types the clipboard.
+  Window keys: F11 reset, F12 release mouse, Ctrl+Shift+V types the clipboard (`-kbd fi`: Finnish/Swedish guest layout, also for the control port's `keys`).
 - Windows 11 23H2 installer ISO (`-bios OVMF.fd -m 8192 -smp 2 -usb -net user
   -tpm FILE`, 2026-12-16): setup starts, mouse and keyboard work, and its
   hardware check passes with vslop's TPM, no bypasses (LabConfig was not
