@@ -14,7 +14,18 @@
  *
  * Writing PM1 control with SLP_EN and sleep type 0 (S5, soft off) powers the
  * machine off. SCI_EN reads as 1: the machine is always in ACPI mode (the
- * FADT has no SMI command port), and nothing raises the SCI yet.
+ * FADT has no SMI command port).
+ *
+ * The power button is ACPI's fixed-feature one (the FADT's PWR_BUTTON flag
+ * is clear, so no DSDT device is needed): pm_power_button() - from any
+ * thread: the control port's "shutdown", a service being stopped - sets
+ * PWRBTN_STS (PM1 status bit 8) on the vCPU thread's next machine_poll();
+ * while the OS has PWRBTN_EN set in PM1 enable, that raises the SCI (IRQ 9,
+ * level, active high), until the OS writes the status bit back to clear it.
+ * The OS then does what its power-button setting says (Windows: shut down;
+ * Linux: logind/acpid power off, or a desktop's dialog first).
+ * pm_shutdown(seconds) presses it and, if the guest has not switched itself
+ * off within that time, switches the machine off as "poweroff" does.
  */
 
 #define PM_IO_DEFAULT 0xB000u   /* where the built-in BIOS and Linux boot place it */
@@ -24,6 +35,19 @@ static PciFn *pci_pm;
 static int pm_port = -1;      /* bus handle of the I/O block */
 static uint16_t pm1_sts, pm1_en, pm1_cnt, gpe_sts, gpe_en;
 static volatile atom_t g_poweroff;  /* the guest switched the machine off; the platform stops */
+static volatile atom_t pm_pwrbtn_req;   /* pm_power_button() asked; machine_poll() takes it */
+static volatile atom_t pm_pwrbtn_presses;   /* how many presses reached PM1 status (for tests, "stat") */
+
+#define PM1_PWRBTN 0x0100u   /* PM1 status/enable bit 8: power button */
+#define PM_SCI_IRQ 9         /* as the FADT says (dev_acpi.h SCI_IRQ) */
+
+/* The SCI line: some enabled event is pending. vCPU thread, LOCK() held. */
+static void pm_sci_update(void)
+{
+    static int level;
+    int l = ((pm1_sts & pm1_en & PM1_PWRBTN) != 0) || ((gpe_sts & gpe_en) != 0);
+    if (l != level) { level = l; pic_set_irq(PM_SCI_IRQ, l); }
+}
 
 static uint16_t pm_base(void)
 {
@@ -66,8 +90,8 @@ static void pm_out(void *ctx, uint16_t port, int sz, uint32_t v)
         uint8_t b = (uint8_t)(v >> (8 * i));
         int sh = 8 * (off & 1);
         switch (off & ~1) {
-        case 0x00: pm1_sts &= (uint16_t)~(b << sh); break;               /* write 1 to clear */
-        case 0x02: pm1_en = (uint16_t)((pm1_en & ~(0xFF << sh)) | (b << sh)); break;
+        case 0x00: pm1_sts &= (uint16_t)~(b << sh); pm_sci_update(); break;   /* write 1 to clear */
+        case 0x02: pm1_en = (uint16_t)((pm1_en & ~(0xFF << sh)) | (b << sh)); pm_sci_update(); break;
         case 0x04:
             pm1_cnt = (uint16_t)((pm1_cnt & ~(0xFF << sh)) | (b << sh));
             if (pm1_cnt & 0x2000) {                                       /* SLP_EN */
@@ -78,8 +102,8 @@ static void pm_out(void *ctx, uint16_t port, int sz, uint32_t v)
                 }
             }
             break;
-        case 0x0C: gpe_sts &= (uint16_t)~(b << sh); break;
-        case 0x0E: gpe_en = (uint16_t)((gpe_en & ~(0xFF << sh)) | (b << sh)); break;
+        case 0x0C: gpe_sts &= (uint16_t)~(b << sh); pm_sci_update(); break;
+        case 0x0E: gpe_en = (uint16_t)((gpe_en & ~(0xFF << sh)) | (b << sh)); pm_sci_update(); break;
         }
     }
 }
@@ -106,6 +130,7 @@ static void pm_pci_add(void)
     f->cfg_written = pm_cfg_written;
     pci_pm = f;
     pm1_sts = pm1_en = pm1_cnt = gpe_sts = gpe_en = 0;
+    pm_sci_update();
 }
 
 /* The built-in BIOS and Linux direct boot have no firmware to do it, so
@@ -116,4 +141,62 @@ static void pm_enable_default(void)
     pci_pm->cfg[0x41] = (uint8_t)(PM_IO_DEFAULT >> 8);
     pci_pm->cfg[0x80] |= 1;
     pm_cfg_written(pci_pm);
+}
+
+/* ---- the power button */
+
+/* Press it: any thread. The press reaches the guest on the vCPU thread's
+ * next machine_poll(). */
+MAYBE_UNUSED static void pm_power_button(void)
+{
+    ATOM_XCHG(&pm_pwrbtn_req, 1);
+    kick();
+}
+
+/* From machine_poll(): a press waiting becomes PWRBTN_STS. Only an OS that
+ * enabled the event sees it; a press before that (firmware, an OS still
+ * booting) is not kept for later, as a real button's is not either: the
+ * status bit stays set, but no SCI comes until PWRBTN_EN is. */
+static void pm_poll(void)
+{
+    if (!pm_pwrbtn_req || !ATOM_XCHG(&pm_pwrbtn_req, 0)) return;
+    if (!pci_pm) return;
+    pm1_sts |= PM1_PWRBTN;
+    ATOM_XCHG(&pm_pwrbtn_presses, pm_pwrbtn_presses + 1);
+    pm_sci_update();
+}
+
+/* pm_shutdown(): press the button and, unless the guest switches the
+ * machine off itself within `seconds`, switch it off then (as the control
+ * port's "poweroff"). One watcher thread at a time; a later call moves the
+ * deadline. seconds 0: press only. Returns 0 if the watcher could not start
+ * (the press still happened). */
+static volatile uint64_t pm_off_deadline;   /* host_ns(); 0 = none */
+static volatile atom_t pm_watcher_on;
+static void pm_watch_main(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        uint64_t d = pm_off_deadline;
+        if (g_poweroff || g_quit) break;
+        if (d && host_ns() >= d) {
+            fprintf(stderr, "vslop: the guest did not shut down in time: switching the machine off\n");
+            ATOM_XCHG(&g_poweroff, 1);
+            ATOM_XCHG(&g_quit, 1);
+            kick();
+            break;
+        }
+        host_sleep_ms(100);
+    }
+    ATOM_XCHG(&pm_watcher_on, 0);
+}
+MAYBE_UNUSED static int pm_shutdown(unsigned seconds)
+{
+    pm_power_button();
+    if (!seconds) return 1;
+    pm_off_deadline = host_ns() + (uint64_t)seconds * 1000000000ull;
+    if (ATOM_XCHG(&pm_watcher_on, 1)) return 1;   /* already watching: the new deadline counts */
+    if (host_thread(pm_watch_main, NULL)) return 1;
+    ATOM_XCHG(&pm_watcher_on, 0);
+    return 0;
 }

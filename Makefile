@@ -117,6 +117,7 @@ test: all
 	./tests/test_vdi_chain.sh
 	./tests/test_ahci.sh
 	./tests/test_usb.sh
+	./tests/test_power_button.sh
 	./tests/test_guest_tools.sh
 	./tests/test_tpm.sh
 	./tests/test_tpm_ppi.sh
