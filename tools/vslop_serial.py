@@ -177,6 +177,12 @@ class Line:
             if not d:
                 self.eof = True
                 return False
+            if b"\x1b[6n" in d:
+                # a terminal's cursor-position query (BusyBox's shell sends
+                # one at each prompt and waits a moment): answer as a
+                # terminal would, or the next text sent is taken as the
+                # answer and lost (CI, 2026-12-17)
+                self.s.sendall(b"\x1b[24;1R")
             if self.log:
                 self.log.write(d)
                 self.log.flush()

@@ -225,6 +225,20 @@ rc, out = tool(f.port, "sleep:0.1", r"send:a\\b\tc\x01\n", "expect:got it", "--l
 check(rc == 0 and f.got == b"a\\b\tc\x01\n", "send escapes", repr(f.got) + out)
 check(open(log, "rb").read() == b"\x1b[1mgot it\x1b[0m\r\n", "--log is raw")
 
+# 8b. A cursor-position query (BusyBox's prompt) is answered like a
+# terminal would, before the next send; the command then arrives whole.
+def dsr(c, f):
+    c.sendall(b"localhost:~# \x1b[6n")
+    ok = f.recv_until(c, b"\x1b[24;1R")
+    f.dsr_first = ok and f.got.startswith(b"\x1b[24;1R")
+    if f.recv_until(c, b"echo hi\r"):
+        c.sendall(b"echo hi\r\nhi-42\r\nlocalhost:~# ")
+    time.sleep(0.5)
+line = FakeLine(dsr)
+rc, out = tool(line.port, "linux-shell", "send:echo hi\\r", "expect:hi-42")
+line.t.join(5)
+check(rc == 0 and getattr(line, "dsr_first", False), "cursor query answered before the command", out + repr(line.got))
+
 # 9. Usage and connection errors -> 2.
 s = socket.socket()
 s.bind(("127.0.0.1", 0))
