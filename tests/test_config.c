@@ -48,11 +48,11 @@ static void good_files(void)
     EXPECT("/vms/w/vm.cfg",
            "# Windows 11\n"
            "name = Win 11\nos = windows11\n"
-           "m = 8192\n  smp=2  \n\tbios = /fw/OVMF.fd\n"
+           "m = 8192\n  smp=2  \n\tbios = /fw/OVMF.fd\nbios-vars = nvram/win11.vars\n"
            "hda = win11.img\ncdrom = /iso/Win11 23H2 #1.iso\n"
            "usb\n-nested\n--ahci\nnet = user\ntpm = state/win11.tpm\n"
            "kbd = fi\ncontrol = 5555,token=abcdefgh12\n",
-           "-m|8192|-smp|2|-bios|/fw/OVMF.fd|-hda|/vms/w/win11.img|-cdrom|/iso/Win11 23H2 #1.iso|"
+           "-m|8192|-smp|2|-bios|/fw/OVMF.fd|-bios-vars|/vms/w/nvram/win11.vars|-hda|/vms/w/win11.img|-cdrom|/iso/Win11 23H2 #1.iso|"
            "-usb|-nested|-ahci|-net|user|-tpm|/vms/w/state/win11.tpm|-kbd|fi|-control|5555,token=abcdefgh12");
     /* "key value" without '=', CRLF, BOM, quoted value keeps spaces, upper-case key */
     EXPECT("vm.cfg", "\xEF\xBB\xBFM 512\r\nappend = \" console=ttyS0 \"\r\nUSB\r\n",

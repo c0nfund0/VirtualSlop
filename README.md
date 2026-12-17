@@ -150,7 +150,7 @@ as it is.
 | `-m`       | Guest RAM in MB (default 512) |
 | `-kernel`, `-initrd`, `-append` | Start a Linux kernel directly; see below |
 | `-bios`    | Start a UEFI firmware image (OVMF) instead of the built-in BIOS; the window shows its screen, the console its serial port |
-| `-bios-vars FILE` | Keep `-bios`'s firmware variables (Secure Boot keys, boot entries) across runs in FILE instead of starting fresh from `-bios`'s own image each time; FILE is created on exit and must stay the same size as the `-bios` image. Without it (the default), every run starts fresh, as before this option existed |
+| `-bios-vars FILE` | UEFI variables (boot entries, Secure Boot keys) kept in FILE across runs: the firmware's variable store becomes a flash chip and FILE holds just that store. See "UEFI variables and Secure Boot" below. Without it, every run starts from `-bios`'s own variables, as before |
 | `-ahci`, `-ide` | Controller for the hard disk and CD: AHCI (SATA; default with `-bios`) or IDE (default otherwise) |
 | `-net user` | Intel 82574L network card with built-in NAT: the guest gets 10.0.2.15 by DHCP, reaches the internet through the host and the host itself at 10.0.2.2; no admin rights needed. Default `-net none` |
 | `-net user,nohost` | The same, but the guest cannot reach this host: 10.0.2.2 and the host's own addresses (its LAN address too) are refused; DNS (10.0.2.3), the LAN and the internet still work. For guests that must not reach control ports or `vslop_mgr.py` |
@@ -174,6 +174,33 @@ The Linux build adds options for scripted runs (`-keys`, `-expect`,
 `-timeout`, `-trace`, `-screenshot FILE.png` - any mode, text included);
 `build/vslop` with no arguments lists them.
 With `-control` and none of those, and no terminal, it runs until stopped.
+
+### UEFI variables and Secure Boot
+
+With `-bios-vars FILE`, OVMF finds a flash chip where its variable store
+is (vslop emulates the command set of QEMU's `pflash_cfi01`, which OVMF
+probes for) and writes its variables there; vslop saves the store to FILE
+a second after the firmware or the OS last wrote one, and at exit. FILE
+holds the store only, the same format as QEMU's `OVMF_VARS.fd`.
+
+    vslop -bios OVMF.fd -bios-vars my.vars ...                 one image: my.vars made from its store
+    cp OVMF_VARS_4M.ms.fd my.vars                              split images: copy the store first
+    vslop -bios OVMF_CODE_4M.fd -bios-vars my.vars ...
+
+**Secure Boot** works this way with Ubuntu's (22.04) `ovmf` package, no
+firmware build needed: `OVMF_CODE_4M.fd` (the plain one, not `.secboot`,
+which needs SMM that vslop does not have) with a copy of
+`OVMF_VARS_4M.ms.fd` (Microsoft's KEK and db, Canonical's PK, Secure Boot
+on). On KVM it boots Microsoft-signed shim, signed GRUB and Ubuntu's signed
+kernel ("Secure boot enabled", kernel lockdown) and refuses the unsigned
+UEFI shell (`tests/test_uefi_flash.sh`). Not tried yet on Windows/WHP or
+with a Windows guest. `tools/build_ovmf.sh` builds a firmware from a pinned
+EDK2 release (Secure Boot, TPM 2.0, no SMM) for when no package is at hand.
+
+vslop refuses a FILE that is not a variable store, or that does not match
+the firmware's store size; one saved by vslop before 2026-12-18 (the whole
+image) is refused with a note to delete it. Changing a VM's `-bios` to
+another firmware build usually needs a new FILE.
 
 ### Config files
 

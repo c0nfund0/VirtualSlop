@@ -65,7 +65,7 @@ Commands:
 Rules start enforces (each instance is a vslop the guest may not escape):
   - only options vslop knows; every file argument resolves (symlinks and
     junctions followed) inside an allowed folder: read-only use in --images,
-    --disks or the instance's folder; writing (-hda, -fda, -tpm, -create,
+    --disks or the instance's folder; writing (-hda, -fda, -tpm, -bios-vars, -create,
     -screenshot) in --disks or the instance's folder. A path is absolute, or
     relative to the instance's folder, or images:REL / disks:REL
   - -share TAG=DIR[,ro]: DIR a folder below --disks (not --disks itself) or
@@ -110,7 +110,7 @@ WIN_DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$"} | \
 OPTIONS = {
     "-m": "uint", "-smp": "smp", "-boot": "boot", "-append": "text",
     "-kernel": "ro", "-initrd": "ro", "-bios": "ro", "-cdrom": "ro", "-guest-tools": "ro",
-    "-hda": "rw", "-fda": "rw", "-tpm": "rw", "-screenshot": "out",
+    "-hda": "rw", "-fda": "rw", "-tpm": "rw", "-bios-vars": "rw", "-screenshot": "out",
     "-create": "create",           # -create PATH MB: two values
     "-net": "net", "-control": "control", "-serial": "serial", "-accel": "accel",
     "-nofast": None, "-noapic": None, "-ahci": None, "-ide": None, "-usb": None,

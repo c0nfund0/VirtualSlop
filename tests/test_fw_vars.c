@@ -1,12 +1,20 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * test_fw_vars.c - src/dev_fw.h's -bios-vars persistence: fw_load() overlays
- * a persisted vars file onto a fresh -bios image when one exists and matches
- * its size, leaves the fresh image alone when none exists yet, refuses a
- * size mismatch instead of reading the wrong thing into the wrong amount of
- * memory, and fw_vars_save() writes fw_mem's current bytes back out - with
- * real file I/O (tests/test_tpm.c's pattern for exactly this reason), not
- * tests/control_stub.h's always-fails/always-no-op stubs.
+ * test_fw_vars.c - -bios-vars (src/dev_fw.h) and the flash chip under it
+ * (src/dev_pflash.h), with real file I/O in a temp directory, no
+ * hypervisor:
+ *  - without -bios-vars an image loads whole, as memory, with no flash;
+ *  - one image with a variable store: the store becomes the flash, the file
+ *    is created from the image's own store, and reused on the next load;
+ *  - split CODE + VARS: laid out VARS then CODE, as QEMU's two chips;
+ *  - the command sequences OVMF's QemuFlash.c uses (detection, byte
+ *    program, block erase) and CFI/identifier reads;
+ *  - saves come a second after the last write (or ten seconds after the
+ *    first), and at exit; a failing save is reported once, not retried
+ *    in a loop;
+ *  - wrong files are refused: the wrong size, no store header, an old
+ *    whole-image file, a VARS file given as -bios, split code with no file;
+ *  - hostile accesses: past the end, odd sizes, every command byte.
  */
 #define _GNU_SOURCE
 #include <fcntl.h>
@@ -27,7 +35,7 @@ typedef int HostFile;
 #define MAYBE_UNUSED __attribute__((unused))
 static jmp_buf die_jmp;
 static int die_expected;
-static char die_msg[512];
+static char die_msg[1024];
 static void die(const char *fmt, ...)
 {
     va_list a;
@@ -50,6 +58,7 @@ static uint64_t host_size(HostFile f) { struct stat st; return fstat(f, &st) ? 0
 static int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
 { return lseek(f, (off_t)off, SEEK_SET) == (off_t)off && read(f, buf, n) == (int)n; }
 static void host_close(HostFile f) { close(f); }
+static int saves;
 static int host_save_file(const char *path, const void *p, uint32_t n)
 {
     char tmp[4096];
@@ -58,155 +67,358 @@ static int host_save_file(const char *path, const void *p, uint32_t n)
     if (f < 0) return 0;
     int ok = write(f, p, n) == (int)n;
     close(f);
+    saves++;
     return ok && rename(tmp, path) == 0;
 }
-/* fw_init() references these; this test never calls fw_init() itself, only
- * fw_load()/fw_vars_save(), so these just need to exist to link. */
+static uint64_t now_ns = 1;
+static uint64_t host_ns(void) { return now_ns; }
+typedef struct { uint64_t lo, hi; uint64_t (*rd)(void *, uint64_t, int); void (*wr)(void *, uint64_t, int, uint64_t); } Mmio;
+static Mmio mm;
+static int nmm;
+static int bus_add_mmio(uint64_t lo, uint64_t hi, uint64_t (*rd)(void *, uint64_t, int),
+                        void (*wr)(void *, uint64_t, int, uint64_t), void *ctx)
+{ (void)ctx; mm.lo = lo; mm.hi = hi; mm.rd = rd; mm.wr = wr; return nmm++; }
+/* fw_init() references these; never called here. */
 static uint8_t *gpa_fixed(uint64_t a, uint64_t n) { (void)a; (void)n; abort(); }
 static void cmos_mem_sizes(void) { abort(); }
 
 static uint8_t *fw_img, *fw_mem;
-static uint32_t fw_size;
+static uint32_t fw_size, fw_flash_len;
 #include "../src/dev_fw.h"
 
 static int fails, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; fprintf(stderr, "FAIL line %d: ", __LINE__); \
     fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } while (0)
 
-static void write_file(const char *path, const void *p, size_t n)
+static char dir[] = "/tmp/vslop-test-fw-vars-XXXXXX";
+static const char *path(const char *name)
 {
-    FILE *f = fopen(path, "wb");
-    if (!f || fwrite(p, 1, n, f) != n) { fprintf(stderr, "setup: cannot write %s\n", path); exit(2); }
+    static char b[8][512];
+    static int i;
+    i = (i + 1) & 7;
+    snprintf(b[i], sizeof b[i], "%s/%s", dir, name);
+    return b[i];
+}
+static void write_file(const char *p, const void *d, size_t n)
+{
+    FILE *f = fopen(p, "wb");
+    if (!f || fwrite(d, 1, n, f) != n) { fprintf(stderr, "setup: cannot write %s\n", p); exit(2); }
     fclose(f);
 }
-static int read_file(const char *path, void *p, size_t n)
+static long read_file(const char *p, void *d, size_t n)
 {
-    FILE *f = fopen(path, "rb");
-    if (!f) return 0;
-    size_t got = fread(p, 1, n, f);
+    FILE *f = fopen(p, "rb");
+    if (!f) return -1;
+    long got = (long)fread(d, 1, n, f);
     fclose(f);
-    return got == n;
+    return got;
 }
 
-#define IMG_SIZE (128u << 10)   /* the minimum fw_load() accepts */
-
-static void test_fresh_load_no_vars_file(const char *dir)
+/* A fake firmware image: optionally a variable store volume header at the
+ * start (nv bytes long), the rest code-like bytes. */
+static uint8_t *make_img(uint32_t size, uint32_t nv, uint8_t fill)
 {
-    char bios[512], vars[512];
-    snprintf(bios, sizeof bios, "%s/bios1.fd", dir);
-    snprintf(vars, sizeof vars, "%s/vars1.fd", dir);
-    uint8_t img[IMG_SIZE];
-    memset(img, 0xAA, sizeof img);
-    write_file(bios, img, sizeof img);
-    remove(vars);   /* make sure it does not exist from a previous run */
-
-    g_bios_vars = vars;
-    fw_load(bios);
-    CHECK(fw_size == IMG_SIZE, "fw_size set from the image: got %u", fw_size);
-    CHECK(!memcmp(fw_img, img, sizeof img), "no vars file yet: fw_img is -bios's own image, untouched");
-    free(fw_img); fw_img = NULL;
+    static const uint8_t guid[16] = { 0x8D, 0x2B, 0xF1, 0xFF, 0x96, 0x76, 0x8B, 0x4C,
+                                      0xA9, 0x85, 0x27, 0x47, 0x07, 0x5B, 0x4F, 0x50 };
+    uint8_t *p = malloc(size);
+    memset(p, fill, size);
+    if (nv) {
+        memset(p, 0, 64);
+        memcpy(p + 16, guid, 16);
+        for (int i = 0; i < 8; i++) p[32 + i] = (uint8_t)((uint64_t)nv >> (8 * i));
+        memcpy(p + 40, "_FVH", 4);
+        memset(p + 64, 0xFF, nv - 64);   /* an empty store */
+        p[100] = 0x5A;                    /* a probe byte, not 00/50/70 */
+    }
+    return p;
 }
-
-static void test_vars_file_overlays(const char *dir)
+static void reset_fw(void)
 {
-    char bios[512], vars[512];
-    snprintf(bios, sizeof bios, "%s/bios2.fd", dir);
-    snprintf(vars, sizeof vars, "%s/vars2.fd", dir);
-    uint8_t img[IMG_SIZE], saved[IMG_SIZE];
-    memset(img, 0x11, sizeof img);
-    memset(saved, 0x22, sizeof saved);   /* as if OVMF had changed every byte since */
-    write_file(bios, img, sizeof img);
-    write_file(vars, saved, sizeof saved);
-
-    g_bios_vars = vars;
-    fw_load(bios);
-    CHECK(!memcmp(fw_img, saved, sizeof saved), "a matching vars file overlays -bios's fresh image");
-    free(fw_img); fw_img = NULL;
+    free(fw_img); fw_img = NULL; fw_size = 0;
+    if (fw_vars && fw_vars != fw_img) free(fw_vars);
+    fw_vars = NULL; fw_flash_len = 0;
+    fw_vars_first = fw_vars_last = 0; fw_vars_create = 0; fw_vars_failed = 0;
+    nmm = 0; memset(&mm, 0, sizeof mm);
+    g_bios_vars = NULL;
 }
-
-static void test_vars_size_mismatch_refused(const char *dir)
+static int load_dies(const char *bios)
 {
-    char bios[512], vars[512];
-    snprintf(bios, sizeof bios, "%s/bios3.fd", dir);
-    snprintf(vars, sizeof vars, "%s/vars3.fd", dir);
-    uint8_t img[IMG_SIZE];
-    memset(img, 0x33, sizeof img);
-    write_file(bios, img, sizeof img);
-    write_file(vars, img, sizeof img / 2);   /* half the size: from a different -bios image */
-
-    g_bios_vars = vars;
     die_expected = 1;
     int died = setjmp(die_jmp) != 0;
     if (!died) fw_load(bios);
     die_expected = 0;
-    CHECK(died, "a size-mismatched vars file is refused, not read into the wrong amount of memory");
-    free(fw_img); fw_img = NULL;
+    return died;
 }
+#define RD(off, sz) mm.rd(NULL, mm.lo + (off), (sz))
+#define WR(off, sz, v) mm.wr(NULL, mm.lo + (off), (sz), (v))
 
-static void test_no_bias_vars_option_unaffected(const char *dir)
+#define IMG (256u << 10)
+#define NV  (64u << 10)
+
+static void test_no_option(void)
 {
-    char bios[512], vars[512];
-    snprintf(bios, sizeof bios, "%s/bios4.fd", dir);
-    snprintf(vars, sizeof vars, "%s/vars4.fd", dir);
-    uint8_t img[IMG_SIZE], other[IMG_SIZE];
-    memset(img, 0x44, sizeof img);
-    memset(other, 0x55, sizeof other);
-    write_file(bios, img, sizeof img);
-    write_file(vars, other, sizeof other);   /* present, but -bios-vars was not given */
-
-    g_bios_vars = NULL;
-    fw_load(bios);
-    CHECK(!memcmp(fw_img, img, sizeof img), "without -bios-vars, a vars file lying around is ignored");
-    free(fw_img); fw_img = NULL;
-}
-
-static void test_save_roundtrip(const char *dir)
-{
-    char vars[512];
-    snprintf(vars, sizeof vars, "%s/vars5.fd", dir);
-    remove(vars);
-    uint8_t mem[IMG_SIZE];
-    memset(mem, 0x66, sizeof mem);
-    fw_mem = mem;
-    fw_size = sizeof mem;
-    g_bios_vars = vars;
+    uint8_t *img = make_img(IMG, NV, 0x44);
+    write_file(path("a.fd"), img, IMG);
+    write_file(path("a.vars"), img, NV);   /* lying around, not asked for */
+    fw_load(path("a.fd"));
+    CHECK(fw_size == IMG && !memcmp(fw_img, img, IMG), "without -bios-vars: the whole image, as memory");
+    CHECK(fw_flash_len == 0 && nmm == 0, "without -bios-vars: no flash device");
     fw_vars_save();
-    uint8_t back[IMG_SIZE];
-    CHECK(read_file(vars, back, sizeof back) && !memcmp(back, mem, sizeof mem),
-          "fw_vars_save() writes fw_mem's current bytes to -bios-vars's file");
-
-    /* And fw_load() picks that exact file back up, same as a real next run. */
-    char bios[512];
-    snprintf(bios, sizeof bios, "%s/bios5.fd", dir);
-    uint8_t fresh[IMG_SIZE];
-    memset(fresh, 0x77, sizeof fresh);   /* -bios's own template: must not win over the saved vars */
-    write_file(bios, fresh, sizeof fresh);
-    fw_load(bios);
-    CHECK(!memcmp(fw_img, mem, sizeof mem), "a round trip through fw_vars_save() then fw_load() preserves the bytes");
-    free(fw_img); fw_img = NULL;
+    CHECK(saves == 0, "without -bios-vars: nothing saved");
+    free(img);
+    reset_fw();
 }
 
-static void test_no_op_without_option(void)
+static void test_single_image(void)
 {
-    uint8_t mem[IMG_SIZE];
-    memset(mem, 0x88, sizeof mem);
-    fw_mem = mem;
-    fw_size = sizeof mem;
-    g_bios_vars = NULL;
-    fw_vars_save();   /* must not crash, must not create anything - nothing to check a path against */
-    checks++;   /* reaching here without a crash is the check */
+    uint8_t *img = make_img(IMG, NV, 0x11);
+    write_file(path("b.fd"), img, IMG);
+    remove(path("b.vars"));
+    g_bios_vars = path("b.vars");
+    fw_load(path("b.fd"));
+    CHECK(fw_size == IMG && fw_flash_len == NV, "one image: flash is the store (%u), image size %u", fw_flash_len, fw_size);
+    CHECK(nmm == 1 && mm.lo == FW_BASE && mm.hi == FW_BASE + NV - 1, "flash on the bus over the store's addresses");
+    CHECK(!memcmp(fw_vars, img, NV), "no file yet: the flash starts as the image's own store");
+
+    /* OVMF's detection (QemuFlashDetected) */
+    uint8_t orig = (uint8_t)RD(100, 1);
+    CHECK(orig == 0x5A, "array read");
+    WR(100, 1, 0x50);
+    CHECK(RD(100, 1) == orig, "after 50h (clear status) reads give the array again (RAM would give 50h)");
+    WR(100, 1, 0x70);
+    CHECK(RD(100, 1) == 0x00, "after 70h: the cleared status, 00h - OVMF's 'behaves as FLASH'");
+    WR(100, 1, 0xFF);
+    CHECK(RD(100, 1) == orig, "FFh: read array");
+    CHECK(saves == 0 && !fw_vars_first, "no data written by detection, nothing to save");
+
+    /* QemuFlashWrite: 10h + byte per byte, FFh at the end */
+    const char *msg = "hello";
+    for (int i = 0; i < 5; i++) { WR(200 + i, 1, 0x10); WR(200 + i, 1, (uint8_t)msg[i]); }
+    CHECK((RD(204, 1) & 0x80) == 0x80, "after programming, reads return the status (ready)");
+    WR(204, 1, 0xFF);
+    CHECK(!memcmp(fw_vars + 200, "hello", 5), "bytes programmed into the store");
+    CHECK(RD(200, 4) == 0x6C6C6568u, "4-byte read, little-endian");
+    CHECK(RD(200, 8) == 0xFFFFFF6F6C6C6568ull, "8-byte read");
+
+    /* debounced save */
+    CHECK(fw_vars_first != 0, "a write marks the store unsaved");
+    now_ns += 500000000ull;
+    fw_vars_poll();
+    CHECK(saves == 0, "half a second after the last write: not saved yet");
+    now_ns += 600000000ull;
+    fw_vars_poll();
+    CHECK(saves == 1, "a second after the last write: saved");
+    uint8_t back[NV];
+    CHECK(read_file(path("b.vars"), back, NV) == NV && !memcmp(back, fw_vars, NV), "the file holds the store, %u bytes", NV);
+    fw_vars_poll();
+    CHECK(saves == 1, "nothing new: no second save");
+
+    /* steady writes: saved after ten seconds anyway */
+    for (int s = 0; s < 12; s++) {
+        WR(300, 1, 0x10); WR(300, 1, (uint8_t)s); WR(300, 1, 0xFF);
+        now_ns += 900000000ull;
+        fw_vars_poll();
+    }
+    CHECK(saves == 2, "a guest that never stops writing is saved after ten seconds (%d saves)", saves);
+
+    /* block erase: 20h, D0h, then status */
+    memset(fw_vars + 4096, 0x00, 4096);
+    fw_vars[4095] = 0x00; fw_vars[8192] = 0x00;
+    WR(4096 + 17, 1, 0x20);
+    WR(4096 + 17, 1, 0xD0);
+    CHECK(RD(4096, 1) == 0x80, "after erase: status ready");
+    WR(0, 1, 0xFF);
+    int erased = 1;
+    for (int i = 0; i < 4096; i++) erased &= fw_vars[4096 + i] == 0xFF;
+    CHECK(erased, "the whole 4 KB block containing the address is erased");
+    CHECK(fw_vars[4095] == 0x00 && fw_vars[8192] == 0x00, "only that block");
+    /* erase not confirmed: nothing erased, back to array */
+    fw_vars[8192] = 0x12;
+    WR(8192, 1, 0x20); WR(8192, 1, 0x77);
+    CHECK(fw_vars[8192] == 0x12 && RD(8192, 1) == 0x12, "erase without D0h confirm: no erase, read array");
+
+    /* CFI and identifier */
+    WR(0, 1, 0x98);
+    CHECK(RD(0x10, 1) == 'Q' && RD(0x11, 1) == 'R' && RD(0x12, 1) == 'Y', "CFI query: QRY");
+    CHECK(RD(0x27, 1) == 16, "CFI device size 2^16 (%u)", (unsigned)RD(0x27, 1));
+    CHECK(RD(0x2D, 1) == NV / 4096 - 1 && RD(0x2F, 1) == 0x10 && RD(0x30, 1) == 0, "CFI erase block region");
+    WR(0, 1, 0xFF);
+    WR(0, 1, 0x90);
+    CHECK(RD(0, 1) == 0x89 && RD(1, 1) == 0x18, "identifier");
+    WR(0, 1, 0xF0);
+    CHECK(RD(100, 1) == orig, "F0h: read array");
+
+    /* reset: back to array mode, bytes kept */
+    WR(0, 1, 0x70);
+    pflash_reset(&fw_flash);
+    CHECK(RD(200, 1) == 'h', "reset: read array, contents kept");
+
+    /* exit save, then a new load picks the file up */
+    WR(500, 1, 0x40); WR(500, 1, 0xAB);
+    fw_vars_save();
+    CHECK(saves == 3, "exit: unsaved writes saved");
+    free(img);
+    uint8_t keep[NV];
+    memcpy(keep, fw_vars, NV);
+    reset_fw();
+    g_bios_vars = path("b.vars");
+    fw_load(path("b.fd"));
+    CHECK(fw_flash_len == NV && !memcmp(fw_vars, keep, NV), "next run: the store comes from the file");
+    fw_vars_save();
+    CHECK(saves == 3, "nothing written: exit does not rewrite the file");
+    reset_fw();
+}
+
+static void test_create_at_exit(void)
+{
+    uint8_t *img = make_img(IMG, NV, 0x22);
+    write_file(path("c.fd"), img, IMG);
+    remove(path("c.vars"));
+    g_bios_vars = path("c.vars");
+    fw_load(path("c.fd"));
+    int s0 = saves;
+    fw_vars_save();
+    uint8_t back[NV];
+    CHECK(saves == s0 + 1 && read_file(path("c.vars"), back, NV) == NV && !memcmp(back, img, NV),
+          "no writes at all: the file is still created at exit, from the image's store");
+    free(img);
+    reset_fw();
+}
+
+static void test_split(void)
+{
+    uint8_t *code = make_img(IMG, 0, 0x33);
+    uint8_t *vars = make_img(NV, NV, 0);
+    write_file(path("code.fd"), code, IMG);
+    remove(path("d.vars"));
+    g_bios_vars = path("d.vars");
+    CHECK(load_dies(path("code.fd")) && strstr(die_msg, "copy the OVMF_VARS"), "code only, no vars file: refused, says to copy one: %s", die_msg);
+    reset_fw();
+    write_file(path("d.vars"), vars, NV);
+    g_bios_vars = path("d.vars");
+    fw_load(path("code.fd"));
+    CHECK(fw_size == IMG + NV && fw_flash_len == NV, "split: vars below code (%u + %u)", fw_flash_len, fw_size);
+    CHECK(!memcmp(fw_img, vars, NV) && !memcmp(fw_img + NV, code, IMG), "split: image is VARS then CODE");
+    CHECK(mm.lo == FW_BASE && mm.hi == FW_BASE + NV - 1, "split: flash at the bottom");
+    WR(64, 1, 0x10); WR(64, 1, 0x99); WR(64, 1, 0xFF);
+    fw_vars_save();
+    uint8_t back[NV];
+    CHECK(read_file(path("d.vars"), back, NV) == NV && back[64] == 0x99, "split: writes saved to the vars file");
+    reset_fw();
+    /* the vars file given as -bios */
+    uint8_t *big = make_img(IMG, IMG, 0);
+    write_file(path("big.vars"), big, IMG);
+    free(big);
+    g_bios_vars = path("x.vars");
+    CHECK(load_dies(path("big.vars")) && strstr(die_msg, "not firmware"), "OVMF_VARS as -bios: refused");
+    reset_fw();
+    free(code); free(vars);
+}
+
+static void test_refusals(void)
+{
+    uint8_t *img = make_img(IMG, NV, 0x55);
+    write_file(path("e.fd"), img, IMG);
+    /* old style: the whole image */
+    write_file(path("old.vars"), img, IMG);
+    g_bios_vars = path("old.vars");
+    CHECK(load_dies(path("e.fd")) && strstr(die_msg, "older vslop"), "an old whole-image file: refused with a note: %s", die_msg);
+    reset_fw();
+    /* a store of another size */
+    uint8_t *small = make_img(32768, 32768, 0);
+    write_file(path("small.vars"), small, 32768);
+    g_bios_vars = path("small.vars");
+    CHECK(load_dies(path("e.fd")) && strstr(die_msg, "different firmware"), "store size mismatch: refused");
+    reset_fw();
+    /* right size, no header */
+    uint8_t junk[NV];
+    memset(junk, 0xAA, sizeof junk);
+    write_file(path("junk.vars"), junk, NV);
+    g_bios_vars = path("junk.vars");
+    CHECK(load_dies(path("e.fd")) && strstr(die_msg, "not a UEFI variable store"), "no header: refused");
+    reset_fw();
+    /* header says a different length than the file */
+    uint8_t *trunc = make_img(NV, NV, 0);
+    write_file(path("trunc.vars"), trunc, NV - 4096);
+    g_bios_vars = path("trunc.vars");
+    CHECK(load_dies(path("e.fd")), "truncated store: refused");
+    reset_fw();
+    /* empty file */
+    write_file(path("empty.vars"), "", 0);
+    g_bios_vars = path("empty.vars");
+    CHECK(load_dies(path("e.fd")), "empty file: refused");
+    reset_fw();
+    free(img); free(small); free(trunc);
+}
+
+static void test_save_failure(void)
+{
+    uint8_t *img = make_img(IMG, NV, 0x66);
+    write_file(path("f.fd"), img, IMG);
+    g_bios_vars = path("no-such-dir/f.vars");
+    fw_load(path("f.fd"));
+    int s0 = saves;
+    WR(70, 1, 0x10); WR(70, 1, 1);
+    now_ns += 2000000000ull;
+    fw_vars_poll();
+    fw_vars_poll();
+    fw_vars_poll();
+    CHECK(saves == s0 && fw_vars_failed == 1 && !fw_vars_first, "a failing save is tried once, not every poll");
+    WR(71, 1, 0x10); WR(71, 1, 1);
+    now_ns += 2000000000ull;
+    fw_vars_poll();
+    CHECK(fw_vars_failed == 2, "the next write tries again");
+    free(img);
+    reset_fw();
+}
+
+static void test_hostile(void)
+{
+    uint8_t *img = make_img(IMG, NV, 0x77);
+    write_file(path("g.fd"), img, IMG);
+    remove(path("g.vars"));
+    g_bios_vars = path("g.vars");
+    fw_load(path("g.fd"));
+    /* 8-byte program at the last byte: one byte in range, the rest dropped */
+    WR(NV - 1, 8, 0x10);
+    WR(NV - 1, 8, 0x1122334455667788ull);
+    CHECK(fw_vars[NV - 1] == 0x88 && (RD(0, 1) & 0x10), "program past the end: clipped, programming error set");
+    WR(0, 1, 0x50);
+    CHECK(RD(NV - 1, 8) == 0xFFFFFFFFFFFFFF88ull, "read past the end: FFh for the missing bytes");
+    /* odd sizes */
+    (void)RD(0, 0); (void)RD(0, 9); WR(0, 0, 0xFF); WR(0, 77, 0xFF);
+    /* every command byte, then every second byte, at several places */
+    uint32_t offs[] = { 0, 1, 4095, 4096, NV - 4096, NV - 1 };
+    for (int c = 0; c < 256; c++)
+        for (int d = 0; d < 256; d += 15)
+            for (unsigned o = 0; o < sizeof offs / sizeof offs[0]; o++) {
+                WR(offs[o], 1, (uint64_t)c);
+                WR(offs[o], 1, (uint64_t)d);
+                (void)RD(offs[o], 8);
+                WR(offs[o], 1, 0xFF);
+            }
+    CHECK(fw_flash.cmd == 0xFF && !fw_flash.wcycle, "after every command: read array again");
+    /* direct pflash calls with offsets far outside (the bus never sends these) */
+    pflash_write(&fw_flash, 0xFFFFFFF0u, 8, 0x20);
+    pflash_write(&fw_flash, 0xFFFFFFF0u, 8, 0xD0);
+    pflash_write(&fw_flash, 0xFFFFFFFFu, 8, 0x10);
+    pflash_write(&fw_flash, 0xFFFFFFFFu, 8, ~0ull);
+    pflash_write(&fw_flash, 0, 1, 0xFF);
+    CHECK(pflash_read(&fw_flash, 0xFFFFFFFFu, 8) == ~0ull, "far outside: all ones, nothing touched");
+    free(img);
+    reset_fw();
 }
 
 int main(void)
 {
-    char dir[] = "/tmp/vslop-test-fw-vars-XXXXXX";
     if (!mkdtemp(dir)) { fprintf(stderr, "cannot create a temp dir\n"); return 2; }
-    test_fresh_load_no_vars_file(dir);
-    test_vars_file_overlays(dir);
-    test_vars_size_mismatch_refused(dir);
-    test_no_bias_vars_option_unaffected(dir);
-    test_save_roundtrip(dir);
-    test_no_op_without_option();
+    test_no_option();
+    test_single_image();
+    test_create_at_exit();
+    test_split();
+    test_refusals();
+    test_save_failure();
+    test_hostile();
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

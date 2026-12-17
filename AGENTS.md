@@ -172,25 +172,27 @@ Run on Linux/KVM:
   PendingInterruption is refused), so a guest INT3 during a session with
   a software breakpoint still kills vslop - OPEN in
   docs/BENCH_REPORTS.md, with suggested alternatives.
-- **Secure Boot (Stage 4b item 7, 2026-12-17), first piece:** persistent
-  UEFI NVRAM, a prerequisite - without it, any Secure Boot keys enrolled in
-  a run would reset to "none enrolled" on the very next one, so there is
-  nothing for a persisted enrollment to mean yet. `-bios-vars FILE`
-  (`src/dev_fw.h`, extracted out of `vslop_core.h` into its own module so
-  it is unit-testable: `tests/test_fw_vars.c`, real file I/O, no
-  hypervisor) keeps `-bios`'s firmware image - variables and all - across
-  runs instead of starting fresh each time, the way a real PC's flash
-  does; `-bios` alone is unaffected (existing tests that share a read-only
-  system OVMF.fd keep working unchanged). **Still needed, not attempted
-  here:** an OVMF build with `SECURE_BOOT_ENABLE=TRUE` and its default
-  Microsoft-signed KEK/db varstore template (the system `ovmf` package
-  most tests use is not built that way - a packaging/fetch concern, not
-  vslop code) - without that, Secure Boot has no keys to enroll in the
-  first place, so this persistence has nothing to persist yet either.
-  Never run on WHP. **Correction (2026-12-17, from EDK2's source):** OVMF
-  sees no flash in vslop (`-bios` is plain RAM) and keeps variables in RAM,
-  so `-bios-vars` saves an unchanged image; Ubuntu's secboot OVMF needs SMM
-  and hangs. Plan: docs/ROADMAP.md step 7 "Findings".
+- **Secure Boot (Stage 4b item 7): works on KVM (2026-12-18).**
+  `-bios-vars FILE` turns the firmware's variable store into a CFI flash
+  chip on the memory bus (`src/dev_pflash.h`, QEMU pflash_cfi01's command
+  set as OVMF's QemuFlash.c probes and uses it; glue in `src/dev_fw.h`);
+  FILE holds the store only (QEMU's OVMF_VARS format), saved a second
+  after the last write and at exit. One image with a store, or split
+  `-bios OVMF_CODE.fd -bios-vars copy-of-OVMF_VARS.fd` (laid out as QEMU's
+  two chips). On KVM: shell `setvar` and Linux efivarfs writes survive a
+  restart; Ubuntu 22.04's plain (non-SMM) `OVMF_CODE_4M.fd` + a copy of
+  `OVMF_VARS_4M.ms.fd` boots shim -> GRUB -> signed kernel with "Secure
+  boot enabled" and refuses the unsigned shell (`tests/test_uefi_flash.sh`,
+  in `make test`; `tests/test_fw_vars.sh` unit test; fuzz target
+  `pflash`). No EDK2 build is needed for that; `tools/build_ovmf.sh`
+  (never run) builds one from a pinned tag for the owner. Without
+  `-bios-vars` the image is plain memory as before (WHP: Linux via
+  OVMF.fd boots on the new build, 2026-12-18). `-bios-vars` is in
+  `-config` and `vslop_mgr.py` ("rw"). **Not yet on WHP:** the flash
+  itself (needs the new vslop_mgr.py on the host; OVMF_CODE_4M.fd and
+  OVMF_VARS_4M.ms.fd are in D:\vslop-share\ovmf-sb for the images
+  folder), Windows 11 with Secure Boot on. Old `-bios-vars` files (whole
+  images) are refused with a note. Snapshots do not carry the store.
 
 Run on Windows + WHP (owner-run, 2026-12-17):
 - Windows 11 23H2 **installed** and runs (local account via Shift+F10 and
@@ -565,7 +567,7 @@ Device status in one line each (Linux/KVM):
   (direct boot and OVMF). On WHP (2026-12-17) Windows 11 reads it:
   Win32_PhysicalMemory "DIMM 0" 4 GB (-m 4096), vendor VirtualSlop,
   product "vslop PC", SMBIOS 3.0, socket "CPU 0" with 2 cores.
-- Not written: HD Audio, Secure Boot.
+- Not written: HD Audio. Secure Boot: KVM only so far (above).
 
 Linux guests that load kernel modules crash intermittently on this
 development machine because of nested KVM under VirtualBox (QUESTIONS.md
@@ -714,9 +716,11 @@ and a mouse click work, re-tested 2026-12-17 13:09: Stage 1 done.
   (+ `test_smbios.c`; dmidecode decodes the dumps; Linux guest on KVM)
 - `src/dev_fw.h` - external firmware (`-bios`) loading and its persistent
   variable store (`-bios-vars`, for Secure Boot, Stage 4b); included by
-  `vslop_core.h` right after `guest_mem.h`. `tests/test_fw_vars.sh`
-  (+ `test_fw_vars.c`) drives `fw_load()`/`fw_vars_save()` with real file
-  I/O, no hypervisor
+  `vslop_core.h` right after `guest_mem.h`. `src/dev_pflash.h` - the
+  store's flash chip (pure state machine). `tests/test_fw_vars.sh`
+  (+ `test_fw_vars.c`) with real file I/O, no hypervisor;
+  `tests/test_uefi_flash.sh` real OVMF on KVM incl. Secure Boot;
+  `tests/fuzz/fuzz_pflash.c`; `tools/build_ovmf.sh` builds OVMF (owner)
 
 ## Build and run
 Windows:
