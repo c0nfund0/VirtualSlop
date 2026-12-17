@@ -160,10 +160,16 @@ Run on Linux/KVM:
      the part most likely to be wrong if this does not compile) and
      switched to always writing both the pending event and RIP registers
      in one call instead of conditionally.
-  Please re-run the bench's exact repros (hbreak on a 2-CPU guest on both
-  Linux and Windows 11, continue; also a *pure* software-breakpoint-only
-  session with no hardware breakpoint ever set, in case that narrower
-  path still reaches a halted CPU some other way) after this.
+  **Bench (2026-12-17 21:46):** `vslop.exe` does not compile
+  (`InstructionLength` is not in `WHV_X64_PENDING_EXCEPTION_EVENT`), and
+  `make test`'s test_nohost/test_net_thread lack the new
+  `cpu_state_get/set` stubs. With that one line removed, fix 1 holds on
+  WHP: 29 Linux and 13 Windows 11 sessions with 2 CPUs (hbreak and
+  software-only), no crash. Fix 2 does not: WHP accepted none of seven
+  ways to re-inject a guest's #BP (PendingEvent breaks the next run,
+  PendingInterruption is refused), so a guest INT3 during a session with
+  a software breakpoint still kills vslop - OPEN in
+  docs/BENCH_REPORTS.md, with suggested alternatives.
 - **Secure Boot (Stage 4b item 7, 2026-12-17), first piece:** persistent
   UEFI NVRAM, a prerequisite - without it, any Secure Boot keys enrolled in
   a run would reset to "none enrolled" on the very next one, so there is
@@ -427,11 +433,11 @@ Device status in one line each (Linux/KVM):
   interrupt) - writing registers to it while marked so left it unable to
   run again. Fixed (`whp_clear_halt()` in `vslop.c`, called from
   `gdb_plat_set()` and `gdb_plat_debug()`): clear that flag first, the
-  same precedent. **Bench re-run (2026-12-17 19:29): still crashes** (1 run in 2,
-  plain build); HaltSuspend was cleared but the CPU still failed. The
-  bench's experiment points at the exception bitmap being changed while
-  another CPU runs, and at the guest's own INT3 re-injection - two OPEN
-  items in docs/BENCH_REPORTS.md. Also noted (not
+  same precedent. Bench re-run (2026-12-17 19:29): still crashed; the
+  real cause was the exception bitmap being changed while another CPU
+  runs, fixed in cccd5c0 and verified on WHP at 21:46 (see "two more
+  crash bugs" above). Still OPEN: the guest's own INT3 while gdb has a
+  software breakpoint set. Also noted (not
   fixed, likely guest/tickless-idle behaviour rather than a stub bug):
   `stepi` on a CPU halted in Windows' idle loop sometimes never reports.
   Open questions from before the first real run, still open: TF leaking

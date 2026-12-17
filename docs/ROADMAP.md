@@ -471,9 +471,12 @@ for debugging vslop itself (e.g. where a Windows boot stops).
    (`WHvRegisterInternalActivityState.HaltSuspend`), and writing registers
    to it that way left it unable to run again. Fixed (`whp_clear_halt()`
    in `src/vslop.c`, the same flag `hv_intr_inject()` already clears to
-   wake CPU 0 for a real interrupt) but the bench's re-run (2026-12-17 19:29) still
-   crashes: the cause looks like the exception bitmap changing while
-   another CPU runs (open bench report). Also noted, not fixed (likely
+   wake CPU 0 for a real interrupt); the remaining cause, the exception
+   bitmap changing while another CPU runs, was fixed in cccd5c0 and holds
+   on WHP (bench 2026-12-17 21:46: 42 sessions, Linux and Windows 11, 2
+   CPUs, no crash). Still open: a guest's own INT3 while a software
+   breakpoint is set kills vslop - WHP refuses every way the bench tried
+   to hand the #BP back (open bench report). Also noted, not fixed (likely
    guest/tickless-idle behaviour, not a stub bug): `stepi` on a CPU halted
    in an idle loop sometimes never reports.
    The control port it sits on (keys, mouse, screenshots, registers,
