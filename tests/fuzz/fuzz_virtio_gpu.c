@@ -18,7 +18,10 @@
  *   4  BAR4 write: u16 offset, u8 size, u64 value;  5  BAR4 read
  *   6  PCI configuration write: u8 offset, u8 size, u32 value
  *   7  device reset and set-up again
- *   8  draw the screen as a window would, and take the dirty area
+ *   8  the window: u8 what, u32 a, b - ask for an a x b display
+ *      (vgpu_request_size()), or the host pointer at a, b on or off
+ *   9  draw the screen as a window would, and take the dirty area
+ * The driver takes the EDID feature, so GET_EDID is answered.
  *
  * Checked besides ASan/UBSan: the host memory accounted never passes the
  * budget, and after the final reset it is back to 0 with no resource left.
@@ -47,6 +50,7 @@ static void setup(void)
     cfg_wr(4, 2, 7);
     bar = (uint64_t)(cfg_rd(0x20, 4) & ~0xFu) | (uint64_t)cfg_rd(0x24, 4) << 32;
     mw(0x14, 1, 0); mw(0x14, 1, 3);
+    mw(0x08, 4, 0); mw(0x0C, 4, 2);                /* VIRTIO_GPU_F_EDID */
     mw(0x08, 4, 1); mw(0x0C, 4, 1); mw(0x14, 1, 0x0B);
     for (int q = 0; q < 2; q++) {
         qavail[q] = qdesc[q] + 0x8000; qused[q] = qdesc[q] + 0xC000;
@@ -125,7 +129,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     uint8_t b[600];
     static uint32_t px[1280 * 800];
     for (int ops = 0; more(1) && ops < 200; ops++) {
-        switch (g8() % 9) {
+        switch (g8() % 10) {
         case 0: {
             uint32_t type = types[g8() % (sizeof types / sizeof types[0])];
             uint32_t len = g8(), cap = g8();
@@ -179,6 +183,12 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         case 5: { uint16_t o = g16() & 0x3FFF; (void)mr(o, 1 << (g8() & 3)); break; }
         case 6: { uint8_t o = g8(); uint8_t s = (uint8_t)(1 << (g8() % 3)); cfg_wr(o, s, g32()); break; }
         case 7: setup(); break;
+        case 8: {
+            uint8_t what = g8();
+            uint32_t a = g32(), c = g32();
+            if (what & 1) vgpu_host_pointer(what & 2, (int)a, (int)c);
+            else (void)vgpu_request_size((int32_t)a, (int32_t)c, NULL, NULL);
+            break; }
         default: {
             int w, h, r[4];
             display_size(&w, &h);

@@ -1828,8 +1828,10 @@ static void paint_step(void)
         if (display_size(&w, &h) != DISPLAY_FB || h <= 0 || !GetClientRect(g_hwnd, &rc)) {
             InvalidateRect(g_hwnd, NULL, FALSE);
         } else {
-            int ch = rc.bottom - rc.top;   /* the window may show the screen scaled */
-            RECT u = { rc.left, (int)((int64_t)y0 * ch / h), rc.right, (int)(((int64_t)y1 + 1) * ch / h + 1) };
+            int v[4];   /* the window may show the screen scaled, with bars (display_view()) */
+            display_view(rc.right - rc.left, rc.bottom - rc.top, w, h, v);
+            RECT u = { rc.left, v[1] + (int)((int64_t)y0 * v[3] / h), rc.right,
+                       v[1] + (int)(((int64_t)y1 + 1) * v[3] / h + 1) };
             InvalidateRect(g_hwnd, &u, FALSE);
         }
         InterlockedIncrement(&frame_part);
@@ -1883,8 +1885,20 @@ static void cp_init(void)
 }
 
 /* The framebuffer (dev_vga.h), when the guest has switched it on: the window
- * takes the mode's size, scaled down if the screen is smaller. */
+ * takes the mode's size, scaled down if the screen is smaller.
+ *
+ * The window can be resized (ROADMAP Stage D, 2026-12-18). Once the user
+ * has resized or maximized it, it keeps that size: a mode change no longer
+ * resizes it (the picture is scaled into it, same shape, with bars:
+ * display_view()), and with virtio-gpu the guest is asked for a display of
+ * the window's size (win_ask_guest(), 300 ms after the last change, so a
+ * drag does not ask at every step). Until then, and after "Fit window to
+ * the guest screen" in the title bar's menu, the window follows the mode
+ * as before. win_fitting: WM_SIZE caused by vslop itself, not the user. */
+#define WIN_STYLE (WS_OVERLAPPEDWINDOW)     /* resizable, with maximize */
+#define WIN_TIMER_ASK 2                     /* SetTimer id: ask the guest for the window's size */
 static int fb_w, fb_h;              /* mode the window is sized for; 0 = text/13h */
+static int win_user_sized, win_fitting;
 static void win_fit(HWND h)
 {
     int w = WIN_W, ht = WIN_H, mw, mh;
@@ -1894,7 +1908,9 @@ static void win_fit(HWND h)
     if (display_size(&mw, &mh) == DISPLAY_FB) { w = mw; ht = mh; } else mw = mh = 0;
     if (mw == fb_w && mh == fb_h) return;
     fb_w = mw; fb_h = mh;
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    InvalidateRect(h, NULL, FALSE);   /* the bars move with the picture's shape */
+    if (win_user_sized || IsZoomed(h) || IsIconic(h)) return;   /* the user's size stays */
+    DWORD style = WIN_STYLE;
     RECT wa, fr = { 0, 0, 0, 0 };
     SystemParametersInfoA(SPI_GETWORKAREA, 0, &wa, 0);
     AdjustWindowRect(&fr, style, FALSE);   /* the frame's own size */
@@ -1904,7 +1920,22 @@ static void win_fit(HWND h)
         if ((int64_t)w * ah > (int64_t)ht * aw) { ht = (int)((int64_t)ht * aw / w); w = aw; }
         else { w = (int)((int64_t)w * ah / ht); ht = ah; }
     }
+    win_fitting++;
     SetWindowPos(h, NULL, 0, 0, w + fw, ht + fh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    win_fitting--;
+}
+
+/* The user's window size to the guest (virtio-gpu; otherwise nothing
+ * happens and the picture stays scaled). */
+static void win_ask_guest(HWND h)
+{
+    RECT rc;
+    if (IsIconic(h) || !GetClientRect(h, &rc) || rc.right < 1 || rc.bottom < 1) return;
+    uint32_t ow, oh;
+    int r = vgpu_request_size(rc.right, rc.bottom, &ow, &oh);
+    if (r != VGPU_REQ_NONE && r != VGPU_REQ_SAME)
+        fprintf(stderr, "vslop: window %ldx%ld: guest display %ux%u %s\n", (long)rc.right, (long)rc.bottom,
+                (unsigned)ow, (unsigned)oh, r == VGPU_REQ_SENT ? "asked" : "kept until a virtio-gpu driver starts");
 }
 /* Every mode is drawn by dev_display.h, as on Linux and in screenshots, and
  * stretched to the window; with -gditext only the framebuffer is (text and
@@ -1956,6 +1987,18 @@ static void frame_note(uint64_t t0, uint64_t t1)
     }
 }
 
+/* Black where the picture (view v, display_view()) does not reach. */
+static void win_bars(HDC dc, const RECT *rc, const int v[4])
+{
+    HBRUSH b = (HBRUSH)GetStockObject(BLACK_BRUSH);
+    RECT t = { 0, 0, rc->right, v[1] }, bt = { 0, v[1] + v[3], rc->right, rc->bottom };
+    RECT l = { 0, v[1], v[0], v[1] + v[3] }, r = { v[0] + v[2], v[1], rc->right, v[1] + v[3] };
+    if (t.bottom > 0) FillRect(dc, &t, b);
+    if (bt.top < bt.bottom) FillRect(dc, &bt, b);
+    if (l.right > 0) FillRect(dc, &l, b);
+    if (r.left < r.right) FillRect(dc, &r, b);
+}
+
 static int render_fb(HDC dc)
 {
     static uint32_t *pix;
@@ -1984,9 +2027,12 @@ static int render_fb(HDC dc)
     bi.bmiHeader.biSize = sizeof bi.bmiHeader;
     bi.bmiHeader.biWidth = w; bi.bmiHeader.biHeight = -h;   /* top-down */
     bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
-    SetStretchBltMode(dc, (rc.right >= w && rc.bottom >= h) ? COLORONCOLOR : HALFTONE);   /* smooth only when shrinking */
+    int v[4];
+    display_view(rc.right, rc.bottom, w, h, v);
+    win_bars(dc, &rc, v);
+    SetStretchBltMode(dc, (v[2] >= w && v[3] >= h) ? COLORONCOLOR : HALFTONE);   /* smooth only when shrinking */
     SetBrushOrgEx(dc, 0, 0, NULL);
-    StretchDIBits(dc, 0, 0, rc.right, rc.bottom, 0, 0, w, h, pix, &bi, DIB_RGB_COLORS, SRCCOPY);
+    StretchDIBits(dc, v[0], v[1], v[2], v[3], 0, 0, w, h, pix, &bi, DIB_RGB_COLORS, SRCCOPY);
     return 1;
 }
 
@@ -2046,7 +2092,13 @@ static void render(HDC dc)
             PatBlt(mdc, col * CELL_W, row * CELL_H + cs, CELL_W, ce - cs + 1, DSTINVERT);
         }
     }
-    BitBlt(dc, 0, 0, WIN_W, WIN_H, mdc, 0, 0, SRCCOPY);
+    RECT rc;
+    int v[4];
+    GetClientRect(g_hwnd, &rc);
+    display_view(rc.right, rc.bottom, WIN_W, WIN_H, v);
+    win_bars(dc, &rc, v);
+    if (v[2] == WIN_W && v[3] == WIN_H) BitBlt(dc, v[0], v[1], WIN_W, WIN_H, mdc, 0, 0, SRCCOPY);
+    else { SetStretchBltMode(dc, COLORONCOLOR); StretchBlt(dc, v[0], v[1], v[2], v[3], mdc, 0, 0, WIN_W, WIN_H, SRCCOPY); }
 }
 
 /* The title says whether the mouse is captured and which layout pasted text
@@ -2054,6 +2106,7 @@ static void render(HDC dc)
  * control port's kbd command changes the layout from another thread). */
 #define IDM_KBD_US 0x1010   /* system-menu ids: below F000h, low 4 bits clear */
 #define IDM_KBD_FI 0x1020
+#define IDM_FIT    0x1030
 static int title_cap = -1, title_fi = -1;
 static void win_title(HWND h)
 {
@@ -2111,14 +2164,30 @@ static void update_shift(void)
 
 /* -usb: while the guest reads the USB tablet, the pointer is not captured:
  * its position in the window goes to the guest as absolute coordinates. */
-static int tab_btn;
+/* The position maps through the picture's place in the window
+ * (display_view(): scaled, with bars), not the whole window. With
+ * virtio-gpu the guest's cursor image is drawn at the host pointer at once
+ * (vgpu_host_pointer()); the guest's MOVE_CURSOR comes a frame or more
+ * later. */
+static int tab_btn, tab_tracking;
 static void tablet_send(HWND h, LPARAM l, int wheel)
 {
     RECT rc;
     GetClientRect(h, &rc);
-    int x = (short)LOWORD(l), y = (short)HIWORD(l);
-    int cw = rc.right > 1 ? rc.right - 1 : 1, ch = rc.bottom > 1 ? rc.bottom - 1 : 1;
-    usb_tablet_event((int)((int64_t)x * 32767 / cw), (int)((int64_t)y * 32767 / ch), tab_btn, wheel);
+    int x = (short)LOWORD(l), y = (short)HIWORD(l), w, ht, v[4], tx, ty, px, py;
+    display_size(&w, &ht);
+    display_view(rc.right, rc.bottom, w, ht, v);
+    display_view_tablet(v, x, y, &tx, &ty);
+    usb_tablet_event(tx, ty, tab_btn, wheel);
+    int sw, sh;
+    if (display_ext.size && display_ext.size(&sw, &sh) && sw == w && sh == ht) {
+        int in = display_view_pixel(v, w, ht, x, y, &px, &py);
+        vgpu_host_pointer(in, px, py);
+        if (in && !tab_tracking) {   /* WM_MOUSELEAVE when it leaves the window */
+            TRACKMOUSEEVENT te = { sizeof te, TME_LEAVE, h, 0 };
+            tab_tracking = TrackMouseEvent(&te) != 0;
+        }
+    }
 }
 
 /* AltGr on a Windows host arrives as two keys: a made-up left Ctrl, then
@@ -2158,6 +2227,14 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (m == WM_KEYDOWN && !(l & (1 << 30))) kbd_layout_set(h, !g_kbd_fi);
         return 0;
     }
+    if (m == WM_SYSCOMMAND && (w & 0xFFF0) == IDM_FIT) {   /* follow the guest's mode again */
+        win_user_sized = 0;
+        KillTimer(h, WIN_TIMER_ASK);
+        if (IsZoomed(h)) { win_fitting++; ShowWindow(h, SW_RESTORE); win_fitting--; }
+        fb_w = fb_h = -1;
+        win_fit(h);
+        return 0;
+    }
     if (m == WM_SYSCOMMAND && ((w & 0xFFF0) == IDM_KBD_US || (w & 0xFFF0) == IDM_KBD_FI)) {
         kbd_layout_set(h, (w & 0xFFF0) == IDM_KBD_FI);
         return 0;
@@ -2191,6 +2268,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         case WM_RBUTTONUP: tab_btn &= ~2; if (!tab_btn) ReleaseCapture(); tablet_send(h, l, 0); return 0;
         case WM_MBUTTONUP: tab_btn &= ~4; if (!tab_btn) ReleaseCapture(); tablet_send(h, l, 0); return 0;
         case WM_MOUSEMOVE: tablet_send(h, l, 0); return 0;
+        case WM_MOUSELEAVE: tab_tracking = 0; vgpu_host_pointer(0, 0, 0); return 0;
         case WM_MOUSEWHEEL: {
             POINT p = { (short)LOWORD(l), (short)HIWORD(l) };   /* screen coordinates here */
             ScreenToClient(h, &p);
@@ -2216,7 +2294,15 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
          * mouse before a click grabs it) the host's stays. */
         if (LOWORD(l) == HTCLIENT && usb_tablet_active()) { SetCursor(NULL); return TRUE; }
         break;
+    case WM_SIZE:
+        InvalidateRect(h, NULL, FALSE);
+        if (!win_fitting && w != SIZE_MINIMIZED) {   /* the user's resize (or maximize, restore) */
+            win_user_sized = 1;
+            SetTimer(h, WIN_TIMER_ASK, 300, NULL);   /* asks once the size has stayed put for 300 ms */
+        }
+        return 0;
     case WM_TIMER: {   /* the repaints come from timer_thread() */
+        if (w == WIN_TIMER_ASK) { KillTimer(h, WIN_TIMER_ASK); win_ask_guest(h); return 0; }
         win_fit(h);
         win_title(h);
         static int n;
@@ -2570,15 +2656,19 @@ int main(int argc, char **argv)
     wc.lpszClassName = "vslop";
     RegisterClassA(&wc);
     RECT rc = { 0, 0, WIN_W, WIN_H };
-    AdjustWindowRect(&rc, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
+    AdjustWindowRect(&rc, WIN_STYLE, FALSE);
+    win_fitting++;   /* WM_SIZE while it is created is not the user's */
     g_hwnd = CreateWindowA("vslop", "vslop - click to capture mouse (F11 reset)",
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE,
+        WIN_STYLE | WS_VISIBLE,
         CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top, NULL, NULL, wc.hInstance, NULL);
+    win_fitting--;
     HMENU sm = GetSystemMenu(g_hwnd, FALSE);   /* the title bar's menu: paste layout */
     if (sm) {
         AppendMenuA(sm, MF_SEPARATOR, 0, NULL);
         AppendMenuA(sm, MF_STRING, IDM_KBD_US, "Paste layout: &US");
         AppendMenuA(sm, MF_STRING, IDM_KBD_FI, "Paste layout: &Finnish/Swedish");
+        AppendMenuA(sm, MF_SEPARATOR, 0, NULL);
+        AppendMenuA(sm, MF_STRING, IDM_FIT, "Fit &window to the guest screen");
     }
     win_title(g_hwnd);
     SetTimer(g_hwnd, 1, 33, NULL);

@@ -491,6 +491,30 @@ static void test_kbd(void)
     }
 }
 
+/* resize W H: the window's resize, from the control port */
+static void test_resize(void)
+{
+    login();
+    int keep = g_vga_virtio;
+    g_vga_virtio = 1;
+    const char *r = cmd("resize 1601 901");
+    CHECK(starts(r, "OK resize 1600x900") && vgpu.disp_w == 1600 && vgpu.disp_h == 900, "resize: %s", r);
+    r = cmd("resize 1600 900");
+    CHECK(starts(r, "OK resize 1600x900 unchanged"), "same again: %s", r);
+    r = cmd("resize 10 9999");
+    CHECK(starts(r, "OK resize 640x2160"), "clamped: %s", r);
+    static const char *const bad[] = { "resize", "resize 800", "resize 800 600 1", "resize -1 600",
+                                       "resize 800 x", "resize 70000 600", "resize 99999999999999999999999 1" };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        r = cmd(bad[i]);
+        CHECK(starts(r, "ERR resize") && vgpu.disp_w == 640, "%s: %s", bad[i], r);
+    }
+    g_vga_virtio = 0;
+    r = cmd("resize 800 600");
+    CHECK(starts(r, "ERR resize: needs the virtio GPU"), "-vga std: %s", r);
+    g_vga_virtio = keep;
+}
+
 /* COM1 with a TCP client that takes bytes slower than the guest sends. */
 static void test_serial(void)
 {
@@ -563,6 +587,7 @@ int main(int argc, char **argv)
     test_text_screen(argc > 1 ? argv[1] : NULL);
     test_keys();
     test_kbd();
+    test_resize();
     test_mouse_ps2();
     test_read();
     test_machine_commands();

@@ -61,12 +61,13 @@ static uint32_t find_cap(int type, uint32_t *len, int *bar)
     return 0xFFFFFFFFu;
 }
 
+static uint32_t drv_feat_lo;   /* the driver's feature bits 0-31 (EDID is bit 1) */
 static int drv_setup(void)
 {
     mw(0x14, 1, 0);
     mw(0x14, 1, 1); mw(0x14, 1, 3);
-    mw(0x08, 4, 0); mw(0x0C, 4, 0);
-    mw(0x08, 4, 1); mw(0x0C, 4, 1);              /* VERSION_1 only: no 3D, no EDID offered */
+    mw(0x08, 4, 0); mw(0x0C, 4, drv_feat_lo);
+    mw(0x08, 4, 1); mw(0x0C, 4, 1);              /* VERSION_1 */
     mw(0x14, 1, 0x0B);
     if (!(status() & 8)) return 0;
     for (int q = 0; q < 2; q++) {
@@ -106,13 +107,13 @@ static int post(int q, const Desc *ds, int n, uint32_t *written)
 
 #define REQ_AT 0x200000u
 #define REP_AT 0x210000u
-static uint8_t rep[512];
+static uint8_t rep[2048];
 static uint32_t rep_n;
 /* One control request (len bytes at req); returns the response type. */
 static uint32_t cmd(const uint8_t *req, uint32_t len)
 {
     g_put(REQ_AT, req, len);
-    uint8_t z[512];
+    uint8_t z[2048];
     memset(z, 0xEE, sizeof z);
     g_put(REP_AT, z, sizeof z);
     Desc ds[2] = { { REQ_AT, len, 0 }, { REP_AT, sizeof rep, VIRTQ_DESC_F_WRITE } };
@@ -124,7 +125,7 @@ static uint32_t cmd(const uint8_t *req, uint32_t len)
 static void hdr(uint8_t *b, uint32_t type) { memset(b, 0, 24); p32(b, type); }
 
 enum { DISPLAY_INFO = 0x100, CREATE, UNREF, SCANOUT, FLUSH, TRANSFER, ATTACH, DETACH,
-       UPD_CURSOR = 0x300, MOVE_CURSOR, OK = 0x1100, OK_INFO, E_UNSPEC = 0x1200, E_OOM, E_SCANOUT, E_RES,
+       GET_EDID = 0x10A, UPD_CURSOR = 0x300, MOVE_CURSOR, OK = 0x1100, OK_INFO, OK_EDID = 0x1104, E_UNSPEC = 0x1200, E_OOM, E_SCANOUT, E_RES,
        E_CTX, E_PARAM };
 
 static uint32_t create(uint32_t id, uint32_t fmt, uint32_t w, uint32_t h)
@@ -213,7 +214,7 @@ static void test_pci(void)
     CHECK(find_cap(2, NULL, &b) == 0x1800 && b == 4, "notify cap");
     CHECK(mr(0x1000 + 8, 4) == 1 && mr(0x1000 + 12, 4) == 0, "one scanout, no capsets");
     mw(0x00, 4, 0);
-    CHECK((uint32_t)mr(0x04, 4) == 0, "no device features (no 3D, no EDID)");
+    CHECK((uint32_t)mr(0x04, 4) == 2, "device features: EDID only (no 3D): %X", (uint32_t)mr(0x04, 4));
     CHECK(drv_setup(), "driver set-up");
     CHECK(mr(0x12, 2) == 2, "two queues");
     int w, h;
@@ -338,6 +339,25 @@ static void test_cursor(void)
     cursor(UPD_CURSOR, 40, 10, 12, 0, 0);
     render();
     CHECK(at(40, 10) == 0xFF0000 && at(42, 10) == scr(42, 10), "XRGB cursor: X byte taken as alpha (%06X)", at(42, 10));
+    /* the window's pointer: drawn there at once, whatever the guest says, until it leaves */
+    int r2[4];
+    (void)display_take_dirty(r2);
+    vgpu_host_pointer(1, 50, 20);
+    CHECK(display_take_dirty(r2) && r2[0] <= 40 && r2[2] >= 50 + 64, "host pointer marks old and new places dirty");
+    render();
+    CHECK(at(50, 20) == 0xFF0000 && at(40, 10) == scr(40, 10), "cursor drawn at the host pointer");
+    cursor(MOVE_CURSOR, 10, 10, 0, 0, 0);
+    render();
+    CHECK(at(50, 20) == 0xFF0000 && at(10, 10) == scr(10, 10), "guest's MOVE_CURSOR does not pull it away");
+    (void)display_take_dirty(r2);
+    vgpu_host_pointer(1, 50, 20);
+    CHECK(!display_take_dirty(r2), "same place: nothing to repaint");
+    vgpu_host_pointer(1, INT32_MIN, INT32_MAX);
+    CHECK(vgpu.hp_x == -VGPU_CURSOR && vgpu.hp_y == (int32_t)VGPU_MAX_DIM, "host pointer clamped");
+    render();
+    vgpu_host_pointer(0, 0, 0);
+    render();
+    CHECK(at(10, 10) == 0xFF0000 && at(50, 20) == scr(50, 20), "pointer left the window: the guest's place again");
     CHECK(unref(12) == OK, "unref");
     CHECK(create(11, 1, 65, 64) == OK, "too big for a cursor");
     cursor(UPD_CURSOR, 5, 5, 11, 0, 0);
@@ -439,6 +459,99 @@ static void test_hostile(void)
     CHECK(create(40, 2, 1, 1) == OK && unref(40) == OK, "slots reused");
 }
 
+/* The window asks for a size: VIRTIO_GPU_EVENT_DISPLAY, the configuration
+ * interrupt (INTx here: ISR bit 1), and GET_DISPLAY_INFO's new answer. */
+static uint32_t info_size(uint32_t *h)
+{
+    uint8_t b[24];
+    hdr(b, DISPLAY_INFO);
+    if (cmd(b, 24) != OK_INFO) { *h = 0; return 0; }
+    *h = u32(rep + 36);
+    return u32(rep + 32);
+}
+static void test_resize(void)
+{
+    uint32_t ow, oh, h;
+    CHECK(drv_setup(), "driver set-up");
+    (void)mr(0x800, 1);                               /* ISR: read clears */
+    uint8_t gen = (uint8_t)mr(0x15, 1);
+    uint64_t ev = vgpu.size_events;
+    unsigned msi = stub_msi_n;
+    CHECK(vgpu_request_size(1600, 900, &ow, &oh) == VGPU_REQ_SENT && ow == 1600 && oh == 900, "1600x900 asked");
+    CHECK(mr(0x1000, 4) == 1, "events_read: DISPLAY");
+    CHECK((uint8_t)mr(0x15, 1) != gen, "config generation changed");
+    CHECK((mr(0x800, 1) & 2) && !(mr(0x800, 1) & 2), "config interrupt (ISR bit 1), cleared by the read");
+    CHECK(stub_msi_n == msi && vgpu.size_events == ev + 1, "INTx, not MSI (MSI-X off); one event");
+    CHECK(info_size(&h) == 1600 && h == 900, "display info: 1600x900 (%ux%u)", info_size(&h), h);
+    CHECK(vgpu_request_size(1600, 900, NULL, NULL) == VGPU_REQ_SAME && !(mr(0x800, 1) & 2), "same size: nothing");
+    mw(0x1004, 4, 1);
+    CHECK(mr(0x1000, 4) == 0, "events_clear");
+    /* what a request becomes */
+    CHECK(vgpu_request_size(1001, 701, &ow, &oh) == VGPU_REQ_SENT && ow == 1000 && oh == 700, "1001x701 -> %ux%u", ow, oh);
+    CHECK(vgpu_request_size(100, 100, &ow, &oh) == VGPU_REQ_SENT && ow == 640 && oh == 480, "too small -> %ux%u", ow, oh);
+    CHECK(vgpu_request_size(-5, INT64_MIN, &ow, &oh) == VGPU_REQ_SAME && ow == 640 && oh == 480, "negative -> 640x480");
+    CHECK(vgpu_request_size(INT64_MAX, 99999, &ow, &oh) == VGPU_REQ_SENT && ow == 3840 && oh == 2160, "too big -> %ux%u", ow, oh);
+    CHECK(info_size(&h) == 3840 && h == 2160, "display info follows");
+    /* no driver: kept for the next one */
+    mw(0x14, 1, 0);
+    CHECK(vgpu_request_size(1920, 1080, &ow, &oh) == VGPU_REQ_KEPT && mr(0x1000, 4) == 0, "no driver: kept, no event");
+    CHECK(drv_setup(), "driver again");
+    CHECK(info_size(&h) == 1920 && h == 1080, "the new driver reads 1920x1080");
+    /* GET_EDID: only when negotiated; one mode, the display size */
+    uint8_t b[32];
+    memset(b, 0, sizeof b); p32(b, GET_EDID);
+    CHECK(cmd(b, 32) == E_UNSPEC, "GET_EDID without the feature: refused");
+    drv_feat_lo = 2;
+    CHECK(drv_setup(), "driver with EDID");
+    CHECK(cmd(b, 32) == OK_EDID && rep_n == 24 + 8 + 1024 && u32(rep + 24) == 128, "EDID: %X, %u bytes", u32(rep), rep_n);
+    const uint8_t *e = rep + 32;
+    uint8_t sum = 0;
+    for (int i = 0; i < 128; i++) sum = (uint8_t)(sum + e[i]);
+    static const uint8_t head[8] = { 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0 };
+    CHECK(!memcmp(e, head, 8) && sum == 0 && e[18] == 1 && e[19] == 4, "EDID 1.4 header and checksum");
+    int ew = e[56] | (e[58] >> 4) << 8, eh = e[59] | (e[61] >> 4) << 8;
+    CHECK(ew == 1920 && eh == 1080, "preferred timing %dx%d", ew, eh);
+    CHECK(!e[35] && !e[36] && !e[37] && e[38] == 1 && e[39] == 1, "no established or standard timings");
+    CHECK(!memcmp(e + 72, "\0\0\0\xFC\0vslop\n", 11), "monitor name");
+    p32(b + 24, 1);
+    CHECK(cmd(b, 32) == E_SCANOUT, "GET_EDID for scanout 1: refused");
+    CHECK(cmd(b, 28) == E_UNSPEC, "short GET_EDID");
+    p32(b + 24, 0);
+    CHECK(vgpu_request_size(3840, 2160, NULL, NULL) == VGPU_REQ_SENT && cmd(b, 32) == OK_EDID, "largest size");
+    e = rep + 32;
+    sum = 0;
+    for (int i = 0; i < 128; i++) sum = (uint8_t)(sum + e[i]);
+    ew = e[56] | (e[58] >> 4) << 8; eh = e[59] | (e[61] >> 4) << 8;
+    unsigned clk = e[54] | e[55] << 8;
+    CHECK(ew == 3840 && eh == 2160 && sum == 0 && clk > 50000 && clk < 65535, "3840x2160, clock %u0 kHz", clk);
+    mw(0x1004, 4, 1);
+    drv_feat_lo = 0;
+    CHECK(drv_setup(), "driver without EDID again");
+    g_vga_virtio = 0;
+    CHECK(vgpu_request_size(800, 600, &ow, &oh) == VGPU_REQ_NONE && ow == 800, "-vga std: no request");
+    g_vga_virtio = 1;
+    /* the window's geometry (dev_display.h) */
+    int v[4], tx, ty, px, py;
+    display_view(1000, 1000, 1000, 500, v);
+    CHECK(v[0] == 0 && v[1] == 250 && v[2] == 1000 && v[3] == 500, "wide picture: bars above and below");
+    display_view(1000, 500, 500, 500, v);
+    CHECK(v[0] == 250 && v[1] == 0 && v[2] == 500 && v[3] == 500, "tall picture: bars at the sides");
+    display_view(0, -3, 0, 0, v);
+    CHECK(v[2] >= 1 && v[3] >= 1, "empty window: no division by zero");
+    display_view(1000, 1000, 1000, 500, v);
+    display_view_tablet(v, 0, 250, &tx, &ty);
+    CHECK(tx == 0 && ty == 0, "picture corner: tablet 0,0");
+    display_view_tablet(v, 999, 749, &tx, &ty);
+    CHECK(tx == 32767 && ty == 32767, "other corner: 32767");
+    display_view_tablet(v, -50, 900, &tx, &ty);
+    CHECK(tx == 0 && ty == 32767, "on a bar: clamped to the edge");
+    CHECK(display_view_pixel(v, 2000, 1000, 500, 500, &px, &py) && px == 1000 && py == 500, "middle pixel (%d,%d)", px, py);
+    CHECK(!display_view_pixel(v, 2000, 1000, 500, 100, &px, &py) && py == 0, "on the bar: not in, clamped");
+    CHECK(!display_view_pixel(v, 0, 0, 5, 5, &px, &py), "empty picture");
+    CHECK(vgpu_request_size(1280, 800, NULL, NULL) == VGPU_REQ_SENT, "back to 1280x800");
+    mw(0x1004, 4, 1);
+}
+
 static void test_unref_reset(void)
 {
     int w, h;
@@ -491,6 +604,7 @@ int main(void)
     fprintf(stderr, "-- hostile\n"); test_hostile();
     fprintf(stderr, "-- reset\n");   test_unref_reset();
     fprintf(stderr, "-- chain\n");   test_bad_chain();
+    fprintf(stderr, "-- resize\n");  test_resize();
     free(pic);
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

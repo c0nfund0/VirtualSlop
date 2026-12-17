@@ -406,10 +406,9 @@ to 77 ms): SetTimer(33 ms) rounds up to Windows' 15.6 ms tick.
    at 1280x800 on virtio_gpu, the guest's pointer as a cursor image;
    pointer move to screen through the control port: median 12 ms against
    24 ms with std-VGA, same script - the poll step was 14 against 25 ms, so
-   part of that is resolution). Not yet: the cursor drawn at the host
-   mouse position (it is drawn where the guest puts it), resolution
-   following the window (EVENT_DISPLAY), EDID, Windows' viogpudo (never
-   run), the windows repainting on `display_frame()` (Stage D item 2's
+   part of that is resolution). Since done (see "Window resizing" below):
+   the cursor at the host mouse position, resolution following the
+   window, EDID. Not yet: Windows' viogpudo (never run), the windows repainting on `display_frame()` (Stage D item 2's
    polling can use it), snapshots of its state. Original plan: On
    `src/dev_virtio.h` (the transport
    virtio-fs already uses). The guest says which rectangle changed
@@ -434,6 +433,28 @@ to 77 ms): SetTimer(33 ms) rounds up to Windows' 15.6 ms tick.
    firmware), so the window is never without a pointer. Next step: draw
    virtio-gpu's cursor image at the host mouse position at once, so the
    pointer moves without waiting for the guest.
+   **Window resizing, VirtualBox-style (branch feature/display-resize,
+   2026-12-18): done on KVM and on WHP through the control port; the
+   window itself never run.** The window is resizable and maximizable;
+   once the user resized it, it keeps that size, the picture is scaled
+   into it with black bars, and 300 ms after the last change the guest is
+   asked for that size (`vgpu_request_size()`: GET_DISPLAY_INFO's answer
+   + VIRTIO_GPU_EVENT_DISPLAY + configuration interrupt; 640x480 to
+   3840x2160, width a multiple of 8). The device now offers EDID (one
+   mode: the display size) - needed: without it, GNOME (Xorg) on WHP
+   went to 1920x1080 whenever asked for a size Linux's own standard list
+   also has (1280x720, 1280x800). Title bar menu: "Fit window to the
+   guest screen" follows the guest's mode again. The tablet maps through
+   the bars; the cursor image is drawn at the host pointer at once
+   (`vgpu_host_pointer()`). Same for the SDL window. Control port:
+   `resize W H`. Ran: KVM, Alpine's virtio_gpu (config interrupt, hotplug
+   uevent, one 1600x900 mode; `tests/test_virtio_gpu_resize_linux.sh`);
+   WHP, Ubuntu 24.04 live via `resize`: 1600x900, 1280x720, 1024x768,
+   1920x1080, 1280x800, 1360x768, 800x600 each followed, screenshot at
+   the new size within 0.3-0.7 s (incl. the screenshot's own round trip).
+   Not run: dragging the window on Windows (letterbox, debounce, tablet
+   mapping, host-pointer cursor), the SDL window on a desktop, Windows'
+   viogpudo.
 4. **3D for Linux guests, large, separate decision.** virtio-gpu's 3D
    modes run the guest's OpenGL (virgl) or Vulkan (Venus) on the host GPU
    through the virglrenderer library. First a feasibility check:

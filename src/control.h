@@ -452,6 +452,8 @@ static const char CTL_HELP[] =
     "  text                   the 80x25 text screen as text; not in graphics modes\n"
     "  keys STRING            type STRING in the kbd layout; escapes \\r \\n \\t \\e \\\\ \\xHH\n"
     "  kbd [us|fi]            show or set the guest keyboard layout for keys and paste (as -kbd)\n"
+    "  resize W H             ask the guest for a W x H display, as resizing the window does\n"
+    "                         (virtio-gpu only; 640x480..3840x2160, W rounded down to a multiple of 8)\n"
     "  key NAME [down|up|press]  one key by name: a-z 0-9 f1-f12 esc enter tab space backspace\n"
     "                         shift rshift ctrl rctrl alt ralt win menu up down left right home end\n"
     "                         pgup pgdn insert delete capslock ... (press = down then up, the default)\n"
@@ -781,6 +783,25 @@ static void ctl_cmd_kbd(CtlConn *c, const char *p)
     ctl_reply(c, "OK kbd %s", fi ? "fi" : "us");
 }
 
+/* resize W H: what resizing the window does - ask the guest (virtio-gpu)
+ * for a W x H display. The guest decides whether to follow. */
+static void ctl_cmd_resize(CtlConn *c, const char *p)
+{
+    size_t wn, hn, xn;
+    const char *ws = ctl_word(&p, &wn), *hs = ctl_word(&p, &hn);
+    ctl_word(&p, &xn);
+    uint64_t w, h;
+    if (!wn || !hn || xn || !ctl_num(ws, wn, 0, &w) || !ctl_num(hs, hn, 0, &h) || w > 65536 || h > 65536) {
+        ctl_reply(c, "ERR resize W H (pixels)");
+        return;
+    }
+    uint32_t ow, oh;
+    int r = vgpu_request_size((int64_t)w, (int64_t)h, &ow, &oh);
+    if (r == VGPU_REQ_NONE) ctl_reply(c, "ERR resize: needs the virtio GPU (not -vga std)");
+    else ctl_reply(c, "OK resize %ux%u %s", (unsigned)ow, (unsigned)oh,
+                   r == VGPU_REQ_SENT ? "asked" : r == VGPU_REQ_SAME ? "unchanged" : "kept for the driver");
+}
+
 /* One command line (NUL-free, no line end). */
 static void ctl_command(CtlConn *c, const char *line)
 {
@@ -825,6 +846,7 @@ static void ctl_command(CtlConn *c, const char *line)
     else if (ctl_is(w, n, "stat") && noarg) ctl_cmd_stat(c);
     else if (ctl_is(w, n, "debug")) ctl_cmd_debug(c, p);
     else if (ctl_is(w, n, "kbd")) ctl_cmd_kbd(c, p);
+    else if (ctl_is(w, n, "resize")) ctl_cmd_resize(c, p);
     else if (ctl_is(w, n, "gdb") && noarg) gdb_attach(c);
     else if (ctl_is(w, n, "quit") && noarg) { ctl_reply(c, "OK bye"); c->closing = 1; }
     else if (ctl_is(w, n, "help") || ctl_is(w, n, "text") || ctl_is(w, n, "reset") || ctl_is(w, n, "pause") ||

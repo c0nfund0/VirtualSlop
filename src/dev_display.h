@@ -203,6 +203,57 @@ MAYBE_UNUSED static void display_render(uint32_t *out, int w, int h, uint32_t ms
     }
 }
 
+/* ---- the picture in a window of another size (the windows on both hosts)
+ *
+ * A window the user resized shows the picture as large as fits with the
+ * same shape, centred, black bars on the other two sides (the guest may not
+ * follow the new size, or not yet). The pointer maps through the same
+ * rectangle, to the tablet's 0..32767 and to the picture's pixels. */
+
+/* r = x, y, width, height of a w x h picture in a cw x ch window. */
+MAYBE_UNUSED static void display_view(int cw, int ch, int w, int h, int r[4])
+{
+    if (cw < 1) cw = 1;
+    if (ch < 1) ch = 1;
+    if (w < 1 || h < 1) { w = cw; h = ch; }
+    int vw = cw, vh = ch;
+    if ((int64_t)w * ch > (int64_t)h * cw) vh = (int)((int64_t)h * cw / w);   /* wider than the window: bars above and below */
+    else vw = (int)((int64_t)w * ch / h);                                    /* taller: bars left and right */
+    if (vw < 1) vw = 1;
+    if (vh < 1) vh = 1;
+    r[0] = (cw - vw) / 2; r[1] = (ch - vh) / 2; r[2] = vw; r[3] = vh;
+}
+
+/* A window point (x, y) through view r: the tablet's position, 0..32767 on
+ * each axis (the picture's edges are 0 and 32767; outside it clamps). */
+MAYBE_UNUSED static void display_view_tablet(const int r[4], int x, int y, int *tx, int *ty)
+{
+    int64_t dx = (int64_t)x - r[0], dy = (int64_t)y - r[1];
+    int64_t sw = r[2] > 1 ? r[2] - 1 : 1, sh = r[3] > 1 ? r[3] - 1 : 1;
+    if (dx < 0) dx = 0;
+    if (dx > sw) dx = sw;
+    if (dy < 0) dy = 0;
+    if (dy > sh) dy = sh;
+    *tx = (int)(dx * 32767 / sw);
+    *ty = (int)(dy * 32767 / sh);
+}
+
+/* ... and the picture pixel under it (w x h picture), clamped into the
+ * picture; 1 if the point is on the picture, 0 if on a bar or outside. */
+MAYBE_UNUSED static int display_view_pixel(const int r[4], int w, int h, int x, int y, int *px, int *py)
+{
+    if (w < 1 || h < 1) { *px = *py = 0; return 0; }
+    int64_t dx = (int64_t)x - r[0], dy = (int64_t)y - r[1];
+    int in = dx >= 0 && dy >= 0 && dx < r[2] && dy < r[3];
+    int64_t vx = r[2] > 0 ? dx * w / r[2] : 0, vy = r[3] > 0 ? dy * h / r[3] : 0;
+    if (vx < 0) vx = 0;
+    if (vx > w - 1) vx = w - 1;
+    if (vy < 0) vy = 0;
+    if (vy > h - 1) vy = h - 1;
+    *px = (int)vx; *py = (int)vy;
+    return in;
+}
+
 /* ---- screenshots (-screenshot FILE, the control port's "screen"), PNG or PPM */
 
 /* The picture on screen: w * h pixels, 0x00RRGGBB, malloc'd; NULL if out of

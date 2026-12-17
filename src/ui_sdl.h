@@ -25,6 +25,10 @@
  *    the window, absolute, no capture; otherwise a click captures it
  *    (relative motion to the PS/2 mouse) until F12 or the window loses focus.
  *    With -usb there is no capture, as on Windows.
+ *  - the window can be resized, as on Windows: once the user has, it keeps
+ *    its size, the picture is scaled into it with bars (display_view()),
+ *    and with virtio-gpu the guest is asked for a display of the window's
+ *    size 300 ms after the last change (vgpu_request_size()).
  *
  * Runs on CPU 0's thread from host_poll(), lock held; the lock is let go
  * while SDL presents a frame.
@@ -45,6 +49,9 @@ static struct {
     int paste_len, paste_at;
     uint64_t paste_next;
     int title_cap, title_fi;    /* what the title shows; -1: not drawn yet */
+    int user_sized;             /* resized by the user: the window keeps its size */
+    int fit_w, fit_h;           /* the size vslop last gave the window */
+    uint64_t ask_at;            /* when to ask the guest for the window's size; 0 = not due */
 } sdl;
 
 #define SDL_TITLE_FREE "vslop - click to capture mouse (F11 reset)"
@@ -202,12 +209,20 @@ static void sdl_key(const SDL_KeyboardEvent *k)
     kbd_raw(sc, ext, down, down ? sdl_key_word(sc, ext, mod) : 0);
 }
 
+/* Through the picture's place in the window (display_view()); with
+ * virtio-gpu the cursor is drawn at the host pointer at once. */
 static void sdl_tablet(int x, int y, int wheel)
 {
-    int w = 1, h = 1;
-    SDL_GetWindowSize(sdl.win, &w, &h);
-    int cw = w > 1 ? w - 1 : 1, ch = h > 1 ? h - 1 : 1;
-    usb_tablet_event((int)((int64_t)x * 32767 / cw), (int)((int64_t)y * 32767 / ch), sdl.tab_btn, wheel);
+    int ww = 1, wh = 1, w, h, v[4], tx, ty, px, py, sw, sh;
+    SDL_GetWindowSize(sdl.win, &ww, &wh);
+    display_size(&w, &h);
+    display_view(ww, wh, w, h, v);
+    display_view_tablet(v, x, y, &tx, &ty);
+    usb_tablet_event(tx, ty, sdl.tab_btn, wheel);
+    if (display_ext.size && display_ext.size(&sw, &sh) && sw == w && sh == h) {
+        int in = display_view_pixel(v, w, h, x, y, &px, &py);
+        vgpu_host_pointer(in, px, py);
+    }
 }
 
 static void sdl_event(const SDL_Event *e)
@@ -218,6 +233,14 @@ static void sdl_event(const SDL_Event *e)
     case SDL_WINDOWEVENT:
         if (e->window.event == SDL_WINDOWEVENT_FOCUS_LOST) sdl_grab(0);
         if (e->window.event == SDL_WINDOWEVENT_EXPOSED) sdl.next_frame = 0;
+        if (e->window.event == SDL_WINDOWEVENT_LEAVE) vgpu_host_pointer(0, 0, 0);
+        if (e->window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
+            sdl.next_frame = 0;
+            if (e->window.data1 != sdl.fit_w || e->window.data2 != sdl.fit_h) {   /* not the size vslop gave it */
+                sdl.user_sized = 1;
+                sdl.ask_at = host_ns() + 300000000ull;
+            }
+        }
         return;
     case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP: {
         int bit = e->button.button == SDL_BUTTON_LEFT ? 1 : e->button.button == SDL_BUTTON_RIGHT ? 2 :
@@ -288,7 +311,10 @@ static void sdl_frame(void)
         sdl.tex = SDL_CreateTexture(sdl.ren, SDL_PIXELFORMAT_RGB888, SDL_TEXTUREACCESS_STREAMING, w, h);
         if (!sdl.tex) { sdl.tw = sdl.th = 0; return; }
         sdl.tw = w; sdl.th = h;
-        SDL_SetWindowSize(sdl.win, ww, wh);
+        if (!sdl.user_sized && !(SDL_GetWindowFlags(sdl.win) & SDL_WINDOW_MAXIMIZED)) {
+            sdl.fit_w = ww; sdl.fit_h = wh;
+            SDL_SetWindowSize(sdl.win, ww, wh);
+        }
     }
     if ((size_t)w * (size_t)h > sdl.pix_n) {
         free(sdl.pix);
@@ -299,8 +325,13 @@ static void sdl_frame(void)
     display_render(sdl.pix, w, h, SDL_GetTicks() | 1);
     UNLOCK();   /* the other CPUs need not wait for the screen */
     SDL_UpdateTexture(sdl.tex, NULL, sdl.pix, w * 4);
+    int ow = 1, oh = 1, v[4];
+    SDL_GetRendererOutputSize(sdl.ren, &ow, &oh);
+    display_view(ow, oh, w, h, v);
+    SDL_Rect dst = { v[0], v[1], v[2], v[3] };
+    SDL_SetRenderDrawColor(sdl.ren, 0, 0, 0, 255);
     SDL_RenderClear(sdl.ren);
-    SDL_RenderCopy(sdl.ren, sdl.tex, NULL, NULL);
+    SDL_RenderCopy(sdl.ren, sdl.tex, NULL, &dst);
     SDL_RenderPresent(sdl.ren);
     LOCK();
 }
@@ -314,7 +345,9 @@ static int sdl_open(void)
     int ww, wh;
     sdl_fit(TEXT_FB_W, TEXT_FB_H, &ww, &wh);
     sdl.title_cap = sdl.title_fi = -1;
-    sdl.win = SDL_CreateWindow(SDL_TITLE_FREE, SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, ww, wh, 0);
+    sdl.fit_w = ww; sdl.fit_h = wh;
+    sdl.win = SDL_CreateWindow(SDL_TITLE_FREE, SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, ww, wh,
+                               SDL_WINDOW_RESIZABLE);
     if (sdl.win) sdl.ren = SDL_CreateRenderer(sdl.win, -1, 0);
     if (!sdl.ren) {
         fprintf(stderr, "vslop: no window: %s\n", SDL_GetError());
@@ -346,6 +379,16 @@ static void sdl_poll(uint64_t now)
     sdl_paste_step(now);
     sdl_title();
     mouse_flush();
+    if (sdl.ask_at && now >= sdl.ask_at) {   /* the user's size has stayed put for 300 ms */
+        int ww = 0, wh = 0;
+        sdl.ask_at = 0;
+        SDL_GetWindowSize(sdl.win, &ww, &wh);
+        uint32_t ow, oh;
+        int r = vgpu_request_size(ww, wh, &ow, &oh);
+        if (r == VGPU_REQ_SENT || r == VGPU_REQ_KEPT)
+            fprintf(stderr, "vslop: window %dx%d: guest display %ux%u %s\r\n", ww, wh, (unsigned)ow, (unsigned)oh,
+                    r == VGPU_REQ_SENT ? "asked" : "kept until a virtio-gpu driver starts");
+    }
     if (now >= sdl.next_frame) {
         sdl.next_frame = now + 20000000ull;
         sdl_frame();

@@ -379,7 +379,34 @@ static void test_sdl(const char *dir)
     sdl.next_frame = 0;
     sdl_poll(host_ns());
     CHECK(sdl.tw == 320 && sdl.th == 200, "13h texture");
+    /* the user resizes the window: it keeps that size, the picture gets
+     * bars, and 300 ms later the guest is asked (virtio-gpu) */
+    int keep_virtio = g_vga_virtio;
+    g_vga_virtio = 1;
+    memset(&e, 0, sizeof e);
+    e.type = SDL_WINDOWEVENT; e.window.event = SDL_WINDOWEVENT_SIZE_CHANGED; e.window.data1 = 1000; e.window.data2 = 700;
+    SDL_PushEvent(&e);
+    SDL_SetWindowSize(sdl.win, 1000, 700);
+    sdl_poll(stub_now);
+    CHECK(sdl.user_sized && sdl.ask_at, "user's resize noted, the request waits");
+    CHECK(vgpu.disp_w != 1000, "not asked at once");
+    stub_now += 400000000ull;
+    sdl_poll(stub_now);
+    CHECK(!sdl.ask_at && vgpu.disp_w == 1000 && vgpu.disp_h == 700, "asked after 300 ms: %ux%u", vgpu.disp_w, vgpu.disp_h);
     vga_mode = 3;
+    sdl.next_frame = 0;
+    sdl_poll(host_ns());
+    SDL_GetWindowSize(sdl.win, &ww, &wh);
+    CHECK(sdl.tw == 720 && ww == 1000 && wh == 700, "mode change: the window keeps the user's size (%dx%d)", ww, wh);
+    {   /* 720x400 in 1000x700: 1000x555 at y 72; black above */
+        Uint32 px[2] = { 0, 0 };
+        SDL_Rect r0 = { 500, 10, 1, 1 }, r1 = { 0, 72 + 3, 1, 1 };
+        int a0 = SDL_RenderReadPixels(sdl.ren, &r0, SDL_PIXELFORMAT_RGB888, &px[0], 4);
+        int a1 = SDL_RenderReadPixels(sdl.ren, &r1, SDL_PIXELFORMAT_RGB888, &px[1], 4);
+        CHECK(a0 == 0 && a1 == 0 && (px[0] & 0xFFFFFF) == 0 && (px[1] & 0xFFFFFF) == 0xAAAAAA,
+              "bar black, picture below it (%06X %06X)", (unsigned)px[0], (unsigned)px[1]);
+    }
+    g_vga_virtio = keep_virtio;
     sdl_close();
 }
 #endif
