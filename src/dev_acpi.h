@@ -12,7 +12,8 @@
  *         reset through port CF9h
  *   MADT  local APICs (one per CPU), the I/O APIC, ISA IRQ0 -> GSI 2, NMI
  *   TPM2  with -tpm: the TPM 2.0's CRB control area (dev_tpm.h); the DSDT
- *         then has the device \_SB.TPM_ (MSFT0101) too
+ *         then has the device \_SB.TPM_ (MSFT0101) too, and an SSDT gives
+ *         it the physical presence / memory clear _DSM (src/tpm_ppi.asl)
  *   SPCR  the serial console: COM1 (3F8h, IRQ 4, 115200 8N1). Windows'
  *         Emergency Management Services (bcdedit /ems on) find their port
  *         through it on UEFI machines; Linux can use it with "earlycon"
@@ -378,6 +379,18 @@ static uint32_t acpi_tpm2(void)
     return a;
 }
 
+/* SSDT with the TPM's _DSM: physical presence (PPI 1.3) and memory clear,
+ * over dev_tpm.h's PPI area. AML compiled from src/tpm_ppi.asl. */
+#include "tpm_ppi_aml.h"
+static uint32_t acpi_ssdt_tpm_ppi(void)
+{
+    uint32_t a = acpi_begin("SSDT", 2);
+    memcpy(acpi_buf + a + 16, "TPMPPI  ", 8);   /* OEM table id */
+    acpi_put(TPM_PPI_AML, sizeof TPM_PPI_AML);
+    acpi_end(a);
+    return a;
+}
+
 /* SPCR, Microsoft's Serial Port Console Redirection table, revision 2
  * (80 bytes): which UART the OS should use as its console. */
 static uint32_t acpi_spcr(void)
@@ -439,6 +452,7 @@ static void acpi_build(void)
     tables[n++] = acpi_fadt(facs, dsdt);
     tables[n++] = acpi_madt();
     if (g_tpm) tables[n++] = acpi_tpm2();
+    if (g_tpm) tables[n++] = acpi_ssdt_tpm_ppi();
     tables[n++] = acpi_spcr();
 
     uint32_t rsdt = acpi_begin("RSDT", 1);

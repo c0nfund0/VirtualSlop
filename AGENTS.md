@@ -187,7 +187,10 @@ Run on Linux/KVM:
   most tests use is not built that way - a packaging/fetch concern, not
   vslop code) - without that, Secure Boot has no keys to enroll in the
   first place, so this persistence has nothing to persist yet either.
-  Never run on WHP.
+  Never run on WHP. **Correction (2026-12-17, from EDK2's source):** OVMF
+  sees no flash in vslop (`-bios` is plain RAM) and keeps variables in RAM,
+  so `-bios-vars` saves an unchanged image; Ubuntu's secboot OVMF needs SMM
+  and hangs. Plan: docs/ROADMAP.md step 7 "Findings".
 
 Run on Windows + WHP (owner-run, 2026-12-17):
 - Windows 11 23H2 **installed** and runs (local account via Shift+F10 and
@@ -364,8 +367,21 @@ Device status in one line each (Linux/KVM):
   builds linked with libtpms + OpenSSL 3 (then GPLv3, README.md); Linux:
   `tools/fetch_libtpms.sh`, Windows/MinGW: `tools/build_mingw_tpm.sh`.
   Unit test (`tests/test_tpm.sh`, also under Wine with `TPM_WINE=1`); on
-  WHP Windows 11 setup finds and uses it (2026-12-16); not yet used by Linux.
-  Needs the APIC (ACPI) to be found.
+  WHP Windows 11 setup finds and uses it (2026-12-16). Needs the APIC (ACPI)
+  to be found. Physical presence (PPI 1.3, 2026-12-17): the QEMU/OVMF
+  interface - a 400h-byte area at FED45000h kept across resets, fw_cfg
+  `etc/tpm/config`, and an SSDT with the PPI + memory clear `_DSM`
+  (`src/tpm_ppi.asl`, compiled into `src/tpm_ppi_aml.h` by
+  `tools/make_tpm_ppi.py`; `tests/test_tpm_ppi.sh` runs it in acpiexec).
+  Without it Windows logged TPM event 15 (STATUS_OBJECT_NAME_NOT_FOUND, the
+  missing `_DSM`) whenever something asked about the TPM, and `Get-Tpm`
+  failed (0x80284001); on WHP with it (2026-12-17): no event 15, `Get-Tpm`
+  TpmReady, `tpmtool` "PPI Version: 1.3". Linux's `tpm_crb` + `tpm_ppi`
+  on KVM (Ubuntu's kernel; Alpine's has no TPM drivers): direct boot and
+  OVMF (measured boot: PCRs 0/7 and the event log), and a Clear requested
+  from Linux, confirmed at OVMF's prompt with F12, "5 0: Success"
+  (`tests/test_tpm_ppi_linux.sh`). Not tried: Windows' tpm.msc "Clear TPM"
+  (would reset the test disk's TPM). `VSLOP_DEBUG=tpm` traces every command.
 - Security: `SECURITY.md` holds two reviews (2026-12-16; 13 findings plus
   4 from a second pass). Fixed: SEC-001/002 (host memory writes through
   INT 13h and fw_cfg DMA), 003, 004, 005, 007, 008, 012 and NEW-1..4;
@@ -541,8 +557,15 @@ Device status in one line each (Linux/KVM):
   median 12 ms vs 24 with std-VGA). Windows' viogpudo never run. Linux
   makes even its cursor buffer B8G8R8X8 and puts alpha in the X byte:
   the cursor takes the fourth byte as alpha whatever the format.
-- Not written: SMBIOS (Windows setup logs "Failed to compute installed
-  memory" without it), HD Audio, Secure Boot, TPM physical presence (PPI).
+- SMBIOS (`src/dev_smbios.h`, 2026-12-17): types 0 (built-in BIOS only;
+  OVMF adds its own), 1 (`-uuid U`; default all zeros, as QEMU), 3, 4 (one
+  package, -smp cores), 16/17/19 (memory), 32, 127; through fw_cfg for
+  OVMF, F-segment entry points (3.0 and 2.1) otherwise. Unit test plus
+  dmidecode's own decoder (`tests/test_smbios.sh`); Linux on KVM reads it
+  (direct boot and OVMF). On WHP (2026-12-17) Windows 11 reads it:
+  Win32_PhysicalMemory "DIMM 0" 4 GB (-m 4096), vendor VirtualSlop,
+  product "vslop PC", SMBIOS 3.0, socket "CPU 0" with 2 cores.
+- Not written: HD Audio, Secure Boot.
 
 Linux guests that load kernel modules crash intermittently on this
 development machine because of nested KVM under VirtualBox (QUESTIONS.md
@@ -683,6 +706,12 @@ and a mouse click work, re-tested 2026-12-17 13:09: Stage 1 done.
   `tools/guest-tools/` (`windows/install.ps1` checks signatures before
   installing). `--check-updates` only reports. `tests/test_guest_tools.sh`
   checks the second CD drive on AHCI and IDE
+- `src/tpm_ppi.asl` - the TPM's PPI/memory-clear `_DSM` (SSDT source);
+  `src/tpm_ppi_aml.h` is generated from it by `tools/make_tpm_ppi.py`
+  (needs ACPICA's iasl; do not edit by hand); `tests/test_tpm_ppi.sh`
+  (+ `tpm_ppi_test.asl`), `tests/test_tpm_ppi_linux.sh` (+ `.py`)
+- `src/dev_smbios.h` - SMBIOS tables (`-uuid`); `tests/test_smbios.sh`
+  (+ `test_smbios.c`; dmidecode decodes the dumps; Linux guest on KVM)
 - `src/dev_fw.h` - external firmware (`-bios`) loading and its persistent
   variable store (`-bios-vars`, for Secure Boot, Stage 4b); included by
   `vslop_core.h` right after `guest_mem.h`. `tests/test_fw_vars.sh`

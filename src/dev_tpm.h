@@ -45,6 +45,17 @@
  * device emulation wait. Good enough for firmware and OS use; a worker thread
  * would be the improvement.
  *
+ * Physical presence interface (PPI 1.3, as QEMU gives OVMF): a 400h-byte
+ * area at FED45000h, plain memory that the firmware, the ACPI _DSM
+ * (src/tpm_ppi.asl) and the OS share; OVMF finds it through the fw_cfg
+ * file etc/tpm/config { le32 address, u8 TPM version 2, u8 PPI version
+ * 1 (1.30) }. The OS asks for an operation (clear the TPM, change PCR
+ * banks...) through _DSM, the firmware carries it out at the next boot,
+ * with a confirmation prompt on its console where the operation needs
+ * one. The area outlives a guest reset (that is the point) but not vslop.
+ * Memory clear (MOR, the _DSM's second UUID): vslop zeroes all RAM at
+ * every reset anyway (gpa_clear_all()), so the request is always met.
+ *
  * Permanent state (seeds, NV indices, hierarchy settings: libtpms'
  * "permall" blob) lives in the -tpm FILE: read when vslop starts, written
  * whole (atomically, through the platform's host_save_file()) every time
@@ -73,6 +84,8 @@
 #define CRB_DATA        0x80
 #define CRB_DATA_SIZE   (0x1000u - CRB_DATA)
 #define TPM_CTRL_AREA   (TPM_MMIO_BASE + CRB_CTRL_REQ)   /* for the ACPI TPM2 table */
+#define TPM_PPI_BASE    0xFED45000u    /* the PPI area (fixed in src/tpm_ppi.asl too) */
+#define TPM_PPI_SIZE    0x400u
 
 static const char *g_tpm_path;     /* -tpm FILE; NULL: no TPM */
 static int g_tpm;                  /* the device exists (set by tpm_register) */
@@ -130,25 +143,41 @@ static TPM_RESULT tpm_io_init(void) { return TPM_SUCCESS; }
 static TPM_RESULT tpm_io_locality(TPM_MODIFIER_INDICATOR *loc, uint32_t tpm) { (void)tpm; *loc = 0; return TPM_SUCCESS; }
 static TPM_RESULT tpm_io_pp(TPM_BOOL *pp, uint32_t tpm) { (void)tpm; *pp = 0; return TPM_SUCCESS; }
 
+/* VSLOP_DEBUG=tpm: every command (code, sizes, response code, time) and
+ * the interface's register writes, one line each. */
+static int tpm_dbg, tpm_seen;
+static int tpm_trace(void) { return debug_on("tpm", &tpm_seen, &tpm_dbg); }
+static uint32_t tpm_be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+
 /* Run the command in the buffer; the response replaces it. */
 static void tpm_run(void)
 {
     uint8_t *buf = crb + CRB_DATA;
-    uint32_t len = ((uint32_t)buf[2] << 24) | ((uint32_t)buf[3] << 16) | ((uint32_t)buf[4] << 8) | buf[5];
+    uint32_t len = tpm_be32(buf + 2), cc = tpm_be32(buf + 6);
     uint32_t n = 0;
+    uint64_t t0 = host_ns();
+    int lib = -1;
     if (len > CRB_DATA_SIZE) len = CRB_DATA_SIZE;
     if (len >= 10 && tpm_running &&
-        TPMLIB_Process(&tpm_rsp, &n, &tpm_rsp_cap, buf, len) == TPM_SUCCESS && n >= 10 && n <= CRB_DATA_SIZE) {
+        (lib = (int)TPMLIB_Process(&tpm_rsp, &n, &tpm_rsp_cap, buf, len)) == TPM_SUCCESS && n >= 10 && n <= CRB_DATA_SIZE) {
         memcpy(buf, tpm_rsp, n);
+        if (tpm_trace())
+            fprintf(stderr, "tpm: cc %08X len %u -> rc %08X len %u, %.1f ms\n", cc, len, tpm_be32(buf + 6), n,
+                    (double)(host_ns() - t0) / 1e6);
         return;
     }
     /* no answer from libtpms: TPM_ST_NO_SESSIONS, 10 bytes, TPM_RC_FAILURE */
+    if (tpm_trace())
+        fprintf(stderr, "tpm: cc %08X len %u -> no answer (running %d, libtpms %d, response %u bytes): TPM_RC_FAILURE\n",
+                cc, len, tpm_running, lib, n);
     static const uint8_t fail[10] = { 0x80, 0x01, 0, 0, 0, 10, 0, 0, 0x01, 0x01 };
     memcpy(buf, fail, sizeof fail);
 }
 
 static void crb_ctrl_write(int off, uint32_t v)
 {
+    if (tpm_trace() && off != CRB_CTRL_START)
+        fprintf(stderr, "tpm: write %02X = %08X\n", (unsigned)off, v);
     switch (off) {
     case CRB_LOC_CTRL:
         if (v & 1) {                              /* request access: granted at once */
@@ -212,6 +241,34 @@ static void tpm_mmio_wr(void *ctx, uint64_t a, int sz, uint64_t v)
     }
 }
 
+/* The PPI area: plain memory, any access size inside it. */
+static uint8_t tpm_ppi[TPM_PPI_SIZE];
+static uint64_t tpm_ppi_rd(void *ctx, uint64_t a, int sz)
+{
+    (void)ctx;
+    uint64_t off = a - TPM_PPI_BASE, v = 0;
+    for (int i = 0; i < sz && off + (uint64_t)i < TPM_PPI_SIZE; i++) v |= (uint64_t)tpm_ppi[off + (uint64_t)i] << (8 * i);
+    return v;
+}
+static void tpm_ppi_wr(void *ctx, uint64_t a, int sz, uint64_t v)
+{
+    (void)ctx;
+    uint64_t off = a - TPM_PPI_BASE;
+    for (int i = 0; i < sz && off + (uint64_t)i < TPM_PPI_SIZE; i++) tpm_ppi[off + (uint64_t)i] = (uint8_t)(v >> (8 * i));
+}
+
+/* etc/tpm/config for the firmware (dev_fwcfg.h): where the PPI area is. */
+static void tpm_fwcfg_files(void (*add)(const char *, const void *, uint32_t))
+{
+    if (!g_tpm) return;
+    uint8_t cfg[6];
+    uint32_t base = TPM_PPI_BASE;
+    memcpy(cfg, &base, 4);
+    cfg[4] = 2;                                   /* TPM 2.0 */
+    cfg[5] = 1;                                   /* PPI 1.30 */
+    add("etc/tpm/config", cfg, sizeof cfg);
+}
+
 /* Power-on state of the interface, and a TPM power cycle (_TPM_Init). */
 static void tpm_reset(void)
 {
@@ -266,11 +323,13 @@ static void tpm_register(void)
     TPMLIB_SetBufferSize(CRB_DATA_SIZE, &lo, &hi);     /* the TPM reports this as its maximum command size */
     g_tpm = 1;
     bus_add_mmio(TPM_MMIO_BASE, TPM_MMIO_BASE + TPM_MMIO_SIZE - 1, tpm_mmio_rd, tpm_mmio_wr, NULL);
+    bus_add_mmio(TPM_PPI_BASE, TPM_PPI_BASE + TPM_PPI_SIZE - 1, tpm_ppi_rd, tpm_ppi_wr, NULL);
 }
 
 #else  /* built without libtpms */
 
 static void tpm_reset(void) { }
+static void tpm_fwcfg_files(void (*add)(const char *, const void *, uint32_t)) { (void)add; }
 static void tpm_register(void)
 {
     if (g_tpm_path) die("-tpm: this build of vslop has no TPM support (it was built without libtpms)");

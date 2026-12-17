@@ -60,6 +60,8 @@ static int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
 { return lseek(f, (off_t)off, SEEK_SET) == (off_t)off && read(f, buf, n) == (int)n; }
 static void host_close(HostFile f) { close(f); }
 static int host_list_dir(const char *dir, int (*fn)(void *, const char *), void *ctx) { (void)dir; (void)fn; (void)ctx; return 0; }
+static uint64_t host_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec; }
+static int debug_on(const char *name, int *seen, int *on) { (void)seen; *on = getenv("VSLOP_DEBUG") && strstr(getenv("VSLOP_DEBUG"), name); return *on; }
 static int saves;
 static int host_save_file(const char *path, const void *p, uint32_t n)
 {
@@ -76,12 +78,13 @@ static int host_save_file(const char *path, const void *p, uint32_t n)
     return ok && rename(tmp, path) == 0;
 }
 typedef struct { uint64_t lo, hi; uint64_t (*rd)(void *, uint64_t, int); void (*wr)(void *, uint64_t, int, uint64_t); } MmioDev;
-static MmioDev dev;
+static MmioDev dev, ppi_dev;   /* the CRB registers, then the PPI area */
 static int bus_add_mmio(uint64_t lo, uint64_t hi, uint64_t (*rd)(void *, uint64_t, int),
                         void (*wr)(void *, uint64_t, int, uint64_t), void *ctx)
 {
     (void)ctx;
-    dev.lo = lo; dev.hi = hi; dev.rd = rd; dev.wr = wr;
+    MmioDev *d = dev.rd ? &ppi_dev : &dev;
+    d->lo = lo; d->hi = hi; d->rd = rd; d->wr = wr;
     return 0;
 }
 static int g_ncpu = 1, g_apic = 1;
@@ -290,6 +293,49 @@ static void acpi_check(void)
         }
     CHECK(listed, "TPM2 table not in the RSDT");
     if (tpm2 && dev && listed) printf("ACPI: TPM2 table (CRB, control area FED40040h) in RSDT/XSDT; DSDT \\_SB.TPM_ MSFT0101\n");
+
+    /* the physical presence SSDT: listed, and its AML is src/tpm_ppi.asl's */
+    int ssdt = 0;
+    for (int i = 0; i < acpi_nptrs; i++)
+        if (!acpi_ptrs[i].in_rsdp && acpi_ptrs[i].size == 4) {
+            uint32_t to, len; memcpy(&to, acpi_buf + acpi_ptrs[i].off, 4);
+            if (memcmp(acpi_buf + to, "SSDT", 4)) continue;
+            memcpy(&len, acpi_buf + to + 4, 4);
+            CHECK(len == 36 + sizeof TPM_PPI_AML && !memcmp(acpi_buf + to + 36, TPM_PPI_AML, sizeof TPM_PPI_AML) &&
+                  !memcmp(acpi_buf + to + 16, "TPMPPI  ", 8), "SSDT: length %u, not the PPI AML", len);
+            ssdt = 1;
+        }
+    CHECK(ssdt, "no TPM PPI SSDT in the RSDT");
+    if (ssdt) printf("ACPI: SSDT with the PPI/MOR _DSM (%u bytes of AML)\n", (unsigned)sizeof TPM_PPI_AML);
+}
+
+/* The PPI area and the firmware's etc/tpm/config */
+static uint8_t cfgfile[16];
+static uint32_t cfgfile_n;
+static char cfgname[64];
+static void cfg_add(const char *name, const void *p, uint32_t n)
+{
+    snprintf(cfgname, sizeof cfgname, "%s", name);
+    cfgfile_n = n < sizeof cfgfile ? n : (uint32_t)sizeof cfgfile;
+    memcpy(cfgfile, p, cfgfile_n);
+}
+static void ppi_check(void)
+{
+    CHECK(ppi_dev.lo == 0xFED45000u && ppi_dev.hi == 0xFED453FFu, "PPI area at %llX-%llX",
+          (unsigned long long)ppi_dev.lo, (unsigned long long)ppi_dev.hi);
+    if (!ppi_dev.rd) return;
+    ppi_dev.wr(NULL, 0xFED45005u, 1, 3);                              /* FUNC[5], as the firmware sets it */
+    ppi_dev.wr(NULL, 0xFED45109u, 4, 0x05);                           /* PPRQ: Clear, as _DSM sets it */
+    ppi_dev.wr(NULL, 0xFED453F8u, 8, 0x1122334455667788ull);          /* the last 8 bytes */
+    tpm_reset();                                                      /* a guest reset keeps the area */
+    CHECK(ppi_dev.rd(NULL, 0xFED45005u, 1) == 3 && ppi_dev.rd(NULL, 0xFED45109u, 4) == 5 &&
+          ppi_dev.rd(NULL, 0xFED453F8u, 8) == 0x1122334455667788ull && ppi_dev.rd(NULL, 0xFED45108u, 2) == 0x0500,
+          "PPI area does not keep its contents across a reset");
+    tpm_fwcfg_files(cfg_add);
+    uint32_t a; memcpy(&a, cfgfile, 4);
+    CHECK(!strcmp(cfgname, "etc/tpm/config") && cfgfile_n == 6 && a == 0xFED45000u && cfgfile[4] == 2 && cfgfile[5] == 1,
+          "etc/tpm/config: %s, %u bytes", cfgname, cfgfile_n);
+    printf("PPI: area at FED45000h kept across a reset; etc/tpm/config = FED45000h, TPM 2, PPI 1.30\n");
 }
 
 int main(int argc, char **argv)
@@ -373,7 +419,7 @@ int main(int argc, char **argv)
     printf("%s: NV index %08X reads \"%s\", PCR 16 back to zero\n",
            first ? "after a reset" : "new process from the state file", NV_INDEX, (const char *)got);
 
-    if (first) acpi_check();
+    if (first) { acpi_check(); ppi_check(); }
     printf("state saved %d times this run\n", saves);
     if (fails) { printf("FAIL: %d checks failed\n", fails); return 1; }
     return 0;

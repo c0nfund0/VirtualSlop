@@ -114,7 +114,7 @@ OPTIONS = {
     "-create": "create",           # -create PATH MB: two values
     "-net": "net", "-control": "control", "-serial": "serial", "-accel": "accel",
     "-nofast": None, "-noapic": None, "-ahci": None, "-ide": None, "-usb": None,
-    "-nested": None, "-gditext": None, "-kbd": "kbd", "-rtc": "rtc", "-vga": "vga", "-share": "share",
+    "-nested": None, "-gditext": None, "-kbd": "kbd", "-rtc": "rtc", "-vga": "vga", "-share": "share", "-uuid": "uuid",
     # Linux build only (scripted runs)
     "-keys": "text", "-expect": "text", "-waitfor": "text", "-failon": "text",
     "-timeout": "uint", "-settle": "uint", "-batch": None, "-trace": None, "-iotrace": None,
@@ -381,6 +381,9 @@ class Manager:
         elif kind == "vga":
             if v not in ("std", "virtio"):
                 raise Refused("-vga: std or virtio")
+        elif kind == "uuid":
+            if not re.match(r"^\{?[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}?$", v):
+                raise Refused("-uuid: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx")
         elif kind == "share":
             tag, eq, d = v.partition("=")
             if not eq or not re.match(r"^[A-Za-z0-9_.-]{1,36}$", tag):

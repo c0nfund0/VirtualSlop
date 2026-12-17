@@ -2348,6 +2348,8 @@ static void usage(void)
          "  -vga V   display: virtio (default: virtio-vga, the standard VGA plus a virtio\n"
          "           GPU, 2D; Linux virtio_gpu, Windows viogpudo from -guest-tools; the\n"
          "           pointer is drawn by vslop) or std (the bochs/QEMU standard VGA only)\n"
+         "  -uuid U  the machine's UUID in SMBIOS (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx;\n"
+         "           default all zeros, \"not set\"); keep it the same for one VM\n"
          "  -tpm F   TPM 2.0 (CRB interface, for UEFI and the OS); its permanent state\n"
          "           (keys, NV memory) is kept in file F, created if missing\n"
          "  -share TAG=DIR[,ro]  shared folder (virtio-fs): host folder DIR; Windows guests:\n"
@@ -2469,6 +2471,9 @@ int main(int argc, char **argv)
             const char *m = argv[++i];
             if (!strcmp(m, "virtio")) g_vga_virtio = 1; else if (!strcmp(m, "std")) g_vga_virtio = 0;
             else die("-vga: std or virtio");
+        }
+        else if (!strcmp(argv[i], "-uuid") && i + 1 < argc) {
+            if (!smbios_uuid_parse(argv[++i], g_uuid)) die("-uuid: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (hex digits)");
         }
         else if (!strcmp(argv[i], "-rtc") && i + 1 < argc) {
             const char *m = argv[++i];

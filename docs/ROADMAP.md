@@ -28,8 +28,11 @@ at 1.3-1.9 Gbit/s; upload about 1.3-1.5 Gbit/s at the NAT with the sender
 thread (was 300-430 Mbit/s). Linux guests no longer see a fake PMU
 (`src/cpu_pmu.h`).
 
-**Next on this path:** SMBIOS tables, Secure Boot (step 7), the TPM gaps
-(physical presence, event 15, Linux's tpm_crb). The freeze after repeated
+**Next on this path:** Secure Boot (step 7: an OVMF built with it and
+without SMM, then flash emulation so keys persist). Done 2026-12-17:
+SMBIOS tables (on WHP Windows 11 sees memory, CPU, maker), TPM physical
+presence (Windows' TPM event 15 gone, Get-Tpm works), Linux's tpm_crb
+(KVM: measured boot, a TPM Clear through PPI). The freeze after repeated
 network speed tests is fixed (owner confirmed, 2026-12-17).
 Beside it: GDB breakpoints, single-step and watchpoints on WHP, the first run
 of `vslop-manager.exe` on Windows, `-net user,nohost` checked from a real
@@ -114,6 +117,24 @@ guest, Intel nested virtualization.
    built that way - a packaging/fetch concern, not vslop code); without
    that there is no Secure Boot state to enroll or persist in the first
    place. Never run on WHP.
+   Findings (2026-12-17, read from EDK2 edk2-stable202411's source and
+   tried on KVM; nothing built yet): (1) Ubuntu's `OVMF_CODE.secboot.fd` +
+   `OVMF_VARS.ms.fd` (Microsoft keys) need SMM (`SMM_REQUIRE`: q35 + SMM,
+   which vslop and WHP lack); that image hangs in vslop before Linux
+   starts. (2) vslop maps `-bios` as plain RAM, not CFI flash, so OVMF
+   keeps variables in an emulated RAM store. A Secure Boot build fills
+   that store at boot from the image's own varstore
+   (`PlatformInitEmuVariableNvStore()`), so a non-SMM Secure Boot OVMF glued
+   to `OVMF_VARS.ms.fd` should boot with Microsoft keys and Secure Boot on;
+   run-time changes (dbx updates, MOK, keys from setup) stay in RAM and are
+   lost, and `-bios-vars` saves an image OVMF never writes. (3) Plan: (a)
+   build OVMF with `SECURE_BOOT_ENABLE=TRUE SMM_REQUIRE=FALSE
+   TPM2_ENABLE=TRUE` (nasm and iasl fetch without root; ~1 GB build
+   space) - fixed keys; (b) for persistent keys, emulate the pflash CFI
+   commands over the varstore region (`bus_add_mmio`), then `-bios-vars`
+   saves real writes. The build in (a) was blocked by this session's
+   permissions (needs the owner's approval, or a build on the host).
+   `-bios-vars` is not yet in `vslop_config.h` or `tools/vslop_mgr.py`.
 
 ## Stage 0 - get the draft running
 Status 2026-12-15: the bootdemo test passes on Windows + WHP (reported by the
@@ -252,9 +273,9 @@ as a library, the one QEMU's swtpm uses; it needs OpenSSL 3).
   MinGW cross-build of OpenSSL and libtpms (`tools/build_mingw_tpm.sh`).
 - Not run: OVMF finding the TPM (its Tcg2 PEI/DXE drivers, measured boot),
   Linux's `tpm_crb`, Windows' `tpm.sys`, anything on WHP.
-- Left out: physical presence interface (QEMU's fw_cfg `etc/tpm/config` and
-  an ACPI `_DSM`; OVMF works without it, Windows then cannot clear the TPM
-  from tpm.msc), the ACPI event-log area (UEFI hands the log over itself),
+- Added 2026-12-17: physical presence interface (fw_cfg `etc/tpm/config`
+  and an SSDT `_DSM`; without it Windows logged TPM event 15 and Get-Tpm
+  failed). Left out: the ACPI event-log area (UEFI hands the log over itself),
   localities 1-4, interrupts (drivers poll), an EK certificate in NV.
 - A long command (RSA key generation) holds the device lock while it runs;
   a worker thread would fix that if it matters.

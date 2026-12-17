@@ -4,8 +4,9 @@
  *
  * Included by vslop_core.h. How a QEMU-style UEFI firmware (OVMF) asks the
  * machine about itself: the number of CPUs, the memory map, and the ACPI
- * tables, which vslop builds (dev_acpi.h) and the firmware installs for the
- * operating system. Present only when booting such a firmware (-bios).
+ * and SMBIOS tables, which vslop builds (dev_acpi.h, dev_smbios.h) and the
+ * firmware installs for the operating system. Present only when booting
+ * such a firmware (-bios).
  *
  * Ports: 510h selector (16-bit write), 511h data (byte reads, the selected
  * item from the current offset), 514h/518h DMA address (big-endian halves;
@@ -16,7 +17,7 @@
  * be32 count, then per file { be32 size, be16 item, be16 0, char name[56] }.
  */
 
-#define FWCFG_MAX_ITEMS 24
+#define FWCFG_MAX_ITEMS 32
 
 typedef struct {
     uint16_t key;
@@ -156,6 +157,8 @@ static void fwcfg_reset(void)
     }
     fwcfg_file("etc/e820", e820, (uint32_t)(ne * 20));
     acpi_fwcfg_files(fwcfg_file);
+    smbios_fwcfg_files(fwcfg_file);
+    tpm_fwcfg_files(fwcfg_file);
 }
 
 static void fwcfg_register(void)
