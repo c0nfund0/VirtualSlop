@@ -63,6 +63,7 @@ static int host_list_dir(const char *dir, int (*fn)(void *, const char *), void 
 static uint64_t host_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec; }
 static int debug_on(const char *name, int *seen, int *on) { (void)seen; *on = getenv("VSLOP_DEBUG") && strstr(getenv("VSLOP_DEBUG"), name); return *on; }
 static int saves;
+static int host_path_exists(const char *path) { (void)path; return 0; }
 static int host_save_file(const char *path, const void *p, uint32_t n)
 {
     char tmp[4096];

@@ -105,6 +105,7 @@ static int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n) { (void)f
 static int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n) { (void)f; (void)off; (void)buf; (void)n; return 0; }
 static void host_close(HostFile f) { (void)f; }
 static int host_list_dir(const char *dir, int (*fn)(void *, const char *), void *ctx) { (void)dir; (void)fn; (void)ctx; return 0; }
+static int host_path_exists(const char *path) { (void)path; return 0; }
 static int host_save_file(const char *path, const void *p, uint32_t n) { (void)path; (void)p; (void)n; return 1; }
 static Regs bn_regs;
 static void vm_create(void) { g_apic = 1; }

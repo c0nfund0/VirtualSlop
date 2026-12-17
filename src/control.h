@@ -227,6 +227,22 @@ static void ctl_service(void)
     ctl_req_done = 1;
 }
 static int ctl_held(int cpu) { return (ctl_paused || gdb_hold) && !gdb_released[cpu]; }
+static int gdb_session_on(void);
+/* Snapshots (src/vslop_snap.h): a parked CPU reads or sets its own state on
+ * its own thread, as KVM and WHP want vCPU calls made. The server thread
+ * puts a request in ctl_snap_req[cpu] (1 read into ctl_snap_cpus[cpu], 2
+ * set from it); the CPU answers 3 (done) or 4 (failed) at its next look
+ * at the stopping point. ctl_snap_cpus is allocated once and never freed,
+ * so a CPU that answers after the server gave up writes nothing stale. */
+static CpuState *ctl_snap_cpus;
+static volatile atom_t ctl_snap_req[64];
+static void ctl_snap_service(int cpu)
+{
+    atom_t q = ctl_snap_req[cpu];
+    if ((q != 1 && q != 2) || !ctl_snap_cpus) return;
+    int ok = q == 1 ? cpu_state_get(cpu, &ctl_snap_cpus[cpu]) : cpu_state_set(cpu, &ctl_snap_cpus[cpu]);
+    ATOM_XCHG(&ctl_snap_req[cpu], ok ? 3 : 4);
+}
 /* One look at the stopping point for CPU `cpu`, on its own thread: park
  * (saving its registers for the debugger first), stay, or leave (writing
  * back what the debugger changed). 1 = stays parked. `go`: leave now
@@ -245,6 +261,7 @@ static int ctl_park_step(int cpu, int go)
     }
     if (!go && ctl_held(cpu)) {
         if (!gdb_parked_ready(cpu)) gdb_park_enter(cpu);   /* a debugger came while paused */
+        ctl_snap_service(cpu);
         return 1;
     }
     ATOM_XCHG(&ctl_parked[cpu], 0);
@@ -460,10 +477,10 @@ static const char CTL_HELP[] =
     "  reset                  reset the machine (F11)\n"
     "  poweroff               switch the machine off now, as pulling the plug: vslop exits\n"
     "  pause / resume         stop / restart every virtual CPU\n"
-    "  snapshot save NAME     dump RAM and the Stage 2 device modules to NAME (a bare file name, in\n"
-    "                         -snapdir DIR or the working folder, never overwriting an existing file -\n"
-    "                         that folder is also where this instance's own disk and state live);\n"
-    "                         the machine must be paused first (no vCPU state yet: nothing loads this back)\n"
+    "  snapshot save NAME     the whole machine (RAM, CPUs, devices; not disk contents) to NAME, a bare\n"
+    "                         file name in -snapdir DIR or the working folder; never overwrites a file\n"
+    "  snapshot load NAME     back to that state (same options and disks; refused, unchanged, if not)\n"
+    "                         both need the machine paused; after load it stays paused until resume\n"
     "  regs                   CPU 0's registers\n"
     "  read GPA LEN           hex dump of guest-physical memory (GPA hex, LEN <= 65536)\n"
     "  stat                   where CPU 0 is and what it has been doing (as VSLOP_DEBUG=stat)\n"
@@ -715,12 +732,37 @@ static void ctl_cmd_pause(CtlConn *c, int on)
     ctl_reply(c, "ERR not every CPU stopped within %d ms (still pausing)", CTL_WAIT_MS);
 }
 
-/* "snapshot save NAME": RAM + the Stage 2 device modules only (docs/ROADMAP.md
- * Stage V, src/vslop_snap.h) - no vCPU registers yet, so the machine must
- * already be paused (every CPU parked, so nothing is mutating device state
- * concurrently) for the dump to be a consistent instant. "snapshot load" is
- * deliberately not exposed here: see src/vslop_snap.h's file comment for why
- * loading it back into a live guest would not be safe yet.
+/* Server thread, machine paused: every CPU runs `op` (1 read, 2 set) on
+ * its own thread. 1 = all did. */
+static int ctl_snap_cpu_all(int op)
+{
+    if (!ctl_snap_cpus) {
+        ctl_snap_cpus = (CpuState *)calloc(64, sizeof *ctl_snap_cpus);
+        if (!ctl_snap_cpus) return 0;
+    }
+    int n = g_ncpu < 64 ? g_ncpu : 64;
+    for (int i = 0; i < n; i++) ATOM_XCHG(&ctl_snap_req[i], (atom_t)op);
+    int done = 0;
+    for (int ms = 0; ms < CTL_WAIT_MS && !done; ms += 10) {
+        ctl_plat_kick(1);
+        done = 1;
+        for (int i = 0; i < n; i++) done &= ctl_snap_req[i] >= 3;
+        if (!done) host_sleep_ms(10);
+    }
+    int ok = 1;
+    for (int i = 0; i < n; i++) ok &= ATOM_XCHG(&ctl_snap_req[i], 0) == 3;
+    return ok;
+}
+
+/* "snapshot save NAME" / "snapshot load NAME" (docs/ROADMAP.md Stage V,
+ * src/vslop_snap.h): the whole machine - RAM, every vCPU (registers, MSRs,
+ * x87/SSE/AVX, local APIC, pending events) and every device - to a file
+ * and back. The machine must be paused (every CPU parked: nothing mutates
+ * device state meanwhile). Load reads and checks the whole file first and
+ * changes nothing if it is refused (wrong -m, -smp, devices, disks, TPM
+ * file, platform); then RAM and devices, then each CPU on its own thread;
+ * the machine stays paused until "resume". Disk contents are not part of
+ * a snapshot (src/vslop_snap_dev.h). Not while gdb is attached.
  * NAME, not a path (fixes bench report 2026-12-17 18:13, security): see
  * src/vslop_snap.h's snap_name_ok()/snap_path() and g_snapdir (-snapdir DIR). */
 static void ctl_cmd_snapshot(CtlConn *c, const char *p)
@@ -729,17 +771,41 @@ static void ctl_cmd_snapshot(CtlConn *c, const char *p)
     const char *w = ctl_word(&p, &wn);
     const char *a = ctl_word(&p, &an);
     ctl_word(&p, &xn);
-    if (!ctl_is(w, wn, "save") || !an || xn) { ctl_reply(c, "ERR snapshot save NAME"); return; }
-    if (!ctl_paused) { ctl_reply(c, "ERR snapshot save: pause the machine first"); return; }
+    int load = ctl_is(w, wn, "load");
+    if ((!ctl_is(w, wn, "save") && !load) || !an || xn) { ctl_reply(c, "ERR snapshot save|load NAME"); return; }
+    const char *what = load ? "load" : "save";
+    if (!ctl_paused) { ctl_reply(c, "ERR snapshot %s: pause the machine first", what); return; }
+    if (gdb_session_on()) { ctl_reply(c, "ERR snapshot %s: not while gdb is attached", what); return; }
     char path[768];
     if (!snap_path(a, an, path, sizeof path)) {
-        ctl_reply(c, "ERR snapshot save: NAME must be a bare file name (no / \\ : , not . or .., not empty, "
-                     "not a Windows device name, not ending in . or space)");
+        ctl_reply(c, "ERR snapshot %s: NAME must be a bare file name (no / \\ : , not . or .., not empty, "
+                     "not a Windows device name, not ending in . or space)", what);
         return;
     }
-    if (snap_exists(path)) { ctl_reply(c, "ERR snapshot save: %.*s already exists", (int)an, a); return; }
-    if (snap_save(path)) ctl_reply(c, "OK snapshot saved");
-    else ctl_reply(c, "ERR snapshot save: could not write %.*s", (int)an, a);
+    if (!load) {
+        if (snap_exists(path)) { ctl_reply(c, "ERR snapshot save: %.*s already exists", (int)an, a); return; }
+        if (!ctl_snap_cpu_all(1)) { ctl_reply(c, "ERR snapshot save: a CPU did not give its state"); return; }
+        LOCK();
+        int ok = snap_save_ex(path, ctl_snap_cpus);
+        UNLOCK();
+        if (ok) ctl_reply(c, "OK snapshot saved");
+        else ctl_reply(c, "ERR snapshot save: %s", snap_err);
+        return;
+    }
+    uint8_t *buf = NULL; size_t n = 0;
+    if (!snap_read(path, &buf, &n)) { ctl_reply(c, "ERR snapshot load: %.*s: %s", (int)an, a, snap_err); return; }
+    if (!ctl_snap_cpus) ctl_snap_cpus = (CpuState *)calloc(64, sizeof *ctl_snap_cpus);
+    if (!ctl_snap_cpus) { free(buf); ctl_reply(c, "ERR snapshot load: out of memory"); return; }
+    LOCK();
+    snap_err[0] = 0;
+    int ok = snap_apply_ex(buf, n, 0, NULL);           /* check everything: nothing changes if refused */
+    int applied = ok && snap_apply_ex(buf, n, 1, ctl_snap_cpus);
+    UNLOCK();
+    free(buf);
+    if (!ok) { ctl_reply(c, "ERR snapshot load: %s", snap_err); return; }
+    if (!applied) { ctl_reply(c, "ERR snapshot load: %s (the machine is now partly loaded: reset it)", snap_err); return; }
+    if (!ctl_snap_cpu_all(2)) { ctl_reply(c, "ERR snapshot load: a CPU refused its state (the machine is now partly loaded: reset it)"); return; }
+    ctl_reply(c, "OK snapshot loaded (paused; resume to run)");
 }
 
 static void ctl_cmd_debug(CtlConn *c, const char *p)
