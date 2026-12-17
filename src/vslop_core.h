@@ -48,6 +48,9 @@ static uint64_t ram_high;
 /* An external firmware image (-bios), see fw_load(); fw_size 0 = built-in BIOS. */
 static uint8_t *fw_img, *fw_mem;
 static uint32_t fw_size;
+/* -bios-vars: the image's lowest fw_flash_len bytes are a flash chip
+ * (dev_fw.h, dev_pflash.h), not memory; the platforms map only the rest. */
+static uint32_t fw_flash_len;
 
 static void ram_set_mb(uint64_t mb)
 {
@@ -1995,6 +1998,7 @@ static void int08(Regs *r)
 
 /* Device work that depends on time or on other threads' input. The platform
  * calls it on the vCPU thread before each guest entry, ahead of inject(). */
+static void fw_vars_poll(void);   /* dev_fw.h: -bios-vars saves */
 static void machine_poll(void)
 {
     pit_poll();
@@ -2004,6 +2008,7 @@ static void machine_poll(void)
     mouse_poll();
     net_poll();
     xhci_poll();
+    fw_vars_poll();
 }
 
 static int bios_call(Regs *r, int vec)

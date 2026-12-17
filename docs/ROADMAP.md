@@ -28,8 +28,8 @@ at 1.3-1.9 Gbit/s; upload about 1.3-1.5 Gbit/s at the NAT with the sender
 thread (was 300-430 Mbit/s). Linux guests no longer see a fake PMU
 (`src/cpu_pmu.h`).
 
-**Next on this path:** Secure Boot (step 7: an OVMF built with it and
-without SMM, then flash emulation so keys persist). Done 2026-12-17:
+**Next on this path:** Secure Boot on WHP (step 7: works on KVM since
+2026-12-18 with the flash behind `-bios-vars` and Ubuntu's non-SMM OVMF). Done 2026-12-17:
 SMBIOS tables (on WHP Windows 11 sees memory, CPU, maker), TPM physical
 presence (Windows' TPM event 15 gone, Get-Tpm works), Linux's tpm_crb
 (KVM: measured boot, a TPM Clear through PPI). The freeze after repeated
@@ -92,49 +92,30 @@ guest, Intel nested virtualization.
    GetRandom, PCR_Extend/Read, ECC and RSA CreatePrimary, an NV index that
    survives a reset and a restart) and checks the tables; it passes. Windows
    11 installs with it and runs (owner, 2026-12-17). Not yet used by Linux.
-   **Secure Boot: started 2026-12-17, the first (prerequisite) piece only.**
-   OVMF currently sees writable memory where flash would be and keeps its
-   UEFI variables there, which worked before Secure Boot mattered because
-   nothing needed to survive a restart - but a Secure Boot key enrollment
-   that resets on every run is not an enrollment at all, so persistence had
-   to come first. `-bios-vars FILE` (`src/dev_fw.h`, pulled out of
-   `vslop_core.h` into its own module, the same layout every other device
-   already uses) keeps `-bios`'s image, variables included, across runs;
-   `-bios` alone is unaffected, so existing tests sharing a read-only
-   system OVMF.fd keep working. One flat file, saved whole on a clean exit
-   (not on every variable write - OVMF's writes aren't trapped, unlike
-   libtpms's NV-write callback that lets `-tpm FILE` save incrementally),
-   mirroring QEMU's older single-file `-pflash` convention rather than its
-   split OVMF_CODE.fd/OVMF_VARS.fd one, since vslop does not parse the
-   image's internal layout either way. Verified with real file I/O in
-   `tests/test_fw_vars.c` (no hypervisor): a matching persisted file
-   overlays a fresh `-bios` image, a missing one leaves it untouched, a
-   size mismatch is refused rather than read into the wrong amount of
-   memory, and a save-then-load round trip preserves the bytes.
-   **Still needed, not attempted:** an OVMF build with
-   `SECURE_BOOT_ENABLE=TRUE` and its default Microsoft-signed KEK/db
-   varstore template (the system `ovmf` package most tests use is not
-   built that way - a packaging/fetch concern, not vslop code); without
-   that there is no Secure Boot state to enroll or persist in the first
-   place. Never run on WHP.
-   Findings (2026-12-17, read from EDK2 edk2-stable202411's source and
-   tried on KVM; nothing built yet): (1) Ubuntu's `OVMF_CODE.secboot.fd` +
-   `OVMF_VARS.ms.fd` (Microsoft keys) need SMM (`SMM_REQUIRE`: q35 + SMM,
-   which vslop and WHP lack); that image hangs in vslop before Linux
-   starts. (2) vslop maps `-bios` as plain RAM, not CFI flash, so OVMF
-   keeps variables in an emulated RAM store. A Secure Boot build fills
-   that store at boot from the image's own varstore
-   (`PlatformInitEmuVariableNvStore()`), so a non-SMM Secure Boot OVMF glued
-   to `OVMF_VARS.ms.fd` should boot with Microsoft keys and Secure Boot on;
-   run-time changes (dbx updates, MOK, keys from setup) stay in RAM and are
-   lost, and `-bios-vars` saves an image OVMF never writes. (3) Plan: (a)
-   build OVMF with `SECURE_BOOT_ENABLE=TRUE SMM_REQUIRE=FALSE
-   TPM2_ENABLE=TRUE` (nasm and iasl fetch without root; ~1 GB build
-   space) - fixed keys; (b) for persistent keys, emulate the pflash CFI
-   commands over the varstore region (`bus_add_mmio`), then `-bios-vars`
-   saves real writes. The build in (a) was blocked by this session's
-   permissions (needs the owner's approval, or a build on the host).
-   `-bios-vars` is not yet in `vslop_config.h` or `tools/vslop_mgr.py`.
+   **Secure Boot: works on KVM (2026-12-18).** `-bios-vars FILE` makes
+   the firmware's variable store a flash chip (`src/dev_pflash.h`, the
+   pflash_cfi01 commands OVMF's QemuFlash.c uses: detection, byte program,
+   block erase; CFI query and identifier too) on the memory bus, so OVMF
+   writes its variables there and vslop saves the store to FILE (a second
+   after the last write, and at exit). One image with its store inside, or
+   split CODE + VARS like QEMU's two pflash chips. With that, Ubuntu
+   22.04's plain (non-SMM) `OVMF_CODE_4M.fd` and a copy of
+   `OVMF_VARS_4M.ms.fd` boot shim -> GRUB -> Ubuntu's signed kernel with
+   Secure Boot on, and refuse the unsigned UEFI shell
+   (`tests/test_uefi_flash.sh`, which also checks shell `setvar` and
+   Linux efivarfs writes surviving a restart). So no EDK2 build is needed
+   for Secure Boot; `tools/build_ovmf.sh` (Secure Boot + TPM 2.0, no SMM,
+   pinned edk2-stable202411) is there for a reproducible firmware and has
+   not been run. Without `-bios-vars` nothing changed (checked on WHP:
+   Linux through OVMF.fd boots as before). **Next:** on WHP, the flash
+   itself (MMIO through WHP's instruction emulator; needs the new
+   `vslop_mgr.py`, which knows `-bios-vars`), then Windows 11 with Secure
+   Boot on (a new vars file per VM; `Confirm-SecureBootUEFI`), and the
+   snapshot format (vslop_snap.h) does not carry the store yet.
+   History: until 2026-12-18 `-bios` was plain memory, OVMF kept its
+   variables in RAM and `-bios-vars` saved a whole image OVMF never wrote
+   (EDK2 source reading, 2026-12-17); Ubuntu's `OVMF_CODE*.secboot.fd`
+   needs SMM and hangs in vslop.
 
 ## Stage 0 - get the draft running
 Status 2026-12-15: the bootdemo test passes on Windows + WHP (reported by the

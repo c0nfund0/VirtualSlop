@@ -672,11 +672,24 @@ def seeds_gdb():
     }
 
 
+def seeds_pflash():
+    """fuzz_pflash: u8 size selector, then 11-byte ops (kind, size, u32 offset, u40 value)."""
+    def op(write, off, val, size=1, near=True):
+        return struct.pack("<BBI", (1 if write else 0) | (2 if near else 0), size, off) + (val & (1 << 40) - 1).to_bytes(5, "little")
+    detect = op(0, 100, 0) + op(1, 100, 0x50) + op(0, 100, 0) + op(1, 100, 0x70) + op(0, 100, 0) + op(1, 100, 0xFF)
+    prog = b"".join(op(1, 200 + i, 0x10) + op(1, 200 + i, c) for i, c in enumerate(b"vars")) + op(0, 203, 0) + op(1, 203, 0xFF)
+    erase = op(1, 4096 + 5, 0x20) + op(1, 4096 + 5, 0xD0) + op(0, 4096, 0) + op(1, 0, 0xFF)
+    query = op(1, 0, 0x98) + b"".join(op(0, i, 0) for i in range(0x10, 0x36)) + op(1, 0, 0x90) + op(0, 0, 0, 2) + op(1, 0, 0xF0)
+    edge = op(1, 0xFFFFFFF8, 0x10, 8, False) + op(1, 0xFFFFFFF8, 0x1122334455, 8, False) + op(0, 0xFFFFFFFF, 0, 8, False)
+    return {"ovmf-detect": bytes([1]) + detect, "ovmf-write": bytes([31]) + detect + prog,
+            "erase": bytes([2]) + erase, "query": bytes([0]) + query, "edges": bytes([63]) + edge + prog + erase}
+
+
 def main():
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "corpus")
     sets = dict(legacy=seeds_legacy, ide=seeds_ide, ahci=seeds_ahci, e1000e=seeds_e1000e, net=seeds_net,
                 xhci=seeds_xhci, fwcfg=seeds_fwcfg, tpm=seeds_tpm, bios=seeds_bios, vdi=seeds_vdi,
-                control=seeds_control, gdb=seeds_gdb)
+                control=seeds_control, gdb=seeds_gdb, pflash=seeds_pflash)
     if sys.argv[1:] == ["repro"]:
         d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "repro")
         os.makedirs(d, exist_ok=True)

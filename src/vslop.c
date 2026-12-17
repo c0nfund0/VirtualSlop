@@ -711,8 +711,8 @@ static void vm_create(void)
     if (ram_high)   /* the rest of RAM, from 4 GB up */
         CHECK(WHvMapGpaRange(p, ram + ram_size, RAM_HIGH_BASE, ram_high,   /* guest-ram-setup */
               WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute));
-    if (fw_size)    /* firmware just below 4 GB */
-        CHECK(WHvMapGpaRange(p, fw_mem, FW_BASE, fw_size,
+    if (fw_size)    /* firmware just below 4 GB; its flash part (-bios-vars) is a device */
+        CHECK(WHvMapGpaRange(p, fw_mem + fw_flash_len, FW_BASE + fw_flash_len, fw_size - fw_flash_len,
               WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute));
     for (int i = 0; i < 4; i++) if (hv_maps[i].size) hv_map_apply(p, i);   /* device memory */
     for (int i = 0; i < g_ncpu; i++) CHECK(WHvCreateVirtualProcessor(p, (UINT32)i, 0));
@@ -759,7 +759,7 @@ static void vm_destroy(void)
     for (int i = g_ncpu - 1; i >= 0; i--) WHvDeleteVirtualProcessor(g_part, (UINT32)i);
     WHvUnmapGpaRange(g_part, 0, ram_size);
     if (ram_high) WHvUnmapGpaRange(g_part, RAM_HIGH_BASE, ram_high);
-    if (fw_size) WHvUnmapGpaRange(g_part, FW_BASE, fw_size);
+    if (fw_size) WHvUnmapGpaRange(g_part, FW_BASE + fw_flash_len, fw_size - fw_flash_len);
     for (int i = 0; i < 4; i++) if (hv_maps[i].size) WHvUnmapGpaRange(g_part, hv_maps[i].gpa, hv_maps[i].size);
     WHvDeletePartition(g_part);
     g_part = NULL;
@@ -2337,9 +2337,10 @@ static void usage(void)
          "           can run its own hypervisor (KVM, Hyper-V); needs the APIC\n"
          "  -bios F  start firmware image F (e.g. OVMF.fd, UEFI) instead of the built-in BIOS;\n"
          "           the window shows its screen, this console its serial port\n"
-         "  -bios-vars F  F keeps the firmware's variables (Secure Boot keys, boot entries)\n"
-         "           across runs instead of restarting fresh from -bios's own image each time;\n"
-         "           F is created on exit with -bios's image size, must match it after that\n"
+         "  -bios-vars F  UEFI variables (boot entries, Secure Boot keys) kept in F across runs:\n"
+         "           the variable store becomes a flash chip, saved to F as OVMF writes it.\n"
+         "           -bios OVMF.fd: F is created from its own store; -bios OVMF_CODE.fd:\n"
+         "           copy the matching OVMF_VARS.fd to F first\n"
          "  -ahci    -hda and -cdrom on the AHCI (SATA) controller, ports 0 and 1\n"
          "  -guest-tools [FILE]  the guest tools disc (drivers, install scripts) as a\n"
          "           second, read-only CD drive beside -cdrom; FILE defaults to\n"

@@ -122,6 +122,7 @@ test: all
 	./tests/test_tpm_ppi.sh
 	./tests/test_tpm_ppi_linux.sh
 	./tests/test_fw_vars.sh
+	./tests/test_uefi_flash.sh
 	./tests/test_smbios.sh
 	./tests/test_control.sh
 	./tests/test_control_net.sh

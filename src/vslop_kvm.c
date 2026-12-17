@@ -614,10 +614,10 @@ static void vm_create(void)
             .userspace_addr = (uint64_t)(uintptr_t)(ram + ram_size) };   /* guest-ram-setup */
         KCHECK(kioctl(vm_fd, KVM_SET_USER_MEMORY_REGION, &hi), "KVM_SET_USER_MEMORY_REGION (above 4 GB)");
     }
-    if (fw_size) {    /* firmware just below 4 GB */
+    if (fw_size) {    /* firmware just below 4 GB; its flash part (-bios-vars) is a device */
         struct kvm_userspace_memory_region fw = {
-            .slot = 2, .guest_phys_addr = FW_BASE, .memory_size = fw_size,
-            .userspace_addr = (uint64_t)(uintptr_t)fw_mem };
+            .slot = 2, .guest_phys_addr = FW_BASE + fw_flash_len, .memory_size = fw_size - fw_flash_len,
+            .userspace_addr = (uint64_t)(uintptr_t)(fw_mem + fw_flash_len) };
         KCHECK(kioctl(vm_fd, KVM_SET_USER_MEMORY_REGION, &fw), "KVM_SET_USER_MEMORY_REGION (firmware)");
     }
     for (int i = 0; i < 4; i++)   /* device memory (hv_map_ram) */
@@ -1392,9 +1392,10 @@ static void usage(void)
          "  -nested   nested virtualization (experimental): the guest gets VT-x or AMD-V\n"
          "            if this host's kvm_intel/kvm_amd has nested=1\n"
          "  -bios F   start firmware image F (e.g. OVMF.fd, UEFI) instead of the built-in BIOS\n"
-         "  -bios-vars F  F keeps the firmware's variables (Secure Boot keys, boot entries)\n"
-         "            across runs instead of restarting fresh from -bios's own image each time;\n"
-         "            F is created on exit with -bios's image size, must match it after that\n"
+         "  -bios-vars F  UEFI variables (boot entries, Secure Boot keys) kept in F across runs:\n"
+         "            the variable store becomes a flash chip, saved to F as OVMF writes it.\n"
+         "            -bios OVMF.fd: F is created from its own store; -bios OVMF_CODE.fd:\n"
+         "            copy the matching OVMF_VARS.fd to F first\n"
          "  -ahci     -hda and -cdrom on the AHCI (SATA) controller, ports 0 and 1\n"
          "  -guest-tools [FILE]  the guest tools disc (drivers, install scripts) as a\n"
          "           second, read-only CD drive beside -cdrom; FILE defaults to\n"

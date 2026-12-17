@@ -425,6 +425,42 @@ limit, short and unknown commands, small response buffers, malformed
 chains); fuzz target `virtio_gpu` (`tests/fuzz/fuzz_virtio_gpu.c`): 111,043
 runs in 4 minutes on 2026-12-17, no crash, no UBSan report.
 
+## The UEFI variable flash (-bios-vars, 2026-12-18)
+
+`src/dev_pflash.h` is new guest-facing code: with `-bios-vars` the
+firmware's variable store (up to 16 MB, usually 128 or 528 KB) is a
+memory-mapped device every guest CPU can write, from the firmware and,
+through UEFI runtime services or directly, from the OS.
+
+- Bounds: the bus only routes `[FW_BASE, FW_BASE + store)` to it, and the
+  chip checks again: every byte of a program is checked against the store's
+  length (bytes past the end set the error bit and are dropped); an erase
+  needs an offset inside the store and erases its 4 KB block, the store
+  being whole blocks; reads past the end return FFh. Access sizes outside
+  1..8 are taken as 1. Unknown commands go back to read-array mode.
+- No host addresses or other host data are readable: array reads return
+  store bytes, the rest return the status register, the two identifier
+  bytes or the fixed CFI table.
+- Host effects: the guest can make vslop rewrite FILE (the store's size,
+  atomically through host_save_file()) at most once a second while it
+  keeps writing, or every ten seconds if it never stops - a guest can wear
+  the host disk at that rate, no more. A failing save is reported once and
+  tried again only after the next write. FILE's contents are what the
+  guest wrote; vslop reads them back next time only as store bytes (the
+  header is checked for its GUID, signature and length, nothing in it is
+  used as a size or offset beyond that length check).
+- What the guest gains: a persistent store it could already write in RAM.
+  Secure Boot's protection of the store (authenticated variables) is the
+  firmware's job; as on QEMU without SMM, an OS kernel can write the flash
+  directly and bypass it, so Secure Boot here protects against boot-chain
+  tampering from outside the running OS, not against a compromised guest
+  kernel. Real PCs (and QEMU with SMM) lock the flash to SMM for that.
+- Tested: `tests/test_fw_vars.c` (every command byte with every 15th data
+  byte at the store's edges, 8-byte accesses across the end, offsets near
+  4 GB), fuzz target `pflash` (`tests/fuzz/fuzz_pflash.c`: no write may
+  change a byte outside its own range or the erased block, guard bytes on
+  both sides; 2 minutes, 197 new units, no crash, 2026-12-18).
+
 ## Findings
 
 ### SEC-001 - INT 13h extended read/write: 64-bit buffer address wraps the RAM check (host memory read and write)
