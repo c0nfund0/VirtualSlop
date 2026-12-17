@@ -72,7 +72,7 @@ Rules start enforces (each instance is a vslop the guest may not escape):
     in the instance's folder; with ,ro below --images too; never holding or
     held by --protect, nor holding another running instance's files
   - nothing under --protect; no disk another running instance uses
-  - -net user becomes -net user,nohost: a test instance cannot reach this
+  - -net user becomes -net user,nohost (a ,model= stays): a test instance cannot reach this
     host (this manager, control ports, other services on 127.0.0.1)
   - -control and -serial tcp: listen on 127.0.0.1 only; -control gets a
     random token if none is given; PORT may be "auto"
@@ -405,11 +405,16 @@ class Manager:
             if v not in ("whp", "hyperv", "kvm", "auto"):
                 raise Refused("-accel: whp, kvm or auto")
         elif kind == "net":
-            if v in ("user", "user,nohost"):
-                return "user,nohost"
             if v == "none":
                 return v
-            raise Refused("-net: user (made user,nohost) or none; test instances may not reach this host")
+            parts = v.split(",")
+            opts = parts[1:]
+            models = [o for o in opts if o.startswith("model=")]
+            if (parts[0] != "user" or any(o not in ("nohost", "model=e1000e", "model=virtio") for o in opts)
+                    or len(models) > 1 or opts.count("nohost") > 1):
+                raise Refused("-net: user[,model=e1000e|virtio] (made user,nohost) or none; "
+                              "test instances may not reach this host")
+            return "user,nohost" + ("," + models[0] if models else "")
         elif kind == "control":
             addr, _, tok = v.partition(",")
             if tok and not tok.startswith("token="):

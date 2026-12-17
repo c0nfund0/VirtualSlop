@@ -197,6 +197,8 @@ def run_cases(addr, tok, port):
         ("t1 %s -cdrom images:none.iso" % sha[:8], "missing read-only file"),
         ("t1 %s -net user,host" % sha[:8], "-net user,host"),
         ("t1 %s -net tap" % sha[:8], "-net tap"),
+        ("t1 %s -net user,model=rtl8139" % sha[:8], "-net model unknown"),
+        ("t1 %s -net user,model=virtio,model=virtio" % sha[:8], "-net model twice"),
         ("t1 %s -control 0.0.0.0:5000" % sha[:8], "-control on all addresses"),
         ("t1 %s -control 10.0.0.1:5000,token=abcdefgh1" % sha[:8], "-control on another address"),
         ("t1 %s -control 5000,token=short" % sha[:8], "-control short token"),
@@ -249,7 +251,7 @@ def run_cases(addr, tok, port):
     case(k == "ERR" and "in use" in t, "disk in use (read-only) refused: %s" % t)
     k, t, _ = start("t1 latest -fda disks:b.img")
     case(k == "ERR" and "running" in t, "name running refused")
-    k, t, _ = start("t2 %s -m 2 -fda disks:b.img -cdrom images:boot.iso -net user,nohost -control 127.0.0.1:%d,token=secret-token-1 -serial tcp:auto"
+    k, t, _ = start("t2 %s -m 2 -fda disks:b.img -cdrom images:boot.iso -net user,model=virtio -control 127.0.0.1:%d,token=secret-token-1 -serial tcp:auto"
                     % (sha, free_port()))
     case(k == "OK" and "serial 127.0.0.1:" in t and "token secret-token-1" in t, "start t2: %s" % t)
     k, t, _ = start("t3 latest -m 1")
@@ -263,7 +265,7 @@ def run_cases(addr, tok, port):
     case(k == "DATA" and '"user,nohost"' in log and '"console=ttyS0 quiet"' in log and
          os.path.join(B, "disks", "a.img") in log, "t1 got nohost, quoted -append and the real disk path: %r" % log)
     k, t, d = c.cmd("log t2 100000")
-    case(k == "DATA" and '"user,nohost"' in d.decode() and '"tcp:127.0.0.1:' in d.decode(), "t2 args: %r" % d)
+    case(k == "DATA" and '"user,nohost,model=virtio"' in d.decode() and '"tcp:127.0.0.1:' in d.decode(), "t2 args (nohost added, model kept): %r" % d)
     k, t, d = c.cmd("files")
     case(k == "DATA" and b"images:boot.iso 300 " in d and b"disks:a.img 4096" in d and b"secret" not in d, "files: %r" % d)
 

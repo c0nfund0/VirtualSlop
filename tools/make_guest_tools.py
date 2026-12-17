@@ -37,9 +37,9 @@ WORK = os.path.join(ROOT, "build", "guest-tools")
 OUT = os.path.join(ROOT, "build", "vslop-tools.iso")
 
 # Driver packages taken from the virtio-win ISO: the ones for devices vslop
-# has (viofs: -share) or is getting (viogpudo: virtio-gpu, Stage D). For
-# Windows 10 and 11, x64 only.
-DRIVERS = ["viofs", "viogpudo"]
+# has (viofs: -share; viogpudo: -vga virtio; NetKVM: -net user,model=virtio).
+# For Windows 10 and 11, x64 only.
+DRIVERS = ["viofs", "viogpudo", "NetKVM"]
 OSES = ["w10", "w11"]
 UA = "vslop-guest-tools-builder"
 

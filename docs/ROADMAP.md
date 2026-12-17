@@ -211,7 +211,10 @@ loader and a disk controller. Needs only what Stage 2 already has, made real.
 
 ## Stage 4 - modern guests
 - UEFI via OVMF image; ACPI tables; PCI bus with config space
-- virtio-blk, virtio-net (or e1000), a framebuffer GPU (bochs/std-VGA or virtio-gpu) - std-VGA done; virtio-gpu in Stage D
+- virtio-blk, virtio-net (or e1000), a framebuffer GPU (bochs/std-VGA or virtio-gpu) - std-VGA done; virtio-gpu in Stage D;
+  e1000e done; virtio-net done (`-net user,model=virtio`, 2026-12-18: Linux on
+  KVM and WHP; still to do: Windows' NetKVM in a guest, then make it the
+  default for guests that have the driver; multiqueue; a control queue)
 - Build OVMF with `SECURE_BOOT_ENABLE=TRUE` and ship its default Microsoft-signed
   KEK/db varstore template, so Secure-Boot-capable firmware is there from the
   start rather than retrofitted later for Stage 4b.

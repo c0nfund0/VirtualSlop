@@ -164,7 +164,7 @@ static struct {
     uint32_t dns;                 /* host's DNS server, host byte order */
     uint64_t t_poll;
     int ready, ping_off;          /* ping_off: the host cannot ping, stop trying */
-    uint8_t fb[2048];             /* frame being built */
+    uint8_t fb[65536 + 128];      /* frame being built (up to 64 KB: TCP to a card that takes it whole) */
     uint32_t iss_seed;
     /* connections with work left from the guest's current batch of frames,
      * done by net_backend_flush() (at the end of the batch) */
@@ -318,9 +318,20 @@ static uint64_t nu_age(uint64_t now, uint64_t t) { return now > t ? now - t : 0;
 static int seq_lt(uint32_t a, uint32_t b) { return (int32_t)(a - b) < 0; }
 static int seq_le(uint32_t a, uint32_t b) { return (int32_t)(a - b) <= 0; }
 
+/* The card in the machine: the e1000e (dev_e1000e.h) or virtio-net
+ * (dev_virtio_net.h, -net user,model=virtio). */
+static int vnet_receive(const uint8_t *f, uint32_t n);
+static int vnet_rx_room(uint32_t frames);
+static uint32_t vnet_tso_max(void);
+static void vnet_poll(void);
+static int net_card_receive(const uint8_t *f, uint32_t n) { return g_net_virtio ? vnet_receive(f, n) : e1k_receive(f, n); }
+static int net_card_rx_room(uint32_t frames) { return g_net_virtio ? vnet_rx_room(frames) : e1k_rx_room(frames); }
+/* The longest frame the card takes for one TCP segment of many MSS (0: one MSS only). */
+static uint32_t net_card_tso_max(void) { return g_net_virtio ? vnet_tso_max() : 0; }
+
 /* Ethernet + IPv4 header around nu.fb[34...34+plen), from `src` to the guest; send it. */
 #ifndef NU_TO_GUEST                  /* a test may catch the frames instead */
-#define NU_TO_GUEST(f, n) e1k_receive((f), (n))
+#define NU_TO_GUEST(f, n) net_card_receive((f), (n))
 #endif
 static int nu_ip_out(uint32_t src, uint8_t proto, uint32_t plen)
 {
@@ -352,7 +363,7 @@ static int nu_udp_out(uint32_t src, uint16_t sport, uint16_t dport, uint32_t dst
         nu_put16(ip + 6, 0); ip[8] = 64; ip[9] = 17; ip[10] = ip[11] = 0;
         nu_put32(ip + 12, src); nu_put32(ip + 16, dst);
         nu_put16(ip + 10, csum_fold(csum_add(0, ip, 20)));
-        return e1k_receive(f, 42 + n);
+        return net_card_receive(f, 42 + n);
     }
     return nu_ip_out(src, 17, 8 + n);
 }
@@ -442,7 +453,7 @@ static void nu_udp_in(uint32_t dst, const uint8_t *u, uint32_t n)
 static void nu_udp_poll(NuUdp *u)
 {
     for (int k = 0; k < 16; k++) {
-        if (!e1k_rx_room(2)) return;   /* leave it in the socket until the guest has buffers */
+        if (!net_card_rx_room(2)) return;   /* leave it in the socket until the guest has buffers */
         uint32_t ip; uint16_t port;
         int n = host_sock_recvfrom(u->s, nu.fb + 42, 1472, &ip, &port);
         if (n < 0) return;
@@ -597,10 +608,16 @@ static void nu_tcp_output(NuTcp *c)
             break;
         }
         uint32_t room = c->gwnd > inflight ? c->gwnd - inflight : 0;
-        uint32_t n = unsent < c->mss ? unsent : c->mss;
+        /* a card that takes TCP whole (virtio-net's GUEST_TSO4) gets up to
+         * 64 KB in one frame; the guest sees c->mss-sized segments */
+        uint32_t big = net_card_tso_max(), seg = big > 54 + c->mss ? big - 54 : c->mss;
+        uint32_t n = unsent < seg ? unsent : seg;
         if (n > room) n = room;
         if (!n) break;
-        if (!nu_tcp_send(c, (uint8_t)(TH_ACK | (n == unsent ? TH_PSH : 0)), c->snd_nxt, inflight, n)) break;
+        vnet_rx_gso = (uint16_t)(n > c->mss ? c->mss : 0);
+        int sent = nu_tcp_send(c, (uint8_t)(TH_ACK | (n == unsent ? TH_PSH : 0)), c->snd_nxt, inflight, n);
+        vnet_rx_gso = 0;
+        if (!sent) break;
         if (c->snd_nxt == c->snd_una) c->t_sent = now;
         c->snd_nxt += n;
         if (seq_lt(c->snd_max, c->snd_nxt)) c->snd_max = c->snd_nxt;
@@ -1014,7 +1031,7 @@ static void nu_arp(const uint8_t *a, uint32_t n)
     nu_put16(r, 1); nu_put16(r + 2, 0x0800); r[4] = 6; r[5] = 4; nu_put16(r + 6, 2);
     memcpy(r + 8, nu_mac, 6); nu_put32(r + 14, tip);
     memcpy(r + 18, a + 8, 6); nu_put32(r + 24, sip);
-    e1k_receive(f, 42);
+    net_card_receive(f, 42);
 }
 static void nu_icmp(uint32_t dst, const uint8_t *p, uint32_t n)
 {
@@ -1062,13 +1079,14 @@ static void net_backend_tx(const uint8_t *f, uint32_t len)
 static void net_poll(void)
 {
     if (!nu.ready) return;
+    if (g_net_virtio) vnet_poll();   /* a long transmit batch's rest */
     net_backend_flush();   /* frames that came in without a flush after them */
     for (NuTcp *c; (c = nu.aq.head); ) { nu_aq_del(c); nu_tcp_attn(c); }   /* what the sender left */
     uint64_t now = host_ns();
     nu_stat_line(now);
     if (nu_age(now, nu.t_poll) < 500000ULL) return;
     nu.t_poll = now;
-    if (e1k_rx_room(2)) {   /* echo replies from the outside */
+    if (net_card_rx_room(2)) {   /* echo replies from the outside */
         uint32_t from;
         int k;
         while ((k = host_ping_recv(&from, nu.fb + 34, 1472)) >= 8) {
@@ -1076,7 +1094,7 @@ static void net_poll(void)
             r[0] = 0; r[1] = 0; r[2] = r[3] = 0;
             nu_put16(r + 2, csum_fold(csum_add(0, r, (uint32_t)k)));
             nu_ip_out(from, 1, (uint32_t)k);
-            if (!e1k_rx_room(2)) break;
+            if (!net_card_rx_room(2)) break;
         }
     }
     /* the sockets to ask about: arrays as big as both pools (the device
@@ -1103,7 +1121,7 @@ static void net_poll(void)
         hs[nh] = c->s; want[nh] = w; who[nh] = c; nh++;
     }
     int nt = nh;
-    if (e1k_rx_room(2))
+    if (net_card_rx_room(2))
         NU_FOR_UDP(u)
             if (u->used && (uint32_t)nh < hcap) { hs[nh] = u->s; want[nh] = 1; who[nh] = u; nh++; }
     if (nh && host_sock_poll(hs, want, got, nh) > 0) {
@@ -1174,4 +1192,24 @@ static void net_backend_reset(void)
     /* the sender: its event first (it reads nu.sev without the lock), then the thread */
     if ((nu.sev = host_event_new()) != NULL && host_thread(nu_sender_main, NULL)) nu.sthread = 1;
     else fprintf(stderr, "vslop: no thread for network sends; they run on the virtual CPU's thread\n");
+}
+
+/* -net VALUE: "none", or "user" followed by any of ",nohost",
+ * ",model=e1000e", ",model=virtio". 0 = not understood. */
+static int net_option(const char *m)
+{
+    if (!strcmp(m, "none")) { g_net = g_net_nohost = 0; return 1; }
+    if (strncmp(m, "user", 4) || (m[4] && m[4] != ',')) return 0;
+    int nohost = 0, virt = VNET_DEFAULT;
+    for (const char *p = m + 4; *p; ) {
+        p++;   /* the comma */
+        size_t n = strcspn(p, ",");
+        if (n == 6 && !strncmp(p, "nohost", 6)) nohost = 1;
+        else if (n == 12 && !strncmp(p, "model=virtio", 12)) virt = 1;
+        else if (n == 12 && !strncmp(p, "model=e1000e", 12)) virt = 0;
+        else return 0;
+        p += n;
+    }
+    g_net = 1; g_net_nohost = nohost; g_net_virtio = virt;
+    return 1;
 }

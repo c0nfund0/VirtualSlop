@@ -27,10 +27,19 @@
  *   No legacy I/O BAR and no VIRTIO_PCI_CAP_PCI_CFG window (neither Linux,
  *   OVMF nor virtio-win's VirtIOPCIModern.c uses it).
  *
- * Features offered: VIRTIO_F_VERSION_1 plus the device's own. Not offered:
- * indirect descriptors, EVENT_IDX, packed rings, ACCESS_PLATFORM. Split
- * virtqueues only. Interrupts: MSI-X when the guest enables it, else INTx
- * with the ISR register.
+ * Features offered: VIRTIO_F_VERSION_1 plus the device's own; a device may
+ * add VIRTIO_F_RING_EVENT_IDX to its own (dev_virtio_net.h does), and the
+ * transport then honours used_event/avail_event. Not offered: indirect
+ * descriptors, packed rings, ACCESS_PLATFORM. Split virtqueues only.
+ * Interrupts: MSI-X when the guest enables it, else INTx with the ISR
+ * register.
+ *
+ * Batching (for devices that move many buffers, dev_virtio_net.h):
+ * virtq_set_notify() turns the driver's kicks for a queue off while the
+ * device works through it and on again afterwards (it then says whether
+ * more arrived meanwhile); virtq_push_id() hands buffers back without an
+ * interrupt and virtq_kick_guest() decides once, at the end of the batch,
+ * whether the driver wants one. virtq_push() is both in one.
  *
  * Security (the guest writes every queue address and size, and the rings):
  *  - queue sizes must be powers of two no larger than the device maximum;
@@ -69,6 +78,7 @@
 #define VIRTIO_S_NEEDS_RST 0x40
 #define VIRTIO_S_FAILED    0x80
 #define VIRTIO_F_VERSION_1 (1ull << 32)
+#define VIRTIO_F_RING_EVENT_IDX (1ull << 29)
 
 /* descriptor flags */
 #define VIRTQ_DESC_F_NEXT     1
@@ -82,6 +92,7 @@ typedef struct {
     uint64_t desc, avail, used;    /* guest-physical ring addresses */
     uint16_t last_avail;           /* next available ring entry to take */
     uint16_t used_idx;             /* vslop's own copy of the used index: never read back */
+    uint16_t signalled;            /* used_idx when an interrupt was last considered (EVENT_IDX) */
 } VirtQ;
 
 /* One descriptor chain: device-readable ranges, then device-writable ones. */
@@ -108,6 +119,7 @@ typedef struct VirtioDev {
     void (*devcfg_write)(struct VirtioDev *v, uint32_t off, int sz, uint64_t val);   /* NULL: read-only */
     void (*dev_reset)(struct VirtioDev *v);             /* device reset (status 0 or machine reset) */
     void *ctx;
+    uint64_t *irq_count;           /* optional: queue interrupts raised are counted here (VSLOP_DEBUG=net) */
     /* transport state */
     PciFn *pci;
     PciMsix msix;
@@ -133,6 +145,7 @@ static void vio_intx_update(VirtioDev *v)
 }
 static void vio_irq_queue(VirtioDev *v, int qi)
 {
+    if (v->irq_count) (*v->irq_count)++;
     if (pci_msix_on(v->pci)) {
         if (v->q[qi].msix != VIRTIO_NO_VECTOR) pci_msix_send(&v->msix, v->q[qi].msix);
         return;
@@ -261,24 +274,85 @@ static uint64_t vio_write(const VirtioDev *v, const VioChain *c, uint64_t off, c
     return done;
 }
 
-/* Hand a chain back with `written` bytes in its writable part; raises the
- * queue's interrupt unless the driver suppressed it. */
-static void virtq_push(VirtioDev *v, int qi, const VioChain *c, uint32_t written)
+static int vio_event_idx(const VirtioDev *v) { return (v->drv_features & VIRTIO_F_RING_EVENT_IDX) != 0; }
+
+/* Hand back the chain whose head is `head`, with `written` bytes (at most
+ * wr_len, the chain's writable size) in its writable part; no interrupt:
+ * virtq_kick_guest() decides that once the batch is done. */
+static void virtq_push_id(VirtioDev *v, int qi, uint16_t head, uint32_t written)
 {
     VirtQ *q = &v->q[qi];
     if (!q->enabled || !q->size || !vio_dma_ok(v)) return;
     uint8_t e[8];
-    uint32_t id = c->head;
-    if (written > c->wr_len) written = (uint32_t)c->wr_len;
+    uint32_t id = head;
     memcpy(e, &id, 4); memcpy(e + 4, &written, 4);
     if (!gpa_write(q->used + 4 + 8ull * (q->used_idx & (q->size - 1)), e, 8)) { vio_bad(v, "used ring outside RAM"); return; }
     vio_fence();   /* the element before the index that publishes it */
     q->used_idx++;
     if (!gpa_write(q->used + 2, &q->used_idx, 2)) { vio_bad(v, "used ring outside RAM"); return; }
-    vio_fence();
+}
+
+/* Buffers were handed back: interrupt the driver unless it said it does not
+ * want one (VIRTQ_AVAIL_F_NO_INTERRUPT; with EVENT_IDX, used_event). */
+static void virtq_kick_guest(VirtioDev *v, int qi)
+{
+    VirtQ *q = &v->q[qi];
+    if (!q->enabled || !q->size || !vio_dma_ok(v) || q->signalled == q->used_idx) return;
+    vio_fence();   /* the used index out before the driver's word on interrupts is read */
+    uint16_t old = q->signalled, now = q->used_idx;
+    q->signalled = now;
+    if (vio_event_idx(v)) {
+        uint16_t ev;
+        if (!gpa_read(q->avail + 4 + 2ull * q->size, &ev, 2)) { vio_bad(v, "available ring outside RAM"); return; }
+        if ((uint16_t)(now - ev - 1) < (uint16_t)(now - old)) vio_irq_queue(v, qi);   /* vring_need_event */
+        return;
+    }
     uint16_t aflags = 0;
     gpa_read(q->avail, &aflags, 2);
     if (!(aflags & 1)) vio_irq_queue(v, qi);   /* VIRTQ_AVAIL_F_NO_INTERRUPT */
+}
+
+/* Hand a chain back with `written` bytes in its writable part; raises the
+ * queue's interrupt unless the driver suppressed it. */
+static void virtq_push(VirtioDev *v, int qi, const VioChain *c, uint32_t written)
+{
+    if (written > c->wr_len) written = (uint32_t)c->wr_len;
+    virtq_push_id(v, qi, c->head, written);
+    virtq_kick_guest(v, qi);
+}
+
+/* Buffers waiting in queue qi (0 if it is not running). */
+static uint16_t virtq_avail_n(const VirtioDev *v, int qi)
+{
+    if (qi < 0 || qi >= v->nq) return 0;
+    const VirtQ *q = &v->q[qi];
+    uint16_t aidx;
+    if (!q->enabled || !q->size || !vio_dma_ok(v) || !gpa_read(q->avail + 2, &aidx, 2)) return 0;
+    uint16_t n = (uint16_t)(aidx - q->last_avail);
+    return n > q->size ? 0 : n;   /* virtq_pop() reports the bad index */
+}
+
+/* Ask the driver to kick queue qi for new buffers (on) or not to bother
+ * (off): VIRTQ_USED_F_NO_NOTIFY, or with EVENT_IDX avail_event (off: left
+ * behind, where the driver's index never crosses it). Only a hint to the
+ * driver either way. After turning kicks on, returns 1 if buffers arrived
+ * before the driver could have seen it: the caller must look again, or a
+ * buffer would wait for a kick that never comes. */
+static int virtq_set_notify(VirtioDev *v, int qi, int on)
+{
+    if (qi < 0 || qi >= v->nq) return 0;
+    VirtQ *q = &v->q[qi];
+    if (!q->enabled || !q->size || !vio_dma_ok(v)) return 0;
+    if (vio_event_idx(v)) {
+        uint16_t ev = on ? q->last_avail : (uint16_t)(q->last_avail - 1);
+        if (!gpa_write(q->used + 4 + 8ull * q->size, &ev, 2)) { vio_bad(v, "used ring outside RAM"); return 0; }
+    } else {
+        uint16_t fl = on ? 0 : 1;
+        if (!gpa_write(q->used, &fl, 2)) { vio_bad(v, "used ring outside RAM"); return 0; }
+    }
+    if (!on) return 0;
+    vio_fence();   /* our word out before the driver's index is read again */
+    return virtq_avail_n(v, qi) != 0;
 }
 
 /* ---- the common configuration structure */
@@ -322,7 +396,7 @@ static void vio_queue_enable(VirtioDev *v, VirtQ *q)
     if (!q->size || (q->size & (q->size - 1)) || q->size > q->max_size) { vio_bad(v, "bad queue size"); return; }
     if ((q->desc & 15) || (q->avail & 1) || (q->used & 3)) { vio_bad(v, "misaligned queue"); return; }
     q->enabled = 1;
-    q->last_avail = 0; q->used_idx = 0;
+    q->last_avail = 0; q->used_idx = 0; q->signalled = 0;
 }
 
 /* One field write. 64-bit fields take two 32-bit halves or one 64-bit

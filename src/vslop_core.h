@@ -1189,6 +1189,7 @@ static void xhci_register(void);   /* dev_xhci.h, with -usb */
 static void tpm_register(void);    /* dev_tpm.h, with -tpm */
 static void virtiofs_register(void); /* dev_virtiofs.h, with -share */
 static void virtio_gpu_register(void); /* dev_virtio_gpu.h, with -vga virtio */
+static void virtio_net_register(void); /* dev_virtio_net.h, with -net user,model=virtio */
 static int g_usb;                  /* -usb: xHCI controller with a USB tablet and keyboard */
 static void legacy_devices_register(void)
 {
@@ -1209,6 +1210,7 @@ static void legacy_devices_register(void)
     ioapic_register();
     fwcfg_register();   /* only with -bios */
     e1k_register();     /* only with -net user */
+    virtio_net_register(); /* -net user,model=virtio: in the e1000e's place */
     if (g_usb) xhci_register();
     tpm_register();     /* only with -tpm */
     virtiofs_register(); /* one device per -share */
@@ -1835,6 +1837,7 @@ static void int13(Regs *r)
 #include "dev_virtio.h"
 #include "dev_virtiofs.h"
 #include "dev_virtio_gpu.h"
+#include "dev_virtio_net.h"
 #include "vslop_snap.h"
 
 /* ------------------------------------------------------------------ boot */

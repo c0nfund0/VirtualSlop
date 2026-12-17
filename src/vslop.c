@@ -2758,6 +2758,9 @@ static void usage(void)
          "           gets 10.0.2.15 by DHCP, 10.0.2.2 is this host; -net none: no card (default)\n"
          "  -net user,nohost  the same, but the guest cannot reach this host: not 10.0.2.2,\n"
          "           not the host's own addresses (DNS and the internet still work)\n"
+         "  -net user,model=virtio  virtio-net instead of the e1000e: fewer VM exits,\n"
+         "           64 KB TCP packets both ways (Linux has the driver; Windows: netkvm\n"
+         "           from the guest tools disc); the options combine: user,nohost,model=virtio\n"
          "  -usb     USB 3 (xHCI) controller with a USB tablet and keyboard: once the\n"
          "           guest drives them, the pointer follows the host's, no capture\n"
          "  -kbd L   the guest's keyboard layout, for typing text into it (Ctrl+Shift+V,\n"
@@ -2884,11 +2887,7 @@ static int vslop_main(int argc, char **argv)
         else if (!strcmp(argv[i], "-ahci")) g_ahci = 1;
         else if (!strcmp(argv[i], "-ide")) g_ahci = 0;
         else if (!strcmp(argv[i], "-net") && i + 1 < argc) {
-            const char *m = argv[++i];
-            if (!strcmp(m, "user")) g_net = 1;
-            else if (!strcmp(m, "user,nohost")) g_net = g_net_nohost = 1;
-            else if (!strcmp(m, "none")) g_net = g_net_nohost = 0;
-            else die("-net: user, user,nohost or none");
+            if (!net_option(argv[++i])) die("-net: none, or user with ,nohost and ,model=e1000e or ,model=virtio");
         }
         else if (!strcmp(argv[i], "-usb")) g_usb = 1;
         else if (!strcmp(argv[i], "-kbd") && i + 1 < argc) {

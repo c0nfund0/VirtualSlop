@@ -12,7 +12,7 @@
 # where they lie, a copy of the disc in a folder other users can write to
 # could be swapped between the check and its use. Driver packages are
 # checked again by Windows itself (pnputil) against their catalog.
-param([switch]$NoFs, [switch]$NoGpu)
+param([switch]$NoFs, [switch]$NoGpu, [switch]$NoNet)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 
@@ -108,6 +108,11 @@ if (-not $NoFs) {
 if (-not $NoGpu) {
     # virtio-gpu display (vslop's virtio-gpu device; harmless without it)
     Install-Driver 'viogpudo'
+}
+
+if (-not $NoNet) {
+    # virtio-net network card (vslop -net user,model=virtio; harmless without it)
+    Install-Driver 'NetKVM'
 }
 
 if ($failed) { Say "finished with $failed problem(s); see above"; exit 1 }

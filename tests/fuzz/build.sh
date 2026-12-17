@@ -25,7 +25,7 @@ SAN="-fsanitize=fuzzer,address,undefined -fsanitize-recover=undefined -fno-sanit
 CF="-g -O1 -std=gnu11 -fno-omit-frame-pointer -Wno-unused-function -Wno-unused-parameter $SAN $EXTRA_CFLAGS"
 LIBTPMS_DIR=${LIBTPMS_DIR:-build/third_party/libtpms}
 
-ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi race_ahci control gdb virtiofs virtio_gpu pflash snapshot"
+ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi race_ahci control gdb virtiofs virtio_gpu pflash snapshot virtio_net"
 TARGETS=${*:-$ALL}
 for t in $TARGETS; do
     case $t in
@@ -36,6 +36,7 @@ for t in $TARGETS; do
     virtio_gpu) $CLANG $CF -o "$OUT/fuzz_virtio_gpu" tests/fuzz/fuzz_virtio_gpu.c ;;
     pflash) $CLANG $CF -o "$OUT/fuzz_pflash" tests/fuzz/fuzz_pflash.c ;;
     snapshot) $CLANG $CF -o "$OUT/fuzz_snapshot" tests/fuzz/fuzz_snapshot.c ;;
+    virtio_net) $CLANG $CF -o "$OUT/fuzz_virtio_net" tests/fuzz/fuzz_virtio_net.c ;;
     race_ahci)   # SEC-005: two threads, no libFuzzer
         $CLANG -g -O1 -std=gnu11 -fsanitize=address -Wno-unused-function -pthread $EXTRA_CFLAGS \
             -o "$OUT/race_ahci" tests/fuzz/race_ahci.c ;;

@@ -324,6 +324,26 @@ Device status in one line each (Linux/KVM):
   sends as before if the thread cannot start. `tests/test_net_thread.sh`
   (in `make test`) runs it under load with ASan/UBSan and TSan. Compiled
   for Windows, never run there.
+- virtio-net (`-net user,model=virtio`, `src/dev_virtio_net.h`, 2026-12-18,
+  branch feature/virtio-net): in the e1000e's place (00:04.0, 1AF4:1041)
+  behind the same NAT; CSUM/GUEST_CSUM, HOST_TSO4/6, GUEST_TSO4 (the NAT
+  sends up to 64 KB TCP frames to it: `net_card_tso_max()`), MRG_RXBUF,
+  EVENT_IDX (added to `dev_virtio.h`: `virtq_set_notify()`,
+  `virtq_push_id()`/`virtq_kick_guest()`); kicks off while a transmit batch
+  runs, receive kicks always off. Tested: `tests/test_virtio_net.sh` (183
+  checks, hostile packets, ASan+UBSan), fuzz target `virtio_net` (5 min,
+  3 M runs, clean), `make bench` with `-virtio` (exits per MB: upload 79 ->
+  16, download 48 -> 16), KVM: `NET_MODEL=virtio tests/test_net.sh`
+  (Alpine's virtio_net: DHCP, ping, DNS, 16 MB down and up, MD5s match).
+  WHP (2026-12-18, test build with `-DVNET_DEFAULT=1` through the manager;
+  the old host manager refuses `model=`): Ubuntu 24.04 live's virtio_net,
+  DHCP, offloads on. Against speed.cloudflare.com, beside the e1000e in the
+  same session: 50 MB up in 325-555 ms (e1000e 341-425), 25-99 MB down at
+  63-260 MB/s (e1000e 76-222) - the internet path, not the card, is the
+  limit at these sizes - but VM exits per MB (VSLOP_DEBUG=net) fell from
+  ~440 to ~33 up and ~140 to ~9 down, so the vCPU does far less for the
+  same bytes. Windows' NetKVM: on the guest tools disc
+  (vslop-tools-netkvm.iso on the share), never run in a guest.
 - USB (`-usb`): xHCI at 00:05.0 (`src/dev_xhci.h`, 1B36:000D), HID tablet and
   boot keyboard (`src/usb_hid.h`); keys go to the USB keyboard while the guest
   reads it, else PS/2. OVMF and Linux use it on KVM (`tests/test_usb.sh`).
@@ -722,6 +742,9 @@ and a mouse click work, re-tested 2026-12-17 13:09: Stage 1 done.
   `src/tpm_ppi_aml.h` is generated from it by `tools/make_tpm_ppi.py`
   (needs ACPICA's iasl; do not edit by hand); `tests/test_tpm_ppi.sh`
   (+ `tpm_ppi_test.asl`), `tests/test_tpm_ppi_linux.sh` (+ `.py`)
+- `src/dev_virtio_net.h` - virtio-net (`-net user,model=virtio`);
+  `tests/test_virtio_net.sh` (+ `.c`), `tests/fuzz/fuzz_virtio_net.c`;
+  `tests/test_net.sh` with `NET_MODEL=virtio`; `build/bench_net -virtio`
 - `src/dev_smbios.h` - SMBIOS tables (`-uuid`); `tests/test_smbios.sh`
   (+ `test_smbios.c`; dmidecode decodes the dumps; Linux guest on KVM)
 - `src/term_filter.h` - what a guest may write to the host terminal (COM1

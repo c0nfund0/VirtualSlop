@@ -143,6 +143,7 @@ test: all
 	./tests/test_nat_persist.sh
 	./tests/test_virtiofs.sh
 	./tests/test_virtio_gpu.sh
+	./tests/test_virtio_net.sh
 	./tests/test_virtio_gpu_linux.sh
 	./tests/test_virtio_gpu_resize_linux.sh
 
