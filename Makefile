@@ -123,6 +123,7 @@ test: all
 	./tests/test_gdb.sh
 	./tests/test_nested.sh
 	./tests/test_pmu.sh
+	./tests/test_topo.sh
 	./tests/test_xhci.sh
 	./tests/test_nohost.sh
 	./tests/test_mgr.sh

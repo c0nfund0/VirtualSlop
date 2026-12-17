@@ -51,6 +51,7 @@ typedef HANDLE HostFile;
 #include "serial_tcp.h"
 #include "cpu_nested.h"
 #include "cpu_pmu.h"
+#include "cpu_topo.h"
 #include "vslop_config.h"   /* -config FILE */
 
 static HANDLE g_evt;
@@ -619,10 +620,13 @@ static void vm_create(void)
         if (SUCCEEDED(WHvGetCapability(WHvCapabilityCodeExtendedVmExits, &cap, sizeof cap, NULL)) &&
             cap.ExtendedVmExits.X64CpuidExit) {
             /* leaf 1, 80000001h, the performance monitoring leaves 0Ah and
-             * 80000022h (cpu_pmu.h), and the whole hypervisor range 40000000h-40000010h */
-            static UINT32 leaves[4 + 17];
+             * 80000022h (cpu_pmu.h), the topology leaves (cpu_topo.h), and
+             * the whole hypervisor range 40000000h-40000010h */
+            enum { NTOPO = sizeof CPUID_TOPO_LEAVES / sizeof CPUID_TOPO_LEAVES[0] };
+            static UINT32 leaves[4 + NTOPO + 17];
             leaves[0] = 1; leaves[1] = 0x80000001u; leaves[2] = 0xAu; leaves[3] = 0x80000022u;
-            for (int i = 0; i < 17; i++) leaves[4 + i] = 0x40000000u + (UINT32)i;
+            for (int i = 0; i < NTOPO; i++) leaves[4 + i] = CPUID_TOPO_LEAVES[i];
+            for (int i = 0; i < 17; i++) leaves[4 + NTOPO + i] = 0x40000000u + (UINT32)i;
             memset(&pp, 0, sizeof pp);
             pp.ExtendedVmExits.X64CpuidExit = 1;
             pp.ExtendedVmExits.X64MsrExit = cap.ExtendedVmExits.X64MsrExit;
@@ -933,8 +937,9 @@ static void hv_msi_pin(int pin, uint64_t addr, uint32_t data) { (void)pin; hv_ms
 /* Only the CPUID leaves vm_create() asked for arrive here. Start from what
  * the hypervisor would have answered and remove what this machine lacks:
  * x2APIC and the TSC-deadline timer (the emulated APIC is xAPIC), without
- * APIC emulation the local APIC itself, and the Hyper-V guest interface
- * (there is no VMBus here for a guest to use). */
+ * APIC emulation the local APIC itself, the Hyper-V guest interface
+ * (there is no VMBus here for a guest to use) and performance counters
+ * (cpu_pmu.h); and describe one package with -smp cores (cpu_topo.h). */
 static void cpuid_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
 {
     WHV_X64_CPUID_ACCESS_CONTEXT *c = &ex->CpuidAccess;
@@ -964,6 +969,7 @@ static void cpuid_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
         static int told[2];
         cpuid_nested_filter(leaf, r, g_nested);
         cpuid_pmu_filter(leaf, r);            /* no performance counters here */
+        cpuid_topology(leaf, (uint32_t)c->Rcx, vp, g_ncpu, r);   /* one package, -smp cores (APIC id = vp) */
         if (g_nested && (leaf == 1 || leaf == 0x80000001u) && !told[leaf != 1]++)
             fprintf(stderr, "vslop: nested: CPUID %s %s %s\n", leaf == 1 ? "1" : "80000001h",
                     leaf == 1 ? "VMX" : "SVM", cpuid_has_virt(leaf, r) ? "on" : "off");

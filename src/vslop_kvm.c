@@ -70,6 +70,7 @@ typedef int HostFile;
 #include "control.h"
 #include "serial_tcp.h"
 #include "cpu_nested.h"
+#include "cpu_topo.h"
 #include "vslop_config.h"   /* -config FILE */
 #ifdef HAVE_SDL2
 #include "ui_sdl.h"
@@ -387,8 +388,6 @@ static void cpuid_set(int fd, int id)
     memset(&cp, 0, sizeof cp);
     cp.h.nent = 256;
     if (kioctl(kvm_fd, KVM_GET_SUPPORTED_CPUID, &cp) != 0) return;
-    uint32_t bits = 0;
-    while ((1 << bits) < g_ncpu) bits++;                 /* APIC id bits for the core number */
     uint32_t n = 0;
     int vmx = 0, svm = 0;
     for (uint32_t i = 0; i < cp.h.nent; i++) {
@@ -398,30 +397,13 @@ static void cpuid_set(int fd, int id)
         case 1:
             if (!g_apic) e.edx &= ~(1u << 9);
             e.ecx &= ~((1u << 21) | (1u << 24));
-            e.ebx = (e.ebx & 0x0000FFFFu) | ((uint32_t)id << 24) | ((uint32_t)(1 << bits) << 16);
-            if (g_ncpu > 1) e.edx |= 1u << 28; else e.edx &= ~(1u << 28);   /* HTT: several logical CPUs */
-            break;
-        case 4:                                          /* Intel: cores per package */
-            if (e.eax & 0x1F) e.eax = (e.eax & 0x03FFFFFFu) | ((uint32_t)((1 << bits) - 1) << 26);
-            break;
-        case 0xB: case 0x1F:                             /* Intel: x2APIC topology (SMT, core) */
-            e.edx = (uint32_t)id;
-            if (e.index == 0) { e.eax = 0; e.ebx = 1; e.ecx = 0x100; }
-            else if (e.index == 1) { e.eax = bits; e.ebx = (uint32_t)g_ncpu; e.ecx = 0x201; }
-            else { e.eax = e.ebx = 0; e.ecx = e.index; }
             break;
         case 0x80000001u:
             if (!g_apic) e.edx &= ~(1u << 9);
-            if (g_ncpu > 1) e.ecx |= 1u << 1;            /* AMD CmpLegacy: cores, not threads */
-            break;
-        case 0x80000008u:                                /* AMD: cores per package */
-            e.ecx = (e.ecx & ~0xF0FFu) | (bits << 12) | (uint32_t)(g_ncpu - 1);
-            break;
-        case 0x8000001Eu:                                /* AMD: this CPU's ids */
-            e.eax = (uint32_t)id; e.ebx = (uint32_t)id & 0xFF; e.ecx = 0;
             break;
         }
         uint32_t r[4] = { e.eax, e.ebx, e.ecx, e.edx };
+        cpuid_topology(e.function, e.index, (uint32_t)id, g_ncpu, r);   /* one package, -smp cores */
         cpuid_nested_filter(e.function, r, g_nested);
         e.eax = r[0]; e.ebx = r[1]; e.ecx = r[2]; e.edx = r[3];
         if (e.function == 1) vmx |= cpuid_has_virt(1, r);
