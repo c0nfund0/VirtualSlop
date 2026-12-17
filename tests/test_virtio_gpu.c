@@ -1,0 +1,497 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * test_virtio_gpu.c - the virtio GPU (src/dev_virtio_gpu.h, -vga virtio)
+ * driven like a guest driver, with no hypervisor: the std-VGA function as
+ * virtio-vga (IDs, the VGA's BARs kept, virtio registers in BAR4), feature
+ * and queue set-up, then the 2D commands the way Linux's virtio_gpu sends
+ * them, checked through what the windows draw (display_size() and
+ * display_render()): formats, partial transfers, flush rectangles, the
+ * cursor drawn on top, fences, the VGA coming back after unref and reset.
+ * Then hostile requests: bad and duplicate ids, unknown formats, sizes over
+ * the limits and the memory budget, rectangles that wrap 32 bits, transfer
+ * offsets past the backing, backing lists that are too long, outside RAM,
+ * or wrap, RAM shrinking under an attached backing, short requests, unknown
+ * commands, cursor positions at the ends of int32.
+ * tests/test_virtio_gpu.sh runs it under ASan and UBSan.
+ */
+#include "control_stub.h"
+
+static int fails, checks;
+#define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; fprintf(stderr, "FAIL line %d: ", __LINE__); \
+    fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } while (0)
+
+static uint32_t cfg_rd(int slot, int off, int sz)
+{
+    bus_out(0xCF8, 4, 0x80000000u | (uint32_t)slot << 11 | (uint32_t)(off & 0xFC));
+    return bus_in((uint16_t)(0xCFC + (off & 3)), sz);
+}
+static void cfg_wr(int slot, int off, int sz, uint32_t v)
+{
+    bus_out(0xCF8, 4, 0x80000000u | (uint32_t)slot << 11 | (uint32_t)(off & 0xFC));
+    bus_out((uint16_t)(0xCFC + (off & 3)), sz, v);
+}
+
+static uint64_t BAR;
+static uint64_t qdesc[2], qavail[2], qused[2];
+static uint16_t qsize[2] = { 64, 16 }, aidx[2], useen[2];
+static uint64_t mr(uint32_t off, int sz) { return mmio_read(BAR + off, sz); }
+static void mw(uint32_t off, int sz, uint64_t v) { mmio_write(BAR + off, sz, v); }
+static uint8_t status(void) { return (uint8_t)mr(0x14, 1); }
+
+static void g_put(uint64_t a, const void *p, size_t n) { if (!gpa_write(a, p, n)) { fprintf(stderr, "test: bad guest address\n"); exit(2); } }
+static void g_get(uint64_t a, void *p, size_t n) { if (!gpa_read(a, p, n)) { fprintf(stderr, "test: bad guest address\n"); exit(2); } }
+static void g16(uint64_t a, uint16_t v) { g_put(a, &v, 2); }
+static uint16_t r16(uint64_t a) { uint16_t v; g_get(a, &v, 2); return v; }
+static void p32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
+static void p64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
+static uint32_t u32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static uint64_t u64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+
+static uint32_t find_cap(int type, uint32_t *len, int *bar)
+{
+    int at = (int)cfg_rd(2, 0x34, 1), n = 0;
+    while (at && n++ < 48) {
+        if (cfg_rd(2, at, 1) == 0x09 && (int)cfg_rd(2, at + 3, 1) == type) {
+            if (len) *len = cfg_rd(2, at + 12, 4);
+            if (bar) *bar = (int)cfg_rd(2, at + 4, 1);
+            return cfg_rd(2, at + 8, 4);
+        }
+        at = (int)cfg_rd(2, at + 1, 1);
+    }
+    return 0xFFFFFFFFu;
+}
+
+static int drv_setup(void)
+{
+    mw(0x14, 1, 0);
+    mw(0x14, 1, 1); mw(0x14, 1, 3);
+    mw(0x08, 4, 0); mw(0x0C, 4, 0);
+    mw(0x08, 4, 1); mw(0x0C, 4, 1);              /* VERSION_1 only: no 3D, no EDID offered */
+    mw(0x14, 1, 0x0B);
+    if (!(status() & 8)) return 0;
+    for (int q = 0; q < 2; q++) {
+        mw(0x16, 2, (uint64_t)q);
+        mw(0x18, 2, qsize[q]);
+        qdesc[q] = 0x100000u + (uint64_t)q * 0x10000; qavail[q] = qdesc[q] + 0x8000; qused[q] = qdesc[q] + 0xC000;
+        mw(0x20, 8, qdesc[q]); mw(0x28, 8, qavail[q]); mw(0x30, 8, qused[q]);
+        g16(qavail[q], 0); g16(qavail[q] + 2, 0);
+        mw(0x1C, 2, 1);
+        aidx[q] = useen[q] = 0;
+    }
+    mw(0x14, 1, 0x0F);
+    return status() == 0x0F;
+}
+
+typedef struct { uint64_t addr; uint32_t len; uint16_t flags; } Desc;
+static int post(int q, const Desc *ds, int n, uint32_t *written)
+{
+    for (int i = 0; i < n; i++) {
+        uint8_t e[16];
+        uint16_t fl = (uint16_t)(ds[i].flags | (i + 1 < n ? VIRTQ_DESC_F_NEXT : 0)), nx = (uint16_t)(i + 1);
+        memcpy(e, &ds[i].addr, 8); memcpy(e + 8, &ds[i].len, 4); memcpy(e + 12, &fl, 2); memcpy(e + 14, &nx, 2);
+        g_put(qdesc[q] + 16u * (uint32_t)i, e, 16);
+    }
+    g16(qavail[q] + 4 + 2u * (aidx[q] % qsize[q]), 0);
+    aidx[q]++;
+    g16(qavail[q] + 2, aidx[q]);
+    mw(0x1800 + 4u * (uint32_t)q, 2, (uint64_t)q);
+    uint16_t u = r16(qused[q] + 2);
+    if (u == useen[q]) return 0;
+    uint8_t el[8];
+    g_get(qused[q] + 4 + 8u * (useen[q] % qsize[q]), el, 8);
+    useen[q] = u;
+    if (written) memcpy(written, el + 4, 4);
+    return 1;
+}
+
+#define REQ_AT 0x200000u
+#define REP_AT 0x210000u
+static uint8_t rep[512];
+static uint32_t rep_n;
+/* One control request (len bytes at req); returns the response type. */
+static uint32_t cmd(const uint8_t *req, uint32_t len)
+{
+    g_put(REQ_AT, req, len);
+    uint8_t z[512];
+    memset(z, 0xEE, sizeof z);
+    g_put(REP_AT, z, sizeof z);
+    Desc ds[2] = { { REQ_AT, len, 0 }, { REP_AT, sizeof rep, VIRTQ_DESC_F_WRITE } };
+    rep_n = 0;
+    if (!post(0, ds, 2, &rep_n)) return 0xDEAD;
+    g_get(REP_AT, rep, sizeof rep);
+    return u32(rep);
+}
+static void hdr(uint8_t *b, uint32_t type) { memset(b, 0, 24); p32(b, type); }
+
+enum { DISPLAY_INFO = 0x100, CREATE, UNREF, SCANOUT, FLUSH, TRANSFER, ATTACH, DETACH,
+       UPD_CURSOR = 0x300, MOVE_CURSOR, OK = 0x1100, OK_INFO, E_UNSPEC = 0x1200, E_OOM, E_SCANOUT, E_RES,
+       E_CTX, E_PARAM };
+
+static uint32_t create(uint32_t id, uint32_t fmt, uint32_t w, uint32_t h)
+{
+    uint8_t b[40]; hdr(b, CREATE); p32(b + 24, id); p32(b + 28, fmt); p32(b + 32, w); p32(b + 36, h);
+    return cmd(b, 40);
+}
+static uint32_t unref(uint32_t id) { uint8_t b[32]; hdr(b, UNREF); p32(b + 24, id); p32(b + 28, 0); return cmd(b, 32); }
+static uint32_t detach(uint32_t id) { uint8_t b[32]; hdr(b, DETACH); p32(b + 24, id); p32(b + 28, 0); return cmd(b, 32); }
+/* attach n entries (addr, len) */
+static uint32_t attach(uint32_t id, int n, const uint64_t *addr, const uint32_t *len)
+{
+    static uint8_t b[32 + 16 * 64];
+    hdr(b, ATTACH); p32(b + 24, id); p32(b + 28, (uint32_t)n);
+    for (int i = 0; i < n; i++) { p64(b + 32 + 16 * i, addr[i]); p32(b + 40 + 16 * i, len[i]); p32(b + 44 + 16 * i, 0); }
+    return cmd(b, 32 + 16u * (uint32_t)n);
+}
+static void rect(uint8_t *p, uint32_t x, uint32_t y, uint32_t w, uint32_t h) { p32(p, x); p32(p + 4, y); p32(p + 8, w); p32(p + 12, h); }
+static uint32_t transfer(uint32_t id, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint64_t off)
+{
+    uint8_t b[56]; hdr(b, TRANSFER); rect(b + 24, x, y, w, h); p64(b + 40, off); p32(b + 48, id); p32(b + 52, 0);
+    return cmd(b, 56);
+}
+static uint32_t scanout(uint32_t sid, uint32_t id, uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+{
+    uint8_t b[48]; hdr(b, SCANOUT); rect(b + 24, x, y, w, h); p32(b + 40, sid); p32(b + 44, id);
+    return cmd(b, 48);
+}
+static uint32_t flush(uint32_t id, uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+{
+    uint8_t b[48]; hdr(b, FLUSH); rect(b + 24, x, y, w, h); p32(b + 40, id); p32(b + 44, 0);
+    return cmd(b, 48);
+}
+static void cursor(uint32_t type, int32_t x, int32_t y, uint32_t id, uint32_t hx, uint32_t hy)
+{
+    uint8_t b[56]; hdr(b, type);
+    p32(b + 24, 0); p32(b + 28, (uint32_t)x); p32(b + 32, (uint32_t)y); p32(b + 36, 0);
+    p32(b + 40, id); p32(b + 44, hx); p32(b + 48, hy); p32(b + 52, 0);
+    g_put(REQ_AT + 0x8000, b, 56);
+    Desc d = { REQ_AT + 0x8000, 56, 0 };
+    CHECK(post(1, &d, 1, NULL), "cursor command used");
+}
+
+/* the picture as the windows get it */
+static uint32_t *pic;
+static int pw, ph;
+static int render(void)
+{
+    int k = display_size(&pw, &ph);
+    free(pic);
+    pic = (uint32_t *)malloc((size_t)pw * (size_t)ph * 4);
+    display_render(pic, pw, ph, 0);
+    return k;
+}
+static uint32_t at(int x, int y) { return pic[(size_t)y * (size_t)pw + (size_t)x]; }
+
+#define FB_AT  0x400000u   /* guest backing for the 64x32 resource: two pieces, split mid-row */
+#define FB_AT2 0x500000u
+static void fill_backing(uint32_t seed)
+{
+    for (uint32_t i = 0; i < 64 * 32; i++) {
+        uint32_t v = (seed + i * 2654435761u) & 0xFFFFFF, a = i < 1000 ? FB_AT + 4 * i : FB_AT2 + 4 * (i - 1000);
+        g_put(a, &v, 4);   /* B8G8R8X8: bytes B, G, R, X = the integer 0x00RRGGBB */
+    }
+}
+static uint32_t backing_px(uint32_t seed, uint32_t x, uint32_t y) { return (seed + (y * 64 + x) * 2654435761u) & 0xFFFFFF; }
+/* resource 1 after test_basic(): the second pattern in 8,4-24,24, the first elsewhere */
+static uint32_t scr(uint32_t x, uint32_t y)
+{
+    return backing_px(x >= 8 && x < 24 && y >= 4 && y < 24 ? 0xABCDEF : 0x123456, x, y);
+}
+
+static void test_pci(void)
+{
+    CHECK(cfg_rd(2, 0, 4) == 0x10501AF4u, "virtio-vga id %08X", cfg_rd(2, 0, 4));
+    CHECK(cfg_rd(2, 8, 4) == 0x03000001u, "class 0300, revision 1: %08X", cfg_rd(2, 8, 4));
+    CHECK(cfg_rd(2, 0x2C, 4) == 0x11001AF4u, "subsystem");
+    CHECK((cfg_rd(2, 0x10, 4) & ~0xFu) && (cfg_rd(2, 0x10, 4) & 8), "BAR0 framebuffer kept, prefetchable");
+    CHECK(cfg_rd(2, 0x18, 4) & ~0xFu, "BAR2 VGA registers kept");
+    BAR = (uint64_t)(cfg_rd(2, 0x20, 4) & ~0xFu) | (uint64_t)cfg_rd(2, 0x24, 4) << 32;
+    CHECK(BAR && (cfg_rd(2, 0x20, 4) & 6) == 4, "BAR4 placed, 64-bit");
+    cfg_wr(2, 4, 2, cfg_rd(2, 4, 2) | 4);   /* bus master */
+    uint32_t l; int b = -1;
+    CHECK(find_cap(1, &l, &b) == 0 && b == 4, "common cfg cap in BAR4");
+    CHECK(find_cap(4, &l, &b) == 0x1000 && l == 16 && b == 4, "device cfg: 16 bytes in BAR4");
+    CHECK(find_cap(2, NULL, &b) == 0x1800 && b == 4, "notify cap");
+    CHECK(mr(0x1000 + 8, 4) == 1 && mr(0x1000 + 12, 4) == 0, "one scanout, no capsets");
+    mw(0x00, 4, 0);
+    CHECK((uint32_t)mr(0x04, 4) == 0, "no device features (no 3D, no EDID)");
+    CHECK(drv_setup(), "driver set-up");
+    CHECK(mr(0x12, 2) == 2, "two queues");
+    int w, h;
+    CHECK(display_size(&w, &h) == DISPLAY_TEXT, "the VGA shows until a scanout is set");
+    /* events_clear: writable without harm */
+    mw(0x1004, 4, 0xFFFFFFFFu);
+    CHECK(mr(0x1000, 4) == 0 && mr(0x1008, 4) == 1, "events_clear clears, num_scanouts read-only");
+    mw(0x1008, 4, 5);
+    CHECK(mr(0x1008, 4) == 1, "num_scanouts not writable");
+}
+
+static void test_basic(void)
+{
+    uint8_t b[64];
+    hdr(b, DISPLAY_INFO);
+    CHECK(cmd(b, 24) == OK_INFO && rep_n == 24 + 16 * 24, "display info: %X, %u bytes", u32(rep), rep_n);
+    CHECK(u32(rep + 32) == 1280 && u32(rep + 36) == 800 && u32(rep + 40) == 1, "scanout 0: 1280x800 enabled");
+    CHECK(u32(rep + 24 + 24 + 16) == 0, "scanout 1 disabled");
+    /* fence: copied back */
+    hdr(b, DISPLAY_INFO); p32(b + 4, 1); p64(b + 8, 0x1122334455667788ull); p32(b + 16, 7);
+    CHECK(cmd(b, 24) == OK_INFO && (u32(rep + 4) & 1) && u64(rep + 8) == 0x1122334455667788ull, "fence id returned");
+
+    CHECK(create(1, 2, 64, 32) == OK, "create 64x32 XRGB");
+    CHECK(create(1, 2, 8, 8) == E_RES, "duplicate id refused");
+    uint64_t ad[2] = { FB_AT, FB_AT2 };
+    uint32_t ln[2] = { 4000, 64 * 32 * 4 - 4000 };   /* split inside row 15 */
+    CHECK(attach(1, 2, ad, ln) == OK, "attach two pieces");
+    CHECK(attach(1, 2, ad, ln) == E_UNSPEC, "attach twice refused");
+    fill_backing(0x123456);
+    CHECK(transfer(1, 0, 0, 64, 32, 0) == OK, "transfer all");
+    (void)display_take_dirty((int[4]){ 0 });
+    unsigned f0 = display_frame();
+    CHECK(scanout(0, 1, 0, 0, 64, 32) == OK, "set scanout");
+    CHECK(display_frame() != f0, "set scanout counts as a change");
+    CHECK(flush(1, 0, 0, 64, 32) == OK, "flush");
+    CHECK(render() == DISPLAY_FB && pw == 64 && ph == 32, "screen is the scanout: %dx%d", pw, ph);
+    int bad = 0;
+    for (uint32_t y = 0; y < 32; y++) for (uint32_t x = 0; x < 64; x++) bad += at((int)x, (int)y) != backing_px(0x123456, x, y);
+    CHECK(!bad, "every pixel as in guest memory (%d differ)", bad);
+
+    /* a partial transfer the way Linux does it: offset = y * pitch + x * 4 */
+    fill_backing(0xABCDEF);
+    CHECK(transfer(1, 8, 4, 16, 20, 4u * 64 * 4 + 8 * 4) == OK, "partial transfer");
+    render();
+    bad = 0;
+    for (uint32_t y = 0; y < 32; y++) for (uint32_t x = 0; x < 64; x++) {
+        int in = x >= 8 && x < 24 && y >= 4 && y < 24;
+        bad += at((int)x, (int)y) != backing_px(in ? 0xABCDEF : 0x123456, x, y);
+    }
+    CHECK(!bad, "only the rectangle changed (%d differ)", bad);
+    int r[4];
+    (void)display_take_dirty(r);
+    CHECK(flush(1, 8, 4, 16, 20) == OK, "flush part");
+    CHECK(display_take_dirty(r) && r[0] == 8 && r[1] == 4 && r[2] == 24 && r[3] == 24, "dirty rect %d,%d-%d,%d", r[0], r[1], r[2], r[3]);
+    CHECK(!display_take_dirty(r), "dirty taken once");
+    CHECK(flush(1, 60, 30, 4, 2) == OK && display_take_dirty(r) && r[2] == 64 && r[3] == 32, "flush at the corner");
+
+    /* a scanout showing part of a resource; flush outside it changes nothing on screen */
+    CHECK(scanout(0, 1, 32, 16, 32, 16) == OK, "scanout of a part");
+    render();
+    CHECK(pw == 32 && ph == 16 && at(0, 0) == backing_px(0x123456, 32, 16), "part shown from (32,16)");
+    (void)display_take_dirty(r);
+    CHECK(flush(1, 0, 0, 16, 8) == OK && !display_take_dirty(r), "flush outside the scanout: no dirty area");
+    CHECK(flush(1, 30, 14, 4, 4) == OK && display_take_dirty(r) && r[0] == 0 && r[1] == 0 && r[2] == 2 && r[3] == 2,
+          "flush overlapping: clipped and moved (%d,%d-%d,%d)", r[0], r[1], r[2], r[3]);
+    CHECK(scanout(0, 1, 0, 0, 64, 32) == OK, "whole again");
+
+    /* another format: R8G8B8A8 */
+    CHECK(create(2, 67, 4, 1) == OK, "create RGBA");
+    uint8_t px[16] = { 0x11, 0x22, 0x33, 0x44, 0xAA, 0xBB, 0xCC, 0xDD, 0, 0, 0, 0, 0xFF, 0, 0, 0 };
+    g_put(0x600000, px, 16);
+    uint64_t a2 = 0x600000; uint32_t l2 = 16;
+    CHECK(attach(2, 1, &a2, &l2) == OK && transfer(2, 0, 0, 4, 1, 0) == OK && scanout(0, 2, 0, 0, 4, 1) == OK, "RGBA up");
+    render();
+    CHECK(at(0, 0) == 0x112233 && at(1, 0) == 0xAABBCC && at(3, 0) == 0xFF0000, "RGBA converted: %06X %06X %06X",
+          at(0, 0), at(1, 0), at(3, 0));
+    CHECK(create(3, 4, 1, 1) == OK && create(4, 121, 1, 1) == OK && create(5, 134, 1, 1) == OK && create(6, 1, 1, 1) == OK &&
+          create(7, 3, 1, 1) == OK && create(8, 68, 1, 1) == OK, "all eight formats taken");
+    CHECK(create(9, 999, 1, 1) == E_PARAM && create(9, 0, 1, 1) == E_PARAM, "unknown format refused");
+    for (uint32_t i = 3; i <= 8; i++) CHECK(unref(i) == OK, "unref %u", i);
+    CHECK(scanout(0, 1, 0, 0, 64, 32) == OK, "back to resource 1");
+}
+
+static void test_cursor(void)
+{
+    CHECK(create(10, 1, 64, 64) == OK, "cursor resource");
+    static uint32_t cur[64 * 64];
+    memset(cur, 0, sizeof cur);
+    cur[0] = 0xFFFF0000u;                            /* B8G8R8A8: opaque red at (0,0) */
+    cur[1] = 0x80400000u;                            /* half-transparent (premultiplied) at (1,0) */
+    g_put(0x700000, cur, sizeof cur);
+    uint64_t a = 0x700000; uint32_t l = sizeof cur;
+    CHECK(attach(10, 1, &a, &l) == OK && transfer(10, 0, 0, 64, 64, 0) == OK, "cursor image up");
+    cursor(UPD_CURSOR, 10, 5, 10, 0, 0);
+    render();
+    uint32_t under = scr(11, 5);
+    uint32_t want = 0x400000u + (((under >> 16) & 255) * 127 / 255 << 16 | ((under >> 8) & 255) * 127 / 255 << 8 | (under & 255) * 127 / 255);
+    CHECK(at(10, 5) == 0xFF0000, "cursor drawn at (10,5): %06X", at(10, 5));
+    CHECK(at(11, 5) == want, "half-transparent pixel blended: %06X, want %06X", at(11, 5), want);
+    CHECK(at(12, 5) == scr(12, 5), "transparent pixels leave the picture");
+    int r[4];
+    (void)display_take_dirty(r);
+    cursor(MOVE_CURSOR, 20, 6, 0, 0, 0);
+    CHECK(display_take_dirty(r) && r[0] <= 10 && r[2] >= 84, "cursor move marks old and new places dirty");
+    render();
+    CHECK(at(20, 6) == 0xFF0000 && at(10, 5) == scr(10, 5), "cursor moved");
+    cursor(UPD_CURSOR, 30, 3, 10, 5, 2);                  /* hot spot 5,2 */
+    render();
+    CHECK(at(25, 1) == 0xFF0000, "hot spot applied");
+    CHECK(unref(10) == OK, "cursor resource gone");
+    render();
+    CHECK(at(25, 1) == 0xFF0000, "cursor image was copied: still drawn after unref");
+    cursor(MOVE_CURSOR, INT32_MIN, INT32_MAX, 0, 0, 0);
+    render();
+    cursor(MOVE_CURSOR, -63, -63, 0, 0, 0);
+    render();
+    CHECK(at(0, 0) == scr(0, 0) && at(63, 31) == scr(63, 31), "cursor off the top-left edge: nothing drawn");
+    /* Linux's cursor buffer is B8G8R8X8 with ARGB in it: the X byte is alpha */
+    CHECK(create(12, 2, 64, 64) == OK, "XRGB cursor resource");
+    uint64_t a12 = 0x700000; uint32_t l12 = sizeof cur;
+    CHECK(attach(12, 1, &a12, &l12) == OK && transfer(12, 0, 0, 64, 64, 0) == OK, "XRGB cursor up");
+    cursor(UPD_CURSOR, 40, 10, 12, 0, 0);
+    render();
+    CHECK(at(40, 10) == 0xFF0000 && at(42, 10) == scr(42, 10), "XRGB cursor: X byte taken as alpha (%06X)", at(42, 10));
+    CHECK(unref(12) == OK, "unref");
+    CHECK(create(11, 1, 65, 64) == OK, "too big for a cursor");
+    cursor(UPD_CURSOR, 5, 5, 11, 0, 0);
+    render();
+    CHECK(at(5, 5) == scr(5, 5), "65-wide cursor resource: no cursor");
+    cursor(UPD_CURSOR, 5, 5, 999, 0, 0);
+    CHECK(unref(11) == OK, "unref");
+    /* a too-short cursor command is returned, not acted on */
+    Desc d = { REQ_AT + 0x8000, 20, 0 };
+    CHECK(post(1, &d, 1, NULL), "short cursor command used");
+}
+
+static void test_hostile(void)
+{
+    uint8_t b[64];
+    CHECK(create(0, 2, 8, 8) == E_RES, "resource id 0 refused");
+    CHECK(create(20, 2, 0, 8) == E_PARAM && create(20, 2, 8, 0) == E_PARAM, "empty size refused");
+    CHECK(create(20, 2, 16385, 1) == E_PARAM && create(20, 2, 1, 16385) == E_PARAM, "over 16384 refused");
+    CHECK(create(20, 2, 16384, 16384) == E_OOM, "1 GB: over the budget");
+    CHECK(create(20, 2, 0xFFFFFFFFu, 0xFFFFFFFFu) == E_PARAM, "4G x 4G refused");
+    /* a rectangle whose x + width wraps 32 bits */
+    CHECK(transfer(1, 0xFFFFFFF0u, 0, 0x20, 1, 0) == E_PARAM, "x + width wrapping refused");
+    CHECK(flush(1, 0, 0xFFFFFFFFu, 1, 2) == E_PARAM, "y + height wrapping refused");
+    CHECK(scanout(0, 1, 1, 0, 64, 32) == E_PARAM, "scanout past the resource refused");
+    CHECK(scanout(0, 1, 0, 0, 0, 32) == E_PARAM, "empty scanout refused");
+    CHECK(scanout(1, 1, 0, 0, 64, 32) == E_SCANOUT, "scanout 1 refused");
+    CHECK(scanout(0, 77, 0, 0, 1, 1) == E_RES, "scanout of a missing resource");
+    CHECK(flush(77, 0, 0, 1, 1) == E_RES && transfer(77, 0, 0, 1, 1, 0) == E_RES && unref(77) == E_RES &&
+          detach(77) == E_RES, "missing resource refused everywhere");
+    /* offsets past the backing */
+    CHECK(transfer(1, 0, 0, 64, 32, 4) == E_PARAM, "last row past the backing");
+    CHECK(transfer(1, 0, 0, 1, 1, 0xFFFFFFFFFFFFFFFFull) == E_PARAM, "offset 2^64-1");
+    CHECK(transfer(1, 0, 0, 1, 1, 64 * 32 * 4) == E_PARAM, "offset at the end");
+    CHECK(transfer(1, 0, 31, 64, 1, 64 * 31 * 4) == OK, "the last row exactly");
+    /* backing lists */
+    CHECK(create(21, 2, 16, 16) == OK, "resource 21");
+    uint64_t ad[3]; uint32_t ln[3];
+    ad[0] = 0x400000; ln[0] = 1024;
+    CHECK(attach(21, 0, ad, ln) == E_PARAM, "no entries refused");
+    hdr(b, ATTACH); p32(b + 24, 21); p32(b + 28, 16385);
+    CHECK(cmd(b, 32) == E_PARAM, "16385 entries refused");
+    hdr(b, ATTACH); p32(b + 24, 21); p32(b + 28, 4);
+    CHECK(cmd(b, 48) == E_UNSPEC, "entries missing from the request");
+    ad[0] = (uint64_t)ram_size - 512; ln[0] = 1024;
+    CHECK(attach(21, 1, ad, ln) == E_PARAM, "entry past the end of RAM");
+    ad[0] = 0xFFFFFFFFFFFFFF00ull; ln[0] = 0x200;
+    CHECK(attach(21, 1, ad, ln) == E_PARAM, "entry wrapping 2^64");
+    ad[0] = 0xFEC00000ull; ln[0] = 16;
+    CHECK(attach(21, 1, ad, ln) == E_PARAM, "entry on the APIC (not RAM)");
+    ad[0] = 0x400000; ln[0] = 0; ad[1] = 0x400000; ln[1] = 0;
+    CHECK(attach(21, 2, ad, ln) == E_PARAM, "only empty entries refused");
+    CHECK(transfer(21, 0, 0, 16, 16, 0) == E_UNSPEC, "transfer with no backing");
+    ad[0] = 0x400000; ln[0] = 512; ad[1] = 0x400000; ln[1] = 0; ad[2] = 0x500000; ln[2] = 512;
+    CHECK(attach(21, 3, ad, ln) == OK, "an empty entry in the middle is skipped");
+    CHECK(transfer(21, 0, 0, 16, 16, 0) == OK, "transfer across the pieces");
+    /* RAM shrinks under an attached backing (a test-only change of ram_size) */
+    CHECK(create(22, 2, 16, 16) == OK, "resource 22");
+    ad[0] = 0x1F00000; ln[0] = 1024;
+    CHECK(attach(22, 1, ad, ln) == OK, "backing near the end of RAM");
+    uint32_t keep = ram_size;
+    ram_size = 0x1000000;
+    CHECK(transfer(22, 0, 0, 16, 16, 0) == E_PARAM, "backing no longer in RAM: refused, no crash");
+    ram_size = keep;
+    CHECK(transfer(22, 0, 0, 16, 16, 0) == OK, "and back");
+    CHECK(detach(22) == OK && transfer(22, 0, 0, 1, 1, 0) == E_UNSPEC, "detached");
+    CHECK(attach(22, 1, ad, ln) == OK, "attach again after detach");
+    /* short and unknown requests */
+    hdr(b, CREATE);
+    CHECK(cmd(b, 30) == E_UNSPEC, "short create");
+    hdr(b, TRANSFER);
+    CHECK(cmd(b, 55) == E_UNSPEC, "short transfer");
+    CHECK(cmd(b, 10) == E_UNSPEC, "shorter than a header");
+    hdr(b, 0x200);
+    CHECK(cmd(b, 64) == E_UNSPEC, "3D command refused");
+    hdr(b, 0x10C);
+    CHECK(cmd(b, 64) == E_UNSPEC, "blob command refused");
+    hdr(b, 0xFFFFFFFFu);
+    CHECK(cmd(b, 24) == E_UNSPEC, "unknown command");
+    /* a response buffer too small: the device writes what fits */
+    hdr(b, DISPLAY_INFO);
+    g_put(REQ_AT, b, 24);
+    Desc ds[2] = { { REQ_AT, 24, 0 }, { REP_AT, 8, VIRTQ_DESC_F_WRITE } };
+    uint32_t w = 99;
+    CHECK(post(0, ds, 2, &w) && w == 8, "small response buffer: 8 bytes written (%u)", w);
+    Desc d1 = { REQ_AT, 24, 0 };
+    CHECK(post(0, &d1, 1, &w) && w == 0, "no response buffer at all");
+    /* the budget: fill it with 16384x4096 (256 MB less what is in use), then 1 more byte is too much */
+    uint64_t used = vgpu.mem_used;
+    CHECK(create(30, 2, 16384, 4096) == E_OOM, "256 MB + what is in use: over the budget");
+    uint32_t hh = (uint32_t)((VGPU_MEM_BUDGET - used) / (16384 * 4));
+    CHECK(create(30, 2, 16384, hh) == OK, "up to the budget (%u rows)", hh);
+    CHECK(create(31, 2, 128, 128) == E_OOM, "budget full (64 KB more refused)");
+    CHECK(unref(30) == OK && create(31, 2, 128, 128) == OK && unref(31) == OK, "freed again");
+    /* the resource count */
+    uint32_t made = 0, e = OK;
+    for (uint32_t id = 1000; e == OK && id < 3000; id++) { e = create(id, 2, 1, 1); if (e == OK) made++; }
+    CHECK(e == E_OOM && made + 4 == VGPU_MAX_RES, "at most %u resources (made %u more)", VGPU_MAX_RES, made);
+    for (uint32_t id = 1000; id < 1000 + made; id++) unref(id);
+    CHECK(create(40, 2, 1, 1) == OK && unref(40) == OK, "slots reused");
+}
+
+static void test_unref_reset(void)
+{
+    int w, h;
+    CHECK(display_size(&w, &h) == DISPLAY_FB && w == 64, "scanout up");
+    CHECK(unref(1) == OK, "unref the scanout's resource");
+    CHECK(display_size(&w, &h) == DISPLAY_TEXT, "the VGA shows again");
+    CHECK(create(1, 2, 8, 8) == OK, "id 1 again");
+    uint64_t a = FB_AT; uint32_t l = 256;
+    CHECK(attach(1, 1, &a, &l) == OK && scanout(0, 1, 0, 0, 8, 8) == OK, "scanout again");
+    CHECK(display_size(&w, &h) == DISPLAY_FB && w == 8, "8x8 shown");
+    mw(0x14, 1, 0);                                   /* driver resets the device */
+    CHECK(display_size(&w, &h) == DISPLAY_TEXT && vgpu.mem_used == 0, "reset: VGA again, memory freed");
+    for (uint32_t i = 0; i < VGPU_MAX_RES; i++) if (vgpu.res[i].id) { CHECK(0, "resource %u left", vgpu.res[i].id); break; }
+    CHECK(drv_setup(), "set up again");
+    CHECK(create(1, 2, 8, 8) == OK && attach(1, 1, &a, &l) == OK && scanout(0, 1, 0, 0, 8, 8) == OK, "after reset");
+    pci_reset();                                      /* machine reset */
+    pci_bios_place();
+    CHECK(display_size(&w, &h) == DISPLAY_TEXT && vgpu.mem_used == 0, "machine reset: VGA again");
+    CHECK(cfg_rd(2, 0, 4) == 0x10501AF4u, "still virtio-vga after a machine reset");
+}
+
+/* malformed rings: the transport refuses them (device needs reset), the GPU frees nothing twice */
+static void test_bad_chain(void)
+{
+    cfg_wr(2, 4, 2, cfg_rd(2, 4, 2) | 4);
+    BAR = (uint64_t)(cfg_rd(2, 0x20, 4) & ~0xFu) | (uint64_t)cfg_rd(2, 0x24, 4) << 32;
+    CHECK(drv_setup(), "set up");
+    CHECK(create(1, 2, 8, 8) == OK, "create");
+    Desc ds[2] = { { REP_AT, 64, VIRTQ_DESC_F_WRITE }, { REQ_AT, 24, 0 } };   /* writable before readable */
+    post(0, ds, 2, NULL);
+    CHECK(status() & 0x40, "malformed chain: needs reset");
+    CHECK(create(2, 2, 8, 8) == 0xDEAD, "no more work until reset");
+    mw(0x14, 1, 0);
+    CHECK(vgpu.mem_used == 0, "reset frees");
+}
+
+int main(void)
+{
+    ram_size = 32u << 20; ram_high = 0;
+    ram = (uint8_t *)calloc(1, ram_size);   /* guest-ram-setup */
+    if (!ram) die("no memory");
+    g_ahci = 0;
+    g_vga_virtio = 1;
+    legacy_devices_register();
+    pci_reset();
+    pci_bios_place();
+    fprintf(stderr, "-- pci\n");     test_pci();
+    fprintf(stderr, "-- basic\n");   test_basic();
+    fprintf(stderr, "-- cursor\n");  test_cursor();
+    fprintf(stderr, "-- hostile\n"); test_hostile();
+    fprintf(stderr, "-- reset\n");   test_unref_reset();
+    fprintf(stderr, "-- chain\n");   test_bad_chain();
+    free(pic);
+    printf("%d checks, %d failed\n", checks, fails);
+    return fails ? 1 : 0;
+}

@@ -1171,6 +1171,7 @@ static void fwcfg_register(void);
 static void xhci_register(void);   /* dev_xhci.h, with -usb */
 static void tpm_register(void);    /* dev_tpm.h, with -tpm */
 static void virtiofs_register(void); /* dev_virtiofs.h, with -share */
+static void virtio_gpu_register(void); /* dev_virtio_gpu.h, with -vga virtio */
 static int g_usb;                  /* -usb: xHCI controller with a USB tablet and keyboard */
 static void legacy_devices_register(void)
 {
@@ -1183,6 +1184,7 @@ static void legacy_devices_register(void)
     i8042_register();
     com1_register();
     vga_register();     /* PCI 00:02.0, before pci_register() creates the functions */
+    virtio_gpu_register(); /* -vga virtio: the same function as virtio-vga */
     pci_register();
     ata_register();
     ahci_register();
@@ -1814,6 +1816,7 @@ static void int13(Regs *r)
 #include "dev_xhci.h"
 #include "dev_virtio.h"
 #include "dev_virtiofs.h"
+#include "dev_virtio_gpu.h"
 #include "vslop_snap.h"
 
 /* ------------------------------------------------------------------ boot */

@@ -1412,6 +1412,9 @@ static void usage(void)
          "            (default) or fi (Finnish/Swedish)\n"
          "  -rtc R    the guest's hardware clock: local (default, as Windows expects) or\n"
          "            utc (as Linux normally expects; local time puts it hours off)\n"
+         "  -vga V    display: std (default, the bochs/QEMU standard VGA) or virtio\n"
+         "            (virtio-vga: the same VGA plus a virtio GPU, 2D; Linux virtio_gpu,\n"
+         "            Windows viogpudo; the pointer is drawn by vslop)\n"
          "  -tpm F    TPM 2.0 (CRB interface, for UEFI and the OS); its permanent state\n"
          "            (keys, NV memory) is kept in file F, created if missing\n"
          "  -share TAG=DIR[,ro]  shared folder (virtio-fs): host folder DIR, mounted in the\n"
@@ -1493,6 +1496,11 @@ int main(int argc, char **argv)
             const char *m = argv[++i];
             if (!strcmp(m, "fi") || !strcmp(m, "se")) g_kbd_fi = 1; else if (!strcmp(m, "us")) g_kbd_fi = 0;
             else die("-kbd: us or fi (Finnish/Swedish)");
+        }
+        else if (!strcmp(a, "-vga") && i + 1 < argc) {
+            const char *m = argv[++i];
+            if (!strcmp(m, "virtio")) g_vga_virtio = 1; else if (!strcmp(m, "std")) g_vga_virtio = 0;
+            else die("-vga: std or virtio");
         }
         else if (!strcmp(a, "-rtc") && i + 1 < argc) {
             const char *m = argv[++i];

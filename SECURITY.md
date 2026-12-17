@@ -376,6 +376,55 @@ transport and the pre-INIT refusal.
   of the names.
 - Untested with a real guest driver on either OS.
 
+## The virtio GPU (-vga virtio, 2026-12-17)
+
+`-vga virtio` (`src/dev_virtio_gpu.h` on `src/dev_virtio.h`) makes the
+std-VGA a virtio-vga: a second, guest-driven way to make vslop allocate
+host memory and copy guest memory. It is off unless `-vga virtio` is given.
+
+**Threat model.** The guest kernel is hostile and controls every request
+field: resource ids, formats, widths and heights, rectangles, transfer
+offsets, backing lists (count, addresses, lengths), scanout and cursor
+commands, request and response buffer lengths, and the queue set-up. What
+must hold: no host memory read or written outside vslop's own buffers and
+guest RAM; host memory use bounded; no crash or hang.
+
+**How it is held:**
+
+- *Requests* are copied with `vio_read()` into a fixed 64-byte buffer
+  (the backing list into a buffer of exactly 16 x n bytes, n checked first);
+  a request shorter than its command gets ERR_UNSPEC. Responses go through
+  `vio_write()`, which writes only what the guest's buffer holds.
+- *Resource ids* are looked up in a fixed table of 1024, never used as an
+  index; 0 and duplicates are refused.
+- *Memory:* each side at most 16384 pixels; pixel buffers (w x h x 4) and
+  backing lists count against a 256 MB budget, checked in 64-bit arithmetic
+  before allocating (ERR_OUT_OF_MEMORY past it). Freed on unref, detach,
+  device reset and machine reset; the fuzz harness aborts if the count is
+  not back to zero after a reset.
+- *Rectangles* are checked as `x + width <= resource width` (and the same
+  for y) in 64-bit arithmetic, so 32-bit wrap-around cannot pass; a scanout
+  must lie inside its resource, so drawing never leaves the pixel buffer.
+- *Backing:* at most 16384 entries; each must lie in guest RAM when attached
+  (`gpa_ptr()`), and every copy checks again with `gpa_ptr()` (RAM may have
+  shrunk or the guest may have moved the memory). Host pointers into guest
+  RAM are never kept. A transfer's source range (offset + (height - 1) x
+  stride + row) is checked against the backing's total length first, with
+  the offset compared before any addition.
+- *Cursor:* the image is copied at UPDATE_CURSOR into a fixed 64 x 64
+  buffer (larger resources: no cursor); positions are clamped, drawing clips
+  to the screen.
+- *Threads:* commands run on a vCPU thread under the device lock; the
+  windows and screenshots draw through `vgpu_render()`, which takes the
+  lock itself, so a resource cannot be freed under a reader.
+
+Tested: `tests/test_virtio_gpu.sh` (ASan + UBSan: wrapping rectangles,
+offsets up to 2^64-1, backing entries past RAM, wrapping 2^64 and on the
+APIC, RAM shrinking under an attached backing, the budget and the resource
+limit, short and unknown commands, small response buffers, malformed
+chains); fuzz target `virtio_gpu` (`tests/fuzz/fuzz_virtio_gpu.c`): 111,043
+runs in 4 minutes on 2026-12-17, no crash, no UBSan report.
+
 ## Findings
 
 ### SEC-001 - INT 13h extended read/write: 64-bit buffer address wraps the RAM check (host memory read and write)

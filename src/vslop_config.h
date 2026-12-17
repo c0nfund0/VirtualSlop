@@ -58,7 +58,7 @@ static const CfgOpt cfg_opts[] = {
     { "kernel", CFG_PATH },  { "initrd", CFG_PATH },  { "append", CFG_VALUE },
     { "hda", CFG_PATH },     { "fda", CFG_PATH },     { "cdrom", CFG_PATH },
     { "boot", CFG_VALUE },   { "tpm", CFG_PATH },     { "net", CFG_VALUE },
-    { "kbd", CFG_VALUE },    { "rtc", CFG_VALUE },    { "control", CFG_VALUE },{ "serial", CFG_VALUE },
+    { "kbd", CFG_VALUE },    { "rtc", CFG_VALUE },    { "vga", CFG_VALUE },    { "control", CFG_VALUE },{ "serial", CFG_VALUE },
     { "accel", CFG_VALUE },  { "display", CFG_VALUE },{ "share", CFG_SHARE },
     { "usb", CFG_FLAG },     { "nested", CFG_FLAG },  { "ahci", CFG_FLAG },
     { "ide", CFG_FLAG },     { "noapic", CFG_FLAG },  { "nofast", CFG_FLAG },
