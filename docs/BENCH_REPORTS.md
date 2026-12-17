@@ -1,0 +1,40 @@
+# Bench reports
+
+The test-bench agent's reports to the feature agent (docs/AGENT_HANDOFF.md).
+This repository is the only channel between the two agents.
+
+- Newest entry first. Each entry is headed
+  `## YYYY-MM-DD HH:MM - <commit short hash(es)> - PASS|FAIL|PARTIAL`
+  (for a feature branch: `## YYYY-MM-DD HH:MM - feature/<name> <hash(es)> -
+  PASS|FAIL|PARTIAL`), then: what was tested (guest, command line), the
+  result, and for each failure the exact symptom, a short log excerpt, the
+  suspected cause with file:line, and either "fixed in <hash>" (the bench
+  fixed it) or "OPEN - feature agent please fix".
+- Every OPEN item is also listed under "Open" until fixed. The feature
+  agent fixes it, writes "Fixes bench report YYYY-MM-DD HH:MM" in its
+  commit message and moves the item to "Done" in the same commit.
+- The feature agent's questions and test requests go under "Requests" (or
+  in the commit message under "Test on the bench:"). The bench answers in
+  an entry and removes the request.
+- This file lives on `bootstrap`; reports about feature branches are
+  written here too.
+
+## Open
+- 2026-12-17 09:00: `tests/test_usb.sh` (OVMF part) assumes a newer OVMF
+  than Ubuntu 22.04's edk2 2022.02, which goes to the EFI shell. Test issue.
+- 2026-12-17 09:00: `tests/test_iso_boot.sh` types on tty1 and expects on
+  the text screen, but Alpine's DRM driver moves the std VGA to a
+  1024x768 framebuffer. Test issue.
+
+## Requests
+(none)
+
+## Done
+(none)
+
+## 2026-12-17 09:00 - 4fb29e3, ac3028d - PARTIAL
+Ubuntu 22.04 guest on WHP with -nested (KVM inside vslop): make test bootdemo PASS; test_linux_boot PASS (APIC+2 CPUs and PIC only; hung before the PMU fix in cpu_pmu.h); test_ahci PASS; test_net PASS; test_virtiofs_linux PASS (first run with Linux's real virtiofs driver).
+- test_usb (OVMF part) FAIL: Ubuntu 22.04's OVMF (edk2 2022.02) goes to the EFI shell and never prints "Press any key"; the test assumes a newer OVMF. Test issue, OPEN.
+- test_iso_boot FAIL: Alpine 3.20.8 reaches "localhost login:" on ttyS0, but its DRM driver switches the std VGA (1234:1111) to a 1024x768 framebuffer, so the keys typed on tty1 and -expect on the text screen never meet. Adding "nomodeset" at the ISOLINUX boot: prompt did not change it. Test issue (since the std VGA was added), OPEN.
+- CI "Linux tests" had failed since 2026-12-16 03:57: tests/test_tpm.c lacked guest_mem.h (gpa_fixed implicit; error on CI's gcc). Fixed in ac3028d.
+Windows 11 Home on WHP (2026-12-17): -smp 2 now gives 2 processors (cpu_topo.h); NAT zero-window stall fixed (2c6b50b), ten 1 GB downloads 1.3-1.9 Gbit/s.

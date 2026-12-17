@@ -39,6 +39,11 @@ files one too. Do not copy in code under an incompatible license.
 5. Report honestly: what compiled, what ran, what is still untested.
 6. All build output goes to `build/`. Never write build products anywhere
    else, and keep the repository root free of source files.
+7. Two agents work on this repository (2026-12-17): a feature agent that
+   pushes to `bootstrap` or `feature/*` branches from another machine, and
+   a test-bench agent that tests each push on WHP and records the results in
+   `docs/BENCH_REPORTS.md`. The feature agent must read `docs/AGENT_HANDOFF.md` before its
+   first commit, and `docs/BENCH_REPORTS.md` after every pull.
 
 ## How development and testing work
 - `src/vslop_core.h` is the whole machine (device bus, device modules,
@@ -488,6 +493,10 @@ partitions a vslop disk now, formatting and booting from it not yet tried.
 - `build.bat` - MSVC (`cl`) or MinGW build on Windows
 - `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/QUESTIONS.md`,
   `docs/WHP_VERIFY.md` - design, plan, open questions, settled WHP API checks
+- `docs/AGENT_HANDOFF.md` - how the feature agent and the test-bench agent
+  share the repository (pushes, "Test on the bench:" notes, bench results)
+- `docs/BENCH_REPORTS.md` - the test-bench agent's reports on each push;
+  open items for the feature agent at its top
 - `docs/*.html`, `docs/assets/`, `docs/status.js` - the project website for
   GitHub Pages. Every status shown there comes from `docs/status.js`; edit
   that one file when the state changes. Published with GitHub Pages from
