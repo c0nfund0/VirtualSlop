@@ -87,6 +87,27 @@ Run on Windows + WHP (owner-run, 2026-12-17):
 - The new text-mode renderer (built-in VGA font) looks right; the control
   port's screenshot works from another guest through 10.0.2.2.
 - Paste for a Finnish guest: `-kbd fi` (a US guest needs none).
+- From the stable instance (2026-12-17, agent-run through vslop_mgr.py and
+  the control port; nothing pushed to the owner's console):
+  - Windows 11 Home ran on ONE CPU with -smp 2 on every earlier run: WHP's
+    default CPUID topology made CPU 1 a second package (Home: one package).
+    Fixed (`src/cpu_topo.h`, shared with KVM): 2 processors, 2 cores.
+  - NAT stall: no zero-window probe (RFC 1122 persist); a 1 GB download
+    stopped for good with 256 KB waiting and the guest's window 0. Fixed;
+    ten 1 GB downloads at 1.3-1.9 Gbit/s afterwards. Likely the cause of the
+    "freeze after repeated fast.com runs" (to confirm with the owner).
+    `VSLOP_DEBUG=net` now dumps every connection every 5 s.
+  - No PMU on WHP: counter MSRs kept writes, so Linux found a fake PMU and
+    RDPMC #GP'd in __schedule() -> deadlock (seen with KVM inside the guest).
+    Fixed (`src/cpu_pmu.h`). A guest on an older vslop.exe (the stable
+    instance today) must not run `perf` or turn off the NMI watchdog.
+  - First real runs: upload with the sender thread ~1.3-1.5 Gbit/s; control
+    port keys/mouse/screen/regs/pause/resume; GDB stub (registers, memory,
+    threads; a dropped session leaves the guest running); `-nested` (AMD,
+    /dev/kvm in the guest, bootdemo passes under KVM in vslop); virtio-fs
+    with Linux's driver (files, dirs, rename, 64 MB md5, links and `..`
+    refused). Not yet: the Windows virtio-fs driver, Linux boot test in the
+    nested guest (it hung from the PMU bug; re-run after the fix).
 - Plan (owner, 2026-12-17): this development VM moves into vslop as the
   "stable" instance (`-hda D:\VirtualVM\DEV\DEV.vbox`, plain `-net user`),
   with `tools/vslop_mgr.py` on the host so the agent starts and drives test
@@ -209,7 +230,7 @@ Device status in one line each (Linux/KVM):
   Upload is bounded by per-packet cost: one 16 KB TSO packet per transmit
   pass, ~7 MMIO exits of 5-8 us each (half of it Microsoft's instruction
   emulator) plus a ~29 us host send() on the vCPU thread (VSLOP_DEBUG=net).
-- **Open bug, to trace (owner, 2026-12-17):** a Windows 11 guest froze on
+- **Open bug, probably fixed 2026-12-17 (NAT zero-window probe, above):** a Windows 11 guest froze on
   WHP after several fast.com runs in a row: the last run got slower and
   slower, then nothing worked and vslop had to be killed. Not reproduced or
   traced yet. When it happens: `VSLOP_DEBUG=stat,net` logs (is CPU 0 still
