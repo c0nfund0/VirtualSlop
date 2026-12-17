@@ -270,14 +270,23 @@ def sac_cmd(c, f):
     if not f.recv_until(c, b"\r"): return
     cmd = f.got[:-1]
     c.sendall(cmd + b"\r\n\x1b]0;Administrator: cmd.exe - " + cmd + b"\r\nhello-42\r\n\r\nC:\\Windows\\System32>")
+    # at the end the tool closes the channel: exit, back to SAC, ch -cn
+    f.got = b""
+    if not f.recv_until(c, b"exit\r"): return
+    if not f.recv_until(c, b"\x1b\t0\r"): return
+    c.sendall(b"\r\nSAC>")
+    f.got = b""
+    if not f.recv_until(c, b"ch -cn Cmd0002\r"): return
+    c.sendall(b"\r\nSAC>")
+    f.closed = True
     time.sleep(0.5)
 line = FakeLine(sac_cmd)
 rc, out = run([TOOL, "127.0.0.1:%d" % line.port, "sac-login:Admin:env", "run:echo hello-42", "--quiet"],
               env={"VSLOP_SAC_PASSWORD": "s3cret"})
 line.t.join(5)
 lines = [l for l in out.splitlines() if l.strip()]
-check(rc == 0 and lines == ["hello-42"] and getattr(line, "first_ok", False),
-      "sac-login + run: (lost first characters, echo, title and prompt removed)", repr(out))
+check(rc == 0 and lines == ["hello-42"] and getattr(line, "first_ok", False) and getattr(line, "closed", False),
+      "sac-login + run: (lost first characters, echo, title and prompt removed, channel closed at the end)", repr(out))
 
 # 8d. A hostile guest: it echoes the SAC password (split over two sends)
 # and its command output carries terminal escapes (RIS, an OSC 52 clipboard

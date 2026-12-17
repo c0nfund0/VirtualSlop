@@ -184,6 +184,7 @@ class Line:
         self.text = ""        # cleaned output
         self.mark = 0         # say(): where the answer to the last send starts
         self.part = ""        # an escape sequence not yet whole
+        self.channel = None   # the SAC command channel sac-login opened
         self.pos = 0          # expects search from here
         self.eof = False
         self.quiet = quiet
@@ -333,6 +334,25 @@ class Line:
         self.say(b" " * 40 + b"\r", pace=True)
         self.wait_for(self.PROMPT, timeout, failon)
         self.note("logged in to %s as %s" % (name, user))
+        self.channel = name
+
+    def close_channel(self):
+        """Close the command channel sac-login opened: SAC allows 10, and
+        each run would otherwise leave one behind ("maximum number of
+        channels has been reached")."""
+        name, self.channel = self.channel, None
+        if not name or self.eof:
+            return
+        try:
+            self.say(b"exit\r", pace=True)
+            self._read(0.5)
+            self.say(b"\x1b\t0\r")
+            self.wait_for(r"SAC>", 10, None)
+            self.say(("ch -cn %s\r" % name).encode())
+            self.wait_for(r"SAC>", 10, None)
+            self.note("closed %s" % name)
+        except (Fail, OSError):
+            pass
 
     def run_cmd(self, cmd, timeout, failon):
         start = len(self.text)
@@ -441,6 +461,7 @@ def main(argv):
         print("vslop_serial: %s" % e, file=sys.stderr)
         return 2
     finally:
+        line.close_channel()
         line.close()
 
 
