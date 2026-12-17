@@ -1772,6 +1772,25 @@ static int fb_dirty_rows(int *y0, int *y1, uint32_t *sig)
     return 1;
 }
 
+/* The same for a virtio-gpu scanout (dev_virtio_gpu.h): the guest says
+ * what changed (RESOURCE_FLUSH, the pointer's old and new place), so no
+ * page has to be looked at. -1 when no scanout is shown (the VGA is). The
+ * counter is read without the device lock; the area only when it moved. */
+static int vgpu_dirty_rows(int *y0, int *y1, uint32_t *sig)
+{
+    int w, h, r[4];
+    if (!display_ext.size || !display_ext.size(&w, &h) || w <= 0 || h <= 0) return -1;
+    *sig = 0x80000000u ^ ((uint32_t)w * 65599u) ^ (uint32_t)h;
+    static unsigned seen;
+    unsigned f = display_frame();
+    if (f == seen) return 0;
+    seen = f;
+    if (!display_take_dirty(r)) return 0;
+    *y0 = r[1] < 0 ? 0 : r[1];
+    *y1 = r[3] > h ? h - 1 : r[3] - 1;
+    return *y1 >= *y0;
+}
+
 /* The window's repaints, from timer_thread() every 1 ms. A window timer
  * (SetTimer) is rounded up to Windows' 15.6 ms tick: asked for 33 ms it
  * fired every 47 (VSLOP_DEBUG=frame, 2026-12-17), so the guest's screen
@@ -1793,7 +1812,8 @@ static void paint_step(void)
     if (!g_hwnd || t < next_ok) return;
     int y0 = 0, y1 = 0;
     uint32_t sig;
-    int r = fb_dirty_rows(&y0, &y1, &sig);
+    int r = vgpu_dirty_rows(&y0, &y1, &sig);
+    if (r < 0) r = fb_dirty_rows(&y0, &y1, &sig);
     if (r >= 0) InterlockedIncrement(&frame_polls);
     if (r > 0) { InterlockedIncrement(&frame_dirty); InterlockedCompareExchange64(&frame_seen_at, (LONG64)t, 0); }
     if (r < 0 || sig != last_sig || t >= next_full) {
@@ -1805,7 +1825,7 @@ static void paint_step(void)
     } else {
         RECT rc;
         int h, w;
-        if (!vga_fb_mode(&w, &h) || h <= 0 || !GetClientRect(g_hwnd, &rc)) {
+        if (display_size(&w, &h) != DISPLAY_FB || h <= 0 || !GetClientRect(g_hwnd, &rc)) {
             InvalidateRect(g_hwnd, NULL, FALSE);
         } else {
             int ch = rc.bottom - rc.top;   /* the window may show the screen scaled */
@@ -2325,9 +2345,9 @@ static void usage(void)
          "           the control port's keys): us (default) or fi (Finnish/Swedish)\n"
          "  -rtc R   the guest's hardware clock: local (default, as Windows expects) or\n"
          "           utc (as Linux normally expects; local time puts it hours off)\n"
-         "  -vga V   display: std (default, the bochs/QEMU standard VGA) or virtio\n"
-         "           (virtio-vga: the same VGA plus a virtio GPU, 2D; Linux virtio_gpu,\n"
-         "           Windows viogpudo; the pointer is drawn by vslop)\n"
+         "  -vga V   display: virtio (default: virtio-vga, the standard VGA plus a virtio\n"
+         "           GPU, 2D; Linux virtio_gpu, Windows viogpudo from -guest-tools; the\n"
+         "           pointer is drawn by vslop) or std (the bochs/QEMU standard VGA only)\n"
          "  -tpm F   TPM 2.0 (CRB interface, for UEFI and the OS); its permanent state\n"
          "           (keys, NV memory) is kept in file F, created if missing\n"
          "  -share TAG=DIR[,ro]  shared folder (virtio-fs): host folder DIR; Windows guests:\n"

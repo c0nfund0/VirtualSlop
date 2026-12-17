@@ -82,7 +82,7 @@ typedef struct {
 } VgpuRes;
 
 #ifndef VGPU_DEFAULT
-#define VGPU_DEFAULT 0             /* test builds only: -DVGPU_DEFAULT=1 makes virtio the default */
+#define VGPU_DEFAULT 1             /* virtio-vga unless -vga std (default since 2026-12-17) */
 #endif
 MAYBE_UNUSED static int g_vga_virtio = VGPU_DEFAULT;   /* -vga virtio */
 static struct {
