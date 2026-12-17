@@ -384,10 +384,12 @@ Device status in one line each (Linux/KVM):
   from Linux, confirmed at OVMF's prompt with F12, "5 0: Success"
   (`tests/test_tpm_ppi_linux.sh`). Not tried: Windows' tpm.msc "Clear TPM"
   (would reset the test disk's TPM). `VSLOP_DEBUG=tpm` traces every command.
-- Security: `SECURITY.md` holds two reviews (2026-12-16; 13 findings plus
-  4 from a second pass). Fixed: SEC-001/002 (host memory writes through
-  INT 13h and fw_cfg DMA), 003, 004, 005, 007, 008, 012 and NEW-1..4;
-  SEC-009 partly; the rest open (current list in SECURITY.md). All guest
+- Security: `SECURITY.md` holds three reviews (2026-12-16; 13 findings plus
+  4 from a second pass; a third on 2026-12-18 of the 2026-12-17 additions
+  and the host-side tools, R3-1..9). Fixed: SEC-001/002 (host memory writes
+  through INT 13h and fw_cfg DMA), 003, 004, 005, 007, 008, 010, 012,
+  NEW-1..4 and R3-1..6; SEC-006 and SEC-009 partly; the rest open (current
+  list in SECURITY.md). All guest
   memory access goes through `src/guest_mem.h`. Fuzz harness in
   `tests/fuzz/` (`make fuzz`, clang from `build/toolchain/`; run single
   inputs under `setarch -R`, clang 14's ASan crashes at start otherwise
@@ -744,6 +746,8 @@ and a mouse click work, re-tested 2026-12-17 13:09: Stage 1 done.
   (+ `tpm_ppi_test.asl`), `tests/test_tpm_ppi_linux.sh` (+ `.py`)
 - `src/dev_smbios.h` - SMBIOS tables (`-uuid`); `tests/test_smbios.sh`
   (+ `test_smbios.c`; dmidecode decodes the dumps; Linux guest on KVM)
+- `src/term_filter.h` - what a guest may write to the host terminal (COM1
+  on the terminal, port E9h; SEC-010); `tests/test_term_filter.sh` (+ `.c`)
 - `src/dev_fw.h` - external firmware (`-bios`) loading and its persistent
   variable store (`-bios-vars`, for Secure Boot, Stage 4b); included by
   `vslop_core.h` right after `guest_mem.h`. `src/dev_pflash.h` - the

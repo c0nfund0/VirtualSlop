@@ -194,6 +194,7 @@ static void     host_event_wait(void *e, uint32_t ms);            /* until set (
 
 /* guest memory: the only code that turns guest addresses into host pointers */
 #include "guest_mem.h"
+#include "term_filter.h"   /* what a guest may write to the host terminal (SEC-010) */
 
 /* ------------------------------------------------------- device registry */
 /* Optional modules register I/O port ranges here, and memory-mapped ranges
@@ -295,9 +296,24 @@ static void mmio_write(uint64_t a, int sz, uint64_t v)
     mmio_note("write", a, sz, v);
 }
 
-/* example module: debug console, port 0xE9 (bochs style) */
+/* example module: debug console, port 0xE9 (bochs style). To stderr, which
+ * is often a terminal or a log file (the manager's console.log): filtered
+ * like COM1 (term_filter.h, SEC-010) and stopped after DEBUGCON_MAX bytes,
+ * so a guest cannot fill the host's disk through it. */
+#define DEBUGCON_MAX (16u << 20)
 static void debugcon_out(void *c, uint16_t p, int sz, uint32_t v)
-{ (void)c; (void)p; (void)sz; fputc((int)(v & 0xFF), stderr); }
+{
+    static TermFilter tf;
+    static uint32_t sent;
+    (void)c; (void)p; (void)sz;
+    if (sent >= DEBUGCON_MAX) return;
+    uint8_t ob[TF_SEQ_MAX + 2];
+    size_t n = term_filter(&tf, (uint8_t)v, ob);
+    if (!n) return;
+    sent += (uint32_t)n;
+    fwrite(ob, 1, n, stderr);
+    if (sent >= DEBUGCON_MAX) fprintf(stderr, "\nvslop: port E9h debug output stopped after %u MB\n", DEBUGCON_MAX >> 20);
+}
 static void debugcon_register(void) { bus_add_port(0xE9, 0xE9, NULL, debugcon_out, NULL); }
 
 /* ---------------------------------------- PIC (8259), ports 20h/21h, A0h/A1h
@@ -1913,8 +1929,20 @@ static void int15(Regs *r)
         else if (al <= 2) { SETH(r->rax, 0); if (al == 2) SETL(r->rax, 1); CF_CLR(r); }
         else { SETH(r->rax, 1); CF_SET(r); }
         return;
-    case 0x86: { uint32_t us = ((uint32_t)W16(r->rcx) << 16) | W16(r->rdx);
-        host_sleep_ms(us / 1000); CF_CLR(r); return; }
+    case 0x86: {   /* wait CX:DX microseconds: up to 71 minutes */
+        /* SEC-006: never with the device lock held (the other CPUs, the
+         * window and the control port would wait too), and in 10 ms steps
+         * so that a reset or quit ends it. The BIOS runs on CPU 0's thread,
+         * which holds the lock exactly once while it handles an exit. */
+        uint32_t left = (((uint32_t)W16(r->rcx) << 16) | W16(r->rdx)) / 1000;
+        UNLOCK();
+        while (left && !g_quit && !g_reset) {
+            uint32_t k = left < 10 ? left : 10;
+            host_sleep_ms(k);
+            left -= k;
+        }
+        LOCK();
+        CF_CLR(r); return; }
     case 0x87: {
         uint32_t g = ((uint32_t)r->es.Selector << 4) + W16(r->rsi);
         if (!chk(g, 0x20)) { SETH(r->rax, 2); CF_SET(r); return; }

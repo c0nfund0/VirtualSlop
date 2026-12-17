@@ -16,8 +16,12 @@ STEPs run in order on one connection:
   sleep:SECONDS    pause (between sends; not for waiting on the guest)
   eof              wait until vslop closes the line (the guest powered off)
   sac-login:USER:PASSWORD   Windows: open a command channel in SAC and log
-                   in (an elevated cmd.exe; PASSWORD may be "env" to read
-                   $VSLOP_SAC_PASSWORD); run: steps then go to it
+                   in (an elevated cmd.exe); run: steps then go to it.
+                   PASSWORD "env" reads $VSLOP_SAC_PASSWORD - use that: a
+                   password on the command line is visible to every user
+                   of the machine (ps, Task Manager). The password is
+                   never written to --log, stdout or stderr: if the guest
+                   echoes it, it is shown as ****
   run:COMMAND      in that channel: run COMMAND, print its output on
                    stdout, wait for the prompt to come back (no sleeps)
   PRESET           one of the names below
@@ -43,6 +47,12 @@ Options:
 Matching sees the output with VT100/ANSI escape sequences, NULs and carriage
 returns taken out (SAC paints its screen with cursor moves); each expect
 looks only at output after the previous expect's match.
+
+The guest is not trusted: what this prints of its output (run: results, the
+last output after a failure) has every control character but newline and
+tab taken out first, so a guest cannot send escape sequences to your
+terminal (window title, clipboard, fake text). --log keeps the bytes as
+they came (minus a SAC password) - do not cat it to a terminal.
 
 The line takes one client at a time (src/serial_tcp.h). While nobody is
 connected vslop keeps the newest 64 KB of output, and the next client gets
@@ -90,6 +100,16 @@ def clean(text):
     """Output as a regex should see it: no escape sequences, NULs or CRs."""
     text = _ESC.sub("", text)
     return text.replace("\x00", "").replace("\r", "\n")
+
+
+# C0 and C1 controls but tab and newline, and DEL: what may not reach a
+# terminal from the guest (a lone ESC or an 8-bit CSI left over by clean()).
+_CTL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def printable(text):
+    """Guest output made safe to print to the user's terminal."""
+    return _CTL.sub("", text)
 
 
 class Fail(Exception):
@@ -159,6 +179,8 @@ class Line:
             raise OSError("address must be HOST:PORT or mgr:NAME, not %r" % addr)
         self.s = socket.create_connection((host or "127.0.0.1", int(port)), timeout=10)
         self.log = open(log, "ab") if log else None
+        self.secrets = []     # bytes never written to the log or shown (a SAC password)
+        self.held = b""       # log bytes held back: they may be the start of a secret
         self.text = ""        # cleaned output
         self.mark = 0         # say(): where the answer to the last send starts
         self.part = ""        # an escape sequence not yet whole
@@ -195,8 +217,7 @@ class Line:
                 # answer and lost (CI, 2026-12-17)
                 self.s.sendall(b"\x1b[24;1R")
             if self.log:
-                self.log.write(d)
-                self.log.flush()
+                self._log(d)
             if keep:
                 # an escape sequence split between two reads is cleaned
                 # only once it is whole: hold back a trailing partial one
@@ -205,11 +226,51 @@ class Line:
                 e = t.rfind("\x1b")
                 if e >= 0 and len(t) - e < 32 and not _ESC.match(t, e):
                     t, self.part = t[:e], t[e:]
+                before = len(self.text)
                 self.text += clean(t)
+                if self.secrets:
+                    self._scrub_text(before)
                 if len(self.text) > 4 << 20:          # bound memory: keep the newest 1 MB
                     cut = len(self.text) - (1 << 20)
                     self.text = self.text[cut:]
                     self.pos = max(0, self.pos - cut)
+
+    def _log(self, d):
+        """Append to --log with every secret replaced. A secret split
+        between two reads is caught by holding back the tail that could
+        start one until more arrives (or the line closes)."""
+        d = self.held + d
+        self.held = b""
+        for sec in self.secrets:
+            d = d.replace(sec, b"****")
+        keep = max((len(x) for x in self.secrets), default=1) - 1
+        for k in range(min(keep, len(d)), 0, -1):
+            if any(sec.startswith(d[-k:]) for sec in self.secrets):
+                d, self.held = d[:-k], d[-k:]
+                break
+        self.log.write(d)
+        self.log.flush()
+
+    def _scrub_text(self, before):
+        """Replace secrets in the cleaned text from a little before `before`
+        (a secret may straddle two reads) to the end."""
+        start = max(0, before - max(len(x) for x in self.secrets))
+        tail = self.text[start:]
+        for sec in self.secrets:
+            tail = tail.replace(sec.decode("latin-1"), "****")
+        if tail != self.text[start:]:
+            self.text = self.text[:start] + tail
+            self.pos = min(self.pos, len(self.text))
+            self.mark = min(self.mark, len(self.text))
+
+    def close(self):
+        if self.log:
+            if self.held:
+                self.log.write(self.held)
+                self.held = b""
+            self.log.close()
+            self.log = None
+        self.s.close()
 
     def note(self, msg):
         if not self.quiet:
@@ -218,7 +279,7 @@ class Line:
     def tail(self, n=600):
         t = re.sub(r"[ \t]{4,}", "  ", self.text[-4 * n:])
         t = re.sub(r"\n\s*\n+", "\n", t)
-        return t[-n:]
+        return printable(t[-n:])
 
     PROMPT = r"[A-Za-z]:\\[^\n>]*>\s*\Z"   # cmd.exe's prompt at the very end of the output
 
@@ -243,6 +304,10 @@ class Line:
         user, _, pw = arg.partition(":")
         if pw == "env":
             pw = os.environ.get("VSLOP_SAC_PASSWORD", "")
+        if len(pw) >= 3:
+            # never logged or shown, even if the guest echoes it (short ones
+            # would blank out ordinary text, and SAC does not echo anyway)
+            self.secrets.append(pw.encode("latin-1"))
         self.say(b"\x1b\t0\r")                 # to the SAC channel, whatever was shown
         self.wait_for(r"SAC>", timeout, failon)
         self.say(b"cmd\r")
@@ -278,7 +343,7 @@ class Line:
         if out.startswith(cmd):                     # the echo of the command
             out = out[len(cmd):]
         out = re.sub(r"\n\s*\n+", "\n", out).strip("\n")
-        print(out)
+        print(printable(out))
         sys.stdout.flush()
 
     def run(self, step, timeout, failon):
@@ -353,6 +418,9 @@ def main(argv):
         for s in steps:
             if s.startswith("expect:"):
                 re.compile(s[7:])
+            if s.startswith("sac-login:") and s[10:].partition(":")[2] not in ("", "env"):
+                print("vslop_serial: note: a password on the command line is visible to other users "
+                      "(process lists); prefer sac-login:USER:env with $VSLOP_SAC_PASSWORD", file=sys.stderr)
     except (ValueError, re.error) as e:
         print("vslop_serial: %s" % e, file=sys.stderr)
         return 2
@@ -373,7 +441,7 @@ def main(argv):
         print("vslop_serial: %s" % e, file=sys.stderr)
         return 2
     finally:
-        line.s.close()
+        line.close()
 
 
 if __name__ == "__main__":

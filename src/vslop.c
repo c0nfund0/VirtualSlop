@@ -2535,8 +2535,10 @@ static void usage(void)
 /* -kernel mode: guest serial output -> this console */
 static void serial_tx(uint8_t c)
 {
-    DWORD n;
-    WriteFile(con_out, &c, 1, &n, NULL);
+    static TermFilter tf;   /* what the guest may send to this console (SEC-010) */
+    uint8_t ob[TF_SEQ_MAX + 2];
+    DWORD k = (DWORD)term_filter(&tf, c, ob), n;
+    if (k) WriteFile(con_out, ob, k, &n, NULL);
 }
 /* -kernel mode: this console's keys -> guest serial input. Runs on the main
  * thread in place of the window's message loop. */

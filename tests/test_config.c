@@ -62,6 +62,9 @@ static void good_files(void)
     /* -guest-tools: a path, relative to the config's folder */
     EXPECT("/vms/w/vm.cfg", "guest-tools = tools/vslop-tools.iso\n", "-guest-tools|/vms/w/tools/vslop-tools.iso");
     EXPECT("./vm.cfg", "hda = disk.img\n", "-hda|./disk.img");
+    /* a path that would read as an option: never passed bare */
+    EXPECT("vm.cfg", "guest-tools = -m\nhda = -x.img\n", "-guest-tools|./-m|-hda|./-x.img");
+    EXPECT("vm.cfg", "share = t=-d\n", "-share|t=./-d");
     /* switches with on/off */
     EXPECT("vm.cfg", "usb = on\nnested = off\nnoapic = yes\nide = 0\n", "-usb|-noapic");
     /* share: the folder part is a path */

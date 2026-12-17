@@ -58,7 +58,11 @@ def read_lock():
             w = line.split()
             if len(w) != 4 or not re.fullmatch(r"[0-9a-f]{64}", w[2]) or not w[3].startswith("https://"):
                 die("%s line %d: want 'name version sha256 https-url'" % (LOCK, n))
-            items[w[0]] = {"version": w[1], "sha256": w[2], "url": w[3], "file": w[3].rsplit("/", 1)[1]}
+            name = w[3].rsplit("/", 1)[1]
+            # the file name becomes a path under build/: a plain name only
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,127}", name) or ".." in name:
+                die("%s line %d: the URL must end in a plain file name" % (LOCK, n))
+            items[w[0]] = {"version": w[1], "sha256": w[2], "url": w[3], "file": name}
     for need in ("virtio-win", "winfsp"):
         if need not in items:
             die("%s has no %s line" % (LOCK, need))
@@ -77,10 +81,15 @@ def fetch(item, dl, src):
     """The file for item, hash-checked: from --from DIR, the cache, or the URL."""
     path = os.path.join(dl, item["file"])
     if src:
+        # copy first, then check the copy: the file in DIR could change
+        # between a check of it and the copy
         cand = os.path.join(src, item["file"])
-        if os.path.isfile(cand) and sha256(cand) == item["sha256"]:
+        if os.path.isfile(cand):
             shutil.copyfile(cand, path + ".part")
-            os.replace(path + ".part", path)
+            if sha256(path + ".part") == item["sha256"]:
+                os.replace(path + ".part", path)
+            else:
+                os.remove(path + ".part")
     if os.path.isfile(path) and sha256(path) == item["sha256"]:
         return path
     print("downloading %s" % item["url"])

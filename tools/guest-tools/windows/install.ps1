@@ -7,6 +7,11 @@
 # Nothing is installed unless its signature checks out first: driver
 # catalogs must carry a valid signature from Microsoft's hardware signing
 # (WHQL or attestation), the WinFsp installer one from its publisher.
+# Files that are run (the WinFsp installer, virtiofs.exe) are copied into
+# a folder only Administrators can write first and checked there: checked
+# where they lie, a copy of the disc in a folder other users can write to
+# could be swapped between the check and its use. Driver packages are
+# checked again by Windows itself (pnputil) against their catalog.
 param([switch]$NoFs, [switch]$NoGpu)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -35,6 +40,8 @@ function Test-Signed($file, [string[]]$subjectLike) {
 
 $msHw = '*Microsoft Windows Hardware Compatibility Publisher*'
 $failed = 0
+$safe = Join-Path $env:ProgramFiles 'vslop-tools'   # Program Files: Administrators-only writes
+New-Item -ItemType Directory -Force -Path $safe | Out-Null
 
 function Install-Driver($name) {
     $dir = Join-Path $here "drivers\$name\$os\amd64"
@@ -55,23 +62,35 @@ if (-not $NoFs) {
     $have = Get-ItemProperty -Path 'HKLM:\SOFTWARE\WOW6432Node\WinFsp' -ErrorAction SilentlyContinue
     if ($have) { Say "WinFsp already installed ($($have.InstallDir))" }
     elseif (-not $msi) { Say 'no WinFsp installer on the disc'; $failed++ }
-    elseif (Test-Signed $msi.FullName '*Navimatics*') {
-        Say "installing $($msi.Name)"
-        $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$($msi.FullName)`"", '/qn', '/norestart') -Wait -PassThru
-        if ($p.ExitCode -notin 0, 3010) { Say "WinFsp install failed ($($p.ExitCode))"; $failed++ }
-    } else { $failed++ }
+    else {
+        $msiCopy = Join-Path $safe $msi.Name
+        Copy-Item -Force $msi.FullName $msiCopy
+        if (Test-Signed $msiCopy '*Navimatics*') {
+            Say "installing $($msi.Name)"
+            $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msiCopy`"", '/qn', '/norestart') -Wait -PassThru
+            if ($p.ExitCode -notin 0, 3010) { Say "WinFsp install failed ($($p.ExitCode))"; $failed++ }
+        } else { $failed++ }
+        Remove-Item -Force $msiCopy -ErrorAction SilentlyContinue
+    }
 
     # The service runs virtiofs.exe; copy it off the disc so it survives ejecting it
     $src = Join-Path $here "drivers\viofs\$os\amd64\virtiofs.exe"
-    $dst = Join-Path $env:ProgramFiles 'vslop-tools\viofs'
+    $dst = Join-Path $safe 'viofs'
     if (Test-Path $src) {
-        if (-not (Test-Signed $src @($msHw, '*Red Hat*'))) { $failed++ }
+        New-Item -ItemType Directory -Force -Path $dst | Out-Null
+        $new = Join-Path $dst 'virtiofs.new.exe'
+        Copy-Item -Force $src $new
+        if (-not (Test-Signed $new @($msHw, '*Red Hat*'))) {
+            Remove-Item -Force $new -ErrorAction SilentlyContinue
+            $failed++
+        }
         else {
             $svc = Get-Service -Name VirtioFsSvc -ErrorAction SilentlyContinue
             if ($svc -and $svc.Status -eq 'Running') { Stop-Service VirtioFsSvc -Force }
-            New-Item -ItemType Directory -Force -Path $dst | Out-Null
-            Copy-Item -Force $src $dst
             $exe = Join-Path $dst 'virtiofs.exe'
+            (Get-Item $new).Attributes = 'Normal'      # files copied off a CD are read-only
+            if (Test-Path $exe) { Remove-Item -Force $exe }
+            Move-Item $new $exe
             if (-not $svc) {
                 Say 'creating the VirtioFsSvc service'
                 & sc.exe create VirtioFsSvc binPath= "`"$exe`"" start= auto depend= 'WinFsp.Launcher/VirtioFsDrv' DisplayName= 'Virtio FS Service' | Out-Host
