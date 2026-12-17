@@ -1279,11 +1279,31 @@ static void disp_cursor(int *row, int *col)
 }
 static void set_cur(int row, int col) { wr8(0x450, (uint8_t)col); wr8(0x451, (uint8_t)row); }
 
+/* The VGA BIOS's default 256-colour palette (6-bit DAC values): the 16
+ * EGA colours, 16 greys, then nine rings of 24 hues - three brightnesses
+ * (top 63, 28, 16) times three saturations, each ring built from five
+ * levels lo..hi - and 8 blacks. Mode 13h programs that draw with palette
+ * indexes without loading a palette expect exactly this (a gray ramp here
+ * before 2026-12-17 made them grey). */
 static void dac_init(void)
 {
-    for (int i = 0; i < 256; i++)
-        for (int c = 0; c < 3; c++)
-            dac[i][c] = (uint8_t)(i < 16 ? EGA[i][c] >> 2 : (i * 63 / 255));
+    static const uint8_t grey[16] = { 0, 5, 8, 11, 14, 17, 20, 24, 28, 32, 36, 40, 45, 50, 56, 63 };
+    static const uint8_t lv[9][5] = {
+        { 0, 16, 31, 47, 63 }, { 31, 39, 47, 55, 63 }, { 45, 49, 54, 58, 63 },
+        { 0, 7, 14, 21, 28 },  { 14, 17, 21, 24, 28 }, { 20, 22, 24, 26, 28 },
+        { 0, 4, 8, 12, 16 },   { 8, 10, 12, 14, 16 },  { 11, 12, 13, 15, 16 } };
+    /* one ring, as level indexes (0 = lo .. 4 = hi): blue, through magenta,
+     * red, yellow, green and cyan, back towards blue */
+    static const uint8_t ring[24][3] = {
+        {0,0,4},{1,0,4},{2,0,4},{3,0,4},{4,0,4},{4,0,3},{4,0,2},{4,0,1},
+        {4,0,0},{4,1,0},{4,2,0},{4,3,0},{4,4,0},{3,4,0},{2,4,0},{1,4,0},
+        {0,4,0},{0,4,1},{0,4,2},{0,4,3},{0,4,4},{0,3,4},{0,2,4},{0,1,4} };
+    memset(dac, 0, sizeof dac);
+    for (int i = 0; i < 16; i++)
+        for (int c = 0; c < 3; c++) { dac[i][c] = (uint8_t)(EGA[i][c] >> 2); dac[16 + i][c] = grey[i]; }
+    for (int r = 0; r < 9; r++)
+        for (int h = 0; h < 24; h++)
+            for (int c = 0; c < 3; c++) dac[32 + r * 24 + h][c] = lv[r][ring[h][c]];
 }
 
 static void scroll(int up, int n, uint8_t attr, int t, int l, int b, int rt)
@@ -1707,12 +1727,15 @@ static void int13(Regs *r)
 /* Equipment word (BDA 40:10, also what INT 11h returns) and the CMOS bytes
  * that describe the same hardware. Called again when El Torito floppy
  * emulation makes a floppy drive appear. */
-static uint16_t equip_word(void) { return (uint16_t)((fd.present ? 1 : 0) | 2 | 0x20); }
+/* Bit 2: a PS/2 pointing device (INT 15h/C2 below). DOS mouse drivers such
+ * as CuteMouse check it before they try the BIOS interface: without it,
+ * "device not found" (FreeDOS on WHP, 2026-12-17). Not a CMOS bit. */
+static uint16_t equip_word(void) { return (uint16_t)((fd.present ? 1 : 0) | 2 | 4 | 0x20); }
 static void equip_update(void)
 {
     wr16(0x410, equip_word());
     cmos[0x10] = fd.present ? (uint8_t)(fd.type << 4) : 0;  /* drive A type, none for B */
-    cmos[0x14] = (uint8_t)equip_word();
+    cmos[0x14] = (uint8_t)(equip_word() & ~4);
     uint16_t sum = 0;
     for (int i = 0x10; i <= 0x2D; i++) sum = (uint16_t)(sum + cmos[i]);
     cmos[0x2E] = H8(sum); cmos[0x2F] = L8(sum);
