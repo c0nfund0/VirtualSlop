@@ -67,15 +67,44 @@
  * below requires a bare file name (no `/`, `\`, `:`, not "." or "..", not
  * empty) and snap_path() joins it to this fixed directory, the same
  * "only the folder named at start, never a path from the client" rule
- * tools/vslop_mgr.py already relies on for disk images. */
+ * tools/vslop_mgr.py already relies on for disk images.
+ * Fixes bench report 2026-12-17 18:33 (Windows): a name Windows treats
+ * specially must be refused too, the same rule tools/vslop_mgr.py's
+ * WIN_DEVICES already applies to disk image names, ported here so it is
+ * enforced (and tested) on both builds rather than only where it would
+ * actually bite: a trailing `.` or ` ` (Windows silently drops both, so
+ * "snap.bin." would be read back as "snap.bin", not what was asked for),
+ * and the part before the first `.`, case-insensitively, being a device
+ * name (CON, PRN, AUX, NUL, CONIN$, CONOUT$, CLOCK$, COM0-9, LPT0-9) -
+ * `snapshot save COM9` on a Windows host does not create an ordinary file
+ * at all. */
 static const char *g_snapdir = ".";
 static int snap_name_ok(const char *s, size_t n)
 {
     if (!n || n > 200) return 0;
     if (n == 1 && s[0] == '.') return 0;
     if (n == 2 && s[0] == '.' && s[1] == '.') return 0;
+    if (s[n - 1] == '.' || s[n - 1] == ' ') return 0;
     for (size_t i = 0; i < n; i++)
         if (s[i] == '/' || s[i] == '\\' || s[i] == ':' || s[i] == 0) return 0;
+    size_t base_n = 0;
+    while (base_n < n && s[base_n] != '.') base_n++;
+    while (base_n > 0 && s[base_n - 1] == ' ') base_n--;   /* trailing spaces before the dot (or the end) */
+    if (base_n > 0 && base_n <= 7) {
+        char up[8];
+        for (size_t i = 0; i < base_n; i++) {
+            char c = s[i];
+            up[i] = (char)(c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c);
+        }
+        up[base_n] = 0;
+        static const char *const win_dev[] = {
+            "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$",
+            "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        };
+        for (size_t i = 0; i < sizeof win_dev / sizeof win_dev[0]; i++)
+            if (!strcmp(up, win_dev[i])) return 0;
+    }
     return 1;
 }
 /* 1 = ok, *out holds the joined path; 0 = name rejected or too long. */
@@ -408,12 +437,30 @@ static int snap_build(SnapBuf *out)
     *out = b;
     return 1;
 }
+/* 1 = a file is already at path. Bench report 2026-12-17 18:33 (data
+ * loss): host_save_file() replaces whatever is there - fine for -tpm
+ * FILE, whose whole point is updating the same file every time, wrong
+ * for a snapshot, since the working folder its relative NAME resolves
+ * into is also where the running VM's own disk, TPM state and config live
+ * (tools/vslop_mgr.py starts each instance in its own folder next to
+ * them): "snapshot save dos.img" must not silently turn the VM's disk
+ * into a RAM dump. No "overwrite anyway" option yet - deliberately, to
+ * keep refusing this a safe default rather than something a client can be
+ * tricked into bypassing; add one later if it turns out to be missed. */
+static int snap_exists(const char *path)
+{
+    HostFile f; int ro;
+    if (!host_open(&f, path, 0, &ro)) return 0;
+    host_close(f);
+    return 1;
+}
 /* host_save_file()'s length is a single uint32_t, same limit as
  * snap_load()'s host_pread() above: refuse cleanly past it rather than
  * repeat the truncate-and-say-"OK" bug (bench report 18:13) the other way. */
 static int snap_save(const char *path)
 {
     if (gpa_total() > 0xFFF00000u) return 0;   /* RAM alone would already not fit; don't even build it */
+    if (snap_exists(path)) return 0;
     SnapBuf out;
     if (!snap_build(&out)) return 0;
     int ok = out.n <= 0xFFFFFFFFu && host_save_file(path, out.p, (uint32_t)out.n);

@@ -460,8 +460,9 @@ static const char CTL_HELP[] =
     "  poweroff               switch the machine off now, as pulling the plug: vslop exits\n"
     "  pause / resume         stop / restart every virtual CPU\n"
     "  snapshot save NAME     dump RAM and the Stage 2 device modules to NAME (a bare file name, in\n"
-    "                         -snapdir DIR or the working folder); the machine must be paused first\n"
-    "                         (no vCPU state yet: there is nothing to load this back into)\n"
+    "                         -snapdir DIR or the working folder, never overwriting an existing file -\n"
+    "                         that folder is also where this instance's own disk and state live);\n"
+    "                         the machine must be paused first (no vCPU state yet: nothing loads this back)\n"
     "  regs                   CPU 0's registers\n"
     "  read GPA LEN           hex dump of guest-physical memory (GPA hex, LEN <= 65536)\n"
     "  stat                   where CPU 0 is and what it has been doing (as VSLOP_DEBUG=stat)\n"
@@ -731,9 +732,11 @@ static void ctl_cmd_snapshot(CtlConn *c, const char *p)
     if (!ctl_paused) { ctl_reply(c, "ERR snapshot save: pause the machine first"); return; }
     char path[768];
     if (!snap_path(a, an, path, sizeof path)) {
-        ctl_reply(c, "ERR snapshot save: NAME must be a bare file name (no / \\ : , not . or .., not empty)");
+        ctl_reply(c, "ERR snapshot save: NAME must be a bare file name (no / \\ : , not . or .., not empty, "
+                     "not a Windows device name, not ending in . or space)");
         return;
     }
+    if (snap_exists(path)) { ctl_reply(c, "ERR snapshot save: %.*s already exists", (int)an, a); return; }
     if (snap_save(path)) ctl_reply(c, "OK snapshot saved");
     else ctl_reply(c, "ERR snapshot save: could not write %.*s", (int)an, a);
 }

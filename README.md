@@ -150,6 +150,7 @@ as it is.
 | `-m`       | Guest RAM in MB (default 512) |
 | `-kernel`, `-initrd`, `-append` | Start a Linux kernel directly; see below |
 | `-bios`    | Start a UEFI firmware image (OVMF) instead of the built-in BIOS; the window shows its screen, the console its serial port |
+| `-bios-vars FILE` | Keep `-bios`'s firmware variables (Secure Boot keys, boot entries) across runs in FILE instead of starting fresh from `-bios`'s own image each time; FILE is created on exit and must stay the same size as the `-bios` image. Without it (the default), every run starts fresh, as before this option existed |
 | `-ahci`, `-ide` | Controller for the hard disk and CD: AHCI (SATA; default with `-bios`) or IDE (default otherwise) |
 | `-net user` | Intel 82574L network card with built-in NAT: the guest gets 10.0.2.15 by DHCP, reaches the internet through the host and the host itself at 10.0.2.2; no admin rights needed. Default `-net none` |
 | `-net user,nohost` | The same, but the guest cannot reach this host: 10.0.2.2 and the host's own addresses (its LAN address too) are refused; DNS (10.0.2.3), the LAN and the internet still work. For guests that must not reach control ports or `vslop_mgr.py` |

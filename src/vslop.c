@@ -804,6 +804,7 @@ static void halt_wait(const WHV_RUN_VP_EXIT_CONTEXT *ex)
         if (g_serial) {
             console_restore();
             fprintf(stderr, "\nvslop: guest halted with interrupts disabled\n");
+            fw_vars_save();
             ExitProcess(0);
         }
         UNLOCK(); WaitForSingleObject(g_evt, 50); LOCK();
@@ -1304,6 +1305,42 @@ static void ctl_plat_kick(int all)
  * (exception bitmap bit 3); single step: TF in RFLAGS and #DB exits (bit
  * 1); hardware breakpoints: DR0-DR3/DR7, the guest's own values kept and
  * put back when gdb no longer uses them. */
+
+/* Fixes bench report 2026-12-17 18:51 (crash): a CPU parked by gdb while
+ * it was halted (WHP's own HaltSuspend in WHvRegisterInternalActivityState,
+ * not this file's idle-wait loop - see halt_wait()) stayed marked halted
+ * internally even though gdb_plat_get()/gdb_plat_set()/gdb_plat_debug()
+ * read and wrote its ordinary registers successfully; the next
+ * WHvRunVirtualProcessor() on that CPU then failed outright with
+ * WHV_E_INVALID_VP_STATE, killing vslop (bench trace: the CPU that failed
+ * was always the one that had been halted, not the one gdb actually
+ * stopped at). hv_intr_inject() already had to clear this exact flag
+ * before waking CPU 0 for an interrupt (WHP_VERIFY.md item 5); gdb's own
+ * register/debug-register writes need the same clearing before a halted
+ * CPU can be resumed through it, which this does at the top of
+ * gdb_plat_set() and gdb_plat_debug() below - the two places that write
+ * registers back before a continue. Not clearing it when it was not set
+ * costs nothing extra (the read-only check), and gdb_plat_get() itself
+ * (a pure read) is left alone: the bench's own register dump of the
+ * halted CPU came back correct before this fix, so reads were never the
+ * problem.
+ * Not verified on real WHP yet - reasoned from the existing
+ * hv_intr_inject() precedent and the bench's diagnostic dump, which is
+ * exactly the kind of recalled-rather-than-checked API behaviour this
+ * project's own convention is to flag plainly rather than assert
+ * confidently: please re-run the bench's exact repro (hbreak on a 2-CPU
+ * guest, continue) after this. */
+static int whp_clear_halt(int cpu)
+{
+    if (!g_part || cpu < 0 || cpu >= g_ncpu) return 0;
+    WHV_REGISTER_NAME an = WHvRegisterInternalActivityState;
+    WHV_REGISTER_VALUE av;
+    memset(&av, 0, sizeof av);
+    if (FAILED(WHvGetVirtualProcessorRegisters(g_part, (UINT32)cpu, &an, 1, &av))) return 0;
+    if (!av.InternalActivity.HaltSuspend) return 1;
+    av.InternalActivity.HaltSuspend = 0;
+    return SUCCEEDED(WHvSetVirtualProcessorRegisters(g_part, (UINT32)cpu, &an, 1, &av));
+}
 static int gdb_plat_get(int cpu, GdbRegs *r)
 {
     static const WHV_REGISTER_NAME nm[31] = {
@@ -1328,6 +1365,7 @@ static int gdb_plat_get(int cpu, GdbRegs *r)
 }
 static int gdb_plat_set(int cpu, const GdbRegs *r)
 {
+    whp_clear_halt(cpu);   /* see its comment: a halted CPU must not stay marked so once gdb touches it */
     static const WHV_REGISTER_NAME nm[18] = {
         WHvX64RegisterRax, WHvX64RegisterRcx, WHvX64RegisterRdx, WHvX64RegisterRbx,
         WHvX64RegisterRsp, WHvX64RegisterRbp, WHvX64RegisterRsi, WHvX64RegisterRdi,
@@ -1343,6 +1381,7 @@ static int gdb_plat_set(int cpu, const GdbRegs *r)
 static void gdb_plat_debug(int cpu, const GdbDebug *d)
 {
     if (!g_part || !whp_exc_ok || cpu < 0 || cpu >= g_ncpu) return;
+    whp_clear_halt(cpu);   /* see whp_clear_halt()'s comment above gdb_plat_get() */
     UINT32 vp = (UINT32)cpu;
     WhpDbg *w = &whp_dbg[cpu];
     /* exceptions: one bitmap for the partition, the same from every CPU */
@@ -1481,6 +1520,7 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
     if (g_poweroff) {   /* the guest switched the machine off (ACPI S5) */
         console_restore();
         fprintf(stderr, "\nvslop: guest powered off\n");
+        fw_vars_save();
         ExitProcess(0);
     }
     UNLOCK();
@@ -1867,6 +1907,9 @@ static void usage(void)
          "           can run its own hypervisor (KVM, Hyper-V); needs the APIC\n"
          "  -bios F  start firmware image F (e.g. OVMF.fd, UEFI) instead of the built-in BIOS;\n"
          "           the window shows its screen, this console its serial port\n"
+         "  -bios-vars F  F keeps the firmware's variables (Secure Boot keys, boot entries)\n"
+         "           across runs instead of restarting fresh from -bios's own image each time;\n"
+         "           F is created on exit with -bios's image size, must match it after that\n"
          "  -ahci    -hda and -cdrom on the AHCI (SATA) controller, ports 0 and 1\n"
          "           (the default with -bios); -ide: on the IDE controller (default otherwise)\n"
          "  -accel   hypervisor to use: whp (the only one on Windows; kvm on Linux)\n"
@@ -1965,6 +2008,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-m") && i + 1 < argc) { ram_set_mb(_strtoui64(argv[++i], NULL, 10)); ram_given = 1; }
         else if (!strcmp(argv[i], "-kernel") && i + 1 < argc) kernel = argv[++i];
         else if (!strcmp(argv[i], "-bios") && i + 1 < argc) bios = argv[++i];
+        else if (!strcmp(argv[i], "-bios-vars") && i + 1 < argc) g_bios_vars = argv[++i];
         else if (!strcmp(argv[i], "-initrd") && i + 1 < argc) initrd = argv[++i];
         else if (!strcmp(argv[i], "-append") && i + 1 < argc) append = argv[++i];
         else if (!strcmp(argv[i], "-hda") && i + 1 < argc) hda = argv[++i];
@@ -2081,5 +2125,6 @@ int main(int argc, char **argv)
         TranslateMessage(&msg);
         DispatchMessageA(&msg);
     }
+    fw_vars_save();   /* -bios-vars: persist the firmware's NVRAM, if asked to */
     ExitProcess(0);
 }

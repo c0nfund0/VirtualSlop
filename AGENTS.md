@@ -101,8 +101,27 @@ Run on Linux/KVM:
   still have; the RAM copy down from three to two. Streaming past that
   32-bit ceiling needs a host file-write primitive that does not exist
   yet - not attempted. Re-tested on WHP (18:33): path escapes refused;
-  open: an existing file is replaced (the VM's own disk too) and Windows
-  device names (COM9) pass the name check - docs/BENCH_REPORTS.md.
+  two more found and fixed the same day: an existing file (the VM's own
+  disk included) was silently replaced - snap_save() now refuses outright
+  if NAME already exists; Windows device names (COM9) and trailing `./ `
+  passed the name check - ported tools/vslop_mgr.py's WIN_DEVICES rule
+  into snap_name_ok() on both builds. Not yet re-tested on the bench.
+- **Secure Boot (Stage 4b item 7, 2026-12-17), first piece:** persistent
+  UEFI NVRAM, a prerequisite - without it, any Secure Boot keys enrolled in
+  a run would reset to "none enrolled" on the very next one, so there is
+  nothing for a persisted enrollment to mean yet. `-bios-vars FILE`
+  (`src/dev_fw.h`, extracted out of `vslop_core.h` into its own module so
+  it is unit-testable: `tests/test_fw_vars.c`, real file I/O, no
+  hypervisor) keeps `-bios`'s firmware image - variables and all - across
+  runs instead of starting fresh each time, the way a real PC's flash
+  does; `-bios` alone is unaffected (existing tests that share a read-only
+  system OVMF.fd keep working unchanged). **Still needed, not attempted
+  here:** an OVMF build with `SECURE_BOOT_ENABLE=TRUE` and its default
+  Microsoft-signed KEK/db varstore template (the system `ovmf` package
+  most tests use is not built that way - a packaging/fetch concern, not
+  vslop code) - without that, Secure Boot has no keys to enroll in the
+  first place, so this persistence has nothing to persist yet either.
+  Never run on WHP.
 
 Run on Windows + WHP (owner-run, 2026-12-17):
 - Windows 11 23H2 **installed** and runs (local account via Shift+F10 and
@@ -331,11 +350,32 @@ Device status in one line each (Linux/KVM):
   registers, memory through 4-level tables, break, continue, stepi, hbreak,
   register write, monitor, threads, detach; `GDB_WINE=1` repeats it with the
   Windows build of the socket side under Wine), and `tests/fuzz/fuzz_gdb.c`.
-  **Never run on KVM or WHP**: the platform parts (`gdb_plat_*`,
-  `kvm_debug_exit`, `whp_exception`) are compiled only. Open questions for
-  the first real run: where WHP leaves RIP on a #BP exit (handled either
-  way: `gdb_exit()` checks RIP and RIP-1), whether re-injecting the guest's
-  own #BP/#DB through the pending-event register behaves, and TF leaking
+  **On WHP (test bench, 2026-12-17):** 1 CPU - connects, reads registers
+  and memory, hbreak/continue/watchpoints all work (Linux, DOS); DOS real
+  mode: a breakpoint is hit but the stub reports RIP without CS's base, so
+  gdb does not recognise its own breakpoint there (expected - QEMU does
+  the same for real mode; a `monitor` note would help). 2 CPUs: software
+  breakpoints, several continues and stepi all work; **hbreak (or a
+  software break) then continue crashed vslop outright**
+  (`WHvRunVirtualProcessor` failing with `WHV_E_INVALID_VP_STATE`) -
+  always on the CPU that had *not* hit anything, which was sitting halted
+  (idle HLT) when the other CPU stopped. Cause: `gdb_sync()` re-applies
+  debug registers to every CPU before its next entry whenever any
+  breakpoint/watchpoint changes anywhere (`gdbstub.h`'s "one bitmap for
+  the partition, the same from every CPU"), including a CPU currently
+  suspended in HLT by WHP's own bookkeeping
+  (`WHvRegisterInternalActivityState.HaltSuspend`, the same flag
+  `hv_intr_inject()` already had to clear to wake CPU 0 for a real
+  interrupt) - writing registers to it while marked so left it unable to
+  run again. Fixed (`whp_clear_halt()` in `vslop.c`, called from
+  `gdb_plat_set()` and `gdb_plat_debug()`): clear that flag first, the
+  same precedent. **Not verified on real WHP yet** - reasoned from the
+  bench's diagnostic dump and the existing `hv_intr_inject()` precedent,
+  not confirmed by an actual re-run; please re-try the bench's exact
+  repro (hbreak on a 2-CPU guest, continue) after this. Also noted (not
+  fixed, likely guest/tickless-idle behaviour rather than a stub bug):
+  `stepi` on a CPU halted in Windows' idle loop sometimes never reports.
+  Open questions from before the first real run, still open: TF leaking
   into a stepped PUSHF on WHP.
 - Nested virtualization (`-nested`, 2026-12-17): WHP's
   `WHvPartitionPropertyCodeNestedVirtualization` before setup (refused
@@ -534,6 +574,14 @@ and a mouse click work, re-tested 2026-12-17 13:09: Stage 1 done.
   that one file when the state changes. Published with GitHub Pages from
   `docs/` on `bootstrap`: https://c0nfund0.github.io/VirtualSlop/
 - `.github/workflows/` - `linux-tests.yml` and `windows-build.yml`
+- `src/vslop_snap.h` - device-state snapshots (`snapshot save` on the
+  control port, Stage V); `tests/test_snapshot.c` (+ `.sh`) round-trips it
+  in memory, no hypervisor
+- `src/dev_fw.h` - external firmware (`-bios`) loading and its persistent
+  variable store (`-bios-vars`, for Secure Boot, Stage 4b); included by
+  `vslop_core.h` right after `guest_mem.h`. `tests/test_fw_vars.sh`
+  (+ `test_fw_vars.c`) drives `fw_load()`/`fw_vars_save()` with real file
+  I/O, no hypervisor
 
 ## Build and run
 Windows:

@@ -312,8 +312,19 @@ net    = user</code></pre>
         Shift+F10 window: <code>start ms-cxh:localonly</code>.</li>
       <li>Afterwards, start it the same way without <code>-cdrom</code>.</li>
     </ol>
-    <p>Not there yet: Secure Boot, SMBIOS (Windows logs it cannot compute installed memory), a display driver
-      beyond the basic one, sound.</p>
+    <p>Not there yet: Secure Boot actually enabled, SMBIOS (Windows logs it cannot compute installed memory), a
+      display driver beyond the basic one, sound.</p>
+    <div class="note">
+      <span class="tag">Secure Boot, first piece</span>
+      <p><code>-bios-vars FILE</code> keeps the firmware's variables (what Secure Boot's enrolled keys live in)
+        across runs in FILE, the same way a real PC's flash does, instead of resetting every time - the
+        prerequisite a persisted key enrollment needs to mean anything at all. Add it next to <code>-tpm</code>:
+        <code>-bios-vars D:\vm\win11.vars</code>. Not useful on its own yet: the OVMF build most setups use does
+        not have Secure Boot actually enabled (<code>SECURE_BOOT_ENABLE=TRUE</code> and a default
+        Microsoft-signed KEK/db varstore template - a different OVMF build, not a vslop option), so there is no
+        Secure Boot state to enroll or persist until that exists. Tested with real file I/O, no hypervisor
+        (<code>tests/test_fw_vars.c</code>); never run on WHP.</p>
+    </div>
 
     <h2 id="vdi">A VirtualBox disk</h2>
     <p><code>-hda MyVM.vdi</code> uses a VirtualBox disk in place, reading and writing it. Shut the VM down in

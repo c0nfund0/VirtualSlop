@@ -168,9 +168,17 @@ static void test_snapshot_name_validation(void)
     char out[768];
     static const char *const bad[] = {
         "", ".", "..", "a/b", "a\\b", "C:x", "../escape", "/etc/passwd", "a:b",
+        /* bench report 2026-12-17 18:33 (Windows): device names and the
+         * trailing dot/space Windows silently drops. */
+        "COM9", "com9", "COM9.bin", "NUL", "con", "CONOUT$", "LPT3.txt",
+        "snap.bin.", "snap.bin ", "COM1 .txt",
     };
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++)
         CHECK(!snap_path(bad[i], strlen(bad[i]), out, sizeof out), "rejected as a path, not a name: \"%s\"", bad[i]);
+    /* Not device names, even though they look close - must not be over-blocked. */
+    static const char *const good[] = { "COM10", "COM", "comet.bin", "NULL.bin", "snap.bin" };
+    for (size_t i = 0; i < sizeof good / sizeof good[0]; i++)
+        CHECK(snap_path(good[i], strlen(good[i]), out, sizeof out), "wrongly rejected: \"%s\"", good[i]);
     CHECK(snap_path("snap1.bin", 9, out, sizeof out) && !strcmp(out, "./snap1.bin"),
           "a bare name joins to g_snapdir: got \"%s\"", out);
     const char *saved_dir = g_snapdir;

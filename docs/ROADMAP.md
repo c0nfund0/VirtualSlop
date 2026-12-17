@@ -89,7 +89,31 @@ guest, Intel nested virtualization.
    GetRandom, PCR_Extend/Read, ECC and RSA CreatePrimary, an NV index that
    survives a reset and a restart) and checks the tables; it passes. Windows
    11 installs with it and runs (owner, 2026-12-17). Not yet used by Linux.
-   Secure Boot: not started.
+   **Secure Boot: started 2026-12-17, the first (prerequisite) piece only.**
+   OVMF currently sees writable memory where flash would be and keeps its
+   UEFI variables there, which worked before Secure Boot mattered because
+   nothing needed to survive a restart - but a Secure Boot key enrollment
+   that resets on every run is not an enrollment at all, so persistence had
+   to come first. `-bios-vars FILE` (`src/dev_fw.h`, pulled out of
+   `vslop_core.h` into its own module, the same layout every other device
+   already uses) keeps `-bios`'s image, variables included, across runs;
+   `-bios` alone is unaffected, so existing tests sharing a read-only
+   system OVMF.fd keep working. One flat file, saved whole on a clean exit
+   (not on every variable write - OVMF's writes aren't trapped, unlike
+   libtpms's NV-write callback that lets `-tpm FILE` save incrementally),
+   mirroring QEMU's older single-file `-pflash` convention rather than its
+   split OVMF_CODE.fd/OVMF_VARS.fd one, since vslop does not parse the
+   image's internal layout either way. Verified with real file I/O in
+   `tests/test_fw_vars.c` (no hypervisor): a matching persisted file
+   overlays a fresh `-bios` image, a missing one leaves it untouched, a
+   size mismatch is refused rather than read into the wrong amount of
+   memory, and a save-then-load round trip preserves the bytes.
+   **Still needed, not attempted:** an OVMF build with
+   `SECURE_BOOT_ENABLE=TRUE` and its default Microsoft-signed KEK/db
+   varstore template (the system `ovmf` package most tests use is not
+   built that way - a packaging/fetch concern, not vslop code); without
+   that there is no Secure Boot state to enroll or persist in the first
+   place. Never run on WHP.
 
 ## Stage 0 - get the draft running
 Status 2026-12-15: the bootdemo test passes on Windows + WHP (reported by the
@@ -435,7 +459,22 @@ for debugging vslop itself (e.g. where a Windows boot stops).
    the control port's `gdb` command, `tools/vslop_ctl.py gdb-proxy`). **On
    WHP (2026-12-17):** connects, reads registers and memory, both CPUs as
    threads, disassembly; a killed session leaves the guest running.
-   **Next:** breakpoints, single-step and watchpoints on WHP and KVM.
+   **Breakpoints/single-step/watchpoints tested on WHP (2026-12-17):** with
+   1 CPU, all work (Linux and DOS) - DOS real mode is the one known gap,
+   reporting RIP without CS's base on a hit, same as QEMU there. With 2
+   CPUs: software breakpoints, several continues and stepi all passed, but
+   a hardware breakpoint (or a software one) followed by `continue`
+   **crashed vslop outright** (`WHvRunVirtualProcessor` ->
+   `WHV_E_INVALID_VP_STATE`), on whichever CPU had *not* hit anything and
+   was sitting halted at the time - gdb_sync() re-applies debug registers
+   to every CPU, including one WHP currently has suspended in HLT
+   (`WHvRegisterInternalActivityState.HaltSuspend`), and writing registers
+   to it that way left it unable to run again. Fixed (`whp_clear_halt()`
+   in `src/vslop.c`, the same flag `hv_intr_inject()` already clears to
+   wake CPU 0 for a real interrupt) but **not verified on real WHP yet** -
+   re-run of the exact repro still needed. Also noted, not fixed (likely
+   guest/tickless-idle behaviour, not a stub bug): `stepi` on a CPU halted
+   in an idle loop sometimes never reports.
    The control port it sits on (keys, mouse, screenshots, registers,
    pause/resume, run-time traces, power-off) and COM1 over TCP
    (`-serial tcp:`) work on WHP (2026-12-17).

@@ -118,6 +118,7 @@ test: all
 	./tests/test_ahci.sh
 	./tests/test_usb.sh
 	./tests/test_tpm.sh
+	./tests/test_fw_vars.sh
 	./tests/test_control.sh
 	./tests/test_control_net.sh
 	./tests/test_snapshot.sh

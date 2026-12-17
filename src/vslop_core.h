@@ -2044,33 +2044,7 @@ static void cmos_mem_sizes(void)
       cmos[0x5B] = (uint8_t)hi; cmos[0x5C] = (uint8_t)(hi >> 8); cmos[0x5D] = (uint8_t)(hi >> 16); }
 }
 
-/* ------------------------------------------------ external firmware (-bios)
- * A PC firmware image such as OVMF (UEFI) instead of the built-in BIOS. It
- * sits just below 4 GB, where the CPU's first instruction (FFFFFFF0h) is,
- * and its last 128 KB also appear at E0000h-FFFFFh, as on a PC. The guest
- * sees writable memory there (no flash emulation): OVMF detects that and
- * keeps its UEFI variables in memory, so they last until vslop exits.
- * The platform allocates fw_mem right after RAM and maps it. */
-#define FW_BASE (0x100000000ULL - fw_size)
-
-static void fw_load(const char *path)
-{
-    HostFile f;
-    int ro;
-    if (!host_open(&f, path, 0, &ro)) die("cannot open %s", path);
-    uint64_t n = host_size(f);
-    if (n < (128u << 10) || n > (16u << 20) || (n & 0xFFF))
-        die("%s: a firmware image must be 128 KB to 16 MB, in whole 4 KB pages", path);
-    fw_size = (uint32_t)n;
-    fw_img = (uint8_t *)malloc(fw_size);
-    if (!fw_img || !host_pread(f, 0, fw_img, fw_size)) die("cannot read %s", path);
-}
-static void fw_init(void)
-{
-    memcpy(fw_mem, fw_img, fw_size);
-    memcpy(gpa_fixed(0xE0000, 0x20000), fw_img + fw_size - 0x20000, 0x20000);
-    cmos_mem_sizes();
-}
+#include "dev_fw.h"   /* external firmware (-bios) and its NVRAM (-bios-vars) */
 
 static void bios_init(void)
 {

@@ -1288,6 +1288,9 @@ static void usage(void)
          "  -nested   nested virtualization (experimental): the guest gets VT-x or AMD-V\n"
          "            if this host's kvm_intel/kvm_amd has nested=1\n"
          "  -bios F   start firmware image F (e.g. OVMF.fd, UEFI) instead of the built-in BIOS\n"
+         "  -bios-vars F  F keeps the firmware's variables (Secure Boot keys, boot entries)\n"
+         "            across runs instead of restarting fresh from -bios's own image each time;\n"
+         "            F is created on exit with -bios's image size, must match it after that\n"
          "  -ahci     -hda and -cdrom on the AHCI (SATA) controller, ports 0 and 1\n"
          "            (the default with -bios); -ide: on the IDE controller (default otherwise)\n"
          "  -accel    hypervisor to use: kvm (the only one on Linux; whp on Windows)\n"
@@ -1338,6 +1341,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "-m") && i + 1 < argc) { ram_set_mb(strtoull(argv[++i], NULL, 10)); ram_given = 1; }
         else if (!strcmp(a, "-kernel") && i + 1 < argc) kernel = argv[++i];
         else if (!strcmp(a, "-bios") && i + 1 < argc) bios = argv[++i];
+        else if (!strcmp(a, "-bios-vars") && i + 1 < argc) g_bios_vars = argv[++i];
         else if (!strcmp(a, "-initrd") && i + 1 < argc) initrd = argv[++i];
         else if (!strcmp(a, "-append") && i + 1 < argc) append = argv[++i];
         else if (!strcmp(a, "-hda") && i + 1 < argc) hda = argv[++i];
@@ -1531,6 +1535,7 @@ int main(int argc, char **argv)
         }
     }
 
+    fw_vars_save();   /* -bios-vars: persist the firmware's NVRAM, if asked to */
     term_restore();
 #ifdef HAVE_SDL2
     sdl_close();
