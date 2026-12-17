@@ -49,4 +49,21 @@ static inline int msr_is_pmu(uint32_t msr)
            msr == 0x3F1u ||                                /* Intel PEBS enable */
            (msr >= 0x4C1u && msr <= 0x4C8u);               /* Intel full-width PMCs */
 }
+
+/* 1 if an unimplemented MSR is one guests are known to probe at boot and
+ * cope with reading 0 (Linux and Windows on the owner's AMD host,
+ * 2026-12-17): the counters above, and configuration and energy MSRs a VM
+ * has nothing behind. msr_exit() reports these only with VSLOP_DEBUG=msr;
+ * any other unimplemented MSR is still reported once, as something new. */
+static inline int msr_is_quiet(uint32_t msr)
+{
+    return msr_is_pmu(msr) ||
+           msr == 0x0u || msr == 0x1u ||                    /* P5 machine-check address/type */
+           msr == 0xC0010015u ||                            /* AMD HWCR */
+           msr == 0xC001001Fu ||                            /* AMD NB_CFG */
+           msr == 0xC0011029u ||                            /* AMD DE_CFG */
+           msr == 0xC001102Eu ||                            /* AMD LS_CFG2 */
+           msr == 0xC0010140u || msr == 0xC0010141u ||      /* AMD OS Visible Workaround length/status */
+           (msr >= 0xC0010299u && msr <= 0xC001029Bu);      /* AMD RAPL: power unit, core and package energy */
+}
 #endif

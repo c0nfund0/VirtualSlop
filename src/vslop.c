@@ -985,7 +985,8 @@ static void cpuid_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
  * written (0 at first), writes are kept and otherwise ignored - except the
  * performance counters', which read 0 and drop writes (cpu_pmu.h). A real CPU
  * would act on some of these; none matter to a guest here. Each MSR number
- * is reported once. */
+ * is reported once; the ones guests are known to probe at boot
+ * (msr_is_quiet()) only with VSLOP_DEBUG=msr. */
 static struct { uint32_t msr; uint64_t val; } msr_tab[64];
 static int msr_n;
 static void msr_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
@@ -995,8 +996,10 @@ static void msr_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
     for (i = 0; i < msr_n && msr_tab[i].msr != m->MsrNumber; i++) {}
     if (i == msr_n && msr_n < 64) {
         msr_tab[msr_n].msr = m->MsrNumber; msr_tab[msr_n].val = 0; msr_n++;
-        fprintf(stderr, "vslop: MSR %08X (not implemented by the hypervisor) %s on CPU %u: %s\n", (unsigned)m->MsrNumber,
-                m->AccessInfo.IsWrite ? "written" : "read", vp, m->AccessInfo.IsWrite ? "ignored" : "reads 0");
+        static int msr_seen, msr_on;   /* known boot probes: only with VSLOP_DEBUG=msr (cpu_pmu.h) */
+        if (!msr_is_quiet(m->MsrNumber) || debug_on("msr", &msr_seen, &msr_on))
+            fprintf(stderr, "vslop: MSR %08X (not implemented by the hypervisor) %s on CPU %u: %s\n", (unsigned)m->MsrNumber,
+                    m->AccessInfo.IsWrite ? "written" : "read", vp, m->AccessInfo.IsWrite ? "ignored" : "reads 0");
         if (g_nested && msr_virt_name(m->MsrNumber))
             fprintf(stderr, "vslop: nested: %s is not implemented by the hypervisor: the guest's own hypervisor may not work\n",
                     msr_virt_name(m->MsrNumber));
