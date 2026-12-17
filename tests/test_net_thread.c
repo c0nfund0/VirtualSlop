@@ -99,6 +99,9 @@ static int host_save_file(const char *path, const void *p, uint32_t n) { (void)p
 static Regs tn_regs;
 static void vm_create(void) { g_apic = 1; }
 static void vm_destroy(void) { }
+/* snapshots' per-vCPU state (vslop_snap.h): not used by this test */
+static int cpu_state_get(int cpu, struct CpuState *s) { (void)cpu; (void)s; return 0; }
+static int cpu_state_set(int cpu, const struct CpuState *s) { (void)cpu; (void)s; return 0; }
 static void hv_msi(uint64_t addr, uint32_t data) { (void)addr; (void)data; }
 static void hv_msi_pin(int pin, uint64_t addr, uint32_t data) { (void)pin; hv_msi(addr, data); }
 static void regs_get(struct Regs *r) { *r = tn_regs; }

@@ -1567,26 +1567,18 @@ static void whp_exception(UINT32 vp, const WHV_RUN_VP_EXIT_CONTEXT *ex)
      * text_poke, Windows) while #BP is intercepted (only true while gdb
      * has a software breakpoint set elsewhere, so this did not show up
      * until gdbstub.h existed) made the next WHvRunVirtualProcessor() fail
-     * with WHvRunVpExitReasonInvalidVpRegisterValue. The PendingEvent
-     * write below only set EventPending/EventType/Vector; for a vector 3
-     * software exception WHvRegisterPendingEvent's ExceptionEvent also has
-     * an InstructionLength field (INT3 is 1 byte) that - recalled from the
-     * public WinHvPlatformDefs.h layout, NOT checked against the real
-     * header in this sandbox - a hardware-style exception can leave zero
-     * but a software one may need set; also switched to always writing
-     * both registers (was: only when adjusting Rip) so there is one
-     * unconditional path instead of two, since rewriting Rip to its own
-     * value when not adjusting it is a no-op. If this still does not fix
-     * a guest's own INT3, or does not even compile (the field name here
-     * is the part most likely to be wrong), that is the next thing to
-     * check against the actual header. */
+     * with WHvRunVpExitReasonInvalidVpRegisterValue. Still open: the bench
+     * (2026-12-17 21:46) tried seven ways to hand a #BP back on WHP -
+     * PendingEvent (as below) breaks the next run, PendingInterruption is
+     * refused (0xC0350005) - and none works (docs/BENCH_REPORTS.md). The
+     * exception event has no InstructionLength field; an earlier attempt
+     * to set one did not compile. */
     WHV_REGISTER_NAME nm[2] = { WHvRegisterPendingEvent, WHvX64RegisterRip };
     WHV_REGISTER_VALUE v[2];
     memset(v, 0, sizeof v);
     v[0].ExceptionEvent.EventPending = 1;
     v[0].ExceptionEvent.EventType = WHvX64PendingEventException;
     v[0].ExceptionEvent.Vector = type;
-    if (type == 3) v[0].ExceptionEvent.InstructionLength = 1;
     v[1].Reg64 = ex->VpContext.Rip + (type == 3 && at ? 1 : 0);
     WHvSetVirtualProcessorRegisters(g_part, vp, nm, 2, v);
 }
