@@ -395,8 +395,9 @@ of step 7 works: Windows 11 setup runs and passes its check with `-tpm`.
 Windows 11 installs and runs (2026-12-17). Next: run this development VM
 inside vslop and test from there (the stable instance + instance manager),
 then SMBIOS, Secure Boot, upload speed (exits per packet), and the open
-freeze after repeated network tests. The owner tests on Windows in batches. Stage 1 (DOS from hard disk) is set aside: FDISK
-partitions a vslop disk now, formatting and booting from it not yet tried.
+freeze after repeated network tests. The owner tests on Windows in batches. Stage 1 (DOS) is set aside but was
+tested on WHP by the bench (2026-12-17): DOS installs to and boots from a hard
+disk; open: Alt/Ctrl combinations (no BIOS shift flags), a confirmed mouse click.
 
 ## Files
 - `src/vslop_core.h` - the machine. No host or hypervisor calls in here; new

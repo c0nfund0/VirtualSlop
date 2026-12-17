@@ -99,12 +99,13 @@ owner) and under Linux/KVM, and F11 resets. Clean window close not yet reported.
 - Test: F11 resets; closing the window exits cleanly.
 
 ## Stage 1 - real-mode DOS with BIOS services only
-**Set aside by the owner (2026-12-15) for the Windows 11 path.** Works:
-FreeDOS boots from floppy on Windows + WHP (owner) and under Linux/KVM (1.3
-boot floppy, to a prompt, commands run), with and without the APIC; GRUB's
-menu from an ISO on the built-in BIOS. FreeDOS FDISK partitions a vslop
-disk (after a BIOS fix). Left: formatting and booting DOS from a hard disk,
-ISO boot through the built-in BIOS on Windows, mouse, mode 13h.
+Set aside by the owner (2026-12-15) for the Windows 11 path; **tested on
+WHP by the test bench (2026-12-17)** with FreeDOS 1.4: floppy boot, FDISK +
+FORMAT + SYS onto a new raw disk and DOS booting from it, EDIT, CuteMouse
+(moves; after an equipment-word fix), mode 13h (after a default-palette
+fix). Left: Alt/Ctrl combinations in DOS programs (the BIOS keeps no shift
+flags; docs/BENCH_REPORTS.md), a confirmed mouse click, full ISO boot
+through the built-in BIOS on Windows.
 - FreeDOS floppy, then hard disk image, then bootable ISO (El Torito).
 - Test: boots to a prompt, `dir`, text editor, keyboard repeat, Ctrl combos.
 - Test: mouse with a PS/2 DOS driver (CTMOUSE `/P`); mode 13h demo program.
