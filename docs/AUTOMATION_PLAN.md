@@ -37,6 +37,40 @@
 
 Status: proposal only. Dated 2026-12-17. Product facts were checked against official docs on that date; the sources are listed at the end. Anything marked **(unverified)** needs checking before you rely on it.
 
+## Agent roles (owner, 2026-12-17)
+
+Five roles, each its own run with its own context. They talk only through
+written artifacts on GitHub (issues in the private tasks repo, task specs,
+pull requests, check results, `docs/BENCH_REPORTS.md`), never through one
+agent's memory, so any run can pick up where another stopped.
+
+| Role | Reads | Writes | Never |
+|---|---|---|---|
+| **Planner** (product) | owner's issues and comments, ROADMAP, `docs/status.js`, ARCHITECTURE, bench reports | issues with acceptance tests, priorities, roadmap and status updates, "done"/"not done" verdicts | reads or writes code |
+| **Lead developer** | the issue, the code, `docs/CODING.md` | task specs (files, interfaces, tests, the CODING rules that apply), reviews, the integrated pull request, the bench plan ("Test on the bench:") | merges its own work without the tester's result |
+| **Workers** | their task spec, the files it names, `docs/CODING.md` | code and tests for that task only | touch files outside the spec; workflows, secrets, SECURITY.md |
+| **Tester** (bench) | the pull request and its bench plan | check results, screenshots, `docs/BENCH_REPORTS.md`; reports to the planner, not to the lead | fixes code in the same pull request it judges |
+| **Security reviewer** | the pull request diff, SECURITY.md, CODING.md section 2 | review comments (read-only) | pushes |
+
+Rules:
+- **Feasibility first.** Before work starts, the lead may answer a planner
+  issue with "not like this, because ..." plus an alternative; the planner
+  decides with the owner. The planner never sees code, so this is its only
+  view of what the code allows.
+- **Small fixes skip the chain.** A one-file bug fix with a test is done by
+  the lead directly; the full chain is for features.
+- **One worker at a time until `vslop_core.h` is split** (refactor backlog
+  item 5 in `docs/CODING.md`): today most of the machine is one header, so
+  parallel workers would edit the same file. After the split, workers on
+  different device modules may run in parallel.
+- **Independence:** the tester and the security reviewer are never the run
+  that wrote the code.
+- **Models:** the planner and lead on the larger model (judgement), workers
+  on a smaller one where the task spec is precise; measure and adjust.
+- **Where they run (AWS design above):** planner as a short run on an owner
+  issue or comment; lead and workers on the developer EC2 instance; tester
+  driving the test EC2 instance (or the owner's PC via `needs-owner-test`).
+
 ## 0. Summary
 
 - **Use GitHub for nearly everything. AWS is not needed.** The coding agent runs as `anthropics/claude-code-action@v1` on GitHub-hosted runners, which are free for public repositories. It starts when **you** add a label to an issue. Hardware testing stays on your PC.
