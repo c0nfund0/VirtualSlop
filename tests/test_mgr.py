@@ -83,12 +83,17 @@ def main():
     os.symlink(stable, os.path.join(dsk, "stable-link.vdi"))
     os.link(stable, os.path.join(dsk, "stable-hard.vdi"))
     shutil.copy(os.path.join(ROOT, "tests", "bootdemo.img"), os.path.join(dsk, "bootdemo.img"))
+    for d in ("sh1", "sh3", "../stable/inner"):              # -share folders
+        os.makedirs(os.path.join(dsk, d))
+    os.makedirs(os.path.join(img, "isodir"))
+    write(os.path.join(dsk, "sh3", "c.img"), b"\0" * 4096)
 
     port, tok = free_port(), "test-token-" + "x" * 20
     tokfile = os.path.join(B, "token")
     write(tokfile, tok + "\n")
     mgr = start_mgr(["--dir", os.path.join(B, "mgr"), "--port", str(port), "--token-file", tokfile,
                      "--images", img, "--disks", dsk, "--disks", os.path.join(B, "stable"), "--protect", stable,
+                     "--protect", os.path.join(B, "stable", "inner"),
                      "--max-instances", "3", "--max-upload-mb", "16"], port)
     addr = "127.0.0.1:%d" % port
     try:
@@ -96,7 +101,7 @@ def main():
     finally:
         try:
             c = ctl(addr, tok)
-            for n in ("t1", "t2", "t3", "t4", "real"):
+            for n in ("t1", "t2", "t3", "t4", "t5", "t6", "real"):
                 c.cmd("kill " + n)
             c.close()
         except Exception:
@@ -201,6 +206,25 @@ def run_cases(addr, tok, port):
         ("t1 %s -append 'a" % sha[:8], "unbalanced quote"),
         ("t1 %s -create disks:a.img 10" % sha[:8], "-create over an existing file"),
         ("t1 %s -screenshot images:shot.ppm" % sha[:8], "-screenshot into read-only folder"),
+        ("t1 %s -kbd de" % sha[:8], "-kbd de"),
+        ("t1 %s -vbox-snapshot x" % sha[:8], "-vbox-snapshot"),
+        ("t1 %s -config disks:a.cfg" % sha[:8], "-config"),
+        ("t1 %s -share w" % sha[:8], "-share without ="),
+        ("t1 %s -share a/b=disks:sh1" % sha[:8], "-share bad tag"),
+        ("t1 %s -share %s=disks:sh1" % (sha[:8], "t" * 37), "-share long tag"),
+        ("t1 %s -share w=disks:" % sha[:8], "-share of the whole --disks folder"),
+        ("t1 %s -share w=disks:." % sha[:8], "-share of the whole --disks folder, dot"),
+        ("t1 %s -share w=%s" % (sha[:8], os.path.join(B, "disks")), "-share of --disks by path"),
+        ("t1 %s -share w=disks:sh1/.." % sha[:8], "-share sh1/.. (the --disks folder)"),
+        ("t1 %s -share w=disks:../outside" % sha[:8], "-share disks:.. escape"),
+        ("t1 %s -share w=%s" % (sha[:8], out_dir()), "-share outside"),
+        ("t1 %s -share w=/" % sha[:8], "-share /"),
+        ("t1 %s -share w=disks:outdir" % sha[:8], "-share symlinked folder"),
+        ("t1 %s -share w=disks:nosuch" % sha[:8], "-share missing folder"),
+        ("t1 %s -share w=disks:a.img" % sha[:8], "-share of a file"),
+        ("t1 %s -share w=images:isodir" % sha[:8], "-share writable in --images"),
+        ("t1 %s -share w=%s" % (sha[:8], os.path.join(B, "stable", "inner")), "-share protected folder"),
+        ("t1 %s -share w=disks:sh1,rw" % sha[:8], "-share ,rw"),
     ]
     for line, what in bad:
         k, t, _ = start(line)
@@ -258,6 +282,27 @@ def run_cases(addr, tok, port):
     case(k == "OK", "start with -create in the instance folder: %s" % t)
     time.sleep(1.0)
     case(os.path.getsize(os.path.join(B, "mgr", "instances", "t1", "new.img")) == 1 << 20, "-create made the file")
+
+    # --- shares, -nested, -kbd
+    k, t, _ = start("t5 latest -hda disks:sh3/c.img")
+    case(k == "OK", "start t5 with a disk in sh3: %s" % t)
+    for sh in ("w=disks:sh3", "r=disks:sh3,ro"):
+        k, t, _ = start("t6 latest -m 1 -share " + sh)
+        case(k == "ERR" and "in use" in t, "share %s holding t5's disk refused: %s" % (sh, t))
+    k, t, _ = start("t6 latest -m 1 -share w=disks:sh3/..")
+    case(k == "ERR", "share sh3/.. (the --disks folder) refused: %s" % t)
+    k, t, _ = start("t6 latest -m 1 -nested -gditext -kbd fi -share w=disks:sh1 -share r=images:isodir,ro")
+    case(k == "OK", "start t6 with shares: %s" % t)
+    time.sleep(0.5)
+    k, t, d = c.cmd("log t6 100000")
+    d = d.decode() if d else ""
+    case(k == "DATA" and '"w=%s"' % os.path.join(B, "disks", "sh1") in d and
+         '"r=%s,ro"' % os.path.join(B, "images", "isodir") in d and '"-nested"' in d and '"fi"' in d,
+         "t6 got the real share paths, -nested and -kbd: %r" % d[-600:])
+    k, t, _ = start("t6 latest -m 1 -hda disks:sh1/../sh3/c.img")
+    case(k == "ERR" and "in use" in t, "t5's disk through another path refused: %s" % t)
+    for n in ("t5", "t6"):
+        c.cmd("kill " + n)
 
     # the real vslop, if built: exits by itself here (no /dev/kvm)
     real = os.path.join(ROOT, "build", "vslop")

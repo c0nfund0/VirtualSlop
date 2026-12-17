@@ -68,6 +68,9 @@ Rules start enforces (each instance is a vslop the guest may not escape):
     --disks or the instance's folder; writing (-hda, -fda, -tpm, -create,
     -screenshot) in --disks or the instance's folder. A path is absolute, or
     relative to the instance's folder, or images:REL / disks:REL
+  - -share TAG=DIR[,ro]: DIR a folder below --disks (not --disks itself) or
+    in the instance's folder; with ,ro below --images too; never holding or
+    held by --protect, nor holding another running instance's files
   - nothing under --protect; no disk another running instance uses
   - -net user becomes -net user,nohost: a test instance cannot reach this
     host (this manager, control ports, other services on 127.0.0.1)
@@ -111,6 +114,7 @@ OPTIONS = {
     "-create": "create",           # -create PATH MB: two values
     "-net": "net", "-control": "control", "-serial": "serial", "-accel": "accel",
     "-nofast": None, "-noapic": None, "-ahci": None, "-ide": None, "-usb": None,
+    "-nested": None, "-gditext": None, "-kbd": "kbd", "-share": "share",
     # Linux build only (scripted runs)
     "-keys": "text", "-expect": "text", "-waitfor": "text", "-failon": "text",
     "-timeout": "uint", "-settle": "uint", "-batch": None, "-trace": None, "-iotrace": None,
@@ -173,6 +177,8 @@ class Instance:
         self.t0 = time.time()
         self.ctl_port = self.ctl_token = self.serial_port = None
         self.ro, self.rw = set(), set()     # file_key()s
+        self.rop, self.rwp = set(), set()   # the same files' norm()ed paths
+        self.dirs = []                      # -share folders: (norm()ed path, read-only)
         self.log = None
         self.how = ""
 
@@ -297,7 +303,61 @@ class Manager:
             if k == pk or real == pn or (pdir and inside(real, pn)):
                 raise Refused("%s: protected" % value)
         (inst.ro if mode == "ro" else inst.rw).add(k)
+        (inst.rop if mode == "ro" else inst.rwp).add(real)
         return os.path.realpath(p)
+
+    def resolve_dir(self, value, inst, ro):
+        """-share's folder: below (not equal to) a --disks folder or in the
+        instance's folder; with ,ro below an --images folder too. Never a
+        protected path, nor one holding or held by a protected path."""
+        if not value or len(value) > 1024 or any(ord(c) < 32 for c in value):
+            raise Refused("bad folder name %r" % value[:80])
+        if value.startswith("images:") or value.startswith("disks:"):
+            kind, rel = value.split(":", 1)
+            base = self.images if kind == "images" else self.disks
+            if not base:
+                raise Refused("no --%s folder given to the manager" % kind)
+            p = os.path.join(base[0], rel)
+        elif os.path.isabs(value) or (WINDOWS and re.match(r"^[A-Za-z]:", value)):
+            p = value
+        else:
+            p = os.path.join(inst.folder, value)
+        drive, rest = os.path.splitdrive(p)
+        if WINDOWS and (not re.match(r"^[A-Za-z]:$", drive) or p.startswith("\\\\")):
+            raise Refused("%s: only paths on a drive letter" % value)
+        if ":" in rest:
+            raise Refused("%s: ':' is not allowed in a path" % value)
+        for comp in re.split(r"[\\/]", rest):
+            if comp.split(".")[0].upper().rstrip(" ") in WIN_DEVICES or (comp not in ("", ".", "..") and comp[-1] in ". "):
+                raise Refused("%s: device names and names ending in '.' or ' ' are not allowed" % value)
+        real = norm(p)
+        if not os.path.isdir(real) or os.path.islink(p):
+            raise Refused("%s: no such folder" % value)
+        below = lambda r: inside(real, r) and real != r
+        ok = any(below(r) for r in self.disks) or inside(real, norm(inst.folder))
+        if ro:
+            ok = ok or any(below(r) for r in self.images)
+        if not ok:
+            raise Refused("%s: a share must be a folder below --disks%s or in the instance's folder"
+                          % (value, " or --images" if ro else ""))
+        for pn, pk, pdir in self.protect:
+            if inside(real, pn) or inside(pn, real):
+                raise Refused("%s: protected" % value)
+        inst.dirs.append((real, ro))
+        return os.path.realpath(p)
+
+    @staticmethod
+    def share_conflict(a, b):
+        """1 if a -share folder of one instance holds a file the other uses
+        in a way that clashes (a written file, or any file in a writable share)."""
+        for d, ro in a.dirs:
+            for f in b.rwp | (set() if ro else b.rop):
+                if inside(f, d):
+                    return 1
+            for d2, ro2 in b.dirs:
+                if not (ro and ro2) and (inside(d, d2) or inside(d2, d)):
+                    return 1
+        return 0
 
     def check_value(self, kind, opt, v, inst):
         if kind == "uint":
@@ -312,6 +372,19 @@ class Manager:
         elif kind == "text":
             if len(v) > 1024 or "\n" in v or "\r" in v or "\0" in v:
                 raise Refused("%s: text too long or with line breaks" % opt)
+        elif kind == "kbd":
+            if v not in ("us", "fi"):
+                raise Refused("-kbd: us or fi")
+        elif kind == "share":
+            tag, eq, d = v.partition("=")
+            if not eq or not re.match(r"^[A-Za-z0-9_.-]{1,36}$", tag):
+                raise Refused("-share TAG=DIR[,ro]: TAG is 1-36 of letters, digits, _ . -")
+            ro = d.endswith(",ro")
+            if ro:
+                d = d[:-3]
+            if "," in d:
+                raise Refused("-share: ',' is not allowed in the folder name")
+            return "%s=%s%s" % (tag, self.resolve_dir(d, inst, ro), ",ro" if ro else "")
         elif kind == "accel":
             if v not in ("whp", "hyperv", "kvm", "auto"):
                 raise Refused("-accel: whp, kvm or auto")
@@ -395,7 +468,8 @@ class Manager:
         if len(args) > 64:
             raise Refused("too many arguments")
         for o in self.inst.values():
-            if o.running() and (inst.rw & (o.rw | o.ro) or inst.ro & o.rw):
+            if o.running() and (inst.rw & (o.rw | o.ro) or inst.ro & o.rw
+                                or self.share_conflict(inst, o) or self.share_conflict(o, inst)):
                 raise Refused("a file is in use by running instance %s" % o.name)
         logp = os.path.join(folder, "console.log")
         if os.path.exists(logp):

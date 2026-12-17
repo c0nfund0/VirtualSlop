@@ -385,6 +385,12 @@ other service on the host. Further:
   instance's own folder `DIR\instances\NAME` (writable: `-hda`, `-fda`,
   `-tpm`, `-create`, `-screenshot`). Paths are absolute, relative to the
   instance folder, or `images:REL` / `disks:REL`.
+- `-share TAG=DIR[,ro]`: DIR must be a folder below (not equal to)
+  `--disks` or in the instance's folder; with `,ro` also below `--images`.
+  Not under `--protect` nor holding it, and not holding a file another
+  running instance uses (nor overlapping its writable share). `-nested`,
+  `-kbd us|fi` and `-gditext` pass through; `-config` and `-vbox-snapshot`
+  are refused (a VirtualBox chain can name parent disks anywhere).
 - Nothing under `--protect` (the stable instance's disk), hard links
   included; no file another running instance uses.
 - `-control` and `-serial tcp:` on 127.0.0.1 only; `-control` gets a random
