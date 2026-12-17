@@ -764,6 +764,12 @@ mkdir, rename, truncate, delete, 64 MB with matching md5, `cp -r`; links and
 the same operations, Unicode names, a read-only share; `.` and `..` had to
 carry the directory type for Windows).
 Configuration file: written (`-config`, Stage M).
+Guest tools disc: **written 2026-12-17** (`-guest-tools`, a second CD drive;
+`tools/make_guest_tools.py` builds it from pinned, hash-checked virtio-win
+and WinFsp downloads; updates manual and reviewed, `--check-updates` only
+reports). The drive is tested on KVM; the Windows install script has not
+run in a guest yet. Later: more drivers as vslop gets devices for them
+(vioserial with virtio-serial, a clipboard/guest agent).
 Still to do: disk formats (qcow2, vhdx - see Stage V's
 "Disks" above for why qcow2 in particular matters beyond just being another
 format). Multi-vCPU was listed here before `-smp` landed (Stage 3 step 3);

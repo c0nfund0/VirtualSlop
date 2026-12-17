@@ -59,6 +59,8 @@ static void good_files(void)
            "-m|512|-append| console=ttyS0 |-usb");
     /* no folder in the config's name: paths stay as they are */
     EXPECT("vm.cfg", "hda = disk.img\n", "-hda|disk.img");
+    /* -guest-tools: a path, relative to the config's folder */
+    EXPECT("/vms/w/vm.cfg", "guest-tools = tools/vslop-tools.iso\n", "-guest-tools|/vms/w/tools/vslop-tools.iso");
     EXPECT("./vm.cfg", "hda = disk.img\n", "-hda|./disk.img");
     /* switches with on/off */
     EXPECT("vm.cfg", "usb = on\nnested = off\nnoapic = yes\nide = 0\n", "-usb|-noapic");

@@ -183,6 +183,8 @@ def run_cases(addr, tok, port):
         ("t1 %s -cdrom %s" % (sha[:8], os.path.join(out_dir(), "secret.img")), "absolute outside"),
         ("t1 %s -cdrom /etc/passwd" % sha[:8], "absolute system file"),
         ("t1 %s -cdrom images:escape.iso" % sha[:8], "symlink escape"),
+        ("t1 %s -guest-tools images:escape.iso" % sha[:8], "-guest-tools symlink escape"),
+        ("t1 %s -guest-tools" % sha[:8], "-guest-tools without a file (the default is next to the build, not allowed here)"),
         ("t1 %s -cdrom images:../outside/secret.img" % sha[:8], "images:.. escape"),
         ("t1 %s -hda disks:outdir/secret.img" % sha[:8], "symlinked folder escape"),
         ("t1 %s -hda images:boot.iso" % sha[:8], "writable disk in read-only folder"),
@@ -292,14 +294,15 @@ def run_cases(addr, tok, port):
         case(k == "ERR" and "in use" in t, "share %s holding t5's disk refused: %s" % (sh, t))
     k, t, _ = start("t6 latest -m 1 -share w=disks:sh3/..")
     case(k == "ERR", "share sh3/.. (the --disks folder) refused: %s" % t)
-    k, t, _ = start("t6 latest -m 1 -nested -gditext -kbd fi -rtc utc -share w=disks:sh1 -share r=images:isodir,ro")
+    k, t, _ = start("t6 latest -m 1 -nested -gditext -kbd fi -rtc utc -guest-tools images:boot.iso -share w=disks:sh1 -share r=images:isodir,ro")
     case(k == "OK", "start t6 with shares: %s" % t)
     time.sleep(0.5)
     k, t, d = c.cmd("log t6 100000")
     d = d.decode() if d else ""
     case(k == "DATA" and '"w=%s"' % os.path.join(B, "disks", "sh1") in d and
-         '"r=%s,ro"' % os.path.join(B, "images", "isodir") in d and '"-nested"' in d and '"fi"' in d and '"utc"' in d,
-         "t6 got the real share paths, -nested, -kbd and -rtc: %r" % d[-600:])
+         '"r=%s,ro"' % os.path.join(B, "images", "isodir") in d and '"-nested"' in d and '"fi"' in d and '"utc"' in d and
+         '"-guest-tools", "%s"' % os.path.join(B, "images", "boot.iso") in d,
+         "t6 got the real share paths, -nested, -kbd, -rtc and -guest-tools: %r" % d[-700:])
     k, t, _ = start("t6 latest -m 1 -hda disks:sh1/../sh3/c.img")
     case(k == "ERR" and "in use" in t, "t5's disk through another path refused: %s" % t)
     for n in ("t5", "t6"):

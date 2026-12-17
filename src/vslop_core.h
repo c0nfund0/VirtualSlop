@@ -1637,6 +1637,10 @@ typedef struct {
 } Disk;
 #include "disk_vdi.h"
 static Disk hd, fd_user, fd, cd;
+/* -guest-tools: the guest tools disc (drivers, scripts; tools/make_guest_tools.sh),
+ * a second, read-only CD drive beside -cdrom: AHCI port 2, or the IDE
+ * secondary channel's slave. Never booted from (INT 13h and El Torito use cd). */
+static Disk tools_cd;
 /* Which controller -hda and -cdrom are on: -ahci (1), -ide (0), or by
  * default (-1) the AHCI one with a UEFI firmware (-bios), else IDE. */
 static int g_ahci = -1;

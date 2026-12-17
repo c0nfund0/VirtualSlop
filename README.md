@@ -318,6 +318,34 @@ Ubuntu 22.04 guest (2026-12-17: read, write, mkdir, rename, truncate,
 delete, a 64 MB file with matching md5, `cp -r`; links and `..` refused).
 **The Windows guest driver (viofs + WinFsp) has not been tried.**
 
+### Guest tools disc
+
+Drivers and an install script for guests, as a second CD drive beside
+`-cdrom` (AHCI port 2, or the IDE secondary slave):
+
+    python3 tools/make_guest_tools.py        # writes build/vslop-tools.iso (about 5 MB)
+    vslop ... -guest-tools                   # vslop-tools.iso next to vslop(.exe)
+    vslop ... -guest-tools path/to/vslop-tools.iso
+
+In a Windows 10/11 guest, run `windows\install.cmd` from the disc as
+administrator: it installs the virtio-fs driver, WinFsp and the
+VirtioFsSvc service (shared folders as drive letters) and the virtio-gpu
+display driver, refusing anything whose signature does not check out
+(Microsoft's hardware signature for drivers, the publisher's for WinFsp).
+`windows\serial-console.ps1` optionally turns on Windows' serial console.
+Linux guests need nothing (in-kernel drivers); `linux/README.txt` has the
+mount commands.
+
+The disc is built from pinned versions in `tools/guest-tools.lock`
+(virtio-win 0.1.302, BSD-3-Clause; WinFsp 2.2, GPLv3 with a FLOSS
+exception), each download checked against its SHA-256; no third-party
+binary is in this repository, and vslop never downloads anything at run
+time. Updates are manual and reviewed: `make_guest_tools.py
+--check-updates` reports newer versions; the lock file is changed in a
+commit of its own and the disc tested in a guest before use. See
+docs/guide.html, "Guest tools disc". **The install script has not been run
+in a Windows guest yet.**
+
 ### Remote control
 
     vslop -bios OVMF.fd -cdrom win11.iso -usb -net user -control 5555

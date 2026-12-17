@@ -117,6 +117,7 @@ test: all
 	./tests/test_vdi_chain.sh
 	./tests/test_ahci.sh
 	./tests/test_usb.sh
+	./tests/test_guest_tools.sh
 	./tests/test_tpm.sh
 	./tests/test_fw_vars.sh
 	./tests/test_control.sh

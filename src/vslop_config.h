@@ -62,7 +62,7 @@ static const CfgOpt cfg_opts[] = {
     { "accel", CFG_VALUE },  { "display", CFG_VALUE },{ "share", CFG_SHARE },
     { "usb", CFG_FLAG },     { "nested", CFG_FLAG },  { "ahci", CFG_FLAG },
     { "ide", CFG_FLAG },     { "noapic", CFG_FLAG },  { "nofast", CFG_FLAG },
-    { "gditext", CFG_FLAG },
+    { "gditext", CFG_FLAG }, { "guest-tools", CFG_PATH },
     { "name", CFG_INFO },    { "os", CFG_INFO },
 };
 

@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# What tools/make_guest_tools.py puts on the guest tools disc: one line per
+# download, "name version sha256 url". Pinned: the builder fetches exactly
+# these files and refuses any whose SHA-256 differs. Never "latest".
+#
+# Updating (docs/guide.html, "Guest tools"): run
+#   python3 tools/make_guest_tools.py --check-updates
+# which only reports newer upstream versions. To take one, change the line
+# here in its own commit (new version, URL and hash, and where the hash was
+# checked), rebuild, test the disc in a Windows guest, then commit.
+#
+# virtio-win: Fedora's virtio-win release ISO (drivers signed by Microsoft;
+#   sources BSD-3-Clause, github.com/virtio-win/kvm-guest-drivers-windows).
+#   Upstream publishes no hash for the ISO: this one was computed from the
+#   download of 2026-12-17 and the driver catalogs' Microsoft signatures
+#   are checked again in the guest by install.ps1.
+# winfsp: WinFsp's release MSI (GPLv3 with a FLOSS exception; source
+#   github.com/winfsp/winfsp at the same tag); hash as GitHub's release
+#   page gives it, and checked again here.
+virtio-win 0.1.302-1 303f7ae40dad495d6ae474fdc571df58958a4dbc5c37a522d80f9a203867949d https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-0.1.302-1/virtio-win-0.1.302.iso
+winfsp 2.2.26323 36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19 https://github.com/winfsp/winfsp/releases/download/v2.2/winfsp-2.2.26323.msi

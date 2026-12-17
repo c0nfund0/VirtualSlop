@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Build the guest tools disc, build/vslop-tools.iso (vslop -guest-tools).
+
+    python3 tools/make_guest_tools.py                  build it
+    python3 tools/make_guest_tools.py --from DIR       use files already
+                                                       downloaded into DIR
+    python3 tools/make_guest_tools.py --check-updates  report newer upstream
+                                                       versions; changes nothing
+
+What goes on it comes from tools/guest-tools.lock: pinned versions, each
+download checked against its SHA-256 before anything reads it. The disc
+holds third-party binaries (virtio-win drivers, the WinFsp installer) that
+are never committed to this repository; they live in build/ only.
+
+Downloads are untrusted until their hash matches: they go into their own
+folder (build/guest-tools/dl), and only after the check are the needed
+folders taken out of the virtio-win ISO, with bsdtar (refuses absolute
+paths and "..") into an empty folder; links and special files found there
+stop the build. Needs: bsdtar (libarchive-tools), and xorriso or
+genisoimage. Standard library only.
+"""
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LOCK = os.path.join(ROOT, "tools", "guest-tools.lock")
+TPL = os.path.join(ROOT, "tools", "guest-tools")      # our own scripts and READMEs
+WORK = os.path.join(ROOT, "build", "guest-tools")
+OUT = os.path.join(ROOT, "build", "vslop-tools.iso")
+
+# Driver packages taken from the virtio-win ISO: the ones for devices vslop
+# has (viofs: -share) or is getting (viogpudo: virtio-gpu, Stage D). For
+# Windows 10 and 11, x64 only.
+DRIVERS = ["viofs", "viogpudo"]
+OSES = ["w10", "w11"]
+UA = "vslop-guest-tools-builder"
+
+
+def die(msg):
+    sys.exit("make_guest_tools: " + msg)
+
+
+def read_lock():
+    items = {}
+    with open(LOCK, encoding="utf-8") as f:
+        for n, line in enumerate(f, 1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            w = line.split()
+            if len(w) != 4 or not re.fullmatch(r"[0-9a-f]{64}", w[2]) or not w[3].startswith("https://"):
+                die("%s line %d: want 'name version sha256 https-url'" % (LOCK, n))
+            items[w[0]] = {"version": w[1], "sha256": w[2], "url": w[3], "file": w[3].rsplit("/", 1)[1]}
+    for need in ("virtio-win", "winfsp"):
+        if need not in items:
+            die("%s has no %s line" % (LOCK, need))
+    return items
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def fetch(item, dl, src):
+    """The file for item, hash-checked: from --from DIR, the cache, or the URL."""
+    path = os.path.join(dl, item["file"])
+    if src:
+        cand = os.path.join(src, item["file"])
+        if os.path.isfile(cand) and sha256(cand) == item["sha256"]:
+            shutil.copyfile(cand, path + ".part")
+            os.replace(path + ".part", path)
+    if os.path.isfile(path) and sha256(path) == item["sha256"]:
+        return path
+    print("downloading %s" % item["url"])
+    req = urllib.request.Request(item["url"], headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=60) as r, open(path + ".part", "wb") as f:
+        shutil.copyfileobj(r, f, 1 << 20)
+    got = sha256(path + ".part")
+    if got != item["sha256"]:
+        os.remove(path + ".part")
+        die("%s: SHA-256 %s, the lock file says %s - refused" % (item["file"], got, item["sha256"]))
+    os.replace(path + ".part", path)
+    return path
+
+
+def check_tree(top):
+    """Only plain files and folders under top (nothing a hostile ISO could
+    plant); made writable by us (ISO files come out read-only)."""
+    os.chmod(top, 0o755)
+    for d, dirs, files in os.walk(top):
+        for n in dirs + files:
+            p = os.path.join(d, n)
+            st = os.lstat(p)
+            if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+                die("unexpected link or special file in the extracted drivers: %s" % p)
+            os.chmod(p, 0o755 if stat.S_ISDIR(st.st_mode) else 0o644)
+
+
+def extract_drivers(iso, dest):
+    # The ISO stores identical files once, as hard links between folders
+    # (w11 -> 2k25 and so on), so take each driver's whole folder out first,
+    # then copy the Windows 10/11 x64 packages from it.
+    stage = dest + ".stage"
+    if os.path.exists(stage):
+        shutil.rmtree(stage)
+    os.makedirs(stage)
+    r = subprocess.run(["bsdtar", "-x", "-f", iso, "-C", stage, "--no-same-owner", "--no-same-permissions",
+                        "--exclude", "*.pdb"] + ["%s/*" % d for d in DRIVERS],   # .pdb: debug symbols, most of the size
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if r.returncode:
+        die("bsdtar could not take the driver folders out of %s:\n%s" % (iso, r.stdout.decode(errors="replace")))
+    check_tree(stage)
+    os.makedirs(dest)
+    for d in DRIVERS:
+        for o in OSES:
+            shutil.copytree(os.path.join(stage, d, o, "amd64"), os.path.join(dest, d, o, "amd64"))
+    shutil.rmtree(stage)
+    lic = os.path.join(dest, "LICENSE-virtio-win.txt")
+    for name in ("virtio-win_license.txt", "LICENSE"):
+        r = subprocess.run(["bsdtar", "-x", "-O", "-f", iso, name], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        if r.returncode == 0 and r.stdout:
+            with open(lic, "wb") as f:
+                f.write(r.stdout)
+            break
+    else:
+        die("no licence file found in %s" % iso)
+    check_tree(dest)
+    for d in DRIVERS:
+        for o in OSES:
+            p = os.path.join(dest, d, o, "amd64")
+            if not any(n.endswith(".inf") for n in os.listdir(p)) or not any(n.endswith(".cat") for n in os.listdir(p)):
+                die("%s has no .inf or .cat" % p)
+
+
+def mkiso(tree, out):
+    if shutil.which("xorriso"):
+        cmd = ["xorriso", "-as", "mkisofs"]
+    elif shutil.which("genisoimage"):
+        cmd = ["genisoimage"]
+    else:
+        die("needs xorriso or genisoimage to write the ISO")
+    # Joliet with long names for Windows, Rock Ridge for Linux
+    cmd += ["-quiet", "-J", "-joliet-long", "-r", "-V", "VSLOP_TOOLS", "-o", out + ".part", tree]
+    subprocess.run(cmd, check=True)
+    os.replace(out + ".part", out)
+
+
+def build(src):
+    if not shutil.which("bsdtar"):
+        die("needs bsdtar (package libarchive-tools)")
+    lock = read_lock()
+    dl = os.path.join(WORK, "dl")
+    os.makedirs(dl, exist_ok=True)
+    vw = fetch(lock["virtio-win"], dl, src)
+    wf = fetch(lock["winfsp"], dl, src)
+
+    tree = os.path.join(WORK, "tree")
+    if os.path.exists(tree):
+        shutil.rmtree(tree)
+    win = os.path.join(tree, "windows")
+    shutil.copytree(os.path.join(TPL, "windows"), win)
+    shutil.copytree(os.path.join(TPL, "linux"), os.path.join(tree, "linux"))
+    extract_drivers(vw, os.path.join(win, "drivers"))
+    os.makedirs(os.path.join(win, "winfsp"))
+    shutil.copyfile(wf, os.path.join(win, "winfsp", lock["winfsp"]["file"]))
+
+    with open(os.path.join(TPL, "README.txt"), encoding="utf-8") as f:
+        readme = f.read()
+    rows = "".join("  %-11s %-12s sha256 %s\n              %s\n" % (n, i["version"], i["sha256"], i["url"])
+                   for n, i in sorted(lock.items()))
+    readme = readme.replace("@CONTENTS@", rows.rstrip("\n"))
+    with open(os.path.join(tree, "README.txt"), "w", encoding="utf-8", newline="\r\n") as f:
+        f.write(readme)
+    with open(os.path.join(tree, "versions.json"), "w", encoding="utf-8") as f:
+        json.dump({n: {"version": i["version"], "sha256": i["sha256"]} for n, i in lock.items()}, f, indent=1)
+    mkiso(tree, OUT)
+    print("wrote %s (%.1f MB)" % (OUT, os.path.getsize(OUT) / 1e6))
+
+
+def check_updates():
+    """Report newer upstream versions. Reads two public pages; writes nothing."""
+    lock = read_lock()
+    found = 0
+    req = urllib.request.Request("https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso",
+                                 method="HEAD", headers={"User-Agent": UA})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            m = re.search(r"/virtio-win-([0-9.]+-[0-9]+)/", r.geturl())
+        latest = m.group(1) if m else "?"
+    except OSError as e:
+        latest = "? (%s)" % e
+    print("virtio-win: pinned %s, upstream stable %s" % (lock["virtio-win"]["version"], latest))
+    found += latest not in ("?", lock["virtio-win"]["version"]) and not latest.startswith("?")
+    req = urllib.request.Request("https://api.github.com/repos/winfsp/winfsp/releases/latest",
+                                 headers={"User-Agent": UA, "Accept": "application/vnd.github+json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            d = json.load(r)
+        msi = [a["name"] for a in d.get("assets", []) if re.fullmatch(r"winfsp-[0-9.]+\.msi", a.get("name", ""))]
+        latest = msi[0][len("winfsp-"):-4] if msi else "?"
+    except (OSError, ValueError) as e:
+        latest = "? (%s)" % e
+    print("winfsp:     pinned %s, upstream latest %s" % (lock["winfsp"]["version"], latest))
+    found += not latest.startswith("?") and latest != lock["winfsp"]["version"]
+    if found:
+        print("A newer version exists. To take it: edit tools/guest-tools.lock in its own commit "
+              "(version, URL, SHA-256 and where the hash came from), rebuild, test in a guest.")
+    else:
+        print("Up to date.")
+
+
+def main(argv):
+    if argv[1:2] == ["--check-updates"]:
+        check_updates()
+    elif argv[1:2] == ["--from"] and len(argv) == 3:
+        build(argv[2])
+    elif len(argv) == 1:
+        build(None)
+    else:
+        print(__doc__)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

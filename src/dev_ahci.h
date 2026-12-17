@@ -2,7 +2,7 @@
 /*
  * dev_ahci.h - AHCI (Serial ATA) host controller: Intel ICH9 AHCI, PCI
  * 00:03.0 (8086:2922, class 0106h prog-if 01h), with the -hda disk on port 0
- * and the -cdrom drive on port 1.
+ * and the -cdrom drive on port 1 (-guest-tools' disc on port 2).
  *
  * Included by vslop_core.h; present when ahci_has_disks() (-ahci, or by
  * default with -bios), and then the IDE controller (dev_ata.h) has no disks.
@@ -532,6 +532,7 @@ static void ahci_pci_add(void)
     }
     ahci.p[0].ch.d[0].disk = hd.present ? &hd : NULL;
     if (cd.present) { ahci.p[1].ch.d[0].disk = &cd; ahci.p[1].ch.d[0].atapi = 1; }
+    if (tools_cd.present) { ahci.p[2].ch.d[0].disk = &tools_cd; ahci.p[2].ch.d[0].atapi = 1; }   /* -guest-tools */
     for (int i = 0; i < AHCI_PORTS; i++) ahci.p[i].ch.d[0].mult = 16;
     ahci_hba_reset();
     bus_move_mmio(ahci.mmio, 1, 0);

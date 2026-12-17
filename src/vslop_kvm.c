@@ -1345,6 +1345,18 @@ static void host_poll(void)
 }
 
 /* ------------------------------------------------------------------ main */
+/* -guest-tools without FILE: vslop-tools.iso in vslop's own folder. */
+static const char *guest_tools_default(void)
+{
+    static char p[4096 + 32];
+    ssize_t n = readlink("/proc/self/exe", p, 4096);
+    if (n <= 0 || n >= 4096) return "vslop-tools.iso";
+    p[n] = 0;
+    char *s = strrchr(p, '/');
+    strcpy(s ? s + 1 : p, "vslop-tools.iso");
+    return p;
+}
+
 static void usage(void)
 {
     puts("vslop - vslop's machine on Linux/KVM, in a terminal\n\n"
@@ -1384,6 +1396,9 @@ static void usage(void)
          "            across runs instead of restarting fresh from -bios's own image each time;\n"
          "            F is created on exit with -bios's image size, must match it after that\n"
          "  -ahci     -hda and -cdrom on the AHCI (SATA) controller, ports 0 and 1\n"
+         "  -guest-tools [FILE]  the guest tools disc (drivers, install scripts) as a\n"
+         "           second, read-only CD drive beside -cdrom; FILE defaults to\n"
+         "           vslop-tools.iso next to vslop. Build it: tools/make_guest_tools.sh\n"
          "            (the default with -bios); -ide: on the IDE controller (default otherwise)\n"
          "  -accel    hypervisor to use: kvm (the only one on Linux; whp on Windows)\n"
          "  -net user network card (Intel 82574L, e1000e) with user-mode NAT: the guest\n"
@@ -1417,6 +1432,7 @@ static void usage(void)
 int main(int argc, char **argv)
 {
     const char *hda = NULL, *fda = NULL, *iso = NULL, *kernel = NULL, *initrd = NULL, *append = NULL, *bios = NULL;
+    const char *tools_iso = NULL;
     const char *screenshot = NULL, *display = NULL;
     int batch = 0, ram_given = 0;
     char cfg_err[400];
@@ -1442,6 +1458,9 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "-vbox-snapshot") && i + 1 < argc) vdi_snapshot = argv[++i];
         else if (!strcmp(a, "-fda") && i + 1 < argc) fda = argv[++i];
         else if (!strcmp(a, "-cdrom") && i + 1 < argc) iso = argv[++i];
+        else if (!strcmp(a, "-guest-tools")) {   /* FILE is optional: the next word unless it is an option */
+            tools_iso = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : guest_tools_default();
+        }
         else if (!strcmp(a, "-boot") && i + 1 < argc) boot_order = argv[++i];
         else if (!strcmp(a, "-keys") && i + 1 < argc) { g_keys = unescape(argv[++i], &g_keys_len); batch = 1; }
         else if (!strcmp(a, "-expect") && i + 1 < argc) { g_expect = argv[++i]; batch = 1; }
@@ -1540,6 +1559,8 @@ int main(int argc, char **argv)
     if (hda) { if (!disk_open(&hd, hda, 1, 512)) die("cannot open %s", hda); hd_geom(&hd); }
     if (fda) { if (!disk_open(&fd_user, fda, 1, 512)) die("cannot open %s", fda); fd_geom(&fd_user); }
     if (iso) { if (!disk_open(&cd, iso, 0, 2048)) die("cannot open %s", iso); }
+    if (tools_iso && !disk_open(&tools_cd, tools_iso, 0, 2048))
+        die("cannot open the guest tools disc %s (build it with tools/make_guest_tools.sh, or give -guest-tools FILE)", tools_iso);
     if (vdi_snapshot && !vdi_snapshot_used) die("-vbox-snapshot needs the VM's .vbox file as the disk (-hda MyVM.vbox)");
 
     debugcon_register();

@@ -523,6 +523,14 @@ Device status in one line each (Linux/KVM):
   + WinFsp work (see "Run on Windows + WHP"); for Windows, READDIRPLUS
   had to give `.` and `..` the directory type (they were listed as files
   and broke recursive deletes; fixed in 2c42065).
+- Guest tools disc (`-guest-tools [FILE]`, 2026-12-17): a second,
+  read-only CD drive (AHCI port 2 / IDE secondary slave, its own serial
+  number) with virtio-win's viofs and viogpudo drivers, WinFsp and an
+  install script (`tools/make_guest_tools.py`). The drive: tested on KVM
+  through OVMF (`tests/test_guest_tools.sh`). The disc's install script:
+  **never run in a Windows guest**; on WHP it needs the owner to copy
+  vslop-tools.iso into the bench's images folder and the new
+  `vslop_mgr.py` (it knows `-guest-tools`).
 - Not written: SMBIOS (Windows setup logs "Failed to compute installed
   memory" without it), HD Audio, Secure Boot, TPM physical presence (PPI).
 
@@ -654,6 +662,12 @@ and a mouse click work, re-tested 2026-12-17 13:09: Stage 1 done.
 - `src/vslop_snap.h` - device-state snapshots (`snapshot save` on the
   control port, Stage V); `tests/test_snapshot.c` (+ `.sh`) round-trips it
   in memory, no hypervisor
+- `tools/make_guest_tools.py` - builds `build/vslop-tools.iso`, the guest
+  tools disc for `-guest-tools`, from the pinned, hash-checked downloads in
+  `tools/guest-tools.lock`; the disc's own scripts and READMEs are in
+  `tools/guest-tools/` (`windows/install.ps1` checks signatures before
+  installing). `--check-updates` only reports. `tests/test_guest_tools.sh`
+  checks the second CD drive on AHCI and IDE
 - `src/dev_fw.h` - external firmware (`-bios`) loading and its persistent
   variable store (`-bios-vars`, for Secure Boot, Stage 4b); included by
   `vslop_core.h` right after `guest_mem.h`. `tests/test_fw_vars.sh`
