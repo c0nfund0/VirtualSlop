@@ -1888,7 +1888,10 @@ static int fb_w, fb_h;              /* mode the window is sized for; 0 = text/13
 static void win_fit(HWND h)
 {
     int w = WIN_W, ht = WIN_H, mw, mh;
-    if (vga_fb_mode(&mw, &mh)) { w = mw; ht = mh; } else mw = mh = 0;
+    /* the screen the guest shows: the std-VGA framebuffer or a virtio-gpu
+     * scanout (only vga_fb_mode() was asked before: with virtio-gpu the
+     * window fell back to the text size and squeezed the picture) */
+    if (display_size(&mw, &mh) == DISPLAY_FB) { w = mw; ht = mh; } else mw = mh = 0;
     if (mw == fb_w && mh == fb_h) return;
     fb_w = mw; fb_h = mh;
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
