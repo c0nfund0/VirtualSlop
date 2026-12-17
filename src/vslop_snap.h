@@ -5,35 +5,21 @@
  * Included by vslop_core.h, after every Stage 2 module it touches (PIC, PIT,
  * port 61h, CMOS/RTC, i8042, UART) and after `ram`/`ram_size`/`ram_high`.
  *
- * Scope: guest RAM, the Stage 2 legacy device modules, and (since the
- * second increment) per-vCPU state - GPRs, RIP, RFLAGS, control registers,
- * EFER, every segment and table register with its full hidden state, the
- * guest's own debug registers, and whether each CPU is halted
- * (cpu_state_get()/cpu_state_set(), struct CpuState below). NOT covered
- * yet, and this matters for correctness, not just completeness: the local
- * APIC's own internal state and any pending interrupt/exception event the
- * hypervisor is holding (a separate API on both platforms - KVM_GET_LAPIC/
- * WHvGetVirtualProcessorInterruptControllerState2, not plain register
- * get/set - struct CpuState's own comment says more), x87/SSE state, and
- * every later device module (VGA/CRTC, PCI config space, AHCI/IDE, xHCI and
- * USB HID, e1000e, the I/O APIC and local APIC's device-level state, the
- * TPM). Disk *contents* and open network connections are out of scope by
- * design (see docs/ROADMAP.md's Stage V section).
+ * Scope (third increment, 2026-12-18): the whole machine - guest RAM, every
+ * vCPU (registers, MSRs, x87/SSE/AVX through XSAVE, the local APIC, pending
+ * interrupts/exceptions and run state: struct CpuState) and every device
+ * module (the Stage 2 ones here, the rest in vslop_snap_dev.h). Not in a
+ * snapshot, by design (docs/ROADMAP.md Stage V): disk contents and the
+ * NAT's open connections (vslop_snap_dev.h's comment says how each is
+ * handled). The control port's "snapshot save NAME" / "snapshot load NAME"
+ * use it on a paused machine (src/control.h); each CPU reads and sets its
+ * own state on its own thread there.
  *
- * Because of those gaps, `snap_load()` is still a tested primitive only:
- * it round-trips the sections below correctly (tests/test_snapshot.c,
- * known register values, no hypervisor needed - cpu_state_get()/set()'s
- * real ioctl/WHP-call marshaling is compile-checked, not behaviourally
- * tested, same as everything else in this codebase that needs real
- * hardware), but nothing in this codebase calls it on a live guest yet.
- * Doing so today could still resume a guest that was about to take an
- * interrupt as if it had vanished, or lose the local APIC's own counters -
- * exactly the "resumes subtly wrong rather than visibly broken" failure
- * the design doc warns about, just narrowed from "the whole machine" to
- * "APIC and pending events" now that the rest of the CPU state is covered.
- * `snap_save()` has no such problem (dumping the current state to a file
- * is harmless at any point) and is wired into the control port as
- * "snapshot save NAME".
+ * Loading is two passes over the file (snap_apply_ex()): the first checks
+ * everything - format, sizes, this machine's -m/-smp/devices/disks/TPM
+ * file/platform against the snapshot's, every section present - and
+ * changes nothing; only then the second writes. A refused file leaves the
+ * running machine as it was.
  *
  * Format: a small header, then length-prefixed, tagged sections, one per
  * module, so a future vslop with new or changed modules can skip sections it
@@ -648,7 +634,10 @@ static int snap_save_ex(const char *path, const CpuState *cpus)
     if (gpa_total() > 0xFFF00000u) return snap_fail("RAM of 4 GB or more is not supported yet (one 32-bit file write)");
     if (snap_exists(path)) return snap_fail("the file already exists");
     SnapBuf out = { 0 };
-    if (!snap_build_ex(&out, cpus)) return 0;
+    LOCK();   /* the devices still for the copy; not for the file write */
+    int built = snap_build_ex(&out, cpus);
+    UNLOCK();
+    if (!built) return 0;
     int ok = out.n <= 0xFFFFFFFFu && host_save_file(path, out.p, (uint32_t)out.n);
     free(out.p);
     return ok ? 1 : snap_fail("could not write the file");

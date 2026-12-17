@@ -130,8 +130,13 @@ static void snap_pci_finish(void)
     if (!snap_pci_cfg) return;
     pci_addr = snap_pci_addr;
     for (int i = 0; i < pci_nfns; i++) {
-        memcpy(pci_fns[i].cfg, snap_pci_cfg[i], 256);
-        pci_fns[i].irq_level = snap_pci_irq[i];
+        /* what the guest could have written (wmask) and the status register
+         * come from the file; read-only bytes stay this machine's own */
+        PciFn *f = &pci_fns[i];
+        for (int k = 0; k < 256; k++)
+            f->cfg[k] = (k == 6 || k == 7) ? snap_pci_cfg[i][k]
+                      : (uint8_t)((f->cfg[k] & ~f->wmask[k]) | (snap_pci_cfg[i][k] & f->wmask[k]));
+        f->irq_level = snap_pci_irq[i];
     }
     for (int i = 0; i < pci_nfns; i++) if (pci_fns[i].cfg_written) pci_fns[i].cfg_written(&pci_fns[i]);
     snap_pci_cfg = NULL;
@@ -326,6 +331,7 @@ static int snap_get_atachan(SnapRd *r, AtaChan *c, const AtaChan *cur)
             !snap_gu8(r, &d->sense) || !snap_gu8(r, &d->asc) || !snap_gu8(r, &d->ascq)) return 0;
         if (has != (d->disk != NULL) || (has && atapi != (uint8_t)d->atapi))
             return snap_fail("the snapshot's IDE/SATA drives differ from this machine's");
+        if (mult > 16 || (mult & (mult - 1))) return 0;   /* what SET MULTIPLE accepts */
         d->mult = (int)mult;
     }
     uint32_t sel, irq;
@@ -466,6 +472,9 @@ static int snap_load_xhci(SnapRd *r, int apply)
         }
     }
     ok = ok && snap_get_hid(r, &h[0]) && snap_get_hid(r, &h[1]);
+    /* the ranges the controller's own register writes and ring walk keep */
+    ok = ok && x->erstsz <= 16 && x->er_seg_size <= 0xFFFF && x->er_seg < (x->erstsz ? x->erstsz : 1) &&
+         (x->er_idx < x->er_seg_size || !x->er_seg_size);
     if (ok && apply) {
         x->cr.ccs = ccs; x->crr = crr; x->er_pcs = pcs; x->er_full_warned = warned;
         memset(x->t_listen, 0, sizeof x->t_listen);
@@ -699,11 +708,14 @@ static int snap_load_vgpu(SnapRd *r, int apply)
         rs->nback = nb; rs->back_len = total;
         mem += (uint64_t)nb * sizeof(VgpuSeg);
     }
-    if (ok && so[0]) {   /* the scanout's resource exists */
-        int found = 0;
-        for (uint32_t j = 0; j < VGPU_MAX_RES; j++) found |= res[j].id == so[0];
-        ok = found;
+    if (ok && so[0]) {   /* the scanout lies inside its resource, as vgpu_cmd_scanout() requires */
+        const VgpuRes *sr = NULL;
+        for (uint32_t j = 0; j < VGPU_MAX_RES; j++) if (res[j].id == so[0]) sr = &res[j];
+        ok = sr && so[3] && so[4] && (uint64_t)so[1] + so[3] <= sr->w && (uint64_t)so[2] + so[4] <= sr->h;
     }
+    /* the cursor within what vgpu_cursor_cmd() allows */
+    ok = ok && (int32_t)cx >= -VGPU_CURSOR && (int32_t)cx <= (int32_t)VGPU_MAX_DIM &&
+         (int32_t)cy >= -VGPU_CURSOR && (int32_t)cy <= (int32_t)VGPU_MAX_DIM && hx < VGPU_CURSOR && hy < VGPU_CURSOR;
     if (ok && apply) {
         LOCK();
         for (uint32_t i = 0; i < VGPU_MAX_RES; i++) if (vgpu.res[i].id) vgpu_free(&vgpu.res[i]);

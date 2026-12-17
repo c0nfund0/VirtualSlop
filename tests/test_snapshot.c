@@ -413,6 +413,57 @@ static void test_mutations(void)
     free(b.p);
 }
 
+/* virtio-gpu with live resources: pixels, backing list, scanout, cursor. */
+static void test_vgpu_roundtrip(void)
+{
+    if (!g_vga_virtio) { CHECK(1, "no virtio-gpu in this build's default"); return; }
+    VgpuRes *r = &vgpu.res[7];
+    memset(r, 0, sizeof *r);
+    CHECK(vgpu_format(2, r), "format 2 known");   /* B8G8R8X8 */
+    r->id = 42; r->fmt = 2; r->w = 16; r->h = 8;
+    r->px = (uint8_t *)malloc(16 * 8 * 4);
+    for (int i = 0; i < 16 * 8 * 4; i++) r->px[i] = (uint8_t)(i * 3);
+    r->back = (VgpuSeg *)malloc(2 * sizeof *r->back);
+    r->back[0] = (VgpuSeg){ 0x10000, 0, 256 }; r->back[1] = (VgpuSeg){ 0x20000, 256, 256 };
+    r->nback = 2; r->back_len = 512;
+    vgpu.mem_used = 16 * 8 * 4 + 2 * sizeof(VgpuSeg);
+    vgpu.so_res = 42; vgpu.so_w = 16; vgpu.so_h = 8;
+    vgpu.cur_on = 1; vgpu.cur_px[3] = 0xFF112233; vgpu.cur_x = 100; vgpu.cur_y = -5;
+    vgpu.v.status = 0x0F; vgpu.v.q[0].desc = 0x30000; vgpu.v.q[0].last_avail = 9;
+    SnapBuf b;
+    CHECK(snap_build(&b), "snap_build (vgpu): %s", snap_err);
+    vgpu_free(r);
+    vgpu.cur_on = 0; vgpu.cur_px[3] = 0; vgpu.cur_x = vgpu.cur_y = 0;
+    vgpu.v.status = 0; vgpu.v.q[0].desc = 0; vgpu.v.q[0].last_avail = 0;
+    CHECK(vgpu.mem_used == 0, "freed");
+    CHECK(snap_apply(b.p, b.n), "snap_apply (vgpu): %s", snap_err);
+    r = &vgpu.res[7];
+    int px_ok = r->px != NULL;
+    for (int i = 0; px_ok && i < 16 * 8 * 4; i++) px_ok = r->px[i] == (uint8_t)(i * 3);
+    CHECK(r->id == 42 && r->w == 16 && r->h == 8 && px_ok, "resource and its pixels restored");
+    CHECK(r->nback == 2 && r->back && r->back[1].addr == 0x20000 && r->back[1].start == 256 && r->back_len == 512, "backing restored");
+    CHECK(vgpu.so_res == 42 && vgpu.cur_on && vgpu.cur_px[3] == 0xFF112233 && vgpu.cur_x == 100 && vgpu.cur_y == -5, "scanout and cursor restored");
+    CHECK(vgpu.v.status == 0x0F && vgpu.v.q[0].desc == 0x30000 && vgpu.v.q[0].last_avail == 9, "virtio transport restored");
+    CHECK(vgpu.mem_used == 16 * 8 * 4 + 2 * sizeof(VgpuSeg), "memory accounted: %llu", (unsigned long long)vgpu.mem_used);
+    /* a backing that points outside guest RAM: refused, nothing changed */
+    size_t at = 0;
+    for (size_t i = 0; i + 20 <= b.n; i++) {   /* the second segment: addr 0x20000, start 256, len 256 */
+        uint64_t q, st; uint32_t ln;
+        memcpy(&q, b.p + i, 8); memcpy(&st, b.p + i + 8, 8); memcpy(&ln, b.p + i + 16, 4);
+        if (q == 0x20000 && st == 256 && ln == 256) { at = i; break; }
+    }
+    CHECK(at != 0, "found the backing address in the file");
+    if (at) {
+        uint64_t far = 0x7FFFFFFF0000ull; memcpy(b.p + at, &far, 8);
+        vgpu.cur_x = 7;
+        CHECK(!snap_apply(b.p, b.n), "a backing outside RAM is refused");
+        CHECK(vgpu.cur_x == 7 && vgpu.res[7].id == 42, "and nothing was applied");
+    }
+    free(b.p);
+    vgpu_free(&vgpu.res[7]);
+    vgpu.v.status = 0; vgpu.cur_on = 0;
+}
+
 int main(void)
 {
     stub_machine(0);
@@ -432,6 +483,7 @@ int main(void)
     test_save_refusals();
     test_mismatch_changes_nothing();
     test_mutations();
+    test_vgpu_roundtrip();
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

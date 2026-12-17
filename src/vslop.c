@@ -1646,6 +1646,9 @@ static int whp_snap_set(int cpu, const struct CpuState *s)
     }
     for (int i = 0; i < 5; i++) {
         if (!ev[3 * i]) continue;
+        /* without APIC emulation vslop handles HLT itself and WHP refuses the
+         * activity state (0xC0350006, bench 2026-12-18): nothing to restore */
+        if (i == 4 && !g_apic) continue;
         WHV_REGISTER_VALUE v, cur;
         memset(&v, 0, sizeof v);
         memset(&cur, 0, sizeof cur);
@@ -2543,7 +2546,7 @@ static void usage(void)
          "           takes screenshots, reads registers and memory (tools\\vslop_ctl.py);\n"
          "           127.0.0.1 unless ADDR given; a random token is printed if none is given.\n"
          "           Full control of this machine: see README.md\n"
-         "  -snapdir DIR  where the control port's \"snapshot save NAME\" writes (default: the\n"
+         "  -snapdir DIR  where the control port's \"snapshot save/load NAME\" files are (default: the\n"
          "           working folder); NAME is always a bare file name, never a path\n"
          "  -serial tcp:[ADDR:]PORT  COM1 on a TCP port (one client) instead of this console\n"
          "  -gditext text mode (and mode 13h) drawn by Windows with the Consolas font, the\n"

@@ -785,9 +785,7 @@ static void ctl_cmd_snapshot(CtlConn *c, const char *p)
     if (!load) {
         if (snap_exists(path)) { ctl_reply(c, "ERR snapshot save: %.*s already exists", (int)an, a); return; }
         if (!ctl_snap_cpu_all(1)) { ctl_reply(c, "ERR snapshot save: a CPU did not give its state"); return; }
-        LOCK();
         int ok = snap_save_ex(path, ctl_snap_cpus);
-        UNLOCK();
         if (ok) ctl_reply(c, "OK snapshot saved");
         else ctl_reply(c, "ERR snapshot save: %s", snap_err);
         return;
