@@ -78,6 +78,8 @@ def main(argv):
             return 0
         if cmd in ("start", "deploy") and len(rest) >= 2:
             name, first = rest[0], rest[1]
+            if cmd == "deploy":                 # deploy FILE NAME, start NAME BUILD
+                name, first = first, name
             args = rest[2:]
             if args and args[0] == "--":
                 args = args[1:]
