@@ -1715,6 +1715,14 @@ static DWORD WINAPI timer_thread(LPVOID unused)
         if (++n >= 10) { n = 0; mouse_flush(); }
         paste_step();
         if (stat_dbg > 0 && n == 0 && !(n2++ % 50)) kick();   /* stat: an exit at least every 0.5 s */
+        /* The window's picture, 60 times a second. A window timer (SetTimer)
+         * is rounded up to Windows' 15.6 ms tick: asked for 33 ms it fired
+         * every 47 (VSLOP_DEBUG=frame, 2026-12-18), so the guest's screen
+         * reached the window up to 77 ms late. InvalidateRect() may be
+         * called from any thread; WM_PAINT then comes on the window's. */
+        static uint64_t next_paint;
+        uint64_t t = host_ns();
+        if (g_hwnd && t >= next_paint) { next_paint = t + 16666667ull; InvalidateRect(g_hwnd, NULL, FALSE); }
     }
     return 0;
 }
@@ -1766,6 +1774,36 @@ static void win_fit(HWND h)
 /* Every mode is drawn by dev_display.h, as on Linux and in screenshots, and
  * stretched to the window; with -gditext only the framebuffer is (text and
  * mode 13h then go to render()'s GDI code below). */
+/* VSLOP_DEBUG=frame: how the window keeps up, every 5 s on the console -
+ * repaints, the gaps between them (the redraw clock), the time to draw one
+ * (convert + StretchDIBits/GDI), and how many showed nothing new (the
+ * guest had not changed the picture). For measuring display latency. */
+static int frame_seen, frame_on;
+static int frame_changed = -1;   /* render_fb(): 1 new picture, 0 same as last, -1 not compared */
+static void frame_note(uint64_t t0, uint64_t t1)
+{
+    static uint64_t last, since, gap_sum, gap_max, draw_sum, draw_max;
+    static unsigned n, same, compared;
+    if (last) {
+        uint64_t g = t0 - last;
+        gap_sum += g; if (g > gap_max) gap_max = g;
+    }
+    last = t0;
+    uint64_t d = t1 - t0;
+    draw_sum += d; if (d > draw_max) draw_max = d;
+    n++;
+    if (frame_changed >= 0) { compared++; same += !frame_changed; }
+    if (!since) since = t0;
+    if (t1 - since >= 5000000000ull) {
+        double secs = (double)(t1 - since) / 1e9;
+        fprintf(stderr, "frame: %u repaints in %.1f s (%.1f/s); gap avg %.1f max %.1f ms; draw avg %.2f max %.2f ms; "
+                "%u of %u showed no change\n", n, secs, n / secs, n > 1 ? (double)gap_sum / (n - 1) / 1e6 : 0.0,
+                (double)gap_max / 1e6, (double)draw_sum / n / 1e6, (double)draw_max / 1e6, same, compared);
+        fflush(stderr);
+        n = same = compared = 0; gap_sum = gap_max = draw_sum = draw_max = 0; since = 0;
+    }
+}
+
 static int render_fb(HDC dc)
 {
     static uint32_t *pix;
@@ -1779,6 +1817,14 @@ static int render_fb(HDC dc)
         if (!pix) { pix_n = 0; return 0; }
     }
     display_render(pix, w, h, GetTickCount() | 1);
+    frame_changed = -1;
+    if (debug_on("frame", &frame_seen, &frame_on)) {   /* compare with the last picture: only while measuring */
+        static uint32_t *prev;
+        static size_t prev_n;
+        size_t n = (size_t)w * (size_t)h;
+        if (n != prev_n) { free(prev); prev = (uint32_t *)calloc(n, 4); prev_n = prev ? n : 0; }
+        if (prev) { frame_changed = memcmp(prev, pix, n * 4) != 0; memcpy(prev, pix, n * 4); }
+    }
     RECT rc;
     GetClientRect(g_hwnd, &rc);
     BITMAPINFO bi;
@@ -1978,9 +2024,16 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         }
     }
     switch (m) {
-    case WM_PAINT: { PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); render(dc); EndPaint(h, &ps); return 0; }
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        uint64_t t0 = host_ns();
+        render(dc);
+        if (debug_on("frame", &frame_seen, &frame_on)) frame_note(t0, host_ns());
+        EndPaint(h, &ps);
+        return 0; }
     case WM_ERASEBKGND: return 1;
-    case WM_TIMER: win_fit(h); win_title(h); InvalidateRect(h, NULL, FALSE); return 0;
+    case WM_TIMER: win_fit(h); win_title(h); return 0;   /* the repaints come from timer_thread() */
     case WM_KEYDOWN: case WM_SYSKEYDOWN: {
         if (w == VK_F11) { InterlockedExchange(&g_reset, 1); kick(); return 0; }
         if (w == VK_F12) { mouse_grab(h, 0); return 0; }
