@@ -156,14 +156,16 @@ int main(void)
     net_backend_reset();
     CHECK(nu.ready, "NAT not ready");
 
-    /* a non-loopback IPv4 address of this machine, if it has one */
+    /* a non-loopback IPv4 address of this machine, if it has one, outside
+     * the NAT's own 10.0.2.0/24 (a machine that is itself a vslop guest
+     * has 10.0.2.15, which the NAT never forwards) */
     uint32_t lan = 0;
     struct ifaddrs *ifs = NULL, *i;
     if (getifaddrs(&ifs) == 0)
         for (i = ifs; i && !lan; i = i->ifa_next)
             if (i->ifa_addr && i->ifa_addr->sa_family == AF_INET) {
                 uint32_t a = ntohl(((struct sockaddr_in *)i->ifa_addr)->sin_addr.s_addr);
-                if ((a >> 24) != 127) lan = a;
+                if ((a >> 24) != 127 && (a & 0xFFFFFF00u) != NU_NET) lan = a;
             }
     if (ifs) freeifaddrs(ifs);
     const uint32_t outside = 0xC0000207u;   /* 192.0.2.7, TEST-NET-1: never local */
