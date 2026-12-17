@@ -115,6 +115,7 @@ OPTIONS = {
     "-net": "net", "-control": "control", "-serial": "serial", "-accel": "accel",
     "-nofast": None, "-noapic": None, "-ahci": None, "-ide": None, "-usb": None,
     "-nested": None, "-gditext": None, "-kbd": "kbd", "-rtc": "rtc", "-vga": "vga", "-share": "share", "-uuid": "uuid",
+    "-display": "display", "-attach": "attach",
     # Linux build only (scripted runs)
     "-keys": "text", "-expect": "text", "-waitfor": "text", "-failon": "text",
     "-timeout": "uint", "-settle": "uint", "-batch": None, "-trace": None, "-iotrace": None,
@@ -381,6 +382,12 @@ class Manager:
         elif kind == "vga":
             if v not in ("std", "virtio"):
                 raise Refused("-vga: std or virtio")
+        elif kind == "display":
+            if v not in ("window", "none", "sdl", "term"):
+                raise Refused("-display: window or none (Linux: sdl, term)")
+        elif kind == "attach":
+            if not re.match(r"^[A-Za-z0-9_-][A-Za-z0-9._-]{0,47}$", v):
+                raise Refused("-attach NAME: 1-48 of letters, digits, - _ . (not starting with .)")
         elif kind == "uuid":
             if not re.match(r"^\{?[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}?$", v):
                 raise Refused("-uuid: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx")
