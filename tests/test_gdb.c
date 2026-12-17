@@ -434,6 +434,7 @@ static void test_run(void)
     pkt("c");
     r = run_until_stop();
     CHECK(eq(r, "T05hwbreak:;thread:2;"), "hw breakpoint: %s", r);
+    CHECK(eq(q("p10"), "007e000000000000"), "the stopped CPU's registers without an Hg (gdb sends none): %s", q("p10"));
     CHECK(eq(q("Hg2"), "OK") && eq(q("p10"), "007e000000000000"), "CPU 2 at 7e00");
     CHECK(eq(q("z1,7e00,1"), "OK") && eq(q("Hg1"), "OK"), "z1");
     /* ^C */
@@ -460,6 +461,87 @@ static void test_run(void)
     r = feed("\x03", 1);
     r = stub_out_n ? body(r) : run_until_stop();
     CHECK(r && starts(r, "T02"), "^C again: %s", r ? r : "-");
+}
+
+/* qRcmd with a text command; the reply after the "O..." output packet. */
+static const char *mon(const char *cmd)
+{
+    char b[300];
+    int n = snprintf(b, sizeof b, "qRcmd,");
+    for (const char *p = cmd; *p; p++) n += snprintf(b + n, sizeof b - (size_t)n, "%02x", (unsigned char)*p);
+    const char *r = pkt(b);
+    return strstr(r, "$OK#") ? "OK" : r;
+}
+
+/* WHP (GDB_CAN_SW_DR): Z0 in free debug registers, no #BP intercept, the
+ * guest's own INT3 never exits; INT3 only once the registers are used up */
+static void test_sw_dr(void)
+{
+    CHECK(eq(q("Hg1"), "OK"), "Hg1");
+    stub_caps = 15;
+    CHECK(eq(q("Z0,ffffffff81000080,1"), "OK") && r8(0x170080) == 0x90 && gdb.nsw == 0 && gdb.hw[0].used && gdb.hw[0].z0 &&
+          !stub_intercepts_bp, "Z0 in DR0, #BP not intercepted");
+    CHECK(eq(q("Z0,ffffffff81000080,1"), "OK") && !gdb.hw[1].used, "Z0 twice: one register");
+    gpa_ptr(0x170060, 1)[0] = 0xCC;                           /* the guest's own INT3 on the way */
+    int inj = stub_injected;
+    stub_gr[0].rip = 0xffffffff81000000ull;
+    CHECK(eq(q("P10=00000081ffffffff"), "OK"), "P rip");
+    pkt("c");
+    const char *r = run_until_stop();
+    CHECK(eq(r, "T05swbreak:;thread:1;") && eq(q("p10"), "80000081ffffffff") && stub_injected == inj,
+          "DR breakpoint reported as swbreak, guest INT3 never seen: %s", r);
+    CHECK(eq(q("Z0,ffffffff81000081,1"), "OK") && eq(q("Z0,ffffffff81000082,1"), "OK") && eq(q("Z0,ffffffff81000083,1"), "OK") &&
+          gdb.nsw == 0, "four in registers");
+    CHECK(eq(q("Z0,ffffffff81000084,1"), "OK") && gdb.nsw == 1 && r8(0x170084) == 0xCC && stub_intercepts_bp, "fifth: INT3, #BP on");
+    CHECK(eq(q("Z2,7000,4"), "OK") && gdb.nsw == 2 && r8(0x170080) == 0xCC && !gdb.hw[0].z0 && gdb.hw[0].type == 1,
+          "a watchpoint takes a register: that Z0 moves to INT3");
+    CHECK(eq(q("z2,7000,4"), "OK") && gdb.nsw == 1 && r8(0x170084) == 0x90 && gdb.hw[0].z0 && gdb.hw[0].addr == 0xffffffff81000084ull &&
+          stub_intercepts_bp, "the register came free: an INT3 moved into it");
+    CHECK(eq(q("z0,ffffffff81000080,1"), "OK") && gdb.nsw == 0 && r8(0x170080) == 0x90 && !stub_intercepts_bp,
+          "and the last INT3 out: #BP off");
+    CHECK(eq(q("z0,ffffffff81000084,1"), "OK") && !gdb.hw[0].used, "z0 of a moved one");
+    CHECK(eq(q("z0,ffffffff81000081,1"), "OK") && eq(q("z0,ffffffff81000082,1"), "OK") && eq(q("z0,ffffffff81000083,1"), "OK") &&
+          !gdb.hw[0].used && !gdb.hw[1].used && !gdb.hw[2].used && !gdb.hw[3].used, "registers free");
+    CHECK(eq(mon("swbp int3"), "OK") && eq(q("Z0,ffffffff81000080,1"), "OK") && gdb.nsw == 1 && !gdb.hw[0].used, "monitor swbp int3");
+    CHECK(eq(q("z0,ffffffff81000080,1"), "OK") && eq(mon("swbp dr"), "OK"), "monitor swbp dr");
+    gpa_ptr(0x170060, 1)[0] = 0x90;
+    stub_caps = 7;
+    /* the platform could not hand the guest its own exception back: gdb hears of it */
+    pkt("c");
+    stub_cpus_pass();
+    LOCK(); int took = gdb_guest_exc(0); UNLOCK();
+    r = run_until_stop();
+    CHECK(took && eq(r, "T05thread:1;"), "guest exception reported: %s", r);
+}
+
+/* Real mode: pc = CS base + IP; HLT steps at once */
+static void test_realmode_hlt(void)
+{
+    GdbRegs *a = &gdb.cpu[1].r;
+    uint64_t ip = a->rip, base = a->base[0];
+    a->base[0] = 0x10000; a->rip = 0x100;
+    CHECK(eq(q("Hg2"), "OK") && eq(q("p10"), "0001010000000000"), "real mode pc linear: %s", q("p10"));
+    CHECK(eq(q("P10=0002010000000000"), "OK") && a->rip == 0x200, "P pc in real mode: %llx", (unsigned long long)a->rip);
+    CHECK(eq(mon("realmode off"), "OK") && eq(q("p10"), "0002000000000000"), "realmode off: %s", q("p10"));
+    CHECK(eq(mon("realmode on"), "OK"), "realmode on");
+    a->base[0] = base; a->rip = ip; gdb.cpu[1].dirty = 1;
+    CHECK(eq(q("Hg1"), "OK"), "Hg1");
+    /* CPU 1 on a HLT with interrupts on: the step ends at once, past it */
+    gpa_ptr(0x1700d0, 1)[0] = 0xF4;
+    CHECK(eq(q("P10=d0000081ffffffff"), "OK"), "P rip to the HLT");
+    uint64_t other = stub_gr[1].rip;
+    const char *r = pkt("vCont;s:1");
+    r = run_until_stop();
+    CHECK(eq(r, "T05thread:1;") && eq(q("p10"), "d1000081ffffffff") && !gdb.cpu[0].step && stub_gr[1].rip == other,
+          "step over HLT: %s / %s", r, q("p10"));
+    /* interrupts off: it really steps (onto the HLT, the stub's CPU moves one byte) */
+    gdb.cpu[0].r.rflags &= ~0x200ull;
+    CHECK(eq(q("P10=d0000081ffffffff"), "OK"), "P rip to the HLT");
+    pkt("vCont;s:1");
+    r = run_until_stop();
+    CHECK(eq(r, "T05thread:1;") && stub_gr[0].rip == 0xffffffff810000d1ull, "HLT with IF=0 steps for real: %s", r);
+    gdb.cpu[0].r.rflags |= 0x200; gdb.cpu[0].dirty = 1;
+    gpa_ptr(0x1700d0, 1)[0] = 0x90;
 }
 
 static void test_detach_reset(void)
@@ -520,6 +602,8 @@ int main(int argc, char **argv)
     test_memory();
     test_breakpoints();
     test_run();
+    test_sw_dr();
+    test_realmode_hlt();
     test_detach_reset();
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

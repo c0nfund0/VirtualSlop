@@ -358,9 +358,16 @@ static uint32_t host_dns_server(void)
 static WHV_EXTENDED_VM_EXITS whp_ext;     /* the extended exits vm_create got */
 static int whp_exc_ok;                    /* #BP/#DB can exit to us (ExceptionExit) */
 static volatile UINT64 whp_exc_bitmap;    /* the exceptions intercepted now */
-typedef struct { int tf_ours, tf_guest, dr_ours; UINT64 guest_dr[5]; } WhpDbg;
+typedef struct {
+    int tf_ours, tf_guest, dr_ours; UINT64 guest_dr[5];
+    int inj;                 /* the guest's own #BP/#DB handed back by method inj (whp_give_back()), -1 none */
+    unsigned inj_vec; UINT64 inj_rip; int inj_at;
+} WhpDbg;
 static WhpDbg whp_dbg[64];
 static void whp_exception(UINT32 vp, const WHV_RUN_VP_EXIT_CONTEXT *ex);
+static void whp_give_back(UINT32 vp, int from);
+static void whp_bad_vp_state(UINT32 vp);
+static int gdb_trace_inj(void) { static int seen, on; return debug_on("gdb", &seen, &on); }   /* VSLOP_DEBUG=gdb */
 
 /* ------------------------------------------------------------- registers */
 static const WHV_REGISTER_NAME RN[14] = {
@@ -682,6 +689,7 @@ static void vm_create(void)
     whp_exc_ok = 0;
     whp_exc_bitmap = 0;
     memset(whp_dbg, 0, sizeof whp_dbg);
+    for (int i = 0; i < 64; i++) whp_dbg[i].inj = -1;
     if (ctl_cfg.on) {
         WHV_CAPABILITY cap;
         memset(&cap, 0, sizeof cap);
@@ -1083,6 +1091,7 @@ static DWORD WINAPI ap_thread(LPVOID arg)
         if (a->stop || g_quit) break;
         HRESULT hr = WHvRunVirtualProcessor(g_part, vp, &ex, sizeof ex);
         if (FAILED(hr)) die("WHvRunVirtualProcessor (CPU %u) failed: 0x%08lX", vp, (unsigned long)hr);
+        if (ex.ExitReason != WHvRunVpExitReasonInvalidVpRegisterValue) whp_dbg[vp].inj = -1;   /* a give-back took */
         if (ex.ExitReason == WHvRunVpExitReasonCanceled) continue;
         if (ex.ExitReason == WHvRunVpExitReasonX64Halt) { Sleep(1); continue; }   /* see WHP_VERIFY.md */
         /* SECURITY.md SEC-009: reset, don't exit the process - see the KVM
@@ -1112,6 +1121,7 @@ static DWORD WINAPI ap_thread(LPVOID arg)
         case WHvRunVpExitReasonX64Cpuid: cpuid_exit(vp, &ex); break;
         case WHvRunVpExitReasonX64MsrAccess: msr_exit(vp, &ex); break;
         case WHvRunVpExitReasonException: whp_exception(vp, &ex); break;
+        case WHvRunVpExitReasonInvalidVpRegisterValue: whp_bad_vp_state(vp); break;
         default: die("Unhandled exit reason 0x%X on CPU %u", (unsigned)ex.ExitReason, vp);
         }
         UNLOCK();
@@ -1475,7 +1485,16 @@ static void gdb_plat_debug(int cpu, const GdbDebug *d)
         }
     }
 }
-static int gdb_plat_caps(void) { return whp_exc_ok ? GDB_CAN_SW | GDB_CAN_HW | GDB_CAN_STEP : 0; }
+/* GDB_CAN_SW_DR: gdb's software breakpoints go into free debug registers
+ * first (gdbstub.h's gdb_sw_dr()), so #BP is not intercepted and the
+ * guest's own INT3 (Linux's text_poke and kprobes, Windows' debug breaks)
+ * never exits: WHP would not take a #BP back (docs/BENCH_REPORTS.md
+ * 2026-12-17 21:46; whp_give_back()). Only past four breakpoints and
+ * watchpoints together does INT3 come in. ICEBP (0xF1) breakpoints were
+ * tried first (2026-12-18): with #DB intercepted, WHP on the bench's AMD
+ * host never exits on ICEBP - the guest took its own #DB at the F1 again
+ * and again (Linux: soft lockup). */
+static int gdb_plat_caps(void) { return whp_exc_ok ? GDB_CAN_SW | GDB_CAN_HW | GDB_CAN_STEP | GDB_CAN_SW_DR : 0; }
 
 /* -------------------------------------------- per-vCPU state (src/vslop_snap.h, Stage V)
  * Same style as gdb_plat_get()/set() above, extended to every field
@@ -1597,30 +1616,97 @@ static void whp_exception(UINT32 vp, const WHV_RUN_VP_EXIT_CONTEXT *ex)
             whp_dbg[cpu].tf_ours = 0;
         }
     }
-    if ((type == 1 || type == 3) && gdb_exit(cpu, (int)type, dr6, &at)) return;
-    /* The guest's own: deliver it. A #BP with RIP still on the INT3 (at=1:
-     * gdb_exit()'s KVM-convention check found the byte at the reported RIP
-     * is still the 0xCC) must come back to the instruction after it, as
-     * INT3 itself would; otherwise WHP's own reported Rip is already past
-     * it, so re-writing it to the same value is harmless.
-     * Bench report 2026-12-17 19:29 (crash): a guest's own INT3 (Linux's
-     * text_poke, Windows) while #BP is intercepted (only true while gdb
-     * has a software breakpoint set elsewhere, so this did not show up
-     * until gdbstub.h existed) made the next WHvRunVirtualProcessor() fail
-     * with WHvRunVpExitReasonInvalidVpRegisterValue. Still open: the bench
-     * (2026-12-17 21:46) tried seven ways to hand a #BP back on WHP -
-     * PendingEvent (as below) breaks the next run, PendingInterruption is
-     * refused (0xC0350005) - and none works (docs/BENCH_REPORTS.md). The
-     * exception event has no InstructionLength field; an earlier attempt
-     * to set one did not compile. */
-    WHV_REGISTER_NAME nm[2] = { WHvRegisterPendingEvent, WHvX64RegisterRip };
+    int ours = (type == 1 || type == 3) && gdb_exit(cpu, (int)type, dr6, &at);
+    if (gdb_trace_inj())
+        fprintf(stderr, "gdb: CPU %u: exception %u at %llx, dr6 %llx: %s\n", vp, type, (unsigned long long)ex->VpContext.Rip,
+                (unsigned long long)dr6, ours ? "the debugger's" : "the guest's own");
+    if (ours) return;
+    if (cpu >= 64) return;
+    whp_dbg[cpu].inj_vec = type;
+    whp_dbg[cpu].inj_rip = ex->VpContext.Rip;
+    whp_dbg[cpu].inj_at = at;
+    whp_give_back(vp, 0);
+}
+
+/* Hand the guest's own #BP/#DB (a vector `inj_vec` exception exit at
+ * inj_rip) back to it, trying the ways not yet known to fail, from
+ * `from` on. While gdb's breakpoints fit in the debug registers
+ * (gdb_plat_caps()) #BP is not intercepted and this sees only the guest's
+ * own #DB, rare (a debugger in the guest); with INT3 breakpoints in use it
+ * sees every guest INT3 too. History: the bench (2026-12-17 21:46) found that WHP accepted
+ * none of seven ways to re-inject a #BP - a PendingEvent exception made the
+ * next run fail with exit reason 5 (InvalidVpRegisterValue), a
+ * PendingInterruption of type 3 (hardware exception) was refused
+ * (0xC0350005, invalid parameter). Ways, in order:
+ *  0  PendingInterruption, the interruption type the TLFS gives the event
+ *     (HV_X64_PENDING_INTERRUPTION_TYPE: 6 software exception for INT3,
+ *     with InstructionLength 1 and RIP on the INT3; 3 hardware exception
+ *     for #DB) - MinGW's header names only types 0, 2 and 3, so 6 is the
+ *     TLFS value. Bench host (AMD, 2026-12-18): refused for #BP too
+ *     (0xC0350005)
+ *  1  PendingEvent exception (what vslop did before; the run after it
+ *     ends in exit reason 5 on the bench host)
+ * A way whose write is refused, or whose next run ends in exit reason 5
+ * (whp_bad_vp_state()), is not tried again. If none is left, gdb gets the
+ * exception as a stop (SIGTRAP) instead of vslop dying. */
+static unsigned whp_inj_bad;          /* bit n: way n failed once: do not use */
+static void whp_give_back(UINT32 vp, int from)
+{
+    WhpDbg *w = &whp_dbg[vp];
+    unsigned vec = w->inj_vec;
+    w->inj = -1;
+    for (int m = from; m < 2; m++) {
+        if (whp_inj_bad & (1u << m)) continue;
+        WHV_REGISTER_NAME nm[2] = { m == 0 ? WHvRegisterPendingInterruption : WHvRegisterPendingEvent, WHvX64RegisterRip };
+        WHV_REGISTER_VALUE v[2];
+        memset(v, 0, sizeof v);
+        UINT64 rip = w->inj_rip;
+        if (m == 0) {
+            v[0].PendingInterruption.InterruptionPending = 1;
+            v[0].PendingInterruption.InterruptionType = vec == 3 ? 6 : 3;
+            v[0].PendingInterruption.InstructionLength = vec == 3 ? 1 : 0;
+            v[0].PendingInterruption.InterruptionVector = vec;
+            if (vec == 3 && !w->inj_at) rip -= 1;   /* onto the INT3, the instruction being "injected" */
+        } else {
+            v[0].ExceptionEvent.EventPending = 1;
+            v[0].ExceptionEvent.EventType = WHvX64PendingEventException;
+            v[0].ExceptionEvent.Vector = vec;
+            if (vec == 3 && w->inj_at) rip += 1;    /* past the INT3, as the CPU would push it */
+        }
+        v[1].Reg64 = rip;
+        HRESULT hr = WHvSetVirtualProcessorRegisters(g_part, vp, nm, 2, v);
+        if (gdb_trace_inj())
+            fprintf(stderr, "gdb: CPU %u: guest's own #%s at %llx: way %d -> 0x%08lX\n", vp, vec == 3 ? "BP" : "DB",
+                    (unsigned long long)w->inj_rip, m, (unsigned long)hr);
+        if (SUCCEEDED(hr)) { w->inj = m; return; }
+        whp_inj_bad |= 1u << m;
+        fprintf(stderr, "vslop: gdb: WHP refused to hand the guest its own #%s (way %d, 0x%08lX)\n",
+                vec == 3 ? "BP" : "DB", m, (unsigned long)hr);
+    }
+    WHV_REGISTER_NAME rn = WHvX64RegisterRip;   /* nothing worked: leave it at the exception, tell gdb */
+    WHV_REGISTER_VALUE rv;
+    memset(&rv, 0, sizeof rv);
+    rv.Reg64 = w->inj_rip;
+    WHvSetVirtualProcessorRegisters(g_part, vp, &rn, 1, &rv);
+    if (!gdb_guest_exc((int)vp))
+        fprintf(stderr, "vslop: CPU %u: the guest's own #%s at %llx was lost\n", vp, vec == 3 ? "BP" : "DB", (unsigned long long)w->inj_rip);
+}
+/* A run ended in exit reason 5 (WHvRunVpExitReasonInvalidVpRegisterValue).
+ * Right after whp_give_back(): that way does not work here - undo it and
+ * try the next. Otherwise fatal, as before. Lock held. */
+static void whp_bad_vp_state(UINT32 vp)
+{
+    WhpDbg *w = vp < 64 ? &whp_dbg[vp] : NULL;
+    if (!w || w->inj < 0) die("Unhandled exit reason 0x5 (invalid register value) on CPU %u", vp);
+    int m = w->inj;
+    whp_inj_bad |= 1u << m;
+    fprintf(stderr, "vslop: gdb: WHP could not run CPU %u after handing the guest its #%s back (way %d); %s\n",
+            vp, w->inj_vec == 3 ? "BP" : "DB", m, m < 1 ? "trying the next way" : "telling gdb instead");
+    WHV_REGISTER_NAME nm[2] = { WHvRegisterPendingInterruption, WHvRegisterPendingEvent };
     WHV_REGISTER_VALUE v[2];
     memset(v, 0, sizeof v);
-    v[0].ExceptionEvent.EventPending = 1;
-    v[0].ExceptionEvent.EventType = WHvX64PendingEventException;
-    v[0].ExceptionEvent.Vector = type;
-    v[1].Reg64 = ex->VpContext.Rip + (type == 3 && at ? 1 : 0);
     WHvSetVirtualProcessorRegisters(g_part, vp, nm, 2, v);
+    whp_give_back(vp, m + 1);
 }
 
 static DWORD WINAPI vcpu_thread(LPVOID unused)
@@ -1645,6 +1731,7 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
             fprintf(stderr, "  port %X %s size %d\n", (unsigned)ex.IoPortAccess.PortNumber,
                     ex.IoPortAccess.AccessInfo.IsWrite ? "out" : "in", (int)ex.IoPortAccess.AccessInfo.AccessSize);
         if (FAILED(hr)) die("WHvRunVirtualProcessor failed: 0x%08lX", (unsigned long)hr);
+        if (ex.ExitReason != WHvRunVpExitReasonInvalidVpRegisterValue) whp_dbg[0].inj = -1;   /* a give-back took */
         switch (ex.ExitReason) {
         case WHvRunVpExitReasonX64IoPortAccess: handle_io(&ex); break;
         case WHvRunVpExitReasonX64Cpuid: cpuid_exit(0, &ex); break;
@@ -1684,6 +1771,7 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
             InterlockedExchange(&g_reset, 1);
             break;
         case WHvRunVpExitReasonException: whp_exception(0, &ex); break;
+        case WHvRunVpExitReasonInvalidVpRegisterValue: whp_bad_vp_state(0); break;
         default: die("Unhandled exit reason 0x%X", (unsigned)ex.ExitReason);
         }
     }
