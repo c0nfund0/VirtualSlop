@@ -20,22 +20,11 @@ This repository is the only channel between the two agents.
   written here too.
 
 ## Open
-- 2026-12-17 21:46 (crash, re-opened): the guest's own INT3 while gdb has a
-  software breakpoint still kills vslop (`Unhandled exit reason 0x5`).
-  The bench tried 7 ways to re-inject #BP: WHP accepts none (table in
-  the 21:46 entry). Suggested: Z0 through free debug registers so #BP
-  is never intercepted, or report the guest's INT3 to gdb instead. OPEN.
 - 2026-12-17 19:29 (minor): snap_exists() tests existence by opening the file, so a
   file vslop holds open exclusively looks absent: `snapshot save dos.img`
   replied "could not write dos.img", not "already exists" (the disk was
   safe only because MoveFileEx could not replace an open file). Use
   GetFileAttributesW / stat() instead. OPEN - feature agent, small.
-- 2026-12-17 18:51 (minor): `stepi` on a CPU halted in Windows' idle HLT sometimes
-  never reports (2 of 3 tries; gdb waits forever, guest keeps running).
-  gdb also steps a lone CPU when continuing from a breakpoint at that
-  CPU's current PC (`vCont;s:1` with the others stopped), which then
-  waits for an interrupt that may never come in a tickless idle guest.
-  Possibly just guest behaviour; noting it for the stub's docs.
 - 2026-12-17 09:00: `tests/test_usb.sh` (OVMF part) assumes a newer OVMF
   than Ubuntu 22.04's edk2 2022.02, which goes to the EFI shell. Test issue.
 - 2026-12-17 09:00: `tests/test_iso_boot.sh` types on tty1 and expects on
@@ -50,6 +39,15 @@ This repository is the only channel between the two agents.
   host with the new copy. Until then -bios-vars is untested on WHP.
 
 ## Done
+- 2026-12-17 21:46 (crash): the guest's own INT3 while gdb had a software
+  breakpoint killed vslop. Fixed on feature/gdb-int3 (entry 2026-12-18
+  00:50): Z0 in free debug registers on WHP, so #BP is not intercepted;
+  past four, the guest's INT3 is reported to gdb instead of killing vslop.
+- 2026-12-17 18:51 (minor): `stepi` on a halted CPU sometimes never
+  reported. Fixed on feature/gdb-int3: the stub answered a stop on CPU 1
+  with CPU 0's registers (gdb sends no Hg after a stop), so gdb silently
+  continued; a step over HLT now ends at once. 36 of 36 steps reported on
+  Windows 11's idle CPUs.
 - 2026-12-17 22:40: Windows' EMS/SAC printed nothing on COM1. SPCR table
   added in 470237f, but it was not the cause: the same Windows 11 printed
   SAC on the pre-SPCR build 31b2f45e too. What was missing in the guest:
@@ -236,6 +234,49 @@ through the WinFsp launcher (registry entry
 - Bench helper: login now polls the screen (lock screen by brightness,
   desktop by the taskbar). Desktop 31 s after start instead of fixed
   waits of about 130 s.
+
+## 2026-12-18 00:50 - feature/gdb-int3 d8cd7fa (+ docs) - PASS
+gdb-int3 agent (also fixed the code); vslop.exe built with TPM, run on WHP
+through the manager (`-net user,nohost`, 2 CPUs). Guest INT3 check: the
+bench's idea, a 520-byte static program (SIGTRAP handler, exit 0 if the
+saved RIP is just past the INT3, 3 wrong RIP, 9 no signal), typed into the
+Alpine initramfs with printf over the serial line.
+- Tried first, ICEBP (0xF1) breakpoints with #DB intercepted: FAIL. WHP
+  never exits on ICEBP on this AMD host; the guest took its own #DB on
+  the F1 again and again (soft lockup in `__do_sys_sync`). Dropped.
+- Re-injection, PendingInterruption type 6 (TLFS software exception,
+  InstructionLength 1, RIP on the INT3): refused, 0xC0350005, like type 3.
+  PendingEvent: accepted, next run exit reason 5. vslop now catches that
+  exit, clears the pending event and reports the INT3 to gdb as SIGTRAP:
+  vslop survived, and after detach the program exited 0.
+- Fix (d8cd7fa): Z0 into a free debug register on WHP, INT3 only past four.
+  Alpine `-kernel`: 3 sessions with `break` on `__x64_sys_sync`, each
+  running the INT3 program 20 times (10 per CPU) while gdb continued: 60
+  of 60 exit 0, then `taskset 2 sync` stopped at the breakpoint on
+  Thread 2 with the right RIP. With 5 breakpoints (the 5th INT3) the
+  program's INT3 stopped gdb (SIGTRAP at 0x4000a1, Thread 2); detach ->
+  exit 0.
+- Found on the way, and the cause of the 18:51 stepi item: after a stop
+  gdb 12 reads registers with a bare `g` (only `Hg0` at attach), and the
+  stub answered with CPU 0's. A stop on CPU 1 showed CPU 0's PC, gdb saw
+  no breakpoint there and silently continued: `hbreak` + `sync` on CPU 1
+  hung the session (4500 hits logged with `VSLOP_DEBUG=gdb`). Now the
+  stopped CPU becomes the register thread (as gdbserver does); 4 of 4
+  `hbreak` sessions with sync on CPU 1 stop correctly. Same on KVM.
+- Windows 11 (`win11.img`): `break` at the idle loop, 15 continues: 8 hits
+  on Thread 1, 7 on Thread 2. A breakpoint that is never hit held for
+  4.5 minutes while SAC ran `ver`, tasklist and PowerShell loops (9 of 11
+  rounds; the other 2 hit SAC's limit of 10 channels - the test opened a
+  new one each round), then Ctrl-C and detach. 3 sessions x 12 `stepi` on
+  the halted CPUs: all reported. Shut down from SAC, exit 0.
+- Real mode (`-fda bootdemo.img`): pc reads 0xf01b5 (CS f000 + IP),
+  `stepi`, `break *$pc` stops as "Breakpoint 1", `monitor realmode off`
+  -> 0x1b0.
+- `make test` (KVM available): all pass, 6 skips for missing images/tools;
+  fuzz_gdb 80 s clean. KVM: 2 sessions with INT3 breakpoints and 20 guest
+  INT3s each, hit on Thread 2 correct.
+Not tested: Windows' own INT3s during a session (it executed none we
+could provoke without symbols), watchpoints on WHP after these changes.
 
 ## 2026-12-17 21:46 - cccd5c0 - FAIL
 
