@@ -826,7 +826,7 @@ static const KbdType KBD_FI[] = {
 /* The key for a character in the -kbd layout. 1 = it can be typed. */
 static int kbd_type_find(uint32_t ch, uint8_t *sc, uint8_t *how)
 {
-    if (!g_kbd_fi || ch == '\n' || ch == '\t' || ch == ' ' || ch == 8 || (ch >= '0' && ch <= '9') ||
+    if (!g_kbd_fi || ch == '\n' || ch == '\r' || ch == 27 || ch == '\t' || ch == ' ' || ch == 8 || (ch >= '0' && ch <= '9') ||
         (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
         if (ch >= 0x80) return 0;
         uint16_t k = key_from_char((uint8_t)ch);

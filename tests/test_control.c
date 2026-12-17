@@ -280,6 +280,10 @@ static void test_keys(void)
     r = cmd("keys \xc3\xa4");
     CHECK(starts(r, "OK"), "fi: a-umlaut types");
     kq_take(k, 256);
+    r = cmd("keys a\\r\\e\\t");     /* Enter, Esc, Tab: the same keys on every layout */
+    n = kq_take(k, 256);
+    CHECK(starts(r, "OK typed 4") && n == 8 && k[2].b == 0x1C && k[4].b == 0x01 && k[6].b == 0x0F,
+          "fi: \\r \\e \\t type Enter, Esc, Tab: %s (%u bytes)", r, n);
     g_kbd_fi = 0;
     r = cmd("keys \xc3\xa4");
     CHECK(starts(r, "ERR keys: no key types byte 0xC3") && kq_r == kq_w, "us: a-umlaut has no key: %s", r);
