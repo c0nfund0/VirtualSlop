@@ -6,6 +6,7 @@ client, bytes unchanged) with a scripted guest, runs the real command line
 in a subprocess and checks its exit status and output. No hypervisor.
 """
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -277,6 +278,54 @@ line.t.join(5)
 lines = [l for l in out.splitlines() if l.strip()]
 check(rc == 0 and lines == ["hello-42"] and getattr(line, "first_ok", False),
       "sac-login + run: (lost first characters, echo, title and prompt removed)", repr(out))
+
+# 8d. A hostile guest: it echoes the SAC password (split over two sends)
+# and its command output carries terminal escapes (RIS, an OSC 52 clipboard
+# write, an 8-bit CSI, BEL). The password must not reach --log, stdout or
+# stderr; nothing printed may hold a control character.
+def sac_hostile(c, f):
+    if not f.recv_until(c, b"\x1b\t0\r"): return
+    c.sendall(b"\r\nSAC>")
+    if not f.recv_until(c, b"cmd\r"): return
+    c.sendall(b"\r\nChannel: Cmd0003\r\nSAC>")
+    if not f.recv_until(c, b"ch -sn Cmd0003\r"): return
+    c.sendall(b"Use any other key to view this channel.")
+    f.got = b""
+    if not f.recv_until(c, b"\r"): return
+    c.sendall(b"Username: ")
+    if not f.recv_until(c, b"Admin\r"): return
+    c.sendall(b"Domain  : ")
+    f.got = b""
+    if not f.recv_until(c, b"\r"): return
+    c.sendall(b"Password: ")
+    if not f.recv_until(c, b"hunter22\r"): return
+    c.sendall(b"hun")                                   # the echo, in two pieces
+    time.sleep(0.3)
+    c.sendall(b"ter22\r\nC:\\Windows\\System32>")
+    f.got = b""
+    if not f.recv_until(c, b"\r"): return
+    c.sendall(b"\r\nC:\\Windows\\System32>")
+    f.got = b""
+    if not f.recv_until(c, b"\r"): return
+    c.sendall(f.got[:-1] + b"\r\nA\x1bcB\x1b]52;c;ZXZpbA==\x07C\x9b2JD\x07E hunter22\r\nC:\\Windows\\System32>")
+    time.sleep(0.5)
+line = FakeLine(sac_hostile)
+log = os.path.join(ROOT, "build", "serial-wait-hostile.log")
+if os.path.exists(log):
+    os.remove(log)
+rc, out = run([TOOL, "127.0.0.1:%d" % line.port, "sac-login:Admin:env", "run:dir", "--log", log],
+              env={"VSLOP_SAC_PASSWORD": "hunter22"})
+line.t.join(5)
+with open(log, "rb") as lf:
+    raw = lf.read()
+check(rc == 0, "hostile SAC: login and run still work", repr(out))
+check(b"hunter22" not in raw and b"****" in raw, "the echoed password is not in --log", repr(raw[-300:]))
+check("hunter22" not in out, "the echoed password is not printed", repr(out))
+check(re.search(r"A.*B.*C.*D.*E \*\*\*\*", out) is not None, "the command's text is kept", repr(out))
+check(not any(ord(ch) < 32 and ch not in "\n\t" or 0x7f <= ord(ch) <= 0x9f for ch in out),
+      "no control characters reach the terminal", repr(out))
+rc, out = run([TOOL, "127.0.0.1:1", "sac-login:Admin:pw123"])
+check("command line" in out, "a password on the command line is warned about", repr(out))
 
 # 9. Usage and connection errors -> 2.
 s = socket.socket()

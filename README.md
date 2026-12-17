@@ -452,8 +452,12 @@ presets `windows-kernel`, `windows-ready` (services up; logon screen a few
 seconds later), `windows-shutdown` and `windows-restart` (through SAC),
 `grub-skip`, `linux-login`, `linux-shell`. Commands in a Windows guest,
 with their output as text and no screenshots or sleeps: `sac-login:USER:PASSWORD`
-(an elevated cmd.exe in a SAC channel; `env` reads `$VSLOP_SAC_PASSWORD`),
-then `run:COMMAND` for each command; each returns when cmd's prompt is back:
+(an elevated cmd.exe in a SAC channel; `env` reads `$VSLOP_SAC_PASSWORD` -
+use it: a password on the command line shows in every user's process list),
+then `run:COMMAND` for each command; each returns when cmd's prompt is back.
+The password never reaches `--log`, stdout or stderr (an echo of it shows
+as `****`), and what is printed of the guest's output has its control
+characters removed, so a guest cannot drive your terminal through it:
 
     VSLOP_SAC_PASSWORD=... python3 tools/vslop_mgrctl.py env env serial w11 \
         sac-login:Admin:env 'run:sc query VirtioFsSvc' 'run:powershell -NoProfile -Command "Get-Tpm"'

@@ -202,11 +202,19 @@ static int cfg_is_abs(const char *p)
     }
     return 0;
 }
-/* path (n bytes) made relative to the config's folder unless absolute */
+/* path (n bytes) made relative to the config's folder unless absolute. A
+ * result that would start with '-' gets "./" in front: main() would read it
+ * as the next option otherwise (-guest-tools takes its FILE only when the
+ * next word is not an option). */
 static char *cfg_resolve(const CfgArgs *a, const char *path, size_t n)
 {
     char tmp[CFG_MAX_LINE + 1];
     memcpy(tmp, path, n); tmp[n] = 0;
+    if (!a->dirlen && tmp[0] == '-') {
+        char *d = (char *)malloc(n + 3);
+        if (d) { memcpy(d, "./", 2); memcpy(d + 2, tmp, n + 1); }
+        return d;
+    }
     if (cfg_is_abs(tmp) || !a->dirlen) return cfg_strdup(tmp, n);
     char *d = (char *)malloc(a->dirlen + n + 1);
     if (!d) return NULL;
