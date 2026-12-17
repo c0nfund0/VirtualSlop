@@ -208,7 +208,7 @@ loader and a disk controller. Needs only what Stage 2 already has, made real.
 
 ## Stage 4 - modern guests
 - UEFI via OVMF image; ACPI tables; PCI bus with config space
-- virtio-blk, virtio-net (or e1000), a framebuffer GPU (bochs/std-VGA or virtio-gpu)
+- virtio-blk, virtio-net (or e1000), a framebuffer GPU (bochs/std-VGA or virtio-gpu) - std-VGA done; virtio-gpu in Stage D
 - Build OVMF with `SECURE_BOOT_ENABLE=TRUE` and ship its default Microsoft-signed
   KEK/db varstore template, so Secure-Boot-capable firmware is there from the
   start rather than retrofitted later for Stage 4b.
@@ -372,6 +372,49 @@ window to click on at all.
 The original design note ended "not attempted here: an actual
 implementation"; see the status at the top of this section for what has
 been written since and how far it is tested.
+
+## Stage D - display speed and virtio-gpu (owner, 2026-12-17)
+
+Why: a Linux desktop guest feels sluggish. Measured on WHP (Ubuntu 24.04
+live, 1280x800, 2026-12-17), from a pointer move sent through the control
+port to the pointer drawn in the guest's framebuffer: median 27-30 ms,
+min 7, max 48-91 ms. Most of that is the guest drawing in software. On top
+of it, the window showed the framebuffer only 21.5 times a second (gaps up
+to 77 ms): SetTimer(33 ms) rounds up to Windows' 15.6 ms tick.
+
+1. **Done (2286847): VSLOP_DEBUG=frame and 60 Hz repaints.** The repaints
+   come from the 1 ms timer thread; measured 55.9/s, longest gap 18.7 ms,
+   1.1 ms to draw one 1280x800 frame. Windows window only; the SDL window
+   still uses its own pace.
+2. **Redraw on change (dirty pages), small.** WHP
+   (`WHvQueryGpaRangeDirtyBitmap`, with `WHvMapGpaRangeFlagTrackDirtyPages`)
+   and KVM (`KVM_GET_DIRTY_LOG`) tell which framebuffer pages the guest
+   wrote. Poll every 1-2 ms; redraw at once, and only the changed lines,
+   when something changed; nothing when not (an idle screen then costs
+   nearly no CPU). Also follow the host monitor's refresh rate instead of
+   a fixed 60 Hz (120/144 Hz monitors). Expected: the window adds ~2 ms
+   instead of up to 17.
+3. **virtio-gpu 2D, medium.** On `src/dev_virtio.h` (the transport
+   virtio-fs already uses). The guest says which rectangle changed
+   (RESOURCE_FLUSH), so no polling at all; a **hardware cursor** (the
+   pointer is a separate image vslop draws at the host mouse position, so
+   it moves without waiting for the guest - the largest felt improvement);
+   the guest's resolution follows the window size (VirtualBox-style
+   resize). Drivers: Linux built in (`virtio_gpu`); Windows `viogpudo` in
+   virtio-win (2D only), the package the shared folders already use. OVMF
+   has a virtio-gpu driver too (GOP). Keep std-VGA as the default until
+   this has run on WHP with both guests.
+4. **3D for Linux guests, large, separate decision.** virtio-gpu's 3D
+   modes run the guest's OpenGL (virgl) or Vulkan (Venus) on the host GPU
+   through the virglrenderer library. First a feasibility check:
+   virglrenderer is built mainly for Linux hosts, its Windows support is
+   immature and QEMU's is experimental; licence (MIT) is compatible.
+   Not before 3 works.
+5. **3D for Windows guests: watch only.** No mature open Windows 3D driver
+   for virtio-gpu exists; Hyper-V's GPU partitioning (GPU-P) is not
+   offered through WHP; VMware's SVGA 3D drivers are VMware's own. Windows
+   guests stay at 2D with their built-in software 3D. Re-check now and
+   then; do not plan work on it.
 
 ## Stage N - nested virtualization (owner's requirement, 2026-12-15)
 **Status (2026-12-17): works on Windows + WHP with an AMD processor and a
