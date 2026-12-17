@@ -105,7 +105,9 @@ site is public either way.
 The CMOS clock reports the host's local time, which is what DOS and Windows
 guests expect. Linux assumes UTC, so a directly booted Linux guest's clock is
 off by the host's UTC offset (2 hours in the first test). Options: leave it;
-make `-kernel` imply a UTC clock; add an explicit switch. Not decided.
+make `-kernel` imply a UTC clock; add an explicit switch. Decided (owner,
+2026-12-18): an explicit switch, `-rtc utc|local`, local by default; the VM
+manager's Linux preset writes `rtc = utc`.
 
 ## 10. Roadmap order: Linux before SeaBIOS
 "Stage L" (direct Linux boot) was done ahead of Stage 2's ATA and all of

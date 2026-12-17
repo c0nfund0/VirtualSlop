@@ -99,6 +99,18 @@ static void vm_cfg_tests(void)
         CHECK(mgr_vm_write(&a, out, sizeof out, err, sizeof err) && parse_text(out, &b, err, sizeof err) && !memcmp(&a, &b, sizeof a), "preset %d", os);
     }
 
+    /* the hardware clock: UTC for Linux, local time (no line) otherwise; a
+     * change of preset takes it away again */
+    memset(&a, 0, sizeof a);
+    mgr_preset(&a, MGR_OS_LINUX, NULL);
+    CHECK(mgr_vm_write(&a, out, sizeof out, err, sizeof err) && strstr(out, "rtc = utc\n"), "Linux preset: rtc = utc");
+    mgr_preset(&a, MGR_OS_WIN11, NULL);
+    CHECK(mgr_vm_write(&a, out, sizeof out, err, sizeof err) && !strstr(out, "rtc") && !a.nother, "Windows preset: no rtc line");
+    mgr_preset(&a, MGR_OS_LINUX, NULL);
+    mgr_preset(&a, MGR_OS_LINUX, NULL);
+    CHECK(a.nother == 1, "rtc set once, not twice (%d)", a.nother);
+    CHECK(parse_text("rtc = utc\n", &b, err, sizeof err) && b.nother == 1 && !strcmp(b.other[0].key, "rtc"), "rtc kept from vm.cfg: %s", err);
+
     /* switches off, net none, control forms */
     CHECK(parse_text("usb = off\nnested = no\nnet = none\ncontrol = 6000\n", &b, err, sizeof err) &&
           !b.usb && !b.nested && !b.net[0] && b.control_port == 6000 && !b.control_token[0], "switch forms: %s", err);

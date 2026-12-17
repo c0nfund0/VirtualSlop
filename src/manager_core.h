@@ -306,11 +306,33 @@ static int mgr_os_index(const char *id)
     for (int i = 0; i < 3; i++) if (!strcmp(id, mgr_os_ids[i])) return i;
     return MGR_OS_OTHER;
 }
+/* Set or remove (val NULL) an option the struct has no field for, such as
+ * "rtc": the options vslop gains are kept in other[], so presets can set
+ * them without a field or a control of their own. 1 = done. */
+static int mgr_other_set(MgrVm *vm, const char *key, const char *val)
+{
+    int i;
+    for (i = 0; i < vm->nother && strcmp(vm->other[i].key, key); i++) {}
+    if (!val) {
+        if (i < vm->nother) { memmove(&vm->other[i], &vm->other[i + 1], (size_t)(vm->nother - i - 1) * sizeof vm->other[0]); vm->nother--; }
+        return 1;
+    }
+    if (i == vm->nother) {
+        if (vm->nother >= MGR_OTHER) return 0;
+        vm->nother++;
+    }
+    snprintf(vm->other[i].key, sizeof vm->other[i].key, "%s", key);
+    snprintf(vm->other[i].val, sizeof vm->other[i].val, "%s", val);
+    vm->other[i].has_val = 1;
+    return 1;
+}
+
 static void mgr_preset(MgrVm *vm, int os, const char *ovmf)
 {
     snprintf(vm->os, sizeof vm->os, "%s", mgr_os_ids[os]);
     vm->bios[0] = vm->tpm[0] = vm->net[0] = 0;
     vm->usb = vm->nested = 0;
+    mgr_other_set(vm, "rtc", NULL);               /* local time: Windows' and DOS's default */
     if (os == MGR_OS_WIN11) {
         vm->ram_mb = 8192; vm->cpus = 2; vm->usb = 1;
         snprintf(vm->net, sizeof vm->net, "user");
@@ -320,6 +342,7 @@ static void mgr_preset(MgrVm *vm, int os, const char *ovmf)
         vm->ram_mb = 4096; vm->cpus = 2; vm->usb = 1;
         snprintf(vm->net, sizeof vm->net, "user");
         snprintf(vm->bios, sizeof vm->bios, "%s", ovmf ? ovmf : "");
+        mgr_other_set(vm, "rtc", "utc");          /* Linux keeps the hardware clock in UTC */
     } else {
         vm->ram_mb = 512; vm->cpus = 1;
     }

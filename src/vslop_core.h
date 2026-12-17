@@ -98,12 +98,17 @@ MAYBE_UNUSED static int xt_on(void) { return debug_on("net", &xt_seen, &xt_dbg);
 
 /* ------------------------------------------------------ platform contract */
 typedef struct { int year, month, day, dow, hour, min, sec; } HostTime;  /* dow: 0 = Sunday */
+/* -rtc utc: the CMOS clock shows UTC instead of the host's local time.
+ * Windows expects local time there (the default); Linux distributions
+ * normally expect UTC, and run hours off with local time. Read by each
+ * platform's host_time(); set once from the command line. */
+MAYBE_UNUSED static int g_rtc_utc;
 struct Regs;
 struct CpuState;
 static void     die(const char *fmt, ...);
 static void     kick(void);                      /* wake the vCPU loop from another thread */
 static uint64_t host_ns(void);                   /* monotonic nanoseconds */
-static void     host_time(HostTime *t);          /* local wall-clock time */
+static void     host_time(HostTime *t);          /* wall-clock time: local, or UTC when g_rtc_utc */
 static void     host_sleep_ms(uint32_t ms);
 static int      host_open(HostFile *f, const char *path, int rw, int *ro);  /* 1 = ok */
 static uint64_t host_size(HostFile f);

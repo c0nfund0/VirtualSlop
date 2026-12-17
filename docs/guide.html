@@ -119,6 +119,8 @@
     <pre><code>Copy-Item "C:\Users\me\VirtualBox VMs\Ubuntu\Ubuntu.vdi" D:\vm\ubuntu-copy.vdi
 VBoxManage internalcommands sethduuid D:\vm\ubuntu-copy.vdi
 .\vslop.exe -bios OVMF.fd -m 4096 -smp 2 -usb -net user -hda D:\vm\ubuntu-copy.vdi</code></pre>
+    <p>For a Linux VM, add <code>-rtc utc</code>, or its clock runs hours off (see <a href="#linux">Linux from an
+      ISO</a>).</p>
     <p><strong>Never run the same VM in VirtualBox and in vslop at the same time.</strong> Tried: an Ubuntu 22.04
       VM with three snapshots and a linked clone (2026-12-17); it now runs in vslop every day.</p>
 
@@ -275,6 +277,7 @@ net    = user</code></pre>
         <tr><th>F11</th><td>Reset the guest</td></tr>
         <tr><th>F12</th><td>Release the mouse (without <code>-usb</code>, clicking the window captures it)</td></tr>
         <tr><th>Ctrl+Shift+V</th><td>Type the host clipboard's text into the guest. Keys are pressed for a US keyboard layout; if the guest is set to Finnish or Swedish, start vslop with <code>-kbd fi</code> so that characters like <code>| \ @ { } ä ö</code> come out right</td></tr>
+        <tr><th>Ctrl+Shift+K</th><td>Switch the layout pasted text is typed in between US and Finnish/Swedish (also in the title bar's menu); the title shows the current one</td></tr>
         <tr><th>Everything else</th><td>Goes to the guest, including Alt+F4 and Shift+F10. Close the window to stop vslop.</td></tr>
       </tbody>
     </table></div>
@@ -294,6 +297,11 @@ net    = user</code></pre>
     <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -smp 2 -usb -net user -cdrom ubuntu-24.04.1-desktop-amd64.iso</code></pre>
     <p>To install it, add a disk: <code>.\vslop.exe -create D:\vm\ubuntu.img 40000</code> (size in MB; the file
       is sparse, so it only uses what is written), then add <code>-hda D:\vm\ubuntu.img</code>.</p>
+    <p><strong>Clock:</strong> add <code>-rtc utc</code> for Linux guests. Without it the guest's hardware clock
+      shows Windows' local time, which Linux reads as UTC, so its clock runs hours off (in Finland: 2 hours
+      ahead). Windows and DOS guests want the default, local time. The manager's Linux preset sets it for you.
+      An existing Linux install can instead be told the clock is local time: <code>sudo timedatectl
+      set-local-rtc 1</code>.</p>
 
     <h2 id="win11">Windows 11</h2>
     <p>Installed with the Windows 11 23H2 ISO, December 2026.</p>

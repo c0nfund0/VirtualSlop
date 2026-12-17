@@ -207,6 +207,7 @@ def run_cases(addr, tok, port):
         ("t1 %s -create disks:a.img 10" % sha[:8], "-create over an existing file"),
         ("t1 %s -screenshot images:shot.ppm" % sha[:8], "-screenshot into read-only folder"),
         ("t1 %s -kbd de" % sha[:8], "-kbd de"),
+        ("t1 %s -rtc gmt" % sha[:8], "-rtc gmt"),
         ("t1 %s -vbox-snapshot x" % sha[:8], "-vbox-snapshot"),
         ("t1 %s -config disks:a.cfg" % sha[:8], "-config"),
         ("t1 %s -share w" % sha[:8], "-share without ="),
@@ -291,14 +292,14 @@ def run_cases(addr, tok, port):
         case(k == "ERR" and "in use" in t, "share %s holding t5's disk refused: %s" % (sh, t))
     k, t, _ = start("t6 latest -m 1 -share w=disks:sh3/..")
     case(k == "ERR", "share sh3/.. (the --disks folder) refused: %s" % t)
-    k, t, _ = start("t6 latest -m 1 -nested -gditext -kbd fi -share w=disks:sh1 -share r=images:isodir,ro")
+    k, t, _ = start("t6 latest -m 1 -nested -gditext -kbd fi -rtc utc -share w=disks:sh1 -share r=images:isodir,ro")
     case(k == "OK", "start t6 with shares: %s" % t)
     time.sleep(0.5)
     k, t, d = c.cmd("log t6 100000")
     d = d.decode() if d else ""
     case(k == "DATA" and '"w=%s"' % os.path.join(B, "disks", "sh1") in d and
-         '"r=%s,ro"' % os.path.join(B, "images", "isodir") in d and '"-nested"' in d and '"fi"' in d,
-         "t6 got the real share paths, -nested and -kbd: %r" % d[-600:])
+         '"r=%s,ro"' % os.path.join(B, "images", "isodir") in d and '"-nested"' in d and '"fi"' in d and '"utc"' in d,
+         "t6 got the real share paths, -nested, -kbd and -rtc: %r" % d[-600:])
     k, t, _ = start("t6 latest -m 1 -hda disks:sh1/../sh3/c.img")
     case(k == "ERR" and "in use" in t, "t5's disk through another path refused: %s" % t)
     for n in ("t5", "t6"):
