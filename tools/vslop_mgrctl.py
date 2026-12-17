@@ -16,6 +16,9 @@ Commands:
   start NAME BUILD [-- ARG...]      BUILD: SHA256, an 8+ digit prefix, or latest
   stop NAME | kill NAME | log NAME [BYTES] | list | builds | files
   rmbuild SHA | rminst NAME | help
+  serial NAME STEP... [OPTION...]   wait on / talk to NAME's serial line
+                                    (-serial tcp:auto): tools/vslop_serial.py
+                                    with mgr:NAME, e.g. serial w11 windows-ready
 ARGs are vslop's, as on a command line here; file names are absolute
 host paths, images:REL, disks:REL, or relative to the instance's folder.
 Example:
@@ -70,6 +73,10 @@ def main(argv):
         addr = os.environ.get("VSLOP_MGR", "10.0.2.2:5599")
     if token == "env":
         token = os.environ.get("VSLOP_MGR_TOKEN", "")
+    if cmd == "serial" and rest:               # runs locally; the manager only gives the port
+        import vslop_serial
+        os.environ["VSLOP_MGR"], os.environ["VSLOP_MGR_TOKEN"] = addr, token
+        return vslop_serial.main(["vslop_serial.py", "mgr:" + rest[0]] + rest[1:])
     try:
         c = Ctl(addr, token, timeout=120)
         if cmd == "upload" and len(rest) == 1:

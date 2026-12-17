@@ -619,6 +619,9 @@ and a mouse click work, re-tested 2026-12-17 13:09: Stage 1 done.
   platform files and by the test stubs); `tests/test_virtiofs.sh` (+ `.c`),
   `tests/test_virtiofs_linux.sh` (real Linux driver, needs /dev/kvm),
   `tests/fuzz/fuzz_virtiofs.c`
+- `tools/vslop_serial.py` - waits on a guest's `-serial tcp:` line instead
+  of sleeping (presets for Windows SAC and Linux; `vslop_mgrctl.py ...
+  serial NAME` for manager instances); `tests/test_serial_wait.sh` (+ `.py`)
 - `tools/vslop_ctl.py` - the control port's client (Python 3, standard
   library only); `screen FILE.png` saves the display; `gdb-proxy PORT` /
   `gdb-stdio` connect stock gdb to the GDB stub

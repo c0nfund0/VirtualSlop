@@ -409,6 +409,35 @@ adding `-control auto`; `start NAME BUILD -- ARGS` starts a stored build
 NAME`, `builds`, `rmbuild`, `files` (what is in the image folders),
 `rminst NAME`. Every command and its result go to `DIR\audit.log`.
 
+Waiting for a test guest to boot: watch its serial line instead of
+sleeping. Start it with `-serial tcp:auto`, then
+`vslop_mgrctl.py env env serial NAME STEP...` (or `tools/vslop_serial.py
+mgr:NAME STEP...`, or `HOST:PORT` for any `-serial tcp:`) returns as soon as
+the text appears, fails at once on a panic or bug check, and keeps a log:
+
+    python3 tools/vslop_mgrctl.py env env serial w11 windows-ready --log boot.log
+    python3 tools/vslop_mgrctl.py env env serial lnx linux-login 'send:root\r' linux-shell
+    python3 tools/vslop_mgrctl.py env env serial w11 --fresh windows-shutdown
+
+Steps: `expect:REGEX`, `send:TEXT`, `sleep:S`, `eof` (vslop exited), and
+presets `windows-kernel`, `windows-ready` (services up; logon screen a few
+seconds later), `windows-shutdown` (through SAC), `linux-login`,
+`linux-shell`. A Linux guest needs `console=ttyS0` (or a getty on ttyS0);
+a Windows guest needs Emergency Management Services (SAC), once, as
+administrator, then a restart:
+
+    bcdedit /emssettings EMSPORT:1 EMSBAUDRATE:115200
+    bcdedit /ems {current} on
+    bcdedit /bootems {current} on
+    bcdedit /set {bootmgr} bootems yes
+    Add-WindowsCapability -Online -Name Windows.Desktop.EMS-SAC.Tools~~~~0.0.1.0
+
+Measured on WHP (2026-12-17, Windows 11 23H2): SAC up 3.3 s and services
+12 s after start, logon screen by 18 s; `windows-shutdown` powers off
+cleanly (vslop exits 0) in about 50 s. The line takes one client at a
+time and hands a new one the newest 64 KB first; use one call for a whole
+sequence, or `--fresh` to ignore output from before connecting.
+
 What the manager enforces, and why: a guest that can reach the manager can
 run vslop builds on the host - that is its purpose - so only the stable
 development instance may reach the host at all. Every test instance runs

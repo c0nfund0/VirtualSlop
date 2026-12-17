@@ -129,6 +129,7 @@ test: all
 	./tests/test_xhci.sh
 	./tests/test_nohost.sh
 	./tests/test_mgr.sh
+	./tests/test_serial_wait.sh
 	./tests/test_net_thread.sh
 	./tests/test_nat_persist.sh
 	./tests/test_virtiofs.sh

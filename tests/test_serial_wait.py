@@ -1,0 +1,304 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""tools/vslop_serial.py against fake serial lines and a fake manager.
+
+Each case starts a TCP server that behaves like vslop's -serial tcp: (one
+client, bytes unchanged) with a scripted guest, runs the real command line
+in a subprocess and checks its exit status and output. No hypervisor.
+"""
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TOOL = os.path.join(ROOT, "tools", "vslop_serial.py")
+MGRCTL = os.path.join(ROOT, "tools", "vslop_mgrctl.py")
+checks = failed = 0
+
+
+def check(cond, what, extra=""):
+    global checks, failed
+    checks += 1
+    if not cond:
+        failed += 1
+        print("FAIL: %s %s" % (what, extra))
+
+
+class FakeLine:
+    """script(conn, got): talks to the one client; got collects its bytes."""
+
+    def __init__(self, script):
+        self.ls = socket.socket()
+        self.ls.bind(("127.0.0.1", 0))
+        self.ls.listen(1)
+        self.port = self.ls.getsockname()[1]
+        self.got = b""
+        self.t = threading.Thread(target=self._run, args=(script,), daemon=True)
+        self.t.start()
+
+    def _run(self, script):
+        c, _ = self.ls.accept()
+        try:
+            script(c, self)
+        except OSError:
+            pass
+        finally:
+            c.close()
+            self.ls.close()
+
+    def recv_until(self, c, needle, secs=5):
+        c.settimeout(secs)
+        while needle not in self.got:
+            d = c.recv(100)
+            if not d:
+                return False
+            self.got += d
+        return True
+
+
+def run(args, env=None, timeout=30):
+    e = dict(os.environ)
+    e.update(env or {})
+    p = subprocess.run([sys.executable, "-I"] + args, capture_output=True, text=True, timeout=timeout, env=e)
+    return p.returncode, p.stdout + p.stderr
+
+
+def tool(port, *steps):
+    return run([TOOL, "127.0.0.1:%d" % port] + list(steps))
+
+
+# 1. SAC-style output: cursor moves, NULs, CRs inside and around the text.
+def sac(c, f):
+    time.sleep(0.2)
+    c.sendall(b"\x1b[2J\x1b[01;01H<?xml version=\"1.0\"?>\r\n<machine-info>\x00</machine-info>\r\n")
+    time.sleep(0.2)
+    c.sendall(b"\x1b[=3h\x1b[05;01HComputer is booting, SAC started\x1b[0m and initialized.\r\n")
+    time.sleep(0.3)
+    c.sendall(b"\x1b[40;1HEVENT: The CMD command is now \x1b[1mavailable.\r\nSAC>")
+    time.sleep(1)
+
+
+f = FakeLine(sac)
+rc, out = tool(f.port, "windows-kernel", "windows-ready", "--timeout", "5")
+check(rc == 0, "SAC presets through escape sequences", out)
+check("matched 'SAC started and initialized'" in out, "progress line names the match", out)
+
+# 2. Timeout: rc 1, the last output shown, and it took about the timeout.
+def quiet(c, f):
+    c.sendall(b"booting...\r\nstill booting\r\n")
+    time.sleep(4)
+
+
+f = FakeLine(quiet)
+t0 = time.time()
+rc, out = tool(f.port, "expect:never-printed", "--timeout", "1.5")
+dt = time.time() - t0
+check(rc == 1 and "timed out" in out, "timeout -> 1", out)
+check("still booting" in out, "timeout shows the last output", out)
+check(1.4 <= dt < 3.5, "timeout length", "%.1fs" % dt)
+
+# 3. The line closes before the match (vslop exited): rc 1 at once.
+def closes(c, f):
+    c.sendall(b"partial output\r\n")
+    time.sleep(0.3)
+
+
+f = FakeLine(closes)
+t0 = time.time()
+rc, out = tool(f.port, "linux-login", "--timeout", "20")
+check(rc == 1 and "line closed" in out, "early close -> 1", out)
+check(time.time() - t0 < 5, "early close does not wait for the timeout")
+
+# 4. --failon: the default catches a panic and an oops, not a user program's
+# general protection fault; a given pattern replaces it; "" turns it off.
+def panic(c, f):
+    c.sendall(b"traps: app[42] general protection fault ip:401000 sp:7ffd error:0\r\n")
+    time.sleep(0.2)
+    c.sendall(b"Kernel panic - not syncing: VFS: Unable to mount root fs\r\n")
+    time.sleep(1)
+
+
+f = FakeLine(panic)
+rc, out = tool(f.port, "linux-login", "--timeout", "5")
+check(rc == 1 and "--failon matched: 'Kernel panic'" in out, "default failon: panic", out)
+
+def oops(c, f):
+    c.sendall(b"Oops: general protection fault, probably for non-canonical address 0xdead: 0000 [#1] SMP\r\n")
+    time.sleep(1)
+
+
+f = FakeLine(oops)
+rc, out = tool(f.port, "linux-login", "--timeout", "5")
+check(rc == 1 and "failon" in out, "default failon: oops", out)
+
+def userfault(c, f):
+    c.sendall(b"traps: app[42] general protection fault ip:401000\r\nlocalhost login: ")
+    time.sleep(1)
+
+
+f = FakeLine(userfault)
+rc, out = tool(f.port, "linux-login", "--timeout", "5")
+check(rc == 0, "a user program's GP fault is not a failure", out)
+
+def bsod(c, f):
+    c.sendall(b'<?xml version="1.0"?>\r\n<BP>\r\n<INSTANCE CLASSNAME="BLUESCREEN">\r\n')
+    time.sleep(1)
+
+
+f = FakeLine(bsod)
+rc, out = tool(f.port, "windows-ready", "--timeout", "5")
+check(rc == 1 and "BLUESCREEN" in out, "default failon: Windows bug check", out)
+
+f = FakeLine(panic)
+rc, out = tool(f.port, "expect:Unable to mount", "--failon", "", "--timeout", "5")
+check(rc == 0, "--failon '' turns it off", out)
+
+# 5. windows-shutdown: Enter, SAC>, "shutdown", then the line closes.
+def sac_prompt(c, f):
+    if f.recv_until(c, b"\r"):
+        c.sendall(b"\r\nSAC>")
+    if f.recv_until(c, b"shutdown\r"):
+        c.sendall(b"\r\nSAC>")
+        time.sleep(0.3)
+
+
+f = FakeLine(sac_prompt)
+rc, out = tool(f.port, "windows-shutdown", "--timeout", "5")
+f.t.join(5)
+check(rc == 0 and "line closed" in out, "windows-shutdown", out)
+check(f.got == b"\rshutdown\r", "windows-shutdown sent", repr(f.got))
+
+# A shutdown that never powers off times out.
+def sac_stuck(c, f):
+    if f.recv_until(c, b"\r"):
+        c.sendall(b"\r\nSAC>")
+    time.sleep(4)
+
+
+f = FakeLine(sac_stuck)
+rc, out = tool(f.port, "windows-shutdown", "--timeout", "1.5")
+check(rc == 1 and "the line to close" in out, "shutdown without power-off -> 1", out)
+
+# 6. Each expect searches only after the previous match.
+def order(c, f):
+    c.sendall(b"one two\r\n")
+    time.sleep(1.5)
+
+
+f = FakeLine(order)
+rc, out = tool(f.port, "expect:two", "expect:one", "--timeout", "1")
+check(rc == 1, "expects consume the output in order", out)
+
+# 7. --fresh drops the backlog vslop hands a new client (sent at once),
+# not what comes later.
+def backlog(c, f):
+    c.sendall(b"old-boot login: \r\n")
+    time.sleep(1)
+    c.sendall(b"new-boot login: ")
+    time.sleep(1)
+
+
+f = FakeLine(backlog)
+rc, out = tool(f.port, "expect:old-boot", "--timeout", "2")
+check(rc == 0, "backlog is seen without --fresh", out)
+f = FakeLine(backlog)
+rc, out = tool(f.port, "expect:old-boot", "--fresh", "--timeout", "2")
+check(rc == 1, "--fresh drops the backlog", out)
+f = FakeLine(backlog)
+rc, out = tool(f.port, "expect:new-boot", "--fresh", "--timeout", "3")
+check(rc == 0, "--fresh keeps later output", out)
+
+# 8. send: escapes, sleep:, --log keeps raw bytes.
+def echo(c, f):
+    f.recv_until(c, b"\x01\n")
+    c.sendall(b"\x1b[1mgot it\x1b[0m\r\n")
+    time.sleep(0.5)
+
+
+log = os.path.join(ROOT, "build", "serial-wait-test.log")
+if os.path.exists(log):
+    os.remove(log)
+f = FakeLine(echo)
+rc, out = tool(f.port, "sleep:0.1", r"send:a\\b\tc\x01\n", "expect:got it", "--log", log, "--timeout", "5")
+check(rc == 0 and f.got == b"a\\b\tc\x01\n", "send escapes", repr(f.got) + out)
+check(open(log, "rb").read() == b"\x1b[1mgot it\x1b[0m\r\n", "--log is raw")
+
+# 9. Usage and connection errors -> 2.
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+free = s.getsockname()[1]
+s.close()
+rc, out = tool(free, "linux-login")
+check(rc == 2, "connection refused -> 2", out)
+rc, out = tool(free, "bogus-step")
+check(rc == 2 and "unknown step" in out, "unknown step -> 2", out)
+rc, out = tool(free, "expect:(")
+check(rc == 2, "bad regex -> 2", out)
+rc, out = run([TOOL, "nohostport", "linux-login"])
+check(rc == 2, "bad address -> 2", out)
+
+# 10. mgr:NAME through a fake manager (token, then "list" as DATA), and
+# vslop_mgrctl.py's "serial" command.
+def fake_mgr(rows, token="t0k"):
+    ls = socket.socket()
+    ls.bind(("127.0.0.1", 0))
+    ls.listen(4)
+
+    def serve():
+        while True:
+            try:
+                c, _ = ls.accept()
+            except OSError:
+                return
+            fh = c.makefile("rb")
+            if fh.readline().strip().decode() != token:
+                c.sendall(b"ERR token\n")
+                c.close()
+                continue
+            c.sendall(b"OK vslop_mgr\n")
+            for ln in fh:
+                w = ln.strip().decode()
+                if w == "list":
+                    b = rows.encode()
+                    c.sendall(b"DATA %d list\n" % len(b) + b)
+                else:
+                    c.sendall(b"OK bye\n")
+                    break
+            c.close()
+    threading.Thread(target=serve, daemon=True).start()
+    return ls
+
+
+def ready(c, f):
+    c.sendall(b"EVENT: The CMD command is now available.\r\n")
+    time.sleep(1)
+
+
+f = FakeLine(ready)
+rows = ("w11 build 0123456789ab pid 7 running up 30s control 127.0.0.1:5000 token aa serial 127.0.0.1:%d\n"
+        "off build 0123456789ab pid 8 exited_0 up 9s control - token - serial 127.0.0.1:%d\n"
+        "noser build 0123456789ab pid 9 running up 9s control 127.0.0.1:5001 token bb serial -\n") % (f.port, f.port)
+m = fake_mgr(rows)
+env = {"VSLOP_MGR": "127.0.0.1:%d" % m.getsockname()[1], "VSLOP_MGR_TOKEN": "t0k"}
+rc, out = run([TOOL, "mgr:w11", "windows-ready", "--timeout", "5"], env)
+check(rc == 0, "mgr:NAME finds the port", out)
+rc, out = run([TOOL, "mgr:off", "windows-ready"], env)
+check(rc == 2 and "not running" in out, "mgr: exited instance -> 2", out)
+rc, out = run([TOOL, "mgr:noser", "windows-ready"], env)
+check(rc == 2 and "no serial line" in out, "mgr: no -serial -> 2", out)
+rc, out = run([TOOL, "mgr:nope", "windows-ready"], env)
+check(rc == 2 and "no instance" in out, "mgr: unknown -> 2", out)
+rc, out = run([TOOL, "mgr:w11", "windows-ready"], dict(env, VSLOP_MGR_TOKEN="wrong"))
+check(rc == 2, "mgr: wrong token -> 2", out)
+f = FakeLine(ready)
+m2 = fake_mgr("w11 build 0123456789ab pid 7 running up 30s control 127.0.0.1:5000 token aa serial 127.0.0.1:%d\n" % f.port)
+rc, out = run([MGRCTL, "127.0.0.1:%d" % m2.getsockname()[1], "env", "serial", "w11", "windows-ready", "--timeout", "5"],
+              {"VSLOP_MGR_TOKEN": "t0k"})
+check(rc == 0, "vslop_mgrctl.py serial NAME", out)
+m.close()
+m2.close()
+
+print("%d checks, %d failed" % (checks, failed))
+sys.exit(1 if failed else 0)

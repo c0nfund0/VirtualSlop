@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Wait for a guest's serial console instead of sleeping. Standard library only.
+
+  vslop_serial.py TARGET STEP... [--timeout S] [--failon REGEX] [--log FILE] [--fresh]
+
+TARGET is where vslop's -serial tcp: listens: HOST:PORT (from inside a vslop
+guest with -net user, the host's 127.0.0.1 is 10.0.2.2), or mgr:NAME for an
+instance of tools/vslop_mgr.py started with -serial tcp:auto: its port is
+looked up with the manager's "list" ($VSLOP_MGR, default 10.0.2.2:5599, and
+$VSLOP_MGR_TOKEN), on the manager's host.
+
+STEPs run in order on one connection:
+  expect:REGEX     wait until REGEX (Python syntax) appears in the output
+  send:TEXT        send TEXT; \\r \\n \\t \\\\ and \\xHH are understood
+  sleep:SECONDS    pause (between sends; not for waiting on the guest)
+  eof              wait until vslop closes the line (the guest powered off)
+  PRESET           one of the names below
+Presets:
+  windows-kernel   "SAC started and initialized": Windows' kernel is up
+  windows-ready    "The CMD command is now available": services are up,
+                   the logon screen follows in seconds
+  windows-shutdown Enter, wait for SAC>, "shutdown", wait for vslop to exit
+  linux-login      a getty's "login:" prompt
+  linux-shell      a shell prompt ("# " or "$ " at the end of a line)
+Options:
+  --timeout S      for each step (default 300); a step that runs out fails
+  --failon REGEX   fail as soon as REGEX appears (default: Linux panics and
+                   oopses, Windows bug checks); "" for none
+  --log FILE       append everything received, unchanged, to FILE
+  --fresh          ignore what was printed before connecting (see below)
+  --quiet          no progress lines on stderr
+
+Matching sees the output with VT100/ANSI escape sequences, NULs and carriage
+returns taken out (SAC paints its screen with cursor moves); each expect
+looks only at output after the previous expect's match.
+
+The line takes one client at a time (src/serial_tcp.h). While nobody is
+connected vslop keeps the newest 64 KB of output, and the next client gets
+it first - so connecting after the boot still sees its messages, but also
+messages from before a reboot. Use one run for a whole sequence (boot,
+reboot, boot again), or --fresh to drop that backlog: everything that
+arrives in the first 0.3 s after connecting. A second client waits until the
+first one leaves. Keep reading while connected: a full buffer makes the
+guest's serial port look busy and slows its driver.
+
+Exit status: 0 every step done; 1 a step timed out, --failon matched, or the
+line closed early (the last output is shown); 2 usage or connection error.
+Examples:
+  vslop_serial.py mgr:w11 windows-ready --log boot.log
+  vslop_serial.py mgr:w11 windows-shutdown
+  vslop_serial.py 10.0.2.2:5560 linux-login send:'root\\r' linux-shell
+"""
+import os
+import re
+import socket
+import sys
+import time
+
+PRESETS = {
+    "windows-kernel": ["expect:SAC started and initialized"],
+    "windows-ready": ["expect:The CMD command is now available"],
+    "windows-shutdown": ["send:\\r", "expect:SAC>", "send:shutdown\\r", "eof"],
+    "linux-login": ["expect:login: *$"],
+    "linux-shell": ["expect:[#$] *$"],
+}
+# Linux: a panic, or an oops ("... [#1] SMP" - not a user program's "traps:
+# ... general protection fault" line). Windows: EMS reports a bug check as
+# <INSTANCE CLASSNAME="BLUESCREEN">.
+FAILON = r"Kernel panic|Oops:|BUG: unable to handle|\[#\d+\]|BLUESCREEN|\*\*\* STOP:"
+
+# CSI (ESC [ ... final), OSC/other ESC sequences, and lone ESC x pairs.
+_ESC = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_=>()][0-9A-Za-z]?")
+
+
+def clean(text):
+    """Output as a regex should see it: no escape sequences, NULs or CRs."""
+    text = _ESC.sub("", text)
+    return text.replace("\x00", "").replace("\r", "\n")
+
+
+class Fail(Exception):
+    pass
+
+
+def unescape(s):
+    out, i = [], 0
+    while i < len(s):
+        c = s[i]
+        if c == "\\" and i + 1 < len(s):
+            n = s[i + 1]
+            if n in "rnt\\":
+                out.append({"r": "\r", "n": "\n", "t": "\t", "\\": "\\"}[n])
+                i += 2
+                continue
+            if n == "x" and re.match(r"[0-9a-fA-F]{2}", s[i + 2:i + 4]):
+                out.append(chr(int(s[i + 2:i + 4], 16)))
+                i += 4
+                continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def expand(steps):
+    out = []
+    for s in steps:
+        if s in PRESETS:
+            out.extend(PRESETS[s])
+        elif s == "eof" or re.match(r"(expect|send|sleep):", s, re.S):
+            out.append(s)
+        else:
+            raise ValueError("unknown step %r (expect:RE, send:TEXT, sleep:S, eof, or a preset: %s)"
+                             % (s, ", ".join(sorted(PRESETS))))
+    return out
+
+
+def mgr_lookup(name):
+    """mgr:NAME -> HOST:PORT of the instance's serial line, via the manager."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from vslop_ctl import Ctl, CtlError
+    addr = os.environ.get("VSLOP_MGR", "10.0.2.2:5599")
+    try:
+        c = Ctl(addr, os.environ.get("VSLOP_MGR_TOKEN", ""), timeout=30)
+        kind, text, data = c.cmd("list")
+        c.close()
+    except (CtlError, OSError) as e:
+        raise OSError("manager %s: %s" % (addr, e))
+    for row in (data or b"").decode("utf-8", "replace").splitlines():
+        w = row.split()
+        if w and w[0] == name:
+            if "serial" not in w or w[w.index("serial") + 1] == "-":
+                raise OSError("instance %s has no serial line (start it with -serial tcp:auto)" % name)
+            state = w[5] if len(w) > 5 else "?"     # NAME build SHA pid N STATE up ...
+            if state != "running":
+                raise OSError("instance %s is not running (%s)" % (name, state))
+            port = w[w.index("serial") + 1].rpartition(":")[2]
+            return "%s:%s" % (addr.rpartition(":")[0] or "127.0.0.1", port)
+    raise OSError("no instance named %s" % name)
+
+
+class Line:
+    def __init__(self, addr, log=None, fresh=False, quiet=False):
+        host, sep, port = addr.rpartition(":")
+        if not sep or not port.isdigit():
+            raise OSError("address must be HOST:PORT or mgr:NAME, not %r" % addr)
+        self.s = socket.create_connection((host or "127.0.0.1", int(port)), timeout=10)
+        self.log = open(log, "ab") if log else None
+        self.text = ""        # cleaned output
+        self.pos = 0          # expects search from here
+        self.eof = False
+        self.quiet = quiet
+        self.t0 = time.time()
+        if fresh:
+            self._read(0.3, keep=False)
+
+    def _read(self, secs, keep=True):
+        """Take what arrives within secs. Returns False once the line closed."""
+        if self.eof:
+            return False
+        end = time.time() + secs
+        while True:
+            left = end - time.time()
+            if left <= 0:
+                return True
+            self.s.settimeout(min(left, 0.5))
+            try:
+                d = self.s.recv(65536)
+            except socket.timeout:
+                continue
+            except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+                d = b""
+            if not d:
+                self.eof = True
+                return False
+            if self.log:
+                self.log.write(d)
+                self.log.flush()
+            if keep:
+                self.text += clean(d.decode("latin-1"))
+                if len(self.text) > 4 << 20:          # bound memory: keep the newest 1 MB
+                    cut = len(self.text) - (1 << 20)
+                    self.text = self.text[cut:]
+                    self.pos = max(0, self.pos - cut)
+
+    def note(self, msg):
+        if not self.quiet:
+            print("vslop_serial: %6.1fs %s" % (time.time() - self.t0, msg), file=sys.stderr)
+
+    def tail(self, n=600):
+        t = re.sub(r"[ \t]{4,}", "  ", self.text[-4 * n:])
+        t = re.sub(r"\n\s*\n+", "\n", t)
+        return t[-n:]
+
+    def run(self, step, timeout, failon):
+        if step.startswith("send:"):
+            self.s.sendall(unescape(step[5:]).encode("latin-1"))
+            self.note("sent %s" % step[5:])
+            return
+        if step.startswith("sleep:"):
+            self._read(float(step[6:]))
+            return
+        rx = re.compile(step[7:], re.M) if step != "eof" else None
+        fx = re.compile(failon, re.M) if failon else None
+        checked = self.pos
+        end = time.time() + timeout
+        while True:
+            if fx:
+                m = fx.search(self.text, max(0, checked - 200))
+                if m:
+                    raise Fail("--failon matched: %r" % m.group(0))
+            checked = len(self.text)
+            if rx:
+                m = rx.search(self.text, self.pos)
+                if m:
+                    self.pos = m.end()
+                    self.note("matched %r" % m.group(0).strip())
+                    return
+            if self.eof:
+                if not rx:
+                    self.note("line closed (vslop exited)")
+                    return
+                raise Fail("line closed before %r" % step[7:])
+            left = end - time.time()
+            if left <= 0:
+                raise Fail("timed out after %gs waiting for %s" % (timeout, "the line to close" if not rx else repr(step[7:])))
+            self._read(min(left, 0.25))
+
+
+def main(argv):
+    args, steps = [], []
+    opts = {"--timeout": "300", "--failon": FAILON, "--log": None}
+    flags = set()
+    i = 1
+    while i < len(argv):
+        a = argv[i]
+        if a in opts and i + 1 < len(argv):
+            opts[a] = argv[i + 1]
+            i += 2
+            continue
+        if a in ("--fresh", "--quiet"):
+            flags.add(a)
+        elif a in ("-h", "--help"):
+            print(__doc__.strip())
+            return 0
+        else:
+            args.append(a)
+        i += 1
+    if len(args) < 2:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    target, steps = args[0], args[1:]
+    try:
+        steps = expand(steps)
+        timeout = float(opts["--timeout"])
+        if opts["--failon"]:
+            re.compile(opts["--failon"])
+        for s in steps:
+            if s.startswith("expect:"):
+                re.compile(s[7:])
+    except (ValueError, re.error) as e:
+        print("vslop_serial: %s" % e, file=sys.stderr)
+        return 2
+    try:
+        addr = mgr_lookup(target[4:]) if target.startswith("mgr:") else target
+        line = Line(addr, opts["--log"], "--fresh" in flags, "--quiet" in flags)
+    except OSError as e:
+        print("vslop_serial: %s" % e, file=sys.stderr)
+        return 2
+    try:
+        for s in steps:
+            line.run(s, timeout, opts["--failon"])
+        return 0
+    except Fail as e:
+        print("vslop_serial: %s; last output:\n%s" % (e, line.tail()), file=sys.stderr)
+        return 1
+    except OSError as e:
+        print("vslop_serial: %s" % e, file=sys.stderr)
+        return 2
+    finally:
+        line.s.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
