@@ -350,9 +350,9 @@ window.VSLOP_STATUS = {
     },
     {
       id: "1", title: "Real-mode DOS with BIOS services only",
-      status: "in-progress",
+      status: "done",
       summary: "Boot FreeDOS from a floppy image, then a hard disk image, then a bootable ISO, using nothing but the built-in BIOS interrupt services.",
-      note: "Tested end to end on Windows + WHP by the test bench (2026-12-17) with FreeDOS 1.4: floppy boot, FDISK, FORMAT and SYS onto a new hard disk, boot from that disk, EDIT, CuteMouse, a mode 13h program. Two fixes on the way (the equipment word's PS/2-mouse bit; the VGA default palette). Left before the stage is done: Ctrl/Alt key combinations in DOS programs (the BIOS keeps no shift flags) and a verified mouse click.",
+      note: "Tested end to end on Windows + WHP by the test bench (2026-12-17) with FreeDOS 1.4: floppy boot, FDISK, FORMAT and SYS onto a new hard disk, boot from that disk, EDIT, CuteMouse, a mode 13h program. Three fixes on the way (the equipment word's PS/2-mouse bit; the VGA default palette; BIOS shift flags for Alt/Ctrl combinations, by the feature agent). Re-tested on the bench after the last fix: Alt+F opens EDIT's File menu, Ctrl+S saves, Ctrl+Z ends COPY CON, Ctrl+C breaks a batch loop, and a mouse click opens a menu. The full ISO path through the built-in BIOS has run on Linux/KVM only.",
       items: [
         { id: "1.floppy", title: "Boot from a floppy image", status: "done",
           note: "Test bench on WHP (2026-12-17): FreeDOS 1.4's boot floppy starts its installer and a prompt on WHP. Geometry is guessed from file size. The floppy parameter table is fixed at 1.44 MB regardless of the image." },
@@ -363,14 +363,14 @@ window.VSLOP_STATUS = {
         { id: "1.video", title: "80x25 text mode and VGA mode 13h in the window", status: "done",
           note: "Test bench on WHP (2026-12-17): text mode (FreeDOS, EDIT) and mode 13h: a 30-byte program filling 320x200 with palette indexes 0-255 shows in the display and in the control port's screenshot. It showed a grey ramp at first: vslop's default palette had only the 16 EGA colours right; fixed to the VGA BIOS's standard 256-colour palette." },
         { id: "1.kbd", title: "Keyboard through the BIOS buffer (INT 16h)", status: "done", note: "Typing works on WHP at the DOS prompt and in EDIT, APIC on and off (owner 2026-12-15/16, test bench 2026-12-17). Fixed 2026-12-17: Alt/Ctrl combinations used to reach DOS programs as plain keys (Alt+F in EDIT typed an f) because the BIOS's INT 09h kept no shift flags; it now tracks Shift/Ctrl/Alt/Caps/Num (incl. E0-prefixed right Ctrl/Alt) into BDA 0417h/0418h and applies the Alt/Ctrl key-word convention - fixes bench report 2026-12-17 10:50." },
-        { id: "1.mouse", title: "PS/2 mouse through INT 15h/C2", status: "in-progress",
-          note: "Test bench on WHP (2026-12-17): CuteMouse 2.1 said \"device not found\" until the BIOS equipment word got its PS/2-mouse bit (fixed); now it installs \"at PS/2 port\" and its pointer moves in EDIT in both directions (APIC on and off), driven by the control port's `mouse`. A click on a menu was not confirmed (pointer position over the menu bar not visible in the screenshot)." }
+        { id: "1.mouse", title: "PS/2 mouse through INT 15h/C2", status: "done",
+          note: "Test bench on WHP (2026-12-17): CuteMouse 2.1 said \"device not found\" until the BIOS equipment word got its PS/2-mouse bit (fixed); now it installs \"at PS/2 port\" and its pointer moves in EDIT in both directions (APIC on and off), driven by the control port's `mouse`. A left click on EDIT's menu bar opens the menu under the pointer (bench, 2026-12-17 13:09)." }
       ],
       tests: [
         { text: "FreeDOS boots to a prompt; `dir`, a text editor, keyboard repeat and Ctrl combinations work",
-          status: "passed", note: "Test bench on WHP (2026-12-17): boots from floppy and hard disk, `dir`, EDIT with typing work. Alt/Ctrl combinations fixed 2026-12-17 (BIOS shift flags now tracked); re-test on the bench pending." },
+          status: "passed", note: "Test bench on WHP (2026-12-17): boots from floppy and hard disk, `dir`, EDIT with typing work. Alt/Ctrl combinations fixed 2026-12-17 (BIOS shift flags) and re-tested on the bench: Alt+F opens EDIT's File menu, Ctrl+S saves, Ctrl+Z ends COPY CON, Ctrl+C breaks a batch loop; BDA 0417h/0418h checked for every modifier and lock key." },
         { text: "Mouse works with a PS/2 DOS driver (CTMOUSE `/P`); a mode 13h demo program runs",
-          status: "passed", note: "Test bench on WHP (2026-12-17): CuteMouse installs and moves the pointer; the mode 13h program draws the standard palette. Clicking not yet confirmed." }
+          status: "passed", note: "Test bench on WHP (2026-12-17): CuteMouse installs and moves the pointer; the mode 13h program draws the standard palette; a click opens EDIT's menus." }
       ]
     },
     {

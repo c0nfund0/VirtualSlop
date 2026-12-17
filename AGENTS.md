@@ -157,7 +157,9 @@ an ISO through the built-in BIOS to a shell (GRUB's menu works; the IDE CD
 path after the string I/O fix is untried), `build.bat`. (The CPU count
 inside an `-smp 2` guest is checked: Windows 11 sees 2 cores, 2026-12-17.)
 
-Not demonstrated anywhere: hard disk boot, ISO boot, the mouse, mode 13h,
+Run on Windows by the test bench (2026-12-17): DOS hard disk boot, the PS/2
+mouse with CuteMouse (moves and clicks), mode 13h, Alt/Ctrl combinations.
+Not demonstrated anywhere: ISO boot through the built-in BIOS on WHP,
 string I/O on WHP (`io_string()`).
 
 Device status in one line each (Linux/KVM):
@@ -399,8 +401,8 @@ inside vslop and test from there (the stable instance + instance manager),
 then SMBIOS, Secure Boot, upload speed (exits per packet), and the open
 freeze after repeated network tests. The owner tests on Windows in batches. Stage 1 (DOS) is set aside but was
 tested on WHP by the bench (2026-12-17): DOS installs to and boots from a hard
-disk; Alt/Ctrl combinations now track BIOS shift flags (fixed, feature agent
-2026-12-17); open: a confirmed mouse click.
+disk; Alt/Ctrl combinations (BIOS shift flags, fixed by the feature agent)
+and a mouse click work, re-tested 2026-12-17 13:09: Stage 1 done.
 
 ## Files
 - `src/vslop_core.h` - the machine. No host or hypervisor calls in here; new

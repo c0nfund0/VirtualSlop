@@ -104,8 +104,10 @@ WHP by the test bench (2026-12-17)** with FreeDOS 1.4: floppy boot, FDISK +
 FORMAT + SYS onto a new raw disk and DOS booting from it, EDIT, CuteMouse
 (moves; after an equipment-word fix), mode 13h (after a default-palette
 fix). Alt/Ctrl combinations in DOS programs now work (the BIOS tracks shift
-state in BDA 0417h/0418h; fixed 2026-12-17, bench report 10:50). Left: a
-confirmed mouse click, full ISO boot through the built-in BIOS on Windows.
+state in BDA 0417h/0418h; fixed 2026-12-17, bench report 10:50; re-tested
+on the bench at 13:09 along with a mouse click on EDIT's menus). **Done**
+on WHP. Not shown on Windows yet: a full ISO boot through the built-in BIOS
+(runs on Linux/KVM).
 - FreeDOS floppy, then hard disk image, then bootable ISO (El Torito).
 - Test: boots to a prompt, `dir`, text editor, keyboard repeat, Ctrl combos.
 - Test: mouse with a PS/2 DOS driver (CTMOUSE `/P`); mode 13h demo program.
