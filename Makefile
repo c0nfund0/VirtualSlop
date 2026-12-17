@@ -59,10 +59,10 @@ $(B)/vslop: src/vslop_kvm.c $(SRC_H) $(TPM_A) | $(B)
 # tables with libtpms behind them, driven the way a guest driver does.
 tpm-check:
 	@test -n "$(TPM)"
-$(B)/test_tpm: tests/test_tpm.c src/dev_tpm.h src/dev_acpi.h $(TPM_A) | $(B)
+$(B)/test_tpm: tests/test_tpm.c src/dev_tpm.h src/dev_acpi.h src/tpm_ppi_aml.h $(TPM_A) | $(B)
 	$(CC) $(CFLAGS) $(TPM_CFLAGS) -Wno-unused-function -o $@ tests/test_tpm.c $(TPM_LIBS)
 # the same test built for Windows, to run under Wine (or on Windows)
-$(B)/test_tpm.exe: tests/test_tpm.c src/dev_tpm.h src/dev_acpi.h $(MTPM_A) | $(B)
+$(B)/test_tpm.exe: tests/test_tpm.c src/dev_tpm.h src/dev_acpi.h src/tpm_ppi_aml.h $(MTPM_A) | $(B)
 	$(MINGW) $(CFLAGS) $(MTPM_CFLAGS) -Wno-unused-function -o $@ tests/test_tpm.c $(MTPM_LIBS)
 
 windows: | $(B)
@@ -118,6 +118,8 @@ test: all
 	./tests/test_ahci.sh
 	./tests/test_usb.sh
 	./tests/test_tpm.sh
+	./tests/test_tpm_ppi.sh
+	./tests/test_tpm_ppi_linux.sh
 	./tests/test_fw_vars.sh
 	./tests/test_smbios.sh
 	./tests/test_control.sh

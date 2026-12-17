@@ -158,6 +158,7 @@ static void fwcfg_reset(void)
     fwcfg_file("etc/e820", e820, (uint32_t)(ne * 20));
     acpi_fwcfg_files(fwcfg_file);
     smbios_fwcfg_files(fwcfg_file);
+    tpm_fwcfg_files(fwcfg_file);
 }
 
 static void fwcfg_register(void)
