@@ -355,6 +355,16 @@ static void test_save_refusals(void)
     CHECK(snap_build(&b), "idle virtio-fs share allowed: %s", snap_err);
     free(b.p);
     vfs_shares[0] = NULL; vfs_nshares = 0;
+    {   /* virtio-net is not saved yet: refused while its driver runs */
+        PciFn fake;
+        memset(&fake, 0, sizeof fake);
+        vn.v.pci = &fake; vn.v.status = 0x0F;
+        CHECK(!snap_build(&b) && strstr(snap_err, "virtio-net"), "virtio-net in use refused: %s", snap_err);
+        vn.v.status = 0;
+        CHECK(snap_build(&b), "virtio-net with no driver allowed: %s", snap_err);
+        free(b.p);
+        vn.v.pci = NULL;
+    }
     stub_path_exists = 1;
     CHECK(!snap_save("exists.bin") && strstr(snap_err, "exists"), "an existing file is never replaced: %s", snap_err);
     stub_path_exists = 0;

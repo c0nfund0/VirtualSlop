@@ -16,7 +16,9 @@
  *  - a disk command in flight (IDE PIO/DMA transfer, AHCI commands issued):
  *    they finish within microseconds, so pausing again a moment later works;
  *  - a virtio-fs share whose guest driver is active: its FUSE session holds
- *    host file handles that cannot be written to a file.
+ *    host file handles that cannot be written to a file;
+ *  - a virtio-net card with its driver started (-net user,model=virtio):
+ *    not saved yet.
  * What is saved but cannot come back (the guest sees a short outage):
  *  - the NAT's open connections (-net user): dropped on load, with a note;
  *  - disk contents: not in the snapshot (docs/ROADMAP.md Stage V "Disks").
@@ -833,6 +835,11 @@ static int snap_dev_check(void)
             return snap_fail("shared folder %s is in use by the guest (virtio-fs keeps open host files, which a snapshot "
                              "cannot hold): unmount it in the guest and unload its driver, or start without -share",
                              vfs_shares[i]->tag);
+    /* virtio-net (2026-12-18) came after the snapshot sections: its queues
+     * would come back as this machine's, not the snapshot's */
+    if (vn.v.pci && vn.v.status)
+        return snap_fail("the virtio-net card is in use and snapshots do not save it yet: start with -net user (e1000e) "
+                         "to take snapshots");
     return 1;
 }
 
