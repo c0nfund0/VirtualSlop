@@ -523,7 +523,13 @@ static void hv_msi(uint64_t addr, uint32_t data)
     struct kvm_msi m;
     memset(&m, 0, sizeof m);
     m.address_lo = (uint32_t)addr; m.address_hi = (uint32_t)(addr >> 32); m.data = data;
-    if (kioctl(vm_fd, KVM_SIGNAL_MSI, &m) < 0) fprintf(stderr, "vslop: KVM_SIGNAL_MSI: %s\n", strerror(errno));
+    /* The guest chooses the address and data: a refused one is dropped and
+     * only the first few are shown (a log line per MSI would let a guest
+     * fill the host's disk through stderr). */
+    static int shown;
+    if (kioctl(vm_fd, KVM_SIGNAL_MSI, &m) < 0 && shown++ < 8)
+        fprintf(stderr, "vslop: KVM_SIGNAL_MSI (address 0x%llX data 0x%X): %s - dropped\n",
+                (unsigned long long)addr, (unsigned)data, strerror(errno));
 }
 
 /* I/O APIC input n is KVM GSI n, routed as an MSI to the in-kernel local
@@ -546,7 +552,16 @@ static void hv_msi_pin(int pin, uint64_t addr, uint32_t data)
             e->u.msi.address_hi = (uint32_t)(msi_route[i].addr >> 32);
             e->u.msi.data = msi_route[i].data;
         }
-        KCHECK(kioctl(vm_fd, KVM_SET_GSI_ROUTING, &rt), "KVM_SET_GSI_ROUTING");
+        /* the routes come from the guest's I/O APIC entries: a refusal
+         * drops this interrupt instead of ending vslop (SEC-009) */
+        static int shown;
+        if (kioctl(vm_fd, KVM_SET_GSI_ROUTING, &rt) < 0) {
+            if (shown++ < 8)
+                fprintf(stderr, "vslop: KVM_SET_GSI_ROUTING (pin %d, address 0x%llX data 0x%X): %s - dropped\n",
+                        pin, (unsigned long long)addr, (unsigned)data, strerror(errno));
+            msi_route[pin].set = 0;
+            return;
+        }
     }
     struct kvm_irq_level l = { .irq = (uint32_t)pin, .level = 1 };
     KCHECK(kioctl(vm_fd, KVM_IRQ_LINE, &l), "KVM_IRQ_LINE");
@@ -1197,6 +1212,7 @@ static int g_dead_halt, g_timed_out;
 static char *unescape(const char *s, size_t *len)
 {
     char *out = malloc(strlen(s) + 1), *o = out;
+    if (!out) die("out of memory");
     for (const char *p = s; *p; p++) {
         if (*p != '\\' || !p[1]) { *o++ = *p; continue; }
         p++;
@@ -1262,7 +1278,10 @@ static uint64_t t_serial_out;
 static void serial_tx(uint8_t c)
 {
     static int esc;   /* inside an escape sequence: 1 after ESC, 2 inside ESC [ ... */
-    if (write(STDOUT_FILENO, &c, 1) < 0) { /* nowhere better to report it */ }
+    static TermFilter tf;   /* what the guest may send to this terminal (SEC-010) */
+    uint8_t ob[TF_SEQ_MAX + 2];
+    size_t on = term_filter(&tf, c, ob);
+    if (on && write(STDOUT_FILENO, ob, on) < 0) { /* nowhere better to report it */ }
     /* The log that -expect/-waitfor/-failon search leaves out terminal
      * escape sequences (colours, cursor moves), as a reader sees the text. */
     if (c == 0x1B) esc = 1;

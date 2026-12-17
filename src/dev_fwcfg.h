@@ -92,7 +92,12 @@ static void fwcfg_dma(uint64_t a)
     if (ctl & 2) {                       /* read: past the end reads as zeros */
         uint8_t *dst = gpa_ptr(addr, len);
         if (!dst) err = 1;
-        else for (uint32_t i = 0; i < len; i++) dst[i] = it && fw_off + i < it->size ? it->data[fw_off + i] : 0;
+        else {   /* one copy and one fill, not a byte loop: len may be gigabytes (SEC-006) */
+            uint32_t n = it && fw_off < it->size ? it->size - fw_off : 0;
+            if (n > len) n = len;
+            if (n) memcpy(dst, it->data + fw_off, n);
+            memset(dst + n, 0, (size_t)(len - n));
+        }
         fw_off += len;
     } else if (ctl & 4) {
         fw_off += len;
