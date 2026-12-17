@@ -173,6 +173,7 @@ static void host_sock_close(intptr_t s) { close((int)s); }
 static int host_sock_poll(const intptr_t *s, const uint8_t *want, uint8_t *got, int n)
 {
     struct pollfd p[512];
+    if (n <= 0) return 0;   /* also keeps (nfds_t)n from wrapping */
     if (n > 512) n = 512;
     for (int i = 0; i < n; i++) {
         p[i].fd = (int)s[i]; p[i].revents = 0;
