@@ -184,9 +184,14 @@ static void hfs_attr_bhfi(const BY_HANDLE_FILE_INFORMATION *b, HfsAttr *a)
     a->mtime = hfs_ft_unix(b->ftLastWriteTime, &a->mtime_ns);
     a->ctime = hfs_ft_unix(b->ftLastWriteTime, &a->ctime_ns);
     if (b->dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) a->mode = VFS_S_IFREG;   /* unopenable */
-    else if (b->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) a->mode = VFS_S_IFDIR | 0755;
+    /* Windows has no Unix owner: every file shows as root's, so the mode
+     * gives every guest user access (as Linux mounts FAT/NTFS with no owner
+     * information). Otherwise only root in the guest could write. What the
+     * guest may touch is still decided here, in vslop: the share root and,
+     * for ",ro", no writes at all. */
+    else if (b->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) a->mode = VFS_S_IFDIR | 0777;
     else {
-        a->mode = VFS_S_IFREG | ((b->dwFileAttributes & FILE_ATTRIBUTE_READONLY) ? 0444 : 0644);
+        a->mode = VFS_S_IFREG | ((b->dwFileAttributes & FILE_ATTRIBUTE_READONLY) ? 0444 : 0666);
         a->size = (uint64_t)b->nFileSizeHigh << 32 | b->nFileSizeLow;
         a->blocks = (a->size + 511) / 512;
     }

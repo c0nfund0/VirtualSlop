@@ -347,6 +347,13 @@ static int setattr(Drv *d, uint64_t node, uint32_t valid, uint64_t fh, uint64_t 
     memcpy(b + 40, &mtime, 8); memcpy(b + 68, &mode, 4);
     return fuse(d, SETATTR, node, b, 88);
 }
+/* GETATTR: the reply's fuse_attr.mode (0 if the request failed). */
+static uint32_t getattr_mode(Drv *d, uint64_t node)
+{
+    uint8_t b[16];
+    memset(b, 0, 16);
+    return fuse(d, GETATTR, node, b, 16) == 0 ? u32(rep + 16 + 60) : 0;
+}
 static void forget(Drv *d, uint64_t node, uint64_t n)
 {
     fuse_x(d, 0, FORGET, node, &n, 8, NULL, 0, 0);
@@ -494,6 +501,9 @@ static void test_fuse_basic(void)
     int rw = setattr(&D, nn, 1, 0, 0, 0644, 0);
     CHECK(wine ? (rw == 0 || rw == E(EACCES)) : (rw == 0 && (u32(rep + 16 + 60) & 0200)), "writable again (%d)", rw);
     if (wine && rw) { char p[1024]; hpath(p, sizeof p, SHARE, "new.txt"); SetFileAttributesA(p, FILE_ATTRIBUTE_NORMAL); }
+    /* no Unix owners on Windows: files and folders open to every guest user */
+    CHECK(getattr_mode(&D, nn) == (VFS_S_IFREG | 0666), "file mode for every guest user: %o", getattr_mode(&D, nn));
+    CHECK(getattr_mode(&D, 1) == (VFS_S_IFDIR | 0777), "folder mode for every guest user: %o", getattr_mode(&D, 1));
 #endif
 
     /* mkdir, files inside, rename across folders, rmdir */
