@@ -7,13 +7,16 @@
  *
  * Included by vslop_core.h after dev_pci.h. A device module fills in a
  * VirtioDev (its virtio device id, queues, device configuration bytes and
- * callbacks) and calls virtio_pci_add() from its pci_add_device() hook.
+ * callbacks) and calls virtio_pci_add() from its pci_add_device() hook -
+ * or, to make an existing PCI function a virtio device as well (the std-VGA
+ * as virtio-vga, dev_virtio_gpu.h), sets `bar` to a free BAR and calls
+ * virtio_pci_attach() on that function.
  *
  * What the guest sees, per device:
  *   PCI 1AF4:(1040h + virtio id), revision 01, subsystem 1AF4:1100 (the IDs
  *   QEMU gives modern-only devices; Windows' virtio-win INFs match them),
  *   interrupt pin A.
- *   BAR0, 64-bit memory, 16 KB:
+ *   BAR0 (or VirtioDev.bar), 64-bit memory, 16 KB:
  *     0000h  common configuration (virtio_pci_common_cfg, 38h bytes)
  *     0800h  ISR status (read clears)
  *     1000h  device-specific configuration
@@ -100,7 +103,9 @@ typedef struct VirtioDev {
     uint16_t qmax[VIRTIO_MAX_QUEUES];
     uint8_t devcfg[VIRTIO_DEVCFG_MAX];
     uint32_t devcfg_len;
+    int bar;                       /* BAR index of the virtio registers (0 unless attached to another function) */
     void (*queue_notify)(struct VirtioDev *v, int q);   /* the driver kicked queue q */
+    void (*devcfg_write)(struct VirtioDev *v, uint32_t off, int sz, uint64_t val);   /* NULL: read-only */
     void (*dev_reset)(struct VirtioDev *v);             /* device reset (status 0 or machine reset) */
     void *ctx;
     /* transport state */
@@ -365,7 +370,7 @@ static void vio_common_wr(VirtioDev *v, uint32_t off, int sz, uint64_t val)
 static uint64_t vio_mmio_rd(void *ctx, uint64_t a, int sz)
 {
     VirtioDev *v = ctx;
-    uint64_t base = pci_bar_addr(v->pci, 0), off = a - base, r = 0;
+    uint64_t base = pci_bar_addr(v->pci, v->bar), off = a - base, r = 0;
     if (!base || a < base || off >= VIRTIO_BAR_SIZE) return ~0ull;
     if (pci_msix_mmio(&v->msix, off, sz, &r, 0)) return r;
     if (off < VIRTIO_COMMON + 0x38) {
@@ -393,7 +398,7 @@ static uint64_t vio_mmio_rd(void *ctx, uint64_t a, int sz)
 static void vio_mmio_wr(void *ctx, uint64_t a, int sz, uint64_t val)
 {
     VirtioDev *v = ctx;
-    uint64_t base = pci_bar_addr(v->pci, 0), off = a - base;
+    uint64_t base = pci_bar_addr(v->pci, v->bar), off = a - base;
     if (!base || a < base || off >= VIRTIO_BAR_SIZE) return;
     if (pci_msix_mmio(&v->msix, off, sz, &val, 1)) return;
     if (off < VIRTIO_COMMON + 0x38) { vio_common_wr(v, (uint32_t)off, sz, val); return; }
@@ -401,13 +406,14 @@ static void vio_mmio_wr(void *ctx, uint64_t a, int sz, uint64_t val)
         int qi = (int)((off - VIRTIO_NOTIFY) / 4);
         if (v->q[qi].enabled && v->queue_notify) v->queue_notify(v, qi);
     }
-    /* device configuration: read-only for the devices so far */
+    if (off >= VIRTIO_DEVCFG && off - VIRTIO_DEVCFG < v->devcfg_len && v->devcfg_write)
+        v->devcfg_write(v, (uint32_t)(off - VIRTIO_DEVCFG), sz, val);
 }
 
 static void vio_cfg_written(PciFn *f)
 {
     VirtioDev *v = f->ctx;
-    uint64_t m = pci_bar_addr(f, 0);
+    uint64_t m = pci_bar_addr(f, v->bar);
     if (m) bus_move_mmio(v->mmio_h, m, m + VIRTIO_BAR_SIZE - 1); else bus_move_mmio(v->mmio_h, 1, 0);
     pci_msix_poll(&v->msix);
     vio_intx_update(v);
@@ -420,20 +426,22 @@ static void vio_cap(PciFn *f, uint8_t at, uint8_t type, uint32_t off, uint32_t l
     f->cfg[0x34] = at;
     f->cfg[at + 2] = caplen;
     f->cfg[at + 3] = type;                /* 1 common, 2 notify, 3 ISR, 4 device */
-    f->cfg[at + 4] = 0;                   /* BAR0 */
+    f->cfg[at + 4] = (uint8_t)((VirtioDev *)f->ctx)->bar;
     for (int k = 0; k < 4; k++) { f->cfg[at + 8 + k] = (uint8_t)(off >> (8 * k)); f->cfg[at + 12 + k] = (uint8_t)(len >> (8 * k)); }
 }
 
-/* Create the PCI function (call from the module's pci_add_device() hook,
- * i.e. at every machine reset). */
-static void virtio_pci_add(VirtioDev *v)
+/* Make PCI function f (already created, IDs set) a virtio device: the
+ * registers in BAR v->bar, the capabilities from 40h. f->ctx and
+ * f->cfg_written become the transport's; a module that has its own
+ * cfg_written hook sets it again afterwards and calls vio_cfg_written()
+ * from it. Call at every machine reset (from a pci_add_device() hook). */
+static void virtio_pci_attach(VirtioDev *v, PciFn *f)
 {
-    if (v->nq < 1 || v->nq > VIRTIO_MAX_QUEUES || v->devcfg_len > VIRTIO_DEVCFG_MAX) die("internal: virtio device set-up");
-    PciFn *f = pci_fn_new(v->slot, 0, 0x1AF4, (uint16_t)(0x1040 + v->virtio_id), (v->class_rev & ~0xFFu) | 1, 0x00);
-    pci_put16(f, 0x2C, 0x1AF4);           /* subsystem vendor */
-    pci_put16(f, 0x2E, 0x1100);           /* subsystem */
+    if (v->nq < 1 || v->nq > VIRTIO_MAX_QUEUES || v->devcfg_len > VIRTIO_DEVCFG_MAX || v->bar < 0 || v->bar > 4)
+        die("internal: virtio device set-up");
+    f->ctx = v;
     f->cfg[0x3D] = 1;                     /* interrupt pin A */
-    pci_bar_mem(f, 0, VIRTIO_BAR_SIZE, 1, 0);
+    pci_bar_mem(f, v->bar, VIRTIO_BAR_SIZE, 1, 0);
     for (int i = 0x40; i < 0x100; i++) f->wmask[i] = 0;
     f->cfg[0x06] |= 0x10;
     vio_cap(f, 0x40, 1, VIRTIO_COMMON, 0x38, 16);
@@ -441,12 +449,21 @@ static void virtio_pci_add(VirtioDev *v)
     if (v->devcfg_len) vio_cap(f, 0x60, 4, VIRTIO_DEVCFG, v->devcfg_len, 16);
     vio_cap(f, 0x70, 2, VIRTIO_NOTIFY, 4u * (uint32_t)v->nq, 20);
     f->cfg[0x80] = 4;                     /* notify_off_multiplier */
-    pci_add_msix(f, &v->msix, 0x90, v->nq + 1, 0, VIRTIO_MSIX_TAB, VIRTIO_MSIX_PBA);
-    f->ctx = v;
+    pci_add_msix(f, &v->msix, 0x90, v->nq + 1, v->bar, VIRTIO_MSIX_TAB, VIRTIO_MSIX_PBA);
     f->cfg_written = vio_cfg_written;
     v->pci = f;
     vio_reset(v);
     vio_cfg_written(f);
+}
+
+/* Create the PCI function (call from the module's pci_add_device() hook,
+ * i.e. at every machine reset). */
+static void virtio_pci_add(VirtioDev *v)
+{
+    PciFn *f = pci_fn_new(v->slot, 0, 0x1AF4, (uint16_t)(0x1040 + v->virtio_id), (v->class_rev & ~0xFFu) | 1, 0x00);
+    pci_put16(f, 0x2C, 0x1AF4);           /* subsystem vendor */
+    pci_put16(f, 0x2E, 0x1100);           /* subsystem */
+    virtio_pci_attach(v, f);
 }
 
 /* Claim the (still unplaced) BAR range; call once from the module's

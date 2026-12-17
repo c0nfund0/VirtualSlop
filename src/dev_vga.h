@@ -25,6 +25,11 @@
  * framebuffer is what drivers use), 4 bpp planar modes, and the VGA's own
  * registers beyond storing them (the DAC palette at 3C8h/3C9h is real: 8 bpp
  * modes use it).
+ *
+ * With -vga virtio, dev_virtio_gpu.h turns this same function into QEMU's
+ * "virtio-vga" (1AF4:1050, class 0300) through vga_pci_hook/vga_cfg_hook:
+ * everything above stays (firmware and text mode use it), and the virtio
+ * GPU's registers are added in BAR4.
  */
 
 #define VGA_FB_SIZE   (16u << 20)
@@ -51,6 +56,11 @@ static struct {
     uint8_t ar_set;            /* the guest wrote: bit 0 an attribute palette register, bit 1 mode control (10h) */
     uint8_t dac_w, dac_r, dac_c, pel_mask;
 } vga;
+
+/* Set by dev_virtio_gpu.h for -vga virtio: called when the function is made
+ * (at every reset) and after every configuration write. */
+static void (*vga_pci_hook)(PciFn *f);
+static void (*vga_cfg_hook)(PciFn *f);
 
 static int vga_bytespp(int bpp) { return bpp == 15 ? 2 : bpp / 8; }
 
@@ -246,6 +256,7 @@ static void vga_cfg_written(PciFn *f)
     vga_place_fb(pci_bar_addr(f, 0));
     uint64_t m = pci_bar_addr(f, 2);
     if (m) bus_move_mmio(vga.mmio, m, m + VGA_MMIO_SIZE - 1); else bus_move_mmio(vga.mmio, 1, 0);
+    if (vga_cfg_hook) vga_cfg_hook(f);
 }
 
 /* Power-on state; called by pci_reset() */
@@ -268,6 +279,7 @@ static void vga_pci_add(void)
     vga.dac_w = vga.dac_r = vga.dac_c = 0;
     vga.pel_mask = 0xFF;
     vga.misc = 0x67;
+    if (vga_pci_hook) { vga_pci_hook(f); f->cfg_written = vga_cfg_written; }
 }
 
 static void vga_register(void)

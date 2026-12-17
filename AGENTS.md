@@ -523,6 +523,22 @@ Device status in one line each (Linux/KVM):
   + WinFsp work (see "Run on Windows + WHP"); for Windows, READDIRPLUS
   had to give `.` and `..` the directory type (they were listed as files
   and broke recursive deletes; fixed in 2c42065).
+- virtio GPU, 2D (`-vga virtio`, `src/dev_virtio_gpu.h`, 2026-12-17,
+  branch feature/virtio-gpu): the std-VGA at 00:02.0 becomes QEMU's
+  virtio-vga (1AF4:1050; BAR0/BAR2 and the VGA ports kept, virtio
+  registers and MSI-X in BAR4), so a guest has one display: the VGA until
+  a driver sets a scanout, then the scanout. Control queue (display info
+  1280x800, create/unref, attach/detach backing, set scanout, transfer,
+  flush) and cursor queue (the guest's pointer image drawn by vslop on
+  top); `display_frame()`/`display_take_dirty()` in `src/dev_display.h`
+  report what a flush changed. No 3D, EDID, blobs, resize. Tested: unit
+  test with hostile requests (`tests/test_virtio_gpu.sh`, ASan+UBSan),
+  fuzz target `virtio_gpu`, OVMF shell on it (KVM), Alpine's virtio_gpu
+  (`tests/test_virtio_gpu_linux.sh`, KVM), and on WHP Ubuntu 24.04 live to
+  its desktop on virtio_gpu with the pointer working (pointer to screen
+  median 12 ms vs 24 with std-VGA). Windows' viogpudo never run. Linux
+  makes even its cursor buffer B8G8R8X8 and puts alpha in the X byte:
+  the cursor takes the fourth byte as alpha whatever the format.
 - Not written: SMBIOS (Windows setup logs "Failed to compute installed
   memory" without it), HD Audio, Secure Boot, TPM physical presence (PPI).
 
@@ -618,7 +634,9 @@ and a mouse click work, re-tested 2026-12-17 13:09: Stage 1 done.
   host side in `src/host_fs_posix.h` / `src/host_fs_win.h` (included by the
   platform files and by the test stubs); `tests/test_virtiofs.sh` (+ `.c`),
   `tests/test_virtiofs_linux.sh` (real Linux driver, needs /dev/kvm),
-  `tests/fuzz/fuzz_virtiofs.c`
+  `tests/fuzz/fuzz_virtiofs.c`; `src/dev_virtio_gpu.h` - the virtio GPU
+  (`-vga virtio`), `tests/test_virtio_gpu.sh` (+ `.c`),
+  `tests/test_virtio_gpu_linux.sh`, `tests/fuzz/fuzz_virtio_gpu.c`
 - `tools/vslop_ctl.py` - the control port's client (Python 3, standard
   library only); `screen FILE.png` saves the display; `gdb-proxy PORT` /
   `gdb-stdio` connect stock gdb to the GDB stub

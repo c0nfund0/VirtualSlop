@@ -9,6 +9,16 @@
  *   display_size()    which mode is on screen and its size in pixels
  *   display_render()  draw it
  *   text_fb_render()  the 80x25 text screen alone: 720x400, 9x16 cells
+ *   display_frame()   a counter that moves when a device says the picture
+ *                     changed, and display_take_dirty() the area: for a
+ *                     window that wants to repaint at once (only devices that
+ *                     know - the virtio GPU's RESOURCE_FLUSH - report it; for
+ *                     the std-VGA, which the guest draws into directly, a
+ *                     window still has to repaint on its own clock)
+ *
+ * Another display device (the virtio GPU, dev_virtio_gpu.h) takes over the
+ * screen through display_ext: while its size() says so, its picture is the
+ * screen; when it stops (driver reset, reboot), the VGA's is again.
  *
  * Text mode is drawn the way a VGA draws mode 3, from the same state the
  * terminal display uses (disp_cell(), the CRTC):
@@ -54,6 +64,45 @@
 #define TEXT_FB_H   (TEXT_ROWS * TEXT_CELL_H)    /* 400 */
 
 enum { DISPLAY_TEXT, DISPLAY_13H, DISPLAY_FB };
+
+/* A display device that can take over the screen (see the top). size():
+ * 1 and the picture's size while it shows one, else 0. render(): draw it,
+ * w * h as size() gave them; it does its own locking. */
+static struct {
+    int (*size)(int *w, int *h);
+    void (*render)(uint32_t *out, int w, int h);
+} display_ext;
+
+/* What changed since a window last asked: a counter and a rectangle.
+ * Written by devices under LOCK(); display_frame() may be read anywhere. */
+static volatile atom_t display_frames;
+static int display_dirty[4], display_dirty_on;   /* x0, y0, x1, y1 (exclusive); under LOCK() */
+MAYBE_UNUSED static void display_mark_dirty(int x, int y, int w, int h)
+{
+    if (w <= 0 || h <= 0) return;
+    if (!display_dirty_on) {
+        display_dirty[0] = x; display_dirty[1] = y; display_dirty[2] = x + w; display_dirty[3] = y + h;
+        display_dirty_on = 1;
+    } else {
+        if (x < display_dirty[0]) display_dirty[0] = x;
+        if (y < display_dirty[1]) display_dirty[1] = y;
+        if (x + w > display_dirty[2]) display_dirty[2] = x + w;
+        if (y + h > display_dirty[3]) display_dirty[3] = y + h;
+    }
+    display_frames++;
+}
+MAYBE_UNUSED static unsigned display_frame(void) { return (unsigned)display_frames; }
+/* The area changed since the last call: 1 and r = x0, y0, x1, y1, or 0 if
+ * nothing. Takes LOCK() itself. */
+MAYBE_UNUSED static int display_take_dirty(int r[4])
+{
+    LOCK();
+    int on = display_dirty_on;
+    if (on) memcpy(r, display_dirty, sizeof display_dirty);
+    display_dirty_on = 0;
+    UNLOCK();
+    return on;
+}
 
 /* 6-bit DAC entry as 0x00RRGGBB */
 static uint32_t dac_rgb(uint8_t i)
@@ -132,6 +181,7 @@ MAYBE_UNUSED static void text_fb_render(uint32_t *out, uint32_t ms)
 /* Which picture the screen shows, and its size in pixels. */
 MAYBE_UNUSED static int display_size(int *w, int *h)
 {
+    if (display_ext.size && display_ext.size(w, h)) return DISPLAY_FB;
     if (vga_fb_mode(w, h)) return DISPLAY_FB;
     if (vga_mode == 0x13) { *w = 320; *h = 200; return DISPLAY_13H; }
     *w = TEXT_FB_W; *h = TEXT_FB_H;
@@ -144,7 +194,8 @@ MAYBE_UNUSED static void display_render(uint32_t *out, int w, int h, uint32_t ms
 {
     int cw, ch, kind = display_size(&cw, &ch);
     if (cw != w || ch != h) { memset(out, 0, (size_t)w * (size_t)h * 4); return; }
-    if (kind == DISPLAY_FB) vga_fb_render(out, w, h);
+    if (kind == DISPLAY_FB && display_ext.size && display_ext.size(&cw, &ch)) display_ext.render(out, w, h);
+    else if (kind == DISPLAY_FB) vga_fb_render(out, w, h);
     else if (kind == DISPLAY_TEXT) text_fb_render(out, ms);
     else {
         const uint8_t *vm = gpa_fixed(0xA0000, 64000);

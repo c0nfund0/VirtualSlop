@@ -394,7 +394,21 @@ to 77 ms): SetTimer(33 ms) rounds up to Windows' 15.6 ms tick.
    nearly no CPU). Also follow the host monitor's refresh rate instead of
    a fixed 60 Hz (120/144 Hz monitors). Expected: the window adds ~2 ms
    instead of up to 17.
-3. **virtio-gpu 2D, medium.** On `src/dev_virtio.h` (the transport
+3. **virtio-gpu 2D, medium. Base written 2026-12-17 (branch
+   feature/virtio-gpu), `-vga virtio`:** the std-VGA becomes QEMU's
+   virtio-vga (1AF4:1050, one display device; firmware and text mode keep
+   the VGA), 2D commands and the cursor queue (`src/dev_virtio_gpu.h`).
+   Ran on KVM (Alpine's virtio_gpu: card0, fb0, console on screen;
+   `tests/test_virtio_gpu_linux.sh`) and on WHP (Ubuntu 24.04 live desktop
+   at 1280x800 on virtio_gpu, the guest's pointer as a cursor image;
+   pointer move to screen through the control port: median 12 ms against
+   24 ms with std-VGA, same script - the poll step was 14 against 25 ms, so
+   part of that is resolution). Not yet: the cursor drawn at the host
+   mouse position (it is drawn where the guest puts it), resolution
+   following the window (EVENT_DISPLAY), EDID, Windows' viogpudo (never
+   run), the windows repainting on `display_frame()` (Stage D item 2's
+   polling can use it), snapshots of its state. Original plan: On
+   `src/dev_virtio.h` (the transport
    virtio-fs already uses). The guest says which rectangle changed
    (RESOURCE_FLUSH), so no polling at all; a **hardware cursor** (the
    pointer is a separate image vslop draws at the host mouse position, so

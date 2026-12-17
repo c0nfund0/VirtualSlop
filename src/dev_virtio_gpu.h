@@ -1,0 +1,477 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * dev_virtio_gpu.h - the virtio GPU, 2D only (-vga virtio). Written from the
+ * OASIS virtio 1.2 specification, section 5.7 (GPU device); no code from
+ * other emulators. Included by vslop_core.h after dev_virtio.h.
+ *
+ * What the guest sees: QEMU's "virtio-vga". The std-VGA at 00:02.0
+ * (dev_vga.h) keeps everything it has - BAR0 framebuffer, BAR2 registers,
+ * the VGA and DISPI ports, so the built-in BIOS, text mode and the firmware
+ * (OVMF's QemuVideoDxe lists 1AF4:1050 as "QEMU VirtIO VGA") work as
+ * before - but its IDs become 1AF4:1050 revision 1, subsystem 1AF4:1100,
+ * and the virtio registers (dev_virtio.h's layout) and MSI-X sit in BAR4.
+ * One device, so a guest has one display: Linux's virtio_gpu driver binds
+ * it as a VGA-class device and takes the firmware framebuffer's place;
+ * Windows' virtio-win viogpudo matches PCI\VEN_1AF4&DEV_1050. Until a
+ * driver sets a scanout, the screen is the VGA's; from then on (until the
+ * driver resets the device, or the machine resets) it is the scanout's.
+ *
+ * Why a guest gets something from it (ROADMAP Stage D): the driver tells
+ * the device which rectangle changed (RESOURCE_FLUSH), so the window can
+ * repaint exactly then (display_frame()/display_take_dirty()), and the
+ * mouse pointer is a separate image (the cursor queue), drawn on top by
+ * vslop, so moving it needs no redraw by the guest.
+ *
+ * Implemented: GET_DISPLAY_INFO (one scanout, 1280x800), RESOURCE_CREATE_2D
+ * (the eight 32-bit formats), RESOURCE_UNREF, RESOURCE_ATTACH_BACKING /
+ * DETACH_BACKING, SET_SCANOUT, TRANSFER_TO_HOST_2D, RESOURCE_FLUSH,
+ * UPDATE_CURSOR, MOVE_CURSOR. No feature bits: no 3D (VIRGL), no EDID, no
+ * blobs or UUIDs, no context init. Not yet: display size following the
+ * window (VIRTIO_GPU_EVENT_DISPLAY); the cursor drawn at the host mouse.
+ *
+ * Security (every field comes from the guest):
+ *  - requests are read with vio_read() into a fixed local buffer; a request
+ *    shorter than its command is refused (ERR_UNSPEC);
+ *  - resource ids are looked up, never used as indexes; at most
+ *    VGPU_MAX_RES resources, each at most VGPU_MAX_DIM a side; their host
+ *    memory (pixels and backing lists) counts against VGPU_MEM_BUDGET, and
+ *    a create that would pass it gets ERR_OUT_OF_MEMORY;
+ *  - rectangles are checked against the resource in 64-bit arithmetic
+ *    (x + width <= resource width ...), so no sum can wrap;
+ *  - a backing list has at most VGPU_MAX_ENTRIES entries, each checked to
+ *    lie in guest RAM when attached and again (gpa_ptr()) at every copy;
+ *    a transfer's source range must lie within the backing's total length;
+ *  - the guest's pages are only read, never kept as host pointers: guest
+ *    memory can be moved or remapped by the guest between commands.
+ * Threads: commands run on a vCPU thread under LOCK(); the windows and
+ * screenshots draw through vgpu_render(), which takes LOCK() itself (both
+ * platforms' locks are recursive), so a resource cannot be freed under it.
+ */
+
+#define VGPU_MAX_RES      1024u
+#define VGPU_MAX_DIM      16384u
+#define VGPU_MEM_BUDGET   (256ull << 20)
+#define VGPU_MAX_ENTRIES  16384u
+#define VGPU_QSIZE        256
+#define VGPU_CQSIZE       64
+#define VGPU_CURSOR       64
+#define VGPU_DEF_W        1280u
+#define VGPU_DEF_H        800u
+
+enum {
+    VGPU_CMD_GET_DISPLAY_INFO = 0x0100, VGPU_CMD_RESOURCE_CREATE_2D, VGPU_CMD_RESOURCE_UNREF,
+    VGPU_CMD_SET_SCANOUT, VGPU_CMD_RESOURCE_FLUSH, VGPU_CMD_TRANSFER_TO_HOST_2D,
+    VGPU_CMD_RESOURCE_ATTACH_BACKING, VGPU_CMD_RESOURCE_DETACH_BACKING,
+    VGPU_CMD_UPDATE_CURSOR = 0x0300, VGPU_CMD_MOVE_CURSOR,
+    VGPU_RESP_OK_NODATA = 0x1100, VGPU_RESP_OK_DISPLAY_INFO,
+    VGPU_RESP_ERR_UNSPEC = 0x1200, VGPU_RESP_ERR_OUT_OF_MEMORY, VGPU_RESP_ERR_INVALID_SCANOUT_ID,
+    VGPU_RESP_ERR_INVALID_RESOURCE_ID, VGPU_RESP_ERR_INVALID_CONTEXT_ID, VGPU_RESP_ERR_INVALID_PARAMETER,
+};
+#define VGPU_FLAG_FENCE 1u
+#define VGPU_HDR        24u        /* struct virtio_gpu_ctrl_hdr */
+
+typedef struct { uint64_t addr, start; uint32_t len; } VgpuSeg;   /* start: offset in the backing */
+typedef struct {
+    uint32_t id;                   /* 0 = free slot */
+    uint32_t fmt, w, h;
+    uint8_t ri, gi, bi, ai;        /* byte of R, G, B and alpha in a pixel (ai 4 = none) */
+    uint8_t *px;                   /* w * h * 4 bytes, the guest's format */
+    VgpuSeg *back;
+    uint32_t nback;
+    uint64_t back_len;
+} VgpuRes;
+
+#ifndef VGPU_DEFAULT
+#define VGPU_DEFAULT 0             /* test builds only: -DVGPU_DEFAULT=1 makes virtio the default */
+#endif
+MAYBE_UNUSED static int g_vga_virtio = VGPU_DEFAULT;   /* -vga virtio */
+static struct {
+    VirtioDev v;
+    VgpuRes res[VGPU_MAX_RES];
+    uint64_t mem_used;
+    VioChain chain;
+    uint32_t disp_w, disp_h;       /* what GET_DISPLAY_INFO reports */
+    uint32_t so_res, so_x, so_y, so_w, so_h;   /* scanout 0; so_res 0 = off (the VGA shows) */
+    int cur_on;
+    uint32_t cur_px[VGPU_CURSOR * VGPU_CURSOR];   /* 0xAARRGGBB, alpha premultiplied */
+    int32_t cur_x, cur_y, cur_hx, cur_hy;
+    uint64_t cmds, flushes, transfers;            /* counters, for tests */
+} vgpu;
+
+static uint32_t vg_u32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static uint64_t vg_u64(const uint8_t *p) { uint64_t v; memcpy(&v, p, 8); return v; }
+static void vg_p32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
+
+/* The byte positions of a format's channels; 0 if not a format we take. */
+static int vgpu_format(uint32_t fmt, VgpuRes *r)
+{
+    static const struct { uint32_t f; uint8_t ri, gi, bi, ai; } t[] = {
+        { 1, 2, 1, 0, 3 },    /* B8G8R8A8_UNORM */
+        { 2, 2, 1, 0, 4 },    /* B8G8R8X8_UNORM: Linux's XRGB8888 */
+        { 3, 1, 2, 3, 0 },    /* A8R8G8B8_UNORM */
+        { 4, 1, 2, 3, 4 },    /* X8R8G8B8_UNORM */
+        { 67, 0, 1, 2, 3 },   /* R8G8B8A8_UNORM */
+        { 68, 3, 2, 1, 4 },   /* X8B8G8R8_UNORM */
+        { 121, 3, 2, 1, 0 },  /* A8B8G8R8_UNORM */
+        { 134, 0, 1, 2, 4 },  /* R8G8B8X8_UNORM */
+    };
+    for (size_t i = 0; i < sizeof t / sizeof t[0]; i++)
+        if (t[i].f == fmt) { r->ri = t[i].ri; r->gi = t[i].gi; r->bi = t[i].bi; r->ai = t[i].ai; return 1; }
+    return 0;
+}
+
+static VgpuRes *vgpu_find(uint32_t id)
+{
+    if (!id) return NULL;
+    for (uint32_t i = 0; i < VGPU_MAX_RES; i++) if (vgpu.res[i].id == id) return &vgpu.res[i];
+    return NULL;
+}
+
+static void vgpu_detach(VgpuRes *r)
+{
+    if (r->back) vgpu.mem_used -= (uint64_t)r->nback * sizeof *r->back;
+    free(r->back);
+    r->back = NULL; r->nback = 0; r->back_len = 0;
+}
+static void vgpu_free(VgpuRes *r)
+{
+    vgpu_detach(r);
+    if (r->px) vgpu.mem_used -= (uint64_t)r->w * r->h * 4;
+    free(r->px);
+    if (vgpu.so_res == r->id) vgpu.so_res = 0;
+    memset(r, 0, sizeof *r);
+}
+
+/* Copy n bytes at offset off of r's backing (guest memory) to dst. 1 = all
+ * of it; 0 = some part is not in the backing or not in RAM (dst is then
+ * partly zero). */
+static int vgpu_back_read(const VgpuRes *r, uint64_t off, uint8_t *dst, uint64_t n)
+{
+    if (off > r->back_len || n > r->back_len - off) { memset(dst, 0, (size_t)n); return 0; }
+    uint32_t lo = 0, hi = r->nback;     /* the last segment starting at or before off */
+    while (hi - lo > 1) { uint32_t m = lo + (hi - lo) / 2; if (r->back[m].start <= off) lo = m; else hi = m; }
+    while (n) {
+        if (lo >= r->nback) { memset(dst, 0, (size_t)n); return 0; }
+        const VgpuSeg *s = &r->back[lo];
+        uint64_t in = off - s->start, k = s->len - in;
+        if (k > n) k = n;
+        const uint8_t *g = gpa_ptr(s->addr + in, k);   /* checked again: RAM may be smaller now */
+        if (!g) { memset(dst, 0, (size_t)n); return 0; }
+        memcpy(dst, g, (size_t)k);
+        dst += k; off += k; n -= k; lo++;
+    }
+    return 1;
+}
+
+/* A rectangle inside a w x h resource, in 64-bit arithmetic. */
+static int vgpu_rect_ok(const uint8_t *rc, uint32_t w, uint32_t h)
+{
+    uint64_t x = vg_u32(rc), y = vg_u32(rc + 4), rw = vg_u32(rc + 8), rh = vg_u32(rc + 12);
+    return x + rw <= w && y + rh <= h;
+}
+
+static uint32_t vgpu_cmd_create(const uint8_t *q)
+{
+    uint32_t id = vg_u32(q + 24), fmt = vg_u32(q + 28), w = vg_u32(q + 32), h = vg_u32(q + 36);
+    if (!id || vgpu_find(id)) return VGPU_RESP_ERR_INVALID_RESOURCE_ID;
+    VgpuRes t;
+    memset(&t, 0, sizeof t);
+    if (!vgpu_format(fmt, &t) || !w || !h || w > VGPU_MAX_DIM || h > VGPU_MAX_DIM) return VGPU_RESP_ERR_INVALID_PARAMETER;
+    uint64_t bytes = (uint64_t)w * h * 4;
+    if (bytes > VGPU_MEM_BUDGET - vgpu.mem_used) return VGPU_RESP_ERR_OUT_OF_MEMORY;
+    VgpuRes *r = NULL;
+    for (uint32_t i = 0; i < VGPU_MAX_RES && !r; i++) if (!vgpu.res[i].id) r = &vgpu.res[i];
+    if (!r) return VGPU_RESP_ERR_OUT_OF_MEMORY;
+    t.px = (uint8_t *)calloc(1, (size_t)bytes);
+    if (!t.px) return VGPU_RESP_ERR_OUT_OF_MEMORY;
+    t.id = id; t.fmt = fmt; t.w = w; t.h = h;
+    *r = t;
+    vgpu.mem_used += bytes;
+    return VGPU_RESP_OK_NODATA;
+}
+
+static uint32_t vgpu_cmd_attach(VirtioDev *v, const uint8_t *q, uint64_t qlen)
+{
+    VgpuRes *r = vgpu_find(vg_u32(q + 24));
+    uint32_t n = vg_u32(q + 28);
+    if (!r) return VGPU_RESP_ERR_INVALID_RESOURCE_ID;
+    if (r->back) return VGPU_RESP_ERR_UNSPEC;            /* attached already */
+    if (!n || n > VGPU_MAX_ENTRIES) return VGPU_RESP_ERR_INVALID_PARAMETER;
+    if (qlen < 32 + 16ull * n) return VGPU_RESP_ERR_UNSPEC;
+    uint64_t bytes = (uint64_t)n * sizeof(VgpuSeg);
+    if (bytes > VGPU_MEM_BUDGET - vgpu.mem_used) return VGPU_RESP_ERR_OUT_OF_MEMORY;
+    VgpuSeg *b = (VgpuSeg *)malloc((size_t)bytes);
+    uint8_t *raw = (uint8_t *)malloc(16u * n);
+    if (!b || !raw) { free(b); free(raw); return VGPU_RESP_ERR_OUT_OF_MEMORY; }
+    if (vio_read(v, &vgpu.chain, 32, raw, 16ull * n) != 16ull * n) { free(b); free(raw); return VGPU_RESP_ERR_UNSPEC; }
+    uint64_t total = 0;
+    uint32_t k = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        uint64_t addr = vg_u64(raw + 16u * i);
+        uint32_t len = vg_u32(raw + 16u * i + 8);
+        if (!len) continue;
+        if (!gpa_ptr(addr, len)) { free(b); free(raw); return VGPU_RESP_ERR_INVALID_PARAMETER; }
+        b[k].addr = addr; b[k].len = len; b[k].start = total;
+        total += len; k++;                                  /* at most 16384 * 4 GB: no overflow */
+    }
+    free(raw);
+    if (!k) { free(b); return VGPU_RESP_ERR_INVALID_PARAMETER; }
+    r->back = b; r->nback = k; r->back_len = total;
+    vgpu.mem_used += (uint64_t)k * sizeof(VgpuSeg);
+    return VGPU_RESP_OK_NODATA;
+}
+
+static uint32_t vgpu_cmd_transfer(VirtioDev *v, const uint8_t *q)
+{
+    const uint8_t *rc = q + 24;
+    uint64_t off = vg_u64(q + 40);
+    VgpuRes *r = vgpu_find(vg_u32(q + 48));
+    if (!r) return VGPU_RESP_ERR_INVALID_RESOURCE_ID;
+    if (!vgpu_rect_ok(rc, r->w, r->h)) return VGPU_RESP_ERR_INVALID_PARAMETER;
+    if (!r->back || !vio_dma_ok(v)) return VGPU_RESP_ERR_UNSPEC;
+    uint32_t x = vg_u32(rc), y = vg_u32(rc + 4), w = vg_u32(rc + 8), h = vg_u32(rc + 12);
+    if (!w || !h) return VGPU_RESP_OK_NODATA;
+    uint64_t stride = (uint64_t)r->w * 4, row = (uint64_t)w * 4;
+    /* rows at off, off + stride, ...: the last ends at off + (h-1)*stride + row */
+    if (off > r->back_len || (uint64_t)(h - 1) * stride + row > r->back_len - off) return VGPU_RESP_ERR_INVALID_PARAMETER;
+    int ok = 1;
+    for (uint32_t i = 0; i < h; i++)
+        ok &= vgpu_back_read(r, off + stride * i, r->px + ((uint64_t)y + i) * stride + (uint64_t)x * 4, row);
+    vgpu.transfers++;
+    return ok ? VGPU_RESP_OK_NODATA : VGPU_RESP_ERR_INVALID_PARAMETER;
+}
+
+static uint32_t vgpu_cmd_scanout(const uint8_t *q)
+{
+    const uint8_t *rc = q + 24;
+    uint32_t sid = vg_u32(q + 40), id = vg_u32(q + 44);
+    if (sid != 0) return VGPU_RESP_ERR_INVALID_SCANOUT_ID;
+    if (!id) { vgpu.so_res = 0; display_mark_dirty(0, 0, (int)vgpu.disp_w, (int)vgpu.disp_h); return VGPU_RESP_OK_NODATA; }
+    VgpuRes *r = vgpu_find(id);
+    if (!r) return VGPU_RESP_ERR_INVALID_RESOURCE_ID;
+    uint32_t w = vg_u32(rc + 8), h = vg_u32(rc + 12);
+    if (!vgpu_rect_ok(rc, r->w, r->h) || !w || !h) return VGPU_RESP_ERR_INVALID_PARAMETER;
+    vgpu.so_res = id; vgpu.so_x = vg_u32(rc); vgpu.so_y = vg_u32(rc + 4); vgpu.so_w = w; vgpu.so_h = h;
+    display_mark_dirty(0, 0, (int)w, (int)h);
+    return VGPU_RESP_OK_NODATA;
+}
+
+static uint32_t vgpu_cmd_flush(const uint8_t *q)
+{
+    const uint8_t *rc = q + 24;
+    VgpuRes *r = vgpu_find(vg_u32(q + 40));
+    if (!r) return VGPU_RESP_ERR_INVALID_RESOURCE_ID;
+    if (!vgpu_rect_ok(rc, r->w, r->h)) return VGPU_RESP_ERR_INVALID_PARAMETER;
+    vgpu.flushes++;
+    if (r->id == vgpu.so_res) {   /* the part of it on screen, in screen coordinates */
+        int64_t x0 = vg_u32(rc), y0 = vg_u32(rc + 4), x1 = x0 + vg_u32(rc + 8), y1 = y0 + vg_u32(rc + 12);
+        int64_t sx0 = vgpu.so_x, sy0 = vgpu.so_y, sx1 = sx0 + vgpu.so_w, sy1 = sy0 + vgpu.so_h;
+        if (x0 < sx0) x0 = sx0;
+        if (y0 < sy0) y0 = sy0;
+        if (x1 > sx1) x1 = sx1;
+        if (y1 > sy1) y1 = sy1;
+        if (x1 > x0 && y1 > y0) display_mark_dirty((int)(x0 - sx0), (int)(y0 - sy0), (int)(x1 - x0), (int)(y1 - y0));
+    }
+    return VGPU_RESP_OK_NODATA;
+}
+
+static void vgpu_cursor_dirty(void)
+{
+    if (vgpu.cur_on) display_mark_dirty(vgpu.cur_x - vgpu.cur_hx, vgpu.cur_y - vgpu.cur_hy, VGPU_CURSOR, VGPU_CURSOR);
+}
+
+/* struct virtio_gpu_update_cursor: hdr, pos {scanout, x, y, pad}, resource, hot_x, hot_y, pad */
+static void vgpu_cursor_cmd(uint32_t type, const uint8_t *q)
+{
+    if (vg_u32(q + 24) != 0) return;               /* scanout 0 only */
+    vgpu_cursor_dirty();                           /* where it was */
+    vgpu.cur_x = (int32_t)vg_u32(q + 28);
+    vgpu.cur_y = (int32_t)vg_u32(q + 32);
+    if (vgpu.cur_x < -VGPU_CURSOR || vgpu.cur_x > (int32_t)VGPU_MAX_DIM) vgpu.cur_x = -VGPU_CURSOR;
+    if (vgpu.cur_y < -VGPU_CURSOR || vgpu.cur_y > (int32_t)VGPU_MAX_DIM) vgpu.cur_y = -VGPU_CURSOR;
+    if (type == VGPU_CMD_UPDATE_CURSOR) {
+        VgpuRes *r = vgpu_find(vg_u32(q + 40));
+        vgpu.cur_on = 0;
+        if (r && r->w <= VGPU_CURSOR && r->h <= VGPU_CURSOR) {   /* copied now: the guest may unref it */
+            /* The fourth byte is alpha even in an "X" format: Linux makes
+             * every dumb buffer, the cursor's too, B8G8R8X8 and puts ARGB
+             * in it (seen on WHP with Ubuntu 24.04: an opaque black box). */
+            unsigned ai = 6u - r->ri - r->gi - r->bi;
+            memset(vgpu.cur_px, 0, sizeof vgpu.cur_px);
+            for (uint32_t y = 0; y < r->h; y++)
+                for (uint32_t x = 0; x < r->w; x++) {
+                    const uint8_t *p = r->px + ((uint64_t)y * r->w + x) * 4;
+                    uint32_t a = p[ai];
+                    vgpu.cur_px[y * VGPU_CURSOR + x] = a << 24 | (uint32_t)p[r->ri] << 16 | (uint32_t)p[r->gi] << 8 | p[r->bi];
+                }
+            uint32_t hx = vg_u32(q + 44), hy = vg_u32(q + 48);
+            vgpu.cur_hx = (int32_t)(hx < VGPU_CURSOR ? hx : 0);
+            vgpu.cur_hy = (int32_t)(hy < VGPU_CURSOR ? hy : 0);
+            vgpu.cur_on = 1;
+        }
+    }
+    vgpu_cursor_dirty();                           /* where it is now */
+}
+
+/* One control queue request in vgpu.chain. */
+static void vgpu_ctrl(VirtioDev *v)
+{
+    uint8_t q[64], rsp[VGPU_HDR + 16 * 24];
+    memset(q, 0, sizeof q);
+    uint64_t qlen = vgpu.chain.rd_len;
+    uint64_t got = vio_read(v, &vgpu.chain, 0, q, sizeof q);
+    uint32_t type = got >= VGPU_HDR ? vg_u32(q) : 0, rlen = VGPU_HDR, st;
+    memset(rsp, 0, sizeof rsp);
+    static const struct { uint32_t type, len; } need[] = {
+        { VGPU_CMD_GET_DISPLAY_INFO, 24 }, { VGPU_CMD_RESOURCE_CREATE_2D, 40 }, { VGPU_CMD_RESOURCE_UNREF, 32 },
+        { VGPU_CMD_SET_SCANOUT, 48 }, { VGPU_CMD_RESOURCE_FLUSH, 48 }, { VGPU_CMD_TRANSFER_TO_HOST_2D, 56 },
+        { VGPU_CMD_RESOURCE_ATTACH_BACKING, 32 }, { VGPU_CMD_RESOURCE_DETACH_BACKING, 32 },
+    };
+    uint32_t minlen = 0;
+    for (size_t i = 0; i < sizeof need / sizeof need[0]; i++) if (need[i].type == type) minlen = need[i].len;
+    vgpu.cmds++;
+    if (!minlen || got < minlen) st = VGPU_RESP_ERR_UNSPEC;
+    else switch (type) {
+    case VGPU_CMD_GET_DISPLAY_INFO:
+        st = VGPU_RESP_OK_DISPLAY_INFO;
+        vg_p32(rsp + 24 + 8, vgpu.disp_w); vg_p32(rsp + 24 + 12, vgpu.disp_h);
+        vg_p32(rsp + 24 + 16, 1);                  /* enabled */
+        rlen = sizeof rsp;
+        break;
+    case VGPU_CMD_RESOURCE_CREATE_2D: st = vgpu_cmd_create(q); break;
+    case VGPU_CMD_RESOURCE_UNREF: {
+        VgpuRes *r = vgpu_find(vg_u32(q + 24));
+        if (r) vgpu_free(r);
+        st = r ? VGPU_RESP_OK_NODATA : VGPU_RESP_ERR_INVALID_RESOURCE_ID;
+        break; }
+    case VGPU_CMD_SET_SCANOUT: st = vgpu_cmd_scanout(q); break;
+    case VGPU_CMD_RESOURCE_FLUSH: st = vgpu_cmd_flush(q); break;
+    case VGPU_CMD_TRANSFER_TO_HOST_2D: st = vgpu_cmd_transfer(v, q); break;
+    case VGPU_CMD_RESOURCE_ATTACH_BACKING: st = vgpu_cmd_attach(v, q, qlen); break;
+    case VGPU_CMD_RESOURCE_DETACH_BACKING: {
+        VgpuRes *r = vgpu_find(vg_u32(q + 24));
+        if (r) vgpu_detach(r);
+        st = r ? VGPU_RESP_OK_NODATA : VGPU_RESP_ERR_INVALID_RESOURCE_ID;
+        break; }
+    default: st = VGPU_RESP_ERR_UNSPEC; break;
+    }
+    vg_p32(rsp, st);
+    if (got >= VGPU_HDR && (vg_u32(q + 4) & VGPU_FLAG_FENCE)) {   /* fenced: done now, say which fence */
+        vg_p32(rsp + 4, VGPU_FLAG_FENCE);
+        memcpy(rsp + 8, q + 8, 8);                 /* fence_id */
+        memcpy(rsp + 16, q + 16, 4);               /* ctx_id */
+    }
+    uint64_t w = vio_write(v, &vgpu.chain, 0, rsp, rlen);
+    virtq_push(v, 0, &vgpu.chain, (uint32_t)w);
+}
+
+static void vgpu_notify(VirtioDev *v, int qi)
+{
+    for (int k = 0; k < VGPU_QSIZE; k++) {
+        if (virtq_pop(v, qi, &vgpu.chain) <= 0) return;
+        if (qi == 0) { vgpu_ctrl(v); continue; }
+        uint8_t q[56];
+        memset(q, 0, sizeof q);
+        if (vio_read(v, &vgpu.chain, 0, q, sizeof q) == sizeof q) {
+            uint32_t type = vg_u32(q);
+            if (type == VGPU_CMD_UPDATE_CURSOR || type == VGPU_CMD_MOVE_CURSOR) vgpu_cursor_cmd(type, q);
+        }
+        virtq_push(v, 1, &vgpu.chain, 0);
+    }
+}
+
+static void vgpu_reset(VirtioDev *v)
+{
+    (void)v;
+    for (uint32_t i = 0; i < VGPU_MAX_RES; i++) if (vgpu.res[i].id) vgpu_free(&vgpu.res[i]);
+    if (vgpu.so_res) display_mark_dirty(0, 0, (int)vgpu.so_w, (int)vgpu.so_h);
+    vgpu.so_res = 0; vgpu.cur_on = 0; vgpu.mem_used = 0;
+    vg_p32(vgpu.v.devcfg, 0);                      /* events_read */
+}
+
+/* events_clear (offset 4) clears bits of events_read; the rest is read-only */
+static void vgpu_cfg_write(VirtioDev *v, uint32_t off, int sz, uint64_t val)
+{
+    if (off == 4 && sz == 4) vg_p32(v->devcfg, vg_u32(v->devcfg) & ~(uint32_t)val);
+}
+
+/* ---- the screen */
+static int vgpu_size(int *w, int *h)
+{
+    if (!vgpu.so_res) return 0;
+    *w = (int)vgpu.so_w; *h = (int)vgpu.so_h;
+    return 1;
+}
+static void vgpu_render(uint32_t *out, int w, int h)
+{
+    LOCK();
+    VgpuRes *r = vgpu.so_res ? vgpu_find(vgpu.so_res) : NULL;
+    if (!r || (uint32_t)w != vgpu.so_w || (uint32_t)h != vgpu.so_h) {
+        UNLOCK();
+        memset(out, 0, (size_t)w * (size_t)h * 4);
+        return;
+    }
+    for (int y = 0; y < h; y++) {   /* SET_SCANOUT checked that the rectangle is inside r */
+        const uint8_t *p = r->px + (((uint64_t)vgpu.so_y + (uint64_t)y) * r->w + vgpu.so_x) * 4;
+        uint32_t *o = out + (size_t)y * (size_t)w;
+        if (r->ri == 2 && r->gi == 1 && r->bi == 0)
+            for (int x = 0; x < w; x++) o[x] = rd32_p(p + 4 * x) & 0xFFFFFF;
+        else
+            for (int x = 0; x < w; x++, p += 4) o[x] = (uint32_t)p[r->ri] << 16 | (uint32_t)p[r->gi] << 8 | p[r->bi];
+    }
+    if (vgpu.cur_on) {
+        int x0 = vgpu.cur_x - vgpu.cur_hx, y0 = vgpu.cur_y - vgpu.cur_hy;
+        for (int j = 0; j < VGPU_CURSOR; j++) {
+            int y = y0 + j;
+            if (y < 0 || y >= h) continue;
+            for (int i = 0; i < VGPU_CURSOR; i++) {
+                int x = x0 + i;
+                if (x < 0 || x >= w) continue;
+                uint32_t c = vgpu.cur_px[j * VGPU_CURSOR + i], a = c >> 24;
+                if (!a) continue;
+                uint32_t d = out[(size_t)y * (size_t)w + (size_t)x], o = 0;
+                for (int s = 0; s < 24; s += 8) {       /* premultiplied: src + dst * (1 - a) */
+                    uint32_t v = ((c >> s) & 255) + ((d >> s) & 255) * (255 - a) / 255;
+                    o |= (v > 255 ? 255 : v) << s;
+                }
+                out[(size_t)y * (size_t)w + (size_t)x] = o;
+            }
+        }
+    }
+    UNLOCK();
+}
+
+/* ---- set-up */
+static void vgpu_pci_hook(PciFn *f)
+{
+    pci_put16(f, 0x00, 0x1AF4);
+    pci_put16(f, 0x02, 0x1050);    /* 1040h + 16, the GPU */
+    f->cfg[0x08] = 1;              /* revision 1: a modern-only virtio device */
+    virtio_pci_attach(&vgpu.v, f);
+}
+
+/* -vga virtio: make the std-VGA a virtio-vga. Call before pci_register()
+ * creates the functions. */
+static void virtio_gpu_register(void)
+{
+    if (!g_vga_virtio) return;
+    VirtioDev *v = &vgpu.v;
+    v->slot = 2;
+    v->virtio_id = 16;
+    v->class_rev = 0x03000001u;
+    v->bar = 4;
+    v->nq = 2;
+    v->qmax[0] = VGPU_QSIZE; v->qmax[1] = VGPU_CQSIZE;
+    v->devcfg_len = 16;            /* events_read, events_clear, num_scanouts, num_capsets */
+    vg_p32(v->devcfg + 8, 1);
+    v->queue_notify = vgpu_notify;
+    v->dev_reset = vgpu_reset;
+    v->devcfg_write = vgpu_cfg_write;
+    v->ctx = &vgpu;
+    vgpu.disp_w = VGPU_DEF_W; vgpu.disp_h = VGPU_DEF_H;
+    virtio_register(v);
+    vga_pci_hook = vgpu_pci_hook;
+    vga_cfg_hook = vio_cfg_written;
+    display_ext.size = vgpu_size;
+    display_ext.render = vgpu_render;
+}

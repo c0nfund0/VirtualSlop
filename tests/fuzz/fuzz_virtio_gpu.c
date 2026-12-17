@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * fuzz_virtio_gpu.c - libFuzzer harness for the virtio GPU (-vga virtio:
+ * src/dev_virtio_gpu.h on src/dev_virtio.h and the std-VGA function), on
+ * the machine model with no hypervisor (tests/control_stub.h).
+ *
+ * Each input starts from a device reset and set-up, then runs operations:
+ *
+ *   0  raw control request: u8 type selector, u8 length, u8 reply length,
+ *      that many body bytes (bytes 24-31 patched with a small resource id
+ *      so deeper paths are reached)
+ *   1  templated control request: u8 kind, u8 id, u32 a, b, c, d - create,
+ *      attach (1-4 entries near RAM's edges), transfer, flush, set scanout,
+ *      unref, detach, display info - with the values used as sizes,
+ *      rectangles and offsets
+ *   2  cursor request: u8 update/move, u32 x, y, u8 id, u8 hot x, hot y
+ *   3  raw descriptor chain on queue 0 or 1: u8 count (1-6), 16 bytes each
+ *   4  BAR4 write: u16 offset, u8 size, u64 value;  5  BAR4 read
+ *   6  PCI configuration write: u8 offset, u8 size, u32 value
+ *   7  device reset and set-up again
+ *   8  draw the screen as a window would, and take the dirty area
+ *
+ * Checked besides ASan/UBSan: the host memory accounted never passes the
+ * budget, and after the final reset it is back to 0 with no resource left.
+ */
+#include "../control_stub.h"
+
+static uint64_t bar;
+static uint64_t qdesc[2] = { 0x100000, 0x110000 }, qavail[2], qused[2];
+static uint16_t qsize[2] = { 64, 16 }, aidx[2];
+
+static uint64_t mr(uint32_t off, int sz) { return mmio_read(bar + off, sz); }
+static void mw(uint32_t off, int sz, uint64_t v) { mmio_write(bar + off, sz, v); }
+static void cfg_wr(int off, int sz, uint32_t v)
+{
+    bus_out(0xCF8, 4, 0x80000000u | 2u << 11 | (uint32_t)(off & 0xFC));
+    bus_out((uint16_t)(0xCFC + (off & 3)), sz, v);
+}
+static uint32_t cfg_rd(int off, int sz)
+{
+    bus_out(0xCF8, 4, 0x80000000u | 2u << 11 | (uint32_t)(off & 0xFC));
+    return bus_in((uint16_t)(0xCFC + (off & 3)), sz);
+}
+
+static void setup(void)
+{
+    cfg_wr(4, 2, 7);
+    bar = (uint64_t)(cfg_rd(0x20, 4) & ~0xFu) | (uint64_t)cfg_rd(0x24, 4) << 32;
+    mw(0x14, 1, 0); mw(0x14, 1, 3);
+    mw(0x08, 4, 1); mw(0x0C, 4, 1); mw(0x14, 1, 0x0B);
+    for (int q = 0; q < 2; q++) {
+        qavail[q] = qdesc[q] + 0x8000; qused[q] = qdesc[q] + 0xC000;
+        mw(0x16, 2, (uint64_t)q); mw(0x18, 2, qsize[q]);
+        mw(0x20, 8, qdesc[q]); mw(0x28, 8, qavail[q]); mw(0x30, 8, qused[q]);
+        uint16_t z = 0;
+        gpa_write(qavail[q], &z, 2); gpa_write(qavail[q] + 2, &z, 2);
+        mw(0x1C, 2, 1);
+        aidx[q] = 0;
+    }
+    mw(0x14, 1, 0x0F);
+}
+
+#define REQ_AT 0x200000u
+#define REP_AT 0x210000u
+static void post(int q, const uint64_t *a, const uint32_t *l, const uint16_t *fl, int n)
+{
+    for (int i = 0; i < n; i++) {
+        uint8_t e[16];
+        uint16_t f = (uint16_t)(fl[i] | (i + 1 < n ? 1 : 0)), nx = (uint16_t)(i + 1);
+        memcpy(e, &a[i], 8); memcpy(e + 8, &l[i], 4); memcpy(e + 12, &f, 2); memcpy(e + 14, &nx, 2);
+        gpa_write(qdesc[q] + 16u * (uint32_t)i, e, 16);
+    }
+    uint16_t h = 0;
+    gpa_write(qavail[q] + 4 + 2u * (aidx[q] % qsize[q]), &h, 2);
+    aidx[q]++;
+    gpa_write(qavail[q] + 2, &aidx[q], 2);
+    mw(0x1800 + 4u * (uint32_t)q, 2, (uint64_t)q);
+}
+static void request(int q, const uint8_t *req, uint32_t len, uint32_t cap)
+{
+    gpa_write(REQ_AT, req, len);
+    uint64_t a[2] = { REQ_AT, REP_AT };
+    uint32_t l[2] = { len, cap };
+    uint16_t f[2] = { 0, 2 };
+    post(q, a, l, f, cap ? 2 : 1);
+}
+
+static const uint8_t *p, *end;
+static int more(size_t n) { return (size_t)(end - p) >= n; }
+static uint8_t g8(void) { return more(1) ? *p++ : 0; }
+static uint16_t g16(void) { uint16_t v = 0; if (more(2)) { memcpy(&v, p, 2); p += 2; } return v; }
+static uint32_t g32(void) { uint32_t v = 0; if (more(4)) { memcpy(&v, p, 4); p += 4; } return v; }
+static uint64_t g64(void) { uint64_t v = 0; if (more(8)) { memcpy(&v, p, 8); p += 8; } return v; }
+static void w32(uint8_t *b, uint32_t v) { memcpy(b, &v, 4); }
+static void w64(uint8_t *b, uint64_t v) { memcpy(b, &v, 8); }
+
+static const uint32_t types[] = { 0x100, 0x101, 0x102, 0x103, 0x104, 0x105, 0x106, 0x107, 0x108, 0x109, 0x10A,
+                                  0x10C, 0x200, 0x300, 0x301, 0 };
+static uint32_t pick(uint32_t v)   /* sizes and coordinates: mostly small, sometimes at the edges */
+{
+    switch (v >> 29) {
+    case 0: return v & 15;
+    case 1: return v & 0x3FF;
+    case 2: return 16384 - (v & 3);
+    case 3: return 0xFFFFFFFFu - (v & 31);
+    default: return v & 0x7F;
+    }
+}
+
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
+{
+    static int inited;
+    if (!inited) {
+        ram_size = 32u << 20; ram_high = 0;
+        ram = (uint8_t *)calloc(1, ram_size);   /* guest-ram-setup */
+        g_ahci = 0;
+        g_vga_virtio = 1;
+        legacy_devices_register();
+        pci_reset();
+        pci_bios_place();
+        inited = 1;
+    }
+    setup();
+    p = data; end = data + size;
+    uint8_t b[600];
+    static uint32_t px[1280 * 800];
+    for (int ops = 0; more(1) && ops < 200; ops++) {
+        switch (g8() % 9) {
+        case 0: {
+            uint32_t type = types[g8() % (sizeof types / sizeof types[0])];
+            uint32_t len = g8(), cap = g8();
+            if (len < 24) len = 24 + len % 8;
+            memset(b, 0, sizeof b);
+            for (uint32_t i = 24; i < len && more(1); i++) b[i] = g8();
+            w32(b, type ? type : g32());
+            if (len >= 32) w32(b + 24, b[24] & 7);
+            request(0, b, len, cap * 2);
+            break; }
+        case 1: {
+            uint8_t kind = g8(), id = g8() & 7;
+            uint32_t a = g32(), c = g32(), d = g32(), e = g32();
+            memset(b, 0, sizeof b);
+            uint32_t len = 24;
+            switch (kind % 8) {
+            case 0: w32(b, 0x101); w32(b + 24, id); w32(b + 28, a % 3 ? 2 : a >> 8); w32(b + 32, pick(c)); w32(b + 36, pick(d)); len = 40; break;
+            case 1: {
+                uint32_t n = 1 + (a & 3);
+                w32(b, 0x106); w32(b + 24, id); w32(b + 28, (a & 0x80) ? e : n);
+                for (uint32_t i = 0; i < n; i++) {
+                    uint64_t at = (c >> 4 & 1) ? ram_size - (uint64_t)(d & 0xFFFF) : 0x400000ull + (uint64_t)(d & 0xFFFFF) * i;
+                    if (c & 0x100) at = ((uint64_t)e << 32) | d;
+                    w64(b + 32 + 16 * i, at); w32(b + 40 + 16 * i, (c & 1) ? pick(e) : 0x10000);
+                }
+                len = 32 + 16 * n; break; }
+            case 2: w32(b, 0x105); w32(b + 24, pick(a)); w32(b + 28, pick(c)); w32(b + 32, pick(d)); w32(b + 36, pick(e));
+                    w64(b + 40, (uint64_t)g32() << (g8() & 31)); w32(b + 48, id); len = 56; break;
+            case 3: w32(b, 0x104); w32(b + 24, pick(a)); w32(b + 28, pick(c)); w32(b + 32, pick(d)); w32(b + 36, pick(e)); w32(b + 40, id); len = 48; break;
+            case 4: w32(b, 0x103); w32(b + 24, pick(a)); w32(b + 28, pick(c)); w32(b + 32, pick(d)); w32(b + 36, pick(e));
+                    w32(b + 40, g8() & 1); w32(b + 44, id); len = 48; break;
+            case 5: w32(b, 0x102); w32(b + 24, id); len = 32; break;
+            case 6: w32(b, 0x107); w32(b + 24, id); len = 32; break;
+            default: w32(b, 0x100); break;
+            }
+            request(0, b, len, 512);
+            break; }
+        case 2: {
+            memset(b, 0, 56);
+            w32(b, (g8() & 1) ? 0x300 : 0x301);
+            w32(b + 28, g32()); w32(b + 32, g32()); w32(b + 40, g8() & 7); w32(b + 44, g8()); w32(b + 48, g8());
+            request(1, b, 56, 0);
+            break; }
+        case 3: {
+            int q = g8() & 1, n = 1 + g8() % 6;
+            uint64_t a[6]; uint32_t l[6]; uint16_t f[6];
+            for (int i = 0; i < n; i++) { a[i] = g64() & 0x3FFFFFF; l[i] = g32() & 0x1FFFF; f[i] = g16() & 0xFE; }
+            post(q, a, l, f, n);
+            break; }
+        case 4: { uint16_t o = g16() & 0x3FFF; uint8_t s = (uint8_t)(1 << (g8() & 3)); mw(o, s, g64()); break; }
+        case 5: { uint16_t o = g16() & 0x3FFF; (void)mr(o, 1 << (g8() & 3)); break; }
+        case 6: { uint8_t o = g8(); uint8_t s = (uint8_t)(1 << (g8() % 3)); cfg_wr(o, s, g32()); break; }
+        case 7: setup(); break;
+        default: {
+            int w, h, r[4];
+            display_size(&w, &h);
+            if ((size_t)w * (size_t)h <= sizeof px / 4) display_render(px, w, h, 0);
+            (void)display_take_dirty(r);
+            break; }
+        }
+        if (vgpu.mem_used > VGPU_MEM_BUDGET) abort();
+    }
+    pci_reset();          /* everything back: a machine reset frees all resources */
+    pci_bios_place();
+    if (vgpu.mem_used) abort();
+    for (uint32_t i = 0; i < VGPU_MAX_RES; i++) if (vgpu.res[i].id) abort();
+    return 0;
+}
