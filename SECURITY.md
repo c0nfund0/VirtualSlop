@@ -6,7 +6,10 @@ fixed on 2026-12-16, before this file was published; SEC-004, SEC-005,
 SEC-007, SEC-008 and SEC-012 were fixed next, and SEC-009 partially (see
 each finding's **Status** line for what is and is not covered); the rest are
 **open**. A second, independent review found four more issues (NEW-1 to
-NEW-4, section "Second review"); all four are addressed. Whether to fix them in C or to move to Rust is a later decision;
+NEW-4, section "Second review"); all four are addressed. A third review
+(2026-12-18, section "Third review") covered the code added on 2026-12-17
+and the host-side tools, and worked down the open findings: SEC-010 is
+fixed, SEC-006 and SEC-009 further narrowed. Whether to fix them in C or to move to Rust is a later decision;
 the section "Patterns" collects what bears on it.
 
 ## Scope, threat model, method
@@ -69,19 +72,19 @@ clang 14 static analyser. No product code was changed; the review added only
 | SEC-003 | Medium | IDE (`dev_ata.h`) | NULL dereference when an empty device is selected mid-command | review; confirmed; also found by the fuzzer | fixed |
 | SEC-004 | Medium | xHCI (`dev_xhci.h`) | Endless loop on an OUT endpoint ring that links to itself | review; confirmed by reproducer | fixed |
 | SEC-005 | Medium | AHCI (`dev_ahci.h`) | PRD table fetched twice from guest memory, unbounded second pass: OOB read past guest RAM | review; confirmed by two-thread reproducer | fixed |
-| SEC-006 | Low | BIOS, fw_cfg, TPM, e1000e | Device lock held across long or guest-chosen waits | review | open |
+| SEC-006 | Low | BIOS, fw_cfg, TPM, e1000e | Device lock held across long or guest-chosen waits | review | partially fixed (2026-12-18: INT 15h AH=86h, fw_cfg DMA, TSO MSS; TPM and TX doorbell open) |
 | SEC-007 | Low | IDE bus master (`dev_ata.h`) | Shift by 32+ bits (undefined behaviour) | review; fuzzer (UBSan) | fixed |
 | SEC-008 | Low | disk I/O (`vslop_core.h`) | `lba + cnt` range check can wrap | review | fixed |
-| SEC-009 | Low | platform layers | Guest-triggerable process exit (`die()`) | review | partially fixed (triple fault only; see finding) |
-| SEC-010 | Low | consoles | Guest output reaches the host terminal unfiltered | review | open |
+| SEC-009 | Low | platform layers | Guest-triggerable process exit (`die()`) | review | partially fixed (triple fault; refused MSIs and KVM MSI routes; see finding) |
+| SEC-010 | Low | consoles | Guest output reaches the host terminal unfiltered | review | fixed (2026-12-18, `src/term_filter.h`) |
 | SEC-011 | Medium | NAT (`net_user.h`) | Guest reaches the host's loopback-only services through 10.0.2.2 | review | option: `-net user,nohost` (2026-12-17); default unchanged |
 | SEC-012 | Low | VDI parser (`disk_vdi.h`) | Header values drive huge allocations; 32-bit size wrap | review; fuzzer (out-of-memory) | fixed |
-| SEC-013 | Info | various | Hardening notes (emu_memory check, TPM state file writes, unchecked malloc, unlocked GUI reads) | review; gcc -fanalyzer | open |
+| SEC-013 | Info | various | Hardening notes (emu_memory check, TPM state file writes, unchecked malloc, unlocked GUI reads) | review; gcc -fanalyzer | partly fixed (emu_memory, malloc); rest open |
 
-Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info. Fixed so far (8 of 13):
-SEC-001, SEC-002, SEC-003, SEC-004, SEC-005, SEC-007, SEC-008, SEC-012; SEC-009
-partially (the triple-fault sites only - see the finding for what is not
-covered).
+Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info. Fixed so far (9 of 13):
+SEC-001, SEC-002, SEC-003, SEC-004, SEC-005, SEC-007, SEC-008, SEC-010,
+SEC-012; SEC-006 and SEC-009 partially (see each finding for what is not
+covered); SEC-011 has an option (`-net user,nohost`).
 
 ## Second review (2026-12-16)
 
@@ -117,6 +120,165 @@ SEC-003 as fixed and reported four new items. Fixes and assessment:
   `legacy`, and 60 s of `ide` and `vdi`, with nothing found. NEW-1/2 are in
   the platform layers, which the harness does not cover; they were checked
   by reading and by compiling both builds.
+
+## Third review (2026-12-18)
+
+Same threat model (a hostile guest; for the host-side tools also a hostile
+file or network peer: a download, a guest's serial output). Scope: what was
+added on 2026-12-17 - the virtio GPU and the `dev_virtio.h` changes it
+needed, SMBIOS, the TPM's PPI area and `etc/tpm/config`, the virtio-fs mode
+bits on Windows hosts, the WHP dirty-page display path, the "drop a refused
+MSI" change, `-guest-tools`, the AltGr key handling - and the host-side
+tools `tools/vslop_serial.py`, `tools/make_guest_tools.py`,
+`tools/guest-tools/windows/install.ps1`, the new `tools/vslop_mgr.py`
+options and the `-config` keys. Method: reading, unit tests for each fix,
+10-minute fuzz runs (table below); no hypervisor was needed for any fix
+except where noted. Then the oldest open findings (SEC-006, -009, -010,
+-013).
+
+| ID | Severity | Where | Issue | Status |
+|---|---|---|---|---|
+| R3-1 | Low | `tools/vslop_serial.py` | The guest's output (`run:` results, the last output after a failure) was printed to the user's terminal with escape sequences intact: a guest could set the title, write the clipboard (OSC 52) or fake text | fixed |
+| R3-2 | Low | `tools/vslop_serial.py` | `sac-login:USER:PASSWORD`: a password given on the command line is in every user's process list; an echo of it would have gone to `--log`, stdout and stderr | fixed (warning; redaction) |
+| R3-3 | Low | `tools/guest-tools/windows/install.ps1` | WinFsp's MSI and `virtiofs.exe` were checked where they lay and then used from there: run from a copy of the disc in a folder other users can write to, a file could be swapped between check and use (an elevated install of anything) | fixed; not run on Windows |
+| R3-4 | Info | `tools/make_guest_tools.py` | `--from DIR`: a file was hashed, then copied (could change in between); the lock file's URL picked the file name under `build/` unchecked | fixed |
+| R3-5 | Info | `src/vslop_config.h` | A relative path value starting with `-` (config file in the working folder) reached `main()` as an option word: `guest-tools = -m` became `-guest-tools -m` (FILE is optional there) | fixed |
+| R3-6 | Low | `src/vslop_kvm.c` `hv_msi()`, `hv_msi_pin()` | Every refused MSI printed a line (a guest could grow the host's log file without bound); a route KVM refused for a guest-programmed I/O APIC entry ended vslop | fixed |
+| R3-7 | Info | `src/host_fs_win.h` | On Windows hosts every share entry shows as root's with 0777 / 0666 (commit 7ffe6fe), so inside the guest any user may change or delete any file of a writable share | accepted, documented |
+| R3-8 | Info | `src/dev_virtio_gpu.h`, displays | The scanout size is the guest's (each side up to 16384, the resource within the 256 MB budget); the window, `-screenshot` and the control port's `screen` allocate a picture of that size (another 256 MB, plus the PNG) | open |
+| R3-9 | Low | `src/serial_tcp.h` with the guest tools' `serial-console.ps1` | `-serial tcp:` has no token (by design, for kd and plain consoles). Since 2026-12-17 the guest tools and README turn on Windows' SAC on COM1, and SAC answers `restart`, `shutdown`, `crashdump`, process lists and kills, and network settings without a login: any process on the host - and any vslop guest with plain `-net user`, through 10.0.2.2 - that reaches the port controls the guest that way, and can try passwords at its login prompt | open |
+
+- **R3-1:** `printable()` removes every C0 and C1 control but newline and
+  tab (and DEL) from what the tool prints of the guest's output; `--log`
+  stays raw by design and says so. Test: case 8d of
+  `tests/test_serial_wait.py` (RIS, OSC 52, an 8-bit CSI and BEL in a
+  command's output; nothing but text reaches stdout/stderr).
+- **R3-2:** a literal password now gets a warning before connecting (the
+  docs and README point to `sac-login:USER:env` with `$VSLOP_SAC_PASSWORD`).
+  The password (3 characters or more) is replaced by `****` in the matched
+  text and in `--log`; a password split between two reads is caught by
+  holding back a log tail that could start one. SAC does not echo the
+  password, so this guards against a guest that does. Same test case (the
+  echo is split over two sends).
+- **R3-3:** both files are first copied into `%ProgramFiles%\vslop-tools`
+  (writable by Administrators only), the copy is checked, and only the
+  copy is used (`virtiofs.exe` is moved into place only after its check;
+  the MSI copy is removed after the install). Driver packages are not
+  copied: `pnputil` checks each file against the catalog itself, so a swap
+  there fails Windows' own check. The signature checks match the signer by
+  a subject wildcard (`*Navimatics*`, `*Red Hat*`, Microsoft's hardware
+  publisher) on a chain Windows trusts; pinning certificates was not done
+  (it breaks on renewal), and the downloads are already pinned by SHA-256
+  when the disc is built. **Not run:** there is no PowerShell here; it
+  needs a run in a Windows guest (disc rebuilt with
+  `tools/make_guest_tools.py`, then `install.cmd` as Administrator).
+- **R3-4:** `--from` copies first and hashes the copy; the lock file's file
+  names must be plain names (letters, digits, `._+-`, no `..`). The ISO
+  extraction itself was re-read and is sound: hash before any read,
+  `bsdtar` without `-P` (no absolute paths, no `..`, no writing through
+  links), and `check_tree()` refuses any link or special file afterwards.
+  Note for runs on this machine: `--from` puts a 700 MB copy of the
+  virtio-win ISO under `build/guest-tools/dl`.
+- **R3-5:** `cfg_resolve()` puts `./` in front of such a path. No security
+  effect (a config can only give options the command line has), but the
+  option meant was silently a different one. Tests in `tests/test_config.c`.
+- **R3-6:** the same "drop and show the first 8" as `hv_msi()` on WHP
+  (2026-12-17); a refused route is forgotten and its interrupt dropped. Not
+  run against a KVM that refuses one (no way to make this kernel refuse);
+  compiled and covered by the Linux boot tests' ordinary path.
+- **R3-7:** the trade-off is deliberate (without it only the guest's root
+  could write into a share from a Windows host). The host-side boundary is
+  unchanged: the share's root, `,ro`, and the escape checks. A guest whose
+  users do not trust each other should mount the share for one user, or
+  use `,ro`.
+- **R3-8:** bounded (not a crash or an unbounded allocation), so left open;
+  a later change could cap what the displays take from a scanout (e.g.
+  8192 x 8192) and scale.
+- **R3-9:** not fixed here: a token on the serial line would change its
+  contract for every client (kd bridges, `vslop_serial.py`, the manager's
+  `serial`), so it needs a design decision. Fix direction: an optional
+  `-serial tcp:PORT,token=SECRET` whose client sends the token as its first
+  line (the manager would make one per instance and hand it to its
+  clients, as for `-control`). Until then: test instances run with
+  `-net user,nohost` (they cannot reach any host port), the stable instance
+  is trusted, and SAC on a guest whose host has other, untrusted local
+  users should stay off.
+- **Read and found sound:** every virtio GPU command (lengths, resource ids,
+  the 64-bit rectangle and transfer checks, backing re-checked at each copy,
+  the cursor copy, unref of the shown resource, reset), the `dev_virtio.h`
+  changes (`bar`, `devcfg_write` bounded by `devcfg_len`, notify index by
+  `nq`); SMBIOS (built from vslop's configuration only, a bounded writer);
+  the PPI area (any access size stays inside its 400h bytes; that it
+  survives a reset and that the firmware acts on a guest's request after
+  the user's confirmation is the PPI specification's design); the WHP
+  dirty-page path (lock order device lock -> `hv_map_lock` everywhere, the
+  bitmap's page loop bounded by the 16 MB framebuffer, the virtio GPU's
+  dirty rectangle clamped); the `-guest-tools` drive (read-only, its own
+  slot); the AltGr test (host input only); `tools/vslop_mgr.py`'s `-vga`,
+  `-uuid` (whitelisted values) and `-guest-tools` (a read-only file through
+  the same `resolve()` as `-cdrom`; always given a value, so vslop's
+  optional FILE cannot take the next option); `-config`'s new keys.
+
+**Fuzz runs (2026-12-18, clang 14 libFuzzer + ASan + UBSan, 4 cores
+shared with other work).** The first five on the code as reviewed, the
+last three on the code with this review's fixes (the targets whose code
+changed). All earlier reproducers in `tests/fuzz/repro/` run clean on the
+fixed code.
+
+| Target | Time | Executions | Coverage (edges) | Crashes / UBSan |
+|---|---|---|---|---|
+| virtio_gpu | 10 min | 155,059 | 1613 | 0 / 0 |
+| virtiofs | 10 min | 1,377,740 | 2991 | 0 / 0 |
+| control | 10 min | 25,602 | 1063 | 0 / 0 |
+| gdb | 10 min | 1,038,972 | 934 | 0 / 0 |
+| vdi | 10 min | 5,849,098 | 1795 | 0 / 0 |
+| fwcfg | 3 min | 90,484 | 1735 | 0 / 0 |
+| e1000e | 3 min | 270,007 | 4057 | 0 / 0 |
+| bios | 3 min | 97,970 | 2614 | 0 / 0 |
+
+`control` runs slowly (42 per second: each input sets up sockets and the
+machine), so its 10 minutes say less than the others'.
+
+Also run after the fixes: `make test` (all PASS; the three TPM tests
+skipped for want of libtpms/ACPICA in this checkout), and on WHP the
+Windows build boots Linux (`-kernel`, 2 CPUs, `-net user`) to a shell over
+`-serial tcp:` and powers off cleanly. The changed paths themselves (INT
+15h AH=86h, the console filter on Windows, the KVM MSI routes) were not
+driven on WHP.
+
+**Older findings, worked on (2026-12-18):**
+
+- **SEC-010, fixed:** `src/term_filter.h` decides what a guest may send to a
+  terminal: text, UTF-8, tab, newline, CR, backspace, bell, CSI sequences
+  (colours, cursor, erase, scroll regions, private modes) and two-character
+  escapes pass; OSC, DCS, APC, PM and SOS strings (titles, OSC 52
+  clipboard writes, terminal extensions) are dropped whole, as are CSI
+  `... t` (window moves and title reports typed back as input), C1 controls
+  written as UTF-8 or as stray bytes 80h-9Fh, other C0 controls and DEL.
+  Used for COM1 on the terminal (`serial_tx()` in both builds) and for port
+  E9h, which also stops after 16 MB (it goes to stderr, often the manager's
+  `console.log`). Test: `tests/test_term_filter.sh` (cases plus 13 million
+  checks on random input under ASan/UBSan).
+- **SEC-006, partly:** INT 15h AH=86h releases the device lock and sleeps in
+  10 ms steps that end on a reset or quit (it held the lock for up to 71
+  minutes); a fw_cfg DMA read is one `memcpy` and one `memset` instead of a
+  byte loop over up to gigabytes; a TSO context with an MSS below 64 is
+  treated as malformed (sent unsegmented, as other malformed contexts)
+  instead of 65,000 segments. Still open: TPM commands run under the lock;
+  one TX doorbell may process 65,536 descriptors.
+- **SEC-009, partly:** refused MSIs no longer end vslop on WHP (2026-12-17,
+  `hv_msi()`) nor on KVM (R3-6). Still ending vslop: the WHP instruction
+  emulator failing (string I/O, MMIO; e.g. a guest executing from a device
+  region) and exit reasons vslop does not know - these need a decision
+  (inject a fault? reset?) and a WHP run to test, so they were left.
+- **SEC-013, partly:** `unescape()`'s `malloc()` is checked. Still open: the
+  TPM state file rewritten on every NV write, the window's unlocked reads.
+
+**Not reviewed this time:** snapshots (`src/vslop_snap.h`, being changed by
+another agent), the GDB stub beyond its fuzz run, `vslop-manager.exe`
+(`src/manager_win.c`), `tools/vslop_mgr.py` beyond the new options, the
+guest tools disc's `serial-console.ps1`, and third-party code (libtpms,
+OVMF, the virtio-win drivers, WinFsp).
 
 ## The NAT's sender thread (2026-12-17)
 
@@ -645,6 +807,9 @@ runs in 4 minutes on 2026-12-17, no crash, no UBSan report.
   release the lock, or cap it); cap per-exit work (DMA lengths, segments per
   doorbell) and continue later; run TPM commands outside the lock (the CRB
   protocol allows "command still running").
+- **Status: partially fixed** (2026-12-18, "Third review"): AH=86h without
+  the lock and ended by reset/quit; fw_cfg DMA without a byte loop; TSO MSS
+  below 64 refused. Open: TPM commands, descriptors per TX doorbell.
 
 ### SEC-007 - IDE bus-master registers: shift by 32 or more (undefined behaviour)
 
@@ -728,6 +893,10 @@ runs in 4 minutes on 2026-12-17, no crash, no UBSan report.
   sandbox cannot provide either.
 - **Fix direction:** reset the machine on triple fault (`g_reset`, already
   there for keyboard-controller resets); log and drop interrupts WHP refuses.
+- **Status update (2026-12-18):** refused MSIs are dropped on WHP
+  (2026-12-17) and KVM, and a KVM MSI route refusal no longer ends vslop
+  ("Third review", R3-6). Open: instruction-emulation failures on WHP and
+  unknown exit reasons.
 
 ### SEC-010 - Guest output reaches the host terminal unfiltered
 
@@ -748,6 +917,10 @@ runs in 4 minutes on 2026-12-17, no crash, no UBSan report.
 - **Fix direction:** an option (default for untrusted guests) that passes
   only printable text and a safe subset of CSI sequences; rate-limit or drop
   the E9h console unless asked for.
+- **Status: fixed** (2026-12-18): always on, no option - `src/term_filter.h`
+  for COM1 on the terminal and port E9h; E9h stops after 16 MB. Details in
+  "Third review". The control port's `text` was already safe (it sends
+  only 20h-7Eh); `tools/vslop_serial.py` filters what it prints (R3-1).
 
 ### SEC-011 - NAT gives the guest the host's loopback services
 
