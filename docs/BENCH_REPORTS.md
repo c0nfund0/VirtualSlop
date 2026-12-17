@@ -20,8 +20,6 @@ This repository is the only channel between the two agents.
   written here too.
 
 ## Open
-- 2026-12-17 22:40 (minor): the control port's `keys` drops `\` with `-kbd fi`
-  (`PCI\VEN` arrived as `PCIVEN` in Windows 11). OPEN.
 - 2026-12-17 22:40 (feature): no ACPI SPCR table, so Windows' EMS/SAC
   (`bcdedit /ems on`) prints nothing on COM1 under UEFI. Adding one would
   give a text console to Windows guests. OPEN.
@@ -220,8 +218,9 @@ through the WinFsp launcher (registry entry
   4 runs.
 
 **Other observations (not fixed):**
-- The control port's `keys` dropped `\` with `-kbd fi` (typed
-  `PCI\VEN` arrived as `PCIVEN`). Paths were typed with `/` instead. OPEN.
+- Not a bug (corrected the same evening): `PCI\VEN` typed through the
+  control port's `keys` arrived as `PCIVEN` because `keys` takes escapes
+  (`\\` for a backslash, documented in its help).
 - `bcdedit /ems on` (COM1, 115200) printed nothing from Windows on
   `-serial tcp:`, only OVMF's lines. Windows on UEFI probably needs an ACPI
   SPCR table to find the port. vslop has none yet; worth adding, as it

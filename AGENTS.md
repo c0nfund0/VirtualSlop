@@ -39,7 +39,9 @@ files one too. Do not copy in code under an incompatible license.
 5. Report honestly: what compiled, what ran, what is still untested.
 6. All build output goes to `build/`. Never write build products anywhere
    else, and keep the repository root free of source files.
-7. Two agents work on this repository (2026-12-17): a feature agent that
+7. Write code to `docs/CODING.md` (where the code should go; older code
+   is refactored toward it step by step, not imitated).
+8. Two agents work on this repository (2026-12-17): a feature agent that
    pushes to `bootstrap` or `feature/*` branches from another machine, and
    a test-bench agent that tests each push on WHP and records the results in
    `docs/BENCH_REPORTS.md`. The feature agent must read `docs/AGENT_HANDOFF.md` before its
@@ -235,7 +237,7 @@ Run on Windows + WHP (owner-run, 2026-12-15/16):
   APIC on. Seven Windows-only bugs were fixed on the way (docs/WHP_VERIFY.md
   item 5); `VSLOP_DEBUG=intr` and `VSLOP_DEBUG=xhci` trace interrupts and USB;
   `VSLOP_DEBUG=keys` logs where each key went and USB suspends, for long runs.
-  Window keys: F11 reset, F12 release mouse, Ctrl+Shift+V types the clipboard (`-kbd fi`: Finnish/Swedish guest layout, also for the control port's `keys`).
+  Window keys: F11 reset, F12 release mouse, Ctrl+Shift+V types the clipboard (`-kbd fi`: Finnish/Swedish guest layout, also for the control port's `keys`); Ctrl+Shift+K switches that layout at run time (also the title-bar menu on Windows and the control port's `kbd us|fi`; title shows it; run on WHP 2026-12-17).
 - Windows 11 23H2 installer ISO (`-bios OVMF.fd -m 8192 -smp 2 -usb -net user
   -tpm FILE`, 2026-12-16): setup starts, mouse and keyboard work, and its
   hardware check passes with vslop's TPM, no bypasses (LabConfig was not
@@ -638,6 +640,8 @@ and a mouse click work, re-tested 2026-12-17 13:09: Stage 1 done.
 - `build.bat` - MSVC (`cl`) or MinGW build on Windows
 - `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/QUESTIONS.md`,
   `docs/WHP_VERIFY.md` - design, plan, open questions, settled WHP API checks
+- `docs/CODING.md` - coding guidelines (target direction) and the
+  refactor backlog
 - `docs/AGENT_HANDOFF.md` - how the feature agent and the test-bench agent
   share the repository (pushes, "Test on the bench:" notes, bench results)
 - `docs/BENCH_REPORTS.md` - the test-bench agent's reports on each push;

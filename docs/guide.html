@@ -122,7 +122,7 @@ VBoxManage internalcommands sethduuid D:\vm\ubuntu-copy.vdi
     <p><strong>Never run the same VM in VirtualBox and in vslop at the same time.</strong> Tried: an Ubuntu 22.04
       VM with three snapshots and a linked clone (2026-12-17); it now runs in vslop every day.</p>
 
-    <h3 id="sc-share">3. Share a folder with a Linux guest <span class="sub">tested with Linux; Windows guests not yet</span></h3>
+    <h3 id="sc-share">3. Share a folder with a guest <span class="sub">tested with Linux and Windows 11 guests</span></h3>
     <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -smp 2 -usb -net user -hda D:\vm\ubuntu.vdi `
   -share work=C:\Users\me\work -share iso=D:\iso,ro</code></pre>
     <p>In the guest:</p>
@@ -131,7 +131,8 @@ sudo mount -t virtiofs work /mnt/work
 sudo mount -t virtiofs iso /mnt/iso          # read-only</code></pre>
     <p>Tried with Ubuntu 22.04 (2026-12-17): reading and writing, folders, renames, truncating, deleting, a 64 MB
       file with a matching checksum, <code>cp -r</code>; links and <code>..</code> are refused. A Windows guest
-      needs the virtio-win driver and WinFsp (<a href="#share">Shared folders</a>); that has not been tried.</p>
+      needs the virtio-win driver and WinFsp, then the folder is drive <code>Z:</code>
+      (<a href="#share">Shared folders</a>; tried with Windows 11, 2026-12-17).</p>
 
     <h3 id="sc-nested">4. Run KVM (or vslop) inside a Linux guest <span class="sub">tested on AMD</span></h3>
     <pre><code>.\vslop.exe -bios OVMF.fd -m 8192 -smp 4 -usb -net user -nested -hda D:\vm\ubuntu.vdi</code></pre>
@@ -379,29 +380,73 @@ net    = user</code></pre>
     <p>No firmware, no window: the console vslop was started from is the guest's serial console. Run on Linux/KVM;
       <strong>untested on Windows</strong>.</p>
 
-    <h2 id="share">Shared folders <span class="sub">works with Linux guests; Windows driver untested</span></h2>
-    <p>Like VirtualBox's shared folders: <code>-share TAG=DIR</code> gives the guest the host folder
-      <code>DIR</code> under the name <code>TAG</code>. Add <code>,ro</code> to make it read-only; repeat the option
-      for more folders (up to 8).</p>
-    <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -smp 2 -usb -net user -hda ubuntu.vdi -share work=C:\Users\me\work</code></pre>
-    <p>vslop presents a <em>virtio-fs</em> device, so the guest needs no vslop-specific software:</p>
+    <h2 id="share">Shared folders <span class="sub">works with Linux and Windows 11 guests</span></h2>
+    <p>Like VirtualBox's shared folders: a folder on the host that the guest sees as its own drive or mount
+      point. Files are not copied: the guest works on the host's files directly, and changes on either side
+      show up on the other within about a second.</p>
+
+    <h3 id="share-host">On the host: choose the folders</h3>
+    <p>There is nothing to mount on the host. Name each folder when you start vslop with
+      <code>-share TAG=DIR</code>. <code>TAG</code> is the name the guest uses to find it (1-36 characters).
+      Add <code>,ro</code> for read-only. Repeat the option for more folders (up to 8).</p>
+    <p>Windows host:</p>
+    <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -smp 2 -usb -net user -hda D:\vm\guest.vdi `
+  -share work=C:\Users\me\work -share iso=D:\iso,ro</code></pre>
+    <p>Linux host (the KVM build):</p>
+    <pre><code>build/vslop -bios /usr/share/ovmf/OVMF.fd -m 4096 -smp 2 -usb -net user -hda guest.vdi \
+  -share work=$HOME/work -share iso=/srv/iso,ro</code></pre>
+    <p>In a VM manager <code>vm.cfg</code> file: one line per folder, <code>share = work=C:\Users\me\work</code>.</p>
+
+    <h3 id="share-linux">In a Linux guest</h3>
+    <p>The driver is built into the kernel (Ubuntu 20.04 and newer, most distributions since Linux 5.4).
+      Tried with Ubuntu 22.04 and Alpine, 2026-12-17.</p>
+    <pre><code>sudo mkdir -p /mnt/work
+sudo mount -t virtiofs work /mnt/work        # "work" is the TAG from -share
+ls /mnt/work</code></pre>
+    <p>To mount it at every boot, add this line to <code>/etc/fstab</code> (<code>nofail</code>: the guest
+      still boots when vslop is started without that folder):</p>
+    <pre><code>work  /mnt/work  virtiofs  defaults,nofail  0  0</code></pre>
+    <p>A read-only share (<code>,ro</code>) mounts the same way; every change is refused with
+      "Read-only file system". Mount it with <code>-o ro</code> as well so programs know in advance.</p>
+
+    <h3 id="share-windows">In a Windows 10 or 11 guest</h3>
+    <p>Windows needs two free downloads, installed once. Tried with Windows 11 23H2, virtio-win 0.1.302 and
+      WinFsp 2.2 (2026-12-17). Needs vslop from commit <code>2c42065</code> or later. Older builds listed
+      <code>.</code> and <code>..</code> as files, which broke deleting folders.</p>
     <ol>
-      <li><strong>Ubuntu and other Linux guests</strong> have the driver built in (tried with Ubuntu 22.04 on
-        Windows, 2026-12-17: reading, writing, folders, renames, a 64 MB file, <code>cp -r</code>). In the guest:
-        <pre><code>sudo mkdir -p /mnt/work
-sudo mount -t virtiofs work /mnt/work</code></pre>
-        To mount it at every boot, add this line to <code>/etc/fstab</code>:
-        <pre><code>work  /mnt/work  virtiofs  defaults,nofail  0  0</code></pre></li>
-      <li><strong>Windows 10 and 11 guests</strong> (<strong>not tried yet</strong>) need two free downloads: the virtio-win drivers
-        (<a href="https://github.com/virtio-win/virtio-win-pkg-scripts">virtio-win.iso</a>) and
-        <a href="https://winfsp.dev/rel/">WinFsp</a>. Install WinFsp, then run
-        <code>virtio-win-guest-tools.exe</code> from the ISO (or, in Device Manager, update the driver of the
-        "Mass Storage Controller" from the ISO's <code>viofs\w11\amd64</code> folder). Start the
-        virtio-fs service (<code>VirtioFsSvc</code>) in Services and set it to start automatically. The folder
-        appears as drive <code>Z:</code>. Details, several folders and other drive letters:
-        <a href="https://github.com/virtio-win/kvm-guest-drivers-windows/wiki/Virtiofs:-Shared-file-system">virtio-win's
-        Virtiofs page</a>.</li>
+      <li><strong>Install WinFsp</strong>: the <code>.msi</code> from <a href="https://winfsp.dev/rel/">winfsp.dev</a>
+        (or its <a href="https://github.com/winfsp/winfsp/releases">GitHub releases</a>), default options.</li>
+      <li><strong>Install the virtio-win drivers</strong>: <code>virtio-win-gt-x64.msi</code> (5 MB) or
+        <code>virtio-win-guest-tools.exe</code> from
+        <a href="https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/">virtio-win's
+        stable downloads</a>, default options. Afterwards Device Manager shows a "VirtIO FS Device" for each
+        shared folder (before: "Mass Storage Controller" with a warning sign).</li>
+      <li><strong>Start the service</strong>, and make it start at every boot. In PowerShell as administrator:
+        <pre><code>Set-Service VirtioFsSvc -StartupType Automatic
+Start-Service VirtioFsSvc</code></pre>
+        The first shared folder appears as drive <code>Z:</code>, labelled with its TAG.</li>
     </ol>
+    <p><strong>More than one folder, or another drive letter:</strong> the service mounts only one folder. For
+      the others, register virtio-fs with WinFsp's launcher once, then start one mount per TAG (PowerShell as
+      administrator; this is what was tried):</p>
+    <pre><code>$k = "HKLM:\SOFTWARE\WOW6432Node\WinFsp\Services\virtiofs"
+New-Item -Force $k | Out-Null
+Set-ItemProperty $k Executable "C:\Program Files\Virtio-Win\VioFS\virtiofs.exe"
+Set-ItemProperty $k CommandLine "-t %1 -m %2"
+Set-ItemProperty $k Security "D:P(A;;RPWPLC;;;WD)"
+Set-ItemProperty $k JobControl 1 -Type DWord
+
+# one line per folder: a name for the mount, the TAG, the drive letter
+&amp; "C:\Program Files (x86)\WinFsp\bin\launchctl-x64.exe" start virtiofs viofsR iso R:</code></pre>
+    <p>Mounts started with <code>launchctl</code> do not survive a reboot; run the last line again, or put it
+      in a scheduled task that runs at log-on. More options:
+      <a href="https://github.com/virtio-win/kvm-guest-drivers-windows/wiki/Virtiofs:-Shared-file-system">virtio-win's
+      Virtiofs page</a>.</p>
+    <p>Tried on <code>Z:</code>: create, read, append, rename, move, folders, a name with <code>äö €</code>, a 64 MB
+      file copied both ways with a matching SHA-256, deleting a folder tree; <code>Z:\..</code> stays inside the
+      share. On a read-only share writes are refused. <strong>Known quirk:</strong> deleting a file there is refused
+      by vslop (the file stays) but Windows reports success, because the driver only learns the result after the
+      fact.</p>
     <div class="note">
       <span class="tag">What the guest can do there</span>
       <p>Read, write, create, rename and delete files and folders inside <code>DIR</code>, and change sizes and

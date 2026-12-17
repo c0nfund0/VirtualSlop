@@ -129,8 +129,8 @@
       <li><strong>Nested virtualization</strong> (<code>-nested</code>) works on an AMD processor with a Linux
         guest: KVM runs inside vslop, so hypervisors (vslop itself included) can be tested in a guest. Intel, and
         Hyper-V or WSL2 inside a Windows guest, not tried.</li>
-      <li><strong>Shared folders</strong> (<code>-share</code>, virtio-fs) work with Linux's own driver; the
-        Windows guest driver (virtio-win + WinFsp) has not been tried.</li>
+      <li><strong>Shared folders</strong> (<code>-share</code>, virtio-fs) work with Linux's own driver and
+        with Windows 11's (virtio-win + WinFsp, 2026-12-17).</li>
     </ul>
 
     <h2 id="debug">Debugging and control</h2>
@@ -164,7 +164,7 @@
         several are still open.</li>
       <li><strong>Maturity:</strong> Windows 11 installed only on 2026-12-17; some WHP paths have never run
         (<code>-kernel</code>, GDB breakpoints); no Secure Boot, SMBIOS, 3D, audio or snapshots of its own; the VM
-        manager window has not run on Windows, and shared folders have not been tried with a Windows guest. One
+        manager window has not run on Windows. One
         owner tests by hand; an agent-run test bench on the same machine does the rest.</li>
       <li><strong>The gap is largely covered already:</strong> VMware Workstation Pro is free for everyone and
         runs on WHP with far more features; Hyper-V is free on Pro; QEMU with WHPX covers the open-source case.
@@ -183,7 +183,7 @@
     </ol>
     <p>What it needs, in order: security hardening; reliability on more hosts with repeated measurements; exit
       cost; SMBIOS and Secure Boot; usability (its own snapshots, clipboard both ways); proving the remaining
-      pieces on Windows (the VM manager window, the Windows shared-folder driver, GDB breakpoints, Intel nested
+      pieces on Windows (the VM manager window, GDB breakpoints, Intel nested
       virtualization).</p>
 
     <h2 id="sources">Sources</h2>
