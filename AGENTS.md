@@ -369,10 +369,11 @@ Device status in one line each (Linux/KVM):
   interrupt) - writing registers to it while marked so left it unable to
   run again. Fixed (`whp_clear_halt()` in `vslop.c`, called from
   `gdb_plat_set()` and `gdb_plat_debug()`): clear that flag first, the
-  same precedent. **Not verified on real WHP yet** - reasoned from the
-  bench's diagnostic dump and the existing `hv_intr_inject()` precedent,
-  not confirmed by an actual re-run; please re-try the bench's exact
-  repro (hbreak on a 2-CPU guest, continue) after this. Also noted (not
+  same precedent. **Bench re-run (2026-12-17 19:29): still crashes** (1 run in 2,
+  plain build); HaltSuspend was cleared but the CPU still failed. The
+  bench's experiment points at the exception bitmap being changed while
+  another CPU runs, and at the guest's own INT3 re-injection - two OPEN
+  items in docs/BENCH_REPORTS.md. Also noted (not
   fixed, likely guest/tickless-idle behaviour rather than a stub bug):
   `stepi` on a CPU halted in Windows' idle loop sometimes never reports.
   Open questions from before the first real run, still open: TF leaking
