@@ -26,7 +26,13 @@
  *    size from RCTL, a frame may span descriptors, CRC appended unless
  *    RCTL.SECRC, RXT0/RXDMT0/RXO causes. Packet-split descriptors are not
  *    implemented (Linux only uses them with jumbo frames).
- *  - Transmit queue 0: legacy descriptors (with their checksum insert) and
+ *    Receive queue 1 (RSS) is not implemented: every frame arrives on queue
+ *    0, which a driver with RSS on accepts.
+ *  - Transmit queues 0 and 1 (registers 100h apart, each with its own
+ *    context and packet being gathered): Windows' driver with RSS on puts
+ *    each flow on one of the two, so ignoring queue 1 silently lost about
+ *    a third of its connections and DNS queries. Both:
+ *    legacy descriptors (with their checksum insert) and
  *    extended context + data descriptors: IP and TCP/UDP checksum offload
  *    and TCP segmentation (TSO, IPv4 and IPv6); VLAN tag insertion. IPv4
  *    TCP TSO packets go to the NAT whole (net_backend_whole_tso()).
@@ -70,16 +76,20 @@ static struct {
     uint16_t phy[64][32];            /* [page][register]; pages 63 and up share the last one */
     uint16_t phy_page;
     uint32_t ioaddr;                 /* BAR2's IOADDR */
-    /* transmit: the packet being gathered from data descriptors */
-    uint8_t txp[65536 + 256];
-    uint32_t txp_n;
-    int txp_over;                    /* more than fits: dropped at its end */
-    uint8_t tx_popts;                /* data descriptor options of the packet's first descriptor */
-    int tx_tse, tx_vle, tx_legacy_ic;
-    uint8_t tx_cso, tx_css;          /* legacy checksum insert */
-    uint16_t tx_vlan;
-    struct { uint8_t ipcss, ipcso, tucss, tucso; uint16_t ipcse, tucse; uint32_t paylen;
-             uint8_t tucmd, hdrlen; uint16_t mss; } ctx;
+    /* transmit, per queue: the 82574L has two, and Windows' driver uses
+     * both (it picks one per flow), so each keeps its own context and the
+     * packet it is gathering. tq: the queue e1k_tx_run() is working on. */
+    struct E1kTxq {
+        uint8_t txp[65536 + 256];        /* the packet being gathered from data descriptors */
+        uint32_t txp_n;
+        int txp_over;                    /* more than fits: dropped at its end */
+        uint8_t tx_popts;                /* data descriptor options of the packet's first descriptor */
+        int tx_tse, tx_vle, tx_legacy_ic;
+        uint8_t tx_cso, tx_css;          /* legacy checksum insert */
+        uint16_t tx_vlan;
+        struct { uint8_t ipcss, ipcso, tucss, tucso; uint16_t ipcse, tucse; uint32_t paylen;
+                 uint8_t tucmd, hdrlen; uint16_t mss; } ctx;
+    } txq[2], *tq;
     uint8_t seg[65536 + 256];        /* one TSO segment */
     uint8_t vbuf[65536 + 260];       /* a frame with its VLAN tag inserted */
     uint8_t rxb[16384 + 64];         /* a received frame, padded or with its CRC */
@@ -186,8 +196,11 @@ static void e1k_mdic_write(uint32_t v)
 static void e1k_hw_reset(void)
 {
     memset(e1k.r, 0, sizeof e1k.r);
-    e1k.txp_n = 0; e1k.txp_over = 0;
-    memset(&e1k.ctx, 0, sizeof e1k.ctx);
+    for (int q = 0; q < 2; q++) {
+        e1k.txq[q].txp_n = 0; e1k.txq[q].txp_over = 0;
+        memset(&e1k.txq[q].ctx, 0, sizeof e1k.txq[q].ctx);
+    }
+    e1k.tq = &e1k.txq[0];
     E1KR(E1K_CTRL) = 0x00100241u;        /* full duplex, set link up, 1000 Mb/s, D3 wake-up advertising */
     E1KR(E1K_EECD) = 0x00000300u;        /* EEPROM present, auto-read done; SPI, 64 words */
     E1KR(E1K_EEMNGCTL) = 0x00040000u;    /* configuration cycle done (port 0) */
@@ -328,11 +341,11 @@ static void e1k_csum_insert(uint8_t *p, uint32_t len, uint32_t css, uint32_t cso
 }
 static void e1k_send(uint8_t *p, uint32_t len)
 {
-    if (e1k.tx_vle && (E1KR(E1K_CTRL) & 0x40000000u) && len >= 12 && len + 4 <= sizeof e1k.vbuf) {   /* CTRL.VME */
+    if (e1k.tq->tx_vle && (E1KR(E1K_CTRL) & 0x40000000u) && len >= 12 && len + 4 <= sizeof e1k.vbuf) {   /* CTRL.VME */
         uint8_t *q = e1k.vbuf;
         uint16_t vet = (uint16_t)E1KR(0x0038);
         memcpy(q, p, 12);
-        q[12] = (uint8_t)(vet >> 8); q[13] = (uint8_t)vet; q[14] = (uint8_t)(e1k.tx_vlan >> 8); q[15] = (uint8_t)e1k.tx_vlan;
+        q[12] = (uint8_t)(vet >> 8); q[13] = (uint8_t)vet; q[14] = (uint8_t)(e1k.tq->tx_vlan >> 8); q[15] = (uint8_t)e1k.tq->tx_vlan;
         memcpy(q + 16, p + 12, len - 12);
         p = q; len += 4;
     }
@@ -343,32 +356,32 @@ static void e1k_send(uint8_t *p, uint32_t len)
 /* A whole packet has been gathered: segment it and/or insert checksums. */
 static void e1k_tx_packet(void)
 {
-    uint8_t *p = e1k.txp;
-    uint32_t len = e1k.txp_n;
-    int ixsm = e1k.tx_popts & 1, txsm = (e1k.tx_popts & 2) != 0;
+    uint8_t *p = e1k.tq->txp;
+    uint32_t len = e1k.tq->txp_n;
+    int ixsm = e1k.tq->tx_popts & 1, txsm = (e1k.tq->tx_popts & 2) != 0;
     nst.pk++; nst.pk_b += len;
-    if (e1k.tx_tse) nst.tso++;
-    if (e1k.tx_legacy_ic) {
-        e1k_csum_insert(p, len, e1k.tx_css, e1k.tx_cso, 0, 0);
+    if (e1k.tq->tx_tse) nst.tso++;
+    if (e1k.tq->tx_legacy_ic) {
+        e1k_csum_insert(p, len, e1k.tq->tx_css, e1k.tq->tx_cso, 0, 0);
         e1k_send(p, len);
         return;
     }
-    if (!e1k.tx_tse) {
-        if (ixsm) e1k_csum_insert(p, len, e1k.ctx.ipcss, e1k.ctx.ipcso, e1k.ctx.ipcse, 0);
-        if (txsm) e1k_csum_insert(p, len, e1k.ctx.tucss, e1k.ctx.tucso, e1k.ctx.tucse, 0);
+    if (!e1k.tq->tx_tse) {
+        if (ixsm) e1k_csum_insert(p, len, e1k.tq->ctx.ipcss, e1k.tq->ctx.ipcso, e1k.tq->ctx.ipcse, 0);
+        if (txsm) e1k_csum_insert(p, len, e1k.tq->ctx.tucss, e1k.tq->ctx.tucso, e1k.tq->ctx.tucse, 0);
         e1k_send(p, len);
         return;
     }
     /* TCP segmentation: the first hdrlen bytes are the headers of every
      * segment; the rest is cut into mss-sized payloads. */
-    uint32_t hl = e1k.ctx.hdrlen, mss = e1k.ctx.mss, ipcss = e1k.ctx.ipcss, tucss = e1k.ctx.tucss;
-    int is_ip4 = (e1k.ctx.tucmd & 0x02) != 0, is_tcp = (e1k.ctx.tucmd & 0x01) != 0;
+    uint32_t hl = e1k.tq->ctx.hdrlen, mss = e1k.tq->ctx.mss, ipcss = e1k.tq->ctx.ipcss, tucss = e1k.tq->ctx.tucss;
+    int is_ip4 = (e1k.tq->ctx.tucmd & 0x02) != 0, is_tcp = (e1k.tq->ctx.tucmd & 0x01) != 0;
     if (hl > len || hl < tucss + 8 || !mss || ipcss + 20 > hl) { e1k_send(p, len); return; }
     /* A backend that ends the guest's TCP connections itself (the NAT) takes
      * an IPv4 TCP packet whole, as one big segment: no cutting up, no
      * checksums (it checks none), one frame instead of 45. Only the IP total
      * length is set, which the guest leaves for the card to fill in. */
-    if (is_ip4 && is_tcp && ipcss == 14 && len - ipcss <= 65535 && !e1k.tx_vle && net_backend_whole_tso()) {
+    if (is_ip4 && is_tcp && ipcss == 14 && len - ipcss <= 65535 && !e1k.tq->tx_vle && net_backend_whole_tso()) {
         p[ipcss + 2] = (uint8_t)((len - ipcss) >> 8); p[ipcss + 3] = (uint8_t)(len - ipcss);
         e1k.tx_frames++;
         nst.tso_whole++; nst.out++; nst.out_b += len;
@@ -382,8 +395,8 @@ static void e1k_tx_packet(void)
     /* the guest's seed: the pseudo-header checksum without the length */
     /* tucso comes from the guest's context descriptor: it must point inside
      * this packet, not at stale bytes after it (second review NEW-3) */
-    if ((uint32_t)e1k.ctx.tucso + 2 > hl) { e1k_send(p, len); return; }
-    uint32_t seed = (uint32_t)(p[e1k.ctx.tucso] << 8 | p[e1k.ctx.tucso + 1]);
+    if ((uint32_t)e1k.tq->ctx.tucso + 2 > hl) { e1k_send(p, len); return; }
+    uint32_t seed = (uint32_t)(p[e1k.tq->ctx.tucso] << 8 | p[e1k.tq->ctx.tucso + 1]);
     for (uint32_t off = 0; off < pay || (pay == 0 && nseg == 0); off += mss, nseg++) {
         uint32_t chunk = pay - off < mss ? pay - off : mss, sl = hl + chunk;
         int last = off + chunk >= pay;
@@ -396,8 +409,8 @@ static void e1k_tx_packet(void)
             uint16_t id = (uint16_t)(id0 + nseg);
             s[ipcss + 4] = (uint8_t)(id >> 8); s[ipcss + 5] = (uint8_t)id;
             if (ixsm) {
-                s[e1k.ctx.ipcso] = s[e1k.ctx.ipcso + 1] = 0;
-                e1k_csum_insert(s, sl, ipcss, e1k.ctx.ipcso, e1k.ctx.ipcse ? e1k.ctx.ipcse : hl - 1, 0);
+                s[e1k.tq->ctx.ipcso] = s[e1k.tq->ctx.ipcso + 1] = 0;
+                e1k_csum_insert(s, sl, ipcss, e1k.tq->ctx.ipcso, e1k.tq->ctx.ipcse ? e1k.tq->ctx.ipcse : hl - 1, 0);
             }
         } else {   /* IPv6: payload length */
             uint32_t pl = sl - ipcss - 40;
@@ -413,22 +426,26 @@ static void e1k_tx_packet(void)
             s[tucss + 4] = (uint8_t)(l4 >> 8); s[tucss + 5] = (uint8_t)l4;
         }
         if (txsm) {
-            s[e1k.ctx.tucso] = s[e1k.ctx.tucso + 1] = 0;
-            e1k_csum_insert(s, sl, tucss, e1k.ctx.tucso, 0, seed + l4);
+            s[e1k.tq->ctx.tucso] = s[e1k.tq->ctx.tucso + 1] = 0;
+            e1k_csum_insert(s, sl, tucss, e1k.tq->ctx.tucso, 0, seed + l4);
         }
         e1k_send(s, sl);
         if (last) break;
     }
 }
-static void e1k_tx_run(void)
+/* Transmit queue q's registers: queue 1's sit 100h above queue 0's. */
+#define E1K_TQ(reg, q) ((reg) + 0x100u * (uint32_t)(q))
+static void e1k_tx_run(int q)
 {
     if (!(E1KR(E1K_TCTL) & 2) || !e1k_dma_ok()) return;
-    uint32_t n = e1k_ring_n(E1K_TDLEN), cause = 0;
-    uint64_t base = (uint64_t)E1KR(E1K_TDBAH) << 32 | (E1KR(E1K_TDBAL) & ~0xFu);
-    if (!n || E1KR(E1K_TDT) >= n) return;
-    for (int guard = 0; E1KR(E1K_TDH) != E1KR(E1K_TDT) && guard < 65536; guard++) {
-        uint32_t h = E1KR(E1K_TDH);
-        if (h >= n) { E1KR(E1K_TDH) = 0; break; }
+    e1k.tq = &e1k.txq[q];
+    const uint32_t TDH = E1K_TQ(E1K_TDH, q), TDT = E1K_TQ(E1K_TDT, q);
+    uint32_t n = e1k_ring_n(E1K_TQ(E1K_TDLEN, q)), cause = 0;
+    uint64_t base = (uint64_t)E1KR(E1K_TQ(E1K_TDBAH, q)) << 32 | (E1KR(E1K_TQ(E1K_TDBAL, q)) & ~0xFu);
+    if (!n || E1KR(TDT) >= n) return;
+    for (int guard = 0; E1KR(TDH) != E1KR(TDT) && guard < 65536; guard++) {
+        uint32_t h = E1KR(TDH);
+        if (h >= n) { E1KR(TDH) = 0; break; }
         uint8_t *dg = gpa_ptr(base + (uint64_t)h * 16, 16), d[16];
         if (!dg) break;
         memcpy(d, dg, 16);   /* read once: another vCPU may be changing it */
@@ -437,41 +454,41 @@ static void e1k_tx_run(void)
         uint8_t cmd = (uint8_t)(lo >> 24);
         int dext = (cmd & 0x20) != 0, dtyp = (lo >> 20) & 0xF;
         if (dext && dtyp == 0) {   /* context descriptor */
-            e1k.ctx.ipcss = d[0]; e1k.ctx.ipcso = d[1]; e1k.ctx.ipcse = (uint16_t)(d[2] | d[3] << 8);
-            e1k.ctx.tucss = d[4]; e1k.ctx.tucso = d[5]; e1k.ctx.tucse = (uint16_t)(d[6] | d[7] << 8);
-            e1k.ctx.paylen = lo & 0xFFFFF; e1k.ctx.tucmd = cmd;
-            e1k.ctx.hdrlen = (uint8_t)(hi >> 8); e1k.ctx.mss = (uint16_t)(hi >> 16);
+            e1k.tq->ctx.ipcss = d[0]; e1k.tq->ctx.ipcso = d[1]; e1k.tq->ctx.ipcse = (uint16_t)(d[2] | d[3] << 8);
+            e1k.tq->ctx.tucss = d[4]; e1k.tq->ctx.tucso = d[5]; e1k.tq->ctx.tucse = (uint16_t)(d[6] | d[7] << 8);
+            e1k.tq->ctx.paylen = lo & 0xFFFFF; e1k.tq->ctx.tucmd = cmd;
+            e1k.tq->ctx.hdrlen = (uint8_t)(hi >> 8); e1k.tq->ctx.mss = (uint16_t)(hi >> 16);
         } else {   /* data (extended) or legacy descriptor */
             uint32_t dl = dext ? (lo & 0xFFFFF) : (lo & 0xFFFF);
-            if (e1k.txp_n == 0 && !e1k.txp_over) {   /* first descriptor of a packet */
+            if (e1k.tq->txp_n == 0 && !e1k.tq->txp_over) {   /* first descriptor of a packet */
                 if (dext) {
-                    e1k.tx_popts = (uint8_t)(hi >> 8);
-                    e1k.tx_tse = (cmd & 0x04) != 0;
-                    e1k.tx_legacy_ic = 0;
+                    e1k.tq->tx_popts = (uint8_t)(hi >> 8);
+                    e1k.tq->tx_tse = (cmd & 0x04) != 0;
+                    e1k.tq->tx_legacy_ic = 0;
                 } else {
-                    e1k.tx_popts = 0; e1k.tx_tse = 0;
-                    e1k.tx_legacy_ic = (cmd & 0x04) != 0;
-                    e1k.tx_cso = (uint8_t)(lo >> 16); e1k.tx_css = (uint8_t)(hi >> 8);
+                    e1k.tq->tx_popts = 0; e1k.tq->tx_tse = 0;
+                    e1k.tq->tx_legacy_ic = (cmd & 0x04) != 0;
+                    e1k.tq->tx_cso = (uint8_t)(lo >> 16); e1k.tq->tx_css = (uint8_t)(hi >> 8);
                 }
             }
-            if (cmd & 0x40) { e1k.tx_vle = 1; e1k.tx_vlan = (uint16_t)(hi >> 16); }
-            if (e1k.txp_n + dl > sizeof e1k.txp) e1k.txp_over = 1;
+            if (cmd & 0x40) { e1k.tq->tx_vle = 1; e1k.tq->tx_vlan = (uint16_t)(hi >> 16); }
+            if (e1k.tq->txp_n + dl > sizeof e1k.tq->txp) e1k.tq->txp_over = 1;
             else if (dl) {
                 uint8_t *b = gpa_ptr(addr, dl);
-                if (b) memcpy(e1k.txp + e1k.txp_n, b, dl); else e1k.txp_over = 1;
-                e1k.txp_n += dl;
+                if (b) memcpy(e1k.tq->txp + e1k.tq->txp_n, b, dl); else e1k.tq->txp_over = 1;
+                e1k.tq->txp_n += dl;
             }
             if (cmd & 0x01) {   /* end of packet */
-                if (!e1k.txp_over && e1k.txp_n) e1k_tx_packet();
-                e1k.txp_n = 0; e1k.txp_over = 0; e1k.tx_vle = 0;
+                if (!e1k.tq->txp_over && e1k.tq->txp_n) e1k_tx_packet();
+                e1k.tq->txp_n = 0; e1k.tq->txp_over = 0; e1k.tq->tx_vle = 0;
             }
         }
         if (cmd & 0x08) { dg[12] |= 1; cause |= E1K_ICR_TXDW; }   /* report status: descriptor done */
-        E1KR(E1K_TDH) = (h + 1) % n;
+        E1KR(TDH) = (h + 1) % n;
     }
     nst.batches++;
     net_backend_flush();   /* the batch is over: one host send and one ACK per connection */
-    if (E1KR(E1K_TDH) == E1KR(E1K_TDT)) cause |= E1K_ICR_TXQE;
+    if (E1KR(TDH) == E1KR(TDT)) cause |= E1K_ICR_TXQE;
     if (cause) e1k_cause(cause);
 }
 
@@ -514,10 +531,11 @@ static void e1k_reg_write(uint32_t off, uint32_t v)
     case E1K_ICS: e1k_cause(v & ~E1K_ICR_ASSERTED); return;
     case E1K_IMS: E1KR(E1K_IMS) |= v; e1k_irq_update(); return;
     case E1K_IMC: E1KR(E1K_IMS) &= ~v; e1k_irq_update(); return;
-    case E1K_TCTL: E1KR(off) = v; e1k_tx_run(); return;
-    case E1K_RDLEN: case E1K_TDLEN: E1KR(off) = v & 0xFFF80u; return;
-    case E1K_RDH: case E1K_RDT: case E1K_TDH: E1KR(off) = v & 0xFFFF; return;
-    case E1K_TDT: E1KR(off) = v & 0xFFFF; e1k_tx_run(); return;
+    case E1K_TCTL: E1KR(off) = v; e1k_tx_run(0); e1k_tx_run(1); return;
+    case E1K_RDLEN: case E1K_TDLEN: case E1K_TQ(E1K_TDLEN, 1): E1KR(off) = v & 0xFFF80u; return;
+    case E1K_RDH: case E1K_RDT: case E1K_TDH: case E1K_TQ(E1K_TDH, 1): E1KR(off) = v & 0xFFFF; return;
+    case E1K_TDT: E1KR(off) = v & 0xFFFF; e1k_tx_run(0); return;
+    case E1K_TQ(E1K_TDT, 1): E1KR(off) = v & 0xFFFF; e1k_tx_run(1); return;
     case E1K_SYSTIML: case E1K_SYSTIMH: return;
     default: break;
     }
