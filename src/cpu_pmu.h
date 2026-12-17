@@ -64,6 +64,11 @@ static inline int msr_is_quiet(uint32_t msr)
            msr == 0xC0011029u ||                            /* AMD DE_CFG */
            msr == 0xC001102Eu ||                            /* AMD LS_CFG2 */
            msr == 0xC0010140u || msr == 0xC0010141u ||      /* AMD OS Visible Workaround length/status */
-           (msr >= 0xC0010299u && msr <= 0xC001029Bu);      /* AMD RAPL: power unit, core and package energy */
+           (msr >= 0xC0010299u && msr <= 0xC001029Bu) ||    /* AMD RAPL: power unit, core and package energy */
+           /* Linux's KVM module probing which MSRs exist (msrs_to_save) on
+            * an AMD CPU (WHP, 2026-12-18): Intel PT, UMWAIT, XFD */
+           (msr >= 0x560u && msr <= 0x587u) ||              /* IA32_RTIT_* (Intel PT) */
+           msr == 0xE1u ||                                  /* IA32_UMWAIT_CONTROL */
+           msr == 0x1C4u || msr == 0x1C5u;                  /* IA32_XFD, IA32_XFD_ERR */
 }
 #endif

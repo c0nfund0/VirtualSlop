@@ -58,11 +58,12 @@ int main(void)
      * owner's AMD host (2026-12-17); nested-virtualization MSRs and other
      * unknown ones must stay visible */
     unsigned quiet[] = { 0x0, 0xC0010000u, 0xC0010003u, 0xC0010007u, 0xC0010015u, 0xC001001Fu, 0xC0011029u,
-                         0xC001102Eu, 0xC001029Au, 0xC001029Bu, 0xC0010140u, 0xC0010141u, 0xC1 };
+                         0xC001102Eu, 0xC001029Au, 0xC001029Bu, 0xC0010140u, 0xC0010141u, 0xC1,
+                         0x560, 0x561, 0x570, 0x571, 0x572, 0x580, 0x587, 0xE1, 0x1C4, 0x1C5 };
     for (unsigned i = 0; i < sizeof quiet / sizeof quiet[0]; i++)
         CHECK(msr_is_quiet(quiet[i]), "MSR %X is a known boot probe", quiet[i]);
     unsigned loud[] = { 0xC0010114u /* VM_CR */, 0xC0010117u /* VM_HSAVE_PA */, 0x480 /* VMX_BASIC */, 0x3A,
-                        0xC0010008u, 0xC0010016u, 0xC001029Cu, 0xC0011028u, 0x2 };
+                        0xC0010008u, 0xC0010016u, 0xC001029Cu, 0xC0011028u, 0x2, 0x55F, 0x588, 0x1C6 };
     for (unsigned i = 0; i < sizeof loud / sizeof loud[0]; i++)
         CHECK(!msr_is_quiet(loud[i]), "MSR %X is still reported", loud[i]);
 
