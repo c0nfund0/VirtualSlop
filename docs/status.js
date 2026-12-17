@@ -220,7 +220,7 @@ window.VSLOP_STATUS = {
       what: "GDB stub through the control port",
       where: "Windows + WHP (test bench)",
       status: "passed", date: "2026-12-17",
-      note: "Partial: connects, reads registers and memory, lists both CPUs as threads, disassembles; a killed session leaves the guest running. Breakpoints, single-step and watchpoints have not been tried on WHP."
+      note: "Partial: connects, reads registers and memory, lists both CPUs as threads, disassembles; a killed session leaves the guest running. With one CPU, software and hardware breakpoints, single-step and a watchpoint work (Linux, DOS). With two CPUs, a hardware breakpoint (Linux, Windows 11) or a software one in Windows 11 makes vslop exit with WHV_E_INVALID_VP_STATE at the first continue: open bench report."
     },
     {
       id: "win-nested", target: true,
@@ -545,7 +545,7 @@ window.VSLOP_STATUS = {
       summary: "A debugger in the monitor: firmware, boot loaders and kernels from their first instruction, the whole machine at once, and nothing inside the guest to detect.",
       note: "Owner's request (2026-12-15). Planned after the Windows 11 path; each item an optional module. Out of scope with hardware virtualization: per-instruction tracing, taint tracking, record/replay (emulators such as QEMU TCG, PANDA or Bochs do those).",
       items: [
-        { id: "R.gdb", title: "GDB remote stub: gdb, radare2, IDA, Ghidra, Binary Ninja attach to the guest (breakpoints, watchpoints, single-step, all CPUs)", status: "in-progress", note: "Written (2026-12-16): src/gdbstub.h on the control port (`gdb` command; tools/vslop_ctl.py gdb-proxy for stock gdb). Software and hardware breakpoints, watchpoints, single step, one thread per CPU, memory through the guest's page tables, target description with control registers. Tested without a hypervisor: unit tests, a fuzz target, and stock gdb against a simulated machine (Linux and, under Wine, the Windows build of the socket code). On Windows + WHP (test bench, 2026-12-17): gdb connects through the control port, reads registers and memory, lists both CPUs as threads and disassembles; a killed session leaves the guest running. Breakpoints, single-step and watchpoints not yet tried on WHP; nothing run on KVM." },
+        { id: "R.gdb", title: "GDB remote stub: gdb, radare2, IDA, Ghidra, Binary Ninja attach to the guest (breakpoints, watchpoints, single-step, all CPUs)", status: "in-progress", note: "Written (2026-12-16): src/gdbstub.h on the control port (`gdb` command; tools/vslop_ctl.py gdb-proxy for stock gdb). Software and hardware breakpoints, watchpoints, single step, one thread per CPU, memory through the guest's page tables, target description with control registers. Tested without a hypervisor: unit tests, a fuzz target, and stock gdb against a simulated machine (Linux and, under Wine, the Windows build of the socket code). On Windows + WHP (test bench, 2026-12-17): gdb connects through the control port, reads registers and memory, lists both CPUs as threads and disassembles; a killed session leaves the guest running. Breakpoints on WHP (test bench, 2026-12-17): with one CPU, software and hardware breakpoints, single-step and a watchpoint work (Linux -kernel, DOS); with two CPUs software breakpoints and single-step work on Linux, but a hardware breakpoint, or any breakpoint in Windows 11, makes vslop exit (WHV_E_INVALID_VP_STATE on the CPU that did not hit; open bench report). In real mode the stub reports RIP without the CS base, so gdb does not match its breakpoints. Nothing run on KVM." },
         { id: "R.control", title: "Control port (`-control`): keys, mouse, screenshots, text screen, registers, memory, pause/resume, run-time traces, power-off over TCP", status: "done", note: "`src/control.h`, client `tools/vslop_ctl.py`. Windows + WHP (test bench, 2026-12-17), driven from another vslop guest through 10.0.2.2: keys (also `-kbd fi`; Enter and Esc fixed), key down/up, mouse, PNG screenshots of the framebuffer and of text mode, stat, regs, pause (no exits while paused) and resume, `debug` on and off, poweroff. Not run on KVM with a real guest." },
         { id: "R.serial", title: "COM1 over TCP (`-serial tcp:`), with back-pressure instead of lost bytes", status: "done", note: "`src/serial_tcp.h`. Windows + WHP (test bench, 2026-12-17): Ubuntu's serial-getty on ttyS0 as a login shell, used for hours. WinDbg over it needs a TCP-to-named-pipe bridge, not written." },
         { id: "R.trace", title: "Tracing: process switches (CR3), exceptions and interrupts, MSRs, memory-mapped I/O, beside today's -iotrace", status: "not-started", note: "" },
@@ -555,7 +555,7 @@ window.VSLOP_STATUS = {
       ],
       tests: [
         { text: "gdb and radare2 attach over the GDB stub, stop a Linux guest at a kernel function, single-step and read memory",
-          status: "in-progress", note: "gdb attaches on WHP and reads registers and memory (2026-12-17); stopping at a breakpoint and single-stepping not tried yet; radare2 not tried." }
+          status: "failed", note: "Test bench on WHP (2026-12-17): gdb stops an Alpine kernel at its timer handler, single-steps and reads memory with 1 CPU, and with 2 CPUs for software breakpoints; a hardware breakpoint with 2 CPUs makes vslop exit (open bench report). radare2 not tried." }
       ]
     },
     {
