@@ -642,17 +642,22 @@ int main(int argc, char **argv)
         die("listen: %s", strerror(errno));
     bn_port = ntohs(a.sin_port);
     bn_vcpu = pthread_self();
-    setup();   /* before pin(): the NAT's sender thread starts here and should not share the vCPU's core */
-    pin(1);
-    /* each direction on a fresh machine and connection: run them in separate processes */
+    /* each direction on a fresh machine and connection: run them in separate
+     * processes. setup() comes after fork(): it starts the NAT's sender
+     * thread, and a thread does not survive fork() (the upload's child had
+     * none and stalled). Before pin(): the sender should not share the
+     * vCPU's core. */
     if (up && down) {
         fflush(stdout);
         pid_t p = fork();
-        if (p == 0) { run_upload(); fflush(stdout); _exit(0); }
+        if (p == 0) { setup(); pin(1); run_upload(); fflush(stdout); _exit(0); }
         int st; waitpid(p, &st, 0);
         g_sport++;
+        setup(); pin(1);
         run_download();
-    } else if (up) run_upload();
-    else run_download();
+    } else {
+        setup(); pin(1);
+        if (up) run_upload(); else run_download();
+    }
     return 0;
 }
