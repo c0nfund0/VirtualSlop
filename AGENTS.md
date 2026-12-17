@@ -517,8 +517,13 @@ Device status in one line each (Linux/KVM):
   + WinFsp work (see "Run on Windows + WHP"); for Windows, READDIRPLUS
   had to give `.` and `..` the directory type (they were listed as files
   and broke recursive deletes; fixed in 2c42065).
-- Not written: SMBIOS (Windows setup logs "Failed to compute installed
-  memory" without it), HD Audio, Secure Boot, TPM physical presence (PPI).
+- SMBIOS (`src/dev_smbios.h`, 2026-12-17): types 0 (built-in BIOS only;
+  OVMF adds its own), 1 (`-uuid U`; default all zeros, as QEMU), 3, 4 (one
+  package, -smp cores), 16/17/19 (memory), 32, 127; through fw_cfg for
+  OVMF, F-segment entry points (3.0 and 2.1) otherwise. Unit test plus
+  dmidecode's own decoder (`tests/test_smbios.sh`); Linux on KVM reads it
+  (direct boot and OVMF). **Not yet run on WHP / Windows.**
+- Not written: HD Audio, Secure Boot, TPM physical presence (PPI).
 
 Linux guests that load kernel modules crash intermittently on this
 development machine because of nested KVM under VirtualBox (QUESTIONS.md
@@ -648,6 +653,8 @@ and a mouse click work, re-tested 2026-12-17 13:09: Stage 1 done.
 - `src/vslop_snap.h` - device-state snapshots (`snapshot save` on the
   control port, Stage V); `tests/test_snapshot.c` (+ `.sh`) round-trips it
   in memory, no hypervisor
+- `src/dev_smbios.h` - SMBIOS tables (`-uuid`); `tests/test_smbios.sh`
+  (+ `test_smbios.c`; dmidecode decodes the dumps; Linux guest on KVM)
 - `src/dev_fw.h` - external firmware (`-bios`) loading and its persistent
   variable store (`-bios-vars`, for Secure Boot, Stage 4b); included by
   `vslop_core.h` right after `guest_mem.h`. `tests/test_fw_vars.sh`

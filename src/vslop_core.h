@@ -1800,6 +1800,7 @@ static void int13(Regs *r)
 #include "dev_ioapic.h"
 #include "dev_tpm.h"
 #include "dev_acpi.h"
+#include "dev_smbios.h"
 #include "dev_fwcfg.h"
 #include "dev_vga.h"
 #include "dev_display.h"
@@ -2291,10 +2292,12 @@ static void machine_reset(void)
         linux_boot();
         mp_table_write();
         acpi_tables_write();
+        smbios_tables_write();
     } else {
         bios_init();
         mp_table_write();
         acpi_tables_write();
+        smbios_tables_write();
         Regs r;
         regs_get(&r);
         do_boot(&r);
