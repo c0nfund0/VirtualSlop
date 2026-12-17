@@ -556,6 +556,33 @@ python vslop_ctl.py 127.0.0.1:5555 env stat</code></pre></li>
       shell of an Ubuntu guest (serial-getty on ttyS0, 2026-12-17). For Windows' kernel debugger over serial
       (<code>bcdedit /debug on</code> and <code>bcdedit /dbgsettings serial debugport:1 baudrate:115200</code>
       in the guest), WinDbg needs a TCP-to-named-pipe bridge, which is not written yet.</p>
+    <h3 id="serial-windows">A text console for Windows guests (SAC) <span class="sub">tested on Windows 11</span></h3>
+    <p>Windows prints to the serial port only with Emergency Management Services on. Once, in an administrator
+      PowerShell inside the guest, then restart it:</p>
+    <pre><code>bcdedit /emssettings EMSPORT:1 EMSBAUDRATE:115200
+bcdedit /ems '{current}' on
+bcdedit /bootems '{current}' on
+bcdedit /set '{bootmgr}' bootems yes
+Add-WindowsCapability -Online -Name Windows.Desktop.EMS-SAC.Tools~~~~0.0.1.0</code></pre>
+    <p>The capability downloads from Windows Update and takes a few minutes. From then on, at each start the
+      serial line shows <code>SAC started and initialized</code> (the kernel is up) and
+      <code>EVENT: The CMD command is now available</code> (services are up; the logon screen follows within
+      seconds). At the <code>SAC&gt;</code> prompt (press Enter), <code>shutdown</code> and <code>restart</code>
+      work even when the screen does not, <code>cmd</code> opens a command channel that asks for a login.</p>
+    <h3 id="serial-wait">Waiting for a guest to boot</h3>
+    <p><code>tools/vslop_serial.py</code> (Python 3, nothing to install) waits on the serial line instead of a fixed
+      sleep: it returns as soon as the text appears, fails at once on a Linux panic or a Windows bug check, and can
+      send text. For example:</p>
+    <pre><code>python3 tools/vslop_serial.py 127.0.0.1:5556 windows-ready --log boot.log
+python3 tools/vslop_serial.py 127.0.0.1:5556 linux-login "send:root\r" linux-shell
+python3 tools/vslop_serial.py 127.0.0.1:5556 --fresh windows-shutdown</code></pre>
+    <p>Steps are <code>expect:REGEX</code>, <code>send:TEXT</code>, <code>sleep:S</code>, <code>eof</code>
+      (vslop exited) and the presets <code>windows-kernel</code>, <code>windows-ready</code>,
+      <code>windows-shutdown</code>, <code>linux-login</code>, <code>linux-shell</code>. For an instance of the
+      test-instance manager, <code>vslop_mgrctl.py env env serial NAME STEP...</code> looks the port up. The line
+      takes one client at a time and gives a new one the newest 64 KB first, so output from before a reboot can
+      still be there: run a whole sequence in one call, or add <code>--fresh</code>. Measured on WHP with
+      Windows 11: kernel 3.3 s, services 12 s, logon screen by 18 s; a Linux kernel to its shell in 1 s.</p>
 
     <h2 id="nohost">Keeping a guest off the host <span class="sub">partly tested</span></h2>
     <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -usb -net user,nohost -cdrom ubuntu-24.04.1-desktop-amd64.iso</code></pre>
@@ -598,6 +625,7 @@ python3 tools/vslop_mgrctl.py env env stop w11</code></pre></li>
         <tr><th><code>deploy FILE NAME -- ARGS</code></th><td>Upload and start, with <code>-control auto</code> added</td></tr>
         <tr><th><code>stop NAME</code>, <code>kill NAME</code></th><td>Power off through the control port (then terminate, then kill); end at once</td></tr>
         <tr><th><code>list</code>, <code>log NAME</code></th><td>Instances with their control ports and tokens; the end of one's console output</td></tr>
+        <tr><th><code>serial NAME STEP...</code></th><td>Wait on or talk to an instance's <code>-serial tcp:auto</code> line (runs in the client; <a href="#serial-wait">Waiting for a guest to boot</a>)</td></tr>
         <tr><th><code>builds</code>, <code>rmbuild SHA</code>, <code>files</code>, <code>rminst NAME</code></th><td>Stored builds; remove an unused one; images in the allowed folders; delete a stopped instance's folder</td></tr>
       </tbody>
     </table></div>
