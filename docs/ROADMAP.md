@@ -440,6 +440,17 @@ to 77 ms): SetTimer(33 ms) rounds up to Windows' 15.6 ms tick.
    virtio-win (2D only), the package the shared folders already use. OVMF
    has a virtio-gpu driver too (GOP). Keep std-VGA as the default until
    this has run on WHP with both guests.
+   **Pointer: hide the host's own** (owner, 2026-12-17). With the USB
+   tablet the pointer already follows the host mouse without grabbing
+   (absolute positions), but over the window two pointers show: the host's
+   and the guest's (drawn by the guest, or by vslop from virtio-gpu's
+   cursor queue). Hide the host pointer while it is over the guest screen
+   and the guest has its own: WM_SETCURSOR -> SetCursor(NULL) in the
+   client area (SDL: SDL_ShowCursor) - no grab needed; keep it visible
+   while the guest shows none (text mode, PS/2 mouse not yet grabbed, the
+   firmware), so the window is never without a pointer. Next step: draw
+   virtio-gpu's cursor image at the host mouse position at once, so the
+   pointer moves without waiting for the guest.
 4. **3D for Linux guests, large, separate decision.** virtio-gpu's 3D
    modes run the guest's OpenGL (virgl) or Vulkan (Venus) on the host GPU
    through the virglrenderer library. First a feasibility check:
