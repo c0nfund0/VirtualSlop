@@ -43,6 +43,7 @@
       <li><a href="#nested">Nested virtualization</a></li>
       <li><a href="#kernel">A Linux kernel directly</a></li>
       <li><a href="#share">Shared folders</a></li>
+      <li><a href="#tools">Guest tools disc</a></li>
       <li><a href="#trouble">When something goes wrong</a></li>
       <li><a href="#control">Remote control</a></li>
       <li><a href="#serial">Serial port over TCP</a></li>
@@ -418,7 +419,8 @@ ls /mnt/work</code></pre>
       "Read-only file system". Mount it with <code>-o ro</code> as well so programs know in advance.</p>
 
     <h3 id="share-windows">In a Windows 10 or 11 guest</h3>
-    <p>Windows needs two free downloads, installed once. Tried with Windows 11 23H2, virtio-win 0.1.302 and
+    <p>The <a href="#tools">guest tools disc</a> does all of this with one script. By hand: Windows needs two
+      free downloads, installed once. Tried with Windows 11 23H2, virtio-win 0.1.302 and
       WinFsp 2.2 (2026-12-17). Needs vslop from commit <code>2c42065</code> or later. Older builds listed
       <code>.</code> and <code>..</code> as files, which broke deleting folders.</p>
     <ol>
@@ -466,6 +468,46 @@ Set-ItemProperty $k JobControl 1 -Type DWord
     </div>
     <p>Moving files between guests: share the same host folder with each (one of them read-only if it only
       collects). Changes made on the host show up in the guest within about a second.</p>
+
+    <h2 id="tools">Guest tools disc <span class="sub">new: not yet tried in a Windows guest</span></h2>
+    <p>Like VirtualBox's Guest Additions CD: a second CD drive with the drivers a guest needs for vslop's
+      devices and a script that installs them. Your <code>-cdrom</code> stays where it is.</p>
+    <pre><code>python3 tools/make_guest_tools.py           (once, on Linux: writes build/vslop-tools.iso, about 5 MB)
+vslop ... -guest-tools                       (vslop-tools.iso next to vslop / vslop.exe)
+vslop ... -guest-tools D:\iso\vslop-tools.iso</code></pre>
+    <p>In a config file: <code>guest-tools = vslop-tools.iso</code>. With <code>-bios</code> (AHCI) the disc is
+      on SATA port 2; on IDE it is the secondary slave.</p>
+    <h3 id="tools-windows">Windows 10 or 11</h3>
+    <p>Open the disc in Explorer, go to <code>windows</code>, right-click <code>install.cmd</code>,
+      <em>Run as administrator</em>. It installs:</p>
+    <ul>
+      <li><strong>Shared folders:</strong> the <code>viofs</code> driver, WinFsp and the
+        <code>VirtioFsSvc</code> service (automatic start), so a <code>-share</code> folder appears as
+        <code>Z:</code>. See <a href="#share-windows">Shared folders</a> for more than one folder.</li>
+      <li><strong>Display:</strong> the <code>viogpudo</code> driver for vslop's coming virtio-gpu display.</li>
+    </ul>
+    <p>Each driver catalog must carry a valid Microsoft hardware signature and the WinFsp installer its
+      publisher's signature, or the script refuses it. Running it again updates in place. Skip parts with
+      <code>install.ps1 -NoFs</code> or <code>-NoGpu</code>. <code>windows\serial-console.ps1</code> (optional)
+      turns on Windows' serial console for <a href="#serial">-serial tcp:</a>.</p>
+    <h3 id="tools-linux">Linux</h3>
+    <p>Nothing to install: the kernel has the drivers. The disc's <code>linux/README.txt</code> repeats the mount
+      commands.</p>
+    <h3 id="tools-updates">Where the drivers come from, and updates</h3>
+    <p>The disc is built from fixed versions listed in <code>tools/guest-tools.lock</code>: virtio-win 0.1.302
+      (Fedora's release, BSD-3-Clause) and WinFsp 2.2 (GPLv3 with a FLOSS exception). Each download is checked
+      against the SHA-256 in that file before anything reads it; a different file is refused. None of these
+      binaries is in vslop's repository, and vslop itself never downloads anything at run time.</p>
+    <p>Updating is by hand and reviewed:</p>
+    <ol>
+      <li><code>python3 tools/make_guest_tools.py --check-updates</code> says whether newer versions exist
+        (it only reads two public pages and changes nothing).</li>
+      <li>Change the line in <code>tools/guest-tools.lock</code> (version, URL, SHA-256, and where the hash came
+        from) in a commit of its own.</li>
+      <li>Rebuild the disc, run <code>install.cmd</code> in a Windows test guest, then use it elsewhere.</li>
+    </ol>
+    <p>If you give the disc to other people, include the licence texts (it does) and, for WinFsp, its source
+      (GPLv3): the disc's README has the link.</p>
 
     <h2 id="trouble">When something goes wrong</h2>
     <p>Set <code>VSLOP_DEBUG</code> before starting vslop and send its console output to a file. Several flags

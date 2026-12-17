@@ -122,7 +122,7 @@ static void ata_identify(AtaChan *c, AtaDev *d)
     memset(w, 0, sizeof w);
     if (d->atapi) {
         w[0] = 0x85C0;      /* ATAPI, CD-ROM, removable, DRQ within 50 us, 12-byte packets */
-        id_str(w, 10, 10, "VSLOP-CD-0001");
+        id_str(w, 10, 10, d->disk == &tools_cd ? "VSLOP-CD-0002" : "VSLOP-CD-0001");   /* distinct serials for two drives */
         id_str(w, 23, 4, "1.0");
         id_str(w, 27, 20, "vslop CD-ROM");
         w[49] = 0x0300;     /* LBA, DMA */
@@ -641,6 +641,7 @@ static void ata_reset(void)
     }
     if (hd.present && !ahci_has_disks()) ata_ch[0].d[0].disk = &hd;   /* else on AHCI (dev_ahci.h) */
     if (cd.present && !ahci_has_disks()) { ata_ch[1].d[0].disk = &cd; ata_ch[1].d[0].atapi = 1; }
+    if (tools_cd.present && !ahci_has_disks()) { ata_ch[1].d[1].disk = &tools_cd; ata_ch[1].d[1].atapi = 1; }   /* -guest-tools: secondary slave */
     for (int i = 0; i < 2; i++) {
         AtaChan *c = &ata_ch[i];
         for (int k = 0; k < 2; k++) { c->d[k].mult = 16; ata_signature(&c->d[k]); }

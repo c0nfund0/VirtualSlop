@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# vslop guest tools for Windows 10/11 (x64): drivers for vslop's virtio
+# devices, WinFsp and the shared-folder service. Run install.cmd as
+# Administrator (it starts this script). Safe to run again: what is already
+# installed is left as it is or updated in place.
+#
+# Nothing is installed unless its signature checks out first: driver
+# catalogs must carry a valid signature from Microsoft's hardware signing
+# (WHQL or attestation), the WinFsp installer one from its publisher.
+param([switch]$NoFs, [switch]$NoGpu)
+$ErrorActionPreference = 'Stop'
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+
+function Say($m) { Write-Host "vslop-tools: $m" }
+
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+    [Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $admin) { Say 'run this as Administrator (right-click install.cmd, Run as administrator)'; exit 1 }
+if (-not [Environment]::Is64BitOperatingSystem) { Say 'only 64-bit Windows is supported'; exit 1 }
+
+$build = [Environment]::OSVersion.Version.Build
+$os = if ($build -ge 22000) { 'w11' } else { 'w10' }
+Say "Windows build $build: using the $os drivers"
+
+# Valid Authenticode signature (embedded, or through a catalog Windows
+# already trusts) whose signer's subject matches one of $subjectLike.
+function Test-Signed($file, [string[]]$subjectLike) {
+    $s = Get-AuthenticodeSignature -FilePath $file
+    if ($s.Status -ne 'Valid') { Say "REFUSED: $file is not validly signed ($($s.Status))"; return $false }
+    $subj = $s.SignerCertificate.Subject
+    foreach ($p in $subjectLike) { if ($subj -like $p) { return $true } }
+    Say "REFUSED: $file is signed by '$subj', expected $($subjectLike -join ' or ')"
+    return $false
+}
+
+$msHw = '*Microsoft Windows Hardware Compatibility Publisher*'
+$failed = 0
+
+function Install-Driver($name) {
+    $dir = Join-Path $here "drivers\$name\$os\amd64"
+    $inf = Get-ChildItem -Path $dir -Filter *.inf | Select-Object -First 1
+    $cat = Get-ChildItem -Path $dir -Filter *.cat | Select-Object -First 1
+    if (-not $inf -or -not $cat) { Say "no driver package in $dir"; $script:failed++; return }
+    if (-not (Test-Signed $cat.FullName $msHw)) { $script:failed++; return }
+    Say "installing driver $name"
+    & pnputil.exe /add-driver $inf.FullName /install | Out-Host
+    # 0 = done, 259 = nothing new to install (already there / no such device yet), 3010 = reboot needed
+    if ($LASTEXITCODE -notin 0, 259, 3010) { Say "pnputil failed for $name ($LASTEXITCODE)"; $script:failed++ }
+}
+
+if (-not $NoFs) {
+    # Shared folders (vslop -share): viofs driver, WinFsp, the VirtioFsSvc service
+    Install-Driver 'viofs'
+    $msi = Get-ChildItem -Path (Join-Path $here 'winfsp') -Filter 'winfsp-*.msi' | Select-Object -First 1
+    $have = Get-ItemProperty -Path 'HKLM:\SOFTWARE\WOW6432Node\WinFsp' -ErrorAction SilentlyContinue
+    if ($have) { Say "WinFsp already installed ($($have.InstallDir))" }
+    elseif (-not $msi) { Say 'no WinFsp installer on the disc'; $failed++ }
+    elseif (Test-Signed $msi.FullName '*Navimatics*') {
+        Say "installing $($msi.Name)"
+        $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$($msi.FullName)`"", '/qn', '/norestart') -Wait -PassThru
+        if ($p.ExitCode -notin 0, 3010) { Say "WinFsp install failed ($($p.ExitCode))"; $failed++ }
+    } else { $failed++ }
+
+    # The service runs virtiofs.exe; copy it off the disc so it survives ejecting it
+    $src = Join-Path $here "drivers\viofs\$os\amd64\virtiofs.exe"
+    $dst = Join-Path $env:ProgramFiles 'vslop-tools\viofs'
+    if (Test-Path $src) {
+        if (-not (Test-Signed $src @($msHw, '*Red Hat*'))) { $failed++ }
+        else {
+            $svc = Get-Service -Name VirtioFsSvc -ErrorAction SilentlyContinue
+            if ($svc -and $svc.Status -eq 'Running') { Stop-Service VirtioFsSvc -Force }
+            New-Item -ItemType Directory -Force -Path $dst | Out-Null
+            Copy-Item -Force $src $dst
+            $exe = Join-Path $dst 'virtiofs.exe'
+            if (-not $svc) {
+                Say 'creating the VirtioFsSvc service'
+                & sc.exe create VirtioFsSvc binPath= "`"$exe`"" start= auto depend= 'WinFsp.Launcher/VirtioFsDrv' DisplayName= 'Virtio FS Service' | Out-Host
+            } else {
+                & sc.exe config VirtioFsSvc start= auto | Out-Null
+            }
+            Start-Service VirtioFsSvc -ErrorAction SilentlyContinue
+            $svc = Get-Service -Name VirtioFsSvc -ErrorAction SilentlyContinue
+            if ($svc -and $svc.Status -eq 'Running') { Say 'VirtioFsSvc running: shared folders appear as drive letters' }
+            else { Say 'VirtioFsSvc installed; it starts when vslop runs with -share (and after a restart)' }
+        }
+    }
+}
+
+if (-not $NoGpu) {
+    # virtio-gpu display (vslop's virtio-gpu device; harmless without it)
+    Install-Driver 'viogpudo'
+}
+
+if ($failed) { Say "finished with $failed problem(s); see above"; exit 1 }
+Say 'done. A restart may be needed for new drivers.'
