@@ -937,7 +937,17 @@ static int vfs_op_readdir(VfsShare *s, VfsReq *q, int plus)
                 }
             }
             if (node) vfs_entry_out(s, e, node, &a);
-            else { memset(e, 0, 128); vfs_p64(e + 128 - 88, ino); }
+            else {
+                /* no node: "." and ".." (as libfuse sends them), or an entry
+                 * vslop could not stat. The attributes still carry the file
+                 * type: Windows' viofs takes it from here, and with mode 0 it
+                 * listed "." and ".." as files, which then made recursive
+                 * deletes fail ("Access to the path '.' is denied"). */
+                memset(e, 0, 128);
+                vfs_p64(e + 128 - 88, ino);
+                vfs_p32(e + 128 - 88 + 60, dot ? (VFS_S_IFDIR | 0755) : type);   /* fuse_attr.mode */
+                vfs_p32(e + 128 - 88 + 64, 1);                                     /* nlink */
+            }
             e += 128;
         }
         vfs_p64(e, ino ? ino : 1);

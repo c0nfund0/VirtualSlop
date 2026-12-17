@@ -359,6 +359,10 @@ static int opendir_(Drv *d, uint64_t node)
     return r;
 }
 
+/* READDIRPLUS entries whose attributes' file type does not match the
+ * entry's type ('.' and '..' included: Windows' viofs reads the type from
+ * the attributes; with mode 0 it listed them as files). */
+static int ld_type_bad;
 /* Read a whole directory in chunks of `chunk` bytes, resuming from each
  * entry's offset; names joined with '|' into out. */
 static int list_dir(Drv *d, uint64_t node, int plus, uint32_t chunk, char *out, size_t outn, int *calls)
@@ -379,8 +383,10 @@ static int list_dir(Drv *d, uint64_t node, int plus, uint32_t chunk, char *out, 
         while (at < rn) {
             const uint8_t *e = rep + at;
             uint64_t nodeid = plus ? u64(e) : 0;
+            uint32_t amode = plus ? u32(e + 40 + 60) : 0;
             if (plus) e += 128;
             uint32_t nl = u32(e + 16), type = u32(e + 20);
+            if (plus && (!(amode & 0170000) || (type == 4) != ((amode & 0170000) == 0040000))) ld_type_bad++;
             off = u64(e + 8);
             char nm[300];
             memcpy(nm, e + 24, nl); nm[nl] = 0;
@@ -548,7 +554,10 @@ static void test_readdir(void)
     CHECK(mkdir_(&D, 1, "dir") == 0, "mkdir dir");
     forget(&D, l_node, 1);
     for (int plus = 0; plus < 2; plus++) {
+        ld_type_bad = 0;
         CHECK(list_dir(&D, 1, plus, 65536, out, sizeof out, &calls) == 0, "readdir%s", plus ? "plus" : "");
+        CHECK(ld_type_bad == 0, "readdir%s: every entry's attributes carry its type, '.' and '..' too (%d wrong)",
+              plus ? "plus" : "", ld_type_bad);
         CHECK(strstr(out, "./|../|") == out && strstr(out, "|f00|") && strstr(out, "|f39") && strstr(out, "|dir/"),
               "listing: %.200s", out);
         char small[16384];
@@ -777,7 +786,9 @@ static void test_ids_and_limits(void)
     }
     CHECK(enfile > 0 && got <= (int)VFS_MAX_NODES, "node table full: %d nodes, %d refused", got, enfile);
     char out[65536]; int calls;
+    ld_type_bad = 0;
     CHECK(list_dir(&D, 1, 1, 65536, out, sizeof out, &calls) == 0 && strstr(out, "n0000"), "readdirplus with a full table works");
+    CHECK(ld_type_bad == 0, "readdirplus with a full table: entries without a node still carry their file type");
     for (int i = 0; i < got; i++) forget(&D, ids[i], 1);
     CHECK(lookup(&D, 1, "n0000") == 0, "nodes free again");
     forget(&D, l_node, 1);
