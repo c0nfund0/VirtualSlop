@@ -19,7 +19,8 @@
  *    layout); a guest with its own keyboard driver gets the scan codes and
  *    applies its own layout either way;
  *  - F11 resets the machine, F12 releases the mouse, Ctrl+Shift+V types the
- *    host clipboard's text (US layout), none of them seen by the guest;
+ *    host clipboard's text (in the -kbd layout), Ctrl+Shift+K switches that
+ *    layout between US and Finnish; none of them seen by the guest;
  *  - the mouse: while the guest reads the USB tablet, the pointer's place in
  *    the window, absolute, no capture; otherwise a click captures it
  *    (relative motion to the PS/2 mouse) until F12 or the window loses focus.
@@ -43,10 +44,24 @@ static struct {
     uint32_t paste[65536];
     int paste_len, paste_at;
     uint64_t paste_next;
+    int title_cap, title_fi;    /* what the title shows; -1: not drawn yet */
 } sdl;
 
 #define SDL_TITLE_FREE "vslop - click to capture mouse (F11 reset)"
 #define SDL_TITLE_CAP  "vslop - mouse captured (F12 releases, F11 resets)"
+
+/* The title: mouse capture and the paste layout. Redrawn only when one of
+ * them changed (the control port's kbd command can change the layout). Lock
+ * held. */
+static void sdl_title(void)
+{
+    if (!sdl.win || (sdl.title_cap == sdl.cap && sdl.title_fi == g_kbd_fi)) return;
+    sdl.title_cap = sdl.cap; sdl.title_fi = g_kbd_fi;
+    char t[128];
+    snprintf(t, sizeof t, "%s - paste: %s (Ctrl+Shift+K)", sdl.cap ? SDL_TITLE_CAP : SDL_TITLE_FREE,
+             g_kbd_fi ? "Finnish" : "US");
+    SDL_SetWindowTitle(sdl.win, t);
+}
 
 /* USB usage code (= SDL_Scancode) -> set 1 scan code; 0 if none. */
 static uint8_t sdl_sc_from_usage(int usage, int *ext)
@@ -124,7 +139,7 @@ static void sdl_grab(int on)
     if (!sdl.win || on == sdl.cap) return;
     sdl.cap = on;
     SDL_SetRelativeMouseMode(on ? SDL_TRUE : SDL_FALSE);
-    SDL_SetWindowTitle(sdl.win, on ? SDL_TITLE_CAP : SDL_TITLE_FREE);
+    sdl_title();
 }
 
 /* Ctrl+Shift+V: the clipboard's text, typed by sdl_paste_step(). */
@@ -166,6 +181,14 @@ static void sdl_key(const SDL_KeyboardEvent *k)
     if (s == SDL_SCANCODE_F12) { if (down) sdl_grab(0); return; }
     if (s == SDL_SCANCODE_V && (mod & KMOD_CTRL) && (mod & KMOD_SHIFT)) {   /* the guest never sees the V */
         if (down && !k->repeat) sdl_paste_start();
+        return;
+    }
+    if (s == SDL_SCANCODE_K && (mod & KMOD_CTRL) && (mod & KMOD_SHIFT)) {   /* switch the paste layout */
+        if (down && !k->repeat) {
+            g_kbd_fi = !g_kbd_fi;
+            fprintf(stderr, "vslop: pasted text is now typed in the %s layout\n", g_kbd_fi ? "Finnish/Swedish" : "US");
+            sdl_title();
+        }
         return;
     }
     int ext = 0;
@@ -284,6 +307,7 @@ static int sdl_open(void)
     if (SDL_Init(SDL_INIT_VIDEO) < 0) { fprintf(stderr, "vslop: no window: %s\n", SDL_GetError()); return 0; }
     int ww, wh;
     sdl_fit(TEXT_FB_W, TEXT_FB_H, &ww, &wh);
+    sdl.title_cap = sdl.title_fi = -1;
     sdl.win = SDL_CreateWindow(SDL_TITLE_FREE, SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, ww, wh, 0);
     if (sdl.win) sdl.ren = SDL_CreateRenderer(sdl.win, -1, 0);
     if (!sdl.ren) {
@@ -314,6 +338,7 @@ static void sdl_poll(uint64_t now)
     SDL_Event e;
     while (SDL_PollEvent(&e)) sdl_event(&e);
     sdl_paste_step(now);
+    sdl_title();
     mouse_flush();
     if (now >= sdl.next_frame) {
         sdl.next_frame = now + 20000000ull;

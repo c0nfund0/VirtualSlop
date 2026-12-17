@@ -1848,6 +1848,33 @@ static void render(HDC dc)
     BitBlt(dc, 0, 0, WIN_W, WIN_H, mdc, 0, 0, SRCCOPY);
 }
 
+/* The title says whether the mouse is captured and which layout pasted text
+ * is typed in; win_title() redraws it only when one of them changed (the
+ * control port's kbd command changes the layout from another thread). */
+#define IDM_KBD_US 0x1010   /* system-menu ids: below F000h, low 4 bits clear */
+#define IDM_KBD_FI 0x1020
+static int title_cap = -1, title_fi = -1;
+static void win_title(HWND h)
+{
+    int fi = g_kbd_fi;
+    if (title_cap == mouse_cap && title_fi == fi) return;
+    title_cap = mouse_cap; title_fi = fi;
+    char t[128];
+    snprintf(t, sizeof t, "vslop - %s - paste: %s (Ctrl+Shift+K)",
+             mouse_cap ? "mouse captured (F12 releases, F11 resets)" : "click to capture mouse (F11 reset)",
+             fi ? "Finnish" : "US");
+    SetWindowTextA(h, t);
+    HMENU sm = GetSystemMenu(h, FALSE);
+    if (sm) CheckMenuRadioItem(sm, IDM_KBD_US, IDM_KBD_FI, fi ? IDM_KBD_FI : IDM_KBD_US, MF_BYCOMMAND);
+}
+
+static void kbd_layout_set(HWND h, int fi)
+{
+    LOCK(); g_kbd_fi = fi; UNLOCK();
+    fprintf(stderr, "vslop: pasted text is now typed in the %s layout\n", fi ? "Finnish/Swedish" : "US");
+    win_title(h);
+}
+
 static void mouse_grab(HWND h, int on)
 {
     if (on == mouse_cap) return;
@@ -1861,12 +1888,11 @@ static void mouse_grab(HWND h, int on)
         ClipCursor(&cl);
         ShowCursor(FALSE);
         SetCursorPos(p.x + cap_cx, p.y + cap_cy);
-        SetWindowTextA(h, "vslop - mouse captured (F12 releases, F11 resets)");
     } else {
         ClipCursor(NULL);
         ShowCursor(TRUE);
-        SetWindowTextA(h, "vslop - click to capture mouse (F11 reset)");
     }
+    win_title(h);
 }
 
 static void update_shift(void)
@@ -1900,6 +1926,16 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
     if ((m == WM_KEYDOWN || m == WM_KEYUP || m == WM_CHAR) && (GetKeyState(VK_CONTROL) & 0x8000) &&
         (GetKeyState(VK_SHIFT) & 0x8000) && (w == 'V' || (m == WM_CHAR && w == 0x16))) {
         if (m == WM_KEYDOWN && !(l & (1 << 30))) paste_start(h);   /* not on auto-repeat */
+        return 0;
+    }
+    /* Ctrl+Shift+K: switch the paste layout between US and Finnish */
+    if ((m == WM_KEYDOWN || m == WM_KEYUP || m == WM_CHAR) && (GetKeyState(VK_CONTROL) & 0x8000) &&
+        (GetKeyState(VK_SHIFT) & 0x8000) && (w == 'K' || (m == WM_CHAR && w == 0x0B))) {
+        if (m == WM_KEYDOWN && !(l & (1 << 30))) kbd_layout_set(h, !g_kbd_fi);
+        return 0;
+    }
+    if (m == WM_SYSCOMMAND && ((w & 0xFFF0) == IDM_KBD_US || (w & 0xFFF0) == IDM_KBD_FI)) {
+        kbd_layout_set(h, (w & 0xFFF0) == IDM_KBD_FI);
         return 0;
     }
     if (keys_dbg() && (m == WM_KEYDOWN || m == WM_SYSKEYDOWN || m == WM_KEYUP || m == WM_SYSKEYUP)) {
@@ -1941,7 +1977,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
     switch (m) {
     case WM_PAINT: { PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); render(dc); EndPaint(h, &ps); return 0; }
     case WM_ERASEBKGND: return 1;
-    case WM_TIMER: win_fit(h); InvalidateRect(h, NULL, FALSE); return 0;
+    case WM_TIMER: win_fit(h); win_title(h); InvalidateRect(h, NULL, FALSE); return 0;
     case WM_KEYDOWN: case WM_SYSKEYDOWN: {
         if (w == VK_F11) { InterlockedExchange(&g_reset, 1); kick(); return 0; }
         if (w == VK_F12) { mouse_grab(h, 0); return 0; }
@@ -2243,6 +2279,13 @@ int main(int argc, char **argv)
     g_hwnd = CreateWindowA("vslop", "vslop - click to capture mouse (F11 reset)",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE,
         CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top, NULL, NULL, wc.hInstance, NULL);
+    HMENU sm = GetSystemMenu(g_hwnd, FALSE);   /* the title bar's menu: paste layout */
+    if (sm) {
+        AppendMenuA(sm, MF_SEPARATOR, 0, NULL);
+        AppendMenuA(sm, MF_STRING, IDM_KBD_US, "Paste layout: &US");
+        AppendMenuA(sm, MF_STRING, IDM_KBD_FI, "Paste layout: &Finnish/Swedish");
+    }
+    win_title(g_hwnd);
     SetTimer(g_hwnd, 1, 33, NULL);
     if (bios) CreateThread(NULL, 0, serial_thread, NULL, 0, NULL);
 

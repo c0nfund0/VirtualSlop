@@ -461,6 +461,36 @@ static void test_machine_commands(void)
     CHECK(starts(r, "OK debug off") && !g_debug[0] && dbg_gen != gen && !debug_on("keys", &seen, &on), "debug off: %s", r);
 }
 
+/* kbd: the typing layout switched while the machine runs. '-' is scan code
+ * 0Ch on a US keyboard and 35h on a Finnish one. */
+static void test_kbd(void)
+{
+    login();
+    KbdByte k[64];
+    kq_r = kq_w = 0;
+    stub_guest_reads = 1;
+    g_kbd_fi = 0;
+    const char *r = cmd("kbd");
+    CHECK(starts(r, "OK kbd us"), "kbd shows us: %s", r);
+    r = cmd("kbd fi");
+    CHECK(starts(r, "OK kbd fi") && g_kbd_fi == 1, "kbd fi: %s", r);
+    r = cmd("keys -");
+    unsigned n = kq_take(k, 64);
+    CHECK(starts(r, "OK typed 1") && n == 2 && k[0].b == 0x35, "'-' in fi: %s (%02X)", r, n ? k[0].b : 0);
+    r = cmd("kbd se");
+    CHECK(starts(r, "OK kbd fi") && g_kbd_fi == 1, "kbd se is fi: %s", r);
+    r = cmd("kbd us");
+    CHECK(starts(r, "OK kbd us") && g_kbd_fi == 0, "kbd us: %s", r);
+    r = cmd("keys -");
+    n = kq_take(k, 64);
+    CHECK(starts(r, "OK typed 1") && n == 2 && k[0].b == 0x0C, "'-' in us: %s (%02X)", r, n ? k[0].b : 0);
+    static const char *const bad[] = { "kbd de", "kbd FI", "kbd fi us", "kbd %s%n" };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        r = cmd(bad[i]);
+        CHECK(starts(r, "ERR kbd") && g_kbd_fi == 0, "%s: %s", bad[i], r);
+    }
+}
+
 /* COM1 with a TCP client that takes bytes slower than the guest sends. */
 static void test_serial(void)
 {
@@ -532,6 +562,7 @@ int main(int argc, char **argv)
     test_lines();
     test_text_screen(argc > 1 ? argv[1] : NULL);
     test_keys();
+    test_kbd();
     test_mouse_ps2();
     test_read();
     test_machine_commands();

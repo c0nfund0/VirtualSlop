@@ -450,7 +450,8 @@ static const char CTL_HELP[] =
     "  help                   this list\n"
     "  screen [ppm]           the display as a PNG (or PPM) image (text mode: 720x400)\n"
     "  text                   the 80x25 text screen as text; not in graphics modes\n"
-    "  keys STRING            type STRING (US layout); escapes \\r \\n \\t \\e \\\\ \\xHH\n"
+    "  keys STRING            type STRING in the kbd layout; escapes \\r \\n \\t \\e \\\\ \\xHH\n"
+    "  kbd [us|fi]            show or set the guest keyboard layout for keys and paste (as -kbd)\n"
     "  key NAME [down|up|press]  one key by name: a-z 0-9 f1-f12 esc enter tab space backspace\n"
     "                         shift rshift ctrl rctrl alt ralt win menu up down left right home end\n"
     "                         pgup pgdn insert delete capslock ... (press = down then up, the default)\n"
@@ -761,6 +762,25 @@ static void ctl_cmd_debug(CtlConn *c, const char *p)
     ctl_reply(c, "OK debug %s", n ? g_debug : "off");
 }
 
+/* kbd [us|fi]: the guest keyboard layout used to type text (keys, paste),
+ * shown or changed while the machine runs, as -kbd does at start. */
+static void ctl_cmd_kbd(CtlConn *c, const char *p)
+{
+    size_t n, xn;
+    const char *w = ctl_word(&p, &n);
+    ctl_word(&p, &xn);
+    if (xn) { ctl_reply(c, "ERR kbd [us|fi]"); return; }
+    if (n) {
+        int fi;
+        if (ctl_is(w, n, "us")) fi = 0;
+        else if (ctl_is(w, n, "fi") || ctl_is(w, n, "se")) fi = 1;
+        else { ctl_reply(c, "ERR kbd: us or fi (se is the same layout as fi)"); return; }
+        LOCK(); g_kbd_fi = fi; UNLOCK();
+    }
+    LOCK(); int fi = g_kbd_fi; UNLOCK();
+    ctl_reply(c, "OK kbd %s", fi ? "fi" : "us");
+}
+
 /* One command line (NUL-free, no line end). */
 static void ctl_command(CtlConn *c, const char *line)
 {
@@ -804,6 +824,7 @@ static void ctl_command(CtlConn *c, const char *line)
     else if (ctl_is(w, n, "read")) ctl_cmd_read(c, p);
     else if (ctl_is(w, n, "stat") && noarg) ctl_cmd_stat(c);
     else if (ctl_is(w, n, "debug")) ctl_cmd_debug(c, p);
+    else if (ctl_is(w, n, "kbd")) ctl_cmd_kbd(c, p);
     else if (ctl_is(w, n, "gdb") && noarg) gdb_attach(c);
     else if (ctl_is(w, n, "quit") && noarg) { ctl_reply(c, "OK bye"); c->closing = 1; }
     else if (ctl_is(w, n, "help") || ctl_is(w, n, "text") || ctl_is(w, n, "reset") || ctl_is(w, n, "pause") ||
