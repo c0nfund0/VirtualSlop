@@ -137,12 +137,10 @@ static void     vm_destroy(void);
 static void     regs_get(struct Regs *r);
 static void     regs_set(const struct Regs *r);
 /* Full per-vCPU state for snapshots (src/vslop_snap.h, Stage V): GPRs, RIP,
- * RFLAGS, control registers, EFER, every segment and table register with
- * its full hidden state, the guest's own debug registers, and whether the
- * CPU is currently halted (KVM_MP_STATE_HALTED / WHP's HaltSuspend) - NOT
- * yet the local APIC's own internal state or a pending interrupt/exception
- * event (see src/vslop_snap.h's struct CpuState comment for why that still
- * matters). 1 = ok. */
+ * RFLAGS, control and segment registers, debug registers, the MSRs in
+ * SNAP_MSRS, XSAVE + XCR0, the local APIC and pending events / run state
+ * (struct CpuState). On the CPU's own thread, guest not running on it.
+ * set() refuses another platform's encoding. 1 = ok. */
 static int      cpu_state_get(int cpu, struct CpuState *s);
 static int      cpu_state_set(int cpu, const struct CpuState *s);
 static int      hv_intr_ready(void);             /* IF=1, no interrupt shadow, nothing pending */

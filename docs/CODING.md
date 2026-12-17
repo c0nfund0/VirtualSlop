@@ -244,7 +244,8 @@ one pull request that builds and passes `make test` on its own.
    device per pull request, starting with the simplest (PIC/PIT, CMOS,
    UART). Then the platform files (§1.4): argument parsing and config into
    a shared module.
-6. **Snapshot save/load for every device** (§1.5): the Stage V device list.
+6. ~~**Snapshot save/load for every device** (§1.5)~~ done 2026-12-18
+   (`src/vslop_snap_dev.h`); a new device adds its section there.
 7. **History-comments cleanup** (§6): long narrative comments become short
    invariant comments, with the story kept in git history.
 8. **Pin and checksum** every fetched dependency (§8).

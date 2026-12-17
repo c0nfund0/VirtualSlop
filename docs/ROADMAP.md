@@ -629,63 +629,31 @@ safe to run.
    which configurations are supported for hostile guests.
 
 ## Stage V - snapshots and fast restore
-**Status (2026-12-17): RAM and the Stage 2 legacy device modules (PIC, PIT,
-port 61h, CMOS, i8042, UART) save and load correctly** - `src/vslop_snap.h`,
-a versioned tagged-section format per the design below, including the
-clock-reanchoring fix the design calls out as the hard part (PIT/CMOS/port
-61h host_ns()-relative timestamps shift with elapsed real time instead of
-replaying it). Verified in memory, without a hypervisor, in
-`tests/test_snapshot.c`: known register values survive a round trip,
-RAM contents survive a round trip, a RAM-size mismatch and a truncated or
-corrupt buffer are both refused rather than silently misapplied, and an
-unrecognised future section is skipped rather than rejected. The control
-port's `snapshot save NAME` (requires the machine already paused) uses it -
-NAME is a bare file name joined to `-snapdir DIR` or the working folder,
-never a raw path (the test bench found it accepting any host path on
-2026-12-17, bench report 18:13 - fixed the same day, along with the
-section-length and file-I/O lengths being 32-bit, which silently
-truncated a 4 GiB+ guest's RAM to nothing while still replying "OK"; the
-format's section length is now 64-bit, `SNAP_VERSION` bumped to 2, and
-both `snapshot save` and a would-be loader refuse outright, before
-touching the file, once the total would reach the 32-bit ceiling
-`host_save_file()`/`host_pread()` still have - true streaming past that
-needs a host file-write primitive that does not exist yet).
-**Per-vCPU state (second increment, 2026-12-17): done for GPRs, RIP,
-RFLAGS, control registers, EFER, every segment and table register with
-its full hidden state, the guest's own debug registers, and whether each
-CPU is halted** - `cpu_state_get()`/`cpu_state_set()` (declared in
-`src/vslop_core.h`'s platform contract, implemented in both `vslop_kvm.c`
-via `KVM_GET_REGS`/`KVM_GET_SREGS`/`KVM_GET_DEBUGREGS`/`KVM_GET_MP_STATE`
-and `vslop.c` via `WHvGetVirtualProcessorRegisters` with the equivalent
-41-register set), one `SNAP_T_CPU` section per vCPU (`SNAP_VERSION`
-bumped to 3). Verified the same way as everything else in `tests/test_snapshot.c`
-(now 97 checks): two CPUs' worth of known, distinct register values round
-trip correctly through the format, and a snapshot missing one CPU's
-section is refused, same as a missing device section - all against
-`tests/control_stub.h`'s stand-in `cpu_state_get()`/`set()` (a plain
-array), since the real KVM ioctl / WHP register marshaling needs actual
-hardware to exercise and can only be compile-checked here (no `/dev/kvm`,
-no Windows SDK/MinGW in this sandbox - the same limitation as everything
-else in this project that needs real hardware). The WHP side recalls a
-few struct field names (`WHV_X64_SEGMENT_REGISTER.Attributes`/`.Limit`,
-`WHV_X64_TABLE_REGISTER.Base`/`.Limit`) from the public header rather
-than checking them against the real one, flagged in `src/vslop.c`'s own
-comment, docs/WHP_VERIFY.md-style.
-**Still not done, and this remains a correctness gap, not just a missing
-feature:** the local APIC's own internal state (ID, TPR, ICR, timer,
-IRR/ISR/TMR - a separate hypervisor API on both platforms, `KVM_GET_LAPIC`/
-`WHvGetVirtualProcessorInterruptControllerState2`, not plain register
-get/set) and any pending interrupt/exception event the hypervisor is
-holding, plus x87/SSE state. Because of those, `snapshot load` is still a
-tested primitive (`snap_apply()`) only - nothing calls it on a live guest:
-doing so today could still resume a guest that was about to take an
-interrupt as if it had vanished, which is the "resumes subtly wrong
-rather than visibly broken" failure this file's own design warns about,
-now narrowed from "the whole machine" to specifically APIC and pending
-events. After those: every later device module (VGA/CRTC, PCI config
-space, AHCI/IDE, xHCI/USB HID, e1000e, I/O APIC/local APIC's own
-device-level state, TPM) still needs its own `_save()`/`_load()`, same
-pattern as the Stage 2 modules below.
+**Status (2026-12-18): save and load work on a live guest**, through the
+control port (`snapshot save NAME` / `snapshot load NAME`, machine paused).
+A snapshot holds RAM; every vCPU - registers, MSRs, x87/SSE/AVX (XSAVE +
+XCR0), the local APIC and pending interrupts/exceptions and run state
+(`struct CpuState`, `cpu_state_get()/set()` on each CPU's own thread); and
+every device module: PIC, PIT, port 61h, CMOS, i8042, UART
+(`src/vslop_snap.h`), I/O APIC, PCI configuration, power management (its
+timer continues from the save), fw_cfg, the built-in BIOS's video/mouse/CD
+state, VGA with its framebuffer, IDE, AHCI, xHCI and the USB HID devices,
+e1000e, virtio-gpu with its resources, the TPM's volatile state
+(`src/vslop_snap_dev.h`). Loading checks the whole file first and changes
+nothing if it is refused (format, `-m`, `-smp`, devices, disk sizes, the
+`-tpm` file's contents, KVM vs WHP). Refused at save: a disk command in
+flight, a `-share` folder in use by its driver (open host files). Not in
+a snapshot: disk contents (below) and NAT connections (closed on load,
+with a note). Limit: under 4 GB of RAM (one 32-bit file write).
+Tested: `tests/test_snapshot.c` (144 checks with ASan/UBSan, 3000 damaged
+files), fuzz target `snapshot`; `tests/test_snapshot_linux.sh` on KVM
+(Linux with 1, 2 and 4 CPUs, `-noapic`, `-usb`, `-tpm`, through OVMF): a
+counter loop goes back to the saved tick after load and runs on, a file
+made after the save is gone, every CPU's timer runs; the same driver on
+WHP through the instance manager (2 and 4 CPUs, `-usb`, `-noapic`;
+2026-12-18). Not yet run with
+Windows or a desktop guest (a snapshot of an 8 GB guest exceeds the
+limit, and the bench's disk had 3 GB free).
 
 Full machine state - RAM, every vCPU, every device - saved and later restored
 to resume exactly where it left off. Two consumers already named elsewhere in

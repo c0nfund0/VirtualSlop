@@ -47,6 +47,7 @@ typedef LONG atom_t;
 typedef WHV_X64_SEGMENT_REGISTER SegReg;
 typedef HANDLE HostFile;
 
+#define SNAP_PLAT_HERE 'W'   /* src/vslop_snap.h: whose CPU-state encoding a snapshot holds */
 #include "vslop_core.h"
 #include "control.h"
 #include "serial_tcp.h"
@@ -1521,6 +1522,179 @@ static int gdb_plat_caps(void) { return whp_exc_ok ? GDB_CAN_SW | GDB_CAN_HW | G
  * WinHvPlatformDefs.h layout, not checked against the real header in this
  * sandbox (no Windows SDK/MinGW here - same limitation as every other WHP
  * change in this project, docs/WHP_VERIFY.md). */
+/* Third increment (src/vslop_snap.h): MSRs by register name, XSAVE, the
+ * emulated local APIC and the event/activity registers. Each MSR alone, so
+ * one this Windows does not know is skipped rather than failing them all. */
+static int whp_msr_name(uint32_t idx, WHV_REGISTER_NAME *n)
+{
+    static const struct { uint32_t i; WHV_REGISTER_NAME n; } t[] = {
+        { 0x10, WHvX64RegisterTsc }, { 0x1B, WHvX64RegisterApicBase },
+        { 0x174, WHvX64RegisterSysenterCs }, { 0x175, WHvX64RegisterSysenterEsp }, { 0x176, WHvX64RegisterSysenterEip },
+        { 0x277, WHvX64RegisterPat }, { 0x2FF, WHvX64RegisterMsrMtrrDefType },
+        { 0x250, WHvX64RegisterMsrMtrrFix64k00000 }, { 0x258, WHvX64RegisterMsrMtrrFix16k80000 },
+        { 0x259, WHvX64RegisterMsrMtrrFix16kA0000 },
+        { 0x268, WHvX64RegisterMsrMtrrFix4kC0000 }, { 0x269, WHvX64RegisterMsrMtrrFix4kC8000 },
+        { 0x26A, WHvX64RegisterMsrMtrrFix4kD0000 }, { 0x26B, WHvX64RegisterMsrMtrrFix4kD8000 },
+        { 0x26C, WHvX64RegisterMsrMtrrFix4kE0000 }, { 0x26D, WHvX64RegisterMsrMtrrFix4kE8000 },
+        { 0x26E, WHvX64RegisterMsrMtrrFix4kF0000 }, { 0x26F, WHvX64RegisterMsrMtrrFix4kF8000 },
+        { 0x200, WHvX64RegisterMsrMtrrPhysBase0 }, { 0x201, WHvX64RegisterMsrMtrrPhysMask0 },
+        { 0x202, WHvX64RegisterMsrMtrrPhysBase1 }, { 0x203, WHvX64RegisterMsrMtrrPhysMask1 },
+        { 0x204, WHvX64RegisterMsrMtrrPhysBase2 }, { 0x205, WHvX64RegisterMsrMtrrPhysMask2 },
+        { 0x206, WHvX64RegisterMsrMtrrPhysBase3 }, { 0x207, WHvX64RegisterMsrMtrrPhysMask3 },
+        { 0x208, WHvX64RegisterMsrMtrrPhysBase4 }, { 0x209, WHvX64RegisterMsrMtrrPhysMask4 },
+        { 0x20A, WHvX64RegisterMsrMtrrPhysBase5 }, { 0x20B, WHvX64RegisterMsrMtrrPhysMask5 },
+        { 0x20C, WHvX64RegisterMsrMtrrPhysBase6 }, { 0x20D, WHvX64RegisterMsrMtrrPhysMask6 },
+        { 0x20E, WHvX64RegisterMsrMtrrPhysBase7 }, { 0x20F, WHvX64RegisterMsrMtrrPhysMask7 },
+        { 0xC0000081u, WHvX64RegisterStar }, { 0xC0000082u, WHvX64RegisterLstar },
+        { 0xC0000083u, WHvX64RegisterCstar }, { 0xC0000084u, WHvX64RegisterSfmask },
+        { 0xC0000102u, WHvX64RegisterKernelGsBase }, { 0xC0000103u, WHvX64RegisterTscAux },
+    };
+    for (size_t k = 0; k < sizeof t / sizeof t[0]; k++) if (t[k].i == idx) { *n = t[k].n; return 1; }
+    return 0;
+}
+/* Looked up at run time, not imported: the XSAVE and the State2 calls are
+ * newer than the rest of WinHvPlatform.dll's API, and vslop.exe should
+ * still start on a Windows without them (snapshots then refuse). */
+typedef HRESULT (WINAPI *WhpGetBlob)(WHV_PARTITION_HANDLE, UINT32, VOID *, UINT32, UINT32 *);
+typedef HRESULT (WINAPI *WhpSetBlob)(WHV_PARTITION_HANDLE, UINT32, const VOID *, UINT32);
+static FARPROC whp_proc(const char *name)
+{
+    HMODULE m = GetModuleHandleA("WinHvPlatform.dll");
+    return m ? GetProcAddress(m, name) : NULL;
+}
+#define WHP_DYN(type, name) ((type)(void (*)(void))whp_proc(name))
+/* The event and activity registers, in the order ev[] keeps them. */
+static const WHV_REGISTER_NAME whp_ev_names[5] = {
+    WHvRegisterPendingInterruption, WHvRegisterInterruptState, WHvRegisterPendingEvent,
+    WHvX64RegisterDeliverabilityNotifications, WHvRegisterInternalActivityState };
+static int whp_snap_get(int cpu, struct CpuState *s)
+{
+    UINT32 vp = (UINT32)cpu;
+    s->plat = SNAP_PLAT_WHP;
+    s->nmsr = 0;
+    for (int i = 0; i < SNAP_NMSRS; i++) {
+        WHV_REGISTER_NAME n;
+        WHV_REGISTER_VALUE v;
+        memset(&v, 0, sizeof v);
+        if (whp_msr_name(SNAP_MSRS[i], &n) && SUCCEEDED(WHvGetVirtualProcessorRegisters(g_part, vp, &n, 1, &v)))
+            snap_msr_add(s, SNAP_MSRS[i], v.Reg64);
+    }
+    {
+        WHV_REGISTER_NAME n = WHvX64RegisterXCr0;
+        WHV_REGISTER_VALUE v;
+        memset(&v, 0, sizeof v);
+        if (SUCCEEDED(WHvGetVirtualProcessorRegisters(g_part, vp, &n, 1, &v))) s->xcr0 = v.Reg64;
+    }
+    UINT32 got = 0;
+    WhpGetBlob gx = WHP_DYN(WhpGetBlob, "WHvGetVirtualProcessorXsaveState");
+    HRESULT hr = gx ? gx(g_part, vp, s->xsave, SNAP_XSAVE_MAX, &got) : E_NOTIMPL;
+    if (FAILED(hr) || got > SNAP_XSAVE_MAX) {
+        fprintf(stderr, "vslop: snapshot: CPU %d: WHvGetVirtualProcessorXsaveState failed (0x%08lX)\n", cpu, (unsigned long)hr);
+        return 0;
+    }
+    s->xsave_n = got;
+    s->ev_n = 0;
+    uint64_t lapic_api = 0;
+    s->lapic_n = 0;
+    if (g_apic) {
+        got = 0;
+        WhpGetBlob g2 = WHP_DYN(WhpGetBlob, "WHvGetVirtualProcessorInterruptControllerState2");
+        hr = g2 ? g2(g_part, vp, s->lapic, SNAP_LAPIC_MAX, &got) : E_NOTIMPL;
+        if (SUCCEEDED(hr) && got <= SNAP_LAPIC_MAX) lapic_api = 2;
+        else {
+            got = 0;
+            WhpGetBlob g1 = WHP_DYN(WhpGetBlob, "WHvGetVirtualProcessorInterruptControllerState");
+            hr = g1 ? g1(g_part, vp, s->lapic, SNAP_LAPIC_MAX, &got) : E_NOTIMPL;
+            if (SUCCEEDED(hr) && got <= SNAP_LAPIC_MAX) lapic_api = 1;
+        }
+        if (!lapic_api) {
+            fprintf(stderr, "vslop: snapshot: CPU %d: cannot read the local APIC (0x%08lX)\n", cpu, (unsigned long)hr);
+            return 0;
+        }
+        s->lapic_n = got;
+    }
+    snap_ev_put(s, lapic_api);
+    for (int i = 0; i < 5; i++) {   /* each: present, low, high */
+        WHV_REGISTER_VALUE v;
+        memset(&v, 0, sizeof v);
+        int ok = SUCCEEDED(WHvGetVirtualProcessorRegisters(g_part, vp, &whp_ev_names[i], 1, &v));
+        snap_ev_put(s, (uint64_t)ok);
+        snap_ev_put(s, ok ? v.Reg128.Low64 : 0);
+        snap_ev_put(s, ok ? v.Reg128.High64 : 0);
+    }
+    return 1;
+}
+/* After the plain registers: XSAVE, XCR0, APIC_BASE, the local APIC, the
+ * other MSRs (TSC first), the event registers, the activity state. */
+static int whp_snap_set(int cpu, const struct CpuState *s)
+{
+    UINT32 vp = (UINT32)cpu;
+    HRESULT hr = E_FAIL;
+    if (s->xcr0) {
+        WHV_REGISTER_NAME n = WHvX64RegisterXCr0;
+        WHV_REGISTER_VALUE v;
+        memset(&v, 0, sizeof v);
+        v.Reg64 = s->xcr0;
+        if (FAILED(hr = WHvSetVirtualProcessorRegisters(g_part, vp, &n, 1, &v)))
+            fprintf(stderr, "vslop: snapshot: CPU %d: XCR0 refused (0x%08lX)\n", cpu, (unsigned long)hr);
+    }
+    WhpSetBlob sx = WHP_DYN(WhpSetBlob, "WHvSetVirtualProcessorXsaveState");
+    if (s->xsave_n && (!sx || FAILED(hr = sx(g_part, vp, s->xsave, s->xsave_n)))) {
+        fprintf(stderr, "vslop: snapshot: CPU %d: WHvSetVirtualProcessorXsaveState failed (0x%08lX)\n", cpu, (unsigned long)hr);
+        return 0;
+    }
+    uint64_t abase;
+    if (snap_msr_find(s, 0x1B, &abase)) {
+        WHV_REGISTER_NAME n = WHvX64RegisterApicBase;
+        WHV_REGISTER_VALUE v;
+        memset(&v, 0, sizeof v);
+        v.Reg64 = abase;
+        if (FAILED(hr = WHvSetVirtualProcessorRegisters(g_part, vp, &n, 1, &v)))
+            fprintf(stderr, "vslop: snapshot: CPU %d: APIC_BASE refused (0x%08lX)\n", cpu, (unsigned long)hr);
+    }
+    uint32_t at = 0;
+    uint64_t api = snap_ev_get(s, &at);
+    uint64_t ev[15];
+    for (int i = 0; i < 15; i++) ev[i] = snap_ev_get(s, &at);
+    if (at > s->ev_n) return 0;
+    if (s->lapic_n) {
+        if (!g_apic) return 0;
+        WhpSetBlob sl = WHP_DYN(WhpSetBlob, api == 2 ? "WHvSetVirtualProcessorInterruptControllerState2"
+                                                     : "WHvSetVirtualProcessorInterruptControllerState");
+        hr = (api == 1 || api == 2) && sl ? sl(g_part, vp, s->lapic, s->lapic_n) : E_FAIL;
+        if (FAILED(hr)) {
+            fprintf(stderr, "vslop: snapshot: CPU %d: the local APIC state was refused (0x%08lX)\n", cpu, (unsigned long)hr);
+            return 0;
+        }
+    }
+    for (uint32_t i = 0; i < s->nmsr && i < SNAP_MSR_MAX; i++) {
+        WHV_REGISTER_NAME n;
+        if (s->msr_idx[i] == 0x1B || !whp_msr_name(s->msr_idx[i], &n)) continue;
+        WHV_REGISTER_VALUE v;
+        memset(&v, 0, sizeof v);
+        v.Reg64 = s->msr_val[i];
+        if (FAILED(hr = WHvSetVirtualProcessorRegisters(g_part, vp, &n, 1, &v)))
+            fprintf(stderr, "vslop: snapshot: CPU %d: MSR %08x refused (0x%08lX)\n", cpu, s->msr_idx[i], (unsigned long)hr);
+    }
+    for (int i = 0; i < 5; i++) {
+        if (!ev[3 * i]) continue;
+        /* without APIC emulation vslop handles HLT itself and WHP refuses the
+         * activity state (0xC0350006, bench 2026-12-18): nothing to restore */
+        if (i == 4 && !g_apic) continue;
+        WHV_REGISTER_VALUE v, cur;
+        memset(&v, 0, sizeof v);
+        memset(&cur, 0, sizeof cur);
+        v.Reg128.Low64 = ev[3 * i + 1]; v.Reg128.High64 = ev[3 * i + 2];
+        /* Writing PendingEvent has upset the next run before (docs/BENCH_REPORTS.md, guest INT3):
+         * write an event register only when it or the value there now is not empty. */
+        if (i < 4 && SUCCEEDED(WHvGetVirtualProcessorRegisters(g_part, vp, &whp_ev_names[i], 1, &cur)) &&
+            !cur.Reg128.Low64 && !cur.Reg128.High64 && !v.Reg128.Low64 && !v.Reg128.High64) continue;
+        if (FAILED(hr = WHvSetVirtualProcessorRegisters(g_part, vp, &whp_ev_names[i], 1, &v)))
+            fprintf(stderr, "vslop: snapshot: CPU %d: event register %d refused (0x%08lX)\n", cpu, i, (unsigned long)hr);
+    }
+    if (cpu == 0) win_ready = 0;   /* ask for a fresh interrupt window */
+    return 1;
+}
 static int cpu_state_get(int cpu, struct CpuState *s)
 {
     static const WHV_REGISTER_NAME nm[41] = {
@@ -1557,11 +1731,12 @@ static int cpu_state_get(int cpu, struct CpuState *s)
     for (int i = 0; i < 4; i++) s->dr[i] = v[34 + i].Reg64;
     s->dr6 = v[38].Reg64; s->dr7 = v[39].Reg64;
     s->halted = v[40].InternalActivity.HaltSuspend != 0;
-    return 1;
+    return whp_snap_get(cpu, s);
 }
 static int cpu_state_set(int cpu, const struct CpuState *s)
 {
     if (!g_part || cpu < 0 || cpu >= g_ncpu) return 0;
+    if (s->plat != SNAP_PLAT_NONE && s->plat != SNAP_PLAT_WHP) return 0;   /* another platform's encoding */
     static const WHV_REGISTER_NAME nm[40] = {
         WHvX64RegisterRax, WHvX64RegisterRcx, WHvX64RegisterRdx, WHvX64RegisterRbx,
         WHvX64RegisterRsp, WHvX64RegisterRbp, WHvX64RegisterRsi, WHvX64RegisterRdi,
@@ -1594,6 +1769,7 @@ static int cpu_state_set(int cpu, const struct CpuState *s)
     for (int i = 0; i < 4; i++) v[34 + i].Reg64 = s->dr[i];
     v[38].Reg64 = s->dr6; v[39].Reg64 = s->dr7;
     if (FAILED(WHvSetVirtualProcessorRegisters(g_part, (UINT32)cpu, nm, 40, v))) return 0;
+    if (s->plat == SNAP_PLAT_WHP) return whp_snap_set(cpu, s);   /* its activity register says halted or not */
     /* HaltSuspend only: read-modify-write, same as whp_clear_halt() above,
      * so other InternalActivityState bits (e.g. StartupSuspend on an AP
      * that was never started) are not clobbered by this. */
@@ -2602,7 +2778,7 @@ static void usage(void)
          "           takes screenshots, reads registers and memory (tools\\vslop_ctl.py);\n"
          "           127.0.0.1 unless ADDR given; a random token is printed if none is given.\n"
          "           Full control of this machine: see README.md\n"
-         "  -snapdir DIR  where the control port's \"snapshot save NAME\" writes (default: the\n"
+         "  -snapdir DIR  where the control port's \"snapshot save/load NAME\" files are (default: the\n"
          "           working folder); NAME is always a bare file name, never a path\n"
          "  -serial tcp:[ADDR:]PORT  COM1 on a TCP port (one client) instead of this console\n"
          "  -display none  no window (headless): the control port, -serial tcp: and -attach still\n"

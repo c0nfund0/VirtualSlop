@@ -259,6 +259,211 @@ static void test_missing_cpu_section_refused(void)
     g_ncpu = saved_ncpu;
 }
 
+/* ---- third increment (2026-12-18): every later device module, the rest
+ * of the CPU, the two-pass load, the save-time refusals. */
+
+/* The extended CpuState fields (MSRs, XSAVE, local APIC, events) survive
+ * the format byte for byte. */
+static void test_cpu_ext_roundtrip(void)
+{
+    int saved_ncpu = g_ncpu;
+    g_ncpu = 1;
+    static struct CpuState a, got;
+    memset(&a, 0, sizeof a);
+    a.rip = 0xFFF0; a.rflags = 2; a.cr0 = 0x60000010;
+    a.plat = SNAP_PLAT_NONE;
+    a.xcr0 = 7;
+    for (int i = 0; i < SNAP_NMSRS; i++) snap_msr_add(&a, SNAP_MSRS[i], 0xA5A5000000000000ull + (unsigned)i);
+    a.lapic_n = 1024; for (uint32_t i = 0; i < a.lapic_n; i++) a.lapic[i] = (uint8_t)(i * 7);
+    a.xsave_n = 4096; for (uint32_t i = 0; i < a.xsave_n; i++) a.xsave[i] = (uint8_t)(i * 13 + 1);
+    for (int i = 0; i < 18; i++) snap_ev_put(&a, 0x100u + (unsigned)i);
+    CHECK(cpu_state_set(0, &a), "stub set");
+    SnapBuf b;
+    CHECK(snap_build(&b), "snap_build (cpu ext): %s", snap_err);
+    memset(&stub_cpu[0], 0, sizeof stub_cpu[0]);
+    CHECK(snap_apply(b.p, b.n), "snap_apply (cpu ext): %s", snap_err);
+    free(b.p);
+    CHECK(cpu_state_get(0, &got) && !memcmp(&got, &a, sizeof a), "MSRs, XSAVE, LAPIC, events round-trip");
+    uint64_t v = 0;
+    CHECK(snap_msr_find(&got, 0x10, &v) && v == 0xA5A5000000000000ull, "TSC found first");
+    uint32_t at = 0;
+    CHECK(snap_ev_get(&got, &at) == 0x100 && at == 8, "ev[] reads back in order");
+    g_ncpu = saved_ncpu;
+}
+
+/* Known values in every later device module, wiped, loaded back. */
+static void test_devices_roundtrip(void)
+{
+    ioa.id = 3; ioa.sel = 0x12; ioa.redir[5] = 0x00000000000080A5ull; ioa.level = 0x20;
+    pm1_en = 0x0121; gpe_en = 0x4;
+    fw_sel = 0x19; fw_off = 77;
+    vga.reg[DISPI_XRES] = 1024; vga.seq[2] = 0x0F; vga.misc = 0x67; vga.pel_mask = 0xFE;
+    if (vga.fb) { vga.fb[0] = 0x11; vga.fb[123456] = 0x22; }
+    crtc[0x0E] = 0x01; crtc[0x0F] = 0x40; crtc_idx = 0x0F; vga_mode = 0x13; dac[5][1] = 0x2A;
+    mh_seg = 0x1234; mh_off = 0x5678;
+    ata_ch[0].d[0].nsect = 0x42; ata_ch[1].bm_prd = 0x9000; ata_ch[0].ctl = 0x02;
+    int pfn = -1;
+    for (int i = 0; i < pci_nfns; i++) if (pci_fns[i].dev == 1 && pci_fns[i].fn == 3) pfn = i;   /* the PM function */
+    CHECK(pfn >= 0, "the stub machine has PCI function 01.3");
+    if (pfn >= 0) { pci_fns[pfn].cfg[0x40] = 0x01; pci_fns[pfn].cfg[0x41] = 0xC0; pci_fns[pfn].cfg[0x80] = 1; }
+    uint64_t vns_before = pm_vns();
+
+    SnapBuf b;
+    CHECK(snap_build(&b), "snap_build (devices): %s", snap_err);
+    memset(&ioa, 0, sizeof ioa);
+    pm1_en = gpe_en = 0; fw_sel = 0; fw_off = 0;
+    vga.reg[DISPI_XRES] = 0; vga.seq[2] = 0; vga.misc = 0; vga.pel_mask = 0;
+    if (vga.fb) { vga.fb[0] = 0; vga.fb[123456] = 0; vga.fb[VGA_FB_SIZE - 1] = 0x77; }
+    memset(crtc, 0, sizeof crtc); crtc_idx = 0; vga_mode = 3; dac[5][1] = 0;
+    mh_seg = mh_off = 0;
+    ata_ch[0].d[0].nsect = 0; ata_ch[1].bm_prd = 0; ata_ch[0].ctl = 0;
+    if (pfn >= 0) { pci_fns[pfn].cfg[0x40] = 0x01; pci_fns[pfn].cfg[0x41] = 0; pci_fns[pfn].cfg[0x80] = 0; }
+    stub_now += 3000000000ull;   /* 3 s on disk */
+    CHECK(snap_apply(b.p, b.n), "snap_apply (devices): %s", snap_err);
+    free(b.p);
+
+    CHECK(ioa.id == 3 && ioa.sel == 0x12 && ioa.redir[5] == 0x80A5 && ioa.level == 0x20, "I/O APIC restored");
+    CHECK(pm1_en == 0x0121 && gpe_en == 4, "PM registers restored");
+    CHECK(pm_vns() - vns_before < 100000000ull, "PM timer continues from the save, not 3 s later (%llu ns)",
+          (unsigned long long)(pm_vns() - vns_before));
+    CHECK(pfn < 0 || (pci_fns[pfn].cfg[0x41] == 0xC0 && pci_fns[pfn].cfg[0x80] == 1), "PCI config restored");
+    CHECK(pm_base() == 0xC000, "PCI hook ran: PM block moved to C000h (got %04x)", pm_base());
+    CHECK(fw_sel == 0x19 && fw_off == 77, "fw_cfg selector restored");
+    CHECK(vga.reg[DISPI_XRES] == 1024 && vga.seq[2] == 0x0F && vga.misc == 0x67 && vga.pel_mask == 0xFE, "VGA registers restored");
+    CHECK(!vga.fb || (vga.fb[0] == 0x11 && vga.fb[123456] == 0x22 && vga.fb[VGA_FB_SIZE - 1] == 0), "framebuffer restored, tail cleared");
+    CHECK(crtc[0x0E] == 1 && crtc[0x0F] == 0x40 && crtc_idx == 0x0F && vga_mode == 0x13 && dac[5][1] == 0x2A, "BIOS video state restored");
+    CHECK(mh_seg == 0x1234 && mh_off == 0x5678, "INT 33h handler restored");
+    CHECK(ata_ch[0].d[0].nsect == 0x42 && ata_ch[1].bm_prd == 0x9000 && ata_ch[0].ctl == 2, "IDE registers restored");
+}
+
+/* A busy disk, an active shared folder: refused at save, with a reason. */
+static void test_save_refusals(void)
+{
+    SnapBuf b = { 0 };
+    ata_ch[0].xfer = X_IN;
+    CHECK(!snap_build(&b) && strstr(snap_err, "IDE"), "IDE transfer in flight refused: %s", snap_err);
+    ata_ch[0].xfer = X_NONE;
+    ata_ch[1].dma = 1;
+    CHECK(!snap_build(&b) && strstr(snap_err, "IDE"), "IDE DMA waiting refused: %s", snap_err);
+    ata_ch[1].dma = 0;
+    static VfsShare sh;
+    memset(&sh, 0, sizeof sh);
+    strcpy(sh.tag, "work"); sh.v.status = 0x0F;
+    vfs_shares[0] = &sh; vfs_nshares = 1;
+    CHECK(!snap_build(&b) && strstr(snap_err, "work"), "active virtio-fs share refused: %s", snap_err);
+    sh.v.status = 0;
+    CHECK(snap_build(&b), "idle virtio-fs share allowed: %s", snap_err);
+    free(b.p);
+    vfs_shares[0] = NULL; vfs_nshares = 0;
+    stub_path_exists = 1;
+    CHECK(!snap_save("exists.bin") && strstr(snap_err, "exists"), "an existing file is never replaced: %s", snap_err);
+    stub_path_exists = 0;
+}
+
+/* Wrong machine: refused in the checking pass, so nothing changes - not
+ * the RAM (the first section), not a device. */
+static void test_mismatch_changes_nothing(void)
+{
+    ram[100] = 0x5A; pic_m.imr = 0x3C;
+    SnapBuf b;
+    CHECK(snap_build(&b), "snap_build (mismatch): %s", snap_err);
+    ram[100] = 0x00; pic_m.imr = 0xFF;
+    g_usb = !g_usb;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "-usb"), "a different -usb is refused: %s", snap_err);
+    g_usb = !g_usb;
+    hd.present = 1; hd.nsec = 1000; hd.ssz = 512;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "-hda"), "a disk that was not there is refused: %s", snap_err);
+    hd.present = 0;
+    CHECK(ram[100] == 0 && pic_m.imr == 0xFF, "nothing applied by a refused load");
+    /* damaged at the very end (a CPU section cut): still nothing applied */
+    CHECK(!snap_apply(b.p, b.n - 3), "cut file refused");
+    CHECK(ram[100] == 0 && pic_m.imr == 0xFF, "nothing applied by a damaged file");
+    /* a section twice */
+    CHECK(snap_apply(b.p, b.n) && ram[100] == 0x5A && pic_m.imr == 0x3C, "the good file applies");
+    free(b.p);
+}
+
+/* Random damage to a valid snapshot: refused or applied, never a crash or
+ * an out-of-bounds access (ASan/UBSan in tests/test_snapshot.sh). */
+static void test_mutations(void)
+{
+    SnapBuf b;
+    CHECK(snap_build(&b), "snap_build (mutations): %s", snap_err);
+    uint8_t *m = (uint8_t *)malloc(b.n);
+    uint32_t x = 12345;
+    int refused = 0, n = 0;
+    size_t hdr = 4 + 4 + 4 + 8 + 4 + 8 + (size_t)gpa_total();   /* past RAM: the device and CPU sections */
+    for (int it = 0; it < 3000; it++) {
+        memcpy(m, b.p, b.n);
+#define XS() (x ^= x << 13, x ^= x >> 17, x ^= x << 5, x)   /* xorshift32: an LCG's low bits repeat */
+        int flips = 1 + (int)(XS() % 4);
+        for (int k = 0; k < flips; k++) {
+            size_t at = hdr + XS() % (b.n - hdr);
+            m[at] ^= (uint8_t)(1u << (XS() & 7));
+        }
+        size_t len = (XS() & 7) == 0 ? hdr + XS() % (b.n - hdr) : b.n;   /* sometimes cut too */
+        refused += !snap_apply(m, len);
+        n++;
+    }
+    CHECK(n == 3000 && refused > 300, "3000 damaged files survived (%d refused)", refused);
+    printf("mutations: %d of %d refused\n", refused, n);
+    free(m);
+    /* the machine still takes the good one afterwards */
+    CHECK(snap_apply(b.p, b.n), "good file after the damaged ones: %s", snap_err);
+    free(b.p);
+}
+
+/* virtio-gpu with live resources: pixels, backing list, scanout, cursor. */
+static void test_vgpu_roundtrip(void)
+{
+    if (!g_vga_virtio) { CHECK(1, "no virtio-gpu in this build's default"); return; }
+    VgpuRes *r = &vgpu.res[7];
+    memset(r, 0, sizeof *r);
+    CHECK(vgpu_format(2, r), "format 2 known");   /* B8G8R8X8 */
+    r->id = 42; r->fmt = 2; r->w = 16; r->h = 8;
+    r->px = (uint8_t *)malloc(16 * 8 * 4);
+    for (int i = 0; i < 16 * 8 * 4; i++) r->px[i] = (uint8_t)(i * 3);
+    r->back = (VgpuSeg *)malloc(2 * sizeof *r->back);
+    r->back[0] = (VgpuSeg){ 0x10000, 0, 256 }; r->back[1] = (VgpuSeg){ 0x20000, 256, 256 };
+    r->nback = 2; r->back_len = 512;
+    vgpu.mem_used = 16 * 8 * 4 + 2 * sizeof(VgpuSeg);
+    vgpu.so_res = 42; vgpu.so_w = 16; vgpu.so_h = 8;
+    vgpu.cur_on = 1; vgpu.cur_px[3] = 0xFF112233; vgpu.cur_x = 100; vgpu.cur_y = -5;
+    vgpu.v.status = 0x0F; vgpu.v.q[0].desc = 0x30000; vgpu.v.q[0].last_avail = 9;
+    SnapBuf b;
+    CHECK(snap_build(&b), "snap_build (vgpu): %s", snap_err);
+    vgpu_free(r);
+    vgpu.cur_on = 0; vgpu.cur_px[3] = 0; vgpu.cur_x = vgpu.cur_y = 0;
+    vgpu.v.status = 0; vgpu.v.q[0].desc = 0; vgpu.v.q[0].last_avail = 0;
+    CHECK(vgpu.mem_used == 0, "freed");
+    CHECK(snap_apply(b.p, b.n), "snap_apply (vgpu): %s", snap_err);
+    r = &vgpu.res[7];
+    int px_ok = r->px != NULL;
+    for (int i = 0; px_ok && i < 16 * 8 * 4; i++) px_ok = r->px[i] == (uint8_t)(i * 3);
+    CHECK(r->id == 42 && r->w == 16 && r->h == 8 && px_ok, "resource and its pixels restored");
+    CHECK(r->nback == 2 && r->back && r->back[1].addr == 0x20000 && r->back[1].start == 256 && r->back_len == 512, "backing restored");
+    CHECK(vgpu.so_res == 42 && vgpu.cur_on && vgpu.cur_px[3] == 0xFF112233 && vgpu.cur_x == 100 && vgpu.cur_y == -5, "scanout and cursor restored");
+    CHECK(vgpu.v.status == 0x0F && vgpu.v.q[0].desc == 0x30000 && vgpu.v.q[0].last_avail == 9, "virtio transport restored");
+    CHECK(vgpu.mem_used == 16 * 8 * 4 + 2 * sizeof(VgpuSeg), "memory accounted: %llu", (unsigned long long)vgpu.mem_used);
+    /* a backing that points outside guest RAM: refused, nothing changed */
+    size_t at = 0;
+    for (size_t i = 0; i + 20 <= b.n; i++) {   /* the second segment: addr 0x20000, start 256, len 256 */
+        uint64_t q, st; uint32_t ln;
+        memcpy(&q, b.p + i, 8); memcpy(&st, b.p + i + 8, 8); memcpy(&ln, b.p + i + 16, 4);
+        if (q == 0x20000 && st == 256 && ln == 256) { at = i; break; }
+    }
+    CHECK(at != 0, "found the backing address in the file");
+    if (at) {
+        uint64_t far = 0x7FFFFFFF0000ull; memcpy(b.p + at, &far, 8);
+        vgpu.cur_x = 7;
+        CHECK(!snap_apply(b.p, b.n), "a backing outside RAM is refused");
+        CHECK(vgpu.cur_x == 7 && vgpu.res[7].id == 42, "and nothing was applied");
+    }
+    free(b.p);
+    vgpu_free(&vgpu.res[7]);
+    vgpu.v.status = 0; vgpu.cur_on = 0;
+}
+
 int main(void)
 {
     stub_machine(0);
@@ -273,6 +478,12 @@ int main(void)
     test_oversized_ram_refused();
     test_cpu_state_roundtrip();
     test_missing_cpu_section_refused();
+    test_cpu_ext_roundtrip();
+    test_devices_roundtrip();
+    test_save_refusals();
+    test_mismatch_changes_nothing();
+    test_mutations();
+    test_vgpu_roundtrip();
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

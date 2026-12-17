@@ -59,6 +59,7 @@ static int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
 { return lseek(f, (off_t)off, SEEK_SET) == (off_t)off && read(f, buf, n) == (int)n; }
 static void host_close(HostFile f) { close(f); }
 static int saves;
+static int host_path_exists(const char *path) { (void)path; return 0; }
 static int host_save_file(const char *path, const void *p, uint32_t n)
 {
     char tmp[4096];

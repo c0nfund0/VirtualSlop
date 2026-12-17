@@ -1,0 +1,37 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Snapshots on a live guest (Stage V): Linux (tests/test_linux_boot.sh's
+# kernel and initrd) with 2 CPUs runs a counter loop; the control port
+# pauses, saves, lets it run on, loads the snapshot back and resumes;
+# tests/test_snapshot_linux.py checks the guest went back and still works.
+# Needs /dev/kvm and build/test-vmlinuz + build/test-initrd.gz (made by
+# tests/test_linux_boot.sh); skips without. SNAP_OPTS replaces "-smp 2"
+# (e.g. SNAP_OPTS=-noapic); VSLOP=PATH runs another build.
+set -e
+cd "$(dirname "$0")/.."
+[ -r /dev/kvm ] && [ -w /dev/kvm ] || { echo "SKIP: snapshot Linux test (no usable /dev/kvm)"; exit 0; }
+K=${VSLOP_TEST_KERNEL:-build/test-vmlinuz}
+I=build/test-initrd.gz
+[ -s "$K" ] && [ -s "$I" ] || { echo "SKIP: snapshot Linux test (run tests/test_linux_boot.sh first for $K and $I)"; exit 0; }
+V=${VSLOP:-build/vslop}
+[ -n "$VSLOP" ] || make -s build/vslop
+D=build/snapshot-linux
+rm -rf $D; mkdir -p $D
+SP=$((20000 + $$ % 20000)); CP=$((SP + 1))
+TOK=snaptest0123456789abcdef
+LOG=$D/vslop.log
+$V -kernel "$K" -initrd "$I" ${SNAP_OPTS:--smp 2} -m 256 -append "console=ttyS0" \
+    -serial tcp:127.0.0.1:$SP -control 127.0.0.1:$CP,token=$TOK -snapdir $D </dev/null >$LOG 2>&1 &
+VP=$!
+trap 'kill $VP 2>/dev/null || true' EXIT
+python3 tests/test_snapshot_linux.py 127.0.0.1:$SP 127.0.0.1:$CP $TOK $D/serial.log >$D/test.log 2>&1 && R=0 || R=1
+kill $VP 2>/dev/null || true; wait $VP 2>/dev/null || true
+if [ $R = 0 ]; then
+    tail -n 1 $D/test.log
+    ls -la $D/s1 | awk '{print "  snapshot file: " $5 " bytes"}'
+else
+    cat $D/test.log; echo "--- vslop:"; tail -n 30 $LOG
+    echo "FAIL: snapshot Linux test (logs in $D)"
+fi
+rm -f $D/s1
+exit $R

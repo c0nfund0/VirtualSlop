@@ -55,9 +55,16 @@ static uint16_t pm_base(void)
     return (uint16_t)((pci_pm->cfg[0x40] | (pci_pm->cfg[0x41] << 8)) & 0xFFC0);
 }
 
+/* The timer's own clock: host time less an offset, so a snapshot load
+ * (src/vslop_snap_dev.h) can make it continue from where it was saved
+ * instead of jumping by the time in between. */
+static uint64_t pm_ns_off;
+static uint64_t pm_vns(void) { return host_ns() - pm_ns_off; }
+MAYBE_UNUSED static void pm_set_vns(uint64_t v) { pm_ns_off = host_ns() - v; }
+
 static uint32_t pm_timer(void)
 {
-    uint64_t ns = host_ns();
+    uint64_t ns = pm_vns();
     /* split to keep the product inside 64 bits */
     uint64_t t = (ns / 1000000000ULL) * PM_TMR_HZ + (ns % 1000000000ULL) * PM_TMR_HZ / 1000000000ULL;
     return (uint32_t)t & 0xFFFFFF;

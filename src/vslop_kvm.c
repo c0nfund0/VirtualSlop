@@ -66,6 +66,7 @@ typedef int atom_t;
 typedef struct { uint16_t Selector; uint64_t Base; } SegReg;
 typedef int HostFile;
 
+#define SNAP_PLAT_HERE 'K'   /* src/vslop_snap.h: whose CPU-state encoding a snapshot holds */
 #include "vslop_core.h"
 #include "control.h"
 #include "serial_tcp.h"
@@ -861,12 +862,57 @@ static int cpu_state_get(int cpu, struct CpuState *s)
     for (int i = 0; i < 4; i++) s->dr[i] = dr.db[i];
     s->dr6 = dr.dr6; s->dr7 = dr.dr7;
     s->halted = mp.mp_state == KVM_MP_STATE_HALTED;
+    /* the rest (src/vslop_snap.h, third increment) */
+    s->plat = SNAP_PLAT_KVM;
+    s->nmsr = 0;
+    for (int i = 0; i < SNAP_NMSRS; i++) {
+        struct { struct kvm_msrs h; struct kvm_msr_entry e; } m;
+        memset(&m, 0, sizeof m);
+        m.h.nmsrs = 1; m.e.index = SNAP_MSRS[i];
+        if (kioctl(fd, KVM_GET_MSRS, &m) == 1) snap_msr_add(s, m.e.index, m.e.data);
+    }
+    struct kvm_xsave *x = (struct kvm_xsave *)malloc(sizeof *x);
+    if (!x) return 0;
+    if (kioctl(fd, KVM_GET_XSAVE, x) < 0) { free(x); return 0; }
+    memcpy(s->xsave, x->region, sizeof x->region);
+    s->xsave_n = (uint32_t)sizeof x->region;
+    free(x);
+    struct kvm_xcrs xc;
+    memset(&xc, 0, sizeof xc);
+    if (kioctl(fd, KVM_GET_XCRS, &xc) == 0)
+        for (uint32_t i = 0; i < xc.nr_xcrs && i < KVM_MAX_XCRS; i++) if (xc.xcrs[i].xcr == 0) s->xcr0 = xc.xcrs[i].value;
+    s->lapic_n = 0;
+    if (g_apic) {
+        struct kvm_lapic_state la;
+        if (kioctl(fd, KVM_GET_LAPIC, &la) < 0) return 0;
+        memcpy(s->lapic, la.regs, sizeof la.regs);
+        s->lapic_n = (uint32_t)sizeof la.regs;
+    }
+    struct kvm_vcpu_events ev;
+    memset(&ev, 0, sizeof ev);
+    if (kioctl(fd, KVM_GET_VCPU_EVENTS, &ev) < 0) return 0;
+    s->ev_n = 0;   /* field by field, never the raw struct: see struct CpuState */
+    snap_ev_put(s, mp.mp_state);
+    snap_ev_put(s, ev.exception.injected); snap_ev_put(s, ev.exception.nr); snap_ev_put(s, ev.exception.has_error_code);
+    snap_ev_put(s, ev.exception.pending); snap_ev_put(s, ev.exception.error_code);
+    snap_ev_put(s, ev.interrupt.injected); snap_ev_put(s, ev.interrupt.nr); snap_ev_put(s, ev.interrupt.soft);
+    snap_ev_put(s, ev.interrupt.shadow);
+    snap_ev_put(s, ev.nmi.injected); snap_ev_put(s, ev.nmi.pending); snap_ev_put(s, ev.nmi.masked);
+    snap_ev_put(s, ev.sipi_vector);
+    snap_ev_put(s, ev.smi.smm); snap_ev_put(s, ev.smi.pending); snap_ev_put(s, ev.smi.smm_inside_nmi);
+    snap_ev_put(s, ev.smi.latched_init);
     return 1;
 }
 static int cpu_state_set(int cpu, const struct CpuState *s)
 {
     int fd = gdb_fd(cpu);
     if (fd < 0) return 0;
+    /* A test-stub state (plat 0) carries registers only; anything else must
+     * be this platform's own encoding (snap_apply_ex() already refused a
+     * WHP snapshot; this is the last line). Order as QEMU's: registers,
+     * system registers with APIC_BASE, XSAVE + XCR0, the local APIC, then
+     * MSRs (TSC first), events, run state, debug registers. */
+    if (s->plat != SNAP_PLAT_NONE && s->plat != SNAP_PLAT_KVM) return 0;
     struct kvm_regs g;
     memset(&g, 0, sizeof g);
     g.rax = s->gpr[0]; g.rcx = s->gpr[1]; g.rdx = s->gpr[2]; g.rbx = s->gpr[3];
@@ -884,14 +930,68 @@ static int cpu_state_set(int cpu, const struct CpuState *s)
     kvm_seg_from(&sr.tr, s->tr.selector, s->tr.attrib, s->tr.limit, s->tr.base);
     sr.gdt.base = s->gdtr_base; sr.gdt.limit = s->gdtr_limit;
     sr.idt.base = s->idtr_base; sr.idt.limit = s->idtr_limit;
+    uint64_t abase;
+    if (snap_msr_find(s, 0x1B, &abase)) sr.apic_base = abase;
+    memset(sr.interrupt_bitmap, 0, sizeof sr.interrupt_bitmap);   /* events below say what is pending */
     if (kioctl(fd, KVM_SET_SREGS, &sr) < 0) return 0;
+    if (s->plat == SNAP_PLAT_KVM) {
+        if (s->xsave_n) {
+            struct kvm_xsave *x = (struct kvm_xsave *)calloc(1, sizeof *x);
+            if (!x || s->xsave_n > sizeof x->region) { free(x); return 0; }
+            memcpy(x->region, s->xsave, s->xsave_n);
+            int bad = kioctl(fd, KVM_SET_XSAVE, x) < 0;
+            free(x);
+            if (bad) return 0;
+        }
+        if (s->xcr0) {
+            struct kvm_xcrs xc;
+            memset(&xc, 0, sizeof xc);
+            xc.nr_xcrs = 1; xc.xcrs[0].xcr = 0; xc.xcrs[0].value = s->xcr0;
+            if (kioctl(fd, KVM_SET_XCRS, &xc) < 0) return 0;
+        }
+        if (s->lapic_n) {
+            struct kvm_lapic_state la;
+            if (!g_apic || s->lapic_n != sizeof la.regs) return 0;
+            memcpy(la.regs, s->lapic, sizeof la.regs);
+            if (kioctl(fd, KVM_SET_LAPIC, &la) < 0) return 0;
+        }
+        for (uint32_t i = 0; i < s->nmsr && i < SNAP_MSR_MAX; i++) {
+            if (s->msr_idx[i] == 0x1B) continue;   /* with the system registers above */
+            struct { struct kvm_msrs h; struct kvm_msr_entry e; } m;
+            memset(&m, 0, sizeof m);
+            m.h.nmsrs = 1; m.e.index = s->msr_idx[i]; m.e.data = s->msr_val[i];
+            if (kioctl(fd, KVM_SET_MSRS, &m) != 1)
+                fprintf(stderr, "vslop: snapshot: CPU %d: KVM refused MSR %08x\n", cpu, s->msr_idx[i]);
+        }
+        uint32_t at = 0;
+        uint64_t v[18];
+        for (int i = 0; i < 18; i++) v[i] = snap_ev_get(s, &at);
+        if (at > s->ev_n) return 0;   /* short */
+        struct kvm_vcpu_events ev;
+        memset(&ev, 0, sizeof ev);
+        ev.exception.injected = (uint8_t)v[1]; ev.exception.nr = (uint8_t)v[2]; ev.exception.has_error_code = (uint8_t)v[3];
+        ev.exception.pending = (uint8_t)v[4]; ev.exception.error_code = (uint32_t)v[5];
+        ev.interrupt.injected = (uint8_t)v[6]; ev.interrupt.nr = (uint8_t)v[7]; ev.interrupt.soft = (uint8_t)v[8];
+        ev.interrupt.shadow = (uint8_t)v[9];
+        ev.nmi.injected = (uint8_t)v[10]; ev.nmi.pending = (uint8_t)v[11]; ev.nmi.masked = (uint8_t)v[12];
+        ev.sipi_vector = (uint32_t)v[13];
+        ev.smi.smm = (uint8_t)v[14]; ev.smi.pending = (uint8_t)v[15]; ev.smi.smm_inside_nmi = (uint8_t)v[16];
+        ev.smi.latched_init = (uint8_t)v[17];
+        ev.flags = KVM_VCPUEVENT_VALID_NMI_PENDING | KVM_VCPUEVENT_VALID_SIPI_VECTOR | KVM_VCPUEVENT_VALID_SHADOW |
+                   KVM_VCPUEVENT_VALID_SMM;
+        if (kioctl(fd, KVM_SET_VCPU_EVENTS, &ev) < 0) return 0;
+        struct kvm_mp_state mp = { .mp_state = (uint32_t)v[0] };
+        if (kioctl(fd, KVM_SET_MP_STATE, &mp) < 0) return 0;
+    }
     struct kvm_debugregs dr;
     memset(&dr, 0, sizeof dr);
     for (int i = 0; i < 4; i++) dr.db[i] = s->dr[i];
     dr.dr6 = s->dr6; dr.dr7 = s->dr7;
     kioctl(fd, KVM_SET_DEBUGREGS, &dr);
-    struct kvm_mp_state mp = { .mp_state = s->halted ? KVM_MP_STATE_HALTED : KVM_MP_STATE_RUNNABLE };
-    kioctl(fd, KVM_SET_MP_STATE, &mp);
+    if (s->plat != SNAP_PLAT_KVM) {   /* registers only: halted or not */
+        struct kvm_mp_state mp = { .mp_state = s->halted ? KVM_MP_STATE_HALTED : KVM_MP_STATE_RUNNABLE };
+        kioctl(fd, KVM_SET_MP_STATE, &mp);
+    }
     if (cpu == 0) flags_stale = 1;
     return 1;
 }
@@ -1455,7 +1555,7 @@ static void usage(void)
          "            127.0.0.1 unless ADDR given; a random token is printed if none is given.\n"
          "            Full control of this machine: see README.md. Without a batch option\n"
          "            and a terminal, runs until stopped\n"
-         "  -snapdir DIR  where the control port's \"snapshot save NAME\" writes (default: the\n"
+         "  -snapdir DIR  where the control port's \"snapshot save/load NAME\" files are (default: the\n"
          "            working folder); NAME is always a bare file name, never a path\n"
          "  -serial tcp:[ADDR:]PORT  COM1 on a TCP port (one client) instead of the terminal\n"
          "  -hda MyVM.vbox  a VirtualBox VM's disk in its current state (snapshots included);\n"

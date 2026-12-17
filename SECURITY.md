@@ -671,6 +671,33 @@ never run on Windows.
   itself and shows the full plan before doing anything. It is the
   administrator's own UAC prompt that approves it.
 
+## Snapshot files (2026-12-18)
+
+`snapshot load NAME` (`src/vslop_snap.h`, `src/vslop_snap_dev.h`) reads a
+file from `-snapdir` or the working folder into the running machine. The
+file is untrusted input: whoever can put a file there, or a token holder
+on the control port choosing which file, controls every byte.
+
+**How it is held:** NAME is a bare file name (no path, no Windows device
+name). Every field is read at an explicit width through `SnapRd`, which
+refuses reads past its end; section lengths are compared as
+`len > r.n - r.i` (no wrap). Counts and sizes are checked against this
+machine before use: RAM size, number of PCI functions, vCPUs, queues,
+MSI-X vectors, the virtio-gpu budget (256 MB, 64-bit arithmetic), every
+backing entry inside guest RAM, the scanout inside its resource, the
+cursor and xHCI ring indices in the ranges the devices themselves keep,
+the IDE block size. PCI configuration takes only the bits a guest could
+write (wmask) and the status register; read-only bytes stay this
+machine's. A first pass checks the whole file and changes nothing if
+anything is wrong. Guest addresses restored into devices (rings, queues)
+are used through `src/guest_mem.h` as always.
+
+Tested: `tests/test_snapshot.c` (ASan + UBSan; 3000 randomly damaged and
+cut files, a backing outside RAM refused with nothing applied); fuzz
+target `snapshot` (`tests/fuzz/fuzz_snapshot.c`: raw sections, and edits
+to a valid snapshot; checks a refused file leaves RAM unchanged):
+328,813 runs in 10 minutes on 2026-12-18, no crash, no UBSan report.
+
 ## Findings
 
 ### SEC-001 - INT 13h extended read/write: 64-bit buffer address wraps the RAM check (host memory read and write)

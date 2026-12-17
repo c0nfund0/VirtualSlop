@@ -343,6 +343,7 @@ static void gdb_park_enter(int cpu)
     gdb.cpu[cpu].valid = 1;
 }
 /* Parked: are its registers saved (or is no debugger asking)? */
+static int gdb_session_on(void) { return gdb.on; }
 static int gdb_parked_ready(int cpu) { return !gdb.on || cpu < 0 || cpu >= GDB_CPUS || gdb.cpu[cpu].valid; }
 /* Leaving the stopping point to run the guest: what gdb changed goes in. */
 static void gdb_park_leave(int cpu)

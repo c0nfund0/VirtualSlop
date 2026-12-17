@@ -81,56 +81,26 @@ Run on Linux/KVM:
   through the PIC; `tests/test_linux_boot.sh` repeats it. The kernel's
   CPU-clock calibration against the PIT is rejected on some runs here
   (timing noise; this machine is itself a VM); it then uses a coarser clock.
-- **Snapshots (Stage V, 2026-12-17), first increment:** `src/vslop_snap.h`
-  saves/loads RAM and the Stage 2 legacy device modules (PIC, PIT, port
-  61h, CMOS, i8042, UART) through a versioned tagged-section format,
-  including the PIT/CMOS/port-61h clock re-anchoring the design calls out
-  as the hard part. Verified in memory in `tests/test_snapshot.c` (no
-  hypervisor needed). Not done: per-vCPU registers - until that exists,
-  `snap_load()`/`snap_apply()` are tested primitives only; nothing calls
-  them on a live guest (would resume with the wrong CPU state against
-  restored RAM). The control port's `snapshot save NAME` (machine must
-  already be paused) is the only runtime-exposed half; NAME is a bare
-  file name joined to `-snapdir DIR` or the working folder, never a raw
-  path. Bench on WHP (2026-12-17 18:13) found this worked for a 16 MB DOS
-  guest but found three bugs by reading the code: `snapshot save` took any
-  host path from the client (security), and 32-bit section/file-I/O sizes
-  silently truncated a 4 GiB+ guest's snapshot while still saying "OK" and
-  held RAM three times over while building one. All three fixed the same
-  day: bare-name-only + fixed directory; 64-bit section lengths
-  (`SNAP_VERSION` 2) with a clear refusal (not a silent truncation) once
-  the file would reach the 32-bit ceiling `host_save_file()`/`host_pread()`
-  still have; the RAM copy down from three to two. Streaming past that
-  32-bit ceiling needs a host file-write primitive that does not exist
-  yet - not attempted. Re-tested on WHP (18:33): path escapes refused;
-  two more found and fixed the same day: an existing file (the VM's own
-  disk included) was silently replaced - snap_save() now refuses outright
-  if NAME already exists; Windows device names (COM9) and trailing `./ `
-  passed the name check - ported tools/vslop_mgr.py's WIN_DEVICES rule
-  into snap_name_ok() on both builds. Not yet re-tested on the bench.
-- **Snapshots (Stage V), second increment (2026-12-17): per-vCPU state.**
-  `cpu_state_get()`/`cpu_state_set()` (new platform-contract functions,
-  `struct CpuState` in `src/vslop_snap.h`) capture GPRs, RIP, RFLAGS,
-  control registers, EFER, every segment and table register with its full
-  hidden state, the guest's own debug registers, and whether the CPU is
-  halted - implemented for KVM (`KVM_GET_REGS`/`SREGS`/`DEBUGREGS`/
-  `MP_STATE`) and WHP (`WHvGetVirtualProcessorRegisters`, 41 registers,
-  mirroring `gdb_plat_get()`'s existing style); one `SNAP_T_CPU` section
-  per vCPU, `SNAP_VERSION` bumped to 3. Checked in `tests/test_snapshot.c`
-  (97 checks) against `tests/control_stub.h`'s stand-in (a plain array);
-  the real ioctl/WHP marshaling is compile-checked only - no `/dev/kvm`,
-  no Windows SDK/MinGW in this sandbox to run it. **Still not done, and
-  this remains a correctness gap:** the local APIC's own internal state
-  and any pending interrupt/exception event (a separate hypervisor API on
-  both platforms - `KVM_GET_LAPIC`/`WHvGetVirtualProcessorInterruptControllerState2`,
-  not plain register get/set), and x87/SSE state. `snapshot load` stays a
-  tested-primitive-only until those exist too; still not exposed on the
-  control port. Never run on WHP. The WHP side recalls a few struct field
-  names (`WHV_X64_SEGMENT_REGISTER.Attributes`/`.Limit`,
-  `WHV_X64_TABLE_REGISTER.Base`/`.Limit`) from the public header rather
-  than checking them against the real one - flagged in `src/vslop.c`'s
-  own comment; if it does not compile on the bench, that field name is
-  the first thing to check against the real `WinHvPlatformDefs.h`.
+- **Snapshots (Stage V), 2026-12-18: save and load on a live guest.**
+  Control port `snapshot save NAME` / `snapshot load NAME` (paused
+  machine; NAME a bare file name in `-snapdir DIR` or the working folder;
+  save never replaces a file; `snap_exists()` now uses
+  `host_path_exists()`, so a file another process holds open counts).
+  Holds RAM, every vCPU (`struct CpuState`: registers, MSRs, XSAVE + XCR0,
+  local APIC page, pending events and run state; each CPU reads/sets its
+  own on its own thread via `ctl_snap_req[]` in control.h) and every
+  device (`src/vslop_snap.h` Stage 2 modules, `src/vslop_snap_dev.h` the
+  rest). `SNAP_VERSION` 4. Load = two passes: check everything (format,
+  -m, -smp, devices, disk sizes, -tpm file hash, KVM vs WHP) and change
+  nothing if refused, then apply. Refused at save: disk command in
+  flight; a `-share` in use by its guest driver. Not held: disk contents
+  (not rolled back - load only onto unchanged disks), NAT connections
+  (closed on load). Under 4 GB RAM. Run: KVM (`tests/test_snapshot_linux.sh`:
+  Linux 1/2/4 CPUs, -noapic, -usb, -tpm, OVMF) and WHP via the manager
+  (same driver, Linux: -smp 2 -usb, -smp 4, -smp 1 -noapic, 2026-12-18;
+  no MSR/APIC/XSAVE refusals
+  logged). **Never run with Windows or a desktop guest** (8 GB guests
+  exceed the limit; the bench's D: had 3 GB free).
 - **GDB on WHP with 2+ CPUs, two more crash bugs found and fixed
   (2026-12-17), neither verified on real WHP:**
   1. Bench report 18:51 (re-opened after `whp_clear_halt()`, which fixed
@@ -735,9 +705,13 @@ and a mouse click work, re-tested 2026-12-17 13:09: Stage 1 done.
   that one file when the state changes. Published with GitHub Pages from
   `docs/` on `bootstrap`: https://c0nfund0.github.io/VirtualSlop/
 - `.github/workflows/` - `linux-tests.yml` and `windows-build.yml`
-- `src/vslop_snap.h` - device-state snapshots (`snapshot save` on the
-  control port, Stage V); `tests/test_snapshot.c` (+ `.sh`) round-trips it
-  in memory, no hypervisor
+- `src/vslop_snap.h` - machine snapshots (`snapshot save/load` on the
+  control port, Stage V): format, CPU state, Stage 2 devices;
+  `src/vslop_snap_dev.h` - the later devices' sections and save-time
+  refusals. `tests/test_snapshot.c` (+ `.sh`) round-trips it in memory,
+  no hypervisor; `tests/test_snapshot_linux.sh` (+ `.py`, needs /dev/kvm;
+  the `.py` also drives a manager instance on WHP) on a live Linux guest;
+  fuzz target `snapshot` (`tests/fuzz/fuzz_snapshot.c`)
 - `tools/make_guest_tools.py` - builds `build/vslop-tools.iso`, the guest
   tools disc for `-guest-tools`, from the pinned, hash-checked downloads in
   `tools/guest-tools.lock`; the disc's own scripts and READMEs are in
