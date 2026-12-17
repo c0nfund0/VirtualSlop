@@ -15,7 +15,25 @@ on the owner's Windows machine.
 desktop through OVMF with the APIC, 2 CPUs, SATA, USB and network, and a
 VirtualBox VM's `.vdi`. Where a step below still says "not run" on Windows,
 this supersedes it. Windows 11 23H2 setup runs and passes its hardware check
-with `-tpm` (2026-12-16; installation not finished yet).
+with `-tpm` (2026-12-16).
+
+**Windows status (2026-12-17; owner, and the agent-run test bench from a
+Linux guest inside vslop, docs/BENCH_REPORTS.md):** Windows 11 23H2
+installed and runs. Step 3 is now checked inside the guest too: Windows 11
+Home had used one CPU with `-smp 2` (WHP's default CPUID topology made each
+CPU its own package); `src/cpu_topo.h` fixes it, Windows shows 2 processors,
+2 cores. Network (step 5): a download stall at a zero receive window fixed
+(NAT persist probe, `tests/test_nat_persist.sh`), then ten 1 GB downloads
+at 1.3-1.9 Gbit/s; upload about 1.3-1.5 Gbit/s at the NAT with the sender
+thread (was 300-430 Mbit/s). Linux guests no longer see a fake PMU
+(`src/cpu_pmu.h`).
+
+**Next on this path:** SMBIOS tables, Secure Boot (step 7), the owner's
+confirmation that the freeze after repeated network speed tests is gone.
+Beside it: the Windows guest driver for shared folders (virtio-win viofs +
+WinFsp), GDB breakpoints, single-step and watchpoints on WHP, the first run
+of `vslop-manager.exe` on Windows, `-net user,nohost` checked from a real
+guest, Intel nested virtualization.
 
 1. Memory-mapped device bus. **Done on KVM** (`bus_add_mmio()`; WHP through
    WinHvEmulation, compiles, not run).
@@ -69,9 +87,9 @@ with `-tpm` (2026-12-16; installation not finished yet).
    `MSFT0101`, permanent state kept in FILE. `tests/test_tpm.sh` drives the
    registers like a guest driver (Startup, SelfTest, GetCapability,
    GetRandom, PCR_Extend/Read, ECC and RSA CreatePrimary, an NV index that
-   survives a reset and a restart) and checks the tables; it passes. Not yet
-   run under OVMF, Linux or Windows (no `/dev/kvm` at the time). Secure Boot:
-   not started.
+   survives a reset and a restart) and checks the tables; it passes. Windows
+   11 installs with it and runs (owner, 2026-12-17). Not yet used by Linux.
+   Secure Boot: not started.
 
 ## Stage 0 - get the draft running
 Status 2026-12-15: the bootdemo test passes on Windows + WHP (reported by the
@@ -81,9 +99,12 @@ owner) and under Linux/KVM, and F11 resets. Clean window close not yet reported.
 - Test: F11 resets; closing the window exits cleanly.
 
 ## Stage 1 - real-mode DOS with BIOS services only
-Status 2026-12-15: FreeDOS boots on Windows + WHP (reported by the owner) and
-under Linux/KVM (1.3 boot floppy, to a prompt, commands run). Hard disk boot
-is blocked on QUESTIONS.md item 6; ISO boot, mouse and mode 13h are untried.
+**Set aside by the owner (2026-12-15) for the Windows 11 path.** Works:
+FreeDOS boots from floppy on Windows + WHP (owner) and under Linux/KVM (1.3
+boot floppy, to a prompt, commands run), with and without the APIC; GRUB's
+menu from an ISO on the built-in BIOS. FreeDOS FDISK partitions a vslop
+disk (after a BIOS fix). Left: formatting and booting DOS from a hard disk,
+ISO boot through the built-in BIOS on Windows, mouse, mode 13h.
 - FreeDOS floppy, then hard disk image, then bootable ISO (El Torito).
 - Test: boots to a prompt, `dir`, text editor, keyboard repeat, Ctrl combos.
 - Test: mouse with a PS/2 DOS driver (CTMOUSE `/P`); mode 13h demo program.
@@ -323,7 +344,17 @@ implementation"; see the status at the top of this section for what has
 been written since and how far it is tested.
 
 ## Stage N - nested virtualization (owner's requirement, 2026-12-15)
-**Status (2026-12-17): researched and written behind `-nested`, never run.**
+**Status (2026-12-17): works on Windows + WHP with an AMD processor and a
+Linux guest.** On the test bench (Windows 11, AMD Ryzen), an Ubuntu 22.04
+guest with `-nested` gets `/dev/kvm` (kvm_amd), and vslop's own tests pass
+under that KVM: bootdemo, `test_linux_boot` (APIC with 2 CPUs, and PIC
+only), `test_ahci`, `test_net` and `test_virtiofs_linux`, which load kernel
+modules without the crashes seen under VirtualBox. Found on the way: a
+fake PMU (counter MSR writes were kept) made an RDPMC #GP in the guest's
+scheduler deadlock it; fixed in `src/cpu_pmu.h`. Not yet: Intel VMX,
+`-nested` on a KVM host, a Windows guest with Hyper-V or WSL2, and the
+Alpine ISO test below (it stops for a test reason, docs/BENCH_REPORTS.md).
+Written 2026-12-17:
 The open WHP question below is answered from Microsoft's docs, the headers,
 QEMU's WHPX and OpenVMM (docs/WHP_VERIFY.md item 8): the property exposes
 real VT-x (Intel, Windows 10+) or AMD-V (AMD, Windows 11 / Server 2022+) to
@@ -333,8 +364,7 @@ reported working on it (AMD host, QEMU/WHPX). vslop sets it with
 hosts and passes them through with it (KVM: when the host's module has
 `nested=1`); `tests/test_nested.sh` checks the decisions without a
 hypervisor; `tools/nested_check.sh` is the in-guest check (flags, modprobe,
-`/dev/kvm`, then vslop booting `bootdemo.img` inside the guest). Next: the
-owner's first run on WHP, then the module-loading test below.
+`/dev/kvm`, then vslop booting `bootdemo.img` inside the guest).
 
 A guest must be able to run its own hypervisor (KVM in a Linux guest, WSL2 or
 Hyper-V in a Windows guest), because that is what VirtualBox gets wrong: on
@@ -394,7 +424,14 @@ for debugging vslop itself (e.g. where a Windows boot stops).
    through the guest's page tables, and physical), software and hardware
    breakpoints, watchpoints, single-step, all CPUs as threads. KVM:
    `KVM_SET_GUEST_DEBUG`; WHP: exception exits (#DB, #BP) plus the debug
-   registers and the trap flag.
+   registers and the trap flag. **Written 2026-12-16** (`src/gdbstub.h`, on
+   the control port's `gdb` command, `tools/vslop_ctl.py gdb-proxy`). **On
+   WHP (2026-12-17):** connects, reads registers and memory, both CPUs as
+   threads, disassembly; a killed session leaves the guest running.
+   **Next:** breakpoints, single-step and watchpoints on WHP and KVM.
+   The control port it sits on (keys, mouse, screenshots, registers,
+   pause/resume, run-time traces, power-off) and COM1 over TCP
+   (`-serial tcp:`) work on WHP (2026-12-17).
 2. **Tracing**, beside today's `-iotrace`: process switches (CR3 writes),
    exceptions and interrupts, MSR accesses, memory-mapped device accesses;
    filters, a compact log format.
@@ -435,7 +472,9 @@ safe to run.
    index, an offset or a guest-physical address; one checked accessor for
    guest memory used by every device (today each device has its own).
 3. **Network modes for analysis:** `-net none` (no card), internet without
-   the host's loopback (today 10.0.2.2 reaches the host's 127.0.0.1), and
+   the host's loopback (written 2026-12-17: `-net user,nohost`; test guests
+   run with it on WHP and reach the internet, the refusal not yet checked
+   from a real guest), and
    isolated with a fake internet (DNS and HTTP answered locally, as INetSim
    does); a packet capture of everything the guest sends.
 4. **Sandbox vslop itself:** run as a low-privilege or AppContainer process
@@ -570,7 +609,12 @@ re-deriving them from scratch, deliberately short of writing code that
 would need testing.
 
 ## Later
-Shared folders, configuration file, disk formats (qcow2, vhdx - see Stage V's
+Shared folders: **written 2026-12-17** (`-share TAG=DIR[,ro]`, virtio-fs);
+**works on WHP with Linux's virtiofs driver** (2026-12-17: read, write,
+mkdir, rename, truncate, delete, 64 MB with matching md5, `cp -r`; links and
+`..` refused). Next: the Windows guest driver (virtio-win viofs + WinFsp).
+Configuration file: written (`-config`, Stage M).
+Still to do: disk formats (qcow2, vhdx - see Stage V's
 "Disks" above for why qcow2 in particular matters beyond just being another
 format). Multi-vCPU was listed here before `-smp` landed (Stage 3 step 3);
 removed as done.

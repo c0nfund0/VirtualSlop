@@ -78,7 +78,17 @@ Update these in the same push as the feature, not later:
 - docs/ROADMAP.md: move the step it belongs to.
 - README.md: new options and usage.
 - docs/status.js: status and note of what moved; "drafted" until it has
-  run on WHP, never "done" or "passed" from your side alone.
+  run on WHP, never "done" or "passed" from your side alone. This file
+  drives the website (https://c0nfund0.github.io/VirtualSlop/, GitHub Pages
+  from `docs/` on `bootstrap`).
+- docs/guide.html, the user guide on the website: a section for every
+  user-facing feature (what it is for, exact example commands, what has
+  been tested, shown in the heading's badge), and its "Usage scenarios"
+  section when a feature changes how a scenario is done or adds one.
+  New option = new or updated guide section, in the same push.
+- The bench updates the same files when its runs change a feature's
+  tested state (badges, status.js, README, ROADMAP). After a pull, keep
+  its wording; do not mark a feature untested again unless you changed it.
 - New source files start with an `SPDX-License-Identifier:
   GPL-2.0-or-later` line.
 - AGENTS.md rule 2: new hardware is a module registered on the bus, not

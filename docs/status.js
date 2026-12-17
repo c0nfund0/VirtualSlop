@@ -24,6 +24,8 @@
  *    "drafted"      written, but  "not-run"  never run
  *                   never run on  "unknown"  result not
  *                   Windows/WHP              recorded
+ *    "paused"       set aside by
+ *                   the owner
  *    "not-started"
  *    "blocked"
  *
@@ -40,6 +42,7 @@ window.VSLOP_STATUS = {
     "done":        { label: "Done",              tone: "ok",    meaning: "Run on real Windows + WHP and passed its acceptance test." },
     "in-progress": { label: "In progress",       tone: "info",  meaning: "Being worked on; partly written." },
     "drafted":     { label: "Drafted, untested", tone: "warn",  meaning: "Code exists but this part has not been seen working on Windows + WHP. May have been modelled or checked off-target; see the note." },
+    "paused":      { label: "Set aside",         tone: "mute",  meaning: "Deliberately paused by the owner; what works is listed; the rest waits." },
     "not-started": { label: "Not started",       tone: "mute",  meaning: "No code yet." },
     "blocked":     { label: "Blocked",           tone: "block", meaning: "Cannot start until an earlier item is finished." },
     "passed":      { label: "Passed",            tone: "ok",    meaning: "This check was actually run, where the row says, and passed." },
@@ -53,10 +56,10 @@ window.VSLOP_STATUS = {
   /* ---- the one-paragraph truth, shown at the top of the Overview page ---- */
   headline: {
     status: "in-progress",
-    title: "Windows 11 installs and runs in vslop on Windows, with vslop's own TPM 2.0; Ubuntu runs, and so does a VirtualBox VM with snapshots.",
-    detail: "On Windows with the Hypervisor Platform enabled, the project owner has booted the Ubuntu 24.04.1 desktop live ISO through UEFI firmware (OVMF) to a working desktop with mouse, keyboard and internet, and booted the Linux disk of an existing VirtualBox VM unchanged (2026-12-15/16). Windows 11 23H2 installs with vslop's software TPM 2.0 (`-tpm`), no bypasses, and runs with network at 1.4-1.7 Gbit/s down (2026-12-16/17). An existing VirtualBox VM with snapshots and a linked clone boots from its own files, unchanged (2026-12-17). FreeDOS and the built-in BIOS work with the APIC on. The machine is shared with a Linux/KVM build, where most development and automated testing happens. Not yet: Secure Boot, SMBIOS, sound, vslop's own machine snapshots.",
+    title: "Windows 11 installs and runs in vslop on Windows, with vslop's own TPM 2.0 and both CPUs; Ubuntu runs, a VirtualBox VM with snapshots runs, and a Linux guest can run KVM inside vslop.",
+    detail: "On Windows with the Hypervisor Platform enabled, the project owner has booted the Ubuntu 24.04.1 desktop live ISO through UEFI firmware (OVMF) to a working desktop with mouse, keyboard and internet, and booted the Linux disk of an existing VirtualBox VM unchanged (2026-12-15/16). Windows 11 23H2 installs with vslop's software TPM 2.0 (`-tpm`), no bypasses, and runs (2026-12-16/17). An existing VirtualBox VM with snapshots and a linked clone boots from its own files, unchanged (2026-12-17). Since 2026-12-17 Windows results also come from an agent-run test bench: the development VM runs inside vslop and starts and drives test guests through the instance manager (`tools/vslop_mgr.py`) and the control port. Verified there on the same day: Windows 11 uses both CPUs with `-smp 2`, downloads at 1.3-1.9 Gbit/s without stalling, uploads at about 1.3-1.5 Gbit/s; the control port, serial over TCP, nested virtualization (KVM in a Linux guest, AMD) and shared folders with Linux's driver work; the GDB stub connects and reads the machine. The machine is shared with a Linux/KVM build, where most development and automated testing happens. Not yet: Secure Boot, SMBIOS, sound, vslop's own machine snapshots, the Windows shared-folder driver, GDB breakpoints on WHP.",
     currentStage: "4b",
-    nextStep: "Next: move the development machine itself into vslop (a VirtualBox VM with snapshots, booted from its .vbox) so test guests can be started and driven from there through the instance manager and control port; then SMBIOS tables, Secure Boot, faster upload (fewer exits per packet), and the open freeze after repeated network speed tests."
+    nextStep: "Next: SMBIOS tables, Secure Boot, the Windows guest's shared-folder driver (virtio-win viofs + WinFsp), GDB breakpoints, single-step and watchpoints on WHP, the first run of the VM manager window on Windows, and the owner's confirmation that the freeze after repeated network speed tests is gone (likely fixed by the NAT's zero-window probe)."
   },
 
   /* ---- "what has actually been run" ---------------------------------------
@@ -154,7 +157,7 @@ window.VSLOP_STATUS = {
       what: "Windows 11 23H2 installer ISO through UEFI (`-bios OVMF.fd -m 8192 -smp 2 -usb -net user -tpm FILE`)",
       where: "Windows + WHP",
       status: "passed", date: "2026-12-17",
-      note: "Owner-run: installed and runs (2026-12-17; a local account through Shift+F10 and OOBE\\BYPASSNRO); its network works through the e1000e: fast.com 1.4-1.7 Gbit/s down (peaks 2.6), 300-430 Mbit/s up. Found on the way: a lost AHCI MSI (now re-sent while anything is pending), USB keys stuck after Shift+F10 (every key-up now releases the USB key), and a host disk that ran full. Earlier: setup starts, USB mouse and PS/2 keyboard work, and its hardware check passes with vslop's TPM 2.0 (it had reported TBS_E_TPM_NOT_FOUND without it; the LabConfig bypasses were not honoured). Getting there: AMD MSRs WHP does not implement (DE_CFG C0011029h, perf counters) now exit to vslop instead of #GP; CPUID hides the hypervisor completely; the RTC got its periodic and update interrupts; the xHCI no longer leaves Event Handler Busy set when ERDP is written before ERSTBA; real key events on the PS/2 path. The installation itself is not finished yet. Setup's devices without drivers: the e1000e network card and the std-VGA (shown through the firmware framebuffer)."
+      note: "Owner-run: installed and runs (2026-12-17; a local account through Shift+F10 and OOBE\\BYPASSNRO); its network works through the e1000e: fast.com 1.4-1.7 Gbit/s down (peaks 2.6), 300-430 Mbit/s up. Found on the way: a lost AHCI MSI (now re-sent while anything is pending), USB keys stuck after Shift+F10 (every key-up now releases the USB key), and a host disk that ran full. Earlier: setup starts, USB mouse and PS/2 keyboard work, and its hardware check passes with vslop's TPM 2.0 (it had reported TBS_E_TPM_NOT_FOUND without it; the LabConfig bypasses were not honoured). Getting there: AMD MSRs WHP does not implement (DE_CFG C0011029h, perf counters) now exit to vslop instead of #GP; CPUID hides the hypervisor completely; the RTC got its periodic and update interrupts; the xHCI no longer leaves Event Handler Busy set when ERDP is written before ERSTBA; real key events on the PS/2 path. Setup's devices without drivers: the e1000e network card and the std-VGA (shown through the firmware framebuffer)."
     },
     {
       id: "win-ubuntu", target: true,
@@ -175,7 +178,77 @@ window.VSLOP_STATUS = {
       what: "A VirtualBox VM with snapshots and a linked clone, from its .vbox (`-hda DEV.vbox -vbox-snapshot NAME`)",
       where: "Windows + WHP",
       status: "passed", date: "2026-12-17",
-      note: "Owner-run: the project's own Ubuntu 22.04 development VM (3 images in the chain) boots to its desktop with mouse and keyboard, its files untouched. Found on the way: its disks live in VirtualBox's global registry (VirtualBox.xml, because of the linked clone), its base image is bigger than the snapshots on top, and Linux put the xHCI event ring above 4 GB, which stopped every USB interrupt (all fixed)."
+      note: "Owner-run: the project's own Ubuntu 22.04 development VM (3 images in the chain) boots to its desktop with mouse and keyboard, its files untouched. Found on the way: its disks live in VirtualBox's global registry (VirtualBox.xml, because of the linked clone), its base image is bigger than the snapshots on top, and Linux put the xHCI event ring above 4 GB, which stopped every USB interrupt (all fixed). Since then the same VM runs inside vslop every day as the agent's development machine. A copied `.vdi` given a fresh UUID (`VBoxManage internalcommands sethduuid FILE`) runs writable on its own; a copy that keeps the UUID of an image VirtualBox has children for is opened read-only with the writes in memory, by design."
+    },
+    {
+      id: "win-win11-smp", target: true,
+      what: "Windows 11 Home uses both CPUs with `-smp 2`",
+      where: "Windows + WHP (test bench)",
+      status: "passed", date: "2026-12-17",
+      note: "Agent-run. Before, Windows 11 Home used only one CPU: WHP's default CPUID topology made each virtual CPU its own package, and Home allows one. `src/cpu_topo.h` (shared with KVM) now describes one package with N cores; Windows shows 2 processors, 2 cores."
+    },
+    {
+      id: "win-net-speed", target: true,
+      what: "Network in a Windows 11 guest: long downloads and upload through `-net user`",
+      where: "Windows + WHP (test bench)",
+      status: "passed", date: "2026-12-17",
+      note: "Agent-run. A 1 GB download could stop for good: the guest's receive window went to 0 and the NAT never probed it again (no RFC 1122 persist probe). Fixed (`tests/test_nat_persist.sh`); then ten 1 GB downloads in a row at 1.3-1.9 Gbit/s. Probably the cause of the owner's freeze after repeated fast.com runs (not yet confirmed by the owner). Upload with the NAT's sender thread: about 1.3-1.5 Gbit/s at the NAT (was 300-430 Mbit/s). `VSLOP_DEBUG=net` now also lists every connection every 5 s."
+    },
+    {
+      id: "win-pmu", target: true,
+      what: "No fake performance counters: Linux guests fall back to software events",
+      where: "Windows + WHP (test bench)",
+      status: "passed", date: "2026-12-17",
+      note: "Agent-run. WHP has no PMU for guests, but vslop used to keep writes to the counter MSRs, so Linux believed it had one; with KVM inside the guest an RDPMC #GP in the scheduler deadlocked it. Now the counter MSRs ignore writes and the PMU CPUID bits are hidden (`src/cpu_pmu.h`): two Ubuntu 22.04 guests log 'Performance Events: Broken PMU hardware detected, using software events only'."
+    },
+    {
+      id: "win-control", target: true,
+      what: "Control port (`-control`) and `tools/vslop_ctl.py` against real guests",
+      where: "Windows + WHP (test bench)",
+      status: "passed", date: "2026-12-17",
+      note: "Agent-run from another vslop guest through 10.0.2.2: keys (also with `-kbd fi`; Enter and Esc fixed on the way), key down/up, mouse, screen as PNG (framebuffer and text mode), stat, regs, pause (no exits while paused) and resume, debug traces switched at run time, poweroff."
+    },
+    {
+      id: "win-serial-tcp", target: true,
+      what: "COM1 over TCP (`-serial tcp:`) with a login shell",
+      where: "Windows + WHP (test bench)",
+      status: "passed", date: "2026-12-17",
+      note: "Agent-run: Ubuntu's serial-getty on ttyS0, used as a login shell for hours. Exercises COM1 receive, transmit and interrupts on WHP."
+    },
+    {
+      id: "win-gdb", target: true,
+      what: "GDB stub through the control port",
+      where: "Windows + WHP (test bench)",
+      status: "passed", date: "2026-12-17",
+      note: "Partial: connects, reads registers and memory, lists both CPUs as threads, disassembles; a killed session leaves the guest running. Breakpoints, single-step and watchpoints have not been tried on WHP."
+    },
+    {
+      id: "win-nested", target: true,
+      what: "Nested virtualization (`-nested`): KVM inside an Ubuntu 22.04 guest, AMD host",
+      where: "Windows + WHP (test bench)",
+      status: "passed", date: "2026-12-17",
+      note: "Agent-run on an AMD Ryzen host: `/dev/kvm` appears in the guest (kvm_amd), and vslop's own tests pass under that KVM: bootdemo, `test_linux_boot` (APIC with 2 CPUs, and PIC only), `test_ahci` (OVMF and GRUB from SATA CD and disk), `test_net` (DHCP, ping, DNS, 16 MB over HTTP with matching MD5), `test_virtiofs_linux`. Intel VMX not tried; a Windows guest with Hyper-V or WSL2 inside not tried."
+    },
+    {
+      id: "win-virtiofs", target: true,
+      what: "Shared folders (`-share`) with Linux's virtiofs driver",
+      where: "Windows + WHP (test bench)",
+      status: "passed", date: "2026-12-17",
+      note: "Agent-run, `mount -t virtiofs TAG /mnt/x` in Ubuntu: read and write, mkdir, rename, truncate, delete, a 64 MB file with matching md5, `cp -r`; symbolic links, hard links and `..` refused. Also passes `test_virtiofs_linux` under nested KVM. The Windows guest driver (virtio-win viofs + WinFsp) has not been tried."
+    },
+    {
+      id: "win-nohost", target: true,
+      what: "Test guests on `-net user,nohost`",
+      where: "Windows + WHP (test bench)",
+      status: "passed", date: "2026-12-17",
+      note: "Partial: every test guest runs with it and reaches the internet. That the host's addresses are refused has not yet been checked from a real guest (only on the NAT with a stub platform)."
+    },
+    {
+      id: "win-mgr", target: true,
+      what: "Instance manager (`tools/vslop_mgr.py` on the host, `tools/vslop_mgrctl.py` in a guest)",
+      where: "Windows + WHP (test bench)",
+      status: "passed", date: "2026-12-17",
+      note: "Agent-run all day: upload and deploy builds, start, stop (ACPI power-off through the control port), list, log, files, and the `-share`, `-nested` and `-kbd` options. The VM manager window (`vslop-manager.exe`) is a different program and has still not been run on Windows."
     },
     {
       id: "win-freedos-apic", target: true,
@@ -238,7 +311,7 @@ window.VSLOP_STATUS = {
       what: "`tests/test_virtiofs.sh` - shared folders (virtio transport + virtio-fs FUSE server) driven like a guest driver",
       where: "Linux, no virtualization (unit test, ASan+UBSan); Windows build under Wine",
       status: "passed", date: "2026-12-17",
-      note: "About 760 checks: feature negotiation, queues, MSI-X and INTx, FUSE round trips against real folders, a read-only share, and an escape suite (.. and / in names, links pointing out, a folder swapped for a link after lookup, FIFOs, forged ids, full tables, malformed descriptor chains and headers). No guest driver has used it yet."
+      note: "About 760 checks: feature negotiation, queues, MSI-X and INTx, FUSE round trips against real folders, a read-only share, and an escape suite (.. and / in names, links pointing out, a folder swapped for a link after lookup, FIFOs, forged ids, full tables, malformed descriptor chains and headers). Linux's own driver has used it since, on WHP (2026-12-17, item `win-virtiofs`)."
     }
   ],
 
@@ -277,21 +350,21 @@ window.VSLOP_STATUS = {
     },
     {
       id: "1", title: "Real-mode DOS with BIOS services only",
-      status: "in-progress",
+      status: "paused",
       summary: "Boot FreeDOS from a floppy image, then a hard disk image, then a bootable ISO, using nothing but the built-in BIOS interrupt services.",
-      note: "The BIOS services this needs are written (INT 10h, 13h, 15h, 16h, 1Ah, El Torito boot, mode 13h, PS/2 mouse via INT 15h/C2) and live in the shared core, so they can be tried under Linux/KVM first. FreeDOS boots under Linux/KVM (1.3 floppy, to a working prompt) and, owner-reported, on Windows (2026-12-15). ISO boot through the built-in BIOS works on Linux/KVM (Alpine, in CI); hard disk boot has not been demonstrated. Known gaps to check on first run: the INT 16h wait loop and HLT/RIP behaviour, timer tick rate, mouse capture feel.",
+      note: "Set aside by the owner (2026-12-15) for the Windows 11 path. What works on Windows + WHP: the boot demo and FreeDOS boot from floppy to a prompt and take typing, with and without the APIC; GRUB's menu from an ISO on the built-in BIOS. Left: formatting and booting DOS from a hard disk (FreeDOS FDISK already partitions a vslop disk), ISO boot through the built-in BIOS on Windows, mode 13h, the PS/2 mouse in DOS. Background: the BIOS services this needs are written (INT 10h, 13h, 15h, 16h, 1Ah, El Torito boot, mode 13h, PS/2 mouse via INT 15h/C2) and live in the shared core, so they can be tried under Linux/KVM first. FreeDOS boots under Linux/KVM (1.3 floppy, to a working prompt) and, owner-reported, on Windows (2026-12-15). ISO boot through the built-in BIOS works on Linux/KVM (Alpine, in CI); hard disk boot has not been demonstrated. Known gaps to check on first run: the INT 16h wait loop and HLT/RIP behaviour, timer tick rate, mouse capture feel.",
       items: [
         { id: "1.floppy", title: "Boot from a floppy image", status: "done",
           note: "FreeDOS boots under Linux/KVM and, owner-reported, on Windows. Geometry is guessed from file size. The floppy parameter table is fixed at 1.44 MB regardless of the image." },
-        { id: "1.hdd", title: "Boot from a raw hard disk image", status: "drafted",
+        { id: "1.hdd", title: "Boot from a raw hard disk image", status: "paused",
           note: "FreeDOS FDISK now partitions a vslop disk (Linux/KVM, 2026-12-15, after a BIOS fix); formatting and booting from it not yet tried. Set aside for the Windows 11 path. INT 13h CHS plus LBA extensions (41h-48h). Synthetic geometry: 16 heads, 63 sectors, at most 1024 cylinders." },
         { id: "1.cd", title: "Boot from an ISO (El Torito)", status: "done",
           note: "Alpine's ISO boots through the built-in BIOS to a login on Linux/KVM (`tests/test_iso_boot.sh`, CI); GRUB's menu from an ISO also shows on Windows. On Windows the full ISO boots so far went through UEFI (OVMF) instead. No-emulation and floppy-emulation boot; hard-disk-emulation boot is not supported." },
-        { id: "1.video", title: "80x25 text mode and VGA mode 13h in the window", status: "in-progress",
-          note: "Text mode works on Windows (bootdemo, FreeDOS, the benchmark). Mode 13h has not been shown. Other legacy graphics modes are ignored (UEFI guests use the std-VGA framebuffer, item 4.gpu)." },
+        { id: "1.video", title: "80x25 text mode and VGA mode 13h in the window", status: "paused",
+          note: "Set aside with the stage. Text mode works on Windows, drawn with vslop's own VGA font since 2026-12-17 (bootdemo, FreeDOS, the benchmark). Mode 13h has not been shown. Other legacy graphics modes are ignored (UEFI guests use the std-VGA framebuffer, item 4.gpu)." },
         { id: "1.kbd", title: "Keyboard through the BIOS buffer (INT 16h)", status: "done", note: "Windows (owner, 2026-12-15/16): FreeDOS and GRUB on the built-in BIOS take typing, with the APIC on and with -noapic." },
-        { id: "1.mouse", title: "PS/2 mouse through INT 15h/C2", status: "drafted",
-          note: "The callback calling convention in `int74()` is unverified (see open issues)." }
+        { id: "1.mouse", title: "PS/2 mouse through INT 15h/C2", status: "paused",
+          note: "Set aside with the stage; written, never run. The callback calling convention in `int74()` is unverified (see open issues)." }
       ],
       tests: [
         { text: "FreeDOS boots to a prompt; `dir`, a text editor, keyboard repeat and Ctrl combinations work",
@@ -317,7 +390,7 @@ window.VSLOP_STATUS = {
         { id: "2.ata", title: "IDE controller on PCI: ATA hard disk and ATAPI CD (PIO and DMA)", status: "done",
           note: "`src/dev_pci.h` and `src/dev_ata.h`. Linux's `ata_piix` driver finds both drives, reads and writes the disk, mounts the CD (Linux/KVM, 2026-12-15). Bus-master DMA: disk reads about 950 MB/s, writes 500 MB/s, CD 230 MB/s on KVM, checksums matching the image files (PIO alone was about 20 MB/s reads, 0.4 MB/s writes). Alpine's ISO boots from the IDE CD in CI. No guest driver has used it on Windows yet (UEFI guests use AHCI there). A guest crash through an empty drive slot (SEC-003) was fixed 2026-12-16; a bus-master register shift UB (SEC-007) was fixed 2026-12-17." },
         { id: "2.uart", title: "16550 UART, COM1 (ports 3F8h-3FFh)", status: "done",
-          note: "Works both ways on Linux/KVM (2026-12-15): it is the console of a directly booted Linux kernel, with receive and transmit interrupts. Transmit also seen working on Windows (benchmark output). Receive and interrupts not yet run on Windows. Model: `tests/test_uart.py`." }
+          note: "Works both ways on Linux/KVM (2026-12-15): it is the console of a directly booted Linux kernel, with receive and transmit interrupts. Windows: transmit since the benchmark (2026-12-15); receive, transmit and interrupts as an Ubuntu guest's ttyS0 login shell over `-serial tcp:`, used for hours (test bench, 2026-12-17). Model: `tests/test_uart.py`." }
       ],
       tests: [
         { text: "Programs that read the timer directly get correct values", status: "passed",
@@ -326,22 +399,22 @@ window.VSLOP_STATUS = {
     },
     {
       id: "L", title: "Linux by direct kernel boot",
-      status: "in-progress",
+      status: "done",
       summary: "The shortest route to a real protected-mode operating system: load a Linux kernel directly (`-kernel`), with no BIOS, boot loader or disk, and give it a serial console.",
-      note: "Taken ahead of Stage 3 on purpose. It passes on Linux/KVM; `-kernel` on Windows has never been run (Linux guests on Windows boot from ISOs through UEFI instead), so the stage stays open for that one check. The guest sees a deliberately tiny machine - one CPU, PIC, PIT, CMOS clock, one serial port - so its root filesystem has to be an initrd.",
+      note: "Taken ahead of Stage 3 on purpose. It passes on Linux/KVM; and on Windows (test bench, 2026-12-17) Alpine's 6.6 kernel with `-kernel vmlinuz -initrd initrd.gz` boots to a shell on WHP in under half a second, with ACPI, the I/O APIC and 2 CPUs, and again with `-noapic` on the PIC alone. The guest sees a deliberately tiny machine - one CPU, PIC, PIT, CMOS clock, one serial port - so its root filesystem has to be an initrd.",
       items: [
         { id: "L.loader", title: "Kernel loader: image, initrd, command line, memory map (Linux 32-bit boot protocol)", status: "done",
-          note: "Works on Linux/KVM with Alpine's 6.6 kernel. On Windows, starting the CPU in protected mode has not run." },
+          note: "Works on Linux/KVM with Alpine's 6.6 kernel. On Windows (test bench, 2026-12-17): the same kernel and initrd load and start on WHP." },
         { id: "L.irq", title: "PIC and PIT deliver real interrupts", status: "done",
-          note: "Works on Linux/KVM: the kernel runs tickless on PIT interrupts and can time the CPU against the PIT. Not run on Windows." },
+          note: "Works on Linux/KVM: the kernel runs tickless on PIT interrupts and can time the CPU against the PIT. On Windows (test bench, 2026-12-17): with `-noapic` the timer and serial interrupts come through the PIC (8259) alone; with the APIC, through the I/O APIC." },
         { id: "L.serial", title: "Serial console in both directions; the host terminal is the console", status: "done",
-          note: "Works on Linux/KVM, interactively and scripted. Console input on Windows has not run." },
+          note: "Works on Linux/KVM, interactively and scripted. On Windows (test bench, 2026-12-17): the serial console works both ways over `-serial tcp:` (typed commands answered); the console window vslop was started from has not been tried as the serial console." },
         { id: "L.cpuid", title: "Hide hardware the machine lacks (local APIC, the host hypervisor's guest interface)", status: "done",
-          note: "Works on Linux/KVM. The Windows version uses CPUID exits and has not run." }
+          note: "Works on Linux/KVM. On Windows (test bench, 2026-12-17): the Windows version (CPUID exits) runs: the kernel finds no PMU and, with `-noapic`, no local APIC." }
       ],
       tests: [
-        { text: "A distribution kernel boots to a shell on the serial console, accepts typed commands, powers off", status: "in-progress",
-          note: "Passes on Linux/KVM (`tests/test_linux_boot.sh`). Not run on Windows." }
+        { text: "A distribution kernel boots to a shell on the serial console, accepts typed commands, powers off", status: "passed",
+          note: "Passes on Linux/KVM (`tests/test_linux_boot.sh`). On Windows (test bench, 2026-12-17): passes on WHP by hand through the instance manager and `-serial tcp:` (APIC + 2 CPUs, and PIC only; `poweroff -f`)." }
       ]
     },
     {
@@ -369,7 +442,7 @@ window.VSLOP_STATUS = {
       id: "4", title: "Modern guests",
       status: "in-progress",
       summary: "UEFI firmware, ACPI, a PCI bus and paravirtual devices - the platform current Linux and Windows installers assume.",
-      note: "",
+      note: "On Windows + WHP: OVMF, ACPI, PCI, AHCI, USB, the e1000e network and the framebuffer all run Ubuntu and Windows 11. Left: virtio-blk, Secure-Boot-capable OVMF, and the two installer tests below as written.",
       items: [
         { id: "4.ovmf", title: "UEFI via an OVMF firmware image", status: "done",
           note: "Windows (owner, 2026-12-15/16): Ubuntu 24.04.1 desktop ISO boots through OVMF to the desktop; also a VirtualBox VM's Linux disk. Works on Linux/KVM (2026-12-15): `-bios OVMF.fd`, with fw_cfg. OVMF reaches its shell, boots a CD's GRUB, and starts a Linux kernel (`-kernel` through fw_cfg). Windows 11 setup boots through it too (2026-12-16)." },
@@ -381,7 +454,7 @@ window.VSLOP_STATUS = {
         { id: "4.blk", title: "virtio-blk", status: "not-started", note: "" },
         { id: "4.vdi", title: "VirtualBox .vdi disk images", status: "done",
           note: "Windows (owner, 2026-12-17): a VM with snapshots and a linked clone boots from its .vbox (global media registry, a resized base). Windows (owner, 2026-12-15/16): a Linux VM's .vdi from VirtualBox boots unchanged. Read and written in place (2026-12-15), checked against qemu-img's VDI code; a VDI floppy boots on KVM. VMs with snapshots (differencing image chains, 2026-12-17): the current state through the .vbox or the newest image, older snapshots with writes kept in memory, images with children never written; tested on generated chains, not yet on images VirtualBox made. A malformed header could wrap 32-bit arithmetic and drive huge allocations (SEC-012, untrusted image files, not guest-triggerable); fixed 2026-12-17 with sane header limits and file-bounds checks." },
-        { id: "4.net", title: "Network card: Intel 82574L (e1000e) with built-in NAT", status: "done", note: "Windows (owner, 2026-12-15/16): Ubuntu loads web pages; ping to the gateway and, through IcmpSendEcho2, to internet hosts. -net user (2026-12-15): DHCP 10.0.2.15, DNS, TCP/UDP through host sockets. Linux driver: ping, DNS, HTTP downloads with matching checksums; internet downloads as fast as the host (fast.com servers). Windows 11 setup has no driver for this card (Device Manager: no driver); a card Windows supports out of the box is still needed." },
+        { id: "4.net", title: "Network card: Intel 82574L (e1000e) with built-in NAT", status: "done", note: "Windows (owner, 2026-12-15/16): Ubuntu loads web pages; ping to the gateway and, through IcmpSendEcho2, to internet hosts. -net user (2026-12-15): DHCP 10.0.2.15, DNS, TCP/UDP through host sockets. Linux driver: ping, DNS, HTTP downloads with matching checksums; internet downloads as fast as the host (fast.com servers). Windows 11 (test bench, 2026-12-17): ten 1 GB downloads in a row at 1.3-1.9 Gbit/s after a fix for a stall at a zero receive window (the NAT now probes it, RFC 1122); upload about 1.3-1.5 Gbit/s with the NAT's sender thread (was 300-430 Mbit/s). The installed Windows 11 runs its network through this card (owner, 2026-12-17); during setup, Windows had no driver for it (Device Manager: no driver)." },
         { id: "4.gpu", title: "Framebuffer display (bochs/std-VGA)", status: "done", note: "Windows (owner, 2026-12-15/16): Ubuntu 24.04 desktop shown in the window. PCI 00:02.0, 16 MB framebuffer mapped as guest RAM (2026-12-15). OVMF draws its logo and shell at 1280x800 on KVM (screenshot). Windows 11 setup draws through the firmware's framebuffer; it has no driver for the device itself." },
         { id: "4.secureboot", title: "OVMF built with `SECURE_BOOT_ENABLE=TRUE` and the default Microsoft KEK/db variable store", status: "not-started",
           note: "So that Secure-Boot-capable firmware is there from the start instead of retrofitted for Stage 4b." }
@@ -412,13 +485,14 @@ window.VSLOP_STATUS = {
       tests: [
         { text: "Windows 11 installer's hardware check passes and setup proceeds past the TPM / Secure Boot gate",
           status: "passed", note: "Owner, Windows + WHP, 2026-12-16, with -tpm and no bypasses." },
-        { text: "Windows 11 installs to disk and boots to the desktop", status: "not-run", note: "" }
+        { text: "Windows 11 installs to disk and boots to the desktop", status: "passed",
+          note: "Owner, Windows + WHP, 2026-12-17: Windows 11 23H2 installed (local account) and runs; with `-smp 2` it uses both CPUs since the CPU topology fix (test bench, 2026-12-17)." }
       ]
     },
     {
       id: "G", title: "One GUI, not two",
       status: "in-progress",
-      summary: "Windows has a real Win32 window; Linux only draws text into the terminal and cannot show graphics mode interactively at all. Design only so far (docs/ROADMAP.md, 2026-12-17) - no code yet.",
+      summary: "Windows has a real Win32 window; Linux used to draw only text into the terminal. Written 2026-12-17: a shared text renderer with an embedded VGA font (in use on Windows) and an SDL2 window for Linux (not yet run with a guest).",
       note: "Graphics mode already has the right shape to copy: `vga_fb_render()` in src/dev_vga.h is a shared, portable rasteriser both platforms could blit from, and Windows already does. Text mode has no equivalent - GDI font rendering on Windows vs. a terminal's own font on Linux can never match pixel-for-pixel. Design: add a second portable renderer (`text_fb_render()`, an embedded CP437 bitmap font instead of a host font) and a real SDL2 window on Linux that blits both; keep the terminal path for headless/CI use. Moving Windows onto SDL2 too is a separate, later, bigger decision - not bundled with giving Linux parity.",
       items: [
         { id: "G.font", title: "Source or re-derive the IBM VGA ROM's 8x16 CP437 bitmap font (public-domain dumps exist; not yet in the tree)", status: "done", note: "u_vga16 (MIT/X11 licence) from Ubuntu's console fonts, generated into src/font_vga16.h by tools/make_font.py (2026-12-17)." },
@@ -434,13 +508,15 @@ window.VSLOP_STATUS = {
     {
       id: "M", title: "VM manager window and VM config files",
       status: "in-progress",
-      summary: "So Windows users need no command lines: `vslop-manager.exe` lists, creates, configures, starts and stops VMs, and `-config FILE` keeps each VM's options in a text file. Written 2026-12-17; tested on Linux and under Wine, never run on Windows.",
+      summary: "So Windows users need no command lines: `vslop-manager.exe` lists, creates, configures, starts and stops VMs, and `-config FILE` keeps each VM's options in a text file. Written 2026-12-17; tested on Linux and under Wine, never run on Windows. The script-driven instance manager for agents (`tools/vslop_mgr.py`) does run on Windows.",
       note: "Each VM is a folder in a library (default `%USERPROFILE%\\vslop VMs`) with `vm.cfg`, its disk, TPM state and `console.log`. The manager starts `vslop.exe -config vm.cfg` as a child process with its output in console.log. Logic without UI in `src/manager_core.h` (unit-tested with ASan+UBSan); the window in `src/manager_win.c`; `--selftest` runs it under Wine with a stand-in for vslop.exe.",
       items: [
         { id: "M.config", title: "`-config FILE`: one option per line (`m = 8192`, `usb`), paths relative to the file, command-line options after it win", status: "drafted",
           note: "Both builds. Unit test (`tests/test_config.sh`, ASan+UBSan, and the Windows path rules under Wine); `build/vslop` reads it on Linux. vslop.exe now has a manifest that sets the UTF-8 code page, for non-ASCII paths: Wine ignores it, so that part is untested." },
         { id: "M.manager", title: "`vslop-manager.exe`: VM list, New VM (OS presets, disk through `vslop -create`), Settings, Start/Stop/Reset, Log, Delete", status: "drafted",
           note: "Under Wine (2026-12-17): `--selftest` creates, saves and reloads every setting, starts a stand-in child and checks its command line, folder, environment and console.log, stops it through WM_CLOSE, refuses a second VM on the same disk. Not yet run on Windows." },
+        { id: "M.instances", title: "`tools/vslop_mgr.py`: test instances started, driven and stopped from inside another vslop guest", status: "done",
+          note: "Not the window above: a host-side script for an agent in the development guest. Windows + WHP (test bench, 2026-12-17): upload and deploy builds, start, stop (ACPI power-off through the control port), list, log, files, with `-share`, `-nested` and `-kbd`; every instance forced to `-net user,nohost`." },
         { id: "M.import", title: "Import a VirtualBox machine (.vbox): memory, CPUs, firmware, disk and DVD in place, network, USB, TPM", status: "drafted",
           note: "Small XML reader that refuses DOCTYPE and entities; refuses disks with snapshots. Unit-tested with good, snapshot and hostile files." }
       ],
@@ -451,25 +527,27 @@ window.VSLOP_STATUS = {
     {
       id: "N", title: "Nested virtualization",
       status: "in-progress",
-      summary: "A guest can run its own hypervisor: KVM in a Linux guest, WSL2 or Hyper-V in a Windows guest. What VirtualBox gets wrong. Written behind `-nested` (2026-12-17); never run yet.",
+      summary: "A guest can run its own hypervisor: KVM in a Linux guest, WSL2 or Hyper-V in a Windows guest. What VirtualBox gets wrong. `-nested` (2026-12-17) works on Windows + WHP with an AMD processor and a Linux guest: KVM inside the guest runs vslop's own test guests. Intel and Windows guests with Hyper-V not tried.",
       note: "Owner's requirement (2026-12-15). On the development setup, KVM inside a VirtualBox guest corrupts its own guests' memory while they load kernel modules. vslop must not. Researched 2026-12-17 (docs/WHP_VERIFY.md item 8): WHvPartitionPropertyCodeNestedVirtualization (4), set before WHvSetupPartition, gives any guest real VT-x (Intel, Windows 10+) or AMD-V (AMD, Windows 11 / Server 2022+); it needs the hypervisor's local APIC; KVM in a Linux guest is reported working on an AMD host under QEMU/WHPX. vslop's CPUID hiding never touched VMX/SVM; with the hypervisor leaves hidden, the guest also avoids a Hyper-V enlightenment that is broken for WHP partitions.",
       items: [
-        { id: "N.whp", title: "WHP: enable WHvPartitionPropertyCodeNestedVirtualization; confirm what it actually exposes to a guest hypervisor", status: "drafted", note: "`-nested` sets it, reports the CPU vendor and NestedVirtSupport, stops with the HRESULT if refused, logs whether the guest's CPUID has VMX/SVM. Compiled (MinGW); never run on WHP." },
-        { id: "N.kvm", title: "KVM: leave VMX (CPUID leaf 1) / SVM (leaf 0x80000001 + 0x8000000A) visible without disturbing the separate hypervisor-presence hiding", status: "drafted", note: "`src/cpu_nested.h`: shown with `-nested` when the host's kvm_intel/kvm_amd has nested=1, hidden otherwise on both hosts. Unit-tested (`tests/test_nested.sh`); never run on KVM (no /dev/kvm when written)." },
-        { id: "N.check", title: "In-guest check: CPU flags, modprobe, /dev/kvm, then vslop booting bootdemo.img inside the guest", status: "drafted", note: "`tools/nested_check.sh`." }
+        { id: "N.whp", title: "WHP: enable WHvPartitionPropertyCodeNestedVirtualization; confirm what it actually exposes to a guest hypervisor", status: "done", note: "`-nested` sets it, reports the CPU vendor and NestedVirtSupport, stops with the HRESULT if refused, logs whether the guest's CPUID has VMX/SVM. Windows 11 + WHP on an AMD Ryzen (test bench, 2026-12-17): an Ubuntu 22.04 guest gets `/dev/kvm` (kvm_amd), and vslop's bootdemo, Linux boot (APIC with 2 CPUs, and PIC only), AHCI, network and virtio-fs tests pass inside it. Intel VMX not tried." },
+        { id: "N.kvm", title: "KVM: leave VMX (CPUID leaf 1) / SVM (leaf 0x80000001 + 0x8000000A) visible without disturbing the separate hypervisor-presence hiding", status: "drafted", note: "`src/cpu_nested.h`: shown with `-nested` when the host's kvm_intel/kvm_amd has nested=1, hidden otherwise on both hosts. Unit-tested (`tests/test_nested.sh`). vslop on a KVM host with `-nested` not run yet (vslop without `-nested` does run under the KVM inside a nested WHP guest, 2026-12-17)." },
+        { id: "N.check", title: "In-guest check: CPU flags, modprobe, /dev/kvm, then vslop booting bootdemo.img inside the guest", status: "done", note: "`tools/nested_check.sh`. The same checks passed by hand in an Ubuntu 22.04 guest on WHP (2026-12-17): kvm_amd loads, `/dev/kvm` appears, `make test` boots bootdemo under it." }
       ],
       tests: [
         { text: "Inside a vslop Linux guest, QEMU with KVM boots a module-heavy Linux (the Alpine ISO) repeatedly with no crashes, matching QEMU in software mode",
-          status: "not-run", note: "" }
+          status: "not-run", note: "Not this test yet. Module loading under the guest's KVM did work on WHP (2026-12-17): `test_net` (e1000e) and `test_virtiofs_linux` load kernel modules in vslop-in-vslop guests and pass; the Alpine ISO test stops for a test reason (Alpine's DRM driver moves the screen to a framebuffer, docs/BENCH_REPORTS.md)." }
       ]
     },
     {
       id: "R", title: "Debugging and reverse-engineering tools",
-      status: "not-started",
+      status: "in-progress",
       summary: "A debugger in the monitor: firmware, boot loaders and kernels from their first instruction, the whole machine at once, and nothing inside the guest to detect.",
       note: "Owner's request (2026-12-15). Planned after the Windows 11 path; each item an optional module. Out of scope with hardware virtualization: per-instruction tracing, taint tracking, record/replay (emulators such as QEMU TCG, PANDA or Bochs do those).",
       items: [
-        { id: "R.gdb", title: "GDB remote stub: gdb, radare2, IDA, Ghidra, Binary Ninja attach to the guest (breakpoints, watchpoints, single-step, all CPUs)", status: "in-progress", note: "Written (2026-12-16): src/gdbstub.h on the control port (`gdb` command; tools/vslop_ctl.py gdb-proxy for stock gdb). Software and hardware breakpoints, watchpoints, single step, one thread per CPU, memory through the guest's page tables, target description with control registers. Tested without a hypervisor only: unit tests, a fuzz target, and stock gdb against a simulated machine (Linux and, under Wine, the Windows build of the socket code). Not yet run on KVM or WHP." },
+        { id: "R.gdb", title: "GDB remote stub: gdb, radare2, IDA, Ghidra, Binary Ninja attach to the guest (breakpoints, watchpoints, single-step, all CPUs)", status: "in-progress", note: "Written (2026-12-16): src/gdbstub.h on the control port (`gdb` command; tools/vslop_ctl.py gdb-proxy for stock gdb). Software and hardware breakpoints, watchpoints, single step, one thread per CPU, memory through the guest's page tables, target description with control registers. Tested without a hypervisor: unit tests, a fuzz target, and stock gdb against a simulated machine (Linux and, under Wine, the Windows build of the socket code). On Windows + WHP (test bench, 2026-12-17): gdb connects through the control port, reads registers and memory, lists both CPUs as threads and disassembles; a killed session leaves the guest running. Breakpoints, single-step and watchpoints not yet tried on WHP; nothing run on KVM." },
+        { id: "R.control", title: "Control port (`-control`): keys, mouse, screenshots, text screen, registers, memory, pause/resume, run-time traces, power-off over TCP", status: "done", note: "`src/control.h`, client `tools/vslop_ctl.py`. Windows + WHP (test bench, 2026-12-17), driven from another vslop guest through 10.0.2.2: keys (also `-kbd fi`; Enter and Esc fixed), key down/up, mouse, PNG screenshots of the framebuffer and of text mode, stat, regs, pause (no exits while paused) and resume, `debug` on and off, poweroff. Not run on KVM with a real guest." },
+        { id: "R.serial", title: "COM1 over TCP (`-serial tcp:`), with back-pressure instead of lost bytes", status: "done", note: "`src/serial_tcp.h`. Windows + WHP (test bench, 2026-12-17): Ubuntu's serial-getty on ttyS0 as a login shell, used for hours. WinDbg over it needs a TCP-to-named-pipe bridge, not written." },
         { id: "R.trace", title: "Tracing: process switches (CR3), exceptions and interrupts, MSRs, memory-mapped I/O, beside today's -iotrace", status: "not-started", note: "" },
         { id: "R.dump", title: "Physical memory dumps (raw, ELF core) for Volatility and similar tools", status: "not-started", note: "" },
         { id: "R.snap", title: "Snapshots with fast restore (dirty-page tracking), for run-inspect-revert and snapshot fuzzing", status: "not-started", note: "Design in Stage V, below." },
@@ -477,7 +555,7 @@ window.VSLOP_STATUS = {
       ],
       tests: [
         { text: "gdb and radare2 attach over the GDB stub, stop a Linux guest at a kernel function, single-step and read memory",
-          status: "not-run", note: "" }
+          status: "in-progress", note: "gdb attaches on WHP and reads registers and memory (2026-12-17); stopping at a breakpoint and single-stepping not tried yet; radare2 not tried." }
       ]
     },
     {
@@ -488,7 +566,7 @@ window.VSLOP_STATUS = {
       items: [
         { id: "S.fuzz", title: "Fuzz every device model and the .vdi parser (libFuzzer/AFL, sanitizers, in CI): the core has no host calls, so no hypervisor is needed", status: "in-progress", note: "libFuzzer harness for 11 targets in tests/fuzz/ (make fuzz), about 4.5 CPU-hours run (2026-12-16); not in CI yet." },
         { id: "S.review", title: "Security review of guest-controlled lengths, indexes and addresses; one checked guest-memory accessor for all devices", status: "in-progress", note: "First review done: SECURITY.md, 2 Critical, 4 Medium, 6 Low, 1 Info. Fixed so far (8 of 13): SEC-001 (BIOS INT 13h) and SEC-002 (fw_cfg DMA), both host memory writes, SEC-003 (IDE crash), SEC-004 (xHCI endless loop), SEC-005 (AHCI PRD table double fetch), SEC-007 (IDE bus-master shift UB), SEC-008 (disk LBA range wrap) and SEC-012 (VDI header validation); SEC-009 (guest-triggerable die()) partially - triple-fault sites only. A second independent review's four new items (NEW-1 to NEW-4) are addressed too. The rest open. The shared accessor is written: src/guest_mem.h is the only code that turns guest addresses into host pointers, and `make test` fails if any other file touches guest RAM directly (2026-12-16)." },
-        { id: "S.net", title: "Network modes: none, internet without host loopback, isolated with fake DNS/HTTP; packet capture", status: "in-progress", note: "Internet without the host (2026-12-17): -net user,nohost refuses 10.0.2.2, 127/8 and every address the host owns, for TCP, UDP and ping; DNS still works (src/net_nohost.h). Tested on the NAT with a stub platform only, not yet with a real guest. Isolated mode with fake services and packet capture not written." },
+        { id: "S.net", title: "Network modes: none, internet without host loopback, isolated with fake DNS/HTTP; packet capture", status: "in-progress", note: "Internet without the host (2026-12-17): -net user,nohost refuses 10.0.2.2, 127/8 and every address the host owns, for TCP, UDP and ping; DNS still works (src/net_nohost.h). Tested on the NAT with a stub platform; on Windows + WHP every test guest of the test bench runs with it and reaches the internet (2026-12-17), but the refusal of the host's addresses has not yet been checked from a real guest. Isolated mode with fake services and packet capture not written." },
         { id: "S.sandbox", title: "Sandbox vslop itself: low-privilege/AppContainer on Windows, seccomp on Linux; ASLR, DEP, CFG", status: "not-started", note: "" },
         { id: "S.minimal", title: "Minimal machine profile: only requested devices, throw-away or read-only disks", status: "not-started", note: "" },
         { id: "S.threat", title: "Threat model: what the guest controls, supported configurations for hostile guests", status: "not-started", note: "" }
@@ -518,12 +596,12 @@ window.VSLOP_STATUS = {
     },
     {
       id: "later", title: "Later",
-      status: "not-started",
+      status: "in-progress",
       summary: "Useful, but not on the path to a first modern boot.",
       note: "",
       items: [
-        { id: "later.share", title: "Shared folders", status: "in-progress", note: "Written (2026-12-17): `-share TAG=DIR[,ro]`, a virtio-fs device with a FUSE server in vslop, so stock guest drivers work (Linux `mount -t virtiofs`, Windows virtio-win viofs + WinFsp). Containment: one name at a time relative to vslop's own directory handles, symbolic links and reparse points never followed (SECURITY.md). Tested without a hypervisor only (unit and escape tests, fuzzing); not yet run with a real guest driver." },
-        { id: "later.smp", title: "Multiple vCPUs", status: "done", note: "Windows (owner, 2026-12-15/16): every Ubuntu run and Windows 11 setup used -smp 2 and works; the CPU count inside the guest was not checked yet. Moved up for Windows 11. Works on Linux/KVM (2026-12-15): `-smp N`, Linux brings up 4 CPUs and scales 3.7x on 4 parallel jobs." },
+        { id: "later.share", title: "Shared folders", status: "in-progress", note: "Written (2026-12-17): `-share TAG=DIR[,ro]`, a virtio-fs device with a FUSE server in vslop, so stock guest drivers work (Linux `mount -t virtiofs`, Windows virtio-win viofs + WinFsp). Containment: one name at a time relative to vslop's own directory handles, symbolic links and reparse points never followed (SECURITY.md). Tested without a hypervisor (unit and escape tests, fuzzing), and on Windows + WHP with Linux's own virtiofs driver (test bench, 2026-12-17): read, write, mkdir, rename, truncate, delete, a 64 MB file with matching md5, `cp -r`; links and `..` refused. The Windows guest driver (viofs + WinFsp) has not been tried." },
+        { id: "later.smp", title: "Multiple vCPUs", status: "done", note: "Windows (owner, 2026-12-15/16): every Ubuntu run and Windows 11 setup used -smp 2 and works. Checked inside the guest on 2026-12-17 (test bench): Windows 11 Home had used only one CPU, because WHP's default CPUID topology made each CPU its own package and Home allows one; `src/cpu_topo.h` (shared with KVM) fixes it, Windows now shows 2 processors and 2 cores. A Linux guest under nested KVM boots with 2 CPUs too. Moved up for Windows 11. Works on Linux/KVM (2026-12-15): `-smp N`, Linux brings up 4 CPUs and scales 3.7x on 4 parallel jobs." },
         { id: "later.config", title: "Configuration file", status: "drafted", note: "-config FILE (Stage M)." },
         { id: "later.formats", title: "Disk formats (qcow2, vhdx)", status: "not-started", note: "Raw images and VirtualBox .vdi work today (item 4.vdi); qcow2 and vhdx not started." }
       ],
@@ -533,6 +611,21 @@ window.VSLOP_STATUS = {
 
   /* ---- open issues and known risks ---------------------------------------- */
   issues: [
+    { title: "Windows 11 guest froze after several fast.com runs in a row",
+      status: "open", source: "Owner report; test bench, 2026-12-17",
+      note: "The last run got slower and slower, then nothing worked and vslop had to be killed. Probably fixed: the test bench found a download that stopped for good when the guest's receive window reached 0, because the NAT never probed it again; with the probe added, ten 1 GB downloads in a row run at 1.3-1.9 Gbit/s. Kept open until the owner confirms. If it happens again: `VSLOP_DEBUG=stat,net` (the net trace lists every connection every 5 s)." },
+    { title: "Windows 11 Home used only one of two CPUs",
+      status: "resolved", source: "Test bench, 2026-12-17",
+      note: "WHP's default CPUID topology made each virtual CPU its own package; Windows 11 Home allows one. `src/cpu_topo.h` describes one package with N cores, for WHP and KVM." },
+    { title: "Linux guest deadlocked on a fake PMU",
+      status: "resolved", source: "Test bench, 2026-12-17",
+      note: "Writes to performance-counter MSRs were kept, so Linux thought it had a PMU; with KVM inside the guest an RDPMC #GP in the scheduler deadlocked it. Fixed in `src/cpu_pmu.h`: Linux now reports 'Broken PMU hardware detected, using software events only'. A guest on an older vslop.exe must not run `perf` or turn off the NMI watchdog." },
+    { title: "Linux CI was red from 2026-12-16",
+      status: "resolved", source: "Test bench, 2026-12-17",
+      note: "`tests/test_tpm.c` did not include `guest_mem.h`; fixed in `ac3028d`." },
+    { title: "Two test scripts fail for test reasons, not vslop bugs",
+      status: "open", source: "docs/BENCH_REPORTS.md",
+      note: "`tests/test_usb.sh` (OVMF part) expects a newer OVMF than Ubuntu 22.04's; `tests/test_iso_boot.sh` cannot see the login because Alpine's DRM driver switches the std VGA to a framebuffer." },
     { title: "Linux guests crash while loading kernel modules on the development machine",
       status: "open", source: "QUESTIONS.md 11",
       note: "The development machine is a VirtualBox guest, and KVM inside it corrupts guest memory intermittently while the kernel loads modules. QEMU with KVM crashes there the same way; QEMU in software mode never does. A VirtualBox nested-virtualization fault, not a vslop bug, but it means module-heavy Linux tests run in CI. It is also why nested virtualization is on the roadmap." },

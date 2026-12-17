@@ -150,10 +150,12 @@ Earlier single sessions:
 - Not reported on: commands inside FreeDOS, clean window close, the mouse in
   a guest, mode 13h.
 
-Written but never run on Windows: Linux direct boot (`-kernel`), Linux from
+Run on Windows by the test bench (2026-12-17): Linux direct boot (`-kernel`,
+APIC + 2 CPUs and `-noapic`) to a shell over `-serial tcp:`. Written but never
+run on Windows: Linux from
 an ISO through the built-in BIOS to a shell (GRUB's menu works; the IDE CD
-path after the string I/O fix is untried), `build.bat`, checking the CPU
-count inside an `-smp 2` guest.
+path after the string I/O fix is untried), `build.bat`. (The CPU count
+inside an `-smp 2` guest is checked: Windows 11 sees 2 cores, 2026-12-17.)
 
 Not demonstrated anywhere: hard disk boot, ISO boot, the mouse, mode 13h,
 string I/O on WHP (`io_string()`).

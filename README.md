@@ -28,7 +28,7 @@ developed and tested.
 
 ## Status
 
-Early, but Linux desktops run. What has actually been run, as of 2026-12-16:
+Early, but Windows 11 and Linux desktops run. What has actually been run, as of 2026-12-17:
 
 | Guest                                          | Windows (WHP)      | Linux (KVM) |
 |------------------------------------------------|--------------------|-------------|
@@ -37,15 +37,25 @@ Early, but Linux desktops run. What has actually been run, as of 2026-12-16:
 | Benchmark image (`bench/`)                     | works              | works       |
 | Ubuntu 24.04 desktop live ISO through UEFI (OVMF): SATA, USB mouse and keyboard, network, 2 CPUs | works | works |
 | Linux disk of an existing VirtualBox VM (`.vdi`) | works            | works       |
-| Linux kernel started directly, serial console  | written, never run | works       |
+| VirtualBox VM with snapshots and a linked clone, from its `.vbox` | works | works (generated chains) |
+| Linux kernel started directly, serial console  | works (test bench, 2026-12-17) | works       |
 | Linux from an ISO through the built-in BIOS, IDE disk and CD | written, never run | works, with a caveat below |
-| Windows 11 installer through UEFI with `-tpm`: setup runs and passes its hardware check | works (installation not finished yet) | not tried |
+| Windows 11 through UEFI with `-tpm`: setup passes its hardware check with no bypasses, installs, runs on 2 CPUs | works | not tried |
+| Nested virtualization (`-nested`): KVM inside a Linux guest, vslop's own tests inside it | works (AMD; Intel not tried) | `-nested` on a KVM host never run |
+| Shared folders (`-share`) with Linux's virtiofs driver | works (Windows guest driver not tried) | works, under the KVM inside a vslop guest |
+| Control port, serial over TCP, instance manager (`vslop_mgr.py`) | works | unit and socket tests only |
+| GDB stub | connects, reads registers and memory; breakpoints not tried | simulated machine only |
 
-The Windows results are manual sessions run by the project owner.
-Caveat: on the development machine, itself a VirtualBox guest, Linux guests
+The Windows results are manual sessions run by the project owner and,
+since 2026-12-17, runs by an agent-run test bench: the development VM
+inside vslop starts and drives test guests on the same Windows host
+(`tools/vslop_mgr.py`, the control port; results in
+[docs/BENCH_REPORTS.md](docs/BENCH_REPORTS.md)).
+Caveat: on the development machine as a VirtualBox guest, Linux guests
 that load kernel modules crash intermittently because of VirtualBox's nested
 virtualization (QEMU crashes there the same way), so the full ISO boot is
-verified in CI. Not for malware analysis yet: see Stage S in
+verified in CI. With the same machine running inside vslop (`-nested`, AMD),
+module-loading tests such as `tests/test_net.sh` pass. Not for malware analysis yet: see Stage S in
 [docs/ROADMAP.md](docs/ROADMAP.md), which has the plan.
 
 ## Quick start
@@ -76,7 +86,8 @@ verified in CI. Not for malware analysis yet: see Stage S in
 
 `vslop-manager.exe` is a window for people who would rather not type command
 lines, like VirtualBox's manager. **Not yet run on Windows** (tested under
-Wine only, 2026-12-17).
+Wine only, 2026-12-17; the script-driven `tools/vslop_mgr.py` below is a
+different program and does run there).
 
 1. Put `vslop.exe`, `vslop-manager.exe` and `OVMF.fd` (UEFI firmware, see
    [the guide](docs/guide.html#need)) in one folder and start
@@ -92,8 +103,7 @@ Each VM is a folder in the library (`%USERPROFILE%\vslop VMs` unless
 "Config files" below), its disk, TPM state and `console.log`. **Settings**
 covers memory, CPUs, firmware, disk, CD (Eject), boot order, network, USB,
 TPM, keyboard layout, nested virtualization, the control port (127.0.0.1,
-random token), shared folders (`share = TAG=DIR` lines; they need a vslop
-with `-share`), `VSLOP_DEBUG` traces and extra command-line options.
+random token), shared folders (`share = TAG=DIR` lines), `VSLOP_DEBUG` traces and extra command-line options.
 **Import from VirtualBox...** reads a `.vbox` file and uses its disk where
 it is: never run such a VM in VirtualBox and vslop at the same time. Disks
 with VirtualBox snapshots are refused. The manager refuses to start two VMs
@@ -134,7 +144,8 @@ as it is.
 | Option     | Meaning |
 |------------|---------|
 | `-config FILE` | Options from a config file (below); options after it on the command line win |
-| `-fda`, `-hda`, `-cdrom` | Floppy image, hard disk image (raw, or a VirtualBox `.vdi`), ISO image |
+| `-fda`, `-hda`, `-cdrom` | Floppy image, hard disk image (raw, a VirtualBox `.vdi`, or a VM's `.vbox`), ISO image |
+| `-vbox-snapshot NAME` | With a VirtualBox VM: start from this older snapshot, writes kept in memory (see "VirtualBox disks") |
 | `-boot`    | Boot order, letters `a` floppy, `c` hard disk, `d` CD (default `cda`) |
 | `-m`       | Guest RAM in MB (default 512) |
 | `-kernel`, `-initrd`, `-append` | Start a Linux kernel directly; see below |
@@ -142,12 +153,13 @@ as it is.
 | `-ahci`, `-ide` | Controller for the hard disk and CD: AHCI (SATA; default with `-bios`) or IDE (default otherwise) |
 | `-net user` | Intel 82574L network card with built-in NAT: the guest gets 10.0.2.15 by DHCP, reaches the internet through the host and the host itself at 10.0.2.2; no admin rights needed. Default `-net none` |
 | `-net user,nohost` | The same, but the guest cannot reach this host: 10.0.2.2 and the host's own addresses (its LAN address too) are refused; DNS (10.0.2.3), the LAN and the internet still work. For guests that must not reach control ports or `vslop_mgr.py` |
+| `-kbd us\|fi` | The guest's keyboard layout, for text typed into it (Ctrl+Shift+V, the control port's `keys`): US (default) or Finnish/Swedish |
 | `-usb`     | USB 3 controller with a tablet and keyboard: once the guest has a USB driver, the pointer follows the host's without capture |
 | `-tpm FILE` | TPM 2.0 (for UEFI firmware and the OS; Windows 11 needs one). Its permanent state (keys, NV memory) is kept in FILE, created if missing. Only in builds made with libtpms (see "Licences of linked libraries") |
 | `-share TAG=DIR[,ro]` | Shared folder: host folder DIR appears in the guest under the name TAG (virtio-fs; see "Shared folders" below). `,ro` makes it read-only. Up to 8 |
 | `-smp`     | Number of virtual CPUs (needs the APIC; default 1) |
 | `-noapic`  | No local or I/O APIC, no ACPI tables: the 8259 PIC only |
-| `-nested`  | Experimental, untested: nested virtualization. The guest gets VT-x or AMD-V and can run its own hypervisor (KVM in a Linux guest). Windows: Intel on Windows 10+, AMD on Windows 11 / Server 2022+; needs the APIC. Linux: the host's `kvm_intel`/`kvm_amd` must have `nested=1`. Without it the guest sees no VT-x/AMD-V. `tools/nested_check.sh` checks from inside the guest |
+| `-nested`  | Nested virtualization, works on Windows with an AMD processor and a Linux guest (2026-12-17; Intel and KVM hosts not tried). The guest gets VT-x or AMD-V and can run its own hypervisor (KVM in a Linux guest). Windows: Intel on Windows 10+, AMD on Windows 11 / Server 2022+; needs the APIC. Linux: the host's `kvm_intel`/`kvm_amd` must have `nested=1`. Without it the guest sees no VT-x/AMD-V. `tools/nested_check.sh` checks from inside the guest |
 | `-control [ADDR:]PORT[,token=SECRET]` | Control port: another program types, clicks, takes screenshots, pauses the machine and reads registers and memory over TCP (see "Remote control" below). Off by default |
 | `-serial tcp:[ADDR:]PORT` | COM1 on a TCP port (one client) instead of the console: a Linux serial console, or Windows' kernel debugger over serial |
 | `-create`  | Make a blank disk image and exit |
@@ -242,7 +254,16 @@ image that has it, down to the base image, and writes only to the newest:
 
 Only VDI images: a VM whose disk is a `.vmdk` or `.vhd` is refused. Tested
 against images and `.vbox` files written to VirtualBox's format by
-`tests/test_vdi_chain.py`, not yet against ones VirtualBox itself made.
+`tests/test_vdi_chain.py`, and on Windows with a real VirtualBox VM (Ubuntu
+22.04, three snapshots and a linked clone, disks in VirtualBox's global
+registry; 2026-12-17).
+
+A copy of a `.vdi` keeps the original's UUID. If VirtualBox has that UUID
+registered with snapshots or clones on top, vslop sees an image with
+children and opens the copy read-only (writes in memory). Give the copy a
+UUID of its own first and it runs writable and independent:
+
+    VBoxManage internalcommands sethduuid copy.vdi
 
 `tests/test_linux_boot.sh` does this end to end: it downloads Alpine Linux's
 kernel, builds a BusyBox initrd with `tests/make_initrd.py`, and boots it to a
@@ -290,7 +311,10 @@ inside DIR show as empty files that cannot be opened. With `,ro` nothing can
 be changed. Names must be valid UTF-8; on a Windows host the guest also
 cannot use names Windows forbids (`:`, `CON`, trailing dots...). Status: the
 device and its FUSE server are tested without a hypervisor (see SECURITY.md,
-"Shared folders"); **not yet run with a real guest driver**.
+"Shared folders"), and on Windows with Linux's own virtiofs driver in an
+Ubuntu 22.04 guest (2026-12-17: read, write, mkdir, rename, truncate,
+delete, a 64 MB file with matching md5, `cp -r`; links and `..` refused).
+**The Windows guest driver (viofs + WinFsp) has not been tried.**
 
 ### Remote control
 
@@ -318,7 +342,10 @@ address reaches the host's 127.0.0.1. Commands (`help` lists them): `screen`
 memory), `stat`, `debug FLAGS` (switch `VSLOP_DEBUG` traces on and off while
 running), `gdb` (see below), `quit`. Replies are `OK ...`, `ERR ...`, or `DATA n` followed by n
 bytes, so `nc` works too. Pass `env` instead of the token to read it from
-`$VSLOP_TOKEN`.
+`$VSLOP_TOKEN`. Used on Windows (2026-12-17) against Windows 11 and Ubuntu
+guests from another vslop guest: `keys` (also with `-kbd fi`), `key`,
+`mouse`, `screen` (framebuffer and text mode), `stat`, `regs`, `pause`
+(no exits while paused), `resume`, `debug`, `poweroff` and `gdb`.
 
 > [!WARNING]
 > The control port gives **full control of the guest**: anything a person at
@@ -338,7 +365,8 @@ client the newest 64 KB of output are kept for the next one. For Windows'
 kernel debugger over serial (`bcdedit /debug on`, `bcdedit /dbgsettings
 serial debugport:1 baudrate:115200` in the guest), connect WinDbg through a
 TCP-to-named-pipe bridge; for a Linux guest, `console=ttyS0` and `nc
-127.0.0.1 5556`.
+127.0.0.1 5556`. Used on Windows for hours as an Ubuntu guest's login shell
+(serial-getty on ttyS0, 2026-12-17).
 
 ### Running test instances from a guest (vslop_mgr.py)
 
@@ -348,7 +376,9 @@ VM runs in one long-lived ("stable") vslop, and from inside it an agent
 uploads new vslop builds, starts test guests with them (Windows 11, Ubuntu),
 drives them through their control ports and stops them, without ever
 restarting the stable instance. Python 3.8 or later, standard library only.
-**Not yet run on Windows** (tested on Linux, see `tests/test_mgr.sh`).
+Runs on Windows (2026-12-17, in daily use: upload, deploy, start, stop,
+list, log, files, with `-share`, `-nested` and `-kbd`); also tested on
+Linux (`tests/test_mgr.sh`).
 
 On the host (PowerShell; folders are examples):
 
@@ -448,8 +478,11 @@ Notes:
 - For the Windows kernel, WinDbg over `-serial tcp:` (above) understands
   Windows and its symbols far better; the stub is for firmware, boot loaders,
   Linux and anything without a debugger of its own.
-- Never run on KVM or WHP yet (see AGENTS.md): only against a simulated
-  machine, with stock gdb.
+- On WHP (2026-12-17): connects through the control port, reads registers
+  and memory, lists both CPUs as threads, disassembles; a killed session
+  leaves the guest running. Breakpoints, single-step and watchpoints have
+  been tested only against a simulated machine with stock gdb, not yet on
+  WHP or KVM.
 
 ## How it performs
 

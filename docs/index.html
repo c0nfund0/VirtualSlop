@@ -39,8 +39,9 @@
         owner's machine.</p>
 
       <div class="truth" id="status-headline" data-needs-status>
-        <noscript>Project status is rendered from <a href="status.js">status.js</a>. In short: vslop boots its
-        test image and FreeDOS on Windows and on Linux/KVM; little else has been demonstrated yet.</noscript>
+        <noscript>Project status is rendered from <a href="status.js">status.js</a>. In short (2026-12-17): on Windows,
+        vslop installs and runs Windows 11 with its own TPM 2.0, runs Ubuntu and VirtualBox VMs with their
+        snapshots, and runs KVM inside a Linux guest (AMD); not yet Secure Boot or SMBIOS.</noscript>
       </div>
     </section>
 
@@ -191,8 +192,8 @@
             <figcaption><b>Not a screenshot of vslop on Windows.</b> This is the test boot sector
               (<code>bootdemo.img</code>) executed by <code>vslop_emu.py</code>, a pure-software Python interpreter
               used for off-target testing, and rendered to an image with <code>--png</code>. "ABC" is scripted
-              keyboard input being echoed. It shows what the Stage 0 acceptance test is expected to look like,
-              not that it has passed.</figcaption>
+              keyboard input being echoed. It shows what the Stage 0 acceptance test looks like; the test
+              has since passed on Windows (2026-12-15).</figcaption>
           </figure>
         </div>
       </div>

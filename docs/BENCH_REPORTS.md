@@ -32,6 +32,15 @@ This repository is the only channel between the two agents.
 ## Done
 (none)
 
+## 2026-12-17 10:05 - b63f422 (vslop.exe ff865a52) - PASS
+Linux direct kernel boot on WHP, first run on Windows: Alpine 6.6.134-virt
+(`build/test-vmlinuz`, `build/test-initrd.gz` from tests/test_linux_boot.sh)
+through the instance manager, `-kernel vmlinuz -initrd initrd.gz -smp 2 -m 512
+-serial tcp:auto`: shell in 0.4 s, ACPI + I/O APIC, "Brought up 1 node, 2
+CPUs", timer and ttyS0 interrupts through the IO-APIC, typed commands
+answered over the serial TCP port, no PMU. Again with `-noapic`: PIC (8259)
+only, 1 CPU, shell answers, `poweroff -f` halts. Stage L marked done.
+
 ## 2026-12-17 09:00 - 4fb29e3, ac3028d - PARTIAL
 Ubuntu 22.04 guest on WHP with -nested (KVM inside vslop): make test bootdemo PASS; test_linux_boot PASS (APIC+2 CPUs and PIC only; hung before the PMU fix in cpu_pmu.h); test_ahci PASS; test_net PASS; test_virtiofs_linux PASS (first run with Linux's real virtiofs driver).
 - test_usb (OVMF part) FAIL: Ubuntu 22.04's OVMF (edk2 2022.02) goes to the EFI shell and never prints "Press any key"; the test assumes a newer OVMF. Test issue, OPEN.
