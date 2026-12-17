@@ -42,6 +42,19 @@ This repository is the only channel between the two agents.
   four ranges now use their own table in int09() (src/vslop_core.h),
   checked against Ralf Brown's Interrupt List scan-code table.
 
+## 2026-12-17 17:40 - 2743236 - PASS
+Alt+digit and Shift/Ctrl/Alt+F-key words, FreeDOS 1.4 from dos.img on WHP
+(`-hda dos.img -boot c -control auto`, vslop.exe built here from 2743236;
+`make test` here passes, KVM tests skip). Each key pressed with the
+control port, then the word just stored read from the BIOS buffer in guest
+memory (the slot before the 041Ch tail; DOS reading it does not erase it):
+- Alt+1 7800, Alt+- 8200, Alt+= 8300, Alt+F1 6800, Alt+F10 7100,
+  Ctrl+F1 5E00, Ctrl+F10 6700, Shift+F1 5400, Shift+F10 5D00: all as the
+  table.
+- Unchanged: 1 0231, F1 3B00, F10 4400, Alt+F 2100, Ctrl+A 1E01; typing
+  `echo Typing 1234567890-= OK` at the prompt echoes correctly.
+- No Norton-Commander-style program on the bench disk; not tried in one.
+
 ## 2026-12-17 13:09 - 752b0e8 - PASS
 Re-test of the Alt/Ctrl fix (kbd_track_shift()), and the rest of Stage 1.
 vslop.exe built here from 752b0e8 (MinGW), started by the instance manager
