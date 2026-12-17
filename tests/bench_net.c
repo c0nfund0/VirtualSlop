@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * bench_net.c - throughput benchmark for `-net user` with no hypervisor:
- * the e1000e card (src/dev_e1000e.h) and the NAT behind it (src/net_user.h)
- * driven the way a guest driver drives them, against real loopback sockets.
+ * the e1000e card (src/dev_e1000e.h), or with -virtio virtio-net
+ * (src/dev_virtio_net.h), and the NAT behind it (src/net_user.h) driven
+ * the way a guest driver drives them, against real loopback sockets.
  *
  * Includes src/vslop_core.h with a stub platform layer (as the fuzz harness
  * does), real non-blocking POSIX sockets, a real device lock and the NAT's
@@ -23,7 +24,10 @@
  * The exit and interrupt counts matter most on WHP, where each costs
  * microseconds that this machine does not see.
  *
- *   build/bench_net [-mb N] [-notso] [-seg BYTES] [-perpkt] [-up|-down] [-wnd BYTES] [-rate MB/s]
+ *   build/bench_net [-virtio] [-mb N] [-notso] [-seg BYTES] [-perpkt] [-up|-down] [-wnd BYTES] [-rate MB/s]
+ *     -virtio virtio-net instead of the e1000e, driven as Linux's virtio_net
+ *             drives it: EVENT_IDX, mergeable 4 KB receive buffers, GSO both
+ *             ways; a kick only when the device asks for one
  *     -notso  the guest sends 1460-byte frames instead of 64000-byte TSO packets
  *     -seg    the largest TSO packet (default 64000; Windows 11 sends about 16384)
  *     -perpkt upload: write TDT after every packet (and take interrupts), as
@@ -275,6 +279,7 @@ static uint64_t bn_vmm_ns;
 static int g_tso = 1;
 static uint32_t g_seg = 64000;   /* -seg: largest TSO packet the guest makes */
 static int g_perpkt;              /* -perpkt: a TDT write after each packet */
+static int g_virtio;              /* -virtio: virtio-net instead of the e1000e */
 
 static uint32_t rd(uint32_t off)
 {
@@ -285,14 +290,15 @@ static uint32_t rd(uint32_t off)
     bn_vmm_ns += host_ns() - t; bn_exits++;
     return v;
 }
-static void wr(uint32_t off, uint32_t v)
+static void wrs(uint32_t off, int sz, uint64_t v)
 {
     uint64_t t = host_ns();
     LOCK();
-    mmio_write(bar0 + off, 4, v);
+    mmio_write(bar0 + off, sz, v);
     UNLOCK();
     bn_vmm_ns += host_ns() - t; bn_exits++;
 }
+static void wr(uint32_t off, uint32_t v) { wrs(off, 4, v); }
 /* Nothing to do: as a guest would halt (and its vCPU wait without the
  * device lock), let the other threads run before polling again. */
 static void poll_vmm(void);
@@ -376,8 +382,11 @@ static void put_ctx(uint32_t paylen, uint8_t tucmd, uint8_t hdrlen, uint16_t mss
     memcpy(d + 8, &lo, 4); memcpy(d + 12, &hi, 4);
 }
 /* A small frame (handshake, ACK): legacy descriptor, checksum done here. */
+static void v_send_ctl(uint8_t flags);
+static uint32_t v_send_data(uint32_t len);
 static void send_ctl(uint8_t flags)
 {
+    if (g_virtio) { v_send_ctl(flags); return; }
     uint32_t slot = tx_tail % NDESC;
     uint8_t *h = gpa_ptr(HDRBUF + (uint64_t)slot * 128, 128);
     uint32_t n = mk_hdr(h, flags, g_snd_nxt, 0, 0);
@@ -393,6 +402,7 @@ static uint8_t g_pattern[65536];
 /* Queue up to `len` bytes of data as one TSO packet (or MSS frames without TSO). */
 static uint32_t send_data(uint32_t len)
 {
+    if (g_virtio) return v_send_data(len);
     if (!g_tso) {
         if (len > 1460) len = 1460;
         if (tx_free() < 3) return 0;
@@ -422,6 +432,166 @@ static uint32_t send_data(uint32_t len)
     }
     g_snd_nxt += len;
     return len;
+}
+
+
+/* ---- the virtio-net driver (-virtio), as Linux's virtio_net drives it */
+#define VQ_RX_DESC  0x100000u
+#define VQ_RX_AVAIL 0x101000u
+#define VQ_RX_USED  0x102000u
+#define VQ_TX_DESC  0x104000u
+#define VQ_TX_AVAIL 0x105000u
+#define VQ_TX_USED  0x106000u
+#define VRXBUF      0x200000u     /* 4 KB each, mergeable */
+#define VTXBUF      0x1000000u    /* per transmit slot: header and packet */
+#define VTXSLOT     0x11000u
+static uint16_t v_tx_avail, v_tx_used_seen, v_rx_avail, v_rx_used_seen;
+static uint16_t *vq16(uint64_t a) { return (uint16_t *)gpa_ptr(a, 2); }
+static uint16_t v_tx_free(void) { return (uint16_t)(NDESC - (uint16_t)(v_tx_avail - v_tx_used_seen)); }
+static void v_desc(uint64_t table, uint16_t i, uint64_t addr, uint32_t len, uint16_t flags)
+{
+    uint8_t *d = gpa_ptr(table + 16ull * i, 16);
+    memcpy(d, &addr, 8); memcpy(d + 8, &len, 4); memcpy(d + 12, &flags, 2); memset(d + 14, 0, 2);
+}
+static void v_avail_add(uint64_t avail, uint16_t *idx, uint16_t id)
+{
+    *vq16(avail + 4 + 2ull * (*idx % NDESC)) = id;
+    (*idx)++;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    *vq16(avail + 2) = *idx;
+}
+/* Kick queue q if the device asked for it (vring_need_event on avail_event). */
+static void v_kick(int q, uint16_t old, uint16_t now)
+{
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    uint16_t ev = *vq16((q ? VQ_TX_USED : VQ_RX_USED) + 4 + 8ull * NDESC);
+    if ((uint16_t)(now - ev - 1) < (uint16_t)(now - old)) wrs(0x1800 + 4u * (uint32_t)q, 2, (uint64_t)q);
+}
+/* Header + frame from the slot of the next transmit descriptor. */
+static void v_tx_post(uint32_t len)
+{
+    uint16_t id = v_tx_avail % NDESC;
+    v_desc(VQ_TX_DESC, id, VTXBUF + (uint64_t)id * VTXSLOT, 12 + len, 0);
+    v_avail_add(VQ_TX_AVAIL, &v_tx_avail, id);
+}
+static uint8_t *v_tx_slot(void) { return gpa_ptr(VTXBUF + (uint64_t)(v_tx_avail % NDESC) * VTXSLOT, VTXSLOT); }
+static void v_tx_reap(void) { v_tx_used_seen = *vq16(VQ_TX_USED + 2); }
+static void v_send_ctl(uint8_t flags)
+{
+    uint8_t *b = v_tx_slot();
+    memset(b, 0, 12);
+    uint8_t *h = b + 12;
+    uint32_t n = mk_hdr(h, flags, g_snd_nxt, 0, 0);
+    uint8_t *ip = h + 14;
+    put16(ip + 10, (uint16_t)~ck(0, ip, 20));
+    uint32_t tl = n - 34;
+    b[0] = 1; b[6] = 34; b[8] = 16;   /* NEEDS_CSUM at 34 + 16: the pseudo-header sum is in place */
+    (void)tl;
+    v_tx_post(n);
+    if (flags & 0x03) g_snd_nxt++;
+}
+static uint32_t v_send_data(uint32_t len)
+{
+    if (!g_tso && len > 1460) len = 1460;
+    if (v_tx_free() < 1) return 0;
+    uint8_t *b = v_tx_slot(), *h = b + 12;
+    memset(b, 0, 12);
+    uint32_t hl = mk_hdr(h, 0x18, g_snd_nxt, len, 0);
+    put16(h + 14 + 10, (uint16_t)~ck(0, h + 14, 20));
+    memcpy(h + hl, g_pattern + (g_snd_nxt & 0x7FFF), len);
+    b[0] = 1; b[6] = 34; b[8] = 16;
+    if (g_tso && len > 1460) { b[1] = 1; b[2] = (uint8_t)hl; b[4] = 1460 & 0xFF; b[5] = 1460 >> 8; }
+    v_tx_post(hl + len);
+    g_snd_nxt += len;
+    return len;
+}
+static void v_rx_post(uint16_t id)
+{
+    v_desc(VQ_RX_DESC, id, VRXBUF + 4096ull * id, 4096, 2 /* WRITE */);
+    v_avail_add(VQ_RX_AVAIL, &v_rx_avail, id);
+}
+/* Received frames: mergeable buffers, num_buffers in the first one's header. */
+static int v_rx_process(int *got_data)
+{
+    int n = 0;
+    *got_data = 0;
+    uint16_t old = v_rx_avail;
+    for (;;) {
+        uint16_t uidx = *vq16(VQ_RX_USED + 2);
+        if (uidx == v_rx_used_seen) break;
+        uint8_t *e = gpa_ptr(VQ_RX_USED + 4 + 8ull * (v_rx_used_seen % NDESC), 8);
+        uint32_t id, len; memcpy(&id, e, 4); memcpy(&len, e + 4, 4);
+        uint8_t *b = gpa_ptr(VRXBUF + 4096ull * id, 4096);
+        uint16_t nb = (uint16_t)(b[10] | b[11] << 8);
+        if (!nb || (uint16_t)(uidx - v_rx_used_seen) < nb) break;   /* not all there yet (cannot happen) */
+        for (uint16_t k = 0; k < nb; k++) {
+            uint8_t *ek = gpa_ptr(VQ_RX_USED + 4 + 8ull * ((uint16_t)(v_rx_used_seen + k) % NDESC), 8);
+            uint32_t idk; memcpy(&idk, ek, 4);
+            v_rx_post((uint16_t)idk);
+        }
+        v_rx_used_seen = (uint16_t)(v_rx_used_seen + nb);
+        n++;
+        uint8_t *f = b + 12;
+        if (len < 12 + 54 || get16(f + 12) != 0x0800 || f[23] != 6) continue;
+        uint8_t *ip = f + 14, *t = ip + (ip[0] & 15) * 4;
+        uint32_t tl = get16(ip + 2), thl = (uint32_t)(t[12] >> 4) * 4;
+        uint32_t plen = tl - (uint32_t)(t - ip) - thl;
+        if (get16(t + 2) != g_sport) continue;
+        uint8_t fl = t[13];
+        uint32_t seq = get32(t + 4), ack = get32(t + 8);
+        if ((fl & 0x12) == 0x12 && !g_established) {
+            g_rcv_nxt = seq + 1; g_snd_una = ack; g_wscale_peer = 0;
+            for (uint32_t i = 20; i + 1 < thl; ) {
+                if (t[i] == 0) break;
+                if (t[i] == 1) { i++; continue; }
+                if (t[i] == 3 && t[i + 1] == 3) { g_wscale_peer = t[i + 2]; g_ws_ok = 1; }
+                if (t[i + 1] < 2) break;
+                i += t[i + 1];
+            }
+            g_wnd = get16(t + 14);
+            g_established = 1;
+            continue;
+        }
+        if (fl & 0x04) die("guest: connection reset");
+        if (fl & 0x10) {
+            if ((int32_t)(ack - g_snd_una) > 0) g_snd_una = ack;
+            g_wnd = (uint32_t)get16(t + 14) << g_wscale_peer;
+        }
+        if (plen && seq == g_rcv_nxt) { g_rcv_nxt += plen; g_rcvd += plen; *got_data = 1; }
+        else if (plen) *got_data = 1;
+    }
+    /* interrupts again from the next used buffer on (used_event) */
+    *vq16(VQ_RX_AVAIL + 4 + 2ull * NDESC) = v_rx_used_seen;
+    if (v_rx_avail != old) v_kick(0, old, v_rx_avail);
+    return n;
+}
+static void v_setup(void)
+{
+    PciFn *f = vn.v.pci;
+    f->cfg[0x04] |= 7;
+    bar0 = pci_bar_addr(f, 0);
+    for (int vec = 0; vec < 3; vec++) {   /* MSI-X table: vectors 0 (receive), 1 (transmit), 2 (configuration) */
+        wr(0x2000 + 16u * (uint32_t)vec, 0xFEE00000u); wr(0x2004 + 16u * (uint32_t)vec, 0);
+        wr(0x2008 + 16u * (uint32_t)vec, 0x41u + (uint32_t)vec); wr(0x200C + 16u * (uint32_t)vec, 0);
+    }
+    f->cfg[f->msix_cap + 3] |= 0x80;   /* MSI-X on */
+    f->cfg_written(f);
+    wrs(0x14, 1, 1); wrs(0x14, 1, 3);
+    uint64_t feat = VNET_F_CSUM | VNET_F_GUEST_CSUM | VNET_F_MAC | VNET_F_GUEST_TSO4 | VNET_F_HOST_TSO4 |
+                    VNET_F_MRG_RXBUF | VNET_F_STATUS | VIRTIO_F_RING_EVENT_IDX | VIRTIO_F_VERSION_1;
+    wr(0x08, 0); wr(0x0C, (uint32_t)feat); wr(0x08, 1); wr(0x0C, (uint32_t)(feat >> 32));
+    wrs(0x14, 1, 0x0B);
+    const uint32_t d[2] = { VQ_RX_DESC, VQ_TX_DESC }, a[2] = { VQ_RX_AVAIL, VQ_TX_AVAIL }, u[2] = { VQ_RX_USED, VQ_TX_USED };
+    for (int q = 0; q < 2; q++) {
+        wrs(0x16, 2, (uint64_t)q); wrs(0x18, 2, NDESC); wrs(0x1A, 2, (uint64_t)q);
+        wr(0x20, d[q]); wr(0x24, 0); wr(0x28, a[q]); wr(0x2C, 0); wr(0x30, u[q]); wr(0x34, 0);
+        wrs(0x1C, 2, 1);
+    }
+    wrs(0x14, 1, 0x0F);
+    for (uint16_t i = 0; i < NDESC; i++) v_rx_post(i);
+    v_kick(0, 0, v_rx_avail);
+    *vq16(VQ_RX_AVAIL + 4 + 2ull * NDESC) = 0;   /* used_event: interrupt from the first one */
+    *vq16(VQ_TX_AVAIL + 4 + 2ull * NDESC) = 0;
 }
 
 /* Interrupt handler: ICR, then the receive ring. Returns frames seen. */
@@ -481,6 +651,7 @@ static void setup(void)
     ram_size = RAM; ram_high = 0;
     ram = calloc(1, RAM);
     g_net = 1;
+    g_net_virtio = g_virtio;
     pthread_mutexattr_t ma;
     pthread_mutexattr_init(&ma);
     pthread_mutexattr_settype(&ma, PTHREAD_MUTEX_RECURSIVE);
@@ -489,6 +660,12 @@ static void setup(void)
     legacy_devices_register();
     machine_reset();
     UNLOCK();
+    if (g_virtio) {
+        v_setup();
+        for (size_t i = 0; i < sizeof g_pattern; i++) g_pattern[i] = (uint8_t)(i * 13 + (i >> 8));
+        bn_exits = 0; bn_vmm_ns = 0;
+        return;
+    }
     PciFn *f = e1k.fn;
     f->cfg[0x04] |= 7;
     uint8_t *m = f->cfg + f->msi_cap;
@@ -509,7 +686,12 @@ static void setup(void)
     bn_exits = 0; bn_vmm_ns = 0;
 }
 
-static void kick_tx(void) { wr(E1K_TDT, tx_tail % NDESC); }
+static uint16_t v_tx_last_kick;
+static void kick_tx(void)
+{
+    if (g_virtio) { v_kick(1, v_tx_last_kick, v_tx_avail); v_tx_last_kick = v_tx_avail; return; }
+    wr(E1K_TDT, tx_tail % NDESC);
+}
 
 /* The guest's interrupt service: ICR, transmit completions, received frames. */
 static unsigned long seen_msis;
@@ -518,6 +700,12 @@ static int service(int *got_data)
     *got_data = 0;
     if (bn_msis == seen_msis) return 0;
     seen_msis = bn_msis;
+    if (g_virtio) {
+        v_tx_reap();
+        *vq16(VQ_TX_AVAIL + 4 + 2ull * NDESC) = v_tx_used_seen;
+        v_rx_process(got_data);
+        return 1;
+    }
     (void)rd(E1K_ICR);
     int n = rx_process(got_data);
     if (n) rx_return();
@@ -546,7 +734,7 @@ static void report(const char *what, uint64_t bytes, uint64_t ns)
     double mb = (double)bytes / 1048576.0;
     printf("%-26s %8.1f MB/s  vmm %6.0f us/MB (host send on the vCPU %5.0f, lock wait %5.0f)  per MB: exits %6.1f  irqs %6.1f  frames in %6.1f  out %6.1f  send() %6.1f  recv() %6.1f\n",
            what, mb / ((double)ns / 1e9), (double)bn_vmm_ns / 1e3 / mb, (double)bn_vcpu_send_ns / 1e3 / mb, (double)bn_lock_wait_ns / 1e3 / mb, bn_exits / mb, bn_msis / mb,
-           e1k.rx_frames / mb, e1k.tx_frames / mb, bn_sends / mb, bn_recvs / mb);
+           (g_virtio ? vn.rx_frames : e1k.rx_frames) / mb, (g_virtio ? vn.tx_frames : e1k.tx_frames) / mb, bn_sends / mb, bn_recvs / mb);
 }
 static void counters_zero(void)
 {
@@ -554,6 +742,7 @@ static void counters_zero(void)
     service(&gd);   /* nothing left pending from the handshake */
     bn_exits = 0; bn_vmm_ns = 0; bn_vcpu_send_ns = 0; bn_lock_wait_ns = 0; bn_msis = seen_msis = 0; bn_sends = bn_recvs = 0;
     e1k.rx_frames = e1k.tx_frames = 0;
+    vn.rx_frames = vn.tx_frames = 0;
 }
 
 static void run_upload(void)
@@ -587,7 +776,7 @@ static void run_upload(void)
                 fprintf(stderr, "nat: rx.n %u cap %u, busy %d full %d queued %d err %d, told %u, window now %u, rcv_nxt %u, guest_fin %d\n",
                         c->rx.n, c->rx.cap, c->sbusy, c->sblocked, c->sq.on, c->serr, c->wnd_told, nu_wnd(c), c->rcv_nxt, c->guest_fin);
             fprintf(stderr, "sender idle %d, queue %p; guest snd_una %u snd_nxt %u wnd %u, tx free %u\n",
-                    nu.sidle, (void *)nu.sq.head, g_snd_una, g_snd_nxt, g_wnd, tx_free());
+                    nu.sidle, (void *)nu.sq.head, g_snd_una, g_snd_nxt, g_wnd, g_virtio ? v_tx_free() : tx_free());
             UNLOCK();
 #endif
             die("upload stalled: %llu of %llu bytes", (unsigned long long)bn_sunk, (unsigned long long)bn_total);
@@ -632,8 +821,9 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-wnd") && i + 1 < argc) g_my_wnd = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "-rate") && i + 1 < argc) bn_rate = strtod(argv[++i], NULL);
         else if (!strcmp(argv[i], "-perpkt")) g_perpkt = 1;
+        else if (!strcmp(argv[i], "-virtio")) g_virtio = 1;
         else if (!strcmp(argv[i], "-seg") && i + 1 < argc) { g_seg = (uint32_t)strtoul(argv[++i], NULL, 10); if (g_seg < 1460 || g_seg > 64000) g_seg = 64000; }
-        else { fprintf(stderr, "usage: %s [-mb N] [-notso] [-seg BYTES] [-perpkt] [-up|-down] [-wnd BYTES] [-rate MB/s]\n", argv[0]); return 2; }
+        else { fprintf(stderr, "usage: %s [-virtio] [-mb N] [-notso] [-seg BYTES] [-perpkt] [-up|-down] [-wnd BYTES] [-rate MB/s]\n", argv[0]); return 2; }
     }
     bn_total = mb << 20;
     bn_lfd = socket(AF_INET, SOCK_STREAM, 0);

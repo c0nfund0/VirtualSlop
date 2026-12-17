@@ -97,6 +97,11 @@ static struct {
 } e1k;
 static uint8_t e1k_mac[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
 static int g_net;   /* -net user: the card and its backend are in the machine */
+#ifndef VNET_DEFAULT
+#define VNET_DEFAULT 0     /* 1: -net user means virtio-net (test builds for the bench) */
+#endif
+static int g_net_virtio = VNET_DEFAULT;   /* -net user,model=virtio: dev_virtio_net.h instead of this card */
+static uint16_t vnet_rx_gso;   /* the NAT's MSS for the frame it delivers now (0 = none; dev_virtio_net.h) */
 
 static void net_backend_tx(const uint8_t *frame, uint32_t len);   /* net_user.h */
 static void net_backend_flush(void);                               /* end of a batch of net_backend_tx() */
@@ -621,7 +626,7 @@ static void e1k_pci_add(void)
 
 static void e1k_register(void)
 {
-    if (!g_net) return;
+    if (!g_net || g_net_virtio) return;
     e1k.mmio_h = bus_add_mmio(1, 0, e1k_mmio_rd, e1k_mmio_wr, NULL);
     e1k.io_h = bus_add_port(1, 0, e1k_io_in, e1k_io_out, NULL);
     pci_add_device(e1k_pci_add);

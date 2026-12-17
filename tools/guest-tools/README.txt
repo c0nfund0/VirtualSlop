@@ -10,7 +10,8 @@ folder, Run as administrator. It installs, after checking each signature:
   - viofs: the shared-folder driver, plus WinFsp and the VirtioFsSvc
     service, so -share folders appear as drive letters
   - viogpudo: the virtio-gpu display driver
-Options (install.ps1): -NoFs, -NoGpu. Running it again updates in place.
+  - NetKVM: the virtio-net network driver (vslop -net user,model=virtio)
+Options (install.ps1): -NoFs, -NoGpu, -NoNet. Running it again updates in place.
 windows\serial-console.ps1 (optional) turns on Windows' serial console for
 -serial tcp: (test automation).
 

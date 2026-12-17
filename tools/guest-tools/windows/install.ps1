@@ -7,7 +7,7 @@
 # Nothing is installed unless its signature checks out first: driver
 # catalogs must carry a valid signature from Microsoft's hardware signing
 # (WHQL or attestation), the WinFsp installer one from its publisher.
-param([switch]$NoFs, [switch]$NoGpu)
+param([switch]$NoFs, [switch]$NoGpu, [switch]$NoNet)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 
@@ -89,6 +89,11 @@ if (-not $NoFs) {
 if (-not $NoGpu) {
     # virtio-gpu display (vslop's virtio-gpu device; harmless without it)
     Install-Driver 'viogpudo'
+}
+
+if (-not $NoNet) {
+    # virtio-net network card (vslop -net user,model=virtio; harmless without it)
+    Install-Driver 'NetKVM'
 }
 
 if ($failed) { Say "finished with $failed problem(s); see above"; exit 1 }

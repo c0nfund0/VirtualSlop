@@ -3,7 +3,10 @@
 # Network card (e1000e) and user-mode NAT (-net user): boots Alpine's kernel
 # with the e1000e driver module, gets an address by DHCP, pings the gateway,
 # resolves a name through 10.0.2.3, and downloads a 16 MB file from an HTTP
-# server on this host (reached as 10.0.2.2) and checks its MD5.
+# server on this host (reached as 10.0.2.2) and checks its MD5; then
+# uploads 16 MB to it (HTTP POST) and checks the MD5 the host saw.
+# NET_MODEL=virtio runs the same with virtio-net (-net user,model=virtio,
+# Linux's virtio_net: checksum offload, TSO both ways, mergeable buffers).
 #
 # Needs /dev/kvm, a static busybox, bsdtar and unsquashfs, python3, and
 # Alpine's ISO (build/test-alpine.iso, as tests/test_iso_boot.sh downloads
@@ -24,26 +27,45 @@ W=build/nettest
 rm -rf $W; mkdir -p $W/iso $W/www
 bsdtar -xf $ISO -C $W/iso boot/vmlinuz-virt boot/modloop-virt
 unsquashfs -q -d $W/mods $W/iso/boot/modloop-virt >/dev/null
-KO=$(find $W/mods -name e1000e.ko | head -1); AP=$(find $W/mods -name af_packet.ko | head -1)
-python3 tests/make_net_initrd.py $W/initrd.gz "$BB" "$AP" "$KO" >/dev/null
+AP=$(find $W/mods -name af_packet.ko | head -1)
+MODEL=${NET_MODEL:-e1000e}
+if [ "$MODEL" = virtio ]; then
+    KO="$(find $W/mods -name failover.ko | head -1) $(find $W/mods -name net_failover.ko | head -1) $(find $W/mods -name virtio_net.ko | head -1)"
+else
+    KO=$(find $W/mods -name e1000e.ko | head -1)
+fi
+python3 tests/make_net_initrd.py $W/initrd.gz "$BB" "$AP" $KO >/dev/null
 head -c 16000000 /dev/urandom > $W/www/big
 SUM=$(md5sum < $W/www/big | cut -d' ' -f1)
 PORT=18080
 python3 -m http.server $PORT --bind 127.0.0.1 --directory $W/www >/dev/null 2>&1 &
 HTTP=$!
-trap 'kill $HTTP 2>/dev/null' EXIT
+# the upload's sink: MD5 of what one connection on PORT+1 sent, into $W/up
+python3 -I -c '
+import hashlib, socket, sys
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen(1); s.settimeout(120)
+c, _ = s.accept(); h = hashlib.md5()
+while True:
+    b = c.recv(1 << 16)
+    if not b: break
+    h.update(b)
+open(sys.argv[2], "w").write("up-md5 %s\n" % h.hexdigest())
+' $((PORT + 1)) $W/up &
+SINK=$!
+trap 'kill $HTTP $SINK 2>/dev/null' EXIT
 sleep 1
 LOG=build/test-net.log
 for try in 1 2 3; do
-    if build/vslop -net user -kernel $W/iso/boot/vmlinuz-virt -initrd $W/initrd.gz -timeout 60 -settle 3000 \
+    if build/vslop -net user,model=$MODEL -kernel $W/iso/boot/vmlinuz-virt -initrd $W/initrd.gz -timeout 60 -settle 3000 \
         -failon 'Kernel panic|end trace' \
-        -keys "netup; ping -c 2 10.0.2.2; nslookup localhost 10.0.2.3; wget -q -O - http://10.0.2.2:$PORT/big | md5sum; echo net-done-\$((6*7)); poweroff -f\r" \
+        -keys "netup; ping -c 2 10.0.2.2; nslookup localhost 10.0.2.3; wget -q -O - http://10.0.2.2:$PORT/big | md5sum; wget -q -O /tmp/b http://10.0.2.2:$PORT/big; nc 10.0.2.2 $((PORT + 1)) < /tmp/b; echo net-done-\$((6*7)); poweroff -f\r" \
         -expect 'net-done-42' </dev/null >$LOG 2>&1; then break; fi
     echo "network test: boot $try failed$(grep -aq 'end trace' $LOG && echo ' (guest kernel crash)')"
 done
 if grep -aq 'lease of 10.0.2.15 obtained' $LOG && grep -aq '64 bytes from 10.0.2.2' $LOG &&
-   grep -aq 'Address:.*127.0.0.1' $LOG && grep -aq "$SUM" $LOG; then
-    echo "PASS: network: e1000e driver, DHCP, ping, DNS, 16 MB HTTP download with matching MD5"
+   grep -aq 'Address:.*127.0.0.1' $LOG && grep -aq "$SUM  -" $LOG && grep -q "up-md5 $SUM" $W/up 2>/dev/null; then
+    echo "PASS: network ($MODEL): DHCP, ping, DNS, 16 MB HTTP download and upload with matching MD5"
 else
     tail -n 30 $LOG
     echo "FAIL: network test (full log: $LOG)"
