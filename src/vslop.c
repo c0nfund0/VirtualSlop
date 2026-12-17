@@ -1969,8 +1969,31 @@ static void tablet_send(HWND h, LPARAM l, int wheel)
     usb_tablet_event((int)((int64_t)x * 32767 / cw), (int)((int64_t)y * 32767 / ch), tab_btn, wheel);
 }
 
+/* AltGr on a Windows host arrives as two keys: a made-up left Ctrl, then
+ * right Alt, both with the same message time. Passed on, the guest saw
+ * Ctrl+AltGr: on a Finnish layout AltGr+2 (@), AltGr+7 ({) and the like
+ * typed nothing (2026-12-17, owner). The made-up Ctrl is dropped, going
+ * down and coming up; a real left Ctrl never has right Alt queued behind it
+ * at the same time. The same test SDL and QEMU use. */
+static int altgr_fake_ctrl(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (w != VK_CONTROL || ((l >> 24) & 1)) return 0;   /* left Ctrl only (right Ctrl is E0) */
+    int down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
+    MSG nx;
+    if (!PeekMessageA(&nx, h, WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE)) return 0;
+    int nx_down = nx.message == WM_KEYDOWN || nx.message == WM_SYSKEYDOWN;
+    int nx_up = nx.message == WM_KEYUP || nx.message == WM_SYSKEYUP;
+    return nx.wParam == VK_MENU && ((nx.lParam >> 24) & 1) && (down ? nx_down : nx_up) &&
+           nx.time == (DWORD)GetMessageTime();
+}
+
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
+    if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN || m == WM_KEYUP || m == WM_SYSKEYUP) && altgr_fake_ctrl(h, m, w, l)) {
+        if (keys_dbg()) fprintf(stderr, "keys: %s left Ctrl made up by AltGr - not passed on\n",
+                                m == WM_KEYDOWN || m == WM_SYSKEYDOWN ? "down" : "up  ");
+        return 0;
+    }
     /* Ctrl+Shift+V: paste by typing (the guest never sees the V) */
     if ((m == WM_KEYDOWN || m == WM_KEYUP || m == WM_CHAR) && (GetKeyState(VK_CONTROL) & 0x8000) &&
         (GetKeyState(VK_SHIFT) & 0x8000) && (w == 'V' || (m == WM_CHAR && w == 0x16))) {
