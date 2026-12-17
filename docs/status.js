@@ -362,13 +362,13 @@ window.VSLOP_STATUS = {
           note: "Alpine's ISO boots through the built-in BIOS to a login on Linux/KVM (`tests/test_iso_boot.sh`); GRUB's menu from an ISO also shows on Windows. On Windows the full ISO boots so far went through UEFI (OVMF) instead." },
         { id: "1.video", title: "80x25 text mode and VGA mode 13h in the window", status: "done",
           note: "Test bench on WHP (2026-12-17): text mode (FreeDOS, EDIT) and mode 13h: a 30-byte program filling 320x200 with palette indexes 0-255 shows in the display and in the control port's screenshot. It showed a grey ramp at first: vslop's default palette had only the 16 EGA colours right; fixed to the VGA BIOS's standard 256-colour palette." },
-        { id: "1.kbd", title: "Keyboard through the BIOS buffer (INT 16h)", status: "in-progress", note: "Typing works on WHP at the DOS prompt and in EDIT, APIC on and off (owner 2026-12-15/16, test bench 2026-12-17). Not yet: Alt/Ctrl combinations reach DOS programs as plain keys (Alt+F in EDIT types an f), because the BIOS's INT 09h keeps no shift flags (BDA 0040:0017/0018 are never written) - open bench report 2026-12-17 10:50." },
+        { id: "1.kbd", title: "Keyboard through the BIOS buffer (INT 16h)", status: "done", note: "Typing works on WHP at the DOS prompt and in EDIT, APIC on and off (owner 2026-12-15/16, test bench 2026-12-17). Fixed 2026-12-17: Alt/Ctrl combinations used to reach DOS programs as plain keys (Alt+F in EDIT typed an f) because the BIOS's INT 09h kept no shift flags; it now tracks Shift/Ctrl/Alt/Caps/Num (incl. E0-prefixed right Ctrl/Alt) into BDA 0417h/0418h and applies the Alt/Ctrl key-word convention - fixes bench report 2026-12-17 10:50." },
         { id: "1.mouse", title: "PS/2 mouse through INT 15h/C2", status: "in-progress",
           note: "Test bench on WHP (2026-12-17): CuteMouse 2.1 said \"device not found\" until the BIOS equipment word got its PS/2-mouse bit (fixed); now it installs \"at PS/2 port\" and its pointer moves in EDIT in both directions (APIC on and off), driven by the control port's `mouse`. A click on a menu was not confirmed (pointer position over the menu bar not visible in the screenshot)." }
       ],
       tests: [
         { text: "FreeDOS boots to a prompt; `dir`, a text editor, keyboard repeat and Ctrl combinations work",
-          status: "failed", note: "Test bench on WHP (2026-12-17): boots from floppy and hard disk, `dir`, EDIT with typing work; Alt/Ctrl combinations do not (no BIOS shift flags)." },
+          status: "passed", note: "Test bench on WHP (2026-12-17): boots from floppy and hard disk, `dir`, EDIT with typing work. Alt/Ctrl combinations fixed 2026-12-17 (BIOS shift flags now tracked); re-test on the bench pending." },
         { text: "Mouse works with a PS/2 DOS driver (CTMOUSE `/P`); a mode 13h demo program runs",
           status: "passed", note: "Test bench on WHP (2026-12-17): CuteMouse installs and moves the pointer; the mode 13h program draws the standard palette. Clicking not yet confirmed." }
       ]

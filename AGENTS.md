@@ -163,7 +163,9 @@ string I/O on WHP (`io_string()`).
 Device status in one line each (Linux/KVM):
 - PIC, PIT, port 61h: the only interrupt path, for every guest.
 - i8042: keys arrive as scan codes on IRQ1 (DOS via INT 09h, and Linux);
-  no mouse movement through it yet.
+  INT 09h now tracks Shift/Ctrl/Alt/Caps/Num into BDA 0417h/0418h and
+  applies the Alt/Ctrl key-word convention (fixed 2026-12-17); no mouse
+  movement through it yet.
 - COM1: transmit, receive and interrupts.
 - CMOS/RTC: works for Linux; reports host local time (docs/QUESTIONS.md 9).
 - VGA CRT controller: display start and cursor (Linux text console).
@@ -397,7 +399,8 @@ inside vslop and test from there (the stable instance + instance manager),
 then SMBIOS, Secure Boot, upload speed (exits per packet), and the open
 freeze after repeated network tests. The owner tests on Windows in batches. Stage 1 (DOS) is set aside but was
 tested on WHP by the bench (2026-12-17): DOS installs to and boots from a hard
-disk; open: Alt/Ctrl combinations (no BIOS shift flags), a confirmed mouse click.
+disk; Alt/Ctrl combinations now track BIOS shift flags (fixed, feature agent
+2026-12-17); open: a confirmed mouse click.
 
 ## Files
 - `src/vslop_core.h` - the machine. No host or hypervisor calls in here; new

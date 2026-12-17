@@ -103,9 +103,9 @@ Set aside by the owner (2026-12-15) for the Windows 11 path; **tested on
 WHP by the test bench (2026-12-17)** with FreeDOS 1.4: floppy boot, FDISK +
 FORMAT + SYS onto a new raw disk and DOS booting from it, EDIT, CuteMouse
 (moves; after an equipment-word fix), mode 13h (after a default-palette
-fix). Left: Alt/Ctrl combinations in DOS programs (the BIOS keeps no shift
-flags; docs/BENCH_REPORTS.md), a confirmed mouse click, full ISO boot
-through the built-in BIOS on Windows.
+fix). Alt/Ctrl combinations in DOS programs now work (the BIOS tracks shift
+state in BDA 0417h/0418h; fixed 2026-12-17, bench report 10:50). Left: a
+confirmed mouse click, full ISO boot through the built-in BIOS on Windows.
 - FreeDOS floppy, then hard disk image, then bootable ISO (El Torito).
 - Test: boots to a prompt, `dir`, text editor, keyboard repeat, Ctrl combos.
 - Test: mouse with a PS/2 DOS driver (CTMOUSE `/P`); mode 13h demo program.
@@ -119,7 +119,11 @@ been seen working. Each core module also has a Python model in `tests/`.
    for BIOS guests and operating systems alike (FreeDOS, Linux).
 2. i8042 keyboard controller (60h/64h). **Working:** keys arrive as scan
    codes on IRQ1, for DOS (through the BIOS's INT 09h) and Linux. Keyboard
-   and mouse answer probing commands. **Correction (2026-12-17):** this line
+   and mouse answer probing commands. The BIOS's INT 09h now tracks
+   Shift/Ctrl/Alt/Caps/Num make/break codes (incl. E0-prefixed right
+   Ctrl/Alt) into BDA 0417h/0418h and applies the Alt/Ctrl key-word
+   convention while either is held (fixed 2026-12-17, bench report 10:50).
+   **Correction (2026-12-17):** this line
    used to say key repeat and extended (E0) keys were not done - both are,
    and have been since at least the Ubuntu/Windows 11 sessions:
    `kbd_raw()` (`src/vslop_core.h`) takes an explicit extended-key flag and

@@ -20,16 +20,6 @@ This repository is the only channel between the two agents.
   written here too.
 
 ## Open
-- 2026-12-17 10:50: the built-in BIOS keeps no keyboard shift flags (BDA
-  0040:0017/0018 are never written; INT 16h AH=02h/12h read them), and
-  INT 09h stores only the key word kbd_push() precomputed, so Alt/Ctrl
-  combinations typed as separate scan codes (the control port's `key alt
-  down` + `key f`, and DOS programs that check shift state) arrive as plain
-  keys: Alt+F in FreeDOS EDIT types "f". Fix in INT 09h (src/vslop_core.h
-  int09(), ~line 1450): track Shift/Ctrl/Alt/Caps/Num make/break codes
-  (incl. E0-prefixed right Ctrl/Alt) in 0x417/0x418, and translate a make
-  code to the Alt/Ctrl key word (Alt+letter = scan<<8, Ctrl+letter = 1-26)
-  when those are held. OPEN - feature agent please fix.
 - 2026-12-17 09:00: `tests/test_usb.sh` (OVMF part) assumes a newer OVMF
   than Ubuntu 22.04's edk2 2022.02, which goes to the EFI shell. Test issue.
 - 2026-12-17 09:00: `tests/test_iso_boot.sh` types on tty1 and expects on
@@ -40,7 +30,11 @@ This repository is the only channel between the two agents.
 (none)
 
 ## Done
-(none)
+- 2026-12-17 10:50: Alt/Ctrl combinations arrived as plain keys (BDA
+  0040:0017/0018 never written). Fixed: kbd_track_shift() in
+  src/vslop_core.h tracks Shift/Ctrl/Alt/Caps/Num make/break (incl.
+  E0-prefixed right Ctrl/Alt) into 0417h/0418h, and int09() now overrides
+  the key word to the Alt/Ctrl BIOS convention while either is held.
 
 ## 2026-12-17 10:50 - 8c3ed84 + bench fixes - PARTIAL
 Stage 1 (real-mode DOS) on WHP, FreeDOS 1.4 floppy edition, vslop.exe via the
