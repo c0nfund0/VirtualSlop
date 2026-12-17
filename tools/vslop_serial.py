@@ -15,12 +15,18 @@ STEPs run in order on one connection:
   send:TEXT        send TEXT; \\r \\n \\t \\\\ and \\xHH are understood
   sleep:SECONDS    pause (between sends; not for waiting on the guest)
   eof              wait until vslop closes the line (the guest powered off)
+  sac-login:USER:PASSWORD   Windows: open a command channel in SAC and log
+                   in (an elevated cmd.exe; PASSWORD may be "env" to read
+                   $VSLOP_SAC_PASSWORD); run: steps then go to it
+  run:COMMAND      in that channel: run COMMAND, print its output on
+                   stdout, wait for the prompt to come back (no sleeps)
   PRESET           one of the names below
 Presets:
   windows-kernel   "SAC started and initialized": Windows' kernel is up
   windows-ready    "The CMD command is now available": services are up,
                    the logon screen follows in seconds
-  windows-shutdown Enter, wait for SAC>, "shutdown", wait for vslop to exit
+  windows-shutdown back to the SAC channel, "shutdown", wait for vslop to exit
+  windows-restart  back to the SAC channel, "restart", then windows-ready
   grub-skip        GRUB's menu ("GNU GRUB"), then Enter: boots the default
                    entry at once (GRUB must also write to the serial line:
                    GRUB_TERMINAL="console serial" in /etc/default/grub)
@@ -63,7 +69,9 @@ import time
 PRESETS = {
     "windows-kernel": ["expect:SAC started and initialized"],
     "windows-ready": ["expect:The CMD command is now available"],
-    "windows-shutdown": ["send:\\r", "expect:SAC>", "send:shutdown\\r", "eof"],
+    "windows-shutdown": ["send:\\x1b\\t0", "send:\\r", "expect:SAC>", "send:shutdown\\r", "eof"],
+    "windows-restart": ["send:\\x1b\\t0", "send:\\r", "expect:SAC>", "send:restart\\r",
+                        "expect:SAC started and initialized", "expect:The CMD command is now available"],
     "grub-skip": ["expect:GNU GRUB", "send:\\r"],
     "linux-login": ["expect:login: *$"],
     "linux-shell": ["expect:[#$] *$"],
@@ -73,8 +81,9 @@ PRESETS = {
 # <INSTANCE CLASSNAME="BLUESCREEN">.
 FAILON = r"Kernel panic|Oops:|BUG: unable to handle|\[#\d+\]|BLUESCREEN|\*\*\* STOP:"
 
-# CSI (ESC [ ... final), OSC/other ESC sequences, and lone ESC x pairs.
-_ESC = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_=>()][0-9A-Za-z]?")
+# CSI (ESC [ ... final), OSC (a window title: to BEL, ESC \\ or the end of the
+# line - cmd.exe in a SAC channel), other ESC sequences, lone ESC x pairs.
+_ESC = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\r\n]*(?:\x07|\x1b\\|(?=[\r\n]))|\x1b[@-Z\\-_=>()][0-9A-Za-z]?")
 
 
 def clean(text):
@@ -111,7 +120,7 @@ def expand(steps):
     for s in steps:
         if s in PRESETS:
             out.extend(PRESETS[s])
-        elif s == "eof" or re.match(r"(expect|send|sleep):", s, re.S):
+        elif s == "eof" or re.match(r"(expect|send|sleep|run|sac-login):", s, re.S):
             out.append(s)
         else:
             raise ValueError("unknown step %r (expect:RE, send:TEXT, sleep:S, eof, or a preset: %s)"
@@ -151,6 +160,8 @@ class Line:
         self.s = socket.create_connection((host or "127.0.0.1", int(port)), timeout=10)
         self.log = open(log, "ab") if log else None
         self.text = ""        # cleaned output
+        self.mark = 0         # say(): where the answer to the last send starts
+        self.part = ""        # an escape sequence not yet whole
         self.pos = 0          # expects search from here
         self.eof = False
         self.quiet = quiet
@@ -187,7 +198,14 @@ class Line:
                 self.log.write(d)
                 self.log.flush()
             if keep:
-                self.text += clean(d.decode("latin-1"))
+                # an escape sequence split between two reads is cleaned
+                # only once it is whole: hold back a trailing partial one
+                t = self.part + d.decode("latin-1")
+                self.part = ""
+                e = t.rfind("\x1b")
+                if e >= 0 and len(t) - e < 32 and not _ESC.match(t, e):
+                    t, self.part = t[:e], t[e:]
+                self.text += clean(t)
                 if len(self.text) > 4 << 20:          # bound memory: keep the newest 1 MB
                     cut = len(self.text) - (1 << 20)
                     self.text = self.text[cut:]
@@ -202,7 +220,74 @@ class Line:
         t = re.sub(r"\n\s*\n+", "\n", t)
         return t[-n:]
 
+    PROMPT = r"[A-Za-z]:\\[^\n>]*>\s*\Z"   # cmd.exe's prompt at the very end of the output
+
+    def wait_for(self, regex, timeout, failon):
+        self.run("expect:" + regex, timeout, failon)
+
+    def say(self, data, pace=False):
+        """Send, and look for answers only in what comes after it (the
+        backlog vslop hands a new client holds older prompts). pace: a few
+        bytes at a time, as fast as a person types - Windows' SAC loses
+        keys that arrive faster (the start of a long command, on WHP)."""
+        self.pos = self.mark = len(self.text)
+        if not pace:
+            self.s.sendall(data)
+            return
+        for i in range(0, len(data), 4):
+            self.s.sendall(data[i:i + 4])
+            self._read(0.01)
+        self.pos = self.mark
+
+    def sac_login(self, arg, timeout, failon):
+        user, _, pw = arg.partition(":")
+        if pw == "env":
+            pw = os.environ.get("VSLOP_SAC_PASSWORD", "")
+        self.say(b"\x1b\t0\r")                 # to the SAC channel, whatever was shown
+        self.wait_for(r"SAC>", timeout, failon)
+        self.say(b"cmd\r")
+        self.wait_for(r"Channel: (Cmd\d+)", timeout, failon)
+        name = re.findall(r"Channel: (Cmd\d+)", self.text[self.mark:])[-1]
+        self.wait_for(r"SAC>", timeout, failon)
+        self.say(("ch -sn %s\r" % name).encode())
+        self.wait_for(r"Use any other key to view this channel", timeout, failon)
+        self.say(b"\r")
+        self.wait_for(r"Username: *\Z", timeout, failon)
+        self.say((user + "\r").encode("latin-1"))
+        self.wait_for(r"Domain *: *\Z", timeout, failon)
+        self.say(b"\r")
+        self.wait_for(r"Password: *\Z", timeout, failon)
+        self.say((pw + "\r").encode("latin-1"))
+        self.wait_for(self.PROMPT + "|Unable to authenticate|failed", timeout, failon)
+        if not re.search(self.PROMPT, self.text[self.mark:]):
+            raise Fail("SAC login as %s failed" % user)
+        # The first line typed into a new channel loses its first 16
+        # characters (Windows 11 on WHP, 2026-12-17; later lines arrive
+        # whole): give it a line of spaces to lose - what is left is an
+        # empty command, and cmd answers with a prompt.
+        self.say(b" " * 40 + b"\r", pace=True)
+        self.wait_for(self.PROMPT, timeout, failon)
+        self.note("logged in to %s as %s" % (name, user))
+
+    def run_cmd(self, cmd, timeout, failon):
+        start = len(self.text)
+        self.say((cmd + "\r").encode("latin-1"), pace=True)
+        self.wait_for(self.PROMPT, timeout, failon)
+        out = self.text[start:]
+        out = re.sub(self.PROMPT, "", out)
+        if out.startswith(cmd):                     # the echo of the command
+            out = out[len(cmd):]
+        out = re.sub(r"\n\s*\n+", "\n", out).strip("\n")
+        print(out)
+        sys.stdout.flush()
+
     def run(self, step, timeout, failon):
+        if step.startswith("sac-login:"):
+            self.sac_login(step[10:], timeout, failon)
+            return
+        if step.startswith("run:"):
+            self.run_cmd(step[4:], timeout, failon)
+            return
         if step.startswith("send:"):
             self.s.sendall(unescape(step[5:]).encode("latin-1"))
             self.note("sent %s" % step[5:])

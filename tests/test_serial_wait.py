@@ -168,7 +168,7 @@ f = FakeLine(sac_prompt)
 rc, out = tool(f.port, "windows-shutdown", "--timeout", "5")
 f.t.join(5)
 check(rc == 0 and "line closed" in out, "windows-shutdown", out)
-check(f.got == b"\rshutdown\r", "windows-shutdown sent", repr(f.got))
+check(f.got == b"\x1b\t0\rshutdown\r", "windows-shutdown sent", repr(f.got))
 
 # A shutdown that never powers off times out.
 def sac_stuck(c, f):
@@ -238,6 +238,45 @@ line = FakeLine(dsr)
 rc, out = tool(line.port, "linux-shell", "send:echo hi\\r", "expect:hi-42")
 line.t.join(5)
 check(rc == 0 and getattr(line, "dsr_first", False), "cursor query answered before the command", out + repr(line.got))
+
+# 8c. SAC's command channel: cmd, ch -sn, the login, a first line that
+# loses its first 16 characters (as on WHP), run: output without the echo,
+# the prompt or a window-title sequence.
+def sac_cmd(c, f):
+    c.sendall(b"old backlog: Channel: Cmd0007\r\nSAC>")
+    if not f.recv_until(c, b"\x1b\t0\r"): return
+    c.sendall(b"\r\nSAC>")
+    if not f.recv_until(c, b"cmd\r"): return
+    c.sendall(b"\r\nThe Command Prompt session was successfully launched.\r\nSAC>\r\nEVENT: A new channel\r\nChannel: Cmd0002\r\nSAC>")
+    if not f.recv_until(c, b"ch -sn Cmd0002\r"): return
+    c.sendall(b"Name: Cmd0002\r\nUse any other key to view this channel.")
+    f.got = b""
+    if not f.recv_until(c, b"\r"): return
+    c.sendall(b"\x1b[2J\r\nPlease enter login credentials.\r\nUsername: ")
+    if not f.recv_until(c, b"Admin\r"): return
+    c.sendall(b"Admin\r\nDomain  : ")
+    f.got = b""
+    if not f.recv_until(c, b"\r"): return
+    c.sendall(b"\r\nPassword: ")
+    if not f.recv_until(c, b"s3cret\r"): return
+    c.sendall(b"******\r\nMicrosoft Windows\r\nC:\\Windows\\System32>")
+    f.got = b""
+    if not f.recv_until(c, b"\r"): return
+    first = f.got[16:]                                  # the first 16 are lost
+    c.sendall(first + b"\r\nC:\\Windows\\System32>")
+    f.first_ok = first.strip() == b""
+    f.got = b""
+    if not f.recv_until(c, b"\r"): return
+    cmd = f.got[:-1]
+    c.sendall(cmd + b"\r\n\x1b]0;Administrator: cmd.exe - " + cmd + b"\r\nhello-42\r\n\r\nC:\\Windows\\System32>")
+    time.sleep(0.5)
+line = FakeLine(sac_cmd)
+rc, out = run([TOOL, "127.0.0.1:%d" % line.port, "sac-login:Admin:env", "run:echo hello-42", "--quiet"],
+              env={"VSLOP_SAC_PASSWORD": "s3cret"})
+line.t.join(5)
+lines = [l for l in out.splitlines() if l.strip()]
+check(rc == 0 and lines == ["hello-42"] and getattr(line, "first_ok", False),
+      "sac-login + run: (lost first characters, echo, title and prompt removed)", repr(out))
 
 # 9. Usage and connection errors -> 2.
 s = socket.socket()

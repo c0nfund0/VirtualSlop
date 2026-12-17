@@ -449,8 +449,15 @@ the text appears, fails at once on a panic or bug check, and keeps a log:
 
 Steps: `expect:REGEX`, `send:TEXT`, `sleep:S`, `eof` (vslop exited), and
 presets `windows-kernel`, `windows-ready` (services up; logon screen a few
-seconds later), `windows-shutdown` (through SAC), `linux-login`,
-`linux-shell`. A Linux guest needs `console=ttyS0` (or a getty on ttyS0);
+seconds later), `windows-shutdown` and `windows-restart` (through SAC),
+`grub-skip`, `linux-login`, `linux-shell`. Commands in a Windows guest,
+with their output as text and no screenshots or sleeps: `sac-login:USER:PASSWORD`
+(an elevated cmd.exe in a SAC channel; `env` reads `$VSLOP_SAC_PASSWORD`),
+then `run:COMMAND` for each command; each returns when cmd's prompt is back:
+
+    VSLOP_SAC_PASSWORD=... python3 tools/vslop_mgrctl.py env env serial w11 \
+        sac-login:Admin:env 'run:sc query VirtioFsSvc' 'run:powershell -NoProfile -Command "Get-Tpm"'
+ A Linux guest needs `console=ttyS0` (or a getty on ttyS0);
 a Windows guest needs Emergency Management Services (SAC), once, as
 administrator, then a restart:
 
