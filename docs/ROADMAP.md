@@ -492,7 +492,31 @@ safe to run.
 6. **Threat model document:** what is trusted, what the guest controls, and
    which configurations are supported for hostile guests.
 
-## Stage V - snapshots and fast restore (design only - 2026-12-17, no code yet)
+## Stage V - snapshots and fast restore
+**Status (2026-12-17): RAM and the Stage 2 legacy device modules (PIC, PIT,
+port 61h, CMOS, i8042, UART) save and load correctly** - `src/vslop_snap.h`,
+a versioned tagged-section format per the design below, including the
+clock-reanchoring fix the design calls out as the hard part (PIT/CMOS/port
+61h host_ns()-relative timestamps shift with elapsed real time instead of
+replaying it). Verified in memory, without a hypervisor, in
+`tests/test_snapshot.c`: known register values survive a round trip,
+RAM contents survive a round trip, a RAM-size mismatch and a truncated or
+corrupt buffer are both refused rather than silently misapplied, and an
+unrecognised future section is skipped rather than rejected. The control
+port's `snapshot save PATH` (requires the machine already paused) uses it.
+**Deliberately not done yet, and this is a correctness gap, not just a
+missing feature:** per-vCPU registers. Because of that, `snapshot load` is
+a tested primitive (`snap_apply()`) only - nothing calls it on a live guest:
+doing so today would restore RAM and device state to the snapshot's moment
+while the vCPU kept running from wherever it currently was, which is the
+"resumes subtly wrong rather than visibly broken" failure this file's own
+design warns about, just applied to the whole machine. vCPU register
+capture (WHvGetVirtualProcessorRegisters / KVM_GET_REGS+SREGS+FPU+MSRS) is
+the next piece needed before `snapshot load` can be exposed at runtime;
+after that, every later device module (VGA/CRTC, PCI config space,
+AHCI/IDE, xHCI/USB HID, e1000e, I/O APIC/local APIC, TPM) still needs its
+own `_save()`/`_load()`, same pattern as the Stage 2 modules below.
+
 Full machine state - RAM, every vCPU, every device - saved and later restored
 to resume exactly where it left off. Two consumers already named elsewhere in
 this file want it: Stage R.4 ("run, inspect, go back" for a debugger, and
@@ -608,12 +632,10 @@ snapshot-based fuzzing (kAFL/Nyx-style) fast enough to repeat thousands of
 times; it is explicitly **not** needed for the first, correctness-first
 version of this stage, and should not block it.
 
-**Not attempted here:** an implementation, or even a concrete file format
-byte layout - this section fixes the hard design questions (what state,
-the clock trap, why disks and network are handled the way they are, how it
-connects to Stage R.4 and to qcow2) so whoever implements it is not
-re-deriving them from scratch, deliberately short of writing code that
-would need testing.
+**Written since (see Status at the top of this section):** the file format
+and RAM + Stage 2 device save/load, `src/vslop_snap.h`. Still not attempted:
+vCPU register capture (needed before `snapshot load` is safe to run on a
+live guest), and save/load for every device module after Stage 2.
 
 ## Later
 Shared folders: **written 2026-12-17** (`-share TAG=DIR[,ro]`, virtio-fs);

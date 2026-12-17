@@ -79,6 +79,16 @@ Run on Linux/KVM:
   through the PIC; `tests/test_linux_boot.sh` repeats it. The kernel's
   CPU-clock calibration against the PIT is rejected on some runs here
   (timing noise; this machine is itself a VM); it then uses a coarser clock.
+- **Snapshots (Stage V, 2026-12-17), first increment:** `src/vslop_snap.h`
+  saves/loads RAM and the Stage 2 legacy device modules (PIC, PIT, port
+  61h, CMOS, i8042, UART) through a versioned tagged-section format,
+  including the PIT/CMOS/port-61h clock re-anchoring the design calls out
+  as the hard part. Verified in memory in `tests/test_snapshot.c` (no
+  hypervisor needed). Not done: per-vCPU registers - until that exists,
+  `snap_load()`/`snap_apply()` are tested primitives only; nothing calls
+  them on a live guest (would resume with the wrong CPU state against
+  restored RAM). The control port's `snapshot save PATH` (machine must
+  already be paused) is the only runtime-exposed half.
 
 Run on Windows + WHP (owner-run, 2026-12-17):
 - Windows 11 23H2 **installed** and runs (local account via Shift+F10 and

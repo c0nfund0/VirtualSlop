@@ -1788,6 +1788,7 @@ static void int13(Regs *r)
 #include "dev_xhci.h"
 #include "dev_virtio.h"
 #include "dev_virtiofs.h"
+#include "vslop_snap.h"
 
 /* ------------------------------------------------------------------ boot */
 /* Equipment word (BDA 40:10, also what INT 11h returns) and the CMOS bytes

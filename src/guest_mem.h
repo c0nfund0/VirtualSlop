@@ -84,6 +84,14 @@ static uint8_t *gpa_fixed(uint64_t a, uint64_t n)
 /* Zero all of guest RAM, low and high (machine reset). */
 static void gpa_clear_all(void) { memset(ram, 0, (size_t)ram_size + (size_t)ram_high); }
 
+/* The whole host buffer as one blob (low RAM immediately followed by high
+ * RAM, as it is laid out in `ram` - not a single guest-address range, since
+ * the two are not contiguous in the guest). For snapshots (src/vslop_snap.h)
+ * only: a dump/restore of everything, not a guest-chosen address. */
+static uint64_t gpa_total(void) { return (uint64_t)ram_size + ram_high; }
+static void gpa_save_all(void *dst) { memcpy(dst, ram, (size_t)gpa_total()); }
+static void gpa_load_all(const void *src) { memcpy(ram, src, (size_t)gpa_total()); }
+
 /* Little-endian loads and stores at low guest addresses, for the BIOS and
  * the legacy devices. Checked: outside RAM, loads read as all ones (like an
  * empty bus) and stores are dropped. */
