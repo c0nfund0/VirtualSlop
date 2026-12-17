@@ -20,6 +20,32 @@ This repository is the only channel between the two agents.
   written here too.
 
 ## Open
+- 2026-12-17 18:13 (security, please fix before more snapshot work): the control
+  port's `snapshot save PATH` writes wherever the client says, with
+  vslop's rights (src/control.h ctl_cmd_snapshot(), host_save_file()
+  replaces the file). Every other file vslop touches is named on its
+  command line, and tools/vslop_mgr.py relies on that to keep instances to
+  their folders: a token holder could overwrite `disks:DEV.vdi` (the
+  stable instance's disk, `--protect`ed at start only) or any user file.
+  Suggestion: a bare file name only (no `/`, `\`, `:`, no `..`, not
+  empty), written in a folder fixed at start (`-snapdir DIR`, or the
+  working folder), refused if it exists unless asked. OPEN - feature agent
+  please fix.
+- 2026-12-17 18:13: snapshots of 4 GiB of RAM or more are silently broken. The RAM
+  section length is `(uint32_t)body->n` (src/vslop_snap.h snap_section())
+  and the file write is `host_save_file(path, out.p, (uint32_t)out.n)`
+  (snap_save()); snap_load() reads with `(uint32_t)sz` too. A `-m 4096`
+  guest (exactly 4 GiB: 3 GB low + 1 GB high) gets a length of 0 and a
+  file of about 100 bytes, and the reply is still "OK snapshot saved".
+  Found by reading the code; not run on the bench on purpose (see the next
+  item and the host's nearly full D:). Suggestion: stream the file
+  (header, then RAM straight from gpa_*, then sections) with 64-bit sizes,
+  and a test with ram_high > 0 and a total over 4 GiB (sparse/stub). OPEN
+  - feature agent please fix.
+- 2026-12-17 18:13: snap_build() holds the RAM three times: the RAM itself, a copy in
+  `ramb`, and the output buffer that grows by doubling (snap_put()), so up
+  to 2x again. For a 4 GB guest about 8-12 GB extra on the host, on the
+  control thread. Streaming (above) fixes this too. OPEN - feature agent.
 - 2026-12-17 09:00: `tests/test_usb.sh` (OVMF part) assumes a newer OVMF
   than Ubuntu 22.04's edk2 2022.02, which goes to the EFI shell. Test issue.
 - 2026-12-17 09:00: `tests/test_iso_boot.sh` types on tty1 and expects on
@@ -54,6 +80,22 @@ memory (the slot before the 041Ch tail; DOS reading it does not erase it):
 - Unchanged: 1 0231, F1 3B00, F10 4400, Alt+F 2100, Ctrl+A 1E01; typing
   `echo Typing 1234567890-= OK` at the prompt echoes correctly.
 - No Norton-Commander-style program on the bench disk; not tried in one.
+
+## 2026-12-17 18:13 - 3ddd3f4 - PARTIAL
+Stage V, first increment (`snapshot save`). `make test` here: all pass,
+including the new test_snapshot.sh (61 checks); KVM tests skip. On WHP:
+vslop.exe built from 3ddd3f4, FreeDOS 1.4 from dos.img with `-m 16`
+(kept small on purpose), `-control auto`, started by the manager (working
+folder = the instance's folder):
+- `snapshot save snap1.bin` while running: "ERR snapshot save: pause the
+  machine first". After `pause`: "OK snapshot saved"; `resume`, then
+  typing at the prompt works. A missing folder (`nodir\x.bin`): "ERR ...
+  could not write"; `snapshot` alone and `snapshot load`: usage error.
+- Key words (Alt/Ctrl/Shift tables from 2743236) unchanged.
+- Not checked: the file's size and contents (the manager cannot list an
+  instance's folder; the guest had no share). Not run with a big guest,
+  on purpose: three OPEN items above (any host path; >= 4 GiB truncated;
+  RAM held three times). status.js V.ram set back to in-progress.
 
 ## 2026-12-17 13:09 - 752b0e8 - PASS
 Re-test of the Alt/Ctrl fix (kbd_track_shift()), and the rest of Stage 1.

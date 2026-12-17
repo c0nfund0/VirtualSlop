@@ -88,7 +88,10 @@ Run on Linux/KVM:
   `snap_load()`/`snap_apply()` are tested primitives only; nothing calls
   them on a live guest (would resume with the wrong CPU state against
   restored RAM). The control port's `snapshot save PATH` (machine must
-  already be paused) is the only runtime-exposed half.
+  already be paused) is the only runtime-exposed half. Bench on WHP
+  (2026-12-17): works with a 16 MB DOS guest; open: it writes to any
+  host path the client names, and is broken for 4 GiB of RAM or more
+  (32-bit sizes) - docs/BENCH_REPORTS.md.
 
 Run on Windows + WHP (owner-run, 2026-12-17):
 - Windows 11 23H2 **installed** and runs (local account via Shift+F10 and
