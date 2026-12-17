@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # The USB controller (-usb: xHCI, src/dev_xhci.h) with its tablet and
 # keyboard (src/usb_hid.h).
-#  1. OVMF's own xHCI and USB keyboard drivers: at the UEFI shell, two
-#     commands typed on the USB keyboard only (\U in -keys) must run; the
+#  1. OVMF's own xHCI and USB keyboard drivers, typing on the USB keyboard
+#     only (\U in -keys): with the UEFI shell, two commands must run (the
 #     expected "usbok42" comes from a shell variable, so the typed text
-#     alone cannot match. Needs OVMF (/usr/share/ovmf/OVMF.fd). (It waited
-#     for "Press any key" and opened the menu until 2026-12-17; Ubuntu
-#     22.04's OVMF prints no such prompt with no boot disk.)
+#     alone cannot match); an OVMF without the shell offers "Press any key"
+#     and a key must open its Boot Manager menu. Needs OVMF
+#     (/usr/share/ovmf/OVMF.fd).
 #  2. Linux, if the Alpine ISO is in build/ (tests/test_iso_boot.sh downloads
 #     it): its kernel and xhci/usbhid modules in an initrd; the controller
 #     and both devices must enumerate, and a scripted tablet event (\p) and
@@ -21,9 +21,19 @@ make -s build/vslop
 OVMF=/usr/share/ovmf/OVMF.fd
 if [ -f "$OVMF" ]; then
     LOG=build/test-usb-ovmf.log
-    if build/vslop -bios "$OVMF" -usb -timeout 40 -settle 500 -waitfor 'Shell>' -keys '\Uset k usbok\recho %k%42\r' \
-           -expect 'usbok42' </dev/null >"$LOG" 2>&1; then
-        echo "PASS: OVMF drives the xHCI controller and reads the USB keyboard"
+    # Two kinds of OVMF: with the UEFI shell (Ubuntu 22.04's) two commands
+    # typed on the USB keyboard must run; without it (newer builds, as on
+    # CI: "Press any key to enter the Boot Manager Menu") a key must open
+    # that menu ("Please select boot device", not in the prompt). Which
+    # one: from a first look at the screen.
+    build/vslop -bios "$OVMF" -usb -batch -timeout 30 -settle 8000 </dev/null >"$LOG" 2>&1 || true
+    if grep -aq 'Shell>' "$LOG"; then
+        set -- -waitfor 'Shell>' -keys '\Uset k usbok\recho %k%42\r' -expect 'usbok42'
+    else
+        set -- -waitfor 'Press any key' -keys '\U ' -expect 'Please select boot device'
+    fi
+    if build/vslop -bios "$OVMF" -usb -timeout 40 -settle 500 "$@" </dev/null >"$LOG" 2>&1; then
+        echo "PASS: OVMF drives the xHCI controller and reads the USB keyboard ($4)"
     else
         tail -c 2000 "$LOG"; echo; echo "FAIL: USB keyboard under OVMF (full log: $LOG)"; exit 1
     fi

@@ -21,6 +21,9 @@ Presets:
   windows-ready    "The CMD command is now available": services are up,
                    the logon screen follows in seconds
   windows-shutdown Enter, wait for SAC>, "shutdown", wait for vslop to exit
+  grub-skip        GRUB's menu ("GNU GRUB"), then Enter: boots the default
+                   entry at once (GRUB must also write to the serial line:
+                   GRUB_TERMINAL="console serial" in /etc/default/grub)
   linux-login      a getty's "login:" prompt
   linux-shell      a shell prompt ("# " or "$ " at the end of a line)
 Options:
@@ -61,6 +64,7 @@ PRESETS = {
     "windows-kernel": ["expect:SAC started and initialized"],
     "windows-ready": ["expect:The CMD command is now available"],
     "windows-shutdown": ["send:\\r", "expect:SAC>", "send:shutdown\\r", "eof"],
+    "grub-skip": ["expect:GNU GRUB", "send:\\r"],
     "linux-login": ["expect:login: *$"],
     "linux-shell": ["expect:[#$] *$"],
 }
