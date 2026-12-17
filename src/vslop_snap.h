@@ -5,26 +5,35 @@
  * Included by vslop_core.h, after every Stage 2 module it touches (PIC, PIT,
  * port 61h, CMOS/RTC, i8042, UART) and after `ram`/`ram_size`/`ram_high`.
  *
- * Scope of this first increment, deliberately: guest RAM and the Stage 2
- * legacy device modules only. NOT covered yet, and this matters for
- * correctness, not just completeness: per-vCPU registers (general, segment,
- * control, FPU/SSE, APIC base, pending interrupt state - everything
- * WHvGetVirtualProcessorRegisters/KVM_GET_REGS+SREGS+FPU+MSRS would return),
- * and every later device module (VGA/CRTC, PCI config space, AHCI/IDE, xHCI
- * and USB HID, e1000e, the I/O APIC and local APIC state, the TPM). Disk
- * *contents* and open network connections are out of scope by design (see
- * docs/ROADMAP.md's Stage V section).
+ * Scope: guest RAM, the Stage 2 legacy device modules, and (since the
+ * second increment) per-vCPU state - GPRs, RIP, RFLAGS, control registers,
+ * EFER, every segment and table register with its full hidden state, the
+ * guest's own debug registers, and whether each CPU is halted
+ * (cpu_state_get()/cpu_state_set(), struct CpuState below). NOT covered
+ * yet, and this matters for correctness, not just completeness: the local
+ * APIC's own internal state and any pending interrupt/exception event the
+ * hypervisor is holding (a separate API on both platforms - KVM_GET_LAPIC/
+ * WHvGetVirtualProcessorInterruptControllerState2, not plain register
+ * get/set - struct CpuState's own comment says more), x87/SSE state, and
+ * every later device module (VGA/CRTC, PCI config space, AHCI/IDE, xHCI and
+ * USB HID, e1000e, the I/O APIC and local APIC's device-level state, the
+ * TPM). Disk *contents* and open network connections are out of scope by
+ * design (see docs/ROADMAP.md's Stage V section).
  *
- * Because vCPU state is not captured, `snap_load()` is a tested primitive
- * only: it round-trips the sections below correctly (verified in
- * tests/test_snapshot.py against known register values), but nothing in
- * this codebase calls it on a live guest yet. Doing so today would restore
- * RAM and device state to the snapshot's moment while the vCPU keeps running
- * from wherever it currently is - exactly the "resumes subtly wrong rather
- * than visibly broken" failure the design doc warns about, just applied to
- * the whole machine instead of one missing register. `snap_save()` has no
- * such problem (dumping the current state to a file is harmless at any
- * point) and is wired into the control port as "snapshot save PATH".
+ * Because of those gaps, `snap_load()` is still a tested primitive only:
+ * it round-trips the sections below correctly (tests/test_snapshot.c,
+ * known register values, no hypervisor needed - cpu_state_get()/set()'s
+ * real ioctl/WHP-call marshaling is compile-checked, not behaviourally
+ * tested, same as everything else in this codebase that needs real
+ * hardware), but nothing in this codebase calls it on a live guest yet.
+ * Doing so today could still resume a guest that was about to take an
+ * interrupt as if it had vanished, or lose the local APIC's own counters -
+ * exactly the "resumes subtly wrong rather than visibly broken" failure
+ * the design doc warns about, just narrowed from "the whole machine" to
+ * "APIC and pending events" now that the rest of the CPU state is covered.
+ * `snap_save()` has no such problem (dumping the current state to a file
+ * is harmless at any point) and is wired into the control port as
+ * "snapshot save NAME".
  *
  * Format: a small header, then length-prefixed, tagged sections, one per
  * module, so a future vslop with new or changed modules can skip sections it
@@ -126,8 +135,14 @@ static int snap_path(const char *name, size_t n, char *out, size_t outn)
  * version 1, truncating the file to a few hundred bytes while still
  * replying "OK snapshot saved". No version-1 file has ever been produced
  * outside a small (16 MB) bench test, so this is a clean break, not a
- * migration. */
-#define SNAP_VERSION 2u
+ * migration.
+ * Version 3 (2026-12-17): added SNAP_T_CPU, one section per vCPU. Loading a
+ * version-2 file now fails the version check instead of silently treating
+ * it as having zero CPU sections (which snap_apply()'s own required-section
+ * check would also now catch, since cpu_required is never 0 - g_ncpu is at
+ * least 1 - but failing at the header is the clearer error). No version-2
+ * file has been produced outside this repository's own tests either. */
+#define SNAP_VERSION 3u
 
 typedef struct { uint8_t *p; size_t n, cap; } SnapBuf;
 
@@ -216,6 +231,87 @@ static uint64_t snap_t_load(uint64_t now, uint64_t off) { return off ? now - off
 #define SNAP_T_CMOS SNAP_TAG4('C', 'M', 'S', '0')
 #define SNAP_T_KBD  SNAP_TAG4('K', 'B', 'D', '0')
 #define SNAP_T_UART SNAP_TAG4('U', 'R', 'T', '0')
+#define SNAP_T_CPU  SNAP_TAG4('C', 'P', 'U', '0')   /* one section per vCPU; the index is its first field */
+
+/* Per-vCPU state (Stage V design's own checklist). A segment or table
+ * register's `attrib` is the standard hardware "access rights" encoding
+ * (Intel SDM Vol 3C 24.4.1, also what VMX/VMCB and - recalled, not checked
+ * against the real header here - WHV_X64_SEGMENT_REGISTER.Attributes use):
+ * bits 3:0 type, 4 S, 6:5 DPL, 7 present, 12 AVL, 13 L, 14 D/B, 15 G. Both
+ * platforms' cpu_state_get()/cpu_state_set() convert their own register
+ * shape into and out of this one, so the section format does not depend on
+ * either platform's struct layout.
+ * Deliberately NOT included, and this is a correctness gap for actually
+ * restoring a guest (same reasoning as every other gap in this file):
+ * the local APIC's own internal state (ID, TPR, ICR, timer, IRR/ISR/TMR -
+ * a separate hypervisor API on both platforms, KVM_GET_LAPIC /
+ * WHvGetVirtualProcessorInterruptControllerState2, not plain register
+ * get/set) and any pending interrupt or exception event the hypervisor is
+ * holding for next entry. Until both exist, a restore could resume a
+ * guest that was about to take an interrupt as if that interrupt had
+ * vanished - silently wrong, not visibly broken - so `snap_load()` stays
+ * a tested-primitive-only exactly as before this increment, now for one
+ * more reason on top of RAM/devices already being incomplete elsewhere. */
+typedef struct { uint16_t selector, attrib; uint32_t limit; uint64_t base; } SegState;
+typedef struct CpuState {
+    uint64_t gpr[16];       /* rax rcx rdx rbx rsp rbp rsi rdi r8-r15 */
+    uint64_t rip, rflags;
+    uint64_t cr0, cr2, cr3, cr4, cr8, efer;
+    SegState seg[6];        /* cs ss ds es fs gs, in that order */
+    SegState ldtr, tr;
+    uint64_t gdtr_base, idtr_base;
+    uint16_t gdtr_limit, idtr_limit;
+    uint64_t dr[4], dr6, dr7;   /* the guest's own, if it uses them - not gdb's (src/gdbstub.h keeps those separately) */
+    int halted;              /* parked in HLT: KVM_MP_STATE_HALTED / WHP's HaltSuspend */
+} CpuState;
+
+static void snap_put_seg(SnapBuf *b, const SegState *s)
+{ snap_pu16(b, s->selector); snap_pu16(b, s->attrib); snap_pu32(b, s->limit); snap_pu64(b, s->base); }
+static int snap_get_seg(SnapRd *r, SegState *s)
+{ return snap_gu16(r, &s->selector) && snap_gu16(r, &s->attrib) && snap_gu32(r, &s->limit) && snap_gu64(r, &s->base); }
+
+static void snap_save_cpu(SnapBuf *out, int cpu)
+{
+    CpuState s;
+    memset(&s, 0, sizeof s);
+    if (!cpu_state_get(cpu, &s)) return;
+    SnapBuf b = { 0 };
+    snap_pu32(&b, (uint32_t)cpu);
+    for (int i = 0; i < 16; i++) snap_pu64(&b, s.gpr[i]);
+    snap_pu64(&b, s.rip); snap_pu64(&b, s.rflags);
+    snap_pu64(&b, s.cr0); snap_pu64(&b, s.cr2); snap_pu64(&b, s.cr3);
+    snap_pu64(&b, s.cr4); snap_pu64(&b, s.cr8); snap_pu64(&b, s.efer);
+    for (int i = 0; i < 6; i++) snap_put_seg(&b, &s.seg[i]);
+    snap_put_seg(&b, &s.ldtr); snap_put_seg(&b, &s.tr);
+    snap_pu64(&b, s.gdtr_base); snap_pu64(&b, s.idtr_base);
+    snap_pu16(&b, s.gdtr_limit); snap_pu16(&b, s.idtr_limit);
+    for (int i = 0; i < 4; i++) snap_pu64(&b, s.dr[i]);
+    snap_pu64(&b, s.dr6); snap_pu64(&b, s.dr7);
+    snap_pu8(&b, (uint8_t)s.halted);
+    snap_section(out, SNAP_T_CPU, &b);
+}
+static int snap_load_cpu(SnapRd *r, uint32_t *cpu_out)
+{
+    CpuState s;
+    memset(&s, 0, sizeof s);
+    uint32_t cpu;
+    uint8_t halted;
+    if (!snap_gu32(r, &cpu)) return 0;
+    for (int i = 0; i < 16; i++) if (!snap_gu64(r, &s.gpr[i])) return 0;
+    if (!snap_gu64(r, &s.rip) || !snap_gu64(r, &s.rflags)) return 0;
+    if (!snap_gu64(r, &s.cr0) || !snap_gu64(r, &s.cr2) || !snap_gu64(r, &s.cr3) ||
+        !snap_gu64(r, &s.cr4) || !snap_gu64(r, &s.cr8) || !snap_gu64(r, &s.efer)) return 0;
+    for (int i = 0; i < 6; i++) if (!snap_get_seg(r, &s.seg[i])) return 0;
+    if (!snap_get_seg(r, &s.ldtr) || !snap_get_seg(r, &s.tr)) return 0;
+    if (!snap_gu64(r, &s.gdtr_base) || !snap_gu64(r, &s.idtr_base)) return 0;
+    if (!snap_gu16(r, &s.gdtr_limit) || !snap_gu16(r, &s.idtr_limit)) return 0;
+    for (int i = 0; i < 4; i++) if (!snap_gu64(r, &s.dr[i])) return 0;
+    if (!snap_gu64(r, &s.dr6) || !snap_gu64(r, &s.dr7) || !snap_gu8(r, &halted)) return 0;
+    s.halted = halted;
+    if (cpu >= (uint32_t)g_ncpu) return 0;
+    *cpu_out = cpu;
+    return cpu_state_set((int)cpu, &s);
+}
 
 static void snap_save_pic(SnapBuf *out)
 {
@@ -433,6 +529,7 @@ static int snap_build(SnapBuf *out)
     snap_save_cmos(&b, now);
     snap_save_kbd(&b);
     snap_save_uart(&b);
+    for (int i = 0; i < g_ncpu && i < 64; i++) snap_save_cpu(&b, i);
     if (!b.p) return 0;
     *out = b;
     return 1;
@@ -488,6 +585,7 @@ MAYBE_UNUSED static int snap_apply(const uint8_t *buf, size_t sz)
         return 0;
     uint64_t now = host_ns();
     uint32_t seen = 0;
+    uint64_t cpu_seen = 0;   /* bit i: a SNAP_T_CPU section for vCPU i was seen and applied */
     int ok = 1;
     while (ok && r.i < r.n) {
         uint32_t tag;
@@ -508,11 +606,16 @@ MAYBE_UNUSED static int snap_apply(const uint8_t *buf, size_t sz)
         case SNAP_T_CMOS: if ((ok = snap_load_cmos(&body, now))) seen |= 1u << 4; break;
         case SNAP_T_KBD:  if ((ok = snap_load_kbd(&body))) seen |= 1u << 5; break;
         case SNAP_T_UART: if ((ok = snap_load_uart(&body))) seen |= 1u << 6; break;
+        case SNAP_T_CPU: {
+            uint32_t which;
+            if ((ok = snap_load_cpu(&body, &which))) cpu_seen |= 1ull << which;
+            break; }
         default: break;   /* an unrecognised section from a newer vslop: skip it */
         }
         r.i += len;
     }
-    return ok && (seen & SNAP_REQUIRED) == SNAP_REQUIRED;
+    uint64_t cpu_required = g_ncpu >= 64 ? ~0ull : (1ull << g_ncpu) - 1;
+    return ok && (seen & SNAP_REQUIRED) == SNAP_REQUIRED && (cpu_seen & cpu_required) == cpu_required;
 }
 /* File-backed wrapper, for whoever (nothing yet - see above) loads a
  * snapshot file rather than an in-memory buffer. */

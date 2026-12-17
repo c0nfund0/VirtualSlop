@@ -106,6 +106,64 @@ Run on Linux/KVM:
   if NAME already exists; Windows device names (COM9) and trailing `./ `
   passed the name check - ported tools/vslop_mgr.py's WIN_DEVICES rule
   into snap_name_ok() on both builds. Not yet re-tested on the bench.
+- **Snapshots (Stage V), second increment (2026-12-17): per-vCPU state.**
+  `cpu_state_get()`/`cpu_state_set()` (new platform-contract functions,
+  `struct CpuState` in `src/vslop_snap.h`) capture GPRs, RIP, RFLAGS,
+  control registers, EFER, every segment and table register with its full
+  hidden state, the guest's own debug registers, and whether the CPU is
+  halted - implemented for KVM (`KVM_GET_REGS`/`SREGS`/`DEBUGREGS`/
+  `MP_STATE`) and WHP (`WHvGetVirtualProcessorRegisters`, 41 registers,
+  mirroring `gdb_plat_get()`'s existing style); one `SNAP_T_CPU` section
+  per vCPU, `SNAP_VERSION` bumped to 3. Checked in `tests/test_snapshot.c`
+  (97 checks) against `tests/control_stub.h`'s stand-in (a plain array);
+  the real ioctl/WHP marshaling is compile-checked only - no `/dev/kvm`,
+  no Windows SDK/MinGW in this sandbox to run it. **Still not done, and
+  this remains a correctness gap:** the local APIC's own internal state
+  and any pending interrupt/exception event (a separate hypervisor API on
+  both platforms - `KVM_GET_LAPIC`/`WHvGetVirtualProcessorInterruptControllerState2`,
+  not plain register get/set), and x87/SSE state. `snapshot load` stays a
+  tested-primitive-only until those exist too; still not exposed on the
+  control port. Never run on WHP. The WHP side recalls a few struct field
+  names (`WHV_X64_SEGMENT_REGISTER.Attributes`/`.Limit`,
+  `WHV_X64_TABLE_REGISTER.Base`/`.Limit`) from the public header rather
+  than checking them against the real one - flagged in `src/vslop.c`'s
+  own comment; if it does not compile on the bench, that field name is
+  the first thing to check against the real `WinHvPlatformDefs.h`.
+- **GDB on WHP with 2+ CPUs, two more crash bugs found and fixed
+  (2026-12-17), neither verified on real WHP:**
+  1. Bench report 18:51 (re-opened after `whp_clear_halt()`, which fixed
+     a real but different problem): `gdb_plat_debug()` recomputed and
+     applied the partition-wide exception-exit bitmap from each CPU's own
+     thread, independently, right before that CPU's own next entry - the
+     bench's instrumented trace caught two CPUs doing this concurrently,
+     and WHP left the one that lost the race unable to run
+     (`WHV_E_INVALID_VP_STATE`); confirmed by the bench's own experiment
+     (set once at setup, never touched again at runtime: 8 sessions, 16
+     breakpoint hits, no crash). Fixed: a new platform hook,
+     `gdb_plat_intercepts(bp, db)` (declared in `src/gdbstub.h`), called
+     only from `gdb_attach()`, the `Z`/`z` breakpoint handler and
+     `gdb_detach()` - all three only once every CPU is already confirmed
+     parked - instead of from `gdb_sync()`'s per-CPU, unsynchronized path.
+     `#DB` now stays on for the whole gdb session once attached (hardware
+     breakpoints, watchpoints and single-step all need it, and recomputing
+     it per change bought nothing); `#BP` still turns on and off, but only
+     from the `Z`/`z` handler.
+  2. Bench report 19:29: with `#BP` always intercepted for the gdb
+     session's duration (a consequence of fix 1 above), the *guest's own*
+     INT3 (Linux's `text_poke`, Windows) started killing vslop too
+     (`whp_exception()`'s re-injection left the next
+     `WHvRunVirtualProcessor()` failing with
+     `WHvRunVpExitReasonInvalidVpRegisterValue`). The pending-event write
+     only set `EventPending`/`EventType`/`Vector`; added
+     `InstructionLength = 1` for vector 3 (recalled from the public
+     `WinHvPlatformDefs.h` layout, not checked against the real header -
+     the part most likely to be wrong if this does not compile) and
+     switched to always writing both the pending event and RIP registers
+     in one call instead of conditionally.
+  Please re-run the bench's exact repros (hbreak on a 2-CPU guest on both
+  Linux and Windows 11, continue; also a *pure* software-breakpoint-only
+  session with no hardware breakpoint ever set, in case that narrower
+  path still reaches a halted CPU some other way) after this.
 - **Secure Boot (Stage 4b item 7, 2026-12-17), first piece:** persistent
   UEFI NVRAM, a prerequisite - without it, any Secure Boot keys enrolled in
   a run would reset to "none enrolled" on the very next one, so there is

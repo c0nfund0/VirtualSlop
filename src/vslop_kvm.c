@@ -158,6 +158,7 @@ static uint64_t host_size(HostFile f)
     if (fstat(f, &st) < 0) return 0;
     return (uint64_t)st.st_size;
 }
+static int host_path_exists(const char *path) { struct stat st; return stat(path, &st) == 0; }
 static int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
 {
     uint8_t *p = buf;
@@ -792,6 +793,93 @@ static int gdb_plat_set(int cpu, const GdbRegs *r)
     if (cpu == 0) flags_stale = 1;
     return 1;
 }
+
+/* struct CpuState's SegState.attrib <-> struct kvm_segment's separate
+ * type/s/dpl/present/avl/l/db/g bitfields (src/vslop_snap.h: the standard
+ * hardware "access rights" encoding, bits 3:0 type, 4 S, 6:5 DPL, 7
+ * present, 12 AVL, 13 L, 14 D/B, 15 G). unusable mirrors !present, the
+ * usual convention for a null or not-present segment. */
+static uint16_t kvm_seg_attrib(const struct kvm_segment *s)
+{
+    return (uint16_t)((s->type & 0xF) | (s->s ? 1u << 4 : 0) | ((s->dpl & 3u) << 5) |
+                       (s->present ? 1u << 7 : 0) | (s->avl ? 1u << 12 : 0) | (s->l ? 1u << 13 : 0) |
+                       (s->db ? 1u << 14 : 0) | (s->g ? 1u << 15 : 0));
+}
+static void kvm_seg_from(struct kvm_segment *s, uint16_t sel, uint16_t attrib, uint32_t limit, uint64_t base)
+{
+    memset(s, 0, sizeof *s);
+    s->selector = sel; s->base = base; s->limit = limit;
+    s->type = attrib & 0xF; s->s = (uint8_t)((attrib >> 4) & 1); s->dpl = (uint8_t)((attrib >> 5) & 3);
+    s->present = (uint8_t)((attrib >> 7) & 1); s->avl = (uint8_t)((attrib >> 12) & 1);
+    s->l = (uint8_t)((attrib >> 13) & 1); s->db = (uint8_t)((attrib >> 14) & 1); s->g = (uint8_t)((attrib >> 15) & 1);
+    s->unusable = s->present ? 0 : 1;
+}
+/* Full per-vCPU state for snapshots (src/vslop_snap.h). Any CPU, via
+ * gdb_fd() for the fd the way gdb_plat_get()/set() just above do (not the
+ * cached CPU-0-only k_regs/k_sregs regs_get()/regs_set() use). */
+static int cpu_state_get(int cpu, struct CpuState *s)
+{
+    int fd = gdb_fd(cpu);
+    struct kvm_regs g;
+    struct kvm_sregs sr;
+    struct kvm_debugregs dr;
+    struct kvm_mp_state mp;
+    if (fd < 0 || kioctl(fd, KVM_GET_REGS, &g) < 0 || kioctl(fd, KVM_GET_SREGS, &sr) < 0 ||
+        kioctl(fd, KVM_GET_DEBUGREGS, &dr) < 0 || kioctl(fd, KVM_GET_MP_STATE, &mp) < 0)
+        return 0;
+    const uint64_t q[16] = { g.rax, g.rcx, g.rdx, g.rbx, g.rsp, g.rbp, g.rsi, g.rdi,
+                             g.r8, g.r9, g.r10, g.r11, g.r12, g.r13, g.r14, g.r15 };
+    memcpy(s->gpr, q, sizeof q);
+    s->rip = g.rip; s->rflags = g.rflags;
+    s->cr0 = sr.cr0; s->cr2 = sr.cr2; s->cr3 = sr.cr3; s->cr4 = sr.cr4; s->cr8 = sr.cr8; s->efer = sr.efer;
+    const struct kvm_segment *sg[6] = { &sr.cs, &sr.ss, &sr.ds, &sr.es, &sr.fs, &sr.gs };
+    for (int i = 0; i < 6; i++) {
+        s->seg[i].selector = sg[i]->selector; s->seg[i].limit = sg[i]->limit;
+        s->seg[i].base = sg[i]->base; s->seg[i].attrib = kvm_seg_attrib(sg[i]);
+    }
+    s->ldtr.selector = sr.ldt.selector; s->ldtr.limit = sr.ldt.limit;
+    s->ldtr.base = sr.ldt.base; s->ldtr.attrib = kvm_seg_attrib(&sr.ldt);
+    s->tr.selector = sr.tr.selector; s->tr.limit = sr.tr.limit;
+    s->tr.base = sr.tr.base; s->tr.attrib = kvm_seg_attrib(&sr.tr);
+    s->gdtr_base = sr.gdt.base; s->gdtr_limit = (uint16_t)sr.gdt.limit;
+    s->idtr_base = sr.idt.base; s->idtr_limit = (uint16_t)sr.idt.limit;
+    for (int i = 0; i < 4; i++) s->dr[i] = dr.db[i];
+    s->dr6 = dr.dr6; s->dr7 = dr.dr7;
+    s->halted = mp.mp_state == KVM_MP_STATE_HALTED;
+    return 1;
+}
+static int cpu_state_set(int cpu, const struct CpuState *s)
+{
+    int fd = gdb_fd(cpu);
+    if (fd < 0) return 0;
+    struct kvm_regs g;
+    memset(&g, 0, sizeof g);
+    g.rax = s->gpr[0]; g.rcx = s->gpr[1]; g.rdx = s->gpr[2]; g.rbx = s->gpr[3];
+    g.rsp = s->gpr[4]; g.rbp = s->gpr[5]; g.rsi = s->gpr[6]; g.rdi = s->gpr[7];
+    g.r8 = s->gpr[8]; g.r9 = s->gpr[9]; g.r10 = s->gpr[10]; g.r11 = s->gpr[11];
+    g.r12 = s->gpr[12]; g.r13 = s->gpr[13]; g.r14 = s->gpr[14]; g.r15 = s->gpr[15];
+    g.rip = s->rip; g.rflags = s->rflags | 2;
+    if (kioctl(fd, KVM_SET_REGS, &g) < 0) return 0;
+    struct kvm_sregs sr;
+    if (kioctl(fd, KVM_GET_SREGS, &sr) < 0) return 0;
+    sr.cr0 = s->cr0; sr.cr2 = s->cr2; sr.cr3 = s->cr3; sr.cr4 = s->cr4; sr.cr8 = s->cr8; sr.efer = s->efer;
+    struct kvm_segment *sg[6] = { &sr.cs, &sr.ss, &sr.ds, &sr.es, &sr.fs, &sr.gs };
+    for (int i = 0; i < 6; i++) kvm_seg_from(sg[i], s->seg[i].selector, s->seg[i].attrib, s->seg[i].limit, s->seg[i].base);
+    kvm_seg_from(&sr.ldt, s->ldtr.selector, s->ldtr.attrib, s->ldtr.limit, s->ldtr.base);
+    kvm_seg_from(&sr.tr, s->tr.selector, s->tr.attrib, s->tr.limit, s->tr.base);
+    sr.gdt.base = s->gdtr_base; sr.gdt.limit = s->gdtr_limit;
+    sr.idt.base = s->idtr_base; sr.idt.limit = s->idtr_limit;
+    if (kioctl(fd, KVM_SET_SREGS, &sr) < 0) return 0;
+    struct kvm_debugregs dr;
+    memset(&dr, 0, sizeof dr);
+    for (int i = 0; i < 4; i++) dr.db[i] = s->dr[i];
+    dr.dr6 = s->dr6; dr.dr7 = s->dr7;
+    kioctl(fd, KVM_SET_DEBUGREGS, &dr);
+    struct kvm_mp_state mp = { .mp_state = s->halted ? KVM_MP_STATE_HALTED : KVM_MP_STATE_RUNNABLE };
+    kioctl(fd, KVM_SET_MP_STATE, &mp);
+    if (cpu == 0) flags_stale = 1;
+    return 1;
+}
 /* KVM_SET_GUEST_DEBUG: KVM sets TF for a step and loads our debug
  * registers itself, and gives #BP/#DB to us as KVM_EXIT_DEBUG. */
 static void gdb_plat_debug(int cpu, const GdbDebug *d)
@@ -810,6 +898,10 @@ static void gdb_plat_debug(int cpu, const GdbDebug *d)
     if (kioctl(fd, KVM_SET_GUEST_DEBUG, &g) < 0 && !told++)
         fprintf(stderr, "vslop: gdb: KVM_SET_GUEST_DEBUG failed: %s\n", strerror(errno));
 }
+/* No partition-wide exception bitmap on KVM: KVM_SET_GUEST_DEBUG above is
+ * entirely per-vcpu, so there is nothing here for this to do (the WHP
+ * build needs it - see gdbstub.h's declaration). */
+static void gdb_plat_intercepts(int bp, int db) { (void)bp; (void)db; }
 static int gdb_plat_caps(void)
 {
     static int caps = -1;

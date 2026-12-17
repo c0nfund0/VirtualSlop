@@ -554,18 +554,42 @@ both `snapshot save` and a would-be loader refuse outright, before
 touching the file, once the total would reach the 32-bit ceiling
 `host_save_file()`/`host_pread()` still have - true streaming past that
 needs a host file-write primitive that does not exist yet).
-**Deliberately not done yet, and this is a correctness gap, not just a
-missing feature:** per-vCPU registers. Because of that, `snapshot load` is
-a tested primitive (`snap_apply()`) only - nothing calls it on a live guest:
-doing so today would restore RAM and device state to the snapshot's moment
-while the vCPU kept running from wherever it currently was, which is the
-"resumes subtly wrong rather than visibly broken" failure this file's own
-design warns about, just applied to the whole machine. vCPU register
-capture (WHvGetVirtualProcessorRegisters / KVM_GET_REGS+SREGS+FPU+MSRS) is
-the next piece needed before `snapshot load` can be exposed at runtime;
-after that, every later device module (VGA/CRTC, PCI config space,
-AHCI/IDE, xHCI/USB HID, e1000e, I/O APIC/local APIC, TPM) still needs its
-own `_save()`/`_load()`, same pattern as the Stage 2 modules below.
+**Per-vCPU state (second increment, 2026-12-17): done for GPRs, RIP,
+RFLAGS, control registers, EFER, every segment and table register with
+its full hidden state, the guest's own debug registers, and whether each
+CPU is halted** - `cpu_state_get()`/`cpu_state_set()` (declared in
+`src/vslop_core.h`'s platform contract, implemented in both `vslop_kvm.c`
+via `KVM_GET_REGS`/`KVM_GET_SREGS`/`KVM_GET_DEBUGREGS`/`KVM_GET_MP_STATE`
+and `vslop.c` via `WHvGetVirtualProcessorRegisters` with the equivalent
+41-register set), one `SNAP_T_CPU` section per vCPU (`SNAP_VERSION`
+bumped to 3). Verified the same way as everything else in `tests/test_snapshot.c`
+(now 97 checks): two CPUs' worth of known, distinct register values round
+trip correctly through the format, and a snapshot missing one CPU's
+section is refused, same as a missing device section - all against
+`tests/control_stub.h`'s stand-in `cpu_state_get()`/`set()` (a plain
+array), since the real KVM ioctl / WHP register marshaling needs actual
+hardware to exercise and can only be compile-checked here (no `/dev/kvm`,
+no Windows SDK/MinGW in this sandbox - the same limitation as everything
+else in this project that needs real hardware). The WHP side recalls a
+few struct field names (`WHV_X64_SEGMENT_REGISTER.Attributes`/`.Limit`,
+`WHV_X64_TABLE_REGISTER.Base`/`.Limit`) from the public header rather
+than checking them against the real one, flagged in `src/vslop.c`'s own
+comment, docs/WHP_VERIFY.md-style.
+**Still not done, and this remains a correctness gap, not just a missing
+feature:** the local APIC's own internal state (ID, TPR, ICR, timer,
+IRR/ISR/TMR - a separate hypervisor API on both platforms, `KVM_GET_LAPIC`/
+`WHvGetVirtualProcessorInterruptControllerState2`, not plain register
+get/set) and any pending interrupt/exception event the hypervisor is
+holding, plus x87/SSE state. Because of those, `snapshot load` is still a
+tested primitive (`snap_apply()`) only - nothing calls it on a live guest:
+doing so today could still resume a guest that was about to take an
+interrupt as if it had vanished, which is the "resumes subtly wrong
+rather than visibly broken" failure this file's own design warns about,
+now narrowed from "the whole machine" to specifically APIC and pending
+events. After those: every later device module (VGA/CRTC, PCI config
+space, AHCI/IDE, xHCI/USB HID, e1000e, I/O APIC/local APIC's own
+device-level state, TPM) still needs its own `_save()`/`_load()`, same
+pattern as the Stage 2 modules below.
 
 Full machine state - RAM, every vCPU, every device - saved and later restored
 to resume exactly where it left off. Two consumers already named elsewhere in

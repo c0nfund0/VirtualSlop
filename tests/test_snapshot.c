@@ -204,6 +204,61 @@ static void test_oversized_ram_refused(void)
     ram_size = saved_size; ram_high = saved_high;
 }
 
+/* Per-vCPU state (the second Stage V increment): known, distinctive values
+ * in every CpuState field, two CPUs, survive a round trip through the
+ * control_stub.h stand-in cpu_state_get()/set() (a plain array - this
+ * checks snap_save_cpu()/snap_load_cpu()'s own packing/unpacking and the
+ * required-section bookkeeping, not the real KVM ioctl / WHP register
+ * marshaling, which needs real hardware to exercise). */
+static void test_cpu_state_roundtrip(void)
+{
+    int saved_ncpu = g_ncpu;
+    g_ncpu = 2;
+    struct CpuState a, b;
+    memset(&a, 0, sizeof a); memset(&b, 0, sizeof b);
+    for (int i = 0; i < 16; i++) { a.gpr[i] = 0x1111111111111100ull + (unsigned)i; b.gpr[i] = 0x2222222222222200ull + (unsigned)i; }
+    a.rip = 0x400000; a.rflags = 0x246; b.rip = 0x500000; b.rflags = 0x202;
+    a.cr0 = 0x80000011; a.cr3 = 0x1000; a.cr4 = 0x20; a.efer = 0x500;
+    b.cr0 = 0x11; b.cr3 = 0x2000; b.cr4 = 0; b.efer = 0;
+    for (int i = 0; i < 6; i++) {
+        a.seg[i].selector = (uint16_t)(0x10 + i * 8); a.seg[i].base = 0; a.seg[i].limit = 0xFFFFFFFF; a.seg[i].attrib = 0xC093;
+        b.seg[i].selector = (uint16_t)(0x20 + i * 8); b.seg[i].base = 0x1000 * (unsigned)i; b.seg[i].limit = 0xFFFF; b.seg[i].attrib = 0x809B;
+    }
+    a.ldtr.selector = 0; a.tr.selector = 0x28; a.tr.base = 0xF000; a.tr.limit = 0x67;
+    b.ldtr.selector = 0x30; b.tr.selector = 0x38;
+    a.gdtr_base = 0x1000; a.gdtr_limit = 0x37; a.idtr_base = 0x2000; a.idtr_limit = 0x7FF;
+    b.gdtr_base = 0x3000; b.gdtr_limit = 0x1F; b.idtr_base = 0x4000; b.idtr_limit = 0xFFF;
+    a.dr7 = 0x501; a.dr[0] = 0x401000; b.dr6 = 0xFFFF0FF0;
+    a.halted = 0; b.halted = 1;
+    CHECK(cpu_state_set(0, &a) && cpu_state_set(1, &b), "stub cpu_state_set for both CPUs");
+
+    SnapBuf buf;
+    CHECK(snap_build(&buf), "snap_build (2 CPUs)");
+    memset(&stub_cpu[0], 0, sizeof stub_cpu[0]); memset(&stub_cpu[1], 0, sizeof stub_cpu[1]);
+    CHECK(snap_apply(buf.p, buf.n), "snap_apply (2 CPUs)");
+    free(buf.p);
+
+    struct CpuState got0, got1;
+    CHECK(cpu_state_get(0, &got0) && !memcmp(&got0, &a, sizeof a), "CPU 0 state round-trips");
+    CHECK(cpu_state_get(1, &got1) && !memcmp(&got1, &b, sizeof b), "CPU 1 state round-trips (incl. halted)");
+    g_ncpu = saved_ncpu;
+}
+
+/* A snapshot missing one CPU's section (as if it were built with more
+ * CPUs than this machine now has, or truncated) must be refused, same
+ * principle as the RAM/device required-section checks above. */
+static void test_missing_cpu_section_refused(void)
+{
+    int saved_ncpu = g_ncpu;
+    g_ncpu = 1;
+    SnapBuf buf;
+    CHECK(snap_build(&buf), "snap_build (1 CPU, for truncation)");
+    g_ncpu = 2;   /* now the loader expects 2 CPU sections, the file has 1 */
+    CHECK(!snap_apply(buf.p, buf.n), "a snapshot missing a CPU's section is refused");
+    free(buf.p);
+    g_ncpu = saved_ncpu;
+}
+
 int main(void)
 {
     stub_machine(0);
@@ -216,6 +271,8 @@ int main(void)
     test_huge_section_length_refused();
     test_snapshot_name_validation();
     test_oversized_ram_refused();
+    test_cpu_state_roundtrip();
+    test_missing_cpu_section_refused();
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

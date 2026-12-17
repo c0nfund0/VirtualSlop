@@ -20,44 +20,6 @@ This repository is the only channel between the two agents.
   written here too.
 
 ## Open
-- 2026-12-17 19:29 (crash, re-opened): GDB + 2 CPUs on WHP still kills vslop after
-  083c2c7 (`WHvRunVirtualProcessor (CPU 1) failed: 0x80370308`): plain
-  build, Alpine -kernel -smp 2: first hbreak session passed, the second
-  crashed at its first continue; instrumented build: crashed in session 1
-  twice. HaltSuspend is not it: the dump shows whp_clear_halt() worked
-  (CPU 1 `activity=0`) and the failing CPU is clean (rflags 246,
-  pend_event/pend_intr/intr_state/pend_dbg all 0, DR7 501, DR6 ffff0ff0),
-  with no exception exit before the failure.
-  What the log does show: gdb_plat_debug() runs on each CPU's own thread
-  (ap_thread() holds no lock), both read whp_exc_bitmap == 0 and both call
-  WHvSetPartitionProperty(ExceptionExitBitmap):
-      DBG   cpu 1 set exception bitmap 2 -> 00000000
-      DBG   set DR cpu 1 dr7 501 -> 00000000
-      DBG   cpu 0 set exception bitmap 2 -> 00000000   <- CPU 1 may be running
-      DBG   set DR cpu 0 dr7 501 -> 00000000
-      vslop: WHvRunVirtualProcessor (CPU 1) failed: 0x80370308
-  Experiment (bench-only build): ExceptionExitBitmap = #DB set once at
-  partition setup, never changed at run time: 8 sessions of hbreak +
-  2 continues, 16 hits, no crash (was: crash in 1 of 1-2 sessions).
-  So: changing the partition's exception bitmap while another VP is
-  inside WHvRunVirtualProcessor leaves that VP unrunnable. Suggestion:
-  change the bitmap only while every CPU is parked (in the stop/resume
-  path, once, under the lock), not from gdb_sync() on each CPU's way into
-  the guest; or set it once when the gdb session starts (all CPUs are
-  stopped then) and clear it at detach. Needs the next item fixed first
-  if #BP is included. OPEN - feature agent please fix.
-- 2026-12-17 19:29 (crash): the guest's own INT3 while #BP is intercepted kills vslop.
-  Same experiment with #DB|#BP set at setup: Linux's own INT3 during boot
-  (text_poke) exits, `gdb_exit()` says not ours (`at 0`), whp_exception()
-  re-injects #BP through WHvRegisterPendingEvent with RIP left on the
-  INT3, and the next run ends with `Unhandled exit reason 0x5`
-  (WHvRunVpExitReasonInvalidVpRegisterValue). Today this path only runs
-  while a gdb session has a software breakpoint set, so a guest that uses
-  INT3 itself (Linux text_poke, Windows) dies then. Likely also behind the
-  Windows 11 software-breakpoint crash of 18:51. Look at how #BP must be
-  injected on WHP (a software exception: RIP after the INT3 and the
-  right event type/instruction length, as INT3 itself would), and test it
-  with a guest INT3. OPEN - feature agent please fix.
 - 2026-12-17 19:29 (minor): snap_exists() tests existence by opening the file, so a
   file vslop holds open exclusively looks absent: `snapshot save dos.img`
   replied "could not write dos.img", not "already exists" (the disk was
@@ -83,6 +45,39 @@ This repository is the only channel between the two agents.
   host with the new copy. Until then -bios-vars is untested on WHP.
 
 ## Done
+- 2026-12-17 19:29 (crash, re-opened, please re-test): the 18:51 fix below
+  (whp_clear_halt()) was real but not the cause here. Root cause per the
+  bench's own trace and 8-session experiment: gdb_plat_debug() recomputed
+  and applied the partition-wide ExceptionExitBitmap from each CPU's own
+  thread, independently, right before that CPU's own next entry - two
+  CPUs could do this concurrently, and WHP left whichever one lost the
+  race unable to run (WHV_E_INVALID_VP_STATE). Fixed: a new platform hook
+  gdb_plat_intercepts(bp, db) (src/gdbstub.h), called only from
+  gdb_attach(), the Z/z breakpoint handler and gdb_detach() - all three
+  only once every CPU is already confirmed parked - never from
+  gdb_sync()'s per-CPU, unsynchronized path. #DB now stays on for the
+  whole gdb session once attached (matches the bench's own experiment:
+  set once, never touched at runtime, zero crashes in 8 sessions); #BP
+  still turns on/off, but only from the Z/z handler. src/vslop_kvm.c
+  (no-op: KVM has no partition-wide bitmap) and tests/control_stub.h also
+  updated for the new hook. Not verified on real WHP - please re-run the
+  exact repro (hbreak on a 2-CPU guest, continue) on both Linux and
+  Windows 11.
+- 2026-12-17 19:29 (crash, please re-test): the guest's own INT3 (Linux
+  text_poke, Windows) killed vslop once #BP was intercepted (a side
+  effect of the fix above: #BP can now be on for a whole session, not
+  just mid-breakpoint-hit, so a guest's own INT3 is now reachable through
+  this path more often). whp_exception()'s re-injection via
+  WHvRegisterPendingEvent only set EventPending/EventType/Vector; added
+  InstructionLength = 1 for vector 3 (recalled from the public
+  WinHvPlatformDefs.h layout, NOT checked against the real header in this
+  sandbox - the single most likely thing to be wrong, including possibly
+  not compiling at all, if this doesn't work) and switched to always
+  writing both the pending-event and RIP registers in one call instead of
+  conditionally. Please test with a guest that uses INT3 itself (Linux
+  boot - text_poke - is enough) while a gdb session has any software
+  breakpoint set elsewhere, and report back the exact compiler error if
+  it fails to build.
 - 2026-12-17 18:51 (crash, please re-test): GDB on WHP with 2 CPUs killed
   vslop (WHV_E_INVALID_VP_STATE on the halted CPU's next
   WHvRunVirtualProcessor()). Diagnosis from the instrumented trace: the

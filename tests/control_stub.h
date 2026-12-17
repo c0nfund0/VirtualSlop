@@ -156,7 +156,14 @@ static int gdb_plat_set(int cpu, const GdbRegs *r)
     return 1;
 }
 static void gdb_plat_debug(int cpu, const GdbDebug *d) { stub_dbg[cpu] = *d; }
+static int stub_intercepts_bp, stub_intercepts_db, stub_intercepts_calls;
+static void gdb_plat_intercepts(int bp, int db) { stub_intercepts_bp = bp; stub_intercepts_db = db; stub_intercepts_calls++; }
 static int gdb_plat_caps(void) { return stub_caps; }
+/* src/vslop_core.h's contract (src/vslop_snap.h, Stage V): a plain array,
+ * same pattern as stub_gr[] above - no real vCPU here to marshal to/from. */
+static struct CpuState stub_cpu[64];
+static int cpu_state_get(int cpu, struct CpuState *s) { *s = stub_cpu[cpu]; return 1; }
+static int cpu_state_set(int cpu, const struct CpuState *s) { stub_cpu[cpu] = *s; return 1; }
 /* CPU i once: its stopping point, then, if let through with a debugger
  * attached, a little of the guest. */
 static void stub_cpu_pass(int i)

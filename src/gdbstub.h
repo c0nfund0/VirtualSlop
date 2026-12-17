@@ -57,7 +57,25 @@
  * On CPU `cpu`'s own thread, guest not running on it: */
 static int  gdb_plat_get(int cpu, GdbRegs *r);            /* 1 = read */
 static int  gdb_plat_set(int cpu, const GdbRegs *r);      /* gpr, rip, rflags only; 1 = written */
-static void gdb_plat_debug(int cpu, const GdbDebug *d);   /* intercepts, single step, DR0-3/DR7 */
+static void gdb_plat_debug(int cpu, const GdbDebug *d);   /* single step, DR0-3/DR7: this CPU's own registers only */
+/* Which exceptions (#BP, #DB) the whole partition exits on. Call only
+ * under LOCK() at a point every CPU is already confirmed parked (after
+ * gdb_stop_all() returns 1, or at detach) - gdb_attach(), the Z/z
+ * handler and gdb_detach() are the only call sites, all three. Bench
+ * report 2026-12-17 19:29 (crash): this used to be recomputed and applied
+ * per CPU, from gdb_sync() right before that CPU's own next entry -
+ * unsynchronized across CPUs, so one CPU's WHvSetPartitionProperty could
+ * race another CPU's WHvRunVirtualProcessor and leave it unrunnable
+ * (WHV_E_INVALID_VP_STATE) on WHP. One call, only once every CPU is
+ * confirmed stopped, has no such race. #DB stays on for the whole
+ * session once attached (hardware breakpoints, watchpoints and
+ * single-step all need it, and the bench's own 8-session experiment
+ * validated exactly this - set once at setup, never toggled at runtime,
+ * zero crashes) rather than being toggled on each watchpoint add/remove;
+ * #BP (software breakpoints) still turns on and off, but only from the
+ * Z/z handler, which is always reached with the session already stopped,
+ * never from gdb_sync()'s per-CPU, unsynchronized path. */
+static void gdb_plat_intercepts(int bp, int db);
 /* Any thread: what this platform can do, GDB_CAN_* bits. */
 static int  gdb_plat_caps(void);
 #define GDB_CAN_SW   1     /* software breakpoints (#BP exits) */
@@ -655,6 +673,7 @@ static void gdb_detach(void)
     gdb.on = 0;
     gdb.ev = GDB_EV_NONE;
     gdb_changed();
+    gdb_plat_intercepts(0, 0);
     UNLOCK();
     gdbc.running = 0;
     ATOM_XCHG(&gdb_hold, 0);
@@ -681,6 +700,12 @@ static void gdb_attach(CtlConn *c)
         ctl_reply(c, "ERR gdb: not every CPU stopped within %d ms", CTL_WAIT_MS);
         return;
     }
+    /* #DB stays on for the whole session (hardware breakpoints, watchpoints
+     * and single-step all need it, and recomputing it per state change -
+     * even synchronized - buys nothing a guest is likely to notice: see
+     * gdb_plat_intercepts()'s comment). #BP starts off; the Z/z handler
+     * turns it on only once a software breakpoint actually exists. */
+    LOCK(); gdb_plat_intercepts(0, 1); UNLOCK();
     int caps = gdb_plat_caps();
     ctl_reply(c, "OK gdb: %d CPU%s stopped, now speaking the GDB remote protocol%s", gdb_ncpu(), gdb_ncpu() > 1 ? "s" : "",
               (caps & 7) == 7 ? "" : " (this system cannot do every kind of breakpoint or stepping)");
@@ -930,6 +955,7 @@ static void gdb_packet(CtlConn *c, const char *p, size_t len)
         else if (k == 'Z') e = gdb_hw_insert((int)z, a, kind);
         else gdb_hw_remove((int)z, a, kind);
         gdb_changed();
+        if (z == 0 && !e) gdb_plat_intercepts(gdb.nsw > 0, 1);   /* #BP only while a software breakpoint exists */
         UNLOCK();
         if (e) gdb_err(c, e); else gdb_puts(c, "OK");
         return; }

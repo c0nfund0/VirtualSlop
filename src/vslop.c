@@ -133,6 +133,7 @@ static uint64_t host_size(HostFile f)
     if (!GetFileSizeEx(f, &sz)) return 0;
     return (uint64_t)sz.QuadPart;
 }
+static int host_path_exists(const char *path) { return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES; }
 static int host_seek(HostFile f, uint64_t off)
 {
     LARGE_INTEGER p;
@@ -1378,21 +1379,38 @@ static int gdb_plat_set(int cpu, const GdbRegs *r)
     v[16].Reg64 = r->rip; v[17].Reg64 = r->rflags | 2;
     return g_part && cpu >= 0 && cpu < g_ncpu && SUCCEEDED(WHvSetVirtualProcessorRegisters(g_part, (UINT32)cpu, nm, 18, v));
 }
+/* Fixes bench report 2026-12-17 19:29 (crash, re-opened - whp_clear_halt()
+ * above was a real fix for a real problem, just not THE problem here):
+ * gdb_plat_debug() used to recompute and apply this same partition-wide
+ * property from inside itself, on each CPU's own thread, independently,
+ * right before that CPU's own next entry - the bench's instrumented trace
+ * caught two CPUs doing exactly that concurrently (each deciding it
+ * needed to flip the bitmap on, moments before one of them tried to run),
+ * and WHP left the one that lost the race unable to run at all
+ * (WHV_E_INVALID_VP_STATE), confirmed by the bench's own experiment:
+ * setting this bitmap once at partition setup and never touching it again
+ * at runtime made the crash disappear across 8 sessions. Only gdbstub.h's
+ * gdb_attach(), its Z/z handler and gdb_detach() call this now - all
+ * three only when every CPU is already confirmed parked (see
+ * gdb_plat_intercepts()'s declaration in gdbstub.h) - so no two CPUs can
+ * ever be racing a Run call against this write again. */
+static void gdb_plat_intercepts(int bp, int db)
+{
+    if (!g_part || !whp_exc_ok) return;
+    UINT64 want = (bp ? 1u << 3 : 0) | (db ? 1u << 1 : 0);
+    if (want == whp_exc_bitmap) return;
+    WHV_PARTITION_PROPERTY pp;
+    memset(&pp, 0, sizeof pp);
+    pp.ExceptionExitBitmap = want;
+    if (SUCCEEDED(WHvSetPartitionProperty(g_part, WHvPartitionPropertyCodeExceptionExitBitmap, &pp, sizeof pp)))
+        whp_exc_bitmap = want;
+}
 static void gdb_plat_debug(int cpu, const GdbDebug *d)
 {
     if (!g_part || !whp_exc_ok || cpu < 0 || cpu >= g_ncpu) return;
     whp_clear_halt(cpu);   /* see whp_clear_halt()'s comment above gdb_plat_get() */
     UINT32 vp = (UINT32)cpu;
     WhpDbg *w = &whp_dbg[cpu];
-    /* exceptions: one bitmap for the partition, the same from every CPU */
-    UINT64 want = (d->sw ? 1u << 3 : 0) | (d->steps_any || d->dr7 ? 1u << 1 : 0);
-    if (want != whp_exc_bitmap) {
-        WHV_PARTITION_PROPERTY pp;
-        memset(&pp, 0, sizeof pp);
-        pp.ExceptionExitBitmap = want;
-        if (SUCCEEDED(WHvSetPartitionProperty(g_part, WHvPartitionPropertyCodeExceptionExitBitmap, &pp, sizeof pp)))
-            whp_exc_bitmap = want;
-    }
     static const WHV_REGISTER_NAME dn[5] = { WHvX64RegisterDr0, WHvX64RegisterDr1, WHvX64RegisterDr2, WHvX64RegisterDr3, WHvX64RegisterDr7 };
     if (d->dr7 || w->dr_ours) {
         WHV_REGISTER_VALUE v[5];
@@ -1418,6 +1436,105 @@ static void gdb_plat_debug(int cpu, const GdbDebug *d)
     }
 }
 static int gdb_plat_caps(void) { return whp_exc_ok ? GDB_CAN_SW | GDB_CAN_HW | GDB_CAN_STEP : 0; }
+
+/* -------------------------------------------- per-vCPU state (src/vslop_snap.h, Stage V)
+ * Same style as gdb_plat_get()/set() above, extended to every field
+ * struct CpuState needs. WHV_X64_SEGMENT_REGISTER's .Limit and
+ * .Attributes fields (CS/SS/DS/ES/FS/GS, and LDTR/TR - the WHP API treats
+ * both as ordinary segment registers, same shape) sit alongside the
+ * already-used .Selector/.Base/.Long/.Default in the same union, and
+ * .Attributes is documented as exactly the bits struct CpuState's
+ * SegState.attrib wants (src/vslop_snap.h's comment); WHV_X64_TABLE_REGISTER's
+ * .Base/.Limit (GDTR/IDTR) are recalled the same way - from the public
+ * WinHvPlatformDefs.h layout, not checked against the real header in this
+ * sandbox (no Windows SDK/MinGW here - same limitation as every other WHP
+ * change in this project, docs/WHP_VERIFY.md). */
+static int cpu_state_get(int cpu, struct CpuState *s)
+{
+    static const WHV_REGISTER_NAME nm[41] = {
+        WHvX64RegisterRax, WHvX64RegisterRcx, WHvX64RegisterRdx, WHvX64RegisterRbx,
+        WHvX64RegisterRsp, WHvX64RegisterRbp, WHvX64RegisterRsi, WHvX64RegisterRdi,
+        WHvX64RegisterR8, WHvX64RegisterR9, WHvX64RegisterR10, WHvX64RegisterR11,
+        WHvX64RegisterR12, WHvX64RegisterR13, WHvX64RegisterR14, WHvX64RegisterR15,
+        WHvX64RegisterRip, WHvX64RegisterRflags,
+        WHvX64RegisterCr0, WHvX64RegisterCr2, WHvX64RegisterCr3, WHvX64RegisterCr4,
+        WHvX64RegisterCr8, WHvX64RegisterEfer,
+        WHvX64RegisterCs, WHvX64RegisterSs, WHvX64RegisterDs, WHvX64RegisterEs,
+        WHvX64RegisterFs, WHvX64RegisterGs, WHvX64RegisterLdtr, WHvX64RegisterTr,
+        WHvX64RegisterGdtr, WHvX64RegisterIdtr,
+        WHvX64RegisterDr0, WHvX64RegisterDr1, WHvX64RegisterDr2, WHvX64RegisterDr3,
+        WHvX64RegisterDr6, WHvX64RegisterDr7,
+        WHvRegisterInternalActivityState };
+    WHV_REGISTER_VALUE v[41];
+    memset(v, 0, sizeof v);
+    if (!g_part || cpu < 0 || cpu >= g_ncpu || FAILED(WHvGetVirtualProcessorRegisters(g_part, (UINT32)cpu, nm, 41, v))) return 0;
+    for (int i = 0; i < 16; i++) s->gpr[i] = v[i].Reg64;
+    s->rip = v[16].Reg64; s->rflags = v[17].Reg64;
+    s->cr0 = v[18].Reg64; s->cr2 = v[19].Reg64; s->cr3 = v[20].Reg64; s->cr4 = v[21].Reg64;
+    s->cr8 = v[22].Reg64; s->efer = v[23].Reg64;
+    for (int i = 0; i < 6; i++) {
+        s->seg[i].selector = v[24 + i].Segment.Selector; s->seg[i].base = v[24 + i].Segment.Base;
+        s->seg[i].limit = v[24 + i].Segment.Limit; s->seg[i].attrib = v[24 + i].Segment.Attributes;
+    }
+    s->ldtr.selector = v[30].Segment.Selector; s->ldtr.base = v[30].Segment.Base;
+    s->ldtr.limit = v[30].Segment.Limit; s->ldtr.attrib = v[30].Segment.Attributes;
+    s->tr.selector = v[31].Segment.Selector; s->tr.base = v[31].Segment.Base;
+    s->tr.limit = v[31].Segment.Limit; s->tr.attrib = v[31].Segment.Attributes;
+    s->gdtr_base = v[32].Table.Base; s->gdtr_limit = v[32].Table.Limit;
+    s->idtr_base = v[33].Table.Base; s->idtr_limit = v[33].Table.Limit;
+    for (int i = 0; i < 4; i++) s->dr[i] = v[34 + i].Reg64;
+    s->dr6 = v[38].Reg64; s->dr7 = v[39].Reg64;
+    s->halted = v[40].InternalActivity.HaltSuspend != 0;
+    return 1;
+}
+static int cpu_state_set(int cpu, const struct CpuState *s)
+{
+    if (!g_part || cpu < 0 || cpu >= g_ncpu) return 0;
+    static const WHV_REGISTER_NAME nm[40] = {
+        WHvX64RegisterRax, WHvX64RegisterRcx, WHvX64RegisterRdx, WHvX64RegisterRbx,
+        WHvX64RegisterRsp, WHvX64RegisterRbp, WHvX64RegisterRsi, WHvX64RegisterRdi,
+        WHvX64RegisterR8, WHvX64RegisterR9, WHvX64RegisterR10, WHvX64RegisterR11,
+        WHvX64RegisterR12, WHvX64RegisterR13, WHvX64RegisterR14, WHvX64RegisterR15,
+        WHvX64RegisterRip, WHvX64RegisterRflags,
+        WHvX64RegisterCr0, WHvX64RegisterCr2, WHvX64RegisterCr3, WHvX64RegisterCr4,
+        WHvX64RegisterCr8, WHvX64RegisterEfer,
+        WHvX64RegisterCs, WHvX64RegisterSs, WHvX64RegisterDs, WHvX64RegisterEs,
+        WHvX64RegisterFs, WHvX64RegisterGs, WHvX64RegisterLdtr, WHvX64RegisterTr,
+        WHvX64RegisterGdtr, WHvX64RegisterIdtr,
+        WHvX64RegisterDr0, WHvX64RegisterDr1, WHvX64RegisterDr2, WHvX64RegisterDr3,
+        WHvX64RegisterDr6, WHvX64RegisterDr7 };
+    WHV_REGISTER_VALUE v[40];
+    memset(v, 0, sizeof v);
+    for (int i = 0; i < 16; i++) v[i].Reg64 = s->gpr[i];
+    v[16].Reg64 = s->rip; v[17].Reg64 = s->rflags | 2;
+    v[18].Reg64 = s->cr0; v[19].Reg64 = s->cr2; v[20].Reg64 = s->cr3; v[21].Reg64 = s->cr4;
+    v[22].Reg64 = s->cr8; v[23].Reg64 = s->efer;
+    for (int i = 0; i < 6; i++) {
+        v[24 + i].Segment.Selector = s->seg[i].selector; v[24 + i].Segment.Base = s->seg[i].base;
+        v[24 + i].Segment.Limit = s->seg[i].limit; v[24 + i].Segment.Attributes = s->seg[i].attrib;
+    }
+    v[30].Segment.Selector = s->ldtr.selector; v[30].Segment.Base = s->ldtr.base;
+    v[30].Segment.Limit = s->ldtr.limit; v[30].Segment.Attributes = s->ldtr.attrib;
+    v[31].Segment.Selector = s->tr.selector; v[31].Segment.Base = s->tr.base;
+    v[31].Segment.Limit = s->tr.limit; v[31].Segment.Attributes = s->tr.attrib;
+    v[32].Table.Base = s->gdtr_base; v[32].Table.Limit = s->gdtr_limit;
+    v[33].Table.Base = s->idtr_base; v[33].Table.Limit = s->idtr_limit;
+    for (int i = 0; i < 4; i++) v[34 + i].Reg64 = s->dr[i];
+    v[38].Reg64 = s->dr6; v[39].Reg64 = s->dr7;
+    if (FAILED(WHvSetVirtualProcessorRegisters(g_part, (UINT32)cpu, nm, 40, v))) return 0;
+    /* HaltSuspend only: read-modify-write, same as whp_clear_halt() above,
+     * so other InternalActivityState bits (e.g. StartupSuspend on an AP
+     * that was never started) are not clobbered by this. */
+    WHV_REGISTER_NAME an = WHvRegisterInternalActivityState;
+    WHV_REGISTER_VALUE av;
+    memset(&av, 0, sizeof av);
+    if (SUCCEEDED(WHvGetVirtualProcessorRegisters(g_part, (UINT32)cpu, &an, 1, &av))) {
+        av.InternalActivity.HaltSuspend = s->halted ? 1 : 0;
+        WHvSetVirtualProcessorRegisters(g_part, (UINT32)cpu, &an, 1, &av);
+    }
+    return 1;
+}
+
 /* An exception exit (#BP or #DB: the only ones in the bitmap), lock held. */
 static void whp_exception(UINT32 vp, const WHV_RUN_VP_EXIT_CONTEXT *ex)
 {
@@ -1441,16 +1558,37 @@ static void whp_exception(UINT32 vp, const WHV_RUN_VP_EXIT_CONTEXT *ex)
         }
     }
     if ((type == 1 || type == 3) && gdb_exit(cpu, (int)type, dr6, &at)) return;
-    /* The guest's own: deliver it. A #BP with RIP still on the INT3 must
-     * come back to the instruction after it, as INT3 itself would. */
+    /* The guest's own: deliver it. A #BP with RIP still on the INT3 (at=1:
+     * gdb_exit()'s KVM-convention check found the byte at the reported RIP
+     * is still the 0xCC) must come back to the instruction after it, as
+     * INT3 itself would; otherwise WHP's own reported Rip is already past
+     * it, so re-writing it to the same value is harmless.
+     * Bench report 2026-12-17 19:29 (crash): a guest's own INT3 (Linux's
+     * text_poke, Windows) while #BP is intercepted (only true while gdb
+     * has a software breakpoint set elsewhere, so this did not show up
+     * until gdbstub.h existed) made the next WHvRunVirtualProcessor() fail
+     * with WHvRunVpExitReasonInvalidVpRegisterValue. The PendingEvent
+     * write below only set EventPending/EventType/Vector; for a vector 3
+     * software exception WHvRegisterPendingEvent's ExceptionEvent also has
+     * an InstructionLength field (INT3 is 1 byte) that - recalled from the
+     * public WinHvPlatformDefs.h layout, NOT checked against the real
+     * header in this sandbox - a hardware-style exception can leave zero
+     * but a software one may need set; also switched to always writing
+     * both registers (was: only when adjusting Rip) so there is one
+     * unconditional path instead of two, since rewriting Rip to its own
+     * value when not adjusting it is a no-op. If this still does not fix
+     * a guest's own INT3, or does not even compile (the field name here
+     * is the part most likely to be wrong), that is the next thing to
+     * check against the actual header. */
     WHV_REGISTER_NAME nm[2] = { WHvRegisterPendingEvent, WHvX64RegisterRip };
     WHV_REGISTER_VALUE v[2];
     memset(v, 0, sizeof v);
     v[0].ExceptionEvent.EventPending = 1;
     v[0].ExceptionEvent.EventType = WHvX64PendingEventException;
     v[0].ExceptionEvent.Vector = type;
-    v[1].Reg64 = ex->VpContext.Rip + 1;
-    WHvSetVirtualProcessorRegisters(g_part, vp, nm, type == 3 && at ? 2 : 1, v);
+    if (type == 3) v[0].ExceptionEvent.InstructionLength = 1;
+    v[1].Reg64 = ex->VpContext.Rip + (type == 3 && at ? 1 : 0);
+    WHvSetVirtualProcessorRegisters(g_part, vp, nm, 2, v);
 }
 
 static DWORD WINAPI vcpu_thread(LPVOID unused)

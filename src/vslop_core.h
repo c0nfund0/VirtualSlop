@@ -99,6 +99,7 @@ MAYBE_UNUSED static int xt_on(void) { return debug_on("net", &xt_seen, &xt_dbg);
 /* ------------------------------------------------------ platform contract */
 typedef struct { int year, month, day, dow, hour, min, sec; } HostTime;  /* dow: 0 = Sunday */
 struct Regs;
+struct CpuState;
 static void     die(const char *fmt, ...);
 static void     kick(void);                      /* wake the vCPU loop from another thread */
 static uint64_t host_ns(void);                   /* monotonic nanoseconds */
@@ -109,6 +110,13 @@ static uint64_t host_size(HostFile f);
 static int      host_pread(HostFile f, uint64_t off, void *buf, uint32_t n);        /* 1 = all read */
 static int      host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n); /* 1 = all written */
 MAYBE_UNUSED static void host_close(HostFile f);
+/* Is there a file at path, regardless of whether it could be opened? Fixes
+ * bench report 2026-12-17 19:29 (src/vslop_snap.h's snap_exists()): a file
+ * vslop itself holds open exclusively (a running instance's own disk
+ * image, say) cannot be opened a second time even just to read, so
+ * host_open() alone cannot tell "absent" from "present but locked" apart -
+ * this can, since it never opens anything. 1 = something is there. */
+MAYBE_UNUSED static int  host_path_exists(const char *path);
 /* Call fn(ctx, name) for each file in folder dir (names only, no path)
  * until it returns 0. 0 = the folder cannot be read. */
 MAYBE_UNUSED static int  host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void *ctx);
@@ -120,6 +128,15 @@ static void     hv_msi(uint64_t addr, uint32_t data);   /* send an MSI (APIC mes
 static void     vm_destroy(void);
 static void     regs_get(struct Regs *r);
 static void     regs_set(const struct Regs *r);
+/* Full per-vCPU state for snapshots (src/vslop_snap.h, Stage V): GPRs, RIP,
+ * RFLAGS, control registers, EFER, every segment and table register with
+ * its full hidden state, the guest's own debug registers, and whether the
+ * CPU is currently halted (KVM_MP_STATE_HALTED / WHP's HaltSuspend) - NOT
+ * yet the local APIC's own internal state or a pending interrupt/exception
+ * event (see src/vslop_snap.h's struct CpuState comment for why that still
+ * matters). 1 = ok. */
+static int      cpu_state_get(int cpu, struct CpuState *s);
+static int      cpu_state_set(int cpu, const struct CpuState *s);
 static int      hv_intr_ready(void);             /* IF=1, no interrupt shadow, nothing pending */
 static void     hv_intr_inject(uint8_t vec);     /* deliver an external interrupt on next entry */
 static void     hv_intr_window(void);            /* ask for an exit once hv_intr_ready() would hold */
