@@ -565,6 +565,25 @@ Device status in one line each (Linux/KVM):
   (direct boot and OVMF). On WHP (2026-12-17) Windows 11 reads it:
   Win32_PhysicalMemory "DIMM 0" 4 GB (-m 4096), vendor VirtualSlop,
   product "vslop PC", SMBIOS 3.0, socket "CPU 0" with 2 cores.
+- Background VMs (2026-12-18, feature/background-vms): ACPI power button
+  (`src/dev_pm.h`; FADT fixed button, PM1 PWRBTN_STS/EN + SCI) and the
+  control port's `shutdown [SECONDS]` (forced off after SECONDS):
+  `tests/test_power_button.sh` on KVM; on WHP Windows 11 at the lock screen
+  shuts down cleanly (6-7 s), Ubuntu 24.04 live reaches its shutdown and
+  then waits for "remove the medium", so the timeout switched it off.
+  Windows only, **never run on Windows**: `-display none`, `-attach NAME`
+  (screen in named shared memory + input pipe, owner/Administrators DACL;
+  `src/attach.h` protocol, `src/attach_win.h`), `-service NAME`
+  (`src/service_win.h`, `service.log`), and in vslop-manager: Open screen
+  (`src/attach_view_win.h`), Shut down, Install/Remove service
+  (`src/manager_service_win.h`, elevated `--service-install DIR SID` /
+  `--service-remove DIR`, `--dry-run FILE`), Settings for display, UUID
+  (Generate) and the guest tools disc. Tested: `tests/test_attach.sh`
+  (protocol threads with ASan/UBSan; the Windows producer + viewer under
+  Wine, `tests/test_attach_win.c`), manager unit tests and `--selftest`
+  under Wine (dialogs, service plan; Wine cannot run services).
+  Owner's morning test steps: README "Background VMs". The host's
+  vslop_mgr.py needs the new copy for `-display`/`-attach`.
 - Not written: HD Audio, Secure Boot.
 
 Linux guests that load kernel modules crash intermittently on this

@@ -84,7 +84,7 @@ $(B)/vslop.exe: src/vslop.c $(SRC_H) $(MTPM_A) $(B)/vslop_res.o | $(B)
 # manifest in src/manager.rc
 $(B)/manager_res.o: src/manager.rc src/manager_res.h src/manager.manifest | $(B)
 	$(WINDRES) -Isrc src/manager.rc -O coff -o $@
-$(B)/vslop-manager.exe: src/manager_win.c src/manager_core.h src/manager_res.h src/vslop_config.h $(B)/manager_res.o | $(B)
+$(B)/vslop-manager.exe: src/manager_win.c src/manager_core.h src/manager_res.h src/vslop_config.h src/attach.h src/attach_view_win.h $(B)/manager_res.o | $(B)
 	$(MINGW) $(CFLAGS) -municode -mwindows -o $@ src/manager_win.c $(B)/manager_res.o -lcomctl32 -lcomdlg32 -lshell32 -lole32 -lws2_32 -lbcrypt -lgdi32 -luser32
 
 # for tests/test_display.sh: the SDL2 compiler flags, then the libraries

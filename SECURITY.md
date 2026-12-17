@@ -425,6 +425,54 @@ limit, short and unknown commands, small response buffers, malformed
 chains); fuzz target `virtio_gpu` (`tests/fuzz/fuzz_virtio_gpu.c`): 111,043
 runs in 4 minutes on 2026-12-17, no crash, no UBSan report.
 
+## Background VMs: attach, services (2026-12-18)
+
+Design notes for `-attach`, `-service` and the manager's service install
+(feature/background-vms). Not reviewed by a second pair of eyes yet, and
+never run on Windows.
+
+- **Who may attach.** The screen section (`Global\vslop-screen-NAME`, else
+  `Local\`) and the pipe (`\\.\pipe\vslop-attach-NAME`) get the DACL
+  `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OWNER)`, OWNER being vslop's own user
+  or `-attach-owner SID` (checked to be a SID: the string goes into SDDL).
+  Anyone who opens the pipe can type into the guest and press its power
+  button; anyone who maps the section sees the screen.
+- **Squatting.** Another user creating the names first could pose as the
+  VM: vslop refuses to start if the section name already exists, and
+  creates the pipe with `FILE_FLAG_FIRST_PIPE_INSTANCE`, one instance and
+  `PIPE_REJECT_REMOTE_CLIENTS` (tested under Wine: a squatted pipe and a
+  squatted `Global\` section both stop vslop). The viewer opens the pipe
+  with `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`, so a fake server cannot
+  impersonate the viewer's user. **Known limit:** the viewer does not check
+  who owns the pipe's server end; a squatter on a name the VM is not using
+  at the time (VM stopped) gets the viewer's keystrokes. Fix later:
+  `GetNamedPipeServerProcessId` + compare the process's user with the
+  expected one (owner, or the service's virtual account).
+- **Input from the viewer** is checked like guest input: message types and
+  fields are range-checked (`att_msg_ok()`, unit-tested with hostile
+  values); an unknown or short message closes the connection and releases
+  every key it held.
+- **The screen is read-only for the viewer** (`FILE_MAP_READ`), which
+  takes its size from the mapping (`VirtualQuery`) and checks every header
+  field against it before copying; the producer never reads the section
+  back.
+- **The service account** is the per-service virtual account
+  `NT SERVICE\vslop-ID`, with its required privileges cut to
+  SeChangeNotify and SeCreateGlobal (no SeImpersonate). It gets the VM's
+  folder (modify) and the files vm.cfg names (read, or modify for disks,
+  TPM state, writable shares and floppies); the elevated step refuses write
+  access inside `%WINDIR%`, Program Files, or to a whole drive. **Known
+  limit:** vm.cfg is writable by its owner, so the owner can later point
+  the service at any file the virtual account can reach - only files that
+  account may already read or was granted; this does not reach other
+  users' files unless they are readable by "Authenticated Users"-style
+  groups already. The service's command line is fixed at install; changing
+  vm.cfg's disk needs a reinstall to get access to the new path.
+- **The elevated step** (`vslop-manager.exe --service-install DIR SID`)
+  trusts only DIR and SID from the unelevated caller; it reads vm.cfg
+  itself and shows the full plan before doing anything. It is the
+  administrator's own UAC prompt that approves it.
+
 ## Findings
 
 ### SEC-001 - INT 13h extended read/write: 64-bit buffer address wraps the RAM check (host memory read and write)

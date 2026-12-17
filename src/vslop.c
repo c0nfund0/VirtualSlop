@@ -35,6 +35,7 @@
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "iphlpapi.lib")
 #pragma comment(lib, "bcrypt.lib")
+#pragma comment(lib, "advapi32.lib")   /* -attach's access lists, -service */
 #endif
 
 /* ------------------------------------------- what vslop_core.h asks for */
@@ -2630,6 +2631,7 @@ static int vslop_main(int argc, char **argv)
     stcp_start();   /* -serial tcp: (after -kernel/-bios pointed COM1 at the console) */
 
     if (g_headless) headless_run(bios != NULL);
+    att_start();   /* -attach with a window too: the manager's Open screen, and its Shut down */
     if (g_serial && !bios) {   /* -kernel alone: no window */
         machine_reset();
         CreateThread(NULL, 0, vcpu_thread, NULL, 0, NULL);

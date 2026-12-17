@@ -817,6 +817,17 @@ screen (drawn by the manager straight from it, redrawn by the dirty-page
 tracking) and a named pipe for keys and mouse, both readable only by the
 owner and administrators; closing the screen detaches, the VM keeps
 running.
+**Written 2026-12-18 (branch feature/background-vms), not yet run on
+Windows:** `-display none`, `-attach NAME` (`src/attach.h`,
+`src/attach_win.h`: seqlocked screen with dirty rows, 12-byte input
+messages, pipe squatting refused), `-service NAME` (`src/service_win.h`,
+`service.log`), the ACPI power button + control port `shutdown [SECONDS]`
+(run on KVM and on WHP: Windows 11 shuts down cleanly), and in the
+manager: Open screen (`src/attach_view_win.h`), Shut down, Install/Remove
+service through an elevated `--service-install`/`--service-remove` step
+(`src/manager_service_win.h`), Settings for display/UUID/guest tools.
+Tested under Wine: transport, viewer, the manager's dialogs and the
+service plan (`--dry-run`); Wine cannot run services.
 VNC server (owner, 2026-12-17): an optional `-vnc [ADDR:]PORT` (RFB,
 127.0.0.1 by default, a password) for reaching a VM's screen from another
 computer or any VNC viewer; sends only changed areas (dirty-page tracking,

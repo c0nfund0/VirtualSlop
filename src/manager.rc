@@ -7,24 +7,27 @@
 
 CREATE_PROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "manager.manifest"
 
-IDD_MAIN DIALOGEX 0, 0, 480, 260
+IDD_MAIN DIALOGEX 0, 0, 480, 330
 STYLE DS_SETFONT | WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN
 EXSTYLE WS_EX_APPWINDOW | WS_EX_CONTROLPARENT
 CAPTION "vslop VM manager"
 FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
-    CONTROL         "", IDC_LIST, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 7, 7, 386, 220
+    CONTROL         "", IDC_LIST, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 7, 7, 386, 290
     PUSHBUTTON      "&New...", IDC_NEW, 400, 7, 63, 14
     PUSHBUTTON      "&Import from VirtualBox...", IDC_IMPORT, 400, 24, 63, 14
     PUSHBUTTON      "Se&ttings...", IDC_SETTINGS, 400, 46, 63, 14
-    PUSHBUTTON      "&Start", IDC_START, 400, 68, 63, 14
-    PUSHBUTTON      "St&op", IDC_STOP, 400, 85, 63, 14
-    PUSHBUTTON      "&Reset", IDC_RESET, 400, 102, 63, 14
-    PUSHBUTTON      "&Log", IDC_LOG, 400, 124, 63, 14
-    PUSHBUTTON      "Open &folder", IDC_FOLDER, 400, 141, 63, 14
-    PUSHBUTTON      "&Delete...", IDC_DELETE, 400, 163, 63, 14
-    PUSHBUTTON      "&Preferences...", IDC_PREFS, 400, 185, 63, 14
-    LTEXT           "", IDC_STATUS, 7, 232, 456, 10, SS_NOPREFIX | SS_ENDELLIPSIS
+    PUSHBUTTON      "Install as ser&vice...", IDC_SERVICE, 400, 63, 63, 14
+    PUSHBUTTON      "&Start", IDC_START, 400, 85, 63, 14
+    PUSHBUTTON      "S&hut down", IDC_SHUTDOWN, 400, 102, 63, 14
+    PUSHBUTTON      "St&op", IDC_STOP, 400, 119, 63, 14
+    PUSHBUTTON      "&Reset", IDC_RESET, 400, 136, 63, 14
+    PUSHBUTTON      "Open scr&een", IDC_VIEW, 400, 153, 63, 14
+    PUSHBUTTON      "&Log", IDC_LOG, 400, 175, 63, 14
+    PUSHBUTTON      "Open &folder", IDC_FOLDER, 400, 192, 63, 14
+    PUSHBUTTON      "&Delete...", IDC_DELETE, 400, 214, 63, 14
+    PUSHBUTTON      "&Preferences...", IDC_PREFS, 400, 236, 63, 14
+    LTEXT           "", IDC_STATUS, 7, 302, 456, 10, SS_NOPREFIX | SS_ENDELLIPSIS
 END
 
 IDD_NEW DIALOGEX 0, 0, 300, 238
@@ -55,7 +58,7 @@ BEGIN
     PUSHBUTTON      "Cancel", IDCANCEL, 243, 217, 50, 14
 END
 
-IDD_SETTINGS DIALOGEX 0, 0, 340, 352
+IDD_SETTINGS DIALOGEX 0, 0, 340, 406
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Settings"
 FONT 9, "Segoe UI", 400, 0, 0x1
@@ -102,9 +105,18 @@ BEGIN
     AUTOCHECKBOX    "xhci", IDC_DBG_XHCI, 274, 264, 40, 10
     LTEXT           "E&xtra options, added to vslop's command line:", -1, 7, 286, 326, 8
     EDITTEXT        IDC_EXTRA, 7, 297, 326, 13, ES_AUTOHSCROLL | WS_GROUP
-    LTEXT           "Changes take effect at the next start.", -1, 7, 318, 200, 8
-    DEFPUSHBUTTON   "OK", IDOK, 227, 331, 50, 14
-    PUSHBUTTON      "Cancel", IDCANCEL, 283, 331, 50, 14
+    LTEXT           "D&isplay:", -1, 7, 318, 70, 8
+    COMBOBOX        IDC_VGA, 80, 316, 132, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    AUTOCHECKBOX    "Run without a &window", IDC_HEADLESS, 222, 317, 111, 10
+    LTEXT           "SMBIOS UU&ID:", -1, 7, 336, 70, 8
+    EDITTEXT        IDC_UUID, 80, 334, 160, 13, ES_AUTOHSCROLL
+    PUSHBUTTON      "&Generate", IDC_UUID_NEW, 244, 333, 44, 14
+    AUTOCHECKBOX    "Guest tools &disc:", IDC_TOOLS, 7, 354, 72, 10
+    EDITTEXT        IDC_TOOLSFILE, 80, 352, 196, 13, ES_AUTOHSCROLL
+    PUSHBUTTON      "Browse...", IDC_TOOLS_BROWSE, 280, 351, 53, 14
+    LTEXT           "Changes take effect at the next start.", -1, 7, 372, 200, 8
+    DEFPUSHBUTTON   "OK", IDOK, 227, 385, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 283, 385, 50, 14
 END
 
 IDD_LOG DIALOGEX 0, 0, 420, 260

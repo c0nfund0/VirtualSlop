@@ -420,8 +420,92 @@ static void vbox_tests(void)
     cfg_win_paths = 0;
 }
 
+static int att_like(const char *s);
+/* headless VMs and services: attach names, the service's command line and
+ * the paths its account gets */
+static void service_tests(void)
+{
+    char id[64], sv[64];
+    mgr_attach_id("win11-test", id, sizeof id);
+    CHECK(!strcmp(id, "win11-test"), "plain name kept: %s", id);
+    mgr_attach_id("Test VM \xC3\xA4", id, sizeof id);
+    CHECK(!strncmp(id, "Test-VM-", 8) && strlen(id) == 8 + 9 && att_like(id), "spaces and UTF-8 mapped, hash added: %s", id);
+    char id2[64];
+    mgr_attach_id("Test VM \xC3\xB6", id2, sizeof id2);
+    CHECK(strcmp(id, id2), "two names that map alike stay apart: %s %s", id, id2);
+    mgr_attach_id(".hidden", id, sizeof id);
+    CHECK(id[0] == '-' && att_like(id), "no leading dot: %s", id);
+    mgr_attach_id("", id, sizeof id);
+    CHECK(!strncmp(id, "vm-", 3) && att_like(id), "empty name: %s", id);
+    char longn[300];
+    memset(longn, 'a', 299); longn[299] = 0;
+    mgr_attach_id(longn, id, sizeof id);
+    CHECK(strlen(id) <= MGR_ID_MAX && att_like(id), "long name: %s (%zu)", id, strlen(id));
+    mgr_service_name(longn, sv, sizeof sv);
+    CHECK(!strncmp(sv, "vslop-", 6) && strlen(sv) <= 48 && att_like(sv), "service name: %s", sv);
+    mgr_attach_id("..\\..\\Global\\x", id, sizeof id);
+    CHECK(att_like(id) && !strchr(id, '\\'), "path-like name: %s", id);
+
+    CHECK(mgr_sid_ok("S-1-5-21-3623811015-3361044348-30300820-1013") && mgr_sid_ok("S-1-5-18"), "good SIDs");
+    CHECK(!mgr_sid_ok("S-1-") && !mgr_sid_ok("S-1-5-") && !mgr_sid_ok("S-1-5--1") && !mgr_sid_ok("S-1-5-x") &&
+          !mgr_sid_ok("s-1-5-18") && !mgr_sid_ok("S-1-5-18)(A;;GA;;;WD"), "bad SIDs");
+
+    uint8_t r[16];
+    for (int i = 0; i < 16; i++) r[i] = (uint8_t)(i * 37 + 1);
+    char u[40];
+    mgr_uuid_from(r, u, sizeof u);
+    CHECK(mgr_uuid_ok(u) && u[14] == '4' && strchr("89ab", u[19]), "uuid v4: %s", u);
+    CHECK(!mgr_uuid_ok("0123") && !mgr_uuid_ok("0123abcd-4567-89ab-cdef-0011223344fg"), "bad uuid");
+
+    cfg_win_paths = 1;
+    MgrVm vm;
+    memset(&vm, 0, sizeof vm);
+    snprintf(vm.name, sizeof vm.name, "My VM");
+    snprintf(vm.hda, sizeof vm.hda, "disk.img");
+    snprintf(vm.tpm, sizeof vm.tpm, "D:\\tpm\\x.tpm");
+    snprintf(vm.bios, sizeof vm.bios, "C:\\fw\\OVMF.fd");
+    snprintf(vm.cdrom, sizeof vm.cdrom, "c:\\LIB\\My VM\\inside.iso");
+    vm.nshare = 2;
+    snprintf(vm.share[0], MGR_PATH, "a=E:\\share");
+    snprintf(vm.share[1], MGR_PATH, "b=..\\up,ro");
+    mgr_other_set(&vm, "guest-tools", "C:\\vslop\\vslop-tools.iso");
+    mgr_other_set(&vm, "vga", "virtio");
+    snprintf(vm.extra, sizeof vm.extra, "-smp 4 \"-x y\"");
+    CHECK(!strcmp(mgr_other_get(&vm, "vga"), "virtio") && !mgr_other_get(&vm, "uuid"), "other get");
+    MgrGrant g[16];
+    int n = mgr_service_grants(&vm, "C:\\lib\\My VM", "C:\\vslop\\vslop.exe", NULL, g, 16);
+    int seen = 0;
+    for (int i = 0; i < n; i++) {
+        if (!strcmp(g[i].path, "C:\\lib\\My VM") && g[i].write && g[i].dir) seen |= 1;
+        if (!strcmp(g[i].path, "C:\\vslop\\vslop.exe") && !g[i].write) seen |= 2;
+        if (!strcmp(g[i].path, "C:\\fw\\OVMF.fd") && !g[i].write) seen |= 4;
+        if (!strcmp(g[i].path, "D:\\tpm\\x.tpm") && g[i].write) seen |= 8;
+        if (!strcmp(g[i].path, "E:\\share") && g[i].write && g[i].dir) seen |= 16;
+        if (!strcmp(g[i].path, "C:\\lib\\My VM\\..\\up") && !g[i].write && g[i].dir) seen |= 32;
+        if (!strcmp(g[i].path, "C:\\vslop\\vslop-tools.iso") && !g[i].write) seen |= 64;
+        if (strstr(g[i].path, "disk.img") || strstr(g[i].path, "inside.iso")) seen |= 128;
+    }
+    CHECK(seen == 127 && n == 7, "grants: %d entries, seen %x", n, seen);
+    const char *args[MGR_SVC_ARGS];
+    static char store[MGR_SVC_ARGS][MGR_PATH];
+    int na = mgr_service_args(&vm, "C:\\lib\\My VM\\vm.cfg", "S-1-5-21-1-2-3-1001", 90, args, store, MGR_SVC_ARGS);
+    CHECK(na == 15 && !strcmp(args[0], "-service") && !strncmp(args[1], "vslop-My-VM-", 12) && !strcmp(args[3], "C:\\lib\\My VM\\vm.cfg") &&
+          !strcmp(args[5], "none") && !strcmp(args[7], args[1] + 6) && !strcmp(args[9], "S-1-5-21-1-2-3-1001") &&
+          !strcmp(args[11], "90") && !strcmp(args[13], "4") && !strcmp(args[14], "-x y"),
+          "service args (%d): %s %s ... %s", na, na > 1 ? args[1] : "", na > 7 ? args[7] : "", na > 14 ? args[14] : "");
+    cfg_win_paths = 0;
+}
+
+static int att_like(const char *s)   /* what vslop's att_name_ok() takes */
+{
+    size_t n = strlen(s);
+    if (!n || n > 48 || s[0] == '.') return 0;
+    for (size_t i = 0; i < n; i++) if (!isalnum((unsigned char)s[i]) && !strchr("-_.", s[i])) return 0;
+    return 1;
+}
 int main(void)
 {
+    service_tests();
     vm_cfg_tests();
     name_tests();
     quote_tests();

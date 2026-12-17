@@ -20,6 +20,9 @@
 #define IDC_LOG         1009
 #define IDC_PREFS       1010
 #define IDC_STATUS      1011
+#define IDC_VIEW        1012
+#define IDC_SHUTDOWN    1013
+#define IDC_SERVICE     1014
 
 /* new VM */
 #define IDC_NAME        1100
@@ -64,6 +67,13 @@
 #define IDC_DBG_AHCI    1224
 #define IDC_DBG_XHCI    1225
 #define IDC_EXTRA       1226
+#define IDC_VGA         1227
+#define IDC_HEADLESS    1228
+#define IDC_UUID        1229
+#define IDC_UUID_NEW    1230
+#define IDC_TOOLS       1231
+#define IDC_TOOLSFILE   1232
+#define IDC_TOOLS_BROWSE 1233
 
 /* log */
 #define IDC_LOGTEXT     1300

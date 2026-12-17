@@ -104,6 +104,15 @@ Each VM is a folder in the library (`%USERPROFILE%\vslop VMs` unless
 covers memory, CPUs, firmware, disk, CD (Eject), boot order, network, USB,
 TPM, keyboard layout, nested virtualization, the control port (127.0.0.1,
 random token), shared folders (`share = TAG=DIR` lines), `VSLOP_DEBUG` traces and extra command-line options.
+**Display** (virtio-vga or the standard VGA only), **SMBIOS UUID**
+(**Generate** makes a random one; keep it for the VM's life) and the **guest
+tools disc** have their own controls; **Run without a window** starts the
+VM headless (`display = none`): **Open screen** shows it in a window of
+its own, which can be closed while the VM runs on (every VM the manager
+starts gets `-attach`, so this works for windowed ones too). **Shut down**
+presses the guest's ACPI power button (through the control port if the VM
+has one, else through the screen's pipe) and offers to terminate after two
+minutes; **Stop** is still pulling the plug.
 **Import from VirtualBox...** reads a `.vbox` file and uses its disk where
 it is: never run such a VM in VirtualBox and vslop at the same time. Disks
 with VirtualBox snapshots are refused. The manager refuses to start two VMs
@@ -346,6 +355,48 @@ commit of its own and the disc tested in a guest before use. See
 docs/guide.html, "Guest tools disc". **The install script has not been run
 in a Windows guest yet.**
 
+### Background VMs: headless, and as Windows services
+
+**Not yet run on Windows** (2026-12-18): what is below compiled, and its
+pieces were tested under Wine (the screen/input transport, the manager's
+dialogs and the service plan) and on KVM (the power button); `-display
+none`, `-attach`, `-service` and the manager's service install have not run
+on a real Windows host yet.
+
+    vslop -config vm.cfg -display none -attach myvm
+
+`-display none` runs a VM with no window (Ctrl-C presses its power button,
+a second Ctrl-C switches it off). `-attach NAME` lets a viewer show its
+screen and type into it while it runs: vslop-manager's **Open screen**
+(the VM's own pipe `\\.\pipe\vslop-attach-NAME` and shared memory
+`vslop-screen-NAME`; only the VM's owner and administrators may open them,
+`-attach-owner SID` names the owner when that is not the user vslop runs
+as). Closing the viewer leaves the VM running. In the viewer every key goes
+to the guest; Ctrl+Alt+End sends Ctrl+Alt+Del; the window's menu has "Press
+the power button".
+
+**Install as service...** in vslop-manager makes a VM start with Windows,
+without anyone logged in. It asks for administrator rights (UAC) for that
+step only, shows what it will do, and creates the service `vslop-NAME`:
+delayed automatic start, running as its own virtual account `NT
+SERVICE\vslop-NAME` (not LocalSystem; without SeImpersonatePrivilege), which
+gets modify access to the VM's folder and read (or modify, for disks, TPM
+state and writable shares) access to each file vm.cfg names elsewhere; write
+access inside the Windows or Program Files folders, or to a whole drive, is
+refused. You (the user who installed it) may start, stop and query it, and
+**Open screen** works as above. Stopping the service - **Shut down**, **Stop**,
+`sc stop vslop-NAME`, or Windows shutting down - presses the guest's power
+button and gives it two minutes before vslop switches it off. Its output is
+in `service.log` in the VM's folder (8 MB at most, the previous one kept as
+`service.log.old`); COM1 is not logged unless `-serial tcp:` gives it a
+port. **Remove service...** (the VM must be shut down) takes back the
+access it gave (listed in `service.grants`) and deletes the service; the VM
+stays.
+
+Windows guests turn the power button into "shut down" by default (also at
+the lock screen, nobody logged in). A Linux guest needs something listening
+for it: systemd-logind on desktops and servers, `acpid` on small systems.
+
 ### Remote control
 
     vslop -bios OVMF.fd -cdrom win11.iso -usb -net user -control 5555
@@ -368,7 +419,12 @@ address reaches the host's 127.0.0.1. Commands (`help` lists them): `screen`
 (PNG or PPM), `text` (the text screen), `keys`, `key NAME down|up|press`,
 `mouse X Y [BUTTONS [WHEEL]]` (pixels; the USB tablet with `-usb`), `reset`,
 `poweroff` (vslop exits, as when the guest switches itself off),
-`pause`, `resume`, `snapshot save NAME` (RAM and the Stage 2 device modules
+`shutdown [SECONDS]` (presses the ACPI power button, so the guest shuts
+itself down; with SECONDS, vslop switches the machine off then if the guest
+has not - on WHP, 2026-12-18: Windows 11 at its lock screen shut down
+cleanly in 6-7 s, event 1074 from winlogon; Ubuntu 24.04's live session
+went straight to its shutdown and then waited at "remove the installation
+medium", so the timeout switched it off), `pause`, `resume`, `snapshot save NAME` (RAM and the Stage 2 device modules
 only so far - PIC, PIT, port 61h, CMOS, i8042, UART, not CPU registers or
 any later device - to NAME in `-snapdir DIR` or the working folder; the
 machine must already be `pause`d), `regs` (CPU 0), `read GPA LEN` (hex dump

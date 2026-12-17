@@ -79,7 +79,12 @@ typedef struct {
     DWORD pid;
     char disk[MGR_PATH];          /* absolute path of its hard disk, "" if none */
     int stopping;
+    int wait_s;                   /* how long a stop or shutdown is given before the manager asks */
 } Run;
+
+static int svc_query(const VmItem *it);              /* manager_service_win.h */
+static const wchar_t *svc_state_text(int st);
+static int svc_control(const VmItem *it, int start, char *err, size_t errn);
 
 static HINSTANCE g_inst;
 static HWND g_main, g_list, g_logdlg;
@@ -348,11 +353,16 @@ static void update_buttons(void)
     int i = selected();
     int run = i >= 0 && run_find(g_vms[i].dir) >= 0;
     int ok = i >= 0 && g_vms[i].ok;
+    int svc = i >= 0 ? svc_query(&g_vms[i]) : -1, svc_run = svc >= 0 && svc != SERVICE_STOPPED;
     EnableWindow(GetDlgItem(g_main, IDC_SETTINGS), ok);
-    EnableWindow(GetDlgItem(g_main, IDC_START), ok && !run);
-    EnableWindow(GetDlgItem(g_main, IDC_STOP), run);
+    EnableWindow(GetDlgItem(g_main, IDC_START), ok && !run && !svc_run);
+    EnableWindow(GetDlgItem(g_main, IDC_STOP), run || svc == SERVICE_RUNNING);
+    EnableWindow(GetDlgItem(g_main, IDC_SHUTDOWN), run || svc == SERVICE_RUNNING);
+    EnableWindow(GetDlgItem(g_main, IDC_VIEW), run || svc_run);
+    EnableWindow(GetDlgItem(g_main, IDC_SERVICE), ok && !run && !svc_run);
+    SetDlgItemTextW(g_main, IDC_SERVICE, svc >= 0 ? L"Remove ser&vice..." : L"Install as ser&vice...");
     EnableWindow(GetDlgItem(g_main, IDC_RESET), run && g_vms[i].vm.control_port);
-    EnableWindow(GetDlgItem(g_main, IDC_DELETE), i >= 0 && !run);
+    EnableWindow(GetDlgItem(g_main, IDC_DELETE), i >= 0 && !run && svc < 0);
     EnableWindow(GetDlgItem(g_main, IDC_FOLDER), i >= 0);
     EnableWindow(GetDlgItem(g_main, IDC_LOG), i >= 0);
     wchar_t st[600] = L"";
@@ -391,7 +401,7 @@ static void list_refresh(const wchar_t *keep)
         int r = run_find(it->dir);
         if (!it->ok) wcscpy(state, L"error in vm.cfg");
         else if (r >= 0) wcscpy(state, g_run[r].stopping ? L"stopping" : L"running");
-        else wcscpy(state, L"stopped");
+        else { int sv = svc_query(it); wcscpy(state, sv >= 0 ? svc_state_text(sv) : L"stopped"); }
         LVITEMW lv;
         memset(&lv, 0, sizeof lv);
         lv.mask = LVIF_TEXT;
@@ -571,6 +581,11 @@ has_boot:;
     args[na++] = cfg8;
     char why[300];
     if (vm->extra[0] && !mgr_extra_ok(vm->extra, why, sizeof why)) { snprintf(err, errn, "%s", why); return 0; }
+    char att_id[MGR_ID_MAX + 1], fname[MGR_NAME * 3];
+    w2u(vm_folder_name(it), fname, sizeof fname);
+    mgr_attach_id(vm->name[0] ? vm->name : fname, att_id, sizeof att_id);   /* as manager_service_win.h's vm_ids() */
+    args[na++] = "-attach";          /* Open screen, and Shut down without a control port */
+    args[na++] = att_id;
     int ne = mgr_split_args(vm->extra, extra, 64);
     for (int i = 0; i < ne; i++) args[na++] = extra[i];
     static wchar_t cmd[32768];
@@ -638,6 +653,7 @@ static void vm_stop(int slot)
         else { r->stopping = 0; set_state_text(r->dir, L"running"); }
         return;
     }
+    r->wait_s = STOP_WAIT_MS / 1000;
     SetTimer(g_main, 100 + slot, STOP_WAIT_MS, NULL);
 }
 
@@ -647,7 +663,7 @@ static void on_stop_timeout(int slot)
     if (slot < 0 || slot >= MAX_RUN || !g_run[slot].used || WaitForSingleObject(g_run[slot].proc, 0) != WAIT_TIMEOUT) return;
     if (ask(g_main, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
             "The VM did not stop within %d seconds. Terminate vslop?\n\nAnything the guest has not written to its disk yet is lost.",
-            STOP_WAIT_MS / 1000) == IDYES)
+            g_run[slot].wait_s) == IDYES)
         TerminateProcess(g_run[slot].proc, 1);
     else { g_run[slot].stopping = 0; set_state_text(g_run[slot].dir, L"running"); }
 }
@@ -930,12 +946,27 @@ static void new_token(char *t, size_t n)
     for (int i = 0; i < 16 && 2 * i + 2 < (int)n; i++) snprintf(t + 2 * i, 3, "%02x", r[i]);
 }
 
+static void new_uuid(char *u, size_t n)
+{
+    uint8_t r[16];
+    if (BCryptGenRandom(NULL, r, sizeof r, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0)
+        for (int i = 0; i < 16; i++) r[i] = (uint8_t)(GetTickCount() * (i + 7) + rand());
+    mgr_uuid_from(r, u, n);
+}
+static void tools_default(char *out, size_t n)
+{
+    wchar_t p[WPATH];
+    join_w(p, g_exe_dir, L"vslop-tools.iso");
+    w2u(p, out, (int)n);
+}
 static void settings_enable(HWND d)
 {
     int uefi = SendDlgItemMessageW(d, IDC_FIRMWARE, CB_GETCURSEL, 0, 0) == 1;
     EnableWindow(GetDlgItem(d, IDC_OVMF), uefi);
     EnableWindow(GetDlgItem(d, IDC_OVMF_BROWSE), uefi);
     EnableWindow(GetDlgItem(d, IDC_TPMFILE), IsDlgButtonChecked(d, IDC_TPM));
+    EnableWindow(GetDlgItem(d, IDC_TOOLSFILE), IsDlgButtonChecked(d, IDC_TOOLS));
+    EnableWindow(GetDlgItem(d, IDC_TOOLS_BROWSE), IsDlgButtonChecked(d, IDC_TOOLS));
     int ctl = IsDlgButtonChecked(d, IDC_CONTROL);
     EnableWindow(GetDlgItem(d, IDC_CTL_PORT), ctl);
     EnableWindow(GetDlgItem(d, IDC_CTL_TOKEN), ctl);
@@ -993,13 +1024,28 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             CheckDlgButton(d, dbg_ids[i], on ? BST_CHECKED : BST_UNCHECKED);
         }
         set_text8(d, IDC_EXTRA, vm->extra);
+        {   /* options kept in other[]: display, SMBIOS UUID, guest tools disc */
+            const char *vga = mgr_other_get(vm, "vga"), *disp = mgr_other_get(vm, "display"), *uu = mgr_other_get(vm, "uuid");
+            const char *gt = mgr_other_get(vm, "guest-tools");
+            SendDlgItemMessageW(d, IDC_VGA, CB_ADDSTRING, 0, (LPARAM)L"virtio-vga (default)");
+            SendDlgItemMessageW(d, IDC_VGA, CB_ADDSTRING, 0, (LPARAM)L"Standard VGA only");
+            SendDlgItemMessageW(d, IDC_VGA, CB_SETCURSEL, vga && !strcmp(vga, "std"), 0);
+            CheckDlgButton(d, IDC_HEADLESS, disp && !strcmp(disp, "none") ? BST_CHECKED : BST_UNCHECKED);
+            set_text8(d, IDC_UUID, uu ? uu : "");
+            CheckDlgButton(d, IDC_TOOLS, gt ? BST_CHECKED : BST_UNCHECKED);
+            char td[MGR_PATH];
+            tools_default(td, sizeof td);
+            set_text8(d, IDC_TOOLSFILE, gt && *gt ? gt : td);
+        }
         settings_enable(d);
         return TRUE;
     }
     case WM_COMMAND:
         switch (LOWORD(w)) {
         case IDC_FIRMWARE: if (HIWORD(w) == CBN_SELCHANGE) settings_enable(d); return TRUE;
-        case IDC_TPM: case IDC_CONTROL: settings_enable(d); return TRUE;
+        case IDC_TPM: case IDC_CONTROL: case IDC_TOOLS: settings_enable(d); return TRUE;
+        case IDC_UUID_NEW: { char u[40]; new_uuid(u, sizeof u); set_text8(d, IDC_UUID, u); return TRUE; }
+        case IDC_TOOLS_BROWSE: browse_file(d, IDC_TOOLSFILE, L"CD/DVD images (*.iso)\0*.iso\0All files\0*.*\0", 0); return TRUE;
         case IDC_OVMF_BROWSE: browse_file(d, IDC_OVMF, L"Firmware (*.fd)\0*.fd\0All files\0*.*\0", 0); return TRUE;
         case IDC_HDA_BROWSE: browse_file(d, IDC_HDA, L"Disk images (*.img;*.vdi;*.raw)\0*.img;*.vdi;*.raw\0All files\0*.*\0", 0); return TRUE;
         case IDC_CD_BROWSE: browse_file(d, IDC_CDROM, L"CD/DVD images (*.iso)\0*.iso\0All files\0*.*\0", 0); return TRUE;
@@ -1073,6 +1119,22 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 if (IsDlgButtonChecked(d, dbg_ids[i])) { if (v.debug[0]) strcat(v.debug, ","); strcat(v.debug, dbg_names[i]); }
             get_text8(d, IDC_EXTRA, v.extra, sizeof v.extra);
             if (!mgr_extra_ok(v.extra, why, sizeof why)) { ask(d, MB_OK | MB_ICONWARNING, "%s", why); SetFocus(GetDlgItem(d, IDC_EXTRA)); return TRUE; }
+            {
+                char uu[MGR_PATH], gt[MGR_PATH];
+                get_text8(d, IDC_UUID, uu, sizeof uu);
+                if (uu[0] && !mgr_uuid_ok(uu)) { ask(d, MB_OK | MB_ICONWARNING, "SMBIOS UUID: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (hex digits), or empty."); SetFocus(GetDlgItem(d, IDC_UUID)); return TRUE; }
+                get_text8(d, IDC_TOOLSFILE, gt, sizeof gt);
+                if (IsDlgButtonChecked(d, IDC_TOOLS) && !gt[0]) tools_default(gt, sizeof gt);
+                int std = SendDlgItemMessageW(d, IDC_VGA, CB_GETCURSEL, 0, 0) == 1;
+                const char *was = mgr_other_get(&v, "vga");
+                if (!mgr_other_set(&v, "vga", std ? "std" : (was ? "virtio" : NULL)) ||
+                    !mgr_other_set(&v, "display", IsDlgButtonChecked(d, IDC_HEADLESS) ? "none" : NULL) ||
+                    !mgr_other_set(&v, "uuid", uu[0] ? uu : NULL) ||
+                    !mgr_other_set(&v, "guest-tools", IsDlgButtonChecked(d, IDC_TOOLS) ? gt : NULL)) {
+                    ask(d, MB_OK | MB_ICONWARNING, "Too many other options in vm.cfg.");
+                    return TRUE;
+                }
+            }
             char err[300];
             if (!vm_save(it->dir, &v, err, sizeof err)) { ask(d, MB_OK | MB_ICONERROR, "Cannot save: %s", err); return TRUE; }
             it->vm = v;
@@ -1349,7 +1411,8 @@ static void layout_main(void)
     MapDialogRect(g_main, &st);
     int sth = st.bottom;
     MoveWindow(g_list, m, m, rc.right - 3 * m - bw, rc.bottom - 3 * m - sth, TRUE);
-    static const int ids[] = { IDC_NEW, IDC_IMPORT, 0, IDC_SETTINGS, 0, IDC_START, IDC_STOP, IDC_RESET, 0, IDC_LOG, IDC_FOLDER, 0, IDC_DELETE, 0, IDC_PREFS };
+    static const int ids[] = { IDC_NEW, IDC_IMPORT, 0, IDC_SETTINGS, IDC_SERVICE, 0, IDC_START, IDC_SHUTDOWN, IDC_STOP, IDC_RESET,
+                               IDC_VIEW, 0, IDC_LOG, IDC_FOLDER, 0, IDC_DELETE, 0, IDC_PREFS };
     int y = m;
     for (size_t i = 0; i < sizeof ids / sizeof ids[0]; i++) {
         if (!ids[i]) { y += big; continue; }
@@ -1382,6 +1445,11 @@ static void do_start(void)
     int i = selected();
     char err[1200];
     if (i < 0) return;
+    if (svc_query(&g_vms[i]) >= 0) {   /* a service VM: the service starts it */
+        if (!svc_control(&g_vms[i], 1, err, sizeof err)) ask(g_main, MB_OK | MB_ICONERROR, "Cannot start: %s", err);
+        list_refresh(NULL);
+        return;
+    }
     if (!vm_start(i, err, sizeof err)) { ask(g_main, MB_OK | MB_ICONERROR, "Cannot start: %s", err); list_refresh(NULL); return; }
     list_refresh(NULL);
 }
@@ -1420,6 +1488,8 @@ static void do_import(void)
     ask(g_main, MB_OK | MB_ICONINFORMATION, "%s", msg);
 }
 
+#include "manager_service_win.h"   /* services, Open screen, Shut down */
+
 static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 {
     switch (m) {
@@ -1443,7 +1513,7 @@ static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         return TRUE;
     }
     case WM_GETMINMAXINFO: {
-        RECT r = { 0, 0, 330, 250 };
+        RECT r = { 0, 0, 330, 320 };   /* every button visible */
         if (g_main) { MapDialogRect(d, &r); ((MINMAXINFO *)l)->ptMinTrackSize.x = r.right; ((MINMAXINFO *)l)->ptMinTrackSize.y = r.bottom; }
         return TRUE;
     }
@@ -1469,7 +1539,15 @@ static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         case IDC_NEW: do_new(); return TRUE;
         case IDC_SETTINGS: do_settings(); return TRUE;
         case IDC_START: do_start(); return TRUE;
-        case IDC_STOP: { int i = selected(), r = i >= 0 ? run_find(g_vms[i].dir) : -1; if (r >= 0) vm_stop(r); return TRUE; }
+        case IDC_STOP: {
+            int i = selected(), r = i >= 0 ? run_find(g_vms[i].dir) : -1;
+            if (r >= 0) vm_stop(r);
+            else if (i >= 0 && svc_query(&g_vms[i]) == SERVICE_RUNNING) do_shutdown();   /* a service stops by shutting down */
+            return TRUE;
+        }
+        case IDC_SHUTDOWN: do_shutdown(); return TRUE;
+        case IDC_VIEW: do_view(); return TRUE;
+        case IDC_SERVICE: do_service(); return TRUE;
         case IDC_RESET: {
             int i = selected();
             char err[300];
@@ -1672,6 +1750,9 @@ static int selftest(const wchar_t *libarg)
     snprintf(want.extra, sizeof want.extra, "--echo \"x y\" --window");
     snprintf(want.kbd, sizeof want.kbd, "fi");
     want.nested = 1;
+    mgr_other_set(&want, "vga", "std");
+    mgr_other_set(&want, "uuid", "0123abcd-4567-89ab-cdef-0011223344ff");
+    mgr_other_set(&want, "guest-tools", "C:\\tools\\vslop-tools.iso");
     ST(vm_save(g_vms[i1].dir, &want, err, sizeof err), "vm_save: %s", err);
     list_refresh(NULL);
     i1 = find_vm(name1);
@@ -1735,7 +1816,9 @@ static int selftest(const wchar_t *libarg)
         join_w(cfg, dir1, L"vm.cfg");
         w2u(cfg, cfg8, sizeof cfg8);
         w2u(dir1, d8, sizeof d8);
-        snprintf(line, sizeof line, "arg1=-config\narg2=%s\narg3=--echo\narg4=x y\narg5=--window\n", cfg8);
+        char aid[64];
+        mgr_attach_id(name1, aid, sizeof aid);
+        snprintf(line, sizeof line, "arg1=-config\narg2=%s\narg3=-attach\narg4=%s\narg5=--echo\narg6=x y\narg7=--window\n", cfg8, aid);
         ST(strstr(log, line) != NULL, "arguments in console.log:\n%s\nwanted:\n%s", log, line);
         ST(strstr(log, "VSLOP_DEBUG=stat,net\n") != NULL, "VSLOP_DEBUG in the child's environment");
         snprintf(line, sizeof line, "cwd=%s\n", d8);
@@ -1789,7 +1872,7 @@ static int selftest(const wchar_t *libarg)
 
     /* 8. pictures of the windows, for a look at the layout */
     list_refresh(dir1);
-    SetWindowPos(mw, NULL, 0, 0, 900, 420, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
+    SetWindowPos(mw, NULL, 0, 0, 900, 560, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
     layout_main();
     join_w(p, lib, L"window.bmp");
     ST(save_bmp(mw, p), "main window picture");
@@ -1798,7 +1881,71 @@ static int selftest(const wchar_t *libarg)
     if (sd) ST(SendDlgItemMessageW(sd, IDC_FIRMWARE, CB_GETCURSEL, 0, 0) == 1 && SendDlgItemMessageW(sd, IDC_KBD, CB_GETCURSEL, 0, 0) == 1 &&
                IsDlgButtonChecked(sd, IDC_DBG_STAT) && IsDlgButtonChecked(sd, IDC_DBG_NET) && !IsDlgButtonChecked(sd, IDC_DBG_KEYS) &&
                IsDlgButtonChecked(sd, IDC_CONTROL) && GetDlgItemInt(sd, IDC_CTL_PORT, NULL, FALSE) == 5599, "settings dialog shows the settings");
-    if (sd) { join_w(p, lib, L"settings.bmp"); ST(save_bmp(sd, p), "settings picture"); DestroyWindow(sd); }
+    if (sd) {
+        char u[64], t[MGR_PATH];
+        get_text8(sd, IDC_UUID, u, sizeof u);
+        get_text8(sd, IDC_TOOLSFILE, t, sizeof t);
+        ST(SendDlgItemMessageW(sd, IDC_VGA, CB_GETCURSEL, 0, 0) == 1 && !IsDlgButtonChecked(sd, IDC_HEADLESS) &&
+           !strcmp(u, "0123abcd-4567-89ab-cdef-0011223344ff") && IsDlgButtonChecked(sd, IDC_TOOLS) && !strcmp(t, "C:\\tools\\vslop-tools.iso"),
+           "settings dialog shows display, UUID, guest tools (%s, %s)", u, t);
+        /* change them through the dialog: headless on, a new UUID, no guest tools, virtio */
+        CheckDlgButton(sd, IDC_HEADLESS, BST_CHECKED);
+        SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDC_UUID_NEW, BN_CLICKED), 0);
+        CheckDlgButton(sd, IDC_TOOLS, BST_UNCHECKED);
+        SendDlgItemMessageW(sd, IDC_VGA, CB_SETCURSEL, 0, 0);
+        get_text8(sd, IDC_UUID, u, sizeof u);
+        ST(mgr_uuid_ok(u) && strcmp(u, "0123abcd-4567-89ab-cdef-0011223344ff"), "Generate made a new UUID: %s", u);
+        join_w(p, lib, L"settings.bmp"); ST(save_bmp(sd, p), "settings picture");
+        SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+        list_refresh(dir1);
+        i1 = find_vm(name1);
+        const MgrVm *sv = i1 >= 0 ? &g_vms[i1].vm : NULL;
+        ST(sv && !strcmp(mgr_other_get(sv, "display"), "none") && !strcmp(mgr_other_get(sv, "uuid"), u) &&
+           !mgr_other_get(sv, "guest-tools") && !strcmp(mgr_other_get(sv, "vga"), "virtio") && sv->nested && !strcmp(sv->kbd, "fi"),
+           "settings saved: display none, the new UUID, no guest tools, vga virtio, the rest kept");
+        sd = NULL;
+    }
+    if (sd) DestroyWindow(sd);
+
+    /* 9. Install as service: the elevated step's plan (--dry-run; nothing is installed under Wine) */
+    {
+        wchar_t dry[WPATH];
+        join_w(dry, lib, L"service-plan.txt");
+        ST(svc_helper_install(dir1, "S-1-5-21-11-22-33-1001", dry) == 0, "service plan");
+        size_t n;
+        char *t = read_file_w(dry, 1 << 20, &n);
+        char sn[64], ovmf_line[MGR_PATH + 40];
+        mgr_service_name(name1, sn, sizeof sn);
+        snprintf(ovmf_line, sizeof ovmf_line, "grant: read file %s\n", g_set.ovmf);
+        ST(t && strstr(t, sn) && strstr(t, "-service ") && strstr(t, "-display none -attach ") && strstr(t, "-attach-owner S-1-5-21-11-22-33-1001") &&
+           strstr(t, "-service-timeout 120") && strstr(t, "grant: modify folder ") && strstr(t, ovmf_line) && strstr(t, "vslop.exe\n") == NULL,
+           "service plan contents:\n%s", t ? t : "(none)");
+        if (t) { say("service plan:\n%s", t); free(t); }
+        ST(svc_helper_install(dir1, "S-1-5-18)(A;;GA;;;WD", dry) == 2, "a SID with SDDL in it is refused");
+        /* write access in Windows' own folder is refused */
+        i1 = find_vm(name1);
+        MgrVm bad = g_vms[i1].vm;
+        wchar_t wd[MAX_PATH];
+        GetWindowsDirectoryW(wd, MAX_PATH);
+        char wd8[MAX_PATH * 3];
+        w2u(wd, wd8, sizeof wd8);
+        snprintf(bad.hda, sizeof bad.hda, "%s\\System32\\evil.img", wd8);
+        ST(vm_save(dir1, &bad, err, sizeof err), "save bad");
+        ST(svc_helper_install(dir1, "S-1-5-21-11-22-33-1001", dry) == 3, "write access in the Windows folder refused");
+        snprintf(bad.hda, sizeof bad.hda, "D:\\");
+        ST(vm_save(dir1, &bad, err, sizeof err) && svc_helper_install(dir1, "S-1-5-21-11-22-33-1001", dry) == 3, "write access to a whole drive refused");
+        ST(vm_save(dir1, &g_vms[i1].vm, err, sizeof err), "restore");
+        /* removal takes back what service.grants lists */
+        join_w(p, dir1, L"service.grants");
+        write_file_w(p, "WD C:\\lib\\x\nRF C:\\fw\\OVMF.fd\nbogus line\n", 40);
+        ST(svc_helper_remove(dir1, dry) == 0, "removal plan");
+        t = read_file_w(dry, 1 << 20, &n);
+        ST(t && strstr(t, "revoke: WD C:\\lib\\x\n") && strstr(t, "revoke: RF C:\\fw\\OVMF.fd\n") && !strstr(t, "bogus"), "removal plan: %s", t ? t : "");
+        free(t);
+        list_refresh(dir1);
+        i1 = find_vm(name1);
+        ST(i1 >= 0 && svc_query(&g_vms[i1]) < 0, "no service for the VM");
+    }
     NewVm nv2;
     HWND nd = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_NEW), mw, new_proc, (LPARAM)&nv2);
     if (nd) { join_w(p, lib, L"new.bmp"); ST(save_bmp(nd, p), "new VM picture"); DestroyWindow(nd); }
@@ -1827,11 +1974,21 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
 
     int argc = 0;
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    const wchar_t *st_lib = NULL;
+    const wchar_t *st_lib = NULL, *svc_dir = NULL, *dry = NULL;
+    int svc_op = 0;
+    char svc_sid[200] = "";
     for (int i = 1; argv && i < argc; i++) {
         if (!wcscmp(argv[i], L"--selftest") && i + 1 < argc) st_lib = argv[++i];
+        else if (!wcscmp(argv[i], L"--service-install") && i + 2 < argc) { svc_op = 1; svc_dir = argv[++i]; w2u(argv[++i], svc_sid, sizeof svc_sid); }
+        else if (!wcscmp(argv[i], L"--service-remove") && i + 1 < argc) { svc_op = 2; svc_dir = argv[++i]; }
+        else if (!wcscmp(argv[i], L"--dry-run") && i + 1 < argc) dry = argv[++i];
         else if (!wcscmp(argv[i], L"--vslop") && i + 1 < argc) GetFullPathNameW(argv[++i], WPATH, g_vslop, NULL);
         else if (!wcscmp(argv[i], L"--library") && i + 1 < argc) { wchar_t f[WPATH]; GetFullPathNameW(argv[++i], WPATH, f, NULL); w2u(f, g_set.library, sizeof g_set.library); }
+    }
+    if (svc_op) {   /* the elevated step of Install as service / Remove service (manager_service_win.h) */
+        if (dry && AttachConsole(ATTACH_PARENT_PROCESS)) { freopen("CONOUT$", "w", stdout); freopen("CONOUT$", "w", stderr); }
+        g_selftest = dry != NULL;   /* a dry run asks nothing */
+        return svc_op == 1 ? svc_helper_install(svc_dir, svc_sid, dry) : svc_helper_remove(svc_dir, dry);
     }
     if (st_lib) {
         if (AttachConsole(ATTACH_PARENT_PROCESS)) { freopen("CONOUT$", "w", stdout); freopen("CONOUT$", "w", stderr); }
