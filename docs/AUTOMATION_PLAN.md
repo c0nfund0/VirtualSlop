@@ -15,6 +15,24 @@
 > - **No public issues as agent input.** Tasks come from a separate private repository (proposed name
 >   `VirtualSlop-tasks`) where only the owners create issues; the agent never reads issues or comments
 >   of the public repository.
+> - **Two kinds of EC2 machine, both stopped when idle (owner, 2026-12-17):**
+>   - *Developer*: a small x86 Linux instance (t3/t3a class) where the Agent SDK codes, builds
+>     (`make`, MinGW for vslop.exe), runs `make test`, and pushes. Started by the Lambda; stops itself.
+>   - *Test*: an instance with nested virtualization, started by the developer only for hardware
+>     tests: Linux + KVM (cheapest; the machine code and `vslop_kvm.c`) and/or Windows Server with
+>     WHP (`vslop.exe`). `tools/vslop_mgr.py` runs there as on the owner's PC; the developer drives
+>     it and the test guests over the control port on the private network (security group: only
+>     the developer may connect; token as now). The developer's IAM role may start/stop only that
+>     instance.
+> - **Hardware tests are planned to be quick:** small guests that boot in seconds (Alpine by
+>   `-kernel`, FreeDOS, bootdemo), `-expect`/screen polling instead of fixed waits, one batch per
+>   test-instance start. No Windows 11 guest installs or long runs on AWS.
+> - **Cost guards on both sides:** AWS Budgets alerts and a CloudWatch alarm/auto-stop when an
+>   instance runs longer than a limit; every instance shuts itself down after a hard maximum; the
+>   developer also counts its own runs and instance-minutes (a ledger in S3 or the tasks repo) and
+>   refuses to start the test instance past a daily cap.
+> - **Long or Windows 11 tests wait for the owner:** the developer writes exact steps into the task
+>   (label `needs-owner-test`), the owner runs them on the PC, and results go back in the issue.
 > - Sections B-D below still describe the earlier GitHub-only / API-key variant; to be rewritten.
 
 Status: proposal only. Dated 2026-12-17. Product facts were checked against official docs on that date; the sources are listed at the end. Anything marked **(unverified)** needs checking before you rely on it.
