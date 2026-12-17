@@ -35,6 +35,7 @@
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "iphlpapi.lib")
 #pragma comment(lib, "bcrypt.lib")
+#pragma comment(lib, "advapi32.lib")   /* -attach's access lists, -service */
 #endif
 
 /* ------------------------------------------- what vslop_core.h asks for */
@@ -53,6 +54,15 @@ typedef HANDLE HostFile;
 #include "cpu_pmu.h"
 #include "cpu_topo.h"
 #include "vslop_config.h"   /* -config FILE */
+#include "attach_win.h"     /* -attach NAME: a viewer in another process */
+#include "service_win.h"    /* -service NAME */
+
+static void vslop_exit(unsigned code)
+{
+    att_end();
+    svc_exit(code);
+    ExitProcess(code);
+}
 
 static HANDLE g_evt;
 static WHV_PARTITION_HANDLE g_part;
@@ -71,6 +81,9 @@ static void console_restore(void)
     con_in_saved = con_out_saved = 0;
 }
 
+static int g_headless;   /* -display none (and -service): no window */
+static void vslop_exit(unsigned code);   /* every way out: tells a viewer and the service manager first */
+
 static void die(const char *fmt, ...)
 {
     char b[512];
@@ -80,8 +93,8 @@ static void die(const char *fmt, ...)
     va_end(a);
     console_restore();
     fprintf(stderr, "%svslop: %s\n", g_serial ? "\n" : "", b);
-    if (!g_serial) MessageBoxA(NULL, b, "vslop", MB_ICONERROR);
-    ExitProcess(1);
+    if (!g_serial && !g_headless) MessageBoxA(NULL, b, "vslop", MB_ICONERROR);
+    vslop_exit(1);
 }
 #define CHECK(x) do { HRESULT _h = (x); if (FAILED(_h)) \
     die("%s failed: 0x%08lX", #x, (unsigned long)_h); } while (0)
@@ -827,11 +840,11 @@ static void halt_wait(const WHV_RUN_VP_EXIT_CONTEXT *ex)
         /* Halted with interrupts off: nothing can wake it. A Linux kernel
          * with no power management "powers off" this way; with a window,
          * leave it on screen until F11 or the window is closed. */
-        if (g_serial) {
+        if (g_serial || g_headless) {
             console_restore();
             fprintf(stderr, "\nvslop: guest halted with interrupts disabled\n");
             fw_vars_save();
-            ExitProcess(0);
+            vslop_exit(0);
         }
         UNLOCK(); WaitForSingleObject(g_evt, 50); LOCK();
         return;
@@ -1691,7 +1704,7 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
         console_restore();
         fprintf(stderr, "\nvslop: guest powered off\n");
         fw_vars_save();
-        ExitProcess(0);
+        vslop_exit(0);
     }
     UNLOCK();
     return 0;
@@ -1855,6 +1868,8 @@ static DWORD WINAPI timer_thread(LPVOID unused)
         if ((at && host_ns() >= at) || net_active()) kick();   /* -net user: poll its sockets every 1 ms */
         if (++n >= 10) { n = 0; mouse_flush(); }
         paste_step();
+        att_step();   /* -attach: the screen for a viewer */
+        if (!n && !(n2 % 100)) svc_log_check();
         if (stat_dbg > 0 && n == 0 && !(n2++ % 50)) kick();   /* stat: an exit at least every 0.5 s */
         paint_step();
     }
@@ -2391,6 +2406,48 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
     return DefWindowProcA(h, m, w, l);
 }
 
+/* ------------------------------------------------------------ headless
+ * -display none, and -service: no window. COM1 stays on this console when
+ * there is one (as with -kernel); Ctrl-C presses the guest's power button
+ * (a second Ctrl-C switches it off), closing the console switches it off.
+ * -attach shows the screen in a viewer. */
+static DWORD WINAPI serial_thread(LPVOID p);
+static void com1_discard(uint8_t c) { (void)c; }
+static BOOL WINAPI headless_ctrl(DWORD ev)
+{
+    static LONG presses;
+    if ((ev == CTRL_C_EVENT || ev == CTRL_BREAK_EVENT) && !InterlockedExchange(&presses, 1)) {
+        fprintf(stderr, "\nvslop: power button pressed (Ctrl-C again: switch off now)\n");
+        pm_shutdown(0);
+        return TRUE;
+    }
+    InterlockedExchange(&g_poweroff, 1);
+    InterlockedExchange(&g_quit, 1);
+    kick();
+    if (ev == CTRL_C_EVENT || ev == CTRL_BREAK_EVENT) return TRUE;
+    Sleep(3000);   /* closing, logging off: the vCPU thread saves and exits meanwhile */
+    return TRUE;
+}
+static void headless_run(int bios)
+{
+    if (svc.on && !stcp.on) com1_tx = com1_discard;   /* no console: nothing to show COM1 on */
+    att_start();
+    machine_reset();
+    CreateThread(NULL, 0, vcpu_thread, NULL, 0, NULL);
+    CreateThread(NULL, 0, timer_thread, NULL, 0, NULL);
+    svc_report(SERVICE_RUNNING, 0, 0);
+    if (!svc.on) {
+        SetConsoleCtrlHandler(headless_ctrl, TRUE);
+        DWORD mode;
+        if (g_serial && !stcp.on && GetConsoleMode(con_in, &mode)) CreateThread(NULL, 0, serial_thread, NULL, 0, NULL);
+    }
+    (void)bios;
+    while (!g_quit) Sleep(50);
+    Sleep(2000);   /* the vCPU thread ends the process when the guest switched off; else: */
+    fw_vars_save();
+    vslop_exit(0);
+}
+
 /* ------------------------------------------------------------------ main */
 /* -guest-tools without FILE: vslop-tools.iso in vslop.exe's own folder. */
 static const char *guest_tools_default(void)
@@ -2460,6 +2517,14 @@ static void usage(void)
          "  -snapdir DIR  where the control port's \"snapshot save NAME\" writes (default: the\n"
          "           working folder); NAME is always a bare file name, never a path\n"
          "  -serial tcp:[ADDR:]PORT  COM1 on a TCP port (one client) instead of this console\n"
+         "  -display none  no window (headless): the control port, -serial tcp: and -attach still\n"
+         "           work; Ctrl-C presses the guest's power button, a second one switches it off\n"
+         "  -attach NAME  let a viewer (vslop-manager's Open screen) show this VM's screen and\n"
+         "           type into it, while it runs; only the VM's owner and administrators may\n"
+         "           (-attach-owner SID: whose VM it is, default the user vslop runs as)\n"
+         "  -service NAME  run as the Windows service vslop-manager installed (implies\n"
+         "           -display none; stopping it presses the power button and waits\n"
+         "           -service-timeout SEC, default 120, before switching the VM off)\n"
          "  -gditext text mode (and mode 13h) drawn by Windows with the Consolas font, the\n"
          "           old way, instead of vslop's built-in VGA font (the same on every platform)\n"
          "  -hda MyVM.vbox  a VirtualBox VM's disk in its current state (snapshots included);\n"
@@ -2491,7 +2556,7 @@ static void serial_console(void)
         DWORD n = 0;
         if (!ReadFile(con_in, b, sizeof b, &n, NULL) || !n) break;  /* input closed or redirected and used up */
         for (DWORD i = 0; i < n; i++) {
-            if (b[i] == 0x1D) { console_restore(); ExitProcess(0); }  /* Ctrl-] */
+            if (b[i] == 0x1D) { console_restore(); fw_vars_save(); vslop_exit(0); }  /* Ctrl-] */
             com1_push(b[i]);
         }
     }
@@ -2501,7 +2566,7 @@ static void serial_console(void)
  * framebuffer and also writes to COM1) */
 static DWORD WINAPI serial_thread(LPVOID p) { (void)p; serial_console(); return 0; }
 
-int main(int argc, char **argv)
+static int vslop_main(int argc, char **argv)
 {
     const char *hda = NULL, *fda = NULL, *iso = NULL, *kernel = NULL, *initrd = NULL, *append = NULL, *bios = NULL;
     const char *tools_iso = NULL;
@@ -2579,6 +2644,16 @@ int main(int argc, char **argv)
             else die("-rtc: utc or local");
         }
         else if (!strcmp(argv[i], "-gditext")) g_gditext = 1;
+        else if (!strcmp(argv[i], "-display") && i + 1 < argc) {
+            const char *m = argv[++i];
+            if (!strcmp(m, "none")) g_headless = 1; else if (!strcmp(m, "window")) g_headless = 0;
+            else die("-display: window or none");
+        }
+        else if (!strcmp(argv[i], "-attach") && i + 1 < argc) {
+            if (!att_parse_name(argv[++i])) die("-attach NAME: 1 to %d of letters, digits, - _ . (not starting with .)", ATT_NAME_MAX);
+        }
+        else if (!strcmp(argv[i], "-attach-owner") && i + 1 < argc) att.owner = argv[++i];
+        else if ((!strcmp(argv[i], "-service") || !strcmp(argv[i], "-service-timeout")) && i + 1 < argc) i++;   /* svc_dispatch() */
         else if (!strcmp(argv[i], "-tpm") && i + 1 < argc) g_tpm_path = argv[++i];
         else if (!strcmp(argv[i], "-snapdir") && i + 1 < argc) g_snapdir = argv[++i];
         else if (!strcmp(argv[i], "-share") && i + 1 < argc) {
@@ -2604,6 +2679,7 @@ int main(int argc, char **argv)
         else { usage(); return 1; }
     }
     if (!hda && !fda && !iso && !kernel && !bios) { usage(); return 1; }
+    if (svc.on) g_headless = 1;
     if (bios) fw_load(bios);
     if (kernel || bios) {   /* a firmware's console is the serial port for now */
         g_serial = 1;
@@ -2641,6 +2717,8 @@ int main(int argc, char **argv)
     ctl_start();    /* -control */
     stcp_start();   /* -serial tcp: (after -kernel/-bios pointed COM1 at the console) */
 
+    if (g_headless) headless_run(bios != NULL);
+    att_start();   /* -attach with a window too: the manager's Open screen, and its Shut down */
     if (g_serial && !bios) {   /* -kernel alone: no window */
         machine_reset();
         CreateThread(NULL, 0, vcpu_thread, NULL, 0, NULL);
@@ -2684,5 +2762,12 @@ int main(int argc, char **argv)
         DispatchMessageA(&msg);
     }
     fw_vars_save();   /* -bios-vars: persist the firmware's NVRAM, if asked to */
-    ExitProcess(0);
+    vslop_exit(0);
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    int r = svc_dispatch(argc, argv, vslop_main);   /* -service NAME: the SCM runs vslop_main() */
+    return r >= 0 ? r : vslop_main(argc, argv);
 }

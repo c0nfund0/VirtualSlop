@@ -331,9 +331,10 @@ static uint32_t acpi_fadt(uint32_t facs, uint32_t dsdt)
     acpi_put8(0); acpi_put8(0); acpi_put8(0x32);   /* RTC alarm day/month, century register */
     acpi_put16(3);                        /* IA-PC boot flags: legacy devices, 8042 */
     acpi_put8(0);
-    /* flags: WBINVD, C1 on all CPUs, power and sleep buttons not fixed
-     * features, reset register supported */
-    acpi_put32((1u << 0) | (1u << 2) | (1u << 4) | (1u << 5) | (1u << 10));
+    /* flags: WBINVD, C1 on all CPUs, the power button a fixed feature
+     * (PWR_BUTTON, bit 4, clear: PM1 status/enable bit 8, dev_pm.h), no
+     * sleep button (bit 5), reset register supported */
+    acpi_put32((1u << 0) | (1u << 2) | (1u << 5) | (1u << 10));
     acpi_gas_io(8, 1, 0xCF9);             /* reset register ... */
     acpi_put8(0x06);                      /* ... and value: full reset */
     acpi_zero(3);

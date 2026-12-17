@@ -1381,8 +1381,8 @@ static void usage(void)
          "  -batch    batch mode with no keys: run until quiet or timeout, print the screen\n"
          "  -screenshot F  when the run ends, save the screen (text, mode 13h or the\n"
          "            framebuffer) to F: PNG if F ends in .png, else PPM\n"
-         "  -display sdl|term  show the screen in a window (SDL2; the default with a\n"
-         "            graphical desktop and no batch option) or in this terminal.\n"
+         "  -display sdl|term|none  show the screen in a window (SDL2; the default with\n"
+         "            a graphical desktop and no batch option) or in this terminal (none: the same)\n"
          "            Window: F11 reset, F12 release mouse, Ctrl+Shift+V types the clipboard\n"
          "  -trace    log every BIOS call the guest makes to stderr (implies -nofast)\n"
          "  -nofast   answer every BIOS call in the host (slower; for comparison)\n"
@@ -1477,7 +1477,8 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "-screenshot") && i + 1 < argc) screenshot = argv[++i];
         else if (!strcmp(a, "-display") && i + 1 < argc) {
             display = argv[++i];
-            if (strcmp(display, "sdl") && strcmp(display, "term")) die("-display: sdl or term");
+            if (!strcmp(display, "none")) display = "term";   /* no window: as the Windows build's -display none */
+            if (strcmp(display, "sdl") && strcmp(display, "term")) die("-display: sdl, term or none");
         }
         else if (!strcmp(a, "-batch")) batch = 1;
         else if (!strcmp(a, "-trace")) { g_trace = 1; g_bios_fast = 0; }  /* a trace should show every call */

@@ -461,6 +461,8 @@ static const char CTL_HELP[] =
     "                         2 middle; USB tablet with -usb, else PS/2 (relative, DOS only)\n"
     "  reset                  reset the machine (F11)\n"
     "  poweroff               switch the machine off now, as pulling the plug: vslop exits\n"
+    "  shutdown [SECONDS]     press the ACPI power button: the guest OS shuts down (if it is set to);\n"
+    "                         with SECONDS (1-3600), switch the machine off then if it has not\n"
     "  pause / resume         stop / restart every virtual CPU\n"
     "  snapshot save NAME     dump RAM and the Stage 2 device modules to NAME (a bare file name, in\n"
     "                         -snapdir DIR or the working folder, never overwriting an existing file -\n"
@@ -691,6 +693,7 @@ static void ctl_cmd_stat(CtlConn *c)
               (unsigned long long)disk_st_rd, (double)disk_st_rd_b / 1048576.0,
               (unsigned long long)disk_st_wr, (double)disk_st_wr_b / 1048576.0, (unsigned long long)disk_st_fail);
     co_printf(&o, "keyboard: %u PS/2 bytes waiting\n", (unsigned)(kq_w - kq_r));
+    co_printf(&o, "acpi: pm1 sts %04X en %04X, power button presses %d\n", pm1_sts, pm1_en, (int)pm_pwrbtn_presses);
     UNLOCK();
     co_printf(&o, "usb: keyboard %s, tablet %s\n", g_usb ? (usb_kbd_active() ? "read by the guest" : "idle") : "none",
               g_usb ? (usb_tablet_active() ? "read by the guest" : "idle") : "none");
@@ -837,6 +840,16 @@ static void ctl_command(CtlConn *c, const char *line)
         ATOM_XCHG(&g_poweroff, 1);
         ATOM_XCHG(&g_quit, 1);
         ctl_plat_kick(1);
+    }
+    else if (ctl_is(w, n, "shutdown")) {
+        size_t an, xn;
+        const char *a = ctl_word(&p, &an);
+        ctl_word(&p, &xn);
+        int sec = 0;
+        if (xn || (an && !ctl_int(a, an, 1, 3600, &sec))) ctl_reply(c, "ERR shutdown [SECONDS 1-3600]");
+        else if (!pm_shutdown((unsigned)sec)) ctl_reply(c, "ERR shutdown: power button pressed, but the timer could not start");
+        else if (sec) ctl_reply(c, "OK power button pressed; switching off in %d s unless the guest does first", sec);
+        else ctl_reply(c, "OK power button pressed");
     }
     else if (ctl_is(w, n, "pause") && noarg) ctl_cmd_pause(c, 1);
     else if (ctl_is(w, n, "resume") && noarg) ctl_cmd_pause(c, 0);

@@ -2002,6 +2002,7 @@ static void fw_vars_poll(void);   /* dev_fw.h: -bios-vars saves */
 static void machine_poll(void)
 {
     pit_poll();
+    pm_poll();
     if (rtc_irq_at && host_ns() >= rtc_irq_at) rtc_poll();
     com_irq();
     i8042_fill();

@@ -514,6 +514,154 @@ static int mgr_disk_in_use(const char *disk, const char *const *used, int n)
     return -1;
 }
 
+/* ------------------------------------------- headless VMs and services
+ * A VM's attach name (vslop -attach ID, the viewer's "Open screen") and its
+ * Windows service's name ("vslop-" ID) come from its name: letters, digits,
+ * - _ . kept, anything else '-'; if that changed the name or it is too long,
+ * a hash of the whole name keeps two VMs apart. At most 42 bytes, so that
+ * "vslop-" ID fits vslop's 48 (attach.h ATT_NAME_MAX). */
+#define MGR_ID_MAX 42
+static void mgr_attach_id(const char *name, char *out, size_t outn)
+{
+    char t[MGR_ID_MAX + 1];
+    size_t o = 0, n = strlen(name);
+    int changed = n > MGR_ID_MAX || !n;
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)name[i];
+        h = (h ^ c) * 16777619u;
+        int ok = c < 0x80 && (isalnum(c) || c == '-' || c == '_' || (c == '.' && i > 0));
+        if (!ok) changed = 1;
+        if (!ok && o && t[o - 1] == '-') continue;   /* one '-' for a run of others (a UTF-8 letter is several bytes) */
+        if (o < 33) t[o++] = ok ? (char)c : '-';
+    }
+    t[o] = 0;
+    if (changed) {
+        if (o > 33) o = 33;
+        snprintf(t + o, sizeof t - o, "%s%08x", o ? "-" : "vm-", (unsigned)h);
+    }
+    snprintf(out, outn, "%s", t);
+}
+static void mgr_service_name(const char *name, char *out, size_t outn)
+{
+    char id[MGR_ID_MAX + 1];
+    mgr_attach_id(name, id, sizeof id);
+    snprintf(out, outn, "vslop-%s", id);
+}
+/* "S-1-" and digits and dashes: a SID as a string (the owner of a service VM) */
+static int mgr_sid_ok(const char *s)
+{
+    size_t n = strlen(s);
+    if (n < 5 || n > 184 || strncmp(s, "S-1-", 4)) return 0;
+    for (size_t i = 4; i < n; i++) if (!isdigit((unsigned char)s[i]) && !(s[i] == '-' && s[i - 1] != '-')) return 0;
+    return s[n - 1] != '-';
+}
+/* The value of an option kept in other[] (vga, uuid, display, ...), or NULL */
+static const char *mgr_other_get(const MgrVm *vm, const char *key)
+{
+    for (int i = 0; i < vm->nother; i++) if (!strcmp(vm->other[i].key, key)) return vm->other[i].has_val ? vm->other[i].val : "";
+    return NULL;
+}
+/* A UUID from 16 random bytes (version 4, as SMBIOS shows it) */
+static void mgr_uuid_from(const uint8_t r[16], char *out, size_t outn)
+{
+    uint8_t b[16];
+    memcpy(b, r, 16);
+    b[6] = (uint8_t)((b[6] & 0x0F) | 0x40);
+    b[8] = (uint8_t)((b[8] & 0x3F) | 0x80);
+    snprintf(out, outn, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+             b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+}
+static int mgr_uuid_ok(const char *s)
+{
+    if (strlen(s) != 36) return 0;
+    for (int i = 0; i < 36; i++) {
+        if (i == 8 || i == 13 || i == 18 || i == 23) { if (s[i] != '-') return 0; }
+        else if (!isxdigit((unsigned char)s[i])) return 0;
+    }
+    return 1;
+}
+
+/* The command line the service runs (after vslop.exe itself): store[] holds
+ * the strings, args[] points into it. Count, or -1 (extra options that do
+ * not split, too many). */
+#define MGR_SVC_ARGS 80
+static int mgr_service_args(const MgrVm *vm, const char *cfg, const char *sid, unsigned timeout,
+                            const char **args, char store[][MGR_PATH], int max)
+{
+    char id[MGR_ID_MAX + 1], svc[MGR_ID_MAX + 8];
+    int n = 0, k = 0;
+    if (max < 16) return -1;
+    mgr_attach_id(vm->name, id, sizeof id);
+    mgr_service_name(vm->name, svc, sizeof svc);
+#define SA(s) do { snprintf(store[k], MGR_PATH, "%s", (s)); args[n++] = store[k++]; } while (0)
+    SA("-service"); SA(svc);
+    SA("-config"); SA(cfg);
+    SA("-display"); SA("none");
+    SA("-attach"); SA(id);
+    if (sid && *sid) { SA("-attach-owner"); SA(sid); }
+    if (timeout) { char t[16]; snprintf(t, sizeof t, "%u", timeout); SA("-service-timeout"); SA(t); }
+#undef SA
+    if (vm->extra[0]) {
+        int ne = mgr_split_args(vm->extra, store + k, max - k);
+        if (ne < 0) return -1;
+        for (int i = 0; i < ne; i++) args[n++] = store[k + i];
+    }
+    return n;
+}
+
+/* What the service's account must be able to open, outside the VM's own
+ * folder (which it gets whole, with write access): every file and folder
+ * vm.cfg names, vslop.exe and the default guest tools disc. vmdir and exe
+ * absolute. */
+typedef struct { char path[MGR_PATH]; int write, dir; } MgrGrant;
+static int mgr_grant_add(MgrGrant *g, int n, int max, const char *vmdir, const char *p, int write, int dir)
+{
+    char full[MGR_PATH];
+    if (!p || !*p || n >= max || !mgr_join(vmdir, p, full, sizeof full)) return n;
+    size_t dl = strlen(vmdir);
+    if (dl && strlen(full) > dl && (full[dl] == '\\' || full[dl] == '/') && !strstr(full + dl, "..")) {
+        char head[MGR_PATH];
+        memcpy(head, full, dl); head[dl] = 0;
+        if (mgr_same_path(head, vmdir)) return n;   /* inside the VM's folder: it has that already */
+    }
+    for (int i = 0; i < n; i++) if (mgr_same_path(g[i].path, full)) { g[i].write |= write; return n; }
+    snprintf(g[n].path, MGR_PATH, "%s", full);
+    g[n].write = write; g[n].dir = dir;
+    return n + 1;
+}
+static int mgr_service_grants(const MgrVm *vm, const char *vmdir, const char *exe, const char *tools_iso, MgrGrant *g, int max)
+{
+    int n = 0;
+    if (max < 1) return 0;
+    snprintf(g[0].path, MGR_PATH, "%s", vmdir);
+    g[0].write = 1; g[0].dir = 1;
+    n = 1;
+    n = mgr_grant_add(g, n, max, vmdir, exe, 0, 0);
+    n = mgr_grant_add(g, n, max, vmdir, vm->bios, 0, 0);
+    n = mgr_grant_add(g, n, max, vmdir, vm->hda, 1, 0);
+    n = mgr_grant_add(g, n, max, vmdir, vm->cdrom, 0, 0);
+    n = mgr_grant_add(g, n, max, vmdir, vm->tpm, 1, 0);
+    for (int i = 0; i < vm->nshare; i++) {
+        char d[MGR_PATH];
+        const char *eq = strchr(vm->share[i], '=');
+        if (!eq) continue;
+        snprintf(d, sizeof d, "%s", eq + 1);
+        size_t l = strlen(d);
+        int ro = l > 3 && !strcmp(d + l - 3, ",ro");
+        if (ro) d[l - 3] = 0;
+        n = mgr_grant_add(g, n, max, vmdir, d, !ro, 1);
+    }
+    for (int i = 0; i < vm->nother; i++) {
+        const CfgOpt *o = cfg_find_opt(vm->other[i].key);
+        if (!o || o->kind != CFG_PATH || !vm->other[i].has_val) continue;
+        int w = !strcmp(vm->other[i].key, "fda");
+        n = mgr_grant_add(g, n, max, vmdir, vm->other[i].val, w, 0);
+    }
+    if (tools_iso && mgr_other_get(vm, "guest-tools") && !*mgr_other_get(vm, "guest-tools")) n = mgr_grant_add(g, n, max, vmdir, tools_iso, 0, 0);
+    return n;
+}
+
 /* ------------------------------------------------------- VirtualBox */
 #define VBOX_MAX_FILE  (4u << 20)
 #define VBOX_MAX_ATTR  4096
