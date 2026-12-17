@@ -100,7 +100,9 @@ Run on Linux/KVM:
   the file would reach the 32-bit ceiling `host_save_file()`/`host_pread()`
   still have; the RAM copy down from three to two. Streaming past that
   32-bit ceiling needs a host file-write primitive that does not exist
-  yet - not attempted. Not yet re-tested on the bench.
+  yet - not attempted. Re-tested on WHP (18:33): path escapes refused;
+  open: an existing file is replaced (the VM's own disk too) and Windows
+  device names (COM9) pass the name check - docs/BENCH_REPORTS.md.
 
 Run on Windows + WHP (owner-run, 2026-12-17):
 - Windows 11 23H2 **installed** and runs (local account via Shift+F10 and
