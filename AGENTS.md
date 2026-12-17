@@ -218,7 +218,9 @@ Run on Windows + WHP (owner-run, 2026-12-17):
     threads; a dropped session leaves the guest running); `-nested` (AMD,
     /dev/kvm in the guest, bootdemo passes under KVM in vslop); virtio-fs
     with Linux's driver (files, dirs, rename, 64 MB md5, links and `..`
-    refused). Not yet: the Windows virtio-fs driver, Linux boot test in the
+    refused); Windows 11's viofs + WinFsp too (bench, 2026-12-17: files,
+    folders, Unicode names, 64 MB both ways, read-only share; `.`/`..`
+    fixed). Not yet: Linux boot test in the
     nested guest (it hung from the PMU bug; re-run after the fix).
 - Plan (owner, 2026-12-17): this development VM moves into vslop as the
   "stable" instance (`-hda D:\VirtualVM\DEV\DEV.vbox`, plain `-net user`),
@@ -318,7 +320,10 @@ Device status in one line each (Linux/KVM):
 - AHCI (`src/dev_ahci.h`): ICH9 SATA at 00:03.0; `-ahci` (default with
   `-bios`) puts -hda/-cdrom on ports 0/1 instead of IDE; ATA/ATAPI commands are
   dev_ata.h's; NCQ, MSI. Runs on KVM (OVMF, Linux; `tests/test_ahci.sh`).
-- Network (`-net user`): e1000e (82574L) at 00:04.0 in `src/dev_e1000e.h`;
+- Network (`-net user`): e1000e (82574L) at 00:04.0 in `src/dev_e1000e.h`
+  (both transmit queues since 2026-12-17: Windows' driver with RSS on put
+  some flows on queue 1, which vslop ignored - a third of DNS queries and
+  some connections were lost; fixed in 4dcbd1b);
   user-mode NAT in `src/net_user.h` (ARP/DHCP/ICMP to the gateway, UDP + DNS,
   TCP proxy) over `host_sock_*()` platform functions. Runs on KVM with Linux's
   e1000e (`tests/test_net.sh`, needs build/test-alpine.iso; CI). Guests that
@@ -511,8 +516,11 @@ Device status in one line each (Linux/KVM):
   Wine 6, where reparse points cannot be tested), fuzz target
   `tests/fuzz/fuzz_virtiofs.c`. **Never run with a real guest driver** on
   KVM or WHP: `tests/test_virtiofs_linux.sh` (Linux's virtiofs module,
-  needs /dev/kvm and build/test-alpine.iso) is written but not run; the
-  Windows viofs driver + WinFsp service has not seen it at all.
+  needs /dev/kvm and build/test-alpine.iso) is written but not run.
+  On WHP (bench, 2026-12-17) both Linux's driver and Windows 11's viofs
+  + WinFsp work (see "Run on Windows + WHP"); for Windows, READDIRPLUS
+  had to give `.` and `..` the directory type (they were listed as files
+  and broke recursive deletes; fixed in 2c42065).
 - Not written: SMBIOS (Windows setup logs "Failed to compute installed
   memory" without it), HD Audio, Secure Boot, TPM physical presence (PPI).
 

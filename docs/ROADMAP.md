@@ -30,8 +30,7 @@ thread (was 300-430 Mbit/s). Linux guests no longer see a fake PMU
 
 **Next on this path:** SMBIOS tables, Secure Boot (step 7), the owner's
 confirmation that the freeze after repeated network speed tests is gone.
-Beside it: the Windows guest driver for shared folders (virtio-win viofs +
-WinFsp), GDB breakpoints, single-step and watchpoints on WHP, the first run
+Beside it: GDB breakpoints, single-step and watchpoints on WHP, the first run
 of `vslop-manager.exe` on Windows, `-net user,nohost` checked from a real
 guest, Intel nested virtualization.
 
@@ -718,7 +717,9 @@ live guest), and save/load for every device module after Stage 2.
 Shared folders: **written 2026-12-17** (`-share TAG=DIR[,ro]`, virtio-fs);
 **works on WHP with Linux's virtiofs driver** (2026-12-17: read, write,
 mkdir, rename, truncate, delete, 64 MB with matching md5, `cp -r`; links and
-`..` refused). Next: the Windows guest driver (virtio-win viofs + WinFsp).
+`..` refused), and with Windows 11's virtio-win viofs + WinFsp (2026-12-17:
+the same operations, Unicode names, a read-only share; `.` and `..` had to
+carry the directory type for Windows).
 Configuration file: written (`-config`, Stage M).
 Still to do: disk formats (qcow2, vhdx - see Stage V's
 "Disks" above for why qcow2 in particular matters beyond just being another

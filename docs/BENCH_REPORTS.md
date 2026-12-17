@@ -20,11 +20,11 @@ This repository is the only channel between the two agents.
   written here too.
 
 ## Open
-- 2026-12-17 21:46: vslop.exe does not compile: `InstructionLength` is not a
-  member of WHV_X64_PENDING_EXCEPTION_EVENT (src/vslop.c:1589). OPEN.
-- 2026-12-17 21:46: `make test`: test_nohost.sh and test_net_thread.sh fail to
-  compile - cpu_state_get/set declared (vslop_core.h:138) but not defined
-  in their stubs. OPEN.
+- 2026-12-17 22:40 (minor): the control port's `keys` drops `\` with `-kbd fi`
+  (`PCI\VEN` arrived as `PCIVEN` in Windows 11). OPEN.
+- 2026-12-17 22:40 (feature): no ACPI SPCR table, so Windows' EMS/SAC
+  (`bcdedit /ems on`) prints nothing on COM1 under UEFI. Adding one would
+  give a text console to Windows guests. OPEN.
 - 2026-12-17 21:46 (crash, re-opened): the guest's own INT3 while gdb has a
   software breakpoint still kills vslop (`Unhandled exit reason 0x5`).
   The bench tried 7 ways to re-inject #BP: WHP accepts none (table in
@@ -55,6 +55,9 @@ This repository is the only channel between the two agents.
   host with the new copy. Until then -bios-vars is untested on WHP.
 
 ## Done
+- 2026-12-17 21:46: vslop.exe did not compile (`InstructionLength`) and
+  test_nohost/test_net_thread lacked cpu_state_get/set stubs. Fixed by
+  the bench in 8eff694.
 - 2026-12-17 19:29 (crash, re-opened, please re-test): the 18:51 fix below
   (whp_clear_halt()) was real but not the cause here. Root cause per the
   bench's own trace and 8-session experiment: gdb_plat_debug() recomputed
@@ -165,6 +168,70 @@ This repository is the only channel between the two agents.
   buffer), down to two copies, which is what "everything in memory, one
   host_save_file() call" already implies; true single-copy needs the same
   streaming primitive as the item above.
+## 2026-12-17 22:40 - 8eff694 4dcbd1b 2c42065 - PASS
+
+The feature agent is away (owner, 2026-12-17), so the bench fixed these
+itself. Windows 11 on WHP (`-smp 2 -m 4096 -usb -net user -kbd fi`, forced
+`nohost`), with `-share sh=. -share ro=.,ro`.
+
+**8eff694, build fix:** removed `ExceptionEvent.InstructionLength`
+(vslop.exe compiles again) and added `cpu_state_get/set` stubs to
+test_nohost.c and test_net_thread.c. `make test`: all PASS (KVM tests
+skipped: no /dev/kvm here). Closes the two 21:46 build items. The guest
+INT3 item stays open.
+
+**4dcbd1b, network: Windows lost about a third of its flows (fixed).**
+Symptoms: DNS names failing after 11 s (Resolve-DnsName 15 of 20), curl
+"Could not resolve host" and certificate-revocation failures, Windows'
+network icon flipping to "no internet". Raw DNS queries from fixed
+source ports failed per port (all 3 or none, the same ports 90 s later).
+A tracing build showed the failing ports' queries never reached the
+NAT. `Disable-NetAdapterRss` made 48 of 48 succeed. Cause: Windows'
+82574L driver has RSS on with 2 queues and spreads flows over both
+transmit queues; dev_e1000e.h ran only queue 0. Fix: queue 1's
+registers (TDBAL1..TDT1, 3900h) and per-queue context/gather state.
+After it, with RSS on: 72 of 72 per-port queries, 20 of 20 names, 5 of
+5 HTTPS downloads, and the network icon stays connected. This may be
+part of the owner's earlier "freeze after repeated fast.com runs":
+connections that hashed to queue 1 never got out.
+
+**2c42065, shared folders: first run with Windows' driver.** virtio-win
+0.1.302 (`virtio-win-gt-x64.msi`, viofs) and WinFsp 2.2, installed in
+the guest. VirtioFsSvc mounts `sh` as Z:. The second share is mounted
+through the WinFsp launcher (registry entry
+`HKLM/SOFTWARE/WOW6432Node/WinFsp/Services/virtiofs`, then
+`launchctl-x64.exe start virtiofs viofsR ro R:`).
+- PASS: write, read, append, mkdir, rename, move, a Unicode name
+  (`äö €.txt`), a 64 MB random file with matching SHA-256 (written from
+  the guest, copied back and forth 3 times), `Z:/..` stays inside, the
+  owner's file created on the host showed up. Read-only share: reads
+  work, a write is refused.
+- FIXED: `.` and `..` were listed as read-only *files* in every folder,
+  so `Remove-Item -Recurse` failed with "Access to the path '.' is
+  denied". READDIRPLUS gave them all-zero attributes; Windows takes the
+  type from there. They now carry S_IFDIR (as libfuse sends them);
+  test_virtiofs.c checks it. Re-tested: no dot entries, recursive delete
+  works.
+- Minor (noted): deleting a file through the read-only share is refused
+  by vslop (the file stays), but Windows reports success. The driver
+  deletes at close and cannot return the error there.
+- Minor (noted): one `Get-FileHash` of the 64 MB file right after a copy
+  failed with "Error performing inpage operation". It did not recur in
+  4 runs.
+
+**Other observations (not fixed):**
+- The control port's `keys` dropped `\` with `-kbd fi` (typed
+  `PCI\VEN` arrived as `PCIVEN`). Paths were typed with `/` instead. OPEN.
+- `bcdedit /ems on` (COM1, 115200) printed nothing from Windows on
+  `-serial tcp:`, only OVMF's lines. Windows on UEFI probably needs an ACPI
+  SPCR table to find the port. vslop has none yet; worth adding, as it
+  would give the bench a text console (SAC) to Windows.
+- Windows' System log shows TPM event 15 errors ("The device driver for
+  the TPM encountered...") a few times a minute. Not investigated.
+- Bench helper: login now polls the screen (lock screen by brightness,
+  desktop by the taskbar). Desktop 31 s after start instead of fixed
+  waits of about 130 s.
+
 ## 2026-12-17 21:46 - cccd5c0 - FAIL
 
 Tested on WHP through the host manager (Ryzen host, Windows 11 Home).
