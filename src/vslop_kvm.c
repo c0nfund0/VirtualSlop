@@ -912,6 +912,14 @@ static void gdb_plat_debug(int cpu, const GdbDebug *d)
     static int told;
     if (kioctl(fd, KVM_SET_GUEST_DEBUG, &g) < 0 && !told++)
         fprintf(stderr, "vslop: gdb: KVM_SET_GUEST_DEBUG failed: %s\n", strerror(errno));
+    /* A step of a CPU that sits halted (its HLT already done, RIP past it)
+     * would wait for its next interrupt, maybe for ever in an idle guest:
+     * wake it, as an interrupt would, so the step runs now. */
+    struct kvm_mp_state mp;
+    if (d->step && kioctl(fd, KVM_GET_MP_STATE, &mp) == 0 && mp.mp_state == KVM_MP_STATE_HALTED) {
+        mp.mp_state = KVM_MP_STATE_RUNNABLE;
+        kioctl(fd, KVM_SET_MP_STATE, &mp);
+    }
 }
 /* No partition-wide exception bitmap on KVM: KVM_SET_GUEST_DEBUG above is
  * entirely per-vcpu, so there is nothing here for this to do (the WHP

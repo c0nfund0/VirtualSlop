@@ -23,9 +23,15 @@
  *    through guest_mem.h. "monitor phys" makes m/M/Z0 addresses physical,
  *    "monitor virt" goes back; "monitor v2p ADDR" translates one.
  *  - Z0 software breakpoints (an INT3 byte written into guest RAM, at the
- *    physical address the linear one mapped to when it was set), Z1
+ *    physical address the linear one mapped to when it was set; on WHP a
+ *    free debug register first, see GDB_CAN_SW_DR), Z1
  *    hardware breakpoints and Z2/Z4 write/access watchpoints (debug
  *    registers, 4 in all; Z3 read-only watchpoints do not exist on x86).
+ *  - real mode / virtual-8086: rip is reported as CS base + IP (the linear
+ *    address, which is what m/Z0 addresses are), "monitor realmode off" for
+ *    the raw IP.
+ *  - a step over HLT ends at once, past it (a halted CPU in an idle guest
+ *    may wait a long time for its next interrupt).
  *  - c, s, vCont (one CPU steps while the others stay stopped), ^C, ?,
  *    D (detach: breakpoints out, guest runs on), k (= detach; the machine
  *    is not killed), qRcmd (monitor), QStartNoAckMode.
@@ -81,11 +87,16 @@ static int  gdb_plat_caps(void);
 #define GDB_CAN_SW   1     /* software breakpoints (#BP exits) */
 #define GDB_CAN_HW   2     /* debug registers */
 #define GDB_CAN_STEP 4     /* single step */
+#define GDB_CAN_SW_DR 8    /* Z0 goes into a free debug register while there is
+                            * one, INT3 only after that: no #BP intercept, so the
+                            * guest's own INT3 never exits. WHP, which would not
+                            * take a #BP back (docs/BENCH_REPORTS.md 2026-12-17
+                            * 21:46; gdb_sw_dr()) */
 
 /* ------------------------------------------------------------- state */
-typedef struct { uint64_t va, pa; uint8_t orig; int used; } GdbSwBp;
-typedef struct { uint64_t addr; int type, len, used; } GdbHwBp;   /* type: 0 exec, 1 write, 3 access */
-enum { GDB_EV_NONE, GDB_EV_INT, GDB_EV_SW, GDB_EV_HW, GDB_EV_WATCH, GDB_EV_STEP, GDB_EV_ATTACH };
+typedef struct { uint64_t va, pa; uint8_t orig; int used, phys; } GdbSwBp;   /* phys: set with "monitor phys" */
+typedef struct { uint64_t addr; int type, len, used, z0; } GdbHwBp;   /* type: 0 exec, 1 write, 3 access; z0: gdb set it with Z0 */
+enum { GDB_EV_NONE, GDB_EV_INT, GDB_EV_SW, GDB_EV_HW, GDB_EV_WATCH, GDB_EV_STEP, GDB_EV_ATTACH, GDB_EV_GUEST };
 
 static struct {
     int on;                          /* a debugger is attached */
@@ -106,7 +117,7 @@ static struct {
     int state;                       /* 0 between packets, 1 in one, 2/3 the checksum digits */
     size_t n;
     uint8_t sum, want;
-    int overflow, noack, running, phys;
+    int overflow, noack, running, phys, raw_ip, no_sw_dr;
     int gcpu, ccpu;                  /* Hg: registers and memory; Hc: c/s (-1 = all) */
     char pkt[GDB_PKT_MAX + 1];
     char last[GDB_PKT_MAX + 8];      /* the last packet sent, for a '-' */
@@ -218,7 +229,7 @@ static int gdb_sw_insert(const GdbRegs *r, int phys, uint64_t va)
     if (gdb_sw_find(pa) >= 0) return 0;
     for (int i = 0; i < GDB_SWBP_MAX; i++)
         if (!gdb.sw[i].used) {
-            GdbSwBp b = { va, pa, *g, 1 };
+            GdbSwBp b = { va, pa, *g, 1, phys };
             gdb.sw[i] = b;
             *g = 0xCC;
             gdb.nsw++;
@@ -244,25 +255,62 @@ static int gdb_sw_remove(const GdbRegs *r, int phys, uint64_t va)
     gdb_sw_drop(i);
     return 0;
 }
-/* gdb's Z1..Z4 -> a debug register slot. 0 ok, else E code. */
-static int gdb_hw_insert(int z, uint64_t a, uint64_t kind)
+/* gdb's Z1..Z4 -> a debug register slot. 0 ok, else E code. Z1-Z4 come
+ * first: when every slot is taken and one holds a Z0 (gdb_sw_dr()), that
+ * Z0 moves to an INT3 (through r's page tables) to make room. */
+static int gdb_hw_insert(const GdbRegs *r, int z, uint64_t a, uint64_t kind)
 {
     int type = z == 1 ? 0 : z == 2 ? 1 : 3;
     int len = z == 1 ? 1 : (int)kind;
     if (len != 1 && len != 2 && len != 4 && len != 8) return 22;
     if (a & (uint64_t)(len - 1)) return 22;        /* x86 wants it aligned */
     for (int i = 0; i < 4; i++)
-        if (gdb.hw[i].used && gdb.hw[i].addr == a && gdb.hw[i].type == type && gdb.hw[i].len == len) return 0;
-    for (int i = 0; i < 4; i++)
-        if (!gdb.hw[i].used) { GdbHwBp h = { a, type, len, 1 }; gdb.hw[i] = h; return 0; }
+        if (gdb.hw[i].used && !gdb.hw[i].z0 && gdb.hw[i].addr == a && gdb.hw[i].type == type && gdb.hw[i].len == len) return 0;
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < 4; i++) {
+            if (gdb.hw[i].used && !(pass && gdb.hw[i].z0 && r && !gdb_sw_insert(r, 0, gdb.hw[i].addr))) continue;
+            GdbHwBp h = { a, type, len, 1, 0 };
+            gdb.hw[i] = h;
+            return 0;
+        }
     return 28;
+}
+/* WHP (GDB_CAN_SW_DR): a Z0 into a free debug register as an execute
+ * breakpoint, reported to gdb as the software breakpoint it is. 0 ok, -1 no
+ * free register (use INT3), else E code. */
+static int gdb_sw_dr(uint64_t a)
+{
+    for (int i = 0; i < 4; i++) if (gdb.hw[i].used && gdb.hw[i].z0 && gdb.hw[i].addr == a) return 0;
+    for (int i = 0; i < 4; i++)
+        if (!gdb.hw[i].used) { GdbHwBp h = { a, 0, 1, 1, 1 }; gdb.hw[i] = h; return 0; }
+    return -1;
+}
+/* After a removal: INT3 breakpoints move into debug registers that came
+ * free, so the #BP intercept can go off again (GDB_CAN_SW_DR). */
+static void gdb_sw_to_dr(void)
+{
+    if (!(gdb_plat_caps() & GDB_CAN_SW_DR) || gdbc.no_sw_dr) return;
+    for (int i = 0; i < GDB_SWBP_MAX && gdb.nsw; i++) {
+        if (!gdb.sw[i].used || gdb.sw[i].phys) continue;
+        int k = 0;
+        while (k < 4 && gdb.hw[k].used) k++;
+        if (k == 4) return;
+        GdbHwBp h = { gdb.sw[i].va, 0, 1, 1, 1 };
+        gdb.hw[k] = h;
+        gdb_sw_drop(i);
+    }
+}
+static int gdb_sw_dr_remove(uint64_t a)
+{
+    for (int i = 0; i < 4; i++) if (gdb.hw[i].used && gdb.hw[i].z0 && gdb.hw[i].addr == a) { gdb.hw[i].used = 0; return 1; }
+    return 0;
 }
 static void gdb_hw_remove(int z, uint64_t a, uint64_t kind)
 {
     int type = z == 1 ? 0 : z == 2 ? 1 : 3;
     int len = z == 1 ? 1 : (int)kind;
     for (int i = 0; i < 4; i++)
-        if (gdb.hw[i].used && gdb.hw[i].addr == a && gdb.hw[i].type == type && gdb.hw[i].len == len) gdb.hw[i].used = 0;
+        if (gdb.hw[i].used && !gdb.hw[i].z0 && gdb.hw[i].addr == a && gdb.hw[i].type == type && gdb.hw[i].len == len) gdb.hw[i].used = 0;
 }
 /* The DR7 that puts gdb.hw into the debug registers (local enables). */
 static uint64_t gdb_dr7(void)
@@ -361,12 +409,29 @@ static int gdb_exit(int cpu, int vector, uint64_t dr6, int *at_insn)
         }
     } else if (vector == 1) {
         for (int i = 0; i < 4; i++)
-            if (gdb.hw[i].used && (dr6 & (1u << i))) { kind = gdb.hw[i].type ? GDB_EV_WATCH : GDB_EV_HW; hw = i; break; }
+            if (gdb.hw[i].used && (dr6 & (1u << i))) {
+                kind = gdb.hw[i].z0 ? GDB_EV_SW : gdb.hw[i].type ? GDB_EV_WATCH : GDB_EV_HW;
+                hw = i;
+                break;
+            }
         if (!kind && gdb.cpu[cpu].step) kind = GDB_EV_STEP;
     }
     if (!kind) return 0;
     if (gdb.cpu[cpu].step) { gdb.cpu[cpu].step = 0; gdb_changed(); }
     if (!gdb.ev) { gdb.ev = kind; gdb.ev_cpu = cpu; gdb.ev_hw = hw; }
+    ATOM_XCHG(&gdb_released[cpu], 0);
+    ATOM_XCHG(&gdb_hold, 1);
+    return 1;
+}
+/* The guest's own #BP/#DB on CPU `cpu` that the platform could not hand
+ * back to the guest (WHP refused it): rather than lose the machine, stop
+ * and tell gdb (SIGTRAP, no breakpoint named). Lock held, CPU's thread.
+ * 1 = a debugger took it. */
+MAYBE_UNUSED static int gdb_guest_exc(int cpu)
+{
+    if (!gdb.on || cpu < 0 || cpu >= GDB_CPUS) return 0;
+    if (gdb.cpu[cpu].step) { gdb.cpu[cpu].step = 0; gdb_changed(); }
+    if (!gdb.ev) { gdb.ev = GDB_EV_GUEST; gdb.ev_cpu = cpu; gdb.ev_hw = 0; }
     ATOM_XCHG(&gdb_released[cpu], 0);
     ATOM_XCHG(&gdb_hold, 1);
     return 1;
@@ -519,6 +584,18 @@ static const char GDB_XML[] =
     "<reg name=\"cr8\" bitsize=\"64\" type=\"int\" group=\"system\"/><reg name=\"efer\" bitsize=\"64\" type=\"int\" group=\"system\"/>"
     "</feature></target>";
 
+/* The program counter gdb sees. In real mode and virtual-8086 mode it is
+ * CS base + IP, the linear address memory and breakpoint addresses use, so
+ * gdb recognises its own breakpoints and `x/i $pc` shows the right bytes
+ * (QEMU reports the bare IP there instead). "monitor realmode off": bare IP. */
+static int gdb_pc_linear(const GdbRegs *r) { return !gdbc.raw_ip && (!(r->cr0 & 1) || (r->rflags & 0x20000)); }
+static uint64_t gdb_pc(const GdbRegs *r) { return gdb_pc_linear(r) ? (r->base[0] + r->rip) & 0xFFFFFFFFull : r->rip; }
+static void gdb_pc_set(GdbRegs *r, uint64_t v)
+{
+    if (gdb_pc_linear(r)) v = (v - r->base[0]) & 0xFFFF;
+    r->rip = v;
+}
+
 /* Register n of the layout above: its size in bytes and value (wider ones
  * are zero). 0 = no such register. */
 #define GDB_NREGS 66
@@ -528,7 +605,7 @@ static int gdb_reg(const GdbRegs *r, int n, uint64_t *v)
     *v = 0;
     if (n < 0 || n >= GDB_NREGS) return 0;
     if (n < 16) { *v = r->gpr[gdb2ctl[n]]; return 8; }
-    if (n == 16) { *v = r->rip; return 8; }
+    if (n == 16) { *v = gdb_pc(r); return 8; }
     if (n == 17) { *v = (uint32_t)r->rflags; return 4; }
     if (n < 24) { *v = r->sel[n - 18]; return 4; }
     if (n < 32) return 10;                        /* st0-st7 */
@@ -548,7 +625,7 @@ static int gdb_reg_set(GdbRegs *r, int n, const uint8_t *b)
     int sz = n < 17 ? 8 : 4;
     for (int i = 0; i < sz; i++) v |= (uint64_t)b[i] << (8 * i);
     if (n >= 0 && n < 16) r->gpr[gdb2ctl[n]] = v;
-    else if (n == 16) r->rip = v;
+    else if (n == 16) gdb_pc_set(r, v);
     else if (n == 17) r->rflags = (r->rflags & ~0xFFFFFFFFull) | v | 2;
     else return 0;
     return 1;
@@ -594,6 +671,15 @@ static void gdb_stop_reply(CtlConn *c)
 {
     GdbOut o;
     o.n = 0;
+    /* The CPU that stopped becomes the one g/p/m/Z use, as gdbserver does:
+     * gdb (12) sends Hg0 once at attach and then reads registers after a
+     * stop with a bare "g", expecting the stopped thread's. Without this a
+     * stop on CPU 1 was answered with CPU 0's registers; gdb found no
+     * breakpoint at that PC, took it for one already removed and silently
+     * continued - for ever (WHP, 2026-12-18; the bench's odd stepi results
+     * of 2026-12-17 21:46 item 5 and the "Thread 2 ... rip of thread 1"
+     * stops likely have the same cause). */
+    if (gdb.ev_cpu >= 0 && gdb.ev_cpu < gdb_ncpu()) gdbc.gcpu = gdb.ev_cpu;
     int sig = gdb.ev == GDB_EV_INT ? 2 : 5;
     go_f(&o, "T%02x", sig);
     if (gdb.ev == GDB_EV_SW) go_s(&o, "swbreak:;");
@@ -608,6 +694,28 @@ static void gdb_stop_reply(CtlConn *c)
     go_c(&o, ';');
     gdb_put(c, o.b, o.n);
 }
+/* A step of CPU `cpu` whose next instruction is HLT ends at once, RIP past
+ * it, without running the CPU: run, it would sleep until its next
+ * interrupt, which in a tickless idle guest with the other CPUs stopped
+ * may never come, and gdb would wait forever (bench report 2026-12-17
+ * 18:51). A HLT that returns at once is one an interrupt woke: every OS
+ * idle loop allows for that. With interrupts off (a deliberate stop) the
+ * CPU steps onto it as usual. Lock held. 1 = done. */
+static int gdb_step_hlt(int cpu)
+{
+    GdbRegs *r = &gdb.cpu[cpu].r;
+    uint64_t pa, left;
+    if (!gdb.cpu[cpu].valid || !(r->rflags & 0x200)) return 0;
+    uint64_t lin = r->base[0] + r->rip;
+    if (r->bits != 64) lin &= 0xFFFFFFFFull;
+    if (!gdb_v2p(r, lin, &pa, &left)) return 0;
+    const uint8_t *g = gpa_ptr(pa, 1);
+    if (!g || *g != 0xF4 || gdb_sw_find(pa) >= 0) return 0;
+    r->rip += 1;
+    if (r->bits == 16) r->rip &= 0xFFFF;
+    gdb.cpu[cpu].dirty = 1;
+    return 1;
+}
 /* Let the guest run: all CPUs (step < 0), or only CPU `step` for one instruction. */
 static void gdb_resume(CtlConn *c, int step, const char *addr, const char *end)
 {
@@ -615,14 +723,17 @@ static void gdb_resume(CtlConn *c, int step, const char *addr, const char *end)
     if (addr && addr < end) {                       /* "c ADDR" / "s ADDR": resume there */
         uint64_t a;
         if (!gdb_num(&addr, end, &a) || addr != end) { gdb_err(c, 22); return; }
-        if (cpu >= 0 && gdb.cpu[cpu].valid) { gdb.cpu[cpu].r.rip = a; gdb.cpu[cpu].dirty = 1; }
+        if (cpu >= 0 && gdb.cpu[cpu].valid) { gdb_pc_set(&gdb.cpu[cpu].r, a); gdb.cpu[cpu].dirty = 1; }
     }
     if (step >= 0 && !(gdb_plat_caps() & GDB_CAN_STEP)) { gdb_err(c, 1); return; }
     LOCK();
     gdb.ev = GDB_EV_NONE;
     gdbc.running = 1;
     gdbc.stop_tries = 0;
-    if (step >= 0) {
+    if (step >= 0 && gdb_step_hlt(step)) {         /* done without running: see gdb_step_hlt() */
+        gdb.ev = GDB_EV_STEP; gdb.ev_cpu = step; gdb.ev_hw = 0;
+        UNLOCK();
+    } else if (step >= 0) {
         gdb.cpu[step].step = 1;
         gdb_changed();
         UNLOCK();
@@ -645,7 +756,19 @@ static void gdb_poll(CtlConn *c)
     LOCK();
     int all = gdb_all_parked();
     UNLOCK();
-    if (!all) { ctl_plat_kick(1); return; }
+    if (!all) {
+        static int seen, on;
+        static uint64_t last;
+        if (debug_on("gdb", &seen, &on) && host_ns() - last > 1000000000ull) {   /* VSLOP_DEBUG=gdb: who keeps it waiting */
+            last = host_ns();
+            fprintf(stderr, "gdb: stop (event %d on CPU %d) waits for:", ev, gdb.ev_cpu);
+            for (int i = 0; i < gdb_ncpu(); i++)
+                if (!ctl_parked[i] || !gdb.cpu[i].valid) fprintf(stderr, " CPU %d (%s)", i, ctl_parked[i] ? "no registers" : "not parked");
+            fprintf(stderr, "\n");
+        }
+        ctl_plat_kick(1);
+        return;
+    }
     gdbc.running = 0;
     gdb_stop_reply(c);
 }
@@ -731,10 +854,21 @@ static void gdb_monitor(CtlConn *c, const char *cmd)
             if (gdb_v2p(r, a, &pa, &left)) snprintf(txt, sizeof txt, "%llx -> physical %llx\n", (unsigned long long)a, (unsigned long long)pa);
             else snprintf(txt, sizeof txt, "%llx is not mapped by CPU %d's page tables\n", (unsigned long long)a, gdbc.gcpu);
         }
+    } else if (!strcmp(cmd, "realmode on") || !strcmp(cmd, "realmode off")) {
+        gdbc.raw_ip = cmd[10] == 'f';
+        snprintf(txt, sizeof txt, gdbc.raw_ip ? "real mode: pc is the bare IP (re-read registers: maintenance flush register-cache)\n"
+                                              : "real mode: pc is CS base + IP, a linear address (re-read registers: maintenance flush register-cache)\n");
+    } else if (!strcmp(cmd, "swbp dr") || !strcmp(cmd, "swbp int3")) {
+        gdbc.no_sw_dr = cmd[5] == 'i';
+        snprintf(txt, sizeof txt, !(gdb_plat_caps() & GDB_CAN_SW_DR) ? "software breakpoints are INT3 on this system\n"
+                 : gdbc.no_sw_dr ? "new software breakpoints are INT3 (the guest's own INT3 then exits to vslop)\n"
+                                 : "new software breakpoints go to a free debug register first, then INT3\n");
     } else if (!strcmp(cmd, "help") || !*cmd)
         snprintf(txt, sizeof txt, "vslop monitor commands:\n  phys        m/M/Z0 addresses are guest-physical\n"
                  "  virt        ... linear, through the selected CPU's page tables (the default)\n"
-                 "  v2p ADDR    translate a linear address (hex)\n");
+                 "  v2p ADDR    translate a linear address (hex)\n"
+                 "  realmode on|off  real/vm86 mode pc: CS base + IP (on, the default) or bare IP\n"
+                 "  swbp dr|int3     where new software breakpoints go (WHP: dr, a free debug register, first)\n");
     else snprintf(txt, sizeof txt, "unknown monitor command (try: monitor help)\n");
     go_c(&t, 'O');
     go_hex(&t, txt, strlen(txt));
@@ -951,11 +1085,14 @@ static void gdb_packet(CtlConn *c, const char *p, size_t len)
         if (z != 0 && !(caps & GDB_CAN_HW)) { gdb_err(c, 1); return; }
         if (z == 0 && !rv && !gdbc.phys) { gdb_err(c, 5); return; }
         LOCK();
-        if (z == 0) e = k == 'Z' ? gdb_sw_insert(r, gdbc.phys, a) : gdb_sw_remove(r, gdbc.phys, a);
-        else if (k == 'Z') e = gdb_hw_insert((int)z, a, kind);
+        if (z == 0 && k == 'Z' && (caps & GDB_CAN_SW_DR) && !gdbc.phys && !gdbc.no_sw_dr && gdb_sw_dr(a) == 0) e = 0;
+        else if (z == 0 && k == 'z' && gdb_sw_dr_remove(a)) e = 0;
+        else if (z == 0) e = k == 'Z' ? gdb_sw_insert(r, gdbc.phys, a) : gdb_sw_remove(r, gdbc.phys, a);
+        else if (k == 'Z') e = gdb_hw_insert(rv ? r : NULL, (int)z, a, kind);
         else gdb_hw_remove((int)z, a, kind);
+        if (k == 'z') gdb_sw_to_dr();
         gdb_changed();
-        if (z == 0 && !e) gdb_plat_intercepts(gdb.nsw > 0, 1);   /* #BP only while a software breakpoint exists */
+        if (!e) gdb_plat_intercepts(gdb.nsw > 0, 1);   /* #BP only while an INT3 breakpoint exists */
         UNLOCK();
         if (e) gdb_err(c, e); else gdb_puts(c, "OK");
         return; }

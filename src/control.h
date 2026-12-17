@@ -471,7 +471,7 @@ static const char CTL_HELP[] =
     "  regs                   CPU 0's registers\n"
     "  read GPA LEN           hex dump of guest-physical memory (GPA hex, LEN <= 65536)\n"
     "  stat                   where CPU 0 is and what it has been doing (as VSLOP_DEBUG=stat)\n"
-    "  debug [FLAGS|off]      show or set VSLOP_DEBUG traces (stat,intr,keys,xhci,ahci,net,msr,frame,tpm) on vslop's console\n"
+    "  debug [FLAGS|off]      show or set VSLOP_DEBUG traces (stat,intr,keys,xhci,ahci,net,msr,frame,tpm,gdb) on vslop's console\n"
     "  gdb                    stop the machine; this connection then speaks GDB's remote protocol\n"
     "                         (for stock gdb: tools/vslop_ctl.py ... gdb-proxy PORT)\n"
     "  quit                   close this connection (the machine runs on)\n";

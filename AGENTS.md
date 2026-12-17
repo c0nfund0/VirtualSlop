@@ -170,8 +170,13 @@ Run on Linux/KVM:
   software-only), no crash. Fix 2 does not: WHP accepted none of seven
   ways to re-inject a guest's #BP (PendingEvent breaks the next run,
   PendingInterruption is refused), so a guest INT3 during a session with
-  a software breakpoint still kills vslop - OPEN in
-  docs/BENCH_REPORTS.md, with suggested alternatives.
+  a software breakpoint still killed vslop. **Fixed on feature/gdb-int3
+  (2026-12-18, run on WHP):** software breakpoints go into free debug
+  registers on WHP (`GDB_CAN_SW_DR`), so #BP is not intercepted; past
+  four the guest's INT3 is reported to gdb (WHP still takes no #BP back:
+  type 6 refused too, ICEBP does not exit on the AMD host). Also: a stop
+  on CPU 1 was answered with CPU 0's registers (gdb sends no Hg after a
+  stop) - fixed; see docs/BENCH_REPORTS.md 2026-12-18 00:50.
 - **Secure Boot (Stage 4b item 7): works on KVM (2026-12-18).**
   `-bios-vars FILE` turns the firmware's variable store into a CFI flash
   chip on the memory bus (`src/dev_pflash.h`, QEMU pflash_cfi01's command
@@ -457,11 +462,10 @@ Device status in one line each (Linux/KVM):
   same precedent. Bench re-run (2026-12-17 19:29): still crashed; the
   real cause was the exception bitmap being changed while another CPU
   runs, fixed in cccd5c0 and verified on WHP at 21:46 (see "two more
-  crash bugs" above). Still OPEN: the guest's own INT3 while gdb has a
-  software breakpoint set. Also noted (not
-  fixed, likely guest/tickless-idle behaviour rather than a stub bug):
-  `stepi` on a CPU halted in Windows' idle loop sometimes never reports.
-  Open questions from before the first real run, still open: TF leaking
+  crash bugs" above). The guest's own INT3 during a session and `stepi`
+  on a halted CPU never reporting (really: the wrong CPU's registers
+  after a stop) are fixed on feature/gdb-int3 (2026-12-18, WHP); real
+  mode reports CS base + IP (`monitor realmode off`). Open questions from before the first real run, still open: TF leaking
   into a stepped PUSHF on WHP.
 - Nested virtualization (`-nested`, 2026-12-17): WHP's
   `WHvPartitionPropertyCodeNestedVirtualization` before setup (refused

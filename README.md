@@ -44,7 +44,7 @@ Early, but Windows 11 and Linux desktops run. What has actually been run, as of 
 | Nested virtualization (`-nested`): KVM inside a Linux guest, vslop's own tests inside it | works (AMD; Intel not tried) | `-nested` on a KVM host never run |
 | Shared folders (`-share`) with Linux's virtiofs driver | works (Windows guest driver not tried) | works, under the KVM inside a vslop guest |
 | Control port, serial over TCP, instance manager (`vslop_mgr.py`) | works | unit and socket tests only |
-| GDB stub | connects, reads registers and memory; breakpoints not tried | simulated machine only |
+| GDB stub | breakpoints, watchpoints, single-step on Linux and Windows 11 with 2 CPUs, real mode | Linux with 2 CPUs (breakpoints, guest INT3s) |
 
 The Windows results are manual sessions run by the project owner and,
 since 2026-12-17, runs by an agent-run test bench: the development VM
@@ -609,37 +609,56 @@ gdb-stdio` works too, without the extra port.) When gdb connects, every
 virtual CPU stops; each is a gdb thread (`info threads`, `thread 2`). Then:
 registers (`info registers`, also `$cr0`, `$cr3`, `$cr4`, `$efer`,
 `$fs_base`, `$gs_base`), memory (`x`, `set *(int *)ADDR = 1`), `break`
-(an INT3 written into guest memory), `hbreak`, `watch` and `awatch` (the
+(an INT3 written into guest memory; on Windows a free debug register
+first, see below), `hbreak`, `watch` and `awatch` (the
 four debug registers; no `rwatch`, x86 has no read-only watchpoint),
 `continue`, `stepi` (only the selected CPU moves), Ctrl-C, `detach` or
 quitting gdb (breakpoints removed, the guest runs on; it is never killed).
 
 Notes:
-- Addresses are linear: gdb's `$pc` is RIP without the CS base, and memory
+- Addresses are linear. In 64-bit and protected mode gdb's `$pc` is RIP; in
+  real and virtual-8086 mode it is CS base + IP, the linear address, so
+  `break *0x7c00` and `x/i $pc` agree (`monitor realmode off` for the bare
+  IP, then `maintenance flush register-cache`). Memory
   addresses go through the selected CPU's page tables (none, 32-bit, PAE,
   4- or 5-level). `monitor phys` makes them guest-physical, `monitor virt`
   turns that off, `monitor v2p ADDR` translates one. A software breakpoint
   sits at the physical page its address mapped to when it was set, so in a
   user process it stops in that process only.
-- The register layout is always x86-64's. For real-mode or 32-bit code use
-  `set architecture i8086` / `i386` to disassemble, and `hbreak` or linear
-  addresses (`break *0x7c00`).
+- The register layout is always x86-64's, so `x/i` decodes as 64-bit code;
+  gdb 12 refuses `set architecture i8086` before `target remote` with this
+  layout ("'g' packet reply is too long").
 - x87/SSE registers read as zero. Writable: the general registers, RIP and
   EFLAGS.
 - A guest reset (F11, `reset`) clears memory and with it the software
   breakpoints; continue once more for gdb to put them back.
-- While gdb has software breakpoints set, every INT3 the guest executes
-  exits to vslop; the guest's own are handed back to it. The same holds for
-  single steps and debug exceptions. The guest's own debug registers are
-  replaced while gdb uses hardware breakpoints.
+- On Windows (WHP), `break` uses one of the four debug registers while one
+  is free (shared with `hbreak` and watchpoints, which take precedence) and
+  INT3 only after that, because WHP cannot hand an intercepted INT3 back to
+  the guest. With at most four breakpoints and watchpoints the guest's own
+  INT3s (Linux's text_poke and kprobes, user-space debuggers, Windows'
+  debug breaks) never reach vslop. With more, a guest INT3 stops the session
+  as `SIGTRAP` at the INT3; delete breakpoints until four are left (INT3
+  ones move into registers as they come free) and continue, and the guest
+  gets it. `monitor swbp int3` / `monitor swbp dr` choose for new
+  breakpoints. On KVM, `break` is always INT3, and the guest's own INT3s
+  are handed back to it.
+- The guest's own debug registers are replaced while gdb uses hardware
+  breakpoints (on Windows: also software ones), and its own debug
+  exceptions during a session are handed back where the hypervisor allows,
+  else reported to gdb.
+- A `stepi` of a CPU sitting on a HLT with interrupts on ends at once, past
+  the HLT (it would otherwise wait for an interrupt that an idle guest with
+  the other CPUs stopped may never get).
+- `VSLOP_DEBUG=gdb` (or the control port's `debug gdb`) traces the debug
+  exceptions vslop sees and which CPU a stop is waiting for.
 - For the Windows kernel, WinDbg over `-serial tcp:` (above) understands
   Windows and its symbols far better; the stub is for firmware, boot loaders,
   Linux and anything without a debugger of its own.
-- On WHP (2026-12-17): connects through the control port, reads registers
-  and memory, lists both CPUs as threads, disassembles; a killed session
-  leaves the guest running. Breakpoints, single-step and watchpoints have
-  been tested only against a simulated machine with stock gdb, not yet on
-  WHP or KVM.
+- On WHP (test bench, 2026-12-17/18): registers, memory, threads,
+  breakpoints, hardware breakpoints, watchpoints and single-step work with
+  1 and 2 CPUs on Linux and Windows 11, and in real mode (built-in BIOS);
+  the guest's own INT3 runs undisturbed while gdb has a breakpoint set.
 
 ## How it performs
 
