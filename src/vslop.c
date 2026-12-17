@@ -932,7 +932,19 @@ static void hv_msi(uint64_t addr, uint32_t data)
     ic.TriggerMode = (data >> 15) & 1 ? WHvX64InterruptTriggerModeLevel : WHvX64InterruptTriggerModeEdge;
     ic.Destination = (uint32_t)(addr >> 12) & 0xFF;
     ic.Vector = data & 0xFF;
-    CHECK(WHvRequestInterrupt(g_part, &ic, sizeof ic));
+    /* The guest chooses the address and data. One WHP refuses (a bad
+     * vector or destination, or one written while the guest's driver is
+     * half way through setting it up) is dropped, as the APIC bus would;
+     * it stopped all of vslop through CHECK() before (WHV 0xC0350005 in one
+     * of five Ubuntu boots on WHP, display agent, 2026-12-17). The first
+     * few are shown. */
+    HRESULT hr = WHvRequestInterrupt(g_part, &ic, sizeof ic);
+    if (FAILED(hr)) {
+        static volatile LONG shown;
+        if (InterlockedIncrement(&shown) <= 8)
+            fprintf(stderr, "vslop: MSI refused by the hypervisor (0x%08lX): address 0x%llX data 0x%X - dropped\n",
+                    (unsigned long)hr, (unsigned long long)addr, (unsigned)data);
+    }
 }
 static void hv_msi_pin(int pin, uint64_t addr, uint32_t data) { (void)pin; hv_msi(addr, data); }
 
