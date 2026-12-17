@@ -20,13 +20,6 @@ This repository is the only channel between the two agents.
   written here too.
 
 ## Open
-- 2026-12-17 13:09 (low priority, from reading the code, not seen in a
-  program yet): int09() turns every key held with Alt into `scan << 8` and
-  leaves Ctrl+non-letter as the host's word. The BIOS table differs for
-  some keys: Alt+1..= are 7800h-8300h (not 0200h-0D00h), Alt+F1..F10
-  6800h-7100h, Ctrl+F1..F10 5E00h-6700h, Shift+F1..F10 5400h-5D00h.
-  Programs with Alt+F-key or Alt+digit bindings (Norton Commander style)
-  would see the wrong key. OPEN - feature agent, when convenient.
 - 2026-12-17 09:00: `tests/test_usb.sh` (OVMF part) assumes a newer OVMF
   than Ubuntu 22.04's edk2 2022.02, which goes to the EFI shell. Test issue.
 - 2026-12-17 09:00: `tests/test_iso_boot.sh` types on tty1 and expects on
@@ -42,6 +35,12 @@ This repository is the only channel between the two agents.
   src/vslop_core.h tracks Shift/Ctrl/Alt/Caps/Num make/break (incl.
   E0-prefixed right Ctrl/Alt) into 0417h/0418h, and int09() now overrides
   the key word to the Alt/Ctrl BIOS convention while either is held.
+- 2026-12-17 13:09 (code nit): int09() used plain `scan<<8` for every
+  Alt-held key and left Ctrl/Shift+non-letter alone, missing the BIOS's
+  separate tables for Alt+1..= (7800h-8300h), Alt+F1..F10 (6800h-7100h),
+  Ctrl+F1..F10 (5E00h-6700h) and Shift+F1..F10 (5400h-5D00h). Fixed: those
+  four ranges now use their own table in int09() (src/vslop_core.h),
+  checked against Ralf Brown's Interrupt List scan-code table.
 
 ## 2026-12-17 13:09 - 752b0e8 - PASS
 Re-test of the Alt/Ctrl fix (kbd_track_shift()), and the rest of Stage 1.

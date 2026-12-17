@@ -1484,11 +1484,16 @@ static void kbd_track_shift(uint8_t sc)
 }
 /* IRQ1: read the scan code like a PC BIOS; a make code that came from
  * kbd_push() carries its key word, which goes into the buffer - overridden
- * here to the Alt/Ctrl+letter BIOS convention while either is held, since
- * the host-computed ASCII (plain 'f' for Alt+F, say) is wrong for those:
- * real DOS programs that check AH/AL or the shift state directly (FreeDOS
- * EDIT among them, bench report 2026-12-17 10:50) need the convention, not
- * the letter. Alt takes priority if both are held, same as real BIOSes. */
+ * here to the Alt/Ctrl/Shift BIOS convention while any of those are held,
+ * since the host-computed ASCII (plain 'f' for Alt+F, say) is wrong for
+ * those: real DOS programs that check AH/AL or the shift state directly
+ * (FreeDOS EDIT among them, bench report 2026-12-17 10:50) need the
+ * convention, not the letter. Alt takes priority over Ctrl, which takes
+ * priority over Shift, same as real BIOSes.
+ * Bench report 2026-12-17 13:09 (code nit): the number row and the top
+ * digit-row punctuation (0x02-0x0D: 1234567890-=) use a separate table
+ * under Alt instead of plain `scan<<8`, and F1-F10 (0x3B-0x44) use a
+ * separate table under each of Shift/Ctrl/Alt - both now handled below. */
 static void int09(void)
 {
     uint8_t sc = (uint8_t)i8042_in(NULL, 0x60, 1);
@@ -1498,9 +1503,17 @@ static void int09(void)
         uint16_t key = kbd_last_key;
         uint8_t f1 = rd8(0x417), code = sc & 0x7F;
         char c = code < sizeof SC_PLAIN - 1 ? SC_PLAIN[code] : 0;
-        if (f1 & 0x08) key = (uint16_t)(code << 8);                         /* Alt+key: AH=scan, AL=0 */
-        else if ((f1 & 0x04) && c >= 'a' && c <= 'z')
-            key = (uint16_t)((code << 8) | (uint8_t)(c - 'a' + 1));         /* Ctrl+letter: AL=1-26 */
+        if (f1 & 0x08) {                                                    /* Alt */
+            if (code >= 0x02 && code <= 0x0D) key = (uint16_t)((0x78 + (code - 0x02)) << 8);
+            else if (code >= 0x3B && code <= 0x44) key = (uint16_t)((0x68 + (code - 0x3B)) << 8);
+            else key = (uint16_t)(code << 8);                               /* AH=scan, AL=0 */
+        } else if (f1 & 0x04) {                                             /* Ctrl */
+            if (code >= 0x3B && code <= 0x44) key = (uint16_t)((0x5E + (code - 0x3B)) << 8);
+            else if (c >= 'a' && c <= 'z')
+                key = (uint16_t)((code << 8) | (uint8_t)(c - 'a' + 1));     /* AL=1-26 */
+        } else if ((f1 & 0x03) && code >= 0x3B && code <= 0x44) {           /* Shift */
+            key = (uint16_t)((0x54 + (code - 0x3B)) << 8);
+        }
         bda_key_put(key);
     }
     pic_eoi(1);
