@@ -13,7 +13,7 @@ jobs:
   linux-harnesses:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Hosted runners have /dev/kvm but only root may open it. This is the
       # usual way to let the job's user at it; harmless if there is none.
