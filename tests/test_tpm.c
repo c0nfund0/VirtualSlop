@@ -87,6 +87,9 @@ static int bus_add_mmio(uint64_t lo, uint64_t hi, uint64_t (*rd)(void *, uint64_
 static int g_ncpu = 1, g_apic = 1;
 static uint32_t ram_size = 512u << 20;
 static uint8_t *ram;
+#define RAM_HIGH_BASE 0x100000000ull
+static uint64_t ram_high;
+#include "../src/guest_mem.h"   /* dev_acpi.h writes its tables through gpa_fixed() */
 #define PM_IO_DEFAULT 0xB000u
 #include "../src/dev_tpm.h"
 #include "../src/dev_acpi.h"
