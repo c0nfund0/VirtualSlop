@@ -50,6 +50,7 @@ typedef HANDLE HostFile;
 #include "control.h"
 #include "serial_tcp.h"
 #include "cpu_nested.h"
+#include "cpu_pmu.h"
 #include "vslop_config.h"   /* -config FILE */
 
 static HANDLE g_evt;
@@ -617,10 +618,11 @@ static void vm_create(void)
         g_cpuid_exits = 0;
         if (SUCCEEDED(WHvGetCapability(WHvCapabilityCodeExtendedVmExits, &cap, sizeof cap, NULL)) &&
             cap.ExtendedVmExits.X64CpuidExit) {
-            /* leaf 1, 80000001h, and the whole hypervisor range 40000000h-40000010h */
-            static UINT32 leaves[2 + 17];
-            leaves[0] = 1; leaves[1] = 0x80000001u;
-            for (int i = 0; i < 17; i++) leaves[2 + i] = 0x40000000u + (UINT32)i;
+            /* leaf 1, 80000001h, the performance monitoring leaves 0Ah and
+             * 80000022h (cpu_pmu.h), and the whole hypervisor range 40000000h-40000010h */
+            static UINT32 leaves[4 + 17];
+            leaves[0] = 1; leaves[1] = 0x80000001u; leaves[2] = 0xAu; leaves[3] = 0x80000022u;
+            for (int i = 0; i < 17; i++) leaves[4 + i] = 0x40000000u + (UINT32)i;
             memset(&pp, 0, sizeof pp);
             pp.ExtendedVmExits.X64CpuidExit = 1;
             pp.ExtendedVmExits.X64MsrExit = cap.ExtendedVmExits.X64MsrExit;
@@ -961,17 +963,19 @@ static void cpuid_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
         uint32_t r[4] = { (uint32_t)v[0].Reg64, (uint32_t)v[1].Reg64, (uint32_t)v[2].Reg64, (uint32_t)v[3].Reg64 };
         static int told[2];
         cpuid_nested_filter(leaf, r, g_nested);
+        cpuid_pmu_filter(leaf, r);            /* no performance counters here */
         if (g_nested && (leaf == 1 || leaf == 0x80000001u) && !told[leaf != 1]++)
             fprintf(stderr, "vslop: nested: CPUID %s %s %s\n", leaf == 1 ? "1" : "80000001h",
                     leaf == 1 ? "VMX" : "SVM", cpuid_has_virt(leaf, r) ? "on" : "off");
-        v[2].Reg64 = r[2];
+        v[0].Reg64 = r[0]; v[1].Reg64 = r[1]; v[2].Reg64 = r[2]; v[3].Reg64 = r[3];
     }
     v[4].Reg64 = ex->VpContext.Rip + ex->VpContext.InstructionLength;
     CHECK(WHvSetVirtualProcessorRegisters(g_part, vp, nm, 5, v));
 }
 
 /* An MSR the hypervisor does not implement: reads give the last value
- * written (0 at first), writes are kept and otherwise ignored. A real CPU
+ * written (0 at first), writes are kept and otherwise ignored - except the
+ * performance counters', which read 0 and drop writes (cpu_pmu.h). A real CPU
  * would act on some of these; none matter to a guest here. Each MSR number
  * is reported once. */
 static struct { uint32_t msr; uint64_t val; } msr_tab[64];
@@ -994,7 +998,7 @@ static void msr_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
     memset(v, 0, sizeof v);
     v[0].Reg64 = ex->VpContext.Rip + ex->VpContext.InstructionLength;
     if (m->AccessInfo.IsWrite) {
-        if (i < 64) msr_tab[i].val = (m->Rdx << 32) | (uint32_t)m->Rax;
+        if (i < 64 && !msr_is_pmu(m->MsrNumber)) msr_tab[i].val = (m->Rdx << 32) | (uint32_t)m->Rax;
         CHECK(WHvSetVirtualProcessorRegisters(g_part, vp, nm, 1, v));
     } else {
         uint64_t val = i < 64 ? msr_tab[i].val : 0;
