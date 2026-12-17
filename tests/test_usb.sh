@@ -2,9 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # The USB controller (-usb: xHCI, src/dev_xhci.h) with its tablet and
 # keyboard (src/usb_hid.h).
-#  1. OVMF's own xHCI and USB keyboard drivers: at "Press any key", a key
-#     typed on the USB keyboard (only there, \U in -keys) must open the
-#     firmware's menu. Deterministic; needs OVMF (/usr/share/ovmf/OVMF.fd).
+#  1. OVMF's own xHCI and USB keyboard drivers: at the UEFI shell, two
+#     commands typed on the USB keyboard only (\U in -keys) must run; the
+#     expected "usbok42" comes from a shell variable, so the typed text
+#     alone cannot match. Needs OVMF (/usr/share/ovmf/OVMF.fd). (It waited
+#     for "Press any key" and opened the menu until 2026-12-17; Ubuntu
+#     22.04's OVMF prints no such prompt with no boot disk.)
 #  2. Linux, if the Alpine ISO is in build/ (tests/test_iso_boot.sh downloads
 #     it): its kernel and xhci/usbhid modules in an initrd; the controller
 #     and both devices must enumerate, and a scripted tablet event (\p) and
@@ -18,8 +21,8 @@ make -s build/vslop
 OVMF=/usr/share/ovmf/OVMF.fd
 if [ -f "$OVMF" ]; then
     LOG=build/test-usb-ovmf.log
-    if build/vslop -bios "$OVMF" -usb -timeout 30 -settle 1000 -waitfor 'Press any key' -keys '\U ' \
-           -expect 'Device Manager' </dev/null >"$LOG" 2>&1; then
+    if build/vslop -bios "$OVMF" -usb -timeout 40 -settle 500 -waitfor 'Shell>' -keys '\Uset k usbok\recho %k%42\r' \
+           -expect 'usbok42' </dev/null >"$LOG" 2>&1; then
         echo "PASS: OVMF drives the xHCI controller and reads the USB keyboard"
     else
         tail -c 2000 "$LOG"; echo; echo "FAIL: USB keyboard under OVMF (full log: $LOG)"; exit 1
