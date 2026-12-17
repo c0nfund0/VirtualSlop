@@ -235,6 +235,12 @@ static void sdl_event(const SDL_Event *e)
         else __atomic_and_fetch(&m_btn, ~bit, __ATOMIC_SEQ_CST);
         return; }
     case SDL_MOUSEMOTION:
+        {   /* the guest draws its own pointer while it reads the tablet: hide
+             * the host's over the window (SDL shows it again outside) */
+            static int hidden = -1;
+            int h = usb_tablet_active();
+            if (h != hidden) { SDL_ShowCursor(h ? SDL_DISABLE : SDL_ENABLE); hidden = h; }
+        }
         if (usb_tablet_active()) { sdl_grab(0); sdl_tablet(e->motion.x, e->motion.y, 0); return; }
         if (sdl.cap) {
             __atomic_add_fetch(&acc_dx, e->motion.xrel, __ATOMIC_SEQ_CST);

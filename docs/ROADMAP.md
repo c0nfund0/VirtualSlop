@@ -440,7 +440,9 @@ to 77 ms): SetTimer(33 ms) rounds up to Windows' 15.6 ms tick.
    virtio-win (2D only), the package the shared folders already use. OVMF
    has a virtio-gpu driver too (GOP). Keep std-VGA as the default until
    this has run on WHP with both guests.
-   **Pointer: hide the host's own** (owner, 2026-12-17). With the USB
+   **Pointer: hide the host's own** (owner, 2026-12-17; **done** for
+   both windows while the guest reads the USB tablet - WM_SETCURSOR in
+   vslop.c, SDL_ShowCursor in ui_sdl.h; not yet run on WHP). With the USB
    tablet the pointer already follows the host mouse without grabbing
    (absolute positions), but over the window two pointers show: the host's
    and the guest's (drawn by the guest, or by vslop from virtio-gpu's

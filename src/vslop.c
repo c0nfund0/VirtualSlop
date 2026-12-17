@@ -2205,6 +2205,14 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         EndPaint(h, &ps);
         return 0; }
     case WM_ERASEBKGND: return 1;
+    case WM_SETCURSOR:
+        /* While the guest reads the USB tablet it draws its own pointer
+         * where the host's is (absolute positions, no grab): hide the
+         * host's over the screen, so there are not two (owner,
+         * 2026-12-17). Without the tablet (firmware, text mode, the PS/2
+         * mouse before a click grabs it) the host's stays. */
+        if (LOWORD(l) == HTCLIENT && usb_tablet_active()) { SetCursor(NULL); return TRUE; }
+        break;
     case WM_TIMER: {   /* the repaints come from timer_thread() */
         win_fit(h);
         win_title(h);
