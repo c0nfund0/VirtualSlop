@@ -13,6 +13,9 @@
  *   MADT  local APICs (one per CPU), the I/O APIC, ISA IRQ0 -> GSI 2, NMI
  *   TPM2  with -tpm: the TPM 2.0's CRB control area (dev_tpm.h); the DSDT
  *         then has the device \_SB.TPM_ (MSFT0101) too
+ *   SPCR  the serial console: COM1 (3F8h, IRQ 4, 115200 8N1). Windows'
+ *         Emergency Management Services (bcdedit /ems on) find their port
+ *         through it on UEFI machines; Linux can use it with "earlycon"
  *   RSDT, XSDT and the root pointer (RSDP, ACPI 2.0 form)
  *
  * The tables are built in one buffer with offsets for pointers; the list of
@@ -375,6 +378,33 @@ static uint32_t acpi_tpm2(void)
     return a;
 }
 
+/* SPCR, Microsoft's Serial Port Console Redirection table, revision 2
+ * (80 bytes): which UART the OS should use as its console. */
+static uint32_t acpi_spcr(void)
+{
+    uint32_t a = acpi_begin("SPCR", 2);
+    acpi_put8(0);                         /* interface type: full 16550 */
+    acpi_zero(3);
+    acpi_put8(1); acpi_put8(8); acpi_put8(0); acpi_put8(1);   /* GAS: system I/O, 8 bits, offset 0, byte access */
+    acpi_put64(0x3F8);                    /* COM1 */
+    acpi_put8(g_apic ? 0x03 : 0x01);      /* interrupt type: 8259 IRQ, and I/O APIC GSI with the APIC */
+    acpi_put8(4);                         /* IRQ */
+    acpi_put32(4);                        /* GSI (ISA IRQ 4 is GSI 4: no override) */
+    acpi_put8(7);                         /* 115200 baud */
+    acpi_put8(0);                         /* no parity */
+    acpi_put8(1);                         /* 1 stop bit */
+    acpi_put8(0);                         /* no flow control */
+    acpi_put8(0);                         /* terminal: VT100 */
+    acpi_put8(0);                         /* language: reserved */
+    acpi_put16(0xFFFF); acpi_put16(0xFFFF);   /* not a PCI device */
+    acpi_put8(0); acpi_put8(0); acpi_put8(0);  /* PCI bus, device, function */
+    acpi_put32(0);                        /* PCI flags */
+    acpi_put8(0);                         /* PCI segment */
+    acpi_zero(4);
+    acpi_end(a);
+    return a;
+}
+
 static uint32_t acpi_madt(void)
 {
     uint32_t a = acpi_begin("APIC", 3);
@@ -409,6 +439,7 @@ static void acpi_build(void)
     tables[n++] = acpi_fadt(facs, dsdt);
     tables[n++] = acpi_madt();
     if (g_tpm) tables[n++] = acpi_tpm2();
+    tables[n++] = acpi_spcr();
 
     uint32_t rsdt = acpi_begin("RSDT", 1);
     for (int i = 0; i < n; i++) acpi_ptr(tables[i], 4);

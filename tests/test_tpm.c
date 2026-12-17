@@ -267,6 +267,20 @@ static void acpi_check(void)
         }
     }
     CHECK(tpm2, "no TPM2 table");
+    /* SPCR: COM1 as the serial console (Windows EMS on UEFI) */
+    int spcr = 0;
+    for (uint32_t a = 0; a + 80 <= acpi_next; a += 16)
+        if (!memcmp(acpi_buf + a, "SPCR", 4)) {
+            const uint8_t *t = acpi_buf + a;
+            uint32_t len, gsi; uint64_t base;
+            memcpy(&len, t + 4, 4); memcpy(&base, t + 44, 8); memcpy(&gsi, t + 54, 4);
+            CHECK(len == 80 && t[8] == 2 && t[36] == 0 && t[40] == 1 && t[41] == 8 && base == 0x3F8 && t[53] == 4 &&
+                  gsi == 4 && t[58] == 7 && t[60] == 1 && t[64] == 0xFF && t[66] == 0xFF,
+                  "SPCR: len %u rev %u type %u space %u base %llX irq %u gsi %u baud %u", len, t[8], t[36], t[40],
+                  (unsigned long long)base, t[53], gsi, t[58]);
+            spcr = 1;
+        }
+    CHECK(spcr, "no SPCR table");
     /* the RSDT lists it */
     int listed = 0;
     for (int i = 0; i < acpi_nptrs; i++)
