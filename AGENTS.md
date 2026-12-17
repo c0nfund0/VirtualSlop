@@ -187,7 +187,10 @@ Run on Linux/KVM:
   most tests use is not built that way - a packaging/fetch concern, not
   vslop code) - without that, Secure Boot has no keys to enroll in the
   first place, so this persistence has nothing to persist yet either.
-  Never run on WHP.
+  Never run on WHP. **Correction (2026-12-17, from EDK2's source):** OVMF
+  sees no flash in vslop (`-bios` is plain RAM) and keeps variables in RAM,
+  so `-bios-vars` saves an unchanged image; Ubuntu's secboot OVMF needs SMM
+  and hangs. Plan: docs/ROADMAP.md step 7 "Findings".
 
 Run on Windows + WHP (owner-run, 2026-12-17):
 - Windows 11 23H2 **installed** and runs (local account via Shift+F10 and
