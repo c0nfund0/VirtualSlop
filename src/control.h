@@ -459,8 +459,9 @@ static const char CTL_HELP[] =
     "  reset                  reset the machine (F11)\n"
     "  poweroff               switch the machine off now, as pulling the plug: vslop exits\n"
     "  pause / resume         stop / restart every virtual CPU\n"
-    "  snapshot save PATH     dump RAM and the Stage 2 device modules to PATH; the machine must be\n"
-    "                         paused first (no vCPU state yet: there is nothing to load this back into)\n"
+    "  snapshot save NAME     dump RAM and the Stage 2 device modules to NAME (a bare file name, in\n"
+    "                         -snapdir DIR or the working folder); the machine must be paused first\n"
+    "                         (no vCPU state yet: there is nothing to load this back into)\n"
     "  regs                   CPU 0's registers\n"
     "  read GPA LEN           hex dump of guest-physical memory (GPA hex, LEN <= 65536)\n"
     "  stat                   where CPU 0 is and what it has been doing (as VSLOP_DEBUG=stat)\n"
@@ -712,25 +713,29 @@ static void ctl_cmd_pause(CtlConn *c, int on)
     ctl_reply(c, "ERR not every CPU stopped within %d ms (still pausing)", CTL_WAIT_MS);
 }
 
-/* "snapshot save PATH": RAM + the Stage 2 device modules only (docs/ROADMAP.md
+/* "snapshot save NAME": RAM + the Stage 2 device modules only (docs/ROADMAP.md
  * Stage V, src/vslop_snap.h) - no vCPU registers yet, so the machine must
  * already be paused (every CPU parked, so nothing is mutating device state
  * concurrently) for the dump to be a consistent instant. "snapshot load" is
  * deliberately not exposed here: see src/vslop_snap.h's file comment for why
- * loading it back into a live guest would not be safe yet. */
+ * loading it back into a live guest would not be safe yet.
+ * NAME, not a path (fixes bench report 2026-12-17 18:13, security): see
+ * src/vslop_snap.h's snap_name_ok()/snap_path() and g_snapdir (-snapdir DIR). */
 static void ctl_cmd_snapshot(CtlConn *c, const char *p)
 {
     size_t wn, an, xn;
     const char *w = ctl_word(&p, &wn);
     const char *a = ctl_word(&p, &an);
     ctl_word(&p, &xn);
-    if (!ctl_is(w, wn, "save") || !an || xn) { ctl_reply(c, "ERR snapshot save PATH"); return; }
+    if (!ctl_is(w, wn, "save") || !an || xn) { ctl_reply(c, "ERR snapshot save NAME"); return; }
     if (!ctl_paused) { ctl_reply(c, "ERR snapshot save: pause the machine first"); return; }
-    char path[512];
-    if (an >= sizeof path) { ctl_reply(c, "ERR snapshot save: PATH too long"); return; }
-    memcpy(path, a, an); path[an] = 0;
+    char path[768];
+    if (!snap_path(a, an, path, sizeof path)) {
+        ctl_reply(c, "ERR snapshot save: NAME must be a bare file name (no / \\ : , not . or .., not empty)");
+        return;
+    }
     if (snap_save(path)) ctl_reply(c, "OK snapshot saved");
-    else ctl_reply(c, "ERR snapshot save: could not write %s", path);
+    else ctl_reply(c, "ERR snapshot save: could not write %.*s", (int)an, a);
 }
 
 static void ctl_cmd_debug(CtlConn *c, const char *p)

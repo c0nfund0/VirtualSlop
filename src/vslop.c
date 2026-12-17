@@ -1887,6 +1887,8 @@ static void usage(void)
          "           takes screenshots, reads registers and memory (tools\\vslop_ctl.py);\n"
          "           127.0.0.1 unless ADDR given; a random token is printed if none is given.\n"
          "           Full control of this machine: see README.md\n"
+         "  -snapdir DIR  where the control port's \"snapshot save NAME\" writes (default: the\n"
+         "           working folder); NAME is always a bare file name, never a path\n"
          "  -serial tcp:[ADDR:]PORT  COM1 on a TCP port (one client) instead of this console\n"
          "  -gditext text mode (and mode 13h) drawn by Windows with the Consolas font, the\n"
          "           old way, instead of vslop's built-in VGA font (the same on every platform)\n"
@@ -1990,6 +1992,7 @@ int main(int argc, char **argv)
         }
         else if (!strcmp(argv[i], "-gditext")) g_gditext = 1;
         else if (!strcmp(argv[i], "-tpm") && i + 1 < argc) g_tpm_path = argv[++i];
+        else if (!strcmp(argv[i], "-snapdir") && i + 1 < argc) g_snapdir = argv[++i];
         else if (!strcmp(argv[i], "-share") && i + 1 < argc) {
             char err[200];
             if (!vfs_parse_opt(argv[++i], err, sizeof err)) die("%s", err);

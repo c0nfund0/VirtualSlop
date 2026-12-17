@@ -503,7 +503,17 @@ replaying it). Verified in memory, without a hypervisor, in
 RAM contents survive a round trip, a RAM-size mismatch and a truncated or
 corrupt buffer are both refused rather than silently misapplied, and an
 unrecognised future section is skipped rather than rejected. The control
-port's `snapshot save PATH` (requires the machine already paused) uses it.
+port's `snapshot save NAME` (requires the machine already paused) uses it -
+NAME is a bare file name joined to `-snapdir DIR` or the working folder,
+never a raw path (the test bench found it accepting any host path on
+2026-12-17, bench report 18:13 - fixed the same day, along with the
+section-length and file-I/O lengths being 32-bit, which silently
+truncated a 4 GiB+ guest's RAM to nothing while still replying "OK"; the
+format's section length is now 64-bit, `SNAP_VERSION` bumped to 2, and
+both `snapshot save` and a would-be loader refuse outright, before
+touching the file, once the total would reach the 32-bit ceiling
+`host_save_file()`/`host_pread()` still have - true streaming past that
+needs a host file-write primitive that does not exist yet).
 **Deliberately not done yet, and this is a correctness gap, not just a
 missing feature:** per-vCPU registers. Because of that, `snapshot load` is
 a tested primitive (`snap_apply()`) only - nothing calls it on a live guest:

@@ -87,11 +87,20 @@ Run on Linux/KVM:
   hypervisor needed). Not done: per-vCPU registers - until that exists,
   `snap_load()`/`snap_apply()` are tested primitives only; nothing calls
   them on a live guest (would resume with the wrong CPU state against
-  restored RAM). The control port's `snapshot save PATH` (machine must
-  already be paused) is the only runtime-exposed half. Bench on WHP
-  (2026-12-17): works with a 16 MB DOS guest; open: it writes to any
-  host path the client names, and is broken for 4 GiB of RAM or more
-  (32-bit sizes) - docs/BENCH_REPORTS.md.
+  restored RAM). The control port's `snapshot save NAME` (machine must
+  already be paused) is the only runtime-exposed half; NAME is a bare
+  file name joined to `-snapdir DIR` or the working folder, never a raw
+  path. Bench on WHP (2026-12-17 18:13) found this worked for a 16 MB DOS
+  guest but found three bugs by reading the code: `snapshot save` took any
+  host path from the client (security), and 32-bit section/file-I/O sizes
+  silently truncated a 4 GiB+ guest's snapshot while still saying "OK" and
+  held RAM three times over while building one. All three fixed the same
+  day: bare-name-only + fixed directory; 64-bit section lengths
+  (`SNAP_VERSION` 2) with a clear refusal (not a silent truncation) once
+  the file would reach the 32-bit ceiling `host_save_file()`/`host_pread()`
+  still have; the RAM copy down from three to two. Streaming past that
+  32-bit ceiling needs a host file-write primitive that does not exist
+  yet - not attempted. Not yet re-tested on the bench.
 
 Run on Windows + WHP (owner-run, 2026-12-17):
 - Windows 11 23H2 **installed** and runs (local account via Shift+F10 and

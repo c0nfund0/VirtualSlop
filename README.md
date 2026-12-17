@@ -161,6 +161,7 @@ as it is.
 | `-noapic`  | No local or I/O APIC, no ACPI tables: the 8259 PIC only |
 | `-nested`  | Nested virtualization, works on Windows with an AMD processor and a Linux guest (2026-12-17; Intel and KVM hosts not tried). The guest gets VT-x or AMD-V and can run its own hypervisor (KVM in a Linux guest). Windows: Intel on Windows 10+, AMD on Windows 11 / Server 2022+; needs the APIC. Linux: the host's `kvm_intel`/`kvm_amd` must have `nested=1`. Without it the guest sees no VT-x/AMD-V. `tools/nested_check.sh` checks from inside the guest |
 | `-control [ADDR:]PORT[,token=SECRET]` | Control port: another program types, clicks, takes screenshots, pauses the machine and reads registers and memory over TCP (see "Remote control" below). Off by default |
+| `-snapdir DIR` | Where the control port's `snapshot save NAME` writes (see "Remote control" below); default the working folder. NAME is always a bare file name, never a path |
 | `-serial tcp:[ADDR:]PORT` | COM1 on a TCP port (one client) instead of the console: a Linux serial console, or Windows' kernel debugger over serial |
 | `-create`  | Make a blank disk image and exit |
 | `-nofast`  | Answer every BIOS call in the host (slower; for comparison) |
@@ -338,14 +339,18 @@ address reaches the host's 127.0.0.1. Commands (`help` lists them): `screen`
 (PNG or PPM), `text` (the text screen), `keys`, `key NAME down|up|press`,
 `mouse X Y [BUTTONS [WHEEL]]` (pixels; the USB tablet with `-usb`), `reset`,
 `poweroff` (vslop exits, as when the guest switches itself off),
-`pause`, `resume`, `regs` (CPU 0), `read GPA LEN` (hex dump of guest
-memory), `stat`, `debug FLAGS` (switch `VSLOP_DEBUG` traces on and off while
-running), `gdb` (see below), `quit`. Replies are `OK ...`, `ERR ...`, or `DATA n` followed by n
-bytes, so `nc` works too. Pass `env` instead of the token to read it from
-`$VSLOP_TOKEN`. Used on Windows (2026-12-17) against Windows 11 and Ubuntu
-guests from another vslop guest: `keys` (also with `-kbd fi`), `key`,
-`mouse`, `screen` (framebuffer and text mode), `stat`, `regs`, `pause`
-(no exits while paused), `resume`, `debug`, `poweroff` and `gdb`.
+`pause`, `resume`, `snapshot save NAME` (RAM and the Stage 2 device modules
+only so far - PIC, PIT, port 61h, CMOS, i8042, UART, not CPU registers or
+any later device - to NAME in `-snapdir DIR` or the working folder; the
+machine must already be `pause`d), `regs` (CPU 0), `read GPA LEN` (hex dump
+of guest memory), `stat`, `debug FLAGS` (switch `VSLOP_DEBUG` traces on and
+off while running), `gdb` (see below), `quit`. Replies are `OK ...`,
+`ERR ...`, or `DATA n` followed by n bytes, so `nc` works too. Pass `env`
+instead of the token to read it from `$VSLOP_TOKEN`. Used on Windows
+(2026-12-17) against Windows 11 and Ubuntu guests from another vslop guest:
+`keys` (also with `-kbd fi`), `key`, `mouse`, `screen` (framebuffer and text
+mode), `stat`, `regs`, `pause` (no exits while paused), `resume`,
+`snapshot save`, `debug`, `poweroff` and `gdb`.
 
 > [!WARNING]
 > The control port gives **full control of the guest**: anything a person at

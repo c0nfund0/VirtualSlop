@@ -46,24 +46,85 @@
  * A zero instant means "nothing scheduled" in every one of these fields
  * (checked against each field's own code before relying on it here) and
  * is passed through unchanged, never offset.
+ *
+ * Size limit (2026-12-17, bench report 18:13): the whole snapshot is built
+ * in one in-memory buffer and written/read with a single host_save_file()/
+ * host_pread() call, both of which take a 32-bit length. A snapshot whose
+ * total size (dominated by RAM) would reach 4 GiB is refused outright by
+ * snap_save()/snap_load() rather than silently truncated, which is what a
+ * version-1 build of this file did. Lifting this needs a streaming
+ * file-write primitive (write the header, then RAM, then the device
+ * sections, in bounded chunks at increasing file offsets) that the host
+ * contract does not have yet - not attempted this round.
  */
 
+/* Where "snapshot save NAME" (src/control.h) writes, and the only thing
+ * that bounds it: by default the directory vslop was started in, or
+ * wherever `-snapdir DIR` says. Fixes bench report 2026-12-17 18:13
+ * (security): NAME used to be passed straight to host_save_file() as a
+ * path, so a token holder could write to any file vslop's process can
+ * reach - overwriting another instance's disk, for one. snap_name_ok()
+ * below requires a bare file name (no `/`, `\`, `:`, not "." or "..", not
+ * empty) and snap_path() joins it to this fixed directory, the same
+ * "only the folder named at start, never a path from the client" rule
+ * tools/vslop_mgr.py already relies on for disk images. */
+static const char *g_snapdir = ".";
+static int snap_name_ok(const char *s, size_t n)
+{
+    if (!n || n > 200) return 0;
+    if (n == 1 && s[0] == '.') return 0;
+    if (n == 2 && s[0] == '.' && s[1] == '.') return 0;
+    for (size_t i = 0; i < n; i++)
+        if (s[i] == '/' || s[i] == '\\' || s[i] == ':' || s[i] == 0) return 0;
+    return 1;
+}
+/* 1 = ok, *out holds the joined path; 0 = name rejected or too long. */
+static int snap_path(const char *name, size_t n, char *out, size_t outn)
+{
+    if (!snap_name_ok(name, n)) return 0;
+    size_t dn = strlen(g_snapdir);
+    if (dn + 1 + n + 1 > outn) return 0;
+    memcpy(out, g_snapdir, dn);
+    out[dn] = '/';
+    memcpy(out + dn + 1, name, n);
+    out[dn + 1 + n] = 0;
+    return 1;
+}
+
 #define SNAP_MAGIC 0x504E5356u   /* "VSNP" little-endian */
-#define SNAP_VERSION 1u
+/* Version 2 (2026-12-17, bench report 18:13): section lengths widened from
+ * u32 to u64 - a RAM section at exactly 4 GiB wrote a u32 length of 0 under
+ * version 1, truncating the file to a few hundred bytes while still
+ * replying "OK snapshot saved". No version-1 file has ever been produced
+ * outside a small (16 MB) bench test, so this is a clean break, not a
+ * migration. */
+#define SNAP_VERSION 2u
 
 typedef struct { uint8_t *p; size_t n, cap; } SnapBuf;
 
-static void snap_put(SnapBuf *b, const void *d, size_t n)
+/* Grows b by n bytes and returns a pointer to the new space (uninitialised,
+ * for the caller to fill in-place) - lets a large block (RAM) land directly
+ * in the output buffer with no separate scratch copy. NULL on allocation
+ * failure; b is then safe to free() (left in a consistent, possibly
+ * smaller-than-requested state) but must not be used further. */
+static uint8_t *snap_reserve(SnapBuf *b, size_t n)
 {
     if (b->n + n > b->cap) {
         size_t c = b->cap ? b->cap : 4096;
         while (c < b->n + n) c *= 2;
         uint8_t *q = (uint8_t *)realloc(b->p, c);
-        if (!q) { free(b->p); b->p = NULL; b->cap = b->n = 0; return; }   /* caller checks b->p */
+        if (!q) return NULL;
         b->p = q; b->cap = c;
     }
-    memcpy(b->p + b->n, d, n);
+    uint8_t *at = b->p + b->n;
     b->n += n;
+    return at;
+}
+static void snap_put(SnapBuf *b, const void *d, size_t n)
+{
+    uint8_t *at = snap_reserve(b, n);
+    if (!at) { free(b->p); b->p = NULL; b->cap = b->n = 0; return; }   /* caller checks b->p */
+    memcpy(at, d, n);
 }
 static void snap_pu8(SnapBuf *b, uint8_t v) { snap_put(b, &v, 1); }
 static void snap_pu16(SnapBuf *b, uint16_t v) { uint8_t t[2] = { (uint8_t)v, (uint8_t)(v >> 8) }; snap_put(b, t, 2); }
@@ -71,13 +132,16 @@ static void snap_pu32(SnapBuf *b, uint32_t v)
 { uint8_t t[4] = { (uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)(v >> 24) }; snap_put(b, t, 4); }
 static void snap_pu64(SnapBuf *b, uint64_t v) { snap_pu32(b, (uint32_t)v); snap_pu32(b, (uint32_t)(v >> 32)); }
 
-/* A section: 4-byte tag, 4-byte length, then that many bytes - written by
+/* A section: 4-byte tag, 8-byte length, then that many bytes - written by
  * building the section body into its own SnapBuf first, so its length is
- * known before the header goes out. */
+ * known before the header goes out. (RAM is the one section big enough to
+ * matter; snap_build() below writes it directly into the output buffer
+ * with this same tag+length framing instead of through here, to avoid a
+ * redundant copy - see its comment.) */
 static void snap_section(SnapBuf *out, uint32_t tag, SnapBuf *body)
 {
     snap_pu32(out, tag);
-    snap_pu32(out, (uint32_t)body->n);
+    snap_pu64(out, (uint64_t)body->n);
     snap_put(out, body->p, body->n);
     free(body->p);
 }
@@ -306,6 +370,15 @@ static int snap_load_uart(SnapRd *r)
  * call (the same "replace atomically" primitive -tpm's state uses) - simple
  * and correct, not yet the "write only the changed pages" optimisation the
  * design's "Fast restore" section describes for later.
+ * RAM is written straight into `b` with snap_reserve() (bench report
+ * 18:13: building it into a separate `ramb` first, as every other section
+ * does through snap_section(), held it three times over at the peak -
+ * `ram` itself, `ramb`'s copy, and `b` growing to include a second copy -
+ * which for a multi-GB guest is a multi-GB extra. This still leaves two
+ * copies (`ram`, and the RAM-sized part of `b`): the zero-extra-copy
+ * version would write straight to the host file in chunks instead of
+ * building `b` in memory at all, which needs a streaming file-write
+ * primitive this host contract does not have yet (see snap_save()).
  * Split from the file I/O (snap_save() below) so tests/test_snapshot.c can
  * build and parse a snapshot entirely in memory. 1 = ok, *out is the caller's
  * to free(); 0 leaves *out untouched. */
@@ -318,10 +391,13 @@ static int snap_build(SnapBuf *out)
     snap_pu32(&b, ram_size);
     snap_pu64(&b, ram_high);
     uint64_t total = gpa_total();
-    SnapBuf ramb = { (uint8_t *)malloc((size_t)total), (size_t)total, (size_t)total };
-    if (!ramb.p && total) { free(b.p); return 0; }
-    if (total) gpa_save_all(ramb.p);
-    snap_section(&b, SNAP_T_RAM, &ramb);
+    snap_pu32(&b, SNAP_T_RAM);
+    snap_pu64(&b, total);
+    if (total) {
+        uint8_t *at = snap_reserve(&b, (size_t)total);
+        if (!at) { free(b.p); return 0; }
+        gpa_save_all(at);
+    }
     snap_save_pic(&b);
     snap_save_pit(&b, now);
     snap_save_port61(&b, now);
@@ -332,11 +408,15 @@ static int snap_build(SnapBuf *out)
     *out = b;
     return 1;
 }
+/* host_save_file()'s length is a single uint32_t, same limit as
+ * snap_load()'s host_pread() above: refuse cleanly past it rather than
+ * repeat the truncate-and-say-"OK" bug (bench report 18:13) the other way. */
 static int snap_save(const char *path)
 {
+    if (gpa_total() > 0xFFF00000u) return 0;   /* RAM alone would already not fit; don't even build it */
     SnapBuf out;
     if (!snap_build(&out)) return 0;
-    int ok = host_save_file(path, out.p, (uint32_t)out.n);
+    int ok = out.n <= 0xFFFFFFFFu && host_save_file(path, out.p, (uint32_t)out.n);
     free(out.p);
     return ok;
 }
@@ -363,9 +443,13 @@ MAYBE_UNUSED static int snap_apply(const uint8_t *buf, size_t sz)
     uint32_t seen = 0;
     int ok = 1;
     while (ok && r.i < r.n) {
-        uint32_t tag, len;
-        if (!snap_gu32(&r, &tag) || !snap_gu32(&r, &len) || r.i + len > r.n) { ok = 0; break; }
-        SnapRd body = { r.p + r.i, len, 0, 0 };
+        uint32_t tag;
+        uint64_t len;
+        /* `len > r.n - r.i`, not `r.i + len > r.n`: r.i <= r.n always holds
+         * here, so r.n - r.i cannot wrap, where r.i + len could if len is a
+         * huge value from a corrupt or hostile file (guest_mem.h's rule). */
+        if (!snap_gu32(&r, &tag) || !snap_gu64(&r, &len) || len > r.n - r.i) { ok = 0; break; }
+        SnapRd body = { r.p + r.i, (size_t)len, 0, 0 };
         switch (tag) {
         case SNAP_T_RAM:
             ok = len == gpa_total();
@@ -390,7 +474,13 @@ MAYBE_UNUSED static int snap_load(const char *path)
     HostFile f; int ro;
     if (!host_open(&f, path, 0, &ro)) return 0;
     uint64_t sz = host_size(f);
-    if (sz < 8 || sz > (64ull << 30)) { host_close(f); return 0; }
+    /* host_pread()'s length is a single uint32_t: a file at or past 4 GiB
+     * would need more than one read to land safely (bench report 18:13 -
+     * the previous `(uint32_t)sz` cast silently truncated it instead).
+     * Refusing it is the correctness-first behaviour for now; reading (and
+     * on the save side, writing) it in chunks is the follow-up once a
+     * guest with that much RAM needs snapshotting in practice. */
+    if (sz < 8 || sz > 0xFFFFFFFFu) { host_close(f); return 0; }
     uint8_t *buf = (uint8_t *)malloc((size_t)sz);
     if (!buf || !host_pread(f, 0, buf, (uint32_t)sz)) { free(buf); host_close(f); return 0; }
     host_close(f);

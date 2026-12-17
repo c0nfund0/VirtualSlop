@@ -1310,6 +1310,8 @@ static void usage(void)
          "            127.0.0.1 unless ADDR given; a random token is printed if none is given.\n"
          "            Full control of this machine: see README.md. Without a batch option\n"
          "            and a terminal, runs until stopped\n"
+         "  -snapdir DIR  where the control port's \"snapshot save NAME\" writes (default: the\n"
+         "            working folder); NAME is always a bare file name, never a path\n"
          "  -serial tcp:[ADDR:]PORT  COM1 on a TCP port (one client) instead of the terminal\n"
          "  -hda MyVM.vbox  a VirtualBox VM's disk in its current state (snapshots included);\n"
          "            -vbox-snapshot NAME: as in that snapshot instead, writes kept in memory only");
@@ -1376,6 +1378,7 @@ int main(int argc, char **argv)
             else die("-kbd: us or fi (Finnish/Swedish)");
         }
         else if (!strcmp(a, "-tpm") && i + 1 < argc) g_tpm_path = argv[++i];
+        else if (!strcmp(a, "-snapdir") && i + 1 < argc) g_snapdir = argv[++i];
         else if (!strcmp(a, "-share") && i + 1 < argc) {
             char err[200];
             if (!vfs_parse_opt(argv[++i], err, sizeof err)) die("%s", err);

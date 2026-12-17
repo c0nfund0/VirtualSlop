@@ -135,11 +135,65 @@ static void test_unknown_section_skipped(void)
     SnapBuf spliced = { 0 };
     snap_put(&spliced, b.p, hdr);
     snap_pu32(&spliced, SNAP_TAG4('Z', 'Z', 'Z', '0'));
-    snap_pu32(&spliced, 4);
+    snap_pu64(&spliced, 4);   /* section length is u64 since SNAP_VERSION 2 */
     snap_pu32(&spliced, 0xDEADBEEF);
     snap_put(&spliced, b.p + hdr, b.n - hdr);
     CHECK(snap_apply(spliced.p, spliced.n), "an unrecognised section is skipped, not rejected");
     free(spliced.p); free(b.p);
+}
+
+/* A huge section length (as a corrupt file, or a hostile one if this ever
+ * reads anything not produced by this same vslop) must be refused, not
+ * read out of bounds - the overflow-safe form of the bounds check
+ * (`len > r.n - r.i`, not `r.i + len > r.n`) is what src/vslop_snap.h's
+ * comment on it is about; this is what it protects against. */
+static void test_huge_section_length_refused(void)
+{
+    SnapBuf b = { 0 };
+    snap_pu32(&b, SNAP_MAGIC);
+    snap_pu32(&b, SNAP_VERSION);
+    snap_pu32(&b, ram_size);
+    snap_pu64(&b, ram_high);
+    snap_pu32(&b, SNAP_T_PIC);
+    snap_pu64(&b, 0xFFFFFFFFFFFFFFFFull);   /* length: all of a 64-bit range */
+    CHECK(!snap_apply(b.p, b.n), "a huge section length is refused, not read out of bounds");
+    free(b.p);
+}
+
+/* Bench report 2026-12-17 18:13 (security): "snapshot save" used to accept
+ * any host path from the client. snap_name_ok()/snap_path() (src/vslop_snap.h)
+ * now require a bare file name, joined to the fixed g_snapdir. */
+static void test_snapshot_name_validation(void)
+{
+    char out[768];
+    static const char *const bad[] = {
+        "", ".", "..", "a/b", "a\\b", "C:x", "../escape", "/etc/passwd", "a:b",
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++)
+        CHECK(!snap_path(bad[i], strlen(bad[i]), out, sizeof out), "rejected as a path, not a name: \"%s\"", bad[i]);
+    CHECK(snap_path("snap1.bin", 9, out, sizeof out) && !strcmp(out, "./snap1.bin"),
+          "a bare name joins to g_snapdir: got \"%s\"", out);
+    const char *saved_dir = g_snapdir;
+    g_snapdir = "/var/snapshots";
+    CHECK(snap_path("x.bin", 5, out, sizeof out) && !strcmp(out, "/var/snapshots/x.bin"),
+          "joins to a configured -snapdir: got \"%s\"", out);
+    g_snapdir = saved_dir;
+    char toolong[300]; memset(toolong, 'a', sizeof toolong);
+    CHECK(!snap_path(toolong, sizeof toolong, out, sizeof out), "an overlong name is rejected, not overflowed");
+}
+
+/* Bench report 2026-12-17 18:13: a >= 4 GiB guest got a truncated, silently
+ * "OK"-reported file (32-bit section length and file-I/O lengths). Checked
+ * at snap_save()'s own gate (uint32_t ram_size alone cannot reach 4 GiB, so
+ * this sets ram_high instead) - it must refuse before ever touching `ram`
+ * or the (stub) file write, not produce a short file and say "OK". */
+static void test_oversized_ram_refused(void)
+{
+    uint32_t saved_size = ram_size;
+    uint64_t saved_high = ram_high;
+    ram_size = 0; ram_high = 5ull << 30;   /* 5 GiB, all "high" RAM */
+    CHECK(!snap_save("test-oversized.bin"), "a >= 4 GiB snapshot is refused, not truncated");
+    ram_size = saved_size; ram_high = saved_high;
 }
 
 int main(void)
@@ -151,6 +205,9 @@ int main(void)
     test_truncated_refused();
     test_clock_reanchor();
     test_unknown_section_skipped();
+    test_huge_section_length_refused();
+    test_snapshot_name_validation();
+    test_oversized_ram_refused();
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }
