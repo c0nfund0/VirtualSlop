@@ -20,7 +20,7 @@ if (-not [Environment]::Is64BitOperatingSystem) { Say 'only 64-bit Windows is su
 
 $build = [Environment]::OSVersion.Version.Build
 $os = if ($build -ge 22000) { 'w11' } else { 'w10' }
-Say "Windows build $build: using the $os drivers"
+Say "Windows build ${build}: using the $os drivers"
 
 # Valid Authenticode signature (embedded, or through a catalog Windows
 # already trusts) whose signer's subject matches one of $subjectLike.
