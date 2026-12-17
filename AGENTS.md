@@ -209,7 +209,7 @@ Run on Windows + WHP (owner-run, 2026-12-17):
   - NAT stall: no zero-window probe (RFC 1122 persist); a 1 GB download
     stopped for good with 256 KB waiting and the guest's window 0. Fixed;
     ten 1 GB downloads at 1.3-1.9 Gbit/s afterwards. Likely the cause of the
-    "freeze after repeated fast.com runs" (to confirm with the owner).
+    "freeze after repeated fast.com runs" (owner confirmed it gone, 2026-12-17).
     `VSLOP_DEBUG=net` now dumps every connection every 5 s.
   - No PMU on WHP: counter MSRs kept writes, so Linux found a fake PMU and
     RDPMC #GP'd in __schedule() -> deadlock (seen with KVM inside the guest).
@@ -355,16 +355,10 @@ Device status in one line each (Linux/KVM):
   Upload is bounded by per-packet cost: one 16 KB TSO packet per transmit
   pass, ~7 MMIO exits of 5-8 us each (half of it Microsoft's instruction
   emulator) plus a ~29 us host send() on the vCPU thread (VSLOP_DEBUG=net).
-- **Open bug, probably fixed 2026-12-17 (NAT zero-window probe, above):** a Windows 11 guest froze on
-  WHP after several fast.com runs in a row: the last run got slower and
-  slower, then nothing worked and vslop had to be killed. Not reproduced or
-  traced yet. When it happens: `VSLOP_DEBUG=stat,net` logs (is CPU 0 still
-  running? interrupts? the NAT's connection count, refused frames, full
-  sends, waiting bytes), the control port's `stat`/`regs`, and suspects:
-  NAT connection or buffer exhaustion (256 MB budget), the e1000e rx ring
-  stuck (refused frames, lost interrupt as with AHCI MSI), a socket stuck
-  in back-pressure. Plan: trace it from the dev VM once it runs inside
-  vslop and can drive a Windows test guest through the control port.
+- **Fixed (owner confirmed, 2026-12-17):** a Windows 11 guest froze on
+  WHP after several fast.com runs in a row. Cause: the NAT's missing
+  zero-window probe (above). If a network stall comes back:
+  `VSLOP_DEBUG=stat,net` and the control port's `stat`/`regs`.
 - TPM 2.0 (`-tpm FILE`): CRB at FED40000h (`src/dev_tpm.h`) with libtpms
   behind it, ACPI `TPM2` + DSDT `MSFT0101`, permanent state in FILE. Only in
   builds linked with libtpms + OpenSSL 3 (then GPLv3, README.md); Linux:
@@ -537,8 +531,8 @@ run on Windows with Ubuntu (2026-12-16). Step 6 is reached and the TPM half
 of step 7 works: Windows 11 setup runs and passes its check with `-tpm`.
 Windows 11 installs and runs (2026-12-17). Next: run this development VM
 inside vslop and test from there (the stable instance + instance manager),
-then SMBIOS, Secure Boot, upload speed (exits per packet), and the open
-freeze after repeated network tests. The owner tests on Windows in batches. Stage 1 (DOS) is set aside but was
+then SMBIOS, Secure Boot and upload speed (exits per packet); the freeze
+after repeated network tests is fixed (owner, 2026-12-17). The owner tests on Windows in batches. Stage 1 (DOS) is set aside but was
 tested on WHP by the bench (2026-12-17): DOS installs to and boots from a hard
 disk; Alt/Ctrl combinations (BIOS shift flags, fixed by the feature agent)
 and a mouse click work, re-tested 2026-12-17 13:09: Stage 1 done.

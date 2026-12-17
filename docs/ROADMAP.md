@@ -28,8 +28,9 @@ at 1.3-1.9 Gbit/s; upload about 1.3-1.5 Gbit/s at the NAT with the sender
 thread (was 300-430 Mbit/s). Linux guests no longer see a fake PMU
 (`src/cpu_pmu.h`).
 
-**Next on this path:** SMBIOS tables, Secure Boot (step 7), the owner's
-confirmation that the freeze after repeated network speed tests is gone.
+**Next on this path:** SMBIOS tables, Secure Boot (step 7), the TPM gaps
+(physical presence, event 15, Linux's tpm_crb). The freeze after repeated
+network speed tests is fixed (owner confirmed, 2026-12-17).
 Beside it: GDB breakpoints, single-step and watchpoints on WHP, the first run
 of `vslop-manager.exe` on Windows, `-net user,nohost` checked from a real
 guest, Intel nested virtualization.

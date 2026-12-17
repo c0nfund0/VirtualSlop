@@ -192,7 +192,7 @@ window.VSLOP_STATUS = {
       what: "Network in a Windows 11 guest: long downloads and upload through `-net user`",
       where: "Windows + WHP (test bench)",
       status: "passed", date: "2026-12-17",
-      note: "Agent-run. A 1 GB download could stop for good: the guest's receive window went to 0 and the NAT never probed it again (no RFC 1122 persist probe). Fixed (`tests/test_nat_persist.sh`); then ten 1 GB downloads in a row at 1.3-1.9 Gbit/s. Probably the cause of the owner's freeze after repeated fast.com runs (not yet confirmed by the owner). Upload with the NAT's sender thread: about 1.3-1.5 Gbit/s at the NAT (was 300-430 Mbit/s). `VSLOP_DEBUG=net` now also lists every connection every 5 s."
+      note: "Agent-run. A 1 GB download could stop for good: the guest's receive window went to 0 and the NAT never probed it again (no RFC 1122 persist probe). Fixed (`tests/test_nat_persist.sh`); then ten 1 GB downloads in a row at 1.3-1.9 Gbit/s. This was the owner's freeze after repeated fast.com runs: confirmed gone (2026-12-17). Upload with the NAT's sender thread: about 1.3-1.5 Gbit/s at the NAT (was 300-430 Mbit/s). `VSLOP_DEBUG=net` now also lists every connection every 5 s."
     },
     {
       id: "win-pmu", target: true,
