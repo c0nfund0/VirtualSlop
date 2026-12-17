@@ -22,12 +22,24 @@
  * mouse pointer is a separate image (the cursor queue), drawn on top by
  * vslop, so moving it needs no redraw by the guest.
  *
- * Implemented: GET_DISPLAY_INFO (one scanout, 1280x800), RESOURCE_CREATE_2D
+ * Implemented: GET_DISPLAY_INFO (one scanout, 1280x800 until the window
+ * or the control port asks for another size), RESOURCE_CREATE_2D
  * (the eight 32-bit formats), RESOURCE_UNREF, RESOURCE_ATTACH_BACKING /
  * DETACH_BACKING, SET_SCANOUT, TRANSFER_TO_HOST_2D, RESOURCE_FLUSH,
  * UPDATE_CURSOR, MOVE_CURSOR. No feature bits: no 3D (VIRGL), no EDID, no
- * blobs or UUIDs, no context init. Not yet: display size following the
- * window (VIRTIO_GPU_EVENT_DISPLAY); the cursor drawn at the host mouse.
+ * blobs or UUIDs, no context init.
+ *
+ * The display follows the window (ROADMAP Stage D, 2026-12-18):
+ * vgpu_request_size() changes what GET_DISPLAY_INFO reports and, if a
+ * driver runs, sets VIRTIO_GPU_EVENT_DISPLAY in events_read and raises the
+ * configuration interrupt; the driver then asks again and offers the new
+ * size as its preferred mode (Linux's virtio_gpu; GNOME switches to it).
+ * Whether a guest switches is up to the guest; if it does not, the window
+ * shows the picture scaled. The size asked for is kept across device and
+ * machine resets, so a driver that starts later finds it.
+ * vgpu_host_pointer(): while the window feeds the USB tablet, the cursor
+ * image is drawn where the host's pointer is now, not where the guest last
+ * put it (MOVE_CURSOR comes a frame or more later).
  *
  * Security (every field comes from the guest):
  *  - requests are read with vio_read() into a fixed local buffer; a request
@@ -57,6 +69,11 @@
 #define VGPU_CURSOR       64
 #define VGPU_DEF_W        1280u
 #define VGPU_DEF_H        800u
+#define VGPU_REQ_MIN_W    640u     /* what vgpu_request_size() asks for at least... */
+#define VGPU_REQ_MIN_H    480u
+#define VGPU_REQ_MAX_W    3840u    /* ...and at most */
+#define VGPU_REQ_MAX_H    2160u
+#define VGPU_EVENT_DISPLAY 1u
 
 enum {
     VGPU_CMD_GET_DISPLAY_INFO = 0x0100, VGPU_CMD_RESOURCE_CREATE_2D, VGPU_CMD_RESOURCE_UNREF,
@@ -95,6 +112,9 @@ static struct {
     int cur_on;
     uint32_t cur_px[VGPU_CURSOR * VGPU_CURSOR];   /* 0xAARRGGBB, alpha premultiplied */
     int32_t cur_x, cur_y, cur_hx, cur_hy;
+    int hp_on;                     /* vgpu_host_pointer(): the cursor drawn at hp_x, hp_y */
+    int32_t hp_x, hp_y;
+    uint64_t size_events;          /* display-change events raised, for tests */
     uint64_t cmds, flushes, transfers;            /* counters, for tests */
 } vgpu;
 
@@ -275,9 +295,18 @@ static uint32_t vgpu_cmd_flush(const uint8_t *q)
     return VGPU_RESP_OK_NODATA;
 }
 
+/* Where the cursor is drawn: the host's pointer while vgpu_host_pointer()
+ * says so, else where the guest put it. */
+static void vgpu_cursor_at(int32_t *x, int32_t *y)
+{
+    *x = vgpu.hp_on ? vgpu.hp_x : vgpu.cur_x;
+    *y = vgpu.hp_on ? vgpu.hp_y : vgpu.cur_y;
+}
 static void vgpu_cursor_dirty(void)
 {
-    if (vgpu.cur_on) display_mark_dirty(vgpu.cur_x - vgpu.cur_hx, vgpu.cur_y - vgpu.cur_hy, VGPU_CURSOR, VGPU_CURSOR);
+    int32_t x, y;
+    vgpu_cursor_at(&x, &y);
+    if (vgpu.cur_on) display_mark_dirty(x - vgpu.cur_hx, y - vgpu.cur_hy, VGPU_CURSOR, VGPU_CURSOR);
 }
 
 /* struct virtio_gpu_update_cursor: hdr, pos {scanout, x, y, pad}, resource, hot_x, hot_y, pad */
@@ -385,7 +414,7 @@ static void vgpu_reset(VirtioDev *v)
     (void)v;
     for (uint32_t i = 0; i < VGPU_MAX_RES; i++) if (vgpu.res[i].id) vgpu_free(&vgpu.res[i]);
     if (vgpu.so_res) display_mark_dirty(0, 0, (int)vgpu.so_w, (int)vgpu.so_h);
-    vgpu.so_res = 0; vgpu.cur_on = 0; vgpu.mem_used = 0;
+    vgpu.so_res = 0; vgpu.cur_on = 0; vgpu.hp_on = 0; vgpu.mem_used = 0;
     vg_p32(vgpu.v.devcfg, 0);                      /* events_read */
 }
 
@@ -393,6 +422,75 @@ static void vgpu_reset(VirtioDev *v)
 static void vgpu_cfg_write(VirtioDev *v, uint32_t off, int sz, uint64_t val)
 {
     if (off == 4 && sz == 4) vg_p32(v->devcfg, vg_u32(v->devcfg) & ~(uint32_t)val);
+}
+
+/* ---- the display's size, asked of the guest */
+
+/* What a request for w x h becomes: at least 640x480, at most 3840x2160,
+ * the width a multiple of 8 and the height even (rounded down, so the
+ * picture never outgrows the window that asked). */
+static void vgpu_req_clamp(int64_t w, int64_t h, uint32_t *ow, uint32_t *oh)
+{
+    if (w < VGPU_REQ_MIN_W) w = VGPU_REQ_MIN_W;
+    if (w > VGPU_REQ_MAX_W) w = VGPU_REQ_MAX_W;
+    if (h < VGPU_REQ_MIN_H) h = VGPU_REQ_MIN_H;
+    if (h > VGPU_REQ_MAX_H) h = VGPU_REQ_MAX_H;
+    *ow = (uint32_t)w & ~7u;
+    *oh = (uint32_t)h & ~1u;
+}
+
+enum { VGPU_REQ_NONE, VGPU_REQ_SAME, VGPU_REQ_SENT, VGPU_REQ_KEPT };
+/* Ask the guest for a w x h display (the window was resized; the control
+ * port's resize). The size is clamped (vgpu_req_clamp(); *ow, *oh: what it
+ * became) and GET_DISPLAY_INFO reports it from now on. Returns
+ * VGPU_REQ_NONE: no virtio-gpu (-vga std); VGPU_REQ_SAME: already that
+ * size, nothing done; VGPU_REQ_SENT: a driver runs and was told
+ * (VIRTIO_GPU_EVENT_DISPLAY + configuration interrupt); VGPU_REQ_KEPT: no
+ * driver now, a driver that starts later reads it. Any thread; takes
+ * LOCK() itself. */
+MAYBE_UNUSED static int vgpu_request_size(int64_t w, int64_t h, uint32_t *ow, uint32_t *oh)
+{
+    uint32_t cw, ch;
+    vgpu_req_clamp(w, h, &cw, &ch);
+    if (ow) *ow = cw;
+    if (oh) *oh = ch;
+    if (!g_vga_virtio) return VGPU_REQ_NONE;
+    LOCK();
+    int r;
+    if (cw == vgpu.disp_w && ch == vgpu.disp_h) r = VGPU_REQ_SAME;
+    else {
+        vgpu.disp_w = cw; vgpu.disp_h = ch;
+        VirtioDev *v = &vgpu.v;
+        if ((v->status & VIRTIO_S_DRIVER_OK) && !(v->status & (VIRTIO_S_NEEDS_RST | VIRTIO_S_FAILED))) {
+            vg_p32(v->devcfg, vg_u32(v->devcfg) | VGPU_EVENT_DISPLAY);
+            v->cfg_gen++;                  /* the configuration changed under the driver */
+            vgpu.size_events++;
+            vio_irq_config(v);
+            r = VGPU_REQ_SENT;
+        } else r = VGPU_REQ_KEPT;
+    }
+    UNLOCK();
+    return r;
+}
+
+/* The window's pointer, in scanout pixels: on = 1 while the host's pointer
+ * is over the picture and feeds the USB tablet, 0 when it leaves (the
+ * cursor goes back to where the guest put it). Any thread; takes LOCK(). */
+MAYBE_UNUSED static void vgpu_host_pointer(int on, int x, int y)
+{
+    if (!g_vga_virtio) return;
+    if (x < -VGPU_CURSOR) x = -VGPU_CURSOR;
+    if (y < -VGPU_CURSOR) y = -VGPU_CURSOR;
+    if (x > (int)VGPU_MAX_DIM) x = (int)VGPU_MAX_DIM;
+    if (y > (int)VGPU_MAX_DIM) y = (int)VGPU_MAX_DIM;
+    LOCK();
+    on = on != 0;
+    if (on != vgpu.hp_on || (on && (x != vgpu.hp_x || y != vgpu.hp_y))) {
+        vgpu_cursor_dirty();               /* where it was drawn */
+        vgpu.hp_on = on; vgpu.hp_x = x; vgpu.hp_y = y;
+        vgpu_cursor_dirty();               /* where it is drawn now */
+    }
+    UNLOCK();
 }
 
 /* ---- the screen */
@@ -420,7 +518,9 @@ static void vgpu_render(uint32_t *out, int w, int h)
             for (int x = 0; x < w; x++, p += 4) o[x] = (uint32_t)p[r->ri] << 16 | (uint32_t)p[r->gi] << 8 | p[r->bi];
     }
     if (vgpu.cur_on) {
-        int x0 = vgpu.cur_x - vgpu.cur_hx, y0 = vgpu.cur_y - vgpu.cur_hy;
+        int32_t cx, cy;
+        vgpu_cursor_at(&cx, &cy);
+        int x0 = cx - vgpu.cur_hx, y0 = cy - vgpu.cur_hy;
         for (int j = 0; j < VGPU_CURSOR; j++) {
             int y = y0 + j;
             if (y < 0 || y >= h) continue;

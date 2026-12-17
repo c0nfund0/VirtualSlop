@@ -628,7 +628,8 @@ def seeds_control():
     tok = b"fuzz-token-1234\n"
     every = (b"help\ntext\nscreen\nscreen ppm\nkeys ab\\r\\x41\\e\nkey shift down\nkey f10\nkey shift up\n"
              b"mouse 10 20 1 -1\nreset\npause\nstat\nregs\nresume\nread b8000 64\nread 0x1000 0x10\n"
-             b"debug stat,keys\ndebug\ndebug off\ngdb\nquit\n")
+             b"debug stat,keys\ndebug\ndebug off\nresize 1920 1080\nresize 0x10 99999999999999999999\n"
+             b"resize 1 2 3\ngdb\nquit\n")
     return {
         "auth-all": bytes([0x02]) + tok + every,
         "authed-all-usb-fb": bytes([0x3B]) + every,
