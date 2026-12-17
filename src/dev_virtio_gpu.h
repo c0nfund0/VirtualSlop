@@ -26,8 +26,15 @@
  * or the control port asks for another size), RESOURCE_CREATE_2D
  * (the eight 32-bit formats), RESOURCE_UNREF, RESOURCE_ATTACH_BACKING /
  * DETACH_BACKING, SET_SCANOUT, TRANSFER_TO_HOST_2D, RESOURCE_FLUSH,
- * UPDATE_CURSOR, MOVE_CURSOR. No feature bits: no 3D (VIRGL), no EDID, no
- * blobs or UUIDs, no context init.
+ * UPDATE_CURSOR, MOVE_CURSOR, GET_EDID (feature EDID, 2026-12-18). No 3D
+ * (VIRGL), no blobs or UUIDs, no context init.
+ *
+ * The EDID (vgpu_edid()) has one mode, the display size, as its preferred
+ * detailed timing, and nothing else. Without an EDID Linux offers its own
+ * list of standard modes besides the preferred one, and on WHP (Ubuntu
+ * 24.04 live, Xorg's modesetting under GNOME) asking for a size that is
+ * also in that list (1280x720, 1280x800) left GNOME at 1920x1080 instead;
+ * with a single mode there is nothing else to pick.
  *
  * The display follows the window (ROADMAP Stage D, 2026-12-18):
  * vgpu_request_size() changes what GET_DISPLAY_INFO reports and, if a
@@ -79,13 +86,15 @@ enum {
     VGPU_CMD_GET_DISPLAY_INFO = 0x0100, VGPU_CMD_RESOURCE_CREATE_2D, VGPU_CMD_RESOURCE_UNREF,
     VGPU_CMD_SET_SCANOUT, VGPU_CMD_RESOURCE_FLUSH, VGPU_CMD_TRANSFER_TO_HOST_2D,
     VGPU_CMD_RESOURCE_ATTACH_BACKING, VGPU_CMD_RESOURCE_DETACH_BACKING,
+    VGPU_CMD_GET_EDID = 0x010A,
     VGPU_CMD_UPDATE_CURSOR = 0x0300, VGPU_CMD_MOVE_CURSOR,
-    VGPU_RESP_OK_NODATA = 0x1100, VGPU_RESP_OK_DISPLAY_INFO,
+    VGPU_RESP_OK_NODATA = 0x1100, VGPU_RESP_OK_DISPLAY_INFO, VGPU_RESP_OK_EDID = 0x1104,
     VGPU_RESP_ERR_UNSPEC = 0x1200, VGPU_RESP_ERR_OUT_OF_MEMORY, VGPU_RESP_ERR_INVALID_SCANOUT_ID,
     VGPU_RESP_ERR_INVALID_RESOURCE_ID, VGPU_RESP_ERR_INVALID_CONTEXT_ID, VGPU_RESP_ERR_INVALID_PARAMETER,
 };
 #define VGPU_FLAG_FENCE 1u
 #define VGPU_HDR        24u        /* struct virtio_gpu_ctrl_hdr */
+#define VGPU_F_EDID     (1ull << 1)   /* VIRTIO_GPU_F_EDID */
 
 typedef struct { uint64_t addr, start; uint32_t len; } VgpuSeg;   /* start: offset in the backing */
 typedef struct {
@@ -342,10 +351,12 @@ static void vgpu_cursor_cmd(uint32_t type, const uint8_t *q)
     vgpu_cursor_dirty();                           /* where it is now */
 }
 
+static void vgpu_edid(uint8_t e[128], uint32_t w, uint32_t h);
+
 /* One control queue request in vgpu.chain. */
 static void vgpu_ctrl(VirtioDev *v)
 {
-    uint8_t q[64], rsp[VGPU_HDR + 16 * 24];
+    uint8_t q[64], rsp[VGPU_HDR + 8 + 1024];      /* the longest answer: GET_EDID's */
     memset(q, 0, sizeof q);
     uint64_t qlen = vgpu.chain.rd_len;
     uint64_t got = vio_read(v, &vgpu.chain, 0, q, sizeof q);
@@ -355,6 +366,7 @@ static void vgpu_ctrl(VirtioDev *v)
         { VGPU_CMD_GET_DISPLAY_INFO, 24 }, { VGPU_CMD_RESOURCE_CREATE_2D, 40 }, { VGPU_CMD_RESOURCE_UNREF, 32 },
         { VGPU_CMD_SET_SCANOUT, 48 }, { VGPU_CMD_RESOURCE_FLUSH, 48 }, { VGPU_CMD_TRANSFER_TO_HOST_2D, 56 },
         { VGPU_CMD_RESOURCE_ATTACH_BACKING, 32 }, { VGPU_CMD_RESOURCE_DETACH_BACKING, 32 },
+        { VGPU_CMD_GET_EDID, 32 },
     };
     uint32_t minlen = 0;
     for (size_t i = 0; i < sizeof need / sizeof need[0]; i++) if (need[i].type == type) minlen = need[i].len;
@@ -365,6 +377,14 @@ static void vgpu_ctrl(VirtioDev *v)
         st = VGPU_RESP_OK_DISPLAY_INFO;
         vg_p32(rsp + 24 + 8, vgpu.disp_w); vg_p32(rsp + 24 + 12, vgpu.disp_h);
         vg_p32(rsp + 24 + 16, 1);                  /* enabled */
+        rlen = VGPU_HDR + 16 * 24;
+        break;
+    case VGPU_CMD_GET_EDID:                        /* hdr, scanout, padding -> hdr, size, padding, edid[1024] */
+        if (!(v->drv_features & VGPU_F_EDID)) { st = VGPU_RESP_ERR_UNSPEC; break; }
+        if (vg_u32(q + 24) != 0) { st = VGPU_RESP_ERR_INVALID_SCANOUT_ID; break; }
+        st = VGPU_RESP_OK_EDID;
+        vg_p32(rsp + 24, 128);
+        vgpu_edid(rsp + 32, vgpu.disp_w, vgpu.disp_h);
         rlen = sizeof rsp;
         break;
     case VGPU_CMD_RESOURCE_CREATE_2D: st = vgpu_cmd_create(q); break;
@@ -425,6 +445,49 @@ static void vgpu_cfg_write(VirtioDev *v, uint32_t off, int sz, uint64_t val)
 }
 
 /* ---- the display's size, asked of the guest */
+
+/* A 128-byte EDID 1.4 for a w x h display (w, h as vgpu_req_clamp() makes
+ * them: at most 3840x2160, so they fit the 12-bit fields): maker "VSL",
+ * monitor name "vslop", physical size for 96 dots per inch, and one
+ * detailed timing - the preferred mode - with reduced blanking at 60 Hz
+ * (pixel clock at most about 533 MHz, inside the 16-bit field). No
+ * established or standard timings, not continuous-frequency: the guest
+ * gets exactly this one mode. */
+static void vgpu_edid(uint8_t e[128], uint32_t w, uint32_t h)
+{
+    static const uint8_t head[8] = { 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0 };
+    static const uint8_t srgb[10] = { 0xEE, 0x91, 0xA3, 0x54, 0x4C, 0x99, 0x26, 0x0F, 0x50, 0x54 };
+    memset(e, 0, 128);
+    memcpy(e, head, 8);
+    e[8] = 0x5A; e[9] = 0x6C;                       /* "VSL": 22, 19, 12 in 5-bit letters, big-endian */
+    e[10] = 1;                                      /* product 0001 */
+    e[17] = 2026 - 1990;
+    e[18] = 1; e[19] = 4;                           /* EDID 1.4 */
+    e[20] = 0x80;                                   /* digital input */
+    uint32_t wmm = w * 254 / 960, hmm = h * 254 / 960;   /* 96 dpi */
+    e[21] = (uint8_t)(wmm / 10 > 255 ? 255 : wmm / 10);
+    e[22] = (uint8_t)(hmm / 10 > 255 ? 255 : hmm / 10);
+    e[23] = 120;                                    /* gamma 2.2 */
+    e[24] = 0x06;                                   /* sRGB, preferred timing is native; not continuous */
+    memcpy(e + 25, srgb, 10);
+    for (int i = 38; i < 54; i++) e[i] = 1;         /* standard timings: none */
+    uint8_t *d = e + 54;                            /* detailed timing: hfp 48, sync 32, bp 80; vfp 3, sync 6 */
+    uint32_t hb = 160, vb = h * 284 / 10000 + 1;
+    if (vb < 15) vb = 15;
+    uint32_t clk = (w + hb) * (h + vb) * 60 / 10000;    /* 10 kHz units */
+    d[0] = (uint8_t)clk; d[1] = (uint8_t)(clk >> 8);
+    d[2] = (uint8_t)w; d[3] = (uint8_t)hb; d[4] = (uint8_t)((w >> 8) << 4 | hb >> 8);
+    d[5] = (uint8_t)h; d[6] = (uint8_t)vb; d[7] = (uint8_t)((h >> 8) << 4 | vb >> 8);
+    d[8] = 48; d[9] = 32; d[10] = 3 << 4 | 6; d[11] = 0;
+    d[12] = (uint8_t)wmm; d[13] = (uint8_t)hmm; d[14] = (uint8_t)((wmm >> 8) << 4 | (hmm >> 8 & 15));
+    d[17] = 0x1E;                                   /* digital separate sync, both positive */
+    static const uint8_t name[18] = { 0, 0, 0, 0xFC, 0, 'v', 's', 'l', 'o', 'p', '\n', ' ', ' ', ' ', ' ', ' ', ' ', ' ' };
+    memcpy(e + 72, name, 18);
+    e[90 + 3] = 0x10; e[108 + 3] = 0x10;            /* dummy descriptors */
+    uint8_t sum = 0;
+    for (int i = 0; i < 127; i++) sum = (uint8_t)(sum + e[i]);
+    e[127] = (uint8_t)(0x100 - sum);
+}
 
 /* What a request for w x h becomes: at least 640x480, at most 3840x2160,
  * the width a multiple of 8 and the height even (rounded down, so the
@@ -563,6 +626,7 @@ static void virtio_gpu_register(void)
     v->nq = 2;
     v->qmax[0] = VGPU_QSIZE; v->qmax[1] = VGPU_CQSIZE;
     v->devcfg_len = 16;            /* events_read, events_clear, num_scanouts, num_capsets */
+    v->dev_features = VGPU_F_EDID;
     vg_p32(v->devcfg + 8, 1);
     v->queue_notify = vgpu_notify;
     v->dev_reset = vgpu_reset;

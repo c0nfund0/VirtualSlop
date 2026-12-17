@@ -61,12 +61,13 @@ static uint32_t find_cap(int type, uint32_t *len, int *bar)
     return 0xFFFFFFFFu;
 }
 
+static uint32_t drv_feat_lo;   /* the driver's feature bits 0-31 (EDID is bit 1) */
 static int drv_setup(void)
 {
     mw(0x14, 1, 0);
     mw(0x14, 1, 1); mw(0x14, 1, 3);
-    mw(0x08, 4, 0); mw(0x0C, 4, 0);
-    mw(0x08, 4, 1); mw(0x0C, 4, 1);              /* VERSION_1 only: no 3D, no EDID offered */
+    mw(0x08, 4, 0); mw(0x0C, 4, drv_feat_lo);
+    mw(0x08, 4, 1); mw(0x0C, 4, 1);              /* VERSION_1 */
     mw(0x14, 1, 0x0B);
     if (!(status() & 8)) return 0;
     for (int q = 0; q < 2; q++) {
@@ -106,13 +107,13 @@ static int post(int q, const Desc *ds, int n, uint32_t *written)
 
 #define REQ_AT 0x200000u
 #define REP_AT 0x210000u
-static uint8_t rep[512];
+static uint8_t rep[2048];
 static uint32_t rep_n;
 /* One control request (len bytes at req); returns the response type. */
 static uint32_t cmd(const uint8_t *req, uint32_t len)
 {
     g_put(REQ_AT, req, len);
-    uint8_t z[512];
+    uint8_t z[2048];
     memset(z, 0xEE, sizeof z);
     g_put(REP_AT, z, sizeof z);
     Desc ds[2] = { { REQ_AT, len, 0 }, { REP_AT, sizeof rep, VIRTQ_DESC_F_WRITE } };
@@ -124,7 +125,7 @@ static uint32_t cmd(const uint8_t *req, uint32_t len)
 static void hdr(uint8_t *b, uint32_t type) { memset(b, 0, 24); p32(b, type); }
 
 enum { DISPLAY_INFO = 0x100, CREATE, UNREF, SCANOUT, FLUSH, TRANSFER, ATTACH, DETACH,
-       UPD_CURSOR = 0x300, MOVE_CURSOR, OK = 0x1100, OK_INFO, E_UNSPEC = 0x1200, E_OOM, E_SCANOUT, E_RES,
+       GET_EDID = 0x10A, UPD_CURSOR = 0x300, MOVE_CURSOR, OK = 0x1100, OK_INFO, OK_EDID = 0x1104, E_UNSPEC = 0x1200, E_OOM, E_SCANOUT, E_RES,
        E_CTX, E_PARAM };
 
 static uint32_t create(uint32_t id, uint32_t fmt, uint32_t w, uint32_t h)
@@ -213,7 +214,7 @@ static void test_pci(void)
     CHECK(find_cap(2, NULL, &b) == 0x1800 && b == 4, "notify cap");
     CHECK(mr(0x1000 + 8, 4) == 1 && mr(0x1000 + 12, 4) == 0, "one scanout, no capsets");
     mw(0x00, 4, 0);
-    CHECK((uint32_t)mr(0x04, 4) == 0, "no device features (no 3D, no EDID)");
+    CHECK((uint32_t)mr(0x04, 4) == 2, "device features: EDID only (no 3D): %X", (uint32_t)mr(0x04, 4));
     CHECK(drv_setup(), "driver set-up");
     CHECK(mr(0x12, 2) == 2, "two queues");
     int w, h;
@@ -496,6 +497,36 @@ static void test_resize(void)
     CHECK(vgpu_request_size(1920, 1080, &ow, &oh) == VGPU_REQ_KEPT && mr(0x1000, 4) == 0, "no driver: kept, no event");
     CHECK(drv_setup(), "driver again");
     CHECK(info_size(&h) == 1920 && h == 1080, "the new driver reads 1920x1080");
+    /* GET_EDID: only when negotiated; one mode, the display size */
+    uint8_t b[32];
+    memset(b, 0, sizeof b); p32(b, GET_EDID);
+    CHECK(cmd(b, 32) == E_UNSPEC, "GET_EDID without the feature: refused");
+    drv_feat_lo = 2;
+    CHECK(drv_setup(), "driver with EDID");
+    CHECK(cmd(b, 32) == OK_EDID && rep_n == 24 + 8 + 1024 && u32(rep + 24) == 128, "EDID: %X, %u bytes", u32(rep), rep_n);
+    const uint8_t *e = rep + 32;
+    uint8_t sum = 0;
+    for (int i = 0; i < 128; i++) sum = (uint8_t)(sum + e[i]);
+    static const uint8_t head[8] = { 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0 };
+    CHECK(!memcmp(e, head, 8) && sum == 0 && e[18] == 1 && e[19] == 4, "EDID 1.4 header and checksum");
+    int ew = e[56] | (e[58] >> 4) << 8, eh = e[59] | (e[61] >> 4) << 8;
+    CHECK(ew == 1920 && eh == 1080, "preferred timing %dx%d", ew, eh);
+    CHECK(!e[35] && !e[36] && !e[37] && e[38] == 1 && e[39] == 1, "no established or standard timings");
+    CHECK(!memcmp(e + 72, "\0\0\0\xFC\0vslop\n", 11), "monitor name");
+    p32(b + 24, 1);
+    CHECK(cmd(b, 32) == E_SCANOUT, "GET_EDID for scanout 1: refused");
+    CHECK(cmd(b, 28) == E_UNSPEC, "short GET_EDID");
+    p32(b + 24, 0);
+    CHECK(vgpu_request_size(3840, 2160, NULL, NULL) == VGPU_REQ_SENT && cmd(b, 32) == OK_EDID, "largest size");
+    e = rep + 32;
+    sum = 0;
+    for (int i = 0; i < 128; i++) sum = (uint8_t)(sum + e[i]);
+    ew = e[56] | (e[58] >> 4) << 8; eh = e[59] | (e[61] >> 4) << 8;
+    unsigned clk = e[54] | e[55] << 8;
+    CHECK(ew == 3840 && eh == 2160 && sum == 0 && clk > 50000 && clk < 65535, "3840x2160, clock %u0 kHz", clk);
+    mw(0x1004, 4, 1);
+    drv_feat_lo = 0;
+    CHECK(drv_setup(), "driver without EDID again");
     g_vga_virtio = 0;
     CHECK(vgpu_request_size(800, 600, &ow, &oh) == VGPU_REQ_NONE && ow == 800, "-vga std: no request");
     g_vga_virtio = 1;

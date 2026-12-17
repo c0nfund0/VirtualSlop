@@ -557,6 +557,17 @@ Device status in one line each (Linux/KVM):
   median 12 ms vs 24 with std-VGA). Windows' viogpudo never run. Linux
   makes even its cursor buffer B8G8R8X8 and puts alpha in the X byte:
   the cursor takes the fourth byte as alpha whatever the format.
+  **Window resizing (2026-12-18, branch feature/display-resize):** both
+  windows are resizable; after the user's resize the picture is scaled
+  with bars (`display_view()` in dev_display.h, the tablet maps through
+  it) and the guest is asked for the window's size 300 ms later
+  (`vgpu_request_size()`: VIRTIO_GPU_EVENT_DISPLAY + config interrupt);
+  EDID offered with that one mode (GNOME/Xorg picked 1920x1080 for sizes
+  also in Linux's no-EDID list); cursor drawn at the host pointer
+  (`vgpu_host_pointer()`); control port `resize W H`. Ran on KVM
+  (`tests/test_virtio_gpu_resize_linux.sh`) and on WHP with Ubuntu 24.04
+  live through `resize` (7 sizes, each followed in under a second). The
+  Windows window's resize, letterbox and pointer code: compiled only.
 - SMBIOS (`src/dev_smbios.h`, 2026-12-17): types 0 (built-in BIOS only;
   OVMF adds its own), 1 (`-uuid U`; default all zeros, as QEMU), 3, 4 (one
   package, -smp cores), 16/17/19 (memory), 32, 127; through fw_cfg for
