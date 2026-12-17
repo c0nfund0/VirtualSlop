@@ -288,6 +288,27 @@ MAYBE_UNUSED static int vga_fb_mode(int *w, int *h)
     *w = vga.reg[DISPI_XRES]; *h = vga.reg[DISPI_YRES];
     return 1;
 }
+/* Which bytes of the framebuffer the screen shows, for displays that
+ * redraw only when the guest changed something (hv dirty-page tracking):
+ * the guest address of the framebuffer (0: not mapped), the offset of the
+ * first shown byte, bytes per line and lines. *sig changes whenever any
+ * mode register does (size, depth, panning), which no dirty page shows.
+ * 0 if the framebuffer is off. May run on any thread: it only reads. */
+MAYBE_UNUSED static int vga_fb_span(uint64_t *gpa, uint64_t *off, uint32_t *line, int *h, uint32_t *sig)
+{
+    uint16_t r[DISPI_NREGS];
+    memcpy(r, vga.reg, sizeof r);
+    if (!(r[DISPI_ENABLE] & DISPI_ENABLED)) return 0;
+    uint32_t bp = (uint32_t)vga_bytespp(r[DISPI_BPP]);
+    *gpa = vga.fb_at;
+    *line = (uint32_t)r[DISPI_VIRT_WIDTH] * bp;
+    *off = (uint64_t)r[DISPI_Y_OFFSET] * *line + (uint64_t)r[DISPI_X_OFFSET] * bp;
+    *h = r[DISPI_YRES];
+    uint32_t x = 2166136261u;   /* FNV-1a over the registers */
+    for (int i = 0; i < DISPI_NREGS; i++) x = (x ^ r[i]) * 16777619u;
+    *sig = x;
+    return 1;
+}
 /* Draw the framebuffer into out (w * h pixels, 0x00RRGGBB, as vga_fb_mode()
  * gave them). May run on any thread: it only reads. */
 MAYBE_UNUSED static void vga_fb_render(uint32_t *out, int w, int h)

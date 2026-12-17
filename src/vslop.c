@@ -543,12 +543,30 @@ static void ap_start(int i);
 static void ap_stop(int i);
 
 /* hv_map_ram(): device memory (the framebuffer) mapped as RAM; kept here
- * so that vm_create() can map it again in a fresh partition. */
-static struct { void *host; uint64_t gpa, size; } hv_maps[4];
+ * so that vm_create() can map it again in a fresh partition. It is mapped
+ * with dirty-page tracking, so the window can redraw as soon as the guest
+ * writes to the screen and not at all while it does not (fb_dirty_rows());
+ * a Windows that refuses that gets the plain mapping and a clock-paced
+ * window. hv_map_lock: the timer thread queries the dirty pages, so the
+ * mappings and g_part change only under it (exclusive), and the query
+ * holds it too. Never held while waiting for anything else. */
+static struct { void *host; uint64_t gpa, size; int dirty; } hv_maps[4];
+static CRITICAL_SECTION hv_map_lock;   /* initialised in main(), with g_lock */
+static int hv_dirty_off;   /* tracking refused once: not asked for again */
 static int hv_map_apply(WHV_PARTITION_HANDLE p, int id)
 {
-    HRESULT hr = WHvMapGpaRange(p, hv_maps[id].host, hv_maps[id].gpa, hv_maps[id].size,
-                                WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute);
+    const WHV_MAP_GPA_RANGE_FLAGS rwx = WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute;
+    HRESULT hr;
+    hv_maps[id].dirty = 0;
+    if (!hv_dirty_off) {
+        hr = WHvMapGpaRange(p, hv_maps[id].host, hv_maps[id].gpa, hv_maps[id].size,
+                            rwx | WHvMapGpaRangeFlagTrackDirtyPages);
+        if (SUCCEEDED(hr)) { hv_maps[id].dirty = 1; return 1; }
+        hv_dirty_off = 1;
+        fprintf(stderr, "vslop: no dirty-page tracking for the display (0x%08lX): the window repaints by the clock\n",
+                (unsigned long)hr);
+    }
+    hr = WHvMapGpaRange(p, hv_maps[id].host, hv_maps[id].gpa, hv_maps[id].size, rwx);
     if (SUCCEEDED(hr)) return 1;
     fprintf(stderr, "vslop: cannot map device memory at 0x%llX: 0x%08lX\n",
             (unsigned long long)hv_maps[id].gpa, (unsigned long)hr);
@@ -557,10 +575,13 @@ static int hv_map_apply(WHV_PARTITION_HANDLE p, int id)
 }
 static int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size)
 {
+    EnterCriticalSection(&hv_map_lock);
     if (g_part && hv_maps[id].size) WHvUnmapGpaRange(g_part, hv_maps[id].gpa, hv_maps[id].size);
-    hv_maps[id].host = host; hv_maps[id].gpa = gpa; hv_maps[id].size = size;
-    if (!g_part || !size) return 1;
-    return hv_map_apply(g_part, id);
+    hv_maps[id].host = host; hv_maps[id].gpa = gpa; hv_maps[id].size = size; hv_maps[id].dirty = 0;
+    int ok = 1;
+    if (g_part && size) ok = hv_map_apply(g_part, id);
+    LeaveCriticalSection(&hv_map_lock);
+    return ok;
 }
 static void *host_ram_alloc(uint64_t size)
 {
@@ -695,7 +716,9 @@ static void vm_create(void)
               WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute));
     for (int i = 0; i < 4; i++) if (hv_maps[i].size) hv_map_apply(p, i);   /* device memory */
     for (int i = 0; i < g_ncpu; i++) CHECK(WHvCreateVirtualProcessor(p, (UINT32)i, 0));
+    EnterCriticalSection(&hv_map_lock);
     g_part = p;
+    LeaveCriticalSection(&hv_map_lock);
     gdb_vm_created();   /* new CPUs: no debug set-up yet */
     win_ready = 0;
     if (g_apic) {
@@ -732,6 +755,7 @@ static void vm_destroy(void)
 {
     if (!g_part) return;
     for (int i = 1; i < g_ncpu; i++) ap_stop(i);
+    EnterCriticalSection(&hv_map_lock);   /* after ap_stop(): a CPU thread may still map */
     for (int i = g_ncpu - 1; i >= 0; i--) WHvDeleteVirtualProcessor(g_part, (UINT32)i);
     WHvUnmapGpaRange(g_part, 0, ram_size);
     if (ram_high) WHvUnmapGpaRange(g_part, RAM_HIGH_BASE, ram_high);
@@ -739,6 +763,7 @@ static void vm_destroy(void)
     for (int i = 0; i < 4; i++) if (hv_maps[i].size) WHvUnmapGpaRange(g_part, hv_maps[i].gpa, hv_maps[i].size);
     WHvDeletePartition(g_part);
     g_part = NULL;
+    LeaveCriticalSection(&hv_map_lock);
 }
 
 static WHV_EMULATOR_HANDLE emu(void);
@@ -1700,6 +1725,88 @@ static void paste_step(void)
     InterlockedIncrement(&paste_at);
 }
 
+/* Which lines of the framebuffer the guest wrote since the last call:
+ * 1 and the first and last line, 0 none, -1 cannot tell (no framebuffer
+ * mode, not mapped, no tracking): repaint by the clock then. *sig: the
+ * mode registers' signature (vga_fb_span()). Reading the dirty bits
+ * clears them. Timer thread only. */
+static int fb_dirty_rows(int *y0, int *y1, uint32_t *sig)
+{
+    uint64_t gpa, off;
+    uint32_t line;
+    int h;
+    *sig = 0;
+    if (!vga_fb_span(&gpa, &off, &line, &h, sig) || !gpa || !line || h <= 0) return -1;
+    static UINT64 bm[VGA_FB_SIZE / 4096 / 64];
+    int r = -1;
+    EnterCriticalSection(&hv_map_lock);
+    if (g_part && hv_maps[VGA_MAP_ID].dirty && hv_maps[VGA_MAP_ID].gpa == gpa && hv_maps[VGA_MAP_ID].size == VGA_FB_SIZE &&
+        SUCCEEDED(WHvQueryGpaRangeDirtyBitmap(g_part, gpa, VGA_FB_SIZE, bm, (UINT32)sizeof bm)))
+        r = 0;
+    LeaveCriticalSection(&hv_map_lock);
+    if (r < 0) return -1;
+    uint64_t end = off + (uint64_t)line * (uint64_t)h;   /* shown bytes: [off, end) */
+    if (end > VGA_FB_SIZE) end = VGA_FB_SIZE;
+    if (off >= end) return 0;
+    uint64_t first = off / 4096, last = (end - 1) / 4096, lo = 0, hi = 0;
+    for (uint64_t pg = first; pg <= last; pg++) {
+        if (!(pg & 63) && !bm[pg / 64] && pg + 63 <= last) { pg += 63; continue; }   /* a clean word */
+        if (bm[pg / 64] >> (pg & 63) & 1) { if (!r) lo = pg; hi = pg; r = 1; }
+    }
+    if (!r) return 0;
+    uint64_t a = lo * 4096 > off ? lo * 4096 - off : 0, b = (hi + 1) * 4096 - 1 - off;
+    *y0 = (int)(a / line);
+    *y1 = b / line >= (uint64_t)h ? h - 1 : (int)(b / line);
+    return 1;
+}
+
+/* The window's repaints, from timer_thread() every 1 ms. A window timer
+ * (SetTimer) is rounded up to Windows' 15.6 ms tick: asked for 33 ms it
+ * fired every 47 (VSLOP_DEBUG=frame, 2026-12-17), so the guest's screen
+ * reached the window up to 77 ms late. With the framebuffer tracked
+ * (fb_dirty_rows()), a change is painted within 1 ms - at most once per
+ * refresh of the window's monitor - and only the lines that changed; an
+ * unchanging screen is repainted 4 times a second (the DAC palette, which
+ * no dirty page shows, and anything missed). Otherwise (text mode, mode
+ * 13h, no tracking) every refresh, as before. InvalidateRect() may be
+ * called from any thread; WM_PAINT then comes on the window's. */
+static volatile LONG g_refresh_hz = 60;   /* the window's monitor; set in WM_TIMER */
+static volatile LONG frame_polls, frame_dirty, frame_part, frame_full;   /* for VSLOP_DEBUG=frame */
+static volatile LONG64 frame_seen_at;   /* when paint_step() last saw a change (host_ns), until painted */
+static void paint_step(void)
+{
+    static uint64_t next_ok, next_full;
+    static uint32_t last_sig;
+    uint64_t t = host_ns();
+    if (!g_hwnd || t < next_ok) return;
+    int y0 = 0, y1 = 0;
+    uint32_t sig;
+    int r = fb_dirty_rows(&y0, &y1, &sig);
+    if (r >= 0) InterlockedIncrement(&frame_polls);
+    if (r > 0) { InterlockedIncrement(&frame_dirty); InterlockedCompareExchange64(&frame_seen_at, (LONG64)t, 0); }
+    if (r < 0 || sig != last_sig || t >= next_full) {
+        InvalidateRect(g_hwnd, NULL, FALSE);
+        InterlockedIncrement(&frame_full);
+        next_full = t + 250000000ull;
+    } else if (r == 0) {
+        return;                  /* nothing new: look again in 1 ms */
+    } else {
+        RECT rc;
+        int h, w;
+        if (!vga_fb_mode(&w, &h) || h <= 0 || !GetClientRect(g_hwnd, &rc)) {
+            InvalidateRect(g_hwnd, NULL, FALSE);
+        } else {
+            int ch = rc.bottom - rc.top;   /* the window may show the screen scaled */
+            RECT u = { rc.left, (int)((int64_t)y0 * ch / h), rc.right, (int)(((int64_t)y1 + 1) * ch / h + 1) };
+            InvalidateRect(g_hwnd, &u, FALSE);
+        }
+        InterlockedIncrement(&frame_part);
+    }
+    last_sig = sig;
+    LONG hz = g_refresh_hz;
+    next_ok = t + 1000000000ull / (uint64_t)(hz > 0 ? hz : 60) - 500000ull;   /* half a ms early: the 1 ms loop */
+}
+
 static DWORD WINAPI timer_thread(LPVOID unused)
 {
     (void)unused;
@@ -1715,14 +1822,7 @@ static DWORD WINAPI timer_thread(LPVOID unused)
         if (++n >= 10) { n = 0; mouse_flush(); }
         paste_step();
         if (stat_dbg > 0 && n == 0 && !(n2++ % 50)) kick();   /* stat: an exit at least every 0.5 s */
-        /* The window's picture, 60 times a second. A window timer (SetTimer)
-         * is rounded up to Windows' 15.6 ms tick: asked for 33 ms it fired
-         * every 47 (VSLOP_DEBUG=frame, 2026-12-18), so the guest's screen
-         * reached the window up to 77 ms late. InvalidateRect() may be
-         * called from any thread; WM_PAINT then comes on the window's. */
-        static uint64_t next_paint;
-        uint64_t t = host_ns();
-        if (g_hwnd && t >= next_paint) { next_paint = t + 16666667ull; InvalidateRect(g_hwnd, NULL, FALSE); }
+        paint_step();
     }
     return 0;
 }
@@ -1782,8 +1882,20 @@ static int frame_seen, frame_on;
 static int frame_changed = -1;   /* render_fb(): 1 new picture, 0 same as last, -1 not compared */
 static void frame_note(uint64_t t0, uint64_t t1)
 {
-    static uint64_t last, since, gap_sum, gap_max, draw_sum, draw_max;
-    static unsigned n, same, compared;
+    static uint64_t last, since, gap_sum, gap_max, draw_sum, draw_max, lag_sum, lag_max;
+    static unsigned n, same, compared, lags;
+    if (!last || t0 - last > 1000000000ull) {   /* just switched on (repaints come at least 4 times a second) */
+        InterlockedExchange(&frame_polls, 0); InterlockedExchange(&frame_dirty, 0);
+        InterlockedExchange(&frame_part, 0); InterlockedExchange(&frame_full, 0);
+        InterlockedExchange64(&frame_seen_at, 0);
+        n = same = compared = lags = 0; gap_sum = gap_max = draw_sum = draw_max = lag_sum = lag_max = 0;
+        since = 0; last = 0;
+    }
+    LONG64 seen = InterlockedExchange64(&frame_seen_at, 0);   /* a change seen before this paint: how long it waited */
+    if (seen && (uint64_t)seen <= t0) {
+        uint64_t l = t0 - (uint64_t)seen;
+        lag_sum += l; if (l > lag_max) lag_max = l; lags++;
+    }
     if (last) {
         uint64_t g = t0 - last;
         gap_sum += g; if (g > gap_max) gap_max = g;
@@ -1797,10 +1909,15 @@ static void frame_note(uint64_t t0, uint64_t t1)
     if (t1 - since >= 5000000000ull) {
         double secs = (double)(t1 - since) / 1e9;
         fprintf(stderr, "frame: %u repaints in %.1f s (%.1f/s); gap avg %.1f max %.1f ms; draw avg %.2f max %.2f ms; "
-                "%u of %u showed no change\n", n, secs, n / secs, n > 1 ? (double)gap_sum / (n - 1) / 1e6 : 0.0,
-                (double)gap_max / 1e6, (double)draw_sum / n / 1e6, (double)draw_max / 1e6, same, compared);
+                "%u of %u showed no change; dirty polls %ld, changed %ld; asked: %ld lines, %ld whole; "
+                "change to paint avg %.2f max %.2f ms; monitor %ld Hz\n",
+                n, secs, n / secs, n > 1 ? (double)gap_sum / (n - 1) / 1e6 : 0.0,
+                (double)gap_max / 1e6, (double)draw_sum / n / 1e6, (double)draw_max / 1e6, same, compared,
+                (long)InterlockedExchange(&frame_polls, 0), (long)InterlockedExchange(&frame_dirty, 0),
+                (long)InterlockedExchange(&frame_part, 0), (long)InterlockedExchange(&frame_full, 0),
+                lags ? (double)lag_sum / lags / 1e6 : 0.0, (double)lag_max / 1e6, (long)g_refresh_hz);
         fflush(stderr);
-        n = same = compared = 0; gap_sum = gap_max = draw_sum = draw_max = 0; since = 0;
+        n = same = compared = lags = 0; gap_sum = gap_max = draw_sum = draw_max = lag_sum = lag_max = 0; since = 0;
     }
 }
 
@@ -2033,7 +2150,21 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         EndPaint(h, &ps);
         return 0; }
     case WM_ERASEBKGND: return 1;
-    case WM_TIMER: win_fit(h); win_title(h); return 0;   /* the repaints come from timer_thread() */
+    case WM_TIMER: {   /* the repaints come from timer_thread() */
+        win_fit(h);
+        win_title(h);
+        static int n;
+        if (!(n++ % 30)) {   /* about once a second: the refresh rate of the monitor the window is on */
+            MONITORINFOEXW mi;
+            DEVMODEW dm;
+            memset(&mi, 0, sizeof mi); mi.cbSize = sizeof mi;
+            memset(&dm, 0, sizeof dm); dm.dmSize = sizeof dm;
+            if (GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), (MONITORINFO *)&mi) &&
+                EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) &&
+                dm.dmDisplayFrequency >= 24 && dm.dmDisplayFrequency <= 1000)
+                g_refresh_hz = (LONG)dm.dmDisplayFrequency;   /* 0 or 1: "the hardware's default" - keep 60 */
+        }
+        return 0; }
     case WM_KEYDOWN: case WM_SYSKEYDOWN: {
         if (w == VK_F11) { InterlockedExchange(&g_reset, 1); kick(); return 0; }
         if (w == VK_F12) { mouse_grab(h, 0); return 0; }
@@ -2307,6 +2438,7 @@ int main(int argc, char **argv)
             "Turn on 'Windows Hypervisor Platform' in Windows Features, then reboot.");
 
     InitializeCriticalSection(&g_lock);
+    InitializeCriticalSection(&hv_map_lock);
     g_evt = CreateEventA(NULL, FALSE, FALSE, NULL);
     ram = (uint8_t *)VirtualAlloc(NULL, (SIZE_T)(ram_size + ram_high + fw_size), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);   /* guest-ram-setup */
     if (!ram) die("cannot allocate %llu MB of guest RAM", (unsigned long long)((ram_size + ram_high) >> 20));   /* guest-ram-setup */
