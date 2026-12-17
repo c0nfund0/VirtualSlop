@@ -319,6 +319,9 @@ static int seq_lt(uint32_t a, uint32_t b) { return (int32_t)(a - b) < 0; }
 static int seq_le(uint32_t a, uint32_t b) { return (int32_t)(a - b) <= 0; }
 
 /* Ethernet + IPv4 header around nu.fb[34...34+plen), from `src` to the guest; send it. */
+#ifndef NU_TO_GUEST                  /* a test may catch the frames instead */
+#define NU_TO_GUEST(f, n) e1k_receive((f), (n))
+#endif
 static int nu_ip_out(uint32_t src, uint8_t proto, uint32_t plen)
 {
     if (!nu.gmac_known) return 1;
@@ -328,7 +331,7 @@ static int nu_ip_out(uint32_t src, uint8_t proto, uint32_t plen)
     nu_put16(ip + 6, 0x4000); ip[8] = 64; ip[9] = proto; ip[10] = ip[11] = 0;
     nu_put32(ip + 12, src); nu_put32(ip + 16, NU_GUEST);
     nu_put16(ip + 10, csum_fold(csum_add(0, ip, 20)));
-    return e1k_receive(f, 34 + plen);
+    return NU_TO_GUEST(f, 34 + plen);
 }
 static uint32_t nu_pseudo(uint32_t src, uint32_t dst, uint8_t proto, uint32_t len)
 {
@@ -642,6 +645,28 @@ static void nu_stat_line(uint64_t now)
                 xst.mmio ? (double)xst.cb_reg / (double)xst.mmio : 0.0, xst.mmio ? (double)xst.cb_xlate / (double)xst.mmio : 0.0,
                 PER(xst.io), xst.io ? (double)xst.io_ns / (double)xst.io / 1000.0 : 0.0);
     memset(&xst, 0, sizeof xst);
+    /* every 5 s: each connection, to see which side a stalled one waits for */
+    static uint64_t last_conn;
+    if (nu_age(now, last_conn) >= 5000000000ULL) {
+        last_conn = now;
+        fprintf(stderr, "     buffers %llu KB of %llu MB; connections (guest port > remote, state, to guest: "
+                "ring/in flight/unsent, guest window; to host: waiting; flags; idle):\n",
+                (unsigned long long)(nu.buf_bytes >> 10), (unsigned long long)(NU_BUF_BUDGET >> 20));
+        int k = 0;
+        NU_FOR_TCP(c) {
+            if (!c->used) continue;
+            if (k++ == 16) { fprintf(stderr, "       ... and more\n"); break; }
+            uint32_t inflight = c->snd_nxt - c->snd_una;
+            fprintf(stderr, "       %u > %u.%u.%u.%u:%u %s%s | %u/%u/%u of %u, wnd %u | %u | %s%s%s%s%s%s%s%s | %.1f s\n",
+                    c->gport, c->rip >> 24, (c->rip >> 16) & 255, (c->rip >> 8) & 255, c->rip & 255, c->rport,
+                    c->state == NU_OPEN ? "open" : "connecting", c->syn_acked ? "" : " (SYN not acked)",
+                    c->tx.n, inflight, c->tx.n > inflight ? c->tx.n - inflight : 0, c->tx.cap, c->gwnd, c->rx.n,
+                    c->host_eof ? "host-eof " : "", c->fin_sent ? "fin-sent " : "", c->fin_acked ? "fin-acked " : "",
+                    c->guest_fin ? "guest-fin " : "", c->host_shut ? "host-shut " : "", c->sblocked ? "sock-full " : "",
+                    c->sbusy ? "sending " : "", c->serr ? "send-error " : "",
+                    (double)nu_age(now, c->t_data) / 1e9);
+        }
+    }
 #undef PER
 #undef MBS
     memset(&nst, 0, sizeof nst);
@@ -959,6 +984,20 @@ static void nu_tcp_timers(NuTcp *c, uint64_t now)
         c->fin_sent = 0;
         c->t_sent = now;
         if (!c->gwnd) nu_tcp_send(c, TH_ACK, c->snd_nxt, 0, 0);
+    }
+    /* Persist (RFC 1122 4.2.2.17): data waits, the guest's window is 0 and
+     * nothing is in flight. Its window update is one segment that nobody
+     * repeats; lost, or never sent, the connection waited for good (a
+     * Windows guest's download, 2026-12-17). So every 0.5 s one byte goes
+     * past the window: the guest drops it and answers with its window, or
+     * takes it once there is room again. tests/test_nat_persist.sh */
+    if (!c->gwnd && c->snd_nxt == c->snd_una && !c->fin_sent && c->tx.n &&
+        nu_age(now, c->t_sent) > 500000000ULL) {
+        if (nu_tcp_send(c, TH_ACK, c->snd_nxt, 0, 1)) {
+            c->snd_nxt++;
+            if (seq_lt(c->snd_max, c->snd_nxt)) c->snd_max = c->snd_nxt;
+        }
+        c->t_sent = now;
     }
     /* both sides closed, or the guest went quiet with one side closed */
     if ((c->guest_fin || c->host_eof) && nu_age(now, c->t_active) > 60000000000ULL) nu_tcp_abort(c);

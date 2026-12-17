@@ -128,6 +128,7 @@ test: all
 	./tests/test_nohost.sh
 	./tests/test_mgr.sh
 	./tests/test_net_thread.sh
+	./tests/test_nat_persist.sh
 	./tests/test_virtiofs.sh
 
 # Network throughput benchmark: the e1000e and the NAT driven by a simulated
