@@ -772,6 +772,22 @@ vCPU register capture (needed before `snapshot load` is safe to run on a
 live guest), and save/load for every device module after Stage 2.
 
 ## Later
+Background VMs (owner, 2026-12-17): `vslop-manager.exe` installs a VM as a
+Windows service (one per VM, automatic or delayed start, a low-privilege
+virtual service account with access to that VM's folder only) and
+uninstalls it again. vslop.exe gets a headless mode (`-display none`), a
+service mode, and a clean shutdown on service stop / host shutdown (the
+ACPI power button, a time limit, then power off). The manager **attaches**
+to a running headless VM - service or not - through a named shared-memory
+screen (drawn by the manager straight from it, redrawn by the dirty-page
+tracking) and a named pipe for keys and mouse, both readable only by the
+owner and administrators; closing the screen detaches, the VM keeps
+running.
+VNC server (owner, 2026-12-17): an optional `-vnc [ADDR:]PORT` (RFB,
+127.0.0.1 by default, a password) for reaching a VM's screen from another
+computer or any VNC viewer; sends only changed areas (dirty-page tracking,
+virtio-gpu flushes). Not needed for local use: the manager's attach above
+is faster.
 Shared folders: **written 2026-12-17** (`-share TAG=DIR[,ro]`, virtio-fs);
 **works on WHP with Linux's virtiofs driver** (2026-12-17: read, write,
 mkdir, rename, truncate, delete, 64 MB with matching md5, `cp -r`; links and
