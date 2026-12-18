@@ -186,17 +186,26 @@ static int cfg_item(void *ctx, int line, const char *key, const char *val, char 
     size_t vl = strlen(val);
     char *out;
     if (o->kind == CFG_PATH) out = cfg_resolve(a, val, vl);
-    else if (o->kind == CFG_SHARE) {           /* TAG=DIR[,ro]: DIR is a path */
+    else if (o->kind == CFG_SHARE) {           /* TAG=DIR[,ro][,reserve=MB]: DIR is a path */
         const char *eq = strchr(val, '=');
         if (!eq || eq == val || !eq[1]) { snprintf(err, errn, "line %d: share: expected TAG=DIR[,ro]", line); return 0; }
         size_t dl = strlen(eq + 1);
-        int ro = dl > 3 && !strcmp(eq + 1 + dl - 3, ",ro");
-        if (ro) dl -= 3;
+        /* the options at the end (dev_virtiofs.c's vfs_parse_opt() checks them) */
+        for (;;) {
+            const char *d = eq + 1, *c = NULL;
+            for (size_t k = dl; k-- > 0; ) if (d[k] == ',') { c = d + k; break; }
+            if (!c) break;
+            size_t ol = dl - (size_t)(c - d) - 1;
+            if (!(ol == 2 && !memcmp(c + 1, "ro", 2)) && !(ol > 8 && !memcmp(c + 1, "reserve=", 8))) break;
+            dl = (size_t)(c - d);
+        }
+        if (!dl) { snprintf(err, errn, "line %d: share: expected TAG=DIR[,ro]", line); return 0; }
+        const char *opts = eq + 1 + dl;
         char *dir = cfg_resolve(a, eq + 1, dl);
         if (!dir) goto oom;
-        size_t tl = (size_t)(eq + 1 - val), n2 = tl + strlen(dir) + 4;
+        size_t tl = (size_t)(eq + 1 - val), n2 = tl + strlen(dir) + strlen(opts) + 1;
         out = (char *)malloc(n2);
-        if (out) snprintf(out, n2, "%.*s%s%s", (int)tl, val, dir, ro ? ",ro" : "");
+        if (out) snprintf(out, n2, "%.*s%s%s", (int)tl, val, dir, opts);
         free(dir);
     } else out = cfg_strdup(val, vl);
     if (!cfg_push(a, out)) goto oom;

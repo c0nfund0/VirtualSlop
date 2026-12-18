@@ -121,6 +121,7 @@ static int hfs_w32_err(DWORD e)
 }
 
 /* Windows' own rules for a name, on top of vfs_name_ok()'s. */
+int hfs_case_insensitive = 1;   /* NTFS names ignore case (as Windows opens them) (dev_virtiofs.h) */
 int hfs_name_ok_host(const char *name, size_t len)
 {
     for (size_t i = 0; i < len; i++) {
@@ -208,6 +209,9 @@ static int hfs_info(HANDLE h, BY_HANDLE_FILE_INFORMATION *b)
     return GetFileInformationByHandle(h, b) ? 0 : hfs_w32_err(GetLastError());
 }
 
+/* fd_budget.h: Windows has no small handle limit (about 16 million a
+ * process); a fixed number keeps a guest from making millions. */
+uint32_t host_fd_limit(void) { return 16384; }
 int hfs_root_open(const char *path, HfsH *root)
 {
     HMODULE nt = GetModuleHandleA("ntdll.dll");

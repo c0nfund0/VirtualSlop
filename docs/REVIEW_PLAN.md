@@ -82,31 +82,31 @@ Status: **valid** (still true at 81b5f41), **fixed**, **partly**,
 | ID | Finding | Status | Pri | Eff | Files | Depends |
 |---|---|---|---|---|---|---|
 | D1 | Virtqueue core: no issues | agree; since then ring indexes are read in one access (96ce44b) | - | - | - | - |
-| D2 | virtio-fs: no descriptor budget (4096 handles x 8 shares) | partly: `hfs_root_open()` raises RLIMIT_NOFILE to 8192 on Linux; 8 x 4096 still exceeds it, and the NAT shares the same pool. Windows has no small handle limit | P2 | S | `src/dev/dev_virtiofs.c`/`.h` (one budget across shares), `src/net/net_user.c` (S5) | S5 |
-| D3 | virtio-fs: no write quota | valid; disk_guard's `-disk-reserve` protects only disk images, not shares. Document; optional per-share floor reusing `host_free_space()` | P2 | S | `src/dev/dev_virtiofs.c`, README | - |
-| D4 | virtio-fs on Windows: case-sensitive node table vs NTFS | valid (not re-run); low impact | P3 | M | `src/dev/dev_virtiofs.c`, `src/host/host_fs_win.c` | - |
+| D2 | virtio-fs: no descriptor budget (4096 handles x 8 shares) | **done (WP-J, 2026-12-19):** `src/core/fd_budget.c`, one budget for virtio-fs and the NAT. Was partly: `hfs_root_open()` raises RLIMIT_NOFILE to 8192 on Linux; 8 x 4096 still exceeds it, and the NAT shares the same pool. Windows has no small handle limit | P2 | S | `src/dev/dev_virtiofs.c`/`.h` (one budget across shares), `src/net/net_user.c` (S5) | S5 |
+| D3 | virtio-fs: no write quota | **done (WP-J):** `-share TAG=DIR,reserve=MB` (ENOSPC below the floor). Was valid; disk_guard's `-disk-reserve` protects only disk images, not shares. Document; optional per-share floor reusing `host_free_space()` | P2 | S | `src/dev/dev_virtiofs.c`, README | - |
+| D4 | virtio-fs on Windows: case-sensitive node table vs NTFS | **done for ASCII (WP-J):** names folded where the host ignores case. Was valid (not re-run); low impact | P3 | M | `src/dev/dev_virtiofs.c`, `src/host/host_fs_win.c` | - |
 | D5 | `test_readdir` depends on directory order | valid (checked: the listing has no trailing `|`, so `"|f00|"` fails when f00 comes last; passed here on this ext4 run, 762/762) | P1 | S | `tests/test_virtiofs.c` | - |
 | D6 | virtio-net accepts `gso_size` 9+ (thousands of segments under the lock) | valid (checked: `vnet_segment()` refuses only `mss <= 8`; e1000e uses `mss < 64`) | P1 | S | `src/dev/dev_virtio_net.c`, `tests/test_virtio_net.c` | - |
-| D7 | virtio-gpu: accounting counts k entries, allocates n | valid (not re-checked), cosmetic | P3 | S | `src/dev/dev_virtio_gpu.c` | - |
+| D7 | virtio-gpu: accounting counts k entries, allocates n | **done (WP-J):** shrunk to k. Was valid (not re-checked), cosmetic | P3 | S | `src/dev/dev_virtio_gpu.c` | - |
 | D8 | `vgpu_render()` converts up to 256 MB under the device lock on the UI thread | valid (checked: LOCK() held across the pixel loop) | P2 | S | `src/dev/dev_virtio_gpu.c` | - |
 | D9 | NAT: unbounded sockets, LAN reach | = S5, S6 | - | - | - | - |
 | D10 | NAT ISNs from an LCG seeded by the clock | valid (checked `net_user.c` 702) | P2 | S | `src/net/net_user.c` | - |
 | D11 | README sentence: guest traffic leaves as the host's IP | valid | P2 | S | README.md | - |
 | D12 | e1000e TSO: `tucss + 13 >= hdrlen` reads flags past the header (inside the buffer) | valid (checked: check is `hl < tucss + 8`) | P2 | S | `src/dev/dev_e1000e.c` | - |
 | D13 | xHCI: only Address Device checks a zero DCBAA entry; others write contexts at GPA 0 | valid (checked: `cmd_address()` has `if (!out)`; `cmd_configure`, `cmd_evaluate`, Stop/Reset EP, Set TR Deq, Reset Device do not). Guest-only damage | P1 | S | `src/dev/dev_xhci.c`, `tests/test_xhci.c` | - |
-| D14 | AHCI: one PxCI write runs up to 32 x 64 MB synchronously under the lock | valid (SEC-006 family). The disk-safety work holds a failed write but runs successful ones inline | P2 | M | `src/dev/dev_ahci.c` | worker-thread design |
-| D15 | AHCI: 1 MB static `tcopy` relies on the global lock | valid; per-port buffer | P3 | S | `src/dev/dev_ahci.c` | D14 |
+| D14 | AHCI: one PxCI write runs up to 32 x 64 MB synchronously under the lock | **done (WP-J):** 4 MB inline per write, the rest on a worker that lets go of the lock every 4 MB. Was valid (SEC-006 family). The disk-safety work holds a failed write but runs successful ones inline | P2 | M | `src/dev/dev_ahci.c` | worker-thread design |
+| D15 | AHCI: 1 MB static `tcopy` relies on the global lock | **done (WP-J):** per-port buffers. Was valid; per-port buffer | P3 | S | `src/dev/dev_ahci.c` | D14 |
 | D16 | IDE: SRST / EXECUTE DEVICE DIAGNOSTIC change `sel` without clearing a pending DMA | partly (checked: SRST now clears `dma` only when a write is held, disk-safety; EXECUTE DIAGNOSTIC `case 0x90` sets `sel = 0` and leaves `dma`). Safe through `disk_rw()`'s check, wrong model | P1 | S | `src/dev/dev_ata.c`, `tests/` (fuzz repro) | - |
 | D17 | `disk_rw_do()` computes `n = cnt * ssz` in 32 bits, trusts callers | valid (checked `src/bios/bios_disk.c`); add the bound in `disk_rw_do()` itself | P1 | S | `src/bios/bios_disk.c` | - |
 | D18 | PCI: 40h-FFh writable on every function, incl. capability headers | valid (checked: `pci_fn_new()` sets `wmask` 0xFF for 40h-FFh; `pci_add_msi()`/`pci_add_msix()` only add bits, never clear the id/next/size bytes) | P2 | S | `src/dev/dev_pci.c` | - |
 | D19 | **MP table overflows into the RSDP** with `-smp 2+` (built-in BIOS / `-kernel`) | valid (checked: table at F0E10h is 212 + 20 x CPUs bytes; 252 at 2 CPUs ends at F0F0Ch; `acpi_tables_write()` writes the RSDP at F0F00h *after* `mp_table_write()` in `machine_reset()`, so the MP checksum breaks. From 15 CPUs it also passes the `gpa_fixed(…, 0x1F0)` range and from ~15 CPUs reaches the SMBIOS 3.0 entry point at F1000h) | P1 | S | `src/dev/dev_ioapic.c`, maybe `src/dev/dev_acpi.c` constants | - |
 | D20 | I/O APIC ID = `g_ncpu` (up to 64) but the ID register keeps 4 bits | valid (checked: reset sets `ioa.id = g_ncpu`, write masks `& 0x0F`); matters only above 15 CPUs | P2 | S | `src/dev/dev_ioapic.c`, `dev_acpi.c` (MADT) | D19 |
-| D21 | fw_cfg `fw_off` wraps after 4 GB | agree: harmless | P3 | - | - | - |
+| D21 | fw_cfg `fw_off` wraps after 4 GB | agree: harmless; **done anyway (WP-J):** saturates | P3 | - | - | - |
 | D22 | TPM: libtpms is the real surface | = F5 | - | - | - | - |
-| D23 | TPM commands (RSA keygen) under the device lock | valid, SEC-006 open | P2 | M | `src/dev/dev_tpm.c` | - |
+| D23 | TPM commands (RSA keygen) under the device lock | **done (WP-J):** worker thread, START busy until the response. Was valid, SEC-006 open | P2 | M | `src/dev/dev_tpm.c` | - |
 | D24 | TPM state file: owner-only DACL on Windows; README says it is as sensitive as the disk | valid (Linux 0600 already) | P2 | S | `src/dev/dev_tpm.c` (via a `host_*` call), `src/host/host_win.c`, README | - |
-| D25 | VGA renderer reads registers/framebuffer without the lock (formal data race) | valid; harmless by construction. Seqlock/atomic snapshot | P3 | S | `src/dev/dev_vga.c`, `dev_display.c` | - |
-| D26 | INT 15h AH=86h `UNLOCK()` assumes lock depth 1: assert it | valid | P3 | S | `src/core/machine.c`, `src/plat.h` | - |
+| D25 | VGA renderer reads registers/framebuffer without the lock (formal data race) | **done (WP-J):** registers and palette copied under the lock. Was valid; harmless by construction. Seqlock/atomic snapshot | P3 | S | `src/dev/dev_vga.c`, `dev_display.c` | - |
+| D26 | INT 15h AH=86h `UNLOCK()` assumes lock depth 1: assert it | **done (WP-J):** `plat_lock_depth`; no wait unless held once. Was valid | P3 | S | `src/core/machine.c`, `src/plat.h` | - |
 | D27 | Exit handlers: unknown exits `die()` | = S10 | - | - | - | - |
 | D28 | Attach pipe is the model transport; reuse for control/serial | agree; basis for F2 | - | - | `src/attach_win.h` | - |
 
@@ -332,6 +332,11 @@ virtio-fs shares one descriptor budget with the NAT; optional per-share
 free-space floor; AHCI/TPM work off the device lock (worker thread with a
 bounded queue). Owns `src/dev/dev_virtiofs.c`, `dev_ahci.c`, `dev_tpm.c`.
 Effort L.
+**Done (2026-12-19, branch wp-j-budgets):** D2, D3, D14, D15, D23, and
+the small D4 (ASCII), D7, D21, D25, D26; SECURITY.md "Resource budgets
+and locks". The AHCI worker has no queue of its own: the port's PxCI/PxSACT
+bits are the queue, and the worker takes whole ports. Left of SEC-006:
+descriptors per e1000e TX doorbell.
 
 **WP-K Structure (P2/P3).** C1 rest (state structs, device table), C3
 (shared `options.c` filling one config struct), C5, C7, C2, B8. Touches

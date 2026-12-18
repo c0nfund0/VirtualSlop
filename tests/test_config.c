@@ -69,6 +69,7 @@ static void good_files(void)
     EXPECT("vm.cfg", "usb = on\nnested = off\nnoapic = yes\nide = 0\n", "-usb|-noapic");
     /* share: the folder part is a path */
     EXPECT("/v/vm.cfg", "share = home=shared,ro\nshare = t=/abs\n", "-share|home=/v/shared,ro|-share|t=/abs");
+    EXPECT("/v/vm.cfg", "share = h=sh,a,reserve=64,ro\n", "-share|h=/v/sh,a,reserve=64,ro");
     /* UTF-8 values pass unchanged */
     EXPECT("/v/vm.cfg", "hda = J\xC3\xA4rjestelm\xC3\xA4 \xF0\x9F\x92\xBE.img\n", "-hda|/v/J\xC3\xA4rjestelm\xC3\xA4 \xF0\x9F\x92\xBE.img");
     /* empty, comments only, a final line without '\n' */

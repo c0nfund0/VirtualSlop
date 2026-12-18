@@ -132,7 +132,7 @@ tpm-check:
 	@test -n "$(TPM)"
 TPM_TEST_SRCS := tests/test_tpm.c src/dev/dev_tpm.c src/dev/dev_acpi.c src/core/guest_mem.c src/core/snap_fmt.c
 $(B)/test_tpm: $(TPM_TEST_SRCS) $(wildcard src/*/*.h) $(TPM_A) | $(B)
-	$(CC) $(CFLAGS) $(TPM_CFLAGS) -Isrc -Wno-unused-function -o $@ $(TPM_TEST_SRCS) $(TPM_LIBS)
+	$(CC) $(CFLAGS) $(TPM_CFLAGS) -Isrc -Wno-unused-function -pthread -o $@ $(TPM_TEST_SRCS) $(TPM_LIBS)
 # the same test built for Windows, to run under Wine (or on Windows)
 $(B)/test_tpm.exe: $(TPM_TEST_SRCS) $(wildcard src/*/*.h) $(MTPM_A) | $(B)
 	$(MINGW) $(CFLAGS) $(MTPM_CFLAGS) -Isrc -Wno-unused-function -o $@ $(TPM_TEST_SRCS) $(MTPM_LIBS)
@@ -207,6 +207,7 @@ test: all
 	./tests/test_disk_guard.sh
 	./tests/test_disk_safety_linux.sh
 	./tests/test_ahci.sh
+	./tests/test_ahci_worker.sh
 	./tests/test_usb.sh
 	./tests/test_power_button.sh
 	./tests/test_crash_linux.sh

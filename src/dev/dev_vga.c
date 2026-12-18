@@ -253,9 +253,11 @@ void vga_register(void)
  * on, else 0. */
 int vga_fb_mode(int *w, int *h)
 {
-    if (!(vga.reg[DISPI_ENABLE] & DISPI_ENABLED)) return 0;
-    *w = vga.reg[DISPI_XRES]; *h = vga.reg[DISPI_YRES];
-    return 1;
+    LOCK();   /* (review D25: the registers as one set, not torn by a vCPU's write) */
+    int on = (vga.reg[DISPI_ENABLE] & DISPI_ENABLED) != 0;
+    if (on) { *w = vga.reg[DISPI_XRES]; *h = vga.reg[DISPI_YRES]; }
+    UNLOCK();
+    return on;
 }
 /* Which bytes of the framebuffer the screen shows, for displays that
  * redraw only when the guest changed something (hv dirty-page tracking):
@@ -266,10 +268,12 @@ int vga_fb_mode(int *w, int *h)
 int vga_fb_span(uint64_t *gpa, uint64_t *off, uint32_t *line, int *h, uint32_t *sig)
 {
     uint16_t r[DISPI_NREGS];
+    LOCK();   /* the registers copied as one set (review D25) */
     memcpy(r, vga.reg, sizeof r);
+    *gpa = vga.fb_at;
+    UNLOCK();
     if (!(r[DISPI_ENABLE] & DISPI_ENABLED)) return 0;
     uint32_t bp = (uint32_t)vga_bytespp(r[DISPI_BPP]);
-    *gpa = vga.fb_at;
     *line = (uint32_t)r[DISPI_VIRT_WIDTH] * bp;
     *off = (uint64_t)r[DISPI_Y_OFFSET] * *line + (uint64_t)r[DISPI_X_OFFSET] * bp;
     *h = r[DISPI_YRES];
@@ -279,11 +283,17 @@ int vga_fb_span(uint64_t *gpa, uint64_t *off, uint32_t *line, int *h, uint32_t *
     return 1;
 }
 /* Draw the framebuffer into out (w * h pixels, 0x00RRGGBB, as vga_fb_mode()
- * gave them). May run on any thread: it only reads. */
+ * gave them). May run on any thread: the registers and the palette are
+ * copied under the lock (review D25), the pixels read without it (a guest
+ * drawing meanwhile can tear a frame, as on real hardware). */
 void vga_fb_render(uint32_t *out, int w, int h)
 {
     uint16_t r[DISPI_NREGS];
+    uint8_t pal[256][3];
+    LOCK();
     memcpy(r, vga.reg, sizeof r);
+    if (r[DISPI_BPP] == 8) memcpy(pal, dac, sizeof pal);
+    UNLOCK();
     int bpp = r[DISPI_BPP], bp = vga_bytespp(bpp);
     if (bp < 1 || bp > 4 || w > r[DISPI_VIRT_WIDTH] || w > r[DISPI_XRES] || h > r[DISPI_YRES]) {
         memset(out, 0, (size_t)w * (size_t)h * 4);
@@ -308,7 +318,7 @@ void vga_fb_render(uint32_t *out, int w, int h)
                      o[x] = (R << 3 | R >> 2) << 16 | (G << 3 | G >> 2) << 8 | (B << 3 | B >> 2); }
                  break;
         default: for (int x = 0; x < w; x++) {
-                     const uint8_t *d = dac[p[x]];
+                     const uint8_t *d = pal[p[x]];
                      o[x] = (uint32_t)(d[0] << 2 | d[0] >> 4) << 16 | (uint32_t)(d[1] << 2 | d[1] >> 4) << 8 |
                             (uint32_t)(d[2] << 2 | d[2] >> 4); }
                  break;

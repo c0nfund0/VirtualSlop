@@ -368,6 +368,11 @@ Device status in one line each (Linux/KVM):
 - AHCI (`src/dev/dev_ahci.c`): ICH9 SATA at 00:03.0; `-ahci` (default with
   `-bios`) puts -hda/-cdrom on ports 0/1 instead of IDE; ATA/ATAPI commands are
   dev_ata.h's; NCQ, MSI. Runs on KVM (OVMF, Linux; `tests/test_ahci.sh`).
+  WP-J (2026-12-19): a PxCI write runs at most 4 MB of commands itself,
+  the rest on a worker thread that lets go of the device lock every 4 MB
+  (resets/ST off/snapshot load drop a command it let go for: per-port
+  `gen`); per-port buffers. `tests/test_ahci_worker.sh` (threads, TSan),
+  `tests/test_disk_safety_linux.sh` part 4 (KVM). Not run on WHP.
 - Network (`-net user`): e1000e (82574L) at 00:04.0 in `src/dev/dev_e1000e.c`
   (both transmit queues since 2026-12-17: Windows' driver with RSS on put
   some flows on queue 1, which vslop ignored - a third of DNS queries and
@@ -426,7 +431,8 @@ Device status in one line each (Linux/KVM):
   zero-window probe (above). If a network stall comes back:
   `VSLOP_DEBUG=stat,net` and the control port's `stat`/`regs`.
 - TPM 2.0 (`-tpm FILE`): CRB at FED40000h (`src/dev/dev_tpm.c`) with libtpms
-  behind it, ACPI `TPM2` + DSDT `MSFT0101`, permanent state in FILE. Only in
+  behind it (commands on a worker thread off the device lock since WP-J,
+  2026-12-19; START reads 1 until done), ACPI `TPM2` + DSDT `MSFT0101`, permanent state in FILE. Only in
   builds linked with libtpms + OpenSSL 3 (then GPLv3, README.md); Linux:
   `tools/fetch_libtpms.sh`, Windows/MinGW: `tools/build_mingw_tpm.sh`,
   both from `tools/third_party.lock` (pinned + SHA-256; 2026-12-18:
@@ -606,7 +612,11 @@ Device status in one line each (Linux/KVM):
   are written as `share = ...` lines, which vslop refuses until `-share`
   exists; there is no second hard disk option (`-hdb`) yet, so the
   manager has none either.
-- Shared folders (`-share TAG=DIR[,ro]`, 2026-12-17): virtio 1.x PCI
+- Shared folders (`-share TAG=DIR[,ro][,reserve=MB]`, 2026-12-17; WP-J
+  2026-12-19: `,reserve=MB` free-space floor -> ENOSPC, one host descriptor
+  budget with the NAT in `src/core/fd_budget.c` -> ENFILE, ASCII case
+  folding on Windows hosts; the host's vslop_mgr.py does not pass
+  `,reserve=` yet): virtio 1.x PCI
   transport in `src/dev/dev_virtio.c` (modern only, split queues, MSI-X + INTx;
   reusable: virtio-serial can sit on it) and virtio-fs (1AF4:105A, one
   device per share at slots 08h-0Fh) with a FUSE server in
@@ -798,7 +808,7 @@ lists what adding a device touches.
 
 | Folder | Modules |
 |---|---|
-| `src/core/` | `vm_crash` (the "crashed" state, `-on-crash`), `base` (helpers, RAM globals, `VSLOP_DEBUG` switches, platform contract `host_*`/`hv_*`), `guest_mem` (the only guest-physical -> host pointer code; ring-field accessors `gpa_ld16`/`gm_ld32`), `bus` (port + MMIO ranges), `machine` (device registration `legacy_devices_register()`, `machine_reset()`, BIOS dispatch, `machine_poll()`), `linux_boot` (`-kernel`), `kbd_layout` (`-kbd`, typing text, `i8042_register()`), `term_filter`, `vslop_config` (`-config`), `snap_fmt` + `vslop_snap` + `vslop_snap_dev` (snapshot format, CPU section, save/load driver), `cpu_topo.h`/`cpu_pmu.h`/`cpu_nested.h` (CPUID/MSR policy, header-only), `vslop_core.h` (includes every interface) |
+| `src/core/` | `vm_crash` (the "crashed" state, `-on-crash`), `base` (helpers, RAM globals, `VSLOP_DEBUG` switches, platform contract `host_*`/`hv_*`), `guest_mem` (the only guest-physical -> host pointer code; ring-field accessors `gpa_ld16`/`gm_ld32`), `bus` (port + MMIO ranges), `machine` (device registration `legacy_devices_register()`, `machine_reset()`, BIOS dispatch, `machine_poll()`), `linux_boot` (`-kernel`), `kbd_layout` (`-kbd`, typing text, `i8042_register()`), `term_filter`, `vslop_config` (`-config`), `snap_fmt` + `vslop_snap` + `vslop_snap_dev` (snapshot format, CPU section, save/load driver), `fd_budget` (host descriptors shared by virtio-fs and the NAT), `cpu_topo.h`/`cpu_pmu.h`/`cpu_nested.h` (CPUID/MSR policy, header-only), `vslop_core.h` (includes every interface) |
 | `src/bios/` | built-in BIOS: `regs` (real-mode registers, interrupt injection), `bios_video` (INT 10h, CRTC), `bios_kbd` (INT 09h/16h), `bios_mouse`, `bios_disk` (drives, INT 13h, El Torito), `bios_boot`, `bios_fast.S` |
 | `src/dev/` | one device each: `pic_pit` (PIC, PIT, port 61h), `cmos`, `i8042`, `uart` (COM1), `dev_pci`, `dev_ata`, `dev_ahci`, `dev_pm`, `dev_ioapic`, `dev_acpi`, `dev_smbios`, `dev_fwcfg`, `dev_fw` + `dev_pflash` (`-bios`, `-bios-vars`), `dev_vga`, `dev_display` (pixels for every display), `dev_e1000e`, `dev_virtio` (transport) + `dev_virtio_net` / `dev_virtio_gpu` / `dev_virtiofs` / `dev_virtio_serial`, `dev_xhci` + `usb_hid`, `dev_tpm` (+ `tpm_ppi.asl`) |
 | `src/net/` | `net_user` (the NAT behind either card), `net_nohost` |

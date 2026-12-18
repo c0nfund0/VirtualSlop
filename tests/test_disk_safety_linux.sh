@@ -16,6 +16,10 @@
 #     resumes by itself within seconds once the limit is lifted (prlimit),
 #     and the guest's write completes: no I/O error in the guest, the data
 #     reads back with the same MD5 in the guest and in the host file.
+#  4. Large commands (review D14): with 2 CPUs, the guest's request size
+#     raised to the most AHCI takes (32 MB), 48 MB written and read back:
+#     commands past 4 MB go to dev_ahci.c's worker thread (VSLOP_DEBUG=ahci
+#     says "to the worker"), and the data is the same in guest and file.
 # Needs /dev/kvm, a static busybox, bsdtar, unsquashfs, python3, prlimit,
 # qemu-img (part 2), and build/test-alpine.iso (tests/test_iso_boot.sh
 # downloads it). Skips (exit 0) without them. Module loading crashes guests
@@ -162,6 +166,26 @@ if [ $ok = 1 ]; then
 else
     echo "FAIL: full drive (log build/full.log)"; tail -n 20 $W/full.log; cp $W/full.log build/ 2>/dev/null || true; FAILS=$((FAILS + 1))
 fi
+
+# --------------------------------------------- 4. large commands: AHCI's worker
+BIGKEYS="$LOAD; q=/sys/block/sda/queue; cat \$q/max_hw_sectors_kb > \$q/max_sectors_kb; echo 32768 > \$q/read_ahead_kb; echo msk=\$(cat \$q/max_sectors_kb); dd if=/dev/urandom of=/tmp/r bs=1M count=48 2>/dev/null; md5sum /tmp/r; dd if=/tmp/r of=/dev/sda bs=16M seek=1 conv=fsync 2>/dev/null && echo dd-ok; echo 3 > /proc/sys/vm/drop_caches; dd if=/dev/sda bs=16M skip=1 count=3 2>/dev/null | md5sum; echo ioerr=\$(dmesg | grep -ci 'I/O error\\|blk_update_request\\|critical'); echo big-done-\$((6*7)); poweroff -f\r"
+rm -f $W/b.raw; truncate -s 96M $W/b.raw
+if VSLOP_DEBUG=ahci boot $W/big.log big-done-42 -smp 2 -ahci -hda $W/b.raw -disk-reserve 0 -keys "$BIGKEYS"; then
+    GM=$(grep -ao '^[0-9a-f]\{32\}  /tmp/r' $W/big.log | cut -d' ' -f1)
+    HM=$(dd if=$W/b.raw bs=16M skip=1 count=3 2>/dev/null | md5)
+    NW=$(grep -ac 'to the worker' $W/big.log || true)
+    MB=$(grep -ao -- '-> [0-9]* bytes' $W/big.log | awk '{print $2}' | sort -n | tail -1)
+    if [ -n "$GM" ] && grep -aq "$GM  -" $W/big.log && [ "$HM" = "$GM" ] && grep -aq 'dd-ok' $W/big.log && grep -aq 'ioerr=0' $W/big.log &&
+       [ "${NW:-0}" -gt 0 ]; then
+        PASSES="$PASSES large commands: $(grep -ao 'msk=[0-9]*' $W/big.log | tail -n 1) KB, $NW handed to the worker (largest $((${MB:-0} >> 20)) MB), 48 MB MD5 matches in guest and file;"
+    else
+        echo "FAIL: large commands: guest md5 $GM, host $HM, to the worker $NW"; grep -a 'msk\|dd-ok\|ioerr\|  -\|/tmp/r' $W/big.log | head
+        cp $W/big.log build/ 2>/dev/null || true; FAILS=$((FAILS + 1))
+    fi
+else
+    echo "FAIL: large commands (log build/big.log)"; cp $W/big.log build/ 2>/dev/null || true; FAILS=$((FAILS + 1))
+fi
+rm -f $W/b.raw
 
 [ $FAILS = 0 ] || { echo "FAIL: disk safety on KVM ($FAILS)"; exit 1; }
 echo "PASS: disk safety on KVM:$PASSES"

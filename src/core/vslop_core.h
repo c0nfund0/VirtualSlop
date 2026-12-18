@@ -10,6 +10,7 @@
 #include "core/guest_mem.h"
 #include "core/term_filter.h"
 #include "core/bus.h"
+#include "core/fd_budget.h"
 #include "dev/pic_pit.h"
 #include "dev/cmos.h"
 #include "dev/i8042.h"

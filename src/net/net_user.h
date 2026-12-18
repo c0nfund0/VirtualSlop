@@ -44,9 +44,12 @@
  *    the one quiet for longest is closed. Each also closes after 60 s quiet.
  *  - the host itself: when it will not give a socket, the guest's
  *    connection is reset.
- *  nu_sockets_open() says how many the NAT holds, for a budget shared with
- *  other modules later. The limits are fields of `nu` (tests set their own
- *  before net_backend_reset()).
+ *  - all of it inside the host descriptor budget shared with virtio-fs
+ *    (src/core/fd_budget.h; nu_sockets_open() is the NAT's count): out of
+ *    budget counts as the cap above (TCP: the quietest goes if quiet
+ *    long enough, else reset; UDP: the quietest goes).
+ *  The limits are fields of `nu` (tests set their own before
+ *  net_backend_reset()).
  *  - memory: a connection's two buffers (one each way) exist only while it
  *    moves data: one goes back once empty and closed that way (FIN/EOF), or
  *    after a second with no data through it (pure ACKs do not count). Each starts at 64 KB and
@@ -185,6 +188,7 @@ struct nu_state {
     uint64_t conn_credit, conn_t;  /* the rate's token bucket: credit in 1e9ths of a connection, last refill */
     int conn_warned, tcp_cap_warned, udp_cap_warned;
     uint64_t udp_evicted;
+    uint64_t budget_refused;     /* new sockets refused for the shared descriptor budget (fd_budget.h) */
      
     NuTcp **pend; uint32_t pend_n, pend_cap;
      

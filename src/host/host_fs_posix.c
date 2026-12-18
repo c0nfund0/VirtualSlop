@@ -66,6 +66,7 @@ static int hfs_err(int e)
     }
 }
 
+int hfs_case_insensitive = 0;   /* Linux file names are case-sensitive (dev_virtiofs.h) */
 int hfs_name_ok_host(const char *name, size_t len) { (void)name; (void)len; return 1; }
 
 static void hfs_attr_from(const struct stat *st, HfsAttr *a)
@@ -91,16 +92,24 @@ static void hfs_attr_from(const struct stat *st, HfsAttr *a)
     } else a->mode = VFS_S_IFREG;   /* link, device, FIFO, socket: a file nobody can open */
 }
 
+/* fd_budget.h: the soft limit, raised towards the hard one (at most 16384). */
+uint32_t host_fd_limit(void)
+{
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NOFILE, &rl)) return 1024;
+    if (rl.rlim_cur < 16384 && rl.rlim_cur < rl.rlim_max) {
+        rlim_t want = rl.rlim_max < 16384 ? rl.rlim_max : 16384;
+        struct rlimit nl = rl;
+        nl.rlim_cur = want;
+        if (!setrlimit(RLIMIT_NOFILE, &nl)) rl.rlim_cur = want;
+    }
+    return rl.rlim_cur > 1000000 ? 1000000u : (uint32_t)rl.rlim_cur;
+}
 int hfs_root_open(const char *path, HfsH *root)
 {
     int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return hfs_err(errno);
-    /* open files are host descriptors: make room for the handle table */
-    struct rlimit rl;
-    if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur < 8192 && rl.rlim_cur < rl.rlim_max) {
-        rl.rlim_cur = rl.rlim_max < 8192 ? rl.rlim_max : 8192;
-        setrlimit(RLIMIT_NOFILE, &rl);
-    }
+    host_fd_limit();   /* open files are host descriptors: make room (fd_budget.h) */
     *root = fd;
     return 0;
 }

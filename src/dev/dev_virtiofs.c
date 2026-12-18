@@ -2,7 +2,7 @@
 /* dev_virtiofs.c - see dev_virtiofs.h. */
 #include "dev/dev_virtiofs.h"
 #include "dev/dev_pci.h"
-         /* the host's own name rules */
+#include "core/fd_budget.h"
 
 /* ------------------------------------------------------------ names */
 /* Strict UTF-8: no overlong forms, no surrogates, nothing past U+10FFFF. */
@@ -38,7 +38,6 @@ int vfs_name_ok(const char *name, size_t len)
     return hfs_name_ok_host(name, len);
 }
 #define VFS_SLOT0       8           /* PCI device numbers 08h-0Fh */
-
 #define VFS_HASH        65536u
 #define VFS_MAX_IO      (1u << 20)  /* largest READ / WRITE / READDIR */
 #define VFS_REQ_MAX     (VFS_MAX_IO + 4096u)
@@ -47,6 +46,10 @@ int vfs_name_ok(const char *name, size_t len)
 
 VfsShare *vfs_shares[VFS_MAX_SHARES];
 int vfs_nshares;
+static uint32_t vfs_fds;     /* handles in use, all shares (each may hold a host descriptor) */
+static unsigned vfs_budget_told;
+/* fd_budget.h: the share roots and every handle */
+static uint32_t vfs_fds_open(void) { return vfs_fds + (uint32_t)vfs_nshares; }
 
 /* little-endian fields of the copied request / the reply */
 static uint32_t vfs_g32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
@@ -55,12 +58,24 @@ static void vfs_p16(uint8_t *p, uint16_t v) { memcpy(p, &v, 2); }
 static void vfs_p32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
 static void vfs_p64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
 
-/* ------------------------------------------------------------ nodes */
+/* ------------------------------------------------------------ nodes
+ * On a host whose file names ignore case (Windows: hfs_case_insensitive),
+ * names are compared and hashed with ASCII letters folded, so "FOO" and
+ * "foo" are one node, as they are one file (review D4: two nodes for one
+ * file, and an unlink through one left the other looking alive). Letters
+ * beyond ASCII are compared as they are: their case pairs still make two
+ * nodes, which only costs a stale entry until the guest looks again. */
+static uint8_t vfs_fold(uint8_t c) { return hfs_case_insensitive && c >= 'A' && c <= 'Z' ? (uint8_t)(c + 32) : c; }
 static uint32_t vfs_hash(uint32_t parent, const char *name, size_t len)
 {
     uint32_t h = 2166136261u ^ parent;
-    for (size_t i = 0; i < len; i++) { h ^= (uint8_t)name[i]; h *= 16777619u; }
+    for (size_t i = 0; i < len; i++) { h ^= vfs_fold((uint8_t)name[i]); h *= 16777619u; }
     return h & (VFS_HASH - 1);
+}
+static int vfs_name_eq(const char *a, const char *b, size_t len)
+{
+    for (size_t i = 0; i < len; i++) if (vfs_fold((uint8_t)a[i]) != vfs_fold((uint8_t)b[i])) return 0;
+    return 1;
 }
 static uint64_t vfs_nodeid(const VfsShare *s, uint32_t i) { return (uint64_t)s->nodes[i].gen << 32 | i; }
 /* A node id from the guest -> index, or 0 if it names no live node. */
@@ -107,7 +122,7 @@ static uint32_t vfs_find(VfsShare *s, uint32_t parent, const char *name, size_t 
 {
     for (uint32_t i = s->hash[vfs_hash(parent, name, len)], k = 0; i && k < VFS_MAX_NODES; i = s->nodes[i].hnext, k++) {
         VfsNode *n = &s->nodes[i];
-        if (n->parent == parent && strlen(n->name) == len && !memcmp(n->name, name, len)) return i;
+        if (n->parent == parent && strlen(n->name) == len && vfs_name_eq(n->name, name, len)) return i;
     }
     return 0;
 }
@@ -193,17 +208,34 @@ static int vfs_node_stat(VfsShare *s, uint32_t i, HfsAttr *a)
 }
 
 /* ------------------------------------------------------------ handles */
+/* 0: the share's table is full, or the descriptor budget shared with the
+ * other shares and the NAT is used up (fd_budget.h): ENFILE to the guest. */
 static uint32_t vfs_handle_new(VfsShare *s)
 {
+    if (!fd_budget_room(1)) {
+        if (!vfs_budget_told++)
+            fprintf(stderr, "virtio-fs: the guest holds %u files and the NAT %u sockets, all vslop allows (%u host "
+                    "descriptors); opening more fails (ENFILE) until some are closed\n", (unsigned)vfs_fds,
+                    (unsigned)(fd_budget_used() - vfs_fds_open()), (unsigned)fd_budget_limit());
+        return 0;
+    }
     for (uint32_t i = 1; i < VFS_MAX_HANDLES; i++)
         if (!s->handles[i].used) {
             VfsHandle *h = &s->handles[i];
             uint32_t gen = h->gen;
             memset(h, 0, sizeof *h);
             h->gen = gen; h->used = 1; h->h = HFS_NONE;
+            vfs_fds++;
             return i;
         }
     return 0;
+}
+/* A handle taken by vfs_handle_new() that was never given to the guest. */
+static void vfs_handle_drop(VfsShare *s, uint32_t k)
+{
+    if (!k || !s->handles[k].used) return;
+    s->handles[k].used = 0;
+    vfs_fds--;
 }
 static uint64_t vfs_fh(const VfsShare *s, uint32_t i) { return (uint64_t)s->handles[i].gen << 32 | i; }
 static VfsHandle *vfs_handle(VfsShare *s, uint64_t fh, int isdir)
@@ -219,6 +251,7 @@ static void vfs_handle_free(VfsHandle *h)
     if (h->h != HFS_NONE) hfs_close(h->h);
     if (h->l) hfs_list_close(h->l);
     h->h = HFS_NONE; h->l = NULL;
+    if (h->used) vfs_fds--;
     h->used = 0; h->gen++;
 }
 
@@ -396,6 +429,36 @@ static int vfs_op_getattr(VfsShare *s, VfsReq *q)
     return 0;
 }
 
+/* ,reserve=MB (review D3): 0, or -ENOSPC when writing `bytes` more would
+ * leave the host drive under the share's reserve. The drive is looked at
+ * once a second, and at once when the estimate (free at the last look less
+ * what was written since) reaches the reserve. */
+#define VFS_SPACE_NS 1000000000ull
+static int vfs_space(VfsShare *s, uint64_t bytes)
+{
+    if (!s->reserve) return 0;
+    uint64_t now = host_ns(), est = s->fs_free == UINT64_MAX ? UINT64_MAX
+                                  : s->fs_free > s->fs_since ? s->fs_free - s->fs_since : 0;
+    int stale = !s->fs_at || now - s->fs_at >= VFS_SPACE_NS;
+    if (stale || (est != UINT64_MAX && est < s->reserve + bytes && now - s->fs_at >= VFS_SPACE_NS / 20)) {
+        s->fs_free = host_free_space(s->path, NULL, 0);
+        s->fs_at = now ? now : 1;
+        s->fs_since = 0;
+        est = s->fs_free;
+    }
+    if (est == UINT64_MAX) return 0;                  /* cannot tell: the host's own limit applies */
+    if (est < s->reserve || bytes > est - s->reserve) {
+        static unsigned told;
+        if (!told++)
+            fprintf(stderr, "virtio-fs: share %s: the host drive is down to its reserve (%llu MB, ,reserve=); "
+                    "the guest's writes there fail with ENOSPC until there is room\n", s->tag,
+                    (unsigned long long)(s->reserve >> 20));
+        return -VFS_ENOSPC;
+    }
+    s->fs_since += bytes;
+    return 0;
+}
+
 static int vfs_op_setattr(VfsShare *s, VfsReq *q)
 {
     NEED(88);
@@ -418,6 +481,7 @@ static int vfs_op_setattr(VfsShare *s, VfsReq *q)
     VfsHandle *h = (valid & 64) ? vfs_handle(s, vfs_g64(q->b + 8), 0) : NULL;
     int r;
     HfsAttr a;
+    if (st.size_set && (r = vfs_space(s, 0))) return r;   /* (may grow the file) */
     if (h && h->h != HFS_NONE && h->wr) {   /* (a read-only handle may lack the right to change attributes) */
         if ((r = hfs_setattr(HFS_NONE, NULL, h->h, &st))) return r;
         r = hfs_fstat(h->h, &a);
@@ -461,12 +525,12 @@ static int vfs_op_open(VfsShare *s, VfsReq *q)
     uint32_t k = vfs_handle_new(s);
     if (!k) return -VFS_ENFILE;
     HfsH d, f; const char *nm;
-    if ((r = vfs_entry(s, i, &d, &nm))) { s->handles[k].used = 0; return r; }
+    if ((r = vfs_entry(s, i, &d, &nm))) { vfs_handle_drop(s, k); return r; }
     r = hfs_open(d, nm, hf, 0, &f);
     vfs_unwalk(s, d);
-    if (r) { s->handles[k].used = 0; return r; }
+    if (r) { vfs_handle_drop(s, k); return r; }
     uint8_t *o = vfs_payload(s, q, 16);
-    if (!o) { hfs_close(f); s->handles[k].used = 0; return -VFS_EINVAL; }
+    if (!o) { hfs_close(f); vfs_handle_drop(s, k); return -VFS_EINVAL; }
     s->handles[k].h = f; s->handles[k].wr = (hf & HFS_O_WRITE) != 0;
     memset(o, 0, 16);
     vfs_p64(o, vfs_fh(s, k));
@@ -478,6 +542,8 @@ static int vfs_create(VfsShare *s, VfsReq *q, uint32_t p, const char *nm, size_t
 {
     if (s->ro) return -VFS_EROFS;
     if (s->nused >= VFS_MAX_NODES - 1) return -VFS_ENFILE;
+    int r0 = vfs_space(s, 4096);
+    if (r0) return r0;
     uint32_t k = 0;
     if (keep_open && !(k = vfs_handle_new(s))) return -VFS_ENFILE;
     HfsH d, f;
@@ -491,12 +557,12 @@ static int vfs_create(VfsShare *s, VfsReq *q, uint32_t p, const char *nm, size_t
         }
         vfs_unwalk(s, d);
     }
-    if (r) { if (k) s->handles[k].used = 0; return r; }
+    if (r) { vfs_handle_drop(s, k); return r; }
     uint32_t i = vfs_node_get(s, p, nm, len);
     uint8_t *o = i ? vfs_payload(s, q, keep_open ? 144 : 128) : NULL;
     if (!o) {   /* the file exists now; the guest will look it up again */
         hfs_close(f);
-        if (k) s->handles[k].used = 0;
+        vfs_handle_drop(s, k);
         if (i) { s->nodes[i].nlookup--; vfs_node_put(s, i); }
         return i ? -VFS_EINVAL : -VFS_ENFILE;
     }
@@ -543,6 +609,7 @@ static int vfs_op_mkdir(VfsShare *s, VfsReq *q)
     if ((r = vfs_name_at(q, &off, &nm, &len))) return r;
     if (s->ro) return -VFS_EROFS;
     if (s->nused >= VFS_MAX_NODES - 1) return -VFS_ENFILE;
+    if ((r = vfs_space(s, 4096))) return r;
     HfsH d;
     HfsAttr a;
     if ((r = vfs_walk(s, p, &d))) return r;
@@ -634,7 +701,9 @@ static int vfs_op_write(VfsShare *s, VfsReq *q)
     uint32_t n = vfs_g32(q->b + 16), put = 0;
     if (n > q->blen - 40 || n > VFS_MAX_IO) return -VFS_EINVAL;
     if (off > (1ull << 62) || n > (1ull << 62) - off) return -VFS_EFBIG;
-    int r = hfs_pwrite(h->h, off, q->b + 40, n, &put);
+    int r = vfs_space(s, n);
+    if (r) return r;
+    r = hfs_pwrite(h->h, off, q->b + 40, n, &put);
     if (r) return r;
     uint8_t *o = vfs_payload(s, q, 8);
     if (!o) return -VFS_EINVAL;
@@ -677,6 +746,7 @@ static int vfs_op_fallocate(VfsShare *s, VfsReq *q)
     int r = hfs_fstat(h->h, &a);
     if (r) return r;
     if (off + len <= a.size) return 0;
+    if ((r = vfs_space(s, off + len - a.size))) return r;
     HfsSet st;
     memset(&st, 0, sizeof st);
     st.size_set = 1; st.size = off + len;
@@ -706,9 +776,9 @@ static int vfs_op_opendir(VfsShare *s, VfsReq *q)
     HfsList *l = NULL;
     int r = vfs_walk(s, i, &d);
     if (!r) { r = hfs_list_open(d, &l); vfs_unwalk(s, d); }
-    if (r) { s->handles[k].used = 0; return r; }
+    if (r) { vfs_handle_drop(s, k); return r; }
     uint8_t *o = vfs_payload(s, q, 16);
-    if (!o) { hfs_list_close(l); s->handles[k].used = 0; return -VFS_EINVAL; }
+    if (!o) { hfs_list_close(l); vfs_handle_drop(s, k); return -VFS_EINVAL; }
     VfsHandle *h = &s->handles[k];
     h->isdir = 1; h->l = l; h->pos = 0; h->stash = 0;
     memset(o, 0, 16);
@@ -906,7 +976,7 @@ int vfs_parse_opt(const char *arg, char *err, size_t errn)
 {
     const char *eq = strchr(arg, '=');
     if (vfs_nshares >= VFS_MAX_SHARES) { snprintf(err, errn, "at most %d shares", VFS_MAX_SHARES); return 0; }
-    if (!eq || eq == arg || eq - arg > 36) { snprintf(err, errn, "-share TAG=HOSTDIR[,ro]: TAG is 1-36 characters"); return 0; }
+    if (!eq || eq == arg || eq - arg > 36) { snprintf(err, errn, "-share TAG=HOSTDIR[,ro][,reserve=MB]: TAG is 1-36 characters"); return 0; }
     for (const char *p = arg; p < eq; p++)
         if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_' || *p == '-' || *p == '.')) {
             snprintf(err, errn, "-share: TAG may have letters, digits, '_', '-' and '.' only");
@@ -918,14 +988,33 @@ int vfs_parse_opt(const char *arg, char *err, size_t errn)
     const char *path = eq + 1;
     size_t pl = strlen(path);
     int ro = 0;
-    if (pl >= 3 && !strcmp(path + pl - 3, ",ro")) { ro = 1; pl -= 3; }
+    uint64_t reserve = 0;
+    /* options at the end, any order: ,ro and ,reserve=MB (a folder's own
+     * name may have commas: only a known option is taken off) */
+    for (;;) {
+        const char *c = NULL;
+        for (size_t k = pl; k-- > 0; ) if (path[k] == ',') { c = path + k; break; }
+        if (!c) break;
+        size_t ol = pl - (size_t)(c - path) - 1;
+        if (ol == 2 && !memcmp(c + 1, "ro", 2)) ro = 1;
+        else if (ol > 8 && !memcmp(c + 1, "reserve=", 8)) {
+            uint64_t mb = 0;
+            for (size_t k = 9; k <= ol; k++) {
+                if (c[k] < '0' || c[k] > '9' || mb > (1ull << 30)) { snprintf(err, errn, "-share: reserve=MB takes a number of MB"); return 0; }
+                mb = mb * 10 + (uint64_t)(c[k] - '0');
+            }
+            if (mb > (1ull << 30)) { snprintf(err, errn, "-share: reserve=MB takes a number of MB"); return 0; }
+            reserve = mb << 20;
+        } else break;
+        pl = (size_t)(c - path);
+    }
     if (!pl) { snprintf(err, errn, "-share: no host folder"); return 0; }
     VfsShare *s = calloc(1, sizeof *s);
     char *pc = malloc(pl + 1);
     if (!s || !pc) { free(s); free(pc); snprintf(err, errn, "out of memory"); return 0; }
     memcpy(pc, path, pl); pc[pl] = 0;
     memcpy(s->tag, arg, tl); s->tag[tl] = 0;
-    s->path = pc; s->ro = ro; s->root = HFS_NONE;
+    s->path = pc; s->ro = ro; s->root = HFS_NONE; s->reserve = reserve;
     vfs_shares[vfs_nshares++] = s;
     return 1;
 }
@@ -935,6 +1024,7 @@ void virtiofs_register(void)
 {
     static void (*const adders[VFS_MAX_SHARES])(void) = { vfs_pci_add0, vfs_pci_add1, vfs_pci_add2, vfs_pci_add3,
                                                           vfs_pci_add4, vfs_pci_add5, vfs_pci_add6, vfs_pci_add7 };
+    if (vfs_nshares) fd_budget_add(vfs_fds_open);
     for (int n = 0; n < vfs_nshares; n++) {
         VfsShare *s = vfs_shares[n];
         if (hfs_root_open(s->path, &s->root)) die("-share %s: cannot open the folder %s", s->tag, s->path);

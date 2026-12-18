@@ -7,6 +7,7 @@
 uint8_t bcd(int v) { return (uint8_t)(((v / 10) << 4) | (v % 10)); }
 
 volatile atom_t g_quit, g_reset;
+PLAT_TLS int plat_lock_depth;
 uint8_t *ram;   /* guest-ram-setup */
 /* Guest RAM is one host buffer, `ram`, mapped in two parts as on a PC:
  * ram_size bytes from address 0 (at most RAM_LOW_MAX, so the top 1 GB below

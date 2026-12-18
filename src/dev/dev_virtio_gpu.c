@@ -155,6 +155,10 @@ static uint32_t vgpu_cmd_attach(VirtioDev *v, const uint8_t *q, uint64_t qlen)
     }
     free(raw);
     if (!k) { free(b); return VGPU_RESP_ERR_INVALID_PARAMETER; }
+    if (k < n) {   /* empty entries skipped: keep only what is counted (review D7) */
+        VgpuSeg *s2 = (VgpuSeg *)realloc(b, (size_t)k * sizeof(VgpuSeg));
+        if (s2) b = s2;
+    }
     r->back = b; r->nback = k; r->back_len = total;
     vgpu.mem_used += (uint64_t)k * sizeof(VgpuSeg);
     return VGPU_RESP_OK_NODATA;

@@ -17,6 +17,9 @@ build/test_tpm first $S
 build/test_tpm again $S
 N=$(wc -c <$S)
 rm -f $S
+TPM_SYNC=1 build/test_tpm first $S >/dev/null   # no worker thread: in the START write, as before
+TPM_SYNC=1 build/test_tpm again $S >/dev/null
+rm -f $S
 if [ "$TPM_WINE" = 1 ]; then
     command -v wine >/dev/null || { echo "FAIL: TPM_WINE=1 but no wine"; exit 1; }
     make -s build/test_tpm.exe
@@ -25,4 +28,4 @@ if [ "$TPM_WINE" = 1 ]; then
     rm -f $S
     W=", and the Windows build under Wine"
 fi
-echo "PASS: TPM 2.0: commands through the CRB registers, ACPI tables, state kept in a file ($N bytes)${W:-}"
+echo "PASS: TPM 2.0: commands through the CRB registers (worker thread and inline), ACPI tables, state kept in a file ($N bytes)${W:-}"

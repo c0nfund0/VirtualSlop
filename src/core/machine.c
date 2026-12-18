@@ -76,6 +76,11 @@ static void int15(Regs *r)
          * so that a reset or quit ends it. The BIOS runs on CPU 0's thread,
          * which holds the lock exactly once while it handles an exit. */
         uint32_t left = (((uint32_t)W16(r->rcx) << 16) | W16(r->rdx)) / 1000;
+        if (plat_lock_depth != 1) {   /* (review D26) letting go once would not free the lock: do not wait */
+            static int told;
+            if (!told++) fprintf(stderr, "vslop: INT 15h AH=86h with the device lock held %d times: not waiting\n", plat_lock_depth);
+            CF_CLR(r); return;
+        }
         UNLOCK();
         while (left && !g_quit && !g_reset) {
             uint32_t k = left < 10 ? left : 10;

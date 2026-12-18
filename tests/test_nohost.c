@@ -220,6 +220,8 @@ static void test_options(void)
 }
 
 /* The host-socket limits (net_user.h, "How many connections"). */
+static uint32_t fake_fs;   /* descriptors a "shared folder" holds */
+static uint32_t fake_fs_count(void) { return fake_fs; }
 static uint32_t live_tcp(void) { return nu.tcp.live; }
 static void limits_reset(uint32_t tcp_max, uint32_t connecting_max, uint32_t rate, uint32_t burst, uint32_t udp_max)
 {
@@ -287,6 +289,30 @@ static void test_limits(void)
     o = n_udp_open;
     udp_sport = 6001; udp(out, 53);   /* still open: the quietest was 6000 */
     CHECK(n_udp_open == o, "UDP: a flow that was not the quietest keeps its socket");
+    udp_sport = 5000;
+
+    /* the descriptor budget shared with virtio-fs (fd_budget.h): 2 more
+     * than the NAT holds now; a shared folder holding 1 of them */
+    limits_reset(1000, 1000, 1000, 1000, 100);
+    g_fd_budget = fd_budget_used() + 2;
+    c = n_connect;
+    for (int i = 0; i < 3; i++) syn(out, 25);
+    CHECK(n_connect - c == 2 && live_tcp() == 2 && nu.budget_refused >= 1, "budget: 2 TCP, the 3rd refused (%d)", n_connect - c);
+    tn_now += NU_EVICT_IDLE_NS + 1;
+    syn(out, 25);
+    CHECK(n_connect - c == 3 && live_tcp() == 2, "budget: once quiet, the oldest goes for the new one (%u)", live_tcp());
+    o = n_udp_open;
+    udp_sport = 7000; udp(out, 53);
+    CHECK(n_udp_open == o && nu.udp.live == 0, "budget: no UDP socket while TCP holds it all");
+    net_backend_reset();
+    fd_budget_add(fake_fs_count);
+    fake_fs = 1;
+    g_fd_budget = 3;
+    o = n_udp_open;
+    for (int i = 0; i < 3; i++) { udp_sport = (uint16_t)(7100 + i); udp(out, 53); tn_now += 1000000; }
+    CHECK(n_udp_open - o == 3 && nu.udp.live == 2 && nu.udp_evicted >= 2, "budget: a share holds 1 of 3, UDP keeps 2 (%u)", nu.udp.live);
+    fake_fs = 0;
+    g_fd_budget = 1u << 20;
     udp_sport = 5000;
     net_backend_reset();
     connect_ok = 0;
