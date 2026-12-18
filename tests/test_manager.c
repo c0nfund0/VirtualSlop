@@ -503,8 +503,29 @@ static int att_like(const char *s)   /* what vslop's att_name_ok() takes */
     for (size_t i = 0; i < n; i++) if (!isalnum((unsigned char)s[i]) && !strchr("-_.", s[i])) return 0;
     return 1;
 }
+/* the Settings checkboxes "Guest can reach this computer" and "Block the
+ * local network": ,host and ,restrict=internet in the net value */
+static void net_tests(void)
+{
+    char n[64];
+    snprintf(n, sizeof n, "user");
+    CHECK(!mgr_net_has(n, "host") && !mgr_net_has(n, "restrict=internet"), "plain user: neither");
+    CHECK(mgr_net_set(n, sizeof n, "host", 1) && !strcmp(n, "user,host"), "host on: %s", n);
+    CHECK(mgr_net_set(n, sizeof n, "host", 1) && !strcmp(n, "user,host"), "host on twice: %s", n);
+    CHECK(mgr_net_set(n, sizeof n, "restrict=internet", 1) && !strcmp(n, "user,host,restrict=internet"), "restrict on: %s", n);
+    CHECK(mgr_net_has(n, "host") && mgr_net_has(n, "restrict=internet") && !mgr_net_has(n, "restrict"), "has: %s", n);
+    CHECK(mgr_net_set(n, sizeof n, "host", 0) && !strcmp(n, "user,restrict=internet"), "host off: %s", n);
+    snprintf(n, sizeof n, "user,nohost,model=e1000e");
+    CHECK(!mgr_net_has(n, "host") && mgr_net_has(n, "nohost"), "nohost is not host");
+    CHECK(mgr_net_set(n, sizeof n, "host", 1) && !strcmp(n, "user,model=e1000e,host"), "host on drops the old nohost: %s", n);
+    CHECK(mgr_net_set(n, sizeof n, "restrict=internet", 0) && !strcmp(n, "user,model=e1000e,host"), "off when absent: %s", n);
+    snprintf(n, sizeof n, "user,model=virtio,model=virtio,model=virtio,model=virtio");
+    CHECK(!mgr_net_set(n, sizeof n, "restrict=internet", 1), "too long refused");
+}
+
 int main(void)
 {
+    net_tests();
     service_tests();
     vm_cfg_tests();
     name_tests();

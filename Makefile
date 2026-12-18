@@ -197,7 +197,7 @@ test: all
 # guest over loopback sockets, no hypervisor needed (not part of `test`).
 bench: $(B)/bench_net
 	$(B)/bench_net
-BENCH_SRCS := tests/bench_net.c $(foreach d,core bios dev net disk,$(wildcard src/$(d)/*.c)) src/host/host_posix.c src/host/host_fs_posix.c
+BENCH_SRCS := tests/bench_net.c $(foreach d,core bios dev net disk,$(wildcard src/$(d)/*.c)) src/ctl/agent.c src/ctl/agent_proto.c src/host/host_posix.c src/host/host_fs_posix.c
 $(B)/bench_net: $(BENCH_SRCS) $(wildcard src/*/*.h) | $(B)
 	$(CC) $(CFLAGS) -Isrc -Wno-unused-function -pthread -o $@ $(BENCH_SRCS)
 

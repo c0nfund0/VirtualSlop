@@ -207,9 +207,10 @@ as it is.
 | `-bios-vars FILE` | UEFI variables (boot entries, Secure Boot keys) kept in FILE across runs: the firmware's variable store becomes a flash chip and FILE holds just that store. See "UEFI variables and Secure Boot" below. Without it, every run starts from `-bios`'s own variables, as before |
 | `-bios-vars-from T` | With `-bios-vars FILE`: while FILE does not exist, create it from the store T (read only, e.g. `OVMF_VARS_4M.ms.fd`), so no copy is needed first; once FILE exists T is not used |
 | `-ahci`, `-ide` | Controller for the hard disk and CD: AHCI (SATA; default with `-bios`) or IDE (default otherwise) |
-| `-net user` | Intel 82574L network card with built-in NAT: the guest gets 10.0.2.15 by DHCP, reaches the internet through the host and the host itself at 10.0.2.2; no admin rights needed. Default `-net none` |
-| `-net user,nohost` | The same, but the guest cannot reach this host: 10.0.2.2 and the host's own addresses (its LAN address too) are refused; DNS (10.0.2.3), the LAN and the internet still work. For guests that must not reach control ports or `vslop_mgr.py` |
-| `-net user,model=e1000e` | the Intel e1000e instead of virtio-net, the default since 2026-12-18 (combines with `nohost`). virtio-net has far fewer VM exits per packet and 64 KB TCP packets both ways; Linux has its driver, Windows needs NetKVM from the guest tools disc (`-guest-tools`) - use `model=e1000e` for a Windows guest without it, or for Windows setup |
+| `-net user` | virtio-net network card with built-in NAT: the guest gets 10.0.2.15 by DHCP and reaches the internet and the LAN through the host's ordinary sockets (to the outside its traffic comes from the host's own address); no admin rights needed. It **cannot reach this host** (since 2026-12-18): 10.0.2.2 and the host's own addresses (its LAN address too) are refused, so it reaches no control port, COM1 port or other service listening on the host. DNS through 10.0.2.3 works. The NAT's limits, so a guest cannot use up the host's sockets: 1024 TCP connections (at the limit the one quiet longest is reset if quiet for 10 s, else the new one is refused), 100 new connections a second in bursts of 400, 128 connects in progress, 512 UDP sockets (the quietest is closed). `VSLOP_DEBUG=net` counts what the limits did. Default `-net none` |
+| `-net user,host` | The same, and the guest may reach this host: 10.0.2.2 is the host's 127.0.0.1 (what `-net user` did before 2026-12-18, and QEMU's default). Only for a guest that needs it, such as the stable development instance that drives `vslop_mgr.py` (see below). In `-config`: `net = user,host`; in vslop-manager: Settings, "Guest can reach this computer". `,nohost`, the old way to ask for today's default, is still accepted and changes nothing |
+| `-net user,restrict=internet` | The public internet only: also refuses the LAN (10/8, 172.16/12, 192.168/16: router, NAS, printers), link-local 169.254/16 (a cloud host's metadata service at 169.254.169.254), carrier-grade NAT 100.64/10, 192.0.0/24 and 198.18/15. DNS through 10.0.2.3 still works. Combines with `host`. vslop-manager: "Block the local network (internet only)". The NAT carries no IPv6, so there are no IPv6 ranges to block |
+| `-net user,model=e1000e` | the Intel e1000e instead of virtio-net, the default since 2026-12-18 (combines with the options above). virtio-net has far fewer VM exits per packet and 64 KB TCP packets both ways; Linux has its driver, Windows needs NetKVM from the guest tools disc (`-guest-tools`) - use `model=e1000e` for a Windows guest without it, or for Windows setup |
 | `-kbd us\|fi` | The guest's keyboard layout, for text typed into it (Ctrl+Shift+V, the control port's `keys`): US (default) or Finnish/Swedish |
 | `-usb`     | USB 3 controller with a tablet and keyboard: once the guest has a USB driver, the pointer follows the host's without capture |
 | `-tpm FILE` | TPM 2.0 (for UEFI firmware and the OS; Windows 11 needs one). Its permanent state (keys, NV memory) is kept in FILE, created if missing. Only in builds made with libtpms (see "Licences of linked libraries") |
@@ -591,8 +592,9 @@ standard library only) does that:
     python3 tools/vslop_ctl.py 127.0.0.1:5555 TOKEN key shift up
     python3 tools/vslop_ctl.py 127.0.0.1:5555 TOKEN mouse 640 400 1
 
-From inside another vslop guest with `-net user`, use `10.0.2.2:5555`: that
-address reaches the host's 127.0.0.1. Commands (`help` lists them): `screen`
+From inside another vslop guest with `-net user,host`, use `10.0.2.2:5555`:
+that address reaches the host's 127.0.0.1 (plain `-net user` cannot reach
+the host at all). Commands (`help` lists them): `screen`
 (PNG or PPM), `text` (the text screen), `keys`, `key NAME down|up|press`,
 `mouse X Y [BUTTONS [WHEEL]]` (pixels; the USB tablet with `-usb`), `reset`,
 `poweroff` (vslop exits, as when the guest switches itself off),
@@ -633,8 +635,9 @@ of the RAM.
 > The control port gives **full control of the guest**: anything a person at
 > the keyboard could do, plus reading its memory. It listens on 127.0.0.1
 > only, unless you give another address, but **every vslop guest with `-net
-> user` on this host reaches the host's 127.0.0.1 through 10.0.2.2** - the
-> controlled guest itself included. The token is what keeps them out: keep
+> user,host` on this host reaches the host's 127.0.0.1 through 10.0.2.2** -
+> the controlled guest itself included, if it has `,host`. Plain `-net user`
+> (since 2026-12-18) cannot. The token is what keeps them out: keep
 > it secret, and give it to the agent's guest only. A random token is made at
 > each start unless `token=` sets one (8 to 128 characters). The traffic is
 > not encrypted. `-serial tcp:` has no token at all: whoever connects is on
@@ -667,7 +670,15 @@ On the host (PowerShell; folders are examples):
     python tools\vslop_mgr.py --dir D:\vslop-mgr --port 5599 `
         --images D:\iso --disks D:\vm-test --protect D:\vm\dev.vdi
     vslop_mgr: listening on 127.0.0.1:5599, token 5be1...07c2, folder D:\vslop-mgr
-    .\vslop.exe -bios OVMF.fd -m 8192 -smp 4 -usb -net user -hda D:\vm\dev.vdi
+    .\vslop.exe -bios OVMF.fd -m 8192 -smp 4 -usb -net user,host -hda D:\vm\dev.vdi
+
+> [!IMPORTANT]
+> The stable instance needs **`-net user,host`** (in a `-config` file:
+> `net = user,host`; in vslop-manager: "Guest can reach this computer").
+> Since 2026-12-18 plain `-net user` cannot reach the host, so with a new
+> vslop build and the old command line the stable guest no longer reaches
+> the manager at 10.0.2.2. Older builds refuse `,host`: change the command
+> line when the stable instance moves to a new build.
 
 In the stable guest (10.0.2.2 is the host's 127.0.0.1):
 
@@ -728,7 +739,9 @@ sequence, or `--fresh` to ignore output from before connecting.
 What the manager enforces, and why: a guest that can reach the manager can
 run vslop builds on the host - that is its purpose - so only the stable
 development instance may reach the host at all. Every test instance runs
-with `-net user,nohost` (added to `-net user`; anything else refused), so
+with `-net user,nohost` (added to `-net user`; `,restrict=internet` and
+`,model=` are kept, `,host` and anything else refused; `,nohost` is spelled
+out for older uploaded builds, whose default was still host access), so
 it cannot reach the manager, its own control port or anyone else's, or any
 other service on the host. Further:
 

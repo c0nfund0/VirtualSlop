@@ -1,16 +1,25 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * test_nohost.c - `-net user,nohost` (src/net/net_nohost.c) without a hypervisor:
+ * test_nohost.c - where the NAT may lead (src/net/net_nohost.c: no host access
+ * by default, `,host`, `,restrict=internet`) and its host-socket limits
+ * (src/net/net_user.c: TCP/UDP caps, the new-connection rate, connects in
+ * progress, random ISNs), without a hypervisor:
  * the NAT (src/net/net_user.c) is handed guest frames - TCP SYNs, UDP datagrams,
  * ICMP echo requests - and a stub platform records what reaches the host's
  * sockets. host_addr_is_local() is the real one from src/host/host_posix.c.
  *
- * Checked, without and with nohost:
+ * Checked, with `,host` and without (the default):
  *  - TCP to 10.0.2.2 (the host's 127.0.0.1), to a LAN address of this
  *    machine, to 127.0.0.1 itself, and to an outside address
  *  - UDP to the same, and DNS to 10.0.2.3 (always allowed)
  *  - ping to this machine's LAN address and to an outside address
  *  - the address cache: the same answer twice, and an expired entry asked again
+ *  - net_option(): `user` is without host access, `,host` opens it
+ *  - restrict=internet: RFC 1918, link-local, CGNAT refused; internet and
+ *    DNS through 10.0.2.3 still pass
+ *  - the limits: rate (token bucket), connects in progress, the TCP cap
+ *    (refuse while all are busy, reset the quietest once idle), the UDP
+ *    cap (close the quietest), distinct ISNs
  */
 #define _GNU_SOURCE
 #include <ifaddrs.h>
@@ -76,11 +85,12 @@ void *host_ram_alloc(uint64_t size)
 int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size) { (void)id; (void)host; (void)gpa; (void)size; return 1; }
 
 /* What reached the host: the last address and how many calls. */
-static int n_connect, n_sendto, n_ping;
+static int n_connect, n_sendto, n_ping, n_udp_open, connect_ok;
 static uint32_t last_ip;
 int host_net_init(void) { return 1; }
-intptr_t host_tcp_connect(uint32_t ip, uint16_t port) { (void)port; n_connect++; last_ip = ip; return -1; }
-intptr_t host_udp_open(void) { return 7; }
+intptr_t host_tcp_connect(uint32_t ip, uint16_t port)
+{ (void)port; n_connect++; last_ip = ip; return connect_ok ? 100 + n_connect : -1; }
+intptr_t host_udp_open(void) { n_udp_open++; return 7; }
 int host_sock_send(intptr_t s, const void *p, int n) { (void)s; (void)p; (void)n; return -1; }
 int host_sock_recv(intptr_t s, void *p, int n) { (void)s; (void)p; (void)n; return -1; }
 int host_sock_sendto(intptr_t s, const void *p, int n, uint32_t ip, uint16_t port)
@@ -117,10 +127,11 @@ static void syn(uint32_t dst, uint16_t port)
     t[12] = 5 << 4; t[13] = TH_SYN; nu_put16(t + 14, 65535);
     net_backend_tx(fr, frame(dst, 6, 20));
 }
+static uint16_t udp_sport = 5000;
 static void udp(uint32_t dst, uint16_t port)
 {
     uint8_t *u = fr + 34;
-    nu_put16(u, 5000); nu_put16(u + 2, port); nu_put16(u + 4, 12); nu_put16(u + 6, 0);
+    nu_put16(u, udp_sport); nu_put16(u + 2, port); nu_put16(u + 4, 12); nu_put16(u + 6, 0);
     memcpy(u + 8, "ping", 4);
     net_backend_tx(fr, frame(dst, 17, 12));
 }
@@ -132,27 +143,160 @@ static void echo(uint32_t dst)
     net_backend_tx(fr, frame(dst, 1, 16));
 }
 
-static int fails;
-#define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+static int fails, checks;
+#define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
 /* One destination: does each kind of traffic reach the host? */
 static void expect(const char *what, uint32_t dst, int tcp_ok, int udp_ok, int ping_ok)
 {
     int c = n_connect, s = n_sendto, p = n_ping;
     syn(dst, 5555);
-    CHECK((n_connect - c) == tcp_ok, "%s: TCP %s (nohost %d)", what, tcp_ok ? "should connect" : "should be refused", g_net_nohost);
+    CHECK((n_connect - c) == tcp_ok, "%s: TCP %s (nohost %d restrict %d)", what, tcp_ok ? "should connect" : "should be refused",
+          g_net_nohost, g_net_restrict);
     CHECK(nu.tcp.live == 0, "%s: no TCP record may stay (connect stub fails)", what);
     udp(dst, 9999);
-    CHECK((n_sendto - s) == udp_ok, "%s: UDP %s (nohost %d)", what, udp_ok ? "should be sent" : "should be dropped", g_net_nohost);
+    CHECK((n_sendto - s) == udp_ok, "%s: UDP %s (nohost %d restrict %d)", what, udp_ok ? "should be sent" : "should be dropped",
+          g_net_nohost, g_net_restrict);
     if (ping_ok >= 0) {
         echo(dst);
-        CHECK((n_ping - p) == ping_ok, "%s: ping %s (nohost %d)", what, ping_ok ? "should go out" : "should be dropped", g_net_nohost);
+        CHECK((n_ping - p) == ping_ok, "%s: ping %s (nohost %d restrict %d)", what, ping_ok ? "should go out" : "should be dropped",
+              g_net_nohost, g_net_restrict);
     }
+}
+
+/* restrict=internet, with and without host access */
+static void test_restrict(void)
+{
+    static const struct { const char *what; uint32_t ip; } priv[] = {
+        { "10.1.2.3", 0x0A010203u }, { "172.16.0.1", 0xAC100001u }, { "172.31.255.254", 0xAC1FFFFEu },
+        { "192.168.1.1", 0xC0A80101u }, { "169.254.169.254 (metadata)", 0xA9FEA9FEu }, { "100.64.0.1", 0x64400001u },
+        { "100.127.255.1", 0x647FFF01u }, { "192.0.0.9", 0xC0000009u }, { "198.18.0.1", 0xC6120001u },
+    };
+    static const struct { const char *what; uint32_t ip; } pub[] = {
+        { "8.8.8.8", 0x08080808u }, { "172.32.0.1", 0xAC200001u }, { "100.128.0.1", 0x64800001u },
+        { "192.169.0.1", 0xC0A90001u }, { "11.0.0.1", 0x0B000001u }, { "192.0.2.7", 0xC0000207u },
+    };
+    char w[96];
+    for (int host = 0; host < 2; host++) {
+        g_net_nohost = !host;
+        g_net_restrict = 0;
+        for (unsigned i = 0; i < sizeof priv / sizeof priv[0]; i++) {
+            CHECK(nu_private_addr(priv[i].ip), "%s is not public", priv[i].what);
+            snprintf(w, sizeof w, "%s, LAN allowed", priv[i].what);
+            int local = !host && host_addr_is_local(priv[i].ip) == 1;   /* this machine's own LAN address */
+            expect(w, priv[i].ip, !local, !local, !local);
+        }
+        g_net_restrict = 1;
+        for (unsigned i = 0; i < sizeof priv / sizeof priv[0]; i++) {
+            snprintf(w, sizeof w, "%s, restrict=internet", priv[i].what);
+            expect(w, priv[i].ip, 0, 0, 0);
+        }
+        for (unsigned i = 0; i < sizeof pub / sizeof pub[0]; i++) {
+            CHECK(!nu_private_addr(pub[i].ip), "%s is public", pub[i].what);
+            snprintf(w, sizeof w, "%s, restrict=internet", pub[i].what);
+            expect(w, pub[i].ip, 1, 1, 1);
+        }
+        int s = n_sendto;
+        udp(NU_DNS, 53);
+        CHECK(n_sendto == s + 1, "restrict=internet: DNS through 10.0.2.3 still works (host %d)", host);
+        expect(host ? "10.0.2.2, host + restrict" : "10.0.2.2, restrict", NU_GW, host, host, -1);
+    }
+    g_net_restrict = 0;
+}
+
+/* -net VALUE */
+static void test_options(void)
+{
+    CHECK(net_option("user") && g_net && g_net_nohost && !g_net_restrict, "user: no host access, the LAN open");
+    CHECK(net_option("user,host") && !g_net_nohost, "user,host opens the host");
+    CHECK(net_option("user,nohost") && g_net_nohost, "user,nohost: the default, still accepted");
+    CHECK(net_option("user,restrict=internet") && g_net_restrict && g_net_nohost, "restrict=internet");
+    CHECK(net_option("user,host,restrict=internet,model=e1000e") && !g_net_nohost && g_net_restrict && !g_net_virtio, "all combined");
+    CHECK(!net_option("user,host,nohost") && !net_option("user,nohost,host"), "host and nohost together refused");
+    CHECK(!net_option("user,restrict") && !net_option("user,restrict=on") && !net_option("user,restrict=lan") &&
+          !net_option("user,host=1") && !net_option("user,,host"), "unknown values refused");
+    CHECK(net_option("none") && !g_net && g_net_nohost && !g_net_restrict, "none: closed again");
+    g_net = 1; g_net_virtio = 0;
+}
+
+/* The host-socket limits (net_user.h, "How many connections"). */
+static uint32_t live_tcp(void) { return nu.tcp.live; }
+static void limits_reset(uint32_t tcp_max, uint32_t connecting_max, uint32_t rate, uint32_t burst, uint32_t udp_max)
+{
+    net_backend_reset();   /* closes everything */
+    nu.tcp_max = tcp_max; nu.connecting_max = connecting_max; nu.conn_rate = rate; nu.conn_burst = burst; nu.udp_max = udp_max;
+    nu.conn_credit = (uint64_t)burst * 1000000000ull; nu.conn_t = host_ns();
+}
+static void test_limits(void)
+{
+    g_net_nohost = 1; g_net_restrict = 0;
+    const uint32_t out = 0x08080808u;
+    connect_ok = 1;
+    CHECK(nu.tcp_max == NU_TCP_MAX && nu.udp_max == NU_UDP_MAX && nu.connecting_max == NU_CONNECTING_MAX &&
+          nu.conn_rate == NU_CONN_RATE && nu.conn_burst == NU_CONN_BURST, "the defaults are set at start");
+
+    /* the rate: a burst of 5, then 10 a second */
+    limits_reset(1000, 1000, 10, 5, 100);
+    int c = n_connect;
+    for (int i = 0; i < 8; i++) syn(out, 80);
+    CHECK(n_connect - c == 5 && live_tcp() == 5, "rate: a burst of 5 passes, 3 held (%d connected)", n_connect - c);
+    tn_now += 300000000ull;   /* 0.3 s: 3 more */
+    c = n_connect;
+    for (int i = 0; i < 5; i++) syn(out, 80);
+    CHECK(n_connect - c == 3, "rate: 0.3 s at 10/s lets 3 more through (%d)", n_connect - c);
+    tn_now += 10000000000ull;   /* long idle: the burst is full again, no more */
+    c = n_connect;
+    for (int i = 0; i < 9; i++) syn(out, 80);
+    CHECK(n_connect - c == 5, "rate: after a long pause the burst again, not more (%d)", n_connect - c);
+    CHECK(nus.slowed > 0, "held SYNs are counted");
+
+    /* connects in progress: at most 3 (the stub's connects never finish) */
+    limits_reset(1000, 3, 1000, 1000, 100);
+    c = n_connect;
+    for (int i = 0; i < 6; i++) syn(out, 443);
+    CHECK(n_connect - c == 3 && nu.tcp_connecting == 3, "connecting: 3 at once, the rest held (%d, %u)", n_connect - c, nu.tcp_connecting);
+    net_backend_reset();
+    CHECK(nu.tcp_connecting == 0 && live_tcp() == 0, "reset: no connection left, counter back to 0 (%u)", nu.tcp_connecting);
+
+    /* the TCP cap: 4 */
+    limits_reset(4, 1000, 1000, 1000, 100);
+    c = n_connect;
+    for (int i = 0; i < 4; i++) syn(out, 22);
+    CHECK(live_tcp() == 4, "cap: 4 open");
+    uint32_t first_iss = 0, iss_same = 0, n_iss = 0, isss[4];
+    NU_FOR_TCP(k) if (k->used && n_iss < 4) isss[n_iss++] = k->iss;
+    for (uint32_t i = 0; i < n_iss; i++) for (uint32_t j = i + 1; j < n_iss; j++) if (isss[i] == isss[j]) iss_same++;
+    first_iss = n_iss ? isss[0] : 0;
+    CHECK(n_iss == 4 && !iss_same, "ISNs: 4 connections, all different (first %08x)", first_iss);
+    syn(out, 22);
+    CHECK(n_connect - c == 4 && live_tcp() == 4, "cap: the 5th is refused while all are busy (%d)", n_connect - c);
+    tn_now += NU_EVICT_IDLE_NS + 1;
+    syn(out, 22);
+    CHECK(n_connect - c == 5 && live_tcp() == 4 && nus.evicted >= 1, "cap: once quiet, the oldest is reset for the new one (%d, %u)",
+          n_connect - c, live_tcp());
+    net_backend_reset();
+
+    /* the UDP cap: 3 sockets */
+    limits_reset(1000, 1000, 1000, 1000, 3);
+    int o = n_udp_open, s = n_sendto;
+    for (int i = 0; i < 3; i++) { udp_sport = (uint16_t)(6000 + i); udp(out, 53); tn_now += 1000000; }
+    CHECK(nu.udp.live == 3 && n_udp_open - o == 3, "UDP: 3 sockets");
+    udp_sport = 6100; udp(out, 53);
+    CHECK(nu.udp.live == 3 && n_udp_open - o == 4 && n_sendto - s == 4 && nu.udp_evicted == 1, "UDP: the 4th closes the quietest (live %u)",
+          nu.udp.live);
+    o = n_udp_open;
+    udp_sport = 6001; udp(out, 53);   /* still open: the quietest was 6000 */
+    CHECK(n_udp_open == o, "UDP: a flow that was not the quietest keeps its socket");
+    udp_sport = 5000;
+    net_backend_reset();
+    connect_ok = 0;
+    limits_reset(NU_TCP_MAX, NU_CONNECTING_MAX, NU_CONN_RATE, NU_CONN_BURST, NU_UDP_MAX);
 }
 
 int main(void)
 {
     g_net = 1; g_net_virtio = 0;   /* these drive the e1000e (virtio-net is the default since 2026-12-18) */
+    CHECK(g_net_nohost == 1, "no host access before any option: the variable starts closed");
     net_backend_reset();
     CHECK(nu.ready, "NAT not ready");
 
@@ -174,7 +318,7 @@ int main(void)
     CHECK(host_addr_is_local(outside) == 0, "192.0.2.7 should not be local");
     if (lan) CHECK(host_addr_is_local(lan) == 1, "%08x (an interface address) should be local", lan);
 
-    /* without nohost: 10.0.2.2 is the host's loopback, everything else goes out */
+    /* with ,host: 10.0.2.2 is the host's loopback, everything else goes out */
     g_net_nohost = 0;
     expect("10.0.2.2", NU_GW, 1, 1, -1);
     CHECK(last_ip == 0x7F000001u, "10.0.2.2 maps to 127.0.0.1, not %08x", last_ip);
@@ -182,7 +326,7 @@ int main(void)
     expect("outside", outside, 1, 1, 1);
     if (lan) expect("LAN address", lan, 1, 1, 1);
 
-    /* with nohost */
+    /* the default: no host access */
     g_net_nohost = 1;
     expect("10.0.2.2 nohost", NU_GW, 0, 0, -1);
     expect("127.0.0.1 nohost", 0x7F000001u, 0, 0, 0);
@@ -208,8 +352,12 @@ int main(void)
     tn_now += NH_TTL_NS + 1;
     CHECK(nu_nohost_blocks(outside) == 0, "an expired answer must be asked again");
 
+    test_restrict();
+    test_options();
+    test_limits();
+
     if (fails) { printf("%d check(s) failed\n", fails); return 1; }
-    printf("ok: nohost refuses 10.0.2.2, 127/8 and %s; DNS and outside addresses pass\n",
+    printf("%d checks; ok: the default refuses 10.0.2.2, 127/8 and %s, ,host opens them; restrict=internet; limits (rate, connecting, TCP and UDP caps, ISNs)\n", checks,
            lan ? "this machine's LAN address" : "(no LAN address here)");
     return 0;
 }

@@ -4,7 +4,10 @@
 # with the e1000e driver module, gets an address by DHCP, pings the gateway,
 # resolves a name through 10.0.2.3, and downloads a 16 MB file from an HTTP
 # server on this host (reached as 10.0.2.2) and checks its MD5; then
-# uploads 16 MB to it (HTTP POST) and checks the MD5 the host saw.
+# uploads 16 MB to it (HTTP POST) and checks the MD5 the host saw. That run
+# has -net user,host (the guest may reach this host); a second, short run
+# with plain -net user (the default since 2026-12-18: no host access) checks
+# that 10.0.2.2 is refused while DHCP and DNS still work.
 # NET_MODEL=virtio runs the same with virtio-net (-net user,model=virtio,
 # Linux's virtio_net: checksum offload, TSO both ways, mergeable buffers).
 #
@@ -57,7 +60,7 @@ trap 'kill $HTTP $SINK 2>/dev/null' EXIT
 sleep 1
 LOG=build/test-net.log
 for try in 1 2 3; do
-    if build/vslop -net user,model=$MODEL -kernel $W/iso/boot/vmlinuz-virt -initrd $W/initrd.gz -timeout 60 -settle 3000 \
+    if build/vslop -net user,host,model=$MODEL -kernel $W/iso/boot/vmlinuz-virt -initrd $W/initrd.gz -timeout 60 -settle 3000 \
         -failon 'Kernel panic|end trace' \
         -keys "netup; ping -c 2 10.0.2.2; nslookup localhost 10.0.2.3; wget -q -O - http://10.0.2.2:$PORT/big | md5sum; wget -q -O /tmp/b http://10.0.2.2:$PORT/big; nc 10.0.2.2 $((PORT + 1)) < /tmp/b; echo net-done-\$((6*7)); poweroff -f\r" \
         -expect 'net-done-42' </dev/null >$LOG 2>&1; then break; fi
@@ -65,9 +68,27 @@ for try in 1 2 3; do
 done
 if grep -aq 'lease of 10.0.2.15 obtained' $LOG && grep -aq '64 bytes from 10.0.2.2' $LOG &&
    grep -aq 'Address:.*127.0.0.1' $LOG && grep -aq "$SUM  -" $LOG && grep -q "up-md5 $SUM" $W/up 2>/dev/null; then
-    echo "PASS: network ($MODEL): DHCP, ping, DNS, 16 MB HTTP download and upload with matching MD5"
+    echo "PASS: network ($MODEL, ,host): DHCP, ping, DNS, 16 MB HTTP download and upload with matching MD5"
 else
     tail -n 30 $LOG
     echo "FAIL: network test (full log: $LOG)"
+    exit 1
+fi
+
+# the default: the same guest, no way to this host
+LOG2=build/test-net-nohost.log
+for try in 1 2 3; do
+    if build/vslop -net user,model=$MODEL -kernel $W/iso/boot/vmlinuz-virt -initrd $W/initrd.gz -timeout 60 -settle 3000 \
+        -failon 'Kernel panic|end trace' \
+        -keys "netup; nslookup localhost 10.0.2.3; wget -q -T 5 -O - http://10.0.2.2:$PORT/big | md5sum; nc -w 3 10.0.2.2 $((PORT + 1)) </dev/null; echo nohost-done-\$((6*7)); poweroff -f\r" \
+        -expect 'nohost-done-42' </dev/null >$LOG2 2>&1; then break; fi
+    echo "network test (no host access): boot $try failed$(grep -aq 'end trace' $LOG2 && echo ' (guest kernel crash)')"
+done
+if grep -aq 'lease of 10.0.2.15 obtained' $LOG2 && grep -aq 'Address:.*127.0.0.1' $LOG2 && ! grep -aq "$SUM  -" $LOG2 &&
+   grep -aqi 'refused' $LOG2 && grep -aq 'nohost-done-42' $LOG2; then
+    echo "PASS: network ($MODEL, default): 10.0.2.2 refused, DHCP and DNS work"
+else
+    tail -n 30 $LOG2
+    echo "FAIL: network test without host access (full log: $LOG2)"
     exit 1
 fi

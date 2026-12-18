@@ -27,11 +27,26 @@
  * "time exceeded" back to the guest, so traceroute shows nothing),
  * connections from the outside in (port forwarding).
  *
- * How many connections: no fixed number (a Windows desktop with a browser
- * keeps hundreds open; a fixed table of 64 refused the rest and broke web
- * pages). What bounds it instead:
- *  - the host: a connection is a host socket; when the host will not give
- *    one, the guest's connection is reset.
+ * Where the guest may go: net_nohost.h (the host only with `,host`; the
+ * LAN unless `,restrict=internet`).
+ *
+ * How many connections (review S5, CODING.md 2.5). Each is a host socket,
+ * so the guest must not be able to use up the host's descriptors or its
+ * ephemeral ports. A Windows desktop with a browser keeps hundreds open (a
+ * fixed table of 64 broke web pages), so the limits are wide:
+ *  - TCP: at most NU_TCP_MAX connections; at the cap the one quiet for
+ *    longest is reset if it has been quiet NU_EVICT_IDLE_NS, else the new
+ *    one is refused (reset). New connections: NU_CONN_RATE a second in
+ *    bursts of NU_CONN_BURST, and at most NU_CONNECTING_MAX connects in
+ *    progress; over those a SYN gets no answer and the guest sends it
+ *    again (nu_tcp_admit()).
+ *  - UDP: one host socket per guest port, at most NU_UDP_MAX; at the cap
+ *    the one quiet for longest is closed. Each also closes after 60 s quiet.
+ *  - the host itself: when it will not give a socket, the guest's
+ *    connection is reset.
+ *  nu_sockets_open() says how many the NAT holds, for a budget shared with
+ *  other modules later. The limits are fields of `nu` (tests set their own
+ *  before net_backend_reset()).
  *  - memory: a connection's two buffers (one each way) exist only while it
  *    moves data: one goes back once empty and closed that way (FIN/EOF), or
  *    after a second with no data through it (pure ACKs do not count). Each starts at 64 KB and
@@ -102,6 +117,12 @@
 #ifndef NU_SEND_MAX
 #define NU_SEND_MAX (64u << 10)   /* most bytes one host send() takes: the window reopens as they go */
 #endif
+#define NU_TCP_MAX        1024u   /* open TCP connections (host sockets) */
+#define NU_CONNECTING_MAX  128u   /* of them, connects still in progress */
+#define NU_CONN_RATE       100u   /* new TCP connections a second... */
+#define NU_CONN_BURST      400u   /* ...in bursts of up to this many */
+#define NU_UDP_MAX         512u   /* UDP sockets (one per guest port) */
+#define NU_EVICT_IDLE_NS 10000000000ull   /* at the TCP cap: reset one quiet this long */
 
 /* A byte ring: head is the oldest byte, n bytes from there are in it. */
 typedef struct { uint8_t *p; uint32_t cap, head, n; } NuRing;
@@ -157,7 +178,13 @@ struct nu_state {
     uint64_t t_poll;
     int ready, ping_off;           
     uint8_t fb[65536 + 128];       
-    uint32_t iss_seed;
+    uint32_t iss_seed;             /* initial sequence numbers if host_random() fails */
+    /* the host-socket limits (see the top) and their state */
+    uint32_t tcp_max, udp_max, connecting_max, conn_rate, conn_burst;
+    uint32_t tcp_connecting;       /* TCP records in NU_CONNECTING */
+    uint64_t conn_credit, conn_t;  /* the rate's token bucket: credit in 1e9ths of a connection, last refill */
+    int conn_warned, tcp_cap_warned, udp_cap_warned;
+    uint64_t udp_evicted;
      
     NuTcp **pend; uint32_t pend_n, pend_cap;
      
@@ -185,6 +212,7 @@ struct nus_state {
     uint64_t rcv, rcv_b;                   
     uint64_t polls;                        
     uint64_t busy_close, busy_grow;        
+    uint64_t evicted, slowed;              /* TCP: reset at the cap; SYNs left unanswered by nu_tcp_admit() */
 };
 extern struct nus_state nus;
 #define TH_SYN 0x02
@@ -211,5 +239,6 @@ extern volatile uint64_t net_polled_at;
 int net_active(void);
 void net_backend_reset(void);
 int net_option(const char *m);
+uint32_t nu_sockets_open(void);
 
 #endif /* VSLOP_NET_NET_USER_H */
