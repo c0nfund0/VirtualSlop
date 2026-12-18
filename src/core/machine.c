@@ -234,7 +234,9 @@ static const uint8_t BIOS_FAST[] = {
     0x08,0xE4,0x74,0x03,0xE9,0x79,0xF5,0x1E,0x31,0xD2,0x8E,0xDA,0x8B,0x16,0x6C,0x04,
     0x8B,0x0E,0x6E,0x04,0xA0,0x70,0x04,0xC6,0x06,0x70,0x04,0x00,0x1F,0xCF
 };
-_Static_assert(sizeof BIOS_FAST <= FSEG_BIOS_FAST_MAX, "BIOS_FAST overruns its F-segment area (fseg_layout.h)");
+/* BIOS_FAST must fit its F-segment area (fseg_layout.h); a negative array
+   size stops the build otherwise (MSVC's C mode here has no _Static_assert). */
+typedef char bios_fast_fits_its_area[sizeof(BIOS_FAST) <= FSEG_BIOS_FAST_MAX ? 1 : -1];
 int g_bios_fast = 1;  /* 0: every BIOS call traps, as before (for comparison and for -trace) */
 
 /* CMOS memory-size bytes. They mirror the BDA/INT 15h-88h values rather

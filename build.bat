@@ -21,7 +21,9 @@ rem CFG and CET shadow-stack compatibility. MinGW: as the Makefile.
 set MSVC_HARDEN=/sdl /GS /guard:cf
 set MSVC_LHARDEN=/guard:cf /DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA /CETCOMPAT
 set GCC_HARDEN=-fstack-protector-strong -D_FORTIFY_SOURCE=2
-set GCC_LHARDEN=-Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va -Wl,--image-base,0x140000000 -Wl,-Bstatic -lssp -Wl,-Bdynamic
+set GCC_LHARDEN=-Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va -Wl,--image-base,0x140000000
+rem libssp only if this MinGW has one (mingw-w64 11+ has the functions in its runtime)
+where gcc >nul 2>nul && for /f "delims=" %%f in ('gcc -print-file-name^=libssp.a') do if exist "%%f" set GCC_LHARDEN=!GCC_LHARDEN! -Wl,-Bstatic -lssp -Wl,-Bdynamic
 where cl >nul 2>nul
 if %errorlevel%==0 (
     if not exist build\obj mkdir build\obj

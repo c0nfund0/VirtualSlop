@@ -38,9 +38,13 @@ HARDEN_CF := $(if $(filter 1,$(HARDEN)),-fstack-protector-strong -U_FORTIFY_SOUR
 HARDEN_PIE := $(if $(filter 1,$(HARDEN)),-fPIE)
 LD_RELRO   := -Wl$(comma)-z$(comma)relro -Wl$(comma)-z$(comma)now -Wl$(comma)-z$(comma)noexecstack
 HARDEN_LD  := $(if $(filter 1,$(HARDEN)),-pie $(LD_RELRO))
+# libssp only where the toolchain has one: mingw-w64 11 and later keep the
+# stack-protector functions in its own runtime (libmingwex) and ship none.
+MSSP_A     := $(wildcard $(shell $(MINGW) -print-file-name=libssp.a 2>/dev/null))
+MSSP       := $(if $(MSSP_A),-Wl$(comma)-Bstatic -lssp -Wl$(comma)-Bdynamic)
 MHARDEN_CF := $(if $(filter 1,$(HARDEN)),-fstack-protector-strong -D_FORTIFY_SOURCE=2)
 MHARDEN_LD := $(if $(filter 1,$(HARDEN)),-Wl$(comma)--dynamicbase -Wl$(comma)--nxcompat -Wl$(comma)--high-entropy-va \
-              -Wl$(comma)--image-base$(comma)0x140000000 -Wl$(comma)-Bstatic -lssp -Wl$(comma)-Bdynamic)
+              -Wl$(comma)--image-base$(comma)0x140000000 $(MSSP))
 # The version (CHANGELOG.md; docs/RELEASING.md): src/version.h holds the
 # release number, the git commit is added when building from a checkout.
 GIT_DESC := $(shell git describe --always --dirty --abbrev=10 2>/dev/null)
@@ -66,7 +70,7 @@ MINGW_TPM_DIR ?= $(B)/third_party/mingw
 MTPM_A := $(wildcard $(MINGW_TPM_DIR)/lib/libtpms.a)
 MTPM   := $(if $(and $(MTPM_A),$(wildcard $(MINGW_TPM_DIR)/lib/libcrypto.a)),1)
 MTPM_CFLAGS := $(if $(MTPM),-DVSLOP_TPM -I$(MINGW_TPM_DIR)/include)
-MTPM_LIBS   := $(if $(MTPM),$(MTPM_A) $(wildcard $(MINGW_TPM_DIR)/lib/libtre.a) $(MINGW_TPM_DIR)/lib/libcrypto.a -lcrypt32 -lbcrypt -ladvapi32 -lws2_32 -luser32 -l:libssp.a -l:libwinpthread.a)
+MTPM_LIBS   := $(if $(MTPM),$(MTPM_A) $(wildcard $(MINGW_TPM_DIR)/lib/libtre.a) $(MINGW_TPM_DIR)/lib/libcrypto.a -lcrypt32 -lbcrypt -ladvapi32 -lws2_32 -luser32 $(if $(MSSP_A),-l:libssp.a) -l:libwinpthread.a)
 # The Linux build's window (-display sdl) needs SDL2: from pkg-config
 # (libsdl2-dev), else from SDL_DIR (tools/fetch_sdl2.sh puts the headers
 # there). Without it vslop builds as before, terminal only. NOSDL=1: never.
