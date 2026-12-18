@@ -25,9 +25,9 @@ jobs:
             sudo udevadm trigger --name-match=kvm
           fi
           sudo apt-get update -q
-          sudo apt-get install -y -q busybox-static qemu-system-x86 qemu-utils ovmf mtools libarchive-tools squashfs-tools libssl-dev libsdl2-dev
+          sudo apt-get install -y -q busybox-static qemu-system-x86 qemu-utils ovmf mtools libarchive-tools squashfs-tools libssl-dev libsdl2-dev autoconf automake libtool pkg-config
 
-      - name: libtpms for the TPM (into build/third_party, linked statically)
+      - name: libtpms for the TPM (pinned upstream source, built into build/third_party, linked statically)
         run: ./tools/fetch_libtpms.sh
 
       - name: Build the Linux vslop and the benchmark image
