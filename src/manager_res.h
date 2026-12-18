@@ -74,6 +74,7 @@
 #define IDC_TOOLS       1231
 #define IDC_TOOLSFILE   1232
 #define IDC_TOOLS_BROWSE 1233
+#define IDC_CLOSE       1234
 
 /* log */
 #define IDC_LOGTEXT     1300

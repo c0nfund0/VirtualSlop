@@ -58,7 +58,7 @@ BEGIN
     PUSHBUTTON      "Cancel", IDCANCEL, 243, 217, 50, 14
 END
 
-IDD_SETTINGS DIALOGEX 0, 0, 340, 406
+IDD_SETTINGS DIALOGEX 0, 0, 340, 424
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Settings"
 FONT 9, "Segoe UI", 400, 0, 0x1
@@ -114,9 +114,11 @@ BEGIN
     AUTOCHECKBOX    "Guest tools &disc:", IDC_TOOLS, 7, 354, 72, 10
     EDITTEXT        IDC_TOOLSFILE, 80, 352, 196, 13, ES_AUTOHSCROLL
     PUSHBUTTON      "Browse...", IDC_TOOLS_BROWSE, 280, 351, 53, 14
-    LTEXT           "Changes take effect at the next start.", -1, 7, 372, 200, 8
-    DEFPUSHBUTTON   "OK", IDOK, 227, 385, 50, 14
-    PUSHBUTTON      "Cancel", IDCANCEL, 283, 385, 50, 14
+    LTEXT           "C&losing the window:", -1, 7, 372, 70, 8
+    COMBOBOX        IDC_CLOSE, 80, 370, 196, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Changes take effect at the next start.", -1, 7, 390, 200, 8
+    DEFPUSHBUTTON   "OK", IDOK, 227, 403, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 283, 403, 50, 14
 END
 
 IDD_LOG DIALOGEX 0, 0, 420, 260

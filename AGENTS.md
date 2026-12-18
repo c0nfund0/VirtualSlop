@@ -643,6 +643,25 @@ Device status in one line each (Linux/KVM):
   under Wine (dialogs, service plan; Wine cannot run services).
   Owner's morning test steps: README "Background VMs". The host's
   vslop_mgr.py needs the new copy for `-display`/`-attach`.
+- Closing the window (2026-12-18, feature/close-dialog; owner's request):
+  the X (WM_SYSCOMMAND SC_CLOSE only) asks - Keep running in the
+  background / Shut down the guest (ACPI power button, window stays,
+  title says so) / Turn off now / Cancel - through TaskDialogIndirect
+  (comctl32 6, now in `src/vslop.manifest`; MessageBox fallback).
+  Background hides the window (not destroyed: the manager's WM_CLOSE and
+  the message loop keep working) and adds a notification-area icon (click:
+  show; menu: show, shut down, turn off); vslop's own console (started
+  from Explorer) hides with it; with no icon and no `-attach` the window
+  stays. `-close ask|background|shutdown|poweroff` (`close =` in
+  -config, manager Settings "Closing the window", vslop_mgr.py). A plain
+  WM_CLOSE (manager's Stop, taskkill) still turns off without asking.
+  Linux SDL window: no dialog (modal on the vCPU thread); first X = power
+  button, second = off; `-close background` refused there. Code:
+  `src/ui_close.h` (policy, platform-free), `src/close_win.h` (dialog,
+  icon). Tested: `tests/test_close.sh` (unit + `test_close_win.c` under
+  Wine: task dialog clicked by its callback, tray icon, fallback, WM_CLOSE),
+  SDL two-step in `tests/test_display.c` (dummy driver), manager
+  --selftest. **Never run on Windows** (dialog, icon, console hiding).
 - Not written: HD Audio. Secure Boot: KVM only so far; on WHP only the flash (above).
 
 Linux guests that load kernel modules crash intermittently on this
@@ -677,7 +696,7 @@ lists what adding a device touches.
 | `src/disk/` | `disk_vdi`, `disk_vbox` (VirtualBox images and `.vbox`), `disk_guard` (write failures -> pause, `-werror`, `-disk-reserve`, `-compact`) |
 | `src/ctl/` | `control` (control port), `gdbstub`, `serial_tcp` |
 | `src/host/` | host contract per OS: `host_posix.c`/`host_win.c` (sockets, threads, random), `host_fs_posix.c`/`host_fs_win.c` (`-share`'s file system) |
-| `src/` | `plat.h` (lock, atomics, types the platform provides), `vslop.c` (Windows/WHP), `vslop_kvm.c` (Linux/KVM), Windows-only UI headers (`attach*.h`, `service_win.h`), `ui_sdl.h`, the manager (`manager_*`) |
+| `src/` | `plat.h` (lock, atomics, types the platform provides), `vslop.c` (Windows/WHP), `vslop_kvm.c` (Linux/KVM), Windows-only UI headers (`attach*.h`, `service_win.h`, `close_win.h`), `ui_sdl.h`, `ui_close.h` (`-close`), the manager (`manager_*`) |
 
 Builds: the Makefile and `build.bat` compile every `.c` under `src/core`,
 `bios`, `dev`, `net`, `disk`, `ctl` separately (objects in `build/obj/`);
@@ -726,6 +745,9 @@ test scripts get the same lists from `tests/srcs.sh`.
   disk part of the host contract for test stubs),
   `tests/test_disk_safety_linux.sh` (TRIM and a full drive with a real
   guest on KVM)
+- `src/ui_close.h` - `-close` (what the window's X does), shared;
+  `src/close_win.h` - the Windows close dialog and notification-area icon;
+  `tests/test_close.sh` (+ `test_close.c`, `test_close_win.c` under Wine)
 - `src/disk/disk_vdi.c`, `src/disk/disk_vbox.c` - VirtualBox `.vdi` images and
   snapshot chains, and the `.vbox` machine file reader; `tests/test_vdi.sh`
   (against qemu-img) and `tests/test_vdi_chain.sh` (+ `test_vdi_chain.py`,

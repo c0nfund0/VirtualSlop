@@ -408,6 +408,16 @@ static void test_sdl(const char *dir)
               "bar black, picture below it (%06X %06X)", (unsigned)px[0], (unsigned)px[1]);
     }
     g_vga_virtio = keep_virtio;
+    /* the X (-close ask): the power button first, then off */
+    memset(&e, 0, sizeof e);
+    e.type = SDL_QUIT;
+    SDL_PushEvent(&e);
+    sdl_poll(host_ns());
+    CHECK(!g_quit && sdl.close_presses == 1, "first X: not quitting");
+    SDL_PushEvent(&e);
+    sdl_poll(host_ns());
+    CHECK(g_quit, "second X: off");
+    g_quit = 0;
     sdl_close();
 }
 #endif
