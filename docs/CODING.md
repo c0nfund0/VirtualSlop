@@ -319,6 +319,15 @@ one pull request that builds and passes `make test` on its own.
    `service_win.h`, `ui_sdl.h`, `manager_*.h`) are still included into one
    file each; then the platform files (§1.4): argument parsing and config
    into a shared module.
+   Also left: a device table, so that adding a device is one `.c`/`.h`
+   pair plus one line. Today a device is named in up to four places
+   (`legacy_devices_register()` and `machine_reset()` in
+   `src/core/machine.c`, `snap_dev_save_all()` and `snap_apply_ex()`'s tag
+   switch in `src/core/vslop_snap*.c`; §1.3b); one table of
+   `{register, reset, snapshot tag, save, load, busy-check}` entries would
+   replace them. Not done in the split, which changed no behaviour: the
+   reset order in `machine_reset()` and the section order in a snapshot
+   matter and need their own change and test.
 6. ~~**Snapshot save/load for every device** (§1.5)~~ done 2026-12-18
    (`src/core/vslop_snap_dev.c`); since the split each device's section is in
    its own `.c` (§1.3b step 4).

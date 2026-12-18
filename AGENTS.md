@@ -624,6 +624,26 @@ disk; Alt/Ctrl combinations (BIOS shift flags, fixed by the feature agent)
 and a mouse click work, re-tested 2026-12-17 13:09: Stage 1 done.
 
 ## Files
+### Where things are (module map; one `.c` + `.h` per module)
+Parallel agents: find your module here, change its `.c`, and its `.h`
+only if another module needs the new interface. docs/CODING.md 1.3b
+lists what adding a device touches.
+
+| Folder | Modules |
+|---|---|
+| `src/core/` | `base` (helpers, RAM globals, `VSLOP_DEBUG` switches, platform contract `host_*`/`hv_*`), `guest_mem` (the only guest-physical -> host pointer code; ring-field accessors `gpa_ld16`/`gm_ld32`), `bus` (port + MMIO ranges), `machine` (device registration `legacy_devices_register()`, `machine_reset()`, BIOS dispatch, `machine_poll()`), `linux_boot` (`-kernel`), `kbd_layout` (`-kbd`, typing text, `i8042_register()`), `term_filter`, `vslop_config` (`-config`), `snap_fmt` + `vslop_snap` + `vslop_snap_dev` (snapshot format, CPU section, save/load driver), `cpu_topo.h`/`cpu_pmu.h`/`cpu_nested.h` (CPUID/MSR policy, header-only), `vslop_core.h` (includes every interface) |
+| `src/bios/` | built-in BIOS: `regs` (real-mode registers, interrupt injection), `bios_video` (INT 10h, CRTC), `bios_kbd` (INT 09h/16h), `bios_mouse`, `bios_disk` (drives, INT 13h, El Torito), `bios_boot`, `bios_fast.S` |
+| `src/dev/` | one device each: `pic_pit` (PIC, PIT, port 61h), `cmos`, `i8042`, `uart` (COM1), `dev_pci`, `dev_ata`, `dev_ahci`, `dev_pm`, `dev_ioapic`, `dev_acpi`, `dev_smbios`, `dev_fwcfg`, `dev_fw` + `dev_pflash` (`-bios`, `-bios-vars`), `dev_vga`, `dev_display` (pixels for every display), `dev_e1000e`, `dev_virtio` (transport) + `dev_virtio_net` / `dev_virtio_gpu` / `dev_virtiofs`, `dev_xhci` + `usb_hid`, `dev_tpm` (+ `tpm_ppi.asl`) |
+| `src/net/` | `net_user` (the NAT behind either card), `net_nohost` |
+| `src/disk/` | `disk_vdi`, `disk_vbox` (VirtualBox images and `.vbox`) |
+| `src/ctl/` | `control` (control port), `gdbstub`, `serial_tcp` |
+| `src/host/` | host contract per OS: `host_posix.c`/`host_win.c` (sockets, threads, random), `host_fs_posix.c`/`host_fs_win.c` (`-share`'s file system) |
+| `src/` | `plat.h` (lock, atomics, types the platform provides), `vslop.c` (Windows/WHP), `vslop_kvm.c` (Linux/KVM), Windows-only UI headers (`attach*.h`, `service_win.h`), `ui_sdl.h`, the manager (`manager_*`) |
+
+Builds: the Makefile and `build.bat` compile every `.c` under `src/core`,
+`bios`, `dev`, `net`, `disk`, `ctl` separately (objects in `build/obj/`);
+test scripts get the same lists from `tests/srcs.sh`.
+
 - `src/core/vslop_core.h` - every machine module's header in one include
   (platform files, tests). The modules: `src/core/` (base: helpers, RAM
   globals, debug switches and the platform contract; bus; machine: BIOS
@@ -682,8 +702,8 @@ and a mouse click work, re-tested 2026-12-17 13:09: Stage 1 done.
   `tests/test_control_net.c`; `tests/test_control_net.sh` - real sockets
   end to end with `tools/vslop_ctl.py` (`CONTROL_WINE=1`: the Windows build
   under Wine too)
-- `src/ctl/gdbstub.c` - the GDB remote stub, included at the end of
-  `control.h`; platform contract (`gdb_plat_get/set/debug/caps`) at its
+- `src/ctl/gdbstub.c` (+ `.h`) - the GDB remote stub, used by
+  `control.c`; platform contract (`gdb_plat_get/set/debug/caps`) at its
   top. `tests/test_gdb.sh` (+ `test_gdb.c`, `test_gdb_net.c`) tests it,
   `tests/fuzz/fuzz_gdb.c` fuzzes it
 - `src/core/cpu_nested.h` - `-nested`: CPUID VMX/SVM filter and VMX/SVM MSR
@@ -701,8 +721,8 @@ and a mouse click work, re-tested 2026-12-17 13:09: Stage 1 done.
   `test_mgr_child.c`; `--selftest` under Wine)
 - `src/dev/dev_virtio.c` - virtio over PCI (transport for virtio devices);
   `src/dev/dev_virtiofs.c` - shared folders (virtio-fs + FUSE server, `-share`),
-  host side in `src/host/host_fs_posix.c` / `src/host/host_fs_win.c` (included by the
-  platform files and by the test stubs); `tests/test_virtiofs.sh` (+ `.c`),
+  host side in `src/host/host_fs_posix.c` / `src/host/host_fs_win.c` (linked into
+  both programs and the test stubs: `HOST_FS_*` in `tests/srcs.sh`); `tests/test_virtiofs.sh` (+ `.c`),
   `tests/test_virtiofs_linux.sh` (real Linux driver, needs /dev/kvm),
   `tests/fuzz/fuzz_virtiofs.c`; `src/dev/dev_virtio_gpu.c` - the virtio GPU
   (`-vga virtio`), `tests/test_virtio_gpu.sh` (+ `.c`),
