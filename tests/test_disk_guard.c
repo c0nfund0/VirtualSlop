@@ -247,8 +247,30 @@ static void vdi_faults(const char *pristine, const uint8_t *base, const char *wh
     free(d.path);
 }
 
+/* review D17: disk_rw() itself refuses a count whose byte length does not
+ * fit 32 bits (it used to wrap: 2^23 + 1 sectors read 512 bytes and said
+ * yes), whatever the caller checked */
+static void test_rw_bounds(void)
+{
+    char *p = pth("bounds.raw");
+    int fd = open(p, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0 || ftruncate(fd, 1u << 20)) die("bounds disk");
+    close(fd);
+    Disk d;
+    memset(&d, 0, sizeof d);
+    if (!disk_open(&d, p, 1, 512)) die("open bounds disk");
+    d.nsec = 1ull << 40;          /* as if it were huge: only the count is wrong */
+    uint8_t buf[1024];
+    CHECK(!disk_rw(&d, 0, (1u << 23) + 1, buf, 0), "disk_rw: 2^23 + 1 sectors (4 GB + 512 bytes) refused, not read as 512");
+    CHECK(!disk_rw(&d, 0, 1u << 23, buf, 0), "disk_rw: 2^23 sectors (4 GB) refused, not read as 0");
+    CHECK(!disk_rw(&d, 0, 0xFFFFFFFFu, buf, 1), "disk_rw: 2^32 - 1 sectors written: refused");
+    CHECK(disk_rw(&d, 0, 2, buf, 0), "disk_rw: 2 sectors still read");
+    host_close(d.h);
+}
+
 static void test_vdi(void)
 {
+    test_rw_bounds();
     uint8_t u1[16], u2[16], u3[16];
     for (int i = 0; i < 16; i++) { u1[i] = (uint8_t)(0x10 + i); u2[i] = (uint8_t)(0xA0 + i); u3[i] = (uint8_t)(0x60 + i); }
     g_werror_stop = 0;   /* writes here go through disk_rw(): the guest's error, not a pause */
