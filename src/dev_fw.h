@@ -45,7 +45,7 @@
  * Saving: the whole store is written to FILE (atomically, through
  * host_save_file()) a second after the guest stops writing, at the latest
  * ten seconds after its first unsaved write, and at exit. A hard kill loses
- * at most that. Snapshots (vslop_snap.h) do not carry the store yet.
+ * at most that. Snapshots carry the store (section FWV, snap_save_fwvars() below).
  */
 #include "dev_pflash.h"
 
@@ -169,6 +169,37 @@ static void fw_load(const char *path)
         fprintf(stderr, "vslop: UEFI variables: %s created from %s\n", g_bios_vars, g_bios_vars_from);
     }
 }
+#ifdef SNAP_T_FWV   /* in vslop: the snapshot section (vslop_snap_dev.h) */
+static void snap_save_fwvars(SnapBuf *out)
+{
+    SnapBuf b = { 0 };
+    snap_pu8(&b, (uint8_t)(fw_flash_len != 0));
+    if (fw_flash_len) {
+        snap_pu8(&b, fw_flash.cmd); snap_pu8(&b, fw_flash.wcycle); snap_pu8(&b, fw_flash.status);
+        snap_pbytes(&b, fw_vars, fw_flash_len);
+    }
+    snap_section(out, SNAP_T_FWV, &b);
+}
+static int snap_load_fwvars(SnapRd *r, int apply)
+{
+    uint8_t present, cmd, wc, st; uint32_t n;
+    if (!snap_gu8(r, &present)) return 0;
+    if (present != (fw_flash_len != 0))
+        return snap_fail("the snapshot was taken %s -bios-vars; this machine is the other way", present ? "with" : "without");
+    if (!present) return 1;
+    if (!snap_gu8(r, &cmd) || !snap_gu8(r, &wc) || !snap_gu8(r, &st) || !snap_gu32(r, &n) || n > r->n - r->i) return 0;
+    if (n != fw_flash_len)
+        return snap_fail("the snapshot's UEFI variable store is %u bytes, this firmware's %u: another firmware?", n, fw_flash_len);
+    if (!apply) { r->i += n; return 1; }
+    memcpy(fw_vars, r->p + r->i, n);
+    r->i += n;
+    fw_flash.cmd = cmd; fw_flash.wcycle = wc ? 1 : 0; fw_flash.status = st;
+    fw_vars_last = host_ns();
+    if (!fw_vars_first) fw_vars_first = fw_vars_last;
+    return 1;
+}
+#endif
+
 static void fw_init(void)
 {
     memcpy(fw_mem, fw_img, fw_size);   /* the flash's part of fw_mem is not mapped */

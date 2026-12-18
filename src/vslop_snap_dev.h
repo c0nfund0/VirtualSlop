@@ -51,6 +51,7 @@ static int snap_fail(const char *fmt, ...)
 #define SNAP_T_VGPU SNAP_TAG4('V', 'G', 'P', '0')
 #define SNAP_T_VFS  SNAP_TAG4('V', 'F', 'S', '0')
 #define SNAP_T_TPM  SNAP_TAG4('T', 'P', 'M', '0')
+#define SNAP_T_FWV  SNAP_TAG4('F', 'W', 'V', '0')
 
 static void snap_pbytes(SnapBuf *b, const void *p, uint32_t n) { snap_pu32(b, n); snap_put(b, p, n); }
 /* Exactly n bytes, length-prefixed (a fixed-size array). */
@@ -821,6 +822,15 @@ static int snap_load_tpm(SnapRd *r, int apply)
 #endif
 }
 
+/* ------------------------------------------- UEFI variable store (-bios-vars)
+ * The flash chip's bytes and its command state. A load rolls the store
+ * back with the rest of the machine and marks it unsaved, so -bios-vars
+ * FILE follows a second later (the variables the snapshot's guest saw,
+ * not newer ones it never knew). Without -bios-vars: just "absent". */
+/* In dev_fw.h (included after this file; the flash state is its own). */
+static void snap_save_fwvars(SnapBuf *out);
+static int snap_load_fwvars(SnapRd *r, int apply);
+
 /* ------------------------------------------------------ save-time check */
 static int snap_dev_check(void)
 {
@@ -847,7 +857,7 @@ static void snap_dev_save_all(SnapBuf *b)
 {
     snap_save_ioapic(b); snap_save_pm(b); snap_save_fwcfg(b); snap_save_bios(b); snap_save_vga(b);
     snap_save_disks(b); snap_save_ata(b); snap_save_ahci(b); snap_save_xhci(b); snap_save_e1k(b);
-    snap_save_vgpu(b); snap_save_vfs(b); snap_save_tpm(b);
+    snap_save_vgpu(b); snap_save_vfs(b); snap_save_tpm(b); snap_save_fwvars(b);
     snap_save_pci(b);
 }
 /* After every section applied: what depends on several of them. */
