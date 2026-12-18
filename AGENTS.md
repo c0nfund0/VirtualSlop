@@ -470,6 +470,26 @@ Device status in one line each (Linux/KVM):
   run clean. README starts with a warning that vslop is not a safe
   boundary. `docs/security.html` explains SEC-001/002 as a tutorial (cause,
   impact, other languages, rules for C); read it before writing device code.
+- Control-plane transports (WP-F, 2026-12-19, branch wp-f-transport):
+  `-control pipe:NAME[,token=T]` beside a TCP port (one session at a time:
+  a login on the other listener gets `ERR busy`), Windows `\\.\pipe\vslop-NAME` (attach_win.h's
+  DACL, first instance, no remote clients; owner = `-attach-owner`),
+  Linux AF_UNIX 0600 in `$XDG_RUNTIME_DIR` (or a path; peer uid
+  checked); no token on a pipe unless given (vslop greets first);
+  `host_local_*()` in control.h's contract. `-serial tcp:PORT,token=T`
+  (first line) and `-serial pipe:NAME`. A token the owner gave is never
+  printed. vslop-manager gives every VM `-control pipe:ID` (Reset, Shut
+  down through it) and passes only stdin/stdout handles to its children
+  (`spawn_with()`). `vslop_ctl.py pipe:NAME|unix:PATH`, token `none`;
+  gdb-proxy loopback only. `vslop_mgr.py`: `list` shows `token *`, new
+  `token NAME`, forced serial token for builds that know it.
+  `vslop_serial.py --token`, `mgr:` fetches it. Tested: test_control,
+  test_control_net (Linux + `CONTROL_WINE=1` named pipes with
+  `tests/test_pipe_client.c`), test_mgr, test_serial_wait, manager
+  `--selftest` (Reset through a pipe), a KVM guest. **Not run on WHP /
+  real Windows** (pipe DACL enforcement, the manager's pipe use, Python's
+  Windows pipe client); the host's vslop_mgr.py must be reinstalled for
+  `list`/`token`/serial tokens (the new clients still read the old one).
 - Control port (`-control [ADDR:]PORT[,token=SECRET]`, `src/ctl/control.c`):
   a TCP line protocol for another program - an agent in a second vslop
   guest, through 10.0.2.2 - to type, click, take screenshots (PNG), read

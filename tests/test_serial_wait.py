@@ -350,9 +350,11 @@ check(rc == 2, "bad regex -> 2", out)
 rc, out = run([TOOL, "nohostport", "linux-login"])
 check(rc == 2, "bad address -> 2", out)
 
-# 10. mgr:NAME through a fake manager (token, then "list" as DATA), and
-# vslop_mgrctl.py's "serial" command.
-def fake_mgr(rows, token="t0k"):
+# 10. mgr:NAME through a fake manager (token, then "list" as DATA; with
+# serial_token, also "token NAME" as vslop_mgr.py has it since 2026-12-19,
+# else "ERR unknown command" as older ones answer), and vslop_mgrctl.py's
+# "serial" command.
+def fake_mgr(rows, token="t0k", serial_token=None):
     ls = socket.socket()
     ls.bind(("127.0.0.1", 0))
     ls.listen(4)
@@ -374,9 +376,14 @@ def fake_mgr(rows, token="t0k"):
                 if w == "list":
                     b = rows.encode()
                     c.sendall(b"DATA %d list\n" % len(b) + b)
-                else:
+                elif w.startswith("token ") and serial_token:
+                    c.sendall(b"OK control - serial %s\n" % serial_token.encode())
+                elif w == "quit":
                     c.sendall(b"OK bye\n")
                     break
+                else:
+                    c.sendall(b"ERR unknown command (try help)\n")
+            fh.close()
             c.close()
     threading.Thread(target=serve, daemon=True).start()
     return ls
@@ -408,8 +415,30 @@ m2 = fake_mgr("w11 build 0123456789ab pid 7 running up 30s control 127.0.0.1:500
 rc, out = run([MGRCTL, "127.0.0.1:%d" % m2.getsockname()[1], "env", "serial", "w11", "windows-ready", "--timeout", "5"],
               {"VSLOP_MGR_TOKEN": "t0k"})
 check(rc == 0, "vslop_mgrctl.py serial NAME", out)
+# a manager that gives a serial token: it goes first on the line
+def ready_after_token(c, f):
+    if not f.recv_until(c, b"\n"):
+        return
+    if f.got != b"s3rial-token-1\n":
+        return                          # wrong token: closed, as vslop does
+    c.sendall(b"EVENT: The CMD command is now available.\r\n")
+    time.sleep(1)
+
+
+f = FakeLine(ready_after_token)
+m3 = fake_mgr("w11 build 0123456789ab pid 7 running up 30s control 127.0.0.1:5000 token * serial 127.0.0.1:%d\n" % f.port,
+              serial_token="s3rial-token-1")
+rc, out = run([TOOL, "mgr:w11", "windows-ready", "--timeout", "5"], dict(env, VSLOP_MGR="127.0.0.1:%d" % m3.getsockname()[1]))
+check(rc == 0, "mgr:NAME sends the serial token from \"token NAME\"", out)
+f = FakeLine(ready_after_token)
+rc, out = run([TOOL, "127.0.0.1:%d" % f.port, "windows-ready", "--timeout", "5", "--token", "env"], {"VSLOP_SERIAL_TOKEN": "s3rial-token-1"})
+check(rc == 0, "--token env", out)
+f = FakeLine(ready_after_token)
+rc, out = run([TOOL, "127.0.0.1:%d" % f.port, "windows-ready", "--timeout", "5", "--token", "wrong-token-1"])
+check(rc == 1 and "closed" in out, "wrong --token: the line closes -> 1", out)
 m.close()
 m2.close()
+m3.close()
 
 print("%d checks, %d failed" % (checks, failed))
 sys.exit(1 if failed else 0)

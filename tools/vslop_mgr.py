@@ -51,12 +51,16 @@ Commands:
                              quoted as a shell would ('...' or "...", no
                              backslash escapes); -> "OK started NAME pid N
                              [control 127.0.0.1:P token T] [serial
-                             127.0.0.1:P]"
+                             127.0.0.1:P]" (the serial line's token: see
+                             "token")
   stop NAME                  power off through its control port, else
                              terminate; then kill if it does not end
   kill NAME                  end it at once
   list                       instances (DATA): name, build, pid, state,
-                             uptime, control port and token
+                             uptime, control port, "token *" (never the
+                             token itself), serial port
+  token NAME                 -> "OK control T serial T": the instance's
+                             control and serial tokens ("-" for none)
   log NAME [BYTES]           the end of its console.log (DATA)
   files                      images in the allowed folders (DATA)
   rminst NAME                delete a stopped instance's folder
@@ -75,8 +79,11 @@ Rules start enforces (each instance is a vslop the guest may not escape):
   - -net user becomes -net user,nohost (,model= and ,restrict=internet stay; ,host is
     refused): a test instance cannot reach this host (this manager, control
     ports, other services on 127.0.0.1)
-  - -control and -serial tcp: listen on 127.0.0.1 only; -control gets a
-    random token if none is given; PORT may be "auto"
+  - -control and -serial tcp: listen on 127.0.0.1 only; PORT may be
+    "auto"; -control gets a random token if none is given, and so does
+    -serial (tcp:PORT[,token=T]) when the build knows serial tokens (vslop
+    from 2026-12-19; older builds get none). Not pipe: (a guest could not
+    reach it)
 Instances keep running if the manager ends; a new manager does not know them.
 """
 import argparse
@@ -178,7 +185,7 @@ class Instance:
         self.name, self.build, self.folder = name, build, folder
         self.proc = None
         self.t0 = time.time()
-        self.ctl_port = self.ctl_token = self.serial_port = None
+        self.ctl_port = self.ctl_token = self.serial_port = self.serial_token = None
         self.ro, self.rw = set(), set()     # file_key()s
         self.rop, self.rwp = set(), set()   # the same files' norm()ed paths
         self.dirs = []                      # -share folders: (norm()ed path, read-only)
@@ -235,6 +242,21 @@ class Manager:
     # --------------------------------------------------------------- builds
     def build_path(self, sha):
         return os.path.join(self.builds_dir, sha, self.exe)
+
+    SERIAL_TOKEN_MARK = b"pipe:NAME[,token=SECRET]"   # in vslop's -serial message since serial tokens
+
+    def knows_serial_token(self, sha):
+        """Does this build take -serial tcp:PORT,token=T? (Older builds
+        refuse the option and would not start.)"""
+        if not hasattr(self, "_serial_tok"):
+            self._serial_tok = {}
+        if sha not in self._serial_tok:
+            try:
+                with open(self.build_path(sha), "rb") as f:
+                    self._serial_tok[sha] = self.SERIAL_TOKEN_MARK in f.read()
+            except OSError:
+                self._serial_tok[sha] = False
+        return self._serial_tok[sha]
 
     def list_builds(self):
         out = []
@@ -444,9 +466,18 @@ class Manager:
             inst.ctl_token = tok
             return "127.0.0.1:%d,token=%s" % (inst.ctl_port, tok)
         elif kind == "serial":
-            if not v.startswith("tcp:"):
-                raise Refused("-serial: tcp:[127.0.0.1:]PORT only")
-            inst.serial_port = self._port(v[4:], "-serial")
+            addr, _, tok = v.partition(",")
+            if not addr.startswith("tcp:") or (tok and not tok.startswith("token=")):
+                raise Refused("-serial: tcp:[127.0.0.1:]PORT[,token=SECRET] only")
+            tok = tok[6:]
+            if tok and not TOKEN_RE.match(tok):
+                raise Refused("-serial: the token must be 8 to 128 of A-Z a-z 0-9 . _ ~ + / = -")
+            inst.serial_port = self._port(addr[4:], "-serial")
+            if self.knows_serial_token(inst.build):
+                inst.serial_token = tok or secrets.token_hex(16)
+                return "tcp:127.0.0.1:%d,token=%s" % (inst.serial_port, inst.serial_token)
+            if tok:
+                raise Refused("-serial: this build does not know ,token= (an older vslop)")
             return "tcp:127.0.0.1:%d" % inst.serial_port
         else:
             raise Refused("internal: unknown kind %s" % kind)
@@ -594,11 +625,21 @@ class Manager:
             i = self.inst[n]
             run = i.running()
             state = "running" if run else "exited %s%s" % (i.proc.returncode, " (%s)" % i.how if i.how else "")
+            # "token *": the column stays (older clients count columns),
+            # the token does not - "token NAME" gives it to whoever asks
             rows.append("%s build %s pid %d %s up %ds control %s token %s serial %s" % (
                 n, i.build[:12], i.proc.pid, state.replace(" ", "_"), int(now - i.t0),
-                "127.0.0.1:%d" % i.ctl_port if i.ctl_port else "-", i.ctl_token or "-",
+                "127.0.0.1:%d" % i.ctl_port if i.ctl_port else "-", "*" if i.ctl_token else "-",
                 "127.0.0.1:%d" % i.serial_port if i.serial_port else "-"))
         return "".join(r + "\n" for r in rows)
+
+    def cmd_token(self, words):
+        if len(words) != 1 or not NAME_RE.match(words[0]):
+            raise Refused("token NAME")
+        i = self.inst.get(words[0])
+        if not i:
+            raise Refused("no instance %s" % words[0])
+        return "control %s serial %s" % (i.ctl_token or "-", i.serial_token or "-")
 
     def cmd_log(self, words):
         if not 1 <= len(words) <= 2 or not NAME_RE.match(words[0]):
@@ -747,6 +788,11 @@ class Conn:
                 r = m.cmd_start(args)
             self.send("OK " + r)
             return "OK", r
+        if cmd == "token":
+            with m.lock:
+                r = m.cmd_token(rest)
+            self.send("OK " + r)
+            return "OK", "tokens of %s" % rest[0]      # the audit log keeps no tokens
         if cmd in ("stop", "kill"):
             with m.lock:
                 i = m._get(rest, "%s NAME" % cmd)

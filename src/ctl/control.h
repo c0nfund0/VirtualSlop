@@ -1,16 +1,36 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * control.h - the control port: another program (a script, an agent in a
- * second vslop guest) drives and inspects this machine over TCP.
+ * second vslop guest, vslop-manager.exe) drives and inspects this machine
+ * over TCP or a local pipe.
  *
- *   -control [ADDR:]PORT[,token=SECRET]
+ *   -control [ADDR:]PORT[,token=SECRET]     TCP
+ *   -control pipe:NAME[,token=SECRET]       Windows: \\.\pipe\vslop-NAME;
+ *                                           Linux: AF_UNIX socket
+ *                                           $XDG_RUNTIME_DIR/vslop-NAME (NAME
+ *                                           with a '/': that path)
+ * Both may be given (one of each). Off unless asked for.
  *
- * Off unless asked for. Listens on 127.0.0.1 unless ADDR says otherwise. A
- * guest with -net user reaches the host's 127.0.0.1 as 10.0.2.2, so every
- * such guest on this host - this machine's own included - can connect: the
- * first line a client sends must be the token, or the connection is closed.
- * Without token= a random one is made and printed at start. One client at a
- * time; an unauthenticated one is dropped after 10 s.
+ * TCP listens on 127.0.0.1 unless ADDR says otherwise. A guest with -net
+ * user,host reaches the host's 127.0.0.1 as 10.0.2.2, so the first line a
+ * client sends must be the token, or the connection is closed. Without
+ * token= a random one is made and printed at start (a token the owner gave
+ * is never printed). An unauthenticated client is dropped after 10 s.
+ *
+ * The local pipe is for this user only: on Windows an access list with only
+ * SYSTEM, the Administrators and the owner (-attach-owner SID, else the
+ * user vslop runs as), FILE_FLAG_FIRST_PIPE_INSTANCE (a name another
+ * process holds is refused, never shared) and PIPE_REJECT_REMOTE_CLIENTS;
+ * on Linux a socket file of mode 0600 in a folder only the user can enter
+ * ($XDG_RUNTIME_DIR, else /tmp/vslop-UID, made 0700), and a peer of another
+ * user (SO_PEERCRED) is refused. That is the authentication: without
+ * token= no token is asked for, and vslop greets the client at once with
+ * its "OK vslop control 1 ..." line; with token= it is as on TCP.
+ *
+ * One session at a time: each listener serves one client at a time (the
+ * next waits to be accepted), and across the two a client that logs in
+ * while the other listener's session is open gets "ERR busy ..." and is
+ * closed.
  *
  * Protocol: lines of text, '\n' (or "\r\n") at the end, at most CTL_LINE_MAX
  * bytes. Each command gets exactly one reply:
@@ -83,6 +103,17 @@ typedef struct {
 /* ------------------------------------------------- platform contract
  * Sockets for the listening ports (this one and serial_tcp.h), blocking: */
 intptr_t host_listen(uint32_t ip, uint16_t port);   /* listening TCP socket, -1 = failed */
+/* Local listeners (pipe:NAME, see above), for one client at a time. A
+ * connection is used only through the host_local_* calls below; the
+ * listener's own thread does all of them. where: what to show (the pipe
+ * or socket path). -1 = failed, the reason in err. */
+#define CTL_PIPE_MAX   100           /* longest NAME (a path on Linux) */
+intptr_t host_local_listen(const char *name, char *where, size_t wn, char *err, size_t errn);
+intptr_t host_local_accept(intptr_t ls);            /* waits for the next client; -1 = failed */
+int      host_local_recv_wait(intptr_t c, void *p, int n, int ms);   /* as host_recv_wait */
+int      host_local_send_all(intptr_t c, const void *p, size_t n);   /* 1 = all sent */
+void     host_local_close(intptr_t c);              /* this client is done (the listener stays) */
+int      ctl_pipe_name_ok(const char *name);        /* NAME's form, the same on every host */
 intptr_t host_accept(intptr_t ls);                  /* next connection, -1 = failed */
 int      host_recv_wait(intptr_t s, void *p, int n, int ms);  /* bytes; 0 = closed or failed; -1 = none within ms */
 int      host_send_all(intptr_t s, const void *p, size_t n);  /* 1 = all sent */
@@ -95,14 +126,22 @@ void     ctl_plat_stat(CtlOut *o);                  /* append CPU 0's state, as 
 void     ctl_plat_kick(int all);
 CTL_PRINTF(2, 3) void co_printf(CtlOut *o, const char *fmt, ...);
 struct ctl_cfg_state {
-    int on;
+    int on;                          /* any -control (TCP or pipe) */
+    int tcp;                         /* the TCP listener: */
     uint32_t ip;
     uint16_t port;
     char token[CTL_TOKEN_MAX + 1];
+    int token_given;                 /* the owner gave it: never printed */
     intptr_t ls;
+    int pipe;                        /* the local listener (pipe:NAME): */
+    char pipe_name[CTL_PIPE_MAX + 1];
+    char pipe_token[CTL_TOKEN_MAX + 1];   /* empty: none asked for */
+    intptr_t pipe_ls;
 };
 extern struct ctl_cfg_state ctl_cfg;
 int ctl_parse_addr(const char *s, size_t len, uint32_t *ip, uint16_t *port);
+int ctl_parse_token(const char *opt, const char *t, char *out, char *err, size_t errn);
+int ctl_token_eq(const char *want, const char *got, size_t n);
 int ctl_parse_opt(const char *arg, char *err, size_t errn);
 int ctl_make_token(void);
 extern volatile int ctl_paused;
@@ -150,6 +189,8 @@ typedef struct CtlConn {
     int mx, my;                      /* PS/2 pointer: where the last "mouse" put it */
     uint8_t mods;                    /* modifiers "key" holds down: 1 shift, 2 ctrl, 4 alt */
     int gdb;                         /* speaking GDB's remote protocol (gdbstub.h) */
+    const char *want;                /* the token to ask for; NULL: ctl_cfg.token */
+    int (*on_auth)(struct CtlConn *c);   /* NULL, or 0 = refuse this login (it said why) */
 } CtlConn;
 
 void ctl_reply(CtlConn *c, const char *fmt, ...) CTL_PRINTF(2, 3);

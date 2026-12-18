@@ -13,7 +13,10 @@
  *   bit 4  a 32x24 framebuffer is on (screen, text and mouse take that path)
  *   bit 5  already authenticated (else the token must come first)
  *   bits 6-7  how the bytes arrive: all at once, 1, 7 or 64 at a time
- *   flags == FFh: only the option parsers
+ *   flags == FFh: only the option parsers (TCP and pipe: forms)
+ *   flags == FEh: the serial line's token login (serial_tcp.c,
+ *            stcp_auth_feed): the next byte is the piece size, then
+ *            the bytes a -serial ...,token= client sends
  * Seeds: tests/fuzz/make_seeds.py control. Build and run with
  * tests/fuzz/build.sh control and tests/fuzz/run.sh control.
  */
@@ -32,9 +35,30 @@ static void fz_options(const uint8_t *d, size_t n)
     ctl_parse_opt(arg, err, sizeof err);
     stcp_parse_opt(arg);
     if (strncmp(arg, "tcp:", 4)) { char t[310]; snprintf(t, sizeof t, "tcp:%s", arg); stcp_parse_opt(t); }
+    if (strncmp(arg, "pipe:", 5)) { char t[310]; snprintf(t, sizeof t, "pipe:%s", arg); ctl_parse_opt(t, err, sizeof err); stcp_parse_opt(t); }
+    ctl_pipe_name_ok(arg);
     memset(&ctl_cfg, 0, sizeof ctl_cfg);
     strcpy(ctl_cfg.token, FZ_TOKEN);
     stcp.on = 0;
+    stcp.token[0] = 0;
+}
+
+/* The serial login: whatever arrives, in pieces; it ends at the first
+ * verdict, and *used never runs past the piece. */
+static void fz_serial_login(const uint8_t *d, size_t n)
+{
+    if (!n) return;
+    size_t piece = d[0] ? d[0] : 1;
+    d++; n--;
+    StcpAuth a;
+    memset(&a, 0, sizeof a);
+    while (n) {
+        size_t k = n < piece ? n : piece, used = 0;
+        int r = stcp_auth_feed(&a, FZ_TOKEN, d, k, &used);
+        if (used > k || a.n > sizeof a.line) abort();
+        if (r) return;
+        d += k; n -= k;
+    }
 }
 
 int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n)
@@ -49,6 +73,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n)
     uint8_t f = d[0];
     d++; n--;
     if (f == 0xFF) { fz_options(d, n); return 0; }
+    if (f == 0xFE) { fz_serial_login(d, n); return 0; }
 
     /* the same starting state for every input */
     g_usb = f & 1;

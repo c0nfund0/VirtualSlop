@@ -489,10 +489,11 @@ static void service_tests(void)
     const char *args[MGR_SVC_ARGS];
     static char store[MGR_SVC_ARGS][MGR_PATH];
     int na = mgr_service_args(&vm, "C:\\lib\\My VM\\vm.cfg", "S-1-5-21-1-2-3-1001", 90, args, store, MGR_SVC_ARGS);
-    CHECK(na == 15 && !strcmp(args[0], "-service") && !strncmp(args[1], "vslop-My-VM-", 12) && !strcmp(args[3], "C:\\lib\\My VM\\vm.cfg") &&
-          !strcmp(args[5], "none") && !strcmp(args[7], args[1] + 6) && !strcmp(args[9], "S-1-5-21-1-2-3-1001") &&
-          !strcmp(args[11], "90") && !strcmp(args[13], "4") && !strcmp(args[14], "-x y"),
-          "service args (%d): %s %s ... %s", na, na > 1 ? args[1] : "", na > 7 ? args[7] : "", na > 14 ? args[14] : "");
+    CHECK(na == 17 && !strcmp(args[0], "-service") && !strncmp(args[1], "vslop-My-VM-", 12) && !strcmp(args[3], "C:\\lib\\My VM\\vm.cfg") &&
+          !strcmp(args[5], "none") && !strcmp(args[7], args[1] + 6) && !strcmp(args[8], "-control") &&
+          !strncmp(args[9], "pipe:", 5) && !strcmp(args[9] + 5, args[7]) && !strcmp(args[11], "S-1-5-21-1-2-3-1001") &&
+          !strcmp(args[13], "90") && !strcmp(args[15], "4") && !strcmp(args[16], "-x y"),
+          "service args (%d): %s %s ... %s", na, na > 1 ? args[1] : "", na > 7 ? args[7] : "", na > 16 ? args[16] : "");
     cfg_win_paths = 0;
 }
 

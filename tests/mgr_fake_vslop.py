@@ -3,10 +3,14 @@
 """A stand-in for vslop for tests/test_mgr.py: prints its arguments, and
 with -control serves the control port's login and "poweroff". -m 1: exit 3
 at once; -m 2: refuse poweroff (the manager must terminate it); -create P MB:
-make the file and exit."""
+make the file and exit. -serial tcp:A:P[,token=T]: says "fake serial
+hello" to each client (after its token line, if T).
+Like vslop since serial tokens, it holds "pipe:NAME[,token=SECRET]" (the
+manager looks for that before giving -serial a token)."""
 import json
 import socket
 import sys
+import threading
 import time
 
 a = sys.argv[1:]
@@ -19,6 +23,27 @@ if "-create" in opt:
     sys.exit(0)
 if opt.get("-m") == "1":
     sys.exit(3)
+
+
+def serial(spec):
+    addr, _, tok = spec[4:].partition(",token=")
+    host, port = addr.rsplit(":", 1)
+    ls = socket.socket()
+    ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    ls.bind((host, int(port)))
+    ls.listen(1)
+    while True:
+        s, _ = ls.accept()
+        if tok and s.makefile("rb").readline().decode().strip() != tok:
+            s.close()
+            continue
+        s.sendall(b"fake serial hello\r\n")
+        time.sleep(0.5)
+        s.close()
+
+
+if opt.get("-serial", "").startswith("tcp:"):
+    threading.Thread(target=serial, args=(opt["-serial"],), daemon=True).start()
 if "-control" in opt:
     addr, tok = opt["-control"].split(",token=")
     host, port = addr.rsplit(":", 1)

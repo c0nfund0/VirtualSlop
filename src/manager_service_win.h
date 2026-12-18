@@ -413,9 +413,17 @@ static int press_power(const VmItem *it, char *err, size_t errn)
     if (!ok) snprintf(err, errn, "the VM did not take the message");
     return ok;
 }
-/* the control port's "shutdown SECONDS" */
-static int ctl_shutdown(const MgrVm *vm, char *err, size_t errn)
+/* the control port's "shutdown SECONDS": through the VM's control pipe,
+ * else (a VM an older manager started) its TCP control port, if any */
+static int ctl_shutdown(const VmItem *it, char *err, size_t errn)
 {
+    const MgrVm *vm = &it->vm;
+    char id[64], c[40];
+    vm_ids(it, id, sizeof id, NULL, 0);
+    snprintf(c, sizeof c, "shutdown %d", SVC_TIMEOUT);
+    int r = ctl_pipe_cmd(id, c, err, errn);
+    if (r >= 0) return r;
+    if (!vm->control_port) { snprintf(err, errn, "no control pipe or port"); return 0; }
     WSADATA wd;
     WSAStartup(MAKEWORD(2, 2), &wd);
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -440,7 +448,7 @@ static int ctl_shutdown(const MgrVm *vm, char *err, size_t errn)
 }
 
 /* Shut down: as a service, stop the service (vslop presses the power
- * button and waits); else the power button through the control port (vslop
+ * button and waits); else the power button through the control pipe (vslop
  * switches off after SVC_TIMEOUT) or the attach pipe (the manager offers to
  * terminate after SHUTDOWN_WAIT_MS). */
 static void do_shutdown(void)
@@ -457,7 +465,7 @@ static void do_shutdown(void)
     }
     int r = run_find(it->dir);
     if (r < 0) return;
-    if ((it->vm.control_port && ctl_shutdown(&it->vm, err, sizeof err)) || press_power(it, err2, sizeof err2)) {
+    if (ctl_shutdown(it, err, sizeof err) || press_power(it, err2, sizeof err2)) {
         g_run[r].stopping = 1;
         g_run[r].wait_s = SHUTDOWN_WAIT_MS / 1000;
         set_state_text(it->dir, L"shutting down");

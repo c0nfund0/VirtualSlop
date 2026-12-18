@@ -17,5 +17,8 @@ read 0x1000 0x10
 debug stat,keys
 debug
 debug off
+resize 1920 1080
+resize 0x10 99999999999999999999
+resize 1 2 3
 gdb
 quit

@@ -74,9 +74,53 @@ static void test_options(void)
     CHECK(stcp_parse_opt("tcp:5556") && stcp.ip == 0x7F000001u && stcp.port == 5556, "serial tcp");
     CHECK(stcp_parse_opt("tcp:0.0.0.0:7") && stcp.ip == 0 && stcp.port == 7, "serial tcp addr");
     CHECK(!stcp_parse_opt("udp:5556") && !stcp_parse_opt("tcp:") && !stcp_parse_opt("tcp:x") && !stcp_parse_opt("5556"), "serial bad");
+    CHECK(stcp_parse_opt("tcp:5556,token=serial-tok") && !stcp.local && stcp.port == 5556 && !strcmp(stcp.token, "serial-tok"), "serial tcp token");
+    CHECK(stcp_parse_opt("tcp:5557") && !stcp.token[0], "serial: a later option without a token has none");
+    CHECK(stcp_parse_opt("pipe:com1") && stcp.local && !strcmp(stcp.name, "com1"), "serial pipe");
+    CHECK(stcp_parse_opt("pipe:/run/x/com1.sock,token=abcdefgh") && stcp.local && !strcmp(stcp.name, "/run/x/com1.sock") &&
+          !strcmp(stcp.token, "abcdefgh"), "serial pipe path, token");
+    static const char *const sbad[] = { "tcp:5556,", "tcp:5556,token=short", "tcp:5556,tok=abcdefgh", "pipe:", "pipe:.x", "pipe:a b",
+                                        "pipe:a,b", "pipe:a\\b", "pipe:x,token=", "tcp:5556,token=bad token1" };
+    for (size_t i = 0; i < sizeof sbad / sizeof sbad[0]; i++) CHECK(!stcp_parse_opt(sbad[i]), "bad serial option accepted: \"%s\"", sbad[i]);
     stcp.on = 0;
+    stcp.token[0] = 0;
+
+    /* pipe:NAME: beside a TCP port; a token given is remembered as given */
+    memset(&ctl_cfg, 0, sizeof ctl_cfg);
+    CHECK(ctl_parse_opt("pipe:vm-1.a_b", err, sizeof err) && ctl_cfg.pipe && !ctl_cfg.tcp && ctl_cfg.on &&
+          !strcmp(ctl_cfg.pipe_name, "vm-1.a_b") && !ctl_cfg.pipe_token[0], "pipe:NAME");
+    CHECK(ctl_parse_opt("5555,token=abcdefgh", err, sizeof err) && ctl_cfg.tcp && ctl_cfg.pipe && ctl_cfg.token_given, "TCP beside the pipe");
+    CHECK(ctl_parse_opt("pipe:/run/user/1000/v.sock,token=pipetoken1", err, sizeof err) && !strcmp(ctl_cfg.pipe_name, "/run/user/1000/v.sock") &&
+          !strcmp(ctl_cfg.pipe_token, "pipetoken1") && !strcmp(ctl_cfg.token, "abcdefgh"), "pipe:PATH,token");
+    CHECK(ctl_parse_opt("5556", err, sizeof err) && !ctl_cfg.token_given && !ctl_cfg.token[0], "TCP without a token: not given");
+    static const char *const pbad[] = { "pipe:", "pipe:.hidden", "pipe:a b", "pipe:a\\b", "pipe:a,token=short", "pipe:a,x=1",
+        "pipe:0123456789012345678901234567890123456789012345678901234567890123456789" };
+    for (size_t i = 0; i < sizeof pbad / sizeof pbad[0]; i++)
+        CHECK(!ctl_parse_opt(pbad[i], err, sizeof err) && err[0], "bad pipe option accepted: \"%s\"", pbad[i]);
+    CHECK(ctl_pipe_name_ok("a") == 1 && ctl_pipe_name_ok("a/b") == 2 && !ctl_pipe_name_ok("") && !ctl_pipe_name_ok("a\x01"), "pipe names");
+    memset(&ctl_cfg, 0, sizeof ctl_cfg);
+
+    /* the constant-time comparison and the serial token line */
+    CHECK(ctl_token_eq("abcdefgh", "abcdefgh", 8) && !ctl_token_eq("abcdefgh", "abcdefgX", 8) && !ctl_token_eq("abcdefgh", "abcdefg", 7) &&
+          !ctl_token_eq("abcdefgh", "abcdefghi", 9) && !ctl_token_eq("", "", 0), "ctl_token_eq");
+    {
+        StcpAuth a;
+        size_t used;
+        memset(&a, 0, sizeof a);
+        CHECK(stcp_auth_feed(&a, "abcdefgh", (const uint8_t *)"abc", 3, &used) == 0 && used == 3, "serial login: part");
+        CHECK(stcp_auth_feed(&a, "abcdefgh", (const uint8_t *)"defgh\r\nls\r", 10, &used) == 1 && used == 7, "serial login: CRLF, rest kept");
+        memset(&a, 0, sizeof a);
+        CHECK(stcp_auth_feed(&a, "abcdefgh", (const uint8_t *)"abcdefgX\n", 9, &used) == -1, "serial login: wrong");
+        memset(&a, 0, sizeof a);
+        CHECK(stcp_auth_feed(&a, "abcdefgh", (const uint8_t *)"\n", 1, &used) == -1, "serial login: empty");
+        memset(&a, 0, sizeof a);
+        uint8_t big[300];
+        memset(big, 'a', sizeof big);
+        CHECK(stcp_auth_feed(&a, "abcdefgh", big, sizeof big, &used) == -1 && used <= CTL_TOKEN_MAX + 2, "serial login: too long");
+    }
 }
 
+static int test_refuse(CtlConn *c) { ctl_reply(c, "ERR busy: test"); return 0; }
 static void test_auth(void)
 {
     strcpy(ctl_cfg.token, "s3cret-token");
@@ -116,6 +160,19 @@ static void test_auth(void)
     r = cmd("");
     CHECK(!conn_open, "empty token must never match");
     strcpy(ctl_cfg.token, "s3cret-token");
+    /* a listener's own token (the pipe's), and a refused login (busy) */
+    ctl_conn_init(&conn, stub_send, 0);
+    conn.want = "pipe-token-1";
+    r = cmd("s3cret-token");
+    CHECK(!conn_open && starts(r, "ERR auth"), "another listener's token");
+    ctl_conn_init(&conn, stub_send, 0);
+    conn.want = "pipe-token-1";
+    r = cmd("pipe-token-1");
+    CHECK(conn_open && conn.authed, "the listener's own token");
+    ctl_conn_init(&conn, stub_send, 0);
+    conn.on_auth = test_refuse;
+    r = cmd("s3cret-token");
+    CHECK(!conn_open && !conn.authed && starts(r, "ERR busy"), "on_auth refuses: %s", r);
 }
 
 static void test_lines(void)

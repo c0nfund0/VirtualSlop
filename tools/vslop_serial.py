@@ -3,12 +3,16 @@
 """Wait for a guest's serial console instead of sleeping. Standard library only.
 
   vslop_serial.py TARGET STEP... [--timeout S] [--failon REGEX] [--log FILE] [--fresh]
+                  [--token T]
 
-TARGET is where vslop's -serial tcp: listens: HOST:PORT (from inside a vslop
-guest with -net user, the host's 127.0.0.1 is 10.0.2.2), or mgr:NAME for an
-instance of tools/vslop_mgr.py started with -serial tcp:auto: its port is
-looked up with the manager's "list" ($VSLOP_MGR, default 10.0.2.2:5599, and
-$VSLOP_MGR_TOKEN), on the manager's host.
+TARGET is where vslop's -serial listens: HOST:PORT for tcp: (from inside a
+vslop guest with -net user,host, the host's 127.0.0.1 is 10.0.2.2),
+pipe:NAME or unix:PATH for pipe: (on this machine, as tools/vslop_ctl.py
+takes them), or mgr:NAME for an instance of tools/vslop_mgr.py started
+with -serial tcp:auto: its port is looked up with the manager's "list"
+($VSLOP_MGR, default 10.0.2.2:5599, and $VSLOP_MGR_TOKEN), on the
+manager's host, and its serial token (the manager gives each instance
+one) with "token NAME" (a manager without that command: no token).
 
 STEPs run in order on one connection:
   expect:REGEX     wait until REGEX (Python syntax) appears in the output
@@ -43,6 +47,9 @@ Options:
   --log FILE       append everything received, unchanged, to FILE
   --fresh          ignore what was printed before connecting (see below)
   --quiet          no progress lines on stderr
+  --token T        the line's token (-serial ...,token=T), sent as the first
+                   line; "env" reads $VSLOP_SERIAL_TOKEN (keeps it out of
+                   process lists). mgr:NAME finds its own
 
 Matching sees the output with VT100/ANSI escape sequences, NULs and carriage
 returns taken out (SAC paints its screen with cursor moves); each expect
@@ -150,13 +157,21 @@ def expand(steps):
 
 
 def mgr_lookup(name):
-    """mgr:NAME -> HOST:PORT of the instance's serial line, via the manager."""
+    """mgr:NAME -> (HOST:PORT of the instance's serial line, its token or
+    None), via the manager. Works with managers from before "token NAME"
+    (their list rows carry the control token; the serial line has none)."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from vslop_ctl import Ctl, CtlError
     addr = os.environ.get("VSLOP_MGR", "10.0.2.2:5599")
+    token = None
     try:
         c = Ctl(addr, os.environ.get("VSLOP_MGR_TOKEN", ""), timeout=30)
         kind, text, data = c.cmd("list")
+        if re.match(r"^[a-z0-9-]{1,32}$", name):
+            k2, t2, _ = c.cmd("token " + name)
+            w = t2.split() if k2 == "OK" else []
+            if len(w) == 4 and w[2] == "serial" and w[3] != "-":
+                token = w[3]
         c.close()
     except (CtlError, OSError) as e:
         raise OSError("manager %s: %s" % (addr, e))
@@ -169,16 +184,22 @@ def mgr_lookup(name):
             if state != "running":
                 raise OSError("instance %s is not running (%s)" % (name, state))
             port = w[w.index("serial") + 1].rpartition(":")[2]
-            return "%s:%s" % (addr.rpartition(":")[0] or "127.0.0.1", port)
+            return "%s:%s" % (addr.rpartition(":")[0] or "127.0.0.1", port), token
     raise OSError("no instance named %s" % name)
 
 
 class Line:
-    def __init__(self, addr, log=None, fresh=False, quiet=False):
-        host, sep, port = addr.rpartition(":")
-        if not sep or not port.isdigit():
-            raise OSError("address must be HOST:PORT or mgr:NAME, not %r" % addr)
-        self.s = socket.create_connection((host or "127.0.0.1", int(port)), timeout=10)
+    def __init__(self, addr, log=None, fresh=False, quiet=False, token=None):
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from vslop_ctl import connect, CtlError
+        try:
+            self.s = connect(addr, timeout=10)    # HOST:PORT, pipe:NAME, unix:PATH
+        except CtlError as e:
+            raise OSError(str(e))
+        if token:
+            # the first line is the token; vslop answers nothing, and a
+            # wrong one closes the line (seen as "closed" on the first read)
+            self.s.sendall(token.encode("latin-1") + b"\n")
         self.log = open(log, "ab") if log else None
         self.secrets = []     # bytes never written to the log or shown (a SAC password)
         self.held = b""       # log bytes held back: they may be the start of a secret
@@ -415,7 +436,7 @@ class Line:
 
 def main(argv):
     args, steps = [], []
-    opts = {"--timeout": "300", "--failon": FAILON, "--log": None}
+    opts = {"--timeout": "300", "--failon": FAILON, "--log": None, "--token": None}
     flags = set()
     i = 1
     while i < len(argv):
@@ -451,8 +472,17 @@ def main(argv):
         print("vslop_serial: %s" % e, file=sys.stderr)
         return 2
     try:
-        addr = mgr_lookup(target[4:]) if target.startswith("mgr:") else target
-        line = Line(addr, opts["--log"], "--fresh" in flags, "--quiet" in flags)
+        token = opts["--token"]
+        if token == "env":
+            token = os.environ.get("VSLOP_SERIAL_TOKEN", "")
+        if token and not re.match(r"^[A-Za-z0-9._~+/=-]{8,128}$", token):
+            raise OSError("--token: 8 to 128 of A-Z a-z 0-9 . _ ~ + / = -")
+        if target.startswith("mgr:"):
+            addr, mtok = mgr_lookup(target[4:])
+            token = token or mtok
+        else:
+            addr = target
+        line = Line(addr, opts["--log"], "--fresh" in flags, "--quiet" in flags, token)
     except OSError as e:
         print("vslop_serial: %s" % e, file=sys.stderr)
         return 2

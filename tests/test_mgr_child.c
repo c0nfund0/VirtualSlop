@@ -5,6 +5,10 @@
  * working directory, VSLOP_DEBUG - in UTF-8 on stdout (console.log), and acts:
  *   -create FILE MB   make FILE (a few bytes), like vslop -create
  *   --window          open a window and wait (20 s at most) for WM_CLOSE
+ *   -control pipe:ID  (with --window) answer on \\.\pipe\vslop-ID as vslop's
+ *                     control port does with no token: a greeting, then
+ *                     "OK ..." to reset/shutdown N/quit (logged as
+ *                     "control: LINE")
  */
 #include <windows.h>
 #include <stdio.h>
@@ -22,6 +26,34 @@ static LRESULT CALLBACK wp(HWND h, UINT m, WPARAM w, LPARAM l)
     if (m == WM_TIMER) { printf("no WM_CLOSE within 20 s\n"); PostQuitMessage(3); return 0; }
     return DefWindowProcW(h, m, w, l);
 }
+static DWORD WINAPI ctl_thread(LPVOID p)
+{
+    HANDLE h = (HANDLE)p;
+    for (;;) {
+        if (!ConnectNamedPipe(h, NULL) && GetLastError() != ERROR_PIPE_CONNECTED) return 0;
+        DWORD k;
+        const char *hi = "OK vslop control 1 (stand-in)\n";
+        WriteFile(h, hi, (DWORD)strlen(hi), &k, NULL);
+        char line[256];
+        int n = 0, open = 1;
+        while (open) {
+            char c;
+            if (!ReadFile(h, &c, 1, &k, NULL) || k != 1) break;
+            if (c != '\n') { if (n < 255) line[n++] = c; continue; }
+            line[n] = 0;
+            n = 0;
+            printf("control: %s\n", line);
+            fflush(stdout);
+            const char *r = !strcmp(line, "quit") ? "OK bye\n" : !strcmp(line, "reset") ? "OK reset\n" :
+                            !strncmp(line, "shutdown ", 9) ? "OK power button pressed\n" : "ERR unknown command\n";
+            WriteFile(h, r, (DWORD)strlen(r), &k, NULL);
+            if (!strcmp(line, "quit")) open = 0;
+        }
+        FlushFileBuffers(h);
+        DisconnectNamedPipe(h);
+    }
+}
+
 int wmain(int argc, wchar_t **argv)
 {
     put("cmdline=", GetCommandLineW());
@@ -42,6 +74,15 @@ int wmain(int argc, wchar_t **argv)
         CloseHandle(f);
         printf("created (%ls MB)\n", argv[3]);
         return 0;
+    }
+    for (int i = 1; i + 1 < argc; i++) {
+        if (wcscmp(argv[i], L"-control") || wcsncmp(argv[i + 1], L"pipe:", 5)) continue;
+        wchar_t pn[200];
+        _snwprintf(pn, 199, L"\\\\.\\pipe\\vslop-%ls", argv[i + 1] + 5);
+        pn[199] = 0;
+        HANDLE h = CreateNamedPipeW(pn, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 4096, 4096, 0, NULL);
+        if (h != INVALID_HANDLE_VALUE) CreateThread(NULL, 0, ctl_thread, h, 0, NULL);
+        else printf("cannot make the control pipe (%lu)\n", GetLastError());
     }
     for (int i = 1; i < argc; i++) {
         if (wcscmp(argv[i], L"--window")) continue;

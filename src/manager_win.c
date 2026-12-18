@@ -30,6 +30,10 @@
 #define _UNICODE
 #endif
 #define WIN32_LEAN_AND_MEAN
+#if !defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0600
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600   /* PROC_THREAD_ATTRIBUTE_HANDLE_LIST */
+#endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -362,7 +366,7 @@ static void update_buttons(void)
     EnableWindow(GetDlgItem(g_main, IDC_VIEW), run || svc_run);
     EnableWindow(GetDlgItem(g_main, IDC_SERVICE), ok && !run && !svc_run);
     SetDlgItemTextW(g_main, IDC_SERVICE, svc >= 0 ? L"Remove ser&vice..." : L"Install as ser&vice...");
-    EnableWindow(GetDlgItem(g_main, IDC_RESET), run && g_vms[i].vm.control_port);
+    EnableWindow(GetDlgItem(g_main, IDC_RESET), run);   /* through the control pipe the manager gives every VM */
     EnableWindow(GetDlgItem(g_main, IDC_DELETE), i >= 0 && !run && svc < 0);
     EnableWindow(GetDlgItem(g_main, IDC_FOLDER), i >= 0);
     EnableWindow(GetDlgItem(g_main, IDC_LOG), i >= 0);
@@ -530,6 +534,45 @@ static int build_cmdline(const char *const *args, int n, wchar_t *out, int outn)
     return u2w(line, out, outn);
 }
 
+/* CreateProcessW with only the handles in `inherit` passed on (stdin,
+ * stdout, stderr: the review's "inherited handles" item - without the list
+ * every inheritable handle the manager holds at that moment would go to
+ * the child). Falls back to plain inheritance where the attribute list is
+ * missing. */
+static BOOL spawn_with(const wchar_t *exe, wchar_t *cmd, DWORD flags, void *env, const wchar_t *dir, STARTUPINFOW *si,
+                       HANDLE *inherit, int ninherit, PROCESS_INFORMATION *pi)
+{
+    HANDLE list[4];
+    int n = 0;
+    for (int i = 0; i < ninherit && n < 4; i++) {
+        if (!inherit[i] || inherit[i] == INVALID_HANDLE_VALUE) continue;
+        int dup = 0;
+        for (int j = 0; j < n; j++) dup |= list[j] == inherit[i];
+        if (!dup) list[n++] = inherit[i];
+    }
+    SIZE_T sz = 0;
+    InitializeProcThreadAttributeList(NULL, 1, 0, &sz);
+    LPPROC_THREAD_ATTRIBUTE_LIST al = sz ? (LPPROC_THREAD_ATTRIBUTE_LIST)HeapAlloc(GetProcessHeap(), 0, sz) : NULL;
+    if (al && InitializeProcThreadAttributeList(al, 1, 0, &sz)) {
+        if (UpdateProcThreadAttribute(al, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, list, (SIZE_T)n * sizeof list[0], NULL, NULL)) {
+            STARTUPINFOEXW sx;
+            memset(&sx, 0, sizeof sx);
+            sx.StartupInfo = *si;
+            sx.StartupInfo.cb = sizeof sx;
+            sx.lpAttributeList = al;
+            BOOL ok = CreateProcessW(exe, cmd, NULL, NULL, n > 0, flags | EXTENDED_STARTUPINFO_PRESENT, env, dir, &sx.StartupInfo, pi);
+            DWORD e = GetLastError();
+            DeleteProcThreadAttributeList(al);
+            HeapFree(GetProcessHeap(), 0, al);
+            SetLastError(e);
+            return ok;
+        }
+        DeleteProcThreadAttributeList(al);
+    }
+    if (al) HeapFree(GetProcessHeap(), 0, al);
+    return CreateProcessW(exe, cmd, NULL, NULL, TRUE, flags, env, dir, si, pi);
+}
+
 static int vm_start(int idx, char *err, size_t errn)
 {
     VmItem *it = &g_vms[idx];
@@ -587,6 +630,10 @@ has_boot:;
     mgr_attach_id(vm->name[0] ? vm->name : fname, att_id, sizeof att_id);   /* as manager_service_win.h's vm_ids() */
     args[na++] = "-attach";          /* Open screen, and Shut down without a control port */
     args[na++] = att_id;
+    char ctl_pipe[MGR_ID_MAX + 8];
+    snprintf(ctl_pipe, sizeof ctl_pipe, "pipe:%s", att_id);
+    args[na++] = "-control";         /* the manager's own: Reset, Shut down (this user only, no token) */
+    args[na++] = ctl_pipe;
     int ne = mgr_split_args(vm->extra, extra, 64);
     for (int i = 0; i < ne; i++) args[na++] = extra[i];
     static wchar_t cmd[32768];
@@ -611,8 +658,8 @@ has_boot:;
     si.hStdError = log;
     PROCESS_INFORMATION pi;
     wchar_t *env = child_env(vm->debug);
-    BOOL ok = CreateProcessW(g_vslop, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
-                             env, it->dir, &si, &pi);
+    HANDLE pass[2] = { nul, log };
+    BOOL ok = spawn_with(g_vslop, cmd, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, env, it->dir, &si, pass, 2, &pi);
     DWORD e = GetLastError();
     free(env);
     CloseHandle(log);
@@ -699,7 +746,6 @@ static void on_exited(int slot)
     }
 }
 
-/* Reset through the VM's control port: token, then "reset" */
 static int ctl_send(SOCKET s, const char *line) { return send(s, line, (int)strlen(line), 0) == (int)strlen(line); }
 static int ctl_line(SOCKET s, char *b, int n)
 {
@@ -713,8 +759,77 @@ static int ctl_line(SOCKET s, char *b, int n)
     b[o] = 0;
     return 1;
 }
-static int vm_reset(const MgrVm *vm, char *err, size_t errn)
+/* One command over the VM's control pipe (-control pipe:ID, which the
+ * manager always gives; this user only, so no token): greeting, the
+ * command, its OK. 1 = done; 0 with the reason in err; -1 no such pipe. */
+static int pipe_io(HANDLE h, HANDLE ev, int write, void *p, DWORD n, DWORD *got)
 {
+    OVERLAPPED o;
+    memset(&o, 0, sizeof o);
+    o.hEvent = ev;
+    ResetEvent(ev);
+    BOOL ok = write ? WriteFile(h, p, n, got, &o) : ReadFile(h, p, n, got, &o);
+    if (!ok && GetLastError() == ERROR_IO_PENDING) {
+        if (WaitForSingleObject(ev, 5000) != WAIT_OBJECT_0) { CancelIoEx(h, &o); GetOverlappedResult(h, &o, got, TRUE); return 0; }
+        ok = GetOverlappedResult(h, &o, got, FALSE);
+    }
+    return ok && *got;
+}
+static int pipe_line(HANDLE h, HANDLE ev, char *b, int n)
+{
+    int o = 0;
+    while (o + 1 < n) {
+        char c;
+        DWORD got;
+        if (!pipe_io(h, ev, 0, &c, 1, &got)) { b[o] = 0; return 0; }
+        if (c == '\n') break;
+        if (c != '\r') b[o++] = c;
+    }
+    b[o] = 0;
+    return 1;
+}
+static int ctl_pipe_cmd(const char *id, const char *cmd, char *err, size_t errn)
+{
+    wchar_t pn[MGR_ID_MAX + 40];
+    _snwprintf(pn, MGR_ID_MAX + 39, L"\\\\.\\pipe\\vslop-%hs", id);
+    pn[MGR_ID_MAX + 39] = 0;
+    HANDLE h = INVALID_HANDLE_VALUE;
+    for (int i = 0; i < 50 && h == INVALID_HANDLE_VALUE; i++) {
+        h = CreateFileW(pn, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+        if (h != INVALID_HANDLE_VALUE) break;
+        DWORD e = GetLastError();
+        if (e == ERROR_FILE_NOT_FOUND) return -1;
+        if (e != ERROR_PIPE_BUSY) { snprintf(err, errn, "Cannot open the VM's control pipe (error %lu).", e); return 0; }
+        Sleep(100);   /* another session (a script): wait a little */
+    }
+    if (h == INVALID_HANDLE_VALUE) { snprintf(err, errn, "The VM's control pipe is busy."); return 0; }
+    HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    char line[300], c[80];
+    DWORD got;
+    int ok = ev && pipe_line(h, ev, line, sizeof line) && !strncmp(line, "OK", 2);
+    if (!ok) snprintf(err, errn, "The VM's control pipe did not answer (%s).", line);
+    snprintf(c, sizeof c, "%s\n", cmd);
+    if (ok && !(pipe_io(h, ev, 1, c, (DWORD)strlen(c), &got) && pipe_line(h, ev, line, sizeof line) && !strncmp(line, "OK", 2))) {
+        ok = 0;
+        snprintf(err, errn, "%s: %s", cmd, line);
+    }
+    if (ok) pipe_io(h, ev, 1, "quit\n", 5, &got);
+    if (ev) CloseHandle(ev);
+    CloseHandle(h);
+    return ok;
+}
+
+/* Reset: through the VM's control pipe; a VM started by an older manager
+ * (no pipe) through its control port, if it has one: token, then "reset" */
+static int vm_reset(const VmItem *it, char *err, size_t errn)
+{
+    const MgrVm *vm = &it->vm;
+    char id[MGR_ID_MAX + 1], fname[MGR_NAME * 3];
+    w2u(vm_folder_name(it), fname, sizeof fname);
+    mgr_attach_id(vm->name[0] ? vm->name : fname, id, sizeof id);
+    int r = ctl_pipe_cmd(id, "reset", err, errn);
+    if (r >= 0) return r;
+    if (!vm->control_port) { snprintf(err, errn, "The VM has no control pipe (started by an older vslop-manager?): restart it."); return 0; }
     WSADATA wd;
     WSAStartup(MAKEWORD(2, 2), &wd);
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -752,7 +867,7 @@ static long run_capture(wchar_t *cmd, char *out, size_t outn)
     si.hStdOutput = si.hStdError = wr;
     si.hStdInput = NULL;
     PROCESS_INFORMATION pi;
-    if (!CreateProcessW(g_vslop, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+    if (!spawn_with(g_vslop, cmd, CREATE_NO_WINDOW, NULL, NULL, &si, &wr, 1, &pi)) {
         snprintf(out, outn, "cannot run vslop.exe (error %lu)", GetLastError());
         CloseHandle(rd); CloseHandle(wr);
         return -1;
@@ -1579,7 +1694,7 @@ static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             char err[300];
             if (i >= 0 && run_find(g_vms[i].dir) >= 0 &&
                 ask(d, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2, "Reset the VM? Like pressing a PC's reset button.") == IDYES &&
-                !vm_reset(&g_vms[i].vm, err, sizeof err))
+                !vm_reset(&g_vms[i], err, sizeof err))
                 ask(d, MB_OK | MB_ICONERROR, "%s", err);
             return TRUE;
         }
@@ -1835,6 +1950,7 @@ static int selftest(const wchar_t *libarg)
     ST(slot >= 0, "run slot");
     g_st_pid = slot >= 0 ? g_run[slot].pid : 0;
     pump(20000, child_has_window);                     /* let the child make its window */
+    ST(i1 >= 0 && vm_reset(&g_vms[i1], err, sizeof err), "Reset through the control pipe: %s", err);
     if (slot >= 0) vm_stop(slot);
     pump(20000, none_running);
     ST(none_running(), "stopped after WM_CLOSE");
@@ -1848,12 +1964,14 @@ static int selftest(const wchar_t *libarg)
         w2u(dir1, d8, sizeof d8);
         char aid[64];
         mgr_attach_id(name1, aid, sizeof aid);
-        snprintf(line, sizeof line, "arg1=-config\narg2=%s\narg3=-attach\narg4=%s\narg5=--echo\narg6=x y\narg7=--window\n", cfg8, aid);
+        snprintf(line, sizeof line, "arg1=-config\narg2=%s\narg3=-attach\narg4=%s\narg5=-control\narg6=pipe:%s\narg7=--echo\narg8=x y\narg9=--window\n",
+                 cfg8, aid, aid);
         ST(strstr(log, line) != NULL, "arguments in console.log:\n%s\nwanted:\n%s", log, line);
         ST(strstr(log, "VSLOP_DEBUG=stat,net\n") != NULL, "VSLOP_DEBUG in the child's environment");
         snprintf(line, sizeof line, "cwd=%s\n", d8);
         ST(strstr(log, line) != NULL, "working directory: wanted %s", line);
         ST(strstr(log, "closed by WM_CLOSE") != NULL, "graceful stop");
+        ST(strstr(log, "control: reset\n") != NULL, "the child got reset on its control pipe");   /* "quit" may race its exit */
         free(log);
     }
     ST(vm_start(i2 = find_vm("Second"), err, sizeof err), "second VM starts once the first stopped: %s", err);

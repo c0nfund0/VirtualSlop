@@ -6,9 +6,12 @@
  * tests/test_control_net.sh to drive with tools/vslop_ctl.py and a socket
  * client.
  *
- *   test_control_net CTLPORT SERIALPORT TOKEN SECONDS
+ *   test_control_net CTL SERIAL TOKEN SECONDS [CTL2]
  *
- * Listens on 127.0.0.1:CTLPORT (control) and 127.0.0.1:SERIALPORT (COM1).
+ * Listens on 127.0.0.1:CTL (control, TOKEN) and 127.0.0.1:SERIAL (COM1).
+ * CTL, SERIAL and CTL2 may instead be whole option values (anything not
+ * all digits): -control's ("pipe:NAME", "pipe:NAME,token=T", ...) and
+ * -serial's ("tcp:PORT,token=T", "pipe:NAME"); CTL2 a second -control.
  * The main thread plays the guest: "NET TEST" on the text screen, a guest
  * that reads keys, and a serial driver that, once a client is connected,
  * sends a 200 KB pattern as fast as the line takes it (polling THRE, a FIFO's worth at a time) and reads
@@ -49,7 +52,7 @@ static uint8_t pattern_byte(uint32_t i) { return (uint8_t)((i * 2654435761u) >> 
 
 int main(int argc, char **argv)
 {
-    if (argc != 5) { fprintf(stderr, "usage: test_control_net CTLPORT SERIALPORT TOKEN SECONDS\n"); return 2; }
+    if (argc != 5 && argc != 6) { fprintf(stderr, "usage: test_control_net CTL SERIAL TOKEN SECONDS [CTL2]\n"); return 2; }
     lock_init();
     stub_machine(0);
     stub_guest_reads = 1;
@@ -57,10 +60,15 @@ int main(int argc, char **argv)
     for (int i = 0; msg[i]; i++) wr16(0xB8000 + 2 * (uint32_t)i, (uint16_t)(0x0700 | (uint8_t)msg[i]));
 
     char opt[300], err[200];
-    snprintf(opt, sizeof opt, "127.0.0.1:%s,token=%s", argv[1], argv[3]);
+    int digits = strspn(argv[1], "0123456789") == strlen(argv[1]);
+    if (digits) snprintf(opt, sizeof opt, "127.0.0.1:%s,token=%s", argv[1], argv[3]);
+    else snprintf(opt, sizeof opt, "%s", argv[1]);
     if (!ctl_parse_opt(opt, err, sizeof err)) { fprintf(stderr, "%s\n", err); return 2; }
-    snprintf(opt, sizeof opt, "tcp:%s", argv[2]);
-    if (!stcp_parse_opt(opt)) { fprintf(stderr, "bad serial port\n"); return 2; }
+    if (argc == 6 && !ctl_parse_opt(argv[5], err, sizeof err)) { fprintf(stderr, "%s\n", err); return 2; }
+    digits = strspn(argv[2], "0123456789") == strlen(argv[2]);
+    if (digits) snprintf(opt, sizeof opt, "tcp:%s", argv[2]);
+    else snprintf(opt, sizeof opt, "%s", argv[2]);
+    if (!stcp_parse_opt(opt)) { fprintf(stderr, "bad serial option %s\n", opt); return 2; }
     ctl_start();
     stcp_start();
     printf("ready\n");

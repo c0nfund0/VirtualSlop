@@ -3,7 +3,8 @@
 /*
  * host_posix.c - control.h's host contract on Linux (and other POSIX
  * systems): blocking listening sockets, a thread, secure random bytes. For
- * the control port and COM1 over TCP (serial_tcp.h), the host-address
+ * the control port and COM1 over TCP or an AF_UNIX socket (pipe:NAME,
+ * serial_tcp.h), the host-address
  * test of -net user,nohost (net_nohost.h), and a thread and an event for the NAT's sender thread (net_user.h). Included by
  * vslop_kvm.c, and by tests/test_control_net.c so the same code is tested
  * without a hypervisor.
@@ -16,6 +17,8 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
@@ -61,6 +64,101 @@ int host_send_all(intptr_t s, const void *p, size_t n)
     }
     return 1;
 }
+/* ---- pipe:NAME (control.h): an AF_UNIX stream socket only this user can
+ * reach. A plain NAME is $XDG_RUNTIME_DIR/vslop-NAME (that folder is the
+ * user's own, mode 0700, by the XDG rules), else /tmp/vslop-UID/vslop-NAME
+ * with the folder made 0700 here (refused if it exists with another owner
+ * or other modes). A NAME with a '/' is that path. The socket file is made
+ * 0600 (umask while binding, then chmod), and a client of another user is
+ * refused (SO_PEERCRED) in case the folder is more open than it should be.
+ * A socket file left by a vslop that is gone (connect refused) is replaced;
+ * one that answers is in use: refused. Removed again at exit. */
+static char host_local_paths[4][sizeof(((struct sockaddr_un *)0)->sun_path)];
+static int host_local_npaths;
+static void host_local_cleanup(void)
+{
+    for (int i = 0; i < host_local_npaths; i++) unlink(host_local_paths[i]);
+}
+static int host_local_dir(char *dir, size_t dn, char *err, size_t errn)
+{
+    const char *x = getenv("XDG_RUNTIME_DIR");
+    struct stat st;
+    if (x && x[0] == '/' && stat(x, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == getuid() && !(st.st_mode & 077)) {
+        snprintf(dir, dn, "%s", x);
+        return 1;
+    }
+    snprintf(dir, dn, "/tmp/vslop-%u", (unsigned)getuid());
+    if (mkdir(dir, 0700) != 0 && errno != EEXIST) { snprintf(err, errn, "cannot make %s: %s", dir, strerror(errno)); return 0; }
+    if (lstat(dir, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != getuid() || (st.st_mode & 077)) {
+        snprintf(err, errn, "%s is not a folder of this user's with mode 0700; set XDG_RUNTIME_DIR or give a path", dir);
+        return 0;
+    }
+    return 1;
+}
+intptr_t host_local_listen(const char *name, char *where, size_t wn, char *err, size_t errn)
+{
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof a);
+    a.sun_family = AF_UNIX;
+    char dir[sizeof a.sun_path];
+    int n;
+    if (strchr(name, '/')) n = snprintf(a.sun_path, sizeof a.sun_path, "%s", name);
+    else {
+        if (!host_local_dir(dir, sizeof dir, err, errn)) return -1;
+        n = snprintf(a.sun_path, sizeof a.sun_path, "%s/vslop-%s", dir, name);
+    }
+    if (n < 0 || (size_t)n >= sizeof a.sun_path) { snprintf(err, errn, "the socket's path is too long"); return -1; }
+    snprintf(where, wn, "unix %s", a.sun_path);
+    struct stat st;
+    if (lstat(a.sun_path, &st) == 0) {
+        if (!S_ISSOCK(st.st_mode)) { snprintf(err, errn, "%s exists and is not a socket", a.sun_path); return -1; }
+        int t = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        int live = t >= 0 && connect(t, (struct sockaddr *)&a, sizeof a) == 0;
+        int refused = t >= 0 && !live && errno == ECONNREFUSED;
+        if (t >= 0) close(t);
+        if (live) { snprintf(err, errn, "%s is in use by another process", a.sun_path); return -1; }
+        if (!refused || st.st_uid != getuid()) { snprintf(err, errn, "%s exists (not ours, or cannot tell whether in use)", a.sun_path); return -1; }
+        unlink(a.sun_path);   /* left by a vslop that is gone */
+    }
+    int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (s < 0) { snprintf(err, errn, "no socket: %s", strerror(errno)); return -1; }
+    mode_t old = umask(0177);
+    int ok = bind(s, (struct sockaddr *)&a, sizeof a) == 0;
+    int e = errno;
+    umask(old);
+    if (!ok) { close(s); snprintf(err, errn, "cannot make %s: %s", a.sun_path, strerror(e)); return -1; }
+    if (chmod(a.sun_path, 0600) != 0 || listen(s, 1) != 0) {
+        e = errno;
+        unlink(a.sun_path); close(s);
+        snprintf(err, errn, "cannot listen on %s: %s", a.sun_path, strerror(e));
+        return -1;
+    }
+    if (host_local_npaths < 4) {
+        if (!host_local_npaths) atexit(host_local_cleanup);
+        memcpy(host_local_paths[host_local_npaths++], a.sun_path, sizeof a.sun_path);
+    }
+    return s;
+}
+intptr_t host_local_accept(intptr_t ls)
+{
+    for (;;) {
+        int s;
+        do s = accept4((int)ls, NULL, NULL, SOCK_CLOEXEC); while (s < 0 && errno == EINTR);
+        if (s < 0) return -1;
+#ifdef SO_PEERCRED
+        struct ucred cr;
+        socklen_t cl = sizeof cr;
+        if (getsockopt(s, SOL_SOCKET, SO_PEERCRED, &cr, &cl) != 0 || (cr.uid != getuid() && cr.uid != 0)) {
+            close(s);   /* another user: never ours to serve */
+            continue;
+        }
+#endif
+        return s;
+    }
+}
+int host_local_recv_wait(intptr_t c, void *p, int n, int ms) { return host_recv_wait(c, p, n, ms); }
+int host_local_send_all(intptr_t c, const void *p, size_t n) { return host_send_all(c, p, n); }
+void host_local_close(intptr_t c) { close((int)c); }
 typedef struct { void (*fn)(void *); void *arg; } HostThread;
 static void *host_thread_main(void *p)
 {

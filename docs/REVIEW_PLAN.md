@@ -54,7 +54,7 @@ Status: **valid** (still true at 81b5f41), **fixed**, **partly**,
 | ID | Finding | Status | Pri | Eff | Module(s) / files | Depends |
 |---|---|---|---|---|---|---|
 | F1 | Make `-net user,nohost` the default | valid (checked: `net_option()` in `src/net/net_user.c` sets `nohost = 0` unless given; SEC-011 "default unchanged"). Conflict: the stable instance needs the host; see A1 | **P0** | S | `src/net/net_user.c`, `net_nohost.*`, `-net` help in `src/vslop.c`/`src/vslop_kvm.c`, `tools/vslop_mgr.py`, README, owner's DEV command line | owner Q1 |
-| F2 | Move control, serial, manager off TCP (pipes / AF_UNIX with owner-only ACL) | valid. Conflict: the bench reaches all three from a guest. Proposed: keep TCP but reachable only from the opted-in VM (F1), add pipe/AF_UNIX listeners alongside, later a manager relay so control/serial need no guest-reachable port | P1 (pipes) / P2 (relay) | L | `src/ctl/control.c`, `serial_tcp.c`, `src/host/host_win.c`, `host_posix.c`, `tools/vslop_mgr*.py`, `vslop_ctl.py`, `vslop_serial.py`, `src/manager_win.c` | F1 |
+| F2 | Move control, serial, manager off TCP (pipes / AF_UNIX with owner-only ACL) | **partly fixed (WP-F, 2026-12-19: `-control pipe:`, `-serial pipe:`, vslop-manager on the pipe; relay open)**. valid. Conflict: the bench reaches all three from a guest. Proposed: keep TCP but reachable only from the opted-in VM (F1), add pipe/AF_UNIX listeners alongside, later a manager relay so control/serial need no guest-reachable port | P1 (pipes) / P2 (relay) | L | `src/ctl/control.c`, `serial_tcp.c`, `src/host/host_win.c`, `host_posix.c`, `tools/vslop_mgr*.py`, `vslop_ctl.py`, `vslop_serial.py`, `src/manager_win.c` | F1 |
 | F3 | Run all of `make test` + fuzz reproducers in CI under ASan/UBSan | valid (checked: 34 of the 49 scripts in `make test` are not in `linux-tests.yml`; none of the 9 files in `tests/fuzz/repro/` runs anywhere, against CODING.md 7.3) | P1 | M | `.github/workflows/linux-tests.yml`, `Makefile` (`test`), new `tests/test_fuzz_repro.sh` | owner OK for workflows |
 | F4 | Hardened release builds (stack protector, FORTIFY, RELRO/now, CFG, CET) | valid (checked: Makefile `-O2 -std=gnu11 -Wall -Wextra`; build.bat `cl /O2 /W3`, `gcc -O2 -Wall`; CODING.md 6 asks for them, backlog item 1 open) | P1 | S | `Makefile` (CFLAGS/LDFLAGS lines), `build.bat` | - |
 | F5 | libtpms 0.9.6 has CVE-2025-49133 (guest-reachable); bump, pin, checksum | valid (checked: `tools/build_mingw_tpm.sh` `LIBTPMS=0.9.6`, `OPENSSL=3.0.15`, `curl` without checksum). The Windows TPM build is what runs Windows 11 on the bench. Linux build uses Ubuntu's 0.9.3-0ubuntu1.22.04.x; confirm its changelog carries the fix | **P0** | S | `tools/build_mingw_tpm.sh` | - |
@@ -64,17 +64,17 @@ Status: **valid** (still true at 81b5f41), **fixed**, **partly**,
 
 | ID | Finding | Status | Pri | Eff | Module(s) / files | Depends |
 |---|---|---|---|---|---|---|
-| S1 | Guests reach unauthenticated host services through 10.0.2.2: `-serial tcp:` (no token), `vslop_ctl.py gdb-proxy` (no token) | valid (checked: `src/ctl/serial_tcp.h` header "No token"; `gdb_proxy()` binds 127.0.0.1 with no check of the peer). Already SEC-011 and R3-9 (open). Mostly closed by F1; on the bench gdb-proxy runs inside the dev VM (its own loopback), so only host-side use is exposed | P0 via F1; P1 for the rest | S | `src/net/*` (F1); `tools/vslop_ctl.py` (gdb-proxy: warn, document `gdb-stdio` as the safe form); `serial_tcp.c` (optional `,token=` / pipe) | F1 |
-| S2 | Instance manager is an upload-and-run service on 127.0.0.1:5599; `list` echoes every VM's control token | partly: instances it starts are already nohost (cannot reach it); the stable instance can, by design (SECURITY.md "The instance manager"). `list` token echo: valid (checked `cmd_list()`), low impact since a manager-token holder can already run code. Not shipped: `windows-build.yml` uploads only `vslop.exe` + `bootdemo.img` | P1 (with F1: only the opted-in VM reaches it); token echo P2 | S | `tools/vslop_mgr.py` | F1 |
+| S1 | Guests reach unauthenticated host services through 10.0.2.2: `-serial tcp:` (no token), `vslop_ctl.py gdb-proxy` (no token) | **fixed (WP-F, 2026-12-19: serial `,token=` and `pipe:`, gdb-proxy loopback only + Windows warning, gdb-stdio the documented default)**. valid (checked: `src/ctl/serial_tcp.h` header "No token"; `gdb_proxy()` binds 127.0.0.1 with no check of the peer). Already SEC-011 and R3-9 (open). Mostly closed by F1; on the bench gdb-proxy runs inside the dev VM (its own loopback), so only host-side use is exposed | P0 via F1; P1 for the rest | S | `src/net/*` (F1); `tools/vslop_ctl.py` (gdb-proxy: warn, document `gdb-stdio` as the safe form); `serial_tcp.c` (optional `,token=` / pipe) | F1 |
+| S2 | Instance manager is an upload-and-run service on 127.0.0.1:5599; `list` echoes every VM's control token | **token echo fixed (WP-F, 2026-12-19: `list` shows `token *`, `token NAME`)**. partly: instances it starts are already nohost (cannot reach it); the stable instance can, by design (SECURITY.md "The instance manager"). `list` token echo: valid (checked `cmd_list()`), low impact since a manager-token holder can already run code. Not shipped: `windows-build.yml` uploads only `vslop.exe` + `bootdemo.img` | P1 (with F1: only the opted-in VM reaches it); token echo P2 | S | `tools/vslop_mgr.py` | F1 |
 | S3 | = F5 (libtpms CVE, OpenSSL 3.0.15) | valid | **P0** | S | `tools/build_mingw_tpm.sh` | - |
 | S4 | No sandbox in interactive mode | = F6 | P2 | L | see F6 | - |
 | S5 | NAT has no cap on host sockets (TCP connects, one UDP socket per source port); fd and host ephemeral port exhaustion | valid (checked: `net_user.h` "How many connections: no fixed number"; only a 256 MB buffer budget). Conflicts with CODING.md 2.5 | P1 | M | `src/net/net_user.c`/`.h`, `tests/test_net_thread.c` or new unit test | - |
 | S6 | NAT reaches the host's LAN (RFC 1918), link-local 169.254/16 (cloud metadata) | valid (checked: `nu_host_addr()` refuses only 10.0.2.0/24, 127/8, 0, 224+). For a home desktop the LAN reach is a feature (printers, NAS); make it an option `restrict=lan` and the manager's default for test instances | P2 | S | `src/net/net_nohost.c` (or a new `net_policy.c`), `net_user.c`, `tools/vslop_mgr.py` | WP-A |
 | S7 | = F4 (unhardened builds) | valid | P1 | S | Makefile, build.bat | - |
 | S8 | Supply chain: unchecked downloads, apt-taken deps, Actions pinned by tag | valid (checked: `fetch_libtpms.sh`, `fetch_sdl2.sh` use `apt-get download` unpinned; `actions/checkout@v4`, `ilammy/msvc-dev-cmd@v1`, `upload-artifact@v4`). CODING.md 8 + backlog 8 already require it. Guest tools disc is already pinned+hashed (`tools/guest-tools.lock`) | P1 | S | `tools/build_mingw_tpm.sh`, `tools/fetch_*.sh`, `.github/workflows/*` | owner OK for workflows |
-| S9 | Control token printed to stderr, ends in `console.log`; plain text in `vm.cfg` | valid (checked: `control.c` prints "listening on ..., token %s" always; `manager_core.h` writes `control = PORT,token=T`). Do not print a token the owner gave; owner-only DACL on the VM folder files | P2 | S | `src/ctl/control.c`, `src/manager_core.h`/`manager_win.c` | - |
+| S9 | Control token printed to stderr, ends in `console.log`; plain text in `vm.cfg` | **partly fixed (WP-F, 2026-12-19: a given token is not printed; the manager uses a tokenless owner-only pipe; `vm.cfg` access list open)**. valid (checked: `control.c` prints "listening on ..., token %s" always; `manager_core.h` writes `control = PORT,token=T`). Do not print a token the owner gave; owner-only DACL on the VM folder files | P2 | S | `src/ctl/control.c`, `src/manager_core.h`/`manager_win.c` | - |
 | S10 | Unhandled exit reasons `die()`, killing control too | valid (checked: `vslop.c` `default: die("Unhandled exit reason...")` x2, `vslop_kvm.c` x2 + internal error). SEC-009 partial | P2 | M | `src/vslop.c`, `src/vslop_kvm.c`, `src/ctl/control.c` (a "crashed" state) | - |
-| S11 | Manager `CreateProcessW(..., TRUE, ...)` inherits every inheritable handle | valid (checked `manager_win.c` 613, 754) | P2 | S | `src/manager_win.c` | - |
+| S11 | Manager `CreateProcessW(..., TRUE, ...)` inherits every inheritable handle | **fixed (WP-F, 2026-12-19: `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`)**. valid (checked `manager_win.c` 613, 754) | P2 | S | `src/manager_win.c` | - |
 | S12 | Non-Linux rename TOCTOU in `host_fs_posix.c` | n/a mostly: vslop's POSIX host is Linux only, where `renameat2(RENAME_NOREPLACE)` is used; the fallback runs only on ENOSYS/EINVAL (old kernel or a file system without it). Document | P3 | S | `src/host/host_fs_posix.c` comment | - |
 
 ### 2.3 Device by device
@@ -293,6 +293,24 @@ S2 token echo, S9.
   `src/host/host_win.c`, `src/host/host_posix.c` (pipe/unix listeners),
   `tools/vslop_ctl.py`, `tools/vslop_serial.py`, `tools/vslop_mgr.py`
   (after WP-A), `src/manager_win.c`, `src/manager_core.h`. Effort L.
+
+Done (2026-12-19, branch wp-f-transport): `-control pipe:NAME[,token=]`
+(Windows named pipe with the attach DACL, first instance, no remote
+clients; Linux AF_UNIX 0600 in `$XDG_RUNTIME_DIR` or a path, peer uid
+checked), beside a TCP port, one session at a time over both; no token on
+a pipe unless given (vslop greets first). `-serial tcp:PORT,token=T` and
+`-serial pipe:NAME`. A given token is never printed. vslop-manager starts
+every VM with `-control pipe:ID` and resets/shuts down through it;
+`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` for its child processes (S11).
+`vslop_ctl.py`: `pipe:NAME`/`unix:PATH`, token `none`, gdb-proxy
+loopback-only + Windows warning, gdb-stdio first in the docs.
+`vslop_mgr.py`: `list` without tokens, `token NAME`, a forced serial token
+for builds that know it. `vslop_serial.py`: `--token`, pipe addresses,
+`mgr:` fetches the token (old managers: none). Tested on Linux (unit,
+sockets, a KVM guest), under Wine (named pipes, manager `--selftest`
+with Reset through the pipe); not on WHP / real Windows (needs the new
+vslop_mgr.py on the host). Open: an owner-only DACL on `vm.cfg` (S9), the
+manager relay (F2 second half).
 
 **WP-I Docs and messages (P1/P2).** M3, M4, D11, D24 (README part), S12
 comment, C8, K9 message.
