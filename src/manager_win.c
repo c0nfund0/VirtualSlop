@@ -979,7 +979,7 @@ static INT_PTR CALLBACK new_proc(HWND d, UINT m, WPARAM w, LPARAM l)
     case WM_INITDIALOG: {
         nv = (NewVm *)l;
         HWND os = GetDlgItem(d, IDC_OS);
-        for (int i = 0; i < 3; i++) { wchar_t t[64]; u2w(mgr_os_names[i], t, 64); SendMessageW(os, CB_ADDSTRING, 0, (LPARAM)t); }
+        for (int i = 0; i < MGR_OS_N; i++) { wchar_t t[64]; u2w(mgr_os_names[i], t, 64); SendMessageW(os, CB_ADDSTRING, 0, (LPARAM)t); }
         SendMessageW(os, CB_SETCURSEL, 0, 0);
         CheckRadioButton(d, IDC_DISK_NEW, IDC_DISK_NONE, IDC_DISK_NEW);
         SetDlgItemInt(d, IDC_DISK_GB, 64, FALSE);
@@ -993,7 +993,9 @@ static INT_PTR CALLBACK new_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         case IDC_OS:
             if (HIWORD(w) == CBN_SELCHANGE) {
                 int k = (int)SendDlgItemMessageW(d, IDC_OS, CB_GETCURSEL, 0, 0);
-                SetDlgItemInt(d, IDC_DISK_GB, k == MGR_OS_WIN11 ? 64 : k == MGR_OS_LINUX ? 32 : 2, FALSE);
+                SetDlgItemInt(d, IDC_DISK_GB, k == MGR_OS_WIN11 ? 64 : k == MGR_OS_LINUX || k == MGR_OS_SECURE ? 32 : 2, FALSE);
+                /* TODO(virtio-blk): -profile secure takes no -hda until virtio-blk is merged: no disk by default */
+                if (k == MGR_OS_SECURE) CheckRadioButton(d, IDC_DISK_NEW, IDC_DISK_NONE, IDC_DISK_NONE);
             }
             return TRUE;
         case IDC_DISK_BROWSE:

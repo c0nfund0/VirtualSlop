@@ -4,6 +4,7 @@
 #include "core/snap_fmt.h"
 #include "dev/pic_pit.h"
 #include "dev/dev_xhci.h"
+#include "core/input.h"
 
 KbdByte i8042_q[16];                  /* replies to commands, ahead of keys */
 int i8042_qn;
@@ -76,7 +77,7 @@ uint16_t key_from_char(uint8_t c)
 
 void kbd_push(uint16_t key)
 {
-    if (usb_kbd_take(key)) return;           /* the guest is reading the USB keyboard */
+    if (input_kbd_take(key)) return;         /* the guest is reading the virtio or USB keyboard */
     uint8_t sc = H8(key), mod = kbd_modifier(key);
     LOCK();
     if (kq_w - kq_r <= 124) {

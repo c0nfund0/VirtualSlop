@@ -15,7 +15,9 @@ folder, Run as administrator. It installs, after checking each signature:
     host (vslop -agent, on by default with -guest-tools); the agent starts
     at logon; files from the host land in Downloads\vslop, and
     right-click > Send to > VirtualSlop host sends a file to the host
-Options (install.ps1): -NoFs, -NoGpu, -NoNet, -NoAgent. Running it again updates in place.
+  - vioinput: the virtio keyboard and tablet (vslop -virtio-input and
+    -profile secure)
+Options (install.ps1): -NoFs, -NoGpu, -NoNet, -NoAgent, -NoInput. Running it again updates in place.
 windows\serial-console.ps1 (optional) turns on Windows' serial console for
 -serial tcp: (test automation).
 

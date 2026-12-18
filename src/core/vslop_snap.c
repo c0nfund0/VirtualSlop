@@ -21,6 +21,7 @@
 #include "dev/dev_virtiofs.h"
 #include "dev/dev_virtio_gpu.h"
 #include "dev/dev_virtio_serial.h"
+#include "dev/dev_virtio_input.h"
 #include "core/vslop_snap_dev.h"
 #include "dev/dev_fw.h"
 const char *g_snapdir = ".";
@@ -237,7 +238,7 @@ int snap_apply_ex(const uint8_t *buf, size_t sz, int apply, CpuState *cpus)
     uint64_t now = host_ns();
     uint32_t seen = 0;
     uint64_t cpu_seen = 0;   /* bit i: vCPU i's section was seen */
-    int vser_seen = 0;       /* optional sections (not in SNAP_NREQ): written since 2026-12-18 */
+    int vser_seen = 0, vin_seen = 0;   /* optional sections (not in SNAP_NREQ): since 2026-12-18 / -19 */
     CpuState *cs = (CpuState *)malloc(sizeof *cs);
     if (!cs) return snap_fail("out of memory");
     int ok = 1;
@@ -278,6 +279,7 @@ int snap_apply_ex(const uint8_t *buf, size_t sz, int apply, CpuState *cpus)
         case SNAP_T_PCI:  ok = snap_load_pci(&body, apply); bit = 20; break;
         case SNAP_T_FWV:  ok = snap_load_fwvars(&body, apply); bit = 21; break;
         case SNAP_T_VSER: ok = !vser_seen++ && snap_load_vser(&body, apply); break;
+        case SNAP_T_VIN:  ok = !vin_seen++ && snap_load_vin(&body, apply); break;
         case SNAP_T_CPU: {
             uint32_t which = 0;
             ok = snap_load_cpu(&body, &which, cs);
@@ -309,6 +311,7 @@ int snap_apply_ex(const uint8_t *buf, size_t sz, int apply, CpuState *cpus)
     if (seen != (1u << SNAP_NREQ) - 1) return snap_fail("the snapshot is incomplete (a section is missing)");
     if (cpu_seen != cpu_required) return snap_fail("the snapshot's CPU count differs from this machine's (-smp)");
     if (g_vser && !vser_seen) return snap_fail("the snapshot was taken without -agent; this machine has it");
+    if (g_vinput && !vin_seen) return snap_fail("the snapshot was taken without -virtio-input; this machine has it");
     if (apply) snap_dev_finish();
     return 1;
 }

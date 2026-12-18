@@ -285,6 +285,8 @@ void pci_add_device(void (*add)(void))
     pci_adders[pci_nadders++] = add;
 }
 
+int g_ide = 1;
+static void pci_ide_add(void);
 void pci_reset(void)
 {
     pci_nfns = 0;
@@ -292,6 +294,14 @@ void pci_reset(void)
     pci_fn_new(0, 0, 0x8086, 0x1237, 0x06000002u, 0x00);         /* host bridge */
     pci_isa = pci_fn_new(1, 0, 0x8086, 0x7000, 0x06010000u, 0x80);   /* ISA bridge; multi-function */
     for (int i = 0x60; i < 0x64; i++) pci_isa->cfg[i] = 0x80;   /* PIRQ A-D: not routed to the PIC */
+    pci_ide = NULL;
+    if (g_ide) pci_ide_add();
+    pm_pci_add();                              /* 01.3, power management (dev_pm.h) */
+    for (int i = 0; i < pci_nadders; i++) pci_adders[i]();   /* device modules */
+}
+/* 01.1: the PIIX3 IDE function (not with -profile secure: g_ide 0) */
+static void pci_ide_add(void)
+{
     PciFn *ide = pci_fn_new(1, 1, 0x8086, 0x7010, 0x01018000u, 0x00);
     /* Programming interface 80h: both channels in legacy mode (fixed ports
      * 1F0h/170h, IRQ 14/15), with bus-master DMA through BAR4: 16 I/O ports,
@@ -302,8 +312,6 @@ void pci_reset(void)
     pci_ide = ide;
     ide->cfg[0x41] = 0x80;                     /* IDETIM: primary channel decode enable */
     ide->cfg[0x43] = 0x80;                     /* ... secondary */
-    pm_pci_add();                              /* 01.3, power management (dev_pm.h) */
-    for (int i = 0; i < pci_nadders; i++) pci_adders[i]();   /* device modules */
 }
 
 void pci_register(void)

@@ -20,6 +20,7 @@
 #include "dev/dev_virtio_gpu.h"
 #include "dev/dev_virtio_net.h"
 #include "dev/dev_virtio_serial.h"
+#include "dev/dev_virtio_input.h"
 #include "ctl/agent.h"
 #include "dev/dev_fw.h"
 static void snap_save_bios(SnapBuf *out)
@@ -86,7 +87,7 @@ void snap_dev_save_all(SnapBuf *b)
 {
     snap_save_ioapic(b); snap_save_pm(b); snap_save_fwcfg(b); snap_save_bios(b); snap_save_vga(b);
     snap_save_disks(b); snap_save_ata(b); snap_save_ahci(b); snap_save_xhci(b); snap_save_e1k(b);
-    snap_save_vgpu(b); snap_save_vfs(b); snap_save_tpm(b); snap_save_fwvars(b); snap_save_vser(b);
+    snap_save_vgpu(b); snap_save_vfs(b); snap_save_tpm(b); snap_save_fwvars(b); snap_save_vser(b); snap_save_vin(b);
     snap_save_pci(b);
 }
 /* After every section applied: what depends on several of them. */

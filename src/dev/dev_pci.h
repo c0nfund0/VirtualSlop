@@ -52,6 +52,7 @@ typedef struct PciFn {
 } PciFn;
 extern PciFn pci_fns[32];
 extern PciFn *pci_ide;
+extern int g_ide;          /* the IDE function and its ports exist (0: -profile secure) */
 extern int pci_nfns;
 void pci_put16(PciFn *f, int off, uint16_t v);
 PciFn *pci_fn_new(uint8_t dev, uint8_t fn, uint16_t vendor, uint16_t device, uint32_t class_rev, uint8_t header_type);

@@ -238,11 +238,13 @@ test: all
 	./tests/test_virtiofs.sh
 	./tests/test_virtio_gpu.sh
 	./tests/test_virtio_net.sh
+	./tests/test_virtio_input.sh
 	./tests/test_e1000e.sh
 	./tests/test_agent.sh
 	./tests/test_agent_linux.sh
 	./tests/test_virtio_gpu_linux.sh
 	./tests/test_virtio_gpu_resize_linux.sh
+	./tests/test_virtio_input_linux.sh
 
 # Network throughput benchmark: the e1000e and the NAT driven by a simulated
 # guest over loopback sockets, no hypervisor needed (not part of `test`).

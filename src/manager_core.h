@@ -331,12 +331,12 @@ static int mgr_settings_write(const MgrSettings *s, char *out, size_t outn)
 }
 
 /* OS presets for a new VM */
-enum { MGR_OS_WIN11, MGR_OS_LINUX, MGR_OS_OTHER };
-static const char *const mgr_os_ids[] = { "windows11", "linux", "other" };
-static const char *const mgr_os_names[] = { "Windows 11", "Linux (UEFI)", "Other (BIOS)" };
+enum { MGR_OS_WIN11, MGR_OS_LINUX, MGR_OS_OTHER, MGR_OS_SECURE, MGR_OS_N };
+static const char *const mgr_os_ids[] = { "windows11", "linux", "other", "linux-secure" };
+static const char *const mgr_os_names[] = { "Windows 11", "Linux (UEFI)", "Other (BIOS)", "Linux, secure profile (virtio only)" };
 static int mgr_os_index(const char *id)
 {
-    for (int i = 0; i < 3; i++) if (!strcmp(id, mgr_os_ids[i])) return i;
+    for (int i = 0; i < MGR_OS_N; i++) if (!strcmp(id, mgr_os_ids[i])) return i;
     return MGR_OS_OTHER;
 }
 /* Set or remove (val NULL) an option the struct has no field for, such as
@@ -366,6 +366,7 @@ static void mgr_preset(MgrVm *vm, int os, const char *ovmf)
     vm->bios[0] = vm->tpm[0] = vm->net[0] = 0;
     vm->usb = vm->nested = 0;
     mgr_other_set(vm, "rtc", NULL);               /* local time: Windows' and DOS's default */
+    mgr_other_set(vm, "profile", NULL);
     if (os == MGR_OS_WIN11) {
         vm->ram_mb = 8192; vm->cpus = 2; vm->usb = 1;
         snprintf(vm->net, sizeof vm->net, "user");
@@ -376,6 +377,12 @@ static void mgr_preset(MgrVm *vm, int os, const char *ovmf)
         snprintf(vm->net, sizeof vm->net, "user");
         snprintf(vm->bios, sizeof vm->bios, "%s", ovmf ? ovmf : "");
         mgr_other_set(vm, "rtc", "utc");          /* Linux keeps the hardware clock in UTC */
+    } else if (os == MGR_OS_SECURE) {             /* -profile secure (src/core/profile.h): virtio devices only */
+        vm->ram_mb = 4096; vm->cpus = 2;
+        snprintf(vm->net, sizeof vm->net, "user,restrict=internet");
+        snprintf(vm->bios, sizeof vm->bios, "%s", ovmf ? ovmf : "");
+        mgr_other_set(vm, "rtc", "utc");
+        mgr_other_set(vm, "profile", "secure");
     } else {
         vm->ram_mb = 512; vm->cpus = 1;
     }

@@ -67,6 +67,7 @@ static const CfgOpt cfg_opts[] = {
     { "werror", CFG_VALUE }, { "disk-reserve", CFG_VALUE }, { "on-crash", CFG_VALUE },
     { "agent", CFG_FLAG },   { "noagent", CFG_FLAG }, { "agent-dir", CFG_PATH },
     { "agent-clip", CFG_VALUE }, { "agent-files", CFG_VALUE },
+    { "virtio-input", CFG_FLAG }, { "profile", CFG_VALUE },
     { "name", CFG_INFO },    { "os", CFG_INFO },
 };
 const CfgOpt *cfg_find_opt(const char *key);

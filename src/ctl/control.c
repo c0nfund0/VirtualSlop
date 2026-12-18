@@ -6,6 +6,8 @@
 #include "dev/pic_pit.h"
 #include "dev/i8042.h"
 #include "core/kbd_layout.h"
+#include "core/input.h"
+#include "dev/dev_virtio_input.h"
 #include "bios/bios_video.h"
 #include "bios/bios_mouse.h"
 #include "bios/bios_disk.h"
@@ -411,7 +413,7 @@ static const char CTL_HELP[] =
     "                         shift rshift ctrl rctrl alt ralt win menu up down left right home end\n"
     "                         pgup pgdn insert delete capslock ... (press = down then up, the default)\n"
     "  mouse X Y [BUTTONS [WHEEL]]  pointer to pixel X,Y of the screen; BUTTONS bit 0 left, 1 right,\n"
-    "                         2 middle; USB tablet with -usb, else PS/2 (relative, DOS only)\n"
+    "                         2 middle; virtio or USB tablet (-virtio-input, -usb), else PS/2 (relative, DOS)\n"
     "  reset                  reset the machine (F11)\n"
     "  poweroff               switch the machine off now, as pulling the plug: vslop exits\n"
     "  shutdown [SECONDS]     press the ACPI power button: the guest OS shuts down (if it is set to);\n"
@@ -528,8 +530,8 @@ static void ctl_key_event(CtlConn *c, uint8_t sc, int ext, int down)
 {
     uint8_t bit = sc == 0x2A || sc == 0x36 ? 1 : sc == 0x1D ? 2 : sc == 0x38 ? 4 : 0;
     if (bit) c->mods = (uint8_t)(down ? c->mods | bit : c->mods & ~bit);
-    if (usb_kbd_active()) { usb_kbd_scan(sc, ext, down); return; }
-    if (!down && g_usb) usb_kbd_scan(sc, ext, 0);       /* went down there: comes up there too */
+    if (input_kbd_active()) { input_kbd_scan(sc, ext, down); return; }
+    if (!down) input_kbd_release(sc, ext);              /* went down there: comes up there too */
     kbd_raw(sc, ext, down, down ? ctl_key_word(sc, ext, c->mods) : 0);
 }
 static void ctl_cmd_key(CtlConn *c, const char *p)
@@ -574,10 +576,10 @@ static void ctl_cmd_mouse(CtlConn *c, const char *p)
     ctl_screen_size(&sw, &sh);
     if (x >= sw) x = sw - 1;
     if (y >= sh) y = sh - 1;
-    if (g_usb) {
+    if (input_tablet_present()) {
         int tx = sw > 1 ? (int)((int64_t)x * 32767 / (sw - 1)) : 0, ty = sh > 1 ? (int)((int64_t)y * 32767 / (sh - 1)) : 0;
-        usb_tablet_event(tx, ty, b, wh);
-        ctl_reply(c, "OK tablet %d,%d of %dx%d%s", x, y, sw, sh, usb_tablet_active() ? "" : " (the guest is not reading the tablet now)");
+        input_tablet_event(tx, ty, b, wh);
+        ctl_reply(c, "OK tablet %d,%d of %dx%d%s", x, y, sw, sh, input_tablet_active() ? "" : " (the guest is not reading the tablet now)");
         return;
     }
     /* PS/2 mouse: relative only, so move by the difference from the last
@@ -671,6 +673,7 @@ static void ctl_cmd_stat(CtlConn *c)
     UNLOCK();
     co_printf(&o, "usb: keyboard %s, tablet %s\n", g_usb ? (usb_kbd_active() ? "read by the guest" : "idle") : "none",
               g_usb ? (usb_tablet_active() ? "read by the guest" : "idle") : "none");
+    if (g_vinput) { char vs[256]; vin_stat(vs, sizeof vs); co_printf(&o, "%s\n", vs); }
     if (!ctl_cpu0_call(CTL_REQ_STAT, &o)) co_printf(&o, "cpu 0: did not answer within %d ms\n", CTL_WAIT_MS);
     ctl_data(c, &o, "text");
     free(o.p);

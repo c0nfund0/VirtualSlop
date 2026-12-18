@@ -656,6 +656,7 @@ int ata_trim(Disk *d, const uint8_t *list, uint32_t n)
 void ata_register(void)
 {
     ata_reset();
+    if (!g_ide) return;   /* -profile secure: no IDE ports either (AHCI uses the command code only) */
     disk_hold_register(ata_retry);
     bus_add_port(0x1F0, 0x1F7, ata_in, ata_out, &ata_ch[0]);
     bus_add_port(0x3F6, 0x3F6, ata_in, ata_out, &ata_ch[0]);

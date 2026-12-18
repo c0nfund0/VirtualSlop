@@ -2682,7 +2682,7 @@ static void tablet_send(HWND h, LPARAM l, int wheel)
     display_size(&w, &ht);
     display_view(rc.right, rc.bottom, w, ht, v);
     display_view_tablet(v, x, y, &tx, &ty);
-    usb_tablet_event(tx, ty, tab_btn, wheel);
+    input_tablet_event(tx, ty, tab_btn, wheel);
     int sw, sh;
     if (display_ext.size && display_ext.size(&sw, &sh) && sw == w && sh == ht) {
         int in = display_view_pixel(v, w, ht, x, y, &px, &py);
@@ -2878,22 +2878,22 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
     }
     if (keys_dbg() && (m == WM_KEYDOWN || m == WM_SYSKEYDOWN || m == WM_KEYUP || m == WM_SYSKEYUP)) {
         char st[256] = "";
-        int usb = g_usb && usb_kbd_active();
+        int usb = input_kbd_active();
         if (g_usb) xhci_dev_state(&usb_kbd.u, st, sizeof st);
         const uint8_t *c = usb_kbd.cur;   /* keys the USB keyboard reports held: modifiers, then up to six */
         fprintf(stderr, "keys: %s vk %02X scan %02X%s -> %s | held %02X: %02X %02X %02X %02X %02X %02X | %s\n",
-                m == WM_KEYDOWN || m == WM_SYSKEYDOWN ? "down" : "up  ", (unsigned)w, (unsigned)((l >> 16) & 0xFF), (l >> 24) & 1 ? " E0" : "", usb ? "USB keyboard" : "PS/2",
+                m == WM_KEYDOWN || m == WM_SYSKEYDOWN ? "down" : "up  ", (unsigned)w, (unsigned)((l >> 16) & 0xFF), (l >> 24) & 1 ? " E0" : "", usb ? input_kbd_where() : "PS/2",
                 c[0], c[2], c[3], c[4], c[5], c[6], c[7], st);
     }
     /* -usb: keys go to the USB keyboard while the guest reads it, as make and
      * break scan codes (F11 and F12 stay the window's own) */
     if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN || m == WM_KEYUP || m == WM_SYSKEYUP) &&
-        w != VK_F11 && w != VK_F12 && usb_kbd_active()) {
-        usb_kbd_scan((uint8_t)((l >> 16) & 0xFF), (int)((l >> 24) & 1), m == WM_KEYDOWN || m == WM_SYSKEYDOWN);
+        w != VK_F11 && w != VK_F12 && input_kbd_active()) {
+        input_kbd_scan((uint8_t)((l >> 16) & 0xFF), (int)((l >> 24) & 1), m == WM_KEYDOWN || m == WM_SYSKEYDOWN);
         return 0;
     }
-    if ((m == WM_CHAR || m == WM_SYSCHAR) && usb_kbd_active()) return 0;
-    if (usb_tablet_active()) {
+    if ((m == WM_CHAR || m == WM_SYSCHAR) && input_kbd_active()) return 0;
+    if (input_tablet_active()) {
         /* the tablet wins: a capture made earlier (a click before the guest's
          * USB driver ran) would send the pointer to the PS/2 mouse instead */
         if (mouse_cap) mouse_grab(h, 0);
@@ -2929,7 +2929,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
          * host's over the screen, so there are not two (owner,
          * 2026-12-17). Without the tablet (firmware, text mode, the PS/2
          * mouse before a click grabs it) the host's stays. */
-        if (LOWORD(l) == HTCLIENT && usb_tablet_active()) { SetCursor(NULL); return TRUE; }
+        if (LOWORD(l) == HTCLIENT && input_tablet_active()) { SetCursor(NULL); return TRUE; }
         break;
     case WM_SIZE:
         InvalidateRect(h, NULL, FALSE);
@@ -2994,14 +2994,14 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
          * would stay held in its report (six such keys and no key gets in);
          * the guest's USB driver may stop reading for a moment between the
          * two, which sends this key-up here, to PS/2. A key not held: no-op. */
-        if (g_usb) usb_kbd_scan((uint8_t)((l >> 16) & 0xFF), (int)((l >> 24) & 1), 0);
+        input_kbd_release((uint8_t)((l >> 16) & 0xFF), (int)((l >> 24) & 1));
         update_shift();
         kbd_raw((uint8_t)((l >> 16) & 0xFF), (int)((l >> 24) & 1), 0, 0);
         return 0;
     case WM_SYSCHAR: return 0;
     case WM_CHAR: return 0;
     case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN:
-        if (!mouse_cap && !g_usb) { mouse_grab(h, 1); return 0; }   /* -usb: the tablet, no capture */
+        if (!mouse_cap && !input_tablet_present()) { mouse_grab(h, 1); return 0; }   /* -usb, -virtio-input: the tablet, no capture */
         InterlockedOr(&m_btn, m == WM_LBUTTONDOWN ? 1 : m == WM_RBUTTONDOWN ? 2 : 4);
         return 0;
     case WM_LBUTTONUP: InterlockedAnd(&m_btn, ~1L); return 0;
@@ -3147,6 +3147,12 @@ static void usage(void)
          "           netkvm from -guest-tools); options combine: user,host,model=e1000e\n"
          "  -usb     USB 3 (xHCI) controller with a USB tablet and keyboard: once the\n"
          "           guest drives them, the pointer follows the host's, no capture\n"
+         "  -virtio-input  virtio keyboard and tablet (PCI 00:10.0, 00:11.0): used once\n"
+         "           the guest's driver runs (Linux built in; Windows: vioinput from\n"
+         "           -guest-tools), before that USB or PS/2 as without it\n"
+         "  -profile secure  only paravirtual devices: needs -bios (OVMF); virtio-gpu,\n"
+         "           virtio-input, virtio-net (internet only), AHCI only for -cdrom;\n"
+         "           no IDE, e1000e, USB; refuses options that would add them\n"
          "  -kbd L   the guest's keyboard layout, for typing text into it (Ctrl+Shift+V,\n"
          "           the control port's keys): us (default) or fi (Finnish/Swedish)\n"
          "  -rtc R   the guest's hardware clock: local (default, as Windows expects) or\n"
@@ -3269,6 +3275,7 @@ static int vslop_main(int argc, char **argv)
         else if (!strcmp(argv[i], "-compact") && i + 1 < argc) return disk_compact(argv[i + 1]) ? 0 : 1;
         else if (disk_guard_option(argc, argv, &i)) { }   /* -werror, -disk-reserve */
         else if (vm_crash_option(argc, argv, &i)) { }     /* -on-crash */
+        else if (profile_option(argc, argv, &i)) { }      /* -profile, -virtio-input */
         else if (!strcmp(argv[i], "-m") && i + 1 < argc) { ram_set_mb(_strtoui64(argv[++i], NULL, 10)); ram_given = 1; }
         else if (!strcmp(argv[i], "-kernel") && i + 1 < argc) kernel = argv[++i];
         else if (!strcmp(argv[i], "-bios") && i + 1 < argc) bios = argv[++i];
@@ -3350,6 +3357,7 @@ static int vslop_main(int argc, char **argv)
         }
         else { usage(); return 1; }
     }
+    profile_finish(argc, argv);   /* -profile secure: checks the options, sets the devices */
     if (!hda && !fda && !iso && !kernel && !bios) { usage(); return 1; }
     if (svc.on) g_headless = 1;
     /* -on-crash default: stop when something can look at the stopped

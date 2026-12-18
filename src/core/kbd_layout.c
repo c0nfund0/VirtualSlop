@@ -5,6 +5,7 @@
 #include "dev/i8042.h"
 #include "dev/usb_hid.h"
 #include "dev/dev_xhci.h"
+#include "core/input.h"
 /* ------------------------------------------ typing text for a layout
  * -kbd LAYOUT: the keyboard layout the guest is set to, so that text typed
  * into it (Ctrl+Shift+V, the control port's "keys") comes out as written.
@@ -55,7 +56,7 @@ int kbd_can_type(uint32_t ch) { uint8_t s, h; return kbd_type_find(ch, &s, &h); 
 int g_usb; /* usb_hid.h */
 static void kbd_type_ev(int usb, uint8_t sc, int ext, int down, uint16_t key)
 {
-    if (usb) usb_kbd_scan(sc, ext, down);
+    if (usb) input_kbd_scan(sc, ext, down);
     else kbd_raw(sc, ext, down, key);
 }
 /* Type one character, as the -kbd layout needs it. 1 = typed. Any thread. */
@@ -65,7 +66,7 @@ int kbd_type_char(uint32_t ch)
     if (!kbd_type_find(ch, &sc, &how)) return 0;
     if (!g_kbd_fi) { kbd_push(key_from_char((uint8_t)ch)); return 1; }   /* us: as before */
     uint16_t key = ch < 0x80 ? key_from_char((uint8_t)ch) : 0;       /* for the BIOS: ASCII only */
-    int usb = g_usb && usb_kbd_active();
+    int usb = input_kbd_active();   /* virtio or USB keyboard */
     if (how & KT_SHIFT) kbd_type_ev(usb, 0x2A, 0, 1, 0);
     if (how & KT_ALTGR) kbd_type_ev(usb, 0x38, 1, 1, 0);             /* right Alt */
     kbd_type_ev(usb, sc, 0, 1, key);
@@ -97,7 +98,7 @@ int kbd_backlog(void)
     LOCK();
     int n = (int)(kq_w - kq_r);
     UNLOCK();
-    return n + 3 * usb_kbd_pending();
+    return n + 3 * input_kbd_pending();
 }
 
 uint32_t i8042_in(void *ctx, uint16_t port, int sz)

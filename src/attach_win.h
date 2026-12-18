@@ -149,8 +149,8 @@ static void att_key(uint8_t sc, int ext, int down)
     att.held[ext][sc] = (uint8_t)down;
     uint8_t bit = sc == 0x2A || sc == 0x36 ? 1 : sc == 0x1D ? 2 : sc == 0x38 ? 4 : 0;
     if (bit) att.mods = (uint8_t)(down ? att.mods | bit : att.mods & ~bit);
-    if (usb_kbd_active()) { usb_kbd_scan(sc, ext, down); return; }
-    if (!down && g_usb) usb_kbd_scan(sc, ext, 0);       /* went down there: comes up there too */
+    if (input_kbd_active()) { input_kbd_scan(sc, ext, down); return; }
+    if (!down) input_kbd_release(sc, ext);              /* went down there: comes up there too */
     kbd_raw(sc, ext, down, down ? ctl_key_word(sc, ext, att.mods) : 0);
 }
 static void att_release_all(void)
@@ -158,7 +158,7 @@ static void att_release_all(void)
     for (int e = 0; e < 2; e++)
         for (int s = 1; s < 128; s++)
             if (att.held[e][s]) att_key((uint8_t)s, e, 0);
-    if (g_usb) usb_tablet_event(att.tx, att.ty, 0, 0);
+    if (input_tablet_present()) input_tablet_event(att.tx, att.ty, 0, 0);
     ATOM_XCHG(&m_btn, 0);
     kick();
 }
@@ -170,8 +170,8 @@ static void att_input(const AttMsg *m)
     case ATT_RELEASE: att_release_all(); break;
     case ATT_POWER: pm_power_button(); break;
     case ATT_POINTER:
-        if (g_usb && usb_tablet_active()) {
-            usb_tablet_event(m->x, m->y, m->a, (int8_t)m->b);
+        if (input_tablet_active()) {
+            input_tablet_event(m->x, m->y, m->a, (int8_t)m->b);
         } else {   /* the PS/2 mouse: relative moves, from the last position */
             int sw, sh;
             ctl_screen_size(&sw, &sh);
@@ -236,7 +236,7 @@ static void att_step(void)
     if (!buf) return;
     display_render(buf, w, h, GetTickCount() | 1);
     if (InterlockedExchange(&att.full, 0)) att.pub.pw = att.pub.ph = 0;   /* a new viewer: everything */
-    att_pub_commit(&att.pub, w, h, g_usb && usb_tablet_active());
+    att_pub_commit(&att.pub, w, h, input_tablet_active());
 }
 
 /* vslop is ending: tell a viewer. */

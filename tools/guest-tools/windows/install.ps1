@@ -17,7 +17,7 @@
 # program and carries no signature; it is copied into Program Files (only
 # Administrators can replace it there) and started at every user's logon
 # from HKLM\...\Run, as that user, never elevated.
-param([switch]$NoFs, [switch]$NoGpu, [switch]$NoNet, [switch]$NoAgent)
+param([switch]$NoFs, [switch]$NoGpu, [switch]$NoNet, [switch]$NoAgent, [switch]$NoInput)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 
@@ -118,6 +118,12 @@ if (-not $NoGpu) {
 if (-not $NoNet) {
     # virtio-net network card (vslop -net user,model=virtio; harmless without it)
     Install-Driver 'NetKVM'
+}
+
+if (-not $NoInput) {
+    # virtio keyboard and tablet (vslop -virtio-input, -profile secure; harmless
+    # without them): vioinput with its HID minidriver viohidkmdf
+    Install-Driver 'vioinput'
 }
 
 if (-not $NoAgent) {

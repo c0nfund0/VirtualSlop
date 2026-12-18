@@ -261,9 +261,9 @@ static void sdl_key(const SDL_KeyboardEvent *k)
     uint8_t sc = sdl_sc_from_usage((int)s, &ext);
     if (!sc) return;
     if (keys_dbg()) fprintf(stderr, "keys: %s usage %02X scan %02X%s -> %s\n", down ? "down" : "up  ", (unsigned)s, sc,
-                            ext ? " E0" : "", g_usb && usb_kbd_active() ? "USB keyboard" : "PS/2");
-    if (usb_kbd_active()) { usb_kbd_scan(sc, ext, down); return; }
-    if (!down && g_usb) usb_kbd_scan(sc, ext, 0);   /* a key that went down on USB comes up there too */
+                            ext ? " E0" : "", input_kbd_where());
+    if (input_kbd_active()) { input_kbd_scan(sc, ext, down); return; }
+    if (!down) input_kbd_release(sc, ext);   /* a key that went down on USB/virtio comes up there too */
     sdl_shift_flags(mod);
     kbd_raw(sc, ext, down, down ? sdl_key_word(sc, ext, mod) : 0);
 }
@@ -277,7 +277,7 @@ static void sdl_tablet(int x, int y, int wheel)
     display_size(&w, &h);
     display_view(ww, wh, w, h, v);
     display_view_tablet(v, x, y, &tx, &ty);
-    usb_tablet_event(tx, ty, sdl.tab_btn, wheel);
+    input_tablet_event(tx, ty, sdl.tab_btn, wheel);
     if (display_ext.size && display_ext.size(&sw, &sh) && sw == w && sh == h) {
         int in = display_view_pixel(v, w, h, x, y, &px, &py);
         vgpu_host_pointer(in, px, py);
@@ -323,13 +323,13 @@ static void sdl_event(const SDL_Event *e)
                   e->button.button == SDL_BUTTON_MIDDLE ? 4 : 0;
         int down = e->type == SDL_MOUSEBUTTONDOWN;
         if (!bit) return;
-        if (usb_tablet_active()) {
+        if (input_tablet_active()) {
             sdl_grab(0);   /* the tablet wins over a capture made before the guest's USB driver ran */
             sdl.tab_btn = down ? sdl.tab_btn | bit : sdl.tab_btn & ~bit;
             sdl_tablet(e->button.x, e->button.y, 0);
             return;
         }
-        if (down && !sdl.cap && !g_usb) { sdl_grab(1); return; }   /* -usb: the tablet, no capture */
+        if (down && !sdl.cap && !input_tablet_present()) { sdl_grab(1); return; }   /* -usb, -virtio-input: the tablet, no capture */
         if (down) __atomic_or_fetch(&m_btn, bit, __ATOMIC_SEQ_CST);
         else __atomic_and_fetch(&m_btn, ~bit, __ATOMIC_SEQ_CST);
         return; }
@@ -337,17 +337,17 @@ static void sdl_event(const SDL_Event *e)
         {   /* the guest draws its own pointer while it reads the tablet: hide
              * the host's over the window (SDL shows it again outside) */
             static int hidden = -1;
-            int h = usb_tablet_active();
+            int h = input_tablet_active();
             if (h != hidden) { SDL_ShowCursor(h ? SDL_DISABLE : SDL_ENABLE); hidden = h; }
         }
-        if (usb_tablet_active()) { sdl_grab(0); sdl_tablet(e->motion.x, e->motion.y, 0); return; }
+        if (input_tablet_active()) { sdl_grab(0); sdl_tablet(e->motion.x, e->motion.y, 0); return; }
         if (sdl.cap) {
             __atomic_add_fetch(&acc_dx, e->motion.xrel, __ATOMIC_SEQ_CST);
             __atomic_add_fetch(&acc_dy, e->motion.yrel, __ATOMIC_SEQ_CST);
         }
         return;
     case SDL_MOUSEWHEEL:
-        if (usb_tablet_active()) {
+        if (input_tablet_active()) {
             int x = 0, y = 0;
             SDL_GetMouseState(&x, &y);
             sdl_tablet(x, y, e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e->wheel.y : e->wheel.y);
