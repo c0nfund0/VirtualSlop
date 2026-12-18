@@ -265,7 +265,9 @@ driven on WHP.
   byte loop over up to gigabytes; a TSO context with an MSS below 64 is
   treated as malformed (sent unsegmented, as other malformed contexts)
   instead of 65,000 segments. Still open: TPM commands run under the lock;
-  one TX doorbell may process 65,536 descriptors.
+  one TX doorbell may process 65,536 descriptors. (Later, WP-E2: the same
+  floor for virtio-net's `gso_size`; the virtio GPU's render converts
+  outside the lock.)
 - **SEC-009, partly:** refused MSIs no longer end vslop on WHP (2026-12-17,
   `hv_msi()`) nor on KVM (R3-6). Still ending vslop: the WHP instruction
   emulator failing (string I/O, MMIO; e.g. a guest executing from a device
@@ -719,6 +721,43 @@ machine pause it causes is the control port's (SEC-006 applies as before).
 Tested: `tests/test_disk_guard.sh` (bad ranges, oversize lists, LBA
 2^48-1), fuzz targets `ide`, `ahci` (DSM reachable) and `vdi` (discard
 mixed with writes).
+
+## I/O device fixes from the external review (WP-E2, 2026-12-18)
+
+Items D5, D6, D8, D12, D13, D16, D17 of `docs/REVIEW_PLAN.md`. None
+reached host memory before the fix; each is a wrong model or unbounded
+work under the device lock. Each fix has a test that fails without it
+(except D5, a test fix, and D8, whose lock time no test measures).
+
+- **D6, virtio-net `gso_size`** (`vnet_segment()`): now refused below 64
+  (`VNET_MSS_MIN`), as the e1000e's MSS (SEC-006); a 64 KB packet was up
+  to ~8000 segments under the lock. Real stacks send at least 536 (IPv6:
+  1220); the NAT advertises 1460. `tests/test_virtio_net.sh`.
+- **D12, e1000e TSO header length:** a TCP context needs `hdrlen >= tucss
+  + 20` (UDP 8); shorter ones are sent unsegmented like other malformed
+  contexts (bytes past the header were treated as TCP header, inside the
+  buffer). New `tests/test_e1000e.sh`.
+- **D13, xHCI with no device context:** a slot whose DCBAA entry is 0 has
+  no endpoints; Configure/Evaluate/Reset/Stop Endpoint, Set TR Dequeue and
+  Reset Device answer Context State Error, doorbells are ignored (they
+  wrote "contexts" at guest-physical 0). `tests/test_xhci.sh`, reproducer
+  `tests/fuzz/repro/xhci-no-device-context`.
+- **D16, IDE selection:** every change of `sel` goes through
+  `ata_select()`, which drops the command under way (PIO and bus-master
+  DMA): device switch (SEC-003), SRST and EXECUTE DEVICE DIAGNOSTIC (a DMA
+  waiting for the start bit ran after them). `tests/test_disk_guard.sh`,
+  reproducer `tests/fuzz/repro/ide-dma-pending-reset`.
+- **D17, `disk_rw()`:** refuses a count whose byte length overflows 32
+  bits itself, whatever its callers checked (2^32 - 1 sectors became a
+  4 GB - 512 byte host write from the caller's buffer).
+  `tests/test_disk_guard.sh`.
+- **D8, virtio-gpu render** (SEC-006): the window's thread copies the
+  scanout rows and the cursor image under the lock and converts them after
+  it; `vgpu_size()` reads the scanout under the lock (it did not). TSan
+  run in `tests/test_virtio_gpu.sh` (render thread against transfers,
+  flushes, cursor moves and scanout switches).
+- **D5:** `tests/test_virtiofs.c`'s readdir check no longer depends on the
+  host's directory order.
 
 ## Guest agent: clipboard and file transfer (-agent, 2026-12-18)
 

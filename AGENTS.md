@@ -380,7 +380,7 @@ Device status in one line each (Linux/KVM):
   sends up to 64 KB TCP frames to it: `net_card_tso_max()`), MRG_RXBUF,
   EVENT_IDX (added to `dev_virtio.h`: `virtq_set_notify()`,
   `virtq_push_id()`/`virtq_kick_guest()`); kicks off while a transmit batch
-  runs, receive kicks always off. Tested: `tests/test_virtio_net.sh` (183
+  runs, receive kicks always off. Tested: `tests/test_virtio_net.sh` (190
   checks, hostile packets, ASan+UBSan), fuzz target `virtio_net` (5 min,
   3 M runs, clean), `make bench` with `-virtio` (exits per MB: upload 79 ->
   16, download 48 -> 16), KVM: `NET_MODEL=virtio tests/test_net.sh`
@@ -435,7 +435,13 @@ Device status in one line each (Linux/KVM):
   through INT 13h and fw_cfg DMA), 003, 004, 005, 007, 008, 010, 012,
   NEW-1..4 and R3-1..6; SEC-006 and SEC-009 partly; the rest open (current
   list in SECURITY.md). All guest
-  memory access goes through `src/core/guest_mem.h`. Fuzz harness in
+  memory access goes through `src/core/guest_mem.h`. I/O device fixes
+  from the external review (WP-E2, 2026-12-18; SECURITY.md "I/O device
+  fixes"): virtio-net gso_size floor 64, e1000e TSO TCP header length,
+  xHCI commands with no device context, IDE SRST/EXECUTE DIAGNOSTIC drop a
+  pending DMA (`ata_select()`), `disk_rw()` 32-bit byte count, virtio GPU
+  render converts outside the lock; unit tests only, no guest-visible
+  change expected. Fuzz harness in
   `tests/fuzz/` (`make fuzz`, clang from `build/toolchain/`; run single
   inputs under `setarch -R`, clang 14's ASan crashes at start otherwise
   about one run in four here); each reproducer in `tests/fuzz/repro/` must
@@ -830,6 +836,8 @@ test scripts get the same lists from `tests/srcs.sh`.
   (`--png`)
 - `bench/` - source of `vslbench.img`, the benchmark floppy; results and
   method in `bench/README.md`, screenshots in `bench/results/`
+- `tests/test_e1000e.sh` (+ `.c`) - the e1000e's TCP segmentation driven
+  through its transmit ring, no hypervisor
 - `tests/bench_net.c` - network throughput benchmark (`make bench`): the
   e1000e and NAT driven by a simulated guest over loopback sockets; reports
   MB/s, vslop time, exits, interrupts, frames and syscalls per MB
