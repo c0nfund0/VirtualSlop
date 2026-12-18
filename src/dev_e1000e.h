@@ -290,13 +290,20 @@ static int e1k_receive(const uint8_t *frame, uint32_t len)
         /* status: done, end of packet, "ignore checksum indication" (the
          * guest checks checksums itself) */
         uint32_t st = 0x01 | (eop ? 0x02 : 0) | 0x04;
+        /* the status word (DD) last, after a fence: a driver polling it on
+         * another CPU must not see "done" beside a stale length. (The
+         * extended format wrote the length after the status before.) */
         if (ext) {
-            memset(d, 0, 16);
-            memcpy(d + 8, &st, 4);
-            d[12] = (uint8_t)chunk; d[13] = (uint8_t)(chunk >> 8);
+            gm_st32(d + 8, 0);
+            memset(d, 0, 8);
+            d[12] = (uint8_t)chunk; d[13] = (uint8_t)(chunk >> 8); d[14] = d[15] = 0;
+            gm_fence();
+            gm_st32(d + 8, st);
         } else {
             d[8] = (uint8_t)chunk; d[9] = (uint8_t)(chunk >> 8);
-            d[10] = d[11] = 0; d[12] = (uint8_t)st; d[13] = 0; d[14] = d[15] = 0;
+            d[10] = d[11] = 0; d[14] = d[15] = 0;
+            gm_fence();
+            gm_st32(d + 12, st);   /* status, errors, special: 0 */
         }
         h = (h + 1) % n;
         E1KR(E1K_RDH) = h;

@@ -113,6 +113,13 @@ static void run(uint32_t low, uint64_t high)
     uint8_t buf[8] = { 1, 2, 3, 4, 5, 6, 7, 8 }, out[8];
     CHECK(gpa_write(100, buf, 8) && gpa_read(100, out, 8) && !memcmp(buf, out, 8));
     CHECK(!gpa_write((uint64_t)0 - 4, buf, 8) && !gpa_read(low - 4, out, 8));
+    /* ring indexes: one aligned 16-bit access (gpa_ld16/gpa_st16), a copy
+     * at an odd address, nothing outside RAM */
+    uint16_t w = 0;
+    CHECK(gpa_st16(200, 0x97FF) && gpa_ld16(200, &w) && w == 0x97FF && rd16(200) == 0x97FF);
+    CHECK(gpa_st16(301, 0xA55A) && gpa_ld16(301, &w) && w == 0xA55A && rd8(301) == 0x5A && rd8(302) == 0xA5);
+    w = 7;
+    CHECK(!gpa_ld16(low - 1, &w) && w == 7 && !gpa_st16(low - 1, 1) && !gpa_st16((uint64_t)0 - 1, 1));
     /* gpa_fixed stops vslop rather than return a bad pointer */
     CHECK(gpa_fixed(0x7C00, 512) == ram + 0x7C00);
     die_expected = 1;

@@ -71,6 +71,56 @@ MAYBE_UNUSED static int gpa_write(uint64_t a, const void *src, uint64_t n)
     return 1;
 }
 
+/* A 16-bit field the guest may change while vslop reads it, or read while
+ * vslop writes it (a virtqueue's ring indexes): one aligned 16-bit load or
+ * store, never a copy. gpa_read()'s memcpy() may move the two bytes one at
+ * a time - in the MinGW build it is msvcrt's memcpy(), called out of line -
+ * and an index the driver moves from 0x97FF to 0x9800 meanwhile then reads
+ * as 0x98FF (virtio-net on WHP, 2026-12-18: "available index ran ahead of
+ * the queue", the network dead until a reboot). A field at an odd address
+ * is the guest's own doing and gets no such promise. 1 = done, 0 = not RAM. */
+MAYBE_UNUSED static int gpa_ld16(uint64_t a, uint16_t *v)
+{
+    const uint8_t *g = gpa_ptr(a, 2);
+    if (!g) return 0;
+    if ((uintptr_t)g & 1) memcpy(v, g, 2);
+    else *v = *(const volatile uint16_t *)(const void *)g;
+    return 1;
+}
+MAYBE_UNUSED static int gpa_st16(uint64_t a, uint16_t v)
+{
+    uint8_t *g = gpa_ptr(a, 2);
+    if (!g) return 0;
+    if ((uintptr_t)g & 1) memcpy(g, &v, 2);
+    else *(volatile uint16_t *)(void *)g = v;
+    return 1;
+}
+
+/* For descriptor rings whose "done"/"valid" bit lives in one word of a
+ * bigger entry (xHCI's cycle bit, e1000e's DD): that word is read first or
+ * written last, as one 32-bit access, with a full fence between it and the
+ * rest - neither the compiler nor a byte-wise memcpy() may let the guest see
+ * the bit with stale fields beside it, or vslop take a stale field beside a
+ * fresh bit. p comes from gpa_ptr(); a word at an unaligned address is the
+ * guest's own doing and is copied. */
+#if defined(_MSC_VER) && !defined(__clang__)
+#define gm_fence() MemoryBarrier()
+#else
+#define gm_fence() __sync_synchronize()
+#endif
+MAYBE_UNUSED static uint32_t gm_ld32(const uint8_t *p)
+{
+    uint32_t v;
+    if ((uintptr_t)p & 3) memcpy(&v, p, 4);
+    else v = *(const volatile uint32_t *)(const void *)p;
+    return v;
+}
+MAYBE_UNUSED static void gm_st32(uint8_t *p, uint32_t v)
+{
+    if ((uintptr_t)p & 3) memcpy(p, &v, 4);
+    else *(volatile uint32_t *)(void *)p = v;
+}
+
 /* Low RAM at an address vslop chose itself. Never NULL: a range outside RAM
  * here is a vslop bug (or a -m too small for the layout), so stop. */
 static uint8_t *gpa_fixed(uint64_t a, uint64_t n)

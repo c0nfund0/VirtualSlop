@@ -278,11 +278,12 @@ static int vnet_receive(const uint8_t *f, uint32_t n)
         VioChain *c = nb ? &vn.rx_more : &vn.rx_first;
         int r = virtq_pop(v, 0, c);
         if (r < 0) return 1;
-        if (r == 0) { q->last_avail = save; nst.in_refused++; return 0; }
+        if (r == 0) { q->last_avail = save; vio_hist(v, 'R', 0, save, 0, nb); nst.in_refused++; return 0; }
         if (nb == VNET_RX_MAXBUF || !c->wr_len || (!mrg && c->wr_len < total)) {
             /* tiny buffers, or one buffer too small without MRG_RXBUF: the
              * frame is dropped, the buffers go back unused */
             q->last_avail = save;
+            vio_hist(v, 'R', 0, save, 1, nb + 1);
             uint32_t give = nb + 1;
             for (uint32_t i = 0; i < give; i++) {
                 VioChain *g = i ? &vn.rx_more : &vn.rx_first;
