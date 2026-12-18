@@ -62,7 +62,8 @@ int agent_mode_parse(const char *s, int *mode);
 void agent_init(const AgentCfg *cfg);
 int agent_connected(void);              /* the guest agent said hello */
 /* Host clipboard text (UTF-8) to the guest. 1 = sent, 0 = no agent or not
- * allowed (or the same text the guest just sent), -1 = too big or busy. */
+ * allowed (or the same text the guest just sent), -1 = not UTF-8 (or a NUL)
+ * or longer than AGP_CLIP_MAX, -2 = busy (nothing could be queued). */
 int agent_clip_to_guest(const char *utf8, size_t n);
 /* The guest's clipboard text, if it changed since *gen: a malloc'd,
  * NUL-terminated copy (the caller frees it) and *gen updated; else NULL. */

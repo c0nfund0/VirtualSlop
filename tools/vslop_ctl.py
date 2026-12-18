@@ -39,6 +39,10 @@ Exit status: 0 done, 1 vslop said ERR, 2 no connection or wrong token.
 As a module: Ctl(addr, token).cmd("text") returns (kind, text, data) with
 kind "OK", "ERR" or "DATA" (data: the bytes); connect(addr) gives the raw
 Stream (also for -serial pipe:/tcp:, tools/vslop_serial.py).
+
+Text goes over the wire as UTF-8 both ways (vslop's keys and clipboard take
+UTF-8); bytes that are not (from a command line in another encoding) are
+sent as they are.
 """
 import os
 import re
@@ -209,14 +213,22 @@ def login(st, token):
     if token != "none":
         if "\n" in token or "\r" in token:
             raise CtlError("a token is one line")
-        st.sendall(token.encode("latin-1") + b"\n")
+        st.sendall(wire(token) + b"\n")
     raw = st.readline()
     if not raw:
         raise CtlError("vslop closed the connection%s" % (" (wrong token?)" if token != "none" else ""))
-    r = raw.decode("latin-1").rstrip("\r\n")
+    r = raw.decode("utf-8", "replace").rstrip("\r\n")
     if not r.startswith("OK"):
         raise CtlError("not accepted: %s%s" % ("wrong token? " if r == "ERR auth" else "", r))
     return r
+
+
+def wire(text):
+    """A command line as vslop takes it: UTF-8. (Not latin-1: that sent
+    a-umlaut as the single byte E4, which vslop's clipboard refused as not
+    UTF-8 and its keys typed as something else.) surrogateescape gives back
+    the raw bytes of a non-UTF-8 command-line argument."""
+    return text.encode("utf-8", "surrogateescape")
 
 
 class Ctl:
@@ -232,11 +244,11 @@ class Ctl:
     def cmd(self, line):
         if "\n" in line or "\r" in line:
             raise CtlError("one command per line")
-        self.s.sendall(line.encode("latin-1") + b"\n")
+        self.s.sendall(wire(line) + b"\n")
         raw = self.f.readline()
         if not raw:
             raise CtlError("vslop closed the connection")
-        head = raw.rstrip(b"\r\n").decode("latin-1")
+        head = raw.rstrip(b"\r\n").decode("utf-8", "replace")
         if head.startswith("DATA "):
             parts = head.split(" ", 2)
             n = int(parts[1])
@@ -262,7 +274,7 @@ def gdb_connect(addr, token, timeout=30):
     try:
         login(st, token)
         st.sendall(b"gdb\n")
-        r = st.readline().decode("latin-1").rstrip("\r\n")
+        r = st.readline().decode("utf-8", "replace").rstrip("\r\n")
         if not r.startswith("OK gdb"):
             raise CtlError(r or "vslop closed the connection")
     except (CtlError, OSError) as e:
@@ -386,7 +398,12 @@ def run(c, line, out=sys.stdout):
                 f.write(data)
             print("saved %s (%s, %d bytes)" % (save, text, len(data)), file=out)
         elif text == "text":
-            out.write(data.decode("latin-1"))
+            if hasattr(out, "buffer"):    # the bytes as vslop sent them (UTF-8), whatever the console's encoding
+                out.flush()
+                out.buffer.write(data)
+                out.buffer.flush()
+            else:
+                out.write(data.decode("utf-8", "replace"))
         elif out.isatty():
             print("%s: %d bytes of binary data; give a file name: screen FILE.png" % (text, len(data)), file=sys.stderr)
             return 1

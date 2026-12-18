@@ -597,8 +597,11 @@ in a Windows guest yet.**
 files. It is on by default with `-guest-tools`, which carries the agent:
 in Windows run the disc's `windows\install.cmd` as administrator (it
 installs the vioserial driver and starts the agent at every logon); in
-Linux run `sh linux/install.sh` from the disc (no root; the clipboard
-needs `xclip` or `wl-clipboard`).
+Linux run `sh linux/install.sh` from the disc as your desktop user, in a
+terminal of the desktop: it installs the clipboard tool your session needs
+(`wl-clipboard` on Wayland, `xclip` on X11) and a udev rule for the
+agent's port with one `sudo` call, then starts the agent and tells you
+whether it is connected.
 
 - Copy on the host, click into the vslop window, paste in the guest; copy
   in the guest, paste on the host. Text copied while the vslop window is

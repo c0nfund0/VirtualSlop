@@ -455,6 +455,33 @@ static void test_agent(void)
     pump(1);
     CHECK(agent_clip_from_guest(&gen, &n) == NULL, "host text coming back is not taken as the guest's");
     CHECK(agent_clip_to_guest("\xff", 1) == -1, "non-UTF-8 host text refused");
+    /* The control port's "clipboard set" with non-ASCII text, as
+     * tools/vslop_ctl.py sends it (UTF-8; it used to send latin-1, so
+     * a-umlaut arrived as the byte E4 and was refused). */
+    {
+        static CtlConn cc;
+        char err[128];
+        CHECK(ctl_parse_opt("5555,token=agent-test-token", err, sizeof err), "control option: %s", err);
+        ctl_conn_init(&cc, stub_send, 0);
+        stub_out_n = 0;
+        const char *login = "agent-test-token\n";
+        ctl_feed(&cc, (const uint8_t *)login, strlen(login));
+        CHECK(stub_out_n && !strncmp((const char *)stub_out, "OK", 2), "control login");
+        gm_clear();
+        stub_out_n = 0;
+        const char *l1 = "clipboard set \xc3\xa4\xc3\xb6 \xe2\x82\xac \\xc3\\xa5\\n2\n";   /* "ae oe euro" raw, then escapes */
+        ctl_feed(&cc, (const uint8_t *)l1, strlen(l1));
+        stub_out[stub_out_n < stub_out_cap ? stub_out_n : 0] = 0;
+        CHECK(!strncmp((const char *)stub_out, "OK clipboard sent (13 bytes)", 28), "UTF-8 clipboard set: %s", (const char *)stub_out);
+        pump(1);
+        c = gm_find(AGP_CLIP_TEXT);
+        CHECK(c && c->len == 13 && !memcmp(c->b, "\xc3\xa4\xc3\xb6 \xe2\x82\xac \xc3\xa5\n2", 13), "guest gets the UTF-8 text");
+        stub_out_n = 0;
+        const char *l2 = "clipboard set \xe4\n";   /* latin-1 a-umlaut: not UTF-8 */
+        ctl_feed(&cc, (const uint8_t *)l2, strlen(l2));
+        stub_out[stub_out_n < stub_out_cap ? stub_out_n : 0] = 0;
+        CHECK(strstr((const char *)stub_out, "ERR clipboard: not UTF-8") != NULL, "latin-1 refused clearly: %s", (const char *)stub_out);
+    }
     /* a 1 MiB clipboard */
     char *bigt = (char *)malloc(AGP_CLIP_MAX);
     memset(bigt, 'x', AGP_CLIP_MAX);

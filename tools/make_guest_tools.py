@@ -205,6 +205,12 @@ def build(src):
     shutil.copyfile(AGENT_EXE, os.path.join(win, "agent", "vslop-agent.exe"))
     shutil.copyfile(AGENT_LINUX, os.path.join(tree, "linux", "vslop-agent"))
     os.chmod(os.path.join(tree, "linux", "vslop-agent"), 0o755)
+    # its source, for linux/install.sh to build when the static binary does not run
+    lsrc = os.path.join(tree, "linux", "src")
+    os.makedirs(os.path.join(lsrc, "ctl"))
+    for f, to in (("tools/guest-agent/vslop-agent.c", "vslop-agent.c"), ("src/ctl/agent_proto.c", "agent_proto.c"),
+                  ("src/ctl/agent_proto.h", "ctl/agent_proto.h"), ("src/version.h", "version.h")):
+        shutil.copyfile(os.path.join(ROOT, f), os.path.join(lsrc, to))
     os.makedirs(os.path.join(win, "winfsp"))
     shutil.copyfile(wf, os.path.join(win, "winfsp", lock["winfsp"]["file"]))
 

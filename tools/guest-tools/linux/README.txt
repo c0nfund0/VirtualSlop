@@ -12,14 +12,19 @@ Shared folders (vslop -share TAG=DIR):
 
 Clipboard and files with the host (vslop -agent, on by default with
 -guest-tools): the kernel's virtio_console driver plus vslop-agent, a
-static program on this disc. Install it for your desktop session:
+static program on this disc (its source is in linux/src). Set it up from
+a terminal in your desktop session, as yourself (not root):
     sh /path/to/disc/linux/install.sh
-(copies it to ~/.local/bin and adds an autostart entry; no root needed).
-The clipboard needs xclip (X11, also XWayland) or wl-clipboard (Wayland).
+It asks sudo once to install the clipboard tool your session needs
+(wl-clipboard on Wayland, xclip on X11) and a udev rule that gives the user
+at the desktop the agent's port (/etc/udev/rules.d/70-vslop-agent.rules),
+copies the agent to ~/.local/bin, adds an autostart entry, starts it and
+says whether it is connected. Safe to run again. Options: --no-packages,
+--no-root (prints the root commands instead), --no-start.
 Files from the host land in ~/Downloads/vslop; send one to the host with
     vslop-agent send FILE...
-The agent needs read and write access to /dev/vport*p1 - see install.sh's
-note if your distribution only lets root open it.
+Is it connected?   vslop-agent status
+"no agent port": vslop was started without -agent (or -guest-tools).
 
 Clock: start vslop with -rtc utc for Linux guests (Linux keeps the hardware
 clock in UTC).

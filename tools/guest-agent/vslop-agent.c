@@ -9,15 +9,22 @@
  *                                  port "org.virtualslop.agent.0"
  *   vslop-agent send FILE...       hand files to the running agent, which
  *                                  sends them to the host's -agent-dir folder
+ *   vslop-agent status             (Linux) ask the running agent whether it
+ *                                  talks to the host: exit 0 connected,
+ *                                  3 running but not connected (the reason
+ *                                  printed), 1 not running
  * Options (both):
  *   --dir DIR        where files from the host land (default: Downloads\vslop
  *                    on Windows, ~/Downloads/vslop on Linux)
  *   --no-files / --no-clip   do not take part in that
  * Linux only:
  *   --port PATH      the port device (default: found by name in sysfs)
- *   --clip x11|wayland|none|file:PATH   clipboard backend (default: x11 when
- *                    DISPLAY is set and xclip exists, else wayland with
- *                    wl-copy/wl-paste, else none); file: a plain file, for tests
+ *   --clip x11|wayland|none|file:PATH   clipboard backend (default: wayland
+ *                    when WAYLAND_DISPLAY is set and wl-copy/wl-paste exist,
+ *                    else x11 when DISPLAY is set and xclip exists, else
+ *                    none: on a Wayland desktop xclip only sees XWayland's
+ *                    clipboard, which GNOME does not keep in step); file: a
+ *                    plain file, for tests
  *   --once-hello     exit 0 as soon as the host answered hello (tests)
  * Windows only:
  *   --no-open        do not open the folder when files arrive
@@ -700,6 +707,7 @@ static enum { CLIP_NONE, CLIP_X11, CLIP_WAYLAND, CLIP_FILE } g_clip;
 static char g_clip_file[4096];
 static int g_in_fd = -1, g_out_fd = -1;
 static char g_in_part[64];
+static char g_port_why[640];          /* why there is no port now, for "status" */
 static int g_dirfd = -1;
 
 static void say(const char *fmt, ...)
@@ -746,10 +754,23 @@ static int port_open(void)
 {
     char p[512];
     if (g_port >= 0) return 1;
+    char why[sizeof g_port_why];
     if (g_port_path[0]) snprintf(p, sizeof p, "%s", g_port_path);
-    else if (!find_port(p, sizeof p)) return 0;
+    else if (!find_port(p, sizeof p)) {
+        snprintf(g_port_why, sizeof g_port_why, "no agent port in this VM: start vslop with -agent (or -guest-tools)");
+        return 0;
+    }
     g_port = open(p, O_RDWR | O_CLOEXEC | O_NOCTTY);
-    if (g_port < 0) return 0;
+    if (g_port < 0) {
+        int e = errno;
+        snprintf(why, sizeof why, "cannot open %.500s: %s%s", p, strerror(e),
+                 e == EACCES ? " (the udev rule from linux/install.sh gives the desktop user access)" :
+                 e == EBUSY ? " (another vslop-agent has it open)" : "");
+        if (strcmp(why, g_port_why)) say("%s", why);   /* once per reason, not every 2 s */
+        memcpy(g_port_why, why, sizeof why);
+        return 0;
+    }
+    g_port_why[0] = 0;
     ag.connected = 1;
     say("port %s open", p);
     session_start();
@@ -994,10 +1015,15 @@ static void listen_take(void)
         if (k && buf[i] == '/') { queue_send(buf + i); queued++; }
         i += k + 1;
     }
-    const char *r = !ag.hello ? "not connected to the host now; queued\n" : "queued\n";
+    char r[800];
+    if (queued) snprintf(r, sizeof r, "%s", !ag.hello ? "not connected to the host now; queued\n" : "queued\n");
+    else if (ag.hello) snprintf(r, sizeof r, "connected to the host (clipboard: %s)\n",
+                                ag.no_clip ? "off" : g_clip == CLIP_WAYLAND ? "wayland" : g_clip == CLIP_X11 ? "x11" :
+                                g_clip == CLIP_FILE ? "file" : "none: no xclip or wl-clipboard");
+    else if (g_port >= 0) snprintf(r, sizeof r, "not connected: port open, the host has not answered\n");
+    else snprintf(r, sizeof r, "not connected: %s\n", g_port_why[0] ? g_port_why : "no port yet");
     if (write(c, r, strlen(r)) < 0) {}
     close(c);
-    (void)queued;
 }
 static int send_mode(int argc, char **argv)
 {
@@ -1011,7 +1037,8 @@ static int send_mode(int argc, char **argv)
         fprintf(stderr, "vslop-agent send: the agent is not running (no %s)\n", g_sock_path);
         return 1;
     }
-    for (int i = 2; i < argc; i++) {
+    int status = argc >= 2 && !strcmp(argv[1], "status");
+    for (int i = 2; i < argc && !status; i++) {
         char *rp = realpath(argv[i], NULL);
         struct stat st;
         if (!rp || stat(rp, &st) || !S_ISREG(st.st_mode)) { fprintf(stderr, "vslop-agent send: %s: not a file\n", argv[i]); free(rp); continue; }
@@ -1019,10 +1046,16 @@ static int send_mode(int argc, char **argv)
         free(rp);
     }
     shutdown(s, SHUT_WR);
-    char r[256];
-    ssize_t k = read(s, r, sizeof r - 1);
-    if (k > 0) { r[k] = 0; fputs(r, stdout); }
+    char r[1024];
+    size_t got = 0;
+    for (;;) {
+        ssize_t k = read(s, r + got, sizeof r - 1 - got);
+        if (k <= 0 || (got += (size_t)k) == sizeof r - 1) break;
+    }
+    r[got] = 0;
+    fputs(r, stdout);
     close(s);
+    if (status) return !strncmp(r, "connected", 9) ? 0 : 3;
     return 0;
 }
 
@@ -1038,7 +1071,7 @@ static uint64_t now_ms(void)
 
 int main(int argc, char **argv)
 {
-    if (argc >= 2 && !strcmp(argv[1], "send")) return send_mode(argc, argv);
+    if (argc >= 2 && (!strcmp(argv[1], "send") || !strcmp(argv[1], "status"))) return send_mode(argc, argv);
     if (argc >= 2 && !strcmp(argv[1], "--version")) { printf("vslop-agent %s\n", VSLOP_VERSION); return 0; }
     const char *clip = NULL, *home = getenv("HOME");
     if (home && *home) {
@@ -1056,16 +1089,16 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--port") && i + 1 < argc) snprintf(g_port_path, sizeof g_port_path, "%s", argv[++i]);
         else if (!strcmp(argv[i], "--clip") && i + 1 < argc) clip = argv[++i];
         else { fprintf(stderr, "usage: vslop-agent [--dir DIR] [--port PATH] [--clip x11|wayland|none|file:PATH] [--no-files] [--no-clip]\n"
-                               "       vslop-agent send FILE...\n"); return 2; }
+                               "       vslop-agent send FILE...\n       vslop-agent status\n"); return 2; }
     }
     if (clip && !strncmp(clip, "file:", 5)) { g_clip = CLIP_FILE; snprintf(g_clip_file, sizeof g_clip_file, "%s", clip + 5); }
     else if (clip && !strcmp(clip, "x11")) g_clip = CLIP_X11;
     else if (clip && !strcmp(clip, "wayland")) g_clip = CLIP_WAYLAND;
     else if (clip && !strcmp(clip, "none")) g_clip = CLIP_NONE;
     else if (clip) { fprintf(stderr, "vslop-agent: --clip x11, wayland, none or file:PATH\n"); return 2; }
-    else if (getenv("DISPLAY") && *getenv("DISPLAY") && have_prog("xclip")) g_clip = CLIP_X11;
     else if (getenv("WAYLAND_DISPLAY") && *getenv("WAYLAND_DISPLAY") && have_prog("wl-paste") && have_prog("wl-copy")) g_clip = CLIP_WAYLAND;
-    if (g_clip == CLIP_NONE && !ag.no_clip) say("no clipboard tool (xclip, or wl-clipboard on Wayland): clipboard off");
+    else if (getenv("DISPLAY") && *getenv("DISPLAY") && have_prog("xclip")) g_clip = CLIP_X11;
+    if (g_clip == CLIP_NONE && !ag.no_clip && !clip) say("no clipboard tool (xclip, or wl-clipboard on Wayland): clipboard off");
     ag.body = (uint8_t *)malloc(AGP_BODY_MAX);
     if (!ag.body) return 1;
     signal(SIGPIPE, SIG_IGN);

@@ -871,7 +871,8 @@ static void ctl_cmd_clipboard(CtlConn *c, const char *p)
     size_t len = ctl_unescape(p, strlen(p), buf);
     int r = agent_clip_to_guest((const char *)buf, len);
     if (r > 0) ctl_reply(c, "OK clipboard sent (%u bytes)", (unsigned)len);
-    else if (r < 0) ctl_reply(c, "ERR clipboard: not UTF-8 text, or the agent is busy");
+    else if (r == -1) ctl_reply(c, "ERR clipboard: not UTF-8 text (or a NUL byte): send the line as UTF-8");
+    else if (r < 0) ctl_reply(c, "ERR clipboard: the guest agent is busy; try again");
     else ctl_reply(c, "ERR clipboard: no guest agent connected, or -agent-clip does not allow it");
 }
 static void ctl_cmd_drop(CtlConn *c, const char *p)
