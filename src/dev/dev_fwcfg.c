@@ -69,6 +69,9 @@ static FwItem *fwcfg_find(uint16_t key)
     return NULL;
 }
 
+/* The read position moves on, stopping at the end of what 32 bits hold
+ * instead of wrapping to the item's start again (review D21). */
+static uint32_t fw_skip(uint32_t off, uint32_t n) { return n > UINT32_MAX - off ? UINT32_MAX : off + n; }
 static void fwcfg_dma(uint64_t a)
 {
     uint8_t *d = gpa_ptr(a, 16);
@@ -87,9 +90,9 @@ static void fwcfg_dma(uint64_t a)
             if (n) memcpy(dst, it->data + fw_off, n);
             memset(dst + n, 0, (size_t)(len - n));
         }
-        fw_off += len;
+        fw_off = fw_skip(fw_off, len);
     } else if (ctl & 4) {
-        fw_off += len;
+        fw_off = fw_skip(fw_off, len);
     } else if (ctl & 0x10) {             /* writes: nothing here is writable */
         err = 1;
     }
@@ -104,7 +107,7 @@ static uint32_t fwcfg_in(void *ctx, uint16_t port, int sz)
         for (int i = 0; i < sz; i++) {
             FwItem *it = fwcfg_find(fw_sel);
             uint8_t b = it && fw_off < it->size ? it->data[fw_off] : 0;
-            fw_off++;
+            fw_off = fw_skip(fw_off, 1);
             v |= (uint32_t)b << (8 * i);
         }
         return v;

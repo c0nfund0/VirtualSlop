@@ -129,6 +129,7 @@ int  hfs_list_next(HfsList *l, char name[256], uint32_t *type, uint64_t *ino);
 void hfs_list_rewind(HfsList *l);
 void hfs_list_close(HfsList *l);
 int  hfs_name_ok_host(const char *name, size_t len);
+extern int hfs_case_insensitive;   /* the host's names ignore case (Windows: 1); tests may set it */
 int vfs_name_ok(const char *name, size_t len);
 
 /* ------------------------------------------------------------ state */

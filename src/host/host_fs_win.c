@@ -121,6 +121,7 @@ static int hfs_w32_err(DWORD e)
 }
 
 /* Windows' own rules for a name, on top of vfs_name_ok()'s. */
+int hfs_case_insensitive = 1;   /* NTFS names ignore case (as Windows opens them) (dev_virtiofs.h) */
 int hfs_name_ok_host(const char *name, size_t len)
 {
     for (size_t i = 0; i < len; i++) {

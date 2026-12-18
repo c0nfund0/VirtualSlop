@@ -58,12 +58,24 @@ static void vfs_p16(uint8_t *p, uint16_t v) { memcpy(p, &v, 2); }
 static void vfs_p32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
 static void vfs_p64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
 
-/* ------------------------------------------------------------ nodes */
+/* ------------------------------------------------------------ nodes
+ * On a host whose file names ignore case (Windows: hfs_case_insensitive),
+ * names are compared and hashed with ASCII letters folded, so "FOO" and
+ * "foo" are one node, as they are one file (review D4: two nodes for one
+ * file, and an unlink through one left the other looking alive). Letters
+ * beyond ASCII are compared as they are: their case pairs still make two
+ * nodes, which only costs a stale entry until the guest looks again. */
+static uint8_t vfs_fold(uint8_t c) { return hfs_case_insensitive && c >= 'A' && c <= 'Z' ? (uint8_t)(c + 32) : c; }
 static uint32_t vfs_hash(uint32_t parent, const char *name, size_t len)
 {
     uint32_t h = 2166136261u ^ parent;
-    for (size_t i = 0; i < len; i++) { h ^= (uint8_t)name[i]; h *= 16777619u; }
+    for (size_t i = 0; i < len; i++) { h ^= vfs_fold((uint8_t)name[i]); h *= 16777619u; }
     return h & (VFS_HASH - 1);
+}
+static int vfs_name_eq(const char *a, const char *b, size_t len)
+{
+    for (size_t i = 0; i < len; i++) if (vfs_fold((uint8_t)a[i]) != vfs_fold((uint8_t)b[i])) return 0;
+    return 1;
 }
 static uint64_t vfs_nodeid(const VfsShare *s, uint32_t i) { return (uint64_t)s->nodes[i].gen << 32 | i; }
 /* A node id from the guest -> index, or 0 if it names no live node. */
@@ -110,7 +122,7 @@ static uint32_t vfs_find(VfsShare *s, uint32_t parent, const char *name, size_t 
 {
     for (uint32_t i = s->hash[vfs_hash(parent, name, len)], k = 0; i && k < VFS_MAX_NODES; i = s->nodes[i].hnext, k++) {
         VfsNode *n = &s->nodes[i];
-        if (n->parent == parent && strlen(n->name) == len && !memcmp(n->name, name, len)) return i;
+        if (n->parent == parent && strlen(n->name) == len && vfs_name_eq(n->name, name, len)) return i;
     }
     return 0;
 }

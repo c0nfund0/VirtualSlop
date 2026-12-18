@@ -33,14 +33,16 @@ static int ahci_dbg(void)
     return debug_on("ahci", &seen, &on) && left > 0 && left--;
 }
 
-static uint8_t *ahci_buffer(uint64_t n)
+/* Port pi's data buffer, at least n bytes (review D15: one per port, so the
+ * worker's command and another port's inline one never share it). */
+static uint8_t *ahci_buffer(int pi, uint64_t n)
 {
-    if (n > ahci.bufsz) {
-        free(ahci.buf);
-        ahci.buf = malloc((size_t)n);
-        ahci.bufsz = ahci.buf ? (size_t)n : 0;
+    if (n > ahci.bufsz[pi]) {
+        free(ahci.buf[pi]);
+        ahci.buf[pi] = malloc((size_t)n);
+        ahci.bufsz[pi] = ahci.buf[pi] ? (size_t)n : 0;
     }
-    return ahci.buf;
+    return ahci.buf[pi];
 }
 
 static void ahci_update_irq(void)
@@ -121,6 +123,45 @@ static void ahci_sdb(AhciPort *p, uint32_t tags)
     p->is |= PIS_SDBS;
 }
 
+/* ------------------------------------------------------ who runs a command
+ * Review D14 (SEC-006 family). A PxCI write runs the port's commands itself
+ * while they move at most AHCI_INLINE bytes together (what Windows and
+ * Linux send: up to a few MB a command), so a small read finishes inside
+ * the exit with no thread switch. The first command past that, and every
+ * later one on that port, goes to the worker thread (ahci_worker()): it
+ * takes the device lock, moves AHCI_CHUNK bytes, lets go (ahci_yield())
+ * so other CPUs and the window can run, takes it again, and so on; it
+ * also lets go between passes over the ports. Completion (FIS, PxCI,
+ * interrupt) is as before, under the lock, from whichever thread ran it.
+ *
+ * While the worker has a port (wk_port), register writes on it only add
+ * commands and wake it; nothing else runs that port's commands. A port
+ * reset, ST off, COMRESET, HBA or machine reset or a snapshot load bumps
+ * gen[port]: a command the worker had let go of the lock for is dropped
+ * when it takes it back (AHCI_XFER_GONE), touching nothing - what a
+ * controller reset does to a command in flight. Everything here is under
+ * the device lock; the worker's own fields too.
+ *
+ * Without a thread (host_thread() failed, the tests' stub platforms) every
+ * command runs inside the register write, as before. */
+#define AHCI_INLINE (4u << 20)
+#define AHCI_CHUNK  (4u << 20)
+
+/* The worker between two chunks of port pi's command. 1 = the port was
+ * reset meanwhile: drop the command. Inline (not the worker): never lets
+ * go, 0. */
+static int ahci_yield(int pi)
+{
+    if (!ahci.on_worker) return 0;
+    unsigned g = ahci.gen[pi];
+    ahci.on_worker = 0;
+    ahci.wk_yields++;
+    UNLOCK();
+    LOCK();
+    ahci.on_worker = 1;
+    return ahci.gen[pi] != g;
+}
+
 /* ---------------------------------------------------------------- PRDT
  * Each entry: data base address (64-bit), and in dword 3 the byte count
  * minus one (bits 21:0) and an interrupt-on-completion flag (ignored). */
@@ -130,72 +171,98 @@ static uint64_t ahci_prdt_size(const uint8_t *t, int n)
     for (int i = 0; i < n; i++) s += (rd32_p(t + 0x80 + 16 * i + 12) & 0x3FFFFF) + 1;
     return s;
 }
-/* Copy `n` bytes between buf and the guest's buffers; bytes moved, or -1 if
- * a buffer is not in RAM. */
-static int64_t ahci_prdt_copy(const uint8_t *t, int prdtl, uint8_t *buf, uint64_t n, int to_guest)
+/* Copy `n` bytes between buf and the guest's buffers, starting `off` bytes
+ * into what the PRDT describes; bytes moved, or -1 if a buffer is not in
+ * RAM. Each entry is read once and bounded on its own (SEC-005). */
+static int64_t ahci_prdt_copy_at(const uint8_t *t, int prdtl, uint64_t off, uint8_t *buf, uint64_t n, int to_guest)
 {
-    uint64_t done = 0;
+    uint64_t pos = 0, done = 0;
     for (int i = 0; i < prdtl && done < n; i++) {
         const uint8_t *e = t + 0x80 + 16 * i;
         uint64_t a = (rd32_p(e) & ~1u) | (uint64_t)rd32_p(e + 4) << 32;
         uint64_t k = (rd32_p(e + 12) & 0x3FFFFF) + 1;
-        if (k > n - done) k = n - done;
-        uint8_t *g = gpa_ptr(a, k);
+        if (pos + k <= off) { pos += k; continue; }
+        uint64_t skip = off > pos ? off - pos : 0, m = k - skip;
+        if (m > n - done) m = n - done;
+        uint8_t *g = gpa_ptr(a + skip, m);
         if (!g) return -1;
-        if (to_guest) memcpy(g, buf + done, (size_t)k); else memcpy(buf + done, g, (size_t)k);
-        done += k;
+        if (to_guest) memcpy(g, buf + done, (size_t)m); else memcpy(buf + done, g, (size_t)m);
+        done += m;
+        pos += k;
     }
     return (int64_t)done;
 }
-/* Sectors [lba, lba+cnt) of dk to (wr = 0) or from the guest's buffers.
- * Bytes moved, or -1. Reads go straight into guest memory when every buffer
- * holds whole sectors. */
-int64_t ahci_disk_xfer(const uint8_t *t, int prdtl, Disk *dk, uint64_t lba, uint32_t cnt, int wr)
+static int64_t ahci_prdt_copy(const uint8_t *t, int prdtl, uint8_t *buf, uint64_t n, int to_guest)
 {
-    uint64_t n = (uint64_t)cnt * dk->ssz;
-    if (n > AHCI_MAXXFER || ahci_prdt_size(t, prdtl) < n) return -1;
-    if (!wr) {
-        int direct = 1;
-        uint64_t s = 0;
-        for (int i = 0; i < prdtl && s < n && direct; i++) {
+    return ahci_prdt_copy_at(t, prdtl, 0, buf, n, to_guest);
+}
+/* Bytes [off, off+n) of a read straight from the disk into guest memory,
+ * when every PRD piece of that range holds whole sectors: 1 done, 0 not
+ * possible (use the buffer), -1 error. */
+static int ahci_read_direct(const uint8_t *t, int prdtl, Disk *dk, uint64_t lba0, uint64_t off, uint64_t n)
+{
+    for (int pass = 0; pass < 2; pass++) {
+        /* pass 0 only looks; pass 1 reads, checking each entry again on
+         * its own (the table may be guest memory: race_ahci, SEC-005) */
+        uint64_t pos = 0, done = 0;
+        for (int i = 0; i < prdtl && done < n; i++) {
             const uint8_t *e = t + 0x80 + 16 * i;
             uint64_t a = (rd32_p(e) & ~1u) | (uint64_t)rd32_p(e + 4) << 32, k = (rd32_p(e + 12) & 0x3FFFFF) + 1;
-            if (k > n - s) k = n - s;
-            if (k % dk->ssz || !gpa_ptr(a, k)) direct = 0;
-            s += k;
-        }
-        if (direct) {
-            /* Bounded by prdtl and re-checked entry by entry on its own, not
-             * by the pass above: the table may have changed in between if a
-             * caller passes guest memory rather than ahci_exec()'s copy
-             * (SECURITY.md SEC-005). */
-            uint64_t done = 0;
-            for (int i = 0; i < prdtl && done < n; i++) {
-                const uint8_t *e = t + 0x80 + 16 * i;
-                uint64_t a = (rd32_p(e) & ~1u) | (uint64_t)rd32_p(e + 4) << 32, k = (rd32_p(e + 12) & 0x3FFFFF) + 1;
-                if (k > n - done) k = n - done;
-                uint8_t *g = gpa_ptr(a, k);
-                if (!g || k % dk->ssz) return -1;
-                if (!disk_rw(dk, lba + done / dk->ssz, (uint32_t)(k / dk->ssz), g, 0)) return -1;
-                done += k;
+            if (pos + k <= off) { pos += k; continue; }
+            uint64_t skip = off > pos ? off - pos : 0, m = k - skip;
+            if (m > n - done) m = n - done;
+            uint8_t *g = gpa_ptr(a + skip, m);
+            if (!g || m % dk->ssz || (off + done) % dk->ssz) {
+                if (pass) return -1;
+                return 0;
             }
-            return done == n ? (int64_t)n : -1;
+            if (pass && !disk_rw(dk, lba0 + (off + done) / dk->ssz, (uint32_t)(m / dk->ssz), g, 0)) return -1;
+            done += m;
+            pos += k;
+        }
+        if (done != n) return pass ? -1 : 0;
+    }
+    return 1;
+}
+/* Sectors [lba, lba+cnt) of dk to (wr = 0) or from the guest's buffers,
+ * through port pi. Bytes moved, -1, AHCI_XFER_HELD or AHCI_XFER_GONE. On
+ * the worker, AHCI_CHUNK bytes per lock hold. A held write starts over
+ * from its first chunk when retried (writing the same bytes again). */
+static int64_t ahci_xfer(int pi, const uint8_t *t, int prdtl, Disk *dk, uint64_t lba, uint32_t cnt, int wr)
+{
+    uint64_t n = (uint64_t)cnt * dk->ssz, chunk = AHCI_CHUNK / dk->ssz * dk->ssz;
+    if (n > AHCI_MAXXFER || ahci_prdt_size(t, prdtl) < n || !chunk) return -1;
+    for (uint64_t off = 0; off < n; off += chunk) {
+        if (off && ahci_yield(pi)) return AHCI_XFER_GONE;
+        uint64_t cs = n - off < chunk ? n - off : chunk, s0 = lba + off / dk->ssz;
+        uint32_t sc = (uint32_t)(cs / dk->ssz);
+        if (!wr) {
+            int d = ahci_read_direct(t, prdtl, dk, lba, off, cs);
+            if (d < 0) return -1;
+            if (d) continue;
+        }
+        uint8_t *b = ahci_buffer(pi, cs);
+        if (!b) return -1;
+        if (wr) {
+            if (ahci_prdt_copy_at(t, prdtl, off, b, cs, 0) != (int64_t)cs) return -1;
+            int r = disk_write_hold(dk, s0, sc, b);
+            if (r == DISK_HOLD) return AHCI_XFER_HELD;
+            if (!r) return -1;
+        } else {
+            if (!disk_rw(dk, s0, sc, b, 0)) return -1;
+            if (ahci_prdt_copy_at(t, prdtl, off, b, cs, 1) != (int64_t)cs) return -1;
         }
     }
-    uint8_t *b = ahci_buffer(n);
-    if (!b) return -1;
-    if (wr) {
-        int64_t m = ahci_prdt_copy(t, prdtl, b, n, 0);
-        if (m != (int64_t)n) return -1;
-        int r = disk_write_hold(dk, lba, cnt, b);
-        return r == DISK_HOLD ? AHCI_XFER_HELD : r ? m : -1;
-    }
-    if (!disk_rw(dk, lba, cnt, b, 0)) return -1;
-    return ahci_prdt_copy(t, prdtl, b, n, 1);
+    return (int64_t)n;
+}
+/* The same for a caller outside a port's command (tests/fuzz/race_ahci.c). */
+int64_t ahci_disk_xfer(const uint8_t *t, int prdtl, Disk *dk, uint64_t lba, uint32_t cnt, int wr)
+{
+    return ahci_xfer(0, t, prdtl, dk, lba, cnt, wr);
 }
 /* The data of an ATAPI command (dev_ata.h left it as DMA_PKT_IN). As much
  * as the guest's buffers hold. */
-static int64_t ahci_atapi_xfer(AtaChan *c, const uint8_t *t, int prdtl)
+static int64_t ahci_atapi_xfer(int pi, AtaChan *c, const uint8_t *t, int prdtl)
 {
     uint64_t total = c->pk_total - c->pk_pos, room = ahci_prdt_size(t, prdtl);
     if (total > room) total = room;
@@ -203,10 +270,18 @@ static int64_t ahci_atapi_xfer(AtaChan *c, const uint8_t *t, int prdtl)
     if (total > AHCI_MAXXFER) return -1;
     Disk *dk = c->d[0].disk;
     if (!c->pk_disk) return ahci_prdt_copy(t, prdtl, c->pk_data + c->pk_pos, total, 1);
-    uint64_t off = c->pk_lba * 2048 + c->pk_pos, s0 = off / 2048, s1 = (off + total + 2047) / 2048;
-    uint8_t *b = ahci_buffer((s1 - s0) * 2048);
-    if (!b || !disk_rw(dk, s0, (uint32_t)(s1 - s0), b, 0)) return -1;
-    return ahci_prdt_copy(t, prdtl, b + off % 2048, total, 1);
+    uint64_t base = c->pk_lba * 2048 + c->pk_pos;
+    for (uint64_t done = 0; done < total; ) {
+        if (done && ahci_yield(pi)) return AHCI_XFER_GONE;
+        uint64_t off = base + done, n = total - done;
+        if (n > AHCI_CHUNK) n = AHCI_CHUNK;
+        uint64_t s0 = off / 2048, s1 = (off + n + 2047) / 2048;
+        uint8_t *b = ahci_buffer(pi, (s1 - s0) * 2048);
+        if (!b || !disk_rw(dk, s0, (uint32_t)(s1 - s0), b, 0)) return -1;
+        if (ahci_prdt_copy_at(t, prdtl, done, b + off % 2048, n, 1) != (int64_t)n) return -1;
+        done += n;
+    }
+    return (int64_t)total;
 }
 
 /* ------------------------------------------------------------ commands */
@@ -226,6 +301,7 @@ static void ahci_signature(AhciPort *p)
 /* READ/WRITE FPDMA QUEUED: count in the features registers, tag in count. */
 static int ahci_ncq(AhciPort *p, int slot, const uint8_t *fis, const uint8_t *t, int prdtl, uint8_t *hdr)
 {
+    int pi = (int)(p - ahci.p);
     AtaDev *d = &p->ch.d[0];
     int wr = fis[2] == 0x61;
     uint32_t tag = fis[12] >> 3, cnt = fis[3] | (uint32_t)fis[11] << 8;
@@ -234,7 +310,8 @@ static int ahci_ncq(AhciPort *p, int slot, const uint8_t *fis, const uint8_t *t,
     if (!cnt) cnt = 65536;
     p->ci &= ~(1u << slot);                   /* the command FIS was taken */
     int64_t m = -1;
-    if (lba + cnt <= d->disk->nsec && !(wr && d->disk->ro)) m = ahci_disk_xfer(t, prdtl, d->disk, lba, cnt, wr);
+    if (lba + cnt <= d->disk->nsec && !(wr && d->disk->ro)) m = ahci_xfer(pi, t, prdtl, d->disk, lba, cnt, wr);
+    if (m == AHCI_XFER_GONE) return 3;                            /* the port was reset meanwhile */
     if (m == AHCI_XFER_HELD) { p->ci |= 1u << slot; return 2; }   /* run again by ahci_retry() */
     if (m < 0) {
         if (ahci_dbg()) fprintf(stderr, "ahci: port %d NCQ %s lba %llX count %u FAILED (prdtl %d)\n", (int)(p - ahci.p),
@@ -245,7 +322,7 @@ static int ahci_ncq(AhciPort *p, int slot, const uint8_t *fis, const uint8_t *t,
         return 0;
     }
     uint32_t bc = (uint32_t)m;
-    memcpy(hdr + 4, &bc, 4);
+    if ((hdr = gpa_ptr(((uint64_t)p->clbu << 32 | p->clb) + 32u * (uint32_t)slot, 32))) memcpy(hdr + 4, &bc, 4);
     if (ahci_dbg()) fprintf(stderr, "ahci: port %d NCQ %s tag %u lba %llX count %u -> %u bytes\n", (int)(p - ahci.p),
                             wr ? "write" : "read", (unsigned)tag, (unsigned long long)lba, (unsigned)cnt, (unsigned)bc);
     d->status = ATA_IDLE; d->err = 0;
@@ -254,9 +331,12 @@ static int ahci_ncq(AhciPort *p, int slot, const uint8_t *fis, const uint8_t *t,
 }
 
 /* Run command slot `slot`. 0: it failed, and the port stops (PxIS.TFES);
- * 2: a write is held (disk_guard.h), the slot stays in PxCI. */
+ * 2: a write is held (disk_guard.h), the slot stays in PxCI; 3: dropped
+ * (the port was reset while the worker let go of the lock); 4: too much
+ * for this register write, left in PxCI for the worker (untouched). */
 static int ahci_exec(AhciPort *p, int slot)
 {
+    int pi = (int)(p - ahci.p);
     AtaChan *c = &p->ch;
     AtaDev *d = &c->d[0];
     uint8_t *h = gpa_ptr(((uint64_t)p->clbu << 32 | p->clb) + 32u * (uint32_t)slot, 32);
@@ -271,10 +351,22 @@ static int ahci_exec(AhciPort *p, int slot)
      * command runs, and the transfer code reads the PRD entries more than
      * once (size check, then copy). Reading them twice from guest memory let
      * the second pass outrun the first one's bounds (SECURITY.md SEC-005).
-     * At most 128 + 16 * 65535 bytes; the device lock serialises users. */
-    static uint8_t tcopy[0x80 + 16u * 65536];
-    memcpy(tcopy, tg, tlen);
-    const uint8_t *t = tcopy;
+     * At most 128 + 16 * 65535 bytes, in the port's own buffer (review D15:
+     * the worker may be part way through another port's command). */
+    if (tlen > ahci.tcopysz[pi]) {
+        free(ahci.tcopy[pi]);
+        ahci.tcopy[pi] = malloc(tlen);
+        ahci.tcopysz[pi] = ahci.tcopy[pi] ? tlen : 0;
+        if (!ahci.tcopy[pi]) { p->is |= PIS_HBFS; return 0; }
+    }
+    uint8_t *t = ahci.tcopy[pi];
+    memcpy(t, tg, tlen);
+    if (ahci.wk_evt && !ahci.on_worker) {     /* inline: within this write's share, else the worker's */
+        uint64_t want = ahci_prdt_size(t, prdtl);
+        if (want > AHCI_MAXXFER) want = AHCI_MAXXFER;
+        if (want > ahci.inline_left) return 4;
+        ahci.inline_left -= want;
+    }
     memset(h + 4, 0, 4);                      /* PRDBC: bytes transferred */
     const uint8_t *fis = t;
     if (fis[0] != 0x27 || !d->disk) { p->ci &= ~(1u << slot); return 1; }   /* not a host-to-device register FIS */
@@ -301,7 +393,8 @@ static int ahci_exec(AhciPort *p, int slot)
     int64_t m = 0;
     int pio = 0, to_host = 1;
     if (c->dma == DMA_PKT_IN) {
-        m = ahci_atapi_xfer(c, t, prdtl);
+        m = ahci_atapi_xfer(pi, c, t, prdtl);
+        if (m == AHCI_XFER_GONE) return 3;
         c->dma = DMA_NONE;
         pio = !(d->feat & 1);
         if (m < 0) atapi_error(c, 3, 0x11, 0);
@@ -310,12 +403,13 @@ static int ahci_exec(AhciPort *p, int slot)
         int wr = c->dma == DMA_WRITE || c->xfer == X_OUT;
         pio = c->dma == DMA_NONE; to_host = !wr;
         c->dma = DMA_NONE;
-        m = ahci_disk_xfer(t, prdtl, d->disk, c->lba, c->left, wr);
+        m = ahci_xfer(pi, t, prdtl, d->disk, c->lba, c->left, wr);
+        if (m == AHCI_XFER_GONE) return 3;
         if (m == AHCI_XFER_HELD) { c->xfer = X_NONE; return 2; }
         if (m < 0) ata_abort(c, 0x10); else ata_done(c, 0);
     } else if (c->dma == DMA_TRIM) {          /* DATA SET MANAGEMENT: the range list from the guest */
         uint64_t n = (uint64_t)c->left * 512;
-        uint8_t *b = ahci_buffer(n);
+        uint8_t *b = ahci_buffer(pi, n);
         c->dma = DMA_NONE;
         m = b ? ahci_prdt_copy(t, prdtl, b, n, 0) : -1;
         if (m != (int64_t)n || !ata_trim(d->disk, b, (uint32_t)n)) { m = -1; ata_abort(c, 0x04); }
@@ -341,7 +435,10 @@ static int ahci_exec(AhciPort *p, int slot)
                 fis[6], fis[5], fis[4], fis[13], fis[12], fis[7], prdtl, (long long)m, d->status, d->err,
                 d->atapi ? " (ATAPI)" : "", pk);
     }
-    if (m > 0) { uint32_t bc = (uint32_t)m; memcpy(h + 4, &bc, 4); }
+    if (m > 0 && (h = gpa_ptr(((uint64_t)p->clbu << 32 | p->clb) + 32u * (uint32_t)slot, 32))) {
+        uint32_t bc = (uint32_t)m;                /* (the header again: the worker may have let go of the lock) */
+        memcpy(h + 4, &bc, 4);
+    }
     if (pio && m > 0) ahci_pio_setup(p, (uint32_t)m, to_host);
     ahci_d2h(p);
     if (d->status & ATA_ERR) { p->is |= PIS_TFES; return 0; }
@@ -349,22 +446,69 @@ static int ahci_exec(AhciPort *p, int slot)
     return 1;
 }
 
+static int ahci_runnable(const AhciPort *p)
+{
+    return (p->cmd & PCMD_ST) && !p->halted && !p->held && ahci.pci && (ahci.pci->cfg[0x04] & 4);
+}
+static void ahci_wake(int pi)
+{
+    ahci.wk_port[pi] = 1;
+    host_event_set(ahci.wk_evt);
+}
 static void ahci_run(AhciPort *p)
 {
-    if (!(p->cmd & PCMD_ST) || p->halted || p->held || !ahci.pci || !(ahci.pci->cfg[0x04] & 4)) return;
+    int pi = (int)(p - ahci.p);
+    if (!ahci_runnable(p)) return;
+    if (!ahci.on_worker) {
+        if (ahci.wk_port[pi]) { ahci_wake(pi); return; }   /* the worker has this port: it sees the new commands */
+        ahci.inline_left = AHCI_INLINE;
+    }
     for (int slot = 0; slot < 32 && p->ci; slot++) {
         if (!(p->ci & (1u << slot))) continue;
         p->cmd = (p->cmd & ~0x1F00u) | (uint32_t)slot << 8;   /* CCS */
         int r = ahci_exec(p, slot);
+        if (r == 3) return;                       /* reset meanwhile: nothing of it is left */
+        if (r == 4) { ahci_wake(pi); break; }     /* the rest on the worker */
         if (r == 2) { p->held = 1; break; }
         if (!r) { p->halted = 1; break; }
+        if (ahci.on_worker && p->ci) {           /* the worker: this one's interrupt now, let go between commands */
+            ahci_update_irq();
+            if (ahci_yield(pi)) return;
+        }
     }
     ahci_update_irq();
+}
+
+/* The worker thread: the ports handed to it, until their commands are
+ * done; lock held only while it works, let go between chunks, commands
+ * and passes. */
+static void ahci_worker(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        host_event_wait(ahci.wk_evt, 1000);
+        LOCK();
+        ahci.on_worker = 1;
+        for (int more = 1; more; ) {
+            more = 0;
+            for (int i = 0; i < AHCI_PORTS; i++) {
+                if (!ahci.wk_port[i]) continue;
+                AhciPort *p = &ahci.p[i];
+                ahci_run(p);
+                if (p->ci && ahci_runnable(p)) more = 1;
+                else ahci.wk_port[i] = 0;        /* done (or stopped, halted, held): register writes run it again */
+            }
+            if (more) { ahci.on_worker = 0; UNLOCK(); LOCK(); ahci.on_worker = 1; }
+        }
+        ahci.on_worker = 0;
+        UNLOCK();
+    }
 }
 
 /* ------------------------------------------------------------ registers */
 static void ahci_port_reset(AhciPort *p)
 {
+    ahci.gen[p - ahci.p]++;
     p->is = p->ie = p->serr = p->sact = p->ci = p->sctl = 0;
     p->cmd = PCMD_SUD | PCMD_POD;
     p->halted = 0; p->held = 0; p->init_d2h = 0;
@@ -438,7 +582,10 @@ static void ahci_reg_wr(uint32_t off, uint32_t v, uint32_t m)
         p->cmd = (n & PCMD_RW) | PCMD_SUD | PCMD_POD | (old & 0x1F00u);
         if (n & PCMD_CLO) p->tfd &= ~(uint32_t)(ATA_BSY | ATA_DRQ);
         if (p->cmd & PCMD_ST) p->cmd |= PCMD_CR;
-        else { p->ci = p->sact = 0; p->halted = 0; p->held = 0; p->cmd &= ~0x1F00u; }
+        else {
+            if (p->ci || p->sact) ahci.gen[i]++;   /* commands dropped: one the worker holds too */
+            p->ci = p->sact = 0; p->halted = 0; p->held = 0; p->cmd &= ~0x1F00u;
+        }
         if (p->cmd & PCMD_FRE) {
             p->cmd |= PCMD_FR;
             if (!(old & PCMD_FRE) && !p->init_d2h && p->ch.d[0].disk) { p->init_d2h = 1; ahci_d2h(p); }
@@ -450,7 +597,7 @@ static void ahci_reg_wr(uint32_t off, uint32_t v, uint32_t m)
         uint32_t old = p->sctl;
         MERGE(p->sctl);
         p->sctl &= 0xFFFu;
-        if ((p->sctl & 0xF) == 1) { p->ssts = 0; p->tfd = 0x80; }          /* COMRESET */
+        if ((p->sctl & 0xF) == 1) { p->ssts = 0; p->tfd = 0x80; ahci.gen[i]++; }   /* COMRESET */
         else if ((old & 0xF) == 1) {                                         /* ... done: link up */
             ahci_signature(p);
             p->init_d2h = 0;
@@ -531,6 +678,7 @@ void ahci_register(void)
 {
     if (!ahci_has_disks()) return;
     disk_hold_register(ahci_retry);
+    if ((ahci.wk_evt = host_event_new()) && !host_thread(ahci_worker, NULL)) ahci.wk_evt = NULL;   /* else all inline */
     ahci.mmio = bus_add_mmio(1, 0, ahci_rd, ahci_wr, NULL);
     pci_add_device(ahci_pci_add);
 }
@@ -573,7 +721,11 @@ int snap_load_ahci(SnapRd *r, int apply)
         p[i].sact = v[12]; p[i].ci = v[13]; p[i].init_d2h = d2h; p[i].halted = halted;
         if (p[i].ci || p[i].sact) ok = snap_fail("the snapshot has AHCI commands in flight");
     }
-    if (ok && apply) { ahci.ghc = ghc; memcpy(ahci.p, p, AHCI_PORTS * sizeof *p); }
+    if (ok && apply) {
+        ahci.ghc = ghc;
+        memcpy(ahci.p, p, AHCI_PORTS * sizeof *p);
+        for (int i = 0; i < AHCI_PORTS; i++) ahci.gen[i]++;   /* a command the worker held is gone */
+    }
     free(p);
     return ok;
 }

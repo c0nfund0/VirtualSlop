@@ -42,7 +42,7 @@ int display_take_dirty(int r[4])
     return on;
 }
 
-/* 6-bit DAC entry as 0x00RRGGBB */
+/* 6-bit DAC entry as 0x00RRGGBB (callers hold the lock, review D25) */
 static uint32_t dac_rgb(uint8_t i)
 {
     const uint8_t *d = dac[i];
@@ -86,21 +86,24 @@ static int text_cursor(int *cell, int *top, int *bottom)
 }
 
 /* The 80x25 text screen into out[TEXT_FB_W * TEXT_FB_H]. May run on any
- * thread: it only reads (a guest writing meanwhile can tear a frame, as on
- * real hardware). */
+ * thread: registers under the lock, the cells read without it (a guest
+ * writing meanwhile can tear a frame, as on real hardware). */
 void text_fb_render(uint32_t *out, uint32_t ms)
 {
     uint32_t pal[16];
+    int blink_show = ms == 0 || !((ms / 229) & 1);
+    int cur_show = ms == 0 || !((ms / 114) & 1);
+    int cur_cell = -1, cur_top = 0, cur_bot = -1;
+    LOCK();   /* the registers as one set (review D25); the cells below are guest memory */
     text_palette(pal);
     int mode_set = vga.ar_set & 2;
     int blink = mode_set ? (vga.ar[0x10] & 8) != 0 : blink_on;
     int lge = mode_set ? (vga.ar[0x10] & 4) != 0 : 1;
-    int blink_show = ms == 0 || !((ms / 229) & 1);
-    int cur_show = ms == 0 || !((ms / 114) & 1);
-    int cur_cell = -1, cur_top = 0, cur_bot = -1;
     if (cur_show && !text_cursor(&cur_cell, &cur_top, &cur_bot)) cur_cell = -1;
+    uint32_t start = disp_start();
+    UNLOCK();
     for (int i = 0; i < TEXT_COLS * TEXT_ROWS; i++) {
-        uint16_t cell = disp_cell(i);
+        uint16_t cell = rd16(0xB8000 + ((start + (uint32_t)i) & 0x3FFF) * 2);   /* disp_cell(i) */
         uint8_t ch = (uint8_t)cell, at = (uint8_t)(cell >> 8);
         uint32_t fg = pal[at & 15], bg = pal[blink ? (at >> 4) & 7 : at >> 4];
         int hide = blink && (at & 0x80) && !blink_show;
@@ -121,7 +124,10 @@ int display_size(int *w, int *h)
 {
     if (display_ext.size && display_ext.size(w, h)) return DISPLAY_FB;
     if (vga_fb_mode(w, h)) return DISPLAY_FB;
-    if (vga_mode == 0x13) { *w = 320; *h = 200; return DISPLAY_13H; }
+    LOCK();
+    int m13 = vga_mode == 0x13;
+    UNLOCK();
+    if (m13) { *w = 320; *h = 200; return DISPLAY_13H; }
     *w = TEXT_FB_W; *h = TEXT_FB_H;
     return DISPLAY_TEXT;
 }
@@ -136,8 +142,12 @@ void display_render(uint32_t *out, int w, int h, uint32_t ms)
     else if (kind == DISPLAY_FB) vga_fb_render(out, w, h);
     else if (kind == DISPLAY_TEXT) text_fb_render(out, ms);
     else {
+        uint32_t pal[256];
+        LOCK();
+        for (int i = 0; i < 256; i++) pal[i] = dac_rgb((uint8_t)i);
+        UNLOCK();
         const uint8_t *vm = gpa_fixed(0xA0000, 64000);
-        for (int i = 0; i < 64000; i++) out[i] = dac_rgb(vm[i]);
+        for (int i = 0; i < 64000; i++) out[i] = pal[vm[i]];
     }
 }
 

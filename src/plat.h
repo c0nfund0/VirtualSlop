@@ -4,7 +4,8 @@
  * and every device module) needs from the platform, without including any
  * operating-system or hypervisor header:
  *   LOCK() / UNLOCK()      the one device lock (plat_lock()/plat_unlock(),
- *                          defined by the platform file: vslop.c, vslop_kvm.c)
+ *                          defined by the platform file: vslop.c, vslop_kvm.c);
+ *                          plat_lock_depth counts this thread's holds
  *   atom_t, ATOM_XCHG(p,v) integer type + atomic exchange for cross-thread flags
  *   ATOM_LOAD(p)           atomic read of an atom_t (acquire: what the writer
  *                          stored before its ATOM_XCHG is visible after it)
@@ -19,8 +20,16 @@
 
 void plat_lock(void);     /* recursive: machine_reset() and kbd_push() take it again */
 void plat_unlock(void);
-#define LOCK()   plat_lock()
-#define UNLOCK() plat_unlock()
+/* How many times this thread holds the lock through LOCK() (review D26:
+ * code that lets go of it for a while must hold it exactly once). */
+#if defined(_MSC_VER)
+#define PLAT_TLS __declspec(thread)
+#else
+#define PLAT_TLS __thread
+#endif
+extern PLAT_TLS int plat_lock_depth;
+#define LOCK()   (plat_lock(), (void)plat_lock_depth++)
+#define UNLOCK() ((void)plat_lock_depth--, plat_unlock())
 
 #ifdef _WIN32
 /* Windows (WHP). LONG is a 32-bit long on Windows; HANDLE is void *. */

@@ -66,6 +66,7 @@ static int hfs_err(int e)
     }
 }
 
+int hfs_case_insensitive = 0;   /* Linux file names are case-sensitive (dev_virtiofs.h) */
 int hfs_name_ok_host(const char *name, size_t len) { (void)name; (void)len; return 1; }
 
 static void hfs_attr_from(const struct stat *st, HfsAttr *a)

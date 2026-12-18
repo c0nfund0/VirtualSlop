@@ -12,10 +12,15 @@
  * then 80h bytes per port from 100h. The guest puts commands in a command
  * list in its RAM (32 slots per port) and sets bits in PxCI; each command
  * points to a table with the command FIS, an ATAPI packet and the list of
- * data buffers (PRDT). Commands run to completion during the PxCI write:
- * data moves straight between the image file and the guest's buffers, the
- * result FIS lands in the guest's received-FIS area, PxCI clears and the
- * interrupt goes out (MSI if enabled, else INTx A = PIRQ D, I/O APIC 19).
+ * data buffers (PRDT). Small commands run to completion during the PxCI
+ * write: data moves straight between the image file and the guest's
+ * buffers, the result FIS lands in the guest's received-FIS area, PxCI
+ * clears and the interrupt goes out (MSI if enabled, else INTx A = PIRQ D,
+ * I/O APIC 19). Past AHCI_INLINE bytes in one write, the rest of the
+ * port's commands go to a worker thread, which moves AHCI_CHUNK bytes at
+ * a time and lets go of the device lock in between (SEC-006 family,
+ * review D14): one PxCI write could otherwise hold the lock for 32
+ * commands of 64 MB each, stopping every other CPU.
  *
  * The ATA and ATAPI commands themselves are dev_ata.h's: each port drives an
  * AtaChan of its own through ata_command()/atapi_packet() with interrupts
@@ -50,11 +55,21 @@ struct ahci_state {
     int mmio;                   
     uint32_t ghc;
     AhciPort p[AHCI_PORTS];
-    uint8_t *buf;               
-    size_t bufsz;
+    /* each port's own buffers (review D15): the copy of the running
+     * command's table, and data that cannot go straight to guest memory */
+    uint8_t *tcopy[AHCI_PORTS], *buf[AHCI_PORTS];
+    size_t tcopysz[AHCI_PORTS], bufsz[AHCI_PORTS];
+    /* the worker thread (review D14; dev_ahci.c "Who runs a command") */
+    void *wk_evt;                /* wakes it; NULL: no worker, all inline */
+    unsigned gen[AHCI_PORTS];    /* changes when a port is reset or stopped */
+    uint8_t wk_port[AHCI_PORTS]; /* the worker has this port's commands */
+    int on_worker;               /* the lock holder is the worker */
+    uint64_t inline_left;        /* bytes this register write may still move itself */
+    uint64_t wk_yields;          /* times the worker let go of the lock (tests) */
 };
 extern struct ahci_state ahci;
 #define AHCI_XFER_HELD (-2)   /* ahci_disk_xfer(): the write is held (DISK_HOLD) */
+#define AHCI_XFER_GONE (-3)   /* the port was reset while the worker let go of the lock */
 int64_t ahci_disk_xfer(const uint8_t *t, int prdtl, Disk *dk, uint64_t lba, uint32_t cnt, int wr);
 void ahci_register(void);
 void snap_save_ahci(SnapBuf *out);

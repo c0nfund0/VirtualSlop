@@ -893,6 +893,28 @@ static void test_budget_and_reserve(void)
     forget(&D, f, 1);
 }
 
+/* Review D4: on a host whose names ignore case (Windows), "Case" and
+ * "CASE" must be one node. Simulated here on Linux, where they are two
+ * files, by switching the host layer's flag. */
+static void test_case_fold(void)
+{
+    hwrite(SHARE, "Case", "one");
+    hwrite(SHARE, "CASE", "two");
+    hfs_case_insensitive = 1;
+    CHECK(lookup(&D, 1, "Case") == 0, "lookup Case");
+    uint64_t a = l_node;
+    CHECK(lookup(&D, 1, "CASE") == 0 && l_node == a, "case folded: CASE is the node of Case");
+    CHECK(unlink_(&D, 1, "CASE", 0) == 0 && fuse(&D, GETATTR, a, NULL, 0) == E(ENOENT), "unlink through one name: the node is gone");
+    forget(&D, a, 2);
+    hfs_case_insensitive = 0;
+    CHECK(lookup(&D, 1, "Case") == 0, "case-sensitive again: Case");
+    a = l_node;
+    hwrite(SHARE, "CASE", "two");
+    CHECK(lookup(&D, 1, "CASE") == 0 && l_node != a, "case-sensitive: two nodes");
+    forget(&D, l_node, 1); forget(&D, a, 1);
+    unlink_(&D, 1, "Case", 0); unlink_(&D, 1, "CASE", 0);
+}
+
 /* Descriptor chains a hostile driver might build. Each must leave the
  * device broken (needs reset) or answered, never hang or touch memory
  * outside RAM; reset brings it back. */
@@ -1164,6 +1186,10 @@ int main(int argc, char **argv)
 #ifndef _WIN32
     fprintf(stderr, "-- %s\n", "test_links();");
     test_links();
+#endif
+    fprintf(stderr, "-- %s\n", "test_case_fold();");
+#ifndef _WIN32
+    test_case_fold();
 #endif
     fprintf(stderr, "-- %s\n", "test_budget_and_reserve();");
     test_budget_and_reserve();
