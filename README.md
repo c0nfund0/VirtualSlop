@@ -243,6 +243,7 @@ is made, in [docs/RELEASING.md](docs/RELEASING.md).
 | `-create`  | Make a blank disk image and exit |
 | `-compact IMAGE` | Give the host drive back the space a disk image does not need, then exit (see "Disk space" below). The VM must not be running |
 | `-werror stop\|report` | When the host refuses a disk write (its drive is full, or another error): `stop` (default) holds the write and pauses the machine until it can be done - the guest never sees an error; `report` gives the guest a disk error, as a real disk would |
+| `-on-crash stop\|exit` | When the hypervisor fails or the guest does something vslop cannot handle (an exit it does not know, an instruction the hypervisor cannot emulate on a device's memory): `stop` keeps vslop running with every CPU stopped and the reason kept, so the control port, the window (title "CRASHED", F11 resets) and `-attach` stay up - see "A crashed machine" below; `exit` ends vslop with the message, as before. Default: `stop` with `-control`, a window, `-attach` or `-service`, else `exit` (scripted runs) |
 | `-disk-reserve MB` | Pause the machine (as `-werror stop`) before a disk write when the hard disk image's host drive has less than MB free; resumes by itself once there is space again. Default 2048; 0 turns it off |
 | `-nofast`  | Answer every BIOS call in the host (slower; for comparison) |
 | `-accel`   | Hypervisor: `whp` on Windows, `kvm` on Linux. Each build has only its own, and uses it by default |
@@ -661,6 +662,21 @@ of the RAM.
 > each start unless `token=` sets one (8 to 128 characters). The traffic is
 > not encrypted. `-serial tcp:` has no token at all: whoever connects is on
 > the serial line, so the same applies.
+
+**A crashed machine.** When the hypervisor fails or the guest does
+something vslop cannot handle (an unknown exit reason, an instruction the
+hypervisor's emulator gives up on, KVM's internal errors), vslop no longer
+ends (`-on-crash stop`, the default with `-control`): every CPU stops where
+it is and the machine is "crashed". `stat`'s first line says
+`crashed: REASON`; `regs`, `read`, `text`, `screen`, `gdb` (reading) and
+`snapshot save` (no `pause` needed) work on the stopped machine; `resume`
+and `snapshot load` are refused; `reset` (or F11 in the window) starts it
+afresh and `poweroff` ends vslop with a nonzero exit code (Windows 1,
+Linux 2, as the old exit). The window's title says `CRASHED: REASON`.
+Errors before the guest starts (options, files, creating the VM) still end
+vslop. For tests, `debug crashtest` (or `VSLOP_DEBUG=crashtest`) treats
+the next VM exit as one vslop cannot handle; `tests/crash_mmio.S` is a
+boot sector that makes the hypervisor's emulator fail for real.
 
 `-serial tcp:5556` puts COM1 on a TCP port. One client at a time, bytes
 unchanged. While a client is connected no byte is lost: when it reads more

@@ -117,6 +117,7 @@ OPTIONS = {
     "-nofast": None, "-noapic": None, "-ahci": None, "-ide": None, "-usb": None,
     "-nested": None, "-gditext": None, "-kbd": "kbd", "-rtc": "rtc", "-vga": "vga", "-share": "share", "-uuid": "uuid",
     "-display": "display", "-attach": "attach", "-werror": "werror", "-disk-reserve": "uint", "-close": "close",
+    "-on-crash": "oncrash",
     "-agent": None, "-noagent": None, "-agent-dir": "agentdir", "-agent-clip": "agentmode", "-agent-files": "agentmode",
     # Linux build only (scripted runs)
     "-keys": "text", "-expect": "text", "-waitfor": "text", "-failon": "text",
@@ -387,6 +388,9 @@ class Manager:
         elif kind == "werror":
             if v not in ("stop", "report"):
                 raise Refused("-werror: stop or report")
+        elif kind == "oncrash":
+            if v not in ("stop", "exit"):
+                raise Refused("-on-crash: stop or exit")
         elif kind == "display":
             if v not in ("window", "none", "sdl", "term"):
                 raise Refused("-display: window or none (Linux: sdl, term)")
