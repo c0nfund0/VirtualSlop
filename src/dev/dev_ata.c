@@ -12,6 +12,16 @@ static int bm_handle;                          /* bus_move_port() handle of the 
 static void bm_run(AtaChan *c);
 
 static AtaDev *ata_cur(AtaChan *c) { return &c->d[c->sel]; }
+/* Select device `sel` and drop whatever command was under way: a command
+ * belongs to the device that took it, so it cannot finish on another (maybe
+ * empty) position (SEC-003), nor run when a reset or a new command has
+ * replaced it (review D16: SRST, EXECUTE DEVICE DIAGNOSTIC). Every change
+ * of `sel` goes through here. */
+static void ata_select(AtaChan *c, int sel)
+{
+    c->sel = sel & 1;
+    c->xfer = X_NONE; c->dma = DMA_NONE;
+}
 
 static void ata_irq(AtaChan *c)
 {
@@ -361,7 +371,7 @@ void ata_command(AtaChan *c, uint8_t cmd)
         return;
     case 0x90:                                                /* EXECUTE DEVICE DIAGNOSTIC */
         ata_signature(&c->d[0]); ata_signature(&c->d[1]);
-        c->sel = 0;
+        ata_select(c, 0);
         ata_irq(c);
         return;
     case 0xE5: d->nsect = 0xFF; ata_done(c, 1); return;       /* CHECK POWER MODE: active */
@@ -560,11 +570,11 @@ static void ata_out(void *ctx, uint16_t port, int sz, uint32_t v)
         c->ctl = b;
         if ((b & 0x04) && !(old & 0x04)) {                   /* SRST on: busy */
             for (int i = 0; i < 2; i++) if (c->d[i].disk) c->d[i].status = ATA_BSY;
-            c->xfer = X_NONE;
-            if (c->held) { c->held = 0; c->dma = DMA_NONE; }  /* the guest gave up on the held write */
+            ata_select(c, c->sel);                           /* any command, PIO or DMA, is dropped */
+            c->held = 0;                                     /* a held write too: the guest gave up on it */
         } else if (!(b & 0x04) && (old & 0x04)) {            /* SRST off: reset done */
             ata_signature(&c->d[0]); ata_signature(&c->d[1]);
-            c->sel = 0;
+            ata_select(c, 0);
         }
         return;
     }
@@ -588,12 +598,7 @@ static void ata_out(void *ctx, uint16_t port, int sz, uint32_t v)
         case 6: d->dev = b; break;
         }
     }
-    if (reg == 6 && c->sel != ((b >> 4) & 1)) {
-        /* a command belongs to the device that took it: switching devices
-         * drops it, so it cannot finish on an empty position (SEC-003) */
-        c->sel = (b >> 4) & 1;
-        c->xfer = X_NONE; c->dma = DMA_NONE;
-    }
+    if (reg == 6 && c->sel != ((b >> 4) & 1)) ata_select(c, (b >> 4) & 1);   /* switching devices drops the command */
     c->ctl &= 0x7F;                      /* a task file write clears HOB */
 }
 
@@ -602,7 +607,7 @@ void ata_reset(void)
     for (int i = 0; i < 2; i++) {
         AtaChan *c = &ata_ch[i];
         memset(c->d, 0, sizeof c->d);
-        c->sel = 0; c->ctl = 0; c->xfer = X_NONE; c->held = 0;
+        ata_select(c, 0); c->ctl = 0; c->held = 0;
         c->irq = i ? 15 : 14;
     }
     if (hd.present && !ahci_has_disks()) ata_ch[0].d[0].disk = &hd;   /* else on AHCI (dev_ahci.h) */

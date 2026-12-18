@@ -602,6 +602,15 @@ def repros():
     p = P().ram(0x30000, le32(0x40000, 512 | 0x8000 << 16))
     p.out(5, 4, 4, 0x30000).out(1, 6, 1, 0xE0).out(1, 2, 1, 1).out(1, 3, 1, 3).out(1, 7, 1, 0xC8).out(1, 6, 1, 0xF0).out(5, 0, 1, 0x09)
     out["ide-dma-empty-slave"] = p
+    # review D16: DMA write set up on the master, then SRST (and, second,
+    # EXECUTE DEVICE DIAGNOSTIC), then the bus master started: the dropped
+    # command used to run. Runs clean either way; the check is in
+    # tests/test_disk_guard.c.
+    p = P().ram(0x30000, le32(0x40000, 512 | 0x8000 << 16))
+    p.out(5, 4, 4, 0x30000).out(1, 6, 1, 0xE0).out(1, 2, 1, 1).out(1, 3, 1, 3).out(1, 7, 1, 0xCA)
+    p.out(2, 0, 1, 0x04).out(2, 0, 1, 0x00).out(5, 0, 1, 0x01).inp(5, 2, 1).out(5, 0, 1, 0x00)
+    p.out(1, 6, 1, 0xE0).out(1, 2, 1, 1).out(1, 3, 1, 4).out(1, 7, 1, 0xCA).out(1, 7, 1, 0x90).out(5, 0, 1, 0x01).inp(5, 2, 1)
+    out["ide-dma-pending-reset"] = p
     # SEC: xHCI OUT endpoint whose ring is a normal TRB and a Link TRB back to
     # it: xhci_doorbell() never returns.
     dcbaa = le64(0, 0x11000)

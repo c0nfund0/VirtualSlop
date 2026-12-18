@@ -663,6 +663,29 @@ static void test_machine(void)
     later(6); disk_guard_park();
     CHECK(!disk_hold && file_zero(300, 8), "%s: a command the guest dropped is not written on resume", name);
     parked();
+    if (use_ahci) return;
+    /* review D16: a DMA command waiting for the bus master to start is
+     * dropped by SRST and by EXECUTE DEVICE DIAGNOSTIC, as by a device
+     * switch: starting the bus master afterwards writes nothing */
+    for (int k = 0; k < 2; k++) {
+        uint64_t lba = 400 + (uint64_t)k * 16;
+        fill_ram(0x100000, lba, 8, 12);
+        uint8_t *prd = gpa_ptr(0x1000, 8);
+        bus_out(bm(), 1, 0x00);
+        put32(prd, 0x100000); put32(prd + 4, (8 * 512) | 0x80000000u);
+        bus_out((uint16_t)(bm() + 4), 4, 0x1000);
+        bus_out((uint16_t)(bm() + 2), 1, 6);
+        ide_taskfile(lba, 8, 0);
+        bus_out(0x1F7, 1, 0x35);                    /* WRITE DMA EXT, bus master not started yet */
+        if (k == 0) { bus_out(0x3F6, 1, 0x04); bus_out(0x3F6, 1, 0x00); }   /* SRST */
+        else bus_out(0x1F7, 1, 0x90);              /* EXECUTE DEVICE DIAGNOSTIC */
+        bus_out(bm(), 1, 0x01);                     /* now the bus master starts */
+        CHECK(file_zero(lba, 8), "IDE: a DMA write pending at %s is dropped", k ? "EXECUTE DEVICE DIAGNOSTIC" : "SRST");
+        bus_out(bm(), 1, 0x00);
+    }
+    /* and a DMA write after them still works */
+    guest_write(1, 440, 8, 13);
+    CHECK(write_done() && file_has(440, 8, 13), "IDE: a DMA write after the resets");
 }
 
 /* ------------------------------------------------------------ -compact */
