@@ -27,6 +27,7 @@
 #include <windows.h>
 #endif
 #include "control_stub.h"
+#include "dev/dev_virtiofs.c"   /* built here, with the small tables above */
 #ifndef _WIN32
 #include <sys/stat.h>
 #include <sys/types.h>

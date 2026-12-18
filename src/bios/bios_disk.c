@@ -1,0 +1,165 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* bios_disk.c - see bios_disk.h. */
+#include "bios/bios_disk.h"
+#include "core/guest_mem.h"
+#include "disk/disk_vdi.h"
+
+Disk hd, fd_user, fd, cd;
+/* -guest-tools: the guest tools disc (drivers, scripts; tools/make_guest_tools.sh),
+ * a second, read-only CD drive beside -cdrom: AHCI port 2, or the IDE
+ * secondary channel's slave. Never booted from (INT 13h and El Torito use cd). */
+Disk tools_cd;
+/* Which controller -hda and -cdrom are on: -ahci (1), -ide (0), or by
+ * default (-1) the AHCI one with a UEFI firmware (-bios), else IDE. */
+int g_ahci = -1;
+int ahci_has_disks(void) { return g_ahci > 0 || (g_ahci < 0 && fw_size); }
+const char *boot_order = "cda";
+int et_valid, et_media, et_seg, et_cnt;
+uint32_t et_rba;
+
+int disk_open(Disk *d, const char *path, int rw, uint32_t ssz)
+{
+    memset(d, 0, sizeof *d);
+    d->ssz = ssz;
+    if (!vdi_open(d, path, rw)) {   /* a VirtualBox image or VM (disk_vdi.h), else a raw image */
+        if (!host_open(&d->h, path, rw, &d->ro)) return 0;
+        d->nsec = host_size(d->h) / ssz;
+    }
+    if (!d->nsec) fprintf(stderr, "vslop: warning: %s is empty (smaller than one %u-byte sector); the guest sees a 0-byte disk\n", path, ssz);
+    if (d->ro && rw) fprintf(stderr, "vslop: warning: %s opened read-only (in use, or no write permission)\n", path);
+    d->present = 1;
+    return 1;
+}
+void hd_geom(Disk *d)
+{
+    d->heads = 16; d->spt = 63;
+    uint64_t c = d->nsec / (16 * 63);
+    d->cyl = (uint32_t)(c < 1 ? 1 : c > 1024 ? 1024 : c);
+}
+void fd_geom(Disk *d)
+{
+    static const struct { uint64_t sz; int c, h, s, t; } t[] = {
+        {163840,40,1,8,1},{184320,40,1,9,1},{327680,40,2,8,1},{368640,40,2,9,1},
+        {737280,80,2,9,3},{1228800,80,2,15,2},{1474560,80,2,18,4},{2949120,80,2,36,5} };
+    uint64_t bytes = d->nsec * 512;
+    int k = 6;
+    for (int i = 0; i < 8; i++) if (t[i].sz == bytes) k = i;
+    d->cyl = t[k].c; d->heads = t[k].h; d->spt = t[k].s; d->type = t[k].t;
+}
+/* Totals for VSLOP_DEBUG=stat: is the guest still using its disks? */
+uint64_t disk_st_rd, disk_st_wr, disk_st_rd_b, disk_st_wr_b, disk_st_fail;
+static int disk_rw_do(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr);
+int disk_rw(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr)
+{
+    int ok = disk_rw_do(d, lba, cnt, buf, wr);
+    if (!ok) disk_st_fail++;
+    else if (wr) { disk_st_wr++; disk_st_wr_b += (uint64_t)cnt * d->ssz; }
+    else { disk_st_rd++; disk_st_rd_b += (uint64_t)cnt * d->ssz; }
+    return ok;
+}
+static int disk_rw_do(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr)
+{
+    /* SECURITY.md SEC-008: lba is guest-controlled (INT 13h AH=42h/43h's
+     * packet carries a 64-bit LBA) and "lba + cnt" wraps for lba near 2^64,
+     * same class of bug as SEC-001/SEC-002's address checks - no sum, so
+     * nothing to wrap. */
+    if (!d->present || lba > d->nsec || cnt > d->nsec - lba || (wr && d->ro)) return 0;
+    uint64_t off = d->off + lba * d->ssz;
+    uint32_t n = cnt * d->ssz;
+    if (d->vdi) return vdi_rw(d, off, buf, n, wr);
+    return wr ? host_pwrite(d->h, off, buf, n) : host_pread(d->h, off, buf, n);
+}
+
+int last13;
+void fail(Regs *r, int code) { SETH(r->rax, code); last13 = code; CF_SET(r); }
+void okr(Regs *r) { SETH(r->rax, 0); last13 = 0; CF_CLR(r); }
+
+void int13(Regs *r)
+{
+    uint8_t ah = H8(r->rax), dl = L8(r->rdx);
+    Disk *d = NULL;
+    if (dl == 0x80 && hd.present) d = &hd;
+    else if (dl == 0x00 && fd.present) d = &fd;
+    else if (dl == 0xE0 && cd.present) d = &cd;
+    switch (ah) {
+    case 0x00: if (!d) fail(r, 1); else okr(r); break;
+    case 0x01: SETH(r->rax, last13); CF_CLR(r); break;
+    case 0x02: case 0x03: case 0x04: {
+        if (!d || d == &cd) { fail(r, 1); break; }
+        uint32_t cnt = L8(r->rax), cyl = H8(r->rcx) | ((L8(r->rcx) & 0xC0u) << 2);
+        uint32_t sec = L8(r->rcx) & 0x3F, head = H8(r->rdx);
+        if (!cnt || !sec || sec > d->spt || head >= d->heads || cyl >= d->cyl) { fail(r, 4); break; }
+        uint64_t lba = ((uint64_t)cyl * d->heads + head) * d->spt + sec - 1;
+        if (ah == 4) { if (lba + cnt <= d->nsec) okr(r); else fail(r, 4); break; }
+        uint32_t a = ((uint32_t)r->es.Selector << 4) + W16(r->rbx);
+        uint8_t *g = gpa_low(a, (uint64_t)cnt * 512);
+        if (!g) { fail(r, 9); break; }
+        if (disk_rw(d, lba, cnt, g, ah == 3)) { okr(r); SETL(r->rax, cnt); }
+        else fail(r, ah == 3 && d->ro ? 3 : 4);
+        break; }
+    case 0x08:
+        if (!d || d == &cd) { fail(r, 1); break; }
+        SETW(r->rax, 0);
+        SETH(r->rcx, (d->cyl - 1) & 0xFF);
+        SETL(r->rcx, d->spt | (((d->cyl - 1) >> 2) & 0xC0));
+        SETH(r->rdx, d->heads - 1);
+        SETL(r->rdx, 1);
+        if (d == &fd) { SETL(r->rbx, fd.type); set_seg(&r->es, 0xF000); SETW(r->rdi, 0x0B00); }
+        /* hard disk: ES:DI and BX are left alone, as real BIOSes do; DOS
+         * programs keep variables in DI (FreeDOS FDISK fails otherwise) */
+        CF_CLR(r);
+        break;
+    case 0x15:
+        if (!d || d == &cd) { fail(r, 1); break; }
+        if (d == &hd) { SETH(r->rax, 3); SETW(r->rcx, (uint32_t)d->nsec >> 16); SETW(r->rdx, (uint32_t)d->nsec); }
+        else SETH(r->rax, 1);
+        CF_CLR(r);
+        break;
+    case 0x16: SETH(r->rax, 0); CF_CLR(r); break;
+    case 0x41:
+        if (!d || dl < 0x80) { fail(r, 1); break; }
+        SETW(r->rbx, 0xAA55); SETH(r->rax, 0x30); SETW(r->rcx, 5); CF_CLR(r);
+        break;
+    case 0x42: case 0x43: case 0x44: case 0x47: {
+        if (!d || dl < 0x80) { fail(r, 1); break; }
+        if (ah >= 0x44) { okr(r); break; }
+        uint32_t pk = ((uint32_t)r->ds.Selector << 4) + W16(r->rsi);
+        if (!chk(pk, 16)) { fail(r, 1); break; }
+        uint32_t cnt = rd16(pk + 2);
+        uint64_t lba = rd32(pk + 8) | ((uint64_t)rd32(pk + 12) << 32);
+        uint64_t a = (rd16(pk + 4) == 0xFFFF && rd16(pk + 6) == 0xFFFF && rd8(pk) >= 0x18)
+                     ? (rd32(pk + 0x10) | ((uint64_t)rd32(pk + 0x14) << 32))
+                     : (((uint32_t)rd16(pk + 6) << 4) + rd16(pk + 4));
+        uint8_t *g = gpa_low(a, (uint64_t)cnt * d->ssz);
+        if (!g) { fail(r, 9); break; }
+        if (!cnt || disk_rw(d, lba, cnt, g, ah == 0x43)) okr(r); else fail(r, 4);
+        break; }
+    case 0x48: {
+        if (!d || dl < 0x80) { fail(r, 1); break; }
+        uint32_t b = ((uint32_t)r->ds.Selector << 4) + W16(r->rsi);
+        if (!chk(b, 0x1A) || rd16(b) < 0x1A) { fail(r, 1); break; }
+        wr16(b, 0x1A);
+        wr16(b + 2, d == &hd ? 2 : 0);
+        wr32(b + 4, d == &hd ? d->cyl : 0xFFFFFFFFu);
+        wr32(b + 8, d == &hd ? d->heads : 0xFFFFFFFFu);
+        wr32(b + 12, d == &hd ? d->spt : 0xFFFFFFFFu);
+        wr32(b + 16, (uint32_t)d->nsec); wr32(b + 20, (uint32_t)(d->nsec >> 32));
+        wr16(b + 24, (uint16_t)d->ssz);
+        okr(r);
+        break; }
+    case 0x4B:
+        if (!et_valid || dl < 0x80) { fail(r, 1); break; }
+        if (L8(r->rax) == 1) {
+            uint32_t b = ((uint32_t)r->ds.Selector << 4) + W16(r->rsi);
+            uint8_t *g = gpa_low(b, 0x13);
+            if (g) {
+                memset(g, 0, 0x13);
+                wr8(b, 0x13); wr8(b + 1, (uint8_t)et_media); wr8(b + 2, 0xE0);
+                wr32(b + 4, et_rba); wr16(b + 0xC, (uint16_t)et_seg); wr16(b + 0xE, (uint16_t)et_cnt);
+            }
+        }
+        okr(r);
+        break;
+    default: fail(r, 1); break;
+    }
+}

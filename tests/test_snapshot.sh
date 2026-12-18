@@ -7,11 +7,12 @@
 # test_control.c. With ASan and UBSan when the compiler has them.
 set -e
 cd "$(dirname "$0")/.."
+. tests/srcs.sh
 B=build/snapshot-test
 mkdir -p $B
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
 if ! echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; then SAN=""; fi
-cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -o $B/test_snapshot tests/test_snapshot.c
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -Isrc -o $B/test_snapshot tests/test_snapshot.c $MACHINE_SRCS $HOST_FS_POSIX
 RUN=""; [ -n "$SAN" ] && setarch -R true 2>/dev/null && RUN="setarch -R"
 ASAN_OPTIONS=detect_leaks=0 $RUN $B/test_snapshot >$B/log 2>&1 || { cat $B/log; echo "FAIL: snapshot unit test"; exit 1; }
 echo "PASS: snapshot save/load: $(tail -n 1 $B/log)"

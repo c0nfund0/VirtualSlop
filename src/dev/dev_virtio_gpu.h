@@ -1,0 +1,117 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * dev_virtio_gpu.h - the virtio GPU, 2D only (-vga virtio). Written from the
+ * OASIS virtio 1.2 specification, section 5.7 (GPU device); no code from
+ * other emulators. Included by vslop_core.h after dev_virtio.h.
+ *
+ * What the guest sees: QEMU's "virtio-vga". The std-VGA at 00:02.0
+ * (dev_vga.h) keeps everything it has - BAR0 framebuffer, BAR2 registers,
+ * the VGA and DISPI ports, so the built-in BIOS, text mode and the firmware
+ * (OVMF's QemuVideoDxe lists 1AF4:1050 as "QEMU VirtIO VGA") work as
+ * before - but its IDs become 1AF4:1050 revision 1, subsystem 1AF4:1100,
+ * and the virtio registers (dev_virtio.h's layout) and MSI-X sit in BAR4.
+ * One device, so a guest has one display: Linux's virtio_gpu driver binds
+ * it as a VGA-class device and takes the firmware framebuffer's place;
+ * Windows' virtio-win viogpudo matches PCI\VEN_1AF4&DEV_1050. Until a
+ * driver sets a scanout, the screen is the VGA's; from then on (until the
+ * driver resets the device, or the machine resets) it is the scanout's.
+ *
+ * Why a guest gets something from it (ROADMAP Stage D): the driver tells
+ * the device which rectangle changed (RESOURCE_FLUSH), so the window can
+ * repaint exactly then (display_frame()/display_take_dirty()), and the
+ * mouse pointer is a separate image (the cursor queue), drawn on top by
+ * vslop, so moving it needs no redraw by the guest.
+ *
+ * Implemented: GET_DISPLAY_INFO (one scanout, 1280x800 until the window
+ * or the control port asks for another size), RESOURCE_CREATE_2D
+ * (the eight 32-bit formats), RESOURCE_UNREF, RESOURCE_ATTACH_BACKING /
+ * DETACH_BACKING, SET_SCANOUT, TRANSFER_TO_HOST_2D, RESOURCE_FLUSH,
+ * UPDATE_CURSOR, MOVE_CURSOR, GET_EDID (feature EDID, 2026-12-18). No 3D
+ * (VIRGL), no blobs or UUIDs, no context init.
+ *
+ * The EDID (vgpu_edid()) has one mode, the display size, as its preferred
+ * detailed timing, and nothing else. Without an EDID Linux offers its own
+ * list of standard modes besides the preferred one, and on WHP (Ubuntu
+ * 24.04 live, Xorg's modesetting under GNOME) asking for a size that is
+ * also in that list (1280x720, 1280x800) left GNOME at 1920x1080 instead;
+ * with a single mode there is nothing else to pick.
+ *
+ * The display follows the window (ROADMAP Stage D, 2026-12-18):
+ * vgpu_request_size() changes what GET_DISPLAY_INFO reports and, if a
+ * driver runs, sets VIRTIO_GPU_EVENT_DISPLAY in events_read and raises the
+ * configuration interrupt; the driver then asks again and offers the new
+ * size as its preferred mode (Linux's virtio_gpu; GNOME switches to it).
+ * Whether a guest switches is up to the guest; if it does not, the window
+ * shows the picture scaled. The size asked for is kept across device and
+ * machine resets, so a driver that starts later finds it.
+ * vgpu_host_pointer(): while the window feeds the USB tablet, the cursor
+ * image is drawn where the host's pointer is now, not where the guest last
+ * put it (MOVE_CURSOR comes a frame or more later).
+ *
+ * Security (every field comes from the guest):
+ *  - requests are read with vio_read() into a fixed local buffer; a request
+ *    shorter than its command is refused (ERR_UNSPEC);
+ *  - resource ids are looked up, never used as indexes; at most
+ *    VGPU_MAX_RES resources, each at most VGPU_MAX_DIM a side; their host
+ *    memory (pixels and backing lists) counts against VGPU_MEM_BUDGET, and
+ *    a create that would pass it gets ERR_OUT_OF_MEMORY;
+ *  - rectangles are checked against the resource in 64-bit arithmetic
+ *    (x + width <= resource width ...), so no sum can wrap;
+ *  - a backing list has at most VGPU_MAX_ENTRIES entries, each checked to
+ *    lie in guest RAM when attached and again (gpa_ptr()) at every copy;
+ *    a transfer's source range must lie within the backing's total length;
+ *  - the guest's pages are only read, never kept as host pointers: guest
+ *    memory can be moved or remapped by the guest between commands.
+ * Threads: commands run on a vCPU thread under LOCK(); the windows and
+ * screenshots draw through vgpu_render(), which takes LOCK() itself (both
+ * platforms' locks are recursive), so a resource cannot be freed under it.
+ */
+#ifndef VSLOP_DEV_DEV_VIRTIO_GPU_H
+#define VSLOP_DEV_DEV_VIRTIO_GPU_H
+#include "core/base.h"
+#include "dev/dev_virtio.h"
+#define VGPU_MAX_RES      1024u
+#define VGPU_MAX_DIM      16384u
+#define VGPU_MEM_BUDGET   (256ull << 20)
+#define VGPU_MAX_ENTRIES  16384u
+#define VGPU_CURSOR       64
+
+typedef struct { uint64_t addr, start; uint32_t len; } VgpuSeg;   /* start: offset in the backing */
+typedef struct {
+    uint32_t id;                   /* 0 = free slot */
+    uint32_t fmt, w, h;
+    uint8_t ri, gi, bi, ai;        /* byte of R, G, B and alpha in a pixel (ai 4 = none) */
+    uint8_t *px;                   /* w * h * 4 bytes, the guest's format */
+    VgpuSeg *back;
+    uint32_t nback;
+    uint64_t back_len;
+} VgpuRes;
+#ifndef VGPU_DEFAULT
+#define VGPU_DEFAULT 1             /* virtio-vga unless -vga std (default since 2026-12-17) */
+#endif
+extern int g_vga_virtio;
+struct vgpu_state {
+    VirtioDev v;
+    VgpuRes res[VGPU_MAX_RES];
+    uint64_t mem_used;
+    VioChain chain;
+    uint32_t disp_w, disp_h;        
+    uint32_t so_res, so_x, so_y, so_w, so_h;    
+    int cur_on;
+    uint32_t cur_px[VGPU_CURSOR * VGPU_CURSOR];    
+    int32_t cur_x, cur_y, cur_hx, cur_hy;
+    int hp_on;                      
+    int32_t hp_x, hp_y;
+    uint64_t size_events;           
+    uint64_t cmds, flushes, transfers;             
+};
+extern struct vgpu_state vgpu;
+int vgpu_format(uint32_t fmt, VgpuRes *r);
+void vgpu_free(VgpuRes *r);
+
+enum { VGPU_REQ_NONE, VGPU_REQ_SAME, VGPU_REQ_SENT, VGPU_REQ_KEPT };
+int vgpu_request_size(int64_t w, int64_t h, uint32_t *ow, uint32_t *oh);
+void vgpu_host_pointer(int on, int x, int y);
+void virtio_gpu_register(void);
+
+#endif /* VSLOP_DEV_DEV_VIRTIO_GPU_H */

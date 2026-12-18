@@ -9,12 +9,13 @@
 # VIRTIOFS_WINE=1: also the Windows build (src/host_fs_win.h) under Wine.
 set -e
 cd "$(dirname "$0")/.."
+. tests/srcs.sh
 B=build/virtiofs-test
 rm -rf $B
 mkdir -p $B/share $B/outside $B/roshare
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
 if ! echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; then SAN=""; fi
-cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -o $B/test_virtiofs tests/test_virtiofs.c
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -Isrc -o $B/test_virtiofs tests/test_virtiofs.c $(srcs_except src/dev/dev_virtiofs.c) $HOST_FS_POSIX
 RUN=""; [ -n "$SAN" ] && setarch -R true 2>/dev/null && RUN="setarch -R"
 ASAN_OPTIONS=detect_leaks=0 $RUN $B/test_virtiofs $B/share $B/outside $B/roshare >$B/log 2>&1 ||
     { cat $B/log; echo "FAIL: virtio-fs unit test"; exit 1; }
@@ -23,7 +24,7 @@ if [ "$VIRTIOFS_WINE" = 1 ]; then
     command -v wine >/dev/null || { echo "FAIL: VIRTIOFS_WINE=1 but no wine"; exit 1; }
     WB=build/virtiofs-test-wine   # (slow: several minutes under Wine)
     rm -rf $WB; mkdir -p $WB/share $WB/outside $WB/roshare
-    x86_64-w64-mingw32-gcc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function -o $WB/test_virtiofs.exe tests/test_virtiofs.c
+    x86_64-w64-mingw32-gcc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Isrc -o $WB/test_virtiofs.exe tests/test_virtiofs.c $(srcs_except src/dev/dev_virtiofs.c) $HOST_FS_WIN
     WINEDEBUG=-all wine $WB/test_virtiofs.exe "$WB/share" "$WB/outside" "$WB/roshare" >$WB/log 2>&1 ||
         { cat $WB/log; echo "FAIL: virtio-fs unit test, Windows build under Wine"; exit 1; }
     W="; Windows build under Wine: $(tail -n 1 $WB/log | tr -d '\r')"

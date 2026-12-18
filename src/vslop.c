@@ -38,23 +38,23 @@
 #pragma comment(lib, "advapi32.lib")   /* -attach's access lists, -service */
 #endif
 
-/* ------------------------------------------- what vslop_core.h asks for */
+/* ------------------------------------------- what the machine asks for */
+/* One lock for all device state (src/plat.h: LOCK()); recursive. */
 static CRITICAL_SECTION g_lock;
-#define LOCK()   EnterCriticalSection(&g_lock)
-#define UNLOCK() LeaveCriticalSection(&g_lock)
-typedef LONG atom_t;
-#define ATOM_XCHG(p, v) InterlockedExchange((p), (v))
-typedef WHV_X64_SEGMENT_REGISTER SegReg;
-typedef HANDLE HostFile;
+void plat_lock(void) { EnterCriticalSection(&g_lock); }
+void plat_unlock(void) { LeaveCriticalSection(&g_lock); }
 
-#define SNAP_PLAT_HERE 'W'   /* src/vslop_snap.h: whose CPU-state encoding a snapshot holds */
-#include "vslop_core.h"
-#include "control.h"
-#include "serial_tcp.h"
-#include "cpu_nested.h"
-#include "cpu_pmu.h"
-#include "cpu_topo.h"
-#include "vslop_config.h"   /* -config FILE */
+#include "core/vslop_core.h"   /* the machine: every module's interface */
+const int snap_plat_here = SNAP_PLAT_WHP;   /* src/core/vslop_snap.h: whose CPU-state encoding a snapshot holds */
+/* src/plat.h's SegReg is laid out as WHV_X64_SEGMENT_REGISTER, so whole
+ * registers (limit and attributes too) go in and out unchanged. */
+typedef char segreg_layout_check[sizeof(SegReg) == sizeof(WHV_X64_SEGMENT_REGISTER) &&
+                                 offsetof(SegReg, Base) == offsetof(WHV_X64_SEGMENT_REGISTER, Base) &&
+                                 offsetof(SegReg, Limit) == offsetof(WHV_X64_SEGMENT_REGISTER, Limit) &&
+                                 offsetof(SegReg, Selector) == offsetof(WHV_X64_SEGMENT_REGISTER, Selector) &&
+                                 offsetof(SegReg, Attributes) == offsetof(WHV_X64_SEGMENT_REGISTER, Attributes) ? 1 : -1];
+static SegReg seg_from_whp(WHV_X64_SEGMENT_REGISTER w) { SegReg s; memcpy(&s, &w, sizeof s); return s; }
+static WHV_X64_SEGMENT_REGISTER seg_to_whp(SegReg s) { WHV_X64_SEGMENT_REGISTER w; memcpy(&w, &s, sizeof w); return w; }
 #include "attach_win.h"     /* -attach NAME: a viewer in another process */
 #include "service_win.h"    /* -service NAME */
 
@@ -85,7 +85,7 @@ static void console_restore(void)
 static int g_headless;   /* -display none (and -service): no window */
 static void vslop_exit(unsigned code);   /* every way out: tells a viewer and the service manager first */
 
-static void die(const char *fmt, ...)
+void die(const char *fmt, ...)
 {
     char b[512];
     va_list a;
@@ -100,7 +100,7 @@ static void die(const char *fmt, ...)
 #define CHECK(x) do { HRESULT _h = (x); if (FAILED(_h)) \
     die("%s failed: 0x%08lX", #x, (unsigned long)_h); } while (0)
 
-static void kick(void)
+void kick(void)
 {
     SetEvent(g_evt);
     LOCK();
@@ -109,7 +109,7 @@ static void kick(void)
 }
 
 /* ------------------------------------------------------- host services */
-static uint64_t host_ns(void)
+uint64_t host_ns(void)
 {
     static LARGE_INTEGER f;
     LARGE_INTEGER c;
@@ -118,16 +118,16 @@ static uint64_t host_ns(void)
     return (uint64_t)(c.QuadPart / f.QuadPart) * 1000000000ULL +
            (uint64_t)(c.QuadPart % f.QuadPart) * 1000000000ULL / (uint64_t)f.QuadPart;
 }
-static void host_time(HostTime *t)
+void host_time(HostTime *t)
 {
     SYSTEMTIME s;
     if (g_rtc_utc) GetSystemTime(&s); else GetLocalTime(&s);
     t->year = s.wYear; t->month = s.wMonth; t->day = s.wDay; t->dow = s.wDayOfWeek;
     t->hour = s.wHour; t->min = s.wMinute; t->sec = s.wSecond;
 }
-static void host_sleep_ms(uint32_t ms) { Sleep(ms); }
+void host_sleep_ms(uint32_t ms) { Sleep(ms); }
 
-static int host_open(HostFile *f, const char *path, int rw, int *ro)
+int host_open(HostFile *f, const char *path, int rw, int *ro)
 {
     *ro = 0;
     HANDLE h = CreateFileA(path, GENERIC_READ | (rw ? GENERIC_WRITE : 0), FILE_SHARE_READ, NULL,
@@ -141,13 +141,13 @@ static int host_open(HostFile *f, const char *path, int rw, int *ro)
     *f = h;
     return 1;
 }
-static uint64_t host_size(HostFile f)
+uint64_t host_size(HostFile f)
 {
     LARGE_INTEGER sz;
     if (!GetFileSizeEx(f, &sz)) return 0;
     return (uint64_t)sz.QuadPart;
 }
-static int host_path_exists(const char *path) { return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES; }
+int host_path_exists(const char *path) { return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES; }
 static int host_seek(HostFile f, uint64_t off)
 {
     LARGE_INTEGER p;
@@ -168,14 +168,14 @@ static void host_io_failed(const char *what, uint64_t off, uint32_t n, DWORD got
     fprintf(stderr, "vslop: disk %s of %u bytes at offset %llu failed (%u done): error %lu %s [%u so far]\n",
             what, (unsigned)n, (unsigned long long)off, (unsigned)got, (unsigned long)e, msg, count);
 }
-static int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
+int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
 {
     DWORD got = 0;
     if (host_seek(f, off) && ReadFile(f, buf, n, &got, NULL) && got == n) return 1;
     host_io_failed("read", off, n, got);
     return 0;
 }
-static int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
+int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
 {
     DWORD got = 0;
     if (host_seek(f, off) && WriteFile(f, buf, n, &got, NULL) && got == n) return 1;
@@ -183,8 +183,8 @@ static int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
     return 0;
 }
 
-static void host_close(HostFile f) { CloseHandle(f); }
-static int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void *ctx)
+void host_close(HostFile f) { CloseHandle(f); }
+int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void *ctx)
 {
     char pat[MAX_PATH + 4];
     WIN32_FIND_DATAA fd;
@@ -197,7 +197,7 @@ static int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name)
     FindClose(h);
     return 1;
 }
-static int host_save_file(const char *path, const void *p, uint32_t n)
+int host_save_file(const char *path, const void *p, uint32_t n)
 {
     char tmp[MAX_PATH + 8];
     if (snprintf(tmp, sizeof tmp, "%s.new", path) >= (int)sizeof tmp) return 0;
@@ -212,7 +212,7 @@ static int host_save_file(const char *path, const void *p, uint32_t n)
 }
 
 /* ------------------------------------------- host sockets (-net user) */
-static int host_net_init(void)
+int host_net_init(void)
 {
     WSADATA w;
     return WSAStartup(MAKEWORD(2, 2), &w) == 0;
@@ -231,7 +231,7 @@ static intptr_t sock_nb(SOCKET s)
     if (ioctlsocket(s, FIONBIO, &one) != 0) { closesocket(s); return -1; }
     return (intptr_t)s;
 }
-static intptr_t host_tcp_connect(uint32_t ip, uint16_t port)
+intptr_t host_tcp_connect(uint32_t ip, uint16_t port)
 {
     intptr_t s = sock_nb(socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
     if (s == -1) return -1;
@@ -243,25 +243,25 @@ static intptr_t host_tcp_connect(uint32_t ip, uint16_t port)
     }
     return s;
 }
-static intptr_t host_udp_open(void) { return sock_nb(socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)); }
-static int host_sock_send(intptr_t s, const void *p, int n)
+intptr_t host_udp_open(void) { return sock_nb(socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)); }
+int host_sock_send(intptr_t s, const void *p, int n)
 {
     int k = send((SOCKET)s, (const char *)p, n, 0);
     if (k >= 0) return k;
     return WSAGetLastError() == WSAEWOULDBLOCK ? 0 : -1;
 }
-static int host_sock_recv(intptr_t s, void *p, int n)
+int host_sock_recv(intptr_t s, void *p, int n)
 {
     int k = recv((SOCKET)s, (char *)p, n, 0);
     if (k >= 0) return k;
     return WSAGetLastError() == WSAEWOULDBLOCK ? -1 : -2;
 }
-static int host_sock_sendto(intptr_t s, const void *p, int n, uint32_t ip, uint16_t port)
+int host_sock_sendto(intptr_t s, const void *p, int n, uint32_t ip, uint16_t port)
 {
     struct sockaddr_in a = sin_of(ip, port);
     return sendto((SOCKET)s, (const char *)p, n, 0, (struct sockaddr *)&a, sizeof a);
 }
-static int host_sock_recvfrom(intptr_t s, void *p, int n, uint32_t *ip, uint16_t *port)
+int host_sock_recvfrom(intptr_t s, void *p, int n, uint32_t *ip, uint16_t *port)
 {
     struct sockaddr_in a;
     int al = sizeof a;
@@ -282,7 +282,7 @@ static struct {
     HANDLE ev; int busy; uint8_t id[2], seq[2];
     uint64_t reply[(sizeof(ICMP_ECHO_REPLY) + 1480 + 8 + 64) / 8 + 1];   /* aligned: holds pointers */
 } ping_q[PING_MAX];
-static int host_ping_send(uint32_t ip, const uint8_t *icmp, int n)
+int host_ping_send(uint32_t ip, const uint8_t *icmp, int n)
 {
     if (!ping_tried) {
         ping_tried = 1;
@@ -303,7 +303,7 @@ static int host_ping_send(uint32_t ip, const uint8_t *icmp, int n)
     }
     return 0;   /* all 16 in flight: drop this one, as a busy network would */
 }
-static int host_ping_recv(uint32_t *ip, uint8_t *icmp, int max)
+int host_ping_recv(uint32_t *ip, uint8_t *icmp, int max)
 {
     for (int i = 0; i < PING_MAX; i++) {
         if (!ping_q[i].busy || WaitForSingleObject(ping_q[i].ev, 0) != WAIT_OBJECT_0) continue;
@@ -319,16 +319,16 @@ static int host_ping_recv(uint32_t *ip, uint8_t *icmp, int max)
     }
     return -1;
 }
-static int host_ping_busy(void)
+int host_ping_busy(void)
 {
     for (int i = 0; i < PING_MAX; i++) if (ping_q[i].busy) return 1;
     return 0;
 }
-static void host_sock_shutdown(intptr_t s) { shutdown((SOCKET)s, SD_SEND); }
-static void host_sock_close(intptr_t s) { closesocket((SOCKET)s); }
+void host_sock_shutdown(intptr_t s) { shutdown((SOCKET)s, SD_SEND); }
+void host_sock_close(intptr_t s) { closesocket((SOCKET)s); }
 /* select(), not WSAPoll(): WSAPoll does not report a failed connect() on
  * older Windows 10 builds; select() reports it in the exception set. */
-static int host_sock_poll(const intptr_t *s, const uint8_t *want, uint8_t *got, int n)
+int host_sock_poll(const intptr_t *s, const uint8_t *want, uint8_t *got, int n)
 {
     static fd_set r, w, e;   /* 8 KB each: static; the device lock serialises callers */
     int total = 0;
@@ -349,7 +349,7 @@ static int host_sock_poll(const intptr_t *s, const uint8_t *want, uint8_t *got, 
     }
     return total;
 }
-static uint32_t host_dns_server(void)
+uint32_t host_dns_server(void)
 {
     ULONG sz = 0;
     uint32_t ip = 0;
@@ -363,10 +363,9 @@ static uint32_t host_dns_server(void)
     return ip;
 }
 
-/* listening ports (-control, -serial tcp:): sockets, threads, randomness */
-#include "host_win.h"
-/* shared folders (-share): the host file system, one checked name at a time */
-#include "host_fs_win.h"
+/* listening ports (-control, -serial tcp:): sockets, threads, randomness:
+ * src/host/host_win.c. Shared folders (-share), the host file system one
+ * checked name at a time: src/host/host_fs_win.c. */
 
 /* GDB stub (gdbstub.h): what this partition can intercept, per-CPU state */
 static WHV_EXTENDED_VM_EXITS whp_ext;     /* the extended exits vm_create got */
@@ -390,24 +389,24 @@ static const WHV_REGISTER_NAME RN[14] = {
     WHvX64RegisterRip, WHvX64RegisterRflags,
     WHvX64RegisterEs, WHvX64RegisterCs, WHvX64RegisterSs, WHvX64RegisterDs };
 
-static void regs_get(struct Regs *r)
+void regs_get(struct Regs *r)
 {
     WHV_REGISTER_VALUE v[14];
     memset(v, 0, sizeof v);
     CHECK(WHvGetVirtualProcessorRegisters(g_part, 0, RN, 14, v));
     uint64_t *q = &r->rax;
     for (int i = 0; i < 10; i++) q[i] = v[i].Reg64;
-    r->es = v[10].Segment; r->cs = v[11].Segment;
-    r->ss = v[12].Segment; r->ds = v[13].Segment;
+    r->es = seg_from_whp(v[10].Segment); r->cs = seg_from_whp(v[11].Segment);
+    r->ss = seg_from_whp(v[12].Segment); r->ds = seg_from_whp(v[13].Segment);
 }
-static void regs_set(const struct Regs *r)
+void regs_set(const struct Regs *r)
 {
     WHV_REGISTER_VALUE v[14];
     memset(v, 0, sizeof v);
     const uint64_t *q = &r->rax;
     for (int i = 0; i < 10; i++) v[i].Reg64 = q[i];
-    v[10].Segment = r->es; v[11].Segment = r->cs;
-    v[12].Segment = r->ss; v[13].Segment = r->ds;
+    v[10].Segment = seg_to_whp(r->es); v[11].Segment = seg_to_whp(r->cs);
+    v[12].Segment = seg_to_whp(r->ss); v[13].Segment = seg_to_whp(r->ds);
     CHECK(WHvSetVirtualProcessorRegisters(g_part, 0, RN, 14, v));
 }
 
@@ -430,7 +429,7 @@ static int intr_log(void)
 {
     return debug_on("intr", &intr_seen, &intr_dbg) && intr_left > 0 && intr_left--;
 }
-static int hv_intr_ready(void)
+int hv_intr_ready(void)
 {
     WHV_REGISTER_NAME nm[4] = { WHvX64RegisterRflags, WHvRegisterInterruptState,
                                 WHvRegisterPendingInterruption, WHvRegisterPendingEvent };
@@ -445,7 +444,7 @@ static int hv_intr_ready(void)
                 (unsigned long long)v[3].Reg64, win_ready);
     return ok;
 }
-static void hv_intr_inject(uint8_t vec)
+void hv_intr_inject(uint8_t vec)
 {
     /* WHV_X64_PENDING_INTERRUPTION_REGISTER: InterruptionPending is bit 0,
      * InterruptionType bits 1-3 (0 = external interrupt), InterruptionVector
@@ -483,7 +482,7 @@ static void hv_intr_inject(uint8_t vec)
         }
     }
 }
-static void hv_intr_window(void)
+void hv_intr_window(void)
 {
     /* X64-prefixed name: the only spelling the MinGW-w64 headers have, and
      * present in the MSVC SDK too. See WHP_VERIFY.md item 1. */
@@ -496,7 +495,7 @@ static void hv_intr_window(void)
 
 /* Only ever called on a vCPU fresh from vm_create(), so CR3, CR4 and EFER
  * are still at their reset value of zero and are left alone. */
-static void cpu_enter_pm32(uint32_t eip, uint32_t esi, uint32_t gdt_base, uint16_t gdt_limit)
+void cpu_enter_pm32(uint32_t eip, uint32_t esi, uint32_t gdt_base, uint16_t gdt_limit)
 {
     static const WHV_REGISTER_NAME nm[19] = {
         WHvX64RegisterCs, WHvX64RegisterDs, WHvX64RegisterEs, WHvX64RegisterSs,
@@ -594,7 +593,7 @@ static int hv_map_apply(WHV_PARTITION_HANDLE p, int id)
     hv_maps[id].size = 0;
     return 0;
 }
-static int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size)
+int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size)
 {
     EnterCriticalSection(&hv_map_lock);
     if (g_part && hv_maps[id].size) WHvUnmapGpaRange(g_part, hv_maps[id].gpa, hv_maps[id].size);
@@ -604,14 +603,14 @@ static int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size)
     LeaveCriticalSection(&hv_map_lock);
     return ok;
 }
-static void *host_ram_alloc(uint64_t size)
+void *host_ram_alloc(uint64_t size)
 {
     void *p = VirtualAlloc(NULL, (SIZE_T)size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (!p) die("cannot allocate %llu MB of device memory", (unsigned long long)(size >> 20));
     return p;
 }
 
-static void vm_create(void)
+void vm_create(void)
 {
     WHV_PARTITION_HANDLE p;
     WHV_PARTITION_PROPERTY pp;
@@ -773,7 +772,7 @@ static void vm_create(void)
         ap_start(i);
     }
 }
-static void vm_destroy(void)
+void vm_destroy(void)
 {
     if (!g_part) return;
     for (int i = 1; i < g_ncpu; i++) ap_stop(i);
@@ -967,7 +966,7 @@ static WHV_EMULATOR_HANDLE emu(void)
 /* An I/O APIC interrupt, as the APIC message it stands for, to the
  * hypervisor's local APICs. Level-triggered ones come back as an ApicEoi
  * exit when the guest acknowledges them. */
-static void hv_msi(uint64_t addr, uint32_t data)
+void hv_msi(uint64_t addr, uint32_t data)
 {
     if (!g_apic) return;
     WHV_INTERRUPT_CONTROL ic;
@@ -993,7 +992,7 @@ static void hv_msi(uint64_t addr, uint32_t data)
                     (unsigned long)hr, (unsigned long long)addr, (unsigned)data);
     }
 }
-static void hv_msi_pin(int pin, uint64_t addr, uint32_t data) { (void)pin; hv_msi(addr, data); }
+void hv_msi_pin(int pin, uint64_t addr, uint32_t data) { (void)pin; hv_msi(addr, data); }
 
 /* Only the CPUID leaves vm_create() asked for arrive here. Start from what
  * the hypervisor would have answered and remove what this machine lacks:
@@ -1313,7 +1312,7 @@ static void stat_exit(const WHV_RUN_VP_EXIT_CONTEXT *ex)
 }
 
 /* ------------------------------------------- control port (control.h) */
-static int ctl_plat_regs(CtlRegs *r)
+int ctl_plat_regs(CtlRegs *r)
 {
     static const WHV_REGISTER_NAME nm[29] = {
         WHvX64RegisterRax, WHvX64RegisterRcx, WHvX64RegisterRdx, WHvX64RegisterRbx,
@@ -1335,7 +1334,7 @@ static int ctl_plat_regs(CtlRegs *r)
 }
 /* What VSLOP_DEBUG=stat prints, on request: CPU 0's place, its exits by
  * kind since the last request, the code at RIP. */
-static void ctl_plat_stat(CtlOut *o)
+void ctl_plat_stat(CtlOut *o)
 {
     CtlRegs r;
     if (!ctl_plat_regs(&r)) { co_printf(o, "cpu 0: cannot read its registers\n"); return; }
@@ -1356,7 +1355,7 @@ static void ctl_plat_stat(CtlOut *o)
               st_c.eoi, st_c.other);
     memset(&st_c, 0, sizeof st_c);
 }
-static void ctl_plat_kick(int all)
+void ctl_plat_kick(int all)
 {
     kick();
     if (!all) return;
@@ -1406,7 +1405,7 @@ static int whp_clear_halt(int cpu)
     av.InternalActivity.HaltSuspend = 0;
     return SUCCEEDED(WHvSetVirtualProcessorRegisters(g_part, (UINT32)cpu, &an, 1, &av));
 }
-static int gdb_plat_get(int cpu, GdbRegs *r)
+int gdb_plat_get(int cpu, GdbRegs *r)
 {
     static const WHV_REGISTER_NAME nm[31] = {
         WHvX64RegisterRax, WHvX64RegisterRcx, WHvX64RegisterRdx, WHvX64RegisterRbx,
@@ -1428,7 +1427,7 @@ static int gdb_plat_get(int cpu, GdbRegs *r)
     r->bits = (r->efer & 0x400) && v[23].Segment.Long ? 64 : v[23].Segment.Default ? 32 : 16;
     return 1;
 }
-static int gdb_plat_set(int cpu, const GdbRegs *r)
+int gdb_plat_set(int cpu, const GdbRegs *r)
 {
     whp_clear_halt(cpu);   /* see its comment: a halted CPU must not stay marked so once gdb touches it */
     static const WHV_REGISTER_NAME nm[18] = {
@@ -1458,7 +1457,7 @@ static int gdb_plat_set(int cpu, const GdbRegs *r)
  * three only when every CPU is already confirmed parked (see
  * gdb_plat_intercepts()'s declaration in gdbstub.h) - so no two CPUs can
  * ever be racing a Run call against this write again. */
-static void gdb_plat_intercepts(int bp, int db)
+void gdb_plat_intercepts(int bp, int db)
 {
     if (!g_part || !whp_exc_ok) return;
     UINT64 want = (bp ? 1u << 3 : 0) | (db ? 1u << 1 : 0);
@@ -1469,7 +1468,7 @@ static void gdb_plat_intercepts(int bp, int db)
     if (SUCCEEDED(WHvSetPartitionProperty(g_part, WHvPartitionPropertyCodeExceptionExitBitmap, &pp, sizeof pp)))
         whp_exc_bitmap = want;
 }
-static void gdb_plat_debug(int cpu, const GdbDebug *d)
+void gdb_plat_debug(int cpu, const GdbDebug *d)
 {
     if (!g_part || !whp_exc_ok || cpu < 0 || cpu >= g_ncpu) return;
     whp_clear_halt(cpu);   /* see whp_clear_halt()'s comment above gdb_plat_get() */
@@ -1508,7 +1507,7 @@ static void gdb_plat_debug(int cpu, const GdbDebug *d)
  * tried first (2026-12-18): with #DB intercepted, WHP on the bench's AMD
  * host never exits on ICEBP - the guest took its own #DB at the F1 again
  * and again (Linux: soft lockup). */
-static int gdb_plat_caps(void) { return whp_exc_ok ? GDB_CAN_SW | GDB_CAN_HW | GDB_CAN_STEP | GDB_CAN_SW_DR : 0; }
+int gdb_plat_caps(void) { return whp_exc_ok ? GDB_CAN_SW | GDB_CAN_HW | GDB_CAN_STEP | GDB_CAN_SW_DR : 0; }
 
 /* -------------------------------------------- per-vCPU state (src/vslop_snap.h, Stage V)
  * Same style as gdb_plat_get()/set() above, extended to every field
@@ -1695,7 +1694,7 @@ static int whp_snap_set(int cpu, const struct CpuState *s)
     if (cpu == 0) win_ready = 0;   /* ask for a fresh interrupt window */
     return 1;
 }
-static int cpu_state_get(int cpu, struct CpuState *s)
+int cpu_state_get(int cpu, struct CpuState *s)
 {
     static const WHV_REGISTER_NAME nm[41] = {
         WHvX64RegisterRax, WHvX64RegisterRcx, WHvX64RegisterRdx, WHvX64RegisterRbx,
@@ -1733,7 +1732,7 @@ static int cpu_state_get(int cpu, struct CpuState *s)
     s->halted = v[40].InternalActivity.HaltSuspend != 0;
     return whp_snap_get(cpu, s);
 }
-static int cpu_state_set(int cpu, const struct CpuState *s)
+int cpu_state_set(int cpu, const struct CpuState *s)
 {
     if (!g_part || cpu < 0 || cpu >= g_ncpu) return 0;
     if (s->plat != SNAP_PLAT_NONE && s->plat != SNAP_PLAT_WHP) return 0;   /* another platform's encoding */

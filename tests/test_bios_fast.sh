@@ -10,18 +10,18 @@ cd "$(dirname "$0")/.."
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 
-gcc -m16 -c src/bios_fast.S -o "$T/fast.o"
+gcc -m16 -c src/bios/bios_fast.S -o "$T/fast.o"
 ld -m elf_i386 -Ttext 0xC00 --defsym stub16=0x1B0 --defsym stub1a=0x1D0 \
    --oformat binary -o "$T/bios_fast.bin" "$T/fast.o"
 python3 - "$T/bios_fast.bin" <<'PY'
 import re, sys
 blob = open(sys.argv[1], 'rb').read()
-src = open('src/vslop_core.h').read()
+src = open('src/core/machine.c').read()
 m = re.search(r'static const uint8_t BIOS_FAST\[\] = \{(.*?)\};', src, re.S)
-if not m: sys.exit("BIOS_FAST[] not found in vslop_core.h")
+if not m: sys.exit("BIOS_FAST[] not found in src/core/machine.c")
 emb = bytes(int(x, 16) for x in re.findall(r'0x([0-9A-Fa-f]{2})', m.group(1)))
 if emb != blob:
-    print("vslop_core.h BIOS_FAST[] is out of date. bios_fast.S assembles to:")
+    print("src/core/machine.c BIOS_FAST[] is out of date. bios_fast.S assembles to:")
     print(',\n'.join('    ' + ','.join('0x%02X' % b for b in blob[i:i+16]) for i in range(0, len(blob), 16)))
     sys.exit(1)
 print("embedded bytes match bios_fast.S (%d bytes)" % len(blob))

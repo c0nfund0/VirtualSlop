@@ -54,28 +54,19 @@
 #include <sys/types.h>
 #include <dirent.h>
 
-/* ------------------------------------------- what vslop_core.h asks for */
-/* One lock for all device state. CPU 0's thread holds it except while inside
- * KVM_RUN; the other CPUs' threads take it to handle an exit. Recursive,
- * because machine_reset() and kbd_push() take it again. */
+/* ------------------------------------------- what the machine asks for */
+/* One lock for all device state (src/plat.h: LOCK()). CPU 0's thread holds
+ * it except while inside KVM_RUN; the other CPUs' threads take it to handle
+ * an exit. Recursive, because machine_reset() and kbd_push() take it again. */
 static pthread_mutex_t g_mtx;
-#define LOCK()   pthread_mutex_lock(&g_mtx)
-#define UNLOCK() pthread_mutex_unlock(&g_mtx)
-typedef int atom_t;
-#define ATOM_XCHG(p, v) __atomic_exchange_n((p), (v), __ATOMIC_SEQ_CST)
-typedef struct { uint16_t Selector; uint64_t Base; } SegReg;
-typedef int HostFile;
+void plat_lock(void) { pthread_mutex_lock(&g_mtx); }
+void plat_unlock(void) { pthread_mutex_unlock(&g_mtx); }
 
-#define SNAP_PLAT_HERE 'K'   /* src/vslop_snap.h: whose CPU-state encoding a snapshot holds */
-#include "vslop_core.h"
-#include "control.h"
-#include "serial_tcp.h"
-#include "cpu_nested.h"
-#include "cpu_topo.h"
-#include "vslop_config.h"   /* -config FILE */
+#include "core/vslop_core.h"   /* the machine: every module's interface */
 #ifdef HAVE_SDL2
 #include "ui_sdl.h"
 #endif
+const int snap_plat_here = SNAP_PLAT_KVM;   /* src/core/vslop_snap.h: whose CPU-state encoding a snapshot holds */
 static int g_sdl;      /* the screen is shown in an SDL window (-display sdl) */
 
 /* --------------------------------------------------------------- terminal */
@@ -106,7 +97,7 @@ static void term_raw(void)
     if (!g_serial && write(STDOUT_FILENO, s, sizeof s - 1) < 0) { /* ignore */ }
 }
 
-static void die(const char *fmt, ...)
+void die(const char *fmt, ...)
 {
     term_restore();
     va_list a;
@@ -117,16 +108,16 @@ static void die(const char *fmt, ...)
     va_end(a);
     exit(2);
 }
-static void kick(void) { }  /* single-threaded: nothing to wake */
+void kick(void) { }  /* single-threaded: nothing to wake */
 
 /* ------------------------------------------------------- host services */
-static uint64_t host_ns(void)
+uint64_t host_ns(void)
 {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
 }
-static void host_time(HostTime *t)
+void host_time(HostTime *t)
 {
     time_t now = time(NULL);
     struct tm tm;
@@ -134,7 +125,7 @@ static void host_time(HostTime *t)
     t->year = tm.tm_year + 1900; t->month = tm.tm_mon + 1; t->day = tm.tm_mday; t->dow = tm.tm_wday;
     t->hour = tm.tm_hour; t->min = tm.tm_min; t->sec = tm.tm_sec;
 }
-static void host_sleep_ms(uint32_t ms)
+void host_sleep_ms(uint32_t ms)
 {
     uint64_t end = host_ns() + (uint64_t)ms * 1000000ULL;
     for (;;) {  /* the interval timer's signal cuts nanosleep short, so loop */
@@ -144,7 +135,7 @@ static void host_sleep_ms(uint32_t ms)
         nanosleep(&ts, NULL);
     }
 }
-static int host_open(HostFile *f, const char *path, int rw, int *ro)
+int host_open(HostFile *f, const char *path, int rw, int *ro)
 {
     *ro = 0;
     int fd_ = open(path, (rw ? O_RDWR : O_RDONLY) | O_CLOEXEC);
@@ -153,14 +144,14 @@ static int host_open(HostFile *f, const char *path, int rw, int *ro)
     *f = fd_;
     return 1;
 }
-static uint64_t host_size(HostFile f)
+uint64_t host_size(HostFile f)
 {
     struct stat st;
     if (fstat(f, &st) < 0) return 0;
     return (uint64_t)st.st_size;
 }
-static int host_path_exists(const char *path) { struct stat st; return stat(path, &st) == 0; }
-static int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
+int host_path_exists(const char *path) { struct stat st; return stat(path, &st) == 0; }
+int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
 {
     uint8_t *p = buf;
     while (n) {
@@ -171,7 +162,7 @@ static int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
     }
     return 1;
 }
-static int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
+int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
 {
     const uint8_t *p = buf;
     while (n) {
@@ -183,8 +174,8 @@ static int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
     return 1;
 }
 
-static void host_close(HostFile f) { close(f); }
-static int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void *ctx)
+void host_close(HostFile f) { close(f); }
+int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void *ctx)
 {
     DIR *dp = opendir(dir);
     if (!dp) return 0;
@@ -194,7 +185,7 @@ static int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name)
     closedir(dp);
     return 1;
 }
-static int host_save_file(const char *path, const void *p, uint32_t n)
+int host_save_file(const char *path, const void *p, uint32_t n)
 {
     char tmp[4096];
     if (snprintf(tmp, sizeof tmp, "%s.new", path) >= (int)sizeof tmp) return 0;
@@ -208,7 +199,7 @@ static int host_save_file(const char *path, const void *p, uint32_t n)
 }
 
 /* ------------------------------------------- host sockets (-net user) */
-static int host_net_init(void) { return 1; }
+int host_net_init(void) { return 1; }
 static int sock_nb(int s)
 {
     if (s < 0) return -1;
@@ -223,7 +214,7 @@ static struct sockaddr_in sin_of(uint32_t ip, uint16_t port)
     a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(ip); a.sin_port = htons(port);
     return a;
 }
-static intptr_t host_tcp_connect(uint32_t ip, uint16_t port)
+intptr_t host_tcp_connect(uint32_t ip, uint16_t port)
 {
     int s = sock_nb(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)), one = 1;
     if (s < 0) return -1;
@@ -232,25 +223,25 @@ static intptr_t host_tcp_connect(uint32_t ip, uint16_t port)
     if (connect(s, (struct sockaddr *)&a, sizeof a) < 0 && errno != EINPROGRESS) { close(s); return -1; }
     return s;
 }
-static intptr_t host_udp_open(void) { return sock_nb(socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)); }
-static int host_sock_send(intptr_t s, const void *p, int n)
+intptr_t host_udp_open(void) { return sock_nb(socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)); }
+int host_sock_send(intptr_t s, const void *p, int n)
 {
     ssize_t k = send((int)s, p, (size_t)n, MSG_NOSIGNAL);
     if (k >= 0) return (int)k;
     return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? 0 : -1;
 }
-static int host_sock_recv(intptr_t s, void *p, int n)
+int host_sock_recv(intptr_t s, void *p, int n)
 {
     ssize_t k = recv((int)s, p, (size_t)n, 0);
     if (k >= 0) return (int)k;
     return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? -1 : -2;
 }
-static int host_sock_sendto(intptr_t s, const void *p, int n, uint32_t ip, uint16_t port)
+int host_sock_sendto(intptr_t s, const void *p, int n, uint32_t ip, uint16_t port)
 {
     struct sockaddr_in a = sin_of(ip, port);
     return (int)sendto((int)s, p, (size_t)n, MSG_NOSIGNAL, (struct sockaddr *)&a, sizeof a);
 }
-static int host_sock_recvfrom(intptr_t s, void *p, int n, uint32_t *ip, uint16_t *port)
+int host_sock_recvfrom(intptr_t s, void *p, int n, uint32_t *ip, uint16_t *port)
 {
     struct sockaddr_in a;
     socklen_t al = sizeof a;
@@ -266,7 +257,7 @@ static int host_sock_recvfrom(intptr_t s, void *p, int n, uint32_t *ip, uint16_t
 #define PING_MAX 32
 static int ping_fd = -1, ping_tried;
 static struct { int used; uint32_t dst; uint8_t id[2], seq[2]; uint64_t t; } ping_out[PING_MAX];
-static int host_ping_send(uint32_t ip, const uint8_t *icmp, int n)
+int host_ping_send(uint32_t ip, const uint8_t *icmp, int n)
 {
     if (!ping_tried) {
         ping_tried = 1;
@@ -285,7 +276,7 @@ static int host_ping_send(uint32_t ip, const uint8_t *icmp, int n)
     sendto(ping_fd, icmp, (size_t)n, MSG_NOSIGNAL, (struct sockaddr *)&a, sizeof a);
     return 0;
 }
-static int host_ping_recv(uint32_t *ip, uint8_t *icmp, int max)
+int host_ping_recv(uint32_t *ip, uint8_t *icmp, int max)
 {
     if (ping_fd < 0) return -1;
     for (;;) {
@@ -304,16 +295,16 @@ static int host_ping_recv(uint32_t *ip, uint8_t *icmp, int max)
             }
     }
 }
-static int host_ping_busy(void)
+int host_ping_busy(void)
 {
     uint64_t now = host_ns();
     for (int i = 0; i < PING_MAX; i++)
         if (ping_out[i].used && now - ping_out[i].t < 10000000000ULL) return 1;
     return 0;
 }
-static void host_sock_shutdown(intptr_t s) { shutdown((int)s, SHUT_WR); }
-static void host_sock_close(intptr_t s) { close((int)s); }
-static int host_sock_poll(const intptr_t *s, const uint8_t *want, uint8_t *got, int n)
+void host_sock_shutdown(intptr_t s) { shutdown((int)s, SHUT_WR); }
+void host_sock_close(intptr_t s) { close((int)s); }
+int host_sock_poll(const intptr_t *s, const uint8_t *want, uint8_t *got, int n)
 {
     static struct pollfd *p;   /* grows to the most sockets asked about; the device lock serialises callers */
     static int cap;
@@ -334,7 +325,7 @@ static int host_sock_poll(const intptr_t *s, const uint8_t *want, uint8_t *got, 
     return r;
 }
 /* The first IPv4 name server in /etc/resolv.conf (often 127.0.0.53, systemd's stub: fine). */
-static uint32_t host_dns_server(void)
+uint32_t host_dns_server(void)
 {
     FILE *f = fopen("/etc/resolv.conf", "r");
     char line[256];
@@ -349,10 +340,9 @@ static uint32_t host_dns_server(void)
 }
 
 /* listening ports (-control, -serial tcp:): sockets, threads, randomness;
- * the NAT's sender thread and its event */
-#include "host_posix.h"
-/* shared folders (-share): the host file system, one checked name at a time */
-#include "host_fs_posix.h"
+ * the NAT's sender thread and its event: src/host/host_posix.c.
+ * Shared folders (-share), the host file system one checked name at a
+ * time: src/host/host_fs_posix.c. */
 
 /* -------------------------------------------------------------------- KVM */
 static int kvm_fd = -1, vm_fd = -1, vcpu_fd = -1;
@@ -518,7 +508,7 @@ static void ap_stop(int i)
 }
 
 /* A device's MSI (PCI message-signalled interrupt), edge-triggered. */
-static void hv_msi(uint64_t addr, uint32_t data)
+void hv_msi(uint64_t addr, uint32_t data)
 {
     if (!g_apic) return;
     struct kvm_msi m;
@@ -538,7 +528,7 @@ static void hv_msi(uint64_t addr, uint32_t data)
  * are level-triggered and must report their EOI (KVM_EXIT_IOAPIC_EOI). */
 static int g_noapic;
 static struct { uint64_t addr; uint32_t data; int set; } msi_route[IOAPIC_PINS];
-static void hv_msi_pin(int pin, uint64_t addr, uint32_t data)
+void hv_msi_pin(int pin, uint64_t addr, uint32_t data)
 {
     if (!msi_route[pin].set || msi_route[pin].addr != addr || msi_route[pin].data != data) {
         msi_route[pin].addr = addr; msi_route[pin].data = data; msi_route[pin].set = 1;
@@ -582,7 +572,7 @@ static int hv_map_apply(int id, uint64_t size)
     fprintf(stderr, "vslop: cannot map device memory at 0x%llX: %s\n", (unsigned long long)m.guest_phys_addr, strerror(errno));
     return 0;
 }
-static int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size)
+int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size)
 {
     if (vm_fd >= 0 && hv_maps[id].size) hv_map_apply(id, 0);   /* remove the old place */
     hv_maps[id].host = host; hv_maps[id].gpa = gpa; hv_maps[id].size = size;
@@ -591,14 +581,14 @@ static int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size)
     hv_maps[id].size = 0;
     return 0;
 }
-static void *host_ram_alloc(uint64_t size)
+void *host_ram_alloc(uint64_t size)
 {
     void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (p == MAP_FAILED) die("cannot allocate %llu MB of device memory", (unsigned long long)(size >> 20));
     return p;
 }
 
-static void vm_create(void)
+void vm_create(void)
 {
     vm_fd = kioctl(kvm_fd, KVM_CREATE_VM, NULL);
     KCHECK(vm_fd, "KVM_CREATE_VM");
@@ -661,7 +651,7 @@ static void vm_create(void)
     gdb_vm_created();   /* new CPUs: no debug set-up yet */
     for (int i = 1; i < g_ncpu; i++) ap_start(i);
 }
-static void vm_destroy(void)
+void vm_destroy(void)
 {
     if (vcpu_fd < 0) return;
     for (int i = 1; i < g_ncpu; i++) ap_stop(i);
@@ -679,7 +669,7 @@ static int seg_in(struct kvm_segment *d, const SegReg *s)
     d->selector = s->Selector; d->base = s->Base;
     return 1;
 }
-static void regs_get(struct Regs *r)
+void regs_get(struct Regs *r)
 {
     KCHECK(kioctl(vcpu_fd, KVM_GET_REGS, &k_regs), "KVM_GET_REGS");
     KCHECK(kioctl(vcpu_fd, KVM_GET_SREGS, &k_sregs), "KVM_GET_SREGS");
@@ -689,7 +679,7 @@ static void regs_get(struct Regs *r)
     seg_out(&r->es, &k_sregs.es); seg_out(&r->cs, &k_sregs.cs);
     seg_out(&r->ss, &k_sregs.ss); seg_out(&r->ds, &k_sregs.ds);
 }
-static void regs_set(const struct Regs *r)
+void regs_set(const struct Regs *r)
 {
     k_regs.rax = r->rax; k_regs.rcx = r->rcx; k_regs.rdx = r->rdx; k_regs.rbx = r->rbx;
     k_regs.rsp = r->rsp; k_regs.rbp = r->rbp; k_regs.rsi = r->rsi; k_regs.rdi = r->rdi;
@@ -706,21 +696,21 @@ static void regs_set(const struct Regs *r)
 /* With no in-kernel interrupt controller, KVM reports after every exit whether
  * an external interrupt could be taken right now, and KVM_INTERRUPT queues one
  * vector for the next entry. */
-static int hv_intr_ready(void)
+int hv_intr_ready(void)
 {
     return !flags_stale && run->ready_for_interrupt_injection && run->if_flag;
 }
-static void hv_intr_inject(uint8_t vec)
+void hv_intr_inject(uint8_t vec)
 {
     struct kvm_interrupt irq = { .irq = vec };
     KCHECK(kioctl(vcpu_fd, KVM_INTERRUPT, &irq), "KVM_INTERRUPT");
     flags_stale = 1;  /* one per entry */
 }
-static void hv_intr_window(void) { run->request_interrupt_window = 1; }
+void hv_intr_window(void) { run->request_interrupt_window = 1; }
 
 /* ------------------------------------------- control port (control.h) */
 static pthread_t main_th;   /* CPU 0's thread */
-static int ctl_plat_regs(CtlRegs *r)
+int ctl_plat_regs(CtlRegs *r)
 {
     struct kvm_regs g;
     struct kvm_sregs sr;
@@ -746,7 +736,7 @@ static void ctl_read_virt(uint64_t lin, uint8_t *b, unsigned n)
         gpa_read(t.physical_address, b + i, 1);
     }
 }
-static void ctl_plat_stat(CtlOut *o)
+void ctl_plat_stat(CtlOut *o)
 {
     CtlRegs r;
     if (!ctl_plat_regs(&r)) { co_printf(o, "cpu 0: cannot read its registers\n"); return; }
@@ -762,7 +752,7 @@ static void ctl_plat_stat(CtlOut *o)
               (unsigned long long)r.gpr[0], (unsigned long long)r.gpr[1], (unsigned long long)r.gpr[2],
               (unsigned long long)r.gpr[4], (unsigned long long)r.cr0, (unsigned long long)r.cr3);
 }
-static void ctl_plat_kick(int all)
+void ctl_plat_kick(int all)
 {
     LOCK();   /* the CPU threads exist as long as the VM, and machine_reset() holds the lock while it replaces them */
     if (vcpu_fd >= 0) {
@@ -775,7 +765,7 @@ static void ctl_plat_kick(int all)
 /* ------------------------------------------------- GDB stub (gdbstub.h)
  * Called on the CPU's own thread (vCPU ioctls belong there). */
 static int gdb_fd(int cpu) { return cpu == 0 ? vcpu_fd : cpu > 0 && cpu < g_ncpu ? aps[cpu].fd : -1; }
-static int gdb_plat_get(int cpu, GdbRegs *r)
+int gdb_plat_get(int cpu, GdbRegs *r)
 {
     int fd = gdb_fd(cpu);
     struct kvm_regs g;
@@ -795,7 +785,7 @@ static int gdb_plat_get(int cpu, GdbRegs *r)
     if (kioctl(fd, KVM_GET_MSRS, &m) == 1) r->k_gs_base = m.e.data;
     return 1;
 }
-static int gdb_plat_set(int cpu, const GdbRegs *r)
+int gdb_plat_set(int cpu, const GdbRegs *r)
 {
     int fd = gdb_fd(cpu);
     struct kvm_regs g;
@@ -833,7 +823,7 @@ static void kvm_seg_from(struct kvm_segment *s, uint16_t sel, uint16_t attrib, u
 /* Full per-vCPU state for snapshots (src/vslop_snap.h). Any CPU, via
  * gdb_fd() for the fd the way gdb_plat_get()/set() just above do (not the
  * cached CPU-0-only k_regs/k_sregs regs_get()/regs_set() use). */
-static int cpu_state_get(int cpu, struct CpuState *s)
+int cpu_state_get(int cpu, struct CpuState *s)
 {
     int fd = gdb_fd(cpu);
     struct kvm_regs g;
@@ -903,7 +893,7 @@ static int cpu_state_get(int cpu, struct CpuState *s)
     snap_ev_put(s, ev.smi.latched_init);
     return 1;
 }
-static int cpu_state_set(int cpu, const struct CpuState *s)
+int cpu_state_set(int cpu, const struct CpuState *s)
 {
     int fd = gdb_fd(cpu);
     if (fd < 0) return 0;
@@ -997,7 +987,7 @@ static int cpu_state_set(int cpu, const struct CpuState *s)
 }
 /* KVM_SET_GUEST_DEBUG: KVM sets TF for a step and loads our debug
  * registers itself, and gives #BP/#DB to us as KVM_EXIT_DEBUG. */
-static void gdb_plat_debug(int cpu, const GdbDebug *d)
+void gdb_plat_debug(int cpu, const GdbDebug *d)
 {
     int fd = gdb_fd(cpu);
     if (fd < 0) return;
@@ -1024,8 +1014,8 @@ static void gdb_plat_debug(int cpu, const GdbDebug *d)
 /* No partition-wide exception bitmap on KVM: KVM_SET_GUEST_DEBUG above is
  * entirely per-vcpu, so there is nothing here for this to do (the WHP
  * build needs it - see gdbstub.h's declaration). */
-static void gdb_plat_intercepts(int bp, int db) { (void)bp; (void)db; }
-static int gdb_plat_caps(void)
+void gdb_plat_intercepts(int bp, int db) { (void)bp; (void)db; }
+int gdb_plat_caps(void)
 {
     static int caps = -1;
     if (caps < 0) caps = kvm_fd >= 0 && kioctl(kvm_fd, KVM_CHECK_EXTENSION, (void *)(uintptr_t)KVM_CAP_SET_GUEST_DEBUG) > 0 ? 7 : 0;
@@ -1054,7 +1044,7 @@ static void kvm_debug_exit(int fd, int cpu, const struct kvm_run *k)
     kioctl(fd, KVM_SET_VCPU_EVENTS, &ev);
 }
 
-static void cpu_enter_pm32(uint32_t eip, uint32_t esi, uint32_t gdt_base, uint16_t gdt_limit)
+void cpu_enter_pm32(uint32_t eip, uint32_t esi, uint32_t gdt_base, uint16_t gdt_limit)
 {
     KCHECK(kioctl(vcpu_fd, KVM_GET_SREGS, &k_sregs), "KVM_GET_SREGS");
     struct kvm_segment s = { .base = 0, .limit = 0xFFFFFFFFu, .selector = 0x10, .type = 0xB,

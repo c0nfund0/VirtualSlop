@@ -4,7 +4,8 @@
 # ASan and UBSan. No hypervisor needed.
 set -e
 cd "$(dirname "$0")/.."
+. tests/srcs.sh
 mkdir -p build
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined -fno-sanitize-recover=all \
-   -o build/test_xhci tests/test_xhci.c -lm
+   -Isrc -o build/test_xhci tests/test_xhci.c $MACHINE_SRCS $HOST_FS_POSIX -lm
 ./build/test_xhci

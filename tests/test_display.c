@@ -17,6 +17,7 @@
  *   test_display OUTDIR
  */
 #include "control_stub.h"
+#include "dev/font_vga16.h"   /* the font dev_display.c draws with */
 #ifdef HAVE_SDL2
 #include "../src/ui_sdl.h"
 #endif

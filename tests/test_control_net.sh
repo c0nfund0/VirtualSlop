@@ -11,10 +11,11 @@
 #    test: a new Wine prefix takes about 1 GB.
 set -e
 cd "$(dirname "$0")/.."
+. tests/srcs.sh
 B=build/control-test
 mkdir -p $B
 CF="-std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function"
-cc $CF -pthread -o $B/test_control_net tests/test_control_net.c
+cc $CF -pthread -Isrc -o $B/test_control_net tests/test_control_net.c $MACHINE_SRCS $HOST_POSIX
 
 # run_net NAME COMMAND...: the guest side is COMMAND CTLPORT SERIALPORT TOKEN SECONDS
 run_net() {
@@ -72,7 +73,7 @@ RESULT=""
 run_net linux $B/test_control_net
 if [ "$CONTROL_WINE" = 1 ]; then
     command -v wine >/dev/null || { echo "FAIL: CONTROL_WINE=1 but no wine"; exit 1; }
-    x86_64-w64-mingw32-gcc $CF -o $B/test_control_net.exe tests/test_control_net.c -lws2_32 -lbcrypt
+    x86_64-w64-mingw32-gcc $CF -Isrc -o $B/test_control_net.exe tests/test_control_net.c $MACHINE_SRCS $HOST_WIN -lws2_32 -lbcrypt
     WINEDEBUG=-all; export WINEDEBUG
     run_net windows-wine wine $B/test_control_net.exe
 fi

@@ -15,15 +15,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define RAM_HIGH_BASE 0x100000000ull
-#define MAYBE_UNUSED __attribute__((unused))
-static uint8_t *ram;
-static uint32_t ram_size;
-static uint64_t ram_high;
+#include "core/guest_mem.h"   /* -Isrc; linked with src/core/guest_mem.c */
+
+/* what guest_mem.c uses from the machine (src/core/base.c) */
+uint8_t *ram;
+uint32_t ram_size;
+uint64_t ram_high;
 
 static jmp_buf die_jmp;
 static int die_expected;
-static void die(const char *fmt, ...)
+void die(const char *fmt, ...)
 {
     if (die_expected) longjmp(die_jmp, 1);
     va_list ap; va_start(ap, fmt); vfprintf(stderr, fmt, ap); va_end(ap);
@@ -31,7 +32,6 @@ static void die(const char *fmt, ...)
     exit(2);
 }
 
-#include "../src/guest_mem.h"
 
 static int fails;
 #define CHECK(cond) do { if (!(cond)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #cond); fails++; } } while (0)

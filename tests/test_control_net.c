@@ -21,15 +21,17 @@
 #include <windows.h>
 #include <bcrypt.h>
 static CRITICAL_SECTION g_cs;
-#define LOCK()   EnterCriticalSection(&g_cs)
-#define UNLOCK() LeaveCriticalSection(&g_cs)
+#define STUB_OWN_LOCK
+void plat_lock(void) { EnterCriticalSection(&g_cs); }
+void plat_unlock(void) { LeaveCriticalSection(&g_cs); }
 static void lock_init(void) { InitializeCriticalSection(&g_cs); }
 static void sleep_1ms(void) { Sleep(1); }
 #else
 #include <pthread.h>
 static pthread_mutex_t g_mtx;
-#define LOCK()   pthread_mutex_lock(&g_mtx)
-#define UNLOCK() pthread_mutex_unlock(&g_mtx)
+#define STUB_OWN_LOCK
+void plat_lock(void) { pthread_mutex_lock(&g_mtx); }
+void plat_unlock(void) { pthread_mutex_unlock(&g_mtx); }
 static void lock_init(void)
 {
     pthread_mutexattr_t ma;

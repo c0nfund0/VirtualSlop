@@ -16,6 +16,7 @@
 static void tv_catch(const uint8_t *p, uint32_t n);
 #define VNET_TO_BACKEND(p, n) tv_catch((p), (n))
 #include "control_stub.h"
+#include "dev/dev_virtio_net.c"   /* built here, with VNET_TO_BACKEND above */
 
 static int fails, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; fprintf(stderr, "FAIL line %d: ", __LINE__); \

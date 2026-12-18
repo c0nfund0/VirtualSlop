@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Guest memory access goes through src/guest_mem.h and nowhere else.
+# Guest memory access goes through src/core/guest_mem.c and nowhere else.
 #  1. tests/test_guest_mem.c checks the helpers themselves (with ASan and
 #     UBSan when the compiler has them).
 #  2. No other source file may use the `ram` pointer directly: no `ram + x`,
@@ -14,15 +14,15 @@ B=build/guest-mem-test
 mkdir -p $B
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
 if ! echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; then SAN=""; fi
-cc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-function $SAN -o $B/test_guest_mem tests/test_guest_mem.c
+cc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-function $SAN -Isrc -o $B/test_guest_mem tests/test_guest_mem.c src/core/guest_mem.c
 ASAN_OPTIONS=detect_leaks=0 $B/test_guest_mem
 
 python3 - <<'PY'
 import re, sys, glob
 bad = []
 use = re.compile(r'(?<![\w.>])ram\b(?!_)')
-for path in sorted(glob.glob('src/*.c') + glob.glob('src/*.h')):
-    if path.endswith('guest_mem.h'):
+for path in sorted(glob.glob('src/**/*.c', recursive=True) + glob.glob('src/**/*.h', recursive=True)):
+    if path.endswith('guest_mem.h') or path.endswith('guest_mem.c'):
         continue
     text = open(path).read()
     # drop comments, keep line numbers
@@ -33,8 +33,8 @@ for path in sorted(glob.glob('src/*.c') + glob.glob('src/*.h')):
         if use.search(line) and 'guest-ram-setup' not in raw[i]:
             bad.append(f'{path}:{i + 1}: {raw[i].strip()}')
 if bad:
-    print('FAIL: guest RAM used outside src/guest_mem.h (use gpa_ptr/gpa_read/gpa_write/gpa_fixed):')
+    print('FAIL: guest RAM used outside src/core/guest_mem.c (use gpa_ptr/gpa_read/gpa_write/gpa_fixed):')
     print('\n'.join('  ' + b for b in bad))
     sys.exit(1)
-print('PASS: no direct use of guest RAM outside src/guest_mem.h and the marked RAM setup')
+print('PASS: no direct use of guest RAM outside src/core/guest_mem.c and the marked RAM setup')
 PY
