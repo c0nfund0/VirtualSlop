@@ -161,13 +161,27 @@ for Linux), linked with `src/ctl/agent_proto.c`.
   retries every 5 s.
 - **Linux**: `vslop-agent` (daemon) and `vslop-agent send FILE...`; the
   daemon listens on `$XDG_RUNTIME_DIR/vslop-agent.sock` (owner only, peer
-  uid checked). Clipboard through `xclip` (X11 and XWayland, which GNOME
-  keeps in step with Wayland's), else `wl-paste`/`wl-copy`, polled once a
-  second; `--clip file:PATH` uses a plain file instead (tests, consoles).
-  The disc's `linux/install.sh` copies it to `~/.local/bin` and adds
-  `~/.config/autostart/vslop-agent.desktop` (no root). The port device is
-  root-only on some distributions; install.sh then prints a udev rule
-  with `TAG+="uaccess"` (the user at the seat gets access).
+  uid checked). Clipboard through `wl-paste`/`wl-copy` when
+  `WAYLAND_DISPLAY` is set (on Ubuntu 24.04's GNOME on Wayland, `xclip`
+  through XWayland did not work: 2026-12-19, WHP), else `xclip` (X11),
+  polled once a second; `--clip file:PATH` uses a plain file instead
+  (tests, consoles). `vslop-agent status` asks the running agent whether
+  it is connected (exit 0), or why not (exit 3; 1 = not running).
+  The disc's `linux/install.sh` (run as the desktop user) does the whole
+  set-up, idempotent: one sudo call installs the session's clipboard tool
+  (wl-clipboard or xclip; apt-get, dnf, zypper, pacman or apk) and writes
+  `/etc/udev/rules.d/70-vslop-agent.rules`
+  (`KERNEL=="vport*", ATTR{name}=="org.virtualslop.agent.0", TAG+="uaccess"`:
+  the user at the seat gets the port, as for sound cards), then
+  `udevadm control --reload` and `udevadm trigger --action=change
+  --subsystem-match=virtio-ports` (that form applied the ACL at once);
+  copies the agent to `~/.local/bin` (built from the disc's `linux/src`
+  with cc if the static binary does not run), adds
+  `~/.config/autostart/vslop-agent.desktop`, starts it and waits for
+  `status`. It says clearly when the VM has no agent port (vslop started
+  without `-agent`). `--no-packages`, `--no-root` (print the root
+  commands), `--no-start`. Test: `tests/test_guest_install.sh` (fake
+  root and HOME, stubbed sudo/apt-get/udevadm, a pty as the port).
 
 Neither agent runs or opens a received file; names are cleaned again on
 the guest side before use.
