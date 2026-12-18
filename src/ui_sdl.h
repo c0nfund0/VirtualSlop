@@ -52,6 +52,9 @@ static struct {
     int user_sized;             /* resized by the user: the window keeps its size */
     int fit_w, fit_h;           /* the size vslop last gave the window */
     uint64_t ask_at;            /* when to ask the guest for the window's size; 0 = not due */
+    uint64_t unfocus_at;        /* the guest agent: when the window lost the keyboard focus */
+    int agent_was;              /* ... the agent was connected at the last poll */
+    uint32_t clip_seen;         /* ... the guest's last clipboard text taken */
 } sdl;
 
 #define SDL_TITLE_FREE "vslop - click to capture mouse (F11 reset)"
@@ -178,6 +181,44 @@ static void sdl_paste_step(uint64_t now)
     kbd_type_char(sdl.paste[sdl.paste_at++]);
 }
 
+/* The guest agent (-agent, docs/GUEST_AGENT.md), as the Windows window
+ * does it: our clipboard to the guest only while the window has the
+ * keyboard focus; the guest's taken while focused or within 2 s of losing
+ * it; files dropped on the window to the guest. Lock held. */
+static int sdl_focused(void) { return SDL_GetKeyboardFocus() == sdl.win; }
+static void sdl_agent_clip_out(void)
+{
+    if (!g_vser || !agent_connected() || !SDL_HasClipboardText()) return;
+    char *t = SDL_GetClipboardText();
+    if (!t) return;
+    size_t n = strlen(t), o = 0;
+    for (size_t i = 0; i < n; i++) if (!(t[i] == '\r' && t[i + 1] == '\n')) t[o++] = t[i];   /* CR LF -> LF */
+    if (o && o <= AGP_CLIP_MAX) agent_clip_to_guest(t, o);
+    SDL_free(t);
+}
+static void sdl_agent_poll(uint64_t now)
+{
+    if (!g_vser) return;
+    int c = agent_connected();
+    if (c && !sdl.agent_was && sdl_focused()) sdl_agent_clip_out();
+    sdl.agent_was = c;
+    if (agent_clip_gen() == sdl.clip_seen) return;
+    if (!sdl_focused() && now - sdl.unfocus_at > 2000000000ull) return;   /* waits for the focus */
+    size_t n = 0;
+    char *t = agent_clip_from_guest(&sdl.clip_seen, &n);
+    if (t) { SDL_SetClipboardText(t); free(t); }
+}
+static void sdl_agent_drop(char *path)
+{
+    struct stat st;
+    char err[256];
+    if (!g_vser) fprintf(stderr, "vslop: a file was dropped on the window; start with -agent to send files to the guest\r\n");
+    else if (!stat(path, &st) && S_ISDIR(st.st_mode)) fprintf(stderr, "vslop: %s: folders cannot be sent (archive it first)\r\n", path);
+    else if (agent_send_path(path, err, sizeof err)) fprintf(stderr, "vslop: %s going to the guest\r\n", path);
+    else fprintf(stderr, "vslop: %s not sent: %s\r\n", path, err);
+    SDL_free(path);
+}
+
 /* One key event. */
 static void sdl_key(const SDL_KeyboardEvent *k)
 {
@@ -230,8 +271,11 @@ static void sdl_event(const SDL_Event *e)
     switch (e->type) {
     case SDL_QUIT: ATOM_XCHG(&g_quit, 1); kick(); return;
     case SDL_KEYDOWN: case SDL_KEYUP: sdl_key(&e->key); return;
+    case SDL_DROPFILE: sdl_agent_drop(e->drop.file); return;
+    case SDL_CLIPBOARDUPDATE: if (sdl_focused()) sdl_agent_clip_out(); return;
     case SDL_WINDOWEVENT:
-        if (e->window.event == SDL_WINDOWEVENT_FOCUS_LOST) sdl_grab(0);
+        if (e->window.event == SDL_WINDOWEVENT_FOCUS_LOST) { sdl_grab(0); sdl.unfocus_at = host_ns(); }
+        if (e->window.event == SDL_WINDOWEVENT_FOCUS_GAINED) sdl_agent_clip_out();
         if (e->window.event == SDL_WINDOWEVENT_EXPOSED) sdl.next_frame = 0;
         if (e->window.event == SDL_WINDOWEVENT_LEAVE) vgpu_host_pointer(0, 0, 0);
         if (e->window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
@@ -349,6 +393,7 @@ static int sdl_open(void)
     sdl.win = SDL_CreateWindow(SDL_TITLE_FREE, SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, ww, wh,
                                SDL_WINDOW_RESIZABLE);
     if (sdl.win) sdl.ren = SDL_CreateRenderer(sdl.win, -1, 0);
+    SDL_EventState(SDL_DROPFILE, SDL_ENABLE);   /* files dropped on the window: to the guest agent */
     if (!sdl.ren) {
         fprintf(stderr, "vslop: no window: %s\n", SDL_GetError());
         if (sdl.win) SDL_DestroyWindow(sdl.win);
@@ -377,6 +422,7 @@ static void sdl_poll(uint64_t now)
     SDL_Event e;
     while (SDL_PollEvent(&e)) sdl_event(&e);
     sdl_paste_step(now);
+    sdl_agent_poll(now);
     sdl_title();
     mouse_flush();
     if (sdl.ask_at && now >= sdl.ask_at) {   /* the user's size has stayed put for 300 ms */
