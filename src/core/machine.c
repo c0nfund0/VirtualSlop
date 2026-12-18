@@ -31,6 +31,7 @@
 #include "bios/bios_boot.h"
 #include "dev/dev_fw.h"
 #include "core/linux_boot.h"
+#include "dev/fseg_layout.h"
                   /* -usb: xHCI controller with a USB tablet and keyboard */
 void legacy_devices_register(void)
 {
@@ -233,6 +234,7 @@ static const uint8_t BIOS_FAST[] = {
     0x08,0xE4,0x74,0x03,0xE9,0x79,0xF5,0x1E,0x31,0xD2,0x8E,0xDA,0x8B,0x16,0x6C,0x04,
     0x8B,0x0E,0x6E,0x04,0xA0,0x70,0x04,0xC6,0x06,0x70,0x04,0x00,0x1F,0xCF
 };
+_Static_assert(sizeof BIOS_FAST <= FSEG_BIOS_FAST_MAX, "BIOS_FAST overruns its F-segment area (fseg_layout.h)");
 int g_bios_fast = 1;  /* 0: every BIOS call traps, as before (for comparison and for -trace) */
 
 /* CMOS memory-size bytes. They mirror the BDA/INT 15h-88h values rather
@@ -283,7 +285,7 @@ static void bios_init(void)
         wr16(0x41 * 4, 0x0B20); wr16(0x41 * 4 + 2, 0xF000);
     }
     if (g_bios_fast) {
-        memcpy(gpa_fixed(0xF0C00, sizeof BIOS_FAST), BIOS_FAST, sizeof BIOS_FAST);
+        memcpy(gpa_fixed(FSEG_BIOS_FAST, sizeof BIOS_FAST), BIOS_FAST, sizeof BIOS_FAST);
         wr16(0x16 * 4, 0x0C00);  /* segment stays F000, set by the loop above */
         wr16(0x1A * 4, 0x0C50);
     }

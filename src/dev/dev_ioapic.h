@@ -33,6 +33,7 @@ extern struct ioa_state ioa;
 void ioapic_set_irq(int pin, int level);
 void ioapic_eoi(uint8_t vector);
 void ioapic_isa_irq(int irq, int level);
+uint8_t ioapic_id(int ncpu);   /* the I/O APIC's 4-bit id for ncpu CPUs (register, MP table, MADT) */
 void mp_table_write(void);
 void ioapic_reset(void);
 void ioapic_register(void);

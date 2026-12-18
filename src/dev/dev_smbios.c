@@ -4,10 +4,12 @@
 #include "core/guest_mem.h"
 #include "dev/dev_ioapic.h"
 
-#define SMB_TABLE  0xF2000u           /* built-in BIOS: the structures ... */
-#define SMB_TABLE_MAX 0x2000u         /* ... up to 8 KB (to F4000h) */
-#define SMB_EP3    0xF1000u           /* entry points, 16-byte aligned */
-#define SMB_EP21   0xF1020u
+#include "dev/fseg_layout.h"
+
+#define SMB_TABLE  FSEG_SMB_TABLE     /* built-in BIOS: the structures ... */
+#define SMB_TABLE_MAX FSEG_SMB_TABLE_MAX  /* ... up to 8 KB (to F4000h) */
+#define SMB_EP3    FSEG_SMB_EP3       /* entry points, 16-byte aligned */
+#define SMB_EP21   FSEG_SMB_EP21
 
 typedef struct {
     uint8_t *buf;
@@ -172,7 +174,7 @@ static uint16_t smb_type16(SmbW *w, uint64_t total, uint16_t ndev)
 static void smb_type17(SmbW *w, uint16_t array, uint64_t bytes, int i)
 {
     uint64_t mb = bytes >> 20;
-    char loc[16];
+    char loc[24];   /* "DIMM " and any int: gcc 13's -Wformat-truncation counts 11 digits */
     snprintf(loc, sizeof loc, "DIMM %d", i);
     smb_begin(w, 17, 0x28);
     smb_u16(w, array);
