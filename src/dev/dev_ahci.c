@@ -498,8 +498,7 @@ static void ahci_pci_add(void)
     pci_put16(f, 0x2C, 0x8086); pci_put16(f, 0x2E, 0x2922);           /* subsystem */
     pci_bar_mem(f, 5, AHCI_BAR, 0, 0);
     f->cfg[0x3D] = 1;                                                  /* interrupt pin A */
-    pci_add_msi(f, 0x80);
-    f->wmask[0x80] = f->wmask[0x81] = f->wmask[0x83] = 0;               /* capability header */
+    pci_add_msi(f, 0x80);                                              /* its header read-only */
     f->cfg_written = ahci_cfg_written;
     ahci.pci = f;
     for (int i = 0; i < AHCI_PORTS; i++) {

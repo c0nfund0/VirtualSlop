@@ -152,9 +152,13 @@ void pci_bios_place(void)
     }
 }
 
-/* ---- MSI capability (32/64-bit address, one vector) */
+/* ---- MSI capability (32/64-bit address, one vector)
+ * A capability's id, next pointer and the fields that describe it are
+ * read-only, whatever the function's 40h-FFh mask said before: a guest
+ * that rewrote them could loop or redirect every driver's capability walk. */
 void pci_add_msi(PciFn *f, uint8_t at)
 {
+    for (int k = 0; k < 14; k++) f->wmask[at + k] = 0;
     f->cfg[at] = 0x05;                    /* capability id: MSI */
     f->cfg[at + 1] = f->cfg[0x34];        /* next: the previous head of the list */
     f->cfg[0x34] = at;
@@ -181,6 +185,7 @@ void pci_add_msix(PciFn *f, PciMsix *m, uint8_t at, int nvec, int bar,
     memset(m, 0, sizeof *m);
     m->f = f; m->nvec = nvec; m->tab_off = tab_off; m->pba_off = pba_off;
     for (int i = 0; i < nvec; i++) m->tab[16 * i + 12] = 1;   /* every vector masked at reset */
+    for (int k = 0; k < 12; k++) f->wmask[at + k] = 0;      /* id, next, table size, BIR/offsets: read-only */
     f->cfg[at] = 0x11;                    /* capability id: MSI-X */
     f->cfg[at + 1] = f->cfg[0x34];
     f->cfg[0x34] = at;

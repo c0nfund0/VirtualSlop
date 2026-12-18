@@ -288,7 +288,16 @@ Device status in one line each (Linux/KVM):
   (compiles, never run).
 - APIC: local APIC in the hypervisor (KVM split irqchip; WHP xAPIC
   emulation), I/O APIC in `src/dev/dev_ioapic.c`, ACPI MADT in `src/dev/dev_acpi.c`,
-  MP table. `-noapic` turns it off. Runs on KVM; the WHP side is written and
+  MP table. `-noapic` turns it off. F-segment layout (MP, RSDP, SMBIOS,
+  BIOS code) in `src/dev/fseg_layout.h` (WP-E1, 2026-12-18): the MP table
+  has its own area at F4000h sized for 64 CPUs (before, from -smp 2 the
+  RSDP overwrote its end and non-ACPI kernels fell back to one CPU); the
+  I/O APIC id is `ioapic_id()` (the CPU count up to 14, else 0 as QEMU),
+  the same in the register, MP table and MADT; MSI/MSI-X capability
+  headers are read-only to the guest. `tests/test_fw_tables.sh` (-smp
+  1..64, checksums, no overlaps, cap headers); `tests/test_linux_boot.sh`
+  boots Ubuntu's kernel (build/ubk/vmlinuz) with `acpi=off` at -smp 4/16
+  through the MP table on KVM. Runs on KVM; the WHP side is written and
   compiles but has never run (docs/WHP_VERIFY.md item 5).
 - Several CPUs: `-smp N`; one thread per extra CPU, one device lock. Runs on
   KVM; WHP side written, never run.
@@ -921,6 +930,8 @@ test scripts get the same lists from `tests/srcs.sh`.
 - `src/dev/dev_virtio_net.c` - virtio-net (`-net user,model=virtio`);
   `tests/test_virtio_net.sh` (+ `.c`), `tests/fuzz/fuzz_virtio_net.c`;
   `tests/test_net.sh` with `NET_MODEL=virtio`; `build/bench_net -virtio`
+- `src/dev/fseg_layout.h` - where the built-in BIOS's tables sit in the F
+  segment (header-only); `tests/test_fw_tables.sh` (+ `.c`)
 - `src/dev/dev_smbios.c` - SMBIOS tables (`-uuid`); `tests/test_smbios.sh`
   (+ `test_smbios.c`; dmidecode decodes the dumps; Linux guest on KVM)
 - `src/core/term_filter.c` - what a guest may write to the host terminal (COM1

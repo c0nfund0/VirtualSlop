@@ -56,3 +56,26 @@ else
     echo "FAIL: Linux boot test (full log: $LOG)"
     exit 1
 fi
+
+# The MP table (src/dev/dev_ioapic.c) alone, without ACPI: Alpine's "virt"
+# kernel has no MP table parser (CONFIG_X86_MPPARSE), so this needs
+# Ubuntu's kernel, as tests/test_tpm_ppi_linux.sh does (build/ubk/vmlinuz,
+# or VSLOP_MP_KERNEL=bzImage). 4 CPUs (I/O APIC id 4) and 16 (id 0: no
+# free 4-bit id left) must all come up from the MP table.
+MK=${VSLOP_MP_KERNEL:-build/ubk/vmlinuz}
+if [ -s "$MK" ]; then
+    for n in 4 16; do
+        L=build/test-linux-boot-mptable-$n.log
+        [ $n = 4 ] && ID=4 || ID=0
+        if build/vslop -smp $n -append "console=ttyS0 acpi=off" -kernel "$MK" -initrd build/test-initrd.gz -timeout 120 -settle 2500 \
+               -failon 'Oops|Kernel panic|general protection fault|BUG: unable to handle' \
+               -keys 'echo vslop-$((6*7)); poweroff -f\r' -expect 'vslop-42' </dev/null >"$L" 2>&1 &&
+           grep -a -q 'Intel MultiProcessor Specification v1.4' "$L" && ! grep -a -q 'MPTABLE: checksum error' "$L" &&
+           grep -a -q "IOAPIC\[0\]: apic_id $ID," "$L" && grep -a -q "Brought up 1 node, $n CPUs" "$L"; then :; else
+            tail -n 25 "$L"; echo "FAIL: Linux does not find $n CPUs through the MP table (acpi=off; log $L)"; exit 1
+        fi
+    done
+    echo "PASS: Linux with acpi=off finds 4 and 16 CPUs and the I/O APIC through the MP table"
+else
+    echo "SKIP: MP table boot (needs a kernel with CONFIG_X86_MPPARSE in $MK; see tests/test_tpm_ppi_linux.sh)"
+fi

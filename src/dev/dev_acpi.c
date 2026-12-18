@@ -5,7 +5,8 @@
 #include "dev/dev_pm.h"
 #include "dev/dev_ioapic.h"
 #include "dev/dev_tpm.h"
-#define ACPI_RSDP 0xF0F00u
+#include "dev/fseg_layout.h"
+#define ACPI_RSDP FSEG_ACPI_RSDP
 #define ACPI_AREA 0xE0000u   /* built-in BIOS: tables from here ... */
 #define SCI_IRQ 9
 
@@ -401,7 +402,7 @@ static uint32_t acpi_madt(void)
         const uint8_t cpu[] = { 0, 8, (uint8_t)c, (uint8_t)c, 1, 0, 0, 0 };
         acpi_put(cpu, sizeof cpu);
     }
-    const uint8_t ioapic[] = { 1, 12, (uint8_t)g_ncpu, 0, 0x00, 0x00, 0xC0, 0xFE, 0, 0, 0, 0 };  /* I/O APIC at FEC00000, GSI 0 */
+    const uint8_t ioapic[] = { 1, 12, ioapic_id(g_ncpu), 0, 0x00, 0x00, 0xC0, 0xFE, 0, 0, 0, 0 };  /* I/O APIC at FEC00000, GSI 0 */
     const uint8_t irq0[]   = { 2, 10, 0, 0, 2, 0, 0, 0, 0, 0 };             /* ISA IRQ0 -> GSI 2 */
     const uint8_t sci[]    = { 2, 10, 0, SCI_IRQ, SCI_IRQ, 0, 0, 0, 0x0D, 0 }; /* SCI: level, active high */
     const uint8_t nmi[]    = { 4, 6, 0xFF, 0, 0, 1 };                       /* NMI on every CPU's LINT1 */
