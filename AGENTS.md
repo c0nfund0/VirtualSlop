@@ -72,10 +72,16 @@ files one too. Do not copy in code under an incompatible license.
 - There is no automated way to run on WHP. Ask the owner, batch what needs
   testing into one request, and give exact commands and the files from
   `build/` to copy.
-- CI compiles on Linux and with MSVC on Windows and runs the Linux-side
-  tests. Hosted runners have no hypervisor: green means it compiles. The
-  Windows workflow uploads `vslop-windows` (`vslop.exe` + `bootdemo.img`) as
-  an artifact, a way to get a fresh MSVC build without Visual Studio.
+- CI (docs/CI_RUNNER.md has the table): every push runs all of `make
+  test` on an Ubuntu 24.04 runner with KVM (real guests, the Windows
+  builds under Wine), the guest tests kept out of `make test`, vslop built
+  with ASan/UBSan booting guests, the Windows test programs natively on
+  Windows, MSVC and MinGW builds, and a short libFuzzer run per target
+  (5 min nightly). Hosted runners have no WHP: nothing there runs
+  `vslop.c`'s hypervisor code. `whp-bench.yml` is ready for a self-hosted
+  runner on the owner's machine (off until set up; never for pull
+  requests). The Windows workflow uploads `vslop-windows` (`vslop.exe` +
+  `bootdemo.img`), a fresh MSVC build without Visual Studio.
 
 ## Current state (2026-12-17)
 Run on Linux/KVM:
@@ -873,7 +879,11 @@ test scripts get the same lists from `tests/srcs.sh`.
   GitHub Pages. Every status shown there comes from `docs/status.js`; edit
   that one file when the state changes. Published with GitHub Pages from
   `docs/` on `bootstrap`: https://c0nfund0.github.io/VirtualSlop/
-- `.github/workflows/` - `linux-tests.yml` and `windows-build.yml`
+- `.github/workflows/` - `linux-tests.yml`, `windows-build.yml`, `fuzz.yml`,
+  `whp-bench.yml` (self-hosted, off until set up); docs/CI_RUNNER.md.
+  `tests/test_fuzz_repro.sh` (+ `tests/fuzz/standalone_main.c`): every
+  fuzz target on its reproducers and seeds with gcc + ASan/UBSan, in
+  `make test`; `tests/whp_smoke.py` the WHP runner's boot check
 - `src/core/vslop_snap.c` - machine snapshots (`snapshot save/load` on the
   control port, Stage V): format, CPU state, Stage 2 devices;
   `src/core/vslop_snap_dev.c` - the later devices' sections and save-time

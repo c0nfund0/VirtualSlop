@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: Fuzz
+
+# libFuzzer with ASan + UBSan, one job per fuzz target (tests/fuzz/build.sh):
+# 60 s each on a push or pull request, 5 minutes each every night (and by
+# hand, for as long as asked). The saved reproducers and seed corpora also run
+# on every push without clang, in `make test` (tests/test_fuzz_repro.sh).
+# Any crash, sanitizer report, timeout or out-of-memory fails the job; the
+# input that did it is uploaded as an artifact (fuzz-TARGET); reproduce it
+# with build/fuzz/fuzz_TARGET FILE and save it under tests/fuzz/repro/.
+#
+# Third-party actions are pinned to full commit SHAs (tag in the comment).
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds per target
+        default: "300"
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [legacy, ide, ide2, ahci, e1000e, net, xhci, fwcfg, tpm, bios, vdi,
+                 control, gdb, virtiofs, virtio_gpu, pflash, snapshot, virtio_net, agent, race_ahci]
+    env:
+      T: ${{ matrix.target }}
+      SECS: ${{ github.event_name == 'schedule' && '300' || github.event_name == 'workflow_dispatch' && inputs.seconds || '60' }}
+      CLANG: clang-18
+      ASAN_OPTIONS: detect_leaks=0:allocator_may_return_null=1
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: clang 18 with libFuzzer
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends clang-18 libclang-rt-18-dev libssl-dev
+      - name: libtpms (for the tpm target)
+        if: matrix.target == 'tpm'
+        run: ./tools/fetch_libtpms.sh
+      - name: Build the target
+        # build.sh lets UBSan go on (for long local runs); here it stops
+        run: EXTRA_CFLAGS=-fno-sanitize-recover=undefined ./tests/fuzz/build.sh "$T"
+      - name: Fuzz
+        run: |
+          D=build/fuzz/$T
+          mkdir -p "$D/corpus"
+          if [ "$T" = race_ahci ]; then   # SEC-005: two threads for 20 s, no libFuzzer
+            setarch -R build/fuzz/race_ahci
+            exit 0
+          fi
+          MAXLEN=8192; [ "$T" = vdi ] && MAXLEN=200000
+          SEEDS=tests/fuzz/corpus/${T%2}; [ -d "$SEEDS" ] || SEEDS=
+          echo "fuzzing $T for $SECS s"
+          setarch -R "build/fuzz/fuzz_$T" "$D/corpus" ${SEEDS:+"$SEEDS"} -artifact_prefix="$D/" \
+            -max_total_time="$SECS" -timeout=10 -rss_limit_mb=2048 -max_len=$MAXLEN \
+            -detect_leaks=0 -print_final_stats=1
+      - name: Keep the failing input
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: |
+            build/fuzz/${{ matrix.target }}/crash-*
+            build/fuzz/${{ matrix.target }}/timeout-*
+            build/fuzz/${{ matrix.target }}/oom-*
+            build/fuzz/${{ matrix.target }}/leak-*
+          if-no-files-found: ignore

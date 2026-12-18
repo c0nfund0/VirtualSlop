@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: WHP bench
+
+# vslop.exe on a real Windows Hypervisor Platform: the owner's own machine
+# as a self-hosted runner (docs/CI_RUNNER.md has the set-up and the rules).
+#
+# SAFETY - this repository is public. A self-hosted runner executes whatever
+# the workflow's commit contains, so this workflow must never run code from
+# someone else's fork:
+#   - triggers: push to bootstrap (only people with write access can push
+#     there) and workflow_dispatch (likewise). Never add pull_request,
+#     pull_request_target, issue_comment, workflow_run or any other trigger
+#     a stranger can cause.
+#   - the job only runs in c0nfund0/VirtualSlop itself (not in forks, which
+#     copy this file), and only once the owner has set the repository
+#     variable WHP_RUNNER to "on" (Settings > Secrets and variables >
+#     Actions > Variables) after setting up the runner. Until then this
+#     workflow does nothing.
+#   - no secrets are used, and the token is read-only.
+
+on:
+  push:
+    branches: [bootstrap]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: whp-bench   # one machine: one run at a time, never two VMs at once
+  cancel-in-progress: false
+
+jobs:
+  whp:
+    if: github.repository == 'c0nfund0/VirtualSlop' && vars.WHP_RUNNER == 'on'
+    runs-on: [self-hosted, windows, whp]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          clean: true
+
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+
+      - name: build.bat (MSVC)
+        shell: cmd
+        run: build.bat
+
+      - name: WHP present
+        shell: pwsh
+        run: |
+          $f = Get-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -ErrorAction SilentlyContinue
+          if ($f -and $f.State -ne 'Enabled') { throw "Windows Hypervisor Platform is not enabled on this runner" }
+
+      - name: Boot bootdemo.img on WHP through the control port
+        shell: pwsh
+        working-directory: build
+        run: |
+          python ..\tests\whp_smoke.py .\vslop.exe .\bootdemo.img 60
+          if ($LASTEXITCODE -ne 0) { Get-Content whp-smoke-vslop.log -Tail 40; throw "WHP smoke test failed" }
+
+      - name: Keep vslop's output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: whp-bench-log
+          path: build/whp-smoke-vslop.log
+          if-no-files-found: ignore
