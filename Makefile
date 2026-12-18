@@ -148,6 +148,7 @@ test: all
 	python3 tests/test_i8042.py
 	python3 tests/test_uart.py
 	./tests/test_guest_mem.sh
+	./tests/test_fuzz_repro.sh
 	./tests/test_display.sh
 	./tests/test_bios_fast.sh
 	./tests/test_config.sh
