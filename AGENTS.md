@@ -416,7 +416,9 @@ Device status in one line each (Linux/KVM):
   both from `tools/third_party.lock` (pinned + SHA-256; 2026-12-18:
   libtpms 0.10.3 on both, OpenSSL 3.5.10 LTS + TRE 0.9.0 for MinGW;
   CVE-2025-49133 and the 2026-12 libtpms advisories fixed; 0.9.x state
-  files load, and 0.10.3-written ones load in 0.9.x).
+  files load, and 0.10.3-written ones load in 0.9.x; on WHP the bench's
+  Windows 11 kept its 0.9.6-made `disks:win11.tpm`: `Get-Tpm` TpmReady +
+  TpmOwned, lockout counter 0, no TPM errors logged).
   Unit test (`tests/test_tpm.sh`, also under Wine with `TPM_WINE=1`); on
   WHP Windows 11 setup finds and uses it (2026-12-16). Needs the APIC (ACPI)
   to be found. Physical presence (PPI 1.3, 2026-12-17): the QEMU/OVMF
