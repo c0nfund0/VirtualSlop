@@ -44,7 +44,7 @@ SDL_LIBS   := $(if $(SDL2_PC),$(shell pkg-config --libs sdl2),$(if $(SDL2_LOCAL)
 M16    := -m16 -march=i386 -Os -ffreestanding -fno-pic -fno-stack-protector \
           -fno-asynchronous-unwind-tables -fno-builtin -Wall -Wextra
 
-all: $(B)/vslop $(B)/vslbench.img $(B)/bootdemo.img windows
+all: $(B)/vslop $(B)/vslop-agent $(B)/vslbench.img $(B)/bootdemo.img windows
 
 $(B):
 	mkdir -p $(B)
@@ -94,7 +94,7 @@ $(B)/test_tpm.exe: $(TPM_TEST_SRCS) $(wildcard src/*/*.h) $(MTPM_A) | $(B)
 	$(MINGW) $(CFLAGS) $(MTPM_CFLAGS) -Isrc -Wno-unused-function -o $@ $(TPM_TEST_SRCS) $(MTPM_LIBS)
 
 windows: | $(B)
-	@if command -v $(MINGW) >/dev/null && [ -e $(WHPHDR) ]; then $(MAKE) --no-print-directory $(B)/vslop.exe $(B)/vslop-manager.exe; \
+	@if command -v $(MINGW) >/dev/null && [ -e $(WHPHDR) ]; then $(MAKE) --no-print-directory $(B)/vslop.exe $(B)/vslop-manager.exe $(B)/vslop-agent.exe; \
 	 else echo "MinGW-w64 not found: skipping $(B)/vslop.exe"; fi
 
 # vslop.exe's manifest: UTF-8 process code page (paths from -config files)
@@ -118,6 +118,15 @@ $(B)/manager_res.o: src/manager.rc src/manager_res.h src/manager.manifest | $(B)
 	$(WINDRES) -Isrc src/manager.rc -O coff -o $@
 $(B)/vslop-manager.exe: src/manager_win.c src/manager_core.h src/manager_res.h src/core/vslop_config.c src/core/vslop_config.h src/attach.h src/attach_view_win.h $(B)/manager_res.o | $(B)
 	$(MINGW) $(CFLAGS) -Isrc -municode -mwindows -o $@ src/manager_win.c src/core/vslop_config.c $(B)/manager_res.o -lcomctl32 -lcomdlg32 -lshell32 -lole32 -lws2_32 -lbcrypt -lgdi32 -luser32
+
+# The guest agent (docs/GUEST_AGENT.md): runs inside the guest. Linux:
+# static, so one binary runs on any distribution (and in a test initrd);
+# Windows: a GUI program with no visible window.
+AGENT_SRCS := tools/guest-agent/vslop-agent.c src/ctl/agent_proto.c
+$(B)/vslop-agent: $(AGENT_SRCS) src/ctl/agent_proto.h | $(B)
+	$(CC) $(CFLAGS) -static -s -Isrc -o $@ $(AGENT_SRCS)
+$(B)/vslop-agent.exe: $(AGENT_SRCS) src/ctl/agent_proto.h | $(B)
+	$(MINGW) $(CFLAGS) -s -Isrc -municode -mwindows -o $@ $(AGENT_SRCS) -lole32 -luuid -lshell32
 
 # for tests/test_display.sh: the SDL2 compiler flags, then the libraries
 sdl-flags:
@@ -176,6 +185,8 @@ test: all
 	./tests/test_virtiofs.sh
 	./tests/test_virtio_gpu.sh
 	./tests/test_virtio_net.sh
+	./tests/test_agent.sh
+	./tests/test_agent_linux.sh
 	./tests/test_virtio_gpu_linux.sh
 	./tests/test_virtio_gpu_resize_linux.sh
 
