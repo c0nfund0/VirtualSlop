@@ -233,7 +233,7 @@ is made, in [docs/RELEASING.md](docs/RELEASING.md).
 | `-kbd us\|fi` | The guest's keyboard layout, for text typed into it (Ctrl+Shift+V, the control port's `keys`): US (default) or Finnish/Swedish |
 | `-usb`     | USB 3 controller with a tablet and keyboard: once the guest has a USB driver, the pointer follows the host's without capture |
 | `-tpm FILE` | TPM 2.0 (for UEFI firmware and the OS; Windows 11 needs one). Its permanent state (keys, NV memory) is kept in FILE, created if missing. Only in builds made with libtpms (see "Licences of linked libraries") |
-| `-share TAG=DIR[,ro]` | Shared folder: host folder DIR appears in the guest under the name TAG (virtio-fs; see "Shared folders" below). `,ro` makes it read-only. Up to 8 |
+| `-share TAG=DIR[,ro][,reserve=MB]` | Shared folder: host folder DIR appears in the guest under the name TAG (virtio-fs; see "Shared folders" below). `,ro` makes it read-only; `,reserve=MB`: the guest's writes there fail (no space) while the host drive has less than MB free. Up to 8 |
 | `-smp`     | Number of virtual CPUs (needs the APIC; default 1) |
 | `-noapic`  | No local or I/O APIC, no ACPI tables: the 8259 PIC only |
 | `-nested`  | Nested virtualization, works on Windows with an AMD processor and a Linux guest (2026-12-17; Intel and KVM hosts not tried). The guest gets VT-x or AMD-V and can run its own hypervisor (KVM in a Linux guest). Windows: Intel on Windows 10+, AMD on Windows 11 / Server 2022+; needs the APIC. Linux: the host's `kvm_intel`/`kvm_amd` must have `nested=1`. Without it the guest sees no VT-x/AMD-V. `tools/nested_check.sh` checks from inside the guest |
@@ -489,7 +489,17 @@ permission bits; it cannot change owners, create symbolic or hard links, or
 reach anything outside DIR. Symbolic links, junctions and other special files
 inside DIR show as empty files that cannot be opened. With `,ro` nothing can
 be changed. Names must be valid UTF-8; on a Windows host the guest also
-cannot use names Windows forbids (`:`, `CON`, trailing dots...). Status: the
+cannot use names Windows forbids (`:`, `CON`, trailing dots...).
+
+Host resources: without `,reserve=MB` a writable share can fill the host
+drive (disk images have their own floor, `-disk-reserve`; shares do not).
+`-share work=C:\Users\me\work,reserve=4096` keeps 4 GB free there: past
+it the guest's writes, new files and folders fail with "no space left"
+until there is room again (vslop looks at the drive about once a second).
+Open files are host file handles: all shares together and the network's
+connections share one budget (Linux: about three quarters of vslop's
+descriptor limit, which vslop raises up to 16384; Windows: 16384), past
+which opening another file fails with "too many open files". Status: the
 device and its FUSE server are tested without a hypervisor (see SECURITY.md,
 "Shared folders"), and on Windows with Linux's own virtiofs driver in an
 Ubuntu 22.04 guest (2026-12-17: read, write, mkdir, rename, truncate,

@@ -468,7 +468,11 @@ static void ahci_run(AhciPort *p)
         p->cmd = (p->cmd & ~0x1F00u) | (uint32_t)slot << 8;   /* CCS */
         int r = ahci_exec(p, slot);
         if (r == 3) return;                       /* reset meanwhile: nothing of it is left */
-        if (r == 4) { ahci_wake(pi); break; }     /* the rest on the worker */
+        if (r == 4) {                             /* the rest on the worker */
+            if (ahci_dbg()) fprintf(stderr, "ahci: port %d slot %d: to the worker\n", pi, slot);
+            ahci_wake(pi);
+            break;
+        }
         if (r == 2) { p->held = 1; break; }
         if (!r) { p->halted = 1; break; }
         if (ahci.on_worker && p->ci) {           /* the worker: this one's interrupt now, let go between commands */

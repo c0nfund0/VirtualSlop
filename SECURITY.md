@@ -72,7 +72,7 @@ clang 14 static analyser. No product code was changed; the review added only
 | SEC-003 | Medium | IDE (`dev_ata.h`) | NULL dereference when an empty device is selected mid-command | review; confirmed; also found by the fuzzer | fixed |
 | SEC-004 | Medium | xHCI (`dev_xhci.h`) | Endless loop on an OUT endpoint ring that links to itself | review; confirmed by reproducer | fixed |
 | SEC-005 | Medium | AHCI (`dev_ahci.h`) | PRD table fetched twice from guest memory, unbounded second pass: OOB read past guest RAM | review; confirmed by two-thread reproducer | fixed |
-| SEC-006 | Low | BIOS, fw_cfg, TPM, e1000e | Device lock held across long or guest-chosen waits | review | partially fixed (2026-12-18: INT 15h AH=86h, fw_cfg DMA, TSO MSS; TPM and TX doorbell open) |
+| SEC-006 | Low | BIOS, fw_cfg, TPM, e1000e | Device lock held across long or guest-chosen waits | review | partially fixed (2026-12-18: INT 15h AH=86h, fw_cfg DMA, TSO MSS; 2026-12-19: TPM commands and large AHCI commands off the lock; TX doorbell open) |
 | SEC-007 | Low | IDE bus master (`dev_ata.h`) | Shift by 32+ bits (undefined behaviour) | review; fuzzer (UBSan) | fixed |
 | SEC-008 | Low | disk I/O (`vslop_core.h`) | `lba + cnt` range check can wrap | review | fixed |
 | SEC-009 | Low | platform layers | Guest-triggerable process exit (`die()`) | review | partially fixed (triple fault; refused MSIs and KVM MSI routes; see finding) |
@@ -527,18 +527,20 @@ transport and the pre-INIT refusal.
 - Requests are served on the vCPU thread under the device lock (SEC-006
   applies): a slow host disk or network folder stalls the guest's CPU and
   every device while it runs.
+- Host descriptors: one budget with the NAT (WP-J, D2; ENFILE past it),
+  and up to 4096 open per share.
 - Hard links made on the host from inside DIR to files outside it are
   followed like any file (a link to the same inode is not distinguishable on
   POSIX); only the host user can make one.
 - Mount points inside DIR are crossed (POSIX: no `RESOLVE_NO_XDEV`).
 - The POSIX RENAME_NOREPLACE fallback (no `renameat2`) checks then renames;
   a host process could race it (inside DIR only).
-- The guest can fill the host disk through DIR (no quota), and can keep up
-  to 4096 host files open per share (vslop raises its own descriptor limit
-  to 8192 on POSIX).
-- Windows: names are compared case-insensitively by the host; files that
-  differ only in case on a case-sensitive folder can only be reached by one
-  of the names.
+- The guest can fill the host disk through DIR unless `,reserve=MB` is
+  given (WP-J, D3); there is no per-share quota beyond that floor.
+- Windows: names are compared case-insensitively by the host (and, for
+  ASCII letters, by vslop's node table, WP-J D4); files that differ only
+  in case on a case-sensitive folder can only be reached by one of the
+  names.
 - Untested with a real guest driver on either OS.
 
 ## The virtio GPU (-vga virtio, 2026-12-17)
@@ -722,6 +724,57 @@ machine pause it causes is the control port's (SEC-006 applies as before).
 Tested: `tests/test_disk_guard.sh` (bad ranges, oversize lists, LBA
 2^48-1), fuzz targets `ide`, `ahci` (DSM reachable) and `vdi` (discard
 mixed with writes).
+
+## Resource budgets and locks (WP-J, 2026-12-19)
+
+Items D2, D3, D4, D7, D14, D15, D21, D23, D25, D26 of
+`docs/REVIEW_PLAN.md`: host resources a guest can use up, and work it can
+make vslop do while holding the device lock (SEC-006).
+
+- **D23, TPM commands off the lock** (`src/dev/dev_tpm.c`, "The command
+  worker"): the CTRL_START write copies the command and hands it to a
+  worker thread; START reads 1 until the response is back (the CRB "still
+  running" state drivers poll for). The worker never takes the device
+  lock; who owns libtpms, the buffers and the permanent state is decided
+  by one atomic state (idle / running / done), and reset, snapshots and
+  the state-file retry wait for a running command first. A guest's RSA
+  key generation no longer stops the other CPUs or the window.
+  `tests/test_tpm.sh` (worker and inline; ASan, TSan).
+- **D14/D15, AHCI** (`src/dev/dev_ahci.c`, "Who runs a command"): one PxCI
+  write could run 32 commands of up to 64 MB each under the lock. A write
+  now runs at most 4 MB of its port's commands itself; the rest goes to a
+  worker thread that moves 4 MB per lock hold and lets go between chunks
+  and commands. A port reset, ST off, COMRESET, HBA or machine reset or a
+  snapshot load while it has let go makes it drop the command untouched
+  (a generation number per port). The command-table copy (1 MB, static,
+  shared by every port) and the data buffer are per port. Held writes
+  (disk_guard) are unchanged in behaviour. `tests/test_ahci_worker.sh`
+  (real threads and lock; ASan+UBSan and TSan), and on KVM
+  `tests/test_disk_safety_linux.sh` part 4 (Linux, 2 CPUs, 10 MB commands
+  through the worker, data checked).
+- **D2, one descriptor budget** (`src/core/fd_budget.c`): virtio-fs's open
+  files and directories (all shares) and the NAT's sockets count against
+  one limit: Linux's RLIMIT_NOFILE (raised towards the hard limit, at most
+  16384) less a quarter for vslop's own files, Windows 16384. virtio-fs
+  answers ENFILE past it; the NAT treats it as its own cap (the quietest
+  connection goes if quiet long enough, else the new one is reset; UDP:
+  the quietest socket goes). `tests/test_virtiofs.sh`, `tests/test_nohost.sh`.
+- **D3, a share's free-space floor:** `-share TAG=DIR,reserve=MB` makes
+  writes, file growth, CREATE, MKNOD and MKDIR answer ENOSPC while DIR's
+  drive has less than MB free (looked at once a second, and again before
+  the floor would be crossed). Off by default: without it the guest can
+  fill the host drive through a writable share.
+- **D4, case on Windows:** node names are compared with ASCII case folded
+  where the host ignores case, so `FOO` and `foo` are one node (an unlink
+  through one name no longer leaves the other looking alive). Non-ASCII
+  case pairs still make two nodes (a stale entry, nothing worse).
+- **D25, display:** the VGA registers and palette are copied under the
+  lock before a window draws; pixels are read without it as before.
+- **D26:** `LOCK()`/`UNLOCK()` count the calling thread's holds
+  (`plat_lock_depth`); INT 15h AH=86h lets go of the lock only when it is
+  held exactly once (otherwise it does not wait).
+- **D7, D21:** virtio-gpu's backing list keeps only the entries it counts;
+  fw_cfg's read position stops at 2^32 - 1 instead of wrapping.
 
 ## I/O device fixes from the external review (WP-E2, 2026-12-18)
 
@@ -1082,7 +1135,10 @@ are vslop's attack surface. Versions are pinned with SHA-256 in
   protocol allows "command still running").
 - **Status: partially fixed** (2026-12-18, "Third review"): AH=86h without
   the lock and ended by reset/quit; fw_cfg DMA without a byte loop; TSO MSS
-  below 64 refused. Open: TPM commands, descriptors per TX doorbell.
+  below 64 refused. 2026-12-19 (WP-J, section "Resource budgets and
+  locks"): TPM commands run on a worker thread without the lock; AHCI
+  commands past 4 MB per register write run on a worker that lets go of the
+  lock every 4 MB. Open: descriptors per TX doorbell.
 
 ### SEC-007 - IDE bus-master registers: shift by 32 or more (undefined behaviour)
 

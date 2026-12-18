@@ -207,6 +207,7 @@ test: all
 	./tests/test_disk_guard.sh
 	./tests/test_disk_safety_linux.sh
 	./tests/test_ahci.sh
+	./tests/test_ahci_worker.sh
 	./tests/test_usb.sh
 	./tests/test_power_button.sh
 	./tests/test_attach.sh

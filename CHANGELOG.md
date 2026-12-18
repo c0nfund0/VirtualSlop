@@ -12,6 +12,21 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+- `-share TAG=DIR,reserve=MB`: the guest's writes to a shared folder fail
+  with "no space" while the host drive has less than MB free.
+
+### Changed
+- TPM commands run on a worker thread, off the device lock: RSA key
+  generation no longer stops the other CPUs or the window (SEC-006).
+- AHCI: a register write runs at most 4 MB of commands itself; larger ones
+  run on a worker thread that lets go of the device lock every 4 MB
+  (SEC-006 family); per-port buffers.
+- Shared folders and the user-mode network share one budget of host file
+  descriptors (ENFILE / refused connections past it).
+- Shared folders on a Windows host: names differing only in ASCII case are
+  one file to the guest too.
+
 ## [0.1.0] - 2026-12-18
 
 The first numbered version: the project as it stood when releases began,
