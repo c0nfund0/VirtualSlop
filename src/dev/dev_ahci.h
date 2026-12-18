@@ -22,7 +22,11 @@
  * masked (nIEN) and the bus master stopped, so a data command only records
  * what it wants (DMA_READ/WRITE, DMA_PKT_IN, or a PIO buffer) and this file
  * moves the data through the PRDT. Native command queueing (READ/WRITE FPDMA
- * QUEUED) is handled here, completing with a Set Device Bits FIS.
+ * QUEUED) is handled here, completing with a Set Device Bits FIS. TRIM
+ * is DATA SET MANAGEMENT (06h) as a plain DMA command; SEND FPDMA QUEUED
+ * (queued TRIM) is not offered (IDENTIFY has no NCQ send/receive log), so
+ * guests do not use it. A write the host refuses with -werror stop stays
+ * in PxCI (or PxSACT for NCQ), unfinished, until the retry runs it again.
  */
 #ifndef VSLOP_DEV_DEV_AHCI_H
 #define VSLOP_DEV_DEV_AHCI_H
@@ -38,6 +42,7 @@ typedef struct {
     uint32_t clb, clbu, fb, fbu, is, ie, cmd, tfd, sig, ssts, sctl, serr, sact, ci;
     int init_d2h;      /* the device's first D2H FIS was posted after the last reset */
     int halted;        /* a command failed: nothing more runs until ST goes off */
+    int held;          /* a write the host refused waits in PxCI (disk_guard.h): nothing more runs until the retry */
     AtaChan ch;        /* the device, run by dev_ata.h's command code (d[0]) */
 } AhciPort;
 struct ahci_state {
@@ -49,6 +54,7 @@ struct ahci_state {
     size_t bufsz;
 };
 extern struct ahci_state ahci;
+#define AHCI_XFER_HELD (-2)   /* ahci_disk_xfer(): the write is held (DISK_HOLD) */
 int64_t ahci_disk_xfer(const uint8_t *t, int prdtl, Disk *dk, uint64_t lba, uint32_t cnt, int wr);
 void ahci_register(void);
 void snap_save_ahci(SnapBuf *out);

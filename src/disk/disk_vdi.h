@@ -50,6 +50,15 @@
  * .vdi files in the image's folder, its Snapshots subfolder and the folder
  * above. See disk_vbox.h for the .vbox file.
  *
+ * Crash safety: a new block is written whole into a slot no block uses,
+ * then (if it was appended) the header's allocated count is raised, then
+ * the block map points at it. A failure or crash at any step leaves an
+ * image whose map points only at written data: at worst a slot nobody
+ * uses, which the next new block (or -compact) takes. Freed slots (TRIM)
+ * are unmapped first and punched out afterwards. vslop does not flush
+ * between the steps (nor does VirtualBox): the order holds for a crash of
+ * vslop, not for a power failure of the host.
+ *
  * Every header value, offset, block map entry and size comes from an
  * untrusted file and is checked before use (SECURITY.md SEC-012).
  */
@@ -69,6 +78,8 @@ typedef struct Vdi {
     int has_h, ro;
     char *path;
     uint32_t *map;         /* block map, as in the file (file levels) */
+    uint32_t *freel;       /* writable file level: data slots below nalloc no block uses (TRIM, a failed write) */
+    uint32_t nfree;
     uint8_t **mem;         /* the in-memory overlay level: one buffer per written block */
     uint64_t size, mem_used;
     uint32_t type, nblocks, nalloc, bsize, extra, off_map, off_data;
@@ -79,5 +90,13 @@ extern int vdi_snapshot_used;
 void vdi_release_all(void);
 int vdi_open(Disk *d, const char *path, int rw);
 int vdi_rw(Disk *d, uint64_t off, uint8_t *buf, uint32_t n, int wr);
+/* TRIM of bytes [off, off+n): every whole block of the top image in the
+ * range stops using its data (FFFFFFFFh in a base image, FFFFFFFEh - zeros,
+ * not the parent's data - in a differencing one), the slot is punched out
+ * of the file and reused by the next new block. Partial blocks, parents
+ * and the in-memory overlay are left alone. 1 = ok. */
+int vdi_discard(Disk *d, uint64_t off, uint64_t n);
+/* vslop -compact IMAGE.vdi: see disk_vdi.c. 1 = done (or nothing to do). */
+int vdi_compact(const char *path);
 
 #endif /* VSLOP_DISK_DISK_VDI_H */

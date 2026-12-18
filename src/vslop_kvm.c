@@ -46,6 +46,8 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <linux/falloc.h>
 #include <sys/time.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -162,17 +164,74 @@ int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
     }
     return 1;
 }
+/* host_io_error(): the kind of the last failure on this thread (the device
+ * lock serialises disk writes today, but the UEFI store and the snapshot
+ * writer may run elsewhere) */
+static __thread int host_ioerr;
+static int host_ioerr_set(int e)
+{
+    host_ioerr = (e == ENOSPC || e == EDQUOT || e == EFBIG) ? HOST_IO_FULL : HOST_IO_OTHER;
+    return 0;
+}
+int host_io_error(void) { int e = host_ioerr; host_ioerr = HOST_IO_OK; return e; }
 int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
 {
     const uint8_t *p = buf;
     while (n) {
         ssize_t k = pwrite(f, p, n, (off_t)off);
         if (k < 0 && errno == EINTR) continue;
-        if (k <= 0) return 0;
+        if (k < 0) return host_ioerr_set(errno);
+        if (k == 0) return host_ioerr_set(ENOSPC);
         p += k; off += (uint64_t)k; n -= (uint32_t)k;
     }
     return 1;
 }
+uint64_t host_free_space(const char *path0, char *vol, size_t voln)
+{
+    struct statvfs sv;
+    char path[4096];
+    struct stat st0;
+    /* a file not made yet (a snapshot): its folder */
+    snprintf(path, sizeof path, "%s", path0);
+    if (stat(path, &st0) != 0) {
+        char *sl = strrchr(path, '/');
+        if (!sl) snprintf(path, sizeof path, ".");
+        else if (sl == path) path[1] = 0;
+        else *sl = 0;
+    }
+    if (vol && voln) {
+        /* the mount point: the highest folder above path on the same device */
+        char cur[4096], up[4096];
+        struct stat st, su;
+        snprintf(vol, voln, "the drive holding %s", path0);
+        if (realpath(path, cur) && stat(cur, &st) == 0) {
+            for (int i = 0; i < 256 && strcmp(cur, "/"); i++) {
+                snprintf(up, sizeof up, "%s", cur);
+                char *sl = strrchr(up, '/');
+                if (!sl) break;
+                if (sl == up) sl[1] = 0; else *sl = 0;
+                if (stat(up, &su) != 0 || su.st_dev != st.st_dev) break;
+                snprintf(cur, sizeof cur, "%s", up);
+            }
+            snprintf(vol, voln, "%s", cur);
+        }
+    }
+    if (statvfs(path, &sv) != 0) return UINT64_MAX;
+    return (uint64_t)sv.f_bavail * (uint64_t)sv.f_frsize;
+}
+int host_punch(HostFile f, uint64_t off, uint64_t n)
+{
+    if (!n) return 1;
+    if (fallocate(f, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, (off_t)off, (off_t)n) == 0) return 1;
+    return host_ioerr_set(errno);
+}
+uint64_t host_alloc_size(HostFile f)
+{
+    struct stat st;
+    return fstat(f, &st) == 0 ? (uint64_t)st.st_blocks * 512u : 0;
+}
+int host_truncate(HostFile f, uint64_t size) { return ftruncate(f, (off_t)size) == 0 ? 1 : host_ioerr_set(errno); }
+int host_flush(HostFile f) { return fdatasync(f) == 0 ? 1 : host_ioerr_set(errno); }
 
 void host_close(HostFile f) { close(f); }
 int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void *ctx)
@@ -190,10 +249,11 @@ int host_save_file(const char *path, const void *p, uint32_t n)
     char tmp[4096];
     if (snprintf(tmp, sizeof tmp, "%s.new", path) >= (int)sizeof tmp) return 0;
     int f = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-    if (f < 0) return 0;
-    int ok = host_pwrite(f, 0, p, n) && fsync(f) == 0;
-    if (close(f) != 0) ok = 0;
+    if (f < 0) return host_ioerr_set(errno);
+    int ok = host_pwrite(f, 0, p, n) && (fsync(f) == 0 || host_ioerr_set(errno));
+    if (close(f) != 0) ok = host_ioerr_set(errno);
     if (ok && rename(tmp, path) == 0) return 1;
+    if (ok) host_ioerr_set(errno);
     unlink(tmp);
     return 0;
 }
@@ -1481,7 +1541,8 @@ static void usage(void)
          "            [-keys STRING] [-expect STRING] [-timeout SEC] [-settle MS] [-batch] [-trace]\n"
          "  vslop -kernel bzImage [-initrd FILE] [-append \"CMDLINE\"] [-m MB]\n"
          "  vslop -config vm.cfg [more options]\n"
-         "  vslop -create disk.img SIZE_MB\n\n"
+         "  vslop -create disk.img SIZE_MB\n"
+         "  vslop -compact IMAGE      give an image's unused space back to the host (VM stopped)\n\n"
          "  -config F options from file F, one per line (\"m = 4096\", \"usb\"; see README.md);\n"
          "            options after it on the command line win\n"
          "  -kernel   start a Linux kernel directly; the terminal becomes its serial\n"
@@ -1549,6 +1610,10 @@ static void usage(void)
          "            127.0.0.1 unless ADDR given; a random token is printed if none is given.\n"
          "            Full control of this machine: see README.md. Without a batch option\n"
          "            and a terminal, runs until stopped\n"
+         "  -werror stop|report  a disk write the host drive refuses (full): stop = pause the\n"
+         "            machine and retry it (default), report = the guest gets a disk error\n"
+         "  -disk-reserve MB  pause the machine while the drive holding a writable disk image\n"
+         "            has less than MB free (default 2048, 0 = off); resumes by itself\n"
          "  -snapdir DIR  where the control port's \"snapshot save/load NAME\" files are (default: the\n"
          "            working folder); NAME is always a bare file name, never a path\n"
          "  -serial tcp:[ADDR:]PORT  COM1 on a TCP port (one client) instead of the terminal\n"
@@ -1564,6 +1629,7 @@ int main(int argc, char **argv)
     int batch = 0, ram_given = 0;
     char cfg_err[400];
     if (!cfg_expand_argv(&argc, &argv, cfg_err, sizeof cfg_err)) die("%s", cfg_err);   /* -config FILE: its options, in place */
+    signal(SIGXFSZ, SIG_IGN);   /* over a file-size limit: the write fails (EFBIG) and -werror decides */
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (a[0] == '-' && a[1] == '-') a++;  /* accept --opt as well as -opt */
@@ -1575,6 +1641,8 @@ int main(int argc, char **argv)
             printf("created %s (%s MB)\n", argv[i + 1], argv[i + 2]);
             return 0;
         }
+        else if (!strcmp(a, "-compact") && i + 1 < argc) return disk_compact(argv[i + 1]) ? 0 : 1;
+        else if (disk_guard_option(argc, argv, &i)) { }   /* -werror, -disk-reserve */
         else if (!strcmp(a, "-m") && i + 1 < argc) { ram_set_mb(strtoull(argv[++i], NULL, 10)); ram_given = 1; }
         else if (!strcmp(a, "-kernel") && i + 1 < argc) kernel = argv[++i];
         else if (!strcmp(a, "-bios") && i + 1 < argc) bios = argv[++i];
@@ -1690,6 +1758,7 @@ int main(int argc, char **argv)
     fw_mem = fw_size ? ram + ram_size + ram_high : NULL;   /* guest-ram-setup */
 
     if (hda) { if (!disk_open(&hd, hda, 1, 512)) die("cannot open %s", hda); hd_geom(&hd); }
+    disk_guard_start();   /* -disk-reserve: a note if the drive is already below it */
     if (fda) { if (!disk_open(&fd_user, fda, 1, 512)) die("cannot open %s", fda); fd_geom(&fd_user); }
     if (iso) { if (!disk_open(&cd, iso, 0, 2048)) die("cannot open %s", iso); }
     if (tools_iso && !disk_open(&tools_cd, tools_iso, 0, 2048))
@@ -1788,7 +1857,7 @@ int main(int argc, char **argv)
         }
     }
 
-    fw_vars_save();   /* -bios-vars: persist the firmware's NVRAM, if asked to */
+    machine_save_state();   /* -bios-vars: persist the firmware's NVRAM, if asked to */
     term_restore();
 #ifdef HAVE_SDL2
     sdl_close();

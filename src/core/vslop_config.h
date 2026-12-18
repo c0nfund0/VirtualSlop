@@ -64,6 +64,7 @@ static const CfgOpt cfg_opts[] = {
     { "usb", CFG_FLAG },     { "nested", CFG_FLAG },  { "ahci", CFG_FLAG },
     { "ide", CFG_FLAG },     { "noapic", CFG_FLAG },  { "nofast", CFG_FLAG },
     { "gditext", CFG_FLAG }, { "guest-tools", CFG_PATH },
+    { "werror", CFG_VALUE }, { "disk-reserve", CFG_VALUE },
     { "name", CFG_INFO },    { "os", CFG_INFO },
 };
 const CfgOpt *cfg_find_opt(const char *key);

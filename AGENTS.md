@@ -297,6 +297,45 @@ Device status in one line each (Linux/KVM):
   `tests/test_vdi_chain.sh` (generated chains, own reference reader), fuzz
   target `vdi` covers chains and `.vbox` files. Not yet tried with images
   VirtualBox itself made.
+- Disk safety (2026-12-18, branch feature/disk-safety; after the owner's
+  D: filled and a guest's file system was corrupted by the I/O errors):
+  `src/disk/disk_guard.c`. A host write failure on the hard disk (full
+  drive or any error) no longer reaches the guest: the IDE (PIO, BM-DMA)
+  or AHCI (DMA, NCQ) command is held busy (`AtaChan.held`,
+  `AhciPort.held`), the machine pauses (`disk_hold` in `ctl_held()`, CPU 0
+  parks in `ctl_cpu0_point()`), the console/window title/`stat` say why,
+  and the held write is retried every 5 s (or on `resume`) and then
+  completed. `-werror report` gives the old behaviour. `-disk-reserve MB`
+  (default 2048, 0 off): pause before writing when the image's drive has
+  less free (`host_free_space()`, checked every 2 s / 64 MB), auto-resume
+  when space returns. INT 13h writes cannot wait (error + console note);
+  `-bios-vars`/`-tpm` saves retry every 5 s; snapshot save refuses when
+  the drive lacks room. VDI block allocation is crash-safe (block data,
+  then nalloc, then map entry; free slots reused). TRIM: IDENTIFY words
+  69 (DRAT only), 105, 169 when writable; DSM TRIM over DMA (IDE, AHCI;
+  no queued TRIM); raw images get holes (`host_punch()`: fallocate /
+  FSCTL_SET_ZERO_DATA), VDI whole blocks are unmapped (ZERO in a
+  differencing image). `vslop -compact IMAGE` (raw: holes; VDI: drops zero
+  blocks, moves the rest down, truncates). Tested: `tests/test_disk_guard.sh`
+  (ASan+UBSan: a failed write at every step of VDI allocation/TRIM, once
+  and from there on, image reopened each time; held/retried/resumed
+  writes on IDE and AHCI; reserve; TRIM through both controllers; compact
+  checked by qemu-img), fuzz targets vdi/ide/ahci, and on KVM
+  (`tests/test_disk_safety_linux.sh`): Alpine's blkdiscard on AHCI, IDE
+  and a VDI frees 32 MB on the host drive, `-compact` shrinks the VDI;
+  under RLIMIT_FSIZE the guest's 16 MB write pauses the VM (`stat`),
+  resumes by itself 3 s after the limit is lifted, no guest I/O error,
+  MD5 intact. On WHP (2026-12-18, Ubuntu 24.04 live through the manager,
+  1 GB raw scratch disk): Linux sees discard (2 GB max), blkdiscard of
+  128 MB then reads zeros, mkfs.ext4 + fstrim trims 953 MB with a file's
+  MD5 intact after remount; `stat` shows "host drive D:\: N MB free"
+  (GetVolumePathNameW + GetDiskFreeSpaceExW work). **Not run on WHP:** a
+  really full drive, the reserve pause, `-compact`, the window title, and
+  the host-side allocated size after a punch (the manager shows nominal
+  sizes only); the host's old vslop_mgr.py refuses `-werror` and
+  `-disk-reserve` until reinstalled. The default 2 GB reserve pauses a VM
+  whose image's drive has less free than that. `disks:dsafe.img` (1 GB
+  sparse scratch) is left on the bench; the manager cannot delete it.
 - Display: std VGA in `src/dev/dev_vga.c` (PCI 00:02.0, 1234:1111): DISPI modes
   8-32 bpp, 16 MB framebuffer mapped as RAM through `hv_map_ram()` (KVM slot /
   WHvMapGpaRange). OVMF draws at 1280x800 on KVM; `-screenshot` saves it.
@@ -635,7 +674,7 @@ lists what adding a device touches.
 | `src/bios/` | built-in BIOS: `regs` (real-mode registers, interrupt injection), `bios_video` (INT 10h, CRTC), `bios_kbd` (INT 09h/16h), `bios_mouse`, `bios_disk` (drives, INT 13h, El Torito), `bios_boot`, `bios_fast.S` |
 | `src/dev/` | one device each: `pic_pit` (PIC, PIT, port 61h), `cmos`, `i8042`, `uart` (COM1), `dev_pci`, `dev_ata`, `dev_ahci`, `dev_pm`, `dev_ioapic`, `dev_acpi`, `dev_smbios`, `dev_fwcfg`, `dev_fw` + `dev_pflash` (`-bios`, `-bios-vars`), `dev_vga`, `dev_display` (pixels for every display), `dev_e1000e`, `dev_virtio` (transport) + `dev_virtio_net` / `dev_virtio_gpu` / `dev_virtiofs`, `dev_xhci` + `usb_hid`, `dev_tpm` (+ `tpm_ppi.asl`) |
 | `src/net/` | `net_user` (the NAT behind either card), `net_nohost` |
-| `src/disk/` | `disk_vdi`, `disk_vbox` (VirtualBox images and `.vbox`) |
+| `src/disk/` | `disk_vdi`, `disk_vbox` (VirtualBox images and `.vbox`), `disk_guard` (write failures -> pause, `-werror`, `-disk-reserve`, `-compact`) |
 | `src/ctl/` | `control` (control port), `gdbstub`, `serial_tcp` |
 | `src/host/` | host contract per OS: `host_posix.c`/`host_win.c` (sockets, threads, random), `host_fs_posix.c`/`host_fs_win.c` (`-share`'s file system) |
 | `src/` | `plat.h` (lock, atomics, types the platform provides), `vslop.c` (Windows/WHP), `vslop_kvm.c` (Linux/KVM), Windows-only UI headers (`attach*.h`, `service_win.h`), `ui_sdl.h`, the manager (`manager_*`) |
@@ -681,6 +720,12 @@ test scripts get the same lists from `tests/srcs.sh`.
 - `src/ui_sdl.h` - the Linux build's SDL2 window (`-display sdl`), included
   by `vslop_kvm.c` when built with `HAVE_SDL2`; `tests/test_display.sh` +
   `tests/test_display.c` test both without a hypervisor
+- `src/disk/disk_guard.c` - what happens when the host refuses a disk
+  write (hold + pause + retry), the free-space floor, `-compact`;
+  `tests/test_disk_guard.sh` (+ `.c`; `tests/stub_host_disk.h` is the
+  disk part of the host contract for test stubs),
+  `tests/test_disk_safety_linux.sh` (TRIM and a full drive with a real
+  guest on KVM)
 - `src/disk/disk_vdi.c`, `src/disk/disk_vbox.c` - VirtualBox `.vdi` images and
   snapshot chains, and the `.vbox` machine file reader; `tests/test_vdi.sh`
   (against qemu-img) and `tests/test_vdi_chain.sh` (+ `test_vdi_chain.py`,

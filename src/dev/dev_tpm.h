@@ -98,6 +98,10 @@ void tpm_reset(void);
 void tpm_fwcfg_files(void (*add)(const char *, const void *, uint32_t));
 void tpm_register(void);
 #endif
+/* A state file write that failed (host drive full): tried again from
+ * machine_poll() every 5 s, and at exit (machine_save_state()). */
+void tpm_state_poll(void);
+void tpm_state_save(void);
 void snap_save_tpm(SnapBuf *out);
 int snap_load_tpm(SnapRd *r, int apply);
 

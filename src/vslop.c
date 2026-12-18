@@ -175,13 +175,85 @@ int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
     host_io_failed("read", off, n, got);
     return 0;
 }
+/* host_io_error(): the kind of the last failure on this thread */
+#ifdef _MSC_VER
+static __declspec(thread) int host_ioerr;
+#else
+static __thread int host_ioerr;
+#endif
+static int host_ioerr_set(DWORD e)
+{
+    host_ioerr = (e == ERROR_DISK_FULL || e == ERROR_HANDLE_DISK_FULL || e == ERROR_FILE_TOO_LARGE) ? HOST_IO_FULL : HOST_IO_OTHER;
+    return 0;
+}
+int host_io_error(void) { int e = host_ioerr; host_ioerr = HOST_IO_OK; return e; }
 int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
 {
     DWORD got = 0;
     if (host_seek(f, off) && WriteFile(f, buf, n, &got, NULL) && got == n) return 1;
+    DWORD e = GetLastError();
     host_io_failed("write", off, n, got);
-    return 0;
+    if (e == ERROR_SUCCESS) e = ERROR_HANDLE_DISK_FULL;   /* a short write without an error: no room */
+    return host_ioerr_set(e);
 }
+/* A UTF-8 path as UTF-16 (the process code page is UTF-8, src/vslop.manifest,
+ * but the W functions are explicit). 0 = too long or invalid. */
+static int host_wpath(const char *path, WCHAR *w, int wn)
+{
+    return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, w, wn) > 0;
+}
+uint64_t host_free_space(const char *path, char *vol, size_t voln)
+{
+    WCHAR w[MAX_PATH + 1], root[MAX_PATH + 1];
+    ULARGE_INTEGER avail;
+    if (vol && voln) snprintf(vol, voln, "the drive holding %s", path);
+    if (!host_wpath(path, w, MAX_PATH + 1)) return UINT64_MAX;
+    if (GetFileAttributesW(w) == INVALID_FILE_ATTRIBUTES) {   /* a file not made yet (a snapshot): its folder */
+        WCHAR *sl = wcsrchr(w, L'\\'), *sl2 = wcsrchr(w, L'/');
+        if (sl2 && (!sl || sl2 > sl)) sl = sl2;
+        if (sl) sl[1] = 0; else wcscpy(w, L".");
+    }
+    if (!GetVolumePathNameW(w, root, MAX_PATH + 1)) return UINT64_MAX;
+    if (vol && voln) WideCharToMultiByte(CP_UTF8, 0, root, -1, vol, (int)voln, NULL, NULL);
+    if (!GetDiskFreeSpaceExW(root, &avail, NULL, NULL)) return UINT64_MAX;
+    return (uint64_t)avail.QuadPart;
+}
+int host_punch(HostFile f, uint64_t off, uint64_t n)
+{
+    DWORD ret;
+    if (!n) return 1;
+    /* sparse first: on a file that is not, FSCTL_SET_ZERO_DATA writes zeros
+     * and frees nothing. Setting it again is harmless. */
+    if (!DeviceIoControl(f, FSCTL_SET_SPARSE, NULL, 0, NULL, 0, &ret, NULL)) return host_ioerr_set(GetLastError());
+    FILE_ZERO_DATA_INFORMATION z;
+    z.FileOffset.QuadPart = (LONGLONG)off;
+    z.BeyondFinalZero.QuadPart = (LONGLONG)(off + n);
+    if (!DeviceIoControl(f, FSCTL_SET_ZERO_DATA, &z, sizeof z, NULL, 0, &ret, NULL)) return host_ioerr_set(GetLastError());
+    return 1;
+}
+/* the allocated ranges added up (a file that is not sparse is one range) */
+uint64_t host_alloc_size(HostFile f)
+{
+    FILE_ALLOCATED_RANGE_BUFFER in, out[64];
+    uint64_t size = host_size(f), total = 0;
+    in.FileOffset.QuadPart = 0;
+    for (int guard = 0; guard < 100000 && (uint64_t)in.FileOffset.QuadPart < size; guard++) {
+        in.Length.QuadPart = (LONGLONG)(size - (uint64_t)in.FileOffset.QuadPart);
+        DWORD got = 0;
+        BOOL ok = DeviceIoControl(f, FSCTL_QUERY_ALLOCATED_RANGES, &in, sizeof in, out, sizeof out, &got, NULL);
+        if (!ok && GetLastError() != ERROR_MORE_DATA) return size;
+        DWORD n = got / sizeof out[0];
+        for (DWORD i = 0; i < n; i++) total += (uint64_t)out[i].Length.QuadPart;
+        if (ok || !n) break;
+        in.FileOffset.QuadPart = out[n - 1].FileOffset.QuadPart + out[n - 1].Length.QuadPart;
+    }
+    return total;
+}
+int host_truncate(HostFile f, uint64_t size)
+{
+    return host_seek(f, size) && SetEndOfFile(f) ? 1 : host_ioerr_set(GetLastError());
+}
+int host_flush(HostFile f) { return FlushFileBuffers(f) ? 1 : host_ioerr_set(GetLastError()); }
 
 void host_close(HostFile f) { CloseHandle(f); }
 int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void *ctx)
@@ -202,13 +274,15 @@ int host_save_file(const char *path, const void *p, uint32_t n)
     char tmp[MAX_PATH + 8];
     if (snprintf(tmp, sizeof tmp, "%s.new", path) >= (int)sizeof tmp) return 0;
     HANDLE h = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) return 0;
-    DWORD got = 0;
+    if (h == INVALID_HANDLE_VALUE) return host_ioerr_set(GetLastError());
+    DWORD got = 0, e = 0;
     BOOL ok = WriteFile(h, p, n, &got, NULL) && got == n && FlushFileBuffers(h);
-    if (!CloseHandle(h)) ok = FALSE;
+    if (!ok) e = GetLastError() ? GetLastError() : ERROR_HANDLE_DISK_FULL;
+    if (!CloseHandle(h) && ok) { ok = FALSE; e = GetLastError(); }
     if (ok && MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return 1;
+    if (ok) e = GetLastError();
     DeleteFileA(tmp);
-    return 0;
+    return host_ioerr_set(e);
 }
 
 /* ------------------------------------------- host sockets (-net user) */
@@ -917,7 +991,7 @@ static void halt_wait(const WHV_RUN_VP_EXIT_CONTEXT *ex)
         if (g_serial || g_headless) {
             console_restore();
             fprintf(stderr, "\nvslop: guest halted with interrupts disabled\n");
-            fw_vars_save();
+            machine_save_state();
             vslop_exit(0);
         }
         UNLOCK(); WaitForSingleObject(g_evt, 50); LOCK();
@@ -2032,7 +2106,7 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
     if (g_poweroff) {   /* the guest switched the machine off (ACPI S5) */
         console_restore();
         fprintf(stderr, "\nvslop: guest powered off\n");
-        fw_vars_save();
+        machine_save_state();
         vslop_exit(0);
     }
     UNLOCK();
@@ -2472,15 +2546,22 @@ static void render(HDC dc)
 #define IDM_KBD_FI 0x1020
 #define IDM_FIT    0x1030
 static int title_cap = -1, title_fi = -1;
+static unsigned title_disk = ~0u;
 static void win_title(HWND h)
 {
     int fi = g_kbd_fi;
-    if (title_cap == mouse_cap && title_fi == fi) return;
-    title_cap = mouse_cap; title_fi = fi;
-    char t[128];
-    snprintf(t, sizeof t, "vslop - %s - paste: %s (Ctrl+Shift+K)",
-             mouse_cap ? "mouse captured (F12 releases, F11 resets)" : "click to capture mouse (F11 reset)",
-             fi ? "Finnish" : "US");
+    unsigned dg = disk_hold_gen;   /* a held disk write (disk_guard.h) puts its message in the title */
+    if (title_cap == mouse_cap && title_fi == fi && title_disk == dg) return;
+    title_cap = mouse_cap; title_fi = fi; title_disk = dg;
+    char t[900], m[768];
+    LOCK();
+    int held = disk_guard_msg(m, sizeof m);
+    UNLOCK();
+    if (held) snprintf(t, sizeof t, "vslop - PAUSED: %s", m);
+    else
+        snprintf(t, sizeof t, "vslop - %s - paste: %s (Ctrl+Shift+K)",
+                 mouse_cap ? "mouse captured (F12 releases, F11 resets)" : "click to capture mouse (F11 reset)",
+                 fi ? "Finnish" : "US");
     SetWindowTextA(h, t);
     HMENU sm = GetSystemMenu(h, FALSE);
     if (sm) CheckMenuRadioItem(sm, IDM_KBD_US, IDM_KBD_FI, fi ? IDM_KBD_FI : IDM_KBD_US, MF_BYCOMMAND);
@@ -2793,7 +2874,7 @@ static void headless_run(int bios)
     (void)bios;
     while (!g_quit) Sleep(50);
     Sleep(2000);   /* the vCPU thread ends the process when the guest switched off; else: */
-    fw_vars_save();
+    machine_save_state();
     vslop_exit(0);
 }
 
@@ -2815,7 +2896,12 @@ static void usage(void)
          "  vslop [-m MB] [-hda disk.img] [-fda floppy.img] [-cdrom disc.iso] [-boot cda] [-nofast]\n"
          "  vslop -kernel bzImage [-initrd FILE] [-append \"CMDLINE\"] [-m MB]\n"
          "  vslop -config vm.cfg [more options]\n"
-         "  vslop -create disk.img SIZE_MB\n\n"
+         "  vslop -create disk.img SIZE_MB\n"
+         "  vslop -compact IMAGE   give an image's unused space back to the drive (VM stopped)\n\n"
+         "  -werror stop|report  a disk write the host drive refuses (full): stop = pause the\n"
+         "           machine and retry it (default), report = the guest gets a disk error\n"
+         "  -disk-reserve MB  pause the machine while the drive holding a writable disk image\n"
+         "           has less than MB free (default 2048, 0 = off); resumes by itself\n"
          "  -config F  options from file F, one per line (\"m = 4096\", \"usb\"; see README.md);\n"
          "           options after it on the command line win\n"
          "  -kernel  start a Linux kernel directly, no window: this console is its\n"
@@ -2912,7 +2998,7 @@ static void serial_console(void)
         DWORD n = 0;
         if (!ReadFile(con_in, b, sizeof b, &n, NULL) || !n) break;  /* input closed or redirected and used up */
         for (DWORD i = 0; i < n; i++) {
-            if (b[i] == 0x1D) { console_restore(); fw_vars_save(); vslop_exit(0); }  /* Ctrl-] */
+            if (b[i] == 0x1D) { console_restore(); machine_save_state(); vslop_exit(0); }  /* Ctrl-] */
             com1_push(b[i]);
         }
     }
@@ -2954,6 +3040,8 @@ static int vslop_main(int argc, char **argv)
                    sparse ? ", sparse: it uses host disk space only as the guest writes" : "");
             return 0;
         }
+        else if (!strcmp(argv[i], "-compact") && i + 1 < argc) return disk_compact(argv[i + 1]) ? 0 : 1;
+        else if (disk_guard_option(argc, argv, &i)) { }   /* -werror, -disk-reserve */
         else if (!strcmp(argv[i], "-m") && i + 1 < argc) { ram_set_mb(_strtoui64(argv[++i], NULL, 10)); ram_given = 1; }
         else if (!strcmp(argv[i], "-kernel") && i + 1 < argc) kernel = argv[++i];
         else if (!strcmp(argv[i], "-bios") && i + 1 < argc) bios = argv[++i];
@@ -3058,6 +3146,7 @@ static int vslop_main(int argc, char **argv)
     fw_mem = fw_size ? ram + ram_size + ram_high : NULL;   /* guest-ram-setup */
 
     if (hda) { if (!disk_open(&hd, hda, 1, 512)) die("cannot open %s", hda); hd_geom(&hd); }
+    disk_guard_start();   /* -disk-reserve: a note if the drive is already below it */
     if (fda) { if (!disk_open(&fd_user, fda, 1, 512)) die("cannot open %s", fda); fd_geom(&fd_user); }
     if (iso) { if (!disk_open(&cd, iso, 0, 2048)) die("cannot open %s", iso); }
     if (tools_iso && !disk_open(&tools_cd, tools_iso, 0, 2048))
@@ -3114,7 +3203,7 @@ static int vslop_main(int argc, char **argv)
         TranslateMessage(&msg);
         DispatchMessageA(&msg);
     }
-    fw_vars_save();   /* -bios-vars: persist the firmware's NVRAM, if asked to */
+    machine_save_state();   /* -bios-vars: persist the firmware's NVRAM, if asked to */
     vslop_exit(0);
     return 0;
 }

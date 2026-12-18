@@ -171,6 +171,14 @@ void machine_poll(void)
     net_poll();
     xhci_poll();
     fw_vars_poll();
+    tpm_state_poll();
+}
+/* At every point a platform's main loop can end: what the guest keeps in
+ * files beside its disk (UEFI variables, TPM state), written if behind. */
+void machine_save_state(void)
+{
+    fw_vars_save();
+    tpm_state_save();
 }
 
 static int bios_call(Regs *r, int vec)

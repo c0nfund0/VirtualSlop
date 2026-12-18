@@ -3,6 +3,7 @@
 #include "bios/bios_disk.h"
 #include "core/guest_mem.h"
 #include "disk/disk_vdi.h"
+#include "disk/disk_guard.h"
 
 Disk hd, fd_user, fd, cd;
 /* -guest-tools: the guest tools disc (drivers, scripts; tools/make_guest_tools.sh),
@@ -24,6 +25,11 @@ int disk_open(Disk *d, const char *path, int rw, uint32_t ssz)
     if (!vdi_open(d, path, rw)) {   /* a VirtualBox image or VM (disk_vdi.h), else a raw image */
         if (!host_open(&d->h, path, rw, &d->ro)) return 0;
         d->nsec = host_size(d->h) / ssz;
+    }
+    {   /* the file written: a VDI chain's top image */
+        const char *p = d->vdi && !d->vdi->mem && d->vdi->path ? d->vdi->path : path;
+        size_t n = strlen(p) + 1;
+        if ((d->path = (char *)malloc(n))) memcpy(d->path, p, n);
     }
     if (!d->nsec) fprintf(stderr, "vslop: warning: %s is empty (smaller than one %u-byte sector); the guest sees a 0-byte disk\n", path, ssz);
     if (d->ro && rw) fprintf(stderr, "vslop: warning: %s opened read-only (in use, or no write permission)\n", path);
@@ -49,13 +55,48 @@ void fd_geom(Disk *d)
 /* Totals for VSLOP_DEBUG=stat: is the guest still using its disks? */
 uint64_t disk_st_rd, disk_st_wr, disk_st_rd_b, disk_st_wr_b, disk_st_fail;
 static int disk_rw_do(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr);
-int disk_rw(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr)
+static int disk_rw_count(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr)
 {
     int ok = disk_rw_do(d, lba, cnt, buf, wr);
     if (!ok) disk_st_fail++;
     else if (wr) { disk_st_wr++; disk_st_wr_b += (uint64_t)cnt * d->ssz; }
     else { disk_st_rd++; disk_st_rd_b += (uint64_t)cnt * d->ssz; }
     return ok;
+}
+/* Callers that cannot wait (INT 13h, reads): a refused host write is the
+ * guest's error; with -werror stop the machine pauses all the same. */
+int disk_rw(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr)
+{
+    if (!wr) return disk_rw_count(d, lba, cnt, buf, 0);
+    host_io_error();   /* forget older failures */
+    if (disk_rw_count(d, lba, cnt, buf, 1)) return 1;
+    int k = host_io_error();
+    if (k != HOST_IO_OK) disk_guard_failed(d, k, 0);
+    return 0;
+}
+int disk_write_hold(Disk *d, uint64_t lba, uint32_t cnt, const uint8_t *buf)
+{
+    if (!d->present || d->ro) return 0;
+    if (!g_werror_stop) return disk_rw(d, lba, cnt, (uint8_t *)buf, 1);
+    if (!disk_guard_may_write(d, (uint64_t)cnt * d->ssz)) return DISK_HOLD;
+    host_io_error();
+    if (disk_rw_count(d, lba, cnt, (uint8_t *)buf, 1)) return 1;
+    int k = host_io_error();
+    if (k == HOST_IO_OK) return 0;    /* not the host's doing: a bad range, a full in-memory overlay */
+    return disk_guard_failed(d, k, 1) ? DISK_HOLD : 0;
+}
+
+/* TRIM. Raw images: holes punched (zeros afterwards). VDI: vdi_discard().
+ * Failures to free space are not errors: the guest only gave a hint. */
+int disk_discard(Disk *d, uint64_t lba, uint64_t cnt)
+{
+    if (!d->present || d->ro || lba > d->nsec || cnt > d->nsec - lba) return 0;
+    if (!cnt) return 1;
+    uint64_t off = d->off + lba * d->ssz, n = cnt * d->ssz;
+    if (d->vdi) return vdi_discard(d, off, n);
+    host_punch(d->h, off, n);
+    host_io_error();
+    return 1;
 }
 static int disk_rw_do(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr)
 {

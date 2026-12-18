@@ -9,6 +9,7 @@
 #include "bios/bios_video.h"
 #include "bios/bios_mouse.h"
 #include "bios/bios_disk.h"
+#include "disk/disk_guard.h"
 #include "dev/dev_pm.h"
 #include "dev/dev_ioapic.h"
 #include "dev/dev_vga.h"
@@ -150,7 +151,9 @@ void ctl_service(void)
     }
     ctl_req_done = 1;
 }
-static int ctl_held(int cpu) { return (ctl_paused || gdb_hold) && !gdb_released[cpu]; }
+/* Held: paused by the control port, stopped by the debugger, or a disk
+ * write the host drive refused (src/disk/disk_guard.c). */
+static int ctl_held(int cpu) { return (ctl_paused || gdb_hold || disk_hold) && !gdb_released[cpu]; }
 /* Snapshots (src/core/vslop_snap.c): a parked CPU reads or sets its own state on
  * its own thread, as KVM and WHP want vCPU calls made. The server thread
  * puts a request in ctl_snap_req[cpu] (1 read into ctl_snap_cpus[cpu], 2
@@ -198,8 +201,10 @@ int ctl_park_step(int cpu, int go)
 void ctl_cpu0_point(void (*idle)(void))
 {
     ctl_service();
+    if (disk_hold) ctl_plat_kick(1);   /* a disk write is held: the other CPUs stop too */
     while (ctl_park_step(0, g_quit != 0)) {
         if (idle) idle();
+        disk_guard_park();             /* retries a held disk write when due */
         UNLOCK();
         host_sleep_ms(2);
         LOCK();
@@ -359,7 +364,8 @@ static const char CTL_HELP[] =
     "  poweroff               switch the machine off now, as pulling the plug: vslop exits\n"
     "  shutdown [SECONDS]     press the ACPI power button: the guest OS shuts down (if it is set to);\n"
     "                         with SECONDS (1-3600), switch the machine off then if it has not\n"
-    "  pause / resume         stop / restart every virtual CPU\n"
+    "  pause / resume         stop / restart every virtual CPU (resume also retries a disk write the\n"
+    "                         host drive refused, -werror stop; `stat` shows such a pause)\n"
     "  snapshot save NAME     the whole machine (RAM, CPUs, devices; not disk contents) to NAME, a bare\n"
     "                         file name in -snapdir DIR or the working folder; never overwrites a file\n"
     "  snapshot load NAME     back to that state (same options and disks; refused, unchanged, if not)\n"
@@ -580,7 +586,7 @@ static void ctl_cmd_stat(CtlConn *c)
     CtlOut o = { 0 };
     int w, h;
     LOCK();
-    co_printf(&o, "paused %d, %d CPU%s, apic %d\n", ctl_paused, g_ncpu, g_ncpu > 1 ? "s" : "", g_apic);
+    co_printf(&o, "paused %d, %d CPU%s, apic %d\n", ctl_paused || disk_hold, g_ncpu, g_ncpu > 1 ? "s" : "", g_apic);
     if (vga_fb_mode(&w, &h)) co_printf(&o, "display: framebuffer %dx%d\n", w, h);
     else co_printf(&o, "display: %s\n", vga_mode == 0x13 ? "mode 13h" : "text 80x25");
     co_printf(&o, "pic master irr %02X isr %02X imr %02X, slave irr %02X isr %02X imr %02X\n",
@@ -588,6 +594,18 @@ static void ctl_cmd_stat(CtlConn *c)
     co_printf(&o, "disk since start: %llu reads (%.1f MB), %llu writes (%.1f MB), %llu failed\n",
               (unsigned long long)disk_st_rd, (double)disk_st_rd_b / 1048576.0,
               (unsigned long long)disk_st_wr, (double)disk_st_wr_b / 1048576.0, (unsigned long long)disk_st_fail);
+    {
+        char m[768];
+        if (disk_guard_msg(m, sizeof m)) co_printf(&o, "disk: PAUSED: %s\n", m);
+        if (hd.present && hd.path && !hd.ro) {
+            char vol[512];
+            uint64_t fr = host_free_space(hd.path, vol, sizeof vol);
+            if (fr == UINT64_MAX) co_printf(&o, "disk: host drive of %s: free space unknown", hd.path);
+            else co_printf(&o, "disk: host drive %s: %llu MB free", vol, (unsigned long long)(fr >> 20));
+            co_printf(&o, " (-disk-reserve %llu MB, -werror %s)\n", (unsigned long long)(g_disk_reserve >> 20),
+                      g_werror_stop ? "stop" : "report");
+        }
+    }
     co_printf(&o, "keyboard: %u PS/2 bytes waiting\n", (unsigned)(kq_w - kq_r));
     co_printf(&o, "acpi: pm1 sts %04X en %04X, power button presses %d\n", pm1_sts, pm1_en, (int)pm_pwrbtn_presses);
     UNLOCK();
@@ -601,10 +619,12 @@ static void ctl_cmd_stat(CtlConn *c)
 static void ctl_cmd_pause(CtlConn *c, int on)
 {
     LOCK();
-    int was = ctl_paused;
+    int was = ctl_paused, held = disk_hold;
     ctl_paused = on;
+    if (!on) disk_guard_resume();   /* a held disk write: try it again now */
     UNLOCK();
     ctl_plat_kick(1);
+    if (!on && held) { ctl_reply(c, "OK resuming: retrying the held disk write (stat says if it is still held)"); return; }
     if (!on) { ctl_reply(c, was ? "OK resumed" : "OK was not paused"); return; }
     for (int ms = 0; ms < CTL_WAIT_MS; ms += 10) {
         int n = 0;

@@ -3,6 +3,7 @@
 #include "dev/dev_ahci.h"
 #include "core/guest_mem.h"
 #include "core/bus.h"
+#include "disk/disk_guard.h"
 
 #define AHCI_MAXXFER (64u << 20)
 
@@ -185,7 +186,9 @@ int64_t ahci_disk_xfer(const uint8_t *t, int prdtl, Disk *dk, uint64_t lba, uint
     if (!b) return -1;
     if (wr) {
         int64_t m = ahci_prdt_copy(t, prdtl, b, n, 0);
-        return m == (int64_t)n && disk_rw(dk, lba, cnt, b, 1) ? m : -1;
+        if (m != (int64_t)n) return -1;
+        int r = disk_write_hold(dk, lba, cnt, b);
+        return r == DISK_HOLD ? AHCI_XFER_HELD : r ? m : -1;
     }
     if (!disk_rw(dk, lba, cnt, b, 0)) return -1;
     return ahci_prdt_copy(t, prdtl, b, n, 1);
@@ -232,6 +235,7 @@ static int ahci_ncq(AhciPort *p, int slot, const uint8_t *fis, const uint8_t *t,
     p->ci &= ~(1u << slot);                   /* the command FIS was taken */
     int64_t m = -1;
     if (lba + cnt <= d->disk->nsec && !(wr && d->disk->ro)) m = ahci_disk_xfer(t, prdtl, d->disk, lba, cnt, wr);
+    if (m == AHCI_XFER_HELD) { p->ci |= 1u << slot; return 2; }   /* run again by ahci_retry() */
     if (m < 0) {
         if (ahci_dbg()) fprintf(stderr, "ahci: port %d NCQ %s lba %llX count %u FAILED (prdtl %d)\n", (int)(p - ahci.p),
                                 wr ? "write" : "read", (unsigned long long)lba, (unsigned)cnt, prdtl);
@@ -249,7 +253,8 @@ static int ahci_ncq(AhciPort *p, int slot, const uint8_t *fis, const uint8_t *t,
     return 1;
 }
 
-/* Run command slot `slot`. 0: it failed, and the port stops (PxIS.TFES). */
+/* Run command slot `slot`. 0: it failed, and the port stops (PxIS.TFES);
+ * 2: a write is held (disk_guard.h), the slot stays in PxCI. */
 static int ahci_exec(AhciPort *p, int slot)
 {
     AtaChan *c = &p->ch;
@@ -306,7 +311,15 @@ static int ahci_exec(AhciPort *p, int slot)
         pio = c->dma == DMA_NONE; to_host = !wr;
         c->dma = DMA_NONE;
         m = ahci_disk_xfer(t, prdtl, d->disk, c->lba, c->left, wr);
+        if (m == AHCI_XFER_HELD) { c->xfer = X_NONE; return 2; }
         if (m < 0) ata_abort(c, 0x10); else ata_done(c, 0);
+    } else if (c->dma == DMA_TRIM) {          /* DATA SET MANAGEMENT: the range list from the guest */
+        uint64_t n = (uint64_t)c->left * 512;
+        uint8_t *b = ahci_buffer(n);
+        c->dma = DMA_NONE;
+        m = b ? ahci_prdt_copy(t, prdtl, b, n, 0) : -1;
+        if (m != (int64_t)n || !ata_trim(d->disk, b, (uint32_t)n)) { m = -1; ata_abort(c, 0x04); }
+        else ata_done(c, 0);
     } else if (c->xfer == X_IN) {             /* IDENTIFY (PACKET) DEVICE */
         if (cmd == 0xEC) {                    /* SATA: NCQ, 32 deep; Gen 1-3 speeds */
             c->buf[150] = 31; c->buf[151] = 0;
@@ -338,11 +351,13 @@ static int ahci_exec(AhciPort *p, int slot)
 
 static void ahci_run(AhciPort *p)
 {
-    if (!(p->cmd & PCMD_ST) || p->halted || !ahci.pci || !(ahci.pci->cfg[0x04] & 4)) return;
+    if (!(p->cmd & PCMD_ST) || p->halted || p->held || !ahci.pci || !(ahci.pci->cfg[0x04] & 4)) return;
     for (int slot = 0; slot < 32 && p->ci; slot++) {
         if (!(p->ci & (1u << slot))) continue;
         p->cmd = (p->cmd & ~0x1F00u) | (uint32_t)slot << 8;   /* CCS */
-        if (!ahci_exec(p, slot)) { p->halted = 1; break; }
+        int r = ahci_exec(p, slot);
+        if (r == 2) { p->held = 1; break; }
+        if (!r) { p->halted = 1; break; }
     }
     ahci_update_irq();
 }
@@ -352,7 +367,7 @@ static void ahci_port_reset(AhciPort *p)
 {
     p->is = p->ie = p->serr = p->sact = p->ci = p->sctl = 0;
     p->cmd = PCMD_SUD | PCMD_POD;
-    p->halted = 0; p->init_d2h = 0;
+    p->halted = 0; p->held = 0; p->init_d2h = 0;
     ahci_signature(p);
 }
 static void ahci_hba_reset(void)
@@ -423,7 +438,7 @@ static void ahci_reg_wr(uint32_t off, uint32_t v, uint32_t m)
         p->cmd = (n & PCMD_RW) | PCMD_SUD | PCMD_POD | (old & 0x1F00u);
         if (n & PCMD_CLO) p->tfd &= ~(uint32_t)(ATA_BSY | ATA_DRQ);
         if (p->cmd & PCMD_ST) p->cmd |= PCMD_CR;
-        else { p->ci = p->sact = 0; p->halted = 0; p->cmd &= ~0x1F00u; }
+        else { p->ci = p->sact = 0; p->halted = 0; p->held = 0; p->cmd &= ~0x1F00u; }
         if (p->cmd & PCMD_FRE) {
             p->cmd |= PCMD_FR;
             if (!(old & PCMD_FRE) && !p->init_d2h && p->ch.d[0].disk) { p->init_d2h = 1; ahci_d2h(p); }
@@ -501,9 +516,22 @@ static void ahci_pci_add(void)
     bus_move_mmio(ahci.mmio, 1, 0);
 }
 
+/* The machine resumes after a held write (disk_guard.h): the ports run
+ * their commands again from the held one. */
+static void ahci_retry(void)
+{
+    for (int i = 0; i < AHCI_PORTS; i++) {
+        AhciPort *p = &ahci.p[i];
+        if (!p->held) continue;
+        p->held = 0;
+        ahci_run(p);
+    }
+}
+
 void ahci_register(void)
 {
     if (!ahci_has_disks()) return;
+    disk_hold_register(ahci_retry);
     ahci.mmio = bus_add_mmio(1, 0, ahci_rd, ahci_wr, NULL);
     pci_add_device(ahci_pci_add);
 }

@@ -70,7 +70,27 @@ int  host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void
 /* Replace the file at `path` with these bytes, atomically (a crash leaves the
  * old or the new contents, never a mix); creates it if missing. 1 = ok. */
 int  host_save_file(const char *path, const void *p, uint32_t n);
-void     vm_create(void);                 /* fresh VM + vCPU in reset state, `ram` mapped at 0 */
+/* Disk safety (src/disk/disk_guard.c, -werror, -disk-reserve, TRIM, -compact).
+ * host_io_error(): why the last host_pwrite()/host_save_file()/host_punch()/
+ * host_truncate()/host_flush() that failed on this thread failed, and
+ * forget it: HOST_IO_OK (nothing failed since the last call), HOST_IO_FULL
+ * (no space on the host drive, over quota, or over the file-size limit),
+ * HOST_IO_OTHER. */
+enum { HOST_IO_OK, HOST_IO_FULL, HOST_IO_OTHER };
+int      host_io_error(void);
+/* Bytes free for this user on the drive holding `path` (a file or folder);
+ * UINT64_MAX = cannot tell. vol (may be NULL): that drive's name for
+ * messages ("D:\", "/home"). */
+uint64_t host_free_space(const char *path, char *vol, size_t voln);
+/* Give bytes [off, off+n) of the file back to the host drive: they read as
+ * zeros afterwards and the file keeps its size (Linux: a punched hole;
+ * Windows: the file made sparse, then FSCTL_SET_ZERO_DATA). 1 = done; 0 =
+ * the file system cannot (contents unchanged) or it failed. */
+int      host_punch(HostFile f, uint64_t off, uint64_t n);
+uint64_t host_alloc_size(HostFile f);           /* bytes the file really takes on the drive */
+int      host_truncate(HostFile f, uint64_t size);   /* 1 = ok */
+int      host_flush(HostFile f);                     /* to stable storage; 1 = ok */
+void     vm_create(void);                /* fresh VM + vCPU in reset state, `ram` mapped at 0 */
 void     hv_msi(uint64_t addr, uint32_t data);   /* send an MSI (APIC message) to the local APICs */
 void     vm_destroy(void);
 void     regs_get(struct Regs *r);
