@@ -239,7 +239,7 @@ is made, in [docs/RELEASING.md](docs/RELEASING.md).
 | `-kbd us\|fi` | The guest's keyboard layout, for text typed into it (Ctrl+Shift+V, the control port's `keys`): US (default) or Finnish/Swedish |
 | `-usb`     | USB 3 controller with a tablet and keyboard: once the guest has a USB driver, the pointer follows the host's without capture |
 | `-virtio-input` | virtio keyboard and tablet (PCI 00:10.0 and 00:11.0). Keys and the pointer go to them once the guest's driver runs (Linux has it built in or as `virtio_input`; Windows: vioinput from the guest tools disc), before that to USB (`-usb`) or PS/2 as without them; the pointer follows the host's without capture. On by itself with `-profile secure` |
-| `-profile secure` | Only paravirtual devices, for guests you do not trust (see "The secure profile" below): needs `-bios`; virtio-gpu, virtio-input, virtio-net (internet only); AHCI only for `-cdrom`/`-guest-tools`; no IDE, e1000e, USB. Options that would add a legacy device are refused |
+| `-profile secure` | Only paravirtual devices, for guests you do not trust (see "The secure profile" below): needs `-bios`; virtio-gpu, virtio-input, virtio-net (internet only), the hard disk on virtio-blk; AHCI only for `-cdrom`/`-guest-tools`; no IDE, e1000e, USB. Options that would add a legacy device are refused |
 | `-tpm FILE` | TPM 2.0 (for UEFI firmware and the OS; Windows 11 needs one). Its permanent state (keys, NV memory) is kept in FILE, created if missing. **Keep FILE as safe as the disk image itself**: it holds the TPM's secrets, among them what protects BitLocker's keys and Windows Hello, so whoever has FILE and the disk can unlock the disk. Copy, back up and delete the two together; on Linux vslop creates FILE readable by its owner only (0600), on Windows it gets the folder's permissions, so keep it in a folder only you can read. Only in builds made with libtpms (see "Licences of linked libraries") |
 | `-share TAG=DIR[,ro][,reserve=MB]` | Shared folder: host folder DIR appears in the guest under the name TAG (virtio-fs; see "Shared folders" below). `,ro` makes it read-only; `,reserve=MB`: the guest's writes there fail (no space) while the host drive has less than MB free. Up to 8 |
 | `-smp`     | Number of virtual CPUs (needs the APIC; default 1) |
@@ -280,8 +280,8 @@ their code (SECURITY.md, "The secure profile"). What it turns on and off:
   virtio-net for `-net user` - always `restrict=internet`, never the host
 - CD-ROMs (`-cdrom`, `-guest-tools`) on AHCI, which is there only when
   one is given; no IDE controller
-- the hard disk: on virtio-blk once that is merged; until then `-hda` is
-  refused under the profile (boot a live ISO or `-kernel`)
+- the hard disk (`-hda`) on virtio-blk (`-hd-bus virtio`; another
+  `-hd-bus` is refused)
 - refused: `-usb`, `-ide`, `-fda`, `-vga std`, `-nested`, `-noapic`,
   `-net user,host`, `model=e1000e`, `-share` without `,ro`, `-control` or
   `-serial tcp:` on another address than 127.x (on 127.0.0.1 they work,
@@ -295,7 +295,7 @@ their code (SECURITY.md, "The secure profile"). What it turns on and off:
 
 vslop prints what the profile turned on and off when it starts. A guest
 needs virtio drivers: Linux has them; Windows needs NetKVM, viogpudo and
-vioinput from the guest tools disc (and, later, viostor for virtio-blk),
+vioinput and viostor from the guest tools disc,
 so install Windows without the profile first. In `-config`: `profile =
 secure`; in vslop-manager: the "Linux, secure profile (virtio only)"
 preset for a new VM.

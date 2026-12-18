@@ -861,10 +861,10 @@ Device status in one line each (Linux/KVM):
   for -cdrom/-guest-tools; refuses -usb/-ide/-fda/-vga std/-nested/
   -noapic/,host/model=e1000e/rw -share/non-loopback -control and -serial;
   agent only with -agent, file transfer only with -agent-files. `-hda`
-  refused until virtio-blk is merged (one marked line in profile.c:
-  PROFILE_HD_VIRTIO + `g_hd_bus`). Manager preset "Linux, secure profile
-  (virtio only)" (`profile = secure` in vm.cfg; picks "no disk" until
-  virtio-blk). Guest tools disc: vioinput (+ viohidkmdf) from the pinned
+  goes on virtio-blk (`g_hd_bus = HD_BUS_VIRTIO`; any other `-hd-bus`
+  refused; KVM: the guest sees 1AF4:1042 and no AHCI). Manager preset
+  "Linux, secure profile (virtio only)" (`profile = secure` in vm.cfg; a
+  new 32 GB disk as the other presets). Guest tools disc: vioinput (+ viohidkmdf) from the pinned
   virtio-win 0.1.302, `install.ps1 -NoInput`. Tested:
   `tests/test_virtio_input.sh` (ASan+UBSan, incl. the profile's checks
   and PCI functions), fuzz target `virtio_input`, KVM

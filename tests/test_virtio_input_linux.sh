@@ -7,7 +7,7 @@
 # an arrow key, pointer moves with a click and the wheel, then Esc: each
 # must arrive as evdev events from the virtio keyboard / tablet (key codes,
 # absolute X/Y, BTN_LEFT, REL_WHEEL).
-# Second run: -profile secure with OVMF (-bios) and -kernel, -net user: the
+# Second run: -profile secure with OVMF (-bios), -kernel, -net user and -hda (on virtio-blk): the
 # same events, and the guest's PCI bus must hold only the expected devices
 # (no IDE, AHCI, e1000e, xHCI; virtio-vga, virtio-net, two virtio-input).
 # Skips without /dev/kvm, the ISO (tests/test_iso_boot.sh downloads it),
@@ -96,14 +96,16 @@ R1="keys, text, arrows, tablet moves, click and wheel arrive as evdev events"
 
 if [ ! -f "$OVMF" ]; then echo "PASS: virtio-input under Linux: $R1 (OVMF not installed: -profile secure not tried)"; exit 0; fi
 LOG2=build/test-virtio-input-profile.log
+HD2=build/test-virtio-input-profile.img   # -hda under the profile: must land on virtio-blk
+rm -f "$HD2"; truncate -s 64M "$HD2"
 for try in 1 2 3; do
-    if run $LOG2 -profile secure -bios "$OVMF" -net user -m 512; then
+    if run $LOG2 -profile secure -bios "$OVMF" -net user -m 512 -hda "$HD2"; then
         P=$(tr -d '\r' <"$LOG2" | grep '^PCI ' | sort | tr '\n' ' ')
         bad=""
         for id in 0x8086:0x7010 0x8086:0x2922 0x8086:0x10d3 0x1b36:0x000d; do
             echo "$P" | grep -q "$id" && bad="$bad $id"
         done
-        for id in 0x1af4:0x1050 0x1af4:0x1041; do
+        for id in 0x1af4:0x1050 0x1af4:0x1041 0x1af4:0x1042; do
             echo "$P" | grep -q "$id" || bad="$bad missing-$id"
         done
         [ "$(echo "$P" | grep -o '0x1af4:0x1052' | wc -l)" = 2 ] || bad="$bad not-two-virtio-input"

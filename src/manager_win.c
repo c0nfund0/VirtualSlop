@@ -994,8 +994,6 @@ static INT_PTR CALLBACK new_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             if (HIWORD(w) == CBN_SELCHANGE) {
                 int k = (int)SendDlgItemMessageW(d, IDC_OS, CB_GETCURSEL, 0, 0);
                 SetDlgItemInt(d, IDC_DISK_GB, k == MGR_OS_WIN11 ? 64 : k == MGR_OS_LINUX || k == MGR_OS_SECURE ? 32 : 2, FALSE);
-                /* TODO(virtio-blk): -profile secure takes no -hda until virtio-blk is merged: no disk by default */
-                if (k == MGR_OS_SECURE) CheckRadioButton(d, IDC_DISK_NEW, IDC_DISK_NONE, IDC_DISK_NONE);
             }
             return TRUE;
         case IDC_DISK_BROWSE:
