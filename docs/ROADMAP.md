@@ -788,6 +788,25 @@ vCPU register capture (needed before `snapshot load` is safe to run on a
 live guest), and save/load for every device module after Stage 2.
 
 ## Later
+Network modes (owner, 2026-12-18), per network card, chosen on the
+command line and in vslop-manager's Settings:
+- **NAT** (`-net user`, today): from the review plan, P0: no host access
+  unless asked (`-net user,host` or a manager setting, owner's decision);
+  options for what NAT reaches: the internet only, plus the home LAN, plus
+  this computer (`restrict=` style switches).
+- **Bridged:** the VM is a full machine on the host's LAN with its own MAC
+  and DHCP address. Windows has no user-mode way to put frames on a
+  physical adapter: candidates are the Hyper-V virtual switch through the
+  Host Compute Network (HCN/HNS) API (fits WHP; needs Hyper-V's switch,
+  which WHP hosts usually have), Npcap/WinPcap-style injection (third-party
+  driver, licence check needed) or a TAP adapter. Research first, then one
+  backend; Linux: a TAP device on a bridge.
+- **Internal network (VMs only):** VMs on the same named network see each
+  other, with no internet and no host - a virtual switch inside vslop
+  between processes (`-net internal,name=NAME`; a hub over owner-only
+  named pipes or shared memory on Windows, Unix sockets on Linux), as
+  VirtualBox's "Internal network". Optionally DHCP from the switch.
+- Several cards per VM (e.g. one NAT, one internal), each with its own mode.
 Background VMs (owner, 2026-12-17): `vslop-manager.exe` installs a VM as a
 Windows service (one per VM, automatic or delayed start, a low-privilege
 virtual service account with access to that VM's folder only) and
