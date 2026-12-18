@@ -883,9 +883,19 @@ version 2, so a vslop program built with the TPM (linked with libtpms and
 OpenSSL) is distributed under the GPL version 3. vslop's own source stays
 GPL-2.0-or-later, and a build without libtpms has no such dependency.
 `make` links libtpms when it finds it in `build/third_party/libtpms`
-(`tools/fetch_libtpms.sh` puts Ubuntu's package there); for the Windows build,
-`tools/build_mingw_tpm.sh` cross-compiles OpenSSL and libtpms into
-`build/third_party/mingw`.
+(`tools/fetch_libtpms.sh` builds it there from upstream source, against the
+distribution's OpenSSL); for the Windows build, `tools/build_mingw_tpm.sh`
+cross-compiles OpenSSL, libtpms and TRE (a POSIX regex library libtpms
+needs on Windows; BSD-2-Clause) into `build/third_party/mingw`. Both
+scripts take their versions, URLs and SHA-256 hashes from
+`tools/third_party.lock` and refuse a download that does not match:
+libtpms 0.10.3, OpenSSL 3.5.10 (LTS) and TRE 0.9.0 since 2026-12-18
+(before: libtpms 0.9.6 and OpenSSL 3.0.15 on Windows, Ubuntu's 0.9.3 on
+Linux). TPM state files (`-tpm`) made with the older builds load
+unchanged, and files written by the new ones still load in the old ones.
+To update, see the top of `tools/third_party.lock`; delete
+`build/third_party/libtpms` and `build/third_party/mingw` before running
+the scripts again.
 
 The Linux window (`-display sdl`) is SDL2 (https://libsdl.org, zlib licence,
 compatible with GPL-2.0-or-later), linked dynamically and optional.

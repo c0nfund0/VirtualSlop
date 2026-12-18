@@ -785,6 +785,41 @@ control messages, oversized chains, bad names, size lies, partial files);
 fuzz target `agent` (device + agent, files really written): 1.26 M runs
 in 5 minutes on 2026-12-18, no crash, no UBSan report.
 
+## Third-party dependencies: libtpms and OpenSSL (2026-12-18)
+
+The TPM runs guest-supplied commands through libtpms, and libtpms reads
+the `-tpm` state file (host-owned, but restored on every start): its bugs
+are vslop's attack surface. Versions are pinned with SHA-256 in
+`tools/third_party.lock`, used by `tools/build_mingw_tpm.sh` (Windows) and
+`tools/fetch_libtpms.sh` (Linux); a mismatching download is refused.
+
+- **libtpms 0.10.3** on both platforms (was 0.9.6 on Windows, Ubuntu
+  22.04's 0.9.3-0ubuntu1.22.04.2 on Linux). Fixes CVE-2025-49133
+  (HMAC signing, out-of-bounds access / abort; fixed upstream in 0.10.1 /
+  0.9.7 - Ubuntu's package had it backported, the Windows build did not),
+  CVE-2026-21444 (0.10.x only), and the 2026-12 advisories: CVE-2026-85769,
+  GHSA-3j28-cv9j-8gmr (out-of-bounds reads when unmarshalling TPM 2 state),
+  GHSA-m5jc-r52r-v223, and TPM 1.2 ones vslop does not build
+  (`--without-tpm1`). Ubuntu's package had none of the 2026-12 fixes when
+  checked, which is why the Linux build now uses upstream too. The tarball
+  is GitHub's archive of tag v0.10.3; its hash was checked against the
+  maintainer's GPG signature on the release page.
+- **OpenSSL 3.5.10** (LTS until 2030-04) in the Windows build; 3.0, which
+  the build used before (3.0.15), went out of support in 2026-09. The Linux
+  build links the distribution's libcrypto, updated by the distribution.
+- **TRE 0.9.0** (POSIX regex, Windows build only): libtpms 0.10 matches
+  TPM profiles (JSON, also stored in the state file) with regular
+  expressions MinGW lacks. Fixed patterns; the subject is the profile text.
+- The Windows build of libtpms used its own crypto code instead of
+  OpenSSL's functions until now (configure's link checks failed against a
+  static libcrypto without Windows' system libraries); it now uses
+  OpenSSL's, as on Linux. State files are compatible both ways (checked
+  with a persistent key and the owner seed, old and new builds, both
+  platforms).
+- Watching for new advisories: github.com/stefanberger/libtpms/security
+  and openssl-library.org/news/vulnerabilities; the lock file's header says
+  how to update.
+
 ## Findings
 
 ### SEC-001 - INT 13h extended read/write: 64-bit buffer address wraps the RAM check (host memory read and write)

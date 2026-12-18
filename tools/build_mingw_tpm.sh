@@ -64,8 +64,13 @@ if [ ! -e "$P/lib/libtpms.a" ]; then
     tar -xzf "$W/libtpms.tar.gz" -C "$W/libtpms" --strip-components=1
     # libtpms supports Linux, the BSDs, macOS and Cygwin, not MinGW. What it
     # misses: glibc's <endian.h>/<byteswap.h>, byte order from <netinet/in.h>,
-    # dprintf/vdprintf/asprintf, <regex.h> (TRE, above); and its OS checks, which treat Windows like
-    # Cygwin once _WIN32 is added (the one change to its source). Its BN radix
+    # dprintf/vdprintf/asprintf/vasprintf/strndup/index, <regex.h> (TRE,
+    # above); and its OS checks, which treat Windows like Cygwin (or Unix,
+    # for its simulator's system headers) once _WIN32 is added (the only
+    # changes to its source). LIBS: what a static libcrypto needs on
+    # Windows; without it configure's link tests fail and libtpms quietly
+    # uses its own code instead of OpenSSL's functions (0.9.6 was built that
+    # way). Its BN radix
     # is set by hand: 64-bit OpenSSL on Windows is SIXTY_FOUR_BIT (long is 32
     # bits), which libtpms' own check does not recognise.
     C="$W/compat"
@@ -117,6 +122,7 @@ H
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdlib.h>
+#include <string.h>
 #include <io.h>
 static inline int vdprintf(int fd, const char *f, va_list a)
 {
@@ -133,30 +139,50 @@ static inline int dprintf(int fd, const char *f, ...)
     va_end(a);
     return n;
 }
+static inline int compat_vasprintf(char **out, const char *f, va_list a)
+{
+    va_list c;
+    va_copy(c, a);
+    int n = vsnprintf(NULL, 0, f, c);
+    va_end(c);
+    *out = NULL;
+    if (n < 0 || !(*out = (char *)malloc((size_t)n + 1))) return -1;
+    vsnprintf(*out, (size_t)n + 1, f, a);
+    return n;
+}
 static inline int compat_asprintf(char **out, const char *f, ...)
 {
     va_list a;
     va_start(a, f);
-    int n = vsnprintf(NULL, 0, f, a);
-    va_end(a);
-    *out = NULL;
-    if (n < 0 || !(*out = (char *)malloc((size_t)n + 1))) return -1;
-    va_start(a, f);
-    vsnprintf(*out, (size_t)n + 1, f, a);
+    int n = compat_vasprintf(out, f, a);
     va_end(a);
     return n;
 }
+static inline char *compat_strndup(const char *s, size_t n)
+{
+    size_t l = strnlen(s, n);
+    char *d = (char *)malloc(l + 1);
+    if (d) { memcpy(d, s, l); d[l] = 0; }
+    return d;
+}
 #define asprintf compat_asprintf
+#define vasprintf compat_vasprintf
+#define strndup compat_strndup
+#define index(s, c) strchr(s, c)
 H
     ( cd "$W/libtpms" &&
       sed -i 's/defined __linux__ || defined __CYGWIN__/& || defined _WIN32/' \
           src/tpm2/TpmProfile_Common.h src/tpm2/CompilerDependencies_gcc.h &&
       grep -q _WIN32 src/tpm2/TpmProfile_Common.h &&
       grep -q _WIN32 src/tpm2/CompilerDependencies_gcc.h &&
+      sed -i 's/defined(__unix__) || defined(__APPLE__)/& || defined(_WIN32)/' \
+          src/tpm2/simulator_sysheaders.h &&
+      grep -q _WIN32 src/tpm2/simulator_sysheaders.h &&
       NOCONFIGURE=1 ./autogen.sh &&
       PKG_CONFIG_PATH="$P/lib/pkgconfig" \
       CPPFLAGS="-I$P/include -I$C -include $C/mingw_compat.h -DRADIX_BITS=64 -D__USE_MINGW_ANSI_STDIO=1" \
       CFLAGS="-O2 -Wno-error" LDFLAGS="-L$P/lib" \
+      LIBS="-lcrypt32 -lbcrypt -ladvapi32 -lws2_32 -luser32" \
       ./configure --host=x86_64-w64-mingw32 --prefix="$P" --libdir="$P/lib" \
           --with-openssl --with-tpm2 --without-tpm1 --disable-shared --enable-static &&
       make -j"$J" &&

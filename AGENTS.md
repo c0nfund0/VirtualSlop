@@ -412,7 +412,11 @@ Device status in one line each (Linux/KVM):
 - TPM 2.0 (`-tpm FILE`): CRB at FED40000h (`src/dev/dev_tpm.c`) with libtpms
   behind it, ACPI `TPM2` + DSDT `MSFT0101`, permanent state in FILE. Only in
   builds linked with libtpms + OpenSSL 3 (then GPLv3, README.md); Linux:
-  `tools/fetch_libtpms.sh`, Windows/MinGW: `tools/build_mingw_tpm.sh`.
+  `tools/fetch_libtpms.sh`, Windows/MinGW: `tools/build_mingw_tpm.sh`,
+  both from `tools/third_party.lock` (pinned + SHA-256; 2026-12-18:
+  libtpms 0.10.3 on both, OpenSSL 3.5.10 LTS + TRE 0.9.0 for MinGW;
+  CVE-2025-49133 and the 2026-12 libtpms advisories fixed; 0.9.x state
+  files load, and 0.10.3-written ones load in 0.9.x).
   Unit test (`tests/test_tpm.sh`, also under Wine with `TPM_WINE=1`); on
   WHP Windows 11 setup finds and uses it (2026-12-16). Needs the APIC (ACPI)
   to be found. Physical presence (PPI 1.3, 2026-12-17): the QEMU/OVMF
@@ -822,9 +826,10 @@ test scripts get the same lists from `tests/srcs.sh`.
 - `tools/vslop_ctl.py` - the control port's client (Python 3, standard
   library only); `screen FILE.png` saves the display; `gdb-proxy PORT` /
   `gdb-stdio` connect stock gdb to the GDB stub
-- `tools/fetch_libtpms.sh` - Ubuntu's libtpms into `build/third_party/libtpms`
-  (what `make` links); `tools/build_mingw_tpm.sh` - OpenSSL + libtpms
-  cross-compiled for `vslop.exe` into `build/third_party/mingw`
+- `tools/fetch_libtpms.sh` - libtpms built from pinned upstream source into
+  `build/third_party/libtpms` (what `make` links); `tools/build_mingw_tpm.sh`
+  - OpenSSL + libtpms + TRE cross-compiled for `vslop.exe` into
+  `build/third_party/mingw`; versions and hashes in `tools/third_party.lock`
 - `tools/vslop_emu.py` - pure-software interpreter for the boot sector, for
   machines with no hypervisor at all; also renders the site's screenshot
   (`--png`)

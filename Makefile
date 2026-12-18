@@ -19,7 +19,8 @@ WINDRES := x86_64-w64-mingw32-windres
 WHPHDR := /usr/x86_64-w64-mingw32/include/winhvplatform.h
 # TPM 2.0 (-tpm) needs libtpms, linked statically, and OpenSSL's libcrypto.
 # libtpms is looked for in LIBTPMS_DIR (include/libtpms/, lib/libtpms.a);
-# tools/fetch_libtpms.sh puts Ubuntu's package there. Without it vslop builds
+# tools/fetch_libtpms.sh builds the pinned upstream release there (versions
+# and hashes in tools/third_party.lock). Without it vslop builds
 # with no TPM, and -tpm says so.
 LIBTPMS_DIR ?= $(B)/third_party/libtpms
 TPM_A  := $(wildcard $(LIBTPMS_DIR)/lib/libtpms.a)
