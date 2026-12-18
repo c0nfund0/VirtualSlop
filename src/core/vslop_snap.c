@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* vslop_snap.c - see vslop_snap.h. */
 #include "core/vslop_snap.h"
+#include "disk/disk_guard.h"
 #include "core/guest_mem.h"
 #include "dev/pic_pit.h"
 #include "dev/cmos.h"
@@ -189,9 +190,24 @@ int snap_save_ex(const char *path, const CpuState *cpus)
     int built = snap_build_ex(&out, cpus);
     UNLOCK();
     if (!built) return 0;
+    /* Disk safety (src/disk/disk_guard.h): a snapshot must not be what
+     * fills the host drive under the guest's disk - refused unless it fits
+     * with the -disk-reserve to spare. A write that fails anyway leaves no
+     * partial file (host_save_file() writes NAME.new and renames it). */
+    char vol[512];
+    uint64_t fr = host_free_space(path, vol, sizeof vol);
+    if (fr != UINT64_MAX && (fr < out.n || fr - out.n < g_disk_reserve)) {
+        free(out.p);
+        return snap_fail("not enough free space on %s: the snapshot is %llu MB and %llu MB are to stay free "
+                         "(-disk-reserve); %llu MB free", vol, (unsigned long long)(out.n >> 20),
+                         (unsigned long long)(g_disk_reserve >> 20), (unsigned long long)(fr >> 20));
+    }
+    host_io_error();
     int ok = out.n <= 0xFFFFFFFFu && host_save_file(path, out.p, (uint32_t)out.n);
     free(out.p);
-    return ok ? 1 : snap_fail("could not write the file");
+    if (ok) return 1;
+    return snap_fail(host_io_error() == HOST_IO_FULL ? "could not write the file: host disk full (nothing was left behind)"
+                                                     : "could not write the file (nothing was left behind)");
 }
 int snap_save(const char *path) { return snap_save_ex(path, NULL); }
 

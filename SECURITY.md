@@ -698,6 +698,27 @@ target `snapshot` (`tests/fuzz/fuzz_snapshot.c`: raw sections, and edits
 to a valid snapshot; checks a refused file leaves RAM unchanged):
 328,813 runs in 10 minutes on 2026-12-18, no crash, no UBSan report.
 
+
+## Disk safety and TRIM (2026-12-18)
+
+New guest input: the DATA SET MANAGEMENT (TRIM) range list, read from guest
+memory by the IDE bus master or the AHCI PRDT (`ata_trim()` in
+`src/dev/dev_ata.c`). At most `ATA_DSM_MAX` (8) 512-byte blocks per
+command (count 0 or more is aborted, as is DSM without the TRIM bit); every
+entry is checked against the disk's size (`lba > nsec || cnt > nsec - lba`,
+no wrap) before any is applied, so a bad list changes nothing. Read-only
+images, the older images of a VDI chain and in-memory overlays are never
+trimmed; a VDI trims whole blocks only. A trimmed VDI block in a
+differencing image is marked ZERO, so it cannot expose the parent's (older)
+data in place of what the guest discarded. Host side: `host_punch()`
+releases only ranges inside the image file.
+
+A held write keeps the command busy; while held the guest can only reset
+the controller (IDE SRST, AHCI port stop/reset), which drops it. The
+machine pause it causes is the control port's (SEC-006 applies as before).
+Tested: `tests/test_disk_guard.sh` (bad ranges, oversize lists, LBA
+2^48-1), fuzz targets `ide`, `ahci` (DSM reachable) and `vdi` (discard
+mixed with writes).
 ## Findings
 
 ### SEC-001 - INT 13h extended read/write: 64-bit buffer address wraps the RAM check (host memory read and write)

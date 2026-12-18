@@ -17,7 +17,12 @@
  * so a guest can use either path, or both.
  *
  * ATA: IDENTIFY, READ/WRITE SECTORS (LBA28, LBA48, CHS, single and
- * MULTIPLE), READ/WRITE DMA (LBA28, LBA48), the usual housekeeping commands. ATAPI: the PACKET command with
+ * MULTIPLE), READ/WRITE DMA (LBA28, LBA48), DATA SET MANAGEMENT with TRIM
+ * (06h, by DMA; IDENTIFY word 169 says so, word 105 allows ATA_DSM_MAX
+ * blocks of ranges, word 69 "deterministic read after TRIM" - not "zeros":
+ * a VDI keeps partly trimmed blocks), the usual housekeeping commands. A
+ * write the host refuses with -werror stop is held, busy, until it can be
+ * done (src/disk/disk_guard.h). ATAPI: the PACKET command with
  * the SCSI/MMC commands Linux and DOS CD drivers send while probing and
  * reading a data CD: INQUIRY, READ CAPACITY, READ(10/12), READ TOC, MODE
  * SENSE (capabilities page), REQUEST SENSE, GET CONFIGURATION, GET EVENT
@@ -69,8 +74,10 @@ typedef struct {
     uint8_t bm_cmd, bm_status;                 /* command (start 01h, to-memory 08h), status */
     uint32_t bm_prd;                           /* PRD table address */
     int dma;                                   /* a DMA transfer the device is waiting to do */
+    int held;                                  /* a write the host refused, kept busy until the retry (disk_guard.h) */
 } AtaChan;
-enum { DMA_NONE, DMA_READ, DMA_WRITE, DMA_PKT_IN };
+enum { DMA_NONE, DMA_READ, DMA_WRITE, DMA_PKT_IN, DMA_TRIM };
+#define ATA_DSM_MAX 8                          /* DATA SET MANAGEMENT: 512-byte blocks of ranges per command (IDENTIFY word 105) */
 extern AtaChan ata_ch[2];
 void ata_signature(AtaDev *d);
 void ata_done(AtaChan *c, int irq);
@@ -78,6 +85,10 @@ void ata_abort(AtaChan *c, uint8_t err);
 void atapi_error(AtaChan *c, uint8_t key, uint8_t asc, uint8_t ascq);
 void atapi_packet(AtaChan *c);
 void ata_command(AtaChan *c, uint8_t cmd);
+/* DATA SET MANAGEMENT / TRIM: the guest's range list (n bytes, 8 per
+ * entry: LBA in bits 0-47, sector count in 48-63, 0 = unused) applied to
+ * disk d. 0 = a range is outside the disk (the command fails). */
+int ata_trim(Disk *d, const uint8_t *list, uint32_t n);
 void ata_reset(void);
 void ata_register(void);
 void snap_put_atachan(SnapBuf *b, const AtaChan *c);

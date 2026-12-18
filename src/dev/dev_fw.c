@@ -173,10 +173,12 @@ static void fw_vars_write(void)
         if (fw_vars_failed) fprintf(stderr, "vslop: UEFI variables saved to %s again\n", g_bios_vars);
         fw_vars_failed = 0;
     } else {
+        int full = host_io_error() == HOST_IO_FULL;
         if (!fw_vars_failed++)
-            fprintf(stderr, "vslop: cannot write the UEFI variables to %s; trying again on the next change\n",
-                    g_bios_vars);
-        fw_vars_first = fw_vars_last = 0;   /* no retry loop: the next write marks it again */
+            fprintf(stderr, "vslop: cannot write the UEFI variables to %s%s; they are kept in memory and "
+                    "tried again every 5 s and at exit\n", g_bios_vars, full ? ": host disk full, free space there" : "");
+        /* again in 5 s (fw_vars_poll() waits while "last" is ahead) */
+        fw_vars_first = fw_vars_last = host_ns() + 4000000000ull;
     }
 }
 /* From machine_poll(): save a second after the guest's last flash write,
@@ -185,10 +187,15 @@ void fw_vars_poll(void)
 {
     if (!fw_vars_first) return;
     uint64_t now = host_ns();
+    if (now < fw_vars_last) return;   /* a failed save waits before the next try */
     if (now - fw_vars_last >= 1000000000ull || now - fw_vars_first >= 10000000000ull) fw_vars_write();
 }
 /* Called once, at every point a platform's main loop can end. */
 void fw_vars_save(void)
 {
-    if (fw_flash_len && (fw_vars_first || fw_vars_create)) fw_vars_write();
+    if (fw_flash_len && (fw_vars_first || fw_vars_create)) {
+        fw_vars_write();
+        if (fw_vars_failed) fprintf(stderr, "vslop: the UEFI variables were NOT saved to %s; the guest's latest changes "
+                                    "(boot entries, Secure Boot) are lost\n", g_bios_vars);
+    }
 }

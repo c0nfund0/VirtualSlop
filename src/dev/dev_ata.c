@@ -5,6 +5,7 @@
 #include "core/bus.h"
 #include "dev/pic_pit.h"
 #include "dev/dev_pci.h"
+#include "disk/disk_guard.h"
 
 AtaChan ata_ch[2];
 static int bm_handle;                          /* bus_move_port() handle of the bus-master ports */
@@ -99,6 +100,11 @@ static void ata_identify(AtaChan *c, AtaDev *d)
         w[86] = 0x3400;
         w[87] = 0x4000;
         for (int i = 0; i < 4; i++) w[100 + i] = (uint16_t)(n >> (16 * i));
+        if (!d->disk->ro) {   /* TRIM (DATA SET MANAGEMENT) */
+            w[69] = 0x4000;     /* deterministic read after TRIM */
+            w[105] = ATA_DSM_MAX;
+            w[169] = 0x0001;
+        }
     }
     for (int i = 0; i < 256; i++) { c->buf[2 * i] = L8(w[i]); c->buf[2 * i + 1] = H8(w[i]); }
     c->len = 512; c->pos = 0; c->rw = 0;
@@ -341,6 +347,14 @@ void ata_command(AtaChan *c, uint8_t cmd)
     case 0x25: ata_dma_start(c, d, 1, 0); return;
     case 0xCA: case 0xCB: ata_dma_start(c, d, 0, 1); return;  /* WRITE DMA */
     case 0x35: ata_dma_start(c, d, 1, 1); return;
+    case 0x06: {                                              /* DATA SET MANAGEMENT (48-bit, DMA) */
+        uint32_t n = ((uint32_t)d->hnsect << 8) | d->nsect;
+        if (!(d->feat & 1) || !n || n > ATA_DSM_MAX || d->disk->ro) { ata_abort(c, 0x04); return; }
+        c->lba = 0; c->left = n;
+        c->dma = DMA_TRIM;
+        d->status = ATA_IDLE | ATA_DRQ;
+        bm_run(c);
+        return; }
     case 0xC6:                                                /* SET MULTIPLE MODE */
         if (d->nsect && d->nsect <= 16 && !(d->nsect & (d->nsect - 1))) { d->mult = d->nsect; ata_done(c, 1); }
         else ata_abort(c, 0x04);
@@ -374,7 +388,9 @@ static void ata_buffer_done(AtaChan *c)
         return;
     case X_OUT: {
         uint32_t n = c->len / 512;
-        if (!disk_rw(d->disk, c->lba, n, c->buf, 1)) { ata_abort(c, 0x10); return; }
+        int r = disk_write_hold(d->disk, c->lba, n, c->buf);
+        if (r == DISK_HOLD) { c->held = 1; d->status = ATA_BSY; return; }   /* buffer kept; ata_retry() */
+        if (!r) { ata_abort(c, 0x10); return; }
         c->lba += n; c->left -= n;
         if (c->left) ata_out_block(c, 1); else ata_done(c, 1);
         return; }
@@ -395,7 +411,7 @@ static void ata_buffer_done(AtaChan *c)
 static void bm_run(AtaChan *c)
 {
     AtaDev *d = ata_cur(c);
-    if (!c->dma || !(c->bm_cmd & 1) || !pci_ide || !(pci_ide->cfg[0x04] & 4)) return;
+    if (!c->dma || c->held || !(c->bm_cmd & 1) || !pci_ide || !(pci_ide->cfg[0x04] & 4)) return;
     Disk *dk = d->disk;
     if (!dk) { c->dma = DMA_NONE; return; }
     uint64_t off, total;
@@ -427,13 +443,23 @@ static void bm_run(AtaChan *c)
         if (cnt > total - done) cnt = (uint32_t)(total - done);
         uint8_t *g = gpa_low(a, cnt);
         if (!g) { ok = 0; break; }
-        if (c->dma == DMA_WRITE) memcpy(buf + done, g, cnt);
+        if (c->dma == DMA_WRITE || c->dma == DMA_TRIM) memcpy(buf + done, g, cnt);
         else memcpy(g, buf + done, cnt);
         done += cnt;
         if (eot) break;
     }
     if (ok && done < total) ok = 0;                 /* the guest's buffers were too small */
-    if (ok && c->dma == DMA_WRITE) ok = disk_rw(dk, c->lba, c->left, buf, 1);
+    if (ok && c->dma == DMA_WRITE) {
+        int r = disk_write_hold(dk, c->lba, c->left, buf);
+        if (r == DISK_HOLD) {   /* the transfer stays active and busy; ata_retry() runs it again */
+            free(buf);
+            c->held = 1;
+            d->status = ATA_BSY;
+            return;
+        }
+        ok = r;
+    }
+    if (ok && c->dma == DMA_TRIM) ok = ata_trim(dk, buf, (uint32_t)total);
     free(buf);
 
     int kind = c->dma;
@@ -535,6 +561,7 @@ static void ata_out(void *ctx, uint16_t port, int sz, uint32_t v)
         if ((b & 0x04) && !(old & 0x04)) {                   /* SRST on: busy */
             for (int i = 0; i < 2; i++) if (c->d[i].disk) c->d[i].status = ATA_BSY;
             c->xfer = X_NONE;
+            if (c->held) { c->held = 0; c->dma = DMA_NONE; }  /* the guest gave up on the held write */
         } else if (!(b & 0x04) && (old & 0x04)) {            /* SRST off: reset done */
             ata_signature(&c->d[0]); ata_signature(&c->d[1]);
             c->sel = 0;
@@ -542,6 +569,7 @@ static void ata_out(void *ctx, uint16_t port, int sz, uint32_t v)
         return;
     }
     int reg = port & 7;
+    if (c->held) return;                 /* busy with a held write: the task file is not taken */
     if (reg == 0) {
         if (c->xfer != X_OUT && c->xfer != X_PACKET) return;
         for (int i = 0; i < sz && c->pos < c->len; i++) c->buf[c->pos++] = (uint8_t)(v >> (8 * i));
@@ -574,7 +602,7 @@ void ata_reset(void)
     for (int i = 0; i < 2; i++) {
         AtaChan *c = &ata_ch[i];
         memset(c->d, 0, sizeof c->d);
-        c->sel = 0; c->ctl = 0; c->xfer = X_NONE;
+        c->sel = 0; c->ctl = 0; c->xfer = X_NONE; c->held = 0;
         c->irq = i ? 15 : 14;
     }
     if (hd.present && !ahci_has_disks()) ata_ch[0].d[0].disk = &hd;   /* else on AHCI (dev_ahci.h) */
@@ -589,9 +617,41 @@ void ata_reset(void)
     if (pci_ide) { pci_ide->cfg_written = bm_cfg_written; if (bm_handle) bm_cfg_written(pci_ide); }
 }
 
+/* The machine resumes after a held write (disk_guard.h): run it again. */
+static void ata_retry(void)
+{
+    for (int i = 0; i < 2; i++) {
+        AtaChan *c = &ata_ch[i];
+        if (!c->held) continue;
+        c->held = 0;
+        if (c->dma) bm_run(c);
+        else if (c->xfer == X_OUT) ata_buffer_done(c);
+    }
+}
+
+/* DATA SET MANAGEMENT, TRIM (dev_ata.h). Every range is checked before any
+ * is applied; neighbours are merged so a long list costs few host calls. */
+int ata_trim(Disk *d, const uint8_t *list, uint32_t n)
+{
+    for (uint32_t i = 0; i + 8 <= n; i += 8) {
+        uint64_t e = rd32_p(list + i) | (uint64_t)rd32_p(list + i + 4) << 32, lba = e & 0xFFFFFFFFFFFFull, cnt = e >> 48;
+        if (cnt && (lba > d->nsec || cnt > d->nsec - lba)) return 0;
+    }
+    uint64_t s0 = 0, s1 = 0;   /* the range being gathered: [s0, s1) */
+    for (uint32_t i = 0; i + 8 <= n; i += 8) {
+        uint64_t e = rd32_p(list + i) | (uint64_t)rd32_p(list + i + 4) << 32, lba = e & 0xFFFFFFFFFFFFull, cnt = e >> 48;
+        if (!cnt) continue;
+        if (s1 > s0 && lba == s1) { s1 += cnt; continue; }
+        if (s1 > s0 && !disk_discard(d, s0, s1 - s0)) return 0;
+        s0 = lba; s1 = lba + cnt;
+    }
+    return s1 > s0 ? disk_discard(d, s0, s1 - s0) : 1;
+}
+
 void ata_register(void)
 {
     ata_reset();
+    disk_hold_register(ata_retry);
     bus_add_port(0x1F0, 0x1F7, ata_in, ata_out, &ata_ch[0]);
     bus_add_port(0x3F6, 0x3F6, ata_in, ata_out, &ata_ch[0]);
     bus_add_port(0x170, 0x177, ata_in, ata_out, &ata_ch[1]);
@@ -643,7 +703,7 @@ int snap_get_atachan(SnapRd *r, AtaChan *c, const AtaChan *cur)
     c->xfer = X_NONE; c->dma = 0; c->len = c->pos = 0; c->left = 0;
     return 1;
 }
-int snap_ata_idle(const AtaChan *c) { return c->xfer == X_NONE && !c->dma; }
+int snap_ata_idle(const AtaChan *c) { return c->xfer == X_NONE && !c->dma && !c->held; }
 void snap_save_ata(SnapBuf *out)
 {
     SnapBuf b = { 0 };

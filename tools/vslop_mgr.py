@@ -115,7 +115,7 @@ OPTIONS = {
     "-net": "net", "-control": "control", "-serial": "serial", "-accel": "accel",
     "-nofast": None, "-noapic": None, "-ahci": None, "-ide": None, "-usb": None,
     "-nested": None, "-gditext": None, "-kbd": "kbd", "-rtc": "rtc", "-vga": "vga", "-share": "share", "-uuid": "uuid",
-    "-display": "display", "-attach": "attach",
+    "-display": "display", "-attach": "attach", "-werror": "werror", "-disk-reserve": "uint",
     # Linux build only (scripted runs)
     "-keys": "text", "-expect": "text", "-waitfor": "text", "-failon": "text",
     "-timeout": "uint", "-settle": "uint", "-batch": None, "-trace": None, "-iotrace": None,
@@ -382,6 +382,9 @@ class Manager:
         elif kind == "vga":
             if v not in ("std", "virtio"):
                 raise Refused("-vga: std or virtio")
+        elif kind == "werror":
+            if v not in ("stop", "report"):
+                raise Refused("-werror: stop or report")
         elif kind == "display":
             if v not in ("window", "none", "sdl", "term"):
                 raise Refused("-display: window or none (Linux: sdl, term)")

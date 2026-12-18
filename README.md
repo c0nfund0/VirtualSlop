@@ -149,6 +149,7 @@ as it is.
     vslop -bios OVMF.fd [-cdrom disc.iso] [-hda disk.img] [-kernel bzImage ...]
     vslop -config vm.cfg [more options]
     vslop -create disk.img SIZE_MB
+    vslop -compact disk.img|disk.vdi
 
 | Option     | Meaning |
 |------------|---------|
@@ -176,6 +177,9 @@ as it is.
 | `-snapdir DIR` | Where the control port's `snapshot save NAME` / `snapshot load NAME` keep their files (see "Remote control" below); default the working folder. NAME is always a bare file name, never a path |
 | `-serial tcp:[ADDR:]PORT` | COM1 on a TCP port (one client) instead of the console: a Linux serial console, or Windows' kernel debugger over serial |
 | `-create`  | Make a blank disk image and exit |
+| `-compact IMAGE` | Give the host drive back the space a disk image does not need, then exit (see "Disk space" below). The VM must not be running |
+| `-werror stop\|report` | When the host refuses a disk write (its drive is full, or another error): `stop` (default) holds the write and pauses the machine until it can be done - the guest never sees an error; `report` gives the guest a disk error, as a real disk would |
+| `-disk-reserve MB` | Pause the machine (as `-werror stop`) before a disk write when the hard disk image's host drive has less than MB free; resumes by itself once there is space again. Default 2048; 0 turns it off |
 | `-nofast`  | Answer every BIOS call in the host (slower; for comparison) |
 | `-accel`   | Hypervisor: `whp` on Windows, `kvm` on Linux. Each build has only its own, and uses it by default |
 | `-display sdl\|term` | Linux: the screen in a window (SDL2; default when built with it, on a desktop, and not scripted) or in the terminal |
@@ -332,6 +336,56 @@ shell.
 
 Known gaps: the guest's clock is off by the host's UTC offset, and this mode
 has not been run on Windows yet.
+
+### Disk space
+
+**A full host drive pauses the guest instead of breaking it.** When the
+host refuses a write to the hard disk image (its drive is full, or another
+write error), vslop does not hand the guest a disk error - which is what
+corrupts a guest's file system. It holds the write (the controller stays
+busy, as a slow disk would) and pauses the whole machine:
+
+    vslop: PAUSED: host disk full writing D:\VMs\win.vdi: free space on D:\, then the machine resumes by itself within seconds (or `resume` on the control port)
+
+The window's title and the control port's `stat` say the same. vslop tries
+the write again every 5 seconds; once it goes through the machine runs on
+by itself and the guest never knows. `resume` on the control port tries at
+once. This covers the IDE and AHCI hard disk (PIO, DMA and NCQ writes) and
+VirtualBox images. Writes that cannot wait - the built-in BIOS's INT 13h
+(DOS, floppies) - still get the error, with a note on the console; the UEFI
+variable store (`-bios-vars`) and TPM state (`-tpm`) stay in memory and are
+saved again every 5 seconds until it works; a snapshot (`snapshot save`) is
+refused before writing anything when the drive lacks room for it. `-werror
+report` turns the pausing off.
+
+**It pauses before the drive is full, too**: below `-disk-reserve` (2 GB
+by default) free on the hard disk image's drive, the next write pauses the
+machine with "host drive ... has N MB free, less than the 2048 MB kept free"
+until space is freed; the check costs one free-space query every 2 seconds
+or 64 MB written. `resume` goes on anyway (until the drive has the reserve
+again, then the floor counts once more).
+
+**TRIM**: the hard disk tells the guest it supports TRIM (ATA DATA SET
+MANAGEMENT, on IDE and AHCI) when its image is writable, so a guest's
+`fstrim`, `discard` mount option or Windows' "Optimize Drives" frees space:
+in a raw image vslop punches holes (the file becomes sparse, smaller on
+the host drive; Linux and NTFS); in a VirtualBox `.vdi` whole blocks (1 MB)
+the guest discarded are unmapped and their space released - in a
+snapshot's image they then read as zeros, not as the older snapshot's data.
+Parts of a block stay as they are (reading them back still gives the old
+data, which TRIM allows: vslop reports "deterministic read", not "reads
+zeros"). Images opened read-only and the older images of a snapshot chain
+are never trimmed.
+
+**`vslop -compact IMAGE`** (VM stopped): for a raw image, every 4 KB run of
+zeros becomes a hole; for a `.vdi`, blocks that are all zeros are dropped,
+the remaining ones moved down and the file shortened - the same as
+`VBoxManage modifymedium --compact`. Prints the size on the drive before and
+after. Refused for a `.vdi` with snapshots on top. A `.vdi` that had blocks
+trimmed while running keeps their room inside the file (reused for new
+blocks, holes on the host drive) and counts them as allocated until it is
+compacted; `qemu-img check` reports "allocated blocks mismatch" for such an
+image until then (harmless, and gone after `-compact`).
 
 ### Shared folders
 

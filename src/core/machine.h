@@ -10,6 +10,7 @@
 
 void legacy_devices_register(void);
 void machine_poll(void);
+void machine_save_state(void);   /* at exit: -bios-vars and -tpm files, if behind */
 extern int g_bios_fast;
 void cmos_mem_sizes(void);
 extern int g_trace;

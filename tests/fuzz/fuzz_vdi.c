@@ -109,6 +109,22 @@ int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
     if (off + n > fz_n[i]) fz_n[i] = off + n;
     return 1;
 }
+/* the disk-safety contract, on the in-memory files: a punched range reads
+ * as zeros (src/core/base.h) */
+int host_io_error(void) { return HOST_IO_OK; }
+uint64_t host_free_space(const char *path, char *vol, size_t voln) { (void)path; if (vol && voln) vol[0] = 0; return UINT64_MAX; }
+int host_punch(HostFile f, uint64_t off, uint64_t n)
+{
+    int i = fz_h[f].file;
+    if (!fz_h[f].open || !fz_h[f].rw) abort();   /* TRIM through a read-only handle */
+    if (off >= fz_n[i]) return 1;
+    if (n > fz_n[i] - off) n = fz_n[i] - off;
+    memset(fz_p[i] + off, 0, (size_t)n);
+    return 1;
+}
+uint64_t host_alloc_size(HostFile f) { return fz_n[fz_h[f].file]; }
+int host_truncate(HostFile f, uint64_t size) { if (size > FZ_CAP) return 0; fz_n[fz_h[f].file] = (uint32_t)size; return 1; }
+int host_flush(HostFile f) { (void)f; return 1; }
 int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void *ctx)
 {
     char c[512];
@@ -183,8 +199,21 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         data += 7; size -= 7;
         uint64_t lba = off / 512, cnt = (n + 511) / 512;
         if (!cnt || lba > d.nsec || cnt > d.nsec - lba || (wr && d.ro)) continue;   /* disk_rw()'s check */
+        if (data[-7] & 2) {   /* TRIM of the range (disk_discard()'s VDI part), then it must read the same twice */
+            if (d.ro) continue;
+            vdi_discard(&d, lba * 512, cnt * 512);
+            static uint8_t a2[1 << 20];
+            if (vdi_rw(&d, lba * 512, fz_buf, (uint32_t)cnt * 512, 0) && vdi_rw(&d, lba * 512, a2, (uint32_t)cnt * 512, 0) &&
+                memcmp(fz_buf, a2, cnt * 512)) abort();
+            continue;
+        }
         if (wr) for (uint32_t i = 0; i < cnt * 512; i++) fz_buf[i] = (uint8_t)(i + off);
-        vdi_rw(&d, lba * 512, fz_buf, (uint32_t)cnt * 512, wr);
+        int okw = vdi_rw(&d, lba * 512, fz_buf, (uint32_t)cnt * 512, wr);
+        if (wr && okw) {   /* a write that succeeded reads back (also into slots a TRIM freed) */
+            static uint8_t rb[1 << 20];
+            if (vdi_rw(&d, lba * 512, rb, (uint32_t)cnt * 512, 0))
+                for (uint32_t i = 0; i < cnt * 512; i++) if (rb[i] != (uint8_t)(i + off)) abort();
+        }
     }
     for (int i = 0; i < FZ_NF; i++)   /* nothing else written */
         if ((i != own || d.vdi->mem || d.ro) && (fz_n[i] != fz_on[i] || memcmp(fz_p[i], fz_orig[i], fz_n[i]))) abort();

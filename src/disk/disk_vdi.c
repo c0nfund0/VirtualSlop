@@ -185,6 +185,12 @@ static Vdi *vdi_level(HostFile f, const char *path, const VdiHdr *hd, int ro)
         if (e >= v->nalloc || (used[e / 8] >> (e % 8) & 1)) { free(used); die("%s: damaged VDI block map", path); }
         used[e / 8] |= (uint8_t)(1 << (e % 8));
     }
+    if (!ro) {   /* slots no block uses (a TRIM, or a write that failed half-way): taken first by new blocks */
+        v->freel = (uint32_t *)malloc((size_t)v->nblocks * 4 + 4);
+        if (!v->freel) die("out of memory");
+        for (uint32_t i = v->nalloc; i-- > 0;)
+            if (!(used[i / 8] >> (i % 8) & 1)) v->freel[v->nfree++] = i;
+    }
     free(used);
     return v;
 }
@@ -199,7 +205,7 @@ void vdi_release_all(void)
         vdi_all = v->all_next;
         if (v->has_h) host_close(v->h);
         if (v->mem) for (uint32_t i = 0; i < v->nblocks; i++) free(v->mem[i]);
-        free(v->mem); free(v->map); free(v->path); free(v);
+        free(v->mem); free(v->map); free(v->freel); free(v->path); free(v);
     }
     vdi_find_release();
 }
@@ -735,24 +741,31 @@ static int vdi_write_top(Vdi *v, uint64_t off, const uint8_t *buf, uint32_t n)
             if (e < VDI_ZERO) {
                 if (!host_pwrite(v->h, vdi_block_at(v, e) + in, buf, chunk)) return 0;
             } else {
-                /* first write to this block in this image: append a new block
+                /* first write to this block in this image: a new block
                  * holding the block's current contents (zeros, or copied up
-                 * from the parents) with the write applied, then point the
-                 * map at it, then count it */
-                if (v->nalloc >= v->nblocks) return 0;   /* cannot happen: every block is allocated once */
+                 * from the parents) with the write applied, written whole
+                 * into a slot no block uses (a free one, or appended); then
+                 * an appended slot is counted in the header; then the map
+                 * points at it. A failure at any step leaves at most an
+                 * unused slot (disk_vdi.h, crash safety). */
+                if (!v->nfree && v->nalloc >= v->nblocks) return 0;   /* cannot happen: every block is allocated once */
                 uint8_t *blk = (uint8_t *)calloc(1, (size_t)v->bsize + v->extra);
                 if (!blk) return 0;
                 if (e == VDI_FREE && v->parent && chunk < v->bsize &&
                     !vdi_read_lv(v->parent, b * v->bsize, blk + v->extra, v->bsize)) { free(blk); return 0; }
                 memcpy(blk + v->extra + in, buf, chunk);
-                uint32_t idx = v->nalloc;
+                int appended = !v->nfree;
+                uint32_t idx = appended ? v->nalloc : v->freel[--v->nfree];
                 int ok = host_pwrite(v->h, vdi_block_at(v, idx) - v->extra, blk, v->bsize + v->extra);
                 free(blk);
-                if (!ok) return 0;
+                if (!ok) { if (!appended) v->freel[v->nfree++] = idx; return 0; }
+                if (appended) {
+                    uint32_t na = v->nalloc + 1;
+                    if (!host_pwrite(v->h, 0x184, &na, 4)) return 0;
+                    v->nalloc = na;
+                }
+                if (!host_pwrite(v->h, v->off_map + b * 4, &idx, 4)) { v->freel[v->nfree++] = idx; return 0; }
                 v->map[b] = idx;
-                v->nalloc++;
-                if (!host_pwrite(v->h, v->off_map + b * 4, &v->map[b], 4) ||
-                    !host_pwrite(v->h, 0x184, &v->nalloc, 4)) return 0;
             }
         }
         off += chunk; buf += chunk; n -= chunk;
@@ -764,4 +777,102 @@ static int vdi_write_top(Vdi *v, uint64_t off, const uint8_t *buf, uint32_t n)
 int vdi_rw(Disk *d, uint64_t off, uint8_t *buf, uint32_t n, int wr)
 {
     return wr ? vdi_write_top(d->vdi, off, buf, n) : vdi_read_lv(d->vdi, off, buf, n);
+}
+
+/* TRIM (disk_vdi.h). Each whole block first stops using its slot (the map
+ * entry, in the file and here), then the slot's data is punched out of the
+ * file and the slot goes on the free list: a failure part-way leaves a slot
+ * nobody uses, never a map entry pointing at freed data. */
+int vdi_discard(Disk *d, uint64_t off, uint64_t n)
+{
+    Vdi *v = d->vdi;
+    if (!v || v->mem || v->ro || !v->freel) return 1;   /* the in-memory overlay: nothing on the host to give back */
+    uint64_t b0 = (off + v->bsize - 1) / v->bsize, b1 = (off + n) / v->bsize;   /* whole blocks [b0, b1) */
+    if (b1 > v->nblocks) b1 = v->nblocks;
+    uint32_t gone = v->parent ? VDI_ZERO : VDI_FREE;     /* zeros, not the parent's older data */
+    for (uint64_t b = b0; b < b1; b++) {
+        uint32_t e = v->map[b];
+        if (e == VDI_ZERO || (e == VDI_FREE && !v->parent)) continue;
+        if (!host_pwrite(v->h, v->off_map + b * 4, &gone, 4)) { host_io_error(); return 1; }
+        v->map[b] = gone;
+        if (e < VDI_ZERO) {
+            host_punch(v->h, vdi_block_at(v, e) - v->extra, (uint64_t)v->bsize + v->extra);
+            v->freel[v->nfree++] = e;
+        }
+    }
+    host_io_error();
+    return 1;
+}
+
+/* vslop -compact IMAGE.vdi (VM stopped): blocks of the image that hold only
+ * zeros stop being stored, and the used blocks move down into the slots no
+ * block uses, so the file shrinks to the blocks it needs. In place, in an
+ * order that keeps the image whole at every step (a block is copied into a
+ * free slot and flushed before the map points at it; the header's count and
+ * the file's end shrink last), like VBoxManage modifymedium --compact.
+ * Refused for an image other images build on (snapshots) and for the
+ * in-memory case. */
+int vdi_compact(const char *path)
+{
+    Disk d;
+    memset(&d, 0, sizeof d);
+    d.ssz = 512;
+    if (!vdi_open(&d, path, 1)) return 0;
+    Vdi *v = d.vdi;
+    if (v->mem) die("%s: other images (snapshots) are based on it; compacting it would corrupt them", path);
+    if (d.ro || v->ro) die("%s: cannot open it for writing", path);
+    uint64_t stride = (uint64_t)v->bsize + v->extra, before = host_alloc_size(v->h), fbefore = host_size(v->h);
+    uint8_t *blk = (uint8_t *)malloc((size_t)stride);
+    uint32_t *owner = (uint32_t *)malloc((size_t)v->nalloc * 4 + 4);   /* slot -> block, or VDI_FREE */
+    if (!blk || !owner) die("out of memory");
+    uint32_t zeros = 0, moved = 0;
+    /* 1. blocks of zeros: unmapped (zeros in a differencing image, which
+     * must not show the parent's data instead) */
+    uint32_t gone = v->parent ? VDI_ZERO : VDI_FREE;
+    for (uint32_t b = 0; b < v->nblocks; b++) {
+        uint32_t e = v->map[b];
+        if (e >= VDI_ZERO) continue;
+        if (!host_pread(v->h, vdi_block_at(v, e), blk, v->bsize)) die("%s: cannot read block %u", path, b);
+        uint32_t i = 0;
+        while (i < v->bsize && !blk[i]) i++;
+        if (i < v->bsize) continue;
+        if (!host_pwrite(v->h, v->off_map + (uint64_t)b * 4, &gone, 4)) die("%s: cannot write the block map", path);
+        v->map[b] = gone;
+        zeros++;
+    }
+    /* 2. the used blocks move down into unused slots, from the top */
+    for (uint32_t i = 0; i < v->nalloc; i++) owner[i] = VDI_FREE;
+    uint32_t live = 0;
+    for (uint32_t b = 0; b < v->nblocks; b++)
+        if (v->map[b] < VDI_ZERO) { owner[v->map[b]] = b; live++; }
+    if (!host_flush(v->h)) die("%s: cannot flush", path);
+    uint32_t lo = 0, hi = v->nalloc;
+    for (;;) {
+        while (lo < hi && owner[lo] != VDI_FREE) lo++;
+        while (hi > lo && owner[hi - 1] == VDI_FREE) hi--;
+        if (lo >= hi) break;
+        uint32_t src = hi - 1, b = owner[src];
+        if (!host_pread(v->h, vdi_block_at(v, src) - v->extra, blk, (uint32_t)stride) ||
+            !host_pwrite(v->h, vdi_block_at(v, lo) - v->extra, blk, (uint32_t)stride) || !host_flush(v->h))
+            die("%s: cannot move block %u (the image is still whole; nothing more was changed)", path, b);
+        if (!host_pwrite(v->h, v->off_map + (uint64_t)b * 4, &lo, 4))
+            die("%s: cannot write the block map (the image is still whole)", path);
+        v->map[b] = lo;
+        owner[lo] = b; owner[src] = VDI_FREE;
+        moved++;
+    }
+    /* 3. the count, then the file's end */
+    if (!host_flush(v->h) || !host_pwrite(v->h, 0x184, &live, 4) || !host_flush(v->h))
+        die("%s: cannot write the header (the image is still whole)", path);
+    v->nalloc = live;
+    if (!host_truncate(v->h, v->off_data + (uint64_t)live * stride) || !host_flush(v->h))
+        fprintf(stderr, "vslop: %s: could not shorten the file (the image is fine; its unused end stays)\n", path);
+    uint64_t after = host_alloc_size(v->h), fafter = host_size(v->h);
+    printf("vslop: %s: %u blocks of zeros dropped, %u blocks moved, %u of %u blocks stored\n"
+           "  file %llu -> %llu bytes, on the drive %llu -> %llu bytes\n", path, zeros, moved, live, v->nblocks,
+           (unsigned long long)fbefore, (unsigned long long)fafter, (unsigned long long)before, (unsigned long long)after);
+    free(blk); free(owner);
+    vdi_release_all();
+    free(d.path);
+    return 1;
 }

@@ -23,7 +23,8 @@ static uint8_t *tpm_perm;          /* the permanent state, as in the file */
 static uint32_t tpm_perm_n;
 static unsigned char *tpm_rsp;     /* libtpms' response buffer, reused */
 static uint32_t tpm_rsp_cap;
-static int tpm_save_failed;
+static int tpm_save_failed;        /* the file is behind tpm_perm (a failed write) */
+static uint64_t tpm_retry_at;
 
 static uint32_t crb_get(int off) { uint32_t v; memcpy(&v, crb + off, 4); return v; }
 static void crb_set(int off, uint32_t v) { memcpy(crb + off, &v, 4); }
@@ -49,9 +50,18 @@ static TPM_RESULT tpm_nv_store(const unsigned char *data, uint32_t len, uint32_t
     free(tpm_perm);
     tpm_perm = p; tpm_perm_n = len;
     if (!host_save_file(g_tpm_path, data, len)) {
-        if (!tpm_save_failed++) fprintf(stderr, "vslop: cannot write the TPM state to %s\n", g_tpm_path);
-        return TPM_FAIL;
+        /* The state is in tpm_perm, which is what libtpms reads back: the
+         * guest's command goes on, and tpm_state_poll() (every 5 s) and
+         * tpm_state_save() (at exit) try the file again - a full host
+         * drive must not fail the guest's TPM (BitLocker, measured boot). */
+        int full = host_io_error() == HOST_IO_FULL;
+        if (!tpm_save_failed++)
+            fprintf(stderr, "vslop: cannot write the TPM state to %s%s; kept in memory, tried again every 5 s and at exit\n",
+                    g_tpm_path, full ? ": host disk full, free space there" : "");
+        tpm_retry_at = host_ns() + 5000000000ull;
+        return TPM_SUCCESS;
     }
+    if (tpm_save_failed) fprintf(stderr, "vslop: the TPM state is saved to %s again\n", g_tpm_path);
     tpm_save_failed = 0;
     return TPM_SUCCESS;
 }
@@ -247,7 +257,24 @@ void tpm_register(void)
     bus_add_mmio(TPM_PPI_BASE, TPM_PPI_BASE + TPM_PPI_SIZE - 1, tpm_ppi_rd, tpm_ppi_wr, NULL);
 }
 
+/* A failed state write, again (machine_poll(); at exit with force). */
+static void tpm_state_retry(int force)
+{
+    if (!tpm_save_failed || !tpm_perm || (!force && host_ns() < tpm_retry_at)) return;
+    if (host_save_file(g_tpm_path, tpm_perm, tpm_perm_n)) {
+        fprintf(stderr, "vslop: the TPM state is saved to %s again\n", g_tpm_path);
+        tpm_save_failed = 0;
+    } else {
+        host_io_error();
+        tpm_retry_at = host_ns() + 5000000000ull;
+        if (force) fprintf(stderr, "vslop: the TPM state was NOT saved to %s: the guest's latest TPM changes are lost\n", g_tpm_path);
+    }
+}
+void tpm_state_poll(void) { tpm_state_retry(0); }
+void tpm_state_save(void) { tpm_state_retry(1); }
 #else  /* built without libtpms */
+void tpm_state_poll(void) { }
+void tpm_state_save(void) { }
 
 void tpm_reset(void) { }
 void tpm_fwcfg_files(void (*add)(const char *, const void *, uint32_t)) { (void)add; }

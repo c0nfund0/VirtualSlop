@@ -70,6 +70,7 @@ void host_sleep_ms(uint32_t ms) { fz_slept_ms += ms; }
 /* memory-backed files: 0 hd, 1 cd, 2 fd, 3 hd as VDI */
 typedef struct { uint8_t *p; uint64_t n, cap; } MemFile;
 static MemFile fz_file[4];
+static int fz_ioerr;   /* host_io_error()'s answer */
 /* only the VDI hard disk is opened by name (disk_vdi.h's vdi_open()) */
 int host_open(HostFile *f, const char *path, int rw, int *ro)
 {
@@ -90,7 +91,7 @@ int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
 int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
 {
     MemFile *m = &fz_file[f];
-    if (off > m->cap || n > m->cap - off) return 0;   /* the "disk" is full */
+    if (off > m->cap || n > m->cap - off) { fz_ioerr = HOST_IO_FULL; return 0; }   /* the "disk" is full */
     memcpy(m->p + off, buf, n);
     if (off + n > m->n) m->n = off + n;
     return 1;
@@ -98,6 +99,22 @@ int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
 void host_close(HostFile f) { (void)f; }
 int host_list_dir(const char *dir, int (*fn)(void *, const char *), void *ctx) { (void)dir; (void)fn; (void)ctx; return 0; }
 int host_path_exists(const char *path) { (void)path; return 0; }
+/* the disk-safety contract on the memory files: a "full disk" write (past
+ * cap) says HOST_IO_FULL, so -werror stop holds the command (case 6 retries
+ * it once five seconds of input time have passed); TRIM zeroes */
+int host_io_error(void) { int e = fz_ioerr; fz_ioerr = HOST_IO_OK; return e; }
+uint64_t host_free_space(const char *path, char *vol, size_t voln) { (void)path; if (vol && voln) vol[0] = 0; return UINT64_MAX; }
+int host_punch(HostFile f, uint64_t off, uint64_t n)
+{
+    MemFile *m = &fz_file[f];
+    if (off >= m->n) return 1;
+    if (n > m->n - off) n = m->n - off;
+    memset(m->p + off, 0, (size_t)n);
+    return 1;
+}
+uint64_t host_alloc_size(HostFile f) { return fz_file[f].n; }
+int host_truncate(HostFile f, uint64_t size) { if (size > fz_file[f].cap) return 0; fz_file[f].n = size; return 1; }
+int host_flush(HostFile f) { (void)f; return 1; }
 int host_save_file(const char *path, const void *p, uint32_t n) { (void)path; (void)p; (void)n; return 1; }
 
 static Regs fz_regs;
@@ -315,6 +332,7 @@ static void fz_reset_misc(void)
 static void fz_machine_reset(int vdi)
 {
     fz_now = 1000000000ull;
+    disk_hold = DG_RUN;   /* a write the last input left held */
     for (int i = 0; i < 4; i++) { memcpy(fz_file[i].p, fz_tmpl[i], (size_t)fz_tmpl_n[i]); fz_file[i].n = fz_tmpl_n[i]; }
     vdi_release_all();
     hd.vdi = NULL; hd.ro = 0;
@@ -520,7 +538,7 @@ static void fz_run(In *in)
             for (uint32_t i = 0; i < n; i++) { uint8_t b = u8(in); if (a + i < ram_size + ram_high) ram[a + i] = b; }
             break; }
         case 5: fz_now += (uint64_t)u32(in) * 1000u; break;
-        case 6: machine_poll(); inject(); break;
+        case 6: machine_poll(); disk_guard_park(); inject(); break;   /* + a held disk write's retry, when due */
         case 7: fz_extra(in); break;
         case 8: case 9: {   /* PCI configuration space of function n */
             uint8_t fn = u8(in), off = u8(in), szb = u8(in);

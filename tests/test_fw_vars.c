@@ -60,6 +60,7 @@ int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
 void host_close(HostFile f) { close(f); }
 static int saves;
 int host_path_exists(const char *path) { (void)path; return 0; }
+#include "stub_host_disk.h"   /* host_io_error, host_free_space, host_punch, ... */
 int host_save_file(const char *path, const void *p, uint32_t n)
 {
     char tmp[4096];
@@ -419,11 +420,17 @@ static void test_save_failure(void)
     fw_vars_poll();
     fw_vars_poll();
     fw_vars_poll();
-    CHECK(saves == s0 && fw_vars_failed == 1 && !fw_vars_first, "a failing save is tried once, not every poll");
-    WR(71, 1, 0x10); WR(71, 1, 1);
-    now_ns += 2000000000ull;
+    CHECK(saves == s0 && fw_vars_failed == 1 && fw_vars_first, "a failing save is tried once, not every poll, and kept for later");
+    now_ns += 3000000000ull;
     fw_vars_poll();
-    CHECK(fw_vars_failed == 2, "the next write tries again");
+    CHECK(fw_vars_failed == 1, "no new try within 5 s");
+    now_ns += 3000000000ull;
+    fw_vars_poll();
+    CHECK(fw_vars_failed == 2, "tried again after 5 s (a full host drive frees up)");
+    WR(71, 1, 0x10); WR(71, 1, 1);
+    now_ns += 7000000000ull;
+    fw_vars_poll();
+    CHECK(fw_vars_failed == 3, "the next write tries again");
     free(img);
     reset_fw();
 }

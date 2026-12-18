@@ -78,14 +78,17 @@ void host_sleep_ms(uint32_t ms)
     }
 }
 
+#ifndef STUB_OWN_FILES   /* tests/test_disk_guard.c brings real files with fault injection */
 int host_open(HostFile *f, const char *path, int rw, int *ro) { (void)f; (void)path; (void)rw; (void)ro; return 0; }
 uint64_t host_size(HostFile f) { (void)f; return 0; }
 int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n) { (void)f; (void)off; (void)buf; (void)n; return 0; }
 int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n) { (void)f; (void)off; (void)buf; (void)n; return 0; }
 void host_close(HostFile f) { (void)f; }
 int host_list_dir(const char *dir, int (*fn)(void *, const char *), void *ctx) { (void)dir; (void)fn; (void)ctx; return 0; }
+#endif
 static int stub_path_exists;   /* what host_path_exists() answers */
 int host_path_exists(const char *path) { (void)path; return stub_path_exists; }
+#include "stub_host_disk.h"   /* host_io_error, host_free_space, host_punch, ... */
 int host_save_file(const char *path, const void *p, uint32_t n) { (void)path; (void)p; (void)n; return 1; }
 void vm_create(void) { g_apic = 1; }
 void vm_destroy(void) { }
