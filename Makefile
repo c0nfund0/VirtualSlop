@@ -13,6 +13,38 @@ B      := build
 CFLAGS ?= -O2
 CFLAGS += -std=gnu11 -Wall -Wextra
 MINGW  := x86_64-w64-mingw32-gcc
+# Hardening for the programs we ship (docs/CODING.md 6; tests/test_hardening.sh
+# checks the result). HARDEN=0 builds without, to measure or to debug.
+#   Linux: stack canaries, FORTIFY (3 where the compiler has
+#   __builtin_dynamic_object_size, GCC 12+/clang; else 2), PIE, full RELRO,
+#   non-executable stack, CET (IBT/SHSTK markers) and stack-clash probes.
+#   MinGW: stack canaries from GCC's libssp, linked statically so vslop.exe
+#   needs no libssp-0.dll; ASLR with a relocation table, 64-bit (high
+#   entropy) ASLR with an image base above 4 GB, DEP. _FORTIFY_SOURCE=2 is
+#   passed but does nothing before mingw-w64 11 (Ubuntu 22.04 has 8; its
+#   headers have no fortify support, and GCC's own libssp headers clash
+#   with them: gnu_inline errors in stdio.h); mingw-w64 11 and later
+#   fortify with the checks in its own libmingwex. No CFG/CET: GCC cannot
+#   emit them; build.bat's MSVC build has both.
+HARDEN ?= 1
+comma := ,
+# cc_ok COMPILER,FLAGS,PROGRAM: 1 when PROGRAM compiles and links with FLAGS
+cc_ok = $(shell printf '%s\n' '$(3)' | $(1) $(2) -Werror -x c -o /dev/null - >/dev/null 2>&1 && echo 1)
+CC_MAIN := int main(void) { return 0; }
+CC_DOS  := int main(void) { char b[4]; return (int)__builtin_dynamic_object_size(b, 0); }
+FORTIFY_LVL := $(if $(call cc_ok,$(CC),-O2,$(CC_DOS)),3,2)
+HARDEN_CF := $(if $(filter 1,$(HARDEN)),-fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=$(FORTIFY_LVL) \
+             -fstack-clash-protection $(if $(call cc_ok,$(CC),-fcf-protection,$(CC_MAIN)),-fcf-protection))
+HARDEN_PIE := $(if $(filter 1,$(HARDEN)),-fPIE)
+LD_RELRO   := -Wl$(comma)-z$(comma)relro -Wl$(comma)-z$(comma)now -Wl$(comma)-z$(comma)noexecstack
+HARDEN_LD  := $(if $(filter 1,$(HARDEN)),-pie $(LD_RELRO))
+MHARDEN_CF := $(if $(filter 1,$(HARDEN)),-fstack-protector-strong -D_FORTIFY_SOURCE=2)
+MHARDEN_LD := $(if $(filter 1,$(HARDEN)),-Wl$(comma)--dynamicbase -Wl$(comma)--nxcompat -Wl$(comma)--high-entropy-va \
+              -Wl$(comma)--image-base$(comma)0x140000000 -Wl$(comma)-Bstatic -lssp -Wl$(comma)-Bdynamic)
+# The version (CHANGELOG.md; docs/RELEASING.md): src/version.h holds the
+# release number, the git commit is added when building from a checkout.
+GIT_DESC := $(shell git describe --always --dirty --abbrev=10 2>/dev/null)
+VERSION_CF := $(if $(GIT_DESC),-DVSLOP_GIT='"$(GIT_DESC)"')
 WINDRES := x86_64-w64-mingw32-windres
 # MinGW-w64 ships the WHP header in lowercase; src/vslop.c includes it the way
 # the Windows SDK spells it, so give the cross-compiler a correctly-cased alias.
@@ -63,13 +95,19 @@ LNX_SRCS := src/vslop_kvm.c src/host/host_posix.c src/host/host_fs_posix.c $(MOD
 WIN_SRCS := src/vslop.c src/host/host_win.c src/host/host_fs_win.c $(MOD_SRCS)
 LNX_OBJS := $(patsubst src/%.c,$(B)/obj/linux/%.o,$(LNX_SRCS))
 WIN_OBJS := $(patsubst src/%.c,$(B)/obj/win/%.o,$(WIN_SRCS))
-LNX_FLAGS := $(CFLAGS) -Isrc $(TPM_CFLAGS) $(SDL_CFLAGS) -pthread
-WIN_FLAGS := $(CFLAGS) -Isrc $(MTPM_CFLAGS) -I$(B)/whp-shim
+LNX_FLAGS := $(CFLAGS) $(HARDEN_CF) $(HARDEN_PIE) -Isrc $(TPM_CFLAGS) $(SDL_CFLAGS) -pthread
+WIN_FLAGS := $(CFLAGS) $(MHARDEN_CF) -Isrc $(MTPM_CFLAGS) -I$(B)/whp-shim
 # Objects are rebuilt when the compiler flags change (TPM or SDL2 found or
 # gone): each build remembers its flags in a stamp file.
 flagstamp = $(shell mkdir -p $(dir $(1)) && { [ -f $(1) ] && [ "$$(cat $(1))" = "$(2)" ] || echo "$(2)" > $(1); } && echo $(1))
 LNX_STAMP := $(call flagstamp,$(B)/obj/linux/flags,$(CC) $(LNX_FLAGS))
 WIN_STAMP := $(call flagstamp,$(B)/obj/win/flags,$(MINGW) $(WIN_FLAGS))
+# The commit goes only into the objects that print it, so a new commit
+# rebuilds those and nothing else.
+VER_STAMP := $(call flagstamp,$(B)/obj/version,$(GIT_DESC))
+$(B)/obj/linux/vslop_kvm.o $(B)/obj/win/vslop.o: $(VER_STAMP) src/version.h
+$(B)/obj/linux/vslop_kvm.o: LNX_FLAGS += $(VERSION_CF)
+$(B)/obj/win/vslop.o: WIN_FLAGS += $(VERSION_CF)
 
 $(B)/obj/linux/%.o: src/%.c $(LNX_STAMP)
 	@mkdir -p $(dir $@)
@@ -80,7 +118,7 @@ $(B)/obj/win/%.o: src/%.c $(WIN_STAMP) | $(B)/whp-shim/WinHvPlatform.h
 -include $(LNX_OBJS:.o=.d) $(WIN_OBJS:.o=.d)
 
 $(B)/vslop: $(LNX_OBJS) $(TPM_A) | $(B)
-	$(CC) $(CFLAGS) -pthread -o $@ $(LNX_OBJS) $(TPM_LIBS) $(SDL_LIBS)
+	$(CC) $(CFLAGS) $(HARDEN_CF) $(HARDEN_LD) -pthread -o $@ $(LNX_OBJS) $(TPM_LIBS) $(SDL_LIBS)
 	@$(if $(TPM),echo "$@: with TPM 2.0 (libtpms from $(LIBTPMS_DIR))",echo "$@: without TPM (no libtpms in $(LIBTPMS_DIR), or no OpenSSL headers; see tools/fetch_libtpms.sh)")
 	@$(if $(SDL_CFLAGS),echo "$@: with an SDL2 window (-display sdl)",echo "$@: terminal only (no SDL2: install libsdl2-dev or see tools/fetch_sdl2.sh)")
 
@@ -111,24 +149,25 @@ $(B)/whp-shim/WinHvPlatform.h:
 	ln -sf $(dir $(WHPHDR))winhvemulation.h $(B)/whp-shim/WinHvEmulation.h
 
 $(B)/vslop.exe: $(WIN_OBJS) $(MTPM_A) $(B)/vslop_res.o | $(B)
-	$(MINGW) $(CFLAGS) -o $@ $(WIN_OBJS) $(B)/vslop_res.o $(MTPM_LIBS) -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lshell32 -lwinmm -lws2_32 -liphlpapi -lbcrypt
+	$(MINGW) $(CFLAGS) $(MHARDEN_CF) -o $@ $(WIN_OBJS) $(B)/vslop_res.o $(MTPM_LIBS) $(MHARDEN_LD) -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lshell32 -lwinmm -lws2_32 -liphlpapi -lbcrypt
 	@$(if $(MTPM),echo "$@: with TPM 2.0 (OpenSSL + libtpms from $(MINGW_TPM_DIR))",echo "$@: without TPM (see tools/build_mingw_tpm.sh)")
 
 # The VM manager (Windows GUI): plain Win32 + common controls; dialogs and
 # manifest in src/manager.rc
 $(B)/manager_res.o: src/manager.rc src/manager_res.h src/manager.manifest | $(B)
 	$(WINDRES) -Isrc src/manager.rc -O coff -o $@
-$(B)/vslop-manager.exe: src/manager_win.c src/manager_core.h src/manager_res.h src/core/vslop_config.c src/core/vslop_config.h src/attach.h src/attach_view_win.h $(B)/manager_res.o | $(B)
-	$(MINGW) $(CFLAGS) -Isrc -municode -mwindows -o $@ src/manager_win.c src/core/vslop_config.c $(B)/manager_res.o -lcomctl32 -lcomdlg32 -lshell32 -lole32 -lws2_32 -lbcrypt -lgdi32 -luser32
+$(B)/vslop-manager.exe: src/manager_win.c src/manager_core.h src/manager_res.h src/core/vslop_config.c src/core/vslop_config.h src/attach.h src/attach_view_win.h src/version.h $(VER_STAMP) $(B)/manager_res.o | $(B)
+	$(MINGW) $(CFLAGS) $(MHARDEN_CF) $(VERSION_CF) -Isrc -municode -mwindows -o $@ src/manager_win.c src/core/vslop_config.c $(B)/manager_res.o $(MHARDEN_LD) -lcomctl32 -lcomdlg32 -lshell32 -lole32 -lws2_32 -lbcrypt -lgdi32 -luser32
 
 # The guest agent (docs/GUEST_AGENT.md): runs inside the guest. Linux:
 # static, so one binary runs on any distribution (and in a test initrd);
 # Windows: a GUI program with no visible window.
 AGENT_SRCS := tools/guest-agent/vslop-agent.c src/ctl/agent_proto.c
-$(B)/vslop-agent: $(AGENT_SRCS) src/ctl/agent_proto.h | $(B)
-	$(CC) $(CFLAGS) -static -s -Isrc -o $@ $(AGENT_SRCS)
-$(B)/vslop-agent.exe: $(AGENT_SRCS) src/ctl/agent_proto.h | $(B)
-	$(MINGW) $(CFLAGS) -s -Isrc -municode -mwindows -o $@ $(AGENT_SRCS) -lole32 -luuid -lshell32
+# Hardened like vslop; the Linux one as a static PIE (ASLR without a loader).
+$(B)/vslop-agent: $(AGENT_SRCS) src/ctl/agent_proto.h src/version.h $(VER_STAMP) | $(B)
+	$(CC) $(CFLAGS) $(HARDEN_CF) $(VERSION_CF) $(if $(filter 1,$(HARDEN)),-static-pie $(LD_RELRO),-static) -s -Isrc -o $@ $(AGENT_SRCS)
+$(B)/vslop-agent.exe: $(AGENT_SRCS) src/ctl/agent_proto.h src/version.h $(VER_STAMP) | $(B)
+	$(MINGW) $(CFLAGS) $(MHARDEN_CF) $(VERSION_CF) -s -Isrc -municode -mwindows -o $@ $(AGENT_SRCS) $(MHARDEN_LD) -lole32 -luuid -lshell32
 
 # for tests/test_display.sh: the SDL2 compiler flags, then the libraries
 sdl-flags:
@@ -150,6 +189,7 @@ test: all
 	python3 tests/test_i8042.py
 	python3 tests/test_uart.py
 	./tests/test_guest_mem.sh
+	./tests/test_hardening.sh
 	./tests/test_display.sh
 	./tests/test_bios_fast.sh
 	./tests/test_config.sh
@@ -199,9 +239,9 @@ test: all
 # guest over loopback sockets, no hypervisor needed (not part of `test`).
 bench: $(B)/bench_net
 	$(B)/bench_net
-BENCH_SRCS := tests/bench_net.c $(foreach d,core bios dev net disk,$(wildcard src/$(d)/*.c)) src/host/host_posix.c src/host/host_fs_posix.c
+BENCH_SRCS := tests/bench_net.c $(foreach d,core bios dev net disk,$(wildcard src/$(d)/*.c)) src/ctl/agent.c src/ctl/agent_proto.c src/host/host_posix.c src/host/host_fs_posix.c
 $(B)/bench_net: $(BENCH_SRCS) $(wildcard src/*/*.h) | $(B)
-	$(CC) $(CFLAGS) -Isrc -Wno-unused-function -pthread -o $@ $(BENCH_SRCS)
+	$(CC) $(CFLAGS) $(HARDEN_CF) $(HARDEN_PIE) $(HARDEN_LD) -Isrc -Wno-unused-function -pthread -o $@ $(BENCH_SRCS)
 
 # libFuzzer targets for the device models (needs clang; not part of `test`).
 # Run them with tests/fuzz/run.sh; see SECURITY.md.

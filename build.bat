@@ -11,18 +11,29 @@ rem Every module of the machine (src\core, bios, dev, net, disk, ctl: one .c
 rem each, docs\CODING.md), the Windows platform layer and its host contract.
 set SRCS=src\vslop.c src\host\host_win.c src\host\host_fs_win.c
 for %%d in (core bios dev net disk ctl) do for %%f in (src\%%d\*.c) do set SRCS=!SRCS! %%f
+rem The version: src\version.h, plus the git commit when git is there.
+set VERDEF=
+for /f %%g in ('git describe --always --dirty --abbrev^=10 2^>nul') do set VERDEF=-DVSLOP_GIT=\"%%g\"
+rem Hardening (docs\CODING.md 6; tools\check_hardening.py --msvc checks it):
+rem MSVC: /sdl (extra /GS checks, some warnings become errors), /GS stack
+rem cookies, /guard:cf Control Flow Guard; link: ASLR incl. 64-bit, DEP,
+rem CFG and CET shadow-stack compatibility. MinGW: as the Makefile.
+set MSVC_HARDEN=/sdl /GS /guard:cf
+set MSVC_LHARDEN=/guard:cf /DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA /CETCOMPAT
+set GCC_HARDEN=-fstack-protector-strong -D_FORTIFY_SOURCE=2
+set GCC_LHARDEN=-Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va -Wl,--image-base,0x140000000 -Wl,-Bstatic -lssp -Wl,-Bdynamic
 where cl >nul 2>nul
 if %errorlevel%==0 (
     if not exist build\obj mkdir build\obj
     rc /nologo /i src /fo build\vslop.res src\vslop.rc
-    cl /nologo /O2 /W3 /D_CRT_SECURE_NO_WARNINGS /Isrc !SRCS! build\vslop.res /Fe:build\vslop.exe /Fo:build\obj\ /link /MANIFEST:NO
+    cl /nologo /O2 /W3 %MSVC_HARDEN% /D_CRT_SECURE_NO_WARNINGS %VERDEF% /Isrc !SRCS! build\vslop.res /Fe:build\vslop.exe /Fo:build\obj\ /link /MANIFEST:NO %MSVC_LHARDEN%
     rc /nologo /i src /fo build\manager.res src\manager.rc
-    cl /nologo /O2 /W3 /D_CRT_SECURE_NO_WARNINGS /Isrc src\manager_win.c src\core\vslop_config.c build\manager.res /Fe:build\vslop-manager.exe /Fo:build\obj\ /link /MANIFEST:NO /SUBSYSTEM:WINDOWS
+    cl /nologo /O2 /W3 %MSVC_HARDEN% /D_CRT_SECURE_NO_WARNINGS %VERDEF% /Isrc src\manager_win.c src\core\vslop_config.c build\manager.res /Fe:build\vslop-manager.exe /Fo:build\obj\ /link /MANIFEST:NO /SUBSYSTEM:WINDOWS %MSVC_LHARDEN%
 ) else (
     windres -Isrc src\vslop.rc -O coff -o build\vslop_res.o
-    gcc -O2 -Wall -Isrc -o build\vslop.exe !SRCS! build\vslop_res.o -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lshell32 -lwinmm -lws2_32 -liphlpapi -lbcrypt
+    gcc -O2 -Wall %GCC_HARDEN% %VERDEF% -Isrc -o build\vslop.exe !SRCS! build\vslop_res.o %GCC_LHARDEN% -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lshell32 -lwinmm -lws2_32 -liphlpapi -lbcrypt
     windres -Isrc src\manager.rc -O coff -o build\manager_res.o
-    gcc -O2 -Wall -Isrc -municode -mwindows -o build\vslop-manager.exe src\manager_win.c src\core\vslop_config.c build\manager_res.o -lcomctl32 -lcomdlg32 -lshell32 -lole32 -lws2_32 -lbcrypt -lgdi32 -luser32
+    gcc -O2 -Wall %GCC_HARDEN% %VERDEF% -Isrc -municode -mwindows -o build\vslop-manager.exe src\manager_win.c src\core\vslop_config.c build\manager_res.o %GCC_LHARDEN% -lcomctl32 -lcomdlg32 -lshell32 -lole32 -lws2_32 -lbcrypt -lgdi32 -luser32
 )
 if not exist build\vslop.exe (
     echo Build failed: vslop.exe

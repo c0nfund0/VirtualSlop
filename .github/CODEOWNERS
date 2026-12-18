@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Guest-facing code and CI: changes here need the owner's review
+# (docs/REVIEW_POLICY.md). Takes effect with branch protection on
+# bootstrap ("Require review from Code Owners").
+/src/dev/               @c0nfund0
+/src/net/               @c0nfund0
+/src/disk/              @c0nfund0
+/src/ctl/               @c0nfund0
+/src/host/host_fs_*     @c0nfund0
+/src/core/guest_mem.*   @c0nfund0
+/.github/               @c0nfund0

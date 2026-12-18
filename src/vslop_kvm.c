@@ -65,6 +65,7 @@ void plat_lock(void) { pthread_mutex_lock(&g_mtx); }
 void plat_unlock(void) { pthread_mutex_unlock(&g_mtx); }
 
 #include "core/vslop_core.h"   /* the machine: every module's interface */
+#include "version.h"
 #include "ui_close.h"           /* -close */
 #ifdef HAVE_SDL2
 #include "ui_sdl.h"
@@ -1537,11 +1538,12 @@ static const char *guest_tools_default(void)
 
 static void usage(void)
 {
-    puts("vslop - vslop's machine on Linux/KVM, in a terminal\n\n"
+    puts("vslop " VSLOP_VERSION " - vslop's machine on Linux/KVM, in a terminal\n\n"
          "  vslop [-m MB] [-hda disk.img] [-fda floppy.img] [-cdrom disc.iso] [-boot cda]\n"
          "            [-keys STRING] [-expect STRING] [-timeout SEC] [-settle MS] [-batch] [-trace]\n"
          "  vslop -kernel bzImage [-initrd FILE] [-append \"CMDLINE\"] [-m MB]\n"
          "  vslop -config vm.cfg [more options]\n"
+         "  vslop -version\n"
          "  vslop -create disk.img SIZE_MB\n"
          "  vslop -compact IMAGE      give an image's unused space back to the host (VM stopped)\n\n"
          "  -config F options from file F, one per line (\"m = 4096\", \"usb\"; see README.md);\n"
@@ -1638,6 +1640,7 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (a[0] == '-' && a[1] == '-') a++;  /* accept --opt as well as -opt */
+        if (!strcmp(a, "-version")) { printf("vslop %s (Linux/KVM)\n", VSLOP_VERSION); return 0; }
         if (!strcmp(a, "-create") && i + 2 < argc) {
             int f = open(argv[i + 1], O_WRONLY | O_CREAT | O_EXCL, 0644);
             if (f < 0) die("cannot create %s: %s", argv[i + 1], strerror(errno));

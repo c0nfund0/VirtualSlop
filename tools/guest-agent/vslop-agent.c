@@ -58,6 +58,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "ctl/agent_proto.h"
+#include "version.h"
 
 #define AGENT_NAME "vslop-agent 1"
 #define SEND_QUEUE 256
@@ -1038,6 +1039,7 @@ static uint64_t now_ms(void)
 int main(int argc, char **argv)
 {
     if (argc >= 2 && !strcmp(argv[1], "send")) return send_mode(argc, argv);
+    if (argc >= 2 && !strcmp(argv[1], "--version")) { printf("vslop-agent %s\n", VSLOP_VERSION); return 0; }
     const char *clip = NULL, *home = getenv("HOME");
     if (home && *home) {
         char dl[4096];

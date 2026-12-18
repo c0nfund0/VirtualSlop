@@ -1,0 +1,85 @@
+# Changelog
+
+All notable changes to VirtualSlop (`vslop`, `vslop-manager`, `vslop-agent`)
+are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers
+follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0
+anything may change between minor versions: guest-visible hardware,
+command-line options, snapshot and config file formats.
+
+Each change adds a line under **Unreleased** (docs/CODING.md 9). A release
+moves those lines under a new version heading (docs/RELEASING.md).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-18
+
+The first numbered version: the project as it stood when releases began,
+about 245 commits after the first import on 2026-12-15. Not every item has
+run everywhere: some Windows-only parts (the close dialog, `-service`,
+`-attach`, vslop-manager) have run only under Wine, and the MSVC build is
+compiled by CI only. AGENTS.md says for each feature where it has run. The
+date is the day of the version number; the tag is made by the owner
+(docs/RELEASING.md).
+
+### Added
+- The machine: one module per device under `src/`, shared by the Windows
+  (WHP) and Linux (KVM) programs; one or more CPUs (`-smp`), RAM of any
+  size (`-m`, above 4 GB too).
+- Built-in BIOS (floppy, hard disk, El Torito CD, keyboard, mouse, video;
+  BIOS calls answered inside the guest where possible); boots DOS
+  (FreeDOS installs and runs, WHP) and GRUB.
+- UEFI with OVMF (`-bios`), persistent UEFI variables as a flash chip
+  (`-bios-vars`, `-bios-vars-from`), Secure Boot with Microsoft's keys
+  (KVM; the flash on WHP).
+- Direct Linux boot (`-kernel`, `-initrd`, `-append`).
+- Devices: PIC/PIT, CMOS/RTC, i8042 (PS/2 keyboard and mouse), COM1, PCI
+  (i440FX/PIIX3), IDE (ATA + ATAPI, PIO and DMA), AHCI (NCQ, MSI), local
+  and I/O APIC, ACPI (power button, S5), SMBIOS, fw_cfg, std-VGA and
+  virtio-vga (2D, resizable), xHCI with a USB tablet and keyboard,
+  e1000e and virtio-net (the default) behind a user-mode NAT
+  (`-net user`, `,nohost`), virtio-fs shared folders (`-share`),
+  virtio-serial guest agent (clipboard and file transfer, `-agent`), TPM
+  2.0 over libtpms (`-tpm`, PPI 1.3).
+- Guests: Windows 11 23H2 installs and runs on WHP (TPM check passed,
+  2 cores); Ubuntu 24.04 desktop live, Alpine and VirtualBox Linux disks
+  run.
+- Disks: raw images (sparse `-create`), VirtualBox `.vdi` images and
+  `.vbox` snapshot chains, TRIM, `-compact`; a host write failure (full
+  drive) pauses the VM instead of reaching the guest (`-werror`,
+  `-disk-reserve`).
+- Snapshots of a running machine (`snapshot save/load` on the control
+  port; RAM under 4 GB).
+- Control port (`-control`): keys, mouse, screenshots, registers, memory,
+  pause/resume, power button, snapshots; a GDB stub through it; COM1 over
+  TCP (`-serial tcp:`).
+- Windows programs: the VM window (close dialog, notification-area icon,
+  `-display none`, `-attach`, `-service`) and `vslop-manager.exe` (VM
+  library, settings, start/stop, import from VirtualBox, services).
+  Linux: SDL2 window (`-display sdl`) or the terminal.
+- Config files (`-config`), nested virtualization (`-nested`), guest
+  tools disc (`-guest-tools`), the instance manager for test guests
+  (`tools/vslop_mgr.py`).
+- Tests (`make test`), fuzz targets for every guest-facing parser
+  (`make fuzz`), CI builds on Linux and with MSVC.
+- Release basics: this changelog, a version number (`-version`; in the
+  help text, the window titles and vslop-manager's title; builds from a
+  git checkout add the commit), docs/RELEASING.md, and an independent
+  review of guest-facing code (docs/REVIEW_POLICY.md,
+  .github/CODEOWNERS).
+
+### Security
+- Hardened builds (docs/CODING.md 6): stack canaries, FORTIFY, PIE, full
+  RELRO, non-executable stack and CET markers on Linux; 64-bit ASLR, DEP
+  and stack canaries in the MinGW builds; `/sdl /GS /guard:cf` and
+  `/DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA /CETCOMPAT` in build.bat's MSVC
+  build. `tools/check_hardening.py` and `tests/test_hardening.sh` check
+  the result; `make HARDEN=0` builds without.
+- Pinned downloads with SHA-256 checks: the guest tools disc
+  (`tools/guest-tools.lock`) and `tools/fetch_sdl2.sh`.
+- Three security reviews (SECURITY.md); all guest memory access goes
+  through `src/core/guest_mem.h`. vslop is not a security boundary yet:
+  see the warning at the top of README.md.
+
+[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.1.0
