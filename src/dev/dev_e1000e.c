@@ -295,8 +295,11 @@ static void e1k_tx_packet(void)
     uint32_t hl = e1k.tq->ctx.hdrlen, mss = e1k.tq->ctx.mss, ipcss = e1k.tq->ctx.ipcss, tucss = e1k.tq->ctx.tucss;
     int is_ip4 = (e1k.tq->ctx.tucmd & 0x02) != 0, is_tcp = (e1k.tq->ctx.tucmd & 0x01) != 0;
     /* an MSS below 64 (no real stack sends one) would cut one 64 KB packet
-     * into 65,000 segments under the device lock (SEC-006): malformed too */
-    if (hl > len || hl < tucss + 8 || mss < 64 || ipcss + 20 > hl) { e1k_send(p, len); return; }
+     * into 65,000 segments under the device lock (SEC-006): malformed too.
+     * The headers must hold a whole TCP header (20 bytes; 8 for UDP): the
+     * sequence number, flags and checksum are rewritten in each segment
+     * (review D12). */
+    if (hl > len || hl < tucss + (is_tcp ? 20u : 8u) || mss < 64 || ipcss + 20 > hl) { e1k_send(p, len); return; }
     /* A backend that ends the guest's TCP connections itself (the NAT) takes
      * an IPv4 TCP packet whole, as one big segment: no cutting up, no
      * checksums (it checks none), one frame instead of 45. Only the IP total
