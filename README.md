@@ -180,11 +180,30 @@ instead; Ctrl-] quits.
 SDL2 is used when `pkg-config --exists sdl2` (Debian/Ubuntu: `libsdl2-dev`).
 With only the SDL2 runtime library installed and no root,
 `tools/fetch_sdl2.sh` puts the headers into `build/third_party/sdl2`, where
-`make` finds them. `make NOSDL=1` builds without.
+`make` finds them (from one pinned libsdl2-dev package, its SHA-256
+checked). `make NOSDL=1` builds without.
 
 `make` also cross-compiles `build/vslop.exe` and `build/vslop-manager.exe`
 when MinGW-w64 is installed, so `build/` can be copied to a Windows machine
 as it is.
+
+### Build hardening and versions
+
+Every program is built hardened: on Linux with stack canaries,
+`_FORTIFY_SOURCE`, PIE, full RELRO, a non-executable stack and CET
+markers; with MinGW-w64 with stack canaries (GCC's libssp, linked in
+statically) and 64-bit ASLR and DEP; with MSVC (`build.bat`) with `/sdl
+/GS /guard:cf` and `/DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA /CETCOMPAT`.
+`make HARDEN=0` builds without, for debugging or comparison (`make
+bench` showed no measurable difference). `python3 tools/check_hardening.py
+build/vslop build/*.exe` shows what a built file has (`--msvc` for the
+MSVC build's CFG and CET); `tests/test_hardening.sh` checks it in `make
+test`.
+
+`vslop -version` prints the version (`src/version.h`, plus the git commit
+for a build from a checkout); it is also in the help text and the window
+titles. Changes are listed in [CHANGELOG.md](CHANGELOG.md); how a release
+is made, in [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Usage
 
@@ -858,6 +877,10 @@ no hypervisor, so a green build means it compiles, not that it runs.
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) - how it works
 - [docs/ROADMAP.md](docs/ROADMAP.md) - staged plan and acceptance tests
+- [CHANGELOG.md](CHANGELOG.md) - what changed in each version;
+  [docs/RELEASING.md](docs/RELEASING.md) - how a release is made
+- [docs/REVIEW_POLICY.md](docs/REVIEW_POLICY.md) - the independent review
+  of guest-facing code
 - [docs/QUESTIONS.md](docs/QUESTIONS.md) - open questions and known oddities
 - [bench/README.md](bench/README.md) - benchmark method and results
 - [AGENTS.md](AGENTS.md) - working rules and current state, for whoever (or

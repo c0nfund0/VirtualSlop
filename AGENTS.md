@@ -684,6 +684,22 @@ Device status in one line each (Linux/KVM):
   install.ps1 (the host's images folder still has the old disc; the new
   one is on the share as vslop-tools-agent.iso), the host's vslop_mgr.py
   does not know `-agent*` until reinstalled (use `-guest-tools`).
+- Build hardening and releases (2026-12-18, WP-D, branch wp-d-build):
+  Makefile `HARDEN_*` flags (Linux: canaries, FORTIFY 3 or 2, PIE, full
+  RELRO, noexecstack, -fcf-protection, stack-clash; MinGW: canaries with
+  static libssp, dynamicbase/nxcompat/high-entropy-va, image base above
+  4 GB; `HARDEN=0` off), build.bat (MSVC `/sdl /GS /guard:cf`, link
+  `/guard:cf /DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA /CETCOMPAT`; MinGW as
+  the Makefile). `tools/check_hardening.py` (ELF via readelf, PE parsed
+  in Python incl. CFG/CET/cookie) and `tests/test_hardening.sh` (in
+  `make test`). `make bench` and Linux boot times: no measurable change.
+  Version: `src/version.h` (0.1.0) + `git describe`; `-version`, help,
+  window titles, manager title (`--selftest` checks it). CHANGELOG.md,
+  docs/RELEASING.md, docs/REVIEW_POLICY.md, .github/CODEOWNERS.
+  `tools/fetch_sdl2.sh` pinned (version + SHA-256). On WHP (manager,
+  2026-12-18): the hardened MinGW vslop.exe boots Linux `-kernel -smp 2`
+  to a shell (2 CPUs). **Not compiled:** the MSVC flags (`/sdl` turns
+  some warnings into errors; CI will tell).
 - Not written: HD Audio. Secure Boot: KVM only so far; on WHP only the flash (above).
 
 Linux guests that load kernel modules crash intermittently on this
@@ -875,6 +891,10 @@ test scripts get the same lists from `tests/srcs.sh`.
   (+ `test_smbios.c`; dmidecode decodes the dumps; Linux guest on KVM)
 - `src/core/term_filter.c` - what a guest may write to the host terminal (COM1
   on the terminal, port E9h; SEC-010); `tests/test_term_filter.sh` (+ `.c`)
+- `src/version.h` - the version number (docs/RELEASING.md, CHANGELOG.md);
+  `tools/check_hardening.py` + `tests/test_hardening.sh` - the build
+  hardening check; docs/REVIEW_POLICY.md + `.github/CODEOWNERS` - review
+  of guest-facing code
 - `src/dev/dev_fw.c` - external firmware (`-bios`) loading and its persistent
   variable store (`-bios-vars`, for Secure Boot, Stage 4b). `src/dev/dev_pflash.c` - the
   store's flash chip (pure state machine). `tests/test_fw_vars.sh`
