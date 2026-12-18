@@ -56,7 +56,7 @@ while True:
 open(sys.argv[2], "w").write("up-md5 %s\n" % h.hexdigest())
 ' $((PORT + 1)) $W/up &
 SINK=$!
-trap 'kill $HTTP $SINK 2>/dev/null' EXIT
+trap 'kill $HTTP $SINK 2>/dev/null || true' EXIT
 sleep 1
 LOG=build/test-net.log
 for try in 1 2 3; do
