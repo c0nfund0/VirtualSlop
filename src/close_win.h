@@ -6,9 +6,10 @@
  * brings the window back.
  *
  *   The dialog: TaskDialogIndirect with command links (comctl32 6, which
- *   vslop.manifest asks for; looked up at run time), or a MessageBox if it
- *   is missing (Yes: background, No: shut down - or turn off once the
- *   button was pressed already, Cancel).
+ *   vslop.manifest asks for; looked up at run time), or, if that is
+ *   missing or fails (the reason goes to stderr), vslop's own dialog with
+ *   buttons named after the actions: Keep running in background, Shut
+ *   down guest, Turn off now, Cancel.
  *
  *   Background: the window is hidden, not destroyed - the message loop,
  *   the timers and everything that finds the window (vslop-manager's Stop
@@ -185,14 +186,127 @@ static void closewin_do(HWND h, int action)
     }
 }
 
-/* ---- the dialog */
+/* ---- the dialog
+ * Two ways, the same three choices and Cancel:
+ *   - TaskDialogIndirect with command links (comctl32 6: only when the
+ *     manifest is in effect - it must be resource ID 1, src/vslop.rc);
+ *   - else a dialog of our own, built in memory (closewin_choose()): a
+ *     button named after each action with a line saying what it does.
+ *     Needs nothing but user32.
+ * Enter: Keep running in background; Esc: Cancel. */
 typedef HRESULT (WINAPI *closewin_tdi_fn)(const TASKDIALOGCONFIG *, int *, int *, BOOL *);
+typedef struct { DWORD cbSize, dwMajorVersion, dwMinorVersion, dwBuildNumber, dwPlatformID; } closewin_dllver;
+typedef HRESULT (CALLBACK *closewin_dllver_fn)(closewin_dllver *);
 
 static HRESULT CALLBACK closewin_td_cb(HWND d, UINT n, WPARAM w, LPARAM l, LONG_PTR ref)
 {
     (void)w; (void)l; (void)ref;
     if (n == TDN_CREATED && cw.test_click) PostMessageW(d, TDM_CLICK_BUTTON, (WPARAM)cw.test_click, 0);
     return S_OK;
+}
+
+/* Why there was no task dialog, once on the console: comctl32's version
+ * says whether the manifest was in effect (5.x: it was not). */
+static void closewin_td_note(HMODULE cc, int found, HRESULT r)
+{
+    static int said;
+    if (said++) return;
+    closewin_dllver v;
+    memset(&v, 0, sizeof v);
+    v.cbSize = sizeof v;
+    closewin_dllver_fn gv = cc ? (closewin_dllver_fn)(void (*)(void))GetProcAddress(cc, "DllGetVersion") : NULL;
+    if (!gv || FAILED(gv(&v))) v.dwMajorVersion = v.dwMinorVersion = 0;
+    if (!cc)
+        fprintf(stderr, "vslop: close dialog: comctl32.dll did not load (error %lu); using vslop's own dialog\n",
+                (unsigned long)GetLastError());
+    else if (!found)
+        fprintf(stderr, "vslop: close dialog: comctl32 %lu.%lu has no TaskDialogIndirect (the manifest's common "
+                "controls 6 not in effect?); using vslop's own dialog\n",
+                (unsigned long)v.dwMajorVersion, (unsigned long)v.dwMinorVersion);
+    else
+        fprintf(stderr, "vslop: close dialog: TaskDialogIndirect failed, HRESULT 0x%08lx (comctl32 %lu.%lu); "
+                "using vslop's own dialog\n", (unsigned long)r, (unsigned long)v.dwMajorVersion,
+                (unsigned long)v.dwMinorVersion);
+}
+
+/* A dialog template (DLGTEMPLATEEX) written into a WORD buffer */
+typedef struct { WORD *b; int n, cap, items, bad; } closewin_tpl;
+static void cwt_w(closewin_tpl *t, WORD w) { if (t->n < t->cap) t->b[t->n++] = w; else t->bad = 1; }
+static void cwt_d(closewin_tpl *t, DWORD d) { cwt_w(t, LOWORD(d)); cwt_w(t, HIWORD(d)); }
+static void cwt_s(closewin_tpl *t, const wchar_t *s) { do cwt_w(t, (WORD)*s); while (*s++); }
+static void cwt_item(closewin_tpl *t, WORD cls, DWORD style, int x, int y, int cx, int cy, int id, const wchar_t *text)
+{
+    if (t->n & 1) cwt_w(t, 0);   /* DWORD aligned */
+    cwt_d(t, 0);                 /* helpID */
+    cwt_d(t, 0);                 /* exStyle */
+    cwt_d(t, style | WS_CHILD | WS_VISIBLE);
+    cwt_w(t, (WORD)x); cwt_w(t, (WORD)y); cwt_w(t, (WORD)cx); cwt_w(t, (WORD)cy);
+    cwt_d(t, (DWORD)id);
+    cwt_w(t, 0xFFFF); cwt_w(t, cls);   /* 0x80 button, 0x82 static */
+    cwt_s(t, text);
+    cwt_w(t, 0);                 /* no creation data */
+    t->items++;
+}
+
+typedef struct { int id; const wchar_t *label, *note; } CloseChoice;
+static int closewin_choose_def;
+
+static INT_PTR CALLBACK closewin_dlg_proc(HWND d, UINT m, WPARAM w, LPARAM l)
+{
+    (void)l;
+    if (m == WM_INITDIALOG) {
+        SendMessageW(d, DM_SETDEFID, (WPARAM)closewin_choose_def, 0);
+        SetFocus(GetDlgItem(d, closewin_choose_def));
+        return FALSE;   /* focus set here */
+    }
+    if (m == WM_COMMAND && HIWORD(w) == BN_CLICKED && LOWORD(w)) { EndDialog(d, LOWORD(w)); return TRUE; }
+    if (m == WM_CLOSE) { EndDialog(d, IDCANCEL); return TRUE; }
+    return FALSE;
+}
+
+/* Ask with vslop's own dialog (title "vslop"): HEAD, TEXT, one row per
+ * choice (a button with the action's name, a note beside it), FOOT, and
+ * Cancel. DEF: the button Enter presses. The chosen id, IDCANCEL, or -1
+ * if the dialog could not be made. */
+static int closewin_choose(HWND h, const wchar_t *head, const wchar_t *text, const CloseChoice *c, int n, int def,
+                           const wchar_t *foot)
+{
+    static WORD buf[4096];
+    closewin_tpl t = { buf, 0, 4096, 0, 0 };
+    const int W = 300, row = 30, top = 40;
+    int bottom = top + n * row + (foot ? 4 : 0);
+    int H = bottom + 24;
+    cwt_w(&t, 1); cwt_w(&t, 0xFFFF);   /* DLGTEMPLATEEX */
+    cwt_d(&t, 0); cwt_d(&t, 0);         /* helpID, exStyle */
+    cwt_d(&t, DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU);
+    int count_at = t.n;
+    cwt_w(&t, 0);                       /* the item count, below */
+    cwt_w(&t, 0); cwt_w(&t, 0); cwt_w(&t, (WORD)W); cwt_w(&t, (WORD)H);
+    cwt_w(&t, 0); cwt_w(&t, 0);         /* no menu, the dialog class */
+    cwt_s(&t, L"vslop");
+    cwt_w(&t, 9); cwt_w(&t, FW_NORMAL); cwt_w(&t, 0x0100);   /* 9 pt, not italic, DEFAULT_CHARSET */
+    cwt_s(&t, L"MS Shell Dlg");
+    /* tab order: the choices first (the first button gets the focus), Cancel last */
+    for (int i = 0; i < n; i++) {
+        int y = top + i * row;
+        cwt_item(&t, 0x80, WS_TABSTOP | (c[i].id == def ? BS_DEFPUSHBUTTON : BS_PUSHBUTTON), 7, y, 112, 14, c[i].id,
+                 c[i].label);
+        if (c[i].note) cwt_item(&t, 0x82, SS_LEFT | SS_NOPREFIX, 126, y + 1, W - 133, row - 4, -1, c[i].note);
+    }
+    cwt_item(&t, 0x80, WS_TABSTOP | (def == IDCANCEL ? BS_DEFPUSHBUTTON : BS_PUSHBUTTON), W - 57, H - 20, 50, 14,
+             IDCANCEL, L"Cancel");
+    cwt_item(&t, 0x82, SS_LEFT | SS_NOPREFIX, 7, 7, W - 14, 10, -1, head);
+    cwt_item(&t, 0x82, SS_LEFT | SS_NOPREFIX, 7, 19, W - 14, 18, -1, text);
+    if (foot) cwt_item(&t, 0x82, SS_LEFT | SS_NOPREFIX, 7, H - 22, W - 70, 18, -1, foot);
+    if (t.bad) return -1;
+    buf[count_at] = (WORD)t.items;
+    closewin_choose_def = def;
+    INT_PTR r = DialogBoxIndirectParamW(GetModuleHandleW(NULL), (LPCDLGTEMPLATEW)buf, h, closewin_dlg_proc, 0);
+    if (r <= 0) {
+        fprintf(stderr, "vslop: close dialog: DialogBoxIndirectParam failed (error %lu)\n", (unsigned long)GetLastError());
+        return -1;
+    }
+    return (int)r;
 }
 
 /* Ask: CLOSE_BACKGROUND, CLOSE_SHUTDOWN, CLOSE_POWEROFF or CLOSE_CANCEL */
@@ -205,8 +319,12 @@ static int closewin_ask(HWND h)
     else
         _snwprintf(content, 299, L"The guest is still running.");
     content[299] = 0;
+    static const wchar_t head[] = L"Close this virtual machine's window?";
+    static const wchar_t foot[] = L"To skip this question: -close background, shutdown or poweroff (close = ... in a -config file).";
     HMODULE cc = cw.no_taskdialog ? NULL : LoadLibraryW(L"comctl32.dll");
     closewin_tdi_fn tdi = cc ? (closewin_tdi_fn)(void (*)(void))GetProcAddress(cc, "TaskDialogIndirect") : NULL;
+    HRESULT r = E_FAIL;
+    int pressed = 0;
     if (tdi) {
         TASKDIALOG_BUTTON b[3] = {
             { CW_BACKGROUND, L"Keep running in the background\n"
@@ -225,29 +343,53 @@ static int closewin_ask(HWND h)
         c.dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
         c.dwCommonButtons = TDCBF_CANCEL_BUTTON;
         c.pszWindowTitle = L"vslop";
-        c.pszMainInstruction = L"Close this virtual machine's window?";
+        c.pszMainInstruction = head;
         c.pszContent = content;
         c.cButtons = 3;
         c.pButtons = b;
         c.nDefaultButton = CW_BACKGROUND;
-        c.pszFooter = L"To skip this question: -close background, shutdown or poweroff (close = ... in a -config file).";
+        c.pszFooter = foot;
         c.pfCallback = closewin_td_cb;
-        int pressed = 0;
-        HRESULT r = tdi(&c, &pressed, NULL, NULL);
-        FreeLibrary(cc);
-        if (SUCCEEDED(r))
-            return pressed == CW_BACKGROUND ? CLOSE_BACKGROUND : pressed == CW_SHUTDOWN ? CLOSE_SHUTDOWN :
-                   pressed == CW_POWEROFF ? CLOSE_POWEROFF : CLOSE_CANCEL;
-    } else if (cc) FreeLibrary(cc);
-    /* no task dialog: three buttons of a message box */
-    wchar_t t[700];
-    _snwprintf(t, 699, L"%ls\n\nYes: keep running in the background (vslop's icon in the notification area shows the window again).\n"
-               L"No: %ls\nCancel: go back to the VM.", content,
-               cw.shut ? L"turn off now - anything the guest has not saved is lost."
-                          : L"shut down the guest (its power button; vslop exits when it switches off).");
-    t[699] = 0;
-    int r = cw.msgbox(h, t, MB_YESNOCANCEL | MB_ICONQUESTION);
-    return r == IDYES ? CLOSE_BACKGROUND : r == IDNO ? (cw.shut ? CLOSE_POWEROFF : CLOSE_SHUTDOWN) : CLOSE_CANCEL;
+        r = tdi(&c, &pressed, NULL, NULL);
+    }
+    if (!cw.no_taskdialog && (!tdi || FAILED(r))) closewin_td_note(cc, tdi != NULL, r);
+    if (cc) FreeLibrary(cc);
+    if (!tdi || FAILED(r)) {   /* vslop's own dialog */
+        static const CloseChoice ch[3] = {
+            { CW_BACKGROUND, L"&Keep running in background",
+              L"The window closes and the VM keeps running. Click vslop's icon in the notification area to show it again." },
+            { CW_SHUTDOWN, L"&Shut down guest",
+              L"Presses the VM's power button: the guest shuts itself down and vslop exits when it switches off." },
+            { CW_POWEROFF, L"&Turn off now", L"Like pulling the plug: anything the guest has not saved is lost." },
+        };
+        pressed = closewin_choose(h, head, content, ch, 3, CW_BACKGROUND, foot);
+        if (pressed < 0) {   /* not even that: a message box, its buttons explained in the text */
+            wchar_t t[700];
+            _snwprintf(t, 699, L"%ls\n\nYes: keep running in the background (vslop's icon in the notification area "
+                       L"shows the window again).\nNo: %ls\nCancel: go back to the VM.", content,
+                       cw.shut ? L"turn off now - anything the guest has not saved is lost."
+                                  : L"shut down the guest (its power button; vslop exits when it switches off).");
+            t[699] = 0;
+            int a = cw.msgbox(h, t, MB_YESNOCANCEL | MB_ICONQUESTION);
+            return a == IDYES ? CLOSE_BACKGROUND : a == IDNO ? (cw.shut ? CLOSE_POWEROFF : CLOSE_SHUTDOWN) : CLOSE_CANCEL;
+        }
+    }
+    return pressed == CW_BACKGROUND ? CLOSE_BACKGROUND : pressed == CW_SHUTDOWN ? CLOSE_SHUTDOWN :
+           pressed == CW_POWEROFF ? CLOSE_POWEROFF : CLOSE_CANCEL;
+}
+
+/* The icon's "Turn off now...": 1 if confirmed */
+static int closewin_confirm_off(HWND h)
+{
+    static const CloseChoice ch[1] = {
+        { CW_POWEROFF, L"&Turn off", L"Like pulling the plug: anything the guest has not saved is lost." },
+    };
+    int r = closewin_choose(h, L"Turn the VM off now?", L"To let the guest shut itself down instead, use Shut down the "
+                            L"guest in the icon's menu.", ch, 1, IDCANCEL, NULL);
+    if (r < 0)
+        r = cw.msgbox(h, L"Turn the VM off now?\n\nLike pulling the plug: anything the guest has not saved is lost.",
+                      MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES ? CW_POWEROFF : IDCANCEL;
+    return r == CW_POWEROFF;
 }
 
 /* The icon's menu commands (also called by the tests) */
@@ -255,9 +397,7 @@ static void closewin_tray_cmd(HWND h, int cmd)
 {
     if (cmd == CW_CMD_SHOW) closewin_show(h);
     else if (cmd == CW_CMD_SHUTDOWN) closewin_shutdown(h);
-    else if (cmd == CW_CMD_POWEROFF &&
-             cw.msgbox(h, L"Turn the VM off now?\n\nLike pulling the plug: anything the guest has not saved is lost.",
-                       MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES)
+    else if (cmd == CW_CMD_POWEROFF && closewin_confirm_off(h))
         closewin_do(h, CLOSE_POWEROFF);
 }
 

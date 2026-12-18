@@ -1,4 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // vslop.exe's resources: only its manifest (UTF-8 code page)
 #include <winuser.h>
+/* MinGW-w64's headers do not define it: windres then stored the manifest
+   under the NAME "CREATE_PROCESS_MANIFEST_RESOURCE_ID", which Windows
+   ignores (no common controls 6, no UTF-8 code page). It must be ID 1. */
+#ifndef CREATE_PROCESS_MANIFEST_RESOURCE_ID
+#define CREATE_PROCESS_MANIFEST_RESOURCE_ID 1
+#endif
 CREATE_PROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "vslop.manifest"

@@ -2,8 +2,10 @@
 /*
  * test_close_win.c - the window's close button (src/close_win.h) on a
  * stand-in window, with the machine stubbed out: the dialog's three
- * buttons and Cancel (clicked by the dialog's own callback), the
- * MessageBox fallback, hide and show, the notification-area icon's
+ * buttons and Cancel (clicked by the dialog's own callback), vslop's own
+ * dialog when there is no task dialog (its buttons found by their names
+ * and clicked, Enter and Esc), the icon's "Turn off" confirmation, the
+ * manifest resource (ID 1, or Windows ignores it), hide and show, the notification-area icon's
  * commands, -close policies that skip the dialog, and a plain WM_CLOSE
  * (vslop-manager's Stop) that must turn off without any dialog. Built with
  * MinGW; run under Wine by tests/test_close.sh (or on Windows).
@@ -49,8 +51,42 @@ static void x(HWND h) { SendMessageW(h, WM_SYSCOMMAND, SC_CLOSE, 0); pump(); }
  * task dialog is clicked by close_win.h's own callback, so this is how the
  * test knows it really opened. */
 static HHOOK hook;
+/* vslop's own dialog: when it opens, press the button named WANT (its
+ * text without '&'), or a key (WANT_KEY); note its default button and the
+ * names of all its buttons. */
+static const wchar_t *want;
+static int want_key, own_shown, own_defid, clicked_ok;
+static wchar_t own_buttons[512];
+static BOOL CALLBACK find_btn(HWND c, LPARAM l)
+{
+    wchar_t cls[32], t[128], u[128];
+    GetClassNameW(c, cls, 32);
+    if (_wcsicmp(cls, L"Button")) return TRUE;
+    GetWindowTextW(c, t, 128);
+    int j = 0;
+    for (int i = 0; t[i] && j < 127; i++) if (t[i] != '&') u[j++] = t[i];
+    u[j] = 0;
+    if (wcslen(own_buttons) + wcslen(u) + 2 < 512) { wcscat(own_buttons, u); wcscat(own_buttons, L"|"); }
+    if (want && !wcscmp(u, want)) { PostMessageW(c, BM_CLICK, 0, 0); clicked_ok++; }
+    (void)l;
+    return TRUE;
+}
 static LRESULT CALLBACK cbt(int code, WPARAM w, LPARAM l)
 {
+    if (code == HCBT_ACTIVATE && (want || want_key)) {
+        HWND d = (HWND)w;
+        wchar_t cls[32], t[32];
+        GetClassNameW(d, cls, 32);
+        GetWindowTextW(d, t, 32);
+        if (!wcscmp(cls, L"#32770") && !wcscmp(t, L"vslop") && GetDlgItem(d, IDCANCEL)) {
+            own_shown++;
+            own_defid = LOWORD(SendMessageW(d, DM_GETDEFID, 0, 0));
+            own_buttons[0] = 0;
+            EnumChildWindows(d, find_btn, 0);
+            if (want_key) { PostMessageW(d, WM_KEYDOWN, (WPARAM)want_key, 0); PostMessageW(d, WM_KEYUP, (WPARAM)want_key, 0); }
+            want = NULL; want_key = 0;
+        }
+    }
     if (code == HCBT_CREATEWND) {
         CBT_CREATEWNDW *c = (CBT_CREATEWNDW *)l;
         if (c->lpcs->lpszClass && !IS_INTRESOURCE(c->lpcs->lpszClass) && !wcscmp(c->lpcs->lpszClass, L"#32770") &&
@@ -110,28 +146,56 @@ int main(void)
     /* the icon's Shut down, and Turn off answered No */
     closewin_tray_cmd(h, CW_CMD_SHUTDOWN);
     CHECK(powers == 2, "icon: shut down");
-    box_answer = IDNO;
+    want = L"Cancel";
     closewin_tray_cmd(h, CW_CMD_POWEROFF);
     pump();
-    CHECK(IsWindow(h) && !destroyed && boxes >= 1, "icon: turn off, answered no");
+    CHECK(IsWindow(h) && !destroyed, "icon: turn off, Cancel");
     /* ask -> Turn off now */
     cw.test_click = CW_POWEROFF;
     x(h);
     CHECK(!IsWindow(h) && destroyed == 1, "turn off: the window is destroyed");
 
-    /* no task dialog: the MessageBox (Yes background, No shut down / turn off) */
+    /* no task dialog: vslop's own dialog, its buttons named after the actions */
     destroyed = 0; powers = 0; boxes = 0;
     h = mkwin(CLOSE_ASK);
     cw.no_taskdialog = 1;
-    box_answer = IDYES; x(h);
-    CHECK(boxes == 1 && !IsWindowVisible(h), "fallback: yes = background");
+    cw.test_click = 0;
+    want = L"Keep running in background"; own_shown = 0; clicked_ok = 0;
+    x(h);
+    CHECK(own_shown == 1 && clicked_ok == 1 && !boxes && !IsWindowVisible(h) && cw.hidden, "own dialog: Keep running in background");
+    CHECK(wcsstr(own_buttons, L"Keep running in background|") && wcsstr(own_buttons, L"Shut down guest|") &&
+          wcsstr(own_buttons, L"Turn off now|") && wcsstr(own_buttons, L"Cancel|"), "own dialog's buttons: %ls", own_buttons);
+    CHECK(own_defid == CW_BACKGROUND, "own dialog: Enter = Keep running in background (default id %d)", own_defid);
     closewin_show(h);
-    box_answer = IDNO; x(h);
-    CHECK(powers == 1 && IsWindow(h), "fallback: no = shut down");
-    box_answer = IDCANCEL; x(h);
-    CHECK(IsWindow(h) && powers == 1, "fallback: cancel");
-    box_answer = IDNO; x(h);
-    CHECK(!IsWindow(h) && destroyed == 1, "fallback: no after the button = turn off");
+    want = L"Shut down guest"; x(h);
+    CHECK(powers == 1 && IsWindow(h) && IsWindowVisible(h), "own dialog: Shut down guest");
+    want = L"Cancel"; x(h);
+    CHECK(IsWindow(h) && powers == 1 && !cw.hidden, "own dialog: Cancel");
+    want_key = VK_ESCAPE; x(h);
+    CHECK(IsWindow(h) && powers == 1 && !cw.hidden && own_shown == 4, "own dialog: Esc = Cancel");
+    want_key = VK_RETURN; x(h);
+    CHECK(IsWindow(h) && cw.hidden && !IsWindowVisible(h), "own dialog: Enter = Keep running in background");
+    closewin_show(h);
+    /* the icon's Turn off: its own confirmation, "Turn off" / "Cancel", Cancel the default */
+    want = L"Cancel"; own_shown = 0;
+    closewin_tray_cmd(h, CW_CMD_POWEROFF);
+    CHECK(own_shown == 1 && IsWindow(h) && wcsstr(own_buttons, L"Turn off|") && own_defid == IDCANCEL && !boxes,
+          "icon: turn off, Cancel (buttons %ls, default %d)", own_buttons, own_defid);
+    want_key = VK_RETURN;
+    closewin_tray_cmd(h, CW_CMD_POWEROFF);
+    CHECK(IsWindow(h) && !destroyed, "icon: turn off, Enter = Cancel");
+    want = L"Turn off now"; x(h);
+    CHECK(!IsWindow(h) && destroyed == 1 && !boxes, "own dialog: Turn off now");
+    destroyed = 0;
+    h = mkwin(CLOSE_ASK);
+    want = L"Turn off";
+    closewin_tray_cmd(h, CW_CMD_POWEROFF);
+    pump();
+    CHECK(!IsWindow(h) && destroyed == 1 && !boxes, "icon: Turn off confirmed");
+
+    /* the manifest is resource ID 1 (linked in from src/vslop.rc): else
+     * Windows ignores it - no common controls 6, so no task dialog */
+    CHECK(FindResourceW(NULL, MAKEINTRESOURCEW(1), MAKEINTRESOURCEW(24)) != NULL, "manifest is resource ID 1");
 
     /* policies that do not ask */
     destroyed = 0; powers = 0; boxes = 0; td0 = td_shown;
