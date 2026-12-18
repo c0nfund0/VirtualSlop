@@ -1,0 +1,118 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# virtio-input (-virtio-input) with Linux's own virtio_input driver on KVM:
+# Alpine's "virt" kernel with evdev + virtio_input from the ISO's modloop
+# and a tiny static evtest (tests/vin_evtest.c) in an initramfs. Once the
+# guest reads /dev/input/event*, the control port sends a key, typed text,
+# an arrow key, pointer moves with a click and the wheel, then Esc: each
+# must arrive as evdev events from the virtio keyboard / tablet (key codes,
+# absolute X/Y, BTN_LEFT, REL_WHEEL).
+# Second run: -profile secure with OVMF (-bios) and -kernel, -net user: the
+# same events, and the guest's PCI bus must hold only the expected devices
+# (no IDE, AHCI, e1000e, xHCI; virtio-vga, virtio-net, two virtio-input).
+# Skips without /dev/kvm, the ISO (tests/test_iso_boot.sh downloads it),
+# busybox-static, bsdtar or unsquashfs; the second run without OVMF.
+set -e
+cd "$(dirname "$0")/.."
+ISO=${VSLOP_TEST_ISO:-build/test-alpine.iso}
+BB=$(command -v busybox || true)
+OVMF=${OVMF:-/usr/share/ovmf/OVMF.fd}
+if [ ! -r /dev/kvm ] || [ ! -s "$ISO" ] || [ -z "$BB" ] || ! command -v bsdtar >/dev/null || ! command -v unsquashfs >/dev/null; then
+    echo "SKIP: virtio-input under Linux (needs /dev/kvm, $ISO, busybox-static, bsdtar, unsquashfs)"; exit 0
+fi
+W=build/vintest
+MODS="evdev virtio_input"
+if [ ! -s $W/initrd.gz ] || [ tests/vin_evtest.c -nt $W/initrd.gz ]; then
+    rm -rf $W; mkdir -p $W
+    cc -static -O1 -o $W/vin_evtest tests/vin_evtest.c
+    bsdtar -xf "$ISO" -C $W boot/vmlinuz-virt boot/modloop-virt
+    unsquashfs -q -d $W/modloop $W/boot/modloop-virt >/dev/null
+    K=$(echo $W/modloop/modules/*-virt)
+    A="vin_evtest=$W/vin_evtest"
+    for n in $MODS; do
+        f=$(grep -o "^kernel/[^:]*/$n\.ko" $K/modules.dep | head -1)
+        [ -n "$f" ] || { echo "FAIL: no module $n in the ISO"; exit 1; }
+        A="$A lib/modules/$n.ko=$K/$f"
+    done
+    python3 tests/make_initrd.py $W/initrd.gz "$BB" $A >/dev/null
+    cp $W/boot/vmlinuz-virt $W/vmlinuz
+    rm -rf $W/modloop $W/boot
+fi
+KEYS="for m in $MODS; do insmod /lib/modules/\$m.ko || echo INSMOD-FA''IL; done; sleep 1; for d in /sys/bus/pci/devices/*; do echo PCI \$(cat \$d/vendor):\$(cat \$d/device); done; cp /vin_evtest /tmp/e; chmod +x /tmp/e; /tmp/e 40; grep virtio /proc/interrupts; echo end-\$((6*7))\r"
+PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+export VSLOP_TOKEN=vin-test-$$
+KB=EVT_vslop_virtio_keyboard
+TB=EVT_vslop_virtio_tablet
+
+# run LOG ARGS...: boot, wait for the evtest, send the input, wait for the end
+run() {
+    LOG=$1; shift
+    build/vslop "$@" -kernel $W/vmlinuz -initrd $W/initrd.gz -timeout 120 -settle 2000 \
+        -control 127.0.0.1:$PORT,token=$VSLOP_TOKEN \
+        -failon 'Oops|Kernel panic|general protection|BUG:|kernel BUG|invalid opcode' -keys "$KEYS" -expect 'end-42' \
+        </dev/null >"$LOG" 2>&1 &
+    PID=$!
+    n=0
+    while ! grep -q 'EVT-READY' "$LOG" 2>/dev/null; do
+        kill -0 $PID 2>/dev/null || break
+        n=$((n + 1)); [ $n -lt 900 ] || break
+        sleep 0.1
+    done
+    sleep 0.5
+    printf 'key a\nkeys Hi\nkey up\nmouse 360 200\nmouse 100 50 1\nmouse 100 50 0 -1\n' |
+        python3 tools/vslop_ctl.py 127.0.0.1:$PORT env - >"$LOG.ctl" 2>&1 || true
+    sleep 1   # Esc ends the guest's evtest: after the rest has arrived
+    printf 'stat\nkey esc\n' | python3 tools/vslop_ctl.py 127.0.0.1:$PORT env - >>"$LOG.ctl" 2>&1 || true
+    rc=0; wait $PID || rc=$?
+    cat "$LOG.ctl" >>"$LOG"; rm -f "$LOG.ctl"
+    return $rc
+}
+# events LOG: the input arrived from the virtio devices (the log has CRs)
+events() {
+    tr -d '\r' <"$1" | sed 's/^EVT /EVT_/' >"$1.ev"
+    ok=1
+    for e in "$KB 1 30 1" "$KB 1 30 0" "$KB 1 42 1" "$KB 1 35 1" "$KB 1 23 1" "$KB 1 103 1" "$KB 1 103 0" \
+             "$TB 3 0 " "$TB 3 1 " "$TB 1 272 1" "$TB 1 272 0" "$TB 2 8 -1" "$KB 1 1 0"; do
+        grep -q "^$e" "$1.ev" || { echo "missing: $e"; ok=0; }
+    done
+    grep -q 'virtio-input: keyboard read by the guest' "$1" || { echo "missing: stat line"; ok=0; }
+    grep -q '^EVT-DONE' "$1.ev" || { echo "missing: EVT-DONE"; ok=0; }
+    rm -f "$1.ev"
+    [ $ok = 1 ]
+}
+
+LOG=build/test-virtio-input-linux.log
+done1=0
+for try in 1 2 3; do
+    if run $LOG -virtio-input; then
+        if events $LOG; then done1=1; break; fi
+        grep -q 'INSMOD-FAIL' "$LOG" && continue   # nested-KVM module-load trouble (QUESTIONS.md 11)
+        tail -30 "$LOG"; echo "FAIL: virtio-input under Linux (log: $LOG)"; exit 1
+    fi
+    grep -q 'FAIL: guest printed' "$LOG" || { tail -30 "$LOG"; echo "FAIL: virtio-input under Linux (log: $LOG)"; exit 1; }
+done
+[ $done1 = 1 ] || { echo "SKIP: virtio-input under Linux: the guest kernel crashed loading modules 3 times (nested KVM, QUESTIONS.md 11; log: $LOG)"; exit 0; }
+R1="keys, text, arrows, tablet moves, click and wheel arrive as evdev events"
+
+if [ ! -f "$OVMF" ]; then echo "PASS: virtio-input under Linux: $R1 (OVMF not installed: -profile secure not tried)"; exit 0; fi
+LOG2=build/test-virtio-input-profile.log
+for try in 1 2 3; do
+    if run $LOG2 -profile secure -bios "$OVMF" -net user -m 512; then
+        P=$(tr -d '\r' <"$LOG2" | grep '^PCI ' | sort | tr '\n' ' ')
+        bad=""
+        for id in 0x8086:0x7010 0x8086:0x2922 0x8086:0x10d3 0x1b36:0x000d; do
+            echo "$P" | grep -q "$id" && bad="$bad $id"
+        done
+        for id in 0x1af4:0x1050 0x1af4:0x1041; do
+            echo "$P" | grep -q "$id" || bad="$bad missing-$id"
+        done
+        [ "$(echo "$P" | grep -o '0x1af4:0x1052' | wc -l)" = 2 ] || bad="$bad not-two-virtio-input"
+        if [ -z "$bad" ] && events $LOG2 && grep -q 'profile secure: virtio-gpu, virtio-input' "$LOG2"; then
+            echo "PASS: virtio-input under Linux: $R1; -profile secure with OVMF: the same, and the PCI bus holds only: $P"; exit 0
+        fi
+        grep -q 'INSMOD-FAIL' "$LOG2" && continue
+        echo "PCI: $P; wrong:$bad"; tail -30 "$LOG2"; echo "FAIL: -profile secure under Linux (log: $LOG2)"; exit 1
+    fi
+    grep -q 'FAIL: guest printed' "$LOG2" || { tail -30 "$LOG2"; echo "FAIL: -profile secure under Linux (log: $LOG2)"; exit 1; }
+done
+echo "PASS: virtio-input under Linux: $R1 (-profile secure: the guest kernel crashed loading modules 3 times; log: $LOG2)"

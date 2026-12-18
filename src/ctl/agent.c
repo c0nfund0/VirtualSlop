@@ -458,7 +458,7 @@ void agent_init(const AgentCfg *cfg)
     vser_set_backend(&ag_backend);
 }
 
-static struct { int on, off, clip, files; const char *dir; } ag_opts = { 0, 0, AGENT_BOTH, AGENT_BOTH, NULL };
+static struct { int on, off, clip, files, files_given; const char *dir; } ag_opts = { 0, 0, AGENT_BOTH, AGENT_BOTH, 0, NULL };
 int agent_opt(int argc, char **argv, int *i)
 {
     const char *a = argv[*i];
@@ -469,9 +469,20 @@ int agent_opt(int argc, char **argv, int *i)
     if (!strcmp(a, "-agent-clip") || !strcmp(a, "-agent-files")) {
         int *m = a[7] == 'c' ? &ag_opts.clip : &ag_opts.files;
         if (!agent_mode_parse(argv[++*i], m)) die("%s: both, to-guest, from-guest or off", a);
+        if (m == &ag_opts.files) ag_opts.files_given = 1;
         return 1;
     }
     return 0;
+}
+/* -profile secure (src/core/profile.c): the agent only when asked for with
+ * -agent (not because of -guest-tools), and file transfer only with an
+ * explicit -agent-files. 1 = file transfer was turned off by this. */
+int agent_profile_secure(void)
+{
+    if (!ag_opts.on) ag_opts.off = 1;
+    if (ag_opts.files_given || ag_opts.files == AGENT_OFF) return 0;
+    ag_opts.files = AGENT_OFF;
+    return ag_opts.on;
 }
 void agent_setup(int guest_tools)
 {

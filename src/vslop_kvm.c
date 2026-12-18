@@ -1418,7 +1418,7 @@ static int script_command(void)
         int x = 0, y = 0, b = 0, w = 0;
         sscanf(g_keys + g_key_pos, "%d,%d,%d,%d", &x, &y, &b, &w);
         while (g_key_pos < g_keys_len && g_keys[g_key_pos++] != ';') { }
-        if (g_usb) usb_tablet_event(x, y, b, w);
+        if (input_tablet_present()) input_tablet_event(x, y, b, w);
     }
     return 1;
 }
@@ -1471,9 +1471,9 @@ static void serial_poll(uint64_t now)
     if (g_key_pos < g_keys_len && (!wait_quiet || quiet) && script_command()) {
         t_change = now;
     } else if (g_key_pos < g_keys_len) {
-        if (!com1_rx_ready() && !(g_keys_usb && usb_kbd_pending()) && (!wait_quiet || quiet)) {
+        if (!com1_rx_ready() && !(g_keys_usb && input_kbd_pending()) && (!wait_quiet || quiet)) {
             uint8_t c = (uint8_t)g_keys[g_key_pos++];
-            if (g_keys_usb) usb_kbd_keyword(key_from_char(c));
+            if (g_keys_usb) input_kbd_keyword(key_from_char(c));
             else com1_push(c);
             wait_quiet = (c == '\r' || c == '\n');
             t_change = now;
@@ -1510,9 +1510,9 @@ static void host_poll(void)
     if (g_key_pos < g_keys_len && (!wait_quiet || quiet) && script_command()) {
         t_change = now;
     } else if (g_key_pos < g_keys_len) {
-        if (buf_empty && !(g_keys_usb && usb_kbd_pending()) && (!wait_quiet || quiet)) {
+        if (buf_empty && !(g_keys_usb && input_kbd_pending()) && (!wait_quiet || quiet)) {
             uint8_t c = (uint8_t)g_keys[g_key_pos++];
-            if (g_keys_usb) usb_kbd_keyword(key_from_char(c));
+            if (g_keys_usb) input_kbd_keyword(key_from_char(c));
             else kbd_push(key_from_char(c));
             wait_quiet = (c == '\r' || c == '\n');  /* let a command run before typing on */
             t_change = now;
@@ -1600,6 +1600,12 @@ static void usage(void)
          "  -usb      USB 3 (xHCI) controller with a USB tablet and keyboard; in -keys,\n"
          "            \\U types on the USB keyboard, \\S back, \\pX,Y,B; moves the tablet\n"
          "            to X,Y (0-32767) with buttons B\n"
+         "  -virtio-input  virtio keyboard and tablet (PCI 00:10.0, 00:11.0): used once\n"
+         "            the guest's driver runs (Linux built in), before that USB or PS/2;\n"
+         "            \\U and \\p in -keys go to them too\n"
+         "  -profile secure  only paravirtual devices: needs -bios (OVMF); virtio-gpu,\n"
+         "            virtio-input, virtio-net (internet only), AHCI only for -cdrom;\n"
+         "            no IDE, e1000e, USB; refuses options that would add them\n"
          "  -kbd L    the guest's keyboard layout, for typing text (Ctrl+Shift+V, keys): us\n"
          "            (default) or fi (Finnish/Swedish)\n"
          "  -rtc R    the guest's hardware clock: local (default, as Windows expects) or\n"
@@ -1654,6 +1660,7 @@ int main(int argc, char **argv)
         }
         else if (!strcmp(a, "-compact") && i + 1 < argc) return disk_compact(argv[i + 1]) ? 0 : 1;
         else if (disk_guard_option(argc, argv, &i)) { }   /* -werror, -disk-reserve */
+        else if (profile_option(argc, argv, &i)) { }      /* -profile, -virtio-input */
         else if (!strcmp(a, "-m") && i + 1 < argc) { ram_set_mb(strtoull(argv[++i], NULL, 10)); ram_given = 1; }
         else if (!strcmp(a, "-kernel") && i + 1 < argc) kernel = argv[++i];
         else if (!strcmp(a, "-bios") && i + 1 < argc) bios = argv[++i];
@@ -1744,6 +1751,7 @@ int main(int argc, char **argv)
         else if (a[0] != '-' && !fda) fda = a;  /* bare image name = floppy, as the old harness took it */
         else { usage(); return 1; }
     }
+    profile_finish(argc, argv);   /* -profile secure: checks the options, sets the devices */
     if (!hda && !fda && !iso && !kernel && !bios) { usage(); return 1; }
     if (kernel) { linux_setup(kernel, initrd, append, ram_given); g_serial = 1; com1_tx = serial_tx; }
     if (bios) { fw_load(bios); g_serial = 1; com1_tx = serial_tx; }   /* firmware console: serial for now */

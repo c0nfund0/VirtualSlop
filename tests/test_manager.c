@@ -92,7 +92,7 @@ static void vm_cfg_tests(void)
     CHECK(parse_text(out, &b, err, sizeof err) && !memcmp(&a, &b, sizeof a), "empty round trip");
 
     /* every preset round trips */
-    for (int os = 0; os < 3; os++) {
+    for (int os = 0; os < MGR_OS_N; os++) {
         memset(&a, 0, sizeof a);
         snprintf(a.name, sizeof a.name, "p%d", os);
         mgr_preset(&a, os, "C:\\fw\\OVMF.fd");
@@ -109,6 +109,12 @@ static void vm_cfg_tests(void)
     mgr_preset(&a, MGR_OS_LINUX, NULL);
     mgr_preset(&a, MGR_OS_LINUX, NULL);
     CHECK(a.nother == 1, "rtc set once, not twice (%d)", a.nother);
+    mgr_preset(&a, MGR_OS_SECURE, "C:\\fw\\OVMF.fd");
+    CHECK(mgr_vm_write(&a, out, sizeof out, err, sizeof err) && strstr(out, "profile = secure\n") && strstr(out, "net = user,restrict=internet\n") &&
+          !a.usb && strstr(out, "bios = "), "secure preset: profile = secure, internet only, UEFI, no USB");
+    mgr_preset(&a, MGR_OS_LINUX, NULL);
+    CHECK(mgr_vm_write(&a, out, sizeof out, err, sizeof err) && !strstr(out, "profile"), "another preset takes the profile away");
+    CHECK(mgr_os_index("linux-secure") == MGR_OS_SECURE, "os id linux-secure");
     CHECK(parse_text("rtc = utc\n", &b, err, sizeof err) && b.nother == 1 && !strcmp(b.other[0].key, "rtc"), "rtc kept from vm.cfg: %s", err);
 
     /* switches off, net none, control forms */

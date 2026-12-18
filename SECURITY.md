@@ -825,6 +825,46 @@ control messages, oversized chains, bad names, size lies, partial files);
 fuzz target `agent` (device + agent, files really written): 1.26 M runs
 in 5 minutes on 2026-12-18, no crash, no UBSan report.
 
+## The secure profile and virtio-input (2026-12-19)
+
+`-profile secure` (`src/core/profile.c`) is attack-surface reduction:
+every device model a guest can reach is code a hostile guest can probe,
+and most of vslop's findings so far were in the legacy models (IDE,
+AHCI, xHCI, the built-in BIOS's INT 13h). Under the profile the machine
+does not register them at all - their port and MMIO handlers are not on
+the bus, their PCI functions do not exist - so their code cannot be
+reached from the guest, whatever bugs it has. What is left for the guest:
+- the platform: PIC, PIT, I/O APIC, CMOS, the PCI host and ISA bridges,
+  ACPI PM, fw_cfg, the firmware's flash (UEFI only: `-bios` is required;
+  the built-in BIOS's INT handlers are never entered), i8042 (reset line,
+  OVMF's keyboard), COM1, port E9h;
+- virtio over PCI (`dev_virtio.c`, one transport with one set of ring
+  checks) with virtio-gpu, virtio-input and, with `-net user`,
+  virtio-net; the NAT with `restrict=internet` (no host, no LAN);
+- AHCI only when a CD-ROM is given (read-only ATAPI; an OS install needs
+  it), and `-share` only read-only, the TPM only with `-tpm`.
+Refused under the profile: `-usb`, `-ide`, `-fda`, `-vga std`, `-nested`,
+`-noapic`, `,host`, `model=e1000e`, writable shares, `-control` or
+`-serial tcp:` on any address but 127.x (loopback is kept, with a
+warning: any local program can connect; `-control` has its token,
+`-serial tcp:` none). The guest agent runs only with `-agent`, and its
+file transfer only with `-agent-files`. The hard disk needs virtio-blk
+(not merged yet), so `-hda` is refused for now. What it does not do: it
+does not sandbox the vslop process (Stage S.4), and the virtio models are
+as trusted as their fuzzing: dev_virtio, virtio-net, virtio-gpu and
+virtio-input have fuzz targets.
+
+virtio-input (`src/dev/dev_virtio_input.c`) takes from the guest only
+the rings, `select`/`subsel` (two bytes that choose among fixed answers,
+built in a zeroed buffer) and status-queue buffers (given back unread).
+Event buffers shorter than 8 bytes or read-only are given back empty.
+Events wait in a fixed queue of 256 per device; a guest that stops
+taking them loses newer input (counted in `stat`), never memory, and a
+key press is only queued while its release fits, so no key stays held.
+Tests: `tests/test_virtio_input.sh` (ASan+UBSan, every select/subsel,
+hostile buffers, looping chain, snapshot cuts), fuzz target
+`virtio_input`.
+
 ## Third-party dependencies: libtpms and OpenSSL (2026-12-18)
 
 The TPM runs guest-supplied commands through libtpms, and libtpms reads

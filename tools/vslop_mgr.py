@@ -118,6 +118,7 @@ OPTIONS = {
     "-nested": None, "-gditext": None, "-kbd": "kbd", "-rtc": "rtc", "-vga": "vga", "-share": "share", "-uuid": "uuid",
     "-display": "display", "-attach": "attach", "-werror": "werror", "-disk-reserve": "uint", "-close": "close",
     "-agent": None, "-noagent": None, "-agent-dir": "agentdir", "-agent-clip": "agentmode", "-agent-files": "agentmode",
+    "-virtio-input": None, "-profile": "profile",
     # Linux build only (scripted runs)
     "-keys": "text", "-expect": "text", "-waitfor": "text", "-failon": "text",
     "-timeout": "uint", "-settle": "uint", "-batch": None, "-trace": None, "-iotrace": None,
@@ -384,6 +385,9 @@ class Manager:
         elif kind == "vga":
             if v not in ("std", "virtio"):
                 raise Refused("-vga: std or virtio")
+        elif kind == "profile":
+            if v != "secure":
+                raise Refused("-profile: secure")
         elif kind == "werror":
             if v not in ("stop", "report"):
                 raise Refused("-werror: stop or report")

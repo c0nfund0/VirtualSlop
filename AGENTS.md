@@ -744,6 +744,32 @@ Device status in one line each (Linux/KVM):
   2026-12-18): the hardened MinGW vslop.exe boots Linux `-kernel -smp 2`
   to a shell (2 CPUs). **Not compiled:** the MSVC flags (`/sdl` turns
   some warnings into errors; CI will tell).
+- virtio-input and the secure profile (2026-12-19, branch
+  feature/virtio-input; owner approved, docs/ROADMAP.md Stage S.5):
+  `-virtio-input` adds a virtio keyboard (00:10.0) and tablet (00:11.0),
+  1AF4:1052 (`src/dev/dev_virtio_input.c`; config select/subsel,
+  ABS 0-32767 like the USB tablet, status queue ignored, snapshot
+  section VIN0). Host input (both windows, control port, `-attach`,
+  `-keys` \U/\p, kbd_push()) goes through `src/core/input.c`: virtio
+  while its driver runs (DRIVER_OK + event buffers posted), else USB,
+  else PS/2. `-profile secure` (`src/core/profile.c`): needs `-bios`;
+  virtio-gpu + virtio-input + virtio-net (restrict=internet, no host);
+  no IDE function/ports (`g_ide` in dev_pci.c), e1000e, xHCI; AHCI only
+  for -cdrom/-guest-tools; refuses -usb/-ide/-fda/-vga std/-nested/
+  -noapic/,host/model=e1000e/rw -share/non-loopback -control and -serial;
+  agent only with -agent, file transfer only with -agent-files. `-hda`
+  refused until virtio-blk is merged (one marked line in profile.c:
+  PROFILE_HD_VIRTIO + `g_hd_bus`). Manager preset "Linux, secure profile
+  (virtio only)" (`profile = secure` in vm.cfg; picks "no disk" until
+  virtio-blk). Guest tools disc: vioinput (+ viohidkmdf) from the pinned
+  virtio-win 0.1.302, `install.ps1 -NoInput`. Tested:
+  `tests/test_virtio_input.sh` (ASan+UBSan, incl. the profile's checks
+  and PCI functions), fuzz target `virtio_input`, KVM
+  `tests/test_virtio_input_linux.sh` (Alpine virtio_input + evdev:
+  keys, text, arrows, pointer, click, wheel from the control port; then
+  `-profile secure` with OVMF + `-kernel`: the same, PCI bus only
+  8086:1237/7000/7113 and 1AF4:1050/1041/1052x2). Input delivery on KVM
+  waits for the vCPU loop's next poll (kick() is a no-op there), as USB.
 - Not written: HD Audio. Secure Boot: KVM only so far; on WHP only the flash (above).
 
 Linux guests that load kernel modules crash intermittently on this
@@ -771,9 +797,9 @@ lists what adding a device touches.
 
 | Folder | Modules |
 |---|---|
-| `src/core/` | `base` (helpers, RAM globals, `VSLOP_DEBUG` switches, platform contract `host_*`/`hv_*`), `guest_mem` (the only guest-physical -> host pointer code; ring-field accessors `gpa_ld16`/`gm_ld32`), `bus` (port + MMIO ranges), `machine` (device registration `legacy_devices_register()`, `machine_reset()`, BIOS dispatch, `machine_poll()`), `linux_boot` (`-kernel`), `kbd_layout` (`-kbd`, typing text, `i8042_register()`), `term_filter`, `vslop_config` (`-config`), `snap_fmt` + `vslop_snap` + `vslop_snap_dev` (snapshot format, CPU section, save/load driver), `cpu_topo.h`/`cpu_pmu.h`/`cpu_nested.h` (CPUID/MSR policy, header-only), `vslop_core.h` (includes every interface) |
+| `src/core/` | `base` (helpers, RAM globals, `VSLOP_DEBUG` switches, platform contract `host_*`/`hv_*`), `guest_mem` (the only guest-physical -> host pointer code; ring-field accessors `gpa_ld16`/`gm_ld32`), `bus` (port + MMIO ranges), `machine` (device registration `legacy_devices_register()`, `machine_reset()`, BIOS dispatch, `machine_poll()`), `linux_boot` (`-kernel`), `kbd_layout` (`-kbd`, typing text, `i8042_register()`), `input` (where host keys and the pointer go: virtio-input, USB or PS/2), `profile` (`-profile secure`, `-virtio-input`), `term_filter`, `vslop_config` (`-config`), `snap_fmt` + `vslop_snap` + `vslop_snap_dev` (snapshot format, CPU section, save/load driver), `cpu_topo.h`/`cpu_pmu.h`/`cpu_nested.h` (CPUID/MSR policy, header-only), `vslop_core.h` (includes every interface) |
 | `src/bios/` | built-in BIOS: `regs` (real-mode registers, interrupt injection), `bios_video` (INT 10h, CRTC), `bios_kbd` (INT 09h/16h), `bios_mouse`, `bios_disk` (drives, INT 13h, El Torito), `bios_boot`, `bios_fast.S` |
-| `src/dev/` | one device each: `pic_pit` (PIC, PIT, port 61h), `cmos`, `i8042`, `uart` (COM1), `dev_pci`, `dev_ata`, `dev_ahci`, `dev_pm`, `dev_ioapic`, `dev_acpi`, `dev_smbios`, `dev_fwcfg`, `dev_fw` + `dev_pflash` (`-bios`, `-bios-vars`), `dev_vga`, `dev_display` (pixels for every display), `dev_e1000e`, `dev_virtio` (transport) + `dev_virtio_net` / `dev_virtio_gpu` / `dev_virtiofs` / `dev_virtio_serial`, `dev_xhci` + `usb_hid`, `dev_tpm` (+ `tpm_ppi.asl`) |
+| `src/dev/` | one device each: `pic_pit` (PIC, PIT, port 61h), `cmos`, `i8042`, `uart` (COM1), `dev_pci`, `dev_ata`, `dev_ahci`, `dev_pm`, `dev_ioapic`, `dev_acpi`, `dev_smbios`, `dev_fwcfg`, `dev_fw` + `dev_pflash` (`-bios`, `-bios-vars`), `dev_vga`, `dev_display` (pixels for every display), `dev_e1000e`, `dev_virtio` (transport) + `dev_virtio_net` / `dev_virtio_gpu` / `dev_virtiofs` / `dev_virtio_serial` / `dev_virtio_input`, `dev_xhci` + `usb_hid`, `dev_tpm` (+ `tpm_ppi.asl`) |
 | `src/net/` | `net_user` (the NAT behind either card), `net_nohost` |
 | `src/disk/` | `disk_vdi`, `disk_vbox` (VirtualBox images and `.vbox`), `disk_guard` (write failures -> pause, `-werror`, `-disk-reserve`, `-compact`) |
 | `src/ctl/` | `control` (control port), `gdbstub`, `serial_tcp`, `agent` + `agent_proto` (guest agent, `-agent`) |
@@ -935,6 +961,12 @@ test scripts get the same lists from `tests/srcs.sh`.
   `src/dev/tpm_ppi_aml.h` is generated from it by `tools/make_tpm_ppi.py`
   (needs ACPICA's iasl; do not edit by hand); `tests/test_tpm_ppi.sh`
   (+ `tpm_ppi_test.asl`), `tests/test_tpm_ppi_linux.sh` (+ `.py`)
+- `src/dev/dev_virtio_input.c` - virtio-input (`-virtio-input`);
+  `src/core/input.c` routes host input to it, USB or PS/2;
+  `src/core/profile.c` - `-profile secure`; `tests/test_virtio_input.sh`
+  (+ `.c`), `tests/fuzz/fuzz_virtio_input.c`,
+  `tests/test_virtio_input_linux.sh` (+ `tests/vin_evtest.c`, a static
+  evtest for the guest's initramfs)
 - `src/dev/dev_virtio_net.c` - virtio-net (`-net user,model=virtio`);
   `tests/test_virtio_net.sh` (+ `.c`), `tests/fuzz/fuzz_virtio_net.c`;
   `tests/test_net.sh` with `NET_MODEL=virtio`; `build/bench_net -virtio`

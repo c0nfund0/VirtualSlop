@@ -232,6 +232,8 @@ is made, in [docs/RELEASING.md](docs/RELEASING.md).
 | `-net user,model=e1000e` | the Intel e1000e instead of virtio-net, the default since 2026-12-18 (combines with the options above). virtio-net has far fewer VM exits per packet and 64 KB TCP packets both ways; Linux has its driver, Windows needs NetKVM from the guest tools disc (`-guest-tools`) - use `model=e1000e` for a Windows guest without it, or for Windows setup |
 | `-kbd us\|fi` | The guest's keyboard layout, for text typed into it (Ctrl+Shift+V, the control port's `keys`): US (default) or Finnish/Swedish |
 | `-usb`     | USB 3 controller with a tablet and keyboard: once the guest has a USB driver, the pointer follows the host's without capture |
+| `-virtio-input` | virtio keyboard and tablet (PCI 00:10.0 and 00:11.0). Keys and the pointer go to them once the guest's driver runs (Linux has it built in or as `virtio_input`; Windows: vioinput from the guest tools disc), before that to USB (`-usb`) or PS/2 as without them; the pointer follows the host's without capture. On by itself with `-profile secure` |
+| `-profile secure` | Only paravirtual devices, for guests you do not trust (see "The secure profile" below): needs `-bios`; virtio-gpu, virtio-input, virtio-net (internet only); AHCI only for `-cdrom`/`-guest-tools`; no IDE, e1000e, USB. Options that would add a legacy device are refused |
 | `-tpm FILE` | TPM 2.0 (for UEFI firmware and the OS; Windows 11 needs one). Its permanent state (keys, NV memory) is kept in FILE, created if missing. Only in builds made with libtpms (see "Licences of linked libraries") |
 | `-share TAG=DIR[,ro]` | Shared folder: host folder DIR appears in the guest under the name TAG (virtio-fs; see "Shared folders" below). `,ro` makes it read-only. Up to 8 |
 | `-smp`     | Number of virtual CPUs (needs the APIC; default 1) |
@@ -254,6 +256,40 @@ The Linux build adds options for scripted runs (`-keys`, `-expect`,
 `-timeout`, `-trace`, `-screenshot FILE.png` - any mode, text included);
 `build/vslop` with no arguments lists them.
 With `-control` and none of those, and no terminal, it runs until stopped.
+
+### The secure profile
+
+    vslop -profile secure -bios OVMF.fd -cdrom ubuntu.iso -net user -m 4096 -smp 2
+
+A machine with the smallest set of devices a modern guest needs, all of
+them virtio: the legacy device models (IDE, the e1000e, USB, the
+std-VGA alone) are not on the bus at all, so a hostile guest cannot reach
+their code (SECURITY.md, "The secure profile"). What it turns on and off:
+
+- needs `-bios` (UEFI firmware, OVMF); `-kernel` works with it
+- on: virtio-gpu (`-vga virtio`), virtio-input (keyboard and tablet),
+  virtio-net for `-net user` - always `restrict=internet`, never the host
+- CD-ROMs (`-cdrom`, `-guest-tools`) on AHCI, which is there only when
+  one is given; no IDE controller
+- the hard disk: on virtio-blk once that is merged; until then `-hda` is
+  refused under the profile (boot a live ISO or `-kernel`)
+- refused: `-usb`, `-ide`, `-fda`, `-vga std`, `-nested`, `-noapic`,
+  `-net user,host`, `model=e1000e`, `-share` without `,ro`, `-control` or
+  `-serial tcp:` on another address than 127.x (on 127.0.0.1 they work,
+  with a warning)
+- the guest agent only with `-agent` (not because of `-guest-tools`), and
+  its file transfer only with `-agent-files both` (or `to-guest`,
+  `from-guest`)
+- kept: the platform devices (PIC, PIT, I/O APIC, CMOS, PCI bridges, ACPI,
+  fw_cfg, the firmware's flash, the PS/2 keyboard controller for the
+  firmware and the reset line, COM1), `-tpm`, `-bios-vars`
+
+vslop prints what the profile turned on and off when it starts. A guest
+needs virtio drivers: Linux has them; Windows needs NetKVM, viogpudo and
+vioinput from the guest tools disc (and, later, viostor for virtio-blk),
+so install Windows without the profile first. In `-config`: `profile =
+secure`; in vslop-manager: the "Linux, secure profile (virtio only)"
+preset for a new VM.
 
 ### UEFI variables and Secure Boot
 
@@ -328,7 +364,7 @@ any characters; a value in double quotes keeps spaces at its ends.
 
 Keys: `m smp bios kernel initrd append hda fda cdrom boot tpm net kbd
 control serial accel display close share usb nested ahci ide noapic nofast
-gditext`, plus `name` and `os`, which describe the VM for the manager and
+gditext virtio-input profile` (and the others in `src/core/vslop_config.h`), plus `name` and `os`, which describe the VM for the manager and
 are ignored by vslop. Anything else is refused with the line number; a config
 file cannot load another one or create files. Limits: 64 KB, 4096 bytes a
 line, 256 options. The manager writes these files; they can be edited by
@@ -508,7 +544,8 @@ Drivers and an install script for guests, as a second CD drive beside
 In a Windows 10/11 guest, run `windows\install.cmd` from the disc as
 administrator: it installs the virtio-fs driver, WinFsp and the
 VirtioFsSvc service (shared folders as drive letters) and the virtio-gpu
-display driver, the vioserial driver and the guest agent (clipboard and
+display driver, the virtio keyboard/tablet driver (vioinput,
+`-virtio-input`), the vioserial driver and the guest agent (clipboard and
 files, `-agent`), refusing any driver whose signature does not check out
 (Microsoft's hardware signature for drivers, the publisher's for WinFsp).
 `windows\serial-console.ps1` optionally turns on Windows' serial console.
@@ -615,7 +652,7 @@ From inside another vslop guest with `-net user,host`, use `10.0.2.2:5555`:
 that address reaches the host's 127.0.0.1 (plain `-net user` cannot reach
 the host at all). Commands (`help` lists them): `screen`
 (PNG or PPM), `text` (the text screen), `keys`, `key NAME down|up|press`,
-`mouse X Y [BUTTONS [WHEEL]]` (pixels; the USB tablet with `-usb`), `reset`,
+`mouse X Y [BUTTONS [WHEEL]]` (pixels; the virtio tablet with `-virtio-input` or the USB tablet with `-usb`), `reset`,
 `poweroff` (vslop exits, as when the guest switches itself off),
 `shutdown [SECONDS]` (presses the ACPI power button, so the guest shuts
 itself down; with SECONDS, vslop switches the machine off then if the guest

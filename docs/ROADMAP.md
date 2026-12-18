@@ -637,6 +637,31 @@ safe to run.
    it was given; process mitigations on (ASLR, DEP, CFG).
 5. **A minimal machine profile:** only the devices a run asks for, disks
    read-only or thrown away after the run (with R.4/Stage V snapshots).
+   Owner approved (2026-12-19) three steps toward it, the "small surface"
+   idea of docs/REVIEW_PLAN.md (G5, H7) as an opt-in profile, not a default:
+   - **virtio-input** (written 2026-12-19, `-virtio-input`,
+     `src/dev/dev_virtio_input.c`): a virtio keyboard and tablet, so a
+     guest needs neither the PS/2 mouse nor USB for input. Host input goes
+     to them once the guest's driver runs (Linux built in; Windows'
+     vioinput on the guest tools disc), USB/PS/2 before that
+     (`src/core/input.c`). Run on KVM (Alpine's virtio_input, evdev events
+     from the control port).
+   - **virtio-blk** (branch feature/virtio-blk, `-hd-bus ide|ahci|virtio`,
+     in progress): the hard disk without the IDE/AHCI models.
+   - **`-profile secure`** (written 2026-12-19, `src/core/profile.c`):
+     UEFI (`-bios`) with virtio-gpu, virtio-input and virtio-net
+     (internet only) and nothing else optional on the bus - no IDE
+     function, e1000e, xHCI; AHCI only when a CD-ROM is given (an OS
+     install needs one); listeners only on 127.0.0.1; read-only shares;
+     the guest agent only with `-agent`, its file transfer only with
+     `-agent-files`. Options that would add a legacy device are refused.
+     `-hda` waits for virtio-blk (then `hd_bus = virtio`, a one-line
+     change marked in profile.c). vslop-manager: preset "Linux, secure
+     profile". Run on KVM (OVMF + Linux: only the expected PCI functions).
+   The legacy devices stay: Windows setup before `-guest-tools`, DOS and
+   imported VirtualBox VMs need IDE/AHCI, the e1000e, USB and the std-VGA.
+   Later, optionally: leaving the legacy modules out at compile time
+   (a build for sandboxes whose binary does not contain them at all).
 6. **Threat model document:** what is trusted, what the guest controls, and
    which configurations are supported for hostile guests.
 

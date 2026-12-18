@@ -392,7 +392,9 @@ build.bat and CI; each further device about its C size again in effort.
 
 - **Virtio-only default profile (G5):** deferred to a per-VM manager
   profile. As a default it breaks Windows installs before `-guest-tools`
-  and the owner's VirtualBox disks.
+  and the owner's VirtualBox disks. Written as an opt-in (2026-12-19):
+  `-profile secure` and the manager's "Linux, secure profile" preset
+  (docs/ROADMAP.md Stage S.5).
 - **HLE BIOS demoted / OVMF default on the command line (G4):** P3; the
   manager already picks OVMF for modern presets.
 - **Repo-wide clang-format (C4):** rejected; style for new code only.

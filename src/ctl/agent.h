@@ -47,6 +47,7 @@ int agent_opt(int argc, char **argv, int *i);
 /* After parsing, before the devices register: the device on with -agent,
  * or with -guest-tools unless -noagent; then agent_init(). */
 void agent_setup(int guest_tools);
+int agent_profile_secure(void);   /* -profile secure: see agent.c */
 #define AGENT_USAGE \
     "  -agent    the guest agent's port (virtio-serial): shared clipboard and file\n" \
     "            transfer with vslop-agent in the guest (on by default with -guest-tools;\n" \

@@ -253,7 +253,7 @@ jobs:
           set -e
           for t in test_bootdemo test_linux_boot test_iso_boot test_snapshot_linux test_ahci test_usb \
                    test_smbios test_uefi_flash test_power_button test_disk_safety_linux \
-                   test_guest_tools test_virtio_gpu_linux test_virtio_gpu_resize_linux \
+                   test_guest_tools test_virtio_gpu_linux test_virtio_gpu_resize_linux test_virtio_input_linux \
                    test_serial_wait test_virtiofs_linux; do
             echo "::group::$t"
             ./tests/$t.sh
