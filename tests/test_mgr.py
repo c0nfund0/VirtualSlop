@@ -220,6 +220,7 @@ def run_cases(addr, tok, port):
         ("t1 %s -uuid 0123abcd-4567-89ab-cdef-0011223344fg" % sha[:8], "-uuid with a non-hex digit"),
         ("t1 %s -vbox-snapshot x" % sha[:8], "-vbox-snapshot"),
         ("t1 %s -bios-vars images:x.vars" % sha[:8], "-bios-vars in a read-only folder"),
+        ("t1 %s -bios-vars disks:y.vars -bios-vars-from images:nosuch.vars" % sha[:8], "-bios-vars-from: a missing template"),
         ("t1 %s -config disks:a.cfg" % sha[:8], "-config"),
         ("t1 %s -share w" % sha[:8], "-share without ="),
         ("t1 %s -share a/b=disks:sh1" % sha[:8], "-share bad tag"),
@@ -303,7 +304,7 @@ def run_cases(addr, tok, port):
         case(k == "ERR" and "in use" in t, "share %s holding t5's disk refused: %s" % (sh, t))
     k, t, _ = start("t6 latest -m 1 -share w=disks:sh3/..")
     case(k == "ERR", "share sh3/.. (the --disks folder) refused: %s" % t)
-    k, t, _ = start("t6 latest -m 1 -nested -gditext -kbd fi -rtc utc -vga virtio -uuid 0123abcd-4567-89ab-cdef-0011223344ff -guest-tools images:boot.iso -bios-vars disks:t6.vars -display none -attach t6-x.1 -share w=disks:sh1 -share r=images:isodir,ro")
+    k, t, _ = start("t6 latest -m 1 -nested -gditext -kbd fi -rtc utc -vga virtio -uuid 0123abcd-4567-89ab-cdef-0011223344ff -guest-tools images:boot.iso -bios-vars disks:t6.vars -bios-vars-from images:boot.iso -display none -attach t6-x.1 -share w=disks:sh1 -share r=images:isodir,ro")
     case(k == "OK", "start t6 with shares: %s" % t)
     time.sleep(0.5)
     k, t, d = c.cmd("log t6 100000")
@@ -312,7 +313,7 @@ def run_cases(addr, tok, port):
          '"r=%s,ro"' % os.path.join(B, "images", "isodir") in d and '"-nested"' in d and '"fi"' in d and '"utc"' in d and
          '"virtio"' in d and '"-guest-tools", "%s"' % os.path.join(B, "images", "boot.iso") in d and
          '"0123abcd-4567-89ab-cdef-0011223344ff"' in d and '"-bios-vars", "%s"' % os.path.join(B, "disks", "t6.vars") in d and
-         '"-display", "none"' in d and '"-attach", "t6-x.1"' in d,
+         '"-bios-vars-from", "%s"' % os.path.join(B, "images", "boot.iso") in d and '"-display", "none"' in d and '"-attach", "t6-x.1"' in d,
          "t6 got the real share paths, -nested, -kbd, -rtc, -vga, -uuid, -guest-tools, -bios-vars, -display and -attach: %r" % d[-800:])
     k, t, _ = start("t6 latest -m 1 -hda disks:sh1/../sh3/c.img")
     case(k == "ERR" and "in use" in t, "t5's disk through another path refused: %s" % t)

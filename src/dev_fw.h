@@ -31,6 +31,11 @@
  *   -bios OVMF_CODE.fd -bios-vars my.vars   split images, as QEMU's
  *       -pflash pair: my.vars must exist; copy OVMF_VARS.fd (the one built
  *       with that CODE file) to it first. It goes right below the code.
+ *   ... -bios-vars my.vars -bios-vars-from OVMF_VARS.ms.fd   either form:
+ *       while my.vars does not exist, start from a copy of the template
+ *       (read only; e.g. a store with Microsoft's Secure Boot keys) and
+ *       create my.vars at once. Once my.vars exists the template is unused.
+ *       For a VM manager that can only name files, not copy them.
  *
  * FILE is refused if it is not a variable store (no header, wrong GUID, or
  * a size other than the header says), or not the size of the image's own
@@ -40,13 +45,14 @@
  * Saving: the whole store is written to FILE (atomically, through
  * host_save_file()) a second after the guest stops writing, at the latest
  * ten seconds after its first unsaved write, and at exit. A hard kill loses
- * at most that. Snapshots (vslop_snap.h) do not carry the store yet.
+ * at most that. Snapshots carry the store (section FWV, snap_save_fwvars() below).
  */
 #include "dev_pflash.h"
 
 #define FW_BASE (0x100000000ULL - fw_size)
 
 static const char *g_bios_vars;
+static const char *g_bios_vars_from;   /* -bios-vars-from: the store to start from while FILE does not exist */
 static uint8_t *fw_vars;          /* the flash's bytes, fw_flash_len of them */
 static PFlash fw_flash;
 static uint64_t fw_vars_first, fw_vars_last;   /* host_ns() of unsaved writes; 0 = saved */
@@ -96,6 +102,7 @@ static void fw_flash_wr(void *c, uint64_t a, int sz, uint64_t v)
     }
 }
 
+static void fw_vars_write(void);
 static void fw_load(const char *path)
 {
     uint32_t n = 0;
@@ -112,6 +119,13 @@ static void fw_load(const char *path)
             "and this file to -bios-vars", path);
     uint32_t vn = 0;
     uint8_t *vars = fw_read_file(g_bios_vars, 16u << 20, &vn, 0);
+    int from_template = 0;
+    if (!vars && g_bios_vars_from) {
+        vars = fw_read_file(g_bios_vars_from, 16u << 20, &vn, 1);
+        if (fw_nv_len(vars, vn) != vn)
+            die("%s (-bios-vars-from) is not a UEFI variable store (OVMF_VARS)", g_bios_vars_from);
+        from_template = 1;
+    }
     if (vars) {
         uint32_t vnv = fw_nv_len(vars, vn);
         if (vn == n && vnv != vn)
@@ -148,7 +162,44 @@ static void fw_load(const char *path)
     fw_flash_len = nv;
     pflash_init(&fw_flash, fw_vars, nv);
     bus_add_mmio(FW_BASE, FW_BASE + nv - 1, fw_flash_rd, fw_flash_wr, NULL);
+    if (from_template) {   /* the VM's own copy exists from now on */
+        fw_vars_create = 1;
+        fw_vars_write();
+        if (fw_vars_failed) die("cannot create %s", g_bios_vars);
+        fprintf(stderr, "vslop: UEFI variables: %s created from %s\n", g_bios_vars, g_bios_vars_from);
+    }
 }
+#ifdef SNAP_T_FWV   /* in vslop: the snapshot section (vslop_snap_dev.h) */
+static void snap_save_fwvars(SnapBuf *out)
+{
+    SnapBuf b = { 0 };
+    snap_pu8(&b, (uint8_t)(fw_flash_len != 0));
+    if (fw_flash_len) {
+        snap_pu8(&b, fw_flash.cmd); snap_pu8(&b, fw_flash.wcycle); snap_pu8(&b, fw_flash.status);
+        snap_pbytes(&b, fw_vars, fw_flash_len);
+    }
+    snap_section(out, SNAP_T_FWV, &b);
+}
+static int snap_load_fwvars(SnapRd *r, int apply)
+{
+    uint8_t present, cmd, wc, st; uint32_t n;
+    if (!snap_gu8(r, &present)) return 0;
+    if (present != (fw_flash_len != 0))
+        return snap_fail("the snapshot was taken %s -bios-vars; this machine is the other way", present ? "with" : "without");
+    if (!present) return 1;
+    if (!snap_gu8(r, &cmd) || !snap_gu8(r, &wc) || !snap_gu8(r, &st) || !snap_gu32(r, &n) || n > r->n - r->i) return 0;
+    if (n != fw_flash_len)
+        return snap_fail("the snapshot's UEFI variable store is %u bytes, this firmware's %u: another firmware?", n, fw_flash_len);
+    if (!apply) { r->i += n; return 1; }
+    memcpy(fw_vars, r->p + r->i, n);
+    r->i += n;
+    fw_flash.cmd = cmd; fw_flash.wcycle = wc ? 1 : 0; fw_flash.status = st;
+    fw_vars_last = host_ns();
+    if (!fw_vars_first) fw_vars_first = fw_vars_last;
+    return 1;
+}
+#endif
+
 static void fw_init(void)
 {
     memcpy(fw_mem, fw_img, fw_size);   /* the flash's part of fw_mem is not mapped */

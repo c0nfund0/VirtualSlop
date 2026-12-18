@@ -336,6 +336,36 @@ static void test_devices_roundtrip(void)
     CHECK(ata_ch[0].d[0].nsect == 0x42 && ata_ch[1].bm_prd == 0x9000 && ata_ch[0].ctl == 2, "IDE registers restored");
 }
 
+/* -bios-vars: the UEFI variable store and the flash's command state go into
+ * the snapshot; a load brings them back and marks the store unsaved (FILE
+ * follows); a snapshot taken with the store refused on a machine without. */
+static void test_fwvars_roundtrip(void)
+{
+    static uint8_t store[8192];
+    memset(store, 0xFF, sizeof store);
+    store[100] = 0x42; store[8191] = 0x24;
+    fw_vars = store; fw_flash_len = sizeof store;
+    pflash_init(&fw_flash, fw_vars, fw_flash_len);
+    fw_flash.cmd = 0x70; fw_flash.status = 0x80;
+    fw_vars_first = fw_vars_last = 0;
+    SnapBuf b;
+    CHECK(snap_build(&b), "snap_build (UEFI variables): %s", snap_err);
+    store[100] = 0x00; store[8191] = 0x00; store[5000] = 0x11;   /* the guest wrote on after the snapshot */
+    fw_flash.cmd = 0xFF;
+    CHECK(snap_apply(b.p, b.n), "snap_apply (UEFI variables): %s", snap_err);
+    CHECK(store[100] == 0x42 && store[8191] == 0x24 && store[5000] == 0xFF, "the variable store rolled back with the machine");
+    CHECK(fw_flash.cmd == 0x70 && fw_flash.status == 0x80, "the flash's command state restored");
+    CHECK(fw_vars_first != 0, "the store is marked unsaved: -bios-vars FILE follows");
+    /* another firmware: a store of another size */
+    fw_flash_len = 4096;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "another firmware"), "another store size refused: %s", snap_err);
+    /* this machine without -bios-vars */
+    fw_flash_len = 0; fw_vars = NULL;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "-bios-vars"), "taken with -bios-vars, loaded without: refused: %s", snap_err);
+    free(b.p);
+    fw_vars_first = fw_vars_last = 0;
+}
+
 /* A busy disk, an active shared folder: refused at save, with a reason. */
 static void test_save_refusals(void)
 {
@@ -494,6 +524,7 @@ int main(void)
     test_mismatch_changes_nothing();
     test_mutations();
     test_vgpu_roundtrip();
+    test_fwvars_roundtrip();
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

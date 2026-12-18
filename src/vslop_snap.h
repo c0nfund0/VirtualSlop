@@ -129,8 +129,9 @@ static int snap_path(const char *name, size_t n, char *out, size_t outn)
  * least 1 - but failing at the header is the clearer error). No version-2
  * file has been produced outside this repository's own tests either. */
 /* Version 4 (2026-12-18): CPU sections gain MSRs, XSAVE, the local APIC
- * and pending events; sections for every later device module. */
-#define SNAP_VERSION 4u
+ * and pending events; sections for every later device module.
+ * Version 5 (2026-12-18): SNAP_T_FWV, the UEFI variable store (-bios-vars). */
+#define SNAP_VERSION 5u
 
 typedef struct { uint8_t *p; size_t n, cap; } SnapBuf;
 
@@ -654,7 +655,7 @@ MAYBE_UNUSED static int snap_save(const char *path) { return snap_save_ex(path, 
  * An unrecognised section is skipped (a newer vslop's extra module); one
  * truncated off the end is caught by the required-sections check. 0 =
  * refused; snap_err says why. */
-#define SNAP_NREQ 21
+#define SNAP_NREQ 22
 static int snap_apply_ex(const uint8_t *buf, size_t sz, int apply, CpuState *cpus)
 {
     SnapRd r = { buf, sz, 0, 0 };
@@ -707,6 +708,7 @@ static int snap_apply_ex(const uint8_t *buf, size_t sz, int apply, CpuState *cpu
         case SNAP_T_VFS:  ok = snap_load_vfs(&body, apply); bit = 18; break;
         case SNAP_T_TPM:  ok = snap_load_tpm(&body, apply); bit = 19; break;
         case SNAP_T_PCI:  ok = snap_load_pci(&body, apply); bit = 20; break;
+        case SNAP_T_FWV:  ok = snap_load_fwvars(&body, apply); bit = 21; break;
         case SNAP_T_CPU: {
             uint32_t which = 0;
             ok = snap_load_cpu(&body, &which, cs);

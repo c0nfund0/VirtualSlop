@@ -28,8 +28,9 @@ at 1.3-1.9 Gbit/s; upload about 1.3-1.5 Gbit/s at the NAT with the sender
 thread (was 300-430 Mbit/s). Linux guests no longer see a fake PMU
 (`src/cpu_pmu.h`).
 
-**Next on this path:** Secure Boot on WHP (step 7: works on KVM since
-2026-12-18 with the flash behind `-bios-vars` and Ubuntu's non-SMM OVMF). Done 2026-12-17:
+**Next on this path:** Windows 11 with Secure Boot on WHP (step 7: works
+on KVM since 2026-12-18 with the flash behind `-bios-vars` and Ubuntu's
+non-SMM OVMF; the flash itself works on WHP). Done 2026-12-17:
 SMBIOS tables (on WHP Windows 11 sees memory, CPU, maker), TPM physical
 presence (Windows' TPM event 15 gone, Get-Tpm works), Linux's tpm_crb
 (KVM: measured boot, a TPM Clear through PPI). The freeze after repeated
@@ -107,11 +108,19 @@ guest, Intel nested virtualization.
    for Secure Boot; `tools/build_ovmf.sh` (Secure Boot + TPM 2.0, no SMM,
    pinned edk2-stable202411) is there for a reproducible firmware and has
    not been run. Without `-bios-vars` nothing changed (checked on WHP:
-   Linux through OVMF.fd boots as before). **Next:** on WHP, the flash
-   itself (MMIO through WHP's instruction emulator; needs the new
-   `vslop_mgr.py`, which knows `-bios-vars`), then Windows 11 with Secure
-   Boot on (a new vars file per VM; `Confirm-SecureBootUEFI`), and the
-   snapshot format (vslop_snap.h) does not carry the store yet.
+   Linux through OVMF.fd boots as before). **On WHP (2026-12-18):** the
+   flash works through WHP's instruction emulator: with `-bios OVMF.fd
+   -bios-vars FILE` a UEFI shell variable set in one run is there in the
+   next. `-bios-vars-from T` (2026-12-18) creates a VM's FILE from a
+   template such as `OVMF_VARS_4M.ms.fd` on the first run, for managers
+   that cannot copy files (KVM: Secure Boot on, the unsigned shell
+   refused); snapshots carry the store (section FWV, SNAP_VERSION 5).
+   **Next:** Windows 11 with Secure Boot on (`-bios OVMF_CODE_4M.fd
+   -bios-vars win11.vars -bios-vars-from OVMF_VARS_4M.ms.fd`;
+   `Confirm-SecureBootUEFI`), which needs the host's `vslop_mgr.py`
+   reinstalled (the installed one refuses `-bios-vars-from`); split
+   CODE + VARS on WHP waits for the same. The test disk has BitLocker off
+   and reports Secure Boot off, TPM ready (2026-12-18).
    History: until 2026-12-18 `-bios` was plain memory, OVMF kept its
    variables in RAM and `-bios-vars` saved a whole image OVMF never wrote
    (EDK2 source reading, 2026-12-17); Ubuntu's `OVMF_CODE*.secboot.fd`
