@@ -6,7 +6,7 @@
 #include "disk/disk_guard.h"
 
 Disk hd, fd_user, fd, cd;
-/* -guest-tools: the guest tools disc (drivers, scripts; tools/make_guest_tools.sh),
+/* -guest-tools: the guest tools disc (drivers, scripts; tools/make_guest_tools.py),
  * a second, read-only CD drive beside -cdrom: AHCI port 2, or the IDE
  * secondary channel's slave. Never booted from (INT 13h and El Torito use cd). */
 Disk tools_cd;
@@ -23,7 +23,10 @@ int disk_open(Disk *d, const char *path, int rw, uint32_t ssz)
     memset(d, 0, sizeof *d);
     d->ssz = ssz;
     if (!vdi_open(d, path, rw)) {   /* a VirtualBox image or VM (disk_vdi.h), else a raw image */
-        if (!host_open(&d->h, path, rw, &d->ro)) return 0;
+        if (!host_open(&d->h, path, rw, &d->ro)) {
+            if (d->ro == HOST_OPEN_BUSY) fprintf(stderr, "vslop: %s%s\n", path, host_open_why(d->ro));
+            return 0;
+        }
         d->nsec = host_size(d->h) / ssz;
     }
     {   /* the file written: a VDI chain's top image */
@@ -32,7 +35,11 @@ int disk_open(Disk *d, const char *path, int rw, uint32_t ssz)
         if ((d->path = (char *)malloc(n))) memcpy(d->path, p, n);
     }
     if (!d->nsec) fprintf(stderr, "vslop: warning: %s is empty (smaller than one %u-byte sector); the guest sees a 0-byte disk\n", path, ssz);
-    if (d->ro && rw) fprintf(stderr, "vslop: warning: %s opened read-only (in use, or no write permission)\n", path);
+    if (d->ro && rw)
+        fprintf(stderr, "\nvslop: WARNING: %s is READ-ONLY: vslop may not write to it\n"
+                "vslop: (no write permission, or a read-only file or drive). Every write the guest\n"
+                "vslop: makes to this disk will fail as a disk error. Fix the permission and restart\n"
+                "vslop: unless that is what you want.\n\n", path);
     d->present = 1;
     return 1;
 }

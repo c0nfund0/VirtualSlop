@@ -39,13 +39,6 @@ int vfs_name_ok(const char *name, size_t len)
 }
 #define VFS_SLOT0       8           /* PCI device numbers 08h-0Fh */
 
-#ifndef VFS_MAX_NODES               /* (the tests make these small) */
-
-#endif
-
-#ifndef VFS_MAX_HANDLES
-
-#endif
 #define VFS_HASH        65536u
 #define VFS_MAX_IO      (1u << 20)  /* largest READ / WRITE / READDIR */
 #define VFS_REQ_MAX     (VFS_MAX_IO + 4096u)
