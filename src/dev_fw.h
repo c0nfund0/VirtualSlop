@@ -31,6 +31,11 @@
  *   -bios OVMF_CODE.fd -bios-vars my.vars   split images, as QEMU's
  *       -pflash pair: my.vars must exist; copy OVMF_VARS.fd (the one built
  *       with that CODE file) to it first. It goes right below the code.
+ *   ... -bios-vars my.vars -bios-vars-from OVMF_VARS.ms.fd   either form:
+ *       while my.vars does not exist, start from a copy of the template
+ *       (read only; e.g. a store with Microsoft's Secure Boot keys) and
+ *       create my.vars at once. Once my.vars exists the template is unused.
+ *       For a VM manager that can only name files, not copy them.
  *
  * FILE is refused if it is not a variable store (no header, wrong GUID, or
  * a size other than the header says), or not the size of the image's own
@@ -47,6 +52,7 @@
 #define FW_BASE (0x100000000ULL - fw_size)
 
 static const char *g_bios_vars;
+static const char *g_bios_vars_from;   /* -bios-vars-from: the store to start from while FILE does not exist */
 static uint8_t *fw_vars;          /* the flash's bytes, fw_flash_len of them */
 static PFlash fw_flash;
 static uint64_t fw_vars_first, fw_vars_last;   /* host_ns() of unsaved writes; 0 = saved */
@@ -96,6 +102,7 @@ static void fw_flash_wr(void *c, uint64_t a, int sz, uint64_t v)
     }
 }
 
+static void fw_vars_write(void);
 static void fw_load(const char *path)
 {
     uint32_t n = 0;
@@ -112,6 +119,13 @@ static void fw_load(const char *path)
             "and this file to -bios-vars", path);
     uint32_t vn = 0;
     uint8_t *vars = fw_read_file(g_bios_vars, 16u << 20, &vn, 0);
+    int from_template = 0;
+    if (!vars && g_bios_vars_from) {
+        vars = fw_read_file(g_bios_vars_from, 16u << 20, &vn, 1);
+        if (fw_nv_len(vars, vn) != vn)
+            die("%s (-bios-vars-from) is not a UEFI variable store (OVMF_VARS)", g_bios_vars_from);
+        from_template = 1;
+    }
     if (vars) {
         uint32_t vnv = fw_nv_len(vars, vn);
         if (vn == n && vnv != vn)
@@ -148,6 +162,12 @@ static void fw_load(const char *path)
     fw_flash_len = nv;
     pflash_init(&fw_flash, fw_vars, nv);
     bus_add_mmio(FW_BASE, FW_BASE + nv - 1, fw_flash_rd, fw_flash_wr, NULL);
+    if (from_template) {   /* the VM's own copy exists from now on */
+        fw_vars_create = 1;
+        fw_vars_write();
+        if (fw_vars_failed) die("cannot create %s", g_bios_vars);
+        fprintf(stderr, "vslop: UEFI variables: %s created from %s\n", g_bios_vars, g_bios_vars_from);
+    }
 }
 static void fw_init(void)
 {

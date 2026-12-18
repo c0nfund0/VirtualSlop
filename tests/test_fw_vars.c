@@ -140,7 +140,7 @@ static void reset_fw(void)
     fw_vars = NULL; fw_flash_len = 0;
     fw_vars_first = fw_vars_last = 0; fw_vars_create = 0; fw_vars_failed = 0;
     nmm = 0; memset(&mm, 0, sizeof mm);
-    g_bios_vars = NULL;
+    g_bios_vars = NULL; g_bios_vars_from = NULL;
 }
 static int load_dies(const char *bios)
 {
@@ -316,6 +316,62 @@ static void test_split(void)
     free(code); free(vars);
 }
 
+/* -bios-vars-from: the VM's store created from a template (a manager that
+ * can name files but not copy them; Microsoft's keys for Secure Boot). */
+static void test_from_template(void)
+{
+    uint8_t *code = make_img(IMG, 0, 0x33);
+    uint8_t *tmpl = make_img(NV, NV, 0);
+    tmpl[200] = 0x4B;                       /* "keys" in the template */
+    write_file(path("code.fd"), code, IMG);
+    write_file(path("ms.vars"), tmpl, NV);
+    remove(path("e.vars"));
+    g_bios_vars = path("e.vars"); g_bios_vars_from = path("ms.vars");
+    fw_load(path("code.fd"));
+    uint8_t back[NV];
+    CHECK(read_file(path("e.vars"), back, NV) == NV && back[200] == 0x4B, "split: FILE created at once from the template");
+    CHECK(fw_flash_len == NV && fw_img[200] == 0x4B, "split: the guest sees the template's store");
+    WR(64, 1, 0x10); WR(64, 1, 0x77); WR(64, 1, 0xFF);
+    fw_vars_save();
+    uint8_t t2[NV];
+    CHECK(read_file(path("e.vars"), back, NV) == NV && back[64] == 0x77, "split: writes go to FILE");
+    CHECK(read_file(path("ms.vars"), t2, NV) == NV && !memcmp(t2, tmpl, NV), "the template is never written");
+    reset_fw();
+    /* FILE exists: the template is not used again */
+    tmpl[200] = 0x99;
+    write_file(path("ms.vars"), tmpl, NV);
+    g_bios_vars = path("e.vars"); g_bios_vars_from = path("ms.vars");
+    fw_load(path("code.fd"));
+    CHECK(fw_img[64] == 0x77 && fw_img[200] == 0x4B, "second run: FILE's own store, not the template");
+    reset_fw();
+    /* a template that is not a store, or missing: refused */
+    write_file(path("junk.tmpl"), code, 4096);
+    remove(path("f2.vars"));
+    g_bios_vars = path("f2.vars"); g_bios_vars_from = path("junk.tmpl");
+    CHECK(load_dies(path("code.fd")) && strstr(die_msg, "not a UEFI variable store"), "junk template refused: %s", die_msg);
+    reset_fw();
+    g_bios_vars = path("f2.vars"); g_bios_vars_from = path("no-such.tmpl");
+    CHECK(load_dies(path("code.fd")), "missing template refused");
+    CHECK(read_file(path("f2.vars"), back, 1) < 0, "nothing created after a refusal");
+    reset_fw();
+    /* one image with its own store: the template's size must match */
+    uint8_t *one = make_img(IMG, NV, 0x44);
+    write_file(path("one.fd"), one, IMG);
+    remove(path("g2.vars"));
+    g_bios_vars = path("g2.vars"); g_bios_vars_from = path("ms.vars");
+    fw_load(path("one.fd"));
+    CHECK(fw_vars[200] == 0x99 && RD(200, 1) == 0x99 && read_file(path("g2.vars"), back, NV) == NV && back[200] == 0x99,
+          "one image: the template replaces the image's empty store");
+    reset_fw();
+    uint8_t *small = make_img(NV / 2, NV / 2, 0);
+    write_file(path("small.tmpl"), small, NV / 2);
+    remove(path("h2.vars"));
+    g_bios_vars = path("h2.vars"); g_bios_vars_from = path("small.tmpl");
+    CHECK(load_dies(path("one.fd")) && strstr(die_msg, "different firmware"), "template of another size refused: %s", die_msg);
+    reset_fw();
+    free(code); free(tmpl); free(one); free(small);
+}
+
 static void test_refusals(void)
 {
     uint8_t *img = make_img(IMG, NV, 0x55);
@@ -417,6 +473,7 @@ int main(void)
     test_single_image();
     test_create_at_exit();
     test_split();
+    test_from_template();
     test_refusals();
     test_save_failure();
     test_hostile();

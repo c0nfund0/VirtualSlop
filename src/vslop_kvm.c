@@ -1522,7 +1522,9 @@ static void usage(void)
          "  -bios-vars F  UEFI variables (boot entries, Secure Boot keys) kept in F across runs:\n"
          "            the variable store becomes a flash chip, saved to F as OVMF writes it.\n"
          "            -bios OVMF.fd: F is created from its own store; -bios OVMF_CODE.fd:\n"
-         "            copy the matching OVMF_VARS.fd to F first\n"
+         "            copy the matching OVMF_VARS.fd to F first, or add -bios-vars-from\n"
+         "  -bios-vars-from T  while F does not exist, create it from the store T (e.g.\n"
+         "            OVMF_VARS_4M.ms.fd: Microsoft's Secure Boot keys enrolled); T is only read\n"
          "  -ahci     -hda and -cdrom on the AHCI (SATA) controller, ports 0 and 1\n"
          "  -guest-tools [FILE]  the guest tools disc (drivers, install scripts) as a\n"
          "           second, read-only CD drive beside -cdrom; FILE defaults to\n"
@@ -1587,6 +1589,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "-kernel") && i + 1 < argc) kernel = argv[++i];
         else if (!strcmp(a, "-bios") && i + 1 < argc) bios = argv[++i];
         else if (!strcmp(a, "-bios-vars") && i + 1 < argc) g_bios_vars = argv[++i];
+        else if (!strcmp(a, "-bios-vars-from") && i + 1 < argc) g_bios_vars_from = argv[++i];
         else if (!strcmp(a, "-initrd") && i + 1 < argc) initrd = argv[++i];
         else if (!strcmp(a, "-append") && i + 1 < argc) append = argv[++i];
         else if (!strcmp(a, "-hda") && i + 1 < argc) hda = argv[++i];
