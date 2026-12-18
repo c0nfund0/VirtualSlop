@@ -1,0 +1,104 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * dev_tpm.h - TPM 2.0 (Trusted Platform Module), CRB interface (-tpm FILE).
+ *
+ * Included by vslop_core.h. Windows 11 requires a TPM 2.0; UEFI firmware
+ * (OVMF's Tcg2 driver), Windows (tpm.sys) and Linux (tpm_crb) find this one
+ * through ACPI (dev_acpi.h: a TPM2 table, and a device MSFT0101 in the DSDT)
+ * and talk to it through memory-mapped registers.
+ *
+ * Only the interface is vslop's own code. The TPM itself - every TPM 2.0
+ * command, its keys and its non-volatile memory - is libtpms, the TCG
+ * reference implementation as packaged by IBM/Stefan Berger (the library
+ * QEMU's swtpm uses; https://github.com/stefanberger/libtpms). libtpms is
+ * under the TCG/IBM BSD-style licence and uses OpenSSL 3 (Apache-2.0) for
+ * cryptography. Both are compatible with GPLv3 but OpenSSL 3 is not with
+ * GPLv2, so a vslop binary built with the TPM (VSLOP_TPM) is distributed
+ * under GPLv3 (vslop itself is GPL-2.0-or-later; see README.md, "Licences
+ * of linked libraries"). Without VSLOP_TPM this file adds no device and
+ * -tpm says the build has none.
+ *
+ * Command Response Buffer interface (TCG PC Client Platform TPM Profile,
+ * "PTP", section 6.5), locality 0 at FED40000h. Offsets in each 4 KB
+ * locality page:
+ *   00h LOC_STATE   bit 0 tpmEstablished (1: no dynamic launch), 1
+ *                   locAssigned, 2-4 activeLocality, 7 tpmRegValidSts
+ *   08h LOC_CTRL    write: 1 requestAccess, 2 relinquish, 4 seize,
+ *                   8 resetEstablishmentBit
+ *   0Ch LOC_STS     0 granted, 1 beenSeized
+ *   30h INTF_ID     interface type/version CRB, 64-byte transfers, CRB only,
+ *                   vendor 1014h (IBM, libtpms' manufacturer id), device 1
+ *   40h CTRL_REQ    write: 1 cmdReady, 2 goIdle; reads 0 (the request is done
+ *                   at once, and drivers wait for the bit to clear)
+ *   44h CTRL_STS    0 tpmSts (fatal error), 1 tpmIdle
+ *   48h CTRL_CANCEL 4Ch CTRL_START (write 1: run the command in the buffer;
+ *                   reads 1 until the response is there)
+ *   50h INT_ENABLE  54h INT_STS: kept, no interrupts (drivers poll)
+ *   58h CMD_SIZE    5Ch/60h CMD address  64h RSP_SIZE  68h RSP address:
+ *                   the one buffer at 80h-FFFh, for command and response
+ * Only locality 0 exists (INTF_ID CapLocality = 0); the other four pages
+ * show LOC_STATE and read zero elsewhere.
+ *
+ * A command runs to completion inside the write to CTRL_START, on the vCPU
+ * thread with the device lock held: RSA key generation (TPM2_CreatePrimary)
+ * can take a noticeable fraction of a second, during which this CPU and
+ * device emulation wait. Good enough for firmware and OS use; a worker thread
+ * would be the improvement.
+ *
+ * Physical presence interface (PPI 1.3, as QEMU gives OVMF): a 400h-byte
+ * area at FED45000h, plain memory that the firmware, the ACPI _DSM
+ * (src/dev/tpm_ppi.asl) and the OS share; OVMF finds it through the fw_cfg
+ * file etc/tpm/config { le32 address, u8 TPM version 2, u8 PPI version
+ * 1 (1.30) }. The OS asks for an operation (clear the TPM, change PCR
+ * banks...) through _DSM, the firmware carries it out at the next boot,
+ * with a confirmation prompt on its console where the operation needs
+ * one. The area outlives a guest reset (that is the point) but not vslop.
+ * Memory clear (MOR, the _DSM's second UUID): vslop zeroes all RAM at
+ * every reset anyway (gpa_clear_all()), so the request is always met.
+ *
+ * Permanent state (seeds, NV indices, hierarchy settings: libtpms'
+ * "permall" blob) lives in the -tpm FILE: read when vslop starts, written
+ * whole (atomically, through the platform's host_save_file()) every time
+ * libtpms stores it. Volatile state is not kept: a vslop restart or a guest
+ * reset is a TPM power cycle, as on a PC.
+ */
+#ifndef VSLOP_DEV_DEV_TPM_H
+#define VSLOP_DEV_DEV_TPM_H
+#include "core/base.h"
+#include "core/snap_fmt.h"
+#define TPM_MMIO_BASE 0xFED40000u
+#define TPM_MMIO_SIZE 0x5000u          /* five localities; only 0 is implemented */
+#define CRB_LOC_STATE   0x00
+#define CRB_LOC_CTRL    0x08
+#define CRB_LOC_STS     0x0C
+#define CRB_INTF_ID     0x30
+#define CRB_CTRL_REQ    0x40
+#define CRB_CTRL_STS    0x44
+#define CRB_CTRL_START  0x4C
+#define CRB_CMD_SIZE    0x58
+#define CRB_CMD_LADDR   0x5C
+#define CRB_CMD_HADDR   0x60
+#define CRB_RSP_SIZE    0x64
+#define CRB_RSP_ADDR    0x68
+#define CRB_DATA        0x80
+#define CRB_DATA_SIZE   (0x1000u - CRB_DATA)
+#define TPM_CTRL_AREA   (TPM_MMIO_BASE + CRB_CTRL_REQ)   /* for the ACPI TPM2 table */
+extern const char *g_tpm_path;
+extern int g_tpm;
+#ifdef VSLOP_TPM
+#include <libtpms/tpm_library.h>
+#include <libtpms/tpm_error.h>
+#include <libtpms/tpm_memory.h>
+#include <libtpms/tpm_nvfilename.h>
+void tpm_fwcfg_files(void (*add)(const char *, const void *, uint32_t));
+void tpm_reset(void);
+void tpm_register(void);
+#else  /* built without libtpms */
+void tpm_reset(void);
+void tpm_fwcfg_files(void (*add)(const char *, const void *, uint32_t));
+void tpm_register(void);
+#endif
+void snap_save_tpm(SnapBuf *out);
+int snap_load_tpm(SnapRd *r, int apply);
+
+#endif /* VSLOP_DEV_DEV_TPM_H */

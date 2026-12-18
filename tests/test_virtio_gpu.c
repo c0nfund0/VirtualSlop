@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * test_virtio_gpu.c - the virtio GPU (src/dev_virtio_gpu.h, -vga virtio)
+ * test_virtio_gpu.c - the virtio GPU (src/dev/dev_virtio_gpu.c, -vga virtio)
  * driven like a guest driver, with no hypervisor: the std-VGA function as
  * virtio-vga (IDs, the VGA's BARs kept, virtio registers in BAR4), feature
  * and queue set-up, then the 2D commands the way Linux's virtio_gpu sends

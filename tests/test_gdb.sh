@@ -1,22 +1,23 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# The GDB stub (src/gdbstub.h) without a hypervisor:
+# The GDB stub (src/ctl/gdbstub.c) without a hypervisor:
 #  1. tests/test_gdb.c: packets on the stub platform (tests/control_stub.h),
 #     with ASan and UBSan when the compiler has them; the target
 #     description it writes is parsed as XML here.
 #  2. tests/test_gdb_net.c + stock gdb, when installed: real sockets and
 #     threads, tools/vslop_ctl.py gdb-proxy in between, gdb in batch mode
 #     reading registers and memory, breaking, stepping, detaching.
-#     GDB_WINE=1: also the Windows build of that side (src/host_win.h)
+#     GDB_WINE=1: also the Windows build of that side (src/host/host_win.c)
 #     under Wine, as for tests/test_control_net.sh.
 set -e
 cd "$(dirname "$0")/.."
+. tests/srcs.sh
 B=build/gdb-test
 mkdir -p $B
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
 if ! echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; then SAN=""; fi
 CF="-std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function"
-cc $CF $SAN -o $B/test_gdb tests/test_gdb.c
+cc $CF $SAN -Isrc -o $B/test_gdb tests/test_gdb.c $MACHINE_SRCS $CTL_SRCS $HOST_FS_POSIX
 RUN=""; [ -n "$SAN" ] && setarch -R true 2>/dev/null && RUN="setarch -R"
 ASAN_OPTIONS=detect_leaks=0 $RUN $B/test_gdb $B/target.xml >$B/log 2>&1 || { cat $B/log; echo "FAIL: GDB stub unit test"; exit 1; }
 python3 - $B/target.xml <<'PY' || { echo "FAIL: GDB stub target description"; exit 1; }
@@ -34,7 +35,7 @@ if ! command -v gdb >/dev/null 2>&1; then
     echo "PASS: GDB stub: $UNIT (no gdb installed: the end-to-end test skipped)"
     exit 0
 fi
-cc $CF -pthread -o $B/test_gdb_net tests/test_gdb_net.c
+cc $CF -pthread -Isrc -o $B/test_gdb_net tests/test_gdb_net.c $MACHINE_SRCS $CTL_SRCS $HOST_POSIX
 
 # run_gdb NAME COMMAND...: the guest side is COMMAND CTLPORT TOKEN SECONDS
 run_gdb() {
@@ -101,7 +102,7 @@ RESULT=""
 run_gdb linux $B/test_gdb_net
 if [ "$GDB_WINE" = 1 ]; then
     command -v wine >/dev/null || { echo "FAIL: GDB_WINE=1 but no wine"; exit 1; }
-    x86_64-w64-mingw32-gcc $CF -o $B/test_gdb_net.exe tests/test_gdb_net.c -lws2_32 -lbcrypt
+    x86_64-w64-mingw32-gcc $CF -Isrc -o $B/test_gdb_net.exe tests/test_gdb_net.c $MACHINE_SRCS $CTL_SRCS $HOST_WIN -lws2_32 -lbcrypt
     WINEDEBUG=-all; export WINEDEBUG
     run_gdb windows-wine wine $B/test_gdb_net.exe
 fi

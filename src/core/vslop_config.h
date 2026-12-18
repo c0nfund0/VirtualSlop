@@ -1,0 +1,85 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * vslop_config.h - "-config FILE": a VM's settings in a text file.
+ *
+ * One option per line, in the command line's own words without the dash:
+ *
+ *     # Windows 11
+ *     m      = 8192
+ *     smp    = 2
+ *     bios   = C:\vslop\OVMF.fd
+ *     hda    = win11.img            relative: to this file's folder
+ *     cdrom  = D:\iso\Win11 23H2.iso
+ *     tpm    = win11.tpm
+ *     usb
+ *     net    = user
+ *
+ * A line is "key = value", "key value", or a bare "key" for a switch; a key
+ * may keep its dash ("-usb", "--usb"). "#" starts a comment, but only at the
+ * start of a line, so values (paths) may hold "#", spaces and any UTF-8.
+ * A value in double quotes keeps leading and trailing spaces; there are no
+ * escapes. A switch may say "= on" / "= off" (also yes/no, true/false, 1/0).
+ * "name" and "os" describe the VM for the manager and are ignored here.
+ *
+ * cfg_expand_argv() replaces "-config FILE" in argv with the options the file
+ * holds, so main()'s ordinary parser reads them and nothing is parsed twice;
+ * options after -config on the command line win over the file's (the parser
+ * takes the last value). Paths that are not absolute are made relative to
+ * the file's folder.
+ *
+ * The file is untrusted input: at most CFG_MAX_FILE bytes, CFG_MAX_LINE per
+ * line, CFG_MAX_ITEMS options, valid UTF-8 with no control characters, and
+ * only the keys in cfg_opts[] - each one an option the command line already
+ * has, so a config can do nothing a command line could not. -config itself
+ * and -create are not keys: no recursion, no file creation.
+ *
+ * Windows: vslop.exe's manifest sets the process code page to UTF-8, so the
+ * UTF-8 paths read here reach CreateFileA() as they are.
+ *
+ * Included by src/vslop.c and src/vslop_kvm.c (and the manager, for the
+ * lexer); tests/test_config.c tests it.
+ */
+#ifndef VSLOP_CORE_VSLOP_CONFIG_H
+#define VSLOP_CORE_VSLOP_CONFIG_H
+#include "core/base.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CFG_MAX_FILE  65536
+#define CFG_MAX_LINE  4096
+#define CFG_MAX_ITEMS 256
+#define CFG_MAX_KEY   31
+
+enum { CFG_FLAG, CFG_VALUE, CFG_PATH, CFG_SHARE, CFG_INFO };
+typedef struct { const char *key; int kind; } CfgOpt;
+static const CfgOpt cfg_opts[] = {
+    { "m", CFG_VALUE },      { "smp", CFG_VALUE },    { "bios", CFG_PATH },    { "bios-vars", CFG_PATH },  { "bios-vars-from", CFG_PATH },
+    { "kernel", CFG_PATH },  { "initrd", CFG_PATH },  { "append", CFG_VALUE },
+    { "hda", CFG_PATH },     { "fda", CFG_PATH },     { "cdrom", CFG_PATH },
+    { "boot", CFG_VALUE },   { "tpm", CFG_PATH },     { "net", CFG_VALUE },
+    { "kbd", CFG_VALUE },    { "rtc", CFG_VALUE },    { "vga", CFG_VALUE },    { "uuid", CFG_VALUE },
+    { "control", CFG_VALUE },{ "serial", CFG_VALUE },
+    { "accel", CFG_VALUE },  { "display", CFG_VALUE },{ "share", CFG_SHARE },
+    { "usb", CFG_FLAG },     { "nested", CFG_FLAG },  { "ahci", CFG_FLAG },
+    { "ide", CFG_FLAG },     { "noapic", CFG_FLAG },  { "nofast", CFG_FLAG },
+    { "gditext", CFG_FLAG }, { "guest-tools", CFG_PATH },
+    { "name", CFG_INFO },    { "os", CFG_INFO },
+};
+const CfgOpt *cfg_find_opt(const char *key);
+#ifdef _WIN32
+extern int cfg_win_paths;
+#else
+extern int cfg_win_paths;
+#endif
+size_t cfg_utf8_len(const unsigned char *s, size_t n);
+
+/* Called for each option line: key (lower case, no dash) and value (NULL
+ * when the line has none). Return 0 with err set to stop. */
+typedef int (*cfg_item_fn)(void *ctx, int line, const char *key, const char *val, char *err, size_t errn);
+int cfg_lex(char *buf, size_t n, cfg_item_fn fn, void *ctx, char *err, size_t errn);
+int cfg_is_abs(const char *p);
+char **cfg_parse(const char *path, char *buf, size_t n, int *count, char *err, size_t errn);
+int cfg_expand_argv(int *argc, char ***argv, char *err, size_t errn);
+
+#endif /* VSLOP_CORE_VSLOP_CONFIG_H */

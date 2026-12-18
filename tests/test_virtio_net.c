@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * test_virtio_net.c - virtio-net (src/dev_virtio_net.h, -net user,model=virtio)
+ * test_virtio_net.c - virtio-net (src/dev/dev_virtio_net.c, -net user,model=virtio)
  * driven like a guest driver, with no hypervisor: PCI identity in the
  * e1000e's place, features and configuration, queue set-up with EVENT_IDX
  * and MSI-X; transmit with checksum offload, a whole IPv4 TSO packet, an
@@ -16,6 +16,7 @@
 static void tv_catch(const uint8_t *p, uint32_t n);
 #define VNET_TO_BACKEND(p, n) tv_catch((p), (n))
 #include "control_stub.h"
+#include "dev/dev_virtio_net.c"   /* built here, with VNET_TO_BACKEND above */
 
 static int fails, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; fprintf(stderr, "FAIL line %d: ", __LINE__); \

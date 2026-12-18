@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 # VirtualBox VMs with snapshots (chains of differencing .vdi images,
-# src/disk_vdi.h, and .vbox machine files, src/disk_vbox.h): reads through
+# src/disk/disk_vdi.c, and .vbox machine files, src/disk/disk_vbox.c): reads through
 # 1-4 images and 64, zero and unallocated blocks, copy on write into the
 # newest image, parents left byte-identical, older snapshots and images with
 # children kept read-only with writes in memory, and damaged or inconsistent
@@ -11,7 +11,7 @@ set -e
 cd "$(dirname "$0")/.."
 B=build/vdi-chain
 mkdir -p $B
-cc -std=gnu11 -O2 -Wall -Wextra -o $B/test_vdi tests/test_vdi.c
+cc -std=gnu11 -O2 -Wall -Wextra -Isrc -o $B/test_vdi tests/test_vdi.c src/disk/disk_vdi.c src/disk/disk_vbox.c
 python3 tests/test_vdi_chain.py $B/test_vdi $B/work >$B/log 2>&1 || { cat $B/log; exit 1; }
 N=$(grep -c '^ok' $B/log)
 rm -rf $B

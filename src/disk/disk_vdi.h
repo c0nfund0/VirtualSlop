@@ -1,0 +1,83 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * disk_vdi.h - VirtualBox disk images (.vdi), read and written in place,
+ * including VMs with snapshots (chains of differencing images).
+ *
+ * Included by vslop_core.h; disk_open() calls vdi_open() first, and
+ * disk_rw() comes here for a VDI, so a VirtualBox VM's disk boots without
+ * converting it.
+ *
+ * Header (VDI 1.1, little-endian; offsets from the start of the file):
+ *   000h  64 bytes  text ("<<< Oracle VM VirtualBox Disk Image >>>\n")
+ *   040h  u32  signature BEDA107Fh        044h  u32  version (1.1 = 00010001h)
+ *   048h  u32  header size, counted from 048h (180h, or 190h with LCHS geometry)
+ *   04Ch  u32  image type: 1 dynamic, 2 fixed, 4 differencing (a snapshot)
+ *   050h  u32  flags     054h  256 bytes comment
+ *   154h  u32  block map offset            158h  u32  data offset
+ *   15Ch  16 bytes legacy geometry         16Ch  u32  unused
+ *   170h  u64  disk size in bytes          178h  u32  block size (normally 1 MB)
+ *   17Ch  u32  extra bytes before each block's data
+ *   180h  u32  blocks in the disk          184h  u32  blocks allocated in this file
+ *   188h  uuid this image                  198h  uuid last modification
+ *   1A8h  uuid parent image (differencing images)
+ *   1B8h  uuid parent's last modification when this image was made
+ * The block map has one u32 per block of the virtual disk: its index in the
+ * data area (data at offset + index * (block size + extra) + extra), or
+ * FFFFFFFFh (not in this file) or FFFFFFFEh (all zeros). A UUID is
+ * VirtualBox's RTUUID as stored on x86: the first three fields little-endian
+ * ("{01020304-0506-0708-...}" is stored 04 03 02 01 06 05 08 07 ...).
+ *
+ * Snapshots: when VirtualBox takes a snapshot it freezes the VM's disk image
+ * and puts a new differencing image on top (in the VM's Snapshots folder);
+ * the VM then writes only to the newest one. A block that is FFFFFFFFh in an
+ * image is read from its parent, and so on down to the base image (dynamic
+ * or fixed), where it reads as zeros; FFFFFFFEh reads as zeros and does not
+ * look further. Rules kept here:
+ *  - Only the top image of a chain is ever opened for writing. A first write
+ *    to a block it does not have copies the block's current contents up the
+ *    chain into a new block of the top image (copy on write), then writes.
+ *  - Parents are opened read-only and never modified. Each parent must be
+ *    the image the child was made from: its UUID is the child's parent UUID
+ *    and its modification UUID is the one the child recorded (else it has
+ *    been changed since, and the snapshot's data no longer fits it).
+ *  - An image that has children (snapshots on top of it, found in the VM's
+ *    .vbox file or by a differencing image in the nearby folders naming it as
+ *    parent) is never written: writing it would change what every snapshot
+ *    above it contains. The guest then gets an in-memory overlay: its writes
+ *    are kept in RAM and lost when vslop exits; vslop says so.
+ * Parents are found through the VM's .vbox file (given as -hda, or found in
+ * the image's folder or the one above), else by reading the headers of the
+ * .vdi files in the image's folder, its Snapshots subfolder and the folder
+ * above. See disk_vbox.h for the .vbox file.
+ *
+ * Every header value, offset, block map entry and size comes from an
+ * untrusted file and is checked before use (SECURITY.md SEC-012).
+ */
+#ifndef VSLOP_DISK_DISK_VDI_H
+#define VSLOP_DISK_DISK_VDI_H
+#include "core/base.h"
+#include "bios/bios_disk.h"
+
+#ifndef MAYBE_UNUSED   /* test harnesses include this file without vslop_core.h */
+#define MAYBE_UNUSED __attribute__((unused))
+#endif
+
+typedef struct Vdi {
+    struct Vdi *parent;    /* next older image of the chain; NULL at the base */
+    struct Vdi *all_next;  /* every Vdi made, for vdi_release_all() */
+    HostFile h;
+    int has_h, ro;
+    char *path;
+    uint32_t *map;         /* block map, as in the file (file levels) */
+    uint8_t **mem;         /* the in-memory overlay level: one buffer per written block */
+    uint64_t size, mem_used;
+    uint32_t type, nblocks, nalloc, bsize, extra, off_map, off_data;
+    uint8_t uuid[16], modify[16], link[16], pmodify[16];
+} Vdi;
+extern const char *vdi_snapshot;
+extern int vdi_snapshot_used;
+void vdi_release_all(void);
+int vdi_open(Disk *d, const char *path, int rw);
+int vdi_rw(Disk *d, uint64_t off, uint8_t *buf, uint32_t n, int wr);
+
+#endif /* VSLOP_DISK_DISK_VDI_H */

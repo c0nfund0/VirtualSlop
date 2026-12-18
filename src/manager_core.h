@@ -19,7 +19,7 @@
 #ifndef MANAGER_CORE_H
 #define MANAGER_CORE_H
 
-#include "vslop_config.h"
+#include "core/vslop_config.h"
 #include <ctype.h>
 #include <stdint.h>
 

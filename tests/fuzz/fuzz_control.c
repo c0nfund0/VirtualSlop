@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * fuzz_control.c - libFuzzer harness for the control port's protocol
- * (src/control.h): whatever a client sends, on the real machine model with
+ * (src/ctl/control.c): whatever a client sends, on the real machine model with
  * the stub platform of tests/control_stub.h. Also the -control and -serial
  * option parsers, on the input's first line.
  *

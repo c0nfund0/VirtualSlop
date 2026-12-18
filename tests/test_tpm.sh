@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# TPM 2.0 (src/dev_tpm.h + libtpms): tests/test_tpm.c drives the CRB device
+# TPM 2.0 (src/dev/dev_tpm.c + libtpms): tests/test_tpm.c drives the CRB device
 # like a guest driver; then a second process starts from the saved state
 # file and finds the NV index the first one wrote. No hypervisor needed.
 # TPM_WINE=1: also the Windows build of the test (MinGW libtpms from

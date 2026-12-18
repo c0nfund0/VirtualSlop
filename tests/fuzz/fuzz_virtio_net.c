@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * fuzz_virtio_net.c - libFuzzer harness for virtio-net (-net user,model=virtio:
- * src/dev_virtio_net.h on src/dev_virtio.h, with the real NAT behind it),
+ * src/dev/dev_virtio_net.c on src/dev/dev_virtio.c, with the real NAT behind it),
  * on the machine model with no hypervisor (tests/control_stub.h).
  *
  * Each input starts from a device reset and set-up (every feature, or a

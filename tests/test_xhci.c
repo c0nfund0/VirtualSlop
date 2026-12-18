@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * test_xhci.c - the xHCI controller's event ring registers (src/dev_xhci.h)
+ * test_xhci.c - the xHCI controller's event ring registers (src/dev/dev_xhci.c)
  * on the stub machine, no hypervisor. The case that broke the owner's
  * Ubuntu 22.04 on WHP (2026-12-17): an event ring above 4 GB and its
  * dequeue pointer (ERDP) written as two 32-bit halves, low half first, as

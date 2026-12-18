@@ -1,0 +1,178 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * dev_virtiofs.h - shared folders: virtio-fs (virtio device 26, PCI
+ * 1AF4:105A) with a FUSE server inside vslop. Option -share TAG=HOSTDIR[,ro],
+ * one PCI device per share (slots 08h-0Fh, up to 8 shares).
+ *
+ * Guests use their stock drivers: Linux's virtiofs (`mount -t virtiofs TAG
+ * /mnt`), Windows virtio-win's viofs driver with its VirtioFsSvc service
+ * over WinFsp. Written from the virtio 1.2 specification (5.11, file system
+ * device) and the FUSE protocol as Linux's <linux/fuse.h> documents it
+ * (structure layouts are facts of the protocol; no code copied).
+ *
+ * Queues: 0 = high priority (FORGET, INTERRUPT), 1 = requests. Device
+ * configuration: tag[36], num_request_queues = 1. Requests are served at
+ * once, on the vCPU thread that rang the doorbell, under the device lock.
+ *
+ * FUSE operations: INIT, DESTROY, LOOKUP, FORGET, BATCH_FORGET, GETATTR,
+ * SETATTR (size, mode, atime, mtime; uid/gid -> EPERM), OPEN, CREATE, MKNOD
+ * (regular files only), MKDIR, READ, WRITE, FLUSH, FSYNC, FSYNCDIR,
+ * RELEASE, OPENDIR, READDIR, READDIRPLUS, RELEASEDIR, UNLINK, RMDIR, RENAME,
+ * RENAME2 (NOREPLACE), STATFS, FALLOCATE (KEEP_SIZE as a no-op, plain mode
+ * grows the file), SYNCFS. SYMLINK, LINK -> EPERM; READLINK -> EINVAL; every
+ * other opcode -> ENOSYS. Protocol 7.31 (7.12 or newer accepted).
+ *
+ * Security (this device hands the guest a host folder; see SECURITY.md,
+ * "Shared folders"):
+ *  - The guest never sends a path. It sends a node id and one name per
+ *    request. Node ids and file handles are indexes into vslop's own bounded
+ *    tables (VFS_MAX_NODES, VFS_MAX_HANDLES) with a generation number,
+ *    checked on every request; FORGET counts are clamped.
+ *  - Names: 1-255 bytes of valid UTF-8, no '/', '\\' or NUL, not "." or
+ *    ".."; the host layer adds its own rules (Windows: no ':', reserved
+ *    device names, trailing dots or spaces, characters Windows forbids).
+ *  - Every host access starts from the share's root directory handle and
+ *    opens one validated name at a time relative to the previous directory,
+ *    refusing symbolic links and reparse points at every step (POSIX:
+ *    openat with O_NOFOLLOW; Windows: NtCreateFile relative to the parent
+ *    handle with FILE_OPEN_REPARSE_POINT, then a reparse check on the
+ *    handle). Nothing a guest does creates a link (SYMLINK, LINK refused).
+ *    Links and other special files made on the host show as files of mode
+ *    0 that cannot be opened (they can be deleted or renamed: that affects
+ *    the link, never its target).
+ *  - A request is copied out of guest memory once (at most VFS_REQ_MAX
+ *    bytes), then parsed from that copy; every length is checked against
+ *    what was copied; replies are bounded by the guest's writable buffers.
+ *  - Read-only shares refuse every change with EROFS and open host files
+ *    read-only.
+ *  - Errors are Linux errno numbers; no host path or host error text is
+ *    ever sent to the guest.
+ */
+
+/* ---------------------------------------------------- host_fs contract
+ * Implemented by src/host/host_fs_posix.c (Linux) and src/host/host_fs_win.c
+ * (Windows), included by the platform file. Handles are POSIX file
+ * descriptors or Windows HANDLEs; -1 means none. Every function returns 0
+ * or a negative Linux errno (VFS_E*). `name` is always one component that
+ * vfs_name_ok() accepted. */
+#ifndef VSLOP_DEV_DEV_VIRTIOFS_H
+#define VSLOP_DEV_DEV_VIRTIOFS_H
+#include "core/base.h"
+#include "dev/dev_virtio.h"
+#include "core/snap_fmt.h"
+typedef intptr_t HfsH;
+#define HFS_NONE ((HfsH)-1)
+typedef struct {
+    uint64_t ino, size, blocks;
+    int64_t atime, mtime, ctime;
+    uint32_t atime_ns, mtime_ns, ctime_ns;
+    uint32_t mode;           /* Linux S_IFDIR / S_IFREG | permission bits */
+    uint32_t nlink, uid, gid;
+} HfsAttr;
+typedef struct {
+    int size_set, mode_set, atime_set, mtime_set, atime_now, mtime_now;
+    uint64_t size;
+    uint32_t mode;
+    int64_t atime, mtime;
+    uint32_t atime_ns, mtime_ns;
+} HfsSet;
+typedef struct { uint64_t blocks, bfree, bavail, files, ffree; uint32_t bsize; } HfsStatfs;
+typedef struct HfsList HfsList;
+#define HFS_O_READ   1
+#define HFS_O_WRITE  2
+#define HFS_O_CREATE 4
+#define HFS_O_EXCL   8
+#define HFS_O_TRUNC  16
+#define HFS_RENAME_NOREPLACE 1
+/* Linux errno values: what the guest understands, whatever the host */
+enum { VFS_EPERM = 1, VFS_ENOENT = 2, VFS_EIO = 5, VFS_EBADF = 9, VFS_ENOMEM = 12, VFS_EACCES = 13,
+       VFS_EBUSY = 16, VFS_EEXIST = 17, VFS_EXDEV = 18, VFS_ENOTDIR = 20, VFS_EISDIR = 21, VFS_EINVAL = 22,
+       VFS_ENFILE = 23, VFS_EMFILE = 24, VFS_EFBIG = 27, VFS_ENOSPC = 28, VFS_EROFS = 30, VFS_ERANGE = 34,
+       VFS_ENAMETOOLONG = 36, VFS_ENOSYS = 38, VFS_ENOTEMPTY = 39, VFS_ELOOP = 40, VFS_EPROTO = 71,
+       VFS_EOVERFLOW = 75, VFS_EOPNOTSUPP = 95, VFS_ESTALE = 116 };
+#define VFS_S_IFDIR 0040000u
+#define VFS_S_IFREG 0100000u
+
+int  hfs_root_open(const char *path, HfsH *root);            /* the share's top folder */
+int  hfs_dir_open(HfsH dir, const char *name, HfsH *out);    /* a real subdirectory (no link) */
+void hfs_close(HfsH h);
+int  hfs_stat(HfsH dir, const char *name, HfsAttr *a);       /* the entry itself; links: mode 0 file */
+int  hfs_fstat(HfsH h, HfsAttr *a);
+/* a regular file; HFS_O_CREATE makes one with `mode` (0777 bits) */
+int  hfs_open(HfsH dir, const char *name, int flags, uint32_t mode, HfsH *out);
+int  hfs_pread(HfsH f, uint64_t off, void *buf, uint32_t n, uint32_t *got);
+int  hfs_pwrite(HfsH f, uint64_t off, const void *buf, uint32_t n, uint32_t *put);
+int  hfs_fsync(HfsH f);
+int  hfs_mkdir(HfsH dir, const char *name, uint32_t mode);
+int  hfs_unlink(HfsH dir, const char *name, int isdir);
+int  hfs_rename(HfsH d1, const char *n1, HfsH d2, const char *n2, int flags);
+/* change the entry `name` in dir, or the open file f if f != HFS_NONE */
+int  hfs_setattr(HfsH dir, const char *name, HfsH f, const HfsSet *s);
+int  hfs_statfs(HfsH root, HfsStatfs *s);
+/* listing a directory (its own handle; dir stays the caller's) */
+int  hfs_list_open(HfsH dir, HfsList **l);
+/* next entry: 1 and name/type (VFS_S_IFDIR or VFS_S_IFREG)/ino, 0 at the
+ * end, <0 error. "." and "..", and names vfs_name_ok() refuses, are skipped. */
+int  hfs_list_next(HfsList *l, char name[256], uint32_t *type, uint64_t *ino);
+void hfs_list_rewind(HfsList *l);
+void hfs_list_close(HfsList *l);
+int  hfs_name_ok_host(const char *name, size_t len);
+int vfs_name_ok(const char *name, size_t len);
+
+/* ------------------------------------------------------------ state */
+#define VFS_MAX_SHARES  8
+#ifndef VFS_MAX_NODES               /* (the tests make these small) */
+#define VFS_MAX_NODES   65536u      /* names the guest holds (its inode cache) */
+#endif
+#ifndef VFS_MAX_HANDLES
+#define VFS_MAX_HANDLES 4096u       /* open files and directories */
+#endif
+#define VFS_MAX_DEPTH   128         /* directory levels below the share root */
+
+typedef struct {
+    uint32_t gen;
+    uint8_t used, gone;          /* gone: unlinked or replaced; only open handles still work */
+    uint32_t parent;             /* node index; the root is its own parent */
+    uint32_t children;           /* nodes whose parent this is: keeps it alive */
+    uint32_t hnext;              /* hash chain */
+    uint64_t nlookup;
+    char *name;                  /* validated component; NULL for the root */
+} VfsNode;
+typedef struct {
+    uint32_t gen;
+    uint8_t used, isdir, wr;
+    HfsH h;                      /* open file */
+    HfsList *l;                  /* open directory listing */
+    uint64_t pos;                /* listing: index of the next entry it will give */
+    int stash;                   /* listing: an entry read but not sent yet */
+    char sname[256];
+    uint32_t stype;
+    uint64_t sino;
+} VfsHandle;
+
+typedef struct {
+    char tag[37];
+    const char *path;
+    int ro;
+    HfsH root;
+    VirtioDev v;
+    int inited;                  /* FUSE_INIT done */
+    uint32_t minor;
+    VfsNode *nodes;              /* [VFS_MAX_NODES], index 0 unused */
+    uint32_t *hash;              /* [VFS_HASH] -> node index, 0 = empty */
+    uint32_t *free_nodes, nfree, ntop;   /* free list; ntop = first never-used index */
+    uint32_t nused;
+    VfsHandle *handles;          /* [VFS_MAX_HANDLES] */
+    uint8_t *req;                /* request, copied out of guest memory once */
+    uint8_t *rep;                /* reply being built */
+    VioChain chain;
+    uint64_t nreq;
+} VfsShare;
+extern VfsShare *vfs_shares[VFS_MAX_SHARES];
+extern int vfs_nshares;
+int vfs_parse_opt(const char *arg, char *err, size_t errn);
+void virtiofs_register(void);
+void snap_save_vfs(SnapBuf *out);
+int snap_load_vfs(SnapRd *r, int apply);
+
+#endif /* VSLOP_DEV_DEV_VIRTIOFS_H */

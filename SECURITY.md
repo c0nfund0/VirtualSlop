@@ -76,7 +76,7 @@ clang 14 static analyser. No product code was changed; the review added only
 | SEC-007 | Low | IDE bus master (`dev_ata.h`) | Shift by 32+ bits (undefined behaviour) | review; fuzzer (UBSan) | fixed |
 | SEC-008 | Low | disk I/O (`vslop_core.h`) | `lba + cnt` range check can wrap | review | fixed |
 | SEC-009 | Low | platform layers | Guest-triggerable process exit (`die()`) | review | partially fixed (triple fault; refused MSIs and KVM MSI routes; see finding) |
-| SEC-010 | Low | consoles | Guest output reaches the host terminal unfiltered | review | fixed (2026-12-18, `src/term_filter.h`) |
+| SEC-010 | Low | consoles | Guest output reaches the host terminal unfiltered | review | fixed (2026-12-18, `src/core/term_filter.c`) |
 | SEC-011 | Medium | NAT (`net_user.h`) | Guest reaches the host's loopback-only services through 10.0.2.2 | review | option: `-net user,nohost` (2026-12-17); default unchanged |
 | SEC-012 | Low | VDI parser (`disk_vdi.h`) | Header values drive huge allocations; 32-bit size wrap | review; fuzzer (out-of-memory) | fixed |
 | SEC-013 | Info | various | Hardening notes (emu_memory check, TPM state file writes, unchecked malloc, unlocked GUI reads) | review; gcc -fanalyzer | partly fixed (emu_memory, malloc); rest open |
@@ -142,11 +142,11 @@ except where noted. Then the oldest open findings (SEC-006, -009, -010,
 | R3-2 | Low | `tools/vslop_serial.py` | `sac-login:USER:PASSWORD`: a password given on the command line is in every user's process list; an echo of it would have gone to `--log`, stdout and stderr | fixed (warning; redaction) |
 | R3-3 | Low | `tools/guest-tools/windows/install.ps1` | WinFsp's MSI and `virtiofs.exe` were checked where they lay and then used from there: run from a copy of the disc in a folder other users can write to, a file could be swapped between check and use (an elevated install of anything) | fixed; not run on Windows |
 | R3-4 | Info | `tools/make_guest_tools.py` | `--from DIR`: a file was hashed, then copied (could change in between); the lock file's URL picked the file name under `build/` unchecked | fixed |
-| R3-5 | Info | `src/vslop_config.h` | A relative path value starting with `-` (config file in the working folder) reached `main()` as an option word: `guest-tools = -m` became `-guest-tools -m` (FILE is optional there) | fixed |
+| R3-5 | Info | `src/core/vslop_config.c` | A relative path value starting with `-` (config file in the working folder) reached `main()` as an option word: `guest-tools = -m` became `-guest-tools -m` (FILE is optional there) | fixed |
 | R3-6 | Low | `src/vslop_kvm.c` `hv_msi()`, `hv_msi_pin()` | Every refused MSI printed a line (a guest could grow the host's log file without bound); a route KVM refused for a guest-programmed I/O APIC entry ended vslop | fixed |
-| R3-7 | Info | `src/host_fs_win.h` | On Windows hosts every share entry shows as root's with 0777 / 0666 (commit 7ffe6fe), so inside the guest any user may change or delete any file of a writable share | accepted, documented |
-| R3-8 | Info | `src/dev_virtio_gpu.h`, displays | The scanout size is the guest's (each side up to 16384, the resource within the 256 MB budget); the window, `-screenshot` and the control port's `screen` allocate a picture of that size (another 256 MB, plus the PNG) | open |
-| R3-9 | Low | `src/serial_tcp.h` with the guest tools' `serial-console.ps1` | `-serial tcp:` has no token (by design, for kd and plain consoles). Since 2026-12-17 the guest tools and README turn on Windows' SAC on COM1, and SAC answers `restart`, `shutdown`, `crashdump`, process lists and kills, and network settings without a login: any process on the host - and any vslop guest with plain `-net user`, through 10.0.2.2 - that reaches the port controls the guest that way, and can try passwords at its login prompt | open |
+| R3-7 | Info | `src/host/host_fs_win.c` | On Windows hosts every share entry shows as root's with 0777 / 0666 (commit 7ffe6fe), so inside the guest any user may change or delete any file of a writable share | accepted, documented |
+| R3-8 | Info | `src/dev/dev_virtio_gpu.c`, displays | The scanout size is the guest's (each side up to 16384, the resource within the 256 MB budget); the window, `-screenshot` and the control port's `screen` allocate a picture of that size (another 256 MB, plus the PNG) | open |
+| R3-9 | Low | `src/ctl/serial_tcp.c` with the guest tools' `serial-console.ps1` | `-serial tcp:` has no token (by design, for kd and plain consoles). Since 2026-12-17 the guest tools and README turn on Windows' SAC on COM1, and SAC answers `restart`, `shutdown`, `crashdump`, process lists and kills, and network settings without a login: any process on the host - and any vslop guest with plain `-net user`, through 10.0.2.2 - that reaches the port controls the guest that way, and can try passwords at its login prompt | open |
 
 - **R3-1:** `printable()` removes every C0 and C1 control but newline and
   tab (and DEL) from what the tool prints of the guest's output; `--log`
@@ -248,7 +248,7 @@ driven on WHP.
 
 **Older findings, worked on (2026-12-18):**
 
-- **SEC-010, fixed:** `src/term_filter.h` decides what a guest may send to a
+- **SEC-010, fixed:** `src/core/term_filter.c` decides what a guest may send to a
   terminal: text, UTF-8, tab, newline, CR, backspace, bell, CSI sequences
   (colours, cursor, erase, scroll regions, private modes) and two-character
   escapes pass; OSC, DCS, APC, PM and SOS strings (titles, OSC 52
@@ -274,7 +274,7 @@ driven on WHP.
 - **SEC-013, partly:** `unescape()`'s `malloc()` is checked. Still open: the
   TPM state file rewritten on every NV write, the window's unlocked reads.
 
-**Not reviewed this time:** snapshots (`src/vslop_snap.h`, being changed by
+**Not reviewed this time:** snapshots (`src/core/vslop_snap.c`, being changed by
 another agent), the GDB stub beyond its fuzz run, `vslop-manager.exe`
 (`src/manager_win.c`), `tools/vslop_mgr.py` beyond the new options, the
 guest tools disc's `serial-console.ps1`, and third-party code (libtpms,
@@ -284,7 +284,7 @@ OVMF, the virtio-win drivers, WinFsp).
 
 Not a finding: a threat note for a change. `-net user` now sends the guest's
 TCP data to the host from a thread of its own (`nu_sender_main()` in
-`src/net_user.h`), so the vCPU no longer waits in the host's `send()` (about
+`src/net/net_user.c`), so the vCPU no longer waits in the host's `send()` (about
 30 us per 16 KB on Windows, inside the guest's TDT write). This adds the
 first thread besides the vCPUs and the control port's server that touches
 device state, so here is what it shares and why that is safe as far as we
@@ -407,8 +407,8 @@ process ends; no shared state is written at exit). UDP sends, ICMP and
 everything host -> guest still run on the vCPU as before.
 ## Shared folders (virtio-fs, 2026-12-17)
 
-`-share TAG=DIR[,ro]` (`src/dev_virtio.h`, `src/dev_virtiofs.h`,
-`src/host_fs_posix.h`, `src/host_fs_win.h`) is the device with the most
+`-share TAG=DIR[,ro]` (`src/dev/dev_virtio.c`, `src/dev/dev_virtiofs.c`,
+`src/host/host_fs_posix.c`, `src/host/host_fs_win.c`) is the device with the most
 direct reach into the host: it opens, writes and deletes host files on the
 guest's request. It is off unless `-share` is given.
 
@@ -540,7 +540,7 @@ transport and the pre-INIT refusal.
 
 ## The virtio GPU (-vga virtio, 2026-12-17)
 
-`-vga virtio` (`src/dev_virtio_gpu.h` on `src/dev_virtio.h`) makes the
+`-vga virtio` (`src/dev/dev_virtio_gpu.c` on `src/dev/dev_virtio.c`) makes the
 std-VGA a virtio-vga: a second, guest-driven way to make vslop allocate
 host memory and copy guest memory. It is off unless `-vga virtio` is given.
 
@@ -589,7 +589,7 @@ runs in 4 minutes on 2026-12-17, no crash, no UBSan report.
 
 ## The UEFI variable flash (-bios-vars, 2026-12-18)
 
-`src/dev_pflash.h` is new guest-facing code: with `-bios-vars` the
+`src/dev/dev_pflash.c` is new guest-facing code: with `-bios-vars` the
 firmware's variable store (up to 16 MB, usually 128 or 528 KB) is a
 memory-mapped device every guest CPU can write, from the firmware and,
 through UEFI runtime services or directly, from the OS.
@@ -673,7 +673,7 @@ never run on Windows.
 
 ## Snapshot files (2026-12-18)
 
-`snapshot load NAME` (`src/vslop_snap.h`, `src/vslop_snap_dev.h`) reads a
+`snapshot load NAME` (`src/core/vslop_snap.c`, `src/core/vslop_snap_dev.c`) reads a
 file from `-snapdir` or the working folder into the running machine. The
 file is untrusted input: whoever can put a file there, or a token holder
 on the control port choosing which file, controls every byte.
@@ -690,7 +690,7 @@ the IDE block size. PCI configuration takes only the bits a guest could
 write (wmask) and the status register; read-only bytes stay this
 machine's. A first pass checks the whole file and changes nothing if
 anything is wrong. Guest addresses restored into devices (rings, queues)
-are used through `src/guest_mem.h` as always.
+are used through `src/core/guest_mem.h` as always.
 
 Tested: `tests/test_snapshot.c` (ASan + UBSan; 3000 randomly damaged and
 cut files, a backing outside RAM refused with nothing applied); fuzz
@@ -702,8 +702,8 @@ to a valid snapshot; checks a refused file leaves RAM unchanged):
 
 ### SEC-001 - INT 13h extended read/write: 64-bit buffer address wraps the RAM check (host memory read and write)
 
-- **Severity:** Critical. **Component:** built-in BIOS, `src/vslop_core.h`.
-- **Location:** `src/vslop_core.h:130` (`chk()`), `src/vslop_core.h:1473-1477` (INT 13h AH=42h/43h).
+- **Severity:** Critical. **Component:** built-in BIOS, `src/core/vslop_core.h`.
+- **Location:** `src/core/vslop_core.h:130` (`chk()`), `src/core/vslop_core.h:1473-1477` (INT 13h AH=42h/43h).
 - **Description:** the Enhanced Disk Drive packet may carry a 64-bit flat
   buffer address (segment:offset FFFF:FFFF, packet size >= 18h). The address
   is checked with `chk(a, cnt * ssz)`, which is `a + n <= ram_size` with no
@@ -744,8 +744,8 @@ to a valid snapshot; checks a refused file leaves RAM unchanged):
 
 ### SEC-002 - fw_cfg DMA: guest-physical address wraps the RAM check (host memory write)
 
-- **Severity:** Critical. **Component:** fw_cfg, `src/dev_fwcfg.h`.
-- **Location:** `src/dev_fwcfg.h:82-87` (`fwcfg_gpa()`), used at lines 91, 99-101 and 108.
+- **Severity:** Critical. **Component:** fw_cfg, `src/dev/dev_fwcfg.c`.
+- **Location:** `src/dev/dev_fwcfg.c:82-87` (`fwcfg_gpa()`), used at lines 91, 99-101 and 108.
 - **Description:** `fwcfg_gpa(a, n)` returns `ram + a` when `a + n <=
   ram_size`, again without an overflow check (the copies of the same helper
   in `dev_ahci.h:67`, `dev_xhci.h:90` and `dev_e1000e.h:97` do check). The
@@ -771,17 +771,17 @@ to a valid snapshot; checks a refused file leaves RAM unchanged):
   `be32get` <- `fwcfg_dma` `dev_fwcfg.h:93`.
 - **Status: fixed** (2026-12-16). `fwcfg_gpa()` checks `a <= ram_size && n <= ram_size - a`
   and the same for high RAM; the three reproducers run clean (and fail on the
-  code before the fix). The shared helper now exists: `src/guest_mem.h`
+  code before the fix). The shared helper now exists: `src/core/guest_mem.h`
   (see "Patterns").
 - **Fix direction:** one shared, overflow-safe guest-physical-to-host helper
   for every device (see "Patterns"), and use it here.
 
 ### SEC-003 - IDE: NULL pointer dereference when the selected device is switched to an empty position mid-command
 
-- **Severity:** Medium. **Component:** IDE controller, `src/dev_ata.h`.
-- **Location:** `src/dev_ata.h:308` (`atapi_packet`: `d->disk->nsec`),
+- **Severity:** Medium. **Component:** IDE controller, `src/dev/dev_ata.c`.
+- **Location:** `src/dev/dev_ata.c:308` (`atapi_packet`: `d->disk->nsec`),
   `:438` (`ata_buffer_done` X_OUT -> `disk_rw(d->disk ...)`, which reads
-  `d->present` at `src/vslop_core.h:1410`), `:460-463` (`bm_run`: `dk =
+  `d->present` at `src/core/vslop_core.h:1410`), `:460-463` (`bm_run`: `dk =
   d->disk; ... dk->ssz`), and `ata_in_block`/`atapi_chunk` the same way.
 - **Description:** a command is started on the device that exists (master),
   then the guest writes the drive/head register (`reg 6`, bit 4) to select
@@ -813,8 +813,8 @@ to a valid snapshot; checks a refused file leaves RAM unchanged):
 
 ### SEC-004 - xHCI: endless loop on an OUT endpoint ring that links back to itself
 
-- **Severity:** Medium. **Component:** xHCI, `src/dev_xhci.h`.
-- **Location:** `src/dev_xhci.h:600-607` (`xhci_doorbell`, OUT endpoints).
+- **Severity:** Medium. **Component:** xHCI, `src/dev/dev_xhci.c`.
+- **Location:** `src/dev/dev_xhci.c:600-607` (`xhci_doorbell`, OUT endpoints).
 - **Description:** for an OUT endpoint, the doorbell handler drains the ring
   with `while (ring_peek(r, &t, &at)) r->deq = at + 16;`. `ring_peek()`
   follows Link TRBs and only stops on a cycle bit mismatch. A ring of one
@@ -850,8 +850,8 @@ to a valid snapshot; checks a refused file leaves RAM unchanged):
 
 ### SEC-005 - AHCI: PRD table read twice from guest memory; the second pass has no bound
 
-- **Severity:** Medium. **Component:** AHCI, `src/dev_ahci.h`.
-- **Location:** `src/dev_ahci.h:184-201` (`ahci_disk_xfer`, direct read path).
+- **Severity:** Medium. **Component:** AHCI, `src/dev/dev_ahci.c`.
+- **Location:** `src/dev/dev_ahci.c:184-201` (`ahci_disk_xfer`, direct read path).
 - **Description:** for reads, the first loop walks the PRD table (in guest
   RAM, via the pointer `t`) and decides that every buffer is whole sectors
   and valid RAM; the second loop walks the table again and does the
@@ -896,10 +896,10 @@ to a valid snapshot; checks a refused file leaves RAM unchanged):
 ### SEC-006 - Device lock held across long or guest-chosen waits
 
 - **Severity:** Low. **Component:** BIOS, fw_cfg, TPM, e1000e.
-- **Location:** `src/vslop_core.h:1609-1610` (INT 15h AH=86h),
-  `src/dev_fwcfg.h:101` (byte loop up to the RAM size),
-  `src/dev_tpm.h:141` (`TPMLIB_Process` under the lock),
-  `src/dev_e1000e.h:339-346` (TSO with MSS 1).
+- **Location:** `src/core/vslop_core.h:1609-1610` (INT 15h AH=86h),
+  `src/dev/dev_fwcfg.c:101` (byte loop up to the RAM size),
+  `src/dev/dev_tpm.c:141` (`TPMLIB_Process` under the lock),
+  `src/dev/dev_e1000e.c:339-346` (TSO with MSS 1).
 - **Description:** INT 15h AH=86h sleeps `CX:DX` microseconds with
   `host_sleep_ms()`, i.e. up to 71 minutes, while the vCPU holds the device
   lock. A fw_cfg DMA read copies byte by byte for as long as the destination
@@ -924,8 +924,8 @@ to a valid snapshot; checks a refused file leaves RAM unchanged):
 
 ### SEC-007 - IDE bus-master registers: shift by 32 or more (undefined behaviour)
 
-- **Severity:** Low. **Component:** `src/dev_ata.h`.
-- **Location:** `src/dev_ata.h:520` (`bm_in`), `src/dev_ata.h:542-543` (`bm_out`).
+- **Severity:** Low. **Component:** `src/dev/dev_ata.c`.
+- **Location:** `src/dev/dev_ata.c:520` (`bm_in`), `src/dev/dev_ata.c:542-543` (`bm_out`).
 - **Description:** a 2- or 4-byte access at offset 6 or 7 of a channel's
   bus-master block makes `off` reach 8-10, so the shift is `8 * (off - 4)` =
   32-48 bits on a 32-bit value. Undefined in C; on x86 the count is masked,
@@ -945,8 +945,8 @@ to a valid snapshot; checks a refused file leaves RAM unchanged):
 
 ### SEC-008 - Disk range check `lba + cnt > nsec` can wrap
 
-- **Severity:** Low. **Component:** `src/vslop_core.h`.
-- **Location:** `src/vslop_core.h:1410` (`disk_rw`).
+- **Severity:** Low. **Component:** `src/core/vslop_core.h`.
+- **Location:** `src/core/vslop_core.h:1410` (`disk_rw`).
 - **Description:** `lba` is 64-bit and guest-controlled through INT 13h
   AH=42h/43h (the packet's LBA is 64-bit); `lba = 2^64 - 1, cnt = 1` passes
   the check. The byte offset `lba * ssz` then wraps to a huge value, which
@@ -1011,9 +1011,9 @@ to a valid snapshot; checks a refused file leaves RAM unchanged):
 
 ### SEC-010 - Guest output reaches the host terminal unfiltered
 
-- **Severity:** Low. **Component:** `src/vslop_kvm.c`, `src/vslop.c`, `src/vslop_core.h`.
+- **Severity:** Low. **Component:** `src/vslop_kvm.c`, `src/vslop.c`, `src/core/vslop_core.h`.
 - **Location:** `src/vslop_kvm.c:987-990` (`serial_tx` writes every COM1 byte
-  to stdout), `src/vslop_core.h:235-237` (debug console port E9h writes every
+  to stdout), `src/core/vslop_core.h:235-237` (debug console port E9h writes every
   byte to stderr, registered on Linux at `vslop_kvm.c:1182`),
   `src/vslop.c:1521-1523` (Windows console switched to
   `ENABLE_VIRTUAL_TERMINAL_PROCESSING`).
@@ -1028,7 +1028,7 @@ to a valid snapshot; checks a refused file leaves RAM unchanged):
 - **Fix direction:** an option (default for untrusted guests) that passes
   only printable text and a safe subset of CSI sequences; rate-limit or drop
   the E9h console unless asked for.
-- **Status: fixed** (2026-12-18): always on, no option - `src/term_filter.h`
+- **Status: fixed** (2026-12-18): always on, no option - `src/core/term_filter.c`
   for COM1 on the terminal and port E9h; E9h stops after 16 MB. Details in
   "Third review". The control port's `text` was already safe (it sends
   only 20h-7Eh); `tools/vslop_serial.py` filters what it prints (R3-1).
@@ -1036,8 +1036,8 @@ to a valid snapshot; checks a refused file leaves RAM unchanged):
 ### SEC-011 - NAT gives the guest the host's loopback services
 
 - **Severity:** Medium (for the malware-analysis use; Info otherwise).
-  **Component:** user-mode NAT, `src/net_user.h`.
-- **Location:** `src/net_user.h:9`, `src/net_user.h:165` (10.0.2.2 ->
+  **Component:** user-mode NAT, `src/net/net_user.c`.
+- **Location:** `src/net/net_user.c:9`, `src/net/net_user.c:165` (10.0.2.2 ->
   127.0.0.1).
 - **Description:** connections to the gateway address are made to the host's
   127.0.0.1. Services that listen only on loopback because they trust local
@@ -1053,7 +1053,7 @@ to a valid snapshot; checks a refused file leaves RAM unchanged):
 - **Fix direction:** a `-net user,restrict` (or default-deny for "Stage S")
   that drops gateway-to-loopback and optionally all outbound traffic, with an
   explicit allow list.
-- **Status (2026-12-17):** `-net user,nohost` (`src/net_nohost.h`) refuses
+- **Status (2026-12-17):** `-net user,nohost` (`src/net/net_nohost.c`) refuses
   10.0.2.2, 127.0.0.0/8 and every address the host owns (asked of the host's
   stack by binding a UDP socket to it, cached 2 s), for TCP, UDP and ping;
   DNS through 10.0.2.3 still goes to the host's resolver. Not covered: a
@@ -1064,8 +1064,8 @@ to a valid snapshot; checks a refused file leaves RAM unchanged):
 
 ### SEC-012 - Untrusted `.vdi` images: header values drive huge allocations
 
-- **Severity:** Low. **Component:** VDI parser, `src/disk_vdi.h`.
-- **Location:** `src/disk_vdi.h:55-58` (block map), `:86-88` (first write to a block).
+- **Severity:** Low. **Component:** VDI parser, `src/disk/disk_vdi.c`.
+- **Location:** `src/disk/disk_vdi.c:55-58` (block map), `:86-88` (first write to a block).
 - **Description:** `nblocks` from the header sizes the block map
   (`malloc(nblocks * 4 + 4)`, up to 16 GB), but the read uses the 32-bit
   product `v->nblocks * 4`, which wraps for `nblocks >= 2^30`: the map is
@@ -1108,7 +1108,7 @@ to a valid snapshot; checks a refused file leaves RAM unchanged):
   `g + n <= ram_size` as SEC-001; the address comes from WHP's instruction
   emulator and is below 2^52, so it cannot wrap today. Use the shared safe
   helper anyway.
-- **TPM state file** (`src/dev_tpm.h:108-122`): every NV write by the guest
+- **TPM state file** (`src/dev/dev_tpm.c:108-122`): every NV write by the guest
   rewrites the whole state file on the host (guest-driven host disk writes;
   a guest can wear an SSD or fill a slow disk with I/O); `host_save_file()`
   replaces the path given on the command line and follows symbolic links.
@@ -1218,7 +1218,7 @@ copy or a checked span; every loop over guest data bounded by a constant;
 fuzz harnesses (this one) kept building in CI; `-fsanitize=address,undefined`
 builds for the test suite.
 
-**Done (2026-12-16): the shared accessor.** `src/guest_mem.h` is now the only
+**Done (2026-12-16): the shared accessor.** `src/core/guest_mem.h` is now the only
 code that turns a guest-physical address into a host pointer: `gpa_ptr()`
 (low or high RAM), `gpa_low()` (low RAM), `gpa_read()`/`gpa_write()`
 (copies), `gpa_fixed()` (addresses vslop chooses; stops vslop if out of
@@ -1237,7 +1237,7 @@ layers' allocation and mapping lines are marked `guest-ram-setup`).
 
 ### Harness
 
-`tests/fuzz/fuzz_vslop.c` includes `src/vslop_core.h` unchanged, with a stub
+`tests/fuzz/fuzz_vslop.c` includes `src/core/vslop_core.h` unchanged, with a stub
 platform layer: guest RAM is a `malloc`'d buffer (2 MB low + 64 KB above
 4 GB, plus 128 KB firmware for fw_cfg), so AddressSanitizer flags any access
 outside it; disks are memory images (512 sectors of hard disk, a 512 KB CD,
@@ -1343,7 +1343,7 @@ not host socket behaviour); libtpms internals and the TPM state file parser
 ### VirtualBox snapshot chains (2026-12-17)
 
 `-hda` now also takes chains of differencing `.vdi` images and a VM's
-`.vbox` file (`src/disk_vdi.h`, `src/disk_vbox.h`): more untrusted input,
+`.vbox` file (`src/disk/disk_vdi.c`, `src/disk/disk_vbox.c`): more untrusted input,
 from several files. Rules in the code: every header value and block map
 entry is checked as before (SEC-012), plus no overlap of header, block map
 and data, no data block used twice, allocated count within the block count;

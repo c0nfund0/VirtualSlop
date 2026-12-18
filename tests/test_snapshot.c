@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * test_snapshot.c - src/vslop_snap.h's save/load round-trip, entirely
+ * test_snapshot.c - src/core/vslop_snap.c's save/load round-trip, entirely
  * in memory (snap_build()/snap_apply(), not the file-backed wrappers), on
  * the stub machine tests/control_stub.h already builds for test_control.c.
  *
@@ -145,7 +145,7 @@ static void test_unknown_section_skipped(void)
 /* A huge section length (as a corrupt file, or a hostile one if this ever
  * reads anything not produced by this same vslop) must be refused, not
  * read out of bounds - the overflow-safe form of the bounds check
- * (`len > r.n - r.i`, not `r.i + len > r.n`) is what src/vslop_snap.h's
+ * (`len > r.n - r.i`, not `r.i + len > r.n`) is what src/core/vslop_snap.c's
  * comment on it is about; this is what it protects against. */
 static void test_huge_section_length_refused(void)
 {
@@ -161,7 +161,7 @@ static void test_huge_section_length_refused(void)
 }
 
 /* Bench report 2026-12-17 18:13 (security): "snapshot save" used to accept
- * any host path from the client. snap_name_ok()/snap_path() (src/vslop_snap.h)
+ * any host path from the client. snap_name_ok()/snap_path() (src/core/vslop_snap.c)
  * now require a bare file name, joined to the fixed g_snapdir. */
 static void test_snapshot_name_validation(void)
 {

@@ -5,16 +5,17 @@
 # tools/vslop_ctl.py is the control port's client, and a Python socket client
 # reads 200 KB from COM1 slowly (so the UART must hold the guest back) and
 # checks every byte.
-#  - Linux build: src/host_posix.h, the code vslop_kvm.c uses.
+#  - Linux build: src/host/host_posix.c, the code vslop_kvm.c uses.
 #  - CONTROL_WINE=1: also the Windows build (MinGW) under Wine, with
-#    src/host_win.h, the code vslop.c uses. Off by default, as for the TPM
+#    src/host/host_win.c, the code vslop.c uses. Off by default, as for the TPM
 #    test: a new Wine prefix takes about 1 GB.
 set -e
 cd "$(dirname "$0")/.."
+. tests/srcs.sh
 B=build/control-test
 mkdir -p $B
 CF="-std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function"
-cc $CF -pthread -o $B/test_control_net tests/test_control_net.c
+cc $CF -pthread -Isrc -o $B/test_control_net tests/test_control_net.c $MACHINE_SRCS $CTL_SRCS $HOST_POSIX
 
 # run_net NAME COMMAND...: the guest side is COMMAND CTLPORT SERIALPORT TOKEN SECONDS
 run_net() {
@@ -72,7 +73,7 @@ RESULT=""
 run_net linux $B/test_control_net
 if [ "$CONTROL_WINE" = 1 ]; then
     command -v wine >/dev/null || { echo "FAIL: CONTROL_WINE=1 but no wine"; exit 1; }
-    x86_64-w64-mingw32-gcc $CF -o $B/test_control_net.exe tests/test_control_net.c -lws2_32 -lbcrypt
+    x86_64-w64-mingw32-gcc $CF -Isrc -o $B/test_control_net.exe tests/test_control_net.c $MACHINE_SRCS $CTL_SRCS $HOST_WIN -lws2_32 -lbcrypt
     WINEDEBUG=-all; export WINEDEBUG
     run_net windows-wine wine $B/test_control_net.exe
 fi

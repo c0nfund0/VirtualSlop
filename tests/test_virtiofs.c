@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * test_virtiofs.c - shared folders (src/dev_virtio.h + src/dev_virtiofs.h +
+ * test_virtiofs.c - shared folders (src/dev/dev_virtio.c + src/dev/dev_virtiofs.c +
  * the host file system layer) driven like a guest driver, with no
  * hypervisor: PCI configuration, virtio feature negotiation, split
  * virtqueues in guest RAM, MSI-X and INTx, then FUSE requests the way
@@ -27,6 +27,7 @@
 #include <windows.h>
 #endif
 #include "control_stub.h"
+#include "dev/dev_virtiofs.c"   /* built here, with the small tables above */
 #ifndef _WIN32
 #include <sys/stat.h>
 #include <sys/types.h>

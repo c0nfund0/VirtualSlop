@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * Unit test of src/term_filter.h (SEC-010): what a guest's console output
+ * Unit test of src/core/term_filter.c (SEC-010): what a guest's console output
  * may reach the host terminal with. Built with ASan + UBSan by
  * tests/test_term_filter.sh. Last, a random byte soup: output never holds
  * an OSC/DCS/APC/PM/SOS introducer, a UTF-8 C1 control, a CSI ... t or a
@@ -9,7 +9,7 @@
  */
 #include <stdio.h>
 #include <stdlib.h>
-#include "../src/term_filter.h"
+#include "core/term_filter.h"
 
 static int fails, checks;
 #define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)

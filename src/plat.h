@@ -1,0 +1,46 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * plat.h - the few types and primitives the portable machine (vslop_core.h
+ * and every device module) needs from the platform, without including any
+ * operating-system or hypervisor header:
+ *   LOCK() / UNLOCK()      the one device lock (plat_lock()/plat_unlock(),
+ *                          defined by the platform file: vslop.c, vslop_kvm.c)
+ *   atom_t, ATOM_XCHG(p,v) integer type + atomic exchange for cross-thread flags
+ *   SegReg                 segment register type with .Selector and .Base
+ *   HostFile               host file handle type
+ *
+ * Tests define plat_lock()/plat_unlock() themselves (tests/control_stub.h).
+ */
+#ifndef VSLOP_PLAT_H
+#define VSLOP_PLAT_H
+#include <stdint.h>
+
+void plat_lock(void);     /* recursive: machine_reset() and kbd_push() take it again */
+void plat_unlock(void);
+#define LOCK()   plat_lock()
+#define UNLOCK() plat_unlock()
+
+#ifdef _WIN32
+/* Windows (WHP). LONG is a 32-bit long on Windows; HANDLE is void *. */
+typedef long atom_t;
+#ifdef _MSC_VER
+#include <intrin.h>
+#define ATOM_XCHG(p, v) _InterlockedExchange((volatile long *)(p), (long)(v))
+#else
+#define ATOM_XCHG(p, v) __atomic_exchange_n((p), (v), __ATOMIC_SEQ_CST)
+#endif
+/* The same layout as WHP's WHV_X64_SEGMENT_REGISTER (Base, Limit, Selector,
+ * Attributes; 16 bytes): vslop.c copies whole registers in and out and
+ * checks the layout at compile time, so the hidden parts (limit,
+ * attributes) are kept as before. */
+typedef struct { uint64_t Base; uint32_t Limit; uint16_t Selector; uint16_t Attributes; } SegReg;
+typedef void *HostFile;
+#else
+/* Linux (KVM) */
+typedef int atom_t;
+#define ATOM_XCHG(p, v) __atomic_exchange_n((p), (v), __ATOMIC_SEQ_CST)
+typedef struct { uint16_t Selector; uint64_t Base; } SegReg;
+typedef int HostFile;
+#endif
+
+#endif /* VSLOP_PLAT_H */

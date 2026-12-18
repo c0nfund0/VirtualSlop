@@ -1,0 +1,215 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * net_user.h - user-mode networking (`-net user`): the network card's cable
+ * ends in a small NAT inside vslop, so a guest reaches the outside world
+ * through the host's ordinary sockets, with no administrator rights and no
+ * host network setup. Same addresses as QEMU's "user" networking:
+ *
+ *   10.0.2.15  the guest (handed out by DHCP)
+ *   10.0.2.2   gateway; connections to it go to the host itself (127.0.0.1)
+ *   10.0.2.3   DNS; queries are forwarded to the host's resolver
+ *
+ * What it does:
+ *  - ARP: answers for 10.0.2.2 and 10.0.2.3.
+ *  - DHCP: offers and acknowledges 10.0.2.15/24, router 10.0.2.2, DNS 10.0.2.3.
+ *  - ICMP echo (ping) to 10.0.2.2 and 10.0.2.3, answered here; to anywhere
+ *    else, sent from the host with host_ping_send() (no raw sockets: on
+ *    Windows IcmpSendEcho2, on Linux an unprivileged ping socket) and the
+ *    replies handed back with the guest's own identifier and sequence.
+ *  - UDP: each guest port gets a host socket; datagrams to anywhere go out
+ *    through it and replies come back. Port 53 at 10.0.2.3 goes to the host's
+ *    DNS server (host_dns_server()).
+ *  - TCP: the guest's connections are terminated here, in a small TCP of our
+ *    own (window scaling both ways when the guest offers it; no SACK or
+ *    timestamps; go-back-N retransmission), and their data is relayed over
+ *    a host socket connected to the same address and port.
+ * Not done: IPv6, IP fragments, ICMP other than echo (no "unreachable" or
+ * "time exceeded" back to the guest, so traceroute shows nothing),
+ * connections from the outside in (port forwarding).
+ *
+ * How many connections: no fixed number (a Windows desktop with a browser
+ * keeps hundreds open; a fixed table of 64 refused the rest and broke web
+ * pages). What bounds it instead:
+ *  - the host: a connection is a host socket; when the host will not give
+ *    one, the guest's connection is reset.
+ *  - memory: a connection's two buffers (one each way) exist only while it
+ *    moves data: one goes back once empty and closed that way (FIN/EOF), or
+ *    after a second with no data through it (pure ACKs do not count). Each starts at 64 KB and
+ *    grows, up to 256 KB, only when a bulk transfer keeps it full; all of
+ *    them together stay under NU_BUF_BUDGET. At the budget, connections slow down (no reading from the
+ *    host; the guest's data is not taken and its TCP sends it again), none
+ *    is refused.
+ *  - records are never freed while vslop runs, only reused once closed, so a
+ *    pointer to a closed connection still points at a valid record whose
+ *    `used` is 0 (callers check it after anything that may close).
+ * Lookups go through hash tables, not a scan.
+ *
+ * Everything except one thing runs on a vCPU thread with the device lock
+ * held: frames from the card through net_backend_tx(), socket work from
+ * net_poll() (called by machine_poll()). Work a TCP segment from the guest
+ * causes (the ACK) waits for net_backend_flush(), which the card calls after
+ * each pass over its transmit ring: a burst of segments costs one ACK per
+ * connection, not one each. Host sockets are non-blocking, behind the
+ * host_sock_*() functions of the platform contract.
+ *
+ * The one thing: TCP data from the guest goes to the host from a thread of
+ * its own, the sender (one per vslop, started with -net user), so the guest
+ * is not stopped while the host's send() runs (on Windows about 30 us per
+ * 16 KB, inside the guest's write to the card's TDT register). The vCPU
+ * thread copies the guest's bytes into the connection's rx ring, ACKs them
+ * with a window of the ring's free space, puts the connection on the send
+ * queue (nu.sq) and wakes the sender. Without a thread (host_thread()
+ * failed) the same queue is worked through on the vCPU thread instead
+ * (nu_send_sync()), as before.
+ *
+ * Threads, precisely. Every field of `nu`, of every record and every ring is
+ * read and written only with the device lock held, by either side. The one
+ * exception is a job (NuJob) the sender has taken: it copies the socket
+ * handle and a pointer + length into the rx ring under the lock, sets
+ * c->sbusy, drops the lock for host_sock_send(), and takes it again to hand
+ * the connection back (nu_job_done()). Only one connection is ever busy.
+ * While c->sbusy is set:
+ *  - the bytes the sender reads, rx.p[head .. head+k), are written by no one:
+ *    the vCPU side only appends past head + rx.n (rx.n >= k, and appends
+ *    stop at the ring's capacity), and only the sender drops from the head.
+ *    They were written under the lock before the sender took them, so the
+ *    lock orders the writes before the send() that reads them.
+ *  - the socket is not closed or shut down, the rx buffer is not freed, and
+ *    the record is not reused: nu_tcp_free() of a busy connection takes it
+ *    off the tables (used = 0) but leaves the socket and the rx ring for
+ *    nu_job_done() to close and free; nu_pool_take() skips busy records.
+ *  - growing the rx ring makes a new buffer (the old one is only read, to
+ *    copy it) and parks the old one in c->rx_old, freed at the hand-back;
+ *    a second growth waits until then.
+ * The sender never touches the card or guest memory: what it finds out (the
+ * host refused the data, the socket is full, there is room to tell the guest
+ * about) it leaves in the record (serr, sblocked, wupd) for net_poll() on the
+ * vCPU thread, and kick()s it when the guest should hear soon. Lock order:
+ * the sender holds nothing but the device lock, never across send() or
+ * kick(); the vCPU side sets the wake-up event with the device lock held
+ * (the event's own lock is taken last). SECURITY.md has the threat notes.
+ */
+#ifndef VSLOP_NET_NET_USER_H
+#define VSLOP_NET_NET_USER_H
+#include "core/base.h"
+#define NU_NET      0x0A000200u   /* 10.0.2.0/24 */
+#define NU_GW       0x0A000202u
+#define NU_DNS      0x0A000203u
+#define NU_GUEST    0x0A00020Fu
+#ifndef NU_BUF_BUDGET
+#define NU_BUF_BUDGET (256u << 20)   /* all connections' buffers together (tests make it smaller) */
+#endif
+#ifndef NU_SEND_MAX
+#define NU_SEND_MAX (64u << 10)   /* most bytes one host send() takes: the window reopens as they go */
+#endif
+
+/* A byte ring: head is the oldest byte, n bytes from there are in it. */
+typedef struct { uint8_t *p; uint32_t cap, head, n; } NuRing;
+/* Links of a connection on a list (nu.sq, nu.aq) */
+struct NuTcp;
+typedef struct { struct NuTcp *prev, *next; int on; } NuLink;
+typedef struct { struct NuTcp *head, *tail; } NuList;
+
+typedef struct NuTcp {
+    struct NuTcp *hnext;          /* hash chain */
+    int used, state;
+    intptr_t s;
+    uint16_t gport, rport;
+    uint32_t rip;                 /* the remote address as the guest sees it */
+    /* host -> guest: tx ring holds bytes from snd_una on (sent but unacked, then unsent) */
+    NuRing tx;
+    uint32_t iss, snd_una, snd_nxt, snd_max;   /* snd_max: the highest sequence sent so far */
+    uint32_t gwnd, mss;           /* gwnd in bytes (scaled) */
+    int ws_ok, gws;               /* window scaling agreed; the guest's shift */
+    int syn_acked, host_eof, fin_sent, fin_acked;
+    /* guest -> host: rx ring of bytes accepted from the guest, not yet sent on */
+    NuRing rx;
+    uint32_t rcv_nxt, wnd_told;
+    int guest_fin, host_shut;
+    int pend;                     /* on nu.pend: work left from this batch of guest frames */
+    int ack_due;                  /* the guest's last segment wants an ACK (cleared by any ACK sent) */
+    int una_moved;                /* the guest acknowledged data: room in tx, maybe more to read */
+    uint64_t t_sent, t_active, t_start;
+    uint64_t t_data;              /* last time bytes moved through a buffer (t_active: any segment) */
+    /* the sender (see the top of the file; all under the device lock) */
+    NuLink sq;                    /* on nu.sq: bytes for the sender */
+    NuLink aq;                    /* on nu.aq: the sender left something for the vCPU side */
+    int sbusy;                    /* the sender is in send() with this socket and rx's bytes */
+    int sblocked;                 /* the host socket was full: net_poll() waits until it is writable */
+    int serr;                     /* the host socket failed a send: net_poll() resets the connection */
+    int wupd;                     /* the sender made room: net_poll() may tell the guest */
+    uint8_t *rx_old; uint32_t rx_old_cap;   /* rx's buffer before it grew during a send */
+} NuTcp;
+
+/* A pool of records of one kind: grows, never shrinks, never frees one. */
+typedef struct {
+    void **rec; uint32_t n, cap;  /* rec[0..n): every record made so far */
+    void **hash; uint32_t hn;     /* buckets, a power of two (0 = none yet) */
+    uint32_t live;                /* records in use */
+} NuPool;
+struct nu_state {
+    NuPool tcp, udp;
+    uint64_t buf_bytes;            
+    int budget_warned;
+    uint8_t gmac[6]; int gmac_known;
+    uint16_t ip_id;
+    uint32_t dns;                  
+    uint64_t t_poll;
+    int ready, ping_off;           
+    uint8_t fb[65536 + 128];       
+    uint32_t iss_seed;
+     
+    NuTcp **pend; uint32_t pend_n, pend_cap;
+     
+    NuList sq;                     
+    NuList aq;                     
+    void *sev;                     
+    int sthread;                   
+    int sidle;                     
+};
+extern struct nu_state nu;
+static const uint8_t nu_mac[6] = { 0x52, 0x55, 0x0A, 0x00, 0x02, 0x02 };
+#define NU_FOR_TCP(c) for (uint32_t nu_i_ = 0; nu_i_ < nu.tcp.n; nu_i_++) \
+                          for (NuTcp *c = (NuTcp *)nu.tcp.rec[nu_i_]; c; c = NULL)
+uint16_t nu_get16(const uint8_t *p);
+uint32_t nu_get32(const uint8_t *p);
+void nu_put16(uint8_t *p, uint32_t v);
+void nu_put32(uint8_t *p, uint32_t v);
+int net_card_receive(const uint8_t *f, uint32_t n);
+#ifndef NU_TO_GUEST                  /* a test may catch the frames instead */
+#define NU_TO_GUEST(f, n) net_card_receive((f), (n))
+#endif
+struct nus_state {
+    uint64_t seg, seg_b;                   
+    uint64_t snd, snd_b, snd_full, snd_ns;    
+    uint64_t rcv, rcv_b;                   
+    uint64_t polls;                        
+    uint64_t busy_close, busy_grow;        
+};
+extern struct nus_state nus;
+#define TH_SYN 0x02
+#define TH_ACK 0x10
+uint32_t nu_wnd(const NuTcp *c);
+NuTcp *nu_tcp_find(uint32_t rip, uint16_t gport, uint16_t rport);
+/* ------------------------------------------------- the sender
+ * Guest bytes to the host. The vCPU side: nu_tcp_queue(). The sender's
+ * side: nu_job_take(), the send with no lock held, nu_job_done(). See the
+ * top of the file for who may touch what. */
+typedef struct { NuTcp *c; intptr_t s; const uint8_t *p; uint32_t k; } NuJob;
+int nu_job_take(NuJob *j);
+int nu_job_send(const NuJob *j);
+int nu_job_done(NuJob *j, int r, uint64_t ns);
+void net_backend_flush(void);
+int net_backend_whole_tso(void);
+void net_backend_tx(const uint8_t *f, uint32_t len);
+void net_poll(void);
+/* net_poll() looks at the host sockets at most every NU_POLL_GAP ns */
+#define NU_POLL_GAP 500000ULL
+/* host_ns() of net_poll()'s last pass over the host sockets (src/vslop.c's
+ * net_watch_thread() waits for the gap before it wakes CPU 0) */
+extern volatile uint64_t net_polled_at;
+int net_active(void);
+void net_backend_reset(void);
+int net_option(const char *m);
+
+#endif /* VSLOP_NET_NET_USER_H */

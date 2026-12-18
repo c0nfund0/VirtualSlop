@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * test_display.c - the shared screen renderer (src/dev_display.h) on the
+ * test_display.c - the shared screen renderer (src/dev/dev_display.c) on the
  * real machine model with the stub platform (tests/control_stub.h), no
  * hypervisor: known characters, attributes and cursor states go into guest
  * text memory and the CRTC/attribute registers, and the pixels that come
@@ -17,6 +17,7 @@
  *   test_display OUTDIR
  */
 #include "control_stub.h"
+#include "dev/font_vga16.h"   /* the font dev_display.c draws with */
 #ifdef HAVE_SDL2
 #include "../src/ui_sdl.h"
 #endif

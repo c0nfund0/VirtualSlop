@@ -1,0 +1,158 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * snap_fmt.h - the snapshot file format: buffers, sections, tags, CPU state, snap_fail().
+ * (Split out of vslop_core.h.)
+ */
+#ifndef VSLOP_CORE_SNAP_FMT_H
+#define VSLOP_CORE_SNAP_FMT_H
+#include "core/base.h"
+#define SNAP_MAGIC 0x504E5356u   /* "VSNP" little-endian */
+/* Version 2 (2026-12-17, bench report 18:13): section lengths widened from
+ * u32 to u64 - a RAM section at exactly 4 GiB wrote a u32 length of 0 under
+ * version 1, truncating the file to a few hundred bytes while still
+ * replying "OK snapshot saved". No version-1 file has ever been produced
+ * outside a small (16 MB) bench test, so this is a clean break, not a
+ * migration.
+ * Version 3 (2026-12-17): added SNAP_T_CPU, one section per vCPU. Loading a
+ * version-2 file now fails the version check instead of silently treating
+ * it as having zero CPU sections (which snap_apply()'s own required-section
+ * check would also now catch, since cpu_required is never 0 - g_ncpu is at
+ * least 1 - but failing at the header is the clearer error). No version-2
+ * file has been produced outside this repository's own tests either. */
+/* Version 4 (2026-12-18): CPU sections gain MSRs, XSAVE, the local APIC
+ * and pending events; sections for every later device module.
+ * Version 5 (2026-12-18): SNAP_T_FWV, the UEFI variable store (-bios-vars). */
+#define SNAP_VERSION 5u
+
+typedef struct { uint8_t *p; size_t n, cap; } SnapBuf;
+uint8_t *snap_reserve(SnapBuf *b, size_t n);
+void snap_put(SnapBuf *b, const void *d, size_t n);
+void snap_pu8(SnapBuf *b, uint8_t v);
+void snap_pu16(SnapBuf *b, uint16_t v);
+void snap_pu32(SnapBuf *b, uint32_t v);
+void snap_pu64(SnapBuf *b, uint64_t v);
+void snap_section(SnapBuf *out, uint32_t tag, SnapBuf *body);
+
+typedef struct { const uint8_t *p; size_t n, i; int bad; } SnapRd;
+int snap_gu8(SnapRd *r, uint8_t *v);
+int snap_gu16(SnapRd *r, uint16_t *v);
+int snap_gu32(SnapRd *r, uint32_t *v);
+int snap_gu64(SnapRd *r, uint64_t *v);
+int snap_get(SnapRd *r, void *d, size_t n);
+uint64_t snap_t_save(uint64_t now, uint64_t t);
+uint64_t snap_t_load(uint64_t now, uint64_t off);
+
+#define SNAP_TAG4(a, b, c, d) ((uint32_t)(uint8_t)(a) | ((uint32_t)(uint8_t)(b) << 8) | \
+                                ((uint32_t)(uint8_t)(c) << 16) | ((uint32_t)(uint8_t)(d) << 24))
+#define SNAP_T_RAM  SNAP_TAG4('R', 'A', 'M', '0')
+#define SNAP_T_PIC  SNAP_TAG4('P', 'I', 'C', '0')
+#define SNAP_T_PIT  SNAP_TAG4('P', 'I', 'T', '0')
+#define SNAP_T_P61  SNAP_TAG4('P', '6', '1', '0')
+#define SNAP_T_CMOS SNAP_TAG4('C', 'M', 'S', '0')
+#define SNAP_T_KBD  SNAP_TAG4('K', 'B', 'D', '0')
+#define SNAP_T_UART SNAP_TAG4('U', 'R', 'T', '0')
+#define SNAP_T_CPU  SNAP_TAG4('C', 'P', 'U', '0')   /* one section per vCPU; the index is its first field */
+
+/* Per-vCPU state (Stage V design's own checklist). A segment or table
+ * register's `attrib` is the standard hardware "access rights" encoding
+ * (Intel SDM Vol 3C 24.4.1, also what VMX/VMCB and WHV_X64_SEGMENT_REGISTER.
+ * Attributes use): bits 3:0 type, 4 S, 6:5 DPL, 7 present, 12 AVL, 13 L,
+ * 14 D/B, 15 G. Both platforms' cpu_state_get()/cpu_state_set() convert
+ * their own register shape into and out of this one.
+ *
+ * Third increment (2026-12-18): everything else a running CPU holds.
+ *  - msr[]: the MSRs in SNAP_MSRS below that this platform can read (TSC
+ *    first, so a restore sets it before anything measured against it).
+ *  - xsave[]: x87, SSE, AVX... as the processor's own XSAVE area
+ *    (KVM_GET_XSAVE; WHvGetVirtualProcessorXsaveState), with XCR0.
+ *  - lapic[]: the local APIC's register page, timer and IRR/ISR/TMR included
+ *    (KVM_GET_LAPIC; WHvGetVirtualProcessorInterruptControllerState2).
+ *  - ev[]: the interrupt/exception/NMI the CPU is about to take, interrupt
+ *    shadow, NMI masking, and the CPU's run state (halted, waiting for
+ *    SIPI...): KVM_GET_VCPU_EVENTS + KVM_GET_MP_STATE; WHP's
+ *    PendingInterruption, InterruptState, PendingEvent,
+ *    DeliverabilityNotifications and InternalActivityState registers.
+ * lapic[] and ev[] are each platform's own encoding (written field by field
+ * by the platform, never as a raw struct), so `plat` says whose: a
+ * snapshot from a KVM host refuses to load on WHP and the other way round,
+ * rather than being misread. The plain registers above stay
+ * platform-neutral. */
+#define SNAP_MSR_MAX   64
+#define SNAP_LAPIC_MAX 4096
+#define SNAP_XSAVE_MAX 16384
+#define SNAP_EV_MAX    256
+/* MSRs a snapshot keeps, in restore order. Each platform saves the ones it
+ * can read and skips the rest; APIC_BASE (1Bh) is set before the local
+ * APIC page, the others after it. No TSC_DEADLINE: both platforms hide
+ * the TSC-deadline timer from the guest (CPUID), so it holds nothing. */
+static const uint32_t SNAP_MSRS[] = {
+    0x10,                                   /* TSC */
+    0x1B,                                   /* APIC_BASE */
+    0x174, 0x175, 0x176,                    /* SYSENTER_CS/ESP/EIP */
+    0x277,                                  /* PAT */
+    0x2FF, 0x250, 0x258, 0x259,             /* MTRR default type, fixed ranges */
+    0x268, 0x269, 0x26A, 0x26B, 0x26C, 0x26D, 0x26E, 0x26F,
+    0x200, 0x201, 0x202, 0x203, 0x204, 0x205, 0x206, 0x207,   /* variable MTRRs */
+    0x208, 0x209, 0x20A, 0x20B, 0x20C, 0x20D, 0x20E, 0x20F,
+    0xC0000081u, 0xC0000082u, 0xC0000083u, 0xC0000084u,     /* STAR LSTAR CSTAR FMASK */
+    0xC0000102u, 0xC0000103u,               /* KERNEL_GS_BASE, TSC_AUX */
+    0x1A0,                                  /* MISC_ENABLE (KVM) */
+};
+#define SNAP_NMSRS ((int)(sizeof SNAP_MSRS / sizeof SNAP_MSRS[0]))
+typedef struct { uint16_t selector, attrib; uint32_t limit; uint64_t base; } SegState;
+typedef struct CpuState {
+    uint64_t gpr[16];       /* rax rcx rdx rbx rsp rbp rsi rdi r8-r15 */
+    uint64_t rip, rflags;
+    uint64_t cr0, cr2, cr3, cr4, cr8, efer;
+    SegState seg[6];        /* cs ss ds es fs gs, in that order */
+    SegState ldtr, tr;
+    uint64_t gdtr_base, idtr_base;
+    uint16_t gdtr_limit, idtr_limit;
+    uint64_t dr[4], dr6, dr7;   /* the guest's own, if it uses them - not gdb's (src/ctl/gdbstub.c keeps those separately) */
+    int halted;              /* parked in HLT: KVM_MP_STATE_HALTED / WHP's HaltSuspend */
+    uint8_t plat;            /* SNAP_PLAT_*: whose encoding lapic[] and ev[] are in */
+    uint64_t xcr0;
+    uint32_t nmsr;
+    uint32_t msr_idx[SNAP_MSR_MAX];
+    uint64_t msr_val[SNAP_MSR_MAX];
+    uint32_t lapic_n, xsave_n, ev_n;   /* 0 = none (no APIC; a platform that cannot) */
+    uint8_t lapic[SNAP_LAPIC_MAX];
+    uint8_t xsave[SNAP_XSAVE_MAX];
+    uint8_t ev[SNAP_EV_MAX];
+} CpuState;
+#define SNAP_PLAT_NONE 0     /* the test stub */
+#define SNAP_PLAT_KVM  'K'
+#define SNAP_PLAT_WHP  'W'
+/* Whose encoding this build's CPUs use: SNAP_PLAT_KVM or SNAP_PLAT_WHP,
+ * defined by the platform file (vslop_kvm.c, vslop.c); the test stub's is
+ * SNAP_PLAT_NONE. */
+extern const int snap_plat_here;
+#define SNAP_PLAT_HERE snap_plat_here
+void snap_ev_put(CpuState *s, uint64_t v);
+uint64_t snap_ev_get(const CpuState *s, uint32_t *at);
+int snap_msr_find(const CpuState *s, uint32_t idx, uint64_t *v);
+void snap_msr_add(CpuState *s, uint32_t idx, uint64_t v);
+void snap_put_seg(SnapBuf *b, const SegState *s);
+int snap_get_seg(SnapRd *r, SegState *s);
+extern char snap_err[256];
+int snap_fail(const char *fmt, ...);
+
+#define SNAP_T_IOA  SNAP_TAG4('I', 'O', 'A', '0')
+#define SNAP_T_PCI  SNAP_TAG4('P', 'C', 'I', '0')
+#define SNAP_T_PM   SNAP_TAG4('P', 'M', '_', '0')
+#define SNAP_T_FWC  SNAP_TAG4('F', 'W', 'C', '0')
+#define SNAP_T_BIOS SNAP_TAG4('B', 'I', 'O', '0')
+#define SNAP_T_VGA  SNAP_TAG4('V', 'G', 'A', '0')
+#define SNAP_T_DISK SNAP_TAG4('D', 'S', 'K', '0')
+#define SNAP_T_ATA  SNAP_TAG4('A', 'T', 'A', '0')
+#define SNAP_T_AHCI SNAP_TAG4('A', 'H', 'C', '0')
+#define SNAP_T_XHCI SNAP_TAG4('X', 'H', 'C', '0')
+#define SNAP_T_E1K  SNAP_TAG4('E', '1', 'K', '0')
+#define SNAP_T_VGPU SNAP_TAG4('V', 'G', 'P', '0')
+#define SNAP_T_VFS  SNAP_TAG4('V', 'F', 'S', '0')
+#define SNAP_T_TPM  SNAP_TAG4('T', 'P', 'M', '0')
+#define SNAP_T_FWV  SNAP_TAG4('F', 'W', 'V', '0')
+void snap_pbytes(SnapBuf *b, const void *p, uint32_t n);
+int snap_gfixed(SnapRd *r, void *d, uint32_t n);
+
+#endif /* VSLOP_CORE_SNAP_FMT_H */

@@ -4,7 +4,7 @@
 
 Writes VM folders laid out the way VirtualBox makes them (MyVM/MyVM.vdi,
 MyVM/Snapshots/{uuid}.vdi, MyVM/MyVM.vbox with its media registry and
-snapshot tree), byte-exact VDI 1.1 headers (offsets in src/disk_vdi.h), and
+snapshot tree), byte-exact VDI 1.1 headers (offsets in src/disk/disk_vdi.c), and
 reads them back with a reader of its own (the reference model). Then drives
 vslop's disk code through build/vdi-chain/test_vdi (tests/test_vdi.c):
 

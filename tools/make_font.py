@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Generate src/font_vga16.h, the 8x16 CP437 font text_fb_render() draws with.
+"""Generate src/dev/font_vga16.h, the 8x16 CP437 font text_fb_render() draws with.
 
 Source: the "VGA" 8x16 console fonts of Debian/Ubuntu's console-setup
 package (/usr/share/consolefonts/*-VGA16.psf.gz). console-setup builds them
@@ -18,7 +18,7 @@ then Lat15-VGA16 and Uni2-VGA16 (for a few accented letters FullGreek
 lacks). U+25BA/U+25C4 (CP437 10h/11h) are not in any of them; U+25B6/U+25C0
 (the same pointers, solid) stand in.
 
-    python3 -I tools/make_font.py [FONTDIR] > src/font_vga16.h
+    python3 -I tools/make_font.py [FONTDIR] > src/dev/font_vga16.h
 """
 import glob, gzip, os, struct, sys
 

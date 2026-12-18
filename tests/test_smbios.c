@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * test_smbios.c - src/dev_smbios.h without the machine: the structures
+ * test_smbios.c - src/dev/dev_smbios.c without the machine: the structures
  * walk back cleanly (lengths, string sets, the end marker), the entry
  * points' checksums and fields, the UUID byte order, memory devices and
  * ranges for small, split (below/above 4 GB) and very large RAM, the CPU
@@ -15,8 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#define SMBIOS_STANDALONE
-#include "../src/dev_smbios.h"
+#include "dev/dev_smbios.h"   /* -Isrc; linked with src/dev/dev_smbios.c built -DSMBIOS_STANDALONE */
 
 static int checks, fails;
 #define CHECK(c) do { checks++; if (!(c)) { fails++; fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)

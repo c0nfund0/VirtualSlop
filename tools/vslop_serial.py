@@ -54,7 +54,7 @@ tab taken out first, so a guest cannot send escape sequences to your
 terminal (window title, clipboard, fake text). --log keeps the bytes as
 they came (minus a SAC password) - do not cat it to a terminal.
 
-The line takes one client at a time (src/serial_tcp.h). While nobody is
+The line takes one client at a time (src/ctl/serial_tcp.c). While nobody is
 connected vslop keeps the newest 64 KB of output, and the next client gets
 it first - so connecting after the boot still sees its messages, but also
 messages from before a reboot. Use one run for a whole sequence (boot,

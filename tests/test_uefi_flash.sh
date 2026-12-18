@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# -bios-vars on KVM with real OVMF builds (src/dev_fw.h, src/dev_pflash.h):
+# -bios-vars on KVM with real OVMF builds (src/dev/dev_fw.c, src/dev/dev_pflash.c):
 #  1. one image (/usr/share/ovmf/OVMF.fd, which has a UEFI shell): a
 #     variable set with the shell's setvar is there on the next run, and
 #     not without -bios-vars;

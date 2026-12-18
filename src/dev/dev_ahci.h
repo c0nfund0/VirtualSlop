@@ -1,0 +1,57 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * dev_ahci.h - AHCI (Serial ATA) host controller: Intel ICH9 AHCI, PCI
+ * 00:03.0 (8086:2922, class 0106h prog-if 01h), with the -hda disk on port 0
+ * and the -cdrom drive on port 1 (-guest-tools' disc on port 2).
+ *
+ * Included by vslop_core.h; present when ahci_has_disks() (-ahci, or by
+ * default with -bios), and then the IDE controller (dev_ata.h) has no disks.
+ * The built-in BIOS still serves INT 13h from the image files directly.
+ *
+ * Registers are in memory BAR 5 (ABAR, 8 KB): generic host control at 0,
+ * then 80h bytes per port from 100h. The guest puts commands in a command
+ * list in its RAM (32 slots per port) and sets bits in PxCI; each command
+ * points to a table with the command FIS, an ATAPI packet and the list of
+ * data buffers (PRDT). Commands run to completion during the PxCI write:
+ * data moves straight between the image file and the guest's buffers, the
+ * result FIS lands in the guest's received-FIS area, PxCI clears and the
+ * interrupt goes out (MSI if enabled, else INTx A = PIRQ D, I/O APIC 19).
+ *
+ * The ATA and ATAPI commands themselves are dev_ata.h's: each port drives an
+ * AtaChan of its own through ata_command()/atapi_packet() with interrupts
+ * masked (nIEN) and the bus master stopped, so a data command only records
+ * what it wants (DMA_READ/WRITE, DMA_PKT_IN, or a PIO buffer) and this file
+ * moves the data through the PRDT. Native command queueing (READ/WRITE FPDMA
+ * QUEUED) is handled here, completing with a Set Device Bits FIS.
+ */
+#ifndef VSLOP_DEV_DEV_AHCI_H
+#define VSLOP_DEV_DEV_AHCI_H
+#include "core/base.h"
+#include "bios/bios_disk.h"
+#include "dev/dev_pci.h"
+#include "dev/dev_ata.h"
+#include "core/snap_fmt.h"
+#define AHCI_PORTS   6
+#define AHCI_BAR     0x2000u
+
+typedef struct {
+    uint32_t clb, clbu, fb, fbu, is, ie, cmd, tfd, sig, ssts, sctl, serr, sact, ci;
+    int init_d2h;      /* the device's first D2H FIS was posted after the last reset */
+    int halted;        /* a command failed: nothing more runs until ST goes off */
+    AtaChan ch;        /* the device, run by dev_ata.h's command code (d[0]) */
+} AhciPort;
+struct ahci_state {
+    PciFn *pci;
+    int mmio;                   
+    uint32_t ghc;
+    AhciPort p[AHCI_PORTS];
+    uint8_t *buf;               
+    size_t bufsz;
+};
+extern struct ahci_state ahci;
+int64_t ahci_disk_xfer(const uint8_t *t, int prdtl, Disk *dk, uint64_t lba, uint32_t cnt, int wr);
+void ahci_register(void);
+void snap_save_ahci(SnapBuf *out);
+int snap_load_ahci(SnapRd *r, int apply);
+
+#endif /* VSLOP_DEV_DEV_AHCI_H */

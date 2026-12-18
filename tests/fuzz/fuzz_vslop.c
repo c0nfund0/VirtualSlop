@@ -2,7 +2,7 @@
 /*
  * fuzz_vslop.c - libFuzzer harness for vslop's device models.
  *
- * Includes src/vslop_core.h with a stub platform layer (no hypervisor, no
+ * Includes src/core/vslop_core.h with a stub platform layer (no hypervisor, no
  * sockets, no files): guest RAM is a malloc'd buffer (so AddressSanitizer
  * sees any access outside it), disks are memory images, time is a virtual
  * clock the input advances, and host sockets return what the input says.
@@ -36,23 +36,17 @@
 #include <string.h>
 
 /* ---------------------------------------- what vslop_core.h asks for first */
-#define LOCK()   ((void)0)
-#define UNLOCK() ((void)0)
-typedef int atom_t;
-static inline atom_t fz_xchg(volatile atom_t *p, atom_t v) { atom_t o = *p; *p = v; return o; }
-#define ATOM_XCHG(p, v) fz_xchg((p), (v))
-typedef struct { uint16_t Selector; uint64_t Base; } SegReg;
-typedef int HostFile;
-
-#include "../../src/vslop_core.h"
-#ifdef _WIN32
-#include "../../src/host_fs_win.h"   /* -share (dev_virtiofs.h) */
-#else
-#include "../../src/host_fs_posix.h"
+/* -Isrc; linked with the machine's modules and src/host/host_fs_posix.c
+ * (tests/fuzz/build.sh) */
+#include "core/vslop_core.h"
+#ifndef FZ_OWN_LOCK
+void plat_lock(void) { }
+void plat_unlock(void) { }
 #endif
+const int snap_plat_here = SNAP_PLAT_NONE;
 
 /* ------------------------------------------------------- the stub platform */
-static void die(const char *fmt, ...)
+void die(const char *fmt, ...)
 {
     va_list a;
     va_start(a, fmt);
@@ -63,18 +57,21 @@ static void die(const char *fmt, ...)
     /* die() during a run is a guest-triggered VMM exit: report it as a crash */
     abort();
 }
-static void kick(void) { }
+void kick(void) { }
+/* snapshots' per-vCPU state (src/core/vslop_snap.c): not fuzzed here */
+int cpu_state_get(int cpu, struct CpuState *s) { (void)cpu; (void)s; return 0; }
+int cpu_state_set(int cpu, const struct CpuState *s) { (void)cpu; (void)s; return 0; }
 static uint64_t fz_now;
-static uint64_t host_ns(void) { return fz_now; }
-static void host_time(HostTime *t) { HostTime h = { 2026, 12, 16, 3, 12, 34, 56 }; *t = h; }
+uint64_t host_ns(void) { return fz_now; }
+void host_time(HostTime *t) { HostTime h = { 2026, 12, 16, 3, 12, 34, 56 }; *t = h; }
 static uint64_t fz_slept_ms;
-static void host_sleep_ms(uint32_t ms) { fz_slept_ms += ms; }
+void host_sleep_ms(uint32_t ms) { fz_slept_ms += ms; }
 
 /* memory-backed files: 0 hd, 1 cd, 2 fd, 3 hd as VDI */
 typedef struct { uint8_t *p; uint64_t n, cap; } MemFile;
 static MemFile fz_file[4];
 /* only the VDI hard disk is opened by name (disk_vdi.h's vdi_open()) */
-static int host_open(HostFile *f, const char *path, int rw, int *ro)
+int host_open(HostFile *f, const char *path, int rw, int *ro)
 {
     (void)rw;
     *ro = 0;
@@ -82,15 +79,15 @@ static int host_open(HostFile *f, const char *path, int rw, int *ro)
     *f = 3;
     return 1;
 }
-static uint64_t host_size(HostFile f) { return fz_file[f].n; }
-static int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
+uint64_t host_size(HostFile f) { return fz_file[f].n; }
+int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
 {
     MemFile *m = &fz_file[f];
     if (off > m->n || n > m->n - off) return 0;
     memcpy(buf, m->p + off, n);
     return 1;
 }
-static int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
+int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
 {
     MemFile *m = &fz_file[f];
     if (off > m->cap || n > m->cap - off) return 0;   /* the "disk" is full */
@@ -98,31 +95,31 @@ static int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
     if (off + n > m->n) m->n = off + n;
     return 1;
 }
-static void host_close(HostFile f) { (void)f; }
-static int host_list_dir(const char *dir, int (*fn)(void *, const char *), void *ctx) { (void)dir; (void)fn; (void)ctx; return 0; }
-static int host_path_exists(const char *path) { (void)path; return 0; }
-static int host_save_file(const char *path, const void *p, uint32_t n) { (void)path; (void)p; (void)n; return 1; }
+void host_close(HostFile f) { (void)f; }
+int host_list_dir(const char *dir, int (*fn)(void *, const char *), void *ctx) { (void)dir; (void)fn; (void)ctx; return 0; }
+int host_path_exists(const char *path) { (void)path; return 0; }
+int host_save_file(const char *path, const void *p, uint32_t n) { (void)path; (void)p; (void)n; return 1; }
 
 static Regs fz_regs;
-static void vm_create(void) { g_apic = 1; }
-static void vm_destroy(void) { }
+void vm_create(void) { g_apic = 1; }
+void vm_destroy(void) { }
 static unsigned fz_msis, fz_injects;
-static void hv_msi(uint64_t addr, uint32_t data) { (void)addr; (void)data; fz_msis++; }
-static void hv_msi_pin(int pin, uint64_t addr, uint32_t data) { (void)pin; hv_msi(addr, data); }
-static void regs_get(struct Regs *r) { *r = fz_regs; }
-static void regs_set(const struct Regs *r) { fz_regs = *r; }
-static int hv_intr_ready(void) { return 1; }
-static void hv_intr_inject(uint8_t vec) { (void)vec; fz_injects++; }
-static void hv_intr_window(void) { }
-static void cpu_enter_pm32(uint32_t eip, uint32_t esi, uint32_t gdt_base, uint16_t gdt_limit)
+void hv_msi(uint64_t addr, uint32_t data) { (void)addr; (void)data; fz_msis++; }
+void hv_msi_pin(int pin, uint64_t addr, uint32_t data) { (void)pin; hv_msi(addr, data); }
+void regs_get(struct Regs *r) { *r = fz_regs; }
+void regs_set(const struct Regs *r) { fz_regs = *r; }
+int hv_intr_ready(void) { return 1; }
+void hv_intr_inject(uint8_t vec) { (void)vec; fz_injects++; }
+void hv_intr_window(void) { }
+void cpu_enter_pm32(uint32_t eip, uint32_t esi, uint32_t gdt_base, uint16_t gdt_limit)
 { (void)eip; (void)esi; (void)gdt_base; (void)gdt_limit; }
-static void *host_ram_alloc(uint64_t size)
+void *host_ram_alloc(uint64_t size)
 {
     void *p = calloc(1, (size_t)size);
     if (!p) die("host_ram_alloc");
     return p;
 }
-static int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size) { (void)id; (void)host; (void)gpa; (void)size; return 1; }
+int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size) { (void)id; (void)host; (void)gpa; (void)size; return 1; }
 
 /* Host sockets: what the "outside world" sends is queued by the input. */
 static uint8_t fz_hrx[4096];
@@ -132,14 +129,14 @@ static uint8_t fz_poll_mask = 3;
 static uint32_t fz_from_ip = 0x08080808u;
 static uint16_t fz_from_port = 53;
 static int fz_nsock;
-static int host_net_init(void) { return 1; }
-static intptr_t host_tcp_connect(uint32_t ip, uint16_t port) { (void)ip; (void)port; return 100 + (fz_nsock++ & 0xFFFF); }
-static intptr_t host_udp_open(void) { return 100 + (fz_nsock++ & 0xFFFF); }
+int host_net_init(void) { return 1; }
+intptr_t host_tcp_connect(uint32_t ip, uint16_t port) { (void)ip; (void)port; return 100 + (fz_nsock++ & 0xFFFF); }
+intptr_t host_udp_open(void) { return 100 + (fz_nsock++ & 0xFFFF); }
 static int fz_send_mode;           /* 0 all, 1 part, 2 would block, 3 error */
 static uint32_t fz_send_sum;       /* the bytes the last send() saw */
 static uint32_t fz_frame_n;        /* the last frame's length (fz_frame, below) */
 static uint32_t fz_send_part;
-static int host_sock_send(intptr_t s, const void *p, int n)
+int host_sock_send(intptr_t s, const void *p, int n)
 {
     (void)s;
     uint32_t h = 0;   /* every byte read, as send() would (ASan: still there?) */
@@ -160,7 +157,7 @@ static int fz_take(void *p, int n)
     fz_hrx_at += (uint32_t)k;
     return k;
 }
-static int host_sock_recv(intptr_t s, void *p, int n)
+int host_sock_recv(intptr_t s, void *p, int n)
 {
     (void)s;
     if (fz_hrx_mode == 1) return 0;
@@ -168,43 +165,43 @@ static int host_sock_recv(intptr_t s, void *p, int n)
     if (fz_hrx_mode == 3 || fz_hrx_at >= fz_hrx_n) return -1;
     return fz_take(p, n);
 }
-static int host_sock_sendto(intptr_t s, const void *p, int n, uint32_t ip, uint16_t port) { (void)s; (void)p; (void)ip; (void)port; return n; }
-static int host_sock_recvfrom(intptr_t s, void *p, int n, uint32_t *ip, uint16_t *port)
+int host_sock_sendto(intptr_t s, const void *p, int n, uint32_t ip, uint16_t port) { (void)s; (void)p; (void)ip; (void)port; return n; }
+int host_sock_recvfrom(intptr_t s, void *p, int n, uint32_t *ip, uint16_t *port)
 {
     (void)s;
     if (fz_hrx_at >= fz_hrx_n) return -1;
     *ip = fz_from_ip; *port = fz_from_port;
     return fz_take(p, n);
 }
-static void host_sock_shutdown(intptr_t s) { (void)s; }
-static void host_sock_close(intptr_t s) { (void)s; }
-static int host_sock_poll(const intptr_t *s, const uint8_t *want, uint8_t *got, int n)
+void host_sock_shutdown(intptr_t s) { (void)s; }
+void host_sock_close(intptr_t s) { (void)s; }
+int host_sock_poll(const intptr_t *s, const uint8_t *want, uint8_t *got, int n)
 {
     (void)s;
     int r = 0;
     for (int i = 0; i < n; i++) { got[i] = (uint8_t)((want[i] & fz_poll_mask) | (fz_poll_mask & 4)); if (got[i]) r++; }
     return r;
 }
-static uint32_t host_dns_server(void) { return 0x08080808u; }
-static int host_ping_send(uint32_t ip, const uint8_t *icmp, int n) { (void)ip; (void)icmp; (void)n; return 0; }
-static int host_ping_recv(uint32_t *ip, uint8_t *icmp, int max)
+uint32_t host_dns_server(void) { return 0x08080808u; }
+int host_ping_send(uint32_t ip, const uint8_t *icmp, int n) { (void)ip; (void)icmp; (void)n; return 0; }
+int host_ping_recv(uint32_t *ip, uint8_t *icmp, int max)
 {
     if (fz_hrx_at >= fz_hrx_n) return -1;
     *ip = fz_from_ip;
     return fz_take(icmp, max);
 }
-static int host_ping_busy(void) { return 0; }
-static int host_addr_is_local(uint32_t ip) { (void)ip; return 0; }
+int host_ping_busy(void) { return 0; }
+int host_addr_is_local(uint32_t ip) { (void)ip; return 0; }
 /* The NAT's sender thread: NET pretends one started and plays its part
  * itself (fz_job_*); E1000E has none, so sends run on the "vCPU". */
 #if defined(FZ_NET)
-static int host_thread(void (*fn)(void *), void *arg) { (void)fn; (void)arg; return 1; }
+int host_thread(void (*fn)(void *), void *arg) { (void)fn; (void)arg; return 1; }
 #else
-static int host_thread(void (*fn)(void *), void *arg) { (void)fn; (void)arg; return 0; }
+int host_thread(void (*fn)(void *), void *arg) { (void)fn; (void)arg; return 0; }
 #endif
-static void *host_event_new(void) { static int e; return &e; }
-static void host_event_set(void *e) { (void)e; }
-static void host_event_wait(void *e, uint32_t ms) { (void)e; (void)ms; }
+void *host_event_new(void) { static int e; return &e; }
+void host_event_set(void *e) { (void)e; }
+void host_event_wait(void *e, uint32_t ms) { (void)e; (void)ms; }
 static NuJob fz_job;
 static int fz_job_held;
 static uint32_t fz_job_sum;
@@ -347,7 +344,7 @@ static uint64_t u64(In *in) { uint64_t a = u32(in); return a | (uint64_t)u32(in)
 
 /* ------------------------------------------------------ what can be reached */
 typedef struct { uint16_t base, size; } PortRange;
-static uint16_t pm_base(void);
+uint16_t pm_base(void);
 static uint16_t fz_bm_base(void) { return pci_ide ? pci_io_bar(pci_ide, 0x20) : 0; }
 static int fz_ports(PortRange *r)
 {

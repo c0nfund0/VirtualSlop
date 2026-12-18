@@ -7,7 +7,7 @@
  * hostile files (plus random corruptions of a good one). Built with ASan and
  * UBSan by tests/test_manager.sh.
  */
-#include "../src/manager_core.h"
+#include "manager_core.h"
 
 static int fails, checks;
 #define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)

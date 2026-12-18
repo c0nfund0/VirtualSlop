@@ -49,9 +49,36 @@ all: $(B)/vslop $(B)/vslbench.img $(B)/bootdemo.img windows
 $(B):
 	mkdir -p $(B)
 
-SRC_H  := src/vslop_core.h $(wildcard src/*.h)
-$(B)/vslop: src/vslop_kvm.c $(SRC_H) $(TPM_A) | $(B)
-	$(CC) $(CFLAGS) $(TPM_CFLAGS) $(SDL_CFLAGS) -pthread -o $@ src/vslop_kvm.c $(TPM_LIBS) $(SDL_LIBS)
+# The source layout (docs/CODING.md "Layout"): the portable machine is one
+# module per .c under these folders, each compiled on its own; the platform
+# layers (src/vslop_kvm.c, src/vslop.c) and their host contracts (src/host/)
+# link them into the program. One object per source, in build/obj/linux/
+# and build/obj/win/, with dependency files (-MMD) so a changed header
+# rebuilds only the modules that include it.
+MOD_DIRS := core bios dev net disk ctl
+MOD_SRCS := $(foreach d,$(MOD_DIRS),$(wildcard src/$(d)/*.c))
+LNX_SRCS := src/vslop_kvm.c src/host/host_posix.c src/host/host_fs_posix.c $(MOD_SRCS)
+WIN_SRCS := src/vslop.c src/host/host_win.c src/host/host_fs_win.c $(MOD_SRCS)
+LNX_OBJS := $(patsubst src/%.c,$(B)/obj/linux/%.o,$(LNX_SRCS))
+WIN_OBJS := $(patsubst src/%.c,$(B)/obj/win/%.o,$(WIN_SRCS))
+LNX_FLAGS := $(CFLAGS) -Isrc $(TPM_CFLAGS) $(SDL_CFLAGS) -pthread
+WIN_FLAGS := $(CFLAGS) -Isrc $(MTPM_CFLAGS) -I$(B)/whp-shim
+# Objects are rebuilt when the compiler flags change (TPM or SDL2 found or
+# gone): each build remembers its flags in a stamp file.
+flagstamp = $(shell mkdir -p $(dir $(1)) && { [ -f $(1) ] && [ "$$(cat $(1))" = "$(2)" ] || echo "$(2)" > $(1); } && echo $(1))
+LNX_STAMP := $(call flagstamp,$(B)/obj/linux/flags,$(CC) $(LNX_FLAGS))
+WIN_STAMP := $(call flagstamp,$(B)/obj/win/flags,$(MINGW) $(WIN_FLAGS))
+
+$(B)/obj/linux/%.o: src/%.c $(LNX_STAMP)
+	@mkdir -p $(dir $@)
+	$(CC) $(LNX_FLAGS) -MMD -MP -c -o $@ $<
+$(B)/obj/win/%.o: src/%.c $(WIN_STAMP) | $(B)/whp-shim/WinHvPlatform.h
+	@mkdir -p $(dir $@)
+	$(MINGW) $(WIN_FLAGS) -MMD -MP -c -o $@ $<
+-include $(LNX_OBJS:.o=.d) $(WIN_OBJS:.o=.d)
+
+$(B)/vslop: $(LNX_OBJS) $(TPM_A) | $(B)
+	$(CC) $(CFLAGS) -pthread -o $@ $(LNX_OBJS) $(TPM_LIBS) $(SDL_LIBS)
 	@$(if $(TPM),echo "$@: with TPM 2.0 (libtpms from $(LIBTPMS_DIR))",echo "$@: without TPM (no libtpms in $(LIBTPMS_DIR), or no OpenSSL headers; see tools/fetch_libtpms.sh)")
 	@$(if $(SDL_CFLAGS),echo "$@: with an SDL2 window (-display sdl)",echo "$@: terminal only (no SDL2: install libsdl2-dev or see tools/fetch_sdl2.sh)")
 
@@ -59,11 +86,12 @@ $(B)/vslop: src/vslop_kvm.c $(SRC_H) $(TPM_A) | $(B)
 # tables with libtpms behind them, driven the way a guest driver does.
 tpm-check:
 	@test -n "$(TPM)"
-$(B)/test_tpm: tests/test_tpm.c src/dev_tpm.h src/dev_acpi.h src/tpm_ppi_aml.h $(TPM_A) | $(B)
-	$(CC) $(CFLAGS) $(TPM_CFLAGS) -Wno-unused-function -o $@ tests/test_tpm.c $(TPM_LIBS)
+TPM_TEST_SRCS := tests/test_tpm.c src/dev/dev_tpm.c src/dev/dev_acpi.c src/core/guest_mem.c src/core/snap_fmt.c
+$(B)/test_tpm: $(TPM_TEST_SRCS) $(wildcard src/*/*.h) $(TPM_A) | $(B)
+	$(CC) $(CFLAGS) $(TPM_CFLAGS) -Isrc -Wno-unused-function -o $@ $(TPM_TEST_SRCS) $(TPM_LIBS)
 # the same test built for Windows, to run under Wine (or on Windows)
-$(B)/test_tpm.exe: tests/test_tpm.c src/dev_tpm.h src/dev_acpi.h src/tpm_ppi_aml.h $(MTPM_A) | $(B)
-	$(MINGW) $(CFLAGS) $(MTPM_CFLAGS) -Wno-unused-function -o $@ tests/test_tpm.c $(MTPM_LIBS)
+$(B)/test_tpm.exe: $(TPM_TEST_SRCS) $(wildcard src/*/*.h) $(MTPM_A) | $(B)
+	$(MINGW) $(CFLAGS) $(MTPM_CFLAGS) -Isrc -Wno-unused-function -o $@ $(TPM_TEST_SRCS) $(MTPM_LIBS)
 
 windows: | $(B)
 	@if command -v $(MINGW) >/dev/null && [ -e $(WHPHDR) ]; then $(MAKE) --no-print-directory $(B)/vslop.exe $(B)/vslop-manager.exe; \
@@ -73,19 +101,23 @@ windows: | $(B)
 $(B)/vslop_res.o: src/vslop.rc src/vslop.manifest | $(B)
 	$(WINDRES) src/vslop.rc -O coff -o $@
 
-$(B)/vslop.exe: src/vslop.c $(SRC_H) $(MTPM_A) $(B)/vslop_res.o | $(B)
+# MinGW-w64 ships the WHP headers in lowercase; vslop.c includes them the
+# way the Windows SDK spells them.
+$(B)/whp-shim/WinHvPlatform.h:
 	mkdir -p $(B)/whp-shim
 	ln -sf $(WHPHDR) $(B)/whp-shim/WinHvPlatform.h
 	ln -sf $(dir $(WHPHDR))winhvemulation.h $(B)/whp-shim/WinHvEmulation.h
-	$(MINGW) $(CFLAGS) $(MTPM_CFLAGS) -I$(B)/whp-shim -o $@ src/vslop.c $(B)/vslop_res.o $(MTPM_LIBS) -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lwinmm -lws2_32 -liphlpapi -lbcrypt
+
+$(B)/vslop.exe: $(WIN_OBJS) $(MTPM_A) $(B)/vslop_res.o | $(B)
+	$(MINGW) $(CFLAGS) -o $@ $(WIN_OBJS) $(B)/vslop_res.o $(MTPM_LIBS) -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lwinmm -lws2_32 -liphlpapi -lbcrypt
 	@$(if $(MTPM),echo "$@: with TPM 2.0 (OpenSSL + libtpms from $(MINGW_TPM_DIR))",echo "$@: without TPM (see tools/build_mingw_tpm.sh)")
 
 # The VM manager (Windows GUI): plain Win32 + common controls; dialogs and
 # manifest in src/manager.rc
 $(B)/manager_res.o: src/manager.rc src/manager_res.h src/manager.manifest | $(B)
 	$(WINDRES) -Isrc src/manager.rc -O coff -o $@
-$(B)/vslop-manager.exe: src/manager_win.c src/manager_core.h src/manager_res.h src/vslop_config.h src/attach.h src/attach_view_win.h $(B)/manager_res.o | $(B)
-	$(MINGW) $(CFLAGS) -municode -mwindows -o $@ src/manager_win.c $(B)/manager_res.o -lcomctl32 -lcomdlg32 -lshell32 -lole32 -lws2_32 -lbcrypt -lgdi32 -luser32
+$(B)/vslop-manager.exe: src/manager_win.c src/manager_core.h src/manager_res.h src/core/vslop_config.c src/core/vslop_config.h src/attach.h src/attach_view_win.h $(B)/manager_res.o | $(B)
+	$(MINGW) $(CFLAGS) -Isrc -municode -mwindows -o $@ src/manager_win.c src/core/vslop_config.c $(B)/manager_res.o -lcomctl32 -lcomdlg32 -lshell32 -lole32 -lws2_32 -lbcrypt -lgdi32 -luser32
 
 # for tests/test_display.sh: the SDL2 compiler flags, then the libraries
 sdl-flags:
@@ -151,8 +183,9 @@ test: all
 # guest over loopback sockets, no hypervisor needed (not part of `test`).
 bench: $(B)/bench_net
 	$(B)/bench_net
-$(B)/bench_net: tests/bench_net.c src/vslop_core.h $(wildcard src/dev_*.h) $(wildcard src/net_*.h) | $(B)
-	$(CC) $(CFLAGS) -Wno-unused-function -pthread -o $@ tests/bench_net.c
+BENCH_SRCS := tests/bench_net.c $(foreach d,core bios dev net disk,$(wildcard src/$(d)/*.c)) src/host/host_posix.c src/host/host_fs_posix.c
+$(B)/bench_net: $(BENCH_SRCS) $(wildcard src/*/*.h) | $(B)
+	$(CC) $(CFLAGS) -Isrc -Wno-unused-function -pthread -o $@ $(BENCH_SRCS)
 
 # libFuzzer targets for the device models (needs clang; not part of `test`).
 # Run them with tests/fuzz/run.sh; see SECURITY.md.

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * test_tpm.c - the TPM 2.0 device (src/dev_tpm.h) with libtpms behind it,
+ * test_tpm.c - the TPM 2.0 device (src/dev/dev_tpm.c) with libtpms behind it,
  * driven through its memory-mapped registers the way a guest driver (Linux
  * tpm_crb, OVMF's Tcg2) does: request locality 0, cmdReady, command into the
  * buffer, START, wait for START to clear, read the response, goIdle. Also
@@ -32,12 +32,11 @@
 #define O_BINARY 0
 #endif
 
-/* ---- what dev_tpm.h and dev_acpi.h need from vslop_core.h and the platform */
-typedef int HostFile;
-#define MAYBE_UNUSED __attribute__((unused))
-#define L8(x) ((uint8_t)(x))
-#define H8(x) ((uint8_t)((x) >> 8))
-static void die(const char *fmt, ...)
+#include "core/vslop_core.h"   /* -Isrc; linked with src/dev/dev_tpm.c, dev_acpi.c, src/core/guest_mem.c */
+#include "dev/tpm_ppi_aml.h"   /* what dev_acpi.c puts in the SSDT, to compare */
+
+/* ---- what dev_tpm.c and dev_acpi.c need from the rest of the machine and the platform */
+void die(const char *fmt, ...)
 {
     va_list a;
     va_start(a, fmt);
@@ -47,7 +46,7 @@ static void die(const char *fmt, ...)
     fputc('\n', stderr);
     exit(1);
 }
-static int host_open(HostFile *f, const char *path, int rw, int *ro)
+int host_open(HostFile *f, const char *path, int rw, int *ro)
 {
     *ro = 0;
     int h = open(path, (rw ? O_RDWR : O_RDONLY) | O_BINARY);
@@ -55,16 +54,16 @@ static int host_open(HostFile *f, const char *path, int rw, int *ro)
     *f = h;
     return 1;
 }
-static uint64_t host_size(HostFile f) { struct stat st; return fstat(f, &st) ? 0 : (uint64_t)st.st_size; }
-static int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
+uint64_t host_size(HostFile f) { struct stat st; return fstat(f, &st) ? 0 : (uint64_t)st.st_size; }
+int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
 { return lseek(f, (off_t)off, SEEK_SET) == (off_t)off && read(f, buf, n) == (int)n; }
-static void host_close(HostFile f) { close(f); }
-static int host_list_dir(const char *dir, int (*fn)(void *, const char *), void *ctx) { (void)dir; (void)fn; (void)ctx; return 0; }
-static uint64_t host_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec; }
-static int debug_on(const char *name, int *seen, int *on) { (void)seen; *on = getenv("VSLOP_DEBUG") && strstr(getenv("VSLOP_DEBUG"), name); return *on; }
+void host_close(HostFile f) { close(f); }
+int host_list_dir(const char *dir, int (*fn)(void *, const char *), void *ctx) { (void)dir; (void)fn; (void)ctx; return 0; }
+uint64_t host_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec; }
+int debug_on(const char *name, int *seen, int *on) { (void)seen; *on = getenv("VSLOP_DEBUG") && strstr(getenv("VSLOP_DEBUG"), name); return *on; }
 static int saves;
-static int host_path_exists(const char *path) { (void)path; return 0; }
-static int host_save_file(const char *path, const void *p, uint32_t n)
+int host_path_exists(const char *path) { (void)path; return 0; }
+int host_save_file(const char *path, const void *p, uint32_t n)
 {
     char tmp[4096];
     snprintf(tmp, sizeof tmp, "%s.new", path);
@@ -78,25 +77,20 @@ static int host_save_file(const char *path, const void *p, uint32_t n)
 #endif
     return ok && rename(tmp, path) == 0;
 }
-typedef struct { uint64_t lo, hi; uint64_t (*rd)(void *, uint64_t, int); void (*wr)(void *, uint64_t, int, uint64_t); } MmioDev;
-static MmioDev dev, ppi_dev;   /* the CRB registers, then the PPI area */
-static int bus_add_mmio(uint64_t lo, uint64_t hi, uint64_t (*rd)(void *, uint64_t, int),
+typedef struct { uint64_t lo, hi; uint64_t (*rd)(void *, uint64_t, int); void (*wr)(void *, uint64_t, int, uint64_t); } TMmio;
+static TMmio dev, ppi_dev;   /* the CRB registers, then the PPI area */
+int bus_add_mmio(uint64_t lo, uint64_t hi, uint64_t (*rd)(void *, uint64_t, int),
                         void (*wr)(void *, uint64_t, int, uint64_t), void *ctx)
 {
     (void)ctx;
-    MmioDev *d = dev.rd ? &ppi_dev : &dev;
+    TMmio *d = dev.rd ? &ppi_dev : &dev;
     d->lo = lo; d->hi = hi; d->rd = rd; d->wr = wr;
     return 0;
 }
-static int g_ncpu = 1, g_apic = 1;
-static uint32_t ram_size = 512u << 20;
-static uint8_t *ram;
-#define RAM_HIGH_BASE 0x100000000ull
-static uint64_t ram_high;
-#include "../src/guest_mem.h"   /* dev_acpi.h writes its tables through gpa_fixed() */
-#define PM_IO_DEFAULT 0xB000u
-#include "../src/dev_tpm.h"
-#include "../src/dev_acpi.h"
+int g_ncpu = 1, g_apic = 1;
+uint32_t ram_size = 512u << 20;
+uint8_t *ram;   /* guest-ram-setup */
+uint64_t ram_high;
 
 static const void *find(const void *hay, size_t n, const void *needle, size_t k)
 {
@@ -295,7 +289,7 @@ static void acpi_check(void)
     CHECK(listed, "TPM2 table not in the RSDT");
     if (tpm2 && dev && listed) printf("ACPI: TPM2 table (CRB, control area FED40040h) in RSDT/XSDT; DSDT \\_SB.TPM_ MSFT0101\n");
 
-    /* the physical presence SSDT: listed, and its AML is src/tpm_ppi.asl's */
+    /* the physical presence SSDT: listed, and its AML is src/dev/tpm_ppi.asl's */
     int ssdt = 0;
     for (int i = 0; i < acpi_nptrs; i++)
         if (!acpi_ptrs[i].in_rsdp && acpi_ptrs[i].size == 4) {

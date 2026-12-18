@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# VirtualBox .vdi disks (src/disk_vdi.h), checked against qemu-img's own
+# VirtualBox .vdi disks (src/disk/disk_vdi.c), checked against qemu-img's own
 # implementation of the format: reading a VDI that qemu-img wrote, writing
 # into one and having qemu-img read it back, and a VDI as a boot floppy.
 set -e
@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 command -v qemu-img >/dev/null || { echo "SKIP: VDI test (needs qemu-img)"; exit 0; }
 B=build/vdi-test
 mkdir -p $B
-cc -std=gnu11 -O2 -Wall -Wextra -o $B/test_vdi tests/test_vdi.c
+cc -std=gnu11 -O2 -Wall -Wextra -Isrc -o $B/test_vdi tests/test_vdi.c src/disk/disk_vdi.c src/disk/disk_vbox.c
 
 # 40 MB of data with holes: random 1 MB pieces, zeros elsewhere
 python3 - "$B/data.raw" <<'EOF'

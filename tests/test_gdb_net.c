@@ -2,8 +2,8 @@
 /*
  * test_gdb_net.c - the GDB stub with real sockets and threads but no
  * hypervisor, for tests/test_gdb.sh to drive with stock gdb through
- * tools/vslop_ctl.py gdb-proxy. Built for Linux (src/host_posix.h) or,
- * with MinGW for Wine, Windows (src/host_win.h).
+ * tools/vslop_ctl.py gdb-proxy. Built for Linux (src/host/host_posix.c) or,
+ * with MinGW for Wine, Windows (src/host/host_win.c).
  *
  *   test_gdb_net CTLPORT TOKEN SECONDS
  *
@@ -16,20 +16,22 @@
  * nothing held), 1 if SECONDS pass first.
  */
 #define _GNU_SOURCE
-#ifdef _WIN32        /* the Windows build (MinGW), for Wine: src/host_win.h */
+#ifdef _WIN32        /* the Windows build (MinGW), for Wine: src/host/host_win.c */
 #include <winsock2.h>
 #include <windows.h>
 #include <bcrypt.h>
 static CRITICAL_SECTION g_cs;
-#define LOCK()   EnterCriticalSection(&g_cs)
-#define UNLOCK() LeaveCriticalSection(&g_cs)
+#define STUB_OWN_LOCK
+void plat_lock(void) { EnterCriticalSection(&g_cs); }
+void plat_unlock(void) { LeaveCriticalSection(&g_cs); }
 static void lock_init(void) { InitializeCriticalSection(&g_cs); }
 static void sleep_1ms(void) { Sleep(1); }
 #else
 #include <pthread.h>
 static pthread_mutex_t g_mtx;
-#define LOCK()   pthread_mutex_lock(&g_mtx)
-#define UNLOCK() pthread_mutex_unlock(&g_mtx)
+#define STUB_OWN_LOCK
+void plat_lock(void) { pthread_mutex_lock(&g_mtx); }
+void plat_unlock(void) { pthread_mutex_unlock(&g_mtx); }
 static void lock_init(void)
 {
     pthread_mutexattr_t ma;
