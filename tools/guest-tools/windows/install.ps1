@@ -16,7 +16,11 @@
 # The guest agent (vslop -agent: clipboard and files) is vslop's own
 # program and carries no signature; it is copied into Program Files (only
 # Administrators can replace it there) and started at every user's logon
-# from HKLM\...\Run, as that user, never elevated.
+# from HKLM\...\Run, as that user, never elevated. After installing it is
+# started at once in the desktop user's session (a one-off scheduled task
+# as that user, Limited), and its log tells whether it reached vslop; a VM
+# started without -agent (no virtio-serial device, 1AF4:1043) is named as
+# the reason.
 param([switch]$NoFs, [switch]$NoGpu, [switch]$NoNet, [switch]$NoAgent)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -135,9 +139,73 @@ if (-not $NoAgent) {
         Copy-Item -Force $src $exe
         (Get-Item $exe).Attributes = 'Normal'
         Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'vslop-agent' -Value "`"$exe`""
-        # start it now in this user's session, not elevated: Explorer starts it
-        & explorer.exe $exe
-        Say 'guest agent installed (starts at logon): copy and paste with the host; files from the host go to Downloads\vslop; send files with right-click > Send to > VirtualSlop host'
+        Say 'guest agent installed (starts at every logon)'
+
+        # The agent port: vslop's virtio-serial device (1AF4:1043), there only
+        # when vslop runs with -agent (or -guest-tools)
+        $port = Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue |
+            Where-Object { $_.PNPDeviceID -like 'PCI\VEN_1AF4&DEV_1043*' -or $_.PNPDeviceID -like 'PCI\VEN_1AF4&DEV_1003*' }
+        # The user at the desktop: the agent runs as them, never elevated
+        $user = (Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).UserName
+        $log = $null
+        if ($user) {
+            try {
+                $sid = (New-Object Security.Principal.NTAccount($user)).Translate([Security.Principal.SecurityIdentifier]).Value
+                $prof = (Get-CimInstance Win32_UserProfile -ErrorAction SilentlyContinue | Where-Object { $_.SID -eq $sid }).LocalPath
+                if ($prof) { $log = Join-Path $prof 'AppData\Local\vslop-agent.log' }
+            } catch { }
+        }
+        $logStart = 0
+        if ($log -and (Test-Path $log)) { $logStart = (Get-Item $log).Length }
+
+        # Start it now in that user's session: a one-off scheduled task as
+        # them (works even when an administrator other than the desktop
+        # user runs this); Explorer as the fallback
+        $started = $false
+        if ($user) {
+            try {
+                $task = 'vslop-agent-start'
+                $act = New-ScheduledTaskAction -Execute $exe
+                $pri = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+                Register-ScheduledTask -TaskName $task -Action $act -Principal $pri -Force | Out-Null
+                Start-ScheduledTask -TaskName $task
+                Start-Sleep -Seconds 2
+                Unregister-ScheduledTask -TaskName $task -Confirm:$false
+                $started = $true
+            } catch { Say "could not start the agent as ${user}: $($_.Exception.Message)" }
+        }
+        if (-not $started) { & explorer.exe $exe; $started = $true }
+
+        if (-not $port) {
+            Say 'NOT CONNECTED: this VM has no agent port: vslop was started without -agent.'
+            Say '  Shut Windows down and start vslop with -agent (or -guest-tools, which adds it);'
+            Say '  the agent then connects by itself at the next logon.'
+        } elseif (-not $log) {
+            Say "agent started; cannot tell whether it connected (no desktop user's profile found): see %LOCALAPPDATA%\vslop-agent.log in your session"
+        } else {
+            # the agent retries the port every 5 s (the driver may only now be binding)
+            $ok = $false
+            for ($i = 0; $i -lt 40 -and -not $ok; $i++) {
+                Start-Sleep -Milliseconds 500
+                if (Test-Path $log) {
+                    $text = ''
+                    try {
+                        $fs = [IO.File]::Open($log, 'Open', 'Read', 'ReadWrite')
+                        try {
+                            if ($fs.Length -lt $logStart) { $logStart = 0 }   # the agent started the log again
+                            $fs.Position = $logStart
+                            $text = (New-Object IO.StreamReader($fs)).ReadToEnd()
+                        } finally { $fs.Close() }
+                    } catch { }   # the agent is writing it this moment: next round
+                    if ($text -match 'connected to ') { $ok = $true }
+                }
+            }
+            if ($ok) {
+                Say "agent connected to vslop (as $user): copy and paste with the host; files from the host go to Downloads\vslop; send files with right-click > Send to > VirtualSlop host"
+            } else {
+                Say "NOT CONNECTED after 20 s (the port is there). If the vioserial driver was just installed, restart Windows; the agent's log: $log"
+            }
+        }
     }
 }
 
