@@ -269,7 +269,7 @@ def sac_cmd(c, f):
     f.got = b""
     if not f.recv_until(c, b"\r"): return
     cmd = f.got[:-1]
-    c.sendall(cmd + b"\r\n\x1b]0;Administrator: cmd.exe - " + cmd + b"\r\nhello-42\r\n\r\nC:\\Windows\\System32>")
+    c.sendall(cmd + b"\r\n\x1b]0;Administrator: cmd.exe - " + cmd + b"\r\nhello-42\r\n\r\nC:\\Windows\\System32>\x1b]0;Administrator: C:\\Windows\\system32\\cmd.exe")
     # at the end the tool closes the channel: exit, back to SAC, ch -cn
     f.got = b""
     if not f.recv_until(c, b"exit\r"): return

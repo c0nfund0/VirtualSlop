@@ -93,6 +93,7 @@ FAILON = r"Kernel panic|Oops:|BUG: unable to handle|\[#\d+\]|BLUESCREEN|\*\*\* S
 
 # CSI (ESC [ ... final), OSC (a window title: to BEL, ESC \\ or the end of the
 # line - cmd.exe in a SAC channel), other ESC sequences, lone ESC x pairs.
+_OSC = re.compile(r"\x1b\][^\x07\x1b\r\n]*(?:\x07|\x1b\\|(?=[\r\n]))")
 _ESC = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\r\n]*(?:\x07|\x1b\\|(?=[\r\n]))|\x1b[@-Z\\-_=>()][0-9A-Za-z]?")
 
 
@@ -225,7 +226,12 @@ class Line:
                 t = self.part + d.decode("latin-1")
                 self.part = ""
                 e = t.rfind("\x1b")
-                if e >= 0 and len(t) - e < 32 and not _ESC.match(t, e):
+                # a window title (ESC ] ... BEL) can be long and arrive
+                # without its end yet; anything else is short
+                osc = t.startswith("\x1b]", e)
+                limit = 1024 if osc else 32
+                whole = _OSC.match(t, e) if osc else _ESC.match(t, e)
+                if e >= 0 and len(t) - e < limit and not whole:
                     t, self.part = t[:e], t[e:]
                 before = len(self.text)
                 self.text += clean(t)
