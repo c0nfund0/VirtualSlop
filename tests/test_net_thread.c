@@ -643,7 +643,7 @@ static void setup(void)
 {
     ram_size = RAM; ram_high = 0;
     ram = calloc(1, RAM);
-    g_net = 1;
+    g_net = 1; g_net_virtio = 0;   /* these drive the e1000e (virtio-net is the default since 2026-12-18) */
     LOCK();
     legacy_devices_register();
     machine_reset();

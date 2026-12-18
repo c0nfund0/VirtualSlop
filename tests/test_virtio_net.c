@@ -441,7 +441,7 @@ static void test_hostile(void)
 
 static void test_options(void)
 {
-    CHECK(net_option("user") && g_net && !g_net_nohost && !g_net_virtio, "user");
+    CHECK(net_option("user") && g_net && !g_net_nohost && g_net_virtio, "user: virtio-net, the default");
     CHECK(net_option("user,model=virtio") && g_net && g_net_virtio && !g_net_nohost, "user,model=virtio");
     CHECK(net_option("user,nohost,model=virtio") && g_net_nohost && g_net_virtio, "user,nohost,model=virtio");
     CHECK(net_option("user,model=virtio,nohost") && g_net_nohost && g_net_virtio, "options in either order");

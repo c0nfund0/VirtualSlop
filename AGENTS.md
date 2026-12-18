@@ -324,7 +324,7 @@ Device status in one line each (Linux/KVM):
   sends as before if the thread cannot start. `tests/test_net_thread.sh`
   (in `make test`) runs it under load with ASan/UBSan and TSan. Compiled
   for Windows, never run there.
-- virtio-net (`-net user,model=virtio`, `src/dev_virtio_net.h`, 2026-12-18,
+- virtio-net (**the default since 2026-12-18**: `-net user`; `,model=e1000e` for the Intel card - a Windows guest needs NetKVM from `-guest-tools` first; `src/dev_virtio_net.h`, 2026-12-18,
   branch feature/virtio-net): in the e1000e's place (00:04.0, 1AF4:1041)
   behind the same NAT; CSUM/GUEST_CSUM, HOST_TSO4/6, GUEST_TSO4 (the NAT
   sends up to 64 KB TCP frames to it: `net_card_tso_max()`), MRG_RXBUF,

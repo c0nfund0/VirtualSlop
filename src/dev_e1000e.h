@@ -98,7 +98,7 @@ static struct {
 static uint8_t e1k_mac[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
 static int g_net;   /* -net user: the card and its backend are in the machine */
 #ifndef VNET_DEFAULT
-#define VNET_DEFAULT 0     /* 1: -net user means virtio-net (test builds for the bench) */
+#define VNET_DEFAULT 1     /* -net user means virtio-net (default since 2026-12-18); ,model=e1000e for the Intel card */
 #endif
 static int g_net_virtio = VNET_DEFAULT;   /* -net user,model=virtio: dev_virtio_net.h instead of this card */
 static uint16_t vnet_rx_gso;   /* the NAT's MSS for the frame it delivers now (0 = none; dev_virtio_net.h) */

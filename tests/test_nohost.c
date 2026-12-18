@@ -156,7 +156,7 @@ static void expect(const char *what, uint32_t dst, int tcp_ok, int udp_ok, int p
 
 int main(void)
 {
-    g_net = 1;
+    g_net = 1; g_net_virtio = 0;   /* these drive the e1000e (virtio-net is the default since 2026-12-18) */
     net_backend_reset();
     CHECK(nu.ready, "NAT not ready");
 
