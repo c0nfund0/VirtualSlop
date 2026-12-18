@@ -25,8 +25,21 @@ static int fails, checks;
 static uint8_t caught[64][70000];
 static uint32_t caught_n[64];
 static int ncaught, pass_on;
+/* reenter: the NAT answers the guest from inside the transmit (as it can on
+ * WHP: a segment from the guest, an ACK or data back at once) with this
+ * frame, which needs several receive buffers */
+static uint8_t reenter_f[70000];
+static uint32_t reenter_n;
+static int reenter_r = -2;
 static void tv_catch(const uint8_t *p, uint32_t n)
 {
+    if (reenter_n) {
+        uint32_t k = reenter_n;
+        reenter_n = 0;
+        vnet_rx_gso = 1460;
+        reenter_r = vnet_receive(reenter_f, k);
+        vnet_rx_gso = 0;
+    }
     if (ncaught < 64 && n <= sizeof caught[0]) { memcpy(caught[ncaught], p, n); caught_n[ncaught] = n; }
     ncaught++;
     if (pass_on) net_backend_tx(p, n);
@@ -341,6 +354,29 @@ static void test_rx(void)
     CHECK(used_idx(0) == 1 && len == 0, "the small buffer back unused");
 }
 
+/* Ubuntu 24.04 on WHP (2026-12-18): the receive path reused the transmit
+ * chain's slot, so the transmit queue handed back a receive buffer's id;
+ * the driver freed the wrong descriptors and its available index ran ahead
+ * ("device needs reset"), and the network stopped. */
+static void test_reentry(void)
+{
+    CHECK(drv_setup(FEAT_ALL), "set up");
+    rx_post(80, 1024, VIRTQ_DESC_F_WRITE);
+    uint32_t n = mk_tcp4(20000, 7000, 0x10);
+    memcpy(reenter_f, pkt, n); reenter_n = n;
+    uint8_t h[12]; vhdr(h, 0, 0, 0, 0, 0, 0);
+    uint8_t f[60]; memset(f, 0, sizeof f); memcpy(f, GW, 6); memcpy(f + 6, ME, 6); pbe16(f + 12, 0x0800);
+    uint16_t want = (uint16_t)(tx_slot % QN), u0 = used_idx(1), r0 = used_idx(0);
+    ncaught = 0;
+    tx(h, f, 60);
+    CHECK(reenter_r == 1 && used_idx(0) - r0 > 1, "the answer took several receive buffers (%u)", (unsigned)(used_idx(0) - r0));
+    CHECK(used_idx(1) == (uint16_t)(u0 + 1), "the packet handed back");
+    uint32_t id = 0, len = 0;
+    used_el(1, u0, &id, &len);
+    CHECK(id == want, "the transmit queue hands back its own buffer (%u, not %u)", want, id);
+    CHECK(!(status() & 0x40), "device not marked broken");
+}
+
 static void test_hostile(void)
 {
     CHECK(drv_setup(FEAT_ALL), "set up");
@@ -428,6 +464,7 @@ int main(void)
     fprintf(stderr, "-- pci\n");     test_pci();
     fprintf(stderr, "-- tx\n");      test_tx();
     fprintf(stderr, "-- rx\n");      test_rx();
+    fprintf(stderr, "-- reentry\n"); test_reentry();
     fprintf(stderr, "-- hostile\n"); test_hostile();
     fprintf(stderr, "-- options\n"); test_options();
     printf("%d checks, %d failed\n", checks, fails);

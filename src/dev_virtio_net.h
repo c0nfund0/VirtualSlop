@@ -77,8 +77,10 @@
 
 static struct {
     VirtioDev v;
-    VioChain ch;                      /* the chain being worked on (transmit, or receive after the first) */
+    VioChain ch;                      /* the transmit chain being worked on */
     VioChain rx_first;                /* a received frame's first buffer: num_buffers goes in its header */
+    VioChain rx_more;                 /* its later buffers. Not ch: the NAT can answer the guest (vnet_receive())
+                                       * from inside vnet_tx_one(), and ch.head must survive that to be handed back */
     uint8_t txb[VNET_TX_MAX];         /* a packet from the guest, without its header */
     uint8_t seg[VNET_TX_MAX];         /* one segment cut from it */
     uint8_t rxb[65536 + 128];         /* a frame to the guest whose TCP checksum must change (GSO) */
@@ -212,8 +214,9 @@ static void vnet_tx_run(void)
         for (int k = 0; k < VNET_QSIZE; k++) {
             int r = virtq_pop(v, 1, &vn.ch);
             if (r <= 0) break;
+            uint16_t head = vn.ch.head;
             vnet_tx_one();
-            virtq_push_id(v, 1, vn.ch.head, 0);
+            virtq_push_id(v, 1, head, 0);
             any = 1;
         }
         if (!vnet_running() || !virtq_set_notify(v, 1, 1)) break;
@@ -272,7 +275,7 @@ static int vnet_receive(const uint8_t *f, uint32_t n)
     uint16_t save = q->last_avail;
     uint32_t total = VNET_HDR + n, off = 0, nb = 0;
     while (off < total) {
-        VioChain *c = nb ? &vn.ch : &vn.rx_first;
+        VioChain *c = nb ? &vn.rx_more : &vn.rx_first;
         int r = virtq_pop(v, 0, c);
         if (r < 0) return 1;
         if (r == 0) { q->last_avail = save; nst.in_refused++; return 0; }
@@ -282,7 +285,7 @@ static int vnet_receive(const uint8_t *f, uint32_t n)
             q->last_avail = save;
             uint32_t give = nb + 1;
             for (uint32_t i = 0; i < give; i++) {
-                VioChain *g = i ? &vn.ch : &vn.rx_first;
+                VioChain *g = i ? &vn.rx_more : &vn.rx_first;
                 if (virtq_pop(v, 0, g) <= 0) break;
                 virtq_push_id(v, 0, g->head, 0);
             }
