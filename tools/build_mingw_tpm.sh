@@ -5,19 +5,34 @@
 # to give build/vslop.exe the TPM (-tpm). Needs x86_64-w64-mingw32-gcc, perl,
 # autoconf, automake, libtool, and about 1 GB of disk while building (the
 # sources are removed afterwards). Run from anywhere; takes several minutes.
+# Versions, URLs and SHA-256 hashes are pinned in tools/third_party.lock; a
+# download whose hash differs is refused. To move to a new version, delete
+# build/third_party/mingw first.
 set -e
-OPENSSL=3.0.15
-LIBTPMS=0.9.6
 cd "$(dirname "$0")/.."
 P=$(pwd)/build/third_party/mingw
 W=$(pwd)/build/third_party/mingw-src
+LOCK=$(pwd)/tools/third_party.lock
 mkdir -p "$P" "$W"
 J=$(nproc 2>/dev/null || echo 4)
 
+# lock NAME FIELD: version (2), sha256 (3) or url (4) from the lock file
+lock() { awk -v n="$1" -v f="$2" '$1 == n { print $f }' "$LOCK"; }
+# fetch NAME FILE: download NAME's pinned URL to FILE and check its hash
+fetch() {
+    curl -fsSL -o "$2" "$(lock "$1" 4)"
+    echo "$(lock "$1" 3)  $2" | sha256sum -c - >/dev/null ||
+        { echo "$1: SHA-256 of the download does not match $LOCK; refused" >&2; rm -f "$2"; exit 1; }
+}
+OPENSSL=$(lock openssl 2)
+LIBTPMS=$(lock libtpms 2)
+TRE=$(lock tre 2)
+[ -n "$OPENSSL" ] && [ -n "$LIBTPMS" ] && [ -n "$TRE" ] ||
+    { echo "no openssl/libtpms/tre lines in $LOCK" >&2; exit 1; }
+
 if [ ! -e "$P/lib/libcrypto.a" ]; then
     mkdir -p "$W/openssl"
-    curl -fsSL -o "$W/openssl.tar.gz" \
-        "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL/openssl-$OPENSSL.tar.gz"
+    fetch openssl "$W/openssl.tar.gz"
     tar -xzf "$W/openssl.tar.gz" -C "$W/openssl" --strip-components=1
     ( cd "$W/openssl" &&
       ./Configure mingw64 no-shared no-tests no-module \
@@ -26,13 +41,30 @@ if [ ! -e "$P/lib/libcrypto.a" ]; then
       make install_dev )
 fi
 
+# POSIX regular expressions, which libtpms 0.10 uses to read TPM profiles
+# (JSON, also stored in the state file) and MinGW does not have: TRE
+# (BSD-2-Clause; musl's regex is derived from it), only its library.
+if [ ! -e "$P/lib/libtre.a" ]; then
+    mkdir -p "$W/tre"
+    fetch tre "$W/tre.tar.gz"
+    tar -xzf "$W/tre.tar.gz" -C "$W/tre" --strip-components=1
+    ( cd "$W/tre" &&
+      ./configure --host=x86_64-w64-mingw32 --prefix="$P" --libdir="$P/lib" \
+          --disable-shared --enable-static --disable-agrep --disable-nls \
+          --disable-approx --disable-wchar --disable-multibyte --without-libutf8 \
+          --without-libiconv-prefix &&
+      make -C lib -j"$J" &&
+      make -C lib install &&
+      make -C local_includes install )
+fi
+
 if [ ! -e "$P/lib/libtpms.a" ]; then
     mkdir -p "$W/libtpms"
-    curl -fsSL -o "$W/libtpms.tar.gz" "https://github.com/stefanberger/libtpms/archive/refs/tags/v$LIBTPMS.tar.gz"
+    fetch libtpms "$W/libtpms.tar.gz"
     tar -xzf "$W/libtpms.tar.gz" -C "$W/libtpms" --strip-components=1
     # libtpms supports Linux, the BSDs, macOS and Cygwin, not MinGW. What it
     # misses: glibc's <endian.h>/<byteswap.h>, byte order from <netinet/in.h>,
-    # dprintf/vdprintf/asprintf; and its OS checks, which treat Windows like
+    # dprintf/vdprintf/asprintf, <regex.h> (TRE, above); and its OS checks, which treat Windows like
     # Cygwin once _WIN32 is added (the one change to its source). Its BN radix
     # is set by hand: 64-bit OpenSSL on Windows is SIXTY_FOUR_BIT (long is 32
     # bits), which libtpms' own check does not recognise.
@@ -72,6 +104,14 @@ H
 #define ntohl(x) __builtin_bswap32(x)
 H
     echo '/* libtpms includes it for its TCP simulator only */' >"$C/sys/socket.h"
+    cat >"$C/regex.h" <<'H'
+#pragma once
+#include <tre/tre.h>
+#define regcomp  tre_regcomp
+#define regexec  tre_regexec
+#define regerror tre_regerror
+#define regfree  tre_regfree
+H
     cat >"$C/mingw_compat.h" <<'H'
 #pragma once
 #include <stdio.h>
@@ -110,7 +150,9 @@ static inline int compat_asprintf(char **out, const char *f, ...)
 H
     ( cd "$W/libtpms" &&
       sed -i 's/defined __linux__ || defined __CYGWIN__/& || defined _WIN32/' \
-          src/tpm2/TpmProfile.h src/tpm2/CompilerDependencies.h &&
+          src/tpm2/TpmProfile_Common.h src/tpm2/CompilerDependencies_gcc.h &&
+      grep -q _WIN32 src/tpm2/TpmProfile_Common.h &&
+      grep -q _WIN32 src/tpm2/CompilerDependencies_gcc.h &&
       NOCONFIGURE=1 ./autogen.sh &&
       PKG_CONFIG_PATH="$P/lib/pkgconfig" \
       CPPFLAGS="-I$P/include -I$C -include $C/mingw_compat.h -DRADIX_BITS=64 -D__USE_MINGW_ANSI_STDIO=1" \
@@ -121,4 +163,5 @@ H
       make install )
 fi
 rm -rf "$W"
-echo "OpenSSL $OPENSSL and libtpms $LIBTPMS for MinGW are in $P"
+printf 'openssl %s\nlibtpms %s\ntre %s\n' "$OPENSSL" "$LIBTPMS" "$TRE" >"$P/VERSIONS"
+echo "OpenSSL $OPENSSL, libtpms $LIBTPMS and TRE $TRE for MinGW are in $P"

@@ -27,12 +27,13 @@ TPM    := $(if $(and $(TPM_A),$(wildcard $(LIBTPMS_DIR)/include/libtpms/tpm_libr
 TPM_CFLAGS := $(if $(TPM),-DVSLOP_TPM -I$(LIBTPMS_DIR)/include)
 TPM_LIBS   := $(if $(TPM),$(TPM_A) -lcrypto)
 # The Windows build's TPM: OpenSSL and libtpms cross-compiled for MinGW-w64 by
-# tools/build_mingw_tpm.sh into MINGW_TPM_DIR.
+# tools/build_mingw_tpm.sh into MINGW_TPM_DIR (libtpms 0.10 also needs TRE's
+# regex library there).
 MINGW_TPM_DIR ?= $(B)/third_party/mingw
 MTPM_A := $(wildcard $(MINGW_TPM_DIR)/lib/libtpms.a)
 MTPM   := $(if $(and $(MTPM_A),$(wildcard $(MINGW_TPM_DIR)/lib/libcrypto.a)),1)
 MTPM_CFLAGS := $(if $(MTPM),-DVSLOP_TPM -I$(MINGW_TPM_DIR)/include)
-MTPM_LIBS   := $(if $(MTPM),$(MTPM_A) $(MINGW_TPM_DIR)/lib/libcrypto.a -lcrypt32 -lbcrypt -ladvapi32 -lws2_32 -luser32 -l:libssp.a -l:libwinpthread.a)
+MTPM_LIBS   := $(if $(MTPM),$(MTPM_A) $(wildcard $(MINGW_TPM_DIR)/lib/libtre.a) $(MINGW_TPM_DIR)/lib/libcrypto.a -lcrypt32 -lbcrypt -ladvapi32 -lws2_32 -luser32 -l:libssp.a -l:libwinpthread.a)
 # The Linux build's window (-display sdl) needs SDL2: from pkg-config
 # (libsdl2-dev), else from SDL_DIR (tools/fetch_sdl2.sh puts the headers
 # there). Without it vslop builds as before, terminal only. NOSDL=1: never.

@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Source tarballs the TPM build scripts use (tools/build_mingw_tpm.sh for
+# vslop.exe, tools/fetch_libtpms.sh for the Linux build): one line per
+# download, "name version sha256 url". Pinned: the scripts fetch exactly
+# these files and refuse any whose SHA-256 differs. Never "latest".
+#
+# Updating: change the line here in its own commit (version, URL, hash and
+# where the hash was checked below), delete build/third_party/{mingw,libtpms},
+# run both scripts, then tests/test_tpm.sh (also with TPM_WINE=1) and check
+# that a -tpm state file made by the previous version still loads
+# (test_tpm first STATE with the old build, test_tpm again STATE with the new).
+#
+# openssl: 3.5 is the LTS series (supported until 2030-04-08; 3.0 reached
+#   end of life in 2026-09, openssl-library.org/policies/releasestrat).
+#   Hash as published both in openssl-3.5.10.tar.gz.sha256 on the GitHub
+#   release and at openssl.org/source/, and computed from the download
+#   (2026-12-18): all three agree. Only the Windows build uses it; the Linux
+#   build links the distribution's libcrypto (libssl-dev).
+# libtpms: GitHub's archive of tag v0.10.3. Upstream publishes no hash, but
+#   signs that archive (v0.10.3.tar.gz.asc on the release page): the
+#   signature checked good (2026-12-18) with Stefan Berger's key
+#   B818B9CADF9089C2D5CEC66B75AD65802A0B4211 from github.com/stefanberger.gpg,
+#   and this hash was computed from the same download. 0.10.3 fixes
+#   CVE-2025-49133 (fixed since 0.10.1), CVE-2026-21444 (0.10.2),
+#   CVE-2026-85769 and GHSA-3j28-cv9j-8gmr, GHSA-m5jc-r52r-v223,
+#   GHSA-627q-vjcr-3fjj, GHSA-mj5h-vxqm-vjf9, GHSA-q844-94j6-gj2p (0.10.3;
+#   the last three are TPM 1.2 code, which vslop does not build).
+openssl 3.5.10 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03 https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz
+libtpms 0.10.3 624b1bb12f0c491c1bcad7ea5255997a3b2620a05daae3d6ad0f803891cb4723 https://github.com/stefanberger/libtpms/archive/refs/tags/v0.10.3.tar.gz
+tre 0.9.0 f57f5698cafdfe516d11fb0b71705916fe1162f14b08cf69d7cf86923b5a2477 https://github.com/laurikari/tre/releases/download/v0.9.0/tre-0.9.0.tar.gz
