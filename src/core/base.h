@@ -52,7 +52,22 @@ void     kick(void);                      /* wake the vCPU loop from another thr
 uint64_t host_ns(void);                   /* monotonic nanoseconds */
 void     host_time(HostTime *t);          /* wall-clock time: local, or UTC when g_rtc_utc */
 void     host_sleep_ms(uint32_t ms);
-int      host_open(HostFile *f, const char *path, int rw, int *ro);  /* 1 = ok */
+/* host_open(): 1 = ok. With rw, *ro = 1 when only reading was allowed (no
+ * write permission, a read-only file or drive): the caller runs that file
+ * read-only and must say so. Every open also keeps other programs from
+ * writing the file while it is open, and fails if one already is: on
+ * Windows through the share mode (FILE_SHARE_READ only), on Linux through
+ * flock() (shared for reading, exclusive for writing; held until
+ * host_close()). So two vslops never write one disk image, and VirtualBox
+ * and vslop never use one together (on Linux only as far as VirtualBox
+ * takes such locks). A failure for that reason sets *ro = HOST_OPEN_BUSY;
+ * host_open_why(ro) turns it into the end of an error message. Same rule
+ * inside one process: a file cannot be opened for writing while vslop
+ * itself has it open. */
+int      host_open(HostFile *f, const char *path, int rw, int *ro);
+#define  HOST_OPEN_BUSY 2
+#define  host_open_why(ro) ((ro) == HOST_OPEN_BUSY ? \
+    ": it is in use by another program (VirtualBox with this VM running, or another vslop?); close it there first" : "")
 uint64_t host_size(HostFile f);
 int      host_pread(HostFile f, uint64_t off, void *buf, uint32_t n);        /* 1 = all read */
 int      host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n); /* 1 = all written */

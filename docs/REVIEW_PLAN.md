@@ -330,6 +330,22 @@ Effort L.
 both platform files and `machine.c`: run when no other package is open on
 them. Effort L.
 
+### WP-I status (branch wp-i-docs, 2026-12-19)
+
+Done in f2cab7b unless noted; the rows above keep their findings as
+reviewed.
+
+| ID | Done |
+|---|---|
+| M3 | `docs/ARCHITECTURE.md`: threads per platform, APIC and `-smp` on both, PCI BARs/MSI and the PCI devices, one renderer, the SDL window, VDI + disk_guard, pointer to the module map; also the stale "single-threaded" header of `src/vslop_kvm.c` |
+| M4 | `tools/make_guest_tools.py` in both platforms' help and `-guest-tools` error, `bios_disk.c`, `tests/test_guest_tools.sh` |
+| D11 | README `-net user`: the guest's traffic is the host's traffic (its IP, logs, abuse reports) |
+| D24 | README part only: the `-tpm` file is as sensitive as the disk (BitLocker); the Windows owner-only DACL is still open |
+| S12 | comment in `hfs_rename()` (`src/host/host_fs_posix.c`) |
+| C8 | empty `#ifndef VFS_MAX_*` blocks removed from `src/dev/dev_virtiofs.c` |
+| K9 | an image in use elsewhere is refused on both hosts (Windows: share violation -> `HOST_OPEN_BUSY`, no silent read-only; Linux: `flock()` shared/exclusive, same rule); read-only for lack of permission gets a WARNING block; README "VirtualBox disks". WHP side compiled only |
+| CI | `tests/test_tpm_ppi_linux.py` (4a44364): waited for BusyBox 1.30's `/ # ` prompt; the CI runner's 1.36 prints `~ # `; now waits for the banner and an echoed marker |
+
 ## 4. C or Rust
 
 The review's analysis is sound: 7 of the 17 SECURITY.md findings

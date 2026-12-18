@@ -14,25 +14,49 @@ lock and types) and the prototypes under "platform contract" in
 `src/ctl/control.h`, `hfs_*()` in `src/dev/dev_virtiofs.h` and
 `gdb_plat_*()` in `src/ctl/gdbstub.h`.
 
-## Overview (Windows platform, `src/vslop.c`)
-One process, four threads:
-- **main**: Win32 window, message loop, rendering, keyboard and mouse input
-- **vcpu_thread**: runs `WHvRunVirtualProcessor` in a loop and handles exits
-- **timer_thread**: ~18.2 Hz tick (injects INT 08h) and ~100 Hz mouse packet flush
+Where each module lives: the module map in AGENTS.md ("Where things are").
+Adding a device: docs/CODING.md 1.3b.
 
-Shared state is protected by one `CRITICAL_SECTION` (`g_lock`). Other threads wake the
-vCPU with `kick()` (set an event and call `WHvCancelRunVirtualProcessor`).
+## Overview (threads)
+Windows (`src/vslop.c`), one process:
+- **main**: the Win32 window and its message loop (drawing, keyboard and
+  mouse input, the close dialog and notification-area icon), or nothing
+  visible with `-display none` / `-attach` / `-service`
+- **vcpu_thread**: CPU 0, `WHvRunVirtualProcessor` in a loop, handles exits
+- **ap_thread**, one per extra CPU (`-smp N`)
+- **timer_thread**: every 1 ms, kicks CPU 0 when the guest's timer (PIT) is
+  due or the NAT has sockets to poll; flushes mouse packets, pastes, the
+  `-attach` screen
+- on demand: the control port and gdb (`src/ctl/`), `-serial tcp:`, the
+  NAT's sender thread (`src/net/net_user.c`), the console reader
+
+Linux (`src/vslop_kvm.c`): CPU 0 on the main thread (`KVM_RUN`), one
+thread per extra CPU, the terminal or the SDL2 window (`-display sdl`,
+`src/ui_sdl.h`), a one-shot timer for the PIT, and the same on-demand
+threads as Windows (they are in the shared modules, over `host_thread_*`).
+
+Device state is guarded by one recursive lock (`LOCK()`, `src/plat.h`: a
+`CRITICAL_SECTION` on Windows, a recursive mutex on Linux). On Windows
+other threads wake CPU 0 with `kick()` (an event +
+`WHvCancelRunVirtualProcessor`); on Linux CPU 0's loop polls its inputs and
+timer itself (`kick()` does nothing) and the other CPUs are taken out of
+`KVM_RUN` with a signal.
 
 ## Guest memory
-One RAM block (`-m MB`, default 32; no upper limit beyond the host's)
+One RAM block (`-m MB`, default 512; no upper limit beyond the host's)
 allocated with `VirtualAlloc` (`mmap` on Linux) and mapped in two parts, as
 on a PC: up to 3 GB from guest physical 0, the rest from 4 GB up
 (`ram_size`/`ram_high` in the core); the gap below 4 GB is for devices (I/O
-APIC, local APIC, later PCI memory). The BIOS memory map (INT 15h E820), the
+APIC, local APIC, TPM, PCI memory BARs, the firmware image). The BIOS memory map (INT 15h E820), the
 Linux boot memory map and the CMOS memory bytes all report both parts. VGA
-memory (A0000, B8000) is plain RAM that the window reads directly. There is
-no ROM; the BIOS lives in RAM at F000:0000. Any other access outside RAM goes
-to the memory-mapped device bus.
+memory (A0000, B8000) is plain RAM that the displays read directly; the
+std-VGA's 16 MB framebuffer is RAM mapped through `hv_map_ram()`. With the
+built-in BIOS there is no ROM: it lives in RAM at F000:0000. With `-bios`
+(OVMF) the firmware image sits below 4 GB, with `-bios-vars` its variable
+store is a flash chip on the memory bus (`src/dev/dev_pflash.c`). Any other
+access outside RAM goes to the memory-mapped device bus. Every
+guest-physical address is turned into a host pointer by
+`src/core/guest_mem.h` only.
 
 ## Built-in BIOS (high-level emulation)
 - Every interrupt vector 0-255 points to a stub at F000:(0100 + n*8):
@@ -59,25 +83,29 @@ the way a PC BIOS does, and its own handlers send EOI: INT 08h (timer), INT
 09h (keyboard), INT 74h (mouse). An operating system reprograms them as it
 likes.
 
-With a local APIC (KVM today; `-noapic` turns it off; WHP not yet), the
-hypervisor emulates the local APIC and vslop adds an I/O APIC
+With a local APIC (the default on both platforms; `-noapic` turns it off),
+the hypervisor emulates the local APIC (KVM: split irqchip; WHP: its xAPIC
+emulation) and vslop adds an I/O APIC
 (`src/dev/dev_ioapic.c`, 24 inputs at FEC00000h). Every PIC line also drives the
 I/O APIC input of the same number (the timer, IRQ0, drives input 2). The PIC
 still reaches the CPU through the local APIC's LINT0 in "virtual wire" mode,
 so DOS sees no difference; an OS that switches to the I/O APIC masks the PIC.
 The I/O APIC sends each interrupt to the platform as an APIC message
-(`hv_msi_pin()`: on KVM a GSI routed as an MSI); for level-triggered inputs
+(`hv_msi_pin()`: on KVM a GSI routed as an MSI, on WHP
+`WHvRequestInterrupt`); PCI devices send MSI/MSI-X the same way. For level-triggered inputs
 the platform reports the guest's end-of-interrupt back (`ioapic_eoi()`).
 Guests find the I/O APIC through ACPI (`src/dev/dev_acpi.c`: RSDP, RSDT/XSDT,
-MADT, written at every reset) or an MP table, for kernels built with MP-table
-support.
+MADT, FADT, DSDT, written at every reset) or an MP table, for kernels built
+with MP-table support. Where the built-in BIOS's tables sit in the F
+segment: `src/dev/fseg_layout.h`.
 
-Several CPUs (`-smp N`, KVM only so far, needs the APIC): CPU 0 runs on the
-main thread as before and is the only one that runs BIOS code and takes the
-PIC's interrupts; each other CPU has its own thread that runs the guest and
-passes its port and memory accesses to the devices. One recursive lock
-(`LOCK()`) guards all device state: CPU 0 holds it except while inside the
-hypervisor, the other threads take it per exit.
+Several CPUs (`-smp N`, both platforms, needs the APIC): CPU 0 is the only
+one that runs BIOS code and takes the PIC's interrupts; each other CPU has
+its own thread that runs the guest and passes its port and memory accesses
+to the devices. CPUID's topology (`src/core/cpu_topo.h`) makes them cores of
+one package. One recursive lock (`LOCK()`) guards all device state: CPU 0
+holds it except while inside the hypervisor, the other threads take it per
+exit.
 
 Everything that touches devices runs on the vCPU thread (with several CPUs:
 under the device lock). `machine_poll()`,
@@ -110,8 +138,10 @@ says to start. The kernel switches itself to 64-bit mode from there. The
 console is COM1; the platform connects it to its terminal.
 
 The guest must not be told about hardware that is not there, so both
-platforms hide the local APIC and the host hypervisor's own guest interface
-(KVM's, Hyper-V's) in CPUID, for every guest.
+platforms hide the host hypervisor's own guest interface (KVM's, Hyper-V's)
+in CPUID for every guest, and the local APIC with `-noapic`. CPUID/MSR
+policy shared by both: `src/core/cpu_topo.h`, `cpu_pmu.h` (no PMU),
+`cpu_nested.h` (`-nested`).
 
 ## Devices
 Each in its own module under `src/dev/`, registered from
@@ -129,7 +159,8 @@ Each in its own module under `src/dev/`, registered from
 In their own files:
 - **`src/dev/dev_pci.c`**: PCI configuration space (CF8h/CFCh) with an i440FX host
   bridge, a PIIX3 ISA bridge and a PIIX3 IDE controller, so stock drivers
-  (Linux `ata_piix`) bind. No memory-mapped BARs.
+  (Linux `ata_piix`) bind; memory and I/O BARs, MSI and MSI-X capabilities
+  for the PCI devices below.
 - **`src/dev/dev_ata.c`**: two IDE channels, legacy ports, IRQ 14/15. Primary
   master is the `-hda` image (ATA, LBA28/LBA48/CHS, PIO single and
   multiple), secondary master the `-cdrom` image (ATAPI, the MMC commands
@@ -148,7 +179,20 @@ In their own files:
   each time libtpms stores it; a machine reset is a TPM power cycle. ACPI:
   a `TPM2` table and `\_SB.TPM_` (`MSFT0101`) in the DSDT (`src/dev/dev_acpi.c`).
 
-Each core device also has a Python model of its logic in `tests/`.
+- PCI devices, each a module under `src/dev/`: std-VGA or virtio-vga
+  (`dev_vga.c`, `dev_virtio_gpu.c`; 00:02.0), AHCI (`dev_ahci.c`, 00:03.0),
+  the network card (`dev_virtio_net.c` by default or `dev_e1000e.c`,
+  00:04.0) behind the user-mode NAT (`src/net/`), xHCI with a HID tablet
+  and keyboard (`dev_xhci.c`, `usb_hid.c`; `-usb`, 00:05.0), virtio-serial
+  for the guest agent (`dev_virtio_serial.c`, `-agent`, 00:06.0), virtio-fs
+  shares (`dev_virtiofs.c`, `-share`, 08h-0Fh), all virtio ones over
+  `dev_virtio.c` (virtio 1.x PCI transport).
+- Platform: power management, PM timer and the ACPI power button
+  (`dev_pm.c`), fw_cfg (`dev_fwcfg.c`), SMBIOS (`dev_smbios.c`), the
+  firmware and its variable store (`dev_fw.c`, `dev_pflash.c`).
+
+What the device list is, per option, in docs/ROADMAP.md and README.md.
+The oldest devices also have Python models of their logic in `tests/`.
 
 ## Device registry (the extension point)
 `bus_add_port(lo, hi, in_fn, out_fn, ctx)` claims an I/O port range. Unclaimed reads
@@ -157,26 +201,37 @@ in `io_string` (real mode and flat 32-bit without paging only).
 `bus_add_mmio(lo, hi, rd, wr, ctx)` does the same for guest-physical memory
 outside RAM. KVM decodes the guest's instruction itself; on Windows the WHP
 instruction emulator (WinHvEmulation) does, through callbacks in `vslop.c`.
-Unclaimed memory reads return all ones and the first few are reported. Firmware is likewise meant to be swappable: the built-in BIOS is
-stage 1; a real image (SeaBIOS, OVMF) maps at the top of 4 GB.
+Unclaimed memory reads return all ones and the first few are reported.
+Firmware is swappable: the built-in BIOS for DOS, `-kernel` and the boot
+demo; `-bios OVMF.fd` (UEFI) for modern guests, mapped at the top of 4 GB.
 
 ## Display and input
-- Window is 720x400 client (80x25 cells of 9x16). Text uses Consolas and a CP437 to
-  Unicode table; attribute bit 7 blinks (INT 10h AX=1003h switches to bright bg).
-- Mode 13h: 320x200 indexed, DAC palette from INT 10h AH=10h, stretched 2x.
-- Keyboard: `WM_CHAR` gives ASCII, scan code from `lParam`; special keys from
-  `WM_KEYDOWN`. Keys go straight into the BDA ring buffer (0x41E).
-- Mouse: click to capture, relative deltas by re-centring the cursor. Packets are
-  PS/2 3-byte style, delivered to the guest handler registered with INT 15h/C2/07.
-  F12 releases, F11 resets.
+- One renderer for every display (`src/dev/dev_display.c`): text mode with
+  the built-in 8x16 VGA font, mode 13h, and the std-VGA or virtio-gpu
+  framebuffer, into pixels for the window, `-screenshot`, the control
+  port's `screen` and `-attach`. Windows: a resizable Win32 window
+  (`-gditext` keeps the old GDI/Consolas text path); Linux: the terminal
+  (text only) or the SDL2 window (`-display sdl`). After a resize the
+  picture is scaled with bars and a virtio-gpu guest is asked for the
+  window's size.
+- Keyboard: the window's keys go to the PS/2 controller as scan codes
+  (`src/core/kbd_layout.c` for `-kbd` and pasted text), or to the USB
+  keyboard while the guest uses it.
+- Mouse: the USB tablet (absolute, `-usb`) when the guest drives it; else
+  click to capture and relative PS/2 packets, delivered through INT 15h
+  C2h to a DOS handler. F12 releases, F11 resets.
   Known uncertainty: `int74()` jumps into the registered handler with the mouse
   packet (status/X/Y) pushed onto the stack and never sets AX/BX/CX/DX. Whether
   the real INT 15h/AX=C207h convention expects the packet in registers or on the
-  stack (and in what order) is unverified - see QUESTIONS.md. Not exercised by
-  `bootdemo.img`, so it doesn't block Stage 0.
+  stack (and in what order) is unverified - see QUESTIONS.md.
 
 ## Disks
-Raw image files via Win32 file APIs. HDD CHS geometry is synthetic (16 heads, 63
+Raw images and VirtualBox `.vdi` images and snapshot chains
+(`src/disk/disk_vdi.c`, `disk_vbox.c`), through the platform's `host_*`
+file calls (Win32 or POSIX). An image is opened so that no other program
+may write it meanwhile (Windows share mode, Linux `flock()`); one in use
+elsewhere is refused. A host write failure pauses the machine instead of
+failing the guest's write (`src/disk/disk_guard.c`). HDD CHS geometry is synthetic (16 heads, 63
 sectors, capped at 1024 cylinders). Floppy geometry is guessed from file size. CD uses
 2048-byte sectors on drive E0h; El Torito no-emulation and floppy emulation are
 supported, hard-disk emulation is not.

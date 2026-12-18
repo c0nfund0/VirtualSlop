@@ -4,7 +4,7 @@
 # -cdrom. OVMF's shell must list it on AHCI port 2 (with -cdrom on port 1)
 # and as the IDE secondary slave; without FILE, vslop looks for
 # vslop-tools.iso in its own folder; a missing disc is a clear error.
-# The disc's contents (tools/make_guest_tools.sh) are not needed: a tiny
+# The disc's contents (tools/make_guest_tools.py) are not needed: a tiny
 # ISO stands in. Needs /dev/kvm, OVMF and genisoimage or xorriso.
 set -e
 cd "$(dirname "$0")/.."

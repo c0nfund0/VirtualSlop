@@ -191,7 +191,14 @@ int hfs_rename(HfsH d1, const char *n1, HfsH d2, const char *n2, int flags)
         if (syscall(SYS_renameat2, (int)d1, n1, (int)d2, n2, 1u /* RENAME_NOREPLACE */) == 0) return 0;
         if (errno != ENOSYS && errno != EINVAL) return hfs_err(errno);
 #endif
-        /* no atomic way here: check, then rename (a host-side race can replace) */
+        /* No atomic way here: check, then rename. Between the two, a host
+         * process (never the guest: its requests run one at a time under
+         * the device lock) can create n2, and the rename then replaces it.
+         * Reached only on a kernel before 3.15 or a file system without
+         * RENAME_NOREPLACE (ENOSYS/EINVAL above); vslop's POSIX host is
+         * Linux, so other systems never get here in practice. Both ends
+         * stay inside the share either way (d1/d2 are share handles, n1/n2
+         * single checked names). */
         struct stat st;
         if (!fstatat((int)d2, n2, &st, AT_SYMLINK_NOFOLLOW)) return -VFS_EEXIST;
     }

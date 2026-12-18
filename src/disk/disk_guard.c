@@ -197,8 +197,8 @@ int disk_compact(const char *path)
 {
     if (vdi_compact(path)) return 1;
     HostFile f;
-    int ro;
-    if (!host_open(&f, path, 1, &ro)) die("cannot open %s", path);
+    int ro = 0;
+    if (!host_open(&f, path, 1, &ro)) die("cannot open %s%s", path, host_open_why(ro));
     if (ro) die("%s: cannot open it for writing", path);
     uint64_t size = host_size(f), before = host_alloc_size(f), run0 = 0, runs = 0, freed = 0;
     int inrun = 0;

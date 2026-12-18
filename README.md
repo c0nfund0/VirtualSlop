@@ -226,13 +226,13 @@ is made, in [docs/RELEASING.md](docs/RELEASING.md).
 | `-bios-vars FILE` | UEFI variables (boot entries, Secure Boot keys) kept in FILE across runs: the firmware's variable store becomes a flash chip and FILE holds just that store. See "UEFI variables and Secure Boot" below. Without it, every run starts from `-bios`'s own variables, as before |
 | `-bios-vars-from T` | With `-bios-vars FILE`: while FILE does not exist, create it from the store T (read only, e.g. `OVMF_VARS_4M.ms.fd`), so no copy is needed first; once FILE exists T is not used |
 | `-ahci`, `-ide` | Controller for the hard disk and CD: AHCI (SATA; default with `-bios`) or IDE (default otherwise) |
-| `-net user` | virtio-net network card with built-in NAT: the guest gets 10.0.2.15 by DHCP and reaches the internet and the LAN through the host's ordinary sockets (to the outside its traffic comes from the host's own address); no admin rights needed. It **cannot reach this host** (since 2026-12-18): 10.0.2.2 and the host's own addresses (its LAN address too) are refused, so it reaches no control port, COM1 port or other service listening on the host. DNS through 10.0.2.3 works. The NAT's limits, so a guest cannot use up the host's sockets: 1024 TCP connections (at the limit the one quiet longest is reset if quiet for 10 s, else the new one is refused), 100 new connections a second in bursts of 400, 128 connects in progress, 512 UDP sockets (the quietest is closed). `VSLOP_DEBUG=net` counts what the limits did. Default `-net none` |
+| `-net user` | virtio-net network card with built-in NAT: the guest gets 10.0.2.15 by DHCP and reaches the internet and the LAN through the host's ordinary sockets; no admin rights needed. **To the outside, the guest's traffic is this host's traffic**: it leaves from the host's own IP address (and, on a LAN, as the host), so servers, firewalls, logs and abuse reports see the host doing whatever the guest does. It **cannot reach this host** (since 2026-12-18): 10.0.2.2 and the host's own addresses (its LAN address too) are refused, so it reaches no control port, COM1 port or other service listening on the host. DNS through 10.0.2.3 works. The NAT's limits, so a guest cannot use up the host's sockets: 1024 TCP connections (at the limit the one quiet longest is reset if quiet for 10 s, else the new one is refused), 100 new connections a second in bursts of 400, 128 connects in progress, 512 UDP sockets (the quietest is closed). `VSLOP_DEBUG=net` counts what the limits did. Default `-net none` |
 | `-net user,host` | The same, and the guest may reach this host: 10.0.2.2 is the host's 127.0.0.1 (what `-net user` did before 2026-12-18, and QEMU's default). Only for a guest that needs it, such as the stable development instance that drives `vslop_mgr.py` (see below). In `-config`: `net = user,host`; in vslop-manager: Settings, "Guest can reach this computer". `,nohost`, the old way to ask for today's default, is still accepted and changes nothing |
 | `-net user,restrict=internet` | The public internet only: also refuses the LAN (10/8, 172.16/12, 192.168/16: router, NAS, printers), link-local 169.254/16 (a cloud host's metadata service at 169.254.169.254), carrier-grade NAT 100.64/10, 192.0.0/24 and 198.18/15. DNS through 10.0.2.3 still works. Combines with `host`. vslop-manager: "Block the local network (internet only)". The NAT carries no IPv6, so there are no IPv6 ranges to block |
 | `-net user,model=e1000e` | the Intel e1000e instead of virtio-net, the default since 2026-12-18 (combines with the options above). virtio-net has far fewer VM exits per packet and 64 KB TCP packets both ways; Linux has its driver, Windows needs NetKVM from the guest tools disc (`-guest-tools`) - use `model=e1000e` for a Windows guest without it, or for Windows setup |
 | `-kbd us\|fi` | The guest's keyboard layout, for text typed into it (Ctrl+Shift+V, the control port's `keys`): US (default) or Finnish/Swedish |
 | `-usb`     | USB 3 controller with a tablet and keyboard: once the guest has a USB driver, the pointer follows the host's without capture |
-| `-tpm FILE` | TPM 2.0 (for UEFI firmware and the OS; Windows 11 needs one). Its permanent state (keys, NV memory) is kept in FILE, created if missing. Only in builds made with libtpms (see "Licences of linked libraries") |
+| `-tpm FILE` | TPM 2.0 (for UEFI firmware and the OS; Windows 11 needs one). Its permanent state (keys, NV memory) is kept in FILE, created if missing. **Keep FILE as safe as the disk image itself**: it holds the TPM's secrets, among them what protects BitLocker's keys and Windows Hello, so whoever has FILE and the disk can unlock the disk. Copy, back up and delete the two together; on Linux vslop creates FILE readable by its owner only (0600), on Windows it gets the folder's permissions, so keep it in a folder only you can read. Only in builds made with libtpms (see "Licences of linked libraries") |
 | `-share TAG=DIR[,ro]` | Shared folder: host folder DIR appears in the guest under the name TAG (virtio-fs; see "Shared folders" below). `,ro` makes it read-only. Up to 8 |
 | `-smp`     | Number of virtual CPUs (needs the APIC; default 1) |
 | `-noapic`  | No local or I/O APIC, no ACPI tables: the 8259 PIC only |
@@ -346,6 +346,16 @@ With `-bios OVMF.fd` as well, the UEFI firmware starts the kernel instead.
 
 `-hda MyVM.vdi` uses a VirtualBox disk as it is, reading and writing it in
 place (shut the VM down in VirtualBox first, and keep a copy).
+
+**A disk image in use elsewhere is refused**, not opened: vslop says "it is
+in use by another program (VirtualBox with this VM running, or another
+vslop?)" and does not start. While vslop runs, nothing else may write its
+images. On Windows the file's share mode does this against every program,
+VirtualBox included; on Linux it is an `flock()` lock, which another vslop
+respects (VirtualBox there only as far as it takes such locks itself, so
+still shut the VM down first). A disk vslop may only read (no write
+permission, a read-only file or drive) runs with a WARNING on the console:
+every write the guest makes to it then fails as a disk error.
 
 VMs with snapshots work too. Each snapshot freezes the disk image it was
 taken on and puts a differencing image on top (in the VM's `Snapshots`

@@ -427,7 +427,7 @@ static Vdi *vdi_open_parent(VdiFind *f, const Vdi *child)
     const uint8_t *want = child->link;
     char us[40];
     HostFile h;
-    int ro;
+    int ro = 0;
     VdiHdr hd;
     const char *err;
     /* 1: the .vbox file's media registry */
@@ -480,7 +480,7 @@ static Vdi *vdi_open_parent(VdiFind *f, const Vdi *child)
         for (int k = 0; k < f->nc; k++) if (vdi_uuid_eq(f->c[k].h.uuid, want)) fprintf(stderr, "  %s\n", f->c[k].path);
         die("pass the VM's .vbox file (-hda MyVM.vbox) so that vslop knows which one the VM uses");
     }
-    if (!host_open(&h, f->c[hit].path, 0, &ro)) die("cannot open %s", f->c[hit].path);
+    if (!host_open(&h, f->c[hit].path, 0, &ro)) die("cannot open %s%s", f->c[hit].path, host_open_why(ro));
     /* the header again, from this handle: the file may have changed since the scan */
     if (!vdi_hdr(h, &hd, &err) || err || !vdi_uuid_eq(hd.uuid, want) || !vdi_uuid_eq(hd.modify, f->c[hit].h.modify))
         die("%s changed while vslop was opening it", f->c[hit].path);
@@ -597,11 +597,11 @@ int vdi_open(Disk *d, const char *path, int rw)
         top_path = f->top_path = vdi_strdup(path);
     }
     HostFile h;
-    int ro;
+    int ro = 0;
     VdiHdr hd;
     const char *err;
     if (!host_open(&h, top_path, 0, &ro)) {
-        if (vbox) die("%s: cannot open the VM's disk %s", path, top_path);
+        if (vbox) die("%s: cannot open the VM's disk %s%s", path, top_path, host_open_why(ro));
         vdi_find_release();
         return 0;
     }
@@ -631,9 +631,9 @@ int vdi_open(Disk *d, const char *path, int rw)
         host_close(top->h);
         top->has_h = 0;   /* the read-only one stays in vdi_all, unused */
         HostFile w;
-        int wro;
+        int wro = 0;
         VdiHdr h2;
-        if (!host_open(&w, top_path, 1, &wro)) die("cannot open %s again", top_path);
+        if (!host_open(&w, top_path, 1, &wro)) die("cannot open %s again%s", top_path, host_open_why(wro));
         if (!vdi_hdr(w, &h2, &err) || err || !vdi_uuid_eq(h2.uuid, hd.uuid) || !vdi_uuid_eq(h2.modify, hd.modify) ||
             !vdi_uuid_eq(h2.link, hd.link) || h2.nalloc != hd.nalloc || h2.size != hd.size || h2.type != hd.type) {
             host_close(w);

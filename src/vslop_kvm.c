@@ -5,7 +5,7 @@
  * Linux platform layer for the same machine vslop.c runs on Windows: the
  * device bus, legacy device modules, built-in BIOS and boot logic all come
  * from vslop_core.h, unchanged. Only the hypervisor (KVM instead of WHP) and
- * the host side (a terminal instead of a Win32 window) differ. Its purpose is
+ * the host side (a terminal or an SDL2 window instead of a Win32 window) differ. Its purpose is
  * testing the shared core on a machine without Windows; it is not a substitute
  * for running vslop.c itself on WHP (AGENTS.md rule 1), because the WHP run
  * loop, window, and input code in vslop.c are not exercised here at all.
@@ -22,10 +22,12 @@
  *                screen is printed and the exit status says whether -expect
  *                was found.
  *
- * Not available here: mode 13h graphics display, mouse input, F11 reset.
- * Single-threaded: a one-shot timer interrupts KVM_RUN when the guest's next
- * timer interrupt is due and every 10 ms for the terminal, so LOCK(),
- * UNLOCK() and kick() are no-ops.
+ * The terminal has no mode 13h graphics, mouse input or F11 reset; for
+ * those, a window: -display sdl (src/ui_sdl.h, builds with SDL2).
+ * CPU 0 runs on the main thread: a one-shot timer interrupts KVM_RUN when
+ * the guest's next timer interrupt is due and every 10 ms for the terminal,
+ * so kick() is a no-op. Each extra CPU (-smp) and the control port, NAT
+ * sender etc. have threads of their own; LOCK() is a recursive mutex.
  *
  * Build:  make                (output in build/)
  * Run:    build/vslop -fda tests/bootdemo.img
@@ -46,6 +48,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <sys/statvfs.h>
 #include <linux/falloc.h>
 #include <sys/time.h>
@@ -143,8 +146,16 @@ int host_open(HostFile *f, const char *path, int rw, int *ro)
 {
     *ro = 0;
     int fd_ = open(path, (rw ? O_RDWR : O_RDONLY) | O_CLOEXEC);
-    if (fd_ < 0 && rw) { fd_ = open(path, O_RDONLY | O_CLOEXEC); *ro = 1; }
+    if (fd_ < 0 && rw) { fd_ = open(path, O_RDONLY | O_CLOEXEC); *ro = 1; }   /* the caller says so */
     if (fd_ < 0) return 0;
+    /* What Windows' share mode does there (base.h): readers share, a
+     * writer is alone. A file system without flock (ENOLCK, EOPNOTSUPP)
+     * opens unlocked as before. */
+    if (flock(fd_, (rw && !*ro ? LOCK_EX : LOCK_SH) | LOCK_NB) < 0 && errno == EWOULDBLOCK) {
+        close(fd_);
+        *ro = HOST_OPEN_BUSY;
+        return 0;
+    }
     *f = fd_;
     return 1;
 }
@@ -1585,7 +1596,7 @@ static void usage(void)
          "  -ahci     -hda and -cdrom on the AHCI (SATA) controller, ports 0 and 1\n"
          "  -guest-tools [FILE]  the guest tools disc (drivers, install scripts) as a\n"
          "           second, read-only CD drive beside -cdrom; FILE defaults to\n"
-         "           vslop-tools.iso next to vslop. Build it: tools/make_guest_tools.sh\n"
+         "           vslop-tools.iso next to vslop. Build it: tools/make_guest_tools.py\n"
          "            (the default with -bios); -ide: on the IDE controller (default otherwise)\n"
          "  -accel    hypervisor to use: kvm (the only one on Linux; whp on Windows)\n"
          "  -net user network card (virtio-net) with user-mode NAT: the guest\n"
@@ -1782,7 +1793,7 @@ int main(int argc, char **argv)
     if (fda) { if (!disk_open(&fd_user, fda, 1, 512)) die("cannot open %s", fda); fd_geom(&fd_user); }
     if (iso) { if (!disk_open(&cd, iso, 0, 2048)) die("cannot open %s", iso); }
     if (tools_iso && !disk_open(&tools_cd, tools_iso, 0, 2048))
-        die("cannot open the guest tools disc %s (build it with tools/make_guest_tools.sh, or give -guest-tools FILE)", tools_iso);
+        die("cannot open the guest tools disc %s (build it with tools/make_guest_tools.py, or give -guest-tools FILE)", tools_iso);
     if (vdi_snapshot && !vdi_snapshot_used) die("-vbox-snapshot needs the VM's .vbox file as the disk (-hda MyVM.vbox)");
 
     debugcon_register();

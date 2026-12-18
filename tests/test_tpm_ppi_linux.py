@@ -35,7 +35,6 @@ if not s:
 s.settimeout(0.5)
 buf = b""
 log = open(logdir + "/ppi-serial.log", "wb")
-SHELL = rb"/ # "
 
 
 def wait(rx, t):
@@ -58,13 +57,30 @@ def wait(rx, t):
     return None
 
 
+def shell(t):
+    """Wait for the initrd's banner, then for the shell itself to run a
+    command. Not its prompt: BusyBox's ash shows the working folder there,
+    "/ # " in 1.30 (Ubuntu 22.04) but "~ # " in 1.36 (Ubuntu 24.04, CI),
+    since HOME is / too."""
+    end = time.time() + t
+    if not wait(rb"vslop: Linux userspace is up", t):
+        return None
+    n = 0
+    while time.time() < end:
+        n += 1
+        s.sendall(b"echo shell-%d-$((6*7))\r" % n)
+        if wait(rb"shell-%d-42" % n, 3):
+            return True
+    return None
+
+
 def step(ok, what):
     if not ok:
         p.kill()
         sys.exit("FAIL: " + what)
 
 
-step(wait(SHELL, 120), "no shell after the first boot")
+step(shell(120), "no shell after the first boot")
 s.sendall(b"mount -t sysfs s /sys 2>/dev/null; P=/sys/class/tpm/tpm0/ppi; cat $P/version; echo 5 > $P/request; "
           b"echo req-$(cat $P/request)-$((6*7))\r")
 step(wait(rb"req-5-42", 20), "Linux could not request a TPM Clear through the PPI _DSM")
@@ -73,7 +89,7 @@ step(wait(rb"Press F12 to clear the TPM", 120), "OVMF did not ask to confirm the
 time.sleep(1)
 subprocess.run([sys.executable, "tools/vslop_ctl.py", "127.0.0.1:%d" % (port + 1), TOKEN, "key", "f12"],
                check=True, stdout=subprocess.DEVNULL)
-step(wait(SHELL, 120), "no shell after the Clear")
+step(shell(120), "no shell after the Clear")
 s.sendall(b"mount -t sysfs s /sys 2>/dev/null; echo resp-$(cat /sys/class/tpm/tpm0/ppi/response)-end\r")
 m = wait(rb"resp-([^\r\n]*)-end", 20)
 step(m, "cannot read the PPI response")

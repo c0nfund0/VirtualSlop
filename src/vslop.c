@@ -139,10 +139,15 @@ int host_open(HostFile *f, const char *path, int rw, int *ro)
     *ro = 0;
     HANDLE h = CreateFileA(path, GENERIC_READ | (rw ? GENERIC_WRITE : 0), FILE_SHARE_READ, NULL,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE && rw) {
+    DWORD e = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+    /* In use elsewhere: refused, not opened read-only (it was, silently, up
+     * to 2026-12-19: the guest then saw every write fail) */
+    if (e == ERROR_SHARING_VIOLATION || e == ERROR_LOCK_VIOLATION) { *ro = HOST_OPEN_BUSY; return 0; }
+    if (h == INVALID_HANDLE_VALUE && rw) {   /* no write permission: read-only, the caller says so */
         h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
                         FILE_ATTRIBUTE_NORMAL, NULL);
-        *ro = 1;
+        e = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+        *ro = e == ERROR_SHARING_VIOLATION || e == ERROR_LOCK_VIOLATION ? HOST_OPEN_BUSY : 1;
     }
     if (h == INVALID_HANDLE_VALUE) return 0;
     *f = h;
@@ -3078,7 +3083,7 @@ static void usage(void)
          "  -ahci    -hda and -cdrom on the AHCI (SATA) controller, ports 0 and 1\n"
          "  -guest-tools [FILE]  the guest tools disc (drivers, install scripts) as a\n"
          "           second, read-only CD drive beside -cdrom; FILE defaults to\n"
-         "           vslop-tools.iso next to vslop. Build it: tools/make_guest_tools.sh\n"
+         "           vslop-tools.iso next to vslop. Build it: tools/make_guest_tools.py\n"
          "           (the default with -bios); -ide: on the IDE controller (default otherwise)\n"
          "  -accel   hypervisor to use: whp (the only one on Windows; kvm on Linux)\n"
          "  -net user  network card (virtio-net) with user-mode NAT: the guest\n"
@@ -3319,7 +3324,7 @@ static int vslop_main(int argc, char **argv)
     if (fda) { if (!disk_open(&fd_user, fda, 1, 512)) die("cannot open %s", fda); fd_geom(&fd_user); }
     if (iso) { if (!disk_open(&cd, iso, 0, 2048)) die("cannot open %s", iso); }
     if (tools_iso && !disk_open(&tools_cd, tools_iso, 0, 2048))
-        die("cannot open the guest tools disc %s (build it with tools/make_guest_tools.sh, or give -guest-tools FILE)", tools_iso);
+        die("cannot open the guest tools disc %s (build it with tools/make_guest_tools.py, or give -guest-tools FILE)", tools_iso);
     if (vdi_snapshot && !vdi_snapshot_used) die("-vbox-snapshot needs the VM's .vbox file as the disk (-hda MyVM.vbox)");
 
     debugcon_register();   /* optional modules register themselves here */
