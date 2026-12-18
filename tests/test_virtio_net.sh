@@ -13,7 +13,7 @@ B=build/virtio-net-test
 rm -rf $B; mkdir -p $B
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
 if ! echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; then SAN=""; fi
-cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -Isrc -o $B/test_virtio_net tests/test_virtio_net.c $(srcs_except src/dev/dev_virtio_net.c) $HOST_FS_POSIX
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -Isrc -o $B/test_virtio_net tests/test_virtio_net.c $(srcs_except src/dev/dev_virtio_net.c) $CTL_SRCS $HOST_FS_POSIX
 RUN=""; [ -n "$SAN" ] && setarch -R true 2>/dev/null && RUN="setarch -R"
 ASAN_OPTIONS=detect_leaks=0 $RUN $B/test_virtio_net >$B/log 2>&1 ||
     { cat $B/log; echo "FAIL: virtio-net unit test"; exit 1; }

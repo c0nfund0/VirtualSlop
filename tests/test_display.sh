@@ -16,7 +16,7 @@ SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
 if ! echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; then SAN=""; fi
 RUN=""; [ -n "$SAN" ] && setarch -R true 2>/dev/null && RUN="setarch -R"
 CF="-std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN"
-cc $CF -Isrc -o $B/test_display tests/test_display.c $MACHINE_SRCS $HOST_FS_POSIX
+cc $CF -Isrc -o $B/test_display tests/test_display.c $MACHINE_SRCS $CTL_SRCS $HOST_FS_POSIX
 ASAN_OPTIONS=detect_leaks=0 $RUN $B/test_display $B >$B/log 2>&1 || { cat $B/log; echo "FAIL: display renderer"; exit 1; }
 python3 - $B/display_text.png $B/display_13h.png <<'PY'
 import struct, sys, zlib
@@ -36,7 +36,7 @@ PY
 MSG="$(tail -n 1 $B/log)"
 SDLF=$(make -s --no-print-directory sdl-flags 2>/dev/null || true)
 if [ -n "$SDLF" ]; then
-    cc $CF $(echo "$SDLF" | sed -n 1p) -Isrc -o $B/test_display_sdl tests/test_display.c $MACHINE_SRCS $HOST_FS_POSIX $(echo "$SDLF" | sed -n 2p)
+    cc $CF $(echo "$SDLF" | sed -n 1p) -Isrc -o $B/test_display_sdl tests/test_display.c $MACHINE_SRCS $CTL_SRCS $HOST_FS_POSIX $(echo "$SDLF" | sed -n 2p)
     ASAN_OPTIONS=detect_leaks=0 SDL_VIDEODRIVER=dummy $RUN $B/test_display_sdl >$B/log_sdl 2>&1 || { cat $B/log_sdl; echo "FAIL: display renderer with the SDL2 window"; exit 1; }
     MSG="$MSG; $(tail -n 1 $B/log_sdl)"
 fi

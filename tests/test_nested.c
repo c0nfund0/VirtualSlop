@@ -5,7 +5,7 @@
  * tests/test_nested.sh. */
 #include <stdio.h>
 #include <string.h>
-#include "../src/cpu_nested.h"
+#include "core/cpu_nested.h"
 
 static int fails;
 #define EXPECT(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)

@@ -2,7 +2,7 @@
 /* src/cpu_pmu.h: a WHP guest must find no performance counters. */
 #include <stdio.h>
 #include <string.h>
-#include "../src/cpu_pmu.h"
+#include "core/cpu_pmu.h"
 
 static int fails, checks;
 #define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)

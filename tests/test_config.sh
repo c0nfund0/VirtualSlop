@@ -11,7 +11,7 @@ B=build/config-test
 rm -rf $B; mkdir -p $B/scratch
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
 if ! echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; then SAN=""; fi
-cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -o $B/test_config tests/test_config.c
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -Isrc -o $B/test_config tests/test_config.c src/core/vslop_config.c
 RUN=""; [ -n "$SAN" ] && setarch -R true 2>/dev/null && RUN="setarch -R"
 ASAN_OPTIONS=detect_leaks=0 $RUN $B/test_config $B/scratch >$B/log 2>&1 || { cat $B/log; echo "FAIL: config file unit test"; exit 1; }
 msg="$(tail -n 1 $B/log)"
@@ -19,7 +19,7 @@ msg="$(tail -n 1 $B/log)"
 MINGW=x86_64-w64-mingw32-gcc
 if [ "$CONFIG_WINE" != 0 ] && command -v wine >/dev/null && command -v $MINGW >/dev/null; then
     x86_64-w64-mingw32-windres src/vslop.rc -O coff -o $B/vslop_res.o
-    $MINGW -std=gnu11 -O1 -Wall -Wextra -Werror -Wno-unused-function -o $B/test_config.exe tests/test_config.c $B/vslop_res.o
+    $MINGW -std=gnu11 -O1 -Wall -Wextra -Werror -Wno-unused-function -Isrc -o $B/test_config.exe tests/test_config.c src/core/vslop_config.c $B/vslop_res.o
     mkdir -p $B/wscratch
     WINEDEBUG=-all timeout 120 wine $B/test_config.exe 'build\config-test\wscratch' >$B/wlog 2>&1 ||
         { cat $B/wlog; echo "FAIL: config file unit test under Wine"; exit 1; }

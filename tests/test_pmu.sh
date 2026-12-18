@@ -8,7 +8,7 @@ B=build/pmu-test
 mkdir -p $B
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
 if ! echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; then SAN=""; fi
-cc -std=gnu11 -O1 -g -Wall -Wextra $SAN -o $B/test_pmu tests/test_pmu.c
+cc -std=gnu11 -O1 -g -Wall -Wextra $SAN -Isrc -o $B/test_pmu tests/test_pmu.c
 R=$($B/test_pmu) || { echo "$R"; echo "FAIL: performance counters"; exit 1; }
 grep -q 'cpuid_pmu_filter(' src/vslop.c || { echo "FAIL: src/vslop.c does not filter CPUID for the PMU"; exit 1; }
 grep -q 'msr_is_pmu(' src/vslop.c || { echo "FAIL: src/vslop.c keeps counter MSR writes"; exit 1; }

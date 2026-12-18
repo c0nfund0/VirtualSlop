@@ -15,7 +15,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../../src/dev_pflash.h"
+#include "dev/dev_pflash.h"   /* -Isrc; linked with src/dev/dev_pflash.c */
 
 #define GUARD 64
 static uint8_t buf[GUARD + 64 * 4096 + GUARD], before[sizeof buf];

@@ -3,13 +3,16 @@
 # where its modules are (docs/CODING.md "Layout"). Run from the repository
 # root.
 #   MACHINE_SRCS   every module of the portable machine (src/core, bios,
-#                  dev, net, disk, ctl)
+#                  dev, net, disk)
+#   CTL_SRCS       the control port, GDB stub and COM1 over TCP (src/ctl):
+#                  tests/control_stub.h builds them in
 #   HOST_POSIX     the Linux host contract (sockets, threads, -share's file
 #                  system); HOST_FS_POSIX is the file system part alone
 #   HOST_WIN, HOST_FS_WIN   the same for the Windows build (MinGW, Wine)
 #   srcs_except F...  MACHINE_SRCS without the files named (a test that
 #                  builds one module itself, with its own compile-time knobs)
-MACHINE_SRCS=$(ls src/core/*.c src/bios/*.c src/dev/*.c src/net/*.c src/disk/*.c src/ctl/*.c)
+MACHINE_SRCS=$(ls src/core/*.c src/bios/*.c src/dev/*.c src/net/*.c src/disk/*.c)
+CTL_SRCS=$(ls src/ctl/*.c)
 HOST_FS_POSIX=src/host/host_fs_posix.c
 HOST_POSIX="src/host/host_posix.c $HOST_FS_POSIX"
 HOST_FS_WIN=src/host/host_fs_win.c

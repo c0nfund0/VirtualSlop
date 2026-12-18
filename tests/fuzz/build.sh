@@ -25,26 +25,30 @@ SAN="-fsanitize=fuzzer,address,undefined -fsanitize-recover=undefined -fno-sanit
 CF="-g -O1 -std=gnu11 -fno-omit-frame-pointer -Wno-unused-function -Wno-unused-parameter $SAN $EXTRA_CFLAGS"
 LIBTPMS_DIR=${LIBTPMS_DIR:-build/third_party/libtpms}
 
+. tests/srcs.sh
+M="$MACHINE_SRCS $HOST_FS_POSIX"            # the machine on fuzz_vslop.c's stub platform
+MC="$MACHINE_SRCS $CTL_SRCS $HOST_FS_POSIX" # ... and the control port (tests/control_stub.h)
+CF="$CF -Isrc"
 ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi race_ahci control gdb virtiofs virtio_gpu pflash snapshot virtio_net"
 TARGETS=${*:-$ALL}
 for t in $TARGETS; do
     case $t in
     vdi) $CLANG $CF -o "$OUT/fuzz_vdi" tests/fuzz/fuzz_vdi.c ;;
-    control) $CLANG $CF -o "$OUT/fuzz_control" tests/fuzz/fuzz_control.c ;;
-    gdb) $CLANG $CF -o "$OUT/fuzz_gdb" tests/fuzz/fuzz_gdb.c ;;
-    virtiofs) $CLANG $CF -o "$OUT/fuzz_virtiofs" tests/fuzz/fuzz_virtiofs.c ;;
-    virtio_gpu) $CLANG $CF -o "$OUT/fuzz_virtio_gpu" tests/fuzz/fuzz_virtio_gpu.c ;;
-    pflash) $CLANG $CF -o "$OUT/fuzz_pflash" tests/fuzz/fuzz_pflash.c ;;
-    snapshot) $CLANG $CF -o "$OUT/fuzz_snapshot" tests/fuzz/fuzz_snapshot.c ;;
-    virtio_net) $CLANG $CF -o "$OUT/fuzz_virtio_net" tests/fuzz/fuzz_virtio_net.c ;;
+    control) $CLANG $CF -o "$OUT/fuzz_control" tests/fuzz/fuzz_control.c $MC ;;
+    gdb) $CLANG $CF -o "$OUT/fuzz_gdb" tests/fuzz/fuzz_gdb.c $MC ;;
+    virtiofs) $CLANG $CF -o "$OUT/fuzz_virtiofs" tests/fuzz/fuzz_virtiofs.c $(srcs_except src/dev/dev_virtiofs.c) $CTL_SRCS $HOST_FS_POSIX ;;
+    virtio_gpu) $CLANG $CF -o "$OUT/fuzz_virtio_gpu" tests/fuzz/fuzz_virtio_gpu.c $MC ;;
+    pflash) $CLANG $CF -o "$OUT/fuzz_pflash" tests/fuzz/fuzz_pflash.c src/dev/dev_pflash.c ;;
+    snapshot) $CLANG $CF -o "$OUT/fuzz_snapshot" tests/fuzz/fuzz_snapshot.c $MC ;;
+    virtio_net) $CLANG $CF -o "$OUT/fuzz_virtio_net" tests/fuzz/fuzz_virtio_net.c $MC ;;
     race_ahci)   # SEC-005: two threads, no libFuzzer
         $CLANG -g -O1 -std=gnu11 -fsanitize=address -Wno-unused-function -pthread $EXTRA_CFLAGS \
-            -o "$OUT/race_ahci" tests/fuzz/race_ahci.c ;;
+            -Isrc -o "$OUT/race_ahci" tests/fuzz/race_ahci.c $M ;;
     ide2)   # IDE with the master always selected, past SEC-003 (SECURITY.md)
-        $CLANG $CF -DFZ_IDE -DFZ_AVOID_KNOWN -o "$OUT/fuzz_ide2" tests/fuzz/fuzz_vslop.c ;;
+        $CLANG $CF -DFZ_IDE -DFZ_AVOID_KNOWN -o "$OUT/fuzz_ide2" tests/fuzz/fuzz_vslop.c $M ;;
     tpm)
         if [ -f "$LIBTPMS_DIR/lib/libtpms.a" ] && [ -f /usr/include/openssl/evp.h ]; then
-            $CLANG $CF -DFZ_TPM -DVSLOP_TPM -I"$LIBTPMS_DIR/include" -o "$OUT/fuzz_tpm" tests/fuzz/fuzz_vslop.c \
+            $CLANG $CF -DFZ_TPM -DVSLOP_TPM -I"$LIBTPMS_DIR/include" -o "$OUT/fuzz_tpm" tests/fuzz/fuzz_vslop.c $M \
                 "$LIBTPMS_DIR/lib/libtpms.a" -lcrypto
             echo "fuzz_tpm: with libtpms"
         else
@@ -52,7 +56,7 @@ for t in $TARGETS; do
         fi ;;
     *)
         U=$(echo "$t" | tr a-z A-Z)
-        $CLANG $CF -DFZ_$U -o "$OUT/fuzz_$t" tests/fuzz/fuzz_vslop.c ;;
+        $CLANG $CF -DFZ_$U -o "$OUT/fuzz_$t" tests/fuzz/fuzz_vslop.c $M ;;
     esac
     case $t in race_*) echo "built $OUT/$t" ;; *) echo "built $OUT/fuzz_$t" ;; esac
 done

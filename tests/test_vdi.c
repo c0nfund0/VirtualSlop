@@ -27,8 +27,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-typedef int HostFile;
-static void die(const char *fmt, ...)
+#include "disk/disk_vdi.h"   /* -Isrc; linked with src/disk/disk_vdi.c, disk_vbox.c */
+void die(const char *fmt, ...)
 {
     va_list a;
     va_start(a, fmt);
@@ -63,22 +63,22 @@ static int host_open1(HostFile *f, const char *path, int rw)
     *f = fd;
     return 1;
 }
-static int host_open(HostFile *f, const char *path, int rw, int *ro)
+int host_open(HostFile *f, const char *path, int rw, int *ro)
 {
     *ro = 0;
     if (host_open1(f, path, rw)) return 1;
     if (rw && host_open1(f, path, 0)) { *ro = 1; return 1; }
     return 0;
 }
-static void host_close(HostFile f)
+void host_close(HostFile f)
 {
     for (int i = 0; i < 256; i++) if (hs[i].fd == f) hs[i].fd = 0;
     close(f);
 }
-static uint64_t host_size(HostFile f) { struct stat st; return fstat(f, &st) ? 0 : (uint64_t)st.st_size; }
-static int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n) { return pread(f, buf, n, (off_t)off) == (ssize_t)n; }
-static int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n) { return pwrite(f, buf, n, (off_t)off) == (ssize_t)n; }
-static int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void *ctx)
+uint64_t host_size(HostFile f) { struct stat st; return fstat(f, &st) ? 0 : (uint64_t)st.st_size; }
+int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n) { return pread(f, buf, n, (off_t)off) == (ssize_t)n; }
+int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n) { return pwrite(f, buf, n, (off_t)off) == (ssize_t)n; }
+int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void *ctx)
 {
     DIR *dp = opendir(dir);
     if (!dp) return 0;
@@ -89,9 +89,6 @@ static int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name)
     return 1;
 }
 
-/* the part of vslop_core.h's Disk that disk_vdi.h uses */
-typedef struct { HostFile h; uint64_t off, nsec; uint32_t ssz; int ro; struct Vdi *vdi; } Disk;
-#include "../src/disk_vdi.h"
 
 static uint64_t rng = 0x9E3779B97F4A7C15ULL;
 static uint64_t rnd(void) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return rng; }

@@ -10,7 +10,7 @@ B=build/fw-vars-test
 mkdir -p $B
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
 if ! echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; then SAN=""; fi
-cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -o $B/test_fw_vars tests/test_fw_vars.c
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -Isrc -o $B/test_fw_vars tests/test_fw_vars.c src/dev/dev_fw.c src/dev/dev_pflash.c
 RUN=""; [ -n "$SAN" ] && setarch -R true 2>/dev/null && RUN="setarch -R"
 ASAN_OPTIONS=detect_leaks=0 $RUN $B/test_fw_vars >$B/log 2>&1 || { cat $B/log; echo "FAIL: -bios-vars unit test"; exit 1; }
 echo "PASS: -bios-vars persistence: $(tail -n 1 $B/log)"

@@ -67,24 +67,16 @@ static void bn_lock(void)
     pthread_mutex_lock(&bn_mtx);
     if (bn_on_vcpu()) bn_lock_wait_ns += bn_now() - t0;
 }
-#define LOCK()   bn_lock()
-#define UNLOCK() pthread_mutex_unlock(&bn_mtx)
-typedef int atom_t;
-static inline atom_t bn_xchg(volatile atom_t *p, atom_t v) { atom_t o = *p; *p = v; return o; }
-#define ATOM_XCHG(p, v) bn_xchg((p), (v))
-typedef struct { uint16_t Selector; uint64_t Base; } SegReg;
-typedef int HostFile;
+void plat_lock(void) { bn_lock(); }
+void plat_unlock(void) { pthread_mutex_unlock(&bn_mtx); }
 
-#include "../src/vslop_core.h"
-#include "../src/host_posix.h"   /* host_thread(), host_event_*(): the NAT's sender thread */
-#ifdef _WIN32
-#include "../src/host_fs_win.h"   /* -share (dev_virtiofs.h) */
-#else
-#include "../src/host_fs_posix.h"
-#endif
+/* -Isrc; linked with the machine and src/host/host_posix.c (host_thread(),
+ * host_event_*(): the NAT's sender thread) and host_fs_posix.c */
+#include "core/vslop_core.h"
+const int snap_plat_here = SNAP_PLAT_NONE;
 
 /* ------------------------------------------------------- the stub platform */
-static void die(const char *fmt, ...)
+void die(const char *fmt, ...)
 {
     va_list a;
     va_start(a, fmt);
@@ -94,43 +86,46 @@ static void die(const char *fmt, ...)
     fputc('\n', stderr);
     exit(1);
 }
-static void kick(void) { }
-static uint64_t host_ns(void)
+void kick(void) { }
+/* snapshots' per-vCPU state (src/core/vslop_snap.c): not used here */
+int cpu_state_get(int cpu, struct CpuState *s) { (void)cpu; (void)s; return 0; }
+int cpu_state_set(int cpu, const struct CpuState *s) { (void)cpu; (void)s; return 0; }
+uint64_t host_ns(void)
 {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
 }
-static void host_time(HostTime *t) { HostTime h = { 2026, 12, 16, 3, 12, 34, 56 }; *t = h; }
-static void host_sleep_ms(uint32_t ms) { (void)ms; }
-static int host_open(HostFile *f, const char *path, int rw, int *ro) { (void)f; (void)path; (void)rw; (void)ro; return 0; }
-static uint64_t host_size(HostFile f) { (void)f; return 0; }
-static int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n) { (void)f; (void)off; (void)buf; (void)n; return 0; }
-static int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n) { (void)f; (void)off; (void)buf; (void)n; return 0; }
-static void host_close(HostFile f) { (void)f; }
-static int host_list_dir(const char *dir, int (*fn)(void *, const char *), void *ctx) { (void)dir; (void)fn; (void)ctx; return 0; }
-static int host_path_exists(const char *path) { (void)path; return 0; }
-static int host_save_file(const char *path, const void *p, uint32_t n) { (void)path; (void)p; (void)n; return 1; }
+void host_time(HostTime *t) { HostTime h = { 2026, 12, 16, 3, 12, 34, 56 }; *t = h; }
+void host_sleep_ms(uint32_t ms) { (void)ms; }
+int host_open(HostFile *f, const char *path, int rw, int *ro) { (void)f; (void)path; (void)rw; (void)ro; return 0; }
+uint64_t host_size(HostFile f) { (void)f; return 0; }
+int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n) { (void)f; (void)off; (void)buf; (void)n; return 0; }
+int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n) { (void)f; (void)off; (void)buf; (void)n; return 0; }
+void host_close(HostFile f) { (void)f; }
+int host_list_dir(const char *dir, int (*fn)(void *, const char *), void *ctx) { (void)dir; (void)fn; (void)ctx; return 0; }
+int host_path_exists(const char *path) { (void)path; return 0; }
+int host_save_file(const char *path, const void *p, uint32_t n) { (void)path; (void)p; (void)n; return 1; }
 static Regs bn_regs;
-static void vm_create(void) { g_apic = 1; }
-static void vm_destroy(void) { }
+void vm_create(void) { g_apic = 1; }
+void vm_destroy(void) { }
 static unsigned long bn_msis;
-static void hv_msi(uint64_t addr, uint32_t data) { (void)addr; (void)data; bn_msis++; }
-static void hv_msi_pin(int pin, uint64_t addr, uint32_t data) { (void)pin; hv_msi(addr, data); }
-static void regs_get(struct Regs *r) { *r = bn_regs; }
-static void regs_set(const struct Regs *r) { bn_regs = *r; }
-static int hv_intr_ready(void) { return 1; }
-static void hv_intr_inject(uint8_t vec) { (void)vec; }
-static void hv_intr_window(void) { }
-static void cpu_enter_pm32(uint32_t eip, uint32_t esi, uint32_t gdt_base, uint16_t gdt_limit)
+void hv_msi(uint64_t addr, uint32_t data) { (void)addr; (void)data; bn_msis++; }
+void hv_msi_pin(int pin, uint64_t addr, uint32_t data) { (void)pin; hv_msi(addr, data); }
+void regs_get(struct Regs *r) { *r = bn_regs; }
+void regs_set(const struct Regs *r) { bn_regs = *r; }
+int hv_intr_ready(void) { return 1; }
+void hv_intr_inject(uint8_t vec) { (void)vec; }
+void hv_intr_window(void) { }
+void cpu_enter_pm32(uint32_t eip, uint32_t esi, uint32_t gdt_base, uint16_t gdt_limit)
 { (void)eip; (void)esi; (void)gdt_base; (void)gdt_limit; }
-static void *host_ram_alloc(uint64_t size)
+void *host_ram_alloc(uint64_t size)
 {
     void *p = calloc(1, (size_t)size);
     if (!p) die("host_ram_alloc");
     return p;
 }
-static int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size) { (void)id; (void)host; (void)gpa; (void)size; return 1; }
+int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size) { (void)id; (void)host; (void)gpa; (void)size; return 1; }
 
 /* Real sockets, as src/vslop_kvm.c has them, with call counters. */
 static unsigned long bn_sends, bn_recvs;
@@ -138,7 +133,7 @@ static pthread_t bn_vcpu;          /* the simulated guest's (and vCPU's) thread 
 static int bn_on_vcpu(void) { return pthread_equal(pthread_self(), bn_vcpu); }
 static uint64_t bn_now(void) { return host_ns(); }
 static uint64_t bn_vcpu_send_ns;   /* time in host send() on that thread */
-static int host_net_init(void) { return 1; }
+int host_net_init(void) { return 1; }
 static intptr_t sock_nb(int s)
 {
     if (s < 0) return -1;
@@ -153,7 +148,7 @@ static struct sockaddr_in sin_of(uint32_t ip, uint16_t port)
     a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(ip); a.sin_port = htons(port);
     return a;
 }
-static intptr_t host_tcp_connect(uint32_t ip, uint16_t port)
+intptr_t host_tcp_connect(uint32_t ip, uint16_t port)
 {
     int s = (int)sock_nb(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)), one = 1;
     if (s < 0) return -1;
@@ -162,8 +157,8 @@ static intptr_t host_tcp_connect(uint32_t ip, uint16_t port)
     if (connect(s, (struct sockaddr *)&a, sizeof a) < 0 && errno != EINPROGRESS) { close(s); return -1; }
     return s;
 }
-static intptr_t host_udp_open(void) { return sock_nb(socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)); }
-static int host_sock_send(intptr_t s, const void *p, int n)
+intptr_t host_udp_open(void) { return sock_nb(socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)); }
+int host_sock_send(intptr_t s, const void *p, int n)
 {
     bn_sends++;
     int on_vcpu = pthread_equal(pthread_self(), bn_vcpu);
@@ -173,20 +168,20 @@ static int host_sock_send(intptr_t s, const void *p, int n)
     if (k >= 0) return (int)k;
     return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? 0 : -1;
 }
-static int host_sock_recv(intptr_t s, void *p, int n)
+int host_sock_recv(intptr_t s, void *p, int n)
 {
     bn_recvs++;
     ssize_t k = recv((int)s, p, (size_t)n, 0);
     if (k >= 0) return (int)k;
     return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? -1 : -2;
 }
-static int host_sock_sendto(intptr_t s, const void *p, int n, uint32_t ip, uint16_t port)
+int host_sock_sendto(intptr_t s, const void *p, int n, uint32_t ip, uint16_t port)
 { (void)s; (void)p; (void)ip; (void)port; return n; }
-static int host_sock_recvfrom(intptr_t s, void *p, int n, uint32_t *ip, uint16_t *port)
+int host_sock_recvfrom(intptr_t s, void *p, int n, uint32_t *ip, uint16_t *port)
 { (void)s; (void)p; (void)n; (void)ip; (void)port; return -1; }
-static void host_sock_shutdown(intptr_t s) { shutdown((int)s, SHUT_WR); }
-static void host_sock_close(intptr_t s) { close((int)s); }
-static int host_sock_poll(const intptr_t *s, const uint8_t *want, uint8_t *got, int n)
+void host_sock_shutdown(intptr_t s) { shutdown((int)s, SHUT_WR); }
+void host_sock_close(intptr_t s) { close((int)s); }
+int host_sock_poll(const intptr_t *s, const uint8_t *want, uint8_t *got, int n)
 {
     struct pollfd p[64];
     if (n <= 0) return 0;   /* also keeps (nfds_t)n from wrapping */
@@ -201,10 +196,10 @@ static int host_sock_poll(const intptr_t *s, const uint8_t *want, uint8_t *got, 
                                     ((p[i].revents & POLLERR) ? 4 : 0)) : 0);
     return k < 0 ? 0 : k;
 }
-static uint32_t host_dns_server(void) { return 0; }
-static int host_ping_send(uint32_t ip, const uint8_t *icmp, int n) { (void)ip; (void)icmp; (void)n; return -1; }
-static int host_ping_recv(uint32_t *ip, uint8_t *icmp, int max) { (void)ip; (void)icmp; (void)max; return -1; }
-static int host_ping_busy(void) { return 0; }
+uint32_t host_dns_server(void) { return 0; }
+int host_ping_send(uint32_t ip, const uint8_t *icmp, int n) { (void)ip; (void)icmp; (void)n; return -1; }
+int host_ping_recv(uint32_t *ip, uint8_t *icmp, int max) { (void)ip; (void)icmp; (void)max; return -1; }
+int host_ping_busy(void) { return 0; }
 
 /* ---------------------------------------------------- the host-side peer */
 static int bn_lfd;

@@ -30,6 +30,7 @@
 #define VFS_MAX_NODES   256u
 #define VFS_MAX_HANDLES 32u
 #include "../control_stub.h"
+#include "dev/dev_virtiofs.c"   /* built here, with the small tables above */
 #include <dirent.h>
 #include <ftw.h>
 #include <sys/stat.h>

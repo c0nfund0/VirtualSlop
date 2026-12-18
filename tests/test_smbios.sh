@@ -15,7 +15,7 @@ rm -f $B/*.bin
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
 if ! echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; then SAN=""; fi
 cc -std=gnu11 -O1 -g -Wall -Wextra -Wconversion -Wshadow -Werror -Wno-unused-function $SAN \
-   -o $B/test_smbios tests/test_smbios.c
+   -DSMBIOS_STANDALONE -Isrc -o $B/test_smbios tests/test_smbios.c src/dev/dev_smbios.c
 RUN=""; [ -n "$SAN" ] && setarch -R true 2>/dev/null && RUN="setarch -R"
 ASAN_OPTIONS=detect_leaks=0 $RUN $B/test_smbios $B >$B/log 2>&1 || { cat $B/log; echo "FAIL: SMBIOS unit test"; exit 1; }
 RES="$(tail -n 1 $B/log)"

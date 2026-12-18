@@ -86,11 +86,12 @@ $(B)/vslop: $(LNX_OBJS) $(TPM_A) | $(B)
 # tables with libtpms behind them, driven the way a guest driver does.
 tpm-check:
 	@test -n "$(TPM)"
-$(B)/test_tpm: tests/test_tpm.c src/dev_tpm.h src/dev_acpi.h src/tpm_ppi_aml.h $(TPM_A) | $(B)
-	$(CC) $(CFLAGS) $(TPM_CFLAGS) -Wno-unused-function -o $@ tests/test_tpm.c $(TPM_LIBS)
+TPM_TEST_SRCS := tests/test_tpm.c src/dev/dev_tpm.c src/dev/dev_acpi.c src/core/guest_mem.c
+$(B)/test_tpm: $(TPM_TEST_SRCS) $(wildcard src/*/*.h) $(TPM_A) | $(B)
+	$(CC) $(CFLAGS) $(TPM_CFLAGS) -Isrc -Wno-unused-function -o $@ $(TPM_TEST_SRCS) $(TPM_LIBS)
 # the same test built for Windows, to run under Wine (or on Windows)
-$(B)/test_tpm.exe: tests/test_tpm.c src/dev_tpm.h src/dev_acpi.h src/tpm_ppi_aml.h $(MTPM_A) | $(B)
-	$(MINGW) $(CFLAGS) $(MTPM_CFLAGS) -Wno-unused-function -o $@ tests/test_tpm.c $(MTPM_LIBS)
+$(B)/test_tpm.exe: $(TPM_TEST_SRCS) $(wildcard src/*/*.h) $(MTPM_A) | $(B)
+	$(MINGW) $(CFLAGS) $(MTPM_CFLAGS) -Isrc -Wno-unused-function -o $@ $(TPM_TEST_SRCS) $(MTPM_LIBS)
 
 windows: | $(B)
 	@if command -v $(MINGW) >/dev/null && [ -e $(WHPHDR) ]; then $(MAKE) --no-print-directory $(B)/vslop.exe $(B)/vslop-manager.exe; \
@@ -182,8 +183,9 @@ test: all
 # guest over loopback sockets, no hypervisor needed (not part of `test`).
 bench: $(B)/bench_net
 	$(B)/bench_net
-$(B)/bench_net: tests/bench_net.c src/vslop_core.h $(wildcard src/dev_*.h) $(wildcard src/net_*.h) | $(B)
-	$(CC) $(CFLAGS) -Wno-unused-function -pthread -o $@ tests/bench_net.c
+BENCH_SRCS := tests/bench_net.c $(foreach d,core bios dev net disk,$(wildcard src/$(d)/*.c)) src/host/host_posix.c src/host/host_fs_posix.c
+$(B)/bench_net: $(BENCH_SRCS) $(wildcard src/*/*.h) | $(B)
+	$(CC) $(CFLAGS) -Isrc -Wno-unused-function -pthread -o $@ $(BENCH_SRCS)
 
 # libFuzzer targets for the device models (needs clang; not part of `test`).
 # Run them with tests/fuzz/run.sh; see SECURITY.md.

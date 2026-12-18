@@ -30,13 +30,13 @@
 #define O_BINARY 0
 #endif
 
-/* ---- what dev_fw.h needs from vslop_core.h and the platform */
-typedef int HostFile;
-#define MAYBE_UNUSED __attribute__((unused))
+#include "core/vslop_core.h"   /* -Isrc; linked with src/dev/dev_fw.c and dev_pflash.c */
+
+/* ---- what dev_fw.c needs from the rest of the machine and the platform */
 static jmp_buf die_jmp;
 static int die_expected;
 static char die_msg[1024];
-static void die(const char *fmt, ...)
+void die(const char *fmt, ...)
 {
     va_list a;
     va_start(a, fmt);
@@ -46,7 +46,7 @@ static void die(const char *fmt, ...)
     fprintf(stderr, "test_fw_vars: %s\n", die_msg);
     exit(1);
 }
-static int host_open(HostFile *f, const char *path, int rw, int *ro)
+int host_open(HostFile *f, const char *path, int rw, int *ro)
 {
     *ro = 0;
     int h = open(path, (rw ? O_RDWR : O_RDONLY) | O_BINARY);
@@ -54,13 +54,13 @@ static int host_open(HostFile *f, const char *path, int rw, int *ro)
     *f = h;
     return 1;
 }
-static uint64_t host_size(HostFile f) { struct stat st; return fstat(f, &st) ? 0 : (uint64_t)st.st_size; }
-static int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
+uint64_t host_size(HostFile f) { struct stat st; return fstat(f, &st) ? 0 : (uint64_t)st.st_size; }
+int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
 { return lseek(f, (off_t)off, SEEK_SET) == (off_t)off && read(f, buf, n) == (int)n; }
-static void host_close(HostFile f) { close(f); }
+void host_close(HostFile f) { close(f); }
 static int saves;
-static int host_path_exists(const char *path) { (void)path; return 0; }
-static int host_save_file(const char *path, const void *p, uint32_t n)
+int host_path_exists(const char *path) { (void)path; return 0; }
+int host_save_file(const char *path, const void *p, uint32_t n)
 {
     char tmp[4096];
     snprintf(tmp, sizeof tmp, "%s.new", path);
@@ -72,20 +72,19 @@ static int host_save_file(const char *path, const void *p, uint32_t n)
     return ok && rename(tmp, path) == 0;
 }
 static uint64_t now_ns = 1;
-static uint64_t host_ns(void) { return now_ns; }
+uint64_t host_ns(void) { return now_ns; }
 typedef struct { uint64_t lo, hi; uint64_t (*rd)(void *, uint64_t, int); void (*wr)(void *, uint64_t, int, uint64_t); } Mmio;
 static Mmio mm;
 static int nmm;
-static int bus_add_mmio(uint64_t lo, uint64_t hi, uint64_t (*rd)(void *, uint64_t, int),
+int bus_add_mmio(uint64_t lo, uint64_t hi, uint64_t (*rd)(void *, uint64_t, int),
                         void (*wr)(void *, uint64_t, int, uint64_t), void *ctx)
 { (void)ctx; mm.lo = lo; mm.hi = hi; mm.rd = rd; mm.wr = wr; return nmm++; }
 /* fw_init() references these; never called here. */
-static uint8_t *gpa_fixed(uint64_t a, uint64_t n) { (void)a; (void)n; abort(); }
-static void cmos_mem_sizes(void) { abort(); }
+uint8_t *gpa_fixed(uint64_t a, uint64_t n) { (void)a; (void)n; abort(); }
+void cmos_mem_sizes(void) { abort(); }
 
-static uint8_t *fw_img, *fw_mem;
-static uint32_t fw_size, fw_flash_len;
-#include "../src/dev_fw.h"
+uint8_t *fw_img, *fw_mem;
+uint32_t fw_size, fw_flash_len;
 
 static int fails, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; fprintf(stderr, "FAIL line %d: ", __LINE__); \

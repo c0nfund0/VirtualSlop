@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 command -v qemu-img >/dev/null || { echo "SKIP: VDI test (needs qemu-img)"; exit 0; }
 B=build/vdi-test
 mkdir -p $B
-cc -std=gnu11 -O2 -Wall -Wextra -o $B/test_vdi tests/test_vdi.c
+cc -std=gnu11 -O2 -Wall -Wextra -Isrc -o $B/test_vdi tests/test_vdi.c src/disk/disk_vdi.c src/disk/disk_vbox.c
 
 # 40 MB of data with holes: random 1 MB pieces, zeros elsewhere
 python3 - "$B/data.raw" <<'EOF'

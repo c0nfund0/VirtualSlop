@@ -3,7 +3,7 @@
  * (Home: one package only) and Linux read CPUID. */
 #include <stdio.h>
 #include <string.h>
-#include "../src/cpu_topo.h"
+#include "core/cpu_topo.h"
 
 static int fails, checks;
 #define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)

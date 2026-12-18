@@ -9,7 +9,7 @@
  *
  *   test_config DIR     DIR: a scratch folder for the file tests
  */
-#include "../src/vslop_config.h"
+#include "core/vslop_config.h"
 
 static int fails, checks;
 #define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)

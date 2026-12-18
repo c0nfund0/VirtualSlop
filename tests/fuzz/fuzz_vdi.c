@@ -28,9 +28,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef int HostFile;
+#include "disk/disk_vdi.h"   /* -Isrc; disk_vdi.c and disk_vbox.c are built below */
 static jmp_buf fz_jmp;
-static void die(const char *fmt, ...)
+void die(const char *fmt, ...)
 {
 #ifdef FZ_VERBOSE
     va_list a;
@@ -69,7 +69,7 @@ static void fz_canon(const char *in, char *out, size_t cap)
     if (!k) { out[0] = '/'; out[1] = 0; }
 }
 
-static int host_open(HostFile *f, const char *path, int rw, int *ro)
+int host_open(HostFile *f, const char *path, int rw, int *ro)
 {
     char c[512];
     fz_canon(path, c, sizeof c);
@@ -89,9 +89,9 @@ static int host_open(HostFile *f, const char *path, int rw, int *ro)
     }
     return 0;
 }
-static void host_close(HostFile f) { if (!fz_h[f].open) abort(); fz_h[f].open = 0; }
-static uint64_t host_size(HostFile f) { return fz_n[fz_h[f].file]; }
-static int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
+void host_close(HostFile f) { if (!fz_h[f].open) abort(); fz_h[f].open = 0; }
+uint64_t host_size(HostFile f) { return fz_n[fz_h[f].file]; }
+int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
 {
     int i = fz_h[f].file;
     if (!fz_h[f].open) abort();
@@ -99,7 +99,7 @@ static int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
     memcpy(buf, fz_p[i] + off, n);
     return 1;
 }
-static int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
+int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
 {
     int i = fz_h[f].file;
     if (!fz_h[f].open || !fz_h[f].rw) abort();   /* a write through a read-only handle */
@@ -109,7 +109,7 @@ static int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
     if (off + n > fz_n[i]) fz_n[i] = off + n;
     return 1;
 }
-static int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void *ctx)
+int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void *ctx)
 {
     char c[512];
     fz_canon(dir, c, sizeof c);
@@ -123,14 +123,14 @@ static int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name)
     return 1;
 }
 
-/* the part of vslop_core.h's Disk that disk_vdi.h uses */
-typedef struct { HostFile h; uint64_t off, nsec; uint32_t ssz; int ro; struct Vdi *vdi; } Disk;
 #ifdef FZ_VERBOSE   /* -DFZ_VERBOSE: vslop's messages, to see what an input does */
-#include "../../src/disk_vdi.h"
+#include "disk/disk_vdi.c"
+#include "disk/disk_vbox.c"
 #else
 static int fz_fprintf(FILE *f, const char *fmt, ...) { (void)f; (void)fmt; return 0; }   /* quiet */
 #define fprintf fz_fprintf
-#include "../../src/disk_vdi.h"
+#include "disk/disk_vdi.c"
+#include "disk/disk_vbox.c"
 #undef fprintf
 #endif
 

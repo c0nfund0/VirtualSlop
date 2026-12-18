@@ -15,8 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#define SMBIOS_STANDALONE
-#include "../src/dev_smbios.h"
+#include "dev/dev_smbios.h"   /* -Isrc; linked with src/dev/dev_smbios.c built -DSMBIOS_STANDALONE */
 
 static int checks, fails;
 #define CHECK(c) do { checks++; if (!(c)) { fails++; fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)

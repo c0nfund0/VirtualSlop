@@ -13,6 +13,8 @@
 # NET_THREAD_RUNS=N repeats each run N times (default 1).
 set -e
 cd "$(dirname "$0")/.."
+. tests/srcs.sh
+NT_SRCS="$(srcs_except src/net/net_user.c) $HOST_FS_POSIX"   # net_user.c: built in the test, with its knobs
 B=build/net-thread-test
 mkdir -p $B
 N=${NET_THREAD_RUNS:-1}
@@ -20,7 +22,7 @@ CF="-std=gnu11 -g -Wall -Wextra -Werror -Wno-unused-function -pthread"
 fail() { cat $B/log; echo "FAIL: network sender thread: $1"; exit 1; }
 # setarch -R: the sanitizers' runtimes do not cope with every address layout here
 R=""; setarch -R true 2>/dev/null && R="setarch -R"
-cc -O2 $CF -o $B/plain tests/test_net_thread.c
+cc -O2 $CF -Isrc -o $B/plain tests/test_net_thread.c $NT_SRCS
 i=0; while [ $i -lt "$N" ]; do
     $B/plain >$B/log 2>&1 || fail "plain run"
     $B/plain -noreset -active 60 -conns 300 -stall 20 >$B/log 2>&1 || fail "run with the budget exhausted"
@@ -30,7 +32,7 @@ done
 summary="plain, budget-exhausted and no-thread runs"
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
 if echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; then
-    cc -O1 $CF $SAN -o $B/asan tests/test_net_thread.c
+    cc -O1 $CF $SAN -Isrc -o $B/asan tests/test_net_thread.c $NT_SRCS
     i=0; while [ $i -lt "$N" ]; do
         ASAN_OPTIONS=detect_leaks=0 $R $B/asan -conns 160 >$B/log 2>&1 || fail "AddressSanitizer run"
         i=$((i + 1))
@@ -38,7 +40,7 @@ if echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; th
     summary="$summary, ASan+UBSan"
 fi
 if echo 'int main(void){return 0;}' | cc -fsanitize=thread -x c -o $B/probe - 2>/dev/null && TSAN_OPTIONS=report_bugs=0 $R $B/probe 2>/dev/null; then
-    cc -O1 $CF -fsanitize=thread -o $B/tsan tests/test_net_thread.c
+    cc -O1 $CF -fsanitize=thread -Isrc -o $B/tsan tests/test_net_thread.c $NT_SRCS
     i=0; while [ $i -lt "$N" ]; do
         TSAN_OPTIONS=halt_on_error=1 $R $B/tsan -conns 80 -maxlen 300000 >$B/log 2>&1 || fail "ThreadSanitizer run"
         i=$((i + 1))
