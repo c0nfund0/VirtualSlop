@@ -30,6 +30,7 @@
 #include "dev/dev_virtio_net.h"
 #include "dev/dev_virtio_serial.h"
 #include "dev/dev_virtio_input.h"
+#include "dev/dev_virtio_blk.h"
 #include "bios/bios_boot.h"
 #include "dev/dev_fw.h"
 #include "core/linux_boot.h"
@@ -60,6 +61,7 @@ void legacy_devices_register(void)
     virtiofs_register(); /* one device per -share */
     virtio_serial_register(); /* -agent: the guest agent's port */
     virtio_input_register(); /* -virtio-input: keyboard and tablet */
+    virtio_blk_register(); /* -hd-bus virtio: -hda on virtio-blk */
 }
 
 /* -------------------------------------------------------------- system */
@@ -183,6 +185,7 @@ void machine_poll(void)
     xhci_poll();
     vser_poll();
     vin_poll();
+    vblk_poll();
     fw_vars_poll();
     tpm_state_poll();
 }

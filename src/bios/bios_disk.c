@@ -14,6 +14,11 @@ Disk tools_cd;
  * default (-1) the AHCI one with a UEFI firmware (-bios), else IDE. */
 int g_ahci = -1;
 int ahci_has_disks(void) { return g_ahci > 0 || (g_ahci < 0 && fw_size); }
+#ifndef HD_BUS_DEFAULT        /* a test build may change the default (-DHD_BUS_DEFAULT=2: virtio) */
+#define HD_BUS_DEFAULT (-1)
+#endif
+int g_hd_bus = HD_BUS_DEFAULT;
+int hd_bus(void) { return g_hd_bus >= 0 ? g_hd_bus : ahci_has_disks() ? HD_BUS_AHCI : HD_BUS_IDE; }
 const char *boot_order = "cda";
 int et_valid, et_media, et_seg, et_cnt;
 uint32_t et_rba;
@@ -104,6 +109,12 @@ int disk_discard(Disk *d, uint64_t lba, uint64_t cnt)
     host_punch(d->h, off, n);
     host_io_error();
     return 1;
+}
+int disk_flush(Disk *d)
+{
+    if (!d->present || d->ro) return 1;
+    if (d->vdi) return d->vdi->mem || !d->vdi->has_h ? 1 : host_flush(d->vdi->h);
+    return host_flush(d->h);
 }
 static int disk_rw_do(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr)
 {

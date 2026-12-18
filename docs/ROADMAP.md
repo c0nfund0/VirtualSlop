@@ -221,6 +221,9 @@ loader and a disk controller. Needs only what Stage 2 already has, made real.
 ## Stage 4 - modern guests
 - UEFI via OVMF image; ACPI tables; PCI bus with config space
 - virtio-blk, virtio-net (or e1000), a framebuffer GPU (bochs/std-VGA or virtio-gpu) - std-VGA done; virtio-gpu in Stage D;
+  virtio-blk done (`-hd-bus virtio`, 2026-12-19: Linux on KVM and WHP, OVMF
+  and the built-in BIOS boot from it; still to do: Windows' viostor in a
+  guest, the switch of an installed Windows; multiqueue);
   e1000e done; virtio-net done (`-net user,model=virtio`, 2026-12-18: Linux on
   KVM and WHP; still to do: Windows' NetKVM in a guest, then make it the
   default for guests that have the driver; multiqueue; a control queue)

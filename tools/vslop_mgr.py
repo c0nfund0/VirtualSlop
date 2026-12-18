@@ -125,6 +125,7 @@ OPTIONS = {
     "-nested": None, "-gditext": None, "-kbd": "kbd", "-rtc": "rtc", "-vga": "vga", "-share": "share", "-uuid": "uuid",
     "-display": "display", "-attach": "attach", "-werror": "werror", "-disk-reserve": "uint", "-close": "close",
     "-on-crash": "oncrash",
+    "-hd-bus": "hdbus",
     "-agent": None, "-noagent": None, "-agent-dir": "agentdir", "-agent-clip": "agentmode", "-agent-files": "agentmode",
     "-virtio-input": None, "-profile": "profile",
     # Linux build only (scripted runs)
@@ -417,6 +418,9 @@ class Manager:
         elif kind == "oncrash":
             if v not in ("stop", "exit"):
                 raise Refused("-on-crash: stop or exit")
+        elif kind == "hdbus":
+            if v not in ("ide", "ahci", "sata", "virtio"):
+                raise Refused("-hd-bus: ide, ahci or virtio")
         elif kind == "display":
             if v not in ("window", "none", "sdl", "term"):
                 raise Refused("-display: window or none (Linux: sdl, term)")

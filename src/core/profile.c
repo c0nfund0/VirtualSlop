@@ -18,10 +18,9 @@
 #endif
 int g_profile_secure = PROFILE_DEFAULT;
 
-/* virtio-blk (branch feature/virtio-blk, -hd-bus ide|ahci|virtio): when it
- * is merged, define PROFILE_HD_VIRTIO here and set its bus in
- * profile_finish() (`g_hd_bus = HD_BUS_VIRTIO;`); -hda is then allowed. */
-/* #define PROFILE_HD_VIRTIO 1 */
+/* The hard disk (-hda) goes on virtio-blk (-hd-bus virtio, set in
+ * profile_finish()); any other -hd-bus is refused. */
+#define PROFILE_HD_VIRTIO 1
 
 int profile_option(int argc, char **argv, int *i)
 {
@@ -46,7 +45,7 @@ static int takes_value(const char *a)
         "-fda", "-cdrom", "-boot", "-keys", "-expect", "-waitfor", "-failon", "-timeout", "-settle", "-screenshot",
         "-display", "-close", "-kbd", "-vga", "-uuid", "-rtc", "-tpm", "-snapdir", "-share", "-control", "-serial",
         "-smp", "-accel", "-attach", "-attach-owner", "-service", "-service-timeout", "-net", "-werror",
-        "-disk-reserve", "-agent-dir", "-agent-clip", "-agent-files", "-profile", "-compact", "-hd-bus",
+        "-disk-reserve", "-agent-dir", "-agent-clip", "-agent-files", "-profile", "-compact", "-hd-bus", "-on-crash",
     };
     for (size_t k = 0; k < sizeof one / sizeof one[0]; k++)
         if (!strcmp(a, one[k])) return 1;
@@ -89,6 +88,9 @@ int profile_check(int argc, char **argv, char *err, size_t errn)
 #ifndef PROFILE_HD_VIRTIO
         else if (!strcmp(a, "-hda") || !strcmp(a, "-vbox-snapshot"))
             REFUSE("%s: the hard disk goes on virtio-blk, which this build does not have yet (boot from -cdrom or -kernel)", a);
+#else
+        else if (!strcmp(a, "-hd-bus") && strcmp(v, "virtio"))
+            REFUSE("-hd-bus %s: the hard disk is on virtio-blk (-hd-bus virtio)", v);
 #endif
         else if (!strcmp(a, "-vga") && strcmp(v, "virtio")) REFUSE("-vga %s: the display is virtio-gpu (-vga virtio)", v);
         else if (!strcmp(a, "-net") && strcmp(v, "none")) {
@@ -136,6 +138,7 @@ void profile_finish(int argc, char **argv)
     g_usb = 0;
     g_ide = 0;
     g_ahci = cd;                   /* AHCI for the CD-ROMs only; none without one */
+    g_hd_bus = HD_BUS_VIRTIO;      /* -hda on virtio-blk */
     if (g_net) { g_net_virtio = 1; g_net_nohost = 1; g_net_restrict = 1; }
     int files_off = agent_profile_secure();
     fprintf(stderr, "vslop: -profile secure: virtio-gpu, virtio-input%s%s; not on the bus: IDE, e1000e, xHCI/USB, std-VGA alone%s\n",

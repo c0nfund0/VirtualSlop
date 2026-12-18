@@ -1099,6 +1099,11 @@ static const char *const close_values[4] = { "ask", "background", "shutdown", "p
 static const wchar_t *const close_labels[4] = {
     L"Ask (default)", L"Keep the VM running in the background", L"Shut down the guest (power button)", L"Turn the VM off at once" };
 
+/* Settings' "Hard disk controller" (vslop -hd-bus): the first is the default, not written */
+static const char *const hdbus_values[4] = { NULL, "ide", "ahci", "virtio" };
+static const wchar_t *const hdbus_labels[4] = {
+    L"Default (SATA with UEFI, else IDE)", L"IDE", L"SATA (AHCI)", L"virtio-blk (fastest; Windows: viostor first)" };
+
 static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 {
     static VmItem *it;
@@ -1159,6 +1164,11 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             int ck = 0;
             for (int k = 1; k < 4; k++) if (cl && !strcmp(cl, close_values[k])) ck = k;
             SendDlgItemMessageW(d, IDC_CLOSE, CB_SETCURSEL, ck, 0);
+            const char *hb = mgr_other_get(vm, "hd-bus");
+            for (int k = 0; k < 4; k++) SendDlgItemMessageW(d, IDC_HDBUS, CB_ADDSTRING, 0, (LPARAM)hdbus_labels[k]);
+            int hk = 0;
+            for (int k = 1; k < 4; k++) if (hb && (!strcmp(hb, hdbus_values[k]) || (k == 2 && !strcmp(hb, "sata")))) hk = k;
+            SendDlgItemMessageW(d, IDC_HDBUS, CB_SETCURSEL, hk, 0);
             SendDlgItemMessageW(d, IDC_VGA, CB_ADDSTRING, 0, (LPARAM)L"virtio-vga (default)");
             SendDlgItemMessageW(d, IDC_VGA, CB_ADDSTRING, 0, (LPARAM)L"Standard VGA only");
             SendDlgItemMessageW(d, IDC_VGA, CB_SETCURSEL, vga && !strcmp(vga, "std"), 0);
@@ -1267,10 +1277,12 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 if (IsDlgButtonChecked(d, IDC_TOOLS) && !gt[0]) tools_default(gt, sizeof gt);
                 int std = SendDlgItemMessageW(d, IDC_VGA, CB_GETCURSEL, 0, 0) == 1;
                 int close_sel = (int)SendDlgItemMessageW(d, IDC_CLOSE, CB_GETCURSEL, 0, 0);
+                int hb_sel = (int)SendDlgItemMessageW(d, IDC_HDBUS, CB_GETCURSEL, 0, 0);
                 const char *was = mgr_other_get(&v, "vga");
                 if (!mgr_other_set(&v, "vga", std ? "std" : (was ? "virtio" : NULL)) ||
                     !mgr_other_set(&v, "display", IsDlgButtonChecked(d, IDC_HEADLESS) ? "none" : NULL) ||
                     !mgr_other_set(&v, "close", close_sel > 0 && close_sel < 4 ? close_values[close_sel] : NULL) ||
+                    !mgr_other_set(&v, "hd-bus", hb_sel > 0 && hb_sel < 4 ? hdbus_values[hb_sel] : NULL) ||
                     !mgr_other_set(&v, "uuid", uu[0] ? uu : NULL) ||
                     !mgr_other_set(&v, "guest-tools", IsDlgButtonChecked(d, IDC_TOOLS) ? gt : NULL)) {
                     ask(d, MB_OK | MB_ICONWARNING, "Too many other options in vm.cfg.");
@@ -2042,9 +2054,12 @@ static int selftest(const wchar_t *libarg)
            "settings dialog shows display, UUID, guest tools (%s, %s)", u, t);
         ST(SendDlgItemMessageW(sd, IDC_CLOSE, CB_GETCURSEL, 0, 0) == 0 && SendDlgItemMessageW(sd, IDC_CLOSE, CB_GETCOUNT, 0, 0) == 4,
            "settings dialog: closing the window = ask");
+        ST(SendDlgItemMessageW(sd, IDC_HDBUS, CB_GETCURSEL, 0, 0) == 0 && SendDlgItemMessageW(sd, IDC_HDBUS, CB_GETCOUNT, 0, 0) == 4,
+           "settings dialog: hard disk controller = default");
         /* change them through the dialog: headless on, a new UUID, no guest tools, virtio, close to the background */
         CheckDlgButton(sd, IDC_HEADLESS, BST_CHECKED);
         SendDlgItemMessageW(sd, IDC_CLOSE, CB_SETCURSEL, 1, 0);
+        SendDlgItemMessageW(sd, IDC_HDBUS, CB_SETCURSEL, 3, 0);
         SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDC_UUID_NEW, BN_CLICKED), 0);
         CheckDlgButton(sd, IDC_TOOLS, BST_UNCHECKED);
         SendDlgItemMessageW(sd, IDC_VGA, CB_SETCURSEL, 0, 0);
@@ -2059,6 +2074,7 @@ static int selftest(const wchar_t *libarg)
            !mgr_other_get(sv, "guest-tools") && !strcmp(mgr_other_get(sv, "vga"), "virtio") && sv->nested && !strcmp(sv->kbd, "fi"),
            "settings saved: display none, the new UUID, no guest tools, vga virtio, the rest kept");
         ST(sv && mgr_other_get(sv, "close") && !strcmp(mgr_other_get(sv, "close"), "background"), "settings saved: close = background");
+        ST(sv && mgr_other_get(sv, "hd-bus") && !strcmp(mgr_other_get(sv, "hd-bus"), "virtio"), "settings saved: hd-bus = virtio");
         sd = NULL;
     }
     if (sd) DestroyWindow(sd);

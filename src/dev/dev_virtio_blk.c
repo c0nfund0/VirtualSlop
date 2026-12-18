@@ -1,0 +1,360 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* dev_virtio_blk.c - see dev_virtio_blk.h. */
+#include "dev/dev_virtio_blk.h"
+#include "dev/dev_pci.h"
+#include "core/guest_mem.h"
+#include "disk/disk_guard.h"
+#include "disk/disk_vdi.h"
+
+#define VBLK_HDR    16u
+#define VBLK_HELD   (-1)        /* vblk_req(): the request is held (disk_guard.h) */
+
+struct vb_state vb;
+
+static void vb_p16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void vb_p32(uint8_t *p, uint32_t v) { vb_p16(p, v); vb_p16(p + 2, v >> 16); }
+static uint32_t vb_g32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint64_t vb_g64(const uint8_t *p) { return vb_g32(p) | (uint64_t)vb_g32(p + 4) << 32; }
+
+/* VSLOP_DEBUG=vblk: requests that fail, and the first few of each kind */
+static int vb_dbg(void)
+{
+    static int seen, on;
+    return debug_on("vblk", &seen, &on);
+}
+
+int vblk_option(int argc, char **argv, int *i)
+{
+    if (strcmp(argv[*i], "-hd-bus") && strcmp(argv[*i], "--hd-bus")) return 0;
+    if (*i + 1 >= argc) die("-hd-bus: ide, ahci or virtio");
+    const char *b = argv[++*i];
+    if (!strcmp(b, "ide")) g_hd_bus = HD_BUS_IDE;
+    else if (!strcmp(b, "ahci") || !strcmp(b, "sata")) g_hd_bus = HD_BUS_AHCI;
+    else if (!strcmp(b, "virtio")) g_hd_bus = HD_BUS_VIRTIO;
+    else die("-hd-bus: ide, ahci or virtio, not %s", b);
+    return 1;
+}
+
+static int vblk_running(void)
+{
+    return vb.v.pci && vb.disk && (vb.v.status & VIRTIO_S_DRIVER_OK) && !(vb.v.status & VIRTIO_S_NEEDS_RST) &&
+           vio_dma_ok(&vb.v);
+}
+static int vblk_has(uint64_t f) { return (vb.v.drv_features & f) == f; }
+
+/* The guest-memory ranges of bytes [off, off + n) of the chain's readable
+ * (wr = 0) or writable part, into vb.rng. Their count, or -1 if the chain
+ * is shorter (cannot happen: the caller sized n from it). */
+static int vblk_ranges(const VioChain *c, int wr, uint64_t off, uint64_t n)
+{
+    uint32_t s0 = wr ? c->nrd : 0, s1 = wr ? c->nrd + c->nwr : c->nrd;
+    int k = 0;
+    for (uint32_t s = s0; s < s1 && n; s++) {
+        uint64_t l = c->seg[s].len;
+        if (off >= l) { off -= l; continue; }
+        uint64_t take = l - off < n ? l - off : n;
+        vb.rng[k].addr = c->seg[s].addr + off;   /* addr + len was checked at pop */
+        vb.rng[k].len = (uint32_t)take;
+        k++;
+        n -= take; off = 0;
+    }
+    return n ? -1 : k;
+}
+
+static uint8_t *vblk_bounce(void)
+{
+    if (!vb.bounce) vb.bounce = (uint8_t *)malloc(VBLK_BOUNCE);
+    return vb.bounce;
+}
+
+/* IN or OUT of n bytes at sector lba; data at chain offset `doff` of the
+ * writable (IN) or readable (OUT) part. A status, or VBLK_HELD. */
+static int vblk_rw(Disk *d, int out, uint64_t lba, uint64_t doff, uint64_t n)
+{
+    VioChain *c = &vb.ch;
+    if (n % 512 || n > VBLK_REQ_MAX || lba > d->nsec || n / 512 > d->nsec - lba) return VBLK_S_IOERR;
+    if (out && d->ro) return VBLK_S_IOERR;
+    if (!n) return VBLK_S_OK;
+    int nr = vblk_ranges(c, out ? 0 : 1, doff, n), direct = nr > 0;
+    for (int i = 0; i < nr && direct; i++) if (vb.rng[i].len % 512) direct = 0;
+    if (direct) {   /* whole sectors in every buffer: straight between the image and guest memory */
+        uint64_t s = lba;
+        for (int i = 0; i < nr; i++) {
+            uint8_t *g = gpa_ptr(vb.rng[i].addr, vb.rng[i].len);
+            uint32_t cnt = vb.rng[i].len / 512;
+            if (!g) return VBLK_S_IOERR;
+            if (out) {
+                int r = disk_write_hold(d, s, cnt, g);
+                if (r == DISK_HOLD) return VBLK_HELD;
+                if (!r) return VBLK_S_IOERR;
+            } else if (!disk_rw(d, s, cnt, g, 0)) return VBLK_S_IOERR;
+            s += cnt;
+        }
+        return VBLK_S_OK;
+    }
+    uint8_t *b = vblk_bounce();
+    if (!b) return VBLK_S_IOERR;
+    vb.bounced++;
+    for (uint64_t off = 0; off < n; off += VBLK_BOUNCE) {
+        uint32_t k = n - off < VBLK_BOUNCE ? (uint32_t)(n - off) : VBLK_BOUNCE;
+        if (out) {
+            if (vio_read(&vb.v, c, doff + off, b, k) != k) return VBLK_S_IOERR;
+            int r = disk_write_hold(d, lba + off / 512, k / 512, b);
+            if (r == DISK_HOLD) return VBLK_HELD;
+            if (!r) return VBLK_S_IOERR;
+        } else {
+            if (!disk_rw(d, lba + off / 512, k / 512, b, 0)) return VBLK_S_IOERR;
+            if (vio_write(&vb.v, c, doff + off, b, k) != k) return VBLK_S_IOERR;
+        }
+    }
+    return VBLK_S_OK;
+}
+
+/* Zeros in sectors [lba, lba + cnt): punched out of a raw image when the
+ * guest allows unmapping (holes read as zeros), else written. */
+static int vblk_zero(Disk *d, uint64_t lba, uint64_t cnt, int unmap)
+{
+    if (unmap && !d->vdi) {
+        if (host_punch(d->h, d->off + lba * 512, cnt * 512)) return VBLK_S_OK;
+        host_io_error();   /* not supported here: write them */
+    }
+    uint8_t *b = vblk_bounce();
+    if (!b) return VBLK_S_IOERR;
+    memset(b, 0, VBLK_BOUNCE);
+    for (uint64_t s = 0; s < cnt; s += VBLK_BOUNCE / 512) {
+        uint32_t k = cnt - s < VBLK_BOUNCE / 512 ? (uint32_t)(cnt - s) : VBLK_BOUNCE / 512;
+        int r = disk_write_hold(d, lba + s, k, b);
+        if (r == DISK_HOLD) return VBLK_HELD;
+        if (!r) return VBLK_S_IOERR;
+    }
+    return VBLK_S_OK;
+}
+
+/* DISCARD / WRITE_ZEROES: 16-byte ranges {sector, num_sectors, flags},
+ * every one checked before any is applied. *cost: bytes for the budget. */
+static int vblk_ranges_op(Disk *d, int wz, uint64_t n, uint64_t *cost)
+{
+    uint8_t r[VBLK_DISCARD_SEG * 16];
+    if (!vblk_has(wz ? VBLK_F_WRITE_ZEROES : VBLK_F_DISCARD)) return VBLK_S_UNSUPP;
+    if (!n || n % 16 || n > sizeof r || d->ro) return VBLK_S_IOERR;
+    if (vio_read(&vb.v, &vb.ch, VBLK_HDR, r, n) != n) return VBLK_S_IOERR;
+    for (uint64_t i = 0; i < n; i += 16) {
+        uint64_t lba = vb_g64(r + i), cnt = vb_g32(r + i + 8);
+        uint32_t fl = vb_g32(r + i + 12);
+        if (fl & ~(wz ? 1u : 0u)) return VBLK_S_UNSUPP;           /* unmap: write-zeroes only */
+        if (cnt > (wz ? VBLK_WZ_MAX : VBLK_DISCARD_MAX) || lba > d->nsec || cnt > d->nsec - lba) return VBLK_S_IOERR;
+    }
+    for (uint64_t i = 0; i < n; i += 16) {
+        uint64_t lba = vb_g64(r + i), cnt = vb_g32(r + i + 8);
+        if (!cnt) continue;
+        if (wz) {
+            int st = vblk_zero(d, lba, cnt, vb_g32(r + i + 12) & 1);
+            if (st) return st;
+            *cost += cnt * 512;
+        } else if (!disk_discard(d, lba, cnt)) return VBLK_S_IOERR;
+    }
+    *cost += 65536;
+    return VBLK_S_OK;
+}
+
+/* Run the request in vb.ch. The bytes written into its writable part
+ * (status included), or VBLK_HELD. *cost: data bytes moved. */
+static int64_t vblk_req(uint64_t *cost)
+{
+    VioChain *c = &vb.ch;
+    Disk *d = vb.disk;
+    uint8_t h[VBLK_HDR];
+    if (c->rd_len < VBLK_HDR || !c->wr_len) { vio_bad(&vb.v, "virtio-blk request without a header or a status byte"); return 0; }
+    if (vio_read(&vb.v, c, 0, h, VBLK_HDR) != VBLK_HDR) return 0;
+    uint32_t type = vb_g32(h);
+    uint64_t lba = vb_g64(h + 8), wlen = c->wr_len - 1, written = 1;
+    int st;
+    switch (type) {
+    case VBLK_T_IN:
+        st = vblk_rw(d, 0, lba, 0, wlen);
+        if (st == VBLK_S_OK) { written += wlen; *cost += wlen; }
+        break;
+    case VBLK_T_OUT:
+        st = vblk_rw(d, 1, lba, VBLK_HDR, c->rd_len - VBLK_HDR);
+        *cost += c->rd_len - VBLK_HDR;
+        break;
+    case VBLK_T_FLUSH:
+        if (!vblk_has(VBLK_F_FLUSH)) { st = VBLK_S_UNSUPP; break; }
+        host_io_error();
+        st = VBLK_S_OK;
+        if (!disk_flush(d)) {
+            int k = host_io_error();
+            st = k != HOST_IO_OK && disk_guard_failed(d, k, 1) ? VBLK_HELD : VBLK_S_IOERR;
+        }
+        break;
+    case VBLK_T_GET_ID: {
+        uint8_t id[20] = "VSLOP-VD-0001";
+        uint64_t k = wlen < 20 ? wlen : 20;
+        vio_write(&vb.v, c, 0, id, k);
+        written += k;
+        st = VBLK_S_OK;
+        break; }
+    case VBLK_T_DISCARD:
+    case VBLK_T_WRITE_ZEROES:
+        st = vblk_ranges_op(d, type == VBLK_T_WRITE_ZEROES, c->rd_len - VBLK_HDR, cost);
+        break;
+    default:
+        st = VBLK_S_UNSUPP;
+        break;
+    }
+    if (st == VBLK_HELD) return VBLK_HELD;
+    if (st != VBLK_S_OK && vb_dbg())
+        fprintf(stderr, "vblk: request type %u sector %llu (%llu/%llu bytes) -> status %d\n", type,
+                (unsigned long long)lba, (unsigned long long)c->rd_len, (unsigned long long)c->wr_len, st);
+    uint8_t s = (uint8_t)st;
+    vio_write(&vb.v, c, wlen, &s, 1);   /* the last writable byte */
+    vb.reqs++;
+    return (int64_t)written;
+}
+
+/* The request queue: everything waiting, kicks off meanwhile, at most
+ * VBLK_KICK_BYTES; the rest from vblk_poll(). */
+static void vblk_run(void)
+{
+    VirtioDev *v = &vb.v;
+    uint64_t moved = 0;
+    int any = 0;
+    vb.more = 0;
+    if (!vblk_running() || vb.held) return;
+    for (;;) {
+        virtq_set_notify(v, 0, 0);
+        for (;;) {
+            if (moved >= VBLK_KICK_BYTES) { vb.more = 1; goto out; }
+            if (virtq_pop(v, 0, &vb.ch) <= 0) break;
+            int64_t w = vblk_req(&moved);
+            if (w == VBLK_HELD) { vb.held = 1; goto out; }   /* ch kept; vblk_retry() runs it again */
+            if (!vblk_running()) goto out;
+            virtq_push_id(v, 0, vb.ch.head, (uint32_t)w);
+            any = 1;
+        }
+        if (!vblk_running() || !virtq_set_notify(v, 0, 1)) break;
+    }
+out:
+    if (any) virtq_kick_guest(v, 0);
+    if (vb.more) kick();   /* CPU 0 to machine_poll() soon */
+}
+
+/* The machine resumes after a held write (disk_guard.h). */
+static void vblk_retry(void)
+{
+    if (!vb.held) return;
+    vb.held = 0;
+    if (!vblk_running()) return;
+    uint64_t moved = 0;
+    int64_t w = vblk_req(&moved);
+    if (w == VBLK_HELD) { vb.held = 1; return; }
+    if (!vblk_running()) return;
+    virtq_push_id(&vb.v, 0, vb.ch.head, (uint32_t)w);
+    virtq_kick_guest(&vb.v, 0);
+    vblk_run();
+}
+
+void vblk_poll(void)
+{
+    if (vb.more && !vb.held && !disk_hold) vblk_run();
+}
+
+int vblk_busy(const char **why)
+{
+    if (vb.held) { *why = "a virtio-blk write is held (the host drive is full)"; return 1; }
+    if (vb.more) { *why = "virtio-blk requests are in progress"; return 1; }
+    return 0;
+}
+
+static void vblk_notify(VirtioDev *v, int q)
+{
+    (void)v;
+    vb.notifies++;
+    if (q != 0) return;
+    if (disk_hold) { vb.more = 1; return; }   /* the machine is pausing: vblk_poll() once it runs again */
+    vblk_run();
+}
+static void vblk_dev_reset(VirtioDev *v)
+{
+    (void)v;
+    vb.held = 0;   /* the guest gave up on a held request */
+    vb.more = 0;
+}
+static void vblk_pci_add(void) { virtio_pci_add(&vb.v); }
+
+void virtio_blk_register(void)
+{
+    if (!hd.present || hd_bus() != HD_BUS_VIRTIO) return;
+    Disk *d = vb.disk = &hd;
+    VirtioDev *v = &vb.v;
+    v->slot = VBLK_SLOT;
+    v->virtio_id = 2;
+    v->class_rev = 0x01000001u;
+    v->bar = 0;
+    v->nq = 1;
+    v->qmax[0] = VBLK_QSIZE;
+    v->dev_features = VBLK_F_SIZE_MAX | VBLK_F_SEG_MAX | VBLK_F_BLK_SIZE | VBLK_F_TOPOLOGY | VBLK_F_FLUSH |
+                      VIRTIO_F_RING_EVENT_IDX;
+    if (d->ro) v->dev_features |= VBLK_F_RO;
+    else v->dev_features |= VBLK_F_DISCARD | VBLK_F_WRITE_ZEROES;
+    uint8_t *cfg = v->devcfg;
+    memset(cfg, 0, 60);
+    vb_p32(cfg + 0, (uint32_t)d->nsec); vb_p32(cfg + 4, (uint32_t)(d->nsec >> 32));   /* capacity, 512-byte sectors */
+    vb_p32(cfg + 8, VBLK_SEG_SIZE);            /* size_max */
+    vb_p32(cfg + 12, VBLK_SEG_MAX);            /* seg_max */
+    vb_p32(cfg + 20, 512);                     /* blk_size */
+    cfg[24] = 3;                               /* physical_block_exp: 4 KB physical blocks */
+    vb_p16(cfg + 26, 8);                       /* min_io_size: 8 blocks */
+    vb_p16(cfg + 34, 1);                       /* num_queues (read only with MQ) */
+    vb_p32(cfg + 36, VBLK_DISCARD_MAX);        /* max_discard_sectors */
+    vb_p32(cfg + 40, VBLK_DISCARD_SEG);        /* max_discard_seg */
+    vb_p32(cfg + 44, 8);                       /* discard_sector_alignment: 4 KB */
+    vb_p32(cfg + 48, VBLK_WZ_MAX);             /* max_write_zeroes_sectors */
+    vb_p32(cfg + 52, VBLK_DISCARD_SEG);        /* max_write_zeroes_seg */
+    cfg[56] = 1;                               /* write_zeroes_may_unmap */
+    v->devcfg_len = 60;
+    v->queue_notify = vblk_notify;
+    v->dev_reset = vblk_dev_reset;
+    virtio_register(v);
+    disk_hold_register(vblk_retry);
+    pci_add_device(vblk_pci_add);
+}
+
+/* ---------------------------------------------------------- snapshot
+ * Between requests only (snap_dev_check() asks vblk_busy()): the
+ * transport; the disk's contents are the image's. Optional section, like
+ * VSR0: a machine without the device writes it with present = 0. */
+void snap_save_vblk(SnapBuf *out)
+{
+    SnapBuf b = { 0 };
+    int present = vb.v.pci != NULL && vb.disk != NULL;
+    snap_pu8(&b, (uint8_t)present);
+    if (present) {
+        snap_pu64(&b, vb.disk->nsec);
+        snap_put_vio(&b, &vb.v);
+    }
+    snap_section(out, SNAP_T_VBLK, &b);
+}
+int snap_load_vblk(SnapRd *r, int apply)
+{
+    uint8_t present;
+    uint64_t nsec;
+    int here = vb.v.pci != NULL && vb.disk != NULL;
+    if (!snap_gu8(r, &present)) return 0;
+    if (present != here) return snap_fail("the snapshot was taken %s -hd-bus virtio; this machine is %s it",
+                                          present ? "with" : "without", here ? "with" : "without");
+    if (!present) return 1;
+    if (!snap_gu64(r, &nsec)) return 0;
+    if (nsec != vb.disk->nsec) return snap_fail("the snapshot's virtio-blk disk has another size");
+    VirtioDev *t = (VirtioDev *)malloc(sizeof *t);
+    if (!t) return snap_fail("out of memory");
+    int ok = snap_get_vio(r, t, &vb.v);
+    if (ok && apply) {
+        LOCK();
+        snap_vio_apply(&vb.v, t);
+        vb.held = vb.more = 0;
+        UNLOCK();
+    }
+    free(t);
+    return ok;
+}

@@ -658,9 +658,9 @@ static void ahci_pci_add(void)
         memset(p->ch.d, 0, sizeof p->ch.d);
         p->ch.irq = 0;
     }
-    ahci.p[0].ch.d[0].disk = hd.present ? &hd : NULL;
-    if (cd.present) { ahci.p[1].ch.d[0].disk = &cd; ahci.p[1].ch.d[0].atapi = 1; }
-    if (tools_cd.present) { ahci.p[2].ch.d[0].disk = &tools_cd; ahci.p[2].ch.d[0].atapi = 1; }   /* -guest-tools */
+    ahci.p[0].ch.d[0].disk = hd.present && hd_bus() == HD_BUS_AHCI ? &hd : NULL;
+    if (cd.present && ahci_has_disks()) { ahci.p[1].ch.d[0].disk = &cd; ahci.p[1].ch.d[0].atapi = 1; }
+    if (tools_cd.present && ahci_has_disks()) { ahci.p[2].ch.d[0].disk = &tools_cd; ahci.p[2].ch.d[0].atapi = 1; }   /* -guest-tools */
     for (int i = 0; i < AHCI_PORTS; i++) ahci.p[i].ch.d[0].mult = 16;
     ahci_hba_reset();
     bus_move_mmio(ahci.mmio, 1, 0);
@@ -680,7 +680,7 @@ static void ahci_retry(void)
 
 void ahci_register(void)
 {
-    if (!ahci_has_disks()) return;
+    if (!ahci_has_disks() && hd_bus() != HD_BUS_AHCI) return;   /* -hd-bus ahci puts only -hda here */
     disk_hold_register(ahci_retry);
     if ((ahci.wk_evt = host_event_new()) && !host_thread(ahci_worker, NULL)) ahci.wk_evt = NULL;   /* else all inline */
     ahci.mmio = bus_add_mmio(1, 0, ahci_rd, ahci_wr, NULL);

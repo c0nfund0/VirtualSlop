@@ -414,6 +414,33 @@ Device status in one line each (Linux/KVM):
   sends as before if the thread cannot start. `tests/test_net_thread.sh`
   (in `make test`) runs it under load with ASan/UBSan and TSan. Compiled
   for Windows, never run there.
+- virtio-blk (`-hd-bus virtio`, 2026-12-19, branch feature/virtio-blk;
+  `src/dev/dev_virtio_blk.c`): the hard disk (`-hda`) on a virtio-blk
+  device at 00:07.0 (1AF4:1042) instead of AHCI/IDE; the CD stays on
+  AHCI/IDE. `-hd-bus ide|ahci|virtio` (`hd_bus()` in bios_disk.h; default
+  unchanged: AHCI with -bios, else IDE; compile-time `-DHD_BUS_DEFAULT=2`
+  for a test build), in `-config`, vslop-manager Settings ("Hard disk
+  controller") and vslop_mgr.py. Same disk layer as the others (raw, VDI,
+  chains); features SEG_MAX, SIZE_MAX, BLK_SIZE, TOPOLOGY (4 KB physical),
+  FLUSH (really fdatasync: `disk_flush()`), DISCARD + WRITE_ZEROES (holes
+  in raw images, `disk_discard()` for VDI; not offered read-only), RO,
+  EVENT_IDX, GET_ID ("VSLOP-VD-0001"); no MQ, no INDIRECT. Disk-full:
+  a refused write holds the request (machine paused via disk_guard,
+  retried), as AHCI. Per kick at most 32 MB / one queue's worth, the rest
+  from `machine_poll()` (`vblk_poll()`). Snapshots: section VBK0, save
+  refused while a request is held. Built-in BIOS: INT 13h reads the same
+  image, so it boots too. Tested: `tests/test_virtio_blk.sh` (111 checks,
+  hostile requests, ASan+UBSan), fuzz target `virtio_blk` (5 min, 3 M
+  runs, clean), `tests/test_virtio_blk_linux.sh` on KVM (Alpine: ext4 +
+  MD5, fstrim/blkdiscard free host space, VDI + `-compact`, full-drive
+  pause/resume, OVMF boot; 128 MB write+fsync 0.57 s vs AHCI 0.46 s -
+  AHCI's FLUSH CACHE is a no-op, virtio's syncs). WHP (2026-12-19, test
+  build with `-DHD_BUS_DEFAULT=2`, Ubuntu 24.04 live, 2 GB scratch
+  `disks:vblk.img`): vda, serial, discard 2 GB, write-zeroes 32 MB, write
+  back; mkfs.ext4, 256 MB file MD5 equal after remount, fstrim 1.6 GB,
+  discard and write-zeroes read back zeros. Windows: viostor is on the
+  guest tools disc (install.ps1 makes it a boot driver; README "Moving
+  Windows to virtio-blk"), **never run in a Windows guest**.
 - virtio-net (**the default since 2026-12-18**: `-net user`; `,model=e1000e` for the Intel card - a Windows guest needs NetKVM from `-guest-tools` first; `src/dev/dev_virtio_net.c`, 2026-12-18,
   branch feature/virtio-net): in the e1000e's place (00:04.0, 1AF4:1041)
   behind the same NAT; CSUM/GUEST_CSUM, HOST_TSO4/6, GUEST_TSO4 (the NAT
@@ -875,7 +902,7 @@ lists what adding a device touches.
 |---|---|
 | `src/core/` | `vm_crash` (the "crashed" state, `-on-crash`), `base` (helpers, RAM globals, `VSLOP_DEBUG` switches, platform contract `host_*`/`hv_*`), `guest_mem` (the only guest-physical -> host pointer code; ring-field accessors `gpa_ld16`/`gm_ld32`), `bus` (port + MMIO ranges), `machine` (device registration `legacy_devices_register()`, `machine_reset()`, BIOS dispatch, `machine_poll()`), `linux_boot` (`-kernel`), `kbd_layout` (`-kbd`, typing text, `i8042_register()`), `input` (where host keys and the pointer go: virtio-input, USB or PS/2), `profile` (`-profile secure`, `-virtio-input`), `term_filter`, `vslop_config` (`-config`), `snap_fmt` + `vslop_snap` + `vslop_snap_dev` (snapshot format, CPU section, save/load driver), `fd_budget` (host descriptors shared by virtio-fs and the NAT), `cpu_topo.h`/`cpu_pmu.h`/`cpu_nested.h` (CPUID/MSR policy, header-only), `vslop_core.h` (includes every interface) |
 | `src/bios/` | built-in BIOS: `regs` (real-mode registers, interrupt injection), `bios_video` (INT 10h, CRTC), `bios_kbd` (INT 09h/16h), `bios_mouse`, `bios_disk` (drives, INT 13h, El Torito), `bios_boot`, `bios_fast.S` |
-| `src/dev/` | one device each: `pic_pit` (PIC, PIT, port 61h), `cmos`, `i8042`, `uart` (COM1), `dev_pci`, `dev_ata`, `dev_ahci`, `dev_pm`, `dev_ioapic`, `dev_acpi`, `dev_smbios`, `dev_fwcfg`, `dev_fw` + `dev_pflash` (`-bios`, `-bios-vars`), `dev_vga`, `dev_display` (pixels for every display), `dev_e1000e`, `dev_virtio` (transport) + `dev_virtio_net` / `dev_virtio_gpu` / `dev_virtiofs` / `dev_virtio_serial` / `dev_virtio_input`, `dev_xhci` + `usb_hid`, `dev_tpm` (+ `tpm_ppi.asl`) |
+| `src/dev/` | one device each: `pic_pit` (PIC, PIT, port 61h), `cmos`, `i8042`, `uart` (COM1), `dev_pci`, `dev_ata`, `dev_ahci`, `dev_pm`, `dev_ioapic`, `dev_acpi`, `dev_smbios`, `dev_fwcfg`, `dev_fw` + `dev_pflash` (`-bios`, `-bios-vars`), `dev_vga`, `dev_display` (pixels for every display), `dev_e1000e`, `dev_virtio` (transport) + `dev_virtio_net` / `dev_virtio_blk` (`-hd-bus virtio`) / `dev_virtio_gpu` / `dev_virtiofs` / `dev_virtio_serial` / `dev_virtio_input`, `dev_xhci` + `usb_hid`, `dev_tpm` (+ `tpm_ppi.asl`) |
 | `src/net/` | `net_user` (the NAT behind either card), `net_nohost` |
 | `src/disk/` | `disk_vdi`, `disk_vbox` (VirtualBox images and `.vbox`), `disk_guard` (write failures -> pause, `-werror`, `-disk-reserve`, `-compact`) |
 | `src/ctl/` | `control` (control port), `gdbstub`, `serial_tcp`, `agent` + `agent_proto` (guest agent, `-agent`) |
@@ -1045,6 +1072,9 @@ test scripts get the same lists from `tests/srcs.sh`.
   (+ `.c`), `tests/fuzz/fuzz_virtio_input.c`,
   `tests/test_virtio_input_linux.sh` (+ `tests/vin_evtest.c`, a static
   evtest for the guest's initramfs)
+- `src/dev/dev_virtio_blk.c` - virtio-blk (`-hd-bus virtio`); `tests/test_virtio_blk.sh`
+  (+ `.c`), `tests/fuzz/fuzz_virtio_blk.c`, `tests/test_virtio_blk_linux.sh`
+  (KVM: Alpine, OVMF, full drive, VDI, AHCI comparison)
 - `src/dev/dev_virtio_net.c` - virtio-net (`-net user,model=virtio`);
   `tests/test_virtio_net.sh` (+ `.c`), `tests/fuzz/fuzz_virtio_net.c`;
   `tests/test_net.sh` with `NET_MODEL=virtio`; `build/bench_net -virtio`

@@ -223,6 +223,7 @@ def run_cases(addr, tok, port):
         ("t1 %s -uuid 0123-x" % sha[:8], "-uuid not a UUID"),
         ("t1 %s -werror ignore" % sha[:8], "-werror other than stop/report"),
         ("t1 %s -on-crash ignore" % sha[:8], "-on-crash other than stop/exit"),
+        ("t1 %s -hd-bus scsi" % sha[:8], "-hd-bus other than ide/ahci/virtio"),
         ("t1 %s -display vnc" % sha[:8], "-display other than window/none"),
         ("t1 %s -close later" % sha[:8], "-close other than ask/background/shutdown/poweroff"),
         ("t1 %s -attach ../x" % sha[:8], "-attach with a path"),
@@ -342,7 +343,7 @@ def run_cases(addr, tok, port):
         case(k == "ERR" and "in use" in t, "share %s holding t5's disk refused: %s" % (sh, t))
     k, t, _ = start("t6 latest -m 1 -share w=disks:sh3/..")
     case(k == "ERR", "share sh3/.. (the --disks folder) refused: %s" % t)
-    k, t, _ = start("t6 latest -m 1 -nested -gditext -kbd fi -rtc utc -vga virtio -uuid 0123abcd-4567-89ab-cdef-0011223344ff -guest-tools images:boot.iso -bios-vars disks:t6.vars -bios-vars-from images:boot.iso -display none -attach t6-x.1 -werror report -disk-reserve 500 -close background -on-crash exit -share w=disks:sh1 -share r=images:isodir,ro")
+    k, t, _ = start("t6 latest -m 1 -nested -gditext -kbd fi -rtc utc -vga virtio -uuid 0123abcd-4567-89ab-cdef-0011223344ff -guest-tools images:boot.iso -bios-vars disks:t6.vars -bios-vars-from images:boot.iso -display none -attach t6-x.1 -werror report -disk-reserve 500 -close background -on-crash exit -hd-bus virtio -share w=disks:sh1 -share r=images:isodir,ro")
     case(k == "OK", "start t6 with shares: %s" % t)
     time.sleep(0.5)
     k, t, d = c.cmd("log t6 100000")
@@ -352,8 +353,8 @@ def run_cases(addr, tok, port):
          '"virtio"' in d and '"-guest-tools", "%s"' % os.path.join(B, "images", "boot.iso") in d and
          '"0123abcd-4567-89ab-cdef-0011223344ff"' in d and '"-bios-vars", "%s"' % os.path.join(B, "disks", "t6.vars") in d and
          '"-bios-vars-from", "%s"' % os.path.join(B, "images", "boot.iso") in d and '"-display", "none"' in d and '"-attach", "t6-x.1"' in d and
-         '"-werror", "report"' in d and '"-disk-reserve", "500"' in d and '"-close", "background"' in d and '"-on-crash", "exit"' in d,
-         "t6 got the real share paths, -nested, -kbd, -rtc, -vga, -uuid, -guest-tools, -bios-vars, -display, -attach, -werror, -disk-reserve and -close: %r" % d[-800:])
+         '"-werror", "report"' in d and '"-disk-reserve", "500"' in d and '"-close", "background"' in d and '"-on-crash", "exit"' in d and '"-hd-bus", "virtio"' in d,
+         "t6 got the real share paths, -nested, -kbd, -rtc, -vga, -uuid, -guest-tools, -bios-vars, -display, -attach, -werror, -disk-reserve, -close, -on-crash and -hd-bus: %r" % d[-800:])
     k, t, _ = start("t6 latest -m 1 -hda disks:sh1/../sh3/c.img")
     case(k == "ERR" and "in use" in t, "t5's disk through another path refused: %s" % t)
     for n in ("t5", "t6"):

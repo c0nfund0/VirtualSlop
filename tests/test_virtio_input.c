@@ -442,7 +442,10 @@ static void test_profile(void)
     CHECK(!prof_ok("-profile secure -cdrom x.iso"), "secure needs -bios");
     CHECK(!prof_ok("-profile secure -bios OVMF.fd -usb"), "secure refuses -usb");
     CHECK(!prof_ok("-profile secure -bios OVMF.fd -ide"), "secure refuses -ide");
-    CHECK(!prof_ok("-profile secure -bios OVMF.fd -hda d.img"), "secure refuses -hda until virtio-blk");
+    CHECK(prof_ok("-profile secure -bios OVMF.fd -hda d.img"), "secure takes -hda (on virtio-blk)");
+    CHECK(prof_ok("-profile secure -bios OVMF.fd -hda d.img -hd-bus virtio"), "secure takes -hd-bus virtio");
+    CHECK(!prof_ok("-profile secure -bios OVMF.fd -hda d.img -hd-bus ahci"), "secure refuses -hd-bus ahci");
+    CHECK(!prof_ok("-profile secure -bios OVMF.fd -hda d.img -hd-bus ide"), "secure refuses -hd-bus ide");
     CHECK(!prof_ok("-profile secure -bios OVMF.fd -fda f.img"), "secure refuses -fda");
     CHECK(!prof_ok("-profile secure -bios OVMF.fd -vga std"), "secure refuses -vga std");
     CHECK(!prof_ok("-profile secure -bios OVMF.fd -net user,host"), "secure refuses ,host");

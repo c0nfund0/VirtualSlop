@@ -713,11 +713,32 @@ def seeds_pflash():
             "erase": bytes([2]) + erase, "query": bytes([0]) + query, "edges": bytes([63]) + edge + prog + erase}
 
 
+def seeds_virtio_blk():
+    """fuzz_virtio_blk.c: ops (u8 op % 10, then its fields; see its comment)."""
+    def rq(t, sec, segs, joined=0, reduce=1, big_status=0):
+        b = bytes([0, t]) + struct.pack("<Q", sec) + bytes([reduce, len(segs), joined])
+        for ln, whole in segs:
+            b += struct.pack("<H", ln) + bytes([1 if whole else 0])
+        return b + bytes([big_status])
+    def ranges(rs):
+        b = bytes([2, len(rs)])
+        for sec, cnt, fl in rs:
+            b += struct.pack("<QI", sec, cnt) + bytes([fl, 1])
+        return b
+    rw = rq(1, 100, [(7, 1), (0, 1)]) + rq(0, 100, [(7, 1), (0, 1)]) + rq(0, 100, [(100, 0), (412, 0)])
+    cmds = rq(3, 0, [(20, 0)]) + rq(2, 0, []) + rq(5, 0, [(0, 1)]) + rq(250, 0, [])
+    disc = ranges([(16, 64, 0), (200, 8, 0)]) + rq(4, 0, [(32, 0)]) + ranges([(300, 16, 1)]) + rq(5, 0, [(16, 0)])
+    full = bytes([8, 0]) + rq(1, 50, [(3, 1)]) + bytes([8, 2, 7]) + bytes([8, 1, 8, 3]) + rq(0, 50, [(3, 1)])
+    edges = rq(0, (1 << 64) - 1, [(1, 1)], reduce=0) + rq(1, 16383, [(1, 1), (1, 1)]) + rq(0, 0, [(9, 0)], joined=1)
+    return {"rw": rw, "cmds": cmds, "discard-wz": disc, "disk-full": full, "edges": edges,
+            "reset-poll": rw + bytes([6]) + struct.pack("<I", 0x40002002) + rw + bytes([7, 9, 0, 0, 1])}
+
+
 def main():
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "corpus")
     sets = dict(legacy=seeds_legacy, ide=seeds_ide, ahci=seeds_ahci, e1000e=seeds_e1000e, net=seeds_net,
                 xhci=seeds_xhci, fwcfg=seeds_fwcfg, tpm=seeds_tpm, bios=seeds_bios, vdi=seeds_vdi,
-                control=seeds_control, gdb=seeds_gdb, pflash=seeds_pflash)
+                control=seeds_control, gdb=seeds_gdb, pflash=seeds_pflash, virtio_blk=seeds_virtio_blk)
     if sys.argv[1:] == ["repro"]:
         d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "repro")
         os.makedirs(d, exist_ok=True)

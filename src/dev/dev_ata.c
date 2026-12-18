@@ -610,7 +610,7 @@ void ata_reset(void)
         ata_select(c, 0); c->ctl = 0; c->held = 0;
         c->irq = i ? 15 : 14;
     }
-    if (hd.present && !ahci_has_disks()) ata_ch[0].d[0].disk = &hd;   /* else on AHCI (dev_ahci.h) */
+    if (hd.present && hd_bus() == HD_BUS_IDE) ata_ch[0].d[0].disk = &hd;   /* else on AHCI or virtio (-hd-bus) */
     if (cd.present && !ahci_has_disks()) { ata_ch[1].d[0].disk = &cd; ata_ch[1].d[0].atapi = 1; }
     if (tools_cd.present && !ahci_has_disks()) { ata_ch[1].d[1].disk = &tools_cd; ata_ch[1].d[1].atapi = 1; }   /* -guest-tools: secondary slave */
     for (int i = 0; i < 2; i++) {

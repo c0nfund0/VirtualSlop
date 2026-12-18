@@ -57,7 +57,7 @@ void vio_hist(VirtioDev *v, char op, int qi, uint16_t idx, uint16_t head, uint32
 }
 
 /* The driver broke the rules: no more work until it resets the device. */
-static void vio_bad(VirtioDev *v, const char *why)
+void vio_bad(VirtioDev *v, const char *why)
 {
     if (v->status & VIRTIO_S_NEEDS_RST) return;
     if (!v->bad_warned++) {

@@ -38,9 +38,9 @@ OUT = os.path.join(ROOT, "build", "vslop-tools.iso")
 
 # Driver packages taken from the virtio-win ISO: the ones for devices vslop
 # has (viofs: -share; viogpudo: -vga virtio; NetKVM: -net user,model=virtio;
-# vioserial: -agent; vioinput, with viohidkmdf: -virtio-input). For Windows
+# vioserial: -agent; vioinput, with viohidkmdf: -virtio-input; viostor: -hd-bus virtio). For Windows
 # 10 and 11, x64 only.
-DRIVERS = ["viofs", "viogpudo", "NetKVM", "vioserial", "vioinput"]
+DRIVERS = ["viofs", "viogpudo", "NetKVM", "vioserial", "vioinput", "viostor"]
 # vslop's own guest agent (tools/guest-agent), built by make
 AGENT_EXE = os.path.join(ROOT, "build", "vslop-agent.exe")
 AGENT_LINUX = os.path.join(ROOT, "build", "vslop-agent")
@@ -141,6 +141,12 @@ def extract_drivers(iso, dest):
         m = re.search(r" link to ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/amd64)/[^/]+$", line)
         if m:
             pats.add(m.group(1) + "/*")
+            continue
+        # newer ISOs also link into the top-level amd64/OS/ folders (viostor):
+        # just the file linked to, not that whole folder
+        m = re.search(r" link to (amd64/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$", line)
+        if m:
+            pats.add(m.group(1))
     r = subprocess.run(["bsdtar", "-x", "-f", iso, "-C", stage, "--no-same-owner", "--no-same-permissions",
                         "--exclude", "*.pdb"] + sorted(pats),   # .pdb: debug symbols, most of the size
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

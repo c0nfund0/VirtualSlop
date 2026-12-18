@@ -13,6 +13,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- `-hd-bus ide|ahci|virtio`: the hard disk on a virtio-blk device
+  (00:07.0, 1AF4:1042) with flush, discard, write-zeroes and the disk-full
+  pause; in `-config`, vslop-manager Settings and vslop_mgr.py. The guest
+  tools disc carries virtio-win's viostor driver (install.ps1 `-NoDisk`
+  skips it). Snapshot section VBK0.
 - `-share TAG=DIR,reserve=MB`: the guest's writes to a shared folder fail
   with "no space" while the host drive has less than MB free.
 
