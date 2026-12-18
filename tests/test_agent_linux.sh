@@ -26,7 +26,7 @@ rm -rf $W; mkdir -p $W/iso $W/xfer
 bsdtar -xf $ISO -C $W/iso boot/vmlinuz-virt
 python3 tests/make_initrd.py $W/initrd.gz "$BB" bin/vslop-agent=build/vslop-agent >/dev/null
 head -c 1500000 /dev/urandom > $W/xfer/hostfile.bin
-SP=$((20000 + $$ % 20000)); CP=$((SP + 1))
+. tests/free_port.sh; SP=$(free_port); CP=$(free_port)
 TOK=agenttest0123456789abcdef
 LOG=$W/vslop.log
 build/vslop -kernel $W/iso/boot/vmlinuz-virt -initrd $W/initrd.gz -m 256 -append "console=ttyS0" -agent -agent-dir $W/xfer \

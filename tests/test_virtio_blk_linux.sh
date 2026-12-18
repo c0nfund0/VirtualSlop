@@ -117,7 +117,7 @@ else
 fi
 
 # --------------------------------------------------------- 3. host drive full
-PORT=$((20000 + $$ % 20000)); TOK=vblkfull$$
+. tests/free_port.sh; PORT=$(free_port); TOK=vblkfull$$
 FULLKEYS="$LOAD; dd if=/dev/urandom of=/tmp/r bs=1M count=16 2>/dev/null; md5sum /tmp/r; dd if=/tmp/r of=/dev/vda bs=1M seek=40 conv=fsync && echo dd-ok; echo 3 > /proc/sys/vm/drop_caches; dd if=/dev/vda bs=1M skip=40 count=16 2>/dev/null | md5sum; echo ioerr=\$(dmesg | grep -ci 'I/O error\\|blk_update_request\\|critical'); echo full-done-\$((6*7)); poweroff -f\r"
 ok=0; still=0
 for try in 1 2 3; do

@@ -40,7 +40,7 @@ set -e
 if [ $rc = 2 ] && grep -q 'internal error' $W/exit.log; then ok "-on-crash exit: vslop ended, exit code 2"
 else bad "-on-crash exit: exit code $rc"; cat $W/exit.log; fi
 
-PORT=$((48000 + $$ % 1000))
+. tests/free_port.sh; PORT=$(free_port)
 TOK=crash-$$-token
 CTL="python3 tools/vslop_ctl.py 127.0.0.1:$PORT $TOK"
 start() {   # start LOG ARGS...: vslop in the background, $pid; waits for the control port

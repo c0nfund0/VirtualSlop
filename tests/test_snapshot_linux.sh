@@ -18,7 +18,7 @@ V=${VSLOP:-build/vslop}
 [ -n "$VSLOP" ] || make -s build/vslop
 D=build/snapshot-linux
 rm -rf $D; mkdir -p $D
-SP=$((20000 + $$ % 20000)); CP=$((SP + 1))
+. tests/free_port.sh; SP=$(free_port); CP=$(free_port)
 TOK=snaptest0123456789abcdef
 LOG=$D/vslop.log
 $V -kernel "$K" -initrd "$I" ${SNAP_OPTS:--smp 2} -m 256 -append "console=ttyS0" \

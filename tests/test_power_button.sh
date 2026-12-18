@@ -31,7 +31,7 @@ if [ ! -s $W/initrd.gz ]; then
     rm -rf $W/boot $W/modloop
 fi
 
-PORT=$((47000 + $$ % 1000))
+. tests/free_port.sh; PORT=$(free_port)
 TOK=pwrbtn-$$-token
 CTL="python3 tools/vslop_ctl.py 127.0.0.1:$PORT $TOK"
 # run LOG SECONDS GUEST-SCRIPT: boot, wait for "ready-2", "shutdown SECONDS",
