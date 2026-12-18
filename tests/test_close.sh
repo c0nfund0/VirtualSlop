@@ -13,8 +13,15 @@ cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanit
     -o $B/test_close tests/test_close.c
 $B/test_close
 if [ "$CLOSE_WINE" != 0 ] && command -v x86_64-w64-mingw32-gcc >/dev/null && command -v wine >/dev/null; then
+    # both programs' manifests must be resource ID 1 (else Windows ignores them)
+    for r in vslop manager; do
+        x86_64-w64-mingw32-windres -Isrc src/$r.rc -O res -o $B/$r.res
+        x86_64-w64-mingw32-windres -i $B/$r.res -O rc | grep -A2 'Type: 24' | grep -q 'Name: 1\.' ||
+            { echo "FAIL: src/$r.rc: the manifest is not resource ID 1"; exit 1; }
+    done
+    x86_64-w64-mingw32-windres src/vslop.rc -O coff -o $B/vslop_res.o
     x86_64-w64-mingw32-gcc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Isrc -o $B/test_close_win.exe \
-        tests/test_close_win.c -luser32 -lshell32
+        tests/test_close_win.c $B/vslop_res.o -luser32 -lshell32
     WINEDEBUG=-all timeout 120 wine $B/test_close_win.exe >$B/wlog 2>&1 || true
     tr -d '\r' <$B/wlog
     tr -d '\r' <$B/wlog | grep -q '^PASS' || { echo "FAIL: close button under Wine"; exit 1; }
