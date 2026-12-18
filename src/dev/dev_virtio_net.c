@@ -45,9 +45,17 @@ static int vnet_csum(uint8_t *p, uint32_t len, uint32_t start, uint32_t off)
 /* Cut a TCP packet (IPv4 or IPv6 at l3, TCP at l4) into mss-sized
  * segments, each with its own lengths, IPv4 id, sequence number and
  * checksums. 0 = not a packet this can cut (dropped). */
+/* The smallest gso_size taken, as the e1000e's MSS floor (SEC-006, review
+ * D6): below it one 64 KB packet would become thousands of segments under
+ * the device lock. No real peer asks for less: RFC 879/1122 make 536 the
+ * default, IPv6's minimum MTU gives 1220, and the NAT (today's only
+ * backend) advertises NU_MSS. Linux's own floor (tcp_min_snd_mss, 48 less
+ * options) is reached only against a peer advertising a tiny MSS. */
+#define VNET_MSS_MIN 64u
+
 static int vnet_segment(const uint8_t *p, uint32_t len, uint32_t l3, uint32_t l4, uint32_t mss)
 {
-    if (l3 + 40 > len || l4 + 20 > len || mss <= 8) return 0;
+    if (l3 + 40 > len || l4 + 20 > len || mss < VNET_MSS_MIN) return 0;
     int v4 = (p[l3] >> 4) == 4;
     if (v4 ? (l4 != l3 + (uint32_t)(p[l3] & 15) * 4 || l4 < l3 + 20 || p[l3 + 9] != 6)
            : ((p[l3] >> 4) != 6 || l4 != l3 + 40 || p[l3 + 6] != 6)) return 0;
