@@ -48,6 +48,14 @@ static void usb_tablet_event(int x, int y, int b, int w)
     if (n_tab < 64) { ev_tab[n_tab][0] = x; ev_tab[n_tab][1] = y; ev_tab[n_tab][2] = b; ev_tab[n_tab][3] = w; n_tab++; }
     LeaveCriticalSection(&ev_lock);
 }
+/* src/core/input.c's routing, as attach_win.h now calls it: the stubbed
+ * machine has a USB keyboard and tablet only (g_usb), as before. */
+static int input_kbd_active(void) { return usb_kbd_active(); }
+static void input_kbd_scan(uint8_t sc, int ext, int down) { usb_kbd_scan(sc, ext, down); }
+static void input_kbd_release(uint8_t sc, int ext) { if (g_usb) usb_kbd_scan(sc, ext, 0); }
+static int input_tablet_present(void) { return g_usb; }
+static int input_tablet_active(void) { return g_usb && usb_tablet_active(); }
+static void input_tablet_event(int x, int y, int b, int w) { usb_tablet_event(x, y, b, w); }
 static int SW = 160, SH = 100;
 static void ctl_screen_size(int *w, int *h) { *w = SW; *h = SH; }
 static void pm_power_button(void) { InterlockedIncrement((LONG *)&powers); }
