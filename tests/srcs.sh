@@ -3,7 +3,8 @@
 # where its modules are (docs/CODING.md "Layout"). Run from the repository
 # root.
 #   MACHINE_SRCS   every module of the portable machine (src/core, bios,
-#                  dev, net, disk)
+#                  dev, net, disk) and the guest agent's host side
+#                  (src/ctl/agent*.c: the snapshot check asks it)
 #   CTL_SRCS       the control port, GDB stub and COM1 over TCP (src/ctl):
 #                  tests/control_stub.h builds them in
 #   HOST_POSIX     the Linux host contract (sockets, threads, -share's file
@@ -11,8 +12,9 @@
 #   HOST_WIN, HOST_FS_WIN   the same for the Windows build (MinGW, Wine)
 #   srcs_except F...  MACHINE_SRCS without the files named (a test that
 #                  builds one module itself, with its own compile-time knobs)
-MACHINE_SRCS=$(ls src/core/*.c src/bios/*.c src/dev/*.c src/net/*.c src/disk/*.c)
-CTL_SRCS=$(ls src/ctl/*.c)
+AGENT_HOST_SRCS="src/ctl/agent.c src/ctl/agent_proto.c"
+MACHINE_SRCS="$(ls src/core/*.c src/bios/*.c src/dev/*.c src/net/*.c src/disk/*.c) $AGENT_HOST_SRCS"
+CTL_SRCS=$(ls src/ctl/*.c | grep -v '/agent')
 HOST_FS_POSIX=src/host/host_fs_posix.c
 HOST_POSIX="src/host/host_posix.c $HOST_FS_POSIX"
 HOST_FS_WIN=src/host/host_fs_win.c
