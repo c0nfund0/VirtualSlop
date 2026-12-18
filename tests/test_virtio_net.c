@@ -442,8 +442,12 @@ static void test_hostile(void)
 
 static void test_options(void)
 {
-    CHECK(net_option("user") && g_net && !g_net_nohost && g_net_virtio, "user: virtio-net, the default");
-    CHECK(net_option("user,model=virtio") && g_net && g_net_virtio && !g_net_nohost, "user,model=virtio");
+    CHECK(net_option("user") && g_net && g_net_nohost && !g_net_restrict && g_net_virtio, "user: virtio-net, no host access, the defaults");
+    CHECK(net_option("user,model=virtio") && g_net && g_net_virtio && g_net_nohost, "user,model=virtio");
+    CHECK(net_option("user,host,model=virtio") && !g_net_nohost && g_net_virtio, "user,host,model=virtio");
+    CHECK(net_option("user,restrict=internet,host") && !g_net_nohost && g_net_restrict, "user,restrict=internet,host");
+    CHECK(!net_option("user,host,nohost") && !net_option("user,restrict") && !net_option("user,restrict=on") &&
+          !net_option("user,hosts"), "host with nohost, other restrict values refused");
     CHECK(net_option("user,nohost,model=virtio") && g_net_nohost && g_net_virtio, "user,nohost,model=virtio");
     CHECK(net_option("user,model=virtio,nohost") && g_net_nohost && g_net_virtio, "options in either order");
     CHECK(net_option("user,model=e1000e") && !g_net_virtio, "user,model=e1000e");
@@ -458,7 +462,7 @@ int main(void)
     ram = (uint8_t *)calloc(1, ram_size);   /* guest-ram-setup */
     if (!ram) die("no memory");
     g_ahci = 0;
-    g_net = 1; g_net_virtio = 1;
+    g_net = 1; g_net_nohost = 0; g_net_virtio = 1;   /* -net user,host: frames go to 10.0.2.2 */
     legacy_devices_register();
     pci_reset();
     pci_bios_place();

@@ -75,6 +75,8 @@
 #define IDC_TOOLSFILE   1232
 #define IDC_TOOLS_BROWSE 1233
 #define IDC_CLOSE       1234
+#define IDC_NET_HOST    1235
+#define IDC_NET_LAN     1236
 
 /* log */
 #define IDC_LOGTEXT     1300

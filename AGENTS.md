@@ -222,7 +222,8 @@ Run on Windows + WHP (owner-run, 2026-12-17):
     fixed). Not yet: Linux boot test in the
     nested guest (it hung from the PMU bug; re-run after the fix).
 - Plan (owner, 2026-12-17): this development VM moves into vslop as the
-  "stable" instance (`-hda D:\VirtualVM\DEV\DEV.vbox`, plain `-net user`),
+  "stable" instance (`-hda D:\VirtualVM\DEV\DEV.vbox`, `-net user,host`
+  since builds of 2026-12-18 or later; plain `-net user` before),
   with `tools/vslop_mgr.py` on the host so the agent starts and drives test
   guests (always `-net user,nohost`) itself. Never run DEV in VirtualBox and
   vslop at the same time.
@@ -530,13 +531,29 @@ Device status in one line each (Linux/KVM):
   `tools/nested_check.sh`. **Never run on WHP or KVM** (no `/dev/kvm` here
   when written). Without `-nested`, KVM guests no longer see the host's
   VMX/SVM (before, they did when the host had nested=1).
-- `-net user,nohost` (`src/net/net_nohost.c`, 2026-12-17): the NAT refuses
-  10.0.2.2, 127/8 and every address the host owns (`host_addr_is_local()`
-  binds a UDP socket to it; cached 2 s): TCP reset, UDP and ping dropped;
-  DNS through 10.0.2.3 still works. Two checks in `net_user.h`
-  (`nu_host_addr()`, `nu_icmp()`). Tested on the NAT with a stub platform
-  and the real bind check (`tests/test_nohost.sh`); never with a real guest
-  on KVM or WHP. The control port has `poweroff` (vslop exits as on the
+- **No host access by default (2026-12-18, owner's decision, WP-A of
+  docs/REVIEW_PLAN.md; SEC-011 fixed):** `-net user` now behaves as the
+  old `-net user,nohost` (`src/net/net_nohost.c`: 10.0.2.2, 127/8 and
+  every address the host owns refused, `host_addr_is_local()` cached 2 s;
+  TCP reset, UDP and ping dropped; DNS through 10.0.2.3 works).
+  `-net user,host` opens the host (`net = user,host`; vslop-manager
+  Settings "Guest can reach this computer"); `,nohost` is still accepted;
+  both together refused. **The stable instance must run with
+  `-net user,host`** once it uses a build with this change.
+  `-net user,restrict=internet` (manager: "Block the local network")
+  refuses RFC 1918, 169.254/16, 100.64/10, 192.0.0/24, 198.18/15 too, in
+  and out (DNS via 10.0.2.3 still works); the LAN stays open by default.
+  NAT host-socket limits in `net_user.c` (`nu_tcp_admit()`,
+  `nu_tcp_evict()`, `nu_udp_evict()`; fields of `nu`): 1024 TCP (LRU reset
+  after 10 s quiet, else refuse), 128 connecting, 100/s in bursts of 400
+  (SYN left unanswered), 512 UDP (LRU close); `nu_sockets_open()` for a
+  later shared descriptor budget. ISNs from `host_random()` (declared in
+  `core/base.h` too). `vslop_mgr.py` keeps forcing `,nohost`, refuses
+  `,host`, passes `restrict=internet`. Tested: `tests/test_nohost.sh`
+  (296 checks), `tests/test_net.sh` on KVM with both cards (`,host` run +
+  a default run where 10.0.2.2 is refused), test_mgr, test_manager +
+  `--selftest` under Wine, fuzz `net` 60 s. `make bench`: per-MB costs
+  unchanged. **Not run on WHP.** The control port has `poweroff` (vslop exits as on the
   guest's ACPI S5); unit-tested only.
 - Instance manager (`tools/vslop_mgr.py` + client `tools/vslop_mgrctl.py`,
   2026-12-17): runs on the Windows host; the agent in the stable development

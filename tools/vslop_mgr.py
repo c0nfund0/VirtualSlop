@@ -72,8 +72,9 @@ Rules start enforces (each instance is a vslop the guest may not escape):
     in the instance's folder; with ,ro below --images too; never holding or
     held by --protect, nor holding another running instance's files
   - nothing under --protect; no disk another running instance uses
-  - -net user becomes -net user,nohost (a ,model= stays): a test instance cannot reach this
-    host (this manager, control ports, other services on 127.0.0.1)
+  - -net user becomes -net user,nohost (,model= and ,restrict=internet stay; ,host is
+    refused): a test instance cannot reach this host (this manager, control
+    ports, other services on 127.0.0.1)
   - -control and -serial tcp: listen on 127.0.0.1 only; -control gets a
     random token if none is given; PORT may be "auto"
 Instances keep running if the manager ends; a new manager does not know them.
@@ -421,12 +422,17 @@ class Manager:
                 return v
             parts = v.split(",")
             opts = parts[1:]
+            if "host" in opts:
+                raise Refused("-net: ,host refused: test instances may not reach this host")
             models = [o for o in opts if o.startswith("model=")]
-            if (parts[0] != "user" or any(o not in ("nohost", "model=e1000e", "model=virtio") for o in opts)
-                    or len(models) > 1 or opts.count("nohost") > 1):
-                raise Refused("-net: user[,model=e1000e|virtio] (made user,nohost) or none; "
+            allowed = ("nohost", "restrict=internet", "model=e1000e", "model=virtio")
+            if (parts[0] != "user" or any(o not in allowed for o in opts)
+                    or len(models) > 1 or any(opts.count(o) > 1 for o in opts)):
+                raise Refused("-net: user[,restrict=internet][,model=e1000e|virtio] (made user,nohost) or none; "
                               "test instances may not reach this host")
-            return "user,nohost" + ("," + models[0] if models else "")
+            # ,nohost spelled out: the default since 2026-12-18, and what older
+            # vslop builds (uploaded test builds) need to be told
+            return ",".join(["user", "nohost"] + [o for o in opts if o != "nohost"])
         elif kind == "control":
             addr, _, tok = v.partition(",")
             if tok and not tok.startswith("token="):

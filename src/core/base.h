@@ -148,5 +148,8 @@ int      host_thread(void (*fn)(void *), void *arg);
 void    *host_event_new(void);                             /* NULL = none */
 void     host_event_set(void *e);
 void     host_event_wait(void *e, uint32_t ms);
+/* The NAT's TCP initial sequence numbers (the same function control.h uses):
+ * 1 = n bytes from the OS's secure generator. */
+int      host_random(void *p, size_t n);
 
 #endif /* VSLOP_CORE_BASE_H */

@@ -1004,6 +1004,8 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         set_text8(d, IDC_CDROM, vm->cdrom);
         set_text8(d, IDC_BOOT, vm->boot);
         CheckDlgButton(d, IDC_NET, vm->net[0] ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(d, IDC_NET_HOST, mgr_net_has(vm->net, "host") ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(d, IDC_NET_LAN, mgr_net_has(vm->net, "restrict=internet") ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(d, IDC_USB, vm->usb ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(d, IDC_TPM, vm->tpm[0] ? BST_CHECKED : BST_UNCHECKED);
         set_text8(d, IDC_TPMFILE, vm->tpm[0] ? vm->tpm : "tpm.state");
@@ -1082,7 +1084,15 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             get_text8(d, IDC_BOOT, v.boot, sizeof v.boot);
             for (const char *p = v.boot; *p; p++)
                 if (!strchr("acd", *p)) { ask(d, MB_OK | MB_ICONWARNING, "Boot order: the letters a, c and d only."); SetFocus(GetDlgItem(d, IDC_BOOT)); return TRUE; }
-            if (IsDlgButtonChecked(d, IDC_NET)) { if (!v.net[0]) snprintf(v.net, sizeof v.net, "user"); }
+            if (IsDlgButtonChecked(d, IDC_NET)) {
+                if (!v.net[0]) snprintf(v.net, sizeof v.net, "user");
+                /* vslop's -net user reaches neither this computer (without ,host) nor, with
+                 * restrict=internet, the LAN: src/net/net_nohost.h */
+                if (!mgr_net_set(v.net, sizeof v.net, "host", IsDlgButtonChecked(d, IDC_NET_HOST) == BST_CHECKED) ||
+                    !mgr_net_set(v.net, sizeof v.net, "restrict=internet", IsDlgButtonChecked(d, IDC_NET_LAN) == BST_CHECKED)) {
+                    ask(d, MB_OK | MB_ICONWARNING, "Network: the setting is too long."); return TRUE;
+                }
+            }
             else v.net[0] = 0;
             v.usb = IsDlgButtonChecked(d, IDC_USB) == BST_CHECKED;
             v.nested = IsDlgButtonChecked(d, IDC_NESTED) == BST_CHECKED;
@@ -1768,6 +1778,7 @@ static int selftest(const wchar_t *libarg)
     snprintf(want.debug, sizeof want.debug, "stat,net");
     snprintf(want.extra, sizeof want.extra, "--echo \"x y\" --window");
     snprintf(want.kbd, sizeof want.kbd, "fi");
+    snprintf(want.net, sizeof want.net, "user,host");
     want.nested = 1;
     mgr_other_set(&want, "vga", "std");
     mgr_other_set(&want, "uuid", "0123abcd-4567-89ab-cdef-0011223344ff");
@@ -1899,7 +1910,9 @@ static int selftest(const wchar_t *libarg)
     HWND sd = i1 >= 0 ? CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SETTINGS), mw, settings_proc, (LPARAM)&g_vms[i1]) : NULL;
     if (sd) ST(SendDlgItemMessageW(sd, IDC_FIRMWARE, CB_GETCURSEL, 0, 0) == 1 && SendDlgItemMessageW(sd, IDC_KBD, CB_GETCURSEL, 0, 0) == 1 &&
                IsDlgButtonChecked(sd, IDC_DBG_STAT) && IsDlgButtonChecked(sd, IDC_DBG_NET) && !IsDlgButtonChecked(sd, IDC_DBG_KEYS) &&
-               IsDlgButtonChecked(sd, IDC_CONTROL) && GetDlgItemInt(sd, IDC_CTL_PORT, NULL, FALSE) == 5599, "settings dialog shows the settings");
+               IsDlgButtonChecked(sd, IDC_CONTROL) && GetDlgItemInt(sd, IDC_CTL_PORT, NULL, FALSE) == 5599 &&
+               IsDlgButtonChecked(sd, IDC_NET) && IsDlgButtonChecked(sd, IDC_NET_HOST) && !IsDlgButtonChecked(sd, IDC_NET_LAN),
+               "settings dialog shows the settings");
     if (sd) {
         char u[64], t[MGR_PATH];
         get_text8(sd, IDC_UUID, u, sizeof u);

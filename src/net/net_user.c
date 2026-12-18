@@ -250,7 +250,7 @@ static void nu_dhcp(const uint8_t *b, uint32_t n)
 static uint32_t nu_host_addr(uint32_t dst, uint16_t port, int *ok)
 {
     *ok = 1;
-    if (nu_nohost_blocks(dst)) { *ok = 0; return dst; }   /* -net user,nohost (net_nohost.h) */
+    if (nu_net_blocks(dst)) { *ok = 0; return dst; }   /* no host access, restrict=internet (net_nohost.h) */
     if (dst == NU_GW) return 0x7F000001u;
     if (dst == NU_DNS) { *ok = port == 53 && nu.dns; return nu.dns; }
     if ((dst & 0xFFFFFF00u) == NU_NET || (dst >> 24) == 127 || (dst >> 28) >= 14 || !dst) *ok = 0;
@@ -261,6 +261,21 @@ static void nu_udp_close(NuUdp *u)
     host_sock_close(u->s);
     nu_hash_del(&nu.udp, u, NU_UDP_H(u));
     u->used = 0; u->s = -1; nu.udp.live--;
+}
+/* At the UDP cap: close the socket quiet for longest. A guest's flow that
+ * comes back later gets a new socket (a new host port; for UDP that is
+ * what a home router's NAT does too). */
+static void nu_udp_evict(void)
+{
+    NuUdp *old = NULL;
+    NU_FOR_UDP(u)
+        if (u->used && (!old || u->t_active < old->t_active)) old = u;
+    if (!old) return;
+    nu.udp_evicted++;
+    if (!nu.udp_cap_warned++)
+        fprintf(stderr, "net: the guest has %u UDP sockets open, the most it may; closing the quietest for new ones\n",
+                (unsigned)nu.udp_max);
+    nu_udp_close(old);
 }
 static NuUdp *nu_udp_find(uint16_t gport)
 {
@@ -279,6 +294,7 @@ static void nu_udp_in(uint32_t dst, const uint8_t *u, uint32_t n)
     if (!ok) return;
     NuUdp *s = nu_udp_find(sport);
     if (!s) {
+        if (nu.udp.live >= nu.udp_max) nu_udp_evict();   /* the cap: the longest-quiet one goes */
         intptr_t h = host_udp_open();
         if (h == -1) return;   /* the host has no socket for us: the datagram is lost */
         if (!(s = (NuUdp *)nu_pool_take(&nu.udp, sizeof *s, 0))) { host_sock_close(h); return; }
@@ -298,7 +314,9 @@ static void nu_udp_poll(NuUdp *u)
         if (n < 0) return;
         /* the reply's source, as the guest addressed it */
         uint32_t src = ip;
-        if (ip == nu.dns && port == 53) src = NU_DNS;
+        int dns = ip == nu.dns && port == 53;
+        if (!dns && g_net_restrict && nu_private_addr(ip)) continue;   /* restrict=internet: not from the LAN either */
+        if (dns) src = NU_DNS;
         else if ((ip >> 24) == 127) src = NU_GW;
         u->t_active = host_ns();
         nu_udp_out(src, port, u->gport, NU_GUEST, (uint32_t)n);
@@ -395,6 +413,7 @@ static void nu_tcp_free(NuTcp *c)
     nu_sq_del(c); nu_aq_del(c);
     nu_hash_del(&nu.tcp, c, NU_TCP_H(c));
     nu.tcp.live--;
+    if (c->state == NU_CONNECTING) nu.tcp_connecting--;
     nu_ring_free(&c->tx);
     if (c->sbusy) {
         nus.busy_close++;
@@ -480,11 +499,12 @@ static void nu_stat_line(uint64_t now)
             PER(nst.wr), PER(nst.irqs), PER(nst.batches));
     fprintf(stderr, "     tcp segs from guest %.0f/s (avg %llu B) | host send %.0f/s %.1f MB/s, %.0f full, avg %.1f us (%s)"
             " | recv %.0f/s %.1f MB/s | conns %u, scaled %u, waiting to send %u (socket full %u), guest window max %u"
-            " | closed/grown mid-send %llu/%llu\n",
+            " | closed/grown mid-send %llu/%llu | at the limits: reset %llu, SYNs held %llu\n",
             PER(nus.seg), (unsigned long long)(nus.seg ? nus.seg_b / nus.seg : 0), PER(nus.snd), MBS(nus.snd_b),
             PER(nus.snd_full), nus.snd ? (double)nus.snd_ns / (double)nus.snd / 1000.0 : 0.0,
             nu.sthread ? "sender thread" : "on the vCPU", PER(nus.rcv), MBS(nus.rcv_b), open, ws, held, full, gwmax,
-            (unsigned long long)nus.busy_close, (unsigned long long)nus.busy_grow);
+            (unsigned long long)nus.busy_close, (unsigned long long)nus.busy_grow,
+            (unsigned long long)nus.evicted, (unsigned long long)nus.slowed);
     if (xst.mmio || xst.io)   /* filled by the Windows layer only */
         fprintf(stderr, "     exits timed: mmio %.0f/s avg %.1f us (device code %.1f us; emulator callbacks %.1f regs + %.1f translate each)"
                 " | port io %.0f/s avg %.1f us\n",
@@ -664,6 +684,61 @@ static int nu_tcp_done(const NuTcp *c)
     return c->guest_fin && c->host_shut && c->fin_acked;
 }
 
+/* An initial sequence number for a new connection: from the OS's secure
+ * generator (review D10: an LCG seeded by the clock was guessable); the
+ * old generator only if that fails. */
+static uint32_t nu_iss(void)
+{
+    uint32_t v;
+    if (host_random(&v, sizeof v)) return v;
+    nu.iss_seed = nu.iss_seed * 1103515245u + 12345u + (uint32_t)host_ns();
+    return nu.iss_seed;
+}
+/* At the TCP cap: reset the connection quiet for longest, if it has been
+ * quiet for NU_EVICT_IDLE_NS. 1 = there is room now. */
+static int nu_tcp_evict(void)
+{
+    NuTcp *old = NULL;
+    NU_FOR_TCP(c)
+        if (c->used && (!old || c->t_active < old->t_active)) old = c;
+    if (!old || nu_age(host_ns(), old->t_active) < NU_EVICT_IDLE_NS) return 0;
+    nus.evicted++;
+    nu_tcp_abort(old);
+    return 1;
+}
+/* May the guest open one more host connection now? (Review S5, CODING.md
+ * 2.5: the guest must not use up the host's sockets, its ephemeral ports
+ * or its file descriptors.) Three limits:
+ *  - a rate: nu.conn_rate new connections a second, bursts of up to
+ *    nu.conn_burst (a token bucket; a page load opens dozens at once)
+ *  - connects in progress: at most nu.connecting_max (a scan of closed or
+ *    silent addresses would otherwise hold a socket each for 30 s)
+ *  - open connections: at most nu.tcp_max; at the cap the one quiet for
+ *    longest is reset, if it has been quiet a while (a home router's NAT
+ *    table does the same), else the new one is refused.
+ * Over the first two the SYN gets no answer (0): the guest's TCP sends it
+ * again a second later, so a burst only slows down. Over the third it is
+ * reset by the caller (-1 from host_tcp_connect() is the same answer). */
+static int nu_tcp_admit(void)
+{
+    uint64_t now = host_ns(), unit = 1000000000ull;   /* one connection's worth of credit */
+    uint64_t full = (uint64_t)nu.conn_burst * unit, dt = nu_age(now, nu.conn_t);
+    nu.conn_t = now;
+    if (dt > full / (nu.conn_rate ? nu.conn_rate : 1)) nu.conn_credit = full;   /* long enough to fill up */
+    else { nu.conn_credit += dt * nu.conn_rate; if (nu.conn_credit > full) nu.conn_credit = full; }
+    const char *why = NULL;
+    if (nu.conn_credit < unit) why = "rate";
+    else if (nu.tcp_connecting >= nu.connecting_max) why = "connecting";
+    if (why) {
+        nus.slowed++;
+        if (!nu.conn_warned++)
+            fprintf(stderr, "net: the guest opens connections faster than %u a second or has %u connecting at once; slowing it down\n",
+                    (unsigned)nu.conn_rate, (unsigned)nu.connecting_max);
+        return 0;
+    }
+    nu.conn_credit -= unit;
+    return 1;
+}
 static void nu_tcp_in(uint32_t src, uint32_t dst, const uint8_t *t, uint32_t n)
 {
     if (n < 20) return;
@@ -685,11 +760,16 @@ static void nu_tcp_in(uint32_t src, uint32_t dst, const uint8_t *t, uint32_t n)
         }
         int ok;
         uint32_t hip = nu_host_addr(dst, dport, &ok);
-        intptr_t h = ok ? host_tcp_connect(hip, dport) : -1;
+        if (ok && !nu_tcp_admit()) return;   /* too fast or too many at once: no answer, the guest's TCP asks again */
+        int full = ok && nu.tcp.live >= nu.tcp_max && !nu_tcp_evict();
+        if (full && !nu.tcp_cap_warned++)
+            fprintf(stderr, "net: the guest has %u connections open, the most it may; refusing new ones while all are busy\n",
+                    (unsigned)nu.tcp_max);
+        intptr_t h = ok && !full ? host_tcp_connect(hip, dport) : -1;
         if (h != -1 && !(c = (NuTcp *)nu_pool_take(&nu.tcp, sizeof *c, 1))) { host_sock_close(h); h = -1; }
         if (h == -1) {   /* not allowed, or the host has no socket for us */
             static int warned;
-            if (ok && !warned++) fprintf(stderr, "net: the host refused a socket (%u connections open); resetting new ones\n",
+            if (ok && !full && !warned++) fprintf(stderr, "net: the host refused a socket (%u connections open); resetting new ones\n",
                                          (unsigned)nu.tcp.live);
             nu_tcp_rst(dst, dport, sport, 0, seq + 1, 1);
             return;
@@ -698,9 +778,10 @@ static void nu_tcp_in(uint32_t src, uint32_t dst, const uint8_t *t, uint32_t n)
         c->gport = sport; c->rport = dport; c->rip = dst;
         nu_hash_add(&nu.tcp, c, NU_TCP_H(c));
         nu.tcp.live++;
+        nu.tcp_connecting++;
         c->rcv_nxt = seq + 1;
-        nu.iss_seed = nu.iss_seed * 1103515245u + 12345u + (uint32_t)host_ns();
-        c->iss = nu.iss_seed; c->snd_una = c->snd_nxt = c->iss;
+        c->iss = nu_iss();
+        c->snd_una = c->snd_nxt = c->iss;
         c->mss = 536; c->gwnd = nu_get16(t + 14);   /* a SYN's window: not scaled */
         for (uint32_t i = 20; i < hl; ) {   /* the guest's MSS and window scale options */
             if (t[i] == 0) break;
@@ -863,7 +944,7 @@ static void nu_icmp(uint32_t dst, const uint8_t *p, uint32_t n)
 {
     if (n < 8 || p[0] != 8 || n > 1472) return;   /* echo requests only */
     if (dst != NU_GW && dst != NU_DNS) {          /* to the outside: the host pings it */
-        if ((dst & 0xFFFFFF00u) != NU_NET && !nu_nohost_blocks(dst) && !nu.ping_off && host_ping_send(dst, p, (int)n) < 0 && !nu.ping_off++)
+        if ((dst & 0xFFFFFF00u) != NU_NET && !nu_net_blocks(dst) && !nu.ping_off && host_ping_send(dst, p, (int)n) < 0 && !nu.ping_off++)
             fprintf(stderr, "vslop: ping to the outside is not available on this host\n");
         return;
     }
@@ -971,6 +1052,7 @@ void net_poll(void)
                     continue;
                 }
                 c->state = NU_OPEN;
+                nu.tcp_connecting--;
                 nu_tcp_send(c, TH_SYN | TH_ACK, c->iss, 0, 0);
                 c->snd_nxt = c->snd_max = c->iss + 1;
                 c->t_sent = now;
@@ -1022,28 +1104,48 @@ void net_backend_reset(void)
     nu.dns = host_dns_server();
     if (!nu.dns) fprintf(stderr, "vslop: no DNS server found on the host; DNS through 10.0.2.3 will not answer\n");
     nu.iss_seed = (uint32_t)host_ns();
+    if (!nu.tcp_max) nu.tcp_max = NU_TCP_MAX;   /* a test may have set its own */
+    if (!nu.udp_max) nu.udp_max = NU_UDP_MAX;
+    if (!nu.connecting_max) nu.connecting_max = NU_CONNECTING_MAX;
+    if (!nu.conn_rate) nu.conn_rate = NU_CONN_RATE;
+    if (!nu.conn_burst) nu.conn_burst = NU_CONN_BURST;
+    nu.conn_credit = (uint64_t)nu.conn_burst * 1000000000ull;
+    nu.conn_t = host_ns();
     nu.ready = 1;
     /* the sender: its event first (it reads nu.sev without the lock), then the thread */
     if ((nu.sev = host_event_new()) != NULL && host_thread(nu_sender_main, NULL)) nu.sthread = 1;
     else fprintf(stderr, "vslop: no thread for network sends; they run on the virtual CPU's thread\n");
 }
 
-/* -net VALUE: "none", or "user" followed by any of ",nohost",
- * ",model=e1000e", ",model=virtio". 0 = not understood. */
+/* -net VALUE: "none", or "user" followed by any of ",host" (the guest
+ * may reach this host; net_nohost.h), ",nohost" (the default, accepted for
+ * old command lines), ",restrict=internet", ",model=e1000e",
+ * ",model=virtio". 0 = not understood (also: host and nohost together). */
 int net_option(const char *m)
 {
-    if (!strcmp(m, "none")) { g_net = g_net_nohost = 0; return 1; }
+    if (!strcmp(m, "none")) { g_net = 0; g_net_nohost = 1; g_net_restrict = 0; return 1; }
     if (strncmp(m, "user", 4) || (m[4] && m[4] != ',')) return 0;
-    int nohost = 0, virt = VNET_DEFAULT;
+    int host = 0, nohost = 0, restrict_ = 0, virt = VNET_DEFAULT;
     for (const char *p = m + 4; *p; ) {
         p++;   /* the comma */
         size_t n = strcspn(p, ",");
-        if (n == 6 && !strncmp(p, "nohost", 6)) nohost = 1;
+        if (n == 4 && !strncmp(p, "host", 4)) host = 1;
+        else if (n == 6 && !strncmp(p, "nohost", 6)) nohost = 1;
+        else if (n == 17 && !strncmp(p, "restrict=internet", 17)) restrict_ = 1;
         else if (n == 12 && !strncmp(p, "model=virtio", 12)) virt = 1;
         else if (n == 12 && !strncmp(p, "model=e1000e", 12)) virt = 0;
         else return 0;
         p += n;
     }
-    g_net = 1; g_net_nohost = nohost; g_net_virtio = virt;
+    if (host && nohost) return 0;
+    g_net = 1; g_net_nohost = !host; g_net_restrict = restrict_; g_net_virtio = virt;
     return 1;
+}
+
+/* Host sockets the NAT holds now (TCP and UDP; pings are the platform's
+ * own, one socket at most): for a descriptor budget shared with other
+ * modules (virtio-fs, review D2). */
+uint32_t nu_sockets_open(void)
+{
+    return nu.tcp.live + nu.udp.live;
 }

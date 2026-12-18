@@ -1,12 +1,19 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * net_nohost.h - `-net user,nohost`: the guest's NAT does not lead to the
- * host itself. Without it a guest reaches the host's 127.0.0.1 as 10.0.2.2
- * (net_user.h), and with it every program on the host that listens on
- * loopback only: other vslop instances' control ports (-control), the
- * instance manager (tools/vslop_mgr.py), anything else.
+ * net_nohost.h - where the guest's NAT (net_user.h) may lead: the host
+ * itself only when asked, the LAN unless told not to.
  *
- * With nohost the NAT refuses (TCP: reset; UDP and ping: dropped):
+ * The host (owner's decision, 2026-12-18; SEC-011, review F1). `-net user`
+ * does not lead to the host: the guest cannot reach 10.0.2.2 or any of the
+ * host's own addresses, and so none of the programs on the host that
+ * listen on loopback only (other vslop instances' control ports and COM1
+ * ports, the instance manager tools/vslop_mgr.py, anything else).
+ * `-net user,host` opens the host to the guest again: 10.0.2.2 is then the
+ * host's 127.0.0.1 (net_user.h), as it was before 2026-12-18 and as in
+ * QEMU. `,nohost`, the old way of asking for today's default, is still
+ * accepted and changes nothing.
+ *
+ * Without host access the NAT refuses (TCP: reset; UDP and ping: dropped):
  *  - 10.0.2.2, the gateway's way to the host's 127.0.0.1 (a ping to
  *    10.0.2.2 is still answered: the NAT answers it, the host never sees it)
  *  - 127.0.0.0/8 and 0.0.0.0 (net_user.h refuses those in any case)
@@ -18,7 +25,7 @@
  * Still allowed: DNS through 10.0.2.3 (to the host's resolver, which may
  * itself be on the host, such as 127.0.0.53; only port 53 goes there), and
  * every other address: the internet and the LAN.
- * What nohost cannot see: a path back to the host from outside it, such as
+ * What this cannot see: a path back to the host from outside it, such as
  * a router that forwards one of its ports to the host ("hairpin" NAT), or
  * another machine on the LAN that relays. Services that listen on loopback
  * only (127.0.0.1, the default for -control and vslop_mgr.py) are not
@@ -27,19 +34,44 @@
  * is refused by net_user.h; a subnet's broadcast address needs SO_BROADCAST,
  * which the NAT's sockets do not set, so the host refuses to send it.
  *
- * Runs where nu_host_addr() and nu_icmp() run (the device lock held). The
- * answers are cached briefly: a UDP flow (QUIC, games) would otherwise cost
- * a socket, a bind and a close per datagram.
+ * The LAN (review S6). `-net user,restrict=internet` also refuses every
+ * address that is not on the public internet: the private ranges of RFC
+ * 1918 (10/8, 172.16/12, 192.168/16: the home LAN, its router, a NAS),
+ * link-local 169.254/16 (a cloud host's metadata service at
+ * 169.254.169.254), carrier-grade NAT 100.64/10 (RFC 6598), 192.0.0/24
+ * (RFC 6890) and the benchmarking range 198.18/15; datagrams from them are
+ * not handed to the guest either. DNS through 10.0.2.3 still works, even
+ * when the host's resolver is the LAN's router: that one path is the
+ * NAT's own. `restrict=internet` and `host` combine: the host through
+ * 10.0.2.2, the internet, nothing else. IPv6: the NAT carries none, so
+ * there are no IPv6 ranges (ULA, link-local) to refuse.
+ *
+ * Runs where nu_host_addr(), nu_udp_poll() and nu_icmp() run (the device
+ * lock held). The host answers are cached briefly: a UDP flow (QUIC,
+ * games) would otherwise cost a socket, a bind and a close per datagram.
  */
 #ifndef VSLOP_NET_NET_NOHOST_H
 #define VSLOP_NET_NET_NOHOST_H
 #include "core/base.h"
 
+/* 1 = the guest may not reach the host (the default; -net user,host: 0).
+ * Starts at 1, so a program that switches the card on without
+ * net_option() is closed too. */
 extern int g_net_nohost;
+/* 1 = -net user,restrict=internet: public internet addresses only */
+extern int g_net_restrict;
 #define NH_CACHE   16
 #define NH_TTL_NS  2000000000ull
 struct nh_cache_state { uint32_t ip; int local; uint64_t t; };
 extern struct nh_cache_state nh_cache[NH_CACHE];
+/* 1 = without host access, the guest may not reach dst (an address as the
+ * guest sends it, host byte order, before net_user.h maps 10.0.2.x). */
 int nu_nohost_blocks(uint32_t dst);
+/* 1 = dst is not a public internet address (the ranges above); the
+ * NAT's own 10.0.2.0/24 is not, and is left to net_user.h. */
+int nu_private_addr(uint32_t dst);
+/* 1 = the guest may not reach dst: nu_nohost_blocks() and, with
+ * restrict=internet, nu_private_addr(). The one check net_user.h asks. */
+int nu_net_blocks(uint32_t dst);
 
 #endif /* VSLOP_NET_NET_NOHOST_H */

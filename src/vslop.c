@@ -3081,13 +3081,16 @@ static void usage(void)
          "           vslop-tools.iso next to vslop. Build it: tools/make_guest_tools.sh\n"
          "           (the default with -bios); -ide: on the IDE controller (default otherwise)\n"
          "  -accel   hypervisor to use: whp (the only one on Windows; kvm on Linux)\n"
-         "  -net user  network card (Intel 82574L, e1000e) with user-mode NAT: the guest\n"
-         "           gets 10.0.2.15 by DHCP, 10.0.2.2 is this host; -net none: no card (default)\n"
-         "  -net user,nohost  the same, but the guest cannot reach this host: not 10.0.2.2,\n"
-         "           not the host's own addresses (DNS and the internet still work)\n"
+         "  -net user  network card (virtio-net) with user-mode NAT: the guest\n"
+         "           gets 10.0.2.15 by DHCP; -net none: no card (default)\n"
+         "  -net user,host  the same, and the guest may reach this host: 10.0.2.2 is its\n"
+         "           127.0.0.1. Without ,host it cannot (not 10.0.2.2, not the host's own\n"
+         "           addresses; DNS, the LAN and the internet work); ,nohost: the same\n"
+         "  -net user,restrict=internet  public internet only: no LAN (10/8,\n"
+         "           172.16/12, 192.168/16), link-local 169.254/16, CGNAT 100.64/10\n"
          "  -net user,model=e1000e  the Intel e1000e instead of virtio-net (the default:\n"
          "           fewer VM exits, 64 KB TCP packets; Linux has its driver, Windows needs\n"
-         "           netkvm from -guest-tools); options combine: user,nohost,model=e1000e\n"
+         "           netkvm from -guest-tools); options combine: user,host,model=e1000e\n"
          "  -usb     USB 3 (xHCI) controller with a USB tablet and keyboard: once the\n"
          "           guest drives them, the pointer follows the host's, no capture\n"
          "  -kbd L   the guest's keyboard layout, for typing text into it (Ctrl+Shift+V,\n"
@@ -3226,7 +3229,7 @@ static int vslop_main(int argc, char **argv)
         else if (!strcmp(argv[i], "-ahci")) g_ahci = 1;
         else if (!strcmp(argv[i], "-ide")) g_ahci = 0;
         else if (!strcmp(argv[i], "-net") && i + 1 < argc) {
-            if (!net_option(argv[++i])) die("-net: none, or user with ,nohost and ,model=e1000e or ,model=virtio");
+            if (!net_option(argv[++i])) die("-net: none, or user with ,host (or ,nohost), ,restrict=internet and ,model=e1000e or ,model=virtio");
         }
         else if (!strcmp(argv[i], "-usb")) g_usb = 1;
         else if (!strcmp(argv[i], "-kbd") && i + 1 < argc) {

@@ -647,7 +647,7 @@ static void setup(void)
 {
     ram_size = RAM; ram_high = 0;
     ram = calloc(1, RAM);
-    g_net = 1;
+    g_net = 1; g_net_nohost = 0;   /* -net user,host: the peer is on 10.0.2.2 */
     g_net_virtio = g_virtio;
     pthread_mutexattr_t ma;
     pthread_mutexattr_init(&ma);

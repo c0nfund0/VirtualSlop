@@ -77,14 +77,15 @@ clang 14 static analyser. No product code was changed; the review added only
 | SEC-008 | Low | disk I/O (`vslop_core.h`) | `lba + cnt` range check can wrap | review | fixed |
 | SEC-009 | Low | platform layers | Guest-triggerable process exit (`die()`) | review | partially fixed (triple fault; refused MSIs and KVM MSI routes; see finding) |
 | SEC-010 | Low | consoles | Guest output reaches the host terminal unfiltered | review | fixed (2026-12-18, `src/core/term_filter.c`) |
-| SEC-011 | Medium | NAT (`net_user.h`) | Guest reaches the host's loopback-only services through 10.0.2.2 | review | option: `-net user,nohost` (2026-12-17); default unchanged |
+| SEC-011 | Medium | NAT (`net_user.h`) | Guest reaches the host's loopback-only services through 10.0.2.2 | review | fixed (2026-12-18): no host access by default; `-net user,host` opts in; `restrict=internet` also blocks the LAN |
 | SEC-012 | Low | VDI parser (`disk_vdi.h`) | Header values drive huge allocations; 32-bit size wrap | review; fuzzer (out-of-memory) | fixed |
 | SEC-013 | Info | various | Hardening notes (emu_memory check, TPM state file writes, unchecked malloc, unlocked GUI reads) | review; gcc -fanalyzer | partly fixed (emu_memory, malloc); rest open |
 
-Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info. Fixed so far (9 of 13):
+Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info. Fixed so far (10 of 13):
 SEC-001, SEC-002, SEC-003, SEC-004, SEC-005, SEC-007, SEC-008, SEC-010,
-SEC-012; SEC-006 and SEC-009 partially (see each finding for what is not
-covered); SEC-011 has an option (`-net user,nohost`).
+SEC-011 (2026-12-18: the host is closed by default, `-net user,host` opens
+it), SEC-012; SEC-006 and SEC-009 partially (see each finding for what is
+not covered).
 
 ## Second review (2026-12-16)
 
@@ -146,7 +147,7 @@ except where noted. Then the oldest open findings (SEC-006, -009, -010,
 | R3-6 | Low | `src/vslop_kvm.c` `hv_msi()`, `hv_msi_pin()` | Every refused MSI printed a line (a guest could grow the host's log file without bound); a route KVM refused for a guest-programmed I/O APIC entry ended vslop | fixed |
 | R3-7 | Info | `src/host/host_fs_win.c` | On Windows hosts every share entry shows as root's with 0777 / 0666 (commit 7ffe6fe), so inside the guest any user may change or delete any file of a writable share | accepted, documented |
 | R3-8 | Info | `src/dev/dev_virtio_gpu.c`, displays | The scanout size is the guest's (each side up to 16384, the resource within the 256 MB budget); the window, `-screenshot` and the control port's `screen` allocate a picture of that size (another 256 MB, plus the PNG) | open |
-| R3-9 | Low | `src/ctl/serial_tcp.c` with the guest tools' `serial-console.ps1` | `-serial tcp:` has no token (by design, for kd and plain consoles). Since 2026-12-17 the guest tools and README turn on Windows' SAC on COM1, and SAC answers `restart`, `shutdown`, `crashdump`, process lists and kills, and network settings without a login: any process on the host - and any vslop guest with plain `-net user`, through 10.0.2.2 - that reaches the port controls the guest that way, and can try passwords at its login prompt | open |
+| R3-9 | Low | `src/ctl/serial_tcp.c` with the guest tools' `serial-console.ps1` | `-serial tcp:` has no token (by design, for kd and plain consoles). Since 2026-12-17 the guest tools and README turn on Windows' SAC on COM1, and SAC answers `restart`, `shutdown`, `crashdump`, process lists and kills, and network settings without a login: any process on the host - and any vslop guest with `-net user,host` (plain `-net user` before 2026-12-18), through 10.0.2.2 - that reaches the port controls the guest that way, and can try passwords at its login prompt | open |
 
 - **R3-1:** `printable()` removes every C0 and C1 control but newline and
   tab (and DEL) from what the tool prints of the guest's output; `--log`
@@ -1183,6 +1184,38 @@ are vslop's attack surface. Versions are pinned with SHA-256 in
   services on all addresses reached through such a path. The default stays
   as QEMU's; an outbound allow list is not written. Tested on the NAT with
   a stub platform (`tests/test_nohost.sh`); not yet with a real guest.
+- **Status (2026-12-18, owner's decision; external review F1, S1, S5, S6,
+  D10):** fixed. `-net user` no longer reaches the host: the nohost rules
+  above are the default (`g_net_nohost` starts at 1, so even a program
+  that turns the card on without `net_option()` is closed), and
+  `-net user,host` (`net = user,host` in `-config`, "Guest can reach this
+  computer" in vslop-manager) opens it for the guests that need it - the
+  stable development instance that drives `vslop_mgr.py`. `,nohost` is
+  still accepted; `host` and `nohost` together are refused.
+  `vslop_mgr.py` refuses `,host` for its instances and still writes
+  `,nohost` out (older uploaded builds default to host access). With
+  this, `-serial tcp:` (R3-9) and `vslop_ctl.py gdb-proxy`, which have no
+  token, are reachable only from guests given `,host`.
+  Also: `-net user,restrict=internet` refuses every non-public IPv4
+  address - RFC 1918, 169.254/16 (cloud metadata), 100.64/10, 192.0.0/24,
+  198.18/15, besides loopback, 0/8 and multicast - for TCP, UDP and ping,
+  and drops datagrams from them; DNS through 10.0.2.3 still works (that
+  path is the NAT's own). The LAN stays reachable by default (owner: a
+  desktop guest uses printers and NAS boxes). IPv6: the NAT carries none.
+  Host-socket limits (CODING.md 2.5): at most 1024 TCP connections (at the
+  cap the one quiet longest is reset if quiet for 10 s, else the new one
+  is refused), 128 connects in progress and 100 new connections a second
+  in bursts of 400 (over those a SYN is left unanswered and the guest's
+  TCP retries), 512 UDP sockets (the quietest is closed); before, the only
+  bound was the host's own descriptor limit. `nu_sockets_open()` is the
+  count a shared descriptor budget (virtio-fs, review D2) can use later.
+  TCP initial sequence numbers come from `host_random()` instead of an
+  LCG seeded by the clock. Tested: `tests/test_nohost.sh` (296 checks:
+  default, `,host`, restrict, rate, connects in progress, both caps,
+  distinct ISNs), `tests/test_net.sh` on KVM with both cards (`,host`:
+  DHCP, ping, DNS, 16 MB both ways; default: 10.0.2.2 refused, DHCP and
+  DNS work), fuzz target `net` (60 s; policy bits now in the input).
+  Not run on WHP.
 
 ### SEC-012 - Untrusted `.vdi` images: header values drive huge allocations
 
@@ -1252,11 +1285,12 @@ of their choosing on the host, with arguments of their choosing: that is its
 purpose, so the token and network position are the whole boundary. Design:
 
 - Listens on 127.0.0.1 only unless `--listen` says otherwise (warned). Only
-  guests with plain `-net user` reach it, through 10.0.2.2; every instance it
-  starts gets `-net user,nohost` (SEC-011's mitigation), so test guests -
-  which run untrusted builds and guests - cannot reach it, their own control
-  port, or other instances'. The stable development instance is the only one
-  that should run without nohost.
+  guests with `-net user,host` reach it, through 10.0.2.2 (since 2026-12-18;
+  before, every `-net user` guest did); every instance it starts gets
+  `-net user,nohost` (`,host` refused; SEC-011), so test guests - which run
+  untrusted builds and guests - cannot reach it, their own control port, or
+  other instances'. The stable development instance is the only one that
+  should run with `,host`.
 - Token first, compared with `hmac.compare_digest`; 16-128 characters;
   random if not given. Lines limited to 4 KB, at most 4 clients, an
   unauthenticated connection is closed after 10 s.

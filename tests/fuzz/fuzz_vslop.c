@@ -209,6 +209,7 @@ int host_ping_recv(uint32_t *ip, uint8_t *icmp, int max)
 }
 int host_ping_busy(void) { return 0; }
 int host_addr_is_local(uint32_t ip) { (void)ip; return 0; }
+int host_random(void *p, size_t n) { memset(p, 0x5A, n); return 1; }
 /* The NAT's sender thread: NET pretends one started and plays its part
  * itself (fz_job_*); E1000E has none, so sends run on the "vCPU". */
 #if defined(FZ_NET)
@@ -280,7 +281,7 @@ static void fz_init_once(void)
     g_ahci = 0;
 #endif
 #if defined(FZ_E1000E) || defined(FZ_NET)
-    g_net = 1;
+    g_net = 1; g_net_nohost = 0;   /* 10.0.2.2 open, as before 2026-12-18; inputs may change it (case 2) */
 #endif
 #if defined(FZ_XHCI)
     g_usb = 1;
@@ -448,7 +449,10 @@ static void fz_extra(In *in)
         for (uint32_t i = 0; i < n; i++) fz_hrx[i] = u8(in);
         fz_hrx_n = n; fz_hrx_at = 0;
         break; }
-    case 2: fz_poll_mask = u8(in) & 7; break;
+    case 2: {   /* which sockets have something; bits 3-4: -net user,host / restrict=internet */
+        uint8_t b = u8(in);
+        fz_poll_mask = b & 7; g_net_nohost = !(b & 8); g_net_restrict = (b >> 4) & 1;
+        break; }
     case 3: fz_from_ip = u32(in); fz_from_port = u16(in); break;
     case 4: {   /* a frame from the backend to the card */
         uint32_t n = u16(in) % sizeof fz_frame;

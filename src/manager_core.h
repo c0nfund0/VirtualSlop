@@ -75,6 +75,39 @@ static int mgr_copy(char *dst, size_t n, const char *src)
     return 1;
 }
 
+/* One ,OPT of a "-net user,..." value (net_option() in src/net/net_user.c):
+ * mgr_net_has() 1 = there; mgr_net_set() adds or removes it, keeping the
+ * rest in order (with ,host it also drops the old ,nohost, which vslop
+ * refuses beside it). 0 = no room. */
+static int mgr_net_has(const char *net, const char *opt)
+{
+    size_t k = strlen(opt);
+    for (const char *p = strchr(net, ','); p; p = strchr(p + 1, ','))
+        if (!strncmp(p + 1, opt, k) && (p[1 + k] == ',' || !p[1 + k])) return 1;
+    return 0;
+}
+static int mgr_net_set(char *net, size_t n, const char *opt, int on)
+{
+    char out[64];
+    const char *p = strchr(net, ',');
+    size_t o = p ? (size_t)(p - net) : strlen(net), k = strlen(opt);
+    if (!o || o >= sizeof out) return 0;
+    memcpy(out, net, o);
+    for (; p; p = strchr(p + 1, ',')) {
+        const char *e = strchr(p + 1, ',');
+        size_t l = e ? (size_t)(e - (p + 1)) : strlen(p + 1);
+        if ((l == k && !strncmp(p + 1, opt, k)) || (on && !strcmp(opt, "host") && l == 6 && !strncmp(p + 1, "nohost", 6))) continue;
+        if (o + 1 + l >= sizeof out) return 0;
+        out[o++] = ','; memcpy(out + o, p + 1, l); o += l;
+    }
+    if (on) {
+        if (o + 1 + k >= sizeof out) return 0;
+        out[o++] = ','; memcpy(out + o, opt, k); o += k;
+    }
+    out[o] = 0;
+    return mgr_copy(net, n, out);
+}
+
 /* a value the manager can write: one line, valid UTF-8 (cfg_lex's rules) */
 static int mgr_value_ok(const char *s)
 {
