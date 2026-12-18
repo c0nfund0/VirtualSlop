@@ -48,7 +48,7 @@ if [ -r /dev/kvm ] && [ -w /dev/kvm ] && [ -s "$K" ] && [ -s build/test-initrd.g
         X=""; WANT="bios_vendor=VirtualSlop"
         if [ $mode = uefi ]; then
             [ -f "$OVMF" ] || continue
-            X="-bios $OVMF"; WANT="bios_vendor=EFI Development Kit II / OVMF"
+            X="-bios $OVMF"; WANT="bios_vendor=(EFI Development Kit II / OVMF|Ubuntu distribution of EDK II)"  # upstream / Ubuntu 24.04 builds
         fi
         L=$B/linux-$mode.log
         build/vslop $X -smp 2 -m 1024 -uuid $U -kernel "$K" -initrd build/test-initrd.gz -timeout 90 -settle 2500 \
@@ -56,7 +56,7 @@ if [ -r /dev/kvm ] && [ -w /dev/kvm ] && [ -s "$K" ] && [ -s build/test-initrd.g
             -keys 'for f in sys_vendor product_name product_uuid bios_vendor; do echo "$f=$(cat /sys/class/dmi/id/$f)"; done; echo dmi-$((6*7)); poweroff -f\r' \
             -expect 'dmi-42' </dev/null >$L 2>&1 &&
         grep -a -q 'SMBIOS 3.0.0 present' $L && grep -a -q "product_uuid=$U" $L &&
-        grep -a -q 'sys_vendor=VirtualSlop' $L && grep -a -q 'product_name=vslop PC' $L && grep -a -q "$WANT" $L ||
+        grep -a -q 'sys_vendor=VirtualSlop' $L && grep -a -q 'product_name=vslop PC' $L && grep -a -E -q "$WANT" $L ||
             { tail -n 30 $L; echo "FAIL: Linux does not read the SMBIOS tables ($mode boot; log $L)"; exit 1; }
         RES="$RES; Linux reads them ($mode boot)"
     done

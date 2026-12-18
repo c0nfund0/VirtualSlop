@@ -20,7 +20,7 @@ J=$(nproc 2>/dev/null || echo 4)
 lock() { awk -v n="$1" -v f="$2" '$1 == n { print $f }' "$LOCK"; }
 # fetch NAME FILE: download NAME's pinned URL to FILE and check its hash
 fetch() {
-    curl -fsSL -o "$2" "$(lock "$1" 4)"
+    curl -fsSL --retry 4 --retry-all-errors --connect-timeout 30 -o "$2" "$(lock "$1" 4)"
     echo "$(lock "$1" 3)  $2" | sha256sum -c - >/dev/null ||
         { echo "$1: SHA-256 of the download does not match $LOCK; refused" >&2; rm -f "$2"; exit 1; }
 }

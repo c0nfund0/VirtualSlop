@@ -56,7 +56,7 @@ jobs:
         run: EXTRA_CFLAGS=-fno-sanitize-recover=undefined ./tests/fuzz/build.sh "$T"
       - name: Fuzz
         run: |
-          D=build/fuzz/$T
+          D=build/fuzz/out-$T
           mkdir -p "$D/corpus"
           if [ "$T" = race_ahci ]; then   # SEC-005: two threads for 20 s, no libFuzzer
             setarch -R build/fuzz/race_ahci
@@ -74,8 +74,8 @@ jobs:
         with:
           name: fuzz-${{ matrix.target }}
           path: |
-            build/fuzz/${{ matrix.target }}/crash-*
-            build/fuzz/${{ matrix.target }}/timeout-*
-            build/fuzz/${{ matrix.target }}/oom-*
-            build/fuzz/${{ matrix.target }}/leak-*
+            build/fuzz/out-${{ matrix.target }}/crash-*
+            build/fuzz/out-${{ matrix.target }}/timeout-*
+            build/fuzz/out-${{ matrix.target }}/oom-*
+            build/fuzz/out-${{ matrix.target }}/leak-*
           if-no-files-found: ignore
