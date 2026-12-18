@@ -116,6 +116,7 @@ OPTIONS = {
     "-nofast": None, "-noapic": None, "-ahci": None, "-ide": None, "-usb": None,
     "-nested": None, "-gditext": None, "-kbd": "kbd", "-rtc": "rtc", "-vga": "vga", "-share": "share", "-uuid": "uuid",
     "-display": "display", "-attach": "attach", "-werror": "werror", "-disk-reserve": "uint", "-close": "close",
+    "-agent": None, "-noagent": None, "-agent-dir": "agentdir", "-agent-clip": "agentmode", "-agent-files": "agentmode",
     # Linux build only (scripted runs)
     "-keys": "text", "-expect": "text", "-waitfor": "text", "-failon": "text",
     "-timeout": "uint", "-settle": "uint", "-batch": None, "-trace": None, "-iotrace": None,
@@ -407,6 +408,11 @@ class Manager:
             if "," in d:
                 raise Refused("-share: ',' is not allowed in the folder name")
             return "%s=%s%s" % (tag, self.resolve_dir(d, inst, ro), ",ro" if ro else "")
+        elif kind == "agentmode":
+            if v not in ("both", "to-guest", "from-guest", "off"):
+                raise Refused("%s: both, to-guest, from-guest or off" % opt)
+        elif kind == "agentdir":
+            return self.resolve_dir(v, inst, False)
         elif kind == "accel":
             if v not in ("whp", "hyperv", "kvm", "auto"):
                 raise Refused("-accel: whp, kvm or auto")

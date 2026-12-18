@@ -1606,6 +1606,7 @@ static void usage(void)
          "            default all zeros, \"not set\"); keep it the same for one VM\n"
          "  -tpm F    TPM 2.0 (CRB interface, for UEFI and the OS); its permanent state\n"
          "            (keys, NV memory) is kept in file F, created if missing\n"
+         AGENT_USAGE
          "  -share TAG=DIR[,ro]  shared folder (virtio-fs): host folder DIR, mounted in the\n"
          "            guest by TAG (Linux: mount -t virtiofs TAG /mnt);\n"
          "            ,ro = read-only; up to 8 shares\n"
@@ -1658,6 +1659,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "-vbox-snapshot") && i + 1 < argc) vdi_snapshot = argv[++i];
         else if (!strcmp(a, "-fda") && i + 1 < argc) fda = argv[++i];
         else if (!strcmp(a, "-cdrom") && i + 1 < argc) iso = argv[++i];
+        else if (agent_opt(argc, argv, &i)) {}
         else if (!strcmp(a, "-guest-tools")) {   /* FILE is optional: the next word unless it is an option */
             tools_iso = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : guest_tools_default();
         }
@@ -1778,6 +1780,7 @@ int main(int argc, char **argv)
     if (vdi_snapshot && !vdi_snapshot_used) die("-vbox-snapshot needs the VM's .vbox file as the disk (-hda MyVM.vbox)");
 
     debugcon_register();
+    agent_setup(tools_iso != NULL);
     legacy_devices_register();
 
     struct sigaction sa;

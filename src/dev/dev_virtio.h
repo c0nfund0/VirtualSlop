@@ -66,7 +66,7 @@
 #include "core/base.h"
 #include "dev/dev_pci.h"
 #include "core/snap_fmt.h"
-#define VIRTIO_MAX_QUEUES 4
+#define VIRTIO_MAX_QUEUES 6
 #define VIRTIO_DEVCFG_MAX 0x100u
 #define VIRTIO_S_DRIVER_OK 0x04
 #define VIRTIO_S_NEEDS_RST 0x40

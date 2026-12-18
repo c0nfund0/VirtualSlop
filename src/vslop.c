@@ -24,6 +24,7 @@
 #include <winioctl.h>
 #include <mmsystem.h>   /* timeBeginPeriod; excluded by WIN32_LEAN_AND_MEAN */
 #include <bcrypt.h>     /* BCryptGenRandom: the control port's token */
+#include <shellapi.h>   /* DragAcceptFiles, ShellExecuteW: the guest agent's files */
 #include <WinHvPlatform.h>
 #include <WinHvEmulation.h>
 #ifdef _MSC_VER
@@ -2660,6 +2661,132 @@ static int altgr_fake_ctrl(HWND h, UINT m, WPARAM w, LPARAM l)
            nx.time == (DWORD)GetMessageTime();
 }
 
+/* ---------------------------------------------- the guest agent (-agent)
+ * Clipboard both ways and files dropped on the window (src/ctl/agent.c,
+ * docs/GUEST_AGENT.md). Our clipboard goes to the guest only while the
+ * window has the focus (when it changes then, and when the window gets
+ * the focus), so what is copied in other programs does not stream into
+ * the guest. The guest's clipboard is taken only while the window is
+ * focused or lost the focus less than 2 s ago (its agent sees a copy
+ * within half a second); otherwise it waits for the focus. Text is UTF-8
+ * with LF line ends between vslop and the agents. */
+#define IDM_RECEIVED 0x1040
+#ifndef WM_CLIPBOARDUPDATE
+#define WM_CLIPBOARDUPDATE 0x031D
+#endif
+/* looked up: MinGW declares it only for _WIN32_WINNT >= 0x0600 */
+static void agent_clip_listen(HWND h)
+{
+    typedef BOOL (WINAPI *AddCfl)(HWND);
+    HMODULE u = GetModuleHandleA("user32.dll");
+    AddCfl add = u ? (AddCfl)(void (*)(void))GetProcAddress(u, "AddClipboardFormatListener") : NULL;
+    if (!add || !add(h)) fprintf(stderr, "vslop: cannot watch the clipboard (%lu): copies on the host do not reach the guest\n", GetLastError());
+}
+static DWORD agent_unfocus_tick;
+static int agent_was_connected;
+static uint32_t agent_clip_seen;
+static int win_focused(HWND h) { return GetForegroundWindow() == h; }
+static void agent_clip_out(HWND h)
+{
+    if (!g_vser || !agent_connected() || !IsClipboardFormatAvailable(CF_UNICODETEXT) || !OpenClipboard(h)) return;
+    HANDLE d = GetClipboardData(CF_UNICODETEXT);
+    const wchar_t *w = d ? (const wchar_t *)GlobalLock(d) : NULL;
+    char *u = NULL;
+    int n = 0;
+    if (w) {
+        size_t wl = 0, cap = GlobalSize(d) / sizeof(wchar_t);
+        while (wl < cap && w[wl]) wl++;
+        if (wl && wl <= AGP_CLIP_MAX) {
+            n = WideCharToMultiByte(CP_UTF8, 0, w, (int)wl, NULL, 0, NULL, NULL);
+            u = n > 0 ? (char *)malloc((size_t)n) : NULL;
+            if (u) WideCharToMultiByte(CP_UTF8, 0, w, (int)wl, u, n, NULL, NULL);
+        }
+        GlobalUnlock(d);
+    }
+    CloseClipboard();
+    if (!u) return;
+    int o = 0;   /* CR LF -> LF */
+    for (int i = 0; i < n; i++) if (!(u[i] == '\r' && i + 1 < n && u[i + 1] == '\n')) u[o++] = u[i];
+    if ((size_t)o <= AGP_CLIP_MAX) agent_clip_to_guest(u, (size_t)o);
+    free(u);
+}
+static void agent_clip_in(HWND h)
+{
+    if (!g_vser || agent_clip_gen() == agent_clip_seen) return;
+    if (!win_focused(h) && GetTickCount() - agent_unfocus_tick > 2000) return;   /* waits for the focus */
+    size_t n = 0;
+    char *t = agent_clip_from_guest(&agent_clip_seen, &n);
+    if (!t) return;
+    size_t extra = 0;   /* LF -> CR LF */
+    for (size_t i = 0; i < n; i++) if (t[i] == '\n' && (i == 0 || t[i - 1] != '\r')) extra++;
+    char *c = (char *)malloc(n + extra + 1);
+    int wl = 0;
+    wchar_t *w = NULL;
+    if (c) {
+        size_t o = 0;
+        for (size_t i = 0; i < n; i++) { if (t[i] == '\n' && (i == 0 || t[i - 1] != '\r')) c[o++] = '\r'; c[o++] = t[i]; }
+        wl = MultiByteToWideChar(CP_UTF8, 0, c, (int)o, NULL, 0);
+        w = wl > 0 ? (wchar_t *)malloc(((size_t)wl + 1) * sizeof(wchar_t)) : NULL;
+        if (w) { MultiByteToWideChar(CP_UTF8, 0, c, (int)o, w, wl); w[wl] = 0; }
+    }
+    free(c); free(t);
+    if (!w) return;
+    HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, ((size_t)wl + 1) * sizeof(wchar_t));
+    if (g) {
+        memcpy(GlobalLock(g), w, ((size_t)wl + 1) * sizeof(wchar_t));
+        GlobalUnlock(g);
+        if (OpenClipboard(h)) {
+            EmptyClipboard();
+            if (!SetClipboardData(CF_UNICODETEXT, g)) GlobalFree(g);
+            CloseClipboard();
+        } else GlobalFree(g);
+    }
+    free(w);
+}
+/* From WM_TIMER: the guest's clipboard, and ours once the agent comes up. */
+static void agent_tick(HWND h)
+{
+    if (!g_vser) return;
+    int c = agent_connected();
+    if (c && !agent_was_connected && win_focused(h)) agent_clip_out(h);
+    agent_was_connected = c;
+    agent_clip_in(h);
+}
+static void agent_drop(HWND h, HDROP d)
+{
+    UINT n = DragQueryFileW(d, 0xFFFFFFFF, NULL, 0), sent = 0;
+    char err[256] = "";
+    for (UINT i = 0; i < n; i++) {
+        wchar_t p[MAX_PATH * 4];
+        if (!DragQueryFileW(d, i, p, sizeof p / sizeof p[0])) continue;
+        DWORD at = GetFileAttributesW(p);
+        if (at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY)) {
+            snprintf(err, sizeof err, "folders cannot be sent (zip the folder first)");
+            continue;
+        }
+        char u[AGENT_PATH_MAX];
+        if (!WideCharToMultiByte(CP_UTF8, 0, p, -1, u, (int)sizeof u, NULL, NULL)) continue;
+        if (agent_send_path(u, err, sizeof err)) sent++;
+    }
+    DragFinish(d);
+    if (sent) fprintf(stderr, "vslop: %u file(s) going to the guest (Downloads\\vslop there)\n", sent);
+    if (err[0]) {
+        wchar_t m[300];
+        MultiByteToWideChar(CP_UTF8, 0, err, -1, m, 300);
+        MessageBoxW(h, m, L"vslop: files to the guest", MB_OK | MB_ICONINFORMATION);
+    }
+}
+static void agent_open_folder(HWND h)
+{
+    const char *d = agent_dir();
+    CreateDirectoryA(d, NULL);   /* the default folder is made on the first file; show it before that too */
+    char full[MAX_PATH * 2];
+    if (!GetFullPathNameA(d, sizeof full, full, NULL)) return;
+    wchar_t w[MAX_PATH * 2];
+    if (!MultiByteToWideChar(CP_UTF8, 0, full, -1, w, MAX_PATH * 2)) return;
+    ShellExecuteW(h, L"open", w, NULL, NULL, SW_SHOWNORMAL);
+}
+
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     LRESULT cr;
@@ -2681,6 +2808,11 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (m == WM_KEYDOWN && !(l & (1 << 30))) kbd_layout_set(h, !g_kbd_fi);
         return 0;
     }
+    if (m == WM_SYSCOMMAND && (w & 0xFFF0) == IDM_RECEIVED) { agent_open_folder(h); return 0; }
+    if (m == WM_CLIPBOARDUPDATE) { if (win_focused(h)) agent_clip_out(h); return 0; }
+    if (m == WM_DROPFILES) { agent_drop(h, (HDROP)w); return 0; }
+    if (m == WM_SETFOCUS) agent_clip_out(h);   /* then on to the usual handling */
+    if (m == WM_KILLFOCUS) agent_unfocus_tick = GetTickCount();
     if (m == WM_SYSCOMMAND && (w & 0xFFF0) == IDM_FIT) {   /* follow the guest's mode again */
         win_user_sized = 0;
         KillTimer(h, WIN_TIMER_ASK);
@@ -2759,6 +2891,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (w == WIN_TIMER_ASK) { KillTimer(h, WIN_TIMER_ASK); win_ask_guest(h); return 0; }
         win_fit(h);
         win_title(h);
+        agent_tick(h);
         static int n;
         if (!(n++ % 30)) {   /* about once a second: the refresh rate of the monitor the window is on */
             MONITORINFOEXW mi;
@@ -2966,6 +3099,7 @@ static void usage(void)
          "           default all zeros, \"not set\"); keep it the same for one VM\n"
          "  -tpm F   TPM 2.0 (CRB interface, for UEFI and the OS); its permanent state\n"
          "           (keys, NV memory) is kept in file F, created if missing\n"
+         AGENT_USAGE
          "  -share TAG=DIR[,ro]  shared folder (virtio-fs): host folder DIR; Windows guests:\n"
          "           virtio-win viofs + WinFsp; Linux: mount -t virtiofs TAG /mnt;\n"
          "           ,ro = read-only; up to 8 shares\n"
@@ -3075,6 +3209,7 @@ static int vslop_main(int argc, char **argv)
         else if (!strcmp(argv[i], "-vbox-snapshot") && i + 1 < argc) vdi_snapshot = argv[++i];
         else if (!strcmp(argv[i], "-fda") && i + 1 < argc) fda = argv[++i];
         else if (!strcmp(argv[i], "-cdrom") && i + 1 < argc) iso = argv[++i];
+        else if (agent_opt(argc, argv, &i)) {}
         else if (!strcmp(argv[i], "-guest-tools")) {   /* FILE is optional: the next word unless it is an option */
             tools_iso = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : guest_tools_default();
         }
@@ -3179,6 +3314,7 @@ static int vslop_main(int argc, char **argv)
     if (vdi_snapshot && !vdi_snapshot_used) die("-vbox-snapshot needs the VM's .vbox file as the disk (-hda MyVM.vbox)");
 
     debugcon_register();   /* optional modules register themselves here */
+    agent_setup(tools_iso != NULL);
     legacy_devices_register();
     cp_init();
     ctl_start();    /* -control */
@@ -3214,6 +3350,11 @@ static int vslop_main(int argc, char **argv)
         AppendMenuA(sm, MF_STRING, IDM_KBD_FI, "Paste layout: &Finnish/Swedish");
         AppendMenuA(sm, MF_SEPARATOR, 0, NULL);
         AppendMenuA(sm, MF_STRING, IDM_FIT, "Fit &window to the guest screen");
+        if (g_vser) AppendMenuA(sm, MF_STRING, IDM_RECEIVED, "Open &received files (from the guest)");
+    }
+    if (g_vser) {   /* the guest agent: our clipboard's changes, and files dropped on the window */
+        agent_clip_listen(g_hwnd);
+        DragAcceptFiles(g_hwnd, TRUE);
     }
     closewin_init(g_hwnd, g_close, &close_ops);
     win_title(g_hwnd);

@@ -719,6 +719,72 @@ machine pause it causes is the control port's (SEC-006 applies as before).
 Tested: `tests/test_disk_guard.sh` (bad ranges, oversize lists, LBA
 2^48-1), fuzz targets `ide`, `ahci` (DSM reachable) and `vdi` (discard
 mixed with writes).
+
+## Guest agent: clipboard and file transfer (-agent, 2026-12-18)
+
+`-agent` (on by default with `-guest-tools`; `-noagent` turns it off)
+adds a virtio-serial port (`src/dev/dev_virtio_serial.c`) and a host-side
+agent (`src/ctl/agent.c`, `src/ctl/agent_proto.c`) that exchanges the
+clipboard and files with a program in the guest. Design:
+docs/GUEST_AGENT.md. The guest, and so every byte on the port, is
+untrusted; the guest agent is untrusted too (any guest process able to
+open the port can speak for it).
+
+What a guest could try, and what stops it:
+- **Device rings**: chains read through `src/core/guest_mem.h` only;
+  descriptor counts bounded by the queue size; a transmit chain over
+  1 MiB + 4 KiB is not read at all and ends the session; at most 128
+  chains per kick (the rest on the next poll); control messages checked
+  for length, port id (only port 1 exists) and event; unknown events
+  ignored.
+- **Protocol**: fixed 8-byte header; body length checked against
+  `AGP_BODY_MAX` (1 MiB + 16) before any buffer is used; a wrong magic or
+  length breaks the session (everything ignored until the guest reopens
+  the port); clipboard text must be valid UTF-8 without NUL and at most
+  1 MiB; the HELLO's name is display-only (non-printable bytes shown as `?`).
+- **Writing host files**: only into `-agent-dir` (default
+  `vslop-transfer` in the working folder), through the shared folders'
+  `hfs_*` contract: one name relative to the folder's handle, links and
+  reparse points never followed, `O_EXCL`/`CREATE_NEW`. The guest's name
+  is cleaned (`agp_name_clean()`: separators, `:` (no NTFS streams),
+  Windows' forbidden and reserved names, control and bidi characters,
+  trailing dots/spaces, 200 bytes); data goes to a hidden partial file and
+  gets its name at the end only if the size matches; an existing file is
+  never replaced (`name (1).ext` ...). Budgets: one file at a time, 16 GiB
+  per file, 64 GiB per run, never below 2 GiB free; the partial file is
+  removed on any error, cancel, session end or reset.
+- **Reading host files**: only the host side chooses what goes to the
+  guest - a file dropped on the window by the user, or `drop NAME`, a bare
+  name inside `-agent-dir`, from a control-port token holder; links are
+  not followed; folders are refused.
+- **Clipboard to the guest**: sent only while the vslop window has the
+  focus (on a change then, and when it gets the focus), so text copied in
+  other host programs (passwords) does not stream into the guest. The
+  control port's `clipboard set` sends on request.
+- **Clipboard from the guest**: put on the host clipboard only while the
+  window is focused or within 2 s of losing focus; never executed or
+  interpreted. A guest can still put misleading text there for the user
+  to paste (as any web page can); `-agent-clip to-guest` or `off` stops it.
+- **Nothing runs**: neither side opens or runs a received file (the
+  Windows guest agent opens the Downloads\vslop folder, not the file).
+- **Snapshots**: the device's section is checked like the others; a
+  snapshot is refused while a transfer runs or a message is half-sent.
+
+Guest side: `vslop-agent` (tools/guest-agent/) treats the host as
+untrusted in the same way (the same decoder and name cleaning; Linux:
+`openat` + `O_EXCL|O_NOFOLLOW` and `linkat` to name the file; Windows:
+`CREATE_NEW` + `MoveFileExW` without replace). Its local command channel
+(`vslop-agent send`) is a Unix socket in `$XDG_RUNTIME_DIR` with the
+peer's uid checked (Linux) or `WM_COPYDATA` to a window in the user's
+own session (Windows). The Windows agent is unsigned; install.ps1 puts
+it under Program Files (Administrators-only writes) and starts it at
+logon, not elevated.
+
+Tested: `tests/test_agent.sh` (ASan + UBSan, 1889 checks incl. hostile
+control messages, oversized chains, bad names, size lies, partial files);
+fuzz target `agent` (device + agent, files really written): 1.26 M runs
+in 5 minutes on 2026-12-18, no crash, no UBSan report.
+
 ## Findings
 
 ### SEC-001 - INT 13h extended read/write: 64-bit buffer address wraps the RAM check (host memory read and write)

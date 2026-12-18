@@ -37,9 +37,12 @@ WORK = os.path.join(ROOT, "build", "guest-tools")
 OUT = os.path.join(ROOT, "build", "vslop-tools.iso")
 
 # Driver packages taken from the virtio-win ISO: the ones for devices vslop
-# has (viofs: -share; viogpudo: -vga virtio; NetKVM: -net user,model=virtio).
-# For Windows 10 and 11, x64 only.
-DRIVERS = ["viofs", "viogpudo", "NetKVM"]
+# has (viofs: -share; viogpudo: -vga virtio; NetKVM: -net user,model=virtio;
+# vioserial: -agent). For Windows 10 and 11, x64 only.
+DRIVERS = ["viofs", "viogpudo", "NetKVM", "vioserial"]
+# vslop's own guest agent (tools/guest-agent), built by make
+AGENT_EXE = os.path.join(ROOT, "build", "vslop-agent.exe")
+AGENT_LINUX = os.path.join(ROOT, "build", "vslop-agent")
 OSES = ["w10", "w11"]
 UA = "vslop-guest-tools-builder"
 
@@ -125,8 +128,20 @@ def extract_drivers(iso, dest):
     if os.path.exists(stage):
         shutil.rmtree(stage)
     os.makedirs(stage)
+    # Only the packages we use and the folders their hard links point into
+    # (a whole driver folder can link into another driver's: vioserial's
+    # Windows 7/XP packages into pvpanic's).
+    want = ["%s/%s/amd64/*" % (d, o) for d in DRIVERS for o in OSES]
+    r = subprocess.run(["bsdtar", "-t", "-v", "-f", iso] + want, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if r.returncode:
+        die("bsdtar could not list %s:\n%s" % (iso, r.stdout.decode(errors="replace")))
+    pats = set(want)
+    for line in r.stdout.decode(errors="replace").splitlines():
+        m = re.search(r" link to ([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/amd64)/[^/]+$", line)
+        if m:
+            pats.add(m.group(1) + "/*")
     r = subprocess.run(["bsdtar", "-x", "-f", iso, "-C", stage, "--no-same-owner", "--no-same-permissions",
-                        "--exclude", "*.pdb"] + ["%s/*" % d for d in DRIVERS],   # .pdb: debug symbols, most of the size
+                        "--exclude", "*.pdb"] + sorted(pats),   # .pdb: debug symbols, most of the size
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if r.returncode:
         die("bsdtar could not take the driver folders out of %s:\n%s" % (iso, r.stdout.decode(errors="replace")))
@@ -169,6 +184,9 @@ def mkiso(tree, out):
 def build(src):
     if not shutil.which("bsdtar"):
         die("needs bsdtar (package libarchive-tools)")
+    for f in (AGENT_EXE, AGENT_LINUX):
+        if not os.path.isfile(f):
+            die("%s missing: run make first (it builds the guest agent; vslop-agent.exe needs MinGW-w64)" % f)
     lock = read_lock()
     dl = os.path.join(WORK, "dl")
     os.makedirs(dl, exist_ok=True)
@@ -182,6 +200,10 @@ def build(src):
     shutil.copytree(os.path.join(TPL, "windows"), win)
     shutil.copytree(os.path.join(TPL, "linux"), os.path.join(tree, "linux"))
     extract_drivers(vw, os.path.join(win, "drivers"))
+    os.makedirs(os.path.join(win, "agent"))
+    shutil.copyfile(AGENT_EXE, os.path.join(win, "agent", "vslop-agent.exe"))
+    shutil.copyfile(AGENT_LINUX, os.path.join(tree, "linux", "vslop-agent"))
+    os.chmod(os.path.join(tree, "linux", "vslop-agent"), 0o755)
     os.makedirs(os.path.join(win, "winfsp"))
     shutil.copyfile(wf, os.path.join(win, "winfsp", lock["winfsp"]["file"]))
 
@@ -192,8 +214,11 @@ def build(src):
     readme = readme.replace("@CONTENTS@", rows.rstrip("\n"))
     with open(os.path.join(tree, "README.txt"), "w", encoding="utf-8", newline="\r\n") as f:
         f.write(readme)
+    v = {n: {"version": i["version"], "sha256": i["sha256"]} for n, i in lock.items()}
+    for n, f in (("vslop-agent.exe", AGENT_EXE), ("vslop-agent", AGENT_LINUX)):
+        v[n] = {"version": "built", "sha256": sha256(f)}
     with open(os.path.join(tree, "versions.json"), "w", encoding="utf-8") as f:
-        json.dump({n: {"version": i["version"], "sha256": i["sha256"]} for n, i in lock.items()}, f, indent=1)
+        json.dump(v, f, indent=1)
     mkiso(tree, OUT)
     print("wrote %s (%.1f MB)" % (OUT, os.path.getsize(OUT) / 1e6))
 

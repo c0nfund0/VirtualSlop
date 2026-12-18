@@ -662,6 +662,28 @@ Device status in one line each (Linux/KVM):
   Wine: task dialog clicked by its callback, tray icon, fallback, WM_CLOSE),
   SDL two-step in `tests/test_display.c` (dummy driver), manager
   --selftest. **Never run on Windows** (dialog, icon, console hiding).
+- Guest agent (`-agent`, 2026-12-18, branch feature/guest-agent): clipboard
+  (text) both ways and file transfer; design in docs/GUEST_AGENT.md.
+  virtio-serial (virtio-console MULTIPORT, 00:06.0, 1AF4:1043, port 1
+  "org.virtualslop.agent.0") in `src/dev/dev_virtio_serial.c`; protocol in
+  `src/ctl/agent_proto.c` (shared with the guest program); host side in
+  `src/ctl/agent.c` (files into `-agent-dir` through `hfs_*`); windows:
+  clipboard listener + WM_DROPFILES + "Open received files" (vslop.c),
+  SDL_CLIPBOARDUPDATE/SDL_DROPFILE (ui_sdl.h); control port `agent`,
+  `clipboard [set]`, `drop NAME`; snapshot section VSR0 (refused mid-
+  transfer). Guest program `tools/guest-agent/vslop-agent.c` (Windows +
+  Linux), on the guest tools disc with virtio-win's vioserial
+  (install.ps1 -NoAgent to skip; linux/install.sh). On by default with
+  `-guest-tools`. Tested: `tests/test_agent.sh`, fuzz target `agent`,
+  `tests/test_agent_linux.sh` on KVM (clipboard and files both ways,
+  snapshot refused mid-transfer and the session after a load). WHP
+  (2026-12-18): Linux's virtio_console with hand-made messages, and the
+  Windows agent in Windows 11 started from SAC: files both ways (3 MB,
+  MD5 equal), guest -> host clipboard. Not tried: host -> guest clipboard
+  in a desktop session, the windows' clipboard and drops by hand,
+  install.ps1 (the host's images folder still has the old disc; the new
+  one is on the share as vslop-tools-agent.iso), the host's vslop_mgr.py
+  does not know `-agent*` until reinstalled (use `-guest-tools`).
 - Not written: HD Audio. Secure Boot: KVM only so far; on WHP only the flash (above).
 
 Linux guests that load kernel modules crash intermittently on this
@@ -691,10 +713,10 @@ lists what adding a device touches.
 |---|---|
 | `src/core/` | `base` (helpers, RAM globals, `VSLOP_DEBUG` switches, platform contract `host_*`/`hv_*`), `guest_mem` (the only guest-physical -> host pointer code; ring-field accessors `gpa_ld16`/`gm_ld32`), `bus` (port + MMIO ranges), `machine` (device registration `legacy_devices_register()`, `machine_reset()`, BIOS dispatch, `machine_poll()`), `linux_boot` (`-kernel`), `kbd_layout` (`-kbd`, typing text, `i8042_register()`), `term_filter`, `vslop_config` (`-config`), `snap_fmt` + `vslop_snap` + `vslop_snap_dev` (snapshot format, CPU section, save/load driver), `cpu_topo.h`/`cpu_pmu.h`/`cpu_nested.h` (CPUID/MSR policy, header-only), `vslop_core.h` (includes every interface) |
 | `src/bios/` | built-in BIOS: `regs` (real-mode registers, interrupt injection), `bios_video` (INT 10h, CRTC), `bios_kbd` (INT 09h/16h), `bios_mouse`, `bios_disk` (drives, INT 13h, El Torito), `bios_boot`, `bios_fast.S` |
-| `src/dev/` | one device each: `pic_pit` (PIC, PIT, port 61h), `cmos`, `i8042`, `uart` (COM1), `dev_pci`, `dev_ata`, `dev_ahci`, `dev_pm`, `dev_ioapic`, `dev_acpi`, `dev_smbios`, `dev_fwcfg`, `dev_fw` + `dev_pflash` (`-bios`, `-bios-vars`), `dev_vga`, `dev_display` (pixels for every display), `dev_e1000e`, `dev_virtio` (transport) + `dev_virtio_net` / `dev_virtio_gpu` / `dev_virtiofs`, `dev_xhci` + `usb_hid`, `dev_tpm` (+ `tpm_ppi.asl`) |
+| `src/dev/` | one device each: `pic_pit` (PIC, PIT, port 61h), `cmos`, `i8042`, `uart` (COM1), `dev_pci`, `dev_ata`, `dev_ahci`, `dev_pm`, `dev_ioapic`, `dev_acpi`, `dev_smbios`, `dev_fwcfg`, `dev_fw` + `dev_pflash` (`-bios`, `-bios-vars`), `dev_vga`, `dev_display` (pixels for every display), `dev_e1000e`, `dev_virtio` (transport) + `dev_virtio_net` / `dev_virtio_gpu` / `dev_virtiofs` / `dev_virtio_serial`, `dev_xhci` + `usb_hid`, `dev_tpm` (+ `tpm_ppi.asl`) |
 | `src/net/` | `net_user` (the NAT behind either card), `net_nohost` |
 | `src/disk/` | `disk_vdi`, `disk_vbox` (VirtualBox images and `.vbox`), `disk_guard` (write failures -> pause, `-werror`, `-disk-reserve`, `-compact`) |
-| `src/ctl/` | `control` (control port), `gdbstub`, `serial_tcp` |
+| `src/ctl/` | `control` (control port), `gdbstub`, `serial_tcp`, `agent` + `agent_proto` (guest agent, `-agent`) |
 | `src/host/` | host contract per OS: `host_posix.c`/`host_win.c` (sockets, threads, random), `host_fs_posix.c`/`host_fs_win.c` (`-share`'s file system) |
 | `src/` | `plat.h` (lock, atomics, types the platform provides), `vslop.c` (Windows/WHP), `vslop_kvm.c` (Linux/KVM), Windows-only UI headers (`attach*.h`, `service_win.h`, `close_win.h`), `ui_sdl.h`, `ui_close.h` (`-close`), the manager (`manager_*`) |
 
