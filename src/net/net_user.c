@@ -901,7 +901,14 @@ void net_backend_tx(const uint8_t *f, uint32_t len)
     }
 }
 
-/* Socket work, from machine_poll(): at most every 0.5 ms. */
+/* Socket work, from machine_poll(): at most every NU_POLL_GAP ns (net_user.h). */
+/* When net_poll() last looked at the host sockets (host_ns()), for a
+ * platform that wakes the vCPU when a socket has something (vslop.c's
+ * net_watch_thread()): it waits until the gap has passed before it kicks,
+ * so a kick is not spent on a pass that returns at once. Written with the
+ * device lock held, read without it (aligned 64-bit; a stale value only
+ * moves one kick by up to one gap). */
+volatile uint64_t net_polled_at;
 void net_poll(void)
 {
     if (!nu.ready) return;
@@ -910,8 +917,9 @@ void net_poll(void)
     for (NuTcp *c; (c = nu.aq.head); ) { nu_aq_del(c); nu_tcp_attn(c); }   /* what the sender left */
     uint64_t now = host_ns();
     nu_stat_line(now);
-    if (nu_age(now, nu.t_poll) < 500000ULL) return;
+    if (nu_age(now, nu.t_poll) < NU_POLL_GAP) return;
     nu.t_poll = now;
+    net_polled_at = now;
     if (net_card_rx_room(2)) {   /* echo replies from the outside */
         uint32_t from;
         int k;

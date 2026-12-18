@@ -203,6 +203,11 @@ void net_backend_flush(void);
 int net_backend_whole_tso(void);
 void net_backend_tx(const uint8_t *f, uint32_t len);
 void net_poll(void);
+/* net_poll() looks at the host sockets at most every NU_POLL_GAP ns */
+#define NU_POLL_GAP 500000ULL
+/* host_ns() of net_poll()'s last pass over the host sockets (src/vslop.c's
+ * net_watch_thread() waits for the gap before it wakes CPU 0) */
+extern volatile uint64_t net_polled_at;
 int net_active(void);
 void net_backend_reset(void);
 int net_option(const char *m);

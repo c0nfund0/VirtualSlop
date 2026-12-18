@@ -44,7 +44,10 @@
  * Security (the guest writes every queue address and size, and the rings):
  *  - queue sizes must be powers of two no larger than the device maximum;
  *  - every ring access and buffer goes through gpa_ptr()/gpa_read() with
- *    the exact length, and only while bus mastering is on;
+ *    the exact length, and only while bus mastering is on; the 2-byte ring
+ *    fields the driver changes concurrently (indexes, flags, event words)
+ *    through gpa_ld16()/gpa_st16(), one access each, never a copy that
+ *    could tear (tests/test_guest_mem.sh checks);
  *  - a descriptor is read once into a local copy; `next` and the head
  *    index are checked against the queue size; a chain longer than the
  *    queue size is a loop; a writable descriptor followed by a readable one
@@ -120,7 +123,12 @@ typedef struct VirtioDev {
     uint16_t msix_config, qsel;
     VirtQ q[VIRTIO_MAX_QUEUES];
     int bad_warned;
+    /* the last ring operations, printed when the device breaks (vio_bad()):
+     * op 'P' popped, 'U' used (handed back), 'R' pops rolled back to idx */
+    struct { char op; uint8_t qi; uint16_t idx, head; uint32_t len; } hist[64];
+    uint32_t hist_n;
 } VirtioDev;
+void vio_hist(VirtioDev *v, char op, int qi, uint16_t idx, uint16_t head, uint32_t len);
 int vio_dma_ok(const VirtioDev *v);
 void vio_irq_config(VirtioDev *v);
 void vio_reset(VirtioDev *v);

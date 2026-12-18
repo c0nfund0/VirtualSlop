@@ -212,10 +212,60 @@ int host_save_file(const char *path, const void *p, uint32_t n)
 }
 
 /* ------------------------------------------- host sockets (-net user) */
+/* -net user: CPU 0 looks at the NAT's host sockets in net_poll(), which
+ * runs when CPU 0 leaves the guest. Before, only the timer thread made that
+ * happen, every Sleep(1): 1-2 ms, and 15.6 ms whenever Windows 11 throttles
+ * the timer of a process whose window is hidden. Each reply from the
+ * internet waited for it (ping to 1.1.1.1 on WHP, 2026-12-18: median
+ * 2.9 ms, 90% 9.4 ms, worst 16.6 ms, where the host has about 1.7 ms).
+ * Now every NAT socket signals g_net_evt (WSAEventSelect) when data, a
+ * connection or room to send arrives, and so does every ping reply
+ * (RegisterWaitForSingleObject on its event); net_watch_thread() kicks
+ * CPU 0 right then. Winsock signals FD_READ again only after the next
+ * recv(), so a socket the NAT is not reading (the guest's side is full)
+ * does not keep waking it, and the kicks are spaced by NU_POLL_GAP. */
+static HANDLE g_net_evt;      /* auto-reset; NULL: the timer thread's polling only */
+static HANDLE net_hrt;        /* high-resolution waitable timer (Windows 10 1803+), or NULL */
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+static void net_sleep_ns(uint64_t ns)
+{
+    if (net_hrt) {
+        LARGE_INTEGER due;
+        due.QuadPart = -(LONGLONG)(ns / 100 + 1);   /* relative, 100 ns units */
+        if (SetWaitableTimer(net_hrt, &due, 0, NULL, NULL, FALSE)) { WaitForSingleObject(net_hrt, 50); return; }
+    }
+    Sleep(1);
+}
+static DWORD WINAPI net_watch_thread(LPVOID unused)
+{
+    (void)unused;
+    while (!g_quit) {
+        if (WaitForSingleObject(g_net_evt, 200) != WAIT_OBJECT_0) continue;
+        uint64_t now = host_ns(), last = net_polled_at, age = now > last ? now - last : 0;
+        if (age < NU_POLL_GAP) net_sleep_ns(NU_POLL_GAP - age + 20000);   /* a pass now would return at once */
+        kick();
+    }
+    return 0;
+}
 int host_net_init(void)
 {
     WSADATA w;
-    return WSAStartup(MAKEWORD(2, 2), &w) == 0;
+    if (WSAStartup(MAKEWORD(2, 2), &w) != 0) return 0;
+    /* looked up: MinGW declares it only for _WIN32_WINNT >= 0x0600 */
+    typedef HANDLE (WINAPI *CreateWTEx)(LPSECURITY_ATTRIBUTES, LPCWSTR, DWORD, DWORD);
+    HMODULE k = GetModuleHandleA("kernel32.dll");
+    CreateWTEx cw = k ? (CreateWTEx)(void (*)(void))GetProcAddress(k, "CreateWaitableTimerExW") : NULL;
+    net_hrt = cw ? cw(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS) : NULL;
+    g_net_evt = CreateEventA(NULL, FALSE, FALSE, NULL);
+    if (g_net_evt && !CreateThread(NULL, 0, net_watch_thread, NULL, 0, NULL)) { CloseHandle(g_net_evt); g_net_evt = NULL; }
+    return 1;
+}
+/* A new NAT socket signals g_net_evt from now on (closesocket() ends it). */
+static void net_watch(SOCKET s, long what)
+{
+    if (g_net_evt) WSAEventSelect(s, g_net_evt, what);   /* failure: the timer thread still polls it */
 }
 static struct sockaddr_in sin_of(uint32_t ip, uint16_t port)
 {
@@ -237,13 +287,19 @@ intptr_t host_tcp_connect(uint32_t ip, uint16_t port)
     if (s == -1) return -1;
     BOOL nd = TRUE;
     setsockopt((SOCKET)s, IPPROTO_TCP, TCP_NODELAY, (const char *)&nd, sizeof nd);
+    net_watch((SOCKET)s, FD_READ | FD_WRITE | FD_CONNECT | FD_CLOSE);
     struct sockaddr_in a = sin_of(ip, port);
     if (connect((SOCKET)s, (struct sockaddr *)&a, sizeof a) != 0 && WSAGetLastError() != WSAEWOULDBLOCK) {
         closesocket((SOCKET)s); return -1;
     }
     return s;
 }
-intptr_t host_udp_open(void) { return sock_nb(socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)); }
+intptr_t host_udp_open(void)
+{
+    intptr_t s = sock_nb(socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP));
+    if (s != -1) net_watch((SOCKET)s, FD_READ);
+    return s;
+}
 int host_sock_send(intptr_t s, const void *p, int n)
 {
     int k = send((SOCKET)s, (const char *)p, n, 0);
@@ -279,9 +335,14 @@ int host_sock_recvfrom(intptr_t s, void *p, int n, uint32_t *ip, uint16_t *port)
 static HANDLE ping_h = INVALID_HANDLE_VALUE;
 static int ping_tried;
 static struct {
-    HANDLE ev; int busy; uint8_t id[2], seq[2];
+    HANDLE ev, wait; int busy; uint8_t id[2], seq[2];   /* wait: tells net_watch_thread() (g_net_evt) */
     uint64_t reply[(sizeof(ICMP_ECHO_REPLY) + 1480 + 8 + 64) / 8 + 1];   /* aligned: holds pointers */
 } ping_q[PING_MAX];
+static VOID CALLBACK ping_done(PVOID unused, BOOLEAN timed_out)
+{
+    (void)unused; (void)timed_out;
+    SetEvent(g_net_evt);
+}
 int host_ping_send(uint32_t ip, const uint8_t *icmp, int n)
 {
     if (!ping_tried) {
@@ -298,7 +359,11 @@ int host_ping_send(uint32_t ip, const uint8_t *icmp, int n)
         memcpy(ping_q[i].id, icmp + 4, 2); memcpy(ping_q[i].seq, icmp + 6, 2);
         DWORD r = IcmpSendEcho2(ping_h, ping_q[i].ev, NULL, NULL, htonl(ip), (LPVOID)(icmp + 8), (WORD)(n - 8),
                                 NULL, ping_q[i].reply, (DWORD)sizeof ping_q[i].reply, 4000);
-        if (r || GetLastError() == ERROR_IO_PENDING) ping_q[i].busy = 1;
+        if (r || GetLastError() == ERROR_IO_PENDING) {
+            ping_q[i].busy = 1;
+            ping_q[i].wait = NULL;
+            if (g_net_evt) RegisterWaitForSingleObject(&ping_q[i].wait, ping_q[i].ev, ping_done, NULL, INFINITE, WT_EXECUTEONLYONCE);
+        }
         return 0;
     }
     return 0;   /* all 16 in flight: drop this one, as a busy network would */
@@ -308,6 +373,7 @@ int host_ping_recv(uint32_t *ip, uint8_t *icmp, int max)
     for (int i = 0; i < PING_MAX; i++) {
         if (!ping_q[i].busy || WaitForSingleObject(ping_q[i].ev, 0) != WAIT_OBJECT_0) continue;
         ping_q[i].busy = 0;
+        if (ping_q[i].wait) { UnregisterWait(ping_q[i].wait); ping_q[i].wait = NULL; }   /* done once; ERROR_IO_PENDING is fine */
         if (!IcmpParseReplies(ping_q[i].reply, (DWORD)sizeof ping_q[i].reply)) continue;   /* timed out */
         ICMP_ECHO_REPLY *r = (ICMP_ECHO_REPLY *)ping_q[i].reply;
         if (r->Status != IP_SUCCESS || 8 + (int)r->DataSize > max) continue;
@@ -2117,10 +2183,30 @@ static void paint_step(void)
     next_ok = t + 1000000000ull / (uint64_t)(hz > 0 ? hz : 60) - 500000ull;   /* half a ms early: the 1 ms loop */
 }
 
+/* Windows 11 ignores timeBeginPeriod(1) for a process whose window is
+ * hidden, minimised or covered (and one with no window, -display none),
+ * and may run it at EcoQoS: this thread's Sleep(1) then lasts 15.6 ms and
+ * the guest's timers, mouse and network wait that long. Opt out of both
+ * (SetProcessInformation, ProcessPowerThrottling; Windows 10 1709+, the
+ * timer part Windows 11). Looked up at run time: older MinGW headers have
+ * neither the class nor the structure; the layout is the documented one. */
+static void timer_unthrottle(void)
+{
+    struct { ULONG Version, ControlMask, StateMask; } st = { 1, 0x1 | 0x4, 0 };   /* EXECUTION_SPEED | IGNORE_TIMER_RESOLUTION: off */
+    typedef BOOL (WINAPI *SetPI)(HANDLE, int, LPVOID, DWORD);
+    HMODULE k = GetModuleHandleA("kernel32.dll");
+    SetPI f = k ? (SetPI)(void (*)(void))GetProcAddress(k, "SetProcessInformation") : NULL;
+    if (f && !f(GetCurrentProcess(), 4 /* ProcessPowerThrottling */, &st, sizeof st)) {
+        st.ControlMask = 0x1;   /* before Windows 11 the timer flag is refused: the EcoQoS part alone */
+        f(GetCurrentProcess(), 4, &st, sizeof st);
+    }
+}
+
 static DWORD WINAPI timer_thread(LPVOID unused)
 {
     (void)unused;
     timeBeginPeriod(1);
+    timer_unthrottle();
     int n = 0, n2 = 0;
     while (!g_quit) {
         Sleep(1);

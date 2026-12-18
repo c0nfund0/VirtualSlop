@@ -119,12 +119,16 @@ static void xhci_event(uint64_t param, uint32_t status, uint32_t ctrl)
     }
     if (xhci_dbg()) fprintf(stderr, "xhci: event type %u cc %u at %llX (erdp %llX)\n", (unsigned)((ctrl >> 10) & 0x3F),
                             (unsigned)(status >> 24), (unsigned long long)x->er_enq, (unsigned long long)x->erdp);
-    uint8_t t[16];
+    uint8_t t[12];
     memcpy(t, &param, 8);
     memcpy(t + 8, &status, 4);
     ctrl = (ctrl & ~1u) | (uint32_t)x->er_pcs;
-    memcpy(t + 12, &ctrl, 4);
-    xhci_write(x->er_enq, t, 16);
+    uint8_t *ev = xhci_ptr(x->er_enq, 16);
+    if (ev) {   /* the cycle bit (in ctrl) last: the driver takes the TRB the moment it flips */
+        memcpy(ev, t, 12);
+        gm_fence();
+        gm_st32(ev + 12, ctrl);
+    }
     if (++x->er_idx >= x->er_seg_size) {
         x->er_idx = 0;
         if (++x->er_seg >= x->erstsz) { x->er_seg = 0; x->er_pcs ^= 1; }
@@ -252,10 +256,14 @@ static void ep_load(int slot, int dci)   /* ring position from the output contex
 static int ring_peek(XhciRing *r, Trb *t, uint64_t *at)
 {
     for (int hops = 0; hops < 8; hops++) {
-        uint8_t b[16];
-        if (!xhci_read(r->deq, b, 16)) return 0;
-        memcpy(&t->param, b, 8); t->status = rd32_p(b + 8); t->ctrl = rd32_p(b + 12);
+        const uint8_t *b = xhci_ptr(r->deq, 16);
+        if (!b) return 0;
+        /* ctrl (the cycle bit) first, the rest only once it is ours: the
+         * driver writes a TRB's other fields before it flips the bit */
+        t->ctrl = gm_ld32(b + 12);
         if ((int)(t->ctrl & 1) != r->ccs) return 0;
+        gm_fence();
+        memcpy(&t->param, b, 8); t->status = gm_ld32(b + 8);
         if (trb_type(t) == TRB_LINK) {
             r->deq = t->param & ~0xFull;
             if (t->ctrl & 2) r->ccs ^= 1;
