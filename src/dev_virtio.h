@@ -44,7 +44,10 @@
  * Security (the guest writes every queue address and size, and the rings):
  *  - queue sizes must be powers of two no larger than the device maximum;
  *  - every ring access and buffer goes through gpa_ptr()/gpa_read() with
- *    the exact length, and only while bus mastering is on;
+ *    the exact length, and only while bus mastering is on; the 2-byte ring
+ *    fields the driver changes concurrently (indexes, flags, event words)
+ *    through gpa_ld16()/gpa_st16(), one access each, never a copy that
+ *    could tear (tests/test_guest_mem.sh checks);
  *  - a descriptor is read once into a local copy; `next` and the head
  *    index are checked against the queue size; a chain longer than the
  *    queue size is a loop; a writable descriptor followed by a readable one
@@ -130,7 +133,16 @@ typedef struct VirtioDev {
     uint16_t msix_config, qsel;
     VirtQ q[VIRTIO_MAX_QUEUES];
     int bad_warned;
+    /* the last ring operations, printed when the device breaks (vio_bad()):
+     * op 'P' popped, 'U' used (handed back), 'R' pops rolled back to idx */
+    struct { char op; uint8_t qi; uint16_t idx, head; uint32_t len; } hist[64];
+    uint32_t hist_n;
 } VirtioDev;
+static void vio_hist(VirtioDev *v, char op, int qi, uint16_t idx, uint16_t head, uint32_t len)
+{
+    uint32_t i = v->hist_n++ % 64;
+    v->hist[i].op = op; v->hist[i].qi = (uint8_t)qi; v->hist[i].idx = idx; v->hist[i].head = head; v->hist[i].len = len;
+}
 
 static void vio_fence(void) { static volatile atom_t f; ATOM_XCHG(&f, 0); }   /* full barrier */
 
@@ -167,7 +179,25 @@ static void vio_irq_config(VirtioDev *v)
 static void vio_bad(VirtioDev *v, const char *why)
 {
     if (v->status & VIRTIO_S_NEEDS_RST) return;
-    if (!v->bad_warned++) fprintf(stderr, "vslop: virtio device %02X: %s; device needs reset\n", v->slot, why);
+    if (!v->bad_warned++) {
+        fprintf(stderr, "vslop: virtio device %02X: %s; device needs reset\n", v->slot, why);
+        for (int qi = 0; qi < v->nq; qi++) {   /* where each queue stood, as vslop and the driver see it */
+            const VirtQ *q = &v->q[qi];
+            uint16_t aidx = 0, uidx = 0;
+            if (!q->enabled) continue;
+            gpa_ld16(q->avail + 2, &aidx); gpa_ld16(q->used + 2, &uidx);
+            fprintf(stderr, "  queue %d: size %u, taken up to %u (driver's available index %u), used %u (in memory %u)\n",
+                    qi, q->size, q->last_avail, aidx, q->used_idx, uidx);
+        }
+        uint32_t n = v->hist_n < 64 ? v->hist_n : 64;
+        fprintf(stderr, "  last %u ring operations, oldest first (P popped at idx, U used at idx, R rolled back to idx):\n ", n);
+        for (uint32_t k = 0; k < n; k++) {
+            uint32_t i = (v->hist_n - n + k) % 64;
+            fprintf(stderr, " %c%u:%u/%u/%u", v->hist[i].op, v->hist[i].qi, v->hist[i].idx, v->hist[i].head, v->hist[i].len);
+            if (k % 8 == 7) fprintf(stderr, "\n ");
+        }
+        fprintf(stderr, "\n");
+    }
     v->status |= VIRTIO_S_NEEDS_RST;
     vio_irq_config(v);
 }
@@ -200,13 +230,13 @@ static int virtq_pop(VirtioDev *v, int qi, VioChain *c)
     if (!q->enabled || !q->size || !(v->status & VIRTIO_S_DRIVER_OK) || (v->status & VIRTIO_S_NEEDS_RST) ||
         !vio_dma_ok(v)) return 0;
     uint16_t aidx;
-    if (!gpa_read(q->avail + 2, &aidx, 2)) { vio_bad(v, "available ring outside RAM"); return -1; }
+    if (!gpa_ld16(q->avail + 2, &aidx)) { vio_bad(v, "available ring outside RAM"); return -1; }
     uint16_t ahead = (uint16_t)(aidx - q->last_avail);
     if (!ahead) return 0;
     if (ahead > q->size) { vio_bad(v, "available index ran ahead of the queue"); return -1; }
     vio_fence();   /* the ring entry after the index that published it */
     uint16_t head;
-    if (!gpa_read(q->avail + 4 + 2ull * (q->last_avail & (q->size - 1)), &head, 2)) {
+    if (!gpa_ld16(q->avail + 4 + 2ull * (q->last_avail & (q->size - 1)), &head)) {
         vio_bad(v, "available ring outside RAM"); return -1;
     }
     if (head >= q->size) { vio_bad(v, "descriptor index out of range"); return -1; }
@@ -234,6 +264,7 @@ static int virtq_pop(VirtioDev *v, int qi, VioChain *c)
         if (next >= q->size) { vio_bad(v, "descriptor index out of range"); return -1; }
         i = next;
     }
+    vio_hist(v, 'P', qi, q->last_avail, head, (uint32_t)(c->wr_len ? c->wr_len : c->rd_len));
     q->last_avail++;
     return 1;
 }
@@ -288,8 +319,9 @@ static void virtq_push_id(VirtioDev *v, int qi, uint16_t head, uint32_t written)
     memcpy(e, &id, 4); memcpy(e + 4, &written, 4);
     if (!gpa_write(q->used + 4 + 8ull * (q->used_idx & (q->size - 1)), e, 8)) { vio_bad(v, "used ring outside RAM"); return; }
     vio_fence();   /* the element before the index that publishes it */
+    vio_hist(v, 'U', qi, q->used_idx, head, written);
     q->used_idx++;
-    if (!gpa_write(q->used + 2, &q->used_idx, 2)) { vio_bad(v, "used ring outside RAM"); return; }
+    if (!gpa_st16(q->used + 2, q->used_idx)) { vio_bad(v, "used ring outside RAM"); return; }
 }
 
 /* Buffers were handed back: interrupt the driver unless it said it does not
@@ -303,12 +335,12 @@ static void virtq_kick_guest(VirtioDev *v, int qi)
     q->signalled = now;
     if (vio_event_idx(v)) {
         uint16_t ev;
-        if (!gpa_read(q->avail + 4 + 2ull * q->size, &ev, 2)) { vio_bad(v, "available ring outside RAM"); return; }
+        if (!gpa_ld16(q->avail + 4 + 2ull * q->size, &ev)) { vio_bad(v, "available ring outside RAM"); return; }
         if ((uint16_t)(now - ev - 1) < (uint16_t)(now - old)) vio_irq_queue(v, qi);   /* vring_need_event */
         return;
     }
     uint16_t aflags = 0;
-    gpa_read(q->avail, &aflags, 2);
+    gpa_ld16(q->avail, &aflags);
     if (!(aflags & 1)) vio_irq_queue(v, qi);   /* VIRTQ_AVAIL_F_NO_INTERRUPT */
 }
 
@@ -327,7 +359,7 @@ static uint16_t virtq_avail_n(const VirtioDev *v, int qi)
     if (qi < 0 || qi >= v->nq) return 0;
     const VirtQ *q = &v->q[qi];
     uint16_t aidx;
-    if (!q->enabled || !q->size || !vio_dma_ok(v) || !gpa_read(q->avail + 2, &aidx, 2)) return 0;
+    if (!q->enabled || !q->size || !vio_dma_ok(v) || !gpa_ld16(q->avail + 2, &aidx)) return 0;
     uint16_t n = (uint16_t)(aidx - q->last_avail);
     return n > q->size ? 0 : n;   /* virtq_pop() reports the bad index */
 }
@@ -345,10 +377,10 @@ static int virtq_set_notify(VirtioDev *v, int qi, int on)
     if (!q->enabled || !q->size || !vio_dma_ok(v)) return 0;
     if (vio_event_idx(v)) {
         uint16_t ev = on ? q->last_avail : (uint16_t)(q->last_avail - 1);
-        if (!gpa_write(q->used + 4 + 8ull * q->size, &ev, 2)) { vio_bad(v, "used ring outside RAM"); return 0; }
+        if (!gpa_st16(q->used + 4 + 8ull * q->size, ev)) { vio_bad(v, "used ring outside RAM"); return 0; }
     } else {
         uint16_t fl = on ? 0 : 1;
-        if (!gpa_write(q->used, &fl, 2)) { vio_bad(v, "used ring outside RAM"); return 0; }
+        if (!gpa_st16(q->used, fl)) { vio_bad(v, "used ring outside RAM"); return 0; }
     }
     if (!on) return 0;
     vio_fence();   /* our word out before the driver's index is read again */
