@@ -27,6 +27,7 @@
 #include "dev/dev_virtiofs.h"
 #include "dev/dev_virtio_gpu.h"
 #include "dev/dev_virtio_net.h"
+#include "dev/dev_virtio_serial.h"
 #include "bios/bios_boot.h"
 #include "dev/dev_fw.h"
 #include "core/linux_boot.h"
@@ -54,6 +55,7 @@ void legacy_devices_register(void)
     if (g_usb) xhci_register();
     tpm_register();     /* only with -tpm */
     virtiofs_register(); /* one device per -share */
+    virtio_serial_register(); /* -agent: the guest agent's port */
 }
 
 /* -------------------------------------------------------------- system */
@@ -170,6 +172,7 @@ void machine_poll(void)
     mouse_poll();
     net_poll();
     xhci_poll();
+    vser_poll();
     fw_vars_poll();
 }
 

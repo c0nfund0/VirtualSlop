@@ -64,6 +64,8 @@ static const CfgOpt cfg_opts[] = {
     { "usb", CFG_FLAG },     { "nested", CFG_FLAG },  { "ahci", CFG_FLAG },
     { "ide", CFG_FLAG },     { "noapic", CFG_FLAG },  { "nofast", CFG_FLAG },
     { "gditext", CFG_FLAG }, { "guest-tools", CFG_PATH },
+    { "agent", CFG_FLAG },   { "noagent", CFG_FLAG }, { "agent-dir", CFG_PATH },
+    { "agent-clip", CFG_VALUE }, { "agent-files", CFG_VALUE },
     { "name", CFG_INFO },    { "os", CFG_INFO },
 };
 const CfgOpt *cfg_find_opt(const char *key);

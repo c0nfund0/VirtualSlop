@@ -1,0 +1,606 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* agent.c - see agent.h. */
+#include "ctl/agent.h"
+#include "core/base.h"
+#include "ctl/agent_proto.h"
+#include "dev/dev_virtio_serial.h"
+#include "dev/dev_virtiofs.h"
+
+#define AGENT_OQ        ((2u << 20) + AGP_CHUNK + 64u)   /* bytes waiting for the guest's buffers */
+#define AGENT_PUMP_MAX  (1u << 20)                       /* file bytes read per poll */
+#define AGENT_LOG       8
+#define AGENT_DEF_DIR   "vslop-transfer"
+
+typedef struct { char path[AGENT_PATH_MAX]; int in_dir; } AgentJob;
+
+/* All of it under the device lock. */
+static struct {
+    int on;
+    int clip, files;
+    char dir[AGENT_PATH_MAX];
+    int dir_default;
+    HfsH root;                          /* the folder, opened on first use; HFS_NONE until then */
+    /* the session: from the guest opening the port to closing it */
+    int open, hello, broken;
+    uint16_t gver;
+    uint32_t gcaps;
+    char gname[AGP_AGENT_NAME_MAX + 1];
+    AgpDec dec;
+    uint8_t *body;
+    uint8_t *oq;                        /* output queue: bytes [oq_head, oq_head + oq_len) */
+    uint32_t oq_head, oq_len;
+    /* clipboard */
+    char *clip_in;                      /* the guest's latest text */
+    size_t clip_in_n;
+    uint32_t clip_in_gen;
+    uint64_t clip_in_hash, clip_out_hash;   /* not echoed back: what each side last got */
+    /* a file coming from the guest */
+    struct { int active; uint32_t id; uint64_t size, got; HfsH f; char name[AGP_NAME_OUT + 1]; char part[48]; } in;
+    uint32_t refused_id; int refused;   /* FILE_DATA of a refused file: dropped quietly */
+    uint64_t run_bytes;
+    uint32_t received;
+    /* files going to the guest */
+    AgentJob q[AGENT_QUEUE];
+    int qn;
+    struct { int active, ended; uint32_t id; HfsH f; uint64_t size, sent; char name[AGP_NAME_OUT + 1]; } out;
+    uint32_t next_id;
+    char log[AGENT_LOG][320];
+    int logn;
+} ag = { .root = HFS_NONE };
+
+static uint64_t ag_hash(const void *p, size_t n)
+{
+    const uint8_t *b = (const uint8_t *)p;
+    uint64_t h = 1469598103934665603ull ^ n;
+    for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; }
+    return h;
+}
+
+#if defined(__MINGW32__)
+#define AG_PRINTF(a, b) __attribute__((format(__MINGW_PRINTF_FORMAT, a, b)))
+#elif defined(__GNUC__)
+#define AG_PRINTF(a, b) __attribute__((format(printf, a, b)))
+#else
+#define AG_PRINTF(a, b)
+#endif
+static int ag_dbg(void) { static int seen = -1, on; return debug_on("agent", &seen, &on); }   /* VSLOP_DEBUG=agent */
+static void ag_note(const char *fmt, ...) AG_PRINTF(1, 2);
+static void ag_note(const char *fmt, ...)
+{
+    char *l = ag.log[ag.logn % AGENT_LOG];
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(l, sizeof ag.log[0], fmt, a);
+    va_end(a);
+    ag.logn++;
+    fprintf(stderr, "vslop: agent: %s\n", l);
+}
+
+int agent_mode_parse(const char *s, int *mode)
+{
+    if (!strcmp(s, "both") || !strcmp(s, "on")) *mode = AGENT_BOTH;
+    else if (!strcmp(s, "to-guest")) *mode = AGENT_TO_GUEST;
+    else if (!strcmp(s, "from-guest")) *mode = AGENT_FROM_GUEST;
+    else if (!strcmp(s, "off")) *mode = AGENT_OFF;
+    else return 0;
+    return 1;
+}
+
+/* ------------------------------------------------------------ output */
+static uint32_t ag_oq_room(void) { return ag.oq ? AGENT_OQ - ag.oq_len : 0; }
+/* One message, header and up to two body parts. 0 = no room (nothing queued). */
+static int ag_send(uint16_t type, const void *a, uint32_t an, const void *b, uint32_t bn)
+{
+    uint32_t len = an + bn;
+    if (!ag.open || ag.broken || (uint64_t)AGP_HDR + len > ag_oq_room()) return 0;
+    if (ag.oq_head + ag.oq_len + AGP_HDR + len > AGENT_OQ) {   /* compact: the queue is linear */
+        memmove(ag.oq, ag.oq + ag.oq_head, ag.oq_len);
+        ag.oq_head = 0;
+    }
+    uint8_t *p = ag.oq + ag.oq_head + ag.oq_len;
+    agp_put_hdr(p, type, len);
+    if (an) memcpy(p + AGP_HDR, a, an);
+    if (bn) memcpy(p + AGP_HDR + an, b, bn);
+    ag.oq_len += AGP_HDR + len;
+    return 1;
+}
+static void ag_flush(void)
+{
+    while (ag.oq_len) {
+        uint32_t k = vser_to_guest(ag.oq + ag.oq_head, ag.oq_len);
+        if (!k) break;
+        ag.oq_head += k; ag.oq_len -= k;
+    }
+    if (!ag.oq_len) ag.oq_head = 0;
+}
+static void ag_send_done(uint32_t id, uint32_t status)
+{
+    uint8_t b[8];
+    agp_p32(b, id); agp_p32(b + 4, status);
+    ag_send(AGP_FILE_DONE, b, 8, NULL, 0);
+}
+static void ag_send_hello(uint32_t flags)
+{
+    uint8_t b[8];
+    uint32_t caps = 0;
+    if (ag.clip & AGENT_TO_GUEST) caps |= AGP_CAP_CLIP_TO_GUEST;
+    if (ag.clip & AGENT_FROM_GUEST) caps |= AGP_CAP_CLIP_FROM_GUEST;
+    if (ag.files & AGENT_TO_GUEST) caps |= AGP_CAP_FILES_TO_GUEST;
+    if (ag.files & AGENT_FROM_GUEST) caps |= AGP_CAP_FILES_FROM_GUEST;
+    agp_p16(b, AGP_VERSION); agp_p16(b + 2, flags); agp_p32(b + 4, caps);
+    ag_send(AGP_HELLO, b, 8, "vslop", 5);
+}
+
+/* ------------------------------------------------------------ the folder */
+static int ag_root(void)
+{
+    if (ag.root != HFS_NONE) return 1;
+    HfsH r;
+    if (ag.dir_default) {
+        HfsH cwd;
+        if (hfs_root_open(".", &cwd)) return 0;
+        int e = hfs_mkdir(cwd, AGENT_DEF_DIR, 0755);
+        int ok = (e == 0 || e == -VFS_EEXIST) && hfs_dir_open(cwd, AGENT_DEF_DIR, &r) == 0;
+        hfs_close(cwd);
+        if (!ok) return 0;
+    } else if (hfs_root_open(ag.dir, &r)) return 0;
+    ag.root = r;
+    return 1;
+}
+
+/* ------------------------------------------------------------ files from the guest */
+static void ag_in_drop(void)
+{
+    if (!ag.in.active) return;
+    hfs_close(ag.in.f);
+    hfs_unlink(ag.root, ag.in.part, 0);
+    ag.in.active = 0;
+}
+static void ag_in_fail(uint32_t id, uint32_t status, const char *name)
+{
+    ag_note("file from the guest %s%s%srefused: %s", name ? "\"" : "", name ? name : "", name ? "\" " : "", agp_err_text(status));
+    ag_send_done(id, status);
+    ag.refused = 1; ag.refused_id = id;
+}
+static void ag_in_start(const uint8_t *b, uint32_t n)
+{
+    uint32_t id, nl;
+    uint64_t size;
+    const uint8_t *nm;
+    char name[AGP_NAME_OUT + 1];
+    if (!agp_parse_file_start(b, n, &id, &size, &nm, &nl)) { ag.broken = 1; return; }
+    if (ag.in.active) {   /* a new file before the old one ended: the old one is dropped */
+        ag_send_done(ag.in.id, AGP_E_PROTO);
+        ag_in_drop();
+    }
+    ag.refused = 0;
+    if (!(ag.files & AGENT_FROM_GUEST)) { ag_in_fail(id, AGP_E_REFUSED, NULL); return; }
+    if (!agp_name_clean(nm, nl, name)) { ag_in_fail(id, AGP_E_NAME, NULL); return; }
+    if (size > AGENT_FILE_MAX || size > AGENT_RUN_MAX - ag.run_bytes) { ag_in_fail(id, AGP_E_TOO_BIG, name); return; }
+    if (!ag_root()) {
+        ag_note("cannot open the folder %s for files from the guest", ag.dir);
+        ag_in_fail(id, AGP_E_IO, name);
+        return;
+    }
+    HfsStatfs st;
+    if (hfs_statfs(ag.root, &st) == 0) {
+        uint64_t freeb = st.bavail * (uint64_t)st.bsize;
+        if (st.bsize && (freeb < AGENT_FREE_MIN || freeb - AGENT_FREE_MIN < size)) { ag_in_fail(id, AGP_E_NOSPACE, name); return; }
+    }
+    snprintf(ag.in.part, sizeof ag.in.part, ".vslop-partial-%u", (unsigned)id);
+    HfsH f;
+    int e = hfs_open(ag.root, ag.in.part, HFS_O_WRITE | HFS_O_CREATE | HFS_O_EXCL, 0644, &f);
+    if (e == -VFS_EEXIST) {   /* left by an earlier run that ended mid-file: ours to replace */
+        hfs_unlink(ag.root, ag.in.part, 0);
+        e = hfs_open(ag.root, ag.in.part, HFS_O_WRITE | HFS_O_CREATE | HFS_O_EXCL, 0644, &f);
+    }
+    if (e) { ag_in_fail(id, AGP_E_IO, name); return; }
+    ag.in.active = 1; ag.in.id = id; ag.in.size = size; ag.in.got = 0; ag.in.f = f;
+    memcpy(ag.in.name, name, sizeof name);
+}
+static void ag_in_data(const uint8_t *b, uint32_t n)
+{
+    uint32_t id;
+    if (n < 4) { ag.broken = 1; return; }
+    id = agp_g32(b);
+    if (!ag.in.active || id != ag.in.id) {
+        if (!(ag.refused && id == ag.refused_id)) ag_send_done(id, AGP_E_PROTO);
+        return;
+    }
+    uint32_t k = n - 4;
+    if (k > ag.in.size - ag.in.got) { ag_send_done(id, AGP_E_PROTO); ag_in_drop(); return; }
+    uint32_t put = 0;
+    if (k && (hfs_pwrite(ag.in.f, ag.in.got, b + 4, k, &put) || put != k)) {
+        ag_note("writing \"%s\" failed", ag.in.name);
+        ag_send_done(id, AGP_E_IO);
+        ag_in_drop();
+        return;
+    }
+    ag.in.got += k;
+    ag.run_bytes += k;
+}
+static void ag_in_end(uint32_t id)
+{
+    if (!ag.in.active || id != ag.in.id) { if (!(ag.refused && id == ag.refused_id)) ag_send_done(id, AGP_E_PROTO); return; }
+    if (ag.in.got != ag.in.size) { ag_send_done(id, AGP_E_PROTO); ag_in_drop(); return; }
+    hfs_close(ag.in.f);
+    ag.in.active = 0;
+    char final[AGP_NAME_OUT + 8];
+    int e = -VFS_EEXIST;
+    for (int k = 0; k < 100 && e == -VFS_EEXIST; k++) {
+        if (k == 0) snprintf(final, sizeof final, "%s", ag.in.name);
+        else if (!agp_name_variant(ag.in.name, k, final, sizeof final)) break;
+        if (hfs_name_ok_host(final, strlen(final)) != 1) { e = -VFS_EINVAL; break; }
+        e = hfs_rename(ag.root, ag.in.part, ag.root, final, HFS_RENAME_NOREPLACE);
+    }
+    if (e) {
+        hfs_unlink(ag.root, ag.in.part, 0);
+        ag_note("file from the guest \"%s\" could not be named (%s)", ag.in.name,
+                e == -VFS_EEXIST ? "100 files of that name" : "not a valid name here");
+        ag_send_done(id, e == -VFS_EEXIST ? AGP_E_IO : AGP_E_NAME);
+        return;
+    }
+    ag.received++;
+    ag_note("received \"%s\" (%llu bytes) into %s", final, (unsigned long long)ag.in.size, ag.dir);
+    ag_send_done(id, AGP_E_OK);
+}
+
+/* ------------------------------------------------------------ files to the guest */
+static void ag_out_close(void)
+{
+    if (!ag.out.active) return;
+    hfs_close(ag.out.f);
+    ag.out.active = 0;
+}
+/* The last path component (either separator: a Windows path may use both). */
+static const char *ag_base(const char *p)
+{
+    const char *b = p;
+    for (const char *s = p; *s; s++) if (*s == '/' || *s == '\\') b = s + 1;
+    return b;
+}
+/* Open the file a job names: its folder, then the name in it. 0 = ok, else
+ * a reason. */
+static const char *ag_open_job(const AgentJob *j, HfsH *f, const char **base)
+{
+    HfsH dir = HFS_NONE;
+    const char *b = ag_base(j->path);
+    *base = b;
+    if (!*b) return "no file name";
+    if (j->in_dir) {
+        if (!ag_root()) return "the -agent-dir folder cannot be opened";
+        dir = ag.root;
+    } else {
+        char d[AGENT_PATH_MAX];
+        size_t dl = (size_t)(b - j->path);
+        if (dl == 0) snprintf(d, sizeof d, ".");
+        else { memcpy(d, j->path, dl); d[dl] = 0; if (dl > 1 && d[dl - 2] != ':') d[dl - 1] = 0; }   /* "C:\" keeps its separator */
+        if (hfs_root_open(d, &dir)) return "its folder cannot be opened";
+    }
+    int e = hfs_open(dir, b, HFS_O_READ, 0, f);
+    if (!j->in_dir) hfs_close(dir);
+    if (e == -VFS_EISDIR) return "a folder (only files can be sent)";
+    if (e == -VFS_EACCES || e == -VFS_ELOOP) return "a link or special file, or no permission (send the file itself)";
+    if (e) return "cannot be opened";
+    return NULL;
+}
+static void ag_out_next(void)
+{
+    while (!ag.out.active && ag.qn) {
+        AgentJob j = ag.q[0];
+        memmove(ag.q, ag.q + 1, (size_t)(ag.qn - 1) * sizeof ag.q[0]);
+        ag.qn--;
+        HfsH f;
+        const char *base;
+        const char *why = ag_open_job(&j, &f, &base);
+        HfsAttr a;
+        char name[AGP_NAME_OUT + 1];
+        if (!why && (hfs_fstat(f, &a) || (a.mode & 0170000u) != VFS_S_IFREG)) { hfs_close(f); why = "not a regular file"; }
+        if (!why && !agp_name_clean((const uint8_t *)base, strlen(base), name)) { hfs_close(f); why = "its name cannot be used"; }
+        if (why) { ag_note("cannot send %s: %s", j.path, why); continue; }
+        ag.out.active = 1; ag.out.ended = 0;
+        ag.out.id = ++ag.next_id;
+        ag.out.f = f; ag.out.size = a.size; ag.out.sent = 0;
+        memcpy(ag.out.name, name, sizeof name);
+        uint8_t h[16];
+        agp_p32(h, ag.out.id); agp_p32(h + 4, 0); agp_p64(h + 8, a.size);
+        if (!ag_send(AGP_FILE_START, h, 16, name, (uint32_t)strlen(name))) { ag_out_close(); ag_note("cannot send %s: busy", j.path); }
+    }
+}
+/* Queue file data while there is room; at most AGENT_PUMP_MAX per poll. */
+static void ag_out_fill(void)
+{
+    static uint8_t chunk[AGP_CHUNK + 4];
+    uint32_t budget = AGENT_PUMP_MAX;
+    while (ag.out.active && !ag.out.ended && budget && ag_oq_room() >= AGP_HDR + sizeof chunk) {
+        uint64_t left = ag.out.size - ag.out.sent;
+        uint32_t k = left < AGP_CHUNK ? (uint32_t)left : AGP_CHUNK, got = 0;
+        if (k) {
+            agp_p32(chunk, ag.out.id);
+            if (hfs_pread(ag.out.f, ag.out.sent, chunk + 4, k, &got) || got != k) {
+                uint8_t b[4];
+                agp_p32(b, ag.out.id);
+                ag_send(AGP_FILE_CANCEL, b, 4, NULL, 0);
+                ag_note("sending \"%s\" stopped: the host file could not be read (did it change?)", ag.out.name);
+                ag_out_close();
+                break;
+            }
+            ag_send(AGP_FILE_DATA, chunk, 4 + k, NULL, 0);
+            ag.out.sent += k;
+            budget = budget > k ? budget - k : 0;
+        }
+        if (ag.out.sent == ag.out.size) {
+            uint8_t b[4];
+            agp_p32(b, ag.out.id);
+            ag_send(AGP_FILE_END, b, 4, NULL, 0);
+            ag.out.ended = 1;      /* FILE_DONE from the guest closes it */
+        }
+    }
+}
+static void ag_pump(void)
+{
+    if (!ag.on || !ag.open || ag.broken) return;
+    if (!ag.hello) { ag_flush(); return; }      /* only our HELLO can be waiting */
+    for (int i = 0; i < 4; i++) {
+        ag_flush();
+        ag_out_next();
+        ag_out_fill();
+        if (ag.oq_len == 0 || ag_oq_room() < AGP_HDR + AGP_CHUNK + 4) { ag_flush(); break; }
+    }
+}
+
+/* ------------------------------------------------------------ messages */
+static void ag_msg(uint16_t type, const uint8_t *b, uint32_t n)
+{
+    uint32_t id, st;
+    if (!ag.hello && type != AGP_HELLO) return;   /* nothing before hello */
+    switch (type) {
+    case AGP_HELLO: {
+        char nm[AGP_AGENT_NAME_MAX + 1];
+        uint16_t ver;
+        uint32_t caps;
+        if (!agp_parse_hello(b, n, &ver, &caps, nm)) { ag.broken = 1; return; }
+        int again = ag.hello;
+        ag.hello = 1; ag.gver = ver; ag.gcaps = caps;
+        memcpy(ag.gname, nm, sizeof nm);
+        if (!again) ag_note("guest agent connected: \"%s\", protocol %u, can%s%s%s%s", nm, ver,
+                            caps & AGP_CAP_CLIP_TO_GUEST ? " clipboard-in" : "", caps & AGP_CAP_CLIP_FROM_GUEST ? " clipboard-out" : "",
+                            caps & AGP_CAP_FILES_TO_GUEST ? " files-in" : "", caps & AGP_CAP_FILES_FROM_GUEST ? " files-out" : "");
+        ag_send_hello(0);
+        break; }
+    case AGP_CLIP_TEXT: {
+        if (!(ag.clip & AGENT_FROM_GUEST)) return;
+        if (n > AGP_CLIP_MAX || !agp_utf8_ok(b, n)) return;   /* not text: ignored */
+        uint64_t h = ag_hash(b, n);
+        if (h == ag.clip_out_hash) return;                      /* our own text coming back */
+        char *t = (char *)malloc((size_t)n + 1);
+        if (!t) return;
+        memcpy(t, b, n); t[n] = 0;
+        free(ag.clip_in);
+        ag.clip_in = t; ag.clip_in_n = n;
+        ag.clip_in_hash = h;
+        ag.clip_in_gen++;
+        if (ag_dbg()) fprintf(stderr, "vslop: agent: guest clipboard, %u bytes\n", (unsigned)n);
+        break; }
+    case AGP_FILE_START: ag_in_start(b, n); break;
+    case AGP_FILE_DATA: ag_in_data(b, n); break;
+    case AGP_FILE_END: if (!agp_parse_id(b, n, &id)) { ag.broken = 1; return; } ag_in_end(id); break;
+    case AGP_FILE_CANCEL:
+        if (!agp_parse_id(b, n, &id)) { ag.broken = 1; return; }
+        if (ag.in.active && id == ag.in.id) { ag_note("file from the guest \"%s\" cancelled by the guest", ag.in.name); ag_in_drop(); }
+        break;
+    case AGP_FILE_DONE:
+        if (!agp_parse_done(b, n, &id, &st)) { ag.broken = 1; return; }
+        if (ag.out.active && id == ag.out.id) {
+            if (st == AGP_E_OK && ag.out.ended) ag_note("sent \"%s\" (%llu bytes) to the guest", ag.out.name, (unsigned long long)ag.out.size);
+            else ag_note("sending \"%s\" to the guest failed: %s", ag.out.name, agp_err_text(st));
+            ag_out_close();
+        }
+        break;
+    default: break;   /* a later protocol's message: skipped */
+    }
+}
+
+/* ------------------------------------------------------------ the device's callbacks (lock held) */
+static void ag_session_end(void)
+{
+    ag_in_drop();
+    if (ag.out.active) { ag_note("sending \"%s\" to the guest stopped: the guest agent went away", ag.out.name); ag_out_close(); }
+    ag.oq_head = ag.oq_len = 0;
+    agp_dec_init(&ag.dec, ag.body);
+    if (ag.hello) ag_note("guest agent disconnected");
+    ag.hello = 0; ag.broken = 0; ag.gcaps = 0; ag.gname[0] = 0;
+    ag.refused = 0;
+}
+static void ag_from_guest(const uint8_t *p, uint32_t n)
+{
+    if (!p) {
+        if (!ag.broken) ag_note("bytes from the guest were lost; waiting for the agent to reconnect");
+        ag.broken = 1;
+        return;
+    }
+    while (n && !ag.broken) {
+        size_t k = agp_dec_feed(&ag.dec, p, n);
+        p += k; n -= (uint32_t)k;
+        if (ag.dec.bad) { ag_note("the guest agent broke the protocol; waiting for it to reconnect"); ag.broken = 1; break; }
+        if (ag.dec.ready) {
+            ag_msg(ag.dec.type, ag.dec.body, ag.dec.len);
+            agp_dec_next(&ag.dec);
+            if (ag.broken) ag_note("the guest agent sent a malformed message; waiting for it to reconnect");
+        }
+    }
+    ag_pump();
+}
+/* A new session on our side: the guest program opened the port, or a
+ * snapshot was loaded (the guest agent's session went on). Our HELLO asks
+ * the guest agent for its own, which starts the session. */
+static void ag_open(int open)
+{
+    ag_session_end();
+    ag.open = open;
+    if (open) { ag_send_hello(AGP_HELLO_REQUEST); ag_flush(); }
+}
+static void ag_room(void) { ag_pump(); }
+static void ag_poll(void) { ag_pump(); }
+static const VserBackend ag_backend = { ag_from_guest, ag_open, ag_room, ag_poll };
+
+void agent_init(const AgentCfg *cfg)
+{
+    ag.on = 1;
+    ag.clip = cfg->clip;
+    ag.files = cfg->files;
+    ag.dir_default = !cfg->dir;
+    snprintf(ag.dir, sizeof ag.dir, "%s", cfg->dir ? cfg->dir : AGENT_DEF_DIR);
+    ag.body = (uint8_t *)malloc(AGP_BODY_MAX);
+    ag.oq = (uint8_t *)malloc(AGENT_OQ);
+    if (!ag.body || !ag.oq) die("out of memory (guest agent buffers)");
+    agp_dec_init(&ag.dec, ag.body);
+    vser_set_backend(&ag_backend);
+}
+
+static struct { int on, off, clip, files; const char *dir; } ag_opts = { 0, 0, AGENT_BOTH, AGENT_BOTH, NULL };
+int agent_opt(int argc, char **argv, int *i)
+{
+    const char *a = argv[*i];
+    if (!strcmp(a, "-agent")) { ag_opts.on = 1; return 1; }
+    if (!strcmp(a, "-noagent")) { ag_opts.off = 1; return 1; }
+    if (*i + 1 >= argc) return 0;
+    if (!strcmp(a, "-agent-dir")) { ag_opts.dir = argv[++*i]; if (!*ag_opts.dir) die("-agent-dir: a folder"); return 1; }
+    if (!strcmp(a, "-agent-clip") || !strcmp(a, "-agent-files")) {
+        int *m = a[7] == 'c' ? &ag_opts.clip : &ag_opts.files;
+        if (!agent_mode_parse(argv[++*i], m)) die("%s: both, to-guest, from-guest or off", a);
+        return 1;
+    }
+    return 0;
+}
+void agent_setup(int guest_tools)
+{
+    if (ag_opts.on && ag_opts.off) die("-agent and -noagent: one or the other");
+    g_vser = ag_opts.on || (guest_tools && !ag_opts.off);
+    if (!g_vser) {
+        if (ag_opts.dir) fprintf(stderr, "vslop: -agent-dir has no effect without -agent (or -guest-tools)\n");
+        return;
+    }
+    AgentCfg c = { ag_opts.dir, ag_opts.clip, ag_opts.files };
+    agent_init(&c);
+}
+
+/* ------------------------------------------------------------ for the window and the control port */
+int agent_connected(void)
+{
+    LOCK();
+    int r = ag.on && ag.open && ag.hello && !ag.broken;
+    UNLOCK();
+    return r;
+}
+
+int agent_clip_to_guest(const char *utf8, size_t n)
+{
+    int r = 0;
+    LOCK();
+    if (n > AGP_CLIP_MAX || !agp_utf8_ok((const uint8_t *)utf8, n)) r = -1;
+    else if (ag.on && ag.open && ag.hello && !ag.broken && (ag.clip & AGENT_TO_GUEST) && (ag.gcaps & AGP_CAP_CLIP_TO_GUEST)) {
+        uint64_t h = ag_hash(utf8, n);
+        if (h == ag.clip_in_hash) r = 0;                        /* the guest's own text, put on the host clipboard */
+        else if (h == ag.clip_out_hash) r = 1;                  /* already there */
+        else if (ag_send(AGP_CLIP_TEXT, utf8, (uint32_t)n, NULL, 0)) { ag.clip_out_hash = h; ag_pump(); ag_flush(); r = 1; }
+        else r = -1;
+    }
+    UNLOCK();
+    return r;
+}
+
+char *agent_clip_from_guest(uint32_t *gen, size_t *n)
+{
+    char *t = NULL;
+    LOCK();
+    if (ag.clip_in && *gen != ag.clip_in_gen) {
+        t = (char *)malloc(ag.clip_in_n + 1);
+        if (t) { memcpy(t, ag.clip_in, ag.clip_in_n + 1); *n = ag.clip_in_n; *gen = ag.clip_in_gen; }
+    }
+    UNLOCK();
+    return t;
+}
+uint32_t agent_clip_gen(void) { LOCK(); uint32_t g = ag.clip_in_gen; UNLOCK(); return g; }
+
+static int ag_queue(const char *path, int in_dir, char *err, size_t errn)
+{
+    int r = 0;
+    LOCK();
+    if (!ag.on) snprintf(err, errn, "the guest agent is off (start with -agent)");
+    else if (!(ag.files & AGENT_TO_GUEST)) snprintf(err, errn, "files to the guest are off (-agent-files)");
+    else if (!ag.open || !ag.hello) snprintf(err, errn, "the guest agent is not running in the guest");
+    else if (!(ag.gcaps & AGP_CAP_FILES_TO_GUEST)) snprintf(err, errn, "the guest agent does not take files");
+    else if (ag.qn == AGENT_QUEUE) snprintf(err, errn, "%d files are already waiting", AGENT_QUEUE);
+    else if (strlen(path) >= AGENT_PATH_MAX) snprintf(err, errn, "path too long");
+    else {
+        snprintf(ag.q[ag.qn].path, AGENT_PATH_MAX, "%s", path);
+        ag.q[ag.qn].in_dir = in_dir;
+        ag.qn++;
+        ag_pump();
+        r = 1;
+    }
+    UNLOCK();
+    return r;
+}
+int agent_send_path(const char *path, char *err, size_t errn) { return ag_queue(path, 0, err, errn); }
+int agent_send_name(const char *name, char *err, size_t errn)
+{
+    size_t n = strlen(name);
+    if (!ag.on) { snprintf(err, errn, "the guest agent is off (start with -agent)"); return 0; }
+    if (!n || n > 255 || strchr(name, '/') || strchr(name, '\\') || !strcmp(name, ".") || !strcmp(name, "..") ||
+        hfs_name_ok_host(name, n) != 1) {
+        snprintf(err, errn, "a bare file name in the -agent-dir folder (%s)", ag.dir);
+        return 0;
+    }
+    LOCK();
+    int ok = ag_root();
+    HfsAttr a;
+    int st = ok ? hfs_stat(ag.root, name, &a) : -1;
+    UNLOCK();
+    if (!ok) { snprintf(err, errn, "the folder %s cannot be opened", ag.dir); return 0; }
+    if (st || (a.mode & 0170000u) != VFS_S_IFREG) { snprintf(err, errn, "no file %s in %s", name, ag.dir); return 0; }
+    return ag_queue(name, 1, err, errn);
+}
+
+const char *agent_dir(void) { return ag.dir; }
+uint32_t agent_received(void) { LOCK(); uint32_t r = ag.received; UNLOCK(); return r; }
+
+void agent_status(char *out, size_t cap)
+{
+    size_t o = 0;
+#define AP(...) do { if (o < cap) { int k_ = snprintf(out + o, cap - o, __VA_ARGS__); if (k_ > 0) o += (size_t)k_; } } while (0)
+    LOCK();
+    if (!ag.on) AP("agent off\n");
+    else {
+        if (ag.open && ag.hello && !ag.broken)
+            AP("guest agent connected: \"%s\" protocol %u caps %u\n", ag.gname, ag.gver, (unsigned)ag.gcaps);
+        else AP("guest agent not connected (port %s%s)\n", ag.open ? "open" : "closed", ag.broken ? ", stream broken" : "");
+        AP("clipboard %s, files %s, folder %s\n",
+           ag.clip == AGENT_BOTH ? "both" : ag.clip == AGENT_TO_GUEST ? "to-guest" : ag.clip == AGENT_FROM_GUEST ? "from-guest" : "off",
+           ag.files == AGENT_BOTH ? "both" : ag.files == AGENT_TO_GUEST ? "to-guest" : ag.files == AGENT_FROM_GUEST ? "from-guest" : "off",
+           ag.dir);
+        if (ag.out.active) AP("sending \"%s\": %llu of %llu bytes\n", ag.out.name, (unsigned long long)ag.out.sent, (unsigned long long)ag.out.size);
+        if (ag.qn) AP("%d file(s) waiting to be sent\n", ag.qn);
+        if (ag.in.active) AP("receiving \"%s\": %llu of %llu bytes\n", ag.in.name, (unsigned long long)ag.in.got, (unsigned long long)ag.in.size);
+        AP("guest clipboard: %s%llu bytes (change %u); files received: %u\n", ag.clip_in ? "" : "none, ",
+           (unsigned long long)ag.clip_in_n, (unsigned)ag.clip_in_gen, (unsigned)ag.received);
+        int first = ag.logn > AGENT_LOG ? ag.logn - AGENT_LOG : 0;
+        for (int i = first; i < ag.logn; i++) AP("  %s\n", ag.log[i % AGENT_LOG]);
+    }
+    UNLOCK();
+#undef AP
+    if (cap) out[o < cap ? o : cap - 1] = 0;
+}
+
+int agent_busy(const char **why)
+{
+    int b = 0;
+    LOCK();
+    if (ag.on) {
+        if (ag.in.active || ag.out.active || ag.qn) { b = 1; *why = "a file transfer with the guest agent is running"; }
+        else if (ag.oq_len || agp_dec_busy(&ag.dec)) { b = 1; *why = "the guest agent is in the middle of a message"; }
+    }
+    UNLOCK();
+    return b;
+}

@@ -18,6 +18,7 @@
 #include "dev/dev_virtio_gpu.h"
 #include "core/snap_fmt.h"
 #include "core/vslop_snap.h"
+#include "ctl/agent.h"
 
 #define CTL_READ_MAX   65536         /* most bytes one "read" returns */
 #define CTL_OUT_MAX    (96u << 20)   /* most bytes one reply may hold (a 4K screen as PNG is ~25 MB) */
@@ -368,6 +369,10 @@ static const char CTL_HELP[] =
     "  read GPA LEN           hex dump of guest-physical memory (GPA hex, LEN <= 65536)\n"
     "  stat                   where CPU 0 is and what it has been doing (as VSLOP_DEBUG=stat)\n"
     "  debug [FLAGS|off]      show or set VSLOP_DEBUG traces (stat,intr,keys,xhci,ahci,net,msr,frame,tpm,gdb) on vslop's console\n"
+    "  agent                  the guest agent (-agent): connected?, transfers, recent events\n"
+    "  clipboard              the guest's clipboard text, as its agent last sent it\n"
+    "  clipboard set TEXT     put TEXT (keys' escapes) on the guest's clipboard, as a copy on the host does\n"
+    "  drop NAME              send file NAME from the -agent-dir folder to the guest (a bare name)\n"
     "  gdb                    stop the machine; this connection then speaks GDB's remote protocol\n"
     "                         (for stock gdb: tools/vslop_ctl.py ... gdb-proxy PORT)\n"
     "  quit                   close this connection (the machine runs on)\n";
@@ -748,6 +753,52 @@ static void ctl_cmd_resize(CtlConn *c, const char *p)
                    r == VGPU_REQ_SENT ? "asked" : r == VGPU_REQ_SAME ? "unchanged" : "kept for the driver");
 }
 
+/* agent / clipboard [set TEXT] / drop NAME: the guest agent (src/ctl/agent.c) */
+static void ctl_cmd_agent(CtlConn *c)
+{
+    CtlOut o = { 0 };
+    char *t = (char *)malloc(8192);
+    if (!t) { ctl_reply(c, "ERR out of memory"); return; }
+    agent_status(t, 8192);
+    co_put(&o, t, strlen(t));
+    free(t);
+    ctl_data(c, &o, "text");
+    free(o.p);
+}
+static void ctl_cmd_clipboard(CtlConn *c, const char *p)
+{
+    size_t n;
+    const char *w = ctl_word(&p, &n);
+    if (!n) {
+        uint32_t gen = 0;
+        size_t len = 0;
+        char *t = agent_clip_from_guest(&gen, &len);
+        if (!t) { ctl_reply(c, "ERR clipboard: nothing from the guest yet"); return; }
+        CtlOut o = { 0 };
+        co_put(&o, t, len);
+        free(t);
+        ctl_data(c, &o, "text");
+        free(o.p);
+        return;
+    }
+    if (!ctl_is(w, n, "set")) { ctl_reply(c, "ERR clipboard [set TEXT]"); return; }
+    if (*p == ' ') p++;
+    static uint8_t buf[CTL_LINE_MAX];
+    size_t len = ctl_unescape(p, strlen(p), buf);
+    int r = agent_clip_to_guest((const char *)buf, len);
+    if (r > 0) ctl_reply(c, "OK clipboard sent (%u bytes)", (unsigned)len);
+    else if (r < 0) ctl_reply(c, "ERR clipboard: not UTF-8 text, or the agent is busy");
+    else ctl_reply(c, "ERR clipboard: no guest agent connected, or -agent-clip does not allow it");
+}
+static void ctl_cmd_drop(CtlConn *c, const char *p)
+{
+    while (*p == ' ') p++;
+    char err[256];
+    if (!*p) { ctl_reply(c, "ERR drop NAME"); return; }
+    if (agent_send_name(p, err, sizeof err)) ctl_reply(c, "OK queued %s", p);
+    else ctl_reply(c, "ERR drop: %s", err);
+}
+
 /* One command line (NUL-free, no line end). */
 static void ctl_command(CtlConn *c, const char *line)
 {
@@ -803,6 +854,9 @@ static void ctl_command(CtlConn *c, const char *line)
     else if (ctl_is(w, n, "debug")) ctl_cmd_debug(c, p);
     else if (ctl_is(w, n, "kbd")) ctl_cmd_kbd(c, p);
     else if (ctl_is(w, n, "resize")) ctl_cmd_resize(c, p);
+    else if (ctl_is(w, n, "agent") && noarg) ctl_cmd_agent(c);
+    else if (ctl_is(w, n, "clipboard")) ctl_cmd_clipboard(c, p);
+    else if (ctl_is(w, n, "drop")) ctl_cmd_drop(c, p);
     else if (ctl_is(w, n, "gdb") && noarg) gdb_attach(c);
     else if (ctl_is(w, n, "quit") && noarg) { ctl_reply(c, "OK bye"); c->closing = 1; }
     else if (ctl_is(w, n, "help") || ctl_is(w, n, "text") || ctl_is(w, n, "reset") || ctl_is(w, n, "pause") ||
