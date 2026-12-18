@@ -389,7 +389,8 @@ Drivers and an install script for guests, as a second CD drive beside
 In a Windows 10/11 guest, run `windows\install.cmd` from the disc as
 administrator: it installs the virtio-fs driver, WinFsp and the
 VirtioFsSvc service (shared folders as drive letters) and the virtio-gpu
-display driver, refusing anything whose signature does not check out
+display driver, the vioserial driver and the guest agent (clipboard and
+files, `-agent`), refusing any driver whose signature does not check out
 (Microsoft's hardware signature for drivers, the publisher's for WinFsp).
 `windows\serial-console.ps1` optionally turns on Windows' serial console.
 Linux guests need nothing (in-kernel drivers); `linux/README.txt` has the
@@ -404,6 +405,33 @@ time. Updates are manual and reviewed: `make_guest_tools.py
 commit of its own and the disc tested in a guest before use. See
 docs/guide.html, "Guest tools disc". **The install script has not been run
 in a Windows guest yet.**
+
+### Clipboard and files with the guest (guest agent)
+
+`-agent` adds a virtio-serial port for a small program in the guest,
+`vslop-agent`, which shares the clipboard (text, both ways) and moves
+files. It is on by default with `-guest-tools`, which carries the agent:
+in Windows run the disc's `windows\install.cmd` as administrator (it
+installs the vioserial driver and starts the agent at every logon); in
+Linux run `sh linux/install.sh` from the disc (no root; the clipboard
+needs `xclip` or `wl-clipboard`).
+
+- Copy on the host, click into the vslop window, paste in the guest; copy
+  in the guest, paste on the host. Text copied while the vslop window is
+  not focused is sent when you click into it.
+- Drop files on the vslop window: they land in the guest's
+  `Downloads\vslop` (Windows) or `~/Downloads/vslop` (Linux).
+- From the guest: right-click > Send to > VirtualSlop host (Windows) or
+  `vslop-agent send FILE...` (Linux). Files land in the host's
+  `-agent-dir` folder (default `vslop-transfer` next to where vslop runs;
+  the window's title-bar menu has "Open received files"). Folders are not
+  sent; zip them first. Existing files are never replaced.
+
+Options: `-agent-dir DIR`, `-agent-clip both|to-guest|from-guest|off`,
+`-agent-files both|to-guest|from-guest|off`, `-noagent`. The control port
+has `agent` (status), `clipboard` / `clipboard set TEXT` and `drop NAME`
+(a file in `-agent-dir`). Design and protocol: docs/GUEST_AGENT.md;
+what a hostile guest can and cannot do: SECURITY.md "Guest agent".
 
 ### Background VMs: headless, and as Windows services
 

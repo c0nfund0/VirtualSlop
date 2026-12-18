@@ -58,13 +58,19 @@ guest). Types:
 
 | type | name        | body                                                   | direction |
 |------|-------------|--------------------------------------------------------|-----------|
-| 1    | HELLO       | u16 version (1), u16 0, u32 caps, UTF-8 name (<= 64)   | both; guest first, host answers |
+| 1    | HELLO       | u16 version (1), u16 flags, u32 caps, name (<= 64)     | both      |
 | 2    | CLIP_TEXT   | UTF-8 text, no NUL, <= 1 MiB                           | both      |
 | 3    | FILE_START  | u32 id, u32 0, u64 size, UTF-8 name (1..255 bytes)     | sender    |
 | 4    | FILE_DATA   | u32 id, data (1..64 KiB)                               | sender    |
 | 5    | FILE_END    | u32 id                                                 | sender    |
 | 6    | FILE_DONE   | u32 id, u32 status (0 ok, else AGP_E_*)                | receiver  |
 | 7    | FILE_CANCEL | u32 id                                                 | sender    |
+
+HELLO: the host sends one with flag 1 (`AGP_HELLO_REQUEST`) when its
+session starts - the guest opened the port, or a snapshot was loaded - and
+the guest agent answers with its own; the host answers a guest's HELLO
+with flag 0. The session counts as up once the host has the guest's HELLO
+(a guest agent that connects first just sends it unasked).
 
 caps: 1 clipboard to guest, 2 clipboard from guest, 4 files to guest,
 8 files from guest. The host's HELLO says what the owner allows
@@ -146,25 +152,36 @@ for Linux), linked with `src/ctl/agent_proto.c`.
   `Program Files\vslop-tools\agent`, plus a "VirtualSlop host" entry in the
   Send To menu. A hidden window gets `WM_CLIPBOARDUPDATE` and
   `WM_COPYDATA` (from `vslop-agent.exe send FILE...`, which is what Send To
-  runs); a reader thread and a sender thread do overlapped I/O on the port.
+  runs); the port is read and written with overlapped I/O from the same
+  thread (an event in its message loop). The agent is not signed (vslop's
+  own build); install.ps1 copies it to Program Files, where only
+  Administrators can replace it, and `explorer.exe` starts it at once in
+  the user's session without elevation.
   Without the port (no driver, or vslop started without the device) it
   retries every 5 s.
 - **Linux**: `vslop-agent` (daemon) and `vslop-agent send FILE...`; the
   daemon listens on `$XDG_RUNTIME_DIR/vslop-agent.sock` (owner only, peer
   uid checked). Clipboard through `xclip` (X11 and XWayland, which GNOME
   keeps in step with Wayland's), else `wl-paste`/`wl-copy`, polled once a
-  second; `--clip-file FILE` uses a plain file instead (tests, consoles).
-  Started from `/etc/xdg/autostart` by the disc's `linux/install.sh`.
+  second; `--clip file:PATH` uses a plain file instead (tests, consoles).
+  The disc's `linux/install.sh` copies it to `~/.local/bin` and adds
+  `~/.config/autostart/vslop-agent.desktop` (no root). The port device is
+  root-only on some distributions; install.sh then prints a udev rule
+  with `TAG+="uaccess"` (the user at the seat gets access).
 
 Neither agent runs or opens a received file; names are cleaned again on
 the guest side before use.
 
 ## Snapshots
 
-The device has a snapshot section (transport, port state). A snapshot is
-refused while a file transfer runs or protocol bytes are buffered in
-either direction; after a load the guest agent's session simply goes on
-(a clipboard text in flight may be lost).
+The device has a snapshot section `VSR0` (transport, port state;
+optional, so snapshots of machines without `-agent` load as before; a
+snapshot without it is refused on a machine with `-agent`). A snapshot is
+refused while a file transfer runs, files are queued, or protocol bytes
+are buffered in either direction. After a load the host starts a new
+session and asks the guest agent for its HELLO (above); a clipboard text
+in flight may be lost. KVM test: save and load while idle, then clipboard
+both ways.
 
 ## Tests
 
@@ -173,8 +190,10 @@ either direction; after a load the guest agent's session simply goes on
   (multiport handshake, port open, data both ways, hostile control
   messages and rings), the host agent end to end over the device (files
   both ways into a temporary folder, clipboard, limits, hostile messages).
-- `tests/fuzz/fuzz_agent.c` (protocol + host agent), `fuzz_virtio_serial.c`
-  (device rings).
-- `tests/test_agent_linux.sh` (needs /dev/kvm): Alpine's kernel with
-  virtio_console.ko and the Linux agent in the initrd; clipboard both ways
-  and files both ways through the control port, MD5s compared.
+- `tests/fuzz/fuzz_agent.c`: the device (control messages, raw rings,
+  BAR0) and the host agent behind it (templated messages with fuzzed
+  fields, drops, snapshot section round trip).
+- `tests/test_agent_linux.sh` (needs /dev/kvm): Alpine's kernel (virtio_console
+  is built in) and the static Linux agent in the initrd; clipboard both
+  ways and files both ways through the control port, MD5s compared;
+  snapshot refused mid-transfer, session going on after a load.

@@ -11,7 +11,11 @@ folder, Run as administrator. It installs, after checking each signature:
     service, so -share folders appear as drive letters
   - viogpudo: the virtio-gpu display driver
   - NetKVM: the virtio-net network driver (vslop -net user,model=virtio)
-Options (install.ps1): -NoFs, -NoGpu, -NoNet. Running it again updates in place.
+  - vioserial and vslop-agent.exe: clipboard both ways and files with the
+    host (vslop -agent, on by default with -guest-tools); the agent starts
+    at logon; files from the host land in Downloads\vslop, and
+    right-click > Send to > VirtualSlop host sends a file to the host
+Options (install.ps1): -NoFs, -NoGpu, -NoNet, -NoAgent. Running it again updates in place.
 windows\serial-console.ps1 (optional) turns on Windows' serial console for
 -serial tcp: (test automation).
 
@@ -27,6 +31,7 @@ Licences
     sources at the release's tag); the installer is WinFsp's own, unchanged
     (if you pass this disc on, GPLv3 asks that its source reaches the
     recipients too: https://github.com/winfsp/winfsp/archive/refs/tags/v2.2.tar.gz)
-  The scripts on this disc: GPL-2.0-or-later, part of vslop.
+  The scripts and vslop-agent on this disc: GPL-2.0-or-later, part of vslop
+    (sources: tools/guest-agent in vslop's repository).
 This disc is an aggregate of separate programs; none of them is linked
 into vslop.

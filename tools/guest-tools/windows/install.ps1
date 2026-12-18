@@ -12,7 +12,12 @@
 # where they lie, a copy of the disc in a folder other users can write to
 # could be swapped between the check and its use. Driver packages are
 # checked again by Windows itself (pnputil) against their catalog.
-param([switch]$NoFs, [switch]$NoGpu, [switch]$NoNet)
+#
+# The guest agent (vslop -agent: clipboard and files) is vslop's own
+# program and carries no signature; it is copied into Program Files (only
+# Administrators can replace it there) and started at every user's logon
+# from HKLM\...\Run, as that user, never elevated.
+param([switch]$NoFs, [switch]$NoGpu, [switch]$NoNet, [switch]$NoAgent)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 
@@ -113,6 +118,27 @@ if (-not $NoGpu) {
 if (-not $NoNet) {
     # virtio-net network card (vslop -net user,model=virtio; harmless without it)
     Install-Driver 'NetKVM'
+}
+
+if (-not $NoAgent) {
+    # Clipboard and file transfer with the host (vslop -agent, or -guest-tools):
+    # the vioserial driver and vslop-agent.exe, started at logon
+    Install-Driver 'vioserial'
+    $src = Join-Path $here 'agent\vslop-agent.exe'
+    $dst = Join-Path $safe 'agent'
+    if (-not (Test-Path $src)) { Say 'no vslop-agent.exe on the disc'; $failed++ }
+    else {
+        New-Item -ItemType Directory -Force -Path $dst | Out-Null
+        $exe = Join-Path $dst 'vslop-agent.exe'
+        Get-Process -Name 'vslop-agent' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 500
+        Copy-Item -Force $src $exe
+        (Get-Item $exe).Attributes = 'Normal'
+        Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'vslop-agent' -Value "`"$exe`""
+        # start it now in this user's session, not elevated: Explorer starts it
+        & explorer.exe $exe
+        Say 'guest agent installed (starts at logon): copy and paste with the host; files from the host go to Downloads\vslop; send files with right-click > Send to > VirtualSlop host'
+    }
 }
 
 if ($failed) { Say "finished with $failed problem(s); see above"; exit 1 }
