@@ -291,9 +291,11 @@ typedef struct CpuState {
 #define SNAP_PLAT_NONE 0     /* the test stub */
 #define SNAP_PLAT_KVM  'K'
 #define SNAP_PLAT_WHP  'W'
-#ifndef SNAP_PLAT_HERE   /* the platform file defines it before including vslop_core.h */
-#define SNAP_PLAT_HERE SNAP_PLAT_NONE
-#endif
+/* Whose encoding this build's CPUs use: SNAP_PLAT_KVM or SNAP_PLAT_WHP,
+ * defined by the platform file (vslop_kvm.c, vslop.c); the test stub's is
+ * SNAP_PLAT_NONE. */
+extern const int snap_plat_here;
+#define SNAP_PLAT_HERE snap_plat_here
 /* Little-endian helpers for a platform filling ev[]. */
 MAYBE_UNUSED static void snap_ev_put(CpuState *s, uint64_t v)
 {
