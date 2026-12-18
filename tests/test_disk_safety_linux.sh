@@ -1,5 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
+# covers: src/disk/* src/dev/dev_ahci.* src/dev/dev_ata.*
 # Disk safety with a real Linux guest on KVM (Alpine's kernel, its own sd_mod;
 # libata, ahci and ata_piix are built in):
 #  1. TRIM: the guest's blkdiscard on an AHCI and an IDE disk (raw image

@@ -1,5 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
+# covers: src/dev/dev_virtiofs.* src/dev/dev_virtio.* src/host/host_fs_posix.c
 # Shared folders with Linux's own virtiofs driver: boots Alpine's kernel with
 # fuse.ko and virtiofs.ko in the initrd and two shares (one read-only), then
 # in the guest: mount both, read a host file, write one back, make and list a

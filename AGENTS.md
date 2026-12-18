@@ -46,6 +46,11 @@ files one too. Do not copy in code under an incompatible license.
    a test-bench agent that tests each push on WHP and records the results in
    `docs/BENCH_REPORTS.md`. The feature agent must read `docs/AGENT_HANDOFF.md` before its
    first commit, and `docs/BENCH_REPORTS.md` after every pull.
+9. Scoped tests while working, the full suite at push time (owner,
+   2026-12-19): agents (and subagents on feature branches) run `make
+   test-changed` while developing and before handing work back; the full
+   `make test` runs only before a push to `bootstrap` (by the agent doing
+   the merge/push) and in CI on every push.
 
 ## How development and testing work
 - The machine (device bus, device modules, built-in BIOS, boot logic,
@@ -69,6 +74,20 @@ files one too. Do not copy in code under an incompatible license.
   milestone. Check `ls /dev/kvm` at the start of a session. Without it,
   Linux-side checks are compiling, `tools/vslop_emu.py`, the model tests and
   QEMU `-accel tcg`.
+- Tests while developing: `make test-changed` (`tools/test_changed.py`)
+  runs `make` (the MinGW builds too, when installed) and then only the
+  tests that cover the files changed since the merge-base with
+  `origin/bootstrap`, uncommitted and untracked files included.
+  `BASE=REF` compares with another ref, `DRY=1` only lists the choice and
+  why, `EXTRA=1` also runs covering tests kept out of `make test`
+  (test_net.sh, test_iso_boot.sh, test_virtiofs_linux.sh). Coverage is
+  read from the test scripts themselves (the files they build and name,
+  `# covers:` lines; fuzz targets from their harness and the
+  `# fuzz-covers` lines in tests/test_fuzz_repro.sh); a change to
+  src/core/base, guest_mem, bus, machine, vslop_core.h, src/plat.h, the
+  Makefile or tests/srcs.sh runs the whole suite, and a src/ file no
+  test names runs a smoke set; docs alone run nothing. Rules and
+  examples: docs/CODING.md 7.4. `tests/test_select.sh` tests the choice.
 - There is no automated way to run on WHP. Ask the owner, batch what needs
   testing into one request, and give exact commands and the files from
   `build/` to copy.
@@ -899,7 +918,9 @@ test scripts get the same lists from `tests/srcs.sh`.
 - `tests/test_net_thread.c` (+ `.sh`) - the NAT's sender thread under load:
   several "vCPU" threads, real sockets, resets, full sockets, a small
   buffer budget; every byte checked; plain, ASan+UBSan and TSan builds
-- `Makefile` - Linux-side build and `make test`
+- `Makefile` - Linux-side build, `make test` and `make test-changed`
+- `tools/test_changed.py` - `make test-changed`: picks the tests covering
+  the changed files (docs/CODING.md 7.4a); `tests/test_select.sh` tests it
 - `build.bat` - MSVC (`cl`) or MinGW build on Windows
 - `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/QUESTIONS.md`,
   `docs/WHP_VERIFY.md` - design, plan, open questions, settled WHP API checks

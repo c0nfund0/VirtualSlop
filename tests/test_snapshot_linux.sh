@@ -1,5 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
+# covers: src/core/snap_fmt.* src/core/vslop_snap* src/ctl/control.*
 # Snapshots on a live guest (Stage V): Linux (tests/test_linux_boot.sh's
 # kernel and initrd) with 2 CPUs runs a counter loop; the control port
 # pauses, saves, lets it run on, loads the snapshot back and resumes;

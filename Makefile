@@ -7,7 +7,13 @@
 #                   MinGW-w64 is installed), build/vslbench.img,
 #                   and a copy of the test boot image
 #   make test       every check that can run here; the ones that need /dev/kvm,
-#                   QEMU or busybox-static skip themselves when it is missing
+#                   QEMU or busybox-static skip themselves when it is missing.
+#                   Before a push to bootstrap; CI runs it on every push.
+#   make test-changed   while developing: `make`, then only the tests that
+#                   cover the files changed since the merge-base with
+#                   origin/bootstrap (tools/test_changed.py). BASE=REF
+#                   compares with REF, DRY=1 only lists, EXTRA=1 also runs
+#                   covering tests kept out of `make test`
 #   make clean
 B      := build
 CFLAGS ?= -O2
@@ -192,6 +198,7 @@ test: all
 	python3 tests/test_cmos.py
 	python3 tests/test_i8042.py
 	python3 tests/test_uart.py
+	./tests/test_select.sh
 	./tests/test_guest_mem.sh
 	./tests/test_hardening.sh
 	./tests/test_fuzz_repro.sh
@@ -242,6 +249,11 @@ test: all
 	./tests/test_virtio_gpu_linux.sh
 	./tests/test_virtio_gpu_resize_linux.sh
 
+# Only the tests that cover what changed (tools/test_changed.py says how it
+# chooses); it runs `make` first.
+test-changed:
+	@python3 tools/test_changed.py $(if $(BASE),--base $(BASE)) $(if $(filter 1,$(DRY)),--dry-run) $(if $(filter 1,$(EXTRA)),--extra)
+
 # Network throughput benchmark: the e1000e and the NAT driven by a simulated
 # guest over loopback sockets, no hypervisor needed (not part of `test`).
 bench: $(B)/bench_net
@@ -258,4 +270,4 @@ fuzz:
 clean:
 	rm -rf $(B)
 
-.PHONY: all windows test clean tpm-check fuzz bench sdl-flags
+.PHONY: all windows test test-changed clean tpm-check fuzz bench sdl-flags

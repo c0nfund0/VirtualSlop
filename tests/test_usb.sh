@@ -1,5 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
+# covers: src/dev/dev_xhci.* src/dev/usb_hid.*
 # The USB controller (-usb: xHCI, src/dev/dev_xhci.c) with its tablet and
 # keyboard (src/dev/usb_hid.c).
 #  1. OVMF's own xHCI and USB keyboard drivers, typing on the USB keyboard
