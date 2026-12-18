@@ -1,36 +1,83 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 name: Windows build
 
-# Compile-only: catches the "fix API name and type errors" class of bugs
-# AGENTS.md already expects (see WHP_VERIFY.md). It cannot run vslop.exe -
-# that needs the Windows Hypervisor Platform feature enabled on a real
-# machine (AGENTS.md rule 1), which hosted runners don't provide, so this
-# workflow says nothing about whether vslop.c actually works, only whether
-# it builds. build.bat also builds vslop-manager.exe, the VM manager GUI.
-# The resulting vslop.exe is uploaded as a workflow artifact so
-# it can be downloaded straight onto a real WHP-enabled machine for Stage 0
-# testing without needing Visual Studio installed there too.
+# Builds on a real Windows with both of build.bat's compilers. It cannot
+# run vslop.exe: that needs the Windows Hypervisor Platform, which hosted
+# runners do not have (AGENTS.md rule 1); whp-bench.yml is for that, on
+# the owner's own runner (docs/CI_RUNNER.md). The Windows test programs run
+# natively in linux-tests.yml's windows-native job.
+# The MSVC build is uploaded as an artifact, a way to get a fresh vslop.exe
+# onto a WHP machine without Visual Studio there.
+#
+# Third-party actions are pinned to full commit SHAs (tag in the comment);
+# Dependabot (.github/dependabot.yml) proposes updates.
 
 on:
   push:
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   msvc-build:
-    runs-on: windows-latest
+    runs-on: windows-2025
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
 
-      - name: build.bat
+      - name: build.bat (MSVC)
         shell: cmd
         run: build.bat
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vslop-windows
           path: |
             build/vslop.exe
             build/vslop-manager.exe
             build/bootdemo.img
+          if-no-files-found: error
+
+  # build.bat's other branch (gcc + windres on PATH, no cl), with the
+  # MinGW-w64 the runner image ships, and the guest agent, which build.bat
+  # does not build (its source uses GCC attributes, so not with MSVC yet).
+  mingw-build:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Find MinGW-w64
+        shell: pwsh
+        run: |
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+            if (Test-Path C:\mingw64\bin\gcc.exe) { "C:\mingw64\bin" | Out-File -Append $env:GITHUB_PATH }
+            else { throw "no MinGW-w64 gcc on this runner image" }
+          }
+
+      - name: build.bat (MinGW)
+        shell: cmd
+        run: |
+          gcc --version
+          build.bat
+
+      - name: Guest agent (vslop-agent.exe)
+        shell: cmd
+        run: gcc -O2 -Wall -Wextra -Isrc -municode -mwindows -o build\vslop-agent.exe tools\guest-agent\vslop-agent.c src\ctl\agent_proto.c -lole32 -luuid -lshell32
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vslop-windows-native-mingw
+          path: |
+            build/vslop.exe
+            build/vslop-manager.exe
+            build/vslop-agent.exe
           if-no-files-found: error

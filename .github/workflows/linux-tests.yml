@@ -1,88 +1,322 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 name: Linux tests
 
-# This only exercises the Linux-side test tooling (vslop_kvm.c, vslop_emu.py)
-# against bootdemo.img. It says nothing about whether vslop.c itself builds
-# or runs - that requires a Windows machine with WHP enabled; see AGENTS.md
-# rule 1 and QUESTIONS.md item 1.
+# Every test there is, on GitHub's hosted runners (docs/CI_RUNNER.md has
+# the table of what runs where, and why some things cannot):
+#   make-test       the whole `make test` with KVM, the Windows builds under
+#                   Wine, plus the Linux guest tests kept out of `make test`
+#                   (they crash on the development machine, a nested-KVM VM)
+#   sanitizers      build/vslop itself with ASan + UBSan, booting real guests
+#   windows-native  the Windows test programs make-test cross-compiled, run
+#                   on a real Windows (no WHP there: no guest runs)
+# Hosted runners have KVM but not WHP: nothing here runs vslop.exe's
+# platform layer (src/vslop.c). That needs the owner's bench
+# (whp-bench.yml, docs/CI_RUNNER.md).
+#
+# Third-party actions are pinned to full commit SHAs (tag in the comment);
+# Dependabot (.github/dependabot.yml) proposes updates.
 
 on:
   push:
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Test downloads, pinned: the scripts fetch these themselves when missing;
+  # CI fetches them once, checks the SHA-256 and caches them. The same
+  # values as the hashes in the test scripts (WP-D).
+  ALPINE_KERNEL_URL: https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/x86_64/netboot/vmlinuz-virt
+  ALPINE_KERNEL_SHA256: be523954ad673a78c9cdfd3d473a8d39609f5901adfcc68402c67dc037a64c7e
+  ALPINE_ISO_URL: https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/x86_64/alpine-virt-3.20.8-x86_64.iso
+  ALPINE_ISO_SHA256: a5cfa6d96aef1571992c43231c046aacccc2eb34267c6f8788dbd590ba25591a
 
 jobs:
-  linux-harnesses:
-    runs-on: ubuntu-latest
+  make-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      # Hosted runners have /dev/kvm but only root may open it. This is the
-      # usual way to let the job's user at it; harmless if there is none.
-      - name: Allow KVM access, install test dependencies
+      # Hosted runners have /dev/kvm but only root may open it; this is
+      # GitHub's documented way to let the job's user at it.
+      - name: Allow KVM access
         run: |
-          if [ -e /dev/kvm ]; then
-            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-            sudo udevadm control --reload-rules
-            sudo udevadm trigger --name-match=kvm
-          fi
-          sudo apt-get update -q
-          sudo apt-get install -y -q busybox-static qemu-system-x86 qemu-utils ovmf mtools libarchive-tools squashfs-tools libssl-dev libsdl2-dev
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
 
-      - name: libtpms for the TPM (into build/third_party, linked statically)
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            build-essential python3 file curl busybox-static \
+            qemu-system-x86 qemu-utils ovmf mtools dosfstools fdisk \
+            libarchive-tools squashfs-tools xorriso \
+            libssl-dev libsdl2-dev gdb dmidecode acpica-tools \
+            shim-signed grub-efi-amd64-signed \
+            mingw-w64 wine wine64 xvfb xauth \
+            perl autoconf automake libtool pkg-config
+
+      - name: Cache the pinned test downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/test-vmlinuz
+            build/test-alpine.iso
+          key: alpine-${{ env.ALPINE_KERNEL_SHA256 }}-${{ env.ALPINE_ISO_SHA256 }}
+
+      - name: Fetch and check the test downloads (Alpine kernel and ISO)
+        run: |
+          mkdir -p build
+          fetch() {  # FILE URL SHA256: download when missing; check always (a cache is input too)
+            [ -s "$1" ] || curl -fsSL --retry 3 -m 600 -o "$1" "$2"
+            echo "$3  $1" | sha256sum -c -
+          }
+          fetch build/test-vmlinuz "$ALPINE_KERNEL_URL" "$ALPINE_KERNEL_SHA256"
+          fetch build/test-alpine.iso "$ALPINE_ISO_URL" "$ALPINE_ISO_SHA256"
+
+      # Ubuntu's signed generic kernel: tpm_crb/tpm_ppi built in (Alpine's has
+      # no TPM drivers) and signed for the Secure Boot test. apt checks the
+      # package against the archive's signed index.
+      - name: Ubuntu kernel for the TPM PPI and Secure Boot tests (build/ubk/vmlinuz)
+        run: |
+          P=$(apt-cache depends linux-image-generic | grep -m1 -o 'linux-image-[0-9][^ ]*-generic')
+          echo "kernel package: $P"
+          mkdir -p build/ubk/dl
+          ( cd build/ubk/dl && apt-get download "$P" )
+          dpkg-deb -x build/ubk/dl/*.deb build/ubk/x
+          cp build/ubk/x/boot/vmlinuz-* build/ubk/vmlinuz
+          chmod 644 build/ubk/vmlinuz
+          rm -rf build/ubk/dl build/ubk/x
+
+      - name: libtpms for the Linux build (into build/third_party)
         run: ./tools/fetch_libtpms.sh
 
-      - name: Build the Linux vslop and the benchmark image
-        run: make build/vslop build/vslbench.img
+      - name: Cache OpenSSL + libtpms for MinGW
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/third_party/mingw
+          key: mingw-tpm-${{ hashFiles('tools/build_mingw_tpm.sh', 'tools/third_party.lock') }}
 
-      - name: TPM 2.0 device with libtpms, driven through its registers (no hypervisor needed)
-        run: ./tests/test_tpm.sh
+      - name: OpenSSL + libtpms for MinGW (vslop.exe with the TPM, TPM_WINE)
+        run: ./tools/build_mingw_tpm.sh
 
-      - name: Software emulator test (authoritative - no hardware virt needed)
-        run: python3 tools/vslop_emu.py tests/bootdemo.img
+      - name: Build everything (Linux and Windows programs)
+        run: make -j"$(nproc)"
 
-      - name: PIC/PIT state-machine model test
-        run: python3 tests/test_pic_pit.py
-
-      - name: CMOS/RTC model test
-        run: python3 tests/test_cmos.py
-
-      - name: i8042 controller model test
-        run: python3 tests/test_i8042.py
-
-      - name: UART (COM1) register model test
-        run: python3 tests/test_uart.py
-
-      - name: Screen renderer (text font, colours, cursor) and the SDL2 window under the dummy video driver
-        run: ./tests/test_display.sh
-
-      - name: BIOS fast path (embedded bytes match bios_fast.S; runs under QEMU if installed)
-        run: ./tests/test_bios_fast.sh
-
-      - name: Linux boot under vslop on Linux/KVM (skips without /dev/kvm or busybox-static)
+      # Kept out of `make test` (nested KVM on the development machine, see
+      # the scripts' heads); run first, since later tests use their files.
+      - name: Linux direct boot (kernel + initrd used by later tests)
         run: ./tests/test_linux_boot.sh
-
-      - name: The NAT's sender thread under load (plain, ASan+UBSan, ThreadSanitizer; no hypervisor needed)
-        run: ./tests/test_net_thread.sh
-
-      - name: VirtualBox .vdi disks, checked against qemu-img
-        run: ./tests/test_vdi.sh
-
-      - name: Alpine ISO through the BIOS to a shell, on IDE (skips without /dev/kvm)
+      - name: Alpine ISO through the built-in BIOS to a shell
         run: ./tests/test_iso_boot.sh
 
-      - name: AHCI under OVMF (GRUB from the SATA CD, reads the SATA disk)
-        run: ./tests/test_ahci.sh
+      # Wine's first start makes its prefix; without a display, or with the
+      # Mono/Gecko installers asking, it would hang a test instead.
+      - name: Prepare Wine
+        env:
+          WINEDLLOVERRIDES: mscoree=;mshtml=
+        run: |
+          xvfb-run -a wineboot --init
+          wineserver -w
 
-      - name: Network (e1000e + user NAT) with Linux's driver (uses the ISO downloaded above)
-        run: ./tests/test_net.sh
+      # Everything in `make test`; *_WINE=1 adds the Windows builds of the
+      # socket, TPM and virtio-fs tests under Wine (the others run under
+      # Wine by default when it is installed). Wine needs a display for
+      # the window tests: xvfb-run gives it one.
+      - name: make test (all of it)
+        env:
+          CONTROL_WINE: 1
+          GDB_WINE: 1
+          TPM_WINE: 1
+          VIRTIOFS_WINE: 1
+          WINEDEBUG: -all
+          WINEDLLOVERRIDES: mscoree=;mshtml=
+        run: |
+          set -o pipefail
+          xvfb-run -a make test 2>&1 | tee build/make-test.log
 
-      - name: USB (xHCI, tablet, keyboard) under OVMF and Linux (uses the ISO downloaded above)
-        run: ./tests/test_usb.sh
+      - name: Network with Linux's drivers (e1000e, then virtio-net)
+        run: |
+          ./tests/test_net.sh
+          NET_MODEL=virtio ./tests/test_net.sh
+      - name: Shared folders with Linux's virtiofs driver
+        run: ./tests/test_virtiofs_linux.sh
 
-      - name: Boot image test (KVM if available, else the software emulator)
-        run: ./tests/test_bootdemo.sh
+      # docs/CODING.md 7.4: CI says which tests skipped.
+      - name: List what skipped
+        if: always()
+        run: |
+          S=$(grep -h 'SKIP' build/make-test.log 2>/dev/null || true)
+          { echo "### Skipped tests"; if [ -n "$S" ]; then awk '{print "- " $0}' <<<"$S"; else echo "none"; fi; } >>"$GITHUB_STEP_SUMMARY"
+          echo "${S:-none skipped}"
 
-      - name: -net user,nohost (the NAT with a stub platform)
-        run: ./tests/test_nohost.sh
+      - name: Collect the Windows programs and their test programs
+        run: |
+          D=build/win-artifact
+          mkdir -p $D
+          cp build/vslop.exe build/vslop-manager.exe build/vslop-agent.exe build/bootdemo.img $D/
+          cp build/config-test/test_config.exe build/attach-test/test_attach_win.exe \
+             build/close-test/test_close_win.exe build/manager-test/test_mgr_child.exe \
+             build/virtiofs-test-wine/test_virtiofs.exe build/test_tpm.exe $D/
 
-      - name: vslop_mgr.py instance manager (fake vslop, real sockets)
-        run: ./tests/test_mgr.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vslop-windows-mingw
+          path: build/win-artifact/
+          if-no-files-found: error
+
+      - name: Keep the logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: make-test-logs
+          path: |
+            build/*.log
+            build/*/log
+            build/*/*.log
+          if-no-files-found: ignore
+
+  # The workflow files themselves (and .github/actionlint.yaml), with a
+  # pinned, hash-checked actionlint.
+  workflow-lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: actionlint 1.7.12
+        run: |
+          mkdir -p build/actionlint && cd build/actionlint
+          F=actionlint_1.7.12_linux_amd64.tar.gz
+          curl -fsSLO "https://github.com/rhysd/actionlint/releases/download/v1.7.12/$F"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $F" | sha256sum -c -
+          tar xzf "$F" actionlint
+          cd ../.. && build/actionlint/actionlint -no-color
+
+  # vslop itself (not only the unit tests) built with ASan + UBSan, booting
+  # real guests on KVM. Not the whole `make test`: the static guest agent
+  # cannot link with ASan, and the MinGW builds take no ASan, so MinGW is not
+  # installed here and the agent's test is left to make-test.
+  sanitizers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CFLAGS: -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined
+      HARDEN: 0   # FORTIFY and ASan do not mix
+      ASAN_OPTIONS: detect_leaks=0:abort_on_error=1
+      UBSAN_OPTIONS: print_stacktrace=1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Allow KVM access
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            build-essential python3 file curl busybox-static qemu-utils ovmf mtools dosfstools fdisk \
+            libarchive-tools squashfs-tools xorriso libssl-dev dmidecode
+      - name: Cache the pinned test downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/test-vmlinuz
+            build/test-alpine.iso
+          key: alpine-${{ env.ALPINE_KERNEL_SHA256 }}-${{ env.ALPINE_ISO_SHA256 }}
+      - name: Fetch and check the test downloads
+        run: |
+          mkdir -p build
+          fetch() {
+            [ -s "$1" ] || curl -fsSL --retry 3 -m 600 -o "$1" "$2"
+            echo "$3  $1" | sha256sum -c -
+          }
+          fetch build/test-vmlinuz "$ALPINE_KERNEL_URL" "$ALPINE_KERNEL_SHA256"
+          fetch build/test-alpine.iso "$ALPINE_ISO_URL" "$ALPINE_ISO_SHA256"
+      - name: libtpms (the TPM device under the sanitizers too)
+        run: ./tools/fetch_libtpms.sh
+      - name: Build vslop with ASan + UBSan
+        run: make -j"$(nproc)" build/vslop
+      - name: Guests on the sanitized vslop
+        run: |
+          set -e
+          for t in test_bootdemo test_linux_boot test_iso_boot test_snapshot_linux test_ahci test_usb \
+                   test_smbios test_uefi_flash test_power_button test_disk_safety_linux \
+                   test_guest_tools test_virtio_gpu_linux test_virtio_gpu_resize_linux \
+                   test_serial_wait test_virtiofs_linux; do
+            echo "::group::$t"
+            ./tests/$t.sh
+            echo "::endgroup::"
+          done
+          ./tests/test_net.sh
+          NET_MODEL=virtio ./tests/test_net.sh
+      - name: Keep the logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sanitizer-logs
+          path: |
+            build/*.log
+            build/*/log
+            build/*/*.log
+          if-no-files-found: ignore
+
+  # The Windows test programs from make-test, on a real Windows: the
+  # Win32 parts Wine only imitates (NTFS reparse points for virtio-fs,
+  # the UTF-8 code page manifest, real window messages). No WHP on hosted
+  # runners, so vslop.exe itself is not started.
+  windows-native:
+    needs: make-test
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: w
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: vslop-windows-mingw
+          path: w
+      - name: Config files (test_config.exe; non-ASCII paths, which Wine skips)
+        run: |
+          New-Item -ItemType Directory -Force scratch | Out-Null
+          .\test_config.exe scratch
+          if ($LASTEXITCODE -ne 0) { throw "test_config.exe failed ($LASTEXITCODE)" }
+      - name: Shared folder server on NTFS (test_virtiofs.exe)
+        run: |
+          New-Item -ItemType Directory -Force share, outside, roshare | Out-Null
+          .\test_virtiofs.exe share outside roshare
+          if ($LASTEXITCODE -ne 0) { throw "test_virtiofs.exe failed ($LASTEXITCODE)" }
+      - name: TPM through the CRB registers, state kept in a file (test_tpm.exe)
+        run: |
+          .\test_tpm.exe first tpm.state
+          if ($LASTEXITCODE -ne 0) { throw "test_tpm.exe first failed" }
+          .\test_tpm.exe again tpm.state
+          if ($LASTEXITCODE -ne 0) { throw "test_tpm.exe again failed" }
+      - name: -attach transport (test_attach_win.exe) and the close dialog (test_close_win.exe)
+        run: |
+          foreach ($t in "test_attach_win.exe", "test_close_win.exe") {
+            $out = & ".\$t" 2>&1 | Out-String
+            Write-Output $out
+            if ($out -notmatch '(?m)^PASS') { throw "$t did not pass" }
+          }
+      - name: VM manager self-test (vslop-manager.exe --selftest)
+        run: |
+          # A GUI program: it prints to the console it attaches to; the exit
+          # code is the verdict (0 = "selftest: PASS").
+          New-Item -ItemType Directory -Force lib | Out-Null
+          $p = Start-Process -FilePath .\vslop-manager.exe -ArgumentList '--selftest', 'lib', '--vslop', 'test_mgr_child.exe' -PassThru -Wait -NoNewWindow
+          if ($p.ExitCode -ne 0) { throw "--selftest failed (exit code $($p.ExitCode))" }
+          Get-ChildItem lib -Recurse -Filter *.bmp | Select-Object -ExpandProperty Name
