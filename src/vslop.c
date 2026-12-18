@@ -36,6 +36,7 @@
 #pragma comment(lib, "iphlpapi.lib")
 #pragma comment(lib, "bcrypt.lib")
 #pragma comment(lib, "advapi32.lib")   /* -attach's access lists, -service */
+#pragma comment(lib, "shell32.lib")    /* the notification-area icon (close_win.h) */
 #endif
 
 /* ------------------------------------------- what the machine asks for */
@@ -57,10 +58,14 @@ static SegReg seg_from_whp(WHV_X64_SEGMENT_REGISTER w) { SegReg s; memcpy(&s, &w
 static WHV_X64_SEGMENT_REGISTER seg_to_whp(SegReg s) { WHV_X64_SEGMENT_REGISTER w; memcpy(&w, &s, sizeof w); return w; }
 #include "attach_win.h"     /* -attach NAME: a viewer in another process */
 #include "service_win.h"    /* -service NAME */
+#include "close_win.h"      /* the window's X: ask, background (notification-area icon), shut down */
+
+static int g_close = CLOSE_ASK;   /* -close */
 
 static void vslop_exit(unsigned code)
 {
     att_end();
+    closewin_end();
     svc_exit(code);
     ExitProcess(code);
 }
@@ -2472,15 +2477,17 @@ static void render(HDC dc)
 #define IDM_KBD_FI 0x1020
 #define IDM_FIT    0x1030
 static int title_cap = -1, title_fi = -1;
+static const char *title_note;
 static void win_title(HWND h)
 {
     int fi = g_kbd_fi;
-    if (title_cap == mouse_cap && title_fi == fi) return;
-    title_cap = mouse_cap; title_fi = fi;
-    char t[128];
-    snprintf(t, sizeof t, "vslop - %s - paste: %s (Ctrl+Shift+K)",
+    const char *note = closewin_title_note();   /* "shutting down" after the close dialog's Shut down */
+    if (title_cap == mouse_cap && title_fi == fi && title_note == note) return;
+    title_cap = mouse_cap; title_fi = fi; title_note = note;
+    char t[192];
+    snprintf(t, sizeof t, "vslop - %s - paste: %s (Ctrl+Shift+K)%s",
              mouse_cap ? "mouse captured (F12 releases, F11 resets)" : "click to capture mouse (F11 reset)",
-             fi ? "Finnish" : "US");
+             fi ? "Finnish" : "US", note);
     SetWindowTextA(h, t);
     HMENU sm = GetSystemMenu(h, FALSE);
     if (sm) CheckMenuRadioItem(sm, IDM_KBD_US, IDM_KBD_FI, fi ? IDM_KBD_FI : IDM_KBD_US, MF_BYCOMMAND);
@@ -2574,6 +2581,8 @@ static int altgr_fake_ctrl(HWND h, UINT m, WPARAM w, LPARAM l)
 
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
+    LRESULT cr;
+    if (closewin_msg(h, m, w, l, &cr)) return cr;   /* the X (SC_CLOSE), the notification-area icon */
     if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN || m == WM_KEYUP || m == WM_SYSKEYUP) && altgr_fake_ctrl(h, m, w, l)) {
         if (keys_dbg()) fprintf(stderr, "keys: %s left Ctrl made up by AltGr - not passed on\n",
                                 m == WM_KEYDOWN || m == WM_SYSKEYDOWN ? "down" : "up  ");
@@ -2685,7 +2694,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (w == VK_F11) { InterlockedExchange(&g_reset, 1); kick(); return 0; }
         if (w == VK_F12) { mouse_grab(h, 0); return 0; }
         /* every key goes to the guest as its own make code (Alt+F4 too: the
-         * window's close button closes vslop), with the BIOS key word for
+         * window's close button asks what to do, close_win.h), with the BIOS key word for
          * INT 09h attached; WM_CHAR is not used */
         update_shift();
         uint8_t sc = (uint8_t)((l >> 16) & 0xFF);
@@ -2754,6 +2763,16 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
     }
     return DefWindowProcA(h, m, w, l);
 }
+
+/* The close dialog's hooks (close_win.h) */
+static void close_hiding(HWND h)
+{
+    mouse_grab(h, 0);
+    if (tab_btn) { tab_btn = 0; ReleaseCapture(); }
+    ATOM_XCHG(&m_btn, 0);
+}
+static int close_can_view(void) { return att.on; }
+static const CloseOps close_ops = { pm_power_button, close_hiding, close_can_view };
 
 /* ------------------------------------------------------------ headless
  * -display none, and -service: no window. COM1 stays on this console when
@@ -2873,6 +2892,9 @@ static void usage(void)
          "  -serial tcp:[ADDR:]PORT  COM1 on a TCP port (one client) instead of this console\n"
          "  -display none  no window (headless): the control port, -serial tcp: and -attach still\n"
          "           work; Ctrl-C presses the guest's power button, a second one switches it off\n"
+         "  -close C  what the window's close button (X) does: ask (default: a dialog),\n"
+         "           background (the window closes, the VM keeps running; its notification-area\n"
+         "           icon shows it again), shutdown (the guest's power button), poweroff (at once)\n"
          "  -attach NAME  let a viewer (vslop-manager's Open screen) show this VM's screen and\n"
          "           type into it, while it runs; only the VM's owner and administrators may\n"
          "           (-attach-owner SID: whose VM it is, default the user vslop runs as)\n"
@@ -2883,7 +2905,7 @@ static void usage(void)
          "           old way, instead of vslop's built-in VGA font (the same on every platform)\n"
          "  -hda MyVM.vbox  a VirtualBox VM's disk in its current state (snapshots included);\n"
          "           -vbox-snapshot NAME: as in that snapshot instead, writes kept in memory only\n"
-         "  F11 = reset, F12 = release mouse, click window = capture mouse");
+         "  F11 = reset, F12 = release mouse, click window = capture mouse, X = asks (-close)");
 }
 
 /* -kernel mode: guest serial output -> this console */
@@ -3002,6 +3024,9 @@ static int vslop_main(int argc, char **argv)
             if (!strcmp(m, "none")) g_headless = 1; else if (!strcmp(m, "window")) g_headless = 0;
             else die("-display: window or none");
         }
+        else if (!strcmp(argv[i], "-close") && i + 1 < argc) {
+            if ((g_close = close_parse(argv[++i])) < 0) die("-close: ask, background, shutdown or poweroff");
+        }
         else if (!strcmp(argv[i], "-attach") && i + 1 < argc) {
             if (!att_parse_name(argv[++i])) die("-attach NAME: 1 to %d of letters, digits, - _ . (not starting with .)", ATT_NAME_MAX);
         }
@@ -3101,6 +3126,7 @@ static int vslop_main(int argc, char **argv)
         AppendMenuA(sm, MF_SEPARATOR, 0, NULL);
         AppendMenuA(sm, MF_STRING, IDM_FIT, "Fit &window to the guest screen");
     }
+    closewin_init(g_hwnd, g_close, &close_ops);
     win_title(g_hwnd);
     SetTimer(g_hwnd, 1, 33, NULL);
     if (bios) CreateThread(NULL, 0, serial_thread, NULL, 0, NULL);

@@ -20,7 +20,7 @@ if %errorlevel%==0 (
     cl /nologo /O2 /W3 /D_CRT_SECURE_NO_WARNINGS /Isrc src\manager_win.c src\core\vslop_config.c build\manager.res /Fe:build\vslop-manager.exe /Fo:build\obj\ /link /MANIFEST:NO /SUBSYSTEM:WINDOWS
 ) else (
     windres -Isrc src\vslop.rc -O coff -o build\vslop_res.o
-    gcc -O2 -Wall -Isrc -o build\vslop.exe !SRCS! build\vslop_res.o -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lwinmm -lws2_32 -liphlpapi -lbcrypt
+    gcc -O2 -Wall -Isrc -o build\vslop.exe !SRCS! build\vslop_res.o -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lshell32 -lwinmm -lws2_32 -liphlpapi -lbcrypt
     windres -Isrc src\manager.rc -O coff -o build\manager_res.o
     gcc -O2 -Wall -Isrc -municode -mwindows -o build\vslop-manager.exe src\manager_win.c src\core\vslop_config.c build\manager_res.o -lcomctl32 -lcomdlg32 -lshell32 -lole32 -lws2_32 -lbcrypt -lgdi32 -luser32
 )

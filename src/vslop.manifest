@@ -3,8 +3,15 @@
 <!-- vslop.exe: the process code page is UTF-8 (Windows 10 1903 and later), so
      paths with any characters - from the command line or a -config file, which
      is UTF-8 - reach CreateFileA() intact. Older Windows ignores it and keeps
-     the system code page. -->
+     the system code page. Common controls 6: the close button's dialog
+     (TaskDialogIndirect, src/close_win.h). -->
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0"
+                        processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
+    </dependentAssembly>
+  </dependency>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security><requestedPrivileges><requestedExecutionLevel level="asInvoker" uiAccess="false"/></requestedPrivileges></security>
   </trustInfo>

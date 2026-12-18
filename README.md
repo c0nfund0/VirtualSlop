@@ -82,6 +82,42 @@ module-loading tests such as `tests/test_net.sh` pass. Not for malware analysis 
    and in screenshots); `-gditext` draws it with Windows' Consolas font
    instead, as earlier versions did.
 
+#### Closing the window
+
+The window's close button (X; also the title bar's menu and the taskbar's
+"Close window") asks what to do (**compiled and tested under Wine only,
+2026-12-18; not yet run on Windows**):
+
+- **Keep running in the background**: the window goes away, the VM keeps
+  running. vslop puts an icon in the notification area (next to the clock;
+  it may be under the "^" overflow arrow): click it to show the window
+  again, right-click it for Show window / Shut down the guest / Turn off
+  now. vslop-manager's **Open screen** and the control port keep working.
+- **Shut down the guest**: presses the VM's ACPI power button; the guest
+  shuts itself down and vslop exits when it switches off. The window stays
+  open meanwhile (the title says "shutting down"); a guest that does not
+  react (DOS, a Linux without logind/acpid) needs the X again and **Turn
+  off now**.
+- **Turn off now**: what X did before - like pulling the plug.
+- **Cancel**.
+
+`-close background|shutdown|poweroff` (`close = ...` in a config file,
+vslop-manager's Settings "Closing the window") does one of them without
+asking; `-close ask` is the default. Alt+F4 is not the close button: it
+goes to the guest, as every other key does. A `WM_CLOSE` from another
+program (vslop-manager's **Stop**, `taskkill` without `/f`) still turns the
+VM off at once, without a dialog.
+
+The console: vslop.exe is a console program. Started from Explorer it has
+a console window of its own, which hides and comes back together with the
+VM's window. Started from `cmd` or PowerShell it shares that console:
+closing that console window (or pressing Ctrl-C in it) ends vslop and turns
+the VM off, also while the VM runs in the background - start it with
+`start "" vslop ...` (its own console) or from vslop-manager (no console)
+to keep it independent of the shell. If vslop cannot add its icon (no
+Explorer running) and the VM has no `-attach` viewer, the window stays
+open: there would be no way back to its screen.
+
 ### The VM manager (Windows)
 
 `vslop-manager.exe` is a window for people who would rather not type command
@@ -96,7 +132,10 @@ different program and does run there).
    in GB; a sparse file) or an existing `.img`/`.vdi`, and an install ISO.
 3. **Start**. The VM's window opens; its console output goes to
    `console.log` (**Log** shows it). **Stop** closes the VM's window, which
-   is like pulling the plug: shut the guest down from inside first.
+   is like pulling the plug: shut the guest down from inside first (or use
+   **Shut down**). The VM window's own X asks first (see "Closing the
+   window" above); a VM sent to the background is still listed as running,
+   and **Open screen**, **Shut down** and **Stop** work on it.
 
 Each VM is a folder in the library (`%USERPROFILE%\vslop VMs` unless
 **Preferences** says otherwise) holding `vm.cfg` (the VM's options, see
@@ -128,7 +167,12 @@ Needs `gcc`, `make` and read/write access to `/dev/kvm`.
 
 With SDL2 (optional, see below) and a desktop, a window opens like the
 Windows one: the same picture, F11 resets, F12 releases the mouse, a click
-captures it, Ctrl+Shift+V types the clipboard's text; closing it quits.
+captures it, Ctrl+Shift+V types the clipboard's text. Closing it presses
+the guest's power button (the title then says "shutting down"); closing it
+again turns the VM off at once (`-close poweroff`: at once the first time,
+`-close shutdown`: the power button every time). There is no "background"
+on Linux: SDL has no notification area to come back from - use `-display
+none` and the control port for that.
 Without SDL2, without a desktop, with `-display term`, or for scripted runs
 (`-keys`, `-expect`, ...), the guest's text screen is drawn in the terminal
 instead; Ctrl-] quits.
@@ -179,6 +223,7 @@ as it is.
 | `-nofast`  | Answer every BIOS call in the host (slower; for comparison) |
 | `-accel`   | Hypervisor: `whp` on Windows, `kvm` on Linux. Each build has only its own, and uses it by default |
 | `-display sdl\|term` | Linux: the screen in a window (SDL2; default when built with it, on a desktop, and not scripted) or in the terminal |
+| `-close C` | What the window's close button does: `ask` (default), `background` (Windows: the VM runs on, a notification-area icon brings the window back), `shutdown` (the guest's power button), `poweroff` (at once). See "Closing the window" |
 | `-gditext` | Windows: text mode drawn by GDI with the Consolas font (the old way) instead of vslop's built-in VGA font |
 
 The Linux build adds options for scripted runs (`-keys`, `-expect`,
@@ -258,7 +303,7 @@ any characters; a value in double quotes keeps spaces at its ends.
     vslop -config "C:\Users\me\vslop VMs\Windows 11\vm.cfg" -m 4096
 
 Keys: `m smp bios kernel initrd append hda fda cdrom boot tpm net kbd
-control serial accel display share usb nested ahci ide noapic nofast
+control serial accel display close share usb nested ahci ide noapic nofast
 gditext`, plus `name` and `os`, which describe the VM for the manager and
 are ignored by vslop. Anything else is refused with the line number; a config
 file cannot load another one or create files. Limits: 64 KB, 4096 bytes a

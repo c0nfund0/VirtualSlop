@@ -63,6 +63,7 @@ void plat_lock(void) { pthread_mutex_lock(&g_mtx); }
 void plat_unlock(void) { pthread_mutex_unlock(&g_mtx); }
 
 #include "core/vslop_core.h"   /* the machine: every module's interface */
+#include "ui_close.h"           /* -close */
 #ifdef HAVE_SDL2
 #include "ui_sdl.h"
 #endif
@@ -1501,6 +1502,9 @@ static void usage(void)
          "  -display sdl|term|none  show the screen in a window (SDL2; the default with\n"
          "            a graphical desktop and no batch option) or in this terminal (none: the same)\n"
          "            Window: F11 reset, F12 release mouse, Ctrl+Shift+V types the clipboard\n"
+         "  -close C  the window's close button: ask (default: the first press is the guest's\n"
+         "            power button, a second turns the VM off), shutdown (the power button\n"
+         "            only) or poweroff (at once)\n"
          "  -trace    log every BIOS call the guest makes to stderr (implies -nofast)\n"
          "  -nofast   answer every BIOS call in the host (slower; for comparison)\n"
          "  -iotrace  log every port access to stderr\n"
@@ -1601,6 +1605,14 @@ int main(int argc, char **argv)
             display = argv[++i];
             if (!strcmp(display, "none")) display = "term";   /* no window: as the Windows build's -display none */
             if (strcmp(display, "sdl") && strcmp(display, "term")) die("-display: sdl, term or none");
+        }
+        else if (!strcmp(a, "-close") && i + 1 < argc) {
+            int c = close_parse(argv[++i]);
+            if (c == CLOSE_BACKGROUND) die("-close background: the Linux window has no notification area to come back from; use -display none");
+            if (c < 0) die("-close: ask, shutdown or poweroff (background: Windows only)");
+#ifdef HAVE_SDL2
+            sdl_close_mode = c;
+#endif
         }
         else if (!strcmp(a, "-batch")) batch = 1;
         else if (!strcmp(a, "-trace")) { g_trace = 1; g_bios_fast = 0; }  /* a trace should show every call */

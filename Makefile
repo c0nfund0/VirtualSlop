@@ -109,7 +109,7 @@ $(B)/whp-shim/WinHvPlatform.h:
 	ln -sf $(dir $(WHPHDR))winhvemulation.h $(B)/whp-shim/WinHvEmulation.h
 
 $(B)/vslop.exe: $(WIN_OBJS) $(MTPM_A) $(B)/vslop_res.o | $(B)
-	$(MINGW) $(CFLAGS) -o $@ $(WIN_OBJS) $(B)/vslop_res.o $(MTPM_LIBS) -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lwinmm -lws2_32 -liphlpapi -lbcrypt
+	$(MINGW) $(CFLAGS) -o $@ $(WIN_OBJS) $(B)/vslop_res.o $(MTPM_LIBS) -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lshell32 -lwinmm -lws2_32 -liphlpapi -lbcrypt
 	@$(if $(MTPM),echo "$@: with TPM 2.0 (OpenSSL + libtpms from $(MINGW_TPM_DIR))",echo "$@: without TPM (see tools/build_mingw_tpm.sh)")
 
 # The VM manager (Windows GUI): plain Win32 + common controls; dialogs and
@@ -152,6 +152,7 @@ test: all
 	./tests/test_usb.sh
 	./tests/test_power_button.sh
 	./tests/test_attach.sh
+	./tests/test_close.sh
 	./tests/test_guest_tools.sh
 	./tests/test_tpm.sh
 	./tests/test_tpm_ppi.sh

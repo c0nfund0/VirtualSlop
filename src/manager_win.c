@@ -638,8 +638,11 @@ static BOOL CALLBACK close_enum(HWND h, LPARAM l)
     }
     return TRUE;
 }
-/* close the VM's window (vslop then exits: like pulling the plug, the guest
- * is not asked to shut down); terminate if it is still there after a while */
+/* close the VM's window with a plain WM_CLOSE: vslop then exits at once,
+ * like pulling the plug - the guest is not asked to shut down, and no
+ * dialog comes up (only the user's X, SC_CLOSE, asks: src/close_win.h). A
+ * window the user sent to the background is hidden, not gone, so it is
+ * still found here. Terminate if it is still there after a while. */
 static void vm_stop(int slot)
 {
     Run *r = &g_run[slot];
@@ -973,6 +976,11 @@ static void settings_enable(HWND d)
     EnableWindow(GetDlgItem(d, IDC_CTL_NEW), ctl);
 }
 
+/* Settings' "Closing the window" (vslop -close): the first is the default, not written */
+static const char *const close_values[4] = { "ask", "background", "shutdown", "poweroff" };
+static const wchar_t *const close_labels[4] = {
+    L"Ask (default)", L"Keep the VM running in the background", L"Shut down the guest (power button)", L"Turn the VM off at once" };
+
 static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 {
     static VmItem *it;
@@ -1024,9 +1032,13 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             CheckDlgButton(d, dbg_ids[i], on ? BST_CHECKED : BST_UNCHECKED);
         }
         set_text8(d, IDC_EXTRA, vm->extra);
-        {   /* options kept in other[]: display, SMBIOS UUID, guest tools disc */
+        {   /* options kept in other[]: display, SMBIOS UUID, guest tools disc, the window's X */
             const char *vga = mgr_other_get(vm, "vga"), *disp = mgr_other_get(vm, "display"), *uu = mgr_other_get(vm, "uuid");
-            const char *gt = mgr_other_get(vm, "guest-tools");
+            const char *gt = mgr_other_get(vm, "guest-tools"), *cl = mgr_other_get(vm, "close");
+            for (int k = 0; k < 4; k++) SendDlgItemMessageW(d, IDC_CLOSE, CB_ADDSTRING, 0, (LPARAM)close_labels[k]);
+            int ck = 0;
+            for (int k = 1; k < 4; k++) if (cl && !strcmp(cl, close_values[k])) ck = k;
+            SendDlgItemMessageW(d, IDC_CLOSE, CB_SETCURSEL, ck, 0);
             SendDlgItemMessageW(d, IDC_VGA, CB_ADDSTRING, 0, (LPARAM)L"virtio-vga (default)");
             SendDlgItemMessageW(d, IDC_VGA, CB_ADDSTRING, 0, (LPARAM)L"Standard VGA only");
             SendDlgItemMessageW(d, IDC_VGA, CB_SETCURSEL, vga && !strcmp(vga, "std"), 0);
@@ -1126,9 +1138,11 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 get_text8(d, IDC_TOOLSFILE, gt, sizeof gt);
                 if (IsDlgButtonChecked(d, IDC_TOOLS) && !gt[0]) tools_default(gt, sizeof gt);
                 int std = SendDlgItemMessageW(d, IDC_VGA, CB_GETCURSEL, 0, 0) == 1;
+                int close_sel = (int)SendDlgItemMessageW(d, IDC_CLOSE, CB_GETCURSEL, 0, 0);
                 const char *was = mgr_other_get(&v, "vga");
                 if (!mgr_other_set(&v, "vga", std ? "std" : (was ? "virtio" : NULL)) ||
                     !mgr_other_set(&v, "display", IsDlgButtonChecked(d, IDC_HEADLESS) ? "none" : NULL) ||
+                    !mgr_other_set(&v, "close", close_sel > 0 && close_sel < 4 ? close_values[close_sel] : NULL) ||
                     !mgr_other_set(&v, "uuid", uu[0] ? uu : NULL) ||
                     !mgr_other_set(&v, "guest-tools", IsDlgButtonChecked(d, IDC_TOOLS) ? gt : NULL)) {
                     ask(d, MB_OK | MB_ICONWARNING, "Too many other options in vm.cfg.");
@@ -1888,8 +1902,11 @@ static int selftest(const wchar_t *libarg)
         ST(SendDlgItemMessageW(sd, IDC_VGA, CB_GETCURSEL, 0, 0) == 1 && !IsDlgButtonChecked(sd, IDC_HEADLESS) &&
            !strcmp(u, "0123abcd-4567-89ab-cdef-0011223344ff") && IsDlgButtonChecked(sd, IDC_TOOLS) && !strcmp(t, "C:\\tools\\vslop-tools.iso"),
            "settings dialog shows display, UUID, guest tools (%s, %s)", u, t);
-        /* change them through the dialog: headless on, a new UUID, no guest tools, virtio */
+        ST(SendDlgItemMessageW(sd, IDC_CLOSE, CB_GETCURSEL, 0, 0) == 0 && SendDlgItemMessageW(sd, IDC_CLOSE, CB_GETCOUNT, 0, 0) == 4,
+           "settings dialog: closing the window = ask");
+        /* change them through the dialog: headless on, a new UUID, no guest tools, virtio, close to the background */
         CheckDlgButton(sd, IDC_HEADLESS, BST_CHECKED);
+        SendDlgItemMessageW(sd, IDC_CLOSE, CB_SETCURSEL, 1, 0);
         SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDC_UUID_NEW, BN_CLICKED), 0);
         CheckDlgButton(sd, IDC_TOOLS, BST_UNCHECKED);
         SendDlgItemMessageW(sd, IDC_VGA, CB_SETCURSEL, 0, 0);
@@ -1903,6 +1920,7 @@ static int selftest(const wchar_t *libarg)
         ST(sv && !strcmp(mgr_other_get(sv, "display"), "none") && !strcmp(mgr_other_get(sv, "uuid"), u) &&
            !mgr_other_get(sv, "guest-tools") && !strcmp(mgr_other_get(sv, "vga"), "virtio") && sv->nested && !strcmp(sv->kbd, "fi"),
            "settings saved: display none, the new UUID, no guest tools, vga virtio, the rest kept");
+        ST(sv && mgr_other_get(sv, "close") && !strcmp(mgr_other_get(sv, "close"), "background"), "settings saved: close = background");
         sd = NULL;
     }
     if (sd) DestroyWindow(sd);

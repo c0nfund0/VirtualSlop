@@ -34,6 +34,13 @@
  * while SDL presents a frame.
  */
 #include <SDL.h>
+#include "ui_close.h"
+
+/* -close (src/ui_close.h): what the window's X does. No dialog here: SDL's
+ * message box is modal and this runs on CPU 0's thread with the lock held.
+ * ask: the first X presses the guest's power button, a second turns the VM
+ * off; background is refused by vslop_kvm.c (no notification area). */
+static int sdl_close_mode = CLOSE_ASK;
 
 static struct {
     SDL_Window *win;
@@ -52,6 +59,7 @@ static struct {
     int user_sized;             /* resized by the user: the window keeps its size */
     int fit_w, fit_h;           /* the size vslop last gave the window */
     uint64_t ask_at;            /* when to ask the guest for the window's size; 0 = not due */
+    int close_presses;          /* the X pressed so far (-close ask: the second turns off) */
 } sdl;
 
 #define SDL_TITLE_FREE "vslop - click to capture mouse (F11 reset)"
@@ -64,9 +72,11 @@ static void sdl_title(void)
 {
     if (!sdl.win || (sdl.title_cap == sdl.cap && sdl.title_fi == g_kbd_fi)) return;
     sdl.title_cap = sdl.cap; sdl.title_fi = g_kbd_fi;
-    char t[128];
-    snprintf(t, sizeof t, "%s - paste: %s (Ctrl+Shift+K)", sdl.cap ? SDL_TITLE_CAP : SDL_TITLE_FREE,
-             g_kbd_fi ? "Finnish" : "US");
+    char t[192];
+    snprintf(t, sizeof t, "%s - paste: %s (Ctrl+Shift+K)%s", sdl.cap ? SDL_TITLE_CAP : SDL_TITLE_FREE,
+             g_kbd_fi ? "Finnish" : "US",
+             !sdl.close_presses ? "" : sdl_close_mode == CLOSE_ASK ? " - shutting down (close again: turn off now)"
+                                                                   : " - shutting down (power button pressed)");
     SDL_SetWindowTitle(sdl.win, t);
 }
 
@@ -225,10 +235,24 @@ static void sdl_tablet(int x, int y, int wheel)
     }
 }
 
+/* The window's X */
+static void sdl_close_pressed(void)
+{
+    if (close_press_nodialog(sdl_close_mode, sdl.close_presses++) == CLOSE_SHUTDOWN) {
+        pm_power_button();
+        fprintf(stderr, "vslop: power button pressed; vslop exits when the guest switches off%s\r\n",
+                sdl_close_mode == CLOSE_ASK ? " (close the window again: turn off now)" : "");
+        sdl.title_cap = -1;   /* the title says so */
+        return;
+    }
+    ATOM_XCHG(&g_quit, 1);
+    kick();
+}
+
 static void sdl_event(const SDL_Event *e)
 {
     switch (e->type) {
-    case SDL_QUIT: ATOM_XCHG(&g_quit, 1); kick(); return;
+    case SDL_QUIT: sdl_close_pressed(); return;
     case SDL_KEYDOWN: case SDL_KEYUP: sdl_key(&e->key); return;
     case SDL_WINDOWEVENT:
         if (e->window.event == SDL_WINDOWEVENT_FOCUS_LOST) sdl_grab(0);
