@@ -16,6 +16,9 @@ Commands:
   start NAME BUILD [-- ARG...]      BUILD: SHA256, an 8+ digit prefix, or latest
   stop NAME | kill NAME | log NAME [BYTES] | list | builds | files
   rmbuild SHA | rminst NAME | help
+  token NAME                        NAME's control and serial tokens ("list"
+                                    shows none; managers before 2026-12-19
+                                    lack this command and show them in list)
   serial NAME STEP... [OPTION...]   wait on / talk to NAME's serial line
                                     (-serial tcp:auto): tools/vslop_serial.py
                                     with mgr:NAME, e.g. serial w11 windows-ready
@@ -25,8 +28,8 @@ Example:
   vslop_mgrctl.py env env deploy build/vslop.exe w11 -- -bios images:OVMF.fd \\
       -m 8192 -smp 2 -usb -net user -hda disks:w11.vdi -cdrom images:w11.iso
 then drive it with tools/vslop_ctl.py 10.0.2.2:PORT TOKEN ... (PORT and
-TOKEN from the "started" line). Exit status: 0 done, 1 ERR, 2 no connection
-or wrong token.
+TOKEN from the "started" line, or "token NAME"). Exit status: 0 done, 1
+ERR, 2 no connection or wrong token.
 """
 import hashlib
 import os

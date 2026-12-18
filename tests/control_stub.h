@@ -120,7 +120,14 @@ int host_sock_recv(intptr_t s, void *p, int n) { (void)s; (void)p; (void)n; retu
 int host_sock_sendto(intptr_t s, const void *p, int n, uint32_t ip, uint16_t port) { (void)s; (void)p; (void)n; (void)ip; (void)port; return -1; }
 int host_sock_recvfrom(intptr_t s, void *p, int n, uint32_t *ip, uint16_t *port) { (void)s; (void)p; (void)n; (void)ip; (void)port; return -1; }
 void host_sock_shutdown(intptr_t s) { (void)s; }
+#if defined(STUB_REAL_SOCKETS) && defined(_WIN32)
+void host_sock_close(intptr_t s) { closesocket((SOCKET)s); }   /* the control port's and COM1's clients */
+#elif defined(STUB_REAL_SOCKETS)
+#include <unistd.h>
+void host_sock_close(intptr_t s) { close((int)s); }
+#else
 void host_sock_close(intptr_t s) { (void)s; }
+#endif
 int host_sock_poll(const intptr_t *s, const uint8_t *want, uint8_t *got, int n) { (void)s; (void)want; memset(got, 0, (size_t)n); return 0; }
 uint32_t host_dns_server(void) { return 0; }
 int host_ping_send(uint32_t ip, const uint8_t *icmp, int n) { (void)ip; (void)icmp; (void)n; return -1; }
@@ -132,6 +139,12 @@ int host_ping_busy(void) { return 0; }
 #ifndef STUB_REAL_SOCKETS
 intptr_t host_listen(uint32_t ip, uint16_t port) { (void)ip; (void)port; return -1; }
 intptr_t host_accept(intptr_t ls) { (void)ls; return -1; }
+intptr_t host_local_listen(const char *name, char *where, size_t wn, char *err, size_t errn)
+{ (void)name; snprintf(where, wn, "-"); snprintf(err, errn, "stub"); return -1; }
+intptr_t host_local_accept(intptr_t ls) { (void)ls; return -1; }
+int host_local_recv_wait(intptr_t c, void *p, int n, int ms) { (void)c; (void)p; (void)n; (void)ms; return 0; }
+int host_local_send_all(intptr_t c, const void *p, size_t n) { (void)c; (void)p; (void)n; return 0; }
+void host_local_close(intptr_t c) { (void)c; }
 int host_recv_wait(intptr_t s, void *p, int n, int ms) { (void)s; (void)p; (void)n; (void)ms; return 0; }
 int host_send_all(intptr_t s, const void *p, size_t n) { (void)s; (void)p; (void)n; return 0; }
 int host_thread(void (*fn)(void *), void *arg) { (void)fn; (void)arg; return 0; }

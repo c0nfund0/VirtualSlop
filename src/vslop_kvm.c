@@ -432,7 +432,7 @@ uint32_t host_dns_server(void)
     return ip;
 }
 
-/* listening ports (-control, -serial tcp:): sockets, threads, randomness;
+/* listening ports (-control, -serial tcp:/pipe:): sockets, threads, randomness;
  * the NAT's sender thread and its event: src/host/host_posix.c.
  * Shared folders (-share), the host file system one checked name at a
  * time: src/host/host_fs_posix.c. */
@@ -1668,6 +1668,9 @@ static void usage(void)
          "            127.0.0.1 unless ADDR given; a random token is printed if none is given.\n"
          "            Full control of this machine: see README.md. Without a batch option\n"
          "            and a terminal, runs until stopped\n"
+         "  -control pipe:NAME[,token=SECRET]  the same on the AF_UNIX socket\n"
+         "            $XDG_RUNTIME_DIR/vslop-NAME (NAME with a '/': that path), mode 0600,\n"
+         "            this user only (no token needed); may be given besides a TCP port\n"
          "  -on-crash stop|exit  the hypervisor fails or the guest does what vslop cannot handle:\n"
          "            stop = every CPU stops, the control port and window stay (stat says why;\n"
          "            reset or poweroff), exit = vslop ends; default stop with -control or a\n"
@@ -1678,7 +1681,10 @@ static void usage(void)
          "            has less than MB free (default 2048, 0 = off); resumes by itself\n"
          "  -snapdir DIR  where the control port's \"snapshot save/load NAME\" files are (default: the\n"
          "            working folder); NAME is always a bare file name, never a path\n"
-         "  -serial tcp:[ADDR:]PORT  COM1 on a TCP port (one client) instead of the terminal\n"
+         "  -serial tcp:[ADDR:]PORT[,token=T]  COM1 on a TCP port (one client) instead of the\n"
+         "            terminal; with token=, the client's first line must be T\n"
+         "  -serial pipe:NAME[,token=T]  COM1 on the AF_UNIX socket $XDG_RUNTIME_DIR/vslop-NAME\n"
+         "            (NAME with a '/': that path), mode 0600\n"
          "  -hda MyVM.vbox  a VirtualBox VM's disk in its current state (snapshots included);\n"
          "            -vbox-snapshot NAME: as in that snapshot instead, writes kept in memory only");
 }
@@ -1784,7 +1790,7 @@ int main(int argc, char **argv)
             if (!ctl_parse_opt(argv[++i], err, sizeof err)) die("%s", err);
         }
         else if (!strcmp(a, "-serial") && i + 1 < argc) {
-            if (!stcp_parse_opt(argv[++i])) die("-serial: expected tcp:[ADDR:]PORT");
+            if (!stcp_parse_opt(argv[++i])) die("-serial: expected tcp:[ADDR:]PORT[,token=SECRET] or pipe:NAME[,token=SECRET]");
         }
         else if (!strcmp(a, "-smp") && i + 1 < argc) {
             g_ncpu = atoi(argv[++i]);

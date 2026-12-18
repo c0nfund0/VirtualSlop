@@ -98,27 +98,71 @@ static int ctl_token_char(char c)
 {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || (c && strchr("-_.~+/=", c));
 }
-/* The -control argument. 1 = ok; else a message in err. */
+/* ",token=SECRET"'s SECRET for option opt into out (CTL_TOKEN_MAX + 1
+ * bytes). 1 = ok; else a message in err. */
+int ctl_parse_token(const char *opt, const char *t, char *out, char *err, size_t errn)
+{
+    size_t n = strlen(t);
+    if (n < 8 || n > CTL_TOKEN_MAX) { snprintf(err, errn, "%s: the token must be 8 to %d characters", opt, CTL_TOKEN_MAX); return 0; }
+    for (size_t i = 0; i < n; i++)
+        if (!ctl_token_char(t[i])) { snprintf(err, errn, "%s: the token may hold letters, digits and - _ . ~ + / = only", opt); return 0; }
+    memcpy(out, t, n + 1);
+    return 1;
+}
+/* pipe:NAME's NAME: 1 a plain name (1 to 64 of letters, digits, - _ .,
+ * not starting with '.'), 2 a path (holds a '/': Linux only; printable,
+ * no ",", at most CTL_PIPE_MAX bytes), 0 neither. */
+int ctl_pipe_name_ok(const char *name)
+{
+    size_t n = strlen(name);
+    if (!n || n > CTL_PIPE_MAX) return 0;
+    if (strchr(name, '/')) {
+        for (size_t i = 0; i < n; i++)
+            if ((uint8_t)name[i] < 0x21 || (uint8_t)name[i] > 0x7E || name[i] == ',' || name[i] == '\\') return 0;
+        return 2;
+    }
+    if (n > 64 || name[0] == '.') return 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = name[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.')) return 0;
+    }
+    return 1;
+}
+/* The -control argument: a TCP port, or pipe:NAME; one of each may be
+ * given (a second of the same kind replaces the first). 1 = ok; else a
+ * message in err. */
 int ctl_parse_opt(const char *arg, char *err, size_t errn)
 {
     const char *comma = strchr(arg, ',');
     size_t alen = comma ? (size_t)(comma - arg) : strlen(arg);
-    if (!ctl_parse_addr(arg, alen, &ctl_cfg.ip, &ctl_cfg.port)) {
-        snprintf(err, errn, "-control: expected [ADDR:]PORT[,token=SECRET], ADDR as 1.2.3.4, PORT 1-65535");
-        return 0;
-    }
-    ctl_cfg.token[0] = 0;
+    char tok[CTL_TOKEN_MAX + 1];
+    tok[0] = 0;
     if (comma) {
         const char *t = comma + 1;
         if (strncmp(t, "token=", 6)) { snprintf(err, errn, "-control: unknown setting after ',' (only token=SECRET)"); return 0; }
-        t += 6;
-        size_t n = strlen(t);
-        if (n < 8 || n > CTL_TOKEN_MAX) { snprintf(err, errn, "-control: the token must be 8 to %d characters", CTL_TOKEN_MAX); return 0; }
-        for (size_t i = 0; i < n; i++)
-            if (!ctl_token_char(t[i])) { snprintf(err, errn, "-control: the token may hold letters, digits and - _ . ~ + / = only"); return 0; }
-        memcpy(ctl_cfg.token, t, n + 1);
+        if (!ctl_parse_token("-control", t + 6, tok, err, errn)) return 0;
     }
-    ctl_cfg.on = 1;
+    if (alen >= 5 && !strncmp(arg, "pipe:", 5)) {
+        char name[CTL_PIPE_MAX + 1];
+        if (alen - 5 > CTL_PIPE_MAX) { snprintf(err, errn, "-control: pipe:NAME: NAME too long"); return 0; }
+        memcpy(name, arg + 5, alen - 5);
+        name[alen - 5] = 0;
+        if (!ctl_pipe_name_ok(name)) {
+            snprintf(err, errn, "-control: pipe:NAME: NAME 1 to 64 of letters, digits, - _ . (not starting with .), or on Linux a path");
+            return 0;
+        }
+        strcpy(ctl_cfg.pipe_name, name);
+        strcpy(ctl_cfg.pipe_token, tok);
+        ctl_cfg.pipe = ctl_cfg.on = 1;
+        return 1;
+    }
+    if (!ctl_parse_addr(arg, alen, &ctl_cfg.ip, &ctl_cfg.port)) {
+        snprintf(err, errn, "-control: expected [ADDR:]PORT[,token=SECRET] (ADDR as 1.2.3.4, PORT 1-65535) or pipe:NAME[,token=SECRET]");
+        return 0;
+    }
+    strcpy(ctl_cfg.token, tok);
+    ctl_cfg.token_given = tok[0] != 0;
+    ctl_cfg.tcp = ctl_cfg.on = 1;
     return 1;
 }
 /* No token given: 128 random bits as 32 hex digits. 1 = ok. */
@@ -903,12 +947,13 @@ static void ctl_command(CtlConn *c, const char *line)
     else ctl_reply(c, "ERR unknown command (try help)");
 }
 
-/* Constant-time comparison with the token (its length is no secret). */
-static int ctl_token_ok(const char *got, size_t n)
+/* Constant-time comparison of n bytes at got with the token want (its
+ * length is no secret). An empty want matches nothing. */
+int ctl_token_eq(const char *want, const char *got, size_t n)
 {
-    size_t tn = strlen(ctl_cfg.token);
+    size_t tn = strlen(want);
     unsigned d = n != tn || !tn;
-    for (size_t i = 0; i < tn; i++) d |= (unsigned)((uint8_t)ctl_cfg.token[i] ^ (uint8_t)(i < n ? got[i] : 0));
+    for (size_t i = 0; i < tn; i++) d |= (unsigned)((uint8_t)want[i] ^ (uint8_t)(i < n ? got[i] : 0));
     return d == 0;
 }
 
@@ -943,7 +988,8 @@ int ctl_feed(CtlConn *c, const uint8_t *p, size_t n)
         if (len && c->line[len - 1] == '\r') len--;
         c->line[len] = 0;
         if (!c->authed) {
-            if (!ctl_token_ok(c->line, len)) { host_sleep_ms(200); ctl_reply(c, "ERR auth"); return 0; }
+            if (!ctl_token_eq(c->want ? c->want : ctl_cfg.token, c->line, len)) { host_sleep_ms(200); ctl_reply(c, "ERR auth"); return 0; }
+            if (c->on_auth && !c->on_auth(c)) return 0;
             c->authed = 1;
             ctl_reply(c, "OK vslop control 1 (help lists the commands)");
             continue;
@@ -955,43 +1001,83 @@ int ctl_feed(CtlConn *c, const uint8_t *p, size_t n)
 }
 
 /* ------------------------------------------------------------ server */
+/* One listener's server thread: TCP (ctl_cfg.ls) or the local pipe
+ * (ctl_cfg.pipe_ls). One session at a time over both: ctl_session. */
+typedef struct { int local; intptr_t ls; const char *token; } CtlServer;
+static volatile atom_t ctl_session;
+static int ctl_take_session(CtlConn *c)
+{
+    if (ATOM_XCHG(&ctl_session, 1)) {
+        ctl_reply(c, "ERR busy: another control session is open");
+        return 0;
+    }
+    return 1;
+}
 static int ctl_sock_send(CtlConn *c, const void *p, size_t n) { return host_send_all(c->sock, p, n); }
+static int ctl_local_send(CtlConn *c, const void *p, size_t n) { return host_local_send_all(c->sock, p, n); }
 static void ctl_server(void *arg)
 {
-    (void)arg;
-    static CtlConn conn;
+    const CtlServer *sv = (const CtlServer *)arg;
+    CtlConn *conn = (CtlConn *)calloc(1, sizeof *conn);
+    if (!conn) return;
     for (;;) {
-        intptr_t s = host_accept(ctl_cfg.ls);
+        intptr_t s = sv->local ? host_local_accept(sv->ls) : host_accept(sv->ls);
         if (s < 0) { host_sleep_ms(100); continue; }
-        ctl_conn_init(&conn, ctl_sock_send, s);
+        ctl_conn_init(conn, sv->local ? ctl_local_send : ctl_sock_send, s);
+        conn->want = sv->token;
+        conn->on_auth = ctl_take_session;
+        int open = 1;
+        if (!sv->token[0]) {   /* a pipe with no token: its access list was the check */
+            open = ctl_take_session(conn);
+            if (open) { conn->authed = 1; ctl_reply(conn, "OK vslop control 1 (help lists the commands)"); }
+        }
         uint64_t t0 = host_ns();
-        for (;;) {
+        while (open) {
             uint8_t b[4096];
-            int k = host_recv_wait(s, b, (int)sizeof b, conn.gdb ? 10 : 1000);
+            int ms = conn->gdb ? 10 : 1000;
+            int k = sv->local ? host_local_recv_wait(s, b, (int)sizeof b, ms) : host_recv_wait(s, b, (int)sizeof b, ms);
             if (k == 0) break;
             if (k < 0) {
-                if (!conn.authed && host_ns() - t0 > 10000000000ULL) break;   /* no token within 10 s */
-                if (conn.gdb) gdb_poll(&conn);        /* the guest stopped: tell gdb */
+                if (!conn->authed && host_ns() - t0 > 10000000000ULL) break;   /* no token within 10 s */
+                if (conn->gdb) gdb_poll(conn);        /* the guest stopped: tell gdb */
                 continue;
             }
-            if (!ctl_feed(&conn, b, (size_t)k)) break;
+            if (!ctl_feed(conn, b, (size_t)k)) break;
         }
-        if (conn.gdb) gdb_detach();                  /* gone without D: the guest runs on */
-        conn.gdb = 0;
-        host_sock_close(s);
+        if (conn->gdb) gdb_detach();                  /* gone without D: the guest runs on */
+        conn->gdb = 0;
+        if (conn->authed) ATOM_XCHG(&ctl_session, 0);
+        if (sv->local) host_local_close(s); else host_sock_close(s);
     }
 }
-/* At start, after the option was parsed: listen, say where. Dies on failure. */
+/* At start, after the options were parsed: listen, say where. Dies on
+ * failure. A token is printed only when vslop made it up. */
 void ctl_start(void)
 {
     if (!ctl_cfg.on) return;
-    if (!ctl_cfg.token[0] && !ctl_make_token()) die("-control: cannot get random bytes for a token; give one with ,token=");
-    ctl_cfg.ls = host_listen(ctl_cfg.ip, ctl_cfg.port);
-    uint32_t ip = ctl_cfg.ip;
-    if (ctl_cfg.ls < 0) die("-control: cannot listen on %u.%u.%u.%u:%u", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255, ctl_cfg.port);
-    fprintf(stderr, "control: listening on %u.%u.%u.%u:%u, token %s\n", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255,
-            ctl_cfg.port, ctl_cfg.token);
-    if (ip >> 24 != 127)
-        fprintf(stderr, "control: WARNING: not a loopback address; anyone who reaches it and has the token controls this machine\n");
-    if (!host_thread(ctl_server, NULL)) die("-control: cannot start its thread");
+    static CtlServer tcp_sv, pipe_sv;
+    if (ctl_cfg.tcp) {
+        if (!ctl_cfg.token[0] && !ctl_make_token()) die("-control: cannot get random bytes for a token; give one with ,token=");
+        ctl_cfg.ls = host_listen(ctl_cfg.ip, ctl_cfg.port);
+        uint32_t ip = ctl_cfg.ip;
+        if (ctl_cfg.ls < 0) die("-control: cannot listen on %u.%u.%u.%u:%u", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255, ctl_cfg.port);
+        if (ctl_cfg.token_given)
+            fprintf(stderr, "control: listening on %u.%u.%u.%u:%u, with the token given\n", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255,
+                    ctl_cfg.port);
+        else
+            fprintf(stderr, "control: listening on %u.%u.%u.%u:%u, token %s\n", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255,
+                    ctl_cfg.port, ctl_cfg.token);
+        if (ip >> 24 != 127)
+            fprintf(stderr, "control: WARNING: not a loopback address; anyone who reaches it and has the token controls this machine\n");
+        tcp_sv.local = 0; tcp_sv.ls = ctl_cfg.ls; tcp_sv.token = ctl_cfg.token;
+        if (!host_thread(ctl_server, &tcp_sv)) die("-control: cannot start its thread");
+    }
+    if (ctl_cfg.pipe) {
+        char where[300], err[300];
+        ctl_cfg.pipe_ls = host_local_listen(ctl_cfg.pipe_name, where, sizeof where, err, sizeof err);
+        if (ctl_cfg.pipe_ls < 0) die("-control pipe:%s: %s", ctl_cfg.pipe_name, err);
+        fprintf(stderr, "control: listening on %s (this user only%s)\n", where, ctl_cfg.pipe_token[0] ? ", with the token given" : "");
+        pipe_sv.local = 1; pipe_sv.ls = ctl_cfg.pipe_ls; pipe_sv.token = ctl_cfg.pipe_token;
+        if (!host_thread(ctl_server, &pipe_sv)) die("-control: cannot start its thread");
+    }
 }

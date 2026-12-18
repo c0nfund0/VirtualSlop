@@ -1,61 +1,233 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Client for vslop's control port (vslop -control PORT). Standard library only.
+"""Client for vslop's control port (vslop -control PORT / pipe:NAME).
+Standard library only.
 
-  vslop_ctl.py HOST:PORT TOKEN COMMAND [ARGS...]   one command
-  vslop_ctl.py HOST:PORT TOKEN -                   commands from stdin, one per line
+  vslop_ctl.py ADDRESS TOKEN COMMAND [ARGS...]   one command
+  vslop_ctl.py ADDRESS TOKEN -                   commands from stdin, one per line
 
-HOST:PORT is where the controlled vslop listens; from inside another vslop
-guest with -net user, the host's 127.0.0.1 is 10.0.2.2. TOKEN is the one
-vslop printed at start ("control: listening on ..., token ..."); "env" reads
-it from $VSLOP_TOKEN instead, which keeps it off the command line.
+ADDRESS is where the controlled vslop listens:
+  HOST:PORT     -control [ADDR:]PORT; from inside another vslop guest with
+                -net user,host, the host's 127.0.0.1 is 10.0.2.2
+  pipe:NAME     -control pipe:NAME on this machine: Windows
+                \\\\.\\pipe\\vslop-NAME; elsewhere the AF_UNIX socket
+                $XDG_RUNTIME_DIR/vslop-NAME (else /tmp/vslop-UID/vslop-NAME)
+  unix:PATH     an AF_UNIX socket by path (-control pipe:PATH)
+TOKEN is the one vslop printed at start ("control: listening on ..., token
+..."), or the one given with ,token=; "env" reads it from $VSLOP_TOKEN
+instead, which keeps it off the command line; "none" for a pipe started
+without a token (vslop greets first; the pipe's access list is the check).
 
 Commands are vslop's (run "help"), sent as given, plus local forms:
   screen FILE.png | FILE.ppm    save the display to FILE
-  gdb-proxy [ADDR:]LOCALPORT    for stock gdb: listen on LOCALPORT (127.0.0.1
-                                unless ADDR), and for each gdb that connects
-                                log in, send "gdb" (this stops the guest) and
-                                relay; in gdb: target remote :LOCALPORT
-  gdb-stdio                     the same over stdin/stdout, for
-                                gdb's target remote | vslop_ctl.py ... gdb-stdio
+  gdb-stdio                     for stock gdb, over stdin/stdout - the safe
+                                default: target remote | vslop_ctl.py ... gdb-stdio
+                                (logs in, sends "gdb", which stops the
+                                guest, and relays)
+  gdb-proxy [127.0.0.1:]LOCALPORT   the same on a local TCP port, for each gdb
+                                that connects (target remote :LOCALPORT).
+                                Loopback only, and unauthenticated: every
+                                local program - and on a Windows host every
+                                vslop guest with -net user,host (10.0.2.2) -
+                                can use it. Prefer gdb-stdio
 Examples:
   vslop_ctl.py 10.0.2.2:5555 env screen shot.png
   vslop_ctl.py 10.0.2.2:5555 env keys 'dir\\r'
-  vslop_ctl.py 10.0.2.2:5555 env key shift down
+  vslop_ctl.py pipe:myvm none key shift down
 Exit status: 0 done, 1 vslop said ERR, 2 no connection or wrong token.
 
 As a module: Ctl(addr, token).cmd("text") returns (kind, text, data) with
-kind "OK", "ERR" or "DATA" (data: the bytes).
+kind "OK", "ERR" or "DATA" (data: the bytes); connect(addr) gives the raw
+Stream (also for -serial pipe:/tcp:, tools/vslop_serial.py).
 """
 import os
-import select
+import re
 import socket
 import sys
 import threading
+import time
+
+WINDOWS = os.name == "nt"
 
 
 class CtlError(Exception):
     pass
 
 
+def local_path(name):
+    """pipe:NAME's NAME -> the pipe's or socket's path, as vslop makes it."""
+    if WINDOWS:
+        if not re.match(r"^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$", name):
+            raise CtlError("pipe:NAME: 1 to 64 of letters, digits, - _ . (not starting with .)")
+        return r"\\.\pipe\vslop-" + name
+    if "/" in name:
+        return name
+    x = os.environ.get("XDG_RUNTIME_DIR", "")
+    if x.startswith("/") and os.path.isdir(x):
+        try:
+            st = os.stat(x)
+            if st.st_uid == os.getuid() and not st.st_mode & 0o077:
+                return os.path.join(x, "vslop-" + name)
+        except OSError:
+            pass
+    return "/tmp/vslop-%d/vslop-%s" % (os.getuid(), name)
+
+
+class Stream:
+    """A byte stream to vslop: a TCP or AF_UNIX socket, or (Windows) a named
+    pipe. recv(n) waits at most `timeout` seconds (None: for ever) and
+    raises socket.timeout then; b"" once the other end closed. Reads on a
+    Windows pipe poll PeekNamedPipe, so one thread may wait for input while
+    another writes (synchronous pipe I/O would serialise the two)."""
+
+    def __init__(self, sock=None, pipe=None, timeout=None):
+        self.sock, self.pipe, self.timeout = sock, pipe, timeout
+        self.buf = b""
+        if sock is not None:
+            sock.settimeout(timeout)
+
+    def settimeout(self, t):
+        self.timeout = t
+        if self.sock is not None:
+            self.sock.settimeout(t)
+
+    def _pipe_avail(self):
+        import ctypes
+        import msvcrt
+        h = msvcrt.get_osfhandle(self.pipe.fileno())
+        n = ctypes.c_ulong(0)
+        if not ctypes.windll.kernel32.PeekNamedPipe(ctypes.c_void_p(h), None, 0, None, ctypes.byref(n), None):
+            return -1
+        return n.value
+
+    def recv(self, n):
+        if self.buf:
+            d, self.buf = self.buf[:n], self.buf[n:]
+            return d
+        return self._raw(n)
+
+    def _raw(self, n):
+        if self.sock is not None:
+            try:
+                return self.sock.recv(n)
+            except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+                return b""
+        end = None if self.timeout is None else time.time() + self.timeout
+        while True:
+            k = self._pipe_avail()
+            if k < 0:
+                return b""
+            if k:
+                return self.pipe.read(min(k, n)) or b""
+            if end is not None and time.time() >= end:
+                raise socket.timeout("timed out")
+            time.sleep(0.002)
+
+    def sendall(self, data):
+        if self.sock is not None:
+            self.sock.sendall(data)
+            return
+        mv = memoryview(data)
+        while len(mv):
+            k = self.pipe.write(mv)
+            if not k:
+                raise OSError("pipe closed")
+            mv = mv[k:]
+
+    def readline(self):
+        while b"\n" not in self.buf:
+            d = self._raw(65536)
+            if not d:
+                d, self.buf = self.buf, b""
+                return d
+            self.buf += d
+        i = self.buf.index(b"\n") + 1
+        d, self.buf = self.buf[:i], self.buf[i:]
+        return d
+
+    def read(self, n):
+        out = b""
+        while len(out) < n:
+            d = self.recv(n - len(out))
+            if not d:
+                break
+            out += d
+        return out
+
+    def shutdown_wr(self):
+        if self.sock is not None:
+            try:
+                self.sock.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+
+    def close(self):
+        try:
+            (self.sock if self.sock is not None else self.pipe).close()
+        except OSError:
+            pass
+
+
+def connect(addr, timeout=60):
+    """HOST:PORT, pipe:NAME or unix:PATH -> a Stream."""
+    if addr.startswith("pipe:") or addr.startswith("unix:"):
+        path = addr[5:] if addr.startswith("unix:") else local_path(addr[5:])
+        if WINDOWS and addr.startswith("pipe:"):
+            end = time.time() + (timeout or 0)
+            while True:
+                try:
+                    return Stream(pipe=open(path, "r+b", buffering=0), timeout=timeout)
+                except OSError as e:
+                    # ERROR_PIPE_BUSY (231): another client is on it; wait a little
+                    if getattr(e, "winerror", None) != 231 or time.time() >= end:
+                        raise CtlError("cannot open %s: %s" % (path, e))
+                    time.sleep(0.1)
+        if not hasattr(socket, "AF_UNIX"):
+            raise CtlError("no AF_UNIX sockets here")
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(timeout)
+        try:
+            s.connect(path)
+        except OSError as e:
+            s.close()
+            raise CtlError("cannot connect to %s: %s" % (path, e))
+        return Stream(sock=s, timeout=timeout)
+    host, sep, port = addr.rpartition(":")
+    if not sep or not port.isdigit():
+        raise CtlError("address must be HOST:PORT, pipe:NAME or unix:PATH, not %r" % addr)
+    try:
+        s = socket.create_connection((host or "127.0.0.1", int(port)), timeout=timeout)
+    except OSError as e:
+        raise CtlError("cannot connect to %s: %s" % (addr, e))
+    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    return Stream(sock=s, timeout=timeout)
+
+
+def login(st, token):
+    """Send the token (or, token "none", take vslop's greeting). Returns the
+    OK line's text; raises CtlError if refused."""
+    if token != "none":
+        if "\n" in token or "\r" in token:
+            raise CtlError("a token is one line")
+        st.sendall(token.encode("latin-1") + b"\n")
+    raw = st.readline()
+    if not raw:
+        raise CtlError("vslop closed the connection%s" % (" (wrong token?)" if token != "none" else ""))
+    r = raw.decode("latin-1").rstrip("\r\n")
+    if not r.startswith("OK"):
+        raise CtlError("not accepted: %s%s" % ("wrong token? " if r == "ERR auth" else "", r))
+    return r
+
+
 class Ctl:
     def __init__(self, addr, token, timeout=60):
-        host, sep, port = addr.rpartition(":")
-        if not sep or not port.isdigit():
-            raise CtlError("address must be HOST:PORT, not %r" % addr)
+        self.s = connect(addr, timeout)
+        self.f = self.s                  # readline()/read() (vslop_mgrctl.py uses both)
         try:
-            self.s = socket.create_connection((host or "127.0.0.1", int(port)), timeout=timeout)
-        except OSError as e:
-            raise CtlError("cannot connect to %s: %s" % (addr, e))
-        self.f = self.s.makefile("rb")
-        try:
-            kind, text, _ = self.cmd(token)
-        except (CtlError, OSError):
+            self.hello = login(self.s, token)
+        except (CtlError, OSError) as e:
             self.s.close()
-            raise
-        if kind != "OK":
-            self.s.close()
-            raise CtlError("not accepted: wrong token? (%s %s)" % (kind, text))
+            raise CtlError(str(e))
 
     def cmd(self, line):
         if "\n" in line or "\r" in line:
@@ -84,61 +256,71 @@ class Ctl:
 
 
 def gdb_connect(addr, token, timeout=30):
-    """Log in, send "gdb"; returns the socket, now speaking GDB's protocol."""
-    host, sep, port = addr.rpartition(":")
-    if not sep or not port.isdigit():
-        raise CtlError("address must be HOST:PORT, not %r" % addr)
+    """Log in, send "gdb"; returns (Stream, its OK line), the stream now
+    speaking GDB's protocol."""
+    st = connect(addr, timeout)
     try:
-        s = socket.create_connection((host or "127.0.0.1", int(port)), timeout=timeout)
-    except OSError as e:
-        raise CtlError("cannot connect to %s: %s" % (addr, e))
+        login(st, token)
+        st.sendall(b"gdb\n")
+        r = st.readline().decode("latin-1").rstrip("\r\n")
+        if not r.startswith("OK gdb"):
+            raise CtlError(r or "vslop closed the connection")
+    except (CtlError, OSError) as e:
+        st.close()
+        raise CtlError(str(e))
+    st.settimeout(None)
+    return st, r
 
-    def line():   # byte by byte: nothing after the line may be read here
-        b = b""
-        while not b.endswith(b"\n"):
-            c = s.recv(1)
-            if not c:
-                raise CtlError("vslop closed the connection")
-            b += c
-        return b.decode("latin-1").rstrip("\r\n")
 
-    s.sendall(token.encode("latin-1") + b"\n")
-    r = line()
-    if not r.startswith("OK"):
-        raise CtlError("not accepted: wrong token? (%s)" % r)
-    s.sendall(b"gdb\n")
-    r = line()
-    if not r.startswith("OK gdb"):
-        raise CtlError(r)
-    s.settimeout(None)
-    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-    return s, r
+def _abort(x):
+    """End x (a Stream or a socket) so a thread blocked reading it returns."""
+    sock = x.sock if isinstance(x, Stream) else x
+    try:
+        if sock is not None:
+            sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    try:
+        x.close()
+    except OSError:
+        pass
 
 
 def relay(a, b):
-    """Copy between two sockets until either side closes."""
-    try:
-        while True:
-            r, _, _ = select.select([a, b], [], [])
-            for s in r:
-                d = s.recv(65536)
+    """Copy both ways between two streams (Stream or socket) until either
+    side closes; one thread per direction."""
+    def pump(src, dst):
+        try:
+            while True:
+                d = src.recv(65536)
                 if not d:
-                    return
-                (b if s is a else a).sendall(d)
-    except OSError:
-        pass
-    finally:
-        for s in (a, b):
-            try:
-                s.close()
-            except OSError:
-                pass
+                    break
+                dst.sendall(d)
+        except OSError:
+            pass
+        finally:
+            _abort(a)
+            _abort(b)
+    t = threading.Thread(target=pump, args=(b, a), daemon=True)
+    t.start()
+    pump(a, b)
+    t.join(5)
+
+
+LOOPBACK = ("", "localhost", "::1")
 
 
 def gdb_proxy(addr, token, local):
     host, sep, port = local.rpartition(":")
     if not port.isdigit() or not 0 < int(port) < 65536:
-        raise CtlError("gdb-proxy wants [ADDR:]PORT, not %r" % local)
+        raise CtlError("gdb-proxy wants [127.0.0.1:]PORT, not %r" % local)
+    if host not in LOOPBACK and not host.startswith("127."):
+        raise CtlError("gdb-proxy listens on a loopback address only (its port has no token): not %r; "
+                       "use gdb-stdio, or an ssh tunnel to reach it from elsewhere" % host)
+    if WINDOWS:
+        print("gdb-proxy: WARNING: on a Windows host every vslop guest with -net user,host reaches this port "
+              "as 10.0.2.2 and can debug (stop, read and change) the machine; prefer gdb-stdio "
+              "(target remote | python vslop_ctl.py ... gdb-stdio)", file=sys.stderr, flush=True)
     ls = socket.socket()
     ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
@@ -175,14 +357,14 @@ def gdb_stdio(addr, token):
                 v.sendall(d)
         except OSError:
             pass
-        try:
-            v.shutdown(socket.SHUT_WR)
-        except OSError:
-            pass
+        v.shutdown_wr()
 
     threading.Thread(target=up, daemon=True).start()
     while True:
-        d = v.recv(65536)
+        try:
+            d = v.recv(65536)
+        except OSError:
+            break
         if not d:
             break
         out.write(d)

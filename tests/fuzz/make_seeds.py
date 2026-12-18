@@ -647,7 +647,8 @@ def repros():
 def seeds_control():
     """The control port (fuzz_control.c): u8 flags, then what a client sends.
     flags: bit 0 -usb, 1 the guest reads keys, 2 CPU 0 does not answer,
-    3 two CPUs, 4 framebuffer on, 5 already authenticated, 6-7 chunk size."""
+    3 two CPUs, 4 framebuffer on, 5 already authenticated, 6-7 chunk size;
+    FFh the option parsers, FEh the serial line's token login."""
     tok = b"fuzz-token-1234\n"
     every = (b"help\ntext\nscreen\nscreen ppm\nkeys ab\\r\\x41\\e\nkey shift down\nkey f10\nkey shift up\n"
              b"mouse 10 20 1 -1\nreset\npause\nstat\nregs\nresume\nread b8000 64\nread 0x1000 0x10\n"
@@ -661,6 +662,9 @@ def seeds_control():
         "long-line": bytes([0x20]) + b"keys " + b"x" * 5000 + b"\nhelp\n",
         "stuck-cpu": bytes([0x2C]) + b"regs\nstat\npause\nresume\n",
         "options": bytes([0xFF]) + b"10.0.2.2:5555,token=abcdefgh\n",
+        "options-pipe": bytes([0xFF]) + b"pipe:vm-1,token=abcdefgh\n",
+        "serial-login": bytes([0xFE, 3]) + b"fuzz-token-1234\r\nls\n",
+        "serial-login-wrong": bytes([0xFE, 1]) + b"fuzz-token-1235\n",
     }
 
 

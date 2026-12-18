@@ -149,9 +149,14 @@ tools disc** have their own controls; **Run without a window** starts the
 VM headless (`display = none`): **Open screen** shows it in a window of
 its own, which can be closed while the VM runs on (every VM the manager
 starts gets `-attach`, so this works for windowed ones too). **Shut down**
-presses the guest's ACPI power button (through the control port if the VM
-has one, else through the screen's pipe) and offers to terminate after two
-minutes; **Stop** is still pulling the plug.
+presses the guest's ACPI power button (through the VM's control pipe, else
+through the screen's pipe) and offers to terminate after two minutes;
+**Stop** is still pulling the plug. Every VM the manager starts also gets
+`-control pipe:ID` (the same ID as `-attach`): the manager's own **Reset**
+and **Shut down** go through that pipe, which only you, SYSTEM and
+administrators can open, with no token; the TCP control port in Settings
+is only for your own scripts. vslop is started with only its console.log
+and NUL handles passed on, none of the manager's other handles.
 **Import from VirtualBox...** reads a `.vbox` file and uses its disk where
 it is: never run such a VM in VirtualBox and vslop at the same time. Disks
 with VirtualBox snapshots are refused. The manager refuses to start two VMs
@@ -238,8 +243,10 @@ is made, in [docs/RELEASING.md](docs/RELEASING.md).
 | `-noapic`  | No local or I/O APIC, no ACPI tables: the 8259 PIC only |
 | `-nested`  | Nested virtualization, works on Windows with an AMD processor and a Linux guest (2026-12-17; Intel and KVM hosts not tried). The guest gets VT-x or AMD-V and can run its own hypervisor (KVM in a Linux guest). Windows: Intel on Windows 10+, AMD on Windows 11 / Server 2022+; needs the APIC. Linux: the host's `kvm_intel`/`kvm_amd` must have `nested=1`. Without it the guest sees no VT-x/AMD-V. `tools/nested_check.sh` checks from inside the guest |
 | `-control [ADDR:]PORT[,token=SECRET]` | Control port: another program types, clicks, takes screenshots, pauses the machine and reads registers and memory over TCP (see "Remote control" below). Off by default |
+| `-control pipe:NAME[,token=SECRET]` | The same on a local pipe only this user can open: Windows `\\.\pipe\vslop-NAME`, Linux the socket `$XDG_RUNTIME_DIR/vslop-NAME` (NAME with a `/`: that path); no token needed. May be given besides a TCP port; one session at a time over both |
 | `-snapdir DIR` | Where the control port's `snapshot save NAME` / `snapshot load NAME` keep their files (see "Remote control" below); default the working folder. NAME is always a bare file name, never a path |
-| `-serial tcp:[ADDR:]PORT` | COM1 on a TCP port (one client) instead of the console: a Linux serial console, or Windows' kernel debugger over serial |
+| `-serial tcp:[ADDR:]PORT[,token=T]` | COM1 on a TCP port (one client) instead of the console: a Linux serial console, or Windows' kernel debugger over serial. With `token=`, the client's first line must be T |
+| `-serial pipe:NAME[,token=T]` | COM1 on a local pipe only this user can open (as `-control pipe:`): WinDbg opens it directly (`-k com:pipe,port=\\.\pipe\vslop-NAME`) |
 | `-create`  | Make a blank disk image and exit |
 | `-compact IMAGE` | Give the host drive back the space a disk image does not need, then exit (see "Disk space" below). The VM must not be running |
 | `-werror stop\|report` | When the host refuses a disk write (its drive is full, or another error): `stop` (default) holds the write and pauses the machine until it can be done - the guest never sees an error; `report` gives the guest a disk error, as a real disk would |
@@ -632,6 +639,19 @@ standard library only) does that:
     python3 tools/vslop_ctl.py 127.0.0.1:5555 TOKEN key shift up
     python3 tools/vslop_ctl.py 127.0.0.1:5555 TOKEN mouse 640 400 1
 
+On the same machine a pipe needs no token and no port: `-control
+pipe:myvm` (Windows `\\.\pipe\vslop-myvm`, only you, SYSTEM and the
+administrators can open it; Linux `$XDG_RUNTIME_DIR/vslop-myvm`, mode
+0600, peers of other users refused), then
+
+    python3 tools/vslop_ctl.py pipe:myvm none screen shot.png
+
+(`none`: no token; vslop greets the client first. `pipe:NAME,token=T`
+asks for one as on TCP; `unix:PATH` reaches a socket by path.) A TCP port
+and a pipe may both be given; one session runs at a time (on one
+listener the next client waits; a login on the other gets `ERR busy`). A token you give with `token=` is never
+printed (only one vslop made up).
+
 From inside another vslop guest with `-net user,host`, use `10.0.2.2:5555`:
 that address reaches the host's 127.0.0.1 (plain `-net user` cannot reach
 the host at all). Commands (`help` lists them): `screen`
@@ -680,8 +700,10 @@ of the RAM.
 > (since 2026-12-18) cannot. The token is what keeps them out: keep
 > it secret, and give it to the agent's guest only. A random token is made at
 > each start unless `token=` sets one (8 to 128 characters). The traffic is
-> not encrypted. `-serial tcp:` has no token at all: whoever connects is on
-> the serial line, so the same applies.
+> not encrypted. `-serial tcp:` has no token unless you give one
+> (`,token=T`): without it, whoever connects is on the serial line. On the
+> same machine prefer the pipes (`-control pipe:`, `-serial pipe:`), which
+> no guest can reach.
 
 **A crashed machine.** When the hypervisor fails or the guest does
 something vslop cannot handle (an unknown exit reason, an instruction the
@@ -698,13 +720,17 @@ vslop. For tests, `debug crashtest` (or `VSLOP_DEBUG=crashtest`) treats
 the next VM exit as one vslop cannot handle; `tests/crash_mmio.S` is a
 boot sector that makes the hypervisor's emulator fail for real.
 
-`-serial tcp:5556` puts COM1 on a TCP port. One client at a time, bytes
+`-serial tcp:5556` puts COM1 on a TCP port (`tcp:5556,token=T`: the
+client's first line must be T, within 10 s; vslop answers nothing and a
+wrong token closes the connection; `vslop_serial.py --token T` sends it),
+`-serial pipe:NAME` on a pipe as above. One client at a time, bytes
 unchanged. While a client is connected no byte is lost: when it reads more
 slowly than the guest writes, the UART tells the guest to wait. With no
 client the newest 64 KB of output are kept for the next one. For Windows'
 kernel debugger over serial (`bcdedit /debug on`, `bcdedit /dbgsettings
-serial debugport:1 baudrate:115200` in the guest), connect WinDbg through a
-TCP-to-named-pipe bridge; for a Linux guest, `console=ttyS0` and `nc
+serial debugport:1 baudrate:115200` in the guest), give `-serial pipe:kd`
+and start WinDbg with `-k com:pipe,port=\\.\pipe\vslop-kd,resets=0,reconnect`
+(not yet tried); for a Linux guest, `console=ttyS0` and `nc
 127.0.0.1 5556`. Used on Windows for hours as an Ubuntu guest's login shell
 (serial-getty on ttyS0, 2026-12-17).
 
@@ -747,12 +773,16 @@ In the stable guest (10.0.2.2 is the host's 127.0.0.1):
 
 `deploy` uploads the build (stored once under its SHA256) and starts it,
 adding `-control auto`; `start NAME BUILD -- ARGS` starts a stored build
-(`latest`, or 8+ digits of its SHA256). Also `list`, `log NAME`, `kill
+(`latest`, or 8+ digits of its SHA256). Also `list` (no tokens: `token *`),
+`token NAME` (the instance's control and serial tokens), `log NAME`, `kill
 NAME`, `builds`, `rmbuild`, `files` (what is in the image folders),
-`rminst NAME`. Every command and its result go to `DIR\audit.log`.
+`rminst NAME`. Every command and its result go to `DIR\audit.log`
+(tokens left out).
 
 Waiting for a test guest to boot: watch its serial line instead of
-sleeping. Start it with `-serial tcp:auto`, then
+sleeping. Start it with `-serial tcp:auto` (the manager gives the line a
+random token when the build knows serial tokens; `mgr:NAME` asks for it
+with `token NAME`), then
 `vslop_mgrctl.py env env serial NAME STEP...` (or `tools/vslop_serial.py
 mgr:NAME STEP...`, or `HOST:PORT` for any `-serial tcp:`) returns as soon as
 the text appears, fails at once on a panic or bug check, and keeps a log:
@@ -814,7 +844,9 @@ other service on the host. Further:
 - Nothing under `--protect` (the stable instance's disk), hard links
   included; no file another running instance uses.
 - `-control` and `-serial tcp:` on 127.0.0.1 only; `-control` gets a random
-  token if none is given. `auto` picks a free port.
+  token if none is given, and so does `-serial` (builds from 2026-12-19
+  on; older builds would refuse `,token=`, so they get none). `auto`
+  picks a free port. `list` shows no tokens; `token NAME` does.
 - The manager listens on 127.0.0.1 only (`--listen ADDR:PORT` for another
   address, with a warning), wants the token first (compared in constant
   time; `--token`, `--token-file`, or a random one printed at start), and
@@ -831,14 +863,17 @@ other service on the host. Further:
 ### Debugging the guest with gdb
 
 The control port has a GDB stub. Stock gdb cannot send the token, so
-`vslop_ctl.py` relays a plain local port to it:
+`vslop_ctl.py` logs in for it and relays, best over gdb's stdin/stdout
+(no port that anyone else could use):
 
-    vslop -kernel bzImage -initrd initrd.gz -smp 2 -control 5555,token=SECRET123
-    python3 tools/vslop_ctl.py 127.0.0.1:5555 SECRET123 gdb-proxy 1234
-    gdb vmlinux -ex 'target remote :1234'
+    vslop -kernel bzImage -initrd initrd.gz -smp 2 -control pipe:dbg
+    gdb vmlinux -ex 'target remote | python3 tools/vslop_ctl.py pipe:dbg none gdb-stdio'
 
-(`target remote | python3 tools/vslop_ctl.py 127.0.0.1:5555 SECRET123
-gdb-stdio` works too, without the extra port.) When gdb connects, every
+(or `-control 5555,token=SECRET123` and `127.0.0.1:5555 SECRET123`).
+`gdb-proxy 1234` instead listens on 127.0.0.1:1234 for `target remote
+:1234`; that port has no token, so it refuses any address but loopback and
+warns on a Windows host, where every guest with `-net user,host` reaches
+it as 10.0.2.2. When gdb connects, every
 virtual CPU stops; each is a gdb thread (`info threads`, `thread 2`). Then:
 registers (`info registers`, also `$cr0`, `$cr3`, `$cr4`, `$efer`,
 `$fs_base`, `$gs_base`), memory (`x`, `set *(int *)ADDR = 1`), `break`
@@ -885,7 +920,7 @@ Notes:
   the other CPUs stopped may never get).
 - `VSLOP_DEBUG=gdb` (or the control port's `debug gdb`) traces the debug
   exceptions vslop sees and which CPU a stop is waiting for.
-- For the Windows kernel, WinDbg over `-serial tcp:` (above) understands
+- For the Windows kernel, WinDbg over `-serial pipe:` (above) understands
   Windows and its symbols far better; the stub is for firmware, boot loaders,
   Linux and anything without a debugger of its own.
 - On WHP (test bench, 2026-12-17/18): registers, memory, threads,

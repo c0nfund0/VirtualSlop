@@ -23,6 +23,9 @@ B = os.path.join(ROOT, "build", "mgr-test")
 FAILS = []
 
 
+SERIAL_TOKENS = []
+
+
 def write(p, data):
     with open(p, "wb" if isinstance(data, bytes) else "w") as f:
         f.write(data)
@@ -101,7 +104,7 @@ def main():
     finally:
         try:
             c = ctl(addr, tok)
-            for n in ("t1", "t2", "t3", "t4", "t5", "t6", "real"):
+            for n in ("t1", "t2", "t3", "t4", "t5", "t6", "t7", "real"):
                 c.cmd("kill " + n)
             c.close()
         except Exception:
@@ -111,7 +114,8 @@ def main():
     pe_cases()
     log = read(os.path.join(B, "mgr", "audit.log"), "r")
     check("start t1" in log and "OK started t1" in log, "audit log records commands and results")
-    check(tok not in log and "token=secret-token" not in log, "audit log holds no tokens")
+    check(tok not in log and "token=secret-token" not in log and "secret-token-1" not in log and
+          all(t not in log for t in SERIAL_TOKENS if t), "audit log holds no tokens")
     if FAILS:
         print("%d failed" % len(FAILS))
         return 1
@@ -267,6 +271,21 @@ def run_cases(addr, tok, port):
     k, t, d = c.cmd("list")
     d = d.decode() if d else ""
     case(k == "DATA" and "t1 build" in d and "t3 build" in d and "exited_3" in d, "list: %r" % d)
+    case("secret-token-1" not in d and " token * serial 127.0.0.1:" in d and " token - serial -" in d, "list shows no tokens: %r" % d)
+    k, t, _ = c.cmd("token t2")
+    w = t.split()
+    case(k == "OK" and len(w) == 4 and w[:2] == ["control", "secret-token-1"] and w[2] == "serial" and len(w[3]) == 32,
+         "token t2: control and the forced serial token: %s" % t)
+    SERIAL_TOKENS.append(w[3] if len(w) == 4 else "")
+    k, t, _ = c.cmd("token t3")
+    case(k == "OK" and t == "control - serial -", "token t3 (none): %s" % t)
+    k, t, _ = c.cmd("token nosuch")
+    case(k == "ERR", "token of an unknown instance: %s" % t)
+    # vslop_serial.py mgr:t2: the port from list, the token from "token"
+    env = dict(os.environ, VSLOP_MGR=addr, VSLOP_MGR_TOKEN=tok)
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "vslop_serial.py"), "mgr:t2", "expect:fake serial hello",
+                        "--timeout", "10", "--quiet"], env=env, capture_output=True, text=True, timeout=60)
+    case(r.returncode == 0, "vslop_serial.py mgr:t2 with the serial token: %s %s" % (r.returncode, r.stderr[-300:]))
     k, t, d = c.cmd("log t1")
     log = d.decode() if d else ""
     case(k == "DATA" and '"user,nohost"' in log and '"console=ttyS0 quiet"' in log and
@@ -274,6 +293,18 @@ def run_cases(addr, tok, port):
     k, t, d = c.cmd("log t2 100000")
     case(k == "DATA" and '"user,nohost,model=virtio,restrict=internet"' in d.decode() and '"tcp:127.0.0.1:' in d.decode(),
          "t2 args (nohost added, model and restrict kept): %r" % d)
+    case(k == "DATA" and (",token=%s\"" % SERIAL_TOKENS[-1]) in d.decode(), "t2's -serial got its token")
+    # an older build (no serial tokens): -serial without one; ,token= refused
+    old = fake.replace(b"pipe:NAME[,token=SECRET]", b"(older build)")
+    write(os.path.join(B, "fake-old"), old)
+    sha_old, _ = vslop_mgrctl.upload(c, os.path.join(B, "fake-old"))
+    k, t, _ = start("t6 %s -serial tcp:auto" % sha_old)
+    k2, t2, d2 = c.cmd("log t6")
+    case(k == "OK" and ",token=" not in (d2 or b"").decode(), "older build: -serial without a token: %s %r" % (t, d2))
+    c.cmd("kill t6")
+    k, t, _ = start("t7 %s -serial tcp:auto,token=abcdefgh12" % sha_old)
+    case(k == "ERR" and "older" in t, "older build: -serial ,token= refused: %s" % t)
+    c.cmd("rminst t6")
     k, t, d = c.cmd("files")
     case(k == "DATA" and b"images:boot.iso 300 " in d and b"disks:a.img 4096" in d and b"secret" not in d, "files: %r" % d)
 

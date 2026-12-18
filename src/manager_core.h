@@ -632,6 +632,7 @@ static int mgr_service_args(const MgrVm *vm, const char *cfg, const char *sid, u
     SA("-config"); SA(cfg);
     SA("-display"); SA("none");
     SA("-attach"); SA(id);
+    { char cp[MGR_ID_MAX + 8]; snprintf(cp, sizeof cp, "pipe:%s", id); SA("-control"); SA(cp); }   /* the manager's own */
     if (sid && *sid) { SA("-attach-owner"); SA(sid); }
     if (timeout) { char t[16]; snprintf(t, sizeof t, "%u", timeout); SA("-service-timeout"); SA(t); }
 #undef SA

@@ -1,20 +1,26 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #define _CRT_SECURE_NO_WARNINGS
 #define WIN32_LEAN_AND_MEAN
+#if !defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0600
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600   /* CancelIoEx (Vista and later) */
+#endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <bcrypt.h>
+#include <sddl.h>
 #include "core/vslop_core.h"
 /*
  * host_win.c - control.h's host contract on Windows: blocking listening
- * sockets (Winsock), a thread, secure random bytes (BCryptGenRandom). For
- * the control port and COM1 over TCP (serial_tcp.h), the host-address
+ * sockets (Winsock), named pipes (pipe:NAME), a thread, secure random
+ * bytes (BCryptGenRandom). For the control port and COM1 over TCP or a
+ * pipe (serial_tcp.h), the host-address
  * test of -net user,nohost (net_nohost.h), and a thread and an event for the NAT's sender thread (net_user.h). Included by vslop.c,
  * and by tests/test_control_net.c's Windows build (run under Wine by
  * tests/test_control_net.sh) so the same code is tested without WHP.
  * Needs <winsock2.h>, <windows.h> and <bcrypt.h> included first; link
- * ws2_32 and bcrypt.
+ * ws2_32, bcrypt and advapi32.
  */
 
 intptr_t host_listen(uint32_t ip, uint16_t port)
@@ -60,6 +66,137 @@ int host_send_all(intptr_t s, const void *p, size_t n)
         b += k; n -= (size_t)k;
     }
     return 1;
+}
+/* ---- pipe:NAME (control.h): \\.\pipe\vslop-NAME, one instance, for one
+ * client at a time. Access list as attach_win.h's: SYSTEM, the
+ * Administrators and the owner - host_pipe_owner (a SID string, vslop.c
+ * sets it from -attach-owner) or the user vslop runs as.
+ * FILE_FLAG_FIRST_PIPE_INSTANCE: a name another process already holds is
+ * refused, never shared; PIPE_REJECT_REMOTE_CLIENTS: this machine only.
+ * Overlapped I/O, so a read can wait with a time limit; a pipe is used by
+ * its listener's thread only. */
+const char *host_pipe_owner;
+typedef struct { HANDLE h, rev, wev; } HostPipe;
+static int host_pipe_security(SECURITY_ATTRIBUTES *sa, PSECURITY_DESCRIPTOR *sd, char *err, size_t errn)
+{
+    wchar_t owner[200];
+    if (host_pipe_owner) {
+        PSID sid = NULL;
+        if (MultiByteToWideChar(CP_UTF8, 0, host_pipe_owner, -1, owner, 200) <= 0 ||
+            wcsncmp(owner, L"S-1-", 4) || !ConvertStringSidToSidW(owner, &sid)) {
+            snprintf(err, errn, "-attach-owner: not a SID (S-1-...)");
+            return 0;
+        }
+        LocalFree(sid);
+    } else {
+        HANDLE tok;
+        union { TOKEN_USER tu; uint8_t b[256]; } u;
+        DWORD n = 0;
+        wchar_t *str = NULL;
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) { snprintf(err, errn, "cannot read this process's user"); return 0; }
+        int ok = GetTokenInformation(tok, TokenUser, &u, sizeof u, &n) && ConvertSidToStringSidW(u.tu.User.Sid, &str);
+        CloseHandle(tok);
+        if (!ok) { snprintf(err, errn, "cannot read this process's user"); return 0; }
+        wcsncpy(owner, str, 199); owner[199] = 0;
+        LocalFree(str);
+    }
+    wchar_t sddl[320];
+    _snwprintf(sddl, 319, L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;%ls)", owner);
+    sddl[319] = 0;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, sd, NULL)) {
+        snprintf(err, errn, "cannot build the access list (%lu)", GetLastError());
+        return 0;
+    }
+    sa->nLength = sizeof *sa;
+    sa->lpSecurityDescriptor = *sd;
+    sa->bInheritHandle = FALSE;
+    return 1;
+}
+intptr_t host_local_listen(const char *name, char *where, size_t wn, char *err, size_t errn)
+{
+    if (ctl_pipe_name_ok(name) != 1) { snprintf(err, errn, "NAME: 1 to 64 of letters, digits, - _ . (no paths on Windows)"); return -1; }
+    SECURITY_ATTRIBUTES sa;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    if (!host_pipe_security(&sa, &sd, err, errn)) return -1;
+    wchar_t pn[96];
+    _snwprintf(pn, 95, L"\\\\.\\pipe\\vslop-%hs", name);
+    pn[95] = 0;
+    snprintf(where, wn, "\\\\.\\pipe\\vslop-%s", name);
+    HostPipe *p = (HostPipe *)calloc(1, sizeof *p);
+    if (!p) { LocalFree(sd); snprintf(err, errn, "out of memory"); return -1; }
+    p->h = CreateNamedPipeW(pn, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+                            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                            1, 65536, 65536, 0, &sa);
+    DWORD e = GetLastError();
+    LocalFree(sd);
+    if (p->h == INVALID_HANDLE_VALUE) {
+        snprintf(err, errn, "cannot make %s (%lu%s)", where, e, e == ERROR_ACCESS_DENIED || e == ERROR_PIPE_BUSY ? ": in use by another process" : "");
+        free(p);
+        return -1;
+    }
+    p->rev = CreateEventA(NULL, TRUE, FALSE, NULL);
+    p->wev = CreateEventA(NULL, TRUE, FALSE, NULL);
+    if (!p->rev || !p->wev) { snprintf(err, errn, "no event"); CloseHandle(p->h); free(p); return -1; }
+    return (intptr_t)p;
+}
+intptr_t host_local_accept(intptr_t ls)
+{
+    HostPipe *p = (HostPipe *)ls;
+    OVERLAPPED o;
+    memset(&o, 0, sizeof o);
+    o.hEvent = p->rev;
+    ResetEvent(p->rev);
+    if (ConnectNamedPipe(p->h, &o)) return ls;
+    DWORD e = GetLastError(), n;
+    if (e == ERROR_PIPE_CONNECTED) return ls;
+    if (e == ERROR_IO_PENDING && GetOverlappedResult(p->h, &o, &n, TRUE)) return ls;
+    DisconnectNamedPipe(p->h);   /* e.g. ERROR_NO_DATA: a client came and went */
+    return -1;
+}
+int host_local_recv_wait(intptr_t c, void *buf, int n, int ms)
+{
+    HostPipe *p = (HostPipe *)c;
+    OVERLAPPED o;
+    memset(&o, 0, sizeof o);
+    o.hEvent = p->rev;
+    ResetEvent(p->rev);
+    DWORD got = 0;
+    if (ReadFile(p->h, buf, (DWORD)n, &got, &o)) return got ? (int)got : 0;
+    if (GetLastError() != ERROR_IO_PENDING) return 0;   /* gone (ERROR_BROKEN_PIPE) */
+    if (WaitForSingleObject(p->rev, (DWORD)(ms < 0 ? 0 : ms)) != WAIT_OBJECT_0) {
+        CancelIoEx(p->h, &o);
+        if (GetOverlappedResult(p->h, &o, &got, TRUE)) return got ? (int)got : 0;   /* came in meanwhile */
+        return GetLastError() == ERROR_OPERATION_ABORTED ? -1 : 0;
+    }
+    if (!GetOverlappedResult(p->h, &o, &got, FALSE)) return 0;
+    return got ? (int)got : 0;
+}
+int host_local_send_all(intptr_t c, const void *buf, size_t n)
+{
+    HostPipe *p = (HostPipe *)c;
+    const char *b = (const char *)buf;
+    while (n) {
+        OVERLAPPED o;
+        memset(&o, 0, sizeof o);
+        o.hEvent = p->wev;
+        ResetEvent(p->wev);
+        DWORD k = 0, want = n > 0x10000 ? 0x10000 : (DWORD)n;
+        if (!WriteFile(p->h, b, want, &k, &o)) {
+            if (GetLastError() != ERROR_IO_PENDING || !GetOverlappedResult(p->h, &o, &k, TRUE)) return 0;
+        }
+        if (!k) return 0;
+        b += k; n -= k;
+    }
+    return 1;
+}
+/* Before the pipe is cut, give the client up to a second to read what was
+ * sent last and close its end (after a disconnect it could read nothing). */
+void host_local_close(intptr_t c)
+{
+    HostPipe *p = (HostPipe *)c;
+    char b[512];
+    for (int i = 0; i < 10; i++) if (host_local_recv_wait(c, b, (int)sizeof b, 100) == 0) break;
+    DisconnectNamedPipe(p->h);
 }
 typedef struct { void (*fn)(void *); void *arg; } HostThread;
 static DWORD WINAPI host_thread_main(LPVOID p)

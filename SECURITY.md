@@ -148,7 +148,7 @@ except where noted. Then the oldest open findings (SEC-006, -009, -010,
 | R3-6 | Low | `src/vslop_kvm.c` `hv_msi()`, `hv_msi_pin()` | Every refused MSI printed a line (a guest could grow the host's log file without bound); a route KVM refused for a guest-programmed I/O APIC entry ended vslop | fixed |
 | R3-7 | Info | `src/host/host_fs_win.c` | On Windows hosts every share entry shows as root's with 0777 / 0666 (commit 7ffe6fe), so inside the guest any user may change or delete any file of a writable share | accepted, documented |
 | R3-8 | Info | `src/dev/dev_virtio_gpu.c`, displays | The scanout size is the guest's (each side up to 16384, the resource within the 256 MB budget); the window, `-screenshot` and the control port's `screen` allocate a picture of that size (another 256 MB, plus the PNG) | open |
-| R3-9 | Low | `src/ctl/serial_tcp.c` with the guest tools' `serial-console.ps1` | `-serial tcp:` has no token (by design, for kd and plain consoles). Since 2026-12-17 the guest tools and README turn on Windows' SAC on COM1, and SAC answers `restart`, `shutdown`, `crashdump`, process lists and kills, and network settings without a login: any process on the host - and any vslop guest with `-net user,host` (plain `-net user` before 2026-12-18), through 10.0.2.2 - that reaches the port controls the guest that way, and can try passwords at its login prompt | open |
+| R3-9 | Low | `src/ctl/serial_tcp.c` with the guest tools' `serial-console.ps1` | `-serial tcp:` has no token (by design, for kd and plain consoles). Since 2026-12-17 the guest tools and README turn on Windows' SAC on COM1, and SAC answers `restart`, `shutdown`, `crashdump`, process lists and kills, and network settings without a login: any process on the host - and any vslop guest with `-net user,host` (plain `-net user` before 2026-12-18), through 10.0.2.2 - that reaches the port controls the guest that way, and can try passwords at its login prompt | fixed (2026-12-19: optional `,token=`, `-serial pipe:`; the manager forces a token) |
 
 - **R3-1:** `printable()` removes every C0 and C1 control but newline and
   tab (and DEL) from what the tool prints of the guest's output; `--log`
@@ -205,6 +205,17 @@ except where noted. Then the oldest open findings (SEC-006, -009, -010,
   `-net user,nohost` (they cannot reach any host port), the stable instance
   is trusted, and SAC on a guest whose host has other, untrusted local
   users should stay off.
+  **Status (2026-12-19, WP-F):** fixed as that direction says:
+  `-serial tcp:PORT,token=SECRET` (first line, constant-time compare,
+  10 s, nothing sent back, a wrong one closes; bytes after the line go to
+  the guest; until then the client does not count as connected) and
+  `-serial pipe:NAME` (owner-only pipe, as `-control pipe:`; WinDbg/kd
+  open it directly). `vslop_mgr.py` gives every instance's `-serial tcp:`
+  a random token when the uploaded build knows the option (it looks for
+  the option's message in the file; older builds would refuse it and get
+  none), `token NAME` hands it out, and `vslop_serial.py mgr:NAME` sends
+  it. Without `,token=`, `-serial tcp:` is as before. See "Control-plane
+  transports".
 - **Read and found sound:** every virtio GPU command (lengths, resource ids,
   the 64-bit rectangle and transfer checks, backing re-checked at each copy,
   the cursor copy, unref of the shown resource, reset), the `dev_virtio.h`
@@ -1317,7 +1328,9 @@ are vslop's attack surface. Versions are pinned with SHA-256 in
   `vslop_mgr.py` refuses `,host` for its instances and still writes
   `,nohost` out (older uploaded builds default to host access). With
   this, `-serial tcp:` (R3-9) and `vslop_ctl.py gdb-proxy`, which have no
-  token, are reachable only from guests given `,host`.
+  token, are reachable only from guests given `,host`. (2026-12-19:
+  `-serial tcp:` can have a token now and `gdb-proxy` refuses non-loopback
+  addresses; see "Control-plane transports".)
   Also: `-net user,restrict=internet` refuses every non-public IPv4
   address - RFC 1918, 169.254/16 (cloud metadata), 100.64/10, 192.0.0/24,
   198.18/15, besides loopback, 0/8 and multicast - for TCP, UDP and ping,
@@ -1399,6 +1412,61 @@ are vslop's attack surface. Versions are pinned with SHA-256 in
   wrong picture: `vga_fb_render()` re-checks the mode with 64-bit arithmetic
   before reading the framebuffer. Data race, no memory hazard found.
 
+## Control-plane transports (WP-F, 2026-12-19)
+
+External review F2 (first half), S1 (rest), S2 (token echo), S9; R3-9.
+What a local program or a guest with `-net user,host` could reach of the
+control plane, and what changed:
+
+- **Local pipes** (`src/host/host_win.c`, `host_posix.c`;
+  `host_local_*()` in control.h's contract). `-control pipe:NAME` and
+  `-serial pipe:NAME`. Windows: `\\.\pipe\vslop-NAME`, access list
+  `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OWNER)` as attach_win.h's (OWNER:
+  `-attach-owner SID`, else the process's user), one instance with
+  `FILE_FLAG_FIRST_PIPE_INSTANCE` (a name another process already holds is
+  refused, not shared - no pipe squatting) and `PIPE_REJECT_REMOTE_CLIENTS`;
+  overlapped I/O so reads have a time limit. Linux: an AF_UNIX socket,
+  `$XDG_RUNTIME_DIR/vslop-NAME` (used only if it is the user's and mode
+  0700; else `/tmp/vslop-UID`, made 0700, refused if it exists otherwise)
+  or a given path; the file made 0600 under `umask(0177)` then `chmod`;
+  a peer of another uid (SO_PEERCRED, root excepted) is closed; a stale
+  socket (connect refused, ours) is replaced, a live one refused; removed
+  at exit. A pipe without `token=` asks for none: the access list is the
+  check, and vslop greets first. No guest reaches a pipe (the NAT makes
+  TCP connections only).
+- **One session at a time** over both control listeners (each serves one
+  client at a time as before; across the two, the session is taken at
+  login, before any command runs, and a second login gets `ERR busy`), so
+  the CPU-0 request slot, pause and gdb are never shared between two
+  clients.
+- **Tokens not printed when given** (S9): `control: listening on ...,
+  with the token given`; only a token vslop made up is printed (the
+  owner needs it). vslop-manager passes the TCP port's token in `vm.cfg`,
+  so it no longer lands in `console.log`. Not done: an owner-only access
+  list on `vm.cfg` itself, and a token file option (with pipes, a local
+  client needs no token at all).
+- **vslop-manager** uses `-control pipe:ID` for its own Reset and Shut
+  down (no token, no TCP port needed); the Settings port is for the
+  user's scripts. `CreateProcessW` now passes only the child's stdin and
+  stdout/stderr handles (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`; plain
+  inheritance only if the attribute list cannot be made), so no other
+  inheritable handle the manager holds reaches vslop.exe or `vslop -create`.
+- **`vslop_ctl.py gdb-proxy`** refuses any address but loopback (its port
+  has no token) and warns on a Windows host, where guests with
+  `-net user,host` reach 127.0.0.1 as 10.0.2.2; `gdb-stdio` (gdb's
+  `target remote | ...`) is documented as the default.
+- **`vslop_mgr.py list`** shows `token *` in place of each control token
+  (the column stays for older clients); `token NAME` returns the control
+  and serial tokens of one instance; the audit log records neither.
+- Not covered: the TCP control port and the manager are still TCP (the
+  bench's agent in a guest needs them; F2's second half, a relay through
+  the manager, is P2). Traffic is not encrypted. The pipes' code ran on
+  Linux (AF_UNIX, real KVM guest) and under Wine (named pipes: access
+  list built, first-instance refusal, byte-mode overlapped I/O); not yet
+  on real Windows, and Wine does not enforce the access list or
+  `PIPE_REJECT_REMOTE_CLIENTS`. `vslop_ctl.py`'s Windows pipe client
+  (`PeekNamedPipe` polling) never ran.
+
 ## The instance manager (tools/vslop_mgr.py, 2026-12-17)
 
 `tools/vslop_mgr.py` runs on the host and starts vslop processes for a
@@ -1425,7 +1493,10 @@ purpose, so the token and network position are the whole boundary. Design:
   space refused; `--protect` paths refused also through hard links (same
   device and inode); a file in use by another running instance refused;
   `-control` and `-serial tcp:` forced to 127.0.0.1, `-control` given a
-  random token.
+  random token, `-serial tcp:` too when the build knows serial tokens
+  (2026-12-19); `pipe:` refused for both (a guest could not reach it).
+- `list` shows no tokens (2026-12-19; S2): `token NAME` gives one
+  instance's control and serial tokens.
 - Every command and its result in `DIR/audit.log` (tokens masked).
 - Not covered: the traffic is not encrypted (it stays on the host); a file
   could be swapped for a link between the check and vslop opening it, but

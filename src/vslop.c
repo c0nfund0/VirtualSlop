@@ -541,9 +541,11 @@ uint32_t host_dns_server(void)
     return ip;
 }
 
-/* listening ports (-control, -serial tcp:): sockets, threads, randomness:
- * src/host/host_win.c. Shared folders (-share), the host file system one
+/* listening ports (-control, -serial tcp:/pipe:): sockets, named pipes,
+ * threads, randomness: src/host/host_win.c (host_pipe_owner: the SID the
+ * pipes' access list names, -attach-owner). Shared folders (-share), the host file system one
  * checked name at a time: src/host/host_fs_win.c. */
+extern const char *host_pipe_owner;
 
 /* GDB stub (gdbstub.h): what this partition can intercept, per-CPU state */
 static WHV_EXTENDED_VM_EXITS whp_ext;     /* the extended exits vm_create got */
@@ -3166,9 +3168,14 @@ static void usage(void)
          "           takes screenshots, reads registers and memory (tools\\vslop_ctl.py);\n"
          "           127.0.0.1 unless ADDR given; a random token is printed if none is given.\n"
          "           Full control of this machine: see README.md\n"
+         "  -control pipe:NAME[,token=SECRET]  the same on \\\\.\\pipe\\vslop-NAME, for this user\n"
+         "           only (no token needed); may be given besides a TCP port\n"
          "  -snapdir DIR  where the control port's \"snapshot save/load NAME\" files are (default: the\n"
          "           working folder); NAME is always a bare file name, never a path\n"
-         "  -serial tcp:[ADDR:]PORT  COM1 on a TCP port (one client) instead of this console\n"
+         "  -serial tcp:[ADDR:]PORT[,token=T]  COM1 on a TCP port (one client) instead of this\n"
+         "           console; with token=, the client's first line must be T\n"
+         "  -serial pipe:NAME[,token=T]  COM1 on \\\\.\\pipe\\vslop-NAME (this user only), as\n"
+         "           WinDbg opens it: -k com:pipe,port=\\\\.\\pipe\\vslop-NAME\n"
          "  -display none  no window (headless): the control port, -serial tcp: and -attach still\n"
          "           work; Ctrl-C presses the guest's power button, a second one switches it off\n"
          "  -close C  what the window's close button (X) does: ask (default: a dialog),\n"
@@ -3330,7 +3337,7 @@ static int vslop_main(int argc, char **argv)
             if (!ctl_parse_opt(argv[++i], err, sizeof err)) die("%s", err);
         }
         else if (!strcmp(argv[i], "-serial") && i + 1 < argc) {
-            if (!stcp_parse_opt(argv[++i])) die("-serial: expected tcp:[ADDR:]PORT");
+            if (!stcp_parse_opt(argv[++i])) die("-serial: expected tcp:[ADDR:]PORT[,token=SECRET] or pipe:NAME[,token=SECRET]");
         }
         else if (!strcmp(argv[i], "-smp") && i + 1 < argc) {
             g_ncpu = atoi(argv[++i]);
@@ -3385,8 +3392,9 @@ static int vslop_main(int argc, char **argv)
     agent_setup(tools_iso != NULL);
     legacy_devices_register();
     cp_init();
+    host_pipe_owner = att.owner;   /* -attach-owner: whose pipes (-control/-serial pipe:) these are */
     ctl_start();    /* -control */
-    stcp_start();   /* -serial tcp: (after -kernel/-bios pointed COM1 at the console) */
+    stcp_start();   /* -serial tcp:/pipe: (after -kernel/-bios pointed COM1 at the console) */
 
     if (g_headless) headless_run(bios != NULL);
     att_start();   /* -attach with a window too: the manager's Open screen, and its Shut down */
