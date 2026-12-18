@@ -247,8 +247,30 @@ static void vdi_faults(const char *pristine, const uint8_t *base, const char *wh
     free(d.path);
 }
 
+/* review D17: disk_rw() itself refuses a count whose byte length does not
+ * fit 32 bits (it used to wrap: 2^23 + 1 sectors read 512 bytes and said
+ * yes), whatever the caller checked */
+static void test_rw_bounds(void)
+{
+    char *p = pth("bounds.raw");
+    int fd = open(p, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0 || ftruncate(fd, 1u << 20)) die("bounds disk");
+    close(fd);
+    Disk d;
+    memset(&d, 0, sizeof d);
+    if (!disk_open(&d, p, 1, 512)) die("open bounds disk");
+    d.nsec = 1ull << 40;          /* as if it were huge: only the count is wrong */
+    uint8_t buf[1024];
+    CHECK(!disk_rw(&d, 0, (1u << 23) + 1, buf, 0), "disk_rw: 2^23 + 1 sectors (4 GB + 512 bytes) refused, not read as 512");
+    CHECK(!disk_rw(&d, 0, 1u << 23, buf, 0), "disk_rw: 2^23 sectors (4 GB) refused, not read as 0");
+    CHECK(!disk_rw(&d, 0, 0xFFFFFFFFu, buf, 1), "disk_rw: 2^32 - 1 sectors written: refused");
+    CHECK(disk_rw(&d, 0, 2, buf, 0), "disk_rw: 2 sectors still read");
+    host_close(d.h);
+}
+
 static void test_vdi(void)
 {
+    test_rw_bounds();
     uint8_t u1[16], u2[16], u3[16];
     for (int i = 0; i < 16; i++) { u1[i] = (uint8_t)(0x10 + i); u2[i] = (uint8_t)(0xA0 + i); u3[i] = (uint8_t)(0x60 + i); }
     g_werror_stop = 0;   /* writes here go through disk_rw(): the guest's error, not a pause */
@@ -663,6 +685,29 @@ static void test_machine(void)
     later(6); disk_guard_park();
     CHECK(!disk_hold && file_zero(300, 8), "%s: a command the guest dropped is not written on resume", name);
     parked();
+    if (use_ahci) return;
+    /* review D16: a DMA command waiting for the bus master to start is
+     * dropped by SRST and by EXECUTE DEVICE DIAGNOSTIC, as by a device
+     * switch: starting the bus master afterwards writes nothing */
+    for (int k = 0; k < 2; k++) {
+        uint64_t lba = 400 + (uint64_t)k * 16;
+        fill_ram(0x100000, lba, 8, 12);
+        uint8_t *prd = gpa_ptr(0x1000, 8);
+        bus_out(bm(), 1, 0x00);
+        put32(prd, 0x100000); put32(prd + 4, (8 * 512) | 0x80000000u);
+        bus_out((uint16_t)(bm() + 4), 4, 0x1000);
+        bus_out((uint16_t)(bm() + 2), 1, 6);
+        ide_taskfile(lba, 8, 0);
+        bus_out(0x1F7, 1, 0x35);                    /* WRITE DMA EXT, bus master not started yet */
+        if (k == 0) { bus_out(0x3F6, 1, 0x04); bus_out(0x3F6, 1, 0x00); }   /* SRST */
+        else bus_out(0x1F7, 1, 0x90);              /* EXECUTE DEVICE DIAGNOSTIC */
+        bus_out(bm(), 1, 0x01);                     /* now the bus master starts */
+        CHECK(file_zero(lba, 8), "IDE: a DMA write pending at %s is dropped", k ? "EXECUTE DEVICE DIAGNOSTIC" : "SRST");
+        bus_out(bm(), 1, 0x00);
+    }
+    /* and a DMA write after them still works */
+    guest_write(1, 440, 8, 13);
+    CHECK(write_done() && file_has(440, 8, 13), "IDE: a DMA write after the resets");
 }
 
 /* ------------------------------------------------------------ -compact */

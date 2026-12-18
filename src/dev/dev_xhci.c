@@ -228,17 +228,25 @@ static void xhci_port_write(int p, uint32_t v)
 static uint64_t xhci_devctx(int slot) { return xhci_rd64(xhci.dcbaap + 8ull * (unsigned)slot) & ~0x3Full; }
 static uint32_t ctx_rd(uint64_t ctx, int idx, int dw) { uint32_t v = 0; xhci_read(ctx + 32ull * (unsigned)idx + 4u * (unsigned)dw, &v, 4); return v; }
 static void ctx_wr(uint64_t ctx, int idx, int dw, uint32_t v) { xhci_write(ctx + 32ull * (unsigned)idx + 4u * (unsigned)dw, &v, 4); }
-static int ep_state(int slot, int dci) { return (int)(ctx_rd(xhci_devctx(slot), dci, 0) & 7); }
+/* A slot whose DCBAA entry is 0 has no output context (review D13): its
+ * endpoints read as Disabled and nothing is written for it (no context at
+ * guest-physical 0); the commands that need one answer Context State Error. */
+static int ep_state(int slot, int dci)
+{
+    uint64_t c = xhci_devctx(slot);
+    return c ? (int)(ctx_rd(c, dci, 0) & 7) : 0;
+}
 static void ep_set_state(int slot, int dci, int st)
 {
     uint64_t c = xhci_devctx(slot);
-    ctx_wr(c, dci, 0, (ctx_rd(c, dci, 0) & ~7u) | (uint32_t)st);
+    if (c) ctx_wr(c, dci, 0, (ctx_rd(c, dci, 0) & ~7u) | (uint32_t)st);
 }
 /* The ring's dequeue pointer into the output endpoint context. */
 static void ep_sync(int slot, int dci)
 {
     uint64_t c = xhci_devctx(slot);
     XhciRing *r = &xhci.ep[slot][dci];
+    if (!c) return;
     uint64_t v = (r->deq & ~0xFull) | (uint64_t)(r->ccs & 1);
     ctx_wr(c, dci, 2, (uint32_t)v);
     ctx_wr(c, dci, 3, (uint32_t)(v >> 32));
@@ -246,6 +254,7 @@ static void ep_sync(int slot, int dci)
 static void ep_load(int slot, int dci)   /* ring position from the output context */
 {
     uint64_t c = xhci_devctx(slot);
+    if (!c) return;
     uint64_t v = ctx_rd(c, dci, 2) | (uint64_t)ctx_rd(c, dci, 3) << 32;
     xhci.ep[slot][dci].deq = v & ~0xFull;
     xhci.ep[slot][dci].ccs = (int)(v & 1);
@@ -302,6 +311,7 @@ static int cmd_address(const Trb *t, int slot)
 static int cmd_configure(const Trb *t, int slot)
 {
     uint64_t out = xhci_devctx(slot), in = t->param & ~0xFull;
+    if (!out) return CC_CONTEXT_STATE;
     uint32_t st = ctx_rd(out, 0, 3) >> 27;
     if (st < 2) return CC_CONTEXT_STATE;
     if (t->ctrl & (1u << 9)) {                   /* deconfigure */
@@ -333,6 +343,7 @@ static int cmd_configure(const Trb *t, int slot)
 static int cmd_evaluate(const Trb *t, int slot)
 {
     uint64_t out = xhci_devctx(slot), in = t->param & ~0xFull;
+    if (!out) return CC_CONTEXT_STATE;
     uint32_t add = ctx_rd(in, 0, 1);
     if (add & 1) {
         ctx_wr(out, 0, 1, (ctx_rd(out, 0, 1) & ~0xFFFFu) | (ctx_rd(in, 1, 1) & 0xFFFF));   /* max exit latency */
@@ -398,6 +409,7 @@ static void xhci_commands(void)
         case TRB_RESET_DEV: {
             if (!slot_ok) { cc = CC_SLOT_NOT_ENABLED; break; }
             uint64_t out = xhci_devctx(slot);
+            if (!out) { cc = CC_CONTEXT_STATE; break; }
             for (int i = 2; i < 32; i++) ep_set_state(slot, i, 0);
             ctx_wr(out, 0, 3, (ctx_rd(out, 0, 3) & ~0xF80000FFu) | 1u << 27);   /* Default, address 0 */
             ctx_wr(out, 0, 0, (ctx_rd(out, 0, 0) & ~0xF8000000u) | 1u << 27);
@@ -561,7 +573,7 @@ static void xhci_doorbell(int slot, uint32_t v)
     if (!slot) { x->crr = 1; xhci_commands(); return; }
     if (slot > XHCI_SLOTS || !x->slot_on[slot]) return;
     int dci = (int)(v & 0xFF);
-    if (dci < 1 || dci > 31) return;
+    if (dci < 1 || dci > 31 || !xhci_devctx(slot)) return;   /* no output context: no endpoints */
     if (ep_state(slot, dci) == 3) ep_set_state(slot, dci, 1);   /* ringing restarts a stopped endpoint */
     if (dci == 1) xhci_control(slot);
     else if (dci & 1) xhci_int_in(slot, dci);

@@ -569,8 +569,15 @@ static void test_readdir(void)
         CHECK(list_dir(&D, 1, plus, 65536, out, sizeof out, &calls) == 0, "readdir%s", plus ? "plus" : "");
         CHECK(ld_type_bad == 0, "readdir%s: every entry's attributes carry its type, '.' and '..' too (%d wrong)",
               plus ? "plus" : "", ld_type_bad);
-        CHECK(strstr(out, "./|../|") == out && strstr(out, "|f00|") && strstr(out, "|f39") && strstr(out, "|dir/"),
-              "listing: %.200s", out);
+        /* order-free (review D5): the host lists in its own order, so each
+         * name is looked for as a whole entry, "|name|" in "|listing|" */
+        char wrapped[16384 + 2];
+        snprintf(wrapped, sizeof wrapped, "|%s|", out);
+        int missing = 0;
+        for (int i = 0; i < 40; i++) { char n[16]; snprintf(n, sizeof n, "|f%02d|", i); missing += !strstr(wrapped, n); }
+        missing += !strstr(wrapped, "|dir/|");
+        CHECK(strstr(out, "./|../|") == out && !missing, "listing: '.', '..' first, f00-f39 and dir/ in any order (%d missing): %.200s",
+              missing, out);
         char small[16384];
         CHECK(list_dir(&D, 1, plus, plus ? 200 : 64, small, sizeof small, &calls) == 0, "small chunks");
         CHECK(!strcmp(small, out) && calls > 10, "same listing in %d small chunks", calls);

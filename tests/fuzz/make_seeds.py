@@ -602,6 +602,15 @@ def repros():
     p = P().ram(0x30000, le32(0x40000, 512 | 0x8000 << 16))
     p.out(5, 4, 4, 0x30000).out(1, 6, 1, 0xE0).out(1, 2, 1, 1).out(1, 3, 1, 3).out(1, 7, 1, 0xC8).out(1, 6, 1, 0xF0).out(5, 0, 1, 0x09)
     out["ide-dma-empty-slave"] = p
+    # review D16: DMA write set up on the master, then SRST (and, second,
+    # EXECUTE DEVICE DIAGNOSTIC), then the bus master started: the dropped
+    # command used to run. Runs clean either way; the check is in
+    # tests/test_disk_guard.c.
+    p = P().ram(0x30000, le32(0x40000, 512 | 0x8000 << 16))
+    p.out(5, 4, 4, 0x30000).out(1, 6, 1, 0xE0).out(1, 2, 1, 1).out(1, 3, 1, 3).out(1, 7, 1, 0xCA)
+    p.out(2, 0, 1, 0x04).out(2, 0, 1, 0x00).out(5, 0, 1, 0x01).inp(5, 2, 1).out(5, 0, 1, 0x00)
+    p.out(1, 6, 1, 0xE0).out(1, 2, 1, 1).out(1, 3, 1, 4).out(1, 7, 1, 0xCA).out(1, 7, 1, 0x90).out(5, 0, 1, 0x01).inp(5, 2, 1)
+    out["ide-dma-pending-reset"] = p
     # SEC: xHCI OUT endpoint whose ring is a normal TRB and a Link TRB back to
     # it: xhci_doorbell() never returns.
     dcbaa = le64(0, 0x11000)
@@ -618,6 +627,20 @@ def repros():
     p.ram(0x10000, dcbaa).ram(0x15000, bytes(ictx)).ram(0x14000, cmds).ram(0x1A000, ring)
     p.mw(0, 0x2000, 4, 0).mw(0, 0x2004, 4, 2)
     out["xhci-out-ring-loop"] = p
+    # review D13: a slot whose DCBAA entry is 0; every command that touches
+    # its device context (Configure, Evaluate, Reset/Stop EP, Set TR Dequeue,
+    # Reset Device) and doorbells for it wrote at guest-physical 0. Runs
+    # clean either way (that is guest memory); the check is tests/test_xhci.c.
+    cmds = trb(0, 0, 9 << 10 | 1) + trb(0x15000, 0, 12 << 10 | 1 << 24 | 1) + trb(0x15000, 0, 13 << 10 | 1 << 24 | 1) \
+        + trb(0, 0, 14 << 10 | 1 << 24 | 1 << 16 | 1) + trb(0, 0, 15 << 10 | 1 << 24 | 1 << 16 | 1) \
+        + trb(0x16000 | 1, 0, 16 << 10 | 1 << 24 | 1 << 16 | 1) + trb(0, 0, 17 << 10 | 1 << 24 | 1)
+    p = P(0, bytes([0xAA]) * 64)
+    p.mw(0, 0x40 + 0x30, 4, 0x10000).mw(0, 0x40 + 0x34, 4, 0).mw(0, 0x40 + 0x38, 4, 8).mw(0, 0x40 + 0x18, 4, 0x14000 | 1).mw(0, 0x40 + 0x1C, 4, 0)
+    p.ram(0x12000, le64(0x13000) + le32(16, 0))
+    p.mw(0, 0x1028, 4, 1).mw(0, 0x1038, 4, 0x13000).mw(0, 0x103C, 4, 0).mw(0, 0x1030, 4, 0x12000).mw(0, 0x1034, 4, 0)
+    p.mw(0, 0x40, 4, 1).ram(0x10000, le64(0, 0)).ram(0x15000, bytes([0xFF]) * 64).ram(0x14000, cmds)
+    p.mw(0, 0x2000, 4, 0).mw(0, 0x2004, 4, 1).mw(0, 0x2004, 4, 2).mw(0, 0x2004, 4, 3)
+    out["xhci-no-device-context"] = p
     return out
 
 

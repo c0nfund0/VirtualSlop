@@ -397,6 +397,16 @@ static void test_hostile(void)
     vhdr(h, 0, 0x55, 0, 0, 0, 0); tx(h, pkt, n);
     pkt[14 + 6] = 17; vhdr(h, 0, VNET_GSO_TCPV6, 74, 1000, 0, 0); tx(h, pkt, n);   /* next header not TCP */
     CHECK(ncaught == 0, "bad GSO packets: dropped (%d out)", ncaught);
+    /* gso_size below the 64-byte floor (review D6): 9 used to be cut into
+     * thousands of segments under the device lock; dropped now, as the
+     * e1000e does; 64 still works */
+    n = mk_tcp6(5000, 1, 0x10);
+    vhdr(h, VNET_HDR_F_NEEDS_CSUM, VNET_GSO_TCPV6, 74, 9, 54, 16); tx(h, pkt, n);
+    vhdr(h, VNET_HDR_F_NEEDS_CSUM, VNET_GSO_TCPV6, 74, 63, 54, 16); tx(h, pkt, n);
+    CHECK(ncaught == 0, "gso_size 9 and 63: dropped (%d out)", ncaught);
+    vhdr(h, VNET_HDR_F_NEEDS_CSUM, VNET_GSO_TCPV6, 74, 64, 54, 16); tx(h, pkt, n);
+    CHECK(ncaught == 79, "gso_size 64: 79 segments (%d out)", ncaught);
+    ncaught = 0;
     /* a short packet with GSO: fewer bytes than its headers */
     vhdr(h, VNET_HDR_F_NEEDS_CSUM, VNET_GSO_TCPV6, 74, 1000, 54, 16); tx(h, pkt, 60);
     vhdr(h, 0, VNET_GSO_TCPV4, 54, 1000, 0, 0); tx(h, pkt, 20);

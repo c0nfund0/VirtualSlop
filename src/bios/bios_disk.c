@@ -105,8 +105,12 @@ static int disk_rw_do(Disk *d, uint64_t lba, uint32_t cnt, uint8_t *buf, int wr)
      * same class of bug as SEC-001/SEC-002's address checks - no sum, so
      * nothing to wrap. */
     if (!d->present || lba > d->nsec || cnt > d->nsec - lba || (wr && d->ro)) return 0;
+    /* review D17: the byte count must fit the 32 bits it is passed in,
+     * whatever the caller checked (it wrapped: 2^23 + 1 sectors of 512 bytes
+     * moved 512 bytes and reported success) */
+    if ((uint64_t)cnt * d->ssz > UINT32_MAX) return 0;
     uint64_t off = d->off + lba * d->ssz;
-    uint32_t n = cnt * d->ssz;
+    uint32_t n = (uint32_t)((uint64_t)cnt * d->ssz);
     if (d->vdi) return vdi_rw(d, off, buf, n, wr);
     return wr ? host_pwrite(d->h, off, buf, n) : host_pread(d->h, off, buf, n);
 }
