@@ -12,8 +12,20 @@
  * offsets past the backing, backing lists that are too long, outside RAM,
  * or wrap, RAM shrinking under an attached backing, short requests, unknown
  * commands, cursor positions at the ends of int32.
- * tests/test_virtio_gpu.sh runs it under ASan and UBSan.
+ * tests/test_virtio_gpu.sh runs it under ASan and UBSan, then again
+ * built with -DVGPU_RACE under TSan: a window's thread renders over and
+ * over while the "vCPU" (this thread, holding the device lock as the
+ * platform does) transfers, flushes, moves the cursor and switches the
+ * scanout between resources (review D8: the render copies under the lock
+ * and converts outside it).
  */
+#ifdef VGPU_RACE
+#include <pthread.h>
+static pthread_mutex_t g_mtx;
+#define STUB_OWN_LOCK
+void plat_lock(void) { pthread_mutex_lock(&g_mtx); }
+void plat_unlock(void) { pthread_mutex_unlock(&g_mtx); }
+#endif
 #include "control_stub.h"
 
 static int fails, checks;
@@ -588,8 +600,64 @@ static void test_bad_chain(void)
     CHECK(vgpu.mem_used == 0, "reset frees");
 }
 
+#ifdef VGPU_RACE
+static volatile int race_stop;
+static void *race_render(void *arg)
+{
+    long *n = (long *)arg;
+    uint32_t *buf = NULL;
+    size_t cap = 0;
+    while (!__atomic_load_n(&race_stop, __ATOMIC_ACQUIRE)) {
+        int w, h;
+        display_size(&w, &h);
+        size_t need = (size_t)w * (size_t)h * 4;
+        if (need > cap) { free(buf); buf = (uint32_t *)malloc(need); cap = need; }
+        display_render(buf, w, h, 0);
+        (*n)++;
+    }
+    free(buf);
+    return NULL;
+}
+static void test_race(void)
+{
+    uint64_t ad[2] = { FB_AT, FB_AT2 };
+    uint32_t ln[2] = { 4000, 64 * 32 * 4 - 4000 };
+    plat_lock();
+    CHECK(create(40, 1, 64, 32) == OK && attach(40, 2, ad, ln) == OK, "race: a second resource, other format");
+    static uint32_t cur[64 * 64];
+    for (int i = 0; i < 64 * 64; i++) cur[i] = (i & 1) ? 0xFF00FF00u : 0x80400000u;
+    g_put(0x700000, cur, sizeof cur);
+    uint64_t ca = 0x700000; uint32_t cl = sizeof cur;
+    CHECK(create(41, 1, 64, 64) == OK && attach(41, 1, &ca, &cl) == OK && transfer(41, 0, 0, 64, 64, 0) == OK, "race: cursor image");
+    cursor(UPD_CURSOR, 5, 5, 41, 0, 0);
+    plat_unlock();
+    pthread_t t;
+    long renders = 0;
+    CHECK(!pthread_create(&t, NULL, race_render, &renders), "race: render thread");
+    for (int i = 0; i < 3000; i++) {
+        uint32_t id = (i & 64) ? 40 : 1;
+        plat_lock();                         /* what the vCPU holds while the device runs */
+        if ((i & 63) == 0) scanout(0, id, 0, 0, 64, 32);
+        transfer(id, 0, 0, 64, 32, 0);
+        flush(id, 0, 0, 64, 32);
+        if ((i & 15) == 0) cursor(MOVE_CURSOR, i % 80 - 8, i % 40 - 4, 0, 0, 0);
+        plat_unlock();
+    }
+    __atomic_store_n(&race_stop, 1, __ATOMIC_RELEASE);
+    pthread_join(t, NULL);
+    CHECK(renders > 0, "race: %ld renders during 3000 updates", renders);
+    fprintf(stderr, "race: %ld renders during 3000 updates\n", renders);
+}
+#endif
+
 int main(void)
 {
+#ifdef VGPU_RACE
+    pthread_mutexattr_t ma;
+    pthread_mutexattr_init(&ma);
+    pthread_mutexattr_settype(&ma, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&g_mtx, &ma);
+#endif
     ram_size = 32u << 20; ram_high = 0;
     ram = (uint8_t *)calloc(1, ram_size);   /* guest-ram-setup */
     if (!ram) die("no memory");
@@ -600,6 +668,11 @@ int main(void)
     pci_bios_place();
     fprintf(stderr, "-- pci\n");     test_pci();
     fprintf(stderr, "-- basic\n");   test_basic();
+#ifdef VGPU_RACE
+    fprintf(stderr, "-- race\n");    test_race();
+    printf("%d checks, %d failed\n", checks, fails);
+    return fails ? 1 : 0;
+#endif
     fprintf(stderr, "-- cursor\n");  test_cursor();
     fprintf(stderr, "-- hostile\n"); test_hostile();
     fprintf(stderr, "-- reset\n");   test_unref_reset();

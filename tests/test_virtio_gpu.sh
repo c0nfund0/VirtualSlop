@@ -18,3 +18,15 @@ RUN=""; [ -n "$SAN" ] && setarch -R true 2>/dev/null && RUN="setarch -R"
 ASAN_OPTIONS=detect_leaks=0 $RUN $B/test_virtio_gpu >$B/log 2>&1 ||
     { cat $B/log; echo "FAIL: virtio GPU unit test"; exit 1; }
 echo "PASS: virtio GPU (2D): $(tail -n 1 $B/log)"
+# The render on a window's thread against the device on the vCPU's (review
+# D8: copied under the lock, converted outside it), under TSan.
+if echo 'int main(void){return 0;}' | cc -fsanitize=thread -x c -o $B/probe - 2>/dev/null; then
+    cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function -fsanitize=thread -DVGPU_RACE -Isrc -o $B/test_virtio_gpu_race \
+        tests/test_virtio_gpu.c $MACHINE_SRCS $CTL_SRCS $HOST_FS_POSIX -pthread
+    RUN=""; setarch -R true 2>/dev/null && RUN="setarch -R"
+    TSAN_OPTIONS="halt_on_error=1" $RUN $B/test_virtio_gpu_race >$B/race.log 2>&1 ||
+        { cat $B/race.log; echo "FAIL: virtio GPU render race (TSan)"; exit 1; }
+    echo "PASS: virtio GPU render against the device (TSan): $(tail -n 1 $B/race.log)"
+else
+    echo "SKIP: virtio GPU render race: no TSan"
+fi

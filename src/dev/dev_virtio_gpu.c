@@ -465,14 +465,22 @@ void vgpu_host_pointer(int on, int x, int y)
 }
 
 /* ---- the screen */
-static int vgpu_size(int *w, int *h)
+static int vgpu_size(int *w, int *h)   /* a window's thread: under the lock (recursive) */
 {
-    if (!vgpu.so_res) return 0;
-    *w = (int)vgpu.so_w; *h = (int)vgpu.so_h;
-    return 1;
+    LOCK();
+    int on = vgpu.so_res != 0;
+    if (on) { *w = (int)vgpu.so_w; *h = (int)vgpu.so_h; }
+    UNLOCK();
+    return on;
 }
+/* The scanout's pixels into out (0x00RRGGBB), cursor on top. Called from a
+ * window's or the control port's thread. Under the device lock only the
+ * copying is done - the rows as they are, into out itself, and the cursor
+ * image - and the conversion runs after it (review D8: a 16384x16384
+ * scanout is 1 GB of conversion; the vCPUs waited for all of it). */
 static void vgpu_render(uint32_t *out, int w, int h)
 {
+    uint32_t cpx[VGPU_CURSOR * VGPU_CURSOR];
     LOCK();
     VgpuRes *r = vgpu.so_res ? vgpu_find(vgpu.so_res) : NULL;
     if (!r || (uint32_t)w != vgpu.so_w || (uint32_t)h != vgpu.so_h) {
@@ -480,25 +488,36 @@ static void vgpu_render(uint32_t *out, int w, int h)
         memset(out, 0, (size_t)w * (size_t)h * 4);
         return;
     }
-    for (int y = 0; y < h; y++) {   /* SET_SCANOUT checked that the rectangle is inside r */
-        const uint8_t *p = r->px + (((uint64_t)vgpu.so_y + (uint64_t)y) * r->w + vgpu.so_x) * 4;
-        uint32_t *o = out + (size_t)y * (size_t)w;
-        if (r->ri == 2 && r->gi == 1 && r->bi == 0)
-            for (int x = 0; x < w; x++) o[x] = rd32_p(p + 4 * x) & 0xFFFFFF;
-        else
-            for (int x = 0; x < w; x++, p += 4) o[x] = (uint32_t)p[r->ri] << 16 | (uint32_t)p[r->gi] << 8 | p[r->bi];
-    }
-    if (vgpu.cur_on) {
+    for (int y = 0; y < h; y++)    /* SET_SCANOUT checked that the rectangle is inside r */
+        memcpy(out + (size_t)y * (size_t)w, r->px + (((uint64_t)vgpu.so_y + (uint64_t)y) * r->w + vgpu.so_x) * 4, (size_t)w * 4);
+    int ri = r->ri, gi = r->gi, bi = r->bi, cur_on = vgpu.cur_on, x0 = 0, y0 = 0;
+    if (cur_on) {
         int32_t cx, cy;
         vgpu_cursor_at(&cx, &cy);
-        int x0 = cx - vgpu.cur_hx, y0 = cy - vgpu.cur_hy;
+        x0 = cx - vgpu.cur_hx; y0 = cy - vgpu.cur_hy;
+        memcpy(cpx, vgpu.cur_px, sizeof cpx);
+    }
+    UNLOCK();
+    for (int y = 0; y < h; y++) {  /* in place: each pixel's 4 bytes become its own word */
+        uint32_t *o = out + (size_t)y * (size_t)w;
+        const uint8_t *p = (const uint8_t *)o;
+        if (ri == 2 && gi == 1 && bi == 0)
+            for (int x = 0; x < w; x++) o[x] = rd32_p(p + 4 * x) & 0xFFFFFF;
+        else
+            for (int x = 0; x < w; x++) {
+                uint8_t b[4];
+                memcpy(b, p + 4 * x, 4);
+                o[x] = (uint32_t)b[ri] << 16 | (uint32_t)b[gi] << 8 | b[bi];
+            }
+    }
+    if (cur_on) {
         for (int j = 0; j < VGPU_CURSOR; j++) {
             int y = y0 + j;
             if (y < 0 || y >= h) continue;
             for (int i = 0; i < VGPU_CURSOR; i++) {
                 int x = x0 + i;
                 if (x < 0 || x >= w) continue;
-                uint32_t c = vgpu.cur_px[j * VGPU_CURSOR + i], a = c >> 24;
+                uint32_t c = cpx[j * VGPU_CURSOR + i], a = c >> 24;
                 if (!a) continue;
                 uint32_t d = out[(size_t)y * (size_t)w + (size_t)x], o = 0;
                 for (int s = 0; s < 24; s += 8) {       /* premultiplied: src + dst * (1 - a) */
@@ -509,7 +528,6 @@ static void vgpu_render(uint32_t *out, int w, int h)
             }
         }
     }
-    UNLOCK();
 }
 
 /* ---- set-up */
