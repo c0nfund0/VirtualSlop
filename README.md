@@ -160,6 +160,7 @@ as it is.
 | `-kernel`, `-initrd`, `-append` | Start a Linux kernel directly; see below |
 | `-bios`    | Start a UEFI firmware image (OVMF) instead of the built-in BIOS; the window shows its screen, the console its serial port |
 | `-bios-vars FILE` | UEFI variables (boot entries, Secure Boot keys) kept in FILE across runs: the firmware's variable store becomes a flash chip and FILE holds just that store. See "UEFI variables and Secure Boot" below. Without it, every run starts from `-bios`'s own variables, as before |
+| `-bios-vars-from T` | With `-bios-vars FILE`: while FILE does not exist, create it from the store T (read only, e.g. `OVMF_VARS_4M.ms.fd`), so no copy is needed first; once FILE exists T is not used |
 | `-ahci`, `-ide` | Controller for the hard disk and CD: AHCI (SATA; default with `-bios`) or IDE (default otherwise) |
 | `-net user` | Intel 82574L network card with built-in NAT: the guest gets 10.0.2.15 by DHCP, reaches the internet through the host and the host itself at 10.0.2.2; no admin rights needed. Default `-net none` |
 | `-net user,nohost` | The same, but the guest cannot reach this host: 10.0.2.2 and the host's own addresses (its LAN address too) are refused; DNS (10.0.2.3), the LAN and the internet still work. For guests that must not reach control ports or `vslop_mgr.py` |
@@ -196,6 +197,8 @@ holds the store only, the same format as QEMU's `OVMF_VARS.fd`.
     vslop -bios OVMF.fd -bios-vars my.vars ...                 one image: my.vars made from its store
     cp OVMF_VARS_4M.ms.fd my.vars                              split images: copy the store first
     vslop -bios OVMF_CODE_4M.fd -bios-vars my.vars ...
+    vslop -bios OVMF_CODE_4M.fd -bios-vars my.vars -bios-vars-from OVMF_VARS_4M.ms.fd ...
+                                                               ... or let vslop make the copy on the first run
 
 **Secure Boot** works this way with Ubuntu's (22.04) `ovmf` package, no
 firmware build needed: `OVMF_CODE_4M.fd` (the plain one, not `.secboot`,
@@ -203,14 +206,33 @@ which needs SMM that vslop does not have) with a copy of
 `OVMF_VARS_4M.ms.fd` (Microsoft's KEK and db, Canonical's PK, Secure Boot
 on). On KVM it boots Microsoft-signed shim, signed GRUB and Ubuntu's signed
 kernel ("Secure boot enabled", kernel lockdown) and refuses the unsigned
-UEFI shell (`tests/test_uefi_flash.sh`). Not tried yet on Windows/WHP or
-with a Windows guest. `tools/build_ovmf.sh` builds a firmware from a pinned
+UEFI shell (`tests/test_uefi_flash.sh`). On Windows/WHP the flash itself
+works (2026-12-18: a shell variable survives a restart with OVMF.fd); a
+Windows guest with Secure Boot on has not been run yet. `tools/build_ovmf.sh` builds a firmware from a pinned
 EDK2 release (Secure Boot, TPM 2.0, no SMM) for when no package is at hand.
 
 vslop refuses a FILE that is not a variable store, or that does not match
 the firmware's store size; one saved by vslop before 2026-12-18 (the whole
 image) is refused with a note to delete it. Changing a VM's `-bios` to
 another firmware build usually needs a new FILE.
+Snapshots (`snapshot save/load`) hold the store too: a load puts the
+variables back as they were and FILE follows a second later.
+
+**Windows 11 with Secure Boot.** An installed Windows that so far ran with
+`-bios OVMF.fd` keeps its disk; only the firmware changes. The new store
+has no "Windows Boot Manager" entry, so the first boot goes through the
+disk's fallback loader `\EFI\BOOT\BOOTX64.EFI` (Microsoft-signed, which the
+store's keys accept). Not run yet with a Windows guest (2026-12-18); the
+pieces (the flash on WHP, Ubuntu's firmware with Secure Boot on KVM) are:
+
+    vslop -bios OVMF_CODE_4M.fd -bios-vars win11.vars -bios-vars-from OVMF_VARS_4M.ms.fd ^
+          -hda win11.img -tpm win11.tpm -m 4096 -smp 2 -usb -net user
+
+Check in Windows (PowerShell as administrator): `Confirm-SecureBootUEFI`
+says True. Turn BitLocker off (or have its recovery key at hand) before the
+first boot with a different firmware: the TPM's measurements change with
+it. Going back to `-bios OVMF.fd` (no `-bios-vars`) boots the same disk as
+before, with Secure Boot off.
 
 ### Config files
 

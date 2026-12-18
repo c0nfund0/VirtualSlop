@@ -147,7 +147,7 @@ Run on Linux/KVM:
   type 6 refused too, ICEBP does not exit on the AMD host). Also: a stop
   on CPU 1 was answered with CPU 0's registers (gdb sends no Hg after a
   stop) - fixed; see docs/BENCH_REPORTS.md 2026-12-18 00:50.
-- **Secure Boot (Stage 4b item 7): works on KVM (2026-12-18).**
+- **Secure Boot (Stage 4b item 7): works on KVM; the flash works on WHP (2026-12-18).**
   `-bios-vars FILE` turns the firmware's variable store into a CFI flash
   chip on the memory bus (`src/dev_pflash.h`, QEMU pflash_cfi01's command
   set as OVMF's QemuFlash.c probes and uses it; glue in `src/dev_fw.h`);
@@ -163,11 +163,16 @@ Run on Linux/KVM:
   (never run) builds one from a pinned tag for the owner. Without
   `-bios-vars` the image is plain memory as before (WHP: Linux via
   OVMF.fd boots on the new build, 2026-12-18). `-bios-vars` is in
-  `-config` and `vslop_mgr.py` ("rw"). **Not yet on WHP:** the flash
-  itself (needs the new vslop_mgr.py on the host; OVMF_CODE_4M.fd and
-  OVMF_VARS_4M.ms.fd are in D:\vslop-share\ovmf-sb for the images
-  folder), Windows 11 with Secure Boot on. Old `-bios-vars` files (whole
-  images) are refused with a note. Snapshots do not carry the store.
+  `-config` and `vslop_mgr.py` ("rw"). Old `-bios-vars` files (whole
+  images) are refused with a note. Snapshots carry the store (section
+  FWV, SNAP_VERSION 5; KVM-run: a load rolls a shell variable back and
+  FILE follows). `-bios-vars-from T` (2026-12-18): while FILE does not
+  exist, create it from the template T (e.g. OVMF_VARS_4M.ms.fd); for
+  vslop_mgr.py, which cannot copy files. **On WHP (2026-12-18):** the
+  flash works (OVMF.fd + `-bios-vars`: a shell variable survives a
+  restart). Not yet: split CODE+VARS and Windows 11 with Secure Boot on
+  WHP - the host's vslop_mgr.py refuses `-bios-vars-from` until the owner
+  reinstalls it; the test disk has BitLocker off.
 
 Run on Windows + WHP (owner-run, 2026-12-17):
 - Windows 11 23H2 **installed** and runs (local account via Shift+F10 and
@@ -593,7 +598,7 @@ Device status in one line each (Linux/KVM):
   under Wine (dialogs, service plan; Wine cannot run services).
   Owner's morning test steps: README "Background VMs". The host's
   vslop_mgr.py needs the new copy for `-display`/`-attach`.
-- Not written: HD Audio. Secure Boot: KVM only so far (above).
+- Not written: HD Audio. Secure Boot: KVM only so far; on WHP only the flash (above).
 
 Linux guests that load kernel modules crash intermittently on this
 development machine because of nested KVM under VirtualBox (QUESTIONS.md
