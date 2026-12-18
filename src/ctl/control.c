@@ -10,6 +10,7 @@
 #include "bios/bios_mouse.h"
 #include "bios/bios_disk.h"
 #include "disk/disk_guard.h"
+#include "core/vm_crash.h"
 #include "dev/dev_pm.h"
 #include "dev/dev_ioapic.h"
 #include "dev/dev_vga.h"
@@ -152,9 +153,15 @@ void ctl_service(void)
     }
     ctl_req_done = 1;
 }
-/* Held: paused by the control port, stopped by the debugger, or a disk
- * write the host drive refused (src/disk/disk_guard.c). */
-static int ctl_held(int cpu) { return (ctl_paused || gdb_hold || disk_hold) && !gdb_released[cpu]; }
+/* Held: paused by the control port, stopped by the debugger, a disk
+ * write the host drive refused (src/disk/disk_guard.c), or crashed
+ * (src/core/vm_crash.h: nothing lets a CPU go then, a debugger neither, but
+ * CPU 0 leaves for a pending reset, which clears the crash). */
+static int ctl_held(int cpu)
+{
+    if (vm_crashed) return !(cpu == 0 && g_reset);
+    return (ctl_paused || gdb_hold || disk_hold) && !gdb_released[cpu];
+}
 /* Snapshots (src/core/vslop_snap.c): a parked CPU reads or sets its own state on
  * its own thread, as KVM and WHP want vCPU calls made. The server thread
  * puts a request in ctl_snap_req[cpu] (1 read into ctl_snap_cpus[cpu], 2
@@ -367,6 +374,8 @@ static const char CTL_HELP[] =
     "                         with SECONDS (1-3600), switch the machine off then if it has not\n"
     "  pause / resume         stop / restart every virtual CPU (resume also retries a disk write the\n"
     "                         host drive refused, -werror stop; `stat` shows such a pause)\n"
+    "                         crashed (stat's first line, -on-crash stop): CPUs stay stopped; regs,\n"
+    "                         read, screen and snapshot save work; reset or poweroff (exit code 1/2)\n"
     "  snapshot save NAME     the whole machine (RAM, CPUs, devices; not disk contents) to NAME, a bare\n"
     "                         file name in -snapdir DIR or the working folder; never overwrites a file\n"
     "  snapshot load NAME     back to that state (same options and disks; refused, unchanged, if not)\n"
@@ -375,6 +384,7 @@ static const char CTL_HELP[] =
     "  read GPA LEN           hex dump of guest-physical memory (GPA hex, LEN <= 65536)\n"
     "  stat                   where CPU 0 is and what it has been doing (as VSLOP_DEBUG=stat)\n"
     "  debug [FLAGS|off]      show or set VSLOP_DEBUG traces (stat,intr,keys,xhci,ahci,net,msr,frame,tpm,gdb) on vslop's console\n"
+    "                         (crashtest: treat the next VM exit as one vslop cannot handle)\n"
     "  agent                  the guest agent (-agent): connected?, transfers, recent events\n"
     "  clipboard              the guest's clipboard text, as its agent last sent it\n"
     "  clipboard set TEXT     put TEXT (keys' escapes) on the guest's clipboard, as a copy on the host does\n"
@@ -591,7 +601,8 @@ static void ctl_cmd_stat(CtlConn *c)
     CtlOut o = { 0 };
     int w, h;
     LOCK();
-    co_printf(&o, "paused %d, %d CPU%s, apic %d\n", ctl_paused || disk_hold, g_ncpu, g_ncpu > 1 ? "s" : "", g_apic);
+    if (vm_crashed) co_printf(&o, "crashed: %s\n", vm_crash_reason());
+    co_printf(&o, "paused %d, %d CPU%s, apic %d\n", ctl_paused || disk_hold || vm_crashed, g_ncpu, g_ncpu > 1 ? "s" : "", g_apic);
     if (vga_fb_mode(&w, &h)) co_printf(&o, "display: framebuffer %dx%d\n", w, h);
     else co_printf(&o, "display: %s\n", vga_mode == 0x13 ? "mode 13h" : "text 80x25");
     co_printf(&o, "pic master irr %02X isr %02X imr %02X, slave irr %02X isr %02X imr %02X\n",
@@ -624,6 +635,11 @@ static void ctl_cmd_stat(CtlConn *c)
 static void ctl_cmd_pause(CtlConn *c, int on)
 {
     LOCK();
+    if (!on && vm_crashed) {
+        UNLOCK();
+        ctl_reply(c, "ERR crashed: %s (reset or poweroff; snapshot save, regs, read and screen work)", vm_crash_reason());
+        return;
+    }
     int was = ctl_paused, held = disk_hold;
     ctl_paused = on;
     if (!on) disk_guard_resume();   /* a held disk write: try it again now */
@@ -683,7 +699,8 @@ static void ctl_cmd_snapshot(CtlConn *c, const char *p)
     int load = ctl_is(w, wn, "load");
     if ((!ctl_is(w, wn, "save") && !load) || !an || xn) { ctl_reply(c, "ERR snapshot save|load NAME"); return; }
     const char *what = load ? "load" : "save";
-    if (!ctl_paused) { ctl_reply(c, "ERR snapshot %s: pause the machine first", what); return; }
+    if (load && vm_crashed) { ctl_reply(c, "ERR snapshot load: the machine crashed; reset it first"); return; }
+    if (!ctl_paused && !vm_crashed) { ctl_reply(c, "ERR snapshot %s: pause the machine first", what); return; }
     if (gdb_session_on()) { ctl_reply(c, "ERR snapshot %s: not while gdb is attached", what); return; }
     char path[768];
     if (!snap_path(a, an, path, sizeof path)) {
@@ -847,7 +864,7 @@ static void ctl_command(CtlConn *c, const char *line)
     else if (ctl_is(w, n, "reset") && noarg) {
         ATOM_XCHG(&g_reset, 1);
         ctl_plat_kick(0);
-        ctl_reply(c, ctl_paused ? "OK reset when resumed" : "OK reset");
+        ctl_reply(c, vm_crashed ? "OK reset (was crashed)" : ctl_paused ? "OK reset when resumed" : "OK reset");
     }
     else if (ctl_is(w, n, "poweroff") && noarg) {   /* as the guest's ACPI S5: the platform's loops end and vslop exits */
         ctl_reply(c, "OK poweroff");

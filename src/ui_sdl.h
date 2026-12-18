@@ -56,6 +56,7 @@ static struct {
     int paste_len, paste_at;
     uint64_t paste_next;
     int title_cap, title_fi;    /* what the title shows; -1: not drawn yet */
+    int title_crash;            /* ... and whether it says crashed (vm_crash.h) */
     int user_sized;             /* resized by the user: the window keeps its size */
     int fit_w, fit_h;           /* the size vslop last gave the window */
     uint64_t ask_at;            /* when to ask the guest for the window's size; 0 = not due */
@@ -74,9 +75,15 @@ static struct {
  * held. */
 static void sdl_title(void)
 {
-    if (!sdl.win || (sdl.title_cap == sdl.cap && sdl.title_fi == g_kbd_fi)) return;
-    sdl.title_cap = sdl.cap; sdl.title_fi = g_kbd_fi;
-    char t[192];
+    int crashed = vm_crashed != 0;
+    if (!sdl.win || (sdl.title_cap == sdl.cap && sdl.title_fi == g_kbd_fi && sdl.title_crash == crashed)) return;
+    sdl.title_cap = sdl.cap; sdl.title_fi = g_kbd_fi; sdl.title_crash = crashed;
+    char t[400];
+    if (crashed) {
+        snprintf(t, sizeof t, "vslop " VSLOP_VERSION_NUM " - CRASHED: %s (F11 resets)", vm_crash_reason());
+        SDL_SetWindowTitle(sdl.win, t);
+        return;
+    }
     snprintf(t, sizeof t, "%s - paste: %s (Ctrl+Shift+K)%s", sdl.cap ? SDL_TITLE_CAP : SDL_TITLE_FREE,
              g_kbd_fi ? "Finnish" : "US",
              !sdl.close_presses ? "" : sdl_close_mode == CLOSE_ASK ? " - shutting down (close again: turn off now)"

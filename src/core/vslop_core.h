@@ -51,6 +51,7 @@
 #include "dev/dev_pflash.h"
 #include "dev/dev_fw.h"
 #include "core/machine.h"
+#include "core/vm_crash.h"
 #include "core/linux_boot.h"
 #include "ctl/control.h"
 #include "ctl/gdbstub.h"

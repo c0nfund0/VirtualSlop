@@ -455,7 +455,7 @@ Device status in one line each (Linux/KVM):
   4 from a second pass; a third on 2026-12-18 of the 2026-12-17 additions
   and the host-side tools, R3-1..9). Fixed: SEC-001/002 (host memory writes
   through INT 13h and fw_cfg DMA), 003, 004, 005, 007, 008, 010, 012,
-  NEW-1..4 and R3-1..6; SEC-006 and SEC-009 partly; the rest open (current
+  NEW-1..4, R3-1..6 and SEC-009 (WP-G, below); SEC-006 partly; the rest open (current
   list in SECURITY.md). All guest
   memory access goes through `src/core/guest_mem.h`. I/O device fixes
   from the external review (WP-E2, 2026-12-18; SECURITY.md "I/O device
@@ -744,6 +744,33 @@ Device status in one line each (Linux/KVM):
   2026-12-18): the hardened MinGW vslop.exe boots Linux `-kernel -smp 2`
   to a shell (2 CPUs). **Not compiled:** the MSVC flags (`/sdl` turns
   some warnings into errors; CI will tell).
+- Crashed state (2026-12-19, WP-G, branch wp-g-exits; SEC-009): what
+  the guest or a failing hypervisor call can cause during the run no
+  longer ends vslop. `crash()` in each platform file (unknown exits, KVM
+  internal errors/failed entries, WHP emulator failures incl. string I/O,
+  exit 5 outside gdb, failed run calls, register/interrupt calls while
+  running: `KRUN()` on KVM, `CHECK()` on WHP; `KCHECK()`/`CHECK_SETUP()`
+  for vm_create() still die) records the first reason
+  (`src/core/vm_crash.c`) and every CPU parks (`ctl_held()` in
+  control.c). Control port: `stat` "crashed: REASON", regs/read/text/
+  screen/snapshot save work, resume/snapshot load refused, `reset` (or
+  F11) makes a fresh VM (`machine_reset()` clears it), `poweroff` exits
+  nonzero (Windows 1, Linux 2). Window titles say CRASHED. `-on-crash
+  stop|exit` (config `on-crash`, vslop_mgr.py): default stop with
+  -control/window/-attach/-service, else exit (batch runs keep the old
+  behaviour). `debug crashtest` / `VSLOP_DEBUG=crashtest` simulates an
+  unhandled exit; `tests/crash_mmio.S` (PCMPESTRI on the I/O APIC page)
+  makes KVM's and WHP's emulators fail for real. Tested:
+  `tests/test_control.c` test_crashed, `tests/test_crash_linux.sh` (KVM,
+  in `make test`). **On WHP (2026-12-19, manager, MinGW build):** the
+  real emulator failure (bootdemo + gdb writing crash_mmio into RAM:
+  "Could not emulate the access to guest address 0xFEC00000"), and
+  crashtest on CPU 0 and CPU 1 (Linux -kernel -smp 2): process stays,
+  stat/regs/read/text/screen work, resume refused, reset recovers (Linux
+  back to a shell with 2 CPUs; bootdemo reruns), poweroff after a crash
+  exit 1, after a recovery exit 0. Not run on WHP: the window title,
+  -attach, snapshot save while crashed (D: space), `-on-crash` itself
+  (the host's vslop_mgr.py does not know it until reinstalled).
 - Not written: HD Audio. Secure Boot: KVM only so far; on WHP only the flash (above).
 
 Linux guests that load kernel modules crash intermittently on this
@@ -771,7 +798,7 @@ lists what adding a device touches.
 
 | Folder | Modules |
 |---|---|
-| `src/core/` | `base` (helpers, RAM globals, `VSLOP_DEBUG` switches, platform contract `host_*`/`hv_*`), `guest_mem` (the only guest-physical -> host pointer code; ring-field accessors `gpa_ld16`/`gm_ld32`), `bus` (port + MMIO ranges), `machine` (device registration `legacy_devices_register()`, `machine_reset()`, BIOS dispatch, `machine_poll()`), `linux_boot` (`-kernel`), `kbd_layout` (`-kbd`, typing text, `i8042_register()`), `term_filter`, `vslop_config` (`-config`), `snap_fmt` + `vslop_snap` + `vslop_snap_dev` (snapshot format, CPU section, save/load driver), `cpu_topo.h`/`cpu_pmu.h`/`cpu_nested.h` (CPUID/MSR policy, header-only), `vslop_core.h` (includes every interface) |
+| `src/core/` | `vm_crash` (the "crashed" state, `-on-crash`), `base` (helpers, RAM globals, `VSLOP_DEBUG` switches, platform contract `host_*`/`hv_*`), `guest_mem` (the only guest-physical -> host pointer code; ring-field accessors `gpa_ld16`/`gm_ld32`), `bus` (port + MMIO ranges), `machine` (device registration `legacy_devices_register()`, `machine_reset()`, BIOS dispatch, `machine_poll()`), `linux_boot` (`-kernel`), `kbd_layout` (`-kbd`, typing text, `i8042_register()`), `term_filter`, `vslop_config` (`-config`), `snap_fmt` + `vslop_snap` + `vslop_snap_dev` (snapshot format, CPU section, save/load driver), `cpu_topo.h`/`cpu_pmu.h`/`cpu_nested.h` (CPUID/MSR policy, header-only), `vslop_core.h` (includes every interface) |
 | `src/bios/` | built-in BIOS: `regs` (real-mode registers, interrupt injection), `bios_video` (INT 10h, CRTC), `bios_kbd` (INT 09h/16h), `bios_mouse`, `bios_disk` (drives, INT 13h, El Torito), `bios_boot`, `bios_fast.S` |
 | `src/dev/` | one device each: `pic_pit` (PIC, PIT, port 61h), `cmos`, `i8042`, `uart` (COM1), `dev_pci`, `dev_ata`, `dev_ahci`, `dev_pm`, `dev_ioapic`, `dev_acpi`, `dev_smbios`, `dev_fwcfg`, `dev_fw` + `dev_pflash` (`-bios`, `-bios-vars`), `dev_vga`, `dev_display` (pixels for every display), `dev_e1000e`, `dev_virtio` (transport) + `dev_virtio_net` / `dev_virtio_gpu` / `dev_virtiofs` / `dev_virtio_serial`, `dev_xhci` + `usb_hid`, `dev_tpm` (+ `tpm_ppi.asl`) |
 | `src/net/` | `net_user` (the NAT behind either card), `net_nohost` |

@@ -461,6 +461,77 @@ static void test_machine_commands(void)
     CHECK(starts(r, "OK debug off") && !g_debug[0] && dbg_gen != gen && !debug_on("keys", &seen, &on), "debug off: %s", r);
 }
 
+/* The machine crashed (src/core/vm_crash.h, WP-G): every CPU parks and
+ * stays parked, stat says why, resume is refused, regs/stat still answer,
+ * snapshot save needs no pause, load is refused, reset lets CPU 0 alone
+ * through to reset (which clears the crash). */
+static void test_crashed(void)
+{
+    login();
+    g_ncpu = 2;
+    CHECK(!vm_crashed && !*vm_crash_reason(), "not crashed at start");
+    CHECK(vm_crash_set("Unhandled exit reason 0x1234 on CPU 1") && vm_crashed, "crash set");
+    CHECK(!vm_crash_set("a second one") && !strcmp(vm_crash_reason(), "Unhandled exit reason 0x1234 on CPU 1"),
+          "the first crash's reason stays: %s", vm_crash_reason());
+    stub_cpus_pass();
+    CHECK(ctl_parked[0] && ctl_parked[1], "both CPUs parked");
+    const char *r = cmd("stat");
+    const char *b = data_body(r, NULL);
+    CHECK(b && starts(b, "crashed: Unhandled exit reason 0x1234 on CPU 1\npaused 1, 2 CPUs") && strstr(b, "cpu 0: stub"),
+          "stat while crashed: %s", r);
+    r = cmd("resume");
+    CHECK(starts(r, "ERR crashed: Unhandled exit reason 0x1234") && vm_crashed, "resume refused: %s", r);
+    r = cmd("regs");
+    CHECK(data_body(r, NULL) && strstr(r, "rip 0000000000001234"), "regs while crashed: %s", r);
+    r = cmd("pause");
+    CHECK(starts(r, "OK paused"), "pause while crashed: %s", r);
+    ctl_paused = 0;
+    r = cmd("snapshot load x.snap");
+    CHECK(starts(r, "ERR snapshot load: the machine crashed"), "snapshot load refused: %s", r);
+    r = cmd("snapshot save x.snap");
+    CHECK(!strstr(r, "pause the machine first"), "snapshot save needs no pause when crashed: %s", r);
+    stub_cpus_pass();
+    CHECK(ctl_parked[0] && ctl_parked[1], "still parked");
+    g_reset = 0;
+    stub_kick_runs = 0;   /* this test moves the CPUs itself */
+    r = cmd("reset");
+    CHECK(starts(r, "OK reset (was crashed)") && g_reset, "reset while crashed: %s", r);
+    CHECK(!ctl_park_step(0, 0) && !ctl_parked[0], "CPU 0 leaves for the reset");
+    CHECK(ctl_park_step(1, 0) && ctl_parked[1], "CPU 1 stays parked until the reset");
+    stub_kick_runs = 1;
+    g_reset = 0;
+    machine_reset();
+    CHECK(!vm_crashed && !*vm_crash_reason(), "machine_reset() clears the crash");
+    stub_cpus_pass();
+    CHECK(!ctl_parked[0] && !ctl_parked[1], "both CPUs run again");
+    r = cmd("stat");
+    CHECK(data_body(r, NULL) && starts(data_body(r, NULL), "paused 0"), "stat after reset: %s", r);
+    CHECK(vm_crash_set("again") && vm_crashed, "a new crash after the reset is reported");
+    machine_reset();
+    stub_cpus_pass();
+    g_ncpu = 1;
+
+    /* VSLOP_DEBUG=crashtest: once per change of the flags */
+    int was = g_on_crash;
+    cmd("debug crashtest");
+    CHECK(vm_crash_test() && !vm_crash_test(), "crashtest fires once");
+    cmd("debug crashtest,stat");
+    CHECK(vm_crash_test(), "crashtest fires again after a debug change");
+    cmd("debug off");
+    CHECK(!vm_crash_test(), "crashtest off");
+    g_on_crash = VM_CRASH_AUTO; vm_crash_policy(1);
+    CHECK(g_on_crash == VM_CRASH_STOP, "-on-crash default with a watcher: stop");
+    g_on_crash = VM_CRASH_AUTO; vm_crash_policy(0);
+    CHECK(g_on_crash == VM_CRASH_EXIT, "-on-crash default without: exit");
+    char a0[] = "vslop", a1[] = "-on-crash", a2[] = "stop";
+    char *av[] = { a0, a1, a2 };
+    int i = 1;
+    CHECK(vm_crash_option(3, av, &i) && i == 2 && g_on_crash == VM_CRASH_STOP, "-on-crash stop");
+    i = 1;
+    CHECK(!vm_crash_option(2, av, &i) && i == 1, "-on-crash without a value is not taken");
+    g_on_crash = was;
+}
+
 /* kbd: the typing layout switched while the machine runs. '-' is scan code
  * 0Ch on a US keyboard and 35h on a Finnish one. */
 static void test_kbd(void)
@@ -591,6 +662,7 @@ int main(int argc, char **argv)
     test_mouse_ps2();
     test_read();
     test_machine_commands();
+    test_crashed();
     test_serial();
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* machine.c - see machine.h. */
 #include "core/machine.h"
+#include "core/vm_crash.h"
 #include "core/guest_mem.h"
 #include "dev/pic_pit.h"
 #include "dev/cmos.h"
@@ -343,6 +344,7 @@ void machine_reset(void)
 {
     LOCK();
     vm_destroy();
+    vm_crash_clear();     /* a fresh machine: a crash (vm_crash.h) is over; one in what follows stays */
     gpa_clear_all();
     mq_n = 0; mh_seg = mh_off = 0; m_en = 0;
     /* devices back to power-on state */

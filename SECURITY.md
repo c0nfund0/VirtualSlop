@@ -75,17 +75,18 @@ clang 14 static analyser. No product code was changed; the review added only
 | SEC-006 | Low | BIOS, fw_cfg, TPM, e1000e | Device lock held across long or guest-chosen waits | review | partially fixed (2026-12-18: INT 15h AH=86h, fw_cfg DMA, TSO MSS; TPM and TX doorbell open) |
 | SEC-007 | Low | IDE bus master (`dev_ata.h`) | Shift by 32+ bits (undefined behaviour) | review; fuzzer (UBSan) | fixed |
 | SEC-008 | Low | disk I/O (`vslop_core.h`) | `lba + cnt` range check can wrap | review | fixed |
-| SEC-009 | Low | platform layers | Guest-triggerable process exit (`die()`) | review | partially fixed (triple fault; refused MSIs and KVM MSI routes; see finding) |
+| SEC-009 | Low | platform layers | Guest-triggerable process exit (`die()`) | review | fixed (2026-12-19, WP-G): triple fault resets; refused MSIs dropped; everything else during the run stops the machine as "crashed" instead of ending vslop |
 | SEC-010 | Low | consoles | Guest output reaches the host terminal unfiltered | review | fixed (2026-12-18, `src/core/term_filter.c`) |
 | SEC-011 | Medium | NAT (`net_user.h`) | Guest reaches the host's loopback-only services through 10.0.2.2 | review | fixed (2026-12-18): no host access by default; `-net user,host` opts in; `restrict=internet` also blocks the LAN |
 | SEC-012 | Low | VDI parser (`disk_vdi.h`) | Header values drive huge allocations; 32-bit size wrap | review; fuzzer (out-of-memory) | fixed |
 | SEC-013 | Info | various | Hardening notes (emu_memory check, TPM state file writes, unchecked malloc, unlocked GUI reads) | review; gcc -fanalyzer | partly fixed (emu_memory, malloc); rest open |
 
-Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info. Fixed so far (10 of 13):
-SEC-001, SEC-002, SEC-003, SEC-004, SEC-005, SEC-007, SEC-008, SEC-010,
+Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info. Fixed so far (11 of 13):
+SEC-001, SEC-002, SEC-003, SEC-004, SEC-005, SEC-007, SEC-008, SEC-009
+(2026-12-19, WP-G: a "crashed" state instead of an exit), SEC-010,
 SEC-011 (2026-12-18: the host is closed by default, `-net user,host` opens
-it), SEC-012; SEC-006 and SEC-009 partially (see each finding for what is
-not covered).
+it), SEC-012; SEC-006 partially (see the finding for what is not
+covered).
 
 ## Second review (2026-12-16)
 
@@ -1170,6 +1171,32 @@ are vslop's attack surface. Versions are pinned with SHA-256 in
   (2026-12-17) and KVM, and a KVM MSI route refusal no longer ends vslop
   ("Third review", R3-6). Open: instruction-emulation failures on WHP and
   unknown exit reasons.
+- **Status: fixed (2026-12-19, WP-G, branch wp-g-exits).** Nothing the
+  guest does after it starts ends vslop any more. Every `die()` reachable
+  while the machine runs - unknown exit reasons (both platforms, CPU 0 and
+  the other CPUs), KVM internal errors (emulation failure) and failed
+  entries, WHP's instruction emulator giving up (MMIO, port I/O, string
+  I/O), exit reason 5 outside the gdb give-back, a failed
+  `KVM_RUN`/`WHvRunVirtualProcessor`, and every KVM/WHP register or
+  interrupt call made while running (`KRUN()`/`CHECK()`) - now calls
+  `crash()`: the first reason is kept (`src/core/vm_crash.c`), every CPU
+  parks at the control port's stopping point (`ctl_held()`), and the
+  control port (`stat`: "crashed: REASON"; regs, read, text, screen,
+  snapshot save; `resume` and `snapshot load` refused), the window (title
+  "CRASHED: REASON", F11) and `-attach` stay up. `reset` makes a fresh VM
+  (`machine_reset()` clears the crash); `poweroff` exits nonzero.
+  `-on-crash exit` (the default when nothing could look: no `-control`,
+  window, `-attach` or service - scripted runs) keeps the old exit. Still
+  `die()`: start-up and option errors, and the hypervisor refusing to
+  create a VM or a vCPU (`vm_create()`, also during a reset) - not
+  guest-chosen, and with no VM there is nothing to keep. Out-of-memory
+  `die()`s in the VDI reader stay (start-up, and a guest cannot grow them
+  past the limits SEC-012 set). Tested: `tests/test_control.c`
+  (`test_crashed`), `tests/test_crash_linux.sh` on KVM (a real emulation
+  failure from `tests/crash_mmio.S`, -smp 2, and `VSLOP_DEBUG=crashtest`;
+  reset, exit codes), and on WHP (2026-12-19, through the manager: a real
+  WHP emulator failure on the I/O APIC page, and crashtest on CPU 0 and 1;
+  reset recovers, exit code 1 after a crash, 0 after recovery).
 
 ### SEC-010 - Guest output reaches the host terminal unfiltered
 

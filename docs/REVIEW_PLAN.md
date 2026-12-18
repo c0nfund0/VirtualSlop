@@ -73,7 +73,7 @@ Status: **valid** (still true at 81b5f41), **fixed**, **partly**,
 | S7 | = F4 (unhardened builds) | valid | P1 | S | Makefile, build.bat | - |
 | S8 | Supply chain: unchecked downloads, apt-taken deps, Actions pinned by tag | valid (checked: `fetch_libtpms.sh`, `fetch_sdl2.sh` use `apt-get download` unpinned; `actions/checkout@v4`, `ilammy/msvc-dev-cmd@v1`, `upload-artifact@v4`). CODING.md 8 + backlog 8 already require it. Guest tools disc is already pinned+hashed (`tools/guest-tools.lock`) | P1 | S | `tools/build_mingw_tpm.sh`, `tools/fetch_*.sh`, `.github/workflows/*` | owner OK for workflows |
 | S9 | Control token printed to stderr, ends in `console.log`; plain text in `vm.cfg` | valid (checked: `control.c` prints "listening on ..., token %s" always; `manager_core.h` writes `control = PORT,token=T`). Do not print a token the owner gave; owner-only DACL on the VM folder files | P2 | S | `src/ctl/control.c`, `src/manager_core.h`/`manager_win.c` | - |
-| S10 | Unhandled exit reasons `die()`, killing control too | valid (checked: `vslop.c` `default: die("Unhandled exit reason...")` x2, `vslop_kvm.c` x2 + internal error). SEC-009 partial | P2 | M | `src/vslop.c`, `src/vslop_kvm.c`, `src/ctl/control.c` (a "crashed" state) | - |
+| S10 | Unhandled exit reasons `die()`, killing control too | **fixed** (2026-12-19, WP-G): a "crashed" state; see WP-G below. Was: `vslop.c` `default: die("Unhandled exit reason...")` x2, `vslop_kvm.c` x2 + internal error. SEC-009 fixed | P2 | M | `src/vslop.c`, `src/vslop_kvm.c`, `src/ctl/control.c` (a "crashed" state) | - |
 | S11 | Manager `CreateProcessW(..., TRUE, ...)` inherits every inheritable handle | valid (checked `manager_win.c` 613, 754) | P2 | S | `src/manager_win.c` | - |
 | S12 | Non-Linux rename TOCTOU in `host_fs_posix.c` | n/a mostly: vslop's POSIX host is Linux only, where `renameat2(RENAME_NOREPLACE)` is used; the fallback runs only on ENOSYS/EINVAL (old kernel or a file system without it). Document | P3 | S | `src/host/host_fs_posix.c` comment | - |
 
@@ -169,7 +169,7 @@ Status: **valid** (still true at 81b5f41), **fixed**, **partly**,
 | B4 | Fuzz targets per parser, run continuously (ClusterFuzzLite) | agree for CI smoke (5 min/target); OSS-Fuzz later | P2 |
 | B5 | Sanitizers by default in debug builds, TSan on threaded code | mostly done in the tests (ASan/UBSan, TSan for the NAT thread); add `make debug` | P3 |
 | B6 | Least privilege everywhere | = F1, F2, F6, S9, D24 | - |
-| B7 | Fail closed but keep the control plane | = S10 | P2 |
+| B7 | Fail closed but keep the control plane | = S10; done (WP-G, 2026-12-19) | P2 |
 | B8 | Docs generated from code (option help, status) | P3: worthwhile only after C3 (one options table) | P3 |
 | B9 | Agents never hold signing keys / admin rights | agree, add to AGENTS.md rule 4 | P3 |
 | H1-H7 | The review's 7-step order (nohost, CI, build, transport, sandbox, restructure, secure profile) | adopted with changes: restructure is mostly done; transport after CI | - |
@@ -306,6 +306,14 @@ comment, C8, K9 message.
 vCPUs and mark the VM "crashed"; control, attach and snapshot stay up.
 Owns `src/vslop.c`, `src/vslop_kvm.c` (exit switch), `src/ctl/control.c`
 (after WP-F). Effort M; bench run on WHP needed.
+*Done (2026-12-19, branch wp-g-exits):* `src/core/vm_crash.c` (state,
+`-on-crash stop|exit`, `VSLOP_DEBUG=crashtest`), `crash()` in both
+platform files for every run-time `die()`/`CHECK()`, `ctl_held()` +
+stat/resume/snapshot/reset in control.c (small), window titles, exit code
+nonzero after a crash. Tests: test_control.c `test_crashed`,
+`tests/test_crash_linux.sh` (KVM; real emulation failure from
+`tests/crash_mmio.S`), and a WHP bench run through the manager (real
+emulator failure + crashtest on CPU 0 and 1, reset, exit codes). B7 done.
 
 **WP-H Sandbox (P2).** F6/S4. Step 1, cheap: Windows job object (no child
 processes, `JOB_OBJECT_LIMIT_ACTIVE_PROCESS` 1, kill-on-close) and process

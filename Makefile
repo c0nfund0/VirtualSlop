@@ -209,6 +209,7 @@ test: all
 	./tests/test_ahci.sh
 	./tests/test_usb.sh
 	./tests/test_power_button.sh
+	./tests/test_crash_linux.sh
 	./tests/test_attach.sh
 	./tests/test_close.sh
 	./tests/test_guest_tools.sh

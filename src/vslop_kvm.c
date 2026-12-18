@@ -115,6 +115,26 @@ void die(const char *fmt, ...)
     va_end(a);
     exit(2);
 }
+/* WP-G (SECURITY.md SEC-009): something during the run vslop cannot get
+ * past - a KVM call failed, or the guest made an exit vslop does not
+ * handle. -on-crash exit (and before the options are read): die() as
+ * before. stop: the process stays; every CPU parks at its stopping point
+ * (control.c's ctl_held()) and the control port and window stay up for the
+ * owner to decide (src/core/vm_crash.h). The caller carries on as if the
+ * call had worked and the CPU parks before its next guest entry. */
+static void crash(const char *fmt, ...)
+{
+    char b[400];
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(b, sizeof b, fmt, a);
+    va_end(a);
+    if (g_on_crash != VM_CRASH_STOP) die("%s", b);
+    if (vm_crash_set(b))
+        fprintf(stderr, "\nvslop: CRASHED: %s\nvslop: every CPU is stopped; the control port (stat, regs, read, screen,\n"
+                        "  snapshot save, reset, poweroff) and the window stay up (-on-crash exit: end instead)\n", b);
+    ctl_plat_kick(1);
+}
 void kick(void) { }  /* single-threaded: nothing to wake */
 
 /* ------------------------------------------------------- host services */
@@ -435,7 +455,10 @@ static int kioctl(int f, unsigned long req, void *arg)
     return rc;
 }
 
+/* KCHECK: setting the VM up (vm_create(), a CPU's start); a failure ends
+ * vslop. KRUN: while it runs; a failure is a crash (crash() above). */
 #define KCHECK(x, what) do { if ((x) < 0) die("%s: %s", what, strerror(errno)); } while (0)
+#define KRUN(x, what) do { if ((x) < 0) crash("%s: %s", what, strerror(errno)); } while (0)
 
 /* The host's CPUID, so CPU-detection code sees a real CPU, minus what this
  * machine lacks: KVM's paravirtual interfaces (WHP has none, and a guest
@@ -522,7 +545,8 @@ static void *ap_main(void *arg)
         k->immediate_exit = 0;
         if (rc < 0) {
             if (errno == EINTR || errno == EAGAIN) continue;
-            die("KVM_RUN (CPU %d): %s", (int)(a - aps), strerror(errno));
+            crash("KVM_RUN (CPU %d): %s", (int)(a - aps), strerror(errno));
+            continue;   /* parks at ctl_ap_point() */
         }
         if (k->exit_reason == KVM_EXIT_INTR || k->exit_reason == KVM_EXIT_IRQ_WINDOW_OPEN) continue;
         /* SECURITY.md SEC-009: a triple fault resets a real PC; exiting the
@@ -532,6 +556,11 @@ static void *ap_main(void *arg)
          * already does for a->stop/g_quit. */
         if (k->exit_reason == KVM_EXIT_SHUTDOWN) { ATOM_XCHG(&g_reset, 1); break; }
         if (!ap_lock(a)) break;
+        if (vm_crash_test()) {   /* VSLOP_DEBUG=crashtest */
+            crash("Unhandled KVM exit reason %u on CPU %d (simulated: VSLOP_DEBUG=crashtest)", k->exit_reason, (int)(a - aps));
+            UNLOCK();
+            continue;
+        }
         switch (k->exit_reason) {
         case KVM_EXIT_IO: {
             uint8_t *data = (uint8_t *)k + k->io.data_offset;
@@ -553,7 +582,12 @@ static void *ap_main(void *arg)
             break; }
         case KVM_EXIT_IOAPIC_EOI: ioapic_eoi(k->eoi.vector); break;
         case KVM_EXIT_DEBUG: kvm_debug_exit(a->fd, (int)(a - aps), k); break;
-        default: die("Unhandled KVM exit reason %u on CPU %d", k->exit_reason, (int)(a - aps));
+        case KVM_EXIT_FAIL_ENTRY:
+            crash("KVM entry failed on CPU %d, hardware reason 0x%llX", (int)(a - aps),
+                  (unsigned long long)k->fail_entry.hardware_entry_failure_reason);
+            break;
+        case KVM_EXIT_INTERNAL_ERROR: crash("KVM internal error on CPU %d, suberror %u", (int)(a - aps), k->internal.suberror); break;
+        default: crash("Unhandled KVM exit reason %u on CPU %d", k->exit_reason, (int)(a - aps));
         }
         UNLOCK();
     }
@@ -628,7 +662,7 @@ void hv_msi_pin(int pin, uint64_t addr, uint32_t data)
         }
     }
     struct kvm_irq_level l = { .irq = (uint32_t)pin, .level = 1 };
-    KCHECK(kioctl(vm_fd, KVM_IRQ_LINE, &l), "KVM_IRQ_LINE");
+    KRUN(kioctl(vm_fd, KVM_IRQ_LINE, &l), "KVM_IRQ_LINE");
     l.level = 0;
     kioctl(vm_fd, KVM_IRQ_LINE, &l);
 }
@@ -744,8 +778,8 @@ static int seg_in(struct kvm_segment *d, const SegReg *s)
 }
 void regs_get(struct Regs *r)
 {
-    KCHECK(kioctl(vcpu_fd, KVM_GET_REGS, &k_regs), "KVM_GET_REGS");
-    KCHECK(kioctl(vcpu_fd, KVM_GET_SREGS, &k_sregs), "KVM_GET_SREGS");
+    KRUN(kioctl(vcpu_fd, KVM_GET_REGS, &k_regs), "KVM_GET_REGS");
+    KRUN(kioctl(vcpu_fd, KVM_GET_SREGS, &k_sregs), "KVM_GET_SREGS");
     r->rax = k_regs.rax; r->rcx = k_regs.rcx; r->rdx = k_regs.rdx; r->rbx = k_regs.rbx;
     r->rsp = k_regs.rsp; r->rbp = k_regs.rbp; r->rsi = k_regs.rsi; r->rdi = k_regs.rdi;
     r->rip = k_regs.rip; r->rfl = k_regs.rflags;
@@ -757,12 +791,12 @@ void regs_set(const struct Regs *r)
     k_regs.rax = r->rax; k_regs.rcx = r->rcx; k_regs.rdx = r->rdx; k_regs.rbx = r->rbx;
     k_regs.rsp = r->rsp; k_regs.rbp = r->rbp; k_regs.rsi = r->rsi; k_regs.rdi = r->rdi;
     k_regs.rip = r->rip; k_regs.rflags = r->rfl | 2;
-    KCHECK(kioctl(vcpu_fd, KVM_SET_REGS, &k_regs), "KVM_SET_REGS");
+    KRUN(kioctl(vcpu_fd, KVM_SET_REGS, &k_regs), "KVM_SET_REGS");
     int ch = seg_in(&k_sregs.es, &r->es);
     ch |= seg_in(&k_sregs.cs, &r->cs);
     ch |= seg_in(&k_sregs.ss, &r->ss);
     ch |= seg_in(&k_sregs.ds, &r->ds);
-    if (ch) KCHECK(kioctl(vcpu_fd, KVM_SET_SREGS, &k_sregs), "KVM_SET_SREGS");
+    if (ch) KRUN(kioctl(vcpu_fd, KVM_SET_SREGS, &k_sregs), "KVM_SET_SREGS");
     flags_stale = 1;
 }
 
@@ -776,7 +810,7 @@ int hv_intr_ready(void)
 void hv_intr_inject(uint8_t vec)
 {
     struct kvm_interrupt irq = { .irq = vec };
-    KCHECK(kioctl(vcpu_fd, KVM_INTERRUPT, &irq), "KVM_INTERRUPT");
+    KRUN(kioctl(vcpu_fd, KVM_INTERRUPT, &irq), "KVM_INTERRUPT");
     flags_stale = 1;  /* one per entry */
 }
 void hv_intr_window(void) { run->request_interrupt_window = 1; }
@@ -1119,7 +1153,7 @@ static void kvm_debug_exit(int fd, int cpu, const struct kvm_run *k)
 
 void cpu_enter_pm32(uint32_t eip, uint32_t esi, uint32_t gdt_base, uint16_t gdt_limit)
 {
-    KCHECK(kioctl(vcpu_fd, KVM_GET_SREGS, &k_sregs), "KVM_GET_SREGS");
+    KRUN(kioctl(vcpu_fd, KVM_GET_SREGS, &k_sregs), "KVM_GET_SREGS");
     struct kvm_segment s = { .base = 0, .limit = 0xFFFFFFFFu, .selector = 0x10, .type = 0xB,
                              .present = 1, .dpl = 0, .db = 1, .s = 1, .l = 0, .g = 1 };
     k_sregs.cs = s;
@@ -1129,10 +1163,10 @@ void cpu_enter_pm32(uint32_t eip, uint32_t esi, uint32_t gdt_base, uint16_t gdt_
     k_sregs.idt.base = 0; k_sregs.idt.limit = 0;
     k_sregs.cr0 = 0x11;  /* PE + ET */
     k_sregs.cr3 = 0; k_sregs.cr4 = 0; k_sregs.efer = 0;
-    KCHECK(kioctl(vcpu_fd, KVM_SET_SREGS, &k_sregs), "KVM_SET_SREGS");
+    KRUN(kioctl(vcpu_fd, KVM_SET_SREGS, &k_sregs), "KVM_SET_SREGS");
     memset(&k_regs, 0, sizeof k_regs);
     k_regs.rip = eip; k_regs.rsi = esi; k_regs.rflags = 2;
-    KCHECK(kioctl(vcpu_fd, KVM_SET_REGS, &k_regs), "KVM_SET_REGS");
+    KRUN(kioctl(vcpu_fd, KVM_SET_REGS, &k_regs), "KVM_SET_REGS");
     flags_stale = 1;
 }
 
@@ -1146,6 +1180,7 @@ static void handle_io(void)
     if (port == 0xE0 && out && sz == 1 && k->io.count == 1) {
         Regs r;
         regs_get(&r);
+        if (vm_crashed) return;   /* KVM would not give the registers: nothing to run the BIOS call on */
         if (r.cs.Base == 0xF0000 && r.rip >= 0x100 && r.rip < 0x900) {
             /* Built-in BIOS service. Where RIP points at this exit depends on
              * the KVM version and path: current kernels' fast-PIO path leaves
@@ -1631,6 +1666,10 @@ static void usage(void)
          "            127.0.0.1 unless ADDR given; a random token is printed if none is given.\n"
          "            Full control of this machine: see README.md. Without a batch option\n"
          "            and a terminal, runs until stopped\n"
+         "  -on-crash stop|exit  the hypervisor fails or the guest does what vslop cannot handle:\n"
+         "            stop = every CPU stops, the control port and window stay (stat says why;\n"
+         "            reset or poweroff), exit = vslop ends; default stop with -control or a\n"
+         "            window, else exit\n"
          "  -werror stop|report  a disk write the host drive refuses (full): stop = pause the\n"
          "            machine and retry it (default), report = the guest gets a disk error\n"
          "  -disk-reserve MB  pause the machine while the drive holding a writable disk image\n"
@@ -1665,6 +1704,7 @@ int main(int argc, char **argv)
         }
         else if (!strcmp(a, "-compact") && i + 1 < argc) return disk_compact(argv[i + 1]) ? 0 : 1;
         else if (disk_guard_option(argc, argv, &i)) { }   /* -werror, -disk-reserve */
+        else if (vm_crash_option(argc, argv, &i)) { }     /* -on-crash */
         else if (!strcmp(a, "-m") && i + 1 < argc) { ram_set_mb(strtoull(argv[++i], NULL, 10)); ram_given = 1; }
         else if (!strcmp(a, "-kernel") && i + 1 < argc) kernel = argv[++i];
         else if (!strcmp(a, "-bios") && i + 1 < argc) bios = argv[++i];
@@ -1782,6 +1822,7 @@ int main(int argc, char **argv)
      * the serial console (-bios), if anything */
     g_interactive = !batch && isatty(STDIN_FILENO) && isatty(STDOUT_FILENO) && (!g_sdl || g_serial);
     g_hold = (ctl_cfg.on || g_sdl) && !batch && !g_interactive;   /* run until stopped */
+    vm_crash_policy(ctl_cfg.on || g_sdl);   /* -on-crash default: stop when the control port or a window can look */
     if (g_sdl && !batch && !g_serial) fprintf(stderr, "vslop: running in a window; close it to quit\n");
 
     ram = mmap(NULL, ram_size + ram_high + fw_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);   /* guest-ram-setup */
@@ -1830,6 +1871,7 @@ int main(int argc, char **argv)
         if (ATOM_XCHG(&g_reset, 0)) machine_reset();
         machine_poll();
         inject();
+        if (vm_crashed) continue;   /* a KVM call just failed: park (ctl_cpu0_point) before running */
         wake_arm();
         UNLOCK();                 /* the other CPUs may touch devices while this one runs */
         int rc = ioctl(vcpu_fd, KVM_RUN, 0);
@@ -1842,9 +1884,14 @@ int main(int argc, char **argv)
                 g_dead_halt = 1; ATOM_XCHG(&g_quit, 1);
             }
             if (errno == EINTR || errno == EAGAIN) continue;
-            die("KVM_RUN: %s", strerror(errno));
+            crash("KVM_RUN: %s", strerror(errno));
+            continue;
         }
         flags_stale = 0;
+        if (vm_crash_test()) {   /* VSLOP_DEBUG=crashtest */
+            crash("Unhandled KVM exit reason %u (simulated: VSLOP_DEBUG=crashtest)", k->exit_reason);
+            continue;
+        }
         switch (k->exit_reason) {
         case KVM_EXIT_IO: handle_io(); break;
         case KVM_EXIT_HLT:
@@ -1881,11 +1928,14 @@ int main(int argc, char **argv)
          * same-iteration reset request, not a new synchronization path. */
         case KVM_EXIT_SHUTDOWN: ATOM_XCHG(&g_reset, 1); break;
         case KVM_EXIT_FAIL_ENTRY:
-            die("KVM entry failed, hardware reason 0x%llX",
-                (unsigned long long)k->fail_entry.hardware_entry_failure_reason);
+            crash("KVM entry failed, hardware reason 0x%llX",
+                  (unsigned long long)k->fail_entry.hardware_entry_failure_reason);
             break;
-        case KVM_EXIT_INTERNAL_ERROR: die("KVM internal error, suberror %u", k->internal.suberror); break;
-        default: die("Unhandled KVM exit reason %u", k->exit_reason);
+        case KVM_EXIT_INTERNAL_ERROR:   /* e.g. an instruction KVM cannot emulate on a device's memory */
+            crash("KVM internal error, suberror %u%s", k->internal.suberror,
+                  k->internal.suberror == KVM_INTERNAL_ERROR_EMULATION ? " (instruction emulation failed)" : "");
+            break;
+        default: crash("Unhandled KVM exit reason %u", k->exit_reason);
         }
     }
 
@@ -1895,17 +1945,19 @@ int main(int argc, char **argv)
     sdl_close();
 #endif
     if (screenshot && vga_screenshot(screenshot)) fprintf(stderr, "vslop: screen saved to %s\n", screenshot);
+    if (vm_crashed) fprintf(stderr, "%svslop: ended while crashed: %s\n", g_serial ? "\n" : "", vm_crash_reason());
+#define END(rc) (vm_crashed ? 2 : (rc))   /* crashed: as the old exit (die()) */
     if (g_serial) {
         if (g_dead_halt) fprintf(stderr, "\nvslop: guest halted with interrupts disabled\n");
         if (g_poweroff) fprintf(stderr, "\nvslop: guest powered off\n");
         if (g_timed_out) fprintf(stderr, "\nvslop: stopped at the %.0f s timeout\n", g_timeout);
-        if (g_failed) { printf("\nFAIL: guest printed \"%s\"\n", g_failon); return 1; }
-        if (g_interactive || !g_expect) return 0;
+        if (g_failed) { printf("\nFAIL: guest printed \"%s\"\n", g_failon); return END(1); }
+        if (g_interactive || !g_expect) return END(0);
         int found = strstr(serial_log, g_expect) != NULL;
         printf("\n%s: %s\n", found ? "PASS" : "FAIL", g_expect);
-        return found ? 0 : 1;
+        return END(found ? 0 : 1);
     }
-    if (g_interactive || (g_sdl && !batch)) return 0;
+    if (g_interactive || (g_sdl && !batch)) return END(0);
     char line[81];
     printf("---- final screen ----\n");
     for (int row = 0; row < 25; row++) { screen_row(row, line); if (line[0]) printf("%s\n", line); }
@@ -1915,9 +1967,9 @@ int main(int argc, char **argv)
     if (g_dead_halt) printf("guest halted with interrupts disabled\n");
     if (g_poweroff) printf("guest powered off\n");
     if (g_timed_out) printf("stopped at the %.0f s timeout\n", g_timeout);
-    if (g_failed) { printf("FAIL: guest printed \"%s\"\n", g_failon); return 1; }
-    if (!g_expect) return 0;
+    if (g_failed) { printf("FAIL: guest printed \"%s\"\n", g_failon); return END(1); }
+    if (!g_expect) return END(0);
     int found = screen_has(g_expect);
     printf("%s: %s\n", found ? "PASS" : "FAIL", g_expect);
-    return found ? 0 : 1;
+    return END(found ? 0 : 1);
 }

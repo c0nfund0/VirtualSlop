@@ -66,6 +66,7 @@ static int g_close = CLOSE_ASK;   /* -close */
 
 static void vslop_exit(unsigned code)
 {
+    if (!code && vm_crashed) code = 1;   /* ended while crashed (vm_crash.h): as the old die() */
     att_end();
     closewin_end();
     svc_exit(code);
@@ -104,7 +105,32 @@ void die(const char *fmt, ...)
     if (!g_serial && !g_headless) MessageBoxA(NULL, b, "vslop", MB_ICONERROR);
     vslop_exit(1);
 }
+/* WP-G (SECURITY.md SEC-009): something during the run vslop cannot get
+ * past - a WHP call failed, the instruction emulator gave up, or an exit
+ * vslop does not handle. -on-crash exit (and before the options are read):
+ * die() as before. stop: the process stays; every CPU parks at its
+ * stopping point (control.c's ctl_held()); the control port, the window
+ * (title: CRASHED; F11 resets) and -attach stay up for the owner to decide
+ * (src/core/vm_crash.h). The caller carries on as if the call had worked
+ * and the CPU parks before its next guest entry. */
+static void crash(const char *fmt, ...)
+{
+    char b[400];
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(b, sizeof b, fmt, a);
+    va_end(a);
+    if (g_on_crash != VM_CRASH_STOP) die("%s", b);
+    if (vm_crash_set(b))
+        fprintf(stderr, "\nvslop: CRASHED: %s\nvslop: every CPU is stopped; the control port (stat, regs, read, screen,\n"
+                        "  snapshot save, reset, poweroff), the window (F11 resets) and -attach stay up\n", b);
+    ctl_plat_kick(1);
+}
+/* CHECK: a WHP call while the machine runs; a failure is a crash().
+ * CHECK_SETUP: creating the partition (vm_create()); a failure ends vslop. */
 #define CHECK(x) do { HRESULT _h = (x); if (FAILED(_h)) \
+    crash("%s failed: 0x%08lX", #x, (unsigned long)_h); } while (0)
+#define CHECK_SETUP(x) do { HRESULT _h = (x); if (FAILED(_h)) \
     die("%s failed: 0x%08lX", #x, (unsigned long)_h); } while (0)
 
 void kick(void)
@@ -767,7 +793,7 @@ void vm_create(void)
     WHV_PARTITION_HANDLE p;
     WHV_PARTITION_PROPERTY pp;
     memset(&pp, 0, sizeof pp);
-    CHECK(WHvCreatePartition(&p));
+    CHECK_SETUP(WHvCreatePartition(&p));
     if (g_nested) nested_enable(p);
     {
         /* The hypervisor emulates each CPU's local APIC (xAPIC mode), when
@@ -802,7 +828,7 @@ void vm_create(void)
     }
     memset(&pp, 0, sizeof pp);
     pp.ProcessorCount = (UINT32)g_ncpu;
-    CHECK(WHvSetPartitionProperty(p, WHvPartitionPropertyCodeProcessorCount, &pp, sizeof pp));
+    CHECK_SETUP(WHvSetPartitionProperty(p, WHvPartitionPropertyCodeProcessorCount, &pp, sizeof pp));
     {
         /* An operating system must not be told about hardware this machine
          * lacks. Ask to see CPUID for the three leaves that could do so (see
@@ -877,18 +903,18 @@ void vm_create(void)
         if (FAILED(hs) && g_nested)
             die("WHvSetupPartition failed with -nested: 0x%08lX; try without -nested "
                 "(see docs/WHP_VERIFY.md item 8)", (unsigned long)hs);
-        CHECK(hs);
+        CHECK_SETUP(hs);
     }
-    CHECK(WHvMapGpaRange(p, ram, 0, ram_size,   /* guest-ram-setup */
+    CHECK_SETUP(WHvMapGpaRange(p, ram, 0, ram_size,   /* guest-ram-setup */
           WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute));
     if (ram_high)   /* the rest of RAM, from 4 GB up */
-        CHECK(WHvMapGpaRange(p, ram + ram_size, RAM_HIGH_BASE, ram_high,   /* guest-ram-setup */
+        CHECK_SETUP(WHvMapGpaRange(p, ram + ram_size, RAM_HIGH_BASE, ram_high,   /* guest-ram-setup */
               WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute));
     if (fw_size)    /* firmware just below 4 GB; its flash part (-bios-vars) is a device */
-        CHECK(WHvMapGpaRange(p, fw_mem + fw_flash_len, FW_BASE + fw_flash_len, fw_size - fw_flash_len,
+        CHECK_SETUP(WHvMapGpaRange(p, fw_mem + fw_flash_len, FW_BASE + fw_flash_len, fw_size - fw_flash_len,
               WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute));
     for (int i = 0; i < 4; i++) if (hv_maps[i].size) hv_map_apply(p, i);   /* device memory */
-    for (int i = 0; i < g_ncpu; i++) CHECK(WHvCreateVirtualProcessor(p, (UINT32)i, 0));
+    for (int i = 0; i < g_ncpu; i++) CHECK_SETUP(WHvCreateVirtualProcessor(p, (UINT32)i, 0));
     EnterCriticalSection(&hv_map_lock);
     g_part = p;
     LeaveCriticalSection(&hv_map_lock);
@@ -920,7 +946,7 @@ void vm_create(void)
         WHV_REGISTER_VALUE av;
         memset(&av, 0, sizeof av);
         av.InternalActivity.StartupSuspend = 1;
-        CHECK(WHvSetVirtualProcessorRegisters(p, (UINT32)i, &an, 1, &av));
+        CHECK_SETUP(WHvSetVirtualProcessorRegisters(p, (UINT32)i, &an, 1, &av));
         ap_start(i);
     }
 }
@@ -952,7 +978,7 @@ static void io_string(WHV_RUN_VP_EXIT_CONTEXT *ex)
     HRESULT hr = WHvEmulatorTryIoEmulation(emu(), (VOID *)(uintptr_t)0, &ex->VpContext, &ex->IoPortAccess, &st);
     if (t0) { xst.io++; xst.io_ns += host_ns() - t0; }
     if (FAILED(hr) || !st.EmulationSuccessful)
-        die("Could not emulate string I/O on port 0x%X (rip=0x%llX, status 0x%X)", (unsigned)ex->IoPortAccess.PortNumber,
+        crash("Could not emulate string I/O on port 0x%X (rip=0x%llX, status 0x%X)", (unsigned)ex->IoPortAccess.PortNumber,
             (unsigned long long)ex->VpContext.Rip, (unsigned)st.AsUINT32);
 }
 
@@ -972,6 +998,7 @@ static void handle_io(WHV_RUN_VP_EXIT_CONTEXT *ex)
         int vec = (int)(off / 8);
         Regs r;
         regs_get(&r);
+        if (vm_crashed) return;   /* WHP would not give the registers */
         r.rip = rip;
         bios_trap(&r, vec);
         regs_set(&r);
@@ -1255,7 +1282,7 @@ static DWORD WINAPI ap_thread(LPVOID arg)
         ctl_ap_point((int)vp, &a->stop);   /* control port: paused */
         if (a->stop || g_quit) break;
         HRESULT hr = WHvRunVirtualProcessor(g_part, vp, &ex, sizeof ex);
-        if (FAILED(hr)) die("WHvRunVirtualProcessor (CPU %u) failed: 0x%08lX", vp, (unsigned long)hr);
+        if (FAILED(hr)) { crash("WHvRunVirtualProcessor (CPU %u) failed: 0x%08lX", vp, (unsigned long)hr); continue; }
         if (ex.ExitReason != WHvRunVpExitReasonInvalidVpRegisterValue) whp_dbg[vp].inj = -1;   /* a give-back took */
         if (ex.ExitReason == WHvRunVpExitReasonCanceled) continue;
         if (ex.ExitReason == WHvRunVpExitReasonX64Halt) { Sleep(1); continue; }   /* see WHP_VERIFY.md */
@@ -1266,6 +1293,11 @@ static DWORD WINAPI ap_thread(LPVOID arg)
          * a->stop/g_quit. */
         if (ex.ExitReason == WHvRunVpExitReasonUnrecoverableException) { InterlockedExchange(&g_reset, 1); break; }
         if (!ap_lock(a)) break;
+        if (vm_crash_test()) {   /* VSLOP_DEBUG=crashtest */
+            crash("Unhandled exit reason 0x%X on CPU %u (simulated: VSLOP_DEBUG=crashtest)", (unsigned)ex.ExitReason, vp);
+            UNLOCK();
+            continue;
+        }
         WHV_EMULATOR_STATUS st;
         st.AsUINT32 = 0;
         switch (ex.ExitReason) {
@@ -1273,21 +1305,22 @@ static DWORD WINAPI ap_thread(LPVOID arg)
             { uint64_t t0 = xt_on() ? host_ns() : 0;
             hr = WHvEmulatorTryIoEmulation(emu(), (VOID *)(uintptr_t)vp, &ex.VpContext, &ex.IoPortAccess, &st);
             if (t0) { xst.io++; xst.io_ns += host_ns() - t0; } }
-            if (FAILED(hr) || !st.EmulationSuccessful) die("Could not emulate port I/O on CPU %u (status 0x%X)", vp, (unsigned)st.AsUINT32);
+            if (FAILED(hr) || !st.EmulationSuccessful) crash("Could not emulate port I/O on CPU %u (status 0x%X)", vp, (unsigned)st.AsUINT32);
             break;
         case WHvRunVpExitReasonMemoryAccess:
             { uint64_t t0 = xt_on() ? host_ns() : 0;
             hr = WHvEmulatorTryMmioEmulation(emu(), (VOID *)(uintptr_t)vp, &ex.VpContext, &ex.MemoryAccess, &st);
             if (t0) { xst.mmio++; xst.mmio_ns += host_ns() - t0; } }
             if (FAILED(hr) || !st.EmulationSuccessful)
-                die("Could not emulate the access to guest address 0x%llX on CPU %u", (unsigned long long)ex.MemoryAccess.Gpa, vp);
+                crash("Could not emulate the access to guest address 0x%llX on CPU %u (rip=0x%llX, status 0x%X)",
+                      (unsigned long long)ex.MemoryAccess.Gpa, vp, (unsigned long long)ex.VpContext.Rip, (unsigned)st.AsUINT32);
             break;
         case WHvRunVpExitReasonX64ApicEoi: ioapic_eoi((uint8_t)ex.ApicEoi.InterruptVector); break;
         case WHvRunVpExitReasonX64Cpuid: cpuid_exit(vp, &ex); break;
         case WHvRunVpExitReasonX64MsrAccess: msr_exit(vp, &ex); break;
         case WHvRunVpExitReasonException: whp_exception(vp, &ex); break;
         case WHvRunVpExitReasonInvalidVpRegisterValue: whp_bad_vp_state(vp); break;
-        default: die("Unhandled exit reason 0x%X on CPU %u", (unsigned)ex.ExitReason, vp);
+        default: crash("Unhandled exit reason 0x%X on CPU %u", (unsigned)ex.ExitReason, vp);
         }
         UNLOCK();
     }
@@ -2037,7 +2070,7 @@ static void whp_give_back(UINT32 vp, int from)
 static void whp_bad_vp_state(UINT32 vp)
 {
     WhpDbg *w = vp < 64 ? &whp_dbg[vp] : NULL;
-    if (!w || w->inj < 0) die("Unhandled exit reason 0x5 (invalid register value) on CPU %u", vp);
+    if (!w || w->inj < 0) { crash("Unhandled exit reason 0x5 (invalid register value) on CPU %u", vp); return; }
     int m = w->inj;
     whp_inj_bad |= 1u << m;
     fprintf(stderr, "vslop: gdb: WHP could not run CPU %u after handing the guest its #%s back (way %d); %s\n",
@@ -2060,6 +2093,7 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
         if (InterlockedExchange(&g_reset, 0)) machine_reset();
         machine_poll();
         inject();
+        if (vm_crashed) continue;   /* a WHP call just failed: park (ctl_cpu0_point) before running */
         UNLOCK();
         HRESULT hr = WHvRunVirtualProcessor(g_part, 0, &ex, sizeof ex);
         LOCK();
@@ -2070,7 +2104,11 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
         if (intr_dbg > 0 && intr_left > 0 && ex.ExitReason == WHvRunVpExitReasonX64IoPortAccess)
             fprintf(stderr, "  port %X %s size %d\n", (unsigned)ex.IoPortAccess.PortNumber,
                     ex.IoPortAccess.AccessInfo.IsWrite ? "out" : "in", (int)ex.IoPortAccess.AccessInfo.AccessSize);
-        if (FAILED(hr)) die("WHvRunVirtualProcessor failed: 0x%08lX", (unsigned long)hr);
+        if (FAILED(hr)) { crash("WHvRunVirtualProcessor failed: 0x%08lX", (unsigned long)hr); continue; }
+        if (vm_crash_test()) {   /* VSLOP_DEBUG=crashtest */
+            crash("Unhandled exit reason 0x%X (simulated: VSLOP_DEBUG=crashtest)", (unsigned)ex.ExitReason);
+            continue;
+        }
         if (ex.ExitReason != WHvRunVpExitReasonInvalidVpRegisterValue) whp_dbg[0].inj = -1;   /* a give-back took */
         switch (ex.ExitReason) {
         case WHvRunVpExitReasonX64IoPortAccess: handle_io(&ex); break;
@@ -2099,7 +2137,7 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
             HRESULT hr = WHvEmulatorTryMmioEmulation(emu(), NULL, &ex.VpContext, &ex.MemoryAccess, &st);
             if (t0) { xst.mmio++; xst.mmio_ns += host_ns() - t0; }
             if (FAILED(hr) || !st.EmulationSuccessful)
-                die("Could not emulate the access to guest address 0x%llX (rip=0x%llX, status 0x%X)",
+                crash("Could not emulate the access to guest address 0x%llX (rip=0x%llX, status 0x%X)",
                     (unsigned long long)ex.MemoryAccess.Gpa, (unsigned long long)ex.VpContext.Rip,
                     (unsigned)st.AsUINT32);
             break; }
@@ -2112,14 +2150,15 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
             break;
         case WHvRunVpExitReasonException: whp_exception(0, &ex); break;
         case WHvRunVpExitReasonInvalidVpRegisterValue: whp_bad_vp_state(0); break;
-        default: die("Unhandled exit reason 0x%X", (unsigned)ex.ExitReason);
+        default: crash("Unhandled exit reason 0x%X", (unsigned)ex.ExitReason);
         }
     }
     if (g_poweroff) {   /* the guest switched the machine off (ACPI S5) */
         console_restore();
-        fprintf(stderr, "\nvslop: guest powered off\n");
+        if (vm_crashed) fprintf(stderr, "\nvslop: switched off while crashed: %s\n", vm_crash_reason());
+        else fprintf(stderr, "\nvslop: guest powered off\n");
         machine_save_state();
-        vslop_exit(0);
+        vslop_exit(0);   /* 1 if crashed */
     }
     UNLOCK();
     return 0;
@@ -2560,18 +2599,22 @@ static void render(HDC dc)
 static int title_cap = -1, title_fi = -1;
 static unsigned title_disk = ~0u;
 static const char *title_note;
+static int title_crash = -1;
 static void win_title(HWND h)
 {
     int fi = g_kbd_fi;
     unsigned dg = disk_hold_gen;   /* a held disk write (disk_guard.h) puts its message in the title */
     const char *note = closewin_title_note();   /* "shutting down" after the close dialog's Shut down */
-    if (title_cap == mouse_cap && title_fi == fi && title_disk == dg && title_note == note) return;
-    title_cap = mouse_cap; title_fi = fi; title_disk = dg; title_note = note;
+    int crashed = vm_crashed != 0;   /* the machine crashed (vm_crash.h): the title says why */
+    if (title_cap == mouse_cap && title_fi == fi && title_disk == dg && title_note == note && title_crash == crashed) return;
+    title_cap = mouse_cap; title_fi = fi; title_disk = dg; title_note = note; title_crash = crashed;
     char t[900], m[768];
     LOCK();
     int held = disk_guard_msg(m, sizeof m);
+    if (crashed) snprintf(m, sizeof m, "%s", vm_crash_reason());
     UNLOCK();
-    if (held) snprintf(t, sizeof t, "vslop " VSLOP_VERSION_NUM " - PAUSED: %s%s", m, note);
+    if (crashed) snprintf(t, sizeof t, "vslop " VSLOP_VERSION_NUM " - CRASHED: %s (F11 resets)%s", m, note);
+    else if (held) snprintf(t, sizeof t, "vslop " VSLOP_VERSION_NUM " - PAUSED: %s%s", m, note);
     else
         snprintf(t, sizeof t, "vslop " VSLOP_VERSION_NUM " - %s - paste: %s (Ctrl+Shift+K)%s",
                  mouse_cap ? "mouse captured (F12 releases, F11 resets)" : "click to capture mouse (F11 reset)",
@@ -3057,6 +3100,10 @@ static void usage(void)
          "  vslop -version\n"
          "  vslop -create disk.img SIZE_MB\n"
          "  vslop -compact IMAGE   give an image's unused space back to the drive (VM stopped)\n\n"
+         "  -on-crash stop|exit  the hypervisor fails or the guest does what vslop cannot handle:\n"
+         "            stop = every CPU stops, the control port and window stay (stat says why;\n"
+         "            reset or poweroff), exit = vslop ends; default stop with -control or a\n"
+         "            window, else exit\n"
          "  -werror stop|report  a disk write the host drive refuses (full): stop = pause the\n"
          "           machine and retry it (default), report = the guest gets a disk error\n"
          "  -disk-reserve MB  pause the machine while the drive holding a writable disk image\n"
@@ -3212,6 +3259,7 @@ static int vslop_main(int argc, char **argv)
         }
         else if (!strcmp(argv[i], "-compact") && i + 1 < argc) return disk_compact(argv[i + 1]) ? 0 : 1;
         else if (disk_guard_option(argc, argv, &i)) { }   /* -werror, -disk-reserve */
+        else if (vm_crash_option(argc, argv, &i)) { }     /* -on-crash */
         else if (!strcmp(argv[i], "-m") && i + 1 < argc) { ram_set_mb(_strtoui64(argv[++i], NULL, 10)); ram_given = 1; }
         else if (!strcmp(argv[i], "-kernel") && i + 1 < argc) kernel = argv[++i];
         else if (!strcmp(argv[i], "-bios") && i + 1 < argc) bios = argv[++i];
@@ -3295,6 +3343,10 @@ static int vslop_main(int argc, char **argv)
     }
     if (!hda && !fda && !iso && !kernel && !bios) { usage(); return 1; }
     if (svc.on) g_headless = 1;
+    /* -on-crash default: stop when something can look at the stopped
+     * machine - the control port, a window (not -kernel alone), -attach,
+     * the service - else exit as before */
+    vm_crash_policy(ctl_cfg.on || att.name[0] || svc.on || (!g_headless && !(kernel && !bios)));
     if (bios) fw_load(bios);
     if (kernel || bios) {   /* a firmware's console is the serial port for now */
         g_serial = 1;
