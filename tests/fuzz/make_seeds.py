@@ -618,6 +618,20 @@ def repros():
     p.ram(0x10000, dcbaa).ram(0x15000, bytes(ictx)).ram(0x14000, cmds).ram(0x1A000, ring)
     p.mw(0, 0x2000, 4, 0).mw(0, 0x2004, 4, 2)
     out["xhci-out-ring-loop"] = p
+    # review D13: a slot whose DCBAA entry is 0; every command that touches
+    # its device context (Configure, Evaluate, Reset/Stop EP, Set TR Dequeue,
+    # Reset Device) and doorbells for it wrote at guest-physical 0. Runs
+    # clean either way (that is guest memory); the check is tests/test_xhci.c.
+    cmds = trb(0, 0, 9 << 10 | 1) + trb(0x15000, 0, 12 << 10 | 1 << 24 | 1) + trb(0x15000, 0, 13 << 10 | 1 << 24 | 1) \
+        + trb(0, 0, 14 << 10 | 1 << 24 | 1 << 16 | 1) + trb(0, 0, 15 << 10 | 1 << 24 | 1 << 16 | 1) \
+        + trb(0x16000 | 1, 0, 16 << 10 | 1 << 24 | 1 << 16 | 1) + trb(0, 0, 17 << 10 | 1 << 24 | 1)
+    p = P(0, bytes([0xAA]) * 64)
+    p.mw(0, 0x40 + 0x30, 4, 0x10000).mw(0, 0x40 + 0x34, 4, 0).mw(0, 0x40 + 0x38, 4, 8).mw(0, 0x40 + 0x18, 4, 0x14000 | 1).mw(0, 0x40 + 0x1C, 4, 0)
+    p.ram(0x12000, le64(0x13000) + le32(16, 0))
+    p.mw(0, 0x1028, 4, 1).mw(0, 0x1038, 4, 0x13000).mw(0, 0x103C, 4, 0).mw(0, 0x1030, 4, 0x12000).mw(0, 0x1034, 4, 0)
+    p.mw(0, 0x40, 4, 1).ram(0x10000, le64(0, 0)).ram(0x15000, bytes([0xFF]) * 64).ram(0x14000, cmds)
+    p.mw(0, 0x2000, 4, 0).mw(0, 0x2004, 4, 1).mw(0, 0x2004, 4, 2).mw(0, 0x2004, 4, 3)
+    out["xhci-no-device-context"] = p
     return out
 
 
