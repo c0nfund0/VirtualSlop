@@ -47,6 +47,7 @@ void plat_lock(void) { EnterCriticalSection(&g_lock); }
 void plat_unlock(void) { LeaveCriticalSection(&g_lock); }
 
 #include "core/vslop_core.h"   /* the machine: every module's interface */
+#include "version.h"
 const int snap_plat_here = SNAP_PLAT_WHP;   /* src/core/vslop_snap.h: whose CPU-state encoding a snapshot holds */
 /* src/plat.h's SegReg is laid out as WHV_X64_SEGMENT_REGISTER, so whole
  * registers (limit and attributes too) go in and out unchanged. */
@@ -2565,9 +2566,9 @@ static void win_title(HWND h)
     LOCK();
     int held = disk_guard_msg(m, sizeof m);
     UNLOCK();
-    if (held) snprintf(t, sizeof t, "vslop - PAUSED: %s%s", m, note);
+    if (held) snprintf(t, sizeof t, "vslop " VSLOP_VERSION_NUM " - PAUSED: %s%s", m, note);
     else
-        snprintf(t, sizeof t, "vslop - %s - paste: %s (Ctrl+Shift+K)%s",
+        snprintf(t, sizeof t, "vslop " VSLOP_VERSION_NUM " - %s - paste: %s (Ctrl+Shift+K)%s",
                  mouse_cap ? "mouse captured (F12 releases, F11 resets)" : "click to capture mouse (F11 reset)",
                  fi ? "Finnish" : "US", note);
     SetWindowTextA(h, t);
@@ -3044,10 +3045,11 @@ static const char *guest_tools_default(void)
 
 static void usage(void)
 {
-    puts("vslop - minimal PC virtual machine (Windows Hypervisor Platform)\n\n"
+    puts("vslop " VSLOP_VERSION " - minimal PC virtual machine (Windows Hypervisor Platform)\n\n"
          "  vslop [-m MB] [-hda disk.img] [-fda floppy.img] [-cdrom disc.iso] [-boot cda] [-nofast]\n"
          "  vslop -kernel bzImage [-initrd FILE] [-append \"CMDLINE\"] [-m MB]\n"
          "  vslop -config vm.cfg [more options]\n"
+         "  vslop -version\n"
          "  vslop -create disk.img SIZE_MB\n"
          "  vslop -compact IMAGE   give an image's unused space back to the drive (VM stopped)\n\n"
          "  -werror stop|report  a disk write the host drive refuses (full): stop = pause the\n"
@@ -3172,6 +3174,10 @@ static int vslop_main(int argc, char **argv)
     char cfg_err[400];
     if (!cfg_expand_argv(&argc, &argv, cfg_err, sizeof cfg_err)) die("%s", cfg_err);   /* -config FILE: its options, in place */
     for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "-version") || !strcmp(argv[i], "--version")) {
+            printf("vslop %s (Windows Hypervisor Platform)\n", VSLOP_VERSION);
+            return 0;
+        }
         if (!strcmp(argv[i], "-create") && i + 2 < argc) {
             /* A sparse file: it takes host disk space only as the guest
              * writes. Without it NTFS reserves the whole size at once, and
@@ -3339,7 +3345,7 @@ static int vslop_main(int argc, char **argv)
     RECT rc = { 0, 0, WIN_W, WIN_H };
     AdjustWindowRect(&rc, WIN_STYLE, FALSE);
     win_fitting++;   /* WM_SIZE while it is created is not the user's */
-    g_hwnd = CreateWindowA("vslop", "vslop - click to capture mouse (F11 reset)",
+    g_hwnd = CreateWindowA("vslop", "vslop " VSLOP_VERSION_NUM " - click to capture mouse (F11 reset)",
         WIN_STYLE | WS_VISIBLE,
         CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top, NULL, NULL, wc.hInstance, NULL);
     win_fitting--;

@@ -65,8 +65,9 @@ static struct {
     uint32_t clip_seen;         /* ... the guest's last clipboard text taken */
 } sdl;
 
-#define SDL_TITLE_FREE "vslop - click to capture mouse (F11 reset)"
-#define SDL_TITLE_CAP  "vslop - mouse captured (F12 releases, F11 resets)"
+#include "version.h"
+#define SDL_TITLE_FREE "vslop " VSLOP_VERSION_NUM " - click to capture mouse (F11 reset)"
+#define SDL_TITLE_CAP  "vslop " VSLOP_VERSION_NUM " - mouse captured (F12 releases, F11 resets)"
 
 /* The title: mouse capture and the paste layout. Redrawn only when one of
  * them changed (the control port's kbd command can change the layout). Lock

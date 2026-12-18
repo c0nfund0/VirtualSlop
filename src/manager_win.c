@@ -42,6 +42,7 @@
 #include <stdarg.h>
 #include "manager_core.h"
 #include "manager_res.h"
+#include "version.h"
 
 #ifdef _MSC_VER
 #pragma comment(lib, "user32.lib")
@@ -1510,6 +1511,7 @@ static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
     case WM_INITDIALOG: {
         g_main = d;
         g_list = GetDlgItem(d, IDC_LIST);
+        SetWindowTextA(d, "vslop VM manager " VSLOP_VERSION);
         HICON ic = LoadIconW(g_inst, MAKEINTRESOURCEW(IDI_APP));
         if (!ic) ic = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
         SendMessageW(d, WM_SETICON, ICON_BIG, (LPARAM)ic);
@@ -1723,6 +1725,9 @@ static int selftest(const wchar_t *libarg)
     HWND mw = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_MAIN), NULL, main_proc, 0);
     ST(mw != NULL, "main window");
     if (!mw) return 1;
+    char title[128];
+    GetWindowTextA(mw, title, sizeof title);
+    ST(!strcmp(title, "vslop VM manager " VSLOP_VERSION), "main window title carries the version");
 
     /* 1. a new Windows 11 VM with a new disk, through vslop -create */
     const char *name1 = "Test VM \xC3\xA4 \xF0\x9F\x92\xBE";
