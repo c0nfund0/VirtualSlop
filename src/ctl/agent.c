@@ -504,7 +504,7 @@ int agent_clip_to_guest(const char *utf8, size_t n)
         if (h == ag.clip_in_hash) r = 0;                        /* the guest's own text, put on the host clipboard */
         else if (h == ag.clip_out_hash) r = 1;                  /* already there */
         else if (ag_send(AGP_CLIP_TEXT, utf8, (uint32_t)n, NULL, 0)) { ag.clip_out_hash = h; ag_pump(); ag_flush(); r = 1; }
-        else r = -1;
+        else r = -2;
     }
     UNLOCK();
     return r;

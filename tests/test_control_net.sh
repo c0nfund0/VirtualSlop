@@ -36,6 +36,8 @@ print(" ".join(str(x.getsockname()[1]) for x in s))')
     $C text | grep -q "^NET TEST" || fail "text"
     $C keys 'hi\r' | grep -q "^OK typed 3" || fail "keys"
     $C key shift down | grep -q "^OK" || fail "key"
+    # non-ASCII goes out as UTF-8 (it went as latin-1, and vslop refused it as not UTF-8)
+    $C clipboard set 'ä ö €' 2>&1 | grep -q "no guest agent connected" || fail "clipboard set with UTF-8 text"
     $C screen $B/text.png | grep -q "^saved $B/text.png (png 720x400" || fail "screen in text mode"
     VSLOP_TOKEN=$TOKEN python3 tools/vslop_ctl.py 127.0.0.1:$P1 env regs | grep -q "^rip 0000000000001234" || fail "regs, token from env"
     set +e
