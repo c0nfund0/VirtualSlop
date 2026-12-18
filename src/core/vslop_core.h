@@ -42,6 +42,7 @@
 #include "dev/dev_virtiofs.h"
 #include "dev/dev_virtio_gpu.h"
 #include "dev/dev_virtio_net.h"
+#include "core/snap_fmt.h"
 #include "core/vslop_snap.h"
 #include "core/vslop_snap_dev.h"
 #include "bios/bios_boot.h"

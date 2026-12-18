@@ -7,6 +7,7 @@
 #include "core/machine.h"
 
 const char *g_bios_vars;
+const char *g_bios_vars_from;   /* -bios-vars-from: the store to start from while FILE does not exist */
 uint8_t *fw_vars;          /* the flash's bytes, fw_flash_len of them */
 PFlash fw_flash;
 uint64_t fw_vars_first, fw_vars_last;   /* host_ns() of unsaved writes; 0 = saved */
@@ -56,6 +57,7 @@ static void fw_flash_wr(void *c, uint64_t a, int sz, uint64_t v)
     }
 }
 
+static void fw_vars_write(void);
 void fw_load(const char *path)
 {
     uint32_t n = 0;
@@ -72,6 +74,13 @@ void fw_load(const char *path)
             "and this file to -bios-vars", path);
     uint32_t vn = 0;
     uint8_t *vars = fw_read_file(g_bios_vars, 16u << 20, &vn, 0);
+    int from_template = 0;
+    if (!vars && g_bios_vars_from) {
+        vars = fw_read_file(g_bios_vars_from, 16u << 20, &vn, 1);
+        if (fw_nv_len(vars, vn) != vn)
+            die("%s (-bios-vars-from) is not a UEFI variable store (OVMF_VARS)", g_bios_vars_from);
+        from_template = 1;
+    }
     if (vars) {
         uint32_t vnv = fw_nv_len(vars, vn);
         if (vn == n && vnv != vn)
@@ -108,7 +117,46 @@ void fw_load(const char *path)
     fw_flash_len = nv;
     pflash_init(&fw_flash, fw_vars, nv);
     bus_add_mmio(FW_BASE, FW_BASE + nv - 1, fw_flash_rd, fw_flash_wr, NULL);
+    if (from_template) {   /* the VM's own copy exists from now on */
+        fw_vars_create = 1;
+        fw_vars_write();
+        if (fw_vars_failed) die("cannot create %s", g_bios_vars);
+        fprintf(stderr, "vslop: UEFI variables: %s created from %s\n", g_bios_vars, g_bios_vars_from);
+    }
 }
+
+#ifdef SNAP_T_FWV   /* in vslop: the snapshot section (vslop_snap_dev.h) */
+void snap_save_fwvars(SnapBuf *out)
+{
+    SnapBuf b = { 0 };
+    snap_pu8(&b, (uint8_t)(fw_flash_len != 0));
+    if (fw_flash_len) {
+        snap_pu8(&b, fw_flash.cmd); snap_pu8(&b, fw_flash.wcycle); snap_pu8(&b, fw_flash.status);
+        snap_pbytes(&b, fw_vars, fw_flash_len);
+    }
+    snap_section(out, SNAP_T_FWV, &b);
+}
+int snap_load_fwvars(SnapRd *r, int apply)
+{
+    uint8_t present, cmd, wc, st; uint32_t n;
+    if (!snap_gu8(r, &present)) return 0;
+    if (present != (fw_flash_len != 0))
+        return snap_fail("the snapshot was taken %s -bios-vars; this machine is the other way", present ? "with" : "without");
+    if (!present) return 1;
+    if (!snap_gu8(r, &cmd) || !snap_gu8(r, &wc) || !snap_gu8(r, &st) || !snap_gu32(r, &n) || n > r->n - r->i) return 0;
+    if (n != fw_flash_len)
+        return snap_fail("the snapshot's UEFI variable store is %u bytes, this firmware's %u: another firmware?", n, fw_flash_len);
+    if (!apply) { r->i += n; return 1; }
+    memcpy(fw_vars, r->p + r->i, n);
+    r->i += n;
+    fw_flash.cmd = cmd; fw_flash.wcycle = wc ? 1 : 0; fw_flash.status = st;
+    fw_vars_last = host_ns();
+    if (!fw_vars_first) fw_vars_first = fw_vars_last;
+    return 1;
+}
+
+#endif
+
 void fw_init(void)
 {
     memcpy(fw_mem, fw_img, fw_size);   /* the flash's part of fw_mem is not mapped */

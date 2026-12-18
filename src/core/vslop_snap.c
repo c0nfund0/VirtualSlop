@@ -8,6 +8,7 @@
 #include "dev/uart.h"
 #include "dev/dev_ioapic.h"
 #include "core/vslop_snap_dev.h"
+#include "dev/dev_fw.h"
 const char *g_snapdir = ".";
 static int snap_name_ok(const char *s, size_t n)
 {
@@ -49,117 +50,6 @@ int snap_path(const char *name, size_t n, char *out, size_t outn)
     out[dn + 1 + n] = 0;
     return 1;
 }
-
-/* Grows b by n bytes and returns a pointer to the new space (uninitialised,
- * for the caller to fill in-place) - lets a large block (RAM) land directly
- * in the output buffer with no separate scratch copy. NULL on allocation
- * failure; b is then safe to free() (left in a consistent, possibly
- * smaller-than-requested state) but must not be used further. */
-static uint8_t *snap_reserve(SnapBuf *b, size_t n)
-{
-    if (b->n + n > b->cap) {
-        size_t c = b->cap ? b->cap : 4096;
-        while (c < b->n + n) c *= 2;
-        uint8_t *q = (uint8_t *)realloc(b->p, c);
-        if (!q) return NULL;
-        b->p = q; b->cap = c;
-    }
-    uint8_t *at = b->p + b->n;
-    b->n += n;
-    return at;
-}
-void snap_put(SnapBuf *b, const void *d, size_t n)
-{
-    uint8_t *at = snap_reserve(b, n);
-    if (!at) { free(b->p); b->p = NULL; b->cap = b->n = 0; return; }   /* caller checks b->p */
-    memcpy(at, d, n);
-}
-void snap_pu8(SnapBuf *b, uint8_t v) { snap_put(b, &v, 1); }
-void snap_pu16(SnapBuf *b, uint16_t v) { uint8_t t[2] = { (uint8_t)v, (uint8_t)(v >> 8) }; snap_put(b, t, 2); }
-void snap_pu32(SnapBuf *b, uint32_t v)
-{ uint8_t t[4] = { (uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)(v >> 24) }; snap_put(b, t, 4); }
-void snap_pu64(SnapBuf *b, uint64_t v) { snap_pu32(b, (uint32_t)v); snap_pu32(b, (uint32_t)(v >> 32)); }
-
-/* A section: 4-byte tag, 8-byte length, then that many bytes - written by
- * building the section body into its own SnapBuf first, so its length is
- * known before the header goes out. (RAM is the one section big enough to
- * matter; snap_build() below writes it directly into the output buffer
- * with this same tag+length framing instead of through here, to avoid a
- * redundant copy - see its comment.) */
-void snap_section(SnapBuf *out, uint32_t tag, SnapBuf *body)
-{
-    snap_pu32(out, tag);
-    snap_pu64(out, (uint64_t)body->n);
-    snap_put(out, body->p, body->n);
-    free(body->p);
-}
-int snap_gu8(SnapRd *r, uint8_t *v) { if (r->bad || r->i + 1 > r->n) { r->bad = 1; return 0; } *v = r->p[r->i++]; return 1; }
-int snap_gu16(SnapRd *r, uint16_t *v)
-{
-    uint8_t a, b;
-    if (!snap_gu8(r, &a) || !snap_gu8(r, &b)) return 0;
-    *v = (uint16_t)(a | (b << 8)); return 1;
-}
-int snap_gu32(SnapRd *r, uint32_t *v)
-{
-    if (r->bad || r->i + 4 > r->n) { r->bad = 1; return 0; }
-    *v = (uint32_t)r->p[r->i] | ((uint32_t)r->p[r->i + 1] << 8) | ((uint32_t)r->p[r->i + 2] << 16) | ((uint32_t)r->p[r->i + 3] << 24);
-    r->i += 4; return 1;
-}
-int snap_gu64(SnapRd *r, uint64_t *v)
-{
-    uint32_t lo, hi;
-    if (!snap_gu32(r, &lo) || !snap_gu32(r, &hi)) return 0;
-    *v = (uint64_t)lo | ((uint64_t)hi << 32); return 1;
-}
-int snap_get(SnapRd *r, void *d, size_t n)
-{
-    if (r->bad || r->i + n > r->n) { r->bad = 1; return 0; }
-    memcpy(d, r->p + r->i, n); r->i += n; return 1;
-}
-
-/* host_ns()-relative field <-> save-time-independent offset: see the file
- * comment's "Clocks" paragraph. 0 ("nothing scheduled"/"never touched") is
- * never offset, in either direction. */
-static uint64_t snap_t_save(uint64_t now, uint64_t t) { return t ? now - t : 0; }
-static uint64_t snap_t_load(uint64_t now, uint64_t off) { return off ? now - off : 0; }
-#define SNAP_T_RAM  SNAP_TAG4('R', 'A', 'M', '0')
-#define SNAP_T_PIT  SNAP_TAG4('P', 'I', 'T', '0')
-#define SNAP_T_P61  SNAP_TAG4('P', '6', '1', '0')
-#define SNAP_T_CMOS SNAP_TAG4('C', 'M', 'S', '0')
-#define SNAP_T_KBD  SNAP_TAG4('K', 'B', 'D', '0')
-#define SNAP_T_UART SNAP_TAG4('U', 'R', 'T', '0')
-#define SNAP_T_CPU  SNAP_TAG4('C', 'P', 'U', '0')   /* one section per vCPU; the index is its first field */
-#define SNAP_PLAT_HERE snap_plat_here
-/* Little-endian helpers for a platform filling ev[]. */
-void snap_ev_put(CpuState *s, uint64_t v)
-{
-    if (s->ev_n + 8 > SNAP_EV_MAX) return;
-    for (int i = 0; i < 8; i++) s->ev[s->ev_n++] = (uint8_t)(v >> (8 * i));
-}
-uint64_t snap_ev_get(const CpuState *s, uint32_t *at)
-{
-    uint64_t v = 0;
-    if (*at + 8 > s->ev_n) { *at = s->ev_n + 1; return 0; }   /* *at past the end: the caller sees it as short */
-    for (int i = 0; i < 8; i++) v |= (uint64_t)s->ev[*at + i] << (8 * i);
-    *at += 8;
-    return v;
-}
-int snap_msr_find(const CpuState *s, uint32_t idx, uint64_t *v)
-{
-    for (uint32_t i = 0; i < s->nmsr && i < SNAP_MSR_MAX; i++)
-        if (s->msr_idx[i] == idx) { *v = s->msr_val[i]; return 1; }
-    return 0;
-}
-void snap_msr_add(CpuState *s, uint32_t idx, uint64_t v)
-{
-    if (s->nmsr < SNAP_MSR_MAX) { s->msr_idx[s->nmsr] = idx; s->msr_val[s->nmsr] = v; s->nmsr++; }
-}
-
-static void snap_put_seg(SnapBuf *b, const SegState *s)
-{ snap_pu16(b, s->selector); snap_pu16(b, s->attrib); snap_pu32(b, s->limit); snap_pu64(b, s->base); }
-static int snap_get_seg(SnapRd *r, SegState *s)
-{ return snap_gu16(r, &s->selector) && snap_gu16(r, &s->attrib) && snap_gu32(r, &s->limit) && snap_gu64(r, &s->base); }
 
 /* One CPU's section. `s` came from cpu_state_get() (here, or on the CPU's
  * own thread: see snap_build()). */
@@ -488,7 +378,7 @@ int snap_save(const char *path) { return snap_save_ex(path, NULL); }
  * An unrecognised section is skipped (a newer vslop's extra module); one
  * truncated off the end is caught by the required-sections check. 0 =
  * refused; snap_err says why. */
-#define SNAP_NREQ 21
+#define SNAP_NREQ 22
 int snap_apply_ex(const uint8_t *buf, size_t sz, int apply, CpuState *cpus)
 {
     SnapRd r = { buf, sz, 0, 0 };
@@ -541,6 +431,7 @@ int snap_apply_ex(const uint8_t *buf, size_t sz, int apply, CpuState *cpus)
         case SNAP_T_VFS:  ok = snap_load_vfs(&body, apply); bit = 18; break;
         case SNAP_T_TPM:  ok = snap_load_tpm(&body, apply); bit = 19; break;
         case SNAP_T_PCI:  ok = snap_load_pci(&body, apply); bit = 20; break;
+        case SNAP_T_FWV:  ok = snap_load_fwvars(&body, apply); bit = 21; break;
         case SNAP_T_CPU: {
             uint32_t which = 0;
             ok = snap_load_cpu(&body, &which, cs);

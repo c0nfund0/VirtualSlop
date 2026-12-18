@@ -26,28 +26,13 @@
  *    disk written after the snapshot is NOT rolled back - load a snapshot
  *    only onto disks that have not been written since, or onto none.
  */
+
+/* ------------------------------------------------------------- I/O APIC */
 #ifndef VSLOP_CORE_VSLOP_SNAP_DEV_H
 #define VSLOP_CORE_VSLOP_SNAP_DEV_H
 #include "core/base.h"
-#include "core/vslop_snap.h"
+#include "core/snap_fmt.h"
 
-extern char snap_err[256];
-int snap_fail(const char *fmt, ...);
-
-#define SNAP_T_IOA  SNAP_TAG4('I', 'O', 'A', '0')
-#define SNAP_T_PCI  SNAP_TAG4('P', 'C', 'I', '0')
-#define SNAP_T_PM   SNAP_TAG4('P', 'M', '_', '0')
-#define SNAP_T_FWC  SNAP_TAG4('F', 'W', 'C', '0')
-#define SNAP_T_BIOS SNAP_TAG4('B', 'I', 'O', '0')
-#define SNAP_T_VGA  SNAP_TAG4('V', 'G', 'A', '0')
-#define SNAP_T_DISK SNAP_TAG4('D', 'S', 'K', '0')
-#define SNAP_T_ATA  SNAP_TAG4('A', 'T', 'A', '0')
-#define SNAP_T_AHCI SNAP_TAG4('A', 'H', 'C', '0')
-#define SNAP_T_XHCI SNAP_TAG4('X', 'H', 'C', '0')
-#define SNAP_T_E1K  SNAP_TAG4('E', '1', 'K', '0')
-#define SNAP_T_VGPU SNAP_TAG4('V', 'G', 'P', '0')
-#define SNAP_T_VFS  SNAP_TAG4('V', 'F', 'S', '0')
-#define SNAP_T_TPM  SNAP_TAG4('T', 'P', 'M', '0')
 int snap_load_ioapic(SnapRd *r, int apply);
 int snap_load_pci(SnapRd *r, int apply);
 int snap_load_pm(SnapRd *r, int apply);

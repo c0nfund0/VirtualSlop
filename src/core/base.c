@@ -2,7 +2,7 @@
 /* base.c - see base.h. */
 #include "core/base.h"
 #include "bios/regs.h"
-#include "core/vslop_snap.h"
+#include "core/snap_fmt.h"
 
 uint8_t bcd(int v) { return (uint8_t)(((v / 10) << 4) | (v % 10)); }
 

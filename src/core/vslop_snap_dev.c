@@ -23,26 +23,7 @@
 #include "dev/dev_virtiofs.h"
 #include "dev/dev_virtio_gpu.h"
 #include "dev/dev_virtio_net.h"
-char snap_err[256];
-int snap_fail(const char *fmt, ...)
-{
-    va_list a;
-    va_start(a, fmt);
-    vsnprintf(snap_err, sizeof snap_err, fmt, a);
-    va_end(a);
-    return 0;
-}
-
-static void snap_pbytes(SnapBuf *b, const void *p, uint32_t n) { snap_pu32(b, n); snap_put(b, p, n); }
-/* Exactly n bytes, length-prefixed (a fixed-size array). */
-static int snap_gfixed(SnapRd *r, void *d, uint32_t n)
-{
-    uint32_t got;
-    if (!snap_gu32(r, &got) || got != n) return 0;
-    return snap_get(r, d, n);
-}
-
-/* ------------------------------------------------------------- I/O APIC */
+#include "dev/dev_fw.h"
 static void snap_save_ioapic(SnapBuf *out)
 {
     SnapBuf b = { 0 };
@@ -828,7 +809,7 @@ void snap_dev_save_all(SnapBuf *b)
 {
     snap_save_ioapic(b); snap_save_pm(b); snap_save_fwcfg(b); snap_save_bios(b); snap_save_vga(b);
     snap_save_disks(b); snap_save_ata(b); snap_save_ahci(b); snap_save_xhci(b); snap_save_e1k(b);
-    snap_save_vgpu(b); snap_save_vfs(b); snap_save_tpm(b);
+    snap_save_vgpu(b); snap_save_vfs(b); snap_save_tpm(b); snap_save_fwvars(b);
     snap_save_pci(b);
 }
 /* After every section applied: what depends on several of them. */

@@ -54,7 +54,7 @@
 enum { CFG_FLAG, CFG_VALUE, CFG_PATH, CFG_SHARE, CFG_INFO };
 typedef struct { const char *key; int kind; } CfgOpt;
 static const CfgOpt cfg_opts[] = {
-    { "m", CFG_VALUE },      { "smp", CFG_VALUE },    { "bios", CFG_PATH },    { "bios-vars", CFG_PATH },
+    { "m", CFG_VALUE },      { "smp", CFG_VALUE },    { "bios", CFG_PATH },    { "bios-vars", CFG_PATH },  { "bios-vars-from", CFG_PATH },
     { "kernel", CFG_PATH },  { "initrd", CFG_PATH },  { "append", CFG_VALUE },
     { "hda", CFG_PATH },     { "fda", CFG_PATH },     { "cdrom", CFG_PATH },
     { "boot", CFG_VALUE },   { "tpm", CFG_PATH },     { "net", CFG_VALUE },

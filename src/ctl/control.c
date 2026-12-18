@@ -16,8 +16,8 @@
 #include "dev/usb_hid.h"
 #include "dev/dev_xhci.h"
 #include "dev/dev_virtio_gpu.h"
+#include "core/snap_fmt.h"
 #include "core/vslop_snap.h"
-#include "core/vslop_snap_dev.h"
 
 #define CTL_READ_MAX   65536         /* most bytes one "read" returns */
 #define CTL_OUT_MAX    (96u << 20)   /* most bytes one reply may hold (a 4K screen as PNG is ~25 MB) */
