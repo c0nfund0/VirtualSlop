@@ -3105,6 +3105,7 @@ static void usage(void)
          "  -tpm F   TPM 2.0 (CRB interface, for UEFI and the OS); its permanent state\n"
          "           (keys, NV memory) is kept in file F, created if missing\n"
          AGENT_USAGE
+         VBLK_USAGE
          "  -share TAG=DIR[,ro]  shared folder (virtio-fs): host folder DIR; Windows guests:\n"
          "           virtio-win viofs + WinFsp; Linux: mount -t virtiofs TAG /mnt;\n"
          "           ,ro = read-only; up to 8 shares\n"
@@ -3207,6 +3208,7 @@ static int vslop_main(int argc, char **argv)
         }
         else if (!strcmp(argv[i], "-compact") && i + 1 < argc) return disk_compact(argv[i + 1]) ? 0 : 1;
         else if (disk_guard_option(argc, argv, &i)) { }   /* -werror, -disk-reserve */
+        else if (vblk_option(argc, argv, &i)) { }        /* -hd-bus */
         else if (!strcmp(argv[i], "-m") && i + 1 < argc) { ram_set_mb(_strtoui64(argv[++i], NULL, 10)); ram_given = 1; }
         else if (!strcmp(argv[i], "-kernel") && i + 1 < argc) kernel = argv[++i];
         else if (!strcmp(argv[i], "-bios") && i + 1 < argc) bios = argv[++i];

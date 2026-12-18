@@ -130,6 +130,8 @@ typedef struct VirtioDev {
 } VirtioDev;
 void vio_hist(VirtioDev *v, char op, int qi, uint16_t idx, uint16_t head, uint32_t len);
 int vio_dma_ok(const VirtioDev *v);
+/* The driver broke the rules: DEVICE_NEEDS_RESET, no more work until it resets the device. */
+void vio_bad(VirtioDev *v, const char *why);
 void vio_irq_config(VirtioDev *v);
 void vio_reset(VirtioDev *v);
 int virtq_pop(VirtioDev *v, int qi, VioChain *c);

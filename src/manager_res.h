@@ -77,6 +77,7 @@
 #define IDC_CLOSE       1234
 #define IDC_NET_HOST    1235
 #define IDC_NET_LAN     1236
+#define IDC_HDBUS       1237
 
 /* log */
 #define IDC_LOGTEXT     1300

@@ -15,7 +15,15 @@ folder, Run as administrator. It installs, after checking each signature:
     host (vslop -agent, on by default with -guest-tools); the agent starts
     at logon; files from the host land in Downloads\vslop, and
     right-click > Send to > VirtualSlop host sends a file to the host
-Options (install.ps1): -NoFs, -NoGpu, -NoNet, -NoAgent. Running it again updates in place.
+  - viostor: the virtio-blk disk driver (vslop -hd-bus virtio), made a boot
+    driver so the system disk can move to virtio-blk: run install.cmd
+    while Windows still starts from SATA, shut down, start vslop with
+    -hd-bus virtio. If Windows then stops with INACCESSIBLE_BOOT_DEVICE,
+    start it with -hd-bus ahci again (nothing is lost) and report it.
+    New installs: in Windows Setup's "Where do you want to install
+    Windows?", Load driver > Browse > this disc's
+    windows\drivers\viostor\w11\amd64 (w10 for Windows 10).
+Options (install.ps1): -NoFs, -NoGpu, -NoNet, -NoAgent, -NoDisk. Running it again updates in place.
 windows\serial-console.ps1 (optional) turns on Windows' serial console for
 -serial tcp: (test automation).
 

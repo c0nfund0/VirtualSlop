@@ -44,6 +44,7 @@
 #include "dev/dev_virtio_gpu.h"
 #include "dev/dev_virtio_net.h"
 #include "dev/dev_virtio_serial.h"
+#include "dev/dev_virtio_blk.h"
 #include "core/snap_fmt.h"
 #include "core/vslop_snap.h"
 #include "core/vslop_snap_dev.h"

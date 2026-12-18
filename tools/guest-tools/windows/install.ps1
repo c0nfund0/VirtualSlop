@@ -17,7 +17,7 @@
 # program and carries no signature; it is copied into Program Files (only
 # Administrators can replace it there) and started at every user's logon
 # from HKLM\...\Run, as that user, never elevated.
-param([switch]$NoFs, [switch]$NoGpu, [switch]$NoNet, [switch]$NoAgent)
+param([switch]$NoFs, [switch]$NoGpu, [switch]$NoNet, [switch]$NoAgent, [switch]$NoDisk)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 
@@ -118,6 +118,41 @@ if (-not $NoGpu) {
 if (-not $NoNet) {
     # virtio-net network card (vslop -net user,model=virtio; harmless without it)
     Install-Driver 'NetKVM'
+}
+
+if (-not $NoDisk) {
+    # virtio-blk disk driver (vslop -hd-bus virtio). Install it while Windows
+    # still starts from its SATA/IDE disk: pnputil puts it in the driver
+    # store, and with no virtio disk present yet the viostor service is then
+    # made here as a boot driver - what Windows would make when it installs
+    # the device (viostor.inf's scsi_Service_Inst) - so the boot loader
+    # loads it and Windows finds its system disk once it is on virtio-blk.
+    Install-Driver 'viostor'
+    $svc = 'HKLM:\SYSTEM\CurrentControlSet\Services\viostor'
+    if (Test-Path $svc) {
+        Set-ItemProperty -Path $svc -Name Start -Value 0 -Type DWord
+        Say 'viostor is a boot driver: shut Windows down, then start vslop with -hd-bus virtio'
+    } else {
+        $repo = Join-Path $env:SystemRoot 'System32\DriverStore\FileRepository'
+        $sys = Get-ChildItem -Path $repo -Filter 'viostor.inf_amd64_*' -Directory -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | ForEach-Object { Join-Path $_.FullName 'viostor.sys' } |
+            Where-Object { Test-Path $_ } | Select-Object -First 1
+        if (-not $sys) { Say 'viostor.sys is not in the driver store: the disk driver was not installed'; $failed++ }
+        elseif (-not (Test-Signed $sys $msHw)) { $failed++ }
+        else {
+            $img = '\SystemRoot\' + $sys.Substring($env:SystemRoot.Length).TrimStart('\')
+            New-Item -Path $svc -Force | Out-Null
+            New-ItemProperty -Path $svc -Name Type -Value 1 -PropertyType DWord -Force | Out-Null
+            New-ItemProperty -Path $svc -Name Start -Value 0 -PropertyType DWord -Force | Out-Null
+            New-ItemProperty -Path $svc -Name ErrorControl -Value 1 -PropertyType DWord -Force | Out-Null
+            New-ItemProperty -Path $svc -Name Group -Value 'SCSI miniport' -PropertyType String -Force | Out-Null
+            New-ItemProperty -Path $svc -Name ImagePath -Value $img -PropertyType ExpandString -Force | Out-Null
+            New-Item -Path "$svc\Parameters\PnpInterface" -Force | Out-Null
+            New-ItemProperty -Path "$svc\Parameters\PnpInterface" -Name '5' -Value 1 -PropertyType DWord -Force | Out-Null
+            New-ItemProperty -Path "$svc\Parameters" -Name BusType -Value 1 -PropertyType DWord -Force | Out-Null
+            Say "viostor made a boot driver ($img): shut Windows down, then start vslop with -hd-bus virtio"
+        }
+    }
 }
 
 if (-not $NoAgent) {

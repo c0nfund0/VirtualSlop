@@ -153,6 +153,7 @@ int snap_fail(const char *fmt, ...);
 #define SNAP_T_TPM  SNAP_TAG4('T', 'P', 'M', '0')
 #define SNAP_T_FWV  SNAP_TAG4('F', 'W', 'V', '0')
 #define SNAP_T_VSER SNAP_TAG4('V', 'S', 'R', '0')   /* virtio-serial (-agent); optional section */
+#define SNAP_T_VBLK SNAP_TAG4('V', 'B', 'K', '0')   /* virtio-blk (-hd-bus virtio); optional section */
 void snap_pbytes(SnapBuf *b, const void *p, uint32_t n);
 int snap_gfixed(SnapRd *r, void *d, uint32_t n);
 

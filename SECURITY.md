@@ -760,6 +760,38 @@ work under the device lock. Each fix has a test that fails without it
 - **D5:** `tests/test_virtiofs.c`'s readdir check no longer depends on the
   host's directory order.
 
+## virtio-blk (-hd-bus virtio, 2026-12-19)
+
+`src/dev/dev_virtio_blk.c` takes requests from guest memory on the
+shared virtio transport (descriptor chains already bounded and checked
+there; no INDIRECT descriptors offered). What the device itself checks:
+
+- Every byte count is whole sectors, at most 64 MB a request, and
+  `lba > nsec || count > nsec - lba` (no `lba + count` that can wrap,
+  SEC-008's lesson). Guest buffers are reached only through
+  `gpa_ptr()`/`vio_read()`/`vio_write()`; a range that does not resolve
+  whole goes through a 1 MB bounce buffer piece by piece.
+- DISCARD and WRITE_ZEROES: at most 64 ranges a request, each checked
+  as above and against the advertised maxima, all checked before any
+  is applied; flags other than UNMAP (and UNMAP on DISCARD) refused;
+  not offered, and refused, on a read-only disk. WRITE_ZEROES without
+  UNMAP writes zeros (no sparse-hole shortcut the guest did not ask for).
+- The status byte is the chain's last writable byte; a chain too short
+  for a header and a status is a broken device (`vio_bad()`), as in the
+  other virtio devices; unknown request types answer UNSUPP.
+- Work per kick is bounded (SEC-006): at most 32 MB or one queue's worth
+  of requests, the rest continued from `machine_poll()` on CPU 0, so a
+  guest cannot hold the device lock for a whole queue of 64 MB requests.
+- A refused host write (full drive) holds the request and pauses the
+  machine through disk_guard, as AHCI and IDE do; the guest never sees
+  the I/O error. A snapshot is refused while a request is held.
+
+Tested: `tests/test_virtio_blk.sh` (hostile requests: wrapping and
+out-of-range LBAs, partial sectors, oversized and empty range lists,
+bad flags, read-only writes, short chains, a host drive that refuses
+writes; ASan+UBSan) and fuzz target `virtio_blk` (5 min, 3 M runs,
+clean; reproducers in `make test`).
+
 ## Guest agent: clipboard and file transfer (-agent, 2026-12-18)
 
 `-agent` (on by default with `-guest-tools`; `-noagent` turns it off)
