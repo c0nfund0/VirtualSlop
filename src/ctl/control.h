@@ -22,7 +22,7 @@
  * only through guest_mem.h.
  *
  * GDB: the "gdb" command stops the machine and switches an authenticated
- * connection to GDB's remote protocol (src/gdbstub.h, included at the end
+ * connection to GDB's remote protocol (src/ctl/gdbstub.c, included at the end
  * of this file), so the stub inherits the token check; tools/vslop_ctl.py
  * gdb-proxy relays a plain local port for stock gdb.
  *

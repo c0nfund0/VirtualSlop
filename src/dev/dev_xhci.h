@@ -39,6 +39,7 @@
 #include "core/base.h"
 #include "dev/dev_pci.h"
 #include "dev/usb_hid.h"
+#include "core/snap_fmt.h"
 
 #define XHCI_PORTS   8             /* 1-4 USB 2.0, 5-8 USB 3.0 */
 #define XHCI_SLOTS   8
@@ -81,5 +82,7 @@ int usb_kbd_take(uint16_t key);
 int usb_tablet_active(void);
 void xhci_wr32(uint32_t off, uint32_t v);
 void xhci_register(void);
+void snap_save_xhci(SnapBuf *out);
+int snap_load_xhci(SnapRd *r, int apply);
 
 #endif /* VSLOP_DEV_DEV_XHCI_H */

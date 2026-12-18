@@ -27,6 +27,7 @@
 #define VSLOP_DEV_DEV_ATA_H
 #include "core/base.h"
 #include "bios/bios_disk.h"
+#include "core/snap_fmt.h"
 #define ATA_BUFSZ (64 * 1024)
 
 /* status register bits */
@@ -79,5 +80,10 @@ void atapi_packet(AtaChan *c);
 void ata_command(AtaChan *c, uint8_t cmd);
 void ata_reset(void);
 void ata_register(void);
+void snap_put_atachan(SnapBuf *b, const AtaChan *c);
+int snap_get_atachan(SnapRd *r, AtaChan *c, const AtaChan *cur);
+int snap_ata_idle(const AtaChan *c);
+void snap_save_ata(SnapBuf *out);
+int snap_load_ata(SnapRd *r, int apply);
 
 #endif /* VSLOP_DEV_DEV_ATA_H */

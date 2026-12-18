@@ -507,3 +507,46 @@ void ahci_register(void)
     ahci.mmio = bus_add_mmio(1, 0, ahci_rd, ahci_wr, NULL);
     pci_add_device(ahci_pci_add);
 }
+
+/* ---------------------------------------------------------- snapshot
+ * This device's section of a machine snapshot (src/core/vslop_snap.c,
+ * docs/ROADMAP.md Stage V); src/core/snap_fmt.h has the format. */
+/* ---------------------------------------------------------------- AHCI */
+void snap_save_ahci(SnapBuf *out)
+{
+    SnapBuf b = { 0 };
+    snap_pu8(&b, (uint8_t)(ahci.pci != NULL));
+    snap_pu32(&b, ahci.ghc);
+    snap_pu32(&b, AHCI_PORTS);
+    for (int i = 0; i < AHCI_PORTS; i++) {
+        const AhciPort *p = &ahci.p[i];
+        const uint32_t v[14] = { p->clb, p->clbu, p->fb, p->fbu, p->is, p->ie, p->cmd, p->tfd, p->sig, p->ssts,
+                                 p->sctl, p->serr, p->sact, p->ci };
+        for (int k = 0; k < 14; k++) snap_pu32(&b, v[k]);
+        snap_pu8(&b, (uint8_t)p->init_d2h); snap_pu8(&b, (uint8_t)p->halted);
+        snap_put_atachan(&b, &p->ch);
+    }
+    snap_section(out, SNAP_T_AHCI, &b);
+}
+int snap_load_ahci(SnapRd *r, int apply)
+{
+    uint8_t present; uint32_t ghc, np;
+    if (!snap_gu8(r, &present) || !snap_gu32(r, &ghc) || !snap_gu32(r, &np) || np != AHCI_PORTS) return 0;
+    if (present != (ahci.pci != NULL)) return snap_fail("the snapshot was taken %s AHCI (-ahci); this machine is the other way", present ? "with" : "without");
+    AhciPort *p = (AhciPort *)malloc(AHCI_PORTS * sizeof *p);
+    if (!p) return snap_fail("out of memory");
+    int ok = 1;
+    for (int i = 0; i < AHCI_PORTS && ok; i++) {
+        uint32_t v[14]; uint8_t d2h, halted;
+        for (int k = 0; k < 14 && ok; k++) ok = snap_gu32(r, &v[k]);
+        ok = ok && snap_gu8(r, &d2h) && snap_gu8(r, &halted) && snap_get_atachan(r, &p[i].ch, &ahci.p[i].ch);
+        if (!ok) break;
+        p[i].clb = v[0]; p[i].clbu = v[1]; p[i].fb = v[2]; p[i].fbu = v[3]; p[i].is = v[4]; p[i].ie = v[5];
+        p[i].cmd = v[6]; p[i].tfd = v[7]; p[i].sig = v[8]; p[i].ssts = v[9]; p[i].sctl = v[10]; p[i].serr = v[11];
+        p[i].sact = v[12]; p[i].ci = v[13]; p[i].init_d2h = d2h; p[i].halted = halted;
+        if (p[i].ci || p[i].sact) ok = snap_fail("the snapshot has AHCI commands in flight");
+    }
+    if (ok && apply) { ahci.ghc = ghc; memcpy(ahci.p, p, AHCI_PORTS * sizeof *p); }
+    free(p);
+    return ok;
+}

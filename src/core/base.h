@@ -58,7 +58,7 @@ int      host_pread(HostFile f, uint64_t off, void *buf, uint32_t n);        /* 
 int      host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n); /* 1 = all written */
 void host_close(HostFile f);
 /* Is there a file at path, regardless of whether it could be opened? Fixes
- * bench report 2026-12-17 19:29 (src/vslop_snap.h's snap_exists()): a file
+ * bench report 2026-12-17 19:29 (src/core/vslop_snap.c's snap_exists()): a file
  * vslop itself holds open exclusively (a running instance's own disk
  * image, say) cannot be opened a second time even just to read, so
  * host_open() alone cannot tell "absent" from "present but locked" apart -
@@ -75,7 +75,7 @@ void     hv_msi(uint64_t addr, uint32_t data);   /* send an MSI (APIC message) t
 void     vm_destroy(void);
 void     regs_get(struct Regs *r);
 void     regs_set(const struct Regs *r);
-/* Full per-vCPU state for snapshots (src/vslop_snap.h, Stage V): GPRs, RIP,
+/* Full per-vCPU state for snapshots (src/core/vslop_snap.c, Stage V): GPRs, RIP,
  * RFLAGS, control and segment registers, debug registers, the MSRs in
  * SNAP_MSRS, XSAVE + XCR0, the local APIC and pending events / run state
  * (struct CpuState). On the CPU's own thread, guest not running on it.

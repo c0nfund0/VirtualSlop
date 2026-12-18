@@ -539,3 +539,89 @@ void e1k_register(void)
     e1k.io_h = bus_add_port(1, 0, e1k_io_in, e1k_io_out, NULL);
     pci_add_device(e1k_pci_add);
 }
+
+/* ---------------------------------------------------------- snapshot
+ * This device's section of a machine snapshot (src/core/vslop_snap.c,
+ * docs/ROADMAP.md Stage V); src/core/snap_fmt.h has the format. */
+/* -------------------------------------------------------------- e1000e
+ * The register file, EEPROM, PHY and each transmit queue's gathering
+ * state (with the part of a packet already gathered); the NAT's
+ * connections are dropped on load (snap_dev_finish()). */
+static void snap_put_txq(SnapBuf *b, const struct E1kTxq *q)
+{
+    uint32_t n = q->txp_n > sizeof q->txp ? 0 : q->txp_n;
+    snap_pbytes(b, q->txp, n);
+    snap_pu8(b, (uint8_t)q->txp_over); snap_pu8(b, q->tx_popts);
+    snap_pu8(b, (uint8_t)q->tx_tse); snap_pu8(b, (uint8_t)q->tx_vle); snap_pu8(b, (uint8_t)q->tx_legacy_ic);
+    snap_pu8(b, q->tx_cso); snap_pu8(b, q->tx_css); snap_pu16(b, q->tx_vlan);
+    snap_pu8(b, q->ctx.ipcss); snap_pu8(b, q->ctx.ipcso); snap_pu8(b, q->ctx.tucss); snap_pu8(b, q->ctx.tucso);
+    snap_pu16(b, q->ctx.ipcse); snap_pu16(b, q->ctx.tucse); snap_pu32(b, q->ctx.paylen);
+    snap_pu8(b, q->ctx.tucmd); snap_pu8(b, q->ctx.hdrlen); snap_pu16(b, q->ctx.mss);
+}
+static int snap_get_txq(SnapRd *r, struct E1kTxq *q)
+{
+    uint32_t n;
+    uint8_t over, tse, vle, lic;
+    if (!snap_gu32(r, &n) || n > sizeof q->txp || !snap_get(r, q->txp, n)) return 0;
+    q->txp_n = n;
+    if (!snap_gu8(r, &over) || !snap_gu8(r, &q->tx_popts) || !snap_gu8(r, &tse) || !snap_gu8(r, &vle) || !snap_gu8(r, &lic) ||
+        !snap_gu8(r, &q->tx_cso) || !snap_gu8(r, &q->tx_css) || !snap_gu16(r, &q->tx_vlan) ||
+        !snap_gu8(r, &q->ctx.ipcss) || !snap_gu8(r, &q->ctx.ipcso) || !snap_gu8(r, &q->ctx.tucss) || !snap_gu8(r, &q->ctx.tucso) ||
+        !snap_gu16(r, &q->ctx.ipcse) || !snap_gu16(r, &q->ctx.tucse) || !snap_gu32(r, &q->ctx.paylen) ||
+        !snap_gu8(r, &q->ctx.tucmd) || !snap_gu8(r, &q->ctx.hdrlen) || !snap_gu16(r, &q->ctx.mss)) return 0;
+    q->txp_over = over; q->tx_tse = tse; q->tx_vle = vle; q->tx_legacy_ic = lic;
+    return 1;
+}
+void snap_save_e1k(SnapBuf *out)
+{
+    SnapBuf b = { 0 };
+    snap_pu8(&b, (uint8_t)(g_net != 0));
+    if (g_net) {
+        snap_pu32(&b, E1K_MMIO_SIZE / 4);
+        for (uint32_t i = 0; i < E1K_MMIO_SIZE / 4; i++) snap_pu32(&b, e1k.r[i]);
+        for (int i = 0; i < 64; i++) snap_pu16(&b, e1k.eeprom[i]);
+        for (int p = 0; p < 64; p++) for (int i = 0; i < 32; i++) snap_pu16(&b, e1k.phy[p][i]);
+        snap_pu16(&b, e1k.phy_page); snap_pu32(&b, e1k.ioaddr);
+        snap_put_txq(&b, &e1k.txq[0]); snap_put_txq(&b, &e1k.txq[1]);
+        snap_pu8(&b, (uint8_t)(e1k.tq == &e1k.txq[1]));
+        snap_pu64(&b, e1k.rx_frames); snap_pu64(&b, e1k.tx_frames);
+    }
+    snap_section(out, SNAP_T_E1K, &b);
+}
+int snap_e1k_dropped;   /* the load dropped NAT connections: say so */
+int snap_load_e1k(SnapRd *r, int apply)
+{
+    uint8_t present;
+    if (!snap_gu8(r, &present)) return 0;
+    if (present != (g_net != 0)) return snap_fail("the snapshot was taken %s -net; this machine is the other way", present ? "with" : "without");
+    if (!present) return 1;
+    /* parsed into heap copies first: e1k's own buffers are large */
+    uint32_t *rr = (uint32_t *)malloc(E1K_MMIO_SIZE);
+    uint16_t *phy = (uint16_t *)malloc(64 * 32 * sizeof *phy);
+    struct E1kTxq *tq = (struct E1kTxq *)malloc(2 * sizeof *tq);
+    int ok = rr && phy && tq;
+    if (!ok) { free(rr); free(phy); free(tq); return snap_fail("out of memory"); }
+    uint16_t ee[64], page = 0; uint32_t nr, ioaddr = 0; uint8_t q1 = 0; uint64_t rxf = 0, txf = 0;
+    tq[0] = e1k.txq[0]; tq[1] = e1k.txq[1];
+    ok = snap_gu32(r, &nr) && nr == E1K_MMIO_SIZE / 4;
+    for (uint32_t i = 0; ok && i < nr; i++) ok = snap_gu32(r, &rr[i]);
+    for (int i = 0; ok && i < 64; i++) ok = snap_gu16(r, &ee[i]);
+    for (int i = 0; ok && i < 64 * 32; i++) ok = snap_gu16(r, &phy[i]);
+    ok = ok && snap_gu16(r, &page) && snap_gu32(r, &ioaddr) &&
+         snap_get_txq(r, &tq[0]) && snap_get_txq(r, &tq[1]) && snap_gu8(r, &q1) &&
+         snap_gu64(r, &rxf) && snap_gu64(r, &txf);
+    if (ok && apply) {
+        LOCK();
+        memcpy(e1k.r, rr, sizeof e1k.r);
+        memcpy(e1k.eeprom, ee, sizeof e1k.eeprom);
+        for (int p = 0; p < 64; p++) for (int i = 0; i < 32; i++) e1k.phy[p][i] = phy[p * 32 + i];
+        e1k.phy_page = page; e1k.ioaddr = ioaddr;
+        e1k.txq[0] = tq[0]; e1k.txq[1] = tq[1];
+        e1k.tq = &e1k.txq[q1 ? 1 : 0];
+        e1k.rx_frames = rxf; e1k.tx_frames = txf;
+        UNLOCK();
+        snap_e1k_dropped = 1;
+    }
+    free(rr); free(phy); free(tq);
+    return ok;
+}

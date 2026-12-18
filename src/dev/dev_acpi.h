@@ -13,7 +13,7 @@
  *   MADT  local APICs (one per CPU), the I/O APIC, ISA IRQ0 -> GSI 2, NMI
  *   TPM2  with -tpm: the TPM 2.0's CRB control area (dev_tpm.h); the DSDT
  *         then has the device \_SB.TPM_ (MSFT0101) too, and an SSDT gives
- *         it the physical presence / memory clear _DSM (src/tpm_ppi.asl)
+ *         it the physical presence / memory clear _DSM (src/dev/tpm_ppi.asl)
  *   SPCR  the serial console: COM1 (3F8h, IRQ 4, 115200 8N1). Windows'
  *         Emergency Management Services (bcdedit /ems on) find their port
  *         through it on UEFI machines; Linux can use it with "earlycon"

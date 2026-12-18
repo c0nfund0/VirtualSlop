@@ -2,22 +2,7 @@
 /* linux_boot.c - see linux_boot.h. */
 #include "core/linux_boot.h"
 #include "core/guest_mem.h"
-#include "dev/pic_pit.h"
-#include "core/kbd_layout.h"
-#include "bios/regs.h"
-#include "bios/bios_video.h"
-#include "bios/bios_mouse.h"
-#include "dev/dev_pci.h"
-#include "dev/dev_ata.h"
-#include "dev/dev_pm.h"
-#include "dev/dev_ioapic.h"
-#include "dev/dev_tpm.h"
-#include "dev/dev_acpi.h"
-#include "dev/dev_smbios.h"
 #include "dev/dev_fwcfg.h"
-#include "bios/bios_boot.h"
-#include "dev/dev_fw.h"
-#include "core/machine.h"
 /* ------------------------------------------------- direct Linux boot
  * `-kernel bzImage [-initrd file] [-append "..."]`: start a Linux kernel
  * the way a boot loader would, with no BIOS involved at all (Linux "32-bit
@@ -30,7 +15,7 @@
 #define LX_ZP    0x10000u    /* boot_params, the "zero page" */
 #define LX_CMD   0x20000u    /* command line */
 #define LX_LOAD  0x100000u   /* protected-mode kernel image */
-static uint8_t *lx_kernel, *lx_initrd;
+uint8_t *lx_kernel, *lx_initrd;
 static uint32_t lx_kernel_n, lx_initrd_n;
 static const char *lx_cmdline = "console=ttyS0";
 
@@ -60,7 +45,7 @@ void linux_setup(const char *kernel, const char *initrd, const char *append, int
 /* With a UEFI firmware (-bios), -kernel/-initrd/-append go to it through
  * fw_cfg, as QEMU does: the firmware starts the kernel as a UEFI program.
  * The bzImage is split into its real-mode setup part and the rest. */
-static void fwcfg_kernel(void)
+void fwcfg_kernel(void)
 {
     if (!lx_kernel) return;
     uint32_t setup = ((lx_kernel[0x1F1] ? lx_kernel[0x1F1] : 4u) + 1) * 512;
@@ -76,7 +61,7 @@ static void fwcfg_kernel(void)
     fwcfg_add(0x15, NULL, lx_cmdline, csz);
 }
 
-static void linux_boot(void)
+void linux_boot(void)
 {
     const uint8_t *k = lx_kernel;
     uint32_t pm_off = ((k[0x1F1] ? k[0x1F1] : 4u) + 1) * 512;
@@ -131,43 +116,4 @@ static void linux_boot(void)
     for (int i = 0; note[i]; i++) wr8(0xB8000 + (uint32_t)i * 2, (uint8_t)note[i]);
 
     cpu_enter_pm32(LX_LOAD, LX_ZP, LX_GDT, sizeof gdt - 1);
-}
-
-void machine_reset(void)
-{
-    LOCK();
-    vm_destroy();
-    gpa_clear_all();
-    mq_n = 0; mh_seg = mh_off = 0; m_en = 0;
-    /* devices back to power-on state */
-    pic_reset(&pic_m); pic_reset(&pic_s);
-    pit_irq_at = 0;
-    i8042_reset();
-    pci_reset();
-    ata_reset();
-    crtc_reset();
-    ioapic_reset();
-    tpm_reset();          /* a TPM power cycle */
-    vm_create();          /* the platform sets g_apic here */
-    if (!fw_size) { pm_enable_default(); pci_bios_place(); }   /* a firmware places these itself */
-    if (fw_size) {
-        fw_init();        /* the CPU starts at its reset vector, in the firmware */
-        fwcfg_reset();    /* the firmware gets the ACPI tables from it */
-        fwcfg_kernel();
-    } else if (lx_kernel) {
-        linux_boot();
-        mp_table_write();
-        acpi_tables_write();
-        smbios_tables_write();
-    } else {
-        bios_init();
-        mp_table_write();
-        acpi_tables_write();
-        smbios_tables_write();
-        Regs r;
-        regs_get(&r);
-        do_boot(&r);
-        regs_set(&r);
-    }
-    UNLOCK();
 }

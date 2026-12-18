@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * test_net_thread.c - the NAT's sender thread (src/net_user.h) under load,
+ * test_net_thread.c - the NAT's sender thread (src/net/net_user.c) under load,
  * for ThreadSanitizer, AddressSanitizer and plain runs: tests/test_net_thread.sh.
  *
- * Like tests/bench_net.c, this includes src/vslop_core.h with a stub
+ * Like tests/bench_net.c, this includes src/core/vslop_core.h with a stub
  * platform, real loopback sockets, a real device lock and the real sender
- * thread (src/host_posix.h). Several threads play virtual CPUs: in turn
+ * thread (src/host/host_posix.c). Several threads play virtual CPUs: in turn
  * (a "guest" lock, as one guest kernel would serialise its network stack)
  * they run a small guest TCP over the e1000e's rings, taking the device lock
  * for each register access and for machine_poll(), as exits do. The guest

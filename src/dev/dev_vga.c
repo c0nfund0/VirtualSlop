@@ -398,3 +398,56 @@ uint8_t *img_encode(const uint32_t *px, int w, int h, int ppm, size_t *n)
     *n = (size_t)(o - out);
     return out;
 }
+
+/* ---------------------------------------------------------- snapshot
+ * This device's section of a machine snapshot (src/core/vslop_snap.c,
+ * docs/ROADMAP.md Stage V); src/core/snap_fmt.h has the format. */
+/* ----------------------------------------------------------------- VGA
+ * Registers, and the framebuffer up to its last non-zero 4 KB page (the
+ * rest is zero: most of the 16 MB is unused at any one mode). */
+void snap_save_vga(SnapBuf *out)
+{
+    SnapBuf b = { 0 };
+    snap_pu16(&b, vga.idx);
+    snap_pu32(&b, DISPI_NREGS);
+    for (int i = 0; i < DISPI_NREGS; i++) snap_pu16(&b, vga.reg[i]);
+    snap_pu8(&b, vga.seq_idx); snap_pbytes(&b, vga.seq, sizeof vga.seq);
+    snap_pu8(&b, vga.gr_idx); snap_pbytes(&b, vga.gr, sizeof vga.gr);
+    snap_pu8(&b, vga.ar_idx); snap_pu8(&b, vga.ar_data); snap_pbytes(&b, vga.ar, sizeof vga.ar);
+    snap_pu8(&b, vga.misc); snap_pu8(&b, vga.ar_set);
+    snap_pu8(&b, vga.dac_w); snap_pu8(&b, vga.dac_r); snap_pu8(&b, vga.dac_c); snap_pu8(&b, vga.pel_mask);
+    uint32_t n = 0;
+    if (vga.fb) {
+        uint32_t end = VGA_FB_SIZE;
+        while (end > 0) {
+            const uint8_t *pg = vga.fb + end - 4096;
+            int z = 1;
+            for (int i = 0; i < 4096 && z; i += 8) { uint64_t q; memcpy(&q, pg + i, 8); z = q == 0; }
+            if (!z) break;
+            end -= 4096;
+        }
+        n = end;
+    }
+    snap_pbytes(&b, vga.fb, n);
+    snap_section(out, SNAP_T_VGA, &b);
+}
+int snap_load_vga(SnapRd *r, int apply)
+{
+    uint16_t idx, reg[DISPI_NREGS]; uint32_t nr, n;
+    uint8_t si, seq[8], gi, gr[16], ai, ad, ar[32], misc, as, dw, dr, dc, pm;
+    if (!snap_gu16(r, &idx) || !snap_gu32(r, &nr) || nr != DISPI_NREGS) return 0;
+    for (int i = 0; i < DISPI_NREGS; i++) if (!snap_gu16(r, &reg[i])) return 0;
+    if (!snap_gu8(r, &si) || !snap_gfixed(r, seq, sizeof seq) || !snap_gu8(r, &gi) || !snap_gfixed(r, gr, sizeof gr) ||
+        !snap_gu8(r, &ai) || !snap_gu8(r, &ad) || !snap_gfixed(r, ar, sizeof ar) || !snap_gu8(r, &misc) || !snap_gu8(r, &as) ||
+        !snap_gu8(r, &dw) || !snap_gu8(r, &dr) || !snap_gu8(r, &dc) || !snap_gu8(r, &pm) || !snap_gu32(r, &n)) return 0;
+    if (n > VGA_FB_SIZE || (n && !vga.fb) || n > r->n - r->i) return 0;
+    const uint8_t *fb = r->p + r->i;
+    r->i += n;
+    if (!apply) return 1;
+    vga.idx = idx; memcpy(vga.reg, reg, sizeof reg);
+    vga.seq_idx = si; memcpy(vga.seq, seq, sizeof seq); vga.gr_idx = gi; memcpy(vga.gr, gr, sizeof gr);
+    vga.ar_idx = ai; vga.ar_data = ad; memcpy(vga.ar, ar, sizeof ar); vga.misc = misc; vga.ar_set = as;
+    vga.dac_w = dw; vga.dac_r = dr; vga.dac_c = dc; vga.pel_mask = pm;
+    if (vga.fb) { memcpy(vga.fb, fb, n); memset(vga.fb + n, 0, VGA_FB_SIZE - n); }
+    return 1;
+}

@@ -20,7 +20,7 @@ static FwItem fw_items[FWCFG_MAX_ITEMS];
 static int fw_nitems;
 uint16_t fw_sel;
 uint32_t fw_off;
-uint32_t fw_dma_hi;
+static uint32_t fw_dma_hi;
 static uint8_t fw_dir[4 + FWCFG_MAX_ITEMS * 64];
 
 static void be32put(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
@@ -159,4 +159,22 @@ void fwcfg_register(void)
 {
     if (!fw_size) return;
     bus_add_port(0x510, 0x51B, fwcfg_in, fwcfg_out, NULL);
+}
+
+/* ---------------------------------------------------------- snapshot
+ * This device's section of a machine snapshot (src/core/vslop_snap.c,
+ * docs/ROADMAP.md Stage V); src/core/snap_fmt.h has the format. */
+void snap_save_fwcfg(SnapBuf *out)
+{
+    SnapBuf b = { 0 };
+    snap_pu16(&b, fw_sel); snap_pu32(&b, fw_off); snap_pu32(&b, fw_dma_hi);
+    snap_section(out, SNAP_T_FWC, &b);
+}
+int snap_load_fwcfg(SnapRd *r, int apply)
+{
+    uint16_t sel; uint32_t off, hi;
+    if (!snap_gu16(r, &sel) || !snap_gu32(r, &off) || !snap_gu32(r, &hi)) return 0;
+    if (!apply) return 1;
+    fw_sel = sel; fw_off = off; fw_dma_hi = hi;
+    return 1;
 }

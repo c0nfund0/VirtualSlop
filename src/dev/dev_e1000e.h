@@ -48,6 +48,7 @@
 #define VSLOP_DEV_DEV_E1000E_H
 #include "core/base.h"
 #include "dev/dev_pci.h"
+#include "core/snap_fmt.h"
 
 #define E1K_MMIO_SIZE 0x20000u
 
@@ -114,5 +115,8 @@ int e1k_receive(const uint8_t *frame, uint32_t len);
 uint32_t csum_add(uint32_t s, const uint8_t *p, uint32_t n);
 uint16_t csum_fold(uint32_t s);
 void e1k_register(void);
+void snap_save_e1k(SnapBuf *out);
+extern int snap_e1k_dropped;
+int snap_load_e1k(SnapRd *r, int apply);
 
 #endif /* VSLOP_DEV_DEV_E1000E_H */

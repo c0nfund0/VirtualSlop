@@ -52,7 +52,7 @@ void gpa_clear_all(void) { memset(ram, 0, (size_t)ram_size + (size_t)ram_high); 
 
 /* The whole host buffer as one blob (low RAM immediately followed by high
  * RAM, as it is laid out in `ram` - not a single guest-address range, since
- * the two are not contiguous in the guest). For snapshots (src/vslop_snap.h)
+ * the two are not contiguous in the guest). For snapshots (src/core/vslop_snap.c)
  * only: a dump/restore of everything, not a guest-chosen address. */
 uint64_t gpa_total(void) { return (uint64_t)ram_size + ram_high; }
 void gpa_save_all(void *dst) { memcpy(dst, ram, (size_t)gpa_total()); }

@@ -108,7 +108,7 @@ typedef struct CpuState {
     SegState ldtr, tr;
     uint64_t gdtr_base, idtr_base;
     uint16_t gdtr_limit, idtr_limit;
-    uint64_t dr[4], dr6, dr7;   /* the guest's own, if it uses them - not gdb's (src/gdbstub.h keeps those separately) */
+    uint64_t dr[4], dr6, dr7;   /* the guest's own, if it uses them - not gdb's (src/ctl/gdbstub.c keeps those separately) */
     int halted;              /* parked in HLT: KVM_MP_STATE_HALTED / WHP's HaltSuspend */
     uint8_t plat;            /* SNAP_PLAT_*: whose encoding lapic[] and ev[] are in */
     uint64_t xcr0;

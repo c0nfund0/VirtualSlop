@@ -144,3 +144,27 @@ void ioapic_register(void)
     ioapic_reset();
     bus_add_mmio(IOAPIC_BASE, IOAPIC_BASE + 0xFFF, ioapic_read, ioapic_write, NULL);
 }
+
+/* ---------------------------------------------------------- snapshot
+ * This device's section of a machine snapshot (src/core/vslop_snap.c,
+ * docs/ROADMAP.md Stage V); src/core/snap_fmt.h has the format. */
+/* ------------------------------------------------------------- I/O APIC */
+void snap_save_ioapic(SnapBuf *out)
+{
+    SnapBuf b = { 0 };
+    snap_pu8(&b, ioa.id); snap_pu8(&b, ioa.sel);
+    snap_pu32(&b, IOAPIC_PINS);
+    for (int i = 0; i < IOAPIC_PINS; i++) snap_pu64(&b, ioa.redir[i]);
+    snap_pu32(&b, ioa.level);
+    snap_section(out, SNAP_T_IOA, &b);
+}
+int snap_load_ioapic(SnapRd *r, int apply)
+{
+    uint8_t id, sel; uint32_t n, level; uint64_t re[IOAPIC_PINS];
+    if (!snap_gu8(r, &id) || !snap_gu8(r, &sel) || !snap_gu32(r, &n) || n != IOAPIC_PINS) return 0;
+    for (int i = 0; i < IOAPIC_PINS; i++) if (!snap_gu64(r, &re[i])) return 0;
+    if (!snap_gu32(r, &level)) return 0;
+    if (!apply) return 1;
+    ioa.id = id; ioa.sel = sel; memcpy(ioa.redir, re, sizeof re); ioa.level = level;
+    return 1;
+}

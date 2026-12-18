@@ -30,17 +30,19 @@
 #ifndef VSLOP_DEV_DEV_PM_H
 #define VSLOP_DEV_DEV_PM_H
 #include "core/base.h"
+#include "core/snap_fmt.h"
 #define PM_IO_DEFAULT 0xB000u   /* where the built-in BIOS and Linux boot place it */
 extern uint16_t pm1_sts, pm1_en, pm1_cnt, gpe_sts, gpe_en;
 extern volatile atom_t g_poweroff;
 extern volatile atom_t pm_pwrbtn_presses;
 uint16_t pm_base(void);
 uint64_t pm_vns(void);
-void pm_set_vns(uint64_t v);
 void pm_pci_add(void);
 void pm_enable_default(void);
 void pm_power_button(void);
 void pm_poll(void);
 int pm_shutdown(unsigned seconds);
+void snap_save_pm(SnapBuf *out);
+int snap_load_pm(SnapRd *r, int apply);
 
 #endif /* VSLOP_DEV_DEV_PM_H */

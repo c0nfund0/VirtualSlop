@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * test_guest_mem.c - checks src/guest_mem.h, the one place guest-physical
+ * test_guest_mem.c - checks src/core/guest_mem.h, the one place guest-physical
  * addresses become host pointers, on its own: every boundary of low and high
  * RAM, the hole between them, addresses near 2^64 (SECURITY.md SEC-001/002),
  * the checked rd/wr helpers, and a million random ranges compared against a

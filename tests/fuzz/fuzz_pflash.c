@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * fuzz_pflash.c - libFuzzer harness for the UEFI variable flash
- * (src/dev_pflash.h, -bios-vars), standalone: the chip is a pure state
+ * (src/dev/dev_pflash.c, -bios-vars), standalone: the chip is a pure state
  * machine over a buffer.
  *
  * The first input byte picks the store size (1-64 blocks of 4 KB); the rest

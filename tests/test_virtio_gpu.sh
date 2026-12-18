@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# The virtio GPU (-vga virtio: src/dev_virtio_gpu.h on src/dev_virtio.h)
+# The virtio GPU (-vga virtio: src/dev/dev_virtio_gpu.c on src/dev/dev_virtio.c)
 # without a hypervisor: tests/test_virtio_gpu.c drives it like Linux's
 # virtio_gpu driver - PCI identity, queues, the 2D commands, formats, the
 # cursor, what the windows draw - and with hostile requests (ids, sizes,

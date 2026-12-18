@@ -39,6 +39,7 @@
 #ifndef VSLOP_DEV_DEV_PCI_H
 #define VSLOP_DEV_DEV_PCI_H
 #include "core/base.h"
+#include "core/snap_fmt.h"
 typedef struct PciFn {
     uint8_t dev, fn;
     uint8_t cfg[256];
@@ -52,7 +53,6 @@ typedef struct PciFn {
 extern PciFn pci_fns[32];
 extern PciFn *pci_ide;
 extern int pci_nfns;
-extern uint32_t pci_addr;
 void pci_put16(PciFn *f, int off, uint16_t v);
 PciFn *pci_fn_new(uint8_t dev, uint8_t fn, uint16_t vendor, uint16_t device, uint32_t class_rev, uint8_t header_type);
 uint16_t pci_io_bar(const PciFn *f, int off);
@@ -86,5 +86,8 @@ void pci_irq(PciFn *f, int level);
 void pci_add_device(void (*add)(void));
 void pci_reset(void);
 void pci_register(void);
+void snap_save_pci(SnapBuf *out);
+int snap_load_pci(SnapRd *r, int apply);
+void snap_pci_finish(void);
 
 #endif /* VSLOP_DEV_DEV_PCI_H */

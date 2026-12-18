@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * test_nat_persist.c - a download through the NAT (src/net_user.h) whose
+ * test_nat_persist.c - a download through the NAT (src/net/net_user.c) whose
  * guest closes its receive window, then opens it again without saying so
  * (its window update lost). RFC 1122 4.2.2.17: the sender must probe a zero
  * window, or the connection waits forever. Found on WHP (2026-12-17): a

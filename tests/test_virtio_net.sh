@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# The virtio-net (-net user,model=virtio: src/dev_virtio_net.h on src/dev_virtio.h)
+# The virtio-net (-net user,model=virtio: src/dev/dev_virtio_net.c on src/dev/dev_virtio.c)
 # without a hypervisor: tests/test_virtio_net.c drives it like Linux's
 # virtio_net driver - PCI identity, features, queues with EVENT_IDX and
 # MSI-X, checksum offload, TSO (whole to the NAT, or cut into segments),

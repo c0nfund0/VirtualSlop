@@ -433,3 +433,57 @@ void virtio_register(VirtioDev *v)
 {
     v->mmio_h = bus_add_mmio(1, 0, vio_mmio_rd, vio_mmio_wr, v);
 }
+
+/* ---------------------------------------------------------- snapshot
+ * This device's section of a machine snapshot (src/core/vslop_snap.c,
+ * docs/ROADMAP.md Stage V); src/core/snap_fmt.h has the format. */
+/* ------------------------------------------------------- virtio transport */
+void snap_put_vio(SnapBuf *b, const VirtioDev *v)
+{
+    snap_pu64(b, v->drv_features); snap_pu32(b, v->dfsel); snap_pu32(b, v->gfsel);
+    snap_pu8(b, v->status); snap_pu8(b, v->isr); snap_pu8(b, v->cfg_gen);
+    snap_pu16(b, v->msix_config); snap_pu16(b, v->qsel);
+    snap_pu32(b, (uint32_t)v->nq);
+    for (int i = 0; i < v->nq && i < VIRTIO_MAX_QUEUES; i++) {
+        const VirtQ *q = &v->q[i];
+        snap_pu16(b, q->size); snap_pu16(b, q->msix); snap_pu8(b, q->enabled);
+        snap_pu64(b, q->desc); snap_pu64(b, q->avail); snap_pu64(b, q->used);
+        snap_pu16(b, q->last_avail); snap_pu16(b, q->used_idx);
+    }
+    snap_pu32(b, (uint32_t)v->msix.nvec);
+    snap_pbytes(b, v->msix.tab, sizeof v->msix.tab);
+    snap_pbytes(b, v->msix.pending, sizeof v->msix.pending);
+    uint32_t dl = v->devcfg_len > VIRTIO_DEVCFG_MAX ? VIRTIO_DEVCFG_MAX : v->devcfg_len;
+    snap_pbytes(b, v->devcfg, dl);
+}
+/* Into *t, a copy of *v: the caller applies it with snap_vio_apply(). */
+int snap_get_vio(SnapRd *r, VirtioDev *t, const VirtioDev *v)
+{
+    *t = *v;
+    uint32_t nq, nvec, dl;
+    if (!snap_gu64(r, &t->drv_features) || !snap_gu32(r, &t->dfsel) || !snap_gu32(r, &t->gfsel) ||
+        !snap_gu8(r, &t->status) || !snap_gu8(r, &t->isr) || !snap_gu8(r, &t->cfg_gen) ||
+        !snap_gu16(r, &t->msix_config) || !snap_gu16(r, &t->qsel) || !snap_gu32(r, &nq) || nq != (uint32_t)v->nq) return 0;
+    for (uint32_t i = 0; i < nq && i < VIRTIO_MAX_QUEUES; i++) {
+        VirtQ *q = &t->q[i];
+        if (!snap_gu16(r, &q->size) || !snap_gu16(r, &q->msix) || !snap_gu8(r, &q->enabled) ||
+            !snap_gu64(r, &q->desc) || !snap_gu64(r, &q->avail) || !snap_gu64(r, &q->used) ||
+            !snap_gu16(r, &q->last_avail) || !snap_gu16(r, &q->used_idx)) return 0;
+        if (q->size > q->max_size) return 0;
+    }
+    if (!snap_gu32(r, &nvec) || nvec != (uint32_t)v->msix.nvec ||
+        !snap_gfixed(r, t->msix.tab, sizeof t->msix.tab) || !snap_gfixed(r, t->msix.pending, sizeof t->msix.pending)) return 0;
+    if (!snap_gu32(r, &dl) || dl != (v->devcfg_len > VIRTIO_DEVCFG_MAX ? VIRTIO_DEVCFG_MAX : v->devcfg_len) ||
+        !snap_get(r, t->devcfg, dl)) return 0;
+    return 1;
+}
+void snap_vio_apply(VirtioDev *v, const VirtioDev *t)
+{
+    v->drv_features = t->drv_features; v->dfsel = t->dfsel; v->gfsel = t->gfsel;
+    v->status = t->status; v->isr = t->isr; v->cfg_gen = t->cfg_gen;
+    v->msix_config = t->msix_config; v->qsel = t->qsel;
+    memcpy(v->q, t->q, sizeof v->q);
+    memcpy(v->msix.tab, t->msix.tab, sizeof v->msix.tab);
+    memcpy(v->msix.pending, t->msix.pending, sizeof v->msix.pending);
+    memcpy(v->devcfg, t->devcfg, sizeof v->devcfg);
+}

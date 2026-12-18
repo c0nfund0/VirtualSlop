@@ -5,9 +5,9 @@
 # tools/vslop_ctl.py is the control port's client, and a Python socket client
 # reads 200 KB from COM1 slowly (so the UART must hold the guest back) and
 # checks every byte.
-#  - Linux build: src/host_posix.h, the code vslop_kvm.c uses.
+#  - Linux build: src/host/host_posix.c, the code vslop_kvm.c uses.
 #  - CONTROL_WINE=1: also the Windows build (MinGW) under Wine, with
-#    src/host_win.h, the code vslop.c uses. Off by default, as for the TPM
+#    src/host/host_win.c, the code vslop.c uses. Off by default, as for the TPM
 #    test: a new Wine prefix takes about 1 GB.
 set -e
 cd "$(dirname "$0")/.."

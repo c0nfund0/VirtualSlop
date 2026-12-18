@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# src/term_filter.h (SEC-010: guest console output to the host terminal):
+# src/core/term_filter.c (SEC-010: guest console output to the host terminal):
 # tests/test_term_filter.c with ASan and UBSan. No hypervisor.
 set -e
 cd "$(dirname "$0")/.."

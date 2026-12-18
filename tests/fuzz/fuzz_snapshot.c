@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * fuzz_snapshot.c - libFuzzer harness for the snapshot loader
- * (src/vslop_snap.h, src/vslop_snap_dev.h: snap_apply()) on the machine
+ * (src/core/vslop_snap.c, src/core/vslop_snap_dev.c: snap_apply()) on the machine
  * model with no hypervisor (tests/control_stub.h): every device the
  * loader knows is in the machine (AHCI, USB, virtio-gpu; the network card
  * only where the stub links it).

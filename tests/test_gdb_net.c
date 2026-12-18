@@ -2,8 +2,8 @@
 /*
  * test_gdb_net.c - the GDB stub with real sockets and threads but no
  * hypervisor, for tests/test_gdb.sh to drive with stock gdb through
- * tools/vslop_ctl.py gdb-proxy. Built for Linux (src/host_posix.h) or,
- * with MinGW for Wine, Windows (src/host_win.h).
+ * tools/vslop_ctl.py gdb-proxy. Built for Linux (src/host/host_posix.c) or,
+ * with MinGW for Wine, Windows (src/host/host_win.c).
  *
  *   test_gdb_net CTLPORT TOKEN SECONDS
  *
@@ -16,7 +16,7 @@
  * nothing held), 1 if SECONDS pass first.
  */
 #define _GNU_SOURCE
-#ifdef _WIN32        /* the Windows build (MinGW), for Wine: src/host_win.h */
+#ifdef _WIN32        /* the Windows build (MinGW), for Wine: src/host/host_win.c */
 #include <winsock2.h>
 #include <windows.h>
 #include <bcrypt.h>

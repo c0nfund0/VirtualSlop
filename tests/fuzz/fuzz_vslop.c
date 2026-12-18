@@ -2,7 +2,7 @@
 /*
  * fuzz_vslop.c - libFuzzer harness for vslop's device models.
  *
- * Includes src/vslop_core.h with a stub platform layer (no hypervisor, no
+ * Includes src/core/vslop_core.h with a stub platform layer (no hypervisor, no
  * sockets, no files): guest RAM is a malloc'd buffer (so AddressSanitizer
  * sees any access outside it), disks are memory images, time is a virtual
  * clock the input advances, and host sockets return what the input says.

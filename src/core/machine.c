@@ -5,16 +5,57 @@
 #include "dev/pic_pit.h"
 #include "dev/cmos.h"
 #include "dev/i8042.h"
+#include "core/kbd_layout.h"
 #include "dev/uart.h"
 #include "bios/bios_video.h"
 #include "bios/bios_kbd.h"
 #include "bios/bios_mouse.h"
 #include "bios/bios_disk.h"
+#include "dev/dev_pci.h"
+#include "dev/dev_ata.h"
+#include "dev/dev_ahci.h"
 #include "dev/dev_pm.h"
+#include "dev/dev_ioapic.h"
+#include "dev/dev_tpm.h"
+#include "dev/dev_acpi.h"
+#include "dev/dev_smbios.h"
+#include "dev/dev_fwcfg.h"
+#include "dev/dev_vga.h"
+#include "dev/dev_e1000e.h"
 #include "net/net_user.h"
 #include "dev/dev_xhci.h"
+#include "dev/dev_virtiofs.h"
+#include "dev/dev_virtio_gpu.h"
+#include "dev/dev_virtio_net.h"
 #include "bios/bios_boot.h"
 #include "dev/dev_fw.h"
+#include "core/linux_boot.h"
+                  /* -usb: xHCI controller with a USB tablet and keyboard */
+void legacy_devices_register(void)
+{
+    debug_load();
+    pic_register(&pic_m, 0x20);
+    pic_register(&pic_s, 0xA0);
+    pit_init();
+    port61_init();
+    cmos_register();
+    i8042_register();
+    com1_register();
+    vga_register();     /* PCI 00:02.0, before pci_register() creates the functions */
+    virtio_gpu_register(); /* -vga virtio: the same function as virtio-vga */
+    pci_register();
+    ata_register();
+    ahci_register();
+    crtc_register();
+    ioapic_register();
+    fwcfg_register();   /* only with -bios */
+    e1k_register();     /* only with -net user */
+    virtio_net_register(); /* -net user,model=virtio: in the e1000e's place */
+    if (g_usb) xhci_register();
+    tpm_register();     /* only with -tpm */
+    virtiofs_register(); /* one device per -share */
+}
+
 /* -------------------------------------------------------------- system */
 static void int15(Regs *r)
 {
@@ -200,7 +241,7 @@ void cmos_mem_sizes(void)
       cmos[0x5B] = (uint8_t)hi; cmos[0x5C] = (uint8_t)(hi >> 8); cmos[0x5D] = (uint8_t)(hi >> 16); }
 }
 
-void bios_init(void)
+static void bios_init(void)
 {
     /* The floppy the guest sees starts as the user's image; booting a CD in
      * floppy-emulation mode replaces it. Set before anything below reports
@@ -281,4 +322,43 @@ void bios_trap(Regs *r, int vec)
                 vec, W16(in.rax), W16(in.rbx), W16(in.rcx), W16(in.rdx), in.es.Selector,
                 rd16(sp + 2), rd16(sp), W16(r->rax), W16(r->rbx), W16(r->rcx), W16(r->rdx), rd16(sp + 4) & 1);
     }
+}
+
+void machine_reset(void)
+{
+    LOCK();
+    vm_destroy();
+    gpa_clear_all();
+    mq_n = 0; mh_seg = mh_off = 0; m_en = 0;
+    /* devices back to power-on state */
+    pic_reset(&pic_m); pic_reset(&pic_s);
+    pit_irq_at = 0;
+    i8042_reset();
+    pci_reset();
+    ata_reset();
+    crtc_reset();
+    ioapic_reset();
+    tpm_reset();          /* a TPM power cycle */
+    vm_create();          /* the platform sets g_apic here */
+    if (!fw_size) { pm_enable_default(); pci_bios_place(); }   /* a firmware places these itself */
+    if (fw_size) {
+        fw_init();        /* the CPU starts at its reset vector, in the firmware */
+        fwcfg_reset();    /* the firmware gets the ACPI tables from it */
+        fwcfg_kernel();
+    } else if (lx_kernel) {
+        linux_boot();
+        mp_table_write();
+        acpi_tables_write();
+        smbios_tables_write();
+    } else {
+        bios_init();
+        mp_table_write();
+        acpi_tables_write();
+        smbios_tables_write();
+        Regs r;
+        regs_get(&r);
+        do_boot(&r);
+        regs_set(&r);
+    }
+    UNLOCK();
 }

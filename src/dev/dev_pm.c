@@ -32,11 +32,11 @@ uint16_t pm_base(void)
 }
 
 /* The timer's own clock: host time less an offset, so a snapshot load
- * (src/vslop_snap_dev.h) can make it continue from where it was saved
+ * (src/core/vslop_snap_dev.c) can make it continue from where it was saved
  * instead of jumping by the time in between. */
 static uint64_t pm_ns_off;
 uint64_t pm_vns(void) { return host_ns() - pm_ns_off; }
-void pm_set_vns(uint64_t v) { pm_ns_off = host_ns() - v; }
+MAYBE_UNUSED static void pm_set_vns(uint64_t v) { pm_ns_off = host_ns() - v; }
 
 static uint32_t pm_timer(void)
 {
@@ -182,4 +182,27 @@ int pm_shutdown(unsigned seconds)
     if (host_thread(pm_watch_main, NULL)) return 1;
     ATOM_XCHG(&pm_watcher_on, 0);
     return 0;
+}
+
+/* ---------------------------------------------------------- snapshot
+ * This device's section of a machine snapshot (src/core/vslop_snap.c,
+ * docs/ROADMAP.md Stage V); src/core/snap_fmt.h has the format. */
+/* ------------------------------------------------- power management, fw_cfg */
+void snap_save_pm(SnapBuf *out)
+{
+    SnapBuf b = { 0 };
+    snap_pu16(&b, pm1_sts); snap_pu16(&b, pm1_en); snap_pu16(&b, pm1_cnt);
+    snap_pu16(&b, gpe_sts); snap_pu16(&b, gpe_en);
+    snap_pu64(&b, pm_vns());
+    snap_section(out, SNAP_T_PM, &b);
+}
+int snap_load_pm(SnapRd *r, int apply)
+{
+    uint16_t a, b2, c, d, e; uint64_t vns;
+    if (!snap_gu16(r, &a) || !snap_gu16(r, &b2) || !snap_gu16(r, &c) || !snap_gu16(r, &d) || !snap_gu16(r, &e) ||
+        !snap_gu64(r, &vns)) return 0;
+    if (!apply) return 1;
+    pm1_sts = a; pm1_en = b2; pm1_cnt = c; gpe_sts = d; gpe_en = e;
+    pm_set_vns(vns);
+    return 1;
 }

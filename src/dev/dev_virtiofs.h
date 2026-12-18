@@ -50,7 +50,7 @@
  */
 
 /* ---------------------------------------------------- host_fs contract
- * Implemented by src/host_fs_posix.h (Linux) and src/host_fs_win.h
+ * Implemented by src/host/host_fs_posix.c (Linux) and src/host/host_fs_win.c
  * (Windows), included by the platform file. Handles are POSIX file
  * descriptors or Windows HANDLEs; -1 means none. Every function returns 0
  * or a negative Linux errno (VFS_E*). `name` is always one component that
@@ -59,6 +59,7 @@
 #define VSLOP_DEV_DEV_VIRTIOFS_H
 #include "core/base.h"
 #include "dev/dev_virtio.h"
+#include "core/snap_fmt.h"
 typedef intptr_t HfsH;
 #define HFS_NONE ((HfsH)-1)
 typedef struct {
@@ -171,5 +172,7 @@ extern VfsShare *vfs_shares[VFS_MAX_SHARES];
 extern int vfs_nshares;
 int vfs_parse_opt(const char *arg, char *err, size_t errn);
 void virtiofs_register(void);
+void snap_save_vfs(SnapBuf *out);
+int snap_load_vfs(SnapRd *r, int apply);
 
 #endif /* VSLOP_DEV_DEV_VIRTIOFS_H */

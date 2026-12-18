@@ -33,12 +33,81 @@ the same shape:
 Modules talk to each other through explicit interfaces, not by including
 each other's internals.
 
-**1.3 Separate compilation units.** The target is a `.h` per module that
-declares its interface and a `.c` that implements it, compiled and tested
-on its own. Static functions in headers pulled into one translation unit
-are a stage the project grew through, not the goal. New modules start as
-`.h` + `.c`. Existing ones move when they are next touched heavily (see
-the backlog).
+**1.3 Separate compilation units.** Every module is a `.h` that declares
+its interface and a `.c` that implements it, compiled on its own (done
+2026-12-18, branch feature/modules). A module's `.c` keeps everything
+no other file needs `static`; its `.h` holds only what others use - the
+functions and variables they call or read (as `extern`), and the types
+and macros those need. A `.c` includes its own header first, then the
+headers of the modules it uses; a header includes the headers its
+declarations need, nothing more. `src/core/vslop_core.h` includes every
+machine header at once, for the platform files and the tests.
+
+**1.3a Layout.**
+
+    src/plat.h        what the machine needs from the platform: LOCK()
+                      (plat_lock/plat_unlock), atom_t, SegReg, HostFile
+    src/core/         base (helpers, RAM globals, debug switches, the
+                      platform contract: host_*, hv_*), bus, guest_mem,
+                      term_filter, kbd_layout, machine (BIOS dispatch,
+                      reset, start-up), linux_boot, snap_fmt (snapshot
+                      format), vslop_snap + vslop_snap_dev (snapshot
+                      save/load), vslop_config (-config), cpu_nested,
+                      cpu_pmu, cpu_topo (header-only), vslop_core.h
+    src/bios/         the built-in BIOS: regs (real-mode registers,
+                      interrupt injection), bios_video, bios_kbd,
+                      bios_mouse, bios_disk (drives, INT 13h), bios_boot,
+                      bios_fast.S
+    src/dev/          one module per device: pic_pit, cmos, i8042, uart,
+                      dev_pci, dev_ata, dev_ahci, dev_pm, dev_ioapic,
+                      dev_tpm (+ tpm_ppi.asl), dev_acpi, dev_smbios,
+                      dev_fwcfg, dev_fw + dev_pflash, dev_vga, dev_display
+                      (+ font_vga16.h), dev_e1000e, usb_hid, dev_xhci,
+                      dev_virtio, dev_virtiofs, dev_virtio_gpu,
+                      dev_virtio_net
+    src/net/          net_user (the NAT), net_nohost
+    src/disk/         disk_vdi, disk_vbox
+    src/ctl/          control (control port), gdbstub, serial_tcp
+    src/host/         the host contract per platform: host_posix.c +
+                      host_fs_posix.c (Linux), host_win.c + host_fs_win.c
+                      (Windows)
+    src/vslop.c       Windows platform layer (WHP, window), with the
+                      Windows-only headers attach*.h, service_win.h
+    src/vslop_kvm.c   Linux platform layer (KVM, terminal; ui_sdl.h)
+    src/manager_*     vslop-manager.exe (links src/core/vslop_config.c)
+
+Includes are written from `src/` (`#include "dev/dev_pci.h"`), so every
+compile has `-Isrc`. The Makefile builds one object per `.c` into
+`build/obj/linux/` and `build/obj/win/` with dependency files; `build.bat`
+compiles every `.c` of those folders. Tests build what they need from
+`tests/srcs.sh` (`$MACHINE_SRCS`, `$CTL_SRCS`, `$HOST_POSIX`...); a test
+that must change a module's compile-time knob (`VFS_MAX_NODES`,
+`NU_BUF_BUDGET`, `NU_TO_GUEST`, `VNET_TO_BACKEND`) `#include`s that one
+module's `.c` and leaves it out of the list (`srcs_except`).
+
+**1.3b Adding a device.**
+1. `src/dev/dev_foo.h`: SPDX line, a comment saying what is implemented
+   and what is not, an include guard, `#include "core/base.h"` and the
+   headers of the types it names; declare `foo_register()` (and whatever
+   else other modules call).
+2. `src/dev/dev_foo.c`: `#include "dev/dev_foo.h"` first, then what it
+   uses (`core/bus.h`, `dev/dev_pci.h`, `core/guest_mem.h`, ...). One
+   `static` state struct; everything not in the header `static`. Guest
+   memory only through `core/guest_mem.h` (§2).
+3. Registration: call `foo_register()` from `legacy_devices_register()`
+   in `src/core/machine.c` (behind its option), and its reset from
+   `machine_reset()`.
+4. Snapshot: `snap_save_foo()` / `snap_load_foo()` in `dev_foo.c` with a
+   new tag in `src/core/snap_fmt.h`; call them from `snap_dev_save_all()`
+   and `snap_apply_ex()` (src/core/vslop_snap*.c), or refuse the save in
+   `snap_dev_check()` while the device is in use.
+5. Options: parse them in both platform files' `main()` (and
+   `-config`/`vslop_mgr.py` lists).
+6. Tests: a unit test on the stub platform (`tests/control_stub.h`,
+   linked with `$MACHINE_SRCS $CTL_SRCS $HOST_FS_POSIX`), a fuzz target
+   in `tests/fuzz/build.sh`, and the script in the Makefile's `test`.
+   Nothing else needs editing: the Makefile and `build.bat` pick up every
+   `.c` under `src/dev/`.
 
 **1.4 Platform files stay thin.** `vslop.c` (WHP) and `vslop_kvm.c` (KVM)
 translate between the hypervisor and the machine. Anything that is not
@@ -234,18 +303,25 @@ one pull request that builds and passes `make test` on its own.
 1. **CI hardening.** `-Werror` and hardening flags in CI; fix what that
    shows.
 2. **Guest-triggered `die()` calls** in device code become device error
-   states (§2.6). Audit the `die(` calls in `src/dev_*.h`.
+   states (§2.6). Audit the `die(` calls in `src/dev/*.c`.
 3. **Overflow-checked arithmetic helpers** (§2.3), then convert the
    modules that handle guest sizes: AHCI, ATA, xHCI, e1000e, virtio, NAT,
    fw_cfg.
 4. **Logging facility** (§5.1) replacing ad-hoc `fprintf(stderr)` and
    `static int told` one-shots.
-5. **Split `vslop_core.h`** into per-device `.h` + `.c` units (§1.3), one
-   device per pull request, starting with the simplest (PIC/PIT, CMOS,
-   UART). Then the platform files (§1.4): argument parsing and config into
-   a shared module.
+5. ~~**Split `vslop_core.h`** into per-device `.h` + `.c` units (§1.3)~~
+   done 2026-12-18 (feature/modules). Left: each module still uses plain
+   globals rather than one state struct (§1.2); headers still declare
+   some variables other modules read directly (e.g. `pm1_sts`, `com1`,
+   `vn`) - turn them into functions module by module; the BIOS's
+   built-in state section (`snap_save_bios`) and the CPU section stay in
+   `src/core/vslop_snap*.c`; the Windows-only headers (`attach*.h`,
+   `service_win.h`, `ui_sdl.h`, `manager_*.h`) are still included into one
+   file each; then the platform files (§1.4): argument parsing and config
+   into a shared module.
 6. ~~**Snapshot save/load for every device** (§1.5)~~ done 2026-12-18
-   (`src/vslop_snap_dev.h`); a new device adds its section there.
+   (`src/core/vslop_snap_dev.c`); since the split each device's section is in
+   its own `.c` (§1.3b step 4).
 7. **History-comments cleanup** (§6): long narrative comments become short
    invariant comments, with the story kept in git history.
 8. **Pin and checksum** every fetched dependency (§8).

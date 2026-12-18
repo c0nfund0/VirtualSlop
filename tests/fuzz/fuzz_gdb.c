@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * fuzz_gdb.c - libFuzzer harness for the GDB stub (src/gdbstub.h): whatever
+ * fuzz_gdb.c - libFuzzer harness for the GDB stub (src/ctl/gdbstub.c): whatever
  * a debugger sends after "gdb", on the real machine model with the stub
  * platform of tests/control_stub.h, whose CPUs run between chunks of input.
  *

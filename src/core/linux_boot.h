@@ -7,7 +7,9 @@
 #define VSLOP_CORE_LINUX_BOOT_H
 #include "core/base.h"
 
+extern uint8_t *lx_kernel, *lx_initrd;
 void linux_setup(const char *kernel, const char *initrd, const char *append, int ram_given);
-void machine_reset(void);
+void fwcfg_kernel(void);
+void linux_boot(void);
 
 #endif /* VSLOP_CORE_LINUX_BOOT_H */

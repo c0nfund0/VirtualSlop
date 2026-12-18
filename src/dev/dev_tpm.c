@@ -3,22 +3,24 @@
 #include "dev/dev_tpm.h"
 #include "core/bus.h"
 #include "bios/bios_disk.h"
+#include "dev/dev_virtio_net.h"
 
 #define CRB_CTRL_EXT    0x38
 #define CRB_CTRL_CANCEL 0x48
 #define CRB_INT_ENABLE  0x50
 #define CRB_INT_STS     0x54
-#define TPM_PPI_BASE    0xFED45000u    /* the PPI area (fixed in src/tpm_ppi.asl too) */
+#define TPM_PPI_BASE    0xFED45000u    /* the PPI area (fixed in src/dev/tpm_ppi.asl too) */
+#define TPM_PPI_SIZE    0x400u
 
 const char *g_tpm_path;     /* -tpm FILE; NULL: no TPM */
 int g_tpm;                  /* the device exists (set by tpm_register) */
 
 #ifdef VSLOP_TPM
 
-uint8_t crb[0x1000];        /* locality 0's page: registers and buffer */
-int tpm_running;            /* TPMLIB_MainInit done */
-uint8_t *tpm_perm;          /* the permanent state, as in the file */
-uint32_t tpm_perm_n;
+static uint8_t crb[0x1000];        /* locality 0's page: registers and buffer */
+static int tpm_running;            /* TPMLIB_MainInit done */
+static uint8_t *tpm_perm;          /* the permanent state, as in the file */
+static uint32_t tpm_perm_n;
 static unsigned char *tpm_rsp;     /* libtpms' response buffer, reused */
 static uint32_t tpm_rsp_cap;
 static int tpm_save_failed;
@@ -161,7 +163,7 @@ static void tpm_mmio_wr(void *ctx, uint64_t a, int sz, uint64_t v)
 }
 
 /* The PPI area: plain memory, any access size inside it. */
-uint8_t tpm_ppi[TPM_PPI_SIZE];
+static uint8_t tpm_ppi[TPM_PPI_SIZE];
 static uint64_t tpm_ppi_rd(void *ctx, uint64_t a, int sz)
 {
     (void)ctx;
@@ -255,3 +257,65 @@ void tpm_register(void)
 }
 
 #endif
+
+/* ---------------------------------------------------------- snapshot
+ * This device's section of a machine snapshot (src/core/vslop_snap.c,
+ * docs/ROADMAP.md Stage V); src/core/snap_fmt.h has the format. */
+/* ----------------------------------------------------------------- TPM
+ * The interface page, the PPI area, libtpms' volatile state (PCRs,
+ * sessions, loaded objects), and a hash of the permanent state: libtpms
+ * keeps that in the -tpm FILE (docs/ROADMAP.md Stage V "TPM"), so a
+ * snapshot only fits while the file still holds what it held then. */
+MAYBE_UNUSED static uint64_t snap_fnv(const uint8_t *p, size_t n)
+{
+    uint64_t h = 0xCBF29CE484222325ull;
+    for (size_t i = 0; i < n; i++) { h ^= p[i]; h *= 0x100000001B3ull; }
+    return h;
+}
+void snap_save_tpm(SnapBuf *out)
+{
+    SnapBuf b = { 0 };
+    snap_pu8(&b, (uint8_t)(g_tpm != 0));
+#ifdef VSLOP_TPM
+    if (g_tpm) {
+        snap_pu64(&b, snap_fnv(tpm_perm, tpm_perm_n)); snap_pu32(&b, tpm_perm_n);
+        snap_pbytes(&b, crb, sizeof crb);
+        snap_pbytes(&b, tpm_ppi, sizeof tpm_ppi);
+        unsigned char *vol = NULL; uint32_t vn = 0;
+        if (tpm_running && TPMLIB_GetState(TPMLIB_STATE_VOLATILE, &vol, &vn) == TPM_SUCCESS) snap_pbytes(&b, vol, vn);
+        else snap_pu32(&b, 0);
+        free(vol);
+    }
+#endif
+    snap_section(out, SNAP_T_TPM, &b);
+}
+int snap_load_tpm(SnapRd *r, int apply)
+{
+    uint8_t present;
+    if (!snap_gu8(r, &present)) return 0;
+    if (present != (g_tpm != 0)) return snap_fail("the snapshot was taken %s -tpm; this machine is the other way", present ? "with" : "without");
+    if (!present) return 1;
+#ifdef VSLOP_TPM
+    uint64_t h; uint32_t pn, vn;
+    uint8_t c[sizeof crb], ppi[sizeof tpm_ppi];
+    if (!snap_gu64(r, &h) || !snap_gu32(r, &pn) || !snap_gfixed(r, c, sizeof c) || !snap_gfixed(r, ppi, sizeof ppi) ||
+        !snap_gu32(r, &vn) || vn > r->n - r->i) return 0;
+    const uint8_t *vol = r->p + r->i;
+    r->i += vn;
+    if (h != snap_fnv(tpm_perm, tpm_perm_n) || pn != tpm_perm_n)
+        return snap_fail("the TPM's state file (%s) has changed since the snapshot was taken: the snapshot's keys and "
+                         "counters would not match it", g_tpm_path);
+    if (!apply) return 1;
+    memcpy(crb, c, sizeof crb);
+    memcpy(tpm_ppi, ppi, sizeof tpm_ppi);
+    if (tpm_running) TPMLIB_Terminate();
+    if (vn && TPMLIB_SetState(TPMLIB_STATE_VOLATILE, vol, vn) != TPM_SUCCESS)
+        fprintf(stderr, "vslop: snapshot: libtpms refused the TPM's volatile state; the TPM starts as after a reset\n");
+    tpm_running = TPMLIB_MainInit() == TPM_SUCCESS;
+    if (!tpm_running) fprintf(stderr, "vslop: snapshot: the TPM did not start again\n");
+    return 1;
+#else
+    (void)apply;
+    return 0;
+#endif
+}

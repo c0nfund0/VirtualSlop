@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * Unit test of src/vslop_config.h (-config FILE): good files to the argv
+ * Unit test of src/core/vslop_config.c (-config FILE): good files to the argv
  * they must give, malformed and hostile ones to the error they must give,
  * relative paths under POSIX and Windows rules, and cfg_expand_argv() on real
  * files whose names hold spaces and non-ASCII characters. Built for Linux

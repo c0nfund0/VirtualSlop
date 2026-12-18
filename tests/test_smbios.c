@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * test_smbios.c - src/dev_smbios.h without the machine: the structures
+ * test_smbios.c - src/dev/dev_smbios.c without the machine: the structures
  * walk back cleanly (lengths, string sets, the end marker), the entry
  * points' checksums and fields, the UUID byte order, memory devices and
  * ranges for small, split (below/above 4 GB) and very large RAM, the CPU

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * fuzz_vdi.c - libFuzzer harness for VirtualBox disks (src/disk_vdi.h and
- * src/disk_vbox.h): untrusted .vdi images, snapshot chains of them and .vbox
+ * fuzz_vdi.c - libFuzzer harness for VirtualBox disks (src/disk/disk_vdi.c and
+ * src/disk/disk_vbox.c): untrusted .vdi images, snapshot chains of them and .vbox
  * machine files given to -hda.
  *
  * Input: u8 cfg, then up to five files, each a u24 length and its bytes, in

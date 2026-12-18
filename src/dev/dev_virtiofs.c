@@ -969,3 +969,30 @@ void virtiofs_register(void)
         pci_add_device(adders[n]);
     }
 }
+
+/* ---------------------------------------------------------- snapshot
+ * This device's section of a machine snapshot (src/core/vslop_snap.c,
+ * docs/ROADMAP.md Stage V); src/core/snap_fmt.h has the format. */
+/* ----------------------------------------------------------- virtio-fs
+ * Only while no guest driver uses the share (snap_dev_check()): then the
+ * transport is all there is. Loading resets each share's device, so a
+ * driver that was active in this run starts over the way it would after a
+ * device reset (the restored guest never had it active). */
+void snap_save_vfs(SnapBuf *out)
+{
+    SnapBuf b = { 0 };
+    snap_pu32(&b, (uint32_t)vfs_nshares);
+    snap_section(out, SNAP_T_VFS, &b);
+}
+int snap_load_vfs(SnapRd *r, int apply)
+{
+    uint32_t n;
+    if (!snap_gu32(r, &n)) return 0;
+    if (n != (uint32_t)vfs_nshares) return snap_fail("the snapshot was taken with %u shared folder%s (-share), this machine has %d",
+                                                     n, n == 1 ? "" : "s", vfs_nshares);
+    if (!apply) return 1;
+    LOCK();
+    for (int i = 0; i < vfs_nshares; i++) if (vfs_shares[i] && vfs_shares[i]->v.status) vio_reset(&vfs_shares[i]->v);
+    UNLOCK();
+    return 1;
+}

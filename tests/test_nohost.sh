@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# -net user,nohost (src/net_nohost.h) without a hypervisor: tests/test_nohost.c
+# -net user,nohost (src/net/net_nohost.c) without a hypervisor: tests/test_nohost.c
 # hands the NAT guest frames and checks which reach the host's sockets. With
 # ASan and UBSan when the compiler has them.
 set -e

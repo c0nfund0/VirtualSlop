@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* src/cpu_pmu.h: a WHP guest must find no performance counters. */
+/* src/core/cpu_pmu.h: a WHP guest must find no performance counters. */
 #include <stdio.h>
 #include <string.h>
 #include "core/cpu_pmu.h"

@@ -824,3 +824,94 @@ void xhci_register(void)
     xhci.mmio = bus_add_mmio(1, 0, xhci_mmio_rd, xhci_mmio_wr, NULL);
     pci_add_device(xhci_pci_add);
 }
+
+/* ---------------------------------------------------------- snapshot
+ * This device's section of a machine snapshot (src/core/vslop_snap.c,
+ * docs/ROADMAP.md Stage V); src/core/snap_fmt.h has the format. */
+/* ------------------------------------------------- xHCI and the USB HID */
+static int snap_usb_port_of(const UsbDev *d)
+{
+    for (int p = 0; p < XHCI_PORTS; p++) if (d && xhci.port_dev[p] == d) return p;
+    return 0xFF;
+}
+static void snap_put_hid(SnapBuf *b, const UsbHid *h)
+{
+    snap_pu8(b, h->u.config); snap_pu8(b, h->protocol); snap_pu8(b, h->idle); snap_pu8(b, h->leds);
+    snap_pbytes(b, h->rep, sizeof h->rep);
+    snap_pu32(b, (uint32_t)h->rn);
+    snap_pbytes(b, h->cur, sizeof h->cur);
+}
+static int snap_get_hid(SnapRd *r, UsbHid *h)
+{
+    uint32_t rn;
+    if (!snap_gu8(r, &h->u.config) || !snap_gu8(r, &h->protocol) || !snap_gu8(r, &h->idle) || !snap_gu8(r, &h->leds) ||
+        !snap_gfixed(r, h->rep, sizeof h->rep) || !snap_gu32(r, &rn) || rn > USB_REPQ || !snap_gfixed(r, h->cur, sizeof h->cur)) return 0;
+    h->rn = (int)rn;
+    return 1;
+}
+void snap_save_xhci(SnapBuf *out)
+{
+    SnapBuf b = { 0 };
+    const Xhci *x = &xhci;
+    snap_pu8(&b, (uint8_t)(g_usb != 0));
+    snap_pu32(&b, x->usbcmd); snap_pu32(&b, x->usbsts); snap_pu32(&b, x->dnctrl); snap_pu32(&b, x->config);
+    snap_pu64(&b, x->dcbaap);
+    snap_pu64(&b, x->cr.deq); snap_pu8(&b, (uint8_t)x->cr.ccs); snap_pu8(&b, (uint8_t)x->crr);
+    snap_pu32(&b, XHCI_PORTS);
+    for (int p = 0; p < XHCI_PORTS; p++) snap_pu32(&b, x->portsc[p]);
+    snap_pu32(&b, x->iman); snap_pu32(&b, x->imod); snap_pu32(&b, x->erstsz);
+    snap_pu64(&b, x->erstba); snap_pu64(&b, x->erdp); snap_pu64(&b, x->er_seg_base); snap_pu64(&b, x->er_enq);
+    snap_pu32(&b, x->er_seg_size); snap_pu32(&b, x->er_seg); snap_pu32(&b, x->er_idx);
+    snap_pu8(&b, (uint8_t)x->er_pcs); snap_pu8(&b, (uint8_t)x->er_full_warned);
+    snap_pu32(&b, XHCI_SLOTS);
+    for (int s = 0; s <= XHCI_SLOTS; s++) {
+        snap_pu8(&b, x->slot_on[s]);
+        snap_pu8(&b, (uint8_t)snap_usb_port_of(x->slot_dev[s]));
+        for (int e = 0; e < 32; e++) { snap_pu64(&b, x->ep[s][e].deq); snap_pu8(&b, (uint8_t)x->ep[s][e].ccs); }
+    }
+    snap_put_hid(&b, &usb_tablet);
+    snap_put_hid(&b, &usb_kbd);
+    snap_section(out, SNAP_T_XHCI, &b);
+}
+int snap_load_xhci(SnapRd *r, int apply)
+{
+    uint8_t present, ccs, crr, pcs, warned; uint32_t np, ns;
+    if (!snap_gu8(r, &present)) return 0;
+    if (present != (g_usb != 0)) return snap_fail("the snapshot was taken %s -usb; this machine is the other way", present ? "with" : "without");
+    Xhci *x = (Xhci *)malloc(sizeof *x);
+    UsbHid *h = (UsbHid *)malloc(2 * sizeof *h);
+    int ok = x && h;
+    if (!ok) { free(x); free(h); return snap_fail("out of memory"); }
+    *x = xhci; h[0] = usb_tablet; h[1] = usb_kbd;
+    ok = snap_gu32(r, &x->usbcmd) && snap_gu32(r, &x->usbsts) && snap_gu32(r, &x->dnctrl) && snap_gu32(r, &x->config) &&
+         snap_gu64(r, &x->dcbaap) && snap_gu64(r, &x->cr.deq) && snap_gu8(r, &ccs) && snap_gu8(r, &crr) &&
+         snap_gu32(r, &np) && np == XHCI_PORTS;
+    for (int p = 0; ok && p < XHCI_PORTS; p++) ok = snap_gu32(r, &x->portsc[p]);
+    ok = ok && snap_gu32(r, &x->iman) && snap_gu32(r, &x->imod) && snap_gu32(r, &x->erstsz) &&
+         snap_gu64(r, &x->erstba) && snap_gu64(r, &x->erdp) && snap_gu64(r, &x->er_seg_base) && snap_gu64(r, &x->er_enq) &&
+         snap_gu32(r, &x->er_seg_size) && snap_gu32(r, &x->er_seg) && snap_gu32(r, &x->er_idx) &&
+         snap_gu8(r, &pcs) && snap_gu8(r, &warned) && snap_gu32(r, &ns) && ns == XHCI_SLOTS;
+    for (int s = 0; ok && s <= XHCI_SLOTS; s++) {
+        uint8_t port;
+        ok = snap_gu8(r, &x->slot_on[s]) && snap_gu8(r, &port) && (port == 0xFF || port < XHCI_PORTS);
+        if (ok) x->slot_dev[s] = port == 0xFF ? NULL : xhci.port_dev[port];
+        for (int e = 0; ok && e < 32; e++) {
+            uint8_t c;
+            ok = snap_gu64(r, &x->ep[s][e].deq) && snap_gu8(r, &c);
+            x->ep[s][e].ccs = c;
+        }
+    }
+    ok = ok && snap_get_hid(r, &h[0]) && snap_get_hid(r, &h[1]);
+    /* the ranges the controller's own register writes and ring walk keep */
+    ok = ok && x->erstsz <= 16 && x->er_seg_size <= 0xFFFF && x->er_seg < (x->erstsz ? x->erstsz : 1) &&
+         (x->er_idx < x->er_seg_size || !x->er_seg_size);
+    if (ok && apply) {
+        x->cr.ccs = ccs; x->crr = crr; x->er_pcs = pcs; x->er_full_warned = warned;
+        memset(x->t_listen, 0, sizeof x->t_listen);
+        LOCK();
+        xhci = *x; usb_tablet = h[0]; usb_kbd = h[1];
+        UNLOCK();
+    }
+    free(x); free(h);
+    return ok;
+}

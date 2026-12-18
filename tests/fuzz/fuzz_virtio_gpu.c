@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * fuzz_virtio_gpu.c - libFuzzer harness for the virtio GPU (-vga virtio:
- * src/dev_virtio_gpu.h on src/dev_virtio.h and the std-VGA function), on
+ * src/dev/dev_virtio_gpu.c on src/dev/dev_virtio.c and the std-VGA function), on
  * the machine model with no hypervisor (tests/control_stub.h).
  *
  * Each input starts from a device reset and set-up, then runs operations:

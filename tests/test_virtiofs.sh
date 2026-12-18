@@ -1,12 +1,12 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Shared folders (src/dev_virtio.h, src/dev_virtiofs.h, src/host_fs_posix.h)
+# Shared folders (src/dev/dev_virtio.c, src/dev/dev_virtiofs.c, src/host/host_fs_posix.c)
 # without a hypervisor: tests/test_virtiofs.c drives the virtio transport
 # and the FUSE server like a guest driver against real folders in
 # build/virtiofs-test/ - round trips, a read-only share, and the escape
 # suite (.., /, links pointing out, a link swapped in after lookup, FIFOs,
 # forged ids, table limits, malformed chains and headers). ASan + UBSan.
-# VIRTIOFS_WINE=1: also the Windows build (src/host_fs_win.h) under Wine.
+# VIRTIOFS_WINE=1: also the Windows build (src/host/host_fs_win.c) under Wine.
 set -e
 cd "$(dirname "$0")/.."
 . tests/srcs.sh

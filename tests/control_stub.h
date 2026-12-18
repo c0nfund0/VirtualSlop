@@ -9,7 +9,7 @@
  *  - CPU 0: ctl_plat_kick() answers a waiting request at once and takes
  *    every CPU through its stopping point once (stub_cpu_pass), as the CPU
  *    threads would.
- *  - the CPUs, for the GDB stub (src/gdbstub.h): registers in stub_gr[]; a
+ *  - the CPUs, for the GDB stub (src/ctl/gdbstub.c): registers in stub_gr[]; a
  *    CPU let through "runs" by moving RIP one byte at a time, up to 64
  *    bytes a pass, through guest RAM (via its page tables) and stops at an
  *    INT3 (with RIP on it, as KVM reports, or past it with stub_bp_after,
@@ -153,7 +153,7 @@ void gdb_plat_debug(int cpu, const GdbDebug *d) { stub_dbg[cpu] = *d; }
 static int stub_intercepts_bp, stub_intercepts_db, stub_intercepts_calls;
 void gdb_plat_intercepts(int bp, int db) { stub_intercepts_bp = bp; stub_intercepts_db = db; stub_intercepts_calls++; }
 int gdb_plat_caps(void) { return stub_caps; }
-/* src/vslop_core.h's contract (src/vslop_snap.h, Stage V): a plain array,
+/* src/core/vslop_core.h's contract (src/core/vslop_snap.c, Stage V): a plain array,
  * same pattern as stub_gr[] above - no real vCPU here to marshal to/from. */
 static struct CpuState stub_cpu[64];
 int cpu_state_get(int cpu, struct CpuState *s) { *s = stub_cpu[cpu]; return 1; }

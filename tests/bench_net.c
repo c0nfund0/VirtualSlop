@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * bench_net.c - throughput benchmark for `-net user` with no hypervisor:
- * the e1000e card (src/dev_e1000e.h), or with -virtio virtio-net
- * (src/dev_virtio_net.h), and the NAT behind it (src/net_user.h) driven
+ * the e1000e card (src/dev/dev_e1000e.c), or with -virtio virtio-net
+ * (src/dev/dev_virtio_net.c), and the NAT behind it (src/net/net_user.c) driven
  * the way a guest driver drives them, against real loopback sockets.
  *
- * Includes src/vslop_core.h with a stub platform layer (as the fuzz harness
+ * Includes src/core/vslop_core.h with a stub platform layer (as the fuzz harness
  * does), real non-blocking POSIX sockets, a real device lock and the NAT's
- * real sender thread (src/host_posix.h). A "guest" written here sets up
+ * real sender thread (src/host/host_posix.c). A "guest" written here sets up
  * the card's rings, runs a minimal TCP of its own over it, and either sends
  * (upload: guest -> NAT -> host socket -> a sink thread) or receives
  * (download: a source thread -> host socket -> NAT -> guest).

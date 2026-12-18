@@ -7,6 +7,7 @@
 #define VSLOP_BIOS_BIOS_DISK_H
 #include "core/base.h"
 #include "bios/regs.h"
+#include "core/snap_fmt.h"
 /* ------------------------------------------------------------------ disks */
 typedef struct {
     HostFile h; uint64_t off, nsec; uint32_t ssz, cyl, heads, spt; int present, ro, type;
@@ -28,5 +29,7 @@ extern int last13;
 void fail(Regs *r, int code);
 void okr(Regs *r);
 void int13(Regs *r);
+void snap_save_disks(SnapBuf *out);
+int snap_load_disks(SnapRd *r, int apply);
 
 #endif /* VSLOP_BIOS_BIOS_DISK_H */

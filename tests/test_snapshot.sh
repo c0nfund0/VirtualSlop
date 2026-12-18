@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Device-state snapshots (src/vslop_snap.h, docs/ROADMAP.md Stage V):
+# Device-state snapshots (src/core/vslop_snap.c, docs/ROADMAP.md Stage V):
 # tests/test_snapshot.c round-trips RAM and the Stage 2 device modules
 # (PIC, PIT, port 61h, CMOS, i8042, UART) through snap_build()/snap_apply()
 # entirely in memory, on the stub machine tests/control_stub.h builds for

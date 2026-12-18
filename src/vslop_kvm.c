@@ -801,7 +801,7 @@ int gdb_plat_set(int cpu, const GdbRegs *r)
 }
 
 /* struct CpuState's SegState.attrib <-> struct kvm_segment's separate
- * type/s/dpl/present/avl/l/db/g bitfields (src/vslop_snap.h: the standard
+ * type/s/dpl/present/avl/l/db/g bitfields (src/core/vslop_snap.c: the standard
  * hardware "access rights" encoding, bits 3:0 type, 4 S, 6:5 DPL, 7
  * present, 12 AVL, 13 L, 14 D/B, 15 G). unusable mirrors !present, the
  * usual convention for a null or not-present segment. */
@@ -820,7 +820,7 @@ static void kvm_seg_from(struct kvm_segment *s, uint16_t sel, uint16_t attrib, u
     s->l = (uint8_t)((attrib >> 13) & 1); s->db = (uint8_t)((attrib >> 14) & 1); s->g = (uint8_t)((attrib >> 15) & 1);
     s->unusable = s->present ? 0 : 1;
 }
-/* Full per-vCPU state for snapshots (src/vslop_snap.h). Any CPU, via
+/* Full per-vCPU state for snapshots (src/core/vslop_snap.c). Any CPU, via
  * gdb_fd() for the fd the way gdb_plat_get()/set() just above do (not the
  * cached CPU-0-only k_regs/k_sregs regs_get()/regs_set() use). */
 int cpu_state_get(int cpu, struct CpuState *s)
@@ -852,7 +852,7 @@ int cpu_state_get(int cpu, struct CpuState *s)
     for (int i = 0; i < 4; i++) s->dr[i] = dr.db[i];
     s->dr6 = dr.dr6; s->dr7 = dr.dr7;
     s->halted = mp.mp_state == KVM_MP_STATE_HALTED;
-    /* the rest (src/vslop_snap.h, third increment) */
+    /* the rest (src/core/vslop_snap.c, third increment) */
     s->plat = SNAP_PLAT_KVM;
     s->nmsr = 0;
     for (int i = 0; i < SNAP_NMSRS; i++) {

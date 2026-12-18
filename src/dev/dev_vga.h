@@ -35,6 +35,7 @@
 #define VSLOP_DEV_DEV_VGA_H
 #include "core/base.h"
 #include "dev/dev_pci.h"
+#include "core/snap_fmt.h"
 #define VGA_FB_SIZE   (16u << 20)
 #define VGA_MMIO_SIZE 0x1000u
 #define VGA_MAP_ID    0            /* hv_map_ram() mapping number */
@@ -61,5 +62,7 @@ int vga_fb_mode(int *w, int *h);
 int vga_fb_span(uint64_t *gpa, uint64_t *off, uint32_t *line, int *h, uint32_t *sig);
 void vga_fb_render(uint32_t *out, int w, int h);
 uint8_t *img_encode(const uint32_t *px, int w, int h, int ppm, size_t *n);
+void snap_save_vga(SnapBuf *out);
+int snap_load_vga(SnapRd *r, int apply);
 
 #endif /* VSLOP_DEV_DEV_VGA_H */

@@ -13,7 +13,7 @@ static void (*pci_adders[16])(void);
 static int pci_nadders;
 PciFn *pci_ide;       /* the IDE function, for dev_ata.h */
 int pci_nfns;
-uint32_t pci_addr;
+static uint32_t pci_addr;
 void pci_put16(PciFn *f, int off, uint16_t v) { f->cfg[off] = L8(v); f->cfg[off + 1] = H8(v); }
 
 PciFn *pci_fn_new(uint8_t dev, uint8_t fn, uint16_t vendor, uint16_t device,
@@ -305,4 +305,69 @@ void pci_register(void)
 {
     pci_reset();
     bus_add_port(0xCF8, 0xCFF, pci_in, pci_out, NULL);
+}
+
+/* ---------------------------------------------------------- snapshot
+ * This device's section of a machine snapshot (src/core/vslop_snap.c,
+ * docs/ROADMAP.md Stage V); src/core/snap_fmt.h has the format. */
+/* ---------------------------------------------------- PCI configuration
+ * The functions themselves are made by pci_reset() from the command line,
+ * so a snapshot only fits a machine with the same functions in the same
+ * places: checked by position, slot and vendor/device ID. Applied after
+ * every device's own state (snap_apply()'s last step), each function's
+ * cfg_written hook then moves its BARs and re-evaluates its interrupt. */
+void snap_save_pci(SnapBuf *out)
+{
+    SnapBuf b = { 0 };
+    snap_pu32(&b, pci_addr);
+    snap_pu32(&b, (uint32_t)pci_nfns);
+    for (int i = 0; i < pci_nfns; i++) {
+        const PciFn *f = &pci_fns[i];
+        snap_pu8(&b, f->dev); snap_pu8(&b, f->fn);
+        snap_put(&b, f->cfg, 256);
+        snap_pu8(&b, f->irq_level);
+    }
+    snap_section(out, SNAP_T_PCI, &b);
+}
+static uint8_t (*snap_pci_cfg)[256];   /* staged by the parse, written by snap_pci_finish() */
+static uint8_t snap_pci_irq[32];
+static uint32_t snap_pci_addr;
+int snap_load_pci(SnapRd *r, int apply)
+{
+    uint32_t addr, n;
+    if (!snap_gu32(r, &addr) || !snap_gu32(r, &n)) return 0;
+    if (n != (uint32_t)pci_nfns || n > 32) return snap_fail("the snapshot's PCI devices differ from this machine's (%u functions, here %d)", n, pci_nfns);
+    static uint8_t cfg[32][256];
+    uint8_t irq[32];
+    for (uint32_t i = 0; i < n; i++) {
+        uint8_t dev, fn;
+        if (!snap_gu8(r, &dev) || !snap_gu8(r, &fn) || !snap_get(r, cfg[i], 256) || !snap_gu8(r, &irq[i])) return 0;
+        const PciFn *f = &pci_fns[i];
+        if (dev != f->dev || fn != f->fn || memcmp(cfg[i], f->cfg, 4))
+            return snap_fail("the snapshot's PCI device at %02x.%x (%02x%02x:%02x%02x) is not this machine's (%02x.%x) - "
+                             "start vslop with the same options as when it was saved", dev, fn,
+                             cfg[i][1], cfg[i][0], cfg[i][3], cfg[i][2], f->dev, f->fn);
+    }
+    if (!apply) return 1;
+    snap_pci_cfg = cfg;
+    memcpy(snap_pci_irq, irq, sizeof irq);
+    snap_pci_addr = addr;
+    return 1;
+}
+/* Last: configuration space in, then each function's hook. */
+void snap_pci_finish(void)
+{
+    if (!snap_pci_cfg) return;
+    pci_addr = snap_pci_addr;
+    for (int i = 0; i < pci_nfns; i++) {
+        /* what the guest could have written (wmask) and the status register
+         * come from the file; read-only bytes stay this machine's own */
+        PciFn *f = &pci_fns[i];
+        for (int k = 0; k < 256; k++)
+            f->cfg[k] = (k == 6 || k == 7) ? snap_pci_cfg[i][k]
+                      : (uint8_t)((f->cfg[k] & ~f->wmask[k]) | (snap_pci_cfg[i][k] & f->wmask[k]));
+        f->irq_level = snap_pci_irq[i];
+    }
+    for (int i = 0; i < pci_nfns; i++) if (pci_fns[i].cfg_written) pci_fns[i].cfg_written(&pci_fns[i]);
+    snap_pci_cfg = NULL;
 }

@@ -30,6 +30,7 @@
 #include "bios/bios_disk.h"
 #include "dev/dev_pci.h"
 #include "dev/dev_ata.h"
+#include "core/snap_fmt.h"
 #define AHCI_PORTS   6
 #define AHCI_BAR     0x2000u
 
@@ -50,5 +51,7 @@ struct ahci_state {
 extern struct ahci_state ahci;
 int64_t ahci_disk_xfer(const uint8_t *t, int prdtl, Disk *dk, uint64_t lba, uint32_t cnt, int wr);
 void ahci_register(void);
+void snap_save_ahci(SnapBuf *out);
+int snap_load_ahci(SnapRd *r, int apply);
 
 #endif /* VSLOP_DEV_DEV_AHCI_H */

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * test_fw_vars.c - -bios-vars (src/dev_fw.h) and the flash chip under it
- * (src/dev_pflash.h), with real file I/O in a temp directory, no
+ * test_fw_vars.c - -bios-vars (src/dev/dev_fw.c) and the flash chip under it
+ * (src/dev/dev_pflash.c), with real file I/O in a temp directory, no
  * hypervisor:
  *  - without -bios-vars an image loads whole, as memory, with no flash;
  *  - one image with a variable store: the store becomes the flash, the file

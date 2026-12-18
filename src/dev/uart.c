@@ -3,21 +3,6 @@
 #include "dev/uart.h"
 #include "core/bus.h"
 #include "dev/pic_pit.h"
-#include "dev/cmos.h"
-#include "core/kbd_layout.h"
-#include "bios/bios_video.h"
-#include "dev/dev_pci.h"
-#include "dev/dev_ata.h"
-#include "dev/dev_ahci.h"
-#include "dev/dev_ioapic.h"
-#include "dev/dev_tpm.h"
-#include "dev/dev_fwcfg.h"
-#include "dev/dev_vga.h"
-#include "dev/dev_e1000e.h"
-#include "dev/dev_xhci.h"
-#include "dev/dev_virtiofs.h"
-#include "dev/dev_virtio_gpu.h"
-#include "dev/dev_virtio_net.h"
 
 Uart com1;
 void com1_tx_stderr(uint8_t c) { fputc(c, stderr); }
@@ -119,32 +104,45 @@ static void com_out(void *ctx, uint16_t port, int sz, uint32_t v)
     default: return;
     }
 }
-static void com1_register(void)
+void com1_register(void)
 {
     memset(&com1, 0, sizeof com1);
     bus_add_port(0x3F8, 0x3FF, com_in, com_out, NULL);
-}                  /* -usb: xHCI controller with a USB tablet and keyboard */
-void legacy_devices_register(void)
+}
+
+/* ---------------------------------------------------------- snapshot
+ * This device's section of a machine snapshot (src/core/vslop_snap.c,
+ * docs/ROADMAP.md Stage V); src/core/snap_fmt.h has the format. */
+void snap_save_uart(SnapBuf *out)
 {
-    debug_load();
-    pic_register(&pic_m, 0x20);
-    pic_register(&pic_s, 0xA0);
-    pit_init();
-    port61_init();
-    cmos_register();
-    i8042_register();
-    com1_register();
-    vga_register();     /* PCI 00:02.0, before pci_register() creates the functions */
-    virtio_gpu_register(); /* -vga virtio: the same function as virtio-vga */
-    pci_register();
-    ata_register();
-    ahci_register();
-    crtc_register();
-    ioapic_register();
-    fwcfg_register();   /* only with -bios */
-    e1k_register();     /* only with -net user */
-    virtio_net_register(); /* -net user,model=virtio: in the e1000e's place */
-    if (g_usb) xhci_register();
-    tpm_register();     /* only with -tpm */
-    virtiofs_register(); /* one device per -share */
+    SnapBuf b = { 0 };
+    snap_pu8(&b, com1.ier); snap_pu8(&b, com1.lcr); snap_pu8(&b, com1.mcr); snap_pu8(&b, com1.scr);
+    snap_pu8(&b, com1.dll); snap_pu8(&b, com1.dlm); snap_pu8(&b, com1.fcr);
+    snap_pu8(&b, (uint8_t)com1.thr_ipending); snap_pu8(&b, (uint8_t)com1.tx_held);
+    LOCK();
+    unsigned n = com1.rx_w - com1.rx_r; if (n > sizeof com1.rx) n = sizeof com1.rx;
+    snap_pu16(&b, (uint16_t)n);
+    for (unsigned i = 0; i < n; i++) snap_pu8(&b, com1.rx[(com1.rx_r + i) % sizeof com1.rx]);
+    UNLOCK();
+    snap_section(out, SNAP_T_UART, &b);
+}
+int snap_load_uart(SnapRd *r, int apply)
+{
+    uint8_t ier, lcr, mcr, scr, dll, dlm, fcr, thr_ip, tx_held;
+    uint16_t n;
+    if (!snap_gu8(r, &ier) || !snap_gu8(r, &lcr) || !snap_gu8(r, &mcr) || !snap_gu8(r, &scr) ||
+        !snap_gu8(r, &dll) || !snap_gu8(r, &dlm) || !snap_gu8(r, &fcr) ||
+        !snap_gu8(r, &thr_ip) || !snap_gu8(r, &tx_held) || !snap_gu16(r, &n)) return 0;
+    if (n > sizeof com1.rx) return 0;
+    uint8_t rx[sizeof com1.rx];
+    for (unsigned i = 0; i < n; i++) if (!snap_gu8(r, &rx[i])) return 0;
+    if (!apply) return 1;
+    com1.ier = ier; com1.lcr = lcr; com1.mcr = mcr; com1.scr = scr;
+    com1.dll = dll; com1.dlm = dlm; com1.fcr = fcr;
+    com1.thr_ipending = thr_ip; com1.tx_held = tx_held;
+    LOCK();
+    com1.rx_r = 0; com1.rx_w = n;
+    for (unsigned i = 0; i < n; i++) com1.rx[i] = rx[i];
+    UNLOCK();
+    return 1;
 }

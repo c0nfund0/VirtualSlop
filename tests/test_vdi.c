@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * test_vdi.c - drives src/disk_vdi.h the way vslop's disk_open()/disk_rw() do.
+ * test_vdi.c - drives src/disk/disk_vdi.c the way vslop's disk_open()/disk_rw() do.
  *
  *   test_vdi [-s SNAPSHOT] [-n N] [-r SEED] read  DISK RAW
  *        every byte of the disk must equal RAW

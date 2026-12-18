@@ -1509,19 +1509,19 @@ void gdb_plat_debug(int cpu, const GdbDebug *d)
  * and again (Linux: soft lockup). */
 int gdb_plat_caps(void) { return whp_exc_ok ? GDB_CAN_SW | GDB_CAN_HW | GDB_CAN_STEP | GDB_CAN_SW_DR : 0; }
 
-/* -------------------------------------------- per-vCPU state (src/vslop_snap.h, Stage V)
+/* -------------------------------------------- per-vCPU state (src/core/vslop_snap.c, Stage V)
  * Same style as gdb_plat_get()/set() above, extended to every field
  * struct CpuState needs. WHV_X64_SEGMENT_REGISTER's .Limit and
  * .Attributes fields (CS/SS/DS/ES/FS/GS, and LDTR/TR - the WHP API treats
  * both as ordinary segment registers, same shape) sit alongside the
  * already-used .Selector/.Base/.Long/.Default in the same union, and
  * .Attributes is documented as exactly the bits struct CpuState's
- * SegState.attrib wants (src/vslop_snap.h's comment); WHV_X64_TABLE_REGISTER's
+ * SegState.attrib wants (src/core/vslop_snap.c's comment); WHV_X64_TABLE_REGISTER's
  * .Base/.Limit (GDTR/IDTR) are recalled the same way - from the public
  * WinHvPlatformDefs.h layout, not checked against the real header in this
  * sandbox (no Windows SDK/MinGW here - same limitation as every other WHP
  * change in this project, docs/WHP_VERIFY.md). */
-/* Third increment (src/vslop_snap.h): MSRs by register name, XSAVE, the
+/* Third increment (src/core/vslop_snap.c): MSRs by register name, XSAVE, the
  * emulated local APIC and the event/activity registers. Each MSR alone, so
  * one this Windows does not know is skipped rather than failing them all. */
 static int whp_msr_name(uint32_t idx, WHV_REGISTER_NAME *n)

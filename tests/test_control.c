@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * test_control.c - the control port's protocol (src/control.h) and COM1 over
- * TCP (src/serial_tcp.h), driven without a hypervisor or sockets: a stub
+ * test_control.c - the control port's protocol (src/ctl/control.c) and COM1 over
+ * TCP (src/ctl/serial_tcp.c), driven without a hypervisor or sockets: a stub
  * client feeds command lines to a session on the real machine model
  * (tests/control_stub.h) and checks every reply and its effect - on the
  * keyboard queue, the USB tablet, guest RAM, the debug flags, pause state.

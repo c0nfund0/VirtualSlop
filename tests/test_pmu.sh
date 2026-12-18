@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# src/cpu_pmu.h without a hypervisor: WHP guests see no performance counters
+# src/core/cpu_pmu.h without a hypervisor: WHP guests see no performance counters
 # (CPUID and the counter MSRs), and src/vslop.c applies it.
 set -e
 cd "$(dirname "$0")/.."

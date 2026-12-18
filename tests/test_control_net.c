@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * test_control_net.c - the control port and COM1 over TCP with real sockets
- * and threads (src/host_posix.h as vslop_kvm.c uses them, or, built with
- * MinGW, src/host_win.h as vslop.c uses them) but no hypervisor, for
+ * and threads (src/host/host_posix.c as vslop_kvm.c uses them, or, built with
+ * MinGW, src/host/host_win.c as vslop.c uses them) but no hypervisor, for
  * tests/test_control_net.sh to drive with tools/vslop_ctl.py and a socket
  * client.
  *
@@ -16,7 +16,7 @@
  * after sending everything, 1 if SECONDS pass first.
  */
 #define _GNU_SOURCE
-#ifdef _WIN32        /* the Windows build (MinGW), for Wine: src/host_win.h */
+#ifdef _WIN32        /* the Windows build (MinGW), for Wine: src/host/host_win.c */
 #include <winsock2.h>
 #include <windows.h>
 #include <bcrypt.h>

@@ -19,12 +19,14 @@
 #ifndef VSLOP_DEV_DEV_FWCFG_H
 #define VSLOP_DEV_DEV_FWCFG_H
 #include "core/base.h"
+#include "core/snap_fmt.h"
 
 extern uint16_t fw_sel;
 extern uint32_t fw_off;
-extern uint32_t fw_dma_hi;
 void fwcfg_add(uint16_t key, const char *name, const void *data, uint32_t size);
 void fwcfg_reset(void);
 void fwcfg_register(void);
+void snap_save_fwcfg(SnapBuf *out);
+int snap_load_fwcfg(SnapRd *r, int apply);
 
 #endif /* VSLOP_DEV_DEV_FWCFG_H */

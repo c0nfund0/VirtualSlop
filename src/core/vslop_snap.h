@@ -12,7 +12,7 @@
  * snapshot, by design (docs/ROADMAP.md Stage V): disk contents and the
  * NAT's open connections (vslop_snap_dev.h's comment says how each is
  * handled). The control port's "snapshot save NAME" / "snapshot load NAME"
- * use it on a paused machine (src/control.h); each CPU reads and sets its
+ * use it on a paused machine (src/ctl/control.c); each CPU reads and sets its
  * own state on its own thread there.
  *
  * Loading is two passes over the file (snap_apply_ex()): the first checks
@@ -53,7 +53,7 @@
  * contract does not have yet - not attempted this round.
  */
 
-/* Where "snapshot save NAME" (src/control.h) writes, and the only thing
+/* Where "snapshot save NAME" (src/ctl/control.c) writes, and the only thing
  * that bounds it: by default the directory vslop was started in, or
  * wherever `-snapdir DIR` says. Fixes bench report 2026-12-17 18:13
  * (security): NAME used to be passed straight to host_save_file() as a

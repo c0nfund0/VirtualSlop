@@ -354,7 +354,7 @@ static uint32_t acpi_tpm2(void)
 }
 
 /* SSDT with the TPM's _DSM: physical presence (PPI 1.3) and memory clear,
- * over dev_tpm.h's PPI area. AML compiled from src/tpm_ppi.asl. */
+ * over dev_tpm.h's PPI area. AML compiled from src/dev/tpm_ppi.asl. */
 #include "tpm_ppi_aml.h"
 static uint32_t acpi_ssdt_tpm_ppi(void)
 {

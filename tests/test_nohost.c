@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * test_nohost.c - `-net user,nohost` (src/net_nohost.h) without a hypervisor:
- * the NAT (src/net_user.h) is handed guest frames - TCP SYNs, UDP datagrams,
+ * test_nohost.c - `-net user,nohost` (src/net/net_nohost.c) without a hypervisor:
+ * the NAT (src/net/net_user.c) is handed guest frames - TCP SYNs, UDP datagrams,
  * ICMP echo requests - and a stub platform records what reaches the host's
- * sockets. host_addr_is_local() is the real one from src/host_posix.h.
+ * sockets. host_addr_is_local() is the real one from src/host/host_posix.c.
  *
  * Checked, without and with nohost:
  *  - TCP to 10.0.2.2 (the host's 127.0.0.1), to a LAN address of this

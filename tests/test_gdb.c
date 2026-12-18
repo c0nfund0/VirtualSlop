@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * test_gdb.c - the GDB stub (src/gdbstub.h) without a hypervisor: packets
+ * test_gdb.c - the GDB stub (src/ctl/gdbstub.c) without a hypervisor: packets
  * through a control connection on the stub platform (tests/control_stub.h),
  * whose CPUs "run" by moving RIP through guest RAM. Checks framing and
  * checksums, malformed and oversized packets, the register layout against

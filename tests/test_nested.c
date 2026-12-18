@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The CPUID and MSR decisions behind -nested (src/cpu_nested.h), with no
+/* The CPUID and MSR decisions behind -nested (src/core/cpu_nested.h), with no
  * hypervisor: VT-x/AMD-V reach the guest only with -nested, nothing else in
  * a CPUID result changes, and the VMX/SVM MSRs are recognised. Run by
  * tests/test_nested.sh. */

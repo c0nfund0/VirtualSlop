@@ -16,6 +16,7 @@
 #ifndef VSLOP_DEV_DEV_IOAPIC_H
 #define VSLOP_DEV_DEV_IOAPIC_H
 #include "core/base.h"
+#include "core/snap_fmt.h"
 #define IOAPIC_BASE 0xFEC00000ull
 #define IOAPIC_PINS 24
 extern int g_apic;
@@ -35,5 +36,7 @@ void ioapic_isa_irq(int irq, int level);
 void mp_table_write(void);
 void ioapic_reset(void);
 void ioapic_register(void);
+void snap_save_ioapic(SnapBuf *out);
+int snap_load_ioapic(SnapRd *r, int apply);
 
 #endif /* VSLOP_DEV_DEV_IOAPIC_H */

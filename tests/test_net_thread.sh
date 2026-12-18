@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# The NAT's sender thread (src/net_user.h) under load, no hypervisor:
+# The NAT's sender thread (src/net/net_user.c) under load, no hypervisor:
 # tests/test_net_thread.c plays a guest on several "vCPU" threads against
 # the e1000e and the NAT, with the real sender thread and loopback sockets,
 # connection churn, NAT resets, full sockets and a small buffer budget, and

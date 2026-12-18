@@ -62,6 +62,7 @@
 #define VSLOP_DEV_DEV_VIRTIO_H
 #include "core/base.h"
 #include "dev/dev_pci.h"
+#include "core/snap_fmt.h"
 #define VIRTIO_MAX_QUEUES 4
 #define VIRTIO_DEVCFG_MAX 0x100u
 #define VIRTIO_S_DRIVER_OK 0x04
@@ -135,5 +136,8 @@ void vio_cfg_written(PciFn *f);
 void virtio_pci_attach(VirtioDev *v, PciFn *f);
 void virtio_pci_add(VirtioDev *v);
 void virtio_register(VirtioDev *v);
+void snap_put_vio(SnapBuf *b, const VirtioDev *v);
+int snap_get_vio(SnapRd *r, VirtioDev *t, const VirtioDev *v);
+void snap_vio_apply(VirtioDev *v, const VirtioDev *t);
 
 #endif /* VSLOP_DEV_DEV_VIRTIO_H */

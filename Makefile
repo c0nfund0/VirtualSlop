@@ -86,7 +86,7 @@ $(B)/vslop: $(LNX_OBJS) $(TPM_A) | $(B)
 # tables with libtpms behind them, driven the way a guest driver does.
 tpm-check:
 	@test -n "$(TPM)"
-TPM_TEST_SRCS := tests/test_tpm.c src/dev/dev_tpm.c src/dev/dev_acpi.c src/core/guest_mem.c
+TPM_TEST_SRCS := tests/test_tpm.c src/dev/dev_tpm.c src/dev/dev_acpi.c src/core/guest_mem.c src/core/snap_fmt.c
 $(B)/test_tpm: $(TPM_TEST_SRCS) $(wildcard src/*/*.h) $(TPM_A) | $(B)
 	$(CC) $(CFLAGS) $(TPM_CFLAGS) -Isrc -Wno-unused-function -o $@ $(TPM_TEST_SRCS) $(TPM_LIBS)
 # the same test built for Windows, to run under Wine (or on Windows)

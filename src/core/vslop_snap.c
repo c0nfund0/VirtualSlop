@@ -6,7 +6,19 @@
 #include "dev/cmos.h"
 #include "dev/i8042.h"
 #include "dev/uart.h"
+#include "bios/bios_disk.h"
+#include "dev/dev_pci.h"
+#include "dev/dev_ata.h"
+#include "dev/dev_ahci.h"
+#include "dev/dev_pm.h"
 #include "dev/dev_ioapic.h"
+#include "dev/dev_tpm.h"
+#include "dev/dev_fwcfg.h"
+#include "dev/dev_vga.h"
+#include "dev/dev_e1000e.h"
+#include "dev/dev_xhci.h"
+#include "dev/dev_virtiofs.h"
+#include "dev/dev_virtio_gpu.h"
 #include "core/vslop_snap_dev.h"
 #include "dev/dev_fw.h"
 const char *g_snapdir = ".";
@@ -109,191 +121,6 @@ static int snap_load_cpu(SnapRd *r, uint32_t *cpu_out, CpuState *s)
     if (!snap_gu32(r, &s->ev_n) || s->ev_n > SNAP_EV_MAX || !snap_get(r, s->ev, s->ev_n)) return 0;
     if (cpu >= (uint32_t)g_ncpu || cpu >= 64) return 0;
     *cpu_out = cpu;
-    return 1;
-}
-
-static void snap_save_pic(SnapBuf *out)
-{
-    SnapBuf b = { 0 };
-    const Pic *ps[2] = { &pic_m, &pic_s };
-    for (int i = 0; i < 2; i++) {
-        const Pic *p = ps[i];
-        snap_pu8(&b, p->irr); snap_pu8(&b, p->isr); snap_pu8(&b, p->imr);
-        snap_pu32(&b, (uint32_t)p->init); snap_pu32(&b, (uint32_t)p->icw_idx); snap_pu32(&b, (uint32_t)p->icw_n);
-        snap_pu8(&b, p->vector_base); snap_pu8(&b, (uint8_t)p->read_isr); snap_pu8(&b, p->line);
-    }
-    snap_section(out, SNAP_T_PIC, &b);
-}
-static int snap_load_pic(SnapRd *r, int apply)
-{
-    Pic loaded[2];
-    for (int i = 0; i < 2; i++) {
-        Pic *p = &loaded[i];
-        uint32_t init, icw_idx, icw_n;
-        uint8_t read_isr;
-        if (!snap_gu8(r, &p->irr) || !snap_gu8(r, &p->isr) || !snap_gu8(r, &p->imr) ||
-            !snap_gu32(r, &init) || !snap_gu32(r, &icw_idx) || !snap_gu32(r, &icw_n) ||
-            !snap_gu8(r, &p->vector_base) || !snap_gu8(r, &read_isr) || !snap_gu8(r, &p->line)) return 0;
-        p->init = (int)init; p->icw_idx = (int)icw_idx; p->icw_n = (int)icw_n; p->read_isr = read_isr;
-    }
-    if (!apply) return 1;
-    pic_m = loaded[0]; pic_s = loaded[1];
-    return 1;
-}
-
-static void snap_save_pit(SnapBuf *out, uint64_t now)
-{
-    SnapBuf b = { 0 };
-    for (int i = 0; i < 3; i++) {
-        const Counter *c = &pit_ctr[i];
-        snap_pu16(&b, c->reload); snap_pu8(&b, c->rl); snap_pu8(&b, c->mode);
-        snap_pu8(&b, c->write_phase); snap_pu8(&b, c->write_lo); snap_pu8(&b, c->read_phase);
-        snap_pu8(&b, (uint8_t)c->latched); snap_pu16(&b, c->latch_val);
-        snap_pu64(&b, snap_t_save(now, c->t0));
-    }
-    snap_pu64(&b, snap_t_save(now, pit_irq_at));
-    snap_section(out, SNAP_T_PIT, &b);
-}
-static int snap_load_pit(SnapRd *r, uint64_t now, int apply)
-{
-    Counter loaded[3];
-    for (int i = 0; i < 3; i++) {
-        Counter *c = &loaded[i];
-        uint8_t latched;
-        uint64_t t0off;
-        if (!snap_gu16(r, &c->reload) || !snap_gu8(r, &c->rl) || !snap_gu8(r, &c->mode) ||
-            !snap_gu8(r, &c->write_phase) || !snap_gu8(r, &c->write_lo) || !snap_gu8(r, &c->read_phase) ||
-            !snap_gu8(r, &latched) || !snap_gu16(r, &c->latch_val) || !snap_gu64(r, &t0off)) return 0;
-        c->latched = latched; c->t0 = snap_t_load(now, t0off);
-    }
-    uint64_t irqoff;
-    if (!snap_gu64(r, &irqoff)) return 0;
-    if (!apply) return 1;
-    memcpy(pit_ctr, loaded, sizeof pit_ctr);
-    pit_irq_at = snap_t_load(now, irqoff);
-    return 1;
-}
-
-static void snap_save_port61(SnapBuf *out, uint64_t now)
-{
-    SnapBuf b = { 0 };
-    snap_pu8(&b, port61);
-    snap_pu64(&b, snap_t_save(now, port61_t0));
-    snap_pu64(&b, snap_t_save(now, port61_read_at));
-    snap_section(out, SNAP_T_P61, &b);
-}
-static int snap_load_port61(SnapRd *r, uint64_t now, int apply)
-{
-    uint8_t v; uint64_t t0off, raoff;
-    if (!snap_gu8(r, &v) || !snap_gu64(r, &t0off) || !snap_gu64(r, &raoff)) return 0;
-    if (!apply) return 1;
-    port61 = v; port61_t0 = snap_t_load(now, t0off); port61_read_at = snap_t_load(now, raoff);
-    return 1;
-}
-
-static void snap_save_cmos(SnapBuf *out, uint64_t now)
-{
-    SnapBuf b = { 0 };
-    snap_put(&b, cmos, sizeof cmos);
-    snap_pu8(&b, cmos_idx);
-    snap_pu64(&b, snap_t_save(now, rtc_per_next));
-    snap_pu64(&b, snap_t_save(now, rtc_upd_next));
-    snap_pu64(&b, snap_t_save(now, rtc_irq_at));
-    snap_section(out, SNAP_T_CMOS, &b);
-}
-static int snap_load_cmos(SnapRd *r, uint64_t now, int apply)
-{
-    uint8_t loaded[sizeof cmos], idx;
-    uint64_t peroff, updoff, irqoff;
-    if (!snap_get(r, loaded, sizeof loaded) || !snap_gu8(r, &idx) ||
-        !snap_gu64(r, &peroff) || !snap_gu64(r, &updoff) || !snap_gu64(r, &irqoff)) return 0;
-    if (!apply) return 1;
-    memcpy(cmos, loaded, sizeof cmos); cmos_idx = idx;
-    rtc_per_next = snap_t_load(now, peroff); rtc_upd_next = snap_t_load(now, updoff); rtc_irq_at = snap_t_load(now, irqoff);
-    return 1;
-}
-
-static void snap_put_kbdbyte(SnapBuf *b, const KbdByte *k)
-{ snap_pu8(b, k->b); snap_pu8(b, k->aux); snap_pu8(b, k->has_key); snap_pu16(b, k->key); }
-static int snap_get_kbdbyte(SnapRd *r, KbdByte *k)
-{ return snap_gu8(r, &k->b) && snap_gu8(r, &k->aux) && snap_gu8(r, &k->has_key) && snap_gu16(r, &k->key); }
-
-static void snap_save_kbd(SnapBuf *out)
-{
-    SnapBuf b = { 0 };
-    for (int i = 0; i < 16; i++) snap_put_kbdbyte(&b, &i8042_q[i]);
-    snap_pu8(&b, (uint8_t)i8042_qn);
-    snap_put_kbdbyte(&b, &i8042_out);
-    snap_pu8(&b, (uint8_t)i8042_obf); snap_pu8(&b, (uint8_t)i8042_last_cmd);
-    snap_pu8(&b, (uint8_t)i8042_pending); snap_pu8(&b, (uint8_t)i8042_dev_arg);
-    snap_pu8(&b, i8042_cmdbyte); snap_pu8(&b, i8042_outport);
-    snap_pu16(&b, kbd_last_key); snap_pu8(&b, (uint8_t)kbd_last_valid); snap_pu8(&b, (uint8_t)kbd_e0_pending);
-    LOCK();
-    unsigned qn = kq_w - kq_r; if (qn > 128) qn = 128;   /* quiesced before a save; LOCK() is just consistency */
-    snap_pu8(&b, (uint8_t)(qn & 0xFF)); snap_pu8(&b, (uint8_t)(qn >> 8));
-    for (unsigned i = 0; i < qn; i++) snap_put_kbdbyte(&b, &kq[(kq_r + i) % 128]);
-    UNLOCK();
-    snap_section(out, SNAP_T_KBD, &b);
-}
-static int snap_load_kbd(SnapRd *r, int apply)
-{
-    KbdByte q[16], out_b;
-    uint8_t qn8, obf, last_cmd, pending, dev_arg, cmdbyte, outport, last_valid, e0, qlo, qhi;
-    uint16_t last_key;
-    for (int i = 0; i < 16; i++) if (!snap_get_kbdbyte(r, &q[i])) return 0;
-    if (!snap_gu8(r, &qn8) || !snap_get_kbdbyte(r, &out_b) ||
-        !snap_gu8(r, &obf) || !snap_gu8(r, &last_cmd) || !snap_gu8(r, &pending) || !snap_gu8(r, &dev_arg) ||
-        !snap_gu8(r, &cmdbyte) || !snap_gu8(r, &outport) ||
-        !snap_gu16(r, &last_key) || !snap_gu8(r, &last_valid) || !snap_gu8(r, &e0) ||
-        !snap_gu8(r, &qlo) || !snap_gu8(r, &qhi)) return 0;
-    unsigned qn = (unsigned)qlo | ((unsigned)qhi << 8);
-    if (qn > 128) return 0;
-    KbdByte kqtmp[128];
-    for (unsigned i = 0; i < qn; i++) if (!snap_get_kbdbyte(r, &kqtmp[i])) return 0;
-    if (qn8 > 16) return 0;
-    if (!apply) return 1;
-    memcpy(i8042_q, q, sizeof i8042_q); i8042_qn = qn8; i8042_out = out_b;
-    i8042_obf = obf; i8042_last_cmd = last_cmd; i8042_pending = pending; i8042_dev_arg = dev_arg;
-    i8042_cmdbyte = cmdbyte; i8042_outport = outport;
-    kbd_last_key = last_key; kbd_last_valid = last_valid; kbd_e0_pending = e0;
-    LOCK();
-    kq_r = 0; kq_w = qn;
-    for (unsigned i = 0; i < qn; i++) kq[i] = kqtmp[i];
-    UNLOCK();
-    return 1;
-}
-
-static void snap_save_uart(SnapBuf *out)
-{
-    SnapBuf b = { 0 };
-    snap_pu8(&b, com1.ier); snap_pu8(&b, com1.lcr); snap_pu8(&b, com1.mcr); snap_pu8(&b, com1.scr);
-    snap_pu8(&b, com1.dll); snap_pu8(&b, com1.dlm); snap_pu8(&b, com1.fcr);
-    snap_pu8(&b, (uint8_t)com1.thr_ipending); snap_pu8(&b, (uint8_t)com1.tx_held);
-    LOCK();
-    unsigned n = com1.rx_w - com1.rx_r; if (n > sizeof com1.rx) n = sizeof com1.rx;
-    snap_pu16(&b, (uint16_t)n);
-    for (unsigned i = 0; i < n; i++) snap_pu8(&b, com1.rx[(com1.rx_r + i) % sizeof com1.rx]);
-    UNLOCK();
-    snap_section(out, SNAP_T_UART, &b);
-}
-static int snap_load_uart(SnapRd *r, int apply)
-{
-    uint8_t ier, lcr, mcr, scr, dll, dlm, fcr, thr_ip, tx_held;
-    uint16_t n;
-    if (!snap_gu8(r, &ier) || !snap_gu8(r, &lcr) || !snap_gu8(r, &mcr) || !snap_gu8(r, &scr) ||
-        !snap_gu8(r, &dll) || !snap_gu8(r, &dlm) || !snap_gu8(r, &fcr) ||
-        !snap_gu8(r, &thr_ip) || !snap_gu8(r, &tx_held) || !snap_gu16(r, &n)) return 0;
-    if (n > sizeof com1.rx) return 0;
-    uint8_t rx[sizeof com1.rx];
-    for (unsigned i = 0; i < n; i++) if (!snap_gu8(r, &rx[i])) return 0;
-    if (!apply) return 1;
-    com1.ier = ier; com1.lcr = lcr; com1.mcr = mcr; com1.scr = scr;
-    com1.dll = dll; com1.dlm = dlm; com1.fcr = fcr;
-    com1.thr_ipending = thr_ip; com1.tx_held = tx_held;
-    LOCK();
-    com1.rx_r = 0; com1.rx_w = n;
-    for (unsigned i = 0; i < n; i++) com1.rx[i] = rx[i];
-    UNLOCK();
     return 1;
 }
 

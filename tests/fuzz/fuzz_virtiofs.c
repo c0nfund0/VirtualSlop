@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * fuzz_virtiofs.c - libFuzzer harness for shared folders: the virtio
- * transport (src/dev_virtio.h), the FUSE server (src/dev_virtiofs.h) and the
- * host file system layer (src/host_fs_posix.h), on the machine model with no
+ * transport (src/dev/dev_virtio.c), the FUSE server (src/dev/dev_virtiofs.c) and the
+ * host file system layer (src/host/host_fs_posix.c), on the machine model with no
  * hypervisor (tests/control_stub.h), against a throwaway folder tree.
  *
  * At start: a temporary folder (under $TMPDIR, else build/fuzz/tmp) with

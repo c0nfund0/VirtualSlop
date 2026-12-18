@@ -47,7 +47,7 @@
  *
  * Physical presence interface (PPI 1.3, as QEMU gives OVMF): a 400h-byte
  * area at FED45000h, plain memory that the firmware, the ACPI _DSM
- * (src/tpm_ppi.asl) and the OS share; OVMF finds it through the fw_cfg
+ * (src/dev/tpm_ppi.asl) and the OS share; OVMF finds it through the fw_cfg
  * file etc/tpm/config { le32 address, u8 TPM version 2, u8 PPI version
  * 1 (1.30) }. The OS asks for an operation (clear the TPM, change PCR
  * banks...) through _DSM, the firmware carries it out at the next boot,
@@ -65,6 +65,7 @@
 #ifndef VSLOP_DEV_DEV_TPM_H
 #define VSLOP_DEV_DEV_TPM_H
 #include "core/base.h"
+#include "core/snap_fmt.h"
 #define TPM_MMIO_BASE 0xFED40000u
 #define TPM_MMIO_SIZE 0x5000u          /* five localities; only 0 is implemented */
 #define CRB_LOC_STATE   0x00
@@ -82,7 +83,6 @@
 #define CRB_DATA        0x80
 #define CRB_DATA_SIZE   (0x1000u - CRB_DATA)
 #define TPM_CTRL_AREA   (TPM_MMIO_BASE + CRB_CTRL_REQ)   /* for the ACPI TPM2 table */
-#define TPM_PPI_SIZE    0x400u
 extern const char *g_tpm_path;
 extern int g_tpm;
 #ifdef VSLOP_TPM
@@ -90,11 +90,6 @@ extern int g_tpm;
 #include <libtpms/tpm_error.h>
 #include <libtpms/tpm_memory.h>
 #include <libtpms/tpm_nvfilename.h>
-extern uint8_t crb[0x1000];
-extern int tpm_running;
-extern uint8_t *tpm_perm;
-extern uint32_t tpm_perm_n;
-extern uint8_t tpm_ppi[TPM_PPI_SIZE];
 void tpm_fwcfg_files(void (*add)(const char *, const void *, uint32_t));
 void tpm_reset(void);
 void tpm_register(void);
@@ -103,5 +98,7 @@ void tpm_reset(void);
 void tpm_fwcfg_files(void (*add)(const char *, const void *, uint32_t));
 void tpm_register(void);
 #endif
+void snap_save_tpm(SnapBuf *out);
+int snap_load_tpm(SnapRd *r, int apply);
 
 #endif /* VSLOP_DEV_DEV_TPM_H */

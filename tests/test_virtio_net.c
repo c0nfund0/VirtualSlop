@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * test_virtio_net.c - virtio-net (src/dev_virtio_net.h, -net user,model=virtio)
+ * test_virtio_net.c - virtio-net (src/dev/dev_virtio_net.c, -net user,model=virtio)
  * driven like a guest driver, with no hypervisor: PCI identity in the
  * e1000e's place, features and configuration, queue set-up with EVENT_IDX
  * and MSI-X; transmit with checksum offload, a whole IPv4 TSO packet, an

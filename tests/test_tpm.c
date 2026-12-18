@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * test_tpm.c - the TPM 2.0 device (src/dev_tpm.h) with libtpms behind it,
+ * test_tpm.c - the TPM 2.0 device (src/dev/dev_tpm.c) with libtpms behind it,
  * driven through its memory-mapped registers the way a guest driver (Linux
  * tpm_crb, OVMF's Tcg2) does: request locality 0, cmdReady, command into the
  * buffer, START, wait for START to clear, read the response, goIdle. Also
@@ -289,7 +289,7 @@ static void acpi_check(void)
     CHECK(listed, "TPM2 table not in the RSDT");
     if (tpm2 && dev && listed) printf("ACPI: TPM2 table (CRB, control area FED40040h) in RSDT/XSDT; DSDT \\_SB.TPM_ MSFT0101\n");
 
-    /* the physical presence SSDT: listed, and its AML is src/tpm_ppi.asl's */
+    /* the physical presence SSDT: listed, and its AML is src/dev/tpm_ppi.asl's */
     int ssdt = 0;
     for (int i = 0; i < acpi_nptrs; i++)
         if (!acpi_ptrs[i].in_rsdp && acpi_ptrs[i].size == 4) {

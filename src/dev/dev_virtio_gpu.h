@@ -70,10 +70,10 @@
 #define VSLOP_DEV_DEV_VIRTIO_GPU_H
 #include "core/base.h"
 #include "dev/dev_virtio.h"
+#include "core/snap_fmt.h"
 #define VGPU_MAX_RES      1024u
 #define VGPU_MAX_DIM      16384u
 #define VGPU_MEM_BUDGET   (256ull << 20)
-#define VGPU_MAX_ENTRIES  16384u
 #define VGPU_CURSOR       64
 
 typedef struct { uint64_t addr, start; uint32_t len; } VgpuSeg;   /* start: offset in the backing */
@@ -113,5 +113,7 @@ enum { VGPU_REQ_NONE, VGPU_REQ_SAME, VGPU_REQ_SENT, VGPU_REQ_KEPT };
 int vgpu_request_size(int64_t w, int64_t h, uint32_t *ow, uint32_t *oh);
 void vgpu_host_pointer(int on, int x, int y);
 void virtio_gpu_register(void);
+void snap_save_vgpu(SnapBuf *out);
+int snap_load_vgpu(SnapRd *r, int apply);
 
 #endif /* VSLOP_DEV_DEV_VIRTIO_GPU_H */

@@ -27,26 +27,16 @@
  *    only onto disks that have not been written since, or onto none.
  */
 
-/* ------------------------------------------------------------- I/O APIC */
+/* ------------------------------------------ the built-in BIOS's own state
+ * Text-mode CRTC, the video mode and DAC INT 10h set, the INT 33h mouse
+ * handler and the CD boot (El Torito) emulation - what a DOS guest leans
+ * on. The mouse packets waiting are dropped (host input, not guest state). */
 #ifndef VSLOP_CORE_VSLOP_SNAP_DEV_H
 #define VSLOP_CORE_VSLOP_SNAP_DEV_H
 #include "core/base.h"
 #include "core/snap_fmt.h"
 
-int snap_load_ioapic(SnapRd *r, int apply);
-int snap_load_pci(SnapRd *r, int apply);
-int snap_load_pm(SnapRd *r, int apply);
-int snap_load_fwcfg(SnapRd *r, int apply);
 int snap_load_bios(SnapRd *r, int apply);
-int snap_load_vga(SnapRd *r, int apply);
-int snap_load_disks(SnapRd *r, int apply);
-int snap_load_ata(SnapRd *r, int apply);
-int snap_load_ahci(SnapRd *r, int apply);
-int snap_load_xhci(SnapRd *r, int apply);
-int snap_load_e1k(SnapRd *r, int apply);
-int snap_load_vgpu(SnapRd *r, int apply);
-int snap_load_vfs(SnapRd *r, int apply);
-int snap_load_tpm(SnapRd *r, int apply);
 int snap_dev_check(void);
 void snap_dev_save_all(SnapBuf *b);
 void snap_dev_finish(void);

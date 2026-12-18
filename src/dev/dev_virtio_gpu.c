@@ -6,6 +6,7 @@
 #include "dev/dev_vga.h"
 #include "dev/dev_display.h"
 
+#define VGPU_MAX_ENTRIES  16384u
 #define VGPU_QSIZE        256
 #define VGPU_CQSIZE       64
 #define VGPU_DEF_W        1280u
@@ -545,4 +546,123 @@ void virtio_gpu_register(void)
     vga_cfg_hook = vio_cfg_written;
     display_ext.size = vgpu_size;
     display_ext.render = vgpu_render;
+}
+
+/* ---------------------------------------------------------- snapshot
+ * This device's section of a machine snapshot (src/core/vslop_snap.c,
+ * docs/ROADMAP.md Stage V); src/core/snap_fmt.h has the format. */
+/* ---------------------------------------------------------- virtio-gpu
+ * The transport, scanout, cursor and every resource with its pixels and
+ * backing list (guest addresses, re-checked against guest RAM on load). */
+void snap_save_vgpu(SnapBuf *out)
+{
+    SnapBuf b = { 0 };
+    snap_pu8(&b, (uint8_t)(g_vga_virtio != 0));
+    if (g_vga_virtio) {
+        LOCK();
+        snap_put_vio(&b, &vgpu.v);
+        snap_pu32(&b, vgpu.disp_w); snap_pu32(&b, vgpu.disp_h);
+        snap_pu32(&b, vgpu.so_res); snap_pu32(&b, vgpu.so_x); snap_pu32(&b, vgpu.so_y); snap_pu32(&b, vgpu.so_w); snap_pu32(&b, vgpu.so_h);
+        snap_pu8(&b, (uint8_t)vgpu.cur_on);
+        snap_pu32(&b, VGPU_CURSOR * VGPU_CURSOR);
+        for (int i = 0; i < VGPU_CURSOR * VGPU_CURSOR; i++) snap_pu32(&b, vgpu.cur_px[i]);
+        snap_pu32(&b, (uint32_t)vgpu.cur_x); snap_pu32(&b, (uint32_t)vgpu.cur_y);
+        snap_pu32(&b, (uint32_t)vgpu.cur_hx); snap_pu32(&b, (uint32_t)vgpu.cur_hy);
+        uint32_t nres = 0;
+        for (uint32_t i = 0; i < VGPU_MAX_RES; i++) nres += vgpu.res[i].id != 0;
+        snap_pu32(&b, nres);
+        for (uint32_t i = 0; i < VGPU_MAX_RES; i++) {
+            const VgpuRes *rs = &vgpu.res[i];
+            if (!rs->id) continue;
+            snap_pu32(&b, i); snap_pu32(&b, rs->id); snap_pu32(&b, rs->fmt); snap_pu32(&b, rs->w); snap_pu32(&b, rs->h);
+            snap_put(&b, rs->px, (size_t)rs->w * rs->h * 4);
+            snap_pu32(&b, rs->nback);
+            for (uint32_t k = 0; k < rs->nback; k++) { snap_pu64(&b, rs->back[k].addr); snap_pu64(&b, rs->back[k].start); snap_pu32(&b, rs->back[k].len); }
+        }
+        UNLOCK();
+    }
+    snap_section(out, SNAP_T_VGPU, &b);
+}
+int snap_load_vgpu(SnapRd *r, int apply)
+{
+    uint8_t present;
+    if (!snap_gu8(r, &present)) return 0;
+    if (present != (g_vga_virtio != 0)) return snap_fail("the snapshot was taken with -vga %s; this machine has the other", present ? "virtio" : "std");
+    if (!present) return 1;
+    VirtioDev *t = (VirtioDev *)malloc(sizeof *t);
+    uint32_t *cur = (uint32_t *)malloc(VGPU_CURSOR * VGPU_CURSOR * 4);
+    VgpuRes *res = (VgpuRes *)calloc(VGPU_MAX_RES, sizeof *res);
+    int ok = t && cur && res;
+    uint32_t dw = 0, dh = 0, so[5] = { 0 }, ncur = 0, cx = 0, cy = 0, hx = 0, hy = 0, nres = 0;
+    uint8_t con = 0;
+    uint64_t mem = 0;
+    if (!ok) { snap_fail("out of memory"); goto out; }
+    ok = snap_get_vio(r, t, &vgpu.v) && snap_gu32(r, &dw) && snap_gu32(r, &dh) &&
+         snap_gu32(r, &so[0]) && snap_gu32(r, &so[1]) && snap_gu32(r, &so[2]) && snap_gu32(r, &so[3]) && snap_gu32(r, &so[4]) &&
+         snap_gu8(r, &con) && snap_gu32(r, &ncur) && ncur == VGPU_CURSOR * VGPU_CURSOR;
+    for (uint32_t i = 0; ok && i < ncur; i++) ok = snap_gu32(r, &cur[i]);
+    ok = ok && snap_gu32(r, &cx) && snap_gu32(r, &cy) && snap_gu32(r, &hx) && snap_gu32(r, &hy) &&
+         snap_gu32(r, &nres) && nres <= VGPU_MAX_RES && dw && dw <= VGPU_MAX_DIM && dh && dh <= VGPU_MAX_DIM;
+    for (uint32_t k = 0; ok && k < nres; k++) {
+        uint32_t slot, id, fmt, w, h, nb;
+        ok = snap_gu32(r, &slot) && slot < VGPU_MAX_RES && !res[slot].id && snap_gu32(r, &id) && id &&
+             snap_gu32(r, &fmt) && snap_gu32(r, &w) && snap_gu32(r, &h) && w && h && w <= VGPU_MAX_DIM && h <= VGPU_MAX_DIM;
+        if (!ok) break;
+        for (uint32_t j = 0; j < VGPU_MAX_RES && ok; j++) ok = res[j].id != id;   /* ids unique */
+        VgpuRes *rs = &res[slot];
+        uint64_t bytes = (uint64_t)w * h * 4;
+        ok = ok && vgpu_format(fmt, rs) && bytes <= VGPU_MEM_BUDGET - mem && bytes <= r->n - r->i;
+        if (!ok) break;
+        rs->id = id; rs->fmt = fmt; rs->w = w; rs->h = h;
+        if (apply) {
+            rs->px = (uint8_t *)malloc((size_t)bytes);
+            if (!rs->px) { ok = snap_fail("out of memory"); break; }
+            memcpy(rs->px, r->p + r->i, (size_t)bytes);
+        }
+        r->i += (size_t)bytes;
+        mem += bytes;
+        ok = snap_gu32(r, &nb) && nb <= VGPU_MAX_ENTRIES && (uint64_t)nb * sizeof(VgpuSeg) <= VGPU_MEM_BUDGET - mem;
+        if (!ok) break;
+        if (nb && apply) {
+            rs->back = (VgpuSeg *)malloc(nb * sizeof(VgpuSeg));
+            if (!rs->back) { ok = snap_fail("out of memory"); break; }
+        }
+        uint64_t total = 0;
+        for (uint32_t s = 0; ok && s < nb; s++) {
+            VgpuSeg sg;
+            ok = snap_gu64(r, &sg.addr) && snap_gu64(r, &sg.start) && snap_gu32(r, &sg.len) &&
+                 sg.start == total && gpa_ptr(sg.addr, sg.len) != NULL;
+            total += sg.len;
+            if (ok && rs->back) rs->back[s] = sg;
+        }
+        if (!ok) break;
+        rs->nback = nb; rs->back_len = total;
+        mem += (uint64_t)nb * sizeof(VgpuSeg);
+    }
+    if (ok && so[0]) {   /* the scanout lies inside its resource, as vgpu_cmd_scanout() requires */
+        const VgpuRes *sr = NULL;
+        for (uint32_t j = 0; j < VGPU_MAX_RES; j++) if (res[j].id == so[0]) sr = &res[j];
+        ok = sr && so[3] && so[4] && (uint64_t)so[1] + so[3] <= sr->w && (uint64_t)so[2] + so[4] <= sr->h;
+    }
+    /* the cursor within what vgpu_cursor_cmd() allows */
+    ok = ok && (int32_t)cx >= -VGPU_CURSOR && (int32_t)cx <= (int32_t)VGPU_MAX_DIM &&
+         (int32_t)cy >= -VGPU_CURSOR && (int32_t)cy <= (int32_t)VGPU_MAX_DIM && hx < VGPU_CURSOR && hy < VGPU_CURSOR;
+    if (ok && apply) {
+        LOCK();
+        for (uint32_t i = 0; i < VGPU_MAX_RES; i++) if (vgpu.res[i].id) vgpu_free(&vgpu.res[i]);
+        snap_vio_apply(&vgpu.v, t);
+        memcpy(vgpu.res, res, VGPU_MAX_RES * sizeof *res);
+        memset(res, 0, VGPU_MAX_RES * sizeof *res);   /* now vgpu's */
+        vgpu.mem_used = mem;
+        vgpu.disp_w = dw; vgpu.disp_h = dh;
+        vgpu.so_res = so[0]; vgpu.so_x = so[1]; vgpu.so_y = so[2]; vgpu.so_w = so[3]; vgpu.so_h = so[4];
+        vgpu.cur_on = con; memcpy(vgpu.cur_px, cur, sizeof vgpu.cur_px);
+        vgpu.cur_x = (int32_t)cx; vgpu.cur_y = (int32_t)cy; vgpu.cur_hx = (int32_t)hx; vgpu.cur_hy = (int32_t)hy;
+        display_mark_dirty(0, 0, (int)vgpu.disp_w, (int)vgpu.disp_h);
+        UNLOCK();
+    }
+out:
+    if (res) for (uint32_t i = 0; i < VGPU_MAX_RES; i++) { free(res[i].px); free(res[i].back); }
+    free(res); free(cur); free(t);
+    return ok;
 }

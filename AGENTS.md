@@ -48,12 +48,18 @@ files one too. Do not copy in code under an incompatible license.
    first commit, and `docs/BENCH_REPORTS.md` after every pull.
 
 ## How development and testing work
-- `src/vslop_core.h` is the whole machine (device bus, device modules,
-  built-in BIOS, boot logic, Linux loader) and makes no host or hypervisor
-  calls. One platform file includes it: `src/vslop.c` (Windows: WHP, window,
-  console) or `src/vslop_kvm.c` (Linux: KVM, terminal). What runs under KVM is
-  therefore the same machine code Windows runs; only the platform layer
-  differs, and that part of `vslop.c` can be tested on Windows only.
+- The machine (device bus, device modules, built-in BIOS, boot logic,
+  Linux loader) is one module per `.c`/`.h` pair under `src/core/`,
+  `src/bios/`, `src/dev/`, `src/net/`, `src/disk/` and `src/ctl/`
+  (docs/CODING.md 1.3a, since 2026-12-18; before that it was one header,
+  `src/vslop_core.h`, pulled into one translation unit). It makes no host
+  or hypervisor calls. Both programs link the same modules with one
+  platform layer: `src/vslop.c` + `src/host/host_win.c`,
+  `host_fs_win.c` (Windows: WHP, window, console) or `src/vslop_kvm.c` +
+  `src/host/host_posix.c`, `host_fs_posix.c` (Linux: KVM, terminal). What
+  runs under KVM is therefore the same machine code Windows runs; only the
+  platform layer differs, and that part of `vslop.c` can be tested on
+  Windows only.
 - **The Linux development machine is a VirtualBox guest on the owner's
   Windows machine**, which is also the only WHP test bed. It has `/dev/kvm`
   only while the Windows hypervisor is switched off (`bcdedit /set
@@ -89,7 +95,7 @@ Run on Linux/KVM:
   Holds RAM, every vCPU (`struct CpuState`: registers, MSRs, XSAVE + XCR0,
   local APIC page, pending events and run state; each CPU reads/sets its
   own on its own thread via `ctl_snap_req[]` in control.h) and every
-  device (`src/vslop_snap.h` Stage 2 modules, `src/vslop_snap_dev.h` the
+  device (`src/core/vslop_snap.c` Stage 2 modules, `src/core/vslop_snap_dev.c` the
   rest). `SNAP_VERSION` 4. Load = two passes: check everything (format,
   -m, -smp, devices, disk sizes, -tpm file hash, KVM vs WHP) and change
   nothing if refused, then apply. Refused at save: disk command in
@@ -112,7 +118,7 @@ Run on Linux/KVM:
      (`WHV_E_INVALID_VP_STATE`); confirmed by the bench's own experiment
      (set once at setup, never touched again at runtime: 8 sessions, 16
      breakpoint hits, no crash). Fixed: a new platform hook,
-     `gdb_plat_intercepts(bp, db)` (declared in `src/gdbstub.h`), called
+     `gdb_plat_intercepts(bp, db)` (declared in `src/ctl/gdbstub.c`), called
      only from `gdb_attach()`, the `Z`/`z` breakpoint handler and
      `gdb_detach()` - all three only once every CPU is already confirmed
      parked - instead of from `gdb_sync()`'s per-CPU, unsynchronized path.
@@ -149,8 +155,8 @@ Run on Linux/KVM:
   stop) - fixed; see docs/BENCH_REPORTS.md 2026-12-18 00:50.
 - **Secure Boot (Stage 4b item 7): works on KVM; the flash works on WHP (2026-12-18).**
   `-bios-vars FILE` turns the firmware's variable store into a CFI flash
-  chip on the memory bus (`src/dev_pflash.h`, QEMU pflash_cfi01's command
-  set as OVMF's QemuFlash.c probes and uses it; glue in `src/dev_fw.h`);
+  chip on the memory bus (`src/dev/dev_pflash.c`, QEMU pflash_cfi01's command
+  set as OVMF's QemuFlash.c probes and uses it; glue in `src/dev/dev_fw.c`);
   FILE holds the store only (QEMU's OVMF_VARS format), saved a second
   after the last write and at exit. One image with a store, or split
   `-bios OVMF_CODE.fd -bios-vars copy-of-OVMF_VARS.fd` (laid out as QEMU's
@@ -190,7 +196,7 @@ Run on Windows + WHP (owner-run, 2026-12-17):
   the control port; nothing pushed to the owner's console):
   - Windows 11 Home ran on ONE CPU with -smp 2 on every earlier run: WHP's
     default CPUID topology made CPU 1 a second package (Home: one package).
-    Fixed (`src/cpu_topo.h`, shared with KVM): 2 processors, 2 cores.
+    Fixed (`src/core/cpu_topo.h`, shared with KVM): 2 processors, 2 cores.
   - NAT stall: no zero-window probe (RFC 1122 persist); a 1 GB download
     stopped for good with 256 KB waiting and the guest's window 0. Fixed;
     ten 1 GB downloads at 1.3-1.9 Gbit/s afterwards. Likely the cause of the
@@ -198,7 +204,7 @@ Run on Windows + WHP (owner-run, 2026-12-17):
     `VSLOP_DEBUG=net` now dumps every connection every 5 s.
   - No PMU on WHP: counter MSRs kept writes, so Linux found a fake PMU and
     RDPMC #GP'd in __schedule() -> deadlock (seen with KVM inside the guest).
-    Fixed (`src/cpu_pmu.h`). A guest on an older vslop.exe (the stable
+    Fixed (`src/core/cpu_pmu.h`). A guest on an older vslop.exe (the stable
     instance today) must not run `perf` or turn off the NMI watchdog.
   - First real runs: upload with the sender thread ~1.3-1.5 Gbit/s; control
     port keys/mouse/screen/regs/pause/resume; GDB stub (registers, memory,
@@ -268,35 +274,35 @@ Device status in one line each (Linux/KVM):
 - CMOS/RTC: works for Linux; reports host local time (docs/QUESTIONS.md 9).
 - VGA CRT controller: display start and cursor (Linux text console).
 - PCI config space with i440FX/PIIX3 and a PIIX3 IDE controller
-  (`src/dev_pci.h`); ATA disk + ATAPI CD on it (`src/dev_ata.h`), PIO and
+  (`src/dev/dev_pci.c`); ATA disk + ATAPI CD on it (`src/dev/dev_ata.c`), PIO and
   bus-master DMA (BAR4).
 - RAM: any size (`-m`), up to 3 GB below 4 GB and the rest above 4 GB.
 - Memory-mapped device bus (`bus_add_mmio()`); on Windows through WinHvEmulation
   (compiles, never run).
 - APIC: local APIC in the hypervisor (KVM split irqchip; WHP xAPIC
-  emulation), I/O APIC in `src/dev_ioapic.h`, ACPI MADT in `src/dev_acpi.h`,
+  emulation), I/O APIC in `src/dev/dev_ioapic.c`, ACPI MADT in `src/dev/dev_acpi.c`,
   MP table. `-noapic` turns it off. Runs on KVM; the WHP side is written and
   compiles but has never run (docs/WHP_VERIFY.md item 5).
 - Several CPUs: `-smp N`; one thread per extra CPU, one device lock. Runs on
   KVM; WHP side written, never run.
 - UEFI: `-bios OVMF.fd` (KVM-tested; Windows written, never run). fw_cfg in
-  `src/dev_fwcfg.h`, power management/PM timer in `src/dev_pm.h`; ACPI FACS,
-  FADT, DSDT (hand-built AML) and MADT in `src/dev_acpi.h`.
+  `src/dev/dev_fwcfg.c`, power management/PM timer in `src/dev/dev_pm.c`; ACPI FACS,
+  FADT, DSDT (hand-built AML) and MADT in `src/dev/dev_acpi.c`.
 - VirtualBox disks: `.vdi` (dynamic and fixed) read and written in place
-  (`src/disk_vdi.h`, `tests/test_vdi.sh` against qemu-img). Snapshots
+  (`src/disk/disk_vdi.c`, `tests/test_vdi.sh` against qemu-img). Snapshots
   (chains of differencing images): `-hda MyVM.vbox` or the newest `.vdi`
   runs the current state, writing only the newest image; `-vbox-snapshot
   NAME` starts from an older one with writes in memory; an image with
-  children is never written. `.vbox` reader in `src/disk_vbox.h`;
+  children is never written. `.vbox` reader in `src/disk/disk_vbox.c`;
   `tests/test_vdi_chain.sh` (generated chains, own reference reader), fuzz
   target `vdi` covers chains and `.vbox` files. Not yet tried with images
   VirtualBox itself made.
-- Display: std VGA in `src/dev_vga.h` (PCI 00:02.0, 1234:1111): DISPI modes
+- Display: std VGA in `src/dev/dev_vga.c` (PCI 00:02.0, 1234:1111): DISPI modes
   8-32 bpp, 16 MB framebuffer mapped as RAM through `hv_map_ram()` (KVM slot /
   WHvMapGpaRange). OVMF draws at 1280x800 on KVM; `-screenshot` saves it.
   Windows window display written, never run.
-- Screen pictures (`src/dev_display.h`, 2026-12-17): `display_render()`
-  draws text (built-in 8x16 VGA font, `src/font_vga16.h`, MIT/X11-licensed
+- Screen pictures (`src/dev/dev_display.c`, 2026-12-17): `display_render()`
+  draws text (built-in 8x16 VGA font, `src/dev/font_vga16.h`, MIT/X11-licensed
   u_vga16 via `tools/make_font.py`), mode 13h and the framebuffer for every
   display and `-screenshot`/`screen` (now text mode too). Unit-tested
   (`tests/test_display.sh`). The Windows window now draws text and 13h
@@ -304,14 +310,14 @@ Device status in one line each (Linux/KVM):
   on WHP**. Linux window `-display sdl` (`src/ui_sdl.h`, SDL2 optional,
   `tools/fetch_sdl2.sh` for headers without root): tested only under SDL's
   dummy driver, **never run with a guest on KVM or on a desktop**.
-- AHCI (`src/dev_ahci.h`): ICH9 SATA at 00:03.0; `-ahci` (default with
+- AHCI (`src/dev/dev_ahci.c`): ICH9 SATA at 00:03.0; `-ahci` (default with
   `-bios`) puts -hda/-cdrom on ports 0/1 instead of IDE; ATA/ATAPI commands are
   dev_ata.h's; NCQ, MSI. Runs on KVM (OVMF, Linux; `tests/test_ahci.sh`).
-- Network (`-net user`): e1000e (82574L) at 00:04.0 in `src/dev_e1000e.h`
+- Network (`-net user`): e1000e (82574L) at 00:04.0 in `src/dev/dev_e1000e.c`
   (both transmit queues since 2026-12-17: Windows' driver with RSS on put
   some flows on queue 1, which vslop ignored - a third of DNS queries and
   some connections were lost; fixed in 4dcbd1b);
-  user-mode NAT in `src/net_user.h` (ARP/DHCP/ICMP to the gateway, UDP + DNS,
+  user-mode NAT in `src/net/net_user.c` (ARP/DHCP/ICMP to the gateway, UDP + DNS,
   TCP proxy) over `host_sock_*()` platform functions. Runs on KVM with Linux's
   e1000e (`tests/test_net.sh`, needs build/test-alpine.iso; CI). Guests that
   load it crashed more often here than with QEMU's e1000e: nested-KVM noise or
@@ -329,7 +335,7 @@ Device status in one line each (Linux/KVM):
   sends as before if the thread cannot start. `tests/test_net_thread.sh`
   (in `make test`) runs it under load with ASan/UBSan and TSan. Compiled
   for Windows, never run there.
-- virtio-net (**the default since 2026-12-18**: `-net user`; `,model=e1000e` for the Intel card - a Windows guest needs NetKVM from `-guest-tools` first; `src/dev_virtio_net.h`, 2026-12-18,
+- virtio-net (**the default since 2026-12-18**: `-net user`; `,model=e1000e` for the Intel card - a Windows guest needs NetKVM from `-guest-tools` first; `src/dev/dev_virtio_net.c`, 2026-12-18,
   branch feature/virtio-net): in the e1000e's place (00:04.0, 1AF4:1041)
   behind the same NAT; CSUM/GUEST_CSUM, HOST_TSO4/6, GUEST_TSO4 (the NAT
   sends up to 64 KB TCP frames to it: `net_card_tso_max()`), MRG_RXBUF,
@@ -349,8 +355,8 @@ Device status in one line each (Linux/KVM):
   ~440 to ~33 up and ~140 to ~9 down, so the vCPU does far less for the
   same bytes. Windows' NetKVM: on the guest tools disc
   (vslop-tools-netkvm.iso on the share), never run in a guest.
-- USB (`-usb`): xHCI at 00:05.0 (`src/dev_xhci.h`, 1B36:000D), HID tablet and
-  boot keyboard (`src/usb_hid.h`); keys go to the USB keyboard while the guest
+- USB (`-usb`): xHCI at 00:05.0 (`src/dev/dev_xhci.c`, 1B36:000D), HID tablet and
+  boot keyboard (`src/dev/usb_hid.c`); keys go to the USB keyboard while the guest
   reads it, else PS/2. OVMF and Linux use it on KVM (`tests/test_usb.sh`).
 - Default RAM is 512 MB for every boot path.
 - Known gaps: with `-noapic` the new PCI devices get no interrupts (the
@@ -364,7 +370,7 @@ Device status in one line each (Linux/KVM):
   WHP after several fast.com runs in a row. Cause: the NAT's missing
   zero-window probe (above). If a network stall comes back:
   `VSLOP_DEBUG=stat,net` and the control port's `stat`/`regs`.
-- TPM 2.0 (`-tpm FILE`): CRB at FED40000h (`src/dev_tpm.h`) with libtpms
+- TPM 2.0 (`-tpm FILE`): CRB at FED40000h (`src/dev/dev_tpm.c`) with libtpms
   behind it, ACPI `TPM2` + DSDT `MSFT0101`, permanent state in FILE. Only in
   builds linked with libtpms + OpenSSL 3 (then GPLv3, README.md); Linux:
   `tools/fetch_libtpms.sh`, Windows/MinGW: `tools/build_mingw_tpm.sh`.
@@ -373,7 +379,7 @@ Device status in one line each (Linux/KVM):
   to be found. Physical presence (PPI 1.3, 2026-12-17): the QEMU/OVMF
   interface - a 400h-byte area at FED45000h kept across resets, fw_cfg
   `etc/tpm/config`, and an SSDT with the PPI + memory clear `_DSM`
-  (`src/tpm_ppi.asl`, compiled into `src/tpm_ppi_aml.h` by
+  (`src/dev/tpm_ppi.asl`, compiled into `src/dev/tpm_ppi_aml.h` by
   `tools/make_tpm_ppi.py`; `tests/test_tpm_ppi.sh` runs it in acpiexec).
   Without it Windows logged TPM event 15 (STATUS_OBJECT_NAME_NOT_FOUND, the
   missing `_DSM`) whenever something asked about the TPM, and `Get-Tpm`
@@ -390,14 +396,14 @@ Device status in one line each (Linux/KVM):
   through INT 13h and fw_cfg DMA), 003, 004, 005, 007, 008, 010, 012,
   NEW-1..4 and R3-1..6; SEC-006 and SEC-009 partly; the rest open (current
   list in SECURITY.md). All guest
-  memory access goes through `src/guest_mem.h`. Fuzz harness in
+  memory access goes through `src/core/guest_mem.h`. Fuzz harness in
   `tests/fuzz/` (`make fuzz`, clang from `build/toolchain/`; run single
   inputs under `setarch -R`, clang 14's ASan crashes at start otherwise
   about one run in four here); each reproducer in `tests/fuzz/repro/` must
   run clean. README starts with a warning that vslop is not a safe
   boundary. `docs/security.html` explains SEC-001/002 as a tutorial (cause,
   impact, other languages, rules for C); read it before writing device code.
-- Control port (`-control [ADDR:]PORT[,token=SECRET]`, `src/control.h`):
+- Control port (`-control [ADDR:]PORT[,token=SECRET]`, `src/ctl/control.c`):
   a TCP line protocol for another program - an agent in a second vslop
   guest, through 10.0.2.2 - to type, click, take screenshots (PNG), read
   the text screen, CPU 0's registers and guest memory, pause/resume, reset,
@@ -405,8 +411,8 @@ Device status in one line each (Linux/KVM):
   127.0.0.1 by default. Client: `tools/vslop_ctl.py`. Register reads and
   `stat` run on CPU 0's thread (`ctl_cpu0_point()` in each platform's loop);
   pause parks every CPU there and in `ctl_ap_point()`. COM1 over TCP (`-serial
-  tcp:[ADDR:]PORT`, `src/serial_tcp.h`): back-pressure through the UART's
-  THRE/TEMT bits (`com1_tx_room`, `com1_tx_resume` in vslop_core.h).
+  tcp:[ADDR:]PORT`, `src/ctl/serial_tcp.c`): back-pressure through the UART's
+  THRE/TEMT bits (`com1_tx_room`, `com1_tx_resume` in src/dev/uart.c).
   Tested without a hypervisor (2026-12-16): the protocol on the machine
   model (`tests/test_control.sh`, ASan+UBSan), real sockets and threads end
   to end with the Python client (`tests/test_control_net.sh`; Linux, and
@@ -414,7 +420,7 @@ Device status in one line each (Linux/KVM):
   (`tests/fuzz/fuzz_control.c`). **Never run inside vslop on KVM or WHP**:
   the CPU loop hooks, pause, `regs`/`stat` through the hypervisor, and
   `-serial tcp:` with a real guest driver are untested on both.
-- GDB stub (`src/gdbstub.h`, 2026-12-16): the control port's `gdb` command
+- GDB stub (`src/ctl/gdbstub.c`, 2026-12-16): the control port's `gdb` command
   stops every CPU and switches the connection to GDB's remote protocol;
   `tools/vslop_ctl.py ... gdb-proxy PORT` (or `gdb-stdio`) for stock gdb.
   One thread per CPU, x86-64 target description with CR0-4/CR8/EFER and
@@ -465,7 +471,7 @@ Device status in one line each (Linux/KVM):
 - Nested virtualization (`-nested`, 2026-12-17): WHP's
   `WHvPartitionPropertyCodeNestedVirtualization` before setup (refused
   clearly with the HRESULT; needs the APIC), CPUID VMX/SVM only with the
-  option on both hosts (`src/cpu_nested.h`; on KVM the host's
+  option on both hosts (`src/core/cpu_nested.h`; on KVM the host's
   `kvm_intel`/`kvm_amd` needs `nested=1`), a note if a VMX/SVM MSR reaches
   `msr_exit()`. Research and sources in docs/WHP_VERIFY.md item 8 (AMD
   needs Windows 11 / Server 2022+; the owner's Ryzen 7800X3D on Windows 11
@@ -473,7 +479,7 @@ Device status in one line each (Linux/KVM):
   `tools/nested_check.sh`. **Never run on WHP or KVM** (no `/dev/kvm` here
   when written). Without `-nested`, KVM guests no longer see the host's
   VMX/SVM (before, they did when the host had nested=1).
-- `-net user,nohost` (`src/net_nohost.h`, 2026-12-17): the NAT refuses
+- `-net user,nohost` (`src/net/net_nohost.c`, 2026-12-17): the NAT refuses
   10.0.2.2, 127/8 and every address the host owns (`host_addr_is_local()`
   binds a UDP socket to it; cached 2 s): TCP reset, UDP and ping dropped;
   DNS through 10.0.2.3 still works. Two checks in `net_user.h`
@@ -491,7 +497,7 @@ Device status in one line each (Linux/KVM):
   the PE check with build/vslop.exe); **never run on Windows** (process
   flags, junctions, Windows path checks, `poweroff` on WHP).
 - VM manager and config files (2026-12-17): `-config FILE` (both builds,
-  `src/vslop_config.h`) turns `key = value` lines into argv entries in
+  `src/core/vslop_config.c`) turns `key = value` lines into argv entries in
   place of `-config FILE`, so main()'s parser reads them; keys are the
   existing option names only (no `-config`, no `-create`), paths relative
   to the file, 64 KB / 4096 bytes a line / 256 options, UTF-8. vslop.exe
@@ -518,11 +524,11 @@ Device status in one line each (Linux/KVM):
   exists; there is no second hard disk option (`-hdb`) yet, so the
   manager has none either.
 - Shared folders (`-share TAG=DIR[,ro]`, 2026-12-17): virtio 1.x PCI
-  transport in `src/dev_virtio.h` (modern only, split queues, MSI-X + INTx;
+  transport in `src/dev/dev_virtio.c` (modern only, split queues, MSI-X + INTx;
   reusable: virtio-serial can sit on it) and virtio-fs (1AF4:105A, one
   device per share at slots 08h-0Fh) with a FUSE server in
-  `src/dev_virtiofs.h` over a host file system contract implemented by
-  `src/host_fs_posix.h` (openat/O_NOFOLLOW walks) and `src/host_fs_win.h`
+  `src/dev/dev_virtiofs.c` over a host file system contract implemented by
+  `src/host/host_fs_posix.c` (openat/O_NOFOLLOW walks) and `src/host/host_fs_win.c`
   (NtCreateFile relative to the parent handle, FILE_OPEN_REPARSE_POINT).
   MSI-X helper added to `dev_pci.h` (`pci_add_msix()` etc.). Threat model
   and defences: SECURITY.md "Shared folders". Tested without a hypervisor:
@@ -544,14 +550,14 @@ Device status in one line each (Linux/KVM):
   **never run in a Windows guest**; on WHP it needs the owner to copy
   vslop-tools.iso into the bench's images folder and the new
   `vslop_mgr.py` (it knows `-guest-tools`).
-- virtio GPU, 2D (`-vga virtio`, `src/dev_virtio_gpu.h`, 2026-12-17,
+- virtio GPU, 2D (`-vga virtio`, `src/dev/dev_virtio_gpu.c`, 2026-12-17,
   merged into bootstrap): the std-VGA at 00:02.0 becomes QEMU's
   virtio-vga (1AF4:1050; BAR0/BAR2 and the VGA ports kept, virtio
   registers and MSI-X in BAR4), so a guest has one display: the VGA until
   a driver sets a scanout, then the scanout. Control queue (display info
   1280x800, create/unref, attach/detach backing, set scanout, transfer,
   flush) and cursor queue (the guest's pointer image drawn by vslop on
-  top); `display_frame()`/`display_take_dirty()` in `src/dev_display.h`
+  top); `display_frame()`/`display_take_dirty()` in `src/dev/dev_display.c`
   report what a flush changed. No 3D, EDID, blobs, resize. Tested: unit
   test with hostile requests (`tests/test_virtio_gpu.sh`, ASan+UBSan),
   fuzz target `virtio_gpu`, OVMF shell on it (KVM), Alpine's virtio_gpu
@@ -571,7 +577,7 @@ Device status in one line each (Linux/KVM):
   (`tests/test_virtio_gpu_resize_linux.sh`) and on WHP with Ubuntu 24.04
   live through `resize` (7 sizes, each followed in under a second). The
   Windows window's resize, letterbox and pointer code: compiled only.
-- SMBIOS (`src/dev_smbios.h`, 2026-12-17): types 0 (built-in BIOS only;
+- SMBIOS (`src/dev/dev_smbios.c`, 2026-12-17): types 0 (built-in BIOS only;
   OVMF adds its own), 1 (`-uuid U`; default all zeros, as QEMU), 3, 4 (one
   package, -smp cores), 16/17/19 (memory), 32, 127; through fw_cfg for
   OVMF, F-segment entry points (3.0 and 2.1) otherwise. Unit test plus
@@ -580,7 +586,7 @@ Device status in one line each (Linux/KVM):
   Win32_PhysicalMemory "DIMM 0" 4 GB (-m 4096), vendor VirtualSlop,
   product "vslop PC", SMBIOS 3.0, socket "CPU 0" with 2 cores.
 - Background VMs (2026-12-18, feature/background-vms): ACPI power button
-  (`src/dev_pm.h`; FADT fixed button, PM1 PWRBTN_STS/EN + SCI) and the
+  (`src/dev/dev_pm.c`; FADT fixed button, PM1 PWRBTN_STS/EN + SCI) and the
   control port's `shutdown [SECONDS]` (forced off after SECONDS):
   `tests/test_power_button.sh` on KVM; on WHP Windows 11 at the lock screen
   shuts down cleanly (6-7 s), Ubuntu 24.04 live reaches its shutdown and
@@ -618,14 +624,20 @@ disk; Alt/Ctrl combinations (BIOS shift flags, fixed by the feature agent)
 and a mouse click work, re-tested 2026-12-17 13:09: Stage 1 done.
 
 ## Files
-- `src/vslop_core.h` - the machine. No host or hypervisor calls in here; new
-  hardware goes here as a module
+- `src/core/vslop_core.h` - every machine module's header in one include
+  (platform files, tests). The modules: `src/core/` (base: helpers, RAM
+  globals, debug switches and the platform contract; bus; machine: BIOS
+  dispatch, device registration, reset; linux_boot; kbd_layout; snapshot),
+  `src/bios/` (the built-in BIOS), `src/dev/` (one file per device),
+  `src/net/`, `src/disk/`, `src/ctl/`; `src/plat.h` the lock and types
+  the platform provides; `src/host/` the host contract per platform. New
+  hardware is a new module: docs/CODING.md 1.3b
 - `src/vslop.c` - Windows platform layer (WHP, window, console), the real
   target
 - `src/vslop_kvm.c` - Linux platform layer (KVM, terminal). Interactive, or
   scripted with `-keys`/`-expect`; `-trace` logs every BIOS call
-- `src/bios_fast.S` - source of the BIOS calls answered inside the guest with
-  no VM exit; its assembled bytes are embedded in `vslop_core.h` as
+- `src/bios/bios_fast.S` - source of the BIOS calls answered inside the guest with
+  no VM exit; its assembled bytes are embedded in `src/core/machine.c` as
   `BIOS_FAST[]`. `-nofast` turns it off
 - `tests/bootdemo.img` - 1.44 MB floppy with a tiny test boot sector;
   `tools/make_bootdemo.py` regenerates it
@@ -638,31 +650,31 @@ and a mouse click work, re-tested 2026-12-17 13:09: Stage 1 done.
   once); `tests/make_initrd.py` builds its initramfs
 - `tests/test_iso_boot.sh` - boots Alpine's ISO through the BIOS to a login
   and a shell (CI only, see above; downloads 64 MB into `build/`)
-- `src/dev_pci.h`, `src/dev_ata.h` - PCI configuration space and the IDE
-  controller, included by `vslop_core.h`
+- `src/dev/dev_pci.c`, `src/dev/dev_ata.c` - PCI configuration space and the IDE
+  controller
 - `tests/test_pic_pit.py`, `test_cmos.py`, `test_i8042.py`, `test_uart.py` -
   Python models of device logic. They check the design is self-consistent;
   they do not run the C code
-- `src/dev_display.h` - the screen as pixels for every display (text,
-  mode 13h, framebuffer) and screenshots; `src/font_vga16.h` its font,
+- `src/dev/dev_display.c` - the screen as pixels for every display (text,
+  mode 13h, framebuffer) and screenshots; `src/dev/font_vga16.h` its font,
   generated by `tools/make_font.py` (do not edit by hand)
 - `src/ui_sdl.h` - the Linux build's SDL2 window (`-display sdl`), included
   by `vslop_kvm.c` when built with `HAVE_SDL2`; `tests/test_display.sh` +
   `tests/test_display.c` test both without a hypervisor
-- `src/disk_vdi.h`, `src/disk_vbox.h` - VirtualBox `.vdi` images and
+- `src/disk/disk_vdi.c`, `src/disk/disk_vbox.c` - VirtualBox `.vdi` images and
   snapshot chains, and the `.vbox` machine file reader; `tests/test_vdi.sh`
   (against qemu-img) and `tests/test_vdi_chain.sh` (+ `test_vdi_chain.py`,
   which writes VMs with snapshots and reads them with its own reader)
-- `src/guest_mem.h` - the only code that turns guest-physical addresses
+- `src/core/guest_mem.h` - the only code that turns guest-physical addresses
   into host pointers (`gpa_ptr`, `gpa_read`, `gpa_fixed`, checked `rd8`...).
   Never write `ram + x` or `ram[x]` elsewhere; `tests/test_guest_mem.sh`
   (in `make test`) fails if you do
-- `src/dev_tpm.h` - TPM 2.0 (CRB interface over libtpms); `tests/test_tpm.sh`
+- `src/dev/dev_tpm.c` - TPM 2.0 (CRB interface over libtpms); `tests/test_tpm.sh`
   + `tests/test_tpm.c` drive it like a guest driver with no hypervisor
-- `src/control.h` - the control port (`-control`): protocol, session, CPU 0
+- `src/ctl/control.c` - the control port (`-control`): protocol, session, CPU 0
   requests and pause; platform contract at its top, implemented by
-  `src/host_posix.h` / `src/host_win.h` (listening sockets, thread, random)
-  and `ctl_plat_*()` in each platform file. `src/serial_tcp.h` - COM1 on a
+  `src/host/host_posix.c` / `src/host/host_win.c` (listening sockets, thread, random)
+  and `ctl_plat_*()` in each platform file. `src/ctl/serial_tcp.c` - COM1 on a
   TCP port (`-serial tcp:`)
 - `tests/test_control.sh` (+ `.c`) - the control protocol and serial
   back-pressure on the machine model, no hypervisor; `tests/control_stub.h`
@@ -670,29 +682,29 @@ and a mouse click work, re-tested 2026-12-17 13:09: Stage 1 done.
   `tests/test_control_net.c`; `tests/test_control_net.sh` - real sockets
   end to end with `tools/vslop_ctl.py` (`CONTROL_WINE=1`: the Windows build
   under Wine too)
-- `src/gdbstub.h` - the GDB remote stub, included at the end of
+- `src/ctl/gdbstub.c` - the GDB remote stub, included at the end of
   `control.h`; platform contract (`gdb_plat_get/set/debug/caps`) at its
   top. `tests/test_gdb.sh` (+ `test_gdb.c`, `test_gdb_net.c`) tests it,
   `tests/fuzz/fuzz_gdb.c` fuzzes it
-- `src/cpu_nested.h` - `-nested`: CPUID VMX/SVM filter and VMX/SVM MSR
+- `src/core/cpu_nested.h` - `-nested`: CPUID VMX/SVM filter and VMX/SVM MSR
   names, shared by both platform files; `tests/test_nested.sh` (+ `.c`);
   `tools/nested_check.sh` runs inside a guest
-- `src/net_nohost.h` - `-net user,nohost`; `tests/test_nohost.sh` (+ `.c`)
+- `src/net/net_nohost.c` - `-net user,nohost`; `tests/test_nohost.sh` (+ `.c`)
 - `tools/vslop_mgr.py` - host-side instance manager (start/stop vslop
   builds for a client in a guest); `tools/vslop_mgrctl.py` its client;
   `tests/test_mgr.sh` (+ `test_mgr.py`, `mgr_fake_vslop.py`)
-- `src/vslop_config.h` - `-config FILE` (lexer shared with the manager);
+- `src/core/vslop_config.c` - `-config FILE` (lexer shared with the manager);
   `tests/test_config.sh` (+ `.c`)
 - `src/manager_win.c`, `src/manager_core.h`, `src/manager.rc`,
   `src/manager_res.h`, `src/manager.manifest` - `vslop-manager.exe`, the VM
   manager window (Windows); `tests/test_manager.sh` (+ `test_manager.c`,
   `test_mgr_child.c`; `--selftest` under Wine)
-- `src/dev_virtio.h` - virtio over PCI (transport for virtio devices);
-  `src/dev_virtiofs.h` - shared folders (virtio-fs + FUSE server, `-share`),
-  host side in `src/host_fs_posix.h` / `src/host_fs_win.h` (included by the
+- `src/dev/dev_virtio.c` - virtio over PCI (transport for virtio devices);
+  `src/dev/dev_virtiofs.c` - shared folders (virtio-fs + FUSE server, `-share`),
+  host side in `src/host/host_fs_posix.c` / `src/host/host_fs_win.c` (included by the
   platform files and by the test stubs); `tests/test_virtiofs.sh` (+ `.c`),
   `tests/test_virtiofs_linux.sh` (real Linux driver, needs /dev/kvm),
-  `tests/fuzz/fuzz_virtiofs.c`; `src/dev_virtio_gpu.h` - the virtio GPU
+  `tests/fuzz/fuzz_virtiofs.c`; `src/dev/dev_virtio_gpu.c` - the virtio GPU
   (`-vga virtio`), `tests/test_virtio_gpu.sh` (+ `.c`),
   `tests/test_virtio_gpu_linux.sh`, `tests/fuzz/fuzz_virtio_gpu.c`
 - `tools/vslop_serial.py` - waits on a guest's `-serial tcp:` line instead
@@ -730,9 +742,9 @@ and a mouse click work, re-tested 2026-12-17 13:09: Stage 1 done.
   that one file when the state changes. Published with GitHub Pages from
   `docs/` on `bootstrap`: https://c0nfund0.github.io/VirtualSlop/
 - `.github/workflows/` - `linux-tests.yml` and `windows-build.yml`
-- `src/vslop_snap.h` - machine snapshots (`snapshot save/load` on the
+- `src/core/vslop_snap.c` - machine snapshots (`snapshot save/load` on the
   control port, Stage V): format, CPU state, Stage 2 devices;
-  `src/vslop_snap_dev.h` - the later devices' sections and save-time
+  `src/core/vslop_snap_dev.c` - the later devices' sections and save-time
   refusals. `tests/test_snapshot.c` (+ `.sh`) round-trips it in memory,
   no hypervisor; `tests/test_snapshot_linux.sh` (+ `.py`, needs /dev/kvm;
   the `.py` also drives a manager instance on WHP) on a live Linux guest;
@@ -743,20 +755,19 @@ and a mouse click work, re-tested 2026-12-17 13:09: Stage 1 done.
   `tools/guest-tools/` (`windows/install.ps1` checks signatures before
   installing). `--check-updates` only reports. `tests/test_guest_tools.sh`
   checks the second CD drive on AHCI and IDE
-- `src/tpm_ppi.asl` - the TPM's PPI/memory-clear `_DSM` (SSDT source);
-  `src/tpm_ppi_aml.h` is generated from it by `tools/make_tpm_ppi.py`
+- `src/dev/tpm_ppi.asl` - the TPM's PPI/memory-clear `_DSM` (SSDT source);
+  `src/dev/tpm_ppi_aml.h` is generated from it by `tools/make_tpm_ppi.py`
   (needs ACPICA's iasl; do not edit by hand); `tests/test_tpm_ppi.sh`
   (+ `tpm_ppi_test.asl`), `tests/test_tpm_ppi_linux.sh` (+ `.py`)
-- `src/dev_virtio_net.h` - virtio-net (`-net user,model=virtio`);
+- `src/dev/dev_virtio_net.c` - virtio-net (`-net user,model=virtio`);
   `tests/test_virtio_net.sh` (+ `.c`), `tests/fuzz/fuzz_virtio_net.c`;
   `tests/test_net.sh` with `NET_MODEL=virtio`; `build/bench_net -virtio`
-- `src/dev_smbios.h` - SMBIOS tables (`-uuid`); `tests/test_smbios.sh`
+- `src/dev/dev_smbios.c` - SMBIOS tables (`-uuid`); `tests/test_smbios.sh`
   (+ `test_smbios.c`; dmidecode decodes the dumps; Linux guest on KVM)
-- `src/term_filter.h` - what a guest may write to the host terminal (COM1
+- `src/core/term_filter.c` - what a guest may write to the host terminal (COM1
   on the terminal, port E9h; SEC-010); `tests/test_term_filter.sh` (+ `.c`)
-- `src/dev_fw.h` - external firmware (`-bios`) loading and its persistent
-  variable store (`-bios-vars`, for Secure Boot, Stage 4b); included by
-  `vslop_core.h` right after `guest_mem.h`. `src/dev_pflash.h` - the
+- `src/dev/dev_fw.c` - external firmware (`-bios`) loading and its persistent
+  variable store (`-bios-vars`, for Secure Boot, Stage 4b). `src/dev/dev_pflash.c` - the
   store's flash chip (pure state machine). `tests/test_fw_vars.sh`
   (+ `test_fw_vars.c`) with real file I/O, no hypervisor;
   `tests/test_uefi_flash.sh` real OVMF on KVM incl. Secure Boot;

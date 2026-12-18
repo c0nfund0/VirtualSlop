@@ -599,3 +599,63 @@ void ata_register(void)
     bm_handle = bus_add_port(1, 0, bm_in, bm_out, NULL);   /* placed by bm_cfg_written() */
     bm_cfg_written(pci_ide);
 }
+
+/* ---------------------------------------------------------- snapshot
+ * This device's section of a machine snapshot (src/core/vslop_snap.c,
+ * docs/ROADMAP.md Stage V); src/core/snap_fmt.h has the format. */
+/* ---------------------------------------------------------- IDE / ATA
+ * Between commands only (snap_dev_check()): the task file, the selected
+ * device, the bus-master registers; no transfer state. */
+void snap_put_atachan(SnapBuf *b, const AtaChan *c)
+{
+    for (int k = 0; k < 2; k++) {
+        const AtaDev *d = &c->d[k];
+        snap_pu8(b, (uint8_t)(d->disk != NULL)); snap_pu8(b, (uint8_t)d->atapi);
+        snap_pu8(b, d->feat); snap_pu8(b, d->nsect); snap_pu8(b, d->lbal); snap_pu8(b, d->lbam); snap_pu8(b, d->lbah);
+        snap_pu8(b, d->hfeat); snap_pu8(b, d->hnsect); snap_pu8(b, d->hlbal); snap_pu8(b, d->hlbam); snap_pu8(b, d->hlbah);
+        snap_pu8(b, d->dev); snap_pu8(b, d->status); snap_pu8(b, d->err);
+        snap_pu32(b, (uint32_t)d->mult);
+        snap_pu8(b, d->sense); snap_pu8(b, d->asc); snap_pu8(b, d->ascq);
+    }
+    snap_pu32(b, (uint32_t)c->sel); snap_pu32(b, (uint32_t)c->irq); snap_pu8(b, c->ctl);
+    snap_pu8(b, c->bm_cmd); snap_pu8(b, c->bm_status); snap_pu32(b, c->bm_prd);
+}
+int snap_get_atachan(SnapRd *r, AtaChan *c, const AtaChan *cur)
+{
+    *c = *cur;   /* keeps the disk pointers and the idle transfer state */
+    for (int k = 0; k < 2; k++) {
+        AtaDev *d = &c->d[k];
+        uint8_t has, atapi; uint32_t mult;
+        if (!snap_gu8(r, &has) || !snap_gu8(r, &atapi) ||
+            !snap_gu8(r, &d->feat) || !snap_gu8(r, &d->nsect) || !snap_gu8(r, &d->lbal) || !snap_gu8(r, &d->lbam) || !snap_gu8(r, &d->lbah) ||
+            !snap_gu8(r, &d->hfeat) || !snap_gu8(r, &d->hnsect) || !snap_gu8(r, &d->hlbal) || !snap_gu8(r, &d->hlbam) || !snap_gu8(r, &d->hlbah) ||
+            !snap_gu8(r, &d->dev) || !snap_gu8(r, &d->status) || !snap_gu8(r, &d->err) || !snap_gu32(r, &mult) ||
+            !snap_gu8(r, &d->sense) || !snap_gu8(r, &d->asc) || !snap_gu8(r, &d->ascq)) return 0;
+        if (has != (d->disk != NULL) || (has && atapi != (uint8_t)d->atapi))
+            return snap_fail("the snapshot's IDE/SATA drives differ from this machine's");
+        if (mult > 16 || (mult & (mult - 1))) return 0;   /* what SET MULTIPLE accepts */
+        d->mult = (int)mult;
+    }
+    uint32_t sel, irq;
+    if (!snap_gu32(r, &sel) || !snap_gu32(r, &irq) || !snap_gu8(r, &c->ctl) ||
+        !snap_gu8(r, &c->bm_cmd) || !snap_gu8(r, &c->bm_status) || !snap_gu32(r, &c->bm_prd) || sel > 1) return 0;
+    c->sel = (int)sel; c->irq = (int)irq;
+    c->xfer = X_NONE; c->dma = 0; c->len = c->pos = 0; c->left = 0;
+    return 1;
+}
+int snap_ata_idle(const AtaChan *c) { return c->xfer == X_NONE && !c->dma; }
+void snap_save_ata(SnapBuf *out)
+{
+    SnapBuf b = { 0 };
+    for (int i = 0; i < 2; i++) snap_put_atachan(&b, &ata_ch[i]);
+    snap_section(out, SNAP_T_ATA, &b);
+}
+int snap_load_ata(SnapRd *r, int apply)
+{
+    AtaChan *c = (AtaChan *)malloc(2 * sizeof *c);
+    if (!c) return snap_fail("out of memory");
+    int ok = snap_get_atachan(r, &c[0], &ata_ch[0]) && snap_get_atachan(r, &c[1], &ata_ch[1]);
+    if (ok && apply) { ata_ch[0] = c[0]; ata_ch[1] = c[1]; }
+    free(c);
+    return ok;
+}

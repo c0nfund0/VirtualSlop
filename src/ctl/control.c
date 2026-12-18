@@ -151,7 +151,7 @@ void ctl_service(void)
     ctl_req_done = 1;
 }
 static int ctl_held(int cpu) { return (ctl_paused || gdb_hold) && !gdb_released[cpu]; }
-/* Snapshots (src/vslop_snap.h): a parked CPU reads or sets its own state on
+/* Snapshots (src/core/vslop_snap.c): a parked CPU reads or sets its own state on
  * its own thread, as KVM and WHP want vCPU calls made. The server thread
  * puts a request in ctl_snap_req[cpu] (1 read into ctl_snap_cpus[cpu], 2
  * set from it); the CPU answers 3 (done) or 4 (failed) at its next look
@@ -639,16 +639,16 @@ static int ctl_snap_cpu_all(int op)
 }
 
 /* "snapshot save NAME" / "snapshot load NAME" (docs/ROADMAP.md Stage V,
- * src/vslop_snap.h): the whole machine - RAM, every vCPU (registers, MSRs,
+ * src/core/vslop_snap.c): the whole machine - RAM, every vCPU (registers, MSRs,
  * x87/SSE/AVX, local APIC, pending events) and every device - to a file
  * and back. The machine must be paused (every CPU parked: nothing mutates
  * device state meanwhile). Load reads and checks the whole file first and
  * changes nothing if it is refused (wrong -m, -smp, devices, disks, TPM
  * file, platform); then RAM and devices, then each CPU on its own thread;
  * the machine stays paused until "resume". Disk contents are not part of
- * a snapshot (src/vslop_snap_dev.h). Not while gdb is attached.
+ * a snapshot (src/core/vslop_snap_dev.c). Not while gdb is attached.
  * NAME, not a path (fixes bench report 2026-12-17 18:13, security): see
- * src/vslop_snap.h's snap_name_ok()/snap_path() and g_snapdir (-snapdir DIR). */
+ * src/core/vslop_snap.c's snap_name_ok()/snap_path() and g_snapdir (-snapdir DIR). */
 static void ctl_cmd_snapshot(CtlConn *c, const char *p)
 {
     size_t wn, an, xn;

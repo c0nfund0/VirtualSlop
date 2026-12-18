@@ -1,12 +1,18 @@
 # Architecture
 
 ## Source layout
-`src/vslop_core.h` holds everything described below except "Overview", the
-hypervisor calls, and "Display and input": it is the machine, and makes no
-host or hypervisor calls. A platform file includes it and supplies those:
-`src/vslop.c` (WHP + Win32, described in this document) or `src/vslop_kvm.c` (KVM + a
-terminal, single-threaded, no mouse or graphics display). The contract is the
-list of prototypes at the top of `src/vslop_core.h`.
+The machine - everything described below except "Overview", the
+hypervisor calls, and "Display and input" - is one module per `.c`/`.h`
+pair under `src/core/`, `src/bios/`, `src/dev/`, `src/net/`, `src/disk/`
+and `src/ctl/` (docs/CODING.md 1.3a), and makes no host or hypervisor
+calls. A platform layer links it and supplies those: `src/vslop.c` with
+`src/host/host_win.c` and `host_fs_win.c` (WHP + Win32, described in this
+document) or `src/vslop_kvm.c` with `src/host/host_posix.c` and
+`host_fs_posix.c` (KVM + a terminal). The contract is `src/plat.h` (the
+lock and types) and the prototypes under "platform contract" in
+`src/core/base.h`, plus `host_listen()` and the like in
+`src/ctl/control.h`, `hfs_*()` in `src/dev/dev_virtiofs.h` and
+`gdb_plat_*()` in `src/ctl/gdbstub.h`.
 
 ## Overview (Windows platform, `src/vslop.c`)
 One process, four threads:
@@ -55,14 +61,14 @@ likes.
 
 With a local APIC (KVM today; `-noapic` turns it off; WHP not yet), the
 hypervisor emulates the local APIC and vslop adds an I/O APIC
-(`src/dev_ioapic.h`, 24 inputs at FEC00000h). Every PIC line also drives the
+(`src/dev/dev_ioapic.c`, 24 inputs at FEC00000h). Every PIC line also drives the
 I/O APIC input of the same number (the timer, IRQ0, drives input 2). The PIC
 still reaches the CPU through the local APIC's LINT0 in "virtual wire" mode,
 so DOS sees no difference; an OS that switches to the I/O APIC masks the PIC.
 The I/O APIC sends each interrupt to the platform as an APIC message
 (`hv_msi_pin()`: on KVM a GSI routed as an MSI); for level-triggered inputs
 the platform reports the guest's end-of-interrupt back (`ioapic_eoi()`).
-Guests find the I/O APIC through ACPI (`src/dev_acpi.h`: RSDP, RSDT/XSDT,
+Guests find the I/O APIC through ACPI (`src/dev/dev_acpi.c`: RSDP, RSDT/XSDT,
 MADT, written at every reset) or an MP table, for kernels built with MP-table
 support.
 
@@ -108,7 +114,8 @@ platforms hide the local APIC and the host hypervisor's own guest interface
 (KVM's, Hyper-V's) in CPUID, for every guest.
 
 ## Devices
-In `src/vslop_core.h`, registered from `legacy_devices_register()`:
+Each in its own module under `src/dev/`, registered from
+`legacy_devices_register()` in `src/core/machine.c`:
 - **PIC (8259)** at 20h/21h + A0h/A1h, **PIT (8254)** at 40h-43h, **port 61h**
   (counter 2's output, which kernels time the CPU with).
 - **i8042** at 60h/64h: keyboard and the controller protocol; keyboard and
@@ -120,10 +127,10 @@ In `src/vslop_core.h`, registered from `legacy_devices_register()`:
   console scrolls) and cursor; the displays draw through it.
 
 In their own files:
-- **`src/dev_pci.h`**: PCI configuration space (CF8h/CFCh) with an i440FX host
+- **`src/dev/dev_pci.c`**: PCI configuration space (CF8h/CFCh) with an i440FX host
   bridge, a PIIX3 ISA bridge and a PIIX3 IDE controller, so stock drivers
   (Linux `ata_piix`) bind. No memory-mapped BARs.
-- **`src/dev_ata.h`**: two IDE channels, legacy ports, IRQ 14/15. Primary
+- **`src/dev/dev_ata.c`**: two IDE channels, legacy ports, IRQ 14/15. Primary
   master is the `-hda` image (ATA, LBA28/LBA48/CHS, PIO single and
   multiple), secondary master the `-cdrom` image (ATAPI, the MMC commands
   Linux needs to find and read a data CD). PIO, and bus-master DMA through
@@ -131,7 +138,7 @@ In their own files:
   transfer is copied in one step with one interrupt. On Linux/KVM: about
   950 MB/s disk reads, 500 MB/s writes, 230 MB/s CD reads (PIO: about 20).
 
-- **`src/dev_tpm.h`** (`-tpm FILE`): TPM 2.0 with the CRB interface at
+- **`src/dev/dev_tpm.c`** (`-tpm FILE`): TPM 2.0 with the CRB interface at
   FED40000h (locality 0; locality request/relinquish, cmdReady/goIdle,
   START, one 3968-byte command/response buffer). The TPM itself is libtpms
   (TCG reference code, linked when the build finds it; see README.md for the
@@ -139,7 +146,7 @@ In their own files:
   write to START. The permanent state is read from FILE at start and
   rewritten whole, atomically, through the platform's `host_save_file()`
   each time libtpms stores it; a machine reset is a TPM power cycle. ACPI:
-  a `TPM2` table and `\_SB.TPM_` (`MSFT0101`) in the DSDT (`src/dev_acpi.h`).
+  a `TPM2` table and `\_SB.TPM_` (`MSFT0101`) in the DSDT (`src/dev/dev_acpi.c`).
 
 Each core device also has a Python model of its logic in `tests/`.
 

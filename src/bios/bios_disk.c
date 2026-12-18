@@ -163,3 +163,41 @@ void int13(Regs *r)
     default: fail(r, 1); break;
     }
 }
+
+/* ---------------------------------------------------------- snapshot
+ * This device's section of a machine snapshot (src/core/vslop_snap.c,
+ * docs/ROADMAP.md Stage V); src/core/snap_fmt.h has the format. */
+/* ------------------------------------------------------------ disks
+ * Which disks are attached and their sizes; refused if this machine's
+ * differ. Contents are not saved (file comment). */
+static Disk *const snap_disks[] = { &hd, &fd, &cd, &tools_cd };
+#define SNAP_NDISKS ((int)(sizeof snap_disks / sizeof snap_disks[0]))
+void snap_save_disks(SnapBuf *out)
+{
+    SnapBuf b = { 0 };
+    snap_pu32(&b, (uint32_t)SNAP_NDISKS);
+    for (int i = 0; i < SNAP_NDISKS; i++) {
+        snap_pu8(&b, (uint8_t)(snap_disks[i]->present != 0));
+        snap_pu64(&b, snap_disks[i]->present ? snap_disks[i]->nsec : 0);
+        snap_pu32(&b, snap_disks[i]->present ? snap_disks[i]->ssz : 0);
+    }
+    snap_section(out, SNAP_T_DISK, &b);
+}
+int snap_load_disks(SnapRd *r, int apply)
+{
+    static const char *const nm[] = { "-hda", "-fda", "-cdrom", "-guest-tools" };
+    uint32_t n;
+    (void)apply;
+    if (!snap_gu32(r, &n) || n != (uint32_t)SNAP_NDISKS) return 0;
+    for (int i = 0; i < SNAP_NDISKS; i++) {
+        uint8_t p; uint64_t ns; uint32_t ssz;
+        if (!snap_gu8(r, &p) || !snap_gu64(r, &ns) || !snap_gu32(r, &ssz)) return 0;
+        const Disk *d = snap_disks[i];
+        if (p != (d->present != 0))
+            return snap_fail("the snapshot was taken %s %s; this machine has %s", p ? "with" : "without", nm[i], d->present ? "one" : "none");
+        if (p && (ns != d->nsec || ssz != d->ssz))
+            return snap_fail("%s is not the disk the snapshot was taken with (%llu sectors of %u bytes, here %llu of %u)", nm[i],
+                             (unsigned long long)ns, ssz, (unsigned long long)d->nsec, d->ssz);
+    }
+    return 1;
+}
