@@ -14,6 +14,21 @@
 #   FUZZ_RACE=1 tests/test_fuzz_repro.sh   also the SEC-005 two-thread
 #                                          reproducer (runs 20 s; CI's fuzz job)
 # CC=... picks the compiler. Skips (exit 0) when it has no ASan/UBSan.
+#
+# What the targets sharing tests/fuzz/fuzz_vslop.c exercise, for `make
+# test-changed` (tools/test_changed.py; the other targets are read from
+# what their own tests/fuzz/fuzz_TARGET.c names and includes):
+# fuzz-covers legacy: src/dev/pic_pit.* src/dev/cmos.* src/dev/i8042.* src/dev/uart.* src/dev/dev_vga.* src/dev/dev_pci.* src/dev/dev_pm.* src/dev/dev_ioapic.* src/dev/dev_display.* src/core/kbd_layout.* src/bios/bios_kbd.* src/bios/bios_mouse.*
+# fuzz-covers ide: src/dev/dev_ata.* src/dev/dev_pci.*
+# fuzz-covers ide2: src/dev/dev_ata.*
+# fuzz-covers ahci: src/dev/dev_ahci.* src/dev/dev_ata.*
+# fuzz-covers e1000e: src/dev/dev_e1000e.* src/net/*
+# fuzz-covers net: src/net/*
+# fuzz-covers xhci: src/dev/dev_xhci.* src/dev/usb_hid.*
+# fuzz-covers fwcfg: src/dev/dev_fwcfg.* src/dev/dev_acpi.* src/dev/dev_smbios.* src/core/linux_boot.*
+# fuzz-covers tpm: src/dev/dev_tpm.*
+# fuzz-covers bios: src/bios/* src/disk/disk_vdi.*
+# fuzz-covers snapshot: src/core/snap_fmt.*
 set -e
 cd "$(dirname "$0")/.."
 . tests/srcs.sh

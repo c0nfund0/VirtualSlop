@@ -45,8 +45,10 @@ this file adds the rules for working in two places at once.
    `CFLAGS="-O2 -Werror=implicit-function-declaration -Werror=int-conversion -Werror=incompatible-pointer-types" make`.
    Test programs built by `tests/*.sh` do not all see these flags, so
    also check both CI workflows after pushing and fix a red run at once.
-3. `make test`. Tests that need what your machine lacks skip; say which
-   skipped in the commit message.
+3. `make test` (the full suite: before a push only; while developing,
+   `make test-changed` runs just the tests covering what you changed,
+   docs/CODING.md 7.4a). Tests that need what your machine lacks skip;
+   say which skipped in the commit message.
 4. If MinGW-w64 is installed, `make` also builds `vslop.exe`; make sure it
    compiles, since that is what the bench runs.
 

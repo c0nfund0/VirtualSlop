@@ -1,5 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
+# covers: src/dev/dev_pm.* src/dev/dev_acpi.* src/ctl/control.*
 # The ACPI power button (dev_pm.h) and the control port's "shutdown
 # [SECONDS]" (control.h), with a real Linux kernel on KVM:
 #  1. Linux's ACPI button driver (button.ko) enables the fixed power-button

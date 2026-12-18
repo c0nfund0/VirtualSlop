@@ -1,5 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
+# covers: src/bios/* src/dev/dev_ata.*
 # Boots Alpine Linux's installer ISO the way a user would - the built-in BIOS,
 # El Torito, ISOLINUX - to a login, logs in and runs commands that show the
 # CD (IDE/ATAPI), PCI and interrupts in use. Exercises nearly the whole

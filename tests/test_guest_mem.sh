@@ -1,5 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
+# covers-all: src/*
 # Guest memory access goes through src/core/guest_mem.c and nowhere else.
 #  1. tests/test_guest_mem.c checks the helpers themselves (with ASan and
 #     UBSan when the compiler has them).

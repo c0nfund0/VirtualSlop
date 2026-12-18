@@ -250,6 +250,39 @@ reproducers live in `tests/fuzz/repro/` and run in `make test`.
 or network-dependent tests skip cleanly with a reason, and CI says which
 ones skipped.
 
+**7.4a Scoped tests while developing: `make test-changed`.** The full
+suite runs only before a push to `bootstrap` (by whoever merges and
+pushes) and in CI on every push. While working, and before handing work
+back, run `make test-changed` (`DRY=1` to see the choice first): it runs
+`make` and then the tests that cover the files changed since the
+merge-base with `origin/bootstrap` (`BASE=REF` for another base). How a
+test's coverage is found (`tools/test_changed.py` has the details):
+- its own files: the script, the tests/ files it builds or runs, what
+  those `#include` from tests/; changing any of them runs it;
+- src/ files named anywhere in the script or its `tests/test_*` files
+  (comments count), `srcs_except` arguments and `#include`d headers; a
+  module is its `.c` and `.h` together. `$MACHINE_SRCS`/`$CTL_SRCS` do not
+  count (nearly every unit test links them); `$HOST_POSIX` etc. do;
+- a script that runs `build/vslop` covers `src/vslop_kvm.c`;
+- `# covers: PATTERN ...` on line 3 of a script adds files (fnmatch, `*`
+  crosses folders). Give one to a guest test whose subject it does not
+  name by path, and keep it current when a test starts to cover more.
+  `# covers-all:` is for checks over every file (test_guest_mem.sh);
+- fuzz targets: what `tests/fuzz/fuzz_TARGET.c` names and includes, plus
+  `# fuzz-covers TARGET:` lines in `tests/test_fuzz_repro.sh` (the targets
+  sharing fuzz_vslop.c); reproducers and seeds run their target.
+Escalation: src/core/base, guest_mem, bus, machine, vslop_core.h,
+src/plat.h, the Makefile and tests/srcs.sh run all of `make test`;
+the platform files, src/host/, tests/control_stub.h, stub_host_disk.h and
+build.bat add a smoke set (test_guest_mem, bootdemo, linux_boot, control,
+snapshot); a src/ file no test names runs the smoke set; docs (`*.md`,
+`docs/`) run nothing (there is no docs check). Examples: `dev_ahci.c` ->
+test_ahci, test_guest_tools, test_disk_safety_linux, fuzz `ahci`,
+test_guest_mem; `net_user.c` -> test_nohost, test_net_thread,
+test_nat_persist, fuzz `e1000e net`, test_guest_mem (test_net.sh with
+`EXTRA=1`). A new test is picked up from the Makefile's `test` recipe;
+`tests/test_select.sh` checks the selection.
+
 **7.5 Never weaken a test to make it pass.** Changing what a test checks
 needs a reason in the commit message.
 

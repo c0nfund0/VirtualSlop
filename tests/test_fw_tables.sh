@@ -1,5 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
+# covers: src/dev/dev_pci.* src/dev/dev_acpi.* src/dev/dev_ioapic.* src/dev/dev_smbios.*
 # Firmware tables in guest memory (MP, ACPI, SMBIOS; src/dev/fseg_layout.h)
 # for -smp 1..64 and PCI capability headers: tests/test_fw_tables.c on the
 # stub machine (tests/control_stub.h), no hypervisor. ASan/UBSan when the

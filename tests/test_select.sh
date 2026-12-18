@@ -1,0 +1,58 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# covers-only: tools/test_changed.py
+# `make test-changed`'s selection (tools/test_changed.py): fake change lists
+# against the real Makefile and test scripts, and the tests each must pick
+# (or must not). No build, nothing else runs.
+set -e
+cd "$(dirname "$0")/.."
+sel() { python3 tools/test_changed.py --dry-run --list --files "$@"; }
+fail() { echo "FAIL: test-changed selection: $*"; exit 1; }
+has() { echo "$1" | grep -qxF -- "$2" || fail "$3 did not select '$2'; got: $(echo "$1" | tr '\n' ' ')"; }
+hasnt() { if echo "$1" | grep -qxF -- "$2"; then fail "$3 selected '$2'"; fi; }
+N=0
+check() { N=$((N + 1)); }
+
+# a device: its guest test, its fuzz target, the every-file check; not others
+S=$(sel src/dev/dev_ahci.c)
+has "$S" ./tests/test_ahci.sh dev_ahci.c; has "$S" "./tests/test_fuzz_repro.sh ahci" dev_ahci.c
+has "$S" ./tests/test_guest_mem.sh dev_ahci.c
+hasnt "$S" ./tests/test_net_thread.sh dev_ahci.c; hasnt "$S" ./tests/test_bootdemo.sh dev_ahci.c; check
+# its header is the same module
+[ "$(sel src/dev/dev_ahci.h)" = "$S" ] || fail "dev_ahci.h and dev_ahci.c selected differently"; check
+# the NAT: its unit tests and both fuzz targets that drive it; test_net.sh is
+# outside make test, so only listed (and run with --extra)
+S=$(sel src/net/net_user.c)
+for t in ./tests/test_net_thread.sh ./tests/test_nat_persist.sh ./tests/test_nohost.sh "./tests/test_fuzz_repro.sh e1000e net"; do
+    has "$S" "$t" net_user.c; done
+hasnt "$S" ./tests/test_ahci.sh net_user.c; hasnt "$S" ./tests/test_net.sh net_user.c
+has "$(python3 tools/test_changed.py --dry-run --list --extra --files src/net/net_user.c)" ./tests/test_net.sh "net_user.c --extra"; check
+# a file everything is built on: the whole make test, in the Makefile's order
+FULL=$(sed -n '/^test:/,/^$/p' Makefile | sed -n 's/^\t//p')
+for f in src/core/base.c src/core/guest_mem.h Makefile tests/srcs.sh src/plat.h; do
+    [ "$(sel $f)" = "$FULL" ] || fail "$f did not select the whole make test"; done; check
+# docs: nothing
+[ -z "$(sel README.md docs/index.html AGENTS.md)" ] || fail "docs selected tests"; check
+# a test's own files run it; a shared test header runs the tests built on it
+S=$(sel tests/test_vdi.c); has "$S" ./tests/test_vdi.sh test_vdi.c; has "$S" ./tests/test_vdi_chain.sh test_vdi.c
+[ "$(echo "$S" | wc -l)" = 2 ] || fail "tests/test_vdi.c selected more than its two scripts"; check
+S=$(sel tests/control_stub.h); has "$S" ./tests/test_control.sh control_stub.h; has "$S" ./tests/test_xhci.sh control_stub.h
+has "$S" ./tests/test_bootdemo.sh "control_stub.h (smoke)"; check
+# fuzz reproducers and seeds run their target only
+[ "$(sel tests/fuzz/repro/ide-dma-empty-slave)" = "./tests/test_fuzz_repro.sh ide" ] || fail "an ide reproducer"
+[ "$(sel tests/fuzz/fuzz_pflash.c)" = "./tests/test_fuzz_repro.sh pflash" ] || fail "fuzz_pflash.c"
+[ "$(sel tests/test_fuzz_repro.sh)" = "./tests/test_fuzz_repro.sh" ] || fail "the fuzz script itself: every target"; check
+# a src file no test names: the smoke set
+S=$(sel src/core/not_yet_tested.c)
+for t in ./tests/test_bootdemo.sh ./tests/test_linux_boot.sh ./tests/test_control.sh; do has "$S" "$t" "an unnamed src file"; done; check
+# the platform file: every guest test (a guest test is one that runs build/vslop)
+S=$(sel src/vslop_kvm.c); has "$S" ./tests/test_usb.sh vslop_kvm.c; has "$S" ./tests/test_agent_linux.sh vslop_kvm.c
+hasnt "$S" ./tests/test_e1000e.sh vslop_kvm.c; check
+# the selector and its test select this test
+has "$(sel tools/test_changed.py)" ./tests/test_select.sh test_changed.py; check
+# every command of make test is known (a script that exists)
+python3 -c '
+import sys; sys.path.insert(0, "tools"); import test_changed as tc
+bad = [c for c in tc.suite() if not tc.script_of(c)]
+sys.exit("FAIL: test-changed: commands in make test with no script: %s" % bad if bad else 0)'; check
+echo "PASS: test-changed selection: $N groups of checks"

@@ -1,5 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
+# covers: src/dev/dev_tpm.* src/dev/tpm_ppi* src/dev/dev_fwcfg.*
 # TPM physical presence with a real firmware and OS (tests/test_tpm_ppi_linux.py):
 # Linux requests a TPM Clear, OVMF asks, F12 confirms, Linux sees Success.
 # Needs /dev/kvm, OVMF, a vslop built with libtpms, the test initrd
