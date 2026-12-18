@@ -1002,7 +1002,7 @@ volatile uint64_t net_polled_at;
 void net_poll(void)
 {
     if (!nu.ready) return;
-    if (g_net_virtio) vnet_poll();   /* a long transmit batch's rest */
+    if (g_net_virtio) vnet_poll(); else e1k_poll();   /* a long transmit batch's rest */
     net_backend_flush();   /* frames that came in without a flush after them */
     for (NuTcp *c; (c = nu.aq.head); ) { nu_aq_del(c); nu_tcp_attn(c); }   /* what the sender left */
     uint64_t now = host_ns();

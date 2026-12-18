@@ -148,7 +148,7 @@ Status: **valid** (still true at 81b5f41), **fixed**, **partly**,
 | M4 | Messages name `tools/make_guest_tools.sh`; the script is `.py` | valid (checked: `vslop.c` 3079, 3313; `vslop_kvm.c` 1586, 1779; `bios_disk.c` 9; `tests/test_guest_tools.sh` 7) | P1 | S | those files |
 | M5 | Untested paths presented as features | partly: AGENTS.md and README mark them ("never run"); several have since run on WHP (Windows virtio-fs, GDB, nested on AMD). Keep the honest labels; docs/status.js should match | P3 | S | README, `docs/status.js` |
 | M6 | No release process (CHANGELOG, versions, signing, reproducible builds) | valid | P2 | M | new CHANGELOG.md, workflows | owner Q6 |
-| M7 | Open security items SEC-006/009/011/013 | valid; R3-8, R3-9 also open | see S/D rows | - | - |
+| M7 | Open security items SEC-006/009/011/013 | valid; R3-8, R3-9 also open. SEC-006, 009, 011 fixed (2026-12-19) | see S/D rows | - | - |
 
 ### 2.7 Test results in the review
 
@@ -353,8 +353,9 @@ Effort L.
 **Done (2026-12-19, branch wp-j-budgets):** D2, D3, D14, D15, D23, and
 the small D4 (ASCII), D7, D21, D25, D26; SECURITY.md "Resource budgets
 and locks". The AHCI worker has no queue of its own: the port's PxCI/PxSACT
-bits are the queue, and the worker takes whole ports. Left of SEC-006:
-descriptors per e1000e TX doorbell.
+bits are the queue, and the worker takes whole ports. The last of
+SEC-006, descriptors per e1000e TX doorbell, done 2026-12-19: 1024
+descriptors / 4 MB per register write, the rest from `e1k_poll()`.
 
 **WP-K Structure (P2/P3).** C1 rest (state structs, device table), C3
 (shared `options.c` filling one config struct), C5, C7, C2, B8. Touches

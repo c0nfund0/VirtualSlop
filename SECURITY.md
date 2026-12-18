@@ -72,7 +72,7 @@ clang 14 static analyser. No product code was changed; the review added only
 | SEC-003 | Medium | IDE (`dev_ata.h`) | NULL dereference when an empty device is selected mid-command | review; confirmed; also found by the fuzzer | fixed |
 | SEC-004 | Medium | xHCI (`dev_xhci.h`) | Endless loop on an OUT endpoint ring that links to itself | review; confirmed by reproducer | fixed |
 | SEC-005 | Medium | AHCI (`dev_ahci.h`) | PRD table fetched twice from guest memory, unbounded second pass: OOB read past guest RAM | review; confirmed by two-thread reproducer | fixed |
-| SEC-006 | Low | BIOS, fw_cfg, TPM, e1000e | Device lock held across long or guest-chosen waits | review | partially fixed (2026-12-18: INT 15h AH=86h, fw_cfg DMA, TSO MSS; 2026-12-19: TPM commands and large AHCI commands off the lock; TX doorbell open) |
+| SEC-006 | Low | BIOS, fw_cfg, TPM, e1000e | Device lock held across long or guest-chosen waits | review | fixed (2026-12-18: INT 15h AH=86h, fw_cfg DMA, TSO MSS; 2026-12-19: TPM commands and large AHCI commands off the lock, e1000e transmit work per doorbell bounded) |
 | SEC-007 | Low | IDE bus master (`dev_ata.h`) | Shift by 32+ bits (undefined behaviour) | review; fuzzer (UBSan) | fixed |
 | SEC-008 | Low | disk I/O (`vslop_core.h`) | `lba + cnt` range check can wrap | review | fixed |
 | SEC-009 | Low | platform layers | Guest-triggerable process exit (`die()`) | review | fixed (2026-12-19, WP-G): triple fault resets; refused MSIs dropped; everything else during the run stops the machine as "crashed" instead of ending vslop |
@@ -81,12 +81,12 @@ clang 14 static analyser. No product code was changed; the review added only
 | SEC-012 | Low | VDI parser (`disk_vdi.h`) | Header values drive huge allocations; 32-bit size wrap | review; fuzzer (out-of-memory) | fixed |
 | SEC-013 | Info | various | Hardening notes (emu_memory check, TPM state file writes, unchecked malloc, unlocked GUI reads) | review; gcc -fanalyzer | partly fixed (emu_memory, malloc); rest open |
 
-Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info. Fixed so far (11 of 13):
-SEC-001, SEC-002, SEC-003, SEC-004, SEC-005, SEC-007, SEC-008, SEC-009
+Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info. Fixed so far (12 of 13):
+SEC-001, SEC-002, SEC-003, SEC-004, SEC-005, SEC-006 (2026-12-19: the last
+part, the e1000e's transmit doorbell), SEC-007, SEC-008, SEC-009
 (2026-12-19, WP-G: a "crashed" state instead of an exit), SEC-010,
 SEC-011 (2026-12-18: the host is closed by default, `-net user,host` opens
-it), SEC-012; SEC-006 partially (see the finding for what is not
-covered).
+it), SEC-012.
 
 ## Second review (2026-12-16)
 
@@ -1217,12 +1217,22 @@ are vslop's attack surface. Versions are pinned with SHA-256 in
   release the lock, or cap it); cap per-exit work (DMA lengths, segments per
   doorbell) and continue later; run TPM commands outside the lock (the CRB
   protocol allows "command still running").
-- **Status: partially fixed** (2026-12-18, "Third review"): AH=86h without
+- **Status: fixed** (2026-12-18, "Third review"): AH=86h without
   the lock and ended by reset/quit; fw_cfg DMA without a byte loop; TSO MSS
   below 64 refused. 2026-12-19 (WP-J, section "Resource budgets and
   locks"): TPM commands run on a worker thread without the lock; AHCI
   commands past 4 MB per register write run on a worker that lets go of the
-  lock every 4 MB. Open: descriptors per TX doorbell.
+  lock every 4 MB. 2026-12-19: the e1000e's transmit doorbell (TDT, TCTL)
+  walks at most 1024 descriptors and 4 MB of work (bytes gathered from the
+  guest plus bytes handed to the NAT, `E1K_TX_DESC_MAX`/`E1K_TX_WORK_MAX`)
+  per register write; the rest of the ring continues from `e1k_poll()` on
+  the next `machine_poll()`, from TDH on, so packet order holds (a packet
+  being gathered waits in its queue). A single TSO packet is already
+  bounded (64 KB, MSS >= 64). virtio-net was bounded before
+  (`VNET_TX_PASSES`). Tested: `tests/test_e1000e.sh` (3000 packets in one
+  write: 1024 + 2 polls, order, a packet across the pause; the byte
+  budget), `tests/test_net.sh` with the e1000e on KVM, `make bench`
+  per-MB counts unchanged. **Not run on WHP.**
 
 ### SEC-007 - IDE bus-master registers: shift by 32 or more (undefined behaviour)
 

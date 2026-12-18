@@ -37,6 +37,9 @@
  *    and TCP segmentation (TSO, IPv4 and IPv6); VLAN tag insertion. IPv4
  *    TCP TSO packets go to the NAT whole (net_backend_whole_tso()).
  *  - Statistics registers read as 0. Everything else is plain storage.
+ *  - Per TDT/TCTL write at most E1K_TX_DESC_MAX descriptors and
+ *    E1K_TX_WORK_MAX bytes of work (SEC-006); the rest of the ring is
+ *    walked from e1k_poll() (net_poll()), in order, from TDH.
  *
  * The other end of the cable is a backend (net_user.h): frames the guest
  * sends go to net_backend_tx(), and net_backend_flush() follows each batch
@@ -92,6 +95,9 @@ struct e1k_state {
     uint8_t vbuf[65536 + 260];        
     uint8_t rxb[16384 + 64];          
     uint64_t rx_frames, tx_frames;
+    uint32_t tx_more;                 /* bit q: queue q has descriptors left for e1k_poll() */
+    uint64_t tx_work;                 /* bytes copied in + sent out in this e1k_tx_run() */
+    uint64_t tx_pauses;               /* runs cut short by the budget (tests, VSLOP_DEBUG) */
 };
 extern struct e1k_state e1k;
 extern uint8_t e1k_mac[6];
@@ -110,6 +116,12 @@ struct nst_state {
     uint64_t batches;                      
 };
 extern struct nst_state nst;
+/* Work per transmit register write (SEC-006): at most this many descriptors
+ * and bytes (gathered from the guest plus frames handed to the backend);
+ * the rest continues from e1k_poll() on the next machine_poll(). */
+#define E1K_TX_DESC_MAX 1024u
+#define E1K_TX_WORK_MAX (4u << 20)
+void e1k_poll(void);
 int e1k_rx_room(uint32_t frames);
 int e1k_receive(const uint8_t *frame, uint32_t len);
 uint32_t csum_add(uint32_t s, const uint8_t *p, uint32_t n);

@@ -507,7 +507,8 @@ Device status in one line each (Linux/KVM):
   4 from a second pass; a third on 2026-12-18 of the 2026-12-17 additions
   and the host-side tools, R3-1..9). Fixed: SEC-001/002 (host memory writes
   through INT 13h and fw_cfg DMA), 003, 004, 005, 007, 008, 010, 012,
-  NEW-1..4, R3-1..6 and SEC-009 (WP-G, below); SEC-006 partly; the rest open (current
+  NEW-1..4, R3-1..6, SEC-009 (WP-G, below) and SEC-006 (the e1000e's
+  transmit doorbell last, 2026-12-19: 1024 descriptors / 4 MB per write); the rest open (current
   list in SECURITY.md). All guest
   memory access goes through `src/core/guest_mem.h`. I/O device fixes
   from the external review (WP-E2, 2026-12-18; SECURITY.md "I/O device

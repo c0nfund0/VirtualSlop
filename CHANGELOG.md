@@ -27,6 +27,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
 - AHCI: a register write runs at most 4 MB of commands itself; larger ones
   run on a worker thread that lets go of the device lock every 4 MB
   (SEC-006 family); per-port buffers.
+- e1000e: one transmit doorbell walks at most 1024 descriptors / 4 MB;
+  the rest of the ring continues on the next poll, in order (SEC-006).
 - Shared folders and the user-mode network share one budget of host file
   descriptors (ENFILE / refused connections past it).
 - Shared folders on a Windows host: names differing only in ASCII case are

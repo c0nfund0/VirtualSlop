@@ -7,6 +7,8 @@
  * the packet itself). Checks the segments of a good packet, and that a
  * context whose header length cannot hold a TCP header (review D12: hdrlen
  * below tucss + 20) is not cut up but sent as it came.
+ * Also the per-write budget (SEC-006): a long ring is walked in parts,
+ * the rest from e1k_poll(), every frame once and in order.
  * tests/test_e1000e.sh runs it under ASan and UBSan.
  */
 #include <stdint.h>
@@ -24,13 +26,15 @@ static int fails, checks;
 static uint8_t caught[64][2048];
 static uint32_t caught_n[64];
 static int ncaught;
+static uint32_t ids[8192];   /* bytes 54..57 of each frame: the order check */
 static void te_catch(const uint8_t *p, uint32_t n)
 {
+    if (ncaught < 8192 && n >= 58) memcpy(&ids[ncaught], p + 54, 4);
     if (ncaught < 64) { uint32_t k = n < sizeof caught[0] ? n : sizeof caught[0]; memcpy(caught[ncaught], p, k); caught_n[ncaught] = n; }
     ncaught++;
 }
 
-#define NDESC 64u
+static uint32_t NDESC = 64;
 #define TXR   0x100000u
 #define PKT   0x200000u
 static uint64_t bar0;
@@ -119,6 +123,63 @@ int main(void)
     /* UDP keeps the 8-byte floor: hdrlen 42 with tucss 34 is cut */
     send_tso(n, 0x02, 34, 42, 1000);
     CHECK(ncaught == 5, "UDP, hdrlen 42 (tucss + 8): cut, 5 frames (%d)", ncaught);
+
+    /* SEC-006: one TDT write with 3000 one-descriptor packets on a 4096
+     * ring walks at most E1K_TX_DESC_MAX of them; e1k_poll() the rest, in
+     * order. Packet 1023 spans descriptors 1023 and 1024, across the
+     * first pause (the gathered part waits in txq[0]). */
+    NDESC = 4096;
+    wr(E1K_TDLEN, NDESC * 16); wr(E1K_TDH, 0); wr(E1K_TDT, 0);
+    tx_tail = 0;
+    te_whole = 0;
+    {
+        enum { NP = 3000 };
+        for (uint32_t i = 0; i < NP; i++) {
+            uint64_t a = PKT + 0x10000 + (uint64_t)i * 128;
+            uint8_t *p = gpa_ptr(a, 128);
+            memset(p, 0, 128);
+            memcpy(p + 54, &i, 4);
+            if (i == 1023) {   /* two descriptors: the first is descriptor 1023, the second 1024 */
+                put_data(a, 60, 0x02, 0); put_data(a + 60, 40, 0x02 | 0x01, 0);
+            } else { put_data(a, 100, 0x02 | 0x01 | 0x08, 0); }
+        }
+        ncaught = 0;
+        uint64_t pauses0 = e1k.tx_pauses;
+        wr(E1K_TDT, tx_tail % NDESC);
+        CHECK(E1KR(E1K_TDH) == E1K_TX_DESC_MAX, "first write: %u descriptors walked (TDH %u)", E1K_TX_DESC_MAX, E1KR(E1K_TDH));
+        CHECK(ncaught == (int)E1K_TX_DESC_MAX - 1, "first write: %u frames (%d)", E1K_TX_DESC_MAX - 1, ncaught);
+        CHECK(e1k.tx_more == 1 && e1k.tx_pauses == pauses0 + 1, "the rest left for e1k_poll() (more %u)", e1k.tx_more);
+        CHECK(e1k.txq[0].txp_n == 60, "the straddling packet's first part waits (%u bytes)", e1k.txq[0].txp_n);
+        int polls = 0;
+        while (e1k.tx_more && polls < 10) { e1k_poll(); polls++; }
+        CHECK(polls == 2, "two more passes (%d)", polls);
+        CHECK(E1KR(E1K_TDH) == E1KR(E1K_TDT), "ring empty (TDH %u TDT %u)", E1KR(E1K_TDH), E1KR(E1K_TDT));
+        CHECK(ncaught == NP, "every packet sent once (%d of %d)", ncaught, NP);
+        int order = 1;
+        for (int i = 0; i < ncaught && i < NP; i++) if (ids[i] != (uint32_t)i) { order = 0; break; }
+        CHECK(order, "in order");
+        CHECK(caught_n[0] == 100, "frame size");
+        e1k_poll();
+        CHECK(ncaught == NP && !e1k.tx_more, "a poll with nothing left does nothing");
+    }
+    /* the byte budget: 64 KB packets taken whole by the backend count what
+     * was gathered and what was sent, so 32 of them per write at 4 MB */
+    te_whole = 1;
+    {
+        uint32_t big = mk_tcp4(65536 - 54 - 14);
+        ncaught = 0;
+        for (int i = 0; i < 100; i++) {
+            put_ctx(big - 54, 0x01 | 0x02 | 0x04, 34, 54, 1448);
+            put_data(PKT, big, 0x04 | 0x01 | 0x02, 3);
+        }
+        wr(E1K_TDT, tx_tail % NDESC);
+        uint32_t per = (uint32_t)((E1K_TX_WORK_MAX + 2 * big - 1) / (2 * big));
+        CHECK(ncaught == (int)per, "byte budget: %u whole packets in the first write (%d)", per, ncaught);
+        CHECK(e1k.tx_more == 1, "the rest left");
+        /* a reset forgets it */
+        wr(E1K_CTRL, 0x04000000u);
+        CHECK(e1k.tx_more == 0, "device reset clears the rest");
+    }
 
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
