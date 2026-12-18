@@ -823,6 +823,76 @@ static void test_ids_and_limits(void)
     CHECK(r != 0 && depth <= VFS_MAX_DEPTH, "depth limit at %d (%d)", depth, r);
 }
 
+/* One descriptor budget with the NAT (review D2) and a share's free-space
+ * floor (D3, ,reserve=MB). */
+static uint32_t fake_nat;
+static uint32_t fake_nat_count(void) { return fake_nat; }
+static void test_budget_and_reserve(void)
+{
+    char err[200];
+    /* option parsing: ,ro and ,reserve=MB at the end, any order; a folder
+     * name keeps its other commas */
+    int n0 = vfs_nshares;
+    CHECK(vfs_parse_opt("p1=/a,b,reserve=7,ro", err, sizeof err), "parse reserve: %s", err);
+    VfsShare *ps = vfs_shares[vfs_nshares - 1];
+    CHECK(!strcmp(ps->path, "/a,b") && ps->ro && ps->reserve == (7ull << 20), "reserve parsed: %s ro %d %llu", ps->path, ps->ro,
+          (unsigned long long)ps->reserve);
+    CHECK(vfs_parse_opt("p2=/a,ro,bogus", err, sizeof err) && !strcmp(vfs_shares[vfs_nshares - 1]->path, "/a,ro,bogus") &&
+          !vfs_shares[vfs_nshares - 1]->ro, "unknown option is part of the name");
+    CHECK(!vfs_parse_opt("p3=/a,reserve=x", err, sizeof err) && !vfs_parse_opt("p3=/a,reserve=99999999999999", err, sizeof err),
+          "bad reserve refused");
+    CHECK(!vfs_parse_opt("p3=,reserve=5", err, sizeof err), "reserve without a folder refused");
+    while (vfs_nshares > n0) { VfsShare *x = vfs_shares[--vfs_nshares]; free((void *)x->path); free(x); vfs_shares[vfs_nshares] = NULL; }
+
+    hwrite(SHARE, "b", "budget");
+    CHECK(lookup(&D, 1, "b") == 0, "lookup b");
+    uint64_t f = l_node, fhs[8];
+    /* the budget: room for 5 more; then a NAT holding 3 of it leaves 2 */
+    g_fd_budget = fd_budget_used() + 5;
+    int n = 0;
+    while (n < 8 && open_(&D, f, 0) == 0) fhs[n++] = o_fh;
+    CHECK(n == 5, "budget of 5: %d opens", n);
+    CHECK(open_(&D, f, 0) == E(ENFILE) && opendir_(&D, 1) == E(ENFILE), "over the budget: ENFILE");
+    CHECK(create(&D, 1, "b2", 2 | 0100) == E(ENFILE) && !hexists(SHARE, "b2"), "create over the budget");
+    CHECK(do_init(&R) == 0 && opendir_(&R, 1) == E(ENFILE), "the other share shares the budget");
+    for (int i = 0; i < n; i++) release(&D, fhs[i], 0);
+    fd_budget_add(fake_nat_count);
+    fake_nat = 3;
+    n = 0;
+    while (n < 8 && open_(&D, f, 0) == 0) fhs[n++] = o_fh;
+    CHECK(n == 2, "NAT holds 3 of 5: %d opens", n);
+    for (int i = 0; i < n; i++) release(&D, fhs[i], 0);
+    fake_nat = 0;
+    g_fd_budget = 1u << 20;
+    CHECK(open_(&D, f, 0) == 0 && release(&D, o_fh, 0) == 0, "budget room again");
+
+    /* ,reserve=10 MB on the share */
+    VfsShare *s = vfs_shares[0];
+    s->reserve = 10ull << 20; s->fs_at = 0;
+    stub_free = 20ull << 20;
+    CHECK(open_(&D, f, 2) == 0, "open b rw");
+    uint64_t fh = o_fh;
+    CHECK(write_(&D, f, fh, 0, "0123456789") == 0, "write with room");
+    stub_free = 5ull << 20; s->fs_at = 0;           /* a second later, the drive is fuller */
+    CHECK(write_(&D, f, fh, 0, "x") == E(ENOSPC), "write below the reserve: ENOSPC");
+    CHECK(create(&D, 1, "b3", 2 | 0100) == E(ENOSPC) && !hexists(SHARE, "b3"), "create below the reserve");
+    CHECK(mkdir_(&D, 1, "bd") == E(ENOSPC) && !hexists(SHARE, "bd"), "mkdir below the reserve");
+    CHECK(setattr(&D, f, 8, 0, 1 << 20, 0, 0) == E(ENOSPC), "truncate up below the reserve");
+    CHECK(read_(&D, f, fh, 0, 10) == 0 && rn == 10, "reads still work");
+    /* just above it: the estimate reaches it before the next look */
+    stub_free = (10ull << 20) + 3000; s->fs_at = 0;
+    CHECK(write_(&D, f, fh, 0, "0123456789") == 0, "write within the margin");
+    char big[2100];
+    memset(big, 'z', sizeof big - 1); big[sizeof big - 1] = 0;
+    CHECK(write_(&D, f, fh, 0, big) == 0, "2 KB within the margin");
+    CHECK(write_(&D, f, fh, 0, big) == E(ENOSPC), "the next 2 KB would cross the reserve");
+    stub_free = UINT64_MAX; s->fs_at = 0;           /* cannot tell: allowed */
+    CHECK(write_(&D, f, fh, 0, "ok") == 0, "unknown free space: allowed");
+    s->reserve = 0;
+    CHECK(release(&D, fh, 0) == 0 && unlink_(&D, 1, "b", 0) == 0, "b done");
+    forget(&D, f, 1);
+}
+
 /* Descriptor chains a hostile driver might build. Each must leave the
  * device broken (needs reset) or answered, never hang or touch memory
  * outside RAM; reset brings it back. */
@@ -1095,6 +1165,8 @@ int main(int argc, char **argv)
     fprintf(stderr, "-- %s\n", "test_links();");
     test_links();
 #endif
+    fprintf(stderr, "-- %s\n", "test_budget_and_reserve();");
+    test_budget_and_reserve();
     fprintf(stderr, "-- %s\n", "test_ids_and_limits();");
     test_ids_and_limits();
     fprintf(stderr, "-- %s\n", "test_bad_chains();");

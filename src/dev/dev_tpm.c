@@ -80,10 +80,37 @@ static int tpm_dbg, tpm_seen;
 static int tpm_trace(void) { return debug_on("tpm", &tpm_seen, &tpm_dbg); }
 static uint32_t tpm_be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 
-/* Run the command in the buffer; the response replaces it. */
-static void tpm_run(void)
+/* The command worker (SEC-006, review D23). A command runs on a thread of
+ * its own, without the device lock, so RSA key generation does not stop
+ * the other CPUs or the window: the CTRL_START write copies the command
+ * out of the buffer and hands it over; START reads 1 until the response is
+ * back, which is what the CRB protocol says a busy TPM shows and what every
+ * driver polls (Linux tpm_crb, Windows tpm.sys, OVMF's Tcg2).
+ *
+ * Who owns what, by tpm_job:
+ *   TJ_IDLE  no command: everything is the lock holder's
+ *   TJ_RUN   the worker runs tpm_cmd: it alone touches libtpms, tpm_cmd,
+ *            tpm_out, tpm_rsp and the permanent state (tpm_perm,
+ *            tpm_save_failed, tpm_retry_at: libtpms stores it from inside
+ *            the command, through tpm_nv_store())
+ *   TJ_DONE  the response is in tpm_out; the next lock holder that looks
+ *            (tpm_complete(): any TPM register access, machine_poll())
+ *            copies it into the buffer, clears START and makes it TJ_IDLE
+ * The worker never takes the device lock; whoever needs libtpms or the
+ * permanent state under the lock (reset, snapshot, the state file retry)
+ * first waits for TJ_RUN to end (tpm_wait()). Without a thread
+ * (host_thread() failed; the tests' stub platforms) the command runs in
+ * the START write as before. */
+enum { TJ_IDLE, TJ_RUN, TJ_DONE };
+static volatile atom_t tpm_job;
+static void *tpm_evt;              /* wakes the worker; NULL: no worker */
+static uint8_t tpm_cmd[CRB_DATA_SIZE], tpm_out[CRB_DATA_SIZE];
+static uint32_t tpm_out_n;
+
+/* Run the command in tpm_cmd; the response goes to tpm_out. */
+static void tpm_execute(void)
 {
-    uint8_t *buf = crb + CRB_DATA;
+    uint8_t *buf = tpm_cmd;
     uint32_t len = tpm_be32(buf + 2), cc = tpm_be32(buf + 6);
     uint32_t n = 0;
     uint64_t t0 = host_ns();
@@ -91,10 +118,11 @@ static void tpm_run(void)
     if (len > CRB_DATA_SIZE) len = CRB_DATA_SIZE;
     if (len >= 10 && tpm_running &&
         (lib = (int)TPMLIB_Process(&tpm_rsp, &n, &tpm_rsp_cap, buf, len)) == TPM_SUCCESS && n >= 10 && n <= CRB_DATA_SIZE) {
-        memcpy(buf, tpm_rsp, n);
+        memcpy(tpm_out, tpm_rsp, n);
+        tpm_out_n = n;
         if (tpm_trace())
-            fprintf(stderr, "tpm: cc %08X len %u -> rc %08X len %u, %.1f ms\n", cc, len, tpm_be32(buf + 6), n,
-                    (double)(host_ns() - t0) / 1e6);
+            fprintf(stderr, "tpm: cc %08X len %u -> rc %08X len %u, %.1f ms%s\n", cc, len, tpm_be32(tpm_out + 6), n,
+                    (double)(host_ns() - t0) / 1e6, tpm_evt ? " (worker)" : "");
         return;
     }
     /* no answer from libtpms: TPM_ST_NO_SESSIONS, 10 bytes, TPM_RC_FAILURE */
@@ -102,7 +130,50 @@ static void tpm_run(void)
         fprintf(stderr, "tpm: cc %08X len %u -> no answer (running %d, libtpms %d, response %u bytes): TPM_RC_FAILURE\n",
                 cc, len, tpm_running, lib, n);
     static const uint8_t fail[10] = { 0x80, 0x01, 0, 0, 0, 10, 0, 0, 0x01, 0x01 };
-    memcpy(buf, fail, sizeof fail);
+    memcpy(tpm_out, fail, sizeof fail);
+    tpm_out_n = sizeof fail;
+}
+
+static void tpm_worker(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        if (ATOM_LOAD(&tpm_job) != TJ_RUN) { host_event_wait(tpm_evt, 1000); continue; }
+        tpm_execute();
+        ATOM_XCHG(&tpm_job, TJ_DONE);    /* tpm_out before this, for the reader's ATOM_LOAD */
+    }
+}
+
+/* Lock held: a finished command's response into the buffer, START off. */
+static void tpm_complete(void)
+{
+    if (ATOM_LOAD(&tpm_job) != TJ_DONE) return;
+    memcpy(crb + CRB_DATA, tpm_out, tpm_out_n);
+    crb_set(CRB_CTRL_START, 0);
+    ATOM_XCHG(&tpm_job, TJ_IDLE);
+}
+/* Lock held: wait for a running command (it does not need the lock), then
+ * complete it; libtpms and the permanent state are the caller's after. */
+static void tpm_wait(void)
+{
+    while (ATOM_LOAD(&tpm_job) == TJ_RUN) host_sleep_ms(1);
+    tpm_complete();
+}
+
+/* CTRL_START: run the command in the buffer. */
+static void tpm_start(void)
+{
+    uint32_t len = tpm_be32(crb + CRB_DATA + 2);
+    memcpy(tpm_cmd, crb + CRB_DATA, len >= 10 && len <= CRB_DATA_SIZE ? len : 10);
+    crb_set(CRB_CTRL_START, 1);
+    if (tpm_evt) {
+        ATOM_XCHG(&tpm_job, TJ_RUN);     /* tpm_cmd before this */
+        host_event_set(tpm_evt);
+        return;
+    }
+    tpm_execute();
+    ATOM_XCHG(&tpm_job, TJ_DONE);
+    tpm_complete();
 }
 
 static void crb_ctrl_write(int off, uint32_t v)
@@ -125,13 +196,11 @@ static void crb_ctrl_write(int off, uint32_t v)
         break;
     case CRB_CTRL_START:
         if ((v & 1) && !(crb_get(CRB_CTRL_START) & 1)) {
-            crb_set(CRB_CTRL_START, 1);
             crb_set(CRB_CTRL_STS, crb_get(CRB_CTRL_STS) & ~2u);   /* a command implies ready */
-            tpm_run();
-            crb_set(CRB_CTRL_START, 0);
+            tpm_start();
         }
         break;
-    case CRB_CTRL_CANCEL:                         /* commands finish inside START: nothing to cancel */
+    case CRB_CTRL_CANCEL:                         /* libtpms cannot stop a command: it finishes */
         crb_set(CRB_CTRL_CANCEL, v & 1);
         break;
     case CRB_INT_ENABLE: crb_set(off, v); break;
@@ -145,6 +214,7 @@ static uint64_t tpm_mmio_rd(void *ctx, uint64_t a, int sz)
     (void)ctx;
     uint32_t page = (uint32_t)((a - TPM_MMIO_BASE) >> 12), off = (uint32_t)(a - TPM_MMIO_BASE) & 0xFFF;
     uint64_t v = 0;
+    tpm_complete();
     for (int i = 0; i < sz && off + (uint32_t)i < 0x1000; i++) {
         uint32_t o = off + (uint32_t)i;
         uint8_t b = page == 0 || o < 4 ? crb[o] : 0;   /* LOC_STATE is in every page */
@@ -157,6 +227,7 @@ static void tpm_mmio_wr(void *ctx, uint64_t a, int sz, uint64_t v)
     (void)ctx;
     uint32_t page = (uint32_t)((a - TPM_MMIO_BASE) >> 12), off = (uint32_t)(a - TPM_MMIO_BASE) & 0xFFF;
     if (page) return;
+    tpm_complete();
     if (off >= CRB_DATA) {                        /* the buffer: plain memory */
         for (int i = 0; i < sz && off + (uint32_t)i < 0x1000; i++) crb[off + (uint32_t)i] = (uint8_t)(v >> (8 * i));
         return;
@@ -204,6 +275,7 @@ void tpm_fwcfg_files(void (*add)(const char *, const void *, uint32_t))
 void tpm_reset(void)
 {
     if (!g_tpm) return;
+    tpm_wait();                                   /* a command still running finishes first */
     memset(crb, 0, sizeof crb);
     crb_set(CRB_LOC_STATE, 0x81);                 /* register valid, not established */
     crb_set(CRB_INTF_ID, 1 | 1u << 4 | 3u << 11 | 1u << 14 | 1u << 17);   /* CRB active, v1, 64-byte transfers, CapCRB, CRB selected */
@@ -253,6 +325,7 @@ void tpm_register(void)
     uint32_t lo, hi;
     TPMLIB_SetBufferSize(CRB_DATA_SIZE, &lo, &hi);     /* the TPM reports this as its maximum command size */
     g_tpm = 1;
+    if ((tpm_evt = host_event_new()) && !host_thread(tpm_worker, NULL)) tpm_evt = NULL;   /* else in the START write */
     bus_add_mmio(TPM_MMIO_BASE, TPM_MMIO_BASE + TPM_MMIO_SIZE - 1, tpm_mmio_rd, tpm_mmio_wr, NULL);
     bus_add_mmio(TPM_PPI_BASE, TPM_PPI_BASE + TPM_PPI_SIZE - 1, tpm_ppi_rd, tpm_ppi_wr, NULL);
 }
@@ -260,6 +333,9 @@ void tpm_register(void)
 /* A failed state write, again (machine_poll(); at exit with force). */
 static void tpm_state_retry(int force)
 {
+    if (force) tpm_wait();
+    else if (ATOM_LOAD(&tpm_job) == TJ_RUN) return;   /* the worker has the state now */
+    tpm_complete();
     if (!tpm_save_failed || !tpm_perm || (!force && host_ns() < tpm_retry_at)) return;
     if (host_save_file(g_tpm_path, tpm_perm, tpm_perm_n)) {
         fprintf(stderr, "vslop: the TPM state is saved to %s again\n", g_tpm_path);
@@ -305,6 +381,7 @@ void snap_save_tpm(SnapBuf *out)
     snap_pu8(&b, (uint8_t)(g_tpm != 0));
 #ifdef VSLOP_TPM
     if (g_tpm) {
+        tpm_wait();
         snap_pu64(&b, snap_fnv(tpm_perm, tpm_perm_n)); snap_pu32(&b, tpm_perm_n);
         snap_pbytes(&b, crb, sizeof crb);
         snap_pbytes(&b, tpm_ppi, sizeof tpm_ppi);
@@ -329,6 +406,7 @@ int snap_load_tpm(SnapRd *r, int apply)
         !snap_gu32(r, &vn) || vn > r->n - r->i) return 0;
     const uint8_t *vol = r->p + r->i;
     r->i += vn;
+    tpm_wait();
     if (h != snap_fnv(tpm_perm, tpm_perm_n) || pn != tpm_perm_n)
         return snap_fail("the TPM's state file (%s) has changed since the snapshot was taken: the snapshot's keys and "
                          "counters would not match it", g_tpm_path);

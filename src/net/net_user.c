@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* net_user.c - see net_user.h. */
 #include "net/net_user.h"
+#include "core/fd_budget.h"
 #include "dev/dev_e1000e.h"
 #include "net/net_nohost.h"
 #include "dev/dev_virtio_net.h"
@@ -294,7 +295,10 @@ static void nu_udp_in(uint32_t dst, const uint8_t *u, uint32_t n)
     if (!ok) return;
     NuUdp *s = nu_udp_find(sport);
     if (!s) {
-        if (nu.udp.live >= nu.udp_max) nu_udp_evict();   /* the cap: the longest-quiet one goes */
+        /* the cap, or the descriptor budget shared with virtio-fs
+         * (fd_budget.h): the longest-quiet one goes */
+        if (nu.udp.live >= nu.udp_max || (nu.udp.live && !fd_budget_room(1))) nu_udp_evict();
+        if (!fd_budget_room(1)) { nu.budget_refused++; return; }   /* none of ours to give back: lost */
         intptr_t h = host_udp_open();
         if (h == -1) return;   /* the host has no socket for us: the datagram is lost */
         if (!(s = (NuUdp *)nu_pool_take(&nu.udp, sizeof *s, 0))) { host_sock_close(h); return; }
@@ -761,8 +765,13 @@ static void nu_tcp_in(uint32_t src, uint32_t dst, const uint8_t *t, uint32_t n)
         int ok;
         uint32_t hip = nu_host_addr(dst, dport, &ok);
         if (ok && !nu_tcp_admit()) return;   /* too fast or too many at once: no answer, the guest's TCP asks again */
-        int full = ok && nu.tcp.live >= nu.tcp_max && !nu_tcp_evict();
-        if (full && !nu.tcp_cap_warned++)
+        /* at the cap, or out of the descriptor budget shared with
+         * virtio-fs (fd_budget.h): the quietest goes, if quiet long enough */
+        int full = ok && (nu.tcp.live >= nu.tcp_max || !fd_budget_room(1)) && !nu_tcp_evict();
+        if (full && nu.tcp.live < nu.tcp_max && !nu.budget_refused++)
+            fprintf(stderr, "net: %u connections open and the host descriptor budget (%u, shared with shared folders) "
+                    "is used up; refusing new ones while all are busy\n", (unsigned)nu.tcp.live, (unsigned)fd_budget_limit());
+        else if (full && nu.tcp.live >= nu.tcp_max && !nu.tcp_cap_warned++)
             fprintf(stderr, "net: the guest has %u connections open, the most it may; refusing new ones while all are busy\n",
                     (unsigned)nu.tcp_max);
         intptr_t h = ok && !full ? host_tcp_connect(hip, dport) : -1;
@@ -1104,6 +1113,7 @@ void net_backend_reset(void)
     nu.dns = host_dns_server();
     if (!nu.dns) fprintf(stderr, "vslop: no DNS server found on the host; DNS through 10.0.2.3 will not answer\n");
     nu.iss_seed = (uint32_t)host_ns();
+    fd_budget_add(nu_sockets_open);
     if (!nu.tcp_max) nu.tcp_max = NU_TCP_MAX;   /* a test may have set its own */
     if (!nu.udp_max) nu.udp_max = NU_UDP_MAX;
     if (!nu.connecting_max) nu.connecting_max = NU_CONNECTING_MAX;

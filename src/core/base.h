@@ -138,6 +138,10 @@ uint32_t host_dns_server(void);                            /* the host's resolve
 int      host_ping_send(uint32_t ip, const uint8_t *icmp, int n);
 int      host_ping_recv(uint32_t *ip, uint8_t *icmp, int max);
 int      host_ping_busy(void);
+/* How many descriptors (Linux) or handles (Windows) this process may
+ * hold; Linux raises its soft limit towards the hard one first (at most
+ * 16384). For fd_budget.h. In host_fs_posix.c / host_fs_win.c. */
+uint32_t host_fd_limit(void);
 /* -net user,nohost: 1 = ip (host byte order) is one of the host's own
  * addresses, 0 = not, -1 = cannot tell. host_posix.h / host_win.h. */
 int      host_addr_is_local(uint32_t ip);

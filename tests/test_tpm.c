@@ -27,6 +27,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <pthread.h>
 #include <openssl/sha.h>
 #ifndef O_BINARY
 #define O_BINARY 0
@@ -62,6 +63,43 @@ int host_list_dir(const char *dir, int (*fn)(void *, const char *), void *ctx) {
 uint64_t host_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec; }
 int debug_on(const char *name, int *seen, int *on) { (void)seen; *on = getenv("VSLOP_DEBUG") && strstr(getenv("VSLOP_DEBUG"), name); return *on; }
 static int saves;
+/* The command worker (dev_tpm.c): a real thread, as the platforms give it;
+ * TPM_SYNC=1 refuses it, so commands run in the START write. */
+static int busy_seen;                     /* START read 1 at least once */
+static int no_thread;
+static void *thread_main(void *a) { void **v = (void **)a; void (*fn)(void *) = (void (*)(void *))v[0]; void *arg = v[1]; free(v); fn(arg); return NULL; }
+int host_thread(void (*fn)(void *), void *arg)
+{
+    if (no_thread) return 0;
+    void **v = malloc(2 * sizeof *v);
+    pthread_t t;
+    if (!v) return 0;
+    v[0] = (void *)fn; v[1] = arg;
+    if (pthread_create(&t, NULL, thread_main, v)) { free(v); return 0; }
+    pthread_detach(t);
+    return 1;
+}
+typedef struct { pthread_mutex_t m; pthread_cond_t c; int set; } Evt;
+void *host_event_new(void)
+{
+    Evt *e = calloc(1, sizeof *e);
+    if (e) { pthread_mutex_init(&e->m, NULL); pthread_cond_init(&e->c, NULL); }
+    return e;
+}
+void host_event_set(void *p) { Evt *e = p; pthread_mutex_lock(&e->m); e->set = 1; pthread_cond_signal(&e->c); pthread_mutex_unlock(&e->m); }
+void host_event_wait(void *p, uint32_t ms)
+{
+    Evt *e = p;
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    t.tv_sec += ms / 1000; t.tv_nsec += (long)(ms % 1000) * 1000000L;
+    if (t.tv_nsec >= 1000000000L) { t.tv_sec++; t.tv_nsec -= 1000000000L; }
+    pthread_mutex_lock(&e->m);
+    while (!e->set && pthread_cond_timedwait(&e->c, &e->m, &t) == 0) { }
+    e->set = 0;
+    pthread_mutex_unlock(&e->m);
+}
+void host_sleep_ms(uint32_t ms) { struct timespec t = { (time_t)(ms / 1000), (long)(ms % 1000) * 1000000L }; nanosleep(&t, NULL); }
 int host_path_exists(const char *path) { (void)path; return 0; }
 #include "stub_host_disk.h"   /* host_io_error, host_free_space, host_punch, ... */
 int host_save_file(const char *path, const void *p, uint32_t n)
@@ -152,8 +190,11 @@ static uint32_t tpm_cmd(const uint8_t *cmd, uint32_t n)
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     w32(CRB_CTRL_START, 1);
-    int polls = 0;
-    while (r32(CRB_CTRL_START) & 1) if (++polls > 1000000) die("START never cleared");
+    for (int polls = 0; r32(CRB_CTRL_START) & 1; polls++) {   /* the worker runs it: poll, as a driver does */
+        busy_seen = 1;
+        if (polls > 600000) die("START never cleared");
+        host_sleep_ms(polls < 100 ? 0 : 1);
+    }
     clock_gettime(CLOCK_MONOTONIC, &t1);
     cmd_ms = (double)(t1.tv_sec - t0.tv_sec) * 1e3 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
     CHECK(!(r32(CRB_CTRL_STS) & 1), "tpmSts (fatal error) set");
@@ -340,6 +381,7 @@ int main(int argc, char **argv)
     if (argc != 3 || (strcmp(argv[1], "first") && strcmp(argv[1], "again"))) die("usage: test_tpm first|again STATEFILE");
     int first = !strcmp(argv[1], "first");
     g_tpm_path = argv[2];
+    no_thread = getenv("TPM_SYNC") && !strcmp(getenv("TPM_SYNC"), "1");
     tpm_register();
     CHECK(g_tpm && dev.lo == 0xFED40000u && dev.hi == 0xFED44FFFu, "device not at FED40000h-FED44FFFh");
     tpm_reset();                                              /* power on, as machine_reset() does */
@@ -418,6 +460,11 @@ int main(int argc, char **argv)
 
     if (first) { acpi_check(); ppi_check(); }
     printf("state saved %d times this run\n", saves);
+    if (first && !no_thread) {
+        CHECK(busy_seen, "START never read 1: the commands did not run on the worker");
+        printf("worker: commands ran off the CPU's thread (START read 1 while one ran)\n");
+    }
+    if (no_thread) CHECK(!busy_seen, "START read 1 without a worker");
     if (fails) { printf("FAIL: %d checks failed\n", fails); return 1; }
     return 0;
 }

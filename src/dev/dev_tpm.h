@@ -31,7 +31,8 @@
  *   40h CTRL_REQ    write: 1 cmdReady, 2 goIdle; reads 0 (the request is done
  *                   at once, and drivers wait for the bit to clear)
  *   44h CTRL_STS    0 tpmSts (fatal error), 1 tpmIdle
- *   48h CTRL_CANCEL 4Ch CTRL_START (write 1: run the command in the buffer;
+ *   48h CTRL_CANCEL (kept; a command always finishes)
+ *   4Ch CTRL_START  (write 1: run the command in the buffer;
  *                   reads 1 until the response is there)
  *   50h INT_ENABLE  54h INT_STS: kept, no interrupts (drivers poll)
  *   58h CMD_SIZE    5Ch/60h CMD address  64h RSP_SIZE  68h RSP address:
@@ -39,11 +40,13 @@
  * Only locality 0 exists (INTF_ID CapLocality = 0); the other four pages
  * show LOC_STATE and read zero elsewhere.
  *
- * A command runs to completion inside the write to CTRL_START, on the vCPU
- * thread with the device lock held: RSA key generation (TPM2_CreatePrimary)
- * can take a noticeable fraction of a second, during which this CPU and
- * device emulation wait. Good enough for firmware and OS use; a worker thread
- * would be the improvement.
+ * A command runs on a worker thread of its own, without the device lock
+ * (SEC-006, review D23): RSA key generation (TPM2_CreatePrimary) takes up
+ * to a second, and under the lock it stopped every other CPU and the
+ * window. The write to CTRL_START copies the command and hands it over;
+ * START reads 1 until the response is in the buffer (the CRB "command
+ * still running" state every driver polls for). Rules in dev_tpm.c
+ * ("The command worker"). Without a thread, in the START write as before.
  *
  * Physical presence interface (PPI 1.3, as QEMU gives OVMF): a 400h-byte
  * area at FED45000h, plain memory that the firmware, the ACPI _DSM

@@ -1,8 +1,20 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * dev_virtiofs.h - shared folders: virtio-fs (virtio device 26, PCI
- * 1AF4:105A) with a FUSE server inside vslop. Option -share TAG=HOSTDIR[,ro],
- * one PCI device per share (slots 08h-0Fh, up to 8 shares).
+ * 1AF4:105A) with a FUSE server inside vslop. Option
+ * -share TAG=HOSTDIR[,ro][,reserve=MB], one PCI device per share (slots
+ * 08h-0Fh, up to 8 shares).
+ *
+ * Host resources (review D2, D3): every open file and directory is a host
+ * descriptor; together with the NAT's sockets they stay inside one budget
+ * (src/core/fd_budget.h), and past it OPEN, CREATE and OPENDIR answer
+ * ENFILE. Each share also has its own table (VFS_MAX_HANDLES). Writes are
+ * limited only by the host drive, unless ,reserve=MB: then WRITE, growing
+ * a file (SETATTR size, FALLOCATE), CREATE, MKNOD and MKDIR answer ENOSPC
+ * while the drive holding HOSTDIR has less than MB free (looked at about
+ * once a second, and again before the reserve would be crossed), so a
+ * guest cannot fill the host's drive through the share. Without it the
+ * host's own limits apply (disk images have their own: -disk-reserve).
  *
  * Guests use their stock drivers: Linux's virtiofs (`mount -t virtiofs TAG
  * /mnt`), Windows virtio-win's viofs driver with its VirtioFsSvc service
@@ -154,6 +166,8 @@ typedef struct {
     char tag[37];
     const char *path;
     int ro;
+    uint64_t reserve;            /* ,reserve=MB in bytes; 0 = none (vfs_space()) */
+    uint64_t fs_free, fs_at, fs_since;   /* last free-space look, when, bytes written since */
     HfsH root;
     VirtioDev v;
     int inited;                  /* FUSE_INIT done */

@@ -6,6 +6,8 @@
  *   LOCK() / UNLOCK()      the one device lock (plat_lock()/plat_unlock(),
  *                          defined by the platform file: vslop.c, vslop_kvm.c)
  *   atom_t, ATOM_XCHG(p,v) integer type + atomic exchange for cross-thread flags
+ *   ATOM_LOAD(p)           atomic read of an atom_t (acquire: what the writer
+ *                          stored before its ATOM_XCHG is visible after it)
  *   SegReg                 segment register type with .Selector and .Base
  *   HostFile               host file handle type
  *
@@ -26,8 +28,10 @@ typedef long atom_t;
 #ifdef _MSC_VER
 #include <intrin.h>
 #define ATOM_XCHG(p, v) _InterlockedExchange((volatile long *)(p), (long)(v))
+#define ATOM_LOAD(p)    _InterlockedOr((volatile long *)(p), 0)
 #else
 #define ATOM_XCHG(p, v) __atomic_exchange_n((p), (v), __ATOMIC_SEQ_CST)
+#define ATOM_LOAD(p)    __atomic_load_n((p), __ATOMIC_ACQUIRE)
 #endif
 /* The same layout as WHP's WHV_X64_SEGMENT_REGISTER (Base, Limit, Selector,
  * Attributes; 16 bytes): vslop.c copies whole registers in and out and
@@ -39,6 +43,7 @@ typedef void *HostFile;
 /* Linux (KVM) */
 typedef int atom_t;
 #define ATOM_XCHG(p, v) __atomic_exchange_n((p), (v), __ATOMIC_SEQ_CST)
+#define ATOM_LOAD(p)    __atomic_load_n((p), __ATOMIC_ACQUIRE)
 typedef struct { uint16_t Selector; uint64_t Base; } SegReg;
 typedef int HostFile;
 #endif

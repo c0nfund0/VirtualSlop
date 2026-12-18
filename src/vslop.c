@@ -3105,9 +3105,11 @@ static void usage(void)
          "  -tpm F   TPM 2.0 (CRB interface, for UEFI and the OS); its permanent state\n"
          "           (keys, NV memory) is kept in file F, created if missing\n"
          AGENT_USAGE
-         "  -share TAG=DIR[,ro]  shared folder (virtio-fs): host folder DIR; Windows guests:\n"
+         "  -share TAG=DIR[,ro][,reserve=MB]\n"
+         "           shared folder (virtio-fs): host folder DIR; Windows guests:\n"
          "           virtio-win viofs + WinFsp; Linux: mount -t virtiofs TAG /mnt;\n"
-         "           ,ro = read-only; up to 8 shares\n"
+         "           ,ro = read-only; ,reserve=MB: guest writes fail (ENOSPC) while the\n"
+         "           host drive has less than MB free; up to 8 shares\n"
          "  -control [ADDR:]PORT[,token=SECRET]  control port: another program types, clicks,\n"
          "           takes screenshots, reads registers and memory (tools\\vslop_ctl.py);\n"
          "           127.0.0.1 unless ADDR given; a random token is printed if none is given.\n"
