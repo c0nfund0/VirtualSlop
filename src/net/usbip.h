@@ -8,8 +8,10 @@
  *
  * Implemented: OP_REQ_DEVLIST / OP_REP_DEVLIST, OP_REQ_IMPORT /
  * OP_REP_IMPORT, USBIP_CMD_SUBMIT / USBIP_RET_SUBMIT, USBIP_CMD_UNLINK /
- * USBIP_RET_UNLINK, protocol version 1.1.1 (0x0111). Not implemented:
- * isochronous packet descriptors (vslop never submits isochronous URBs),
+ * USBIP_RET_UNLINK, protocol version 1.1.1 (0x0111), isochronous IN
+ * URBs (number_of_packets and the iso_packet_descriptor array after the
+ * data; the server sends IN data packed: each packet's actual_length
+ * bytes, one after the other). Not implemented: isochronous OUT,
  * OP_REQ_EXPORT (server-initiated export).
  *
  * Everything the server sends is untrusted: the parse functions check
@@ -41,6 +43,8 @@
 #define USBIP_DIR_OUT     0
 #define USBIP_DIR_IN      1
 #define USBIP_URB_DIR_IN  0x0200    /* transfer_flags: as Linux's client sends */
+#define USBIP_URB_ISO_ASAP 0x0002   /* transfer_flags: start an isochronous URB at the next frame */
+#define USBIP_ISO_DESC    16        /* one iso_packet_descriptor: offset, length, actual_length, status */
 
 /* Linux error numbers as the protocol carries them (negated in a reply's
  * status), the same on every host: never the host's own errno.h. */
@@ -70,12 +74,21 @@ typedef struct {
     uint32_t cmd, seq;
     int32_t status;
     uint32_t actual;                /* RET_SUBMIT: bytes transferred (IN: that many follow) */
+    uint32_t npk;                   /* RET_SUBMIT: number_of_packets (isochronous: that many
+                                       descriptors follow the data; anything for other URBs) */
 } UsbipRet;
 
 /* Encoding: buffers of USBIP_HDR bytes. */
 void usbip_put_submit(uint8_t *h, uint32_t seq, uint32_t devid, int in, int ep, uint32_t len,
                       uint32_t interval, const uint8_t setup[8]);
 void usbip_put_unlink(uint8_t *h, uint32_t seq, uint32_t devid, uint32_t target);
+/* An isochronous IN URB of npk packets of pkt bytes each (ASAP); the
+ * npk descriptors (usbip_put_iso_desc()) follow the header. */
+void usbip_put_submit_iso(uint8_t *h, uint32_t seq, uint32_t devid, int ep, uint32_t npk, uint32_t pkt,
+                          uint32_t interval);
+void usbip_put_iso_desc(uint8_t *d, uint32_t offset, uint32_t len);
+/* One descriptor of a reply: its actual_length and status (negative Linux errno). */
+void usbip_parse_iso_desc(const uint8_t *d, uint32_t *actual, int32_t *status);
 /* Decoding (0 = not a valid header/record; why in err, may be NULL). */
 int usbip_parse_ret(const uint8_t *h, UsbipRet *r, char *err, size_t errn);
 int usbip_parse_dev(const uint8_t *rec, UsbipDev *d);
