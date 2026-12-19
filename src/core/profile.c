@@ -46,7 +46,7 @@ static int takes_value(const char *a)
         "-display", "-close", "-kbd", "-vga", "-uuid", "-rtc", "-tpm", "-snapdir", "-share", "-control", "-serial",
         "-smp", "-accel", "-attach", "-attach-owner", "-service", "-service-timeout", "-net", "-werror",
         "-disk-reserve", "-agent-dir", "-agent-clip", "-agent-files", "-profile", "-compact", "-hd-bus", "-on-crash",
-        "-sandbox", "-drive",
+        "-drive",
     };
     for (size_t k = 0; k < sizeof one / sizeof one[0]; k++)
         if (!strcmp(a, one[k])) return 1;
@@ -88,7 +88,6 @@ int profile_check(int argc, char **argv, char *err, size_t errn)
         else if (!strcmp(a, "-noapic")) REFUSE("-noapic: virtio devices need the APIC's interrupts");
         else if (!strcmp(a, "-audio") && !(i + 1 < argc && !strcmp(v, "off")))
             REFUSE("-audio: the HD Audio controller is an emulated DMA device, not paravirtual");
-        else if (!strcmp(a, "-sandbox") && strcmp(v, "on")) REFUSE("-sandbox %s: the profile runs with the process sandbox", v);
 #ifndef PROFILE_HD_VIRTIO
         else if (!strcmp(a, "-hda") || !strcmp(a, "-vbox-snapshot"))
             REFUSE("%s: the hard disk goes on virtio-blk, which this build does not have yet (boot from -cdrom or -kernel)", a);

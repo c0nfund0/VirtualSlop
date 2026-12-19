@@ -201,7 +201,7 @@ except where noted. Then the oldest open findings (SEC-006, -009, -010,
   Inside the guest, other users now get read-only access through the
   guest kernel's own permission check; the host-side boundary (the
   share's root, `,ro`, the escape checks) is unchanged. A user who wants
-  to write as non-root gives the share `,uid=` (README "Shared
+  to write as non-root gives the share `,uid=` (docs/USAGE.md "Shared
   folders"). Tests: `tests/test_virtiofs.sh` (`test_owners()` forces a
   host without owners on Linux too; `VIRTIOFS_WINE=1` checks the Windows
   modes, chmod and chown). Linux hosts are unchanged.
@@ -974,8 +974,8 @@ warning: any local program can connect; `-control` has its token,
 `-serial tcp:` none). The guest agent runs only with `-agent`, and its
 file transfer only with `-agent-files`. The hard disk needs virtio-blk
 (not merged yet), so `-hda` is refused for now. What it does not do: it
-does not itself sandbox the vslop process (that is `-sandbox`, next
-section), and the virtio models are
+does not itself sandbox the vslop process (the process sandbox, next
+section, is always on, with or without the profile), and the virtio models are
 as trusted as their fuzzing: dev_virtio, virtio-net, virtio-gpu and
 virtio-input have fuzz targets.
 
@@ -990,12 +990,19 @@ Tests: `tests/test_virtio_input.sh` (ASan+UBSan, every select/subsel,
 hostile buffers, looping chain, snapshot cuts), fuzz target
 `virtio_input`.
 
-## The process sandbox (-sandbox, WP-H, 2026-12-19)
+## The process sandbox (WP-H, 2026-12-19; always on)
 
 Defence in depth for F6/S4 (docs/REVIEW_PLAN.md): every device model runs
 in the vslop process, so a guest that finds a memory-safety bug in one
-gets the process. `-sandbox on` (the default) takes away what vslop does
-not need once the guest runs. The platform-free part (option, the paths
+gets the process. The sandbox takes away what vslop does not need once
+the guest runs. It is always on: the owner decided (2026-12-19) that it
+is not an option, so `-sandbox` is refused on the command line and by
+vslop_mgr.py, and a `sandbox = ...` line in an older `-config` file is
+ignored with a one-line note (the VM still starts, sandboxed). It is
+reduced only where a technical reason forces it (the Linux SDL window and
+`-audio host`, below; said in the start-up line and `stat`), and each
+step the OS refuses is a note, not an exit - neither is an off switch a
+guest or a config file can reach. The platform-free part (the paths
 the options name, status line) is `src/core/sandbox.c`; the work is in
 `src/host/sandbox_posix.c` and `src/host/sandbox_win.c`. Every step fails
 soft: a refusal is a note in the status line (printed at start, in
@@ -1024,7 +1031,8 @@ soft: a refusal is a note in the status line (printed at start, in
 - seccomp-bpf (x86-64; TSYNC, so every thread): an allow-list of about
   110 system calls, found with `strace -f -c` on guest runs and then the
   whole guest test suite run with `VSLOP_DEBUG=sandbox` and
-  `VSLOP_SANDBOX_LOG` collecting every call the list would have blocked.
+  `VSLOP_SANDBOX_LOG` collecting every call the list would have blocked
+  (in a `make SANDBOX_DEBUG=1` build; below).
   Argument checks: `mmap`/`mprotect` never with `PROT_EXEC` (no new
   code); `ioctl` only KVM's (type 0xAE) and nine terminal/socket requests;
   `clone` only with `CLONE_THREAD` (`clone3` gets ENOSYS, glibc falls back);
@@ -1038,12 +1046,17 @@ soft: a refusal is a note in the status line (printed at start, in
   `unshare`, `mount`, `mknod`, `symlink`/`link`, x32 calls, other
   architectures. A blocked call raises SIGSYS: the handler writes one line
   naming it and ends vslop with exit code 159 (128 + SIGSYS).
-  `VSLOP_DEBUG=sandbox` at start makes the handler log the call once and
-  make it itself from one fixed `syscall` instruction the filter lets
-  through - for finding a missing entry; it is not a sandbox then.
-- With the SDL window (`-display sdl`) only no-new-privileges applies:
-  SDL's video and input back ends load libraries and open device files
-  at run time.
+  The log mode exists only in a developer build (`make SANDBOX_DEBUG=1`,
+  `-DSANDBOX_DEBUG`; `-version`'s features line says `sandbox-debug`):
+  there `VSLOP_DEBUG=sandbox` at start makes the handler log the call
+  once and make it itself from one fixed `syscall` instruction the filter
+  lets through - for finding a missing entry; it is not a sandbox then.
+  A default build has neither the mode, nor that instruction, nor the
+  filter's exception for it; `VSLOP_DEBUG=sandbox` and
+  `VSLOP_SANDBOX_LOG` do nothing there.
+- With the SDL window (`-display sdl`) and with `-audio host` (ALSA) only
+  no-new-privileges applies: SDL's video and input back ends and ALSA's
+  plugins load libraries and open device files at run time.
 
 **Windows** (`vslop.c` calls it after the listeners, pipes and files are
 open and before the first `WHvCreatePartition()`, which therefore runs
@@ -1072,9 +1085,11 @@ code under Wine (which accepts the calls without enforcing them), and on
 KVM: a Linux guest boots with it, `stat` shows it, snapshots go into
 `-snapdir`, the `-tpm` file is written; `VSLOP_DEBUG=escapetest` (or the
 control port's `debug escapetest`) is refused `/etc/passwd` and stopped at
-`execve` (exit 159); log mode lets it through; `-sandbox off` allows both.
-Every guest test in `make test` (and test_net, test_iso_boot,
-test_virtiofs_linux) runs with the sandbox on, as it is the default; all
+`execve` (exit 159), also with `VSLOP_DEBUG=sandbox` and a `-config`
+file saying `sandbox = off` (ignored, with its note); `-sandbox off` is
+refused; a `make SANDBOX_DEBUG=1` build (into build/sandbox-debug) logs
+the call and lets it through. Every guest test in `make test` (and
+test_net, test_iso_boot, test_virtiofs_linux) runs with the sandbox on; all
 passed (2026-12-19; the OVMF Secure Boot and TPM PPI guest parts were
 skipped here for want of Ubuntu's kernel in build/ubk).
 On WHP (2026-12-19, through the instance manager): all six mitigations,

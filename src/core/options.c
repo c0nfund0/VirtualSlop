@@ -182,7 +182,6 @@ const OptDef opts_machine[] = {
           "            stop = every CPU stops, the control port and window stay (stat says why;\n"
           "            reset or poweroff), exit = vslop ends; default stop with -control or a\n"
           "            window, else exit\n"),
-    OPT_H(sandbox_option, SANDBOX_HELP),            /* -sandbox */
     OPT_H(disk_guard_option,                        /* -werror, -disk-reserve */
           "  -werror stop|report  a disk write the host drive refuses (full): stop = pause the\n"
           "            machine and retry it (default), report = the guest gets a disk error\n"
@@ -236,6 +235,7 @@ int opts_parse(int *argcp, char ***argvp, const OptPlat *p)
         if (argv[i][0] == '-' && argv[i][1] == '-') argv[i]++;   /* --opt as well as -opt */
         const char *a = argv[i];
         if (!strcmp(a, "-version")) { printf("%s\nfeatures:%s\n", p->version, p->features ? p->features : ""); return 0; }
+        if (!strcmp(a, "-sandbox")) die("-sandbox: " SANDBOX_GONE "; it has no off switch (SECURITY.md \"The process sandbox\")");
         if (!strcmp(a, "-compact") && i + 1 < argc) return disk_compact(argv[i + 1]) ? 0 : 1;
         if (!strcmp(a, "-guest-tools")) {   /* FILE is optional: the next word unless it is an option */
             vm_opts.tools_iso = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : p->guest_tools_default();

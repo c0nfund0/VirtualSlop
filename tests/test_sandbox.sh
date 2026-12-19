@@ -1,13 +1,15 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 # covers: src/core/sandbox.* src/host/sandbox_posix.c src/host/sandbox_win.c
-# -sandbox (WP-H; SECURITY.md "The process sandbox"):
-#  1. tests/test_sandbox.c: the option, the folder rules, the paths taken
-#     from the options (ASan+UBSan); then the same program built for
-#     Windows with src/host/sandbox_win.c under Wine: the job object,
-#     mitigations and privilege removal run and fail soft (Wine accepts
-#     most of it without enforcing it; real Windows: the bench).
-#  2. On KVM, a Linux guest with the sandbox on (the default): it boots,
+# The process sandbox, always on (WP-H; SECURITY.md "The process sandbox"):
+#  1. tests/test_sandbox.c: the folder rules, the paths taken from the
+#     options (ASan+UBSan); then the same program built for Windows with
+#     src/host/sandbox_win.c under Wine: the job object, mitigations and
+#     privilege removal run and fail soft (Wine accepts most of it without
+#     enforcing it; real Windows: the bench). build/vslop: `-sandbox` is
+#     refused, and an old -config file's `sandbox = off` is ignored with a
+#     note.
+#  2. On KVM, a Linux guest with the sandbox (always on): it boots,
 #     the start-up line names what applied, the control port's `stat` has a
 #     "sandbox:" line, a snapshot is saved into -snapdir and loaded, the
 #     -tpm file is written beside its folder's other files (builds with
@@ -15,9 +17,11 @@
 #  3. The escape probe (VSLOP_DEBUG=escapetest, src/host/sandbox_posix.c):
 #     opening /etc/passwd is refused (Landlock, when the kernel has it) and
 #     execve() stops vslop (seccomp: exit 159, the call named); through the
-#     control port's `debug escapetest` too, while the guest runs. With
-#     VSLOP_DEBUG=sandbox the call is logged and let through instead; with
-#     -sandbox off both are allowed.
+#     control port's `debug escapetest` too, while the guest runs; also
+#     with VSLOP_DEBUG=sandbox (a default build has no log mode) and with a
+#     -config file saying `sandbox = off` (ignored). Only a build made with
+#     make SANDBOX_DEBUG=1 (into build/sandbox-debug) logs the call and
+#     lets it through, and says so in -version's features line.
 # Needs /dev/kvm, a static busybox, python3 for part 2-3 (skipped without).
 set -e
 cd "$(dirname "$0")/.."
@@ -42,13 +46,27 @@ else
     echo "  skip: the Windows side (needs MinGW-w64 and Wine)"
 fi
 
+# no off switch: -sandbox refused, `sandbox = off` in -config ignored with a note
+make -s build/vslop
+set +e
+build/vslop -sandbox off -fda tests/bootdemo.img </dev/null >$B/opt.log 2>&1; rc=$?
+set -e
+[ $rc != 0 ] && grep -q -- '-sandbox: the sandbox is always on' $B/opt.log && ok "-sandbox off refused: $(head -1 $B/opt.log)" ||
+    { bad "-sandbox off was not refused (exit $rc)"; cat $B/opt.log; }
+printf 'sandbox = off\n' >$B/old.cfg
+set +e
+build/vslop -config $B/old.cfg -version </dev/null >$B/cfg.log 2>&1; rc=$?
+set -e
+[ $rc = 0 ] && grep -q "the sandbox is always on; 'sandbox' in $B/old.cfg ignored" $B/cfg.log && ok "sandbox = off in -config: ignored with a note" ||
+    { bad "sandbox = off in -config (exit $rc)"; cat $B/cfg.log; }
+build/vslop -version | grep -q '^features:.*sandbox-debug' && bad "the default build has the sandbox's log mode" || ok "the default build has no log mode"
+
 # 2-3. a real guest on KVM
 K=build/test-vmlinuz
 BB=$(command -v busybox || true)
 if ! [ -r /dev/kvm ] || ! [ -w /dev/kvm ] || ! [ -s "$K" ] || [ -z "$BB" ] || ! command -v python3 >/dev/null; then
     echo "  skip: the guest parts (needs /dev/kvm, $K from tests/test_linux_boot.sh, busybox, python3)"
 else
-    make -s build/vslop
     python3 tests/make_initrd.py build/test-initrd.gz "$BB" >/dev/null
     unset DISPLAY WAYLAND_DISPLAY
     LL=$(python3 -c 'import ctypes; print(ctypes.CDLL(None, use_errno=True).syscall(444, None, 0, 1))' 2>/dev/null || echo -1)
@@ -75,13 +93,26 @@ else
         grep -q 'escapetest: open /etc/passwd: Permission denied' $B/probe.log && ok "/etc/passwd refused (Landlock)" ||
             bad "/etc/passwd was not refused"
     fi
-    VSLOP_DEBUG=sandbox,escapetest boot $B/log.log
-    if [ $rc = 0 ] && grep -q 'would block system call 59 (execve)' $B/log.log && grep -q 'escapetest: execve: No such file' $B/log.log; then
-        ok "VSLOP_DEBUG=sandbox: execve logged and let through, the guest runs on"
-    else bad "log mode: exit $rc"; tail -5 $B/log.log; fi
-    VSLOP_DEBUG=escapetest boot $B/off.log -sandbox off
-    if [ $rc = 0 ] && grep -q 'open /etc/passwd: allowed' $B/off.log && ! grep -q '^vslop: sandbox:' $B/off.log; then ok "-sandbox off: nothing restricted"
-    else bad "-sandbox off: exit $rc"; tail -5 $B/off.log; fi
+    VSLOP_DEBUG=sandbox,escapetest boot $B/log.log -config $B/old.cfg
+    if [ $rc = 159 ] && grep -q 'blocked system call 59 (execve); vslop stops' $B/log.log && grep -q "'sandbox' in $B/old.cfg ignored" $B/log.log &&
+       grep -q '^vslop: sandbox: no new privileges.*seccomp allow-list' $B/log.log && ! grep -q 'LOG mode' $B/log.log; then
+        ok "sandbox = off in -config and VSLOP_DEBUG=sandbox: still enforced (exit 159)"
+    else bad "config sandbox = off / VSLOP_DEBUG=sandbox: exit $rc"; tail -5 $B/log.log; fi
+
+    # the developer build (make SANDBOX_DEBUG=1): log mode
+    D=build/sandbox-debug
+    if make -s B=$D SANDBOX_DEBUG=1 NOSDL=1 NOALSA=1 $D/vslop >$B/dbg-build.log 2>&1; then
+        $D/vslop -version | grep -q '^features:.*sandbox-debug' && ok "SANDBOX_DEBUG build: -version says sandbox-debug" || bad "SANDBOX_DEBUG build: no features mark"
+        set +e
+        VSLOP_DEBUG=sandbox,escapetest timeout 90 $D/vslop -kernel $K -initrd build/test-initrd.gz -timeout 60 -settle 2500 \
+            -keys 'echo vslop-$((6*7)); poweroff -f\r' -expect 'vslop-42' </dev/null >$B/dbg.log 2>&1
+        rc=$?
+        set -e
+        if [ $rc = 0 ] && grep -q 'would block system call 59 (execve)' $B/dbg.log && grep -q 'escapetest: execve: No such file' $B/dbg.log &&
+           grep -q 'LOG mode' $B/dbg.log; then
+            ok "SANDBOX_DEBUG build, VSLOP_DEBUG=sandbox: execve logged and let through, the guest runs on"
+        else bad "SANDBOX_DEBUG log mode: exit $rc"; tail -5 $B/dbg.log; fi
+    else bad "make SANDBOX_DEBUG=1"; tail -20 $B/dbg-build.log; fi
 
     # the control port: stat, snapshots into -snapdir, the TPM's file, debug escapetest at run time
     . tests/free_port.sh; PORT=$(free_port)

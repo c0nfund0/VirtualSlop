@@ -1,12 +1,19 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * sandbox.h - `-sandbox on|off`: what the vslop process may still do once
- * the guest runs (docs/REVIEW_PLAN.md F6/S4, WP-H; SECURITY.md "The
+ * sandbox.h - the process sandbox, always on: what the vslop process may
+ * still do once the guest runs (docs/REVIEW_PLAN.md F6/S4, WP-H; SECURITY.md "The
  * process sandbox"). Defence in depth: the device models are C in this
  * one process, and a guest that escapes one of them gets the process's
  * rights. The sandbox takes away what vslop does not need after start-up.
  *
- * This module is platform-free: the option, the list of host paths vslop
+ * There is no option to turn it off (owner, 2026-12-19): `-sandbox` is
+ * refused, `sandbox =` in a -config file ignored with a note
+ * (SANDBOX_GONE). It is reduced only where a technical reason forces it
+ * (g_sandbox_lite below), and the developer log mode (VSLOP_DEBUG=sandbox:
+ * blocked calls logged and let through) exists only in builds compiled
+ * with -DSANDBOX_DEBUG (make SANDBOX_DEBUG=1), never in a default build.
+ *
+ * This module is platform-free: the list of host paths vslop
  * still needs (from the options), the status line and the escape-test
  * hook. The platform does the work:
  *   Linux  src/host/sandbox_posix.c: no new privileges, Landlock (only
@@ -24,23 +31,15 @@
 #define VSLOP_CORE_SANDBOX_H
 #include "core/base.h"
 
-#ifndef SANDBOX_DEFAULT
-#define SANDBOX_DEFAULT 1
-#endif
-extern int g_sandbox;   /* -sandbox on|off; SANDBOX_DEFAULT at compile time */
 /* Set by the platform before host_sandbox_prepare() when a library that
  * loads code and opens files at run time is in use (the Linux SDL window:
- * GPU drivers, input methods): only the steps that cannot break it. */
+ * GPU drivers, input methods; -audio host: ALSA's plugins): only the steps
+ * that cannot break it ("no new privileges"); the status line says so. */
 extern const char *g_sandbox_lite;
 
-/* Option parsing (both platform files): 1 = argv[*i] was -sandbox. */
-int sandbox_option(int argc, char **argv, int *i);
-#define SANDBOX_HELP \
-    "  -sandbox on|off  restrict the vslop process once the guest runs (default on):\n" \
-    "            Linux: no new privileges, Landlock (only the files and folders the\n" \
-    "            options name), a seccomp system-call allow-list; Windows: a job object\n" \
-    "            (no child processes), process mitigation policies, privileges removed.\n" \
-    "            VSLOP_DEBUG=sandbox logs a blocked system call instead of stopping\n"
+/* Why `-sandbox` and `sandbox =` are no longer options (options.c refuses
+ * the one, vslop_config.c ignores the other with this note). */
+#define SANDBOX_GONE "the sandbox is always on"
 
 /* What a path is needed for. A folder rule covers what is beneath it. */
 #define SBX_READ      1u    /* read files (a file, or the files in a folder) */
@@ -64,14 +63,14 @@ void sandbox_collect(void);
 void sandbox_parent(const char *path, char *out, size_t n);
 
 /* The status line (control port `stat`, the start-up line). The platform
- * adds its parts with sandbox_note(); off: "off". */
+ * adds its parts with sandbox_note(). */
 void sandbox_note(const char *fmt, ...);
 const char *sandbox_status(void);
 /* Print "vslop: sandbox: STATUS" once (stderr). */
 void sandbox_report(void);
 
 /* Platform: build what can be built before the first thread (Linux: the
- * Landlock rule set); then enforce it. Both no-ops with -sandbox off.
+ * Landlock rule set); then enforce it.
  * Paths added between the two calls are in the main thread's rules (and
  * those of threads started after apply) only. */
 void host_sandbox_prepare(void);
@@ -85,7 +84,7 @@ void host_sandbox_thread_child(int token);
 /* VSLOP_DEBUG=escapetest (the control port's `debug escapetest`): once
  * per change of VSLOP_DEBUG, CPU 0's loop calls host_sandbox_probe(),
  * which tries what an escaped guest would: open a file no option named,
- * start a program. It prints what happened; with the sandbox on, Linux
+ * start a program. It prints what happened; Linux
  * stops at the program start (seccomp). */
 int sandbox_escape_test(void);
 void host_sandbox_probe(void);

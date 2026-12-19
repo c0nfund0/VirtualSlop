@@ -22,6 +22,7 @@
       <a href="how-it-works.html">How it works</a>
       <a href="compare.html" aria-current="page">Compare</a>
       <a href="security.html">Security lessons</a>
+      <a href="https://github.com/c0nfund0/VirtualSlop">GitHub</a>
       <button class="theme-btn" id="theme-btn" type="button" hidden>dark</button>
     </nav>
   </div>
@@ -34,6 +35,7 @@
     <ol>
       <li><a href="#gap">The gap</a></li>
       <li><a href="#measured">What was measured</a></li>
+      <li><a href="#bench">Real-mode benchmark</a></li>
       <li><a href="#price">Price</a></li>
       <li><a href="#features">Features</a></li>
       <li><a href="#debug">Debugging and control</a></li>
@@ -53,13 +55,12 @@
         Windows Sandbox and WSL2, on a Windows host where the Windows hypervisor is switched on (WSL2, Docker
         Desktop or Memory Integrity turn it on). Price comes first. Facts about other products link to their
         sources; claims that could not be checked are marked <em>not verified</em>.</p>
-      <div class="note caution">
+      <div class="note">
         <span class="tag">Read this first</span>
-        <p>vslop is an early prototype. No human has reviewed its code, security findings are still open, and it is
-          not a safe boundary for untrusted guests (<a href="security.html">security lessons</a>). All vslop
-          numbers here come from one machine: runs by the owner, and since 2026-12-17 by the project's agent-run
-          test bench on the same host. Written 2026-12-16, updated 2026-12-17; prices and terms of other products
-          change.</p>
+        <p>vslop is young and developed entirely by AI; no human has reviewed its code line by line, and it is not
+          yet a boundary for hostile guests (<a href="index.html#security">security</a>). All vslop numbers here come
+          from one machine: runs by the owner, and since 2026-12-17 by the project's agent-run test bench on the same
+          host. Written 2026-12-16, updated 2026-12-19; prices and terms of other products change.</p>
       </div>
     </div>
 
@@ -86,10 +87,94 @@
       <code>Invoke-WebRequest</code> of a 1 GB file, ten times in a row, after a fix for a download that could
       stall for good; upload is what vslop's NAT counted while the guest sent (about 168&ndash;191 MB/s to the
       host). fast.com has not been re-run since the sender thread. The
-      <a href="index.html#h-bench">real-mode benchmark</a> gives a mixed picture: with A20 on, turtle-mode
+      <a href="#bench">real-mode benchmark</a> below gives a mixed picture: with A20 on, turtle-mode
       VirtualBox runs plain CPU work as fast as vslop; vslop is far faster at emulated hardware (19&times; BIOS
       text, 420&times; video memory, 35&times; floppy reads) but 20&times; slower at port I/O, because each exit
       to vslop costs about 3&nbsp;&micro;s. Turtle mode is slow for some workloads, not for all.</p>
+
+    <h2 id="bench">Real-mode benchmark against VirtualBox in &ldquo;turtle mode&rdquo;</h2>
+    <p class="prose">When the Windows hypervisor is on, VirtualBox cannot use its own hypervisor and runs on
+      top of Microsoft's instead; its status bar then shows a green turtle. That is the situation vslop is
+      meant for, so the first measurement compares the two there: same Windows machine, hypervisor enabled,
+      the same boot floppy (<code>vslbench.img</code>, source in <code>bench/</code>) in both. Each test runs
+      about two seconds and reports work per second; <strong>higher is better</strong>.</p>
+
+    <div class="note caution">
+      <span class="tag">Read this before the numbers</span>
+      <p>The benchmark is a <strong>16-bit real-mode</strong> program that talks to the hardware through the
+        PC BIOS, like DOS does. It never switches to protected mode or long mode, never turns on paging, and
+        uses no drivers of its own. Windows, Linux and every other modern operating system spend almost all
+        their time in protected/long mode, with their own drivers and no BIOS calls. These figures therefore
+        say very little about how fast Windows 11 or Ubuntu runs in either program. That has not been
+        measured yet.</p>
+    </div>
+
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Test</th><th>What it does</th><th>Unit</th><th class="num">vslop</th><th class="num">vslop, BIOS fast path</th><th class="num">VirtualBox, as booted (A20 off)</th><th class="num">VirtualBox, A20 on</th></tr></thead>
+        <tbody>
+          <tr><td class="nowrap"><code>cpu</code></td><td>integer arithmetic loop</td><td class="nowrap">k-iter/s</td><td class="num">703,632</td><td class="num">694,287</td><td class="num">3,538</td><td class="num">705,876</td></tr>
+          <tr><td class="nowrap"><code>memory</code></td><td>32 KB block copies</td><td class="nowrap">MB/s</td><td class="num">17,076</td><td class="num">17,039</td><td class="num">11,706</td><td class="num">16,569</td></tr>
+          <tr><td class="nowrap"><code>cpuid</code></td><td>CPUID instruction (exit the hypervisor answers)</td><td class="nowrap">calls/s</td><td class="num">2,310,297</td><td class="num">2,308,948</td><td class="num">5,964,863</td><td class="num">5,493,832</td></tr>
+          <tr><td class="nowrap"><code>port</code></td><td>OUT to port 80h (exit the VM program answers)</td><td class="nowrap">calls/s</td><td class="num">342,381</td><td class="num">332,135</td><td class="num">7,310,566</td><td class="num">6,674,038</td></tr>
+          <tr><td class="nowrap"><code>bios</code></td><td>INT 16h &ldquo;key waiting?&rdquo;</td><td class="nowrap">calls/s</td><td class="num">310,136</td><td class="num">10,181,718</td><td class="num">149,180</td><td class="num">6,392,138</td></tr>
+          <tr><td class="nowrap"><code>text</code></td><td>INT 10h teletype with scrolling</td><td class="nowrap">chars/s</td><td class="num">309,182</td><td class="num">301,740</td><td class="num">40,282</td><td class="num">16,511</td></tr>
+          <tr><td class="nowrap"><code>video</code></td><td>writes to text memory at B800:0</td><td class="nowrap">fills/s</td><td class="num">2,193,030</td><td class="num">2,140,591</td><td class="num">5,320</td><td class="num">5,209</td></tr>
+          <tr><td class="nowrap"><code>disk</code></td><td>INT 13h floppy track reads</td><td class="nowrap">KB/s</td><td class="num">1,253,915</td><td class="num">1,219,513</td><td class="num">68,041</td><td class="num">35,306</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="small dim">2026-12-15, one Windows machine, one run of each. The first vslop column and both
+      VirtualBox columns are benchmark version 2, run back to back; the fast-path column is the same benchmark
+      after the BIOS key poll was moved into the guest (<code>src/bios/bios_fast.S</code>). vslop has no A20 gate,
+      so its two passes are the same thing; the as-booted pass is shown. Full tables, screenshots and method:
+      <code>bench/README.md</code>.</p>
+
+    <div class="cols">
+      <div>
+        <h3>What the numbers do tell</h3>
+        <ul>
+          <li><strong>On the same hypervisor, guest code runs at the same speed.</strong> With A20 on,
+            VirtualBox's <code>cpu</code> and <code>memory</code> results match vslop's within 3%. Neither
+            program is involved there: the CPU runs the guest natively, so there was never much to win.</li>
+          <li><strong>VirtualBox has a slow mode vslop does not.</strong> As booted (address line A20 off),
+            VirtualBox interprets every instruction in software, and plain arithmetic runs about 200 times
+            slower. That hits DOS without HIMEM, boot loaders and early boot. vslop has no A20 gate and always
+            runs natively.</li>
+          <li><strong>vslop's leaving-the-guest cost is about 3 microseconds.</strong> Every port access or
+            BIOS call that exits to vslop costs that much (the <code>port</code> row). That is vslop's weak
+            spot, and the reason the BIOS fast path exists: answering the key poll inside the guest took it
+            from 0.3 to 10.2 million calls per second.</li>
+          <li><strong>Old-style hardware paths are much faster in vslop:</strong> text output, writes to text
+            video memory and floppy reads, by 19x to 420x against VirtualBox with A20 on.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>What they do not tell</h3>
+        <ul>
+          <li><strong>Nothing about protected-mode operating systems.</strong> The A20 effect, the BIOS rows
+            and the text and video rows belong to the real-mode world. Every modern OS turns A20 on, stops
+            calling the BIOS and drives the hardware itself in its first second, so the big ratios above
+            disappear for Windows and Linux guests.</li>
+          <li><strong>Nothing about the devices modern guests use:</strong> SATA/AHCI disks, the network
+            card, USB, the graphics framebuffer, interrupts through the APIC, several CPUs, or paging-heavy
+            work. Those are where real-world speed is decided, and none of them is measured here.</li>
+          <li><strong>The <code>bios</code>, <code>text</code> and <code>disk</code> rows are not like for
+            like.</strong> vslop's BIOS is C code in the host, one exit per call; VirtualBox runs a real BIOS
+            against emulated hardware. That is a shortcut vslop takes, not a better device model.</li>
+          <li><strong>VirtualBox's <code>port</code> and <code>cpuid</code> wins are suspicious.</strong>
+            At 150-180 ns each they are too fast to be real exits (vslop's hypervisor-answered CPUID takes
+            430 ns on the same machine), so VirtualBox is probably interpreting those loops. It is a
+            plausible reading, not proven.</li>
+          <li><strong>Floppy speed says nothing about hard disk speed</strong>; both read from the host's
+            file cache.</li>
+          <li><strong>One run, one machine.</strong> Differences of a few percent are noise.</li>
+        </ul>
+      </div>
+    </div>
+    <p class="prose">In short: on legacy real-mode code vslop never falls into a slow interpreter, and its
+      shortcuts make BIOS-era I/O fast. Whether vslop is faster than VirtualBox at what matters (a Windows
+      or Linux desktop) is still an open question. The next benchmark has to run inside such a guest.</p>
 
     <h2 id="price">Price</h2>
     <div class="tablewrap"><table>
@@ -109,7 +194,7 @@
     <div class="tablewrap"><table>
       <thead><tr><th></th><th>Speed, hypervisor on</th><th>Windows 11 guest</th><th>USB</th><th>3D</th><th>Snapshots</th><th>Ease of use</th><th>Maturity</th></tr></thead>
       <tbody>
-        <tr><th>vslop</th><td>Guest code at native speed; net as above; exits ~3&nbsp;&micro;s</td><td>TPM 2.0 yes, Secure Boot no; 23H2 installed; 2 CPUs (Windows 11 Home sees 2 cores)</td><td>Emulated xHCI tablet and keyboard; no passthrough</td><td>None</td><td>Its own: none (taking or restoring snapshots not written). Runs VirtualBox VMs with their snapshot chains: the current state, or an older snapshot with writes kept in memory</td><td>Command line, config files; a VM manager window (new, not yet run on Windows)</td><td>Very early, one owner and an agent-run test bench</td></tr>
+        <tr><th>vslop</th><td>Guest code at native speed; net as above; exits ~3&nbsp;&micro;s</td><td>TPM 2.0 and Secure Boot; 23H2 installed; 2 CPUs (Windows 11 Home sees 2 cores)</td><td>Emulated xHCI tablet and keyboard; no passthrough</td><td>None</td><td>Its own: save/load of a running machine (tried with Linux guests; disk contents not held). Runs VirtualBox VMs with their snapshot chains: the current state, or an older snapshot with writes kept in memory</td><td>Command line, config files; a VM manager window (new, not yet run on Windows)</td><td>Young (0.1), one owner and an agent-run test bench</td></tr>
         <tr><th>VirtualBox 7</th><td>Often poor [1]; 15 Mbps in the owner's test</td><td>vTPM and Secure Boot [7]</td><td>USB 2/3 [7]</td><td>Basic</td><td>Yes</td><td>Easy GUI</td><td>Mature</td></tr>
         <tr><th>VMware Workstation Pro</th><td>Slower than its native mode [10][11]; no nested virtualization</td><td>vTPM (encrypted VM) and Secure Boot [9]</td><td>Passthrough</td><td>Yes</td><td>Yes</td><td>Polished GUI</td><td>Mature</td></tr>
         <tr><th>Hyper-V</th><td>Best: it is the hypervisor</td><td>Gen 2: vTPM and Secure Boot [12]</td><td>Limited <span class="sub">not verified</span></td><td>GPU partitioning via PowerShell <span class="sub">not verified</span></td><td>Checkpoints</td><td>Dated GUI</td><td>Mature</td></tr>
@@ -160,12 +245,13 @@
 
     <h2 id="against">Why not to use it yet</h2>
     <ul>
-      <li><strong>Security:</strong> two reviews found 17 issues, including two guest-to-host escapes (fixed);
-        several are still open.</li>
-      <li><strong>Maturity:</strong> Windows 11 installed only on 2026-12-17; some WHP paths have never run
-        (<code>-kernel</code>, GDB breakpoints); no Secure Boot, SMBIOS, 3D, audio or snapshots of its own; the VM
-        manager window has not run on Windows. One
-        owner tests by hand; an agent-run test bench on the same machine does the rest.</li>
+      <li><strong>Security:</strong> three AI-run reviews found issues including two guest-to-host escapes (fixed);
+        some findings are still open, and there has been no human audit
+        (<a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/SECURITY.md">SECURITY.md</a>).</li>
+      <li><strong>Maturity:</strong> version 0.1. Windows 11 runs with Secure Boot and a TPM, but the VM manager
+        window, background VMs, sound and the virtio drivers in a Windows guest have not yet run on Windows; no 3D;
+        vslop's own snapshots are not yet tried with Windows guests. One owner tests by hand; an agent-run test
+        bench on the same machine does the rest.</li>
       <li><strong>The gap is largely covered already:</strong> VMware Workstation Pro is free for everyone and
         runs on WHP with far more features; Hyper-V is free on Pro; QEMU with WHPX covers the open-source case.
         What vslop adds is free and open for any use, a small codebase, and (in the owner's runs) far better
@@ -182,9 +268,8 @@
       <li>A VM you can change by reading the code; teaching and research.</li>
     </ol>
     <p>What it needs, in order: security hardening; reliability on more hosts with repeated measurements; exit
-      cost; SMBIOS and Secure Boot; usability (its own snapshots, clipboard both ways); proving the remaining
-      pieces on Windows (the VM manager window, GDB breakpoints, Intel nested
-      virtualization).</p>
+      cost; usability (the VM manager window and clipboard both ways proven on Windows, snapshots with Windows
+      guests); Intel nested virtualization.</p>
 
     <h2 id="sources">Sources</h2>
     <ol>
@@ -225,7 +310,8 @@
   <div class="shell">
     <p>VirtualSlop / <span class="mono">vslop</span>. Status data last updated <span class="mono" data-updated>&mdash;</span>.
       Source: <a href="https://github.com/c0nfund0/VirtualSlop">c0nfund0/VirtualSlop</a>.</p>
-    <p>Static page. No trackers, no external resources.</p>
+    <p>Developed by AI (Claude, an Anthropic model) under the owner's direction. GPL-2.0-or-later.
+      Static page: no trackers, no external resources.</p>
   </div>
 </footer>
 

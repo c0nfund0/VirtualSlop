@@ -25,11 +25,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
   tests ask it through `tests/vslop_features.sh` and skip TPM parts on a
   build without libtpms (test_tpm_ppi_linux.sh ran and failed there,
   test_sandbox.sh failed).
-- `-sandbox on|off` (default on; `sandbox` in `-config`, vslop_mgr.py): the
+- The process sandbox, always on (no option: `-sandbox` is refused, by
+  vslop_mgr.py too; a `sandbox = ...` line in an older `-config` file is
+  ignored with a one-line note): the
   vslop process restricts itself once the guest runs. Linux: no new
   privileges, Landlock (files only beneath what the options named, no TCP
   listening), a seccomp-bpf allow-list (no exec, no executable memory,
-  KVM ioctls only); `VSLOP_DEBUG=sandbox` logs instead of stopping.
+  KVM ioctls only); the log mode (`VSLOP_DEBUG=sandbox` logs instead of
+  stopping) only in a developer build, `make SANDBOX_DEBUG=1`. With the
+  Linux SDL window or `-audio host` only "no new privileges" applies.
   Windows: a job object (no child processes), process mitigation policies,
   token privileges removed. `stat` shows what applied;
   `VSLOP_DEBUG=escapetest` tries an escape (docs/REVIEW_PLAN.md WP-H).
@@ -52,10 +56,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
   Same protocol: older clients work unchanged.
 
 ### Changed
+- Documentation: README.md is now an overview (features with where each
+  has run, requirements, quick start, roadmap, contributing, security,
+  licence) with a note that the project is developed by AI; the option
+  reference and detailed sections moved unchanged to docs/USAGE.md. The
+  website's landing page was rewritten the same way.
 - Secure Boot is now run on Windows/WHP (docs only): Ubuntu's non-SMM
   `OVMF_CODE_4M.fd` with `-bios-vars-from OVMF_VARS_4M.ms.fd` boots
   Ubuntu 24.04.1's live ISO and an installed Windows 11 with Secure Boot
-  on; exact command lines in README "UEFI variables and Secure Boot".
+  on; exact command lines in docs/USAGE.md "UEFI variables and Secure Boot".
 - `tools/build_ovmf.sh` runs (it stopped at `edksetup.sh` under `set -u`)
   and defaults `PYTHON_COMMAND` to python3; `tests/test_uefi_flash.sh`
   takes `OVMF_CODE=`, `OVMF_VARS=` and `OVMF_NO_SHELL=1` to test another

@@ -35,6 +35,14 @@ MINGW  := x86_64-w64-mingw32-gcc
 #   fortify with the checks in its own libmingwex. No CFG/CET: GCC cannot
 #   emit them; build.bat's MSVC build has both.
 HARDEN ?= 1
+# The process sandbox is always on (src/core/sandbox.h). SANDBOX_DEBUG=1
+# builds the developer's log mode in: with VSLOP_DEBUG=sandbox a system
+# call outside the seccomp allow-list is logged and let through instead of
+# stopping vslop - not a sandbox, so never in a default or release build
+# (-version's features line says "sandbox-debug"). Build it into its own
+# folder: make B=build/sandbox-debug SANDBOX_DEBUG=1 build/sandbox-debug/vslop
+SANDBOX_DEBUG ?=
+SBX_CF := $(if $(filter 1,$(SANDBOX_DEBUG)),-DSANDBOX_DEBUG)
 comma := ,
 # cc_ok COMPILER,FLAGS,PROGRAM: 1 when PROGRAM compiles and links with FLAGS
 cc_ok = $(shell printf '%s\n' '$(3)' | $(1) $(2) -Werror -x c -o /dev/null - >/dev/null 2>&1 && echo 1)
@@ -129,7 +137,7 @@ WIN_SRCS := $(filter-out $(RUST_REPLACES),$(WIN_SRCS))
 endif
 LNX_OBJS := $(patsubst src/%.c,$(B)/obj/linux/%.o,$(LNX_SRCS))
 WIN_OBJS := $(patsubst src/%.c,$(B)/obj/win/%.o,$(WIN_SRCS))
-LNX_FLAGS := $(CFLAGS) $(HARDEN_CF) $(HARDEN_PIE) -Isrc $(TPM_CFLAGS) $(SDL_CFLAGS) $(ALSA_CFLAGS) -pthread
+LNX_FLAGS := $(CFLAGS) $(HARDEN_CF) $(HARDEN_PIE) $(SBX_CF) -Isrc $(TPM_CFLAGS) $(SDL_CFLAGS) $(ALSA_CFLAGS) -pthread
 WIN_FLAGS := $(CFLAGS) $(MHARDEN_CF) -Isrc $(MTPM_CFLAGS) -I$(B)/whp-shim
 # Objects are rebuilt when the compiler flags change (TPM or SDL2 found or
 # gone): each build remembers its flags in a stamp file.

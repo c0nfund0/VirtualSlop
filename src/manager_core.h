@@ -152,6 +152,7 @@ static int mgr_vm_item(void *ctx, int line, const char *key, const char *val, ch
     MgrVm *vm = (MgrVm *)ctx;
     const CfgOpt *o = cfg_find_opt(key);
     if (!o) { snprintf(err, errn, "line %d: unknown option '%s'", line, key); return 0; }
+    if (o->kind == CFG_GONE) return 1;   /* an option that no longer exists (sandbox): dropped at the next save */
     if (o->kind != CFG_FLAG && o->kind != CFG_AUDIO && !val) { snprintf(err, errn, "line %d: '%s' needs a value", line, key); return 0; }
     int ok = 1;
     if (!strcmp(key, "name")) ok = mgr_copy(vm->name, sizeof vm->name, val);

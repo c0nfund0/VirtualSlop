@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * sandbox_win.c - the Windows side of -sandbox (core/sandbox.h).
+ * sandbox_win.c - the Windows side of the process sandbox (core/sandbox.h).
  *
  * What runs in vslop.exe after start-up (files, pipes and listeners open,
  * before the first partition is made, so WHvCreatePartition() itself runs
@@ -138,7 +138,6 @@ void host_sandbox_prepare(void) { }
 
 void host_sandbox_apply(void)
 {
-    if (!g_sandbox) return;
     sbx_job();
     sbx_mitigations();
     sbx_privileges();

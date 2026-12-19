@@ -327,7 +327,7 @@ counts as a pass.
   request is a good ceiling. Bigger work goes in steps that each build
   and pass tests.
 - Documentation changes with the code: `AGENTS.md` state,
-  `docs/status.js`, README usage, a changelog entry.
+  `docs/status.js`, docs/USAGE.md, a changelog entry.
 
 ## 10. Rules for AI agents
 

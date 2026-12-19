@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* vslop_config.c - see vslop_config.h. */
 #include "core/vslop_config.h"
+#include "core/sandbox.h"   /* SANDBOX_GONE */
 
 const CfgOpt *cfg_find_opt(const char *key)
 {
@@ -167,6 +168,10 @@ static int cfg_item(void *ctx, int line, const char *key, const char *val, char 
         return 0;
     }
     if (o->kind == CFG_INFO) return 1;
+    if (o->kind == CFG_GONE) {   /* only "sandbox" so far */
+        fprintf(stderr, "vslop: " SANDBOX_GONE "; '%s' in %s ignored\n", key, a->dir);
+        return 1;
+    }
     if (o->kind == CFG_AUDIO) {
         if (val && !strcmp(val, "off")) return 1;
         if (val && (!*val || !strcmp(val, "on"))) val = NULL;
