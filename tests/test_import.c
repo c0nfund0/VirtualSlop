@@ -104,6 +104,13 @@ static void split_tests(void)
     CHECK(split("\"%~dp0vslop.exe\" -m 1", "") && msgs_have(&cmd.msgs, IMP_ERROR, "%~dp0"), "%%~dp0 in pasted text");
     CHECK(split("python3 tools/vslop_mgrctl.py deploy build/vslop.exe w11 -- -hda disks:win11.img -m 1", "") && ARGS("-hda", "disks:win11.img", "-m", "1"), "after --");
     CHECK(split("vslop -m 1\nvslop -m 2", "") && ARGS("-m", "1") && msgs_have(&cmd.msgs, IMP_WARN, "another vslop command"), "two commands");
+    /* a pasted command that the copy wrapped (owner, 2026-12-19): one command */
+    CHECK(split("vslop.exe -bios C:\\fw\\OVMF.fd -m 4096\n-smp 4 -usb", "") && ARGS("-bios", "C:\\fw\\OVMF.fd", "-m", "4096", "-smp", "4", "-usb") &&
+          msgs_have(&cmd.msgs, IMP_NOTE, "line breaks"), "wrapped before an option");
+    CHECK(split("vslop.exe -hda D:\\vslop-bench\\dis\nks\\win11.img -m 4096", "") && ARGS("-hda", "D:\\vslop-bench\\disks\\win11.img", "-m", "4096"),
+          "wrapped inside a word");
+    CHECK(split("vslop.exe -m 4096 \r\n-smp 2\r\n", "") && ARGS("-m", "4096", "-smp", "2"), "wrapped after a space, CRLF");
+    CHECK(split("cd /d D:\\vm\nvslop.exe -m 4096\n-smp 2", "") && ARGS("-m", "4096"), "a script keeps its lines");
     CHECK(split("notepad x.txt\nvslop -m 3", "") && ARGS("-m", "3") && msgs_have(&cmd.msgs, IMP_NOTE, "not a vslop command"), "other programs");
     CHECK(!split("echo hello\n", "") && msgs_have(&cmd.msgs, IMP_ERROR, "no vslop command"), "nothing");
     CHECK(!split("", ""), "empty");
@@ -264,7 +271,7 @@ static void sample_for(const char *name, const char **w, int *n)
         { "-share", { "-share", "docs=/home/me/My Docs,ro,uid=1000", "-share", "b=/srv/b,reserve=512" } },
         { "-snapdir", { "-snapdir", "/d/snaps" } }, { "-record", { "-record", "/d/run.mp4" } }, { "-capture-dir", { "-capture-dir", "/d/shots" } },
         { "-on-crash", { "-on-crash", "exit" } }, { "-werror", { "-werror", "report" } }, { "-disk-reserve", { "-disk-reserve", "4096" } },
-        { "-control", { "-control", "5555,token=abc" } }, { "-vnc", { "-vnc", "5901" } }, { "-serial", { "-serial", "tcp:4555" } },
+        { "-control", { "-control", "5555,token=abc" } }, { "-vnc", { "-vnc", "5901" } }, { "-usbdev", { "-usbdev", "1-4" } }, { "-serial", { "-serial", "tcp:4555" } },
         /* platform options with vm.cfg keys (the stub platform knows them) */
         { "-accel", { "-accel", "whp" } }, { "-display", { "-display", "none" } }, { "-close", { "-close", "poweroff" } }, { "-gditext", { "-gditext" } },
         { "-menu", { "-menu", "always" } },

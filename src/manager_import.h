@@ -252,6 +252,47 @@ static int imp_split(const char *text, const char *batdir, imp_env_fn env, void 
         memcpy(buf + o, p, l); o += l; p += l;
     }
     buf[o] = 0;
+    /* Pasted text with no batch line in it is one command that the copy
+     * wrapped (a terminal or a chat breaks long lines, even inside a word):
+     * its line breaks go. A break before a dash or next to a space becomes
+     * a space; any other one was inside a word and joins it. */
+    if (!x.batdir[0] && strchr(buf, '\n')) {
+        static const char *const batch[] = { "cd", "chdir", "pushd", "popd", "set", "setlocal", "endlocal", "start", "rem", "echo",
+                                             "echo.", "pause", "exit", "title", "chcp", "cls", "goto", "call", "if", "for" };
+        int script = 0, lines = 0;
+        for (const char *ln = buf; ln && !script; lines++) {
+            while (*ln == ' ' || *ln == '\t' || *ln == '@') ln++;
+            size_t wl = strcspn(ln, " \t\n");
+            char w0[16];
+            size_t k = 0;
+            for (; k < wl && k + 1 < sizeof w0; k++) w0[k] = (char)tolower((unsigned char)ln[k]);
+            w0[k] = 0;
+            if (*ln == ':' || *ln == '#') script = 1;
+            for (size_t b = 0; b < sizeof batch / sizeof batch[0] && !script; b++)
+                if (wl < sizeof w0 && !strcmp(w0, batch[b])) script = 1;
+            if (lines && !script) {   /* a second line that starts a program: two commands, not one wrapped */
+                char pw[MGR_PATH], one[MGR_PATH];
+                const char *r2;
+                snprintf(one, sizeof one, "%.*s", (int)strcspn(ln, "\n"), ln);
+                if (imp_prog_word(one, pw, sizeof pw, &r2) && imp_is_vslop(pw)) script = 1;
+            }
+            ln = strchr(ln, '\n');
+            if (ln) ln++;
+        }
+        if (!script) {
+            size_t w = 0;
+            for (size_t r = 0; buf[r]; r++) {
+                if (buf[r] != '\n') { buf[w++] = buf[r]; continue; }
+                size_t nx = r + 1;
+                int ws_after = buf[nx] == ' ' || buf[nx] == '\t' || buf[nx] == '\n' || !buf[nx];
+                int ws_before = w == 0 || buf[w - 1] == ' ' || buf[w - 1] == '\t';
+                if (!ws_before && !ws_after && buf[nx] == '-') buf[w++] = ' ';
+                else if (!ws_before && ws_after) buf[w++] = ' ';
+            }
+            buf[w] = 0;
+            imp_say(&c->msgs, IMP_NOTE, "the line breaks of the pasted command were taken out (check the command below)");
+        }
+    }
     int lineno = 0, nfound = 0;
     for (char *s = buf; s; ) {
         char *e = strchr(s, '\n');
