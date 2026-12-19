@@ -48,7 +48,16 @@ Run on Linux/KVM:
   nothing if refused, then apply. Refused at save: disk command in
   flight; a `-share` in use by its guest driver. Not held: disk contents
   (not rolled back - load only onto unchanged disks), NAT connections
-  (closed on load). Under 4 GB RAM. Run: KVM (`tests/test_snapshot_linux.sh`:
+  (closed on load). Since 0.3 (feature/live-snap-1, 2026-12-19): no RAM
+  limit, no RAM copy (host_save_pieces() writes the RAM from guest memory;
+  a load reads the rest, checks it, then reads the RAM into guest memory;
+  a failed RAM read marks the machine crashed; a file larger than RAM +
+  1 GB refused unread), virtio-net, `-nic` and `-drive`
+  extras saved (VNT0, DRV0, VBX0; `tests/test_drives_linux.sh` takes a
+  live snapshot of Alpine with every extra drive and two cards running
+  and loads it twice on KVM). **Never run on WHP: a guest of 4 GB or
+  more, virtio-net/-nic/-drive in a snapshot.** A guest of 4 GB or more
+  was not run on KVM either (this machine's memory). Run: KVM (`tests/test_snapshot_linux.sh`:
   Linux 1/2/4 CPUs, -noapic, -usb, -tpm, OVMF) and WHP via the manager
   (same driver, Linux: -smp 2 -usb, -smp 4, -smp 1 -noapic, 2026-12-18;
   no MSR/APIC/XSAVE refusals
@@ -1261,6 +1270,31 @@ Device status in one line each (Linux/KVM):
   runs, clean). **Never run on Windows/WHP or against a real server:**
   usbipd-win, a real device, the Windows build's `host_tcp_connect_wait()`,
   the manager's USB page.
+- **Isochronous IN over USB/IP (webcams; 2026-12-19, 0.3;
+  docs/USB_PASSTHROUGH.md "Isochronous IN").** For the owner's two-camera
+  UVC scanner. usb_pass keeps 8 ISO URBs x 32 packets in flight per
+  stream from the guest's first doorbell, queues the packets (2 MB, at
+  most 2048), and the xHCI fills Isoch TDs from the queue; drops counted
+  by reason in `stat`. Tested: `tests/test_usb_pass.sh` (hostile
+  isochronous replies, three reply races step by step, a fake UVC camera
+  through Isoch TDs, a stalled guest's drops counted, Stop Endpoint;
+  ASan/UBSan and TSan), `tests/test_usb_isoch_linux.sh` (KVM, Ubuntu's
+  6.8 kernel: two fake UVC cameras, MJPEG 1280x1024 at 10 fps, captured
+  at once by uvcvideo, 50 frames each without gaps, exposure, gain and an
+  extension unit control set, no packet dropped; 300 frames each in a
+  longer run), fuzz target `usbip` with an isochronous stream (its seed
+  in the reproducer run; libFuzzer not run locally). **Run on WHP by the
+  owner** (2026-12-19, the proof-of-concept build of this code):
+  usbipd-win, the two real cameras (`-usbdev` twice), Ubuntu 24.04 guest
+  from its installed disk: both listed by v4l2-ctl, 600 frames each at
+  1280x1024 MJPEG with manual exposure 60 and gain 255, 10.00 fps, no
+  timestamp or driver sequence gaps; the two streams' frames arrived
+  11 ms apart on average (29 ms at most); the second camera, triggered
+  in hardware by the first, works through the passthrough. So
+  usbipd-win's isochronous format is the Linux stub's. **Never run:** a
+  Windows guest's camera driver, other isochronous IN devices (USB
+  microphones, DVB sticks), isochronous OUT (not implemented: refused),
+  USB 3 isochronous devices.
 
 Linux guests that load kernel modules crash intermittently on this
 development machine because of nested KVM under VirtualBox (QUESTIONS.md

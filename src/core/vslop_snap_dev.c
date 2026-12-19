@@ -66,12 +66,6 @@ int snap_load_bios(SnapRd *r, int apply)
 /* ------------------------------------------------------ save-time check */
 int snap_dev_check(void)
 {
-    if (net_ncards() > 1)
-        return snap_fail("this machine has %d network cards (-nic), and snapshots hold one: start it with -net only",
-                         net_ncards());
-    if (drives_extra())
-        return snap_fail("this machine has %d extra -drive disk(s) or CD(s), which snapshots do not hold yet: "
-                         "only -hda, -cdrom and -guest-tools (or the first -drive of each kind)", drives_extra());
     for (int i = 0; i < 2; i++)
         if (!snap_ata_idle(&ata_ch[i])) return snap_fail("an IDE command is in progress; pause again in a moment");
     if (ahci.pci)
@@ -83,11 +77,6 @@ int snap_dev_check(void)
             return snap_fail("shared folder %s is in use by the guest (virtio-fs keeps open host files, which a snapshot "
                              "cannot hold): unmount it in the guest and unload its driver, or start without -share",
                              vfs_shares[i]->tag);
-    /* virtio-net (2026-12-18) came after the snapshot sections: its queues
-     * would come back as this machine's, not the snapshot's */
-    if (vn.v.pci && vn.v.status)
-        return snap_fail("the virtio-net card is in use and snapshots do not save it yet: start with -net user (e1000e) "
-                         "to take snapshots");
     if (usb_pass_attached())
         return snap_fail("%d host USB device(s) attached (-usbdev): a real device's state cannot be saved; "
                          "detach them first (usb detach BUSID)", usb_pass_attached());
@@ -128,6 +117,9 @@ const SnapSect snap_sects[] = {
     { SNAP_T_VIN,  snap_save_vin,    snap_load_vin,    need_vin },    /* since 2026-12-19 */
     { SNAP_T_VBLK, snap_save_vblk,   snap_load_vblk,   need_vblk },   /* since 2026-12-19 */
     { SNAP_T_HDA,  snap_save_hda,    snap_load_hda,    need_hda },    /* since 2026-12-19 */
+    { SNAP_T_VNET, snap_save_vnet,   snap_load_vnet,   snap_vnet_needed },   /* since 0.3 */
+    { SNAP_T_DRV,  snap_save_drives, snap_load_drives, snap_drives_needed }, /* since 0.3 */
+    { SNAP_T_VBX,  snap_save_vblkx,  snap_load_vblkx,  snap_vblkx_needed },  /* since 0.3 */
     { SNAP_T_PCI,  snap_save_pci,    snap_load_pci,    NULL },
 };
 const int snap_nsects = (int)(sizeof snap_sects / sizeof snap_sects[0]);
@@ -158,9 +150,10 @@ int snap_dev_complete(uint32_t seen, int optional)
 void snap_dev_finish(void)
 {
     snap_pci_finish();
-    if (snap_e1k_dropped) {
+    if (snap_e1k_dropped) {   /* every card's NAT (-nic) */
         LOCK();
-        net_backend_reset();
+        for (int i = 0; i < net_ncards(); i++) { net_select(i); net_backend_reset(); }
+        net_select(0);
         UNLOCK();
         fprintf(stderr, "vslop: snapshot loaded: the guest's network connections were closed (they cannot be saved)\n");
         snap_e1k_dropped = 0;

@@ -14,7 +14,61 @@
  * read right after load matches what it was right before save, not
  * "load instant" or "jumped forward by the gap."
  */
+#define STUB_OWN_FILES   /* real files: snap_read() below */
+#define STUB_OWN_SAVE    /* host_save_pieces() below */
 #include "control_stub.h"
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/stat.h>
+int host_open(HostFile *f, const char *path, int rw, int *ro)
+{
+    *ro = !rw;
+    int fd = open(path, (rw ? O_RDWR : O_RDONLY) | O_CLOEXEC);
+    if (fd < 0) return 0;
+    *f = fd;
+    return 1;
+}
+uint64_t host_size(HostFile f) { struct stat st; return fstat(f, &st) ? 0 : (uint64_t)st.st_size; }
+static uint32_t pread_max;   /* the longest single read snap_read() asked for */
+static uint64_t pread_ram, pread_other;   /* bytes read into guest RAM, and anywhere else */
+static int pread_fail_ram = -1;           /* this read into guest RAM fails (counted from 0) */
+static int pread_ram_calls;
+int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
+{
+    if (n > pread_max) pread_max = n;
+    int in_ram = (uint8_t *)buf >= ram && (uint8_t *)buf < ram + gpa_total();
+    if (in_ram && pread_ram_calls++ == pread_fail_ram) return 0;
+    if (in_ram) pread_ram += n; else pread_other += n;
+    return pread(f, buf, n, (off_t)off) == (ssize_t)n;
+}
+/* host_save_pieces(): a no-op (as control_stub.h's) unless save_real;
+ * then it writes the file and notes whether one piece is guest RAM itself. */
+/* Test files are created 0600 (never world-writable), as vslop's own are. */
+static FILE *fopen_wb600(const char *path)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    return fd < 0 ? NULL : fdopen(fd, "wb");
+}
+
+static int save_real, save_ram_piece;
+static uint64_t save_other;
+int host_save_pieces(const char *path, const HostPiece *v, int nv)
+{
+    if (!save_real) return 1;
+    save_ram_piece = 0; save_other = 0;
+    FILE *f = fopen_wb600(path);
+    int ok = f != NULL;
+    for (int i = 0; ok && i < nv; i++) {
+        if (v[i].n && v[i].p == ram && v[i].n == gpa_total()) save_ram_piece = 1;
+        else save_other += v[i].n;
+        ok = fwrite(v[i].p, 1, v[i].n, f) == v[i].n;
+    }
+    if (f && fclose(f) != 0) ok = 0;
+    return ok;
+}
+int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n) { (void)f; (void)off; (void)buf; (void)n; return 0; }
+void host_close(HostFile f) { close(f); }
+int host_list_dir(const char *dir, int (*fn)(void *, const char *), void *ctx) { (void)dir; (void)fn; (void)ctx; return 0; }
 
 static int fails, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; fprintf(stderr, "FAIL line %d: ", __LINE__); \
@@ -190,18 +244,44 @@ static void test_snapshot_name_validation(void)
     CHECK(!snap_path(toolong, sizeof toolong, out, sizeof out), "an overlong name is rejected, not overflowed");
 }
 
-/* Bench report 2026-12-17 18:13: a >= 4 GiB guest got a truncated, silently
- * "OK"-reported file (32-bit section length and file-I/O lengths). Checked
- * at snap_save()'s own gate (uint32_t ram_size alone cannot reach 4 GiB, so
- * this sets ram_high instead) - it must refuse before ever touching `ram`
- * or the (stub) file write, not produce a short file and say "OK". */
-static void test_oversized_ram_refused(void)
+/* No 4 GB limit (0.3): the file is written and read in pieces. A guest
+ * of 4 GB or more cannot run here (the test machine's memory), so these
+ * check the pieces: snap_read() with SNAP_READ_CHUNK made 4096 bytes by
+ * tests/test_snapshot.sh reads a real file across many chunk boundaries;
+ * a file larger than this machine's snapshot can be is refused before
+ * anything is allocated (a sparse file past 4 GB, the size the old code
+ * refused outright); the buffer grows by an eighth, not by doubling, once
+ * it is large, and a size that would wrap is refused. */
+static void test_big_files(void)
 {
-    uint32_t saved_size = ram_size;
-    uint64_t saved_high = ram_high;
-    ram_size = 0; ram_high = 5ull << 30;   /* 5 GiB, all "high" RAM */
-    CHECK(!snap_save("test-oversized.bin"), "a >= 4 GiB snapshot is refused, not truncated");
-    ram_size = saved_size; ram_high = saved_high;
+    SnapBuf b;
+    CHECK(snap_build(&b), "snap_build (file): %s", snap_err);
+    const char *path = "build/snapshot-test/chunks.snap";
+    FILE *f = fopen_wb600(path);
+    CHECK(f && fwrite(b.p, 1, b.n, f) == b.n && fclose(f) == 0, "test file written");
+    CHECK(b.n > 10 * SNAP_READ_CHUNK, "the file spans many read chunks (%zu bytes)", b.n);
+    uint8_t *got = NULL; size_t gn = 0;
+    CHECK(snap_read(path, &got, &gn) && gn == b.n && !memcmp(got, b.p, b.n), "read back in chunks, byte for byte: %s", snap_err);
+    CHECK(pread_max == SNAP_READ_CHUNK, "no read longer than a chunk (%u)", pread_max);
+    CHECK(got && snap_apply(got, gn), "and it loads: %s", snap_err);
+    free(got);
+    remove(path);
+    uint64_t big = gpa_total() + SNAP_DEV_BYTES_MAX + 1;
+    if (big < (5ull << 30)) big = 5ull << 30;
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    CHECK(fd >= 0 && ftruncate(fd, (off_t)big) == 0, "sparse file of %llu bytes", (unsigned long long)big);
+    if (fd >= 0) close(fd);
+    got = NULL;
+    CHECK(!snap_read(path, &got, &gn) && !got && strstr(snap_err, "larger"), "an oversized file is refused unread: %s", snap_err);
+    remove(path);
+    free(b.p);
+    SnapBuf g = { 0 };
+    CHECK(snap_reserve(&g, 1) && g.cap == 4096, "small: one page");
+    CHECK(snap_reserve(&g, 100u << 20) && g.cap >= g.n && g.cap - g.n <= g.n / 8 + 1,
+          "large: an eighth to spare, not double (cap %zu for %zu)", g.cap, g.n);
+    size_t n0 = g.n;
+    CHECK(!snap_reserve(&g, SIZE_MAX - 8) && g.n == n0 && g.p, "a size that would wrap is refused, buffer intact");
+    free(g.p);
 }
 
 /* Per-vCPU state (the second Stage V increment): known, distinctive values
@@ -415,16 +495,6 @@ static void test_save_refusals(void)
     CHECK(snap_build(&b), "idle virtio-fs share allowed: %s", snap_err);
     free(b.p);
     vfs_shares[0] = NULL; vfs_nshares = 0;
-    {   /* virtio-net is not saved yet: refused while its driver runs */
-        PciFn fake;
-        memset(&fake, 0, sizeof fake);
-        vn.v.pci = &fake; vn.v.status = 0x0F;
-        CHECK(!snap_build(&b) && strstr(snap_err, "virtio-net"), "virtio-net in use refused: %s", snap_err);
-        vn.v.status = 0;
-        CHECK(snap_build(&b), "virtio-net with no driver allowed: %s", snap_err);
-        free(b.p);
-        vn.v.pci = NULL;
-    }
     stub_path_exists = 1;
     CHECK(!snap_save("exists.bin") && strstr(snap_err, "exists"), "an existing file is never replaced: %s", snap_err);
     stub_path_exists = 0;
@@ -534,6 +604,149 @@ static void test_vgpu_roundtrip(void)
     vgpu.v.status = 0; vgpu.cur_on = 0;
 }
 
+/* Network cards (0.3): a running virtio-net card and a second card
+ * (-nic) are saved and come back; a machine with other cards, or a
+ * snapshot from before VNT0 on a virtio-net machine, is refused. */
+static void test_vnet_roundtrip(void)
+{
+    static PciFn fake;
+    int saved_net = g_net, saved_virt = g_net_virtio;
+    g_net = 1; g_net_virtio = 1;
+    vn.v.pci = &fake; vn.v.nq = 2;
+    vn.v.q[0].max_size = vn.v.q[1].max_size = 256;
+    vn.v.status = 0x0F; vn.v.drv_features = 0x1234;
+    vn.v.q[1].size = 256; vn.v.q[1].enabled = 1; vn.v.q[1].desc = 0x10000; vn.v.q[1].last_avail = 77;
+    vn.tx_more = 1;
+    SnapBuf b;
+    CHECK(snap_build(&b), "a running virtio-net card is saved: %s", snap_err);
+    vn.v.status = 0; vn.v.drv_features = 0; memset(vn.v.q, 0, sizeof vn.v.q);
+    vn.v.q[0].max_size = vn.v.q[1].max_size = 256;
+    vn.tx_more = 0;
+    CHECK(snap_apply(b.p, b.n), "and loaded: %s", snap_err);
+    CHECK(vn.v.status == 0x0F && vn.v.drv_features == 0x1234 && vn.v.q[1].desc == 0x10000 &&
+          vn.v.q[1].last_avail == 77 && vn.v.q[1].enabled && vn.tx_more == 1, "its transport came back");
+    g_net_virtio = 0;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "card 0"), "an e1000e machine refuses it: %s", snap_err);
+    g_net_virtio = 1;
+    net_nextra = 1; net_cards[1].virtio = 0;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "network card"), "a machine with two cards refuses it: %s", snap_err);
+    SnapBuf b2;
+    CHECK(snap_build(&b2), "two cards are saved: %s", snap_err);
+    net_nextra = 0;
+    CHECK(!snap_apply(b2.p, b2.n) && strstr(snap_err, "2 network card"), "and refused on one card: %s", snap_err);
+    net_nextra = 1;
+    CHECK(snap_apply(b2.p, b2.n), "and loaded on two: %s", snap_err);
+    net_nextra = 0;
+    free(b2.p);
+    /* a snapshot without VNT0 (as 0.2 wrote them): the tag renamed */
+    for (size_t i = b.n - 4; i > 0; i--)   /* from the end: past RAM's bytes */
+        if (!memcmp(b.p + i, "VNT0", 4)) { memcpy(b.p + i, "XXX0", 4); break; }
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "vslop 0.2") && strstr(snap_err, "take a new snapshot"), "an older snapshot on a virtio-net machine is refused: %s", snap_err);
+    free(b.p);
+    memset(&vn.v, 0, sizeof vn.v); vn.tx_more = 0;
+    g_net = saved_net; g_net_virtio = saved_virt;
+}
+
+/* Extra drives (-drive, 0.3): an AHCI disk and a virtio-blk disk of
+ * their own are saved with their place and size (DRV0) and the virtio
+ * device's transport (VBX0); other drives are refused. Last: it adds a
+ * PCI device to the stub machine. */
+static void test_drives_roundtrip(void)
+{
+    static Disk x, y;
+    x.present = 1; x.nsec = 2048; x.ssz = 512;
+    y.present = 1; y.nsec = 4096; y.ssz = 512;
+    memset(g_drives, 0, sizeof g_drives);
+    g_drives[0].file = "x.img"; g_drives[0].bus = HD_BUS_AHCI; g_drives[0].disk = &x; g_drives[0].extra = 1; g_drives[0].unit = 3;
+    g_drives[1].file = "y.img"; g_drives[1].bus = HD_BUS_VIRTIO; g_drives[1].disk = &y; g_drives[1].extra = 1; g_drives[1].unit = 0;
+    g_ndrives = 2;
+    virtio_blk_register();
+    pci_reset();
+    VirtioDev *v = NULL;
+    for (int i = 0; i < pci_nfns; i++) if (pci_fns[i].dev == DRIVE_VBLK_SLOT0) v = (VirtioDev *)pci_fns[i].ctx;
+    CHECK(v != NULL, "the extra virtio-blk device is on the bus");
+    if (!v) return;
+    v->status = 0x0F; v->drv_features = 0x55; v->q[0].size = 128; v->q[0].enabled = 1; v->q[0].used_idx = 9;
+    SnapBuf b;
+    CHECK(snap_build(&b), "a machine with extra drives is saved: %s", snap_err);
+    v->status = 0; v->drv_features = 0; v->q[0].size = 0; v->q[0].enabled = 0; v->q[0].used_idx = 0;
+    CHECK(snap_apply(b.p, b.n), "and loaded: %s", snap_err);
+    CHECK(v->status == 0x0F && v->drv_features == 0x55 && v->q[0].size == 128 && v->q[0].used_idx == 9,
+          "the extra virtio-blk device's transport came back");
+    x.nsec = 4096;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "x.img"), "an extra disk of another size is refused: %s", snap_err);
+    x.nsec = 2048;
+    g_drives[0].unit = 4;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "not where"), "an extra disk on another port is refused: %s", snap_err);
+    g_drives[0].unit = 3;
+    g_drives[0].extra = 0;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "extra drive"), "a machine with fewer drives refuses it: %s", snap_err);
+    g_drives[0].extra = 1;
+    for (size_t i = b.n - 4; i > 0; i--)   /* a snapshot without VBX0 (older vslop) */
+        if (!memcmp(b.p + i, "VBX0", 4)) { memcpy(b.p + i, "XXX0", 4); break; }
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "vslop 0.2") && strstr(snap_err, "take a new snapshot"), "an older snapshot is refused: %s", snap_err);
+    free(b.p);
+}
+
+/* The streamed save and load the control port uses (0.3): the file
+ * holds the same bytes as the in-memory snapshot; the RAM is written from
+ * guest memory itself and read straight into it, never staged in a buffer
+ * (the other pieces and reads add up to the file less the RAM); a refused
+ * file reads nothing into RAM; a read that fails in the RAM is reported. */
+static void test_streamed(void)
+{
+    const char *path = "build/snapshot-test/stream.snap";
+    uint64_t total = gpa_total();
+    remove(path);
+    ram[10] = 0x3C; ram[total - 1] = 0x7E;
+    SnapBuf b;
+    CHECK(snap_build(&b), "snap_build (stream): %s", snap_err);
+    save_real = 1;
+    CHECK(snap_save(path), "streamed save: %s", snap_err);
+    save_real = 0;
+    CHECK(save_ram_piece && save_other == b.n - total, "the RAM was written from guest memory, not a copy (other %llu of %zu)",
+          (unsigned long long)save_other, b.n);
+    FILE *f = fopen(path, "rb");
+    uint8_t *got = (uint8_t *)malloc(b.n + 1);
+    size_t gn = f && got ? fread(got, 1, b.n + 1, f) : 0;
+    if (f) fclose(f);
+    /* the header and RAM byte for byte (the clock sections after them
+     * hold offsets from "now", which moves between the two builds) */
+    CHECK(gn == b.n && !memcmp(got, b.p, SNAP_RAM_AT + total), "the file is the in-memory snapshot's layout and RAM (%zu, %zu)", gn, b.n);
+    CHECK(gn == b.n && snap_apply(got, gn), "and loads as one: %s", snap_err);
+    free(got);
+    ram[10] = 0; ram[total - 1] = 0;
+    SnapFile sf;
+    pread_ram = pread_other = 0;
+    CHECK(snap_open(path, &sf), "snap_open: %s", snap_err);
+    CHECK(sf.n == b.n - total && pread_ram == 0, "everything but the RAM's bytes read (%zu)", sf.n);
+    CHECK(snap_apply_file(&sf, 0, NULL), "checked: %s", snap_err);
+    CHECK(snap_load_ram(&sf) && pread_ram == total, "RAM read straight into guest memory (%llu)", (unsigned long long)pread_ram);
+    CHECK(snap_apply_file(&sf, 1, NULL), "applied: %s", snap_err);
+    snap_close(&sf);
+    CHECK(ram[10] == 0x3C && ram[total - 1] == 0x7E, "RAM came back");
+    /* refused before RAM is touched: another -usb */
+    ram[10] = 0x11;
+    g_usb = !g_usb;
+    pread_ram = 0;
+    CHECK(snap_open(path, &sf) && !snap_apply_file(&sf, 0, NULL) && strstr(snap_err, "-usb"), "a mismatch is refused: %s", snap_err);
+    snap_close(&sf);
+    g_usb = !g_usb;
+    CHECK(pread_ram == 0 && ram[10] == 0x11, "and nothing was read into RAM");
+    /* a read that fails part-way through the RAM */
+    pread_ram_calls = 0; pread_fail_ram = 3;
+    CHECK(snap_open(path, &sf) && snap_apply_file(&sf, 0, NULL), "opened again");
+    CHECK(!snap_load_ram(&sf) && strstr(snap_err, "RAM failed"), "a failed RAM read is reported: %s", snap_err);
+    snap_close(&sf);
+    pread_fail_ram = -1;
+    /* a file whose RAM is not first, or of another size: refused at open */
+    f = fopen(path, "r+b");
+    if (f) { fseek(f, 20, SEEK_SET); fputc('X', f); fclose(f); }
+    CHECK(!snap_open(path, &sf) && strstr(snap_err, "damaged"), "RAM not first: refused: %s", snap_err);
+    remove(path);
+    free(b.p);
+}
+
 int main(void)
 {
     stub_machine(0);
@@ -545,7 +758,8 @@ int main(void)
     test_unknown_section_skipped();
     test_huge_section_length_refused();
     test_snapshot_name_validation();
-    test_oversized_ram_refused();
+    test_big_files();
+    test_streamed();
     test_cpu_state_roundtrip();
     test_missing_cpu_section_refused();
     test_cpu_ext_roundtrip();
@@ -556,6 +770,8 @@ int main(void)
     test_mutations();
     test_vgpu_roundtrip();
     test_fwvars_roundtrip();
+    test_vnet_roundtrip();
+    test_drives_roundtrip();   /* last: adds a PCI device */
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

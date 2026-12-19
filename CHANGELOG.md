@@ -20,6 +20,29 @@ moves those lines under a new version heading (docs/RELEASING.md).
   Recycle Bin), or shows one in Explorer. Names from the folder are
   treated as untrusted (SECURITY.md "Screenshots and recording"). Run
   under Wine only; never on Windows.
+- Host USB devices: webcams and other isochronous IN devices over USB/IP
+  (`-usbdev`). vslop keeps the camera's transfers requested from
+  usbipd-win ahead of the guest and queues what comes back (up to about
+  256 ms), so a briefly busy guest loses no frames; `stat` (and `usb`)
+  count every packet dropped, by reason. Run on Windows with two UVC
+  cameras in an Ubuntu 24.04 guest. Not yet: isochronous OUT (USB
+  speakers), Windows guests' camera driver.
+
+### Changed
+- Machine snapshots (`snapshot save/load` on the control port) have no
+  4 GB RAM limit any more: the file is written and read in pieces, and a
+  file larger than the machine's snapshot can be is refused before it is
+  read.
+- Machine snapshots hold virtio-net cards (the default card), extra cards
+  (`-nic`) and extra drives (`-drive`), which they refused before.
+- A machine snapshot made by vslop 0.2 no longer loads on a machine with a
+  virtio-net card, `-nic` cards or `-drive` extras: 0.2 did not save
+  them. The refusal says so; take a new snapshot.
+- Machine snapshots no longer copy the guest's RAM in memory: a save
+  writes it from guest memory and a load reads it into guest memory
+  after the rest of the file was checked, so the host needs no extra
+  memory for it. A read that fails part-way through the RAM leaves the
+  machine stopped as crashed (reset it).
 
 - vm.cfg `usb-device = VID:PID[,serial=S][,server=127.0.0.1[:PORT]]`: a
   host USB device named by its vendor and product ID (and serial), not by
@@ -32,6 +55,7 @@ moves those lines under a new version heading (docs/RELEASING.md).
 - vslop-manager's update dialog showed an empty notes box for every real
   release: notes longer than 2047 characters (0.2.1's are 6690) did not fit
   the text helper's buffer, and Windows then converts nothing.
+
 
 ### Security
 - The TPM's state file (`-tpm`, or the default DISK.tpm) is written at

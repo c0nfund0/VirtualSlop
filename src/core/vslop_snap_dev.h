@@ -16,9 +16,7 @@
  *  - a disk command in flight (IDE PIO/DMA transfer, AHCI commands issued):
  *    they finish within microseconds, so pausing again a moment later works;
  *  - a virtio-fs share whose guest driver is active: its FUSE session holds
- *    host file handles that cannot be written to a file;
- *  - a virtio-net card with its driver started (-net user,model=virtio):
- *    not saved yet.
+ *    host file handles that cannot be written to a file.
  * What is saved but cannot come back (the guest sees a short outage):
  *  - the NAT's open connections (-net user): dropped on load, with a note;
  *  - disk contents: not in the snapshot (docs/ROADMAP.md Stage V "Disks").

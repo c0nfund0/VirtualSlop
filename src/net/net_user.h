@@ -262,8 +262,9 @@ uint32_t nu_sockets_open(void);
  * last; each entry point that comes from one card (its register
  * accesses, queue kicks, reset, the NAT's poll and sender for it) selects
  * that card first, under the device lock. With no -nic nothing is ever
- * switched: one card works exactly as before. Snapshots refuse a machine
- * with more than one card. */
+ * switched: one card works exactly as before. Snapshots hold every card
+ * (section VNT0, dev_virtio_net.c); the NATs' connections are closed on
+ * load. */
 #define NET_CARDS 4
 #define NET_SLOT0 0x14                /* card i >= 1 at PCI device NET_SLOT0 + i */
 typedef struct { int virtio, nohost, restrict_; } NetCard;

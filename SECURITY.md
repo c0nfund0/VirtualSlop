@@ -746,6 +746,18 @@ target `snapshot` (`tests/fuzz/fuzz_snapshot.c`: raw sections, and edits
 to a valid snapshot; checks a refused file leaves RAM unchanged):
 328,813 runs in 10 minutes on 2026-12-18, no crash, no UBSan report.
 
+Since 0.3 (no RAM limit, more devices): the file's size is bounded before
+anything is allocated for it (this machine's RAM + 1 GB); the control
+port's load (`snap_open()`) reads everything but the RAM's bytes, checks
+it all, and only then reads the RAM into guest memory in 1 GB pieces, so
+a refused file never touches RAM; a read that fails in the RAM marks the
+machine crashed (fail closed: it does not run half-loaded). The new sections (VNT0 network cards, DRV0 and
+VBX0 extra drives) compare every count, model, place and size with this
+machine's and parse virtio transports through the same `snap_get_vio()`
+as before, into copies applied only in the second pass. The fuzz
+target's machine has two cards (one a running virtio-net) and two extra
+drives.
+
 
 ## Disk safety and TRIM (2026-12-18)
 
@@ -1349,9 +1361,28 @@ it and the guest. New untrusted input: the **server and the device**
   already (the NAT), and Landlock's network rules cover binding only, so a
   "port 3240 only" rule is not possible next to the NAT. Windows: no
   policy restricts outgoing connections.
-Tests: `tests/test_usb_pass.sh` (eight hostile-server cases, and the
-reply races step by step),
-`tests/test_usb_pass_linux.sh`, fuzz target `usbip`.
+- Isochronous IN (2026-12-19, webcams): a stream keeps at most 8 ISO
+  URBs in flight, each at most 32 packets and 128 KB; its packet queue is
+  at most 2 MB (2048 packets); at most 2 streams per device and 8 of its
+  32 table slots kept for other transfers. From the server: the total
+  length at most packets x packet size and the packet count the one sent
+  (else protocol error, disconnect); each packet at most its size and
+  the lengths adding up to the total (else the URB's packets are dropped
+  and counted; every byte the header announced is still read, so the
+  stream stays in step). Data and descriptors are read into the
+  receiver's own buffer and copied into the queue under the lock only
+  while the URB's slot and the stream's generation are unchanged (the
+  AUD-01/AUD-17 rule); a stop or restart by the guest changes the
+  generation. From the guest: the packet size (at most 48 KB) and
+  interval come from the endpoint context and are bounded; a packet
+  goes into a TD only up to the TD's length (`core/guest_mem.h`); 256
+  TDs per doorbell, the rest from the poll. A full queue drops and
+  counts, it never waits or grows.
+Tests: `tests/test_usb_pass.sh` (eight hostile-server cases, the reply
+races step by step, hostile isochronous replies and their races under
+ASan and TSan), `tests/test_usb_pass_linux.sh`,
+`tests/test_usb_isoch_linux.sh`, fuzz target `usbip` (with an
+isochronous stream).
 
 ## Third-party dependencies: libtpms and OpenSSL (2026-12-18)
 

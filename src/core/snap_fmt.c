@@ -7,11 +7,18 @@
  * in the output buffer with no separate scratch copy. NULL on allocation
  * failure; b is then safe to free() (left in a consistent, possibly
  * smaller-than-requested state) but must not be used further. */
+/* Growth: doubling while small; past SNAP_GROW_EXACT (RAM: gigabytes) the
+ * size needed plus an eighth for the device sections after it, so an 8 GB
+ * guest's snapshot asks for about 9 GB, not 16. */
+#define SNAP_GROW_EXACT (64u << 20)
 uint8_t *snap_reserve(SnapBuf *b, size_t n)
 {
-    if (b->n + n > b->cap) {
+    if (n > SIZE_MAX / 2 - b->n) return NULL;   /* need and need / 8 below stay in range */
+    size_t need = b->n + n;
+    if (need > b->cap) {
         size_t c = b->cap ? b->cap : 4096;
-        while (c < b->n + n) c *= 2;
+        if (need > SNAP_GROW_EXACT) c = need + need / 8;
+        else while (c < need) c *= 2;
         uint8_t *q = (uint8_t *)realloc(b->p, c);
         if (!q) return NULL;
         b->p = q; b->cap = c;

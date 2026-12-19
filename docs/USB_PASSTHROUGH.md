@@ -30,7 +30,8 @@ this GPL-3.0-or-later project) or anywhere else.
 
 Costs: one TCP round trip per transfer (on 127.0.0.1, tens of
 microseconds), so bulk throughput is below native (one transfer in flight
-per endpoint, see below); no isochronous transfers.
+per endpoint, see below); isochronous IN (webcams; below), no
+isochronous OUT.
 
 ## Modules
 
@@ -120,8 +121,9 @@ pages is 256), without moving the dequeue pointer:
   total length on endpoint DCI/2, IN for odd DCIs. OUT data is copied from
   the guest when the TD is gathered. Immediate data (IDT) works as for the
   emulated devices.
-- **isochronous**: not supported (see below): each TD completes at once
-  with a transaction error and one log line.
+- **isochronous**: IN streams as described under "Isochronous IN"
+  below; OUT TDs complete at once with a transaction error and one log
+  line.
 
 On completion (vCPU thread): IN data goes into the Data/Normal TRBs' buffers
 in order; the events are the ones the TRBs ask for (IOC, ISP and short
@@ -237,15 +239,54 @@ from them:
 guest-facing (docs/REVIEW_POLICY.md); the fuzz target `usbip` feeds
 arbitrary server replies to the receiver and the list parser.
 
-## Isochronous transfers: not now, maybe never
+## Isochronous IN (webcams)
 
-Webcams, USB audio and some DVB sticks use isochronous endpoints. They
-need a transfer per (micro)frame with timing the guest expects, iso packet
-descriptors in USB/IP, and xHCI's frame scheduling (MFINDEX, Frame ID in
-the TRB). Over a TCP round trip per URB the timing would be poor anyway,
-and HD Audio (`-audio`) and the network cover the common cases. Not
-planned; a device with only isochronous endpoints enumerates but those
-endpoints fail.
+Webcams (UVC), and the isochronous IN side of other devices, stream
+through the same connection. Run on WHP with usbipd-win and two real UVC
+cameras of a two-camera scanner in an Ubuntu 24.04 guest (owner,
+2026-12-19: 600 frames each at 1280x1024 MJPEG and 10 fps, none missing).
+Isochronous OUT (speakers, the playback side of USB audio) is still
+refused: each such TD fails with a transaction error and one log line.
+
+- **Guest timing is decoupled from network timing.** The first doorbell
+  on an isochronous IN endpoint of a host device starts a stream
+  (`UsbDev.iso_start()`): usb_pass keeps `PASS_ISO_URBS` (8) USB/IP ISO
+  URBs in flight at the server, each of up to `PASS_ISO_PKTS` (32)
+  packets of the endpoint's Max ESIT Payload (at most 128 KB per URB),
+  `URB_ISO_ASAP`, replaced as each one comes back, whatever the guest does
+  meanwhile. 8 x 32 microframes = 32 ms of the camera's time are always
+  requested ahead.
+- Returned packets go into a per-stream queue (`PASS_ISO_QBYTES` 2 MB,
+  at most 2048 packets: 256 ms at 8000 packets/s). The xHCI fills each
+  Isoch TD from the queue in order (one packet per TD, `iso_take()`); with
+  the queue empty the TD waits. Frame IDs and SIA are not looked at; no
+  Missed Service or Ring Overrun events are made.
+- **Drops are counted, never silent**: a packet that finds the queue full
+  ("guest too slow"), a packet the server reports with an error status
+  ("server errors"), the packets of a reply whose lengths do not add up
+  ("bad replies"), a packet cut to a smaller TD, URBs failed as a whole,
+  packets flushed when the guest stops the stream. All in `stat` (one
+  line per stream), the first five drops also in the log.
+- The stream stops on Stop Endpoint, Configure Endpoint (drop, as
+  SET_INTERFACE to alt 0 does), Reset Device, Disable Slot, port and
+  controller reset, detach: the queue is emptied, the URBs are unlinked;
+  replies still coming are read and thrown away (a generation number).
+- Wire format: CMD_SUBMIT with number_of_packets and the descriptor
+  array after the header; RET_SUBMIT's IN data packed (each packet's
+  actual_length, in order, as the Linux stub and usbipd-win send for
+  Linux's vhci), then the descriptors. Checked: actual_length at most
+  packets x packet size; number_of_packets the one sent (or 0 with no
+  data); each packet at most the packet size, and their sum equal to
+  actual_length (else the URB's packets are dropped and counted, the
+  connection stays). A larger total or another packet count is a protocol
+  error (disconnect). Data and descriptors are read into the receiver's
+  own buffer and copied into the queue under the lock only while the URB
+  and the stream generation are unchanged (AUD-01, AUD-17).
+- Control requests (UVC probe/commit, camera terminal, processing unit,
+  extension unit GET/SET, SET_INTERFACE) pass through unchanged as
+  control transfers; vslop does not filter class requests or unit IDs.
+- Budget: at most 2 streams per device, 8 table slots of the device's 32
+  kept for control and bulk, 4 MB of queues per device.
 
 ## Manager
 
@@ -267,6 +308,12 @@ attach/detach over the control pipe (`usb attach BUSID`,
   (bulk echo, an interrupt IN endpoint that never answers, for unlinks);
   fault modes for the client tests (oversized length, unknown seqnum,
   disconnect in the middle of a transfer, garbage).
+  Two UVC cameras (3-1, 3-2), shaped like a two-camera scanner: MJPEG
+  only, 640x480 / 1280x720 / 1280x1024 at 10 fps, auto exposure and
+  exposure time, gain, a vendor extension unit, alt settings with 512,
+  1024 and 3 x 1024 bytes per microframe; they stream on their own clock
+  (a microframe with no URB queued is lost, as on hardware), and every
+  frame carries a counter and the camera's settings.
 - `tests/test_usb_pass.sh` (+ `.c`): the xHCI driven through its
   registers on the stub machine, real sockets to the fake server:
   enumeration, bulk round trips, stall, unlink by Stop Endpoint, every
@@ -275,4 +322,14 @@ attach/detach over the control pipe (`usb attach BUSID`,
 - `tests/test_usb_pass_linux.sh`: Alpine's kernel with xhci and
   usb-storage on KVM reads the fake mass-storage disk (high speed and
   SuperSpeed).
-- fuzz target `usbip` (`tests/fuzz/fuzz_usbip.c`).
+- `tests/test_usb_pass.sh` also: hostile isochronous replies (sums that
+  do not add up, oversize packets, another packet count, a full queue,
+  replies after a stop) and their races with the sender and a restart,
+  step by step, under ASan and TSan; a camera's stream through Isoch TDs,
+  a guest that stops taking packets (drops counted), Stop Endpoint.
+- `tests/test_usb_isoch_linux.sh`: both cameras in a Linux guest with
+  uvcvideo, captured at once (`tests/uvc_capture.c`): every frame, in
+  order, with the exposure, gain and extension unit control the guest
+  set.
+- fuzz target `usbip` (`tests/fuzz/fuzz_usbip.c`), an isochronous stream
+  included.
