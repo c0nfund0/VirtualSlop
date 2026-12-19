@@ -134,7 +134,7 @@ SECURITY.md. Update the row and its STATE.md entry together.
 | Background VMs, close dialog | power button (`test_power_button.sh`) | power button shuts Windows 11 down | `-display none`, `-attach`, `-service`, the close dialog and tray icon |
 | vslop-manager.exe, `-config`, vslop_mgr.py | `--selftest` under Wine; vslop_mgr.py tests | vslop_mgr.py in use on the host (an older copy) | vslop-manager.exe; reinstall vslop_mgr.py for the newer options |
 | Crashed state (`-on-crash`) | `test_crash_linux.sh` | real emulator failure, crashtest on CPU 0/1, reset | the window title, `-attach`, snapshot while crashed |
-| Process sandbox (`-sandbox`) | `test_sandbox.sh`, whole suite with it on | Linux `-kernel`, Ubuntu desktop; probe refused | `-service`, `-attach`, close dialog/tray, "Open received files", Windows guests |
+| Process sandbox (always on; no `-sandbox` since 2026-12-19) | `test_sandbox.sh` (incl. `-sandbox` refused, old `sandbox =` ignored, `SANDBOX_DEBUG` log mode), whole suite with it on | Linux `-kernel`, Ubuntu desktop; probe refused | `-service`, `-attach`, close dialog/tray, "Open received files", Windows guests |
 | Build hardening, version | `test_hardening.sh` | hardened MinGW vslop.exe boots Linux | the MSVC flags (not compiled yet) |
 | HD Audio (`-audio`) | Alpine `snd-hda-intel` plays two tones, WAV checked (`test_hda_linux.sh`); ALSA host sink into PulseAudio | - | all of it: waveOut, Windows' HD Audio driver, MSVC build |
 

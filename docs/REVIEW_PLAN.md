@@ -58,7 +58,7 @@ Status: **valid** (still true at 81b5f41), **fixed**, **partly**,
 | F3 | Run all of `make test` + fuzz reproducers in CI under ASan/UBSan | valid (checked: 34 of the 49 scripts in `make test` are not in `linux-tests.yml`; none of the 9 files in `tests/fuzz/repro/` runs anywhere, against CODING.md 7.3) | P1 | M | `.github/workflows/linux-tests.yml`, `Makefile` (`test`), new `tests/test_fuzz_repro.sh` | owner OK for workflows |
 | F4 | Hardened release builds (stack protector, FORTIFY, RELRO/now, CFG, CET) | valid (checked: Makefile `-O2 -std=gnu11 -Wall -Wextra`; build.bat `cl /O2 /W3`, `gcc -O2 -Wall`; CODING.md 6 asks for them, backlog item 1 open) | P1 | S | `Makefile` (CFLAGS/LDFLAGS lines), `build.bat` | - |
 | F5 | libtpms 0.9.6 has CVE-2025-49133 (guest-reachable); bump, pin, checksum | valid (checked: `tools/build_mingw_tpm.sh` `LIBTPMS=0.9.6`, `OPENSSL=3.0.15`, `curl` without checksum). The Windows TPM build is what runs Windows 11 on the bench. Linux build uses Ubuntu's 0.9.3-0ubuntu1.22.04.x; confirm its changelog carries the fix | **P0** | S | `tools/build_mingw_tpm.sh` | - |
-| F6 | Sandbox the VMM process (restricted token/AppContainer + job object; seccomp + Landlock) | **done in part (WP-H, 2026-12-19):** `-sandbox` (default on): Linux no_new_privs + Landlock + seccomp allow-list; Windows job object + mitigation policies + privileges removed. Not done: AppContainer/restricted token (needs a WHP experiment) | P2 | L | `src/vslop.c`, `src/vslop_kvm.c`, new `src/host/sandbox_win.c` / `sandbox_posix.c` | F2 (sockets/pipes opened first), WP-G |
+| F6 | Sandbox the VMM process (restricted token/AppContainer + job object; seccomp + Landlock) | **done in part (WP-H, 2026-12-19):** the process sandbox, always on (no option since 2026-12-19, owner's decision): Linux no_new_privs + Landlock + seccomp allow-list; Windows job object + mitigation policies + privileges removed. Not done: AppContainer/restricted token (needs a WHP experiment) | P2 | L | `src/vslop.c`, `src/vslop_kvm.c`, new `src/host/sandbox_win.c` / `sandbox_posix.c` | F2 (sockets/pipes opened first), WP-G |
 
 ### 2.2 Security table
 
@@ -350,7 +350,11 @@ worktree-agent-afbe2bfe18f5d6428):** `-sandbox on|off` (default on;
 SECURITY.md "The process sandbox"). Linux: no_new_privs, Landlock (paths
 from the options only; no TCP bind; per-thread entry in `host_thread()`),
 seccomp-bpf allow-list with argument checks, `VSLOP_DEBUG=sandbox` log
-mode. Windows: job object (one process, UI limits), six mitigation
+mode. **Always on since 2026-12-19 (owner: "sandbox should not be an
+option at all"):** `-sandbox` removed (refused, also by vslop_mgr.py),
+`sandbox =` in an old `-config` ignored with a note, the log mode only in
+`make SANDBOX_DEBUG=1` developer builds; reduced only for the Linux SDL
+window and `-audio host` (no_new_privs only, stated in `stat`). Windows: job object (one process, UI limits), six mitigation
 policies, token privileges removed; run on WHP (Linux guest, Ubuntu live
 desktop through OVMF; escape probe refused). Left: AppContainer /
 restricted token / low integrity (needs a WHP experiment and a relaunch;

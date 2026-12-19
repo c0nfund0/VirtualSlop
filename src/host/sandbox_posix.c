@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * sandbox_posix.c - the Linux side of -sandbox (core/sandbox.h).
+ * sandbox_posix.c - the Linux side of the process sandbox (core/sandbox.h).
  *
  * 1. PR_SET_NO_NEW_PRIVS: no set-uid/file-capability gains through exec
  *    (and the precondition of the other two for an unprivileged process).
@@ -15,16 +15,18 @@
  *    later threads inherit it.
  * 3. seccomp-bpf (x86-64): an allow-list of the system calls vslop uses
  *    after start-up, found by running the guest tests under strace -f and
- *    with VSLOP_DEBUG=sandbox. Arguments are checked where that is cheap:
+ *    with VSLOP_DEBUG=sandbox in a SANDBOX_DEBUG build. Arguments are checked where that is cheap:
  *    no PROT_EXEC in mmap/mprotect (no new code), ioctl only KVM's
  *    (type 0xAE) and a few terminal/socket ones, clone only for threads
  *    (clone3 answers ENOSYS so glibc falls back to clone), socket only
  *    AF_INET, tgkill only to this process, rt_sigaction never for SIGSYS
  *    (the handler below cannot be replaced). Anything else raises SIGSYS:
- *    the handler names the call and ends vslop (exit 159). With
- *    VSLOP_DEBUG=sandbox at start, the handler logs each call once and
- *    makes it itself (from one fixed instruction the filter lets through),
- *    so a missing entry can be found without stopping: not a sandbox then.
+ *    the handler names the call and ends vslop (exit 159). Only in a build
+ *    made with -DSANDBOX_DEBUG (make SANDBOX_DEBUG=1, for developers):
+ *    with VSLOP_DEBUG=sandbox at start, the handler logs each call once
+ *    and makes it itself (from one fixed instruction the filter lets
+ *    through), so a missing entry can be found without stopping - not a
+ *    sandbox then, which is why a default build has no such mode.
  *
  * Raw kernel interfaces only (linux/seccomp.h, linux/filter.h; Landlock's
  * constants are written out below because older headers lack the newer
@@ -115,7 +117,7 @@ static void ll_add_pending(void)
 
 void host_sandbox_prepare(void)
 {
-    if (!g_sandbox || g_sandbox_lite) return;
+    if (g_sandbox_lite) return;
     ll_abi = (int)syscall(SYS_landlock_create_ruleset, NULL, 0, LL_VERSION);
     if (ll_abi < 1) {
         sandbox_note("Landlock not available (%s): files are not restricted", strerror(errno));
@@ -149,13 +151,18 @@ void host_sandbox_thread_child(int token)
 
 /* ------------------------------------------------------------ seccomp */
 #if defined(__x86_64__)
+#ifdef SANDBOX_DEBUG
 static int sbx_log_mode;
 static int sbx_log_fd = -1;   /* VSLOP_SANDBOX_LOG=FILE (log mode): the lines go there too, for test runs */
+#else
+enum { sbx_log_mode = 0, sbx_log_fd = -1 };   /* a default build always enforces */
+#endif
 static pid_t sbx_pid;
 static unsigned char sbx_logged[1024];
 
+#ifdef SANDBOX_DEBUG
 /* The one syscall instruction the filter lets through in log mode: the
- * SIGSYS handler makes the blocked call from here. */
+ * SIGSYS handler makes the blocked call from here. Not in a default build. */
 long sbx_passthru(long nr, long a1, long a2, long a3, long a4, long a5, long a6);
 extern const char sbx_passthru_ret[];
 __asm__(".text\n"
@@ -169,6 +176,7 @@ __asm__(".text\n"
         "sbx_passthru_ret:\n"
         "  ret\n"
         ".size sbx_passthru, .-sbx_passthru\n");
+#endif
 
 static const struct { int nr; const char *name; } sbx_names[] = {
     { SYS_execve, "execve" }, { SYS_execveat, "execveat" }, { SYS_fork, "fork" }, { SYS_vfork, "vfork" },
@@ -201,13 +209,17 @@ static void sbx_sigsys(int sig, siginfo_t *si, void *ctx)
         sbx_put_num(&o, (unsigned long)nr);
         if (name) { sbx_put(&o, " ("); sbx_put(&o, name); sbx_put(&o, ")"); }
         sbx_put(&o, sbx_log_mode ? " (VSLOP_DEBUG=sandbox: allowed)\n"
-                                 : "; vslop stops (-sandbox off, or VSLOP_DEBUG=sandbox to log instead)\n");
+                                 : "; vslop stops (the sandbox is always on)\n");
         if (write(2, msg, (size_t)(o - msg)) < 0) { }
         if (sbx_log_fd >= 0 && write(sbx_log_fd, msg, (size_t)(o - msg)) < 0) { }
     }
     if (!sbx_log_mode) syscall(SYS_exit_group, 128 + SIGSYS);
+#ifdef SANDBOX_DEBUG
     greg_t *g = uc->uc_mcontext.gregs;
     g[REG_RAX] = sbx_passthru(nr, g[REG_RDI], g[REG_RSI], g[REG_RDX], g[REG_R10], g[REG_R8], g[REG_R9]);
+#else
+    (void)uc;
+#endif
 }
 
 /* The filter, built in place. */
@@ -281,6 +293,7 @@ static int sbx_build(void)
     LD(NR_OFF);
     emit(BPF_JMP | BPF_JGE | BPF_K, 0x40000000u, 0, 1);   /* x32 system calls */
     RET(SECCOMP_RET_KILL_PROCESS);
+#ifdef SANDBOX_DEBUG
     if (sbx_log_mode) {   /* the handler's own call goes through */
         uint64_t ip = (uint64_t)(uintptr_t)sbx_passthru_ret;
         LD(offsetof(struct seccomp_data, instruction_pointer));
@@ -290,6 +303,7 @@ static int sbx_build(void)
         RET(ALLOW);
         LD(NR_OFF);
     }
+#endif
     for (size_t i = 0; i < sizeof sbx_plain / sizeof sbx_plain[0]; i++) allow(sbx_plain[i]);
     allow_unless_bits(SYS_mmap, 2, PROT_EXEC);
     allow_unless_bits(SYS_mprotect, 2, PROT_EXEC);
@@ -330,10 +344,12 @@ static int sbx_build(void)
 
 static void sbx_log_open(void)   /* before Landlock */
 {
+#ifdef SANDBOX_DEBUG
     static int seen, on;
     sbx_log_mode = debug_on("sandbox", &seen, &on);
     const char *lf = getenv("VSLOP_SANDBOX_LOG");
     if (sbx_log_mode && lf && *lf) sbx_log_fd = open(lf, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+#endif
 }
 static void sbx_seccomp(void)
 {
@@ -348,7 +364,7 @@ static void sbx_seccomp(void)
     struct sock_fprog prog = { (unsigned short)sfn, sf };
     long r = syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_TSYNC, &prog);
     if (r != 0) { sandbox_note("seccomp refused (%s), not applied", r > 0 ? "a thread could not be synchronised" : strerror(errno)); return; }
-    sandbox_note(sbx_log_mode ? "seccomp allow-list in LOG mode (VSLOP_DEBUG=sandbox: blocked calls are logged and allowed)"
+    sandbox_note(sbx_log_mode ? "seccomp allow-list in LOG mode (SANDBOX_DEBUG build, VSLOP_DEBUG=sandbox: blocked calls are logged and allowed)"
                               : "seccomp allow-list");
 }
 #else
@@ -358,7 +374,6 @@ static void sbx_seccomp(void) { sandbox_note("seccomp: only built for x86-64"); 
 
 void host_sandbox_apply(void)
 {
-    if (!g_sandbox) return;
     tzset();   /* the time zone file, read now */
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0) sandbox_note("no new privileges");
     else sandbox_note("no_new_privs refused (%s)", strerror(errno));
