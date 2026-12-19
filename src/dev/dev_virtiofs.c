@@ -43,6 +43,9 @@ int vfs_name_ok(const char *name, size_t len)
 #define VFS_REQ_MAX     (VFS_MAX_IO + 4096u)
 #define VFS_ROOT        1u          /* FUSE_ROOT_ID: node index 1, generation 0 */
 #define VFS_QSIZE       1024        /* request queue: room for 1 MB requests without indirect descriptors */
+#define VFS_REQ_COST    4096u       /* work charged per request, besides its bytes (AUD-04) */
+#define VFS_ENT_COST    32u         /* per directory entry walked past in a seek */
+#define VFS_STAT_COST   512u        /* per entry READDIRPLUS looks up on the host */
 
 VfsShare *vfs_shares[VFS_MAX_SHARES];
 int vfs_nshares;
@@ -827,14 +830,18 @@ static int vfs_op_readdir(VfsShare *s, VfsReq *q, int plus)
     uint32_t size = vfs_g32(q->b + 16);
     if (size > VFS_MAX_IO) size = VFS_MAX_IO;
     if (size > q->room) size = (uint32_t)q->room;
-    if (want != h->pos) {   /* seek: count from the start again */
-        hfs_list_rewind(h->l);
-        h->pos = 0; h->stash = 0;
-        while (h->pos < want) {
+    if (want != h->pos) {
+        /* seek: forward from here, backward by counting from the start
+         * again; at most VFS_SEEK_MAX entries walked per request (AUD-04),
+         * each charged to the doorbell's budget */
+        if (want < h->pos) { hfs_list_rewind(h->l); h->pos = 0; h->stash = 0; }
+        for (uint32_t k = 0; h->pos < want; k++) {
+            if (k == VFS_SEEK_MAX) return -VFS_EINVAL;
             int r = vfs_dir_peek(h);
             if (r < 0) return r;
             if (r == 0) break;
             h->stash = 0; h->pos++;
+            s->work += VFS_ENT_COST;
         }
     }
     HfsH d = HFS_NONE;
@@ -859,6 +866,7 @@ static int vfs_op_readdir(VfsShare *s, VfsReq *q, int plus)
             int dot = h->pos < 2;
             if (!dot) {
                 if (!walked) { if (vfs_walk(s, dn, &d) == 0) walked = 1; else d = HFS_NONE; }
+                s->work += VFS_STAT_COST;
                 if (walked && hfs_stat(d, h->sname, &a) == 0) {
                     node = vfs_node_get(s, dn, h->sname, nl);   /* 0 if full: entry without attributes */
                     type = a.mode & 0170000; ino = a.ino;
@@ -959,19 +967,45 @@ static void vfs_serve(VfsShare *s, int qi)
     vfs_p32(s->rep + 4, (uint32_t)(r < 0 ? r : 0));
     vfs_p64(s->rep + 8, q.unique);
     uint64_t w = vio_write(&s->v, c, 0, s->rep, len);
+    s->work += w;
     virtq_push(&s->v, qi, c, (uint32_t)w);
 }
 
-static void vfs_notify(VirtioDev *v, int qi)
+/* Queue qi: what is waiting, at most VFS_KICK_BYTES of work (bytes copied
+ * in and out, host I/O, VFS_REQ_COST per request) and one queue's worth
+ * of requests per doorbell (AUD-04); the rest from vfs_poll(). */
+static void vfs_run(VfsShare *s, int qi)
 {
-    VfsShare *s = v->ctx;
-    for (int k = 0; k < VFS_QSIZE; k++) {
-        int r = virtq_pop(v, qi, &s->chain);
+    s->more &= ~(1u << qi);
+    s->work = 0;
+    for (int k = 0;; k++) {
+        if (k == VFS_QSIZE || s->work >= VFS_KICK_BYTES) {
+            s->more |= 1u << qi;
+            s->pauses++;
+            kick();   /* CPU 0 to machine_poll() soon */
+            return;
+        }
+        int r = virtq_pop(&s->v, qi, &s->chain);
         if (r <= 0) return;
+        s->work += VFS_REQ_COST + s->chain.rd_len;   /* WRITE: the host I/O is its length */
         vfs_serve(s, qi);
     }
 }
-static void vfs_dev_reset(VirtioDev *v) { vfs_forget_all(v->ctx); }
+static void vfs_notify(VirtioDev *v, int qi)
+{
+    if (qi == 0 || qi == 1) vfs_run(v->ctx, qi);
+}
+/* From machine_poll(): the requests a long batch left. */
+void vfs_poll(void)
+{
+    for (int i = 0; i < vfs_nshares; i++) {
+        VfsShare *s = vfs_shares[i];
+        if (!s || !s->more) continue;
+        for (int qi = 0; qi < 2; qi++)
+            if (s->more & (1u << qi)) vfs_run(s, qi);
+    }
+}
+static void vfs_dev_reset(VirtioDev *v) { VfsShare *s = v->ctx; s->more = 0; vfs_forget_all(s); }
 
 static void vfs_pci_add_n(int n)
 {

@@ -196,6 +196,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             (void)display_take_dirty(r);
             break; }
         }
+        vgpu_poll();   /* as machine_poll() does: what a long batch left (AUD-05) */
         if (vgpu.mem_used > VGPU_MEM_BUDGET) abort();
     }
     pci_reset();          /* everything back: a machine reset frees all resources */

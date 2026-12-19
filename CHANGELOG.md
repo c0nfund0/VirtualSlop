@@ -42,6 +42,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
   folder and asks before using them (AUD-15).
 - `tools/build_ovmf.sh` pins EDK2 by commit, not only by tag; the search
   for a VM's `.vbox` reads at most 64 MB of `.vbox` files (AUD-20, part).
+- virtio-fs, virtio-gpu and virtio-net transmit do a bounded amount of work
+  per doorbell (16 MB, 32 MB and 4 MB) and finish the rest from the
+  machine's poll, so a guest can no longer hold the device lock for
+  seconds with one queue full of large requests; a virtio-fs READDIR
+  offset ahead of the handle walks forward instead of from the start, at
+  most 1M entries (AUD-04, AUD-05, AUD-08; SECURITY.md).
 
 ## [0.2.0] - 2026-12-19
 

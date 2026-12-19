@@ -96,7 +96,7 @@ static const MachDev machine_devs[] = {
     { "i8042 queue",  NULL,                  NULL,          i8042_fill,    NULL },
     { "bios mouse",   NULL,                  NULL,          mouse_poll,    NULL },
     { "vga",          vga_register,          NULL,          NULL,          NULL },   /* PCI 00:02.0, before pci_register() creates the functions */
-    { "virtio-gpu",   virtio_gpu_register,   NULL,          NULL,          NULL },   /* -vga virtio: the same function as virtio-vga */
+    { "virtio-gpu",   virtio_gpu_register,   NULL,          vgpu_poll,     NULL },   /* -vga virtio: the same function as virtio-vga */
     { "pci",          pci_register,          pci_reset,     NULL,          NULL },
     { "ata",          ata_register,          ata_reset,     NULL,          NULL },
     { "ahci",         ahci_register,         NULL,          NULL,          NULL },
@@ -108,7 +108,7 @@ static const MachDev machine_devs[] = {
     { "nat",          NULL,                  NULL,          net_poll,      NULL },   /* behind either card */
     { "xhci",         xhci_register_opt,     NULL,          xhci_poll,     NULL },
     { "tpm",          tpm_register,          tpm_reset,     NULL,          NULL },   /* only with -tpm; reset = a TPM power cycle */
-    { "virtio-fs",    virtiofs_register,     NULL,          NULL,          NULL },   /* one device per -share */
+    { "virtio-fs",    virtiofs_register,     NULL,          vfs_poll,      NULL },   /* one device per -share */
     { "virtio-serial",virtio_serial_register,NULL,          vser_poll,     NULL },   /* -agent: the guest agent's port */
     { "virtio-input", virtio_input_register, NULL,          vin_poll,      NULL },   /* -virtio-input: keyboard and tablet */
     { "virtio-blk",   virtio_blk_register,   NULL,          vblk_poll,     NULL },   /* -hd-bus virtio: -hda on virtio-blk */

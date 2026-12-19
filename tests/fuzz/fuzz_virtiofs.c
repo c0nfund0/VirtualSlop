@@ -303,6 +303,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             fuse(26, 0, (const uint8_t *)"\x07\0\0\0\x1f\0\0\0\0\0\0\0\0\0\0\0", 16, 80);
             nids = 1; nfhs = 0;
         }
+        vfs_poll();   /* as machine_poll() does: what a long batch left (AUD-04) */
     }
     mw(0x14, 1, 0);   /* reset: closes every host handle */
     check_outside();

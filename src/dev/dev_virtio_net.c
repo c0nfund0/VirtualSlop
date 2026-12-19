@@ -39,6 +39,7 @@ static int vnet_has(uint64_t f) { return (vn.v.drv_features & f) == f; }
 static void vnet_send(const uint8_t *p, uint32_t len)
 {
     vn.tx_frames++;
+    vn.tx_work += len;
     nst.out++; nst.out_b += len;
     VNET_TO_BACKEND(p, len);
 }
@@ -131,6 +132,7 @@ static void vnet_tx_one(void)
         if (gso == VNET_GSO_TCPV4 && l3 == 14 && len - l3 <= 65535 && len >= 34 && net_backend_whole_tso()) {
             nu_put16(p + l3 + 2, len - l3);
             vn.tx_frames++;
+            vn.tx_work += len;
             nst.tso_whole++; nst.out++; nst.out_b += len;
             VNET_TO_BACKEND(p, len);
             return;
@@ -143,26 +145,33 @@ static void vnet_tx_one(void)
     vnet_send(p, len);
 }
 
-/* The transmit queue: everything waiting, with kicks off meanwhile. */
+/* The transmit queue: everything waiting, with kicks off meanwhile, at
+ * most VNET_TX_PASSES passes and VNET_TX_WORK_MAX bytes (AUD-08); the
+ * rest from vnet_poll(), with the kicks still off. */
 static void vnet_tx_run(void)
 {
     VirtioDev *v = &vn.v;
     int any = 0;
     vn.tx_more = 0;
+    vn.tx_work = 0;
     if (!vnet_running()) return;
     for (int pass = 0;; pass++) {
         if (pass == VNET_TX_PASSES) { vn.tx_more = 1; break; }   /* net_poll() comes back */
         virtq_set_notify(v, 1, 0);
         for (int k = 0; k < VNET_QSIZE; k++) {
+            if (vn.tx_work >= VNET_TX_WORK_MAX) { vn.tx_more = 1; goto out; }
             int r = virtq_pop(v, 1, &vn.ch);
             if (r <= 0) break;
             uint16_t head = vn.ch.head;
+            vn.tx_work += vn.ch.rd_len;   /* copied in */
             vnet_tx_one();
             virtq_push_id(v, 1, head, 0);
             any = 1;
         }
         if (!vnet_running() || !virtq_set_notify(v, 1, 1)) break;
     }
+out:
+    if (vn.tx_more) { vn.tx_pauses++; kick(); }   /* CPU 0 to machine_poll() soon */
     if (!any) return;
     nst.batches++;
     net_backend_flush();   /* the batch is over: one host send and one ACK per connection */

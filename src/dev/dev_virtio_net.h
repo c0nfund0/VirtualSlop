@@ -43,9 +43,10 @@
  *    VNET_TX_MAX / 8 segments (gso_size of 8 or less is refused);
  *  - a received frame uses at most VNET_RX_MAXBUF buffers; one that needs
  *    more is dropped, and the buffers it took are given back unused;
- *  - per kick, at most VNET_TX_PASSES passes of a queue's worth of packets:
- *    a guest that keeps adding cannot keep the vCPU here (net_poll()
- *    finishes what is left).
+ *  - per kick, at most VNET_TX_PASSES passes of a queue's worth of packets
+ *    and VNET_TX_WORK_MAX bytes copied in and sent (the e1000e's
+ *    E1K_TX_WORK_MAX; AUD-08): a guest that keeps adding cannot keep the
+ *    vCPU here (net_poll() finishes what is left, CPU 0 kicked to it).
  * Not done: snapshots of this device (dev_virtio.h's transport has no
  * save/load yet either, docs/CODING.md 1.5).
  */
@@ -56,6 +57,7 @@
 
 #define VNET_TX_MAX      (65536u + 256u)
 #define VNET_RX_MAXBUF   128u
+#define VNET_TX_WORK_MAX (4u << 20)   /* bytes per vnet_tx_run() (AUD-08) */
 
 #define VNET_F_CSUM        (1ull << 0)
 #define VNET_F_GUEST_CSUM  (1ull << 1)
@@ -81,8 +83,9 @@ struct vn_state {
     uint8_t seg[VNET_TX_MAX];          
     uint8_t rxb[65536 + 128];          
     struct { uint16_t head; uint32_t len; } rxu[VNET_RX_MAXBUF];
-    int tx_more;                       
-    uint64_t rx_frames, tx_frames, notifies;
+    int tx_more;                       /* packets left for vnet_poll() (net_poll()) */
+    uint64_t tx_work;                  /* bytes copied in + sent out in this vnet_tx_run() */
+    uint64_t rx_frames, tx_frames, notifies, tx_pauses;
 };
 extern struct vn_state vn;
 #ifndef VNET_TO_BACKEND             /* a test may catch the frames instead */

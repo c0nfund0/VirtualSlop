@@ -26,6 +26,7 @@ static int fails, checks;
 static uint8_t caught[64][70000];
 static uint32_t caught_n[64];
 static int ncaught, pass_on;
+static uint64_t caught_bytes;   /* every byte handed to the backend */
 /* reenter: the NAT answers the guest from inside the transmit (as it can on
  * WHP: a segment from the guest, an ACK or data back at once) with this
  * frame, which needs several receive buffers */
@@ -43,6 +44,7 @@ static void tv_catch(const uint8_t *p, uint32_t n)
     }
     if (ncaught < 64 && n <= sizeof caught[0]) { memcpy(caught[ncaught], p, n); caught_n[ncaught] = n; }
     ncaught++;
+    caught_bytes += n;
     if (pass_on) net_backend_tx(p, n);
 }
 
@@ -450,6 +452,44 @@ static void test_hostile(void)
     CHECK(drv_setup(FEAT_ALL) && !(status() & 0x40), "reset clears it");
 }
 
+/* AUD-08: one kick does at most VNET_TX_WORK_MAX bytes; the rest comes
+ * from vnet_poll() (net_poll()), in order, and all of it gets done. A
+ * full ring of 60 KB TSO packets used to go out in one kick (~15 MB). */
+static void test_budget(void)
+{
+    CHECK(drv_setup(FEAT_ALL), "set up");
+    uint32_t n = mk_tcp4(60000, 1, 0x18);
+    uint8_t h[12];
+    vhdr(h, VNET_HDR_F_NEEDS_CSUM, VNET_GSO_TCPV4, 54, 1460, 34, 16);
+    g_put(TXB, h, 12); g_put(TXB + 12, pkt, n);
+    uint16_t u0 = used_idx(1);
+    for (uint32_t i = 0; i < QN; i++) {   /* the whole ring, one buffer for all */
+        uint16_t s = (uint16_t)(tx_slot % QN);
+        desc(1, s, TXB, 12 + n, 0, 0);
+        avail_add(1, s);
+        tx_slot++;
+    }
+    ncaught = 0; caught_bytes = 0;
+    uint64_t pauses = vn.tx_pauses;
+    qkick(1);
+    uint16_t done = (uint16_t)(used_idx(1) - u0);
+    CHECK(caught_bytes <= VNET_TX_WORK_MAX + n && done < QN, "one kick: at most %u bytes (%llu bytes, %u of %u packets)",
+          VNET_TX_WORK_MAX + n, (unsigned long long)caught_bytes, done, QN);
+    CHECK(done > 0 && vn.tx_more && vn.tx_pauses == pauses + 1, "the rest left for vnet_poll() (more %d)", vn.tx_more);
+    int polls = 0, big = 0;
+    while (vn.tx_more && polls < 1000) {
+        uint64_t b0 = caught_bytes;
+        vnet_poll();
+        if (caught_bytes - b0 > VNET_TX_WORK_MAX + n) big++;
+        polls++;
+    }
+    done = (uint16_t)(used_idx(1) - u0);
+    CHECK(!vn.tx_more && done == QN && ncaught == (int)QN, "all %u packets out after %d polls (%u back, %d out)", QN, polls, done, ncaught);
+    CHECK(polls >= 2 && !big, "%d polls, %d over the budget", polls, big);
+    CHECK(caught_bytes == (uint64_t)QN * n, "every byte once (%llu)", (unsigned long long)caught_bytes);
+    CHECK(!(status() & 0x40), "device fine");
+}
+
 static void test_options(void)
 {
     CHECK(net_option("user") && g_net && g_net_nohost && !g_net_restrict && g_net_virtio, "user: virtio-net, no host access, the defaults");
@@ -481,6 +521,7 @@ int main(void)
     fprintf(stderr, "-- rx\n");      test_rx();
     fprintf(stderr, "-- reentry\n"); test_reentry();
     fprintf(stderr, "-- hostile\n"); test_hostile();
+    fprintf(stderr, "-- budget\n");  test_budget();
     fprintf(stderr, "-- options\n"); test_options();
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
