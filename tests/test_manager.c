@@ -8,6 +8,7 @@
  * UBSan by tests/test_manager.sh.
  */
 #include "manager_core.h"
+#include "manager_capt.h"
 
 static int fails, checks;
 #define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -770,8 +771,89 @@ static void net_tests(void)
     CHECK(!mgr_net_set(n, sizeof n, "restrict=internet", 1), "too long refused");
 }
 
+/* the Captures window's logic (src/manager_capt.h): which names from the
+ * capture folder are listed (hostile ones too), Rename's check, the
+ * folder, sorting */
+static void capt_tests(void)
+{
+    static const char *const good[] = { "vslop-20261219-101500.png", "Shot.PNG", "a.jpg", "b.JPEG", "rec.mp4", "old.avi",
+                                        "työ kuva 💾.png", "v1.2.png", "con1.png", "comx.png", "nul_.png", ".x.png" };
+    for (size_t i = 0; i < sizeof good / sizeof good[0]; i++) CHECK(capt_name_ok(good[i]), "listed: %s", good[i]);
+    static const char *const bad[] = { "", ".png", "x.txt", "x.png.exe", "x", "a/b.png", "a\\b.png", "c:x.png", "..png", "a..b.png",
+                                       "../x.png", "x.png.", "x.png ", " x.png", "x\ty.png", "x\033[2Jy.png", "x\x7fy.png",
+                                       "x\xc2\x9b" "2Jy.png", "x\xe2\x80\xaegnp.exe.png", "x\xe2\x81\xa6y.png", "x\xef\xbb\xbfy.png",
+                                       "x\xff.png", "x\xc0\xaf.png", "x\xed\xa0\x80.png", "CON.png", "con.tar.png", "nul .png", "Aux.jpg",
+                                       "COM1.png", "lpt9.mp4", "com\xc2\xb9.png", "CONIN$.png", "conout$.avi", "a?b.png", "a*b.png",
+                                       "a<b.png", "a|b.png", "a\"b.png" };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) CHECK(!capt_name_ok(bad[i]), "refused: [%s]", bad[i]);
+    char longn[CAPT_NAME_MAX + 8];
+    memset(longn, 'a', sizeof longn);
+    memcpy(longn + CAPT_NAME_MAX - 4, ".png", 5);
+    CHECK(capt_name_ok(longn), "a name of %d bytes listed", CAPT_NAME_MAX);
+    memset(longn, 'a', sizeof longn);
+    memcpy(longn + CAPT_NAME_MAX - 3, ".png", 5);
+    CHECK(!capt_name_ok(longn), "a name of %d bytes refused", CAPT_NAME_MAX + 1);
+    CHECK(capt_kind("A.Jpeg") == CAPT_JPG && capt_kind("x.MP4") == CAPT_MP4 && capt_kind("x.avi") == CAPT_AVI && capt_kind("x.gif") < 0, "kinds");
+    CHECK(capt_is_picture(CAPT_PNG) && capt_is_picture(CAPT_JPG) && !capt_is_picture(CAPT_MP4), "pictures");
+
+    char out[CAPT_NAME_MAX + 1], why[200];
+    CHECK(capt_rename_check("a.png", "  holiday  ", out, sizeof out, why, sizeof why) && !strcmp(out, "holiday.png"), "extension added: %s", out);
+    CHECK(capt_rename_check("a.png", "v1.2", out, sizeof out, why, sizeof why) && !strcmp(out, "v1.2.png"), "a dot, no capture extension: %s", out);
+    CHECK(capt_rename_check("a.png", "Holiday.PNG", out, sizeof out, why, sizeof why) && !strcmp(out, "Holiday.PNG"), "same extension typed: %s", out);
+    CHECK(capt_rename_check("a.jpg", "b.jpeg", out, sizeof out, why, sizeof why), "jpg and jpeg are one kind");
+    CHECK(!capt_rename_check("a.png", "b.mp4", out, sizeof out, why, sizeof why) && strstr(why, ".png"), "another kind refused: %s", why);
+    CHECK(!capt_rename_check("a.png", "   ", out, sizeof out, why, sizeof why), "empty refused");
+    static const char *const rbad[] = { "../x", "..\\x", "a/b", "a\\b", "C:x", "x..y", "..", ".", "con", "COM1", "lpt1.png", "x.", "a\x01", "a?",
+                                        "a\xe2\x80\xae" "gnp", "a\xff" };
+    for (size_t i = 0; i < sizeof rbad / sizeof rbad[0]; i++) {
+        int ok = capt_rename_check("a.png", rbad[i], out, sizeof out, why, sizeof why);
+        CHECK(!ok, "rename to [%s] refused (got %s)", rbad[i], ok ? out : "");
+    }
+    memset(longn, 'b', sizeof longn);
+    longn[CAPT_NAME_MAX - 4] = 0;
+    CHECK(capt_rename_check("a.png", longn, out, sizeof out, why, sizeof why) && strlen(out) == CAPT_NAME_MAX, "longest name with its extension");
+    longn[CAPT_NAME_MAX - 4] = 'b'; longn[CAPT_NAME_MAX - 3] = 0;
+    CHECK(!capt_rename_check("a.png", longn, out, sizeof out, why, sizeof why), "one byte longer refused");
+    char small[8];
+    CHECK(!capt_rename_check("a.png", "longer", small, sizeof small, why, sizeof why), "out too small refused");
+
+    MgrVm vm;
+    memset(&vm, 0, sizeof vm);
+    char d[MGR_PATH];
+    cfg_win_paths = 1;
+    CHECK(capt_dir(&vm, "C:\\VMs\\A", d, sizeof d) && !strcmp(d, "C:\\VMs\\A\\screenshots"), "default folder: %s", d);
+    mgr_other_set(&vm, "capture-dir", "caps");
+    CHECK(capt_dir(&vm, "C:\\VMs\\A", d, sizeof d) && !strcmp(d, "C:\\VMs\\A\\caps"), "vm.cfg's, relative: %s", d);
+    mgr_other_set(&vm, "capture-dir", "D:\\pics");
+    CHECK(capt_dir(&vm, "C:\\VMs\\A", d, sizeof d) && !strcmp(d, "D:\\pics"), "vm.cfg's, absolute: %s", d);
+    snprintf(vm.extra, sizeof vm.extra, "-m 512 -capture-dir \"E:\\my caps\"");
+    CHECK(capt_dir(&vm, "C:\\VMs\\A", d, sizeof d) && !strcmp(d, "E:\\my caps"), "the extra options win: %s", d);
+    cfg_win_paths = 0;
+
+    CaptFile f[4];
+    memset(f, 0, sizeof f);
+    snprintf(f[0].name, sizeof f[0].name, "b.png"); f[0].mtime = 300; f[0].size = 10; f[0].kind = CAPT_PNG;
+    snprintf(f[1].name, sizeof f[1].name, "A.mp4"); f[1].mtime = 100; f[1].size = 99; f[1].kind = CAPT_MP4;
+    snprintf(f[2].name, sizeof f[2].name, "c.jpg"); f[2].mtime = 300; f[2].size = 5; f[2].kind = CAPT_JPG;
+    snprintf(f[3].name, sizeof f[3].name, "a.avi"); f[3].mtime = 200; f[3].size = 50; f[3].kind = CAPT_AVI;
+    capt_sort(f, 4, CAPT_BY_DATE, 1);
+    CHECK(!strcmp(f[0].name, "b.png") && !strcmp(f[1].name, "c.jpg") && !strcmp(f[2].name, "a.avi") && !strcmp(f[3].name, "A.mp4"),
+          "newest first, ties by name: %s %s %s %s", f[0].name, f[1].name, f[2].name, f[3].name);
+    capt_sort(f, 4, CAPT_BY_NAME, 0);
+    CHECK(!strcmp(f[0].name, "a.avi") && !strcmp(f[1].name, "A.mp4") && !strcmp(f[3].name, "c.jpg"), "by name, case ignored: %s %s", f[0].name, f[1].name);
+    capt_sort(f, 4, CAPT_BY_SIZE, 1);
+    CHECK(f[0].size == 99 && f[3].size == 5, "by size, largest first");
+    capt_sort(f, 4, CAPT_BY_KIND, 0);
+    CHECK(f[0].kind == CAPT_PNG && f[3].kind == CAPT_AVI, "by kind");
+    capt_size_text(512, d, sizeof d); CHECK(!strcmp(d, "512 bytes"), "%s", d);
+    capt_size_text(1536, d, sizeof d); CHECK(!strcmp(d, "1.5 KB"), "%s", d);
+    capt_size_text(5u << 20, d, sizeof d); CHECK(!strcmp(d, "5.0 MB"), "%s", d);
+    capt_size_text(3ull << 30, d, sizeof d); CHECK(!strcmp(d, "3.00 GB"), "%s", d);
+}
+
 int main(void)
 {
+    capt_tests();
     format2_tests();
     net_tests();
     service_tests();

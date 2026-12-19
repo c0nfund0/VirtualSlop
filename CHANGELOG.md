@@ -12,6 +12,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+- vslop-manager: a **Captures** window (toolbar button) lists the
+  selected VM's screenshots and recordings (its capture folder) with
+  thumbnails, kind, date and size, newest first, and opens, renames
+  (the extension stays; a taken name is refused) and deletes them (to the
+  Recycle Bin), or shows one in Explorer. Names from the folder are
+  treated as untrusted (SECURITY.md "Screenshots and recording"). Run
+  under Wine only; never on Windows.
+
 ### Changed
 - Machine snapshots (`snapshot save/load` on the control port) have no
   4 GB RAM limit any more: the file is written and read in pieces, and a
@@ -27,6 +36,13 @@ moves those lines under a new version heading (docs/RELEASING.md).
   after the rest of the file was checked, so the host needs no extra
   memory for it. A read that fails part-way through the RAM leaves the
   machine stopped as crashed (reset it).
+
+### Security
+- The TPM's state file (`-tpm`, or the default DISK.tpm) is written at
+  most once a second, at once before a snapshot, and at exit, instead of in
+  full (with an fsync) after every NV write a guest makes: a guest looping
+  NV writes could otherwise wear the host's SSD (SEC-013). If vslop itself
+  crashes, the file can miss the last second of TPM changes.
 
 ## [0.2.1] - 2026-12-19
 

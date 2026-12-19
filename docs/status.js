@@ -357,7 +357,7 @@ window.VSLOP_STATUS = {
       what: "`tests/test_tpm.sh` - TPM 2.0 device (`src/dev/dev_tpm.c` + libtpms) driven through its registers",
       where: "Linux, no virtualization (unit test)",
       status: "passed", date: "2026-12-16",
-      note: "A C harness plays the guest driver: locality request, cmdReady, command into the CRB buffer, START, response, goIdle. Startup, SelfTest, GetCapability, GetRandom, PCR_Extend/PCR_Read (checked against SHA-256), CreatePrimary ECC P-256 and RSA 2048, an NV index defined and written; it survives a TPM reset and a new process started from the state file. Also checks the ACPI TPM2 table and the DSDT device. No guest has used the TPM yet."
+      note: "A C harness plays the guest driver: locality request, cmdReady, command into the CRB buffer, START, response, goIdle. Startup, SelfTest, GetCapability, GetRandom, PCR_Extend/PCR_Read (checked against SHA-256), CreatePrimary ECC P-256 and RSA 2048, an NV index defined and written; 1000 NV writes write the state file at most once a second, the last change at exit (SEC-013); it survives a TPM reset and a new process started from the state file. Also checks the ACPI TPM2 table and the DSDT device. No guest has used the TPM yet."
     },
     {
       id: "lin-virtiofs", target: false,
@@ -582,7 +582,10 @@ window.VSLOP_STATUS = {
           why: "Run on Windows (2026-12-19) with one of the owner's VirtualBox machines; large VMs moved or copied have not been tried.",
           note: "Small XML reader that refuses DOCTYPE and entities; VirtualBox's files are only read. A disk with snapshots is opened through its .vbox. Copying is offered only when the disks fit with 2 GB to spare. Unit-tested with good, rich, snapshot and hostile files; the import dialog and a copy under Wine (2026-12-19)." },
         { id: "M.look", title: "Manager look and devices (2026-12-19): toolbar, guest-type tiles and state dots, details pane; Settings pages with lists for disks, network cards and shared folders; VNC", status: "done",
-          note: "Icons drawn by the manager itself at the screen's DPI (no image files). Writes VM format 2. Under Wine: `--selftest` fills the disk, card and shared-folder dialogs, saves, and draws every page into build/manager-shots/. On Windows (2026-12-19): the main window, its toolbar and details pane render; the Settings pages not yet seen there." }
+          note: "Icons drawn by the manager itself at the screen's DPI (no image files). Writes VM format 2. Under Wine: `--selftest` fills the disk, card and shared-folder dialogs, saves, and draws every page into build/manager-shots/. On Windows (2026-12-19): the main window, its toolbar and details pane render; the Settings pages not yet seen there." },
+        { id: "M.captures", title: "Captures window (0.3): a VM's screenshots and recordings with thumbnails; open, rename, delete to the Recycle Bin, show in folder", status: "drafted",
+          why: "Written 2026-12-19; run under Wine only, never on Windows.",
+          note: "Toolbar button Captures. Lists the VM's capture folder (`capture-dir`, else the VM's `screenshots`) newest first; thumbnails of PNG/JPEG pictures by Windows' WIC codecs, made when a row is shown; recordings get an icon. Names from the folder are untrusted: control and direction characters, separators, device names and other extensions are not listed; links are never listed, renamed or deleted. Unit tests on Linux (`tests/test_manager.sh`); `--selftest` under Wine lists sample files, makes thumbnails, renames, refuses a rename onto another file or out of the folder, and moves a file to Wine's Recycle Bin." }
       ],
       tests: [
         { text: "On Windows: install vslop, vslop-manager and OVMF.fd in one folder, create a Linux VM in the manager, boot its ISO, stop it", status: "passed", note: "Windows (owner, 2026-12-19, 0.2 test build): Windows 11 and Ubuntu VMs created, configured (extra disk, card, shared folder seen by the guest), started and stopped from the manager." }

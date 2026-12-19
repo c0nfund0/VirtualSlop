@@ -140,3 +140,19 @@ Likely: 24.04 enforces Secure Boot only in its SMM build
 either document 22.04's files (or `tools/build_ovmf.sh`) as the ones for
 Secure Boot, or emulate SMM. Until then tests/test_uefi_flash.sh reports
 the Secure Boot step as skipped with that OVMF.
+
+## 13. UEFI variable store written under the device lock (open, 2026-12-19)
+
+`fw_vars_poll()` (`src/dev/dev_fw.c`, the "uefi vars" row of
+`machine_devs[]`) calls `host_save_file()` - a temporary file, an fsync
+and a rename - from `machine_poll()`, with the device lock held. On a busy
+or slow host disk that stalls every vCPU and the window for as long as the
+fsync takes, against docs/CODING.md 3.2. It happens at most about once a
+second while the guest writes variables (one second after its last flash
+write, or ten after the first), so it is rare, but it is the pattern the
+TPM's state file used to follow. The TPM's fix (SEC-013, 0.3) is the model:
+under the lock only decide and copy the store into a buffer, and let a
+thread that does not hold the lock write it (one pending write at most;
+on failure mark it dirty again under the lock); at exit and before a
+snapshot write it directly. Open: who and when (a candidate for 0.3 or
+0.4).
