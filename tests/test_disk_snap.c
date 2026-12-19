@@ -220,7 +220,8 @@ static void copy_file(const char *from, const char *to)
 {
     size_t n;
     uint8_t *p = slurp(from, &n);
-    FILE *f = fopen(to, "wb");
+    int fd = open(to, O_WRONLY | O_CREAT | O_TRUNC, 0600);   /* test files 0600, as vslop's own */
+    FILE *f = fd < 0 ? NULL : fdopen(fd, "wb");
     if (!f || fwrite(p, 1, n, f) != n || fclose(f)) die("cannot write %s", to);
     free(p);
 }
