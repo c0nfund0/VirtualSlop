@@ -163,6 +163,7 @@ int host_ping_busy(void) { return 0; }
 #ifndef STUB_REAL_SOCKETS
 intptr_t host_listen(uint32_t ip, uint16_t port) { (void)ip; (void)port; return -1; }
 intptr_t host_accept(intptr_t ls) { (void)ls; return -1; }
+int host_peer_addr(intptr_t s, uint32_t *ip) { (void)s; (void)ip; return 0; }
 intptr_t host_local_listen(const char *name, char *where, size_t wn, char *err, size_t errn)
 { (void)name; snprintf(where, wn, "-"); snprintf(err, errn, "stub"); return -1; }
 intptr_t host_local_accept(intptr_t ls) { (void)ls; return -1; }

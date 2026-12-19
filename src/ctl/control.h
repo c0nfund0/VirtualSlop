@@ -115,6 +115,7 @@ int      host_local_send_all(intptr_t c, const void *p, size_t n);   /* 1 = all 
 void     host_local_close(intptr_t c);              /* this client is done (the listener stays) */
 int      ctl_pipe_name_ok(const char *name);        /* NAME's form, the same on every host */
 intptr_t host_accept(intptr_t ls);                  /* next connection, -1 = failed */
+int      host_peer_addr(intptr_t s, uint32_t *ip);    /* the peer's IPv4, host byte order; 0 = unknown */
 int      host_recv_wait(intptr_t s, void *p, int n, int ms);  /* bytes; 0 = closed or failed; -1 = none within ms */
 int      host_send_all(intptr_t s, const void *p, size_t n);  /* 1 = all sent */
 int      host_thread(void (*fn)(void *), void *arg);         /* start a thread; 1 = started */
@@ -194,6 +195,8 @@ typedef struct CtlConn {
     int gdb;                         /* speaking GDB's remote protocol (gdbstub.h) */
     const char *want;                /* the token to ask for; NULL: ctl_cfg.token */
     int (*on_auth)(struct CtlConn *c);   /* NULL, or 0 = refuse this login (it said why) */
+    uint32_t peer_ip;                /* TCP peer's IPv4 (host byte order), 0 = unknown; for the rate limit */
+    int remote;                       /* the listener is not loopback: cap unauth time/connections (AUD-11) */
 } CtlConn;
 
 void ctl_reply(CtlConn *c, const char *fmt, ...) CTL_PRINTF(2, 3);
@@ -203,6 +206,12 @@ void ctl_screen_size(int *w, int *h);
 void ctl_conn_init(CtlConn *c, int (*send)(CtlConn *, const void *, size_t), intptr_t sock);
 int ctl_feed(CtlConn *c, const uint8_t *p, size_t n);
 void ctl_start(void);
+/* Rate limit for a non-loopback TCP listener (AUD-11): wrong tokens per source
+ * address. ctl_force_remote makes even a loopback listener take the remote
+ * path (tests). */
+extern int ctl_force_remote;
+void ctl_rl_note_fail(uint32_t ip);
+int  ctl_rl_blocked(uint32_t ip);   /* 1 = this source is blocked right now */
 
 /* Screenshots and recording: `screenshot [NAME]`, `record ...` and stat's
  * line. src/host/host_record.c points this at its functions

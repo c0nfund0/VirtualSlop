@@ -122,6 +122,24 @@ static void test_options(void)
     }
 }
 
+/* AUD-11: per-source rate limit on a non-loopback listener. The stub clock
+ * advances through host_sleep_ms, so the windows can be stepped through. */
+static void test_ratelimit(void)
+{
+    uint32_t a = 0x0A000001u, b = 0x0A000002u;   /* 10.0.0.1 and 10.0.0.2, host byte order */
+    CHECK(!ctl_rl_blocked(a), "not blocked initially");
+    for (int i = 0; i < 7; i++) ctl_rl_note_fail(a);
+    CHECK(!ctl_rl_blocked(a), "7 wrong tokens in the window: not yet blocked");
+    ctl_rl_note_fail(a);
+    CHECK(ctl_rl_blocked(a), "8 wrong tokens in the window: source blocked (AUD-11)");
+    CHECK(!ctl_rl_blocked(b), "another source is not blocked");
+    CHECK(!ctl_rl_blocked(0), "an unknown peer is never blocked");
+    host_sleep_ms(61000);   /* stub clock: past the block window */
+    CHECK(!ctl_rl_blocked(a), "the block expires after the window");
+    ctl_rl_note_fail(a);
+    CHECK(!ctl_rl_blocked(a), "a new window restarts the count");
+}
+
 static int test_refuse(CtlConn *c) { ctl_reply(c, "ERR busy: test"); return 0; }
 static void test_auth(void)
 {
@@ -727,6 +745,7 @@ int main(int argc, char **argv)
     stub_machine(1);   /* with the xHCI controller, so the tablet exists; g_usb switched per test */
     g_usb = 0;
     test_options();
+    test_ratelimit();
     test_auth();
     test_lines();
     test_text_screen(argc > 1 ? argv[1] : NULL);

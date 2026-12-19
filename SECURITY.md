@@ -2266,3 +2266,8 @@ part 5 runs damaged files.
 
 - **Severity:** Low. **Component:** `src/ctl/vnc.c` (`vnc_start`, new `vnc_pw_required()`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
 - **Fix:** with `-net user,host` a passwordless `-vnc` is refused at start (10.0.2.2 = host 127.0.0.1 would give the guest the keyboard/screen); a passwordless loopback listener now prints a warning. docs/USAGE.md documents that any `,host` VM reaches loopback services. Test: tests/test_vnc.c `vnc_pw_required()` cases.
+
+### AUD-11 - control listener: one session, 10 s unauthenticated window, no per-source rate limit
+
+- **Severity:** Low. **Component:** `src/ctl/control.c` (`ctl_server`, `ctl_feed`), new `host_peer_addr()` in `src/host/host_posix.c`/`host_win.c`. Found by the 0.2.0 audit (docs/audit/0.2.0/).
+- **Fix:** on a non-loopback TCP listener the unauthenticated window is 3 s (10 s on loopback), at most 64 unauthenticated connections per 60 s, and 8 wrong tokens from one source in 60 s block that source for 60 s. The token stays 128-bit random, constant-time compared. Tests: tests/test_control.c `test_ratelimit()`; tests/test_control_net.sh still passes over real sockets.

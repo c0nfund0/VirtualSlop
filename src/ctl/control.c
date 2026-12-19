@@ -1103,7 +1103,10 @@ int ctl_feed(CtlConn *c, const uint8_t *p, size_t n)
         if (len && c->line[len - 1] == '\r') len--;
         c->line[len] = 0;
         if (!c->authed) {
-            if (!ctl_token_eq(c->want ? c->want : ctl_cfg.token, c->line, len)) { host_sleep_ms(200); ctl_reply(c, "ERR auth"); return 0; }
+            if (!ctl_token_eq(c->want ? c->want : ctl_cfg.token, c->line, len)) {
+                if (c->remote) ctl_rl_note_fail(c->peer_ip);   /* AUD-11: rate-limit per source */
+                host_sleep_ms(200); ctl_reply(c, "ERR auth"); return 0;
+            }
             if (c->on_auth && !c->on_auth(c)) return 0;
             c->authed = 1;
             ctl_reply(c, "OK vslop control 1 (help lists the commands)");
@@ -1118,7 +1121,58 @@ int ctl_feed(CtlConn *c, const uint8_t *p, size_t n)
 /* ------------------------------------------------------------ server */
 /* One listener's server thread: TCP (ctl_cfg.ls) or the local pipe
  * (ctl_cfg.pipe_ls). One session at a time over both: ctl_session. */
-typedef struct { int local; intptr_t ls; const char *token; } CtlServer;
+typedef struct { int local; int remote; intptr_t ls; const char *token; } CtlServer;
+
+/* AUD-11: on a non-loopback TCP listener, cap the unauthenticated window and
+ * the number of unauthenticated connections, and rate-limit wrong tokens per
+ * source address. The token itself stays a 128-bit random value compared in
+ * constant time; this only stops a remote peer from holding the one session
+ * slot and guessing fast. */
+#define CTL_RL_MAX         16
+#define CTL_RL_FAILS       8                   /* wrong tokens ... */
+#define CTL_RL_WIN_NS      60000000000ull     /* ... in this window ... */
+#define CTL_RL_BLOCK_NS    60000000000ull     /* ... then blocked this long */
+#define CTL_RL_UNAUTH_NS   3000000000ull      /* unauthenticated window when remote (10 s otherwise) */
+#define CTL_RL_CONNS        64                  /* unauthenticated connections per window when remote */
+#define CTL_RL_CONN_WIN_NS  60000000000ull
+int ctl_force_remote;                         /* tests: treat a loopback listener as remote too */
+static struct { uint32_t ip; uint64_t since, blocked; int fails; } ctl_rl[CTL_RL_MAX];
+static int ctl_unauth;                        /* unauthenticated connections in ctl_unauth_win */
+static uint64_t ctl_unauth_win;
+
+static int ctl_rl_slot(uint32_t ip)          /* the table entry for ip (oldest replaced) */
+{
+    for (int i = 0; i < CTL_RL_MAX; i++) if (ctl_rl[i].ip == ip) return i;
+    int oldest = 0;
+    for (int i = 1; i < CTL_RL_MAX; i++) if (ctl_rl[i].since < ctl_rl[oldest].since) oldest = i;
+    ctl_rl[oldest].ip = ip; ctl_rl[oldest].fails = 0; ctl_rl[oldest].blocked = 0;
+    return oldest;
+}
+int ctl_rl_blocked(uint32_t ip)
+{
+    if (!ip) return 0;
+    int b = 0;
+    LOCK();
+    uint64_t now = host_ns();
+    for (int i = 0; i < CTL_RL_MAX; i++)
+        if (ctl_rl[i].ip == ip && now < ctl_rl[i].blocked) { b = 1; break; }
+    UNLOCK();
+    return b;
+}
+void ctl_rl_note_fail(uint32_t ip)
+{
+    if (!ip) return;
+    LOCK();
+    int i = ctl_rl_slot(ip);
+    uint64_t now = host_ns();
+    if (now - ctl_rl[i].since > CTL_RL_WIN_NS) { ctl_rl[i].since = now; ctl_rl[i].fails = 0; }
+    if (++ctl_rl[i].fails >= CTL_RL_FAILS) {
+        ctl_rl[i].blocked = now + CTL_RL_BLOCK_NS;
+        ctl_rl[i].fails = 0;
+        ctl_rl[i].since = now;
+    }
+    UNLOCK();
+}
 static volatile atom_t ctl_session;
 static int ctl_take_session(CtlConn *c)
 {
@@ -1138,8 +1192,21 @@ static void ctl_server(void *arg)
     for (;;) {
         intptr_t s = sv->local ? host_local_accept(sv->ls) : host_accept(sv->ls);
         if (s < 0) { host_sleep_ms(100); continue; }
+        uint32_t peer = 0;
+        int have_peer = !sv->local && host_peer_addr(s, &peer);
+        if (sv->remote && have_peer && ctl_rl_blocked(peer)) { host_sock_close(s); continue; }
+        if (sv->remote) {   /* cap unauthenticated connections per window (AUD-11) */
+            LOCK();
+            uint64_t now = host_ns();
+            if (now - ctl_unauth_win > CTL_RL_CONN_WIN_NS) { ctl_unauth_win = now; ctl_unauth = 0; }
+            int too_many = ctl_unauth >= CTL_RL_CONNS;
+            if (!too_many) ctl_unauth++;
+            UNLOCK();
+            if (too_many) { host_sock_close(s); host_sleep_ms(1000); continue; }
+        }
         ctl_conn_init(conn, sv->local ? ctl_local_send : ctl_sock_send, s);
         conn->want = sv->token;
+        if (have_peer) { conn->peer_ip = peer; conn->remote = sv->remote; }
         conn->on_auth = ctl_take_session;
         int open = 1;
         if (!sv->token[0]) {   /* a pipe with no token: its access list was the check */
@@ -1153,7 +1220,7 @@ static void ctl_server(void *arg)
             int k = sv->local ? host_local_recv_wait(s, b, (int)sizeof b, ms) : host_recv_wait(s, b, (int)sizeof b, ms);
             if (k == 0) break;
             if (k < 0) {
-                if (!conn->authed && host_ns() - t0 > 10000000000ULL) break;   /* no token within 10 s */
+                if (!conn->authed && host_ns() - t0 > (sv->remote ? CTL_RL_UNAUTH_NS : 10000000000ULL)) break;   /* no token in time */
                 if (conn->gdb) gdb_poll(conn);        /* the guest stopped: tell gdb */
                 continue;
             }
@@ -1184,7 +1251,7 @@ void ctl_start(void)
                     ctl_cfg.port, ctl_cfg.token);
         if (ip >> 24 != 127)
             fprintf(stderr, "control: WARNING: not a loopback address; anyone who reaches it and has the token controls this machine\n");
-        tcp_sv.local = 0; tcp_sv.ls = ctl_cfg.ls; tcp_sv.token = ctl_cfg.token;
+        tcp_sv.local = 0; tcp_sv.remote = ctl_force_remote || ip >> 24 != 127; tcp_sv.ls = ctl_cfg.ls; tcp_sv.token = ctl_cfg.token;
         if (!host_thread(ctl_server, &tcp_sv)) die("-control: cannot start its thread");
     }
     if (ctl_cfg.pipe) {

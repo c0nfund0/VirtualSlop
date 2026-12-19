@@ -17,6 +17,7 @@ moves those lines under a new version heading (docs/RELEASING.md).
 - `-serial tcp:` on a non-loopback address without `,token=` is now refused at option-parse time, as `-vnc` already did (AUD-09, 0.2.0 audit)
 - VNC auth fails closed when the OS RNG fails, instead of a clock-derived DES challenge (AUD-21, 0.2.0 audit)
 - `-vnc` without `,password=` is refused while `-net user,host` is on (the guest reaches 127.0.0.1 as 10.0.2.2 and would get the keyboard and screen); a passwordless loopback `-vnc` now prints a warning (AUD-10, 0.2.0 audit)
+- a non-loopback `-control` listener caps the unauthenticated window (3 s), caps unauthenticated connections, and rate-limits wrong tokens per source address (new `host_peer_addr()` in the host contract) (AUD-11, 0.2.0 audit)
 
 ## [0.2.0] - 2026-12-19
 
