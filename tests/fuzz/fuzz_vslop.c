@@ -116,6 +116,7 @@ uint64_t host_alloc_size(HostFile f) { return fz_file[f].n; }
 int host_truncate(HostFile f, uint64_t size) { if (size > fz_file[f].cap) return 0; fz_file[f].n = size; return 1; }
 int host_flush(HostFile f) { (void)f; return 1; }
 int host_save_file(const char *path, const void *p, uint32_t n) { (void)path; (void)p; (void)n; return 1; }
+int host_file_private(const char *path) { (void)path; return 1; }
 
 static Regs fz_regs;
 void vm_create(void) { g_apic = 1; }
