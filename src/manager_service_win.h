@@ -253,14 +253,18 @@ static int svc_helper_install(const wchar_t *dir, const char *sid, const wchar_t
     if (sd) LocalFree(sd);
     char bad[2000] = "";
     size_t bo = 0;
-    for (int i = 0; i < ng; i++) {
+    /* the record first: what is granted can always be taken back */
+    if (!write_grants_file(&it, g, ng)) { fail = 1; bo += (size_t)snprintf(bad, sizeof bad, "service.grants cannot be written in the VM's folder\n"); }
+    for (int i = 0; i < ng && !fail; i++) {
         DWORD e = acl_change(g[i].path, acct, g[i].write, g[i].dir, 0);
         if (e && bo < sizeof bad) bo += (size_t)snprintf(bad + bo, sizeof bad - bo, "%s (error %lu)\n", g[i].path, (unsigned long)e);
     }
-    write_grants_file(&it, g, ng);
     if (fail || bad[0]) {
-        /* half a service is worse than none */
+        /* half a service is worse than none; nothing left behind (AUD-20) */
         for (int i = 0; i < ng; i++) acl_change(g[i].path, acct, g[i].write, g[i].dir, 1);
+        wchar_t gp[WPATH];
+        join_w(gp, it.dir, L"service.grants");
+        DeleteFileW(gp);
         DeleteService(s);
         CloseServiceHandle(s);
         CloseServiceHandle(m);
@@ -270,6 +274,32 @@ static int svc_helper_install(const wchar_t *dir, const char *sid, const wchar_t
     CloseServiceHandle(s);
     CloseServiceHandle(m);
     return 0;
+}
+
+/* What removing the service takes back: service.grants, read strictly
+ * (mgr_grants_parse()); a file that is not what installing wrote (changed
+ * by hand, cut short) is not trusted line by line: what the VM's settings
+ * grant now is taken back instead, and the plan says so. No file: nothing
+ * (a service from before service.grants). The count; *note why not the file. */
+static int svc_remove_grants(const VmItem *it, MgrGrant *g, int max, char *note, size_t noten)
+{
+    wchar_t p[WPATH];
+    size_t n = 0;
+    char why[200];
+    note[0] = 0;
+    join_w(p, it->dir, L"service.grants");
+    char *b = read_file_w(p, 64 * 1024, &n);
+    if (!b) return 0;
+    int k = mgr_grants_parse(b, n, g, max, why, sizeof why);
+    free(b);
+    if (k >= 0) return k;
+    char exe8[WPATH], tools8[WPATH];
+    wchar_t tools[WPATH];
+    join_w(tools, g_exe_dir, L"vslop-tools.iso");
+    w2u(g_vslop, exe8, sizeof exe8);
+    w2u(tools, tools8, sizeof tools8);
+    snprintf(note, noten, "service.grants is damaged (%s): taking back what the VM's settings grant instead", why);
+    return mgr_service_grants(&it->vm, it->dir8, exe8, tools8, g, max);
 }
 
 static int svc_helper_remove(const wchar_t *dir, const wchar_t *dry)
@@ -283,52 +313,41 @@ static int svc_helper_remove(const wchar_t *dir, const wchar_t *dry)
     vm_ids(&it, NULL, 0, sn, 64);
     _snwprintf(acct, 96, L"NT SERVICE\\%ls", sn); acct[95] = 0;
     join_w(p, it.dir, L"service.grants");
-    size_t n = 0;
-    char *b = read_file_w(p, 64 * 1024, &n);
-    static char text[70000];
-    size_t o = (size_t)snprintf(text, sizeof text, "remove service: %ls\n", sn);
+    MgrGrant g[32];
+    char note[300];
+    int ng = svc_remove_grants(&it, g, 32, note, sizeof note);
     if (!dry) {
         SC_HANDLE m = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
         SC_HANDLE s = m ? OpenServiceW(m, sn, SERVICE_STOP | SERVICE_QUERY_STATUS | DELETE) : NULL;
         if (!s) {
             DWORD e = GetLastError();
             if (m) CloseServiceHandle(m);
-            free(b);
             ask(NULL, MB_OK | MB_ICONERROR, "Cannot open the service (error %lu).", e);
             return 5;
         }
         SERVICE_STATUS st;
         if (QueryServiceStatus(s, &st) && st.dwCurrentState != SERVICE_STOPPED) {
-            free(b);
             CloseServiceHandle(s);
             CloseServiceHandle(m);
             ask(NULL, MB_OK | MB_ICONWARNING, "The VM is running: shut it down first.");
             return 8;
         }
         /* the account must still exist for its entries to be found: before DeleteService */
-        for (char *l = b; l && *l; ) {
-            char *e = strchr(l, '\n');
-            if (e) *e = 0;
-            if (strlen(l) > 3 && (l[0] == 'W' || l[0] == 'R') && (l[1] == 'D' || l[1] == 'F') && l[2] == ' ')
-                acl_change(l + 3, acct, l[0] == 'W', l[1] == 'D', 1);
-            l = e ? e + 1 : NULL;
-        }
+        for (int i = 0; i < ng; i++) acl_change(g[i].path, acct, g[i].write, g[i].dir, 1);
         int ok = DeleteService(s) != 0;
         DWORD e = GetLastError();
         CloseServiceHandle(s);
         CloseServiceHandle(m);
-        free(b);
         if (!ok) { ask(NULL, MB_OK | MB_ICONERROR, "Cannot remove the service (error %lu).", e); return 6; }
         DeleteFileW(p);
+        if (note[0]) ask(NULL, MB_OK | MB_ICONWARNING, "The service was removed; %s.", note);
         return 0;
     }
-    for (char *l = b; l && *l && o < sizeof text; ) {
-        char *e = strchr(l, '\n');
-        if (e) *e = 0;
-        if (strlen(l) > 3 && l[2] == ' ') o += (size_t)snprintf(text + o, sizeof text - o, "revoke: %s\n", l);
-        l = e ? e + 1 : NULL;
-    }
-    free(b);
+    static char text[70000];
+    size_t o = (size_t)snprintf(text, sizeof text, "remove service: %ls\n", sn);
+    if (note[0]) o += (size_t)snprintf(text + o, sizeof text - o, "note: %s\n", note);
+    for (int i = 0; i < ng && o < sizeof text; i++)
+        o += (size_t)snprintf(text + o, sizeof text - o, "revoke: %c%c %s\n", g[i].write ? 'W' : 'R', g[i].dir ? 'D' : 'F', g[i].path);
     return write_file_w(dry, text, strlen(text)) ? 0 : 4;
 }
 
@@ -424,27 +443,7 @@ static int ctl_shutdown(const VmItem *it, char *err, size_t errn)
     int r = ctl_pipe_cmd(id, c, err, errn);
     if (r >= 0) return r;
     if (!vm->control_port) { snprintf(err, errn, "no control pipe or port"); return 0; }
-    WSADATA wd;
-    WSAStartup(MAKEWORD(2, 2), &wd);
-    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s == INVALID_SOCKET) { snprintf(err, errn, "no socket"); return 0; }
-    DWORD tmo = 5000;
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tmo, sizeof tmo);
-    struct sockaddr_in a;
-    memset(&a, 0, sizeof a);
-    a.sin_family = AF_INET;
-    a.sin_port = htons((u_short)vm->control_port);
-    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    char line[300], tok[MGR_TOKEN + 2], cmd[40];
-    int ok = connect(s, (struct sockaddr *)&a, sizeof a) == 0;
-    if (!ok) snprintf(err, errn, "cannot connect to the control port 127.0.0.1:%d", vm->control_port);
-    snprintf(tok, sizeof tok, "%s\n", vm->control_token);
-    if (ok && !(ctl_send(s, tok) && ctl_line(s, line, sizeof line) && !strncmp(line, "OK", 2))) { ok = 0; snprintf(err, errn, "the control port refused the token"); }
-    snprintf(cmd, sizeof cmd, "shutdown %d\n", SVC_TIMEOUT);
-    if (ok && !(ctl_send(s, cmd) && ctl_line(s, line, sizeof line) && !strncmp(line, "OK", 2))) { ok = 0; snprintf(err, errn, "%s", line); }
-    if (ok) ctl_send(s, "quit\n");
-    closesocket(s);
-    return ok;
+    return ctl_tcp_cmd(vm->control_port, vm->control_token, vm_run_pid(it), c, err, errn);
 }
 
 /* Shut down: as a service, stop the service (vslop presses the power

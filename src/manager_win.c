@@ -36,6 +36,7 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <iphlpapi.h>   /* types only: GetExtendedTcpTable is looked up at run time */
 #include <windows.h>
 #include <commctrl.h>
 #include <commdlg.h>
@@ -297,12 +298,41 @@ static int vm_load(VmItem *it)
 /* A VM's folder holds vm.cfg (a control token, paths), the TPM state,
  * the disk and console.log: SYSTEM, Administrators and this user only,
  * whatever the library folder allows (review S9, D24; win_acl.h). Done
- * when the folder is made, and once for a folder from an older manager.
+ * when the folder is made, at the first scan of each folder in a manager
+ * run (a folder from an older manager, or one copied into the library:
+ * audit AUD-07) and before each start (vm_start(): wacl_vm_dir_secure()).
  * What it holds inherits that; grants set on the folder itself (a
  * service's) stay. 0 = done or already so; else a Win32 error. */
 static DWORD vm_dir_private(const wchar_t *dir)
 {
     return wacl_is_protected(dir) ? 0 : wacl_make_private(dir, NULL, 1);
+}
+/* The folders the library scan has made private in this run (hashes of
+ * their lower-case paths): once each, so a big library scans no slower
+ * after the first look. 1 = dir is new (and now recorded). */
+static unsigned long long *g_acl_seen;
+static int g_acl_nseen, g_acl_cap;
+static DWORD g_st_acl_err;   /* the self-test: act as if making a folder private failed with this */
+static unsigned long long path_hash(const wchar_t *p)
+{
+    unsigned long long h = 1469598103934665603ULL;
+    for (; *p; p++) h = (h ^ (unsigned long long)towlower(*p)) * 1099511628211ULL;
+    return h;
+}
+static int acl_first_look(const wchar_t *dir, int record)
+{
+    unsigned long long h = path_hash(dir);
+    for (int i = 0; i < g_acl_nseen; i++) if (g_acl_seen[i] == h) return 0;
+    if (!record) return 1;
+    if (g_acl_nseen == g_acl_cap) {
+        int cap = g_acl_cap ? g_acl_cap * 2 : 64;
+        unsigned long long *n = (unsigned long long *)realloc(g_acl_seen, (size_t)cap * sizeof *n);
+        if (!n) return 1;   /* not recorded: done again next time */
+        g_acl_seen = n;
+        g_acl_cap = cap;
+    }
+    g_acl_seen[g_acl_nseen++] = h;
+    return 1;
 }
 static int vm_save(const wchar_t *dir, const MgrVm *vm, char *err, size_t errn)
 {
@@ -346,6 +376,7 @@ static void scan_library(void)
         join_w(dir, lib, fd.cFileName);
         join_w(cfg, dir, L"vm.cfg");
         if (!file_exists_w(cfg)) continue;
+        if (acl_first_look(dir, 1)) vm_dir_private(dir);   /* best effort (FAT has no lists); before vm.cfg is read */
         if (g_nvms == cap) {
             cap = cap ? cap * 2 : 16;
             VmItem *n = (VmItem *)realloc(g_vms, (size_t)cap * sizeof *n);
@@ -630,8 +661,12 @@ static int vm_disk_files(const VmItem *it, char out[][MGR_PATH])
 static int vm_start(int idx, char *err, size_t errn)
 {
     VmItem *it = &g_vms[idx];
-    if (!vm_load(it)) { snprintf(err, errn, "%s", it->err); return 0; }
     if (run_find(it->dir) >= 0) { snprintf(err, errn, "It is running already."); return 0; }
+    {   /* AUD-07: no other user may have read the token or written the settings vslop is about to run with */
+        char why[600];
+        if (!wacl_vm_dir_secure(it->dir, g_st_acl_err, why, sizeof why)) { snprintf(err, errn, "%s.", why); err[0] = (char)toupper((unsigned char)err[0]); return 0; }
+    }
+    if (!vm_load(it)) { snprintf(err, errn, "%s", it->err); return 0; }
     MgrVm *vm = &it->vm;
     if (!vm->hda[0] && !vm->cdrom[0] && !vm->bios[0]) {
         for (int i = 0; i < vm->nother; i++) if (!strcmp(vm->other[i].key, "fda") || !strcmp(vm->other[i].key, "kernel")) goto has_boot;
@@ -903,6 +938,81 @@ static int vm_media(const VmItem *it, const char *cmd, char *msg, size_t msgn)
     return r > 0;
 }
 
+/* AUD-16: does every TCP listener that 127.0.0.1:port reaches (bound to
+ * 127.0.0.1 or to every address) belong to process pid? Checked before
+ * the token is sent: another local user who took the port while the VM
+ * was not listening would otherwise be handed the token. 1 = yes; 0 =
+ * another process listens there, or nothing does, or it cannot be told. */
+static int tcp_port_owned_by(int port, DWORD pid)
+{
+    typedef DWORD (WINAPI *GetTable)(PVOID, PDWORD, BOOL, ULONG, TCP_TABLE_CLASS, ULONG);
+    static GetTable get;
+    if (!get) {
+        HMODULE m = LoadLibraryExW(L"iphlpapi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        get = m ? (GetTable)(void (*)(void))GetProcAddress(m, "GetExtendedTcpTable") : NULL;
+        if (!get) return 0;
+    }
+    if (!pid) return 0;
+    DWORD sz = 0;
+    MIB_TCPTABLE_OWNER_PID *t = NULL;
+    DWORD e = ERROR_INSUFFICIENT_BUFFER;
+    for (int tries = 0; tries < 4 && e == ERROR_INSUFFICIENT_BUFFER; tries++) {
+        free(t);
+        sz += 4096;
+        t = (MIB_TCPTABLE_OWNER_PID *)malloc(sz);
+        if (!t) return 0;
+        e = get(t, &sz, FALSE, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0);
+    }
+    int mine = 0, other = 0;
+    for (DWORD i = 0; !e && i < t->dwNumEntries; i++) {
+        const MIB_TCPROW_OWNER_PID *r = &t->table[i];
+        if (ntohs((u_short)r->dwLocalPort) != port) continue;
+        if (r->dwLocalAddr != htonl(INADDR_LOOPBACK) && r->dwLocalAddr != htonl(INADDR_ANY)) continue;
+        if (r->dwOwningPid == pid) mine++; else other++;
+    }
+    free(t);
+    return !e && mine && !other;
+}
+/* A session on a VM's TCP control port (a VM an older manager started,
+ * with no control pipe), only when the VM's own process (pid) listens
+ * there: the token, then vslop's exact greeting, then cmd and its OK.
+ * 1 = done; 0 with the reason in err. */
+static const char CTL_GREETING[] = "OK vslop control 1 (help lists the commands)";
+static int ctl_tcp_cmd(int port, const char *token, DWORD pid, const char *cmd, char *err, size_t errn)
+{
+    WSADATA wd;
+    WSAStartup(MAKEWORD(2, 2), &wd);
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) { snprintf(err, errn, "no socket"); return 0; }
+    DWORD tmo = 5000;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tmo, sizeof tmo);
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_port = htons((u_short)port);
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    char line[300] = "", tok[MGR_TOKEN + 2], c[64];
+    int ok = connect(s, (struct sockaddr *)&a, sizeof a) == 0;
+    if (!ok) snprintf(err, errn, "cannot connect to the control port 127.0.0.1:%d", port);
+    if (ok && !tcp_port_owned_by(port, pid)) {   /* checked with the connection open: the listener cannot go away in between */
+        ok = 0;
+        snprintf(err, errn, "the control port 127.0.0.1:%d is not the VM's (another program listens there): its token was not sent", port);
+    }
+    snprintf(tok, sizeof tok, "%s\n", token);
+    if (ok && !(ctl_send(s, tok) && ctl_line(s, line, sizeof line) && !strcmp(line, CTL_GREETING))) { ok = 0; snprintf(err, errn, "the control port refused the token"); }
+    snprintf(c, sizeof c, "%s\n", cmd);
+    if (ok && !(ctl_send(s, c) && ctl_line(s, line, sizeof line) && !strncmp(line, "OK", 2))) { ok = 0; snprintf(err, errn, "%s", line); }
+    if (ok) ctl_send(s, "quit\n");
+    closesocket(s);
+    return ok;
+}
+/* the process of a VM this manager runs (or found running), or 0 */
+static DWORD vm_run_pid(const VmItem *it)
+{
+    int r = run_find(it->dir);
+    return r >= 0 ? g_run[r].pid : 0;
+}
+
 /* Reset: through the VM's control pipe; a VM started by an older manager
  * (no pipe) through its control port, if it has one: token, then "reset" */
 static int vm_reset(const VmItem *it, char *err, size_t errn)
@@ -914,26 +1024,10 @@ static int vm_reset(const VmItem *it, char *err, size_t errn)
     int r = ctl_pipe_cmd(id, "reset", err, errn);
     if (r >= 0) return r;
     if (!vm->control_port) { snprintf(err, errn, "The VM has no control pipe (started by an older vslop-manager?): restart it."); return 0; }
-    WSADATA wd;
-    WSAStartup(MAKEWORD(2, 2), &wd);
-    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s == INVALID_SOCKET) { snprintf(err, errn, "no socket"); return 0; }
-    DWORD tmo = 5000;
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tmo, sizeof tmo);
-    struct sockaddr_in a;
-    memset(&a, 0, sizeof a);
-    a.sin_family = AF_INET;
-    a.sin_port = htons((u_short)vm->control_port);
-    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    char line[300], tok[MGR_TOKEN + 2];
-    int ok = connect(s, (struct sockaddr *)&a, sizeof a) == 0;
-    if (!ok) snprintf(err, errn, "Cannot connect to the control port 127.0.0.1:%d.", vm->control_port);
-    snprintf(tok, sizeof tok, "%s\n", vm->control_token);
-    if (ok && !(ctl_send(s, tok) && ctl_line(s, line, sizeof line) && !strncmp(line, "OK", 2))) { ok = 0; snprintf(err, errn, "The control port refused the token."); }
-    if (ok && !(ctl_send(s, "reset\n") && ctl_line(s, line, sizeof line) && !strncmp(line, "OK", 2))) { ok = 0; snprintf(err, errn, "Reset failed: %s", line); }
-    if (ok) ctl_send(s, "quit\n");
-    closesocket(s);
-    return ok;
+    char why[300];
+    if (ctl_tcp_cmd(vm->control_port, vm->control_token, vm_run_pid(it), "reset", why, sizeof why)) return 1;
+    snprintf(err, errn, "Reset failed: %s.", why);
+    return 0;
 }
 
 /* run a short command (vslop -create, -check-args), its output into out. Exit code, or -1. */
@@ -2805,6 +2899,31 @@ static char *read_log8(const wchar_t *dir)
     return b;
 }
 
+/* a stand-in TCP control port for one connection: what came in, and the
+ * greeting it answers the first line with */
+typedef struct { SOCKET l; const char *greet; char got[256]; int ngot; } StCtl;
+static DWORD WINAPI st_ctl_srv(LPVOID p)
+{
+    StCtl *c = (StCtl *)p;
+    SOCKET s = accept(c->l, NULL, NULL);
+    if (s == INVALID_SOCKET) return 0;
+    DWORD tmo = 5000;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tmo, sizeof tmo);
+    int lines = 0;
+    char ch;
+    while (c->ngot < (int)sizeof c->got - 1 && recv(s, &ch, 1, 0) == 1) {
+        c->got[c->ngot++] = ch;
+        if (ch != '\n') continue;
+        lines++;
+        char r[128];
+        snprintf(r, sizeof r, "%s\n", lines == 1 ? c->greet : "OK reset");
+        if (lines <= 2) send(s, r, (int)strlen(r), 0);
+        else break;
+    }
+    closesocket(s);
+    return 0;
+}
+
 static int selftest(const wchar_t *libarg)
 {
     char err[2000];
@@ -3297,11 +3416,21 @@ static int selftest(const wchar_t *libarg)
         ST(vm_save(dir1, &g_vms[i1].vm, err, sizeof err), "restore");
         /* removal takes back what service.grants lists */
         join_w(p, dir1, L"service.grants");
-        write_file_w(p, "WD C:\\lib\\x\nRF C:\\fw\\OVMF.fd\nbogus line\n", 40);
+        static const char gr[] = "WD C:\\lib\\x\nRF C:\\fw\\OVMF.fd\n";
+        write_file_w(p, gr, sizeof gr - 1);
         ST(svc_helper_remove(dir1, dry) == 0, "removal plan");
         t = read_file_w(dry, 1 << 20, &n);
-        ST(t && strstr(t, "revoke: WD C:\\lib\\x\n") && strstr(t, "revoke: RF C:\\fw\\OVMF.fd\n") && !strstr(t, "bogus"), "removal plan: %s", t ? t : "");
+        ST(t && strstr(t, "revoke: WD C:\\lib\\x\n") && strstr(t, "revoke: RF C:\\fw\\OVMF.fd\n") && !strstr(t, "note:"), "removal plan: %s", t ? t : "");
         free(t);
+        /* AUD-20: a damaged file is not taken line by line: the VM's own grants instead */
+        static const char grbad[] = "WD C:\\lib\\x\nRF C:\\fw\\OVMF.fd\nbogus line\n";
+        write_file_w(p, grbad, sizeof grbad - 1);
+        ST(svc_helper_remove(dir1, dry) == 0, "removal plan, damaged service.grants");
+        t = read_file_w(dry, 1 << 20, &n);
+        ST(t && strstr(t, "note: service.grants is damaged (line 3") && !strstr(t, "C:\\lib\\x") && !strstr(t, "bogus") &&
+           strstr(t, "revoke: WD ") && strstr(t, "Test VM"), "removal plan, damaged file: %s", t ? t : "");
+        free(t);
+        DeleteFileW(p);
         list_refresh(dir1);
         i1 = find_vm(name1);
         ST(i1 >= 0 && svc_query(&g_vms[i1]) < 0, "no service for the VM");
@@ -3485,6 +3614,70 @@ static int selftest(const wchar_t *libarg)
         HWND td = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SNAPTAKE), mw, sn_take_proc, (LPARAM)&tk);
         ST(td != NULL, "take dialog");
         if (td) { join_w(p, lib, L"dialog-snapshot-take.bmp"); ST(save_bmp(td, p), "take dialog picture"); DestroyWindow(td); }
+    }
+    /* 13. AUD-07: a VM folder that came into the library with the
+     * library's (inherited) access list is made private by the scan, once,
+     * and a start is refused when that cannot be done. Wine 6 keeps no
+     * access lists: there the scan's record is checked, the list only on
+     * Windows (CI's windows-native job). */
+    {
+        int wine = GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != NULL;
+        wchar_t sdir[WPATH], f[WPATH];
+        join_w(sdir, lib, L"Shared VM");
+        CreateDirectoryW(sdir, NULL);   /* inherits the library folder's list */
+        static const char scfg[] = "format = 2\nname = Shared VM\nfda = boot.img\n";
+        join_w(f, sdir, L"vm.cfg"); write_file_w(f, scfg, sizeof scfg - 1);
+        join_w(f, sdir, L"boot.img"); write_file_w(f, "x", 1);
+        ST(acl_first_look(sdir, 0), "a new folder has not been looked at");
+        if (!wine) ST(!wacl_is_protected(sdir), "the new folder inherits the library's access list");
+        list_refresh(NULL);
+        ST(!acl_first_look(sdir, 0), "the scan made the new folder private (recorded once)");
+        if (!wine) ST(wacl_is_protected(sdir), "the scan cut the folder's list from the library's");
+        int k = find_vm("Shared VM");
+        ST(k >= 0, "the shared VM is listed");
+        g_st_acl_err = ERROR_ACCESS_DENIED;
+        ST(k >= 0 && !vm_start(k, err, sizeof err) && strstr(err, "cannot be made private"), "no start when the folder cannot be made private: %s", err);
+        g_st_acl_err = 0;
+        ST(k >= 0 && run_find(g_vms[k].dir) < 0, "nothing started");
+        char who[256];
+        ST(!wacl_owner_other_user(sdir, who, sizeof who), "the folder is this user's: %s", who);
+    }
+    /* 14. AUD-16: the TCP control port (VMs an older manager started)
+     * gets the token only when the VM's own process listens there, and
+     * vslop's exact greeting is wanted back */
+    {
+        WSADATA wd;
+        WSAStartup(MAKEWORD(2, 2), &wd);
+        for (int round = 0; round < 3; round++) {
+            static StCtl c;
+            memset(&c, 0, sizeof c);
+            c.greet = round == 2 ? "OK" : CTL_GREETING;
+            c.l = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            struct sockaddr_in a;
+            memset(&a, 0, sizeof a);
+            a.sin_family = AF_INET;
+            a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            int al = sizeof a;
+            ST(c.l != INVALID_SOCKET && !bind(c.l, (struct sockaddr *)&a, sizeof a) && !listen(c.l, 1) && !getsockname(c.l, (struct sockaddr *)&a, &al),
+               "a stand-in control port");
+            int port = ntohs(a.sin_port);
+            DWORD me = GetCurrentProcessId();
+            HANDLE th = CreateThread(NULL, 0, st_ctl_srv, &c, 0, NULL);
+            char e2[300] = "";
+            if (round == 0) {
+                ST(tcp_port_owned_by(port, me) && !tcp_port_owned_by(port, me + 4), "the port's listener is this process");
+                ST(!ctl_tcp_cmd(port, "0123456789abcdef", me + 4, "reset", e2, sizeof e2) && strstr(e2, "not the VM's"), "another process's port refused: %s", e2);
+            } else if (round == 1) {
+                ST(ctl_tcp_cmd(port, "0123456789abcdef", me, "reset", e2, sizeof e2), "the VM's own port: %s", e2);
+            } else {
+                ST(!ctl_tcp_cmd(port, "0123456789abcdef", me, "reset", e2, sizeof e2) && strstr(e2, "refused the token"), "a short \"OK\" is not vslop's greeting: %s", e2);
+            }
+            closesocket(c.l);   /* ends a wait in accept() */
+            if (th) { WaitForSingleObject(th, 10000); CloseHandle(th); }
+            if (round == 0) ST(!strstr(c.got, "0123456789abcdef"), "no token sent to another process: [%s]", c.got);
+            if (round == 1) ST(!strcmp(c.got, "0123456789abcdef\nreset\nquit\n"), "token, command, quit: [%s]", c.got);
+            if (round == 2) ST(!strstr(c.got, "reset"), "no command after a wrong greeting: [%s]", c.got);
+        }
     }
     list_refresh(dir1);
     SetWindowPos(mw, NULL, 0, 0, 980, 600, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
