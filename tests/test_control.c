@@ -140,6 +140,21 @@ static void test_ratelimit(void)
     CHECK(!ctl_rl_blocked(a), "a new window restarts the count");
 }
 
+/* AUD-22: the port-0xE0 trap belongs to the built-in BIOS - only with no
+ * -bios/-kernel firmware and only in real mode (CR0.PE = 0) */
+static void test_bios_trap_gate(void)
+{
+    fw_size = 0; lx_kernel = NULL;
+    CHECK(machine_bios_trap_ok(0, 0xF0000), "built-in BIOS, real mode, F000 base: trap accepted");
+    CHECK(!machine_bios_trap_ok(1, 0xF0000), "protected mode (CR0.PE=1): no trap (AUD-22)");
+    CHECK(!machine_bios_trap_ok(0, 0), "another CS base: no trap");
+    fw_size = 4u << 20;
+    CHECK(!machine_bios_trap_ok(0, 0xF0000), "-bios firmware loaded: no trap (AUD-22)");
+    fw_size = 0; lx_kernel = (uint8_t *)"bzImage";
+    CHECK(!machine_bios_trap_ok(0, 0xF0000), "-kernel: no trap (AUD-22)");
+    lx_kernel = NULL;
+}
+
 static int test_refuse(CtlConn *c) { ctl_reply(c, "ERR busy: test"); return 0; }
 static void test_auth(void)
 {
@@ -746,6 +761,7 @@ int main(int argc, char **argv)
     g_usb = 0;
     test_options();
     test_ratelimit();
+    test_bios_trap_gate();
     test_auth();
     test_lines();
     test_text_screen(argc > 1 ? argv[1] : NULL);

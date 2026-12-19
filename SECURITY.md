@@ -2291,3 +2291,8 @@ part 5 runs damaged files.
 
 - **Severity:** Low. **Component:** `tools/vslop_mgr.py` (`resolve`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
 - **Fix:** returns `real` (the `norm()` result that was checked against the allowed roots) instead of a second `os.path.realpath(p)`. Test: tests/test_mgr.py makes a second resolution of the same path report an escaping path; old code returned it (2 resolutions), fixed code returns the checked path (1).
+
+### AUD-22 - the port-0xE0 BIOS trap was accepted from any guest mode, even under `-bios`/`-kernel`
+
+- **Severity:** Info. **Component:** `src/vslop_kvm.c` and `src/vslop.c` (I/O-exit handlers), shared check in `src/core/machine.c`. Found by the 0.2.0 audit (docs/audit/0.2.0/). Contained by the `gpa_*` checks, but kept ~700 lines of legacy BIOS in a modern guest's reach.
+- **Fix:** both platforms now ask `machine_bios_trap_ok(cr0, cs_base)` (built-in BIOS only, real mode only, CS base F000h) before calling `bios_trap()`. Tests: tests/test_control.c `test_bios_trap_gate()` (PE set / -bios / -kernel / wrong CS base all refuse); tests/test_bootdemo.sh under KVM still boots (built-in BIOS, real mode).

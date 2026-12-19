@@ -1192,7 +1192,7 @@ static void handle_io(void)
         Regs r;
         regs_get(&r);
         if (vm_crashed) return;   /* KVM would not give the registers: nothing to run the BIOS call on */
-        if (r.cs.Base == 0xF0000 && r.rip >= 0x100 && r.rip < 0x900) {
+        if (machine_bios_trap_ok(k_sregs.cr0, k_sregs.cs.base) && r.rip >= 0x100 && r.rip < 0x900) {
             /* Built-in BIOS service. Where RIP points at this exit depends on
              * the KVM version and path: current kernels' fast-PIO path leaves
              * it AT the 2-byte OUT and skips it on the next KVM_RUN only if

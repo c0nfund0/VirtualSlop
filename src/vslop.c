@@ -1024,7 +1024,8 @@ static void handle_io(WHV_RUN_VP_EXIT_CONTEXT *ex)
     uint64_t rip = ex->VpContext.Rip + ex->VpContext.InstructionLength;
     if (sz != 1 && sz != 2 && sz != 4) sz = 4;   /* x86 port I/O has no other size (second review NEW-2) */
 
-    if (port == 0xE0 && io->AccessInfo.IsWrite && ex->VpContext.Cs.Base == 0xF0000 &&
+    if (port == 0xE0 && io->AccessInfo.IsWrite &&
+        machine_bios_trap_ok(ex->VpContext.ExecutionState.Cr0Pe, ex->VpContext.Cs.Base) &&
         ex->VpContext.Rip >= 0x100 && ex->VpContext.Rip < 0x900) {
         /* built-in BIOS service */
         uint32_t off = (uint32_t)ex->VpContext.Rip - 0x100;
