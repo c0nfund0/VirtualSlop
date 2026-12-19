@@ -28,6 +28,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
   memory for it. A read that fails part-way through the RAM leaves the
   machine stopped as crashed (reset it).
 
+### Added
+- Live snapshots: on a VM started from its folder (`-config`, as the
+  manager starts it) `snapshot save/load NAME` hold the disks together
+  with the running state - disk snapshots (snapshots.cfg) with a state
+  file `Snapshots/{UUID}.state` each. Not yet run on Windows.
+
 ## [0.2.1] - 2026-12-19
 
 Security release: fixes for 24 of the 25 findings of the independent 0.2.0

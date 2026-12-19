@@ -1497,6 +1497,21 @@ differ. A snapshot saved by vslop 0.2 is refused on a machine with a
 virtio-net card, `-nic` cards or `-drive` extras (0.2 did not save them):
 take a new snapshot.
 
+**Live snapshots (0.3): disks and running state together.** A VM started
+from its folder (`-config DIR/vm.cfg`, as vslop-manager starts it) with
+a disk it writes: `snapshot save NAME` takes the disk snapshot NAME (as
+`vslop -snapshot VM take NAME` does, see "Disk snapshots") together with
+the machine's running state, and `snapshot load NAME` puts disks and
+machine back to that moment - the guest's later disk writes are undone
+too. The state is `Snapshots/{UUID}.state` in the VM folder, named in
+snapshots.cfg (docs/VM_FORMAT.md); `-snapdir` is not used for such a VM.
+`vslop -snapshot VM list` shows these snapshots; restoring one with the
+VM powered off restores its disks and starts the VM cold. A snapshot
+taken with the VM powered off has no running state: `snapshot load`
+refuses it. Deleting snapshots still needs the VM powered off. If a load
+fails after the disks were switched, the machine is stopped as crashed
+(reset it: it starts cold from the snapshot's disks).
+
 > [!WARNING]
 > The control port gives **full control of the guest**: anything a person at
 > the keyboard could do, plus reading its memory. It listens on 127.0.0.1
