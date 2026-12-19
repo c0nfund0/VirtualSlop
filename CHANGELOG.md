@@ -13,6 +13,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- vslop-manager: a **Captures** window (toolbar button) lists the
+  selected VM's screenshots and recordings (its capture folder) with
+  thumbnails, kind, date and size, newest first, and opens, renames
+  (the extension stays; a taken name is refused) and deletes them (to the
+  Recycle Bin), or shows one in Explorer. Names from the folder are
+  treated as untrusted (SECURITY.md "Screenshots and recording"). Run
+  under Wine only; never on Windows.
+
 - vm.cfg `usb-device = VID:PID[,serial=S][,server=127.0.0.1[:PORT]]`: a
   host USB device named by its vendor and product ID (and serial), not by
   the bus ID that changes with the port; vslop-manager and `vslop start
@@ -20,6 +28,17 @@ moves those lines under a new version heading (docs/RELEASING.md).
   `usbdev` lines are read into the same list. The VirtualBox import turns
   an active USB device filter with one exact VID:PID into such a line
   (docs/VM_FORMAT.md).
+### Fixed
+- vslop-manager's update dialog showed an empty notes box for every real
+  release: notes longer than 2047 characters (0.2.1's are 6690) did not fit
+  the text helper's buffer, and Windows then converts nothing.
+
+### Security
+- The TPM's state file (`-tpm`, or the default DISK.tpm) is written at
+  most once a second, at once before a snapshot, and at exit, instead of in
+  full (with an fsync) after every NV write a guest makes: a guest looping
+  NV writes could otherwise wear the host's SSD (SEC-013). If vslop itself
+  crashes, the file can miss the last second of TPM changes.
 
 ## [0.2.1] - 2026-12-19
 
@@ -278,6 +297,16 @@ build attestation, docs/RELEASING.md "Checking downloaded files").
   Same protocol: older clients work unchanged.
 
 ### Changed
+- CI tests each change in full once instead of on every push of every
+  branch (owner, 2026-12-19; docs/CI_RUNNER.md): a pull request into
+  `bootstrap` runs the builds and the tests that cover its files
+  (`tools/test_changed.py --ci-plan`; the whole suite when it touches the
+  files everything is built on, or the CI itself) and fuzzes only its
+  changed targets; a merge into `bootstrap` runs the builds and a smoke
+  test; the whole suite runs nightly when `bootstrap` moved, and a release
+  runs it on its commit before it makes the tag or builds anything. Pushes to other
+  branches run nothing. The nightly fuzzing now includes the `snaptree`
+  and `usbip` targets, which were missing from its list.
 - vslop-manager is titled **VirtualSlop VM Manager** (window, dialogs,
   file description); the program files keep their names.
 - **Licence: GPL-3.0-or-later** (owner, 2026-12-19; was GPL-2.0-or-later).
