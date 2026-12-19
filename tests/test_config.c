@@ -91,7 +91,7 @@ static void good_files(void)
     /* every key the table has is accepted */
     for (size_t i = 0; i < sizeof cfg_opts / sizeof cfg_opts[0]; i++) {
         char t[64];
-        snprintf(t, sizeof t, "%s%s\n", cfg_opts[i].key, cfg_opts[i].kind == CFG_FLAG ? "" : cfg_opts[i].kind == CFG_SHARE ? " = a=b" : " = x");
+        snprintf(t, sizeof t, "%s%s\n", cfg_opts[i].key, cfg_opts[i].kind == CFG_FLAG ? "" : cfg_opts[i].kind == CFG_SHARE ? " = a=b" : cfg_opts[i].kind == CFG_FORMAT ? " = 2" : " = x");
         const char *got = run("vm.cfg", t);
         CHECK(strncmp(got, "ERR", 3), "key %s refused: %s", cfg_opts[i].key, got);
     }
@@ -106,6 +106,37 @@ static void good_files(void)
     EXPECT("D:/vms/vm.cfg", "hda = a.img\n", "-hda|D:/vms/a.img");
     cfg_win_paths = 0;
     EXPECT("C:\\vms\\vm.cfg", "hda = a.img\n", "-hda|a.img");   /* no '\\' folders on POSIX */
+}
+
+/* Format 2 (docs/VM_FORMAT.md): format, note/icon, disk lines, net lines */
+static void format2_files(void)
+{
+    cfg_win_paths = 0;
+    EXPECT("/vms/a/vm.cfg",
+           "format = 2\nname = A\nuuid = 01234567-89ab-cdef-0123-456789abcdef\nicon = linux\nnote = first line\nnote = second, with = and #\n"
+           "disk = a.vdi,bus=virtio\ndisk = file=/iso/x.iso,media=cdrom\ndisk = bus=ahci,ro,file=b,ro.img\n"
+           "drive = c d.img,ro,bus=ide\ndisk = e.img,bus=ahci,odd\n"
+           "net = user,model=virtio\nnet = user,host\nnic = user\nsnapdir = snaps\n",
+           "-uuid|01234567-89ab-cdef-0123-456789abcdef|"
+           "-drive|bus=virtio,file=/vms/a/a.vdi|-drive|media=cdrom,file=/iso/x.iso|-drive|bus=ahci,ro,file=/vms/a/b,ro.img|"
+           "-drive|bus=ide,ro,file=/vms/a/c d.img|-drive|file=/vms/a/e.img,bus=ahci,odd|"
+           "-net|user,model=virtio|-nic|user,host|-nic|user|-snapdir|/vms/a/snaps");
+    /* format 1 files (no format line) and format = 1 read as before */
+    EXPECT("vm.cfg", "format = 1\nhda = x.img\nnet = user\n", "-hda|x.img|-net|user");
+    EXPECT("vm.cfg", "net = none\n", "-net|none");
+    /* Windows paths: relative to the folder with its backslash; drive letters stay */
+    cfg_win_paths = 1;
+    EXPECT("C:\\VMs\\W\\vm.cfg", "disk = w.vdi,bus=ahci\ndisk = D:\\iso\\w,1.iso,media=cdrom\n",
+           "-drive|bus=ahci,file=C:\\VMs\\W\\w.vdi|-drive|media=cdrom,file=D:\\iso\\w,1.iso");
+    cfg_win_paths = 0;
+    EXPECT_ERR("format = 3\n", "newer vslop");
+    EXPECT_ERR("format = 0\n", "format");
+    EXPECT_ERR("format = two\n", "format");
+    EXPECT_ERR("format\n", "format");
+    EXPECT_ERR("disk = bus=ahci\n", "no file");
+    EXPECT_ERR("disk = ,ro\n", "no file");
+    EXPECT_ERR("disk\n", "needs a value");
+    EXPECT_ERR("net = user\nnet = none\n", "after a network card");
 }
 
 static void bad_files(void)
@@ -242,6 +273,7 @@ int main(int argc, char **argv)
 {
     if (argc < 2) { fprintf(stderr, "usage: test_config SCRATCH_DIR\n"); return 2; }
     good_files();
+    format2_files();
     bad_files();
     cfg_win_paths =
 #ifdef _WIN32

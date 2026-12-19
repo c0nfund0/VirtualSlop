@@ -37,6 +37,13 @@ if [ -x build/vslop ]; then
     out="$(build/vslop -config "$B/scratch/bad.cfg" 2>&1 || true)"
     echo "$out" | grep -q "line 2: unknown option 'floppy'" ||
         { echo "$out"; echo "FAIL: vslop -config did not report the bad line"; exit 1; }
-    msg="$msg; build/vslop reads it"
+    printf 'format = 2\nm = 64\ndisk = bus=ahci,file=gone disk.img\n' >"$B/scratch/v2.cfg"
+    out="$(build/vslop -config "$B/scratch/v2.cfg" 2>&1 || true)"
+    echo "$out" | grep -q "cannot open $B/scratch/gone disk.img" ||
+        { echo "$out"; echo "FAIL: vslop -config did not open a format 2 disk line next to the file"; exit 1; }
+    printf 'format = 3\nm = 64\n' >"$B/scratch/v3.cfg"
+    out="$(build/vslop -config "$B/scratch/v3.cfg" 2>&1 || true)"
+    echo "$out" | grep -q "newer vslop" || { echo "$out"; echo "FAIL: vslop -config took a format 3 file"; exit 1; }
+    msg="$msg; build/vslop reads it (format 1 and 2, refuses 3)"
 fi
 echo "PASS: config files: $msg"

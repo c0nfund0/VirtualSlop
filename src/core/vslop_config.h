@@ -21,6 +21,13 @@
  * escapes. A switch may say "= on" / "= off" (also yes/no, true/false, 1/0).
  * "name" and "os" describe the VM for the manager and are ignored here.
  *
+ * Format 2 (docs/VM_FORMAT.md, 2026-12-19) adds, for one VM folder with
+ * one file: "format = 2" (a higher number is refused: a newer vslop wrote
+ * it), "note" and "icon" (ignored here, like name/os), repeatable "disk"
+ * lines (-drive: FILE[,bus=..][,media=..][,ro], or file=FILE after the
+ * options; FILE relative to the folder) and repeatable "net" lines (the
+ * first -net, each further one -nic). Format 1 files read as before.
+ *
  * cfg_expand_argv() replaces "-config FILE" in argv with the options the file
  * holds, so the ordinary parser (opts_parse(), core/options.h) reads them and nothing is parsed twice;
  * options after -config on the command line win over the file's (the parser
@@ -56,13 +63,18 @@
  * CFG_GONE: a key older files may still have, for an option that no longer
  * exists; read and ignored with a one-line note on stderr, so the VM still
  * starts ("sandbox": the process sandbox is always on since 2026-12-19). */
-enum { CFG_FLAG, CFG_VALUE, CFG_PATH, CFG_SHARE, CFG_INFO, CFG_AUDIO, CFG_GONE };
+/* Format 2 (docs/VM_FORMAT.md): CFG_FORMAT "format = N" (N above
+ * CFG_FORMAT_MAX: refused, the file needs a newer vslop); CFG_DRIVE "disk"
+ * lines become -drive with the file made relative to the folder; CFG_NET
+ * "net" lines: the first is -net, each further one -nic (one card each). */
+enum { CFG_FLAG, CFG_VALUE, CFG_PATH, CFG_SHARE, CFG_INFO, CFG_AUDIO, CFG_GONE, CFG_FORMAT, CFG_DRIVE, CFG_NET };
+#define CFG_FORMAT_MAX 2
 typedef struct { const char *key; int kind; } CfgOpt;
 static const CfgOpt cfg_opts[] = {
     { "m", CFG_VALUE },      { "smp", CFG_VALUE },    { "bios", CFG_PATH },    { "bios-vars", CFG_PATH },  { "bios-vars-from", CFG_PATH },
     { "kernel", CFG_PATH },  { "initrd", CFG_PATH },  { "append", CFG_VALUE },
     { "hda", CFG_PATH },     { "fda", CFG_PATH },     { "cdrom", CFG_PATH },
-    { "boot", CFG_VALUE },   { "tpm", CFG_PATH },     { "net", CFG_VALUE },
+    { "boot", CFG_VALUE },   { "tpm", CFG_PATH },     { "net", CFG_NET },       { "nic", CFG_VALUE },
     { "kbd", CFG_VALUE },    { "rtc", CFG_VALUE },    { "vga", CFG_VALUE },    { "uuid", CFG_VALUE },
     { "control", CFG_VALUE },{ "serial", CFG_VALUE },
     { "accel", CFG_VALUE },  { "display", CFG_VALUE },{ "close", CFG_VALUE },   { "share", CFG_SHARE },
@@ -74,7 +86,11 @@ static const CfgOpt cfg_opts[] = {
     { "agent-clip", CFG_VALUE }, { "agent-files", CFG_VALUE },
     { "virtio-input", CFG_FLAG }, { "virtio-blk-empty", CFG_FLAG }, { "profile", CFG_VALUE },
     { "audio", CFG_AUDIO },
+    { "snapdir", CFG_PATH },
     { "name", CFG_INFO },    { "os", CFG_INFO },
+    /* format 2 */
+    { "format", CFG_FORMAT },{ "disk", CFG_DRIVE },   { "drive", CFG_DRIVE },
+    { "note", CFG_INFO },    { "icon", CFG_INFO },
 };
 const CfgOpt *cfg_find_opt(const char *key);
 #ifdef _WIN32

@@ -29,7 +29,7 @@ LIBTPMS_DIR=${LIBTPMS_DIR:-build/third_party/libtpms}
 M="$MACHINE_SRCS $HOST_FS_POSIX"            # the machine on fuzz_vslop.c's stub platform
 MC="$MACHINE_SRCS $CTL_SRCS $HOST_FS_POSIX" # ... and the control port (tests/control_stub.h)
 CF="$CF -Isrc"
-ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi race_ahci control gdb virtiofs virtio_gpu pflash snapshot virtio_net agent virtio_input virtio_blk hda"
+ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi race_ahci control gdb virtiofs virtio_gpu pflash snapshot virtio_net agent virtio_input virtio_blk hda config"
 TARGETS=${*:-$ALL}
 for t in $TARGETS; do
     case $t in
@@ -39,6 +39,7 @@ for t in $TARGETS; do
     virtiofs) $CLANG $CF -o "$OUT/fuzz_virtiofs" tests/fuzz/fuzz_virtiofs.c $(srcs_except src/dev/dev_virtiofs.c) $CTL_SRCS $HOST_FS_POSIX ;;
     virtio_gpu) $CLANG $CF -o "$OUT/fuzz_virtio_gpu" tests/fuzz/fuzz_virtio_gpu.c $MC ;;
     pflash) $CLANG $CF -o "$OUT/fuzz_pflash" tests/fuzz/fuzz_pflash.c src/dev/dev_pflash.c ;;
+    config) $CLANG $CF -o "$OUT/fuzz_config" tests/fuzz/fuzz_config.c src/core/vslop_config.c ;;
     snapshot) $CLANG $CF -o "$OUT/fuzz_snapshot" tests/fuzz/fuzz_snapshot.c $MC ;;
     virtio_net) $CLANG $CF -o "$OUT/fuzz_virtio_net" tests/fuzz/fuzz_virtio_net.c $MC ;;
     agent) $CLANG $CF -o "$OUT/fuzz_agent" tests/fuzz/fuzz_agent.c $MC ;;

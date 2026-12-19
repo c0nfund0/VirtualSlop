@@ -123,20 +123,21 @@ static int mgr_value_ok(const char *s)
     return 1;
 }
 
-/* "PORT" or "PORT,token=T" (127.0.0.1 only: the manager's form) */
+/* "PORT" or "PORT,token=T" (127.0.0.1 only: the manager's form). Changes
+ * nothing unless it returns 1 (a bad value is kept in other[] as it is). */
 static int mgr_parse_control(const char *v, int *port, char *token)
 {
-    char *end;
+    char *end, tok[MGR_TOKEN + 1] = "";
     if (!isdigit((unsigned char)v[0])) return 0;
     long p = strtol(v, &end, 10);
     if (p < 1 || p > 65535) return 0;
-    token[0] = 0;
     if (*end == ',') {
-        if (strncmp(end + 1, "token=", 6) || !mgr_copy(token, MGR_TOKEN + 1, end + 7)) return 0;
-        for (const char *t = token; *t; t++)
+        if (strncmp(end + 1, "token=", 6) || !mgr_copy(tok, sizeof tok, end + 7)) return 0;
+        for (const char *t = tok; *t; t++)
             if (!isalnum((unsigned char)*t) && !strchr("-_.~+/=", *t)) return 0;
     } else if (*end) return 0;
     *port = (int)p;
+    memcpy(token, tok, sizeof tok);
     return 1;
 }
 
