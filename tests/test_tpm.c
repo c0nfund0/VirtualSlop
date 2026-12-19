@@ -116,6 +116,17 @@ int host_save_file(const char *path, const void *p, uint32_t n)
 #endif
     return ok && rename(tmp, path) == 0;
 }
+static int privates;   /* host_file_private() calls: the state file is made owner-only (review D24) */
+int host_file_private(const char *path)
+{
+    privates++;
+#ifdef _WIN32
+    (void)path;
+    return 1;
+#else
+    return chmod(path, 0600) == 0;
+#endif
+}
 typedef struct { uint64_t lo, hi; uint64_t (*rd)(void *, uint64_t, int); void (*wr)(void *, uint64_t, int, uint64_t); } TMmio;
 static TMmio dev, ppi_dev;   /* the CRB registers, then the PPI area */
 int bus_add_mmio(uint64_t lo, uint64_t hi, uint64_t (*rd)(void *, uint64_t, int),
@@ -460,6 +471,7 @@ int main(int argc, char **argv)
 
     if (first) { acpi_check(); ppi_check(); }
     printf("state saved %d times this run\n", saves);
+    if (privates != 1) { fprintf(stderr, "test_tpm: the state file was made private %d times (want 1)\n", privates); return 1; }
     if (first && !no_thread) {
         CHECK(busy_seen, "START never read 1: the commands did not run on the worker");
         printf("worker: commands ran off the CPU's thread (START read 1 while one ran)\n");

@@ -288,6 +288,18 @@ driven on WHP.
   (inject a fault? reset?) and a WHP run to test, so they were left.
 - **SEC-013, partly:** `unescape()`'s `malloc()` is checked. Still open: the
   TPM state file rewritten on every NV write, the window's unlocked reads.
+- **Files holding secrets on Windows (review D24, S9; 2026-12-19):** the
+  `-tpm` state file is owner-only (SYSTEM, Administrators, vslop's user,
+  `-attach-owner`; inheritance cut: `host_file_private()`,
+  `src/host/win_acl.h`); vslop creates it empty and restricts it before
+  libtpms stores anything, and `host_save_file()` gives each new copy the
+  old one's own access list before writing a byte. vslop-manager makes
+  each VM's folder owner-only the same way (inheritable; ACEs set on the
+  folder itself, such as a service's grant, are kept), so vm.cfg's control
+  token, the disk and console.log inherit it. Linux: 0600 as before (now
+  also for a TPM file found world-readable). Compiled; under Wine 6 the
+  calls succeed but Wine keeps no access lists, so the list is checked in
+  memory there; **never run on Windows**.
 
 **Not reviewed this time:** snapshots (`src/core/vslop_snap.c`, being changed by
 another agent), the GDB stub beyond its fuzz run, `vslop-manager.exe`

@@ -22,6 +22,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   with "no space" while the host drive has less than MB free.
 
 ### Changed
+- Windows: the `-tpm` state file gets an owner-only access list (SYSTEM,
+  Administrators, the user, `-attach-owner`); a file vslop replaces keeps
+  its own list. vslop-manager makes each VM's folder owner-only (vm.cfg
+  holds the control token), keeping grants set on the folder itself.
 - TPM commands run on a worker thread, off the device lock: RSA key
   generation no longer stops the other CPUs or the window (SEC-006).
 - AHCI: a register write runs at most 4 MB of commands itself; larger ones

@@ -45,6 +45,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include "manager_core.h"
+#include "host/win_acl.h"   /* owner-only VM folders (review S9, D24) */
 #include "manager_res.h"
 #include "version.h"
 
@@ -186,8 +187,10 @@ static int write_file_w(const wchar_t *path, const char *data, size_t n)
     wchar_t tmp[WPATH + 8];
     _snwprintf(tmp, WPATH + 8, L"%ls.new", path);
     tmp[WPATH + 7] = 0;
-    HANDLE h = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE h = CreateFileW(tmp, GENERIC_WRITE | WRITE_DAC, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) h = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) return 0;
+    wacl_copy_protected(path, h);   /* a file with an access list of its own keeps it */
     DWORD put = 0;
     BOOL ok = WriteFile(h, data, (DWORD)n, &put, NULL) && put == n;
     if (!CloseHandle(h)) ok = FALSE;
@@ -285,11 +288,22 @@ static int vm_load(VmItem *it)
     if (!it->ok) snprintf(it->err, sizeof it->err, "vm.cfg: %s", err);
     return it->ok;
 }
+/* A VM's folder holds vm.cfg (a control token, paths), the TPM state,
+ * the disk and console.log: SYSTEM, Administrators and this user only,
+ * whatever the library folder allows (review S9, D24; win_acl.h). Done
+ * when the folder is made, and once for a folder from an older manager.
+ * What it holds inherits that; grants set on the folder itself (a
+ * service's) stay. 0 = done or already so; else a Win32 error. */
+static DWORD vm_dir_private(const wchar_t *dir)
+{
+    return wacl_is_protected(dir) ? 0 : wacl_make_private(dir, NULL, 1);
+}
 static int vm_save(const wchar_t *dir, const MgrVm *vm, char *err, size_t errn)
 {
     static char b[CFG_MAX_FILE];
     wchar_t p[WPATH];
     if (!mgr_vm_write(vm, b, sizeof b, err, errn)) return 0;
+    vm_dir_private(dir);   /* before vm.cfg is written; a file system without access lists (FAT) cannot */
     join_w(p, dir, L"vm.cfg");
     if (!write_file_w(p, b, strlen(b))) { snprintf(err, errn, "cannot write vm.cfg (error %lu)", GetLastError()); return 0; }
     if (!mgr_vmside_write(vm, b, sizeof b)) { snprintf(err, errn, "manager.cfg: a value is too long"); return 0; }
@@ -911,6 +925,7 @@ static int create_vm(const NewVm *nv, wchar_t *dirout, char *err, size_t errn)
     join_w(dir, lib, name);
     if (dir_exists_w(dir) || file_exists_w(dir)) { snprintf(err, errn, "A VM or file named \"%s\" exists already in the library.", nv->name); return 0; }
     if (!CreateDirectoryW(dir, NULL)) { snprintf(err, errn, "Cannot create the folder (error %lu).", GetLastError()); return 0; }
+    vm_dir_private(dir);   /* before the disk is made */
     MgrVm vm;
     memset(&vm, 0, sizeof vm);
     snprintf(vm.name, sizeof vm.name, "%s", nv->name);
@@ -1911,6 +1926,45 @@ static int selftest(const wchar_t *libarg)
     mgr_other_set(&want, "uuid", "0123abcd-4567-89ab-cdef-0011223344ff");
     mgr_other_set(&want, "guest-tools", "C:\\tools\\vslop-tools.iso");
     ST(vm_save(g_vms[i1].dir, &want, err, sizeof err), "vm_save: %s", err);
+    {   /* review S9/D24: the VM's folder is owner-only, vm.cfg inherits it.
+         * Wine 6 answers the calls but keeps no access lists: there the
+         * list is built in memory and read back as SDDL, and what the
+         * folder holds is checked only on Windows. */
+        int wine = GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != NULL;
+        ST(!wacl_make_private(g_vms[i1].dir, NULL, 1), "make the VM's folder private");
+        PACL acl = NULL, old = NULL;
+        PSECURITY_DESCRIPTOR osd = NULL;
+        SECURITY_DESCRIPTOR sd;
+        wchar_t *sddl = NULL;
+        /* an existing list with a grant of its own and an inherited entry */
+        ST(ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;OICI;FA;;;S-1-5-32-547)(A;OICIID;FA;;;WD)(D;;FA;;;S-1-5-32-546)",
+                                                                  SDDL_REVISION_1, &osd, NULL), "old SD");
+        BOOL pr = FALSE, df = FALSE;
+        GetSecurityDescriptorDacl(osd, &pr, &old, &df);
+        DWORD e = wacl_build(old, "S-1-5-21-11-22-33-1001", 1, &acl);
+        ST(!e && InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION) && SetSecurityDescriptorDacl(&sd, TRUE, acl, FALSE) &&
+           SetSecurityDescriptorControl(&sd, SE_DACL_PROTECTED, SE_DACL_PROTECTED) &&
+           ConvertSecurityDescriptorToStringSecurityDescriptorW(&sd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &sddl, NULL),
+           "build the owner-only list (%lu)", e);
+        ST(sddl && !wcsncmp(sddl, L"D:P(D;;FA;;;", 12) && (wcsstr(sddl, L"(D;;FA;;;BG)") || wcsstr(sddl, L"(D;;FA;;;S-1-5-32-546)")) && wcschr(sddl + 12, L'(') && !wcsncmp(wcschr(sddl + 12, L'('), L"(A;OICI;GA;;;SY)", 16) && wcsstr(sddl, L";;;SY)") && wcsstr(sddl, L";;;BA)") &&
+           wcsstr(sddl, L";;;S-1-5-21-11-22-33-1001)") && wcsstr(sddl, L";;;S-1-5-32-547") && !wcsstr(sddl, L";;;WD)"),
+           "owner-only list: deny kept first, SYSTEM, Administrators, owner, the folder's own grant; the inherited Everyone gone: %ls",
+           sddl ? sddl : L"-");
+        /* built again from itself: nothing added twice */
+        PACL acl2 = NULL;
+        wchar_t *sddl2 = NULL;
+        SECURITY_DESCRIPTOR sd2;
+        ST(!wacl_build(acl, "S-1-5-21-11-22-33-1001", 1, &acl2) && InitializeSecurityDescriptor(&sd2, SECURITY_DESCRIPTOR_REVISION) &&
+           SetSecurityDescriptorDacl(&sd2, TRUE, acl2, FALSE) && SetSecurityDescriptorControl(&sd2, SE_DACL_PROTECTED, SE_DACL_PROTECTED) &&
+           ConvertSecurityDescriptorToStringSecurityDescriptorW(&sd2, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &sddl2, NULL) &&
+           sddl && !wcscmp(sddl, sddl2), "making it private twice changes nothing: %ls", sddl2 ? sddl2 : L"-");
+        if (sddl2) LocalFree(sddl2);
+        if (acl2) LocalFree(acl2);
+        if (sddl) LocalFree(sddl);
+        if (acl) LocalFree(acl);
+        LocalFree(osd);
+        if (!wine) ST(wacl_is_protected(g_vms[i1].dir), "the VM's folder has its own access list");
+    }
     list_refresh(NULL);
     i1 = find_vm(name1);
     ST(i1 >= 0 && !memcmp(&g_vms[i1].vm, &want, sizeof want), "all settings read back");

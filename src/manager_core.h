@@ -656,12 +656,15 @@ static int mgr_service_args(const MgrVm *vm, const char *cfg, const char *sid, u
  * vm.cfg names, vslop.exe and the default guest tools disc. vmdir and exe
  * absolute. */
 typedef struct { char path[MGR_PATH]; int write, dir; } MgrGrant;
-static int mgr_grant_add(MgrGrant *g, int n, int max, const char *vmdir, const char *p, int write, int dir)
+/* `own`: the file has an access list of its own even inside the VM's
+ * folder (vslop makes the -tpm state owner-only, cut from the folder's:
+ * host_file_private()), so the folder's grant does not reach it */
+static int mgr_grant_add_own(MgrGrant *g, int n, int max, const char *vmdir, const char *p, int write, int dir, int own)
 {
     char full[MGR_PATH];
     if (!p || !*p || n >= max || !mgr_join(vmdir, p, full, sizeof full)) return n;
     size_t dl = strlen(vmdir);
-    if (dl && strlen(full) > dl && (full[dl] == '\\' || full[dl] == '/') && !strstr(full + dl, "..")) {
+    if (!own && dl && strlen(full) > dl && (full[dl] == '\\' || full[dl] == '/') && !strstr(full + dl, "..")) {
         char head[MGR_PATH];
         memcpy(head, full, dl); head[dl] = 0;
         if (mgr_same_path(head, vmdir)) return n;   /* inside the VM's folder: it has that already */
@@ -670,6 +673,10 @@ static int mgr_grant_add(MgrGrant *g, int n, int max, const char *vmdir, const c
     snprintf(g[n].path, MGR_PATH, "%s", full);
     g[n].write = write; g[n].dir = dir;
     return n + 1;
+}
+static int mgr_grant_add(MgrGrant *g, int n, int max, const char *vmdir, const char *p, int write, int dir)
+{
+    return mgr_grant_add_own(g, n, max, vmdir, p, write, dir, 0);
 }
 static int mgr_service_grants(const MgrVm *vm, const char *vmdir, const char *exe, const char *tools_iso, MgrGrant *g, int max)
 {
@@ -682,7 +689,7 @@ static int mgr_service_grants(const MgrVm *vm, const char *vmdir, const char *ex
     n = mgr_grant_add(g, n, max, vmdir, vm->bios, 0, 0);
     n = mgr_grant_add(g, n, max, vmdir, vm->hda, 1, 0);
     n = mgr_grant_add(g, n, max, vmdir, vm->cdrom, 0, 0);
-    n = mgr_grant_add(g, n, max, vmdir, vm->tpm, 1, 0);
+    n = mgr_grant_add_own(g, n, max, vmdir, vm->tpm, 1, 0, 1);
     for (int i = 0; i < vm->nshare; i++) {
         char d[MGR_PATH];
         const char *eq = strchr(vm->share[i], '=');

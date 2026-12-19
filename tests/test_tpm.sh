@@ -28,4 +28,16 @@ if [ "$TPM_WINE" = 1 ]; then
     rm -f $S
     W=", and the Windows build under Wine"
 fi
+# review D24: the real vslop leaves the state file readable by its user
+# only (host_file_private(): mode 0600), new or found world-readable
+if [ -r /dev/kvm ] && [ -w /dev/kvm ] && [ -x build/vslop ]; then
+    for how in new old; do
+        rm -f $S; [ $how = old ] && { : >$S; chmod 644 $S; }
+        build/vslop -fda tests/bootdemo.img -tpm $S -keys 'hi\e' -expect 'vslop test OK' -timeout 20 >/dev/null 2>&1 ||
+            { echo "FAIL: TPM: vslop -tpm ($how file) did not boot bootdemo"; exit 1; }
+        [ "$(stat -c %a $S)" = 600 ] || { echo "FAIL: TPM: $how state file is mode $(stat -c %a $S), not 600"; exit 1; }
+    done
+    rm -f $S
+    W="${W:-}; state file mode 0600 (vslop on KVM)"
+fi
 echo "PASS: TPM 2.0: commands through the CRB registers (worker thread and inline), ACPI tables, state kept in a file ($N bytes)${W:-}"
