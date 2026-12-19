@@ -112,6 +112,42 @@ explains each option). Paths in `bios`, `bios-vars`, `tpm`, `snapdir`,
 `kernel`, `initrd`, `agent-dir`, `guest-tools`, `disk`, `share` are
 relative to the folder.
 
+## snapshots.cfg: disk snapshots
+
+`vslop -snapshot VM take` (docs/USAGE.md "Disk snapshots") writes
+`snapshots.cfg` next to vm.cfg; vm.cfg itself never changes. The same
+lexer reads it, with larger limits (512 KB, 8192 lines). It is written
+whole to a new file and renamed over the old one, so it is either the old
+or the new list. vslop writes it; do not edit it by hand (vslop checks it
+in full and refuses a damaged one).
+
+    format = 1
+    disk = disk.img                        # one per writable disk, vm.cfg's path
+    image = 1,0,raw,{1a2b...},67108864,1734600000,disk.img
+    image = 2,1,vdi,{3c4d...},0,0,Snapshots/{3c4d...}.vdi
+    current = 1                            # the snapshot the current state builds on
+    top = 2                                # the image the VM runs on, per disk
+    snapshot = 1
+    parent = 0
+    name = Before the update
+    time = 2026-12-19 10:00:00
+    note = first line                      # repeat for more lines
+    images = 1                             # the frozen image, per disk
+
+- `image = ID,PARENT,raw|vdi,{UUID},SIZE,MTIME,PATH`: every image file of
+  the chain. A raw base has a UUID only here, and its size and
+  modification time as they were when it was frozen (a different one is
+  refused). A VDI's UUID is the one in its header.
+- `drop = ID`, `pending = take|cleanup|delete N`: an operation that was
+  cut off; the next one (or `repair`) finishes it.
+- `state = FILE` per snapshot: reserved for snapshots of a running VM (a
+  machine state file next to the disks); kept and ignored now.
+- Limits: 9 disks, 200 snapshots, 2048 images, a chain at most 60 images
+  deep, names 100 bytes, a note 2000 bytes. Checked: every reference
+  exists, no loops, a raw image only at the bottom, unique UUIDs and
+  names, each disk's chain ends at that disk, a snapshot's images are
+  below the current ones.
+
 ## Compatibility
 
 - **Old files load unchanged.** A file without `format` (or `format = 1`)
@@ -143,6 +179,12 @@ VM..." reads the `.vbox` read-only and writes a new vslop folder whose
 the same disk in VirtualBox and vslop at once.
 
 ## Where it is implemented
+
+- `src/disk/disk_snap.c` - snapshots.cfg (read, check, write; the current
+  state for `-config`), `src/disk/disk_snap_ops.c` - `vslop -snapshot`,
+  `src/disk/vdi_diff.c` - differencing images and the merge;
+  `tests/test_disk_snap.sh` (+ `.c`), `tests/test_disk_snap_linux.sh`,
+  fuzz target `snaptree`.
 
 - `src/core/vslop_config.c` - the lexer and `-config` loader (both
   programs); `tests/test_config.c` (+ `.sh`) unit tests, also under Wine;

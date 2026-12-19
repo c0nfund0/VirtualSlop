@@ -59,6 +59,13 @@
  * between the steps (nor does VirtualBox): the order holds for a crash of
  * vslop, not for a power failure of the host.
  *
+ * vslop's own snapshots (disk_snap.h): a chain may end in a raw image (a
+ * "raw level": no header, the file is the disk), named with its UUID in the
+ * VM's snapshots.cfg, which also names images outside the folders searched
+ * above. An image that snapshots.cfg lists as frozen (part of a snapshot,
+ * not the VM's current state) is never written either: opened for writing
+ * directly it gets the in-memory overlay too.
+ *
  * Every header value, offset, block map entry and size comes from an
  * untrusted file and is checked before use (SECURITY.md SEC-012).
  */
@@ -71,11 +78,25 @@
 #define MAYBE_UNUSED __attribute__((unused))
 #endif
 
+#define VDI_FREE 0xFFFFFFFFu   /* block map: not in this image (the parent's data) */
+#define VDI_ZERO 0xFFFFFFFEu   /* block map: zeros */
+
+/* A checked VDI header (vdi_header()). */
+typedef struct {
+    uint32_t type, hdr, bsize, extra, nblocks, nalloc, off_map, off_data;
+    uint64_t size;
+    uint8_t uuid[16], modify[16], link[16], pmodify[16];   /* zero when the header has none */
+} VdiHdr;
+/* Read and check the header of an open file: 0 = no VDI signature; else 1,
+ * with *err NULL when the image is usable, or saying why not. */
+int vdi_header(HostFile f, VdiHdr *o, const char **err);
+
 typedef struct Vdi {
     struct Vdi *parent;    /* next older image of the chain; NULL at the base */
     struct Vdi *all_next;  /* every Vdi made, for vdi_release_all() */
     HostFile h;
     int has_h, ro;
+    int raw;               /* a raw image at the bottom of a vslop snapshot chain: no map, the file is the disk */
     char *path;
     uint32_t *map;         /* block map, as in the file (file levels) */
     uint32_t *freel;       /* writable file level: data slots below nalloc no block uses (TRIM, a failed write) */

@@ -400,6 +400,7 @@ static void update_buttons(void)
     }
     ui_tb_enable(IDC_DELETE, i >= 0 && !run && svc < 0);
     ui_tb_enable(IDC_FOLDER, i >= 0);
+    ui_tb_enable(IDC_SNAPS, ok);   /* the window says why its actions are off while the VM runs */
     ui_tb_enable(IDC_LOG, i >= 0);
     ui_details_update();
     wchar_t st[600] = L"";
@@ -2566,6 +2567,7 @@ static void do_import(void)
 }
 
 #include "manager_service_win.h"   /* services, Open screen, Shut down */
+#include "manager_snap_win.h"      /* the Snapshots window */
 
 static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 {
@@ -2652,6 +2654,7 @@ static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         case IDC_IMPORT: do_import_menu(); return TRUE;
         case IDC_FOLDER: { int i = selected(); if (i >= 0) ShellExecuteW(d, L"open", g_vms[i].dir, NULL, NULL, SW_SHOWNORMAL); return TRUE; }
         case IDC_LOG: { int i = selected(); if (i >= 0) show_log(g_vms[i].dir); return TRUE; }
+        case IDC_SNAPS: do_snapshots(); return TRUE;
         case IDC_PREFS:
             if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_PREFS), d, prefs_proc, 0) == IDOK) { list_refresh(NULL); reattach_all(); list_refresh(NULL); }
             return TRUE;
@@ -3384,6 +3387,70 @@ static int selftest(const wchar_t *libarg)
             join_w(p, lib, L"dialog-importcmd-errors.bmp"); ST(save_bmp(id, p), "picture");
             DestroyWindow(id);
         }
+    /* 11. snapshots: the window, and Take/Restore/Delete through vslop.exe
+     * -snapshot (--snap-vslop: the real one, with stand-in WHP DLLs) */
+    {
+        wchar_t sdir[WPATH], f[WPATH];
+        join_w(sdir, lib, L"Snap VM");
+        CreateDirectoryW(sdir, NULL);
+        static const char scfg[] = "format = 2\nname = Snap VM\ndisk = disk.img,bus=ahci\ndisk = cd.iso,media=cdrom\n";
+        join_w(f, sdir, L"vm.cfg"); write_file_w(f, scfg, sizeof scfg - 1);
+        static char img[2 << 20];
+        for (size_t q = 0; q < sizeof img; q++) img[q] = (char)(q * 7 + q / 4096);
+        join_w(f, sdir, L"disk.img"); write_file_w(f, img, sizeof img);
+        list_refresh(NULL);
+        int k = find_vm("Snap VM");
+        ST(k >= 0, "the snapshot test VM is listed");
+        HWND sd = k >= 0 ? CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SNAPS), mw, sn_proc, (LPARAM)&g_vms[k]) : NULL;
+        ST(sd != NULL, "snapshots window");
+        if (sd) {
+            SetWindowPos(sd, NULL, 0, 0, 760, 440, SWP_NOZORDER | SWP_NOMOVE);
+            HWND tv = GetDlgItem(sd, IDC_SN_TREE);
+            ST(TreeView_GetCount(tv) == 1 && IsWindowEnabled(GetDlgItem(sd, IDC_SN_TAKE)) && !IsWindowEnabled(GetDlgItem(sd, IDC_SN_DELETE)),
+               "no snapshots: the current state alone, Take on, Delete off");
+            if (g_sn_vslop[0]) {
+                SnTake t1 = { "Installed", "Fresh install\\nsecond line" }, t2 = { "Updated", "" };
+                sn_take(sd, &t1);
+                sn_take(sd, &t2);
+                ST(g_sn.l.n == 2 && TreeView_GetCount(tv) == 3, "two snapshots taken: %d (%s)", g_sn.l.n, g_sn.last);
+                for (int q = 0; q < g_sn.l.n; q++) if (!strcmp(g_sn.l.s[q].name, "Installed")) TreeView_SelectItem(tv, g_sn.l.s[q].item);
+                ST(IsWindowEnabled(GetDlgItem(sd, IDC_SN_RESTORE)) && IsWindowEnabled(GetDlgItem(sd, IDC_SN_DELETE)), "a snapshot selected: Restore and Delete on");
+                char info[2000];
+                get_text8(sd, IDC_SN_INFO, info, sizeof info);
+                ST(strstr(info, "Fresh install") && strstr(info, "second line"), "the details show the description: %s", info);
+                join_w(p, lib, L"snapshots.bmp"); ST(save_bmp(sd, p), "snapshots window picture");
+                sn_restore(sd);   /* the default answer: keep the current state as a snapshot first */
+                const SnItem *cur = sn_find(&g_sn.l, g_sn.l.current);
+                ST(g_sn.l.n == 3 && cur && !strcmp(cur->name, "Installed") && strstr(g_st_last_ask, "lost"),
+                   "restore kept the current state as a snapshot: %d (%s)", g_sn.l.n, g_sn.last);
+                for (int q = 0; q < g_sn.l.n; q++) if (!strcmp(g_sn.l.s[q].name, "Updated")) TreeView_SelectItem(tv, g_sn.l.s[q].item);
+                sn_delete(sd);
+                ST(g_sn.l.n == 2 && !sn_find(&g_sn.l, 2), "a snapshot deleted: %d (%s)", g_sn.l.n, g_sn.last);
+                join_w(p, lib, L"snapshots-after.bmp"); save_bmp(sd, p);
+            } else {
+                say("note: no --snap-vslop: the snapshot actions are not run");
+            }
+            int fs = -1;   /* a running VM: every action off, and why */
+            for (int q = 0; q < MAX_RUN; q++) if (!g_run[q].used) { fs = q; break; }
+            if (fs >= 0) {
+                g_run[fs].used = 1;
+                wcscpy(g_run[fs].dir, g_vms[k].dir);
+                sn_info(sd);
+                char why[300];
+                get_text8(sd, IDC_SN_REASON, why, sizeof why);
+                ST(!IsWindowEnabled(GetDlgItem(sd, IDC_SN_TAKE)) && strstr(why, "running"), "while the VM runs: no actions, and why: %s", why);
+                join_w(p, lib, L"snapshots-running.bmp"); save_bmp(sd, p);
+                g_run[fs].used = 0;
+                g_run[fs].dir[0] = 0;
+            }
+            DestroyWindow(sd);
+        }
+        SnTake tk;
+        memset(&tk, 0, sizeof tk);
+        sn_default_name(tk.name, sizeof tk.name);
+        HWND td = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SNAPTAKE), mw, sn_take_proc, (LPARAM)&tk);
+        ST(td != NULL, "take dialog");
+        if (td) { join_w(p, lib, L"dialog-snapshot-take.bmp"); ST(save_bmp(td, p), "take dialog picture"); DestroyWindow(td); }
     }
     list_refresh(dir1);
     SetWindowPos(mw, NULL, 0, 0, 980, 600, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
@@ -3429,6 +3496,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         else if (!wcscmp(argv[i], L"--dry-run") && i + 1 < argc) dry = argv[++i];
         else if (!wcscmp(argv[i], L"--vslop") && i + 1 < argc) GetFullPathNameW(argv[++i], WPATH, g_vslop, NULL);
         else if (!wcscmp(argv[i], L"--vslop-check") && i + 1 < argc) GetFullPathNameW(argv[++i], WPATH, g_vslop_check, NULL);
+        else if (!wcscmp(argv[i], L"--snap-vslop") && i + 1 < argc) GetFullPathNameW(argv[++i], WPATH, g_sn_vslop, NULL);
         else if (!wcscmp(argv[i], L"--library") && i + 1 < argc) { wchar_t f[WPATH]; GetFullPathNameW(argv[++i], WPATH, f, NULL); w2u(f, g_set.library, sizeof g_set.library); }
     }
     if (svc_op) {   /* the elevated step of Install as service / Remove service (manager_service_win.h) */

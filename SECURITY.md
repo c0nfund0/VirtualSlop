@@ -2175,6 +2175,26 @@ handle, a writable handle other than the disk's own, any other file
 changed). Runs: 2 x 5 minutes, 4.06 M executions, no crash, no UBSan report
 (the second run on the final harness: 2.25 M, coverage 1773 edges).
 
+### Disk snapshots: snapshots.cfg (2026-12-19)
+
+`vslop -snapshot` and `-config` read `snapshots.cfg` from the VM folder
+(`src/disk/disk_snap.c`), and disk_vdi.c reads it when it opens an image
+in a VM folder: a new untrusted file. It goes through vm.cfg's lexer with
+its own limits (512 KB, 8192 items; UTF-8, line length as before), then
+`ds_check()`: counts bounded (9 disks, 200 snapshots, 2048 images, depth
+60), every reference to an existing image or snapshot, no loops, raw images
+only at the bottom, unique UUIDs and names, each chain ending at its own
+disk. Paths are taken relative to the VM folder; an image path can name
+any file, but a VDI is used only if its header carries the UUID listed,
+and a raw base only if its size and modification time match. Files are
+deleted only when they are `Snapshots/{UUID}.vdi` in the VM folder and
+their header is a differencing image with that same UUID, so a crafted
+snapshots.cfg cannot make vslop delete or merge into an unrelated file
+(a merge writes into an image the chain already opened read-write).
+Fuzz target `snaptree` (`tests/fuzz/fuzz_snaptree.c`): parse, check,
+write back, parse again, must be identical; `tests/test_disk_snap.sh`
+part 5 runs damaged files.
+
 ### Static analysis
 
 - `gcc -fanalyzer` (GCC 11.4) on `src/vslop_kvm.c` (with the whole core):

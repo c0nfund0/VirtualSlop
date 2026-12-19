@@ -185,7 +185,7 @@ different program and does run there).
    and **Open screen**, **Shut down** and **Stop** work on it.
 
 The main window (2026-12-19) has a toolbar (New, Import, Settings, Service,
-Start, Shut down, Stop, Reset, Screen, Screenshot, Record (Stop recording
+Snapshots (see "Disk snapshots" below), Start, Shut down, Stop, Reset, Screen, Screenshot, Record (Stop recording
 while it records), Log, Folder, Delete, Preferences;
 hover for a tip), the VM list with a tile per guest type and a state dot
 (green running, grey stopped, amber in between, red: vm.cfg has an error),
@@ -920,6 +920,66 @@ shell.
 
 Known gaps: the guest's clock is off by the host's UTC offset, and this mode
 has not been run on Windows yet.
+
+### Disk snapshots
+
+A VM made by the manager (a folder with `vm.cfg`) can keep snapshots of
+its disks: the disks as they were at a moment you can go back to. Step 1
+of snapshots holds the disks only, so take them **with the VM powered
+off**; a running machine's memory is not saved (that is the control
+port's `snapshot save`, above, and a later version joins the two).
+
+    vslop -snapshot "%USERPROFILE%\vslop VMs\My VM" list [-files]
+    vslop -snapshot "My VM" take "Before the update" -note "Windows 11 23H2\nclean install"
+    vslop -snapshot "My VM" restore "Before the update" [-keep "After the update"]
+    vslop -snapshot "My VM" delete "Before the update"
+    vslop -snapshot "My VM" repair
+
+The first argument is the VM's folder (or its `vm.cfg`). In the manager:
+the **Snapshots** button opens the same as a window, with the tree of
+snapshots, the current state under the one it builds on, a snapshot's
+description, and Take, Restore and Delete (off, with the reason, while the
+VM runs).
+
+- **Take** freezes every writable disk of the VM - the boot disk and every
+  `disk =` line that is not a CD, not `ro` - and puts a new, empty
+  differencing image on top of each in the VM's `Snapshots` folder
+  (`Snapshots\{UUID}.vdi`, VirtualBox's own format and naming). The VM
+  then runs on those; the frozen images get the read-only attribute and
+  are never written again. A snapshot costs nothing at first; it grows
+  with what the guest writes after it.
+- **Restore** puts new empty images on top of the snapshot's and drops the
+  current ones: what was written since is gone. `-keep NAME` (the
+  manager's "Yes, keep them") takes the current state as a snapshot
+  first, so you can come back to it.
+- **Delete** removes a snapshot without changing any disk the guest sees:
+  what only that snapshot held is merged into the state after it (data is
+  copied, so it takes a while on a large disk; vslop checks the drive has
+  room for it and keeps `-disk-reserve`, 2 GB by default, free). A
+  snapshot with two branches after it (after a restore and new snapshots)
+  cannot be deleted, as in VirtualBox: delete one branch first. Deleting
+  the last snapshot merges everything back into the original disk files.
+- **Safety.** Every operation opens the VM's current disk images
+  exclusively, so it is refused while the VM (or anything else) uses
+  them. Each one changes files in an order that survives a crash or a
+  power cut at any point: the VM starts from either the old or the new
+  state, and the next operation (or `repair`) finishes what was cut off.
+  vslop deletes only `{UUID}.vdi` files in `Snapshots` whose header
+  carries the UUID snapshots.cfg gives them.
+- **vm.cfg does not change.** It keeps naming the original disks; the
+  list of snapshots and which image is current are in `snapshots.cfg`
+  next to it (docs/VM_FORMAT.md). `vslop -config vm.cfg` runs the current
+  state. Opening a frozen disk directly (`-hda disk.img`) runs with the
+  writes kept in memory, as for a VirtualBox disk with snapshots, and
+  `-compact` refuses it. A raw base image changed behind vslop's back
+  (size or modification time differ from the snapshot's record) is
+  refused, as is a missing image.
+- **VirtualBox.** On a `.vdi` base the chain is a normal VirtualBox
+  snapshot chain (qemu-img can read the base but not the differencing
+  images). A raw `.img` base cannot be the parent of a VirtualBox
+  differencing image (it has no UUID; vslop gives it one in
+  snapshots.cfg), so such a chain is for vslop only. TRIM in the guest
+  frees blocks in the newest image only; it never reaches a frozen one.
 
 ### Disk space
 

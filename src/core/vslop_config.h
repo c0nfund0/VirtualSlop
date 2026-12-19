@@ -109,6 +109,8 @@ size_t cfg_utf8_len(const unsigned char *s, size_t n);
  * when the line has none). Return 0 with err set to stop. */
 typedef int (*cfg_item_fn)(void *ctx, int line, const char *key, const char *val, char *err, size_t errn);
 int cfg_lex(char *buf, size_t n, cfg_item_fn fn, void *ctx, char *err, size_t errn);
+/* The same with other limits (snapshots.cfg, src/disk/disk_snap.h). */
+int cfg_lex_lim(char *buf, size_t n, size_t max_file, int max_items, cfg_item_fn fn, void *ctx, char *err, size_t errn);
 int cfg_is_abs(const char *p);
 char **cfg_parse(const char *path, char *buf, size_t n, int *count, char *err, size_t errn);
 int cfg_expand_argv(int *argc, char ***argv, char *err, size_t errn);

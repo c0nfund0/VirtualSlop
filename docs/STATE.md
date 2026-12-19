@@ -37,6 +37,23 @@ Run on Linux/KVM:
   no MSR/APIC/XSAVE refusals
   logged). **Never run with Windows or a desktop guest** (8 GB guests
   exceed the limit; the bench's D: had 3 GB free).
+- **Disk snapshots of a powered-off VM (step 1 of the manager's
+  snapshots), 2026-12-19.** `vslop -snapshot VM list|take|restore|delete|repair`
+  and the manager's Snapshots window. Overlays are VirtualBox
+  differencing VDIs in the VM's `Snapshots` folder; the list is
+  `snapshots.cfg` (docs/VM_FORMAT.md); vm.cfg never changes (`-config`
+  swaps in the current images). Raw bases get a UUID in snapshots.cfg and
+  a size+mtime check (vslop-only chains). Crash-safe ordering (pending /
+  drop records, atomic replace of snapshots.cfg, repair). Tests:
+  `tests/test_disk_snap.sh` (ASan/UBSan; raw and VDI bases, every state
+  against a model, qemu-img check/compare of the merged VDI, 41 simulated
+  crash points each repaired, refusals, damaged files), fuzz target
+  `snaptree`, `tests/test_disk_snap_linux.sh` (a Linux guest on KVM sees
+  its writes kept, undone and merged), the manager selftest under Wine
+  running the real vslop.exe -snapshot (pictures `snapshots*.png`).
+  **Never run on Windows**: NTFS read-only attribute, MoveFileEx replace,
+  exclusive share mode against a running VM, the manager window. Step 2
+  (snapshots of a running VM: a `state =` file per snapshot) not started.
 - **GDB on WHP with 2+ CPUs, two more crash bugs found and fixed
   (2026-12-17), neither verified on real WHP:**
   1. Bench report 18:51 (re-opened after `whp_clear_halt()`, which fixed

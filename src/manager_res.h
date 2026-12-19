@@ -12,6 +12,8 @@
 #define IDD_IMPORT      108
 #define IDD_IMPORTCMD   109   /* Import, vslop command line */
 #define IDD_UPDATE      120   /* manager_update.h */
+#define IDD_SNAPS       111   /* the Snapshots window (manager_snap_win.h) */
+#define IDD_SNAPTAKE    112
 
 /* main window */
 #define IDC_LIST        1000
@@ -33,6 +35,7 @@
 #define IDC_REC         1016   /* start/stop recording it */
 #define IDC_TOOLBAR     1017
 #define IDC_DETAILS     1018
+#define IDC_SNAPS       1019   /* toolbar: Snapshots */
 
 /* new VM */
 #define IDC_NAME        1100
@@ -183,3 +186,13 @@
 #define IDC_UPD_NOTES   1605
 #define IDC_UPD_OPEN    1606
 #define IDC_UPD_SKIP    1607
+
+/* snapshots (manager_snap_win.h) */
+#define IDC_SN_TREE     1950
+#define IDC_SN_INFO     1951
+#define IDC_SN_TAKE     1952
+#define IDC_SN_RESTORE  1953
+#define IDC_SN_DELETE   1954
+#define IDC_SN_REASON   1955
+#define IDC_SN_NAME     1956
+#define IDC_SN_NOTE     1957

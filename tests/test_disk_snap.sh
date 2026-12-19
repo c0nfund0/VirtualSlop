@@ -1,0 +1,175 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# covers: src/disk/disk_snap.* src/disk/disk_snap_ops.c src/disk/vdi_diff.* src/disk/disk_vdi.* src/core/vslop_config.*
+# Disk snapshots of a powered-off VM (vslop -snapshot; src/disk/disk_snap*.c,
+# vdi_diff.c), no hypervisor: tests/test_disk_snap.c runs the same code as
+# vslop on real files.
+#  1. raw base: take, random writes and TRIMs, take, restore, restore with
+#     -keep, delete a leaf, a current one (merge) and the first one (merge
+#     into the raw base); every state read back against a model file; the
+#     base ends byte-identical to the last state, Snapshots/ empty.
+#  2. VDI base (qemu-img's): the same, then qemu-img check and compare.
+#  3. crash safety: take, restore, restore -keep and delete each stopped
+#     before every one of their file changes; each time the VM's current
+#     state must read as before (or, for restore, as the snapshot), repair
+#     must finish, no stray file may stay, and deleting every snapshot
+#     afterwards must leave the base equal to the current state.
+#  4. safety: a frozen base opened directly gets its writes in memory; a
+#     changed raw base and a missing image are refused; a running VM (its
+#     image locked) refuses every operation; -compact refuses a frozen base.
+#  5. snapshots.cfg as untrusted input: damaged files refused, every good
+#     one written back identically.
+set -e
+cd "$(dirname "$0")/.."
+B=build/disk-snap-test
+rm -rf $B; mkdir -p $B
+SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
+if ! echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; then SAN=""; fi
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror $SAN -Isrc -Itests -o $B/t tests/test_disk_snap.c \
+    src/disk/disk_vdi.c src/disk/disk_vbox.c src/disk/disk_snap.c src/disk/disk_snap_ops.c src/disk/vdi_diff.c \
+    src/core/vslop_config.c src/core/log.c
+export ASAN_OPTIONS=detect_leaks=0
+T=$(pwd)/$B/t
+cd $B
+fail() { echo "FAIL: disk snapshots: $*"; exit 1; }
+q() { "$@" >>log 2>&1 || { tail -n 20 log; fail "$*"; }; }
+qn() { if "$@" >>log 2>&1; then tail -n 20 log; fail "should have been refused: $*"; fi; }
+mkvm() {   # mkvm DIR raw|vdi
+    rm -rf $1; mkdir -p $1
+    head -c 8M /dev/urandom >$1/base.raw
+    if [ $2 = vdi ]; then qemu-img convert -f raw -O vdi $1/base.raw $1/disk.vdi; D=disk.vdi; else cp $1/base.raw $1/disk.img; D=disk.img; fi
+    printf 'format = 2\nname = t\ndisk = %s,bus=ahci\ndisk = cd.iso,media=cdrom\n' $D >$1/vm.cfg
+    cp $1/base.raw $1/m0; rm $1/base.raw
+}
+names() { sed -n 's/^name = //p' $1/snapshots.cfg 2>/dev/null; }
+delete_all() {   # every snapshot, leaves first: the base must end as the current state
+    for round in 1 2 3 4 5 6 7 8; do
+        [ -f $1/snapshots.cfg ] || break
+        for nm in $(names $1); do $T snap $1 delete "$nm" >>log 2>&1 || true; done
+    done
+    [ ! -f $1/snapshots.cfg ] || fail "snapshots left in $1"
+    [ -z "$(ls $1/Snapshots 2>/dev/null)" ] || fail "files left in $1/Snapshots: $(ls $1/Snapshots)"
+}
+
+# ---------------------------------------------------------------- 1, 2
+for kind in raw vdi; do
+    [ $kind = vdi ] && ! command -v qemu-img >/dev/null && { echo "note: no qemu-img, VDI base skipped"; continue; }
+    V=vm-$kind
+    mkvm $V $kind
+    q $T snap $V take S1 -note 'first\nsecond line'
+    cp $V/m0 $V/m1; q $T write $V $V/m1 1
+    q $T snap $V take S2
+    cp $V/m1 $V/m2; q $T write $V $V/m2 2; q $T read $V $V/m2
+    q $T snap $V restore S1; q $T read $V $V/m0
+    cp $V/m0 $V/m3; q $T write $V $V/m3 3
+    q $T snap $V restore S2 -keep B; q $T read $V $V/m1
+    q $T snap $V restore B; q $T read $V $V/m3
+    qn $T snap $V take S1                         # a name twice
+    qn $T snap $V delete S1                       # two branches on it
+    q $T snap $V delete S2; q $T read $V $V/m3    # a leaf
+    q $T snap $V delete B; q $T read $V $V/m3     # the current one: merged
+    q $T snap $V list -files
+    q $T snap $V delete S1; q $T read $V $V/m3    # the first: merged into the base
+    [ ! -f $V/snapshots.cfg ] || fail "$kind: snapshots.cfg left"
+    if [ $kind = raw ]; then cmp $V/disk.img $V/m3 || fail "raw base differs from the last state"
+    else
+        qemu-img check -q -f vdi $V/disk.vdi || fail "qemu-img check of the merged VDI"
+        qemu-img compare -q -f vdi -F raw $V/disk.vdi $V/m3 || fail "qemu-img compare of the merged VDI"
+    fi
+    [ -w $V/${D:-disk.img} ] || [ $kind = vdi ] || fail "the base stayed read-only"
+done
+
+# ---------------------------------------------------------------- 3
+mkvm tpl raw
+q $T snap tpl take S1
+cp tpl/m0 tpl/m1; q $T write tpl tpl/m1 11
+q $T snap tpl take S2
+cp tpl/m1 tpl/m2; q $T write tpl tpl/m2 12
+crashes=0
+crash_case() {   # crash_case "OP ARGS" ACCEPT_MODELS...
+    op=$1; shift
+    rm -rf c; cp -a tpl c
+    n=$($T -crash 0 snap c $op 2>>log | sed -n 's/^changes: //p')
+    [ -n "$n" ] && [ "$n" -gt 0 ] || fail "no changes counted for $op"
+    k=1
+    while [ $k -le $n ]; do
+        rm -rf c; cp -a tpl c
+        set +e; $T -crash $k snap c $op >>log 2>&1; rc=$?; set -e
+        [ $rc = 99 ] || fail "$op: crash $k: exit $rc"
+        ok=0; for m in "$@"; do $T read c tpl/$m >>log 2>&1 && ok=1; done
+        [ $ok = 1 ] || fail "$op: after a crash before change $k of $n the current state reads wrong"
+        q $T snap c repair
+        grep -q '^pending' c/snapshots.cfg 2>/dev/null && fail "$op: crash $k: still pending after repair"
+        ok=0; for m in "$@"; do $T read c tpl/$m >>log 2>&1 && ok=1 && cur=$m; done
+        [ $ok = 1 ] || fail "$op: crash $k: wrong after repair"
+        for f in $(ls c/Snapshots); do grep -qF "Snapshots/$f" c/snapshots.cfg || fail "$op: crash $k: stray file $f"; done
+        delete_all c
+        cmp c/disk.img tpl/$cur || fail "$op: crash $k: the base after deleting every snapshot"
+        crashes=$((crashes + 1)); k=$((k + 1))
+    done
+}
+crash_case "take S3" m2
+crash_case "restore S1" m2 m0
+crash_case "restore S1 -keep K" m2 m0
+crash_case "delete S2" m2
+q $T snap tpl restore S1; q $T snap tpl delete S2
+crash_case "delete S1" m0
+
+# ---------------------------------------------------------------- 4
+mkvm s raw
+q $T snap s take S1
+cp s/m0 s/m1; q $T write s s/m1 21
+[ "$($T open s/disk.img 2>>log)" = memory ] || fail "a frozen raw base opened for writing"
+[ "$($T open "$($T current s 2>/dev/null)" 2>>log)" = file ] || fail "the current image is not writable"
+chmod u+w s/disk.img; touch -d '2001-01-01' s/disk.img; chmod a-w s/disk.img
+qn $T read s s/m1                                 # the base was changed
+grep -q "has been written since the snapshot" log || fail "no message for a changed base"
+mkvm s raw; q $T snap s take S1
+mv "$($T current s 2>/dev/null)" s/gone.vdi
+qn $T read s s/m0
+grep -q "is missing" log || fail "no message for a missing image"
+mkvm s raw; q $T snap s take S1
+cur=$($T current s 2>/dev/null)
+( flock -x 9; sleep 3 ) 9<"$cur" &
+sleep 0.5
+qn $T snap s take S2
+grep -q "the VM is running" log || fail "no message for a VM that runs"
+wait
+if [ -x ../vslop ]; then
+    qn ../vslop -compact s/disk.img
+    q ../vslop -snapshot s list
+fi
+mkvm s vdi 2>/dev/null && command -v qemu-img >/dev/null && {
+    q $T snap s take S1
+    [ "$($T open s/disk.vdi 2>>log)" = memory ] || fail "a frozen VDI base opened for writing"
+}
+
+# ---------------------------------------------------------------- 5
+U='{11111111-2222-4333-8444-555555555555}'
+W='{11111111-2222-4333-8444-666666666666}'
+good() { printf 'format = 1\ndisk = d.img\nimage = 1,0,raw,%s,10,0,d.img\nimage = 2,1,vdi,%s,0,0,Snapshots/%s.vdi\ncurrent = 1\ntop = 2\n\nsnapshot = 1\nparent = 0\nname = "  spaced  "\nnote = a\nnote = " "\nnote = b\nimages = 1\n' $U $W $W; }
+good >g.cfg; q $T tree g.cfg
+bad() { printf "$1" >b.cfg; if $T tree b.cfg >>log 2>&1; then fail "accepted: $2"; fi; }
+bad '' "an empty file"
+bad 'disk = d.img\n' "no format line"
+bad 'format = 2\n' "a newer format"
+bad 'format = 1\ndisk = d.img\nimage = 1,0,raw,{x},10,0,d.img\ntop = 1\n' "a bad UUID"
+bad "format = 1\ndisk = d.img\nimage = 1,2,raw,$U,0,0,d.img\nimage = 2,1,vdi,$W,0,0,e\ntop = 1\n" "a loop"
+bad "format = 1\ndisk = d.img\nimage = 1,0,raw,$U,0,0,d.img\nimage = 1,0,raw,$W,0,0,d.img\ntop = 1\n" "an id twice"
+bad "format = 1\ndisk = d.img\nimage = 1,0,raw,$U,0,0,d.img\nimage = 2,1,vdi,$U,0,0,e\ntop = 2\n" "a UUID twice"
+bad "format = 1\ndisk = d.img\nimage = 1,0,raw,$U,0,0,other.img\ntop = 1\n" "a chain not on its disk"
+bad "format = 1\ndisk = d.img\nimage = 1,0,raw,$U,0,0,d.img\nimage = 2,1,vdi,$W,0,0,e\ncurrent = 1\ntop = 2\nsnapshot = 1\nparent = 0\nname = a\nimages = 2\n" "a snapshot holding the current image"
+bad "format = 1\ndisk = d.img\nimage = 1,0,raw,$U,0,0,d.img\nimage = 2,1,vdi,$W,0,0,e\ncurrent = 1\ntop = 2\nsnapshot = 1\nparent = 1\nname = a\nimages = 1\n" "a snapshot its own parent"
+bad "format = 1\ndisk = d.img\nimage = 1,0,raw,$U,0,0,d.img\nimage = 2,1,vdi,$W,0,0,e\ncurrent = 1\ntop = 2\nsnapshot = 1\nparent = 0\nimages = 1\n" "no name"
+bad "format = 1\ndisk = d.img\nimage = 1,0,raw,$U,0,0,d.img\nimage = 2,1,vdi,$W,0,0,e\ncurrent = 1\ntop = 2\nsnapshot = 1\nparent = 0\nname = a\nimages = 1\nsnapshot = 2\nparent = 0\nname = a\nimages = 1\n" "a name twice"
+bad "format = 1\ndisk = d.img\nimage = 1,0,raw,$U,0,0,d.img\ntop = 1\nwhatever = 1\n" "an unknown key"
+bad "format = 1\ndisk = d.img\nimage = 1,0,raw,$U,99999999999999999999999,0,d.img\ntop = 1\n" "a size too large"
+python3 - <<'EOF' >big.cfg
+print("format = 1\ndisk = d.img\nimage = 1,0,raw,{11111111-2222-4333-8444-555555555555},0,0,d.img")
+for i in range(2, 64):
+    print("image = %d,%d,vdi,{11111111-2222-4333-8444-%012x},0,0,x%d" % (i, i - 1, i, i))
+print("top = 63")
+EOF
+if $T tree big.cfg >>log 2>&1; then fail "accepted a chain of 63 images"; fi
+cd ..; rm -rf disk-snap-test
+echo "PASS: disk snapshots: raw and VDI bases (take, restore, -keep, delete with merges; qemu-img checks the merged VDI), $crashes crash points each repaired, frozen bases kept unwritten, changed/missing images and a running VM refused, damaged snapshots.cfg refused"

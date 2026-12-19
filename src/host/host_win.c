@@ -254,3 +254,29 @@ int host_file_private(const char *path)
     if (e) SetLastError(e);
     return e == 0;
 }
+
+/* ------------------------------------------- disk snapshots (disk/disk_snap.h) */
+#include "disk/disk_snap.h"
+static int hds_mkdir(const char *path) { return CreateDirectoryA(path, NULL) || GetLastError() == ERROR_ALREADY_EXISTS; }
+static int hds_set_readonly(const char *path, int ro)
+{
+    DWORD a = GetFileAttributesA(path);
+    if (a == INVALID_FILE_ATTRIBUTES) return 0;
+    DWORD b = ro ? a | FILE_ATTRIBUTE_READONLY : a & ~(DWORD)FILE_ATTRIBUTE_READONLY;
+    if (!b) b = FILE_ATTRIBUTE_NORMAL;
+    return a == b || SetFileAttributesA(path, b);
+}
+static int hds_remove(const char *path)
+{
+    if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) return 1;
+    hds_set_readonly(path, 0);   /* Windows refuses to delete a read-only file */
+    return DeleteFileA(path) != 0;
+}
+static int hds_stamp(const char *path, uint64_t *mtime)
+{
+    WIN32_FILE_ATTRIBUTE_DATA d;
+    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &d)) return 0;
+    *mtime = ((uint64_t)d.ftLastWriteTime.dwHighDateTime << 32 | d.ftLastWriteTime.dwLowDateTime) + 1;   /* never 0 */
+    return 1;
+}
+const DsnapHost host_dsnap = { hds_mkdir, hds_remove, hds_set_readonly, hds_stamp };

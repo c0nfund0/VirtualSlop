@@ -38,7 +38,7 @@ if [ "$MANAGER_WINE" != 0 ] && command -v wine >/dev/null && [ -f build/vslop-ma
         done
         CHECK_ARG='build\manager-test\win\vslop.exe'
     fi
-    WINEDEBUG=-all timeout 180 wine $B/vslop-manager.exe --selftest 'build\manager-test\lib' --vslop 'build\manager-test\test_mgr_child.exe' ${CHECK_ARG:+--vslop-check "$CHECK_ARG"} \
+    WINEDEBUG=-all timeout 180 wine $B/vslop-manager.exe --selftest 'build\manager-test\lib' --vslop 'build\manager-test\test_mgr_child.exe' ${CHECK_ARG:+--vslop-check "$CHECK_ARG"} ${CHECK_ARG:+--snap-vslop "$CHECK_ARG"} \
         >$B/wlog 2>&1 || { tr -d '\r' <$B/wlog; echo "FAIL: vslop-manager.exe --selftest under Wine"; exit 1; }
     tr -d '\r' <$B/wlog | grep -q "^selftest: PASS" || { tr -d '\r' <$B/wlog; echo "FAIL: no PASS from --selftest"; exit 1; }
     S=build/manager-shots
