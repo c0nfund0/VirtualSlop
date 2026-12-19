@@ -13,6 +13,21 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- Screenshots and recording: the control port's `screenshot [NAME]`
+  (a PNG in the capture folder; the answer is its path) and `record
+  start [NAME] [fps=N] [size=WxH]` / `record stop` / `record status`;
+  `-record FILE[,fps=N][,size=WxH]` from the start; `-capture-dir DIR`
+  (`capture-dir` in `-config`; default `screenshots` next to the config
+  file, else Windows `Pictures\vslop`, Linux the working folder). The
+  screen in every display mode, scaled into the size fixed at the start,
+  plus `-audio`'s sound, from threads that never hold up the guest
+  (dropped pictures are counted). Windows: MP4 (H.264 + AAC) through Media
+  Foundation, loaded at run time, AVI if that fails; both builds: AVI
+  (Motion JPEG + PCM, vslop's own encoder). Files are never overwritten,
+  owner-only, and finished on stop, exit, power-off, a full drive or
+  under 512 MB free. vslop.exe: window menu "Take screenshot" / "Start
+  recording", "[REC]" in the title; vslop-manager: Screenshot and Record
+  buttons; `stat` has a `record:` line.
 - `-audio [host|none|wav:FILE]`: an Intel HD Audio sound card (00:1B.0)
   with a line-out codec, for Linux's snd-hda-intel and Windows' own
   driver; the sound goes to the host's speakers (Windows waveOut; Linux
