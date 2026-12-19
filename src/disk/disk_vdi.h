@@ -87,6 +87,35 @@
 #define VDI_FREE 0xFFFFFFFFu   /* block map: not in this image (the parent's data) */
 #define VDI_ZERO 0xFFFFFFFEu   /* block map: zeros */
 
+/* The format is little-endian, header fields and block-map entries alike
+ * (AUD-25): every write of one goes through these, whatever the host's
+ * byte order. */
+MAYBE_UNUSED static inline uint32_t vdi_get32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+MAYBE_UNUSED static inline void vdi_put32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+/* One 32-bit field of the file (a header field, a map entry). 1 = written. */
+MAYBE_UNUSED static inline int vdi_pwrite32(HostFile f, uint64_t off, uint32_t v)
+{
+    uint8_t b[4];
+    vdi_put32(b, v);
+    return host_pwrite(f, off, b, 4);
+}
+/* A block map between the file's order and the host's, in place (the same
+ * swap both ways; nothing changes on a little-endian host). */
+MAYBE_UNUSED static inline void vdi_map_swap(uint32_t *m, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++) {
+        uint8_t b[4];
+        memcpy(b, &m[i], 4);
+        m[i] = vdi_get32(b);
+    }
+}
+
 /* A checked VDI header (vdi_header()). */
 typedef struct {
     uint32_t type, hdr, bsize, extra, nblocks, nalloc, off_map, off_data;

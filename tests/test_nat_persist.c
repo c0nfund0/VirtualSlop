@@ -134,12 +134,14 @@ static int tp_out(const uint8_t *f, uint32_t n)
     return 1;
 }
 static uint8_t fr[128];
+static int g_mac_group;   /* the source MAC has the group bit: the NAT learns nothing from it */
 static void seg(uint8_t flags, uint32_t wnd, int syn_opts)
 {
     memset(fr, 0, sizeof fr);
     memcpy(fr, nu_mac, 6);
     static const uint8_t gm[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
     memcpy(fr + 6, gm, 6);
+    if (g_mac_group) fr[6] |= 1;
     nu_put16(fr + 12, 0x0800);
     uint8_t *ip = fr + 14, *t = fr + 34;
     uint32_t hl = syn_opts ? 24 : 20;
@@ -178,6 +180,35 @@ int main(void)
     for (int i = 0; i < 20; i++) { g_wnd = 65535; seg(TH_ACK, g_wnd, 0); run(2); }
     uint64_t before = g_bytes;
     CHECK(before > 500000, "download running: %llu bytes", (unsigned long long)before);
+
+    /* AUD-24: no guest MAC known (it is learnt from the guest's frames):
+     * the NAT cannot address a segment, and must not count one as sent.
+     * Before the fix snd_nxt moved on over segments never handed to the
+     * card, and the data came only after a retransmit timeout. */
+    {
+        NuTcp *tc = NULL;
+        NU_FOR_TCP(c) if (c->used) tc = c;
+        CHECK(tc != NULL, "no connection");
+        if (tc) {
+            uint32_t nxt;
+            int segs0 = g_segs;
+            nu.gmac_known = 0;
+            g_wnd = 65535;
+            nxt = tc->snd_nxt;
+            g_mac_group = 1;
+            seg(TH_ACK, g_wnd, 0);   /* opens the window; the NAT has data to send */
+            g_mac_group = 0;
+            run(20);
+            CHECK(g_segs == segs0, "a segment reached the guest without a MAC to send it to");
+            CHECK(tc->snd_nxt == nxt, "segments counted as sent without a guest MAC (snd_nxt %u -> %u)",
+                  nxt, tc->snd_nxt);
+            uint64_t b0 = g_bytes;
+            seg(TH_ACK, g_wnd, 0);   /* the guest's next frame: the MAC is known again */
+            run(5);
+            CHECK(g_bytes > b0, "data flows again once the MAC is known");
+        }
+    }
+    for (int i = 0; i < 5; i++) { g_wnd = 65535; seg(TH_ACK, g_wnd, 0); run(2); }
 
     /* the application stops reading: the guest takes what fills its
      * window and then advertises 0 */

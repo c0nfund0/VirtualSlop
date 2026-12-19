@@ -48,6 +48,17 @@ moves those lines under a new version heading (docs/RELEASING.md).
   seconds with one queue full of large requests; a virtio-fs READDIR
   offset ahead of the handle walks forward instead of from the start, at
   most 1M entries (AUD-04, AUD-05, AUD-08; SECURITY.md).
+- The Linux sandbox keeps every path it is given (no 48-path limit; vslop
+  stops rather than drop one), gives `-tpm`/`-bios-vars`' folder no read
+  access, and refuses `bind()` after start-up on every Landlock ABI
+  (`-net user,nohost` tests addresses with `connect()`) (AUD-23).
+- NAT: a TCP segment that could not be sent for want of the guest's MAC
+  is no longer counted as sent; UDP and ping are served only from the
+  guest's DHCP address (0.0.0.0 for DHCP itself) (AUD-24).
+- VDI images: header fields and block-map entries are written explicitly
+  little-endian, the reopen for writing compares the whole header, and
+  every local socket (`pipe:`) is removed at exit, not only the first 4
+  (AUD-25).
 
 ## [0.2.0] - 2026-12-19
 

@@ -36,6 +36,16 @@ for start in data empty; do
     cmp $B/back.raw $B/model.raw
 done
 
+# AUD-25: the header changed between the checks and the reopen for writing,
+# in a field the old comparison did not look at (data offset, block size's
+# extra data): refused
+for poke in 0x158 0x17C; do
+    qemu-img create -q -f vdi $B/p.vdi 40M
+    if VDI_TEST_REOPEN_POKE=$poke $B/test_vdi open $B/p.vdi >$B/poke.log 2>&1 || ! grep -q 'changed while vslop was opening it' $B/poke.log; then
+        cat $B/poke.log; echo "FAIL: header field $poke changed before the reopen was not noticed"; exit 1
+    fi
+done
+
 # the boot test floppy as a VDI
 if [ -e /dev/kvm ] && [ -x build/vslop ]; then
     qemu-img convert -f raw -O vdi tests/bootdemo.img $B/bootdemo.vdi

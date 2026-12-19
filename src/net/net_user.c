@@ -205,9 +205,12 @@ static uint32_t net_card_tso_max(void) { return g_net_virtio ? vnet_tso_max() : 
 #ifndef NU_TO_GUEST                  /* a test may catch the frames instead */
 
 #endif
+/* 1 = handed to the card; 0 = not sent (card full, or no guest MAC yet:
+ * nothing to address it to; AUD-24: a TCP segment dropped here is not
+ * counted as sent, so it goes again instead of waiting for a retransmit) */
 static int nu_ip_out(uint32_t src, uint8_t proto, uint32_t plen)
 {
-    if (!nu.gmac_known) return 1;
+    if (!nu.gmac_known) return 0;
     uint8_t *f = nu.fb, *ip = f + 14;
     memcpy(f, nu.gmac, 6); memcpy(f + 6, nu_mac, 6); nu_put16(f + 12, 0x0800);
     ip[0] = 0x45; ip[1] = 0; nu_put16(ip + 2, 20 + plen); nu_put16(ip + 4, nu.ip_id++);
@@ -228,7 +231,7 @@ static int nu_udp_out(uint32_t src, uint16_t sport, uint16_t dport, uint32_t dst
     uint16_t c = csum_fold(csum_add(nu_pseudo(src, dst, 17, 8 + n), u, 8 + n));
     nu_put16(u + 6, c ? c : 0xFFFF);
     if (dst != NU_GUEST) {   /* DHCP's broadcast: build by hand with the other destination */
-        if (!nu.gmac_known) return 1;
+        if (!nu.gmac_known) return 0;
         uint8_t *f = nu.fb, *ip = f + 14;
         memcpy(f, nu.gmac, 6); memcpy(f + 6, nu_mac, 6); nu_put16(f + 12, 0x0800);
         ip[0] = 0x45; ip[1] = 0x10; nu_put16(ip + 2, 28 + n); nu_put16(ip + 4, nu.ip_id++);
@@ -1019,10 +1022,13 @@ void net_backend_tx(const uint8_t *f, uint32_t len)
     uint32_t src = nu_get32(ip + 12), dst = nu_get32(ip + 16);
     const uint8_t *p = ip + ihl;
     uint32_t n = tl - ihl;
+    /* Only from the address the NAT gave the guest (AUD-24); 0.0.0.0 only
+     * for DHCP, before it has one. Replies go to that address anyway; a
+     * guest with another address reaches nothing, as TCP always did. */
     switch (ip[9]) {
-    case 1: nu_icmp(dst, p, n); break;
+    case 1: if (src == NU_GUEST) nu_icmp(dst, p, n); break;
     case 6: if (src == NU_GUEST) nu_tcp_in(src, dst, p, n); break;
-    case 17: if (n >= 8) nu_udp_in(dst, p, n); break;
+    case 17: if (n >= 8 && (src == NU_GUEST || (!src && nu_get16(p + 2) == 67))) nu_udp_in(dst, p, n); break;
     }
 }
 

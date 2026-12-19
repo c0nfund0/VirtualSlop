@@ -82,6 +82,7 @@ static int vd_load(HostFile f, VdiHdr *h, uint32_t **map, const char *what, char
     if (why) { snprintf(err, errn, "%s: %s", what, why); return 0; }
     *map = (uint32_t *)malloc((size_t)h->nblocks * 4 + 4);
     if (!*map || !host_pread(f, h->off_map, *map, h->nblocks * 4)) { free(*map); *map = NULL; snprintf(err, errn, "%s: cannot read its block map", what); return 0; }
+    vdi_map_swap(*map, h->nblocks);   /* little-endian in the file (AUD-25) */
     for (uint32_t i = 0; i < h->nblocks; i++)
         if ((*map)[i] < VDI_ZERO && (*map)[i] >= h->nalloc) { free(*map); *map = NULL; snprintf(err, errn, "%s: damaged block map", what); return 0; }
     return 1;
@@ -194,10 +195,13 @@ int vdi_merge(HostFile child, HostFile parent, int parent_raw, char *err, size_t
     if (ok && !host_flush(parent)) { snprintf(err, errn, "cannot flush the parent image"); ok = 0; }
     if (ok && !m.raw) {
         /* 2: the allocated count, 3: the block map, each flushed */
-        if (m.nalloc != m.p.nalloc && (!host_pwrite(parent, 0x184, &m.nalloc, 4) || !host_flush(parent))) {
+        if (m.nalloc != m.p.nalloc && (!vdi_pwrite32(parent, 0x184, m.nalloc) || !host_flush(parent))) {
             snprintf(err, errn, "cannot write the parent image's header"); ok = 0;
         }
-        if (ok && (!host_pwrite(parent, m.p.off_map, m.newmap, m.p.nblocks * 4) || !host_flush(parent))) {
+        vdi_map_swap(m.newmap, m.p.nblocks);   /* to the file's order for the write, and back */
+        int mw = ok && host_pwrite(parent, m.p.off_map, m.newmap, m.p.nblocks * 4);
+        vdi_map_swap(m.newmap, m.p.nblocks);
+        if (ok && (!mw || !host_flush(parent))) {
             snprintf(err, errn, "cannot write the parent image's block map"); ok = 0;
         }
         /* 4: slots no block uses any more go back to the host (a later

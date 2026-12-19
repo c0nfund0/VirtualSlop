@@ -9,7 +9,11 @@
  *    listed, with the rights they need; files vslop opened before (disk
  *    images, /dev/kvm, firmware, kernel) keep working, as Landlock checks at
  *    open. ABI 4+: no TCP listening socket can be bound (the control port
- *    and -serial tcp: bind theirs first). Landlock is per thread: the rule
+ *    and -serial tcp: bind theirs first); seccomp refuses bind() and
+ *    listen() on every ABI anyway. Rules are per folder where a file is
+ *    made new (saved as NAME.RANDOM.new + rename), with only the rights
+ *    that use needs; a path that is a file gets file rights only.
+ *    Landlock is per thread: the rule
  *    set is made before the first thread starts, threads started before
  *    the main thread enforces it enforce it themselves (host_thread()), and
  *    later threads inherit it.
@@ -48,6 +52,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <netinet/in.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
@@ -186,6 +191,7 @@ static const struct { int nr; const char *name; } sbx_names[] = {
     { SYS_socketpair, "socketpair" }, { SYS_memfd_create, "memfd_create" }, { SYS_mknodat, "mknodat" },
     { SYS_symlinkat, "symlinkat" }, { SYS_linkat, "linkat" }, { SYS_process_vm_readv, "process_vm_readv" },
     { SYS_process_vm_writev, "process_vm_writev" }, { SYS_bpf, "bpf" }, { SYS_unshare, "unshare" },
+    { SYS_bind, "bind" }, { SYS_listen, "listen" },
 };
 static void sbx_put(char **o, const char *s) { while (*s) *(*o)++ = *s++; }
 static void sbx_put_num(char **o, unsigned long v)
@@ -274,11 +280,13 @@ static const int sbx_plain[] = {
     SYS_clock_gettime, SYS_clock_getres, SYS_gettimeofday, SYS_time, SYS_timer_settime,
     SYS_timer_gettime, SYS_getuid, SYS_geteuid, SYS_getgid, SYS_getegid, SYS_getrandom,
     SYS_poll, SYS_ppoll, SYS_select, SYS_pselect6, SYS_uname, SYS_sysinfo,
-    /* sockets: the NAT, the control port, -serial tcp: (socket() below); no
-     * listen(): the listeners exist already, and listen() on a new socket
-     * would bind an ephemeral port Landlock does not see. bind() stays for
-     * UDP (the NAT, host_addr_is_local()); Landlock refuses it for TCP. */
-    SYS_connect, SYS_accept, SYS_accept4, SYS_bind, SYS_sendto, SYS_recvfrom,
+    /* sockets: the NAT, the control port, -serial tcp: (socket() below);
+     * no listen() and no bind() (AUD-23): every listener (-control,
+     * -serial tcp:/pipe:, -vnc) is made before the rules apply, nothing
+     * opens one later, and host_addr_is_local() asks with connect(). So
+     * an escaped guest cannot take a port even where Landlock has no
+     * network rules (ABI < 4). */
+    SYS_connect, SYS_accept, SYS_accept4, SYS_sendto, SYS_recvfrom,
     SYS_sendmsg, SYS_recvmsg, SYS_sendmmsg, SYS_recvmmsg, SYS_shutdown, SYS_getsockopt,
     SYS_setsockopt, SYS_getsockname, SYS_getpeername,
 };
@@ -401,6 +409,17 @@ void host_sandbox_probe(void)
     int f = open("/etc/passwd", O_RDONLY | O_CLOEXEC);
     fprintf(stderr, "vslop: escapetest: open /etc/passwd: %s\n", f >= 0 ? "allowed" : strerror(errno));
     if (f >= 0) close(f);
+    static int bseen, bon;
+    if (debug_on("escapebind", &bseen, &bon)) {   /* VSLOP_DEBUG=escapetest,escapebind: take a TCP port (AUD-23) */
+        int s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        struct sockaddr_in a;
+        memset(&a, 0, sizeof a);
+        a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(0x7F000001u);
+        fprintf(stderr, "vslop: escapetest: bind a TCP port ...\n");
+        int r = s < 0 ? -1 : bind(s, (struct sockaddr *)&a, sizeof a);
+        fprintf(stderr, "vslop: escapetest: bind: %s\n", r == 0 ? "allowed" : strerror(errno));
+        if (s >= 0) close(s);
+    }
     fprintf(stderr, "vslop: escapetest: execve /nonexistent-vslop-escapetest ...\n");
     char *argv[] = { (char *)"x", NULL };
     int r = (int)syscall(SYS_execve, "/nonexistent-vslop-escapetest", argv, argv + 1);

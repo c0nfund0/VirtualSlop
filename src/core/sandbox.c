@@ -8,8 +8,9 @@
 #include "ctl/agent.h"
 
 const char *g_sandbox_lite;
-SbxPath sbx_paths[SBX_MAX_PATHS];
+SbxPath *sbx_paths;
 int sbx_npaths;
+static int sbx_cap;
 static char sbx_status[512];
 
 void sandbox_add(const char *path, unsigned what)
@@ -17,13 +18,18 @@ void sandbox_add(const char *path, unsigned what)
     if (!path || !*path) return;
     for (int i = 0; i < sbx_npaths; i++)
         if (!strcmp(sbx_paths[i].path, path)) { sbx_paths[i].what |= what; return; }
-    if (sbx_npaths == SBX_MAX_PATHS) {
-        static int told;
-        if (!told++) sandbox_note("more than %d paths: %s and later ones left out", SBX_MAX_PATHS, path);
-        return;
+    /* AUD-23: no fixed limit, nothing left out. A path that cannot be
+     * kept would be a file vslop needs and Landlock then refuses, found
+     * only when it is used: stop now instead (fail closed). */
+    if (sbx_npaths == sbx_cap) {
+        int nc = sbx_cap ? sbx_cap * 2 : 32;
+        SbxPath *np = realloc(sbx_paths, (size_t)nc * sizeof *np);
+        if (!np) die("sandbox: no memory for the list of allowed paths (%s)", path);
+        sbx_paths = np;
+        sbx_cap = nc;
     }
     char *p = strdup(path);
-    if (!p) return;
+    if (!p) die("sandbox: no memory for the list of allowed paths (%s)", path);
     sbx_paths[sbx_npaths].path = p;
     sbx_paths[sbx_npaths++].what = what;
 }
@@ -39,13 +45,17 @@ void sandbox_parent(const char *path, char *out, size_t n)
     out[k] = 0;
 }
 
-/* A file saved whole: NAME.new is written, then renamed over NAME. */
+/* A file saved whole: a new NAME.RANDOM.new is written, then renamed over
+ * NAME (host_save_file()). That needs the folder: Landlock has no rule for
+ * a file that does not exist yet. Write and create only (AUD-23): the file
+ * is read once at start-up, before the rules apply (-bios-vars, -tpm), so
+ * the other files in that folder stay unreadable. */
 static void sandbox_add_saved(const char *file)
 {
     char d[1024];
     if (!file) return;
     sandbox_parent(file, d, sizeof d);
-    sandbox_add(d, SBX_READ | SBX_WRITE | SBX_CREATE);
+    sandbox_add(d, SBX_WRITE | SBX_CREATE);
 }
 
 void sandbox_collect(void)

@@ -50,8 +50,7 @@ extern const char *g_sandbox_lite;
 #define SBX_SOCKDIR  32u    /* folder of a local socket: remove it at exit */
 
 typedef struct { const char *path; unsigned what; } SbxPath;
-#define SBX_MAX_PATHS 48
-extern SbxPath sbx_paths[SBX_MAX_PATHS];
+extern SbxPath *sbx_paths;   /* grows as needed; die() if it cannot (AUD-23) */
 extern int sbx_npaths;
 void sandbox_add(const char *path, unsigned what);
 /* The machine's own paths, from the options: -bios-vars and -tpm (their

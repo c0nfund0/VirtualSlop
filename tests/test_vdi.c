@@ -64,9 +64,25 @@ static int host_open1(HostFile *f, const char *path, int rw)
     *f = fd;
     return 1;
 }
+/* VDI_TEST_REOPEN_POKE=OFF: when the image is opened for writing (the
+ * reopen after the checks, disk_vdi.c), the u32 at OFF grows by 512 first:
+ * a header changed in between must be refused whichever field it is (AUD-25). */
+static void reopen_poke(const char *path, int rw)
+{
+    const char *e = getenv("VDI_TEST_REOPEN_POKE");
+    if (!e || !rw) return;
+    int fd = open(path, O_RDWR);
+    uint8_t v[4];
+    off_t off = (off_t)strtoul(e, NULL, 0);
+    if (fd < 0 || pread(fd, v, 4, off) != 4) die("poke: cannot read %s", path);
+    vdi_put32(v, vdi_get32(v) + 512);
+    if (pwrite(fd, v, 4, off) != 4) die("poke: cannot write %s", path);
+    close(fd);
+}
 int host_open(HostFile *f, const char *path, int rw, int *ro)
 {
     *ro = 0;
+    reopen_poke(path, rw);
     if (host_open1(f, path, rw)) return 1;
     if (rw && host_open1(f, path, 0)) { *ro = 1; return 1; }
     return 0;
@@ -130,6 +146,15 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-n")) nwr = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "-r")) rng ^= strtoull(argv[i + 1], NULL, 0) * 0x2545F4914F6CDD1DULL;
         else break;
+    }
+    {   /* AUD-25: the file's byte order, whatever the host's */
+        uint8_t le[4];
+        vdi_put32(le, 0x11223344u);
+        if (le[0] != 0x44 || le[1] != 0x33 || le[2] != 0x22 || le[3] != 0x11 || vdi_get32(le) != 0x11223344u) die("vdi_put32/vdi_get32 not little-endian");
+        uint32_t m[2];
+        memcpy(&m[0], le, 4); memcpy(&m[1], le, 4);
+        vdi_map_swap(m, 2);
+        if (m[0] != 0x11223344u || m[1] != 0x11223344u) die("vdi_map_swap: file order not turned into values");
     }
     if (argc - i < 2) die("usage: test_vdi [-s SNAPSHOT] [-n N] [-r SEED] read|write|open DISK [RAW]");
     const char *cmd = argv[i], *path = argv[i + 1];

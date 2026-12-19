@@ -23,6 +23,7 @@
  */
 #define _GNU_SOURCE
 #include <ifaddrs.h>
+#include <net/if.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <stdarg.h>
@@ -106,6 +107,7 @@ int host_ping_busy(void) { return 0; }
 
 /* ------------------------------------------------------ the guest's frames */
 static uint8_t fr[1514];
+static uint32_t frame_src_set, frame_src;   /* a source address other than the guest's (AUD-24) */
 static uint32_t frame(uint32_t dst, uint8_t proto, uint32_t plen)
 {
     memset(fr, 0, 34);
@@ -115,7 +117,7 @@ static uint32_t frame(uint32_t dst, uint8_t proto, uint32_t plen)
     nu_put16(fr + 12, 0x0800);
     uint8_t *ip = fr + 14;
     ip[0] = 0x45; nu_put16(ip + 2, 20 + plen); ip[8] = 64; ip[9] = proto;
-    nu_put32(ip + 12, NU_GUEST); nu_put32(ip + 16, dst);
+    nu_put32(ip + 12, frame_src_set ? frame_src : NU_GUEST); nu_put32(ip + 16, dst);
     return 34 + plen;
 }
 static void syn(uint32_t dst, uint16_t port)
@@ -337,8 +339,20 @@ int main(void)
                 uint32_t a = ntohl(((struct sockaddr_in *)i->ifa_addr)->sin_addr.s_addr);
                 if ((a >> 24) != 127 && (a & 0xFFFFFF00u) != NU_NET) lan = a;
             }
+    /* AUD-23: host_addr_is_local() asks with connect() now (the sandbox
+     * refuses bind()): every interface address is still local */
+    int nif = 0;
+    for (i = ifs; i; i = i->ifa_next)
+        if (i->ifa_addr && i->ifa_addr->sa_family == AF_INET && (i->ifa_flags & IFF_UP)) {   /* a down link has no local route */
+            uint32_t a = ntohl(((struct sockaddr_in *)i->ifa_addr)->sin_addr.s_addr);
+            CHECK(host_addr_is_local(a) == 1, "%08x (interface %s) should be local", a, i->ifa_name);
+            nif++;
+        }
+    CHECK(nif > 0, "no IPv4 interface address at all");
     if (ifs) freeifaddrs(ifs);
     const uint32_t outside = 0xC0000207u;   /* 192.0.2.7, TEST-NET-1: never local */
+    CHECK(host_addr_is_local(0xC6336401u) == 0, "198.51.100.1 (TEST-NET-2) should not be local");
+    CHECK(host_addr_is_local(0x08080808u) == 0, "8.8.8.8 should not be local");
 
     CHECK(host_addr_is_local(0x7F000001u) == 1, "127.0.0.1 should be local");
     CHECK(host_addr_is_local(outside) == 0, "192.0.2.7 should not be local");
@@ -364,6 +378,23 @@ int main(void)
     int s = n_sendto;
     udp(NU_DNS, 53);
     CHECK(n_sendto == s + 1 && last_ip == 0x7F000035u, "DNS through 10.0.2.3 should reach the host's resolver");
+    /* AUD-24: only the guest's own address (10.0.2.15) is served; 0.0.0.0
+     * only for DHCP. Another source never reaches the host. */
+    static const uint32_t spoof[] = { 0x0A000263u, 0xC0A80105u, 0 };   /* 10.0.2.99, 192.168.1.5, 0.0.0.0 */
+    for (unsigned k = 0; k < sizeof spoof / sizeof spoof[0]; k++) {
+        int s0 = n_sendto, p0 = n_ping, c0 = n_connect;
+        frame_src_set = 1; frame_src = spoof[k];
+        udp(outside, 9999);
+        udp(NU_DNS, 53);
+        echo(outside);
+        syn(outside, 5555);
+        frame_src_set = 0;
+        CHECK(n_sendto == s0 && n_ping == p0 && n_connect == c0, "source %08x: UDP %d, ping %d, TCP %d reached the host (none should)",
+              spoof[k], n_sendto - s0, n_ping - p0, n_connect - c0);
+    }
+    s = n_sendto;
+    udp(outside, 9999);
+    CHECK(n_sendto == s + 1, "from 10.0.2.15 UDP still goes out");
     /* ping to 10.0.2.2 is the NAT's own answer: never reaches the host */
     int p = n_ping;
     echo(NU_GW);
@@ -381,6 +412,26 @@ int main(void)
     test_restrict();
     test_options();
     test_limits();
+
+    /* host_posix.c's local sockets (-control/-serial pipe:): every one made
+     * is noted for removal at exit, not only the first 4 (AUD-25). The
+     * removal itself runs at exit: test_nohost.sh checks the folder. */
+    {
+        const char *dir = getenv("NOHOST_SOCKDIR");
+        if (dir) {
+            int made = 0;
+            for (int k = 0; k < 9; k++) {
+                char name[300], where[400], err[300];
+                snprintf(name, sizeof name, "%s/s%d.sock", dir, k);
+                intptr_t ls = host_local_listen(name, where, sizeof where, err, sizeof err);
+                CHECK(ls >= 0, "local socket %s: %s", name, err);
+                if (ls >= 0) made++;
+            }
+            int noted = 0;
+            while (host_local_path(noted)) noted++;
+            CHECK(noted == made && made == 9, "%d of %d local sockets noted for removal at exit", noted, made);
+        }
+    }
 
     if (fails) { printf("%d check(s) failed\n", fails); return 1; }
     printf("%d checks; ok: the default refuses 10.0.2.2, 127/8 and %s, ,host opens them; restrict=internet; limits (rate, connecting, TCP and UDP caps, ISNs)\n", checks,

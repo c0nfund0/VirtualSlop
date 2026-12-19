@@ -18,7 +18,7 @@ static Vdi *vdi_all;
 const char *vdi_snapshot;
 int vdi_snapshot_used;
 
-static uint32_t vdi_rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+#define vdi_rd32 vdi_get32
 static int vdi_uuid_zero(const uint8_t *u) { for (int i = 0; i < 16; i++) if (u[i]) return 0; return 1; }
 static int vdi_uuid_eq(const uint8_t *a, const uint8_t *b) { return !memcmp(a, b, 16); }
 /* A UUID from a .vbox file against one from a VDI header. disk_vbox.h
@@ -171,6 +171,7 @@ static Vdi *vdi_level(HostFile f, const char *path, const VdiHdr *hd, int ro)
     memcpy(v->link, hd->link, 16); memcpy(v->pmodify, hd->pmodify, 16);
     v->map = (uint32_t *)malloc((size_t)v->nblocks * 4 + 4);
     if (!v->map || !host_pread(f, v->off_map, v->map, v->nblocks * 4)) die("%s: cannot read the VDI block map", path);
+    vdi_map_swap(v->map, v->nblocks);   /* little-endian in the file */
     /* each entry in range, and no data block used by two disk blocks (a
      * write to one would show up in the other) */
     uint8_t *used = (uint8_t *)calloc((size_t)v->nalloc / 8 + 1, 1);
@@ -744,8 +745,10 @@ int vdi_open(Disk *d, const char *path, int rw)
         int wro = 0;
         VdiHdr h2;
         if (!host_open(&w, top_path, 1, &wro)) die("cannot open %s again%s", top_path, host_open_why(wro));
-        if (!vdi_hdr(w, &h2, &err) || err || !vdi_uuid_eq(h2.uuid, hd.uuid) || !vdi_uuid_eq(h2.modify, hd.modify) ||
-            !vdi_uuid_eq(h2.link, hd.link) || h2.nalloc != hd.nalloc || h2.size != hd.size || h2.type != hd.type) {
+        /* AUD-25: every field read from the header, not a few of them: the
+         * chain and the block map were checked against hd (vdi_hdr()
+         * zeroes the struct first, so memcmp sees no stale padding) */
+        if (!vdi_hdr(w, &h2, &err) || err || memcmp(&h2, &hd, sizeof hd)) {
             host_close(w);
             die("%s changed while vslop was opening it", top_path);
         }
@@ -881,10 +884,10 @@ static int vdi_write_top(Vdi *v, uint64_t off, const uint8_t *buf, uint32_t n)
                 if (!ok) { if (!appended) v->freel[v->nfree++] = idx; return 0; }
                 if (appended) {
                     uint32_t na = v->nalloc + 1;
-                    if (!host_pwrite(v->h, 0x184, &na, 4)) return 0;
+                    if (!vdi_pwrite32(v->h, 0x184, na)) return 0;
                     v->nalloc = na;
                 }
-                if (!host_pwrite(v->h, v->off_map + b * 4, &idx, 4)) { v->freel[v->nfree++] = idx; return 0; }
+                if (!vdi_pwrite32(v->h, v->off_map + b * 4, idx)) { v->freel[v->nfree++] = idx; return 0; }
                 v->map[b] = idx;
             }
         }
@@ -913,7 +916,7 @@ int vdi_discard(Disk *d, uint64_t off, uint64_t n)
     for (uint64_t b = b0; b < b1; b++) {
         uint32_t e = v->map[b];
         if (e == VDI_ZERO || (e == VDI_FREE && !v->parent)) continue;
-        if (!host_pwrite(v->h, v->off_map + b * 4, &gone, 4)) { host_io_error(); return 1; }
+        if (!vdi_pwrite32(v->h, v->off_map + b * 4, gone)) { host_io_error(); return 1; }
         v->map[b] = gone;
         if (e < VDI_ZERO) {
             host_punch(v->h, vdi_block_at(v, e) - v->extra, (uint64_t)v->bsize + v->extra);
@@ -956,7 +959,7 @@ int vdi_compact(const char *path)
         uint32_t i = 0;
         while (i < v->bsize && !blk[i]) i++;
         if (i < v->bsize) continue;
-        if (!host_pwrite(v->h, v->off_map + (uint64_t)b * 4, &gone, 4)) die("%s: cannot write the block map", path);
+        if (!vdi_pwrite32(v->h, v->off_map + (uint64_t)b * 4, gone)) die("%s: cannot write the block map", path);
         v->map[b] = gone;
         zeros++;
     }
@@ -975,14 +978,14 @@ int vdi_compact(const char *path)
         if (!host_pread(v->h, vdi_block_at(v, src) - v->extra, blk, (uint32_t)stride) ||
             !host_pwrite(v->h, vdi_block_at(v, lo) - v->extra, blk, (uint32_t)stride) || !host_flush(v->h))
             die("%s: cannot move block %u (the image is still whole; nothing more was changed)", path, b);
-        if (!host_pwrite(v->h, v->off_map + (uint64_t)b * 4, &lo, 4))
+        if (!vdi_pwrite32(v->h, v->off_map + (uint64_t)b * 4, lo))
             die("%s: cannot write the block map (the image is still whole)", path);
         v->map[b] = lo;
         owner[lo] = b; owner[src] = VDI_FREE;
         moved++;
     }
     /* 3. the count, then the file's end */
-    if (!host_flush(v->h) || !host_pwrite(v->h, 0x184, &live, 4) || !host_flush(v->h))
+    if (!host_flush(v->h) || !vdi_pwrite32(v->h, 0x184, live) || !host_flush(v->h))
         die("%s: cannot write the header (the image is still whole)", path);
     v->nalloc = live;
     if (!host_truncate(v->h, v->off_data + (uint64_t)live * stride) || !host_flush(v->h))

@@ -96,8 +96,9 @@ int host_send_all(intptr_t s, const void *p, size_t n)
  * refused (SO_PEERCRED) in case the folder is more open than it should be.
  * A socket file left by a vslop that is gone (connect refused) is replaced;
  * one that answers is in use: refused. Removed again at exit. */
-static char host_local_paths[4][sizeof(((struct sockaddr_un *)0)->sun_path)];
-static int host_local_npaths;
+typedef char HostLocalPath[sizeof(((struct sockaddr_un *)0)->sun_path)];
+static HostLocalPath *host_local_paths;   /* every one made, however many (AUD-25: was 4, the rest left behind) */
+static int host_local_npaths, host_local_cap;
 static void host_local_cleanup(void)
 {
     for (int i = 0; i < host_local_npaths; i++) unlink(host_local_paths[i]);
@@ -150,16 +151,21 @@ intptr_t host_local_listen(const char *name, char *where, size_t wn, char *err, 
     int e = errno;
     umask(old);
     if (!ok) { close(s); snprintf(err, errn, "cannot make %s: %s", a.sun_path, strerror(e)); return -1; }
+    if (host_local_npaths == host_local_cap) {   /* room to remember it for the clean-up at exit, or no listener */
+        int nc = host_local_cap ? host_local_cap * 2 : 4;
+        HostLocalPath *np = realloc(host_local_paths, (size_t)nc * sizeof *np);
+        if (!np) { unlink(a.sun_path); close(s); snprintf(err, errn, "no memory to note %s for removal at exit", a.sun_path); return -1; }
+        host_local_paths = np;
+        host_local_cap = nc;
+    }
     if (chmod(a.sun_path, 0600) != 0 || listen(s, 1) != 0) {
         e = errno;
         unlink(a.sun_path); close(s);
         snprintf(err, errn, "cannot listen on %s: %s", a.sun_path, strerror(e));
         return -1;
     }
-    if (host_local_npaths < 4) {
-        if (!host_local_npaths) atexit(host_local_cleanup);
-        memcpy(host_local_paths[host_local_npaths++], a.sun_path, sizeof a.sun_path);
-    }
+    if (!host_local_npaths) atexit(host_local_cleanup);
+    memcpy(host_local_paths[host_local_npaths++], a.sun_path, sizeof a.sun_path);
     return s;
 }
 const char *host_local_path(int i) { return i >= 0 && i < host_local_npaths ? host_local_paths[i] : NULL; }
@@ -251,18 +257,24 @@ int host_random(void *p, size_t n)
     return ok;
 }
 /* -net user,nohost (net_nohost.h): is ip one of this host's own addresses?
- * The kernel answers: binding a socket to an address works only if the
- * address is local. 1 = local, 0 = not, -1 = cannot tell (no socket).
- * With the sysctl net.ipv4.ip_nonlocal_bind=1 every address binds, so
- * every address counts as local and nohost blocks everything. */
+ * The kernel answers: a UDP socket connected to a local address gets that
+ * address as its source (the "local" routing table), any other address a
+ * source of its own. connect() rather than bind() (AUD-23): the sandbox's
+ * seccomp filter refuses bind() once the guest runs, so an escaped guest
+ * cannot take a port. 1 = local, 0 = not, -1 = cannot tell. 127/8 never
+ * gets here (net_nohost.c refuses it first). */
 int host_addr_is_local(uint32_t ip)
 {
     int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (s < 0) return -1;
-    struct sockaddr_in a;
+    struct sockaddr_in a, me;
+    socklen_t ml = sizeof me;
     memset(&a, 0, sizeof a);
-    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(ip); a.sin_port = 0;
-    int r = bind(s, (struct sockaddr *)&a, sizeof a) == 0 ? 1 : errno == EADDRNOTAVAIL ? 0 : -1;
+    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(ip); a.sin_port = htons(9);   /* nothing is sent */
+    int r;
+    if (connect(s, (struct sockaddr *)&a, sizeof a) != 0) r = errno == ENETUNREACH || errno == EHOSTUNREACH ? 0 : -1;
+    else if (getsockname(s, (struct sockaddr *)&me, &ml) != 0 || me.sin_family != AF_INET) r = -1;
+    else r = me.sin_addr.s_addr == a.sin_addr.s_addr;
     close(s);
     return r;
 }

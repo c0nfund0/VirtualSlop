@@ -1888,7 +1888,7 @@ static void devices_setup(void)
     sandbox_collect();
     if (ctl_cfg.on) sandbox_add(g_snapdir, SBX_READ | SBX_WRITE | SBX_CREATE | SBX_DIR);   /* snapshot save/load */
     if (screenshot) { sandbox_parent(screenshot, d, sizeof d); sandbox_add(d, SBX_WRITE | SBX_CREATE); }
-    if (g_audio && !strncmp(g_audio_sink, "wav:", 4)) { sandbox_parent(g_audio_sink + 4, d, sizeof d); sandbox_add(d, SBX_WRITE | SBX_CREATE); }
+    /* -audio wav:FILE needs no rule: audio_start() opens it before the sandbox applies (AUD-23) */
     host_record_sandbox(ctl_cfg.on);   /* the capture folder, -record's */
     host_sandbox_prepare();
     legacy_devices_register();

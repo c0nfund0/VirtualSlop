@@ -15,7 +15,8 @@
 #     -tpm file is written beside its folder's other files (builds with
 #     libtpms; tests/vslop_features.sh).
 #  3. The escape probe (VSLOP_DEBUG=escapetest, src/host/sandbox_posix.c):
-#     opening /etc/passwd is refused (Landlock, when the kernel has it) and
+#     opening /etc/passwd is refused (Landlock, when the kernel has it),
+#     bind() of a TCP port stops vslop (seccomp, any Landlock ABI; AUD-23),
 #     execve() stops vslop (seccomp: exit 159, the call named); through the
 #     control port's `debug escapetest` too, while the guest runs; also
 #     with VSLOP_DEBUG=sandbox (a default build has no log mode) and with a
@@ -93,6 +94,11 @@ else
         grep -q 'escapetest: open /etc/passwd: Permission denied' $B/probe.log && ok "/etc/passwd refused (Landlock)" ||
             bad "/etc/passwd was not refused"
     fi
+    # AUD-23: no new port, whatever the Landlock ABI: seccomp refuses bind()
+    VSLOP_DEBUG=escapetest,escapebind boot $B/bind.log
+    if [ $rc = 159 ] && grep -q 'blocked system call 49 (bind); vslop stops' $B/bind.log && ! grep -q 'escapetest: bind: ' $B/bind.log; then
+        ok "bind() of a TCP port stops vslop (exit 159)"
+    else bad "bind probe: exit $rc"; tail -5 $B/bind.log; fi
     VSLOP_DEBUG=sandbox,escapetest boot $B/log.log -config $B/old.cfg
     if [ $rc = 159 ] && grep -q 'blocked system call 59 (execve); vslop stops' $B/log.log && grep -q "'sandbox' in $B/old.cfg ignored" $B/log.log &&
        grep -q '^vslop: sandbox: no new privileges.*seccomp allow-list' $B/log.log && ! grep -q 'LOG mode' $B/log.log; then

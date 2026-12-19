@@ -53,14 +53,16 @@ int main(void)
     g_bios_vars = "vm/OVMF_VARS.fd"; g_tpm_path = "vm/t.tpm";
     agent_dir_v = "xfer"; agent_rw = 0;
     sandbox_collect();
-    CHECK(what_of("vm") == (SBX_READ | SBX_WRITE | SBX_CREATE), "-bios-vars and -tpm: their folder, once, read/write/create");
+    CHECK(what_of("vm") == (SBX_WRITE | SBX_CREATE), "-bios-vars and -tpm: their folder, once, write/create, not read (AUD-23)");
     CHECK(what_of("share-rw") == (SBX_READ | SBX_DIR | SBX_WRITE | SBX_CREATE | SBX_TREE), "a read-write share");
     CHECK(what_of("share-ro") == (SBX_READ | SBX_DIR), "a read-only share: read only");
     CHECK(what_of("xfer") == (SBX_READ | SBX_DIR), "agent folder, files only to the guest: read only");
     CHECK(sbx_npaths == 4, "four paths");
-    for (int k = 0; k < SBX_MAX_PATHS + 4; k++) { char p[32]; snprintf(p, sizeof p, "p%d", k); sandbox_add(p, SBX_READ); }
-    CHECK(sbx_npaths == SBX_MAX_PATHS, "the list stops at its size");
-    CHECK(strstr(sandbox_status(), "left out") != NULL, "and says what it left out");
+    /* AUD-23: no limit (it was 48, the rest silently dropped) */
+    for (int k = 0; k < 300; k++) { char p[32]; snprintf(p, sizeof p, "p%d", k); sandbox_add(p, SBX_READ); }
+    CHECK(sbx_npaths == 304, "every path kept, past the old limit of 48");
+    CHECK(what_of("p299") == SBX_READ, "the last one too");
+    CHECK(!died && !strstr(sandbox_status(), "left out"), "nothing left out, no stop");
 
 #ifdef _WIN32
     host_sandbox_apply();   /* under Wine: refusals become notes */

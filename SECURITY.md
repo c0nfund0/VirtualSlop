@@ -1025,18 +1025,22 @@ soft: a refusal is a note in the status line (printed at start, in
   threads started before the main thread enforces it - the TPM worker,
   the control and serial listeners - enforce it themselves in
   `host_thread()`; later ones inherit it). Allowed paths: the folders of
-  `-tpm` and `-bios-vars` (read, write, make, remove files: they are saved
-  as NAME.new and renamed), each `-share` (read-only shares read-only;
+  `-tpm` and `-bios-vars` (write, make, remove files, not read: they
+  are read at start-up and saved as NAME.RANDOM.new, then renamed;
+  AUD-23), each `-share` (read-only shares read-only;
   writable ones also make/remove folders and rename within), `-snapdir`
   with `-control` (default: the working folder), the guest agent's folder
   (the default `vslop-transfer` is made at start so a rule can name it),
-  `-screenshot`'s folder, the local control/serial sockets' folder
+  `-screenshot`'s folder (`-audio wav:FILE` needs none: the file is
+  opened before the rules apply), the local control/serial sockets' folder
   (remove only: the socket file at exit), and read-only
   `/etc/resolv.conf`, `/etc/localtime`, `/dev/urandom`. Nothing else is
   reachable by path - not `$HOME`, not `/etc/passwd`, not other images.
   Files opened before (disk images, `/dev/kvm`, firmware, kernel, the
   guest tools disc) keep working. ABI 4+: binding a TCP port is refused
-  (the listeners bound theirs before).
+  (the listeners bound theirs before). The list of paths has no fixed
+  size (it was 48, the rest dropped with a note; AUD-23); if it cannot
+  grow, vslop stops.
 - seccomp-bpf (x86-64; TSYNC, so every thread): an allow-list of about
   110 system calls, found with `strace -f -c` on guest runs and then the
   whole guest test suite run with `VSLOP_DEBUG=sandbox` and
@@ -1046,8 +1050,12 @@ soft: a refusal is a note in the status line (printed at start, in
   code); `ioctl` only KVM's (type 0xAE) and nine terminal/socket requests;
   `clone` only with `CLONE_THREAD` (`clone3` gets ENOSYS, glibc falls back);
   `socket` only `AF_INET` (no netlink, packet or Unix sockets); no
-  `listen` (the listeners exist before; `bind` stays for UDP, which
-  Landlock does not cover - an escaped guest can still bind a UDP port); `tgkill`
+  `listen` and no `bind` (AUD-23: every listener exists before, and
+  `-net user,nohost`'s "is this the host's address" test asks with a
+  connected UDP socket's source address instead of `bind()`; so no
+  chosen port can be bound on any Landlock ABI, UDP included - the
+  ephemeral port a `connect()`/`sendto()` gets, as the NAT's own sockets
+  do, remains); `tgkill`
   only to this process; `prlimit64` only on itself; `rt_sigaction` for
   SIGSYS kills (the reporting handler cannot be replaced). Not allowed,
   among others: `execve`/`execveat`, `fork`/`vfork`, `ptrace`,
@@ -2554,3 +2562,94 @@ out of the folder through a link), or back to a disk the user named.
 
 - **Severity:** Low. **Component:** `src/vslop_kvm.c` and `src/vslop.c` (`host_save_file`; SEC-013's open item). Found by the 0.2.0 audit (docs/audit/0.2.0/).
 - **Fix:** the temp file now has a random suffix and is created `O_CREAT|O_EXCL|O_NOFOLLOW` (POSIX) or `CREATE_NEW` + `FILE_FLAG_OPEN_REPARSE_POINT` (Windows), then renamed over the target - the same discipline `vlp_spawn`/`rec_create` already had. Test: tests/test_tpm.sh plants `state.new -> victim`, runs vslop -tpm on KVM, and asserts the symlink and victim are untouched (old code failed this run).
+
+
+### AUD-23 - sandbox: Landlock paths silently capped at 48, folder-wide rights, bind() left open
+
+- **Severity:** Info. **Component:** `src/core/sandbox.c`,
+  `src/host/sandbox_posix.c`, `src/host/host_posix.c`. Found by the
+  0.2.0 audit, docs/audit/0.2.0/ (05_findings_low_info.md).
+- **What was wrong:** `sandbox_add()` kept at most 48 paths and dropped
+  the rest with a status note (a needed path then failed only when used);
+  the rules for `-tpm`/`-bios-vars` gave read access to every file in
+  their folder; `bind()` was on the seccomp allow-list (for
+  `host_addr_is_local()`), so on Landlock ABI < 4 an escaped guest could
+  bind a TCP port (and a UDP one on any ABI). `listen()` was already
+  refused, so no new listener could accept connections.
+- **Fix (2026-12-19):** (1) the path list grows as needed; vslop stops
+  (`die()`) if it cannot - fail closed, never a silent drop. (2) Rules:
+  the `-tpm`/`-bios-vars` folder gets write/make/remove only, no read
+  (both files are read at start-up; Landlock cannot name a file that
+  does not exist yet, and the save makes a new file and renames it, so
+  it stays a folder rule); `-audio wav:FILE`'s folder rule is gone (the
+  file is opened before the rules apply). Paths that are files already
+  got file rights only (`/etc/resolv.conf`, `/etc/localtime`,
+  `/dev/urandom`); the other folder rules (`-share`, `-snapdir`, capture
+  folder, `-screenshot`, the agent folder) are for files made at run
+  time and stay folders. (3) `bind()` is off the allow-list on every
+  ABI: no listener is made after start-up (`-control`, `-serial
+  tcp:/pipe:`, `-vnc` listen before; the gdb stub uses the control port;
+  the agent is virtio-serial; the NAT has no host forwarding), and
+  `host_addr_is_local()` now connects a UDP socket and compares its
+  source address (the local routing table gives a local address itself
+  as the source); `-net user,nohost`'s behaviour is unchanged, except
+  that with `net.ipv4.ip_nonlocal_bind=1` it no longer treats every
+  address as local.
+- **Tests:** `tests/test_sandbox.c` (300 paths kept, no stop; the folder
+  rule without read), `tests/test_sandbox.sh` (`VSLOP_DEBUG=escapetest,
+  escapebind` on a KVM guest: `bind()` stops vslop with exit 159; the
+  `-tpm` file and snapshots still written), `tests/test_nohost.c` (every
+  up interface address local, TEST-NET and 8.8.8.8 not). Landlock ABI < 4
+  itself was not run (this kernel has ABI 4); the seccomp rule does not
+  depend on the ABI.
+- **Status:** fixed.
+
+### AUD-24 - NAT: segments counted as sent without a guest MAC; any source address accepted
+
+- **Severity:** Info. **Component:** `src/net/net_user.c`. Found by the
+  0.2.0 audit, docs/audit/0.2.0/ (05_findings_low_info.md).
+- **What was wrong:** `nu_ip_out()` returned "sent" when it dropped a
+  frame because the guest's MAC was not known yet, so a TCP segment was
+  counted as sent (`snd_nxt` moved on) and only a retransmit timeout
+  brought it back. UDP, ICMP and DHCP were served from any source
+  address the guest wrote (TCP was already limited to 10.0.2.15). The
+  source was not used for anything - replies go to 10.0.2.15 - so this
+  was a consistency gap, not a leak.
+- **Fix (2026-12-19):** `nu_ip_out()` (and the DHCP broadcast) return 0
+  without a MAC: the segment stays unsent and goes as soon as the guest's
+  next frame names its MAC. UDP and ICMP are taken only from the address
+  the NAT hands out (10.0.2.15, 10.0.3.15... per card), and from 0.0.0.0
+  only for DHCP (UDP port 67). docs/USAGE.md documents only the DHCP
+  address; a guest with another static address already had no TCP.
+- **Tests:** `tests/test_nat_persist.c` (MAC forgotten mid-download, the
+  guest's ACK from a group-bit MAC: no segment counted as sent, data
+  flows at once when the MAC is back; the old code fails three checks),
+  `tests/test_nohost.c` (UDP, DNS, ping and TCP from 10.0.2.99,
+  192.168.1.5 and 0.0.0.0 reach nothing; from 10.0.2.15 they do).
+- **Status:** fixed.
+
+### AUD-25 - VDI: native-endian in-place writes, partial reopen check; local sockets left behind
+
+- **Severity:** Info. **Component:** `src/disk/disk_vdi.c`,
+  `src/disk/vdi_diff.c`, `src/host/host_posix.c`. Found by the 0.2.0
+  audit, docs/audit/0.2.0/ (05_findings_low_info.md).
+- **What was wrong:** header fields (`nalloc` at 0x184) and block-map
+  entries were written, and the block map read, in the host's byte order
+  (the format is little-endian; harmless on the x86-64 hosts vslop runs
+  on, wrong on a big-endian one). Reopening an image for writing compared
+  the UUIDs, `nalloc`, size and type with the checked header, not the
+  offsets, block size or extra data the block map was checked against.
+  Only the first 4 local sockets (`pipe:`) were noted for removal at exit.
+- **Fix (2026-12-19):** `vdi_pwrite32()`/`vdi_put32()`/`vdi_get32()` and
+  `vdi_map_swap()` (`src/disk/disk_vdi.h`) for every header field and map
+  entry, in vslop and in the snapshot merge (`vdi_diff.c`). The reopen
+  compares every header field `vdi_hdr()` reads (the whole `VdiHdr`).
+  The socket list grows as needed; a listener whose path cannot be noted
+  is refused with a message.
+- **Tests:** `tests/test_vdi.sh` (the helpers' byte order; a header with
+  `off_data` or `extra` changed between the check and the reopen is
+  refused - the old check let the `extra` change through; qemu-img still
+  checks and reads every written image), `tests/test_nohost.sh` (9 local
+  sockets made, none left after exit). A big-endian host was not
+  available: the byte-order part is checked by the helper test only.
+- **Status:** fixed.
