@@ -2716,3 +2716,40 @@ out of the folder through a link), or back to a disk the user named.
   sockets made, none left after exit). A big-endian host was not
   available: the byte-order part is checked by the helper test only.
 - **Status:** fixed.
+
+### CQL-35 - guest agent: `--clip file:` wrote the host's clipboard through a fixed `.tmp` name with the default mode
+
+- **Severity:** Low. **Component:** `tools/guest-agent/vslop-agent.c`
+  (Linux guest side). Found by GitHub CodeQL (alert 35,
+  `cpp/world-writable-file-creation`), triaged in
+  docs/audit/0.2.0/codeql-triage.md.
+- **What was wrong:** with the `file:PATH` clipboard backend (meant for
+  tests) the agent wrote the host's clipboard text to `PATH.tmp` with
+  `fopen("wb")`: mode 0666 less the umask (usually readable by every
+  guest user), and it followed a link or wrote into a file another guest
+  user had put at that name beforehand (in `/tmp`, say).
+- **Fix (2026-12-19):** the `.tmp` file is removed and created new with
+  `O_CREAT | O_EXCL | O_NOFOLLOW`, mode 0600; the rename keeps that mode.
+- **Tests:** `tests/test_agent_linux.py` checks that the guest's clipboard
+  file is `-rw-------` after the host set it (KVM; passes with the fix.
+  The old code would leave it `-rw-r--r--` under the usual umask 022: not
+  run against the old code).
+- **Status:** fixed.
+
+### CQL-63 - disk snapshots: read-only flag set by name after a separate stat (TOCTOU)
+
+- **Severity:** Info. **Component:** `src/host/host_posix.c`
+  (`hds_set_readonly()`). Found by GitHub CodeQL (alert 63,
+  `cpp/toctou-race-condition`), triaged in
+  docs/audit/0.2.0/codeql-triage.md.
+- **What was wrong:** the image's mode was read with `stat()` and changed
+  with `chmod()` on the name: a name swapped in between (only possible
+  for someone who can write the VM's folder) would get the other file's
+  mode bits, through a link too.
+- **Fix (2026-12-19):** one `open()`, then `fstat()` and `fchmod()` on that
+  descriptor.
+- **Tests:** `tests/test_disk_snap.sh` (`vslop -snapshot`: frozen bases
+  kept read-only and unwritten) and `tests/test_disk_snap_linux.sh` take,
+  restore and delete snapshots through it (behaviour unchanged);
+  the race itself is not reproducible in a test.
+- **Status:** fixed.

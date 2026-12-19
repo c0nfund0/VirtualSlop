@@ -77,7 +77,7 @@ static WHV_X64_SEGMENT_REGISTER seg_to_whp(SegReg s) { WHV_X64_SEGMENT_REGISTER 
 static int g_close = CLOSE_ASK;   /* -close */
 static int g_menu = UI_MENU_AUTO;  /* -menu: the menu bar after a host-key tap (auto) or always */
 
-static void vslop_exit(unsigned code)
+NORETURN static void vslop_exit(unsigned code)
 {
     if (!code && vm_crashed) code = 1;   /* ended while crashed (vm_crash.h): as the old die() */
     host_record_stop();   /* a recording's file finished (ExitProcess runs no atexit handlers) */
@@ -105,7 +105,7 @@ static void console_restore(void)
 }
 
 static int g_headless;   /* -display none (and -service): no window */
-static void vslop_exit(unsigned code);   /* every way out: tells a viewer and the service manager first */
+NORETURN static void vslop_exit(unsigned code);   /* every way out: tells a viewer and the service manager first */
 
 void die(const char *fmt, ...)
 {

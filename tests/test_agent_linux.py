@@ -122,6 +122,9 @@ def main():
     m = sh("md5sum /tmp/clip", "clipsum")
     if want not in ser.buf[m.start() - 200:m.start()]:
         raise SystemExit("FAIL: host text not in the guest's clipboard:\n" + ser.buf[m.start() - 200:m.start()])
+    m = sh("ls -l /tmp/clip", "clipmode")
+    if "-rw-------" not in ser.buf[m.start() - 200:m.start()]:
+        raise SystemExit("FAIL: the host's clipboard text is readable by other guest users (CQL-35):\n" + ser.buf[m.start() - 200:m.start()])
     log("host -> guest clipboard ok")
     time.sleep(1.5)   # the agent polls the file: the host's own text must not come back as the guest's
     if ctl.cmd("clipboard")[2] != b"guest-clip-1":

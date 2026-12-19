@@ -13,6 +13,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Security
+- vslop-agent (Linux guest): the `--clip file:` backend creates its
+  clipboard file 0600 and new (no link followed, no file someone else
+  put there written into) (CQL-35, GitHub CodeQL triage,
+  docs/audit/0.2.0/codeql-triage.md).
+- Disk snapshots on Linux set an image's read-only flag through one open
+  file instead of stat + chmod by name (CQL-63).
 - USB/IP passthrough (`-usbdev`): a hostile USB/IP server could make vslop
   write into a freed transfer buffer by answering a transfer twice (AUD-01,
   High); a stale reply could complete another transfer, and a failed attach
