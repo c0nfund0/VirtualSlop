@@ -1895,6 +1895,16 @@ static void devices_setup(void)
     char d[1024];
     sandbox_collect();
     if (ctl_cfg.on) sandbox_add(g_snapdir, SBX_READ | SBX_WRITE | SBX_CREATE | SBX_DIR);   /* snapshot save/load */
+    if (ctl_cfg.on && cfg_file && drive_writable(0)) {
+        /* live snapshots (disk/disk_snap.h dsnap_live()): the VM folder's
+         * snapshots.cfg and its Snapshots folder - made now, as the rules
+         * let vslop make files there but not folders */
+        char s[1100];
+        sandbox_parent(cfg_file, d, sizeof d);
+        snprintf(s, sizeof s, "%s/%s", d, DSNAP_DIR);
+        host_dsnap.mkdir(s);
+        sandbox_add(d, SBX_READ | SBX_WRITE | SBX_CREATE | SBX_DIR);
+    }
     if (screenshot) { sandbox_parent(screenshot, d, sizeof d); sandbox_add(d, SBX_WRITE | SBX_CREATE); }
     /* -audio wav:FILE needs no rule: audio_start() opens it before the sandbox applies (AUD-23) */
     host_record_sandbox(ctl_cfg.on);   /* the capture folder, -record's */
