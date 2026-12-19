@@ -6,6 +6,7 @@
 #include "core/options.h"
 #include "ctl/control.h"
 #include "ctl/serial_tcp.h"
+#include "ctl/vnc.h"
 
 #ifdef _WIN32
 #define WL(w, l) w
@@ -20,6 +21,12 @@ static int opt_control(const char *v)
     return 1;
 }
 static int opt_serial(const char *v) { return stcp_parse_opt(v); }
+static int opt_vnc(const char *v)
+{
+    char err[300];
+    if (!vnc_parse_opt(v, err, sizeof err)) die("%s", err);
+    return 1;
+}
 
 const OptDef opts_ctl[] = {
     OPT_V("-control", opt_control, NULL,
@@ -35,6 +42,7 @@ const OptDef opts_ctl[] = {
              "  -control pipe:NAME[,token=SECRET]  the same on the AF_UNIX socket\n"
              "            $XDG_RUNTIME_DIR/vslop-NAME (NAME with a '/': that path), mode 0600,\n"
              "            this user only (no token needed); may be given besides a TCP port\n")),
+    OPT_V("-vnc", opt_vnc, NULL, VNC_USAGE),
     OPT_V("-serial", opt_serial, "-serial: expected tcp:[ADDR:]PORT[,token=SECRET] or pipe:NAME[,token=SECRET]",
           WL("  -serial tcp:[ADDR:]PORT[,token=T]  COM1 on a TCP port (one client) instead of this\n"
              "            console; with token=, the client's first line must be T\n"

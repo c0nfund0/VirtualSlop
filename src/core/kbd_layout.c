@@ -52,6 +52,7 @@ static int kbd_type_find(uint32_t ch, uint8_t *sc, uint8_t *how)
     return 0;
 }
 int kbd_can_type(uint32_t ch) { uint8_t s, h; return kbd_type_find(ch, &s, &h); }
+int kbd_char_scan(uint32_t ch, uint8_t *sc) { uint8_t h; return kbd_type_find(ch, sc, &h); }
 
 int g_usb; /* usb_hid.h */
 static void kbd_type_ev(int usb, uint8_t sc, int ext, int down, uint16_t key)

@@ -13,6 +13,23 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- `-vnc [ADDR:]PORT[,password=FILE]`: the VM's screen, keyboard and mouse
+  over VNC (RFB 3.8, Raw and Hextile, DesktopSize, scan-code key events),
+  for any VNC viewer; 127.0.0.1 unless an address and a password are both
+  given; VNC's password check is weak (docs/USAGE.md "VNC", SECURITY.md).
+  `-config` key `vnc`; `-profile secure` allows loopback only; fuzz
+  target `vnc`.
+- `-drive FILE[,bus=ide|ahci|virtio][,media=disk|cdrom][,ro]`: up to 8
+  disks and CDs on AHCI, IDE and up to 3 virtio-blk devices; serial
+  numbers count up per drive.
+- `-nic user[,host][,restrict=internet][,model=...]`: up to 4 network
+  cards, each with its own NAT and network (10.0.3.x for the second).
+- VM format 2 (docs/VM_FORMAT.md): `format = 2` in `vm.cfg`, repeatable
+  `disk` and `net` lines, `note`, `icon`; format 1 files still load.
+  Fuzz target `config`.
+- A program icon (`tools/make_icon.py`, original design, GPL like the
+  rest): vslop.exe and vslop-manager.exe, their windows, the tray icon;
+  the website's favicon.
 - `-audio [host|none|wav:FILE]`: an Intel HD Audio sound card (00:1B.0)
   with a line-out codec, for Linux's snd-hda-intel and Windows' own
   driver; the sound goes to the host's speakers (Windows waveOut; Linux

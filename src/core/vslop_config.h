@@ -86,7 +86,7 @@ static const CfgOpt cfg_opts[] = {
     { "agent-clip", CFG_VALUE }, { "agent-files", CFG_VALUE },
     { "virtio-input", CFG_FLAG }, { "virtio-blk-empty", CFG_FLAG }, { "profile", CFG_VALUE },
     { "audio", CFG_AUDIO },
-    { "snapdir", CFG_PATH },
+    { "snapdir", CFG_PATH }, { "vnc", CFG_VALUE },
     { "name", CFG_INFO },    { "os", CFG_INFO },
     /* format 2 */
     { "format", CFG_FORMAT },{ "disk", CFG_DRIVE },   { "drive", CFG_DRIVE },

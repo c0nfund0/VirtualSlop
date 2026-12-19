@@ -870,6 +870,42 @@ Device status in one line each (Linux/KVM):
   frames, underruns only at the start). **Never run on Windows/WHP:**
   waveOut, Windows' HD Audio driver, the manager checkbox, the MSVC
   build.
+- Several disks and network cards (2026-12-19). `-drive
+  FILE[,bus=ide|ahci|virtio][,media=disk|cdrom][,ro]` (`src/disk/drives.c`):
+  up to 8; the first disk/CD fill `-hda`/`-cdrom`'s places, the rest the
+  first free AHCI port, IDE position or virtio-blk instance (3, PCI
+  00:12.0-00:14.0; `dev_virtio_blk.c` is multi-instance), serials
+  `VSLOP-HD-000N`/`VSLOP-VD-000N`. `-nic user[,host][,restrict=internet]
+  [,model=...]` (`net_user.c`): up to 4 cards, each with its own NAT
+  instance and network (10.0.2.x, 10.0.3.x, ...), MAC ...:56, ...:57...;
+  one e1000e at most. Snapshots refuse extra drives and cards (said in
+  the reply). Tested: `tests/test_options.sh`, `tests/test_drives_linux.sh`
+  (KVM, Alpine: vda/vdb virtio, sda AHCI, sdb IDE, sr0 AHCI CD with sizes,
+  serials and contents, a write reaching the image; e1000e + virtio-net
+  with DHCP on 10.0.2.15 and 10.0.3.15; host reachable only through the
+  `,host` card; snapshot refused). **Never run on WHP**, nor with Windows
+  guests.
+- VM format 2 (2026-12-19, docs/VM_FORMAT.md): `format = 2`, repeatable
+  `disk`/`net` lines, `note`, `icon`; format 1 files load unchanged, a
+  newer format is refused. Tested: `tests/test_config.sh` (+ Wine), fuzz
+  target `config` (also the manager's reader/writer and .vbox reader;
+  found and fixed a token side effect in `mgr_parse_control()`).
+- VNC (`-vnc [ADDR:]PORT[,password=FILE]`, 2026-12-19, `src/ctl/vnc.c`):
+  RFB 3.8 (3.3/3.7 too), None on loopback or VNC authentication (own DES,
+  checked against known-answer vectors), Raw and Hextile (solid or raw
+  tiles), any true-colour format, DesktopSize, QEMU extended key events
+  (scan codes) or keysyms through the `-kbd` layout, absolute pointer
+  through the USB/virtio tablet or relative PS/2. Changed 16x16 tiles
+  only, at most ~33 frames/s, 2 viewers. Listener before the sandbox.
+  Tested: `tests/test_vnc.sh` (79 checks, ASan+UBSan), fuzz target `vnc`
+  (150 s, 620 k runs, clean), `tests/test_vnc_linux.sh` (KVM, sandbox on:
+  the picture over VNC equals the control port's `screen` in raw and
+  Hextile; keysyms, Shift and scan codes echoed by the boot sector; an
+  incremental update carries one rectangle; the same with a password;
+  the refusals). Remmina is installed here but was not run (no display
+  for agents). **Never run on Windows/WHP**: the Windows build compiles
+  (MinGW) and names `-vnc` in its help under Wine; a Windows viewer
+  against it, a guest resolution change seen by a real viewer.
 - Secure Boot runs on KVM and WHP (above).
 
 Linux guests that load kernel modules crash intermittently on this

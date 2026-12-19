@@ -1729,6 +1729,56 @@ control plane, and what changed:
   `PIPE_REJECT_REMOTE_CLIENTS`. `vslop_ctl.py`'s Windows pipe client
   (`PeekNamedPipe` polling) never ran.
 
+## VNC (-vnc, 2026-12-19)
+
+`src/ctl/vnc.c`: an RFB 3.8 server (RFC 6143) for the VM's screen,
+keyboard and pointer. A connected viewer has the console: it can type
+anything, so it is the same trust level as the control port.
+
+- **Where it listens**: 127.0.0.1 unless `-vnc ADDR:PORT` names another
+  address, and then only with `,password=FILE` as well (vslop refuses to
+  start otherwise). `-profile secure` refuses any non-loopback `-vnc`.
+  A non-loopback listener prints a warning.
+- **Authentication**: none on loopback without a password (any local
+  program can connect, as with any local port; use a password or keep
+  `-vnc` off on a shared machine). With a password: VNC authentication -
+  a 16-byte challenge from the OS's secure generator, DES-encrypted with
+  the password (1-8 characters; longer is refused, not truncated) as the
+  key, compared in constant time. **This is weak**: DES with at most 8
+  characters, open to offline guessing by anyone who records one
+  exchange, and the session (screen, keys) is not encrypted or integrity
+  protected. It stops a casual connection, not an attacker on the
+  network. Documented in docs/USAGE.md "VNC" with an SSH tunnel as the
+  recommended way across machines. A wrong password costs its connection
+  and 1 s; a viewer has 30 s to finish the handshake. The password file
+  is read once at start, before the process sandbox applies; its
+  contents are wiped from the read buffer.
+- **Resources**: at most 2 viewers (`VNC_MAX_CLIENTS`); a third gets the
+  protocol's failure message and is closed. Each viewer's parser
+  (`vnc_feed()`) keeps a 64-byte message buffer: fixed-size messages
+  only; SetEncodings lists (up to 65535 entries) and ClientCutText (any
+  length up to 4 GB) are walked through without being stored; an unknown
+  message type or a colour-map/odd pixel format closes the connection.
+  Update requests outside the screen are clipped to it. Frames are at
+  most ~33 a second per viewer and are encoded from a copy of the screen
+  (`display_render()`), so the guest's memory is read only under the
+  device lock as for a screenshot; the encode buffer grows with the screen
+  (8192x8192 at most, `DISPLAY_MAX_W/H`), and a failed allocation closes
+  that viewer only.
+- **Input**: keys go through the same routes as the window's (virtio/USB
+  keyboard or PS/2 queue, which is bounded); pointer coordinates are
+  clamped to the screen. Nothing a viewer sends reaches `die()`.
+- **Sandbox**: the listening socket is made before the sandbox applies
+  (Landlock ABI 4 forbids new TCP listeners afterwards); accept, send and
+  receive were already on the seccomp allow-list for the control port.
+  `tests/test_vnc_linux.sh` runs with the sandbox on.
+- **Testing**: `tests/test_vnc.sh` (protocol unit test under ASan/UBSan:
+  DES known-answer vectors, handshakes, malformed and oversized input);
+  fuzz target `vnc` (`tests/fuzz/fuzz_vnc.c`: the parser with framebuffer
+  updates in every pixel format, and the option parser; 150 s, 620k runs
+  clean on 2026-12-19); `tests/test_vnc_linux.sh` on a real guest.
+- Not reviewed by a second party yet.
+
 ## The instance manager (tools/vslop_mgr.py, 2026-12-17)
 
 `tools/vslop_mgr.py` runs on the host and starts vslop processes for a

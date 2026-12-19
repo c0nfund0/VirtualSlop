@@ -282,6 +282,8 @@ test: all
 	./tests/test_fw_tables.sh
 	./tests/test_control.sh
 	./tests/test_control_net.sh
+	./tests/test_vnc.sh
+	./tests/test_vnc_linux.sh
 	./tests/test_snapshot.sh
 	./tests/test_snapshot_linux.sh
 	./tests/test_gdb.sh

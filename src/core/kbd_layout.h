@@ -9,6 +9,9 @@
 
 extern int g_kbd_fi;
 int kbd_can_type(uint32_t ch);
+/* The key (set 1 make code) that types ch in the -kbd layout, without the
+ * Shift/AltGr it may need (VNC's keysyms: the viewer sends those itself). */
+int kbd_char_scan(uint32_t ch, uint8_t *sc);
 extern int g_usb;
 int kbd_type_char(uint32_t ch);
 size_t utf8_next(const uint8_t *s, size_t n, uint32_t *cp);

@@ -141,11 +141,11 @@ int main(void)
     static const char *const plat_keys[] = { "display", "close", "accel", "gditext", NULL };
     for (size_t k = 0; k < sizeof cfg_opts / sizeof cfg_opts[0]; k++) {
         const CfgOpt *o = &cfg_opts[k];
-        if (o->kind == CFG_INFO || o->kind == CFG_GONE) continue;
+        if (o->kind == CFG_INFO || o->kind == CFG_GONE || o->kind == CFG_FORMAT) continue;
         int platform = 0;
         for (int j = 0; plat_keys[j]; j++) platform |= !strcmp(plat_keys[j], o->key);
         char opt[40];
-        snprintf(opt, sizeof opt, "-%s", o->key);
+        snprintf(opt, sizeof opt, "-%s", o->kind == CFG_DRIVE ? "drive" : o->key);   /* disk = ... is -drive */
         const char *val = o->kind == CFG_FLAG ? NULL : !strcmp(o->key, "net") ? "user"
                         : !strcmp(o->key, "werror") ? "stop" : !strcmp(o->key, "on-crash") ? "stop"
                         : !strcmp(o->key, "kbd") ? "us" : !strcmp(o->key, "rtc") ? "utc"
@@ -154,7 +154,8 @@ int main(void)
                         : !strcmp(o->key, "control") ? "5555" : !strcmp(o->key, "serial") ? "tcp:5556"
                         : !strcmp(o->key, "share") ? "tag=." : !strcmp(o->key, "agent-clip") ? "both"
                         : !strcmp(o->key, "agent-files") ? "both" : !strcmp(o->key, "smp") ? "1"
-                        : !strcmp(o->key, "disk-reserve") ? "0" : !strcmp(o->key, "audio") ? "none" : "1";
+                        : !strcmp(o->key, "disk-reserve") ? "0" : !strcmp(o->key, "audio") ? "none"
+                        : !strcmp(o->key, "nic") ? "user" : !strcmp(o->key, "vnc") ? "5900" : "1";
         plat_calls = 0;
         int r = val ? parse(opt, val, "-fda", "x", (char *)NULL) : parse(opt, "-fda", "x", (char *)NULL);
         if (platform) CHECK(r == 1 && plat_calls == 1);

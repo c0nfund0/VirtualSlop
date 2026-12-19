@@ -63,6 +63,7 @@
 #include "ctl/control.h"
 #include "ctl/gdbstub.h"
 #include "ctl/serial_tcp.h"
+#include "ctl/vnc.h"
 #include "ctl/agent_proto.h"
 #include "ctl/agent.h"
 #include "core/cpu_nested.h"

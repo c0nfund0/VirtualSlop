@@ -47,7 +47,7 @@ static int takes_value(const char *a)
         "-display", "-close", "-kbd", "-vga", "-uuid", "-rtc", "-tpm", "-snapdir", "-share", "-control", "-serial",
         "-smp", "-accel", "-attach", "-attach-owner", "-service", "-service-timeout", "-net", "-werror",
         "-disk-reserve", "-agent-dir", "-agent-clip", "-agent-files", "-profile", "-compact", "-hd-bus", "-on-crash",
-        "-drive", "-nic",
+        "-drive", "-nic", "-vnc",
     };
     for (size_t k = 0; k < sizeof one / sizeof one[0]; k++)
         if (!strcmp(a, one[k])) return 1;
@@ -108,6 +108,11 @@ int profile_check(int argc, char **argv, char *err, size_t errn)
             char addr[64];
             snprintf(addr, sizeof addr, "%.*s", (int)strcspn(v, ","), v);
             if (!loopback_addr(addr)) REFUSE("-control %s: listens on 127.0.0.1 only", addr);
+        }
+        else if (!strcmp(a, "-vnc")) {
+            char addr[64];
+            snprintf(addr, sizeof addr, "%.*s", (int)strcspn(v, ","), v);
+            if (!loopback_addr(addr)) REFUSE("-vnc %s: listens on 127.0.0.1 only", addr);
         }
         else if (!strcmp(a, "-serial") && !loopback_addr(!strncmp(v, "tcp:", 4) ? v + 4 : v))
             REFUSE("-serial %s: listens on 127.0.0.1 only", v);

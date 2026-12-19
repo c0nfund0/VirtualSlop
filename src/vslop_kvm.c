@@ -1781,6 +1781,7 @@ static void threads_setup(void)
     main_th = pthread_self();
     ctl_start();    /* -control */
     stcp_start();   /* -serial tcp: */
+    vnc_start();    /* -vnc: listening before the sandbox applies */
     audio_start();  /* -audio: the host sink's thread */
 }
 

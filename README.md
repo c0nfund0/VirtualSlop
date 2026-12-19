@@ -57,14 +57,15 @@ what has never run, is in [AGENTS.md](AGENTS.md) ("Current state") and
 | **Secure Boot** with Microsoft's keys and a persistent variable store (`-bios-vars`) | yes | yes |
 | **TPM 2.0** (libtpms) with the physical presence interface | yes | yes |
 | **Several CPUs** (`-smp N`), local and I/O APIC | yes | yes |
-| **Disks**: AHCI (SATA), IDE, virtio-blk; raw images and VirtualBox `.vdi`/`.vbox` with snapshots; TRIM; a full host drive pauses the VM instead of corrupting the disk | yes | yes |
-| **Network**: built-in NAT with virtio-net or Intel e1000e, no admin rights; the guest cannot reach the host unless allowed | yes | yes |
+| **Disks**: AHCI (SATA), IDE, virtio-blk, up to 8 disks and CDs (`-drive`); raw images and VirtualBox `.vdi`/`.vbox` with snapshots; TRIM; a full host drive pauses the VM instead of corrupting the disk | yes | yes |
+| **Network**: built-in NAT with virtio-net or Intel e1000e, up to 4 cards (`-nic`), no admin rights; the guest cannot reach the host unless allowed | yes | yes |
 | **Display**: standard VGA and virtio-gpu, resizable | yes | yes |
 | **USB 3** tablet and keyboard (the mouse without capture) | yes | yes |
 | **Shared folders** (virtio-fs) with Linux and Windows guests | yes | yes |
 | **Guest agent** (clipboard, file transfer) and a guest tools disc with the drivers | yes | yes |
 | **Nested virtualization**: KVM inside a Linux guest | yes (AMD) | - |
 | **Snapshots** of a running machine (`snapshot save/load`) | Linux guests | yes |
+| **VNC** (`-vnc`): the screen, keyboard and mouse from any VNC viewer; loopback unless a password is set | not yet | yes |
 | **Control port** for scripting (keys, screenshots, registers, memory) and a **GDB stub** | yes | yes |
 | **Process sandbox**, always on: vslop restricts its own process once the guest runs | yes | yes |
 | **HD Audio** sound card (`-audio`) | not yet | yes |
