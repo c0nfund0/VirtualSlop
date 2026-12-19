@@ -92,6 +92,16 @@ int main(void)
     }
     g_ndrives = 0;
 
+    /* -nic (net_user.h): cards beside -net's, at most NET_CARDS; -net none drops them */
+    net_nextra = 0;
+    CHECK(parse("-net", "user", "-nic", "user,host,model=e1000e", "--nic", "user,restrict=internet", "-fda", "x", (char *)NULL) == -1);
+    CHECK(g_net && net_nextra == 2 && net_ncards() == 3);
+    CHECK(!net_cards[1].virtio && !net_cards[1].nohost && net_cards[2].virtio && net_cards[2].nohost && net_cards[2].restrict_);
+    CHECK(dies("-nic", "user,host,nohost") && dies("-nic", "none") && dies("-nic", "tap"));
+    CHECK(parse("-nic", "user", "-net", "none", "-fda", "x", (char *)NULL) == -1 && !g_net && net_nextra == 0 && net_ncards() == 0);
+    CHECK(nic_option("user") && nic_option("user") && nic_option("user") && net_nextra == 3);
+    net_nextra = 0;
+
     /* --opt as -opt (hooks too), -ide after -ahci, -guest-tools with and without FILE */
     CHECK(parse("--ahci", "--ide", "--werror", "stop", "--fda", "f.img", "-guest-tools", (char *)NULL) == -1);
     CHECK(!g_ahci && g_werror_stop && !strcmp(vm_opts.fda, "f.img"));

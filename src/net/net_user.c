@@ -24,7 +24,39 @@ enum { NU_CONNECTING = 1, NU_OPEN };
 
 typedef struct NuUdp { struct NuUdp *hnext; int used; intptr_t s; uint16_t gport; uint64_t t_active; } NuUdp;
 
-struct nu_state nu;
+struct nu_state nu;   /* card 0's NAT; the header's `nu` */
+/* -nic's cards (net_user.h): the code below works on the selected card's */
+static struct nu_state nux[NET_CARDS - 1];
+static struct nu_state *const nu_all[NET_CARDS] = { &nu, &nux[0], &nux[1], &nux[2] };
+static struct nu_state *nu_cur = &nu;
+#define nu (*nu_cur)
+uint32_t g_net_base = 0x0A000200u;
+NetCard net_cards[NET_CARDS];
+int net_nextra, net_cur;
+static int net_card0_known;
+
+int net_ncards(void) { return g_net ? 1 + net_nextra : 0; }
+int net_card_virtio(int card) { return card && card <= net_nextra ? net_cards[card].virtio : net_card0_known ? net_cards[0].virtio : g_net_virtio; }
+void net_card_mac(int card, uint8_t mac[6])
+{
+    static const uint8_t base[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
+    memcpy(mac, base, 6);
+    mac[5] = (uint8_t)(base[5] + card);
+}
+void net_select(int card)
+{
+    if (!net_nextra) return;              /* one card: nothing to switch */
+    if (!net_card0_known) {               /* card 0's settings as -net and -profile left them */
+        net_cards[0].virtio = g_net_virtio; net_cards[0].nohost = g_net_nohost; net_cards[0].restrict_ = g_net_restrict;
+        net_card0_known = 1;
+    }
+    if (card < 0 || card > net_nextra) card = 0;
+    net_cur = card;
+    nu_cur = nu_all[card];
+    g_net_base = 0x0A000200u + ((uint32_t)card << 8);
+    g_net_virtio = net_cards[card].virtio; g_net_nohost = net_cards[card].nohost; g_net_restrict = net_cards[card].restrict_;
+    vnet_select(card);
+}
 
 /* ---------------------------------------------------------- tables */
 static uint32_t nu_hash3(uint32_t ip, uint16_t a, uint16_t b)
@@ -667,17 +699,20 @@ static void nu_send_sync(void)
  * sends. */
 static void nu_sender_main(void *arg)
 {
-    (void)arg;
+    int card = (int)(intptr_t)arg;   /* this sender's NAT (net_user.h "more cards") */
+    struct nu_state *me = nu_all[card];
     for (;;) {
         NuJob j;
         LOCK();
+        net_select(card);
         int got = nu_job_take(&j);
         UNLOCK();
-        if (!got) { host_event_wait(nu.sev, 100); continue; }
+        if (!got) { host_event_wait(me->sev, 100); continue; }
         uint64_t t0 = host_ns();
         int r = nu_job_send(&j);
         uint64_t ns = host_ns() - t0;
         LOCK();
+        net_select(card);
         int tell = nu_job_done(&j, r, ns);
         UNLOCK();
         if (tell) kick();
@@ -999,7 +1034,14 @@ void net_backend_tx(const uint8_t *f, uint32_t len)
  * device lock held, read without it (aligned 64-bit; a stale value only
  * moves one kick by up to one gap). */
 volatile uint64_t net_polled_at;
+static void net_poll_one(void);
 void net_poll(void)
+{
+    if (!net_nextra) { net_poll_one(); return; }
+    for (int i = 0; i <= net_nextra; i++) { net_select(i); net_poll_one(); }
+    net_select(0);
+}
+static void net_poll_one(void)
 {
     if (!nu.ready) return;
     if (g_net_virtio) vnet_poll(); else e1k_poll();   /* a long transmit batch's rest */
@@ -1097,9 +1139,14 @@ void net_poll(void)
 /* Something to do soon? The platform polls more often while connections are open. */
 int net_active(void)
 {
-    if (!nu.ready) return 0;
-    if (nu.tcp.live || nu.udp.live) return 1;
-    return host_ping_busy();
+    int ready = 0;
+    for (int i = 0; i <= net_nextra && i < NET_CARDS; i++) {
+        const struct nu_state *s = nu_all[i];
+        if (!s->ready) continue;
+        ready = 1;
+        if (s->tcp.live || s->udp.live) return 1;
+    }
+    return ready && host_ping_busy();
 }
 
 void net_backend_reset(void)
@@ -1113,7 +1160,9 @@ void net_backend_reset(void)
     nu.dns = host_dns_server();
     if (!nu.dns) fprintf(stderr, "vslop: no DNS server found on the host; DNS through 10.0.2.3 will not answer\n");
     nu.iss_seed = (uint32_t)host_ns();
-    fd_budget_add(nu_sockets_open);
+    static int budget_added;
+    if (!budget_added++) fd_budget_add(nu_sockets_open);   /* one count for every card's NAT */
+    if (net_cur) nu.ping_off = 1;   /* one host ping socket: its replies are card 0's */
     if (!nu.tcp_max) nu.tcp_max = NU_TCP_MAX;   /* a test may have set its own */
     if (!nu.udp_max) nu.udp_max = NU_UDP_MAX;
     if (!nu.connecting_max) nu.connecting_max = NU_CONNECTING_MAX;
@@ -1123,7 +1172,7 @@ void net_backend_reset(void)
     nu.conn_t = host_ns();
     nu.ready = 1;
     /* the sender: its event first (it reads nu.sev without the lock), then the thread */
-    if ((nu.sev = host_event_new()) != NULL && host_thread(nu_sender_main, NULL)) nu.sthread = 1;
+    if ((nu.sev = host_event_new()) != NULL && host_thread(nu_sender_main, (void *)(intptr_t)net_cur)) nu.sthread = 1;
     else fprintf(stderr, "vslop: no thread for network sends; they run on the virtual CPU's thread\n");
 }
 
@@ -1131,9 +1180,8 @@ void net_backend_reset(void)
  * may reach this host; net_nohost.h), ",nohost" (the default, accepted for
  * old command lines), ",restrict=internet", ",model=e1000e",
  * ",model=virtio". 0 = not understood (also: host and nohost together). */
-int net_option(const char *m)
+static int net_parse(const char *m, NetCard *c)
 {
-    if (!strcmp(m, "none")) { g_net = 0; g_net_nohost = 1; g_net_restrict = 0; return 1; }
     if (strncmp(m, "user", 4) || (m[4] && m[4] != ',')) return 0;
     int host = 0, nohost = 0, restrict_ = 0, virt = VNET_DEFAULT;
     for (const char *p = m + 4; *p; ) {
@@ -1148,7 +1196,23 @@ int net_option(const char *m)
         p += n;
     }
     if (host && nohost) return 0;
-    g_net = 1; g_net_nohost = !host; g_net_restrict = restrict_; g_net_virtio = virt;
+    c->nohost = !host; c->restrict_ = restrict_; c->virtio = virt;
+    return 1;
+}
+int net_option(const char *m)
+{
+    if (!strcmp(m, "none")) { g_net = 0; g_net_nohost = 1; g_net_restrict = 0; net_nextra = 0; return 1; }
+    NetCard c;
+    if (!net_parse(m, &c)) return 0;
+    g_net = 1; g_net_nohost = c.nohost; g_net_restrict = c.restrict_; g_net_virtio = c.virtio;
+    return 1;
+}
+int nic_option(const char *m)
+{
+    NetCard c;
+    if (!net_parse(m, &c)) return 0;
+    if (net_nextra >= NET_CARDS - 1) die("-nic: at most %d network cards in all", NET_CARDS);
+    net_cards[++net_nextra] = c;
     return 1;
 }
 
@@ -1157,5 +1221,7 @@ int net_option(const char *m)
  * modules (virtio-fs, review D2). */
 uint32_t nu_sockets_open(void)
 {
-    return nu.tcp.live + nu.udp.live;
+    uint32_t n = 0;
+    for (int i = 0; i < NET_CARDS; i++) n += nu_all[i]->tcp.live + nu_all[i]->udp.live;
+    return n;
 }

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* profile.c - see profile.h. */
 #include "core/profile.h"
+#include "net/net_user.h"
 #include "core/kbd_layout.h"
 #include "bios/bios_disk.h"
 #include "dev/dev_pci.h"
@@ -46,7 +47,7 @@ static int takes_value(const char *a)
         "-display", "-close", "-kbd", "-vga", "-uuid", "-rtc", "-tpm", "-snapdir", "-share", "-control", "-serial",
         "-smp", "-accel", "-attach", "-attach-owner", "-service", "-service-timeout", "-net", "-werror",
         "-disk-reserve", "-agent-dir", "-agent-clip", "-agent-files", "-profile", "-compact", "-hd-bus", "-on-crash",
-        "-drive",
+        "-drive", "-nic",
     };
     for (size_t k = 0; k < sizeof one / sizeof one[0]; k++)
         if (!strcmp(a, one[k])) return 1;
@@ -98,7 +99,7 @@ int profile_check(int argc, char **argv, char *err, size_t errn)
         else if (!strcmp(a, "-drive") && (strstr(v, "bus=ide") || (!strstr(v, "media=cdrom") && strstr(v, "bus=ahci"))))
             REFUSE("-drive %s: disks are on virtio-blk, CD-ROMs on AHCI", v);
         else if (!strcmp(a, "-vga") && strcmp(v, "virtio")) REFUSE("-vga %s: the display is virtio-gpu (-vga virtio)", v);
-        else if (!strcmp(a, "-net") && strcmp(v, "none")) {
+        else if ((!strcmp(a, "-net") || !strcmp(a, "-nic")) && strcmp(v, "none")) {
             const char *o = strchr(v, ',');
             if (o && has_word(o + 1, "host")) REFUSE("-net %s: no host access from the guest (leave out ,host)", v);
             if (o && has_word(o + 1, "model=e1000e")) REFUSE("-net %s: the network card is virtio-net (leave out model=e1000e)", v);
@@ -146,6 +147,7 @@ void profile_finish(int argc, char **argv)
     g_ahci = cd;                   /* AHCI for the CD-ROMs only; none without one */
     g_hd_bus = HD_BUS_VIRTIO;      /* -hda on virtio-blk */
     if (g_net) { g_net_virtio = 1; g_net_nohost = 1; g_net_restrict = 1; }
+    for (int k = 1; k <= net_nextra && k < NET_CARDS; k++) { net_cards[k].virtio = 1; net_cards[k].nohost = 1; net_cards[k].restrict_ = 1; }
     int files_off = agent_profile_secure();
     fprintf(stderr, "vslop: -profile secure: virtio-gpu, virtio-input%s%s; not on the bus: IDE, e1000e, xHCI/USB, std-VGA alone%s\n",
             g_net ? ", virtio-net (internet only: no host, no LAN)" : " (no network: -net user to add one)",

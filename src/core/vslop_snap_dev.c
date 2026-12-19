@@ -65,6 +65,9 @@ int snap_load_bios(SnapRd *r, int apply)
 /* ------------------------------------------------------ save-time check */
 int snap_dev_check(void)
 {
+    if (net_ncards() > 1)
+        return snap_fail("this machine has %d network cards (-nic), and snapshots hold one: start it with -net only",
+                         net_ncards());
     if (drives_extra())
         return snap_fail("this machine has %d extra -drive disk(s) or CD(s), which snapshots do not hold yet: "
                          "only -hda, -cdrom and -guest-tools (or the first -drive of each kind)", drives_extra());

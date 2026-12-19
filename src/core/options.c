@@ -39,6 +39,7 @@ static int opt_m(const char *v) { ram_set_mb(strtoull(v, NULL, 10)); vm_opts.ram
 static int opt_smp(const char *v) { g_ncpu = atoi(v); return g_ncpu >= 1 && g_ncpu <= 64; }
 static int opt_uuid(const char *v) { return smbios_uuid_parse(v, g_uuid); }
 static int opt_net(const char *v) { return net_option(v); }
+static int opt_nic(const char *v) { return nic_option(v); }
 static int opt_kbd(const char *v)
 {
     if (!strcmp(v, "fi") || !strcmp(v, "se")) g_kbd_fi = 1;
@@ -131,6 +132,7 @@ const OptDef opts_machine[] = {
              "            netkvm from -guest-tools); options combine: user,host,model=e1000e\n",
              "  -net user,model=e1000e  the Intel e1000e instead of virtio-net (the default:\n"
              "            fewer VM exits, 64 KB TCP packets); options combine: user,host,model=e1000e\n")),
+    OPT_V("-nic", opt_nic, "-nic: user with ,host (or ,nohost), ,restrict=internet and ,model=e1000e or ,model=virtio", NIC_USAGE),
     OPT_F("-usb", &g_usb, 1,
           WL("  -usb      USB 3 (xHCI) controller with a USB tablet and keyboard: once the\n"
              "            guest drives them, the pointer follows the host's, no capture\n",

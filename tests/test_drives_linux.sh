@@ -29,10 +29,10 @@ W=build/drives-linux
 rm -rf $W; mkdir -p $W
 trap 'rm -rf $W' EXIT
 bsdtar -xf $ISO -C $W boot/vmlinuz-virt boot/modloop-virt
-MODS="virtio_blk crc64 crc64_rocksoft_generic crc64-rocksoft t10-pi sd_mod cdrom sr_mod failover net_failover virtio_net af_packet"
+MODS="virtio_blk crc64 crc64_rocksoft_generic crc64-rocksoft t10-pi sd_mod cdrom sr_mod failover net_failover virtio_net e1000e af_packet"
 KO=""
 for m in $MODS; do
-    unsquashfs -q -d $W/m$m $W/boot/modloop-virt "modules/*/kernel/*/$m.ko" "modules/*/kernel/*/*/$m.ko" "modules/*/kernel/*/*/*/$m.ko" >/dev/null 2>&1 || true
+    unsquashfs -q -d $W/m$m $W/boot/modloop-virt "modules/*/kernel/*/$m.ko" "modules/*/kernel/*/*/$m.ko" "modules/*/kernel/*/*/*/$m.ko" "modules/*/kernel/*/*/*/*/$m.ko" "modules/*/kernel/*/*/*/*/*/$m.ko" >/dev/null 2>&1 || true
     f=$(find $W/m$m -name "$m.ko" | head -1)
     [ -n "$f" ] && KO="$KO $f"
 done
@@ -51,11 +51,21 @@ head -c $((4 << 20)) /dev/zero >$W/e.iso
 printf 'vslop-drive-e-marker' | dd of=$W/e.iso conv=notrunc 2>/dev/null
 
 NETK=""
-[ "${NIC:-0}" = 1 ] && NETK="for e in eth0 eth1; do ifconfig \$e up; done; sleep 2; for e in eth0 eth1; do udhcpc -i \$e -s /bin/dhcp.script -q -n -t 5 2>&1 | grep -o 'dhcp: .*'; done;"
+if [ "${NIC:-1}" = 1 ]; then   # a web server on the host: card 1 (,host) may reach it, card 0 (nohost) not
+    . tests/free_port.sh
+    HP=$(free_port)
+    mkdir -p $W/www; echo vslop-nic-served >$W/www/m.txt
+    python3 -m http.server $HP --bind 127.0.0.1 --directory $W/www >$W/http.log 2>&1 &
+    HTTP=$!
+    trap 'kill $HTTP 2>/dev/null; rm -rf $W' EXIT
+    NETK="for e in eth0 eth1; do ifconfig \$e up; done; sleep 2; for e in eth0 eth1; do udhcpc -i \$e -s /bin/dhcp.script -q -n -t 5 2>&1 | grep -o 'dhcp: .*'; done; \
+for e in eth0 eth1; do echo mac-\$e \$(cat /sys/class/net/\$e/address) \$(basename \$(readlink /sys/class/net/\$e/device/driver)); done; \
+echo via1=\$(echo GET /m.txt | nc -w 3 10.0.3.2 $HP 2>&1 | grep -o 'vslop-nic-served'); echo via0=\$(echo GET /m.txt | nc -w 3 10.0.2.2 $HP 2>&1 | head -c 40 | tr -c 'a-z0-9-' _);"
+fi
 KEYS="$LOAD; for b in /sys/block/vd* /sys/block/sd* /sys/block/sr*; do n=\${b##*/}; echo blk \$n \$(cat \$b/size) \$(cat \$b/serial 2>/dev/null || tr -dc 'A-Z0-9-' <\$b/device/vpd_pg80 2>/dev/null) \$(head -c 20 /dev/\$n | tr -c 'a-z0-9-' _); done; \
 echo vslop-drive-written | dd of=/dev/vdb seek=1 conv=notrunc,fsync 2>/dev/null; $NETK echo drives-done-\$((6*7)); poweroff -f\r"
 NETOPT=""
-[ "${NIC:-0}" = 1 ] && NETOPT="-net user -nic user,model=virtio"
+[ "${NIC:-1}" = 1 ] && NETOPT="-net user,model=e1000e -nic user,model=virtio,host"
 ok=0
 for try in 1 2 3; do
     if build/vslop -m 256 -kernel $W/boot/vmlinuz-virt -initrd $W/initrd.gz -timeout 120 -settle 2500 \
@@ -80,10 +90,17 @@ dd if=$W/b.raw bs=512 skip=1 count=1 2>/dev/null | grep -q vslop-drive-written |
 S1=$(grep '^blk sd' $W/blk | awk '{print $4}' | sort -u | wc -l)
 [ "$S1" = 2 ] || { echo "FAIL: the two SATA/IDE disks do not have distinct serials"; FAILS=$((FAILS + 1)); }
 MSG="$(wc -l <$W/blk) block devices: 2 virtio-blk, AHCI and IDE disks, AHCI CD, each its size, marker and serial; a write to the extra disk reached its image"
-if [ "${NIC:-0}" = 1 ]; then
+if [ "${NIC:-1}" = 1 ]; then
     tr -d '\r' <$W/run.log | grep -a 'dhcp: eth' | sort -u >$W/dhcp
-    if grep -q 'dhcp: eth0 10.0.2.15 router 10.0.2.2' $W/dhcp && grep -q 'dhcp: eth1 10.0.3.15 router 10.0.3.2' $W/dhcp; then
-        MSG="$MSG; two NICs: eth0 10.0.2.15 and eth1 10.0.3.15 by DHCP from their own NATs"
+    if grep -q 'dhcp: eth[01] 10.0.2.15 router 10.0.2.2' $W/dhcp && grep -q 'dhcp: eth[01] 10.0.3.15 router 10.0.3.2' $W/dhcp; then
+        MSG="$MSG; two NICs: 10.0.2.15 and 10.0.3.15 by DHCP from their own NATs"
+        L=$(tr -d '\r' <$W/run.log)
+        if echo "$L" | grep -q 'via1=vslop-nic-served' && ! echo "$L" | grep -q 'via0=vslop-nic-served' &&
+           echo "$L" | grep -q 'mac-eth. 52:54:00:12:34:56 e1000e' && echo "$L" | grep -q 'mac-eth. 52:54:00:12:34:57 virtio_net'; then
+            MSG="$MSG (e1000e 52:54:00:12:34:56 + virtio-net ..:57); the host's web server through card 1 (,host), not card 0 (nohost)"
+        else
+            echo "$L" | grep -a 'via\|mac-'; echo "FAIL: two NICs: traffic or models"; FAILS=$((FAILS + 1))
+        fi
     else
         echo "FAIL: two NICs: $(cat $W/dhcp)"; FAILS=$((FAILS + 1))
     fi

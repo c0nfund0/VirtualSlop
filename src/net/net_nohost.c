@@ -4,7 +4,8 @@
 int g_net_nohost = 1;   /* the guest reaches the host only with -net user,host */
 int g_net_restrict;     /* -net user,restrict=internet */
 
-#define NH_GW      0x0A000202u   /* 10.0.2.2, as NU_GW */
+#include "net/net_user.h"
+#define NH_GW      NU_GW         /* the selected card's gateway: 10.0.2.2 for card 0 */
 
 struct nh_cache_state nh_cache[NH_CACHE];
 static unsigned nh_next;
