@@ -615,6 +615,47 @@ static void test_vnet_roundtrip(void)
     g_net = saved_net; g_net_virtio = saved_virt;
 }
 
+/* Extra drives (-drive, 0.3): an AHCI disk and a virtio-blk disk of
+ * their own are saved with their place and size (DRV0) and the virtio
+ * device's transport (VBX0); other drives are refused. Last: it adds a
+ * PCI device to the stub machine. */
+static void test_drives_roundtrip(void)
+{
+    static Disk x, y;
+    x.present = 1; x.nsec = 2048; x.ssz = 512;
+    y.present = 1; y.nsec = 4096; y.ssz = 512;
+    memset(g_drives, 0, sizeof g_drives);
+    g_drives[0].file = "x.img"; g_drives[0].bus = HD_BUS_AHCI; g_drives[0].disk = &x; g_drives[0].extra = 1; g_drives[0].unit = 3;
+    g_drives[1].file = "y.img"; g_drives[1].bus = HD_BUS_VIRTIO; g_drives[1].disk = &y; g_drives[1].extra = 1; g_drives[1].unit = 0;
+    g_ndrives = 2;
+    virtio_blk_register();
+    pci_reset();
+    VirtioDev *v = NULL;
+    for (int i = 0; i < pci_nfns; i++) if (pci_fns[i].dev == DRIVE_VBLK_SLOT0) v = (VirtioDev *)pci_fns[i].ctx;
+    CHECK(v != NULL, "the extra virtio-blk device is on the bus");
+    if (!v) return;
+    v->status = 0x0F; v->drv_features = 0x55; v->q[0].size = 128; v->q[0].enabled = 1; v->q[0].used_idx = 9;
+    SnapBuf b;
+    CHECK(snap_build(&b), "a machine with extra drives is saved: %s", snap_err);
+    v->status = 0; v->drv_features = 0; v->q[0].size = 0; v->q[0].enabled = 0; v->q[0].used_idx = 0;
+    CHECK(snap_apply(b.p, b.n), "and loaded: %s", snap_err);
+    CHECK(v->status == 0x0F && v->drv_features == 0x55 && v->q[0].size == 128 && v->q[0].used_idx == 9,
+          "the extra virtio-blk device's transport came back");
+    x.nsec = 4096;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "x.img"), "an extra disk of another size is refused: %s", snap_err);
+    x.nsec = 2048;
+    g_drives[0].unit = 4;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "not where"), "an extra disk on another port is refused: %s", snap_err);
+    g_drives[0].unit = 3;
+    g_drives[0].extra = 0;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "extra drive"), "a machine with fewer drives refuses it: %s", snap_err);
+    g_drives[0].extra = 1;
+    for (size_t i = b.n - 4; i > 0; i--)   /* a snapshot without VBX0 (older vslop) */
+        if (!memcmp(b.p + i, "VBX0", 4)) { memcpy(b.p + i, "XXX0", 4); break; }
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "older vslop"), "an older snapshot is refused: %s", snap_err);
+    free(b.p);
+}
+
 int main(void)
 {
     stub_machine(0);
@@ -638,6 +679,7 @@ int main(void)
     test_vgpu_roundtrip();
     test_fwvars_roundtrip();
     test_vnet_roundtrip();
+    test_drives_roundtrip();   /* last: adds a PCI device */
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

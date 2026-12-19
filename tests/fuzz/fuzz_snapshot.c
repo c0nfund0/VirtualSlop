@@ -4,7 +4,8 @@
  * (src/core/vslop_snap.c, src/core/vslop_snap_dev.c: snap_apply()) on the machine
  * model with no hypervisor (tests/control_stub.h): every device the
  * loader knows is in the machine (AHCI, USB, virtio-gpu; two network
- * cards, the first a running virtio-net).
+ * cards, the first a running virtio-net; two extra drives, one an
+ * extra virtio-blk device).
  *
  * A snapshot file is untrusted input once it sits on disk. Two shapes of
  * input, by the first byte:
@@ -28,6 +29,12 @@ static void setup(void)
     g_usb = 1;
     g_vga_virtio = 1;
     legacy_devices_register();
+    static Disk xd, yd;   /* -drive extras: an AHCI disk, a virtio-blk disk of its own */
+    xd.present = yd.present = 1; xd.nsec = 2048; yd.nsec = 4096; xd.ssz = yd.ssz = 512;
+    g_drives[0].file = "x"; g_drives[0].bus = HD_BUS_AHCI; g_drives[0].disk = &xd; g_drives[0].extra = 1; g_drives[0].unit = 3;
+    g_drives[1].file = "y"; g_drives[1].bus = HD_BUS_VIRTIO; g_drives[1].disk = &yd; g_drives[1].extra = 1; g_drives[1].unit = 0;
+    g_ndrives = 2;
+    virtio_blk_register();
     pci_reset();
     pci_bios_place();
     static PciFn vnet_fn;   /* card 0: a virtio-net card with its driver running; card 1 (-nic) another */

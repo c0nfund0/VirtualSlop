@@ -24,15 +24,17 @@
  * error at start-up, not a silent drop.
  *
  * Extra drives are for the firmware (OVMF) and the OS; the built-in BIOS's
- * INT 13h still has only `hd` (80h) and `cd`. Machine snapshots refuse a
- * machine with extra drives (snap_dev_check()); their writes go to the
- * image at once, as `hd`'s do. -disk-reserve and "disk full" hold every
- * writable drive the same way (disk_guard.h).
+ * INT 13h still has only `hd` (80h) and `cd`. Machine snapshots hold
+ * where each extra drive is and its size (section DRV0; a load refuses
+ * other drives), their controllers' state in the controllers' sections;
+ * their writes go to the image at once, as `hd`'s do. -disk-reserve and
+ * "disk full" hold every writable drive the same way (disk_guard.h).
  */
 #ifndef VSLOP_DISK_DRIVES_H
 #define VSLOP_DISK_DRIVES_H
 #include "core/base.h"
 #include "bios/bios_disk.h"
+#include "core/snap_fmt.h"
 
 #define DRIVE_MAX        8
 #define DRIVE_VIRTIO_MAX 3          /* extra virtio-blk devices (PCI 00:12.0-00:14.0) */
@@ -68,8 +70,12 @@ void drives_open(void);
 Disk *drive_at(int bus, int unit, int *atapi);
 /* The k-th extra virtio-blk drive (0..DRIVE_VIRTIO_MAX-1) or NULL */
 Disk *drive_virtio(int k);
-/* how many extra drives (snapshots refuse them) */
+/* how many extra drives */
 int drives_extra(void);
+/* machine snapshots (src/core/vslop_snap_dev.c): section DRV0 */
+void snap_save_drives(SnapBuf *out);
+int snap_load_drives(SnapRd *r, int apply);
+const char *snap_drives_needed(void);
 /* every open, writable disk: hd, then the extras (k from 0; NULL at the end) */
 Disk *drive_writable(int k);
 

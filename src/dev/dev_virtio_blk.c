@@ -370,7 +370,7 @@ void virtio_blk_register(void)
  * VSR0: a machine without the device writes it with present = 0. */
 void snap_save_vblk(SnapBuf *out)
 {
-    vbc = vb_all[0];   /* only -hda's: snapshots refuse -drive's extras (snap_dev_check()) */
+    vbc = vb_all[0];   /* -hda's; -drive's extras are VBX0 (below) */
     SnapBuf b = { 0 };
     int present = vb.v.pci != NULL && vb.disk != NULL;
     snap_pu8(&b, (uint8_t)present);
@@ -403,4 +403,59 @@ int snap_load_vblk(SnapRd *r, int apply)
     }
     free(t);
     return ok;
+}
+
+/* -drive's extra devices: u8 DRIVE_VIRTIO_MAX, then per device u8 present,
+ * and when present u64 sectors and its transport. */
+void snap_save_vblkx(SnapBuf *out)
+{
+    SnapBuf b = { 0 };
+    snap_pu8(&b, DRIVE_VIRTIO_MAX);
+    for (int k = 1; k <= DRIVE_VIRTIO_MAX; k++) {
+        const struct vb_state *p = vb_all[k];
+        int present = p->v.pci != NULL && p->disk != NULL;
+        snap_pu8(&b, (uint8_t)present);
+        if (!present) continue;
+        snap_pu64(&b, p->disk->nsec);
+        snap_put_vio(&b, &p->v);
+    }
+    snap_section(out, SNAP_T_VBX, &b);
+}
+int snap_load_vblkx(SnapRd *r, int apply)
+{
+    uint8_t n;
+    if (!snap_gu8(r, &n) || n != DRIVE_VIRTIO_MAX) return 0;
+    VirtioDev *t = (VirtioDev *)malloc(DRIVE_VIRTIO_MAX * sizeof *t);
+    if (!t) return snap_fail("out of memory");
+    int ok = 1, has[DRIVE_VIRTIO_MAX] = { 0 };
+    for (int k = 1; ok && k <= DRIVE_VIRTIO_MAX; k++) {
+        const struct vb_state *p = vb_all[k];
+        uint8_t present; uint64_t nsec;
+        int here = p->v.pci != NULL && p->disk != NULL;
+        if (!snap_gu8(r, &present)) { ok = 0; break; }
+        if (present != here) { ok = snap_fail("the snapshot's extra virtio-blk drives differ from this machine's (-drive)"); break; }
+        if (!present) continue;
+        if (!snap_gu64(r, &nsec)) { ok = 0; break; }
+        if (nsec != p->disk->nsec) { ok = snap_fail("an extra virtio-blk disk has another size than in the snapshot"); break; }
+        ok = snap_get_vio(r, &t[k - 1], &p->v);
+        has[k - 1] = 1;
+    }
+    if (ok && apply) {
+        LOCK();
+        for (int k = 1; k <= DRIVE_VIRTIO_MAX; k++) {
+            if (!has[k - 1]) continue;
+            snap_vio_apply(&vb_all[k]->v, &t[k - 1]);
+            vb_all[k]->held = vb_all[k]->more = 0;
+        }
+        UNLOCK();
+    }
+    free(t);
+    return ok;
+}
+const char *snap_vblkx_needed(void)
+{
+    for (int k = 1; k <= DRIVE_VIRTIO_MAX; k++)
+        if (vb_all[k]->v.pci && vb_all[k]->disk)
+            return "the snapshot was taken by an older vslop, without extra virtio-blk drives; this machine has some (-drive)";
+    return NULL;
 }

@@ -66,9 +66,6 @@ int snap_load_bios(SnapRd *r, int apply)
 /* ------------------------------------------------------ save-time check */
 int snap_dev_check(void)
 {
-    if (drives_extra())
-        return snap_fail("this machine has %d extra -drive disk(s) or CD(s), which snapshots do not hold yet: "
-                         "only -hda, -cdrom and -guest-tools (or the first -drive of each kind)", drives_extra());
     for (int i = 0; i < 2; i++)
         if (!snap_ata_idle(&ata_ch[i])) return snap_fail("an IDE command is in progress; pause again in a moment");
     if (ahci.pci)
@@ -121,6 +118,8 @@ const SnapSect snap_sects[] = {
     { SNAP_T_VBLK, snap_save_vblk,   snap_load_vblk,   need_vblk },   /* since 2026-12-19 */
     { SNAP_T_HDA,  snap_save_hda,    snap_load_hda,    need_hda },    /* since 2026-12-19 */
     { SNAP_T_VNET, snap_save_vnet,   snap_load_vnet,   snap_vnet_needed },   /* since 0.3 */
+    { SNAP_T_DRV,  snap_save_drives, snap_load_drives, snap_drives_needed }, /* since 0.3 */
+    { SNAP_T_VBX,  snap_save_vblkx,  snap_load_vblkx,  snap_vblkx_needed },  /* since 0.3 */
     { SNAP_T_PCI,  snap_save_pci,    snap_load_pci,    NULL },
 };
 const int snap_nsects = (int)(sizeof snap_sects / sizeof snap_sects[0]);

@@ -183,3 +183,48 @@ Disk *drive_writable(int k)
     }
     return NULL;
 }
+
+/* ---------------------------------------------------------- snapshot
+ * u8 count, then per extra drive in -drive order: u8 bus, u8 unit,
+ * u8 cdrom, u64 sectors, u32 sector size. A load refuses a machine whose
+ * extra drives differ in any of them (the contents are the images'). */
+void snap_save_drives(SnapBuf *out)
+{
+    SnapBuf b = { 0 };
+    snap_pu8(&b, (uint8_t)drives_extra());
+    for (int i = 0; i < g_ndrives; i++) {
+        const DriveCfg *d = &g_drives[i];
+        if (!d->extra) continue;
+        snap_pu8(&b, (uint8_t)d->bus); snap_pu8(&b, (uint8_t)d->unit); snap_pu8(&b, (uint8_t)d->cdrom);
+        snap_pu64(&b, d->disk->present ? d->disk->nsec : 0);
+        snap_pu32(&b, d->disk->present ? d->disk->ssz : 0);
+    }
+    snap_section(out, SNAP_T_DRV, &b);
+}
+int snap_load_drives(SnapRd *r, int apply)
+{
+    (void)apply;   /* nothing to set: a check only */
+    uint8_t n;
+    if (!snap_gu8(r, &n)) return 0;
+    if (n != drives_extra())
+        return snap_fail("the snapshot was taken with %u extra drive(s) (-drive); this machine has %d", n, drives_extra());
+    for (int i = 0, k = 0; i < g_ndrives; i++) {
+        const DriveCfg *d = &g_drives[i];
+        if (!d->extra) continue;
+        uint8_t bus, unit, cdrom; uint64_t nsec; uint32_t ssz;
+        if (!snap_gu8(r, &bus) || !snap_gu8(r, &unit) || !snap_gu8(r, &cdrom) || !snap_gu64(r, &nsec) || !snap_gu32(r, &ssz))
+            return 0;
+        k++;
+        if (bus != d->bus || unit != d->unit || cdrom != d->cdrom)
+            return snap_fail("extra drive %d (-drive %s) is not where the snapshot had it", k, d->file);
+        if (nsec != (d->disk->present ? d->disk->nsec : 0) || ssz != (d->disk->present ? d->disk->ssz : 0))
+            return snap_fail("extra drive %d (-drive %s) is not the disk the snapshot was taken with (%llu sectors there, "
+                             "%llu here)", k, d->file, (unsigned long long)nsec, (unsigned long long)d->disk->nsec);
+    }
+    return 1;
+}
+const char *snap_drives_needed(void)
+{
+    return drives_extra() ? "the snapshot was taken by an older vslop, without extra drives; this machine has -drive extras"
+                          : NULL;
+}
