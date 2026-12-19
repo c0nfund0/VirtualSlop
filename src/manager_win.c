@@ -141,7 +141,7 @@ static int ask(HWND owner, UINT flags, const char *fmt, ...)
     }
     static wchar_t w[2048];
     u2w(b, w, 2048);
-    return MessageBoxW(owner, w, L"vslop VM manager", flags);
+    return MessageBoxW(owner, w, L"VirtualSlop VM Manager", flags);
 }
 static void say(const char *fmt, ...)
 {
@@ -2582,7 +2582,7 @@ static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
     case WM_INITDIALOG: {
         g_main = d;
         g_list = GetDlgItem(d, IDC_LIST);
-        SetWindowTextA(d, "vslop VM manager " VSLOP_VERSION);
+        SetWindowTextA(d, "VirtualSlop VM Manager " VSLOP_VERSION);
         HICON ic = LoadIconW(g_inst, MAKEINTRESOURCEW(IDI_APP));
         if (!ic) ic = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
         SendMessageW(d, WM_SETICON, ICON_BIG, (LPARAM)ic);
@@ -2828,7 +2828,7 @@ static int selftest(const wchar_t *libarg)
     if (!mw) return 1;
     char title[128];
     GetWindowTextA(mw, title, sizeof title);
-    ST(!strcmp(title, "vslop VM manager " VSLOP_VERSION), "main window title carries the version");
+    ST(!strcmp(title, "VirtualSlop VM Manager " VSLOP_VERSION), "main window title carries the version");
 
     /* 1. a new Windows 11 VM with a new disk, through vslop -create */
     const char *name1 = "Test VM \xC3\xA4 \xF0\x9F\x92\xBE";
@@ -3558,7 +3558,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     if (lib_arg[0]) snprintf(g_set.library, sizeof g_set.library, "%s", lib_arg);
 
     HWND mw = CreateDialogParamW(inst, MAKEINTRESOURCEW(IDD_MAIN), NULL, main_proc, 0);
-    if (!mw) { MessageBoxW(NULL, L"Cannot create the main window.", L"vslop VM manager", MB_ICONERROR); return 1; }
+    if (!mw) { MessageBoxW(NULL, L"Cannot create the main window.", L"VirtualSlop VM Manager", MB_ICONERROR); return 1; }
     scan_library();
     reattach_all();
     list_refresh(NULL);

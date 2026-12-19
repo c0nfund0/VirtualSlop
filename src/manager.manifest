@@ -4,7 +4,7 @@
      awareness (v2 where Windows has it, else system DPI), runs as the user. -->
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
   <assemblyIdentity type="win32" name="VirtualSlop.vslop-manager" version="1.0.0.0" processorArchitecture="*"/>
-  <description>vslop VM manager</description>
+  <description>VirtualSlop VM Manager</description>
   <dependency>
     <dependentAssembly>
       <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0"

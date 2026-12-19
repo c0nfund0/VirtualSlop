@@ -19,7 +19,7 @@ CREATE_PROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "manager.manifest"
 IDD_MAIN DIALOGEX 0, 0, 560, 340
 STYLE DS_SETFONT | WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN
 EXSTYLE WS_EX_APPWINDOW | WS_EX_CONTROLPARENT
-CAPTION "vslop VM manager"
+CAPTION "VirtualSlop VM Manager"
 FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
     /* the toolbar and the details pane are made in code (manager_ui_win.h); layout_main() places all */
@@ -353,6 +353,6 @@ BEGIN
     PUSHBUTTON      "Cancel", IDCANCEL, 223, 129, 50, 14
 END
 
-#define VI_DESCRIPTION "vslop VM manager"
+#define VI_DESCRIPTION "VirtualSlop VM Manager"
 #define VI_FILENAME "vslop-manager.exe"
 #include "versioninfo.rc"
