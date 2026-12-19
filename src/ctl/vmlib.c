@@ -552,6 +552,62 @@ static int vl_stop(VlCtx *c, VlVm *v)
     return 1;
 }
 
+/* ------------------------------------------------------------ snapshot */
+/* s %-encoded for the control port's "snapshot take|restore" (control.c
+ * ctl_pct()): space, %, and bytes below 0x21 as %XX. 1 = it fit. */
+static int vl_pct(const char *s, char *out, size_t outn)
+{
+    size_t k = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p <= ' ' || *p == '%' || *p == 0x7f) {
+            if (k + 4 > outn) return 0;
+            snprintf(out + k, 4, "%%%02X", *p);
+            k += 3;
+        } else {
+            if (k + 2 > outn) return 0;
+            out[k++] = (char)*p;
+        }
+    }
+    if (!outn) return 0;
+    out[k] = 0;
+    return 1;
+}
+/* "vslop snapshot NAME take|restore ..." on a running VM: through its
+ * control pipe (the VM itself takes them: it holds its disks open); the
+ * other commands need it powered off. */
+static int vl_snap_live(VlCtx *c, VlVm *v)
+{
+    char **a = c->pass;
+    int n = c->npass, take = !strcmp(a[0], "take"), restore = !strcmp(a[0], "restore");
+    if (!take && !restore) {
+        fprintf(stderr, "vslop: \"%s\" is running: snapshots are deleted and repaired with the VM powered off (vslop stop \"%s\"); "
+                        "take and restore work while it runs\n", vl_name(v), vl_name(v));
+        return 1;
+    }
+    const char *opt = take ? "-note" : "-keep";
+    if (!(n == 2 || (n == 4 && !strcmp(a[2], opt)))) {
+        fprintf(stderr, "usage: vslop snapshot VM %s NAME [%s %s]\n", a[0], opt, take ? "TEXT" : "NAME");
+        return 1;
+    }
+    static char cmd[4100], w1[1000], w2[3000];
+    if (!vl_pct(a[1], w1, sizeof w1) || (n == 4 && !vl_pct(a[3], w2, sizeof w2))) {
+        fprintf(stderr, "vslop: the %s is too long for a running VM's control pipe\n", n == 4 && take ? "note" : "name");
+        return 1;
+    }
+    snprintf(cmd, sizeof cmd, "snapshot %s %s%s%s", a[0], w1, n == 4 ? " " : "", n == 4 ? w2 : "");
+    char id[MGR_ID_MAX + 1], reply[1500], err[1500] = "";
+    vl_id(v, id, sizeof id);
+    int r = c->h->ctl(id, cmd, reply, sizeof reply, err, sizeof err);
+    if (r < 0) {
+        fprintf(stderr, "vslop: \"%s\" is running without a control pipe (started by an older vslop?): power it off to %s snapshots\n",
+                vl_name(v), a[0]);
+        return 1;
+    }
+    if (!r) { fprintf(stderr, "vslop: %s\n", err); return 1; }
+    printf("%s\n", reply);
+    return 0;
+}
+
 /* ------------------------------------------------------------ show */
 /* a value with any "token=SECRET" hidden */
 static void vl_hide_token(const char *in, char *out, size_t outn)
@@ -636,8 +692,9 @@ static void vl_help(FILE *f, const VmlibHost *h)
         "  vslop stop NAME [--force] [--timeout S]   shut it down with the power button and wait (at\n"
         "                               most %d s; vslop switches off after %d); --force: switch it off now\n"
         "  vslop open NAME              show the screen of a VM that runs without a window%s\n"
-        "  vslop snapshot NAME list|take|restore|delete|repair ...   disk snapshots of a powered-off\n"
-        "                               VM (vslop snapshot NAME alone explains)\n"
+        "  vslop snapshot NAME list|take|restore|delete|repair ...   disk snapshots (vslop snapshot\n"
+        "                               NAME alone explains); take and restore also while the VM\n"
+        "                               runs (with its running state), delete and repair powered off\n"
         "NAME is the VM's name (any case) or its folder. The library: --library DIR, else\n"
         "VSLOP_LIBRARY, else vslop-manager's Preferences, else %s.\n"
         "VM options start with a dash: run vslop alone for them.\n",
@@ -731,10 +788,7 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
     }
     /* snapshot */
     if (!c.npass) { char *a[2] = { v.dir, NULL }; return h->snapshot(1, a); }   /* its usage */
-    if (strcmp(c.pass[0], "list") && vl_up(st)) {
-        fprintf(stderr, "vslop: \"%s\" is running: disk snapshots are taken, restored and deleted with the VM powered off (vslop stop \"%s\")\n", vl_name(&v), vl_name(&v));
-        return 1;
-    }
+    if (strcmp(c.pass[0], "list") && vl_up(st)) return vl_snap_live(&c, &v);
     static char *sargv[258];
     sargv[0] = v.dir;
     for (int i = 0; i < c.npass; i++) sargv[1 + i] = c.pass[i];

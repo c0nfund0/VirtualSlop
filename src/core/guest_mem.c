@@ -57,6 +57,11 @@ void gpa_clear_all(void) { memset(ram, 0, (size_t)ram_size + (size_t)ram_high); 
 uint64_t gpa_total(void) { return (uint64_t)ram_size + ram_high; }
 void gpa_save_all(void *dst) { memcpy(dst, ram, (size_t)gpa_total()); }
 void gpa_load_all(const void *src) { memcpy(ram, src, (size_t)gpa_total()); }
+uint8_t *gpa_ram_span(uint64_t off, uint64_t n)
+{
+    uint64_t t = gpa_total();
+    return off <= t && n <= t - off ? ram + off : NULL;
+}
 
 /* Little-endian loads and stores at low guest addresses, for the BIOS and
  * the legacy devices. Checked: outside RAM, loads read as all ones (like an

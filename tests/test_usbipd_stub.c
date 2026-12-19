@@ -22,11 +22,18 @@ int wmain(int argc, wchar_t **argv)
     wchar_t mode[32] = L"normal";
     GetEnvironmentVariableW(L"USBIPD_STUB", mode, 32);
     if (argc >= 4 && !wcscmp(argv[1], L"bind") && !wcscmp(argv[2], L"--busid")) {
+        /* next to the stand-in; CreateFileW, not fopen: the log keeps the folder's (the user's) access list */
         wchar_t lp[MAX_PATH], *sl;
         GetModuleFileNameW(NULL, lp, MAX_PATH);
         if ((sl = wcsrchr(lp, L'\\'))) wcscpy(sl + 1, L"usbipd-stub.log");
-        FILE *f = _wfopen(lp, L"a");
-        if (f) { fprintf(f, "bind %ls\n", argv[3]); fclose(f); }
+        HANDLE h = CreateFileW(lp, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h != INVALID_HANDLE_VALUE) {
+            char line[200];
+            int n = snprintf(line, sizeof line, "bind %ls\n", argv[3]);
+            DWORD put;
+            if (n > 0 && n < (int)sizeof line) WriteFile(h, line, (DWORD)n, &put, NULL);
+            CloseHandle(h);
+        }
         return 0;
     }
     if (argc < 2 || wcscmp(argv[1], L"state")) { printf("usbipd stand-in: unknown command\n"); return 2; }

@@ -47,8 +47,11 @@
  *    and VNET_TX_WORK_MAX bytes copied in and sent (the e1000e's
  *    E1K_TX_WORK_MAX; AUD-08): a guest that keeps adding cannot keep the
  *    vCPU here (net_poll() finishes what is left, CPU 0 kicked to it).
- * Not done: snapshots of this device (dev_virtio.h's transport has no
- * save/load yet either, docs/CODING.md 1.5).
+ * Snapshots: section VNT0 holds every card of the machine (-net and
+ * -nic): its model, and a virtio-net card's transport (dev_virtio.h's
+ * snap_put_vio()) and whether a transmit batch was left for the poll.
+ * The NAT's connections are not in it (closed on load). A load refuses a
+ * machine with other cards (count or model).
  */
 #ifndef VSLOP_DEV_DEV_VIRTIO_NET_H
 #define VSLOP_DEV_DEV_VIRTIO_NET_H
@@ -97,5 +100,8 @@ int vnet_receive(const uint8_t *f, uint32_t n);
 void vnet_poll(void);
 void virtio_net_register(void);
 void vnet_select(int card);          /* net_select()'s part: card's state becomes `vn` here */
+void snap_save_vnet(SnapBuf *out);
+int snap_load_vnet(SnapRd *r, int apply);
+const char *snap_vnet_needed(void);  /* for a snapshot without VNT0 (older): why this machine cannot load it */
 
 #endif /* VSLOP_DEV_DEV_VIRTIO_NET_H */

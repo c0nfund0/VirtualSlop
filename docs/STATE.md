@@ -48,7 +48,16 @@ Run on Linux/KVM:
   nothing if refused, then apply. Refused at save: disk command in
   flight; a `-share` in use by its guest driver. Not held: disk contents
   (not rolled back - load only onto unchanged disks), NAT connections
-  (closed on load). Under 4 GB RAM. Run: KVM (`tests/test_snapshot_linux.sh`:
+  (closed on load). Since 0.3 (feature/live-snap-1, 2026-12-19): no RAM
+  limit, no RAM copy (host_save_pieces() writes the RAM from guest memory;
+  a load reads the rest, checks it, then reads the RAM into guest memory;
+  a failed RAM read marks the machine crashed; a file larger than RAM +
+  1 GB refused unread), virtio-net, `-nic` and `-drive`
+  extras saved (VNT0, DRV0, VBX0; `tests/test_drives_linux.sh` takes a
+  live snapshot of Alpine with every extra drive and two cards running
+  and loads it twice on KVM). **Never run on WHP: a guest of 4 GB or
+  more, virtio-net/-nic/-drive in a snapshot.** A guest of 4 GB or more
+  was not run on KVM either (this machine's memory). Run: KVM (`tests/test_snapshot_linux.sh`:
   Linux 1/2/4 CPUs, -noapic, -usb, -tpm, OVMF) and WHP via the manager
   (same driver, Linux: -smp 2 -usb, -smp 4, -smp 1 -noapic, 2026-12-18;
   no MSR/APIC/XSAVE refusals
@@ -70,7 +79,36 @@ Run on Linux/KVM:
   running the real vslop.exe -snapshot (pictures `snapshots*.png`).
   **Never run on Windows**: NTFS read-only attribute, MoveFileEx replace,
   exclusive share mode against a running VM, the manager window. Step 2
-  (snapshots of a running VM: a `state =` file per snapshot) not started.
+  (snapshots of a running VM, 0.3): written, see "Live snapshots" below.
+- **Live snapshots (0.3 step 2), 2026-12-19: disks and running state
+  together.** On a `-config` VM with a writable disk the control port's
+  `snapshot save/load NAME` are disk snapshots with a state file
+  `Snapshots/{UUID}.state` (`dsnap_live()`, DSN0 section): take and
+  restore in the running process through the disk snapshots' crash-safe
+  order, the running disks switched without reopening their chains
+  (`vdi_push()`, `vdi_switch()`). Tests: `tests/test_disk_snap.sh`
+  sections 6-7 (push/switch on raw and VDI, qemu-img; live take/restore
+  with refusals and 22 crash points), `tests/test_live_snap_linux.sh`
+  (KVM: Alpine writes the disk after a save, the load undoes the disk
+  writes and RAM; a cold start and the merge back afterwards).
+  **Never run on Windows** (the WHP build compiles): NTFS share modes
+  with the VM's own handles, the read-only attribute on images the VM
+  has open, Windows and desktop guests.
+- **Live snapshots step 3 (0.3), 2026-12-19: the manager and `vslop
+  snapshot NAME` on a running VM.** Control port `snapshot take NAME
+  [NOTE]` / `restore NAME [KEEP]` (%XX-encoded words; pause, operate, run
+  on), `vslop snapshot NAME take|restore` through the VM's control pipe
+  (ctl/vmlib.c; delete/repair refused while it runs), the manager's
+  Snapshots window runs that for a running VM (Delete off, Restore of a
+  powered-off snapshot off, with the reason). Tests: `test_control.sh`
+  (the new words' parsing), `test_vmlib.sh` (unit with a fake pipe; KVM:
+  take, restore -keep, delete refused on a running bootdemo library VM;
+  Wine: vslop.exe snapshot take through the stand-in's control pipe),
+  `test_live_snap_linux.sh` (restore with keep while running, the disk
+  checked), `test_manager.sh` (--selftest: the buttons and reason while
+  running, the take going to `vslop snapshot`; picture
+  `snapshots-running.png`). **Never run on Windows.** Online delete is
+  a later item (ROADMAP Stage V).
 - **vslop commands on the manager's library, and vslop.exe's double-click
   (2026-12-19).** `vslop list [--json]|show|start [--headless] [-- OPTS]|
   stop [--force] [--timeout S]|open|snapshot NAME ...` (`src/ctl/vmlib.c`,
@@ -1259,7 +1297,33 @@ Device status in one line each (Linux/KVM):
   `tests/test_usb_pass_linux.sh` (KVM: Alpine's xhci-pci + usb-storage
   read both fake disks and write one); fuzz target `usbip` (120 s, 4.7 M
   runs, clean). **Never run on Windows/WHP or against a real server:**
-  usbipd-win, a real device, the Windows build's `host_tcp_connect_wait()`.
+  usbipd-win, a real device, the Windows build's `host_tcp_connect_wait()`,
+  the manager's USB page.
+- **Isochronous IN over USB/IP (webcams; 2026-12-19, 0.3;
+  docs/USB_PASSTHROUGH.md "Isochronous IN").** For the owner's two-camera
+  UVC scanner. usb_pass keeps 8 ISO URBs x 32 packets in flight per
+  stream from the guest's first doorbell, queues the packets (2 MB, at
+  most 2048), and the xHCI fills Isoch TDs from the queue; drops counted
+  by reason in `stat`. Tested: `tests/test_usb_pass.sh` (hostile
+  isochronous replies, three reply races step by step, a fake UVC camera
+  through Isoch TDs, a stalled guest's drops counted, Stop Endpoint;
+  ASan/UBSan and TSan), `tests/test_usb_isoch_linux.sh` (KVM, Ubuntu's
+  6.8 kernel: two fake UVC cameras, MJPEG 1280x1024 at 10 fps, captured
+  at once by uvcvideo, 50 frames each without gaps, exposure, gain and an
+  extension unit control set, no packet dropped; 300 frames each in a
+  longer run), fuzz target `usbip` with an isochronous stream (its seed
+  in the reproducer run; libFuzzer not run locally). **Run on WHP by the
+  owner** (2026-12-19, the proof-of-concept build of this code):
+  usbipd-win, the two real cameras (`-usbdev` twice), Ubuntu 24.04 guest
+  from its installed disk: both listed by v4l2-ctl, 600 frames each at
+  1280x1024 MJPEG with manual exposure 60 and gain 255, 10.00 fps, no
+  timestamp or driver sequence gaps; the two streams' frames arrived
+  11 ms apart on average (29 ms at most); the second camera, triggered
+  in hardware by the first, works through the passthrough. So
+  usbipd-win's isochronous format is the Linux stub's. **Never run:** a
+  Windows guest's camera driver, other isochronous IN devices (USB
+  microphones, DVB sticks), isochronous OUT (not implemented: refused),
+  USB 3 isochronous devices.
 - **Host USB devices in vslop-manager and `vslop start` (2026-12-19,
   drafted; docs/USB_PASSTHROUGH.md "Manager").** vm.cfg `usb-device =
   VID:PID[,serial=S][,server=127.0.0.1[:PORT]]` (manager_core.h; VirtualBox

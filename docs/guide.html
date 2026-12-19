@@ -419,6 +419,16 @@ net    = user</code></pre>
     <p>No firmware, no window: the console vslop was started from is the guest's serial console. Run on Linux/KVM;
       <strong>untested on Windows</strong>.</p>
 
+    <h2 id="usb">USB devices from the host, webcams too <span class="sub">webcams tested with a Linux guest</span></h2>
+    <p>A USB device plugged into the host goes to the guest through usbipd-win (<code>winget install usbipd</code>).
+      Once per device, as administrator: <code>usbipd list</code>, then <code>usbipd bind --busid 2-3</code>.
+      Then start the VM with it (two cameras: two <code>-usbdev</code>):</p>
+    <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -smp 2 -net user -hda D:\vm\ubuntu.vdi -usbdev 2-3 -usbdev 2-4</code></pre>
+    <p>Sticks, serial adapters and webcams (UVC, with their exposure and gain controls) work; USB speakers do
+      not. Webcams were run with two cameras in an Ubuntu guest, every frame arriving; <code>stat</code> on the
+      control port counts any packet dropped. At run time: <code>usb list</code>, <code>usb attach 2-3</code>,
+      <code>usb detach 2-3</code> on the control port. Details: docs/USAGE.md, "USB devices from the host".</p>
+
     <h2 id="share">Shared folders <span class="sub">works with Linux and Windows 11 guests</span></h2>
     <p>Like VirtualBox's shared folders: a folder on the host that the guest sees as its own drive or mount
       point. Files are not copied: the guest works on the host's files directly, and changes on either side
@@ -613,7 +623,7 @@ python vslop_ctl.py 127.0.0.1:5555 env stat</code></pre></li>
         <tr><th><code>key NAME [down|up|press]</code></th><td>One key: <code>a</code>-<code>z</code>, <code>f1</code>-<code>f12</code>, <code>shift</code>, <code>ctrl</code>, <code>alt</code>, <code>win</code>, <code>enter</code>, arrows... (<code>help</code> lists all)</td></tr>
         <tr><th><code>mouse X Y [BUTTONS]</code></th><td>Pointer to pixel X,Y; buttons bit 0 left, 1 right (USB tablet with <code>-usb</code>)</td></tr>
         <tr><th><code>pause</code> / <code>resume</code></th><td>Stop / restart every virtual CPU</td></tr>
-        <tr><th><code>snapshot save NAME</code></th><td>Dump RAM and the Stage 2 device modules to NAME (a bare file name, in <code>-snapdir DIR</code> or the working folder); the machine must already be <code>pause</code>d. Nothing loads it back yet - see below</td></tr>
+        <tr><th><code>snapshot save NAME</code> / <code>snapshot load NAME</code></th><td>The whole machine (RAM, CPUs, devices) to NAME, a bare file name in <code>-snapdir DIR</code> or the working folder, and back; the machine must be <code>pause</code>d first. Disk contents are not in it (see below)</td></tr>
         <tr><th><code>regs</code>, <code>read GPA LEN</code></th><td>CPU 0's registers; hex dump of guest memory (up to 64 KB)</td></tr>
         <tr><th><code>stat</code>, <code>debug FLAGS</code></th><td>Where CPU 0 is; switch <code>VSLOP_DEBUG</code> traces on or off</td></tr>
         <tr><th><code>reset</code>, <code>quit</code></th><td>Reset the guest; close the connection (the guest keeps running)</td></tr>
@@ -628,15 +638,14 @@ python vslop_ctl.py 127.0.0.1:5555 env stat</code></pre></li>
         start unless <code>token=SECRET</code> sets one. The connection is not encrypted.</p>
     </div>
     <div class="note">
-      <span class="tag">Snapshots (Stage V), first increment</span>
-      <p><code>snapshot save NAME</code> writes RAM and the Stage 2 legacy device modules (PIC, PIT, port 61h,
-        CMOS, i8042, UART) to a file. NAME is always a bare file name - never a path - written inside
-        <code>-snapdir DIR</code> (default the working folder); this was a path-traversal bug until 2026-12-17
-        (bench report 18:13) and is fixed now. There is deliberately no <code>snapshot load</code> command yet:
-        without per-vCPU register capture, loading RAM and device state back into a running guest would resume
-        it with the wrong CPU state, which is worse than not offering it. A guest with about 4 GiB of RAM or
-        more is refused outright (a format and file-I/O limit, not silently truncated); tested on WHP with a
-        16 MB DOS guest (2026-12-17).</p>
+      <span class="tag">Machine snapshots: run on Windows with Linux guests</span>
+      <p><code>snapshot save NAME</code> writes RAM, every virtual CPU and every device to a file;
+        <code>snapshot load NAME</code> puts the machine back to that moment (checked first: a machine started
+        with other options, disks or network cards is refused and nothing changes). NAME is always a bare file
+        name, never a path. Disk contents are not held: load a snapshot only while the disks are as they were
+        when it was saved. Drafted for 0.3, not yet run on Windows: no 4 GB RAM limit (the RAM goes between the
+        file and the guest's memory directly, no extra host memory), and extra disks (<code>-drive</code>) and network cards
+        (<code>-nic</code>, virtio-net) are held.</p>
     </div>
 
     <h2 id="serial">Serial port over TCP <span class="sub">tested on Windows with a Linux guest</span></h2>

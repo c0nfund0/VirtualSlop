@@ -512,7 +512,7 @@ to turn each off.
 | `-config FILE` | Options from a config file (below); options after it on the command line win |
 | `-check-args OPTIONS...` | First on the line: check the options with the same table and value checks a run uses, start nothing, make no file; one tab-separated line per option on stdout (`ok I N CLASS -name`, `bad I N CLASS -name WHY`, `unknown I`, then `error WHY` for options that do not go together, `end`). CLASS: `vm` (a vm.cfg setting), `run` (one run's: `-control`, `-serial`, `-record`, `-keys`...), `extra`. vslop-manager's command-line import reads it (`src/core/options.h`) |
 | `-fda`, `-hda`, `-cdrom` | Floppy image, hard disk image (raw, a VirtualBox `.vdi`, or a VM's `.vbox`), ISO image |
-| `-drive FILE[,bus=ide\|ahci\|virtio][,media=disk\|cdrom][,ro]` | One more disk or CD, up to 8 `-drive`s (2026-12-19). The first disk is the boot disk (as `-hda`), the first CD the boot CD (as `-cdrom`) when nothing else took those places; the rest go on the first free AHCI port (0-5), IDE position (4) or virtio-blk slot (3: PCI 00:12.0-00:14.0, one device each). `bus=` defaults to the hard disk's controller (`-hd-bus`); a CD goes on `ide` or `ahci`. `ro` opens the image read-only. Raw images and VirtualBox `.vdi` files. The serial numbers the guest sees count up (`VSLOP-HD-0002`, `VSLOP-VD-0003`, ...), so Linux's `/dev/disk/by-id` names stay put. `FILE` may also be given as `file=FILE` after the options. In a VM file: `disk = ...` lines (docs/VM_FORMAT.md). Snapshots are refused while extra drives are attached |
+| `-drive FILE[,bus=ide\|ahci\|virtio][,media=disk\|cdrom][,ro]` | One more disk or CD, up to 8 `-drive`s (2026-12-19). The first disk is the boot disk (as `-hda`), the first CD the boot CD (as `-cdrom`) when nothing else took those places; the rest go on the first free AHCI port (0-5), IDE position (4) or virtio-blk slot (3: PCI 00:12.0-00:14.0, one device each). `bus=` defaults to the hard disk's controller (`-hd-bus`); a CD goes on `ide` or `ahci`. `ro` opens the image read-only. Raw images and VirtualBox `.vdi` files. The serial numbers the guest sees count up (`VSLOP-HD-0002`, `VSLOP-VD-0003`, ...), so Linux's `/dev/disk/by-id` names stay put. `FILE` may also be given as `file=FILE` after the options. In a VM file: `disk = ...` lines (docs/VM_FORMAT.md). Machine snapshots (`snapshot save`) hold them (0.3) |
 | `-vbox-snapshot NAME` | With a VirtualBox VM: start from this older snapshot, writes kept in memory (see "VirtualBox disks") |
 | `-boot`    | Boot order, letters `a` floppy, `c` hard disk, `d` CD (default `cda`) |
 | `-m`       | Guest RAM in MB (default 512) |
@@ -526,7 +526,7 @@ to turn each off.
 | `-net user` | virtio-net network card with built-in NAT: the guest gets 10.0.2.15 by DHCP and reaches the internet and the LAN through the host's ordinary sockets; no admin rights needed. **To the outside, the guest's traffic is this host's traffic**: it leaves from the host's own IP address (and, on a LAN, as the host), so servers, firewalls, logs and abuse reports see the host doing whatever the guest does. It **cannot reach this host** (since 2026-12-18): 10.0.2.2 and the host's own addresses (its LAN address too) are refused, so it reaches no control port, COM1 port or other service listening on the host. DNS through 10.0.2.3 works. The NAT's limits, so a guest cannot use up the host's sockets: 1024 TCP connections (at the limit the one quiet longest is reset if quiet for 10 s, else the new one is refused), 100 new connections a second in bursts of 400, 128 connects in progress, 512 UDP sockets (the quietest is closed). `VSLOP_DEBUG=net` counts what the limits did. Default `-net none` |
 | `-net user,host` | The same, and the guest may reach this host: 10.0.2.2 is the host's 127.0.0.1 (what `-net user` did before 2026-12-18, and QEMU's default). Only for a guest that needs it, such as the stable development instance that drives `vslop_mgr.py` (see below). **Any VM with `,host` reaches this host's loopback services**: 10.0.2.2 is 127.0.0.1, so the guest can connect to anything listening there - this VM's and every other VM's `-vnc` (a passwordless one gives it their keyboard and screen; vslop refuses a passwordless `-vnc` while `,host` is on), `-control` and `-serial tcp:` ports (they need their token), `vslop_mgr.py`, and anything else on 127.0.0.1. In `-config`: `net = user,host`; in vslop-manager: Settings, Network, a card's "Guest can reach this computer". `,nohost`, the old way to ask for today's default, is still accepted and changes nothing |
 | `-net user,restrict=internet` | The public internet only: also refuses the LAN (10/8, 172.16/12, 192.168/16: router, NAS, printers), link-local 169.254/16 (a cloud host's metadata service at 169.254.169.254), carrier-grade NAT 100.64/10, 192.0.0/24 and 198.18/15. DNS through 10.0.2.3 still works. Combines with `host`. vslop-manager: "Block the local network (internet only)". The NAT carries no IPv6, so there are no IPv6 ranges to block |
-| `-nic user[,host][,restrict=internet][,model=virtio\|e1000e]` | One more network card, up to 4 cards with `-net`'s (2026-12-19). Each card has its own NAT and its own network: the second gets 10.0.3.15 (gateway 10.0.3.2, DNS 10.0.3.3), the third 10.0.4.x, and so on, and its own MAC (52:54:00:12:34:57, ...58, ...). `host`, `restrict=internet` and `model=` per card, as for `-net`; a typical use is one card that may reach this computer and one that may not. Only one card can be an e1000e; virtio cards sit at PCI 00:14.0 upwards. `-net none` drops them. In a VM file: a second `net = ...` line. Snapshots are refused with more than one card |
+| `-nic user[,host][,restrict=internet][,model=virtio\|e1000e]` | One more network card, up to 4 cards with `-net`'s (2026-12-19). Each card has its own NAT and its own network: the second gets 10.0.3.15 (gateway 10.0.3.2, DNS 10.0.3.3), the third 10.0.4.x, and so on, and its own MAC (52:54:00:12:34:57, ...58, ...). `host`, `restrict=internet` and `model=` per card, as for `-net`; a typical use is one card that may reach this computer and one that may not. Only one card can be an e1000e; virtio cards sit at PCI 00:14.0 upwards. `-net none` drops them. In a VM file: a second `net = ...` line. Machine snapshots (`snapshot save`) hold every card (0.3) |
 | `-net user,model=e1000e` | the Intel e1000e instead of virtio-net, the default since 2026-12-18 (combines with the options above). virtio-net has far fewer VM exits per packet and 64 KB TCP packets both ways; Linux has its driver, Windows needs NetKVM from the guest tools disc (`-guest-tools`) - use `model=e1000e` for a Windows guest without it, or for Windows setup |
 | `-kbd fi\|us` | The guest's keyboard layout, for text typed into it (Right Ctrl+V in the window, the control port's `keys`): Finnish/Swedish (default since 2026-12-19) or US. `-keys` on the Linux build always types US key words |
 | `-rtc utc\|local` | The guest's hardware clock: UTC (default since 2026-12-19, as Linux expects) or the host's local time (`local`: **Windows guests need it**, or Windows' RealTimeIsUniversal; see "Defaults" above) |
@@ -685,9 +685,25 @@ device. `stat` has one line per device.
 
 Limits: USB 1.1/2.0 devices go to the controller's USB 2 ports 3 and 4,
 USB 3 devices to ports 5-8, so at most two USB 2 devices at once (four in
-all). Isochronous transfers (webcams, USB audio) do not work. Snapshots are
+all). Isochronous OUT transfers (USB speakers) do not work. Snapshots are
 refused while a host device is attached (`usb detach` first). Bulk transfer
 speed is below native: one transfer per endpoint at a time over TCP.
+
+**Webcams** (UVC) work: their isochronous IN stream is carried too, and
+their controls (exposure, gain, a vendor's extension unit) reach the
+camera unchanged. Two cameras need the two USB 2 ports, so no other USB 2
+host device at the same time. In a Linux guest:
+
+    v4l2-ctl --list-devices
+    v4l2-ctl -d /dev/video0 -c auto_exposure=1,exposure_time_absolute=60,gain=255
+    v4l2-ctl -d /dev/video0 --set-fmt-video=width=1280,height=1024,pixelformat=MJPG --stream-mmap --stream-count=100
+
+`stat` (or `usb`) has a line per camera stream: packets from the server,
+packets to the guest, and every packet dropped by reason ("guest too
+slow" when the guest fell more than about 256 ms behind). Isochronous OUT
+(USB speakers, the playback side of headsets) does not work: use
+`-audio`. Run on Windows with two cameras in an Ubuntu 24.04 guest; not
+yet tried with a Windows guest's camera driver.
 
 ### The secure profile
 
@@ -1091,22 +1107,33 @@ has not been run on Windows yet.
 ### Disk snapshots
 
 A VM made by the manager (a folder with `vm.cfg`) can keep snapshots of
-its disks: the disks as they were at a moment you can go back to. Step 1
-of snapshots holds the disks only, so take them **with the VM powered
-off**; a running machine's memory is not saved (that is the control
-port's `snapshot save`, above, and a later version joins the two).
+its disks: the disks as they were at a moment you can go back to. Taken
+with the VM powered off, a snapshot holds the disks; taken while it runs
+(0.3), it holds the running machine too, and restoring it goes back to
+that moment with the VM running.
 
     vslop -snapshot "%USERPROFILE%\vslop VMs\My VM" list [-files]
     vslop -snapshot "My VM" take "Before the update" -note "Windows 11 23H2\nclean install"
     vslop -snapshot "My VM" restore "Before the update" [-keep "After the update"]
     vslop -snapshot "My VM" delete "Before the update"
     vslop -snapshot "My VM" repair
+    vslop snapshot "My VM" take "Before the update"      (by name, from the library; also while it runs)
 
 The first argument is the VM's folder (or its `vm.cfg`). In the manager:
 the **Snapshots** button opens the same as a window, with the tree of
 snapshots, the current state under the one it builds on, a snapshot's
-description, and Take, Restore and Delete (off, with the reason, while the
-VM runs).
+description, and Take, Restore and Delete.
+
+**While the VM runs** (0.3): `vslop snapshot NAME take|restore ...` (the
+library command, by the VM's name) and the manager's Take and Restore ask
+the running VM, through its control pipe, to do it itself: it pauses,
+takes or restores its disks together with its running state, and runs on
+(after a restore, from the restored moment). Restore of a snapshot taken
+powered off, Delete and repair still need the VM powered off; the
+manager shows those buttons off, with the reason. `vslop -snapshot DIR`
+(the folder form) does not reach a running VM: it is refused as before.
+The control port's own commands for this are `snapshot take NAME [NOTE]`
+and `snapshot restore NAME [KEEP]` (spaces and `%` as `%20`, `%25`).
 
 - **Take** freezes every writable disk of the VM - the boot disk and every
   `disk =` line that is not a CD, not `ro` - and puts a new, empty
@@ -1521,8 +1548,33 @@ when it was saved (for example: save, then load at once, or a guest that
 has not written to its disk since); and open network connections, which
 the guest sees closed. A save is refused while a disk command is in flight
 (pause again a moment later) and while the guest's driver uses a `-share`
-folder. Up to 4 GB of RAM (`-m 4095`) for now; the file is about the size
-of the RAM.
+folder. Any amount of RAM (0.3): the file is about the size of the RAM;
+it is written from and read into the guest's memory directly, so no extra
+host memory is needed. A load checks everything else in the file before
+it touches the RAM; if reading the RAM then fails part-way, the machine is
+stopped as crashed (reset it). Extra disks
+and CDs (`-drive`) and extra network cards (`-nic`), virtio-net
+included, are saved; a load refuses a machine whose drives or cards
+differ. A snapshot saved by vslop 0.2 is refused on a machine with a
+virtio-net card, `-nic` cards or `-drive` extras (0.2 did not save them):
+take a new snapshot.
+
+**Live snapshots (0.3): disks and running state together.** A VM started
+from its folder (`-config DIR/vm.cfg`, as vslop-manager starts it) with
+a disk it writes: `snapshot save NAME` takes the disk snapshot NAME (as
+`vslop -snapshot VM take NAME` does, see "Disk snapshots") together with
+the machine's running state, and `snapshot load NAME` puts disks and
+machine back to that moment - the guest's later disk writes are undone
+too. The state is `Snapshots/{UUID}.state` in the VM folder, named in
+snapshots.cfg (docs/VM_FORMAT.md); `-snapdir` is not used for such a VM.
+`vslop -snapshot VM list` shows these snapshots; restoring one with the
+VM powered off restores its disks and starts the VM cold. A snapshot
+taken with the VM powered off has no running state: `snapshot load`
+refuses it. Deleting snapshots still needs the VM powered off. `snapshot
+take`/`restore` do the same without a pause first (see "Disk
+snapshots": the manager and `vslop snapshot NAME` use them). If a load
+fails after the disks were switched, the machine is stopped as crashed
+(reset it: it starts cold from the snapshot's disks).
 
 > [!WARNING]
 > The control port gives **full control of the guest**: anything a person at

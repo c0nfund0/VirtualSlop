@@ -37,7 +37,9 @@ Windows 11 and one Ubuntu VM run from the manager on Windows.
   `usb-device` lines found by VID:PID and serial at each start
   (`usbipd state` / the USB/IP device list), Settings > USB devices with
   Share (usbipd bind, elevated) and Attach/Detach now; Wine and KVM only,
-  never run on WHP or with usbipd-win.
+  never run on WHP or with usbipd-win. Webcams too (owner, 2026-12-19: a
+  two-camera UVC scanner in a Linux guest): isochronous IN over USB/IP,
+  run on WHP with the real cameras (docs/USB_PASSTHROUGH.md).
 - A captures view in the manager (owner, 2026-12-19): the VM's
   screenshots and recordings listed with thumbnails, opened, played,
   renamed and deleted there, instead of an Explorer window on the folder.
@@ -55,7 +57,47 @@ USB stick and a USB serial adapter work in a Windows and a Linux guest.
   in CI (already running), the Windows sandbox tightened (AppContainer or
   low integrity, if WHP allows it).
 - Networking: port forwarding into the guest; a host-only network and an
-  internal network between VMs; an isolated mode with packet capture.
+  internal network between VMs (guests only: no internet, no host); an
+  isolated mode with packet capture.
+- DNS control in the built-in NAT (owner, 2026-12-19), no drivers or admin
+  rights needed:
+  - `dns-log`: every name the guest asks for, with the time and the answer,
+    in a log file and in `stat`;
+  - `dns-hosts=FILE`: own entries as in a hosts file, with wildcards
+    (`*.example.com`) and "block" (no answer);
+  - `dns=sinkhole:IP`: every name answered with one fixed IP (with the
+    isolated mode, the guest reaches only that);
+  - redirecting connections for an IP to a local port, so that fixed IP
+    can be a server on this computer.
+  The file is one the owner names; its entries are bounded and checked like
+  every other input (CODING 2.3), and logged names go through `term_filter()`.
+- From the comparison with VirtualBox, Hyper-V, QEMU and libvirt (owner,
+  2026-12-19), the small and the important ones:
+  - **virtio-rng**: entropy for the guest from `host_random()`, so a fresh
+    guest's crypto (SSH host keys, TLS) never starts with a weak pool;
+    rate-limited, the guest's requests bounded like every ring.
+  - **Hyper-V enlightenments for Windows guests** (paravirtual reference
+    timer, synthetic interrupt controller and timers, the hypercall page,
+    as QEMU's `hv-*` options give them): first an experiment on which of
+    them WHP provides itself (its synthetic processor features), then
+    those that are possible; measured with a Windows 11 guest's CPU load
+    at idle and its boot time.
+  - **`vslop set NAME KEY=VALUE`**: change a VM's settings from a command
+    line, as `VBoxManage modifyvm` and `Set-VM` do, through the same
+    checks as the Settings pages.
+  - **Clone** a VM (full copy; linked to a snapshot once live snapshots
+    are in), in the manager and as `vslop clone`.
+  - **Save state**: close a VM and continue exactly where it stopped
+    later (built on the live snapshots of 0.3), a button and
+    `vslop stop --save`.
+  - **Disk resize**: grow a raw or `.vdi` disk while the VM is off, in the
+    manager and as `vslop -resize`.
+  - **Guest agent**: the guest's IP addresses in the manager, a clean
+    shutdown and time sync through it.
+  - **The control port documented as a stable API** (part of the format
+    freeze below), so scripts can rely on it as on libvirt's or
+    VirtualBox's.
+  - **IPv6** in the NAT.
 - The `-noapic` gap closed (PCI interrupts routed without the APIC) or the
   mode removed.
 - Formats frozen: `vm.cfg`, snapshot files, TPM and UEFI variable state,
@@ -66,7 +108,8 @@ USB stick and a USB serial adapter work in a Windows and a Linux guest.
 Done when: the threat model and review are published in SECURITY.md with
 no open Critical or High findings; a guest's web server is reachable from
 the host through a port forward and two VMs reach each other on an
-internal network, on Windows; the format documents carry a "stable since
+internal network, on Windows; a guest's DNS queries are logged, an own
+entry and a sinkhole answer are used by the guest; the format documents carry a "stable since
 0.4" line and tests load files written by 0.2 and 0.3.
 
 ## 0.5 - everything on Windows, signed, installed
@@ -76,12 +119,24 @@ internal network, on Windows; the format documents carry a "stable since
   tray icon, sound, recording (MP4), VNC, extra disks and cards, the
   virtio drivers in a Windows guest (viostor, NetKVM, vioinput,
   viogpudo), the guest agent's installer and host-to-guest clipboard.
+- Bridged networking (owner, 2026-12-19): the VM as a machine of its own
+  on the host's LAN, with its own MAC and DHCP address. Research first,
+  then one backend: on Windows Hyper-V's virtual switch through the Host
+  Compute Network (HCN) API is the first candidate (it fits WHP and needs
+  no third-party driver); Npcap or a TAP adapter only if HCN cannot do it;
+  on Linux a TAP device on a bridge.
 - Intel hosts as well as AMD, including nested virtualization.
 - The guest list below passes on Windows, automatically: the self-hosted
   runner on the owner's machine (`whp-bench.yml`) runs it for every
   release candidate.
 - Signed Windows programs (Authenticode; SignPath's open-source programme,
   Certum's open-source certificate, or another option decided then).
+- From the comparison (owner, 2026-12-19): an **NVMe** disk controller
+  (fast, with an inbox Windows driver); the guest agent **running a
+  command** in the guest (as `VBoxManage guestcontrol`); **OVA/OVF
+  import**; **adding disks to a running VM**; **bandwidth limits** per
+  network card; VM **groups and tags** in the manager; a look at the
+  **Q35/PCIe chipset** (the base for PCIe passthrough and hot-plug).
 - An installer: MSI, or a zip with Start-menu entries and an uninstaller.
 - A finished user guide with troubleshooting.
 - Honest performance figures against VirtualBox and Hyper-V, with the
@@ -127,6 +182,15 @@ Until then a release carries only the plain `linux-x86_64` tarball.
 
 Done when: the Linux manager passes the same checks as the Windows one,
 and both packages install, start a VM and uninstall cleanly in CI.
+
+## After 1.0 (from the comparison, owner 2026-12-19)
+
+Wanted, but not needed to replace VirtualBox for everyday VMs: several
+monitors; a microphone (audio input); a remote display that carries sound,
+USB and the clipboard (RDP or SPICE); drag and drop and a seamless mode;
+PXE network boot; disk encryption (and the TPM state file encrypted);
+network filters per VM; PCI and GPU passthrough (to be researched: what
+WHP allows).
 
 ## Not in 1.0
 

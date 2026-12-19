@@ -14,6 +14,11 @@ Also: load is refused while running, for a missing file, and for a name
 that is a path; save never replaces a file, and with SNAP_LOCKED=NAME
 (a file in the snapshot folder vslop cannot open) save says it "already
 exists" rather than failing to write it. Exit 0 = pass.
+
+SNAP_PREP (environment): a shell command typed once the shell is up,
+before the counter starts (load drivers, bring cards up). SNAP_AFTER: a
+command typed after the second load; its output must match the regular
+expression SNAP_AFTER_RX (a device that still works after the load).
 """
 import os
 import re
@@ -123,6 +128,10 @@ def main():
     ser.send("\r")
     ser.expect(r"(~ #|/ #) ", 10)
     log("shell up")
+    if os.environ.get("SNAP_PREP"):
+        ser.send(os.environ["SNAP_PREP"] + "; echo prep-$((20+3))\r")
+        ser.expect(r"prep-23\r?\n", 120)
+        log("prepared")
     c("snapshot load s1", "ERR")                      # not paused
     ser.send("i=0; while true; do i=$((i+1)); echo \"tick $i\"; sleep 0.2; done &\r")
     ser.expect(r"tick 15\r?\n", 30)
@@ -183,6 +192,14 @@ def main():
         raise SystemExit("FAIL: the second load did not go back")
     ser.send("echo second-$((3+4))\r")
     ser.expect(r"second-7", 20)
+    if os.environ.get("SNAP_AFTER"):
+        start = ser.mark
+        ser.send(os.environ["SNAP_AFTER"] + "; echo after-$((30+4))\r")
+        m = ser.expect(r"after-34\r?\n", 60)
+        out = ser.buf[start:m.start()]
+        if not re.search(os.environ.get("SNAP_AFTER_RX", ""), out, re.S):
+            raise SystemExit("FAIL: after the load, %r printed:\n%s" % (os.environ["SNAP_AFTER"], out[-800:]))
+        log("after the load:", os.environ.get("SNAP_AFTER_RX"))
     ser.send("kill %1; poweroff -f\r")
     print("PASS: snapshot save at tick %d, ran on to %d, load went back to %d and ran on; "
           "a file made after the save is gone; shell, timer (every CPU) and serial work; loaded twice"

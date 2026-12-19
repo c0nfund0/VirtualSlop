@@ -358,6 +358,11 @@ jobs:
       - name: Shared folders with Linux's virtiofs driver
         if: env.ACTIVE == 'true' && env.MODE == 'full' && matrix.shard == 3
         run: ./tests/test_virtiofs_linux.sh
+      # Two UVC cameras over isochronous USB/IP (Ubuntu's kernel, pinned by
+      # version and SHA-256 in the script, for uvcvideo).
+      - name: Webcams over isochronous USB/IP in a Linux guest
+        if: env.ACTIVE == 'true' && env.MODE == 'full' && matrix.shard == 0
+        run: ./tests/test_usb_isoch_linux.sh
 
       # docs/CODING.md 7.4: CI says which tests skipped.
       - name: List what skipped

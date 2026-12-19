@@ -153,6 +153,19 @@ int dsnap_own_name(const DsImage *im)
     return !im->raw && dsnap_same_path(own, im->path);
 }
 
+int dsnap_state_ok(const char *folder, const char *rel)
+{
+    static const char pre[] = DSNAP_DIR "/{", suf[] = "}.state";
+    size_t np = sizeof pre - 1, ns = sizeof suf - 1;
+    if (strlen(rel) != np + 36 + ns || memcmp(rel, pre, np) || memcmp(rel + np + 36, suf, ns)) return 0;
+    for (size_t i = 0; i < 36; i++) {
+        char c = rel[np + i];
+        int dash = i == 8 || i == 13 || i == 18 || i == 23;
+        if (dash ? c != '-' : !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return 0;
+    }
+    return dsnap_path_inside(folder, rel);
+}
+
 /* the folder a path is in, without the separator ("" for a bare name) */
 static char *ds_dirname(const char *path)
 {
