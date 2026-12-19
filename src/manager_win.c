@@ -45,7 +45,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <math.h>
-#include "manager_core.h"
+#include "manager_import.h"   /* manager_core.h, and Import command line */
 #include "host/win_acl.h"   /* owner-only VM folders (review S9, D24) */
 #include "manager_res.h"
 #include "version.h"
@@ -98,6 +98,7 @@ static HINSTANCE g_inst;
 static HWND g_main, g_list, g_logdlg;
 static MgrSettings g_set;
 static wchar_t g_set_path[WPATH], g_exe_dir[WPATH], g_vslop[WPATH];
+static wchar_t g_vslop_check[WPATH];   /* the vslop.exe that checks an imported command line: g_vslop (--vslop-check in the self-test) */
 static VmItem *g_vms;
 static int g_nvms;
 static Run g_run[MAX_RUN];
@@ -930,8 +931,8 @@ static int vm_reset(const VmItem *it, char *err, size_t errn)
     return ok;
 }
 
-/* run a short command (vslop -create), its output into out. Exit code, or -1. */
-static long run_capture(wchar_t *cmd, char *out, size_t outn)
+/* run a short command (vslop -create, -check-args), its output into out. Exit code, or -1. */
+static long run_capture_exe(const wchar_t *exe, wchar_t *cmd, char *out, size_t outn)
 {
     SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
     HANDLE rd, wr;
@@ -945,7 +946,7 @@ static long run_capture(wchar_t *cmd, char *out, size_t outn)
     si.hStdOutput = si.hStdError = wr;
     si.hStdInput = NULL;
     PROCESS_INFORMATION pi;
-    if (!spawn_with(g_vslop, cmd, CREATE_NO_WINDOW, NULL, NULL, &si, &wr, 1, &pi)) {
+    if (!spawn_with(exe, cmd, CREATE_NO_WINDOW, NULL, NULL, &si, &wr, 1, &pi)) {
         snprintf(out, outn, "cannot run vslop.exe (error %lu)", GetLastError());
         CloseHandle(rd); CloseHandle(wr);
         return -1;
@@ -967,6 +968,7 @@ static long run_capture(wchar_t *cmd, char *out, size_t outn)
     CloseHandle(pi.hThread);
     return (long)code;
 }
+static long run_capture(wchar_t *cmd, char *out, size_t outn) { return run_capture_exe(g_vslop, cmd, out, outn); }
 
 /* ------------------------------------------------------- new VM */
 typedef struct {
@@ -2016,6 +2018,430 @@ static INT_PTR CALLBACK import_proc(HWND d, UINT m, WPARAM w, LPARAM l)
     return FALSE;
 }
 
+/* ------------------------------------------- import a vslop command line
+ * The dialog around manager_import.h: the text is split as cmd.exe would,
+ * vslop.exe -check-args checks every option with vslop's own table, and the
+ * dialog shows what is wrong or left out, the vm.cfg it will write and the
+ * command the manager will run for it. The disks stay where they are, are
+ * moved (a rename on the library's drive, only while no program has them
+ * open) or copied (with 2 GB to spare). */
+typedef struct {
+    char init[IMP_TEXT];          /* the text to start with (self-test) */
+    char batdir[MGR_PATH];        /* the opened .bat's folder */
+    int name_set, cwd_set, rtc_set, busy, img_guess, dsk_guess;
+    ImpCmd cmd;
+    ImpCheck chk;
+    ImpResult res;
+    MgrVm final;                  /* res.vm as the chosen mode writes it */
+    ImpPlan plan;
+    int mode, ok;
+    char checked[IMP_TEXT];       /* the words -check-args last saw (its answer is reused) */
+    wchar_t dir[WPATH];           /* the VM's folder, after Import */
+    char msg[3000];
+} IcDlg;
+static IcDlg g_ic;
+
+static const char *ic_env(void *ctx, const char *name)
+{
+    static char out[MGR_PATH];
+    wchar_t wn[128], wv[MGR_PATH];
+    (void)ctx;
+    if (!u2w(name, wn, 128)) return NULL;
+    DWORD n = GetEnvironmentVariableW(wn, wv, MGR_PATH);
+    if (!n || n >= MGR_PATH) return NULL;
+    return w2u(wv, out, sizeof out) ? out : NULL;
+}
+static int ic_exists(void *ctx, const char *p)
+{
+    wchar_t w[WPATH];
+    (void)ctx;
+    if (!u2w(p, w, WPATH)) return 0;
+    DWORD a = GetFileAttributesW(w);
+    return a == INVALID_FILE_ATTRIBUTES ? 0 : (a & FILE_ATTRIBUTE_DIRECTORY) ? 2 : 1;
+}
+static unsigned long long ic_size(const char *p)
+{
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    wchar_t w[WPATH];
+    if (!u2w(p, w, WPATH) || !GetFileAttributesExW(w, GetFileExInfoStandard, &fa)) return 0;
+    return (unsigned long long)fa.nFileSizeHigh << 32 | fa.nFileSizeLow;
+}
+/* A file a running VM of this manager uses, or that some program (another
+ * vslop) holds open: 1 and who says which. */
+static int ic_busy(const char *p, char *who, size_t whon)
+{
+    static char files[1 + MGR_DISKS][MGR_PATH];
+    char full[MGR_PATH];
+    if (!full_path8("", p, full, sizeof full)) snprintf(full, sizeof full, "%s", p);
+    for (int r = 0; r < MAX_RUN; r++) {
+        if (!g_run[r].used) continue;
+        for (int j = 0; j < g_nvms; j++) {
+            if (_wcsicmp(g_vms[j].dir, g_run[r].dir)) continue;
+            int n = vm_disk_files(&g_vms[j], files);
+            for (int k = 0; k < n; k++)
+                if (mgr_same_path(files[k], full)) { snprintf(who, whon, "%s is in use by the running VM %s", p, g_vms[j].dir8); return 1; }
+        }
+    }
+    wchar_t w[WPATH];
+    if (!u2w(full, w, WPATH)) return 0;
+    HANDLE h = CreateFileW(w, GENERIC_READ, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);   /* nobody else may have it open */
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError();
+        if (e == ERROR_SHARING_VIOLATION || e == ERROR_LOCK_VIOLATION) { snprintf(who, whon, "%s is open in another program (a running vslop?)", p); return 1; }
+        return 0;
+    }
+    CloseHandle(h);
+    return 0;
+}
+/* a dialog field's whole text as UTF-8 (malloc'ed) */
+static char *ic_text(HWND d, int id)
+{
+    HWND e = GetDlgItem(d, id);
+    int n = GetWindowTextLengthW(e);
+    wchar_t *w = (wchar_t *)calloc((size_t)n + 1, sizeof *w);
+    char *u = (char *)calloc((size_t)n * 3 + 1, 1);
+    if (w && u) { GetWindowTextW(e, w, n + 1); WideCharToMultiByte(CP_UTF8, 0, w, -1, u, n * 3 + 1, NULL, NULL); }
+    free(w);
+    return u;
+}
+/* UTF-8 text into a multi-line edit (LF -> CRLF) */
+static void ic_set_lines(HWND d, int id, const char *s)
+{
+    size_t n = strlen(s), o = 0;
+    char *t = (char *)malloc(n * 2 + 1);
+    if (!t) return;
+    for (size_t i = 0; i < n; i++) { if (s[i] == '\n' && (!i || s[i - 1] != '\r')) t[o++] = '\r'; t[o++] = s[i]; }
+    t[o] = 0;
+    wchar_t *w = (wchar_t *)malloc((o + 1) * sizeof *w);
+    if (w && MultiByteToWideChar(CP_UTF8, 0, t, -1, w, (int)o + 1)) SetDlgItemTextW(d, id, w);
+    free(w); free(t);
+}
+static void ic_field(HWND d, int id, const char *s)   /* set by the dialog, not the user */
+{
+    g_ic.busy++;
+    set_text8(d, id, s);
+    g_ic.busy--;
+}
+
+/* split, check, build, plan; the dialog shows all of it */
+static void ic_recheck(HWND d)
+{
+    IcDlg *g = &g_ic;
+    char *text = ic_text(d, IDC_IC_TEXT);
+    if (!text) return;
+    imp_split(text, g->batdir, ic_env, NULL, &g->cmd);
+    free(text);
+    ImpEnv env;
+    memset(&env, 0, sizeof env);
+    if (!g->cwd_set) {   /* a cd line's folder, the .bat's, or the program's */
+        char c[MGR_PATH] = "";
+        if (g->cmd.cwd[0]) snprintf(c, sizeof c, "%s", g->cmd.cwd);
+        else if (g->batdir[0]) snprintf(c, sizeof c, "%s", g->batdir);
+        else if (cfg_is_abs(g->cmd.prog)) mgr_dirname(g->cmd.prog, c, sizeof c);
+        ic_field(d, IDC_IC_CWD, c);
+    }
+    get_text8(d, IDC_IC_CWD, env.cwd, sizeof env.cwd);
+    if (g->name_set) get_text8(d, IDC_IC_NAME, env.name, sizeof env.name);
+    get_text8(d, IDC_IC_IMAGES, env.images, sizeof env.images);
+    get_text8(d, IDC_IC_DISKS, env.disks, sizeof env.disks);
+    /* images: / disks: and the test bench's folders, as a guess when they exist */
+    for (int k = 0; k < g->cmd.argc; k++) {
+        static const char *const guess[2] = { "D:\\vslop-bench\\iso", "D:\\vslop-bench\\disks" };
+        int img = !strncmp(g->cmd.argv[k], "images:", 7) || strstr(g->cmd.argv[k], "=images:");
+        int dsk = !strncmp(g->cmd.argv[k], "disks:", 6) || strstr(g->cmd.argv[k], "=disks:");
+        if (img && !env.images[0] && ic_exists(NULL, guess[0]) == 2) { ic_field(d, IDC_IC_IMAGES, guess[0]); snprintf(env.images, sizeof env.images, "%s", guess[0]); g->img_guess = 1; }
+        if (dsk && !env.disks[0] && ic_exists(NULL, guess[1]) == 2) { ic_field(d, IDC_IC_DISKS, guess[1]); snprintf(env.disks, sizeof env.disks, "%s", guess[1]); g->dsk_guess = 1; }
+    }
+    env.rtc_local = IsDlgButtonChecked(d, IDC_IC_RTC) == BST_CHECKED;
+    env.exists = ic_exists;
+    /* vslop.exe -check-args, again only when the words changed */
+    if (g->cmd.found && g->cmd.argc) {
+        static char key[IMP_TEXT];
+        size_t o = 0;
+        for (int k = 0; k < g->cmd.argc && o + MGR_PATH + 2 < sizeof key; k++) o += (size_t)snprintf(key + o, sizeof key - o, "%s\x01", g->cmd.argv[k]);
+        key[o] = 0;
+        if (strcmp(key, g->checked)) {
+            static char out[1 << 16];
+            static wchar_t cl[32768];
+            const char *args[IMP_ARGS + 2];
+            char exe8[WPATH];
+            w2u(g_vslop_check, exe8, sizeof exe8);
+            args[0] = exe8; args[1] = "-check-args";
+            for (int k = 0; k < g->cmd.argc; k++) args[2 + k] = g->cmd.argv[k];
+            out[0] = 0;
+            HCURSOR old = SetCursor(LoadCursor(NULL, IDC_WAIT));
+            if (build_cmdline(args, g->cmd.argc + 2, cl, 32768)) run_capture_exe(g_vslop_check, cl, out, sizeof out);
+            SetCursor(old);
+            imp_check_parse(out, g->cmd.argc, &g->chk);
+            snprintf(g->checked, sizeof g->checked, "%s", g->chk.ended ? key : "");
+        }
+    } else memset(&g->chk, 0, sizeof g->chk);
+    imp_build(&g->cmd, &g->chk, &env, &g->res);
+    if (g->res.windows && !g->res.has_rtc && !g->rtc_set && !env.rtc_local) {   /* a Windows guest: rtc = local, unless the user says no */
+        CheckDlgButton(d, IDC_IC_RTC, BST_CHECKED);
+        env.rtc_local = 1;
+        imp_build(&g->cmd, &g->chk, &env, &g->res);
+    }
+    EnableWindow(GetDlgItem(d, IDC_IC_RTC), !g->res.has_rtc);
+    ImpResult *r = &g->res;
+    if (g->img_guess && r->need_images) imp_say(&r->msgs, IMP_WARN, "images: taken as %s (a guess: the test bench's folder exists); change it above if it is another", env.images);
+    if (g->dsk_guess && r->need_disks) imp_say(&r->msgs, IMP_WARN, "disks: taken as %s (a guess: the test bench's folder exists); change it above if it is another", env.disks);
+    if (!g->name_set) ic_field(d, IDC_IC_NAME, r->name);
+    wchar_t lib[WPATH], wn[MGR_NAME], dir[WPATH];
+    u2w(g_set.library, lib, WPATH);
+    u2w(r->name, wn, MGR_NAME);
+    join_w(dir, lib, wn);
+    if (r->name[0] && (dir_exists_w(dir) || file_exists_w(dir))) imp_say(&r->msgs, IMP_ERROR, "a VM named \"%s\" is in the library already: choose another name", r->name);
+    if (r->vm.debug[0]) imp_say(&r->msgs, IMP_NOTE, "VSLOP_DEBUG=%s kept (Settings, Debug)", r->vm.debug);
+    if (!g->chk.ok && g->cmd.found && g->cmd.argc) {
+        char v[WPATH];
+        w2u(g_vslop_check, v, sizeof v);
+        imp_say(&r->msgs, IMP_ERROR, "%s did not answer: it must be in the manager's folder, and as new as the manager", v);
+    }
+    /* the disks: where they go */
+    char why[700] = "", files[1200] = "", cfg8[WPATH], name8[MGR_NAME];
+    static MgrVm fin;
+    static ImpPlan pl;
+    int can[3];
+    for (int m = IMP_INPLACE; m <= IMP_COPY; m++) {
+        char w2[700];
+        can[m] = imp_plan(&r->vm, m, g_set.library, ic_exists, NULL, &fin, &pl, w2, sizeof w2);
+        if (can[m] && m == IMP_COPY) {
+            unsigned long long need = 0, fr = lib_free_bytes();
+            for (int i = 0; i < pl.n; i++) if (pl.f[i].exists) need += ic_size(pl.f[i].src);
+            if (need + IMPORT_RESERVE > fr) { can[m] = 0; snprintf(w2, sizeof w2, "not enough space for a copy: %.1f GB, the library's drive has %.1f GB free (2 GB must stay free)", need / 1073741824.0, fr / 1073741824.0); }
+        }
+        if (can[m] && m == IMP_MOVE && g->mode == IMP_MOVE)
+            for (int i = 0; i < pl.n && can[m]; i++) if (pl.f[i].exists && ic_busy(pl.f[i].src, w2, sizeof w2)) can[m] = 0;
+        if (m == g->mode) snprintf(why, sizeof why, "%s", w2);
+    }
+    EnableWindow(GetDlgItem(d, IDC_IC_MOVE), can[IMP_MOVE] || g->mode == IMP_MOVE);
+    EnableWindow(GetDlgItem(d, IDC_IC_COPY), can[IMP_COPY] || g->mode == IMP_COPY);
+    int mode_ok = can[g->mode];
+    imp_plan(&r->vm, mode_ok ? g->mode : IMP_INPLACE, g_set.library, ic_exists, NULL, &g->final, &g->plan, files, sizeof files);
+    files[0] = 0;
+    if (!mode_ok) snprintf(files, sizeof files, "Not possible: %s.", why);
+    else if (g->mode == IMP_INPLACE) snprintf(files, sizeof files, "Nothing is moved or copied: vm.cfg names the files where they are (never run them in two VMs at once).");
+    else {
+        size_t o = (size_t)snprintf(files, sizeof files, "%s into the VM's folder: ", g->mode == IMP_MOVE ? "Moved (renamed, on the same drive; nothing is copied)" : "Copied");
+        for (int i = 0; i < g->plan.n && o < sizeof files; i++)
+            o += (size_t)snprintf(files + o, sizeof files - o, "%s%s%s", i ? ", " : "", imp_base(g->plan.f[i].src), g->plan.f[i].exists ? "" : " (made there by vslop)");
+    }
+    set_text8(d, IDC_IC_FILES, files);
+    /* vm.cfg, with where it came from on top */
+    {
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        static char line[8192];
+        const char *wp[IMP_ARGS + 1];
+        int n = 0;
+        if (g->cmd.prog[0]) wp[n++] = g->cmd.prog;
+        for (int k = 0; k < g->cmd.argc; k++) wp[n++] = g->cmd.argv[k];
+        if (!mgr_cmdline(wp, n, line, sizeof line)) line[0] = 0;
+        snprintf(g->final.note, sizeof g->final.note, "# Imported from a command line on %04d-%02d-%02d:\n# %.900s%s\n",
+                 t.wYear, t.wMonth, t.wDay, line, strlen(line) > 900 ? "..." : "");
+    }
+    static char cfgt[CFG_MAX_FILE + 2000];
+    char err[300];
+    if (!mgr_vm_write(&g->final, cfgt, CFG_MAX_FILE, err, sizeof err)) { imp_say(&r->msgs, IMP_ERROR, "vm.cfg: %s", err); cfgt[0] = 0; }
+    if (g->final.extra[0] || g->final.debug[0]) {
+        size_t l = strlen(cfgt);
+        snprintf(cfgt + l, sizeof cfgt - l, "\n# manager.cfg (the manager's own, beside it):\n%s%s%s%s%s%s",
+                 g->final.extra[0] ? "extra = " : "", g->final.extra, g->final.extra[0] ? "\n" : "",
+                 g->final.debug[0] ? "debug = " : "", g->final.debug, g->final.debug[0] ? "\n" : "");
+    }
+    ic_set_lines(d, IDC_IC_CFG, cfgt);
+    /* the command, as vm_start() builds it */
+    {
+        static char store[MGR_RUN_ARGS][MGR_PATH], line[32768];
+        const char *args[MGR_RUN_ARGS];
+        char exe8[WPATH];
+        wchar_t cfgw[WPATH];
+        join_w(cfgw, dir, L"vm.cfg");
+        w2u(cfgw, cfg8, sizeof cfg8);
+        w2u(g_vslop, exe8, sizeof exe8);
+        snprintf(name8, sizeof name8, "%s", r->name);
+        int na = mgr_run_args(&g->final, name8, exe8, cfg8, args, store, MGR_RUN_ARGS);
+        if (na < 0 || !mgr_cmdline(args, na, line, sizeof line)) snprintf(line, sizeof line, "(the extra options do not split)");
+        if (g->final.debug[0]) { size_t l = strlen(line); snprintf(line + l, sizeof line - l, "\n\n(with VSLOP_DEBUG=%s in its environment)", g->final.debug); }
+        ic_set_lines(d, IDC_IC_CMD, line);
+    }
+    static char mt[1 << 15];
+    imp_msgs_text(&r->msgs, "\r\n", mt, sizeof mt);
+    if (!mt[0]) snprintf(mt, sizeof mt, "Paste a command above.");
+    ic_set_lines(d, IDC_IC_MSGS, mt);
+    g->ok = mode_ok && g->cmd.found && imp_count(&r->msgs, IMP_ERROR) == 0;
+    EnableWindow(GetDlgItem(d, IDOK), g->ok);
+}
+
+/* make the VM: its folder, the disks moved or copied, vm.cfg. 1 = done (msg says what) */
+static int ic_import(HWND d)
+{
+    IcDlg *g = &g_ic;
+    ic_recheck(d);
+    if (!g->ok) { snprintf(g->msg, sizeof g->msg, "The command cannot be imported yet: see the list."); return 0; }
+    wchar_t lib[WPATH], wn[MGR_NAME], dir[WPATH];
+    u2w(g_set.library, lib, WPATH);
+    mkdirs_w(lib);
+    u2w(g->res.name, wn, MGR_NAME);
+    join_w(dir, lib, wn);
+    if (!CreateDirectoryW(dir, NULL)) { snprintf(g->msg, sizeof g->msg, "Cannot create the VM's folder (error %lu).", GetLastError()); return 0; }
+    vm_dir_private(dir);
+    int done = 0, ok = 1;
+    DWORD e = 0;
+    char who[700] = "";
+    HCURSOR old = SetCursor(LoadCursor(NULL, IDC_WAIT));
+    for (; done < g->plan.n; done++) {
+        ImpFile *f = &g->plan.f[done];
+        if (!f->exists) continue;
+        wchar_t src[WPATH], rel[MGR_PATH], dst[WPATH];
+        u2w(f->src, src, WPATH); u2w(f->rel, rel, MGR_PATH);
+        join_w(dst, dir, rel);
+        if (g->mode == IMP_MOVE) {
+            if (ic_busy(f->src, who, sizeof who)) { ok = 0; break; }
+            if (!MoveFileExW(src, dst, 0)) { e = GetLastError(); ok = 0; break; }   /* no MOVEFILE_COPY_ALLOWED: a rename or nothing */
+        } else if (!CopyFileExW(src, dst, NULL, NULL, NULL, COPY_FILE_FAIL_IF_EXISTS)) { e = GetLastError(); ok = 0; break; }
+    }
+    SetCursor(old);
+    char err[300] = "";
+    if (ok) ok = vm_save(dir, &g->final, err, sizeof err);
+    else if (who[0]) snprintf(err, sizeof err, "%s", who);
+    else snprintf(err, sizeof err, "%s %s failed (error %lu)", g->mode == IMP_MOVE ? "Moving" : "Copying", g->plan.f[done].src, e);
+    if (!ok) {   /* everything back as it was */
+        for (int i = done < g->plan.n ? done - 1 : g->plan.n - 1; i >= 0; i--) {
+            ImpFile *f = &g->plan.f[i];
+            if (!f->exists) continue;
+            wchar_t src[WPATH], rel[MGR_PATH], dst[WPATH];
+            u2w(f->src, src, WPATH); u2w(f->rel, rel, MGR_PATH);
+            join_w(dst, dir, rel);
+            if (g->mode == IMP_MOVE) MoveFileExW(dst, src, 0); else DeleteFileW(dst);
+        }
+        wchar_t p[WPATH];
+        join_w(p, dir, L"vm.cfg"); DeleteFileW(p);
+        join_w(p, dir, L"manager.cfg"); DeleteFileW(p);
+        RemoveDirectoryW(dir);
+        snprintf(g->msg, sizeof g->msg, "%s. Nothing was imported.", err);
+        return 0;
+    }
+    wcscpy(g->dir, dir);
+    int o = snprintf(g->msg, sizeof g->msg, "Imported \"%s\".\n\n", g->res.name);
+    if (g->mode == IMP_INPLACE) snprintf(g->msg + o, sizeof g->msg - (size_t)o, "Its disks are used where they are. Never run them in two VMs at once.");
+    else snprintf(g->msg + o, sizeof g->msg - (size_t)o, "Its disks were %s into %s.", g->mode == IMP_MOVE ? "moved" : "copied", g->dir[0] ? "the VM's folder" : "");
+    return 1;
+}
+
+static INT_PTR CALLBACK importcmd_proc(HWND d, UINT m, WPARAM w, LPARAM l)
+{
+    IcDlg *g = &g_ic;
+    (void)l;
+    switch (m) {
+    case WM_INITDIALOG:
+        SendDlgItemMessageW(d, IDC_IC_TEXT, EM_SETLIMITTEXT, IMP_TEXT, 0);
+        CheckRadioButton(d, IDC_IC_INPLACE, IDC_IC_COPY, IDC_IC_INPLACE);
+        g->mode = IMP_INPLACE;
+        g->busy++;
+        ic_set_lines(d, IDC_IC_TEXT, g->init);
+        g->busy--;
+        ic_recheck(d);
+        return TRUE;
+    case WM_TIMER:
+        KillTimer(d, 1);
+        ic_recheck(d);
+        return TRUE;
+    case WM_COMMAND: {
+        int id = LOWORD(w), code = HIWORD(w);
+        if (code == EN_CHANGE) {
+            if (g->busy) return TRUE;
+            if (id == IDC_IC_NAME) g->name_set = 1;
+            if (id == IDC_IC_CWD) g->cwd_set = 1;
+            if (id == IDC_IC_IMAGES) g->img_guess = 0;
+            if (id == IDC_IC_DISKS) g->dsk_guess = 0;
+            SetTimer(d, 1, 400, NULL);
+            return TRUE;
+        }
+        if (code != BN_CLICKED) break;
+        switch (id) {
+        case IDC_IC_RTC: g->rtc_set = 1; ic_recheck(d); return TRUE;
+        case IDC_IC_INPLACE: case IDC_IC_MOVE: case IDC_IC_COPY:
+            g->mode = id == IDC_IC_MOVE ? IMP_MOVE : id == IDC_IC_COPY ? IMP_COPY : IMP_INPLACE;
+            ic_recheck(d);
+            return TRUE;
+        case IDC_IC_CWD_B: if (browse_folder(d, IDC_IC_CWD, L"The folder the command was run in")) { g->cwd_set = 1; ic_recheck(d); } return TRUE;
+        case IDC_IC_IMAGES_B: if (browse_folder(d, IDC_IC_IMAGES, L"The folder images: stands for")) ic_recheck(d); return TRUE;
+        case IDC_IC_DISKS_B: if (browse_folder(d, IDC_IC_DISKS, L"The folder disks: stands for")) ic_recheck(d); return TRUE;
+        case IDC_IC_OPEN: {
+            wchar_t f[WPATH] = L"";
+            OPENFILENAMEW o;
+            memset(&o, 0, sizeof o);
+            o.lStructSize = sizeof o;
+            o.hwndOwner = d;
+            o.lpstrFilter = L"Batch files (*.bat, *.cmd)\0*.bat;*.cmd\0Text files (*.txt)\0*.txt\0All files\0*.*\0";
+            o.lpstrFile = f;
+            o.nMaxFile = WPATH;
+            o.lpstrTitle = L"Open a .bat or .cmd file that starts vslop";
+            o.Flags = OFN_EXPLORER | OFN_HIDEREADONLY | OFN_NOCHANGEDIR | OFN_FILEMUSTEXIST;
+            if (!GetOpenFileNameW(&o)) return TRUE;
+            size_t n;
+            char *b = read_file_w(f, IMP_TEXT, &n);
+            if (!b) { ask(d, MB_OK | MB_ICONERROR, "Cannot read the file (or it is larger than 64 KB)."); return TRUE; }
+            int utf8 = 1;
+            for (size_t i = 0; i < n && utf8; ) { size_t k = cfg_utf8_len((const unsigned char *)b + i, n - i); if (!k) utf8 = 0; else i += k; }
+            if (!utf8) {   /* a .bat in the console's code page */
+                int wn = MultiByteToWideChar(CP_OEMCP, 0, b, (int)n, NULL, 0);
+                wchar_t *wt = (wchar_t *)calloc((size_t)wn + 1, sizeof *wt);
+                char *u = (char *)calloc((size_t)wn * 3 + 1, 1);
+                if (wt && u) { MultiByteToWideChar(CP_OEMCP, 0, b, (int)n, wt, wn); WideCharToMultiByte(CP_UTF8, 0, wt, -1, u, wn * 3 + 1, NULL, NULL); free(b); b = u; u = NULL; }
+                free(wt); free(u);
+            }
+            char f8[WPATH];
+            w2u(f, f8, sizeof f8);
+            mgr_dirname(f8, g->batdir, sizeof g->batdir);
+            g->cwd_set = 0;
+            g->busy++;
+            ic_set_lines(d, IDC_IC_TEXT, b);
+            g->busy--;
+            free(b);
+            ic_recheck(d);
+            return TRUE;
+        }
+        case IDOK:
+            if (ic_import(d)) EndDialog(d, IDOK);
+            else ask(d, MB_OK | MB_ICONERROR, "%s", g->msg);
+            return TRUE;
+        case IDCANCEL: EndDialog(d, IDCANCEL); return TRUE;
+        }
+        break;
+    }
+    }
+    return FALSE;
+}
+static void do_import(void);
+static void do_import_cmd(void)
+{
+    memset(&g_ic, 0, sizeof g_ic);
+    if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_IMPORTCMD), g_main, importcmd_proc, 0) != IDOK) return;
+    list_refresh(g_ic.dir);
+    ask(g_main, MB_OK | MB_ICONINFORMATION, "%s", g_ic.msg);
+}
+/* the toolbar's Import: a small menu, VirtualBox or a command line */
+static void do_import_menu(void)
+{
+    HMENU m = CreatePopupMenu();
+    AppendMenuW(m, MF_STRING, IDM_IMPORT_VBOX, L"&VirtualBox VM (.vbox)...");
+    AppendMenuW(m, MF_STRING, IDM_IMPORT_CMD, L"vslop &command line...");
+    POINT pt;
+    RECT r;
+    LRESULT idx = g_tb ? SendMessageW(g_tb, TB_COMMANDTOINDEX, IDC_IMPORT, 0) : -1;
+    if (idx >= 0 && SendMessageW(g_tb, TB_GETITEMRECT, (WPARAM)idx, (LPARAM)&r)) {
+        pt.x = r.left; pt.y = r.bottom;
+        ClientToScreen(g_tb, &pt);
+    } else GetCursorPos(&pt);
+    int c = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, 0, g_main, NULL);
+    DestroyMenu(m);
+    if (c == IDM_IMPORT_VBOX) do_import();
+    else if (c == IDM_IMPORT_CMD) do_import_cmd();
+}
+
 /* Screenshot (rec 0) or start/stop recording (rec 1) of the selected
  * running VM; the answer (the file's path) in the status line. */
 static void do_media(int rec)
@@ -2214,7 +2640,7 @@ static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         case IDC_SHOT: do_media(0); return TRUE;
         case IDC_REC: do_media(1); return TRUE;
         case IDC_DELETE: do_delete(); return TRUE;
-        case IDC_IMPORT: do_import(); return TRUE;
+        case IDC_IMPORT: do_import_menu(); return TRUE;
         case IDC_FOLDER: { int i = selected(); if (i >= 0) ShellExecuteW(d, L"open", g_vms[i].dir, NULL, NULL, SW_SHOWNORMAL); return TRUE; }
         case IDC_LOG: { int i = selected(); if (i >= 0) show_log(g_vms[i].dir); return TRUE; }
         case IDC_PREFS:
@@ -2882,6 +3308,74 @@ static int selftest(const wchar_t *libarg)
         ST(k >= 0 && g_vms[k].vm.nshare == 1 && g_vms[k].vm.cpus == 4 && strstr(g_vms[k].vm.net, "model=e1000e"), "imported: shared folder, CPUs, e1000e");
         free(a); free(b);
     }
+    /* 11. import a vslop command line: the owner's own (tools/vslop_mgr.py's
+     * images: and disks:), checked by the real vslop.exe -check-args */
+    {
+        wchar_t bench[WPATH], iso[WPATH], dsk[WPATH], f[WPATH];
+        char iso8[WPATH], dsk8[WPATH];
+        join_w(bench, lib, L"bench"); join_w(iso, bench, L"iso"); join_w(dsk, bench, L"disks");
+        mkdirs_w(iso); mkdirs_w(dsk);
+        w2u(iso, iso8, sizeof iso8); w2u(dsk, dsk8, sizeof dsk8);
+        join_w(f, iso, L"OVMF_CODE_4M.fd"); write_file_w(f, "fw", 2);
+        join_w(f, dsk, L"win11.img"); write_file_w(f, "disk-bytes", 10);
+        join_w(f, dsk, L"win11.tpm"); write_file_w(f, "tpm", 3);
+        join_w(f, dsk, L"win11-sb.vars"); write_file_w(f, "vars", 4);
+        memset(&g_ic, 0, sizeof g_ic);
+        snprintf(g_ic.init, sizeof g_ic.init, "%s",
+                 "vslop.exe -bios images:OVMF_CODE_4M.fd -bios-vars disks:win11-sb.vars -hda disks:win11.img -tpm disks:win11.tpm "
+                 "-m 4096 -smp 4 -usb -net user,model=e1000e -kbd fi -control auto -serial tcp:auto");
+        HWND id = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_IMPORTCMD), mw, importcmd_proc, 0);
+        ST(id != NULL, "import command line dialog");
+        if (id) {
+            char *t = ic_text(id, IDC_IC_MSGS);
+            ST(t && g_ic.chk.ended, "vslop.exe -check-args answered (version %s)", g_ic.chk.version);
+            ST(t && strstr(t, "vslop_mgr.py") && strstr(t, "Left out: -control auto") && strstr(t, "Left out: -serial tcp:auto") &&
+               !IsWindowEnabled(GetDlgItem(id, IDOK)), "images:/disks: asked for, -control/-serial left out, Import off:\n%s", t ? t : "");
+            free(t);
+            join_w(p, lib, L"dialog-importcmd-folders.bmp"); ST(save_bmp(id, p), "picture");
+            set_text8(id, IDC_IC_IMAGES, iso8);
+            set_text8(id, IDC_IC_DISKS, dsk8);
+            ic_recheck(id);
+            t = ic_text(id, IDC_IC_MSGS);
+            ST(IsWindowEnabled(GetDlgItem(id, IDOK)), "Import on with the folders:\n%s", t ? t : "");
+            free(t);
+            char *cf = ic_text(id, IDC_IC_CFG), *cm = ic_text(id, IDC_IC_CMD), want[WPATH + 40];
+            snprintf(want, sizeof want, "bios = %s\\OVMF_CODE_4M.fd", iso8);
+            ST(cf && strstr(cf, want) && strstr(cf, "rtc = local") && strstr(cf, "smp = 4") && !strstr(cf, "\ncontrol") && strstr(cf, "# Imported from a command line"),
+               "vm.cfg shown:\n%s", cf ? cf : "");
+            ST(cm && strstr(cm, " -config ") && strstr(cm, "win11\\vm.cfg") && strstr(cm, "-attach win11 -control pipe:win11"), "command shown: %s", cm ? cm : "");
+            free(cf); free(cm);
+            join_w(p, lib, L"dialog-importcmd.bmp"); ST(save_bmp(id, p), "picture");
+            CheckRadioButton(id, IDC_IC_INPLACE, IDC_IC_COPY, IDC_IC_MOVE);
+            SendMessageW(id, WM_COMMAND, MAKEWPARAM(IDC_IC_MOVE, BN_CLICKED), 0);
+            cf = ic_text(id, IDC_IC_CFG);
+            ST(g_ic.mode == IMP_MOVE && cf && strstr(cf, "hda = win11.img") && strstr(cf, "tpm = win11.tpm") && strstr(cf, "bios-vars = win11-sb.vars"), "moved vm.cfg:\n%s", cf ? cf : "");
+            free(cf);
+            join_w(p, lib, L"dialog-importcmd-move.bmp"); ST(save_bmp(id, p), "picture");
+            SendMessageW(id, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+            ST(g_ic.dir[0], "imported: %s", g_ic.msg);
+            DestroyWindow(id);
+            list_refresh(NULL);
+            int k = find_vm("win11");
+            wchar_t moved[WPATH], old[WPATH];
+            join_w(moved, g_ic.dir, L"win11.img");
+            join_w(old, dsk, L"win11.img");
+            ST(k >= 0 && !strcmp(g_vms[k].vm.hda, "win11.img") && file_exists_w(moved) && !file_exists_w(old) &&
+               g_vms[k].vm.ram_mb == 4096 && !g_vms[k].vm.control_port, "the VM is in the list, its disk moved into its folder");
+        }
+        /* a bad command: every reason listed, Import off */
+        memset(&g_ic, 0, sizeof g_ic);
+        snprintf(g_ic.init, sizeof g_ic.init, "%s", "build\\vslop -hda C:\\x.img -smp 99 -bogus -kbd de");
+        id = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_IMPORTCMD), mw, importcmd_proc, 0);
+        if (id) {
+            char *t = ic_text(id, IDC_IC_MSGS);
+            ST(t && strstr(t, "-smp must be between 1 and 64") && strstr(t, "-bogus: not a vslop option") && strstr(t, "-kbd de") &&
+               !IsWindowEnabled(GetDlgItem(id, IDOK)), "errors listed:\n%s", t ? t : "");
+            free(t);
+            join_w(p, lib, L"dialog-importcmd-errors.bmp"); ST(save_bmp(id, p), "picture");
+            DestroyWindow(id);
+        }
+    }
     list_refresh(dir1);
     SetWindowPos(mw, NULL, 0, 0, 980, 600, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
     layout_main();
@@ -2924,6 +3418,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         else if (!wcscmp(argv[i], L"--service-remove") && i + 1 < argc) { svc_op = 2; svc_dir = argv[++i]; }
         else if (!wcscmp(argv[i], L"--dry-run") && i + 1 < argc) dry = argv[++i];
         else if (!wcscmp(argv[i], L"--vslop") && i + 1 < argc) GetFullPathNameW(argv[++i], WPATH, g_vslop, NULL);
+        else if (!wcscmp(argv[i], L"--vslop-check") && i + 1 < argc) GetFullPathNameW(argv[++i], WPATH, g_vslop_check, NULL);
         else if (!wcscmp(argv[i], L"--library") && i + 1 < argc) { wchar_t f[WPATH]; GetFullPathNameW(argv[++i], WPATH, f, NULL); w2u(f, g_set.library, sizeof g_set.library); }
     }
     if (svc_op) {   /* the elevated step of Install as service / Remove service (manager_service_win.h) */
@@ -2931,6 +3426,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         g_selftest = dry != NULL;   /* a dry run asks nothing */
         return svc_op == 1 ? svc_helper_install(svc_dir, svc_sid, dry) : svc_helper_remove(svc_dir, dry);
     }
+    if (!g_vslop_check[0]) wcscpy(g_vslop_check, g_vslop);
     if (st_lib) {
         if (AttachConsole(ATTACH_PARENT_PROCESS)) { freopen("CONOUT$", "w", stdout); freopen("CONOUT$", "w", stderr); }
         g_selftest = 1;

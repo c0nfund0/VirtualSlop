@@ -10,6 +10,7 @@
 #define IDD_NIC         106
 #define IDD_SHARE       107
 #define IDD_IMPORT      108
+#define IDD_IMPORTCMD   109   /* Import, vslop command line */
 
 /* main window */
 #define IDC_LIST        1000
@@ -145,6 +146,26 @@
 #define IDC_IMP_COPY    1532
 #define IDC_IMP_SPACE   1533
 #define IDC_IMP_NOTMAPPED 1534
+/* import a vslop command line (manager_import.h) */
+#define IDC_IC_TEXT     1540
+#define IDC_IC_OPEN     1541
+#define IDC_IC_NAME     1542
+#define IDC_IC_CWD      1543
+#define IDC_IC_CWD_B    1544
+#define IDC_IC_IMAGES   1545
+#define IDC_IC_IMAGES_B 1546
+#define IDC_IC_DISKS    1547
+#define IDC_IC_DISKS_B  1548
+#define IDC_IC_MSGS     1549
+#define IDC_IC_RTC      1550
+#define IDC_IC_INPLACE  1551
+#define IDC_IC_MOVE     1552
+#define IDC_IC_COPY     1553
+#define IDC_IC_FILES    1554
+#define IDC_IC_CFG      1555
+#define IDC_IC_CMD      1556
+#define IDM_IMPORT_VBOX 1560   /* the Import button's menu */
+#define IDM_IMPORT_CMD  1561
 
 /* log */
 #define IDC_LOGTEXT     1300

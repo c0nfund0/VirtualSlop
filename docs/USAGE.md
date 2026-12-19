@@ -223,7 +223,72 @@ administrators can open, with no token; the TCP control port in Settings
 is only for your own scripts. vslop is started with only its console.log
 and NUL handles passed on, none of the manager's other handles.
 
-**Import** reads a VirtualBox `.vbox` file (read only: the manager never
+**Import** offers two things: a VirtualBox VM, or a vslop command line.
+
+**Import > vslop command line...** (2026-12-19) turns a command that
+starts vslop into a VM in the library. Paste it (`vslop.exe ...`,
+`build\vslop ...`, `"C:\path\vslop.exe" ...`, a few lines of a `.bat`
+file, or just the options), or **Open...** a `.bat`/`.cmd` file. The text
+is read as cmd.exe would run it: `^` (and PowerShell's `` ` ``, sh's `\`)
+line continuations, `^` escapes, cmd and C runtime quoting (backslashes
+before quotes), `%VAR%` and `%~dp0`; a `cd`/`pushd`/`start /d` line gives
+the folder relative paths are from, `set VSLOP_DEBUG=...` the VM's debug
+flags; whatever follows an unquoted `&`, `|`, `>` or `<` is the shell's
+and is left out (said so).
+
+Every option is then checked by vslop.exe itself (`vslop -check-args
+OPTIONS...`: the same option table and value checks a run uses, nothing
+started, no file made), and the dialog lists, one line each:
+
+- **Error**: an option vslop does not know, a missing or bad value (with
+  vslop's own reason), options that do not go together (`-profile
+  secure`'s rules, `-nested` with `-noapic`, nothing to start from), a
+  file name vm.cfg cannot hold, `images:`/`disks:` without their folders,
+  a relative path without the folder it was run in, a name already in the
+  library. Import stays off until none is left.
+- **Left out**: options of one run, not of a VM - `-control` (the manager
+  gives each VM its own control pipe), `-serial`, `-record`, `-attach`,
+  `-service`, `-keys`, `-expect`, `-timeout`, `-trace`, `-create`,
+  `-version`... (the option table's `run` flag, and platform options
+  vm.cfg has no key for), each with why.
+- **Warning**: a file the command names that does not exist (not the
+  files vslop makes itself: the TPM state, `-bios-vars`, a recording, the
+  capture/snapshot folders), a guessed `images:`/`disks:` folder.
+- **Note**: defaults that changed and matter here: UTC is the hardware
+  clock's default since 2026-12-19 (for a Windows guest - its name or a
+  disk's says "win" - the box "rtc = local" is ticked; untick it if not),
+  nested virtualization off, the guest agent on, the `-kbd fi` default,
+  the default TPM file DISK.tpm, virtio-net for a Windows guest; options
+  kept as extra options (`-vbox-snapshot`, `-guest-tools` without a
+  file: vm.cfg has no line for them).
+
+`images:NAME` and `disks:NAME` are `tools/vslop_mgr.py`'s folder names,
+not paths: the dialog asks which folders they are (filled in with
+`D:\vslop-bench\iso` and `D:\vslop-bench\disks` as a guess when those
+exist, with a warning). The **Name** defaults to the disk's file name.
+
+Below the list are the `vm.cfg` that will be written (with the command
+it came from as a comment at its top, and the manager.cfg extras) and the
+exact command line the manager will run for the VM (`vslop.exe -config
+...\vm.cfg -attach ID -control pipe:ID [extra options]`, the same code
+Start uses); both read-only and copyable.
+
+Why the disks were in another folder than vm.cfg: an import uses them
+where they are unless asked otherwise. The choice:
+
+- **Use the disks where they are** (default): vm.cfg names their paths.
+- **Move them into the VM's folder**: a rename, nothing is copied, so
+  only when they are on the library's drive; refused while a running VM
+  of this manager uses one or any program has it open (another vslop).
+- **Copy them into the VM's folder**: only when they fit with 2 GB to
+  spare.
+
+With a move or a copy the TPM state (`-tpm`, or vslop's default
+DISK.tpm) and the UEFI variable store (`-bios-vars`) go along with the
+disk; CDs and read-only disks stay where they are. If a step fails,
+what was moved is moved back and the new folder removed.
+
+**Import > VirtualBox VM (.vbox)...** reads a VirtualBox `.vbox` file (read only: the manager never
 writes VirtualBox's files) and shows what it found: memory, CPUs,
 firmware, TPM, USB, sound, every disk and DVD with its controller, the
 network cards and shared folders, and a list of what could not be taken
@@ -349,6 +414,7 @@ to turn each off.
 | Option     | Meaning |
 |------------|---------|
 | `-config FILE` | Options from a config file (below); options after it on the command line win |
+| `-check-args OPTIONS...` | First on the line: check the options with the same table and value checks a run uses, start nothing, make no file; one tab-separated line per option on stdout (`ok I N CLASS -name`, `bad I N CLASS -name WHY`, `unknown I`, then `error WHY` for options that do not go together, `end`). CLASS: `vm` (a vm.cfg setting), `run` (one run's: `-control`, `-serial`, `-record`, `-keys`...), `extra`. vslop-manager's command-line import reads it (`src/core/options.h`) |
 | `-fda`, `-hda`, `-cdrom` | Floppy image, hard disk image (raw, a VirtualBox `.vdi`, or a VM's `.vbox`), ISO image |
 | `-drive FILE[,bus=ide\|ahci\|virtio][,media=disk\|cdrom][,ro]` | One more disk or CD, up to 8 `-drive`s (2026-12-19). The first disk is the boot disk (as `-hda`), the first CD the boot CD (as `-cdrom`) when nothing else took those places; the rest go on the first free AHCI port (0-5), IDE position (4) or virtio-blk slot (3: PCI 00:12.0-00:14.0, one device each). `bus=` defaults to the hard disk's controller (`-hd-bus`); a CD goes on `ide` or `ahci`. `ro` opens the image read-only. Raw images and VirtualBox `.vdi` files. The serial numbers the guest sees count up (`VSLOP-HD-0002`, `VSLOP-VD-0003`, ...), so Linux's `/dev/disk/by-id` names stay put. `FILE` may also be given as `file=FILE` after the options. In a VM file: `disk = ...` lines (docs/VM_FORMAT.md). Snapshots are refused while extra drives are attached |
 | `-vbox-snapshot NAME` | With a VirtualBox VM: start from this older snapshot, writes kept in memory (see "VirtualBox disks") |

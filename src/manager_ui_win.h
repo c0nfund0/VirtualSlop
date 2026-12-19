@@ -314,7 +314,7 @@ static HWND g_tb, g_details;
 static HIMAGELIST g_tb_il, g_tb_il_off, g_list_il;
 static const struct { int id, icon; const wchar_t *text, *tip; } ui_tb_buttons[] = {
     { IDC_NEW, IC_NEW, L"New", L"Create a new VM" },
-    { IDC_IMPORT, IC_IMPORT, L"Import", L"Import a VirtualBox VM (its disks are used where they are)" },
+    { IDC_IMPORT, IC_IMPORT, L"Import", L"Import a VirtualBox VM or a vslop command line" },
     { 0, 0, NULL, NULL },
     { IDC_SETTINGS, IC_SETTINGS, L"Settings", L"Change the selected VM's hardware and options" },
     { IDC_SERVICE, IC_SERVICE, L"Service", L"Run the VM as a Windows service, without anyone logged in" },
@@ -538,7 +538,7 @@ static void ui_details_paint(HDC dc, RECT rc)
     if (i < 0) {
         SelectObject(dc, g_df_body);
         SetTextColor(dc, RGB(0x5F, 0x6B, 0x7A));
-        DrawTextW(dc, g_nvms ? L"Select a VM to see its settings." : L"No VMs yet: New creates one, Import brings one over from VirtualBox.", -1, &r, DT_WORDBREAK | DT_NOPREFIX);
+        DrawTextW(dc, g_nvms ? L"Select a VM to see its settings." : L"No VMs yet: New creates one, Import brings one over from VirtualBox or a vslop command line.", -1, &r, DT_WORDBREAK | DT_NOPREFIX);
         return;
     }
     VmItem *it = &g_vms[i];

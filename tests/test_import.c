@@ -267,6 +267,7 @@ static void sample_for(const char *name, const char **w, int *n)
         { "-control", { "-control", "5555,token=abc" } }, { "-vnc", { "-vnc", "5901" } }, { "-serial", { "-serial", "tcp:4555" } },
         /* platform options with vm.cfg keys (the stub platform knows them) */
         { "-accel", { "-accel", "whp" } }, { "-display", { "-display", "none" } }, { "-close", { "-close", "poweroff" } }, { "-gditext", { "-gditext" } },
+        { "-menu", { "-menu", "always" } },
     };
     *n = 0;
     for (size_t i = 0; i < sizeof s / sizeof s[0]; i++)
@@ -279,8 +280,15 @@ static void roundtrip_tests(void)
     int run[200];
     int nn = chk_names(names, run, 200);
     CHECK(nn > 40 && nn < 200, "names: %d", nn);
-    static const char *const plat_keys[] = { "-accel", "-display", "-close", "-gditext" };
-    for (int i = 0; i < nn + 4; i++) {
+    static const char *const plat_keys[] = { "-accel", "-display", "-close", "-gditext", "-menu" };
+    const int npk = (int)(sizeof plat_keys / sizeof plat_keys[0]);
+    for (size_t c = 0; c < sizeof cfg_opts / sizeof cfg_opts[0]; c++) {   /* every vm.cfg key is covered below */
+        int kd = cfg_opts[c].kind, found = !strcmp(cfg_opts[c].key, "disk");
+        if (kd == CFG_INFO || kd == CFG_FORMAT || kd == CFG_GONE) continue;
+        for (int i = 0; i < nn + npk && !found; i++) found = !strcmp((i < nn ? names[i] : plat_keys[i - nn]) + 1, cfg_opts[c].key);
+        CHECK(found, "vm.cfg key %s is in no option table and no platform sample", cfg_opts[c].key);
+    }
+    for (int i = 0; i < nn + npk; i++) {
         const char *name = i < nn ? names[i] : plat_keys[i - nn];
         const char *w[24];
         int n;
@@ -311,7 +319,7 @@ static void roundtrip_tests(void)
     {
         const char *w[200];
         int n = 0;
-        for (int i = 0; i < nn + 4; i++) {
+        for (int i = 0; i < nn + npk; i++) {
             const char *name = i < nn ? names[i] : plat_keys[i - nn];
             if (!strcmp(name, "-profile") || !strcmp(name, "-noapic") || !strcmp(name, "-noagent") || !strcmp(name, "-kernel") ||
                 !strcmp(name, "-initrd") || !strcmp(name, "-append") || !strcmp(name, "-ide") || !strcmp(name, "-vbox-snapshot") ||

@@ -271,6 +271,40 @@ BEGIN
     PUSHBUTTON      "Cancel", IDCANCEL, 283, 229, 50, 14
 END
 
+IDD_IMPORTCMD DIALOGEX 0, 0, 460, 336
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Import a vslop command line"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "&Paste the command that starts vslop (vslop.exe ..., a few lines of a .bat file, or just its options), or open a .bat/.cmd file:", -1, 7, 5, 390, 16
+    PUSHBUTTON      "&Open...", IDC_IC_OPEN, 403, 5, 50, 14
+    EDITTEXT        IDC_IC_TEXT, 7, 22, 446, 50, ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL
+    LTEXT           "&Name:", -1, 7, 80, 60, 8
+    EDITTEXT        IDC_IC_NAME, 70, 78, 150, 13, ES_AUTOHSCROLL
+    LTEXT           "&Relative paths from:", -1, 230, 80, 86, 8
+    EDITTEXT        IDC_IC_CWD, 318, 78, 115, 13, ES_AUTOHSCROLL
+    PUSHBUTTON      "...", IDC_IC_CWD_B, 436, 78, 17, 13
+    LTEXT           "&images: folder:", -1, 7, 96, 60, 8
+    EDITTEXT        IDC_IC_IMAGES, 70, 94, 133, 13, ES_AUTOHSCROLL
+    PUSHBUTTON      "...", IDC_IC_IMAGES_B, 206, 94, 17, 13
+    LTEXT           "&disks: folder (vslop_mgr.py's names):", -1, 230, 96, 86, 8
+    EDITTEXT        IDC_IC_DISKS, 318, 94, 115, 13, ES_AUTOHSCROLL
+    PUSHBUTTON      "...", IDC_IC_DISKS_B, 436, 94, 17, 13
+    LTEXT           "Every option, as vslop.exe checks it:", -1, 7, 112, 300, 8
+    EDITTEXT        IDC_IC_MSGS, 7, 122, 446, 62, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL
+    AUTOCHECKBOX    "Windows guest: keep the hardware clock in local time (rtc = local; vslop's default is UTC since 2026-12-19)", IDC_IC_RTC, 7, 188, 446, 10
+    AUTORADIOBUTTON "Use the disks &where they are", IDC_IC_INPLACE, 7, 202, 140, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "&Move them into the VM's folder", IDC_IC_MOVE, 150, 202, 145, 10
+    AUTORADIOBUTTON "&Copy them into the VM's folder", IDC_IC_COPY, 300, 202, 153, 10
+    LTEXT           "", IDC_IC_FILES, 7, 214, 446, 16, SS_NOPREFIX
+    LTEXT           "vm.cfg that will be written:", -1, 7, 232, 220, 8
+    LTEXT           "The command the manager will run:", -1, 233, 232, 220, 8
+    EDITTEXT        IDC_IC_CFG, 7, 242, 220, 64, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_AUTOHSCROLL | WS_VSCROLL | WS_HSCROLL
+    EDITTEXT        IDC_IC_CMD, 233, 242, 220, 64, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL
+    DEFPUSHBUTTON   "&Import", IDOK, 347, 315, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 403, 315, 50, 14
+END
+
 #define VI_DESCRIPTION "vslop VM manager"
 #define VI_FILENAME "vslop-manager.exe"
 #include "versioninfo.rc"
