@@ -255,7 +255,7 @@ moves those lines under a new version heading (docs/RELEASING.md).
   files everything is built on, or the CI itself) and fuzzes only its
   changed targets; a merge into `bootstrap` runs the builds and a smoke
   test; the whole suite runs nightly when `bootstrap` moved, and a release
-  runs it on the tagged commit before it builds anything. Pushes to other
+  runs it on its commit before it makes the tag or builds anything. Pushes to other
   branches run nothing. The nightly fuzzing now includes the `snaptree`
   and `usbip` targets, which were missing from its list.
 - vslop-manager is titled **VirtualSlop VM Manager** (window, dialogs,

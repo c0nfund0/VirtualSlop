@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 name: Release
 
-# A numbered release (docs/RELEASING.md): runs the whole test suite on the
-# tagged commit (linux-tests.yml, mode full: the same jobs as the nightly
-# run), then builds the files from the tag in clean checkouts
+# A numbered release (docs/RELEASING.md): checks the tag name, version and
+# commit, runs the whole test suite on the commit (linux-tests.yml, mode
+# full: the same jobs as the nightly run), makes the tag (Run workflow)
+# only after that passed, then builds the files from the tag in clean
+# checkouts
 # (release-build.yml), attests them, and makes a DRAFT
 # GitHub release with the CHANGELOG section as its notes. It never
 # publishes: the owner reviews the draft and presses "Publish release".
@@ -11,8 +13,8 @@ name: Release
 # Two ways in, both only for people with write access:
 #   - a pushed tag vX.Y.Z or vX.Y.Z-rcN (git push origin v0.2.0);
 #   - Actions > Release > Run workflow with the tag name and the branch to
-#     tag (default bootstrap): the job makes the tag itself, for the owner
-#     without git. A tag made with the workflow's token starts no second
+#     tag (default bootstrap): the "tag" job makes the tag itself after
+#     the tests passed, for the owner without git. A tag made with the workflow's token starts no second
 #     run.
 # The tag must match src/version.h's number (an -rcN tag: the number it
 # leads to) and its commit must be on bootstrap. A tag with "-rc" gives a
@@ -42,12 +44,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  tag:
+  # Checks only; makes nothing. The tag is made (Run workflow) only after
+  # the tests passed, by the job "tag" below.
+  check:
     if: github.repository == 'c0nfund0/VirtualSlop'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: write   # workflow_dispatch: creates the tag
+      contents: read
       security-events: read   # the CodeQL gate
     outputs:
       tag: ${{ steps.check.outputs.tag }}
@@ -75,11 +79,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: sh tools/codeql_gate.sh --ref refs/heads/bootstrap
 
-      - name: Check the version, make the tag (Run workflow only)
+      - name: Check the version, the commit and an existing tag
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
           TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
           set -e
@@ -87,37 +90,69 @@ jobs:
           SHA=$(git rev-parse 'HEAD^{commit}')
           git merge-base --is-ancestor "$SHA" origin/bootstrap ||
             { echo "::error::$SHA is not on bootstrap: release only what was merged there"; exit 1; }
-          if [ "$EVENT" = workflow_dispatch ]; then
-            R=$GITHUB_REPOSITORY
-            if OBJ=$(gh api "repos/$R/git/ref/tags/$TAG" --jq '.object.type + " " + .object.sha' 2>/dev/null); then
-              read -r TYPE T <<<"$OBJ"
-              [ "$TYPE" = tag ] && T=$(gh api "repos/$R/git/tags/$T" --jq .object.sha)
-              [ "$T" = "$SHA" ] || { echo "::error::tag $TAG exists already, on $T, not on $SHA"; exit 1; }
-              echo "tag $TAG exists already on $SHA: building it again"
-            else
-              gh api -X POST "repos/$R/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$SHA" >/dev/null
-              echo "made tag $TAG on $SHA"
-            fi
+          R=$GITHUB_REPOSITORY
+          if OBJ=$(gh api "repos/$R/git/ref/tags/$TAG" --jq '.object.type + " " + .object.sha' 2>/dev/null); then
+            read -r TYPE T <<<"$OBJ"
+            [ "$TYPE" = tag ] && T=$(gh api "repos/$R/git/tags/$T" --jq .object.sha)
+            [ "$T" = "$SHA" ] || { echo "::error::tag $TAG exists already, on $T, not on $SHA"; exit 1; }
+            echo "tag $TAG exists on $SHA"
           fi
           { echo "tag=$TAG"; echo "sha=$SHA"; echo "label=${TAG#v}"; } >>"$GITHUB_OUTPUT"
 
-  # The full suite on the commit being released (about 60-90 minutes);
-  # nothing is built or published unless every job passes. Pull requests
-  # and pushes to bootstrap run only a selection or a smoke test
-  # (docs/CI_RUNNER.md), so this is where a release's commit is tested in
-  # full, besides the nightly run.
+  # The full suite on the commit being released (about 15 minutes: four
+  # jobs side by side); no tag is made and nothing is built or published
+  # unless every job passes. Pull requests and pushes to bootstrap run only
+  # a selection or a smoke test (docs/CI_RUNNER.md), so this is where a
+  # release's commit is tested in full, besides the nightly run.
   tests:
-    needs: tag
+    needs: check
     permissions:
       contents: read
       actions: read     # linux-tests.yml's plan job asks for it (used only nightly)
     uses: ./.github/workflows/linux-tests.yml
     with:
       mode: full
-      ref: ${{ needs.tag.outputs.sha }}
+      ref: ${{ needs.check.outputs.sha }}
+
+  # Run workflow: makes the tag now that the tests passed (a lightweight
+  # tag made with the workflow's token, which starts no second run). A
+  # pushed tag exists already; then this only passes the outputs on.
+  tag:
+    needs: [check, tests]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write   # workflow_dispatch: creates the tag
+    outputs:
+      tag: ${{ needs.check.outputs.tag }}
+      sha: ${{ needs.check.outputs.sha }}
+      version: ${{ needs.check.outputs.version }}
+      prerelease: ${{ needs.check.outputs.prerelease }}
+      label: ${{ needs.check.outputs.label }}
+    steps:
+      - name: Make the tag (Run workflow only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ needs.check.outputs.tag }}
+          SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          set -e
+          if [ "$EVENT" != workflow_dispatch ]; then echo "pushed tag $TAG on $SHA"; exit 0; fi
+          R=$GITHUB_REPOSITORY
+          # checked again: someone may have made it while the tests ran
+          if OBJ=$(gh api "repos/$R/git/ref/tags/$TAG" --jq '.object.type + " " + .object.sha' 2>/dev/null); then
+            read -r TYPE T <<<"$OBJ"
+            [ "$TYPE" = tag ] && T=$(gh api "repos/$R/git/tags/$T" --jq .object.sha)
+            [ "$T" = "$SHA" ] || { echo "::error::tag $TAG exists already, on $T, not on $SHA"; exit 1; }
+            echo "tag $TAG exists already on $SHA: building it again"
+          else
+            gh api -X POST "repos/$R/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$SHA" >/dev/null
+            echo "made tag $TAG on $SHA"
+          fi
 
   build:
-    needs: [tag, tests]
+    needs: tag
     permissions:
       contents: read
     uses: ./.github/workflows/release-build.yml
@@ -127,7 +162,7 @@ jobs:
       expect: ${{ needs.tag.outputs.version }} (${{ needs.tag.outputs.tag }})
 
   publish:
-    needs: [tag, tests, build]
+    needs: [tag, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

@@ -29,13 +29,14 @@ Development builds are never run on WHP before they are published. GitHub's
 3. **Start the release:** Actions > **Release** (left list) > **Run
    workflow** (right). "Use workflow from": `bootstrap`. "Tag": `v0.2.0`
    (or `v0.2.0-rc1` for a release candidate). "Branch or commit to tag":
-   `bootstrap`. Press the green **Run workflow**. The workflow makes the
-   tag on that commit, checks that it matches `src/version.h`, and builds.
-4. **Wait** for the run (about 2 hours: first the whole test suite on the
-   tagged commit, 60-90 minutes; then the build, about 40 minutes, since
-   OpenSSL and libtpms are built from source). It ends with a **draft**
-   release. If a test fails, nothing is built: fix it through a pull
-   request, delete the tag (below) and start again.
+   `bootstrap`. Press the green **Run workflow**. The workflow checks that
+   the tag matches `src/version.h`, runs the whole test suite on that
+   commit, and only when it passes makes the tag and builds.
+4. **Wait** for the run (about 20-25 minutes: the whole test suite, about
+   15 minutes in four jobs side by side; then the build, about 5 minutes).
+   It ends with a **draft** release. If a test fails, no tag is made and
+   nothing is built: fix the cause through a pull request and start
+   again.
 5. **Review the draft:** Code > Releases (right column) > the draft
    "VirtualSlop 0.2.0". Check the notes (the CHANGELOG section) and the
    files: two Windows zips, the Linux tarball, the tools ISO, `SHA256SUMS`.
@@ -57,7 +58,8 @@ anyway, the tag's creation starts the workflow (GitHub sends a tag push
 event for it; not tried here yet) and the files are added to that
 published release, with a warning in the run.
 
-If a run fails after making the tag: fix the cause, then run the
+If a run fails after making the tag (in the build or publish job): fix
+the cause, then run the
 workflow again with the same tag (it builds the existing tag when it is
 on the same commit). If the commit has to change, delete the tag first
 (Code > Tags > the tag > Delete; a published release of it, too).
@@ -85,7 +87,7 @@ agent doing the merge (after the full `make test`):
   `bootstrap` (a smoke test), the last nightly run, and the CodeQL gate
   (no open Critical or High alert; the release's first job checks it
   again and stops otherwise). The release itself then runs the whole
-  suite on the tagged commit before it builds anything.
+  suite on the commit before it tags or builds anything.
 - On WHP (the bench, docs/AGENT_HANDOFF.md): at least one Windows 11 and
   one Linux guest boot with the MSVC `vslop.exe` from CI and with the MinGW
   one; vslop-manager starts a VM.
@@ -96,16 +98,19 @@ A release candidate needs CI only; the WHP checks are what it is for.
 
 `.github/workflows/release.yml` (tag push or Run workflow):
 
-1. **tag**: no open Critical or High CodeQL alert on `bootstrap`
-   (`tools/codeql_gate.sh`); the name must be `vX.Y.Z` or `vX.Y.Z-rcN` and match
-   `src/version.h`; the commit must be on `bootstrap`; on Run workflow it
-   creates the tag (a lightweight tag made with the workflow's token,
-   which starts no second run).
+1. **check** (read-only, makes nothing): no open Critical or High CodeQL
+   alert on `bootstrap` (`tools/codeql_gate.sh`); the name must be
+   `vX.Y.Z` or `vX.Y.Z-rcN` and match `src/version.h`; the commit must be
+   on `bootstrap`; a tag of that name on another commit is refused.
 2. **tests** (`linux-tests.yml` called with `mode: full`, read-only):
-   the whole suite on the tagged commit, the same jobs as the nightly run
-   (four make-test jobs, sanitizers, windows-native, workflow-lint).
-   `build` and `publish` need it to pass.
-3. **build** (`release-build.yml`, read-only), from clean checkouts of the
+   the whole suite on that commit, the same jobs as the nightly run
+   (four make-test jobs, sanitizers, windows-native, workflow-lint),
+   about 15 minutes.
+3. **tag**, after the tests passed: on Run workflow it creates the tag
+   (a lightweight tag made with the workflow's token, which starts no
+   second run; refused if the name appeared on another commit meanwhile).
+   A pushed tag exists already.
+4. **build** (`release-build.yml`, read-only), from clean checkouts of the
    commit:
    - Ubuntu 24.04: `build/vslop` (glibc 2.39; libtpms static from
      `tools/fetch_libtpms.sh`, the system's OpenSSL 3 and SDL2 dynamic)
@@ -128,7 +133,7 @@ A release candidate needs CI only; the WHP checks are what it is for.
      `vslop-X.Y.Z-linux-x86_64.tar.gz`, `vslop-tools-X.Y.Z.iso`,
      `SHA256SUMS`; fixed file times, so the same commit gives the same
      archives.
-4. **publish**: GitHub artifact attestations (build provenance, Sigstore)
+5. **publish**: GitHub artifact attestations (build provenance, Sigstore)
    for every file, then `gh release create TAG --draft` (`--prerelease`
    for `-rc`) with the CHANGELOG section and a list of the files as notes.
    Never published by the workflow. Permissions: `contents: write`,
