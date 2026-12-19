@@ -411,3 +411,4 @@ svg .ah-a { fill: var(--accent); }
   .doc { display: block; }
   body { background: #fff; }
 }
+.nowrap { white-space: nowrap; }
