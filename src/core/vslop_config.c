@@ -185,10 +185,13 @@ static int cfg_item(void *ctx, int line, const char *key, const char *val, char 
         if (!cfg_push(a, out)) goto oom;
         return 1;
     }
-    if (o->kind == CFG_FLAG) {
+    int onoff_off = 0;   /* CFG_ONOFF = off: "-key off" */
+    if (o->kind == CFG_FLAG || o->kind == CFG_ONOFF) {
         if (val) {
-            if (!strcmp(val, "off") || !strcmp(val, "no") || !strcmp(val, "false") || !strcmp(val, "0")) return 1;
-            if (strcmp(val, "on") && strcmp(val, "yes") && strcmp(val, "true") && strcmp(val, "1")) {
+            if (!strcmp(val, "off") || !strcmp(val, "no") || !strcmp(val, "false") || !strcmp(val, "0")) {
+                if (o->kind == CFG_FLAG) return 1;
+                onoff_off = 1;
+            } else if (strcmp(val, "on") && strcmp(val, "yes") && strcmp(val, "true") && strcmp(val, "1")) {
                 snprintf(err, errn, "line %d: '%s' is a switch: no value, or on/off", line, key);
                 return 0;
             }
@@ -200,7 +203,12 @@ static int cfg_item(void *ctx, int line, const char *key, const char *val, char 
     char opt[CFG_MAX_KEY + 2];
     snprintf(opt, sizeof opt, "-%s", key);
     if (!cfg_push(a, cfg_strdup(opt, strlen(opt)))) goto oom;
-    if (o->kind == CFG_FLAG) return 1;
+    if (onoff_off && !cfg_push(a, cfg_strdup("off", 3))) goto oom;
+    if (o->kind == CFG_FLAG || o->kind == CFG_ONOFF) return 1;
+    if (o->kind == CFG_PATH && !strcmp(key, "tpm") && !strcmp(val, "none")) {   /* -tpm none: a word, not a file */
+        if (!cfg_push(a, cfg_strdup(val, 4))) goto oom;
+        return 1;
+    }
     size_t vl = strlen(val);
     char *out;
     if (o->kind == CFG_PATH) out = cfg_resolve(a, val, vl);

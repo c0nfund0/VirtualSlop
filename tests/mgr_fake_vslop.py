@@ -6,7 +6,9 @@ at once; -m 2: refuse poweroff (the manager must terminate it); -create P MB:
 make the file and exit. -serial tcp:A:P[,token=T]: says "fake serial
 hello" to each client (after its token line, if T).
 Like vslop since serial tokens, it holds "pipe:NAME[,token=SECRET]" (the
-manager looks for that before giving -serial a token)."""
+manager looks for that before giving -serial a token), and like vslop
+since the default TPM, "-tpm none: no TPM" (the manager then checks the
+default DISK.tpm file as it would a -tpm FILE)."""
 import json
 import socket
 import sys

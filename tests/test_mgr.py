@@ -363,6 +363,35 @@ def run_cases(addr, tok, port):
          '"-werror", "report"' in d and '"-disk-reserve", "500"' in d and '"-close", "background"' in d and '"-on-crash", "exit"' in d and '"-sandbox", "off"' in d and '"-hd-bus", "virtio"' in d and
          '"-audio", "wav:%s"' % os.path.join(B, "disks", "t6.wav") in d,
          "t6 got the real share paths, -nested, -kbd, -rtc, -vga, -uuid, -guest-tools, -bios-vars, -display, -attach, -werror, -disk-reserve, -close, -on-crash, -sandbox, -hd-bus and -audio: %r" % d[-800:])
+    # the defaults of 2026-12-19: -nested off, -agent off, -tpm none pass; the
+    # default TPM (-bios + -hda, no -tpm) is checked like a -tpm FILE: allowed
+    # next to a disk in --disks (nothing added), "-tpm none" where not allowed
+    c.cmd("kill t6")
+    k, t, _ = start("t6 latest -m 1 -nested off -agent off -agent -nested on -tpm none -fda disks:bootdemo.img")
+    case(k == "OK", "start t6 with -nested off, -agent off: %s" % t)
+    time.sleep(0.5)
+    k, t, d = c.cmd("log t6 100000")
+    d = d.decode() if d else ""
+    case('"-nested", "off", "-agent", "off", "-agent", "-nested", "on", "-tpm", "none"' in d, "on/off and -tpm none passed: %r" % d[-300:])
+    c.cmd("kill t6")
+    k, t, _ = start("t6 latest -m 1 -bios images:boot.iso -hda disks:b.img")
+    case(k == "OK", "start t6 with -bios -hda: %s" % t)
+    time.sleep(0.5)
+    k, t, d = c.cmd("log t6 100000")
+    d = d.decode() if d else ""
+    case('"-hda"' in d and '"-tpm"' not in d, "default TPM next to the disk: allowed, nothing added: %r" % d[-300:])
+    c.cmd("kill t6")
+    os.symlink(os.path.join(B, "outside", "secret.img"), os.path.join(B, "disks", "a.img.tpm"))
+    k, t, _ = start("t6 latest -m 1 -bios images:boot.iso -hda disks:a.img")
+    case(k == "OK", "start t6 whose default TPM would leave the folders: %s" % t)
+    time.sleep(0.5)
+    k, t, d = c.cmd("log t6 100000")
+    d = d.decode() if d else ""
+    case('"-tpm", "none"' in d, "default TPM outside the folders: -tpm none added: %r" % d[-300:])
+    c.cmd("kill t6")
+    os.remove(os.path.join(B, "disks", "a.img.tpm"))
+    k, t, _ = start("t6 latest -m 1 -nested maybe")
+    case(k == "ERR", "-nested with another word refused: %s" % t)
     for bad in ("-audio wav:../x.wav", "-audio alsa", "-audio"):
         k, t, _ = start("t7 latest -m 1 " + bad)
         case(k == "ERR", "%s refused: %s" % (bad, t))

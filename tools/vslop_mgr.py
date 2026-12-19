@@ -70,7 +70,9 @@ Rules start enforces (each instance is a vslop the guest may not escape):
   - only options vslop knows; every file argument resolves (symlinks and
     junctions followed) inside an allowed folder: read-only use in --images,
     --disks or the instance's folder; writing (-hda, -fda, -tpm, -bios-vars, -create,
-    -screenshot) in --disks or the instance's folder. A path is absolute, or
+    -screenshot) in --disks or the instance's folder. -bios + -hda without
+    -tpm: vslop's default TPM file (DISK.tpm) is checked the same way, and
+    -tpm none is passed where it would not be allowed. A path is absolute, or
     relative to the instance's folder, or images:REL / disks:REL
   - -share TAG=DIR[,ro][,reserve=MB]: DIR a folder below --disks (not --disks itself) or
     in the instance's folder; with ,ro below --images too; never holding or
@@ -113,20 +115,22 @@ WIN_DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$"} | \
     {"COM%d" % i for i in range(10)} | {"LPT%d" % i for i in range(10)}
 
 # vslop's options (src/vslop.c and src/vslop_kvm.c usage). Kind of value:
-#   None  a flag;  "ro"/"rw" a file read / written;  "out" a file vslop
+#   None  a flag;  "opt-onoff" a flag that may be followed by on or off
+#   (-nested, -agent: on by default since 2026-12-19);  "ro"/"rw" a file
+#   read / written;  "tpm" a file written, or none;  "out" a file vslop
 #   creates;  other strings: checked by check_value()
 OPTIONS = {
     "-m": "uint", "-smp": "smp", "-boot": "boot", "-append": "text",
     "-kernel": "ro", "-initrd": "ro", "-bios": "ro", "-cdrom": "ro", "-guest-tools": "ro",
-    "-hda": "rw", "-fda": "rw", "-tpm": "rw", "-bios-vars": "rw", "-bios-vars-from": "ro", "-screenshot": "out",
+    "-hda": "rw", "-fda": "rw", "-tpm": "tpm", "-bios-vars": "rw", "-bios-vars-from": "ro", "-screenshot": "out",
     "-create": "create",           # -create PATH MB: two values
     "-net": "net", "-control": "control", "-serial": "serial", "-accel": "accel",
     "-nofast": None, "-noapic": None, "-ahci": None, "-ide": None, "-usb": None,
-    "-nested": None, "-gditext": None, "-kbd": "kbd", "-rtc": "rtc", "-vga": "vga", "-share": "share", "-uuid": "uuid",
+    "-nested": "opt-onoff", "-gditext": None, "-kbd": "kbd", "-rtc": "rtc", "-vga": "vga", "-share": "share", "-uuid": "uuid",
     "-display": "display", "-attach": "attach", "-werror": "werror", "-disk-reserve": "uint", "-close": "close",
     "-on-crash": "oncrash", "-sandbox": "onoff",
     "-hd-bus": "hdbus", "-virtio-blk-empty": None,
-    "-agent": None, "-noagent": None, "-agent-dir": "agentdir", "-agent-clip": "agentmode", "-agent-files": "agentmode",
+    "-agent": "opt-onoff", "-noagent": None, "-agent-dir": "agentdir", "-agent-clip": "agentmode", "-agent-files": "agentmode",
     "-virtio-input": None, "-profile": "profile", "-audio": "audio",
     # Linux build only (scripted runs)
     "-keys": "text", "-expect": "text", "-waitfor": "text", "-failon": "text",
@@ -537,6 +541,11 @@ class Manager:
             kind = OPTIONS[opt]
             if kind is None:
                 out.append(opt); i += 1; continue
+            if kind == "opt-onoff":
+                out.append(opt); i += 1
+                if i < len(args) and args[i] in ("on", "off"):
+                    out.append(args[i]); i += 1
+                continue
             need = 2 if kind == "create" else 1
             if i + need >= len(args):
                 raise Refused("%s needs %d value%s" % (opt, need, "s" if need > 1 else ""))
@@ -544,12 +553,48 @@ class Manager:
                 path = self.resolve(args[i + 1], inst, "create")
                 self.check_value("uint", opt, args[i + 2], inst)
                 out += [opt, path, args[i + 2]]
+            elif kind == "tpm":
+                v = args[i + 1]
+                out += [opt, v if v == "none" else self.resolve(v, inst, "rw")]
             elif kind in ("ro", "rw", "out"):
                 out += [opt, self.resolve(args[i + 1], inst, kind)]
             else:
                 out += [opt, self.check_value(kind, opt, args[i + 1], inst)]
             i += 1 + need
+        self.default_tpm(out, inst)
         return out
+
+    TPM_DEFAULT_MARK = b"-tpm none: no TPM"   # in vslop's help since the default TPM (2026-12-19)
+
+    def knows_default_tpm(self, sha):
+        """Does this build give -bios + -hda a TPM by default (DISK.tpm)?"""
+        if not hasattr(self, "_tpm_def"):
+            self._tpm_def = {}
+        if sha not in self._tpm_def:
+            try:
+                with open(self.build_path(sha), "rb") as f:
+                    self._tpm_def[sha] = self.TPM_DEFAULT_MARK in f.read()
+            except OSError:
+                self._tpm_def[sha] = False
+        return self._tpm_def[sha]
+
+    def default_tpm(self, out, inst):
+        """vslop puts the TPM's state next to the disk (-hda's name + .tpm)
+        when -bios and -hda are given without -tpm: the same path rules as
+        an explicit -tpm (written, in --disks or the instance's folder, not
+        protected), and it counts as one of the instance's written files.
+        Refused there: -tpm none."""
+        if "-tpm" in out or "-bios" not in out or "-hda" not in out:
+            return
+        if "-profile" in out and out[out.index("-profile") + 1] == "secure":   # no default TPM there
+            return
+        if not self.knows_default_tpm(inst.build):
+            return
+        hda = out[out.index("-hda") + 1]
+        try:
+            self.resolve(hda + ".tpm", inst, "rw")
+        except Refused:
+            out += ["-tpm", "none"]
 
     # ------------------------------------------------------------ commands
     def cmd_start(self, words):

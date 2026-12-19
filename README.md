@@ -220,6 +220,39 @@ is made, in [docs/RELEASING.md](docs/RELEASING.md).
     vslop -create disk.img SIZE_MB
     vslop -compact disk.img|disk.vdi
 
+**Defaults (changed 2026-12-19):** what a VM gets without asking, and how
+to turn each off.
+
+- **Nested virtualization is on**: the guest sees VT-x / AMD-V and can run
+  its own hypervisor (Hyper-V, WSL2, KVM). `-nested off` (config `nested =
+  off`) turns it off. vslop turns it off by itself, with a one-line note,
+  where it cannot work: `-noapic`, `-profile secure`, a Windows that
+  refuses it, a Linux host whose `kvm_intel`/`kvm_amd` has `nested=0`.
+  While the guest has VMX/SVM switched on (a hypervisor runs in it), the
+  control port's `snapshot save` is refused.
+- **The guest agent's port is on** (virtio-serial, PCI 00:06.0: clipboard
+  and files with `vslop-agent` in the guest). `-agent off` (or `-noagent`;
+  config `agent = off`). Not with `-profile secure` unless `-agent`.
+- **The hardware clock is UTC** (`-rtc utc`). **Windows guests need `-rtc
+  local`** (config `rtc = local`), or their clock is off by the host's UTC
+  offset: Windows keeps local time in the hardware clock. Add it to every
+  existing Windows VM's command line or vm.cfg (vslop-manager writes it
+  into new Windows 11 VMs), or set Windows to UTC once from inside the
+  guest: `reg add HKLM\System\CurrentControlSet\Control\TimeZoneInformation
+  /v RealTimeIsUniversal /t REG_DWORD /d 1` and restart.
+- **The keyboard layout for typed text is Finnish/Swedish** (`-kbd fi`):
+  Ctrl+Shift+V and the control port's `keys`. `-kbd us` for a guest set to
+  the US layout.
+- **A TPM comes with UEFI and a disk**: with `-bios` and `-hda` and no
+  `-tpm`, the TPM's state is kept next to the disk in the disk's name +
+  `.tpm` (`win11.img.tpm`, `DEV.vbox.tpm`), created if missing, owner-only
+  like any `-tpm` file. `-tpm none` (config `tpm = none`): no TPM; `-tpm
+  FILE` as before. None for a read-only disk or `-vbox-snapshot` (a note
+  says why), none under `-profile secure` unless `-tpm FILE`, and none in a
+  build without libtpms (a note). An existing VM that used `-tpm FILE`
+  keeps using FILE; one that had no TPM gets one (`-tpm none` to keep it
+  without).
+
 | Option     | Meaning |
 |------------|---------|
 | `-config FILE` | Options from a config file (below); options after it on the command line win |
@@ -238,16 +271,18 @@ is made, in [docs/RELEASING.md](docs/RELEASING.md).
 | `-net user,host` | The same, and the guest may reach this host: 10.0.2.2 is the host's 127.0.0.1 (what `-net user` did before 2026-12-18, and QEMU's default). Only for a guest that needs it, such as the stable development instance that drives `vslop_mgr.py` (see below). In `-config`: `net = user,host`; in vslop-manager: Settings, "Guest can reach this computer". `,nohost`, the old way to ask for today's default, is still accepted and changes nothing |
 | `-net user,restrict=internet` | The public internet only: also refuses the LAN (10/8, 172.16/12, 192.168/16: router, NAS, printers), link-local 169.254/16 (a cloud host's metadata service at 169.254.169.254), carrier-grade NAT 100.64/10, 192.0.0/24 and 198.18/15. DNS through 10.0.2.3 still works. Combines with `host`. vslop-manager: "Block the local network (internet only)". The NAT carries no IPv6, so there are no IPv6 ranges to block |
 | `-net user,model=e1000e` | the Intel e1000e instead of virtio-net, the default since 2026-12-18 (combines with the options above). virtio-net has far fewer VM exits per packet and 64 KB TCP packets both ways; Linux has its driver, Windows needs NetKVM from the guest tools disc (`-guest-tools`) - use `model=e1000e` for a Windows guest without it, or for Windows setup |
-| `-kbd us\|fi` | The guest's keyboard layout, for text typed into it (Ctrl+Shift+V, the control port's `keys`): US (default) or Finnish/Swedish |
+| `-kbd fi\|us` | The guest's keyboard layout, for text typed into it (Ctrl+Shift+V, the control port's `keys`): Finnish/Swedish (default since 2026-12-19) or US. `-keys` on the Linux build always types US key words |
+| `-rtc utc\|local` | The guest's hardware clock: UTC (default since 2026-12-19, as Linux expects) or the host's local time (`local`: **Windows guests need it**, or Windows' RealTimeIsUniversal; see "Defaults" above) |
+| `-agent [on\|off]` | The guest agent's port (virtio-serial at PCI 00:06.0, 1AF4:1043): clipboard and files with `vslop-agent` in the guest. On by default since 2026-12-19 (before: only with `-guest-tools`); `-agent off` or `-noagent`: no port; under `-profile secure` only with `-agent`. See "Clipboard and files with the guest" |
 | `-usb`     | USB 3 controller with a tablet and keyboard: once the guest has a USB driver, the pointer follows the host's without capture |
 | `-virtio-input` | virtio keyboard and tablet (PCI 00:10.0 and 00:11.0). Keys and the pointer go to them once the guest's driver runs (Linux has it built in or as `virtio_input`; Windows: vioinput from the guest tools disc), before that to USB (`-usb`) or PS/2 as without them; the pointer follows the host's without capture. On by itself with `-profile secure`. vslop-manager: Settings, "virtio keyboard and tablet" |
 | `-audio [host\|none\|wav:FILE]` | Sound card: Intel HD Audio (PCI 00:1B.0) with a line-out codec; Linux (`snd-hda-intel`) and Windows have the driver built in (Windows: not tried yet). `host` (default): the host's speakers (Windows: waveOut; Linux: ALSA, only in builds made with its headers), `none`: the card works and the sound is dropped, `wav:FILE`: written to FILE. See "Sound" below. Off by default; refused by `-profile secure`. vslop-manager: Settings, "Sound card (HD Audio)" |
 | `-profile secure` | Only paravirtual devices, for guests you do not trust (see "The secure profile" below): needs `-bios`; virtio-gpu, virtio-input, virtio-net (internet only), the hard disk on virtio-blk; AHCI only for `-cdrom`/`-guest-tools`; no IDE, e1000e, USB. Options that would add a legacy device are refused |
-| `-tpm FILE` | TPM 2.0 (for UEFI firmware and the OS; Windows 11 needs one). Its permanent state (keys, NV memory) is kept in FILE, created if missing. **Keep FILE as safe as the disk image itself**: it holds the TPM's secrets, among them what protects BitLocker's keys and Windows Hello, so whoever has FILE and the disk can unlock the disk. Copy, back up and delete the two together; vslop makes FILE readable by its owner only: on Linux mode 0600, on Windows an access list of SYSTEM, Administrators and the user vslop runs as (and `-attach-owner`), cut from the folder's; a later save keeps it. vslop-manager also gives each VM's folder (vm.cfg, the TPM state, the disk, console.log) such an access list. Only in builds made with libtpms (see "Licences of linked libraries") |
+| `-tpm FILE\|none` | TPM 2.0 (for UEFI firmware and the OS; Windows 11 needs one). Its permanent state (keys, NV memory) is kept in FILE, created if missing. Default with `-bios` and a writable `-hda`: FILE = the disk's name + `.tpm` (since 2026-12-19); `-tpm none`: no TPM. **Keep FILE as safe as the disk image itself**: it holds the TPM's secrets, among them what protects BitLocker's keys and Windows Hello, so whoever has FILE and the disk can unlock the disk. Copy, back up and delete the two together; vslop makes FILE readable by its owner only: on Linux mode 0600, on Windows an access list of SYSTEM, Administrators and the user vslop runs as (and `-attach-owner`), cut from the folder's; a later save keeps it. vslop-manager also gives each VM's folder (vm.cfg, the TPM state, the disk, console.log) such an access list. Only in builds made with libtpms (see "Licences of linked libraries") |
 | `-share TAG=DIR[,ro][,reserve=MB]` | Shared folder: host folder DIR appears in the guest under the name TAG (virtio-fs; see "Shared folders" below). `,ro` makes it read-only; `,reserve=MB`: the guest's writes there fail (no space) while the host drive has less than MB free. Up to 8 |
 | `-smp`     | Number of virtual CPUs (needs the APIC; default 1) |
 | `-noapic`  | No local or I/O APIC, no ACPI tables: the 8259 PIC only. PCI devices interrupt through it (IRQ 10 and 11, level-triggered; the built-in BIOS routes them and leaves a `$PIR` table) |
-| `-nested`  | Nested virtualization, works on Windows with an AMD processor and a Linux guest (2026-12-17; Intel and KVM hosts not tried). The guest gets VT-x or AMD-V and can run its own hypervisor (KVM in a Linux guest). Windows: Intel on Windows 10+, AMD on Windows 11 / Server 2022+; needs the APIC. Linux: the host's `kvm_intel`/`kvm_amd` must have `nested=1`. Without it the guest sees no VT-x/AMD-V. `tools/nested_check.sh` checks from inside the guest |
+| `-nested [on\|off]` | Nested virtualization, **on by default since 2026-12-19**; works on Windows with an AMD processor and a Linux guest (2026-12-17; Intel not tried), and on a KVM host with `nested=1`. The guest gets VT-x or AMD-V and can run its own hypervisor (KVM in a Linux guest; Hyper-V, WSL2 or VBS in a Windows guest). Windows: Intel on Windows 10+, AMD on Windows 11 / Server 2022+; needs the APIC. Linux: the host's `kvm_intel`/`kvm_amd` must have `nested=1`. Where it cannot work it is off with a note (`-noapic`, `-profile secure`, a refusing host); an explicit `-nested` there is an error. `-nested off`: the guest sees no VT-x/AMD-V. `snapshot save` is refused while the guest has VMX/SVM on. `tools/nested_check.sh` checks from inside the guest |
 | `-control [ADDR:]PORT[,token=SECRET]` | Control port: another program types, clicks, takes screenshots, pauses the machine and reads registers and memory over TCP (see "Remote control" below). Off by default |
 | `-control pipe:NAME[,token=SECRET]` | The same on a local pipe only this user can open: Windows `\\.\pipe\vslop-NAME`, Linux the socket `$XDG_RUNTIME_DIR/vslop-NAME` (NAME with a `/`: that path); no token needed. May be given besides a TCP port; one session at a time over both |
 | `-snapdir DIR` | Where the control port's `snapshot save NAME` / `snapshot load NAME` keep their files (see "Remote control" below); default the working folder. NAME is always a bare file name, never a path |
@@ -718,9 +753,10 @@ guests need nothing (the kernel's virtio_blk).
 
 ### Clipboard and files with the guest (guest agent)
 
-`-agent` adds a virtio-serial port for a small program in the guest,
-`vslop-agent`, which shares the clipboard (text, both ways) and moves
-files. It is on by default with `-guest-tools`, which carries the agent:
+Every VM has a virtio-serial port (since 2026-12-19; `-agent off` takes it
+away) for a small program in the guest, `vslop-agent`, which shares the
+clipboard (text, both ways) and moves files. `-guest-tools` carries the
+agent:
 in Windows run the disc's `windows\install.cmd` as administrator (it
 installs the vioserial driver and starts the agent at every logon); in
 Linux run `sh linux/install.sh` from the disc as your desktop user, in a
@@ -741,7 +777,7 @@ whether it is connected.
   sent; zip them first. Existing files are never replaced.
 
 Options: `-agent-dir DIR`, `-agent-clip both|to-guest|from-guest|off`,
-`-agent-files both|to-guest|from-guest|off`, `-noagent`. The control port
+`-agent-files both|to-guest|from-guest|off`, `-agent off` (or `-noagent`). The control port
 has `agent` (status), `clipboard` / `clipboard set TEXT` and `drop NAME`
 (a file in `-agent-dir`). Design and protocol: docs/GUEST_AGENT.md;
 what a hostile guest can and cannot do: SECURITY.md "Guest agent".

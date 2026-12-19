@@ -59,16 +59,75 @@ static int dies(const char *opt, const char *val)
     return WIFSIGNALED(st);   /* the stub's die() aborts */
 }
 
+/* The same for a whole list (NULL-terminated, up to 8 words). */
+static int dies_list(const char *first, ...)
+{
+    const char *w[9] = { first };
+    va_list ap;
+    va_start(ap, first);
+    for (int k = 1; k < 8 && w[k - 1]; k++) w[k] = va_arg(ap, const char *);
+    va_end(ap);
+    fflush(NULL);
+    pid_t p = fork();
+    if (p == 0) {
+        if (!freopen("/dev/null", "w", stderr)) _exit(2);
+        parse(w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], (char *)NULL);
+        _exit(0);
+    }
+    int st = 0;
+    waitpid(p, &st, 0);
+    return WIFSIGNALED(st);
+}
+
 int main(void)
 {
+    /* the defaults (owner, 2026-12-19): nested on, -kbd fi, -rtc utc, no
+     * -tpm given (the default TPM is picked when the disk opens) */
+    CHECK(parse("-fda", "x", (char *)NULL) == -1);
+    CHECK(vm_opts.nested == 1 && vm_opts.nested_opt == 0);
+    CHECK(g_kbd_fi == 1 && g_rtc_utc == 1 && !g_tpm_path && !g_tpm_none);
+    /* their off switches */
+    CHECK(parse("-nested", "off", "-kbd", "us", "-rtc", "local", "-tpm", "none", "-fda", "x", (char *)NULL) == -1);
+    CHECK(vm_opts.nested == 0 && vm_opts.nested_opt == -1);
+    CHECK(g_kbd_fi == 0 && g_rtc_utc == 0 && !g_tpm_path && g_tpm_none);
+    CHECK(parse("-kbd", "fi", "-rtc", "utc", "-tpm", "t.tpm", "-fda", "x", (char *)NULL) == -1);
+    CHECK(g_kbd_fi == 1 && g_rtc_utc == 1 && !strcmp(g_tpm_path, "t.tpm") && !g_tpm_none);
+    CHECK(parse("-tpm", "t.tpm", "-tpm", "none", "-fda", "x", (char *)NULL) == -1 && !g_tpm_path && g_tpm_none);   /* the last wins */
+    CHECK(parse("-tpm", "none", "-tpm", "u.tpm", "-fda", "x", (char *)NULL) == -1 && !strcmp(g_tpm_path, "u.tpm") && !g_tpm_none);
+    g_tpm_path = NULL;
+    /* the guest agent: on by default, -agent off / -noagent turn it off, the last word wins */
+    CHECK(parse("-fda", "x", (char *)NULL) == -1); agent_setup(0); CHECK(g_vser == 1);
+    CHECK(parse("-agent", "off", "-fda", "x", (char *)NULL) == -1); agent_setup(1); CHECK(g_vser == 0);
+    CHECK(parse("-agent", "-fda", "x", (char *)NULL) == -1); agent_setup(0); CHECK(g_vser == 1);
+    CHECK(parse("-noagent", "-fda", "x", (char *)NULL) == -1); agent_setup(0); CHECK(g_vser == 0);
+    CHECK(parse("-noagent", "-agent", "on", "-fda", "x", (char *)NULL) == -1); agent_setup(0); CHECK(g_vser == 1);
+    /* -nested [on]: explicit; the last word wins (a -config line, then the command line) */
+    CHECK(parse("-nested", "-fda", "x", (char *)NULL) == -1 && vm_opts.nested == 1 && vm_opts.nested_opt == 1);
+    CHECK(parse("-nested", "on", "-fda", "x", (char *)NULL) == -1 && vm_opts.nested == 1 && vm_opts.nested_opt == 1);
+    CHECK(parse("-nested", "off", "-nested", "-fda", "x", (char *)NULL) == -1 && vm_opts.nested == 1);
+    CHECK(parse("--nested", "off", "-fda", "x", (char *)NULL) == -1 && vm_opts.nested == 0);
+    /* -noapic turns the default off; an explicit -nested with it is an error */
+    CHECK(parse("-noapic", "-fda", "x", (char *)NULL) == -1 && vm_opts.nested == 0);
+    CHECK(parse("-noapic", "-nested", "off", "-fda", "x", (char *)NULL) == -1 && vm_opts.nested == 0);
+    CHECK(dies("-nested", "-noapic"));
+    CHECK(dies("-nested", "on") == 0);
+    /* -profile secure: nested off; -nested off accepted, -nested [on] refused */
+    CHECK(parse("-profile", "secure", "-bios", "OVMF.fd", (char *)NULL) == -1 && vm_opts.nested == 0);
+    CHECK(parse("-profile", "secure", "-nested", "off", "-bios", "OVMF.fd", (char *)NULL) == -1 && vm_opts.nested == 0);
+    CHECK(dies_list("-profile", "secure", "-nested", "-bios", "OVMF.fd", (char *)NULL));
+    CHECK(dies_list("-profile", "secure", "-nested", "on", "-bios", "OVMF.fd", (char *)NULL));
+    g_profile_secure = 0;
+    memset(&vm_opts, 0, sizeof vm_opts);
+    g_vga_virtio = 1; g_usb = 0; g_ahci = 0;
+
     /* the machine table: plain values, switches, functions, hooks */
     CHECK(parse("-m", "64", "-hda", "a.img", "-cdrom", "c.iso", "-boot", "dc", "-smp", "4", "-usb",
-                "-noapic", "-nested", "-ahci", "-kbd", "fi", "-rtc", "utc", "-vga", "std",
+                "-noapic", "-ahci", "-kbd", "fi", "-rtc", "utc", "-vga", "std",
                 "-tpm", "t.tpm", "-snapdir", "snaps", "-werror", "report", "-on-crash", "exit",
                 "-sandbox", "off", "-hd-bus", "virtio", "-virtio-input", (char *)NULL) == -1);
     CHECK(vm_opts.ram_given && ram_size == (64u << 20));
     CHECK(vm_opts.hda && !strcmp(vm_opts.hda, "a.img") && !strcmp(vm_opts.cdrom, "c.iso"));
-    CHECK(!strcmp(boot_order, "dc") && g_ncpu == 4 && g_usb && vm_opts.noapic && vm_opts.nested && g_ahci);
+    CHECK(!strcmp(boot_order, "dc") && g_ncpu == 4 && g_usb && vm_opts.noapic && !vm_opts.nested && g_ahci);
     CHECK(g_kbd_fi && g_rtc_utc && !g_vga_virtio && !strcmp(g_tpm_path, "t.tpm") && !strcmp(g_snapdir, "snaps"));
     CHECK(!g_werror_stop && g_on_crash == VM_CRASH_EXIT && !g_sandbox && g_hd_bus == HD_BUS_VIRTIO && g_vinput);
     CHECK(plat_calls == 0);   /* the tables took everything */
@@ -113,7 +172,7 @@ int main(void)
         for (int j = 0; plat_keys[j]; j++) platform |= !strcmp(plat_keys[j], o->key);
         char opt[40];
         snprintf(opt, sizeof opt, "-%s", o->key);
-        const char *val = o->kind == CFG_FLAG ? NULL : !strcmp(o->key, "net") ? "user"
+        const char *val = (o->kind == CFG_FLAG || o->kind == CFG_ONOFF) ? NULL : !strcmp(o->key, "net") ? "user"
                         : !strcmp(o->key, "werror") ? "stop" : !strcmp(o->key, "on-crash") ? "stop" : !strcmp(o->key, "sandbox") ? "on"
                         : !strcmp(o->key, "kbd") ? "us" : !strcmp(o->key, "rtc") ? "utc"
                         : !strcmp(o->key, "vga") ? "virtio" : !strcmp(o->key, "hd-bus") ? "ahci"
