@@ -38,6 +38,15 @@ def guess(cmd):
     return 15
 
 
+# Tests that use what another test of the suite left in build/: the share of
+# the first gets the second too, right after it (the scripts' "needs ...
+# from tests/X" SKIP lines). test_linux_boot.sh runs before the suite in
+# every CI job, so it is not here.
+AFTER = {
+    "test_virtio_gpu_resize_linux.sh": "test_virtio_gpu_linux.sh",
+}
+
+
 def weights(path):
     w = {}
     if path and os.path.exists(path):
@@ -55,11 +64,20 @@ def split(cmds, n, known):
     """[[cmd...] per share]; heaviest first into the lightest share, each
     share then in the suite's own order."""
     order = {c: i for i, c in enumerate(cmds)}
+    base = {os.path.basename(test_changed.script_of(c) or c): c for c in cmds}
+    follow = {}   # first command -> [commands that need it]
+    for later, first in AFTER.items():
+        if later in base and first in base:
+            follow.setdefault(base[first], []).append(base[later])
+    tied = {c for cs in follow.values() for c in cs}
+
+    def w(c):
+        return known.get(c, guess(c)) + sum(known.get(x, guess(x)) for x in follow.get(c, []))
     load, shares = [0.0] * n, [[] for _ in range(n)]
-    for c in sorted(cmds, key=lambda c: (-known.get(c, guess(c)), order[c])):
+    for c in sorted((c for c in cmds if c not in tied), key=lambda c: (-w(c), order[c])):
         k = min(range(n), key=lambda i: (load[i], i))
-        shares[k].append(c)
-        load[k] += known.get(c, guess(c))
+        shares[k] += [c] + follow.get(c, [])
+        load[k] += w(c)
     return [sorted(s, key=order.get) for s in shares], load
 
 

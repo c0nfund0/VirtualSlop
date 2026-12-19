@@ -129,7 +129,7 @@ if [ -n "$pkgs" ] || [ -n "$root_rule" ]; then
             say "a system step failed (see above); the rest goes on"
         fi
     else
-        [ $no_root = 1 ] && say "not using sudo (--no-root). As root, run:" || say "no sudo here. As root, run:"
+        if [ $no_root = 1 ]; then say "not using sudo (--no-root). As root, run:"; else say "no sudo here. As root, run:"; fi
         [ -n "$pkgs" ] && echo "  $(pm_cmd "$pkgs")"
         if [ -n "$root_rule" ]; then
             echo "  echo '$RULE' > $RULE_FILE"
