@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: CodeQL gate
+
+# After every push to bootstrap: waits for GitHub's CodeQL default setup to
+# analyse the pushed commit, then fails if any open alert of security
+# severity Critical or High is left (tools/codeql_gate.sh; Medium and lower
+# are warnings). A release checks the same before it tags (release.yml).
+# Pull requests are gated by the branch ruleset "Require code scanning
+# results" (docs/CI_RUNNER.md), which the owner sets in the repository.
+
+on:
+  push:
+    branches: [bootstrap]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: codeql-gate
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    if: github.repository == 'c0nfund0/VirtualSlop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      security-events: read   # code-scanning analyses and alerts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: No open Critical or High CodeQL alert
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: sh tools/codeql_gate.sh --sha "$SHA" --wait 40

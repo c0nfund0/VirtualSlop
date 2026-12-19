@@ -75,7 +75,9 @@ agent doing the merge (after the full `make test`):
 
 - Linux: the full `make clean && make && make test`, every test passing or
   skipping with a reason (`tests/test_hardening.sh` included).
-- CI green on the commit: Linux tests (all jobs) and Windows build.
+- CI green on the commit: Linux tests (all jobs), Windows build, and the
+  CodeQL gate (no open Critical or High alert; the release's first job
+  checks it again and stops otherwise).
 - On WHP (the bench, docs/AGENT_HANDOFF.md): at least one Windows 11 and
   one Linux guest boot with the MSVC `vslop.exe` from CI and with the MinGW
   one; vslop-manager starts a VM.
@@ -86,7 +88,8 @@ A release candidate needs CI only; the WHP checks are what it is for.
 
 `.github/workflows/release.yml` (tag push or Run workflow):
 
-1. **tag**: the name must be `vX.Y.Z` or `vX.Y.Z-rcN` and match
+1. **tag**: no open Critical or High CodeQL alert on `bootstrap`
+   (`tools/codeql_gate.sh`); the name must be `vX.Y.Z` or `vX.Y.Z-rcN` and match
    `src/version.h`; the commit must be on `bootstrap`; on Run workflow it
    creates the tag (a lightweight tag made with the workflow's token,
    which starts no second run).

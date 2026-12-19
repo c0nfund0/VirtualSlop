@@ -41,6 +41,9 @@ every other; docs/CODING.md section 2 has each one in detail with examples.
    after. Before committing, audit your diff (working rule 11).
 10. Keep SECURITY.md "Open items" current: every open item has an owner and
     a target release.
+11. No open Critical or High CodeQL alert at a push or a release: fix it, or
+    dismiss it with its reason - a dismissal needs the owner's OK. CI's
+    "CodeQL gate" and the release check enforce it (tools/codeql_gate.sh).
 
 ## Working rules
 Numbered as before 2026-12-19; other files cite them by number.

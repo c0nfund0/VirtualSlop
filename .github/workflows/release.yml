@@ -46,6 +46,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write   # workflow_dispatch: creates the tag
+      security-events: read   # the CodeQL gate
     outputs:
       tag: ${{ steps.check.outputs.tag }}
       sha: ${{ steps.check.outputs.sha }}
@@ -66,6 +67,11 @@ jobs:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: No open Critical or High CodeQL alert (tools/codeql_gate.sh)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh tools/codeql_gate.sh --ref refs/heads/bootstrap
 
       - name: Check the version, make the tag (Run workflow only)
         id: check
