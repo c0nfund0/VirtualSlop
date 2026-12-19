@@ -170,18 +170,31 @@ shared folders, the guest's clock).
 ## Roadmap
 
 Done: the path to Windows 11 (UEFI, ACPI, AHCI, USB, network, several
-CPUs, TPM 2.0, Secure Boot). Next, roughly in this order:
+CPUs, TPM 2.0, Secure Boot). Written on 2026-12-19, so far run only on
+Linux or under Wine: the VM manager's new look with VirtualBox import, the
+VM window's menu bar and host key, screenshots and recording, VNC,
+several disks and network cards (`-drive`, `-nic`) and large pages for
+guest RAM.
+
+In work now:
+
+- **Disk snapshots** of a stopped VM (machine snapshots already hold RAM,
+  CPUs and devices, but not disk contents).
+- **Releases** with an update check.
+- **USB devices from the host** through
+  [usbipd-win](https://github.com/dorssel/usbipd-win).
+
+Next, roughly in this order:
 
 - **First Windows-host runs** of what so far ran only on Linux or under
-  Wine: the VM manager window, background VMs and Windows services, the
-  close dialog, sound through the host's speakers, and the virtio drivers
+  Wine: the parts above, background VMs and Windows services, the close
+  dialog, sound through the host's speakers, and the virtio drivers
   (viostor, NetKVM, vioinput, viogpudo) in a Windows guest.
 - **Hardening for untrusted guests** (Stage S): more review and fuzzing of
   guest-facing code, a stronger process sandbox on Windows, a written
   threat model.
-- **Snapshots** with Windows and desktop guests, and disk contents in
-  snapshots (qcow2).
-- **Networking**: bridged and VM-to-VM internal networks, several cards.
+- **Snapshots** with Windows and desktop guests.
+- **Networking**: bridged and VM-to-VM internal networks.
 - **Code structure**: the ongoing refactor towards
   [docs/CODING.md](docs/CODING.md), and a pilot of device code in Rust
   ([docs/RUST_PILOT.md](docs/RUST_PILOT.md)).

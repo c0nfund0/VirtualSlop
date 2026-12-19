@@ -130,10 +130,13 @@ vslop -bios OVMF.fd -hda win11.img -cdrom Win11_23H2.iso -tpm win11.tpm -rtc loc
       <div class="rail" id="stage-rail" data-needs-status></div>
       <div class="cols">
         <div>
-          <h3>Next</h3>
+          <h3>Now and next</h3>
           <ul>
-            <li>First Windows-host runs of what so far ran only on Linux or under Wine: the VM manager window,
-              background VMs and Windows services, sound, the virtio drivers in a Windows guest.</li>
+            <li>In work now: disk snapshots of a stopped VM, releases with an update check, and USB devices from
+              the host through usbipd-win.</li>
+            <li>First Windows-host runs of what so far ran only on Linux or under Wine: the VM manager beyond its
+              main window, the VM window's menus, recording, sound, VNC, several disks and network cards, large
+              pages, VirtualBox import, background VMs, the virtio drivers in a Windows guest.</li>
             <li>Hardening for untrusted guests: more review and fuzzing, a stronger process sandbox on Windows, a
               written threat model.</li>
           </ul>
@@ -141,8 +144,8 @@ vslop -bios OVMF.fd -hda win11.img -cdrom Win11_23H2.iso -tpm win11.tpm -rtc loc
         <div>
           <h3>Later</h3>
           <ul>
-            <li>Snapshots with Windows and desktop guests, and disk contents in snapshots (qcow2).</li>
-            <li>Bridged and VM-to-VM networks, several network cards.</li>
+            <li>Snapshots with Windows and desktop guests.</li>
+            <li>Bridged and VM-to-VM networks.</li>
             <li>The ongoing code restructuring, and a pilot of device code in Rust.</li>
           </ul>
         </div>
