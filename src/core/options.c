@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <setjmp.h>
 #include "core/vslop_config.h"
 #include "core/kbd_layout.h"
 #include "core/machine.h"
@@ -120,7 +121,7 @@ const OptDef opts_machine[] = {
              "            big working sets; no privilege, needs THP madvise or always on the\n"
              "            host. small: normal pages (default); large: refuse to start where THP is\n"
              "            off; auto: huge pages when it can, else normal with a note\n")),
-    OPT_H(nested_option,                            /* -nested [on|off] */
+    OPT_H("-nested", nested_option,
           WL("  -nested [on|off]  nested virtualization: the guest gets VT-x or AMD-V and can run\n"
              "            its own hypervisor (Hyper-V, WSL2, KVM). Off by default (a Windows guest\n"
              "            that sees it turns on its own Hyper-V: slower); needs the APIC.\n"
@@ -144,12 +145,13 @@ const OptDef opts_machine[] = {
           "  -ahci     -hda and -cdrom on the AHCI (SATA) controller, ports 0 and 1\n"
           "            (the default with -bios); -ide: on the IDE controller (default otherwise)\n"),
     OPT_F("-ide", &g_ahci, 0, NULL),
-    OPT_H(vblk_option, VBLK_USAGE),                 /* -hd-bus */
-    OPT_H(drive_option, DRIVE_USAGE),               /* -drive */
+    OPT_H("-hd-bus", vblk_option, VBLK_USAGE),
+    OPT_H("-virtio-blk-empty", vblk_option, NULL),
+    OPT_H("-drive", drive_option, DRIVE_USAGE),
     OPT_S("-vbox-snapshot", &vdi_snapshot,
           "  -hda MyVM.vbox  a VirtualBox VM's disk in its current state (snapshots included);\n"
           "            -vbox-snapshot NAME: as in that snapshot instead, writes kept in memory only\n"),
-    OPT_H(NULL,   /* -guest-tools [FILE]: opts_parse() itself (the platform's default FILE) */
+    OPT_H("-guest-tools", NULL,   /* -guest-tools [FILE]: opts_parse() itself (the platform's default FILE) */
           "  -guest-tools [FILE]  the guest tools disc (drivers, install scripts) as a\n"
           "            second, read-only CD drive beside -cdrom; FILE defaults to\n"
           "            vslop-tools.iso next to vslop. Build it: tools/make_guest_tools.py\n"),
@@ -173,14 +175,15 @@ const OptDef opts_machine[] = {
              "  -usb      USB 3 (xHCI) controller with a USB tablet and keyboard; in -keys,\n"
              "            \\U types on the USB keyboard, \\S back, \\pX,Y,B; moves the tablet\n"
              "            to X,Y (0-32767) with buttons B\n")),
-    OPT_H(hda_option, HDA_USAGE),                   /* -audio */
-    OPT_H(profile_option,                           /* -profile, -virtio-input */
+    OPT_H("-audio", hda_option, HDA_USAGE),
+    OPT_H("-virtio-input", profile_option,
           WL("  -virtio-input  virtio keyboard and tablet (PCI 00:10.0, 00:11.0): used once\n"
              "            the guest's driver runs (Linux built in; Windows: vioinput from\n"
              "            -guest-tools), before that USB or PS/2 as without it\n",
              "  -virtio-input  virtio keyboard and tablet (PCI 00:10.0, 00:11.0): used once\n"
              "            the guest's driver runs (Linux built in), before that USB or PS/2;\n"
-             "            \\U and \\p in -keys go to them too\n")
+             "            \\U and \\p in -keys go to them too\n")),
+    OPT_H("-profile", profile_option,
           "  -profile secure  only paravirtual devices: needs -bios (OVMF); virtio-gpu,\n"
           "            virtio-input, virtio-net (internet only), AHCI only for -cdrom;\n"
           "            no IDE, e1000e, USB; refuses options that would add them\n"),
@@ -204,7 +207,11 @@ const OptDef opts_machine[] = {
           "            (keys, NV memory) is kept in file F, created if missing. Default with\n"
           "            -bios and a writable -hda: F = the disk's name + .tpm (win11.img.tpm,\n"
           "            DEV.vbox.tpm); -tpm none: no TPM\n"),
-    OPT_H(agent_opt, AGENT_USAGE),                  /* -agent, -noagent, -agent-dir/-clip/-files */
+    OPT_H("-agent", agent_opt, AGENT_USAGE),
+    OPT_H("-noagent", agent_opt, NULL),
+    OPT_H("-agent-dir", agent_opt, NULL),
+    OPT_H("-agent-clip", agent_opt, NULL),
+    OPT_H("-agent-files", agent_opt, NULL),
     OPT_V("-share", opt_share, NULL,
           "  -share TAG=DIR[,ro][,reserve=MB]\n"
           WL("            shared folder (virtio-fs): host folder DIR; Windows guests:\n"
@@ -216,15 +223,17 @@ const OptDef opts_machine[] = {
     OPT_S("-snapdir", &g_snapdir,
           "  -snapdir DIR  where the control port's \"snapshot save/load NAME\" files are (default: the\n"
           "            working folder); NAME is always a bare file name, never a path\n"),
-    OPT_H(capture_option, CAPTURE_USAGE),           /* -record, -capture-dir */
-    OPT_H(vm_crash_option,                          /* -on-crash */
+    OPT_HR("-record", capture_option, CAPTURE_USAGE),   /* one run's: vslop-manager has a Record button */
+    OPT_H("-capture-dir", capture_option, NULL),
+    OPT_H("-on-crash", vm_crash_option,
           "  -on-crash stop|exit  the hypervisor fails or the guest does what vslop cannot handle:\n"
           "            stop = every CPU stops, the control port and window stay (stat says why;\n"
           "            reset or poweroff), exit = vslop ends; default stop with -control or a\n"
           "            window, else exit\n"),
-    OPT_H(disk_guard_option,                        /* -werror, -disk-reserve */
+    OPT_H("-werror", disk_guard_option,
           "  -werror stop|report  a disk write the host drive refuses (full): stop = pause the\n"
-          "            machine and retry it (default), report = the guest gets a disk error\n"
+          "            machine and retry it (default), report = the guest gets a disk error\n"),
+    OPT_H("-disk-reserve", disk_guard_option,
           "  -disk-reserve MB  pause the machine while the drive holding a writable disk image\n"
           "            has less than MB free (default 2048, 0 = off); resumes by itself\n"),
     OPT_END
@@ -270,8 +279,8 @@ static void nested_default(void)
 static int opt_try(const OptDef *o, int argc, char **argv, int *i)
 {
     const char *a = argv[*i];
-    if (o->kind == OPT_HOOK) return o->hook && o->hook(argc, argv, i);
     if (strcmp(a, o->name)) return 0;
+    if (o->kind == OPT_HOOK) return o->hook && o->hook(argc, argv, i);
     if (o->kind == OPT_SET) { *o->flag = o->val; return 1; }
     if (*i + 1 >= argc) return 0;   /* no value: not this option (usage) */
     const char *v = argv[++*i];
@@ -312,4 +321,117 @@ int opts_parse(int *argcp, char ***argvp, const OptPlat *p)
     nested_default();
     if (!vm_opts.hda && !vm_opts.fda && !vm_opts.cdrom && !vm_opts.kernel && !vm_opts.bios && !g_ndrives) { opts_usage(p); return 1; }
     return -1;
+}
+
+/* ------------------------------------------------------- -check-args */
+static jmp_buf *chk_jmp;        /* set while one option (or a final check) is parsed */
+static char chk_msg[512];
+
+void opts_check_die(const char *msg)
+{
+    if (!chk_jmp) return;
+    snprintf(chk_msg, sizeof chk_msg, "%s", msg);
+    for (char *c = chk_msg; *c; c++) if (*c == '\n' || *c == '\r' || *c == '\t') *c = ' ';
+    jmp_buf *j = chk_jmp;
+    chk_jmp = NULL;
+    longjmp(*j, 1);
+}
+
+static const OptDef *opt_entry(const OptPlat *p, const char *name)
+{
+    for (const OptDef *const *t = p->tables; *t; t++)
+        for (const OptDef *o = *t; o->kind >= 0; o++)
+            if (o->name && !strcmp(o->name, name)) return o;
+    return NULL;
+}
+/* vm, run or extra (options.h) */
+static const char *opt_class(const OptDef *o, const char *name)
+{
+    if (o && o->run) return "run";
+    const CfgOpt *c = cfg_find_opt(name + 1);
+    if (c && c->kind != CFG_INFO && c->kind != CFG_FORMAT && c->kind != CFG_GONE) return "vm";
+    return o ? "extra" : "run";   /* a platform option vm.cfg has no key for: -keys, -attach... */
+}
+
+/* What a run would do with argv, option by option (options.h). The words
+ * are those of the command line itself: no -config expansion (refused:
+ * a VM file is imported as a folder, not as a command line). */
+int opts_check(int argc, char **argv, const OptPlat *p)
+{
+    static jmp_buf jb;
+    static int i, start;        /* static: kept across longjmp */
+    static const OptDef *o;
+    static const char *cls;
+    static char name[64];
+    setvbuf(stdout, NULL, _IOFBF, 1 << 16);   /* one block, not mixed into stderr's notes */
+    printf("vslop-check 1 %s\n", p->version);
+    for (i = 1; i < argc; i++) {
+        start = i;
+        if (argv[i][0] == '-' && argv[i][1] == '-' && argv[i][2]) argv[i]++;
+        const char *a = argv[i];
+        snprintf(name, sizeof name, "%s", a);
+        o = opt_entry(p, a);
+        cls = opt_class(o, a);
+        if (a[0] != '-' || !a[1]) {   /* the Linux build takes a bare name as -fda; a VM should say -fda */
+            printf("unknown\t%d\n", i);
+            continue;
+        }
+        if (!strcmp(a, "-version") || !strcmp(a, "-help") || !strcmp(a, "-h") || !strcmp(a, "-check-args")) {
+            printf("ok\t%d\t1\trun\t%s\n", i, a);
+            continue;
+        }
+        if (!strcmp(a, "-create") || !strcmp(a, "-compact")) {   /* tools, not a VM; never run here */
+            int n = !strcmp(a, "-create") ? 3 : 2;
+            if (i + n - 1 >= argc) n = argc - i;
+            printf("ok\t%d\t%d\trun\t%s\n", i, n, a);
+            i += n - 1;
+            continue;
+        }
+        if (!strcmp(a, "-config")) {
+            int n = i + 1 < argc ? 2 : 1;
+            printf("bad\t%d\t%d\trun\t%s\ta VM file: vslop-manager imports a command line, not -config (copy the VM's folder into the library instead)\n", i, n, a);
+            i += n - 1;
+            continue;
+        }
+        if (!strcmp(a, "-guest-tools")) {   /* as opts_parse(): FILE only when the next word is not an option */
+            int n = i + 1 < argc && argv[i + 1][0] != '-' ? 2 : 1;
+            printf("ok\t%d\t%d\t%s\t%s\n", i, n, n == 2 ? "vm" : "extra", a);   /* vm.cfg's guest-tools needs a FILE */
+            i += n - 1;
+            continue;
+        }
+        static int taken, rc;
+        taken = 0; rc = -1;
+        chk_jmp = &jb;
+        if (setjmp(jb)) {
+            chk_jmp = NULL;
+            int n = i - start + 1;
+            if (n < 1) n = 1;
+            if (start + n > argc) n = argc - start;
+            printf("bad\t%d\t%d\t%s\t%s\t%s\n", start, n, cls, name, chk_msg);
+            i = start + n - 1;
+            continue;
+        }
+        for (const OptDef *const *t = p->tables; *t && !taken; t++)
+            for (const OptDef *e = *t; e->kind >= 0 && !taken; e++)
+                taken = opt_try(e, argc, argv, &i);
+        if (!taken && strcmp(a, "-create")) taken = p->option(argc, argv, &i, &rc);
+        chk_jmp = NULL;
+        if (taken) printf("ok\t%d\t%d\t%s\t%s\n", start, i - start + 1, cls, name);
+        else if (o) printf("bad\t%d\t1\t%s\t%s\t%s needs a value\n", start, cls, name, name);
+        else printf("unknown\t%d\n", start);
+    }
+    /* the options together, as opts_parse() ends */
+    static int step;
+    for (step = 0; step < 3; step++) {
+        chk_jmp = &jb;
+        if (setjmp(jb)) { chk_jmp = NULL; printf("error\t%s\n", chk_msg); continue; }
+        if (step == 0) profile_finish(argc, argv);
+        else if (step == 1) nested_default();
+        else if (!vm_opts.hda && !vm_opts.fda && !vm_opts.cdrom && !vm_opts.kernel && !vm_opts.bios && !g_ndrives)
+            printf("error\tnothing to start from: give -hda, -cdrom, -fda, -drive, -bios or -kernel\n");
+        chk_jmp = NULL;
+    }
+    printf("end\n");
+    fflush(stdout);
+    return 0;
 }

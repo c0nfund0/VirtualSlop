@@ -29,7 +29,7 @@ static int opt_vnc(const char *v)
 }
 
 const OptDef opts_ctl[] = {
-    OPT_V("-control", opt_control, NULL,
+    OPT_VR("-control", opt_control, NULL,   /* run: vslop-manager adds its own pipe */
           "  -control [ADDR:]PORT[,token=SECRET]  control port: another program types, clicks,\n"
           WL("            takes screenshots, reads registers and memory (tools\\vslop_ctl.py);\n",
              "            takes screenshots, reads registers and memory (tools/vslop_ctl.py);\n")
@@ -43,7 +43,7 @@ const OptDef opts_ctl[] = {
              "            $XDG_RUNTIME_DIR/vslop-NAME (NAME with a '/': that path), mode 0600,\n"
              "            this user only (no token needed); may be given besides a TCP port\n")),
     OPT_V("-vnc", opt_vnc, NULL, VNC_USAGE),
-    OPT_V("-serial", opt_serial, "-serial: expected tcp:[ADDR:]PORT[,token=SECRET] or pipe:NAME[,token=SECRET]",
+    OPT_VR("-serial", opt_serial, "-serial: expected tcp:[ADDR:]PORT[,token=SECRET] or pipe:NAME[,token=SECRET]",
           WL("  -serial tcp:[ADDR:]PORT[,token=T]  COM1 on a TCP port (one client) instead of this\n"
              "            console; with token=, the client's first line must be T\n"
              "  -serial pipe:NAME[,token=T]  COM1 on \\\\.\\pipe\\vslop-NAME (this user only), as\n"

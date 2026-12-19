@@ -680,30 +680,18 @@ has_boot:;
         return 0;
     }
     /* the command line */
-    static char extra[64][MGR_PATH];
-    const char *args[80];
-    char exe8[WPATH], cfg8[WPATH];
+    static char store[MGR_RUN_ARGS][MGR_PATH];
+    const char *args[MGR_RUN_ARGS];
+    char exe8[WPATH], cfg8[WPATH], fname[MGR_NAME * 3];
     wchar_t cfg[WPATH];
     join_w(cfg, it->dir, L"vm.cfg");
     w2u(g_vslop, exe8, sizeof exe8);
     w2u(cfg, cfg8, sizeof cfg8);
-    int na = 0;
-    args[na++] = exe8;
-    args[na++] = "-config";
-    args[na++] = cfg8;
+    w2u(vm_folder_name(it), fname, sizeof fname);
     char why[300];
     if (vm->extra[0] && !mgr_extra_ok(vm->extra, why, sizeof why)) { snprintf(err, errn, "%s", why); return 0; }
-    char att_id[MGR_ID_MAX + 1], fname[MGR_NAME * 3];
-    w2u(vm_folder_name(it), fname, sizeof fname);
-    mgr_attach_id(vm->name[0] ? vm->name : fname, att_id, sizeof att_id);   /* as manager_service_win.h's vm_ids() */
-    args[na++] = "-attach";          /* Open screen, and Shut down without a control port */
-    args[na++] = att_id;
-    char ctl_pipe[MGR_ID_MAX + 8];
-    snprintf(ctl_pipe, sizeof ctl_pipe, "pipe:%s", att_id);
-    args[na++] = "-control";         /* the manager's own: Reset, Shut down (this user only, no token) */
-    args[na++] = ctl_pipe;
-    int ne = mgr_split_args(vm->extra, extra, 64);
-    for (int i = 0; i < ne; i++) args[na++] = extra[i];
+    int na = mgr_run_args(vm, fname, exe8, cfg8, args, store, MGR_RUN_ARGS);
+    if (na < 0) { snprintf(err, errn, "Extra options: too many, or one is too long."); return 0; }
     static wchar_t cmd[32768];
     if (!build_cmdline(args, na, cmd, 32768)) { snprintf(err, errn, "The command line is too long."); return 0; }
 

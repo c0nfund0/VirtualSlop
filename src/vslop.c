@@ -111,6 +111,7 @@ void die(const char *fmt, ...)
     va_start(a, fmt);
     vsnprintf(b, sizeof b, fmt, a);
     va_end(a);
+    opts_check_die(b);   /* -check-args: reported, and the check goes on */
     console_restore();
     fprintf(stderr, "%svslop: %s\n", g_serial ? "\n" : "", b);
     if (!g_serial && !g_headless) MessageBoxA(NULL, b, "vslop", MB_ICONERROR);
@@ -3679,6 +3680,7 @@ static int vslop_main(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "-check-args")) return opts_check(argc - 1, argv + 1, &win_plat);   /* vslop-manager's import */
     int r = svc_dispatch(argc, argv, vslop_main);   /* -service NAME: the SCM runs vslop_main() */
     return r >= 0 ? r : vslop_main(argc, argv);
 }
