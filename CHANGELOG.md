@@ -12,6 +12,23 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+- vslop-manager: a **Captures** window (toolbar button) lists the
+  selected VM's screenshots and recordings (its capture folder) with
+  thumbnails, kind, date and size, newest first, and opens, renames
+  (the extension stays; a taken name is refused) and deletes them (to the
+  Recycle Bin), or shows one in Explorer. Names from the folder are
+  treated as untrusted (SECURITY.md "Screenshots and recording"). Run
+  under Wine only; never on Windows.
+- Live snapshots: on a VM started from its folder (`-config`, as the
+  manager starts it) `snapshot save/load NAME` hold the disks together
+  with the running state - disk snapshots (snapshots.cfg) with a state
+  file `Snapshots/{UUID}.state` each. Not yet run on Windows.
+- The manager's Snapshots window and `vslop snapshot NAME take|restore`
+  work on a running VM: it takes or restores its disks with its running
+  state and runs on (control port `snapshot take|restore`). Deleting a
+  snapshot still needs the VM powered off. Not yet run on Windows.
+
 ### Changed
 - Machine snapshots (`snapshot save/load` on the control port) have no
   4 GB RAM limit any more: the file is written and read in pieces, and a
@@ -28,15 +45,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
   memory for it. A read that fails part-way through the RAM leaves the
   machine stopped as crashed (reset it).
 
-### Added
-- Live snapshots: on a VM started from its folder (`-config`, as the
-  manager starts it) `snapshot save/load NAME` hold the disks together
-  with the running state - disk snapshots (snapshots.cfg) with a state
-  file `Snapshots/{UUID}.state` each. Not yet run on Windows.
-- The manager's Snapshots window and `vslop snapshot NAME take|restore`
-  work on a running VM: it takes or restores its disks with its running
-  state and runs on (control port `snapshot take|restore`). Deleting a
-  snapshot still needs the VM powered off. Not yet run on Windows.
+### Security
+- The TPM's state file (`-tpm`, or the default DISK.tpm) is written at
+  most once a second, at once before a snapshot, and at exit, instead of in
+  full (with an fsync) after every NV write a guest makes: a guest looping
+  NV writes could otherwise wear the host's SSD (SEC-013). If vslop itself
+  crashes, the file can miss the last second of TPM changes.
 
 ## [0.2.1] - 2026-12-19
 

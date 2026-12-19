@@ -431,6 +431,7 @@ static void update_buttons(void)
     }
     ui_tb_enable(IDC_DELETE, i >= 0 && !run && svc < 0);
     ui_tb_enable(IDC_FOLDER, i >= 0);
+    ui_tb_enable(IDC_CAPTS, ok);
     ui_tb_enable(IDC_SNAPS, ok);   /* the window says why its actions are off while the VM runs */
     ui_tb_enable(IDC_LOG, i >= 0);
     ui_details_update();
@@ -2691,6 +2692,8 @@ static void do_import(void)
 
 #include "manager_service_win.h"   /* services, Open screen, Shut down */
 #include "manager_snap_win.h"      /* the Snapshots window */
+#include "manager_capt.h"          /* the Captures window: names, folder, sorting */
+#include "manager_capt_win.h"      /* the Captures window */
 
 static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 {
@@ -2784,6 +2787,7 @@ static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         case IDC_FOLDER: { int i = selected(); if (i >= 0) ShellExecuteW(d, L"open", g_vms[i].dir, NULL, NULL, SW_SHOWNORMAL); return TRUE; }
         case IDC_LOG: { int i = selected(); if (i >= 0) show_log(g_vms[i].dir); return TRUE; }
         case IDC_SNAPS: do_snapshots(); return TRUE;
+        case IDC_CAPTS: do_captures(); return TRUE;
         case IDC_PREFS:
             if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_PREFS), d, prefs_proc, 0) == IDOK) { list_refresh(NULL); reattach_all(); list_refresh(NULL); }
             return TRUE;
@@ -3661,6 +3665,98 @@ static int selftest(const wchar_t *libarg)
         ST(td != NULL, "take dialog");
         if (td) { join_w(p, lib, L"dialog-snapshot-take.bmp"); ST(save_bmp(td, p), "take dialog picture"); DestroyWindow(td); }
     }
+    /* 12b. the Captures window: a VM's capture folder with two pictures,
+     * a recording, hostile and unlisted entries; thumbnails, sorting,
+     * Rename (good, taken, a path) and Delete to the Recycle Bin */
+    {
+        wchar_t cdir[WPATH], sdir[WPATH], f[WPATH];
+        join_w(cdir, lib, L"Capt VM");
+        CreateDirectoryW(cdir, NULL);
+        static const char ccfg[] = "format = 2\nname = Capt VM\nfda = boot.img\n";
+        join_w(f, cdir, L"vm.cfg"); write_file_w(f, ccfg, sizeof ccfg - 1);
+        join_w(sdir, cdir, L"screenshots");
+        CreateDirectoryW(sdir, NULL);
+        static const char red[] = "\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x08\x00\x00\x00\x06\x08\x02\x00\x00\x00\x71\x67\x48\xac\x00\x00\x00\x11\x49\x44\x41\x54\x78\xda\x63\xb8\xa3\xa1\x81\x15\x31\x0c\xa4\x04\x00\x9e\x06\x38\x41\xe8\x1b\x53\xbd\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+        static const char blue[] = "\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x06\x00\x00\x00\x08\x08\x02\x00\x00\x00\x55\xa4\x19\x6f\x00\x00\x00\x11\x49\x44\x41\x54\x78\xda\x63\xd0\x08\xb8\x83\x86\x18\x06\x83\x10\x00\xcc\xe6\x3f\xc1\x07\xd3\x23\x64\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+        static const char huge[] = "\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x4e\x20\x00\x00\x4e\x20\x08\x02\x00\x00\x00\x6c\x12\xd1\x6e\x00\x00\x00\x08\x49\x44\x41\x54\x78\xda\x03\x00\x00\x00\x00\x01\x6f\xdd\xc9\x91\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+        static const struct { const wchar_t *name; const char *data; size_t n; int age; } cf[] = {
+            { L"vslop-20261219-101500.png", red, sizeof red - 1, 3 }, { L"vslop-20261219-101600.png", blue, sizeof blue - 1, 1 },
+            { L"rec.mp4", "not a video", 11, 2 }, { L"broken.png", "\x89PNG garbage", 12, 4 }, { L"huge.png", huge, sizeof huge - 1, 5 },
+            { L"notes.txt", "x", 1, 0 }, { L"x\x202Egnp.exe.png", "x", 1, 0 },
+        };
+        FILETIME now;
+        GetSystemTimeAsFileTime(&now);
+        for (size_t q = 0; q < sizeof cf / sizeof cf[0]; q++) {
+            join_w(f, sdir, cf[q].name);
+            HANDLE h = CreateFileW(f, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+            DWORD put = 0;
+            if (h == INVALID_HANDLE_VALUE) continue;
+            WriteFile(h, cf[q].data, (DWORD)cf[q].n, &put, NULL);
+            ULARGE_INTEGER t = { { now.dwLowDateTime, now.dwHighDateTime } };
+            t.QuadPart -= (ULONGLONG)cf[q].age * 600000000ull;   /* minutes ago */
+            FILETIME ft = { t.LowPart, t.HighPart };
+            SetFileTime(h, NULL, NULL, &ft);
+            CloseHandle(h);
+        }
+        join_w(f, sdir, L"folder.png"); CreateDirectoryW(f, NULL);
+        wchar_t lnk[WPATH];
+        join_w(lnk, sdir, L"link.png");
+        join_w(f, sdir, L"vslop-20261219-101500.png");
+        typedef BOOLEAN (WINAPI *MkLink)(LPCWSTR, LPCWSTR, DWORD);
+        MkLink mk = (MkLink)(void (*)(void))GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "CreateSymbolicLinkW");
+        DWORD la = mk && mk(lnk, f, 0x2 /* SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE */) ? GetFileAttributesW(lnk) : INVALID_FILE_ATTRIBUTES;
+        int linked = la != INVALID_FILE_ATTRIBUTES && (la & FILE_ATTRIBUTE_REPARSE_POINT);
+        list_refresh(NULL);
+        int k = find_vm("Capt VM");
+        ST(k >= 0, "the captures test VM is listed");
+        HWND cd = k >= 0 ? CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_CAPTS), mw, capt_proc, (LPARAM)&g_vms[k]) : NULL;
+        ST(cd != NULL, "captures window");
+        if (cd) {
+            SetWindowPos(cd, NULL, 0, 0, 820, 520, SWP_NOZORDER | SWP_NOMOVE);
+            HWND lv = GetDlgItem(cd, IDC_CA_LIST);
+            ST(g_cw.n == 5 && ListView_GetItemCount(lv) == 5, "five captures listed (not .txt, a folder, a direction override, a link): %d", g_cw.n);
+            ST(g_cw.n == 5 && !strcmp(g_cw.f[0].name, "vslop-20261219-101600.png") && !strcmp(g_cw.f[1].name, "rec.mp4") &&
+               !strcmp(g_cw.f[4].name, "huge.png"), "newest first: %s, %s ... %s", g_cw.n ? g_cw.f[0].name : "", g_cw.n > 1 ? g_cw.f[1].name : "", g_cw.n > 4 ? g_cw.f[4].name : "");
+            if (linked) for (int q = 0; q < g_cw.n; q++) ST(strcmp(g_cw.f[q].name, "link.png"), "a symbolic link is not listed");
+            else say("note: no symbolic link could be made here: the link check is not run");
+            for (int q = 0; q < g_cw.n; q++) capt_image(q);
+            int good = 0, generic = 0;
+            for (int q = 0; q < g_cw.n; q++) {
+                if (g_cw.f[q].thumb >= 0) good++;
+                if (!strcmp(g_cw.f[q].name, "broken.png") || !strcmp(g_cw.f[q].name, "huge.png")) generic += g_cw.f[q].thumb == -2;
+            }
+            ST(good == 2 && generic == 2 && ImageList_GetImageCount(g_cw.il) == 4, "two thumbnails made, the broken and the oversized picture get the icon: %d %d %d",
+               good, generic, ImageList_GetImageCount(g_cw.il));
+            ListView_SetItemState(lv, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+            capt_update(cd);
+            ST(IsWindowEnabled(GetDlgItem(cd, IDC_CA_OPEN)) && IsWindowEnabled(GetDlgItem(cd, IDC_CA_RENAME)) && IsWindowEnabled(GetDlgItem(cd, IDC_CA_DELETE)),
+               "a file selected: Open, Rename and Delete on");
+            char st[600];
+            get_text8(cd, IDC_CA_STATUS, st, sizeof st);
+            ST(strstr(st, "5 files in") && strstr(st, "screenshots"), "status: %s", st);
+            join_w(p, lib, L"captures.bmp"); ST(save_bmp(cd, p), "captures window picture");
+            capt_open_file(cd);
+            ST(!capt_rename_to(cd, 0, "..\\outside") && strstr(g_st_last_ask, "cannot contain"), "rename to a path refused: %s", g_st_last_ask);
+            ST(!capt_rename_to(cd, 0, "vslop-20261219-101500") && strstr(g_st_last_ask, "already"), "rename onto another file refused: %s", g_st_last_ask);
+            join_w(f, sdir, L"vslop-20261219-101500.png");
+            ST(file_exists_w(f), "the other file is still there");
+            ST(capt_rename_to(cd, 0, "Desktop") && capt_sel(cd) >= 0 && !strcmp(g_cw.f[capt_sel(cd)].name, "Desktop.png"), "renamed, still selected: %s", g_st_last_ask);
+            join_w(f, sdir, L"Desktop.png");
+            wchar_t f2[WPATH];
+            join_w(f2, sdir, L"vslop-20261219-101600.png");
+            ST(file_exists_w(f) && !file_exists_w(f2), "the file has its new name on disk");
+            int r = -1;
+            for (int q = 0; q < g_cw.n; q++) if (!strcmp(g_cw.f[q].name, "rec.mp4")) r = q;
+            ST(r >= 0 && capt_delete(cd, r) && g_cw.n == 4, "the recording deleted: %d left (%s)", g_cw.n, g_st_last_ask);
+            join_w(f, sdir, L"rec.mp4");
+            ST(!file_exists_w(f), "rec.mp4 is gone from the folder");
+            DestroyWindow(cd);
+        }
+        char tn[CAPT_NAME_MAX + 1] = "vslop-20261219-101500.png";
+        HWND rd = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_CAPTREN), mw, capt_ren_proc, (LPARAM)tn);
+        ST(rd != NULL, "rename dialog");
+        if (rd) { join_w(p, lib, L"dialog-capture-rename.bmp"); ST(save_bmp(rd, p), "rename dialog picture"); DestroyWindow(rd); }
+    }
     /* 13. AUD-07: a VM folder that came into the library with the
      * library's (inherited) access list is made private by the scan, once,
      * and a start is refused when that cannot be done. Wine 6 keeps no
@@ -3737,7 +3833,7 @@ static int selftest(const wchar_t *libarg)
         }
     }
     list_refresh(dir1);
-    SetWindowPos(mw, NULL, 0, 0, 980, 600, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
+    SetWindowPos(mw, NULL, 0, 0, 1060, 600, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
     layout_main();
     join_w(p, lib, L"window-details.bmp");
     ST(save_bmp(mw, p), "main window picture with the details");

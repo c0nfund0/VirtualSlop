@@ -508,7 +508,11 @@ Device status in one line each (Linux/KVM):
   (Ubuntu's kernel + OVMF: file made 0600, tpm0; `-tpm none`; read-only
   disk)): CRB at FED40000h (`src/dev/dev_tpm.c`) with libtpms
   behind it (commands on a worker thread off the device lock since WP-J,
-  2026-12-19; START reads 1 until done), ACPI `TPM2` + DSDT `MSFT0101`, permanent state in FILE. Only in
+  2026-12-19; START reads 1 until done), ACPI `TPM2` + DSDT `MSFT0101`, permanent state in FILE
+  (since 2026-12-19, SEC-013: written at most once a second by the
+  TPM's worker off the device lock, at once before a snapshot and at exit; unit test
+  `tests/test_tpm.sh`, vslop on KVM writes it at exit; **never run on
+  WHP**). Only in
   builds linked with libtpms + OpenSSL 3 (then GPLv3, README.md); Linux:
   `tools/fetch_libtpms.sh`, Windows/MinGW: `tools/build_mingw_tpm.sh`,
   both from `tools/third_party.lock` (pinned + SHA-256; 2026-12-18:
@@ -1202,6 +1206,28 @@ Device status in one line each (Linux/KVM):
   Windows/WHP:** all of it - MP4 playback (Photos, VLC), Media Foundation
   under the sandbox's mitigations, the View menu and title, the
   manager's buttons, the MSVC build.
+- vslop-manager's Captures window (2026-12-19, 0.3; `src/manager_capt.h`,
+  `src/manager_capt_win.h`): toolbar button Captures; the VM's capture
+  folder (`-capture-dir` in the extra options, else vm.cfg's
+  `capture-dir`, else the VM's `screenshots`) listed newest first in a
+  virtual list view (name, kind, date, size; a column click sorts), with
+  96x64 thumbnails of PNG/JPEG pictures decoded by WIC from a handle
+  opened without following links, made when a row is drawn, at most 200
+  kept; recordings get the Record icon. Open (ShellExecute "open"),
+  Rename (dialog; extension kept, taken names refused, rename by handle),
+  Delete (to the Recycle Bin), Show in folder (Explorer, file selected).
+  Names from the folder are filtered (`capt_name_ok()`); limits and the
+  threat note in SECURITY.md "Screenshots and recording". Tested:
+  `tests/test_manager.sh` - unit tests of the name rules (hostile names:
+  escapes, C1, RLO, bad UTF-8, device names), Rename's check, the folder
+  and sorting; `--selftest` under Wine 6.0 with sample files (two PNGs
+  get thumbnails, a broken and a 20000x20000 PNG get the icon; .txt, a
+  folder and an RLO name are not listed; renames, refusals, delete into
+  Wine's trash), picture `build/manager-shots/captures.png`. Wine cannot
+  make a symbolic link, so the link check runs only on Windows (CI's
+  native selftest, when the runner may make links). **Never run on
+  Windows/WHP:** all of it - the window's look, WIC on Windows, the
+  Recycle Bin, Open with Photos/VLC, Show in folder.
 - Large pages for guest RAM (`-mem-pages small|large|auto`, 2026-12-19,
   `src/core/mem_pages.c`; owner: an option, off by default). Linux/KVM:
   the RAM buffer 2 MB aligned + `MADV_HUGEPAGE` (THP; no privilege; THP

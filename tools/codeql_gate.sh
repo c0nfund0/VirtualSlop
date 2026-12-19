@@ -11,7 +11,8 @@
 # it analyses (GitHub's default setup runs on its own after a push), at most
 # --wait minutes (default 40); not analysed in time = failure (fail closed).
 # --ref: the branch whose alerts count (default refs/heads/bootstrap).
-# Needs gh and jq, GH_TOKEN with security-events: read, GITHUB_REPOSITORY;
+# Needs gh and jq, GH_TOKEN with security-events: read (and checks: read
+# for --sha), GITHUB_REPOSITORY;
 # CODEQL_LANGS (space-separated) overrides the language list.
 set -eu
 SHA= WAIT=40 REF=refs/heads/bootstrap
@@ -28,15 +29,23 @@ SUM=${GITHUB_STEP_SUMMARY:-/dev/null}
 # The languages CodeQL's default setup analyses: CODEQL_LANGS, else asked
 # (needs the repository's administration read right, which a workflow's
 # token does not have), else the four it analysed on 2026-12-19.
-LANGS=${CODEQL_LANGS:-$(gh api "repos/$R/code-scanning/default-setup" --jq '.languages | join(" ")' 2>/dev/null || true)}
+# (gh prints an API error's body on stdout: a failed call must not become the list)
+LANGS=${CODEQL_LANGS:-}
+if [ -z "$LANGS" ]; then
+    LANGS=$(gh api "repos/$R/code-scanning/default-setup" --jq '.languages | join(" ")' 2>/dev/null) || LANGS=
+fi
+case $LANGS in *[!a-z0-9\ -]*) LANGS= ;; esac   # only language names
 LANGS=${LANGS:-actions c-cpp python rust}
 
 if [ -n "$SHA" ]; then
     echo "waiting for CodeQL on $SHA ($LANGS), at most $WAIT minutes"
     end=$(( $(date +%s) + WAIT * 60 ))
     while :; do
-        done_langs=$(gh api "repos/$R/code-scanning/analyses?sha=$SHA&per_page=100" \
-            --jq '[.[] | .category | sub("^/language:"; "")] | unique | join(" ")' 2>/dev/null || true)
+        # The commit's own "Analyze (LANG)" check runs, finished successfully
+        # (the analyses list cannot be filtered by commit; needs checks: read).
+        done_langs=$(gh api "repos/$R/commits/$SHA/check-runs?per_page=100" \
+            --jq '[.check_runs[] | select(.status == "completed" and .conclusion == "success")
+                   | .name | capture("^Analyze \\((?<l>[^)]+)\\)$").l] | unique | join(" ")' 2>/dev/null) || done_langs=
         missing=
         for l in $LANGS; do
             case " $done_langs " in *" $l "*) ;; *) missing="$missing $l" ;; esac
@@ -53,7 +62,8 @@ fi
 
 ALERTS=$(gh api --paginate "repos/$R/code-scanning/alerts?state=open&ref=$REF&per_page=100" \
     --jq '.[] | [(.rule.security_severity_level // .rule.severity // "none"), (.number|tostring), .rule.id,
-          ((.most_recent_instance.location.path // "?") + ":" + ((.most_recent_instance.location.start_line // 0)|tostring)), .html_url] | @tsv')
+          ((.most_recent_instance.location.path // "?") + ":" + ((.most_recent_instance.location.start_line // 0)|tostring)), .html_url] | @tsv') ||
+    { echo "::error::cannot read the code-scanning alerts (the token needs security-events: read); the gate fails closed"; exit 1; }
 bad=$(printf '%s\n' "$ALERTS" | awk -F'\t' '$1 == "critical" || $1 == "high"')
 warn=$(printf '%s\n' "$ALERTS" | awk -F'\t' 'NF && $1 != "critical" && $1 != "high"')
 {
