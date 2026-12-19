@@ -1724,11 +1724,75 @@ static void display_setup(void)
     if (g_sdl && !batch && !g_serial) fprintf(stderr, "vslop: running in a window; close it to quit\n");
 }
 
+/* -mem-pages (core/mem_pages.h): transparent huge pages. /proc/self/smaps
+ * is opened here, before the sandbox; `stat` reads it again through this
+ * descriptor to count what is huge now. */
+static int smaps_fd = -1;
+static int kvm_ram_probe(uint64_t *huge)
+{
+    size_t cap = 1 << 16, n = 0;
+    char *b = malloc(cap);
+    if (!b || smaps_fd < 0 || lseek(smaps_fd, 0, SEEK_SET) != 0) { free(b); return 0; }
+    for (;;) {
+        if (cap - n < 4096) {
+            char *nb = cap < (16u << 20) ? realloc(b, cap * 2) : NULL;
+            if (!nb) break;
+            b = nb; cap *= 2;
+        }
+        ssize_t r = read(smaps_fd, b + n, cap - n - 1);
+        if (r <= 0) break;
+        n += (size_t)r;
+    }
+    b[n] = 0;
+    int ok = mp_smaps_huge(b, mem_pages.start, (uint64_t)ram_size + ram_high, huge);
+    free(b);
+    return ok;
+}
+/* The buffer on a 2 MB boundary with MADV_HUGEPAGE; NULL (and
+ * mem_pages.why, *explain) when THP cannot be had. */
+static uint8_t *ram_alloc_huge(uint64_t want, const char **explain)
+{
+    char thp[160] = "";
+    FILE *f = fopen("/sys/kernel/mm/transparent_hugepage/enabled", "r");
+    if (!f) { *explain = mem_pages_explain(MP_WHY_UNSUPPORTED, want, "this kernel has no transparent huge pages"); return NULL; }
+    if (!fgets(thp, sizeof thp, f)) thp[0] = 0;
+    fclose(f);
+    thp[strcspn(thp, "\n")] = 0;
+    if (strstr(thp, "[never]")) { *explain = mem_pages_explain(MP_WHY_THP_NEVER, want, thp); return NULL; }
+    uint64_t pg = MP_LARGE_PAGE, len = mp_align_up(want, pg);
+    uint8_t *p = mmap(NULL, len + pg, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) return NULL;   /* the plain mmap() below says it */
+    uint8_t *a = (uint8_t *)(uintptr_t)mp_align_up((uintptr_t)p, pg);
+    if (a > p) munmap(p, (size_t)(a - p));                 /* the slack before and after */
+    if (p + len + pg > a + len) munmap(a + len, (size_t)(p + len + pg - (a + len)));
+    if (madvise(a, len, MADV_HUGEPAGE) != 0) {
+        char d[120];
+        snprintf(d, sizeof d, "madvise(MADV_HUGEPAGE): %s", strerror(errno));
+        *explain = mem_pages_explain(errno == EINVAL ? MP_WHY_UNSUPPORTED : MP_WHY_OTHER, want, d);
+        munmap(a, len);
+        return NULL;
+    }
+    mem_pages.large = 1; mem_pages.page = pg; mem_pages.start = (uintptr_t)a; mem_pages.bytes = len;
+    smaps_fd = open("/proc/self/smaps", O_RDONLY | O_CLOEXEC);
+    mem_pages_probe = kvm_ram_probe;
+    return a;
+}
+
 static void guest_ram_alloc(void)
 {
-    ram = mmap(NULL, ram_size + ram_high + fw_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);   /* guest-ram-setup */
-    if (ram == MAP_FAILED) die("cannot allocate %llu MB of guest RAM", (unsigned long long)((ram_size + ram_high) >> 20));   /* guest-ram-setup */
+    uint64_t want = (uint64_t)ram_size + ram_high + fw_size;
+    const char *explain = NULL;
+    uint8_t *p = g_mem_pages != MP_SMALL ? ram_alloc_huge(want, &explain) : NULL;
+    if (mp_decide(g_mem_pages, p != NULL) == MP_DO_REFUSE)
+        die("%s", explain ? explain : mem_pages_explain(MP_WHY_OTHER, want, "cannot allocate the memory"));
+    if (!p) {
+        p = mmap(NULL, want, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (p == MAP_FAILED) die("cannot allocate %llu MB of guest RAM", (unsigned long long)((ram_size + ram_high) >> 20));
+        mem_pages.start = (uintptr_t)p; mem_pages.bytes = want;
+    }
+    ram = p;   /* guest-ram-setup */
     fw_mem = fw_size ? ram + ram_size + ram_high : NULL;   /* guest-ram-setup */
+    mem_pages_report();
 }
 
 /* The devices, after the sandbox's path list (core/sandbox.h): the Landlock

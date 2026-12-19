@@ -13,6 +13,16 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- `-mem-pages small|large|auto`: guest RAM in large (2 MB) host pages,
+  off by default. Linux: transparent huge pages (`MADV_HUGEPAGE`, no
+  privilege). Windows: `MEM_LARGE_PAGES`, which needs the "Lock pages in
+  memory" right; when it is missing (or memory is too fragmented) vslop
+  explains why and what an administrator does once, then stops - or, in
+  the window, asks whether to continue with normal pages; `auto` falls
+  back with a note. `stat` has a `memory:` line; config `mem-pages`,
+  vslop_mgr.py, vslop-manager Settings "Large RAM pages" with a "Why?"
+  button. `tools/memlat` (`make memlat`): a memory latency benchmark to
+  tell whether address translation is what makes a guest slow.
 - `-audio [host|none|wav:FILE]`: an Intel HD Audio sound card (00:1B.0)
   with a line-out codec, for Linux's snd-hda-intel and Windows' own
   driver; the sound goes to the host's speakers (Windows waveOut; Linux

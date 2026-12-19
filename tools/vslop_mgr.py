@@ -154,6 +154,7 @@ OPTIONS = {
     "-hd-bus": "hdbus", "-virtio-blk-empty": None,
     "-agent": "opt-onoff", "-noagent": None, "-agent-dir": "agentdir", "-agent-clip": "agentmode", "-agent-files": "agentmode",
     "-virtio-input": None, "-profile": "profile", "-audio": "audio",
+    "-mem-pages": "mempages",
     # Linux build only (scripted runs)
     "-keys": "text", "-expect": "text", "-waitfor": "text", "-failon": "text",
     "-timeout": "uint", "-settle": "uint", "-batch": None, "-trace": None, "-iotrace": None,
@@ -464,6 +465,9 @@ class Manager:
         elif kind == "rtc":
             if v not in ("utc", "local"):
                 raise Refused("-rtc: utc or local")
+        elif kind == "mempages":
+            if v not in ("small", "large", "auto"):
+                raise Refused("-mem-pages: small, large or auto")
         elif kind == "vga":
             if v not in ("std", "virtio"):
                 raise Refused("-vga: std or virtio")

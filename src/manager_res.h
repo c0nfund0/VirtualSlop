@@ -81,6 +81,8 @@
 #define IDC_ONCRASH     1238
 #define IDC_VINPUT      1239
 #define IDC_AUDIO       1240
+#define IDC_MEMPAGES    1241
+#define IDC_MEMPAGES_HELP 1242
 
 /* log */
 #define IDC_LOGTEXT     1300

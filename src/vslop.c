@@ -941,8 +941,14 @@ void vm_create(void)
         }
         CHECK_SETUP(hs);
     }
-    CHECK_SETUP(WHvMapGpaRange(p, ram, 0, ram_size,   /* guest-ram-setup */
-          WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute));
+    {
+        HRESULT hm = WHvMapGpaRange(p, ram, 0, ram_size,   /* guest-ram-setup */
+                                    WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute);
+        if (FAILED(hm) && mem_pages.large)
+            die("WHvMapGpaRange refused guest RAM in large pages: 0x%08lX; start without -mem-pages large "
+                "(see docs/WHP_VERIFY.md, large pages)", (unsigned long)hm);
+        CHECK_SETUP(hm);
+    }
     if (ram_high)   /* the rest of RAM, from 4 GB up */
         CHECK_SETUP(WHvMapGpaRange(p, ram + ram_size, RAM_HIGH_BASE, ram_high,   /* guest-ram-setup */
               WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute));
@@ -3299,15 +3305,66 @@ static void whp_check(void)
             "Turn on 'Windows Hypervisor Platform' in Windows Features, then reboot.");
 }
 
+/* -mem-pages (core/mem_pages.h): SeLockMemoryPrivilege ("Lock pages in
+ * memory") enabled for the one large-page allocation, then removed from the
+ * token for good: nothing later needs it (the sandbox would remove it too). */
+static int lock_memory_right(int on)
+{
+    HANDLE t;
+    TOKEN_PRIVILEGES tp;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &t)) return 0;
+    tp.PrivilegeCount = 1;
+    tp.Privileges[0].Attributes = on ? SE_PRIVILEGE_ENABLED : SE_PRIVILEGE_REMOVED;
+    int ok = LookupPrivilegeValueA(NULL, "SeLockMemoryPrivilege", &tp.Privileges[0].Luid) &&
+             AdjustTokenPrivileges(t, FALSE, &tp, sizeof tp, NULL, NULL) && GetLastError() == ERROR_SUCCESS;
+    CloseHandle(t);
+    return ok;
+}
+static uint8_t *ram_alloc_large(uint64_t want, const char **explain)
+{
+    SIZE_T pg = GetLargePageMinimum();
+    if (!pg) { *explain = mem_pages_explain(MP_WHY_UNSUPPORTED, want, "GetLargePageMinimum() is 0"); return NULL; }
+    if (!lock_memory_right(1)) { *explain = mem_pages_explain(MP_WHY_PRIVILEGE, want, NULL); return NULL; }
+    uint64_t len = mp_align_up(want, pg);
+    void *p = VirtualAlloc(NULL, (SIZE_T)len, MEM_RESERVE | MEM_COMMIT | MEM_LARGE_PAGES, PAGE_READWRITE);
+    DWORD e = GetLastError();
+    lock_memory_right(0);
+    if (!p) {
+        char d[64];
+        snprintf(d, sizeof d, "VirtualAlloc error %lu", (unsigned long)e);
+        *explain = mem_pages_explain(e == ERROR_PRIVILEGE_NOT_HELD ? MP_WHY_PRIVILEGE : MP_WHY_MEMORY, want, d);
+        return NULL;
+    }
+    mem_pages.large = 1; mem_pages.page = pg; mem_pages.start = (uintptr_t)p; mem_pages.bytes = len;
+    return (uint8_t *)p;
+}
+
 /* The locks, CPU 0's event, guest RAM. */
 static void host_setup(void)
 {
     InitializeCriticalSection(&g_lock);
     InitializeCriticalSection(&hv_map_lock);
     g_evt = CreateEventA(NULL, FALSE, FALSE, NULL);
-    ram = (uint8_t *)VirtualAlloc(NULL, (SIZE_T)(ram_size + ram_high + fw_size), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);   /* guest-ram-setup */
-    if (!ram) die("cannot allocate %llu MB of guest RAM", (unsigned long long)((ram_size + ram_high) >> 20));   /* guest-ram-setup */
+    uint64_t want = (uint64_t)ram_size + ram_high + fw_size;
+    const char *explain = NULL;
+    uint8_t *p = g_mem_pages != MP_SMALL ? ram_alloc_large(want, &explain) : NULL;
+    if (mp_decide(g_mem_pages, p != NULL) == MP_DO_REFUSE) {
+        if (!explain) explain = mem_pages_explain(MP_WHY_OTHER, want, "cannot allocate the memory");
+        /* in the window: ask; on the command line: refuse with the reason */
+        if (g_headless || (vm_opts.kernel && !vm_opts.bios)) die("%s", explain);
+        char q[1600];
+        snprintf(q, sizeof q, "%s\n\nStart this VM with normal pages instead?", explain);
+        if (MessageBoxA(NULL, q, "vslop: large pages for guest memory", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES)
+            vslop_exit(1);
+    }
+    if (!p) {
+        p = (uint8_t *)VirtualAlloc(NULL, (SIZE_T)want, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        if (!p) die("cannot allocate %llu MB of guest RAM", (unsigned long long)((ram_size + ram_high) >> 20));
+        mem_pages.start = (uintptr_t)p; mem_pages.bytes = want;
+    }
+    ram = p;   /* guest-ram-setup */
     fw_mem = fw_size ? ram + ram_size + ram_high : NULL;   /* guest-ram-setup */
+    mem_pages_report();
 }
 
 /* The devices, the control port and COM1's listener, then the sandbox. */

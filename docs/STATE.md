@@ -905,6 +905,32 @@ Device status in one line each (Linux/KVM):
   frames, underruns only at the start). **Never run on Windows/WHP:**
   waveOut, Windows' HD Audio driver, the manager checkbox, the MSVC
   build.
+- Large pages for guest RAM (`-mem-pages small|large|auto`, 2026-12-19,
+  `src/core/mem_pages.c`; owner: an option, off by default). Linux/KVM:
+  the RAM buffer 2 MB aligned + `MADV_HUGEPAGE` (THP; no privilege; THP
+  "never" is explained and refused with `large`); `stat` counts the huge
+  part from `/proc/self/smaps` (descriptor opened before the sandbox).
+  Windows/WHP: `VirtualAlloc(MEM_LARGE_PAGES)` rounded to
+  `GetLargePageMinimum()`, SeLockMemoryPrivilege enabled for that call and
+  then removed from the token; no right / not enough contiguous memory are
+  explained in plain words (what the right is, why an administrator, how
+  to grant it, that vslop needs no admin); `large` stops on the command
+  line, the window asks "start with normal pages instead?"; `auto` falls
+  back with a note. Low RAM (guest 0) and high RAM (guest 4 GB, only when
+  low is the full 3 GB) both start 2 MB aligned in the buffer. Config key
+  `mem-pages`, vslop_mgr.py, vslop-manager Settings "Large RAM pages" +
+  "Why?" (explains, offers secpol.msc). `tools/memlat` (pointer-chase
+  latency, line and page patterns, bandwidth; Linux static + MinGW) to
+  measure whether translation costs. Tested: `tests/test_mem_pages.sh`
+  (decision, alignment, smaps count, stat line, explanations),
+  `tests/test_mem_pages_linux.sh` (KVM, -m 2048: `large` gives 1302 MB of
+  guest RAM in huge pages after memlat touched 512 MB; `small` none;
+  memlat tables printed - this machine is a VM inside VirtualBox, so the
+  numbers say nothing about WHP). MinGW build compiles. **Never run on
+  Windows/WHP:** all of the Windows path - the privilege, the allocation,
+  whether `WHvMapGpaRange` accepts large-page memory and whether Hyper-V
+  then uses 2 MB SLAT entries (memlat answers it), the dialog, the
+  manager checkbox and "Why?" button.
 - Secure Boot runs on KVM and WHP (above).
 
 Linux guests that load kernel modules crash intermittently on this

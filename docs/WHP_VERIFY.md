@@ -200,3 +200,24 @@ enlightenments: slower, possibly fine; untested.
 says); whether any VMX/SVM MSR reaches `msr_exit()`; whether F11 (a fresh
 partition) works with the property; whether the GDB stub's exception
 exits coexist with it; how fast an L2 guest runs.
+
+## 9. Large pages for guest RAM (`-mem-pages large`), written 2026-12-19, never run
+
+vslop allocates guest RAM with `VirtualAlloc(MEM_RESERVE | MEM_COMMIT |
+MEM_LARGE_PAGES)` (size rounded up to `GetLargePageMinimum()`, which needs
+SeLockMemoryPrivilege enabled in the token for the call) and maps it with
+`WHvMapGpaRange` as before: low RAM from guest 0, high RAM from 4 GB, both
+2 MB aligned in the buffer and in guest space.
+
+**Not documented, to find out on the bench.**
+- Whether `WHvMapGpaRange` accepts large-page memory at all. If it refuses,
+  vslop stops with "WHvMapGpaRange refused guest RAM in large pages ...;
+  start without -mem-pages large" (no automatic fallback: the RAM is
+  already filled at that point).
+- Whether Hyper-V's SLAT then maps 2 MB pages. Microsoft documents large
+  SLAT pages for Hyper-V's own VMs (their RAM is backed by 2 MB pages when
+  it can be); nothing says what WHP does with a user-mode buffer. The
+  answer is a measurement: `tools/memlat` in a guest, `-mem-pages small`
+  vs `large` (tools/memlat/README.md, "How to read it").
+- Whether mapping a 2 MB page range is slower or faster at partition
+  creation (F11 makes a new partition and maps it again).
