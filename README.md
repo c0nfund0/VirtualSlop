@@ -107,8 +107,9 @@ How vslop compares with the other ways to run a VM on Windows:
 **2. Get vslop.** Download `vslop-VERSION-windows-x64.zip` from the
 [latest release](https://github.com/c0nfund0/VirtualSlop/releases/latest)
 and unpack it into a folder of its own: `vslop.exe`, `vslop-manager.exe`
-and `vslop-agent.exe` (the guest agent), `bootdemo.img` (a test floppy) and
-the licences. The programs
+and `vslop-agent.exe` (the guest agent), `bootdemo.img` (a test floppy), `vslbench.img` (a benchmark floppy: `vslop
+-fda vslbench.img` runs eight short tests and prints a table, see
+[bench/README.md](bench/README.md)) and the licences. The programs
 are not code-signed yet, so Windows SmartScreen may warn on the first
 start ("More info", "Run anyway"). Or build from source: `build.bat` from an "x64
 Native Tools Command Prompt" (Visual Studio with the Windows SDK) or with

@@ -301,7 +301,7 @@ moves those lines under a new version heading (docs/RELEASING.md).
 - Tests that typed into a guest before its prompt was there
   (test_power_button, test_uefi_flash) wait for the prompt (`-waitfor`).
 - The release packages carry `bootdemo.img`, which the README's quick
-  start runs.
+  start runs, and `vslbench.img`, the benchmark floppy (bench/README.md).
 - Linux build: `-timeout` could fail to end a run (a test guest ran 27
   minutes past `-timeout 90`, its CPU 0 loop never back at the check). A
   watchdog thread now ends such a run 10 s after the timeout with exit

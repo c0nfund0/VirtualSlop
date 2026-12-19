@@ -116,6 +116,7 @@ jobs:
             build/vslop
             build/vslop-agent
             build/vslop-tools.iso
+            build/vslbench.img
             build/licences/
           if-no-files-found: error
       # unsigned until the sign job (if any) replaces it
@@ -224,7 +225,7 @@ jobs:
           mkdir -p dist
           stage() {  # DIR: the common files
             mkdir -p "$1"
-            cp README.md LICENSE CHANGES.md tests/bootdemo.img "$1/"
+            cp README.md LICENSE CHANGES.md tests/bootdemo.img dl/rel-linux/vslbench.img "$1/"
           }
           W=stage/vslop-$L-windows-x64
           stage "$W"
