@@ -39,7 +39,7 @@ which runs poorly once the Windows hypervisor is active, and keeping that off
 is increasingly impractical: WSL2, Docker Desktop and Windows security
 features all turn it on. vslop is built on the Windows hypervisor instead,
 so there is nothing to conflict with, and it needs no kernel driver of its
-own. It uses a VirtualBox VM's disks and snapshots as they are.
+own. It supports VirtualBox VM disks and snapshots.
 
 <p align="center">
   <img src="docs/assets/vslop-ubuntu-desktop.png" width="720"
