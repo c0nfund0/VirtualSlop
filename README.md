@@ -232,6 +232,7 @@ is made, in [docs/RELEASING.md](docs/RELEASING.md).
 | `-bios-vars-from T` | With `-bios-vars FILE`: while FILE does not exist, create it from the store T (read only, e.g. `OVMF_VARS_4M.ms.fd`), so no copy is needed first; once FILE exists T is not used |
 | `-ahci`, `-ide` | Controller for the hard disk and CD: AHCI (SATA; default with `-bios`) or IDE (default otherwise) |
 | `-hd-bus ide\|ahci\|virtio` | Controller for the hard disk (`-hda`) alone. `virtio`: a virtio-blk disk at PCI 00:07.0 (1AF4:1042) - fewer VM exits per request, TRIM and write-zeroes, real flushes to the host drive; the CD stays where `-ahci`/`-ide` put it. Linux has the driver (`/dev/vda`); OVMF boots from it, and so does the built-in BIOS (INT 13h reads the same image). Windows needs viostor from the guest tools disc first - see "Moving Windows to virtio-blk" below. `ahci`/`ide` as `-ahci`/`-ide` for the hard disk. In `-config`: `hd-bus = virtio`; vslop-manager: Settings, "Hard disk controller". Default unchanged (AHCI with `-bios`, else IDE) |
+| `-virtio-blk-empty` | An empty, read-only virtio-blk disk at 00:07.0 while `-hda` stays on AHCI/IDE: Windows installs viostor on it before its disk moves to `-hd-bus virtio` (see "Moving Windows to virtio-blk"). Ignored with `-hd-bus virtio` |
 | `-net user` | virtio-net network card with built-in NAT: the guest gets 10.0.2.15 by DHCP and reaches the internet and the LAN through the host's ordinary sockets; no admin rights needed. **To the outside, the guest's traffic is this host's traffic**: it leaves from the host's own IP address (and, on a LAN, as the host), so servers, firewalls, logs and abuse reports see the host doing whatever the guest does. It **cannot reach this host** (since 2026-12-18): 10.0.2.2 and the host's own addresses (its LAN address too) are refused, so it reaches no control port, COM1 port or other service listening on the host. DNS through 10.0.2.3 works. The NAT's limits, so a guest cannot use up the host's sockets: 1024 TCP connections (at the limit the one quiet longest is reset if quiet for 10 s, else the new one is refused), 100 new connections a second in bursts of 400, 128 connects in progress, 512 UDP sockets (the quietest is closed). `VSLOP_DEBUG=net` counts what the limits did. Default `-net none` |
 | `-net user,host` | The same, and the guest may reach this host: 10.0.2.2 is the host's 127.0.0.1 (what `-net user` did before 2026-12-18, and QEMU's default). Only for a guest that needs it, such as the stable development instance that drives `vslop_mgr.py` (see below). In `-config`: `net = user,host`; in vslop-manager: Settings, "Guest can reach this computer". `,nohost`, the old way to ask for today's default, is still accepted and changes nothing |
 | `-net user,restrict=internet` | The public internet only: also refuses the LAN (10/8, 172.16/12, 192.168/16: router, NAS, printers), link-local 169.254/16 (a cloud host's metadata service at 169.254.169.254), carrier-grade NAT 100.64/10, 192.0.0/24 and 198.18/15. DNS through 10.0.2.3 still works. Combines with `host`. vslop-manager: "Block the local network (internet only)". The NAT carries no IPv6, so there are no IPv6 ranges to block |
@@ -589,8 +590,10 @@ binary is in this repository, and vslop never downloads anything at run
 time. Updates are manual and reviewed: `make_guest_tools.py
 --check-updates` reports newer versions; the lock file is changed in a
 commit of its own and the disc tested in a guest before use. See
-docs/guide.html, "Guest tools disc". **The install script has not been run
-in a Windows guest yet.**
+docs/guide.html, "Guest tools disc". The install script ran in Windows 11
+23H2 on WHP (2026-12-19); after it, restart Windows once for the guest
+agent (it opens the agent's port to the desktop user, which takes effect
+at the next start).
 
 ### Moving Windows to virtio-blk
 
@@ -599,16 +602,26 @@ Windows has no driver for it, so a Windows that was installed on AHCI/IDE
 stops at boot with INACCESSIBLE_BOOT_DEVICE if it is simply switched over.
 Nothing is lost then: start it with the old controller again.
 
-An existing Windows installation:
+An existing Windows installation (run on WHP with Windows 11 23H2,
+2026-12-19):
 1. Start it as before (AHCI) with `-guest-tools`, and run
    `windows\install.cmd` from the tools disc as administrator. Besides
    the other drivers it adds viostor to the driver store and registers
-   it as a boot driver (the device is not there yet, so Windows would not
-   load it at boot by itself).
-2. Shut Windows down (a full shutdown, not a restart).
+   it as a boot driver.
+2. That is not enough on its own: Windows has never seen a virtio-blk
+   device, and switching straight over stops at INACCESSIBLE_BOOT_DEVICE
+   (0x7B) even with viostor registered. So start it once more on AHCI
+   with `-virtio-blk-empty` added: an empty, read-only virtio-blk disk
+   appears beside the SATA one and Windows installs viostor on it
+   ("Red Hat VirtIO SCSI controller" in Device Manager). Shut Windows
+   down (a full shutdown, not a restart).
 3. Start it with `-hd-bus virtio` (vslop-manager: Settings, "Hard disk
-   controller: virtio-blk"). Windows finds its disk through viostor and
-   installs the device; it may ask for one more restart.
+   controller: virtio-blk"). Windows boots from its disk through viostor.
+   OVMF's boot entry for Windows names the SATA disk, so OVMF may stop
+   at its shell: type `fs0:\EFI\Microsoft\Boot\bootmgfw.efi` (or add an
+   entry once: `bcfg boot add 0 fs0:\EFI\Microsoft\Boot\bootmgfw.efi
+   "Windows Boot Manager"`). Moving back to AHCI works the same way and
+   needs nothing.
 
 A fresh installation onto virtio-blk: start setup with `-hd-bus virtio
 -guest-tools`; at "Where do you want to install Windows?" there is no
@@ -617,8 +630,8 @@ disk. Choose Load driver, Browse, the tools disc, then
 appears and setup goes on as usual. Run `install.cmd` afterwards for the
 other drivers.
 
-Neither path has been run in a Windows guest yet; Linux guests need
-nothing (the kernel's virtio_blk).
+The fresh installation has not been run in a Windows guest yet; Linux
+guests need nothing (the kernel's virtio_blk).
 
 ### Clipboard and files with the guest (guest agent)
 

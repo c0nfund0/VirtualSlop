@@ -23,8 +23,16 @@ static int vb_dbg(void)
     return debug_on("vblk", &seen, &on);
 }
 
+#ifndef VBLK_EMPTY_DEFAULT
+#define VBLK_EMPTY_DEFAULT 0   /* 1: a test build with -virtio-blk-empty on by default */
+#endif
+int g_vblk_empty = VBLK_EMPTY_DEFAULT;
+/* -virtio-blk-empty's disk: no sectors, read-only, no file behind it */
+static Disk vblk_empty_disk = { .present = 1, .ro = 1, .ssz = 512 };
+
 int vblk_option(int argc, char **argv, int *i)
 {
+    if (!strcmp(argv[*i], "-virtio-blk-empty") || !strcmp(argv[*i], "--virtio-blk-empty")) { g_vblk_empty = 1; return 1; }
     if (strcmp(argv[*i], "-hd-bus") && strcmp(argv[*i], "--hd-bus")) return 0;
     if (*i + 1 >= argc) die("-hd-bus: ide, ahci or virtio");
     const char *b = argv[++*i];
@@ -284,8 +292,11 @@ static void vblk_pci_add(void) { virtio_pci_add(&vb.v); }
 
 void virtio_blk_register(void)
 {
-    if (!hd.present || hd_bus() != HD_BUS_VIRTIO) return;
-    Disk *d = vb.disk = &hd;
+    Disk *d;
+    if (hd.present && hd_bus() == HD_BUS_VIRTIO) d = &hd;
+    else if (g_vblk_empty) d = &vblk_empty_disk;   /* the hard disk stays on AHCI/IDE */
+    else return;
+    vb.disk = d;
     VirtioDev *v = &vb.v;
     v->slot = VBLK_SLOT;
     v->virtio_id = 2;

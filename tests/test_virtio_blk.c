@@ -570,9 +570,56 @@ static void test_snapshot(void)
     CHECK(req(VBLK_T_IN, 0, (uint32_t[]){ 512 }, 1, 1, NULL) == VBLK_S_OK, "still works");
 }
 
+/* -virtio-blk-empty (a separate run: devices register once per process):
+ * the hard disk stays on AHCI port 0, and 00:07.0 is a virtio-blk device
+ * with an empty read-only disk, for Windows to install viostor on */
+static int test_empty(void)
+{
+    ram_size = 32u << 20; ram_high = 0;
+    ram = (uint8_t *)calloc(1, ram_size);   /* guest-ram-setup */
+    if (!ram) die("no memory");
+    g_ahci = 1; g_hd_bus = -1;
+    char a0[] = "vslop", a1[] = "-virtio-blk-empty";
+    char *av[] = { a0, a1 };
+    int i = 1;
+    CHECK(vblk_option(2, av, &i) && i == 1 && g_vblk_empty == 1, "-virtio-blk-empty");
+    int fd = open(g_img, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0 || ftruncate(fd, (off_t)DSZ)) die("disk");
+    close(fd);
+    if (!disk_open(&hd, g_img, 1, 512)) die("open disk");
+    hd_geom(&hd);
+    legacy_devices_register();
+    machine_reset();
+    pci_bios_place();
+    CHECK(hd_bus() == HD_BUS_AHCI && ahci.pci && ahci.p[0].ch.d[0].disk == &hd, "the hard disk stays on AHCI port 0");
+    CHECK(cfg_rd(0, 4) == 0x10421AF4u && cfg_rd(0x2C, 4) == 0x11001AF4u, "1AF4:1042 (subsystem 1AF4:1100) at 00:07.0");
+    CHECK(vb.disk && vb.disk != &hd, "not the hard disk behind it");
+    cfg_wr(4, 2, 7);
+    BAR = (uint64_t)(cfg_rd(0x10, 4) & ~0xFu) | (uint64_t)cfg_rd(0x14, 4) << 32;
+    mw(0x00, 4, 0); uint32_t f0 = (uint32_t)mr(0x04, 4);
+    mw(0x00, 4, 1); uint32_t f1 = (uint32_t)mr(0x04, 4);
+    uint64_t f = f0 | (uint64_t)f1 << 32;
+    CHECK((f & VBLK_F_RO) && !(f & (VBLK_F_DISCARD | VBLK_F_WRITE_ZEROES)), "read-only, no discard (%llx)", (unsigned long long)f);
+    CHECK(dc32(0) == 0 && dc32(4) == 0, "capacity 0");
+    CHECK(drv_setup((f & ~(uint64_t)VIRTIO_F_RING_EVENT_IDX) | VIRTIO_F_VERSION_1), "a driver sets it up");
+    uint32_t d1[1] = { 512 }, d20[1] = { 20 }, ul;
+    CHECK(req(VBLK_T_IN, 0, d1, 1, 1, NULL) == VBLK_S_IOERR, "a read: IOERR");
+    CHECK(req(VBLK_T_OUT, 0, d1, 1, 0, NULL) == VBLK_S_IOERR, "a write: IOERR");
+    CHECK(req(VBLK_T_IN, 0, NULL, 0, 1, &ul) == VBLK_S_OK, "IN of 0 bytes: OK");
+    CHECK(req(VBLK_T_FLUSH, 0, NULL, 0, 1, NULL) == VBLK_S_OK, "FLUSH: OK");
+    CHECK(req(VBLK_T_GET_ID, 0, d20, 1, 1, NULL) == VBLK_S_OK, "GET_ID: OK");
+    CHECK(file_has(0, 4096, 0), "the hard disk's image untouched");
+    printf("%d checks, %d failed\n", checks, fails);
+    return fails ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
-    if (argc != 2) { fprintf(stderr, "usage: test_virtio_blk DIR\n"); return 2; }
+    if (argc == 3 && !strcmp(argv[2], "empty")) {
+        snprintf(g_img, sizeof g_img, "%s/disk.raw", argv[1]);
+        return test_empty();
+    }
+    if (argc != 2) { fprintf(stderr, "usage: test_virtio_blk DIR [empty]\n"); return 2; }
     snprintf(g_img, sizeof g_img, "%s/disk.raw", argv[1]);
     fprintf(stderr, "-- option\n");   test_option();
     machine_up();

@@ -49,6 +49,8 @@ function Test-Signed($file, [string[]]$subjectLike) {
 
 $msHw = '*Microsoft Windows Hardware Compatibility Publisher*'
 $failed = 0
+$needRestart = $false
+$portRestart = $false
 $safe = Join-Path $env:ProgramFiles 'vslop-tools'   # Program Files: Administrators-only writes
 New-Item -ItemType Directory -Force -Path $safe | Out-Null
 
@@ -134,13 +136,18 @@ if (-not $NoDisk) {
     # still starts from its SATA/IDE disk: pnputil puts it in the driver
     # store, and with no virtio disk present yet the viostor service is then
     # made here as a boot driver - what Windows would make when it installs
-    # the device (viostor.inf's scsi_Service_Inst) - so the boot loader
-    # loads it and Windows finds its system disk once it is on virtio-blk.
+    # the device (viostor.inf's scsi_Service_Inst). That alone is not
+    # enough (WHP, Windows 11 23H2: INACCESSIBLE_BOOT_DEVICE): Windows must
+    # also have installed viostor on a virtio-blk device once, which vslop's
+    # -virtio-blk-empty gives it while the disk is still on SATA/IDE.
     Install-Driver 'viostor'
     $svc = 'HKLM:\SYSTEM\CurrentControlSet\Services\viostor'
+    $vblk = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'PCI\VEN_1AF4&DEV_1042*' -and $_.Status -eq 'OK' })
+    $next = if ($vblk) { 'ready for virtio-blk: shut Windows down, then start vslop with -hd-bus virtio' }
+            else { 'shut Windows down, start vslop once more on SATA with -virtio-blk-empty added (Windows installs viostor on that disk), shut down again, then use -hd-bus virtio' }
     if (Test-Path $svc) {
         Set-ItemProperty -Path $svc -Name Start -Value 0 -Type DWord
-        Say 'viostor is a boot driver: shut Windows down, then start vslop with -hd-bus virtio'
+        Say "viostor is a boot driver; $next"
     } else {
         $repo = Join-Path $env:SystemRoot 'System32\DriverStore\FileRepository'
         $sys = Get-ChildItem -Path $repo -Filter 'viostor.inf_amd64_*' -Directory -ErrorAction SilentlyContinue |
@@ -159,7 +166,7 @@ if (-not $NoDisk) {
             New-Item -Path "$svc\Parameters\PnpInterface" -Force | Out-Null
             New-ItemProperty -Path "$svc\Parameters\PnpInterface" -Name '5' -Value 1 -PropertyType DWord -Force | Out-Null
             New-ItemProperty -Path "$svc\Parameters" -Name BusType -Value 1 -PropertyType DWord -Force | Out-Null
-            Say "viostor made a boot driver ($img): shut Windows down, then start vslop with -hd-bus virtio"
+            Say "viostor made a boot driver ($img); $next"
         }
     }
 }
@@ -202,9 +209,12 @@ if (-not $NoAgent) {
         # (SDDL_DEVOBJ_SYS_ALL_ADM_ALL), so the agent, running as the desktop
         # user and never elevated, got "access denied". Open the port device
         # to interactive users as well (the device's own security setting,
-        # which Windows applies when the device starts), then restart it.
-        # Ports this VM has not had yet (vslop started without -agent) get it
-        # when this script runs again.
+        # which Windows applies when the device starts). Not restarted here:
+        # on WHP (Windows 11 23H2) a port restarted with pnputil connected and
+        # then failed every read with error 995 until Windows restarted, so
+        # a changed setting asks for a restart of Windows instead. Ports this
+        # VM has not had yet (vslop started without -agent) get it when this
+        # script runs again.
         $ports = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like '*\VIOSERIALPORT\*' })
         if ($ports) {
             if (-not ('VslopDevSec' -as [type])) {
@@ -237,10 +247,14 @@ public static class VslopDevSec {
 }
 '@
             }
+            $sddl = 'D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GWGR;;;IU)'   # as Windows stores it (GRGW comes back GWGR)
             foreach ($p in $ports) {
-                $r = [VslopDevSec]::SetSddl($p.InstanceId, 'D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)')
+                $had = $null
+                try { $had = (Get-PnpDeviceProperty -InstanceId $p.InstanceId -KeyName 'DEVPKEY_Device_SecuritySDS' -ErrorAction Stop).Data } catch { }
+                if ($had -eq $sddl) { continue }
+                $r = [VslopDevSec]::SetSddl($p.InstanceId, $sddl)
                 if ($r) { Say "could not open the agent port to the desktop user (error $r)"; $script:failed++ }
-                elseif ($p.Present) { & pnputil.exe /restart-device "$($p.InstanceId)" | Out-Null }
+                elseif ($p.Present) { $script:portRestart = $true }
             }
             Say 'agent port opened to the desktop user'
         }
@@ -263,7 +277,10 @@ public static class VslopDevSec {
         }
         if (-not $started) { & explorer.exe $exe; $started = $true }
 
-        if (-not $port) {
+        if ($script:portRestart) {
+            Say 'agent installed: restart Windows once; the agent then connects by itself at logon'
+            $script:needRestart = $true
+        } elseif (-not $port) {
             Say 'NOT CONNECTED: this VM has no agent port: vslop was started without -agent.'
             Say '  Shut Windows down and start vslop with -agent (or -guest-tools, which adds it);'
             Say '  the agent then connects by itself at the next logon.'
@@ -297,4 +314,5 @@ public static class VslopDevSec {
 }
 
 if ($failed) { Say "finished with $failed problem(s); see above"; exit 1 }
-Say 'done. A restart may be needed for new drivers.'
+if ($needRestart) { Say 'done. Restart Windows now.' }
+else { Say 'done. A restart may be needed for new drivers.' }

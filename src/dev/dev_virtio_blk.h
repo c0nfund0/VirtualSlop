@@ -98,6 +98,13 @@ extern struct vb_state vb;
 
 /* -hd-bus ide|ahci|virtio; 1 = taken (and *i moved past the value), 0 = not
  * this option; dies on a bad value. */
+/* -hd-bus ide|ahci|virtio, and -virtio-blk-empty: the device with an empty,
+ * read-only disk while the hard disk stays on AHCI/IDE - so Windows, still
+ * starting from its SATA disk, installs viostor on a virtio-blk device it
+ * has seen; a boot driver registered for a device Windows never had is not
+ * enough (WHP, Windows 11 23H2: INACCESSIBLE_BOOT_DEVICE). Ignored when the
+ * hard disk is on virtio-blk itself. */
+extern int g_vblk_empty;
 int vblk_option(int argc, char **argv, int *i);
 #define VBLK_USAGE \
     "  -hd-bus B the controller -hda is on: ide, ahci (SATA) or virtio (virtio-blk:\n" \
