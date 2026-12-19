@@ -552,12 +552,13 @@ static void ctl_cmd_key(CtlConn *c, const char *p)
     ctl_reply(c, "OK");
 }
 
-/* The screen's size in pixels, as "screen" shows it (text: the window's 720x400). */
+/* The screen's size in pixels, as "screen" shows it (text: the window's
+ * 720x400): display_size(), so a virtio-gpu scanout counts too - with
+ * the VGA's mode here, a Windows guest on viogpudo (scanout 1024x768, the
+ * VGA still at OVMF's 1280x800) got its clicks scaled to the wrong place. */
 void ctl_screen_size(int *w, int *h)
 {
-    LOCK();
-    if (!vga_fb_mode(w, h)) { if (vga_mode == 0x13) { *w = 320; *h = 200; } else { *w = 720; *h = 400; } }
-    UNLOCK();
+    display_size(w, h);
     if (*w < 1) *w = 1;
     if (*h < 1) *h = 1;
 }

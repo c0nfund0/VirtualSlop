@@ -175,6 +175,8 @@ static void test_auth(void)
     CHECK(!conn_open && !conn.authed && starts(r, "ERR busy"), "on_auth refuses: %s", r);
 }
 
+static int stub_ext_size(int *w, int *h) { *w = 1024; *h = 768; return 1; }
+
 static void test_lines(void)
 {
     login();
@@ -278,6 +280,17 @@ static void test_text_screen(const char *png_path)
     CHECK(starts(r, "OK tablet 63,47"), "tablet clamps to the screen: %s", r);
     r = cmd("mouse 0 0 0 -3");
     CHECK(starts(r, "OK tablet 0,0") && usb_tablet.cur[1] == 0 && usb_tablet.cur[3] == 0, "tablet origin");
+    /* a display that is not the VGA's (virtio-gpu's scanout, here 1024x768
+     * over the VGA's 64x48): what "screen" shows is what X and Y mean */
+    int (*keep_size)(int *, int *) = display_ext.size;
+    display_ext.size = stub_ext_size;
+    r = cmd("mouse 1023 767 1");
+    CHECK(starts(r, "OK tablet 1023,767 of 1024x768") && usb_tablet.cur[1] == 0xFF && usb_tablet.cur[2] == 0x7F &&
+          usb_tablet.cur[3] == 0xFF && usb_tablet.cur[4] == 0x7F, "tablet on the scanout's pixels: %s", r);
+    r = cmd("mouse 512 384");
+    CHECK(starts(r, "OK tablet 512,384 of 1024x768") && (usb_tablet.cur[1] | usb_tablet.cur[2] << 8) == 16399,
+          "scanout middle: %s", r);
+    display_ext.size = keep_size;
     g_usb = 0;
     bus_out(0x1CE, 2, 4); bus_out(0x1CF, 2, 0);
 }
