@@ -1050,6 +1050,16 @@ static int vm_reset(const VmItem *it, char *err, size_t errn)
 }
 
 /* run a short command (vslop -create, -check-args), its output into out. Exit code, or -1. */
+/* --selftest: a vslop.exe that does not end in 90 s is stopped (its output so
+ * far is then read and shown), so one stuck command fails a check instead
+ * of holding the whole run */
+static volatile LONG g_rc_timed_out;
+static DWORD WINAPI rc_limit(LPVOID h)
+{
+    if (WaitForSingleObject((HANDLE)h, 90000) == WAIT_TIMEOUT) { InterlockedExchange(&g_rc_timed_out, 1); TerminateProcess((HANDLE)h, 124); }
+    CloseHandle((HANDLE)h);
+    return 0;
+}
 static long run_capture_exe(const wchar_t *exe, wchar_t *cmd, char *out, size_t outn)
 {
     SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
@@ -1070,6 +1080,14 @@ static long run_capture_exe(const wchar_t *exe, wchar_t *cmd, char *out, size_t 
         return -1;
     }
     CloseHandle(wr);
+    HANDLE lim = NULL;
+    if (g_selftest) {
+        HANDLE dup;
+        InterlockedExchange(&g_rc_timed_out, 0);
+        if (DuplicateHandle(GetCurrentProcess(), pi.hProcess, GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS) &&
+            !(lim = CreateThread(NULL, 0, rc_limit, dup, 0, NULL)))
+            CloseHandle(dup);
+    }
     size_t o = 0;
     for (;;) {
         char b[512];
@@ -1082,6 +1100,17 @@ static long run_capture_exe(const wchar_t *exe, wchar_t *cmd, char *out, size_t 
     WaitForSingleObject(pi.hProcess, 120000);
     DWORD code = 1;
     GetExitCodeProcess(pi.hProcess, &code);
+    if (lim) {
+        WaitForSingleObject(lim, INFINITE);
+        CloseHandle(lim);
+        if (g_rc_timed_out) {
+            char c8[600];
+            w2u(cmd, c8, sizeof c8);
+            printf("selftest: FAIL vslop.exe did not end in 90 s and was stopped: %s; its output: %s\n", c8, out);
+            fflush(stdout);
+            g_st_fail++;
+        }
+    }
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
     return (long)code;
