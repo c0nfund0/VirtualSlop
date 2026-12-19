@@ -92,8 +92,20 @@ int  host_path_exists(const char *path);
  * until it returns 0. 0 = the folder cannot be read. */
 int  host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void *ctx);
 /* Replace the file at `path` with these bytes, atomically (a crash leaves the
- * old or the new contents, never a mix); creates it if missing. 1 = ok. */
-int  host_save_file(const char *path, const void *p, uint32_t n);
+ * old or the new contents, never a mix); creates it if missing. Any size,
+ * from a list of pieces (a machine snapshot: its device sections from a
+ * buffer, its RAM straight from guest memory), each written in writes of
+ * at most HOST_SAVE_CHUNK. host_save_pieces() is the one writer (one per
+ * OS); host_save_file() is it with one piece. 1 = ok. */
+typedef struct { const void *p; size_t n; } HostPiece;
+int  host_save_pieces(const char *path, const HostPiece *v, int nv);   /* the file is v[0], v[1], ... in order */
+MAYBE_UNUSED static inline int host_save_file(const char *path, const void *p, size_t n)
+{
+    HostPiece v;
+    v.p = p; v.n = n;
+    return host_save_pieces(path, &v, 1);
+}
+#define HOST_SAVE_CHUNK (1u << 30)
 /* Make the file at `path` readable and writable by this user only (POSIX:
  * mode 0600; Windows: SYSTEM, Administrators, this user and -attach-owner,
  * inheritance cut, src/host/win_acl.h). host_save_file() keeps a file's

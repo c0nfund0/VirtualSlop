@@ -11,7 +11,8 @@
 # Each disk is a different size and starts with its own marker sector; the
 # guest must list each with its size, read its marker, and see distinct
 # serials (VSLOP-VD-0001/0002, VSLOP-HD-0004/0005). A write to the extra
-# virtio disk reaches its image. A snapshot of this machine is refused.
+# virtio disk reaches its image. A live snapshot of this machine (drives
+# and cards in use) is saved and loaded (tests/test_snapshot_linux.sh).
 # With NIC=1 (the default) it also checks two network cards: -net user and
 # -nic user,model=virtio,... each get a DHCP address from their own NAT.
 # Needs /dev/kvm, a static busybox, bsdtar, unsquashfs, python3 and
@@ -107,15 +108,23 @@ if [ "${NIC:-1}" = 1 ]; then
 fi
 if [ $FAILS != 0 ]; then cat $W/blk; cp $W/run.log build/drives-linux.log; exit 1; fi
 
-# a snapshot of such a machine is refused, with a reason (the control port)
-. tests/free_port.sh
-PORT=$(free_port)
-build/vslop -m 64 -fda tests/bootdemo.img -drive $W/c.raw,bus=ahci -drive $W/d.raw,bus=ahci -control $PORT,token=drivetest1 \
-    -display none </dev/null >$W/ctl.log 2>&1 &
-VP=$!
-for t in 1 2 3 4 5 6 7 8 9 10; do grep -q "control: listening" $W/ctl.log && break; sleep 0.5; done
-printf "pause\nsnapshot save x.snap\n" | python3 tools/vslop_ctl.py 127.0.0.1:$PORT drivetest1 - >$W/snap.out 2>&1 || true
-kill $VP 2>/dev/null || true
-wait $VP 2>/dev/null || true
-grep -q "extra -drive" $W/snap.out || { cat $W/snap.out $W/ctl.log; echo "FAIL: a snapshot with an extra drive was not refused"; exit 1; }
-echo "PASS: -drive on KVM: $MSG; snapshot refused with extra drives"
+# a live snapshot of such a machine (0.3): every drive and both cards in
+# use by the guest's drivers when it is saved; after two loads the extra
+# virtio-blk disk, the AHCI disk and card 1's NAT still work
+SNAP_MSG="snapshot not run (NIC=0)"
+if [ "${NIC:-1}" = 1 ]; then
+    UP="for e in eth0 eth1; do ifconfig \$e up; done; sleep 2; for e in eth0 eth1; do udhcpc -i \$e -s /bin/dhcp.script -q -n -t 5 >/dev/null 2>&1; done; head -c 20 /dev/vdb >/dev/null"
+    # the AHCI disk (c) and the IDE disk (d) are both sd*, named in the
+    # order their drivers happen to probe: read both, look for c's marker
+    AFTER="for n in vdb sda sdb; do echo got-\$(head -c 20 /dev/\$n | tr -c 'a-z0-9-' _); done; echo got-\$(echo GET /m.txt | nc -w 3 10.0.3.2 $HP 2>&1 | grep -o 'vslop-nic-served')"
+    if SNAP_INITRD=$W/initrd.gz VSLOP_TEST_KERNEL=$W/boot/vmlinuz-virt \
+       SNAP_OPTS="-smp 2 -drive $W/a.raw,bus=virtio -drive $W/b.raw,bus=virtio -drive $W/c.raw,bus=ahci -drive $W/d.raw,bus=ide -drive $W/e.iso,media=cdrom,bus=ahci $NETOPT" \
+       SNAP_PREP="$LOAD; $UP" SNAP_AFTER="$AFTER" \
+       SNAP_AFTER_RX='got-vslop-drive-b-marker.*got-vslop-drive-c-marker.*got-vslop-nic-served' \
+       sh tests/test_snapshot_linux.sh >$W/snap.out 2>&1 && grep -q '^PASS' $W/snap.out; then
+        SNAP_MSG="a live snapshot with them all running saved and loaded twice; the extra virtio-blk and AHCI disks and card 1 work after it"
+    else
+        cat $W/snap.out; echo "FAIL: live snapshot of a machine with extra drives and cards"; exit 1
+    fi
+fi
+echo "PASS: -drive on KVM: $MSG; $SNAP_MSG"

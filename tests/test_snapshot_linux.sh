@@ -7,14 +7,16 @@
 # tests/test_snapshot_linux.py checks the guest went back and still works.
 # Needs /dev/kvm and build/test-vmlinuz + build/test-initrd.gz (made by
 # tests/test_linux_boot.sh); skips without. SNAP_OPTS replaces "-smp 2"
-# (e.g. SNAP_OPTS=-noapic); VSLOP=PATH runs another build. A file vslop
+# (e.g. SNAP_OPTS=-noapic); VSLOP=PATH runs another build; SNAP_INITRD
+# another initrd; SNAP_PREP/SNAP_AFTER/SNAP_AFTER_RX: see the .py
+# (tests/test_drives_linux.sh: extra drives and cards running). A file vslop
 # cannot open (mode 000; Windows: one another process holds exclusively)
 # must still count as existing for "snapshot save" (snap_exists()).
 set -e
 cd "$(dirname "$0")/.."
 [ -r /dev/kvm ] && [ -w /dev/kvm ] || { echo "SKIP: snapshot Linux test (no usable /dev/kvm)"; exit 0; }
 K=${VSLOP_TEST_KERNEL:-build/test-vmlinuz}
-I=build/test-initrd.gz
+I=${SNAP_INITRD:-build/test-initrd.gz}
 [ -s "$K" ] && [ -s "$I" ] || { echo "SKIP: snapshot Linux test (run tests/test_linux_boot.sh first for $K and $I)"; exit 0; }
 V=${VSLOP:-build/vslop}
 [ -n "$VSLOP" ] || make -s build/vslop

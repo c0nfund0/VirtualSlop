@@ -49,6 +49,11 @@ void gpa_clear_all(void);
 uint64_t gpa_total(void);
 void gpa_save_all(void *dst);
 void gpa_load_all(const void *src);
+/* For the snapshot file only (src/core/vslop_snap.c), every vCPU parked:
+ * bytes [off, off + n) of RAM in the file's order (low RAM, then the RAM
+ * above 4 GB), so a save writes and a load reads them in place, in
+ * pieces, without a copy of the whole. NULL when the range is not inside. */
+uint8_t *gpa_ram_span(uint64_t off, uint64_t n);
 uint8_t rd8(uint32_t a);
 void wr8(uint32_t a, uint8_t v);
 uint16_t rd16(uint32_t a);

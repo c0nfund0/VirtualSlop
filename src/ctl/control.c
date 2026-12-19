@@ -207,10 +207,14 @@ void ctl_service(void)
  * write the host drive refused (src/disk/disk_guard.c), or crashed
  * (src/core/vm_crash.h: nothing lets a CPU go then, a debugger neither, but
  * CPU 0 leaves for a pending reset, which clears the crash). */
+/* ctl_snap_busy: a snapshot is being written or read (ctl_snapshot()):
+ * guest RAM is read or written in place, so every CPU stays parked even if
+ * a "resume" comes meanwhile (it takes effect afterwards). */
+static volatile atom_t ctl_snap_busy;
 static int ctl_held(int cpu)
 {
     if (vm_crashed) return !(cpu == 0 && g_reset);
-    return (ctl_paused || gdb_hold || disk_hold) && !gdb_released[cpu];
+    return (ctl_paused || gdb_hold || disk_hold || ctl_snap_busy) && !gdb_released[cpu];
 }
 /* Snapshots (src/core/vslop_snap.c): a parked CPU reads or sets its own state on
  * its own thread, as KVM and WHP want vCPU calls made. The server thread
@@ -773,7 +777,19 @@ static int ctl_snap_cpu_all(int op)
  * menu (vslop.c; not a vCPU's thread: it waits for them). NAME (n bytes)
  * as snap_path() takes it. 1 = done; *msg (msgn bytes) the reply's text
  * after OK/ERR. */
+static int ctl_snapshot_held(int load, const char *a, size_t an, char *msg, size_t msgn);
 int ctl_snapshot(int load, const char *a, size_t an, char *msg, size_t msgn)
+{
+    ATOM_XCHG(&ctl_snap_busy, 1);
+    int ok = ctl_snapshot_held(load, a, an, msg, msgn);
+    ATOM_XCHG(&ctl_snap_busy, 0);
+    return ok;
+}
+/* Load: the file is read and checked whole except the RAM's bytes; only
+ * then the RAM is read into guest memory, then the devices and CPUs set.
+ * A read that fails in the RAM leaves it half loaded: the machine is
+ * marked crashed (every CPU stays stopped; reset or poweroff). */
+static int ctl_snapshot_held(int load, const char *a, size_t an, char *msg, size_t msgn)
 {
     const char *what = load ? "load" : "save";
 #define CTL_SNAP_ERR(...) do { snprintf(msg, msgn, __VA_ARGS__); return 0; } while (0)
@@ -791,17 +807,26 @@ int ctl_snapshot(int load, const char *a, size_t an, char *msg, size_t msgn)
         snprintf(msg, msgn, "snapshot saved");
         return 1;
     }
-    uint8_t *buf = NULL; size_t n = 0;
-    if (!snap_read(path, &buf, &n)) CTL_SNAP_ERR("snapshot load: %.*s: %s", (int)an, a, snap_err);
+    SnapFile sf;
+    if (!snap_open(path, &sf)) CTL_SNAP_ERR("snapshot load: %.*s: %s", (int)an, a, snap_err);
     if (!ctl_snap_cpus) ctl_snap_cpus = (CpuState *)calloc(64, sizeof *ctl_snap_cpus);
-    if (!ctl_snap_cpus) { free(buf); CTL_SNAP_ERR("snapshot load: out of memory"); }
+    if (!ctl_snap_cpus) { snap_close(&sf); CTL_SNAP_ERR("snapshot load: out of memory"); }
     LOCK();
     snap_err[0] = 0;
-    int ok = snap_apply_ex(buf, n, 0, NULL);           /* check everything: nothing changes if refused */
-    int applied = ok && snap_apply_ex(buf, n, 1, ctl_snap_cpus);
+    int ok = snap_apply_file(&sf, 0, NULL);           /* check everything: nothing changes if refused */
     UNLOCK();
-    free(buf);
-    if (!ok) CTL_SNAP_ERR("snapshot load: %s", snap_err);
+    if (!ok) { snap_close(&sf); CTL_SNAP_ERR("snapshot load: %s", snap_err); }
+    if (!snap_load_ram(&sf)) {
+        char why[300];
+        snprintf(why, sizeof why, "snapshot load: %s; RAM is half loaded", snap_err);
+        vm_crash_set(why);
+        snap_close(&sf);
+        CTL_SNAP_ERR("%s: the machine is stopped as crashed (reset or poweroff)", why);
+    }
+    LOCK();
+    int applied = snap_apply_file(&sf, 1, ctl_snap_cpus);
+    UNLOCK();
+    snap_close(&sf);
     if (!applied) CTL_SNAP_ERR("snapshot load: %s (the machine is now partly loaded: reset it)", snap_err);
     if (!ctl_snap_cpu_all(2)) CTL_SNAP_ERR("snapshot load: a CPU refused its state (the machine is now partly loaded: reset it)");
 #undef CTL_SNAP_ERR
