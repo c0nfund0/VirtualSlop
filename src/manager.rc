@@ -16,7 +16,7 @@ CREATE_PROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "manager.manifest"
 /* the program icon (tools/make_icon.py draws it): ID 1, the one Explorer shows */
 1 ICON "vslop.ico"
 
-IDD_MAIN DIALOGEX 0, 0, 560, 340
+IDD_MAIN DIALOGEX 0, 0, 600, 340
 STYLE DS_SETFONT | WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN
 EXSTYLE WS_EX_APPWINDOW | WS_EX_CONTROLPARENT
 CAPTION "VirtualSlop VM Manager"
@@ -24,7 +24,7 @@ FONT 9, "Segoe UI", 400, 0, 0x1
 BEGIN
     /* the toolbar and the details pane are made in code (manager_ui_win.h); layout_main() places all */
     CONTROL         "", IDC_LIST, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP, 7, 40, 300, 280
-    LTEXT           "", IDC_STATUS, 7, 326, 546, 10, SS_NOPREFIX | SS_ENDELLIPSIS
+    LTEXT           "", IDC_STATUS, 7, 326, 586, 10, SS_NOPREFIX | SS_ENDELLIPSIS
 END
 
 IDD_NEW DIALOGEX 0, 0, 300, 238
@@ -351,6 +351,33 @@ BEGIN
     LTEXT           "The snapshot holds the VM's disks as they are now (the VM is powered off).", -1, 7, 112, 266, 10, SS_NOPREFIX
     DEFPUSHBUTTON   "Take", IDOK, 167, 129, 50, 14
     PUSHBUTTON      "Cancel", IDCANCEL, 223, 129, 50, 14
+END
+
+IDD_CAPTS DIALOGEX 0, 0, 420, 260
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME
+CAPTION "Captures"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    CONTROL         "", IDC_CA_LIST, "SysListView32", LVS_REPORT | LVS_OWNERDATA | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 7, 7, 406, 200
+    LTEXT           "", IDC_CA_STATUS, 7, 212, 406, 20, SS_NOPREFIX
+    PUSHBUTTON      "&Open", IDC_CA_OPEN, 7, 239, 55, 14
+    PUSHBUTTON      "Re&name...", IDC_CA_RENAME, 66, 239, 55, 14
+    PUSHBUTTON      "&Delete...", IDC_CA_DELETE, 125, 239, 55, 14
+    PUSHBUTTON      "Show in &folder", IDC_CA_FOLDER, 184, 239, 64, 14
+    PUSHBUTTON      "&Refresh", IDC_CA_REFRESH, 252, 239, 50, 14
+    PUSHBUTTON      "Close", IDCANCEL, 358, 239, 55, 14
+END
+
+IDD_CAPTREN DIALOGEX 0, 0, 260, 76
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Rename"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "&New name:", -1, 7, 9, 50, 8
+    EDITTEXT        IDC_CA_NAME, 60, 7, 193, 14, ES_AUTOHSCROLL
+    LTEXT           "The extension stays; a name that is already taken is refused.", -1, 7, 28, 246, 18, SS_NOPREFIX
+    DEFPUSHBUTTON   "Rename", IDOK, 147, 55, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 203, 55, 50, 14
 END
 
 #define VI_DESCRIPTION "VirtualSlop VM Manager"

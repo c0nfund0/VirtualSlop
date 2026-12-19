@@ -81,14 +81,15 @@ clang 14 static analyser. No product code was changed; the review added only
 | SEC-010 | Low | consoles | Guest output reaches the host terminal unfiltered | review | fixed (2026-12-18, `src/core/term_filter.c`) |
 | SEC-011 | Medium | NAT (`net_user.h`) | Guest reaches the host's loopback-only services through 10.0.2.2 | review | fixed (2026-12-18): no host access by default; `-net user,host` opts in; `restrict=internet` also blocks the LAN |
 | SEC-012 | Low | VDI parser (`disk_vdi.h`) | Header values drive huge allocations; 32-bit size wrap | review; fuzzer (out-of-memory) | fixed |
-| SEC-013 | Info | various | Hardening notes (emu_memory check, TPM state file writes, unchecked malloc, unlocked GUI reads) | review; gcc -fanalyzer | partly fixed (emu_memory, malloc); rest open |
+| SEC-013 | Info | various | Hardening notes (emu_memory check, TPM state file writes, unchecked malloc, unlocked GUI reads) | review; gcc -fanalyzer | fixed (emu_memory, malloc; for 0.3 the TPM state file, written at most once a second); the GUI reads stay a note: a data race with no memory hazard |
 
-Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info. Fixed so far (12 of 13):
+Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info. Fixed so far (13 of 13):
 SEC-001, SEC-002, SEC-003, SEC-004, SEC-005, SEC-006 (2026-12-19: the last
 part, the e1000e's transmit doorbell), SEC-007, SEC-008, SEC-009
 (2026-12-19, WP-G: a "crashed" state instead of an exit), SEC-010,
 SEC-011 (2026-12-18: the host is closed by default, `-net user,host` opens
-it), SEC-012.
+it), SEC-012, SEC-013 (for 0.3: the TPM state file's writes; its GUI-read
+note is a data race without a memory hazard and stays a note).
 
 ## Second review (2026-12-16)
 
@@ -304,7 +305,8 @@ driven on WHP.
   region) and exit reasons vslop does not know - these need a decision
   (inject a fault? reset?) and a WHP run to test, so they were left.
 - **SEC-013, partly:** `unescape()`'s `malloc()` is checked. Still open: the
-  TPM state file rewritten on every NV write, the window's unlocked reads.
+  TPM state file rewritten on every NV write (fixed for 0.3, see SEC-013's
+  status), the window's unlocked reads.
 - **Files holding secrets on Windows (review D24, S9; 2026-12-19):** the
   `-tpm` state file is owner-only (SYSTEM, Administrators, vslop's user,
   `-attach-owner`; inheritance cut: `host_file_private()`,
@@ -1231,6 +1233,40 @@ and timing; it cannot start, stop or name a recording. The rules:
   falls back to AVI, a later one stops the recording with its reason.
 Tests: `tests/test_record.sh` (also under TSan), `tests/test_record_linux.sh`.
 
+**vslop-manager's Captures window** (`src/manager_capt_win.h`, 0.3)
+lists, opens, renames and deletes the files in a VM's capture folder.
+Attacker: whoever can write into that folder (the VM's process, which
+saves there; any program running as the user). The folder itself is the
+owner's (`capture-dir` in vm.cfg or the extra options, else the VM's
+`screenshots`). The limits:
+- Names: a file is listed only if `capt_name_ok()` (`src/manager_capt.h`)
+  takes its name: valid UTF-8 (WC_ERR_INVALID_CHARS), at most 200 bytes,
+  no C0/DEL/C1 controls, no bidirectional marks or overrides (a name that
+  would read as another extension), no separators or `..`, no device
+  name, and one of .png .jpg .jpeg .mp4 .avi. Every path is the folder
+  plus such a name, built by the manager; names are shown in list cells
+  and message boxes (no terminal, no format strings).
+- Links: directories, reparse points and devices are not listed. Each
+  action opens the file with `FILE_FLAG_OPEN_REPARSE_POINT` and checks it
+  is a plain disk file. Rename renames that handle
+  (`SetFileInformationByHandle(FileRenameInfo)`, never replacing); a
+  thumbnail is decoded from that handle. Delete passes the path to
+  `SHFileOperationW` (Recycle Bin, `FOF_WANTNUKEWARNING`) right after the
+  check: a file swapped for a link in between is recycled as the link,
+  never its target.
+- Bounds: 10000 files listed, 100000 entries looked at; thumbnails only
+  for files up to 64 MB and pictures up to 16384 pixels a side and 64
+  megapixels, at most 200 kept. Pictures are decoded by Windows' WIC
+  codecs in the manager's process (what Explorer does for the same
+  folder); videos are never decoded.
+- Open uses ShellExecute's "open" on that path: the program Windows has
+  for the extension, which the listing limits to pictures and videos.
+Tests: `tests/test_manager.sh` (the name rules with hostile names; the
+`--selftest` under Wine: hostile and unlisted entries, a broken and an
+oversized picture, rename refusals, a delete). Not run on Windows, so a
+real symbolic link in the folder has not been tried (Wine cannot make
+one).
+
 ## vslop-manager's update check and the release workflows (2026-12-19)
 
 The update check (`src/manager_update.h`, logic in
@@ -1848,6 +1884,30 @@ are vslop's attack surface. Versions are pinned with SHA-256 in
   for the text screen) while vCPUs change it. A torn read can only give a
   wrong picture: `vga_fb_render()` re-checks the mode with 64-bit arithmetic
   before reading the framebuffer. Data race, no memory hazard found.
+- **Status (TPM state file, 2026-12-19, for 0.3):** fixed. libtpms still
+  hands vslop the whole permanent state after each NV change, but
+  `tpm_nv_store()` (`src/dev/dev_tpm.c`) only keeps it in memory and marks
+  it dirty. At most once a second `tpm_state_poll()` (from
+  `machine_poll()`, under the device lock) copies the state and hands the
+  copy to the TPM's worker thread, which writes it through
+  `host_save_file()` without the lock (CODING 3.2: the fsync never stalls
+  the vCPUs; one write pending at most). A guest looping NV writes causes
+  at most one file write (and fsync) a second instead of one per command.
+  Pending changes are written at once, by the lock holder, before a
+  snapshot is taken (the machine is paused; the snapshot's hash of the
+  state then matches the file) and at every exit (`machine_save_state()`);
+  a failed write marks the state dirty again and is tried again every 5 s
+  and at exit, as before. **Accepted trade-off** (the owner's proposed
+  fix): the guest is told an NV write succeeded before it is on the host
+  disk, so if vslop itself is killed or crashes, or the host loses power,
+  the file can miss the last second of NV changes (a TPM counter or NV
+  index one step behind; for BitLocker, a recovery-key prompt at worst). A
+  guest crash or reset loses nothing: vslop keeps running and writes on.
+  Test: `tests/test_tpm.sh` (1000 NV writes write the file at most once a
+  second - 1000 times on the old code -, a write due after a second, the
+  pending change and a failed write written at exit; no write while the
+  poll holds the device lock; the worker against the poll under TSan). The `host_save_file()` link note was fixed by
+  AUD-13.
 
 ## Control-plane transports (WP-F, 2026-12-19)
 
@@ -2276,7 +2336,6 @@ fixed, with a regression test that fails on the old code; all are fixed for
 | Item | Severity | Owner | Target | State |
 |---|---|---|---|---|
 | AUD-06: Windows release binaries are not Authenticode-signed | Medium | owner (SignPath application) | 0.2.1 or 0.3 | open; until then the release notes and docs/audit.html tell users to check SHA256SUMS and `gh attestation verify` |
-| SEC-013: TPM state file rewritten in full on every guest NV write (SSD wear) | Info | unassigned | 0.3 | open; proposed fix: write at most once a second, the rest from the 5 s poll |
 
 Keep this table current: every open item names its owner and target release.
 

@@ -7,7 +7,9 @@
 # tests/test_snapshot_linux.py checks the guest went back and still works.
 # Needs /dev/kvm and build/test-vmlinuz + build/test-initrd.gz (made by
 # tests/test_linux_boot.sh); skips without. SNAP_OPTS replaces "-smp 2"
-# (e.g. SNAP_OPTS=-noapic); VSLOP=PATH runs another build.
+# (e.g. SNAP_OPTS=-noapic); VSLOP=PATH runs another build. A file vslop
+# cannot open (mode 000; Windows: one another process holds exclusively)
+# must still count as existing for "snapshot save" (snap_exists()).
 set -e
 cd "$(dirname "$0")/.."
 [ -r /dev/kvm ] && [ -w /dev/kvm ] || { echo "SKIP: snapshot Linux test (no usable /dev/kvm)"; exit 0; }
@@ -18,6 +20,7 @@ V=${VSLOP:-build/vslop}
 [ -n "$VSLOP" ] || make -s build/vslop
 D=build/snapshot-linux
 rm -rf $D; mkdir -p $D
+if [ "$(id -u)" != 0 ]; then : >$D/locked; chmod 000 $D/locked; export SNAP_LOCKED=locked; fi
 . tests/free_port.sh; SP=$(free_port); CP=$(free_port)
 TOK=snaptest0123456789abcdef
 LOG=$D/vslop.log
@@ -34,5 +37,5 @@ else
     cat $D/test.log; echo "--- vslop:"; tail -n 30 $LOG
     echo "FAIL: snapshot Linux test (logs in $D)"
 fi
-rm -f $D/s1
+rm -f $D/s1 $D/locked
 exit $R
