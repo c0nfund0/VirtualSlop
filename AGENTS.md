@@ -659,6 +659,12 @@ Device status in one line each (Linux/KVM):
   Tested on Linux only (`tests/test_mgr.sh`: a fake vslop and build/vslop;
   the PE check with build/vslop.exe); **never run on Windows** (process
   flags, junctions, Windows path checks, `poweroff` on WHP).
+  Hardened 2026-12-19 (S2/F2; same protocol): `--allow` source allowlist
+  (default loopback + listen address), login within 10 s, per-line 600 s,
+  `--max-input-kb` 1024, `--max-clients` 4, uploads 2 at once at >= 1 MB/s,
+  `--max-builds-mb` 1024, `--min-free-mb` 1024 (the bench's D: is nearly
+  full: a reinstalled manager refuses uploads below 1 GB free there - pass
+  a smaller `--min-free-mb` if needed). Linux-tested only (`limits_cases()`).
 - VM manager and config files (2026-12-17): `-config FILE` (both builds,
   `src/core/vslop_config.c`) turns `key = value` lines into argv entries in
   place of `-config FILE`, so main()'s parser reads them; keys are the
@@ -686,7 +692,10 @@ Device status in one line each (Linux/KVM):
   are written as `share = ...` lines, which vslop refuses until `-share`
   exists; there is no second hard disk option (`-hdb`) yet, so the
   manager has none either.
-- Shared folders (`-share TAG=DIR[,ro][,reserve=MB]`, 2026-12-17; WP-J
+- Shared folders (`-share TAG=DIR[,ro][,reserve=MB][,uid=N][,gid=N]`, 2026-12-17;
+  R3-7 2026-12-19: Windows hosts show one owner - the mounting user or
+  `,uid=`/`,gid=` - with folders 0755, files 0644/0444, `,ro` no write
+  bits (`hfs_host_owners` in dev_virtiofs.h); WP-J
   2026-12-19: `,reserve=MB` free-space floor -> ENOSPC, one host descriptor
   budget with the NAT in `src/core/fd_budget.c` -> ENFILE, ASCII case
   folding on Windows hosts; vslop_mgr.py passes `,reserve=` since

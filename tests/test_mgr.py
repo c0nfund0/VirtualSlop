@@ -50,10 +50,10 @@ def free_port():
     return p
 
 
-def start_mgr(args, port):
+def start_mgr(args, port, env=None):
     log = open(os.path.join(B, "mgr-%d.log" % port), "w")
     p = subprocess.Popen([sys.executable, "-X", "dev", os.path.join(ROOT, "tools", "vslop_mgr.py")] + args,
-                         stdout=log, stderr=subprocess.STDOUT)
+                         stdout=log, stderr=subprocess.STDOUT, env=dict(os.environ, **env) if env else None)
     log.close()
     for _ in range(100):
         try:
@@ -112,6 +112,7 @@ def main():
         mgr.terminate()
         mgr.wait(10)
     pe_cases()
+    limits_cases()
     log = read(os.path.join(B, "mgr", "audit.log"), "r")
     check("start t1" in log and "OK started t1" in log, "audit log records commands and results")
     check(tok not in log and "token=secret-token" not in log and "secret-token-1" not in log and
@@ -255,6 +256,9 @@ def run_cases(addr, tok, port):
         ("t1 %s -share w=disks:sh1,reserve=" % sha[:8], "-share reserve= empty"),
         ("t1 %s -share w=disks:sh1,reserve=12345678" % sha[:8], "-share reserve= too large"),
         ("t1 %s -share w=disks:sh1,reserve=1,reserve=2" % sha[:8], "-share reserve= twice"),
+        ("t1 %s -share w=disks:sh1,uid=x" % sha[:8], "-share uid= not a number"),
+        ("t1 %s -share w=disks:sh1,gid=1234567890" % sha[:8], "-share gid= too large"),
+        ("t1 %s -share w=disks:sh1,uid=1,uid=2" % sha[:8], "-share uid= twice"),
         ("t1 %s -share w=disks:sh1,ro,ro" % sha[:8], "-share ,ro twice"),
     ]
     for line, what in bad:
@@ -350,12 +354,12 @@ def run_cases(addr, tok, port):
         case(k == "ERR" and "in use" in t, "share %s holding t5's disk refused: %s" % (sh, t))
     k, t, _ = start("t6 latest -m 1 -share w=disks:sh3/..")
     case(k == "ERR", "share sh3/.. (the --disks folder) refused: %s" % t)
-    k, t, _ = start("t6 latest -m 1 -nested -gditext -kbd fi -rtc utc -vga virtio -uuid 0123abcd-4567-89ab-cdef-0011223344ff -guest-tools images:boot.iso -bios-vars disks:t6.vars -bios-vars-from images:boot.iso -display none -attach t6-x.1 -werror report -disk-reserve 500 -close background -on-crash exit -sandbox off -hd-bus virtio -share w=disks:sh1,reserve=500 -share r=images:isodir,reserve=0,ro")
+    k, t, _ = start("t6 latest -m 1 -nested -gditext -kbd fi -rtc utc -vga virtio -uuid 0123abcd-4567-89ab-cdef-0011223344ff -guest-tools images:boot.iso -bios-vars disks:t6.vars -bios-vars-from images:boot.iso -display none -attach t6-x.1 -werror report -disk-reserve 500 -close background -on-crash exit -sandbox off -hd-bus virtio -share w=disks:sh1,uid=1000,reserve=500,gid=100 -share r=images:isodir,reserve=0,ro")
     case(k == "OK", "start t6 with shares: %s" % t)
     time.sleep(0.5)
     k, t, d = c.cmd("log t6 100000")
     d = d.decode() if d else ""
-    case(k == "DATA" and '"w=%s,reserve=500"' % os.path.join(B, "disks", "sh1") in d and
+    case(k == "DATA" and '"w=%s,reserve=500,uid=1000,gid=100"' % os.path.join(B, "disks", "sh1") in d and
          '"r=%s,ro,reserve=0"' % os.path.join(B, "images", "isodir") in d and '"-nested"' in d and '"fi"' in d and '"utc"' in d and
          '"virtio"' in d and '"-guest-tools", "%s"' % os.path.join(B, "images", "boot.iso") in d and
          '"0123abcd-4567-89ab-cdef-0011223344ff"' in d and '"-bios-vars", "%s"' % os.path.join(B, "disks", "t6.vars") in d and
@@ -450,6 +454,195 @@ def pe_cases():
     finally:
         mgr.terminate()
         mgr.wait(10)
+
+
+def script(size, tag):
+    """An uploadable "build" (#! script) of exactly `size` bytes."""
+    b = ("#!/bin/sh\n# %s\n" % tag).encode()
+    return b + b"#" * (size - len(b) - 1) + b"\n"
+
+
+def raw_conn(port, host="127.0.0.1"):
+    s = socket.create_connection((host, port), timeout=10)
+    return s
+
+
+def recv_all(s, limit=10):
+    """Everything until the manager closes (or `limit` seconds)."""
+    s.settimeout(limit)
+    out = b""
+    try:
+        while True:
+            d = s.recv(65536)
+            if not d:
+                break
+            out += d
+    except OSError:
+        pass
+    return out
+
+
+def limits_cases():
+    """--allow, --max-clients, --max-input-kb, the login/idle/upload
+    deadlines, --max-builds, --max-builds-mb, --min-free-mb and the
+    uploads-at-once cap (each refused with the manager still serving)."""
+    def case(ok, what):
+        CASES[0] += 1
+        check(ok, what)
+
+    env = {"VSLOP_MGR_TEST_TIMEOUTS": "2,4,2"}     # login 2 s, idle 4 s, upload grace 2 s
+    # --- --allow: a source not on the list is refused before anything is read
+    port, tok = free_port(), "lim-token-" + "z" * 20
+    d0 = os.path.join(B, "mgr-allow")
+    mgr = start_mgr(["--dir", d0, "--port", str(port), "--token", tok, "--allow", "192.0.2.7,198.51.100.0/24"], port)
+    try:
+        s = raw_conn(port)
+        s.sendall((tok + "\nlist\n").encode())
+        r = recv_all(s)
+        s.close()
+        case(r.startswith(b"ERR not allowed") and b"OK" not in r, "--allow: loopback refused when not listed: %r" % r)
+    finally:
+        mgr.terminate()
+        mgr.wait(10)
+    log = read(os.path.join(d0, "audit.log"), "r")
+    case("not allowed" in log and tok not in log and "(login)" not in log, "--allow: refusal logged, no token, no login: %r" % log[-300:])
+    lan = lan_addr()
+    if lan:     # listening on all addresses: by default only loopback may connect
+        port = free_port()
+        mgr = start_mgr(["--dir", d0, "--listen", "0.0.0.0:%d" % port, "--token", tok], port)
+        try:
+            s = raw_conn(port, lan)
+            r = recv_all(s)
+            s.close()
+            case(r.startswith(b"ERR not allowed"), "default allow list: %s refused: %r" % (lan, r))
+            c = ctl("127.0.0.1:%d" % port, tok)
+            case(c.cmd("builds")[0] == "DATA", "default allow list: loopback served")
+            c.close()
+        finally:
+            mgr.terminate()
+            mgr.wait(10)
+        port = free_port()
+        mgr = start_mgr(["--dir", d0, "--listen", "0.0.0.0:%d" % port, "--token", tok, "--allow", lan], port)
+        try:
+            c = ctl("%s:%d" % (lan, port), tok)
+            case(c.cmd("builds")[0] == "DATA", "--allow %s: served" % lan)
+            c.close()
+        finally:
+            mgr.terminate()
+            mgr.wait(10)
+
+    # --- the rest on one manager with small limits
+    port = free_port()
+    d1 = os.path.join(B, "mgr-lim")
+    mgr = start_mgr(["--dir", d1, "--port", str(port), "--token", tok, "--max-clients", "3", "--max-input-kb", "8",
+                     "--max-upload-mb", "1", "--max-builds", "3", "--max-builds-mb", "1"], port, env)
+    addr = "127.0.0.1:%d" % port
+    try:
+        # login must finish within LOGIN_TIMEOUT in all, however it drips
+        s = raw_conn(port)
+        t0 = time.monotonic()
+        for ch in tok[:5]:
+            s.sendall(ch.encode())
+            time.sleep(0.5)
+        r = recv_all(s, 10)
+        s.close()
+        case(r == b"ERR timed out; closing\n" and time.monotonic() - t0 < 5, "login deadline: a dripped token line is cut off (%r after %.1f s)" %
+             (r, time.monotonic() - t0))
+        # idle: logged in, nothing sent
+        s = raw_conn(port)
+        s.sendall((tok + "\n").encode())
+        t0 = time.monotonic()
+        r = recv_all(s, 15)
+        s.close()
+        case(r.startswith(b"OK vslop_mgr") and r.endswith(b"ERR timed out; closing\n") and 3 < time.monotonic() - t0 < 10, "idle deadline closes the connection (%r)" % r)
+        # --max-input-kb: blank lines get no reply but count
+        c = ctl(addr, tok)
+        try:
+            c.s.sendall(b"\n" * (9 << 10))
+            r = c.f.readline()
+        except OSError:
+            r = b""
+        case(r.startswith(b"ERR too much input"), "--max-input-kb: closed after 8 KB: %r" % r)
+        c.s.close()
+        # --max-clients 3
+        cs = [ctl(addr, tok) for _ in range(3)]
+        s = raw_conn(port)
+        r = recv_all(s, 5)
+        s.close()
+        case(r.startswith(b"ERR busy"), "--max-clients: the fourth is refused: %r" % r)
+        for c in cs:
+            c.close()
+        time.sleep(0.3)
+        c = ctl(addr, tok)
+        case(c.cmd("builds")[0] == "DATA", "served again once the others left")
+        # uploads: per file (1 MB)
+        big = script((1 << 20) + 1, "big")
+        k, t, _ = c.cmd("upload %s %d" % (hashlib.sha256(big).hexdigest(), len(big)))
+        case(k == "ERR" and "size" in t, "--max-upload-mb: %s %s" % (k, t))
+        # at most 2 uploads at once (a third is refused, and freed when one ends)
+        a1, a2 = ctl(addr, tok), ctl(addr, tok)
+        p1, p2 = script(1000, "p1"), script(1000, "p2")
+        case(a1.cmd("upload %s %d" % (hashlib.sha256(p1).hexdigest(), 1000))[1] == "send 1000" and
+             a2.cmd("upload %s %d" % (hashlib.sha256(p2).hexdigest(), 1000))[1] == "send 1000", "two uploads started")
+        p3 = script(1000, "p3")
+        k, t, _ = c.cmd("upload %s 1000" % hashlib.sha256(p3).hexdigest())
+        case(k == "ERR" and "busy" in t, "a third upload at once refused: %s %s" % (k, t))
+        a1.s.sendall(p1)
+        case(a1.f.readline().startswith(b"OK stored"), "first of two stored")
+        # the other one stalls: cut off after the upload grace, its place freed
+        a2.s.sendall(p2[:500])
+        r = recv_all(a2.s, 10)
+        case(r == b"ERR timed out; closing\n", "stalled upload cut off: %r" % r)
+        a1.close(); a2.s.close()
+        time.sleep(0.3)
+        case(not [f for f in os.listdir(os.path.join(d1, "builds")) if f.startswith(".upload-")], "no partial upload left")
+        c.s.close()
+        c = ctl(addr, tok)      # (the first one went idle meanwhile)
+        # --max-builds-mb 1: p1 (1000 bytes) stored; 600 KB fits, a second 600 KB does not
+        q1, q2 = script(600 << 10, "q1"), script(600 << 10, "q2")
+        path = os.path.join(B, "q1")
+        write(path, q1)
+        case(vslop_mgrctl.upload(c, path)[1] == "stored", "600 KB stored")
+        k, t, _ = c.cmd("upload %s %d" % (hashlib.sha256(q2).hexdigest(), len(q2)))
+        case(k == "ERR" and "--max-builds-mb" in t, "--max-builds-mb: %s %s" % (k, t))
+        # --max-builds 3: p1, q1 and one more; the fourth refused
+        path = os.path.join(B, "p3")
+        write(path, p3)
+        case(vslop_mgrctl.upload(c, path)[1] == "stored", "third build stored")
+        p4 = script(1000, "p4")
+        k, t, _ = c.cmd("upload %s 1000" % hashlib.sha256(p4).hexdigest())
+        case(k == "ERR" and "--max-builds" in t, "--max-builds: %s %s" % (k, t))
+        case(c.cmd("rmbuild %s" % hashlib.sha256(q1).hexdigest())[0] == "OK", "rmbuild")
+        k, t, _ = c.cmd("upload %s 1000" % hashlib.sha256(p4).hexdigest())
+        case(k == "OK" and t == "send 1000", "room again after rmbuild: %s %s" % (k, t))
+        c.s.sendall(p4)
+        case(c.f.readline().startswith(b"OK stored"), "p4 stored")
+        c.close()
+    finally:
+        mgr.terminate()
+        mgr.wait(10)
+    log = read(os.path.join(d1, "audit.log"), "r")
+    case("busy" in log and "timed out" in log and "too much input" in log and tok not in log,
+         "limits logged, no token: %r" % log[-400:])
+
+    # --- --min-free-mb: more than the drive has
+    port = free_port()
+    mgr = start_mgr(["--dir", os.path.join(B, "mgr-free"), "--port", str(port), "--token", tok,
+                     "--min-free-mb", str(1 << 40)], port)
+    try:
+        c = ctl("127.0.0.1:%d" % port, tok)
+        p = script(1000, "free")
+        k, t, _ = c.cmd("upload %s 1000" % hashlib.sha256(p).hexdigest())
+        case(k == "ERR" and "--min-free-mb" in t, "--min-free-mb: %s %s" % (k, t))
+        c.close()
+    finally:
+        mgr.terminate()
+        mgr.wait(10)
+    # --- bad limits and --allow values refused at start
+    for bad in (["--allow", "not-an-address"], ["--max-clients", "0"], ["--max-input-kb", "1"]):
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "vslop_mgr.py"), "--dir", os.path.join(B, "mgr-bad"),
+                            "--port", str(free_port())] + bad, capture_output=True, timeout=30)
+        case(r.returncode == 2, "refused at start: %s (%d)" % (" ".join(bad), r.returncode))
 
 
 def out_dir():
