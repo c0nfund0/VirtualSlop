@@ -673,6 +673,7 @@ static void ctl_cmd_stat(CtlConn *c)
     UNLOCK();
     co_printf(&o, "usb: keyboard %s, tablet %s\n", g_usb ? (usb_kbd_active() ? "read by the guest" : "idle") : "none",
               g_usb ? (usb_tablet_active() ? "read by the guest" : "idle") : "none");
+    { char gs[320]; vgpu_stat(gs, sizeof gs); if (g_vga_virtio) co_printf(&o, "%s\n", gs); }
     if (g_vinput) { char vs[256]; vin_stat(vs, sizeof vs); co_printf(&o, "%s\n", vs); }
     if (!ctl_cpu0_call(CTL_REQ_STAT, &o)) co_printf(&o, "cpu 0: did not answer within %d ms\n", CTL_WAIT_MS);
     ctl_data(c, &o, "text");

@@ -77,7 +77,10 @@ void vgpu_free(VgpuRes *r)
     vgpu_detach(r);
     if (r->px) vgpu.mem_used -= (uint64_t)r->w * r->h * 4;
     free(r->px);
-    if (vgpu.so_res == r->id) vgpu.so_res = 0;
+    if (vgpu.so_res == r->id) {   /* its scanout goes black (vgpu_shown()) */
+        vgpu.so_res = 0;
+        display_mark_dirty(0, 0, (int)vgpu.so_w, (int)vgpu.so_h);
+    }
     memset(r, 0, sizeof *r);
 }
 
@@ -189,7 +192,11 @@ static uint32_t vgpu_cmd_scanout(const uint8_t *q)
     const uint8_t *rc = q + 24;
     uint32_t sid = vg_u32(q + 40), id = vg_u32(q + 44);
     if (sid != 0) return VGPU_RESP_ERR_INVALID_SCANOUT_ID;
-    if (!id) { vgpu.so_res = 0; display_mark_dirty(0, 0, (int)vgpu.disp_w, (int)vgpu.disp_h); return VGPU_RESP_OK_NODATA; }
+    if (!id) {   /* scanout off: black, the size kept (vgpu_shown()) */
+        vgpu.so_res = 0;
+        display_mark_dirty(0, 0, (int)(vgpu.so_w ? vgpu.so_w : vgpu.disp_w), (int)(vgpu.so_h ? vgpu.so_h : vgpu.disp_h));
+        return VGPU_RESP_OK_NODATA;
+    }
     VgpuRes *r = vgpu_find(id);
     if (!r) return VGPU_RESP_ERR_INVALID_RESOURCE_ID;
     uint32_t w = vg_u32(rc + 8), h = vg_u32(rc + 12);
@@ -318,6 +325,7 @@ static void vgpu_ctrl(VirtioDev *v)
         break; }
     default: st = VGPU_RESP_ERR_UNSPEC; break;
     }
+    if (st >= VGPU_RESP_ERR_UNSPEC) { vgpu.errors++; vgpu.last_err_cmd = type; vgpu.last_err = st; }
     vg_p32(rsp, st);
     if (got >= VGPU_HDR && (vg_u32(q + 4) & VGPU_FLAG_FENCE)) {   /* fenced: done now, say which fence */
         vg_p32(rsp + 4, VGPU_FLAG_FENCE);
@@ -348,7 +356,7 @@ static void vgpu_reset(VirtioDev *v)
     (void)v;
     for (uint32_t i = 0; i < VGPU_MAX_RES; i++) if (vgpu.res[i].id) vgpu_free(&vgpu.res[i]);
     if (vgpu.so_res) display_mark_dirty(0, 0, (int)vgpu.so_w, (int)vgpu.so_h);
-    vgpu.so_res = 0; vgpu.cur_on = 0; vgpu.hp_on = 0; vgpu.mem_used = 0;
+    vgpu.so_res = 0; vgpu.so_w = vgpu.so_h = 0; vgpu.cur_on = 0;   /* the VGA's screen again */ vgpu.hp_on = 0; vgpu.mem_used = 0;
     vg_p32(vgpu.v.devcfg, 0);                      /* events_read */
 }
 
@@ -468,14 +476,54 @@ void vgpu_host_pointer(int on, int x, int y)
     UNLOCK();
 }
 
+/* One line for the control port's stat: whose picture is on screen, and
+ * what the driver has asked for. Any thread; takes LOCK(). */
+void vgpu_stat(char *s, size_t n)
+{
+    if (!g_vga_virtio) { snprintf(s, n, "virtio-gpu: none (-vga std)"); return; }
+    LOCK();
+    uint32_t nres = 0;
+    for (uint32_t i = 0; i < VGPU_MAX_RES; i++) nres += vgpu.res[i].id != 0;
+    int k = snprintf(s, n, "virtio-gpu: status %02X, ", (unsigned)vgpu.v.status);
+    if (k < 0 || (size_t)k >= n) k = 0;
+    if (vgpu.so_res) k += snprintf(s + k, n - (size_t)k, "scanout resource %u %ux%u at %u,%u", vgpu.so_res, vgpu.so_w, vgpu.so_h, vgpu.so_x, vgpu.so_y);
+    else k += snprintf(s + k, n - (size_t)k, "no scanout (the VGA is on screen)");
+    if (k > 0 && (size_t)k < n)
+        snprintf(s + k, n - (size_t)k, "; display %ux%u, %u resources, %llu commands, %llu transfers, %llu flushes, %llu errors",
+                 vgpu.disp_w, vgpu.disp_h, nres, (unsigned long long)vgpu.cmds, (unsigned long long)vgpu.transfers,
+                 (unsigned long long)vgpu.flushes, (unsigned long long)vgpu.errors);
+    if (vgpu.errors) {
+        size_t l = strlen(s);
+        if (l < n) snprintf(s + l, n - l, " (last: command %04X -> %04X)", vgpu.last_err_cmd, vgpu.last_err);
+    }
+    UNLOCK();
+}
+
 /* ---- the screen */
-/* what the displays get of a scanout side: at most DISPLAY_MAX_* (R3-8) */
-static uint32_t vgpu_shown(uint32_t n, uint32_t max) { return n < max ? n : max; }
+/* what the displays get of a side: at most DISPLAY_MAX_* (R3-8); a larger
+ * scanout is shown as its top-left part */
+static uint32_t vgpu_cap(uint32_t n, uint32_t max) { return n < max ? n : max; }
+/* Whether the screen is this device's, and its size; caller holds LOCK().
+ * It is from the moment a driver runs (DRIVER_OK) until the device is
+ * reset, scanout or not, as on QEMU's virtio-vga: with no scanout (the
+ * driver disabled it - Linux does on DPMS off, a blanked console, a mode
+ * change in between - or unref'd its resource) the screen is black, in
+ * the last scanout's size. Before, it fell back to the VGA, whose memory
+ * still held whatever was drawn there before the driver came: the GRUB
+ * picture, or the text screen, which then looked like a frozen guest. */
+static int vgpu_shown(uint32_t *w, uint32_t *h)
+{
+    if (!vgpu.so_res && !(vgpu.v.status & VIRTIO_S_DRIVER_OK)) return 0;
+    *w = vgpu_cap(vgpu.so_w ? vgpu.so_w : vgpu.disp_w, DISPLAY_MAX_W);
+    *h = vgpu_cap(vgpu.so_h ? vgpu.so_h : vgpu.disp_h, DISPLAY_MAX_H);
+    return *w && *h;
+}
 static int vgpu_size(int *w, int *h)   /* a window's thread: under the lock (recursive) */
 {
+    uint32_t sw, sh;
     LOCK();
-    int on = vgpu.so_res != 0;
-    if (on) { *w = (int)vgpu_shown(vgpu.so_w, DISPLAY_MAX_W); *h = (int)vgpu_shown(vgpu.so_h, DISPLAY_MAX_H); }
+    int on = vgpu_shown(&sw, &sh);
+    if (on) { *w = (int)sw; *h = (int)sh; }
     UNLOCK();
     return on;
 }
@@ -489,7 +537,7 @@ static void vgpu_render(uint32_t *out, int w, int h)
     uint32_t cpx[VGPU_CURSOR * VGPU_CURSOR];
     LOCK();
     VgpuRes *r = vgpu.so_res ? vgpu_find(vgpu.so_res) : NULL;
-    if (!r || (uint32_t)w != vgpu_shown(vgpu.so_w, DISPLAY_MAX_W) || (uint32_t)h != vgpu_shown(vgpu.so_h, DISPLAY_MAX_H)) {
+    if (!r || (uint32_t)w != vgpu_cap(vgpu.so_w, DISPLAY_MAX_W) || (uint32_t)h != vgpu_cap(vgpu.so_h, DISPLAY_MAX_H)) {   /* no scanout: black */
         UNLOCK();
         memset(out, 0, (size_t)w * (size_t)h * 4);
         return;

@@ -6,7 +6,8 @@
 # modloop) in an initramfs. The driver must find a virtio-vga, make card0
 # and fb0 (virtio_gpudrmfb); text written to the console (fbcon on the
 # driver's framebuffer, through TRANSFER_TO_HOST_2D and RESOURCE_FLUSH) must
-# show in -screenshot: a 1280x800 picture with lit pixels. Skips without
+# show in -screenshot: a 1280x800 picture with lit pixels. Then with the
+# console blanked (scanout off): black, not the VGA's old picture. Skips without
 # /dev/kvm or the ISO (tests/test_iso_boot.sh downloads it); VSLOP_TEST_ISO
 # picks another copy.
 set -e
@@ -34,6 +35,34 @@ if [ ! -s $W/initrd.gz ]; then
     rm -rf $W/modloop $W/boot
 fi
 KEYS="for m in $MODS; do insmod /lib/modules/\$m.ko || echo INSMOD-FA''IL; done; sleep 2; ls /sys/class/drm; cat /sys/class/graphics/fb0/name; for i in 1 2 3 4 5 6 7 8; do echo VSLOP-VIRTIO-GPU-LINE-\$i > /dev/tty1; done; sleep 1; echo end-\$((6*7))\r"
+# Part 2: the console blanked (echo 4 > fb0/blank: Linux turns the
+# scanout off, as on DPMS off or a desktop's screen blank). The screen
+# must be black in the scanout's size, not the VGA's old picture (here the
+# boot text screen, 720x400; on WHP the GRUB picture: it looked like a
+# frozen guest, 2026-12-19).
+blank_test() {
+    BKEYS="for m in $MODS; do insmod /lib/modules/\$m.ko || echo INSMOD-FA''IL; done; sleep 2; for i in 1 2 3 4; do echo VSLOP-BLANK-LINE-\$i > /dev/tty1; done; sleep 1; echo 4 > /sys/class/graphics/fb0/blank; sleep 1; echo end-\$((6*7))\r"
+    for btry in 1 2 3; do
+        rm -f $PIC
+        if build/vslop -vga virtio -kernel $W/vmlinuz -initrd $W/initrd.gz -timeout 90 -settle 2000 \
+               -failon 'Oops|Kernel panic|general protection|BUG:|kernel BUG|invalid opcode' -keys "$BKEYS" -expect 'end-42' \
+               -screenshot $PIC </dev/null >"$LOG" 2>&1; then
+            grep -q 'INSMOD-FAIL' "$LOG" && continue
+            if python3 - "$PIC" <<'PY'
+import sys
+d = open(sys.argv[1], "rb").read().split(b"\n", 3)
+w, h = map(int, d[1].split()); img = d[3]
+lit = sum(1 for b in img if b)
+print("blanked console: picture %dx%d, %d lit bytes" % (w, h, lit))
+sys.exit(0 if (w, h) == (1280, 800) and lit == 0 else 1)
+PY
+            then echo "PASS: virtio_gpu scanout off (fb0 blanked): the screen is black 1280x800, not the VGA's old picture"; return 0; fi
+            echo "FAIL: virtio_gpu scanout off: the screen should be black 1280x800 (log: $LOG, picture: $PIC)"; return 1
+        fi
+        grep -q 'FAIL: guest printed' "$LOG" || { tail -30 "$LOG"; echo "FAIL: virtio GPU blank test (log: $LOG)"; return 1; }
+    done
+    echo "SKIP: virtio GPU blank test: the guest kernel crashed 3 times (nested KVM, QUESTIONS.md 11; log: $LOG)"
+}
 LOG=build/test-virtio-gpu-linux.log
 PIC=build/test-virtio-gpu-linux.ppm
 for try in 1 2 3; do
@@ -51,7 +80,8 @@ lit = sum(1 for i in range(0, len(img), 3) if img[i] | img[i + 1] | img[i + 2])
 sys.exit(0 if (w, h) == (1280, 800) and lit > 2000 else 1)
 PY
         then
-            echo "PASS: Linux's virtio_gpu drives -vga virtio: card0, fb0 virtio_gpudrmfb, console text on screen (1280x800)"; exit 0
+            echo "PASS: Linux's virtio_gpu drives -vga virtio: card0, fb0 virtio_gpudrmfb, console text on screen (1280x800)"
+            blank_test; exit $?
         fi
         grep -q 'INSMOD-FAIL' "$LOG" && continue   # nested-KVM module-load trouble (QUESTIONS.md 11)
         tail -30 "$LOG"; echo "FAIL: virtio GPU under Linux (log: $LOG, picture: $PIC)"; exit 1
