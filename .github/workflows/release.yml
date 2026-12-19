@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 name: Release
 
-# A numbered release (docs/RELEASING.md): builds the files from the tag in
-# clean checkouts (release-build.yml), attests them, and makes a DRAFT
+# A numbered release (docs/RELEASING.md): runs the whole test suite on the
+# tagged commit (linux-tests.yml, mode full: the same jobs as the nightly
+# run), then builds the files from the tag in clean checkouts
+# (release-build.yml), attests them, and makes a DRAFT
 # GitHub release with the CHANGELOG section as its notes. It never
 # publishes: the owner reviews the draft and presses "Publish release".
 #
@@ -99,8 +101,23 @@ jobs:
           fi
           { echo "tag=$TAG"; echo "sha=$SHA"; echo "label=${TAG#v}"; } >>"$GITHUB_OUTPUT"
 
-  build:
+  # The full suite on the commit being released (about 60-90 minutes);
+  # nothing is built or published unless every job passes. Pull requests
+  # and pushes to bootstrap run only a selection or a smoke test
+  # (docs/CI_RUNNER.md), so this is where a release's commit is tested in
+  # full, besides the nightly run.
+  tests:
     needs: tag
+    permissions:
+      contents: read
+      actions: read     # linux-tests.yml's plan job asks for it (used only nightly)
+    uses: ./.github/workflows/linux-tests.yml
+    with:
+      mode: full
+      ref: ${{ needs.tag.outputs.sha }}
+
+  build:
+    needs: [tag, tests]
     permissions:
       contents: read
     uses: ./.github/workflows/release-build.yml
@@ -110,7 +127,7 @@ jobs:
       expect: ${{ needs.tag.outputs.version }} (${{ needs.tag.outputs.tag }})
 
   publish:
-    needs: [tag, build]
+    needs: [tag, tests, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
