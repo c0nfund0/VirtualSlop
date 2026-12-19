@@ -2271,3 +2271,8 @@ part 5 runs damaged files.
 
 - **Severity:** Low. **Component:** `src/ctl/control.c` (`ctl_server`, `ctl_feed`), new `host_peer_addr()` in `src/host/host_posix.c`/`host_win.c`. Found by the 0.2.0 audit (docs/audit/0.2.0/).
 - **Fix:** on a non-loopback TCP listener the unauthenticated window is 3 s (10 s on loopback), at most 64 unauthenticated connections per 60 s, and 8 wrong tokens from one source in 60 s block that source for 60 s. The token stays 128-bit random, constant-time compared. Tests: tests/test_control.c `test_ratelimit()`; tests/test_control_net.sh still passes over real sockets.
+
+### AUD-12 - `vslop_ctl.py gdb-proxy` accepted any host string starting with `127.`
+
+- **Severity:** Low. **Component:** `tools/vslop_ctl.py` (`gdb_proxy`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
+- **Fix:** the relay port (no token by design) now takes a literal IP only and requires `ipaddress.ip_address(h).is_loopback`; names like `127.evil.com` are refused before any bind. Test: tests/test_gdb.sh runs the refusal cases (old code reached bind() with `127.evil.com`, verified).

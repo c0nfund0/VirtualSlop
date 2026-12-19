@@ -44,6 +44,7 @@ Text goes over the wire as UTF-8 both ways (vslop's keys and clipboard take
 UTF-8); bytes that are not (from a command line in another encoding) are
 sent as they are.
 """
+import ipaddress
 import os
 import re
 import socket
@@ -319,16 +320,21 @@ def relay(a, b):
     t.join(5)
 
 
-LOOPBACK = ("", "localhost", "::1")
-
-
 def gdb_proxy(addr, token, local):
     host, sep, port = local.rpartition(":")
     if not port.isdigit() or not 0 < int(port) < 65536:
         raise CtlError("gdb-proxy wants [127.0.0.1:]PORT, not %r" % local)
-    if host not in LOOPBACK and not host.startswith("127."):
-        raise CtlError("gdb-proxy listens on a loopback address only (its port has no token): not %r; "
-                       "use gdb-stdio, or an ssh tunnel to reach it from elsewhere" % host)
+    # AUD-12: a literal loopback IP only. A name must not pass ("127.evil.com"
+    # starts with "127." but may resolve off-loopback): the tokenless relay
+    # would then bind a public address.
+    if host:
+        try:
+            la = ipaddress.ip_address(host)
+        except ValueError:
+            la = None
+        if la is None or not la.is_loopback:
+            raise CtlError("gdb-proxy listens on a literal loopback IP only (its port has no token): not %r; "
+                           "use gdb-stdio, or an ssh tunnel to reach it from elsewhere" % host)
     if WINDOWS:
         print("gdb-proxy: WARNING: on a Windows host every vslop guest with -net user,host reaches this port "
               "as 10.0.2.2 and can debug (stop, read and change) the machine; prefer gdb-stdio "

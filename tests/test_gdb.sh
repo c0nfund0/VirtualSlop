@@ -31,6 +31,22 @@ assert sum(int(r.getAttribute('bitsize')) for r in regs) == 608 * 8
 PY
 UNIT=$(tail -n 1 $B/log)
 
+# AUD-12: gdb-proxy's relay port has no token, so it must bind a literal
+# loopback IP only - a name like 127.evil.com must be refused before any bind.
+python3 - <<'PY' || { echo "FAIL: gdb-proxy loopback-literal check (AUD-12)"; exit 1; }
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("vslop_ctl", "tools/vslop_ctl.py")
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+for bad in ("127.evil.com:5999", "localhost:5999", "example.com:5999", "10.0.0.1:5999", "8.8.8.8:5999"):
+    try:
+        m.gdb_proxy("127.0.0.1", "tok", bad)   # must raise before binding anything
+        print("FAIL: gdb-proxy accepted", bad); sys.exit(1)
+    except m.CtlError:
+        pass
+print("gdb-proxy: literal-loopback-only check OK")
+PY
+
 if ! command -v gdb >/dev/null 2>&1; then
     echo "PASS: GDB stub: $UNIT (no gdb installed: the end-to-end test skipped)"
     exit 0
