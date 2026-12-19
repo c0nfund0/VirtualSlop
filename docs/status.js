@@ -35,7 +35,7 @@
  */
 window.VSLOP_STATUS = {
 
-  lastUpdated: "2026-12-17",
+  lastUpdated: "2026-12-19",
 
   /* ---- status vocabulary: label shown on the badge, tone = colour family -- */
   statuses: {
@@ -50,17 +50,47 @@ window.VSLOP_STATUS = {
     "not-run":     { label: "Not run",           tone: "mute",  meaning: "Never run." },
     "unknown":     { label: "Unknown",           tone: "mute",  meaning: "No result is recorded." },
     "open":        { label: "Open",              tone: "warn",  meaning: "Unresolved question or risk." },
-    "resolved":    { label: "Resolved",          tone: "ok",    meaning: "Settled." }
+    "resolved":    { label: "Resolved",          tone: "ok",    meaning: "Settled." },
+    "works":       { label: "Works",             tone: "ok",    meaning: "Run on this kind of host with real guests, and it works." },
+    "partly":      { label: "Partly",            tone: "info",  meaning: "Runs on this kind of host; part of it has not been run there yet (see the note)." },
+    "not-yet":     { label: "Not yet run",       tone: "mute",  meaning: "Written and tested elsewhere, never run on this kind of host." },
+    "n-a":         { label: "-",                 tone: "mute",  meaning: "Not applicable, or not tried on this kind of host." }
   },
 
   /* ---- the one-paragraph truth, shown at the top of the Overview page ---- */
   headline: {
     status: "in-progress",
-    title: "Windows 11 installs and runs in vslop on Windows, with vslop's own TPM 2.0 and both CPUs; Ubuntu runs, a VirtualBox VM with snapshots runs, and a Linux guest can run KVM inside vslop.",
-    detail: "On Windows with the Hypervisor Platform enabled, the project owner has booted the Ubuntu 24.04.1 desktop live ISO through UEFI firmware (OVMF) to a working desktop with mouse, keyboard and internet, and booted the Linux disk of an existing VirtualBox VM unchanged (2026-12-15/16). Windows 11 23H2 installs with vslop's software TPM 2.0 (`-tpm`), no bypasses, and runs (2026-12-16/17). An existing VirtualBox VM with snapshots and a linked clone boots from its own files, unchanged (2026-12-17). Since 2026-12-17 Windows results also come from an agent-run test bench: the development VM runs inside vslop and starts and drives test guests through the instance manager (`tools/vslop_mgr.py`) and the control port. Verified there on the same day: Windows 11 uses both CPUs with `-smp 2`, downloads at 1.3-1.9 Gbit/s without stalling, uploads at about 1.3-1.5 Gbit/s; the control port, serial over TCP, nested virtualization (KVM in a Linux guest, AMD) and shared folders with Linux's driver work; the GDB stub connects and reads the machine. The machine is shared with a Linux/KVM build, where most development and automated testing happens. Since 2026-12-17 Windows 11 reads vslop's SMBIOS tables and the TPM's physical presence interface (no more TPM event 15; Get-Tpm works). Secure Boot runs on Windows/WHP too since 2026-12-19: Ubuntu's live ISO (shim, GRUB, signed kernel) and an installed Windows 11 (Confirm-SecureBootUEFI True) with Ubuntu's non-SMM OVMF and Microsoft's keys. Not yet: sound, vslop's own machine snapshots tried with a Windows or desktop guest (save and load of a live Linux guest work on KVM and WHP, 2026-12-18), the Windows shared-folder driver.",
+    title: "Windows 11 installs and runs in vslop on Windows, with Secure Boot, vslop's own TPM 2.0 and several CPUs; Ubuntu runs, a VirtualBox VM with its snapshots runs, and a Linux guest can run KVM inside vslop.",
+    detail: "Results on Windows come from the project owner and, since 2026-12-17, from an agent-run test bench on the same Windows host. Windows 11 23H2 installs with vslop's TPM 2.0 (`-tpm`) and no bypasses, runs on 2 cores, reads vslop's SMBIOS tables and, with Ubuntu's non-SMM OVMF and Microsoft's keys, boots with Secure Boot on (`Confirm-SecureBootUEFI` True, 2026-12-19). Ubuntu 24.04's live ISO runs to its desktop on SATA or virtio-blk, virtio-gpu and virtio-net; an existing VirtualBox VM with snapshots boots from its own files. Shared folders work with Linux and Windows guests, the guest agent moves files both ways, and KVM runs inside a Linux guest (AMD). The same machine builds for Linux/KVM, where most development and the automated tests run. Not yet run on Windows: sound (`-audio`), the VM manager window, background VMs and services, vslop's snapshots with a Windows or desktop guest, and the virtio drivers in a Windows guest.",
     currentStage: "4b",
-    nextStep: "Next: the first run of the background-VM features (no window, attach, Windows service, the close button's keep-running-in-the-background dialog and notification-area icon) and of the VM manager window on Windows, dragging the resizable window by hand, and virtio-net."
+    nextStep: "Next: the first Windows runs of the VM manager window, background VMs (no window, attach, Windows service, the close dialog), sound, and the virtio drivers in a Windows guest; then hardening for untrusted guests (Stage S)."
   },
+
+  /* ---- the feature table on the Overview page -----------------------------
+   * win / linux: "works", "partly", "not-yet" or "n-a" (statuses above).
+   * Keep it in step with AGENTS.md's "Current state" table.
+   */
+  features: [
+    { name: "Windows 11 guest", detail: "23H2: setup's hardware check passes with no bypasses; installs and runs on 2 cores", win: "works", linux: "n-a" },
+    { name: "Linux guests", detail: "Ubuntu 24.04 desktop live ISO through UEFI; a kernel started directly with `-kernel`", win: "works", linux: "works" },
+    { name: "UEFI, ACPI, SMBIOS", detail: "OVMF firmware; a built-in BIOS for DOS and old boot loaders", win: "works", linux: "works" },
+    { name: "Secure Boot", detail: "Microsoft's keys, UEFI variables kept in a file (`-bios-vars`)", win: "works", linux: "works" },
+    { name: "TPM 2.0", detail: "libtpms with the physical presence interface (`-tpm`)", win: "works", linux: "works" },
+    { name: "Several CPUs", detail: "`-smp N`, local and I/O APIC", win: "works", linux: "works" },
+    { name: "Disks", detail: "AHCI, IDE, virtio-blk; raw images and VirtualBox `.vdi`/`.vbox` with snapshots; TRIM; a full host drive pauses the VM. Not yet on Windows: viostor in a Windows guest", win: "partly", linux: "works" },
+    { name: "Network", detail: "built-in NAT with virtio-net or Intel e1000e, no admin rights; no access to the host unless allowed. Not yet on Windows: NetKVM in a Windows guest", win: "partly", linux: "works" },
+    { name: "Display", detail: "standard VGA and virtio-gpu 2D, resizable. Not yet on Windows: dragging the window's size by hand, viogpudo", win: "partly", linux: "works" },
+    { name: "USB 3", detail: "tablet and keyboard: the mouse without capture", win: "works", linux: "works" },
+    { name: "Shared folders", detail: "virtio-fs; Linux's driver and Windows' viofs + WinFsp", win: "works", linux: "works" },
+    { name: "Guest agent and tools disc", detail: "files both ways, the clipboard; drivers on a second CD. Not yet on Windows: host-to-guest clipboard in a desktop, the install script", win: "partly", linux: "works" },
+    { name: "Nested virtualization", detail: "KVM inside a Linux guest (AMD; Intel not tried)", win: "works", linux: "n-a" },
+    { name: "Snapshots", detail: "`snapshot save/load` of a running machine; not with Windows or desktop guests yet, disk contents not held", win: "partly", linux: "works" },
+    { name: "Control port and GDB stub", detail: "keys, screenshots, registers and memory over TCP; breakpoints and watchpoints with 1 and 2 CPUs", win: "works", linux: "works" },
+    { name: "Process sandbox", detail: "vslop restricts its own process once the guest runs", win: "works", linux: "works" },
+    { name: "Sound", detail: "Intel HD Audio (`-audio`)", win: "not-yet", linux: "works" },
+    { name: "VM manager window", detail: "`vslop-manager.exe`: create, configure, start and stop VMs (tested under Wine)", win: "not-yet", linux: "n-a" },
+    { name: "Secure device profile", detail: "`-profile secure`: virtio devices only; virtio-input", win: "not-yet", linux: "works" }
+  ],
 
   /* ---- "what has actually been run" ---------------------------------------
    * target: true  = on the real target (Windows + WHP)
@@ -179,6 +209,13 @@ window.VSLOP_STATUS = {
       where: "Windows + WHP",
       status: "passed", date: "2026-12-17",
       note: "Owner-run: the project's own Ubuntu 22.04 development VM (3 images in the chain) boots to its desktop with mouse and keyboard, its files untouched. Found on the way: its disks live in VirtualBox's global registry (VirtualBox.xml, because of the linked clone), its base image is bigger than the snapshots on top, and Linux put the xHCI event ring above 4 GB, which stopped every USB interrupt (all fixed). Since then the same VM runs inside vslop every day as the agent's development machine. A copied `.vdi` given a fresh UUID (`VBoxManage internalcommands sethduuid FILE`) runs writable on its own; a copy that keeps the UUID of an image VirtualBox has children for is opened read-only with the writes in memory, by design."
+    },
+    {
+      id: "win-secureboot", target: true,
+      what: "Secure Boot: Ubuntu 24.04.1 live ISO and an installed Windows 11 (`-bios OVMF_CODE_4M.fd -bios-vars FILE -bios-vars-from OVMF_VARS_4M.ms.fd`)",
+      where: "Windows + WHP",
+      status: "passed", date: "2026-12-19",
+      note: "Ubuntu: shim, GRUB and the signed kernel; `mokutil --sb-state` says SecureBoot enabled, kernel lockdown integrity. Windows 11 Home 23H2 (installed earlier with `-bios OVMF.fd`): boots through the disk's fallback loader, `Confirm-SecureBootUEFI` True, `Get-Tpm` ready, and boots again from the same variable file."
     },
     {
       id: "win-win11-smp", target: true,
@@ -465,8 +502,8 @@ window.VSLOP_STATUS = {
           note: "Windows (owner, 2026-12-17): a VM with snapshots and a linked clone boots from its .vbox (global media registry, a resized base). Windows (owner, 2026-12-15/16): a Linux VM's .vdi from VirtualBox boots unchanged. Read and written in place (2026-12-15), checked against qemu-img's VDI code; a VDI floppy boots on KVM. VMs with snapshots (differencing image chains, 2026-12-17): the current state through the .vbox or the newest image, older snapshots with writes kept in memory, images with children never written; tested on generated chains, not yet on images VirtualBox made. A malformed header could wrap 32-bit arithmetic and drive huge allocations (SEC-012, untrusted image files, not guest-triggerable); fixed 2026-12-17 with sane header limits and file-bounds checks." },
         { id: "4.net", title: "Network card: Intel 82574L (e1000e) with built-in NAT", status: "done", note: "Windows (owner, 2026-12-15/16): Ubuntu loads web pages; ping to the gateway and, through IcmpSendEcho2, to internet hosts. -net user (2026-12-15): DHCP 10.0.2.15, DNS, TCP/UDP through host sockets. Linux driver: ping, DNS, HTTP downloads with matching checksums; internet downloads as fast as the host (fast.com servers). Windows 11 (test bench, 2026-12-17): ten 1 GB downloads in a row at 1.3-1.9 Gbit/s after a fix for a stall at a zero receive window (the NAT now probes it, RFC 1122); upload about 1.3-1.5 Gbit/s with the NAT's sender thread (was 300-430 Mbit/s). The installed Windows 11 runs its network through this card (owner, 2026-12-17); during setup, Windows had no driver for it (Device Manager: no driver)." },
         { id: "4.gpu", title: "Framebuffer display (bochs/std-VGA)", status: "done", note: "Windows (owner, 2026-12-15/16): Ubuntu 24.04 desktop shown in the window. PCI 00:02.0, 16 MB framebuffer mapped as guest RAM (2026-12-15). OVMF draws its logo and shell at 1280x800 on KVM (screenshot). Windows 11 setup draws through the firmware's framebuffer; it has no driver for the device itself." },
-        { id: "4.secureboot", title: "OVMF built with `SECURE_BOOT_ENABLE=TRUE` and the default Microsoft KEK/db variable store", status: "not-started",
-          note: "So that Secure-Boot-capable firmware is there from the start instead of retrofitted for Stage 4b." }
+        { id: "4.secureboot", title: "Secure-Boot-capable OVMF with the default Microsoft KEK/db variable store", status: "done",
+          note: "Done in Stage 4b: Ubuntu's non-SMM `OVMF_CODE_4M.fd` with `OVMF_VARS_4M.ms.fd` (Microsoft's keys) through `-bios-vars-from`; `tools/build_ovmf.sh` builds an equivalent from a pinned EDK2 release. Run on WHP 2026-12-19 (Ubuntu live, Windows 11)." }
       ],
       tests: [
         { text: "Linux installer completes onto a disk", status: "not-run", note: "" },
@@ -611,7 +648,7 @@ window.VSLOP_STATUS = {
       summary: "Useful, but not on the path to a first modern boot.",
       note: "",
       items: [
-        { id: "later.share", title: "Shared folders", status: "in-progress", note: "Written (2026-12-17): `-share TAG=DIR[,ro]`, a virtio-fs device with a FUSE server in vslop, so stock guest drivers work (Linux `mount -t virtiofs`, Windows virtio-win viofs + WinFsp). Containment: one name at a time relative to vslop's own directory handles, symbolic links and reparse points never followed (SECURITY.md). Tested without a hypervisor (unit and escape tests, fuzzing), and on Windows + WHP with Linux's own virtiofs driver (test bench, 2026-12-17): read, write, mkdir, rename, truncate, delete, a 64 MB file with matching md5, `cp -r`; links and `..` refused. The Windows guest driver (viofs + WinFsp) has not been tried. Windows guest (test bench, 2026-12-17): Windows 11 with virtio-win 0.1.302 (viofs) and WinFsp 2.2 mounts it as Z:; write, read, append, mkdir, rename, move, a Unicode name, a 64 MB file with matching SHA-256 both ways, recursive delete; `..` from the root stays inside; a second share mounted read-only through the WinFsp launcher refuses writes. Fixed on the way: `.` and `..` were listed as files, which broke recursive deletes. Open: a delete on a read-only share is refused by vslop but Windows reports success (the driver cannot report errors at close); one 64 MB re-read once failed with an in-page error and did not recur in 4 runs." },
+        { id: "later.share", title: "Shared folders", status: "done", note: "Written (2026-12-17): `-share TAG=DIR[,ro]`, a virtio-fs device with a FUSE server in vslop, so stock guest drivers work (Linux `mount -t virtiofs`, Windows virtio-win viofs + WinFsp). Containment: one name at a time relative to vslop's own directory handles, symbolic links and reparse points never followed (SECURITY.md). Tested without a hypervisor (unit and escape tests, fuzzing), and on Windows + WHP with Linux's own virtiofs driver (test bench, 2026-12-17): read, write, mkdir, rename, truncate, delete, a 64 MB file with matching md5, `cp -r`; links and `..` refused. Windows guest (test bench, 2026-12-17): Windows 11 with virtio-win 0.1.302 (viofs) and WinFsp 2.2 mounts it as Z:; write, read, append, mkdir, rename, move, a Unicode name, a 64 MB file with matching SHA-256 both ways, recursive delete; `..` from the root stays inside; a second share mounted read-only through the WinFsp launcher refuses writes. Fixed on the way: `.` and `..` were listed as files, which broke recursive deletes. Open: a delete on a read-only share is refused by vslop but Windows reports success (the driver cannot report errors at close); one 64 MB re-read once failed with an in-page error and did not recur in 4 runs." },
         { id: "later.agent", title: "Clipboard and file transfer (guest agent)", status: "in-progress", note: "Written (2026-12-18, branch feature/guest-agent): `-agent` (on by default with `-guest-tools`) adds a virtio-serial port; `vslop-agent` for Windows and Linux guests (on the guest tools disc) shares the clipboard (text) both ways and transfers files: drop files on the vslop window to send them to the guest's Downloads\\vslop; send files the other way with Send to > VirtualSlop host (Windows) or `vslop-agent send` (Linux) into the host's `-agent-dir`. Clipboard goes to the guest only while the vslop window has the focus. KVM: Linux guest test passes (clipboard and files both ways, MD5s). WHP: the Windows agent with vioserial, files both ways and guest -> host clipboard (control port). The windows' own clipboard and drag and drop: compiled, not tried by hand. Drag out of the guest window: not done (Send to instead)." },
         { id: "later.smp", title: "Multiple vCPUs", status: "done", note: "Windows (owner, 2026-12-15/16): every Ubuntu run and Windows 11 setup used -smp 2 and works. Checked inside the guest on 2026-12-17 (test bench): Windows 11 Home had used only one CPU, because WHP's default CPUID topology made each CPU its own package and Home allows one; `src/core/cpu_topo.h` (shared with KVM) fixes it, Windows now shows 2 processors and 2 cores. A Linux guest under nested KVM boots with 2 CPUs too. Moved up for Windows 11. Works on Linux/KVM (2026-12-15): `-smp N`, Linux brings up 4 CPUs and scales 3.7x on 4 parallel jobs." },
         { id: "later.config", title: "Configuration file", status: "drafted", note: "-config FILE (Stage M)." },

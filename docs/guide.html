@@ -22,6 +22,7 @@
       <a href="how-it-works.html">How it works</a>
       <a href="compare.html">Compare</a>
       <a href="security.html">Security lessons</a>
+      <a href="https://github.com/c0nfund0/VirtualSlop">GitHub</a>
       <button class="theme-btn" id="theme-btn" type="button" hidden>dark</button>
     </nav>
   </div>
@@ -60,15 +61,16 @@
       <h1>How to use vslop</h1>
       <p class="lede">Step-by-step instructions for the things vslop does today: run Linux and Windows 11 guests,
         find out why a guest is stuck, and drive a guest from another program. All commands are for Windows
-        PowerShell unless marked otherwise. For every option in one table, see the
-        <a href="https://github.com/c0nfund0/VirtualSlop#usage">README</a>.</p>
-      <div class="note caution">
+        PowerShell unless marked otherwise. For every option, see the
+        <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/USAGE.md">user guide</a> or
+        <code>vslop -help</code>.</p>
+      <div class="note">
         <span class="tag">Before you start</span>
-        <p>vslop is an early prototype and not a safe boundary: only run guests you trust
-          (<a href="security.html">why</a>). Each section says how far it has been tried: <strong>untested</strong>
-          means the code has passed its own tests but has not yet run with a real guest. Results on Windows come
-          from the project owner and, since 2026-12-17, from an agent-run test bench (a Linux guest inside vslop
-          that starts and drives test guests).</p>
+        <p>vslop is young, and developed entirely by AI (<a href="index.html">about</a>): try it on VMs you can
+          recreate before trusting it with data you care about, and do not rely on it to contain hostile guests
+          yet (<a href="index.html#security">security</a>). Each section says how far it has been tried. Results on
+          Windows come from the project owner and, since 2026-12-17, from an agent-run test bench on the same
+          Windows host.</p>
       </div>
     </div>
 
@@ -170,7 +172,7 @@ python tools\vslop_ctl.py 127.0.0.1:5555 env poweroff</code></pre>
       <a href="#mgr">Test instances from a guest</a>. Keep the token secret: see the warning in
       <a href="#control">Remote control</a>.</p>
 
-    <h3 id="sc-gdb">6. Look inside a guest kernel with gdb <span class="sub">connects on Windows; breakpoints untested</span></h3>
+    <h3 id="sc-gdb">6. Look inside a guest kernel with gdb <span class="sub">tested on Windows</span></h3>
     <pre><code>.\vslop.exe ...your options... -control 5555,token=CHOOSE-A-SECRET
 python tools\vslop_ctl.py 127.0.0.1:5555 CHOOSE-A-SECRET gdb-proxy 1234
 gdb vmlinux -ex "target remote :1234"
@@ -311,7 +313,7 @@ net    = user</code></pre>
         <pre><code>.\vslop.exe -create D:\vm\win11.img 64000</code></pre></li>
       <li>Start the installer. <code>-tpm</code> names a file for the TPM's state; keep it with the disk image,
         the installed Windows needs the same one later.
-        <pre><code>.\vslop.exe -bios OVMF.fd -m 8192 -smp 2 -usb -net user -tpm D:\vm\win11.tpm `
+        <pre><code>.\vslop.exe -bios OVMF.fd -m 8192 -smp 2 -usb -net user,model=e1000e -tpm D:\vm\win11.tpm `
   -hda D:\vm\win11.img -cdrom Win11_23H2.iso</code></pre>
         Press a key when the firmware asks to boot from the CD. Setup's hardware check passes with no
         workarounds.</li>
@@ -322,19 +324,20 @@ net    = user</code></pre>
         Shift+F10 window: <code>start ms-cxh:localonly</code>.</li>
       <li>Afterwards, start it the same way without <code>-cdrom</code>.</li>
     </ol>
-    <p>Not there yet: Secure Boot actually enabled, SMBIOS (Windows logs it cannot compute installed memory), a
-      display driver beyond the basic one, sound.</p>
-    <div class="note">
-      <span class="tag">Secure Boot, first piece</span>
-      <p><code>-bios-vars FILE</code> keeps the firmware's variables (what Secure Boot's enrolled keys live in)
-        across runs in FILE, the same way a real PC's flash does, instead of resetting every time - the
-        prerequisite a persisted key enrollment needs to mean anything at all. Add it next to <code>-tpm</code>:
-        <code>-bios-vars D:\vm\win11.vars</code>. Not useful on its own yet: the OVMF build most setups use does
-        not have Secure Boot actually enabled (<code>SECURE_BOOT_ENABLE=TRUE</code> and a default
-        Microsoft-signed KEK/db varstore template - a different OVMF build, not a vslop option), so there is no
-        Secure Boot state to enroll or persist until that exists. Tested with real file I/O, no hypervisor
-        (<code>tests/test_fw_vars.c</code>); never run on WHP.</p>
-    </div>
+    <h3 id="win11-sb">Secure Boot</h3>
+    <p>Secure Boot needs the split OVMF firmware and a UEFI variable file with Microsoft's keys, both from Ubuntu's
+      <code>ovmf</code> package (<code>/usr/share/OVMF/OVMF_CODE_4M.fd</code> and <code>OVMF_VARS_4M.ms.fd</code>;
+      not the <code>.secboot</code> build, which needs SMM). An installed Windows keeps its disk; only the firmware
+      changes. vslop creates <code>win11.vars</code> from the template on the first run and keeps Windows' boot
+      entry in it:</p>
+    <pre><code>.\vslop.exe -bios OVMF_CODE_4M.fd -bios-vars D:\vm\win11.vars -bios-vars-from OVMF_VARS_4M.ms.fd `
+  -hda D:\vm\win11.img -tpm D:\vm\win11.tpm -m 8192 -smp 2 -usb -net user,model=e1000e</code></pre>
+    <p>Tested on Windows (2026-12-19) with an installed Windows 11 23H2: <code>Confirm-SecureBootUEFI</code> says
+      True and <code>Get-Tpm</code> is ready. Turn BitLocker off (or have its recovery key at hand) before the first
+      boot with a different firmware: the TPM's measurements change with it. The old command line, without
+      <code>-bios-vars</code>, still boots the same disk with Secure Boot off.</p>
+    <p>Not there yet: a display driver beyond the basic one in a Windows guest (viogpudo from the guest tools disc
+      has not been tried), sound in a Windows guest.</p>
 
     <h2 id="vdi">A VirtualBox disk</h2>
     <p><code>-hda MyVM.vdi</code> uses a VirtualBox disk in place, reading and writing it. Shut the VM down in
@@ -682,7 +685,7 @@ python3 tools/vslop_mgrctl.py env env stop w11</code></pre></li>
         only and logs every command to <code>DIR\audit.log</code>.</p>
     </div>
 
-    <h2 id="gdb">Debugger <span class="sub">connects on Windows; breakpoints untested</span></h2>
+    <h2 id="gdb">Debugger <span class="sub">tested on Windows</span></h2>
     <p>The control port has a GDB stub. Stock <code>gdb</code> cannot send the token, so <code>vslop_ctl.py</code>
       relays a plain local port to it:</p>
     <pre><code>.\vslop.exe ...your options... -control 5555,token=SECRET123
@@ -692,10 +695,11 @@ gdb vmlinux -ex "target remote :1234"</code></pre>
       (also <code>$cr3</code>, <code>$efer</code>), memory through the guest's page tables (<code>monitor phys</code>
       for physical addresses), <code>break</code>, <code>hbreak</code>, <code>watch</code>, <code>continue</code>,
       <code>stepi</code>, Ctrl-C, and <code>detach</code> (the guest runs on). For the Windows kernel, WinDbg over
-      <code>-serial tcp:</code> is the better tool. On Windows (2026-12-17) gdb connects to a real guest, reads
-      registers and memory, lists both CPUs as threads and disassembles, and a killed session leaves the guest
-      running. <code>break</code>, <code>hbreak</code>, <code>watch</code> and <code>stepi</code> have been tested
-      only against a simulated two-CPU machine, not yet on WHP or KVM. Details in the README.</p>
+      <code>-serial tcp:</code> is the better tool. On Windows (test bench, 2026-12-17/18) registers, memory,
+      threads, breakpoints, hardware breakpoints, watchpoints and single-step work with 1 and 2 CPUs on Linux and
+      Windows 11 guests and in real mode, and the guest's own INT3 runs undisturbed while gdb has a breakpoint set.
+      Details in the <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/USAGE.md#debugging-the-guest-with-gdb">user
+      guide</a>.</p>
 
   </main>
 </div>
@@ -704,7 +708,8 @@ gdb vmlinux -ex "target remote :1234"</code></pre>
   <div class="shell">
     <p>VirtualSlop / <span class="mono">vslop</span>. Status data last updated <span class="mono" data-updated>&mdash;</span>.
       Source: <a href="https://github.com/c0nfund0/VirtualSlop">c0nfund0/VirtualSlop</a>.</p>
-    <p>Static page. No trackers, no external resources.</p>
+    <p>Developed by AI (Claude, an Anthropic model) under the owner's direction. GPL-2.0-or-later.
+      Static page: no trackers, no external resources.</p>
   </div>
 </footer>
 
