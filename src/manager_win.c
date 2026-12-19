@@ -38,6 +38,7 @@
 #include <ws2tcpip.h>
 #include <iphlpapi.h>   /* types only: GetExtendedTcpTable is looked up at run time */
 #include <windows.h>
+#include <tlhelp32.h>
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shellapi.h>
@@ -2972,10 +2973,50 @@ static DWORD WINAPI st_ctl_srv(LPVOID p)
 /* --selftest's watchdog: a step that blocks (a dialog nobody answers, a
  * shell call that waits) ends the run with where it stopped, instead of
  * CI's job running into its own time limit with nothing printed */
+/* --selftest: processes it started (stand-in VMs, vslop.exe) that are still
+ * running at its end, and their children: named, stopped and counted as a
+ * failure. A runner's "Start-Process -Wait" waits for every one of them,
+ * so a leftover would hold CI's job until its time limit with nothing
+ * printed. Returns how many were left. */
+static int st_reap(void)
+{
+    DWORD mine[64];
+    int nm = 0, left = 0;
+    mine[nm++] = GetCurrentProcessId();
+    for (int round = 0; round < 8; round++) {   /* children, then theirs */
+        HANDLE sn = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (sn == INVALID_HANDLE_VALUE) break;
+        PROCESSENTRY32W pe;
+        pe.dwSize = sizeof pe;
+        int added = 0;
+        for (BOOL ok = Process32FirstW(sn, &pe); ok; ok = Process32NextW(sn, &pe)) {
+            int parent = 0, known = 0;
+            for (int i = 0; i < nm; i++) {
+                if (pe.th32ParentProcessID == mine[i]) parent = 1;
+                if (pe.th32ProcessID == mine[i]) known = 1;
+            }
+            if (!parent || known || nm >= 64) continue;
+            mine[nm++] = pe.th32ProcessID;
+            added++;
+            char name[MAX_PATH];
+            w2u(pe.szExeFile, name, sizeof name);
+            printf("selftest: FAIL a process the self-test started was still running at its end: %s (pid %lu); stopped\n", name, (unsigned long)pe.th32ProcessID);
+            HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pe.th32ProcessID);
+            if (h) { TerminateProcess(h, 1); CloseHandle(h); }
+            left++;
+        }
+        CloseHandle(sn);
+        if (!added) break;
+    }
+    fflush(stdout);
+    return left;
+}
+
 static DWORD WINAPI st_watchdog(LPVOID arg)
 {
     (void)arg;
     Sleep(15 * 60 * 1000);
+    st_reap();
     printf("selftest: FAIL timed out after 15 minutes; the last check reached was at line %d, the last note: %s\n", g_st_line, g_st_said);
     fflush(stdout);
     ExitProcess(3);
@@ -3876,6 +3917,8 @@ static int selftest(const wchar_t *libarg)
     upd_selftest(mw, lib);
     DestroyWindow(mw);
 
+    pump(500, NULL);   /* stand-ins told to stop get to exit */
+    g_st_fail += st_reap();
     if (g_st_fail) { printf("selftest: FAIL %d of %d checks\n", g_st_fail, g_st_checks); return 1; }
     printf("selftest: PASS %d checks\n", g_st_checks);
     return 0;
