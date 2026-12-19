@@ -354,10 +354,20 @@ which needs SMM that vslop does not have) with a copy of
 `OVMF_VARS_4M.ms.fd` (Microsoft's KEK and db, Canonical's PK, Secure Boot
 on). On KVM it boots Microsoft-signed shim, signed GRUB and Ubuntu's signed
 kernel ("Secure boot enabled", kernel lockdown) and refuses the unsigned
-UEFI shell (`tests/test_uefi_flash.sh`). On Windows/WHP the flash itself
-works (2026-12-18: a shell variable survives a restart with OVMF.fd); a
-Windows guest with Secure Boot on has not been run yet. `tools/build_ovmf.sh` builds a firmware from a pinned
-EDK2 release (Secure Boot, TPM 2.0, no SMM) for when no package is at hand.
+UEFI shell (`tests/test_uefi_flash.sh`). On Windows/WHP (2026-12-19) the
+same two files boot Ubuntu 24.04.1's live ISO with Secure Boot on (shim,
+GRUB, signed kernel: `mokutil --sb-state` says "SecureBoot enabled",
+kernel lockdown "integrity") and an installed Windows 11 (below):
+
+    vslop -bios OVMF_CODE_4M.fd -bios-vars ubuntu-sb.vars -bios-vars-from OVMF_VARS_4M.ms.fd ^
+          -cdrom ubuntu-24.04.1-desktop-amd64.iso -m 4096 -smp 2 -usb -net user
+
+The two files come from Ubuntu's `ovmf` package (`/usr/share/OVMF/` on
+Ubuntu 22.04); copy them to the Windows machine. `tools/build_ovmf.sh` builds a firmware from a pinned
+EDK2 release (Secure Boot, TPM 2.0, no SMM) for when no package is at hand
+(run on Linux 2026-12-19: Secure Boot boots on KVM with Ubuntu's
+`OVMF_VARS_4M.ms.fd` as the template, the store layouts match; it has no
+UEFI shell, which EDK2 leaves out of Secure Boot builds).
 
 vslop refuses a FILE that is not a variable store, or that does not match
 the firmware's store size; one saved by vslop before 2026-12-18 (the whole
@@ -370,11 +380,18 @@ variables back as they were and FILE follows a second later.
 `-bios OVMF.fd` keeps its disk; only the firmware changes. The new store
 has no "Windows Boot Manager" entry, so the first boot goes through the
 disk's fallback loader `\EFI\BOOT\BOOTX64.EFI` (Microsoft-signed, which the
-store's keys accept). Not run yet with a Windows guest (2026-12-18); the
-pieces (the flash on WHP, Ubuntu's firmware with Secure Boot on KVM) are:
+store's keys accept), and Windows then writes its own "Windows Boot
+Manager" entry into FILE. Run on WHP (2026-12-19) with an installed
+Windows 11 Home 23H2 that had run with `-bios OVMF.fd` until then: it
+boots, `Confirm-SecureBootUEFI` says True, `Get-Tpm` TpmReady, and boots
+again from the same FILE; the old command line (`-bios OVMF.fd`, no
+`-bios-vars`) still boots the disk, with Secure Boot off:
 
-    vslop -bios OVMF_CODE_4M.fd -bios-vars win11.vars -bios-vars-from OVMF_VARS_4M.ms.fd ^
-          -hda win11.img -tpm win11.tpm -m 4096 -smp 2 -usb -net user
+    vslop -bios OVMF_CODE_4M.fd -bios-vars win11-sb.vars -bios-vars-from OVMF_VARS_4M.ms.fd ^
+          -hda win11.img -tpm win11.tpm -m 4096 -smp 2 -usb -net user,model=e1000e
+
+(`model=e1000e` because that Windows has no NetKVM driver yet; the
+firmware does not depend on it.)
 
 Check in Windows (PowerShell as administrator): `Confirm-SecureBootUEFI`
 says True. Turn BitLocker off (or have its recovery key at hand) before the

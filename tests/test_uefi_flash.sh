@@ -16,6 +16,11 @@
 # Ubuntu's ovmf package, Ubuntu's signed kernel in build/ubk/vmlinuz
 # (see tests/test_tpm_ppi_linux.sh), shim-signed, grub-efi-amd64-signed,
 # mtools and dosfstools, build/test-initrd.gz (tests/test_linux_boot.sh).
+# OVMF_CODE=FILE OVMF_VARS=FILE run parts 2-4 with another split firmware,
+# e.g. tools/build_ovmf.sh's build/ovmf/OVMF_CODE.fd + OVMF_VARS.fd (4 MB
+# layout, so part 4 still uses Ubuntu's OVMF_VARS_4M.ms.fd for the keys).
+# Add OVMF_NO_SHELL=1 for a build without the UEFI shell (EDK2 leaves it out
+# of Secure Boot builds since 2024): part 2 and part 4's shell check skip.
 cd "$(dirname "$0")/.."
 [ -w /dev/kvm ] || { echo "SKIP: UEFI flash test (no /dev/kvm)"; exit 0; }
 [ -x build/vslop ] || { echo "FAIL: build/vslop missing (make)"; exit 1; }
@@ -42,14 +47,14 @@ if [ -f $O1 ] && build/vslop -bios $O1 -batch -timeout 30 -settle 8000 2>&1 | gr
     shell one-3.log "dmpstore -guid $G\r" "*val-one*" -bios $O1 && fail "one: a variable kept without -bios-vars"
     OK="$OK one-image"
 else SKIP="$SKIP one-image(no OVMF.fd with a shell)"; fi
-C4=/usr/share/OVMF/OVMF_CODE_4M.fd V4=/usr/share/OVMF/OVMF_VARS_4M.fd
-if [ -f $C4 ] && [ -f $V4 ]; then
+C4=${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd} V4=${OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}
+if [ -f $C4 ] && [ -f $V4 ] && [ "${OVMF_NO_SHELL:-0}" != 1 ]; then
     build/vslop -bios $C4 -bios-vars $T/split.vars -batch -timeout 5 2>&1 | grep -q 'copy the OVMF_VARS' ||
         fail "split: a missing vars file was not refused"
     cp $V4 $T/split.vars; chmod u+w $T/split.vars
     persist split -bios $C4 -bios-vars $T/split.vars
     OK="$OK split"
-else SKIP="$SKIP split(no OVMF_CODE_4M.fd)"; fi
+else SKIP="$SKIP split(no OVMF_CODE_4M.fd or no shell)"; fi
 
 # 3: Linux, efivarfs
 K=build/ubk/vmlinuz
@@ -87,7 +92,8 @@ if [ -f $C4 ] && [ -f $VMS ] && [ -f $SH ] && [ -f $GR ] && [ -f $K ] && [ -f bu
         lx sb-$run.log "dmesg | grep -q 'Secure boot enabled' && echo vslop-\$((6*7)); poweroff -f\r" \
             -bios $C4 -bios-vars $T/sb.vars -hda $D || fail "secure boot: run $run did not boot with Secure Boot on"
     done
-    grep -a -q 'Internal Shell.*Security Violation' $T/sb-1.log || fail "secure boot: the unsigned shell was not refused"
+    [ "${OVMF_NO_SHELL:-0}" = 1 ] || grep -a -q 'Internal Shell.*Security Violation' $T/sb-1.log ||
+        fail "secure boot: the unsigned shell was not refused"
     OK="$OK secure-boot"
 else SKIP="$SKIP secure-boot(needs ovmf, shim-signed, grub-efi-amd64-signed, mtools, $K)"; fi
 

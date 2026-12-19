@@ -114,7 +114,7 @@ SECURITY.md. Update the row and its STATE.md entry together.
 | Built-in BIOS, DOS (Stage 1, done) | bootdemo (`make test`), FreeDOS to `A:\>` | bench: DOS installs to and boots from a disk, PS/2 mouse (CuteMouse), mode 13h, Alt/Ctrl | ISO boot through the built-in BIOS; string I/O (`io_string()`) |
 | Linux `-kernel` | Alpine and Ubuntu kernels, -smp 1..16, MP table (`test_linux_boot.sh`) | bench: APIC + 2 CPUs and `-noapic`, over `-serial tcp:` | - |
 | UEFI (OVMF), ACPI, SMBIOS, fw_cfg | yes | Ubuntu 24.04 live to its desktop; Windows 11 setup and install; Windows reads SMBIOS | - |
-| Secure Boot, `-bios-vars` flash | shim -> GRUB -> signed kernel, unsigned refused (`test_uefi_flash.sh`) | the flash: a variable survives a restart | split CODE+VARS; Windows 11 with Secure Boot (host's vslop_mgr.py refuses `-bios-vars-from` until reinstalled) |
+| Secure Boot, `-bios-vars` flash | shim -> GRUB -> signed kernel, unsigned refused (`test_uefi_flash.sh`) | split CODE+VARS with MS keys (2026-12-19): Ubuntu live "SecureBoot enabled"; Windows 11 `Confirm-SecureBootUEFI` True with the TPM (README "UEFI variables and Secure Boot") | - |
 | Windows 11 guest | - | installed and runs (23H2, `-tpm`, 2 cores with `-smp 2`) | - |
 | APIC, `-smp N` | yes | yes (Linux, Windows 11) | - |
 | Snapshots (`snapshot save/load`) | Linux 1/2/4 CPUs, -noapic, -usb, -tpm, OVMF (`test_snapshot_linux.sh`) | Linux through the manager | never with Windows or a desktop guest (4 GB limit); disk contents are not held |

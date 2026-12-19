@@ -96,7 +96,11 @@ Run on Linux/KVM:
   boot enabled" and refuses the unsigned shell (`tests/test_uefi_flash.sh`,
   in `make test`; `tests/test_fw_vars.sh` unit test; fuzz target
   `pflash`). No EDK2 build is needed for that; `tools/build_ovmf.sh`
-  (never run) builds one from a pinned tag for the owner. Without
+  builds one from a pinned tag (first run 2026-12-19, edk2-stable202411:
+  builds, reproducible hashes, boots shim -> GRUB -> signed kernel with
+  Secure Boot on KVM via `OVMF_CODE=... OVMF_VARS=... OVMF_NO_SHELL=1
+  tests/test_uefi_flash.sh`; no UEFI shell in it - EDK2 drops it from
+  Secure Boot builds). Without
   `-bios-vars` the image is plain memory as before (WHP: Linux via
   OVMF.fd boots on the new build, 2026-12-18). `-bios-vars` is in
   `-config` and `vslop_mgr.py` ("rw"). Old `-bios-vars` files (whole
@@ -106,9 +110,19 @@ Run on Linux/KVM:
   exist, create it from the template T (e.g. OVMF_VARS_4M.ms.fd); for
   vslop_mgr.py, which cannot copy files. **On WHP (2026-12-18):** the
   flash works (OVMF.fd + `-bios-vars`: a shell variable survives a
-  restart). Not yet: split CODE+VARS and Windows 11 with Secure Boot on
-  WHP - the host's vslop_mgr.py refuses `-bios-vars-from` until the owner
-  reinstalls it; the test disk has BitLocker off.
+  restart). **On WHP (2026-12-19, manager, MinGW build with libtpms):**
+  split Ubuntu `OVMF_CODE_4M.fd` + `-bios-vars X -bios-vars-from
+  images:OVMF_VARS_4M.ms.fd` (the bench's images folder has both files;
+  the host manager takes `-bios-vars-from`): Ubuntu 24.04.1 live ISO
+  boots shim -> GRUB -> signed 6.8 kernel, `mokutil --sb-state`
+  "SecureBoot enabled", lockdown "integrity"; the win11 test disk
+  (Windows 11 Home, `-tpm disks:win11.tpm`, BitLocker off, `-net
+  user,model=e1000e`) boots with a new `disks:win11-sb.vars`,
+  `Confirm-SecureBootUEFI` True, Get-Tpm TpmReady, no TPM errors logged,
+  boots again from the same store (Windows added its "Windows Boot
+  Manager" entry), and the old `-bios images:OVMF.fd` line still boots
+  it (Secure Boot False). Exact lines: README "UEFI variables and Secure
+  Boot".
 
 Run on Windows + WHP (owner-run, 2026-12-17):
 - Windows 11 23H2 **installed** and runs (local account via Shift+F10 and
