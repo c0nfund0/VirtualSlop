@@ -80,6 +80,14 @@ internal network, on Windows; the format documents carry a "stable since
 - A finished user guide with troubleshooting.
 - Honest performance figures against VirtualBox and Hyper-V, with the
   method published; the decompression gap measured and explained.
+  First (owner, 2026-12-19, started after 0.2): benchmark scripts run
+  inside Ubuntu and Windows 11 guests, the same guest in each VM: disk
+  (`fio`, `diskspd`), network (`iperf3`), boot time, a compile, copying to a
+  shared folder; results kept in `bench/` with the hosts and versions.
+- After them: a 64-bit `vslbench` (long mode with paging, several CPUs)
+  next to today's real-mode one, timing single mechanisms - an MMIO exit,
+  an APIC interrupt round trip, page faults and TLB misses, IPIs - to
+  explain and fix what the guest scripts show as slow.
 
 Guest list: Windows 11 (install from ISO, Secure Boot, TPM), Windows 10,
 Ubuntu, Fedora, Debian, Alpine, FreeDOS.
