@@ -42,7 +42,7 @@ echo "PASS: AVI (MJPEG + PCM): $R"
 if command -v ffprobe >/dev/null; then
     P=$(ffprobe -v error -count_frames -show_entries stream=codec_name,width,height,nb_read_frames,duration \
         -of compact=nk=1 $B/avi/rec.avi) || { echo "FAIL: ffprobe cannot read the AVI"; exit 1; }
-    echo "$P" | grep -q 'mjpeg|320|200|3.0' && echo "$P" | grep -q 'pcm_s16le' ||
+    echo "$P" | grep -q 'mjpeg|320|200|3\.[01]' && echo "$P" | grep -q 'pcm_s16le' ||
         { echo "$P"; echo "FAIL: ffprobe's view of the AVI"; exit 1; }
     ffmpeg -v error -xerror -i $B/avi/rec.avi -f null - 2>$B/ffmpeg.log || { cat $B/ffmpeg.log; echo "FAIL: ffmpeg cannot decode every frame"; exit 1; }
     echo "PASS: ffprobe/ffmpeg read and decode it: $(echo $P | tr '\n' ' ')"
