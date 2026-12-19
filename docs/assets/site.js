@@ -30,10 +30,23 @@
     return d || { label: key || "unset", tone: "mute", meaning: "" };
   }
 
-  function badge(key) {
+  /* A badge. With `why` (status.js: why the item has this status) the badge
+   * gets an explanation - the status meaning, then the why - shown on hover,
+   * on keyboard focus and on a tap (setupTips()), and read by screen readers
+   * from visually hidden text inside the badge. Without one, the meaning is
+   * the badge's plain title tooltip, as before. */
+  function badge(key, why) {
     var d = info(key);
     var b = el("span", "badge t-" + d.tone, d.label);
-    if (d.meaning) b.title = d.meaning;
+    if (!why) {
+      if (d.meaning) b.title = d.meaning;
+      return b;
+    }
+    b.className += " has-tip";
+    b.tabIndex = 0;
+    b.setAttribute("data-tip-head", d.meaning || "");
+    b.setAttribute("data-tip-why", why);
+    b.appendChild(el("span", "vh", ". " + (d.meaning ? d.meaning + " " : "") + why));
     return b;
   }
 
@@ -61,7 +74,7 @@
     var h = S.headline;
     box.textContent = "";
     var top = el("div");
-    top.appendChild(badge(h.status));
+    top.appendChild(badge(h.status, h.why));
     box.appendChild(top);
     box.appendChild(el("h2", null, h.title));
     box.appendChild(rich(el("p"), h.detail));
@@ -80,6 +93,7 @@
       var a = el("a", "t-" + d.tone);
       a.href = "progress.html#stage-" + st.id;
       if (S.headline && S.headline.currentStage === st.id) a.className += " current";
+      a.title = d.label + ": " + (st.why || d.meaning || "");
       a.appendChild(el("span", "n", /^[0-9]/.test(st.id) ? "Stage " + st.id : "Beyond"));
       a.appendChild(el("span", "t", st.title));
       a.appendChild(el("span", "s", d.label));
@@ -168,7 +182,7 @@
       var li = el("li");
       li.appendChild(rich(el("span", "what"), it[textKey]));
       var st = el("span", "st");
-      st.appendChild(badge(it.status));
+      st.appendChild(badge(it.status, it.why));
       li.appendChild(st);
       if (it.note) li.appendChild(rich(el("span", "why"), it.note));
       ul.appendChild(li);
@@ -188,7 +202,7 @@
       var head = el("div", "stage-head");
       head.appendChild(el("span", "n", stageLabel(st)));
       head.appendChild(el("h3", null, st.title));
-      head.appendChild(badge(st.status));
+      head.appendChild(badge(st.status, st.why));
       if (st.summary) head.appendChild(rich(el("p"), st.summary));
       if (st.note) head.appendChild(rich(el("p", "stnote"), st.note));
       sec.appendChild(head);
@@ -250,15 +264,66 @@
   function renderRefs() {
     var map = {};
     S.stages.forEach(function (st) {
-      map["stage:" + st.id] = st.status;
-      (st.items || []).forEach(function (it) { if (it.id) map[it.id] = it.status; });
+      map["stage:" + st.id] = st;
+      (st.items || []).forEach(function (it) { if (it.id) map[it.id] = it; });
     });
     var nodes = doc.querySelectorAll("[data-status-ref]");
     for (var i = 0; i < nodes.length; i++) {
-      var key = map[nodes[i].getAttribute("data-status-ref")];
+      var ref = map[nodes[i].getAttribute("data-status-ref")];
       nodes[i].textContent = "";
-      nodes[i].appendChild(badge(key || "unknown"));
+      nodes[i].appendChild(ref ? badge(ref.status, ref.why) : badge("unknown"));
     }
+  }
+
+  /* ------------------------------------------------------------ tooltips */
+  /* One shared bubble for every badge with a `why`. Placed with fixed
+   * coordinates, so the stage boxes and table wrappers cannot clip it.
+   * Shown on mouse hover and on focus (Tab, or a tap on a touch screen);
+   * Escape, a scroll, or leaving the badge hides it. Screen readers get the
+   * same text from the badge itself, so the bubble is aria-hidden. */
+  function setupTips() {
+    var tip = el("div", "tipbox");
+    tip.setAttribute("aria-hidden", "true");
+    tip.hidden = true;
+    doc.body.appendChild(tip);
+    var owner = null;
+
+    function show(b) {
+      owner = b;
+      tip.textContent = "";
+      var head = b.getAttribute("data-tip-head");
+      if (head) tip.appendChild(el("span", "tiphead", head));
+      tip.appendChild(rich(el("span"), b.getAttribute("data-tip-why")));
+      tip.hidden = false;
+      var r = b.getBoundingClientRect();
+      var w = tip.offsetWidth, h = tip.offsetHeight;
+      var vw = doc.documentElement.clientWidth, vh = doc.documentElement.clientHeight;
+      var left = Math.max(8, Math.min(r.left, vw - w - 8));
+      var top = r.bottom + 6;
+      if (top + h > vh - 8 && r.top - h - 6 >= 8) top = r.top - h - 6;
+      tip.style.left = left + "px";
+      tip.style.top = top + "px";
+    }
+    function hide(b) {
+      if (b && b !== owner) return;
+      owner = null;
+      tip.hidden = true;
+    }
+    function tipOf(t) {
+      return t && t.closest ? t.closest(".badge.has-tip") : null;
+    }
+    doc.addEventListener("mouseover", function (e) { var b = tipOf(e.target); if (b && b !== owner) show(b); });
+    doc.addEventListener("mouseout", function (e) {
+      var b = tipOf(e.target);
+      if (b && !b.contains(e.relatedTarget) && doc.activeElement !== b) hide(b);
+    });
+    doc.addEventListener("focusin", function (e) { var b = tipOf(e.target); if (b) show(b); });
+    doc.addEventListener("focusout", function (e) { var b = tipOf(e.target); if (b) hide(b); });
+    doc.addEventListener("keydown", function (e) {
+      if ((e.key === "Escape" || e.key === "Esc") && owner) hide(owner);
+    });
+    window.addEventListener("scroll", function () { if (owner) hide(owner); }, { passive: true });
+    window.addEventListener("resize", function () { if (owner) hide(owner); });
   }
 
   /* --------------------------------------------------------------- theme */
@@ -318,6 +383,7 @@
     }
     return;
   }
+  setupTips();
   renderUpdated();
   renderHeadline();
   renderRail();
