@@ -324,9 +324,17 @@ int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void 
 }
 int host_save_file(const char *path, const void *p, uint32_t n)
 {
-    char tmp[MAX_PATH + 8];
-    if (snprintf(tmp, sizeof tmp, "%s.new", path) >= (int)sizeof tmp) return 0;
-    HANDLE h = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    /* AUD-13: a random temp name, CREATE_NEW (fails on any existing file or
+     * link) and opened without following a reparse point: a pre-planted
+     * NAME.new symlink/junction must never be written through. */
+    char tmp[MAX_PATH + 16];
+    uint8_t rnd[4];
+    HANDLE h = INVALID_HANDLE_VALUE;
+    for (int i = 0; i < 16 && h == INVALID_HANDLE_VALUE; i++) {
+        if (!host_random(rnd, sizeof rnd)) return 0;
+        if (snprintf(tmp, sizeof tmp, "%s.%02x%02x%02x%02x.new", path, rnd[0], rnd[1], rnd[2], rnd[3]) >= (int)sizeof tmp) return 0;
+        h = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    }
     if (h == INVALID_HANDLE_VALUE) return host_ioerr_set(GetLastError());
     DWORD got = 0, e = 0;
     BOOL ok = WriteFile(h, p, n, &got, NULL) && got == n && FlushFileBuffers(h);

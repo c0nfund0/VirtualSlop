@@ -2276,3 +2276,8 @@ part 5 runs damaged files.
 
 - **Severity:** Low. **Component:** `tools/vslop_ctl.py` (`gdb_proxy`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
 - **Fix:** the relay port (no token by design) now takes a literal IP only and requires `ipaddress.ip_address(h).is_loopback`; names like `127.evil.com` are refused before any bind. Test: tests/test_gdb.sh runs the refusal cases (old code reached bind() with `127.evil.com`, verified).
+
+### AUD-13 - `host_save_file()` wrote through a predictable `NAME.new`, following symlinks/reparse points
+
+- **Severity:** Low. **Component:** `src/vslop_kvm.c` and `src/vslop.c` (`host_save_file`; SEC-013's open item). Found by the 0.2.0 audit (docs/audit/0.2.0/).
+- **Fix:** the temp file now has a random suffix and is created `O_CREAT|O_EXCL|O_NOFOLLOW` (POSIX) or `CREATE_NEW` + `FILE_FLAG_OPEN_REPARSE_POINT` (Windows), then renamed over the target - the same discipline `vlp_spawn`/`rec_create` already had. Test: tests/test_tpm.sh plants `state.new -> victim`, runs vslop -tpm on KVM, and asserts the symlink and victim are untouched (old code failed this run).

@@ -38,6 +38,18 @@ if [ -r /dev/kvm ] && [ -w /dev/kvm ] && [ -x build/vslop ]; then
         [ "$(stat -c %a $S)" = 600 ] || { echo "FAIL: TPM: $how state file is mode $(stat -c %a $S), not 600"; exit 1; }
     done
     rm -f $S
-    W="${W:-}; state file mode 0600 (vslop on KVM)"
+    # AUD-13: host_save_file must not write through a pre-planted NAME.new
+    # symlink: the temp name is random, O_EXCL|O_NOFOLLOW (POSIX) /
+    # CREATE_NEW + reparse-point open (Windows)
+    rm -f $S $S.new $S.victim
+    echo KEEPME >$S.victim
+    ln -s $S.victim $S.new
+    build/vslop -fda tests/bootdemo.img -tpm $S -keys 'hi\\e' -expect 'vslop test OK' -timeout 20 >/dev/null 2>&1 ||
+        { echo "FAIL: TPM: vslop -tpm (planted .new symlink) did not boot bootdemo"; exit 1; }
+    [ -L $S.new ] || { echo "FAIL: AUD-13: $S.new was replaced (old code renamed the symlink away)"; exit 1; }
+    [ "$(cat $S.victim)" = KEEPME ] || { echo "FAIL: AUD-13: the planted $S.new symlink was followed, victim clobbered"; exit 1; }
+    [ -s $S ] && [ ! -L $S ] || { echo "FAIL: AUD-13: no real state file written"; exit 1; }
+    rm -f $S $S.new $S.victim
+    W="${W:-}; state file mode 0600, planted .new symlink not followed (AUD-13, vslop on KVM)"
 fi
 echo "PASS: TPM 2.0: commands through the CRB registers (worker thread and inline), ACPI tables, state kept in a file ($N bytes)${W:-}"
