@@ -85,6 +85,12 @@ SDL2_PC := $(if $(NOSDL),,$(shell pkg-config --exists sdl2 2>/dev/null && echo 1
 SDL2_LOCAL := $(if $(NOSDL)$(SDL2_PC),,$(wildcard $(SDL_DIR)/include/SDL2/SDL.h))
 SDL_CFLAGS := $(if $(SDL2_PC),-DHAVE_SDL2 $(shell pkg-config --cflags sdl2),$(if $(SDL2_LOCAL),-DHAVE_SDL2 -D_REENTRANT -I$(SDL_DIR)/include/SDL2 -I$(SDL_DIR)/include))
 SDL_LIBS   := $(if $(SDL2_PC),$(shell pkg-config --libs sdl2),$(if $(SDL2_LOCAL),-L$(SDL_DIR)/lib -lSDL2))
+# -audio host on Linux plays through ALSA when its headers are installed
+# (libasound2-dev); without them vslop builds as before and -audio takes
+# wav:FILE or none. NOALSA=1: never.
+ALSA_PC     := $(if $(NOALSA),,$(shell pkg-config --exists alsa 2>/dev/null && echo 1))
+ALSA_CFLAGS := $(if $(ALSA_PC),-DHAVE_ALSA $(shell pkg-config --cflags alsa))
+ALSA_LIBS   := $(if $(ALSA_PC),$(shell pkg-config --libs alsa))
 M16    := -m16 -march=i386 -Os -ffreestanding -fno-pic -fno-stack-protector \
           -fno-asynchronous-unwind-tables -fno-builtin -Wall -Wextra
 
@@ -101,11 +107,11 @@ $(B):
 # rebuilds only the modules that include it.
 MOD_DIRS := core bios dev net disk ctl
 MOD_SRCS := $(foreach d,$(MOD_DIRS),$(wildcard src/$(d)/*.c))
-LNX_SRCS := src/vslop_kvm.c src/host/host_posix.c src/host/sandbox_posix.c src/host/host_fs_posix.c $(MOD_SRCS)
-WIN_SRCS := src/vslop.c src/host/host_win.c src/host/sandbox_win.c src/host/host_fs_win.c $(MOD_SRCS)
+LNX_SRCS := src/vslop_kvm.c src/host/host_posix.c src/host/sandbox_posix.c src/host/host_fs_posix.c src/host/host_audio.c $(MOD_SRCS)
+WIN_SRCS := src/vslop.c src/host/host_win.c src/host/sandbox_win.c src/host/host_fs_win.c src/host/host_audio.c $(MOD_SRCS)
 LNX_OBJS := $(patsubst src/%.c,$(B)/obj/linux/%.o,$(LNX_SRCS))
 WIN_OBJS := $(patsubst src/%.c,$(B)/obj/win/%.o,$(WIN_SRCS))
-LNX_FLAGS := $(CFLAGS) $(HARDEN_CF) $(HARDEN_PIE) -Isrc $(TPM_CFLAGS) $(SDL_CFLAGS) -pthread
+LNX_FLAGS := $(CFLAGS) $(HARDEN_CF) $(HARDEN_PIE) -Isrc $(TPM_CFLAGS) $(SDL_CFLAGS) $(ALSA_CFLAGS) -pthread
 WIN_FLAGS := $(CFLAGS) $(MHARDEN_CF) -Isrc $(MTPM_CFLAGS) -I$(B)/whp-shim
 # Objects are rebuilt when the compiler flags change (TPM or SDL2 found or
 # gone): each build remembers its flags in a stamp file.
@@ -128,9 +134,10 @@ $(B)/obj/win/%.o: src/%.c $(WIN_STAMP) | $(B)/whp-shim/WinHvPlatform.h
 -include $(LNX_OBJS:.o=.d) $(WIN_OBJS:.o=.d)
 
 $(B)/vslop: $(LNX_OBJS) $(TPM_A) | $(B)
-	$(CC) $(CFLAGS) $(HARDEN_CF) $(HARDEN_LD) -pthread -o $@ $(LNX_OBJS) $(TPM_LIBS) $(SDL_LIBS)
+	$(CC) $(CFLAGS) $(HARDEN_CF) $(HARDEN_LD) -pthread -o $@ $(LNX_OBJS) $(TPM_LIBS) $(SDL_LIBS) $(ALSA_LIBS)
 	@$(if $(TPM),echo "$@: with TPM 2.0 (libtpms from $(LIBTPMS_DIR))",echo "$@: without TPM (no libtpms in $(LIBTPMS_DIR), or no OpenSSL headers; see tools/fetch_libtpms.sh)")
 	@$(if $(SDL_CFLAGS),echo "$@: with an SDL2 window (-display sdl)",echo "$@: terminal only (no SDL2: install libsdl2-dev or see tools/fetch_sdl2.sh)")
+	@$(if $(ALSA_PC),echo "$@: -audio host through ALSA",echo "$@: -audio without host sound (no ALSA headers: libasound2-dev); wav:FILE works")
 
 # The TPM's unit test (tests/test_tpm.sh): the CRB device and its ACPI
 # tables with libtpms behind them, driven the way a guest driver does.
@@ -252,6 +259,7 @@ test: all
 	./tests/test_virtio_gpu.sh
 	./tests/test_virtio_net.sh
 	./tests/test_virtio_input.sh
+	./tests/test_hda.sh
 	./tests/test_e1000e.sh
 	./tests/test_agent.sh
 	./tests/test_guest_install.sh
@@ -259,6 +267,7 @@ test: all
 	./tests/test_virtio_gpu_linux.sh
 	./tests/test_virtio_gpu_resize_linux.sh
 	./tests/test_virtio_input_linux.sh
+	./tests/test_hda_linux.sh
 
 # Only the tests that cover what changed (tools/test_changed.py says how it
 # chooses); it runs `make` first.

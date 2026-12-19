@@ -167,6 +167,24 @@ static int cfg_item(void *ctx, int line, const char *key, const char *val, char 
         return 0;
     }
     if (o->kind == CFG_INFO) return 1;
+    if (o->kind == CFG_AUDIO) {
+        if (val && !strcmp(val, "off")) return 1;
+        if (val && (!*val || !strcmp(val, "on"))) val = NULL;
+        if (val && val[0] == '-') { snprintf(err, errn, "line %d: audio: host, none or wav:FILE", line); return 0; }
+        if (!cfg_push(a, cfg_strdup("-audio", 6))) goto oom;
+        if (!val) return 1;
+        char *out = NULL;
+        if (!strncmp(val, "wav:", 4) && val[4]) {
+            char *f = cfg_resolve(a, val + 4, strlen(val + 4));
+            if (!f) goto oom;
+            size_t n2 = strlen(f) + 5;
+            out = (char *)malloc(n2);
+            if (out) snprintf(out, n2, "wav:%s", f);
+            free(f);
+        } else out = cfg_strdup(val, strlen(val));
+        if (!cfg_push(a, out)) goto oom;
+        return 1;
+    }
     if (o->kind == CFG_FLAG) {
         if (val) {
             if (!strcmp(val, "off") || !strcmp(val, "no") || !strcmp(val, "false") || !strcmp(val, "0")) return 1;

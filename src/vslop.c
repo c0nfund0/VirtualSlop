@@ -3289,6 +3289,13 @@ static void devices_setup(void)
     host_pipe_owner = att.owner;   /* -attach-owner: whose pipes (-control/-serial pipe:) these are */
     ctl_start();    /* -control */
     stcp_start();   /* -serial tcp:/pipe: (after -kernel/-bios pointed COM1 at the console) */
+    if (g_audio) {  /* -audio: the host sink's thread; without it the card works, the sound is dropped */
+        char err[300];
+        if (!host_audio_start(g_audio_sink, err, sizeof err)) {
+            vlog(LOG_WARN, "-audio %s: %s; the sound card runs without sound", g_audio_sink, err);
+            if (!host_audio_start("none", err, sizeof err)) vlog(LOG_WARN, "-audio: %s", err);
+        }
+    }
     host_sandbox_apply();   /* -sandbox: before the first partition (machine_reset()) is made */
 }
 

@@ -1194,6 +1194,8 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             for (int k = 1; k < 3; k++) if (oc && !strcmp(oc, oncrash_values[k])) ok_ = k;
             SendDlgItemMessageW(d, IDC_ONCRASH, CB_SETCURSEL, ok_, 0);
             CheckDlgButton(d, IDC_VINPUT, mgr_other_get(vm, "virtio-input") ? BST_CHECKED : BST_UNCHECKED);
+            { const char *au = mgr_other_get(vm, "audio");
+              CheckDlgButton(d, IDC_AUDIO, au && strcmp(au, "off") ? BST_CHECKED : BST_UNCHECKED); }
             SendDlgItemMessageW(d, IDC_VGA, CB_ADDSTRING, 0, (LPARAM)L"virtio-vga (default)");
             SendDlgItemMessageW(d, IDC_VGA, CB_ADDSTRING, 0, (LPARAM)L"Standard VGA only");
             SendDlgItemMessageW(d, IDC_VGA, CB_SETCURSEL, vga && !strcmp(vga, "std"), 0);
@@ -1311,6 +1313,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                     !mgr_other_set(&v, "hd-bus", hb_sel > 0 && hb_sel < 4 ? hdbus_values[hb_sel] : NULL) ||
                     !mgr_other_set(&v, "on-crash", oc_sel > 0 && oc_sel < 3 ? oncrash_values[oc_sel] : NULL) ||
                     !mgr_other_flag(&v, "virtio-input", IsDlgButtonChecked(d, IDC_VINPUT) == BST_CHECKED) ||
+                    !mgr_audio_set(&v, IsDlgButtonChecked(d, IDC_AUDIO) == BST_CHECKED) ||
                     !mgr_other_set(&v, "uuid", uu[0] ? uu : NULL) ||
                     !mgr_other_set(&v, "guest-tools", IsDlgButtonChecked(d, IDC_TOOLS) ? gt : NULL)) {
                     ask(d, MB_OK | MB_ICONWARNING, "Too many other options in vm.cfg.");
@@ -2124,9 +2127,10 @@ static int selftest(const wchar_t *libarg)
         ST(SendDlgItemMessageW(sd, IDC_HDBUS, CB_GETCURSEL, 0, 0) == 0 && SendDlgItemMessageW(sd, IDC_HDBUS, CB_GETCOUNT, 0, 0) == 4,
            "settings dialog: hard disk controller = default");
         ST(SendDlgItemMessageW(sd, IDC_ONCRASH, CB_GETCURSEL, 0, 0) == 0 && SendDlgItemMessageW(sd, IDC_ONCRASH, CB_GETCOUNT, 0, 0) == 3 &&
-           !IsDlgButtonChecked(sd, IDC_VINPUT), "settings dialog: on a crash = default, no virtio-input");
+           !IsDlgButtonChecked(sd, IDC_VINPUT) && !IsDlgButtonChecked(sd, IDC_AUDIO), "settings dialog: on a crash = default, no virtio-input, no sound");
         SendDlgItemMessageW(sd, IDC_ONCRASH, CB_SETCURSEL, 2, 0);
         CheckDlgButton(sd, IDC_VINPUT, BST_CHECKED);
+        CheckDlgButton(sd, IDC_AUDIO, BST_CHECKED);
         /* change them through the dialog: headless on, a new UUID, no guest tools, virtio, close to the background */
         CheckDlgButton(sd, IDC_HEADLESS, BST_CHECKED);
         SendDlgItemMessageW(sd, IDC_CLOSE, CB_SETCURSEL, 1, 0);
@@ -2152,6 +2156,7 @@ static int selftest(const wchar_t *libarg)
             char e2[200];
             ST(sv && mgr_other_get(sv, "virtio-input") && !*mgr_other_get(sv, "virtio-input") && mgr_vm_write(sv, cb, sizeof cb, e2, sizeof e2) &&
                strstr(cb, "\nvirtio-input\n") && strstr(cb, "\non-crash = exit\n"), "settings saved: virtio-input as a flag in vm.cfg");
+            ST(sv && mgr_other_get(sv, "audio") && !*mgr_other_get(sv, "audio") && strstr(cb, "\naudio\n"), "settings saved: sound as a flag in vm.cfg");
         }
         sd = NULL;
     }

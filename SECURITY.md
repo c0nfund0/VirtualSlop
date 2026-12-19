@@ -1074,6 +1074,47 @@ reached its desktop and powered off; the escape probe's
 program start was refused with ERROR_CHILD_PROCESS_BLOCKED (367) and its
 executable memory with ERROR_DYNAMIC_CODE_BLOCKED (1655).
 
+## Sound: the HD Audio controller (-audio, 2026-12-19)
+
+`src/dev/dev_hda.c` is an emulated DMA device: the guest gives it guest-
+physical addresses (CORB, RIRB, position buffer, descriptor lists, sound
+buffers) and lengths, and the device reads and writes them on its own
+schedule. Off by default, and refused by `-profile secure` for that
+reason. The rules it follows:
+- Every guest-memory access goes through `guest_mem.h` (`gpa_read`,
+  `gpa_write`) with the length checked against RAM; an address outside
+  RAM is never followed. Base + offset sums are checked for wrapping
+  before use (a list at 2^64 - 128, a buffer ending past 2^64).
+- Descriptor entries are copied before use (no double fetch). A list
+  outside RAM, an entry pointing outside RAM, or a list whose every entry
+  is empty stops the stream with a descriptor error (DESE) - it does not
+  spin. CBL 0 never runs.
+- Work per call is bounded (SEC-006): a stream moves at most 256 KB and
+  512 descriptor entries per poll or LPIB read, and at most 100 ms of
+  host time (a paused machine skips time, it does not catch up); a CORB
+  write runs at most 256 verbs; a CORB outside RAM sets CMEI and stops
+  the CORB, a RIRB outside RAM drops the responses (rate-limited log).
+- Sample formats, channel counts and codec parameters come from fixed
+  tables; reserved encodings are clamped. A partial frame across buffer
+  entries goes through a fixed 64-byte buffer (the largest frame, 16
+  channels x 4 bytes).
+- The guest cannot make the host allocate: the ring to the sink is a
+  fixed 16384 frames; a guest that writes faster than the host plays
+  loses its newest sound, never memory. The sink thread touches only the
+  ring (single producer, single consumer, two atomics) and its own state.
+- `-audio wav:FILE` writes only FILE, at most 2 GB. `-audio host` on
+  Linux loads ALSA's plugins (PulseAudio/PipeWire), which need more than
+  the sandbox's seccomp list, so the sandbox falls back to "no new
+  privileges" for that run (as for the SDL window); `wav:` and `none`
+  keep the full sandbox. On Windows waveOut is opened before the
+  mitigation policies apply.
+- Snapshot section HDA0: every value range-checked before anything is
+  applied (ring pointers, LVI, descriptor index and offsets, the partial
+  frame's length against the format, amplifier steps, base alignment).
+Tests: `tests/test_hda.sh` (ASan+UBSan, hostile lists, buffers and
+command rings, 200000 random register accesses, snapshot cuts), fuzz
+target `hda`.
+
 ## Third-party dependencies: libtpms and OpenSSL (2026-12-18)
 
 The TPM runs guest-supplied commands through libtpms, and libtpms reads

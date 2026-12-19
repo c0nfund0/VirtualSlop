@@ -16,6 +16,7 @@
 #include "bios/bios_mouse.h"
 #include "bios/bios_disk.h"
 #include "dev/dev_pci.h"
+#include "dev/dev_hda.h"
 #include "dev/dev_ata.h"
 #include "dev/dev_ahci.h"
 #include "dev/dev_pm.h"
@@ -103,6 +104,7 @@ static const MachDev machine_devs[] = {
     { "virtio-serial",virtio_serial_register,NULL,          vser_poll,     NULL },   /* -agent: the guest agent's port */
     { "virtio-input", virtio_input_register, NULL,          vin_poll,      NULL },   /* -virtio-input: keyboard and tablet */
     { "virtio-blk",   virtio_blk_register,   NULL,          vblk_poll,     NULL },   /* -hd-bus virtio: -hda on virtio-blk */
+    { "hda",          hda_register,          NULL,          hda_poll,      NULL },   /* -audio: HD Audio at 00:1B.0 */
     { "uefi vars",    NULL,                  NULL,          fw_vars_poll,  fw_vars_save },   /* -bios-vars (dev_fw.h) */
     { "tpm state",    NULL,                  NULL,          tpm_state_poll, tpm_state_save }, /* -tpm's file */
 };

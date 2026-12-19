@@ -33,7 +33,7 @@ jobs:
       fail-fast: false
       matrix:
         target: [legacy, ide, ide2, ahci, e1000e, net, xhci, fwcfg, tpm, bios, vdi,
-                 control, gdb, virtiofs, virtio_gpu, pflash, snapshot, virtio_net, agent, virtio_input, virtio_blk, race_ahci]
+                 control, gdb, virtiofs, virtio_gpu, pflash, snapshot, virtio_net, agent, virtio_input, virtio_blk, hda, race_ahci]
     env:
       T: ${{ matrix.target }}
       SECS: ${{ github.event_name == 'schedule' && '300' || github.event_name == 'workflow_dispatch' && inputs.seconds || '60' }}

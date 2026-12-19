@@ -152,7 +152,7 @@ static int mgr_vm_item(void *ctx, int line, const char *key, const char *val, ch
     MgrVm *vm = (MgrVm *)ctx;
     const CfgOpt *o = cfg_find_opt(key);
     if (!o) { snprintf(err, errn, "line %d: unknown option '%s'", line, key); return 0; }
-    if (o->kind != CFG_FLAG && !val) { snprintf(err, errn, "line %d: '%s' needs a value", line, key); return 0; }
+    if (o->kind != CFG_FLAG && o->kind != CFG_AUDIO && !val) { snprintf(err, errn, "line %d: '%s' needs a value", line, key); return 0; }
     int ok = 1;
     if (!strcmp(key, "name")) ok = mgr_copy(vm->name, sizeof vm->name, val);
     else if (!strcmp(key, "os")) ok = mgr_copy(vm->os, sizeof vm->os, val);
@@ -610,6 +610,16 @@ static const char *mgr_other_get(const MgrVm *vm, const char *key)
 {
     for (int i = 0; i < vm->nother; i++) if (!strcmp(vm->other[i].key, key)) return vm->other[i].has_val ? vm->other[i].val : "";
     return NULL;
+}
+
+/* the sound card (vm.cfg "audio", alone or with a sink): on keeps a sink
+ * the file already names (audio = wav:FILE), off removes the line */
+static int mgr_audio_set(MgrVm *vm, int on)
+{
+    const char *au = mgr_other_get(vm, "audio");
+    if (!on) return mgr_other_set(vm, "audio", NULL);
+    if (au && *au && strcmp(au, "off")) return 1;
+    return mgr_other_flag(vm, "audio", 1);
 }
 /* A UUID from 16 random bytes (version 4, as SMBIOS shows it) */
 static void mgr_uuid_from(const uint8_t r[16], char *out, size_t outn)

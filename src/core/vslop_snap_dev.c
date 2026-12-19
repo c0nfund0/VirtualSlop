@@ -5,6 +5,7 @@
 #include "bios/bios_mouse.h"
 #include "bios/bios_disk.h"
 #include "dev/dev_pci.h"
+#include "dev/dev_hda.h"
 #include "dev/dev_ata.h"
 #include "dev/dev_ahci.h"
 #include "dev/dev_pm.h"
@@ -96,6 +97,7 @@ static const char *need_vblk(void)
 {
     return vb.v.pci && vb.disk ? "the snapshot was taken without -hd-bus virtio; this machine has it" : NULL;
 }
+static const char *need_hda(void) { return g_audio ? "the snapshot was taken without -audio; this machine has it" : NULL; }
 const SnapSect snap_sects[] = {
     { SNAP_T_IOA,  snap_save_ioapic, snap_load_ioapic, NULL },
     { SNAP_T_PM,   snap_save_pm,     snap_load_pm,     NULL },
@@ -114,6 +116,7 @@ const SnapSect snap_sects[] = {
     { SNAP_T_VSER, snap_save_vser,   snap_load_vser,   need_vser },   /* since 2026-12-18 */
     { SNAP_T_VIN,  snap_save_vin,    snap_load_vin,    need_vin },    /* since 2026-12-19 */
     { SNAP_T_VBLK, snap_save_vblk,   snap_load_vblk,   need_vblk },   /* since 2026-12-19 */
+    { SNAP_T_HDA,  snap_save_hda,    snap_load_hda,    need_hda },    /* since 2026-12-19 */
     { SNAP_T_PCI,  snap_save_pci,    snap_load_pci,    NULL },
 };
 const int snap_nsects = (int)(sizeof snap_sects / sizeof snap_sects[0]);

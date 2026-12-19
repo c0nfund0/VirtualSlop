@@ -51,7 +51,9 @@
 #define CFG_MAX_ITEMS 256
 #define CFG_MAX_KEY   31
 
-enum { CFG_FLAG, CFG_VALUE, CFG_PATH, CFG_SHARE, CFG_INFO };
+/* CFG_AUDIO: "audio" alone (or = on) is the switch -audio, "audio = off"
+ * leaves it out, any other value is -audio's sink (wav:FILE: FILE is a path) */
+enum { CFG_FLAG, CFG_VALUE, CFG_PATH, CFG_SHARE, CFG_INFO, CFG_AUDIO };
 typedef struct { const char *key; int kind; } CfgOpt;
 static const CfgOpt cfg_opts[] = {
     { "m", CFG_VALUE },      { "smp", CFG_VALUE },    { "bios", CFG_PATH },    { "bios-vars", CFG_PATH },  { "bios-vars-from", CFG_PATH },
@@ -68,6 +70,7 @@ static const CfgOpt cfg_opts[] = {
     { "agent", CFG_FLAG },   { "noagent", CFG_FLAG }, { "agent-dir", CFG_PATH },
     { "agent-clip", CFG_VALUE }, { "agent-files", CFG_VALUE },
     { "virtio-input", CFG_FLAG }, { "virtio-blk-empty", CFG_FLAG }, { "profile", CFG_VALUE },
+    { "audio", CFG_AUDIO },
     { "name", CFG_INFO },    { "os", CFG_INFO },
 };
 const CfgOpt *cfg_find_opt(const char *key);

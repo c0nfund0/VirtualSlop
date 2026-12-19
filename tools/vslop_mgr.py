@@ -127,7 +127,7 @@ OPTIONS = {
     "-on-crash": "oncrash", "-sandbox": "onoff",
     "-hd-bus": "hdbus", "-virtio-blk-empty": None,
     "-agent": None, "-noagent": None, "-agent-dir": "agentdir", "-agent-clip": "agentmode", "-agent-files": "agentmode",
-    "-virtio-input": None, "-profile": "profile",
+    "-virtio-input": None, "-profile": "profile", "-audio": "audio",
     # Linux build only (scripted runs)
     "-keys": "text", "-expect": "text", "-waitfor": "text", "-failon": "text",
     "-timeout": "uint", "-settle": "uint", "-batch": None, "-trace": None, "-iotrace": None,
@@ -409,6 +409,12 @@ class Manager:
         elif kind == "vga":
             if v not in ("std", "virtio"):
                 raise Refused("-vga: std or virtio")
+        elif kind == "audio":      # here always with a value: host, none or wav:FILE (a file vslop writes)
+            if v in ("host", "none", "off"):
+                return v
+            if not v.startswith("wav:") or len(v) < 5:
+                raise Refused("-audio: host, none or wav:FILE")
+            return "wav:" + self.resolve(v[4:], inst, "out")
         elif kind == "profile":
             if v != "secure":
                 raise Refused("-profile: secure")
