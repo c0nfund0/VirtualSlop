@@ -96,5 +96,15 @@ int snap_open(const char *path, SnapFile *sf);
 int snap_apply_file(const SnapFile *sf, int apply, CpuState *cpus);
 int snap_load_ram(const SnapFile *sf);
 void snap_close(SnapFile *sf);
+/* Live snapshots (disk/disk_snap.h dsnap_live()): the state file of a
+ * snapshot in the VM's snapshots.cfg holds section DSN0, its link - the
+ * snapshot's id and "{UUID}" of the file's name. snap_link_set() before
+ * a save writes it, before a load requires it (the same); with file NULL
+ * (the default) a save writes none and a load refuses a file that has
+ * one: such a state is restored only through its snapshot. */
+void snap_link_set(uint32_t snap, const char *file);
+void snap_save_link(SnapBuf *b);
+int snap_load_link(SnapRd *r, int apply);
+const char *snap_link_needed(void);
 
 #endif /* VSLOP_CORE_VSLOP_SNAP_H */

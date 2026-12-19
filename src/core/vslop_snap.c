@@ -381,6 +381,36 @@ int snap_read(const char *path, uint8_t **buf, size_t *n)
     *buf = p; *n = (size_t)sz;
     return 1;
 }
+/* DSN0 (vslop_snap.h) */
+static struct { int on; uint32_t snap; char file[40]; } snap_link;
+void snap_link_set(uint32_t snap, const char *file)
+{
+    snap_link.on = file != NULL;
+    snap_link.snap = snap;
+    snprintf(snap_link.file, sizeof snap_link.file, "%s", file ? file : "");
+}
+void snap_save_link(SnapBuf *out)
+{
+    if (!snap_link.on) return;
+    SnapBuf b = { 0 };
+    snap_pu32(&b, snap_link.snap);
+    snap_pbytes(&b, snap_link.file, (uint32_t)strlen(snap_link.file));
+    snap_section(out, SNAP_T_DSN, &b);
+}
+int snap_load_link(SnapRd *r, int apply)
+{
+    (void)apply;
+    uint32_t id = 0;
+    char f[40];
+    uint32_t n = 0;
+    if (!snap_gu32(r, &id) || !snap_gu32(r, &n) || n >= sizeof f || !snap_get(r, f, n)) return snap_fail("the snapshot is damaged (DSN0)");
+    f[n] = 0;
+    if (!snap_link.on) return snap_fail("this is the running state of a disk snapshot; restore it by the snapshot's name");
+    if (id != snap_link.snap || strcmp(f, snap_link.file)) return snap_fail("the state file is not this snapshot's");
+    return 1;
+}
+const char *snap_link_needed(void) { return snap_link.on ? "the state file is not this snapshot's (it names none)" : NULL; }
+
 /* A streamed load (the control port): everything but the RAM's bytes is
  * read into sf->buf, with the RAM section's length set to 0, for
  * snap_apply_file() to check (and later apply); the file stays open at

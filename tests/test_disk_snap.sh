@@ -24,6 +24,8 @@
 #     one written back identically.
 #  6. live snapshots (0.3): a new top pushed on a running disk, the disk
 #     switched to another chain, refusals that change nothing.
+#  7. live snapshots through dsnap_live(): take/restore with a stand-in
+#     state, refusals, every file change of a live take and restore crashed.
 set -e
 cd "$(dirname "$0")/.."
 B=build/disk-snap-test
@@ -260,5 +262,65 @@ for kind in raw vdi; do
     live="${live:+$live, }$kind"
 done
 
+# ---------------------------------------------------------------- 7
+# live snapshots (dsnap_live(); a stand-in machine state): take and restore
+# on the running disk, refusals that change nothing, and each file change
+# of a live take and restore crashed: repair leaves the disk as before
+# the operation or as after it, and no file the list does not name
+strays() {   # every file in Snapshots/ is named in snapshots.cfg, every state= exists
+    for f in $(ls $1/Snapshots 2>/dev/null); do grep -q "$f" $1/snapshots.cfg 2>/dev/null || fail "$1: stray $f"; done
+    for s in $(sed -n 's/^state = //p' $1/snapshots.cfg 2>/dev/null); do [ -f "$1/$s" ] || fail "$1: missing $s"; done
+}
+lcrash=0
+for kind in raw vdi; do
+    [ $kind = vdi ] && ! command -v qemu-img >/dev/null && continue
+    L=ls-$kind
+    mkvm $L $kind
+    q $T livesnap $L $L/m0 take A 1
+    q $T livesnap $L $L/m0 take B 2
+    q $T livesnap $L $L/m0 restore A 3
+    q $T read $L $L/m0
+    q $T livesnap $L $L/m0 restore B 4
+    q $T read $L $L/m0
+    strays $L
+    q $T snap $L take C                                  # powered off: no state
+    qn $T livesnap $L $L/m0 restore C 5
+    grep -q 'holds no running state' log || fail "live: a snapshot without a state restored"
+    sa=$(sed -n '/^name = A$/,/^$/s/^state = //p' $L/snapshots.cfg | head -n 1)
+    [ -n "$sa" ] || fail "live: A has no state line"
+    cp $L/$sa $L/sa.bak; printf 'X' | dd of=$L/$sa bs=1 seek=6 conv=notrunc 2>/dev/null
+    qn $T livesnap $L $L/m0 restore A 6
+    grep -q "not this snapshot's" log || fail "live: a damaged state file was not refused"
+    cp $L/sa.bak $L/$sa
+    cp $L/snapshots.cfg $L/cfg.bak; sed -i "s#^state = $sa#state = ../outside.state#" $L/snapshots.cfg
+    qn $T livesnap $L $L/m0 restore A 7
+    grep -q "not one of vslop's own" log || fail "live: a state line outside the folder was not refused"
+    cp $L/cfg.bak $L/snapshots.cfg; rm -f $L/cfg.bak $L/sa.bak
+    q $T read $L $L/m0                                   # refused: the disks as before
+    strays $L
+    q $T snap $L delete A                                # its state file goes with it
+    [ ! -f "$L/$sa" ] || fail "live: a deleted snapshot's state file stayed"
+    strays $L
+    # crash points: take D, then restore B
+    rm -rf $L.0; cp -a $L $L.0
+    for op in "take D" "restore B"; do
+        n=1
+        while :; do
+            rm -rf $L; cp -a $L.0 $L
+            rc=0; $T -crash $n livesnap $L $L/m0 $op 9 >>log 2>&1 || rc=$?
+            [ $rc = 0 ] && break
+            [ $rc = 99 ] || { tail -n 5 log; fail "live $op: exit $rc at change $n"; }
+            q $T snap $L repair
+            if ! $T read $L $L/m0 >>log 2>&1; then
+                [ "$op" = "restore B" ] && $T read $L $L/m0.B >>log 2>&1 || fail "live $op crashed at change $n: the disk is neither before nor after"
+            fi
+            strays $L
+            n=$((n + 1)); lcrash=$((lcrash + 1))
+            [ $n -lt 40 ] || fail "live $op: no end"
+        done
+        rm -rf $L.0; cp -a $L $L.0
+    done
+done
+
 cd ..; rm -rf disk-snap-test
-echo "PASS: disk snapshots: live push and switch on a running disk ($live), raw and VDI bases (take, restore, -keep, delete with merges; qemu-img checks the merged VDI), $crashes crash points each repaired, frozen bases kept unwritten, changed/missing images and a running VM refused, damaged snapshots.cfg refused, a VM folder that names files outside it refused (AUD-02/03), a disk outside named by vm.cfg works"
+echo "PASS: disk snapshots: live snapshots (take, restore, refusals, $lcrash crash points), live push and switch on a running disk ($live), raw and VDI bases (take, restore, -keep, delete with merges; qemu-img checks the merged VDI), $crashes crash points each repaired, frozen bases kept unwritten, changed/missing images and a running VM refused, damaged snapshots.cfg refused, a VM folder that names files outside it refused (AUD-02/03), a disk outside named by vm.cfg works"

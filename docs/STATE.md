@@ -79,7 +79,22 @@ Run on Linux/KVM:
   running the real vslop.exe -snapshot (pictures `snapshots*.png`).
   **Never run on Windows**: NTFS read-only attribute, MoveFileEx replace,
   exclusive share mode against a running VM, the manager window. Step 2
-  (snapshots of a running VM: a `state =` file per snapshot) not started.
+  (snapshots of a running VM, 0.3): written, see "Live snapshots" below.
+- **Live snapshots (0.3 step 2), 2026-12-19: disks and running state
+  together.** On a `-config` VM with a writable disk the control port's
+  `snapshot save/load NAME` are disk snapshots with a state file
+  `Snapshots/{UUID}.state` (`dsnap_live()`, DSN0 section): take and
+  restore in the running process through the disk snapshots' crash-safe
+  order, the running disks switched without reopening their chains
+  (`vdi_push()`, `vdi_switch()`). Tests: `tests/test_disk_snap.sh`
+  sections 6-7 (push/switch on raw and VDI, qemu-img; live take/restore
+  with refusals and 22 crash points), `tests/test_live_snap_linux.sh`
+  (KVM: Alpine writes the disk after a save, the load undoes the disk
+  writes and RAM; a cold start and the merge back afterwards).
+  **Never run on Windows** (the WHP build compiles): NTFS share modes
+  with the VM's own handles, the read-only attribute on images the VM
+  has open, Windows and desktop guests. Not done: step 3 (the manager's
+  Snapshots window and `vslop -snapshot VM take` for a running VM).
 - **vslop commands on the manager's library, and vslop.exe's double-click
   (2026-12-19).** `vslop list [--json]|show|start [--headless] [-- OPTS]|
   stop [--force] [--timeout S]|open|snapshot NAME ...` (`src/ctl/vmlib.c`,

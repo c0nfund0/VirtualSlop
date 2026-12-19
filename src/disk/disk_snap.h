@@ -41,13 +41,18 @@
  * folder; and the image found by a VDI header's parent UUID must be that
  * image's ancestor in the list (dsnap_near_image()).
  *
- * Step 2 (live snapshots: these disks plus the machine's state) adds a
- * "state = FILE" line to a snapshot; this version keeps such a line when it
- * rewrites the file and ignores it.
+ * Live snapshots (0.3: these disks plus the running machine's state,
+ * dsnap_live()) give a snapshot a "state = Snapshots/{UUID}.state" line,
+ * the machine state file (src/core/vslop_snap.h) taken with the disks. A
+ * state line is only ever vslop's own name inside the folder; a state
+ * file no snapshot names is deleted by the next operation's cleanup (as
+ * "drop" images are). A powered-off restore ignores the state (the VM
+ * starts cold from the snapshot's disks).
  */
 #ifndef VSLOP_DISK_DISK_SNAP_H
 #define VSLOP_DISK_DISK_SNAP_H
 #include "core/base.h"
+#include "bios/bios_disk.h"   /* Disk: dsnap_live() */
 
 #define DSNAP_FILE      "snapshots.cfg"
 #define DSNAP_DIR       "Snapshots"
@@ -129,6 +134,9 @@ void dsnap_trust_disk(const char *path);
 int dsnap_image_allowed(const char *folder, const DsImage *im);
 /* im's path is vslop's own name for a snapshot image: Snapshots/{its UUID}.vdi */
 int dsnap_own_name(const DsImage *im);
+/* rel (a snapshot's "state =") is vslop's own name for a state file,
+ * Snapshots/{UUID}.state, inside folder */
+int dsnap_state_ok(const char *folder, const char *rel);
 
 /* For disk_vdi.c: the snapshots.cfg in the folder of near_path or the one
  * above it (an image in the VM folder, or in its Snapshots folder), loaded
@@ -151,5 +159,37 @@ void dsnap_cfg_apply(const char *cfg_path, int argc, char **argv);
 /* vslop -snapshot VM list|take|restore|delete|repair ... (disk_snap_ops.c).
  * argv[0] is the VM (folder or vm.cfg). Exit status. */
 int dsnap_main(int argc, char **argv);
+
+/* Live snapshots (disk_snap_ops.c): take (restore 0) or restore the
+ * snapshot NAME of the VM running from cfg (its vm.cfg), the machine
+ * paused, its disks flushed. The disk side is take's and restore's
+ * crash-safe order as for a powered-off VM; the running disks go on as
+ * the VM's lock (no second open) and switch to their new images
+ * (vdi_push(), vdi_switch()). The machine state goes through ops:
+ *  take:    save() writes the state file at path, after the new images
+ *           are written and before the commit (a refusal there undoes the
+ *           take: nothing changed);
+ *  restore: check() reads and checks the state file whole before anything
+ *           changes; after the commit and the switch apply() applies what
+ *           check() read.
+ * link: the snapshot the state belongs to - its id in the list and the
+ * {UUID} of the state file's name - for the state file's section DSN0
+ * (not the disks' image UUIDs: deleting an earlier snapshot merges its
+ * images, while the snapshot's disks stay what they were).
+ * 1 = done (msg says what); 0 = refused, nothing changed (msg why);
+ * -1 = failed after the commit (the disks are the new state's, the
+ * machine is not): the caller stops the machine as crashed (msg). */
+typedef struct {
+    int snap;
+    char file[40];   /* "{UUID}" of Snapshots/{UUID}.state */
+} DsStateLink;
+typedef struct {
+    void *ctx;
+    Disk *const *run; int nrun;   /* the VM's open writable disks */
+    int (*save)(void *ctx, const char *path, const DsStateLink *link, char *err, size_t errn);
+    int (*check)(void *ctx, const char *path, const DsStateLink *link, char *err, size_t errn);
+    int (*apply)(void *ctx, char *err, size_t errn);
+} DsLiveOps;
+int dsnap_live(const char *cfg, int restore, const char *name, const DsLiveOps *ops, char *msg, size_t msgn);
 
 #endif /* VSLOP_DISK_DISK_SNAP_H */

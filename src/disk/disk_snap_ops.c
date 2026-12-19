@@ -56,6 +56,8 @@ typedef struct {
     int have;                            /* t was loaded (snapshots.cfg exists) */
     HostFile lock[DSNAP_MAX_DISKS];      /* the current images, open for writing, per tree disk */
     int nlock;
+    const DsLiveOps *live;               /* dsnap_live(): the VM runs; lock[] are its own handles */
+    Disk *run[DSNAP_MAX_DISKS];          /* live: the running disk of each tree disk */
 } DsVm;
 
 #define SAY(...) fprintf(stderr, "vslop: snapshot: " __VA_ARGS__)
@@ -192,21 +194,23 @@ static int ds_vm_confine(const DsVm *vm)
                            "  vslop does not open or change it (SECURITY.md AUD-03)", DSNAP_FILE, vm->t.img[i].path);
     return 1;
 }
+static void ds_unlock(DsVm *vm);
 static void ds_vm_free(DsVm *vm)
 {
-    for (int i = 0; i < vm->nlock; i++) host_close(vm->lock[i]);
-    vm->nlock = 0;
+    ds_unlock(vm);
     for (int i = 0; i < vm->ndisk; i++) free(vm->disk[i]);
     if (vm->have) dsnap_free(&vm->t);
     free(vm->folder); free(vm->cfg);
 }
 static void ds_unlock(DsVm *vm)
 {
-    for (int i = 0; i < vm->nlock; i++) host_close(vm->lock[i]);
+    for (int i = 0; i < vm->nlock && !vm->live; i++) host_close(vm->lock[i]);   /* live: the VM's own */
     vm->nlock = 0;
 }
 /* Open the current state's images for writing and keep them open: the VM
- * must not run (now, or while this works). */
+ * must not run (now, or while this works). Live: the running VM's disks
+ * are the lock; each current image must be one of them, written to its
+ * file (not the in-memory overlay). */
 static int ds_lock(DsVm *vm)
 {
     ds_unlock(vm);
@@ -215,6 +219,20 @@ static int ds_lock(DsVm *vm)
         char *p = ds_path(vm, vm->have ? dsnap_image(&vm->t, vm->t.top[d])->path : vm->disk[d]);
         int ro = 0, ok = 1;
         if (!p) return 0;
+        if (vm->live) {
+            Disk *r = NULL;
+            for (int k = 0; k < vm->live->nrun && !r; k++)
+                if (vm->live->run[k]->path && dsnap_same_path(vm->live->run[k]->path, p)) r = vm->live->run[k];
+            if (!r) ok = ds_fail("snapshot: the VM does not run on %s (started without -config, or the disk was changed since)", p);
+            else if (r->ro || (r->vdi && (r->vdi->mem || r->vdi->ro)))
+                ok = ds_fail("snapshot: the VM's writes to %s do not go to the file; a snapshot would not hold them", p);
+            else if (vm->have && r->vdi && memcmp(r->vdi->uuid, dsnap_image(&vm->t, vm->t.top[d])->uuid, 16))
+                ok = ds_fail("snapshot: %s is not the image %s lists", p, DSNAP_FILE);
+            else { vm->run[d] = r; vm->lock[d] = r->h; vm->nlock = d + 1; }
+            free(p);
+            if (!ok) return 0;
+            continue;
+        }
         if (!host_open(&vm->lock[d], p, 1, &ro)) {
             if (ro == HOST_OPEN_BUSY) ok = ds_fail("snapshot: %s is in use: the VM is running (or another program has the disk open). Power it off first", p);
             else ok = ds_fail("snapshot: cannot open %s", p);
@@ -232,6 +250,12 @@ static int ds_locked(const DsVm *vm, int id, HostFile *h)
 {
     for (int d = 0; d < vm->nlock && d < vm->t.ndisk; d++)
         if (vm->t.top[d] == id) { *h = vm->lock[d]; return 1; }
+    /* live: an image the running VM has open below its top - read
+     * through its handle (a second open could be refused: Windows, flock) */
+    const DsImage *im = vm->live ? dsnap_image(&vm->t, id) : NULL;
+    for (int d = 0; im && d < DSNAP_MAX_DISKS; d++)
+        for (const Vdi *v = vm->run[d] ? vm->run[d]->vdi : NULL; v; v = v->parent)
+            if (v->has_h && !v->mem && !v->raw == !im->raw && !memcmp(v->uuid, im->uuid, 16)) { *h = v->h; return 1; }
     return 0;
 }
 
@@ -439,6 +463,61 @@ static int ds_relink_all(DsVm *vm)
     }
     return 1;
 }
+/* A new state file's name: Snapshots/{UUID}.state (rel, as listed) and
+ * its path (abs). */
+static int ds_state_new(DsVm *vm, char **rel, char **abs)
+{
+    uint8_t u[16];
+    char us[40];
+    if (!vdi_uuid_new(u)) return ds_fail("snapshot: no random numbers from the host");
+    dsnap_uuid_text(u, us);
+    *rel = (char *)malloc(64);
+    if (!*rel) return ds_fail("out of memory");
+    snprintf(*rel, 64, "%s/%s.state", DSNAP_DIR, us);
+    if (!(*abs = ds_path(vm, *rel))) { free(*rel); *rel = NULL; return 0; }
+    return 1;
+}
+/* State files in the Snapshots folder that no snapshot names (a take
+ * interrupted before its commit, a deleted snapshot's) are deleted: only
+ * vslop's own names (dsnap_state_ok()) holding a vslop snapshot. */
+typedef struct { DsVm *vm; int n; char name[DSNAP_MAX_SNAPS + 8][48]; } DsStateScan;
+static int ds_state_seen(void *ctx, const char *name)
+{
+    DsStateScan *sc = (DsStateScan *)ctx;
+    char rel[80];
+    if (strlen(name) >= sizeof sc->name[0]) return 1;
+    snprintf(rel, sizeof rel, "%s/%s", DSNAP_DIR, name);
+    if (!dsnap_state_ok(sc->vm->folder, rel)) return 1;
+    for (int i = 0; sc->vm->have && i < sc->vm->t.nsnap; i++)
+        if (sc->vm->t.snap[i].state && dsnap_same_path(sc->vm->t.snap[i].state, rel)) return 1;
+    if (sc->n < (int)(sizeof sc->name / sizeof sc->name[0])) snprintf(sc->name[sc->n++], sizeof sc->name[0], "%s", name);
+    return 1;
+}
+static void ds_drop_states(DsVm *vm)
+{
+    DsStateScan *sc = (DsStateScan *)calloc(1, sizeof *sc);
+    char *dir = sc ? ds_path(vm, DSNAP_DIR) : NULL;
+    if (!dir) { free(sc); return; }
+    sc->vm = vm;
+    host_list_dir(dir, ds_state_seen, sc);
+    for (int i = 0; i < sc->n; i++) {
+        char rel[80];
+        snprintf(rel, sizeof rel, "%s/%s", DSNAP_DIR, sc->name[i]);
+        char *p = ds_path(vm, rel);
+        HostFile h;
+        int ro = 0, ours = 0;
+        uint8_t m[4];
+        if (p && host_open(&h, p, 0, &ro)) {
+            ours = host_pread(h, 0, m, 4) && !memcmp(m, "VSNP", 4);
+            host_close(h);
+        }
+        if (ours && !dsnap_host->remove(p)) SAY("note: could not delete %s (no snapshot uses it; delete it by hand)\n", p);
+        free(p);
+    }
+    free(dir);
+    free(sc);
+}
+
 /* Delete the "drop" images, clear pending, save (or remove the list when no
  * snapshot is left). */
 static int ds_finish(DsVm *vm)
@@ -453,6 +532,7 @@ static int ds_finish(DsVm *vm)
     int left = 0;
     for (int i = 0; i < t->nimg; i++) left |= t->img[i].drop;
     if (!ds_set_pending(t, left ? "cleanup" : NULL)) return 0;
+    ds_drop_states(vm);
     for (int d = 0; d < t->ndisk; d++) {   /* the current images are never read-only */
         char *p = ds_path(vm, dsnap_image(t, t->top[d])->path);
         if (!p) return 0;
@@ -507,9 +587,12 @@ static int ds_disks_match(const DsVm *vm)
     for (int d = 0; d < vm->t.ndisk; d++) fprintf(stderr, " %s", vm->t.disk[d]);
     return ds_fail("\n  Put the disks back in vm.cfg, or delete every snapshot first");
 }
+/* ds_take(), ds_restore(): -1 = failed after the commit (live only) */
+static int ds_state_new(DsVm *vm, char **rel, char **abs);
 static int ds_take(DsVm *vm, const char *name, const char *note)
 {
     char err[400];
+    const DsLiveOps *lv = vm->live;
     if (!ds_name_ok(name, err, sizeof err)) return ds_fail("snapshot: %s", err);
     if (note && strlen(note) > DSNAP_NOTE_MAX) return ds_fail("snapshot: the note is longer than %d bytes", DSNAP_NOTE_MAX);
     for (const char *p = note; p && *p; p++)
@@ -524,9 +607,13 @@ static int ds_take(DsVm *vm, const char *name, const char *note)
                 return ds_fail("snapshot: disk %s has %d snapshots in a row, the most a chain can have; delete one of them first",
                                vm->t.disk[d], DSNAP_MAX_DEPTH - 1);
     }
+    if (lv && vm->have && vm->t.pending)
+        return ds_fail("snapshot: an earlier snapshot operation was interrupted (%s); power the VM off and run\n"
+                       "  vslop -snapshot VM repair first", vm->t.pending);
     /* each current image must open as the VM opens it (not as a read-only
-     * image of VirtualBox's own snapshots), before anything is changed */
-    for (int d = 0; d < vm->ndisk; d++) {
+     * image of VirtualBox's own snapshots), before anything is changed;
+     * live: ds_lock() checks the running disks instead */
+    for (int d = 0; d < vm->ndisk && !lv; d++) {
         char *p = ds_path(vm, vm->have ? dsnap_image(&vm->t, vm->t.top[d])->path : vm->disk[d]);
         if (!p) return 0;
         Disk dk;
@@ -582,6 +669,20 @@ static int ds_take(DsVm *vm, const char *name, const char *note)
         }
         if (!ds_write_overlay(vm, newid[d])) return 0;
     }
+    /* live: the machine's state, after the disks' new images and before
+     * the commit; refused, dsnap_live() undoes the take (ds_finish(): the
+     * "drop" images and a state file no snapshot names are deleted) */
+    char *srel = NULL, *sabs = NULL;
+    if (lv) {
+        DsStateLink link;
+        memset(&link, 0, sizeof link);
+        link.snap = ds_next_snap(t);
+        int ok = ds_state_new(vm, &srel, &sabs);
+        if (ok) memcpy(link.file, srel + sizeof DSNAP_DIR, 38);   /* "{UUID}" */
+        if (ok && !lv->save(lv->ctx, sabs, &link, err, sizeof err)) ok = ds_fail("snapshot: %s", err);
+        free(sabs);
+        if (!ok) { free(srel); return 0; }
+    }
     /* 2: commit */
     DsSnap *s = &t->snap[t->nsnap++];
     memset(s, 0, sizeof *s);
@@ -589,6 +690,7 @@ static int ds_take(DsVm *vm, const char *name, const char *note)
     s->parent = t->current;
     char now[64];
     ds_now(now, sizeof now);
+    s->state = srel;
     if (!(s->name = ds_dup(name)) || !(s->time = ds_dup(now)) || (note && *note && !(s->note = ds_dup(note)))) return 0;
     int frozen[DSNAP_MAX_DISKS];
     for (int d = 0; d < t->ndisk; d++) {
@@ -598,6 +700,14 @@ static int ds_take(DsVm *vm, const char *name, const char *note)
     }
     t->current = s->id;
     if (!ds_set_pending(t, NULL) || !ds_save(vm)) return 0;
+    /* live: the running disks write to their new images from now on */
+    for (int d = 0; lv && d < t->ndisk; d++) {
+        DsImage *fr = dsnap_image(t, frozen[d]);
+        char *p = ds_path(vm, dsnap_image(t, newid[d])->path);
+        int ok = p && vdi_push(vm->run[d], p, fr->raw ? fr->uuid : NULL, err, sizeof err);
+        free(p);
+        if (!ok) return ds_fail("snapshot: the snapshot is taken, but the VM's disk %s could not switch to its new image: %s", t->disk[d], err), -1;
+    }
     /* 3: the frozen images read-only on the host too */
     ds_unlock(vm);
     for (int d = 0; d < t->ndisk; d++) {
@@ -606,7 +716,7 @@ static int ds_take(DsVm *vm, const char *name, const char *note)
         if (!dsnap_host->set_readonly(p, 1)) SAY("note: could not make %s read-only (vslop keeps it unchanged all the same)\n", p);
         free(p);
     }
-    printf("took snapshot \"%s\" (#%d) of %d disk%s\n", name, s->id, t->ndisk, t->ndisk > 1 ? "s" : "");
+    if (!lv) printf("took snapshot \"%s\" (#%d) of %d disk%s\n", name, s->id, t->ndisk, t->ndisk > 1 ? "s" : "");
     return 1;
 }
 
@@ -617,6 +727,25 @@ static int ds_restore(DsVm *vm, const char *name)
     DsTree *t = &vm->t;
     DsSnap *s = dsnap_find(t, name);
     if (!s) return ds_fail("snapshot: no snapshot named \"%s\" (vslop -snapshot VM list shows them)", name);
+    const DsLiveOps *lv = vm->live;
+    char err[400];
+    if (lv) {   /* the state file read and checked whole before anything changes */
+        if (t->pending)
+            return ds_fail("snapshot: an earlier snapshot operation was interrupted (%s); power the VM off and run\n"
+                           "  vslop -snapshot VM repair first", t->pending);
+        if (!s->state)
+            return ds_fail("snapshot: \"%s\" was taken with the VM powered off and holds no running state; power the VM\n"
+                           "  off to restore it", name);
+        char *sp = dsnap_state_ok(vm->folder, s->state) ? ds_path(vm, s->state) : NULL;
+        if (!sp) return ds_fail("snapshot: \"%s\" names its state file as %s, not one of vslop's own in the VM's folder", name, s->state);
+        DsStateLink link;
+        memset(&link, 0, sizeof link);
+        link.snap = s->id;
+        memcpy(link.file, s->state + sizeof DSNAP_DIR, 38);   /* dsnap_state_ok(): "Snapshots/{UUID}.state" */
+        int ok = lv->check(lv->ctx, sp, &link, err, sizeof err);
+        free(sp);
+        if (!ok) return ds_fail("snapshot: \"%s\": %s", name, err);
+    }
     if (!ds_lock(vm)) return 0;
     int sid = s->id, newid[DSNAP_MAX_DISKS], old[DSNAP_MAX_DISKS];
     for (int d = 0; d < t->ndisk; d++)
@@ -632,9 +761,28 @@ static int ds_restore(DsVm *vm, const char *name)
     }
     t->current = sid;
     if (!ds_set_pending(t, "cleanup") || !ds_save(vm)) return 0;
+    if (lv) {   /* the running disks onto the new images, then the machine's state */
+        for (int d = 0; d < t->ndisk; d++) {
+            char *paths[DSNAP_MAX_DEPTH + 1];
+            const DsImage *ims[DSNAP_MAX_DEPTH + 1];
+            int n = 0, ok = 1;
+            for (const DsImage *im = dsnap_image(t, newid[d]); ok && im && n <= DSNAP_MAX_DEPTH; im = dsnap_image(t, im->parent)) {
+                ims[n] = im;
+                ok = (paths[n++] = ds_path(vm, im->path)) != NULL;
+            }
+            ok = ok && vdi_switch(vm->run[d], (const char *const *)paths, ims, n, err, sizeof err);
+            while (n) free(paths[--n]);
+            if (!ok) return ds_fail("snapshot: the VM's disk %s could not switch to the snapshot's images: %s", t->disk[d], err), -1;
+            vm->lock[d] = vm->run[d]->h;   /* the old top is closed */
+        }
+        if (!lv->apply(lv->ctx, err, sizeof err)) return ds_fail("snapshot: the disks are restored, but the machine's state was not: %s", err), -1;
+    }
     ds_unlock(vm);
-    if (!ds_finish(vm)) return 0;
-    printf("restored snapshot \"%s\": the disks are as they were when it was taken\n", name);
+    if (!ds_finish(vm)) {
+        if (!lv) return 0;
+        SAY("note: restored; cleaning up after it: %s (the next snapshot operation tries again)\n", ds_err);
+    }
+    if (!lv) printf("restored snapshot \"%s\": the disks are as they were when it was taken\n", name);
     return 1;
 }
 
@@ -863,4 +1011,36 @@ int dsnap_main(int argc, char **argv)
     if (!ds_command(&vm, argc, argv)) die("%s", ds_err);
     ds_vm_free(&vm);
     return 0;
+}
+
+/* ------------------------------------------------------------ live */
+/* disk_snap.h. The same operations as the command's, in the running
+ * process: refusals before the commit are undone at once (ds_finish():
+ * the new images and state file deleted, the list as before). */
+int dsnap_live(const char *cfg, int restore, const char *name, const DsLiveOps *ops, char *msg, size_t msgn)
+{
+    DsVm vm;
+    int r = ds_vm_load(&vm, cfg) && ds_need_host() && ds_vm_confine(&vm);
+    if (r) {
+        vm.live = ops;
+        int before = vm.have && vm.t.pending;   /* refused below: an earlier one is not ours to finish */
+        r = restore ? ds_restore(&vm, name) : ds_take(&vm, name, NULL);
+        if (!r && !before && vm.have && vm.t.pending) {   /* ours: a refusal before the commit */
+            char why[sizeof ds_err];
+            snprintf(why, sizeof why, "%s", ds_err);
+            if (!ds_finish(&vm)) SAY("note: undoing it: %s (vslop -snapshot VM repair finishes it)\n", ds_err);
+            snprintf(ds_err, sizeof ds_err, "%s", why);
+        }
+    }
+    if (r > 0) snprintf(msg, msgn, "%s \"%s\" (disks and running state)", restore ? "restored snapshot" : "took snapshot", name);
+    else {   /* one line (a control port reply): the command's line breaks become spaces */
+        size_t k = 0;
+        for (const char *c = ds_err; *c && k + 1 < msgn; c++) {
+            if (*c == '\n') { while (c[1] == ' ') c++; if (k) msg[k++] = ' '; continue; }
+            msg[k++] = *c;
+        }
+        if (msgn) msg[k] = 0;
+    }
+    ds_vm_free(&vm);
+    return r;
 }
