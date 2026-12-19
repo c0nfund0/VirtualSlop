@@ -224,7 +224,8 @@ def run_cases(addr, tok, port):
         ("t1 %s -uuid 0123-x" % sha[:8], "-uuid not a UUID"),
         ("t1 %s -werror ignore" % sha[:8], "-werror other than stop/report"),
         ("t1 %s -on-crash ignore" % sha[:8], "-on-crash other than stop/exit"),
-        ("t1 %s -sandbox maybe" % sha[:8], "-sandbox other than on/off"),
+        ("t1 %s -sandbox off" % sha[:8], "-sandbox (gone: the sandbox is always on)"),
+        ("t1 %s -sandbox on" % sha[:8], "-sandbox on (gone too)"),
         ("t1 %s -hd-bus scsi" % sha[:8], "-hd-bus other than ide/ahci/virtio"),
         ("t1 %s -display vnc" % sha[:8], "-display other than window/none"),
         ("t1 %s -close later" % sha[:8], "-close other than ask/background/shutdown/poweroff"),
@@ -354,7 +355,7 @@ def run_cases(addr, tok, port):
         case(k == "ERR" and "in use" in t, "share %s holding t5's disk refused: %s" % (sh, t))
     k, t, _ = start("t6 latest -m 1 -share w=disks:sh3/..")
     case(k == "ERR", "share sh3/.. (the --disks folder) refused: %s" % t)
-    k, t, _ = start("t6 latest -m 1 -nested -gditext -kbd fi -rtc utc -vga virtio -uuid 0123abcd-4567-89ab-cdef-0011223344ff -guest-tools images:boot.iso -bios-vars disks:t6.vars -bios-vars-from images:boot.iso -display none -attach t6-x.1 -werror report -disk-reserve 500 -close background -on-crash exit -sandbox off -hd-bus virtio -audio wav:disks:t6.wav -share w=disks:sh1,uid=1000,reserve=500,gid=100 -share r=images:isodir,reserve=0,ro")
+    k, t, _ = start("t6 latest -m 1 -nested -gditext -kbd fi -rtc utc -vga virtio -uuid 0123abcd-4567-89ab-cdef-0011223344ff -guest-tools images:boot.iso -bios-vars disks:t6.vars -bios-vars-from images:boot.iso -display none -attach t6-x.1 -werror report -disk-reserve 500 -close background -on-crash exit -hd-bus virtio -audio wav:disks:t6.wav -share w=disks:sh1,uid=1000,reserve=500,gid=100 -share r=images:isodir,reserve=0,ro")
     case(k == "OK", "start t6 with shares: %s" % t)
     time.sleep(0.5)
     k, t, d = c.cmd("log t6 100000")
@@ -364,9 +365,9 @@ def run_cases(addr, tok, port):
          '"virtio"' in d and '"-guest-tools", "%s"' % os.path.join(B, "images", "boot.iso") in d and
          '"0123abcd-4567-89ab-cdef-0011223344ff"' in d and '"-bios-vars", "%s"' % os.path.join(B, "disks", "t6.vars") in d and
          '"-bios-vars-from", "%s"' % os.path.join(B, "images", "boot.iso") in d and '"-display", "none"' in d and '"-attach", "t6-x.1"' in d and
-         '"-werror", "report"' in d and '"-disk-reserve", "500"' in d and '"-close", "background"' in d and '"-on-crash", "exit"' in d and '"-sandbox", "off"' in d and '"-hd-bus", "virtio"' in d and
+         '"-werror", "report"' in d and '"-disk-reserve", "500"' in d and '"-close", "background"' in d and '"-on-crash", "exit"' in d and '"-sandbox"' not in d and '"-hd-bus", "virtio"' in d and
          '"-audio", "wav:%s"' % os.path.join(B, "disks", "t6.wav") in d,
-         "t6 got the real share paths, -nested, -kbd, -rtc, -vga, -uuid, -guest-tools, -bios-vars, -display, -attach, -werror, -disk-reserve, -close, -on-crash, -sandbox, -hd-bus and -audio: %r" % d[-800:])
+         "t6 got the real share paths, -nested, -kbd, -rtc, -vga, -uuid, -guest-tools, -bios-vars, -display, -attach, -werror, -disk-reserve, -close, -on-crash, no -sandbox, -hd-bus and -audio: %r" % d[-800:])
     for bad in ("-audio wav:../x.wav", "-audio alsa", "-audio"):
         k, t, _ = start("t7 latest -m 1 " + bad)
         case(k == "ERR", "%s refused: %s" % (bad, t))

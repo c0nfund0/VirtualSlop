@@ -66,7 +66,7 @@ what has never run, is in [AGENTS.md](AGENTS.md) ("Current state") and
 | **Nested virtualization**: KVM inside a Linux guest | yes (AMD) | - |
 | **Snapshots** of a running machine (`snapshot save/load`) | Linux guests | yes |
 | **Control port** for scripting (keys, screenshots, registers, memory) and a **GDB stub** | yes | yes |
-| **Process sandbox**: vslop restricts its own process once the guest runs | yes | yes |
+| **Process sandbox**, always on: vslop restricts its own process once the guest runs | yes | yes |
 | **HD Audio** sound card (`-audio`) | not yet | yes |
 | **VM manager window** (`vslop-manager.exe`) | not yet (Wine only) | - |
 | Secure device profile (`-profile secure`), virtio-input | not yet | yes |

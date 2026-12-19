@@ -1641,9 +1641,14 @@ static const OptDef *const kvm_tables[] = { opts_machine, opts_ctl, NULL };
 #else
 #define FEAT_SDL ""
 #endif
+#ifdef SANDBOX_DEBUG
+#define FEAT_SBXDBG " sandbox-debug"   /* make SANDBOX_DEBUG=1: the sandbox's log mode is built in */
+#else
+#define FEAT_SBXDBG ""
+#endif
 static const OptPlat kvm_plat = {
     .version = "vslop " VSLOP_VERSION " (Linux/KVM)",
-    .features = FEAT_TPM FEAT_SDL,
+    .features = FEAT_TPM FEAT_SDL FEAT_SBXDBG,
     .head = "vslop " VSLOP_VERSION " - vslop's machine on Linux/KVM, in a terminal\n\n"
             "  vslop [-m MB] [-hda disk.img] [-fda floppy.img] [-cdrom disc.iso] [-boot cda]\n"
             "            [-keys STRING] [-expect STRING] [-timeout SEC] [-settle MS] [-batch] [-trace]\n"
@@ -1735,13 +1740,11 @@ static void devices_setup(void)
     agent_setup(vm_opts.tools_iso != NULL);
     if (g_sdl) g_sandbox_lite = "SDL window";
     if (g_audio && host_audio_lite(g_audio_sink)) g_sandbox_lite = host_audio_lite(g_audio_sink);
-    if (g_sandbox) {
-        char d[1024];
-        sandbox_collect();
-        if (ctl_cfg.on) sandbox_add(g_snapdir, SBX_READ | SBX_WRITE | SBX_CREATE | SBX_DIR);   /* snapshot save/load */
-        if (screenshot) { sandbox_parent(screenshot, d, sizeof d); sandbox_add(d, SBX_WRITE | SBX_CREATE); }
-        if (g_audio && !strncmp(g_audio_sink, "wav:", 4)) { sandbox_parent(g_audio_sink + 4, d, sizeof d); sandbox_add(d, SBX_WRITE | SBX_CREATE); }
-    }
+    char d[1024];
+    sandbox_collect();
+    if (ctl_cfg.on) sandbox_add(g_snapdir, SBX_READ | SBX_WRITE | SBX_CREATE | SBX_DIR);   /* snapshot save/load */
+    if (screenshot) { sandbox_parent(screenshot, d, sizeof d); sandbox_add(d, SBX_WRITE | SBX_CREATE); }
+    if (g_audio && !strncmp(g_audio_sink, "wav:", 4)) { sandbox_parent(g_audio_sink + 4, d, sizeof d); sandbox_add(d, SBX_WRITE | SBX_CREATE); }
     host_sandbox_prepare();
     legacy_devices_register();
 }
@@ -1783,10 +1786,8 @@ static void threads_setup(void)
 
 static void sandbox_apply(void)
 {
-    if (g_sandbox) {   /* the local sockets' folder: removed at exit, by this thread (atexit) only */
-        char d[1024];
-        for (int i = 0; host_local_path(i); i++) { sandbox_parent(host_local_path(i), d, sizeof d); sandbox_add(d, SBX_SOCKDIR); }
-    }
+    char d[1024];   /* the local sockets' folder: removed at exit, by this thread (atexit) only */
+    for (int i = 0; host_local_path(i); i++) { sandbox_parent(host_local_path(i), d, sizeof d); sandbox_add(d, SBX_SOCKDIR); }
     host_sandbox_apply();
 }
 

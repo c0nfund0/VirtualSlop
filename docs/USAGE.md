@@ -15,7 +15,7 @@ Contents:
 - [Usage](#usage)
   - [The secure profile](#the-secure-profile)
   - [Sound (-audio)](#sound--audio)
-  - [The process sandbox (-sandbox)](#the-process-sandbox--sandbox)
+  - [The process sandbox](#the-process-sandbox)
   - [UEFI variables and Secure Boot](#uefi-variables-and-secure-boot)
   - [Config files](#config-files)
   - [Booting Linux](#booting-linux)
@@ -260,7 +260,7 @@ their code (SECURITY.md, "The secure profile"). What it turns on and off:
 - the hard disk (`-hda`) on virtio-blk (`-hd-bus virtio`; another
   `-hd-bus` is refused)
 - refused: `-usb`, `-ide`, `-fda`, `-vga std`, `-nested`, `-noapic`,
-  `-net user,host`, `model=e1000e`, `-share` without `,ro`, `-sandbox off`, `-audio`, `-control` or
+  `-net user,host`, `model=e1000e`, `-share` without `,ro`, `-audio`, `-control` or
   `-serial tcp:` on another address than 127.x (on 127.0.0.1 they work,
   with a warning)
 - the guest agent only with `-agent` (not because of `-guest-tools`), and
@@ -308,10 +308,11 @@ an `audio:` line (frames played and dropped, the DAC's volume). In
 `-config`: `audio`, `audio = wav:out.wav` (relative to the file) or
 `audio = off`. vslop-manager: Settings, "Sound card (HD Audio)".
 
-### The process sandbox (-sandbox)
+### The process sandbox
 
-vslop restricts its own process once the guest runs (`-sandbox on`, the
-default; `-sandbox off` or `sandbox = off` in `-config` turns it off). A
+vslop always restricts its own process once the guest runs; there is no
+option to turn that off (`-sandbox` is refused; a `sandbox = ...` line
+left in an older `-config` file is ignored with a note). A
 guest that escapes a device model then holds a process that can do little
 more than vslop itself needs (SECURITY.md, "The process sandbox"):
 
@@ -323,10 +324,15 @@ more than vslop itself needs (SECURITY.md, "The process sandbox"):
   firmware and the kernel were opened before. A seccomp filter allows only
   the system calls vslop uses: no programs started, no executable memory,
   only KVM's ioctls, IPv4 sockets only. A blocked call ends vslop with
-  exit code 159 and a line naming it; `VSLOP_DEBUG=sandbox` logs it and
-  lets it through instead (to find a missing one; not a sandbox then).
-  With the SDL window, and with `-audio host` (ALSA), only "no new
-  privileges" applies (their libraries load code at run time).
+  exit code 159 and a line naming it. (Only a developer build made with
+  `make SANDBOX_DEBUG=1` has a log mode, `VSLOP_DEBUG=sandbox`, that logs
+  the call and lets it through, to find a missing one; `vslop -version`
+  then lists `sandbox-debug`.)
+  What reduces it, for technical reasons only: with the SDL window, and
+  with `-audio host` (ALSA), only "no new privileges" applies (their
+  libraries load code and open files at run time); the start-up line and
+  `stat` say so. A step the kernel does not have or refuses (old kernels
+  without Landlock) is noted, never fatal.
 - **Windows:** vslop joins a job object of its own (no child processes,
   no desktop switching or system settings changes), turns on process
   mitigation policies (no dynamic code, strict handle checks, no extension
@@ -339,7 +345,7 @@ the control port's `stat` repeats it. Under the sandbox the window's
 "Open received files" may not open Explorer (no child processes).
 `VSLOP_DEBUG=escapetest` (or `debug escapetest` on the control port) tries
 what an escaped guest would - read `/etc/passwd`, start a program - and
-reports the result; on Linux with the sandbox on, vslop stops there.
+reports the result; on Linux, vslop stops there.
 
 ### UEFI variables and Secure Boot
 

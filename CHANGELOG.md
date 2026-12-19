@@ -25,11 +25,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
   tests ask it through `tests/vslop_features.sh` and skip TPM parts on a
   build without libtpms (test_tpm_ppi_linux.sh ran and failed there,
   test_sandbox.sh failed).
-- `-sandbox on|off` (default on; `sandbox` in `-config`, vslop_mgr.py): the
+- The process sandbox, always on (no option: `-sandbox` is refused, by
+  vslop_mgr.py too; a `sandbox = ...` line in an older `-config` file is
+  ignored with a one-line note): the
   vslop process restricts itself once the guest runs. Linux: no new
   privileges, Landlock (files only beneath what the options named, no TCP
   listening), a seccomp-bpf allow-list (no exec, no executable memory,
-  KVM ioctls only); `VSLOP_DEBUG=sandbox` logs instead of stopping.
+  KVM ioctls only); the log mode (`VSLOP_DEBUG=sandbox` logs instead of
+  stopping) only in a developer build, `make SANDBOX_DEBUG=1`. With the
+  Linux SDL window or `-audio host` only "no new privileges" applies.
   Windows: a job object (no child processes), process mitigation policies,
   token privileges removed. `stat` shows what applied;
   `VSLOP_DEBUG=escapetest` tries an escape (docs/REVIEW_PLAN.md WP-H).

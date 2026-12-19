@@ -7,21 +7,10 @@
 #include "dev/dev_virtiofs.h"
 #include "ctl/agent.h"
 
-int g_sandbox = SANDBOX_DEFAULT;
 const char *g_sandbox_lite;
 SbxPath sbx_paths[SBX_MAX_PATHS];
 int sbx_npaths;
 static char sbx_status[512];
-
-int sandbox_option(int argc, char **argv, int *i)
-{
-    if (strcmp(argv[*i], "-sandbox") || *i + 1 >= argc) return 0;
-    const char *v = argv[++*i];
-    if (!strcmp(v, "on")) g_sandbox = 1;
-    else if (!strcmp(v, "off")) g_sandbox = 0;
-    else die("-sandbox takes on or off, not %s", v);
-    return 1;
-}
 
 void sandbox_add(const char *path, unsigned what)
 {
@@ -84,7 +73,6 @@ void sandbox_note(const char *fmt, ...)
 
 const char *sandbox_status(void)
 {
-    if (!g_sandbox) return "off (-sandbox off)";
     return sbx_status[0] ? sbx_status : "on (not applied yet)";
 }
 
