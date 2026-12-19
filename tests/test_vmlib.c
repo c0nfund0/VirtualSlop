@@ -1,0 +1,216 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * Unit test of src/ctl/vmlib.c ("vslop list|show|start|stop|snapshot") on
+ * the Linux host (src/vmlib_posix.h) against a scratch library: where the
+ * library comes from, name matching, the command line start builds (the
+ * manager's mgr_run_args(), compared argument by argument), list's text and
+ * JSON, show hiding tokens, and the commands' errors. tests/test_vmlib.sh
+ * runs it, then the commands for real (KVM, Wine).
+ */
+#define _GNU_SOURCE
+#include "ctl/vmlib.c"
+#include "vmlib_posix.h"
+#include <assert.h>
+
+static int fails, checks;
+#define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+static char root[PATH_MAX];
+static void put(const char *rel, const char *text)
+{
+    char p[PATH_MAX * 2], d[PATH_MAX * 2];
+    snprintf(p, sizeof p, "%s/%s", root, rel);
+    snprintf(d, sizeof d, "%s", p);
+    for (char *s = d + strlen(root) + 1; (s = strchr(s, '/')); s++) { *s = 0; mkdir(d, 0700); *s = '/'; }
+    FILE *f = fopen(p, "w");
+    assert(f);
+    fputs(text, f);
+    fclose(f);
+}
+static int snap_calls; static char snap_args[512];
+static int fake_snapshot(int argc, char **argv)
+{
+    snap_calls++;
+    snap_args[0] = 0;
+    for (int i = 0; i < argc; i++) { strcat(snap_args, i ? "|" : ""); strncat(snap_args, argv[i], 100); }
+    return 7;
+}
+/* run a command, its stdout into out */
+static int run(VmlibHost *h, char *out, size_t n, ...)
+{
+    char *argv[16] = { "vslop" };
+    int argc = 1;
+    va_list a;
+    va_start(a, n);
+    for (char *s; argc < 15 && (s = va_arg(a, char *)); ) argv[argc++] = s;
+    va_end(a);
+    fflush(stdout);
+    char tmp[PATH_MAX + 16];
+    snprintf(tmp, sizeof tmp, "%s/out.txt", root);
+    int save = dup(1);
+    int f = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    dup2(f, 1); close(f);
+    int rc = vmlib_main(argc, argv, h);
+    fflush(stdout);
+    dup2(save, 1); close(save);
+    size_t got = 0;
+    char *b = vlp_read_file(tmp, 1 << 20, &got);
+    snprintf(out, n, "%s", b ? b : "");
+    free(b);
+    return rc;
+}
+
+int main(void)
+{
+    snprintf(root, sizeof root, "/tmp/vslop-vmlib-test-%d", (int)getpid());
+    mkdir(root, 0700);
+    char lib[PATH_MAX + 8], cfgdir[PATH_MAX + 8], out[16384];
+    snprintf(lib, sizeof lib, "%s/lib", root);
+    snprintf(cfgdir, sizeof cfgdir, "%s/config", root);
+    put("lib/Alpha/vm.cfg", "format = 2\nname = Alpha\nos = linux\nm = 512\nsmp = 2\nhda = disk.img\nserial = tcp:7000,token=s3cret\n");
+    put("lib/Alpha/manager.cfg", "debug = stat\nextra = -nofast \"-append\" \"a b\"\n");
+    put("lib/beta/vm.cfg", "os = other\nfda = f.img\n");                       /* no name: the folder's */
+    put("lib/Gamma Dir/vm.cfg", "name = Ünicode \"q\"\nhda = ../Alpha/disk.img\n");
+    put("lib/bad/vm.cfg", "nonsense-key\n");
+    put("lib/noconfig/readme.txt", "not a VM\n");
+    put("lib/.hidden/vm.cfg", "name = hidden\n");
+    put("lib/Twin1/vm.cfg", "name = Twin\n");
+    put("lib/Twin2/vm.cfg", "name = twin\n");
+    put("lib/Twin3/vm.cfg", "name = TWIN\n");
+    put("config/vslop/manager.cfg", "# vslop-manager settings\nlibrary = /nonexistent/elsewhere\n");
+    setenv("XDG_CONFIG_HOME", cfgdir, 1);
+    setenv("HOME", root, 1);
+    unsetenv("VSLOP_LIBRARY");
+    VmlibHost h = vlp_host("/usr/bin/vslop-test", fake_snapshot);
+
+    /* the library: --library, VSLOP_LIBRARY, the manager's settings, ~/vslop VMs */
+    VlCtx c;
+    char err[2000];
+    memset(&c, 0, sizeof c); c.h = &h;
+    CHECK(vl_library(&c, err, sizeof err) && !strcmp(c.lib, "/nonexistent/elsewhere"), "settings' library: %s", c.lib);
+    put("config/vslop/manager.cfg", "ovmf = /x/OVMF.fd\n");
+    CHECK(vl_library(&c, err, sizeof err) && strstr(c.lib, "/vslop VMs") && !strncmp(c.lib, root, strlen(root)), "default: %s", c.lib);
+    put("config/vslop/manager.cfg", "library = \x01" "bad\n");   /* damaged: the default, with a note */
+    CHECK(vl_library(&c, err, sizeof err) && strstr(c.lib, "/vslop VMs"), "damaged settings: %s", c.lib);
+    setenv("VSLOP_LIBRARY", lib, 1);
+    CHECK(vl_library(&c, err, sizeof err) && !strcmp(c.lib, lib), "VSLOP_LIBRARY: %s", c.lib);
+    c.lib_arg = root;
+    CHECK(vl_library(&c, err, sizeof err) && !strcmp(c.lib, root), "--library wins: %s", c.lib);
+    c.lib_arg = NULL;
+
+    /* the scan: folders with a vm.cfg, by folder name; .hidden and noconfig left out */
+    VlVm *v;
+    int n = vl_scan(&h, lib, &v);
+    CHECK(n == 7, "scan found %d", n);
+    CHECK(n == 7 && !strcmp(v[0].folder, "Alpha") && !strcmp(v[1].folder, "bad") && !strcmp(v[2].folder, "beta") &&
+          !strcmp(v[3].folder, "Gamma Dir"), "order %s %s %s %s", v[0].folder, v[1].folder, v[2].folder, v[3].folder);
+    CHECK(n == 7 && v[0].ok && !v[1].ok && strstr(v[1].err, "nonsense-key"), "ok flags; bad: %s", n == 7 ? v[1].err : "");
+    free(v);
+
+    /* name matching */
+    VlVm one;
+    vl_library(&c, err, sizeof err);
+    CHECK(vl_find(&c, "alpha", &one, err, sizeof err) && !strcmp(one.folder, "Alpha"), "alpha: %s", err);
+    CHECK(vl_find(&c, "BETA", &one, err, sizeof err) && !strcmp(one.folder, "beta"), "BETA: %s", err);
+    CHECK(vl_find(&c, "ünicode \"q\"", &one, err, sizeof err) == 0, "non-ASCII letters compare exactly");
+    CHECK(vl_find(&c, "Ünicode \"Q\"", &one, err, sizeof err) && !strcmp(one.folder, "Gamma Dir"), "Ünicode: %s", err);
+    CHECK(vl_find(&c, "gamma dir", &one, err, sizeof err) && !strcmp(one.folder, "Gamma Dir"), "by folder name: %s", err);
+    CHECK(vl_find(&c, "Twin", &one, err, sizeof err) && !strcmp(one.folder, "Twin1"), "exact case wins: %s", err);
+    CHECK(!vl_find(&c, "tWIN", &one, err, sizeof err) && strstr(err, "names 3 VMs") && strstr(err, "Twin2"), "ambiguous: %s", err);
+    CHECK(!vl_find(&c, "nothere", &one, err, sizeof err) && strstr(err, "no VM named"), "missing: %s", err);
+    CHECK(!vl_find(&c, "hidden", &one, err, sizeof err), ".hidden is no library VM");
+    char p[PATH_MAX * 2];
+    snprintf(p, sizeof p, "%s/Gamma Dir/", lib);
+    CHECK(vl_find(&c, p, &one, err, sizeof err) && !strcmp(one.folder, "Gamma Dir") && one.ok, "folder path: %s", err);
+    snprintf(p, sizeof p, "%s/beta/vm.cfg", lib);
+    CHECK(vl_find(&c, p, &one, err, sizeof err) && !strcmp(one.folder, "beta"), "vm.cfg path: %s", err);
+    snprintf(p, sizeof p, "%s/noconfig", lib);
+    CHECK(!vl_find(&c, p, &one, err, sizeof err) && strstr(err, "not a VM folder"), "no vm.cfg: %s", err);
+    snprintf(p, sizeof p, "%s/.hidden", lib);
+    CHECK(vl_find(&c, p, &one, err, sizeof err) && !strcmp(vl_name(&one), "hidden"), "a path outside the list: %s", err);
+
+    /* start's command line is the manager's: mgr_run_args() */
+    vl_find(&c, "alpha", &one, err, sizeof err);
+    static char st1[MGR_RUN_ARGS][MGR_PATH], st2[MGR_RUN_ARGS][MGR_PATH];
+    const char *a1[VL_ARGS_MAX], *a2[VL_ARGS_MAX];
+    char cfg[PATH_MAX + 32];
+    snprintf(cfg, sizeof cfg, "%s/Alpha/vm.cfg", lib);
+    int n2 = mgr_run_args(&one.vm, "Alpha", "/x/vslop.exe", cfg, a2, st2, MGR_RUN_ARGS);
+    VmlibHost hw = h;
+    hw.has_attach = 1;
+    int n1 = vl_start_args(&hw, "/x/vslop.exe", &one, 0, NULL, 0, a1, st1, err, sizeof err);
+    CHECK(n1 == n2 && n1 == 10, "counts %d %d", n1, n2);
+    for (int i = 0; i < n1 && n1 == n2; i++) CHECK(!strcmp(a1[i], a2[i]), "arg %d: %s / %s", i, a1[i], a2[i]);
+    CHECK(n1 == 10 && !strcmp(a1[3], "-attach") && !strcmp(a1[5], "-control") && !strncmp(a1[6], "pipe:", 5) &&
+          !strcmp(a1[6] + 5, a1[4]) && !strcmp(a1[9], "a b"), "shape");
+    char *extra[] = { "-m", "1024", "--usb" };
+    n1 = vl_start_args(&h, "/x/vslop", &one, 1, extra, 3, a1, st1, err, sizeof err);   /* Linux: no -attach */
+    CHECK(n1 == 13 && !strcmp(a1[3], "-control") && !strcmp(a1[8], "-display") && !strcmp(a1[9], "none") &&
+          !strcmp(a1[10], "-m") && !strcmp(a1[12], "--usb"), "linux headless + extras: n=%d", n1);
+    char *bad[] = { "--config", "x" };
+    CHECK(vl_start_args(&h, "/x/vslop", &one, 0, bad, 2, a1, st1, err, sizeof err) < 0 && strstr(err, "--config"), "-config refused: %s", err);
+    snprintf(one.vm.extra, sizeof one.vm.extra, "-create x 1");
+    CHECK(vl_start_args(&h, "/x/vslop", &one, 0, NULL, 0, a1, st1, err, sizeof err) < 0 && strstr(err, "manager.cfg"), "manager.cfg -create: %s", err);
+
+    /* the commands */
+    int rc = run(&h, out, sizeof out, "list", NULL);
+    CHECK(rc == 0 && strstr(out, "NAME") && strstr(out, "Alpha ") && strstr(out, "Linux (UEFI)") && strstr(out, "512 MB") &&
+          strstr(out, "error in vm.cfg") && !strstr(out, "hidden"), "list:\n%s", out);
+    rc = run(&h, out, sizeof out, "list", "--json", NULL);
+    CHECK(rc == 0 && out[0] == '[' && strstr(out, "{\"name\": \"Alpha\", \"folder\": ") && strstr(out, "\"memory_mb\": 512, \"cpus\": 2, \"pid\": null}") &&
+          strstr(out, "\"name\": \"Ünicode \\\"q\\\"\"") && strstr(out, "\"state\": \"error\"") && strstr(out, "\"memory_mb\": null"), "json:\n%s", out);
+    rc = run(&h, out, sizeof out, "show", "ALPHA", NULL);
+    CHECK(rc == 0 && strstr(out, "Name:           Alpha") && strstr(out, "Memory:         512 MB") && strstr(out, "serial = tcp:7000,token=...") &&
+          !strstr(out, "s3cret") && strstr(out, "Start command:  /usr/bin/vslop-test -config ") && strstr(out, "'a b'") &&
+          strstr(out, "Debug:          stat"), "show:\n%s", out);
+    rc = run(&h, out, sizeof out, "show", NULL);
+    CHECK(rc == 1, "show without NAME");
+    rc = run(&h, out, sizeof out, "frobnicate", NULL);
+    CHECK(rc == 1 && !out[0], "unknown command");
+    rc = run(&h, out, sizeof out, "list", "--bogus", NULL);
+    CHECK(rc == 1, "unknown option");
+    rc = run(&h, out, sizeof out, "stop", "alpha", NULL);
+    CHECK(rc == 0 && strstr(out, "is not running"), "stop a stopped VM: %s", out);
+    rc = run(&h, out, sizeof out, "stop", "alpha", "--timeout", "x", NULL);
+    CHECK(rc == 1, "bad --timeout");
+    rc = run(&h, out, sizeof out, "open", "alpha", NULL);
+    CHECK(rc == 1, "open on Linux");
+    rc = run(&h, out, sizeof out, "start", "bad", NULL);
+    CHECK(rc == 1, "start a VM with a broken vm.cfg");
+    rc = run(&h, out, sizeof out, "start", "twin", NULL);
+    CHECK(rc == 1, "start: no disk to boot");
+    rc = run(&h, out, sizeof out, "help", NULL);
+    CHECK(rc == 0 && strstr(out, "vslop start NAME"), "help");
+    snap_calls = 0;
+    rc = run(&h, out, sizeof out, "snapshot", "beta", "take", "s1", "-note", "hi", NULL);
+    snprintf(p, sizeof p, "%s/beta|take|s1|-note|hi", lib);
+    CHECK(rc == 7 && snap_calls == 1 && !strcmp(snap_args, p), "snapshot passes on: %s", snap_args);
+    rc = run(&h, out, sizeof out, "snapshot", "--library", root, "beta", "list", NULL);
+    CHECK(rc == 1 && snap_calls == 1, "snapshot --library elsewhere: no such VM");
+
+    /* a running VM (running.pid naming this process): its disk is busy for another */
+    char pidl[64];
+    unsigned long long t;
+    int z;
+    vlp_proc_start((long)getpid(), &t, &z);
+    snprintf(pidl, sizeof pidl, "%ld %llu\n", (long)getpid(), t);
+    put("lib/Alpha/running.pid", pidl);
+    put("lib/Alpha/disk.img", "x");
+    rc = run(&h, out, sizeof out, "list", NULL);
+    CHECK(strstr(out, "running"), "running.pid seen:\n%s", out);
+    vl_find(&c, "Ünicode \"q\"", &one, err, sizeof err);
+    CHECK(vl_disk_busy(&c, &one, err, sizeof err) && strstr(err, "is in use by the running VM"), "disk busy: %s", err);
+    rc = run(&h, out, sizeof out, "snapshot", "alpha", "take", "x", NULL);
+    CHECK(rc == 1 && snap_calls == 1, "snapshot take refused while running");
+    rc = run(&h, out, sizeof out, "snapshot", "alpha", "list", NULL);
+    CHECK(rc == 7 && snap_calls == 2, "snapshot list while running");
+    put("lib/Alpha/running.pid", "1 12345\n");   /* a stale file: PID 1 started at another time */
+    rc = run(&h, out, sizeof out, "list", NULL);
+    CHECK(!strstr(out, "  running"), "stale running.pid:\n%s", out);
+
+    char rm[PATH_MAX + 16];
+    snprintf(rm, sizeof rm, "rm -rf '%s'", root);
+    if (system(rm)) {}
+    printf("%s: %d checks%s\n", fails ? "FAIL" : "PASS", checks, fails ? "" : ": library, names, start's command line = the manager's, list, show, errors");
+    return fails ? 1 : 0;
+}

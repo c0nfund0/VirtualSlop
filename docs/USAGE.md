@@ -309,6 +309,69 @@ The manager refuses to start a VM whose writable disk (the boot disk or a
 `disk =` line) another running VM uses; VMs keep running when the manager
 is closed and are found again when it starts.
 
+**Double-clicking `vslop.exe`** (2026-12-19) starts `vslop-manager.exe`
+from the same folder: vslop.exe is the program that runs one VM from a
+command line, and started from Explorer with no arguments it has nothing
+to run. If the manager is not in that folder, a message box says so.
+From Command Prompt, PowerShell or Terminal, `vslop` alone prints its
+options as before. (The test: vslop.exe started with no arguments in a
+console no other process shares.)
+
+#### vslop commands
+
+The manager's VMs are also reachable from a command line, as VBoxManage
+does it for VirtualBox: a bare word as vslop's first argument is a
+command; options for a VM still start with a dash.
+
+    vslop list                       every VM: name, type, state, memory, CPUs, folder
+    vslop list --json                the same as JSON (name, folder, os, type, state,
+                                     service, memory_mb, cpus, pid)
+    vslop show "Windows 11"          its settings, and the command line start runs
+    vslop start "Windows 11"         as the manager's Start; returns at once
+    vslop start debian --headless    no window (vslop open shows the screen)
+    vslop start debian -- -m 4096 -serial tcp:4555   more options for this run
+    vslop stop "Windows 11"          the power button (the manager's Shut down); waits
+                                     until it is off (at most 150 s, --timeout S; 0: no wait)
+    vslop stop "Windows 11" --force  off now (the manager's Stop)
+    vslop open debian                the screen of a VM running without a window
+    vslop snapshot debian list       disk snapshots (see "Disk snapshots"):
+    vslop snapshot debian take before-update -note "kernel 6.8"
+    vslop help
+
+**NAME** is the VM's name as the manager shows it, in any letter case, or
+the VM's folder (or its `vm.cfg`). Two VMs whose names differ only in case
+are told apart by the exact spelling, or by folder.
+
+**The library** is the manager's: `--library DIR` first, else the
+environment variable `VSLOP_LIBRARY`, else the folder in the manager's
+Preferences (`%APPDATA%\vslop\manager.cfg`), else `%USERPROFILE%\vslop
+VMs`. On Linux: `--library`, `VSLOP_LIBRARY`, the `library` line of
+`~/.config/vslop/manager.cfg` (`$XDG_CONFIG_HOME`), else `~/vslop VMs`.
+
+`start` does what the manager does, from the same code: the same command
+line (`vslop -config DIR\vm.cfg -attach ID -control pipe:ID` and the VM's
+extra options from its Settings), the same refusal when another running VM
+writes one of its disks, `console.log` in the VM's folder, and
+`running.pid` there, so the manager lists the VM as running (it looks
+again when its window is activated) and its Screen, Shut down, Stop and
+Reset work on it; a VM the manager started, `vslop stop` stops. A VM
+installed as a Windows service is started and stopped through its
+service. If vslop ends within 1.5 seconds (a bad option, a missing disk),
+`start` prints the end of `console.log` and fails. On Windows the VM is
+started outside the terminal's job where Windows allows it, so closing the
+terminal does not end the VM.
+
+The commands only read and start things: none of them makes a VM in the
+process they run in, and the process sandbox applies to the started VM as
+to any run. Exit status: 0 done, 1 refused or failed (the message says
+why).
+
+Linux: `list`, `show`, `start`, `stop` and `snapshot` work the same
+(`start` without `-attach`: the Linux build has none; the VM's window is
+SDL's unless `--headless`); `open` is Windows only (use a window, or
+`vnc =`). A bare image name as the first argument (`vslop disk.img`, the
+old floppy shortcut) is now an unknown command: use `-fda disk.img`.
+
 #### Updates
 
 At its first start the manager asks whether it should check for new

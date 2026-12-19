@@ -54,6 +54,27 @@ Run on Linux/KVM:
   **Never run on Windows**: NTFS read-only attribute, MoveFileEx replace,
   exclusive share mode against a running VM, the manager window. Step 2
   (snapshots of a running VM: a `state =` file per snapshot) not started.
+- **vslop commands on the manager's library, and vslop.exe's double-click
+  (2026-12-19).** `vslop list [--json]|show|start [--headless] [-- OPTS]|
+  stop [--force] [--timeout S]|open|snapshot NAME ...` (`src/ctl/vmlib.c`,
+  hosts `src/vmlib_win.h` / `src/vmlib_posix.h`; docs/USAGE.md "vslop
+  commands"). Library and vm.cfg/manager.cfg read with manager_core.h's
+  parsers; start's command line is `mgr_run_args()` (Linux: without
+  `-attach`), running.pid in the manager's format (the manager now also
+  re-reads running.pid files when it refreshes its list and when its window
+  is activated), the manager's disk check; stop = `shutdown 120` / attach
+  power button, `--force` = `poweroff` then the process ends; service VMs
+  through their service. Double-click (no arguments, a console of its
+  own): starts vslop-manager.exe, or a message box if it is missing.
+  Tests: `tests/test_vmlib.sh` (unit: 55 checks incl. start's arguments
+  against mgr_run_args(); KVM: start/list/stop/--force on bootdemo; Wine:
+  vslop.exe show/start/list/stop/--force with the manager's stand-in child
+  in one Wine session, the disk check, usage from a console), the manager
+  selftest. **Never run on Windows**: all of the Windows side (the pipe and
+  attach-pipe stop, `open`'s viewer, services, the job breakaway, the
+  manager picking up a VM started from the command line, the UTF-8
+  console output). The double-click branch never ran anywhere (Wine's
+  GetConsoleProcessList() returns 0).
 - **GDB on WHP with 2+ CPUs, two more crash bugs found and fixed
   (2026-12-17), neither verified on real WHP:**
   1. Bench report 18:51 (re-opened after `whp_clear_halt()`, which fixed

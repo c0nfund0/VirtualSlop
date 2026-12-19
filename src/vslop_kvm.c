@@ -69,6 +69,7 @@ void plat_unlock(void) { pthread_mutex_unlock(&g_mtx); }
 
 #include "core/vslop_core.h"   /* the machine: every module's interface */
 #include "disk/disk_snap.h"     /* -snapshot, host_dsnap */
+#include "vmlib_posix.h"        /* vslop list|show|start|stop|snapshot (ctl/vmlib.h) */
 #include "host/host_record.h"  /* screenshots, recording */
 #include "version.h"
 #include "ui_close.h"           /* -close */
@@ -2000,6 +2001,12 @@ int main(int argc, char **argv)
 {
     signal(SIGXFSZ, SIG_IGN);   /* over a file-size limit: the write fails (EFBIG) and -werror decides */
     dsnap_host = &host_dsnap;   /* disk snapshots' file operations (disk/disk_snap.h, host_*.c) */
+    if (argc > 1 && argv[1][0] && argv[1][0] != '-') {   /* a command on the VM library: before any VM is made */
+        static char self[PATH_MAX];
+        vlp_self(self, sizeof self);
+        VmlibHost vh = vlp_host(self, dsnap_main);
+        return vmlib_main(argc, argv, &vh);
+    }
 #ifdef HAVE_SDL2
     for (int i = 1; i + 1 < argc; i++)   /* the VM's name for the window's title: -config's (expanded below) */
         if (!strcmp(argv[i], "-config")) { sdl_cfg_path = argv[i + 1]; break; }

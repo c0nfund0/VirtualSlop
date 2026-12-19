@@ -8,7 +8,10 @@
  *   -control pipe:ID  (with --window) answer on \\.\pipe\vslop-ID as vslop's
  *                     control port does with no token: a greeting, then
  *                     "OK ..." to reset/shutdown N/screenshot/record start|stop/quit (logged as
- *                     "control: LINE")
+ *                     "control: LINE"); "poweroff" ends it (exit 0), as vslop's does
+ *   --off-on-shutdown (with --window) "shutdown N" ends it too, as a guest that
+ *                     shuts down when its power button is pressed (vslop stop;
+ *                     tests/test_vmlib.sh)
  */
 #include <windows.h>
 #include <stdio.h>
@@ -26,6 +29,7 @@ static LRESULT CALLBACK wp(HWND h, UINT m, WPARAM w, LPARAM l)
     if (m == WM_TIMER) { printf("no WM_CLOSE within 20 s\n"); PostQuitMessage(3); return 0; }
     return DefWindowProcW(h, m, w, l);
 }
+static int off_on_shutdown;
 static DWORD WINAPI ctl_thread(LPVOID p)
 {
     HANDLE h = (HANDLE)p;
@@ -50,7 +54,14 @@ static DWORD WINAPI ctl_thread(LPVOID p)
                             !strcmp(line, "record start") ? "OK recording to C:\\vm\\screenshots\\vslop-20261219-120001.mp4\n" :
                             !strcmp(line, "record stop") ? "OK stopped C:\\vm\\screenshots\\vslop-20261219-120001.mp4: 1.0 s\n" :
                             "ERR unknown command\n";
+            if (!strcmp(line, "poweroff")) r = "OK poweroff\n";
             WriteFile(h, r, (DWORD)strlen(r), &k, NULL);
+            if (!strcmp(line, "poweroff") || (off_on_shutdown && !strncmp(line, "shutdown ", 9))) {
+                FlushFileBuffers(h);
+                printf("off (%s)\n", line);
+                fflush(stdout);
+                ExitProcess(0);
+            }
             if (!strcmp(line, "quit")) open = 0;
         }
         FlushFileBuffers(h);
@@ -79,6 +90,7 @@ int wmain(int argc, wchar_t **argv)
         printf("created (%ls MB)\n", argv[3]);
         return 0;
     }
+    for (int i = 1; i < argc; i++) if (!wcscmp(argv[i], L"--off-on-shutdown")) off_on_shutdown = 1;
     for (int i = 1; i + 1 < argc; i++) {
         if (wcscmp(argv[i], L"-control") || wcsncmp(argv[i + 1], L"pipe:", 5)) continue;
         wchar_t pn[200];

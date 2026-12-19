@@ -137,6 +137,7 @@ SECURITY.md. Update the row and its STATE.md entry together.
 | VM window: menu bar (hidden until Right Ctrl is tapped; `-menu always`), host key (Right Ctrl), Reset asks, About; `-version` git describe + date, VERSIONINFO | SDL window under the dummy driver (`test_display.sh`); `test_vmwin.sh` (Wine: tap shows/hides, picture size kept, Esc/click, menu loop), `test_version.sh` | - | all of it: the menus, the tapped bar (SC_KEYMENU, resize, DPI), dialogs, full screen, menu snapshot/screenshot/send files, F11 in a Windows guest, MSVC rc |
 | Background VMs, close dialog | power button (`test_power_button.sh`) | power button shuts Windows 11 down | `-display none`, `-attach`, `-service`, the close dialog and tray icon |
 | vslop-manager.exe (toolbar, details pane, Settings pages with disk/card/share lists, VNC, VirtualBox import in place or copied, command-line import checked by `vslop -check-args`, disks in place/moved/copied), `-config`, vslop_mgr.py | `--selftest` under Wine, pictures in `build/manager-shots/`; `test_import.sh` (every option round-tripped through vm.cfg); vslop_mgr.py tests | vslop_mgr.py in use on the host (an older copy) | vslop-manager.exe: its look, import of a real .vbox, the command-line import and its move/copy; reinstall vslop_mgr.py for the newer options |
+| vslop commands (`vslop list/show/start/stop/open/snapshot NAME`, library by name), vslop.exe double-click opens the manager | `test_vmlib.sh`: unit (start's args = `mgr_run_args()`), bootdemo started/stopped on KVM, vslop.exe under Wine with a stand-in VM | - | all of it: pipe/attach stop, `open`, services, the manager seeing a CLI-started VM; the double-click (Wine cannot show it) |
 | Crashed state (`-on-crash`) | `test_crash_linux.sh` | real emulator failure, crashtest on CPU 0/1, reset | the window title, `-attach`, snapshot while crashed |
 | Process sandbox (always on; no `-sandbox` since 2026-12-19) | `test_sandbox.sh` (incl. `-sandbox` refused, old `sandbox =` ignored, `SANDBOX_DEBUG` log mode), whole suite with it on | Linux `-kernel`, Ubuntu desktop; probe refused | `-service`, `-attach`, close dialog/tray, "Open received files", Windows guests |
 | Build hardening, version | `test_hardening.sh` | hardened MinGW vslop.exe boots Linux | the MSVC flags (not compiled yet) |
@@ -175,7 +176,7 @@ lists what adding a device touches.
 | `src/dev/` | one device each: `pic_pit` (PIC, PIT, port 61h), `cmos`, `i8042`, `uart` (COM1), `dev_pci`, `dev_ata`, `dev_ahci`, `dev_pm`, `dev_ioapic`, `dev_acpi`, `dev_smbios`, `dev_fwcfg`, `dev_fw` + `dev_pflash` (`-bios`, `-bios-vars`), `dev_vga`, `dev_display` (pixels for every display), `dev_e1000e`, `dev_virtio` (transport) + `dev_virtio_net` / `dev_virtio_blk` (`-hd-bus virtio`) / `dev_virtio_gpu` / `dev_virtiofs` / `dev_virtio_serial` / `dev_virtio_input`, `dev_xhci` + `usb_hid`, `dev_tpm` (+ `tpm_ppi.asl`), `dev_hda` (HD Audio, `-audio`) |
 | `src/net/` | `net_user` (the NAT behind either card), `net_nohost` |
 | `src/disk/` | `disk_vdi`, `disk_vbox` (VirtualBox images and `.vbox`), `disk_guard` (write failures -> pause, `-werror`, `-disk-reserve`, `-compact`), `drives` (`-drive`: extra disks and CDs, where each one goes), `disk_snap` + `disk_snap_ops` (disk snapshots: snapshots.cfg, `vslop -snapshot`), `vdi_diff` (differencing VDIs, merge) |
-| `src/ctl/` | `control` (control port), `ctl_options` (`-control`/`-serial` for the option table), `gdbstub`, `serial_tcp`, `agent` + `agent_proto` (guest agent, `-agent`), `vnc` (`-vnc`: RFB server, its own DES) |
+| `src/ctl/` | `control` (control port), `ctl_options` (`-control`/`-serial` for the option table), `gdbstub`, `serial_tcp`, `agent` + `agent_proto` (guest agent, `-agent`), `vnc` (`-vnc`: RFB server, its own DES), `vmlib` (`vslop list|start|stop...` on the manager's library) |
 | `src/host/` | host contract per OS: `host_posix.c`/`host_win.c` (sockets, threads, random), `host_fs_posix.c`/`host_fs_win.c` (`-share`'s file system), `host_audio.c` (`-audio`'s sinks: WAV, ALSA, waveOut), `host_record` + `rec_avi` / `rec_mf_win` + `jpeg_enc` (screenshots, recording) |
 | `src/rust/` | the Rust pilot, opt-in only (`make RUST=1`, docs/RUST_PILOT.md): `pflash.rs` replaces `dev_pflash.c` behind the same header; `tests/test_rust_pflash.sh` compares the two. Not in the default build, not merged without the owner's OK |
 | `src/` | `plat.h` (lock, atomics, types the platform provides), `vslop.c` (Windows/WHP), `vslop_kvm.c` (Linux/KVM), Windows-only UI headers (`attach*.h`, `service_win.h`, `close_win.h`, `vmwin_win.h`: the menu bar and dialogs), `ui_sdl.h`, `ui_close.h` (`-close`), `ui_vmwin.h` (the window's commands, host key and title, both windows), `versioninfo.rc` (VERSIONINFO; values from `tools/version_info.sh` / build.bat), the manager (`manager_*`) |
@@ -263,6 +264,11 @@ test scripts get the same lists from `tests/srcs.sh`.
   (+ `.c`), `tests/test_mem_pages_linux.sh`; `tools/memlat/` - the memory
   latency benchmark (`make memlat`) that shows whether translation costs
 - `src/net/net_nohost.c` - `-net user,nohost`; `tests/test_nohost.sh` (+ `.c`)
+- `src/ctl/vmlib.c` (+ `.h`) - `vslop list|show|start|stop|open|snapshot
+  NAME` on the manager's library (manager_core.h's parsers and
+  `mgr_run_args()`); the OS side in `src/vmlib_win.h` (also the
+  double-click that opens vslop-manager.exe) and `src/vmlib_posix.h`;
+  `tests/test_vmlib.sh` (+ `.c`)
 - `tools/vslop_mgr.py` - host-side instance manager (start/stop vslop
   builds for a client in a guest); `tools/vslop_mgrctl.py` its client;
   `tests/test_mgr.sh` (+ `test_mgr.py`, `mgr_fake_vslop.py`)

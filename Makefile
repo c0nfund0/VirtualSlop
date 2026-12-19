@@ -266,6 +266,7 @@ test: all
 	./tests/test_term_filter.sh
 	./tests/test_log.sh
 	./tests/test_manager.sh
+	./tests/test_vmlib.sh
 	./tests/test_import.sh
 	./tests/test_update.sh
 	./tests/test_release_tool.sh
