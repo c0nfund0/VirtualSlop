@@ -12,6 +12,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Fixed
+- vslop-manager's update dialog showed an empty notes box for every real
+  release: notes longer than 2047 characters (0.2.1's are 6690) did not fit
+  the text helper's buffer, and Windows then converts nothing.
+
 ## [0.2.1] - 2026-12-19
 
 Security release: fixes for 24 of the 25 findings of the independent 0.2.0
