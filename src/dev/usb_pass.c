@@ -310,8 +310,8 @@ static void pass_tx(void *arg)
     UsbPass *p = (UsbPass *)arg;
     uint8_t h[USBIP_HDR];
     for (;;) {
-        const uint8_t *data;
-        uint32_t dn;
+        const uint8_t *data = NULL;
+        uint32_t dn = 0;
         LOCK();
         int i = ATOM_LOAD(&p->closing) ? -2 : pass_next(p, h, &data, &dn);
         UNLOCK();
