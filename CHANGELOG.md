@@ -33,6 +33,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   manager starts it) `snapshot save/load NAME` hold the disks together
   with the running state - disk snapshots (snapshots.cfg) with a state
   file `Snapshots/{UUID}.state` each. Not yet run on Windows.
+- The manager's Snapshots window and `vslop snapshot NAME take|restore`
+  work on a running VM: it takes or restores its disks with its running
+  state and runs on (control port `snapshot take|restore`). Deleting a
+  snapshot still needs the VM powered off. Not yet run on Windows.
 
 ## [0.2.1] - 2026-12-19
 

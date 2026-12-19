@@ -1056,22 +1056,33 @@ has not been run on Windows yet.
 ### Disk snapshots
 
 A VM made by the manager (a folder with `vm.cfg`) can keep snapshots of
-its disks: the disks as they were at a moment you can go back to. Step 1
-of snapshots holds the disks only, so take them **with the VM powered
-off**; a running machine's memory is not saved (that is the control
-port's `snapshot save`, above, and a later version joins the two).
+its disks: the disks as they were at a moment you can go back to. Taken
+with the VM powered off, a snapshot holds the disks; taken while it runs
+(0.3), it holds the running machine too, and restoring it goes back to
+that moment with the VM running.
 
     vslop -snapshot "%USERPROFILE%\vslop VMs\My VM" list [-files]
     vslop -snapshot "My VM" take "Before the update" -note "Windows 11 23H2\nclean install"
     vslop -snapshot "My VM" restore "Before the update" [-keep "After the update"]
     vslop -snapshot "My VM" delete "Before the update"
     vslop -snapshot "My VM" repair
+    vslop snapshot "My VM" take "Before the update"      (by name, from the library; also while it runs)
 
 The first argument is the VM's folder (or its `vm.cfg`). In the manager:
 the **Snapshots** button opens the same as a window, with the tree of
 snapshots, the current state under the one it builds on, a snapshot's
-description, and Take, Restore and Delete (off, with the reason, while the
-VM runs).
+description, and Take, Restore and Delete.
+
+**While the VM runs** (0.3): `vslop snapshot NAME take|restore ...` (the
+library command, by the VM's name) and the manager's Take and Restore ask
+the running VM, through its control pipe, to do it itself: it pauses,
+takes or restores its disks together with its running state, and runs on
+(after a restore, from the restored moment). Restore of a snapshot taken
+powered off, Delete and repair still need the VM powered off; the
+manager shows those buttons off, with the reason. `vslop -snapshot DIR`
+(the folder form) does not reach a running VM: it is refused as before.
+The control port's own commands for this are `snapshot take NAME [NOTE]`
+and `snapshot restore NAME [KEEP]` (spaces and `%` as `%20`, `%25`).
 
 - **Take** freezes every writable disk of the VM - the boot disk and every
   `disk =` line that is not a CD, not `ro` - and puts a new, empty
@@ -1508,7 +1519,9 @@ snapshots.cfg (docs/VM_FORMAT.md); `-snapdir` is not used for such a VM.
 `vslop -snapshot VM list` shows these snapshots; restoring one with the
 VM powered off restores its disks and starts the VM cold. A snapshot
 taken with the VM powered off has no running state: `snapshot load`
-refuses it. Deleting snapshots still needs the VM powered off. If a load
+refuses it. Deleting snapshots still needs the VM powered off. `snapshot
+take`/`restore` do the same without a pause first (see "Disk
+snapshots": the manager and `vslop snapshot NAME` use them). If a load
 fails after the disks were switched, the machine is stopped as crashed
 (reset it: it starts cold from the snapshot's disks).
 
