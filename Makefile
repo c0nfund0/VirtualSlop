@@ -214,8 +214,8 @@ $(B)/vslop.exe: $(WIN_OBJS) $(MTPM_A) $(WIN_RUST_A) $(RUST_STAMP) $(B)/vslop_res
 # manifest in src/manager.rc
 $(B)/manager_res.o: src/manager.rc src/manager_res.h src/manager.manifest src/vslop.ico src/versioninfo.rc src/version.h $(VER_H) | $(B)
 	$(WINDRES) -Isrc $(VERSION_CF) src/manager.rc -O coff -o $@
-$(B)/vslop-manager.exe: src/manager_win.c src/manager_core.h src/manager_ui_win.h src/manager_service_win.h src/manager_res.h src/core/vslop_config.c src/core/vslop_config.h src/attach.h src/attach_view_win.h src/version.h $(VER_STAMP) $(B)/manager_res.o | $(B)
-	$(MINGW) $(CFLAGS) $(MHARDEN_CF) $(VERSION_CF) -Isrc -municode -mwindows -o $@ src/manager_win.c src/core/vslop_config.c $(B)/manager_res.o $(MHARDEN_LD) -lcomctl32 -lcomdlg32 -lshell32 -lole32 -lws2_32 -lbcrypt -lgdi32 -luser32
+$(B)/vslop-manager.exe: src/manager_win.c src/manager_core.h src/manager_ui_win.h src/manager_service_win.h src/manager_update.h src/manager_update_core.h src/manager_res.h src/core/vslop_config.c src/core/vslop_config.h src/attach.h src/attach_view_win.h src/version.h $(VER_STAMP) $(B)/manager_res.o | $(B)
+	$(MINGW) $(CFLAGS) $(MHARDEN_CF) $(VERSION_CF) -Isrc -municode -mwindows -o $@ src/manager_win.c src/core/vslop_config.c $(B)/manager_res.o $(MHARDEN_LD) -lcomctl32 -lcomdlg32 -lshell32 -lole32 -lws2_32 -lbcrypt -lwinhttp -lgdi32 -luser32
 
 # The guest agent (docs/GUEST_AGENT.md): runs inside the guest. Linux:
 # static, so one binary runs on any distribution (and in a test initrd);
@@ -266,6 +266,7 @@ test: all
 	./tests/test_term_filter.sh
 	./tests/test_log.sh
 	./tests/test_manager.sh
+	./tests/test_update.sh
 	./tests/test_bootdemo.sh
 	./tests/test_linux_boot.sh
 	./tests/test_vdi.sh
