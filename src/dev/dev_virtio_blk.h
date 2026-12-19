@@ -117,5 +117,8 @@ void vblk_poll(void);
 void virtio_blk_register(void);
 void snap_save_vblk(SnapBuf *out);
 int snap_load_vblk(SnapRd *r, int apply);
+void snap_save_vblkx(SnapBuf *out);    /* -drive's extra devices (section VBX0) */
+int snap_load_vblkx(SnapRd *r, int apply);
+const char *snap_vblkx_needed(void);
 
 #endif /* VSLOP_DEV_DEV_VIRTIO_BLK_H */

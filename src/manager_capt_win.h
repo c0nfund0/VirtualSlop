@@ -39,7 +39,7 @@ static const GUID capt_iid_wic = { 0xec5ec8a9, 0xc395, 0x4314, { 0x9c, 0x77, 0x5
 static const GUID capt_pbgra = { 0x6fddc324, 0x4e03, 0x4bfe, { 0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x10 } };
 
 typedef struct {
-    VmItem *it;
+    VmItem *it, item;   /* it = &item, the window's own copy: g_vms is freed by every list_refresh() */
     wchar_t dir[WPATH];
     CaptFile *f;
     int n, cap, more, stopped;    /* more: files past CAPT_MAX_FILES; stopped: CAPT_MAX_SEEN reached */
@@ -433,7 +433,8 @@ static INT_PTR CALLBACK capt_proc(HWND d, UINT m, WPARAM w, LPARAM l)
     case WM_INITDIALOG: {
         free(g_cw.f);
         memset(&g_cw, 0, sizeof g_cw);
-        g_cw.it = (VmItem *)l;
+        g_cw.item = *(const VmItem *)l;
+        g_cw.it = &g_cw.item;
         g_cw.sort_key = CAPT_BY_DATE;
         g_cw.sort_desc = 1;
         char d8[MGR_PATH], fname[MGR_NAME * 3], t[MGR_NAME * 3 + 40];

@@ -42,15 +42,15 @@
  * (checked against each field's own code before relying on it here) and
  * is passed through unchanged, never offset.
  *
- * Size limit (2026-12-17, bench report 18:13): the whole snapshot is built
- * in one in-memory buffer and written/read with a single host_save_file()/
- * host_pread() call, both of which take a 32-bit length. A snapshot whose
- * total size (dominated by RAM) would reach 4 GiB is refused outright by
- * snap_save()/snap_load() rather than silently truncated, which is what a
- * version-1 build of this file did. Lifting this needs a streaming
- * file-write primitive (write the header, then RAM, then the device
- * sections, in bounded chunks at increasing file offsets) that the host
- * contract does not have yet - not attempted this round.
+ * Size: any, and the RAM is never copied whole. A save builds the device
+ * sections in memory and writes the file in pieces (host_save_pieces()):
+ * the header, the RAM straight from guest memory, the rest. A load
+ * (snap_open()) reads everything but the RAM's bytes, checks it all, and
+ * only then reads the RAM straight into guest memory; if that read fails
+ * part-way, the control port marks the machine crashed (reset it). Every
+ * vCPU stays parked meanwhile. A file larger than this machine's RAM plus
+ * SNAP_DEV_BYTES_MAX is refused before anything is allocated for it.
+ * snap_build()/snap_apply() keep the whole file in memory (tests, fuzz).
  */
 
 /* Where "snapshot save NAME" (src/ctl/control.c) writes, and the only thing
@@ -88,5 +88,23 @@ int snap_save(const char *path);
 int snap_apply_ex(const uint8_t *buf, size_t sz, int apply, CpuState *cpus);
 int snap_apply(const uint8_t *buf, size_t sz);
 int snap_read(const char *path, uint8_t **buf, size_t *n);
+/* A streamed load (the control port, docs above): snap_open() reads all
+ * but the RAM's bytes, snap_apply_file() checks (apply 0) or applies them,
+ * snap_load_ram() reads the RAM straight into guest memory, snap_close(). */
+typedef struct { HostFile f; int open; uint8_t *buf; size_t n; uint64_t ram_at; } SnapFile;
+int snap_open(const char *path, SnapFile *sf);
+int snap_apply_file(const SnapFile *sf, int apply, CpuState *cpus);
+int snap_load_ram(const SnapFile *sf);
+void snap_close(SnapFile *sf);
+/* Live snapshots (disk/disk_snap.h dsnap_live()): the state file of a
+ * snapshot in the VM's snapshots.cfg holds section DSN0, its link - the
+ * snapshot's id and "{UUID}" of the file's name. snap_link_set() before
+ * a save writes it, before a load requires it (the same); with file NULL
+ * (the default) a save writes none and a load refuses a file that has
+ * one: such a state is restored only through its snapshot. */
+void snap_link_set(uint32_t snap, const char *file);
+void snap_save_link(SnapBuf *b);
+int snap_load_link(SnapRd *r, int apply);
+const char *snap_link_needed(void);
 
 #endif /* VSLOP_CORE_VSLOP_SNAP_H */

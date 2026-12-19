@@ -484,7 +484,7 @@ static uint32_t td_data(TdTrb *td, int from, int to, int in, uint8_t *buf, uint3
             edtla = 0;
             continue;
         }
-        if (type != TRB_DATA && type != TRB_NORMAL) continue;
+        if (type != TRB_DATA && type != TRB_NORMAL && type != TRB_ISOCH) continue;
         if (short_seen) continue;
         uint32_t len = trb_len(t), n = len;
         if (in) {
@@ -604,6 +604,21 @@ typedef struct {
 } XhciAsync;
 static XhciAsync xa[XHCI_ASYNC];
 static XhciAsync *xa_ep[XHCI_SLOTS + 1][32];   /* the TD in flight on each endpoint */
+/* Isochronous IN endpoints of host devices (docs/USB_PASSTHROUGH.md
+ * "Isochronous IN"): the device streams from the first doorbell until the
+ * endpoint stops; each Isoch TD takes the next packet the device queued,
+ * when there is one (no packet: the TD waits). Frame IDs and SIA are not
+ * looked at: TDs are filled as packets come, in order. */
+static uint8_t xiso_on[XHCI_SLOTS + 1][32];
+static uint8_t xiso_buf[PASS_ISO_PKT_MAX];
+#define XISO_TD_BUDGET 256                       /* TDs per endpoint per doorbell or poll; the rest from the poll */
+static void xiso_stop(int slot, int dci)
+{
+    if (!xiso_on[slot][dci]) return;
+    xiso_on[slot][dci] = 0;
+    UsbDev *d = xhci.slot_dev[slot];
+    if (d && d->iso_stop) d->iso_stop(d, dci / 2);
+}
 static volatile atom_t xa_waiting;               /* xhci_async_done() was called */
 static int xa_starved;                           /* an endpoint waited for a free entry */
 
@@ -622,6 +637,7 @@ static void xa_free(XhciAsync *a)
 static void xa_cancel(int slot, int dci, int stopped)
 {
     if (slot < 1 || slot > XHCI_SLOTS || dci < 1 || dci > 31) return;
+    xiso_stop(slot, dci);
     XhciAsync *a = xa_ep[slot][dci];
     if (!a) return;
     xa_ep[slot][dci] = NULL;
@@ -787,6 +803,78 @@ static void xa_collect(void)
     }
 }
 
+/* Isochronous IN on (slot, dci) for a host device. */
+static int xiso_is(int slot, int dci)
+{
+    uint64_t out = xhci_devctx(slot);
+    return out && (dci & 1) && ((ctx_rd(out, dci, 1) >> 3) & 7) == 5;
+}
+static int xiso_begin(int slot, int dci, UsbDev *d)
+{
+    uint64_t out = xhci_devctx(slot);
+    uint32_t dw0 = ctx_rd(out, dci, 0), dw1 = ctx_rd(out, dci, 1), dw4 = ctx_rd(out, dci, 4);
+    uint32_t esit = (dw4 >> 16) | (dw0 >> 24) << 16;
+    uint32_t pkt = esit ? esit : (dw1 >> 16) * (((dw1 >> 8) & 0xFF) + 1) * (((dw0 >> 8) & 3) + 1);
+    uint32_t exp = (dw0 >> 16) & 0xFF;            /* period 2^exp x 125 us */
+    if (exp > 15) exp = 15;
+    uint32_t interval = d->speed == 1 ? 1u << (exp >= 3 ? exp - 3 : 0) : 1u << exp;   /* full speed: frames */
+    if (!d->iso_start(d, dci / 2, pkt, interval)) {
+        log_once(LOG_WARN, "USB device %s: isochronous IN endpoint %d (%u-byte packets) refused; its transfers fail",
+                 d->name ? d->name : "?", dci / 2, (unsigned)pkt);
+        return 0;
+    }
+    xiso_on[slot][dci] = 1;
+    return 1;
+}
+static void xiso_run(int slot, int dci)
+{
+    Xhci *x = &xhci;
+    UsbDev *d = x->slot_dev[slot];
+    XhciRing *r = &x->ep[slot][dci];
+    TdTrb td[XHCI_TD_MAX];
+    if (!d || !d->iso_take || ep_state(slot, dci) != 1) return;
+    if (!xiso_on[slot][dci] && !xiso_begin(slot, dci, d)) {   /* refused: fail the TDs there are, bounded */
+        for (int n = 0; n < XISO_TD_BUDGET; n++) {
+            int k = td_gather(r, td, XHCI_TD_MAX, 0);
+            if (k <= 0) break;
+            xhci_xfer_event(td[k - 1].at, CC_TX_ERROR, 0, slot, dci, 0);
+        }
+        ep_sync(slot, dci);
+        return;
+    }
+    int n = 0;
+    for (; n < XISO_TD_BUDGET; n++) {
+        XhciRing save = *r;
+        int k = td_gather(r, td, XHCI_TD_MAX, 0);
+        if (k == 0) { *r = save; break; }
+        if (k < 0) {                               /* more TRBs than a TD may have: TRB Error, halted */
+            *r = save;
+            xhci_xfer_event(r->deq, CC_TRB_ERROR, 0, slot, dci, 0);
+            ep_set_state(slot, dci, 2);
+            break;
+        }
+        uint64_t cap = 0;
+        for (int i = 0; i < k; i++) {
+            int ty = trb_type(&td[i].t);
+            if (ty == TRB_ISOCH || ty == TRB_NORMAL) cap += trb_len(&td[i].t);
+        }
+        uint32_t len = 0;
+        if (!d->iso_take(d, dci / 2, xiso_buf, cap < sizeof xiso_buf ? (uint32_t)cap : (uint32_t)sizeof xiso_buf, &len)) {
+            *r = save;                             /* no packet yet: the TD waits for the next one */
+            break;
+        }
+        td_data(td, 0, k, 1, xiso_buf, len, slot, dci);
+    }
+    if (n == XISO_TD_BUDGET) { ATOM_XCHG(&xa_waiting, 1); kick(); }   /* more to do: continue from the poll */
+    ep_sync(slot, dci);
+}
+static void xiso_poll(void)
+{
+    for (int s = 1; s <= XHCI_SLOTS; s++)
+        if (xhci.slot_on[s])
+            for (int dci = 3; dci < 32; dci += 2) if (xiso_on[s][dci]) xiso_run(s, dci);
+}
+
 /* ---- hot-plug: requests from any thread, carried out in xhci_poll() */
 static UsbDev *xhci_want[XHCI_PORTS];             /* under the lock */
 static unsigned xhci_want_gen[XHCI_PORTS], xhci_have_gen[XHCI_PORTS];
@@ -840,7 +928,11 @@ static void xhci_doorbell(int slot, uint32_t v)
     int dci = (int)(v & 0xFF);
     if (dci < 1 || dci > 31 || !xhci_devctx(slot)) return;   /* no output context: no endpoints */
     if (ep_state(slot, dci) == 3) ep_set_state(slot, dci, 1);   /* ringing restarts a stopped endpoint */
-    if (x->slot_dev[slot] && x->slot_dev[slot]->submit) { xa_start(slot, dci); return; }   /* a host device */
+    if (x->slot_dev[slot] && x->slot_dev[slot]->submit) {   /* a host device */
+        if (x->slot_dev[slot]->iso_take && xiso_is(slot, dci)) xiso_run(slot, dci);
+        else xa_start(slot, dci);
+        return;
+    }
     if (dci == 1) xhci_control(slot);
     else if (dci & 1) xhci_int_in(slot, dci);
     else {                                       /* OUT endpoints: nothing here has one */
@@ -864,7 +956,7 @@ void xhci_poll(void)
     Xhci *x = &xhci;
     if (!g_usb) return;
     if (ATOM_XCHG(&xhci_plug_waiting, 0)) xhci_plug_sync();
-    if (ATOM_XCHG(&xa_waiting, 0)) xa_collect();
+    if (ATOM_XCHG(&xa_waiting, 0)) { xa_collect(); xiso_poll(); }
     if (!ATOM_XCHG(&xhci_input_waiting, 0) || !(x->usbcmd & 1)) return;
     for (int s = 1; s <= XHCI_SLOTS; s++) {
         if (!x->slot_on[s] || !x->slot_dev[s] || x->slot_dev[s]->submit) continue;

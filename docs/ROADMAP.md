@@ -634,7 +634,11 @@ safe to run.
    run with it on WHP and reach the internet, the refusal not yet checked
    from a real guest), and
    isolated with a fake internet (DNS and HTTP answered locally, as INetSim
-   does); a packet capture of everything the guest sends.
+   does); a packet capture of everything the guest sends. DNS control
+   (owner, 2026-12-19, planned for 0.4, docs/ROADMAP_1.0.md): a log of every
+   query, own entries from a hosts-style file (wildcards, block), a
+   sinkhole answering every name with one IP, and redirecting an IP's
+   connections to a local port.
 4. **Sandbox vslop itself:** run as a low-privilege or AppContainer process
    on Windows (seccomp and no new privileges on Linux), with only the files
    it was given; process mitigations on (ASLR, DEP, CFG).
@@ -689,7 +693,9 @@ nothing if it is refused (format, `-m`, `-smp`, devices, disk sizes, the
 `-tpm` file's contents, KVM vs WHP). Refused at save: a disk command in
 flight, a `-share` folder in use by its driver (open host files). Not in
 a snapshot: disk contents (below) and NAT connections (closed on load,
-with a note). Limit: under 4 GB of RAM (one 32-bit file write).
+with a note). Since 0.3 (feature/live-snap-1): no RAM limit (the file
+written and read in pieces), and virtio-net cards, `-nic` cards and
+`-drive` extras are saved (sections VNT0, DRV0, VBX0).
 Tested: `tests/test_snapshot.c` (144 checks with ASan/UBSan, 3000 damaged
 files), fuzz target `snapshot`; `tests/test_snapshot_linux.sh` on KVM
 (Linux with 1, 2 and 4 CPUs, `-noapic`, `-usb`, `-tpm`, through OVMF): a
@@ -815,6 +821,59 @@ snapshot-based fuzzing (kAFL/Nyx-style) fast enough to repeat thousands of
 times; it is explicitly **not** needed for the first, correctness-first
 version of this stage, and should not block it.
 
+**Live snapshots: disk and running state together (0.3, design
+2026-12-19; written 2026-12-19, KVM and Wine only: control port
+`snapshot save/load NAME` and `take/restore` on `-config` VMs, the
+manager's Snapshots window and `vslop snapshot NAME take|restore` on a
+running VM. Later: deleting a snapshot while the VM runs (online merge),
+which 0.3 leaves to a powered-off VM).** Decided from the existing code: a live
+snapshot is a disk snapshot (`snapshots.cfg`, differencing VDIs in the
+VM's `Snapshots` folder, docs/VM_FORMAT.md) plus a machine state file; no
+second disk format.
+- *Scope:* a VM started with `-config` (a VM folder). Without one,
+  `snapshot save/load NAME` stay what they are (no disk contents). A disk
+  that is a `.vbox`, opened read-only or with its writes in memory is
+  refused with the reason, as `vslop -snapshot VM take` refuses it.
+- *Take* (`snapshot save NAME`, machine paused): build the state in
+  memory first (a refusal changes nothing); flush every writable disk;
+  then `ds_take()`'s crash-safe order in the running process: new
+  overlays listed as `drop` with `pending = take` and written, the state
+  written to `Snapshots/{UUID}.state` (`host_save_file()`), commit (the
+  snapshot with `state = Snapshots/{UUID}.state`, the overlays current);
+  then each running disk switches to its overlay - the old top stays open
+  as the read-only parent, nothing is re-read - and the frozen images get
+  the read-only attribute. A raw disk is frozen as disk snapshots freeze
+  it (a UUID and size+mtime in snapshots.cfg); it is never converted.
+- *The link:* the state file gets a section DSN0 with the snapshot's id
+  and each disk's frozen image UUID; a load refuses a state file whose
+  DSN0 does not match its snapshot's images.
+- *Restore* (`snapshot load NAME`, paused, NAME a snapshot of the list
+  that has a state): read and check the state file whole (pass 1, nothing
+  changed if refused); then `ds_restore()`'s order: overlays on the
+  snapshot's images, commit (old tops `drop`, `pending = cleanup`), the
+  running disks switched (old tops closed), the state applied, the old
+  tops deleted. Killed between the commit and the apply, the VM starts
+  next time from the snapshot's disks with a cold boot - consistent, as
+  for a powered-off restore. Delete of a snapshot while the VM runs:
+  refused (a merge under a running chain is later work).
+- *Confinement:* `state =` must be vslop's own name
+  (`Snapshots/{UUID}.state`) inside the folder (`dsnap_path_inside()`),
+  as snapshot images are (AUD-02/03); the file is parsed as any snapshot
+  file (bounded size, two passes).
+- *No `die()` at run time:* the take/restore cores of
+  `src/disk/disk_snap_ops.c` return errors instead of dying (the CLI
+  keeps its messages); `src/disk/disk_vdi.c` gets a checked
+  "push an overlay on an open disk" and "switch a disk to another chain".
+- *Steps (each its own pull request):* 2a the error-returning cores, no
+  change in behaviour (`tests/test_disk_snap.sh` unchanged); 2b the
+  overlay push / chain switch on a running disk (unit test with real VDI
+  files, qemu-img check); 2c the control port's save/load through
+  snapshots.cfg, DSN0, crash points of the live order in
+  `tests/test_disk_snap.c`, a KVM test (Alpine from a VM folder: take,
+  write a file, load, the file gone and `fsck` clean). Then step 3: the
+  manager's Snapshots window and `vslop -snapshot VM take` for a running
+  VM through its control port.
+
 **Written since (see Status at the top of this section):** the file format
 and RAM + Stage 2 device save/load, `src/core/vslop_snap.c`. Still not attempted:
 vCPU register capture (needed before `snapshot load` is safe to run on a
@@ -833,7 +892,8 @@ command line and in vslop-manager's Settings:
   Host Compute Network (HCN/HNS) API (fits WHP; needs Hyper-V's switch,
   which WHP hosts usually have), Npcap/WinPcap-style injection (third-party
   driver, licence check needed) or a TAP adapter. Research first, then one
-  backend; Linux: a TAP device on a bridge.
+  backend; Linux: a TAP device on a bridge. Planned for 0.5 (owner, 2026-12-19;
+  docs/ROADMAP_1.0.md).
 - **Internal network (VMs only):** VMs on the same named network see each
   other, with no internet and no host - a virtual switch inside vslop
   between processes (`-net internal,name=NAME`; a hub over owner-only

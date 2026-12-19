@@ -151,8 +151,13 @@ in full and refuses a damaged one).
   anywhere (SECURITY.md AUD-02, AUD-03).
 - `drop = ID`, `pending = take|cleanup|delete N`: an operation that was
   cut off; the next one (or `repair`) finishes it.
-- `state = FILE` per snapshot: reserved for snapshots of a running VM (a
-  machine state file next to the disks); kept and ignored now.
+- `state = Snapshots/{UUID}.state` per snapshot: a snapshot of the running
+  VM (0.3, the control port's `snapshot save NAME` on a `-config` VM): the
+  machine state file taken with the disks (src/core/vslop_snap.h; its
+  section DSN0 names this snapshot). Only that form, inside the folder,
+  is used; a restore of the VM powered off ignores it (a cold start from
+  the snapshot's disks). A state file no snapshot names is deleted by the
+  next operation's cleanup.
 - Limits: 9 disks, 200 snapshots, 2048 images, a chain at most 60 images
   deep, names 100 bytes, a note 2000 bytes. Checked: every reference
   exists, no loops, a raw image only at the bottom, unique UUIDs and

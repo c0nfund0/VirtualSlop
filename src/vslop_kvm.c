@@ -283,7 +283,7 @@ int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void 
     closedir(dp);
     return 1;
 }
-int host_save_file(const char *path, const void *p, uint32_t n)
+int host_save_pieces(const char *path, const HostPiece *v, int nv)
 {
     /* AUD-13: a random, exclusive, no-follow temp name: a pre-planted
      * NAME.new symlink must never be written through (like vlp_spawn's
@@ -297,7 +297,15 @@ int host_save_file(const char *path, const void *p, uint32_t n)
         f = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     }
     if (f < 0) return host_ioerr_set(errno);
-    int ok = host_pwrite(f, 0, p, n) && (fsync(f) == 0 || host_ioerr_set(errno));
+    int ok = 1;
+    uint64_t off = 0;
+    for (int i = 0; ok && i < nv; i++)
+        for (size_t at = 0; ok && at < v[i].n; ) {   /* host_pwrite() takes 32 bits at a time */
+            uint32_t k = v[i].n - at < HOST_SAVE_CHUNK ? (uint32_t)(v[i].n - at) : HOST_SAVE_CHUNK;
+            ok = host_pwrite(f, off, (const uint8_t *)v[i].p + at, k);
+            at += k; off += k;
+        }
+    ok = ok && (fsync(f) == 0 || host_ioerr_set(errno));
     if (close(f) != 0) ok = host_ioerr_set(errno);
     if (ok && rename(tmp, path) == 0) return 1;
     if (ok) host_ioerr_set(errno);
@@ -1887,6 +1895,16 @@ static void devices_setup(void)
     char d[1024];
     sandbox_collect();
     if (ctl_cfg.on) sandbox_add(g_snapdir, SBX_READ | SBX_WRITE | SBX_CREATE | SBX_DIR);   /* snapshot save/load */
+    if (ctl_cfg.on && cfg_file && drive_writable(0)) {
+        /* live snapshots (disk/disk_snap.h dsnap_live()): the VM folder's
+         * snapshots.cfg and its Snapshots folder - made now, as the rules
+         * let vslop make files there but not folders */
+        char s[1100];
+        sandbox_parent(cfg_file, d, sizeof d);
+        snprintf(s, sizeof s, "%s/%s", d, DSNAP_DIR);
+        host_dsnap.mkdir(s);
+        sandbox_add(d, SBX_READ | SBX_WRITE | SBX_CREATE | SBX_DIR);
+    }
     if (screenshot) { sandbox_parent(screenshot, d, sizeof d); sandbox_add(d, SBX_WRITE | SBX_CREATE); }
     /* -audio wav:FILE needs no rule: audio_start() opens it before the sandbox applies (AUD-23) */
     host_record_sandbox(ctl_cfg.on);   /* the capture folder, -record's */

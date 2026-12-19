@@ -322,7 +322,7 @@ int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void 
     FindClose(h);
     return 1;
 }
-int host_save_file(const char *path, const void *p, uint32_t n)
+int host_save_pieces(const char *path, const HostPiece *v, int nv)
 {
     /* AUD-13: a random temp name, CREATE_NEW (fails on any existing file or
      * link) and opened without following a reparse point: a pre-planted
@@ -337,7 +337,14 @@ int host_save_file(const char *path, const void *p, uint32_t n)
     }
     if (h == INVALID_HANDLE_VALUE) return host_ioerr_set(GetLastError());
     DWORD got = 0, e = 0;
-    BOOL ok = WriteFile(h, p, n, &got, NULL) && got == n && FlushFileBuffers(h);
+    BOOL ok = TRUE;
+    for (int i = 0; ok && i < nv; i++)
+        for (size_t at = 0; ok && at < v[i].n; at += got) {   /* WriteFile() takes a DWORD at a time */
+            DWORD k = v[i].n - at < HOST_SAVE_CHUNK ? (DWORD)(v[i].n - at) : HOST_SAVE_CHUNK;
+            got = 0;
+            ok = WriteFile(h, (const uint8_t *)v[i].p + at, k, &got, NULL) && got == k;
+        }
+    ok = ok && FlushFileBuffers(h);
     if (!ok) e = GetLastError() ? GetLastError() : ERROR_HANDLE_DISK_FULL;
     if (!CloseHandle(h) && ok) { ok = FALSE; e = GetLastError(); }
     if (ok && MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return 1;

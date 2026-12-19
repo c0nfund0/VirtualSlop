@@ -38,6 +38,7 @@
 #include <ws2tcpip.h>
 #include <iphlpapi.h>   /* types only: GetExtendedTcpTable is looked up at run time */
 #include <windows.h>
+#include <tlhelp32.h>
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shellapi.h>
@@ -144,9 +145,13 @@ static int ask(HWND owner, UINT flags, const char *fmt, ...)
     u2w(b, w, 2048);
     return MessageBoxW(owner, w, L"VirtualSlop VM Manager", flags);
 }
+static char g_st_said[300];   /* --selftest: the last note, for the watchdog */
 static void say(const char *fmt, ...)
 {
     va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g_st_said, sizeof g_st_said, fmt, ap);
+    va_end(ap);
     va_start(ap, fmt);
     vprintf(fmt, ap);
     va_end(ap);
@@ -1045,6 +1050,16 @@ static int vm_reset(const VmItem *it, char *err, size_t errn)
 }
 
 /* run a short command (vslop -create, -check-args), its output into out. Exit code, or -1. */
+/* --selftest: a vslop.exe that does not end in 90 s is stopped (its output so
+ * far is then read and shown), so one stuck command fails a check instead
+ * of holding the whole run */
+static volatile LONG g_rc_timed_out;
+static DWORD WINAPI rc_limit(LPVOID h)
+{
+    if (WaitForSingleObject((HANDLE)h, 90000) == WAIT_TIMEOUT) { InterlockedExchange(&g_rc_timed_out, 1); TerminateProcess((HANDLE)h, 124); }
+    CloseHandle((HANDLE)h);
+    return 0;
+}
 static long run_capture_exe(const wchar_t *exe, wchar_t *cmd, char *out, size_t outn)
 {
     SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
@@ -1065,6 +1080,14 @@ static long run_capture_exe(const wchar_t *exe, wchar_t *cmd, char *out, size_t 
         return -1;
     }
     CloseHandle(wr);
+    HANDLE lim = NULL;
+    if (g_selftest) {
+        HANDLE dup;
+        InterlockedExchange(&g_rc_timed_out, 0);
+        if (DuplicateHandle(GetCurrentProcess(), pi.hProcess, GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS) &&
+            !(lim = CreateThread(NULL, 0, rc_limit, dup, 0, NULL)))
+            CloseHandle(dup);
+    }
     size_t o = 0;
     for (;;) {
         char b[512];
@@ -1077,6 +1100,17 @@ static long run_capture_exe(const wchar_t *exe, wchar_t *cmd, char *out, size_t 
     WaitForSingleObject(pi.hProcess, 120000);
     DWORD code = 1;
     GetExitCodeProcess(pi.hProcess, &code);
+    if (lim) {
+        WaitForSingleObject(lim, INFINITE);
+        CloseHandle(lim);
+        if (g_rc_timed_out) {
+            char c8[600];
+            w2u(cmd, c8, sizeof c8);
+            printf("selftest: FAIL vslop.exe did not end in 90 s and was stopped: %s; its output: %s\n", c8, out);
+            fflush(stdout);
+            g_st_fail++;
+        }
+    }
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
     return (long)code;
@@ -2820,7 +2854,8 @@ static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 }
 
 /* ------------------------------------------------------- self-test */
-#define ST(c, ...) do { g_st_checks++; if (!(c)) { g_st_fail++; printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); fflush(stdout); } } while (0)
+static volatile int g_st_line;   /* the last check reached, for the watchdog */
+#define ST(c, ...) do { g_st_checks++; g_st_line = __LINE__; if (!(c)) { g_st_fail++; printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); fflush(stdout); } } while (0)
 
 static void pump(int ms, int (*done)(void))
 {
@@ -2961,6 +2996,59 @@ static DWORD WINAPI st_ctl_srv(LPVOID p)
         else break;
     }
     closesocket(s);
+    return 0;
+}
+
+/* --selftest's watchdog: a step that blocks (a dialog nobody answers, a
+ * shell call that waits) ends the run with where it stopped, instead of
+ * CI's job running into its own time limit with nothing printed */
+/* --selftest: processes it started (stand-in VMs, vslop.exe) that are still
+ * running at its end, and their children: named, stopped and counted as a
+ * failure. A runner's "Start-Process -Wait" waits for every one of them,
+ * so a leftover would hold CI's job until its time limit with nothing
+ * printed. Returns how many were left. */
+static int st_reap(void)
+{
+    DWORD mine[64];
+    int nm = 0, left = 0;
+    mine[nm++] = GetCurrentProcessId();
+    for (int round = 0; round < 8; round++) {   /* children, then theirs */
+        HANDLE sn = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (sn == INVALID_HANDLE_VALUE) break;
+        PROCESSENTRY32W pe;
+        pe.dwSize = sizeof pe;
+        int added = 0;
+        for (BOOL ok = Process32FirstW(sn, &pe); ok; ok = Process32NextW(sn, &pe)) {
+            int parent = 0, known = 0;
+            for (int i = 0; i < nm; i++) {
+                if (pe.th32ParentProcessID == mine[i]) parent = 1;
+                if (pe.th32ProcessID == mine[i]) known = 1;
+            }
+            if (!parent || known || nm >= 64) continue;
+            mine[nm++] = pe.th32ProcessID;
+            added++;
+            char name[MAX_PATH];
+            w2u(pe.szExeFile, name, sizeof name);
+            printf("selftest: FAIL a process the self-test started was still running at its end: %s (pid %lu); stopped\n", name, (unsigned long)pe.th32ProcessID);
+            HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pe.th32ProcessID);
+            if (h) { TerminateProcess(h, 1); CloseHandle(h); }
+            left++;
+        }
+        CloseHandle(sn);
+        if (!added) break;
+    }
+    fflush(stdout);
+    return left;
+}
+
+static DWORD WINAPI st_watchdog(LPVOID arg)
+{
+    (void)arg;
+    Sleep(15 * 60 * 1000);
+    st_reap();
+    printf("selftest: FAIL timed out after 15 minutes; the last check reached was at line %d, the last note: %s\n", g_st_line, g_st_said);
+    fflush(stdout);
+    ExitProcess(3);
     return 0;
 }
 
@@ -3633,16 +3721,39 @@ static int selftest(const wchar_t *libarg)
             } else {
                 say("note: no --snap-vslop: the snapshot actions are not run");
             }
-            int fs = -1;   /* a running VM: every action off, and why */
+            int fs = -1;   /* a running VM: Take and Restore through it (live), Delete off, and why */
             for (int q = 0; q < MAX_RUN; q++) if (!g_run[q].used) { fs = q; break; }
             if (fs >= 0) {
                 g_run[fs].used = 1;
                 wcscpy(g_run[fs].dir, g_vms[k].dir);
+                TreeView_SelectItem(tv, TreeView_GetRoot(tv));   /* a snapshot taken powered off */
                 sn_info(sd);
-                char why[300];
+                char why[400];
                 get_text8(sd, IDC_SN_REASON, why, sizeof why);
-                ST(!IsWindowEnabled(GetDlgItem(sd, IDC_SN_TAKE)) && strstr(why, "running"), "while the VM runs: no actions, and why: %s", why);
+                int sel = sn_selected(sd);
+                ST(IsWindowEnabled(GetDlgItem(sd, IDC_SN_TAKE)) && !IsWindowEnabled(GetDlgItem(sd, IDC_SN_DELETE)) &&
+                   (!sel || !IsWindowEnabled(GetDlgItem(sd, IDC_SN_RESTORE))) && strstr(why, "running") && strstr(why, "powered off"),
+                   "while the VM runs: Take on, Delete off (and Restore of a powered-off snapshot), and why: %s", why);
                 join_w(p, lib, L"snapshots-running.bmp"); save_bmp(sd, p);
+                if (g_sn_vslop[0]) {
+                    /* the take goes to "vslop snapshot DIR take": vslop.exe asks the VM it finds
+                     * running (running.pid: this process) through its control pipe - none here */
+                    wchar_t pf[WPATH];
+                    FILETIME c0, e0, k0, u0;
+                    GetProcessTimes(GetCurrentProcess(), &c0, &e0, &k0, &u0);
+                    char pl[64];
+                    int pn = snprintf(pl, sizeof pl, "%lu %llu\n", (unsigned long)GetCurrentProcessId(),
+                                      ((unsigned long long)c0.dwHighDateTime << 32) | c0.dwLowDateTime);
+                    join_w(pf, g_vms[k].dir, L"running.pid");
+                    write_file_w(pf, pl, (size_t)pn);
+                    SnTake t3 = { "Live one", "" };
+                    int before = g_sn.l.n;
+                    sn_take(sd, &t3);
+                    ST(wcsstr(g_sn_cmd, L" snapshot \"") && !wcsstr(g_sn_cmd, L"-snapshot") && wcsstr(g_sn_cmd, L" take \"Live one\"") &&
+                       strstr(g_sn.last, "without a control pipe") && g_sn.l.n == before,
+                       "a running VM's take goes through vslop snapshot and its control pipe: %ls -> %s (%d -> %d)", g_sn_cmd, g_sn.last, before, g_sn.l.n);
+                    DeleteFileW(pf);
+                }
                 g_run[fs].used = 0;
                 g_run[fs].dir[0] = 0;
             }
@@ -3835,6 +3946,8 @@ static int selftest(const wchar_t *libarg)
     upd_selftest(mw, lib);
     DestroyWindow(mw);
 
+    pump(500, NULL);   /* stand-ins told to stop get to exit */
+    g_st_fail += st_reap();
     if (g_st_fail) { printf("selftest: FAIL %d of %d checks\n", g_st_fail, g_st_checks); return 1; }
     printf("selftest: PASS %d checks\n", g_st_checks);
     return 0;
@@ -3882,6 +3995,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
             setvbuf(stdout, NULL, _IONBF, 0);
         } else if (AttachConsole(ATTACH_PARENT_PROCESS)) { freopen("CONOUT$", "w", stdout); freopen("CONOUT$", "w", stderr); }
         g_selftest = 1;
+        HANDLE wd = CreateThread(NULL, 0, st_watchdog, NULL, 0, NULL);
+        if (wd) CloseHandle(wd);
         int r = selftest(st_lib);
         fflush(stdout);
         return r;

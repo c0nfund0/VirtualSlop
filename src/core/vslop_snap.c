@@ -153,7 +153,9 @@ static int snap_virt_refused(int cpu, const CpuState *s)
     return 1;
 }
 
-static int snap_build_ex(SnapBuf *out, const CpuState *cpus)
+/* ram_inline 0: the RAM section's header only (its length, no bytes):
+ * snap_save_ex() writes the bytes from guest memory itself. */
+static int snap_build_ex(SnapBuf *out, const CpuState *cpus, int ram_inline)
 {
     snap_err[0] = 0;
     for (int i = 0; cpus && i < g_ncpu && i < 64; i++)
@@ -168,7 +170,7 @@ static int snap_build_ex(SnapBuf *out, const CpuState *cpus)
     uint64_t total = gpa_total();
     snap_pu32(&b, SNAP_T_RAM);
     snap_pu64(&b, total);
-    if (total) {
+    if (total && ram_inline) {
         uint8_t *at = snap_reserve(&b, (size_t)total);
         if (!at) { free(b.p); return snap_fail("out of memory for %llu MB of RAM", (unsigned long long)(total >> 20)); }
         gpa_save_all(at);
@@ -194,38 +196,49 @@ static int snap_build_ex(SnapBuf *out, const CpuState *cpus)
     *out = b;
     return 1;
 }
-int snap_build(SnapBuf *out) { return snap_build_ex(out, NULL); }
+int snap_build(SnapBuf *out) { return snap_build_ex(out, NULL, 1); }
 
 /* 1 = something is at path, even a file vslop cannot open (held
  * exclusively, no read access): save never replaces it. */
 int snap_exists(const char *path) { return host_path_exists(path); }
-/* host_save_file()'s length is a single uint32_t, same limit as
- * snap_load()'s host_pread(): refuse cleanly past it rather than repeat
- * the truncate-and-say-"OK" bug (bench report 18:13) the other way. */
+/* The device sections are built in memory under the device lock; the
+ * file is then written as three pieces - the header up to the RAM bytes,
+ * the RAM straight from guest memory (gpa_ram_span()), the rest - with
+ * the lock released. Guest RAM does not change meanwhile: every vCPU is
+ * parked and the control port holds them there for the whole save
+ * (ctl_snap_busy, src/ctl/control.c); machine_poll() runs only on CPU 0's
+ * way into the guest, and a disk or share request in flight was refused
+ * by snap_dev_check(). No copy of the RAM is made. */
 int snap_save_ex(const char *path, const CpuState *cpus)
 {
     snap_err[0] = 0;
-    if (gpa_total() > 0xFFF00000u) return snap_fail("RAM of 4 GB or more is not supported yet (one 32-bit file write)");
     if (snap_exists(path)) return snap_fail("the file already exists");
     SnapBuf out = { 0 };
     LOCK();   /* the devices still for the copy; not for the file write */
-    int built = snap_build_ex(&out, cpus);
+    int built = snap_build_ex(&out, cpus, 0);
     UNLOCK();
     if (!built) return 0;
+    uint64_t total = gpa_total(), size = out.n + total;
     /* Disk safety (src/disk/disk_guard.h): a snapshot must not be what
      * fills the host drive under the guest's disk - refused unless it fits
      * with the -disk-reserve to spare. A write that fails anyway leaves no
-     * partial file (host_save_file() writes NAME.new and renames it). */
+     * partial file (host_save_pieces() writes NAME.new and renames it). */
     char vol[512];
     uint64_t fr = host_free_space(path, vol, sizeof vol);
-    if (fr != UINT64_MAX && (fr < out.n || fr - out.n < g_disk_reserve)) {
+    if (fr != UINT64_MAX && (fr < size || fr - size < g_disk_reserve)) {
         free(out.p);
         return snap_fail("not enough free space on %s: the snapshot is %llu MB and %llu MB are to stay free "
-                         "(-disk-reserve); %llu MB free", vol, (unsigned long long)(out.n >> 20),
+                         "(-disk-reserve); %llu MB free", vol, (unsigned long long)(size >> 20),
                          (unsigned long long)(g_disk_reserve >> 20), (unsigned long long)(fr >> 20));
     }
+    const uint8_t *ramp = gpa_ram_span(0, total);
+    if (out.n < SNAP_RAM_AT || (total && !ramp) || total > SIZE_MAX) { free(out.p); return snap_fail("internal error (RAM layout)"); }
+    HostPiece v[3];
+    v[0].p = out.p; v[0].n = SNAP_RAM_AT;
+    v[1].p = ramp; v[1].n = (size_t)total;
+    v[2].p = out.p + SNAP_RAM_AT; v[2].n = out.n - SNAP_RAM_AT;
     host_io_error();
-    int ok = out.n <= 0xFFFFFFFFu && host_save_file(path, out.p, (uint32_t)out.n);
+    int ok = host_save_pieces(path, v, 3);
     free(out.p);
     if (ok) return 1;
     return snap_fail(host_io_error() == HOST_IO_FULL ? "could not write the file: host disk full (nothing was left behind)"
@@ -244,7 +257,9 @@ int snap_save(const char *path) { return snap_save_ex(path, NULL); }
  * truncated off the end is caught by the required-sections check. 0 =
  * refused; snap_err says why. */
 #define SNAP_NREQ 7   /* RAM and Stage 2's sections; the devices' are snap_sects[] */
-int snap_apply_ex(const uint8_t *buf, size_t sz, int apply, CpuState *cpus)
+/* ram_ext: buf is snap_open()'s - the RAM section's length is 0 there
+ * and its bytes are the file's (snap_load_ram()); else they are in buf. */
+static int snap_apply_core(const uint8_t *buf, size_t sz, int apply, CpuState *cpus, int ram_ext)
 {
     SnapRd r = { buf, sz, 0, 0 };
     uint32_t magic, version, rsz; uint64_t rhigh;
@@ -274,8 +289,8 @@ int snap_apply_ex(const uint8_t *buf, size_t sz, int apply, CpuState *cpus)
         int bit = -1;
         switch (tag) {
         case SNAP_T_RAM:
-            ok = len == gpa_total();
-            if (ok && apply) gpa_load_all(body.p);
+            ok = ram_ext ? len == 0 : len == gpa_total();
+            if (ok && apply && !ram_ext) gpa_load_all(body.p);
             bit = 0; break;
         case SNAP_T_PIC:  ok = snap_load_pic(&body, apply); bit = 1; break;
         case SNAP_T_PIT:  ok = snap_load_pit(&body, now, apply); bit = 2; break;
@@ -323,6 +338,8 @@ int snap_apply_ex(const uint8_t *buf, size_t sz, int apply, CpuState *cpus)
     if (apply) snap_dev_finish();
     return 1;
 }
+int snap_apply_ex(const uint8_t *buf, size_t sz, int apply, CpuState *cpus) { return snap_apply_core(buf, sz, apply, cpus, 0); }
+int snap_apply_file(const SnapFile *sf, int apply, CpuState *cpus) { return snap_apply_core(sf->buf, sf->n, apply, cpus, 1); }
 /* Both passes: refused files change nothing. */
 MAYBE_UNUSED static int snap_apply_cpus(const uint8_t *buf, size_t sz, CpuState *cpus)
 {
@@ -331,22 +348,136 @@ MAYBE_UNUSED static int snap_apply_cpus(const uint8_t *buf, size_t sz, CpuState 
 }
 int snap_apply(const uint8_t *buf, size_t sz) { return snap_apply_cpus(buf, sz, NULL); }
 
-/* Reads a snapshot file into memory (*buf is the caller's to free). */
+/* Reads a snapshot file into memory (*buf is the caller's to free). Its
+ * size is bounded before anything is allocated: this machine's RAM plus
+ * SNAP_DEV_BYTES_MAX for everything else (a larger file cannot be one this
+ * machine loads). Read in pieces of SNAP_READ_CHUNK (host_pread() takes
+ * 32 bits; a test makes it small). */
+#ifndef SNAP_READ_CHUNK
+#define SNAP_READ_CHUNK (1u << 30)
+#endif
 int snap_read(const char *path, uint8_t **buf, size_t *n)
 {
     HostFile f; int ro;
     snap_err[0] = 0;
     if (!host_open(&f, path, 0, &ro)) return snap_fail("cannot open the file");
-    uint64_t sz = host_size(f);
-    /* host_pread()'s length is a single uint32_t: a file at or past 4 GiB
-     * would need more than one read (bench report 18:13 - a `(uint32_t)sz`
-     * cast silently truncated it). Refused for now. */
-    if (sz < 8 || sz > 0xFFFFFFFFu) { host_close(f); return snap_fail(sz < 8 ? "not a vslop snapshot" : "files of 4 GB or more are not supported yet"); }
+    uint64_t sz = host_size(f), max = gpa_total() + SNAP_DEV_BYTES_MAX;
+    if (sz < 8 || sz > max || sz > SIZE_MAX) {
+        host_close(f);
+        return snap_fail(sz < 8 ? "not a vslop snapshot"
+                                : "the file is larger than a snapshot of this machine can be (%llu MB of RAM)",
+                         (unsigned long long)(gpa_total() >> 20));
+    }
     uint8_t *p = (uint8_t *)malloc((size_t)sz);
-    if (!p || !host_pread(f, 0, p, (uint32_t)sz)) { free(p); host_close(f); return snap_fail("cannot read the file"); }
+    int ok = p != NULL;
+    for (uint64_t at = 0; ok && at < sz; ) {
+        uint32_t k = sz - at < SNAP_READ_CHUNK ? (uint32_t)(sz - at) : SNAP_READ_CHUNK;
+        ok = host_pread(f, at, p + at, k);
+        at += k;
+    }
     host_close(f);
+    if (!p) return snap_fail("out of memory for the file (%llu MB)", (unsigned long long)(sz >> 20));
+    if (!ok) { free(p); return snap_fail("cannot read the file"); }
     *buf = p; *n = (size_t)sz;
     return 1;
+}
+/* DSN0 (vslop_snap.h) */
+static struct { int on; uint32_t snap; char file[40]; } snap_link;
+void snap_link_set(uint32_t snap, const char *file)
+{
+    snap_link.on = file != NULL;
+    snap_link.snap = snap;
+    snprintf(snap_link.file, sizeof snap_link.file, "%s", file ? file : "");
+}
+void snap_save_link(SnapBuf *out)
+{
+    if (!snap_link.on) return;
+    SnapBuf b = { 0 };
+    snap_pu32(&b, snap_link.snap);
+    snap_pbytes(&b, snap_link.file, (uint32_t)strlen(snap_link.file));
+    snap_section(out, SNAP_T_DSN, &b);
+}
+int snap_load_link(SnapRd *r, int apply)
+{
+    (void)apply;
+    uint32_t id = 0;
+    char f[40];
+    uint32_t n = 0;
+    if (!snap_gu32(r, &id) || !snap_gu32(r, &n) || n >= sizeof f || !snap_get(r, f, n)) return snap_fail("the snapshot is damaged (DSN0)");
+    f[n] = 0;
+    if (!snap_link.on) return snap_fail("this is the running state of a disk snapshot; restore it by the snapshot's name");
+    if (id != snap_link.snap || strcmp(f, snap_link.file)) return snap_fail("the state file is not this snapshot's");
+    return 1;
+}
+const char *snap_link_needed(void) { return snap_link.on ? "the state file is not this snapshot's (it names none)" : NULL; }
+
+/* A streamed load (the control port): everything but the RAM's bytes is
+ * read into sf->buf, with the RAM section's length set to 0, for
+ * snap_apply_file() to check (and later apply); the file stays open at
+ * the RAM for snap_load_ram(). The file must have the RAM section first,
+ * as every vslop writes it, of exactly this machine's size. 0 = refused
+ * (snap_err), nothing held. */
+int snap_open(const char *path, SnapFile *sf)
+{
+    int ro;
+    memset(sf, 0, sizeof *sf);
+    snap_err[0] = 0;
+    if (!host_open(&sf->f, path, 0, &ro)) return snap_fail("cannot open the file");
+    uint64_t sz = host_size(sf->f), total = gpa_total();
+    uint8_t h[SNAP_RAM_AT];
+    if (sz < SNAP_RAM_AT || !host_pread(sf->f, 0, h, SNAP_RAM_AT)) { host_close(sf->f); return snap_fail("not a vslop snapshot"); }
+    SnapRd r = { h, sizeof h, 0, 0 };
+    uint32_t magic, version, rsz, tag; uint64_t rhigh, len;
+    snap_gu32(&r, &magic); snap_gu32(&r, &version); snap_gu32(&r, &rsz); snap_gu64(&r, &rhigh);
+    snap_gu32(&r, &tag); snap_gu64(&r, &len);
+    int ok = 0;
+    if (magic != SNAP_MAGIC) snap_fail("not a vslop snapshot");
+    else if (version != SNAP_VERSION) snap_fail("snapshot format %u; this vslop reads format %u only", version, SNAP_VERSION);
+    else if (rsz != ram_size || rhigh != ram_high)
+        snap_fail("the snapshot has %llu MB of RAM, this machine %llu MB (-m)",
+                  (unsigned long long)(((uint64_t)rsz + rhigh) >> 20), (unsigned long long)(total >> 20));
+    else if (tag != SNAP_T_RAM || len != total || sz - SNAP_RAM_AT < total) snap_fail("the snapshot is damaged (RAM)");
+    else if (sz - SNAP_RAM_AT - total > SNAP_DEV_BYTES_MAX) snap_fail("the file is larger than a snapshot of this machine can be");
+    else ok = 1;
+    size_t rest = ok ? (size_t)(sz - SNAP_RAM_AT - total) : 0;
+    if (ok && !(sf->buf = (uint8_t *)malloc(SNAP_RAM_AT + rest))) ok = snap_fail("out of memory");
+    if (ok) {
+        memcpy(sf->buf, h, SNAP_RAM_AT);
+        memset(sf->buf + SNAP_RAM_AT - 8, 0, 8);   /* the RAM section's length: its bytes stay in the file */
+        sf->n = SNAP_RAM_AT + rest;
+        sf->ram_at = SNAP_RAM_AT;
+        for (size_t at = 0; ok && at < rest; ) {
+            uint32_t k = rest - at < SNAP_READ_CHUNK ? (uint32_t)(rest - at) : SNAP_READ_CHUNK;
+            ok = host_pread(sf->f, SNAP_RAM_AT + total + at, sf->buf + SNAP_RAM_AT + at, k);
+            if (!ok) snap_fail("cannot read the file");
+            at += k;
+        }
+    }
+    if (!ok) { free(sf->buf); sf->buf = NULL; host_close(sf->f); return 0; }
+    sf->open = 1;
+    return 1;
+}
+/* The RAM's bytes from the file straight into guest memory, in pieces of
+ * SNAP_READ_CHUNK, every vCPU parked. Call only after snap_apply_file(sf,
+ * 0) accepted the file. 0 = a read failed part-way: RAM is now partly the
+ * snapshot's and partly not (the caller marks the machine crashed). */
+int snap_load_ram(const SnapFile *sf)
+{
+    uint64_t total = gpa_total();
+    for (uint64_t at = 0; at < total; ) {
+        uint32_t k = total - at < SNAP_READ_CHUNK ? (uint32_t)(total - at) : SNAP_READ_CHUNK;
+        uint8_t *p = gpa_ram_span(at, k);
+        if (!p || !host_pread(sf->f, sf->ram_at + at, p, k))
+            return snap_fail("reading the snapshot's RAM failed at %llu MB", (unsigned long long)(at >> 20));
+        at += k;
+    }
+    return 1;
+}
+void snap_close(SnapFile *sf)
+{
+    if (sf->open) host_close(sf->f);
+    free(sf->buf);
+    memset(sf, 0, sizeof *sf);
 }
 MAYBE_UNUSED static int snap_load(const char *path)
 {
