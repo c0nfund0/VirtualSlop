@@ -545,6 +545,14 @@ static void upd_selftest(HWND mw, const wchar_t *lib)
     }
 
     /* the update dialog, for a stable release and for a development build */
+    /* real release notes run to several thousand characters (0.2.1's: 6690);
+     * the dialog must show them all, not an empty box */
+    {
+        size_t o = 0;
+        for (int k = 0; k < 200 && o + 40 < sizeof devjob.rel.notes; k++)
+            o += (size_t)snprintf(devjob.rel.notes + o, sizeof devjob.rel.notes - o, "- line %03d of a long note\n", k);
+        snprintf(devjob.rel.notes + o, sizeof devjob.rel.notes - o, "THE END");
+    }
     const UpdJob *jobs[2] = { &shown, &devjob };
     const wchar_t *names[2] = { L"dialog-update.bmp", L"dialog-update-dev.bmp" };
     for (int i = 0; i < 2; i++) {
@@ -557,6 +565,14 @@ static void upd_selftest(HWND mw, const wchar_t *lib)
         UST(i ? strstr(head, "development build") && strstr(head, "untested") : strstr(head, "VirtualSlop v9.9.9 is available (published 2026-12-20). You have v0.2.0.") != NULL,
             "update dialog head: %s", head);
         UST(i || !strncmp(notes, "## Added\r\n- A new thing", 22), "notes with CR LF: %s", notes);
+        if (i) {
+            int len = GetWindowTextLengthW(GetDlgItem(ud, IDC_UPD_NOTES));
+            wchar_t tail[16] = L"";
+            wchar_t *all = malloc(((size_t)len + 1) * sizeof *all);
+            if (all && GetDlgItemTextW(ud, IDC_UPD_NOTES, all, len + 1) >= 7) wcsncpy(tail, all + len - 7, 15);
+            free(all);
+            UST(len > 5000 && !wcscmp(tail, L"THE END"), "long notes shown in full: %d characters, ends \"%ls\"", len, tail);
+        }
         join_w(p, lib, names[i]);
         UST(save_bmp(ud, p), "update dialog picture");
         DestroyWindow(ud);

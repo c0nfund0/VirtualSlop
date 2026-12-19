@@ -166,9 +166,22 @@ static void get_text8(HWND dlg, int id, char *out, int n)
     size_t l = strlen(out);
     while (l && out[l - 1] == ' ') out[--l] = 0;
 }
+/* Any length: text that does not fit the stack buffer (release notes, logs)
+ * is converted into one of its own size; MultiByteToWideChar converts
+ * nothing at all when its buffer is too small. */
 static void set_text8(HWND dlg, int id, const char *s)
 {
     wchar_t w[WPATH];
+    int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
+    if (n > WPATH) {
+        wchar_t *big = malloc((size_t)n * sizeof *big);
+        if (big && MultiByteToWideChar(CP_UTF8, 0, s, -1, big, n)) {
+            SetDlgItemTextW(dlg, id, big);
+            free(big);
+            return;
+        }
+        free(big);
+    }
     u2w(s, w, WPATH);
     SetDlgItemTextW(dlg, id, w);
 }
