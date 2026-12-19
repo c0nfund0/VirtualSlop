@@ -1117,6 +1117,12 @@ static const char *const hdbus_values[4] = { NULL, "ide", "ahci", "virtio" };
 static const wchar_t *const hdbus_labels[4] = {
     L"Default (SATA with UEFI, else IDE)", L"IDE", L"SATA (AHCI)", L"virtio-blk (fastest; Windows: viostor first)" };
 
+/* Settings' "On a crash" (vslop -on-crash): the first is vslop's default
+ * (stop with a window or control port, else exit), not written */
+static const char *const oncrash_values[3] = { NULL, "stop", "exit" };
+static const wchar_t *const oncrash_labels[3] = {
+    L"Default", L"Stop: keep it for inspection", L"Exit vslop" };
+
 static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 {
     static VmItem *it;
@@ -1182,6 +1188,12 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             int hk = 0;
             for (int k = 1; k < 4; k++) if (hb && (!strcmp(hb, hdbus_values[k]) || (k == 2 && !strcmp(hb, "sata")))) hk = k;
             SendDlgItemMessageW(d, IDC_HDBUS, CB_SETCURSEL, hk, 0);
+            const char *oc = mgr_other_get(vm, "on-crash");
+            for (int k = 0; k < 3; k++) SendDlgItemMessageW(d, IDC_ONCRASH, CB_ADDSTRING, 0, (LPARAM)oncrash_labels[k]);
+            int ok_ = 0;
+            for (int k = 1; k < 3; k++) if (oc && !strcmp(oc, oncrash_values[k])) ok_ = k;
+            SendDlgItemMessageW(d, IDC_ONCRASH, CB_SETCURSEL, ok_, 0);
+            CheckDlgButton(d, IDC_VINPUT, mgr_other_get(vm, "virtio-input") ? BST_CHECKED : BST_UNCHECKED);
             SendDlgItemMessageW(d, IDC_VGA, CB_ADDSTRING, 0, (LPARAM)L"virtio-vga (default)");
             SendDlgItemMessageW(d, IDC_VGA, CB_ADDSTRING, 0, (LPARAM)L"Standard VGA only");
             SendDlgItemMessageW(d, IDC_VGA, CB_SETCURSEL, vga && !strcmp(vga, "std"), 0);
@@ -1291,11 +1303,14 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 int std = SendDlgItemMessageW(d, IDC_VGA, CB_GETCURSEL, 0, 0) == 1;
                 int close_sel = (int)SendDlgItemMessageW(d, IDC_CLOSE, CB_GETCURSEL, 0, 0);
                 int hb_sel = (int)SendDlgItemMessageW(d, IDC_HDBUS, CB_GETCURSEL, 0, 0);
+                int oc_sel = (int)SendDlgItemMessageW(d, IDC_ONCRASH, CB_GETCURSEL, 0, 0);
                 const char *was = mgr_other_get(&v, "vga");
                 if (!mgr_other_set(&v, "vga", std ? "std" : (was ? "virtio" : NULL)) ||
                     !mgr_other_set(&v, "display", IsDlgButtonChecked(d, IDC_HEADLESS) ? "none" : NULL) ||
                     !mgr_other_set(&v, "close", close_sel > 0 && close_sel < 4 ? close_values[close_sel] : NULL) ||
                     !mgr_other_set(&v, "hd-bus", hb_sel > 0 && hb_sel < 4 ? hdbus_values[hb_sel] : NULL) ||
+                    !mgr_other_set(&v, "on-crash", oc_sel > 0 && oc_sel < 3 ? oncrash_values[oc_sel] : NULL) ||
+                    !mgr_other_flag(&v, "virtio-input", IsDlgButtonChecked(d, IDC_VINPUT) == BST_CHECKED) ||
                     !mgr_other_set(&v, "uuid", uu[0] ? uu : NULL) ||
                     !mgr_other_set(&v, "guest-tools", IsDlgButtonChecked(d, IDC_TOOLS) ? gt : NULL)) {
                     ask(d, MB_OK | MB_ICONWARNING, "Too many other options in vm.cfg.");
@@ -2108,6 +2123,10 @@ static int selftest(const wchar_t *libarg)
            "settings dialog: closing the window = ask");
         ST(SendDlgItemMessageW(sd, IDC_HDBUS, CB_GETCURSEL, 0, 0) == 0 && SendDlgItemMessageW(sd, IDC_HDBUS, CB_GETCOUNT, 0, 0) == 4,
            "settings dialog: hard disk controller = default");
+        ST(SendDlgItemMessageW(sd, IDC_ONCRASH, CB_GETCURSEL, 0, 0) == 0 && SendDlgItemMessageW(sd, IDC_ONCRASH, CB_GETCOUNT, 0, 0) == 3 &&
+           !IsDlgButtonChecked(sd, IDC_VINPUT), "settings dialog: on a crash = default, no virtio-input");
+        SendDlgItemMessageW(sd, IDC_ONCRASH, CB_SETCURSEL, 2, 0);
+        CheckDlgButton(sd, IDC_VINPUT, BST_CHECKED);
         /* change them through the dialog: headless on, a new UUID, no guest tools, virtio, close to the background */
         CheckDlgButton(sd, IDC_HEADLESS, BST_CHECKED);
         SendDlgItemMessageW(sd, IDC_CLOSE, CB_SETCURSEL, 1, 0);
@@ -2127,6 +2146,13 @@ static int selftest(const wchar_t *libarg)
            "settings saved: display none, the new UUID, no guest tools, vga virtio, the rest kept");
         ST(sv && mgr_other_get(sv, "close") && !strcmp(mgr_other_get(sv, "close"), "background"), "settings saved: close = background");
         ST(sv && mgr_other_get(sv, "hd-bus") && !strcmp(mgr_other_get(sv, "hd-bus"), "virtio"), "settings saved: hd-bus = virtio");
+        ST(sv && mgr_other_get(sv, "on-crash") && !strcmp(mgr_other_get(sv, "on-crash"), "exit"), "settings saved: on-crash = exit");
+        {
+            static char cb[CFG_MAX_FILE];
+            char e2[200];
+            ST(sv && mgr_other_get(sv, "virtio-input") && !*mgr_other_get(sv, "virtio-input") && mgr_vm_write(sv, cb, sizeof cb, e2, sizeof e2) &&
+               strstr(cb, "\nvirtio-input\n") && strstr(cb, "\non-crash = exit\n"), "settings saved: virtio-input as a flag in vm.cfg");
+        }
         sd = NULL;
     }
     if (sd) DestroyWindow(sd);

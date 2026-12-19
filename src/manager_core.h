@@ -360,6 +360,15 @@ static int mgr_other_set(MgrVm *vm, const char *key, const char *val)
     return 1;
 }
 
+/* an option without a value (vm.cfg: a key alone, e.g. virtio-input): on or off */
+static int mgr_other_flag(MgrVm *vm, const char *key, int on)
+{
+    if (!on) return mgr_other_set(vm, key, NULL);
+    if (!mgr_other_set(vm, key, "")) return 0;
+    for (int i = 0; i < vm->nother; i++) if (!strcmp(vm->other[i].key, key)) vm->other[i].has_val = 0;
+    return 1;
+}
+
 static void mgr_preset(MgrVm *vm, int os, const char *ovmf)
 {
     snprintf(vm->os, sizeof vm->os, "%s", mgr_os_ids[os]);

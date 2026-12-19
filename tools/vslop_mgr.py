@@ -72,7 +72,7 @@ Rules start enforces (each instance is a vslop the guest may not escape):
     --disks or the instance's folder; writing (-hda, -fda, -tpm, -bios-vars, -create,
     -screenshot) in --disks or the instance's folder. A path is absolute, or
     relative to the instance's folder, or images:REL / disks:REL
-  - -share TAG=DIR[,ro]: DIR a folder below --disks (not --disks itself) or
+  - -share TAG=DIR[,ro][,reserve=MB]: DIR a folder below --disks (not --disks itself) or
     in the instance's folder; with ,ro below --images too; never holding or
     held by --protect, nor holding another running instance's files
   - nothing under --protect; no disk another running instance uses
@@ -436,13 +436,27 @@ class Manager:
         elif kind == "share":
             tag, eq, d = v.partition("=")
             if not eq or not re.match(r"^[A-Za-z0-9_.-]{1,36}$", tag):
-                raise Refused("-share TAG=DIR[,ro]: TAG is 1-36 of letters, digits, _ . -")
-            ro = d.endswith(",ro")
-            if ro:
-                d = d[:-3]
+                raise Refused("-share TAG=DIR[,ro][,reserve=MB]: TAG is 1-36 of letters, digits, _ . -")
+            ro, reserve = False, None
+            while True:    # options at the end, in any order, each once (as vslop reads them)
+                m = re.search(r",(ro|reserve=([^,]*))$", d)
+                if not m:
+                    break
+                if m.group(1) == "ro":
+                    if ro:
+                        raise Refused("-share: ,ro given twice")
+                    ro = True
+                else:
+                    if reserve is not None:
+                        raise Refused("-share: ,reserve= given twice")
+                    if not re.match(r"^[0-9]{1,7}$", m.group(2)):
+                        raise Refused("-share: reserve=MB takes a whole number of MB (0-9999999)")
+                    reserve = int(m.group(2))
+                d = d[:m.start()]
             if "," in d:
                 raise Refused("-share: ',' is not allowed in the folder name")
-            return "%s=%s%s" % (tag, self.resolve_dir(d, inst, ro), ",ro" if ro else "")
+            return "%s=%s%s%s" % (tag, self.resolve_dir(d, inst, ro), ",ro" if ro else "",
+                                  ",reserve=%d" % reserve if reserve is not None else "")
         elif kind == "agentmode":
             if v not in ("both", "to-guest", "from-guest", "off"):
                 raise Refused("%s: both, to-guest, from-guest or off" % opt)

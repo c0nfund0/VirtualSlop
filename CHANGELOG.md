@@ -19,7 +19,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   tools disc carries virtio-win's viostor driver (install.ps1 `-NoDisk`
   skips it). Snapshot section VBK0.
 - `-share TAG=DIR,reserve=MB`: the guest's writes to a shared folder fail
-  with "no space" while the host drive has less than MB free.
+  with "no space" while the host drive has less than MB free; vslop_mgr.py
+  passes it (MB a whole number).
+- vslop-manager Settings: "On a crash" (`-on-crash`) and "virtio keyboard
+  and tablet" (`-virtio-input`).
 
 ### Changed
 - The windows, `-screenshot` and the control port's `screen` show at

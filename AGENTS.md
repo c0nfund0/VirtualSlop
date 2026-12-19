@@ -682,8 +682,8 @@ Device status in one line each (Linux/KVM):
 - Shared folders (`-share TAG=DIR[,ro][,reserve=MB]`, 2026-12-17; WP-J
   2026-12-19: `,reserve=MB` free-space floor -> ENOSPC, one host descriptor
   budget with the NAT in `src/core/fd_budget.c` -> ENFILE, ASCII case
-  folding on Windows hosts; the host's vslop_mgr.py does not pass
-  `,reserve=` yet): virtio 1.x PCI
+  folding on Windows hosts; vslop_mgr.py passes `,reserve=` since
+  2026-12-19, the host's copy once reinstalled): virtio 1.x PCI
   transport in `src/dev/dev_virtio.c` (modern only, split queues, MSI-X + INTx;
   reusable: virtio-serial can sit on it) and virtio-fs (1AF4:105A, one
   device per share at slots 08h-0Fh) with a FUSE server in
