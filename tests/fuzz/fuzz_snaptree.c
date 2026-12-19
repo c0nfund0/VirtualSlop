@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * fuzz_snaptree.c - libFuzzer harness for snapshots.cfg, the list of a VM's
  * disk snapshots (src/disk/disk_snap.c: dsnap_parse(), on vm.cfg's lexer).

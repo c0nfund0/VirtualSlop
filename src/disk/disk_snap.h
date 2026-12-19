@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * disk_snap.h - disk snapshots of a VM folder, taken while the VM is
  * powered off (step 1 of the manager's snapshots; docs/VM_FORMAT.md

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # covers: src/disk/disk_snap.* src/disk/disk_snap_ops.c src/disk/vdi_diff.*
 # Disk snapshots (vslop -snapshot) with a real Linux guest on KVM: a VM
 # folder (vm.cfg names disk.img, a raw image, on virtio-blk), started with

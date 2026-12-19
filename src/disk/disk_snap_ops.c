@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * disk_snap_ops.c - vslop -snapshot VM list|take|restore|delete|repair:
  * the operations on a powered-off VM's disk snapshots (disk_snap.h).

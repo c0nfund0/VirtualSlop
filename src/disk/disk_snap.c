@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* disk_snap.c - snapshots.cfg: parse, check, write; the lookups disk_vdi.c
  * makes; -config's current state. See disk_snap.h. */
 #include "disk/disk_snap.h"

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * vdi_diff.h - writing VirtualBox differencing images (VDI type 4) for
  * vslop's disk snapshots (disk_snap.h): make one, point one at another

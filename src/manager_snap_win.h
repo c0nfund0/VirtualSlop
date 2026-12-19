@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * manager_snap_win.h - the manager's Snapshots window (toolbar button
  * "Snapshots"), included by src/manager_win.c (one translation unit).

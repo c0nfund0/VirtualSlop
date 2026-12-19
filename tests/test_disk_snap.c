@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * test_disk_snap.c - disk snapshots (src/disk/disk_snap*.c, vdi_diff.c)
  * driven the way vslop drives them, on real files, with no hypervisor.

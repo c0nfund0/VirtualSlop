@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* vdi_diff.c - see vdi_diff.h. */
 #include "disk/vdi_diff.h"
 #include "disk/disk_vdi.h"
