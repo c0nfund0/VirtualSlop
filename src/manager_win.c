@@ -3687,6 +3687,17 @@ static int selftest(const wchar_t *libarg)
             DWORD me = GetCurrentProcessId();
             HANDLE th = CreateThread(NULL, 0, st_ctl_srv, &c, 0, NULL);
             char e2[300] = "";
+            if (round == 0 && !tcp_port_owned_by(port, me) && GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version")) {
+                /* Some Wine versions (CI's Wine 9) list no owner pid in the TCP
+                 * table: the manager then refuses every port, which is the
+                 * safe side. The owner checks run natively (windows-native). */
+                ST(!ctl_tcp_cmd(port, "0123456789abcdef", me, "reset", e2, sizeof e2), "without owner pids every port is refused: %s", e2);
+                printf("selftest: note: this Wine lists no TCP owner pids; the control-port owner checks run on Windows only\n");
+                closesocket(c.l);
+                if (th) { WaitForSingleObject(th, 10000); CloseHandle(th); }
+                ST(!strstr(c.got, "0123456789abcdef"), "no token sent when the owner is unknown: [%s]", c.got);
+                break;
+            }
             if (round == 0) {
                 ST(tcp_port_owned_by(port, me) && !tcp_port_owned_by(port, me + 4), "the port's listener is this process");
                 ST(!ctl_tcp_cmd(port, "0123456789abcdef", me + 4, "reset", e2, sizeof e2) && strstr(e2, "not the VM's"), "another process's port refused: %s", e2);
