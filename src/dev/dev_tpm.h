@@ -87,7 +87,13 @@
 #define CRB_DATA_SIZE   (0x1000u - CRB_DATA)
 #define TPM_CTRL_AREA   (TPM_MMIO_BASE + CRB_CTRL_REQ)   /* for the ACPI TPM2 table */
 extern const char *g_tpm_path;
+extern int g_tpm_none;      /* -tpm none: no TPM, not even the default one */
 extern int g_tpm;
+/* The default TPM (machine_open_disks()): with -bios and -hda but no -tpm,
+ * the state goes in DISK.tpm (win11.img.tpm, DEV.vbox.tpm). why_not: the
+ * reason there is none (a read-only or -vbox-snapshot disk), said in a
+ * note; NULL: use it. A build without libtpms says so once and goes on. */
+void tpm_default(const char *disk, const char *why_not);
 #ifdef VSLOP_TPM
 #include <libtpms/tpm_library.h>
 #include <libtpms/tpm_error.h>

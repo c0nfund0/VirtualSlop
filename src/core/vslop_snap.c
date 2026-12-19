@@ -135,9 +135,29 @@ static int snap_load_cpu(SnapRd *r, uint32_t *cpu_out, CpuState *s)
  * (g_ncpu entries); NULL reads it here with cpu_state_get() (the tests).
  * The machine must be stopped (every CPU parked). 0 = refused: snap_err
  * says why; *out is untouched. */
+/* Nested virtualization (on by default since 2026-12-19): a CPU with
+ * VMX or SVM switched on (CR4.VMXE, EFER.SVME) holds state of the guest's
+ * own hypervisor that a snapshot does not carry - KVM keeps it apart
+ * (KVM_GET_NESTED_STATE: VMXON region, the VMCS or VMCB of a running L2,
+ * cached in the host), WHP has no call for it at all - so a load would
+ * hand the guest a hypervisor whose VMs or VMX operation are gone. Refused
+ * at save, with how to get out of it. 1 = refused (snap_err says why). */
+#define SNAP_CR4_VMXE  (1ull << 13)
+#define SNAP_EFER_SVME (1ull << 12)
+static int snap_virt_refused(int cpu, const CpuState *s)
+{
+    if (!(s->cr4 & SNAP_CR4_VMXE) && !(s->efer & SNAP_EFER_SVME)) return 0;
+    snap_fail("CPU %d has %s on: a hypervisor runs in the guest (nested virtualization) and its state cannot "
+              "be saved; stop it in the guest (its VMs, then e.g. rmmod kvm_intel / kvm_amd) or start vslop "
+              "with -nested off", cpu, (s->cr4 & SNAP_CR4_VMXE) ? "VMX (CR4.VMXE)" : "SVM (EFER.SVME)");
+    return 1;
+}
+
 static int snap_build_ex(SnapBuf *out, const CpuState *cpus)
 {
     snap_err[0] = 0;
+    for (int i = 0; cpus && i < g_ncpu && i < 64; i++)
+        if (snap_virt_refused(i, &cpus[i])) return 0;
     if (!snap_dev_check()) return 0;
     uint64_t now = host_ns();
     SnapBuf b = { 0 };
@@ -166,6 +186,7 @@ static int snap_build_ex(SnapBuf *out, const CpuState *cpus)
         if (cpus) { snap_save_cpu(&b, i, &cpus[i]); continue; }
         memset(tmp, 0, sizeof *tmp);
         if (!cpu_state_get(i, tmp)) { free(tmp); free(b.p); return snap_fail("cannot read CPU %d's state", i); }
+        if (snap_virt_refused(i, tmp)) { free(tmp); free(b.p); return 0; }
         snap_save_cpu(&b, i, tmp);
     }
     free(tmp);

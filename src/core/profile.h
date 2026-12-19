@@ -16,10 +16,12 @@
  *             -hda is refused under the profile
  *   off:      the PIIX3 IDE function and its ports, the e1000e, xHCI/USB,
  *             the std-VGA alone, the guest agent unless -agent (and its
- *             file transfer unless -agent-files), TCP listeners other
+ *             file transfer unless -agent-files), nested virtualization
+ *             (on by default elsewhere), the default TPM (-tpm FILE
+ *             still gives one), TCP listeners other
  *             than 127.0.0.1 (-control, -serial tcp:; loopback is kept
  *             with a warning, the instance manager uses it)
- *   refused:  -usb, -ide, -vga std, -fda, -hda (see above), -nested, -audio
+ *   refused:  -usb, -ide, -vga std, -fda, -hda (see above), -nested [on], -audio
  *             (HD Audio is an emulated DMA device),
  *             -noapic, -net user,host and ,model=e1000e, -share without
  *             ,ro, -control / -serial on another address than 127.x

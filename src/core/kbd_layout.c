@@ -9,11 +9,11 @@
 /* ------------------------------------------ typing text for a layout
  * -kbd LAYOUT: the keyboard layout the guest is set to, so that text typed
  * into it (Ctrl+Shift+V, the control port's "keys") comes out as written.
- * us (default: the BIOS key words above, unchanged) or fi (Finnish and
- * Swedish, as Windows and Linux lay them out). A character is a key - its
+ * fi (the default since 2026-12-19: Finnish and Swedish, as Windows and
+ * Linux lay them out) or us (the BIOS key words above, unchanged). A character is a key - its
  * set 1 make code, i.e. its place on a PC keyboard - with Shift and/or
  * AltGr held, and for a dead key a Space after it. */
-int g_kbd_fi;
+int g_kbd_fi = 1;
 #define KT_SHIFT 1
 #define KT_ALTGR 2
 #define KT_DEAD  4

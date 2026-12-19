@@ -76,8 +76,9 @@ int debug_on(const char *name, int *seen, int *on)
 struct xst_state xst;
 static int xt_dbg, xt_seen;
 int xt_on(void) { return debug_on("net", &xt_seen, &xt_dbg); }  /* dow: 0 = Sunday */
-/* -rtc utc: the CMOS clock shows UTC instead of the host's local time.
- * Windows expects local time there (the default); Linux distributions
- * normally expect UTC, and run hours off with local time. Read by each
- * platform's host_time(); set once from the command line. */
-int g_rtc_utc;
+/* -rtc utc (the default since 2026-12-19): the CMOS clock shows UTC;
+ * -rtc local: the host's local time, which Windows expects there (a
+ * Windows guest without it, or without RealTimeIsUniversal set, runs hours
+ * off). Linux distributions normally expect UTC. Read by each platform's
+ * host_time(); set once from the command line. */
+int g_rtc_utc = 1;

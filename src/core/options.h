@@ -27,7 +27,10 @@ typedef struct VmOpts {
     const char *tools_iso;   /* -guest-tools: the disc's file, NULL without */
     int ram_given;           /* -m was given (else -kernel picks its default) */
     int noapic;              /* -noapic: PIC only */
-    int nested;              /* -nested: VT-x/AMD-V for the guest */
+    int nested;              /* VT-x/AMD-V for the guest: on unless -nested off, -noapic or
+                              * -profile secure (set at the end of opts_parse()); the
+                              * platform turns it off where the host refuses it */
+    int nested_opt;          /* what the command line said: 0 nothing, 1 -nested [on], -1 -nested off */
 } VmOpts;
 extern VmOpts vm_opts;
 
@@ -68,8 +71,9 @@ typedef struct OptPlat {
     const char *(*guest_tools_default)(void);   /* -guest-tools without FILE */
 } OptPlat;
 
-/* -config, then every option, then -profile's checks (profile_finish());
- * a run needs something to boot. Returns -1 to go on, else the exit code
+/* -config, then every option, then -profile's checks (profile_finish())
+ * and the defaults that depend on other options (-nested); a run needs
+ * something to boot. Returns -1 to go on, else the exit code
  * main() returns (-version, -compact, -create, usage). argc and argv may be
  * replaced (by -config's lines). */
 int opts_parse(int *argc, char ***argv, const OptPlat *p);

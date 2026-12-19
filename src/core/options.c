@@ -60,6 +60,24 @@ static int opt_rtc(const char *v)
     else return 0;
     return 1;
 }
+/* -tpm FILE, or -tpm none: no TPM, not even the default one (tpm_default()) */
+static int opt_tpm(const char *v)
+{
+    if (!*v) return 0;
+    g_tpm_none = !strcmp(v, "none");
+    g_tpm_path = g_tpm_none ? NULL : v;
+    return 1;
+}
+/* -nested, -nested on, -nested off (the value is optional: vslop has no
+ * arguments that are not options, so a following on/off can only be it) */
+static int nested_option(int argc, char **argv, int *i)
+{
+    if (strcmp(argv[*i], "-nested")) return 0;
+    const char *v = *i + 1 < argc ? argv[*i + 1] : "";
+    if (!strcmp(v, "off")) { vm_opts.nested_opt = -1; ++*i; }
+    else { vm_opts.nested_opt = 1; if (!strcmp(v, "on")) ++*i; }
+    return 1;
+}
 static int opt_share(const char *v)
 {
     char err[200];
@@ -88,11 +106,15 @@ const OptDef opts_machine[] = {
           "  -noapic   no local or I/O APIC: interrupts through the PIC only\n"),
     OPT_V("-smp", opt_smp, "-smp must be between 1 and 64",
           "  -smp N    N virtual CPUs (default 1; needs the APIC)\n"),
-    OPT_F("-nested", &vm_opts.nested, 1,
-          WL("  -nested   nested virtualization (experimental): the guest gets VT-x or AMD-V and\n"
-             "            can run its own hypervisor (KVM, Hyper-V); needs the APIC\n",
-             "  -nested   nested virtualization (experimental): the guest gets VT-x or AMD-V\n"
-             "            if this host's kvm_intel/kvm_amd has nested=1\n")),
+    OPT_H(nested_option,                            /* -nested [on|off] */
+          WL("  -nested [on|off]  nested virtualization: the guest gets VT-x or AMD-V and can run\n"
+             "            its own hypervisor (Hyper-V, WSL2, KVM). On by default; off with -noapic,\n"
+             "            -profile secure or where this Windows refuses it (a note says so);\n"
+             "            -nested off: none. A snapshot cannot be saved while the guest has it on\n",
+             "  -nested [on|off]  nested virtualization: the guest gets VT-x or AMD-V if this\n"
+             "            host's kvm_intel/kvm_amd has nested=1 (else a note). On by default; off\n"
+             "            with -noapic or -profile secure; -nested off: none. A snapshot cannot\n"
+             "            be saved while the guest has it on\n")),
     OPT_S("-bios", &vm_opts.bios,
           WL("  -bios F   start firmware image F (e.g. OVMF.fd, UEFI) instead of the built-in BIOS;\n"
              "            the window shows its screen, this console its serial port\n",
@@ -149,11 +171,12 @@ const OptDef opts_machine[] = {
           "            no IDE, e1000e, USB; refuses options that would add them\n"),
     OPT_V("-kbd", opt_kbd, "-kbd: us or fi (Finnish/Swedish)",
           "  -kbd L    the guest's keyboard layout, for typing text into it (Ctrl+Shift+V,\n"
-          WL("            the control port's keys): us (default) or fi (Finnish/Swedish)\n",
-             "            -keys, the control port's keys): us (default) or fi (Finnish/Swedish)\n")),
+          WL("            the control port's keys): fi (Finnish/Swedish, the default) or us\n",
+             "            -keys, the control port's keys): fi (Finnish/Swedish, the default) or us\n")),
     OPT_V("-rtc", opt_rtc, "-rtc: utc or local",
-          "  -rtc R    the guest's hardware clock: local (default, as Windows expects) or\n"
-          "            utc (as Linux normally expects; local time puts it hours off)\n"),
+          "  -rtc R    the guest's hardware clock: utc (the default, as Linux and macOS expect)\n"
+          "            or local (as Windows expects: give Windows guests -rtc local, or their\n"
+          "            clock is hours off; or set RealTimeIsUniversal in the guest)\n"),
     OPT_V("-vga", opt_vga, "-vga: std or virtio",
           "  -vga V    display: virtio (default: virtio-vga, the standard VGA plus a virtio\n"
           "            GPU, 2D; Linux virtio_gpu, Windows viogpudo from -guest-tools; the\n"
@@ -161,9 +184,11 @@ const OptDef opts_machine[] = {
     OPT_V("-uuid", opt_uuid, "-uuid: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (hex digits)",
           "  -uuid U   the machine's UUID in SMBIOS (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx;\n"
           "            default all zeros, \"not set\"); keep it the same for one VM\n"),
-    OPT_S("-tpm", &g_tpm_path,
+    OPT_V("-tpm", opt_tpm, "-tpm: a file name, or none",
           "  -tpm F    TPM 2.0 (CRB interface, for UEFI and the OS); its permanent state\n"
-          "            (keys, NV memory) is kept in file F, created if missing\n"),
+          "            (keys, NV memory) is kept in file F, created if missing. Default with\n"
+          "            -bios and a writable -hda: F = the disk's name + .tpm (win11.img.tpm,\n"
+          "            DEV.vbox.tpm); -tpm none: no TPM\n"),
     OPT_H(agent_opt, AGENT_USAGE),                  /* -agent, -noagent, -agent-dir/-clip/-files */
     OPT_V("-share", opt_share, NULL,
           "  -share TAG=DIR[,ro][,reserve=MB]\n"
@@ -211,6 +236,22 @@ void opts_usage(const OptPlat *p)
     fflush(stdout);
 }
 
+/* -nested: on unless -nested off, and off where it cannot work (-noapic:
+ * WHP refuses nested virtualization without its local APIC; -profile
+ * secure leaves it out). An explicit -nested there is an error (the
+ * profile's check refuses it before this). The platform turns it off
+ * later where the host refuses it (vslop.c, vslop_kvm.c). */
+static void nested_default(void)
+{
+    vm_opts.nested = vm_opts.nested_opt >= 0;
+    if (!vm_opts.nested) return;
+    const char *why = vm_opts.noapic ? "-noapic" : g_profile_secure ? "-profile secure" : NULL;
+    if (!why) return;
+    if (vm_opts.nested_opt > 0) die("-nested and %s: nested virtualization needs the APIC (leave out one of them)", why);
+    vm_opts.nested = 0;
+    fprintf(stderr, "vslop: nested virtualization: off (%s)\n", why);
+}
+
 /* One table entry against argv[*i]: 1 = taken. */
 static int opt_try(const OptDef *o, int argc, char **argv, int *i)
 {
@@ -250,6 +291,7 @@ int opts_parse(int *argcp, char ***argvp, const OptPlat *p)
         if (!taken) { opts_usage(p); return 1; }
     }
     profile_finish(argc, argv);   /* -profile secure: checks the options, sets the devices */
+    nested_default();
     if (!vm_opts.hda && !vm_opts.fda && !vm_opts.cdrom && !vm_opts.kernel && !vm_opts.bios) { opts_usage(p); return 1; }
     return -1;
 }

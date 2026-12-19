@@ -886,8 +886,12 @@ clean; reproducers in `make test`).
 
 ## Guest agent: clipboard and file transfer (-agent, 2026-12-18)
 
-`-agent` (on by default with `-guest-tools`; `-noagent` turns it off)
-adds a virtio-serial port (`src/dev/dev_virtio_serial.c`) and a host-side
+`-agent` (on by default with `-guest-tools`; `-noagent` turns it off;
+**since 2026-12-19 on by default for every VM**, `-agent off` turns it
+off, still off under `-profile secure` unless `-agent`, so the port and
+the host side below are now part of every VM's attack surface, and files
+from a guest that runs an agent land in `vslop-transfer` in the working
+folder unless `-agent-files` says otherwise) adds a virtio-serial port (`src/dev/dev_virtio_serial.c`) and a host-side
 agent (`src/ctl/agent.c`, `src/ctl/agent_proto.c`) that exchanges the
 clipboard and files with a program in the guest. Design:
 docs/GUEST_AGENT.md. The guest, and so every byte on the port, is
@@ -967,7 +971,12 @@ reached from the guest, whatever bugs it has. What is left for the guest:
   virtio-net; the NAT with `restrict=internet` (no host, no LAN);
 - AHCI only when a CD-ROM is given (read-only ATAPI; an OS install needs
   it), and `-share` only read-only, the TPM only with `-tpm`.
-Refused under the profile: `-usb`, `-ide`, `-fda`, `-vga std`, `-nested`,
+Nested virtualization, on by default elsewhere since 2026-12-19, is off
+under the profile (`-nested off` accepted), and so is the default TPM:
+nested virtualization hands the guest the host hypervisor's VMX/SVM
+emulation (KVM's or Hyper-V's nested code, a past source of escapes), so
+an untrusted guest outside the profile should get `-nested off`.
+Refused under the profile: `-usb`, `-ide`, `-fda`, `-vga std`, `-nested [on]`,
 `-noapic`, `,host`, `model=e1000e`, writable shares, `-control` or
 `-serial tcp:` on any address but 127.x (loopback is kept, with a
 warning: any local program can connect; `-control` has its token,

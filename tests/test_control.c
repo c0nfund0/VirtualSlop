@@ -313,6 +313,8 @@ static void test_keys(void)
     KbdByte k[256];
     kq_r = kq_w = 0;
     stub_guest_reads = 1;   /* "keys" types on only while the guest takes them */
+    CHECK(g_kbd_fi == 1, "-kbd fi is the default (2026-12-19)");
+    g_kbd_fi = 0;           /* these expect the US layout (-kbd us); fi below */
     const char *r = cmd("keys ab\\r");
     unsigned n = kq_take(k, 256);
     CHECK(starts(r, "OK typed 3") && n == 6 && k[0].b == 0x1E && k[1].b == 0x9E && k[2].b == 0x30 && k[3].b == 0xB0 &&

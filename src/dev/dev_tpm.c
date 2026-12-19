@@ -13,7 +13,26 @@
 #define TPM_PPI_SIZE    0x400u
 
 const char *g_tpm_path;     /* -tpm FILE; NULL: no TPM */
+int g_tpm_none;             /* -tpm none */
 int g_tpm;                  /* the device exists (set by tpm_register) */
+
+void tpm_default(const char *disk, const char *why_not)
+{
+    if (g_tpm_path || g_tpm_none) return;
+    if (why_not) { fprintf(stderr, "vslop: no TPM: %s (-tpm FILE gives one anyway)\n", why_not); return; }
+#ifdef VSLOP_TPM
+    size_t n = strlen(disk);
+    char *p = (char *)malloc(n + 5);
+    if (!p) die("out of memory");
+    memcpy(p, disk, n);
+    memcpy(p + n, ".tpm", 5);
+    g_tpm_path = p;
+    fprintf(stderr, "vslop: TPM 2.0, state in %s (the default with -bios and -hda; -tpm none: no TPM)\n", p);
+#else
+    (void)disk;
+    fprintf(stderr, "vslop: no TPM: this build of vslop has none (built without libtpms); -tpm none hides this note\n");
+#endif
+}
 
 #ifdef VSLOP_TPM
 

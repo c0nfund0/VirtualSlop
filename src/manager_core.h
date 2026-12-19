@@ -46,9 +46,11 @@ typedef struct {
     char cdrom[MGR_PATH];
     char boot[8];                 /* e.g. "dc"; empty: vslop's default */
     char net[64];                 /* "user", "user,nohost"...; empty: no card */
-    int usb, nested;
-    char tpm[MGR_PATH];
-    char kbd[8];                  /* empty or "us": US; "fi" */
+    int usb;
+    int nested;                   /* 1 (vslop's default since 2026-12-19); 0: "nested = off" */
+    char tpm[MGR_PATH];           /* empty: vslop's default (DISK.tpm with UEFI and a disk,
+                                   * mgr_tpm_file()); "none": no TPM */
+    char kbd[8];                  /* empty: vslop's default (fi since 2026-12-19); "us"; "fi" */
     int control_port;             /* 0: no control port */
     char control_token[MGR_TOKEN + 1];
     char share[MGR_SHARES][MGR_PATH];  /* TAG=DIR[,ro] */
@@ -153,7 +155,7 @@ static int mgr_vm_item(void *ctx, int line, const char *key, const char *val, ch
     const CfgOpt *o = cfg_find_opt(key);
     if (!o) { snprintf(err, errn, "line %d: unknown option '%s'", line, key); return 0; }
     if (o->kind == CFG_GONE) return 1;   /* an option that no longer exists (sandbox): dropped at the next save */
-    if (o->kind != CFG_FLAG && o->kind != CFG_AUDIO && !val) { snprintf(err, errn, "line %d: '%s' needs a value", line, key); return 0; }
+    if (o->kind != CFG_FLAG && o->kind != CFG_ONOFF && o->kind != CFG_AUDIO && !val) { snprintf(err, errn, "line %d: '%s' needs a value", line, key); return 0; }
     int ok = 1;
     if (!strcmp(key, "name")) ok = mgr_copy(vm->name, sizeof vm->name, val);
     else if (!strcmp(key, "os")) ok = mgr_copy(vm->os, sizeof vm->os, val);
@@ -227,6 +229,7 @@ static int mgr_vm_parse(char *buf, size_t n, MgrVm *vm, char *err, size_t errn)
     memcpy(debug, vm->debug, sizeof debug);    /* manager.cfg's, read separately */
     memcpy(extra, vm->extra, sizeof extra);
     memset(vm, 0, sizeof *vm);
+    vm->nested = 1;                             /* vslop's default: on unless "nested = off" */
     memcpy(vm->debug, debug, sizeof debug);
     memcpy(vm->extra, extra, sizeof extra);
     if (n > CFG_MAX_FILE) { snprintf(err, errn, "larger than %d KB", CFG_MAX_FILE / 1024); return 0; }
@@ -271,7 +274,7 @@ static int mgr_vm_write(const MgrVm *vm, char *out, size_t outn, char *err, size
     if (vm->boot[0]) PUT("boot", vm->boot);
     if (vm->net[0]) PUT("net", vm->net);
     if (vm->usb) PUT("usb", NULL);
-    if (vm->nested) PUT("nested", NULL);
+    if (!vm->nested) PUT("nested", "off");      /* on is vslop's default */
     if (vm->tpm[0]) PUT("tpm", vm->tpm);
     if (vm->kbd[0]) PUT("kbd", vm->kbd);
     if (vm->control_port) {
@@ -374,14 +377,16 @@ static void mgr_preset(MgrVm *vm, int os, const char *ovmf)
 {
     snprintf(vm->os, sizeof vm->os, "%s", mgr_os_ids[os]);
     vm->bios[0] = vm->tpm[0] = vm->net[0] = 0;
-    vm->usb = vm->nested = 0;
-    mgr_other_set(vm, "rtc", NULL);               /* local time: Windows' and DOS's default */
+    vm->usb = 0;
+    vm->nested = 1;                               /* vslop's default */
+    mgr_other_set(vm, "rtc", NULL);               /* vslop's default: UTC */
     mgr_other_set(vm, "profile", NULL);
     if (os == MGR_OS_WIN11) {
         vm->ram_mb = 8192; vm->cpus = 2; vm->usb = 1;
         snprintf(vm->net, sizeof vm->net, "user");
         snprintf(vm->tpm, sizeof vm->tpm, "tpm.state");
         snprintf(vm->bios, sizeof vm->bios, "%s", ovmf ? ovmf : "");
+        mgr_other_set(vm, "rtc", "local");        /* Windows keeps the hardware clock in local time */
     } else if (os == MGR_OS_LINUX) {
         vm->ram_mb = 4096; vm->cpus = 2; vm->usb = 1;
         snprintf(vm->net, sizeof vm->net, "user");
@@ -393,6 +398,7 @@ static void mgr_preset(MgrVm *vm, int os, const char *ovmf)
         snprintf(vm->bios, sizeof vm->bios, "%s", ovmf ? ovmf : "");
         mgr_other_set(vm, "rtc", "utc");
         mgr_other_set(vm, "profile", "secure");
+        vm->nested = 0;                           /* not part of the profile (vslop turns it off anyway) */
     } else {
         vm->ram_mb = 512; vm->cpus = 1;
     }
@@ -671,6 +677,20 @@ static int mgr_service_args(const MgrVm *vm, const char *cfg, const char *sid, u
     return n;
 }
 
+/* The TPM state file vslop uses for this VM: vm->tpm, or - no tpm line,
+ * UEFI firmware and a disk, not -profile secure - its default, the disk's
+ * name + ".tpm" (tpm_default() in src/dev/dev_tpm.c), in buf. NULL: no TPM
+ * ("tpm = none", or no default). */
+static const char *mgr_tpm_file(const MgrVm *vm, char *buf, size_t n)
+{
+    const char *prof = mgr_other_get(vm, "profile");
+    if (!strcmp(vm->tpm, "none")) return NULL;
+    if (vm->tpm[0]) return vm->tpm;
+    if (!vm->bios[0] || !vm->hda[0] || (prof && !strcmp(prof, "secure"))) return NULL;
+    int w = snprintf(buf, n, "%s.tpm", vm->hda);
+    return w > 0 && (size_t)w < n ? buf : NULL;
+}
+
 /* What the service's account must be able to open, outside the VM's own
  * folder (which it gets whole, with write access): every file and folder
  * vm.cfg names, vslop.exe and the default guest tools disc. vmdir and exe
@@ -709,7 +729,8 @@ static int mgr_service_grants(const MgrVm *vm, const char *vmdir, const char *ex
     n = mgr_grant_add(g, n, max, vmdir, vm->bios, 0, 0);
     n = mgr_grant_add(g, n, max, vmdir, vm->hda, 1, 0);
     n = mgr_grant_add(g, n, max, vmdir, vm->cdrom, 0, 0);
-    n = mgr_grant_add_own(g, n, max, vmdir, vm->tpm, 1, 0, 1);
+    char tpmd[MGR_PATH];
+    n = mgr_grant_add_own(g, n, max, vmdir, mgr_tpm_file(vm, tpmd, sizeof tpmd), 1, 0, 1);
     for (int i = 0; i < vm->nshare; i++) {
         char d[MGR_PATH];
         const char *eq = strchr(vm->share[i], '=');
@@ -986,6 +1007,7 @@ static int mgr_vbox_parse(const char *buf, size_t n, const char *dir, MgrVbox *o
 static void mgr_vbox_to_vm(const MgrVbox *b, const char *ovmf, MgrVm *vm)
 {
     memset(vm, 0, sizeof *vm);
+    vm->nested = 1;
     snprintf(vm->name, sizeof vm->name, "%s", b->name);
     snprintf(vm->os, sizeof vm->os, "%s", b->tpm ? "windows11" : b->efi ? "linux" : "other");
     vm->ram_mb = b->ram_mb;
@@ -996,6 +1018,7 @@ static void mgr_vbox_to_vm(const MgrVbox *b, const char *ovmf, MgrVm *vm)
     if (b->nic) snprintf(vm->net, sizeof vm->net, "user");
     vm->usb = b->usb;
     if (b->tpm) snprintf(vm->tpm, sizeof vm->tpm, "tpm.state");
+    if (b->tpm) mgr_other_set(vm, "rtc", "local");   /* Windows: the hardware clock in local time */
     snprintf(vm->note, sizeof vm->note,
              "# Imported from VirtualBox. Its disk is used in place: never run this VM\n"
              "# in VirtualBox and in vslop at the same time.\n");

@@ -42,10 +42,10 @@ so there is nothing to conflict with, and it needs no kernel driver of its
 own. It uses a VirtualBox VM's disks and snapshots as they are.
 
 <p align="center">
-  <img src="bench/results/vslop-v2.png" width="600"
-       alt="vslop's window on Windows running the benchmark floppy: a text-mode table of results">
-  <br><sub>vslop's window on Windows running the benchmark floppy (2026-12-15, when the program was
-  still called vmmin). Results: <a href="bench/README.md">bench/README.md</a>.</sub>
+  <img src="docs/assets/vslop-ubuntu-desktop.png" width="720"
+       alt="vslop's window on Windows showing the Ubuntu 24.04 desktop">
+  <br><sub>Ubuntu 24.04 in vslop on Windows: UEFI, virtio-gpu display, USB tablet and
+  keyboard, 4 CPUs (2026-12-19).</sub>
 </p>
 
 ## Features
@@ -78,9 +78,7 @@ what has never run, is in [AGENTS.md](AGENTS.md) ("Current state") and
 | **VM manager window** (`vslop-manager.exe`) | not yet (Wine only) | - |
 | Secure device profile (`-profile secure`), virtio-input | not yet | yes |
 
-Benchmarks against VirtualBox (real-mode code only, so far):
-[bench/README.md](bench/README.md). How vslop compares with the other ways
-to run a VM on Windows:
+How vslop compares with the other ways to run a VM on Windows:
 [comparison](https://c0nfund0.github.io/VirtualSlop/compare.html).
 
 ## Requirements
@@ -123,7 +121,7 @@ is written), then start setup with UEFI and a TPM. The TPM's state is kept
 in a file of its own; keep it with the disk:
 
     vslop -create win11.img 65536
-    vslop -bios OVMF.fd -hda win11.img -cdrom Win11_23H2.iso -tpm win11.tpm ^
+    vslop -bios OVMF.fd -hda win11.img -cdrom Win11_23H2.iso -tpm win11.tpm -rtc local ^
           -m 8192 -smp 2 -usb -net user,model=e1000e
 
 Press a key when the firmware asks to boot from the CD. Afterwards, start
@@ -132,7 +130,7 @@ the split firmware and a variable store with Microsoft's keys (vslop
 creates `win11.vars` from the template on the first run):
 
     vslop -bios OVMF_CODE_4M.fd -bios-vars win11.vars -bios-vars-from OVMF_VARS_4M.ms.fd ^
-          -hda win11.img -tpm win11.tpm -m 8192 -smp 2 -usb -net user,model=e1000e
+          -hda win11.img -tpm win11.tpm -rtc local -m 8192 -smp 2 -usb -net user,model=e1000e
 
 **Boot a Linux live ISO:**
 
@@ -163,7 +161,6 @@ shared folders, the guest's clock).
 | [docs/STATE.md](docs/STATE.md) | Each feature's state in detail: tests, Windows runs, what never ran |
 | [docs/GUEST_AGENT.md](docs/GUEST_AGENT.md) | The guest agent |
 | [SECURITY.md](SECURITY.md) | Security reviews and their findings |
-| [bench/README.md](bench/README.md) | Benchmark method and results |
 
 ## Roadmap
 
