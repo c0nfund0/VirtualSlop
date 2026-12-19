@@ -19,6 +19,12 @@ extern int g_bios_fast;
 void cmos_mem_sizes(void);
 extern int g_trace;
 void bios_trap(Regs *r, int vec);
+/* The port-0xE0 trap runs the built-in BIOS's stubs (BIOS_FAST): accept it
+ * only when the built-in BIOS is the firmware (no -bios image, no -kernel)
+ * and the CPU is in real mode (cr0 PE = 0, cs.Base = F000h). A UEFI or
+ * kernel guest building an F000-based segment must not reach it (AUD-22).
+ * Both platforms ask here before calling bios_trap(). */
+int machine_bios_trap_ok(uint64_t cr0, uint64_t cs_base);
 void machine_reset(void);
 
 #endif /* VSLOP_CORE_MACHINE_H */

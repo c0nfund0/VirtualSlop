@@ -1,0 +1,654 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="" xml:lang="">
+<head>
+  <meta charset="utf-8" />
+  <meta name="generator" content="pandoc" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
+  <title>00_INDEX</title>
+  <style>
+    code{white-space: pre-wrap;}
+    span.smallcaps{font-variant: small-caps;}
+    span.underline{text-decoration: underline;}
+    div.column{display: inline-block; vertical-align: top; width: 50%;}
+    div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+    ul.task-list{list-style: none;}
+    pre > code.sourceCode { white-space: pre; position: relative; }
+    pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+    pre > code.sourceCode > span:empty { height: 1.2em; }
+    code.sourceCode > span { color: inherit; text-decoration: inherit; }
+    div.sourceCode { margin: 1em 0; }
+    pre.sourceCode { margin: 0; }
+    @media screen {
+    div.sourceCode { overflow: auto; }
+    }
+    @media print {
+    pre > code.sourceCode { white-space: pre-wrap; }
+    pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+    }
+    pre.numberSource code
+      { counter-reset: source-line 0; }
+    pre.numberSource code > span
+      { position: relative; left: -4em; counter-increment: source-line; }
+    pre.numberSource code > span > a:first-child::before
+      { content: counter(source-line);
+        position: relative; left: -1em; text-align: right; vertical-align: baseline;
+        border: none; display: inline-block;
+        -webkit-touch-callout: none; -webkit-user-select: none;
+        -khtml-user-select: none; -moz-user-select: none;
+        -ms-user-select: none; user-select: none;
+        padding: 0 4px; width: 4em;
+        color: #aaaaaa;
+      }
+    pre.numberSource { margin-left: 3em; border-left: 1px solid #aaaaaa;  padding-left: 4px; }
+    div.sourceCode
+      {   }
+    @media screen {
+    pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+    }
+    code span.al { color: #ff0000; font-weight: bold; } /* Alert */
+    code span.an { color: #60a0b0; font-weight: bold; font-style: italic; } /* Annotation */
+    code span.at { color: #7d9029; } /* Attribute */
+    code span.bn { color: #40a070; } /* BaseN */
+    code span.bu { } /* BuiltIn */
+    code span.cf { color: #007020; font-weight: bold; } /* ControlFlow */
+    code span.ch { color: #4070a0; } /* Char */
+    code span.cn { color: #880000; } /* Constant */
+    code span.co { color: #60a0b0; font-style: italic; } /* Comment */
+    code span.cv { color: #60a0b0; font-weight: bold; font-style: italic; } /* CommentVar */
+    code span.do { color: #ba2121; font-style: italic; } /* Documentation */
+    code span.dt { color: #902000; } /* DataType */
+    code span.dv { color: #40a070; } /* DecVal */
+    code span.er { color: #ff0000; font-weight: bold; } /* Error */
+    code span.ex { } /* Extension */
+    code span.fl { color: #40a070; } /* Float */
+    code span.fu { color: #06287e; } /* Function */
+    code span.im { } /* Import */
+    code span.in { color: #60a0b0; font-weight: bold; font-style: italic; } /* Information */
+    code span.kw { color: #007020; font-weight: bold; } /* Keyword */
+    code span.op { color: #666666; } /* Operator */
+    code span.ot { color: #007020; } /* Other */
+    code span.pp { color: #bc7a00; } /* Preprocessor */
+    code span.sc { color: #4070a0; } /* SpecialChar */
+    code span.ss { color: #bb6688; } /* SpecialString */
+    code span.st { color: #4070a0; } /* String */
+    code span.va { color: #19177c; } /* Variable */
+    code span.vs { color: #4070a0; } /* VerbatimString */
+    code span.wa { color: #60a0b0; font-weight: bold; font-style: italic; } /* Warning */
+  </style>
+</head>
+<body>
+<h1 id="independent-security-audit-virtualslop-v0.2.0">Independent Security Audit — VirtualSlop v0.2.0</h1>
+<h2 id="document-control">Document control</h2>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Field</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Report ID</td>
+<td>VS-AUDIT-2026-0.2.0</td>
+</tr>
+<tr class="even">
+<td>Project</td>
+<td>VirtualSlop — a small PC virtual machine for Windows (Windows Hypervisor Platform) and Linux (KVM)</td>
+</tr>
+<tr class="odd">
+<td>Repository</td>
+<td>https://github.com/c0nfund0/VirtualSlop</td>
+</tr>
+<tr class="even">
+<td>Product version under review</td>
+<td><strong>0.2.0</strong> (<code>src/version.h</code>: <code>VSLOP_VERSION_NUM "0.2.0"</code>; <code>CHANGELOG.md [0.2.0] - 2026-12-19</code>)</td>
+</tr>
+<tr class="odd">
+<td><strong>Commit under review (pinned)</strong></td>
+<td><strong><code>dafe81f595affee5a0d006ca67687c65daa2b901</code></strong></td>
+</tr>
+<tr class="even">
+<td>Branch</td>
+<td><code>bootstrap</code> (remote <code>HEAD</code> at review time; the commit CI was building/testing for the 0.2.0 release)</td>
+</tr>
+<tr class="odd">
+<td>Commit date</td>
+<td>2026-12-19 13:14:45 +0200 (author c0nfund0)</td>
+</tr>
+<tr class="even">
+<td>Review date</td>
+<td>2026-12-19</td>
+</tr>
+<tr class="odd">
+<td>Reviewer</td>
+<td>Independent security review (Mistral Vibe, AI-assisted manual source audit)</td>
+</tr>
+<tr class="even">
+<td>Classification</td>
+<td>Public (intended for storage in git, e.g. under <code>docs/audit/</code>)</td>
+</tr>
+<tr class="odd">
+<td>Codebase size</td>
+<td>~56,161 LOC in <code>src/</code> (C/H/Rust/asm); ~26,505 LOC in device emulators alone; 18 fuzz targets in <code>tests/fuzz/</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="commit-pinning-note">Commit pinning note</h3>
+<p>The review was performed on the tree at <code>dafe81f595affee5a0d006ca67687c65daa2b901</code>. When the review started, the remote <code>HEAD</code> was <code>90c6b13bbddf4f55da2ebec452e6f2c258806905</code>; the only delta between those two commits is 3 CI workflow files (<code>.github/workflows/{fuzz,linux-tests,release-build}.yml</code>, +12 lines), so <strong>every source-code finding below is identical for both commits</strong>. To reproduce the review exactly:</p>
+<div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true"></a><span class="fu">git</span> clone https://github.com/c0nfund0/VirtualSlop.git <span class="kw">&amp;&amp;</span> <span class="bu">cd</span> VirtualSlop</span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true"></a><span class="fu">git</span> checkout dafe81f595affee5a0d006ca67687c65daa2b901</span></code></pre></div>
+<p>Both security-fix branches (<code>security/sec-004-009-012-fixes</code>, <code>security/sec-007-008-fixes</code>) are merged into the reviewed commit (<code>git merge-base --is-ancestor</code> = yes for both).</p>
+<h2 id="contents">Contents</h2>
+<ol type="1">
+<li><a href="01_executive_summary.md">01 Executive summary</a></li>
+<li><a href="02_scope_methodology.md">02 Scope, threat model, methodology, limitations</a></li>
+<li><a href="03_findings_high.md">03 Findings — High severity</a></li>
+<li><a href="04_findings_medium.md">04 Findings — Medium severity</a></li>
+<li><a href="05_findings_low_info.md">05 Findings — Low and Info severity</a></li>
+<li><a href="06_prior_fixes.md">06 Verification of previously reported findings (SEC-001…013 etc.)</a></li>
+<li><a href="07_secure_design.md">07 Secure design decisions observed</a></li>
+<li><a href="08_code_quality.md">08 Code quality assessment</a></li>
+<li><a href="09_recommendations.md">09 Recommendations and remediation priorities</a></li>
+<li><a href="10_appendix.md">10 Appendix: severity rubric, files reviewed, stats</a></li>
+</ol>
+<h1 id="executive-summary">01 — Executive summary</h1>
+<p>VirtualSlop at commit <code>dafe81f</code> (v0.2.0) was audited with a deep, manual, line-by-line review of the host process attack surface: device emulators driven by a malicious guest (the primary threat — a VM escape equals host code execution with the user’s rights), parsers of untrusted files (disk images, snapshots, <code>.vbox</code>, configs), network listeners (control port, VNC, serial-TCP, gdbstub, USB/IP), the Windows VM manager and service, and the CI/release supply chain. Every previously documented finding (SEC-001…SEC-013 and follow-ups) was re-verified as fixed at this commit (see <a href="06_prior_fixes.md">06</a>).</p>
+<h2 id="finding-counts">Finding counts</h2>
+<table>
+<thead>
+<tr class="header">
+<th>Severity</th>
+<th>Count</th>
+<th>IDs</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Critical</td>
+<td>0</td>
+<td>—</td>
+</tr>
+<tr class="even">
+<td>High</td>
+<td>2</td>
+<td>AUD-01, AUD-02</td>
+</tr>
+<tr class="odd">
+<td>Medium</td>
+<td>5</td>
+<td>AUD-03, AUD-04, AUD-05, AUD-06, AUD-07</td>
+</tr>
+<tr class="even">
+<td>Low</td>
+<td>13</td>
+<td>AUD-08 … AUD-20</td>
+</tr>
+<tr class="odd">
+<td>Info</td>
+<td>5</td>
+<td>AUD-21 … AUD-25</td>
+</tr>
+</tbody>
+</table>
+<h2 id="headline-risks">Headline risks</h2>
+<ul>
+<li><strong>AUD-01 (High, CWE-416 use-after-free):</strong> in USB passthrough (<code>-usbdev</code>), the receiver thread reads USB/IP server data into a transfer buffer <em>after dropping the lock</em>; a hostile USB/IP server can complete that URB via <code>RET_UNLINK</code>/<code>RET_SUBMIT</code> timing so the vCPU thread frees the buffer mid-read — a heap UAF <strong>write</strong> with server-controlled bytes (up to 4 MB per TD). Plaintext TCP, so a LAN MitM qualifies as attacker. <code>src/dev/usb_pass.c:377-391</code>, <code>dev_xhci.c:613</code>.</li>
+<li><strong>AUD-02 (High, CWE-22/200 arbitrary file read):</strong> a malicious VM folder (differencing <code>.vdi</code> + <code>snapshots.cfg</code>) can name <strong>any absolute host path</strong> (e.g. <code>~/.ssh/id_rsa</code>) as a <code>raw</code> base image matched by UUID; vslop opens it and the guest reads it as disk sectors. <code>disk_vdi.c:447-462</code>, <code>disk_snap.c:49-58,480-492</code>.</li>
+<li><strong>AUD-03 (Medium):</strong> the write-side twin — snapshot ops and <code>.vbox</code> import open/chmod/merge arbitrary absolute paths outside the VM folder.</li>
+<li><strong>AUD-06 (Medium, supply chain):</strong> Windows release binaries are currently <strong>unsigned</strong> (the signing job in <code>release-build.yml</code> is a stub that fails if enabled, and packaging proceeds when it is skipped). Mitigated by SHA256SUMS + Sigstore build provenance + draft-only releases + a query-only updater, but Authenticode should be in place before publishing.</li>
+<li><strong>AUD-04/05 (Medium, DoS):</strong> virtio-fs and virtio-gpu lack the per-doorbell work budgets that virtio-blk/e1000e/AHCI already have — a malicious guest can stall all vCPU threads with one MMIO write (~1 GB of host I/O for virtio-fs; up to ~64 GB of memcpy per kick for virtio-gpu).</li>
+</ul>
+<h2 id="overall-posture">Overall posture</h2>
+<p>The core is in <strong>good shape for a 0.2.0</strong>: all 13 previously reported guest-escape-class bugs (SEC-001…013) are fixed and verified, every DMA path funnels through one wrap-safe guest-physical accessor, parsers are fail-closed and fuzzed, listeners default to loopback with random 128-bit tokens compared in constant time, the process sandbox is always on, and CI is disciplined (SHA-pinned actions, <code>permissions: {}</code>, hash-pinned third-party downloads, reproducible builds). No guest-escape memory-corruption bug was found in the device emulators at this commit. The realistic residual risks are (a) <strong>malicious VM folders/files</strong> (AUD-02/03), (b) the <strong>opt-in USB/IP path</strong> (AUD-01), (c) <strong>resource-exhaustion DoS</strong> where budgets are missing (AUD-04/05/08), and (d) release <strong>signing</strong> (AUD-06).</p>
+<h2 id="release-recommendation">Release recommendation</h2>
+<p><strong>Conditional go.</strong> Ship 0.2.0 with the existing “do not run guests you don’t trust” warning, but preferably after fixing AUD-01, AUD-02, AUD-03 (all have small, local fixes — see <a href="09_recommendations.md">09</a>) and either wiring signing (AUD-06) or documenting <code>sha256sum -c</code> / <code>gh attestation verify</code> as the required verification step. Details in <a href="09_recommendations.md">09</a>.</p>
+<h1 id="scope-threat-model-methodology-limitations">02 — Scope, threat model, methodology, limitations</h1>
+<h2 id="scope">Scope</h2>
+<p>In scope (host-side code of the released product plus its build/release pipeline):</p>
+<ul>
+<li><code>src/</code> — the <code>vslop</code> hypervisor process and the <code>vslop-manager</code> Windows GUI/service: BIOS (<code>src/bios/</code>), core VM machinery (<code>src/core/</code>), guest-driven devices (<code>src/dev/</code>: virtio-*, AHCI/ATA, e1000e, xHCI + USB passthrough, VGA/display, fw_cfg, pflash/UEFI vars, TPM), disk image parsers (<code>src/disk/</code>: VDI, differencing images, VirtualBox <code>.vbox</code>, snapshot registry <code>snapshots.cfg</code>, disk guard), control plane (<code>src/ctl/</code>: control socket, guest agent file-transfer/clipboard, VNC, gdbstub, serial-TCP), NAT (<code>src/net/</code>), host integration (<code>src/host/</code>: sandbox, filesystem backends for virtio-fs, recording/screenshot encoders), Windows manager (<code>src/manager_*.h</code>, <code>manager_win.c</code>, <code>service_win.h</code>, <code>win_acl.h</code>, attach viewer), KVM/WHP front-ends (<code>vslop_kvm.c</code>, <code>vslop.c</code>), Rust FFI (<code>src/rust/</code>).</li>
+<li><code>tools/</code> — <code>vslop_mgr.py</code> (test-bench instance manager with a TCP control port), <code>vslop_ctl.py</code>, <code>vslop_mgrctl.py</code>, release tooling (<code>release_tool.py</code>, <code>release/</code>, <code>fetch_*.sh</code>, <code>build_ovmf.sh</code>, <code>build_mingw_tpm.sh</code>, <code>third_party.lock</code>, <code>guest-tools.lock</code>).</li>
+<li><code>.github/workflows/</code> — all 7 workflows (linux-tests, windows-build, fuzz, dev-build, whp-bench, release-build, release).</li>
+<li><code>tests/</code> — including the 18 libFuzzer targets and the AHCI race harness.</li>
+</ul>
+<p>Out of scope: guest operating systems, the website (<code>docs/*.html</code> rendering), third-party code itself (libtpms, OpenSSL, SDL2, EDK2 — only how they are fetched/pinned/built was reviewed), and physical hardware.</p>
+<h2 id="threat-model">Threat model</h2>
+<ol type="1">
+<li><strong>Malicious guest</strong> (untrusted OS inside the VM) attacking the host process via MMIO/PIO, DMA structures, virtqueues, BIOS traps, network packets through the NAT, USB/IP, virtio-fs paths. A successful escape = host code execution with the user’s privileges.</li>
+<li><strong>Malicious files</strong> opened by the host user: <code>.vdi</code>/differencing chains, <code>snapshots.cfg</code>, <code>.vbox</code>, <code>vm.cfg</code>/<code>manager.cfg</code>, snapshot files, recorded captures.</li>
+<li><strong>Remote/local peers</strong> on listening sockets: control port, VNC, serial-TCP, gdbstub, USB/IP server port, <code>vslop_mgr.py</code> port, and the update-check HTTPS endpoint.</li>
+<li><strong>Supply chain</strong>: CI workflows, third-party downloads, release artifacts, update channel.</li>
+</ol>
+<h2 id="methodology">Methodology</h2>
+<ul>
+<li>Full manual review organized in six parallel tracks (disk parsers &amp; configs; control plane &amp; Python tools; NAT &amp; USB/IP &amp; xHCI; virtio + PCI devices; manager &amp; update &amp; CI; BIOS/core/sandbox/ host integration), with every reported line re-read and verified by the lead reviewer.</li>
+<li>Re-verification of <strong>all</strong> prior findings documented in <code>SECURITY.md</code> (SEC-001…013, NEW-<em>, R3-</em>, WP-*) against the pinned commit, including confirming the <code>security/*</code> fix branches are merged.</li>
+<li>Arithmetic auditing: every guest-controlled 32/64-bit value traced for overflow/wrap before use as a size/offset; all GPA→host translations checked against the single <code>gpa_ptr()</code> choke point.</li>
+<li>Threading review: lock discipline in device paths, the USB/IP sender/receiver threads, AHCI/TPM worker threads, control/VNC server threads.</li>
+<li>Static only: no dynamic exploitation was performed; the Windows/WHP paths were reviewed statically (no Windows host with WHP was available in the review environment).</li>
+</ul>
+<h2 id="limitations">Limitations</h2>
+<ul>
+<li>Point-in-time review of one commit (<code>dafe81f</code>); later commits are not covered.</li>
+<li>AI-assisted review: thorough but not a formal proof; fuzzing coverage exists in-repo (<code>tests/fuzz/</code>, run in CI) and complements this audit.</li>
+<li>The Windows Hypervisor Platform path (<code>vslop.c</code>) could not be executed here; its findings are from static analysis.</li>
+<li>Performance/timing claims (e.g. DoS magnitudes) are worst-case estimates from code, not measured.</li>
+</ul>
+<h1 id="findings-high-severity">03 — Findings: High severity</h1>
+<h2 id="aud-01-high-heap-use-after-free-write-in-usbip-passthrough-reply-path-hostile-usbip-server">AUD-01 — High — Heap use-after-free <strong>write</strong> in USB/IP passthrough reply path (hostile USB/IP server)</h2>
+<ul>
+<li><p><strong>CWE:</strong> CWE-416 (Use After Free); <strong>attacker:</strong> the USB/IP server (<code>-usbdev HOST:PORT</code>, default <code>127.0.0.1:3240</code>, plaintext TCP — a LAN MitM also qualifies), assisted by a guest keeping IN transfers in flight. <strong>precondition:</strong> <code>-usbdev</code> in use.</p></li>
+<li><p><strong>Locations:</strong> <code>src/dev/usb_pass.c:377-391</code> (<code>usb_pass_reply</code>), racing <code>src/dev/usb_pass.c:322-326</code> (<code>pass_tx</code> <code>ret_early</code> → <code>pass_done</code>), free at <code>src/dev/dev_xhci.c:613</code> (<code>xa_free</code> → <code>free(a-&gt;x.buf)</code>, reached from <code>xa_collect()</code> on the vCPU thread once <code>x-&gt;done</code> is set by <code>pass_done</code>, <code>usb_pass.c:128-137</code>).</p></li>
+<li><p><strong>Description:</strong> <code>usb_pass_reply()</code> validates <code>r.actual &lt;= x-&gt;len</code> under the lock, then <strong>drops the lock and reads <code>r.actual</code> bytes from the socket into <code>x-&gt;buf</code></strong>:</p>
+<div class="sourceCode" id="cb2"><pre class="sourceCode c"><code class="sourceCode c"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true"></a><span class="co">/* usb_pass.c:377-380 */</span></span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true"></a>UNLOCK();</span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true"></a><span class="co">/* The buffer is the device&#39;s until done is set; nothing else completes</span></span>
+<span id="cb2-4"><a href="#cb2-4" aria-hidden="true"></a><span class="co">   a sent URB while this thread lives (pass_thread_end() runs after it). */</span></span>
+<span id="cb2-5"><a href="#cb2-5" aria-hidden="true"></a><span class="cf">if</span> (dst &amp;&amp; !rd(ctx, dst, r.actual)) { ... }</span></code></pre></div>
+<p>The comment’s invariant is false: the sender thread’s <code>ret_early</code> path (set by a <code>RET_UNLINK</code> handler at <code>usb_pass.c:354</code>) calls <code>pass_done()</code> — which sets <code>x-&gt;done</code> and lets <code>xa_collect()</code> free <code>x-&gt;buf</code> — <strong>while the receiver is still blocked in <code>rd()</code></strong>. If the server dribbles the IN data, each <code>host_recv_wait</code> chunk writes server-controlled bytes into freed heap.</p></li>
+<li><p><strong>Impact:</strong> heap UAF write with attacker-controlled content and length (up to <code>XHCI_ASYNC_BYTES</code> = 4 MB per TD) in the host process → heap corruption, likely host code execution; at minimum a reliable crash. Requires the opt-in <code>-usbdev</code> feature and winning a race the server can retry indefinitely.</p></li>
+<li><p><strong>Fix:</strong> never free a buffer a receiver may still write into — read into a per-device bounce buffer and copy into <code>x-&gt;buf</code> under the lock, or add a per-URB <code>rx_active</code> flag and defer the free in <code>xa_collect()</code>/<code>xa_free()</code> until <code>done &amp;&amp; !rx_active</code> (or refcount the <code>XhciAsync</code>).</p></li>
+</ul>
+<h2 id="aud-02-high-snapshots.cfg-raw-image-uuid-indirection-reads-an-arbitrary-host-file-into-the-guest">AUD-02 — High — <code>snapshots.cfg</code> raw-image UUID indirection reads an arbitrary host file into the guest</h2>
+<ul>
+<li><strong>CWE:</strong> CWE-22 / CWE-200 (arbitrary file read); <strong>attacker:</strong> a malicious VM folder the user opens (<code>vslop -hda shipped.vdi</code> or <code>-config vm.cfg</code>).</li>
+<li><strong>Locations:</strong> <code>src/disk/disk_vdi.c:447-462</code> (<code>vdi_open_parent</code> step 0), <code>src/disk/disk_snap.c:49-58</code> (<code>dsnap_resolve</code> returns absolute paths unchanged), <code>src/disk/disk_snap.c:480-492</code> (<code>dsnap_near_image</code> matches any cfg image by UUID), <code>src/disk/disk_vdi.c:419-445</code> (<code>vdi_raw_level</code> checks only size, and mtime when non-zero).</li>
+<li><strong>Description:</strong> a differencing VDI’s header carries a parent <code>link</code> UUID. <code>vdi_open_parent</code> first looks that UUID up in any <code>snapshots.cfg</code> found near the image; if the matching <code>image = ID,PARENT,raw,{UUID},SIZE,MTIME,PATH</code> line is <code>raw</code>, the <strong>PATH is opened as the raw base disk</strong>. <code>ds_check()</code> validates only the cfg’s own parent chain, never that the <code>link</code> UUID inside the VDI file corresponds to a cfg entry that is actually an ancestor — so an attacker ships a cfg with an unreferenced <code>raw</code> entry pointing at e.g. <code>/home/user/.ssh/id_rsa</code> (mtime <code>0</code> skips the stamp check), plus a differencing VDI whose header <code>link</code> is that entry’s UUID. The guest then reads the first <code>child-&gt;size</code> bytes of any user-readable host file as disk sectors — silent disclosure of SSH keys, browser profiles, or other VMs’ <code>vm.cfg</code> control tokens.</li>
+<li><strong>Fix:</strong> confine every cfg/registry-resolved path to the VM folder (reject absolute paths and any normalized path escaping the folder via <code>realpath</code> prefix check), and require that the image found by UUID is a genuine ancestor of <code>child</code> in the cfg’s parent-id chain (and that a raw base’s path equals the <code>disk</code> line it serves).</li>
+</ul>
+<h1 id="findings-medium-severity">04 — Findings: Medium severity</h1>
+<h2 id="aud-03-medium-unconfined-registrycfg-paths-arbitrary-path-write-chmod-and-merge-outside-the-vm-folder">AUD-03 — Medium — Unconfined registry/cfg paths: arbitrary-path write, chmod and merge outside the VM folder</h2>
+<ul>
+<li><strong>CWE:</strong> CWE-22 (write side of AUD-02); <strong>attacker:</strong> malicious VM folder (<code>.vbox</code> or <code>vm.cfg</code> + <code>snapshots.cfg</code>).</li>
+<li><strong>Locations:</strong> <code>src/disk/disk_vdi.c:59-63</code> (<code>vdi_is_abs</code> deliberately accepts absolute paths), <code>disk_vdi.c:694-708</code> (top image reopened <strong>for writing</strong>), <code>src/disk/disk_snap.c:49-58</code> (<code>dsnap_resolve</code>), <code>src/disk/disk_snap_ops.c:162-172</code> (<code>ds_lock</code> opens the top path exclusively for writing), <code>:534</code> (<code>set_readonly(p,1)</code>), <code>:606-610</code> (<code>set_readonly(pi,0)</code> + <code>vdi_merge</code>), <code>src/host/host_posix.c:283-288</code> (<code>hds_set_readonly</code> = stat+chmod on any path).</li>
+<li><strong>Impact:</strong> running any <code>-snapshot</code> op on a malicious folder opens an arbitrary absolute path for writing (exclusive lock → DoS), merges host data into it, and toggles its permission bits (chmod +w/−w on arbitrary files). Booting a malicious <code>.vbox</code> uses its <code>location</code> as a read-write disk. Also yields a file-existence/UUID oracle on arbitrary paths. Note <code>ds_delete_file</code> (<code>disk_snap_ops.c:248-251</code>) already confines <em>deletion</em> — the other ops lack the equivalent.</li>
+<li><strong>Fix:</strong> same confinement as AUD-02 — resolve registry/cfg paths only inside the VM folder (opt-in escape hatch), applied in <code>vdi_vb_path</code>, the ops’ <code>dsnap_resolve</code> callers, <code>ds_lock</code>, <code>set_readonly</code>, <code>vdi_merge</code> targets.</li>
+</ul>
+<h2 id="aud-04-medium-virtio-fs-has-no-per-doorbell-work-budget-guest-host-dos-under-the-device-lock">AUD-04 — Medium — virtio-fs has no per-doorbell work budget (guest → host DoS under the device lock)</h2>
+<ul>
+<li><strong>CWE:</strong> CWE-400; <strong>attacker:</strong> malicious guest with the virtio-fs driver.</li>
+<li><strong>Locations:</strong> <code>src/dev/dev_virtiofs.c:965-973</code> (<code>vfs_notify</code> loops <code>VFS_QSIZE</code> = 1024 requests, each served synchronously under <code>LOCK()</code>), <code>:938-939</code> (request ≤ 1 MB), <code>:701/:718</code> (READ/WRITE up to <code>VFS_MAX_IO</code> = 1 MB of host I/O), <code>:833-838</code> (readdir seek rewinds to entry 0), <code>src/host/host_fs_posix.c:300-304</code> (one <code>fstatat</code> per READDIRPLUS entry, ~7,000 per MB).</li>
+<li><strong>Impact:</strong> one MMIO doorbell can drive ~1 GB of host disk I/O and millions of syscalls, stalling every vCPU thread and the UI/control port; repeatable indefinitely.</li>
+<li><strong>Fix:</strong> add a per-kick byte/count budget with a <code>more</code> flag serviced from a poll, mirroring <code>vblk_poll</code> (<code>dev_virtio_blk.c:248,283-302</code>, 32 MB cap); cap the readdir seek walk or make the cookie an opaque host offset.</li>
+</ul>
+<h2 id="aud-05-medium-virtio-gpu-has-no-per-doorbell-byte-budget-guest-host-dos-under-the-lock">AUD-05 — Medium — virtio-gpu has no per-doorbell byte budget (guest → host DoS under the lock)</h2>
+<ul>
+<li><strong>CWE:</strong> CWE-400; <strong>attacker:</strong> malicious guest with the virtio-gpu driver.</li>
+<li><strong>Locations:</strong> <code>src/dev/dev_virtio_gpu.c:339-352</code> (<code>vgpu_notify</code> loops <code>VGPU_QSIZE</code> = 256 commands under <code>LOCK()</code>), <code>:170-188</code> (<code>TRANSFER_TO_HOST_2D</code> copies a whole resource, ≤ <code>VGPU_MEM_BUDGET</code> 256 MB, per command; rect math itself is correct 64-bit).</li>
+<li><strong>Impact:</strong> 256 commands × up to 256 MB of memcpy ≈ up to ~64 GB of copying per single doorbell — a multi-second host stall, repeatable. Memory-safe; availability only.</li>
+<li><strong>Fix:</strong> per-kick byte budget with continuation (same pattern as AUD-04); optionally cap <code>h*row</code> per transfer.</li>
+</ul>
+<h2 id="aud-06-medium-windows-release-binaries-are-unsigned-signing-step-is-a-stub">AUD-06 — Medium — Windows release binaries are unsigned (signing step is a stub)</h2>
+<ul>
+<li><strong>CWE:</strong> CWE-494 (supply chain); <strong>locations:</strong> <code>.github/workflows/release-build.yml:181-193</code> (<code>sign:</code> job: <code>if: vars.SIGNING == …</code> then <code>echo "::error::…no signing step exists yet"; exit 1</code>; <code>package:</code> proceeds when <code>sign</code> is <code>skipped</code>).</li>
+<li><strong>Impact:</strong> every <code>vslop-*-windows-x64*.zip</code> currently ships without an Authenticode signature. A user fetching the zip from a mirror or a MITM’d plain-HTTP page has no signature to verify. Mitigations that do exist: <code>SHA256SUMS</code>, Sigstore build-provenance attestations, draft-only release with human review, reproducible packaging, and — structurally — the manager <strong>never downloads or installs anything</strong> (update check is query-only over verified TLS to <code>api.github.com</code>), so the update channel cannot be turned into a trojan installer.</li>
+<li><strong>Fix:</strong> wire the signing service (SignPath / Azure Artifact Signing / OV cert) into the <code>sign</code> job before publishing v0.2.0; optionally have the manager warn when the <code>vslop.exe</code> beside it is unsigned; document <code>sha256sum -c SHA256SUMS</code> / <code>gh attestation verify</code> as the required check until then.</li>
+</ul>
+<h2 id="aud-07-medium-vm-library-folders-are-not-re-acld-on-scanliststart-local-information-disclosure-option-injection">AUD-07 — Medium — VM library folders are not re-ACL’d on scan/list/start (local information disclosure / option injection)</h2>
+<ul>
+<li><strong>CWE:</strong> CWE-732 (incorrect permission assignment); <strong>attacker:</strong> another local user on a shared or ACL-less library location.</li>
+<li><strong>Locations:</strong> <code>src/manager_win.c:303-315</code> (<code>vm_dir_private</code>, called only at <code>:312</code> vm_save, <code>:999</code> create, <code>:1934</code> import, <code>:2304</code> ic_import) — <strong>not</strong> in <code>scan_library()</code> (<code>:331</code>), <code>list_refresh()</code> (<code>:423</code>), or <code>vm_start()</code> (<code>:630</code>). The code comment says it is done “once for a folder from an older manager”, but that only happens incidentally via <code>vm_save()</code>.</li>
+<li><strong>Impact:</strong> if the library sits where other users can read/write (the code’s own threat note names <code>D:\VMs</code>): (a) another user reads <code>vm.cfg</code> → obtains the <code>-control</code> token (full control of the VM if a TCP control port is configured); (b) if they can write <code>manager.cfg</code>, they set <code>extra = -share x=C:\Users\&lt;owner&gt;</code> (only <code>-config</code>/<code>-create</code> are blocked, <code>manager_core.h</code> <code>mgr_extra_ok</code>) — the VM then runs <strong>as the owner</strong> with a share into the owner’s folder.</li>
+<li><strong>Fix:</strong> call <code>vm_dir_private(dir)</code> best-effort for every VM folder in <code>scan_library()</code> (ignore on FAT) and again in <code>vm_start()</code> before spawning.</li>
+</ul>
+<h1 id="findings-low-and-info-severity">05 — Findings: Low and Info severity</h1>
+<h2 id="low">Low</h2>
+<table>
+<colgroup>
+<col style="width: 25%" />
+<col style="width: 25%" />
+<col style="width: 25%" />
+<col style="width: 25%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>ID</th>
+<th>Title</th>
+<th>Location</th>
+<th>Notes / fix</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>AUD-08</td>
+<td>virtio-net TX per-kick budget is ~16× the e1000e one (DoS)</td>
+<td><code>src/dev/dev_virtio_net.c:147-170</code></td>
+<td>4 passes × 256 pkts ≈ 64 MB memcpy + 1024 host sends per doorbell under lock, vs <code>E1K_TX_WORK_MAX</code> 4 MB (<code>dev_e1000e.c:379</code>). Add a byte budget with <code>tx_more</code> continuation.</td>
+</tr>
+<tr class="even">
+<td>AUD-09</td>
+<td><code>-serial tcp:</code> on non-loopback without a token is only a warning</td>
+<td><code>src/ctl/serial_tcp.c:159-162</code></td>
+<td><code>-vnc</code> hard-refuses the same case (<code>vnc.c</code> <code>vnc_parse_opt</code>); make serial refuse too (foot-gun asymmetry).</td>
+</tr>
+<tr class="odd">
+<td>AUD-10</td>
+<td>VNC security type “None” on loopback is reachable cross-VM</td>
+<td><code>src/ctl/vnc.c:233-241</code></td>
+<td>With <code>-net user,host</code> a guest reaches <code>10.0.2.2:5900</code> = host 127.0.0.1 and gets keyboard+mouse+screen of any passwordless VNC. Warn on passwordless loopback; require password when <code>,host</code> is on.</td>
+</tr>
+<tr class="even">
+<td>AUD-11</td>
+<td>Control listener: single session, 10 s unauth window, no per-source rate limit</td>
+<td><code>src/ctl/control.c:1136-1170</code></td>
+<td>When bound non-loopback, a remote peer can starve the slot with idling connections and gets ~5 token guesses/s (200 ms wrong-token sleep). Cap unauth connections; rate-limit per source. Token itself is a random 128-bit value compared constant-time — no bypass.</td>
+</tr>
+<tr class="odd">
+<td>AUD-12</td>
+<td><code>vslop_ctl.py gdb-proxy</code> accepts hostnames starting with <code>127.</code></td>
+<td><code>tools/vslop_ctl.py:322-339</code></td>
+<td><code>127.evil.com</code> passes <code>startswith("127.")</code>; if DNS resolves it off-loopback, the tokenless gdb relay binds publicly. Resolve first and require <code>ipaddress.ip_address(...).is_loopback</code>, or accept literal IPs only.</td>
+</tr>
+<tr class="even">
+<td>AUD-13</td>
+<td><code>host_save_file()</code> writes via predictable <code>NAME.new</code> following symlinks/reparse points</td>
+<td><code>src/vslop_kvm.c:286-297</code>, <code>src/vslop.c:325-329</code></td>
+<td>POSIX: <code>open(...O_CREAT\|O_TRUNC...)</code> without <code>O_EXCL\|O_NOFOLLOW</code>; Windows: <code>CREATE_ALWAYS</code> without <code>FILE_FLAG_OPEN_REPARSE_POINT</code>. A local attacker pre-plants <code>state.new → ~/.ssh/authorized_keys</code> in a writable dir (e.g. <code>-tpm /tmp/state.tpm</code>). SEC-013 residual. Fix: <code>O_EXCL\|O_NOFOLLOW</code> + random suffix / <code>CREATE_NEW</code> + reparse-point open. Inconsistent with <code>vlp_spawn</code>/<code>rec_create</code>, which do it right.</td>
+</tr>
+<tr class="odd">
+<td>AUD-14</td>
+<td><code>-m</code> unbounded: <code>mb &lt;&lt; 20</code> wraps near 2^44</td>
+<td><code>src/core/options.c:43</code>, <code>src/core/base.c:28-33</code></td>
+<td><code>ram_set_mb(2^44-1)</code> makes <code>total</code> wrap so the allocation (3 MB) &lt; <code>ram_size</code> (3 GB) — invariant silently broken; crashes today, but reject <code>mb &gt; 1&lt;&lt;24</code> or use checked multiplication. Trusted CLI input, hence Low.</td>
+</tr>
+<tr class="even">
+<td>AUD-15</td>
+<td><code>.vbox</code> import uses attacker-named <code>location</code> as the read-write disk</td>
+<td><code>src/manager_core.h:1131,1255</code></td>
+<td>Absolute/UNC paths pass unchanged. Refuse or explicitly confirm paths outside the <code>.vbox</code> folder.</td>
+</tr>
+<tr class="odd">
+<td>AUD-16</td>
+<td>Manager TCP fallback sends the control token before verifying the peer</td>
+<td><code>src/manager_service_win.h:442</code>, <code>src/manager_win.c:932</code></td>
+<td>Greeting only checked to start with <code>"OK"</code>; a local squatter on 127.0.0.1:PORT harvests the token. Require the full greeting first, or re-randomize the token per start.</td>
+</tr>
+<tr class="even">
+<td>AUD-17</td>
+<td>USB/IP slot reuse / attach race</td>
+<td><code>src/dev/usb_pass.c:386-391</code>, <code>:561-564</code> vs <code>:234-247</code></td>
+<td>A stale reply can complete a <em>different</em> URB (clamped, so no OOB — correctness only, spurious detach); a racing attach can double-close a host fd (fd confusion). Re-validate <code>q-&gt;x</code> after re-locking; add a <code>PS_ATTACHING</code> state.</td>
+</tr>
+<tr class="odd">
+<td>AUD-18</td>
+<td><code>vslop -snapshot list</code> prints cfg-controlled names/notes with C1 controls unfiltered</td>
+<td><code>src/disk/disk_snap_ops.c:671,674</code>, lexer <code>src/core/vslop_config.c:65</code></td>
+<td>UTF-8-encoded C1 (U+0080–U+009F, e.g. CSI U+009B, OSC U+009D) passes the lexer → terminal escape injection (same class as SEC-010, CLI path). Pipe through <code>src/core/term_filter.c</code>.</td>
+</tr>
+<tr class="even">
+<td>AUD-19</td>
+<td><code>vslop_mgr.py resolve()</code> double-realpath TOCTOU</td>
+<td><code>tools/vslop_mgr.py:377-394</code></td>
+<td><code>norm(p)</code> checked, then a <strong>second</strong> <code>os.path.realpath(p)</code> returned — a symlink swapped between the two escapes the allowed roots. <code>return real;</code> (the checked one).</td>
+</tr>
+<tr class="odd">
+<td>AUD-20</td>
+<td>Misc hardening</td>
+<td><code>tools/build_ovmf.sh:41,56</code>; <code>src/manager_service_win.h</code> (<code>svc_helper_remove</code>); <code>src/disk/disk_vdi.c:230-244</code></td>
+<td>EDK2 cloned at a mutable tag (pin the commit SHA); <code>service.grants</code> parsed leniently and left behind on the failure path (only revoke-DoS impact); folder scan caps entry count (200k) but not aggregate bytes — thousands of 16 MB <code>.vbox</code> files make opening one small <code>.vdi</code> read gigabytes.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="info">Info</h2>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>ID</th>
+<th>Note</th>
+<th>Location</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>AUD-21</td>
+<td>VNC DES challenge falls back to clock-derived bytes if the OS RNG fails — fail-open; also VNC auth is DES with ≤8-char passwords (documented weak, no encryption). Fail closed on RNG failure.</td>
+<td><code>src/ctl/vnc.c:234-235</code></td>
+</tr>
+<tr class="even">
+<td>AUD-22</td>
+<td>Port-0xE0 BIOS trap accepted from any guest mode, even under <code>-bios</code>/<code>-kernel</code> — contained by the <code>gpa_*</code> checks; gate on built-in-BIOS-only + real mode as hardening.</td>
+<td><code>src/vslop_kvm.c:1187</code>, <code>src/vslop.c:1019</code></td>
+</tr>
+<tr class="odd">
+<td>AUD-23</td>
+<td>Landlock rules are at parent-folder granularity and capped at 48 paths (silent drop past that); on Landlock ABI &lt; 4 an escaped guest can still <code>bind()</code> a new TCP port.</td>
+<td><code>src/core/sandbox.c:43-51</code>, <code>src/host/sandbox_posix.c</code></td>
+</tr>
+<tr class="even">
+<td>AUD-24</td>
+<td>NAT counts a segment as sent when the frame was dropped (guest MAC unknown) — recovered by retransmit; UDP/ICMP/DHCP accept any source IP (contained: replies go to the guest).</td>
+<td><code>src/net/net_user.c:236</code> vs <code>:388</code>, <code>:1021-1024</code></td>
+</tr>
+<tr class="odd">
+<td>AUD-25</td>
+<td>VDI writer uses native-endian in-place header writes (fine on x86-only hosts; would corrupt images on big-endian); reopen-for-write compares only part of the header; only 4 local socket paths are unlinked at exit.</td>
+<td><code>src/disk/disk_vdi.c</code>, <code>src/host/host_posix.c:99</code></td>
+</tr>
+</tbody>
+</table>
+<h1 id="verification-of-previously-reported-findings-at-dafe81f">06 — Verification of previously reported findings at <code>dafe81f</code></h1>
+<p>All prior findings documented in <code>SECURITY.md</code> were re-verified in the pinned tree. Both <code>security/*</code> fix branches are merged into <code>dafe81f</code>.</p>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Prior finding</th>
+<th>Verdict at <code>dafe81f</code></th>
+<th>Where verified</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>SEC-001 INT 13h 64-bit address wrap (host R/W)</td>
+<td><strong>Fixed, correct</strong></td>
+<td><code>bios_disk.c:196</code> <code>gpa_low(a, (uint64_t)cnt * d-&gt;ssz)</code>; CHS <code>:158</code>; packet <code>chk(pk,16)</code>; <code>guest_mem.c</code> wrap-safe <code>n &lt;= size - a</code> form</td>
+</tr>
+<tr class="even">
+<td>SEC-002 fw_cfg DMA wrap (host write)</td>
+<td><strong>Fixed, correct</strong></td>
+<td><code>dev_fwcfg.c:77,85</code> both <code>gpa_ptr</code> calls checked without a sum; <code>fw_skip</code> saturates at 2^32−1</td>
+</tr>
+<tr class="odd">
+<td>SEC-003 IDE NULL deref on empty slot</td>
+<td><strong>Fixed</strong></td>
+<td><code>dev_ata.c:329,395,548</code> <code>if (!d-&gt;disk) return;</code></td>
+</tr>
+<tr class="even">
+<td>SEC-004 xHCI self-linking ring endless loop</td>
+<td><strong>Fixed</strong></td>
+<td><code>dev_xhci.c:866-870</code> doorbell loop ≤256; <code>ring_peek</code> ≤8 link hops <code>:273</code>; cmd ring ≤256 <code>:367</code></td>
+</tr>
+<tr class="odd">
+<td>SEC-005 AHCI PRDT read twice, second pass unbounded</td>
+<td><strong>Fixed</strong></td>
+<td><code>dev_ahci.c:357-364</code> command table copied <strong>once</strong>; each PRDT entry <code>gpa_ptr</code>-checked at <code>:178</code></td>
+</tr>
+<tr class="even">
+<td>SEC-006 device lock held across long/guest-chosen waits</td>
+<td><strong>Fixed</strong></td>
+<td>per-kick budgets: vblk 32 MB, e1000e 4 MB/1024 desc, AHCI 64 MB + worker generation counters; INT 15h AH=86h releases the lock in 10 ms steps (<code>machine.c:143</code>) — <strong>but see AUD-04/05/08: virtio-fs/gpu/net lack budgets</strong></td>
+</tr>
+<tr class="odd">
+<td>SEC-007 IDE bus-master shift ≥32 UB</td>
+<td><strong>Fixed</strong></td>
+<td><code>dev_ata.c:502,517</code> byte loop <code>off &lt; 8</code></td>
+</tr>
+<tr class="even">
+<td>SEC-008 <code>lba + cnt &gt; nsec</code> wrap</td>
+<td><strong>Fixed</strong></td>
+<td><code>bios_disk.c:125,201-206</code>, <code>dev_virtio_blk.c:95,165</code>, <code>dev_ata.c:168,651,681-697</code>, <code>dev_ahci.c:314</code> — all the wrap-safe <code>lba &gt; nsec \|\| cnt &gt; nsec - lba</code> form</td>
+</tr>
+<tr class="odd">
+<td>SEC-009 guest-triggerable <code>die()</code>/exit</td>
+<td><strong>Fixed</strong></td>
+<td>triple fault → reset; unknown exits → <code>crash()</code> parks CPUs (<code>vm_crash.c</code>); refused MSIs dropped with cap; remaining <code>die()</code>s are start-up only</td>
+</tr>
+<tr class="even">
+<td>SEC-010 guest output → host terminal unfiltered</td>
+<td><strong>Fixed</strong></td>
+<td><code>term_filter.c</code> on serial both platforms + port E9h (capped 16 MB, <code>bus.c:97-109</code>); OSC/DCS/C1 dropped — <strong>but see AUD-18 for the CLI snapshot-list path</strong></td>
+</tr>
+<tr class="odd">
+<td>SEC-011 NAT exposes host loopback services</td>
+<td><strong>Fixed</strong></td>
+<td><code>g_net_nohost = 1</code> default (<code>net_nohost.c</code>); <code>restrict=internet</code> blocks RFC1918/127/8/169.254/16/etc.; DNS pinned to 10.0.2.3 → host resolver</td>
+</tr>
+<tr class="even">
+<td>SEC-012 untrusted <code>.vdi</code> headers drive huge allocations</td>
+<td><strong>Fixed</strong></td>
+<td><code>disk_vdi.c:129-146</code> caps (bsize ≤ 64 MiB, nblocks ≤ 16 M, …), all size math in u64 against actual file size; block map range- <strong>and</strong> uniqueness-checked</td>
+</tr>
+<tr class="odd">
+<td>SEC-013 robustness notes</td>
+<td><strong>Partially open</strong></td>
+<td>temp-file symlink write still present → AUD-13; rest verified</td>
+</tr>
+<tr class="even">
+<td>NEW-1/2 (I/O size, shift-64), NEW-3 (csum offset), NEW-4 (VGA fb wrap)</td>
+<td><strong>Fixed, correct</strong></td>
+<td><code>vslop_kvm.c:575,1207</code>, <code>vslop.c:1017,1046,1120-1123</code>; <code>dev_e1000e.c:325,330</code>, <code>dev_virtio_net.c:69</code>; <code>dev_vga.c:203,307</code></td>
+</tr>
+<tr class="odd">
+<td>R3-x (serial tokens, loopback defaults, path policies, vslop_mgr.py hardening)</td>
+<td><strong>Fixed, correct</strong></td>
+<td><code>serial_tcp.c</code> token login (constant-time, 10 s); <code>control.c</code> token on TCP; <code>host_local_listen</code> 0600/0700 + <code>SO_PEERCRED</code>; <code>vslop_mgr.py</code> constant-time compare, allowlist, <code>shell=False</code>, hash-pinned uploads — residuals noted as AUD-10/12/19</td>
+</tr>
+<tr class="even">
+<td>WP-H sandbox always on</td>
+<td><strong>Verified</strong></td>
+<td><code>-sandbox</code> → <code>die()</code> (<code>options.c:314</code>); applied unconditionally before first reset (<code>vslop_kvm.c:1927</code>, <code>vslop.c:3615</code>); Linux seccomp allow-list + Landlock + NNP, Windows job object + 6 mitigation policies + privileges stripped (<code>sandbox_win.c</code>)</td>
+</tr>
+<tr class="odd">
+<td>WP-J fd budget</td>
+<td><strong>Verified wrap-safe</strong></td>
+<td><code>fd_budget.c</code> <code>lim &gt; keep+64 ? lim-keep : 64</code>, <code>used &lt;= lim &amp;&amp; n &lt;= lim-used</code></td>
+</tr>
+</tbody>
+</table>
+<p><strong>Conclusion:</strong> the SEC-001…013 guest-escape class is closed at this commit; no remaining unchecked <code>ram + guest-address</code> path was found in BIOS/core/device code. The new High findings (AUD-01/02) are in different surfaces (USB/IP threading; untrusted VM-folder files) that the earlier reviews did not fully cover.</p>
+<h1 id="secure-design-decisions-observed-what-is-done-well">07 — Secure design decisions observed (what is done well)</h1>
+<p>These are the decisions that materially reduce the attack surface and should be preserved:</p>
+<ol type="1">
+<li><strong>Single DMA choke point.</strong> Every guest-physical→host-pointer translation goes through <code>gpa_ptr()</code>/<code>gpa_low()</code>/<code>gpa_read()</code> (<code>src/core/guest_mem.h</code>, <code>guest_mem.c</code>) with the wrap-safe <code>a &lt;= size &amp;&amp; n &lt;= size - a</code> form. No device does raw <code>ram + gpa</code> arithmetic. This is what closes the whole SEC-001/002 class.</li>
+<li><strong>Read-once-into-local parsing.</strong> Descriptors, AHCI command tables/PRDTs, virtqueues, FUSE requests, e1000e RX descriptors are copied once into a local/staging buffer and only the copy is parsed — eliminating the double-read TOCTOU class (SEC-005).</li>
+<li><strong>Wrap-safe arithmetic convention.</strong> Range checks are written as <code>lba &gt; nsec || cnt &gt; nsec - lba</code> (subtraction form that cannot wrap), and sizes/offsets are computed in <code>uint64_t</code> even where the field is 32-bit.</li>
+<li><strong>Fail-closed parsers.</strong> Malformed guest input → drop/reset/<code>DEVICE_NEEDS_RESET</code>, never <code>die()</code> in device paths (SEC-009 policy); unknown network message types close the session; oversized anything is rejected before allocation.</li>
+<li><strong>Per-kick work budgets where it matters most</strong> — virtio-blk 32 MB with <code>vblk_poll</code> continuation, e1000e 4 MB, AHCI 64 MB with an async worker + generation counters, TPM worker with atomics — the established pattern that AUD-04/05/08 should be extended with.</li>
+<li><strong>Bounded rings with power-of-two masks and explicit caps</strong> — virtqueue chain walks bounded (length, count, indirect descriptors refused), xHCI link hops ≤ 8, used-ring indices masked; even snapshot-restored non-power-of-two sizes stay in bounds.</li>
+<li><strong>Loopback-by-default listeners with real authentication.</strong> Control port: random 128-bit token, constant-time compare, 10 s auth window, token never logged. VNC: non-loopback requires <code>,password=FILE</code> (hard refusal). Local pipes: 0600 socket in a 0700 dir, <code>SO_PEERCRED</code>, first-instance + reject-remote on Windows. gdbstub reachable only behind the control token.</li>
+<li><strong>Default-deny guest networking.</strong> <code>-net user</code> defaults to <code>nohost</code> (SEC-011): no route to host loopback/private ranges/cloud-metadata; DNS only via the NAT’s 10.0.2.3 → host resolver; IP fragments dropped outright (no reassembly); ISNs from the OS CSPRNG; NAT connection/memory/fd budgets.</li>
+<li><strong>Always-on process sandbox.</strong> Linux: seccomp allow-list (no <code>PROT_EXEC</code> mmap, KVM-only ioctls, AF_INET sockets only) + Landlock + NNP, applied to all threads, SIGSYS handler minimal; Windows: job object (kill-on-close, no children), 6 mitigation policies (incl. no dynamic code), all privileges removed. Disabling it is refused (<code>-sandbox</code> → die).</li>
+<li><strong>Host-side file discipline in the hot paths.</strong> Agent file transfer and virtio-fs: one validated path component at a time, <code>..</code>/separators/reserved names rejected, <code>O_NOFOLLOW</code>/<code>O_PATH</code> + post-open <code>S_ISREG</code>, <code>O_EXCL</code> partial files, <code>RENAME_NOREPLACE</code>, SYMLINK/LINK → EPERM, strict UTF-8, clipboard capped at 1 MiB, snapshot names are bare names only (<code>snap_name_ok</code>).</li>
+<li><strong>Constant-time secrets handling.</strong> Control/VNC/manager tokens compared in constant time; tokens never printed when user-supplied, masked in logs (<code>token *</code>); VNC DES compare constant-time.</li>
+<li><strong>Query-only update channel.</strong> The manager never downloads or installs anything; the check is HTTPS-only to <code>api.github.com</code> with TLS ≥ 1.2, <strong>no</strong> <code>SECURITY_FLAG_IGNORE_*</code>, autologon off, reply size-capped, strict JSON parser, release notes sanitized against control/bidi chars, and the browser-opened URL pinned to the repo’s own release pages. No rollback below current version.</li>
+<li><strong>Disciplined CI/release pipeline.</strong> All actions SHA-pinned with tag comments; <code>permissions: {}</code> with per-job least privilege; no <code>pull_request_target</code>; <code>persist-credentials: false</code>; tag names regex-validated and cross-checked against <code>src/version.h</code>; releases are <strong>drafts</strong> for human review; reproducible packaging (<code>SOURCE_DATE_EPOCH</code>); hardening flags verified (<code>check_hardening.py</code>); third-party downloads hash-pinned (<code>third_party.lock</code>, <code>guest-tools.lock</code>, fetch scripts refuse on mismatch; <code>bsdtar</code> without <code>-P</code> + tree check refusing links).</li>
+<li><strong>Fuzzing and race testing in-repo.</strong> 18 libFuzzer targets (VDI, snapshots, snaptree, config, control, VNC, gdb, agent, usbip, virtio-*, pflash, hda, update JSON, vslop) plus <code>race_ahci.c</code>, all run in CI (<code>fuzz.yml</code>).</li>
+<li><strong>Atomic, ACL-preserving saves on Windows.</strong> <code>X.new</code> + <code>MoveFileExW</code> with protected DACLs kept across saves (<code>win_acl.h</code>); service install validates SIDs before SDDL interpolation and refuses write grants under system paths; attach pipes use first-instance + reject-remote + owner DACL.</li>
+<li><strong>Resource budgets everywhere else.</strong> <code>fd_budget</code> wrap-safe; NAT buffer budget 256 MB with 64-bit accounting; overlay capped at 4 GiB; disk reserve respected before merges; E9h debugcon capped.</li>
+</ol>
+<h1 id="code-quality-assessment">08 — Code quality assessment</h1>
+<h2 id="strengths">Strengths</h2>
+<ul>
+<li><strong>Consistent, intent-revealing naming and “why” comments</strong> (<code>gpa_low</code>, <code>vio_bad</code>, <code>vfs_name_ok</code>); error policy is uniform: refuse-and-close in network/device paths, <code>die()</code> only at start-up.</li>
+<li><strong>Single choke points</strong> for the hardest problems: guest-memory translation, config lexing (<code>cfg_lex</code> shared by vm.cfg/manager.cfg/snapshots.cfg with UTF-8 validation and caps), the <code>.vbox</code> parser (no DOCTYPE/external entities, depth/item/attr caps), token comparison.</li>
+<li><strong>Testability is designed in:</strong> 18 fuzz targets with seeds/corpus, a race harness for AHCI, per-device unit tests, self-tests embedded in the manager (<code>--selftest</code>) and update parser, CI sharding with per-test timing (<code>tools/test_shard.py</code>), hardening-flag checks (<code>check_hardening.py</code>).</li>
+<li><strong>Build hardening:</strong> <code>-fstack-protector-strong</code>, <code>-D_FORTIFY_SOURCE=2</code>, link hardening probed with <code>-Werror</code>; MSVC <code>/sdl</code> (a recent fix in history).</li>
+<li><strong>Small, justified FFI:</strong> the Rust pflash boundary is 5 functions with documented single-owner contracts and compile-time layout asserts against C <code>offsetof</code>.</li>
+<li><strong>Docs match code:</strong> <code>SECURITY.md</code> is an unusually honest running security log; <code>AGENTS.md</code>/ <code>docs/STATE.md</code> track what has actually run where.</li>
+</ul>
+<h2 id="issues-worth-fixing-beyond-the-security-findings">Issues worth fixing (beyond the security findings)</h2>
+<ol type="1">
+<li><strong>Load-bearing single-session invariants held only by comments.</strong> Static buffers in <code>ctl_cmd_*</code>, <code>gdb m/M</code>, <code>xhci_control</code> (<code>static uint8_t buf[65536]</code>), <code>net_poll_one</code>’s static arrays, and <code>vslop_kvm.c</code> <code>term_draw</code>’s 80 KB static buffer are safe only because the control server is serial / the device lock serialises callers. A second concurrent control connection would make them racy. Keep the invariant, but assert it (or make the buffers per-connection).</li>
+<li><strong>Wrong invariant comment survived review</strong> — <code>usb_pass.c:377-379</code> claims no one else completes a sent URB while the receiver thread lives; that is exactly AUD-01. Comments describing concurrency invariants deserve the same scrutiny as the code.</li>
+<li><strong>Duplicated parsers that must agree:</strong> three near-identical “extract <code>file=</code> from a <code>-drive</code> value” parsers (<code>drives.c</code>, <code>vslop_config.c</code> CFG_DRIVE, <code>disk_snap_ops.c</code> <code>ds_vm_load</code>); duplicated big-endian helpers in <code>usbip.c</code> vs <code>net_user.c</code>; manager/vmlib duplication (<code>child_env</code> ≈ <code>vlw_env</code>, <code>ctl_pipe_ask</code> ≈ <code>vlw_ctl</code>, pidfile writes). Drift risk — AUD-02/03 are precisely where the lookup strategies weren’t cross-validated.</li>
+<li><strong>Inconsistent temp-file discipline:</strong> <code>rec_create</code>/<code>vlp_spawn</code> use <code>O_EXCL</code>/<code>O_NOFOLLOW</code>/ <code>CREATE_NEW</code>; <code>host_save_file</code> uses <code>NAME.new</code> + <code>O_TRUNC</code>/<code>CREATE_ALWAYS</code> (AUD-13). Unify.</li>
+<li><strong>Dead preprocessor scaffolding</strong> left in <code>net_user.c:11-22</code>, <code>dev_virtio_net.c:29-33</code>, <code>dev_e1000e.c:19-23</code> (empty <code>#ifndef</code> blocks); <code>debug_on()</code> substring matching (<code>VSLOP_DEBUG=stat</code> also enables <code>stat2</code>); <code>mgr_parse_control</code> silently ignores malformed values; <code>ds_norm</code> compares paths syntactically (sound for <code>ds_delete_file</code>, but it is what allowed AUD-02’s absolute paths).</li>
+<li><strong>Silent degradation points:</strong> sandbox path cap drops rules past 48 paths with a one-line note (AUD-23); VNC version parser silently degrades to RFB 3.3; BIOS int13 packet check <code>chk(pk,16)</code> while up to <code>pk+0x17</code> is read (fails safe, but the honest check is 24).</li>
+<li><strong>Minor robustness:</strong> <code>term_draw</code> 80 KB static buffer sized by an unwritten bound; int10 cursor bytes from the BDA index VRAM unclamped (harmless today); ATAPI <code>nsec</code> truncated to u32 for &gt;2 TB images (false-reject only).</li>
+</ol>
+<p>Overall the code reads like it was written with security as a first-class requirement; the issues above are maintainability nits, and the two things to watch are the concurrency-invariant comments and parser duplication.</p>
+<h1 id="recommendations-and-remediation-priorities">09 — Recommendations and remediation priorities</h1>
+<h2 id="before-publishing-the-v0.2.0-release-recommended">Before publishing the v0.2.0 release (recommended)</h2>
+<ol type="1">
+<li><strong>AUD-01</strong> — fix the USB/IP UAF (bounce buffer under the lock, or defer free until <code>done &amp;&amp; !rx_active</code>). Small, local change in <code>usb_pass.c</code>/<code>dev_xhci.c</code>. Alternatively gate <code>-usbdev</code> behind an explicit “I trust this USB/IP server” warning until fixed.</li>
+<li><strong>AUD-02 / AUD-03</strong> — confine all cfg/<code>.vbox</code>-resolved paths to the VM folder (realpath prefix check) and require UUID matches to be true ancestors in the cfg chain. These are the realistic “malicious VM folder” attacks for a VM tool; both fixes are small and localized in <code>src/disk/</code>.</li>
+<li><strong>AUD-06</strong> — wire code signing into <code>release-build.yml</code> before publishing, or state in the release notes and README that users must verify <code>SHA256SUMS</code> / <code>gh attestation verify</code> (the updater itself is already structurally safe: query-only).</li>
+<li><strong>AUD-07</strong> — call <code>vm_dir_private()</code> in <code>scan_library()</code> and <code>vm_start()</code> so pre-existing/shared VM folders are re-protected.</li>
+</ol>
+<h2 id="short-term-0.2.x">Short term (0.2.x)</h2>
+<ol start="5" type="1">
+<li><strong>AUD-04 / AUD-05 / AUD-08</strong> — add per-kick budgets to virtio-fs, virtio-gpu, virtio-net using the existing <code>vblk_poll</code>/<code>e1k</code> pattern; add a test asserting “one doorbell ≤ N bytes of work” (would have caught all three).</li>
+<li><strong>AUD-09…AUD-20</strong> — hardening/robustness items from <a href="05_findings_low_info.md">05</a>; each has a one-line fix suggestion there. Priority: AUD-13 (symlink-following <code>NAME.new</code>), AUD-10/12 (listener exposure), AUD-16 (token leak), AUD-18 (terminal injection in CLI output).</li>
+</ol>
+<h2 id="process-suggestions">Process suggestions</h2>
+<ol start="7" type="1">
+<li>Keep <code>SECURITY.md</code> as the running log and add AUD-01…25 to it; the audit folder (<code>docs/audit/0.2.0/</code>) can be committed alongside so the next review starts from <code>dafe81f595affee5a0d006ca67687c65daa2b901</code>.</li>
+<li>Add fuzz targets for the two new surfaces if not already covered: the USB/IP <em>reply</em> path with a racing <code>RET_UNLINK</code> (concurrency fuzz, like <code>race_ahci.c</code>), and a <code>snapshots.cfg</code> + differencing VDI corpus asserting that no resolved path escapes the VM folder.</li>
+<li>Re-run this audit on the release tag commit (0.2.0) once the pre-release fixes land; the delta from <code>dafe81f</code> should be reviewed the same way.</li>
+</ol>
+<h2 id="positive-notes-to-preserve">Positive notes to preserve</h2>
+<p>Keep the always-on sandbox, the loopback+token listener defaults, the single <code>gpa_ptr()</code> choke point, the read-once parsing pattern, the wrap-safe arithmetic convention, the query-only updater, and the SHA-pinned/hash-pinned CI. They are the reason the prior SEC-001…013 class stayed fixed.</p>
+<h1 id="appendix">10 — Appendix</h1>
+<h2 id="severity-rubric">Severity rubric</h2>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Severity</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Critical</td>
+<td>Host code execution / arbitrary file access with default configuration, or trivially exploitable guest escape</td>
+</tr>
+<tr class="even">
+<td>High</td>
+<td>Host code execution or arbitrary host-file read/write under documented but non-default usage (opt-in features, malicious input files), or a reliable race</td>
+</tr>
+<tr class="odd">
+<td>Medium</td>
+<td>Denial of service of the host process, local privilege/info issues with preconditions, supply-chain gaps with mitigations</td>
+</tr>
+<tr class="even">
+<td>Low</td>
+<td>Hardening gaps, robustness issues, local-only foot-guns with preconditions</td>
+</tr>
+<tr class="odd">
+<td>Info</td>
+<td>Observations, residual documented risks, portability/cosmetic notes</td>
+</tr>
+</tbody>
+</table>
+<h2 id="files-areas-reviewed">Files / areas reviewed</h2>
+<ul>
+<li><code>src/bios/</code> (INT 10/13/15/16/74/08 handlers, boot), <code>src/core/</code> (guest_mem, machine, options, vslop_config, sandbox, profile, snap_fmt, capture, term_filter, fd_budget, mem_pages, log, input, vm_crash, linux_boot), <code>src/dev/</code> (virtio core + blk/net/gpu/fs/serial/input, ahci, ata/hda, e1000e, xhci + usb_pass + usb_hid, fwcfg/fw, pflash, tpm, vga/display, pci, acpi, cmos, pic/pit, i8042, ioapic, pm, smbios), <code>src/disk/</code> (vdi, vdi_diff, vbox, snap, snap_ops, guard, drives), <code>src/ctl/</code> (control, agent, agent_proto, vnc, gdbstub, serial_tcp, vmlib, ctl_options), <code>src/net/</code> (net_user NAT, net_nohost, usbip), <code>src/host/</code> (posix/win hosts, sandbox_*, fs backends, record/rec_avi/rec_mf_win/jpeg_enc, audio, win_acl), <code>src/rust/</code> (pflash), <code>src/manager_win.c</code> + <code>manager_*.h</code>, <code>service_win.h</code>, <code>attach*.h</code>, <code>close_win.h</code>, <code>vmwin_win.h</code>, <code>vmlib_*.h</code>, <code>vslop.c</code>, <code>vslop_kvm.c</code>, <code>vslop.rc</code>/<code>versioninfo.rc</code>.</li>
+<li><code>tools/</code> (vslop_mgr.py, vslop_ctl.py, vslop_mgrctl.py, vslop_emu.py, vslop_serial.py, release_tool.py, release/, fetch_*.sh, build_ovmf.sh, build_mingw_tpm.sh, third_party.lock, guest-tools.lock, check_hardening.py, test_shard.py), <code>tests/</code> (incl. <code>tests/fuzz/</code> 18 targets, <code>race_ahci.c</code>), <code>.github/workflows/</code> (all 7), <code>Makefile</code>, <code>build.bat</code>, <code>README.md</code>, <code>SECURITY.md</code>, <code>CHANGELOG.md</code>, <code>AGENTS.md</code>, <code>docs/</code>.</li>
+</ul>
+<h2 id="stats">Stats</h2>
+<ul>
+<li><code>src/</code>: 56,161 LOC (C/H/Rust/asm); device emulators <code>src/dev/</code>: ~26.5 kLOC; <code>src/disk/</code>+<code>src/ctl/</code>+ <code>src/net/</code>: ~11.7 kLOC; Windows manager surface (<code>manager_win.c</code> + <code>manager_*.h</code> + service/attach/ ACL): ~7.6 kLOC.</li>
+<li>18 fuzz targets; 7 GitHub workflows, all third-party actions SHA-pinned.</li>
+<li>Review tracks: 6 parallel deep-dives + lead verification of every cited line; ~40 file:line references in findings.</li>
+</ul>
+<h2 id="disclaimer">Disclaimer</h2>
+<p>This is an independent, point-in-time, AI-assisted source audit of commit <code>dafe81f595affee5a0d006ca67687c65daa2b901</code>. It is not a certification and does not guarantee the absence of vulnerabilities. No dynamic exploitation was performed; the in-repo fuzz/CI suite (<code>make test</code>, <code>fuzz.yml</code>) is the complementary ongoing control. Report issues privately per the project’s disclosure policy before public discussion.</p>
+</body>
+</html>

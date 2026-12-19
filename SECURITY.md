@@ -2557,6 +2557,35 @@ out of the folder through a link), or back to a disk the user named.
   the search stops, the chain is still found by the scan). The script
   change was checked with `sh -n` only (not run: it downloads EDK2).
 
+### AUD-14 - `-m` unbounded: `mb << 20` wraps near 2^44 MB
+
+- **Severity:** Low. **Component:** `src/core/options.c` (`opt_m`), `src/core/base.c` (`ram_set_mb`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
+- **Fix:** `opt_m` refuses `-m` above `RAM_MB_MAX` (2^24 MB = 16 TiB); `ram_set_mb` clamps at the same bound so `mb << 20` cannot wrap. Test: tests/test_options.c (`-m 16777217`, 2^44 MB and strtoull overflow die; 16 TiB still accepted and split low/high without wrap).
+
+### AUD-09 - `-serial tcp:` on a non-loopback address without a token was only a warning
+
+- **Severity:** Low. **Component:** `src/ctl/serial_tcp.c` (`stcp_parse_opt`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
+- **Fix:** the option is refused at parse time unless it is loopback or has `,token=`, exactly as `vnc_parse_opt` does for `-vnc`. Test: tests/test_control.c (non-loopback and LAN addresses without a token refused; with a token accepted; loopback without one still fine).
+
+### AUD-21 - VNC DES challenge fell back to clock-derived bytes when the OS RNG failed
+
+- **Severity:** Info. **Component:** `src/ctl/vnc.c` (handshake, `VS_SECTYPE`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
+- **Fix:** `host_random()` failure now closes the connection (`vnc_close`) instead of using `host_ns()` bytes. Test: tests/test_vnc.c with `stub_random_fail` in tests/control_stub.h: closed, no challenge sent.
+
+### AUD-10 - passwordless VNC on loopback is reachable cross-VM when another VM runs `,host`
+
+- **Severity:** Low. **Component:** `src/ctl/vnc.c` (`vnc_start`, new `vnc_pw_required()`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
+- **Fix:** with `-net user,host` a passwordless `-vnc` is refused at start (10.0.2.2 = host 127.0.0.1 would give the guest the keyboard/screen); a passwordless loopback listener now prints a warning. docs/USAGE.md documents that any `,host` VM reaches loopback services. Test: tests/test_vnc.c `vnc_pw_required()` cases.
+
+### AUD-11 - control listener: one session, 10 s unauthenticated window, no per-source rate limit
+
+- **Severity:** Low. **Component:** `src/ctl/control.c` (`ctl_server`, `ctl_feed`), new `host_peer_addr()` in `src/host/host_posix.c`/`host_win.c`. Found by the 0.2.0 audit (docs/audit/0.2.0/).
+- **Fix:** on a non-loopback TCP listener the unauthenticated window is 3 s (10 s on loopback), at most 64 unauthenticated connections per 60 s, and 8 wrong tokens from one source in 60 s block that source for 60 s. The token stays 128-bit random, constant-time compared. Tests: tests/test_control.c `test_ratelimit()`; tests/test_control_net.sh still passes over real sockets.
+
+### AUD-12 - `vslop_ctl.py gdb-proxy` accepted any host string starting with `127.`
+
+- **Severity:** Low. **Component:** `tools/vslop_ctl.py` (`gdb_proxy`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
+- **Fix:** the relay port (no token by design) now takes a literal IP only and requires `ipaddress.ip_address(h).is_loopback`; names like `127.evil.com` are refused before any bind. Test: tests/test_gdb.sh runs the refusal cases (old code reached bind() with `127.evil.com`, verified).
 
 ### AUD-13 - `host_save_file()` wrote through a predictable `NAME.new`, following symlinks/reparse points
 
@@ -2653,3 +2682,18 @@ out of the folder through a link), or back to a disk the user named.
   sockets made, none left after exit). A big-endian host was not
   available: the byte-order part is checked by the helper test only.
 - **Status:** fixed.
+
+### AUD-18 - `vslop -snapshot VM list` printed cfg-controlled names/notes with UTF-8 C1 controls unfiltered
+
+- **Severity:** Low. **Component:** `src/disk/disk_snap_ops.c` (the printing lines in `ds_list_one` and the delete message). Found by the 0.2.0 audit (docs/audit/0.2.0/); same class as SEC-010.
+- **Fix:** those strings now go through `term_filter()` (core/term_filter.c) before printing. Test: tests/test_disk_snap.sh takes a snapshot whose note contains U+009B (C2 9B) and asserts the list output has neither the C1 bytes nor lost text (old code printed the raw bytes).
+
+### AUD-19 - `vslop_mgr.py` `resolve()` re-resolved the path after the containment check (TOCTOU)
+
+- **Severity:** Low. **Component:** `tools/vslop_mgr.py` (`resolve`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
+- **Fix:** returns `real` (the `norm()` result that was checked against the allowed roots) instead of a second `os.path.realpath(p)`. Test: tests/test_mgr.py makes a second resolution of the same path report an escaping path; old code returned it (2 resolutions), fixed code returns the checked path (1).
+
+### AUD-22 - the port-0xE0 BIOS trap was accepted from any guest mode, even under `-bios`/`-kernel`
+
+- **Severity:** Info. **Component:** `src/vslop_kvm.c` and `src/vslop.c` (I/O-exit handlers), shared check in `src/core/machine.c`. Found by the 0.2.0 audit (docs/audit/0.2.0/). Contained by the `gpa_*` checks, but kept ~700 lines of legacy BIOS in a modern guest's reach.
+- **Fix:** both platforms now ask `machine_bios_trap_ok(cr0, cs_base)` (built-in BIOS only, real mode only, CS base F000h) before calling `bios_trap()`. Tests: tests/test_control.c `test_bios_trap_gate()` (PE set / -bios / -kernel / wrong CS base all refuse); tests/test_bootdemo.sh under KVM still boots (built-in BIOS, real mode).

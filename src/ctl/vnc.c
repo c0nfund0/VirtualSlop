@@ -7,6 +7,7 @@
 #include "dev/i8042.h"
 #include "dev/dev_display.h"
 #include "bios/bios_mouse.h"
+#include "net/net_nohost.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -233,7 +234,7 @@ int vnc_feed(VncConn *c, const uint8_t *p, size_t n)
         chosen:
             if (c->need_auth) {
                 if (!host_random(c->chal, sizeof c->chal))
-                    for (int i = 0; i < 16; i++) c->chal[i] = (uint8_t)(host_ns() >> (i % 8 * 8));
+                    return vnc_close(c, "no random bytes for the challenge (fail closed, AUD-21)");
                 if (!vnc_out(c, c->chal, 16)) return 0;
                 c->st = VS_AUTH;
             } else {
@@ -631,6 +632,18 @@ static void vnc_listener(void *arg)
     }
 }
 
+/* AUD-10: without a password any local process can drive this VNC, and with
+ * -net user,host the guest itself reaches 127.0.0.1 (as 10.0.2.2) - refuse that
+ * combination; a passwordless loopback listener is allowed but warned about. */
+int vnc_pw_required(const char *password, char *err, size_t errn)
+{
+    if (password && *password) return 0;
+    if (g_net_nohost) return 0;
+    snprintf(err, errn, "-vnc without ,password=FILE while -net user,host lets this guest reach this machine's "
+             "127.0.0.1 (10.0.2.2): it would get this VM's keyboard and screen; add ,password=FILE or drop ,host");
+    return 1;
+}
+
 void vnc_start(void)
 {
     if (!g_vnc_on) return;
@@ -647,11 +660,16 @@ void vnc_start(void)
         memcpy(vnc_password, line, n + 1);
         memset(line, 0, sizeof line);
     }
+    char pw_err[300];
+    if (vnc_pw_required(vnc_password, pw_err, sizeof pw_err)) die("%s", pw_err);
     uint32_t ip = vnc_ip;
     vnc_ls = host_listen(ip, vnc_port);
     if (vnc_ls < 0) die("-vnc: cannot listen on %u.%u.%u.%u:%u", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255, vnc_port);
     fprintf(stderr, "vnc: listening on %u.%u.%u.%u:%u (display :%d)%s\n", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255,
             vnc_port, vnc_port >= 5900 ? vnc_port - 5900 : 0, vnc_password[0] ? ", with a password" : ", no password");
+    if (!vnc_password[0] && ip >> 24 == 127)
+        fprintf(stderr, "vnc: WARNING: no password: every process on this machine can reach this VNC "
+                "(loopback only; with -net user,host it is refused instead)\n");
     if (ip >> 24 != 127)
         fprintf(stderr, "vnc: WARNING: not a loopback address; VNC is not encrypted and its password check is weak "
                 "(use an SSH tunnel to 127.0.0.1 across machines)\n");

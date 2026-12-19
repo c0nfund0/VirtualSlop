@@ -26,6 +26,7 @@ int stcp_parse_opt(const char *arg)
         if (!ctl_pipe_name_ok(name)) return 0;
         strcpy(stcp.name, name);
     } else if (!ctl_parse_addr(a, alen, &stcp.ip, &stcp.port)) return 0;
+    if (!local && stcp.ip >> 24 != 127 && !tok[0]) return 0;   /* as -vnc: a serial line other machines reach needs a token (AUD-09) */
     strcpy(stcp.token, tok);
     stcp.local = local;
     stcp.on = 1;

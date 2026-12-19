@@ -115,6 +115,14 @@ static void test_handshake(void)
     uint8_t bad[16] = { 0 };
     CHECK(!feed(&c, bad, 16) && c.auth_failed, "wrong password refused");
     CHECK(be32(out + 14 + 16) == 1 && be32(out + 14 + 20) == 14 && !memcmp(out + 14 + 24, "wrong password", 14), "failure reason sent");
+    /* AUD-21: no OS randomness for the DES challenge -> fail closed, never clock-derived bytes */
+    out_n = 0;
+    vnc_conn_init(&c, &ops, NULL, "secret");
+    feed(&c, "RFB 003.008\n", 12);
+    uint8_t t2 = 2;
+    stub_random_fail = 1;
+    CHECK(!feed(&c, &t2, 1) && c.st == VS_CLOSED && out_n == 14, "RNG failure: closed, no challenge sent (AUD-21)");
+    stub_random_fail = 0;
     out_n = 0;
     vnc_conn_init(&c, &ops, NULL, NULL);
     CHECK(!feed(&c, "HTTP/1.1 200", 12), "not RFB: closed");
@@ -307,6 +315,13 @@ static void test_option(void)
     CHECK(!vnc_parse_opt("0.0.0.0:5900", err, sizeof err) && strstr(err, "password"), "other address without a password refused");
     CHECK(vnc_parse_opt("0.0.0.0:5900,password=/tmp/x", err, sizeof err), "other address with a password");
     CHECK(vnc_parse_opt("5900,password=pw.txt", err, sizeof err), "loopback with a password");
+    /* AUD-10: passwordless VNC while -net user,host is refused (the guest reaches 127.0.0.1 as 10.0.2.2) */
+    g_net_nohost = 0;
+    CHECK(vnc_pw_required("", err, sizeof err) && strstr(err, "10.0.2.2"), "no password with ,host: required");
+    CHECK(!vnc_pw_required("secret", err, sizeof err), "a password satisfies ,host");
+    g_net_nohost = 1;
+    CHECK(!vnc_pw_required("", err, sizeof err), "nohost default: passwordless allowed (warned at start)");
+    g_net_nohost = 1;
     CHECK(!vnc_parse_opt("5900,pass=x", err, sizeof err), "unknown option refused");
     CHECK(!vnc_parse_opt("5900,password=", err, sizeof err), "empty password file refused");
     CHECK(!vnc_parse_opt("host:5900", err, sizeof err), "a name refused");

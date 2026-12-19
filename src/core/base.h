@@ -25,6 +25,7 @@ extern uint8_t *ram;   /* guest-ram-setup: the guest RAM buffer; use src/core/gu
 #define RAM_HIGH_BASE 0x100000000ull
 extern uint32_t ram_size;
 extern uint64_t ram_high;
+#define RAM_MB_MAX (1ull << 24)   /* 16 TiB: mb << 20 must not wrap uint64_t (AUD-14) */
 extern uint8_t *fw_img, *fw_mem;
 extern uint32_t fw_size;
 extern uint32_t fw_flash_len;

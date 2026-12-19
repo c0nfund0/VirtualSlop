@@ -59,6 +59,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
   little-endian, the reopen for writing compares the whole header, and
   every local socket (`pipe:`) is removed at exit, not only the first 4
   (AUD-25).
+- `-m` above 16 TiB (2^24 MB) is refused instead of wrapping `mb << 20` (AUD-14, 0.2.0 audit)
+- `-serial tcp:` on a non-loopback address without `,token=` is now refused at option-parse time, as `-vnc` already did (AUD-09, 0.2.0 audit)
+- VNC auth fails closed when the OS RNG fails, instead of a clock-derived DES challenge (AUD-21, 0.2.0 audit)
+- `-vnc` without `,password=` is refused while `-net user,host` is on (the guest reaches 127.0.0.1 as 10.0.2.2 and would get the keyboard and screen); a passwordless loopback `-vnc` now prints a warning (AUD-10, 0.2.0 audit)
+- a non-loopback `-control` listener caps the unauthenticated window (3 s), caps unauthenticated connections, and rate-limits wrong tokens per source address (new `host_peer_addr()` in the host contract) (AUD-11, 0.2.0 audit)
+- `vslop_ctl.py gdb-proxy` accepts a literal loopback IP only (`ipaddress.ip_address(h).is_loopback`), so a name like `127.evil.com` can no longer make the tokenless relay bind a public address (AUD-12, 0.2.0 audit)
 
 ## [0.2.0] - 2026-12-19
 

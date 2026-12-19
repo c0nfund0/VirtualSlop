@@ -30,7 +30,7 @@ SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
 if ! echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; then SAN=""; fi
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror $SAN -Isrc -Itests -o $B/t tests/test_disk_snap.c \
     src/disk/disk_vdi.c src/disk/disk_vbox.c src/disk/disk_snap.c src/disk/disk_snap_ops.c src/disk/vdi_diff.c \
-    src/core/vslop_config.c src/core/log.c
+    src/core/vslop_config.c src/core/log.c src/core/term_filter.c
 export ASAN_OPTIONS=detect_leaks=0
 T=$(pwd)/$B/t
 cd $B
@@ -226,5 +226,16 @@ for i in range(2, 64):
 print("top = 63")
 EOF
 if $T tree big.cfg >>log 2>&1; then fail "accepted a chain of 63 images"; fi
+
+# ---------------------------------------------------------------- AUD-18
+# names/notes from snapshots.cfg are untrusted like guest output: printed
+# through the terminal filter, a UTF-8 C1 control (U+009B = C2 9B) must not
+# reach stdout
+mkvm c raw
+q $T snap c take S1 -note "$(printf 'zq\302\233qw')"
+$T snap c list >c-list.txt 2>>log || fail "list with a C1 control in the note"
+if LC_ALL=C grep -q "$(printf '\302\233')" c-list.txt; then fail "AUD-18: a C1 control (U+009B) reached the terminal in 'snapshot list' output"; fi
+grep -q 'S1' c-list.txt || fail "AUD-18: the snapshot name was lost"
+grep -q 'zqqw' c-list.txt || fail "AUD-18: the note's text around the C1 was lost"
 cd ..; rm -rf disk-snap-test
 echo "PASS: disk snapshots: raw and VDI bases (take, restore, -keep, delete with merges; qemu-img checks the merged VDI), $crashes crash points each repaired, frozen bases kept unwritten, changed/missing images and a running VM refused, damaged snapshots.cfg refused, a VM folder that names files outside it refused (AUD-02/03), a disk outside named by vm.cfg works"

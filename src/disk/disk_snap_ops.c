@@ -45,6 +45,7 @@
 #include "disk/disk_vdi.h"
 #include "disk/disk_guard.h"
 #include "core/vslop_config.h"
+#include "core/term_filter.h"
 
 typedef struct {
     char *folder;                        /* the VM folder: vm.cfg's, with its separator ("" = here) */
@@ -58,6 +59,11 @@ typedef struct {
 } DsVm;
 
 #define SAY(...) fprintf(stderr, "vslop: snapshot: " __VA_ARGS__)
+
+/* cfg-sourced strings printed to the terminal go through the filter
+ * (SEC-010, AUD-18); defined in the list section below */
+static void ds_say(const char *s);
+static void ds_say_n(const char *s, size_t n);
 
 static char *ds_dup(const char *s)
 {
@@ -673,20 +679,41 @@ static void ds_delete_run(DsVm *vm, DsSnap *s, int resume)
     }
     ds_unlock(vm);
     ds_finish(vm);
-    printf("%s snapshot \"%s\"%s\n", resume ? "finished deleting" : "deleted", gone, nch ? " (its changes merged into the next state)" : "");
+    printf("%s snapshot \"", resume ? "finished deleting" : "deleted");
+    ds_say(gone);   /* from snapshots.cfg: through the terminal filter (AUD-18) */
+    printf("\"%s\n", nch ? " (its changes merged into the next state)" : "");
     free(gone);
 }
 
 /* ------------------------------------------------------------ list */
+/* Names, notes and times come from snapshots.cfg - untrusted like guest
+ * output: print them through the terminal filter (SEC-010, AUD-18). */
+static void ds_say_n(const char *s, size_t n)
+{
+    TermFilter tf;
+    memset(&tf, 0, sizeof tf);
+    uint8_t ob[TF_SEQ_MAX + 2];
+    for (size_t i = 0; i < n; i++) {
+        size_t k = term_filter(&tf, (uint8_t)s[i], ob);
+        if (k) fwrite(ob, 1, k, stdout);
+    }
+}
+static void ds_say(const char *s) { ds_say_n(s, strlen(s)); }
 static void ds_list_one(const DsTree *t, int parent, int depth)
 {
     for (int i = 0; i < t->nsnap; i++) {
         const DsSnap *s = &t->snap[i];
         if (s->parent != parent) continue;
-        printf("%*s#%d  %s%s  (%s)\n", 2 + depth * 2, "", s->id, s->name, s->id == t->current ? "  <- current state" : "", s->time ? s->time : "?");
+        printf("%*s#%d  ", 2 + depth * 2, "", s->id);
+        ds_say(s->name);
+        printf("%s  (", s->id == t->current ? "  <- current state" : "");
+        ds_say(s->time ? s->time : "?");
+        printf(")\n");
         for (const char *p = s->note; p && *p; ) {
             size_t l = strcspn(p, "\n");
-            printf("%*s  %.*s\n", 2 + depth * 2, "", (int)l, p);
+            printf("%*s  ", 2 + depth * 2, "");
+            ds_say_n(p, l);
+            putchar('\n');
             p += l + (p[l] == '\n');
         }
         ds_list_one(t, s->id, depth + 1);

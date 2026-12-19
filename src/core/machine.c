@@ -384,6 +384,12 @@ static void bios_init(void)
  * (at the stub's IRET); a handler that needs to block redirects it to the
  * stub's `sti ; hlt ; jmp retry` tail instead. */
 int g_trace;  /* log every BIOS call to stderr (a debugging aid; the platform decides how to switch it on) */
+
+int machine_bios_trap_ok(uint64_t cr0, uint64_t cs_base)
+{
+    return fw_size == 0 && !lx_kernel && !(cr0 & 1u) && cs_base == 0xF0000;
+}
+
 void bios_trap(Regs *r, int vec)
 {
     Regs in = *r;

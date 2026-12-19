@@ -46,6 +46,14 @@ intptr_t host_accept(intptr_t ls)
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&nd, sizeof nd);
     return (intptr_t)s;
 }
+int host_peer_addr(intptr_t s, uint32_t *ip)   /* control.h's contract */
+{
+    struct sockaddr_in a;
+    int l = sizeof a;
+    if (getpeername((SOCKET)s, (struct sockaddr *)&a, &l) != 0 || l < (int)sizeof a || a.sin_family != AF_INET) return 0;
+    *ip = ntohl(a.sin_addr.s_addr);
+    return 1;
+}
 int host_recv_wait(intptr_t s, void *p, int n, int ms)
 {
     fd_set r;

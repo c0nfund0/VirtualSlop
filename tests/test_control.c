@@ -72,7 +72,9 @@ static void test_options(void)
     ctl_cfg.token[0] = 0;
     CHECK(ctl_make_token() && strlen(ctl_cfg.token) == 32 && !strcmp(ctl_cfg.token, "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"), "random token");
     CHECK(stcp_parse_opt("tcp:5556") && stcp.ip == 0x7F000001u && stcp.port == 5556, "serial tcp");
-    CHECK(stcp_parse_opt("tcp:0.0.0.0:7") && stcp.ip == 0 && stcp.port == 7, "serial tcp addr");
+    CHECK(!stcp_parse_opt("tcp:0.0.0.0:7"), "serial tcp non-loopback without a token refused (AUD-09)");
+    CHECK(stcp_parse_opt("tcp:0.0.0.0:7,token=abcdefgh") && stcp.ip == 0 && stcp.port == 7, "serial tcp addr with a token");
+    CHECK(stcp_parse_opt("tcp:10.1.2.3:7") == 0, "serial tcp LAN address without a token refused (AUD-09)");
     CHECK(!stcp_parse_opt("udp:5556") && !stcp_parse_opt("tcp:") && !stcp_parse_opt("tcp:x") && !stcp_parse_opt("5556"), "serial bad");
     CHECK(stcp_parse_opt("tcp:5556,token=serial-tok") && !stcp.local && stcp.port == 5556 && !strcmp(stcp.token, "serial-tok"), "serial tcp token");
     CHECK(stcp_parse_opt("tcp:5557") && !stcp.token[0], "serial: a later option without a token has none");
@@ -118,6 +120,39 @@ static void test_options(void)
         memset(big, 'a', sizeof big);
         CHECK(stcp_auth_feed(&a, "abcdefgh", big, sizeof big, &used) == -1 && used <= CTL_TOKEN_MAX + 2, "serial login: too long");
     }
+}
+
+/* AUD-11: per-source rate limit on a non-loopback listener. The stub clock
+ * advances through host_sleep_ms, so the windows can be stepped through. */
+static void test_ratelimit(void)
+{
+    uint32_t a = 0x0A000001u, b = 0x0A000002u;   /* 10.0.0.1 and 10.0.0.2, host byte order */
+    CHECK(!ctl_rl_blocked(a), "not blocked initially");
+    for (int i = 0; i < 7; i++) ctl_rl_note_fail(a);
+    CHECK(!ctl_rl_blocked(a), "7 wrong tokens in the window: not yet blocked");
+    ctl_rl_note_fail(a);
+    CHECK(ctl_rl_blocked(a), "8 wrong tokens in the window: source blocked (AUD-11)");
+    CHECK(!ctl_rl_blocked(b), "another source is not blocked");
+    CHECK(!ctl_rl_blocked(0), "an unknown peer is never blocked");
+    host_sleep_ms(61000);   /* stub clock: past the block window */
+    CHECK(!ctl_rl_blocked(a), "the block expires after the window");
+    ctl_rl_note_fail(a);
+    CHECK(!ctl_rl_blocked(a), "a new window restarts the count");
+}
+
+/* AUD-22: the port-0xE0 trap belongs to the built-in BIOS - only with no
+ * -bios/-kernel firmware and only in real mode (CR0.PE = 0) */
+static void test_bios_trap_gate(void)
+{
+    fw_size = 0; lx_kernel = NULL;
+    CHECK(machine_bios_trap_ok(0, 0xF0000), "built-in BIOS, real mode, F000 base: trap accepted");
+    CHECK(!machine_bios_trap_ok(1, 0xF0000), "protected mode (CR0.PE=1): no trap (AUD-22)");
+    CHECK(!machine_bios_trap_ok(0, 0), "another CS base: no trap");
+    fw_size = 4u << 20;
+    CHECK(!machine_bios_trap_ok(0, 0xF0000), "-bios firmware loaded: no trap (AUD-22)");
+    fw_size = 0; lx_kernel = (uint8_t *)"bzImage";
+    CHECK(!machine_bios_trap_ok(0, 0xF0000), "-kernel: no trap (AUD-22)");
+    lx_kernel = NULL;
 }
 
 static int test_refuse(CtlConn *c) { ctl_reply(c, "ERR busy: test"); return 0; }
@@ -725,6 +760,8 @@ int main(int argc, char **argv)
     stub_machine(1);   /* with the xHCI controller, so the tablet exists; g_usb switched per test */
     g_usb = 0;
     test_options();
+    test_ratelimit();
+    test_bios_trap_gate();
     test_auth();
     test_lines();
     test_text_screen(argc > 1 ? argv[1] : NULL);
