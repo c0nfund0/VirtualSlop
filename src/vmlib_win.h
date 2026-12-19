@@ -31,6 +31,14 @@
 #include "ctl/vmlib.h"
 #include "attach_view_win.h"   /* the viewer (open) and the power button (stop) */
 #include "host/win_acl.h"     /* the VM's folder made private before a start (AUD-07) */
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"   /* headers of static functions: part used here */
+#endif
+#include "usbipd_win.h"       /* usb-device lines: usbipd state */
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 
 #define VLW_PATH 2048
 #define VLW_U8   (VLW_PATH * 3)
@@ -387,6 +395,14 @@ static int vlw_open_manager(void)
     return 0;
 }
 
+/* usb_list: usbipd-win's own list (one usbipd on this computer, whatever its port) */
+static int vlw_usb_list(int port, struct MgrUsbHost *out, int max, char *err, size_t errn)
+{
+    int missing;
+    (void)port;
+    return usbipd_state(out, max, &missing, err, errn);
+}
+
 static UINT vlw_old_cp;
 static void vlw_restore_cp(void) { if (vlw_old_cp) SetConsoleOutputCP(vlw_old_cp); }
 static int vlw_main(int argc, char **argv, int (*snapshot)(int argc, char **argv))
@@ -419,6 +435,7 @@ static int vlw_main(int argc, char **argv, int (*snapshot)(int argc, char **argv
     h.open_screen = vlw_open_screen;
     h.snapshot = snapshot;
     h.sleep_ms = vlw_sleep_ms;
+    h.usb_list = vlw_usb_list;
     return vmlib_main(argc, argv, &h);
 }
 #endif /* VSLOP_VMLIB_WIN_H */

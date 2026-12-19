@@ -290,6 +290,37 @@ refused: each such TD fails with a transaction error and one log line.
 
 ## Manager
 
+**vm.cfg.** A VM names its host USB devices in two ways (docs/VM_FORMAT.md):
+`usb-device = VID:PID[,serial=S][,server=127.0.0.1[:PORT]]`, the device
+itself, or vslop's own `usbdev = [usbip:HOST[:PORT],busid=]ID`, a fixed bus
+ID. A bus ID belongs to a port: the same stick in another socket has
+another one, so the manager writes usb-device lines, and at every start it
+looks up each one's bus ID (`src/manager_usb.h`):
+
+- Windows (vslop-manager, and `vslop start NAME`): `usbipd state`
+  (usbipd-win 2.2.0 or later) prints every USB device Windows knows as
+  JSON: bus ID (none when unplugged), description, instance ID
+  `USB\VID_xxxx&PID_xxxx\SERIAL` (Windows makes up the last part, with
+  `&`, for a device without a serial), whether it is shared
+  (`PersistedGuid`) and whether a client has it (`ClientIPAddress`).
+  `src/usbipd_win.h` runs it: usbipd.exe from `%ProgramFiles%\usbipd-win`
+  or an absolute PATH entry, never the current folder; 10 s, 256 KB.
+- Linux (`vslop start NAME`): the USB/IP server's own device list on
+  127.0.0.1:PORT (`usbip_devlist()`: what `usbipd` shares, with VID:PID)
+  and each device's serial from sysfs.
+
+The entry gets the one plugged-in, shared, free device with its VID:PID
+(and serial, compared without case: Windows keeps it in upper case). None,
+several (two identical adapters and no serial given), unshared or in use:
+the entry is left out with a note (the manager shows it and writes it at
+the top of console.log; `vslop start` prints it), and the VM starts
+without it, as vslop itself goes on when an import fails. The bus IDs
+found go onto the command line as `-usbdev usbip:127.0.0.1:PORT,busid=ID`
+after `-config vm.cfg` (`mgr_run_args()`); vm.cfg's usbdev lines vslop
+reads itself. `vslop -config vm.cfg` alone ignores usb-device lines, and
+a VM installed as a Windows service gets only its usbdev lines (its
+command line is fixed at install time, when the bus IDs may differ).
+
 A "USB" page in Settings lists the devices to attach at start (busid,
 VID:PID, name). When usbipd-win is installed the manager runs
 `usbipd state` (JSON) to list the host's devices with names and whether

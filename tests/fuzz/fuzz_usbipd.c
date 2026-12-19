@@ -35,7 +35,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n)
     mgr_usb_parse("usb-device", "0781:5581,serial=AB", &vm.usbd[1]);
     mgr_usb_parse("usb-device", "10c4:ea60", &vm.usbd[2]);
     mgr_usb_parse("usbdev", "1-4", &vm.usbd[3]);
-    mgr_usb_resolve(&vm, h, m, notes, sizeof notes);
+    mgr_usb_resolve(&vm, h, m, -1, notes, sizeof notes);
     for (int i = 0; i < vm.nusb; i++) {
         if (!vm.usbd[i].at[0]) continue;
         int ok = 0;

@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# covers: src/manager_* src/manager.rc src/manager.manifest
+# covers: src/manager_* src/manager.rc src/manager.manifest src/usbipd_win.h
 # The VM manager's logic (src/manager_core.h): tests/test_manager.c with
 # ASan and UBSan. Then, when MinGW-w64 and Wine are here (MANAGER_WINE=0
 # skips it), build/vslop-manager.exe --selftest under Wine: it creates a VM
@@ -24,6 +24,8 @@ msg="$(tail -n 1 $B/log)"
 
 if [ "$MANAGER_WINE" != 0 ] && command -v wine >/dev/null && [ -f build/vslop-manager.exe ]; then
     x86_64-w64-mingw32-gcc -std=gnu11 -O1 -Wall -Wextra -Werror -municode -o $B/test_mgr_child.exe tests/test_mgr_child.c
+    mkdir -p $B/usbipd
+    x86_64-w64-mingw32-gcc -std=gnu11 -O1 -Wall -Wextra -Werror -municode -o $B/usbipd/usbipd.exe tests/test_usbipd_stub.c
     cp build/vslop-manager.exe $B/
     # the import of a command line asks the real vslop.exe (-check-args), with stand-in winhv*.dll
     CHECK_ARG=""
@@ -41,7 +43,7 @@ if [ "$MANAGER_WINE" != 0 ] && command -v wine >/dev/null && [ -f build/vslop-ma
     # the Captures window's Delete goes to the Recycle Bin: Wine's is the
     # XDG trash, kept inside $B rather than the user's
     mkdir -p $B/xdg
-    WINEDEBUG=-all XDG_DATA_HOME="$PWD/$B/xdg" timeout 180 wine $B/vslop-manager.exe --selftest 'build\manager-test\lib' --vslop 'build\manager-test\test_mgr_child.exe' ${CHECK_ARG:+--vslop-check "$CHECK_ARG"} ${CHECK_ARG:+--snap-vslop "$CHECK_ARG"} \
+    WINEDEBUG=-all XDG_DATA_HOME="$PWD/$B/xdg" timeout 180 wine $B/vslop-manager.exe --selftest 'build\manager-test\lib' --vslop 'build\manager-test\test_mgr_child.exe' ${CHECK_ARG:+--vslop-check "$CHECK_ARG"} ${CHECK_ARG:+--snap-vslop "$CHECK_ARG"} --usbipd 'build\manager-test\usbipd\usbipd.exe' \
         >$B/wlog 2>&1 || { tr -d '\r' <$B/wlog; echo "FAIL: vslop-manager.exe --selftest under Wine"; exit 1; }
     tr -d '\r' <$B/wlog | grep -q "^selftest: PASS" || { tr -d '\r' <$B/wlog; echo "FAIL: no PASS from --selftest"; exit 1; }
     S=build/manager-shots

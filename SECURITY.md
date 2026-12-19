@@ -1428,6 +1428,17 @@ NAME` look up its current bus ID and pass `-usbdev`
   VID, PID or serial is not well formed is left out; descriptions pass
   `mgr_usb_clean()` (C0, DEL, C1 and bidirectional overrides become `?`)
   before they are shown.
+- **Running usbipd** (`src/usbipd_win.h`, vslop-manager and `vslop
+  start NAME` on Windows): usbipd.exe from `%ProgramFiles%\usbipd-win\`,
+  else from the absolute PATH entries in order - never the current folder
+  or a relative entry (CWE-427), no shell, CreateProcessW with the full
+  path; the child inherits only its stdout pipe and NUL (a handle list, or
+  it is not started), has no window, must end within 10 s and may print at
+  most 256 KB, else it is ended and nothing is used. On Linux `vslop start
+  NAME` asks the USB/IP server on 127.0.0.1 for its device list instead
+  (`usbip_devlist()`, the reply checked as in the section above) and reads
+  a device's serial from `/sys/bus/usb/devices/BUSID/serial` (bus ID
+  checked first, `O_NOFOLLOW`, at most 64 bytes, checked like vm.cfg's).
 - **Which device is passed:** exactly one plugged-in, shared device not in
   use by another client may match an entry; none or several (identical
   devices without a serial) means the entry is left out with a note, never
@@ -1436,8 +1447,12 @@ NAME` look up its current bus ID and pass `-usbdev`
   over USB/IP" above.
 Tests: `tests/test_manager.sh` (the vm.cfg lines with 38 hostile forms;
 the usbipd output: real-looking, 25 malformed forms, nesting, size and
-count limits, 20000 random corruptions; the lookup's refusals), fuzz
-target `usbipd`.
+count limits, 20000 random corruptions; the lookup's refusals; under
+Wine with a stand-in usbipd.exe: a hanging, a 300 KB, a failing and a
+garbage answer each refused, usbipd.exe in the current folder and on
+relative PATH entries not used), `tests/test_vmlib.sh` (Linux: a
+usb-device line found in `tests/usbip_fake.py`'s list and imported; Wine:
+the stand-in found on PATH), fuzz target `usbipd`.
 
 ## Third-party dependencies: libtpms and OpenSSL (2026-12-18)
 
