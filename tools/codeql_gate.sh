@@ -11,7 +11,8 @@
 # it analyses (GitHub's default setup runs on its own after a push), at most
 # --wait minutes (default 40); not analysed in time = failure (fail closed).
 # --ref: the branch whose alerts count (default refs/heads/bootstrap).
-# Needs gh and jq, GH_TOKEN with security-events: read, GITHUB_REPOSITORY.
+# Needs gh and jq, GH_TOKEN with security-events: read, GITHUB_REPOSITORY;
+# CODEQL_LANGS (space-separated) overrides the language list.
 set -eu
 SHA= WAIT=40 REF=refs/heads/bootstrap
 while [ $# -gt 0 ]; do
@@ -24,8 +25,11 @@ while [ $# -gt 0 ]; do
 done
 R=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}
 SUM=${GITHUB_STEP_SUMMARY:-/dev/null}
-LANGS=$(gh api "repos/$R/code-scanning/default-setup" --jq '.languages | join(" ")')
-[ -n "$LANGS" ] || { echo "::error::CodeQL default setup lists no languages"; exit 1; }
+# The languages CodeQL's default setup analyses: CODEQL_LANGS, else asked
+# (needs the repository's administration read right, which a workflow's
+# token does not have), else the four it analysed on 2026-12-19.
+LANGS=${CODEQL_LANGS:-$(gh api "repos/$R/code-scanning/default-setup" --jq '.languages | join(" ")' 2>/dev/null || true)}
+LANGS=${LANGS:-actions c-cpp python rust}
 
 if [ -n "$SHA" ]; then
     echo "waiting for CodeQL on $SHA ($LANGS), at most $WAIT minutes"
