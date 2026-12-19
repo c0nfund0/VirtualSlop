@@ -274,9 +274,10 @@ static void guest_read(void)
                 } else if (gdec.type == AGP_FILE_START) {
                     gfile_start++; gfile_n = 0; gfile_id = agp_g32(gdec.body); gfile_size = agp_g64(gdec.body + 8);
                 } else if (gdec.type == AGP_FILE_END) gfile_end++;
-                if (ngm < 256 && gdec.type != AGP_FILE_DATA) {
+                if (ngm < 256 && gdec.type != AGP_FILE_DATA && gdec.len <= AGP_BODY_MAX) {   /* the decoder's own bound, restated */
                     gm[ngm].type = gdec.type; gm[ngm].len = gdec.len;
                     gm[ngm].b = (uint8_t *)malloc(gdec.len + 1);
+                    if (!gm[ngm].b) return;
                     memcpy(gm[ngm].b, gdec.body, gdec.len); gm[ngm].b[gdec.len] = 0;
                     ngm++;
                 }
