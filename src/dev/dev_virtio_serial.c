@@ -71,7 +71,7 @@ static void vser_ctl_flush(void)
 }
 static void vser_ctl_send(uint32_t id, uint16_t event, uint16_t value)
 {
-    if (vs.cqn == VSER_CQ) return;   /* cannot happen: each event is sent once per handshake step */
+    if (vs.cqn == VSER_CQ) return;   /* bounded: PORT_READY checks for room first */
     vs.cq[vs.cqn].id = id; vs.cq[vs.cqn].event = event; vs.cq[vs.cqn].value = value;
     vs.cqn++;
     vser_ctl_flush();
@@ -85,8 +85,13 @@ static void vser_ctl_msg(uint32_t id, uint16_t event, uint16_t value)
         if (value == 1 && !vs.added) { vs.added = 1; vser_ctl_send(VSER_PORT, VC_DEVICE_ADD, 1); }
         break;
     case VC_PORT_READY:
-        if (id != VSER_PORT || value != 1 || vs.port_ready || !vs.added) break;
+        /* Answered every time, as QEMU does: Windows' vioserial sends
+         * PORT_READY again from each D0Entry of the port (a device restart,
+         * a power transition) after D0Exit cleared its HostConnected, and
+         * refuses writes (STATUS_CANT_WAIT) until PORT_OPEN 1 comes again. */
+        if (id != VSER_PORT || value != 1 || !vs.added) break;
         vs.port_ready = 1;
+        if (vs.cqn > VSER_CQ - 2) break;   /* a driver posting no buffers: nothing more queued */
         vser_ctl_send(VSER_PORT, VC_PORT_NAME, 1);
         vser_ctl_send(VSER_PORT, VC_PORT_OPEN, 1);   /* the host end is always there */
         break;
