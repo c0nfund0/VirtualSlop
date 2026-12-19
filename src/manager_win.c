@@ -2641,7 +2641,10 @@ static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         case IDC_START: do_start(); return TRUE;
         case IDC_STOP: {
             int i = selected(), r = i >= 0 ? run_find(g_vms[i].dir) : -1;
-            if (r >= 0) vm_stop(r);
+            if (r >= 0 && ask(g_main, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+                              "Turn \"%s\" off now?\n\nThis is pulling the plug: the guest is not asked to shut down, and anything "
+                              "it has not saved is lost. Use Shut down to let it close itself.", g_vms[i].vm.name) == IDYES)
+                vm_stop(r);
             else if (i >= 0 && svc_query(&g_vms[i]) == SERVICE_RUNNING) do_shutdown();   /* a service stops by shutting down */
             return TRUE;
         }
@@ -3004,7 +3007,12 @@ static int selftest(const wchar_t *libarg)
             update_buttons();
         }
     }
-    if (slot >= 0) vm_stop(slot);
+    if (slot >= 0) {
+        g_st_last_ask[0] = 0;
+        SendMessageW(g_main, WM_COMMAND, IDC_STOP, 0);   /* the selftest answers the default, No */
+        ST(strstr(g_st_last_ask, "off now?") && g_run[slot].used && !g_run[slot].stopping, "Stop asks first; No leaves the VM running");
+        vm_stop(slot);
+    }
     pump(20000, none_running);
     ST(none_running(), "stopped after WM_CLOSE");
     char *log = read_log8(dir1);

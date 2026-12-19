@@ -216,6 +216,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
     writes `rtc = local` into new Windows 11 VMs and VMs imported from
     VirtualBox with a TPM; vslop_mgr.py forces nothing. For an existing VM,
     tick Settings > System > "Hardware clock in local time".
+  - vslop-manager's **Stop asks first** ("Turn ... off now?", No by
+    default): it pulls the plug; Shut down lets the guest close itself.
   - **`-kbd fi` is the default** (was us): text typed through Right Ctrl+V (Ctrl+Shift+V before)
     and the control port's `keys` uses the Finnish/Swedish layout. `-kbd
     us` for a US guest. (`-keys` on the Linux build is unchanged: US.)
