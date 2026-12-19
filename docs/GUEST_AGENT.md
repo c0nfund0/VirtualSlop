@@ -37,9 +37,10 @@ guest agent (qemu-ga) speaks JSON over the same kind of port but has no
 clipboard or user-session part; SPICE's vdagent protocol is large and its
 Windows agent is tied to the QXL/SPICE stack.
 
-**Option**: `-agent` adds the device; it is also on by default with
-`-guest-tools` (the disc carries the agents), and `-noagent` turns that
-off. Further options (all optional):
+**Option**: the device is on by default since 2026-12-19 (before: with
+`-agent`, or with `-guest-tools`, whose disc carries the agents); `-agent
+off` or `-noagent` turns it off (`agent = off` in `-config`), and under
+`-profile secure` only `-agent` turns it on. Further options (all optional):
 - `-agent-dir DIR`: where files from the guest land, and where the control
   port's `drop NAME` takes files from. Default: `vslop-transfer` in the
   working folder (for vslop-manager and vslop_mgr.py: the VM's folder),

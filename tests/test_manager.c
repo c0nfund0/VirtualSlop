@@ -99,13 +99,16 @@ static void vm_cfg_tests(void)
         CHECK(mgr_vm_write(&a, out, sizeof out, err, sizeof err) && parse_text(out, &b, err, sizeof err) && !memcmp(&a, &b, sizeof a), "preset %d", os);
     }
 
-    /* the hardware clock: UTC for Linux, local time (no line) otherwise; a
-     * change of preset takes it away again */
+    /* the hardware clock: UTC for Linux, local time for Windows, vslop's
+     * default (UTC, no line) otherwise; a change of preset replaces it */
     memset(&a, 0, sizeof a);
     mgr_preset(&a, MGR_OS_LINUX, NULL);
     CHECK(mgr_vm_write(&a, out, sizeof out, err, sizeof err) && strstr(out, "rtc = utc\n"), "Linux preset: rtc = utc");
     mgr_preset(&a, MGR_OS_WIN11, NULL);
-    CHECK(mgr_vm_write(&a, out, sizeof out, err, sizeof err) && !strstr(out, "rtc") && !a.nother, "Windows preset: no rtc line");
+    CHECK(mgr_vm_write(&a, out, sizeof out, err, sizeof err) && strstr(out, "rtc = local\n") && !strstr(out, "rtc = utc") && a.nother == 1,
+          "Windows preset: rtc = local");
+    mgr_preset(&a, MGR_OS_OTHER, NULL);
+    CHECK(mgr_vm_write(&a, out, sizeof out, err, sizeof err) && !strstr(out, "rtc") && !a.nother, "Other preset: no rtc line");
     mgr_preset(&a, MGR_OS_LINUX, NULL);
     mgr_preset(&a, MGR_OS_LINUX, NULL);
     CHECK(a.nother == 1, "rtc set once, not twice (%d)", a.nother);
@@ -116,6 +119,27 @@ static void vm_cfg_tests(void)
     CHECK(mgr_vm_write(&a, out, sizeof out, err, sizeof err) && !strstr(out, "profile"), "another preset takes the profile away");
     CHECK(mgr_os_index("linux-secure") == MGR_OS_SECURE, "os id linux-secure");
     CHECK(parse_text("rtc = utc\n", &b, err, sizeof err) && b.nother == 1 && !strcmp(b.other[0].key, "rtc"), "rtc kept from vm.cfg: %s", err);
+
+    /* the new defaults (2026-12-19): nested on unless "nested = off" (and only that
+     * written), the Windows preset writes rtc = local, Linux utc, secure nested off */
+    CHECK(parse_text("m = 512\n", &b, err, sizeof err) && b.nested == 1 && !b.kbd[0] && !b.tpm[0], "defaults: nested on: %s", err);
+    CHECK(mgr_vm_write(&b, out, sizeof out, err, sizeof err) && !strstr(out, "nested"), "nested on: not written");
+    b.nested = 0;
+    CHECK(mgr_vm_write(&b, out, sizeof out, err, sizeof err) && strstr(out, "\nnested = off\n"), "nested off: nested = off");
+    CHECK(parse_text(out, &b, err, sizeof err) && b.nested == 0, "nested = off read back: %s", err);
+    CHECK(parse_text("nested\n", &b, err, sizeof err) && b.nested == 1, "old 'nested' line: on");
+    CHECK(parse_text("tpm = none\nkbd = us\n", &b, err, sizeof err) && !strcmp(b.tpm, "none") && !strcmp(b.kbd, "us"), "tpm = none, kbd = us kept");
+    CHECK(mgr_vm_write(&b, out, sizeof out, err, sizeof err) && strstr(out, "\ntpm = none\n") && strstr(out, "\nkbd = us\n"), "and written");
+    memset(&a, 0, sizeof a);
+    mgr_preset(&a, MGR_OS_WIN11, "C:\\fw\\OVMF.fd");
+    CHECK(a.nested && mgr_other_get(&a, "rtc") && !strcmp(mgr_other_get(&a, "rtc"), "local"), "Windows preset: rtc = local, nested on");
+    CHECK(mgr_vm_write(&a, out, sizeof out, err, sizeof err) && strstr(out, "\nrtc = local\n") && !strstr(out, "nested"), "Windows preset written");
+    mgr_preset(&a, MGR_OS_LINUX, NULL);
+    CHECK(a.nested && !strcmp(mgr_other_get(&a, "rtc"), "utc"), "Linux preset: rtc = utc");
+    mgr_preset(&a, MGR_OS_SECURE, "C:\\fw\\OVMF.fd");
+    CHECK(!a.nested && mgr_vm_write(&a, out, sizeof out, err, sizeof err) && strstr(out, "\nnested = off\n"), "secure preset: nested = off");
+    mgr_preset(&a, MGR_OS_OTHER, NULL);
+    CHECK(a.nested && !mgr_other_get(&a, "rtc"), "other preset: vslop's defaults");
 
     /* switches off, net none, control forms */
     CHECK(parse_text("usb = off\nnested = no\nnet = none\ncontrol = 6000\n", &b, err, sizeof err) &&
@@ -520,6 +544,24 @@ static void service_tests(void)
     seen = 0;
     for (int i = 0; i < n; i++) if (!strcmp(g[i].path, "C:\\lib\\My VM\\tpm.state") && g[i].write && !g[i].dir) seen = 1;
     CHECK(seen && n == 7, "grants: the TPM state inside the folder (%d entries)", n);
+    /* the default TPM (no tpm line, UEFI, a disk): DISK.tpm, granted on its own too;
+     * "tpm = none": none */
+    vm.tpm[0] = 0;
+    char tb[MGR_PATH];
+    CHECK(mgr_tpm_file(&vm, tb, sizeof tb) && !strcmp(tb, "disk.img.tpm"), "default TPM file: disk.img.tpm");
+    n = mgr_service_grants(&vm, "C:\\lib\\My VM", "C:\\vslop\\vslop.exe", NULL, g, 16);
+    seen = 0;
+    for (int i = 0; i < n; i++) if (!strcmp(g[i].path, "C:\\lib\\My VM\\disk.img.tpm") && g[i].write && !g[i].dir) seen = 1;
+    CHECK(seen && n == 7, "grants: the default TPM state (%d entries)", n);
+    snprintf(vm.tpm, sizeof vm.tpm, "none");
+    CHECK(!mgr_tpm_file(&vm, tb, sizeof tb), "tpm = none: no TPM file");
+    n = mgr_service_grants(&vm, "C:\\lib\\My VM", "C:\\vslop\\vslop.exe", NULL, g, 16);
+    CHECK(n == 6, "grants: no TPM with tpm = none (%d entries)", n);
+    vm.tpm[0] = 0; vm.bios[0] = 0;
+    CHECK(!mgr_tpm_file(&vm, tb, sizeof tb), "built-in BIOS: no default TPM");
+    snprintf(vm.bios, sizeof vm.bios, "C:\\fw\\OVMF.fd");
+    mgr_other_set(&vm, "profile", "secure");
+    CHECK(!mgr_tpm_file(&vm, tb, sizeof tb), "-profile secure: no default TPM");
     cfg_win_paths = 0;
 }
 

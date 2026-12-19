@@ -259,6 +259,36 @@ static void test_missing_cpu_section_refused(void)
     g_ncpu = saved_ncpu;
 }
 
+/* Nested virtualization: a CPU with VMX (CR4.VMXE) or SVM (EFER.SVME) on
+ * is refused at save - through cpu_state_get() and through the control
+ * port's per-CPU states alike - and the reason names the CPU and the way
+ * out; with both off again the save works. */
+static void test_nested_refused(void)
+{
+    int saved_ncpu = g_ncpu;
+    g_ncpu = 2;
+    static struct CpuState c[2];
+    memset(c, 0, sizeof c);
+    c[0].cr0 = 0x80000011; c[0].cr4 = 0x20; c[0].efer = 0x500;
+    c[1] = c[0];
+    c[1].cr4 |= 1u << 13;   /* VMXE */
+    CHECK(cpu_state_set(0, &c[0]) && cpu_state_set(1, &c[1]), "stub set");
+    SnapBuf b = { 0 };
+    CHECK(!snap_build(&b) && strstr(snap_err, "CPU 1 has VMX (CR4.VMXE) on") && strstr(snap_err, "-nested off"),
+          "VMXE on CPU 1: refused (%s)", snap_err);
+    CHECK(!snap_save_ex("test-nested.bin", c) && strstr(snap_err, "CPU 1 has VMX"), "the same through the control port's states");
+    c[1].cr4 &= ~(1u << 13);
+    c[0].efer |= 1u << 12;  /* SVME */
+    CHECK(cpu_state_set(0, &c[0]) && cpu_state_set(1, &c[1]), "stub set");
+    CHECK(!snap_build(&b) && strstr(snap_err, "CPU 0 has SVM (EFER.SVME) on"), "SVME on CPU 0: refused (%s)", snap_err);
+    c[0].efer &= ~(1u << 12);
+    CHECK(cpu_state_set(0, &c[0]), "stub set");
+    CHECK(snap_build(&b), "both off again: saved (%s)", snap_err);
+    free(b.p);
+    remove("test-nested.bin");
+    g_ncpu = saved_ncpu;
+}
+
 /* ---- third increment (2026-12-18): every later device module, the rest
  * of the CPU, the two-pass load, the save-time refusals. */
 
@@ -519,6 +549,7 @@ int main(void)
     test_cpu_state_roundtrip();
     test_missing_cpu_section_refused();
     test_cpu_ext_roundtrip();
+    test_nested_refused();
     test_devices_roundtrip();
     test_save_refusals();
     test_mismatch_changes_nothing();

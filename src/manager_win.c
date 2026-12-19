@@ -1148,12 +1148,16 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         CheckDlgButton(d, IDC_NET_HOST, mgr_net_has(vm->net, "host") ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(d, IDC_NET_LAN, mgr_net_has(vm->net, "restrict=internet") ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(d, IDC_USB, vm->usb ? BST_CHECKED : BST_UNCHECKED);
-        CheckDlgButton(d, IDC_TPM, vm->tpm[0] ? BST_CHECKED : BST_UNCHECKED);
-        set_text8(d, IDC_TPMFILE, vm->tpm[0] ? vm->tpm : "tpm.state");
+        {   /* the TPM vslop gives it: "tpm =", or the default DISK.tpm (UEFI and a disk) */
+            char tb[MGR_PATH];
+            const char *tf = mgr_tpm_file(vm, tb, sizeof tb);
+            CheckDlgButton(d, IDC_TPM, tf ? BST_CHECKED : BST_UNCHECKED);
+            set_text8(d, IDC_TPMFILE, tf ? tf : "tpm.state");
+        }
         CheckDlgButton(d, IDC_NESTED, vm->nested ? BST_CHECKED : BST_UNCHECKED);
         SendDlgItemMessageW(d, IDC_KBD, CB_ADDSTRING, 0, (LPARAM)L"US");
         SendDlgItemMessageW(d, IDC_KBD, CB_ADDSTRING, 0, (LPARAM)L"Finnish / Swedish");
-        SendDlgItemMessageW(d, IDC_KBD, CB_SETCURSEL, !strcmp(vm->kbd, "fi") || !strcmp(vm->kbd, "se"), 0);
+        SendDlgItemMessageW(d, IDC_KBD, CB_SETCURSEL, strcmp(vm->kbd, "us") != 0, 0);   /* empty: vslop's default, fi */
         CheckDlgButton(d, IDC_CONTROL, vm->control_port ? BST_CHECKED : BST_UNCHECKED);
         SetDlgItemInt(d, IDC_CTL_PORT, vm->control_port ? (UINT)vm->control_port : 5555, FALSE);
         if (vm->control_token[0]) set_text8(d, IDC_CTL_TOKEN, vm->control_token);
@@ -1252,9 +1256,13 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             v.nested = IsDlgButtonChecked(d, IDC_NESTED) == BST_CHECKED;
             if (IsDlgButtonChecked(d, IDC_TPM)) {
                 get_text8(d, IDC_TPMFILE, v.tpm, sizeof v.tpm);
-                if (!v.tpm[0]) snprintf(v.tpm, sizeof v.tpm, "tpm.state");
-            } else v.tpm[0] = 0;
-            snprintf(v.kbd, sizeof v.kbd, "%s", SendDlgItemMessageW(d, IDC_KBD, CB_GETCURSEL, 0, 0) == 1 ? "fi" : "");
+                if (!v.tpm[0] || !strcmp(v.tpm, "none")) snprintf(v.tpm, sizeof v.tpm, "tpm.state");
+            } else {   /* "none" where vslop would give it the default one */
+                char tb[MGR_PATH];
+                v.tpm[0] = 0;
+                if (mgr_tpm_file(&v, tb, sizeof tb)) snprintf(v.tpm, sizeof v.tpm, "none");
+            }
+            snprintf(v.kbd, sizeof v.kbd, "%s", SendDlgItemMessageW(d, IDC_KBD, CB_GETCURSEL, 0, 0) == 1 ? "fi" : "us");
             if (IsDlgButtonChecked(d, IDC_CONTROL)) {
                 UINT port = GetDlgItemInt(d, IDC_CTL_PORT, &ok1, FALSE);
                 if (!ok1 || port < 1 || port > 65535) { ask(d, MB_OK | MB_ICONWARNING, "Control port: 1 to 65535."); SetFocus(GetDlgItem(d, IDC_CTL_PORT)); return TRUE; }
@@ -1520,11 +1528,12 @@ static int vm_delete(int idx, int disks, char *msg, size_t msgn)
     msg[0] = 0;
     if (disks) {
         /* the disk and TPM state, but only files inside the VM's own folder */
-        const char *files[] = { it->vm.hda, it->vm.tpm };
+        char tb[MGR_PATH];
+        const char *files[] = { it->vm.hda, mgr_tpm_file(&it->vm, tb, sizeof tb) };
         for (int i = 0; i < 2; i++) {
             char full[MGR_PATH];
             wchar_t w[WPATH];
-            if (!files[i][0] || !full_path8(it->dir8, files[i], full, sizeof full) || !u2w(full, w, WPATH)) continue;
+            if (!files[i] || !files[i][0] || !full_path8(it->dir8, files[i], full, sizeof full) || !u2w(full, w, WPATH)) continue;
             size_t dl = wcslen(it->dir);
             if (_wcsnicmp(w, it->dir, dl) || w[dl] != L'\\' || wcschr(w + dl + 1, L'\\')) {
                 size_t o = strlen(msg);
@@ -1928,6 +1937,7 @@ static int selftest(const wchar_t *libarg)
     ST(v->ram_mb == 8192 && v->cpus == 2 && v->usb && !strcmp(v->net, "user") && !strcmp(v->tpm, "tpm.state") &&
        !strcmp(v->hda, "disk.img") && !strcmp(v->bios, g_set.ovmf) && !strcmp(v->cdrom, "C:\\iso\\Win 11 \"23H2\".iso") &&
        !strcmp(v->boot, "dc") && !strcmp(v->os, "windows11"), "Windows 11 preset read back");
+    ST(v->nested && mgr_other_get(v, "rtc") && !strcmp(mgr_other_get(v, "rtc"), "local"), "Windows 11 preset: nested on (default), rtc = local");
 
     /* 3. every setting through save and load */
     MgrVm want = *v;
@@ -2128,6 +2138,8 @@ static int selftest(const wchar_t *libarg)
            "settings dialog: hard disk controller = default");
         ST(SendDlgItemMessageW(sd, IDC_ONCRASH, CB_GETCURSEL, 0, 0) == 0 && SendDlgItemMessageW(sd, IDC_ONCRASH, CB_GETCOUNT, 0, 0) == 3 &&
            !IsDlgButtonChecked(sd, IDC_VINPUT) && !IsDlgButtonChecked(sd, IDC_AUDIO), "settings dialog: on a crash = default, no virtio-input, no sound");
+        ST(IsDlgButtonChecked(sd, IDC_NESTED) && IsDlgButtonChecked(sd, IDC_TPM), "settings dialog: nested virtualization and the TPM on");
+        CheckDlgButton(sd, IDC_NESTED, BST_UNCHECKED);   /* off: written as nested = off */
         SendDlgItemMessageW(sd, IDC_ONCRASH, CB_SETCURSEL, 2, 0);
         CheckDlgButton(sd, IDC_VINPUT, BST_CHECKED);
         CheckDlgButton(sd, IDC_AUDIO, BST_CHECKED);
@@ -2146,7 +2158,7 @@ static int selftest(const wchar_t *libarg)
         i1 = find_vm(name1);
         const MgrVm *sv = i1 >= 0 ? &g_vms[i1].vm : NULL;
         ST(sv && !strcmp(mgr_other_get(sv, "display"), "none") && !strcmp(mgr_other_get(sv, "uuid"), u) &&
-           !mgr_other_get(sv, "guest-tools") && !strcmp(mgr_other_get(sv, "vga"), "virtio") && sv->nested && !strcmp(sv->kbd, "fi"),
+           !mgr_other_get(sv, "guest-tools") && !strcmp(mgr_other_get(sv, "vga"), "virtio") && !sv->nested && !strcmp(sv->kbd, "fi"),
            "settings saved: display none, the new UUID, no guest tools, vga virtio, the rest kept");
         ST(sv && mgr_other_get(sv, "close") && !strcmp(mgr_other_get(sv, "close"), "background"), "settings saved: close = background");
         ST(sv && mgr_other_get(sv, "hd-bus") && !strcmp(mgr_other_get(sv, "hd-bus"), "virtio"), "settings saved: hd-bus = virtio");
@@ -2157,6 +2169,7 @@ static int selftest(const wchar_t *libarg)
             ST(sv && mgr_other_get(sv, "virtio-input") && !*mgr_other_get(sv, "virtio-input") && mgr_vm_write(sv, cb, sizeof cb, e2, sizeof e2) &&
                strstr(cb, "\nvirtio-input\n") && strstr(cb, "\non-crash = exit\n"), "settings saved: virtio-input as a flag in vm.cfg");
             ST(sv && mgr_other_get(sv, "audio") && !*mgr_other_get(sv, "audio") && strstr(cb, "\naudio\n"), "settings saved: sound as a flag in vm.cfg");
+            ST(sv && strstr(cb, "\nnested = off\n") && strstr(cb, "\nrtc = local\n"), "settings saved: nested = off, rtc = local kept");
         }
         sd = NULL;
     }

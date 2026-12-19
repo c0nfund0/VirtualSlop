@@ -111,7 +111,7 @@
 <pre><code>vslop -fda bootdemo.img</code></pre></li>
         <li><strong>Install Windows 11</strong> on a new 64 GB disk image (sparse), with UEFI and a TPM:
 <pre><code>vslop -create win11.img 65536
-vslop -bios OVMF.fd -hda win11.img -cdrom Win11_23H2.iso -tpm win11.tpm ^
+vslop -bios OVMF.fd -hda win11.img -cdrom Win11_23H2.iso -tpm win11.tpm -rtc local ^
       -m 8192 -smp 2 -usb -net user,model=e1000e</code></pre>
           Then <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/USAGE.md#uefi-variables-and-secure-boot">turn
           on Secure Boot</a>, or <a href="guide.html#win11">follow the guide</a> step by step.</li>

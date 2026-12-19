@@ -3,6 +3,7 @@
 #include "core/machine.h"
 #include "core/vm_crash.h"
 #include "core/options.h"
+#include "core/profile.h"
 #include "disk/disk_guard.h"
 #include "disk/disk_vdi.h"
 #include "core/guest_mem.h"
@@ -49,6 +50,11 @@ void machine_open_disks(void)
     if (o->tools_iso && !disk_open(&tools_cd, o->tools_iso, 0, 2048))
         die("cannot open the guest tools disc %s (build it with tools/make_guest_tools.py, or give -guest-tools FILE)", o->tools_iso);
     if (vdi_snapshot && !vdi_snapshot_used) die("-vbox-snapshot needs the VM's .vbox file as the disk (-hda MyVM.vbox)");
+    /* the default TPM: UEFI firmware and a hard disk, no -tpm (-profile
+     * secure: only with -tpm, the TPM is an emulated device) */
+    if (o->bios && o->hda && !g_profile_secure)
+        tpm_default(o->hda, vdi_snapshot ? "-vbox-snapshot: the disk's writes stay in memory, so would the TPM's"
+                            : hd.ro ? "the disk is opened read-only" : NULL);
 }
 
 /* ------------------------------------------------------- device table */

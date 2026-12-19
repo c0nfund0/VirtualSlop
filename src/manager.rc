@@ -92,7 +92,7 @@ BEGIN
     AUTOCHECKBOX    "&USB tablet and keyboard", IDC_USB, 170, 117, 150, 10
     AUTOCHECKBOX    "&TPM 2.0, state file:", IDC_TPM, 7, 133, 80, 10
     EDITTEXT        IDC_TPMFILE, 90, 131, 120, 13, ES_AUTOHSCROLL
-    AUTOCHECKBOX    "Ne&sted virtualization (experimental)", IDC_NESTED, 7, 149, 160, 10
+    AUTOCHECKBOX    "Ne&sted virtualization (Hyper-V, WSL2 in the guest)", IDC_NESTED, 7, 149, 200, 10
     AUTOCHECKBOX    "Guest can &reach this computer", IDC_NET_HOST, 14, 165, 150, 10
     AUTOCHECKBOX    "Block the local network (internet onl&y)", IDC_NET_LAN, 170, 165, 163, 10
     LTEXT           "&Keyboard layout of the guest:", -1, 7, 181, 110, 8

@@ -44,14 +44,16 @@ typedef struct {
 /* Both platform files' option parsing: 1 = argv[*i] was one of the
  * options above (its value taken, *i moved on; a bad value dies). */
 int agent_opt(int argc, char **argv, int *i);
-/* After parsing, before the devices register: the device on with -agent,
- * or with -guest-tools unless -noagent; then agent_init(). */
+/* After parsing, before the devices register: the device on unless
+ * -agent off (-noagent), or -profile secure without -agent; then
+ * agent_init(). */
 void agent_setup(int guest_tools);
 int agent_profile_secure(void);   /* -profile secure: see agent.c */
 #define AGENT_USAGE \
-    "  -agent    the guest agent's port (virtio-serial): shared clipboard and file\n" \
-    "            transfer with vslop-agent in the guest (on by default with -guest-tools;\n" \
-    "            -noagent: off). Files from the guest land in -agent-dir DIR (default:\n" \
+    "  -agent [on|off]  the guest agent's port (virtio-serial, PCI 00:06.0): shared\n" \
+    "            clipboard and file transfer with vslop-agent in the guest. On by default\n" \
+    "            (not with -profile secure); -agent off (or -noagent): no port. Files\n" \
+    "            from the guest land in -agent-dir DIR (default:\n" \
     "            vslop-transfer in the working folder); -agent-clip and -agent-files\n" \
     "            both|to-guest|from-guest|off (default both). docs/GUEST_AGENT.md\n"
 /* "both", "to-guest", "from-guest", "off": 1 = parsed. */

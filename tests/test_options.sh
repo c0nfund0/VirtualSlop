@@ -20,7 +20,7 @@ msg="$(tail -n 1 $B/log)"
 
 # the options a help text names (first word of its lines and the ones in them)
 names() { tr -d '\r' <"$1" | grep -oE '(^|[][ (;])-[a-z][a-z0-9-]*' | sed 's/^[][ (;]//' | sort -u; }
-keys() { grep -oE '\{ "[a-z-]+", CFG_(FLAG|VALUE|PATH|SHARE|AUDIO) \}' src/core/vslop_config.h | sed 's/{ "//; s/",.*//' | sort -u; }
+keys() { grep -oE '\{ "[a-z-]+", CFG_(FLAG|VALUE|PATH|SHARE|AUDIO|ONOFF) \}' src/core/vslop_config.h | sed 's/{ "//; s/",.*//' | sort -u; }
 check_help() {   # FILE WHAT [KEY NOT FOR THIS BUILD]
     for k in $(keys); do
         [ "$k" = "$3" ] && continue

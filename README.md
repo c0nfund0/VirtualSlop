@@ -123,7 +123,7 @@ is written), then start setup with UEFI and a TPM. The TPM's state is kept
 in a file of its own; keep it with the disk:
 
     vslop -create win11.img 65536
-    vslop -bios OVMF.fd -hda win11.img -cdrom Win11_23H2.iso -tpm win11.tpm ^
+    vslop -bios OVMF.fd -hda win11.img -cdrom Win11_23H2.iso -tpm win11.tpm -rtc local ^
           -m 8192 -smp 2 -usb -net user,model=e1000e
 
 Press a key when the firmware asks to boot from the CD. Afterwards, start
@@ -132,7 +132,7 @@ the split firmware and a variable store with Microsoft's keys (vslop
 creates `win11.vars` from the template on the first run):
 
     vslop -bios OVMF_CODE_4M.fd -bios-vars win11.vars -bios-vars-from OVMF_VARS_4M.ms.fd ^
-          -hda win11.img -tpm win11.tpm -m 8192 -smp 2 -usb -net user,model=e1000e
+          -hda win11.img -tpm win11.tpm -rtc local -m 8192 -smp 2 -usb -net user,model=e1000e
 
 **Boot a Linux live ISO:**
 
