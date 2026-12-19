@@ -13,6 +13,16 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- vslop-manager: Import > **vslop command line**: paste a command (or open
+  a .bat/.cmd) and it becomes a VM. vslop.exe checks every option itself
+  (new `vslop -check-args OPTIONS...`: the same table a run uses, nothing
+  started); errors, options of one run that are left out (-control,
+  -serial, -record, -keys...), missing files and changed defaults are
+  listed; `images:`/`disks:` (vslop_mgr.py's names) are asked for; the
+  vm.cfg and the exact command the manager will run are shown before
+  importing. The disks are used where they are, moved into the VM's
+  folder (same drive, not in use) or copied; TPM state and UEFI vars
+  follow them.
 - vslop-manager's new look: a toolbar with its own drawn icons, the VM list
   with a tile per guest type and a state dot, a details pane; Settings in
   pages (General, System, Display, Storage, Network, Shared folders,

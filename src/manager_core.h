@@ -845,6 +845,34 @@ static int mgr_service_args(const MgrVm *vm, const char *cfg, const char *sid, u
     return n;
 }
 
+/* What the manager runs for a VM (vm_start() in manager_win.c, and the
+ * command the import dialog shows): EXE -config CFG -attach ID -control
+ * pipe:ID [extra options]. fname is the VM's folder name (the attach ID
+ * when vm.cfg has no name). args[] points into store[] (and at exe, cfg).
+ * Count, or -1 (extra options that do not split, max too small). */
+#define MGR_RUN_ARGS 80
+static int mgr_run_args(const MgrVm *vm, const char *fname, const char *exe, const char *cfg,
+                        const char **args, char store[][MGR_PATH], int max)
+{
+    int n = 0;
+    if (max < 8) return -1;
+    args[n++] = exe;
+    args[n++] = "-config";
+    args[n++] = cfg;
+    mgr_attach_id(vm->name[0] ? vm->name : fname, store[0], MGR_PATH);   /* as manager_service_win.h's vm_ids() */
+    args[n++] = "-attach";          /* Open screen, and Shut down without a control port */
+    args[n++] = store[0];
+    snprintf(store[1], MGR_PATH, "pipe:%.*s", MGR_ID_MAX, store[0]);
+    args[n++] = "-control";         /* the manager's own: Reset, Shut down (this user only, no token) */
+    args[n++] = store[1];
+    if (vm->extra[0]) {
+        int ne = mgr_split_args(vm->extra, store + 2, max - n);   /* n >= 2: store + 2 has room */
+        if (ne < 0) return -1;
+        for (int i = 0; i < ne; i++) args[n++] = store[2 + i];
+    }
+    return n;
+}
+
 /* The TPM state file vslop uses for this VM: vm->tpm, or - no tpm line,
  * UEFI firmware and a disk, not -profile secure - its default, the disk's
  * name + ".tpm" (tpm_default() in src/dev/dev_tpm.c), in buf. NULL: no TPM

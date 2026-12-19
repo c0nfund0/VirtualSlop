@@ -25,7 +25,20 @@ msg="$(tail -n 1 $B/log)"
 if [ "$MANAGER_WINE" != 0 ] && command -v wine >/dev/null && [ -f build/vslop-manager.exe ]; then
     x86_64-w64-mingw32-gcc -std=gnu11 -O1 -Wall -Wextra -Werror -municode -o $B/test_mgr_child.exe tests/test_mgr_child.c
     cp build/vslop-manager.exe $B/
-    WINEDEBUG=-all timeout 180 wine $B/vslop-manager.exe --selftest 'build\manager-test\lib' --vslop 'build\manager-test\test_mgr_child.exe' \
+    # the import of a command line asks the real vslop.exe (-check-args), with stand-in winhv*.dll
+    CHECK_ARG=""
+    if [ -f build/vslop.exe ]; then
+        mkdir -p $B/win
+        cp build/vslop.exe $B/win/
+        for dll in winhvplatform winhvemulation; do
+            x86_64-w64-mingw32-objdump -p build/vslop.exe |
+                awk -v d="DLL Name: $dll.dll" 'index($0, d) { on = 1; next } /DLL Name:/ { on = 0 } on && NF == 3 && $3 ~ /^WHv/ { print $3 }' |
+                sed 's/.*/__declspec(dllexport) long &(void) { return (long)0x80004001; }/' >$B/win/$dll.c
+            x86_64-w64-mingw32-gcc -shared -o $B/win/$dll.dll $B/win/$dll.c
+        done
+        CHECK_ARG='build\manager-test\win\vslop.exe'
+    fi
+    WINEDEBUG=-all timeout 180 wine $B/vslop-manager.exe --selftest 'build\manager-test\lib' --vslop 'build\manager-test\test_mgr_child.exe' ${CHECK_ARG:+--vslop-check "$CHECK_ARG"} \
         >$B/wlog 2>&1 || { tr -d '\r' <$B/wlog; echo "FAIL: vslop-manager.exe --selftest under Wine"; exit 1; }
     tr -d '\r' <$B/wlog | grep -q "^selftest: PASS" || { tr -d '\r' <$B/wlog; echo "FAIL: no PASS from --selftest"; exit 1; }
     S=build/manager-shots

@@ -646,6 +646,35 @@ Device status in one line each (Linux/KVM):
   exists; there is no second hard disk option (`-hdb`) yet, so the
   manager has none either. (Both settled since: `-share`, and `-drive`
   with the manager's Storage list, 2026-12-19.)
+- Import a vslop command line (2026-12-19, `src/manager_import.h`, the
+  dialog in `src/manager_win.c`): the Import button is a menu (VirtualBox
+  VM, vslop command line). The text is split as cmd.exe would (^ / ` / \
+  continuations, ^ escapes, & | < > cut, %VAR%, %~dp0, cd/pushd/start /d,
+  set VSLOP_DEBUG) and with the C runtime's quoting; vslop.exe checks
+  every option with `vslop -check-args` (`opts_check()` in
+  `src/core/options.c`: the option table walked as in a run, die()
+  caught with longjmp so every bad option is listed, the end checks of
+  opts_parse(); output `ok/bad/unknown/error` lines with a class vm, run
+  or extra). The table now names every option (hooks have one entry per
+  name) and has a `run` flag (-control, -serial, -record). The manager
+  maps the options through vm.cfg's own reader (`mgr_vm_item()`),
+  resolves `images:`/`disks:` and relative paths, warns of missing files,
+  notes changed defaults (rtc, nested, agent, kbd, TPM), and plans the
+  disks in place / moved (rename on the library's drive only, not while
+  in use or open) / copied (2 GB spare), TPM state and UEFI vars
+  following. Tests: `tests/test_import.sh` (+ `test_import.c`,
+  `test_import_chk.c`, ASan/UBSan): the splitter (cases, 20000 random
+  texts, 5000 random argv quoted and split back), every option in the
+  table and every vm.cfg key round-tripped command line -> vm.cfg ->
+  the manager's command line (vslop's -config reader + extra options)
+  with the same options, the owner's vslop_mgr.py command, errors,
+  conflicts, plans; build/vslop -check-args. `--selftest` under Wine
+  drives the dialog with the real vslop.exe (stand-in winhv DLLs): the
+  owner's command (folders asked, then given), the vm.cfg and command
+  shown, a move into the VM's folder, a bad command's errors; pictures
+  `build/manager-shots/dialog-importcmd*.png`. **Never run on Windows**;
+  Wine runs vslop.exe in code page 1252, so non-ASCII paths through
+  -check-args are untested (the UTF-8 manifest covers Windows 10 1903+).
 - Manager look and devices (2026-12-19, `src/manager_ui_win.h` + the
   rewritten dialogs in `src/manager.rc`): a toolbar (ToolbarWindow32, its
   own tips) whose icons, the VM list's guest-type tiles, the state dots and

@@ -107,13 +107,14 @@ static void term_raw(void)
 
 void die(const char *fmt, ...)
 {
-    term_restore();
+    char b[512];
     va_list a;
     va_start(a, fmt);
-    fprintf(stderr, "vslop: ");
-    vfprintf(stderr, fmt, a);
-    fprintf(stderr, "\n");
+    vsnprintf(b, sizeof b, fmt, a);
     va_end(a);
+    opts_check_die(b);   /* -check-args: reported, and the check goes on */
+    term_restore();
+    fprintf(stderr, "vslop: %s\n", b);
     exit(2);
 }
 /* WP-G (SECURITY.md SEC-009): something during the run vslop cannot get
@@ -2001,6 +2002,7 @@ int main(int argc, char **argv)
     for (int i = 1; i + 1 < argc; i++)   /* the VM's name for the window's title: -config's (expanded below) */
         if (!strcmp(argv[i], "-config")) { sdl_cfg_path = argv[i + 1]; break; }
 #endif
+    if (argc > 1 && !strcmp(argv[1], "-check-args")) return opts_check(argc - 1, argv + 1, &kvm_plat);   /* vslop-manager's import */
     int rc = opts_parse(&argc, &argv, &kvm_plat);   /* -config, every option, -profile's checks */
     if (rc >= 0) return rc;
     boot_setup();

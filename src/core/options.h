@@ -42,15 +42,22 @@ typedef struct OptDef {
     int (*fn)(const char *v);   /* OPT_FN: 0 = bad value: die(bad) */
     const char *bad;
     /* OPT_HOOK: a module's own parser (disk_guard_option() etc.): 1 = it
-     * took argv[*i] (and its value) */
+     * took argv[*i] (and its value). The entry's name is the one option
+     * it is asked about (a hook that knows several has one entry each,
+     * the help text on the first), so the table names every option. */
     int (*hook)(int argc, char **argv, int *i);
     const char *help;        /* lines for the usage text, or NULL */
+    int run;                 /* 1: belongs to one run, not to a VM (-control, -serial,
+                              * -record): -check-args says "run", and vslop-manager's
+                              * import of a command line leaves it out */
 } OptDef;
-#define OPT_S(n, p, h)          { n, OPT_STR, p, NULL, 0, NULL, NULL, NULL, h }
-#define OPT_F(n, p, v, h)       { n, OPT_SET, NULL, p, v, NULL, NULL, NULL, h }
-#define OPT_V(n, f, bad, h)     { n, OPT_FN, NULL, NULL, 0, f, bad, NULL, h }
-#define OPT_H(f, h)             { NULL, OPT_HOOK, NULL, NULL, 0, NULL, NULL, f, h }
-#define OPT_END                 { NULL, -1, NULL, NULL, 0, NULL, NULL, NULL, NULL }
+#define OPT_S(n, p, h)          { n, OPT_STR, p, NULL, 0, NULL, NULL, NULL, h, 0 }
+#define OPT_F(n, p, v, h)       { n, OPT_SET, NULL, p, v, NULL, NULL, NULL, h, 0 }
+#define OPT_V(n, f, bad, h)     { n, OPT_FN, NULL, NULL, 0, f, bad, NULL, h, 0 }
+#define OPT_VR(n, f, bad, h)    { n, OPT_FN, NULL, NULL, 0, f, bad, NULL, h, 1 }   /* one run's */
+#define OPT_H(n, f, h)          { n, OPT_HOOK, NULL, NULL, 0, NULL, NULL, f, h, 0 }
+#define OPT_HR(n, f, h)         { n, OPT_HOOK, NULL, NULL, 0, NULL, NULL, f, h, 1 }   /* one run's */
+#define OPT_END                 { NULL, -1, NULL, NULL, 0, NULL, NULL, NULL, NULL, 0 }
 
 extern const OptDef opts_machine[];   /* options.c */
 extern const OptDef opts_ctl[];       /* src/ctl/ctl_options.c: -control, -serial */
@@ -78,5 +85,27 @@ typedef struct OptPlat {
  * replaced (by -config's lines). */
 int opts_parse(int *argc, char ***argv, const OptPlat *p);
 void opts_usage(const OptPlat *p);
+
+/* "vslop -check-args OPTIONS...": every option checked by the same tables
+ * and platform callback as a run (values too), nothing started, no file
+ * made (-create, -compact are not run). main() calls it before anything
+ * else with argv[0] = "-check-args". Prints to stdout, one line each,
+ * fields split by tabs (vslop-manager's "Import command line" reads it;
+ * src/manager_import.h):
+ *     vslop-check 1 <version>
+ *     ok <i> <n> <class> <-name>          argv[i..i+n-1] is one option
+ *     bad <i> <n> <class> <-name> <why>   its value is refused (n: words taken)
+ *     unknown <i>                         argv[i] is no option
+ *     error <why>                         the options together (-profile
+ *                                         secure's checks, -nested, nothing to boot)
+ *     end
+ * class: vm (a VM setting: a vm.cfg key), run (one run's: the table's run
+ * flag, or a platform option vm.cfg has no key for), extra (a VM setting
+ * vm.cfg has no key for: vslop-manager keeps it as an extra option).
+ * Other lines (vslop's notes on stderr) may come between. Returns 0. */
+int opts_check(int argc, char **argv, const OptPlat *p);
+/* die() calls it first: during opts_check() it does not return (the
+ * option is reported as bad and the check goes on); else it returns. */
+void opts_check_die(const char *msg);
 
 #endif /* VSLOP_CORE_OPTIONS_H */

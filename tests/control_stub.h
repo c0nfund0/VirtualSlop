@@ -45,12 +45,15 @@ const int snap_plat_here = SNAP_PLAT_NONE;
 
 void die(const char *fmt, ...)
 {
+    char b[512];
     va_list a;
     va_start(a, fmt);
-    fprintf(stderr, "stub: die() reached: ");
-    vfprintf(stderr, fmt, a);
+    vsnprintf(b, sizeof b, fmt, a);
     va_end(a);
-    fputc('\n', stderr);
+#ifdef STUB_CHECK_DIE   /* a test of vslop -check-args (options.c's opts_check()) */
+    opts_check_die(b);
+#endif
+    fprintf(stderr, "stub: die() reached: %s\n", b);
     abort();   /* a die() from client input is a bug: report it as a crash */
 }
 void kick(void) { }
