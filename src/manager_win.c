@@ -419,6 +419,7 @@ static void update_buttons(void)
     }
     SetDlgItemTextW(g_main, IDC_STATUS, st);
 }
+static void reattach_all(void);
 static void list_refresh(const wchar_t *keep)
 {
     wchar_t sel[WPATH] = L"";
@@ -426,6 +427,7 @@ static void list_refresh(const wchar_t *keep)
     if (keep) wcscpy(sel, keep);
     else if (s >= 0) wcscpy(sel, g_vms[s].dir);
     scan_library();
+    reattach_all();   /* VMs started outside the manager (vslop start NAME) since the last look */
     ListView_DeleteAllItems(g_list);
     int pick = -1;
     for (int i = 0; i < g_nvms; i++) {
@@ -2607,6 +2609,9 @@ static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         if (g_main) { MapDialogRect(d, &r); ((MINMAXINFO *)l)->ptMinTrackSize.x = r.right; ((MINMAXINFO *)l)->ptMinTrackSize.y = r.bottom; }
         return TRUE;
     }
+    case WM_ACTIVATEAPP:   /* back from a terminal: vslop start/stop may have changed states (not under a modal dialog, which holds a VM) */
+        if (w && g_list && IsWindowEnabled(d)) list_refresh(NULL);
+        return FALSE;
     case WM_APP_EXITED: on_exited((int)w); return TRUE;
     case WM_TIMER: if (w >= 100 && w < 100 + MAX_RUN) on_stop_timeout((int)w - 100); return TRUE;
     case WM_NOTIFY: {

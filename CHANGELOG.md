@@ -13,6 +13,17 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- `vslop list|show|start|stop|open|snapshot NAME`: vslop-manager's VMs from
+  a command line, as VBoxManage does it (docs/USAGE.md "vslop commands"):
+  NAME is the VM's name in any case or its folder; `list --json`; `start`
+  runs the manager's own command line (`-attach`, `-control pipe:`) so the
+  manager shows and controls the VM, with `--headless` and `-- OPTIONS`;
+  `stop` presses the power button and waits, `--force` switches off; the
+  library from `--library`, `VSLOP_LIBRARY` or the manager's Preferences.
+  Double-clicking vslop.exe opens vslop-manager.exe. A bare word as the
+  first argument is now a command (`vslop disk.img` as a floppy is gone:
+  `-fda disk.img`). The manager re-reads which VMs run when its window is
+  activated.
 - vslop-manager: Import > **vslop command line**: paste a command (or open
   a .bat/.cmd) and it becomes a VM. vslop.exe checks every option itself
   (new `vslop -check-args OPTIONS...`: the same table a run uses, nothing

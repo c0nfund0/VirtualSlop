@@ -147,7 +147,9 @@ never run it in both at once): `vslop -bios OVMF.fd -hda MyVM.vbox ...`.
 configures (disks, network cards, shared folders, VNC), starts and stops
 VMs, each a folder with a `vm.cfg` that `vslop -config vm.cfg` reads too,
 and imports VirtualBox VMs, using their disks where they are or copying
-them. So far it has been tested under Wine only.
+them. So far it has been tested under Wine only. Double-clicking `vslop.exe` opens it, and
+`vslop list`, `vslop start NAME`, `vslop stop NAME` reach the same VMs from
+a command line ([vslop commands](docs/USAGE.md#vslop-commands)).
 
 The [user guide](docs/USAGE.md) covers every option; the website's
 [step-by-step guide](https://c0nfund0.github.io/VirtualSlop/guide.html)

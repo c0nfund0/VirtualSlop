@@ -249,7 +249,8 @@ static const char *const opts_common_head =
     "  vslop -create disk.img SIZE_MB\n"
     "  vslop -compact IMAGE    give an image's unused space back to the host drive (VM stopped)\n"
     "  vslop -snapshot VM list|take NAME|restore NAME|delete NAME   disk snapshots of a powered-off\n"
-    "            VM (its folder or vm.cfg); vslop -snapshot alone explains\n\n"
+    "            VM (its folder or vm.cfg); vslop -snapshot alone explains\n"
+    "  vslop list|show|start|stop|open|snapshot NAME ...   vslop-manager's VMs by name (vslop help)\n\n"
     "  -config F options from file F, one per line (\"m = 4096\", \"usb\"; see README.md);\n"
     "            options after it on the command line win\n";
 

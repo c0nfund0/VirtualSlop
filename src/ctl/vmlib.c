@@ -1,0 +1,716 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * vmlib.c - the "vslop list|show|start|stop|open|snapshot" commands on
+ * vslop-manager's VM library (ctl/vmlib.h says what is shared with the
+ * manager, and why).
+ *
+ * Every file read here is untrusted: the manager's settings, vm.cfg and
+ * manager.cfg go through manager_core.h's parsers with CFG_MAX_FILE as the
+ * bound, and every path is built with bounded copies (mgr_join).
+ */
+#include "ctl/vmlib.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+/* manager_core.h is a header of static functions (the manager and its
+ * tests include it whole); this file uses part of it */
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#endif
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic ignored "-Wformat-truncation"   /* its messages are cut to fit on purpose */
+#endif
+#include "manager_core.h"
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+
+#define VL_SHUTDOWN_S   120    /* the guest's time before vslop switches off: the manager's Shut down (SVC_TIMEOUT) */
+#define VL_WAIT_STOP_S  150    /* how long stop waits by default: that, and a margin */
+#define VL_WAIT_FORCE_S 10     /* stop --force: then the process is ended (the manager's STOP_WAIT_MS) */
+#define VL_START_CHECK_MS 1500 /* start: a vslop that ends this soon could not start the VM */
+#define VL_EXTRA_MAX    64     /* options after "--" */
+#define VL_ARGS_MAX     (MGR_RUN_ARGS + 2 + VL_EXTRA_MAX)
+
+typedef struct {
+    char dir[MGR_PATH];        /* the VM's folder, a full path */
+    char folder[MGR_PATH];     /* its last part */
+    MgrVm vm;
+    int ok;                    /* vm.cfg read */
+    char err[300];
+} VlVm;
+
+typedef struct {
+    const VmlibHost *h;
+    char lib[MGR_PATH];        /* the library folder */
+    const char *lib_arg;       /* --library */
+    const char *exe;           /* --vslop: what start runs (tests), else h->exe */
+    int json, headless, force, timeout;   /* timeout -1: the default */
+    char *pos[8]; int npos;    /* words that are not options */
+    char **pass; int npass;    /* start: after "--"; snapshot: after the VM's name */
+} VlCtx;
+
+static const char *const vl_cmds[] = { "list", "show", "start", "stop", "open", "snapshot", "help" };
+
+int vmlib_is_command(const char *word)
+{
+    for (size_t i = 0; i < sizeof vl_cmds / sizeof vl_cmds[0]; i++) if (!strcmp(word, vl_cmds[i])) return 1;
+    return 0;
+}
+
+int vmlib_cmdline(const char *const *args, int n, char *out, size_t outn) { return mgr_cmdline(args, n, out, outn); }
+
+/* ASCII letters without case; other bytes (UTF-8) as they are */
+static int vl_casecmp(const char *a, const char *b)
+{
+    for (;; a++, b++) {
+        int ca = tolower((unsigned char)*a), cb = tolower((unsigned char)*b);
+        if (ca != cb || !ca) return ca - cb;
+    }
+}
+static int vl_is_sep(char c) { return c == '/' || (cfg_win_paths && c == '\\'); }
+static const char *vl_base(const char *p)
+{
+    const char *b = p;
+    for (const char *s = p; *s; s++) if (vl_is_sep(*s) && s[1]) b = s + 1;
+    return b;
+}
+static void vl_strip_sep(char *p)
+{
+    size_t n = strlen(p);
+    while (n > 1 && vl_is_sep(p[n - 1]) && !(n == 3 && p[1] == ':')) p[--n] = 0;
+}
+static const char *vl_name(const VlVm *v) { return v->vm.name[0] ? v->vm.name : v->folder; }
+static void vl_id(const VlVm *v, char *id, size_t n) { mgr_attach_id(vl_name(v), id, n); }   /* as the manager's vm_ids() */
+
+/* ------------------------------------------------------------ library */
+static int vl_library(VlCtx *c, char *err, size_t errn)
+{
+    const VmlibHost *h = c->h;
+    const char *given = c->lib_arg;
+    if (!given) { const char *e = getenv("VSLOP_LIBRARY"); if (e && *e) given = e; }
+    if (given) {
+        if (!h->full_path(given, c->lib, sizeof c->lib)) { snprintf(err, errn, "the library folder %s: path too long", given); return 0; }
+        vl_strip_sep(c->lib);
+        return 1;
+    }
+    char sp[MGR_PATH];
+    MgrSettings s;
+    memset(&s, 0, sizeof s);
+    h->settings_file(sp, sizeof sp);
+    size_t n;
+    char *b = sp[0] ? h->read_file(sp, CFG_MAX_FILE, &n) : NULL;
+    if (b) {
+        char e[300];
+        if (!mgr_settings_parse(b, n, &s, e, sizeof e)) {
+            fprintf(stderr, "vslop: %s: %s (using the default library)\n", sp, e);
+            memset(&s, 0, sizeof s);
+        }
+        free(b);
+    }
+    if (s.library[0]) snprintf(c->lib, sizeof c->lib, "%s", s.library);
+    else h->default_library(c->lib, sizeof c->lib);
+    vl_strip_sep(c->lib);
+    if (!c->lib[0]) { snprintf(err, errn, "no library folder: give --library DIR"); return 0; }
+    return 1;
+}
+
+/* vm.cfg and manager.cfg of v->dir, as the manager's vm_load() reads them */
+static int vl_load(const VmlibHost *h, VlVm *v)
+{
+    char p[MGR_PATH], e[300];
+    size_t n;
+    v->ok = 0;
+    v->err[0] = 0;
+    memset(&v->vm, 0, sizeof v->vm);
+    if (mgr_join(v->dir, "manager.cfg", p, sizeof p)) {
+        char *b = h->read_file(p, CFG_MAX_FILE, &n);
+        if (b) {
+            if (!mgr_vmside_parse(b, n, &v->vm, e, sizeof e)) v->vm.debug[0] = v->vm.extra[0] = 0;
+            free(b);
+        }
+    }
+    char *b = mgr_join(v->dir, "vm.cfg", p, sizeof p) ? h->read_file(p, CFG_MAX_FILE, &n) : NULL;
+    if (!b) { snprintf(v->err, sizeof v->err, "vm.cfg cannot be read (or is larger than 64 KB)"); return 0; }
+    v->ok = mgr_vm_parse(b, n, &v->vm, e, sizeof e);
+    free(b);
+    if (!v->ok) snprintf(v->err, sizeof v->err, "vm.cfg: %.280s", e);
+    return v->ok;
+}
+
+typedef struct { const VmlibHost *h; const char *lib; VlVm *v; int n, cap, oom; } VlScan;
+static void vl_scan_one(void *ctx, const char *name)
+{
+    VlScan *s = (VlScan *)ctx;
+    char dir[MGR_PATH], cfg[MGR_PATH];
+    if (s->oom || name[0] == '.' || !mgr_join(s->lib, name, dir, sizeof dir) || !mgr_join(dir, "vm.cfg", cfg, sizeof cfg)) return;
+    if (!s->h->is_file(cfg)) return;
+    if (s->n == s->cap) {
+        int cap = s->cap ? s->cap * 2 : 8;
+        VlVm *nv = (VlVm *)realloc(s->v, (size_t)cap * sizeof *nv);
+        if (!nv) { s->oom = 1; return; }
+        s->v = nv; s->cap = cap;
+    }
+    VlVm *v = &s->v[s->n++];
+    memset(v, 0, sizeof *v);
+    snprintf(v->dir, sizeof v->dir, "%s", dir);
+    snprintf(v->folder, sizeof v->folder, "%s", name);
+    vl_load(s->h, v);
+}
+static int vl_cmp(const void *a, const void *b) { return vl_casecmp(((const VlVm *)a)->folder, ((const VlVm *)b)->folder); }
+/* every VM folder of the library (a folder with a vm.cfg), by folder name
+ * as the manager lists them; count (*out malloc'ed), 0 for none or an
+ * unreadable library */
+static int vl_scan(const VmlibHost *h, const char *lib, VlVm **out)
+{
+    VlScan s = { h, lib, NULL, 0, 0, 0 };
+    *out = NULL;
+    if (!h->is_dir(lib) || !h->list_dirs(lib, vl_scan_one, &s)) { free(s.v); return 0; }
+    if (s.n > 1) qsort(s.v, (size_t)s.n, sizeof *s.v, vl_cmp);
+    *out = s.v;
+    return s.n;
+}
+
+/* NAME: the VM's name in the library (any case), else its folder (a path,
+ * or the VM folder's vm.cfg). 1 = *out loaded (or with v->ok 0 and why) */
+static int vl_find(VlCtx *c, const char *name, VlVm *out, char *err, size_t errn)
+{
+    const VmlibHost *h = c->h;
+    int pathy = 0;
+    for (const char *p = name; *p; p++) pathy |= vl_is_sep(*p);
+    if (!pathy && !strcmp(name, ".")) pathy = 1;
+    if (!pathy) {
+        VlVm *v;
+        int n = vl_scan(h, c->lib, &v), hit = -1, hits = 0, exact = -1, exacts = 0;
+        for (int pass = 0; pass < 2 && !hits; pass++)   /* the name shown, then the folder's */
+            for (int i = 0; i < n; i++) {
+                const char *s = pass ? v[i].folder : vl_name(&v[i]);
+                if (vl_casecmp(s, name)) continue;
+                hit = i; hits++;
+                if (!strcmp(s, name)) { exact = i; exacts++; }
+            }
+        if (hits > 1 && exacts == 1) { hit = exact; hits = 1; }
+        if (hits == 1) { *out = v[hit]; free(v); return 1; }
+        if (hits > 1) {
+            int o = snprintf(err, errn, "\"%s\" names %d VMs; give its folder instead:", name, hits);
+            for (int i = 0; i < n && o > 0 && (size_t)o < errn; i++)
+                if (!vl_casecmp(vl_name(&v[i]), name) || !vl_casecmp(v[i].folder, name)) o += snprintf(err + o, errn - (size_t)o, "\n  %s", v[i].dir);
+            free(v);
+            return 0;
+        }
+        free(v);
+        char cfg[MGR_PATH];
+        if (!(h->is_dir(name) && mgr_join(name, "vm.cfg", cfg, sizeof cfg) && h->is_file(cfg))) {
+            snprintf(err, errn, "no VM named \"%s\" in %s (vslop list shows them)", name, c->lib);
+            return 0;
+        }
+    }
+    char full[MGR_PATH], dir[MGR_PATH];
+    if (!h->full_path(name, full, sizeof full)) { snprintf(err, errn, "%s: path too long", name); return 0; }
+    vl_strip_sep(full);
+    if (h->is_file(full) && !vl_casecmp(vl_base(full), "vm.cfg")) mgr_dirname(full, dir, sizeof dir);
+    else snprintf(dir, sizeof dir, "%s", full);
+    char cfg[MGR_PATH];
+    if (!h->is_dir(dir) || !mgr_join(dir, "vm.cfg", cfg, sizeof cfg) || !h->is_file(cfg)) {
+        snprintf(err, errn, "%s is not a VM folder (no vm.cfg in it)", name);
+        return 0;
+    }
+    memset(out, 0, sizeof *out);
+    snprintf(out->dir, sizeof out->dir, "%s", dir);
+    snprintf(out->folder, sizeof out->folder, "%s", vl_base(dir));
+    vl_strip_sep(out->folder);
+    vl_load(h, out);
+    return 1;
+}
+
+/* ------------------------------------------------------------ state */
+enum { VL_STOPPED, VL_RUNNING, VL_SVC_STOPPED, VL_SVC_RUNNING, VL_SVC_STARTING, VL_SVC_STOPPING, VL_ERROR };
+static const char *const vl_state_names[] = {
+    "stopped", "running", "stopped (service)", "running (service)", "starting (service)", "shutting down (service)", "error in vm.cfg"
+};
+static void vl_svc_name(const VlVm *v, char *out, size_t n) { mgr_service_name(vl_name(v), out, n); }
+/* as the manager's list: its own run (running.pid), else the service's state */
+static int vl_state(const VmlibHost *h, const VlVm *v, long *pid)
+{
+    *pid = 0;
+    if (h->running(v->dir, pid)) return VL_RUNNING;
+    if (!v->ok) return VL_ERROR;
+    if (h->service) {
+        char svc[MGR_ID_MAX + 8], e[200];
+        vl_svc_name(v, svc, sizeof svc);
+        int st = h->service(svc, 0, e, sizeof e);
+        if (st == 0) return VL_SVC_STOPPED;
+        if (st == 1) return VL_SVC_RUNNING;
+        if (st == 2) return VL_SVC_STARTING;
+        if (st == 3) return VL_SVC_STOPPING;
+    }
+    return VL_STOPPED;
+}
+static int vl_up(int st) { return st == VL_RUNNING || st == VL_SVC_RUNNING || st == VL_SVC_STARTING || st == VL_SVC_STOPPING; }
+
+/* ------------------------------------------------------------ list */
+static void vl_json_str(FILE *f, const char *s)
+{
+    fputc('"', f);
+    for (; *s; s++) {
+        unsigned char ch = (unsigned char)*s;
+        if (ch == '"' || ch == '\\') fprintf(f, "\\%c", ch);
+        else if (ch < 0x20) fprintf(f, "\\u%04x", ch);
+        else fputc(ch, f);
+    }
+    fputc('"', f);
+}
+static const char *vl_type(const VlVm *v) { return v->vm.os[0] ? mgr_os_names[mgr_os_index(v->vm.os)] : ""; }
+static void vl_mem(const VlVm *v, char *out, size_t n)
+{
+    if (v->vm.ram_mb) snprintf(out, n, "%u MB", v->vm.ram_mb);
+    else snprintf(out, n, "default");
+}
+
+static void vl_print_list(FILE *f, const VmlibHost *h, VlVm *v, int n, int json)
+{
+    if (json) {
+        fputs("[", f);
+        for (int i = 0; i < n; i++) {
+            long pid;
+            int st = vl_state(h, &v[i], &pid);
+            fputs(i ? ",\n  {" : "\n  {", f);
+            fputs("\"name\": ", f); vl_json_str(f, vl_name(&v[i]));
+            fputs(", \"folder\": ", f); vl_json_str(f, v[i].dir);
+            fputs(", \"os\": ", f); vl_json_str(f, v[i].vm.os);
+            fputs(", \"type\": ", f); vl_json_str(f, vl_type(&v[i]));
+            fputs(", \"state\": ", f);
+            vl_json_str(f, st == VL_ERROR ? "error" : vl_up(st) ? (st == VL_SVC_STARTING ? "starting" : st == VL_SVC_STOPPING ? "stopping" : "running") : "stopped");
+            fprintf(f, ", \"service\": %s", st >= VL_SVC_STOPPED && st <= VL_SVC_STOPPING ? "true" : "false");
+            if (v[i].vm.ram_mb) fprintf(f, ", \"memory_mb\": %u", v[i].vm.ram_mb); else fputs(", \"memory_mb\": null", f);
+            fprintf(f, ", \"cpus\": %d", v[i].vm.cpus ? v[i].vm.cpus : 1);
+            if (pid) fprintf(f, ", \"pid\": %ld", pid); else fputs(", \"pid\": null", f);
+            if (!v[i].ok) { fputs(", \"error\": ", f); vl_json_str(f, v[i].err); }
+            fputs("}", f);
+        }
+        fputs(n ? "\n]\n" : "]\n", f);
+        return;
+    }
+    size_t wn = 4, wt = 4, ws = 5, wm = 6;
+    for (int i = 0; i < n; i++) {
+        long pid;
+        char m[32];
+        vl_mem(&v[i], m, sizeof m);
+        size_t a = strlen(vl_name(&v[i])), b = strlen(vl_type(&v[i])), s = strlen(vl_state_names[vl_state(h, &v[i], &pid)]);
+        if (a > wn) wn = a;
+        if (b > wt) wt = b;
+        if (s > ws) ws = s;
+        if (strlen(m) > wm) wm = strlen(m);
+    }
+    if (wn > 40) wn = 40;
+    fprintf(f, "%-*s  %-*s  %-*s  %-*s  %4s  %s\n", (int)wn, "NAME", (int)wt, "TYPE", (int)ws, "STATE", (int)wm, "MEMORY", "CPUS", "FOLDER");
+    for (int i = 0; i < n; i++) {
+        long pid;
+        char m[32];
+        vl_mem(&v[i], m, sizeof m);
+        fprintf(f, "%-*s  %-*s  %-*s  %-*s  %4d  %s\n", (int)wn, vl_name(&v[i]), (int)wt, vl_type(&v[i]),
+                (int)ws, vl_state_names[vl_state(h, &v[i], &pid)], (int)wm, m, v[i].vm.cpus ? v[i].vm.cpus : 1, v[i].dir);
+    }
+}
+
+/* ------------------------------------------------------------ start */
+/* the full paths of the disks a VM writes (the manager's vm_disk_files()):
+ * its boot disk and read-write "disk" lines */
+static int vl_disk_files(const VmlibHost *h, const VlVm *v, char out[][MGR_PATH])
+{
+    int n = 0;
+    char j[MGR_PATH];
+    if (v->vm.hda[0] && mgr_join(v->dir, v->vm.hda, j, sizeof j) && h->full_path(j, out[n], MGR_PATH)) n++;
+    for (int i = 0; i < v->vm.ndisk; i++)
+        if (!v->vm.disk[i].cdrom && !v->vm.disk[i].ro && mgr_join(v->dir, v->vm.disk[i].file, j, sizeof j) &&
+            h->full_path(j, out[n], MGR_PATH)) n++;
+    return n;
+}
+/* A disk of v that a running VM of the library writes too: 0 = none, else
+ * 1 and why (the manager's message) */
+static int vl_disk_busy(VlCtx *c, const VlVm *v, char *err, size_t errn)
+{
+    static char mine[1 + MGR_DISKS][MGR_PATH], theirs[1 + MGR_DISKS][MGR_PATH];
+    VlVm *all;
+    int n = vl_scan(c->h, c->lib, &all), busy = 0;
+    int nm = vl_disk_files(c->h, v, mine);
+    for (int r = 0; r < n && !busy; r++) {
+        long pid;
+        if (mgr_same_path(all[r].dir, v->dir) || !all[r].ok || !c->h->running(all[r].dir, &pid)) continue;
+        int nt = vl_disk_files(c->h, &all[r], theirs);
+        const char *tp[1 + MGR_DISKS];
+        for (int k = 0; k < nt; k++) tp[k] = theirs[k];
+        for (int k = 0; k < nm && !busy; k++)
+            if (mgr_disk_in_use(mine[k], tp, nt) >= 0) {
+                snprintf(err, errn, "The disk %.500s is in use by the running VM in %.500s. Two VMs on one disk would corrupt it.", mine[k], all[r].dir);
+                busy = 1;
+            }
+    }
+    free(all);
+    return busy;
+}
+
+/* What start runs: the manager's command line (mgr_run_args(): EXE
+ * -config DIR/vm.cfg -attach ID -control pipe:ID [manager.cfg's extra
+ * options]); without -attach where the build has none; then -display none
+ * (--headless) and the options after "--". Count, or -1 and why. */
+static int vl_start_args(const VmlibHost *h, const char *exe, const VlVm *v, int headless, char *const *extra, int nextra,
+                         const char **args, char store[][MGR_PATH], char *err, size_t errn)
+{
+    char cfg[MGR_PATH], why[300];
+    static char cfg_store[MGR_PATH];
+    if (!mgr_join(v->dir, "vm.cfg", cfg, sizeof cfg)) { snprintf(err, errn, "the VM's folder path is too long"); return -1; }
+    snprintf(cfg_store, sizeof cfg_store, "%s", cfg);
+    if (v->vm.extra[0] && !mgr_extra_ok(v->vm.extra, why, sizeof why)) { snprintf(err, errn, "manager.cfg: %s", why); return -1; }
+    if (nextra > VL_EXTRA_MAX) { snprintf(err, errn, "too many options after --"); return -1; }
+    int n = mgr_run_args(&v->vm, v->folder, exe, cfg_store, args, store, MGR_RUN_ARGS);
+    if (n < 0) { snprintf(err, errn, "manager.cfg's extra options: too many, or one is too long"); return -1; }
+    if (!h->has_attach)   /* "-attach ID" (args[3], [4]): Windows only */
+        for (int i = 0; i + 1 < n; i++)
+            if (!strcmp(args[i], "-attach")) { memmove(&args[i], &args[i + 2], (size_t)(n - i - 2) * sizeof args[0]); n -= 2; break; }
+    if (headless) { args[n++] = "-display"; args[n++] = "none"; }
+    for (int i = 0; i < nextra; i++) {
+        const char *s = extra[i];
+        if (s[0] == '-' && s[1] == '-') s++;
+        if (!strcmp(s, "-config") || !strcmp(s, "-create")) { snprintf(err, errn, "%s cannot be given to start (the VM's vm.cfg is its config)", extra[i]); return -1; }
+        args[n++] = extra[i];
+    }
+    return n;
+}
+
+/* the command line as text, for show: Windows' quoting, else the shell's */
+static void vl_cmdline_text(const char *const *args, int n, char *out, size_t outn)
+{
+    if (cfg_win_paths) { if (!mgr_cmdline(args, n, out, outn)) snprintf(out, outn, "(too long)"); return; }
+    size_t o = 0;
+    out[0] = 0;
+    for (int i = 0; i < n && o + 4 < outn; i++) {
+        int plain = args[i][0] != 0;
+        for (const char *p = args[i]; *p; p++) plain &= isalnum((unsigned char)*p) || strchr("-_./:=,+@%", *p) != NULL;
+        if (i) out[o++] = ' ';
+        if (!plain) out[o++] = '\'';
+        for (const char *p = args[i]; *p && o + 6 < outn; p++) {
+            if (*p == '\'') { memcpy(out + o, "'\\''", 4); o += 4; }
+            else out[o++] = *p;
+        }
+        if (!plain) out[o++] = '\'';
+        out[o] = 0;
+    }
+}
+
+static void vl_print_tail(const VmlibHost *h, const char *dir)
+{
+    char p[MGR_PATH];
+    size_t n;
+    char *b = mgr_join(dir, "console.log", p, sizeof p) ? h->read_file(p, 1u << 20, &n) : NULL;
+    if (!b) return;
+    const char *s = n > 2000 ? b + n - 2000 : b;
+    fprintf(stderr, "---- %s ----\n%s%s-----\n", p, s, n && b[n - 1] != '\n' ? "\n" : "");
+    free(b);
+}
+
+static int vl_has_boot(const MgrVm *vm)
+{
+    if (vm->hda[0] || vm->cdrom[0] || vm->bios[0] || vm->ndisk) return 1;
+    for (int i = 0; i < vm->nother; i++) if (!strcmp(vm->other[i].key, "fda") || !strcmp(vm->other[i].key, "kernel")) return 1;
+    return 0;
+}
+
+static int vl_start(VlCtx *c, VlVm *v)
+{
+    const VmlibHost *h = c->h;
+    char err[1200], svc[MGR_ID_MAX + 8];
+    long pid;
+    if (!v->ok) { fprintf(stderr, "vslop: %s: %s\n", v->dir, v->err); return 1; }
+    int st = vl_state(h, v, &pid);
+    if (vl_up(st)) { fprintf(stderr, "vslop: \"%s\" is running already (%s)\n", vl_name(v), vl_state_names[st]); return 1; }
+    if (st == VL_SVC_STOPPED) {   /* a service VM: the service starts it (the manager's Start) */
+        vl_svc_name(v, svc, sizeof svc);
+        if (c->headless || c->npass) fprintf(stderr, "vslop: note: \"%s\" runs as the Windows service %s: --headless and options after -- do not apply\n", vl_name(v), svc);
+        if (!h->service(svc, 1, err, sizeof err)) { fprintf(stderr, "vslop: cannot start: %s\n", err); return 1; }
+        printf("Started the service %s of \"%s\".\n", svc, vl_name(v));
+        return 0;
+    }
+    if (!vl_has_boot(&v->vm)) { fprintf(stderr, "vslop: \"%s\" has no disk, CD or firmware to start from (vslop-manager's Settings)\n", vl_name(v)); return 1; }
+    if (vl_disk_busy(c, v, err, sizeof err)) { fprintf(stderr, "vslop: cannot start: %s\n", err); return 1; }
+    if (v->vm.bios[0]) {
+        char j[MGR_PATH], fw[MGR_PATH];
+        if (!mgr_join(v->dir, v->vm.bios, j, sizeof j) || !h->full_path(j, fw, sizeof fw) || !h->is_file(fw)) {
+            fprintf(stderr, "vslop: the firmware file %s does not exist (vslop-manager's Preferences say where to get OVMF.fd)\n", v->vm.bios);
+            return 1;
+        }
+    }
+    if (!h->is_file(c->exe)) { fprintf(stderr, "vslop: %s is missing\n", c->exe); return 1; }
+    static char store[MGR_RUN_ARGS][MGR_PATH];
+    const char *args[VL_ARGS_MAX];
+    int n = vl_start_args(h, c->exe, v, c->headless, c->pass, c->npass, args, store, err, sizeof err);
+    if (n < 0) { fprintf(stderr, "vslop: cannot start: %s\n", err); return 1; }
+    if (!h->spawn(v->dir, args, n, v->vm.debug, &pid, err, sizeof err)) { fprintf(stderr, "vslop: cannot start: %s\n", err); return 1; }
+    for (int t = 0; t < VL_START_CHECK_MS; t += 100) {   /* a VM that cannot start ends at once: say why */
+        long p2;
+        if (!h->running(v->dir, &p2)) {
+            fprintf(stderr, "vslop: \"%s\" stopped at once; its output:\n", vl_name(v));
+            vl_print_tail(h, v->dir);
+            return 1;
+        }
+        h->sleep_ms(100);
+    }
+    printf("Started \"%s\" (process %ld); its output goes to %s%sconsole.log.\n", vl_name(v), pid, v->dir, cfg_win_paths ? "\\" : "/");
+    if (h->has_attach && c->headless) printf("  vslop open \"%s\"   shows its screen\n", vl_name(v));
+    printf("  vslop stop \"%s\"   shuts it down\n", vl_name(v));
+    return 0;
+}
+
+/* ------------------------------------------------------------ stop */
+/* until v is no longer running (or its service stopped): 1 = it stopped */
+static int vl_wait_down(const VmlibHost *h, const VlVm *v, int seconds)
+{
+    for (int t = 0; ; t += 200) {
+        long pid;
+        if (!vl_up(vl_state(h, v, &pid))) return 1;
+        if (t >= seconds * 1000) return 0;
+        h->sleep_ms(200);
+    }
+}
+
+static int vl_stop(VlCtx *c, VlVm *v)
+{
+    const VmlibHost *h = c->h;
+    char err[600] = "", err2[300] = "", reply[300], id[MGR_ID_MAX + 1], svc[MGR_ID_MAX + 8];
+    long pid;
+    int st = vl_state(h, v, &pid);
+    int wait = c->timeout >= 0 ? c->timeout : c->force ? VL_WAIT_FORCE_S : VL_WAIT_STOP_S;
+    vl_id(v, id, sizeof id);
+    if (st == VL_SVC_RUNNING || st == VL_SVC_STARTING || st == VL_SVC_STOPPING) {   /* the manager's Shut down of a service VM */
+        vl_svc_name(v, svc, sizeof svc);
+        if (c->force) fprintf(stderr, "vslop: note: \"%s\" runs as a service: stopping the service (vslop presses the power button and switches off after %d s)\n", vl_name(v), VL_SHUTDOWN_S);
+        if (st != VL_SVC_STOPPING && !h->service(svc, 2, err, sizeof err)) { fprintf(stderr, "vslop: %s\n", err); return 1; }
+        printf("Stopping the service %s of \"%s\"...\n", svc, vl_name(v));
+    } else if (st != VL_RUNNING) {
+        printf("\"%s\" is not running.\n", vl_name(v));
+        return 0;
+    } else if (!c->force) {   /* the manager's Shut down: the power button; vslop switches off after VL_SHUTDOWN_S */
+        char cmd[32];
+        snprintf(cmd, sizeof cmd, "shutdown %d", VL_SHUTDOWN_S);
+        int r = h->ctl(id, cmd, reply, sizeof reply, err, sizeof err);
+        if (r <= 0 && h->power_button && h->power_button(id, err2, sizeof err2)) r = 1;
+        if (r <= 0) {
+            fprintf(stderr, "vslop: cannot press the power button of \"%s\": %s%s%s\n  vslop stop \"%s\" --force switches it off\n",
+                    vl_name(v), r < 0 && !err[0] ? "it has no control pipe (started by an older vslop?)" : err, err2[0] ? "; " : "", err2, vl_name(v));
+            return 1;
+        }
+        printf("Pressed the power button of \"%s\"; vslop switches it off if the guest has not shut down in %d s.\n", vl_name(v), VL_SHUTDOWN_S);
+    } else {   /* the manager's Stop: off now, like pulling the plug */
+        int r = h->ctl(id, "poweroff", reply, sizeof reply, err, sizeof err);
+        if (r <= 0) {
+            fprintf(stderr, "vslop: note: %s; ending the process\n", r < 0 ? "no control pipe" : err);
+            h->kill(v->dir, pid);
+        }
+        printf("Switching \"%s\" off...\n", vl_name(v));
+    }
+    fflush(stdout);   /* before the wait, and before a message on stderr */
+    if (!wait) return 0;
+    if (vl_wait_down(h, v, wait)) { printf("\"%s\" is stopped.\n", vl_name(v)); return 0; }
+    if (c->force && st == VL_RUNNING) {
+        long p2;
+        if (h->running(v->dir, &p2)) h->kill(v->dir, p2);
+        if (vl_wait_down(h, v, 5)) { printf("\"%s\" is stopped (its process ended).\n", vl_name(v)); return 0; }
+        fprintf(stderr, "vslop: \"%s\" did not stop\n", vl_name(v));
+        return 1;
+    }
+    fprintf(stderr, "vslop: \"%s\" is still running after %d s (the guest may be asking something, or ignoring the button).\n"
+                    "  vslop stop \"%s\" --force switches it off\n", vl_name(v), wait, vl_name(v));
+    return 1;
+}
+
+/* ------------------------------------------------------------ show */
+/* a value with any "token=SECRET" hidden */
+static void vl_hide_token(const char *in, char *out, size_t outn)
+{
+    snprintf(out, outn, "%s", in);
+    for (char *p = strstr(out, "token="); p; p = strstr(p, "token=")) {
+        char *e = p + 6;
+        size_t k = strcspn(e, ",");
+        if (k) { memmove(e + 3, e + k, strlen(e + k) + 1); memcpy(e, "...", 3); }
+        p = e;
+    }
+}
+static void vl_line(const char *key, const char *val) { if (val && *val) printf("%-15s %s\n", key, val); }
+
+static int vl_show(VlCtx *c, VlVm *v)
+{
+    const VmlibHost *h = c->h;
+    const MgrVm *vm = &v->vm;
+    char b[MGR_PATH + 200], t[MGR_PATH];
+    long pid;
+    int st = vl_state(h, v, &pid);
+    vl_line("Name:", vl_name(v));
+    vl_line("Folder:", v->dir);
+    if (st == VL_RUNNING) { snprintf(b, sizeof b, "running (process %ld)", pid); vl_line("State:", b); }
+    else vl_line("State:", vl_state_names[st]);
+    if (!v->ok) { vl_line("Error:", v->err); return 1; }
+    vl_line("Type:", vl_type(v));
+    vl_line("Note:", vm->desc);
+    snprintf(b, sizeof b, vm->ram_mb ? "%u MB" : "default", vm->ram_mb); vl_line("Memory:", b);
+    snprintf(b, sizeof b, "%d", vm->cpus ? vm->cpus : 1); vl_line("CPUs:", b);
+    vl_line("Firmware:", vm->bios[0] ? vm->bios : "built-in BIOS");
+    vl_line("Disk:", vm->hda);
+    vl_line("CD:", vm->cdrom);
+    for (int i = 0; i < vm->ndisk; i++) {
+        snprintf(b, sizeof b, "%s%s%s%s%s", vm->disk[i].file, vm->disk[i].bus[0] ? ", bus " : "", vm->disk[i].bus,
+                 vm->disk[i].cdrom ? ", CD" : "", vm->disk[i].ro ? ", read-only" : "");
+        vl_line(vm->disk[i].cdrom ? "CD:" : "Disk:", b);
+    }
+    vl_line("Boot order:", vm->boot);
+    vl_line("Network:", vm->net[0] ? vm->net : "none");
+    for (int i = 0; i < vm->nnic; i++) vl_line("Network:", vm->nic[i]);
+    for (int i = 0; i < vm->nshare; i++) vl_line("Shared folder:", vm->share[i]);
+    vl_line("USB:", vm->usb ? "on" : "off");
+    vl_line("Nested:", vm->nested ? "on" : "off");
+    {
+        char tb[MGR_PATH];
+        const char *tf = mgr_tpm_file(vm, tb, sizeof tb);
+        vl_line("TPM:", tf ? tf : "none");
+    }
+    vl_line("Keyboard:", vm->kbd);
+    if (vm->control_port) { snprintf(b, sizeof b, "127.0.0.1:%d (with a token)", vm->control_port); vl_line("Control port:", b); }
+    vl_line("VNC:", vm->vnc);
+    for (int i = 0; i < vm->nother; i++) {
+        vl_hide_token(vm->other[i].has_val ? vm->other[i].val : "on", t, sizeof t);
+        snprintf(b, sizeof b, "%s = %s", vm->other[i].key, t);
+        vl_line("Option:", b);
+    }
+    vl_line("Debug:", vm->debug);
+    vl_line("Extra options:", vm->extra);
+    static char store[MGR_RUN_ARGS][MGR_PATH];
+    const char *args[VL_ARGS_MAX];
+    char err[300];
+    static char line[8192];
+    int n = vl_start_args(h, c->exe, v, 0, NULL, 0, args, store, err, sizeof err);
+    if (n > 0) {   /* -control pipe:ID has no token: nothing in it to hide */
+        vl_cmdline_text(args, n, line, sizeof line);
+        vl_line("Start command:", line);
+    } else vl_line("Start command:", err);
+    return 0;
+}
+
+/* ------------------------------------------------------------ help */
+static void vl_help(FILE *f, const VmlibHost *h)
+{
+    fprintf(f,
+        "vslop commands: the VMs of vslop-manager's library\n"
+        "  vslop list [--json]          every VM: name, type, state, memory, CPUs, folder\n"
+        "  vslop show NAME              one VM's settings, and the command start runs\n"
+        "  vslop start NAME [--headless] [-- OPTIONS]   start it as vslop-manager does (it shows the\n"
+        "                               VM as running); returns at once. --headless: no window%s;\n"
+        "                               OPTIONS: more vslop options for this run\n"
+        "  vslop stop NAME [--force] [--timeout S]   shut it down with the power button and wait (at\n"
+        "                               most %d s; vslop switches off after %d); --force: switch it off now\n"
+        "  vslop open NAME              show the screen of a VM that runs without a window%s\n"
+        "  vslop snapshot NAME list|take|restore|delete|repair ...   disk snapshots of a powered-off\n"
+        "                               VM (vslop snapshot NAME alone explains)\n"
+        "NAME is the VM's name (any case) or its folder. The library: --library DIR, else\n"
+        "VSLOP_LIBRARY, else vslop-manager's Preferences, else %s.\n"
+        "VM options start with a dash: run vslop alone for them.\n",
+        h->has_attach ? " (vslop open shows it)" : "", VL_WAIT_STOP_S, VL_SHUTDOWN_S,
+        h->open_screen ? "" : " (Windows only)",
+        cfg_win_paths ? "%USERPROFILE%\\vslop VMs" : "~/vslop VMs");
+}
+
+/* ------------------------------------------------------------ main */
+static int vl_opt(const char *a, const char *name)
+{
+    if (a[0] == '-' && a[1] == '-') a++;
+    return !strcmp(a, name);
+}
+
+int vmlib_main(int argc, char **argv, const VmlibHost *h)
+{
+    const char *cmd = argv[1];
+    if (!vmlib_is_command(cmd)) {
+        fprintf(stderr, "vslop: unknown command \"%s\". Commands: list, show, start, stop, open, snapshot (vslop help).\n"
+                        "VM options start with a dash (run vslop alone for them).\n", cmd);
+        if (h->is_file(cmd)) fprintf(stderr, "To boot the image %s: vslop -fda %s (a floppy), -hda (a disk) or -cdrom (a CD).\n", cmd, cmd);
+        return 1;
+    }
+    if (!strcmp(cmd, "help")) { vl_help(stdout, h); return 0; }
+    static VlCtx c;
+    memset(&c, 0, sizeof c);
+    c.h = h;
+    c.exe = h->exe;
+    c.timeout = -1;
+    static char *pass[256];
+    c.pass = pass;
+    int snap = !strcmp(cmd, "snapshot"), start = !strcmp(cmd, "start");
+    for (int i = 2; i < argc; i++) {
+        char *a = argv[i];
+        if (snap && c.npos >= 1) { if (c.npass < 255) c.pass[c.npass++] = a; continue; }   /* snapshot NAME ...: dsnap_main()'s */
+        if (start && !strcmp(a, "--")) { for (i++; i < argc; i++) if (c.npass < 255) c.pass[c.npass++] = argv[i]; break; }
+        if (a[0] != '-' || !a[1]) { if (c.npos < 8) c.pos[c.npos++] = a; else { fprintf(stderr, "vslop %s: too many words\n", cmd); return 1; } continue; }
+        if (vl_opt(a, "-library") && i + 1 < argc) c.lib_arg = argv[++i];
+        else if (vl_opt(a, "-vslop") && i + 1 < argc) c.exe = argv[++i];   /* the program start runs (tests) */
+        else if (vl_opt(a, "-json") && !strcmp(cmd, "list")) c.json = 1;
+        else if (vl_opt(a, "-headless") && start) c.headless = 1;
+        else if (vl_opt(a, "-force") && !strcmp(cmd, "stop")) c.force = 1;
+        else if (vl_opt(a, "-timeout") && !strcmp(cmd, "stop") && i + 1 < argc) {
+            char *e;
+            long t = strtol(argv[++i], &e, 10);
+            if (*e || t < 0 || t > 3600) { fprintf(stderr, "vslop stop: --timeout SECONDS (0 to 3600)\n"); return 1; }
+            c.timeout = (int)t;
+        }
+        else if (vl_opt(a, "-help") || !strcmp(a, "-h")) { vl_help(stdout, h); return 0; }
+        else {
+            fprintf(stderr, "vslop %s: unknown option %s%s (vslop help)\n", cmd, a,
+                    start ? "; vslop's own options for this run go after --" : "");
+            return 1;
+        }
+    }
+    char err[2000];
+    if (!vl_library(&c, err, sizeof err)) { fprintf(stderr, "vslop: %s\n", err); return 1; }
+    if (!strcmp(cmd, "list")) {
+        if (c.npos) { fprintf(stderr, "vslop list: no NAME (vslop show NAME shows one VM)\n"); return 1; }
+        VlVm *v;
+        int n = vl_scan(h, c.lib, &v);
+        if (!h->is_dir(c.lib)) fprintf(stderr, "vslop: the library %s does not exist (vslop-manager makes it; or --library DIR)\n", c.lib);
+        vl_print_list(stdout, h, v, n, c.json);
+        free(v);
+        return 0;
+    }
+    if (c.npos != 1) {
+        if (snap && !c.npos) { fprintf(stderr, "usage: vslop snapshot NAME list|take|restore|delete|repair ...\n"); return 1; }
+        fprintf(stderr, "usage: vslop %s NAME (vslop help)\n", cmd);
+        return 1;
+    }
+    static VlVm v;
+    if (!vl_find(&c, c.pos[0], &v, err, sizeof err)) { fprintf(stderr, "vslop: %s\n", err); return 1; }
+    if (!strcmp(cmd, "show")) return vl_show(&c, &v);
+    if (start) return vl_start(&c, &v);
+    if (!strcmp(cmd, "stop")) return vl_stop(&c, &v);
+    long pid;
+    int st = vl_state(h, &v, &pid);
+    if (!strcmp(cmd, "open")) {
+        char id[MGR_ID_MAX + 1], title[MGR_PATH + 16];
+        if (!h->open_screen) {
+            fprintf(stderr, "vslop open: the %s build has no screen viewer: start the VM without --headless for its window, or give it a VNC port (vnc = PORT)\n", h->platform);
+            return 1;
+        }
+        if (!vl_up(st)) { fprintf(stderr, "vslop: \"%s\" is not running (vslop start \"%s\")\n", vl_name(&v), vl_name(&v)); return 1; }
+        vl_id(&v, id, sizeof id);
+        snprintf(title, sizeof title, "%s - vslop", vl_name(&v));
+        if (!h->open_screen(id, title, err, sizeof err)) { fprintf(stderr, "vslop: cannot show the screen: %s\n", err); return 1; }
+        return 0;
+    }
+    /* snapshot */
+    if (!c.npass) { char *a[2] = { v.dir, NULL }; return h->snapshot(1, a); }   /* its usage */
+    if (strcmp(c.pass[0], "list") && vl_up(st)) {
+        fprintf(stderr, "vslop: \"%s\" is running: disk snapshots are taken, restored and deleted with the VM powered off (vslop stop \"%s\")\n", vl_name(&v), vl_name(&v));
+        return 1;
+    }
+    static char *sargv[258];
+    sargv[0] = v.dir;
+    for (int i = 0; i < c.npass; i++) sargv[1 + i] = c.pass[i];
+    sargv[1 + c.npass] = NULL;
+    return h->snapshot(1 + c.npass, sargv);
+}

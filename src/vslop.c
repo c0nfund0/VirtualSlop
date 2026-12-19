@@ -68,6 +68,7 @@ static WHV_X64_SEGMENT_REGISTER seg_to_whp(SegReg s) { WHV_X64_SEGMENT_REGISTER 
 /* shlobj.h after close_win.h: it pulls in commctrl.h, which close_win.h needs at comctl32 6.
  * SHOpenFolderAndSelectItems: "Open received files" without a child process. */
 #include <shlobj.h>
+#include "vmlib_win.h"      /* vslop list|show|start|stop|open|snapshot; a double-click opens the manager (needs shlobj.h) */
 #ifdef _MSC_VER
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "comdlg32.lib")
@@ -3689,6 +3690,12 @@ static int vslop_main(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
+    /* before anything else: neither starts a VM, so neither reaches the sandbox */
+    if (argc == 1 && vlw_own_console()) return vlw_open_manager();   /* double-clicked: the manager */
+    if (argc > 1 && argv[1][0] && argv[1][0] != '-') {   /* a command on the manager's VM library */
+        dsnap_host = &host_dsnap;
+        return vlw_main(argc, argv, dsnap_main);
+    }
     if (argc > 1 && !strcmp(argv[1], "-check-args")) return opts_check(argc - 1, argv + 1, &win_plat);   /* vslop-manager's import */
     int r = svc_dispatch(argc, argv, vslop_main);   /* -service NAME: the SCM runs vslop_main() */
     return r >= 0 ? r : vslop_main(argc, argv);
