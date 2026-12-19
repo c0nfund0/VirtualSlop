@@ -72,7 +72,9 @@ static void test_options(void)
     ctl_cfg.token[0] = 0;
     CHECK(ctl_make_token() && strlen(ctl_cfg.token) == 32 && !strcmp(ctl_cfg.token, "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"), "random token");
     CHECK(stcp_parse_opt("tcp:5556") && stcp.ip == 0x7F000001u && stcp.port == 5556, "serial tcp");
-    CHECK(stcp_parse_opt("tcp:0.0.0.0:7") && stcp.ip == 0 && stcp.port == 7, "serial tcp addr");
+    CHECK(!stcp_parse_opt("tcp:0.0.0.0:7"), "serial tcp non-loopback without a token refused (AUD-09)");
+    CHECK(stcp_parse_opt("tcp:0.0.0.0:7,token=abcdefgh") && stcp.ip == 0 && stcp.port == 7, "serial tcp addr with a token");
+    CHECK(stcp_parse_opt("tcp:10.1.2.3:7") == 0, "serial tcp LAN address without a token refused (AUD-09)");
     CHECK(!stcp_parse_opt("udp:5556") && !stcp_parse_opt("tcp:") && !stcp_parse_opt("tcp:x") && !stcp_parse_opt("5556"), "serial bad");
     CHECK(stcp_parse_opt("tcp:5556,token=serial-tok") && !stcp.local && stcp.port == 5556 && !strcmp(stcp.token, "serial-tok"), "serial tcp token");
     CHECK(stcp_parse_opt("tcp:5557") && !stcp.token[0], "serial: a later option without a token has none");

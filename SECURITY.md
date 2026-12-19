@@ -2251,3 +2251,8 @@ part 5 runs damaged files.
 
 - **Severity:** Low. **Component:** `src/core/options.c` (`opt_m`), `src/core/base.c` (`ram_set_mb`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
 - **Fix:** `opt_m` refuses `-m` above `RAM_MB_MAX` (2^24 MB = 16 TiB); `ram_set_mb` clamps at the same bound so `mb << 20` cannot wrap. Test: tests/test_options.c (`-m 16777217`, 2^44 MB and strtoull overflow die; 16 TiB still accepted and split low/high without wrap).
+
+### AUD-09 - `-serial tcp:` on a non-loopback address without a token was only a warning
+
+- **Severity:** Low. **Component:** `src/ctl/serial_tcp.c` (`stcp_parse_opt`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
+- **Fix:** the option is refused at parse time unless it is loopback or has `,token=`, exactly as `vnc_parse_opt` does for `-vnc`. Test: tests/test_control.c (non-loopback and LAN addresses without a token refused; with a token accepted; loopback without one still fine).
