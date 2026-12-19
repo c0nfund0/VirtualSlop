@@ -214,7 +214,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
     host's UTC offset - add it to every existing Windows VM, or set
     RealTimeIsUniversal in the guest (docs/USAGE.md "Defaults"). vslop-manager
     writes `rtc = local` into new Windows 11 VMs and VMs imported from
-    VirtualBox with a TPM; vslop_mgr.py forces nothing.
+    VirtualBox with a TPM; vslop_mgr.py forces nothing. For an existing VM,
+    tick Settings > System > "Hardware clock in local time".
   - **`-kbd fi` is the default** (was us): text typed through Right Ctrl+V (Ctrl+Shift+V before)
     and the control port's `keys` uses the Finnish/Swedish layout. `-kbd
     us` for a US guest. (`-keys` on the Linux build is unchanged: US.)

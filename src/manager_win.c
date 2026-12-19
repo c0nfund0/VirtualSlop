@@ -1335,6 +1335,8 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
               CheckDlgButton(d, IDC_AUDIO, au && strcmp(au, "off") ? BST_CHECKED : BST_UNCHECKED); }
             { const char *mp = mgr_other_get(vm, "mem-pages");   /* -mem-pages: large or auto = on */
               CheckDlgButton(d, IDC_MEMPAGES, mp && (!strcmp(mp, "large") || !strcmp(mp, "auto")) ? BST_CHECKED : BST_UNCHECKED); }
+            { const char *rt = mgr_other_get(vm, "rtc");          /* -rtc local; anything else is vslop's UTC */
+              CheckDlgButton(d, IDC_RTC_LOCAL, rt && !strcmp(rt, "local") ? BST_CHECKED : BST_UNCHECKED); }
             SendDlgItemMessageW(d, IDC_VGA, CB_ADDSTRING, 0, (LPARAM)L"virtio-vga (default)");
             SendDlgItemMessageW(d, IDC_VGA, CB_ADDSTRING, 0, (LPARAM)L"Standard VGA only");
             SendDlgItemMessageW(d, IDC_VGA, CB_SETCURSEL, vga && !strcmp(vga, "std"), 0);
@@ -1612,6 +1614,8 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                     !mgr_audio_set(&v, IsDlgButtonChecked(d, IDC_AUDIO) == BST_CHECKED) ||
                     !mgr_other_set(&v, "mem-pages", IsDlgButtonChecked(d, IDC_MEMPAGES) != BST_CHECKED ? NULL :
                                    (mgr_other_get(&it->vm, "mem-pages") && !strcmp(mgr_other_get(&it->vm, "mem-pages"), "auto") ? "auto" : "large")) ||
+                    !mgr_other_set(&v, "rtc", IsDlgButtonChecked(d, IDC_RTC_LOCAL) == BST_CHECKED ? "local" :
+                                   (mgr_other_get(&it->vm, "rtc") && strcmp(mgr_other_get(&it->vm, "rtc"), "local") ? mgr_other_get(&it->vm, "rtc") : NULL)) ||
                     !mgr_other_set(&v, "uuid", uu[0] ? uu : NULL) ||
                     !mgr_other_set(&v, "bios-vars", bv[0] ? bv : NULL) ||
                     !mgr_other_set(&v, "guest-tools", IsDlgButtonChecked(d, IDC_TOOLS) ? gt : NULL)) {
@@ -3096,6 +3100,7 @@ static int selftest(const wchar_t *libarg)
         ST(SendDlgItemMessageW(sd, IDC_ONCRASH, CB_GETCURSEL, 0, 0) == 0 && SendDlgItemMessageW(sd, IDC_ONCRASH, CB_GETCOUNT, 0, 0) == 3 &&
            !IsDlgButtonChecked(sd, IDC_VINPUT) && !IsDlgButtonChecked(sd, IDC_AUDIO), "settings dialog: on a crash = default, no virtio-input, no sound");
         ST(IsDlgButtonChecked(sd, IDC_NESTED) && IsDlgButtonChecked(sd, IDC_TPM), "settings dialog: nested virtualization (saved on above) and the TPM on");
+        ST(IsDlgButtonChecked(sd, IDC_RTC_LOCAL) == BST_CHECKED, "settings dialog: the Windows 11 VM's clock in local time (rtc = local)");
         SendDlgItemMessageW(sd, IDC_ONCRASH, CB_SETCURSEL, 2, 0);
         ST(!IsDlgButtonChecked(sd, IDC_MEMPAGES), "settings dialog: large RAM pages off");
         ST(!IsDlgButtonChecked(sd, IDC_MENU_ALWAYS), "settings dialog: the VM window's menu bar = auto");

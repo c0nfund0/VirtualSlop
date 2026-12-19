@@ -97,6 +97,7 @@
 #define IDC_MEMPAGES    1241
 #define IDC_MEMPAGES_HELP 1242
 #define IDC_MENU_ALWAYS 1243
+#define IDC_RTC_LOCAL   1244   /* System: rtc = local */
 /* settings: the category list and the pages (manager_ui_win.h) */
 #define IDC_PAGES       1250
 #define IDC_PAGE_TITLE  1251

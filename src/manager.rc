@@ -109,6 +109,7 @@ BEGIN
     AUTOCHECKBOX    "Ne&sted virtualization (Hyper-V, WSL2, KVM in the guest)", IDC_NESTED, 182, 138, 241, 10
     AUTOCHECKBOX    "&Large RAM pages", IDC_MEMPAGES, 182, 156, 120, 10
     PUSHBUTTON      "Why?", IDC_MEMPAGES_HELP, 369, 154, 54, 14
+    AUTOCHECKBOX    "&Hardware clock in local time (Windows guests; off: UTC, for Linux)", IDC_RTC_LOCAL, 182, 174, 241, 10
 
     /* 2 Display */
     LTEXT           "D&isplay adapter:", 3200, 108, 30, 70, 8
