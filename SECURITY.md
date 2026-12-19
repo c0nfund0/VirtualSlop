@@ -2281,3 +2281,8 @@ part 5 runs damaged files.
 
 - **Severity:** Low. **Component:** `src/vslop_kvm.c` and `src/vslop.c` (`host_save_file`; SEC-013's open item). Found by the 0.2.0 audit (docs/audit/0.2.0/).
 - **Fix:** the temp file now has a random suffix and is created `O_CREAT|O_EXCL|O_NOFOLLOW` (POSIX) or `CREATE_NEW` + `FILE_FLAG_OPEN_REPARSE_POINT` (Windows), then renamed over the target - the same discipline `vlp_spawn`/`rec_create` already had. Test: tests/test_tpm.sh plants `state.new -> victim`, runs vslop -tpm on KVM, and asserts the symlink and victim are untouched (old code failed this run).
+
+### AUD-18 - `vslop -snapshot VM list` printed cfg-controlled names/notes with UTF-8 C1 controls unfiltered
+
+- **Severity:** Low. **Component:** `src/disk/disk_snap_ops.c` (the printing lines in `ds_list_one` and the delete message). Found by the 0.2.0 audit (docs/audit/0.2.0/); same class as SEC-010.
+- **Fix:** those strings now go through `term_filter()` (core/term_filter.c) before printing. Test: tests/test_disk_snap.sh takes a snapshot whose note contains U+009B (C2 9B) and asserts the list output has neither the C1 bytes nor lost text (old code printed the raw bytes).
