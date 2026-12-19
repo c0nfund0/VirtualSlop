@@ -156,39 +156,69 @@ static int vdi_hdr(HostFile f, VdiHdr *o, const char **err)
     return 1;
 }
 
+/* Take v out of vdi_all and free it; its file is closed when close_h. */
+static void vdi_free_level(Vdi *v, int close_h)
+{
+    for (Vdi **pp = &vdi_all; *pp; pp = &(*pp)->all_next)
+        if (*pp == v) { *pp = v->all_next; break; }
+    if (close_h && v->has_h) host_close(v->h);
+    if (v->mem) for (uint32_t i = 0; i < v->nblocks; i++) free(v->mem[i]);
+    free(v->mem); free(v->map); free(v->freel); free(v->path); free(v);
+}
+
 /* One image of a chain, from its open file and checked header: reads and
- * checks the block map. Dies on a damaged one. */
-static Vdi *vdi_level(HostFile f, const char *path, const VdiHdr *hd, int ro)
+ * checks the block map. NULL = refused (err says why; f stays the
+ * caller's, nothing else is left). */
+static Vdi *vdi_level_chk(HostFile f, const char *path, const VdiHdr *hd, int ro, char *err, size_t errn)
 {
     Vdi *v = (Vdi *)calloc(1, sizeof *v);
-    if (!v) die("out of memory");
+    char *pd = (char *)malloc(strlen(path) + 1);
+    if (!v || !pd) { free(v); free(pd); snprintf(err, errn, "out of memory"); return NULL; }
+    memcpy(pd, path, strlen(path) + 1);
     v->all_next = vdi_all; vdi_all = v;
     v->h = f; v->has_h = 1; v->ro = ro;
-    v->path = vdi_strdup(path);
+    v->path = pd;
     v->type = hd->type; v->size = hd->size; v->bsize = hd->bsize; v->extra = hd->extra;
     v->nblocks = hd->nblocks; v->nalloc = hd->nalloc; v->off_map = hd->off_map; v->off_data = hd->off_data;
     memcpy(v->uuid, hd->uuid, 16); memcpy(v->modify, hd->modify, 16);
     memcpy(v->link, hd->link, 16); memcpy(v->pmodify, hd->pmodify, 16);
     v->map = (uint32_t *)malloc((size_t)v->nblocks * 4 + 4);
-    if (!v->map || !host_pread(f, v->off_map, v->map, v->nblocks * 4)) die("%s: cannot read the VDI block map", path);
+    if (!v->map || !host_pread(f, v->off_map, v->map, v->nblocks * 4)) {
+        snprintf(err, errn, v->map ? "%s: cannot read the VDI block map" : "out of memory", path);
+        vdi_free_level(v, 0);
+        return NULL;
+    }
     vdi_map_swap(v->map, v->nblocks);   /* little-endian in the file */
     /* each entry in range, and no data block used by two disk blocks (a
      * write to one would show up in the other) */
     uint8_t *used = (uint8_t *)calloc((size_t)v->nalloc / 8 + 1, 1);
-    if (!used) die("out of memory");
+    if (!used) { snprintf(err, errn, "out of memory"); vdi_free_level(v, 0); return NULL; }
     for (uint32_t i = 0; i < v->nblocks; i++) {
         uint32_t e = v->map[i];
         if (e >= VDI_ZERO) continue;
-        if (e >= v->nalloc || (used[e / 8] >> (e % 8) & 1)) { free(used); die("%s: damaged VDI block map", path); }
+        if (e >= v->nalloc || (used[e / 8] >> (e % 8) & 1)) {
+            free(used);
+            snprintf(err, errn, "%s: damaged VDI block map", path);
+            vdi_free_level(v, 0);
+            return NULL;
+        }
         used[e / 8] |= (uint8_t)(1 << (e % 8));
     }
     if (!ro) {   /* slots no block uses (a TRIM, or a write that failed half-way): taken first by new blocks */
         v->freel = (uint32_t *)malloc((size_t)v->nblocks * 4 + 4);
-        if (!v->freel) die("out of memory");
+        if (!v->freel) { free(used); snprintf(err, errn, "out of memory"); vdi_free_level(v, 0); return NULL; }
         for (uint32_t i = v->nalloc; i-- > 0;)
             if (!(used[i / 8] >> (i % 8) & 1)) v->freel[v->nfree++] = i;
     }
     free(used);
+    return v;
+}
+/* vdi_level_chk() for vdi_open(): dies on a damaged image. */
+static Vdi *vdi_level(HostFile f, const char *path, const VdiHdr *hd, int ro)
+{
+    char err[1200];
+    Vdi *v = vdi_level_chk(f, path, hd, ro, err, sizeof err);
+    if (!v) { host_close(f); die("%s", err); }
     return v;
 }
 
@@ -200,9 +230,7 @@ void vdi_release_all(void)
     while (vdi_all) {
         Vdi *v = vdi_all;
         vdi_all = v->all_next;
-        if (v->has_h) host_close(v->h);
-        if (v->mem) for (uint32_t i = 0; i < v->nblocks; i++) free(v->mem[i]);
-        free(v->mem); free(v->map); free(v->freel); free(v->path); free(v);
+        vdi_free_level(v, 1);
     }
     vdi_find_release();
 }
@@ -456,29 +484,43 @@ static const char *vdi_child(VdiFind *f, const uint8_t *uuid)
 /* A raw image as the bottom level of a chain (vslop's snapshots of a raw
  * disk, disk_snap.h): read-only, checked against what snapshots.cfg
  * recorded when it was frozen (size, and the modification time where the
- * platform tells it). Dies when it does not fit. */
-static Vdi *vdi_raw_level(const char *path, const DsImage *im, const Vdi *child)
+ * platform tells it). NULL = it does not fit (err says why). */
+static Vdi *vdi_raw_chk(const char *path, const DsImage *im, const Vdi *child, char *err, size_t errn)
 {
     HostFile h;
     int ro = 0;
-    if (!host_open(&h, path, 0, &ro))
-        die("%s: its base image %s cannot be opened%s", child->path, path, host_open_why(ro));
+    if (!host_open(&h, path, 0, &ro)) {
+        snprintf(err, errn, "%s: its base image %s cannot be opened%s", child->path, path, host_open_why(ro));
+        return NULL;
+    }
     uint64_t sz = host_size(h), mt = 0;
+    const char *bad = NULL;
     if (sz < child->size || (im->size && sz != im->size))
-        die("%s: its base image %s has changed size since the snapshot was taken (%llu bytes, recorded %llu);\n"
-            "  the snapshot's data no longer fits it", child->path, path, (unsigned long long)sz, (unsigned long long)im->size);
-    if (im->mtime && dsnap_host && dsnap_host->stamp && dsnap_host->stamp(path, &mt) && mt != im->mtime)
-        die("%s: its base image %s has been written since the snapshot was taken (its modification time changed);\n"
-            "  the snapshot's data no longer fits it. Restore the original file, or delete the VM's snapshots\n"
-            "  (which needs the original) and start over", child->path, path);
-    Vdi *v = (Vdi *)calloc(1, sizeof *v);
-    if (!v) die("out of memory");
+        snprintf(err, errn, "%s: its base image %s has changed size since the snapshot was taken (%llu bytes, recorded %llu);\n"
+                 "  the snapshot's data no longer fits it", child->path, path, (unsigned long long)sz, (unsigned long long)im->size), bad = err;
+    else if (im->mtime && dsnap_host && dsnap_host->stamp && dsnap_host->stamp(path, &mt) && mt != im->mtime)
+        snprintf(err, errn, "%s: its base image %s has been written since the snapshot was taken (its modification time changed);\n"
+                 "  the snapshot's data no longer fits it. Restore the original file, or delete the VM's snapshots\n"
+                 "  (which needs the original) and start over", child->path, path), bad = err;
+    Vdi *v = bad ? NULL : (Vdi *)calloc(1, sizeof *v);
+    char *pd = v ? (char *)malloc(strlen(path) + 1) : NULL;
+    if (!bad && !pd) snprintf(err, errn, "out of memory");
+    if (!pd) { free(v); host_close(h); return NULL; }
+    memcpy(pd, path, strlen(path) + 1);
     v->all_next = vdi_all; vdi_all = v;
     v->h = h; v->has_h = 1; v->ro = 1; v->raw = 1;
-    v->path = vdi_strdup(path);
+    v->path = pd;
     v->size = sz; v->bsize = child->bsize;
     v->nblocks = (uint32_t)((sz + child->bsize - 1) / child->bsize);
     memcpy(v->uuid, im->uuid, 16); memcpy(v->modify, im->uuid, 16);
+    return v;
+}
+/* vdi_raw_chk() for vdi_open(): dies when it does not fit. */
+static Vdi *vdi_raw_level(const char *path, const DsImage *im, const Vdi *child)
+{
+    char err[1500];
+    Vdi *v = vdi_raw_chk(path, im, child, err, sizeof err);
+    if (!v) die("%s", err);
     return v;
 }
 
@@ -924,6 +966,151 @@ int vdi_discard(Disk *d, uint64_t off, uint64_t n)
         }
     }
     host_io_error();
+    return 1;
+}
+
+/* ------------------------------------------------- live snapshots */
+#if defined(__MINGW32__)
+__attribute__((format(gnu_printf, 3, 4)))
+#elif defined(__GNUC__)
+__attribute__((format(printf, 3, 4)))
+#endif
+static int vdi_refuse(char *err, size_t errn, const char *fmt, ...)
+{
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(err, errn, fmt, a);
+    va_end(a);
+    return 0;
+}
+/* Open path for writing as a chain's new top: a differencing image whose
+ * parent is (uuid, modify), of the disk's size. NULL = refused. */
+static Vdi *vdi_open_top(const char *path, const uint8_t uuid[16], const uint8_t modify[16], uint64_t size,
+                         char *err, size_t errn)
+{
+    HostFile h;
+    int ro = 0;
+    VdiHdr hd;
+    const char *why = NULL;
+    char us[40];
+    int opened = host_open(&h, path, 1, &ro);
+    if (!opened || ro) {
+        if (opened) host_close(h);
+        snprintf(err, errn, "cannot open %s for writing%s", path, host_open_why(ro));
+        return NULL;
+    }
+    if (!vdi_hdr(h, &hd, &why) || why) snprintf(err, errn, "%s: %s", path, why ? why : "not a VDI image");
+    else if (hd.type != 4) snprintf(err, errn, "%s is not a differencing image", path);
+    else if (!vdi_uuid_eq(hd.link, uuid) || (!vdi_uuid_zero(hd.pmodify) && !vdi_uuid_eq(hd.pmodify, modify)))
+        snprintf(err, errn, "%s does not build on the image %s as it is now", path, vdi_uuid_str(uuid, us));
+    else if (hd.size != (size & ~(uint64_t)511)) snprintf(err, errn, "%s is not the disk's size", path);   /* as vdi_create_diff() rounds */
+    else {
+        Vdi *v = vdi_level_chk(h, path, &hd, 0, err, errn);
+        if (v) return v;
+    }
+    host_close(h);
+    return NULL;
+}
+static int vdi_set_top(Disk *d, Vdi *top)
+{
+    char *p = (char *)malloc(strlen(top->path) + 1);
+    if (!p) return 0;
+    memcpy(p, top->path, strlen(top->path) + 1);
+    free(d->path);
+    d->path = p;
+    d->vdi = top;
+    d->h = top->h;
+    return 1;
+}
+
+/* disk_vdi.h */
+int vdi_push(Disk *d, const char *path, const uint8_t raw_uuid[16], char *err, size_t errn)
+{
+    Vdi *old = d->vdi;
+    if (!d->present || d->ro || (old && (old->mem || old->ro || old->raw || !old->has_h)))
+        return vdi_refuse(err, errn, "the disk is not one vslop writes to a file");
+    if (!old && (d->off || !raw_uuid || !d->path)) return vdi_refuse(err, errn, "the disk is not a whole raw file");
+    uint64_t size = old ? old->size : host_size(d->h);
+    Vdi *top = vdi_open_top(path, old ? old->uuid : raw_uuid, old ? old->modify : raw_uuid, size, err, errn);
+    if (!top) return 0;
+    Vdi *par = old;
+    if (!old) {   /* the raw file becomes the chain's base, on the handle it is open on */
+        par = (Vdi *)calloc(1, sizeof *par);
+        char *pd = par ? (char *)malloc(strlen(d->path) + 1) : NULL;
+        if (!pd) { free(par); vdi_free_level(top, 1); return vdi_refuse(err, errn, "out of memory"); }
+        memcpy(pd, d->path, strlen(d->path) + 1);
+        par->all_next = vdi_all; vdi_all = par;
+        par->h = d->h; par->has_h = 1; par->raw = 1; par->path = pd;
+        par->size = size; par->bsize = top->bsize;
+        par->nblocks = (uint32_t)((size + top->bsize - 1) / top->bsize);
+        memcpy(par->uuid, raw_uuid, 16); memcpy(par->modify, raw_uuid, 16);
+    }
+    if (!vdi_set_top(d, top)) {
+        if (!old) { par->has_h = 0; vdi_free_level(par, 0); }
+        vdi_free_level(top, 1);
+        return vdi_refuse(err, errn, "out of memory");
+    }
+    par->ro = 1;   /* frozen: only read from now on, through the new top */
+    free(par->freel); par->freel = NULL; par->nfree = 0;
+    top->parent = par;
+    d->nsec = top->size / d->ssz;
+    return 1;
+}
+
+/* disk_vdi.h */
+int vdi_switch(Disk *d, const char *const *paths, const DsImage *const *ims, int n, char *err, size_t errn)
+{
+    Vdi *old = d->vdi;
+    if (!d->present || d->ro || !old || old->mem || old->ro || old->raw || n < 2 || n > VDI_MAX_DEPTH)
+        return vdi_refuse(err, errn, "the disk is not a snapshot chain vslop writes to");
+    Vdi *ol[VDI_MAX_DEPTH], *nv[VDI_MAX_DEPTH];   /* the old and the new levels, top first */
+    int m = 0, k = 0, nn = 0, ok = 1;
+    for (Vdi *o = old; o && m < VDI_MAX_DEPTH; o = o->parent) ol[m++] = o;
+    /* k: the new chain's lowest levels the running one has already (never
+     * its top); they are kept open, not opened twice */
+    while (k < m - 1 && k < n - 1 && vdi_uuid_eq(ol[m - 1 - k]->uuid, ims[n - 1 - k]->uuid) &&
+           !ol[m - 1 - k]->raw == !ims[n - 1 - k]->raw)
+        k++;
+    for (int i = 0; ok && i < n - k; i++) {
+        Vdi *above = nn ? nv[nn - 1] : NULL, *v = NULL;
+        if (ims[i]->raw) {
+            if (!above || i != n - 1) ok = vdi_refuse(err, errn, "%s: a raw image can only be a chain's base", paths[i]);
+            else ok = (v = vdi_raw_chk(paths[i], ims[i], above, err, errn)) != NULL;
+        } else {
+            HostFile h;
+            int ro = 0;
+            VdiHdr hd;
+            const char *why = NULL;
+            if (!host_open(&h, paths[i], !i, &ro)) {
+                ok = vdi_refuse(err, errn, "cannot open %s%s", paths[i], host_open_why(ro));
+            } else {
+                if (!i && ro) ok = vdi_refuse(err, errn, "%s cannot be written", paths[i]);
+                else if (!vdi_hdr(h, &hd, &why) || why) ok = vdi_refuse(err, errn, "%s: %s", paths[i], why ? why : "not a VDI image");
+                else if (!vdi_uuid_eq(hd.uuid, ims[i]->uuid)) ok = vdi_refuse(err, errn, "%s is not the image snapshots.cfg lists", paths[i]);
+                else if (i < n - 1 ? hd.type != 4 || !vdi_uuid_eq(hd.link, ims[i + 1]->uuid) : hd.type == 4)
+                    ok = vdi_refuse(err, errn, "%s does not build on the image snapshots.cfg lists below it", paths[i]);
+                else ok = (v = vdi_level_chk(h, paths[i], &hd, i > 0, err, errn)) != NULL;
+                if (!v) host_close(h);
+            }
+        }
+        if (v) { nv[nn++] = v; if (above) above->parent = v; }
+        if (ok && above && !vdi_uuid_zero(above->pmodify) && !vdi_uuid_eq(above->pmodify, v->modify))
+            ok = vdi_refuse(err, errn, "%s has been changed since %s was made on it", paths[i], above->path);
+    }
+    if (ok && k) {   /* the lowest new level on the kept ones */
+        Vdi *lo = nv[nn - 1], *sh = ol[m - k];
+        if (!vdi_uuid_zero(lo->pmodify) && !vdi_uuid_eq(lo->pmodify, sh->modify))
+            ok = vdi_refuse(err, errn, "%s has been changed since %s was made on it", sh->path, lo->path);
+        lo->parent = sh;
+    }
+    if (ok && nv[0]->size != old->size) ok = vdi_refuse(err, errn, "%s is not the disk's size", paths[0]);
+    if (ok && !vdi_set_top(d, nv[0])) ok = vdi_refuse(err, errn, "out of memory");
+    if (!ok) {   /* refused: d runs on as before; what was opened is closed */
+        while (nn) vdi_free_level(nv[--nn], 1);
+        return 0;
+    }
+    for (int j = 0; j < m - k; j++) vdi_free_level(ol[j], 1);   /* the old top and the levels only it used */
+    d->nsec = nv[0]->size / d->ssz;
     return 1;
 }
 

@@ -32,7 +32,8 @@ if [ -c /dev/kvm ] && [ -w /dev/kvm ] && [ -x build/vslop ]; then
     L="$PWD/$B/lib"
     mkdir -p "$L/Boot Demo"
     cp tests/bootdemo.img "$L/Boot Demo/"
-    printf 'format = 2\nname = Boot Demo\nos = other\nm = 16\nfda = bootdemo.img\n' >"$L/Boot Demo/vm.cfg"
+    truncate -s 1M "$L/Boot Demo/disk.img"   # a disk it writes: live snapshots
+    printf 'format = 2\nname = Boot Demo\nos = other\nm = 16\nfda = bootdemo.img\nhda = disk.img\nboot = a\n' >"$L/Boot Demo/vm.cfg"
     export VSLOP_LIBRARY="$L"
     V=build/vslop
     $V start "boot demo" --headless >$B/start.txt 2>&1 || { cat $B/start.txt; fail "start"; }
@@ -42,6 +43,17 @@ if [ -c /dev/kvm ] && [ -w /dev/kvm ] && [ -x build/vslop ]; then
     $V list --json | grep -q '"state": "running".*"pid": [0-9]' || fail "list --json"
     $V start "Boot Demo" >$B/again.txt 2>&1 && fail "a second start was not refused"
     grep -q "running already" $B/again.txt || { cat $B/again.txt; fail "second start's message"; }
+    # live snapshots through the control pipe (0.3): take, restore (with keep), delete refused
+    $V snapshot "boot demo" take "first one" -note 'a 50% note' >$B/snap.txt 2>&1 || { cat $B/snap.txt; fail "live take"; }
+    grep -q 'took snapshot "first one" (disks and running state)' $B/snap.txt || { cat $B/snap.txt; fail "live take's answer"; }
+    grep -q '^state = Snapshots/{.*}.state$' "$L/Boot Demo/snapshots.cfg" || fail "no state line after a live take"
+    grep -q '^note = a 50% note$' "$L/Boot Demo/snapshots.cfg" || { cat "$L/Boot Demo/snapshots.cfg"; fail "the note"; }
+    $V snapshot "boot demo" restore "first one" -keep "kept" >$B/snap.txt 2>&1 || { cat $B/snap.txt; fail "live restore -keep"; }
+    grep -q 'restored snapshot "first one".*kept as "kept"' $B/snap.txt || { cat $B/snap.txt; fail "live restore's answer"; }
+    $V snapshot "boot demo" delete kept >$B/snap.txt 2>&1 && fail "delete while running was not refused"
+    grep -q "deleted and repaired with the VM powered off" $B/snap.txt || { cat $B/snap.txt; fail "delete's refusal"; }
+    $V list | grep -q "^Boot Demo .*running" || fail "the VM stopped after the live snapshots"
+    $V snapshot "boot demo" list >$B/snap.txt 2>&1 && grep -q kept $B/snap.txt || { cat $B/snap.txt; fail "list while running"; }
     # the power button (the guest has no ACPI: it keeps running), then off
     $V stop "boot demo" --timeout 1 >$B/stop.txt 2>&1 && fail "stop of a guest that ignores the button said stopped"
     grep -q "Pressed the power button" $B/stop.txt || { cat $B/stop.txt; fail "stop's power button"; }
@@ -50,6 +62,8 @@ if [ -c /dev/kvm ] && [ -w /dev/kvm ] && [ -x build/vslop ]; then
     trap - EXIT
     $V list | grep -q "^Boot Demo .*stopped" || fail "stopped VM still listed as running"
     grep -q "vslop test OK" "$L/Boot Demo/console.log" || { cat "$L/Boot Demo/console.log"; fail "the guest did not run"; }
+    for s in kept "first one"; do $V snapshot "Boot Demo" delete "$s" >>$B/snap.txt 2>&1 || { cat $B/snap.txt; fail "delete $s powered off"; }; done
+    [ -z "$(ls "$L/Boot Demo/Snapshots" 2>/dev/null)" ] || { ls -la "$L/Boot Demo/Snapshots"; fail "files left after deleting the live snapshots"; }
     $V nosuchcommand 2>$B/unk.txt && fail "an unknown command was taken"
     grep -q 'unknown command "nosuchcommand"' $B/unk.txt || fail "unknown command's hint"
     # a usb-device line: start finds its bus ID in the USB/IP server's list (tests/usbip_fake.py) and passes -usbdev
@@ -70,7 +84,7 @@ if [ -c /dev/kvm ] && [ -w /dev/kvm ] && [ -x build/vslop ]; then
         USBMSG=", a usb-device line found in a USB/IP server's list and imported"
     fi
     unset VSLOP_LIBRARY
-    msg="$msg; KVM: start, list, stop (power button), stop --force on bootdemo$USBMSG"
+    msg="$msg; KVM: start, list, live snapshot take/restore -keep (delete refused while running), stop (power button), stop --force on bootdemo$USBMSG"
 else
     msg="$msg; KVM part skipped (no /dev/kvm or build/vslop)"
 fi
@@ -106,6 +120,11 @@ bin\vslop.exe list --library lib
 echo == busy
 bin\vslop.exe start "same disk" --library lib --vslop %S%
 echo rc=%ERRORLEVEL%
+echo == snap
+bin\vslop.exe snapshot --library lib "Test VM" take "a 50%%" -note "x y"
+echo rc=%ERRORLEVEL%
+bin\vslop.exe snapshot --library lib "Test VM" delete "a 50%%"
+echo rc=%ERRORLEVEL%
 echo == stop
 bin\vslop.exe stop "Test VM" --library lib --timeout 10
 echo rc=%ERRORLEVEL%
@@ -130,6 +149,9 @@ EOF
     sec start | grep -q "^rc=0" || { cat $B/wine.txt; fail "Wine: start"; }
     sec list | grep -q "^Test VM .*running" || { cat $B/wine.txt; fail "Wine: list after start"; }
     sec busy | grep -q "is in use by the running VM" && sec busy | grep -q "^rc=1" || { cat $B/wine.txt; fail "Wine: the disk check"; }
+    sec snap | grep -q "^took snapshot (stand-in)" && sec snap | grep -q "deleted and repaired with the VM powered off" &&
+        [ "$(sec snap | grep -c '^rc=')" = 2 ] && sec snap | grep -q "^rc=0" && sec snap | grep -q "^rc=1" ||
+        { cat $B/wine.txt; fail "Wine: a live snapshot through the control pipe"; }
     sec stop | grep -q "is stopped" && sec stop | grep -q "^rc=0" || { cat $B/wine.txt; fail "Wine: stop"; }
     sec list2 | grep -q '"name": "Test VM".*"state": "stopped"' || { cat $B/wine.txt; fail "Wine: list --json after stop"; }
     sec force | grep -q "is stopped" || { cat $B/wine.txt; fail "Wine: stop --force"; }
@@ -139,11 +161,12 @@ EOF
     tr -d '\r' <"$log" | grep -q '^arg9=-m$' || { cat "$log"; fail "Wine: the options after --"; }
     tr -d '\r' <"$log" | grep -q '^VSLOP_DEBUG=stat$' || fail "Wine: VSLOP_DEBUG"
     tr -d '\r' <"$log" | grep -q '^control: shutdown 120$' || fail "Wine: stop's command"
+    tr -d '\r' <"$log" | grep -q '^control: snapshot take a%2050%25 x%20y$' || { cat "$log"; fail "Wine: the live take's command"; }
     tr -d '\r' <"$W/lib/Test VM/console.log" | grep -q '^control: poweroff$' || fail "Wine: stop --force's command"
     # usb-device lines: usbipd.exe (a stand-in, tests/test_usbipd_stub.c) found on PATH, its bus ID passed, the missing one noted
     tr -d '\r' <"$W/lib/Test VM/console.log" | grep -q '=usbip:127.0.0.1:3240,busid=1-4$' || { cat "$W/lib/Test VM/console.log"; fail "Wine: start's -usbdev from usbipd state"; }
     sec start2 | grep -q "note: USB device dead:beef is not plugged in" || { cat $B/wine.txt; fail "Wine: start's note on a USB device left out"; }
-    msg="$msg; Wine: vslop.exe show/start/list/stop/stop --force with a stand-in VM, the disk check, usage from a console, usb-device lines through a stand-in usbipd.exe on PATH"
+    msg="$msg; Wine: vslop.exe show/start/list/snapshot take (control pipe)/stop/stop --force with a stand-in VM, the disk check, usage from a console, usb-device lines through a stand-in usbipd.exe on PATH"
 else
     msg="$msg; Wine part skipped (no wine, MinGW or build/vslop.exe, or Wine does not start)"
 fi

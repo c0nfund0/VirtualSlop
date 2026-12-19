@@ -13,9 +13,10 @@
  * the servers (Linux stub, usbipd-win) turn into a reset of the real
  * device.
  *
- * Implemented: control, bulk and interrupt transfers; up to USB_PASS_MAX
- * devices; attach at start-up and at run time, detach at run time, a
- * lost connection as an unplug. Not implemented: isochronous transfers
+ * Implemented: control, bulk and interrupt transfers; isochronous IN
+ * streams (webcams: docs/USB_PASSTHROUGH.md "Isochronous IN"); up to
+ * USB_PASS_MAX devices; attach at start-up and at run time, detach at run time, a
+ * lost connection as an unplug. Not implemented: isochronous OUT
  * (the xHCI fails those TDs), more than one TD in flight per endpoint
  * (dev_xhci.c), snapshots (refused while a device is attached), names
  * for host addresses (IPv4 numbers and "localhost" only).
@@ -32,6 +33,19 @@
 
 #define USB_PASS_MAX   4               /* devices at once */
 #define USB_PASS_URBS  32              /* URBs in flight per device (the xHCI has at most 16) */
+/* Isochronous IN streams. Budget per device: PASS_ISO_EPS streams, each
+ * at most PASS_ISO_URBS URBs in flight (USB_PASS_URBS - PASS_ISO_RESERVE
+ * table slots in all, the rest kept for control and bulk), each URB at
+ * most PASS_ISO_PKTS packets and PASS_ISO_URB_MAX bytes; a packet queue
+ * of at most PASS_ISO_QBYTES per stream (so at most 4 MB per device). */
+#define PASS_ISO_EPS     2
+#define PASS_ISO_URBS    8
+#define PASS_ISO_RESERVE 8
+#define PASS_ISO_PKTS    32
+#define PASS_ISO_URB_MAX (128u << 10)
+#define PASS_ISO_PKT_MAX 49152u        /* one service interval: SuperSpeed 1024 x 16 x 3 */
+#define PASS_ISO_QBYTES  (2u << 20)
+#define PASS_ISO_QMAX    2048u         /* packets queued per stream, at most */
 
 /* -usbdev's hook for opts_machine[] (core/options.h) */
 int usb_pass_option(int argc, char **argv, int *i);
@@ -77,5 +91,7 @@ void usb_pass_fake_send(int dev);
  * unlink (its slot, -1 none; it is "being sent" until fake_sent()). */
 int usb_pass_fake_take(int dev);
 void usb_pass_fake_sent(int dev, int slot);
+/* The seqnum of the URB in a slot (0 = free). */
+uint32_t usb_pass_fake_seq(int dev, int slot);
 
 #endif /* VSLOP_DEV_USB_PASS_H */

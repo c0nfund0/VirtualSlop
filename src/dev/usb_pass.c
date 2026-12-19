@@ -17,7 +17,29 @@ typedef struct {
     int unlink;                    /* 0 none, 1 to send, 2 sent (unlink_seq), 3 answered "completed" */
     uint32_t unlink_seq;
     uint8_t setup[8];              /* ours */
+    int iso;                       /* isochronous IN: its stream's index + 1 (x is NULL), 0 = not */
+    int iso_ep;
+    uint32_t iso_gen, iso_npk, iso_pkt, iso_interval;
+    uint8_t isod[PASS_ISO_PKTS * USBIP_ISO_DESC];   /* the descriptors sent after the header */
 } PassUrb;
+
+/* An isochronous IN stream (docs/USB_PASSTHROUGH.md "Isochronous IN"):
+ * up to PASS_ISO_URBS URBs kept in flight at the server from iso_start()
+ * to iso_stop(), whatever the guest does meanwhile; the packets they
+ * bring back wait in a queue of qn packets, which the xHCI empties into
+ * the guest's TDs (iso_take()). A packet that finds the queue full is
+ * dropped and counted, never waited for. Counters stay from attach to
+ * detach, across restarts of the stream. Under the device lock. */
+typedef struct {
+    int ep;                        /* endpoint number 1-15; 0 = entry unused */
+    int on;                        /* streaming */
+    uint32_t gen;                  /* changes at every start and stop: older URBs' packets are stale */
+    uint32_t pkt, npk, interval;   /* packet size, packets per URB, the URBs' interval */
+    uint8_t *qbuf;                 /* qn packets of pkt bytes; qlen: their lengths */
+    uint32_t *qlen;
+    uint32_t qn, qhead, qcount, qpeak;
+    uint64_t urbs, pk_in, pk_out, drop_full, drop_err, drop_bad, cut, flushed, urb_err;
+} PassIso;
 
 /* PS_ATTACHING: an attach owns the slot while the import runs (no lock
  * held); nothing else may take, detach or clean it up (AUD-17). */
@@ -41,7 +63,9 @@ typedef struct {
     PassUrb q[USB_PASS_URBS];
     uint64_t n_urbs, b_in, b_out, n_err;
     char why[320];                 /* why it is not attached (PS_DOWN) */
+    PassIso iso[PASS_ISO_EPS];
     uint8_t rxb[PASS_RXB];         /* IN data lands here first (the receiver's own) */
+    uint8_t isorx[PASS_ISO_URB_MAX + PASS_ISO_PKTS * USBIP_ISO_DESC];   /* an ISO reply, the same */
 } UsbPass;
 static UsbPass pass[USB_PASS_MAX];
 
@@ -158,6 +182,132 @@ static int pass_same(UsbPass *p, int i, uint32_t seq, const UsbXfer *x)
 }
 static UsbPass *pass_of(UsbDev *d) { return (UsbPass *)d; }   /* u is the first member */
 
+/* ---------------------------------------------------------------- isochronous IN
+ * Under the device lock. */
+static int pass_free_slots(const UsbPass *p)
+{
+    int n = 0;
+    for (int i = 0; i < USB_PASS_URBS; i++) n += p->q[i].state == PU_FREE;
+    return n;
+}
+/* Keep PASS_ISO_URBS URBs of stream s's current generation queued or at
+ * the server (no unlink asked), leaving PASS_ISO_RESERVE table slots free
+ * for control and bulk transfers. */
+static void pass_iso_fill(UsbPass *p, PassIso *s)
+{
+    if (!s->on || p->state != PS_UP || ATOM_LOAD(&p->closing)) return;
+    int si = (int)(s - p->iso) + 1, n = 0, added = 0;
+    for (int i = 0; i < USB_PASS_URBS; i++) {
+        const PassUrb *q = &p->q[i];
+        n += q->state != PU_FREE && q->iso == si && q->iso_gen == s->gen && !q->unlink;
+    }
+    while (n < PASS_ISO_URBS && pass_free_slots(p) > PASS_ISO_RESERVE) {
+        int i = pass_slot(p);
+        PassUrb *q = &p->q[i];
+        memset(q, 0, sizeof *q);
+        q->state = PU_QUEUED;
+        q->seq = pass_seq(p);
+        q->iso = si; q->iso_ep = s->ep; q->iso_gen = s->gen;
+        q->iso_npk = s->npk; q->iso_pkt = s->pkt; q->iso_interval = s->interval;
+        for (uint32_t k = 0; k < s->npk; k++) usbip_put_iso_desc(q->isod + k * USBIP_ISO_DESC, k * s->pkt, s->pkt);
+        s->urbs++; p->n_urbs++;
+        n++; added = 1;
+    }
+    if (added && p->ev) host_event_set(p->ev);
+}
+static void pass_iso_free(PassIso *s)
+{
+    free(s->qbuf); free(s->qlen);
+    s->qbuf = NULL; s->qlen = NULL;
+    s->qn = s->qhead = s->qcount = 0;
+}
+/* Stop stream s: queued packets go, its URBs are unlinked (or freed if
+ * not sent yet); their replies, if any come, are stale (gen). */
+static void pass_iso_halt(UsbPass *p, PassIso *s)
+{
+    int si = (int)(s - p->iso) + 1, unl = 0;
+    s->flushed += s->qcount;
+    s->on = 0;
+    s->gen++;
+    pass_iso_free(s);
+    for (int i = 0; i < USB_PASS_URBS; i++) {
+        PassUrb *q = &p->q[i];
+        if (q->state == PU_FREE || q->iso != si) continue;
+        if (q->state == PU_QUEUED && !q->sending) memset(q, 0, sizeof *q);
+        else if (q->state == PU_SENT && !q->unlink) { q->unlink = 1; unl = 1; }
+    }
+    if (unl && p->ev) host_event_set(p->ev);
+}
+static PassIso *pass_iso_find(UsbPass *p, int ep)
+{
+    for (int k = 0; k < PASS_ISO_EPS; k++) if (p->iso[k].ep == ep) return &p->iso[k];
+    return NULL;
+}
+static int pass_iso_start(UsbDev *d, int ep, uint32_t pkt, uint32_t interval)   /* vCPU thread, lock held */
+{
+    UsbPass *p = pass_of(d);
+    if (p->state != PS_UP || ATOM_LOAD(&p->closing) || ep < 1 || ep > 15 || !pkt || pkt > PASS_ISO_PKT_MAX ||
+        !interval || interval > 32768) return 0;
+    PassIso *s = pass_iso_find(p, ep);
+    if (!s) s = pass_iso_find(p, 0);
+    if (!s) {
+        log_once(LOG_WARN, "USB device %s: more than %d isochronous IN endpoints streaming at once; the others fail",
+                 p->busid, PASS_ISO_EPS);
+        return 0;
+    }
+    if (s->on) pass_iso_halt(p, s);
+    uint32_t qn = PASS_ISO_QBYTES / pkt;
+    if (qn > PASS_ISO_QMAX) qn = PASS_ISO_QMAX;
+    s->qbuf = (uint8_t *)malloc((size_t)qn * pkt);
+    s->qlen = (uint32_t *)calloc(qn, sizeof *s->qlen);
+    if (!s->qbuf || !s->qlen) { pass_iso_free(s); return 0; }
+    s->ep = ep;
+    s->qn = qn; s->qhead = s->qcount = 0;
+    s->pkt = pkt;
+    s->npk = PASS_ISO_URB_MAX / pkt < PASS_ISO_PKTS ? PASS_ISO_URB_MAX / pkt : PASS_ISO_PKTS;   /* >= 2: pkt <= 48 KB */
+    s->interval = interval;
+    s->gen++;
+    s->on = 1;
+    if (pass_log()) vlog(LOG_DEBUG, "usbpass %s: isochronous IN endpoint %d streams, %u-byte packets, %u per URB",
+                         p->busid, ep, (unsigned)pkt, (unsigned)s->npk);
+    pass_iso_fill(p, s);
+    return 1;
+}
+static void pass_iso_stop(UsbDev *d, int ep)   /* vCPU thread, lock held */
+{
+    UsbPass *p = pass_of(d);
+    PassIso *s = ep > 0 ? pass_iso_find(p, ep) : NULL;
+    if (s && s->on) pass_iso_halt(p, s);
+}
+static int pass_iso_take(UsbDev *d, int ep, uint8_t *buf, uint32_t max, uint32_t *len)   /* vCPU thread, lock held */
+{
+    UsbPass *p = pass_of(d);
+    PassIso *s = ep > 0 ? pass_iso_find(p, ep) : NULL;
+    if (!s || !s->on || !s->qcount) return 0;
+    uint32_t n = s->qlen[s->qhead];
+    if (n > max) { n = max; s->cut++; }
+    memcpy(buf, s->qbuf + (size_t)s->qhead * s->pkt, n);
+    s->qhead = (s->qhead + 1) % s->qn;
+    s->qcount--;
+    s->pk_out++;
+    *len = n;
+    return 1;
+}
+/* One packet from the server for stream s (len <= s->pkt, checked). */
+static void pass_iso_push(UsbPass *p, PassIso *s, const uint8_t *data, uint32_t len)
+{
+    if (s->qcount >= s->qn) {
+        s->drop_full++;
+        log_limit(5, LOG_WARN, "USB device %s endpoint %d: the guest does not take isochronous packets fast enough; "
+                  "%llu dropped so far", p->busid, s->ep, (unsigned long long)s->drop_full);
+        return;
+    }
+    uint32_t at = (s->qhead + s->qcount) % s->qn;
+    memcpy(s->qbuf + (size_t)at * s->pkt, data, len);
+    s->qlen[at] = len;
+    if (++s->qcount > s->qpeak) s->qpeak = s->qcount;
+}
+
 /* ---------------------------------------------------------------- UsbDev */
 static int pass_submit(UsbDev *d, UsbXfer *x)   /* vCPU thread, lock held */
 {
@@ -227,6 +377,9 @@ static void pass_init_dev(UsbPass *p)
     p->u.reset = pass_reset;
     p->u.submit = pass_submit;
     p->u.cancel = pass_cancel;
+    p->u.iso_start = pass_iso_start;
+    p->u.iso_take = pass_iso_take;
+    p->u.iso_stop = pass_iso_stop;
 }
 
 /* ---------------------------------------------------------------- threads */
@@ -250,6 +403,7 @@ static void pass_thread_end(UsbPass *p)
     int last = --p->threads <= 0;
     if (last) {
         for (int i = 0; i < USB_PASS_URBS; i++) if (p->q[i].state != PU_FREE) pass_done(p, i, USB_XS_GONE, 0);
+        for (int k = 0; k < PASS_ISO_EPS; k++) { p->iso[k].on = 0; p->iso[k].gen++; pass_iso_free(&p->iso[k]); }
         if (p->sock != -1) host_sock_close(p->sock);
         p->sock = -1;
         p->state = p->free_after ? PS_FREE : PS_DOWN;
@@ -307,7 +461,10 @@ static int pass_next(UsbPass *p, uint8_t *h, const uint8_t **data, uint32_t *dn)
     if (best < 0) return -1;
     PassUrb *q = &p->q[best];
     UsbXfer *x = q->x;
-    if (x) {
+    if (q->iso) {                                  /* the descriptors follow the header; IN: no data */
+        usbip_put_submit_iso(h, q->seq, p->devid, q->iso_ep, q->iso_npk, q->iso_pkt, q->iso_interval);
+        *data = q->isod; *dn = q->iso_npk * USBIP_ISO_DESC;
+    } else if (x) {
         usbip_put_submit(h, q->seq, p->devid, x->in, x->ep, x->len, x->interval, x->type == USB_XT_CONTROL ? x->setup : NULL);
         if (!x->in) { *data = x->buf; *dn = x->len; }
     } else usbip_put_submit(h, q->seq, p->devid, 0, 0, 0, 0, q->setup);
@@ -334,7 +491,9 @@ static void pass_tx(void *arg)
         PassUrb *q = &p->q[i];
         if (q->sending) {
             q->sending = 0;
+            int iso = q->iso;
             if (q->ret_early) { pass_done(p, i, q->ret_status, q->ret_actual); woke = 1; }
+            if (iso && woke) pass_iso_fill(p, &p->iso[iso - 1]);
         }
         if (!ok) pass_close(p, "sending to the USB/IP server failed");
         UNLOCK();
@@ -342,6 +501,72 @@ static void pass_tx(void *arg)
         if (!ok) break;
     }
     pass_thread_end(p);
+}
+
+/* The RET_SUBMIT r for isochronous URB i (receiver thread; called with
+ * the lock held, returns with it released; 0 = protocol error). Data and
+ * descriptors land in the receiver's own isorx first, every length
+ * checked against what was asked for; the packets go into the stream's
+ * queue under the lock, only while slot i still holds the same URB and
+ * the stream the same generation (AUD-01/AUD-17). */
+static int pass_iso_reply(UsbPass *p, int i, const UsbipRet *r, UsbipRead rd, void *ctx)
+{
+    PassUrb *q = &p->q[i];
+    const uint32_t seq = q->seq, npk = q->iso_npk, pkt = q->iso_pkt, gen = q->iso_gen;
+    const int si = q->iso;
+    char err[160];
+    const char *bad = NULL;
+    if ((uint64_t)r->actual > (uint64_t)npk * pkt) bad = "the USB/IP server returned more isochronous data than was asked for";
+    else if (r->npk != npk && !(r->npk == 0 && r->actual == 0)) bad = "the USB/IP server answered an isochronous transfer with another packet count";
+    if (bad) {
+        snprintf(err, sizeof err, "%s (seqnum %u, %u bytes, %u packets)", bad, (unsigned)seq, (unsigned)r->actual, (unsigned)r->npk);
+        pass_close(p, err);
+        UNLOCK();
+        return 0;
+    }
+    UNLOCK();
+    const uint32_t nd = r->npk ? npk : 0;          /* <= PASS_ISO_PKTS; actual <= npk * pkt <= PASS_ISO_URB_MAX */
+    if (!rd(ctx, p->isorx, r->actual) || (nd && !rd(ctx, p->isorx + r->actual, (size_t)nd * USBIP_ISO_DESC))) {
+        LOCK(); pass_close(p, "the USB/IP server closed the connection in the middle of a transfer"); UNLOCK();
+        return 0;
+    }
+    /* the packets: packed in order, each at most pkt bytes, adding up to actual */
+    uint32_t plen[PASS_ISO_PKTS];
+    int32_t pst[PASS_ISO_PKTS];
+    uint64_t sum = 0;
+    int whole = pass_status(r->status), ok = nd != 0 && (whole == USB_XS_OK || whole == USB_XS_ERROR);
+    for (uint32_t k = 0; k < nd; k++) {
+        usbip_parse_iso_desc(p->isorx + r->actual + k * USBIP_ISO_DESC, &plen[k], &pst[k]);
+        if (plen[k] > pkt) ok = 0;
+        sum += plen[k];
+    }
+    int bad_lens = nd && sum != r->actual;
+    LOCK();
+    PassIso *s = &p->iso[si - 1];
+    if (q->state == PU_SENT && q->seq == seq && q->iso == si) {
+        if (s->on && s->gen == gen) {
+            if (!ok || bad_lens) {
+                if (whole == USB_XS_CANCELLED || whole == USB_XS_GONE) s->urb_err++;
+                else { s->drop_bad += npk; s->pk_in += npk; }
+            } else {
+                uint32_t off = 0;
+                for (uint32_t k = 0; k < nd; k++) {
+                    s->pk_in++;
+                    if (pst[k] != 0 && pst[k] != -USBIP_EREMOTEIO) s->drop_err++;
+                    else pass_iso_push(p, s, p->isorx + off, plen[k]);
+                    off += plen[k];
+                }
+            }
+        }
+        if (q->sending) { q->ret_early = 1; q->ret_status = USB_XS_OK; q->ret_actual = 0; }
+        else memset(q, 0, sizeof *q);
+        pass_iso_fill(p, s);
+    }
+    if (pass_log()) vlog(LOG_DEBUG, "usbpass %s: iso seq %u status %d actual %u", p->busid, (unsigned)seq, (int)r->status,
+                         (unsigned)r->actual);
+    UNLOCK();
+    xhci_async_done();
+    return 1;
 }
 
 /* One reply from the server (the receiver thread; the fuzz target). */
@@ -371,6 +596,7 @@ int usb_pass_reply(int dev, const uint8_t *h, UsbipRead rd, void *ctx)
     }
     int i = -1;
     for (int k = 0; k < USB_PASS_URBS && i < 0; k++) if (p->q[k].state == PU_SENT && p->q[k].seq == r.seq) i = k;
+    if (i >= 0 && p->q[i].iso) return pass_iso_reply(p, i, &r, rd, ctx);   /* unlocks */
     const char *bad = NULL;
     UsbXfer *x = NULL;
     int data = 0;
@@ -443,6 +669,7 @@ static int pass_connect(UsbPass *p, char *err, size_t errn)
     p->seq = 0;
     memset(p->q, 0, sizeof p->q);
     p->n_urbs = p->b_in = p->b_out = p->n_err = 0;
+    for (int k = 0; k < PASS_ISO_EPS; k++) { pass_iso_free(&p->iso[k]); memset(&p->iso[k], 0, sizeof p->iso[k]); }
     pass_init_dev(p);
     p->u.speed = xs;
     p->sock = s;
@@ -558,6 +785,20 @@ void usb_pass_stat(char *o, size_t n)
                          p->why[0] ? p->why : !g_usb ? "no USB controller (-profile secure)" : "");
         if (w < 0) break;
         k += (size_t)w;
+        for (int j = 0; j < PASS_ISO_EPS && p->state == PS_UP && k < n; j++) {
+            const PassIso *s = &p->iso[j];
+            if (!s->ep) continue;
+            w = snprintf(o + k, n - k, "usb device %s iso in ep %d: %s, %u-byte packets; from the server %llu packets "
+                         "(%llu URBs), to the guest %llu; dropped: %llu guest too slow (queue full), %llu server errors, "
+                         "%llu bad replies; %llu cut to the TD, %llu URBs failed, %llu flushed at stop; queue %u/%u, peak %u\n",
+                         p->busid, s->ep, s->on ? "streaming" : "stopped", (unsigned)s->pkt, (unsigned long long)s->pk_in,
+                         (unsigned long long)s->urbs, (unsigned long long)s->pk_out, (unsigned long long)s->drop_full,
+                         (unsigned long long)s->drop_err, (unsigned long long)s->drop_bad, (unsigned long long)s->cut,
+                         (unsigned long long)s->urb_err, (unsigned long long)s->flushed, (unsigned)s->qcount, (unsigned)s->qn,
+                         (unsigned)s->qpeak);
+            if (w < 0) break;
+            k += (size_t)w;
+        }
     }
     UNLOCK();
     if (k >= n && n) o[n - 1] = 0;
@@ -677,6 +918,13 @@ void usb_pass_fake_sent(int dev, int i)   /* what pass_tx() does after the send 
         if (q->ret_early) pass_done(p, i, q->ret_status, q->ret_actual);
     }
     UNLOCK();
+}
+uint32_t usb_pass_fake_seq(int dev, int i)
+{
+    LOCK();
+    uint32_t seq = pass[dev].q[i].state != PU_FREE ? pass[dev].q[i].seq : 0;
+    UNLOCK();
+    return seq;
 }
 void usb_pass_fake_send(int dev)
 {

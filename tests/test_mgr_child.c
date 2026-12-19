@@ -7,7 +7,8 @@
  *   --window          open a window and wait (20 s at most) for WM_CLOSE
  *   -control pipe:ID  (with --window) answer on \\.\pipe\vslop-ID as vslop's
  *                     control port does with no token: a greeting, then
- *                     "OK ..." to reset/shutdown N/screenshot/record start|stop/quit (logged as
+ *                     "OK ..." to reset/shutdown N/screenshot/record start|stop/
+ *                     snapshot take|restore .../quit (logged as
  *                     "control: LINE"); "poweroff" ends it (exit 0), as vslop's does
  *   --off-on-shutdown (with --window) "shutdown N" ends it too, as a guest that
  *                     shuts down when its power button is pressed (vslop stop;
@@ -53,6 +54,8 @@ static DWORD WINAPI ctl_thread(LPVOID p)
                             !strcmp(line, "screenshot") ? "OK saved C:\\vm\\screenshots\\vslop-20261219-120000.png (720x400)\n" :
                             !strcmp(line, "record start") ? "OK recording to C:\\vm\\screenshots\\vslop-20261219-120001.mp4\n" :
                             !strcmp(line, "record stop") ? "OK stopped C:\\vm\\screenshots\\vslop-20261219-120001.mp4: 1.0 s\n" :
+                            !strncmp(line, "snapshot take ", 14) ? "OK took snapshot (stand-in)\n" :
+                            !strncmp(line, "snapshot restore ", 17) ? "OK restored snapshot (stand-in)\n" :
                             "ERR unknown command\n";
             if (!strcmp(line, "poweroff")) r = "OK poweroff\n";
             WriteFile(h, r, (DWORD)strlen(r), &k, NULL);

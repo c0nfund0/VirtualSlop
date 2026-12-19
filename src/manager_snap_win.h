@@ -3,7 +3,7 @@
  * manager_snap_win.h - the manager's Snapshots window (toolbar button
  * "Snapshots"), included by src/manager_win.c (one translation unit).
  *
- * Disk snapshots of a powered-off VM (src/disk/disk_snap.h): the tree of
+ * Disk snapshots (src/disk/disk_snap.h): the tree of
  * snapshots with the current state under the one it builds on, a
  * snapshot's details, and Take / Restore / Delete. The window reads the
  * VM's snapshots.cfg itself, with vm.cfg's lexer (cfg_lex_lim()), only to
@@ -12,9 +12,12 @@
  * of the crash-safe order - in a worker thread (a delete merges images and
  * may take minutes), the window disabled meanwhile, vslop's answer shown.
  *
- * While the VM runs (started by this manager, or as a service) every
- * action is off and the window says why; vslop also refuses on its own,
- * because a running VM holds its disks open exclusively.
+ * While the VM runs (started by this manager, or as a service) Take and
+ * Restore run `vslop.exe snapshot DIR take|restore ...` instead (ctl/vmlib.c):
+ * the running VM takes them itself, through its control pipe, with the
+ * running state (live snapshots, 0.3). Delete stays off and the window
+ * says why, as does Restore of a snapshot taken powered off (it has no
+ * running state).
  *
  * Restore asks first what to do with the current state's changes: keep
  * them as a snapshot of their own ("save current state first", as
@@ -23,7 +26,7 @@
 
 #define SN_MAX 200
 typedef struct {
-    int id, parent;
+    int id, parent, state;   /* state: taken running (a "state =" line) */
     char name[104], time[44], note[2004];
     HTREEITEM item;
 } SnItem;
@@ -47,6 +50,7 @@ static int sn_item(void *ctx, int line, const char *key, const char *val, char *
         p->cur->id = atoi(val);
     } else if (p->cur && !strcmp(key, "parent")) p->cur->parent = atoi(val);
     else if (p->cur && !strcmp(key, "name")) snprintf(p->cur->name, sizeof p->cur->name, "%s", val);
+    else if (p->cur && !strcmp(key, "state")) p->cur->state = 1;
     else if (p->cur && !strcmp(key, "time")) snprintf(p->cur->time, sizeof p->cur->time, "%s", val);
     else if (p->cur && !strcmp(key, "note")) {
         size_t k = strlen(p->cur->note);
@@ -73,13 +77,13 @@ static const SnItem *sn_find(const SnList *l, int id)
     return NULL;
 }
 
-/* Why no action is possible now, or NULL. */
-static const char *sn_busy(const VmItem *it)
+/* 1 = the VM runs (this manager's, or its service): Take and Restore go
+ * through it (live snapshots), Delete waits */
+static int sn_running(const VmItem *it)
 {
-    if (run_find(it->dir) >= 0) return "The VM is running: power it off to take, restore or delete snapshots. (Snapshots of a running VM come in a later version.)";
+    if (run_find(it->dir) >= 0) return 1;
     int svc = svc_query(it);
-    if (svc >= 0 && svc != SERVICE_STOPPED) return "The VM runs as a Windows service: stop the service first.";
-    return NULL;
+    return svc >= 0 && svc != SERVICE_STOPPED;
 }
 
 static wchar_t g_sn_vslop[WPATH];   /* the vslop.exe the window runs (--selftest: --snap-vslop) */
@@ -98,7 +102,10 @@ static DWORD WINAPI sn_worker(LPVOID p)
     return 0;
 }
 
-typedef struct { VmItem *it; SnList l; int busy; char last[8192]; } SnWin;
+/* it points at the window's own copy of the VM's entry: g_vms is freed
+ * and read again by every list_refresh() (a VM that exits, the manager
+ * activated again), which may happen while this window is open */
+typedef struct { VmItem *it, item; SnList l; int busy; char last[8192]; } SnWin;
 static SnWin g_sn;
 
 static void sn_info(HWND d);
@@ -166,12 +173,13 @@ static void sn_info(HWND d)
     if (s) {
         o += snprintf(t + o, sizeof t - (size_t)o, "%s\r\nTaken %s (#%d)%s\r\n", s->name, s->time[0] ? s->time : "(no time)", s->id,
                       s->id == g_sn.l.current ? "; the current state builds on it" : "");
+        o += snprintf(t + o, sizeof t - (size_t)o, "%s\r\n", s->state ? "Taken while the VM ran: disks and running state" : "Taken powered off: disks only");
         if (s->note[0]) o += snprintf(t + o, sizeof t - (size_t)o, "\r\n%s\r\n", s->note);
     } else {
         o += snprintf(t + o, sizeof t - (size_t)o, "Current state%s%s%s\r\n", cur ? ": the disks as they are now, built on \"" : ": ",
                       cur ? cur->name : "no snapshots yet", cur ? "\"" : "");
         o += snprintf(t + o, sizeof t - (size_t)o, "\r\nA snapshot holds the VM's disks (not CDs, not read-only disks) as they are when it is taken. "
-                      "It does not hold the running machine: take it with the VM powered off.\r\n");
+                      "Taken while the VM runs, it holds the running machine too: restoring it goes back to that moment, running.\r\n");
     }
     if (g_sn.l.pending) o += snprintf(t + o, sizeof t - (size_t)o, "\r\nAn operation was interrupted; the next action finishes it.\r\n");
     if (g_sn.last[0] && o < (int)sizeof t) snprintf(t + o, sizeof t - (size_t)o, "\r\nLast action:\r\n%s", g_sn.last);
@@ -186,16 +194,25 @@ static void sn_info(HWND d)
     static wchar_t w[16000];
     u2w(u, w, 16000);
     SetDlgItemTextW(d, IDC_SN_INFO, w);
-    const char *why = g_sn.busy ? "Working..." : sn_busy(g_sn.it);
-    set_text8(d, IDC_SN_REASON, why ? why : "");
-    EnableWindow(GetDlgItem(d, IDC_SN_TAKE), !why);
-    EnableWindow(GetDlgItem(d, IDC_SN_RESTORE), !why && s);
-    EnableWindow(GetDlgItem(d, IDC_SN_DELETE), !why && s);
+    int run = !g_sn.busy && sn_running(g_sn.it);
+    static char why[400];
+    if (g_sn.busy) snprintf(why, sizeof why, "Working...");
+    else if (run && s && !s->state)
+        snprintf(why, sizeof why, "The VM is running. \"%.100s\" was taken powered off (disks only): power the VM off to restore it. "
+                 "Delete needs the VM powered off.", s->name);
+    else if (run) snprintf(why, sizeof why, "The VM is running: Take and Restore include its running state. Delete needs the VM powered off.");
+    else why[0] = 0;
+    set_text8(d, IDC_SN_REASON, why);
+    EnableWindow(GetDlgItem(d, IDC_SN_TAKE), !g_sn.busy);
+    EnableWindow(GetDlgItem(d, IDC_SN_RESTORE), !g_sn.busy && s && (!run || s->state));
+    EnableWindow(GetDlgItem(d, IDC_SN_DELETE), !g_sn.busy && s && !run);
     EnableWindow(GetDlgItem(d, IDC_SN_TREE), !g_sn.busy);
 }
 
-/* Run vslop -snapshot DIR args...; in --selftest at once (with
- * --snap-vslop's program), else in the worker thread. */
+/* Run vslop -snapshot DIR args... (a running VM: vslop snapshot DIR
+ * args..., which asks the VM through its control pipe); in --selftest at
+ * once (with --snap-vslop's program), else in the worker thread. */
+static wchar_t g_sn_cmd[8192];   /* the last command (--selftest) */
 static void sn_run(HWND d, const char *const *args, int n)
 {
     const char *a[12];
@@ -203,11 +220,12 @@ static void sn_run(HWND d, const char *const *args, int n)
     w2u(g_sn_vslop[0] ? g_sn_vslop : g_vslop, exe8, sizeof exe8);
     w2u(g_sn.it->dir, dir8, sizeof dir8);
     int k = 0;
-    a[k++] = exe8; a[k++] = "-snapshot"; a[k++] = dir8;
+    a[k++] = exe8; a[k++] = sn_running(g_sn.it) ? "snapshot" : "-snapshot"; a[k++] = dir8;
     for (int i = 0; i < n && k < 12; i++) a[k++] = args[i];
     SnJob *j = (SnJob *)calloc(1, sizeof *j);
     if (!j) return;
     if (!build_cmdline(a, k, j->cmd, 8192)) { free(j); ask(d, MB_ICONERROR, "The command line is too long."); return; }
+    wcscpy(g_sn_cmd, j->cmd);
     g_sn.busy = 1;
     sn_info(d);
     if (g_selftest) {
@@ -307,10 +325,12 @@ static void sn_restore(HWND d)
 {
     const SnItem *s = sn_find(&g_sn.l, sn_selected(d)), *cur = sn_find(&g_sn.l, g_sn.l.current);
     if (!s) return;
+    int run = sn_running(g_sn.it);
     int r = ask(d, MB_YESNOCANCEL | MB_ICONWARNING,
-                "Restore \"%s\"?\n\nThe VM's disks go back to how they were when it was taken. The changes made to them since \"%s\" "
+                "Restore \"%s\"?\n\nThe VM's disks go back to how they were when it was taken%s. The changes made to them since \"%s\" "
                 "(the current state) are lost, unless you keep them.\n\nYes: keep them as a snapshot first, then restore.\n"
-                "No: discard them and restore.\nCancel: change nothing.", s->name, cur ? cur->name : "?");
+                "No: discard them and restore.\nCancel: change nothing.", s->name,
+                run ? ", and the running VM to that moment (what it does now is lost too, unless kept)" : "", cur ? cur->name : "?");
     if (r == IDCANCEL) return;
     char name[104];
     if (r == IDYES) {
@@ -355,7 +375,8 @@ static INT_PTR CALLBACK sn_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 {
     switch (m) {
     case WM_INITDIALOG: {
-        g_sn.it = (VmItem *)l;
+        g_sn.item = *(const VmItem *)l;
+        g_sn.it = &g_sn.item;
         g_sn.busy = 0;
         g_sn.last[0] = 0;
         char t[MGR_NAME + 40];

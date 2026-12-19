@@ -20,6 +20,21 @@ moves those lines under a new version heading (docs/RELEASING.md).
   Recycle Bin), or shows one in Explorer. Names from the folder are
   treated as untrusted (SECURITY.md "Screenshots and recording"). Run
   under Wine only; never on Windows.
+- Live snapshots: on a VM started from its folder (`-config`, as the
+  manager starts it) `snapshot save/load NAME` hold the disks together
+  with the running state - disk snapshots (snapshots.cfg) with a state
+  file `Snapshots/{UUID}.state` each. Not yet run on Windows.
+- The manager's Snapshots window and `vslop snapshot NAME take|restore`
+  work on a running VM: it takes or restores its disks with its running
+  state and runs on (control port `snapshot take|restore`). Deleting a
+  snapshot still needs the VM powered off. Not yet run on Windows.
+- Host USB devices: webcams and other isochronous IN devices over USB/IP
+  (`-usbdev`). vslop keeps the camera's transfers requested from
+  usbipd-win ahead of the guest and queues what comes back (up to about
+  256 ms), so a briefly busy guest loses no frames; `stat` (and `usb`)
+  count every packet dropped, by reason. Run on Windows with two UVC
+  cameras in an Ubuntu 24.04 guest. Not yet: isochronous OUT (USB
+  speakers), Windows guests' camera driver.
 - vm.cfg `usb-device = VID:PID[,serial=S][,server=127.0.0.1[:PORT]]`: a
   host USB device named by its vendor and product ID (and serial), not by
   the bus ID that changes with the port; vslop-manager and `vslop start
@@ -31,6 +46,22 @@ moves those lines under a new version heading (docs/RELEASING.md).
   absolute PATH entry, never the current folder, 10 s and 256 KB at
   most), on Linux from the USB/IP server's device list; a device not
   plugged in, not shared, in use or ambiguous is left out with a note.
+
+### Changed
+- Machine snapshots (`snapshot save/load` on the control port) have no
+  4 GB RAM limit any more: the file is written and read in pieces, and a
+  file larger than the machine's snapshot can be is refused before it is
+  read.
+- Machine snapshots hold virtio-net cards (the default card), extra cards
+  (`-nic`) and extra drives (`-drive`), which they refused before.
+- A machine snapshot made by vslop 0.2 no longer loads on a machine with a
+  virtio-net card, `-nic` cards or `-drive` extras: 0.2 did not save
+  them. The refusal says so; take a new snapshot.
+- Machine snapshots no longer copy the guest's RAM in memory: a save
+  writes it from guest memory and a load reads it into guest memory
+  after the rest of the file was checked, so the host needs no extra
+  memory for it. A read that fails part-way through the RAM leaves the
+  machine stopped as crashed (reset it).
 
 ### Fixed
 - vslop-manager's update dialog showed an empty notes box for every real
