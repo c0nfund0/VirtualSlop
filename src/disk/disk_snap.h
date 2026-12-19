@@ -190,6 +190,9 @@ typedef struct {
     int (*check)(void *ctx, const char *path, const DsStateLink *link, char *err, size_t errn);
     int (*apply)(void *ctx, char *err, size_t errn);
 } DsLiveOps;
-int dsnap_live(const char *cfg, int restore, const char *name, const DsLiveOps *ops, char *msg, size_t msgn);
+/* extra: take - the note (NULL: none; "\\n" a new line, as -note's);
+ * restore - NULL, or the name to keep the current state under first (as
+ * -keep: a live take of its own, then the restore) */
+int dsnap_live(const char *cfg, int restore, const char *name, const char *extra, const DsLiveOps *ops, char *msg, size_t msgn);
 
 #endif /* VSLOP_DISK_DISK_SNAP_H */

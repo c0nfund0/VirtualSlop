@@ -94,6 +94,17 @@ static char *ds_dup(const char *s)
     memcpy(p, s, n);
     return p;
 }
+/* -note's text: "\n" is a new line */
+static char *ds_note(const char *s)
+{
+    char *note = ds_dup(s);
+    if (note)
+        for (char *p = note, *q = note; ; ) {
+            if (p[0] == '\\' && p[1] == 'n') { *q++ = '\n'; p += 2; continue; }
+            if (!(*q++ = *p++)) break;
+        }
+    return note;
+}
 static char *ds_path(const DsVm *vm, const char *p)
 {
     char *r = dsnap_resolve(vm->folder, p);
@@ -970,13 +981,7 @@ static int ds_command(DsVm *vm, int argc, char **argv)
     }
     if (!strcmp(cmd, "take")) {
         char *note = NULL;
-        if (argc > 4 && !strcmp(argv[3], "-note")) {
-            if (!(note = ds_dup(argv[4]))) return 0;
-            for (char *p = note, *q = note; ; ) {   /* "\n": a new line */
-                if (p[0] == '\\' && p[1] == 'n') { *q++ = '\n'; p += 2; continue; }
-                if (!(*q++ = *p++)) break;
-            }
-        }
+        if (argc > 4 && !strcmp(argv[3], "-note") && !(note = ds_note(argv[4]))) return 0;
         int ok = ds_take(vm, argv[2], note);
         free(note);
         return ok;
@@ -1017,14 +1022,42 @@ int dsnap_main(int argc, char **argv)
 /* disk_snap.h. The same operations as the command's, in the running
  * process: refusals before the commit are undone at once (ds_finish():
  * the new images and state file deleted, the list as before). */
-int dsnap_live(const char *cfg, int restore, const char *name, const DsLiveOps *ops, char *msg, size_t msgn)
+static int ds_live1(const char *cfg, int restore, const char *name, const char *note, const DsLiveOps *ops, char *msg, size_t msgn);
+int dsnap_live(const char *cfg, int restore, const char *name, const char *extra, const DsLiveOps *ops, char *msg, size_t msgn)
+{
+    if (!restore || !extra) return ds_live1(cfg, restore, name, extra, ops, msg, msgn);
+    /* restore with keep: the current state as snapshot "extra" first,
+     * as a take of its own (the list read again for the restore) */
+    DsVm vm;
+    int known = ds_vm_load(&vm, cfg) && vm.have && dsnap_find(&vm.t, name);
+    ds_vm_free(&vm);
+    if (!known) {
+        snprintf(msg, msgn, "snapshot: no snapshot named \"%s\" (vslop -snapshot VM list shows them)", name);
+        return 0;
+    }
+    char kept[300];
+    int r = ds_live1(cfg, 0, extra, NULL, ops, msg, msgn);
+    if (r <= 0) return r;
+    snprintf(kept, sizeof kept, "%s", msg);
+    r = ds_live1(cfg, 1, name, NULL, ops, msg, msgn);
+    if (!r) {   /* the kept state stays a snapshot: say so */
+        size_t k = strlen(msg);
+        snprintf(msg + k, msgn - k, " (the current state was kept first: %s)", kept);
+    } else if (r > 0) {
+        size_t k = strlen(msg);
+        snprintf(msg + k, msgn - k, "; the state before it kept as \"%s\"", extra);
+    }
+    return r;
+}
+static int ds_live1(const char *cfg, int restore, const char *name, const char *note, const DsLiveOps *ops, char *msg, size_t msgn)
 {
     DsVm vm;
-    int r = ds_vm_load(&vm, cfg) && ds_need_host() && ds_vm_confine(&vm);
+    char *nt = NULL;
+    int r = ds_vm_load(&vm, cfg) && ds_need_host() && ds_vm_confine(&vm) && (!note || (nt = ds_note(note)));
     if (r) {
         vm.live = ops;
         int before = vm.have && vm.t.pending;   /* refused below: an earlier one is not ours to finish */
-        r = restore ? ds_restore(&vm, name) : ds_take(&vm, name, NULL);
+        r = restore ? ds_restore(&vm, name) : ds_take(&vm, name, nt);
         if (!r && !before && vm.have && vm.t.pending) {   /* ours: a refusal before the commit */
             char why[sizeof ds_err];
             snprintf(why, sizeof why, "%s", ds_err);
@@ -1041,6 +1074,7 @@ int dsnap_live(const char *cfg, int restore, const char *name, const DsLiveOps *
         }
         if (msgn) msg[k] = 0;
     }
+    free(nt);
     ds_vm_free(&vm);
     return r;
 }
