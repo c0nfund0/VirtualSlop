@@ -811,7 +811,7 @@ static int ds_delete_run(DsVm *vm, DsSnap *s, int resume)
         /* room first: each merge may grow its parent */
         for (int d = 0; d < t->ndisk; d++) {
             DsImage *I = dsnap_image(t, img[d]), *C = dsnap_image(t, child[d]);
-            HostFile hc, hi;
+            HostFile hc, hi = 0;   /* set before every use; MSVC C4703 cannot see it */
             int ownc = ds_locked(vm, C->id, &hc), ro = 0, ok = 1, openi = 0;
             char *pc = ds_path(vm, C->path), *pi = pc ? ds_path(vm, I->path) : NULL, err[400];
             uint64_t need = 0;
@@ -833,7 +833,7 @@ static int ds_delete_run(DsVm *vm, DsSnap *s, int resume)
         /* 2: merge each C into its I */
         for (int d = 0; d < t->ndisk; d++) {
             DsImage *I = dsnap_image(t, img[d]), *C = dsnap_image(t, child[d]);
-            HostFile hc, hi;
+            HostFile hc, hi = 0;   /* set before every use; MSVC C4703 cannot see it */
             int ownc = ds_locked(vm, C->id, &hc), ro = 0, ok = 1, openi = 0;
             char *pc = ds_path(vm, C->path), *pi = pc ? ds_path(vm, I->path) : NULL, err[400];
             if (!pi) ok = 0, ownc = 1;

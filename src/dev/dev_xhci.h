@@ -27,8 +27,11 @@
  * memory, port reset/enable/connect status changes, interrupts through MSI
  * (pci_add_msi()) or INTx; for host devices (-usbdev, usb_pass.h) also bulk
  * and interrupt OUT endpoints, completed asynchronously (one TD in flight
- * per endpoint), hot-plug and Stop Endpoint's "Stopped" event. Not
- * modelled: isochronous endpoints, streams, scratchpad buffers, MSI-X,
+ * per endpoint), hot-plug and Stop Endpoint's "Stopped" event, and
+ * isochronous IN endpoints (Isoch TDs filled from the device's packet
+ * queue, one packet per TD, Frame ID and SIA not looked at). Not
+ * modelled: isochronous endpoints of the emulated devices and
+ * isochronous OUT, Missed Service and Ring Overrun events, streams, scratchpad buffers, MSI-X,
  * interrupt moderation, power management, suspend/resume (PLS writes are
  * accepted), the USB legacy support capability (BIOS hand-off: there is no
  * BIOS USB support).
