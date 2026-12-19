@@ -178,7 +178,7 @@ Run on Linux/KVM:
   type 6 refused too, ICEBP does not exit on the AMD host). Also: a stop
   on CPU 1 was answered with CPU 0's registers (gdb sends no Hg after a
   stop) - fixed; see docs/BENCH_REPORTS.md 2026-12-18 00:50.
-- **Secure Boot (Stage 4b item 7): works on KVM; the flash works on WHP (2026-12-18).**
+- **Secure Boot (Stage 4b item 7): works on KVM and on WHP (Linux and Windows 11, 2026-12-19).**
   `-bios-vars FILE` turns the firmware's variable store into a CFI flash
   chip on the memory bus (`src/dev/dev_pflash.c`, QEMU pflash_cfi01's command
   set as OVMF's QemuFlash.c probes and uses it; glue in `src/dev/dev_fw.c`);
@@ -201,9 +201,19 @@ Run on Linux/KVM:
   exist, create it from the template T (e.g. OVMF_VARS_4M.ms.fd); for
   vslop_mgr.py, which cannot copy files. **On WHP (2026-12-18):** the
   flash works (OVMF.fd + `-bios-vars`: a shell variable survives a
-  restart). Not yet: split CODE+VARS and Windows 11 with Secure Boot on
-  WHP - the host's vslop_mgr.py refuses `-bios-vars-from` until the owner
-  reinstalls it; the test disk has BitLocker off.
+  restart). **On WHP (2026-12-19, manager, MinGW build with libtpms):**
+  split Ubuntu `OVMF_CODE_4M.fd` + `-bios-vars X -bios-vars-from
+  images:OVMF_VARS_4M.ms.fd` (the bench's images folder has both files;
+  the host manager takes `-bios-vars-from`): Ubuntu 24.04.1 live ISO
+  boots shim -> GRUB -> signed 6.8 kernel, `mokutil --sb-state`
+  "SecureBoot enabled", lockdown "integrity"; the win11 test disk
+  (Windows 11 Home, `-tpm disks:win11.tpm`, BitLocker off, `-net
+  user,model=e1000e`) boots with a new `disks:win11-sb.vars`,
+  `Confirm-SecureBootUEFI` True, Get-Tpm TpmReady, no TPM errors logged,
+  boots again from the same store (Windows added its "Windows Boot
+  Manager" entry), and the old `-bios images:OVMF.fd` line still boots
+  it (Secure Boot False). Exact lines: README "UEFI variables and Secure
+  Boot".
 
 Run on Windows + WHP (owner-run, 2026-12-17):
 - Windows 11 23H2 **installed** and runs (local account via Shift+F10 and
@@ -903,7 +913,7 @@ Device status in one line each (Linux/KVM):
   through OVMF to its desktop in a window, probe refused (errors 367,
   1655). Not run on WHP: -service, -attach, the close dialog/tray icon,
   "Open received files", Windows guests.
-- Not written: HD Audio. Secure Boot: KVM only so far; on WHP only the flash (above).
+- Not written: HD Audio.
 
 Linux guests that load kernel modules crash intermittently on this
 development machine because of nested KVM under VirtualBox (QUESTIONS.md

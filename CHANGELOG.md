@@ -33,6 +33,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   and tablet" (`-virtio-input`).
 
 ### Changed
+- Secure Boot is now run on Windows/WHP (docs only): Ubuntu's non-SMM
+  `OVMF_CODE_4M.fd` with `-bios-vars-from OVMF_VARS_4M.ms.fd` boots
+  Ubuntu 24.04.1's live ISO and an installed Windows 11 with Secure Boot
+  on; exact command lines in README "UEFI variables and Secure Boot".
 - `-noapic`: PCI devices get interrupts (PIRQ A-D on IRQ 10/11,
   level-triggered through the PIIX ELCR, interrupt lines set, a `$PIR`
   table); before, they had none.
