@@ -171,6 +171,29 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 3rem 0; }
 .hero h1 { max-width: 20ch; }
 .hero .lede { margin-bottom: 1.6rem; }
 
+/* landing page: call-to-action buttons, the AI note, the hero picture */
+.actions { display: flex; flex-wrap: wrap; gap: 0.6rem; margin: 0 0 1.4rem; }
+.btn {
+  display: inline-block; padding: 0.55rem 1.05rem; border-radius: 6px; font-weight: 600; font-size: 0.95rem;
+  text-decoration: none; border: 1px solid var(--accent); color: var(--accent); background: var(--surface);
+}
+.btn:hover { background: var(--accent-soft); }
+.btn.primary { background: var(--accent); color: var(--bg); }
+.btn.primary:hover { filter: brightness(1.08); background: var(--accent); }
+.hero-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr); gap: 2.4rem; align-items: center; }
+@media (max-width: 52rem) { .hero-grid { grid-template-columns: 1fr; } }
+.hero-grid figure { margin: 0; }
+.note.ai { max-width: 54rem; }
+table.features .badge.t-mute::before { display: none; }
+.steps { counter-reset: step; list-style: none; padding: 0; max-width: 54rem; }
+.steps > li { counter-increment: step; position: relative; padding-left: 2.4rem; margin-bottom: 1.1rem; }
+.steps > li::before {
+  content: counter(step); position: absolute; left: 0; top: 0.05rem; width: 1.6rem; height: 1.6rem; border-radius: 50%;
+  background: var(--accent-soft); color: var(--accent); font-weight: 700; font-size: 0.85rem;
+  display: flex; align-items: center; justify-content: center;
+}
+.steps pre { margin: 0.5rem 0 0.4rem; }
+
 .truth {
   border: 1px solid var(--line-strong); border-left: 4px solid var(--warn);
   background: var(--surface); border-radius: 6px;

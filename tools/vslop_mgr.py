@@ -14,7 +14,8 @@ stable instance itself is never touched: its disk is given with --protect.
                [--token SECRET | --token-file FILE]
                [--images DIR]... [--disks DIR]... [--protect PATH]...
                [--max-instances N] [--max-upload-mb N] [--max-builds N]
-               [--exe NAME]
+               [--max-builds-mb N] [--min-free-mb N] [--max-clients N]
+               [--max-input-kb N] [--allow ADDR[,ADDR]...] [--exe NAME]
 
   --dir DIR         the manager's own folder: DIR/builds/<sha256>/vslop.exe,
                     DIR/instances/NAME/ (each instance's working folder and
@@ -31,6 +32,22 @@ stable instance itself is never touched: its disk is given with --protect.
                     own folder DIR/instances/NAME
   --protect PATH    a file or folder no instance may use at all (the stable
                     instance's disk); repeatable
+  --allow A[,A]     source addresses (or networks, 10.0.2.0/24) a client
+                    may connect from; repeatable. Default: loopback
+                    (127.0.0.0/8, ::1) and the address it listens on. Any
+                    other is refused at once, before anything is read
+  --max-clients N   connections at once (default 4); more get "ERR busy"
+  --max-input-kb N  command bytes one connection may send in all (default
+                    1024; uploads count separately); past it it is closed.
+                    The token line must arrive within 10 s, every later
+                    line within 600 s of the previous reply
+  --max-upload-mb N one upload's size (default 64)
+  --max-builds N    stored builds (default 32), uploads in progress counted
+  --max-builds-mb N all of DIR/builds together, uploads in progress
+                    counted (default 1024)
+  --min-free-mb N   refuse an upload that would leave less than N MB free
+                    on DIR's drive (default 1024). At most 2 uploads at
+                    once; each must arrive at 1 MB/s or better (plus 60 s)
   --exe NAME        the program's name inside a build folder (default
                     vslop.exe on Windows, vslop elsewhere). A name ending in
                     .exe must be a 64-bit PE executable; others must start
@@ -74,7 +91,7 @@ Rules start enforces (each instance is a vslop the guest may not escape):
     -tpm: vslop's default TPM file (DISK.tpm) is checked the same way, and
     -tpm none is passed where it would not be allowed. A path is absolute, or
     relative to the instance's folder, or images:REL / disks:REL
-  - -share TAG=DIR[,ro][,reserve=MB]: DIR a folder below --disks (not --disks itself) or
+  - -share TAG=DIR[,ro][,reserve=MB][,uid=N][,gid=N]: DIR a folder below --disks (not --disks itself) or
     in the instance's folder; with ,ro below --images too; never holding or
     held by --protect, nor holding another running instance's files
   - nothing under --protect; no disk another running instance uses
@@ -92,6 +109,7 @@ import argparse
 import datetime
 import hashlib
 import hmac
+import ipaddress
 import os
 import re
 import secrets
@@ -105,9 +123,13 @@ import time
 
 WINDOWS = os.name == "nt"
 LINE_MAX = 4096
-MAX_CLIENTS = 4
-LOGIN_TIMEOUT = 10
-IDLE_TIMEOUT = 600
+LOGIN_TIMEOUT = 10          # seconds for the whole token line
+IDLE_TIMEOUT = 600          # seconds for each later line
+UPLOADS_AT_ONCE = 2
+UPLOAD_GRACE = 60           # an upload of N MB gets UPLOAD_GRACE + N seconds
+if os.environ.get("VSLOP_MGR_TEST_TIMEOUTS"):   # tests/test_mgr.py only: "LOGIN,IDLE,GRACE" seconds
+    LOGIN_TIMEOUT, IDLE_TIMEOUT, UPLOAD_GRACE = (float(x) for x in os.environ["VSLOP_MGR_TEST_TIMEOUTS"].split(","))
+REFUSED_LOG_EVERY = 60      # seconds between audit lines for one refused source
 NAME_RE = re.compile(r"^[a-z0-9-]{1,32}$")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 TOKEN_RE = re.compile(r"^[A-Za-z0-9._~+/=-]{8,128}$")
@@ -128,7 +150,7 @@ OPTIONS = {
     "-nofast": None, "-noapic": None, "-ahci": None, "-ide": None, "-usb": None,
     "-nested": "opt-onoff", "-gditext": None, "-kbd": "kbd", "-rtc": "rtc", "-vga": "vga", "-share": "share", "-uuid": "uuid",
     "-display": "display", "-attach": "attach", "-werror": "werror", "-disk-reserve": "uint", "-close": "close",
-    "-on-crash": "oncrash", "-sandbox": "onoff",
+    "-on-crash": "oncrash",
     "-hd-bus": "hdbus", "-virtio-blk-empty": None,
     "-agent": "opt-onoff", "-noagent": None, "-agent-dir": "agentdir", "-agent-clip": "agentmode", "-agent-files": "agentmode",
     "-virtio-input": None, "-profile": "profile", "-audio": "audio",
@@ -221,10 +243,23 @@ class Manager:
         self.max_inst = a.max_instances
         self.max_upload = a.max_upload_mb << 20
         self.max_builds = a.max_builds
+        self.max_builds_bytes = a.max_builds_mb << 20
+        self.min_free = a.min_free_mb << 20
+        self.max_clients = a.max_clients
+        self.max_input = a.max_input_kb << 10
+        self.allow = a.allow_nets
         self.token = a.token
         self.lock = threading.Lock()          # the state below
         self.inst = {}
         self.clients = 0
+        self.uploads = {}                     # in progress: id -> bytes reserved
+        self.refused_at = {}                  # source -> [last audit line time, refusals since]
+        for f in os.listdir(self.builds_dir):     # left by a manager that ended mid-upload
+            if f.startswith(".upload-"):
+                try:
+                    os.unlink(os.path.join(self.builds_dir, f))
+                except OSError:
+                    pass
         self.audit_lock = threading.Lock()
         self.audit_f = open(os.path.join(self.dir, "audit.log"), "a", encoding="utf-8")
 
@@ -285,6 +320,25 @@ class Manager:
         if len(m) != 1:
             raise Refused("no such build" if not m else "ambiguous build prefix")
         return m[0]
+
+    def builds_bytes(self):
+        n = 0
+        for top, _, files in os.walk(self.builds_dir):
+            for f in files:
+                try:
+                    n += os.lstat(os.path.join(top, f)).st_size
+                except OSError:
+                    pass
+        return n
+
+    def allowed(self, ip):
+        try:
+            a = ipaddress.ip_address(ip.split("%", 1)[0])
+        except ValueError:
+            return False
+        if a.version == 6 and a.ipv4_mapped:
+            a = a.ipv4_mapped
+        return any(a in n for n in self.allow)
 
     def in_use(self, sha):
         return [i.name for i in self.inst.values() if i.build == sha and i.running()]
@@ -425,9 +479,6 @@ class Manager:
         elif kind == "werror":
             if v not in ("stop", "report"):
                 raise Refused("-werror: stop or report")
-        elif kind == "onoff":
-            if v not in ("on", "off"):
-                raise Refused("%s: on or off" % opt)
         elif kind == "oncrash":
             if v not in ("stop", "exit"):
                 raise Refused("-on-crash: stop or exit")
@@ -449,16 +500,22 @@ class Manager:
         elif kind == "share":
             tag, eq, d = v.partition("=")
             if not eq or not re.match(r"^[A-Za-z0-9_.-]{1,36}$", tag):
-                raise Refused("-share TAG=DIR[,ro][,reserve=MB]: TAG is 1-36 of letters, digits, _ . -")
-            ro, reserve = False, None
+                raise Refused("-share TAG=DIR[,ro][,reserve=MB][,uid=N][,gid=N]: TAG is 1-36 of letters, digits, _ . -")
+            ro, reserve, ids = False, None, {}
             while True:    # options at the end, in any order, each once (as vslop reads them)
-                m = re.search(r",(ro|reserve=([^,]*))$", d)
+                m = re.search(r",(ro|reserve=([^,]*)|([ug]id)=([^,]*))$", d)
                 if not m:
                     break
                 if m.group(1) == "ro":
                     if ro:
                         raise Refused("-share: ,ro given twice")
                     ro = True
+                elif m.group(3):
+                    if m.group(3) in ids:
+                        raise Refused("-share: ,%s= given twice" % m.group(3))
+                    if not re.match(r"^[0-9]{1,9}$", m.group(4)):
+                        raise Refused("-share: %s=N takes a whole number (0-999999999)" % m.group(3))
+                    ids[m.group(3)] = int(m.group(4))
                 else:
                     if reserve is not None:
                         raise Refused("-share: ,reserve= given twice")
@@ -468,8 +525,9 @@ class Manager:
                 d = d[:m.start()]
             if "," in d:
                 raise Refused("-share: ',' is not allowed in the folder name")
-            return "%s=%s%s%s" % (tag, self.resolve_dir(d, inst, ro), ",ro" if ro else "",
-                                  ",reserve=%d" % reserve if reserve is not None else "")
+            return "%s=%s%s%s%s" % (tag, self.resolve_dir(d, inst, ro), ",ro" if ro else "",
+                                    ",reserve=%d" % reserve if reserve is not None else "",
+                                    "".join(",%s=%d" % (k, ids[k]) for k in ("uid", "gid") if k in ids))
         elif kind == "agentmode":
             if v not in ("both", "to-guest", "from-guest", "off"):
                 raise Refused("%s: both, to-guest, from-guest or off" % opt)
@@ -536,6 +594,8 @@ class Manager:
         out, i = [], 0
         while i < len(args):
             opt = args[i]
+            if opt == "-sandbox":   # gone (2026-12-19): the process sandbox is always on
+                raise Refused("-sandbox: the sandbox is always on; the option is gone")
             if opt not in OPTIONS:
                 raise Refused("unknown or not allowed: %r" % opt[:60])
             kind = OPTIONS[opt]
@@ -775,17 +835,33 @@ class Manager:
 # ------------------------------------------------------------- connection
 class Conn:
     def __init__(self, m, s, peer):
-        self.m, self.s, self.peer = m, s, "%s:%d" % peer
+        self.m, self.s, self.peer = m, s, "%s:%d" % peer[:2]
         self.buf = b""
+        self.nread = 0          # command bytes read so far (uploads not counted)
 
-    def line(self):
-        """The next line, or None at the end. Refused if too long."""
+    def recv_until(self, deadline, n):
+        """recv() of up to n bytes, raising socket.timeout at deadline."""
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise socket.timeout("timed out")
+        self.s.settimeout(left)
+        return self.s.recv(n)
+
+    def line(self, timeout=IDLE_TIMEOUT):
+        """The next line, or None at the end. Refused if too long, if the
+        connection has sent more than --max-input-kb in all, or (timeout)
+        if the line is not complete within `timeout` seconds."""
+        deadline = time.monotonic() + timeout
         while b"\n" not in self.buf:
             if len(self.buf) > LINE_MAX:
                 raise Refused("line too long")
-            d = self.s.recv(65536)
+            room = self.m.max_input - self.nread
+            if room <= 0:
+                raise Refused("too much input on one connection (--max-input-kb)")
+            d = self.recv_until(deadline, min(65536, room))
             if not d:
                 return None
+            self.nread += len(d)
             self.buf += d
         ln, self.buf = self.buf.split(b"\n", 1)
         if len(ln) > LINE_MAX:
@@ -803,17 +879,17 @@ class Conn:
     def run(self):
         m = self.m
         try:
-            self.s.settimeout(LOGIN_TIMEOUT)
-            tok = self.line()
+            tok = self.line(LOGIN_TIMEOUT)
             if tok is None:
                 return
-            if not hmac.compare_digest(tok.encode("latin-1"), m.token.encode("latin-1")):
+            # constant time, and the same time whatever the length sent
+            if not hmac.compare_digest(hashlib.sha256(tok.encode("latin-1")).digest(),
+                                       hashlib.sha256(m.token.encode("latin-1")).digest()):
                 m.audit(self.peer, "(login)", "ERR wrong token")
                 self.send("ERR wrong token")
                 return
             m.audit(self.peer, "(login)", "OK")
             self.send("OK vslop_mgr")
-            self.s.settimeout(IDLE_TIMEOUT)
             while True:
                 ln = self.line()
                 if ln is None:
@@ -825,6 +901,8 @@ class Conn:
                 except Refused as e:
                     kind, text = "ERR", str(e)
                     self.send("ERR " + text)
+                except socket.timeout:
+                    raise       # (an upload cut off: what follows is not a command)
                 except (OSError, ValueError, subprocess.SubprocessError) as e:
                     kind, text = "ERR", "%s: %s" % (type(e).__name__, e)
                     self.send("ERR " + text)
@@ -838,7 +916,13 @@ class Conn:
                 self.send("ERR %s; closing" % e)
             except OSError:
                 pass
-        except (OSError, socket.timeout):
+        except socket.timeout:
+            m.audit(self.peer, "(input)", "ERR timed out; closed")
+            try:
+                self.send("ERR timed out; closing")
+            except OSError:
+                pass
+        except OSError:
             pass
         finally:
             self.s.close()
@@ -918,32 +1002,42 @@ class Conn:
         sha, size = rest[0].lower(), int(rest[1])
         if size < 64 or size > m.max_upload:
             raise Refused("size must be 64 bytes to %d MB" % (m.max_upload >> 20))
+        key = secrets.token_hex(8)
         with m.lock:
             if os.path.exists(os.path.join(m.builds_dir, sha)):
                 self.send("OK exists %s" % sha)
                 return "OK", "exists"
-            if len(m.list_builds()) >= m.max_builds:
+            if len(m.uploads) >= UPLOADS_AT_ONCE:
+                raise Refused("busy: %d uploads in progress; try again" % len(m.uploads))
+            if len(m.list_builds()) + len(m.uploads) >= m.max_builds:
                 raise Refused("already %d builds (--max-builds); rmbuild one" % m.max_builds)
-        self.send("OK send %d" % size)
-        tmp = os.path.join(m.builds_dir, ".upload-%s" % secrets.token_hex(8))
+            used = m.builds_bytes() + sum(m.uploads.values())
+            if used + size > m.max_builds_bytes:
+                raise Refused("the builds folder would hold %d MB, over its %d MB (--max-builds-mb); rmbuild one" %
+                              ((used + size) >> 20, m.max_builds_bytes >> 20))
+            free = shutil.disk_usage(m.builds_dir).free - sum(m.uploads.values())
+            if free - size < m.min_free:
+                raise Refused("the manager's drive would have less than %d MB free (--min-free-mb)" % (m.min_free >> 20))
+            m.uploads[key] = size
+        tmp = os.path.join(m.builds_dir, ".upload-%s" % key)
         h = hashlib.sha256()
         head = b""
         try:
+            self.send("OK send %d" % size)
             with open(tmp, "wb") as f:
                 left = size
                 if self.buf:
                     d, self.buf = self.buf[:left], self.buf[left:]
                     f.write(d); h.update(d); head += d[:4096]; left -= len(d)
-                self.s.settimeout(60)
+                deadline = time.monotonic() + UPLOAD_GRACE + (size >> 20)
                 while left:
-                    d = self.s.recv(min(left, 1 << 20))
+                    d = self.recv_until(deadline, min(left, 1 << 20))
                     if not d:
                         raise OSError("connection closed during upload")
                     f.write(d); h.update(d)
                     if len(head) < 4096:
                         head += d[:4096 - len(head)]
                     left -= len(d)
-                self.s.settimeout(IDLE_TIMEOUT)
             if h.hexdigest() != sha:
                 raise Refused("hash mismatch: got %s" % h.hexdigest())
             if not is_executable(head, m.exe):
@@ -963,22 +1057,43 @@ class Conn:
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
+            with m.lock:
+                m.uploads.pop(key, None)
+
+
+def refuse(m, s, peer, why):
+    """Close a connection nothing has been read from; one audit line per
+    source a minute (a flood cannot fill the log)."""
+    try:
+        s.sendall(("ERR %s\n" % why).encode())
+    except OSError:
+        pass
+    s.close()
+    now = time.monotonic()
+    with m.lock:
+        r = m.refused_at.get(peer[0])
+        if r and now - r[0] < REFUSED_LOG_EVERY:
+            r[1] += 1
+            return
+        n = r[1] if r else 0
+        if len(m.refused_at) > 1024:
+            m.refused_at.clear()
+        m.refused_at[peer[0]] = [now, 0]
+    m.audit("%s:%d" % peer[:2], "(connect)", "ERR %s%s" % (why, "; %d more refused since" % n if n else ""))
 
 
 def serve(m, ls):
     while True:
         s, peer = ls.accept()
+        if not m.allowed(peer[0]):
+            refuse(m, s, peer, "not allowed from this address (--allow)")
+            continue
         with m.lock:
-            busy = m.clients >= MAX_CLIENTS
+            busy = m.clients >= m.max_clients
             if not busy:
                 m.clients += 1
         if busy:
-            try:
-                s.sendall(b"ERR busy: too many clients\n")
-            except OSError:
-                pass
-            s.close()
-            m.audit("%s:%d" % peer, "(connect)", "ERR busy")
+            refuse(m, s, peer, "busy: too many clients")
             continue
         threading.Thread(target=Conn(m, s, peer).run, daemon=True).start()
 
@@ -998,6 +1113,11 @@ def main(argv=None):
     ap.add_argument("--max-instances", type=int, default=4)
     ap.add_argument("--max-upload-mb", type=int, default=64)
     ap.add_argument("--max-builds", type=int, default=32)
+    ap.add_argument("--max-builds-mb", type=int, default=1024)
+    ap.add_argument("--min-free-mb", type=int, default=1024)
+    ap.add_argument("--max-clients", type=int, default=4)
+    ap.add_argument("--max-input-kb", type=int, default=1024)
+    ap.add_argument("--allow", action="append", default=[])
     ap.add_argument("--exe", default="vslop.exe" if WINDOWS else "vslop")
     a = ap.parse_args(argv)
     if not re.match(r"^[A-Za-z0-9._-]{1,64}$", a.exe) or a.exe in (".", ".."):
@@ -1008,6 +1128,8 @@ def main(argv=None):
         if not host or not p.isdigit():
             ap.error("--listen ADDR:PORT")
         port = int(p)
+        if host.startswith("[") and host.endswith("]"):
+            host = host[1:-1]
         if host != "127.0.0.1":
             print("vslop_mgr: WARNING: listening on %s: anyone who reaches it and has the token can run "
                   "programs on this host" % host, file=sys.stderr, flush=True)
@@ -1021,8 +1143,31 @@ def main(argv=None):
         a.token = secrets.token_hex(16)
     if not TOKEN_RE.match(a.token) or len(a.token) < 16:
         ap.error("the token must be 16 to 128 of A-Z a-z 0-9 . _ ~ + / = -")
+    for v, lo in ((a.max_upload_mb, 1), (a.max_builds, 1), (a.max_builds_mb, 1), (a.min_free_mb, 0),
+                  (a.max_clients, 1), (a.max_input_kb, 8), (a.max_instances, 1)):
+        if v < lo:
+            ap.error("the --max-*/--min-* limits must be %d or more" % lo)
+    a.allow_nets = []
+    try:
+        for v in a.allow:
+            for x in v.split(","):
+                if x.strip():
+                    a.allow_nets.append(ipaddress.ip_network(x.strip(), strict=False))
+    except ValueError as e:
+        ap.error("--allow: %s" % e)
+    if not a.allow:
+        a.allow_nets = [ipaddress.ip_network("127.0.0.0/8"), ipaddress.ip_network("::1/128")]
+        try:
+            h = ipaddress.ip_address(host)
+            if not h.is_unspecified:
+                a.allow_nets.append(ipaddress.ip_network(h))
+            elif host != "127.0.0.1":
+                print("vslop_mgr: listening on all addresses, but only loopback may connect without --allow",
+                      file=sys.stderr, flush=True)
+        except ValueError:
+            pass    # a host name: loopback only unless --allow says more
     m = Manager(a)
-    ls = socket.socket()
+    ls = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET)
     if not WINDOWS:
         ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     else:   # no other program may take the port over
@@ -1033,8 +1178,8 @@ def main(argv=None):
         raise SystemExit("vslop_mgr: cannot listen on %s:%d: %s" % (host, port, e))
     ls.listen(8)
     m.audit("-", "(start)", "listening on %s:%d" % (host, ls.getsockname()[1]))
-    print("vslop_mgr: listening on %s:%d%s, folder %s" % (host, ls.getsockname()[1],
-          ", token " + a.token if made else "", m.dir), flush=True)
+    print("vslop_mgr: listening on %s:%d%s, folder %s, clients from %s" % (host, ls.getsockname()[1],
+          ", token " + a.token if made else "", m.dir, ",".join(str(n) for n in a.allow_nets)), flush=True)
     try:
         serve(m, ls)
     except KeyboardInterrupt:

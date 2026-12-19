@@ -132,6 +132,36 @@
     if (compact) evidenceTable(compact, true);
   }
 
+  function renderFeatures() {
+    var box = byId("features");
+    if (!box || !S.features) return;
+    box.textContent = "";
+    var wrap = el("div", "tablewrap");
+    var table = el("table", "features");
+    var thead = el("thead");
+    var hr = el("tr");
+    ["Feature", "Windows host (WHP)", "Linux host (KVM)"].forEach(function (t) { hr.appendChild(el("th", null, t)); });
+    thead.appendChild(hr);
+    table.appendChild(thead);
+    var tb = el("tbody");
+    S.features.forEach(function (f) {
+      var tr = el("tr");
+      var td = el("td");
+      td.appendChild(el("b", null, f.name));
+      if (f.detail) td.appendChild(rich(el("span", "sub"), f.detail));
+      tr.appendChild(td);
+      [f.win, f.linux].forEach(function (k) {
+        var c = el("td", "nowrap");
+        c.appendChild(badge(k));
+        tr.appendChild(c);
+      });
+      tb.appendChild(tr);
+    });
+    table.appendChild(tb);
+    wrap.appendChild(table);
+    box.appendChild(wrap);
+  }
+
   function rowList(list, textKey) {
     var ul = el("ul", "rows");
     list.forEach(function (it) {
@@ -291,6 +321,7 @@
   renderUpdated();
   renderHeadline();
   renderRail();
+  renderFeatures();
   renderEvidence();
   renderStages();
   renderIssues();

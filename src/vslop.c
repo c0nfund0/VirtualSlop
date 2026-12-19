@@ -2870,11 +2870,11 @@ static void agent_open_folder(HWND h)
     if (!GetFullPathNameA(d, sizeof full, full, NULL)) return;
     wchar_t w[MAX_PATH * 2];
     if (!MultiByteToWideChar(CP_UTF8, 0, full, -1, w, MAX_PATH * 2)) return;
-    /* The sandbox (-sandbox, src/host/sandbox_win.c) forbids child
-     * processes, so ShellExecute's new explorer.exe would be refused: ask
-     * the running shell over COM to show the folder (it opens the window
-     * in its own process), and only then try ShellExecute (-sandbox off);
-     * failing both, say where the files are. */
+    /* The sandbox (src/host/sandbox_win.c) forbids child processes, so
+     * ShellExecute's new explorer.exe would be refused: ask the running
+     * shell over COM to show the folder (it opens the window in its own
+     * process), and only then try ShellExecute (in case the job object
+     * could not be applied); failing both, say where the files are. */
     HRESULT ci = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     PIDLIST_ABSOLUTE pidl = NULL;
     int shown = 0;
@@ -3327,7 +3327,7 @@ static void devices_setup(void)
             if (!host_audio_start("none", err, sizeof err)) vlog(LOG_WARN, "-audio: %s", err);
         }
     }
-    host_sandbox_apply();   /* -sandbox: before the first partition (machine_reset()) is made */
+    host_sandbox_apply();   /* the process sandbox (always on): before the first partition (machine_reset()) is made */
 }
 
 /* The machine's first partition and its threads (CPU 0, the timer). */

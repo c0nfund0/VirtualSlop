@@ -114,7 +114,7 @@ SECURITY.md. Update the row and its STATE.md entry together.
 | Built-in BIOS, DOS (Stage 1, done) | bootdemo (`make test`), FreeDOS to `A:\>` | bench: DOS installs to and boots from a disk, PS/2 mouse (CuteMouse), mode 13h, Alt/Ctrl | ISO boot through the built-in BIOS; string I/O (`io_string()`) |
 | Linux `-kernel` | Alpine and Ubuntu kernels, -smp 1..16, MP table (`test_linux_boot.sh`) | bench: APIC + 2 CPUs and `-noapic`, over `-serial tcp:` | - |
 | UEFI (OVMF), ACPI, SMBIOS, fw_cfg | yes | Ubuntu 24.04 live to its desktop; Windows 11 setup and install; Windows reads SMBIOS | - |
-| Secure Boot, `-bios-vars` flash | shim -> GRUB -> signed kernel, unsigned refused (`test_uefi_flash.sh`) | split CODE+VARS with MS keys (2026-12-19): Ubuntu live "SecureBoot enabled"; Windows 11 `Confirm-SecureBootUEFI` True with the TPM (README "UEFI variables and Secure Boot") | - |
+| Secure Boot, `-bios-vars` flash | shim -> GRUB -> signed kernel, unsigned refused (`test_uefi_flash.sh`) | split CODE+VARS with MS keys (2026-12-19): Ubuntu live "SecureBoot enabled"; Windows 11 `Confirm-SecureBootUEFI` True with the TPM (docs/USAGE.md "UEFI variables and Secure Boot") | - |
 | Windows 11 guest | - | installed and runs (23H2, `-tpm`, 2 cores with `-smp 2`) | needs `-rtc local` since UTC became the default (2026-12-19) |
 | APIC, `-smp N` | yes | yes (Linux, Windows 11) | - |
 | Snapshots (`snapshot save/load`) | Linux 1/2/4 CPUs, -noapic, -usb, -tpm, OVMF (`test_snapshot_linux.sh`) | Linux through the manager | never with Windows or a desktop guest (4 GB limit); disk contents are not held |
@@ -134,7 +134,7 @@ SECURITY.md. Update the row and its STATE.md entry together.
 | Background VMs, close dialog | power button (`test_power_button.sh`) | power button shuts Windows 11 down | `-display none`, `-attach`, `-service`, the close dialog and tray icon |
 | vslop-manager.exe, `-config`, vslop_mgr.py | `--selftest` under Wine; vslop_mgr.py tests | vslop_mgr.py in use on the host (an older copy) | vslop-manager.exe; reinstall vslop_mgr.py for the newer options |
 | Crashed state (`-on-crash`) | `test_crash_linux.sh` | real emulator failure, crashtest on CPU 0/1, reset | the window title, `-attach`, snapshot while crashed |
-| Process sandbox (`-sandbox`) | `test_sandbox.sh`, whole suite with it on | Linux `-kernel`, Ubuntu desktop; probe refused | `-service`, `-attach`, close dialog/tray, "Open received files", Windows guests |
+| Process sandbox (always on; no `-sandbox` since 2026-12-19) | `test_sandbox.sh` (incl. `-sandbox` refused, old `sandbox =` ignored, `SANDBOX_DEBUG` log mode), whole suite with it on | Linux `-kernel`, Ubuntu desktop; probe refused | `-service`, `-attach`, close dialog/tray, "Open received files", Windows guests |
 | Build hardening, version | `test_hardening.sh` | hardened MinGW vslop.exe boots Linux | the MSVC flags (not compiled yet) |
 | HD Audio (`-audio`) | Alpine `snd-hda-intel` plays two tones, WAV checked (`test_hda_linux.sh`); ALSA host sink into PulseAudio | - | all of it: waveOut, Windows' HD Audio driver, MSVC build |
 
@@ -168,6 +168,7 @@ lists what adding a device touches.
 | `src/disk/` | `disk_vdi`, `disk_vbox` (VirtualBox images and `.vbox`), `disk_guard` (write failures -> pause, `-werror`, `-disk-reserve`, `-compact`) |
 | `src/ctl/` | `control` (control port), `ctl_options` (`-control`/`-serial` for the option table), `gdbstub`, `serial_tcp`, `agent` + `agent_proto` (guest agent, `-agent`) |
 | `src/host/` | host contract per OS: `host_posix.c`/`host_win.c` (sockets, threads, random), `host_fs_posix.c`/`host_fs_win.c` (`-share`'s file system), `host_audio.c` (`-audio`'s sinks: WAV, ALSA, waveOut) |
+| `src/rust/` | the Rust pilot, opt-in only (`make RUST=1`, docs/RUST_PILOT.md): `pflash.rs` replaces `dev_pflash.c` behind the same header; `tests/test_rust_pflash.sh` compares the two. Not in the default build, not merged without the owner's OK |
 | `src/` | `plat.h` (lock, atomics, types the platform provides), `vslop.c` (Windows/WHP), `vslop_kvm.c` (Linux/KVM), Windows-only UI headers (`attach*.h`, `service_win.h`, `close_win.h`), `ui_sdl.h`, `ui_close.h` (`-close`), the manager (`manager_*`) |
 
 Builds: the Makefile and `build.bat` compile every `.c` under `src/core`,
@@ -293,6 +294,9 @@ test scripts get the same lists from `tests/srcs.sh`.
 - `tools/test_changed.py` - `make test-changed`: picks the tests covering
   the changed files (docs/CODING.md 7.4a); `tests/test_select.sh` tests it
 - `build.bat` - MSVC (`cl`) or MinGW build on Windows
+- `docs/USAGE.md` - the user guide and option reference (moved out of
+  README.md on 2026-12-19; README keeps the overview, feature table and
+  quick start). New options go there
 - `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/QUESTIONS.md`,
   `docs/WHP_VERIFY.md` - design, plan, open questions, settled WHP API checks
 - `docs/CODING.md` - coding guidelines (target direction) and the

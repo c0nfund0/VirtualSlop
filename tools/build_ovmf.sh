@@ -8,7 +8,7 @@
 # NOT NEEDED for Secure Boot on vslop today: Ubuntu's own non-SMM
 # OVMF_CODE_4M.fd with a copy of OVMF_VARS_4M.ms.fd (Microsoft keys
 # enrolled) boots with Secure Boot on since -bios-vars became a flash chip
-# (tests/test_uefi_flash.sh, README "UEFI variables and Secure Boot"). This
+# (tests/test_uefi_flash.sh, docs/USAGE.md "UEFI variables and Secure Boot"). This
 # script is for a known, reproducible firmware - e.g. on Windows hosts,
 # where no distribution package is at hand, or to pick up a newer EDK2.
 #

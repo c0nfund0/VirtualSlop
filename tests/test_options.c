@@ -124,12 +124,12 @@ int main(void)
     CHECK(parse("-m", "64", "-hda", "a.img", "-cdrom", "c.iso", "-boot", "dc", "-smp", "4", "-usb",
                 "-noapic", "-ahci", "-kbd", "fi", "-rtc", "utc", "-vga", "std",
                 "-tpm", "t.tpm", "-snapdir", "snaps", "-werror", "report", "-on-crash", "exit",
-                "-sandbox", "off", "-hd-bus", "virtio", "-virtio-input", (char *)NULL) == -1);
+                "-hd-bus", "virtio", "-virtio-input", (char *)NULL) == -1);
     CHECK(vm_opts.ram_given && ram_size == (64u << 20));
     CHECK(vm_opts.hda && !strcmp(vm_opts.hda, "a.img") && !strcmp(vm_opts.cdrom, "c.iso"));
     CHECK(!strcmp(boot_order, "dc") && g_ncpu == 4 && g_usb && vm_opts.noapic && !vm_opts.nested && g_ahci);
     CHECK(g_kbd_fi && g_rtc_utc && !g_vga_virtio && !strcmp(g_tpm_path, "t.tpm") && !strcmp(g_snapdir, "snaps"));
-    CHECK(!g_werror_stop && g_on_crash == VM_CRASH_EXIT && !g_sandbox && g_hd_bus == HD_BUS_VIRTIO && g_vinput);
+    CHECK(!g_werror_stop && g_on_crash == VM_CRASH_EXIT && g_hd_bus == HD_BUS_VIRTIO && g_vinput);
     CHECK(plat_calls == 0);   /* the tables took everything */
 
     /* --opt as -opt (hooks too), -ide after -ahci, -guest-tools with and without FILE */
@@ -161,19 +161,23 @@ int main(void)
     CHECK(dies("-net", "tap"));
     CHECK(dies("-serial", "com9"));
     CHECK(!dies("-net", "user"));
+    /* -sandbox is gone (the sandbox is always on): refused, either value */
+    CHECK(dies("-sandbox", "off"));
+    CHECK(dies("-sandbox", "on"));
+    CHECK(dies("--sandbox", "off"));
 
     /* every -config key (vslop_config.h) is an option of the tables or a
      * platform's (those the stub platform does not know are listed) */
     static const char *const plat_keys[] = { "display", "close", "accel", "gditext", NULL };
     for (size_t k = 0; k < sizeof cfg_opts / sizeof cfg_opts[0]; k++) {
         const CfgOpt *o = &cfg_opts[k];
-        if (o->kind == CFG_INFO) continue;
+        if (o->kind == CFG_INFO || o->kind == CFG_GONE) continue;
         int platform = 0;
         for (int j = 0; plat_keys[j]; j++) platform |= !strcmp(plat_keys[j], o->key);
         char opt[40];
         snprintf(opt, sizeof opt, "-%s", o->key);
         const char *val = (o->kind == CFG_FLAG || o->kind == CFG_ONOFF) ? NULL : !strcmp(o->key, "net") ? "user"
-                        : !strcmp(o->key, "werror") ? "stop" : !strcmp(o->key, "on-crash") ? "stop" : !strcmp(o->key, "sandbox") ? "on"
+                        : !strcmp(o->key, "werror") ? "stop" : !strcmp(o->key, "on-crash") ? "stop"
                         : !strcmp(o->key, "kbd") ? "us" : !strcmp(o->key, "rtc") ? "utc"
                         : !strcmp(o->key, "vga") ? "virtio" : !strcmp(o->key, "hd-bus") ? "ahci"
                         : !strcmp(o->key, "profile") ? "default" : !strcmp(o->key, "uuid") ? "00000000-0000-0000-0000-000000000000"

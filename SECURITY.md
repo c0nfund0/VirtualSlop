@@ -146,7 +146,7 @@ except where noted. Then the oldest open findings (SEC-006, -009, -010,
 | R3-4 | Info | `tools/make_guest_tools.py` | `--from DIR`: a file was hashed, then copied (could change in between); the lock file's URL picked the file name under `build/` unchecked | fixed |
 | R3-5 | Info | `src/core/vslop_config.c` | A relative path value starting with `-` (config file in the working folder) reached `main()` as an option word: `guest-tools = -m` became `-guest-tools -m` (FILE is optional there) | fixed |
 | R3-6 | Low | `src/vslop_kvm.c` `hv_msi()`, `hv_msi_pin()` | Every refused MSI printed a line (a guest could grow the host's log file without bound); a route KVM refused for a guest-programmed I/O APIC entry ended vslop | fixed |
-| R3-7 | Info | `src/host/host_fs_win.c` | On Windows hosts every share entry shows as root's with 0777 / 0666 (commit 7ffe6fe), so inside the guest any user may change or delete any file of a writable share | accepted, documented |
+| R3-7 | Info | `src/host/host_fs_win.c` | On Windows hosts every share entry shows as root's with 0777 / 0666 (commit 7ffe6fe), so inside the guest any user may change or delete any file of a writable share | fixed (2026-12-19: one owner - the mounting user or `,uid=`/`,gid=` - folders 0755, files 0644 / 0444 read-only; `,ro` no write bits) |
 | R3-8 | Info | `src/dev/dev_virtio_gpu.c`, displays | The scanout size is the guest's (each side up to 16384, the resource within the 256 MB budget); the window, `-screenshot` and the control port's `screen` allocate a picture of that size (another 256 MB, plus the PNG) | fixed (2026-12-19): the displays get at most the top-left 8192x8192 |
 | R3-9 | Low | `src/ctl/serial_tcp.c` with the guest tools' `serial-console.ps1` | `-serial tcp:` has no token (by design, for kd and plain consoles). Since 2026-12-17 the guest tools and README turn on Windows' SAC on COM1, and SAC answers `restart`, `shutdown`, `crashdump`, process lists and kills, and network settings without a login: any process on the host - and any vslop guest with `-net user,host` (plain `-net user` before 2026-12-18), through 10.0.2.2 - that reaches the port controls the guest that way, and can try passwords at its login prompt | fixed (2026-12-19: optional `,token=`, `-serial pipe:`; the manager forces a token) |
 
@@ -188,11 +188,23 @@ except where noted. Then the oldest open findings (SEC-006, -009, -010,
   (2026-12-17); a refused route is forgotten and its interrupt dropped. Not
   run against a KVM that refuses one (no way to make this kernel refuse);
   compiled and covered by the Linux boot tests' ordinary path.
-- **R3-7:** the trade-off is deliberate (without it only the guest's root
-  could write into a share from a Windows host). The host-side boundary is
-  unchanged: the share's root, `,ro`, and the escape checks. A guest whose
-  users do not trust each other should mount the share for one user, or
-  use `,ro`.
+- **R3-7 (fixed 2026-12-19):** a Windows host has no Unix owners, so
+  `host_fs_win.c` now gives folders 0755 and files 0644 (0444 with the
+  read-only attribute, no execute bits), and `dev_virtiofs.c`
+  (`hfs_host_owners` = 0) shows every entry as owned by one guest user:
+  `,uid=N`/`,gid=N` if given, else the uid/gid of the FUSE_INIT request
+  (the user that mounted the share, usually root; virtiofsd's default is
+  to pass owners through, which a Windows host cannot). A `,ro` share
+  shows no write bits. `chmod` maps the owner's write bit to the
+  read-only attribute and ignores the rest (as before); `chown` is
+  refused except to the owner already shown (a no-op, for `cp -p`).
+  Inside the guest, other users now get read-only access through the
+  guest kernel's own permission check; the host-side boundary (the
+  share's root, `,ro`, the escape checks) is unchanged. A user who wants
+  to write as non-root gives the share `,uid=` (docs/USAGE.md "Shared
+  folders"). Tests: `tests/test_virtiofs.sh` (`test_owners()` forces a
+  host without owners on Linux too; `VIRTIOFS_WINE=1` checks the Windows
+  modes, chmod and chown). Linux hosts are unchanged.
 - **R3-8:** bounded (not a crash or an unbounded allocation), so left open
   at first. Fixed 2026-12-19: `DISPLAY_MAX_W`/`_H` (dev_display.h, 8192
   each) cap what `display_size()` reports for a scanout; a larger one is
@@ -971,8 +983,8 @@ warning: any local program can connect; `-control` has its token,
 `-serial tcp:` none). The guest agent runs only with `-agent`, and its
 file transfer only with `-agent-files`. The hard disk needs virtio-blk
 (not merged yet), so `-hda` is refused for now. What it does not do: it
-does not itself sandbox the vslop process (that is `-sandbox`, next
-section), and the virtio models are
+does not itself sandbox the vslop process (the process sandbox, next
+section, is always on, with or without the profile), and the virtio models are
 as trusted as their fuzzing: dev_virtio, virtio-net, virtio-gpu and
 virtio-input have fuzz targets.
 
@@ -987,12 +999,19 @@ Tests: `tests/test_virtio_input.sh` (ASan+UBSan, every select/subsel,
 hostile buffers, looping chain, snapshot cuts), fuzz target
 `virtio_input`.
 
-## The process sandbox (-sandbox, WP-H, 2026-12-19)
+## The process sandbox (WP-H, 2026-12-19; always on)
 
 Defence in depth for F6/S4 (docs/REVIEW_PLAN.md): every device model runs
 in the vslop process, so a guest that finds a memory-safety bug in one
-gets the process. `-sandbox on` (the default) takes away what vslop does
-not need once the guest runs. The platform-free part (option, the paths
+gets the process. The sandbox takes away what vslop does not need once
+the guest runs. It is always on: the owner decided (2026-12-19) that it
+is not an option, so `-sandbox` is refused on the command line and by
+vslop_mgr.py, and a `sandbox = ...` line in an older `-config` file is
+ignored with a one-line note (the VM still starts, sandboxed). It is
+reduced only where a technical reason forces it (the Linux SDL window and
+`-audio host`, below; said in the start-up line and `stat`), and each
+step the OS refuses is a note, not an exit - neither is an off switch a
+guest or a config file can reach. The platform-free part (the paths
 the options name, status line) is `src/core/sandbox.c`; the work is in
 `src/host/sandbox_posix.c` and `src/host/sandbox_win.c`. Every step fails
 soft: a refusal is a note in the status line (printed at start, in
@@ -1021,7 +1040,8 @@ soft: a refusal is a note in the status line (printed at start, in
 - seccomp-bpf (x86-64; TSYNC, so every thread): an allow-list of about
   110 system calls, found with `strace -f -c` on guest runs and then the
   whole guest test suite run with `VSLOP_DEBUG=sandbox` and
-  `VSLOP_SANDBOX_LOG` collecting every call the list would have blocked.
+  `VSLOP_SANDBOX_LOG` collecting every call the list would have blocked
+  (in a `make SANDBOX_DEBUG=1` build; below).
   Argument checks: `mmap`/`mprotect` never with `PROT_EXEC` (no new
   code); `ioctl` only KVM's (type 0xAE) and nine terminal/socket requests;
   `clone` only with `CLONE_THREAD` (`clone3` gets ENOSYS, glibc falls back);
@@ -1035,12 +1055,17 @@ soft: a refusal is a note in the status line (printed at start, in
   `unshare`, `mount`, `mknod`, `symlink`/`link`, x32 calls, other
   architectures. A blocked call raises SIGSYS: the handler writes one line
   naming it and ends vslop with exit code 159 (128 + SIGSYS).
-  `VSLOP_DEBUG=sandbox` at start makes the handler log the call once and
-  make it itself from one fixed `syscall` instruction the filter lets
-  through - for finding a missing entry; it is not a sandbox then.
-- With the SDL window (`-display sdl`) only no-new-privileges applies:
-  SDL's video and input back ends load libraries and open device files
-  at run time.
+  The log mode exists only in a developer build (`make SANDBOX_DEBUG=1`,
+  `-DSANDBOX_DEBUG`; `-version`'s features line says `sandbox-debug`):
+  there `VSLOP_DEBUG=sandbox` at start makes the handler log the call
+  once and make it itself from one fixed `syscall` instruction the filter
+  lets through - for finding a missing entry; it is not a sandbox then.
+  A default build has neither the mode, nor that instruction, nor the
+  filter's exception for it; `VSLOP_DEBUG=sandbox` and
+  `VSLOP_SANDBOX_LOG` do nothing there.
+- With the SDL window (`-display sdl`) and with `-audio host` (ALSA) only
+  no-new-privileges applies: SDL's video and input back ends and ALSA's
+  plugins load libraries and open device files at run time.
 
 **Windows** (`vslop.c` calls it after the listeners, pipes and files are
 open and before the first `WHvCreatePartition()`, which therefore runs
@@ -1069,9 +1094,11 @@ code under Wine (which accepts the calls without enforcing them), and on
 KVM: a Linux guest boots with it, `stat` shows it, snapshots go into
 `-snapdir`, the `-tpm` file is written; `VSLOP_DEBUG=escapetest` (or the
 control port's `debug escapetest`) is refused `/etc/passwd` and stopped at
-`execve` (exit 159); log mode lets it through; `-sandbox off` allows both.
-Every guest test in `make test` (and test_net, test_iso_boot,
-test_virtiofs_linux) runs with the sandbox on, as it is the default; all
+`execve` (exit 159), also with `VSLOP_DEBUG=sandbox` and a `-config`
+file saying `sandbox = off` (ignored, with its note); `-sandbox off` is
+refused; a `make SANDBOX_DEBUG=1` build (into build/sandbox-debug) logs
+the call and lets it through. Every guest test in `make test` (and
+test_net, test_iso_boot, test_virtiofs_linux) runs with the sandbox on; all
 passed (2026-12-19; the OVMF Secure Boot and TPM PPI guest parts were
 skipped here for want of Ubuntu's kernel in build/ubk).
 On WHP (2026-12-19, through the instance manager): all six mitigations,
@@ -1725,11 +1752,34 @@ purpose, so the token and network position are the whole boundary. Design:
   untrusted builds and guests - cannot reach it, their own control port, or
   other instances'. The stable development instance is the only one that
   should run with `,host`.
-- Token first, compared with `hmac.compare_digest`; 16-128 characters;
-  random if not given. Lines limited to 4 KB, at most 4 clients, an
-  unauthenticated connection is closed after 10 s.
-- Uploads: size limited (64 MB), SHA256 checked, stored by hash, never
-  overwritten, must be a 64-bit PE file (`--exe *.exe`).
+- Source allowlist (2026-12-19; S2/F2): `--allow ADDR[,ADDR]`
+  (addresses or networks), default loopback (127.0.0.0/8, ::1) plus the
+  address it listens on (none more when that is 0.0.0.0). Any other
+  source is answered `ERR not allowed` and closed right after accept(),
+  before a byte is read; the audit log gets one line per source a minute
+  (with a count), so a flood cannot grow it without bound. Guests reach
+  the manager through vslop's NAT, so they arrive from 127.0.0.1: the
+  allowlist does not tell the stable guest from another `,host` guest -
+  `-net user,nohost` on every test instance does (above).
+- Token first, compared with `hmac.compare_digest` over SHA-256 digests
+  (constant time; the length sent does not change the time either);
+  16-128 characters; random if not given. Lines limited to 4 KB; the
+  token line must be complete within 10 s of connecting (a client
+  dripping one byte at a time is cut off then), each later line within
+  600 s; at most `--max-input-kb` (1 MB) of command bytes per connection
+  (uploads apart); at most `--max-clients` (4) connections. Timeouts and
+  limits close the connection and are logged.
+- Uploads: per file `--max-upload-mb` (64), SHA256 checked, stored by
+  hash, never overwritten, must be a 64-bit PE file (`--exe *.exe`); at
+  most 2 at once; each must arrive within 60 s + 1 s per MB (else the
+  connection is closed and the partial file deleted; leftovers from a
+  manager that ended mid-upload are deleted at start); refused before
+  `OK send` when the stored builds plus uploads in progress would exceed
+  `--max-builds` (32) or `--max-builds-mb` (1024 MB), or leave less than
+  `--min-free-mb` (1024 MB) free on the manager's drive (the bench's D:
+  ran full once). Tests: `limits_cases()` in `tests/test_mgr.py` (each
+  limit, the allowlist with a LAN address, the deadlines with
+  `VSLOP_MGR_TEST_TIMEOUTS`, a test-only override).
 - Starts: an argument list without a shell; only vslop's options; files
   resolved with `os.path.realpath` (symlinks, junctions) and required inside
   the allowed folders, read-only use separated from writable; Windows device
@@ -1741,7 +1791,8 @@ purpose, so the token and network position are the whole boundary. Design:
   (2026-12-19); `pipe:` refused for both (a guest could not reach it).
 - `list` shows no tokens (2026-12-19; S2): `token NAME` gives one
   instance's control and serial tokens.
-- Every command and its result in `DIR/audit.log` (tokens masked).
+- Every command and its result in `DIR/audit.log` (tokens masked; a
+  refused login logs only that it was refused, never what was sent).
 - Not covered: the traffic is not encrypted (it stays on the host); a file
   could be swapped for a link between the check and vslop opening it, but
   nothing the client controls can create links in the allowed folders; a

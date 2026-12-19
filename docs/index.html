@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>VirtualSlop - vslop, a minimal virtual machine monitor for Windows</title>
-<meta name="description" content="vslop is a minimal PC virtual machine monitor for Windows built on the Windows Hypervisor Platform. Project status, roadmap, and an explanation of how virtualization software is built.">
+<title>VirtualSlop - a small PC virtual machine for Windows</title>
+<meta name="description" content="vslop is a small, open-source PC virtual machine for Windows built on the Windows Hypervisor Platform: Windows 11 and Linux guests with UEFI, Secure Boot, TPM 2.0 and virtio devices. Developed by AI.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230b5d6b'/%3E%3Cpath d='M3.5 4.5l3 3.5-3 3.5M8.5 11.5h4' stroke='%23fff' stroke-width='1.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <script>(function(){try{var q=/[?&]theme=(dark|light)/.exec(location.search);var t=q?q[1]:localStorage.getItem("vslop-theme");if(t==="dark"||t==="light")document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
 <link rel="stylesheet" href="assets/style.css">
@@ -22,6 +22,7 @@
       <a href="how-it-works.html">How it works</a>
       <a href="compare.html">Compare</a>
       <a href="security.html">Security lessons</a>
+      <a href="https://github.com/c0nfund0/VirtualSlop">GitHub</a>
       <button class="theme-btn" id="theme-btn" type="button" hidden>dark</button>
     </nav>
   </div>
@@ -31,246 +32,171 @@
   <div class="shell">
 
     <section class="hero">
-      <p class="eyebrow">Windows Hypervisor Platform &middot; plain C &middot; work in progress</p>
-      <h1>A minimal PC virtual machine monitor for Windows.</h1>
-      <p class="lede"><code>vslop</code> is a small user-mode program that creates a virtual PC on top of the
-        Windows Hypervisor Platform: a bare-minimum core first, every piece of hardware an optional module after
-        that. The long-term aim is to boot modern Windows and Linux guests and stand in for VirtualBox on its
-        owner's machine.</p>
+      <div class="hero-grid">
+        <div>
+          <p class="eyebrow">Open source &middot; GPL-2.0-or-later &middot; Windows Hypervisor Platform</p>
+          <h1>A small PC virtual machine for Windows.</h1>
+          <p class="lede"><code>vslop</code> runs Windows 11 and Linux guests on the hypervisor Windows already has,
+            with UEFI, Secure Boot, a TPM 2.0 and virtio devices. It is meant as a replacement for VirtualBox on
+            machines where WSL2, Docker Desktop or Windows security features keep the Windows hypervisor on.</p>
+          <div class="actions">
+            <a class="btn primary" href="#quick-start">Quick start</a>
+            <a class="btn" href="guide.html">Guide</a>
+            <a class="btn" href="https://github.com/c0nfund0/VirtualSlop">Source on GitHub</a>
+          </div>
+        </div>
+        <figure>
+          <div class="shot"><img src="assets/vslop-window-bench.png" width="719" height="425"
+            alt="vslop's window on Windows: a text-mode table of benchmark results from the benchmark floppy."></div>
+          <figcaption>vslop's window on Windows, running the benchmark floppy (2026-12-15, when the program was
+            still called vmmin). Results are on the <a href="compare.html#bench">comparison page</a>.</figcaption>
+        </figure>
+      </div>
+
+      <div class="note ai">
+        <span class="tag">Developed by AI</span>
+        <p>VirtualSlop is developed entirely by AI: the code, tests, documentation and this site are written by
+          Claude, an Anthropic model, working as coding agents under the project owner's direction. The owner sets
+          the goals and tests on real Windows hardware, and a second agent runs every change on a Windows test
+          bench. No human has reviewed the code line by line. vslop is young (version 0.1): test it before you
+          trust it with data you care about, and read <a href="#security">Security</a> before running guests you
+          do not trust.</p>
+      </div>
 
       <div class="truth" id="status-headline" data-needs-status>
-        <noscript>Project status is rendered from <a href="status.js">status.js</a>. In short (2026-12-17): on Windows,
-        vslop installs and runs Windows 11 with its own TPM 2.0, runs Ubuntu and VirtualBox VMs with their
-        snapshots, and runs KVM inside a Linux guest (AMD); not yet Secure Boot or SMBIOS.</noscript>
+        <noscript>Project status is rendered from <a href="status.js">status.js</a>. In short (2026-12-19): on
+        Windows, vslop installs and runs Windows 11 with Secure Boot and its own TPM 2.0, runs Ubuntu and
+        VirtualBox VMs with their snapshots, and runs KVM inside a Linux guest (AMD).</noscript>
       </div>
-    </section>
-
-    <section class="section" aria-labelledby="h-roadmap">
-      <h2 id="h-roadmap">Roadmap at a glance</h2>
-      <p class="prose dim">Each stage has an acceptance test, and a stage only counts as done once that test has
-        passed on a real Windows machine. Status as of <span class="mono" data-updated>&mdash;</span>.</p>
-      <div class="rail" id="stage-rail" data-needs-status></div>
-      <p class="small"><a href="progress.html">Full roadmap, work items and acceptance tests &rarr;</a></p>
-    </section>
-
-    <section class="section" aria-labelledby="h-run">
-      <h2 id="h-run">What has actually been run</h2>
-      <p class="prose">This project keeps a strict line between code that has been <em>written</em> and code that
-        has been <em>run</em>. The table separates checks on the real target from checks made on Linux, which test
-        the logic but say nothing about whether the Windows program works.</p>
-      <div id="evidence-compact" data-needs-status></div>
-      <p class="small"><a href="progress.html#h-evidence">Details and caveats for each check &rarr;</a></p>
     </section>
 
     <section class="section" aria-labelledby="h-why">
-      <h2 id="h-why">Why build this</h2>
-      <p>The aim is to replace VirtualBox on Windows. VirtualBox brings its own hypervisor, and that runs
-        poorly once the Windows hypervisor is active. Keeping the Windows hypervisor switched off is
-        increasingly impractical: WSL2, Docker Desktop and several Windows security features all turn it on.</p>
-      <p><code>vslop</code> takes the opposite approach and is built directly on the Windows hypervisor, so
-        there is nothing to conflict with. The consequence is that it <em>requires</em> the
-        &ldquo;Windows Hypervisor Platform&rdquo; feature to be enabled; it cannot run without it, and it needs
-        no kernel driver of its own.</p>
-    </section>
-
-    <section class="section" aria-labelledby="h-bench">
-      <h2 id="h-bench">First benchmark: vslop against VirtualBox in &ldquo;turtle mode&rdquo;</h2>
-      <p class="prose">When the Windows hypervisor is on, VirtualBox cannot use its own hypervisor and runs on
-        top of Microsoft's instead; its status bar then shows a green turtle. That is the situation vslop is
-        meant for, so the first measurement compares the two there: same Windows machine, hypervisor enabled,
-        the same boot floppy (<code>vslbench.img</code>, source in <code>bench/</code>) in both. Each test runs
-        about two seconds and reports work per second; <strong>higher is better</strong>.</p>
-
-      <div class="note caution">
-        <span class="tag">Read this before the numbers</span>
-        <p>The benchmark is a <strong>16-bit real-mode</strong> program that talks to the hardware through the
-          PC BIOS, like DOS does. It never switches to protected mode or long mode, never turns on paging, and
-          uses no drivers of its own. Windows, Linux and every other modern operating system spend almost all
-          their time in protected/long mode, with their own drivers and no BIOS calls. These figures therefore
-          say very little about how fast Windows 11 or Ubuntu runs in either program. That has not been
-          measured yet.</p>
-      </div>
-
-      <div class="tablewrap">
-        <table>
-          <thead><tr><th>Test</th><th>What it does</th><th>Unit</th><th class="num">vslop</th><th class="num">vslop, BIOS fast path</th><th class="num">VirtualBox, as booted (A20 off)</th><th class="num">VirtualBox, A20 on</th></tr></thead>
-          <tbody>
-            <tr><td class="nowrap"><code>cpu</code></td><td>integer arithmetic loop</td><td class="nowrap">k-iter/s</td><td class="num">703,632</td><td class="num">694,287</td><td class="num">3,538</td><td class="num">705,876</td></tr>
-            <tr><td class="nowrap"><code>memory</code></td><td>32 KB block copies</td><td class="nowrap">MB/s</td><td class="num">17,076</td><td class="num">17,039</td><td class="num">11,706</td><td class="num">16,569</td></tr>
-            <tr><td class="nowrap"><code>cpuid</code></td><td>CPUID instruction (exit the hypervisor answers)</td><td class="nowrap">calls/s</td><td class="num">2,310,297</td><td class="num">2,308,948</td><td class="num">5,964,863</td><td class="num">5,493,832</td></tr>
-            <tr><td class="nowrap"><code>port</code></td><td>OUT to port 80h (exit the VM program answers)</td><td class="nowrap">calls/s</td><td class="num">342,381</td><td class="num">332,135</td><td class="num">7,310,566</td><td class="num">6,674,038</td></tr>
-            <tr><td class="nowrap"><code>bios</code></td><td>INT 16h &ldquo;key waiting?&rdquo;</td><td class="nowrap">calls/s</td><td class="num">310,136</td><td class="num">10,181,718</td><td class="num">149,180</td><td class="num">6,392,138</td></tr>
-            <tr><td class="nowrap"><code>text</code></td><td>INT 10h teletype with scrolling</td><td class="nowrap">chars/s</td><td class="num">309,182</td><td class="num">301,740</td><td class="num">40,282</td><td class="num">16,511</td></tr>
-            <tr><td class="nowrap"><code>video</code></td><td>writes to text memory at B800:0</td><td class="nowrap">fills/s</td><td class="num">2,193,030</td><td class="num">2,140,591</td><td class="num">5,320</td><td class="num">5,209</td></tr>
-            <tr><td class="nowrap"><code>disk</code></td><td>INT 13h floppy track reads</td><td class="nowrap">KB/s</td><td class="num">1,253,915</td><td class="num">1,219,513</td><td class="num">68,041</td><td class="num">35,306</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <p class="small dim">2026-12-15, one Windows machine, one run of each. The first vslop column and both
-        VirtualBox columns are benchmark version 2, run back to back; the fast-path column is the same benchmark
-        after the BIOS key poll was moved into the guest (<code>src/bios/bios_fast.S</code>). vslop has no A20 gate,
-        so its two passes are the same thing; the as-booted pass is shown. Full tables, screenshots and method:
-        <code>bench/README.md</code>.</p>
-
+      <h2 id="h-why">Why</h2>
       <div class="cols">
-        <div>
-          <h3>What the numbers do tell</h3>
-          <ul>
-            <li><strong>On the same hypervisor, guest code runs at the same speed.</strong> With A20 on,
-              VirtualBox's <code>cpu</code> and <code>memory</code> results match vslop's within 3%. Neither
-              program is involved there: the CPU runs the guest natively, so there was never much to win.</li>
-            <li><strong>VirtualBox has a slow mode vslop does not.</strong> As booted (address line A20 off),
-              VirtualBox interprets every instruction in software, and plain arithmetic runs about 200 times
-              slower. That hits DOS without HIMEM, boot loaders and early boot. vslop has no A20 gate and always
-              runs natively.</li>
-            <li><strong>vslop's leaving-the-guest cost is about 3 microseconds.</strong> Every port access or
-              BIOS call that exits to vslop costs that much (the <code>port</code> row). That is vslop's weak
-              spot, and the reason the BIOS fast path exists: answering the key poll inside the guest took it
-              from 0.3 to 10.2 million calls per second.</li>
-            <li><strong>Old-style hardware paths are much faster in vslop:</strong> text output, writes to text
-              video memory and floppy reads, by 19x to 420x against VirtualBox with A20 on.</li>
-          </ul>
-        </div>
-        <div>
-          <h3>What they do not tell</h3>
-          <ul>
-            <li><strong>Nothing about protected-mode operating systems.</strong> The A20 effect, the BIOS rows
-              and the text and video rows belong to the real-mode world. Every modern OS turns A20 on, stops
-              calling the BIOS and drives the hardware itself in its first second, so the big ratios above
-              disappear for Windows and Linux guests.</li>
-            <li><strong>Nothing about the devices modern guests use:</strong> SATA/AHCI disks, the network
-              card, USB, the graphics framebuffer, interrupts through the APIC, several CPUs, or paging-heavy
-              work. Those are where real-world speed is decided, and none of them is measured here.</li>
-            <li><strong>The <code>bios</code>, <code>text</code> and <code>disk</code> rows are not like for
-              like.</strong> vslop's BIOS is C code in the host, one exit per call; VirtualBox runs a real BIOS
-              against emulated hardware. That is a shortcut vslop takes, not a better device model.</li>
-            <li><strong>VirtualBox's <code>port</code> and <code>cpuid</code> wins are suspicious.</strong>
-              At 150-180 ns each they are too fast to be real exits (vslop's hypervisor-answered CPUID takes
-              430 ns on the same machine), so VirtualBox is probably interpreting those loops. It is a
-              plausible reading, not proven.</li>
-            <li><strong>Floppy speed says nothing about hard disk speed</strong>; both read from the host's
-              file cache.</li>
-            <li><strong>One run, one machine.</strong> Differences of a few percent are noise.</li>
-          </ul>
-        </div>
-      </div>
-      <p class="prose">In short: on legacy real-mode code vslop never falls into a slow interpreter, and its
-        shortcuts make BIOS-era I/O fast. Whether vslop is faster than VirtualBox at what matters (a Windows
-        or Linux desktop) is still an open question. The next benchmark has to run inside such a guest.</p>
-    </section>
-
-    <section class="section" aria-labelledby="h-what">
-      <h2 id="h-what">What vslop is</h2>
-      <div class="cols">
-        <div>
-          <p>Windows ships a hypervisor. The Windows Hypervisor Platform (WHP) is the API that lets an ordinary
-            program use it: create a virtual machine, give it memory and a virtual CPU, and run guest code at
-            native speed. What WHP does <em>not</em> provide is a computer. There is no firmware, no disk, no
-            screen, no keyboard and no timer. Supplying those is the job of a virtual machine monitor, and
-            <code>vslop</code> is an attempt to write the smallest one that is still useful.</p>
-          <p>As drafted, the core consists of:</p>
-          <ul>
-            <li>a WHP partition with one virtual CPU and one flat block of guest RAM;</li>
-            <li>a run loop that handles the reasons a guest stops running (port I/O, halt, interrupt window);</li>
-            <li>a built-in BIOS implemented in C on the host, reached from the guest through a tiny trap stub
-              per interrupt vector;</li>
-            <li>raw floppy, hard disk and ISO images, with El Torito CD boot;</li>
-            <li>a window showing 80&times;25 text or VGA mode 13h, with keyboard and mouse input;</li>
-            <li>a device registry, <code>bus_add_port()</code>, through which everything else plugs in.</li>
-          </ul>
-          <p>The code is split in two. <code>vslop_core.h</code> is the machine: BIOS, devices and boot
-            logic, with no host or hypervisor calls in it. <code>vslop.c</code> is the Windows layer around
-            it. A second layer, <code>vslop_kvm.c</code>, wraps the same core for Linux/KVM so that it can be
-            tested without Windows.</p>
-          <p class="dim small">"As drafted" is meant literally. See the notice above and the
-            <a href="progress.html">progress page</a> before relying on any of this.</p>
-        </div>
-        <div>
-          <figure style="margin-top:0">
-            <div class="shot"><img src="assets/bootdemo_screenshot.png" width="720" height="400"
-              alt="A black 80 by 25 text screen. First line: vslop test OK. Type keys, ESC halts. Second line: ABC."></div>
-            <figcaption><b>Not a screenshot of vslop on Windows.</b> This is the test boot sector
-              (<code>bootdemo.img</code>) executed by <code>vslop_emu.py</code>, a pure-software Python interpreter
-              used for off-target testing, and rendered to an image with <code>--png</code>. "ABC" is scripted
-              keyboard input being echoed. It shows what the Stage 0 acceptance test looks like; the test
-              has since passed on Windows (2026-12-15).</figcaption>
-          </figure>
-        </div>
+        <p>VirtualBox brings its own hypervisor, and that runs poorly once the Windows hypervisor is active.
+          Keeping the Windows hypervisor off is increasingly impractical: WSL2, Docker Desktop and several Windows
+          security features all turn it on.</p>
+        <p><code>vslop</code> is built on the Windows Hypervisor Platform instead, so there is nothing to
+          conflict with, and it needs no kernel driver of its own. It uses a VirtualBox VM's disks and snapshots
+          as they are, so existing VMs move over without conversion.</p>
       </div>
     </section>
 
-    <section class="section" aria-labelledby="h-read">
-      <h2 id="h-read">Two ways into this site</h2>
+    <section class="section" aria-labelledby="h-features">
+      <h2 id="h-features">Features</h2>
+      <p class="prose dim">Where each feature has actually been run. <strong>Windows host</strong>: on Windows
+        with the Windows Hypervisor Platform, by the owner or the test bench. <strong>Linux host</strong>: the
+        same machine built for Linux/KVM, mostly in the automated tests. Status as of
+        <span class="mono" data-updated>&mdash;</span>.</p>
+      <div id="features" data-needs-status></div>
+      <p class="small"><a href="progress.html#h-evidence">Every check, with dates and caveats &rarr;</a></p>
+    </section>
+
+    <section class="section" aria-labelledby="quick-start">
+      <h2 id="quick-start">Quick start</h2>
+      <ol class="steps">
+        <li><strong>Enable the Windows Hypervisor Platform</strong> (Windows 10 or 11, 64-bit, an x86-64 CPU with
+          virtualization turned on in the firmware). In an Administrator PowerShell, then reboot:
+<pre><code>Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All</code></pre></li>
+        <li><strong>Get vslop.</strong> There are no packaged releases yet: download the
+          <code>vslop-windows</code> artifact (<code>vslop.exe</code>, <code>bootdemo.img</code>) of the latest
+          <a href="https://github.com/c0nfund0/VirtualSlop/actions/workflows/windows-build.yml">Windows build
+          run</a> (needs a GitHub login), or build it: <code>build.bat</code> with Visual Studio or MinGW-w64.
+          For UEFI guests you also need OVMF, e.g. from Ubuntu's <code>ovmf</code> package
+          (<a href="guide.html#need">details</a>).</li>
+        <li><strong>Check that it runs:</strong> a window opens and prints &ldquo;vslop test OK&rdquo;.
+<pre><code>vslop -fda bootdemo.img</code></pre></li>
+        <li><strong>Install Windows 11</strong> on a new 64 GB disk image (sparse), with UEFI and a TPM:
+<pre><code>vslop -create win11.img 65536
+vslop -bios OVMF.fd -hda win11.img -cdrom Win11_23H2.iso -tpm win11.tpm -rtc local ^
+      -m 8192 -smp 2 -usb -net user,model=e1000e</code></pre>
+          Then <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/USAGE.md#uefi-variables-and-secure-boot">turn
+          on Secure Boot</a>, or <a href="guide.html#win11">follow the guide</a> step by step.</li>
+        <li><strong>Or boot a Linux live ISO:</strong>
+<pre><code>vslop -bios OVMF.fd -cdrom ubuntu-24.04.1-desktop-amd64.iso -m 4096 -smp 2 -usb -net user</code></pre></li>
+      </ol>
+      <p class="small">Every option: the <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/USAGE.md">user
+        guide</a> or <code>vslop -help</code>. Prefer a window? <code>vslop-manager.exe</code> creates and runs VMs
+        (<a href="guide.html#manager">VM manager</a>; so far tested under Wine only).</p>
+    </section>
+
+    <section class="section" aria-labelledby="h-roadmap">
+      <h2 id="h-roadmap">Roadmap</h2>
+      <p class="prose dim">Each stage has an acceptance test, and a stage counts as done once that test has
+        passed on a real Windows machine.</p>
+      <div class="rail" id="stage-rail" data-needs-status></div>
       <div class="cols">
+        <div>
+          <h3>Next</h3>
+          <ul>
+            <li>First Windows-host runs of what so far ran only on Linux or under Wine: the VM manager window,
+              background VMs and Windows services, sound, the virtio drivers in a Windows guest.</li>
+            <li>Hardening for untrusted guests: more review and fuzzing, a stronger process sandbox on Windows, a
+              written threat model.</li>
+          </ul>
+        </div>
+        <div>
+          <h3>Later</h3>
+          <ul>
+            <li>Snapshots with Windows and desktop guests, and disk contents in snapshots (qcow2).</li>
+            <li>Bridged and VM-to-VM networks, several network cards.</li>
+            <li>The ongoing code restructuring, and a pilot of device code in Rust.</li>
+          </ul>
+        </div>
+      </div>
+      <p class="small"><a href="progress.html">Full roadmap, work items and acceptance tests &rarr;</a></p>
+    </section>
+
+    <section class="section" aria-labelledby="security">
+      <h2 id="security">Security</h2>
+      <p class="prose">A virtual machine is a security boundary. vslop's guest-facing code has been through three
+        AI-run security reviews, is fuzzed in CI, and vslop sandboxes its own process; the findings and what is
+        still open are in <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/SECURITY.md">SECURITY.md</a>.
+        It has had no independent human audit: until it has, do not rely on it to contain malware or other hostile
+        guests. Report a vulnerability privately through GitHub's
+        <a href="https://github.com/c0nfund0/VirtualSlop/security/advisories/new">security advisory form</a>, not in
+        a public issue. What the first review found, and what it teaches about writing device code in C:
+        <a href="security.html">security lessons</a>.</p>
+    </section>
+
+    <section class="section" aria-labelledby="h-more">
+      <h2 id="h-more">Read more</h2>
+      <div class="cols-3">
+        <a class="linkcard" href="guide.html">
+          <b>Guide</b>
+          <span>Step by step: Windows 11, Linux, VirtualBox disks, shared folders, the guest tools, remote
+            control and debugging.</span>
+          <i>guide.html &rarr;</i>
+        </a>
         <a class="linkcard" href="progress.html">
           <b>Progress</b>
-          <span>The staged roadmap from "get the draft running" to Windows 11, with the status of every work
-            item, each stage's acceptance tests, and the list of known open risks.</span>
+          <span>The staged roadmap, every work item's status, each stage's acceptance tests, and open
+            risks.</span>
           <i>progress.html &rarr;</i>
         </a>
         <a class="linkcard" href="how-it-works.html">
           <b>How it works</b>
-          <span>What it takes to build virtualization software: hypervisors and VMMs, the vCPU run loop, guest
-            memory, how a PC boots, faking a BIOS, device emulation, interrupts, and what modern guests
-            demand. Tied to this project's code throughout.</span>
+          <span>What it takes to build virtualization software: the run loop, guest memory, how a PC boots,
+            device emulation, interrupts. Tied to this project's code.</span>
           <i>how-it-works.html &rarr;</i>
         </a>
-      </div>
-    </section>
-
-    <section class="section" aria-labelledby="h-build">
-      <h2 id="h-build">Build and run</h2>
-      <div class="cols">
-        <div>
-          <p>On Windows, with the Windows SDK installed, from an "x64 Native Tools" prompt (MinGW-w64 gcc is the
-            fallback <code>build.bat</code> tries):</p>
-<pre><code>build.bat
-build\vslop -fda build\bootdemo.img
-build\vslop -create disk.img 512
-build\vslop -hda disk.img -cdrom freedos.iso -boot dc</code></pre>
-          <p class="small dim">Requires the Windows feature "Windows Hypervisor Platform" (reboot after enabling
-            it). Options: <code>-m MB</code> for guest RAM (default 32), <code>-boot</code> with an order made of
-            <code>a</code>, <code>c</code>, <code>d</code>. In the window, <kbd>F11</kbd> resets and
-            <kbd>F12</kbd> releases the mouse. Booting from floppy, <kbd>F11</kbd> and <kbd>F12</kbd> have been confirmed on Windows; the hard disk
-            and CD commands have not.</p>
-        </div>
-        <div>
-          <p>On Linux, the shared core runs under KVM in a terminal. This tests the machine, not the
-            Windows layer:</p>
-<pre><code>make                                           <span class="c"># everything lands in build/</span>
-build/vslop -fda tests/bootdemo.img              <span class="c"># interactive; Ctrl-] quits</span>
-build/vslop -fda tests/bootdemo.img -keys 'ABC\e' -expect 'vslop test OK'
-python3 tools/vslop_emu.py tests/bootdemo.img              <span class="c"># no KVM needed; boot sector only</span></code></pre>
-          <p class="small dim">Continuous integration compiles <code>vslop.c</code> with MSVC on a hosted Windows
-            runner and runs the Linux-side tests. Hosted runners do not offer WHP, so CI can show that the
-            program builds, never that it runs.</p>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" aria-labelledby="h-files">
-      <h2 id="h-files">What is in the repository</h2>
-      <div class="tablewrap">
-        <table>
-          <thead><tr><th>File</th><th>Purpose</th></tr></thead>
-          <tbody>
-            <tr><td class="nowrap"><code>vslop_core.h</code></td><td>The machine: device registry, legacy device modules, built-in BIOS, boot logic and the interrupt queue. Portable C with no host or hypervisor calls.</td></tr>
-            <tr><td class="nowrap"><code>vslop.c</code></td><td>The Windows platform layer and the real target: WHP partition and run loop, the window, keyboard and mouse input, timers, file I/O. No dependencies beyond the Windows SDK.</td></tr>
-            <tr><td class="nowrap"><code>bootdemo.img</code>, <code>make_bootdemo.py</code></td><td>A 1.44&nbsp;MB floppy image whose 41-byte boot program prints a message and echoes keys, and the script that generates it byte for byte.</td></tr>
-            <tr><td class="nowrap"><code>vslop_kvm.c</code></td><td>The Linux/KVM platform layer for the same core, drawing the text screen in a terminal or running scripted in batch mode. No graphics display or mouse.</td></tr>
-            <tr><td class="nowrap"><code>vslop_emu.py</code></td><td>Pure-software check of the boot demo for machines without KVM. Decodes only the handful of 8086 opcodes that boot sector uses; shares no code with the rest.</td></tr>
-            <tr><td class="nowrap"><code>test_pic_pit.py</code>, <code>test_cmos.py</code>, <code>test_i8042.py</code>, <code>test_uart.py</code></td><td>Python models of the Stage 2 device state machines. They check that the design is self-consistent; the models do not execute the C code.</td></tr>
-            <tr><td class="nowrap"><code>ROADMAP.md</code>, <code>ARCHITECTURE.md</code></td><td>The ordered plan with acceptance tests, and how the code is organised.</td></tr>
-            <tr><td class="nowrap"><code>WHP_VERIFY.md</code>, <code>QUESTIONS.md</code></td><td>WHP API details to double-check on first compile, and open decisions.</td></tr>
-            <tr><td class="nowrap"><code>docs/</code></td><td>This site. Status lives in <code>docs/status.js</code>.</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <div class="note caution">
-        <span class="tag">Provenance</span>
-        <p>This project, including this site, was written entirely by an AI coding agent and has not been
-          reviewed by a human. Use it at your own risk, and treat the explanatory material as a careful
-          best effort rather than a reference.</p>
+        <a class="linkcard" href="compare.html">
+          <b>Compare</b>
+          <span>vslop next to VirtualBox, VMware, Hyper-V, QEMU and WSL2 on a Windows host with the hypervisor
+            on, with measurements.</span>
+          <i>compare.html &rarr;</i>
+        </a>
+        <a class="linkcard" href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/CHANGELOG.md">
+          <b>Changelog</b>
+          <span>What changed in each version.</span>
+          <i>CHANGELOG.md &rarr;</i>
+        </a>
+        <a class="linkcard" href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/AGENTS.md">
+          <b>Contributing</b>
+          <span>The working rules, current state and coding guidelines the AI agents work by; bug reports as
+            GitHub issues.</span>
+          <i>AGENTS.md &rarr;</i>
+        </a>
       </div>
     </section>
 
@@ -281,7 +207,8 @@ python3 tools/vslop_emu.py tests/bootdemo.img              <span class="c"># no 
   <div class="shell">
     <p>VirtualSlop / <span class="mono">vslop</span>. Status data last updated <span class="mono" data-updated>&mdash;</span>.
       Source: <a href="https://github.com/c0nfund0/VirtualSlop">c0nfund0/VirtualSlop</a>.</p>
-    <p>Static page. No trackers, no external resources.</p>
+    <p>Developed by AI (Claude, an Anthropic model) under the owner's direction. GPL-2.0-or-later.
+      Static page: no trackers, no external resources.</p>
   </div>
 </footer>
 

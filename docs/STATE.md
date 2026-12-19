@@ -121,8 +121,8 @@ Run on Linux/KVM:
   `Confirm-SecureBootUEFI` True, Get-Tpm TpmReady, no TPM errors logged,
   boots again from the same store (Windows added its "Windows Boot
   Manager" entry), and the old `-bios images:OVMF.fd` line still boots
-  it (Secure Boot False). Exact lines: README "UEFI variables and Secure
-  Boot".
+  it (Secure Boot False). Exact lines: docs/USAGE.md "UEFI variables and
+  Secure Boot".
 
 Run on Windows + WHP (owner-run, 2026-12-17):
 - Windows 11 23H2 **installed** and runs (local account via Shift+F10 and
@@ -362,7 +362,7 @@ Device status in one line each (Linux/KVM):
   `disks:vblk.img`): vda, serial, discard 2 GB, write-zeroes 32 MB, write
   back; mkfs.ext4, 256 MB file MD5 equal after remount, fstrim 1.6 GB,
   discard and write-zeroes read back zeros. Windows: viostor is on the
-  guest tools disc (install.ps1 makes it a boot driver; README "Moving
+  guest tools disc (install.ps1 makes it a boot driver; docs/USAGE.md "Moving
   Windows to virtio-blk"), **never run in a Windows guest**.
 - virtio-net (**the default since 2026-12-18**: `-net user`; `,model=e1000e` for the Intel card - a Windows guest needs NetKVM from `-guest-tools` first; `src/dev/dev_virtio_net.c`, 2026-12-18,
   branch feature/virtio-net): in the e1000e's place (00:04.0, 1AF4:1041)
@@ -457,8 +457,8 @@ Device status in one line each (Linux/KVM):
   `tests/fuzz/` (`make fuzz`, clang from `build/toolchain/`; run single
   inputs under `setarch -R`, clang 14's ASan crashes at start otherwise
   about one run in four here); each reproducer in `tests/fuzz/repro/` must
-  run clean. README starts with a warning that vslop is not a safe
-  boundary. `docs/security.html` explains SEC-001/002 as a tutorial (cause,
+  run clean. README's "Security" section says vslop is not yet a
+  boundary for hostile guests. `docs/security.html` explains SEC-001/002 as a tutorial (cause,
   impact, other languages, rules for C); read it before writing device code.
 - Control-plane transports (WP-F, 2026-12-19, branch wp-f-transport):
   `-control pipe:NAME[,token=T]` beside a TCP port (one session at a time:
@@ -603,10 +603,16 @@ Device status in one line each (Linux/KVM):
   guest uploads builds, starts/stops test instances (forced to
   `-net user,nohost`, files only in `--images`/`--disks`/the instance's
   folder, `--protect` for the stable disk) and drives them through their
-  control ports at 10.0.2.2. README "Running test instances from a guest".
+  control ports at 10.0.2.2. docs/USAGE.md "Running test instances from a guest".
   Tested on Linux only (`tests/test_mgr.sh`: a fake vslop and build/vslop;
   the PE check with build/vslop.exe); **never run on Windows** (process
   flags, junctions, Windows path checks, `poweroff` on WHP).
+  Hardened 2026-12-19 (S2/F2; same protocol): `--allow` source allowlist
+  (default loopback + listen address), login within 10 s, per-line 600 s,
+  `--max-input-kb` 1024, `--max-clients` 4, uploads 2 at once at >= 1 MB/s,
+  `--max-builds-mb` 1024, `--min-free-mb` 1024 (a reinstalled manager
+  refuses uploads below 1 GB free on its drive - pass a smaller
+  `--min-free-mb` if needed). Linux-tested only (`limits_cases()`).
 - VM manager and config files (2026-12-17): `-config FILE` (both builds,
   `src/core/vslop_config.c`) turns `key = value` lines into argv entries in
   place of `-config FILE`, so main()'s parser reads them; keys are the
@@ -634,7 +640,11 @@ Device status in one line each (Linux/KVM):
   are written as `share = ...` lines, which vslop refuses until `-share`
   exists; there is no second hard disk option (`-hdb`) yet, so the
   manager has none either.
-- Shared folders (`-share TAG=DIR[,ro][,reserve=MB]`, 2026-12-17; WP-J
+- Shared folders (`-share TAG=DIR[,ro][,reserve=MB][,uid=N][,gid=N]`, 2026-12-17;
+  R3-7 2026-12-19 (owner's choice: root-only unless `,uid=`): Windows hosts
+  show one owner - the mounting user (root) or `,uid=`/`,gid=` - with
+  folders 0755, files 0644/0444, `,ro` no write bits (`hfs_host_owners` in
+  dev_virtiofs.h); WP-J
   2026-12-19: `,reserve=MB` free-space floor -> ENOSPC, one host descriptor
   budget with the NAT in `src/core/fd_budget.c` -> ENFILE, ASCII case
   folding on Windows hosts; vslop_mgr.py passes `,reserve=` since
@@ -722,7 +732,7 @@ Device status in one line each (Linux/KVM):
   (protocol threads with ASan/UBSan; the Windows producer + viewer under
   Wine, `tests/test_attach_win.c`), manager unit tests and `--selftest`
   under Wine (dialogs, service plan; Wine cannot run services).
-  Owner's morning test steps: README "Background VMs". The host's
+  Owner's morning test steps: docs/USAGE.md "Background VMs". The host's
   vslop_mgr.py needs the new copy for `-display`/`-attach`.
 - Closing the window (2026-12-18, feature/close-dialog; owner's request):
   the X (WM_SYSCOMMAND SC_CLOSE only) asks - Keep running in the
@@ -840,18 +850,23 @@ Device status in one line each (Linux/KVM):
   `-profile secure` with OVMF + `-kernel`: the same, PCI bus only
   8086:1237/7000/7113 and 1AF4:1050/1041/1052x2). Input delivery on KVM
   waits for the vCPU loop's next poll (kick() is a no-op there), as USB.
-- Process sandbox (`-sandbox on|off`, default on, 2026-12-19, WP-H;
-  SECURITY.md "The process sandbox"): `src/core/sandbox.c` (option, paths
+- Process sandbox (always on: no option since 2026-12-19, owner's
+  decision - `-sandbox` is refused, `sandbox =` in an old `-config` file
+  ignored with a note, vslop_mgr.py refuses `-sandbox`; WP-H;
+  SECURITY.md "The process sandbox"): `src/core/sandbox.c` (paths
   from the options, status), `src/host/sandbox_posix.c` (no_new_privs,
   Landlock - rule set made before the first thread, `host_thread()` makes
   early threads enter it -, seccomp-bpf allow-list; SIGSYS handler names
-  the call, exit 159; `VSLOP_DEBUG=sandbox` logs and lets it through,
-  `VSLOP_SANDBOX_LOG=FILE` collects those lines), `src/host/sandbox_win.c`
+  the call, exit 159), `src/host/sandbox_win.c`
   (job object, six mitigation policies, privileges removed). A call
-  missing from the allow-list ends vslop: run the failing test with
-  `VSLOP_DEBUG=sandbox` and add it. `VSLOP_DEBUG=escapetest` / control
+  missing from the allow-list ends vslop: build `make B=build/sandbox-debug
+  SANDBOX_DEBUG=1 build/sandbox-debug/vslop` (developer build only;
+  `-version` lists `sandbox-debug`), run the failing test with it and
+  `VSLOP_DEBUG=sandbox` (logs and lets the call through;
+  `VSLOP_SANDBOX_LOG=FILE` collects the lines), and add it. A default
+  build has no log mode. `VSLOP_DEBUG=escapetest` / control
   `debug escapetest` tries an escape. `stat` has a "sandbox:" line. SDL
-  window: no_new_privs only. Tested: `tests/test_sandbox.sh` (unit, Wine,
+  window and `-audio host`: no_new_privs only (said in that line). Tested: `tests/test_sandbox.sh` (unit, Wine,
   KVM guest + probe) and the whole suite with it on; on WHP through the
   manager: Linux -kernel -smp 2 (reset, poweroff) and Ubuntu 24.04 live
   through OVMF to its desktop in a window, probe refused (errors 367,

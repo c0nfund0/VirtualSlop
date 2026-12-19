@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * test_sandbox.c - src/core/sandbox.c without a hypervisor: -sandbox's
- * parsing, sandbox_parent(), the paths sandbox_collect() takes from the
+ * test_sandbox.c - src/core/sandbox.c without a hypervisor:
+ * sandbox_parent(), the paths sandbox_collect() takes from the
  * options. Built for Windows (with src/host/sandbox_win.c) it also runs
  * host_sandbox_apply() and the escape probe under Wine, where most of the
  * calls are refused or missing: every step must fail soft (a note, no
@@ -37,18 +37,7 @@ static unsigned what_of(const char *p)
 
 int main(void)
 {
-    char a0[] = "vslop", a1[] = "-sandbox", on[] = "on", off[] = "off", bad[] = "maybe";
-    char *av[] = { a0, a1, off };
-    int i = 1;
-    CHECK(sandbox_option(3, av, &i) && i == 2 && g_sandbox == 0, "-sandbox off");
-    av[2] = on; i = 1;
-    CHECK(sandbox_option(3, av, &i) && i == 2 && g_sandbox == 1, "-sandbox on");
-    i = 1;
-    CHECK(!sandbox_option(2, av, &i) && i == 1, "-sandbox without a value is not taken");
-    av[2] = bad; i = 1; died = 0;
-    sandbox_option(3, av, &i);
-    CHECK(died == 1, "-sandbox maybe refused");
-    g_sandbox = 1;
+    CHECK(!strcmp(sandbox_status(), "on (not applied yet)"), "status before apply");
 
     char d[64];
     sandbox_parent("a/b/c.vars", d, sizeof d); CHECK(!strcmp(d, "a/b"), "parent a/b/c.vars");

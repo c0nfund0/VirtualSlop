@@ -25,11 +25,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
   tests ask it through `tests/vslop_features.sh` and skip TPM parts on a
   build without libtpms (test_tpm_ppi_linux.sh ran and failed there,
   test_sandbox.sh failed).
-- `-sandbox on|off` (default on; `sandbox` in `-config`, vslop_mgr.py): the
+- The process sandbox, always on (no option: `-sandbox` is refused, by
+  vslop_mgr.py too; a `sandbox = ...` line in an older `-config` file is
+  ignored with a one-line note): the
   vslop process restricts itself once the guest runs. Linux: no new
   privileges, Landlock (files only beneath what the options named, no TCP
   listening), a seccomp-bpf allow-list (no exec, no executable memory,
-  KVM ioctls only); `VSLOP_DEBUG=sandbox` logs instead of stopping.
+  KVM ioctls only); the log mode (`VSLOP_DEBUG=sandbox` logs instead of
+  stopping) only in a developer build, `make SANDBOX_DEBUG=1`. With the
+  Linux SDL window or `-audio host` only "no new privileges" applies.
   Windows: a job object (no child processes), process mitigation policies,
   token privileges removed. `stat` shows what applied;
   `VSLOP_DEBUG=escapetest` tries an escape (docs/REVIEW_PLAN.md WP-H).
@@ -43,13 +47,20 @@ moves those lines under a new version heading (docs/RELEASING.md).
   passes it (MB a whole number).
 - vslop-manager Settings: "On a crash" (`-on-crash`) and "virtio keyboard
   and tablet" (`-virtio-input`).
+- `-share ...,uid=N,gid=N`: the guest user a share's entries belong to
+  on a Windows host (vslop_mgr.py and `-config` pass them).
+- vslop_mgr.py: `--allow ADDR[,ADDR]` source allowlist (default loopback
+  and the listen address; others refused before anything is read),
+  `--max-clients`, `--max-input-kb`, `--max-builds-mb`, `--min-free-mb`;
+  login within 10 s in all, uploads 2 at once and at 1 MB/s or better.
+  Same protocol: older clients work unchanged.
 
 ### Changed
 - **New defaults (owner, 2026-12-19); what to do on existing VMs:**
   - **`-rtc utc` is the default** (was local time). **Windows guests need
     `-rtc local`** (`rtc = local` in vm.cfg) or their clock is off by the
     host's UTC offset - add it to every existing Windows VM, or set
-    RealTimeIsUniversal in the guest (README "Defaults"). vslop-manager
+    RealTimeIsUniversal in the guest (docs/USAGE.md "Defaults"). vslop-manager
     writes `rtc = local` into new Windows 11 VMs and VMs imported from
     VirtualBox with a TPM; vslop_mgr.py forces nothing.
   - **`-kbd fi` is the default** (was us): text typed through Ctrl+Shift+V
@@ -83,10 +94,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
     passes `-tpm none` where that path would not be allowed.
   - `-config`: `nested = off` and `agent = off` mean `-nested off` / `-agent
     off` (they used to drop the line); `tpm = none` is the word, not a file.
+- Documentation: README.md is now an overview (features with where each
+  has run, requirements, quick start, roadmap, contributing, security,
+  licence) with a note that the project is developed by AI; the option
+  reference and detailed sections moved unchanged to docs/USAGE.md. The
+  website's landing page was rewritten the same way.
 - Secure Boot is now run on Windows/WHP (docs only): Ubuntu's non-SMM
   `OVMF_CODE_4M.fd` with `-bios-vars-from OVMF_VARS_4M.ms.fd` boots
   Ubuntu 24.04.1's live ISO and an installed Windows 11 with Secure Boot
-  on; exact command lines in README "UEFI variables and Secure Boot".
+  on; exact command lines in docs/USAGE.md "UEFI variables and Secure Boot".
 - `tools/build_ovmf.sh` runs (it stopped at `edksetup.sh` under `set -u`)
   and defaults `PYTHON_COMMAND` to python3; `tests/test_uefi_flash.sh`
   takes `OVMF_CODE=`, `OVMF_VARS=` and `OVMF_NO_SHELL=1` to test another
@@ -117,6 +133,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   descriptors (ENFILE / refused connections past it).
 - Shared folders on a Windows host: names differing only in ASCII case are
   one file to the guest too.
+- Shared folders on a Windows host (R3-7): entries no longer show as
+  0777/0666 for everyone; one owner (the user that mounted the share, or
+  the new `,uid=N`/`,gid=N`), folders 0755, files 0644 (0444 read-only),
+  no write bits on a `,ro` share; `chown` to that owner is a no-op.
 
 ## [0.1.0] - 2026-12-18
 

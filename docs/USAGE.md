@@ -1,0 +1,1169 @@
+# Using vslop
+
+The full user guide and option reference. The [README](../README.md) has
+the overview and a short quick start; the [website's guide](guide.html)
+walks through common scenarios. `vslop -help` lists every option of the
+build at hand.
+
+Contents:
+
+- [Installing and first run](#installing-and-first-run)
+  - [Windows](#windows)
+  - [The VM manager (Windows)](#the-vm-manager-windows)
+  - [Linux](#linux)
+  - [Build hardening and versions](#build-hardening-and-versions)
+- [Usage](#usage)
+  - [The secure profile](#the-secure-profile)
+  - [Sound (-audio)](#sound--audio)
+  - [The process sandbox](#the-process-sandbox)
+  - [UEFI variables and Secure Boot](#uefi-variables-and-secure-boot)
+  - [Config files](#config-files)
+  - [Booting Linux](#booting-linux)
+  - [VirtualBox disks](#virtualbox-disks)
+  - [Disk space](#disk-space)
+  - [Shared folders](#shared-folders)
+  - [Guest tools disc](#guest-tools-disc)
+  - [Moving Windows to virtio-blk](#moving-windows-to-virtio-blk)
+  - [Clipboard and files with the guest (guest agent)](#clipboard-and-files-with-the-guest-guest-agent)
+  - [Background VMs: headless, and as Windows services](#background-vms-headless-and-as-windows-services)
+  - [Remote control](#remote-control)
+  - [Running test instances from a guest (vslop_mgr.py)](#running-test-instances-from-a-guest-vslop_mgrpy)
+  - [Debugging the guest with gdb](#debugging-the-guest-with-gdb)
+- [Repository layout](#repository-layout)
+- [Testing](#testing)
+
+## Installing and first run
+
+### Windows
+
+1. Enable the hypervisor feature, then reboot. In an Administrator PowerShell:
+
+       Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All
+
+2. Build, from an "x64 Native Tools Command Prompt" (Visual Studio with the
+   Windows SDK) or with MinGW-w64 `gcc` on the PATH:
+
+       build.bat
+
+3. Run:
+
+       build\vslop -fda build\bootdemo.img
+
+   A window opens, prints "vslop test OK" and echoes what you type.
+   F11 resets, F12 releases the mouse, clicking the window captures it.
+   Ctrl+Shift+V types the Windows clipboard's text into the guest (US layout; `-kbd fi` for a guest set to Finnish/Swedish).
+   Text mode is drawn with vslop's own VGA font (the same pixels as on Linux
+   and in screenshots); `-gditext` draws it with Windows' Consolas font
+   instead, as earlier versions did.
+
+#### Closing the window
+
+The window's close button (X; also the title bar's menu and the taskbar's
+"Close window") asks what to do (**compiled and tested under Wine only,
+2026-12-18; not yet run on Windows**):
+
+- **Keep running in the background**: the window goes away, the VM keeps
+  running. vslop puts an icon in the notification area (next to the clock;
+  it may be under the "^" overflow arrow): click it to show the window
+  again, right-click it for Show window / Shut down the guest / Turn off
+  now. vslop-manager's **Open screen** and the control port keep working.
+- **Shut down the guest**: presses the VM's ACPI power button; the guest
+  shuts itself down and vslop exits when it switches off. The window stays
+  open meanwhile (the title says "shutting down"); a guest that does not
+  react (DOS, a Linux without logind/acpid) needs the X again and **Turn
+  off now**.
+- **Turn off now**: what X did before - like pulling the plug.
+- **Cancel**.
+
+`-close background|shutdown|poweroff` (`close = ...` in a config file,
+vslop-manager's Settings "Closing the window") does one of them without
+asking; `-close ask` is the default. Alt+F4 is not the close button: it
+goes to the guest, as every other key does. A `WM_CLOSE` from another
+program (vslop-manager's **Stop**, `taskkill` without `/f`) still turns the
+VM off at once, without a dialog.
+
+The console: vslop.exe is a console program. Started from Explorer it has
+a console window of its own, which hides and comes back together with the
+VM's window. Started from `cmd` or PowerShell it shares that console:
+closing that console window (or pressing Ctrl-C in it) ends vslop and turns
+the VM off, also while the VM runs in the background - start it with
+`start "" vslop ...` (its own console) or from vslop-manager (no console)
+to keep it independent of the shell. If vslop cannot add its icon (no
+Explorer running) and the VM has no `-attach` viewer, the window stays
+open: there would be no way back to its screen.
+
+### The VM manager (Windows)
+
+`vslop-manager.exe` is a window for people who would rather not type command
+lines, like VirtualBox's manager. **Not yet run on Windows** (tested under
+Wine only, 2026-12-17; the script-driven `tools/vslop_mgr.py` below is a
+different program and does run there).
+
+1. Put `vslop.exe`, `vslop-manager.exe` and `OVMF.fd` (UEFI firmware, see
+   [the guide](guide.html#need)) in one folder and start
+   `vslop-manager.exe`.
+2. **New...**: a name, the type (Windows 11, Linux, Other), a new disk (size
+   in GB; a sparse file) or an existing `.img`/`.vdi`, and an install ISO.
+3. **Start**. The VM's window opens; its console output goes to
+   `console.log` (**Log** shows it). **Stop** closes the VM's window, which
+   is like pulling the plug: shut the guest down from inside first (or use
+   **Shut down**). The VM window's own X asks first (see "Closing the
+   window" above); a VM sent to the background is still listed as running,
+   and **Open screen**, **Shut down** and **Stop** work on it.
+
+Each VM is a folder in the library (`%USERPROFILE%\vslop VMs` unless
+**Preferences** says otherwise) holding `vm.cfg` (the VM's options, see
+"Config files" below), its disk, TPM state and `console.log`. **Settings**
+covers memory, CPUs, firmware, disk, CD (Eject), boot order, network, USB,
+TPM, keyboard layout, nested virtualization, the control port (127.0.0.1,
+random token), shared folders (`share = TAG=DIR` lines), `VSLOP_DEBUG` traces and extra command-line options.
+**Display** (virtio-vga or the standard VGA only), **SMBIOS UUID**
+(**Generate** makes a random one; keep it for the VM's life) and the **guest
+tools disc** have their own controls; **Run without a window** starts the
+VM headless (`display = none`): **Open screen** shows it in a window of
+its own, which can be closed while the VM runs on (every VM the manager
+starts gets `-attach`, so this works for windowed ones too). **Shut down**
+presses the guest's ACPI power button (through the VM's control pipe, else
+through the screen's pipe) and offers to terminate after two minutes;
+**Stop** is still pulling the plug. Every VM the manager starts also gets
+`-control pipe:ID` (the same ID as `-attach`): the manager's own **Reset**
+and **Shut down** go through that pipe, which only you, SYSTEM and
+administrators can open, with no token; the TCP control port in Settings
+is only for your own scripts. vslop is started with only its console.log
+and NUL handles passed on, none of the manager's other handles.
+**Import from VirtualBox...** reads a `.vbox` file and uses its disk where
+it is: never run such a VM in VirtualBox and vslop at the same time. Disks
+with VirtualBox snapshots are refused. The manager refuses to start two VMs
+on one disk; VMs keep running when the manager is closed and are found again
+when it starts.
+
+### Linux
+
+Needs `gcc`, `make` and read/write access to `/dev/kvm`.
+
+    make
+    build/vslop -fda tests/bootdemo.img
+
+With SDL2 (optional, see below) and a desktop, a window opens like the
+Windows one: the same picture, F11 resets, F12 releases the mouse, a click
+captures it, Ctrl+Shift+V types the clipboard's text. Closing it presses
+the guest's power button (the title then says "shutting down"); closing it
+again turns the VM off at once (`-close poweroff`: at once the first time,
+`-close shutdown`: the power button every time). There is no "background"
+on Linux: SDL has no notification area to come back from - use `-display
+none` and the control port for that.
+Without SDL2, without a desktop, with `-display term`, or for scripted runs
+(`-keys`, `-expect`, ...), the guest's text screen is drawn in the terminal
+instead; Ctrl-] quits.
+
+SDL2 is used when `pkg-config --exists sdl2` (Debian/Ubuntu: `libsdl2-dev`).
+With only the SDL2 runtime library installed and no root,
+`tools/fetch_sdl2.sh` puts the headers into `build/third_party/sdl2`, where
+`make` finds them (from one pinned libsdl2-dev package, its SHA-256
+checked). `make NOSDL=1` builds without.
+
+`make` also cross-compiles `build/vslop.exe` and `build/vslop-manager.exe`
+when MinGW-w64 is installed, so `build/` can be copied to a Windows machine
+as it is.
+
+### Build hardening and versions
+
+Every program is built hardened: on Linux with stack canaries,
+`_FORTIFY_SOURCE`, PIE, full RELRO, a non-executable stack and CET
+markers; with MinGW-w64 with stack canaries (GCC's libssp, linked in
+statically) and 64-bit ASLR and DEP; with MSVC (`build.bat`) with `/sdl
+/GS /guard:cf` and `/DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA /CETCOMPAT`.
+`make HARDEN=0` builds without, for debugging or comparison (`make
+bench` showed no measurable difference). `python3 tools/check_hardening.py
+build/vslop build/*.exe` shows what a built file has (`--msvc` for the
+MSVC build's CFG and CET); `tests/test_hardening.sh` checks it in `make
+test`.
+
+`vslop -version` prints the version (`src/version.h`, plus the git commit
+for a build from a checkout) and, on a second line, what the build was
+linked with: `features: tpm sdl` (`tpm`: libtpms, so `-tpm` works; `sdl`:
+the Linux window); it is also in the help text and the window titles. Changes are listed in [CHANGELOG.md](../CHANGELOG.md); how a release
+is made, in [docs/RELEASING.md](RELEASING.md).
+
+## Usage
+
+    vslop [-m MB] [-fda floppy.img] [-hda disk.img] [-cdrom disc.iso] [-boot cda]
+    vslop -kernel bzImage [-initrd FILE] [-append "CMDLINE"] [-m MB]
+    vslop -bios OVMF.fd [-cdrom disc.iso] [-hda disk.img] [-kernel bzImage ...]
+    vslop -config vm.cfg [more options]
+    vslop -create disk.img SIZE_MB
+    vslop -compact disk.img|disk.vdi
+
+**Defaults (changed 2026-12-19):** what a VM gets without asking, and how
+to turn each off.
+
+- **Nested virtualization is on**: the guest sees VT-x / AMD-V and can run
+  its own hypervisor (Hyper-V, WSL2, KVM). `-nested off` (config `nested =
+  off`) turns it off. vslop turns it off by itself, with a one-line note,
+  where it cannot work: `-noapic`, `-profile secure`, a Windows that
+  refuses it, a Linux host whose `kvm_intel`/`kvm_amd` has `nested=0`.
+  While the guest has VMX/SVM switched on (a hypervisor runs in it), the
+  control port's `snapshot save` is refused.
+- **The guest agent's port is on** (virtio-serial, PCI 00:06.0: clipboard
+  and files with `vslop-agent` in the guest). `-agent off` (or `-noagent`;
+  config `agent = off`). Not with `-profile secure` unless `-agent`.
+- **The hardware clock is UTC** (`-rtc utc`). **Windows guests need `-rtc
+  local`** (config `rtc = local`), or their clock is off by the host's UTC
+  offset: Windows keeps local time in the hardware clock. Add it to every
+  existing Windows VM's command line or vm.cfg (vslop-manager writes it
+  into new Windows 11 VMs), or set Windows to UTC once from inside the
+  guest: `reg add HKLM\System\CurrentControlSet\Control\TimeZoneInformation
+  /v RealTimeIsUniversal /t REG_DWORD /d 1` and restart.
+- **The keyboard layout for typed text is Finnish/Swedish** (`-kbd fi`):
+  Ctrl+Shift+V and the control port's `keys`. `-kbd us` for a guest set to
+  the US layout.
+- **A TPM comes with UEFI and a disk**: with `-bios` and `-hda` and no
+  `-tpm`, the TPM's state is kept next to the disk in the disk's name +
+  `.tpm` (`win11.img.tpm`, `DEV.vbox.tpm`), created if missing, owner-only
+  like any `-tpm` file. `-tpm none` (config `tpm = none`): no TPM; `-tpm
+  FILE` as before. None for a read-only disk or `-vbox-snapshot` (a note
+  says why), none under `-profile secure` unless `-tpm FILE`, and none in a
+  build without libtpms (a note). An existing VM that used `-tpm FILE`
+  keeps using FILE; one that had no TPM gets one (`-tpm none` to keep it
+  without).
+
+| Option     | Meaning |
+|------------|---------|
+| `-config FILE` | Options from a config file (below); options after it on the command line win |
+| `-fda`, `-hda`, `-cdrom` | Floppy image, hard disk image (raw, a VirtualBox `.vdi`, or a VM's `.vbox`), ISO image |
+| `-vbox-snapshot NAME` | With a VirtualBox VM: start from this older snapshot, writes kept in memory (see "VirtualBox disks") |
+| `-boot`    | Boot order, letters `a` floppy, `c` hard disk, `d` CD (default `cda`) |
+| `-m`       | Guest RAM in MB (default 512) |
+| `-kernel`, `-initrd`, `-append` | Start a Linux kernel directly; see below |
+| `-bios`    | Start a UEFI firmware image (OVMF) instead of the built-in BIOS; the window shows its screen, the console its serial port |
+| `-bios-vars FILE` | UEFI variables (boot entries, Secure Boot keys) kept in FILE across runs: the firmware's variable store becomes a flash chip and FILE holds just that store. See "UEFI variables and Secure Boot" below. Without it, every run starts from `-bios`'s own variables, as before |
+| `-bios-vars-from T` | With `-bios-vars FILE`: while FILE does not exist, create it from the store T (read only, e.g. `OVMF_VARS_4M.ms.fd`), so no copy is needed first; once FILE exists T is not used |
+| `-ahci`, `-ide` | Controller for the hard disk and CD: AHCI (SATA; default with `-bios`) or IDE (default otherwise) |
+| `-hd-bus ide\|ahci\|virtio` | Controller for the hard disk (`-hda`) alone. `virtio`: a virtio-blk disk at PCI 00:07.0 (1AF4:1042) - fewer VM exits per request, TRIM and write-zeroes, real flushes to the host drive; the CD stays where `-ahci`/`-ide` put it. Linux has the driver (`/dev/vda`); OVMF boots from it, and so does the built-in BIOS (INT 13h reads the same image). Windows needs viostor from the guest tools disc first - see "Moving Windows to virtio-blk" below. `ahci`/`ide` as `-ahci`/`-ide` for the hard disk. In `-config`: `hd-bus = virtio`; vslop-manager: Settings, "Hard disk controller". Default unchanged (AHCI with `-bios`, else IDE) |
+| `-virtio-blk-empty` | An empty, read-only virtio-blk disk at 00:07.0 while `-hda` stays on AHCI/IDE: Windows installs viostor on it before its disk moves to `-hd-bus virtio` (see "Moving Windows to virtio-blk"). Ignored with `-hd-bus virtio` |
+| `-net user` | virtio-net network card with built-in NAT: the guest gets 10.0.2.15 by DHCP and reaches the internet and the LAN through the host's ordinary sockets; no admin rights needed. **To the outside, the guest's traffic is this host's traffic**: it leaves from the host's own IP address (and, on a LAN, as the host), so servers, firewalls, logs and abuse reports see the host doing whatever the guest does. It **cannot reach this host** (since 2026-12-18): 10.0.2.2 and the host's own addresses (its LAN address too) are refused, so it reaches no control port, COM1 port or other service listening on the host. DNS through 10.0.2.3 works. The NAT's limits, so a guest cannot use up the host's sockets: 1024 TCP connections (at the limit the one quiet longest is reset if quiet for 10 s, else the new one is refused), 100 new connections a second in bursts of 400, 128 connects in progress, 512 UDP sockets (the quietest is closed). `VSLOP_DEBUG=net` counts what the limits did. Default `-net none` |
+| `-net user,host` | The same, and the guest may reach this host: 10.0.2.2 is the host's 127.0.0.1 (what `-net user` did before 2026-12-18, and QEMU's default). Only for a guest that needs it, such as the stable development instance that drives `vslop_mgr.py` (see below). In `-config`: `net = user,host`; in vslop-manager: Settings, "Guest can reach this computer". `,nohost`, the old way to ask for today's default, is still accepted and changes nothing |
+| `-net user,restrict=internet` | The public internet only: also refuses the LAN (10/8, 172.16/12, 192.168/16: router, NAS, printers), link-local 169.254/16 (a cloud host's metadata service at 169.254.169.254), carrier-grade NAT 100.64/10, 192.0.0/24 and 198.18/15. DNS through 10.0.2.3 still works. Combines with `host`. vslop-manager: "Block the local network (internet only)". The NAT carries no IPv6, so there are no IPv6 ranges to block |
+| `-net user,model=e1000e` | the Intel e1000e instead of virtio-net, the default since 2026-12-18 (combines with the options above). virtio-net has far fewer VM exits per packet and 64 KB TCP packets both ways; Linux has its driver, Windows needs NetKVM from the guest tools disc (`-guest-tools`) - use `model=e1000e` for a Windows guest without it, or for Windows setup |
+| `-kbd fi\|us` | The guest's keyboard layout, for text typed into it (Ctrl+Shift+V, the control port's `keys`): Finnish/Swedish (default since 2026-12-19) or US. `-keys` on the Linux build always types US key words |
+| `-rtc utc\|local` | The guest's hardware clock: UTC (default since 2026-12-19, as Linux expects) or the host's local time (`local`: **Windows guests need it**, or Windows' RealTimeIsUniversal; see "Defaults" above) |
+| `-agent [on\|off]` | The guest agent's port (virtio-serial at PCI 00:06.0, 1AF4:1043): clipboard and files with `vslop-agent` in the guest. On by default since 2026-12-19 (before: only with `-guest-tools`); `-agent off` or `-noagent`: no port; under `-profile secure` only with `-agent`. See "Clipboard and files with the guest" |
+| `-usb`     | USB 3 controller with a tablet and keyboard: once the guest has a USB driver, the pointer follows the host's without capture |
+| `-virtio-input` | virtio keyboard and tablet (PCI 00:10.0 and 00:11.0). Keys and the pointer go to them once the guest's driver runs (Linux has it built in or as `virtio_input`; Windows: vioinput from the guest tools disc), before that to USB (`-usb`) or PS/2 as without them; the pointer follows the host's without capture. On by itself with `-profile secure`. vslop-manager: Settings, "virtio keyboard and tablet" |
+| `-audio [host\|none\|wav:FILE]` | Sound card: Intel HD Audio (PCI 00:1B.0) with a line-out codec; Linux (`snd-hda-intel`) and Windows have the driver built in (Windows: not tried yet). `host` (default): the host's speakers (Windows: waveOut; Linux: ALSA, only in builds made with its headers), `none`: the card works and the sound is dropped, `wav:FILE`: written to FILE. See "Sound" below. Off by default; refused by `-profile secure`. vslop-manager: Settings, "Sound card (HD Audio)" |
+| `-profile secure` | Only paravirtual devices, for guests you do not trust (see "The secure profile" below): needs `-bios`; virtio-gpu, virtio-input, virtio-net (internet only), the hard disk on virtio-blk; AHCI only for `-cdrom`/`-guest-tools`; no IDE, e1000e, USB. Options that would add a legacy device are refused |
+| `-tpm FILE\|none` | TPM 2.0 (for UEFI firmware and the OS; Windows 11 needs one). Its permanent state (keys, NV memory) is kept in FILE, created if missing. Default with `-bios` and a writable `-hda`: FILE = the disk's name + `.tpm` (since 2026-12-19); `-tpm none`: no TPM. **Keep FILE as safe as the disk image itself**: it holds the TPM's secrets, among them what protects BitLocker's keys and Windows Hello, so whoever has FILE and the disk can unlock the disk. Copy, back up and delete the two together; vslop makes FILE readable by its owner only: on Linux mode 0600, on Windows an access list of SYSTEM, Administrators and the user vslop runs as (and `-attach-owner`), cut from the folder's; a later save keeps it. vslop-manager also gives each VM's folder (vm.cfg, the TPM state, the disk, console.log) such an access list. Only in builds made with libtpms (see "Licences of linked libraries") |
+| `-share TAG=DIR[,ro][,reserve=MB][,uid=N][,gid=N]` | Shared folder: host folder DIR appears in the guest under the name TAG (virtio-fs; see "Shared folders" below). `,ro` makes it read-only; `,reserve=MB`: the guest's writes there fail (no space) while the host drive has less than MB free; `,uid=`/`,gid=` (Windows hosts): the guest user every entry belongs to (default: the user that mounted it). Up to 8 |
+| `-smp`     | Number of virtual CPUs (needs the APIC; default 1) |
+| `-noapic`  | No local or I/O APIC, no ACPI tables: the 8259 PIC only. PCI devices interrupt through it (IRQ 10 and 11, level-triggered; the built-in BIOS routes them and leaves a `$PIR` table) |
+| `-nested [on\|off]` | Nested virtualization, **on by default since 2026-12-19**; works on Windows with an AMD processor and a Linux guest (2026-12-17; Intel not tried), and on a KVM host with `nested=1`. The guest gets VT-x or AMD-V and can run its own hypervisor (KVM in a Linux guest; Hyper-V, WSL2 or VBS in a Windows guest). Windows: Intel on Windows 10+, AMD on Windows 11 / Server 2022+; needs the APIC. Linux: the host's `kvm_intel`/`kvm_amd` must have `nested=1`. Where it cannot work it is off with a note (`-noapic`, `-profile secure`, a refusing host); an explicit `-nested` there is an error. `-nested off`: the guest sees no VT-x/AMD-V. `snapshot save` is refused while the guest has VMX/SVM on. `tools/nested_check.sh` checks from inside the guest |
+| `-control [ADDR:]PORT[,token=SECRET]` | Control port: another program types, clicks, takes screenshots, pauses the machine and reads registers and memory over TCP (see "Remote control" below). Off by default |
+| `-control pipe:NAME[,token=SECRET]` | The same on a local pipe only this user can open: Windows `\\.\pipe\vslop-NAME`, Linux the socket `$XDG_RUNTIME_DIR/vslop-NAME` (NAME with a `/`: that path); no token needed. May be given besides a TCP port; one session at a time over both |
+| `-snapdir DIR` | Where the control port's `snapshot save NAME` / `snapshot load NAME` keep their files (see "Remote control" below); default the working folder. NAME is always a bare file name, never a path |
+| `-serial tcp:[ADDR:]PORT[,token=T]` | COM1 on a TCP port (one client) instead of the console: a Linux serial console, or Windows' kernel debugger over serial. With `token=`, the client's first line must be T |
+| `-serial pipe:NAME[,token=T]` | COM1 on a local pipe only this user can open (as `-control pipe:`): WinDbg opens it directly (`-k com:pipe,port=\\.\pipe\vslop-NAME`) |
+| `-create`  | Make a blank disk image and exit |
+| `-compact IMAGE` | Give the host drive back the space a disk image does not need, then exit (see "Disk space" below). The VM must not be running |
+| `-werror stop\|report` | When the host refuses a disk write (its drive is full, or another error): `stop` (default) holds the write and pauses the machine until it can be done - the guest never sees an error; `report` gives the guest a disk error, as a real disk would |
+| `-on-crash stop\|exit` | When the hypervisor fails or the guest does something vslop cannot handle (an exit it does not know, an instruction the hypervisor cannot emulate on a device's memory): `stop` keeps vslop running with every CPU stopped and the reason kept, so the control port, the window (title "CRASHED", F11 resets) and `-attach` stay up - see "A crashed machine" below; `exit` ends vslop with the message, as before. Default: `stop` with `-control`, a window, `-attach` or `-service`, else `exit` (scripted runs). vslop-manager: Settings, "On a crash" |
+| `-disk-reserve MB` | Pause the machine (as `-werror stop`) before a disk write when the hard disk image's host drive has less than MB free; resumes by itself once there is space again. Default 2048; 0 turns it off |
+| `-nofast`  | Answer every BIOS call in the host (slower; for comparison) |
+| `-accel`   | Hypervisor: `whp` on Windows, `kvm` on Linux. Each build has only its own, and uses it by default |
+| `-display sdl\|term` | Linux: the screen in a window (SDL2; default when built with it, on a desktop, and not scripted) or in the terminal |
+| `-close C` | What the window's close button does: `ask` (default), `background` (Windows: the VM runs on, a notification-area icon brings the window back), `shutdown` (the guest's power button), `poweroff` (at once). See "Closing the window" |
+| `-gditext` | Windows: text mode drawn by GDI with the Consolas font (the old way) instead of vslop's built-in VGA font |
+
+The Linux build adds options for scripted runs (`-keys`, `-expect`,
+`-timeout`, `-trace`, `-screenshot FILE.png` - any mode, text included);
+`build/vslop` with no arguments lists them.
+With `-control` and none of those, and no terminal, it runs until stopped.
+
+### The secure profile
+
+    vslop -profile secure -bios OVMF.fd -cdrom ubuntu.iso -net user -m 4096 -smp 2
+
+A machine with the smallest set of devices a modern guest needs, all of
+them virtio: the legacy device models (IDE, the e1000e, USB, the
+std-VGA alone) are not on the bus at all, so a hostile guest cannot reach
+their code (SECURITY.md, "The secure profile"). What it turns on and off:
+
+- needs `-bios` (UEFI firmware, OVMF); `-kernel` works with it
+- on: virtio-gpu (`-vga virtio`), virtio-input (keyboard and tablet),
+  virtio-net for `-net user` - always `restrict=internet`, never the host
+- CD-ROMs (`-cdrom`, `-guest-tools`) on AHCI, which is there only when
+  one is given; no IDE controller
+- the hard disk (`-hda`) on virtio-blk (`-hd-bus virtio`; another
+  `-hd-bus` is refused)
+- refused: `-usb`, `-ide`, `-fda`, `-vga std`, `-nested`, `-noapic`,
+  `-net user,host`, `model=e1000e`, `-share` without `,ro`, `-audio`, `-control` or
+  `-serial tcp:` on another address than 127.x (on 127.0.0.1 they work,
+  with a warning)
+- the guest agent only with `-agent` (not because of `-guest-tools`), and
+  its file transfer only with `-agent-files both` (or `to-guest`,
+  `from-guest`)
+- kept: the platform devices (PIC, PIT, I/O APIC, CMOS, PCI bridges, ACPI,
+  fw_cfg, the firmware's flash, the PS/2 keyboard controller for the
+  firmware and the reset line, COM1), `-tpm`, `-bios-vars`
+
+vslop prints what the profile turned on and off when it starts. A guest
+needs virtio drivers: Linux has them; Windows needs NetKVM, viogpudo and
+vioinput and viostor from the guest tools disc,
+so install Windows without the profile first. In `-config`: `profile =
+secure`; in vslop-manager: the "Linux, secure profile (virtio only)"
+preset for a new VM.
+
+### Sound (-audio)
+
+    vslop -audio -bios OVMF.fd -hda disk.vdi -net user -m 4096
+
+`-audio` adds an Intel HD Audio controller (ICH6, 8086:2668, PCI 00:1B.0,
+MSI) with one codec: a stereo DAC behind a line-out jack, 44.1 and 48 kHz,
+8/16/20/24/32-bit, with volume and mute. Linux's `snd-hda-intel` (with
+the generic codec driver) uses it, and Windows' own HD Audio driver
+should (not tried yet); there
+is no recording (the input stream exists and gives silence) and no
+microphone. Where the sound goes:
+
+- `-audio` or `-audio host`: the host's speakers. Windows: waveOut (the
+  default output device; by design about 40-80 ms behind the guest, not
+  yet measured). Linux: ALSA's
+  `default` device (PulseAudio/PipeWire through their ALSA plugin), only in
+  a build made where ALSA's headers were installed (`make` says so;
+  `NOALSA=1` leaves it out); without it, or when the host has no sound
+  device, vslop prints a note and drops the sound.
+- `-audio none`: the card is there, the sound goes nowhere.
+- `-audio wav:FILE`: 48 kHz 16-bit stereo into FILE (made or replaced;
+  silent stretches between the guest's streams are left out; at most 2 GB).
+  For tests: what the guest played, without a speaker.
+
+The guest's sound is turned to 48 kHz stereo; when the host falls behind
+vslop drops the newest sound, when the guest falls behind it plays
+silence - the guest is never slowed down. The control port's `stat` has
+an `audio:` line (frames played and dropped, the DAC's volume). In
+`-config`: `audio`, `audio = wav:out.wav` (relative to the file) or
+`audio = off`. vslop-manager: Settings, "Sound card (HD Audio)".
+
+### The process sandbox
+
+vslop always restricts its own process once the guest runs; there is no
+option to turn that off (`-sandbox` is refused; a `sandbox = ...` line
+left in an older `-config` file is ignored with a note). A
+guest that escapes a device model then holds a process that can do little
+more than vslop itself needs (SECURITY.md, "The process sandbox"):
+
+- **Linux:** no new privileges; Landlock (kernel 5.13+): files only beneath
+  what the options named - the `-tpm` and `-bios-vars` files' folders,
+  `-share` folders (read-only ones read-only), `-snapdir` (with
+  `-control`), the guest agent's folder, `-screenshot`'s folder, the local
+  sockets' folder - and no new TCP listening socket (kernel 6.7+); images,
+  firmware and the kernel were opened before. A seccomp filter allows only
+  the system calls vslop uses: no programs started, no executable memory,
+  only KVM's ioctls, IPv4 sockets only. A blocked call ends vslop with
+  exit code 159 and a line naming it. (Only a developer build made with
+  `make SANDBOX_DEBUG=1` has a log mode, `VSLOP_DEBUG=sandbox`, that logs
+  the call and lets it through, to find a missing one; `vslop -version`
+  then lists `sandbox-debug`.)
+  What reduces it, for technical reasons only: with the SDL window, and
+  with `-audio host` (ALSA), only "no new privileges" applies (their
+  libraries load code and open files at run time); the start-up line and
+  `stat` say so. A step the kernel does not have or refuses (old kernels
+  without Landlock) is noted, never fatal.
+- **Windows:** vslop joins a job object of its own (no child processes,
+  no desktop switching or system settings changes), turns on process
+  mitigation policies (no dynamic code, strict handle checks, no extension
+  points or remote images, system fonts only, no child processes) and
+  removes every privilege from its token except SeChangeNotify. Each step
+  that Windows refuses is noted, never fatal.
+
+The first line vslop prints says what applied (`vslop: sandbox: ...`);
+the control port's `stat` repeats it. Under the sandbox the window's
+"Open received files" may not open Explorer (no child processes).
+`VSLOP_DEBUG=escapetest` (or `debug escapetest` on the control port) tries
+what an escaped guest would - read `/etc/passwd`, start a program - and
+reports the result; on Linux, vslop stops there.
+
+### UEFI variables and Secure Boot
+
+With `-bios-vars FILE`, OVMF finds a flash chip where its variable store
+is (vslop emulates the command set of QEMU's `pflash_cfi01`, which OVMF
+probes for) and writes its variables there; vslop saves the store to FILE
+a second after the firmware or the OS last wrote one, and at exit. FILE
+holds the store only, the same format as QEMU's `OVMF_VARS.fd`.
+
+    vslop -bios OVMF.fd -bios-vars my.vars ...                 one image: my.vars made from its store
+    cp OVMF_VARS_4M.ms.fd my.vars                              split images: copy the store first
+    vslop -bios OVMF_CODE_4M.fd -bios-vars my.vars ...
+    vslop -bios OVMF_CODE_4M.fd -bios-vars my.vars -bios-vars-from OVMF_VARS_4M.ms.fd ...
+                                                               ... or let vslop make the copy on the first run
+
+**Secure Boot** works this way with Ubuntu's (22.04) `ovmf` package, no
+firmware build needed: `OVMF_CODE_4M.fd` (the plain one, not `.secboot`,
+which needs SMM that vslop does not have) with a copy of
+`OVMF_VARS_4M.ms.fd` (Microsoft's KEK and db, Canonical's PK, Secure Boot
+on). On KVM it boots Microsoft-signed shim, signed GRUB and Ubuntu's signed
+kernel ("Secure boot enabled", kernel lockdown) and refuses the unsigned
+UEFI shell (`tests/test_uefi_flash.sh`). On Windows/WHP (2026-12-19) the
+same two files boot Ubuntu 24.04.1's live ISO with Secure Boot on (shim,
+GRUB, signed kernel: `mokutil --sb-state` says "SecureBoot enabled",
+kernel lockdown "integrity") and an installed Windows 11 (below):
+
+    vslop -bios OVMF_CODE_4M.fd -bios-vars ubuntu-sb.vars -bios-vars-from OVMF_VARS_4M.ms.fd ^
+          -cdrom ubuntu-24.04.1-desktop-amd64.iso -m 4096 -smp 2 -usb -net user
+
+The two files come from Ubuntu's `ovmf` package (`/usr/share/OVMF/` on
+Ubuntu 22.04); copy them to the Windows machine. `tools/build_ovmf.sh` builds a firmware from a pinned
+EDK2 release (Secure Boot, TPM 2.0, no SMM) for when no package is at hand
+(run on Linux 2026-12-19: Secure Boot boots on KVM with Ubuntu's
+`OVMF_VARS_4M.ms.fd` as the template, the store layouts match; it has no
+UEFI shell, which EDK2 leaves out of Secure Boot builds).
+
+vslop refuses a FILE that is not a variable store, or that does not match
+the firmware's store size; one saved by vslop before 2026-12-18 (the whole
+image) is refused with a note to delete it. Changing a VM's `-bios` to
+another firmware build usually needs a new FILE.
+Snapshots (`snapshot save/load`) hold the store too: a load puts the
+variables back as they were and FILE follows a second later.
+
+**Windows 11 with Secure Boot.** An installed Windows that so far ran with
+`-bios OVMF.fd` keeps its disk; only the firmware changes. The new store
+has no "Windows Boot Manager" entry, so the first boot goes through the
+disk's fallback loader `\EFI\BOOT\BOOTX64.EFI` (Microsoft-signed, which the
+store's keys accept), and Windows then writes its own "Windows Boot
+Manager" entry into FILE. Run on WHP (2026-12-19) with an installed
+Windows 11 Home 23H2 that had run with `-bios OVMF.fd` until then: it
+boots, `Confirm-SecureBootUEFI` says True, `Get-Tpm` TpmReady, and boots
+again from the same FILE; the old command line (`-bios OVMF.fd`, no
+`-bios-vars`) still boots the disk, with Secure Boot off:
+
+    vslop -bios OVMF_CODE_4M.fd -bios-vars win11-sb.vars -bios-vars-from OVMF_VARS_4M.ms.fd ^
+          -hda win11.img -tpm win11.tpm -rtc local -m 4096 -smp 2 -usb -net user,model=e1000e
+
+(`model=e1000e` because that Windows has no NetKVM driver yet; the
+firmware does not depend on it.)
+
+Check in Windows (PowerShell as administrator): `Confirm-SecureBootUEFI`
+says True. Turn BitLocker off (or have its recovery key at hand) before the
+first boot with a different firmware: the TPM's measurements change with
+it. Going back to `-bios OVMF.fd` (no `-bios-vars`) boots the same disk as
+before, with Secure Boot off.
+
+### Config files
+
+`-config FILE` reads a VM's options from a text file (UTF-8), one per line,
+named as on the command line without the dash. A switch is the bare name (or
+`= on`/`= off`); `#` at the start of a line is a comment. Paths that are not
+absolute are relative to the file's folder, and may contain spaces, `#` and
+any characters; a value in double quotes keeps spaces at its ends.
+
+    # Windows 11
+    name   = Windows 11
+    m      = 8192
+    smp    = 2
+    bios   = C:\vslop\OVMF.fd
+    hda    = win11.img
+    cdrom  = D:\iso\Win11_23H2.iso
+    tpm    = win11.tpm
+    usb
+    net    = user
+    kbd    = fi
+    control = 5555,token=0123456789abcdef
+
+    vslop -config "C:\Users\me\vslop VMs\Windows 11\vm.cfg" -m 4096
+
+Keys: `m smp bios kernel initrd append hda fda cdrom boot tpm net kbd
+control serial accel display close share usb nested ahci ide noapic nofast
+gditext virtio-input profile` (and the others in `src/core/vslop_config.h`), plus `name` and `os`, which describe the VM for the manager and
+are ignored by vslop. Anything else is refused with the line number; a config
+file cannot load another one or create files. Limits: 64 KB, 4096 bytes a
+line, 256 options. The manager writes these files; they can be edited by
+hand too.
+
+### Booting Linux
+
+    vslop -kernel bzImage -initrd initrd.gz
+
+The kernel is started directly, with no BIOS and no window: the terminal
+`vslop` was started from is the guest's serial console, and Ctrl-] quits.
+With `-bios OVMF.fd` as well, the UEFI firmware starts the kernel instead.
+
+### VirtualBox disks
+
+`-hda MyVM.vdi` uses a VirtualBox disk as it is, reading and writing it in
+place (shut the VM down in VirtualBox first, and keep a copy).
+
+**A disk image in use elsewhere is refused**, not opened: vslop says "it is
+in use by another program (VirtualBox with this VM running, or another
+vslop?)" and does not start. While vslop runs, nothing else may write its
+images. On Windows the file's share mode does this against every program,
+VirtualBox included; on Linux it is an `flock()` lock, which another vslop
+respects (VirtualBox there only as far as it takes such locks itself, so
+still shut the VM down first). A disk vslop may only read (no write
+permission, a read-only file or drive) runs with a WARNING on the console:
+every write the guest makes to it then fails as a disk error.
+
+VMs with snapshots work too. Each snapshot freezes the disk image it was
+taken on and puts a differencing image on top (in the VM's `Snapshots`
+folder); the VM runs on the newest one. vslop reads a block from the newest
+image that has it, down to the base image, and writes only to the newest:
+
+    vslop -hda "VirtualBox VMs/MyVM/MyVM.vbox"                    # the VM as it is now
+    vslop -hda "VirtualBox VMs/MyVM/Snapshots/{uuid}.vdi"         # the same, by its newest disk
+    vslop -hda "VirtualBox VMs/MyVM/MyVM.vbox" -vbox-snapshot "Snapshot 1"
+
+- **The current state** (`-hda MyVM.vbox`, or the newest `.vdi`): the disk
+  the VM would boot (the first hard disk attached, if it has several; vslop
+  says so). Writes go to the newest image only, as in VirtualBox; the older
+  images are opened read-only and never changed. The parents are found
+  through the `.vbox` file (given, or found next to the disk), else by
+  looking at the `.vdi` files in the disk's folder, its `Snapshots` folder
+  and the folder above.
+- **An older snapshot** (`-vbox-snapshot NAME`, the name shown in
+  VirtualBox, or the snapshot's UUID): starts from the disk as it was when
+  the snapshot was taken. Nothing in the VM's folder is written: the guest's
+  writes are kept in memory and lost when vslop exits. A snapshot taken
+  while the VM was running starts like after a power cut (vslop does not
+  restore the saved memory).
+- **An image with snapshots on top** (`-hda MyVM.vdi` when the VM has
+  snapshots, or any older image of the chain) is never written: changing it
+  would change every snapshot above it. vslop says so and keeps the guest's
+  writes in memory, as for an older snapshot. Pass the `.vbox` file or the
+  newest disk to run the VM's current state.
+- Refused, with a message: a parent image that is missing, one that has
+  been changed since the snapshot was taken (its modification UUID differs
+  from the one the snapshot recorded), more than 64 images, a chain that
+  loops, and damaged headers or block maps. An image whose snapshots live
+  somewhere vslop does not look (a VM with a snapshot folder elsewhere, and
+  no `.vbox` next to the disk) cannot be recognised as having snapshots:
+  pass the `.vbox` file.
+
+Only VDI images: a VM whose disk is a `.vmdk` or `.vhd` is refused. Tested
+against images and `.vbox` files written to VirtualBox's format by
+`tests/test_vdi_chain.py`, and on Windows with a real VirtualBox VM (Ubuntu
+22.04, three snapshots and a linked clone, disks in VirtualBox's global
+registry; 2026-12-17).
+
+A copy of a `.vdi` keeps the original's UUID. If VirtualBox has that UUID
+registered with snapshots or clones on top, vslop sees an image with
+children and opens the copy read-only (writes in memory). Give the copy a
+UUID of its own first and it runs writable and independent:
+
+    VBoxManage internalcommands sethduuid copy.vdi
+
+`tests/test_linux_boot.sh` does this end to end: it downloads Alpine Linux's
+kernel, builds a BusyBox initrd with `tests/make_initrd.py`, and boots it to a
+shell.
+
+Known gaps: the guest's clock is off by the host's UTC offset, and this mode
+has not been run on Windows yet.
+
+### Disk space
+
+**A full host drive pauses the guest instead of breaking it.** When the
+host refuses a write to the hard disk image (its drive is full, or another
+write error), vslop does not hand the guest a disk error - which is what
+corrupts a guest's file system. It holds the write (the controller stays
+busy, as a slow disk would) and pauses the whole machine:
+
+    vslop: PAUSED: host disk full writing D:\VMs\win.vdi: free space on D:\, then the machine resumes by itself within seconds (or `resume` on the control port)
+
+The window's title and the control port's `stat` say the same. vslop tries
+the write again every 5 seconds; once it goes through the machine runs on
+by itself and the guest never knows. `resume` on the control port tries at
+once. This covers the IDE and AHCI hard disk (PIO, DMA and NCQ writes) and
+VirtualBox images. Writes that cannot wait - the built-in BIOS's INT 13h
+(DOS, floppies) - still get the error, with a note on the console; the UEFI
+variable store (`-bios-vars`) and TPM state (`-tpm`) stay in memory and are
+saved again every 5 seconds until it works; a snapshot (`snapshot save`) is
+refused before writing anything when the drive lacks room for it. `-werror
+report` turns the pausing off.
+
+**It pauses before the drive is full, too**: below `-disk-reserve` (2 GB
+by default) free on the hard disk image's drive, the next write pauses the
+machine with "host drive ... has N MB free, less than the 2048 MB kept free"
+until space is freed; the check costs one free-space query every 2 seconds
+or 64 MB written. `resume` goes on anyway (until the drive has the reserve
+again, then the floor counts once more).
+
+**TRIM**: the hard disk tells the guest it supports TRIM (ATA DATA SET
+MANAGEMENT, on IDE and AHCI) when its image is writable, so a guest's
+`fstrim`, `discard` mount option or Windows' "Optimize Drives" frees space:
+in a raw image vslop punches holes (the file becomes sparse, smaller on
+the host drive; Linux and NTFS); in a VirtualBox `.vdi` whole blocks (1 MB)
+the guest discarded are unmapped and their space released - in a
+snapshot's image they then read as zeros, not as the older snapshot's data.
+Parts of a block stay as they are (reading them back still gives the old
+data, which TRIM allows: vslop reports "deterministic read", not "reads
+zeros"). Images opened read-only and the older images of a snapshot chain
+are never trimmed.
+
+**`vslop -compact IMAGE`** (VM stopped): for a raw image, every 4 KB run of
+zeros becomes a hole; for a `.vdi`, blocks that are all zeros are dropped,
+the remaining ones moved down and the file shortened - the same as
+`VBoxManage modifymedium --compact`. Prints the size on the drive before and
+after. Refused for a `.vdi` with snapshots on top. A `.vdi` that had blocks
+trimmed while running keeps their room inside the file (reused for new
+blocks, holes on the host drive) and counts them as allocated until it is
+compacted; `qemu-img check` reports "allocated blocks mismatch" for such an
+image until then (harmless, and gone after `-compact`).
+
+### Shared folders
+
+    vslop -bios OVMF.fd -m 4096 -usb -net user -hda ubuntu.vdi -share work=C:\Users\me\work
+    vslop ... -share iso=D:\images,ro -share work=C:\Users\me\work
+
+Each `-share TAG=DIR` adds a virtio-fs device (PCI 1AF4:105A, one per share,
+up to 8) that serves host folder DIR to the guest, like VirtualBox's shared
+folders. Guests use their standard drivers:
+
+- **Linux** (kernel 5.4 or newer with `CONFIG_VIRTIO_FS`, which Ubuntu has):
+
+      sudo mount -t virtiofs work /mnt/work
+      # /etc/fstab:
+      work  /mnt/work  virtiofs  defaults,nofail  0  0
+
+- **Windows** (10/11): install the virtio-fs driver from the virtio-win
+  drivers (https://github.com/virtio-win/virtio-win-pkg-scripts, the
+  `virtio-win.iso`; in Device Manager the device shows as "Mass storage
+  controller", update its driver from the ISO's `viofs\w11\amd64` folder) and
+  WinFsp (https://winfsp.dev/rel/). The virtio-win guest tools installer
+  (`virtio-win-guest-tools.exe` on the ISO) installs both the driver and the
+  VirtioFsSvc service; with the driver alone, register the service by hand
+  (PowerShell as administrator, path to where `virtiofs.exe` is):
+
+      sc.exe create VirtioFsSvc binpath= "C:\Program Files\Virtio-Win\VioFS\virtiofs.exe" start= auto depend= "WinFsp.Launcher/VirtioFsDrv" DisplayName= "Virtio FS Service"
+      sc.exe start VirtioFsSvc
+
+  The folder appears as drive Z:. See
+  https://github.com/virtio-win/kvm-guest-drivers-windows/wiki/Virtiofs:-Shared-file-system
+  for several shares and drive letters.
+
+What the guest can and cannot do: it reads, writes, creates, renames and
+deletes files and folders in DIR, and changes sizes, times and (Linux hosts)
+permission bits; it cannot change owners, create symbolic or hard links, or
+reach anything outside DIR. Symbolic links, junctions and other special files
+inside DIR show as empty files that cannot be opened. With `,ro` nothing can
+be changed. Names must be valid UTF-8; on a Windows host the guest also
+cannot use names Windows forbids (`:`, `CON`, trailing dots...).
+
+Owners and permissions on a Windows host (Windows files have no Unix
+owner): every file and folder shows as owned by one guest user - the one
+that mounted the share (usually root), or the one given with `,uid=N` and
+`,gid=N` - with folders 0755, files 0644, and files with Windows'
+read-only attribute 0444; no file is executable (run scripts as `sh
+script.sh`). So only that user (and root) can change the share; give your
+own user write access with e.g. `-share work=C:\Users\me\work,uid=1000,gid=1000`.
+`chmod` maps the owner's write bit to the read-only attribute and ignores
+the rest; `chown` works only to the owner the share already shows. A
+`,ro` share shows no write bits at all. On a Linux host the guest sees
+the host's own owners and modes, and `,uid=`/`,gid=` change nothing.
+
+Host resources: without `,reserve=MB` a writable share can fill the host
+drive (disk images have their own floor, `-disk-reserve`; shares do not).
+`-share work=C:\Users\me\work,reserve=4096` keeps 4 GB free there: past
+it the guest's writes, new files and folders fail with "no space left"
+until there is room again (vslop looks at the drive about once a second).
+Open files are host file handles: all shares together and the network's
+connections share one budget (Linux: about three quarters of vslop's
+descriptor limit, which vslop raises up to 16384; Windows: 16384), past
+which opening another file fails with "too many open files". Status: the
+device and its FUSE server are tested without a hypervisor (see SECURITY.md,
+"Shared folders"), and on Windows with Linux's own virtiofs driver in an
+Ubuntu 22.04 guest (2026-12-17: read, write, mkdir, rename, truncate,
+delete, a 64 MB file with matching md5, `cp -r`; links and `..` refused).
+**The Windows guest driver (viofs + WinFsp) has not been tried.**
+
+### Guest tools disc
+
+Drivers and an install script for guests, as a second CD drive beside
+`-cdrom` (AHCI port 2, or the IDE secondary slave):
+
+    python3 tools/make_guest_tools.py        # writes build/vslop-tools.iso (about 5 MB)
+    vslop ... -guest-tools                   # vslop-tools.iso next to vslop(.exe)
+    vslop ... -guest-tools path/to/vslop-tools.iso
+
+In a Windows 10/11 guest, run `windows\install.cmd` from the disc as
+administrator: it installs the virtio-fs driver, WinFsp and the
+VirtioFsSvc service (shared folders as drive letters) and the virtio-gpu
+display driver, the virtio keyboard/tablet driver (vioinput,
+`-virtio-input`), the vioserial driver and the guest agent (clipboard and
+files, `-agent`), refusing any driver whose signature does not check out
+(Microsoft's hardware signature for drivers, the publisher's for WinFsp).
+It also installs viostor, the virtio-blk disk driver (`-hd-bus virtio`;
+`-NoDisk` skips it). `windows\serial-console.ps1` optionally turns on Windows' serial console.
+Linux guests need nothing (in-kernel drivers); `linux/README.txt` has the
+mount commands.
+
+The disc is built from pinned versions in `tools/guest-tools.lock`
+(virtio-win 0.1.302, BSD-3-Clause; WinFsp 2.2, GPLv3 with a FLOSS
+exception), each download checked against its SHA-256; no third-party
+binary is in this repository, and vslop never downloads anything at run
+time. Updates are manual and reviewed: `make_guest_tools.py
+--check-updates` reports newer versions; the lock file is changed in a
+commit of its own and the disc tested in a guest before use. See
+docs/guide.html, "Guest tools disc". The install script ran in Windows 11
+23H2 on WHP (2026-12-19); after it, restart Windows once for the guest
+agent (it opens the agent's port to the desktop user, which takes effect
+at the next start).
+
+### Moving Windows to virtio-blk
+
+`-hd-bus virtio` gives the guest a virtio-blk disk instead of a SATA one.
+Windows has no driver for it, so a Windows that was installed on AHCI/IDE
+stops at boot with INACCESSIBLE_BOOT_DEVICE if it is simply switched over.
+Nothing is lost then: start it with the old controller again.
+
+An existing Windows installation (run on WHP with Windows 11 23H2,
+2026-12-19):
+1. Start it as before (AHCI) with `-guest-tools`, and run
+   `windows\install.cmd` from the tools disc as administrator. Besides
+   the other drivers it adds viostor to the driver store and registers
+   it as a boot driver.
+2. That is not enough on its own: Windows has never seen a virtio-blk
+   device, and switching straight over stops at INACCESSIBLE_BOOT_DEVICE
+   (0x7B) even with viostor registered. So start it once more on AHCI
+   with `-virtio-blk-empty` added: an empty, read-only virtio-blk disk
+   appears beside the SATA one and Windows installs viostor on it
+   ("Red Hat VirtIO SCSI controller" in Device Manager). Shut Windows
+   down (a full shutdown, not a restart).
+3. Start it with `-hd-bus virtio` (vslop-manager: Settings, "Hard disk
+   controller: virtio-blk"). Windows boots from its disk through viostor.
+   OVMF's boot entry for Windows names the SATA disk, so OVMF may stop
+   at its shell: type `fs0:\EFI\Microsoft\Boot\bootmgfw.efi` (or add an
+   entry once: `bcfg boot add 0 fs0:\EFI\Microsoft\Boot\bootmgfw.efi
+   "Windows Boot Manager"`). Moving back to AHCI works the same way and
+   needs nothing.
+
+A fresh installation onto virtio-blk: start setup with `-hd-bus virtio
+-guest-tools`; at "Where do you want to install Windows?" there is no
+disk. Choose Load driver, Browse, the tools disc, then
+`windows\drivers\viostor\w11\amd64` (`w10` for Windows 10); the disk
+appears and setup goes on as usual. Run `install.cmd` afterwards for the
+other drivers.
+
+The fresh installation has not been run in a Windows guest yet; Linux
+guests need nothing (the kernel's virtio_blk).
+
+### Clipboard and files with the guest (guest agent)
+
+Every VM has a virtio-serial port (since 2026-12-19; `-agent off` takes it
+away) for a small program in the guest, `vslop-agent`, which shares the
+clipboard (text, both ways) and moves files. `-guest-tools` carries the
+agent:
+in Windows run the disc's `windows\install.cmd` as administrator (it
+installs the vioserial driver and starts the agent at every logon); in
+Linux run `sh linux/install.sh` from the disc as your desktop user, in a
+terminal of the desktop: it installs the clipboard tool your session needs
+(`wl-clipboard` on Wayland, `xclip` on X11) and a udev rule for the
+agent's port with one `sudo` call, then starts the agent and tells you
+whether it is connected.
+
+- Copy on the host, click into the vslop window, paste in the guest; copy
+  in the guest, paste on the host. Text copied while the vslop window is
+  not focused is sent when you click into it.
+- Drop files on the vslop window: they land in the guest's
+  `Downloads\vslop` (Windows) or `~/Downloads/vslop` (Linux).
+- From the guest: right-click > Send to > VirtualSlop host (Windows) or
+  `vslop-agent send FILE...` (Linux). Files land in the host's
+  `-agent-dir` folder (default `vslop-transfer` next to where vslop runs;
+  the window's title-bar menu has "Open received files"). Folders are not
+  sent; zip them first. Existing files are never replaced.
+
+Options: `-agent-dir DIR`, `-agent-clip both|to-guest|from-guest|off`,
+`-agent-files both|to-guest|from-guest|off`, `-agent off` (or `-noagent`). The control port
+has `agent` (status), `clipboard` / `clipboard set TEXT` and `drop NAME`
+(a file in `-agent-dir`). Design and protocol: docs/GUEST_AGENT.md;
+what a hostile guest can and cannot do: SECURITY.md "Guest agent".
+
+### Background VMs: headless, and as Windows services
+
+**Not yet run on Windows** (2026-12-18): what is below compiled, and its
+pieces were tested under Wine (the screen/input transport, the manager's
+dialogs and the service plan) and on KVM (the power button); `-display
+none`, `-attach`, `-service` and the manager's service install have not run
+on a real Windows host yet.
+
+    vslop -config vm.cfg -display none -attach myvm
+
+`-display none` runs a VM with no window (Ctrl-C presses its power button,
+a second Ctrl-C switches it off). `-attach NAME` lets a viewer show its
+screen and type into it while it runs: vslop-manager's **Open screen**
+(the VM's own pipe `\\.\pipe\vslop-attach-NAME` and shared memory
+`vslop-screen-NAME`; only the VM's owner and administrators may open them,
+`-attach-owner SID` names the owner when that is not the user vslop runs
+as). Closing the viewer leaves the VM running. In the viewer every key goes
+to the guest; Ctrl+Alt+End sends Ctrl+Alt+Del; the window's menu has "Press
+the power button".
+
+**Install as service...** in vslop-manager makes a VM start with Windows,
+without anyone logged in. It asks for administrator rights (UAC) for that
+step only, shows what it will do, and creates the service `vslop-NAME`:
+delayed automatic start, running as its own virtual account `NT
+SERVICE\vslop-NAME` (not LocalSystem; without SeImpersonatePrivilege), which
+gets modify access to the VM's folder and read (or modify, for disks, TPM
+state and writable shares) access to each file vm.cfg names elsewhere; write
+access inside the Windows or Program Files folders, or to a whole drive, is
+refused. You (the user who installed it) may start, stop and query it, and
+**Open screen** works as above. Stopping the service - **Shut down**, **Stop**,
+`sc stop vslop-NAME`, or Windows shutting down - presses the guest's power
+button and gives it two minutes before vslop switches it off. Its output is
+in `service.log` in the VM's folder (8 MB at most, the previous one kept as
+`service.log.old`); COM1 is not logged unless `-serial tcp:` gives it a
+port. **Remove service...** (the VM must be shut down) takes back the
+access it gave (listed in `service.grants`) and deletes the service; the VM
+stays.
+
+Windows guests turn the power button into "shut down" by default (also at
+the lock screen, nobody logged in). A Linux guest needs something listening
+for it: systemd-logind on desktops and servers, `acpid` on small systems.
+
+### Remote control
+
+    vslop -bios OVMF.fd -cdrom win11.iso -usb -net user -control 5555
+    control: listening on 127.0.0.1:5555, token 3f0c...e91a
+
+`-control` lets another program drive this machine: a script on the host,
+or an agent in a second vslop guest that tests the first. The client sends
+the token, then one command per line; `tools/vslop_ctl.py` (Python 3,
+standard library only) does that:
+
+    python3 tools/vslop_ctl.py 127.0.0.1:5555 TOKEN screen shot.png
+    python3 tools/vslop_ctl.py 127.0.0.1:5555 TOKEN keys 'dir\r'
+    python3 tools/vslop_ctl.py 127.0.0.1:5555 TOKEN key shift down
+    python3 tools/vslop_ctl.py 127.0.0.1:5555 TOKEN key f10
+    python3 tools/vslop_ctl.py 127.0.0.1:5555 TOKEN key shift up
+    python3 tools/vslop_ctl.py 127.0.0.1:5555 TOKEN mouse 640 400 1
+
+On the same machine a pipe needs no token and no port: `-control
+pipe:myvm` (Windows `\\.\pipe\vslop-myvm`, only you, SYSTEM and the
+administrators can open it; Linux `$XDG_RUNTIME_DIR/vslop-myvm`, mode
+0600, peers of other users refused), then
+
+    python3 tools/vslop_ctl.py pipe:myvm none screen shot.png
+
+(`none`: no token; vslop greets the client first. `pipe:NAME,token=T`
+asks for one as on TCP; `unix:PATH` reaches a socket by path.) A TCP port
+and a pipe may both be given; one session runs at a time (on one
+listener the next client waits; a login on the other gets `ERR busy`). A token you give with `token=` is never
+printed (only one vslop made up).
+
+From inside another vslop guest with `-net user,host`, use `10.0.2.2:5555`:
+that address reaches the host's 127.0.0.1 (plain `-net user` cannot reach
+the host at all). Commands (`help` lists them): `screen`
+(PNG or PPM), `text` (the text screen), `keys`, `key NAME down|up|press`,
+`mouse X Y [BUTTONS [WHEEL]]` (pixels; the virtio tablet with `-virtio-input` or the USB tablet with `-usb`), `reset`,
+`poweroff` (vslop exits, as when the guest switches itself off),
+`shutdown [SECONDS]` (presses the ACPI power button, so the guest shuts
+itself down; with SECONDS, vslop switches the machine off then if the guest
+has not - on WHP, 2026-12-18: Windows 11 at its lock screen shut down
+cleanly in 6-7 s, event 1074 from winlogon; Ubuntu 24.04's live session
+went straight to its shutdown and then waited at "remove the installation
+medium", so the timeout switched it off), `pause`, `resume`, `snapshot save NAME` and `snapshot load NAME` (see
+"Snapshots" below), `regs` (CPU 0), `read GPA LEN` (hex dump
+of guest memory), `stat`, `debug FLAGS` (switch `VSLOP_DEBUG` traces on and
+off while running), `gdb` (see below), `quit`. Replies are `OK ...`,
+`ERR ...`, or `DATA n` followed by n bytes, so `nc` works too. Pass `env`
+instead of the token to read it from `$VSLOP_TOKEN`. Used on Windows
+(2026-12-17) against Windows 11 and Ubuntu guests from another vslop guest:
+`keys` (also with `-kbd fi`), `key`, `mouse`, `screen` (framebuffer and text
+mode), `stat`, `regs`, `pause` (no exits while paused), `resume`,
+`snapshot save`, `debug`, `poweroff` and `gdb`.
+
+**Snapshots.** `snapshot save NAME` writes the whole machine - RAM, every
+CPU (registers, MSRs, x87/SSE/AVX, local APIC, pending interrupts) and
+every device - to NAME, a bare file name in `-snapdir DIR` or the working
+folder; it never replaces a file. `snapshot load NAME` puts the machine
+back to that moment. Both need the machine `pause`d; after a load it stays
+paused until `resume`. A load is checked whole first and refused, with
+nothing changed, if vslop was started differently (`-m`, `-smp`, devices,
+disk sizes, a changed `-tpm` file) or the file comes from the other
+platform (KVM and WHP files do not mix). What a snapshot does not hold:
+**disk contents** - load a snapshot only while the disks are as they were
+when it was saved (for example: save, then load at once, or a guest that
+has not written to its disk since); and open network connections, which
+the guest sees closed. A save is refused while a disk command is in flight
+(pause again a moment later) and while the guest's driver uses a `-share`
+folder. Up to 4 GB of RAM (`-m 4095`) for now; the file is about the size
+of the RAM.
+
+> [!WARNING]
+> The control port gives **full control of the guest**: anything a person at
+> the keyboard could do, plus reading its memory. It listens on 127.0.0.1
+> only, unless you give another address, but **every vslop guest with `-net
+> user,host` on this host reaches the host's 127.0.0.1 through 10.0.2.2** -
+> the controlled guest itself included, if it has `,host`. Plain `-net user`
+> (since 2026-12-18) cannot. The token is what keeps them out: keep
+> it secret, and give it to the agent's guest only. A random token is made at
+> each start unless `token=` sets one (8 to 128 characters). The traffic is
+> not encrypted. `-serial tcp:` has no token unless you give one
+> (`,token=T`): without it, whoever connects is on the serial line. On the
+> same machine prefer the pipes (`-control pipe:`, `-serial pipe:`), which
+> no guest can reach.
+
+**A crashed machine.** When the hypervisor fails or the guest does
+something vslop cannot handle (an unknown exit reason, an instruction the
+hypervisor's emulator gives up on, KVM's internal errors), vslop no longer
+ends (`-on-crash stop`, the default with `-control`): every CPU stops where
+it is and the machine is "crashed". `stat`'s first line says
+`crashed: REASON`; `regs`, `read`, `text`, `screen`, `gdb` (reading) and
+`snapshot save` (no `pause` needed) work on the stopped machine; `resume`
+and `snapshot load` are refused; `reset` (or F11 in the window) starts it
+afresh and `poweroff` ends vslop with a nonzero exit code (Windows 1,
+Linux 2, as the old exit). The window's title says `CRASHED: REASON`.
+Errors before the guest starts (options, files, creating the VM) still end
+vslop. For tests, `debug crashtest` (or `VSLOP_DEBUG=crashtest`) treats
+the next VM exit as one vslop cannot handle; `tests/crash_mmio.S` is a
+boot sector that makes the hypervisor's emulator fail for real.
+
+`-serial tcp:5556` puts COM1 on a TCP port (`tcp:5556,token=T`: the
+client's first line must be T, within 10 s; vslop answers nothing and a
+wrong token closes the connection; `vslop_serial.py --token T` sends it),
+`-serial pipe:NAME` on a pipe as above. One client at a time, bytes
+unchanged. While a client is connected no byte is lost: when it reads more
+slowly than the guest writes, the UART tells the guest to wait. With no
+client the newest 64 KB of output are kept for the next one. For Windows'
+kernel debugger over serial (`bcdedit /debug on`, `bcdedit /dbgsettings
+serial debugport:1 baudrate:115200` in the guest), give `-serial pipe:kd`
+and start WinDbg with `-k com:pipe,port=\\.\pipe\vslop-kd,resets=0,reconnect`
+(not yet tried); for a Linux guest, `console=ttyS0` and `nc
+127.0.0.1 5556`. Used on Windows for hours as an Ubuntu guest's login shell
+(serial-getty on ttyS0, 2026-12-17).
+
+### Running test instances from a guest (vslop_mgr.py)
+
+`tools/vslop_mgr.py` runs on the Windows host and starts and stops vslop
+instances there for a client inside a vslop guest: the owner's development
+VM runs in one long-lived ("stable") vslop, and from inside it an agent
+uploads new vslop builds, starts test guests with them (Windows 11, Ubuntu),
+drives them through their control ports and stops them, without ever
+restarting the stable instance. Python 3.8 or later, standard library only.
+Runs on Windows (2026-12-17, in daily use: upload, deploy, start, stop,
+list, log, files, with `-share`, `-nested` and `-kbd`); also tested on
+Linux (`tests/test_mgr.sh`).
+
+On the host (PowerShell; folders are examples):
+
+    python tools\vslop_mgr.py --dir D:\vslop-mgr --port 5599 `
+        --images D:\iso --disks D:\vm-test --protect D:\vm\dev.vdi
+    vslop_mgr: listening on 127.0.0.1:5599, token 5be1...07c2, folder D:\vslop-mgr
+    .\vslop.exe -bios OVMF.fd -m 8192 -smp 4 -usb -net user,host -hda D:\vm\dev.vdi
+
+> [!IMPORTANT]
+> The stable instance needs **`-net user,host`** (in a `-config` file:
+> `net = user,host`; in vslop-manager: "Guest can reach this computer").
+> Since 2026-12-18 plain `-net user` cannot reach the host, so with a new
+> vslop build and the old command line the stable guest no longer reaches
+> the manager at 10.0.2.2. Older builds refuse `,host`: change the command
+> line when the stable instance moves to a new build.
+
+In the stable guest (10.0.2.2 is the host's 127.0.0.1):
+
+    export VSLOP_MGR=10.0.2.2:5599 VSLOP_MGR_TOKEN=5be1...07c2
+    python3 tools/vslop_mgrctl.py env env deploy build/vslop.exe w11 -- \
+        -bios images:OVMF.fd -m 8192 -smp 2 -usb -net user \
+        -hda disks:w11.vdi -tpm w11.tpm
+    OK started w11 pid 4242 control 127.0.0.1:50123 token 9d0e...
+    python3 tools/vslop_ctl.py 10.0.2.2:50123 9d0e... screen w11.png
+    python3 tools/vslop_mgrctl.py env env stop w11
+
+`deploy` uploads the build (stored once under its SHA256) and starts it,
+adding `-control auto`; `start NAME BUILD -- ARGS` starts a stored build
+(`latest`, or 8+ digits of its SHA256). Also `list` (no tokens: `token *`),
+`token NAME` (the instance's control and serial tokens), `log NAME`, `kill
+NAME`, `builds`, `rmbuild`, `files` (what is in the image folders),
+`rminst NAME`. Every command and its result go to `DIR\audit.log`
+(tokens left out).
+
+Waiting for a test guest to boot: watch its serial line instead of
+sleeping. Start it with `-serial tcp:auto` (the manager gives the line a
+random token when the build knows serial tokens; `mgr:NAME` asks for it
+with `token NAME`), then
+`vslop_mgrctl.py env env serial NAME STEP...` (or `tools/vslop_serial.py
+mgr:NAME STEP...`, or `HOST:PORT` for any `-serial tcp:`) returns as soon as
+the text appears, fails at once on a panic or bug check, and keeps a log:
+
+    python3 tools/vslop_mgrctl.py env env serial w11 windows-ready --log boot.log
+    python3 tools/vslop_mgrctl.py env env serial lnx linux-login 'send:root\r' linux-shell
+    python3 tools/vslop_mgrctl.py env env serial w11 --fresh windows-shutdown
+
+Steps: `expect:REGEX`, `send:TEXT`, `sleep:S`, `eof` (vslop exited), and
+presets `windows-kernel`, `windows-ready` (services up; logon screen a few
+seconds later), `windows-shutdown` and `windows-restart` (through SAC),
+`grub-skip`, `linux-login`, `linux-shell`. Commands in a Windows guest,
+with their output as text and no screenshots or sleeps: `sac-login:USER:PASSWORD`
+(an elevated cmd.exe in a SAC channel; `env` reads `$VSLOP_SAC_PASSWORD` -
+use it: a password on the command line shows in every user's process list),
+then `run:COMMAND` for each command; each returns when cmd's prompt is back.
+The password never reaches `--log`, stdout or stderr (an echo of it shows
+as `****`), and what is printed of the guest's output has its control
+characters removed, so a guest cannot drive your terminal through it:
+
+    VSLOP_SAC_PASSWORD=... python3 tools/vslop_mgrctl.py env env serial w11 \
+        sac-login:Admin:env 'run:sc query VirtioFsSvc' 'run:powershell -NoProfile -Command "Get-Tpm"'
+ A Linux guest needs `console=ttyS0` (or a getty on ttyS0);
+a Windows guest needs Emergency Management Services (SAC), once, as
+administrator, then a restart:
+
+    bcdedit /emssettings EMSPORT:1 EMSBAUDRATE:115200
+    bcdedit /ems {current} on
+    bcdedit /bootems {current} on
+    bcdedit /set {bootmgr} bootems yes
+    Add-WindowsCapability -Online -Name Windows.Desktop.EMS-SAC.Tools~~~~0.0.1.0
+
+Measured on WHP (2026-12-17, Windows 11 23H2): SAC up 3.3 s and services
+12 s after start, logon screen by 18 s; `windows-shutdown` powers off
+cleanly (vslop exits 0) in about 50 s. The line takes one client at a
+time and hands a new one the newest 64 KB first; use one call for a whole
+sequence, or `--fresh` to ignore output from before connecting.
+
+What the manager enforces, and why: a guest that can reach the manager can
+run vslop builds on the host - that is its purpose - so only the stable
+development instance may reach the host at all. Every test instance runs
+with `-net user,nohost` (added to `-net user`; `,restrict=internet` and
+`,model=` are kept, `,host` and anything else refused; `,nohost` is spelled
+out for older uploaded builds, whose default was still host access), so
+it cannot reach the manager, its own control port or anyone else's, or any
+other service on the host. Further:
+
+- Only vslop's own options; every file argument must resolve (symlinks and
+  junctions followed) inside `--images` (read only), `--disks` or the
+  instance's own folder `DIR\instances\NAME` (writable: `-hda`, `-fda`,
+  `-tpm`, `-create`, `-screenshot`). Paths are absolute, relative to the
+  instance folder, or `images:REL` / `disks:REL`.
+- `-share TAG=DIR[,ro][,reserve=MB][,uid=N][,gid=N]`: DIR must be a folder below (not equal to)
+  `--disks` or in the instance's folder; with `,ro` also below `--images`.
+  Not under `--protect` nor holding it, and not holding a file another
+  running instance uses (nor overlapping its writable share). `-nested`,
+  `-kbd us|fi` and `-gditext` pass through; `-config` and `-vbox-snapshot`
+  are refused (a VirtualBox chain can name parent disks anywhere).
+- Nothing under `--protect` (the stable instance's disk), hard links
+  included; no file another running instance uses.
+- `-control` and `-serial tcp:` on 127.0.0.1 only; `-control` gets a random
+  token if none is given, and so does `-serial` (builds from 2026-12-19
+  on; older builds would refuse `,token=`, so they get none). `auto`
+  picks a free port. `list` shows no tokens; `token NAME` does.
+- The manager listens on 127.0.0.1 only (`--listen ADDR:PORT` for another
+  address, with a warning) and serves only clients from loopback and the
+  address it listens on; `--allow ADDR[,ADDR]` (addresses or networks,
+  e.g. `--allow 127.0.0.1,192.168.1.0/24`; repeatable) replaces that
+  list. Any other source gets `ERR not allowed` before anything it sent
+  is read (one audit line per source a minute). The stable guest comes
+  through vslop's NAT and so from 127.0.0.1: the default fits it.
+- It wants the token first (compared in constant time over its SHA-256,
+  so neither content nor length shows; `--token`, `--token-file`, or a
+  random one printed at start); the token line must arrive within 10 s,
+  each later line within 600 s; a connection may send at most
+  `--max-input-kb` (1024) of commands in all. Clients at once:
+  `--max-clients` (4).
+- Uploads: one at most `--max-upload-mb` (64), 64-bit PE files only,
+  checked against their SHA256, never overwriting a stored build; at most
+  2 at once, each at 1 MB/s or better (plus 60 s) or the connection is
+  closed; refused when the builds would number more than `--max-builds`
+  (32) or take more than `--max-builds-mb` (1024 MB) in all, or leave
+  less than `--min-free-mb` (1024 MB) free on the manager's drive
+  (uploads in progress counted). `rmbuild` makes room. Running instances:
+  `--max-instances` (4). Processes start from an argument list, never
+  through a shell. Refused connections, timeouts and limits go to
+  `audit.log` without the token. The protocol is unchanged: older
+  `vslop_mgrctl.py` copies work with it.
+- `stop` asks the instance's control port to `poweroff`, then terminates
+  it, then kills it. Instances keep running when the manager ends; a new
+  manager does not know them.
+- The traffic is not encrypted; the token travels in clear between the
+  stable guest and the host, which is the same machine.
+
+### Debugging the guest with gdb
+
+The control port has a GDB stub. Stock gdb cannot send the token, so
+`vslop_ctl.py` logs in for it and relays, best over gdb's stdin/stdout
+(no port that anyone else could use):
+
+    vslop -kernel bzImage -initrd initrd.gz -smp 2 -control pipe:dbg
+    gdb vmlinux -ex 'target remote | python3 tools/vslop_ctl.py pipe:dbg none gdb-stdio'
+
+(or `-control 5555,token=SECRET123` and `127.0.0.1:5555 SECRET123`).
+`gdb-proxy 1234` instead listens on 127.0.0.1:1234 for `target remote
+:1234`; that port has no token, so it refuses any address but loopback and
+warns on a Windows host, where every guest with `-net user,host` reaches
+it as 10.0.2.2. When gdb connects, every
+virtual CPU stops; each is a gdb thread (`info threads`, `thread 2`). Then:
+registers (`info registers`, also `$cr0`, `$cr3`, `$cr4`, `$efer`,
+`$fs_base`, `$gs_base`), memory (`x`, `set *(int *)ADDR = 1`), `break`
+(an INT3 written into guest memory; on Windows a free debug register
+first, see below), `hbreak`, `watch` and `awatch` (the
+four debug registers; no `rwatch`, x86 has no read-only watchpoint),
+`continue`, `stepi` (only the selected CPU moves), Ctrl-C, `detach` or
+quitting gdb (breakpoints removed, the guest runs on; it is never killed).
+
+Notes:
+- Addresses are linear. In 64-bit and protected mode gdb's `$pc` is RIP; in
+  real and virtual-8086 mode it is CS base + IP, the linear address, so
+  `break *0x7c00` and `x/i $pc` agree (`monitor realmode off` for the bare
+  IP, then `maintenance flush register-cache`). Memory
+  addresses go through the selected CPU's page tables (none, 32-bit, PAE,
+  4- or 5-level). `monitor phys` makes them guest-physical, `monitor virt`
+  turns that off, `monitor v2p ADDR` translates one. A software breakpoint
+  sits at the physical page its address mapped to when it was set, so in a
+  user process it stops in that process only.
+- The register layout is always x86-64's, so `x/i` decodes as 64-bit code;
+  gdb 12 refuses `set architecture i8086` before `target remote` with this
+  layout ("'g' packet reply is too long").
+- x87/SSE registers read as zero. Writable: the general registers, RIP and
+  EFLAGS.
+- A guest reset (F11, `reset`) clears memory and with it the software
+  breakpoints; continue once more for gdb to put them back.
+- On Windows (WHP), `break` uses one of the four debug registers while one
+  is free (shared with `hbreak` and watchpoints, which take precedence) and
+  INT3 only after that, because WHP cannot hand an intercepted INT3 back to
+  the guest. With at most four breakpoints and watchpoints the guest's own
+  INT3s (Linux's text_poke and kprobes, user-space debuggers, Windows'
+  debug breaks) never reach vslop. With more, a guest INT3 stops the session
+  as `SIGTRAP` at the INT3; delete breakpoints until four are left (INT3
+  ones move into registers as they come free) and continue, and the guest
+  gets it. `monitor swbp int3` / `monitor swbp dr` choose for new
+  breakpoints. On KVM, `break` is always INT3, and the guest's own INT3s
+  are handed back to it.
+- The guest's own debug registers are replaced while gdb uses hardware
+  breakpoints (on Windows: also software ones), and its own debug
+  exceptions during a session are handed back where the hypervisor allows,
+  else reported to gdb.
+- A `stepi` of a CPU sitting on a HLT with interrupts on ends at once, past
+  the HLT (it would otherwise wait for an interrupt that an idle guest with
+  the other CPUs stopped may never get).
+- `VSLOP_DEBUG=gdb` (or the control port's `debug gdb`) traces the debug
+  exceptions vslop sees and which CPU a stop is waiting for.
+- For the Windows kernel, WinDbg over `-serial pipe:` (above) understands
+  Windows and its symbols far better; the stub is for firmware, boot loaders,
+  Linux and anything without a debugger of its own.
+- On WHP (test bench, 2026-12-17/18): registers, memory, threads,
+  breakpoints, hardware breakpoints, watchpoints and single-step work with
+  1 and 2 CPUs on Linux and Windows 11, and in real mode (built-in BIOS);
+  the guest's own INT3 runs undisturbed while gdb has a breakpoint set.
+
+## Repository layout
+
+| Path     | Contents |
+|----------|----------|
+| `src/`   | The program: the machine as one module per `.c`/`.h` in `core/`, `bios/` (built-in BIOS), `dev/` (devices), `net/`, `disk/`, `ctl/` (control port, GDB stub); `vslop.c` (Windows) and `vslop_kvm.c` (Linux) with `host/`; the VM manager: `manager_win.c` (window), `manager_core.h` (its logic), `manager.rc`. See docs/CODING.md 1.3a |
+| `tests/` | Test scripts, the device model tests and the test boot image |
+| `tools/` | Scripts that generate or run test material; `vslop_ctl.py`, the control port's client |
+| `bench/` | The benchmark image and its results |
+| `docs/`  | Design documents and the project website |
+| `build/` | All build output (not in git) |
+
+## Testing
+
+    make test
+
+runs everything that can run on the machine at hand: device model tests,
+the BIOS fast-path check (under QEMU), the boot image, real Linux guests
+on KVM, the fuzz targets' reproducers and the Windows builds under Wine.
+Tests skip themselves when something they need is missing. While
+working, `make test-changed` runs only the tests that cover the files you
+changed (docs/CODING.md 7.4).
+
+CI ([CI_RUNNER.md](CI_RUNNER.md)) runs all of `make test` on every push on
+a Linux runner with KVM, plus sanitizer builds, the MSVC and MinGW builds,
+the Windows test programs natively on Windows, and short fuzzing runs.
+Hosted runners have no Windows Hypervisor Platform, so the WHP layer
+(`src/vslop.c`) is tested on the owner's machine and by the test bench
+([BENCH_REPORTS.md](BENCH_REPORTS.md)).

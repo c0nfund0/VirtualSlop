@@ -15,6 +15,8 @@
 #                   compares with REF, DRY=1 only lists, EXTRA=1 also runs
 #                   covering tests kept out of `make test`
 #   make clean
+#   make RUST=1     the same, with the Rust pilot's modules in place of
+#                   their C versions (docs/RUST_PILOT.md; needs rustc)
 B      := build
 CFLAGS ?= -O2
 CFLAGS += -std=gnu11 -Wall -Wextra
@@ -33,6 +35,14 @@ MINGW  := x86_64-w64-mingw32-gcc
 #   fortify with the checks in its own libmingwex. No CFG/CET: GCC cannot
 #   emit them; build.bat's MSVC build has both.
 HARDEN ?= 1
+# The process sandbox is always on (src/core/sandbox.h). SANDBOX_DEBUG=1
+# builds the developer's log mode in: with VSLOP_DEBUG=sandbox a system
+# call outside the seccomp allow-list is logged and let through instead of
+# stopping vslop - not a sandbox, so never in a default or release build
+# (-version's features line says "sandbox-debug"). Build it into its own
+# folder: make B=build/sandbox-debug SANDBOX_DEBUG=1 build/sandbox-debug/vslop
+SANDBOX_DEBUG ?=
+SBX_CF := $(if $(filter 1,$(SANDBOX_DEBUG)),-DSANDBOX_DEBUG)
 comma := ,
 # cc_ok COMPILER,FLAGS,PROGRAM: 1 when PROGRAM compiles and links with FLAGS
 cc_ok = $(shell printf '%s\n' '$(3)' | $(1) $(2) -Werror -x c -o /dev/null - >/dev/null 2>&1 && echo 1)
@@ -109,9 +119,25 @@ MOD_DIRS := core bios dev net disk ctl
 MOD_SRCS := $(foreach d,$(MOD_DIRS),$(wildcard src/$(d)/*.c))
 LNX_SRCS := src/vslop_kvm.c src/host/host_posix.c src/host/sandbox_posix.c src/host/host_fs_posix.c src/host/host_audio.c $(MOD_SRCS)
 WIN_SRCS := src/vslop.c src/host/host_win.c src/host/sandbox_win.c src/host/host_fs_win.c src/host/host_audio.c $(MOD_SRCS)
+# The Rust pilot (docs/RUST_PILOT.md), off unless RUST=1: src/rust/ is built
+# with rustc alone (no cargo, no crates, so no network) into one static
+# library per target, linked in place of the C modules it replaces (same C
+# interface). RUSTC: rustc on PATH, else rustup's ~/.cargo/bin/rustc.
+RUST ?= 0
+RUSTC ?= $(or $(shell command -v rustc 2>/dev/null),$(wildcard $(HOME)/.cargo/bin/rustc),rustc)
+RUST_REPLACES := src/dev/dev_pflash.c
+RUST_FLAGS := --edition 2021 --crate-type staticlib --crate-name vslop_rust -C opt-level=3 \
+              -C panic=abort -C overflow-checks=on -C debuginfo=0 \
+              -C lto=fat -C codegen-units=1 -D warnings
+LNX_RUST_A := $(if $(filter 1,$(RUST)),$(B)/rust/linux/libvslop_rust.a)
+WIN_RUST_A := $(if $(filter 1,$(RUST)),$(B)/rust/win/libvslop_rust.a)
+ifeq ($(RUST),1)
+LNX_SRCS := $(filter-out $(RUST_REPLACES),$(LNX_SRCS))
+WIN_SRCS := $(filter-out $(RUST_REPLACES),$(WIN_SRCS))
+endif
 LNX_OBJS := $(patsubst src/%.c,$(B)/obj/linux/%.o,$(LNX_SRCS))
 WIN_OBJS := $(patsubst src/%.c,$(B)/obj/win/%.o,$(WIN_SRCS))
-LNX_FLAGS := $(CFLAGS) $(HARDEN_CF) $(HARDEN_PIE) -Isrc $(TPM_CFLAGS) $(SDL_CFLAGS) $(ALSA_CFLAGS) -pthread
+LNX_FLAGS := $(CFLAGS) $(HARDEN_CF) $(HARDEN_PIE) $(SBX_CF) -Isrc $(TPM_CFLAGS) $(SDL_CFLAGS) $(ALSA_CFLAGS) -pthread
 WIN_FLAGS := $(CFLAGS) $(MHARDEN_CF) -Isrc $(MTPM_CFLAGS) -I$(B)/whp-shim
 # Objects are rebuilt when the compiler flags change (TPM or SDL2 found or
 # gone): each build remembers its flags in a stamp file.
@@ -133,8 +159,19 @@ $(B)/obj/win/%.o: src/%.c $(WIN_STAMP) | $(B)/whp-shim/WinHvPlatform.h
 	$(MINGW) $(WIN_FLAGS) -MMD -MP -c -o $@ $<
 -include $(LNX_OBJS:.o=.d) $(WIN_OBJS:.o=.d)
 
-$(B)/vslop: $(LNX_OBJS) $(TPM_A) | $(B)
-	$(CC) $(CFLAGS) $(HARDEN_CF) $(HARDEN_LD) -pthread -o $@ $(LNX_OBJS) $(TPM_LIBS) $(SDL_LIBS) $(ALSA_LIBS)
+# The pilot's libraries (rebuilt when RUSTC or RUST_FLAGS change); the
+# programs relink when RUST changes.
+RUST_STAMP := $(call flagstamp,$(B)/obj/rust,$(RUST))
+RUST_FSTAMP := $(if $(filter 1,$(RUST)),$(call flagstamp,$(B)/rust/flags,$(RUSTC) $(RUST_FLAGS)))
+$(B)/rust/linux/libvslop_rust.a: $(wildcard src/rust/*.rs) $(RUST_FSTAMP)
+	@mkdir -p $(dir $@)
+	MAKEFLAGS= $(RUSTC) $(RUST_FLAGS) -o $@ src/rust/lib.rs
+$(B)/rust/win/libvslop_rust.a: $(wildcard src/rust/*.rs) $(RUST_FSTAMP)
+	@mkdir -p $(dir $@)
+	MAKEFLAGS= $(RUSTC) $(RUST_FLAGS) --target x86_64-pc-windows-gnu -o $@ src/rust/lib.rs
+
+$(B)/vslop: $(LNX_OBJS) $(TPM_A) $(LNX_RUST_A) $(RUST_STAMP) | $(B)
+	$(CC) $(CFLAGS) $(HARDEN_CF) $(HARDEN_LD) -pthread -o $@ $(LNX_OBJS) $(LNX_RUST_A) $(TPM_LIBS) $(SDL_LIBS) $(ALSA_LIBS)
 	@$(if $(TPM),echo "$@: with TPM 2.0 (libtpms from $(LIBTPMS_DIR))",echo "$@: without TPM (no libtpms in $(LIBTPMS_DIR), or no OpenSSL headers; see tools/fetch_libtpms.sh)")
 	@$(if $(SDL_CFLAGS),echo "$@: with an SDL2 window (-display sdl)",echo "$@: terminal only (no SDL2: install libsdl2-dev or see tools/fetch_sdl2.sh)")
 	@$(if $(ALSA_PC),echo "$@: -audio host through ALSA",echo "$@: -audio without host sound (no ALSA headers: libasound2-dev); wav:FILE works")
@@ -165,8 +202,8 @@ $(B)/whp-shim/WinHvPlatform.h:
 	ln -sf $(WHPHDR) $(B)/whp-shim/WinHvPlatform.h
 	ln -sf $(dir $(WHPHDR))winhvemulation.h $(B)/whp-shim/WinHvEmulation.h
 
-$(B)/vslop.exe: $(WIN_OBJS) $(MTPM_A) $(B)/vslop_res.o | $(B)
-	$(MINGW) $(CFLAGS) $(MHARDEN_CF) -o $@ $(WIN_OBJS) $(B)/vslop_res.o $(MTPM_LIBS) $(MHARDEN_LD) -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lshell32 -lole32 -lwinmm -lws2_32 -liphlpapi -lbcrypt
+$(B)/vslop.exe: $(WIN_OBJS) $(MTPM_A) $(WIN_RUST_A) $(RUST_STAMP) $(B)/vslop_res.o | $(B)
+	$(MINGW) $(CFLAGS) $(MHARDEN_CF) -o $@ $(WIN_OBJS) $(WIN_RUST_A) $(B)/vslop_res.o $(MTPM_LIBS) $(MHARDEN_LD) -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lshell32 -lole32 -lwinmm -lws2_32 -liphlpapi -lbcrypt
 	@$(if $(MTPM),echo "$@: with TPM 2.0 (OpenSSL + libtpms from $(MINGW_TPM_DIR))",echo "$@: without TPM (see tools/build_mingw_tpm.sh)")
 
 # The VM manager (Windows GUI): plain Win32 + common controls; dialogs and
@@ -238,6 +275,7 @@ test: all
 	./tests/test_tpm_ppi.sh
 	./tests/test_tpm_ppi_linux.sh
 	./tests/test_fw_vars.sh
+	./tests/test_rust_pflash.sh
 	./tests/test_uefi_flash.sh
 	./tests/test_smbios.sh
 	./tests/test_fw_tables.sh

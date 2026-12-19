@@ -22,6 +22,7 @@
       <a href="how-it-works.html" aria-current="page">How it works</a>
       <a href="compare.html">Compare</a>
       <a href="security.html">Security lessons</a>
+      <a href="https://github.com/c0nfund0/VirtualSlop">GitHub</a>
       <button class="theme-btn" id="theme-btn" type="button" hidden>dark</button>
     </nav>
   </div>
@@ -53,13 +54,12 @@
         and how much is left to an ordinary program. This page walks through the pieces, from the first
         instruction a virtual CPU executes to what Windows 11 expects to find, using this project's code as the
         running example.</p>
-      <div class="note caution">
-        <span class="tag">Read this first</span>
-        <p>Wherever this page says what <code>vslop</code> does, it means what the source code is written to do.
-          Only part of that has been seen running: on Windows and on Linux/KVM it boots the test image and
-          FreeDOS, which exercises the BIOS, boot and interrupt paths but not every feature described here. The
-          <a href="progress.html">progress page</a> says exactly what has been tested. Status badges on this
-          page are read live from the same data.</p>
+      <div class="note">
+        <span class="tag">About this page</span>
+        <p>Wherever this page says what <code>vslop</code> does, it means what its source code does; the
+          <a href="progress.html">progress page</a> says what has been run, and where. Status badges on this page
+          are read live from the same data. Like the rest of the project, the page is written by AI: treat it as a
+          careful explanation, not a reference.</p>
       </div>
     </div>
 
@@ -1130,7 +1130,8 @@ static void debugcon_register(void) { bus_add_port(0xE9, 0xE9, NULL, debugcon_ou
   <div class="shell">
     <p>VirtualSlop / <span class="mono">vslop</span>. Status data last updated <span class="mono" data-updated>&mdash;</span>.
       Source: <a href="https://github.com/c0nfund0/VirtualSlop">c0nfund0/VirtualSlop</a>.</p>
-    <p>Static page. No trackers, no external resources.</p>
+    <p>Developed by AI (Claude, an Anthropic model) under the owner's direction. GPL-2.0-or-later.
+      Static page: no trackers, no external resources.</p>
   </div>
 </footer>
 
