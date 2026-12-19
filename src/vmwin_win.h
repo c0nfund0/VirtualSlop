@@ -15,12 +15,30 @@
  * WM_SYSKEYDOWN/WM_SYSCHAR to DefWindowProc): Right Ctrl+Home does, and
  * the mouse does.
  *
+ * The menu bar shows only when asked for (owner, 2026-12-19; -menu auto,
+ * the default): the window is the title bar and the picture. The host key
+ * tapped alone (Right Ctrl down and up, no key between) releases a
+ * captured mouse, shows the bar and opens it for the keyboard, as Alt does
+ * in Explorer (WM_SYSCOMMAND SC_KEYMENU: the first menu highlighted,
+ * arrows, Enter, the underlined letters). Leaving the menu - Esc, a
+ * command, a click elsewhere, the host key tapped again (a WH_MSGFILTER
+ * hook sees keys inside the menu's loop) - hides the bar again. The window
+ * grows by the bar's height while it shows, so the picture (the client
+ * area) keeps its size, and moves up if it would leave the screen; it
+ * goes back when the bar hides (vmwin_bar()). A maximized window cannot
+ * grow: there the picture shrinks a little while the bar shows.
+ * -menu always: the bar stays (the tap still opens it for the keyboard).
+ * Host key chords never show it. The title says "Right Ctrl: menu" for
+ * the first VMW_HINT_MS (vmwin_hint()).
+ *
  * Full screen (View, Right Ctrl+F): no frame, no menu bar, the monitor's
  * whole area; a note in the picture's top-left corner says how to leave
- * for the first 4 s.
+ * for the first 4 s. There the tap opens the menus as a pop-up in the
+ * top-left corner (as Right Ctrl+Home).
  *
  * Window thread only. Tested under Wine: tests/test_vmwin_win.c (menu
- * routing, the host key, the confirm dialog's buttons, full screen).
+ * routing, the host key, the confirm dialog's buttons, full screen, the
+ * hidden bar: tap, Esc, click, client size, -menu always).
  */
 #ifndef VSLOP_VMWIN_WIN_H
 #define VSLOP_VMWIN_WIN_H
@@ -32,6 +50,8 @@
 #define VMW_ID_HOSTKEY (VMW_ID0 + 0xFF)   /* the right-aligned "Host key: Right Ctrl" note */
 #define VMW_TIMER_HINT 3                    /* SetTimer id: the full-screen note goes away */
 #define VMW_OK 201                          /* the confirm dialog's action button */
+#define VMW_MSG_HIDE (WM_APP + 41)          /* hide the tapped-open bar (after the menu's loop) */
+#define VMW_HINT_MS 8000                    /* "Right Ctrl: menu" in the title after start */
 
 typedef struct {
     int paused, crashed, agent, kbd_fi, mouse_cap;
@@ -53,10 +73,22 @@ static struct {
     WINDOWPLACEMENT wp;
     DWORD fs_since;
     UiHostKeyState hk;
+    int always;                  /* -menu always: the bar stays */
+    int tapped;                  /* the bar shows because of a tap: it hides when the menu is left */
+    int shift;                   /* the window moved up by this to show the bar (on screen) */
+    int shown_top;               /* ... to here */
+    int resizing;                /* the window changes size for the bar: not the user's resize (vslop.c's WM_SIZE) */
+    int in_loop;                 /* in the menu's modal loop */
+    int loop_host;               /* the host key went down inside it (a tap there leaves the menu) */
+    int eat_esc_up;              /* Esc hid the bar: its key-up is not the guest's either */
+    HHOOK filter;                /* WH_MSGFILTER while in the menu's loop */
+    DWORD hint_until;            /* GetTickCount(): the title's hint until then */
     /* tests (tests/test_vmwin_win.c) */
     int test_click;              /* the confirm dialog's button to click as it opens; 0: the user picks */
     int no_taskdialog;
     int no_keystate;             /* posted key messages: GetKeyState does not know the host key */
+    int no_menuloop;             /* a tap shows the bar without entering the menu's loop */
+    int taps;                    /* taps that opened the menu (loop or pop-up) */
     int (*msgbox)(HWND, const wchar_t *, const wchar_t *, UINT);
     int asked;                   /* questions asked */
 } vmw;
@@ -153,15 +185,101 @@ static void vmwin_update(HMENU m)
 #undef VMW_CK
 }
 
-static void vmwin_init(HWND h, const VmwOps *ops)
+/* MENU: UI_MENU_AUTO (the bar hidden until a tap) or UI_MENU_ALWAYS. The
+ * window should have been made for that: AdjustWindowRect(..., always). */
+static void vmwin_init(HWND h, const VmwOps *ops, int menu)
 {
     vmw.ops = ops;
     if (!vmw.msgbox) vmw.msgbox = vmw_msgbox_real;
     ui_hostkey_reset(&vmw.hk);
+    vmw.always = menu == UI_MENU_ALWAYS;
+    vmw.tapped = vmw.shift = 0;
+    vmw.hint_until = GetTickCount() + VMW_HINT_MS;
     vmw.bar = CreateMenu();
     if (!vmw.bar) return;
     vmwin_build(vmw.bar, 1);
-    SetMenu(h, vmw.bar);
+    SetMenu(h, vmw.always ? vmw.bar : NULL);
+}
+
+/* 1: the title should end in "Right Ctrl: menu" (the bar is hidden; the
+ * first seconds after start) */
+static int vmwin_hint(void)
+{
+    return !vmw.always && !vmw.fullscreen && !vmw.tapped && (LONG)(vmw.hint_until - GetTickCount()) > 0;
+}
+
+/* Show or hide the menu bar, the picture (the client area) keeping its
+ * size: the window grows or shrinks by the bar's height. Growing, it moves
+ * up if its bottom would leave the work area; hiding, it moves back down
+ * if the user has not moved it meanwhile. */
+static void vmwin_bar(HWND h, int on)
+{
+    if (!vmw.bar || vmw.fullscreen) return;
+    if (!on == !GetMenu(h)) return;
+    RECT c0, c1, wr;
+    GetClientRect(h, &c0);
+    GetWindowRect(h, &wr);
+    vmw.resizing++;
+    SetMenu(h, on ? vmw.bar : NULL);
+    if (!IsZoomed(h) && !IsIconic(h)) {
+        GetClientRect(h, &c1);
+        int dy = (c0.bottom - c0.top) - (c1.bottom - c1.top), top = wr.top;
+        int ht = wr.bottom - wr.top + dy;
+        if (on) {
+            MONITORINFO mi;
+            memset(&mi, 0, sizeof mi);
+            mi.cbSize = sizeof mi;
+            if (GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi) && wr.top + ht > mi.rcWork.bottom)
+                top = mi.rcWork.bottom - ht < mi.rcWork.top ? mi.rcWork.top : mi.rcWork.bottom - ht;
+            if (top > wr.top) top = wr.top;
+            vmw.shift = wr.top - top;
+            vmw.shown_top = top;
+        } else {
+            if (vmw.shift && wr.top == vmw.shown_top) top = wr.top + vmw.shift;
+            vmw.shift = 0;
+        }
+        if (dy || top != wr.top)
+            SetWindowPos(h, NULL, wr.left, top, wr.right - wr.left, ht, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
+    vmw.resizing--;
+}
+
+/* Hide the bar a tap showed (-menu auto); nothing otherwise */
+static void vmwin_untap(HWND h)
+{
+    if (!vmw.tapped) return;
+    vmw.tapped = 0;
+    if (!vmw.always) vmwin_bar(h, 0);
+}
+
+/* The menu's modal loop: the host key tapped there leaves the menu */
+static LRESULT CALLBACK vmw_filter(int code, WPARAM w, LPARAM l)
+{
+    MSG *m = (MSG *)l;
+    if (code == MSGF_MENU && m) {
+        int host = (m->wParam == VK_CONTROL && ((m->lParam >> 24) & 1)) || m->wParam == VK_RCONTROL;
+        if (m->message == WM_KEYDOWN || m->message == WM_SYSKEYDOWN) {
+            if (host) { if (!((m->lParam >> 30) & 1)) vmw.loop_host = 1; return 1; }
+            vmw.loop_host = 0;
+        } else if ((m->message == WM_KEYUP || m->message == WM_SYSKEYUP) && host) {
+            if (vmw.loop_host) EndMenu();
+            vmw.loop_host = 0;
+            return 1;
+        }
+    }
+    return CallNextHookEx(vmw.filter, code, w, l);
+}
+
+/* The host key tapped alone: the mouse released (vslop.c), the menu open
+ * for the keyboard - the bar's, or in full screen the pop-up */
+static void vmwin_tap(HWND h)
+{
+    if (vmw.ops && vmw.ops->cmd) vmw.ops->cmd(h, VMC_RELEASE_MOUSE);
+    if (vmw.tapped) { vmwin_untap(h); return; }   /* the bar showed without the loop: the tap hides it */
+    vmw.taps++;
+    if (vmw.fullscreen) { PostMessageW(h, WM_COMMAND, (WPARAM)VMW_ID(VMC_MENU), 0); return; }   /* the pop-up, outside the key's message */
+    if (!vmw.always) { vmw.tapped = 1; vmwin_bar(h, 1); }
+    if (!vmw.no_menuloop) PostMessageW(h, WM_SYSCOMMAND, SC_KEYMENU, 0);   /* as Alt: the first menu highlighted */
 }
 
 /* ---- asking first
@@ -248,8 +366,9 @@ static void vmwin_shortcuts(HWND h)
     }
     if (o > 0 && o < 2300)
         _snwprintf(t + o, (size_t)(2399 - o),
-                   L"\n%hs alone: release the mouse.\n\nEvery other key goes to the guest: F11, F12, Alt, Alt+F4, "
-                   L"Ctrl+Shift+V and the like. Alt and F10 do not open this window's menu; %hs+Home does.\n"
+                   L"\n%hs alone (pressed and let go): the menu bar, open for the arrow keys; Esc or %hs "
+                   L"again hides it. It also releases a captured mouse.\n\nEvery other key goes to the guest: F11, "
+                   L"F12, Alt, Alt+F4, Ctrl+Shift+V and the like. Alt and F10 do not open this window's menu.\n"
                    L"Click the picture to capture the mouse (not needed once the guest has a USB or virtio tablet).",
                    UI_HOSTKEY_NAME, UI_HOSTKEY_NAME);
     t[2399] = 0;
@@ -301,6 +420,7 @@ static void vmwin_fullscreen(HWND h, int on)
             !GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi)) return;
         vmw.style = GetWindowLongPtrW(h, GWL_STYLE);
         vmw.fullscreen = 1;
+        vmw.tapped = 0;
         SetMenu(h, NULL);
         SetWindowLongPtrW(h, GWL_STYLE, (vmw.style & ~(LONG_PTR)WS_OVERLAPPEDWINDOW) | WS_POPUP);
         SetWindowPos(h, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
@@ -310,7 +430,7 @@ static void vmwin_fullscreen(HWND h, int on)
     } else {
         vmw.fullscreen = 0;
         SetWindowLongPtrW(h, GWL_STYLE, vmw.style);
-        SetMenu(h, vmw.bar);
+        SetMenu(h, vmw.always ? vmw.bar : NULL);
         SetWindowPlacement(h, &vmw.wp);
         SetWindowPos(h, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
     }
@@ -321,7 +441,7 @@ static void vmwin_fullscreen(HWND h, int on)
 static void vmwin_paint(HDC dc)
 {
     if (!vmw.fullscreen || GetTickCount() - vmw.fs_since >= 4000) return;
-    static const wchar_t t[] = L" Full screen: " UI_HOSTKEY_NAME L"+F leaves, " UI_HOSTKEY_NAME L"+Home shows the menu ";
+    static const wchar_t t[] = L" Full screen: " UI_HOSTKEY_NAME L"+F leaves, " UI_HOSTKEY_NAME L" alone shows the menu ";
     SetBkMode(dc, OPAQUE);
     SetBkColor(dc, RGB(255, 255, 225));
     SetTextColor(dc, RGB(0, 0, 0));
@@ -330,7 +450,7 @@ static void vmwin_paint(HDC dc)
     SelectObject(dc, old);
 }
 
-/* ---- the menu as a pop-up (Right Ctrl+Home; the only way in full screen) */
+/* ---- the menu as a pop-up (Right Ctrl+Home; in full screen the tap too) */
 static void vmwin_popup(HWND h)
 {
     HMENU m = CreatePopupMenu();
@@ -349,6 +469,7 @@ static int vmwin_command(HWND h, int id)
 {
     int cmd = id - VMW_ID0;
     if (cmd <= VMC_NONE || cmd >= VMC_COUNT) return 0;
+    vmwin_untap(h);   /* a command from the tapped-open bar: the bar goes first (Fit, full screen see the window without it) */
     if (ui_cmd_asks(cmd) && !vmwin_confirm(h, cmd)) return 1;
     switch (cmd) {
     case VMC_FULLSCREEN: vmwin_fullscreen(h, !vmw.fullscreen); break;
@@ -379,7 +500,7 @@ static int vmwin_key(HWND h, UINT m, WPARAM w, LPARAM l)
     int id = (int)((l >> 16) & 0xFF) | ext << 8;
     int r = ui_hostkey(&vmw.hk, host, key, id, down, down && ((l >> 30) & 1));
     if (r == UI_HK_PASS) return 0;
-    if (r == VMC_RELEASE_MOUSE) { if (vmw.ops && vmw.ops->cmd) vmw.ops->cmd(h, VMC_RELEASE_MOUSE); }
+    if (r == VMC_RELEASE_MOUSE) vmwin_tap(h);
     else if (r > 0) PostMessageW(h, WM_COMMAND, (WPARAM)VMW_ID(r), 0);
     return 1;
 }
@@ -390,7 +511,23 @@ static int vmwin_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res)
 {
     *res = 0;
     if (vmwin_key(h, m, w, l)) return 1;
+    if (m == WM_KEYUP && w == VK_ESCAPE && vmw.eat_esc_up) { vmw.eat_esc_up = 0; return 1; }
+    if (vmw.tapped && !vmw.in_loop) {   /* the bar shows outside the menu's loop: Esc or a click hides it */
+        if (m == WM_KEYDOWN && w == VK_ESCAPE) { vmwin_untap(h); vmw.eat_esc_up = 1; return 1; }
+        if (m == WM_LBUTTONDOWN || m == WM_RBUTTONDOWN || m == WM_MBUTTONDOWN) { vmwin_untap(h); return 1; }
+    }
     switch (m) {
+    case WM_ENTERMENULOOP:
+        vmw.in_loop++;
+        vmw.loop_host = 0;
+        if (!vmw.filter) vmw.filter = SetWindowsHookExW(WH_MSGFILTER, vmw_filter, NULL, GetCurrentThreadId());
+        return 0;
+    case WM_EXITMENULOOP:
+        if (vmw.in_loop > 0) vmw.in_loop--;
+        if (!vmw.in_loop && vmw.filter) { UnhookWindowsHookEx(vmw.filter); vmw.filter = NULL; }
+        if (!w && vmw.tapped) PostMessageW(h, VMW_MSG_HIDE, 0, 0);   /* the bar's loop is over: hide it once it has unwound */
+        return 0;
+    case VMW_MSG_HIDE: if (!vmw.in_loop) vmwin_untap(h); return 1;
     case WM_COMMAND:
         if (HIWORD(w) == 0 || HIWORD(w) == 1) return vmwin_command(h, LOWORD(w));
         return 0;

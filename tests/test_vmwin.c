@@ -2,7 +2,7 @@
 /*
  * test_vmwin.c - src/ui_vmwin.h, the VM window's platform-free part: the
  * host key (Right Ctrl) and what it eats, the commands its chords give,
- * asking by pressing twice (SDL), the VM's name and the title. Run by
+ * asking by pressing twice (SDL), the VM's name and the title, -menu. Run by
  * tests/test_vmwin.sh.
  */
 #include <stdio.h>
@@ -101,6 +101,17 @@ int main(void)
     ut.note = " - shutting down";
     ui_title(&ut, t, sizeof t);
     CHECK(strstr(t, "vslop - press Right Ctrl+R again within 5 s to RESET") == t && strstr(t, "shutting down"), "asking: %s", t);
+    memset(&ut, 0, sizeof ut);
+    ut.name = "DEV";
+    ut.menu_hint = 1;
+    ui_title(&ut, t, sizeof t);
+    CHECK(!strcmp(t, "DEV - vslop - Right Ctrl: menu"), "menu hint: %s", t);
+    ut.mouse_cap = 1;
+    ui_title(&ut, t, sizeof t);
+    CHECK(!strstr(t, ": menu") && strstr(t, "Right Ctrl releases"), "captured: the capture's note instead: %s", t);
+    /* -menu */
+    CHECK(ui_menu_parse("auto") == UI_MENU_AUTO && ui_menu_parse("always") == UI_MENU_ALWAYS, "-menu auto|always");
+    CHECK(ui_menu_parse("on") < 0 && ui_menu_parse("") < 0 && ui_menu_parse(NULL) < 0, "-menu: others refused");
     ui_title(&ut, t, 10);
     CHECK(strlen(t) == 9, "short buffer");
     printf("%s: vmwin (host key, chords, asking twice, name, title): %d checks\n", fails ? "FAIL" : "PASS", checks);

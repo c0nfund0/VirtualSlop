@@ -17,6 +17,13 @@
  * know it; Alt (menus in DOS and Windows programs) and the F keys (F11:
  * browser full screen, Windows setup) stay the guest's.
  *
+ * The Windows window's menu bar (owner, 2026-12-19: "show only when the
+ * Ctrl key is pressed"): hidden by default (-menu auto), the window is the
+ * title bar and the picture; the host key tapped alone shows it and opens
+ * it for the keyboard (src/vmwin_win.h). -menu always keeps it shown
+ * (ui_menu_parse()). The title says "Right Ctrl: menu" for the first
+ * seconds (UiTitle.menu_hint).
+ *
  * Reset and Power off ask first (ui_cmd_asks()): Windows with a dialog
  * whose default is Cancel; SDL, which cannot show one (its window runs on
  * CPU 0's thread with the lock held), with a second press: the title says
@@ -87,6 +94,19 @@ static inline const char *ui_hostkey_of(int cmd)
         }
     return "";
 }
+/* -menu / "menu =": 0 auto (the menu bar only after a host-key tap), 1
+ * always (shown, as before 2026-12-19), -1 neither */
+#define UI_MENU_AUTO 0
+#define UI_MENU_ALWAYS 1
+static inline int ui_menu_parse(const char *v)
+{
+    if (!v) return -1;
+    if (!strcmp(v, "auto")) return UI_MENU_AUTO;
+    if (!strcmp(v, "always")) return UI_MENU_ALWAYS;
+    return -1;
+}
+#define UI_MENU_HINT " - " UI_HOSTKEY_NAME ": menu"
+
 /* Commands that ask before they run */
 static inline int ui_cmd_asks(int cmd) { return cmd == VMC_RESET || cmd == VMC_POWEROFF; }
 
@@ -199,6 +219,7 @@ typedef struct {
     const char *note;        /* " - shutting down (...)" or "" */
     int asking;              /* a command waiting for its second press (SDL) */
     int recording;           /* host_record.h: "[REC] " in front */
+    int menu_hint;           /* the hidden menu bar: UI_MENU_HINT at the end (first seconds) */
 } UiTitle;
 
 static inline void ui_title(const UiTitle *t, char *out, size_t n)
@@ -214,6 +235,7 @@ static inline void ui_title(const UiTitle *t, char *out, size_t n)
     if (t->asking == VMC_RESET) UI_T_ADD(" - press " UI_HOSTKEY_NAME "+R again within 5 s to RESET the machine");
     if (t->note) UI_T_ADD("%s", t->note);
     if (t->mouse_cap && !t->crashed) UI_T_ADD(" - mouse captured (" UI_HOSTKEY_NAME " releases)");
+    else if (t->menu_hint) UI_T_ADD("%s", UI_MENU_HINT);
 #undef UI_T_ADD
 }
 

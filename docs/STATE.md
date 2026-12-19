@@ -866,6 +866,33 @@ Device status in one line each (Linux/KVM):
   dialogs, full screen, snapshot/screenshot/send-files from the menu (the
   file dialog under the sandbox's mitigations), F11 inside a Windows guest,
   the MSVC build's rc with the generated header.
+  The menu bar hidden until asked for (2026-12-19, owner: "show only
+  when the Ctrl key is pressed"): `-menu auto|always` (default auto;
+  vm.cfg `menu`; manager Settings > General checkbox). Auto: no bar at
+  start, the title ends in "Right Ctrl: menu" for 8 s (UiTitle.menu_hint);
+  Right Ctrl tapped alone releases the mouse, shows the bar and enters
+  the menu's loop for the keyboard (WM_SYSCOMMAND SC_KEYMENU, as Alt in
+  Explorer); leaving the loop (Esc, a command, a click elsewhere, the tap
+  again - seen by a WH_MSGFILTER hook inside the loop) hides it; outside
+  the loop Esc and a click into the picture hide it too. vmwin_bar()
+  grows/shrinks the window by the bar's height so the client area (the
+  picture) keeps its size, moves it up if its bottom would leave the work
+  area and back down after; a maximized window cannot grow (the picture
+  shrinks a little meanwhile). vslop.c's WM_SIZE ignores these resizes
+  (vmw.resizing: not the user's size). Full screen: the tap opens the
+  pop-up (as Right Ctrl+Home). Chords never show the bar. Always: the bar
+  as before, the tap opens it for the keyboard. Tests: test_vmwin_win.c
+  under Wine (hidden at start, title hint, tap shows/hides, client size
+  unchanged and window taller, Esc and click hide, Esc's key-up eaten,
+  chords do not show it, a command hides it first, moved up at the
+  screen's bottom and back, the real menu loop entered by the tap and left
+  by Esc and by a second tap, full screen's pop-up, `-menu always`;
+  pictures vmwin_window, vmwin_menu_tapped, vmwin_menu_keyboard,
+  vmwin_always), test_vmwin.c (title hint, ui_menu_parse), the manager's
+  selftest (checkbox saves `menu = always`). **Never run on WHP:** all
+  of it - SC_KEYMENU's menu mode and the filter hook on real Windows,
+  the resize with DPI scaling and a wrapped menu bar, the WM_SIZE guard
+  with virtio-gpu's resize requests.
 - Crashed state (2026-12-19, WP-G, branch wp-g-exits; SEC-009): what
   the guest or a failing hypervisor call can cause during the run no
   longer ends vslop. `crash()` in each platform file (unknown exits, KVM
