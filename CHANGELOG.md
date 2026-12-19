@@ -45,6 +45,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
   memory for it. A read that fails part-way through the RAM leaves the
   machine stopped as crashed (reset it).
 
+### Fixed
+- vslop-manager's update dialog showed an empty notes box for every real
+  release: notes longer than 2047 characters (0.2.1's are 6690) did not fit
+  the text helper's buffer, and Windows then converts nothing.
+
+
 ### Security
 - The TPM's state file (`-tpm`, or the default DISK.tpm) is written at
   most once a second, at once before a snapshot, and at exit, instead of in
