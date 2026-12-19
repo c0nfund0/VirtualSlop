@@ -35,6 +35,17 @@ static int fake_snapshot(int argc, char **argv)
     for (int i = 0; i < argc; i++) { strcat(snap_args, i ? "|" : ""); strncat(snap_args, argv[i], 100); }
     return 7;
 }
+/* the control pipe of a running VM, as the live snapshot commands use it */
+static int ctl_calls, ctl_ret = 1; static char ctl_cmd[4200], ctl_id[200];
+static int fake_ctl(const char *id, const char *cmd, char *reply, size_t replyn, char *err, size_t errn)
+{
+    ctl_calls++;
+    snprintf(ctl_id, sizeof ctl_id, "%s", id);
+    snprintf(ctl_cmd, sizeof ctl_cmd, "%s", cmd);
+    if (ctl_ret > 0) snprintf(reply, replyn, "took snapshot");
+    else if (!ctl_ret) snprintf(err, errn, "snapshot take: refused here");
+    return ctl_ret;
+}
 /* run a command, its stdout into out */
 static int run(VmlibHost *h, char *out, size_t n, ...)
 {
@@ -201,7 +212,26 @@ int main(void)
     vl_find(&c, "Ünicode \"q\"", &one, err, sizeof err);
     CHECK(vl_disk_busy(&c, &one, err, sizeof err) && strstr(err, "is in use by the running VM"), "disk busy: %s", err);
     rc = run(&h, out, sizeof out, "snapshot", "alpha", "take", "x", NULL);
-    CHECK(rc == 1 && snap_calls == 1, "snapshot take refused while running");
+    CHECK(rc == 1 && snap_calls == 1, "snapshot take while running, no control pipe: refused");
+    /* live snapshots: take and restore through the control pipe; the rest refused */
+    h.ctl = fake_ctl;
+    rc = run(&h, out, sizeof out, "snapshot", "alpha", "take", "my snap", "-note", "50% done\\nok", NULL);
+    CHECK(rc == 0 && ctl_calls == 1 && snap_calls == 1 && !strcmp(ctl_id, "Alpha") &&
+          !strcmp(ctl_cmd, "snapshot take my%20snap 50%25%20done\\nok") && strstr(out, "took snapshot"), "live take: %s / %s", ctl_cmd, out);
+    rc = run(&h, out, sizeof out, "snapshot", "alpha", "restore", "my snap", "-keep", "before\tit", NULL);
+    CHECK(rc == 0 && ctl_calls == 2 && !strcmp(ctl_cmd, "snapshot restore my%20snap before%09it"), "live restore -keep: %s", ctl_cmd);
+    rc = run(&h, out, sizeof out, "snapshot", "alpha", "delete", "my snap", NULL);
+    CHECK(rc == 1 && ctl_calls == 2 && snap_calls == 1, "delete while running: refused");
+    rc = run(&h, out, sizeof out, "snapshot", "alpha", "take", "a", "-keep", "b", NULL);
+    CHECK(rc == 1 && ctl_calls == 2, "take -keep: usage");
+    ctl_ret = 0;
+    rc = run(&h, out, sizeof out, "snapshot", "alpha", "take", "z", NULL);
+    CHECK(rc == 1 && ctl_calls == 3, "the VM's refusal: exit 1");
+    char longn[1200];
+    memset(longn, ' ', sizeof longn - 1); longn[sizeof longn - 1] = 0;
+    rc = run(&h, out, sizeof out, "snapshot", "alpha", "take", longn, NULL);
+    CHECK(rc == 1 && ctl_calls == 3, "a name too long to encode: refused before the pipe");
+    h.ctl = vlp_ctl;
     rc = run(&h, out, sizeof out, "snapshot", "alpha", "list", NULL);
     CHECK(rc == 7 && snap_calls == 2, "snapshot list while running");
     put("lib/Alpha/running.pid", "1 12345\n");   /* a stale file: PID 1 started at another time */
