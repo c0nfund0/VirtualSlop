@@ -144,9 +144,13 @@ static int ask(HWND owner, UINT flags, const char *fmt, ...)
     u2w(b, w, 2048);
     return MessageBoxW(owner, w, L"VirtualSlop VM Manager", flags);
 }
+static char g_st_said[300];   /* --selftest: the last note, for the watchdog */
 static void say(const char *fmt, ...)
 {
     va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g_st_said, sizeof g_st_said, fmt, ap);
+    va_end(ap);
     va_start(ap, fmt);
     vprintf(fmt, ap);
     va_end(ap);
@@ -2820,7 +2824,8 @@ static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 }
 
 /* ------------------------------------------------------- self-test */
-#define ST(c, ...) do { g_st_checks++; if (!(c)) { g_st_fail++; printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); fflush(stdout); } } while (0)
+static volatile int g_st_line;   /* the last check reached, for the watchdog */
+#define ST(c, ...) do { g_st_checks++; g_st_line = __LINE__; if (!(c)) { g_st_fail++; printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); fflush(stdout); } } while (0)
 
 static void pump(int ms, int (*done)(void))
 {
@@ -2961,6 +2966,19 @@ static DWORD WINAPI st_ctl_srv(LPVOID p)
         else break;
     }
     closesocket(s);
+    return 0;
+}
+
+/* --selftest's watchdog: a step that blocks (a dialog nobody answers, a
+ * shell call that waits) ends the run with where it stopped, instead of
+ * CI's job running into its own time limit with nothing printed */
+static DWORD WINAPI st_watchdog(LPVOID arg)
+{
+    (void)arg;
+    Sleep(15 * 60 * 1000);
+    printf("selftest: FAIL timed out after 15 minutes; the last check reached was at line %d, the last note: %s\n", g_st_line, g_st_said);
+    fflush(stdout);
+    ExitProcess(3);
     return 0;
 }
 
@@ -3882,6 +3900,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
             setvbuf(stdout, NULL, _IONBF, 0);
         } else if (AttachConsole(ATTACH_PARENT_PROCESS)) { freopen("CONOUT$", "w", stdout); freopen("CONOUT$", "w", stderr); }
         g_selftest = 1;
+        HANDLE wd = CreateThread(NULL, 0, st_watchdog, NULL, 0, NULL);
+        if (wd) CloseHandle(wd);
         int r = selftest(st_lib);
         fflush(stdout);
         return r;
