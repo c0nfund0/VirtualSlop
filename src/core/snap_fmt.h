@@ -160,6 +160,7 @@ int snap_fail(const char *fmt, ...);
 #define SNAP_T_VIN  SNAP_TAG4('V', 'I', 'N', '0')   /* virtio-input (-virtio-input); optional section */
 #define SNAP_T_VBLK SNAP_TAG4('V', 'B', 'K', '0')   /* virtio-blk (-hd-bus virtio); optional section */
 #define SNAP_T_HDA  SNAP_TAG4('H', 'D', 'A', '0')   /* HD Audio (-audio); optional section */
+#define SNAP_T_VNET SNAP_TAG4('V', 'N', 'T', '0')   /* every network card (-net, -nic), virtio-net's transport; optional */
 void snap_pbytes(SnapBuf *b, const void *p, uint32_t n);
 int snap_gfixed(SnapRd *r, void *d, uint32_t n);
 

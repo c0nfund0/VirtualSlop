@@ -3,8 +3,8 @@
  * fuzz_snapshot.c - libFuzzer harness for the snapshot loader
  * (src/core/vslop_snap.c, src/core/vslop_snap_dev.c: snap_apply()) on the machine
  * model with no hypervisor (tests/control_stub.h): every device the
- * loader knows is in the machine (AHCI, USB, virtio-gpu; the network card
- * only where the stub links it).
+ * loader knows is in the machine (AHCI, USB, virtio-gpu; two network
+ * cards, the first a running virtio-net).
  *
  * A snapshot file is untrusted input once it sits on disk. Two shapes of
  * input, by the first byte:
@@ -30,6 +30,10 @@ static void setup(void)
     legacy_devices_register();
     pci_reset();
     pci_bios_place();
+    static PciFn vnet_fn;   /* card 0: a virtio-net card with its driver running; card 1 (-nic) another */
+    g_net = 1; g_net_virtio = 1; net_nextra = 1; net_cards[1].virtio = 1;
+    vn.v.pci = &vnet_fn; vn.v.nq = 2; vn.v.q[0].max_size = vn.v.q[1].max_size = 256;
+    vn.v.status = 0x0F; vn.v.q[0].size = vn.v.q[1].size = 256; vn.v.q[0].enabled = vn.v.q[1].enabled = 1;
     g_ncpu = 2;
     stub_cpu[0].lapic_n = 1024; stub_cpu[0].xsave_n = 4096; stub_cpu[0].nmsr = 3;
     stub_cpu[0].msr_idx[0] = 0x10; stub_cpu[0].msr_idx[1] = 0x1B; stub_cpu[0].msr_idx[2] = 0xC0000080u;

@@ -330,3 +330,71 @@ static void virtio_net_register_one(int card)
     virtio_register(v);
     pci_add_device(vnet_pci_adders[card]);
 }
+
+/* ---------------------------------------------------------- snapshot
+ * Every card in card order: u8 count, then per card u8 virtio; a virtio
+ * card adds u8 present, its transport and u8 tx_more. Saved between
+ * kicks (the control port's pause holds every vCPU), so no packet is half
+ * done; frames the NAT holds for the guest are dropped with its
+ * connections on load. */
+void snap_save_vnet(SnapBuf *out)
+{
+    SnapBuf b = { 0 };
+    int n = net_ncards();
+    snap_pu8(&b, (uint8_t)n);
+    for (int i = 0; i < n && i < NET_CARDS; i++) {
+        const struct vn_state *s = vn_all[i];
+        int virt = net_card_virtio(i);
+        snap_pu8(&b, (uint8_t)virt);
+        if (!virt) continue;
+        snap_pu8(&b, (uint8_t)(s->v.pci != NULL));
+        if (!s->v.pci) continue;
+        snap_put_vio(&b, &s->v);
+        snap_pu8(&b, (uint8_t)(s->tx_more != 0));
+    }
+    snap_section(out, SNAP_T_VNET, &b);
+}
+int snap_load_vnet(SnapRd *r, int apply)
+{
+    uint8_t n;
+    if (!snap_gu8(r, &n)) return 0;
+    if (n != net_ncards())
+        return snap_fail("the snapshot was taken with %u network card(s); this machine has %d (-net, -nic)", n, net_ncards());
+    VirtioDev *t = (VirtioDev *)malloc(NET_CARDS * sizeof *t);
+    if (!t) return snap_fail("out of memory");
+    uint8_t has[NET_CARDS] = { 0 }, more[NET_CARDS] = { 0 };
+    int ok = 1;
+    for (int i = 0; ok && i < n; i++) {
+        uint8_t virt, present;
+        const struct vn_state *s = vn_all[i];
+        if (!snap_gu8(r, &virt)) { ok = 0; break; }
+        if (virt != (uint8_t)net_card_virtio(i)) {
+            ok = snap_fail("network card %d was %s in the snapshot; here it is %s", i, virt ? "virtio-net" : "an e1000e",
+                           virt ? "an e1000e" : "virtio-net");
+            break;
+        }
+        if (!virt) continue;
+        ok = snap_gu8(r, &present) && present == (s->v.pci != NULL);
+        if (ok && present) ok = snap_get_vio(r, &t[i], &s->v) && snap_gu8(r, &more[i]);
+        has[i] = present;
+    }
+    if (ok && apply) {
+        LOCK();
+        for (int i = 0; i < n; i++) {
+            if (!has[i]) continue;
+            snap_vio_apply(&vn_all[i]->v, &t[i]);
+            vn_all[i]->tx_more = more[i] != 0;
+        }
+        UNLOCK();
+    }
+    free(t);
+    return ok;
+}
+const char *snap_vnet_needed(void)
+{
+    if (net_ncards() > 1) return "the snapshot was taken by an older vslop with one network card; this machine has more (-nic)";
+    if (net_ncards() && net_card_virtio(0))
+        return "the snapshot was taken by an older vslop, which did not save virtio-net cards; this machine has one "
+               "(start it with -net user,model=e1000e if the snapshot was taken that way)";
+    return NULL;
+}

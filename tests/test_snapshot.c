@@ -463,16 +463,6 @@ static void test_save_refusals(void)
     CHECK(snap_build(&b), "idle virtio-fs share allowed: %s", snap_err);
     free(b.p);
     vfs_shares[0] = NULL; vfs_nshares = 0;
-    {   /* virtio-net is not saved yet: refused while its driver runs */
-        PciFn fake;
-        memset(&fake, 0, sizeof fake);
-        vn.v.pci = &fake; vn.v.status = 0x0F;
-        CHECK(!snap_build(&b) && strstr(snap_err, "virtio-net"), "virtio-net in use refused: %s", snap_err);
-        vn.v.status = 0;
-        CHECK(snap_build(&b), "virtio-net with no driver allowed: %s", snap_err);
-        free(b.p);
-        vn.v.pci = NULL;
-    }
     stub_path_exists = 1;
     CHECK(!snap_save("exists.bin") && strstr(snap_err, "exists"), "an existing file is never replaced: %s", snap_err);
     stub_path_exists = 0;
@@ -582,6 +572,49 @@ static void test_vgpu_roundtrip(void)
     vgpu.v.status = 0; vgpu.cur_on = 0;
 }
 
+/* Network cards (0.3): a running virtio-net card and a second card
+ * (-nic) are saved and come back; a machine with other cards, or a
+ * snapshot from before VNT0 on a virtio-net machine, is refused. */
+static void test_vnet_roundtrip(void)
+{
+    static PciFn fake;
+    int saved_net = g_net, saved_virt = g_net_virtio;
+    g_net = 1; g_net_virtio = 1;
+    vn.v.pci = &fake; vn.v.nq = 2;
+    vn.v.q[0].max_size = vn.v.q[1].max_size = 256;
+    vn.v.status = 0x0F; vn.v.drv_features = 0x1234;
+    vn.v.q[1].size = 256; vn.v.q[1].enabled = 1; vn.v.q[1].desc = 0x10000; vn.v.q[1].last_avail = 77;
+    vn.tx_more = 1;
+    SnapBuf b;
+    CHECK(snap_build(&b), "a running virtio-net card is saved: %s", snap_err);
+    vn.v.status = 0; vn.v.drv_features = 0; memset(vn.v.q, 0, sizeof vn.v.q);
+    vn.v.q[0].max_size = vn.v.q[1].max_size = 256;
+    vn.tx_more = 0;
+    CHECK(snap_apply(b.p, b.n), "and loaded: %s", snap_err);
+    CHECK(vn.v.status == 0x0F && vn.v.drv_features == 0x1234 && vn.v.q[1].desc == 0x10000 &&
+          vn.v.q[1].last_avail == 77 && vn.v.q[1].enabled && vn.tx_more == 1, "its transport came back");
+    g_net_virtio = 0;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "card 0"), "an e1000e machine refuses it: %s", snap_err);
+    g_net_virtio = 1;
+    net_nextra = 1; net_cards[1].virtio = 0;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "network card"), "a machine with two cards refuses it: %s", snap_err);
+    SnapBuf b2;
+    CHECK(snap_build(&b2), "two cards are saved: %s", snap_err);
+    net_nextra = 0;
+    CHECK(!snap_apply(b2.p, b2.n) && strstr(snap_err, "2 network card"), "and refused on one card: %s", snap_err);
+    net_nextra = 1;
+    CHECK(snap_apply(b2.p, b2.n), "and loaded on two: %s", snap_err);
+    net_nextra = 0;
+    free(b2.p);
+    /* a snapshot without VNT0 (as 0.2 wrote them): the tag renamed */
+    for (size_t i = b.n - 4; i > 0; i--)   /* from the end: past RAM's bytes */
+        if (!memcmp(b.p + i, "VNT0", 4)) { memcpy(b.p + i, "XXX0", 4); break; }
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "older vslop"), "an older snapshot on a virtio-net machine is refused: %s", snap_err);
+    free(b.p);
+    memset(&vn.v, 0, sizeof vn.v); vn.tx_more = 0;
+    g_net = saved_net; g_net_virtio = saved_virt;
+}
+
 int main(void)
 {
     stub_machine(0);
@@ -604,6 +637,7 @@ int main(void)
     test_mutations();
     test_vgpu_roundtrip();
     test_fwvars_roundtrip();
+    test_vnet_roundtrip();
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }
