@@ -13,6 +13,13 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- Disk snapshots of a powered-off VM: `vslop -snapshot VM
+  list|take|restore|delete|repair` and a Snapshots window in
+  vslop-manager (tree, details, Take, Restore with "keep the current
+  state", Delete; off while the VM runs). Overlays are VirtualBox
+  differencing `.vdi` files in the VM's `Snapshots` folder, the list is
+  the new `snapshots.cfg`, vm.cfg is not changed. Every operation is
+  ordered to survive a crash; delete merges and checks free space first.
 - vslop-manager's new look: a toolbar with its own drawn icons, the VM list
   with a tile per guest type and a state dot, a details pane; Settings in
   pages (General, System, Display, Storage, Network, Shared folders,

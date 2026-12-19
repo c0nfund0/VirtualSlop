@@ -10,6 +10,8 @@
 #define IDD_NIC         106
 #define IDD_SHARE       107
 #define IDD_IMPORT      108
+#define IDD_SNAPS       109   /* the Snapshots window (manager_snap_win.h) */
+#define IDD_SNAPTAKE    110
 
 /* main window */
 #define IDC_LIST        1000
@@ -31,6 +33,7 @@
 #define IDC_REC         1016   /* start/stop recording it */
 #define IDC_TOOLBAR     1017
 #define IDC_DETAILS     1018
+#define IDC_SNAPS       1019   /* toolbar: Snapshots */
 
 /* new VM */
 #define IDC_NAME        1100
@@ -152,3 +155,13 @@
 /* preferences */
 #define IDC_LIBRARY     1400
 #define IDC_LIB_BROWSE  1401
+
+/* snapshots (manager_snap_win.h) */
+#define IDC_SN_TREE     1950
+#define IDC_SN_INFO     1951
+#define IDC_SN_TAKE     1952
+#define IDC_SN_RESTORE  1953
+#define IDC_SN_DELETE   1954
+#define IDC_SN_REASON   1955
+#define IDC_SN_NAME     1956
+#define IDC_SN_NOTE     1957

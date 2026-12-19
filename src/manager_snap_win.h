@@ -1,0 +1,405 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * manager_snap_win.h - the manager's Snapshots window (toolbar button
+ * "Snapshots"), included by src/manager_win.c (one translation unit).
+ *
+ * Disk snapshots of a powered-off VM (src/disk/disk_snap.h): the tree of
+ * snapshots with the current state under the one it builds on, a
+ * snapshot's details, and Take / Restore / Delete. The window reads the
+ * VM's snapshots.cfg itself, with vm.cfg's lexer (cfg_lex_lim()), only to
+ * show it; every change runs `vslop.exe -snapshot DIR ...` - the same code
+ * as on the command line, so there is one implementation of the format and
+ * of the crash-safe order - in a worker thread (a delete merges images and
+ * may take minutes), the window disabled meanwhile, vslop's answer shown.
+ *
+ * While the VM runs (started by this manager, or as a service) every
+ * action is off and the window says why; vslop also refuses on its own,
+ * because a running VM holds its disks open exclusively.
+ *
+ * Restore asks first what to do with the current state's changes: keep
+ * them as a snapshot of their own ("save current state first", as
+ * VirtualBox asks), discard them, or cancel.
+ */
+
+#define SN_MAX 200
+typedef struct {
+    int id, parent;
+    char name[104], time[44], note[2004];
+    HTREEITEM item;
+} SnItem;
+typedef struct {
+    SnItem s[SN_MAX];
+    int n, current, pending, have;
+    char err[300];
+} SnList;
+
+typedef struct { SnList *l; SnItem *cur; } SnParse;
+static int sn_item(void *ctx, int line, const char *key, const char *val, char *err, size_t errn)
+{
+    SnParse *p = (SnParse *)ctx;
+    (void)line; (void)err; (void)errn;
+    if (!val) return 1;
+    if (!strcmp(key, "current")) p->l->current = atoi(val);
+    else if (!strcmp(key, "pending")) p->l->pending = 1;
+    else if (!strcmp(key, "snapshot") && p->l->n < SN_MAX) {
+        p->cur = &p->l->s[p->l->n++];
+        memset(p->cur, 0, sizeof *p->cur);
+        p->cur->id = atoi(val);
+    } else if (p->cur && !strcmp(key, "parent")) p->cur->parent = atoi(val);
+    else if (p->cur && !strcmp(key, "name")) snprintf(p->cur->name, sizeof p->cur->name, "%s", val);
+    else if (p->cur && !strcmp(key, "time")) snprintf(p->cur->time, sizeof p->cur->time, "%s", val);
+    else if (p->cur && !strcmp(key, "note")) {
+        size_t k = strlen(p->cur->note);
+        snprintf(p->cur->note + k, sizeof p->cur->note - k, "%s%s", k ? "\r\n" : "", strcmp(val, " ") ? val : "");
+    }
+    return 1;
+}
+/* the VM's snapshots.cfg, for showing (vslop checks it in full) */
+static void sn_load(const VmItem *it, SnList *l)
+{
+    memset(l, 0, sizeof *l);
+    wchar_t p[WPATH];
+    join_w(p, it->dir, L"snapshots.cfg");
+    size_t n = 0;
+    char *b = read_file_w(p, 512 * 1024, &n);
+    if (!b) return;
+    SnParse ps = { l, NULL };
+    l->have = cfg_lex_lim(b, n, 512 * 1024, 8192, sn_item, &ps, l->err, sizeof l->err);
+    free(b);
+}
+static const SnItem *sn_find(const SnList *l, int id)
+{
+    for (int i = 0; i < l->n; i++) if (l->s[i].id == id) return &l->s[i];
+    return NULL;
+}
+
+/* Why no action is possible now, or NULL. */
+static const char *sn_busy(const VmItem *it)
+{
+    if (run_find(it->dir) >= 0) return "The VM is running: power it off to take, restore or delete snapshots. (Snapshots of a running VM come in a later version.)";
+    int svc = svc_query(it);
+    if (svc >= 0 && svc != SERVICE_STOPPED) return "The VM runs as a Windows service: stop the service first.";
+    return NULL;
+}
+
+static wchar_t g_sn_vslop[WPATH];   /* the vslop.exe the window runs (--selftest: --snap-vslop) */
+typedef struct {
+    HWND dlg;
+    wchar_t cmd[8192];
+    char out[8192];
+    long code;
+} SnJob;
+#define WM_APP_SNDONE (WM_APP + 7)
+static DWORD WINAPI sn_worker(LPVOID p)
+{
+    SnJob *j = (SnJob *)p;
+    j->code = run_capture(j->cmd, j->out, sizeof j->out);   /* starts g_vslop */
+    if (j->dlg) PostMessageW(j->dlg, WM_APP_SNDONE, 0, (LPARAM)j);
+    return 0;
+}
+
+typedef struct { VmItem *it; SnList l; int busy; char last[8192]; } SnWin;
+static SnWin g_sn;
+
+static void sn_info(HWND d);
+static void sn_fill_tree(HWND d)
+{
+    HWND tv = GetDlgItem(d, IDC_SN_TREE);
+    TreeView_DeleteAllItems(tv);
+    sn_load(g_sn.it, &g_sn.l);
+    SnList *l = &g_sn.l;
+    /* parents before children: a few passes over the list */
+    int placed[SN_MAX] = { 0 }, left = l->n;
+    for (int pass = 0; pass < SN_MAX && left; pass++)
+        for (int i = 0; i < l->n; i++) {
+            if (placed[i]) continue;
+            const SnItem *par = l->s[i].parent ? sn_find(l, l->s[i].parent) : NULL;
+            if (l->s[i].parent && (!par || !par->item)) continue;
+            wchar_t t[200];
+            u2w(l->s[i].name, t, 200);
+            TVINSERTSTRUCTW is;
+            memset(&is, 0, sizeof is);
+            is.hParent = par ? par->item : TVI_ROOT;
+            is.hInsertAfter = TVI_LAST;
+            is.item.mask = TVIF_TEXT | TVIF_PARAM;
+            is.item.pszText = t;
+            is.item.lParam = l->s[i].id;
+            l->s[i].item = (HTREEITEM)SendMessageW(tv, TVM_INSERTITEMW, 0, (LPARAM)&is);
+            placed[i] = 1; left--;
+        }
+    const SnItem *cur = sn_find(l, l->current);
+    TVINSERTSTRUCTW is;
+    memset(&is, 0, sizeof is);
+    is.hParent = cur && cur->item ? cur->item : TVI_ROOT;
+    is.hInsertAfter = TVI_LAST;
+    is.item.mask = TVIF_TEXT | TVIF_PARAM | TVIF_STATE;
+    is.item.pszText = (wchar_t *)L"Current state";
+    is.item.lParam = 0;
+    is.item.state = is.item.stateMask = TVIS_BOLD;
+    HTREEITEM ci = (HTREEITEM)SendMessageW(tv, TVM_INSERTITEMW, 0, (LPARAM)&is);
+    for (int i = 0; i < l->n; i++) if (l->s[i].item) TreeView_Expand(tv, l->s[i].item, TVE_EXPAND);
+    TreeView_SelectItem(tv, ci);
+    TreeView_EnsureVisible(tv, ci);
+    sn_info(d);
+}
+/* the selected snapshot's id; 0 = the current state */
+static int sn_selected(HWND d)
+{
+    HWND tv = GetDlgItem(d, IDC_SN_TREE);
+    HTREEITEM h = TreeView_GetSelection(tv);
+    if (!h) return 0;
+    TVITEMW it;
+    memset(&it, 0, sizeof it);
+    it.mask = TVIF_PARAM;
+    it.hItem = h;
+    SendMessageW(tv, TVM_GETITEMW, 0, (LPARAM)&it);
+    return (int)it.lParam;
+}
+static void sn_info(HWND d)
+{
+    int id = sn_selected(d);
+    const SnItem *s = sn_find(&g_sn.l, id);
+    const SnItem *cur = sn_find(&g_sn.l, g_sn.l.current);
+    static char t[12000];
+    int o = 0;
+    if (!g_sn.l.have && g_sn.l.err[0]) o = snprintf(t, sizeof t, "snapshots.cfg cannot be read: %s\r\n", g_sn.l.err);
+    if (s) {
+        o += snprintf(t + o, sizeof t - (size_t)o, "%s\r\nTaken %s (#%d)%s\r\n", s->name, s->time[0] ? s->time : "(no time)", s->id,
+                      s->id == g_sn.l.current ? "; the current state builds on it" : "");
+        if (s->note[0]) o += snprintf(t + o, sizeof t - (size_t)o, "\r\n%s\r\n", s->note);
+    } else {
+        o += snprintf(t + o, sizeof t - (size_t)o, "Current state%s%s%s\r\n", cur ? ": the disks as they are now, built on \"" : ": ",
+                      cur ? cur->name : "no snapshots yet", cur ? "\"" : "");
+        o += snprintf(t + o, sizeof t - (size_t)o, "\r\nA snapshot holds the VM's disks (not CDs, not read-only disks) as they are when it is taken. "
+                      "It does not hold the running machine: take it with the VM powered off.\r\n");
+    }
+    if (g_sn.l.pending) o += snprintf(t + o, sizeof t - (size_t)o, "\r\nAn operation was interrupted; the next action finishes it.\r\n");
+    if (g_sn.last[0] && o < (int)sizeof t) snprintf(t + o, sizeof t - (size_t)o, "\r\nLast action:\r\n%s", g_sn.last);
+    /* the edit control wants \r\n */
+    static char u[16000];
+    size_t k = 0;
+    for (const char *p = t; *p && k + 2 < sizeof u; p++) {
+        if (*p == '\n' && (p == t || p[-1] != '\r')) u[k++] = '\r';
+        u[k++] = *p;
+    }
+    u[k] = 0;
+    static wchar_t w[16000];
+    u2w(u, w, 16000);
+    SetDlgItemTextW(d, IDC_SN_INFO, w);
+    const char *why = g_sn.busy ? "Working..." : sn_busy(g_sn.it);
+    set_text8(d, IDC_SN_REASON, why ? why : "");
+    EnableWindow(GetDlgItem(d, IDC_SN_TAKE), !why);
+    EnableWindow(GetDlgItem(d, IDC_SN_RESTORE), !why && s);
+    EnableWindow(GetDlgItem(d, IDC_SN_DELETE), !why && s);
+    EnableWindow(GetDlgItem(d, IDC_SN_TREE), !g_sn.busy);
+}
+
+/* Run vslop -snapshot DIR args...; in --selftest at once (with
+ * --snap-vslop's program), else in the worker thread. */
+static void sn_run(HWND d, const char *const *args, int n)
+{
+    const char *a[12];
+    char exe8[WPATH], dir8[WPATH];
+    w2u(g_sn_vslop[0] ? g_sn_vslop : g_vslop, exe8, sizeof exe8);
+    w2u(g_sn.it->dir, dir8, sizeof dir8);
+    int k = 0;
+    a[k++] = exe8; a[k++] = "-snapshot"; a[k++] = dir8;
+    for (int i = 0; i < n && k < 12; i++) a[k++] = args[i];
+    SnJob *j = (SnJob *)calloc(1, sizeof *j);
+    if (!j) return;
+    if (!build_cmdline(a, k, j->cmd, 8192)) { free(j); ask(d, MB_ICONERROR, "The command line is too long."); return; }
+    g_sn.busy = 1;
+    sn_info(d);
+    if (g_selftest) {
+        wchar_t old[WPATH];
+        wcscpy(old, g_vslop);
+        if (g_sn_vslop[0]) wcscpy(g_vslop, g_sn_vslop);
+        sn_worker(j);
+        wcscpy(g_vslop, old);
+        SendMessageW(d, WM_APP_SNDONE, 0, (LPARAM)j);
+        return;
+    }
+    j->dlg = d;
+    HANDLE th = CreateThread(NULL, 0, sn_worker, j, 0, NULL);
+    if (th) CloseHandle(th);
+    else { j->dlg = NULL; sn_worker(j); SendMessageW(d, WM_APP_SNDONE, 0, (LPARAM)j); }
+}
+static void sn_done(HWND d, SnJob *j)
+{
+    g_sn.busy = 0;
+    /* drop vslop's "vslop: snapshot: " prefixes for reading */
+    size_t k = 0;
+    for (const char *p = j->out; *p && k + 1 < sizeof g_sn.last; ) {
+        if (!strncmp(p, "vslop: snapshot: ", 17)) { p += 17; continue; }
+        if (!strncmp(p, "vslop: ", 7)) { p += 7; continue; }
+        const char *e = strchr(p, '\n');
+        size_t l = e ? (size_t)(e - p) + 1 : strlen(p);
+        char ln[600];
+        snprintf(ln, sizeof ln, "%.*s", (int)(l < 599 ? l : 599), p);
+        if (strstr(ln, " is a snapshot image: ")) { p += l; continue; }   /* vdi_open's note on each chain it opens */
+        if (k + l >= sizeof g_sn.last) l = sizeof g_sn.last - k - 1;
+        memcpy(g_sn.last + k, p, l);
+        k += l; p += l;
+    }
+    g_sn.last[k] = 0;
+    if (g_selftest) say("snapshot command: exit %ld: %s", j->code, g_sn.last);
+    if (j->code != 0) ask(d, MB_ICONWARNING, "%s", g_sn.last[0] ? g_sn.last : "vslop -snapshot failed.");
+    free(j);
+    sn_fill_tree(d);
+}
+
+typedef struct { char name[104]; char note[2004]; } SnTake;
+static INT_PTR CALLBACK sn_take_proc(HWND d, UINT m, WPARAM w, LPARAM l)
+{
+    static SnTake *t;
+    switch (m) {
+    case WM_INITDIALOG:
+        t = (SnTake *)l;
+        set_text8(d, IDC_SN_NAME, t->name);
+        SendDlgItemMessageW(d, IDC_SN_NAME, EM_LIMITTEXT, 100, 0);
+        SendDlgItemMessageW(d, IDC_SN_NOTE, EM_LIMITTEXT, 1900, 0);
+        return TRUE;
+    case WM_COMMAND:
+        if (LOWORD(w) == IDOK) {
+            get_text8(d, IDC_SN_NAME, t->name, sizeof t->name);
+            wchar_t wn[2000];
+            GetDlgItemTextW(d, IDC_SN_NOTE, wn, 2000);
+            char n8[4000];
+            w2u(wn, n8, sizeof n8);
+            /* line breaks as "\n" for -note; a backslash before an n stays itself */
+            size_t k = 0;
+            for (const char *p = n8; *p && k + 3 < sizeof t->note; p++) {
+                if (*p == '\r') continue;
+                if (*p == '\n') { t->note[k++] = '\\'; t->note[k++] = 'n'; continue; }
+                if ((unsigned char)*p < 0x20 && *p != '\t') continue;
+                t->note[k++] = *p;
+            }
+            t->note[k] = 0;
+            if (!t->name[0]) { ask(d, MB_ICONWARNING, "Give the snapshot a name."); return TRUE; }
+            EndDialog(d, IDOK);
+            return TRUE;
+        }
+        if (LOWORD(w) == IDCANCEL) { EndDialog(d, IDCANCEL); return TRUE; }
+        break;
+    }
+    return FALSE;
+}
+static void sn_default_name(char *out, size_t n)
+{
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    snprintf(out, n, "Snapshot %04u-%02u-%02u %02u.%02u", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
+}
+/* Take: with t given (the selftest) no dialog */
+static void sn_take(HWND d, SnTake *given)
+{
+    SnTake t;
+    if (given) t = *given;
+    else {
+        memset(&t, 0, sizeof t);
+        sn_default_name(t.name, sizeof t.name);
+        if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_SNAPTAKE), d, sn_take_proc, (LPARAM)&t) != IDOK) return;
+    }
+    const char *a[4] = { "take", t.name, "-note", t.note };
+    sn_run(d, a, t.note[0] ? 4 : 2);
+}
+static void sn_restore(HWND d)
+{
+    const SnItem *s = sn_find(&g_sn.l, sn_selected(d)), *cur = sn_find(&g_sn.l, g_sn.l.current);
+    if (!s) return;
+    int r = ask(d, MB_YESNOCANCEL | MB_ICONWARNING,
+                "Restore \"%s\"?\n\nThe VM's disks go back to how they were when it was taken. The changes made to them since \"%s\" "
+                "(the current state) are lost, unless you keep them.\n\nYes: keep them as a snapshot first, then restore.\n"
+                "No: discard them and restore.\nCancel: change nothing.", s->name, cur ? cur->name : "?");
+    if (r == IDCANCEL) return;
+    char name[104];
+    if (r == IDYES) {
+        char t[60];
+        sn_default_name(t, sizeof t);
+        snprintf(name, sizeof name, "Before restoring %.60s (%s)", s->name, t + 9);
+        const char *a[4] = { "restore", s->name, "-keep", name };
+        sn_run(d, a, 4);
+    } else {
+        const char *a[2] = { "restore", s->name };
+        sn_run(d, a, 2);
+    }
+}
+static void sn_delete(HWND d)
+{
+    const SnItem *s = sn_find(&g_sn.l, sn_selected(d));
+    if (!s) return;
+    if (ask(d, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+            "Delete the snapshot \"%s\"?\n\nThe disks of the current state and of the other snapshots do not change: what only this "
+            "snapshot held is merged into the state that follows it. That copies data and can take a while for a large disk; it "
+            "needs free space on the drive (vslop checks first, and keeps 2 GB free).", s->name) != IDYES && !g_selftest) return;
+    const char *a[2] = { "delete", s->name };
+    sn_run(d, a, 2);
+}
+
+static void sn_layout(HWND d)
+{
+    RECT rc;
+    GetClientRect(d, &rc);
+    int m = ui_px(d, 10), bw = ui_px(d, 90), bh = ui_px(d, 26), w = rc.right, h = rc.bottom;
+    int tw = (w - 3 * m) * 45 / 100, rh = ui_px(d, 34);
+    MoveWindow(GetDlgItem(d, IDC_SN_TREE), m, m, tw, h - 3 * m - bh - rh, TRUE);
+    MoveWindow(GetDlgItem(d, IDC_SN_INFO), 2 * m + tw, m, w - 3 * m - tw, h - 3 * m - bh - rh, TRUE);
+    MoveWindow(GetDlgItem(d, IDC_SN_REASON), m, h - 2 * m - bh - rh, w - 2 * m, rh, TRUE);
+    int x = m;
+    MoveWindow(GetDlgItem(d, IDC_SN_TAKE), x, h - m - bh, bw, bh, TRUE); x += bw + m / 2;
+    MoveWindow(GetDlgItem(d, IDC_SN_RESTORE), x, h - m - bh, bw, bh, TRUE); x += bw + m / 2;
+    MoveWindow(GetDlgItem(d, IDC_SN_DELETE), x, h - m - bh, bw, bh, TRUE);
+    MoveWindow(GetDlgItem(d, IDCANCEL), w - m - bw, h - m - bh, bw, bh, TRUE);
+}
+static INT_PTR CALLBACK sn_proc(HWND d, UINT m, WPARAM w, LPARAM l)
+{
+    switch (m) {
+    case WM_INITDIALOG: {
+        g_sn.it = (VmItem *)l;
+        g_sn.busy = 0;
+        g_sn.last[0] = 0;
+        char t[MGR_NAME + 40];
+        char fname[MGR_NAME * 3];
+        w2u(vm_folder_name(g_sn.it), fname, sizeof fname);
+        snprintf(t, sizeof t, "Snapshots of %s", g_sn.it->vm.name[0] ? g_sn.it->vm.name : fname);
+        wchar_t wt[MGR_NAME + 40];
+        u2w(t, wt, MGR_NAME + 40);
+        SetWindowTextW(d, wt);
+        ui_explorer_theme(GetDlgItem(d, IDC_SN_TREE));
+        sn_layout(d);
+        sn_fill_tree(d);
+        return TRUE;
+    }
+    case WM_SIZE: sn_layout(d); return TRUE;
+    case WM_GETMINMAXINFO: {
+        MINMAXINFO *mm = (MINMAXINFO *)l;
+        mm->ptMinTrackSize.x = ui_px(d, 520); mm->ptMinTrackSize.y = ui_px(d, 320);
+        return TRUE;
+    }
+    case WM_NOTIFY:
+        if (((NMHDR *)l)->idFrom == IDC_SN_TREE && ((NMHDR *)l)->code == TVN_SELCHANGEDW) sn_info(d);
+        break;
+    case WM_APP_SNDONE: sn_done(d, (SnJob *)l); return TRUE;
+    case WM_COMMAND:
+        if (g_sn.busy && LOWORD(w) != IDCANCEL) return TRUE;
+        switch (LOWORD(w)) {
+        case IDC_SN_TAKE: sn_take(d, NULL); return TRUE;
+        case IDC_SN_RESTORE: sn_restore(d); return TRUE;
+        case IDC_SN_DELETE: sn_delete(d); return TRUE;
+        case IDCANCEL:
+            if (g_sn.busy) { ask(d, MB_ICONINFORMATION, "vslop is still working on the snapshots; wait for it to finish."); return TRUE; }
+            EndDialog(d, IDCANCEL);
+            return TRUE;
+        }
+        break;
+    }
+    return FALSE;
+}
+static void do_snapshots(void)
+{
+    int i = selected();
+    if (i < 0) return;
+    if (!vm_load(&g_vms[i])) { ask(g_main, MB_ICONWARNING, "%s", g_vms[i].err); return; }
+    DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_SNAPS), g_main, sn_proc, (LPARAM)&g_vms[i]);
+    list_refresh(g_vms[i].dir);
+}

@@ -118,6 +118,7 @@ SECURITY.md. Update the row and its STATE.md entry together.
 | Windows 11 guest | - | installed and runs (23H2, `-tpm`, 2 cores with `-smp 2`) | needs `-rtc local` since UTC became the default (2026-12-19) |
 | APIC, `-smp N` | yes | yes (Linux, Windows 11) | - |
 | Snapshots (`snapshot save/load`) | Linux 1/2/4 CPUs, -noapic, -usb, -tpm, OVMF (`test_snapshot_linux.sh`) | Linux through the manager | never with Windows or a desktop guest (4 GB limit); disk contents are not held |
+| Disk snapshots (`vslop -snapshot VM take/restore/delete`, manager Snapshots window; VM powered off) | `test_disk_snap.sh` (crash points, qemu-img), `test_disk_snap_linux.sh`, fuzz `snaptree`, manager selftest running vslop.exe under Wine | - | all of it: NTFS read-only attribute and rename, refusal while a VM runs, the manager window; step 2 (running VM) not started |
 | GDB stub | unit tests, stock gdb against a simulated machine | 1 and 2 CPUs, hbreak, watchpoints, guest INT3 (debug registers) | TF leaking into a stepped PUSHF |
 | Control port, `-serial tcp:` | unit + socket tests | in daily use through the manager | `-control pipe:`/`-serial pipe:` (WP-F): pipe DACL, the manager's pipes, Python's pipe client |
 | IDE, AHCI, VDI/`.vbox` | tests; AHCI worker (WP-J) on KVM | AHCI; the owner's VirtualBox VM from its `.vbox` | AHCI worker thread (WP-J) |
@@ -170,7 +171,7 @@ lists what adding a device touches.
 | `src/bios/` | built-in BIOS: `regs` (real-mode registers, interrupt injection), `bios_video` (INT 10h, CRTC), `bios_kbd` (INT 09h/16h), `bios_mouse`, `bios_disk` (drives, INT 13h, El Torito), `bios_boot`, `bios_fast.S` |
 | `src/dev/` | one device each: `pic_pit` (PIC, PIT, port 61h), `cmos`, `i8042`, `uart` (COM1), `dev_pci`, `dev_ata`, `dev_ahci`, `dev_pm`, `dev_ioapic`, `dev_acpi`, `dev_smbios`, `dev_fwcfg`, `dev_fw` + `dev_pflash` (`-bios`, `-bios-vars`), `dev_vga`, `dev_display` (pixels for every display), `dev_e1000e`, `dev_virtio` (transport) + `dev_virtio_net` / `dev_virtio_blk` (`-hd-bus virtio`) / `dev_virtio_gpu` / `dev_virtiofs` / `dev_virtio_serial` / `dev_virtio_input`, `dev_xhci` + `usb_hid`, `dev_tpm` (+ `tpm_ppi.asl`), `dev_hda` (HD Audio, `-audio`) |
 | `src/net/` | `net_user` (the NAT behind either card), `net_nohost` |
-| `src/disk/` | `disk_vdi`, `disk_vbox` (VirtualBox images and `.vbox`), `disk_guard` (write failures -> pause, `-werror`, `-disk-reserve`, `-compact`), `drives` (`-drive`: extra disks and CDs, where each one goes) |
+| `src/disk/` | `disk_vdi`, `disk_vbox` (VirtualBox images and `.vbox`), `disk_guard` (write failures -> pause, `-werror`, `-disk-reserve`, `-compact`), `drives` (`-drive`: extra disks and CDs, where each one goes), `disk_snap` + `disk_snap_ops` (disk snapshots: snapshots.cfg, `vslop -snapshot`), `vdi_diff` (differencing VDIs, merge) |
 | `src/ctl/` | `control` (control port), `ctl_options` (`-control`/`-serial` for the option table), `gdbstub`, `serial_tcp`, `agent` + `agent_proto` (guest agent, `-agent`), `vnc` (`-vnc`: RFB server, its own DES) |
 | `src/host/` | host contract per OS: `host_posix.c`/`host_win.c` (sockets, threads, random), `host_fs_posix.c`/`host_fs_win.c` (`-share`'s file system), `host_audio.c` (`-audio`'s sinks: WAV, ALSA, waveOut), `host_record` + `rec_avi` / `rec_mf_win` + `jpeg_enc` (screenshots, recording) |
 | `src/rust/` | the Rust pilot, opt-in only (`make RUST=1`, docs/RUST_PILOT.md): `pflash.rs` replaces `dev_pflash.c` behind the same header; `tests/test_rust_pflash.sh` compares the two. Not in the default build, not merged without the owner's OK |
@@ -272,7 +273,7 @@ test scripts get the same lists from `tests/srcs.sh`.
 - `tools/make_icon.py` - draws `src/vslop.ico` and the site's favicon
 - `src/manager_win.c`, `src/manager_core.h`, `src/manager_ui_win.h`
   (drawn icons, toolbar, details pane, Settings pages and their small
-  dialogs), `src/manager.rc`, `src/manager_res.h`, `src/manager.manifest`
+  dialogs), `src/manager_snap_win.h` (the Snapshots window), `src/manager.rc`, `src/manager_res.h`, `src/manager.manifest`
   - `vslop-manager.exe`, the VM manager window (Windows);
   `tests/test_manager.sh` (+ `test_manager.c`, `test_mgr_child.c`;
   `--selftest` under Wine, pictures into `build/manager-shots/`)

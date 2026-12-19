@@ -54,7 +54,7 @@ static HFONT ui_font(HWND h, int pt, int weight, int italic)
 
 enum {
     IC_NEW, IC_IMPORT, IC_SETTINGS, IC_SERVICE, IC_START, IC_SHUTDOWN, IC_STOP, IC_RESET, IC_SCREEN, IC_LOG, IC_FOLDER,
-    IC_DELETE, IC_PREFS, IC_SHOT, IC_REC, IC_RECSTOP, IC_TB_N,
+    IC_DELETE, IC_PREFS, IC_SHOT, IC_REC, IC_RECSTOP, IC_SNAP, IC_TB_N,
     /* the VM list: one tile per guest type */
     IC_OS_WIN = IC_TB_N, IC_OS_LINUX, IC_OS_OTHER, IC_OS_SECURE, IC_OS_ERROR,
     /* state dots */
@@ -151,6 +151,11 @@ static COLORREF ui_shape(int ic, int layer, HDC dc, double k)
     case IC_REC:      /* a red dot in a ring */
         L(0, UI_RED) ui_circle(dc, k, 1.8, 12, 12, 9, 0); ui_circle(dc, k, 0, 12, 12, 5.2, 1); END_L
         break;
+    case IC_SNAP: {   /* snapshots: three disk layers, the top one current */
+        L(0, UI_SLATE) ui_rrect(dc, k, 1.8, 5.5, 3, 20.5, 8.5, 2, 0); ui_rrect(dc, k, 1.8, 4.5, 9.5, 19.5, 15, 2, 0); END_L
+        L(1, UI_VIOLET) ui_rrect(dc, k, 0, 3, 16, 18.5, 22, 2, 1); END_L
+        L(2, UI_WHITE) ui_circle(dc, k, 0, 15.3, 19, 1.3, 1); END_L
+        break; }
     case IC_RECSTOP:  /* recording: a red ring with a square to stop it */
         L(0, UI_RED) ui_circle(dc, k, 1.8, 12, 12, 9, 0); ui_rrect(dc, k, 0, 8, 8, 16, 16, 1.2, 1); END_L
         break;
@@ -318,6 +323,7 @@ static const struct { int id, icon; const wchar_t *text, *tip; } ui_tb_buttons[]
     { 0, 0, NULL, NULL },
     { IDC_SETTINGS, IC_SETTINGS, L"Settings", L"Change the selected VM's hardware and options" },
     { IDC_SERVICE, IC_SERVICE, L"Service", L"Run the VM as a Windows service, without anyone logged in" },
+    { IDC_SNAPS, IC_SNAP, L"Snapshots", L"Take, restore and delete snapshots of the VM's disks (VM powered off)" },
     { 0, 0, NULL, NULL },
     { IDC_START, IC_START, L"Start", L"Start the selected VM (Enter, double-click)" },
     { IDC_SHUTDOWN, IC_SHUTDOWN, L"Shut down", L"Press the VM's power button: the guest shuts down" },
