@@ -634,7 +634,11 @@ safe to run.
    run with it on WHP and reach the internet, the refusal not yet checked
    from a real guest), and
    isolated with a fake internet (DNS and HTTP answered locally, as INetSim
-   does); a packet capture of everything the guest sends.
+   does); a packet capture of everything the guest sends. DNS control
+   (owner, 2026-12-19, planned for 0.4, docs/ROADMAP_1.0.md): a log of every
+   query, own entries from a hosts-style file (wildcards, block), a
+   sinkhole answering every name with one IP, and redirecting an IP's
+   connections to a local port.
 4. **Sandbox vslop itself:** run as a low-privilege or AppContainer process
    on Windows (seccomp and no new privileges on Linux), with only the files
    it was given; process mitigations on (ASLR, DEP, CFG).
@@ -833,7 +837,8 @@ command line and in vslop-manager's Settings:
   Host Compute Network (HCN/HNS) API (fits WHP; needs Hyper-V's switch,
   which WHP hosts usually have), Npcap/WinPcap-style injection (third-party
   driver, licence check needed) or a TAP adapter. Research first, then one
-  backend; Linux: a TAP device on a bridge.
+  backend; Linux: a TAP device on a bridge. Planned for 0.5 (owner, 2026-12-19;
+  docs/ROADMAP_1.0.md).
 - **Internal network (VMs only):** VMs on the same named network see each
   other, with no internet and no host - a virtual switch inside vslop
   between processes (`-net internal,name=NAME`; a hub over owner-only

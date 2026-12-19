@@ -49,7 +49,20 @@ USB stick and a USB serial adapter work in a Windows and a Linux guest.
   in CI (already running), the Windows sandbox tightened (AppContainer or
   low integrity, if WHP allows it).
 - Networking: port forwarding into the guest; a host-only network and an
-  internal network between VMs; an isolated mode with packet capture.
+  internal network between VMs (guests only: no internet, no host); an
+  isolated mode with packet capture.
+- DNS control in the built-in NAT (owner, 2026-12-19), no drivers or admin
+  rights needed:
+  - `dns-log`: every name the guest asks for, with the time and the answer,
+    in a log file and in `stat`;
+  - `dns-hosts=FILE`: own entries as in a hosts file, with wildcards
+    (`*.example.com`) and "block" (no answer);
+  - `dns=sinkhole:IP`: every name answered with one fixed IP (with the
+    isolated mode, the guest reaches only that);
+  - redirecting connections for an IP to a local port, so that fixed IP
+    can be a server on this computer.
+  The file is one the owner names; its entries are bounded and checked like
+  every other input (CODING 2.3), and logged names go through `term_filter()`.
 - The `-noapic` gap closed (PCI interrupts routed without the APIC) or the
   mode removed.
 - Formats frozen: `vm.cfg`, snapshot files, TPM and UEFI variable state,
@@ -60,7 +73,8 @@ USB stick and a USB serial adapter work in a Windows and a Linux guest.
 Done when: the threat model and review are published in SECURITY.md with
 no open Critical or High findings; a guest's web server is reachable from
 the host through a port forward and two VMs reach each other on an
-internal network, on Windows; the format documents carry a "stable since
+internal network, on Windows; a guest's DNS queries are logged, an own
+entry and a sinkhole answer are used by the guest; the format documents carry a "stable since
 0.4" line and tests load files written by 0.2 and 0.3.
 
 ## 0.5 - everything on Windows, signed, installed
@@ -70,6 +84,12 @@ internal network, on Windows; the format documents carry a "stable since
   tray icon, sound, recording (MP4), VNC, extra disks and cards, the
   virtio drivers in a Windows guest (viostor, NetKVM, vioinput,
   viogpudo), the guest agent's installer and host-to-guest clipboard.
+- Bridged networking (owner, 2026-12-19): the VM as a machine of its own
+  on the host's LAN, with its own MAC and DHCP address. Research first,
+  then one backend: on Windows Hyper-V's virtual switch through the Host
+  Compute Network (HCN) API is the first candidate (it fits WHP and needs
+  no third-party driver); Npcap or a TAP adapter only if HCN cannot do it;
+  on Linux a TAP device on a bridge.
 - Intel hosts as well as AMD, including nested virtualization.
 - The guest list below passes on Windows, automatically: the self-hosted
   runner on the owner's machine (`whp-bench.yml`) runs it for every
