@@ -598,8 +598,8 @@ python vslop_ctl.py 127.0.0.1:5555 env stat</code></pre></li>
         <code>snapshot load NAME</code> puts the machine back to that moment (checked first: a machine started
         with other options, disks or network cards is refused and nothing changes). NAME is always a bare file
         name, never a path. Disk contents are not held: load a snapshot only while the disks are as they were
-        when it was saved. Drafted for 0.3, not yet run on Windows: no 4 GB RAM limit (the host needs about the
-        guest's RAM free while a save or load runs), and extra disks (<code>-drive</code>) and network cards
+        when it was saved. Drafted for 0.3, not yet run on Windows: no 4 GB RAM limit (the RAM goes between the
+        file and the guest's memory directly, no extra host memory), and extra disks (<code>-drive</code>) and network cards
         (<code>-nic</code>, virtio-net) are held.</p>
     </div>
 

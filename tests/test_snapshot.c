@@ -15,6 +15,7 @@
  * "load instant" or "jumped forward by the gap."
  */
 #define STUB_OWN_FILES   /* real files: snap_read() below */
+#define STUB_OWN_SAVE    /* host_save_pieces() below */
 #include "control_stub.h"
 #include <fcntl.h>
 #include <unistd.h>
@@ -29,10 +30,34 @@ int host_open(HostFile *f, const char *path, int rw, int *ro)
 }
 uint64_t host_size(HostFile f) { struct stat st; return fstat(f, &st) ? 0 : (uint64_t)st.st_size; }
 static uint32_t pread_max;   /* the longest single read snap_read() asked for */
+static uint64_t pread_ram, pread_other;   /* bytes read into guest RAM, and anywhere else */
+static int pread_fail_ram = -1;           /* this read into guest RAM fails (counted from 0) */
+static int pread_ram_calls;
 int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
 {
     if (n > pread_max) pread_max = n;
+    int in_ram = (uint8_t *)buf >= ram && (uint8_t *)buf < ram + gpa_total();
+    if (in_ram && pread_ram_calls++ == pread_fail_ram) return 0;
+    if (in_ram) pread_ram += n; else pread_other += n;
     return pread(f, buf, n, (off_t)off) == (ssize_t)n;
+}
+/* host_save_pieces(): a no-op (as control_stub.h's) unless save_real;
+ * then it writes the file and notes whether one piece is guest RAM itself. */
+static int save_real, save_ram_piece;
+static uint64_t save_other;
+int host_save_pieces(const char *path, const HostPiece *v, int nv)
+{
+    if (!save_real) return 1;
+    save_ram_piece = 0; save_other = 0;
+    FILE *f = fopen(path, "wb");
+    int ok = f != NULL;
+    for (int i = 0; ok && i < nv; i++) {
+        if (v[i].n && v[i].p == ram && v[i].n == gpa_total()) save_ram_piece = 1;
+        else save_other += v[i].n;
+        ok = fwrite(v[i].p, 1, v[i].n, f) == v[i].n;
+    }
+    if (f && fclose(f) != 0) ok = 0;
+    return ok;
 }
 int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n) { (void)f; (void)off; (void)buf; (void)n; return 0; }
 void host_close(HostFile f) { close(f); }
@@ -609,7 +634,7 @@ static void test_vnet_roundtrip(void)
     /* a snapshot without VNT0 (as 0.2 wrote them): the tag renamed */
     for (size_t i = b.n - 4; i > 0; i--)   /* from the end: past RAM's bytes */
         if (!memcmp(b.p + i, "VNT0", 4)) { memcpy(b.p + i, "XXX0", 4); break; }
-    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "older vslop"), "an older snapshot on a virtio-net machine is refused: %s", snap_err);
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "vslop 0.2") && strstr(snap_err, "take a new snapshot"), "an older snapshot on a virtio-net machine is refused: %s", snap_err);
     free(b.p);
     memset(&vn.v, 0, sizeof vn.v); vn.tx_more = 0;
     g_net = saved_net; g_net_virtio = saved_virt;
@@ -652,7 +677,66 @@ static void test_drives_roundtrip(void)
     g_drives[0].extra = 1;
     for (size_t i = b.n - 4; i > 0; i--)   /* a snapshot without VBX0 (older vslop) */
         if (!memcmp(b.p + i, "VBX0", 4)) { memcpy(b.p + i, "XXX0", 4); break; }
-    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "older vslop"), "an older snapshot is refused: %s", snap_err);
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "vslop 0.2") && strstr(snap_err, "take a new snapshot"), "an older snapshot is refused: %s", snap_err);
+    free(b.p);
+}
+
+/* The streamed save and load the control port uses (0.3): the file
+ * holds the same bytes as the in-memory snapshot; the RAM is written from
+ * guest memory itself and read straight into it, never staged in a buffer
+ * (the other pieces and reads add up to the file less the RAM); a refused
+ * file reads nothing into RAM; a read that fails in the RAM is reported. */
+static void test_streamed(void)
+{
+    const char *path = "build/snapshot-test/stream.snap";
+    uint64_t total = gpa_total();
+    remove(path);
+    ram[10] = 0x3C; ram[total - 1] = 0x7E;
+    SnapBuf b;
+    CHECK(snap_build(&b), "snap_build (stream): %s", snap_err);
+    save_real = 1;
+    CHECK(snap_save(path), "streamed save: %s", snap_err);
+    save_real = 0;
+    CHECK(save_ram_piece && save_other == b.n - total, "the RAM was written from guest memory, not a copy (other %llu of %zu)",
+          (unsigned long long)save_other, b.n);
+    FILE *f = fopen(path, "rb");
+    uint8_t *got = (uint8_t *)malloc(b.n + 1);
+    size_t gn = f && got ? fread(got, 1, b.n + 1, f) : 0;
+    if (f) fclose(f);
+    /* the header and RAM byte for byte (the clock sections after them
+     * hold offsets from "now", which moves between the two builds) */
+    CHECK(gn == b.n && !memcmp(got, b.p, SNAP_RAM_AT + total), "the file is the in-memory snapshot's layout and RAM (%zu, %zu)", gn, b.n);
+    CHECK(gn == b.n && snap_apply(got, gn), "and loads as one: %s", snap_err);
+    free(got);
+    ram[10] = 0; ram[total - 1] = 0;
+    SnapFile sf;
+    pread_ram = pread_other = 0;
+    CHECK(snap_open(path, &sf), "snap_open: %s", snap_err);
+    CHECK(sf.n == b.n - total && pread_ram == 0, "everything but the RAM's bytes read (%zu)", sf.n);
+    CHECK(snap_apply_file(&sf, 0, NULL), "checked: %s", snap_err);
+    CHECK(snap_load_ram(&sf) && pread_ram == total, "RAM read straight into guest memory (%llu)", (unsigned long long)pread_ram);
+    CHECK(snap_apply_file(&sf, 1, NULL), "applied: %s", snap_err);
+    snap_close(&sf);
+    CHECK(ram[10] == 0x3C && ram[total - 1] == 0x7E, "RAM came back");
+    /* refused before RAM is touched: another -usb */
+    ram[10] = 0x11;
+    g_usb = !g_usb;
+    pread_ram = 0;
+    CHECK(snap_open(path, &sf) && !snap_apply_file(&sf, 0, NULL) && strstr(snap_err, "-usb"), "a mismatch is refused: %s", snap_err);
+    snap_close(&sf);
+    g_usb = !g_usb;
+    CHECK(pread_ram == 0 && ram[10] == 0x11, "and nothing was read into RAM");
+    /* a read that fails part-way through the RAM */
+    pread_ram_calls = 0; pread_fail_ram = 3;
+    CHECK(snap_open(path, &sf) && snap_apply_file(&sf, 0, NULL), "opened again");
+    CHECK(!snap_load_ram(&sf) && strstr(snap_err, "RAM failed"), "a failed RAM read is reported: %s", snap_err);
+    snap_close(&sf);
+    pread_fail_ram = -1;
+    /* a file whose RAM is not first, or of another size: refused at open */
+    f = fopen(path, "r+b");
+    if (f) { fseek(f, 20, SEEK_SET); fputc('X', f); fclose(f); }
+    CHECK(!snap_open(path, &sf) && strstr(snap_err, "damaged"), "RAM not first: refused: %s", snap_err);
+    remove(path);
     free(b.p);
 }
 
@@ -668,6 +752,7 @@ int main(void)
     test_huge_section_length_refused();
     test_snapshot_name_validation();
     test_big_files();
+    test_streamed();
     test_cpu_state_roundtrip();
     test_missing_cpu_section_refused();
     test_cpu_ext_roundtrip();

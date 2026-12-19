@@ -49,8 +49,10 @@ Run on Linux/KVM:
   flight; a `-share` in use by its guest driver. Not held: disk contents
   (not rolled back - load only onto unchanged disks), NAT connections
   (closed on load). Since 0.3 (feature/live-snap-1, 2026-12-19): no RAM
-  limit (host_save_file() and snap_read() work in 1 GB pieces; a file
-  larger than RAM + 1 GB refused unread), virtio-net, `-nic` and `-drive`
+  limit, no RAM copy (host_save_pieces() writes the RAM from guest memory;
+  a load reads the rest, checks it, then reads the RAM into guest memory;
+  a failed RAM read marks the machine crashed; a file larger than RAM +
+  1 GB refused unread), virtio-net, `-nic` and `-drive`
   extras saved (VNT0, DRV0, VBX0; `tests/test_drives_linux.sh` takes a
   live snapshot of Alpine with every extra drive and two cards running
   and loads it twice on KVM). **Never run on WHP: a guest of 4 GB or

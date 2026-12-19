@@ -42,12 +42,15 @@
  * (checked against each field's own code before relying on it here) and
  * is passed through unchanged, never offset.
  *
- * Size: any. The snapshot is built in one in-memory buffer (RAM copied
- * under the device lock, so the copy is consistent) and written by
- * host_save_file() / read by snap_read() in pieces of at most 1 GB; the
- * host needs about the guest's RAM free in memory while a save or load
- * runs. A file larger than this machine's RAM plus SNAP_DEV_BYTES_MAX is
- * refused before anything is allocated for it.
+ * Size: any, and the RAM is never copied whole. A save builds the device
+ * sections in memory and writes the file in pieces (host_save_pieces()):
+ * the header, the RAM straight from guest memory, the rest. A load
+ * (snap_open()) reads everything but the RAM's bytes, checks it all, and
+ * only then reads the RAM straight into guest memory; if that read fails
+ * part-way, the control port marks the machine crashed (reset it). Every
+ * vCPU stays parked meanwhile. A file larger than this machine's RAM plus
+ * SNAP_DEV_BYTES_MAX is refused before anything is allocated for it.
+ * snap_build()/snap_apply() keep the whole file in memory (tests, fuzz).
  */
 
 /* Where "snapshot save NAME" (src/ctl/control.c) writes, and the only thing
@@ -85,5 +88,13 @@ int snap_save(const char *path);
 int snap_apply_ex(const uint8_t *buf, size_t sz, int apply, CpuState *cpus);
 int snap_apply(const uint8_t *buf, size_t sz);
 int snap_read(const char *path, uint8_t **buf, size_t *n);
+/* A streamed load (the control port, docs above): snap_open() reads all
+ * but the RAM's bytes, snap_apply_file() checks (apply 0) or applies them,
+ * snap_load_ram() reads the RAM straight into guest memory, snap_close(). */
+typedef struct { HostFile f; int open; uint8_t *buf; size_t n; uint64_t ram_at; } SnapFile;
+int snap_open(const char *path, SnapFile *sf);
+int snap_apply_file(const SnapFile *sf, int apply, CpuState *cpus);
+int snap_load_ram(const SnapFile *sf);
+void snap_close(SnapFile *sf);
 
 #endif /* VSLOP_CORE_VSLOP_SNAP_H */

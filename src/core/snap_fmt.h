@@ -27,6 +27,7 @@
  * the VGA framebuffer, the UEFI store, 64 CPUs): snap_read() refuses a larger file
  * before allocating for it. */
 #define SNAP_DEV_BYTES_MAX (1ull << 30)
+#define SNAP_RAM_AT 32u   /* header (magic, version, RAM sizes) + the RAM section's tag and length */
 
 typedef struct { uint8_t *p; size_t n, cap; } SnapBuf;
 uint8_t *snap_reserve(SnapBuf *b, size_t n);

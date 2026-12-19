@@ -1486,13 +1486,16 @@ when it was saved (for example: save, then load at once, or a guest that
 has not written to its disk since); and open network connections, which
 the guest sees closed. A save is refused while a disk command is in flight
 (pause again a moment later) and while the guest's driver uses a `-share`
-folder. Any amount of RAM (0.3): the file is about the size of the RAM,
-and while a save or load runs vslop needs about that much memory free on
-the host again (the RAM is copied, so the copy is consistent). Extra disks
+folder. Any amount of RAM (0.3): the file is about the size of the RAM;
+it is written from and read into the guest's memory directly, so no extra
+host memory is needed. A load checks everything else in the file before
+it touches the RAM; if reading the RAM then fails part-way, the machine is
+stopped as crashed (reset it). Extra disks
 and CDs (`-drive`) and extra network cards (`-nic`), virtio-net
 included, are saved; a load refuses a machine whose drives or cards
 differ. A snapshot saved by vslop 0.2 is refused on a machine with a
-virtio-net card, `-nic` cards or `-drive` extras (0.2 did not save them).
+virtio-net card, `-nic` cards or `-drive` extras (0.2 did not save them):
+take a new snapshot.
 
 > [!WARNING]
 > The control port gives **full control of the guest**: anything a person at

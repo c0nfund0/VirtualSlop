@@ -283,7 +283,7 @@ int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void 
     closedir(dp);
     return 1;
 }
-int host_save_file(const char *path, const void *p, size_t n)
+int host_save_pieces(const char *path, const HostPiece *v, int nv)
 {
     /* AUD-13: a random, exclusive, no-follow temp name: a pre-planted
      * NAME.new symlink must never be written through (like vlp_spawn's
@@ -298,11 +298,13 @@ int host_save_file(const char *path, const void *p, size_t n)
     }
     if (f < 0) return host_ioerr_set(errno);
     int ok = 1;
-    for (size_t at = 0; ok && at < n; ) {   /* host_pwrite() takes 32 bits at a time */
-        uint32_t k = n - at < HOST_SAVE_CHUNK ? (uint32_t)(n - at) : HOST_SAVE_CHUNK;
-        ok = host_pwrite(f, (uint64_t)at, (const uint8_t *)p + at, k);
-        at += k;
-    }
+    uint64_t off = 0;
+    for (int i = 0; ok && i < nv; i++)
+        for (size_t at = 0; ok && at < v[i].n; ) {   /* host_pwrite() takes 32 bits at a time */
+            uint32_t k = v[i].n - at < HOST_SAVE_CHUNK ? (uint32_t)(v[i].n - at) : HOST_SAVE_CHUNK;
+            ok = host_pwrite(f, off, (const uint8_t *)v[i].p + at, k);
+            at += k; off += k;
+        }
     ok = ok && (fsync(f) == 0 || host_ioerr_set(errno));
     if (close(f) != 0) ok = host_ioerr_set(errno);
     if (ok && rename(tmp, path) == 0) return 1;

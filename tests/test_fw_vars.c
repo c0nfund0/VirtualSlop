@@ -61,13 +61,14 @@ void host_close(HostFile f) { close(f); }
 static int saves;
 int host_path_exists(const char *path) { (void)path; return 0; }
 #include "stub_host_disk.h"   /* host_io_error, host_free_space, host_punch, ... */
-int host_save_file(const char *path, const void *p, size_t n)
+int host_save_pieces(const char *path, const HostPiece *v, int nv)
 {
     char tmp[4096];
     snprintf(tmp, sizeof tmp, "%s.new", path);
     int f = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY, 0600);
     if (f < 0) return 0;
-    int ok = write(f, p, n) == (int)n;
+    int ok = 1;
+    for (int i = 0; ok && i < nv; i++) ok = write(f, v[i].p, v[i].n) == (int)v[i].n;
     close(f);
     saves++;
     return ok && rename(tmp, path) == 0;
