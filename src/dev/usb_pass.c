@@ -19,7 +19,10 @@ typedef struct {
     uint8_t setup[8];              /* ours */
 } PassUrb;
 
-enum { PS_FREE, PS_DOWN, PS_UP };
+/* PS_ATTACHING: an attach owns the slot while the import runs (no lock
+ * held); nothing else may take, detach or clean it up (AUD-17). */
+enum { PS_FREE, PS_DOWN, PS_ATTACHING, PS_UP };
+#define PASS_RXB 16384             /* the receiver's bounce buffer */
 typedef struct {
     UsbDev u;                      /* first: the xHCI's view */
     int state;                     /* PS_*; PS_UP while threads > 0 */
@@ -38,6 +41,7 @@ typedef struct {
     PassUrb q[USB_PASS_URBS];
     uint64_t n_urbs, b_in, b_out, n_err;
     char why[320];                 /* why it is not attached (PS_DOWN) */
+    uint8_t rxb[PASS_RXB];         /* IN data lands here first (the receiver's own) */
 } UsbPass;
 static UsbPass pass[USB_PASS_MAX];
 
@@ -144,6 +148,13 @@ static int pass_status(int32_t s)
     if (s == -USBIP_ECONNRESET || s == -USBIP_ENOENT) return USB_XS_CANCELLED;
     if (s == -USBIP_ESHUTDOWN || s == -USBIP_ENODEV) return USB_XS_GONE;
     return USB_XS_ERROR;
+}
+/* Slot i still holds the transfer x sent as seq (lock held); while it
+ * does, x is not done and x->buf is the device's. */
+static int pass_same(UsbPass *p, int i, uint32_t seq, const UsbXfer *x)
+{
+    const PassUrb *q = &p->q[i];
+    return q->state == PU_SENT && q->seq == seq && q->x == x;
 }
 static UsbPass *pass_of(UsbDev *d) { return (UsbPass *)d; }   /* u is the first member */
 
@@ -361,13 +372,14 @@ int usb_pass_reply(int dev, const uint8_t *h, UsbipRead rd, void *ctx)
     int i = -1;
     for (int k = 0; k < USB_PASS_URBS && i < 0; k++) if (p->q[k].state == PU_SENT && p->q[k].seq == r.seq) i = k;
     const char *bad = NULL;
-    uint8_t *dst = NULL;
+    UsbXfer *x = NULL;
+    int data = 0;
     if (i < 0) bad = "the USB/IP server answered a transfer that was not sent";
     else {
-        UsbXfer *x = p->q[i].x;
+        x = p->q[i].x;
         uint32_t max = x ? x->len : 0;
         if (r.actual > max) bad = "the USB/IP server returned more data than was asked for";
-        else if (x && x->in && r.actual) dst = x->buf;
+        else data = x && x->in && r.actual;
     }
     if (bad) {
         snprintf(err, sizeof err, "%s (seqnum %u, %u bytes)", bad, (unsigned)r.seq, (unsigned)r.actual);
@@ -376,17 +388,32 @@ int usb_pass_reply(int dev, const uint8_t *h, UsbipRead rd, void *ctx)
         return 0;
     }
     UNLOCK();
-    /* The buffer is the device's until done is set; nothing else completes
-     * a sent URB while this thread lives (pass_thread_end() runs after it). */
-    if (dst && !rd(ctx, dst, r.actual)) {
-        LOCK(); pass_close(p, "the USB/IP server closed the connection in the middle of a transfer"); UNLOCK();
-        return 0;
+    /* AUD-01: the URB can complete while its data is still coming (the
+     * sender finishes it when a reply came early, as a hostile server can
+     * arrange with a second reply), and the xHCI frees x->buf once done
+     * is set. So the data goes into the receiver's own buffer, and into
+     * x->buf in pieces under the lock, only while slot i still holds the
+     * same transfer, not yet done (pass_same()). The rest of a reply
+     * whose transfer is gone is read and dropped, to stay in step. */
+    for (uint32_t off = 0; data && off < r.actual; ) {
+        uint32_t k = r.actual - off < PASS_RXB ? r.actual - off : PASS_RXB;
+        if (!rd(ctx, p->rxb, k)) {
+            LOCK(); pass_close(p, "the USB/IP server closed the connection in the middle of a transfer"); UNLOCK();
+            return 0;
+        }
+        LOCK();
+        if (pass_same(p, i, r.seq, x)) memcpy(x->buf + off, p->rxb, k);
+        UNLOCK();
+        off += k;
     }
     int st = pass_status(r.status);
     LOCK();
     PassUrb *q = &p->q[i];
     int woke = 0;
-    if (q->sending) { q->ret_early = 1; q->ret_status = st; q->ret_actual = r.actual; }
+    if (!pass_same(p, i, r.seq, x)) {
+        /* AUD-17: finished meanwhile, maybe its slot taken by another
+         * transfer: this reply is stale and completes nothing. */
+    } else if (q->sending) { q->ret_early = 1; q->ret_status = st; q->ret_actual = r.actual; }
     else { pass_done(p, i, st, r.actual); woke = 1; }
     if (pass_log()) vlog(LOG_DEBUG, "usbpass %s: seq %u status %d actual %u", p->busid, (unsigned)r.seq, (int)r.status, (unsigned)r.actual);
     UNLOCK();
@@ -395,7 +422,10 @@ int usb_pass_reply(int dev, const uint8_t *h, UsbipRead rd, void *ctx)
 }
 
 /* ---------------------------------------------------------------- attach */
-/* Import p's device and plug it in (no lock held: the import blocks). */
+/* Import p's device and plug it in (no lock held: the import blocks).
+ * The caller made p PS_ATTACHING. On failure p is still PS_ATTACHING if
+ * nothing runs (the caller sets its state), or PS_UP with a thread that
+ * cleans up when it ends (pass_thread_end(); AUD-17: never both). */
 static int pass_connect(UsbPass *p, char *err, size_t errn)
 {
     UsbipDev d;
@@ -420,9 +450,9 @@ static int pass_connect(UsbPass *p, char *err, size_t errn)
     p->free_after = 0;
     p->xport = xhci_plug(&p->u, 1);
     if (p->xport < 0) {
+        p->sock = -1;
         UNLOCK();
         host_sock_close(s);
-        p->sock = -1;
         snprintf(err, errn, "%s: no free %s port (the xHCI has two USB 2 ports and four USB 3 ports for host devices)",
                  p->busid, xs == 4 ? "USB 3" : "USB 2");
         return 0;
@@ -439,13 +469,17 @@ static int pass_connect(UsbPass *p, char *err, size_t errn)
         pass_close(p, NULL);
         host_sock_close(p->sock);
         p->sock = -1;
-        p->state = PS_DOWN;
+        p->state = PS_ATTACHING;   /* nothing runs: the caller's again */
         UNLOCK();
         snprintf(err, errn, "%s: cannot start a thread", p->busid);
         return 0;
     }
     if (!host_thread(pass_tx, p)) {
-        LOCK(); p->threads--; pass_close(p, "cannot start a thread"); UNLOCK();
+        LOCK();
+        if (!p->startup) p->free_after = 1;   /* a run-time attach is forgotten when it ends */
+        pass_close(p, "cannot start a thread");
+        UNLOCK();
+        pass_thread_end(p);        /* the sender's share; the last thread out cleans up */
         snprintf(err, errn, "%s: cannot start a thread", p->busid);
         return 0;
     }
@@ -461,10 +495,17 @@ void usb_pass_register(void)
 {
     for (int k = 0; k < USB_PASS_MAX; k++) {
         UsbPass *p = &pass[k];
-        if (p->state != PS_DOWN || !p->startup) continue;
+        LOCK();
+        int mine = p->state == PS_DOWN && p->startup;
+        if (mine) p->state = PS_ATTACHING;
+        UNLOCK();
+        if (!mine) continue;
         char err[300], ds[80];
         if (!pass_connect(p, err, sizeof err)) {
+            LOCK();
+            if (p->state == PS_ATTACHING) p->state = PS_DOWN;
             snprintf(p->why, sizeof p->why, "%s", err);
+            UNLOCK();
             vlog(LOG_WARN, "-usbdev %s: %s; going on without it (usb attach %s on the control port tries again)",
                  p->busid, err, p->busid);
             continue;
@@ -508,7 +549,11 @@ void usb_pass_stat(char *o, size_t n)
                          (unsigned)(p->ip >> 24), (unsigned)(p->ip >> 16 & 255), (unsigned)(p->ip >> 8 & 255), (unsigned)(p->ip & 255),
                          (unsigned)p->port, (unsigned long long)p->n_urbs, inflight, (double)p->b_in / 1048576.0,
                          (double)p->b_out / 1048576.0, (unsigned long long)p->n_err);
-        } else
+        } else if (p->state == PS_ATTACHING)
+            w = snprintf(o + k, n - k, "usb device %s: attaching (importing from %u.%u.%u.%u:%u)\n", p->busid,
+                         (unsigned)(p->ip >> 24), (unsigned)(p->ip >> 16 & 255), (unsigned)(p->ip >> 8 & 255), (unsigned)(p->ip & 255),
+                         (unsigned)p->port);
+        else
             w = snprintf(o + k, n - k, "usb device %s: not attached%s%s\n", p->busid, p->why[0] || !g_usb ? ": " : "",
                          p->why[0] ? p->why : !g_usb ? "no USB controller (-profile secure)" : "");
         if (w < 0) break;
@@ -555,18 +600,21 @@ int usb_pass_attach(const char *busid, uint32_t ip, uint16_t port, char *msg, si
     for (int k = 0; k < USB_PASS_MAX && !p; k++)
         if (pass[k].state != PS_FREE && !strcmp(pass[k].busid, busid)) p = &pass[k];
     if (p && p->state == PS_UP) { UNLOCK(); snprintf(msg, n, "%s is attached already", busid); return 0; }
+    if (p && p->state == PS_ATTACHING) { UNLOCK(); snprintf(msg, n, "%s is being attached already", busid); return 0; }
     if (!p) for (int k = 0; k < USB_PASS_MAX && !p; k++) if (pass[k].state == PS_FREE) p = &pass[k];
     if (!p) { UNLOCK(); snprintf(msg, n, "%d USB devices at most: detach one first", USB_PASS_MAX); return 0; }
     if (p->state == PS_FREE) { snprintf(p->busid, sizeof p->busid, "%s", busid); p->startup = 0; }
-    p->state = PS_UP;              /* taken while the import runs; set again below */
+    p->state = PS_ATTACHING;       /* ours while the import runs */
     p->threads = 0;
     p->ip = ip; p->port = port;
     UNLOCK();
     char err[300];
     if (!pass_connect(p, err, sizeof err)) {
         LOCK();
-        p->state = p->startup ? PS_DOWN : PS_FREE;
-        snprintf(p->why, sizeof p->why, "%s", err);
+        if (p->state == PS_ATTACHING) {   /* else a thread of it still runs and cleans up */
+            p->state = p->startup ? PS_DOWN : PS_FREE;
+            snprintf(p->why, sizeof p->why, "%s", err);
+        }
         UNLOCK();
         snprintf(msg, n, "%s", err);
         return 0;
@@ -596,7 +644,12 @@ int usb_pass_detach(const char *busid, char *msg, size_t n)
             snprintf(msg, n, "%s was not attached; forgotten", busid);
             return 1;
         }
-        break;   /* being attached right now */
+        if (p->state == PS_ATTACHING) {
+            UNLOCK();
+            snprintf(msg, n, "%s is being attached; try again when that is done", busid);
+            return 0;
+        }
+        break;
     }
     UNLOCK();
     snprintf(msg, n, "%s is not attached", busid);
@@ -604,18 +657,30 @@ int usb_pass_detach(const char *busid, char *msg, size_t n)
 }
 
 /* ---------------------------------------------------------------- fuzzing */
-void usb_pass_fake_send(int dev)
+int usb_pass_fake_take(int dev)
 {
-    UsbPass *p = &pass[dev];
     uint8_t h[USBIP_HDR];
     const uint8_t *data;
     uint32_t dn;
     LOCK();
-    for (int i; (i = pass_next(p, h, &data, &dn)) >= 0; ) {
-        p->q[i].sending = 0;
-        if (p->q[i].ret_early) pass_done(p, i, p->q[i].ret_status, p->q[i].ret_actual);
+    int i = pass_next(&pass[dev], h, &data, &dn);
+    UNLOCK();
+    return i;
+}
+void usb_pass_fake_sent(int dev, int i)   /* what pass_tx() does after the send */
+{
+    UsbPass *p = &pass[dev];
+    LOCK();
+    PassUrb *q = &p->q[i];
+    if (q->sending) {
+        q->sending = 0;
+        if (q->ret_early) pass_done(p, i, q->ret_status, q->ret_actual);
     }
     UNLOCK();
+}
+void usb_pass_fake_send(int dev)
+{
+    for (int i; (i = usb_pass_fake_take(dev)) >= 0; ) usb_pass_fake_sent(dev, i);
 }
 UsbDev *usb_pass_fake_up(int dev, int speed)
 {

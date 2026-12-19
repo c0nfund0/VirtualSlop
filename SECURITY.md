@@ -1280,8 +1280,9 @@ it and the guest. New untrusted input: the **server and the device**
   their field and made printable, bus IDs checked; a RET_SUBMIT must name
   a URB that was sent, and its length may not exceed the URB's (else the
   connection is a protocol error and the device is unplugged); IN data
-  goes only into the URB's own buffer, whose length is known before the
-  read. Linux error numbers are protocol constants, not the host's.
+  is read into the receiver's own buffer and copied into the URB's
+  buffer, whose length is known before the read, under the lock and only
+  while that URB is still in flight (AUD-01). Linux error numbers are protocol constants, not the host's.
 - The guest side: the xHCI copies at most a TD's own length, through
   `core/guest_mem.h`, only with bus mastering on. Budgets: 4 devices, 2
   threads and a socket each, 32 URBs per device, 16 TDs in flight, each
@@ -1290,9 +1291,11 @@ it and the guest. New untrusted input: the **server and the device**
 - Ownership: a transfer's buffer belongs to the device from submit until
   `done`; the sender writes from it with the lock released and marks it
   `sending` (a reply that arrives early is held until the send ends); the
-  receiver reads into it with the lock released; only the last of the two
-  threads completes what is left, so nothing frees a buffer a thread is
-  using.
+  receiver never writes into it with the lock released (AUD-01: an early
+  reply let the sender complete a URB while the receiver still read a
+  second reply's data into it); only the last of the two threads
+  completes what is left. While an attach imports, the slot is
+  `PS_ATTACHING` and nothing else takes, detaches or cleans it (AUD-17).
 - Descriptors are not parsed by vslop: they go to the guest's USB stack,
   which must cope with hostile devices as on hardware.
 - Snapshots are refused while a device is attached.
@@ -1300,7 +1303,8 @@ it and the guest. New untrusted input: the **server and the device**
   already (the NAT), and Landlock's network rules cover binding only, so a
   "port 3240 only" rule is not possible next to the NAT. Windows: no
   policy restricts outgoing connections.
-Tests: `tests/test_usb_pass.sh` (six hostile-server cases),
+Tests: `tests/test_usb_pass.sh` (eight hostile-server cases, and the
+reply races step by step),
 `tests/test_usb_pass_linux.sh`, fuzz target `usbip`.
 
 ## Third-party dependencies: libtpms and OpenSSL (2026-12-18)
@@ -1834,6 +1838,59 @@ are vslop's attack surface. Versions are pinned with SHA-256 in
   for the text screen) while vCPUs change it. A torn read can only give a
   wrong picture: `vga_fb_render()` re-checks the mode with 64-bit arithmetic
   before reading the framebuffer. Data race, no memory hazard found.
+
+### AUD-01 - USB/IP: heap use-after-free write in the reply path (hostile USB/IP server)
+
+- **Severity:** High. Found by the 0.2.0 audit, docs/audit/0.2.0/
+  (03_findings_high.md). Precondition: `-usbdev` in use; the attacker is
+  the USB/IP server (or a man in the middle on its plain TCP connection).
+- **What was wrong:** `usb_pass_reply()` (`src/dev/usb_pass.c`) checked a
+  RET_SUBMIT under the lock, then let go of the lock and read the IN data
+  straight into the transfer's buffer. A server that answers one IN URB
+  twice, the first answer while the sender thread is still sending the
+  URB, makes the sender complete the URB from the early answer while the
+  receiver is still reading the second answer's data; the xHCI then frees
+  the buffer (`xa_free()`) and the rest of the data, chosen by the server
+  and up to 4 MB, is written into freed heap. (The audit names the
+  RET_UNLINK path as the trigger; that path cannot mark a URB early while
+  it is being sent, but a duplicate RET_SUBMIT can, with the same result.)
+- **Fix (2026-12-19):** the receiver reads IN data into its own 16 KB
+  buffer per device and copies each piece into the transfer's buffer
+  under the lock, only while the URB's slot still holds the same transfer
+  and seqnum, not yet done; the rest of a reply whose transfer is gone is
+  read and dropped, so the stream stays in step.
+- **Test:** `tests/test_usb_pass.sh` "race" (`race_test()` in
+  `tests/test_usb_pass.c`, under ASan): the two answers played step by
+  step with `usb_pass_fake_take()`/`usb_pass_fake_sent()`; the old code
+  stops with "heap-use-after-free WRITE". The fake server's `dribble`
+  fault does it over a socket (data in 16-byte pieces, the guest cancels
+  meanwhile, then the same RET_SUBMIT again).
+- **Status:** fixed.
+
+### AUD-17 - USB/IP: a stale reply completes another URB; attach races
+
+- **Severity:** Low. Found by the 0.2.0 audit, docs/audit/0.2.0/
+  (05_findings_low_info.md).
+- **What was wrong:** after reading a reply's data, `usb_pass_reply()`
+  completed whatever was in the URB's slot by then, which could be a new
+  transfer that took the slot meanwhile (a wrong result, clamped to its
+  length; no overflow). During an attach the slot was marked `PS_UP` with
+  no threads; when the sender thread could not start, the failed attach
+  marked the slot free while the receiver thread still ran, so a new
+  attach could take it and the old receiver then close the new socket
+  (a double close, host descriptor confusion).
+- **Fix (2026-12-19):** the slot is checked again after re-locking (same
+  state, seqnum and transfer), else the reply completes nothing. A new
+  state `PS_ATTACHING` holds the slot while the import runs: `stat` says
+  "attaching", a second attach and a detach are refused; when a thread
+  of the connection was started, that thread alone cleans up (the
+  attach's error path no longer touches the slot), and `pass_connect()`
+  clears `p->sock` under the lock.
+- **Test:** `race_test()` checks the stale reply leaves the new transfer
+  alone; the fake server's `slowimport` fault holds an attach open while
+  `stat`, a second attach and a detach are tried.
+- **Status:** fixed. The thread-start failure itself has no test (it
+  needs a failing `host_thread()`).
 
 ## Control-plane transports (WP-F, 2026-12-19)
 

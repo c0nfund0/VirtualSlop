@@ -22,6 +22,10 @@ Faults (--fault), each once, on the first bulk IN transfer:
   dropmid    half of the data, then the connection closes
   garbage    48 bytes of 0xEE instead of a reply header
   badversion the import reply has version 0x0106
+  dribble    the IN data in 16-byte pieces, 4 ms apart (the client cancels
+             meanwhile), then the same RET_SUBMIT again (AUD-01: a reply
+             for a transfer that completed while its data came)
+  slowimport the import reply comes after 0.5 s (attach in progress)
 --close-after N: close the connection after N URBs (an unplug).
 --log FILE: one line per event (import, submit, unlink, reset, close).
 --ready FILE: written once the server listens.
@@ -29,7 +33,7 @@ Faults (--fault), each once, on the first bulk IN transfer:
 Written from the protocol description (Linux usbip_protocol.rst), not from
 any implementation.
 """
-import socket, struct, sys, threading
+import socket, struct, sys, threading, time
 
 SECTOR = 512
 args = sys.argv[1:]
@@ -316,6 +320,14 @@ def serve_urbs(s, dev):
         elif f == "dropmid":
             s.sendall(ret_submit(seq, st, b"", n)[:48] + b"\x55" * (n // 2))
             raise EOFError
+        elif f == "dribble":
+            r = ret_submit(seq, st, d)
+            s.sendall(r[:48])
+            for k in range(48, len(r), 16):
+                s.sendall(r[k:k + 16])
+                time.sleep(0.004)
+            log("dribbled", seq)
+            s.sendall(r)                                 # once more: answers a transfer no longer there
         elif f == "garbage":
             s.sendall(b"\xEE" * 48)
         else:
@@ -388,6 +400,8 @@ def client(s):
             dev = None
             s.sendall(struct.pack(">HHI", 0x0111, 3, 1))
             return
+        if FAULT == "slowimport":
+            time.sleep(0.5)
         if FAULT == "badversion":
             s.sendall(struct.pack(">HHI", 0x0106, 3, 0) + dev.record())
             return

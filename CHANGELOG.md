@@ -12,6 +12,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Security
+- USB/IP passthrough (`-usbdev`): a hostile USB/IP server could make vslop
+  write into a freed transfer buffer by answering a transfer twice (AUD-01,
+  High); a stale reply could complete another transfer, and a failed attach
+  could close another connection's socket (AUD-17). IN data now goes
+  through the receiver's own buffer; an attach in progress shows as
+  "attaching" (docs/audit/0.2.0/, SECURITY.md).
+
 ## [0.2.0] - 2026-12-19
 
 ### Added

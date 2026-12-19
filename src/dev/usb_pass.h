@@ -73,5 +73,9 @@ int usb_pass_reply(int dev, const uint8_t *h, UsbipRead rd, void *ctx);
  * URB and unlink counts as sent). */
 UsbDev *usb_pass_fake_up(int dev, int speed);
 void usb_pass_fake_send(int dev);
+/* The two halves of one send, for race tests: take the next URB or
+ * unlink (its slot, -1 none; it is "being sent" until fake_sent()). */
+int usb_pass_fake_take(int dev);
+void usb_pass_fake_sent(int dev, int slot);
 
 #endif /* VSLOP_DEV_USB_PASS_H */

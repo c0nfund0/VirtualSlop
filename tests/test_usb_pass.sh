@@ -7,7 +7,9 @@
 # tests/usbip_fake.py (mass storage at high speed and SuperSpeed, a
 # loopback device), then against one fake server per fault (oversized
 # reply, unknown seqnum, connection lost mid-transfer, garbage, wrong
-# version, closed after a URB). Under ASan and UBSan, then TSan.
+# version, closed after a URB, IN data dribbled while the transfer is
+# cancelled and then answered twice, a slow import), and the reply races
+# of AUD-01/AUD-17 step by step ("race"). Under ASan and UBSan, then TSan.
 set -e
 cd "$(dirname "$0")/.."
 . tests/srcs.sh
@@ -32,7 +34,11 @@ run() {   # run LABEL BINARY
     rm -f $B/fake.log
     P=$(free_port); start $P --log $B/fake.log
     ARGS=""
-    for f in bigreply badseq dropmid garbage badversion; do
+    if ! $2 race >$B/race-$1.txt 2>&1; then
+        cat $B/race-$1.txt; echo "FAIL: USB/IP reply races ($1)"; exit 1
+    fi
+    tail -1 $B/race-$1.txt
+    for f in bigreply badseq dropmid garbage badversion dribble slowimport; do
         Q=$(free_port); start $Q --fault $f; ARGS="$ARGS $f:$Q"
     done
     Q=$(free_port); start $Q --close-after 1; ARGS="$ARGS close:$Q"
