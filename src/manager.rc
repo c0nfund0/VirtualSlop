@@ -161,3 +161,7 @@ BEGIN
     DEFPUSHBUTTON   "OK", IDOK, 187, 129, 50, 14
     PUSHBUTTON      "Cancel", IDCANCEL, 243, 129, 50, 14
 END
+
+#define VI_DESCRIPTION "vslop VM manager"
+#define VI_FILENAME "vslop-manager.exe"
+#include "versioninfo.rc"

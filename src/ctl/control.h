@@ -145,6 +145,9 @@ int ctl_token_eq(const char *want, const char *got, size_t n);
 int ctl_parse_opt(const char *arg, char *err, size_t errn);
 int ctl_make_token(void);
 extern volatile int ctl_paused;
+#define CTL_PAUSE_CRASHED (-1)
+int ctl_pause_set(int on, int *held);   /* pause/resume, no wait: was paused (1/0), or CTL_PAUSE_CRASHED */
+int ctl_snapshot(int load, const char *name, size_t n, char *msg, size_t msgn);   /* 1 = done; msg says */
 extern volatile atom_t ctl_parked[64];
 extern volatile atom_t gdb_hold;
 extern volatile atom_t gdb_released[64];

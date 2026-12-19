@@ -113,8 +113,10 @@ installed. Windows 11 needs a build with the TPM: `vslop -version` lists
 
     vslop -fda bootdemo.img
 
-A window opens and prints "vslop test OK". F11 resets, F12 releases the
-mouse, a click captures it.
+A window opens and prints "vslop test OK". Its menus (Machine, Input,
+Devices, View, Help) hold the rest; the host key is Right Ctrl: it
+releases a captured mouse, and with a letter it runs a command (Right
+Ctrl+R resets, after asking). Every other key goes to the guest.
 
 **Install Windows 11.** Make a 64 GB disk image (sparse: it takes only what
 is written), then start setup with UEFI and a TPM. The TPM's state is kept

@@ -61,11 +61,14 @@ static WHV_X64_SEGMENT_REGISTER seg_to_whp(SegReg s) { WHV_X64_SEGMENT_REGISTER 
 #include "attach_win.h"     /* -attach NAME: a viewer in another process */
 #include "service_win.h"    /* -service NAME */
 #include "close_win.h"      /* the window's X: ask, background (notification-area icon), shut down */
+#include "vmwin_win.h"      /* the menu bar, the host key (Right Ctrl), Reset's question, About */
+#include <commdlg.h>        /* Devices > Send files, Machine > Load snapshot: the file dialog */
 /* shlobj.h after close_win.h: it pulls in commctrl.h, which close_win.h needs at comctl32 6.
  * SHOpenFolderAndSelectItems: "Open received files" without a child process. */
 #include <shlobj.h>
 #ifdef _MSC_VER
 #pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "comdlg32.lib")
 #endif
 
 static int g_close = CLOSE_ASK;   /* -close */
@@ -116,7 +119,7 @@ void die(const char *fmt, ...)
  * vslop does not handle. -on-crash exit (and before the options are read):
  * die() as before. stop: the process stays; every CPU parks at its
  * stopping point (control.c's ctl_held()); the control port, the window
- * (title: CRASHED; F11 resets) and -attach stay up for the owner to decide
+ * (title: CRASHED; Right Ctrl+R resets) and -attach stay up for the owner to decide
  * (src/core/vm_crash.h). The caller carries on as if the call had worked
  * and the CPU parks before its next guest entry. */
 static void crash(const char *fmt, ...)
@@ -129,7 +132,7 @@ static void crash(const char *fmt, ...)
     if (g_on_crash != VM_CRASH_STOP) die("%s", b);
     if (vm_crash_set(b))
         fprintf(stderr, "\nvslop: CRASHED: %s\nvslop: every CPU is stopped; the control port (stat, regs, read, screen,\n"
-                        "  snapshot save, reset, poweroff), the window (F11 resets) and -attach stay up\n", b);
+                        "  snapshot save, reset, poweroff), the window (Right Ctrl+R resets) and -attach stay up\n", b);
     ctl_plat_kick(1);
 }
 /* CHECK: a WHP call while the machine runs; a failure is a crash().
@@ -1068,7 +1071,7 @@ static void halt_wait(const WHV_RUN_VP_EXIT_CONTEXT *ex)
     if (!(ex->VpContext.Rflags & 0x200)) {
         /* Halted with interrupts off: nothing can wake it. A Linux kernel
          * with no power management "powers off" this way; with a window,
-         * leave it on screen until F11 or the window is closed. */
+         * leave it on screen until a reset (Machine > Reset) or the window is closed. */
         if (g_serial || g_headless) {
             console_restore();
             fprintf(stderr, "\nvslop: guest halted with interrupts disabled\n");
@@ -2209,7 +2212,7 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
 
 /* -------------------------------------------------------- timer thread */
 /* ---------------------------------------------------- paste by typing
- * Ctrl+Shift+V in the window types the Windows clipboard's text into the
+ * Input > Type the clipboard's text (Right Ctrl+V) types the Windows clipboard's text into the
  * guest as keystrokes (US layout), through the PS/2 or USB keyboard like
  * real keys: works in any guest, with no guest software. The timer thread
  * types it, a key every 4 ms while the guest keeps up. */
@@ -2240,7 +2243,7 @@ static void paste_step(void)
     static int tick;
     if (paste_at >= paste_len || ++tick < 4) return;
     tick = 0;
-    /* not while Ctrl, Shift or Alt are still held from the shortcut */
+    /* not while Ctrl (the host key), Shift or Alt are still held from the shortcut */
     if ((GetAsyncKeyState(VK_CONTROL) | GetAsyncKeyState(VK_SHIFT) | GetAsyncKeyState(VK_MENU)) & 0x8000) return;
     if (kbd_backlog() > 4) return;
     kbd_type_char(paste_text[paste_at]);
@@ -2425,7 +2428,7 @@ static void cp_init(void)
  * display_view()), and with virtio-gpu the guest is asked for a display of
  * the window's size (win_ask_guest(), 300 ms after the last change, so a
  * drag does not ask at every step). Until then, and after "Fit window to
- * the guest screen" in the title bar's menu, the window follows the mode
+ * the guest screen" (View), the window follows the mode
  * as before. win_fitting: WM_SIZE caused by vslop itself, not the user. */
 #define WIN_STYLE (WS_OVERLAPPEDWINDOW)     /* resizable, with maximize */
 #define WIN_TIMER_ASK 2                     /* SetTimer id: ask the guest for the window's size */
@@ -2441,11 +2444,11 @@ static void win_fit(HWND h)
     if (mw == fb_w && mh == fb_h) return;
     fb_w = mw; fb_h = mh;
     InvalidateRect(h, NULL, FALSE);   /* the bars move with the picture's shape */
-    if (win_user_sized || IsZoomed(h) || IsIconic(h)) return;   /* the user's size stays */
+    if (win_user_sized || vmw.fullscreen || IsZoomed(h) || IsIconic(h)) return;   /* the user's size stays */
     DWORD style = WIN_STYLE;
     RECT wa, fr = { 0, 0, 0, 0 };
     SystemParametersInfoA(SPI_GETWORKAREA, 0, &wa, 0);
-    AdjustWindowRect(&fr, style, FALSE);   /* the frame's own size */
+    AdjustWindowRect(&fr, style, GetMenu(h) != NULL);   /* the frame's own size, the menu bar's too */
     int fw = fr.right - fr.left, fh = fr.bottom - fr.top;
     int aw = wa.right - wa.left - fw, ah = wa.bottom - wa.top - fh;
     if (aw > 0 && ah > 0 && (w > aw || ht > ah)) {   /* scale down, same shape */
@@ -2633,45 +2636,60 @@ static void render(HDC dc)
     else { SetStretchBltMode(dc, COLORONCOLOR); StretchBlt(dc, v[0], v[1], v[2], v[3], mdc, 0, 0, WIN_W, WIN_H, SRCCOPY); }
 }
 
-/* The title says whether the mouse is captured and which layout pasted text
- * is typed in; win_title() redraws it only when one of them changed (the
- * control port's kbd command changes the layout from another thread). */
-#define IDM_KBD_US 0x1010   /* system-menu ids: below F000h, low 4 bits clear */
-#define IDM_KBD_FI 0x1020
-#define IDM_FIT    0x1030
-static int title_cap = -1, title_fi = -1;
-static unsigned title_disk = ~0u;
-static const char *title_note;
-static int title_crash = -1;
+/* The title: "NAME - vslop" and what is going on (ui_title(), shared with
+ * the SDL window): crashed, paused, a held disk write, shutting down, the
+ * mouse captured, a note for a few seconds (a screenshot saved). The
+ * typing layout is in the Input menu. win_title() redraws it only when
+ * something changed (the control port's pause comes from another thread). */
+static char win_name[200];          /* ui_vm_name(): -config's VM, else the disk... */
+static const char *win_cfg_path;    /* -config FILE, seen before opts_parse() expands it */
+static char win_flash[400];         /* a short note in the title ... */
+static DWORD win_flash_until;       /* ... until this GetTickCount() */
+static void win_note(const char *fmt, ...)
+{
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(win_flash, sizeof win_flash, fmt, a);
+    va_end(a);
+    win_flash_until = GetTickCount() + 5000;
+    fprintf(stderr, "vslop: %s\n", win_flash);
+}
 static void win_title(HWND h)
 {
-    int fi = g_kbd_fi;
-    unsigned dg = disk_hold_gen;   /* a held disk write (disk_guard.h) puts its message in the title */
-    const char *note = closewin_title_note();   /* "shutting down" after the close dialog's Shut down */
-    int crashed = vm_crashed != 0;   /* the machine crashed (vm_crash.h): the title says why */
-    if (title_cap == mouse_cap && title_fi == fi && title_disk == dg && title_note == note && title_crash == crashed) return;
-    title_cap = mouse_cap; title_fi = fi; title_disk = dg; title_note = note; title_crash = crashed;
-    char t[900], m[768];
-    LOCK();
-    int held = disk_guard_msg(m, sizeof m);
-    if (crashed) snprintf(m, sizeof m, "%s", vm_crash_reason());
-    UNLOCK();
-    if (crashed) snprintf(t, sizeof t, "vslop " VSLOP_VERSION_NUM " - CRASHED: %s (F11 resets)%s", m, note);
-    else if (held) snprintf(t, sizeof t, "vslop " VSLOP_VERSION_NUM " - PAUSED: %s%s", m, note);
-    else
-        snprintf(t, sizeof t, "vslop " VSLOP_VERSION_NUM " - %s - paste: %s (Ctrl+Shift+K)%s",
-                 mouse_cap ? "mouse captured (F12 releases, F11 resets)" : "click to capture mouse (F11 reset)",
-                 fi ? "Finnish" : "US", note);
-    SetWindowTextA(h, t);
-    HMENU sm = GetSystemMenu(h, FALSE);
-    if (sm) CheckMenuRadioItem(sm, IDM_KBD_US, IDM_KBD_FI, fi ? IDM_KBD_FI : IDM_KBD_US, MF_BYCOMMAND);
+    static char last[1400], m[768];
+    static unsigned seen_gen = ~0u;
+    static int held;
+    char t[1400], note[600];
+    UiTitle ut;
+    memset(&ut, 0, sizeof ut);
+    unsigned dg = disk_hold_gen;   /* a held disk write (disk_guard.h): its message, read when it changed */
+    if (dg != seen_gen) {
+        LOCK();
+        held = disk_guard_msg(m, sizeof m);
+        UNLOCK();
+        seen_gen = dg;
+    }
+    ut.crashed = vm_crashed != 0;
+    ut.crash_why = vm_crash_reason();   /* written once before vm_crashed is set */
+    ut.paused = ctl_paused != 0;
+    ut.name = win_name;
+    ut.held = held ? m : NULL;
+    ut.mouse_cap = mouse_cap;
+    int fl = win_flash[0] && (LONG)(win_flash_until - GetTickCount()) > 0;
+    snprintf(note, sizeof note, "%s%s%s", closewin_title_note(), fl ? " - " : "", fl ? win_flash : "");
+    ut.note = note;
+    ui_title(&ut, t, sizeof t);
+    if (!strcmp(t, last)) return;
+    snprintf(last, sizeof last, "%s", t);
+    wchar_t w[1400];
+    if (MultiByteToWideChar(CP_UTF8, 0, t, -1, w, 1400)) SetWindowTextW(h, w);
 }
 
 static void kbd_layout_set(HWND h, int fi)
 {
     LOCK(); g_kbd_fi = fi; UNLOCK();
     fprintf(stderr, "vslop: pasted text is now typed in the %s layout\n", fi ? "Finnish/Swedish" : "US");
-    win_title(h);
+    (void)h;
 }
 
 static void mouse_grab(HWND h, int on)
@@ -2762,7 +2780,6 @@ static int altgr_fake_ctrl(HWND h, UINT m, WPARAM w, LPARAM l)
  * focused or lost the focus less than 2 s ago (its agent sees a copy
  * within half a second); otherwise it waits for the focus. Text is UTF-8
  * with LF line ends between vslop and the agents. */
-#define IDM_RECEIVED 0x1040
 #ifndef WM_CLIPBOARDUPDATE
 #define WM_CLIPBOARDUPDATE 0x031D
 #endif
@@ -2897,6 +2914,249 @@ static void agent_open_folder(HWND h)
     }
 }
 
+/* ------------------------------------------- the menu bar's commands
+ * vmwin_win.h asks first where a command needs it (Reset, Power off) and
+ * calls win_cmd(); the host key's chords come the same way. */
+static void win_key_event(uint8_t sc, int ext, int down)   /* routed as a host key is */
+{
+    if (input_kbd_active()) { input_kbd_scan(sc, ext, down); return; }
+    if (!down) input_kbd_release(sc, ext);
+    kbd_raw(sc, ext, down, 0);
+}
+static void win_send_cad(void)
+{
+    win_key_event(0x1D, 0, 1); win_key_event(0x38, 0, 1); win_key_event(0x53, 1, 1);
+    win_key_event(0x53, 1, 0); win_key_event(0x38, 0, 0); win_key_event(0x1D, 0, 0);
+}
+static void win_pause(HWND h, int on)
+{
+    int was = ctl_pause_set(on, NULL);
+    if (was == CTL_PAUSE_CRASHED) { win_note("the machine crashed: reset it (Machine > Reset)"); return; }
+    if (was != on) fprintf(stderr, "vslop: %s from the window\n", on ? "paused" : "resumed");
+    win_title(h);
+}
+/* The file dialog failed (not cancelled): say so, it may be the sandbox's
+ * mitigations refusing a shell extension. 1 if it did fail. */
+static int win_filedlg_failed(HWND h)
+{
+    DWORD e = CommDlgExtendedError();
+    if (!e) return 0;
+    wchar_t m[200];
+    _snwprintf(m, 199, L"The file dialog did not open (error 0x%lx).", (unsigned long)e);
+    m[199] = 0;
+    vmw.msgbox(h, m, L"vslop", MB_OK | MB_ICONWARNING);
+    return 1;
+}
+/* A file name in the snapshot folder (-snapdir), for messages */
+static void win_snap_where(const char *name, char *out, size_t n)
+{
+    char p[768];
+    if (!snap_path(name, strlen(name), p, sizeof p) || !GetFullPathNameA(p, (DWORD)n, out, NULL)) snprintf(out, n, "%s", name);
+}
+static void win_snap_save(HWND h)
+{
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    char name[80], where[800], msg[700];
+    snprintf(name, sizeof name, "vslop-%04u%02u%02u-%02u%02u%02u.snap", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    int was = ctl_paused;
+    if (!was && !vm_crashed) ctl_pause_set(1, NULL);   /* the CPUs park; ctl_snapshot() waits for their state */
+    HCURSOR c = SetCursor(LoadCursor(NULL, IDC_WAIT));
+    int ok = ctl_snapshot(0, name, strlen(name), msg, sizeof msg);
+    SetCursor(c);
+    if (!was && !vm_crashed) ctl_pause_set(0, NULL);
+    win_snap_where(name, where, sizeof where);
+    if (ok) { win_note("snapshot saved: %s", where); return; }
+    wchar_t wm[800];
+    MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 800);
+    vmw.msgbox(h, wm, L"vslop: snapshot", MB_OK | MB_ICONWARNING);
+}
+static void win_snap_load(HWND h)
+{
+    wchar_t file[MAX_PATH * 2] = L"", dir[MAX_PATH * 2];
+    char d8[MAX_PATH * 2];
+    if (!GetFullPathNameA(g_snapdir, sizeof d8, d8, NULL) || !MultiByteToWideChar(CP_UTF8, 0, d8, -1, dir, MAX_PATH * 2)) return;
+    OPENFILENAMEW of;
+    memset(&of, 0, sizeof of);
+    of.lStructSize = sizeof of;
+    of.hwndOwner = h;
+    of.lpstrFilter = L"vslop snapshots (*.snap)\0*.snap\0All files\0*.*\0";
+    of.lpstrFile = file;
+    of.nMaxFile = MAX_PATH * 2;
+    of.lpstrInitialDir = dir;
+    of.lpstrTitle = L"Load a snapshot (from the -snapdir folder)";
+    of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+    if (!GetOpenFileNameW(&of)) { win_filedlg_failed(h); return; }
+    /* snapshots load from -snapdir only (control.c, a bare name): the same folder? */
+    wchar_t *base = file + of.nFileOffset;
+    wchar_t chosen[MAX_PATH * 2];
+    size_t dl = (size_t)(base - file);
+    wcsncpy(chosen, file, dl);
+    chosen[dl] = 0;
+    while (dl && (chosen[dl - 1] == L'\\' || chosen[dl - 1] == L'/')) chosen[--dl] = 0;
+    size_t sl = wcslen(dir);
+    while (sl && (dir[sl - 1] == L'\\' || dir[sl - 1] == L'/')) dir[--sl] = 0;
+    if (_wcsicmp(chosen, dir)) {
+        wchar_t m[MAX_PATH * 5];
+        _snwprintf(m, MAX_PATH * 5 - 1, L"Snapshots load only from vslop's snapshot folder (-snapdir):\n%ls", dir);
+        m[MAX_PATH * 5 - 1] = 0;
+        vmw.msgbox(h, m, L"vslop: snapshot", MB_OK | MB_ICONWARNING);
+        return;
+    }
+    wchar_t head[MAX_PATH + 40];
+    _snwprintf(head, MAX_PATH + 39, L"Load the snapshot %ls?", base);
+    head[MAX_PATH + 39] = 0;
+    if (!vmwin_ask(h, head, L"The machine goes back to the moment it was saved; what it is doing now is lost.\n\n"
+                            L"Disk contents are not part of a snapshot: load one only while the disks are as they "
+                            L"were when it was saved, or the guest's file systems may be damaged.", L"&Load"))
+        return;
+    char name[MAX_PATH * 3], msg[700];
+    if (!WideCharToMultiByte(CP_UTF8, 0, base, -1, name, sizeof name, NULL, NULL)) return;
+    int was = ctl_paused;
+    if (!was) ctl_pause_set(1, NULL);
+    HCURSOR c = SetCursor(LoadCursor(NULL, IDC_WAIT));
+    int ok = ctl_snapshot(1, name, strlen(name), msg, sizeof msg);
+    SetCursor(c);
+    if (ok || !strstr(msg, "partly loaded")) { if (!was) ctl_pause_set(0, NULL); }
+    if (ok) { win_note("snapshot loaded: %s", name); return; }
+    wchar_t wm[800];
+    MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 800);
+    vmw.msgbox(h, wm, L"vslop: snapshot", MB_OK | MB_ICONWARNING);
+}
+static void win_send_files(HWND h)
+{
+    static wchar_t files[32768];
+    files[0] = 0;
+    OPENFILENAMEW of;
+    memset(&of, 0, sizeof of);
+    of.lStructSize = sizeof of;
+    of.hwndOwner = h;
+    of.lpstrFilter = L"All files\0*.*\0";
+    of.lpstrFile = files;
+    of.nMaxFile = sizeof files / sizeof files[0];
+    of.lpstrTitle = L"Send files to the guest (they arrive in Downloads\\vslop there)";
+    of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY | OFN_ALLOWMULTISELECT | OFN_EXPLORER;
+    if (!GetOpenFileNameW(&of)) { win_filedlg_failed(h); return; }
+    /* one file: its full path; several: the folder, then each name */
+    const wchar_t *dir = files, *f = files + wcslen(files) + 1;
+    unsigned sent = 0;
+    char err[256] = "";
+    do {
+        wchar_t p[MAX_PATH * 4];
+        if (*f) _snwprintf(p, MAX_PATH * 4 - 1, L"%ls\\%ls", dir, f);
+        else _snwprintf(p, MAX_PATH * 4 - 1, L"%ls", dir);
+        p[MAX_PATH * 4 - 1] = 0;
+        char u[AGENT_PATH_MAX];
+        if (WideCharToMultiByte(CP_UTF8, 0, p, -1, u, (int)sizeof u, NULL, NULL) && agent_send_path(u, err, sizeof err)) sent++;
+        if (*f) f += wcslen(f) + 1;
+    } while (*f);
+    if (sent) win_note("%u file(s) going to the guest (Downloads\\vslop there)", sent);
+    if (err[0]) {
+        wchar_t m[300];
+        MultiByteToWideChar(CP_UTF8, 0, err, -1, m, 300);
+        vmw.msgbox(h, m, L"vslop: files to the guest", MB_OK | MB_ICONINFORMATION);
+    }
+}
+static void win_screenshot(HWND h)
+{
+    wchar_t pics[MAX_PATH];
+    char dir[MAX_PATH * 3], path[MAX_PATH * 3 + 300];
+    if (FAILED(SHGetFolderPathW(NULL, CSIDL_MYPICTURES, NULL, 0, pics)) ||
+        !WideCharToMultiByte(CP_UTF8, 0, pics, -1, dir, sizeof dir, NULL, NULL))
+        snprintf(dir, sizeof dir, ".");
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    snprintf(path, sizeof path, "%s\\%s%svslop-%04u%02u%02u-%02u%02u%02u.png", dir, win_name, win_name[0] ? "-" : "",
+             t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    LOCK();
+    int ok = vga_screenshot(path);
+    UNLOCK();
+    if (ok) win_note("screenshot saved: %s", path);
+    else win_note("screenshot NOT saved (cannot write %s)", path);
+    (void)h;
+}
+static void win_open_url(HWND h)
+{
+    /* the process sandbox refuses child processes: if the browser does
+     * not start, the link goes to the clipboard */
+    if ((INT_PTR)ShellExecuteW(h, L"open", L"" UI_PROJECT_URL, NULL, NULL, SW_SHOWNORMAL) > 32) return;
+    static const wchar_t url[] = L"" UI_PROJECT_URL;
+    HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, sizeof url);
+    if (g) {
+        memcpy(GlobalLock(g), url, sizeof url);
+        GlobalUnlock(g);
+        if (OpenClipboard(h)) { EmptyClipboard(); if (!SetClipboardData(CF_UNICODETEXT, g)) GlobalFree(g); CloseClipboard(); }
+        else GlobalFree(g);
+    }
+    vmw.msgbox(h, L"vslop could not start the web browser (the sandbox refuses new processes). The address is on "
+                  L"the clipboard:\n\n" UI_PROJECT_URL, L"vslop", MB_OK | MB_ICONINFORMATION);
+}
+static void win_fit_again(HWND h)   /* View > Fit: follow the guest's mode again */
+{
+    if (vmw.fullscreen) vmwin_fullscreen(h, 0);
+    win_user_sized = 0;
+    KillTimer(h, WIN_TIMER_ASK);
+    if (IsZoomed(h)) { win_fitting++; ShowWindow(h, SW_RESTORE); win_fitting--; }
+    fb_w = fb_h = -1;
+    win_fit(h);
+}
+static void win_cmd(HWND h, int cmd)
+{
+    switch (cmd) {
+    case VMC_PAUSE: win_pause(h, !ctl_paused); break;
+    case VMC_RESET:
+        if (ctl_paused) ctl_pause_set(0, NULL);   /* a reset runs: the machine starts again */
+        InterlockedExchange(&g_reset, 1);
+        kick();
+        fprintf(stderr, "vslop: reset from the window\n");
+        break;
+    case VMC_POWER_BUTTON: closewin_shutdown(h); break;   /* as the close dialog's Shut down: the title says so */
+    case VMC_POWEROFF: closewin_do(h, CLOSE_POWEROFF); break;
+    case VMC_SNAP_SAVE: win_snap_save(h); break;
+    case VMC_SNAP_LOAD: win_snap_load(h); break;
+    case VMC_CAD: win_send_cad(); break;
+    case VMC_PASTE: paste_start(h); break;
+    case VMC_KBD_US: kbd_layout_set(h, 0); break;
+    case VMC_KBD_FI: kbd_layout_set(h, 1); break;
+    case VMC_KBD_TOGGLE: kbd_layout_set(h, !g_kbd_fi); win_note("typing layout: %s", g_kbd_fi ? "Finnish/Swedish" : "US"); break;
+    case VMC_RELEASE_MOUSE: mouse_grab(h, 0); break;
+    case VMC_RECEIVED: if (g_vser) agent_open_folder(h); break;
+    case VMC_SEND_FILES: if (g_vser) win_send_files(h); break;
+    case VMC_FIT: win_fit_again(h); break;
+    case VMC_SCREENSHOT: win_screenshot(h); break;
+    case VMC_WEBSITE: win_open_url(h); break;
+    }
+    win_title(h);
+}
+static void win_state(VmwState *s)
+{
+    s->paused = ctl_paused != 0;
+    s->crashed = vm_crashed != 0;
+    s->agent = g_vser != 0;
+    s->kbd_fi = g_kbd_fi;
+    s->mouse_cap = mouse_cap;
+    s->snapshot = 1;
+}
+static wchar_t win_about_text[900];
+static const VmwOps vmw_ops = { win_cmd, win_state, win_about_text };
+static void win_about_init(void)
+{
+    _snwprintf(win_about_text, 899,
+               L"Version %hs\nBuilt %hs, Windows Hypervisor Platform\nFeatures:%hs\n\n"
+               L"Licence: GPL-2.0-or-later (with TPM: libtpms and OpenSSL 3, so GPLv3 as a whole). "
+               L"No warranty.\n\n"
+               L"VirtualSlop is developed by AI: its code, tests and documents are written by AI agents "
+               L"(Claude), directed and tested by the project's owner.",
+               VSLOP_VERSION, VSLOP_BUILD_DATE,
+#ifdef VSLOP_TPM
+               " tpm"
+#else
+               " (none)"
+#endif
+               );
+    win_about_text[899] = 0;
+}
+
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     LRESULT cr;
@@ -2906,35 +3166,12 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
                                 m == WM_KEYDOWN || m == WM_SYSKEYDOWN ? "down" : "up  ");
         return 0;
     }
-    /* Ctrl+Shift+V: paste by typing (the guest never sees the V) */
-    if ((m == WM_KEYDOWN || m == WM_KEYUP || m == WM_CHAR) && (GetKeyState(VK_CONTROL) & 0x8000) &&
-        (GetKeyState(VK_SHIFT) & 0x8000) && (w == 'V' || (m == WM_CHAR && w == 0x16))) {
-        if (m == WM_KEYDOWN && !(l & (1 << 30))) paste_start(h);   /* not on auto-repeat */
-        return 0;
-    }
-    /* Ctrl+Shift+K: switch the paste layout between US and Finnish */
-    if ((m == WM_KEYDOWN || m == WM_KEYUP || m == WM_CHAR) && (GetKeyState(VK_CONTROL) & 0x8000) &&
-        (GetKeyState(VK_SHIFT) & 0x8000) && (w == 'K' || (m == WM_CHAR && w == 0x0B))) {
-        if (m == WM_KEYDOWN && !(l & (1 << 30))) kbd_layout_set(h, !g_kbd_fi);
-        return 0;
-    }
-    if (m == WM_SYSCOMMAND && (w & 0xFFF0) == IDM_RECEIVED) { agent_open_folder(h); return 0; }
+    /* the host key (Right Ctrl) and its chords, the menu bar's commands (vmwin_win.h) */
+    if (vmwin_msg(h, m, w, l, &cr)) return cr;
     if (m == WM_CLIPBOARDUPDATE) { if (win_focused(h)) agent_clip_out(h); return 0; }
     if (m == WM_DROPFILES) { agent_drop(h, (HDROP)w); return 0; }
     if (m == WM_SETFOCUS) agent_clip_out(h);   /* then on to the usual handling */
     if (m == WM_KILLFOCUS) agent_unfocus_tick = GetTickCount();
-    if (m == WM_SYSCOMMAND && (w & 0xFFF0) == IDM_FIT) {   /* follow the guest's mode again */
-        win_user_sized = 0;
-        KillTimer(h, WIN_TIMER_ASK);
-        if (IsZoomed(h)) { win_fitting++; ShowWindow(h, SW_RESTORE); win_fitting--; }
-        fb_w = fb_h = -1;
-        win_fit(h);
-        return 0;
-    }
-    if (m == WM_SYSCOMMAND && ((w & 0xFFF0) == IDM_KBD_US || (w & 0xFFF0) == IDM_KBD_FI)) {
-        kbd_layout_set(h, (w & 0xFFF0) == IDM_KBD_FI);
-        return 0;
-    }
     if (keys_dbg() && (m == WM_KEYDOWN || m == WM_SYSKEYDOWN || m == WM_KEYUP || m == WM_SYSKEYUP)) {
         char st[256] = "";
         int usb = input_kbd_active();
@@ -2945,9 +3182,8 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
                 c[0], c[2], c[3], c[4], c[5], c[6], c[7], st);
     }
     /* -usb: keys go to the USB keyboard while the guest reads it, as make and
-     * break scan codes (F11 and F12 stay the window's own) */
-    if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN || m == WM_KEYUP || m == WM_SYSKEYUP) &&
-        w != VK_F11 && w != VK_F12 && input_kbd_active()) {
+     * break scan codes (every key: the window's own are the host key's) */
+    if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN || m == WM_KEYUP || m == WM_SYSKEYUP) && input_kbd_active()) {
         input_kbd_scan((uint8_t)((l >> 16) & 0xFF), (int)((l >> 24) & 1), m == WM_KEYDOWN || m == WM_SYSKEYDOWN);
         return 0;
     }
@@ -2978,6 +3214,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         HDC dc = BeginPaint(h, &ps);
         uint64_t t0 = host_ns();
         render(dc);
+        vmwin_paint(dc);   /* full screen: how to leave, for a few seconds */
         if (debug_on("frame", &frame_seen, &frame_on)) frame_note(t0, host_ns());
         EndPaint(h, &ps);
         return 0; }
@@ -3015,10 +3252,9 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         }
         return 0; }
     case WM_KEYDOWN: case WM_SYSKEYDOWN: {
-        if (w == VK_F11) { InterlockedExchange(&g_reset, 1); kick(); return 0; }
-        if (w == VK_F12) { mouse_grab(h, 0); return 0; }
-        /* every key goes to the guest as its own make code (Alt+F4 too: the
-         * window's close button asks what to do, close_win.h), with the BIOS key word for
+        /* every key goes to the guest as its own make code (F11, F12, Alt+F4
+         * too: the window's close button asks what to do, close_win.h; the
+         * host key never gets here, vmwin_win.h), with the BIOS key word for
          * INT 09h attached; WM_CHAR is not used */
         update_shift();
         uint8_t sc = (uint8_t)((l >> 16) & 0xFF);
@@ -3048,7 +3284,6 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         kbd_raw(sc, (int)((l >> 24) & 1), 1, key);
         return 0; }
     case WM_KEYUP: case WM_SYSKEYUP:
-        if (w == VK_F11 || w == VK_F12) return 0;
         /* a key that went down to the USB keyboard comes up there too, or it
          * would stay held in its report (six such keys and no key gets in);
          * the guest's USB driver may stop reading for a moment between the
@@ -3210,6 +3445,7 @@ static int win_option(int argc, char **argv, int *i, int *rc)
 static const OptDef *const win_tables[] = { opts_machine, opts_ctl, NULL };
 static const OptPlat win_plat = {
     .version = "vslop " VSLOP_VERSION " (Windows Hypervisor Platform)",
+    .built = VSLOP_BUILD_DATE,
 #ifdef VSLOP_TPM
     .features = " tpm",   /* -version's "features:" line */
 #endif
@@ -3230,7 +3466,9 @@ static const OptPlat win_plat = {
             "            -service-timeout SEC, default 120, before switching the VM off)\n"
             "  -gditext  text mode (and mode 13h) drawn by Windows with the Consolas font, the\n"
             "            old way, instead of vslop's built-in VGA font (the same on every platform)\n",
-    .tail = "  F11 = reset, F12 = release mouse, click window = capture mouse, X = asks (-close)\n",
+    .tail = "  Window: menus Machine, Input, Devices, View, Help; the host key Right Ctrl + R reset\n"
+            "  (asks), P pause, Del Ctrl+Alt+Del, V types the clipboard, F full screen, Home the menu;\n"
+            "  Right Ctrl alone releases the mouse; every other key (F11, F12, Alt) is the guest's\n",
     .tables = win_tables,
     .option = win_option,
     .guest_tools_default = guest_tools_default,
@@ -3407,21 +3645,15 @@ static void window_create(void)
     wc.lpszClassName = "vslop";
     RegisterClassA(&wc);
     RECT rc = { 0, 0, WIN_W, WIN_H };
-    AdjustWindowRect(&rc, WIN_STYLE, FALSE);
+    AdjustWindowRect(&rc, WIN_STYLE, TRUE);   /* with the menu bar */
     win_fitting++;   /* WM_SIZE while it is created is not the user's */
-    g_hwnd = CreateWindowA("vslop", "vslop " VSLOP_VERSION_NUM " - click to capture mouse (F11 reset)",
+    ui_vm_name(win_cfg_path, vm_opts.hda, vm_opts.cdrom, vm_opts.kernel, vm_opts.fda, win_name, sizeof win_name);
+    g_hwnd = CreateWindowA("vslop", "vslop",
         WIN_STYLE | WS_VISIBLE,
         CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top, NULL, NULL, wc.hInstance, NULL);
     win_fitting--;
-    HMENU sm = GetSystemMenu(g_hwnd, FALSE);   /* the title bar's menu: paste layout */
-    if (sm) {
-        AppendMenuA(sm, MF_SEPARATOR, 0, NULL);
-        AppendMenuA(sm, MF_STRING, IDM_KBD_US, "Paste layout: &US");
-        AppendMenuA(sm, MF_STRING, IDM_KBD_FI, "Paste layout: &Finnish/Swedish");
-        AppendMenuA(sm, MF_SEPARATOR, 0, NULL);
-        AppendMenuA(sm, MF_STRING, IDM_FIT, "Fit &window to the guest screen");
-        if (g_vser) AppendMenuA(sm, MF_STRING, IDM_RECEIVED, "Open &received files (from the guest)");
-    }
+    win_about_init();
+    vmwin_init(g_hwnd, &vmw_ops);   /* the menu bar (counted in by AdjustWindowRect above) */
     if (g_vser) {   /* the guest agent: our clipboard's changes, and files dropped on the window */
         agent_clip_listen(g_hwnd);
         DragAcceptFiles(g_hwnd, TRUE);
@@ -3433,6 +3665,8 @@ static void window_create(void)
 
 static int vslop_main(int argc, char **argv)
 {
+    for (int i = 1; i + 1 < argc; i++)   /* the VM's name for the title: -config's (opts_parse() expands it) */
+        if (!strcmp(argv[i], "-config")) { win_cfg_path = argv[i + 1]; break; }
     int done = opts_parse(&argc, &argv, &win_plat);   /* -config, every option, -profile's checks */
     if (done >= 0) return done;
     boot_setup();

@@ -181,7 +181,7 @@ const OptDef opts_machine[] = {
           "            virtio-input, virtio-net (internet only), AHCI only for -cdrom;\n"
           "            no IDE, e1000e, USB; refuses options that would add them\n"),
     OPT_V("-kbd", opt_kbd, "-kbd: us or fi (Finnish/Swedish)",
-          "  -kbd L    the guest's keyboard layout, for typing text into it (Ctrl+Shift+V,\n"
+          "  -kbd L    the guest's keyboard layout, for typing text into it (Right Ctrl+V,\n"
           WL("            the control port's keys): fi (Finnish/Swedish, the default) or us\n",
              "            -keys, the control port's keys): fi (Finnish/Swedish, the default) or us\n")),
     OPT_V("-rtc", opt_rtc, "-rtc: utc or local",
@@ -285,7 +285,11 @@ int opts_parse(int *argcp, char ***argvp, const OptPlat *p)
     for (int i = 1; i < argc; i++) {
         if (argv[i][0] == '-' && argv[i][1] == '-') argv[i]++;   /* --opt as well as -opt */
         const char *a = argv[i];
-        if (!strcmp(a, "-version")) { printf("%s\nfeatures:%s\n", p->version, p->features ? p->features : ""); return 0; }
+        if (!strcmp(a, "-version")) {
+            printf("%s\nfeatures:%s\n", p->version, p->features ? p->features : "");
+            if (p->built) printf("built: %s\n", p->built);
+            return 0;
+        }
         if (!strcmp(a, "-sandbox")) die("-sandbox: " SANDBOX_GONE "; it has no off switch (SECURITY.md \"The process sandbox\")");
         if (!strcmp(a, "-compact") && i + 1 < argc) return disk_compact(argv[i + 1]) ? 0 : 1;
         if (!strcmp(a, "-guest-tools")) {   /* FILE is optional: the next word unless it is an option */
