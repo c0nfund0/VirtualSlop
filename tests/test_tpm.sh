@@ -20,6 +20,20 @@ rm -f $S
 TPM_SYNC=1 build/test_tpm first $S >/dev/null   # no worker thread: in the START write, as before
 TPM_SYNC=1 build/test_tpm again $S >/dev/null
 rm -f $S
+# the worker thread against CPU 0's poll, which writes the state file
+# (SEC-013), under ThreadSanitizer (libtpms itself is not instrumented)
+L=${LIBTPMS_DIR:-build/third_party/libtpms}
+if cc -O1 -g -fsanitize=thread -std=gnu11 -DVSLOP_TPM -I$L/include -Isrc -Wno-unused-function -pthread \
+      -o build/test_tpm_tsan tests/test_tpm.c src/dev/dev_tpm.c src/dev/dev_acpi.c src/core/guest_mem.c \
+      src/core/snap_fmt.c $L/lib/libtpms.a -lcrypto 2>/dev/null; then
+    RUN=""; setarch -R true 2>/dev/null && RUN="setarch -R"
+    $RUN build/test_tpm_tsan first $S >/dev/null 2>build/test_tpm_tsan.log &&
+        $RUN build/test_tpm_tsan again $S >/dev/null 2>>build/test_tpm_tsan.log ||
+        { cat build/test_tpm_tsan.log; echo "FAIL: TPM test under TSan"; exit 1; }
+    ! grep -q "ThreadSanitizer" build/test_tpm_tsan.log || { cat build/test_tpm_tsan.log; echo "FAIL: TPM: TSan report"; exit 1; }
+    rm -f $S
+    T=", under TSan"
+fi
 if [ "$TPM_WINE" = 1 ]; then
     command -v wine >/dev/null || { echo "FAIL: TPM_WINE=1 but no wine"; exit 1; }
     make -s build/test_tpm.exe
@@ -52,4 +66,4 @@ if [ -r /dev/kvm ] && [ -w /dev/kvm ] && [ -x build/vslop ]; then
     rm -f $S $S.new $S.victim
     W="${W:-}; state file mode 0600, planted .new symlink not followed (AUD-13, vslop on KVM)"
 fi
-echo "PASS: TPM 2.0: commands through the CRB registers (worker thread and inline), ACPI tables, state kept in a file ($N bytes)${W:-}"
+echo "PASS: TPM 2.0: commands through the CRB registers (worker thread and inline${T:-}), ACPI tables, state kept in a file ($N bytes, written at most once a second: SEC-013)${W:-}"
