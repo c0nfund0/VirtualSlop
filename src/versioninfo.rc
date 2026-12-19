@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The VERSIONINFO resource (Explorer: Properties > Details) of vslop.exe and
+// vslop-manager.exe, included by src/vslop.rc and src/manager.rc after they
+// define VI_DESCRIPTION and VI_FILENAME. The values come from the build's
+// generated header (tools/version_info.sh, build.bat) through version.h;
+// built without it (the tests' windres runs) the number alone, 0,0,0,0.
+#include "version.h"
+#ifndef VSLOP_RC_FILEVERSION
+#define VSLOP_RC_FILEVERSION 0,0,0,0
+#define VSLOP_RC_VERSION VSLOP_VERSION_NUM
+#endif
+
+1 VERSIONINFO
+FILEVERSION VSLOP_RC_FILEVERSION
+PRODUCTVERSION VSLOP_RC_FILEVERSION
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "VirtualSlop project"
+            VALUE "FileDescription", VI_DESCRIPTION
+            VALUE "FileVersion", VSLOP_RC_VERSION
+            VALUE "InternalName", VI_FILENAME
+            VALUE "LegalCopyright", "GPL-2.0-or-later; https://github.com/c0nfund0/VirtualSlop"
+            VALUE "OriginalFilename", VI_FILENAME
+            VALUE "ProductName", "VirtualSlop"
+            VALUE "ProductVersion", VSLOP_RC_VERSION
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

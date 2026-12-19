@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// vslop.exe's resources: its manifest (UTF-8 code page) and icon
+// vslop.exe's resources: its manifest (UTF-8 code page), icon and VERSIONINFO
 #include <winuser.h>
 /* MinGW-w64's headers do not define it: windres then stored the manifest
    under the NAME "CREATE_PROCESS_MANIFEST_RESOURCE_ID", which Windows
@@ -11,3 +11,7 @@ CREATE_PROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "vslop.manifest"
 
 /* the program icon (tools/make_icon.py draws it): ID 1, the one Explorer shows */
 1 ICON "vslop.ico"
+
+#define VI_DESCRIPTION "vslop virtual machine"
+#define VI_FILENAME "vslop.exe"
+#include "versioninfo.rc"

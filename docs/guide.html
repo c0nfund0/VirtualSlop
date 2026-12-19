@@ -277,11 +277,16 @@ net    = user</code></pre>
     <div class="tablewrap"><table>
       <thead><tr><th>Key</th><th>Does</th></tr></thead>
       <tbody>
-        <tr><th>F11</th><td>Reset the guest</td></tr>
-        <tr><th>F12</th><td>Release the mouse (without <code>-usb</code>, clicking the window captures it)</td></tr>
-        <tr><th>Ctrl+Shift+V</th><td>Type the host clipboard's text into the guest. Keys are pressed for a Finnish/Swedish keyboard layout (the default, <code>-kbd fi</code>); for a guest set to the US layout, start vslop with <code>-kbd us</code> so that characters like <code>| \ @ { }</code> come out right</td></tr>
-        <tr><th>Ctrl+Shift+K</th><td>Switch the layout pasted text is typed in between US and Finnish/Swedish (also in the title bar's menu); the title shows the current one</td></tr>
-        <tr><th>Everything else</th><td>Goes to the guest, including Alt+F4 and Shift+F10. Close the window to stop vslop.</td></tr>
+        <tr><th>Right Ctrl</th><td>The host key. Alone: release the mouse (without <code>-usb</code>, clicking the window captures it). Held: the next key is one of the window's commands, below; the guest sees neither</td></tr>
+        <tr><th>Right Ctrl+R</th><td>Reset the guest - it asks first (Windows: Reset / Cancel; Linux: press it twice within 5 s)</td></tr>
+        <tr><th>Right Ctrl+P</th><td>Pause / resume</td></tr>
+        <tr><th>Right Ctrl+H</th><td>Press the power button: the guest shuts itself down</td></tr>
+        <tr><th>Right Ctrl+Del</th><td>Send Ctrl+Alt+Del</td></tr>
+        <tr><th>Right Ctrl+V</th><td>Type the host clipboard's text into the guest. Keys are pressed for a Finnish/Swedish keyboard layout (the default, <code>-kbd fi</code>); for a guest set to the US layout, start vslop with <code>-kbd us</code> so that characters like <code>| \ @ { }</code> come out right</td></tr>
+        <tr><th>Right Ctrl+K</th><td>Switch the layout pasted text is typed in between US and Finnish/Swedish (also in the Input menu)</td></tr>
+        <tr><th>Right Ctrl+F</th><td>Full screen on / off</td></tr>
+        <tr><th>Right Ctrl+Home</th><td>The menu (Windows; on Linux the list of keys on the terminal)</td></tr>
+        <tr><th>Everything else</th><td>Goes to the guest, including F11, F12, Alt, Alt+F4 and Shift+F10. The Windows window's menu bar (Machine, Input, Devices, View, Help) has the rest; Help &gt; Keyboard shortcuts lists every key.</td></tr>
       </tbody>
     </table></div>
     <p>With <code>-usb</code> the guest gets a USB tablet and keyboard: the pointer follows the host's with no
