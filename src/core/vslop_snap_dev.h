@@ -38,7 +38,26 @@
 
 int snap_load_bios(SnapRd *r, int apply);
 int snap_dev_check(void);
-void snap_dev_save_all(SnapBuf *b);
+
+/* The device sections (after Stage 2's, which vslop_snap.c writes itself):
+ * one row per device, in file order. A new device adds a row and a tag
+ * in snap_fmt.h. needed: NULL = every snapshot has the section; else the
+ * section is optional (newer than the format) and needed() says why a
+ * snapshot without it cannot load on this machine (NULL: it can). */
+typedef struct SnapSect {
+    uint32_t tag;
+    void (*save)(SnapBuf *b);
+    int (*load)(SnapRd *r, int apply);
+    const char *(*needed)(void);
+} SnapSect;
+extern const SnapSect snap_sects[];
+extern const int snap_nsects;
+int snap_sect_find(uint32_t tag);    /* its index, -1 if not a device section */
+void snap_dev_save_all(SnapBuf *b);  /* every row's save, in order */
+/* After a load's sections: seen has bit k for snap_sects[k]. 0 (snap_err
+ * set) = a required section is missing (optional 0), or an optional one
+ * this machine needs (optional 1). */
+int snap_dev_complete(uint32_t seen, int optional);
 void snap_dev_finish(void);
 
 #endif /* VSLOP_CORE_VSLOP_SNAP_DEV_H */
