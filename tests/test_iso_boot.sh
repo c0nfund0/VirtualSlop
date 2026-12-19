@@ -38,7 +38,7 @@ s=[socket.socket() for _ in range(2)]
 print(*[x.getsockname()[1] for x in s])')
 SP=$1 CP=$2 TOK=isotest-$$-token
 rm -f "$SLOG"
-build/vslop -cdrom "$ISO" -boot d -m 512 -serial tcp:127.0.0.1:$SP -control 127.0.0.1:$CP,token=$TOK \
+build/vslop -cdrom "$ISO" -boot d -m 512 -kbd us -serial tcp:127.0.0.1:$SP -control 127.0.0.1:$CP,token=$TOK \
     </dev/null >"$LOG" 2>&1 &
 VP=$!
 # wait until vslop listens (a probe this early takes no output away)
