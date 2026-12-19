@@ -200,6 +200,7 @@ static int post(Drv *d, int q, const Desc *ds, int n, uint32_t *written)
  * -errno), reply payload in rep (its length in *rn). */
 static uint8_t rep[REP_MAX];
 static uint32_t rn;
+static uint32_t g_uid, g_gid;       /* the in_header's caller (0 = root) */
 static int fuse_x(Drv *d, int q, uint32_t op, uint64_t nodeid, const void *body, uint32_t blen,
                   const void *data, uint32_t dlen, uint32_t repcap)
 {
@@ -208,6 +209,7 @@ static int fuse_x(Drv *d, int q, uint32_t op, uint64_t nodeid, const void *body,
     uint32_t len = 40 + blen + dlen;
     uint64_t uq = g_unique++;
     memcpy(h, &len, 4); memcpy(h + 4, &op, 4); memcpy(h + 8, &uq, 8); memcpy(h + 16, &nodeid, 8);
+    memcpy(h + 24, &g_uid, 4); memcpy(h + 28, &g_gid, 4);
     g_put(REQ_AT, h, 40);
     if (blen) g_put(REQ_AT + 0x1000, body, blen);
     if (dlen) g_put(REQ_AT + 0x2000, data, dlen);
@@ -488,7 +490,7 @@ static void test_fuse_basic(void)
     CHECK(setattr(&D, nn, 8, 0, 7, 0, 0) == 0 && u64(rep + 16 + 8) == 7, "truncate to 7");
     CHECK(hread(SHARE, "new.txt", buf, sizeof buf) == 7, "truncated on the host");
     CHECK(setattr(&D, nn, 32, 0, 0, 0, 1000000000ull) == 0 && u64(rep + 16 + 32) == 1000000000ull, "mtime");
-    CHECK(setattr(&D, nn, 2, 0, 0, 0, 0) == E(EPERM), "chown refused");
+    CHECK(setattr(&D, nn, 2, 0, 0, 0, 0) == (hfs_host_owners ? E(EPERM) : 0), "chown to root: refused, or a no-op where root owns everything");
 #ifndef _WIN32
     CHECK(setattr(&D, nn, 1, 0, 0, 04755, 0) == 0 && (u32(rep + 16 + 60) & 07777) == 0755, "chmod (setuid bit dropped)");
     struct stat st;
@@ -502,9 +504,15 @@ static void test_fuse_basic(void)
     int rw = setattr(&D, nn, 1, 0, 0, 0644, 0);
     CHECK(wine ? (rw == 0 || rw == E(EACCES)) : (rw == 0 && (u32(rep + 16 + 60) & 0200)), "writable again (%d)", rw);
     if (wine && rw) { char p[1024]; hpath(p, sizeof p, SHARE, "new.txt"); SetFileAttributesA(p, FILE_ATTRIBUTE_NORMAL); }
-    /* no Unix owners on Windows: files and folders open to every guest user */
-    CHECK(getattr_mode(&D, nn) == (VFS_S_IFREG | 0666), "file mode for every guest user: %o", getattr_mode(&D, nn));
-    CHECK(getattr_mode(&D, 1) == (VFS_S_IFDIR | 0777), "folder mode for every guest user: %o", getattr_mode(&D, 1));
+    /* no Unix owners on Windows (R3-7): the owner may write, others read */
+    CHECK(getattr_mode(&D, nn) == (VFS_S_IFREG | 0644), "file mode: %o", getattr_mode(&D, nn));
+    CHECK(u32(rep + 16 + 68) == 0 && u32(rep + 16 + 72) == 0, "owner: the mounting user (root here)");
+    CHECK(getattr_mode(&D, 1) == (VFS_S_IFDIR | 0755), "folder mode: %o", getattr_mode(&D, 1));
+    CHECK(setattr(&D, nn, 1, 0, 0, 0444, 0) == 0 && getattr_mode(&D, nn) == (VFS_S_IFREG | 0444), "chmod a-w: read-only");
+    rw = setattr(&D, nn, 1, 0, 0, 0777, 0);
+    CHECK(wine ? (rw == 0 || rw == E(EACCES)) : (rw == 0 && getattr_mode(&D, nn) == (VFS_S_IFREG | 0644)),
+          "chmod 0777: only the owner's write bit counts (%d, %o)", rw, getattr_mode(&D, nn));
+    if (wine && rw) { char p[1024]; hpath(p, sizeof p, SHARE, "new.txt"); SetFileAttributesA(p, FILE_ATTRIBUTE_NORMAL); }
 #endif
 
     /* mkdir, files inside, rename across folders, rmdir */
@@ -842,6 +850,12 @@ static void test_budget_and_reserve(void)
     CHECK(!vfs_parse_opt("p3=/a,reserve=x", err, sizeof err) && !vfs_parse_opt("p3=/a,reserve=99999999999999", err, sizeof err),
           "bad reserve refused");
     CHECK(!vfs_parse_opt("p3=,reserve=5", err, sizeof err), "reserve without a folder refused");
+    CHECK(vfs_parse_opt("p4=/a,uid=1000,ro,gid=100", err, sizeof err), "parse uid/gid: %s", err);
+    ps = vfs_shares[vfs_nshares - 1];
+    CHECK(!strcmp(ps->path, "/a") && ps->ro && ps->uid_set && ps->uid == 1000 && ps->gid_set && ps->gid == 100,
+          "uid/gid parsed: %s %d %u %u", ps->path, ps->ro, ps->uid, ps->gid);
+    CHECK(!vfs_parse_opt("p5=/a,uid=x", err, sizeof err) && !vfs_parse_opt("p5=/a,gid=4294967295", err, sizeof err) &&
+          !vfs_parse_opt("p5=/a,uid=123456789012345", err, sizeof err), "bad uid/gid refused");
     while (vfs_nshares > n0) { VfsShare *x = vfs_shares[--vfs_nshares]; free((void *)x->path); free(x); vfs_shares[vfs_nshares] = NULL; }
 
     hwrite(SHARE, "b", "budget");
@@ -1089,6 +1103,62 @@ static void test_ro_share(void)
     CHECK(fuse(&D, GETATTR, n, NULL, 0) != 0 || 1, "cross-share node");
 }
 
+/* A host without Unix owners (Windows; forced here on Linux too): every
+ * entry is the share owner's - FUSE_INIT's caller or ,uid=/,gid= - a ,ro
+ * share shows no write bits, and chown only to that owner (R3-7). */
+static uint32_t ga_uid, ga_gid;
+static uint32_t getattr_own(Drv *d, uint64_t node)
+{
+    uint32_t m = getattr_mode(d, node);
+    ga_uid = m ? u32(rep + 16 + 68) : 0xFFFFFFFFu; ga_gid = m ? u32(rep + 16 + 72) : 0xFFFFFFFFu;
+    return m;
+}
+static void test_owners(void)
+{
+    int saved = hfs_host_owners;
+    hfs_host_owners = 0;
+    hwrite(SHARE, "own.txt", "mine");
+    g_uid = 1000; g_gid = 1001;
+    CHECK(do_init(&D) == 0, "INIT as uid 1000");
+    g_uid = 0; g_gid = 0;   /* later requests from root: the owner stays the mounting user */
+    CHECK(lookup(&D, 1, "own.txt") == 0, "lookup own.txt");
+    uint64_t n = l_node;
+    CHECK(u32(rep + 40 + 68) == 1000 && u32(rep + 40 + 72) == 1001, "lookup: owner from INIT (%u %u)", u32(rep + 40 + 68),
+          u32(rep + 40 + 72));
+    uint32_t m = getattr_own(&D, n);
+    CHECK(ga_uid == 1000 && ga_gid == 1001 && (m & 0200), "getattr: owner 1000 may write (%o %u)", m, ga_uid);
+    getattr_own(&D, 1);
+    CHECK(ga_uid == 1000 && ga_gid == 1001, "the root too");
+    { uint8_t b[88]; uint32_t valid = 2 | 4, u = 1000, g = 1001; memset(b, 0, 88);
+      memcpy(b, &valid, 4); memcpy(b + 76, &u, 4); memcpy(b + 80, &g, 4);
+      CHECK(fuse(&D, SETATTR, n, b, 88) == 0 && u32(rep + 16 + 68) == 1000, "chown to the owner: no-op");
+      u = 0; memcpy(b + 76, &u, 4);
+      CHECK(fuse(&D, SETATTR, n, b, 88) == E(EPERM), "chown to someone else refused");
+      valid = 4; g = 5; memcpy(b, &valid, 4); memcpy(b + 80, &g, 4);
+      CHECK(fuse(&D, SETATTR, n, b, 88) == E(EPERM), "chgrp to another group refused"); }
+    /* ,uid= wins over INIT's caller */
+    vfs_shares[0]->uid_set = 1; vfs_shares[0]->uid = 42;
+    g_uid = 7; g_gid = 8;
+    CHECK(do_init(&D) == 0, "INIT as uid 7");
+    g_uid = 0; g_gid = 0;
+    CHECK(lookup(&D, 1, "own.txt") == 0, "lookup again");
+    getattr_own(&D, l_node);
+    CHECK(ga_uid == 42 && ga_gid == 8, "uid= option, gid from INIT (%u %u)", ga_uid, ga_gid);
+    vfs_shares[0]->uid_set = 0;
+    /* ,ro: no write bits anywhere */
+    hwrite(ROSHARE, "ro2.txt", "ro");
+    g_uid = 1000; g_gid = 1000;
+    CHECK(do_init(&R) == 0, "INIT ro share as 1000");
+    g_uid = 0; g_gid = 0;
+    CHECK(lookup(&R, 1, "ro2.txt") == 0, "lookup ro2.txt");
+    m = getattr_own(&R, l_node);
+    CHECK(m && !(m & 0222) && (m & 0444) == 0444 && ga_uid == 1000, "ro share file: %o owner %u", m, ga_uid);
+    m = getattr_own(&R, 1);
+    CHECK((m & VFS_S_IFDIR) && !(m & 0222) && (m & 0555) == 0555, "ro share folder: %o", m);
+    hfs_host_owners = saved;
+    CHECK(do_init(&D) == 0 && do_init(&R) == 0, "INIT as root again");
+}
+
 static void test_interrupts(void)
 {
     /* INTx: the line goes up with a completion and down when ISR is read */
@@ -1201,6 +1271,8 @@ int main(int argc, char **argv)
     test_bad_fuse();
     fprintf(stderr, "-- %s\n", "test_ro_share();");
     test_ro_share();
+    fprintf(stderr, "-- %s\n", "test_owners();");
+    test_owners();
     fprintf(stderr, "-- %s\n", "test_interrupts();");
     test_interrupts();
     printf("%d checks, %d failed\n", checks, fails);

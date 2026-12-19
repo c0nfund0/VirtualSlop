@@ -130,6 +130,12 @@ void hfs_list_rewind(HfsList *l);
 void hfs_list_close(HfsList *l);
 int  hfs_name_ok_host(const char *name, size_t len);
 extern int hfs_case_insensitive;   /* the host's names ignore case (Windows: 1); tests may set it */
+/* 1: HfsAttr's uid/gid/mode are the host's own (POSIX). 0 (Windows): the
+ * host has no Unix owners; hfs_*stat() give uid 0 and a mode from the
+ * read-only attribute (folders 0755, files 0644 or 0444), and the share
+ * shows every entry as owned by its owner (,uid=/,gid= or FUSE_INIT's
+ * caller), with no write bits on a ,ro share (vfs_attr()). Tests may set it. */
+extern int hfs_host_owners;
 int vfs_name_ok(const char *name, size_t len);
 
 /* ------------------------------------------------------------ state */
@@ -167,6 +173,8 @@ typedef struct {
     char tag[37];
     const char *path;
     int ro;
+    int uid_set, gid_set;        /* ,uid=N / ,gid=N given (hosts without owners: hfs_host_owners 0) */
+    uint32_t uid, gid;           /* the owner every entry shows (hfs_host_owners 0): option or FUSE_INIT's */
     uint64_t reserve;            /* ,reserve=MB in bytes; 0 = none (vfs_space()) */
     uint64_t fs_free, fs_at, fs_since;   /* last free-space look, when, bytes written since */
     HfsH root;

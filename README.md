@@ -244,7 +244,7 @@ is made, in [docs/RELEASING.md](docs/RELEASING.md).
 | `-audio [host\|none\|wav:FILE]` | Sound card: Intel HD Audio (PCI 00:1B.0) with a line-out codec; Linux (`snd-hda-intel`) and Windows have the driver built in (Windows: not tried yet). `host` (default): the host's speakers (Windows: waveOut; Linux: ALSA, only in builds made with its headers), `none`: the card works and the sound is dropped, `wav:FILE`: written to FILE. See "Sound" below. Off by default; refused by `-profile secure`. vslop-manager: Settings, "Sound card (HD Audio)" |
 | `-profile secure` | Only paravirtual devices, for guests you do not trust (see "The secure profile" below): needs `-bios`; virtio-gpu, virtio-input, virtio-net (internet only), the hard disk on virtio-blk; AHCI only for `-cdrom`/`-guest-tools`; no IDE, e1000e, USB. Options that would add a legacy device are refused |
 | `-tpm FILE` | TPM 2.0 (for UEFI firmware and the OS; Windows 11 needs one). Its permanent state (keys, NV memory) is kept in FILE, created if missing. **Keep FILE as safe as the disk image itself**: it holds the TPM's secrets, among them what protects BitLocker's keys and Windows Hello, so whoever has FILE and the disk can unlock the disk. Copy, back up and delete the two together; vslop makes FILE readable by its owner only: on Linux mode 0600, on Windows an access list of SYSTEM, Administrators and the user vslop runs as (and `-attach-owner`), cut from the folder's; a later save keeps it. vslop-manager also gives each VM's folder (vm.cfg, the TPM state, the disk, console.log) such an access list. Only in builds made with libtpms (see "Licences of linked libraries") |
-| `-share TAG=DIR[,ro][,reserve=MB]` | Shared folder: host folder DIR appears in the guest under the name TAG (virtio-fs; see "Shared folders" below). `,ro` makes it read-only; `,reserve=MB`: the guest's writes there fail (no space) while the host drive has less than MB free. Up to 8 |
+| `-share TAG=DIR[,ro][,reserve=MB][,uid=N][,gid=N]` | Shared folder: host folder DIR appears in the guest under the name TAG (virtio-fs; see "Shared folders" below). `,ro` makes it read-only; `,reserve=MB`: the guest's writes there fail (no space) while the host drive has less than MB free; `,uid=`/`,gid=` (Windows hosts): the guest user every entry belongs to (default: the user that mounted it). Up to 8 |
 | `-smp`     | Number of virtual CPUs (needs the APIC; default 1) |
 | `-noapic`  | No local or I/O APIC, no ACPI tables: the 8259 PIC only. PCI devices interrupt through it (IRQ 10 and 11, level-triggered; the built-in BIOS routes them and leaves a `$PIR` table) |
 | `-nested`  | Nested virtualization, works on Windows with an AMD processor and a Linux guest (2026-12-17; Intel and KVM hosts not tried). The guest gets VT-x or AMD-V and can run its own hypervisor (KVM in a Linux guest). Windows: Intel on Windows 10+, AMD on Windows 11 / Server 2022+; needs the APIC. Linux: the host's `kvm_intel`/`kvm_amd` must have `nested=1`. Without it the guest sees no VT-x/AMD-V. `tools/nested_check.sh` checks from inside the guest |
@@ -630,6 +630,18 @@ inside DIR show as empty files that cannot be opened. With `,ro` nothing can
 be changed. Names must be valid UTF-8; on a Windows host the guest also
 cannot use names Windows forbids (`:`, `CON`, trailing dots...).
 
+Owners and permissions on a Windows host (Windows files have no Unix
+owner): every file and folder shows as owned by one guest user - the one
+that mounted the share (usually root), or the one given with `,uid=N` and
+`,gid=N` - with folders 0755, files 0644, and files with Windows'
+read-only attribute 0444; no file is executable (run scripts as `sh
+script.sh`). So only that user (and root) can change the share; give your
+own user write access with e.g. `-share work=C:\Users\me\work,uid=1000,gid=1000`.
+`chmod` maps the owner's write bit to the read-only attribute and ignores
+the rest; `chown` works only to the owner the share already shows. A
+`,ro` share shows no write bits at all. On a Linux host the guest sees
+the host's own owners and modes, and `,uid=`/`,gid=` change nothing.
+
 Host resources: without `,reserve=MB` a writable share can fill the host
 drive (disk images have their own floor, `-disk-reserve`; shares do not).
 `-share work=C:\Users\me\work,reserve=4096` keeps 4 GB free there: past
@@ -1001,7 +1013,7 @@ other service on the host. Further:
   instance's own folder `DIR\instances\NAME` (writable: `-hda`, `-fda`,
   `-tpm`, `-create`, `-screenshot`). Paths are absolute, relative to the
   instance folder, or `images:REL` / `disks:REL`.
-- `-share TAG=DIR[,ro]`: DIR must be a folder below (not equal to)
+- `-share TAG=DIR[,ro][,reserve=MB][,uid=N][,gid=N]`: DIR must be a folder below (not equal to)
   `--disks` or in the instance's folder; with `,ro` also below `--images`.
   Not under `--protect` nor holding it, and not holding a file another
   running instance uses (nor overlapping its writable share). `-nested`,
@@ -1014,12 +1026,29 @@ other service on the host. Further:
   on; older builds would refuse `,token=`, so they get none). `auto`
   picks a free port. `list` shows no tokens; `token NAME` does.
 - The manager listens on 127.0.0.1 only (`--listen ADDR:PORT` for another
-  address, with a warning), wants the token first (compared in constant
-  time; `--token`, `--token-file`, or a random one printed at start), and
-  limits lines (4 KB), uploads (64 MB, 64-bit PE files only), builds (32),
-  running instances (4) and clients (4). Uploads are checked against their
-  SHA256 and never overwrite a stored build. Processes start from an
-  argument list, never through a shell.
+  address, with a warning) and serves only clients from loopback and the
+  address it listens on; `--allow ADDR[,ADDR]` (addresses or networks,
+  e.g. `--allow 127.0.0.1,192.168.1.0/24`; repeatable) replaces that
+  list. Any other source gets `ERR not allowed` before anything it sent
+  is read (one audit line per source a minute). The stable guest comes
+  through vslop's NAT and so from 127.0.0.1: the default fits it.
+- It wants the token first (compared in constant time over its SHA-256,
+  so neither content nor length shows; `--token`, `--token-file`, or a
+  random one printed at start); the token line must arrive within 10 s,
+  each later line within 600 s; a connection may send at most
+  `--max-input-kb` (1024) of commands in all. Clients at once:
+  `--max-clients` (4).
+- Uploads: one at most `--max-upload-mb` (64), 64-bit PE files only,
+  checked against their SHA256, never overwriting a stored build; at most
+  2 at once, each at 1 MB/s or better (plus 60 s) or the connection is
+  closed; refused when the builds would number more than `--max-builds`
+  (32) or take more than `--max-builds-mb` (1024 MB) in all, or leave
+  less than `--min-free-mb` (1024 MB) free on the manager's drive
+  (uploads in progress counted). `rmbuild` makes room. Running instances:
+  `--max-instances` (4). Processes start from an argument list, never
+  through a shell. Refused connections, timeouts and limits go to
+  `audit.log` without the token. The protocol is unchanged: older
+  `vslop_mgrctl.py` copies work with it.
 - `stop` asks the instance's control port to `poweroff`, then terminates
   it, then kills it. Instances keep running when the manager ends; a new
   manager does not know them.

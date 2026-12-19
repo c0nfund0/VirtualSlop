@@ -43,6 +43,13 @@ moves those lines under a new version heading (docs/RELEASING.md).
   passes it (MB a whole number).
 - vslop-manager Settings: "On a crash" (`-on-crash`) and "virtio keyboard
   and tablet" (`-virtio-input`).
+- `-share ...,uid=N,gid=N`: the guest user a share's entries belong to
+  on a Windows host (vslop_mgr.py and `-config` pass them).
+- vslop_mgr.py: `--allow ADDR[,ADDR]` source allowlist (default loopback
+  and the listen address; others refused before anything is read),
+  `--max-clients`, `--max-input-kb`, `--max-builds-mb`, `--min-free-mb`;
+  login within 10 s in all, uploads 2 at once and at 1 MB/s or better.
+  Same protocol: older clients work unchanged.
 
 ### Changed
 - Secure Boot is now run on Windows/WHP (docs only): Ubuntu's non-SMM
@@ -79,6 +86,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   descriptors (ENFILE / refused connections past it).
 - Shared folders on a Windows host: names differing only in ASCII case are
   one file to the guest too.
+- Shared folders on a Windows host (R3-7): entries no longer show as
+  0777/0666 for everyone; one owner (the user that mounted the share, or
+  the new `,uid=N`/`,gid=N`), folders 0755, files 0644 (0444 read-only),
+  no write bits on a `,ro` share; `chown` to that owner is a no-op.
 
 ## [0.1.0] - 2026-12-18
 

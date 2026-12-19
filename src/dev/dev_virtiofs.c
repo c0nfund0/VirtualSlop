@@ -271,8 +271,13 @@ static void vfs_forget_all(VfsShare *s)
 }
 
 /* ------------------------------------------------------------ replies */
-static void vfs_attr(uint8_t *p, const HfsAttr *a)
+static void vfs_attr(const VfsShare *s, uint8_t *p, const HfsAttr *a0)
 {
+    HfsAttr ac = *a0, *a = &ac;
+    if (!hfs_host_owners) {   /* Windows host (R3-7): one owner, the guest's; ,ro: no write bits */
+        a->uid = s->uid; a->gid = s->gid;
+        if (s->ro) a->mode &= ~0222u;
+    }
     memset(p, 0, 88);
     vfs_p64(p + 0, a->ino); vfs_p64(p + 8, a->size); vfs_p64(p + 16, a->blocks);
     vfs_p64(p + 24, (uint64_t)a->atime); vfs_p64(p + 32, (uint64_t)a->mtime); vfs_p64(p + 40, (uint64_t)a->ctime);
@@ -286,13 +291,13 @@ static void vfs_entry_out(VfsShare *s, uint8_t *p, uint32_t node, const HfsAttr 
     memset(p, 0, 40);
     if (node) { vfs_p64(p, vfs_nodeid(s, node)); vfs_p64(p + 8, s->nodes[node].gen); }
     vfs_p64(p + 16, 1); vfs_p64(p + 24, 1);   /* entry and attributes valid for 1 s: the host may change them */
-    vfs_attr(p + 40, a);
+    vfs_attr(s, p + 40, a);
 }
-static void vfs_attr_out(uint8_t *p, const HfsAttr *a)
+static void vfs_attr_out(const VfsShare *s, uint8_t *p, const HfsAttr *a)
 {
     memset(p, 0, 16);
     vfs_p64(p, 1);
-    vfs_attr(p + 16, a);
+    vfs_attr(s, p + 16, a);
 }
 
 /* ------------------------------------------------------------ requests */
@@ -300,6 +305,7 @@ static void vfs_attr_out(uint8_t *p, const HfsAttr *a)
 typedef struct {
     uint32_t len, opcode;
     uint64_t unique, nodeid;
+    uint32_t uid, gid;           /* the calling guest process's (in_header) */
     const uint8_t *b;            /* body, inside s->req */
     uint32_t blen;
     uint64_t room;               /* bytes the reply payload may have */
@@ -343,6 +349,10 @@ static int vfs_op_init(VfsShare *s, VfsReq *q)
     }
     vfs_forget_all(s);
     s->minor = minor;
+    /* a host without owners shows the share as the mounting user's, as
+     * virtiofsd's default; ,uid=/,gid= choose another */
+    if (!s->uid_set) s->uid = q->uid;
+    if (!s->gid_set) s->gid = q->gid;
     const uint32_t ours = 1u | 1u << 5 | 1u << 12 | 1u << 13 | 1u << 22;
     /* ASYNC_READ, BIG_WRITES, AUTO_INVAL_DATA, DO_READDIRPLUS, MAX_PAGES */
     uint8_t *o = vfs_payload(s, q, minor < 23 ? 24 : 64);
@@ -425,7 +435,7 @@ static int vfs_op_getattr(VfsShare *s, VfsReq *q)
     if (r) return r;
     uint8_t *o = vfs_payload(s, q, 104);
     if (!o) return -VFS_EINVAL;
-    vfs_attr_out(o, &a);
+    vfs_attr_out(s, o, &a);
     return 0;
 }
 
@@ -466,7 +476,13 @@ static int vfs_op_setattr(VfsShare *s, VfsReq *q)
     if (!i) return -VFS_ENOENT;
     if (s->ro) return -VFS_EROFS;
     uint32_t valid = vfs_g32(q->b);
-    if (valid & (2 | 4)) return -VFS_EPERM;          /* FATTR_UID, FATTR_GID: vslop cannot give files away */
+    /* FATTR_UID, FATTR_GID: vslop cannot give files away. Without host
+     * owners (Windows) a chown to the owner every entry has is a no-op
+     * (cp -p, rsync -o). */
+    if (valid & (2 | 4)) {
+        if (hfs_host_owners) return -VFS_EPERM;
+        if (((valid & 2) && vfs_g32(q->b + 76) != s->uid) || ((valid & 4) && vfs_g32(q->b + 80) != s->gid)) return -VFS_EPERM;
+    }
     HfsSet st;
     memset(&st, 0, sizeof st);
     if (valid & 8) { st.size_set = 1; st.size = vfs_g64(q->b + 16); if (st.size > (1ull << 62)) return -VFS_EFBIG; }
@@ -499,7 +515,7 @@ static int vfs_op_setattr(VfsShare *s, VfsReq *q)
     if (r) return r;
     uint8_t *o = vfs_payload(s, q, 104);
     if (!o) return -VFS_EINVAL;
-    vfs_attr_out(o, &a);
+    vfs_attr_out(s, o, &a);
     return 0;
 }
 
@@ -928,6 +944,7 @@ static void vfs_serve(VfsShare *s, int qi)
     if (n < 40) { virtq_push(&s->v, qi, c, 0); return; }   /* not even a header: nothing to answer */
     q.len = vfs_g32(s->req); q.opcode = vfs_g32(s->req + 4);
     q.unique = vfs_g64(s->req + 8); q.nodeid = vfs_g64(s->req + 16);
+    q.uid = vfs_g32(s->req + 24); q.gid = vfs_g32(s->req + 28);
     q.room = c->wr_len >= 16 ? c->wr_len - 16 : 0;
     if (q.room > VFS_REQ_MAX - 16) q.room = VFS_REQ_MAX - 16;
     if (q.len < 40 || q.len > n) r = -VFS_EINVAL;
@@ -970,13 +987,13 @@ static void vfs_pci_add5(void) { vfs_pci_add_n(5); }
 static void vfs_pci_add6(void) { vfs_pci_add_n(6); }
 static void vfs_pci_add7(void) { vfs_pci_add_n(7); }
 
-/* -share TAG=HOSTDIR[,ro]: remembered here, opened by virtiofs_register().
+/* -share TAG=HOSTDIR[,ro][,reserve=MB][,uid=N][,gid=N]: remembered here, opened by virtiofs_register().
  * 1 = ok; else a message in err. */
 int vfs_parse_opt(const char *arg, char *err, size_t errn)
 {
     const char *eq = strchr(arg, '=');
     if (vfs_nshares >= VFS_MAX_SHARES) { snprintf(err, errn, "at most %d shares", VFS_MAX_SHARES); return 0; }
-    if (!eq || eq == arg || eq - arg > 36) { snprintf(err, errn, "-share TAG=HOSTDIR[,ro][,reserve=MB]: TAG is 1-36 characters"); return 0; }
+    if (!eq || eq == arg || eq - arg > 36) { snprintf(err, errn, "-share TAG=HOSTDIR[,ro][,reserve=MB][,uid=N][,gid=N]: TAG is 1-36 characters"); return 0; }
     for (const char *p = arg; p < eq; p++)
         if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_' || *p == '-' || *p == '.')) {
             snprintf(err, errn, "-share: TAG may have letters, digits, '_', '-' and '.' only");
@@ -987,9 +1004,10 @@ int vfs_parse_opt(const char *arg, char *err, size_t errn)
         if (strlen(vfs_shares[i]->tag) == tl && !memcmp(vfs_shares[i]->tag, arg, tl)) { snprintf(err, errn, "-share: tag used twice"); return 0; }
     const char *path = eq + 1;
     size_t pl = strlen(path);
-    int ro = 0;
+    int ro = 0, uid_set = 0, gid_set = 0;
+    uint32_t uid = 0, gid = 0;
     uint64_t reserve = 0;
-    /* options at the end, any order: ,ro and ,reserve=MB (a folder's own
+    /* options at the end, any order: ,ro ,reserve=MB ,uid=N ,gid=N (a folder's own
      * name may have commas: only a known option is taken off) */
     for (;;) {
         const char *c = NULL;
@@ -1005,6 +1023,15 @@ int vfs_parse_opt(const char *arg, char *err, size_t errn)
             }
             if (mb > (1ull << 30)) { snprintf(err, errn, "-share: reserve=MB takes a number of MB"); return 0; }
             reserve = mb << 20;
+        } else if (ol > 4 && (!memcmp(c + 1, "uid=", 4) || !memcmp(c + 1, "gid=", 4))) {
+            /* the owner entries show on a host without Unix owners (Windows) */
+            uint64_t id = 0;
+            for (size_t k = 5; k <= ol; k++) {
+                if (c[k] < '0' || c[k] > '9' || k > 14) { snprintf(err, errn, "-share: uid=N and gid=N take a number"); return 0; }
+                id = id * 10 + (uint64_t)(c[k] - '0');
+            }
+            if (id > 0xFFFFFFFEull) { snprintf(err, errn, "-share: uid=N and gid=N take a number"); return 0; }
+            if (c[1] == 'u') { uid_set = 1; uid = (uint32_t)id; } else { gid_set = 1; gid = (uint32_t)id; }
         } else break;
         pl = (size_t)(c - path);
     }
@@ -1015,6 +1042,7 @@ int vfs_parse_opt(const char *arg, char *err, size_t errn)
     memcpy(pc, path, pl); pc[pl] = 0;
     memcpy(s->tag, arg, tl); s->tag[tl] = 0;
     s->path = pc; s->ro = ro; s->root = HFS_NONE; s->reserve = reserve;
+    s->uid_set = uid_set; s->uid = uid; s->gid_set = gid_set; s->gid = gid;
     vfs_shares[vfs_nshares++] = s;
     return 1;
 }
