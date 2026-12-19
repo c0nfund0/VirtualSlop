@@ -54,7 +54,7 @@ static HFONT ui_font(HWND h, int pt, int weight, int italic)
 
 enum {
     IC_NEW, IC_IMPORT, IC_SETTINGS, IC_SERVICE, IC_START, IC_SHUTDOWN, IC_STOP, IC_RESET, IC_SCREEN, IC_LOG, IC_FOLDER,
-    IC_DELETE, IC_PREFS, IC_SHOT, IC_REC, IC_RECSTOP, IC_SNAP, IC_TB_N,
+    IC_DELETE, IC_PREFS, IC_SHOT, IC_REC, IC_RECSTOP, IC_SNAP, IC_CAPTS, IC_TB_N,
     /* the VM list: one tile per guest type */
     IC_OS_WIN = IC_TB_N, IC_OS_LINUX, IC_OS_OTHER, IC_OS_SECURE, IC_OS_ERROR,
     /* state dots */
@@ -155,6 +155,12 @@ static COLORREF ui_shape(int ic, int layer, HDC dc, double k)
         L(0, UI_SLATE) ui_rrect(dc, k, 1.8, 5.5, 3, 20.5, 8.5, 2, 0); ui_rrect(dc, k, 1.8, 4.5, 9.5, 19.5, 15, 2, 0); END_L
         L(1, UI_VIOLET) ui_rrect(dc, k, 0, 3, 16, 18.5, 22, 2, 1); END_L
         L(2, UI_WHITE) ui_circle(dc, k, 0, 15.3, 19, 1.3, 1); END_L
+        break; }
+    case IC_CAPTS: {  /* captures: a picture in front of another, with a hill and a sun */
+        L(0, UI_SLATE) double b[] = { 6, 2.5, 21.5, 2.5, 21.5, 14.5 }; ui_poly(dc, k, 1.8, b, 3, 0, 0);
+            ui_rrect(dc, k, 1.8, 2.5, 6.5, 18, 21.5, 1.5, 0); END_L
+        L(1, UI_TEAL) double h[] = { 4.5, 19.5, 9.5, 13, 12.5, 16.5, 14, 15, 16, 19.5 }; ui_poly(dc, k, 0, h, 5, 1, 1); END_L
+        L(2, UI_AMBER) ui_circle(dc, k, 0, 13.5, 10.5, 1.8, 1); END_L
         break; }
     case IC_RECSTOP:  /* recording: a red ring with a square to stop it */
         L(0, UI_RED) ui_circle(dc, k, 1.8, 12, 12, 9, 0); ui_rrect(dc, k, 0, 8, 8, 16, 16, 1.2, 1); END_L
@@ -339,6 +345,7 @@ static const struct { int id, icon; const wchar_t *text, *tip; } ui_tb_buttons[]
     { IDC_VIEW, IC_SCREEN, L"Screen", L"Open the screen of a VM running in the background" },
     { IDC_SHOT, IC_SHOT, L"Screenshot", L"Save a picture of the running VM's screen (the VM's capture folder)" },
     { IDC_REC, IC_REC, L"Record", L"Record the running VM's screen and sound into a video; again to stop" },
+    { IDC_CAPTS, IC_CAPTS, L"Captures", L"The VM's screenshots and recordings: look at, open, rename, delete" },
     { 0, 0, NULL, NULL },
     { IDC_LOG, IC_LOG, L"Log", L"vslop's messages for this VM" },
     { IDC_FOLDER, IC_FOLDER, L"Folder", L"Open the VM's folder" },

@@ -429,7 +429,7 @@ static void ds_put(DsBuf *b, const char *fmt, ...)
     va_list a;
     for (;;) {
         va_start(a, fmt);
-        int k = vsnprintf(b->p + b->n, b->cap - b->n, fmt, a);
+        int k = vsnprintf(b->p ? b->p + b->n : NULL, b->cap - b->n, fmt, a);   /* no NULL + 0 (undefined) before the first allocation */
         va_end(a);
         if (k < 0) { b->bad = 1; return; }
         if ((size_t)k < b->cap - b->n) { b->n += (size_t)k; return; }

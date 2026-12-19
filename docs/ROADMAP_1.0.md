@@ -41,6 +41,8 @@ Windows 11 and one Ubuntu VM run from the manager on Windows.
 - A captures view in the manager (owner, 2026-12-19): the VM's
   screenshots and recordings listed with thumbnails, opened, played,
   renamed and deleted there, instead of an Explorer window on the folder.
+  Written 2026-12-19 (the Captures window); run under Wine, not yet on
+  Windows.
 
 Done when: on Windows, a Windows 11 guest is snapshotted live, changed,
 and restored to the exact earlier state (files and running programs); a

@@ -7,8 +7,8 @@
 # in a scratch library, reads it back, checks its quoting against Windows'
 # own CommandLineToArgvW, starts a child (tests/test_mgr_child.c, which
 # echoes its command line) the way it starts vslop.exe, checks console.log,
-# and draws its windows into BMPs: the main window, every settings page and
-# the small dialogs, copied to build/manager-shots/ (as PNG where Python has
+# and draws its windows into BMPs: the main window, every settings page,
+# the Snapshots and Captures windows and the small dialogs, copied to build/manager-shots/ (as PNG where Python has
 # PIL) for a look at the layout. Wine draws them in its own style: Windows'
 # look differs.
 set -e
@@ -40,7 +40,10 @@ if [ "$MANAGER_WINE" != 0 ] && command -v wine >/dev/null && [ -f build/vslop-ma
         done
         CHECK_ARG='build\manager-test\win\vslop.exe'
     fi
-    WINEDEBUG=-all timeout 180 wine $B/vslop-manager.exe --selftest 'build\manager-test\lib' --vslop 'build\manager-test\test_mgr_child.exe' ${CHECK_ARG:+--vslop-check "$CHECK_ARG"} ${CHECK_ARG:+--snap-vslop "$CHECK_ARG"} --usbipd 'build\manager-test\usbipd\usbipd.exe' \
+    # the Captures window's Delete goes to the Recycle Bin: Wine's is the
+    # XDG trash, kept inside $B rather than the user's
+    mkdir -p $B/xdg
+    WINEDEBUG=-all XDG_DATA_HOME="$PWD/$B/xdg" timeout 180 wine $B/vslop-manager.exe --selftest 'build\manager-test\lib' --vslop 'build\manager-test\test_mgr_child.exe' ${CHECK_ARG:+--vslop-check "$CHECK_ARG"} ${CHECK_ARG:+--snap-vslop "$CHECK_ARG"} --usbipd 'build\manager-test\usbipd\usbipd.exe' \
         >$B/wlog 2>&1 || { tr -d '\r' <$B/wlog; echo "FAIL: vslop-manager.exe --selftest under Wine"; exit 1; }
     tr -d '\r' <$B/wlog | grep -q "^selftest: PASS" || { tr -d '\r' <$B/wlog; echo "FAIL: no PASS from --selftest"; exit 1; }
     S=build/manager-shots
