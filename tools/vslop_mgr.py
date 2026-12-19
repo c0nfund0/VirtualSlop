@@ -391,7 +391,7 @@ class Manager:
                 raise Refused("%s: protected" % value)
         (inst.ro if mode == "ro" else inst.rw).add(k)
         (inst.rop if mode == "ro" else inst.rwp).add(real)
-        return os.path.realpath(p)
+        return real   # AUD-19: the checked resolution, not a second realpath() (TOCTOU)
 
     def resolve_dir(self, value, inst, ro):
         """-share's folder: below (not equal to) a --disks folder or in the

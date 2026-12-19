@@ -91,6 +91,32 @@ def main():
     os.makedirs(os.path.join(img, "isodir"))
     write(os.path.join(dsk, "sh3", "c.img"), b"\0" * 4096)
 
+    # AUD-19: resolve() must return the path it actually checked - if the
+    # same path is resolved a second time after the containment check
+    # (the old TOCTOU), the test's realpath reports an escaping path
+    import vslop_mgr
+    m = vslop_mgr.Manager.__new__(vslop_mgr.Manager)
+    m.images, m.disks, m.protect = [vslop_mgr.norm(img)], [vslop_mgr.norm(dsk)], []
+    inst0 = vslop_mgr.Instance.__new__(vslop_mgr.Instance)
+    inst0.folder = os.path.join(B, "mgr")
+    inst0.ro, inst0.rw, inst0.rop, inst0.rwp = set(), set(), set(), set()
+    target = os.path.join(dsk, "a.img")
+    real_realpath, seen = os.path.realpath, [0]
+    def sneaky_realpath(p, *a, **k):
+        r = real_realpath(p, *a, **k)
+        if os.path.abspath(p) == os.path.abspath(target):
+            seen[0] += 1
+            if seen[0] > 1:
+                return os.path.join(out, "escaped.img")   # second resolution of the checked path
+        return r
+    os.path.realpath = sneaky_realpath
+    try:
+        got = m.resolve(target, inst0, "rw")
+    finally:
+        os.path.realpath = real_realpath
+    check(got == vslop_mgr.norm(target) and seen[0] == 1,
+          "AUD-19: resolve() returned the checked path, no second realpath (%d resolutions of it)" % seen[0])
+
     port, tok = free_port(), "test-token-" + "x" * 20
     tokfile = os.path.join(B, "token")
     write(tokfile, tok + "\n")

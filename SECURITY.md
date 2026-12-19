@@ -2286,3 +2286,8 @@ part 5 runs damaged files.
 
 - **Severity:** Low. **Component:** `src/disk/disk_snap_ops.c` (the printing lines in `ds_list_one` and the delete message). Found by the 0.2.0 audit (docs/audit/0.2.0/); same class as SEC-010.
 - **Fix:** those strings now go through `term_filter()` (core/term_filter.c) before printing. Test: tests/test_disk_snap.sh takes a snapshot whose note contains U+009B (C2 9B) and asserts the list output has neither the C1 bytes nor lost text (old code printed the raw bytes).
+
+### AUD-19 - `vslop_mgr.py` `resolve()` re-resolved the path after the containment check (TOCTOU)
+
+- **Severity:** Low. **Component:** `tools/vslop_mgr.py` (`resolve`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
+- **Fix:** returns `real` (the `norm()` result that was checked against the allowed roots) instead of a second `os.path.realpath(p)`. Test: tests/test_mgr.py makes a second resolution of the same path report an escaping path; old code returned it (2 resolutions), fixed code returns the checked path (1).
