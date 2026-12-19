@@ -170,6 +170,28 @@ This repository is the only channel between the two agents.
   buffer), down to two copies, which is what "everything in memory, one
   host_save_file() call" already implies; true single-copy needs the same
   streaming primitive as the item above.
+## 2026-12-19 - bb4239c + 8d7af60 2ff7e86 (0.2 test builds) - PASS
+
+The owner on the Windows host (AMD, WHP), vslop.exe, vslop-manager.exe and
+vslop-agent.exe built on the dev VM with MinGW, from D:\vslop-0.2-test.
+Guests: the bench's installed Ubuntu 24.04 (OVMF.fd + ubuntu.vars, `-usb`)
+and Windows 11 23H2 (OVMF_CODE_4M + win11-sb.vars, `-tpm`, e1000e,
+`-rtc local`).
+
+- PASS: manager look, New with the Windows 11 preset (e1000e), start and
+  stop of both guests, Shut down; Settings: an extra disk, NIC and shared
+  folder seen by the guest; import of a .vbox and of a command line.
+- PASS: VM window: hidden menu bar and its hint, Right Ctrl tap/Esc/click,
+  Reset asks, F11/F12 reach Windows, About, full screen and its pop-up.
+- PASS: recording (MP4 with `-audio` heard), screenshots, disk snapshots
+  (take/restore/delete, refused while running), update check, VNC, icon,
+  clipboard.
+- PASS: `vslop list/start/stop`, double-clicking vslop.exe opens the manager.
+- Found and fixed on the way: a wrapped pasted command lost its `-usb`
+  (import now joins it: bb4239c); no rtc control in Settings (8d7af60); Stop
+  killed the VM without asking (2ff7e86).
+- Not run: `-mem-pages`, a USB stick over usbipd.
+
 ## 2026-12-17 22:40 - 8eff694 4dcbd1b 2c42065 - PASS
 
 The feature agent is away (owner, 2026-12-17), so the bench fixed these
