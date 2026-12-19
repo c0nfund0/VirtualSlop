@@ -1104,9 +1104,8 @@ void gdb_plat_debug(int cpu, const GdbDebug *d)
         for (int i = 0; i < 4; i++) g.arch.debugreg[i] = d->dr[i];
         g.arch.debugreg[7] = d->dr7;
     }
-    static int told;
-    if (kioctl(fd, KVM_SET_GUEST_DEBUG, &g) < 0 && !told++)
-        fprintf(stderr, "vslop: gdb: KVM_SET_GUEST_DEBUG failed: %s\n", strerror(errno));
+    if (kioctl(fd, KVM_SET_GUEST_DEBUG, &g) < 0)
+        log_once(LOG_ERR, "gdb: KVM_SET_GUEST_DEBUG failed: %s", strerror(errno));
     /* A step of a CPU that sits halted (its HLT already done, RIP past it)
      * would wait for its next interrupt, maybe for ever in an idle guest:
      * wake it, as an interrupt would, so the step runs now. */
