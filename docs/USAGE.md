@@ -168,9 +168,10 @@ open: there would be no way back to its screen.
 ### The VM manager (Windows)
 
 `vslop-manager.exe` is a window for people who would rather not type command
-lines, like VirtualBox's manager. **Not yet run on Windows** (tested under
-Wine only, 2026-12-17; the script-driven `tools/vslop_mgr.py` below is a
-different program and does run there).
+lines, like VirtualBox's manager. Run on Windows for 0.2 (2026-12-19):
+creating, configuring, starting and stopping VMs, both imports, disk
+snapshots, screenshots and recording, the update check. (The script-driven
+`tools/vslop_mgr.py` below is a different program.)
 
 1. Put `vslop.exe`, `vslop-manager.exe` and `OVMF.fd` (UEFI firmware, see
    [the guide](guide.html#need)) in one folder and start
@@ -201,7 +202,7 @@ disks, TPM state and `console.log`. **Settings** has a page per category:
 | Page | What it sets |
 |---|---|
 | General | type (Windows 11, Linux, ...), a one-line description (`note =`), what the window's X does, on a crash, run without a window, always show the VM window's menu bar, `VSLOP_DEBUG` traces, extra command-line options |
-| System | memory, CPUs, firmware (built-in BIOS or UEFI with OVMF.fd), boot order, keyboard layout, SMBIOS UUID (**Generate**; keep it for the VM's life), nested virtualization |
+| System | memory, CPUs, firmware (built-in BIOS or UEFI with OVMF.fd), boot order, keyboard layout, SMBIOS UUID (**Generate**; keep it for the VM's life), nested virtualization, large RAM pages, hardware clock in local time (`rtc = local`: tick it for Windows guests) |
 | Display | virtio-gpu or the standard VGA only, USB tablet and keyboard, virtio keyboard and tablet |
 | Storage | a list of the boot disk, the CD and up to 8 more disks and CDs (`disk =` lines, vslop's `-drive`): **Add disk...** (an existing `.img`/`.vdi`), **Create disk...** (a new sparse image in the VM's folder, through `vslop -create`), **Add CD/DVD...**, **Change...**, **Remove** (takes it out of the VM, never deletes the file); per disk the controller (IDE, SATA/AHCI, virtio-blk) and read-only; the boot disk's controller; the guest tools disc |
 | Network | up to 4 cards (`net =` lines): model (virtio-net or Intel e1000e, at most one e1000e), whether the guest may reach this computer, internet only (no LAN). Each card has its own NAT (10.0.2.15, 10.0.3.15, ...) |
@@ -216,7 +217,7 @@ its own, which can be closed while the VM runs on (every VM the manager
 starts gets `-attach`, so this works for windowed ones too). **Shut down**
 presses the guest's ACPI power button (through the VM's control pipe, else
 through the screen's pipe) and offers to terminate after two minutes;
-**Stop** is still pulling the plug. Every VM the manager starts also gets
+**Stop** pulls the plug, after asking (No is the default). Every VM the manager starts also gets
 `-control pipe:ID` (the same ID as `-attach`): the manager's own **Reset**
 and **Shut down** go through that pipe, which only you, SYSTEM and
 administrators can open, with no token; the TCP control port in Settings
@@ -448,8 +449,8 @@ MSVC build's CFG and CET); `tests/test_hardening.sh` checks it in `make
 test`.
 
 `vslop -version` prints the version: the release number (`src/version.h`)
-and, for a build from a checkout, which commit it is - `0.1.0
-(v0.1.0-113-g2373ce10c0)` is 113 commits after 0.1.0, at commit
+and, for a build from a checkout, which commit it is - `0.2.0
+(v0.2.0-13-g2373ce10c0)` is 13 commits after 0.2.0, at commit
 2373ce10c0, with `-dirty` when the tree had uncommitted changes (until the
 first tag exists the count starts at the commit that set the number). A
 second line says what the build was linked with: `features: tpm sdl`

@@ -219,7 +219,8 @@ demo; `-bios OVMF.fd` (UEFI) for modern guests, mapped at the top of 4 GB.
   keyboard while the guest uses it.
 - Mouse: the USB tablet (absolute, `-usb`) when the guest drives it; else
   click to capture and relative PS/2 packets, delivered through INT 15h
-  C2h to a DOS handler. F12 releases, F11 resets.
+  C2h to a DOS handler. The host key, Right Ctrl, releases it (F11 and F12
+  go to the guest).
   Known uncertainty: `int74()` jumps into the registered handler with the mouse
   packet (status/X/Y) pushed onto the stack and never sets AX/BX/CX/DX. Whether
   the real INT 15h/AX=C207h convention expects the packet in registers or on the

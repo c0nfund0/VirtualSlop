@@ -65,11 +65,11 @@ window.VSLOP_STATUS = {
   /* ---- the one-paragraph truth, shown at the top of the Overview page ---- */
   headline: {
     status: "in-progress",
-    why: "In work now (2026-12-19): disk snapshots of a stopped VM, releases with an update check, USB devices from the host through usbipd-win. Next: the first Windows runs of what has only run on Linux or under Wine, then Stage S.",
+    why: "Release 0.2 (2026-12-19): the VM manager, the VM window's menu bar and host key, recording, VNC, disk snapshots and the `vslop` commands run on Windows. Next (docs/ROADMAP_1.0.md): 0.3 live snapshots and USB devices in the manager, then hardening (Stage S) and everything run on Windows.",
     title: "Windows 11 installs and runs in vslop on Windows, with Secure Boot, vslop's own TPM 2.0 and several CPUs; Ubuntu runs, a VirtualBox VM with its snapshots runs, and a Linux guest can run KVM inside vslop.",
     detail: "Results on Windows come from the project's test bench on a Windows host. Windows 11 23H2 installs with vslop's TPM 2.0 (`-tpm`) and no bypasses, runs on 2 cores, reads vslop's SMBIOS tables and, with Ubuntu's non-SMM OVMF and Microsoft's keys, boots with Secure Boot on (`Confirm-SecureBootUEFI` True, 2026-12-19). Ubuntu 24.04's live ISO runs to its desktop on SATA or virtio-blk, virtio-gpu and virtio-net; an existing VirtualBox VM with snapshots boots from its own files. Shared folders work with Linux and Windows guests, the guest agent moves files both ways, and KVM runs inside a Linux guest (AMD). The same machine builds for Linux/KVM, where most development and the automated tests run. Written on 2026-12-19 and not yet run on Windows: the VM window's menu bar and host key, sound (`-audio`), screenshots and recording, VNC, several disks and network cards (`-drive`, `-nic`), large pages for guest RAM, VirtualBox import, and the VM manager beyond its main window (seen on Windows, nothing else of it); also background VMs and services, vslop's snapshots with a Windows or desktop guest, and the virtio drivers in a Windows guest.",
     currentStage: "V",
-    nextStep: "In work now: disk snapshots of a stopped VM (Stage V), releases with an update check, and USB devices from the host through usbipd-win. Next: the first Windows runs of the parts written on 2026-12-19 (the manager, the VM window's menus, recording, sound, VNC, `-drive`/`-nic`, large pages, VirtualBox import), background VMs, and the virtio drivers in a Windows guest; then hardening for untrusted guests (Stage S)."
+    nextStep: "0.3 (docs/ROADMAP_1.0.md): live snapshots (disk and running state together) and host USB devices chosen in the manager, run on Windows. Still to run on Windows: host USB devices over usbipd-win, large pages, background VMs and services, and the virtio drivers in a Windows guest; then hardening for untrusted guests (Stage S)."
   },
 
   /* ---- the feature table on the Overview page -----------------------------
@@ -92,12 +92,12 @@ window.VSLOP_STATUS = {
     { name: "Guest agent and tools disc", detail: "files both ways, the clipboard; drivers on a second CD. Not yet on Windows: host-to-guest clipboard in a desktop, the install script", win: "partly", linux: "works" },
     { name: "Nested virtualization", detail: "KVM inside a Linux guest (AMD; Intel not tried)", win: "works", linux: "n-a" },
     { name: "Snapshots", detail: "`snapshot save/load` of a running machine; not with Windows or desktop guests yet, disk contents not held", win: "partly", linux: "works" },
-    { name: "VNC", detail: "`-vnc`: the screen, keyboard (scan codes or keysyms) and mouse from any VNC viewer; raw and Hextile, DesktopSize; 127.0.0.1 unless a password is set (VNC's password check is weak: SSH tunnel across machines)", win: "not-yet", linux: "works" },
+    { name: "VNC", detail: "`-vnc`: the screen, keyboard (scan codes or keysyms) and mouse from any VNC viewer; raw and Hextile, DesktopSize; 127.0.0.1 unless a password is set (VNC's password check is weak: SSH tunnel across machines)", win: "works", linux: "works" },
     { name: "Control port and GDB stub", detail: "keys, screenshots, registers and memory over TCP; breakpoints and watchpoints with 1 and 2 CPUs", win: "works", linux: "works" },
     { name: "Process sandbox", detail: "always on: vslop restricts its own process once the guest runs", win: "works", linux: "works" },
-    { name: "Sound", detail: "Intel HD Audio (`-audio`)", win: "not-yet", linux: "works" },
-    { name: "Screenshots and recording", detail: "screen + sound: MP4 (H.264 + AAC) on Windows, AVI (MJPEG + PCM) everywhere; window menu, VM manager, control port", win: "not-yet", linux: "works" },
-    { name: "VM manager window", detail: "`vslop-manager.exe`: create, configure (disks, network cards, shared folders, VNC), start and stop VMs; import VirtualBox VMs (tested under Wine). On Windows its main window with toolbar and details pane has been seen (2026-12-19); nothing else of it yet", win: "partly", linux: "n-a" },
+    { name: "Sound", detail: "Intel HD Audio (`-audio`)", win: "works", linux: "works" },
+    { name: "Screenshots and recording", detail: "screen + sound: MP4 (H.264 + AAC) on Windows, AVI (MJPEG + PCM) everywhere; window menu, VM manager, control port", win: "works", linux: "works" },
+    { name: "VM manager window", detail: "`vslop-manager.exe`: create, configure (disks, network cards, shared folders, VNC), start and stop VMs; import VirtualBox VMs and vslop command lines, disk snapshots, update check; run on Windows for 0.2 (2026-12-19)", win: "works", linux: "n-a" },
     { name: "Secure device profile", detail: "`-profile secure`: virtio devices only; virtio-input", win: "not-yet", linux: "works" }
   ],
 
@@ -550,7 +550,7 @@ window.VSLOP_STATUS = {
     {
       id: "G", title: "One GUI, not two",
       status: "drafted",
-      why: "The font, the shared text renderer and the SDL window run. Left: the input rules as changed on 2026-12-19 (host key Right Ctrl, menu bar) have only run under Wine and SDL's dummy driver.",
+      why: "The font, the shared text renderer and the SDL window run; the host key (Right Ctrl) and the hidden menu bar run on Windows (2026-12-19). Left: the new input rules in a real SDL window on Linux.",
       summary: "Windows has a real Win32 window; Linux used to draw only text into the terminal. Written 2026-12-17: a shared text renderer with an embedded VGA font (in use on Windows) and an SDL2 window for Linux (runs with a guest on KVM, test bench 2026-12-17).",
       note: "Graphics mode already has the right shape to copy: `vga_fb_render()` in src/dev/dev_vga.c is a shared, portable rasteriser both platforms could blit from, and Windows already does. Text mode has no equivalent - GDI font rendering on Windows vs. a terminal's own font on Linux can never match pixel-for-pixel. Design: add a second portable renderer (`text_fb_render()`, an embedded CP437 bitmap font instead of a host font) and a real SDL2 window on Linux that blits both; keep the terminal path for headless/CI use. Moving Windows onto SDL2 too is a separate, later, bigger decision - not bundled with giving Linux parity.",
       items: [
@@ -568,28 +568,24 @@ window.VSLOP_STATUS = {
     },
     {
       id: "M", title: "VM manager window and VM config files",
-      status: "drafted",
-      why: "Written and tested on Linux and under Wine. On Windows only the manager's main window has been seen (owner's screenshot, 2026-12-19); creating, configuring, starting a VM and importing from VirtualBox have not been run there.",
+      status: "done",
       summary: "So Windows users need no command lines: `vslop-manager.exe` lists, creates, configures, starts and stops VMs, and `-config FILE` keeps each VM's options in a text file. Written 2026-12-17, new look 2026-12-19; tested on Linux and under Wine. On Windows its main window renders (2026-12-19); nothing else of it has been run there. The script-driven instance manager for agents (`tools/vslop_mgr.py`) does run on Windows.",
       note: "Each VM is a folder in a library (default `%USERPROFILE%\\vslop VMs`) with `vm.cfg`, its disk, TPM state and `console.log`. The manager starts `vslop.exe -config vm.cfg` as a child process with its output in console.log. Logic without UI in `src/manager_core.h` (unit-tested with ASan+UBSan); the window in `src/manager_win.c`; `--selftest` runs it under Wine with a stand-in for vslop.exe.",
       items: [
-        { id: "M.config", title: "`-config FILE`: one option per line (`m = 8192`, `usb`), paths relative to the file, command-line options after it win", status: "drafted",
-          why: "Works in the Linux build and in tests under Wine. No VM has been started from a config file on Windows yet: that comes with the manager's first run there.",
+        { id: "M.config", title: "`-config FILE`: one option per line (`m = 8192`, `usb`), paths relative to the file, command-line options after it win", status: "done",
           note: "Both builds. Unit test (`tests/test_config.sh`, ASan+UBSan, and the Windows path rules under Wine); `build/vslop` reads it on Linux. vslop.exe now has a manifest that sets the UTF-8 code page, for non-ASCII paths: Wine ignores it, so that part is untested." },
-        { id: "M.manager", title: "`vslop-manager.exe`: VM list, New VM (OS presets, disk through `vslop -create`), Settings, Start/Stop/Reset, Log, Delete", status: "drafted",
-          why: "Its main window opens on Windows (2026-12-19). Creating a VM, Settings, starting and stopping one have only run under Wine.",
+        { id: "M.manager", title: "`vslop-manager.exe`: VM list, New VM (OS presets, disk through `vslop -create`), Settings, Start/Stop/Reset, Log, Delete", status: "done",
           note: "Under Wine (2026-12-17): `--selftest` creates, saves and reloads every setting, starts a stand-in child and checks its command line, folder, environment and console.log, stops it through WM_CLOSE, refuses a second VM on the same disk. On Windows (owner, 2026-12-19): the main window opens and draws; nothing else reported." },
         { id: "M.instances", title: "`tools/vslop_mgr.py`: test instances started, driven and stopped from inside another vslop guest", status: "done",
           note: "Not the window above: a host-side script for an agent in the development guest. Windows + WHP (test bench, 2026-12-17): upload and deploy builds, start, stop (ACPI power-off through the control port), list, log, files, with `-share`, `-nested` and `-kbd`; every instance forced to `-net user,nohost`." },
         { id: "M.import", title: "Import a VirtualBox machine (.vbox): memory, CPUs, firmware, every disk and DVD (in place, or copied), network cards, shared folders, USB, TPM, sound; a list of what could not be taken over", status: "drafted",
-          why: "Merged 2026-12-19; unit-tested and run under Wine. Not yet tried on Windows with a real VirtualBox machine.",
+          why: "Run on Windows (2026-12-19) with one of the owner's VirtualBox machines; large VMs moved or copied have not been tried.",
           note: "Small XML reader that refuses DOCTYPE and entities; VirtualBox's files are only read. A disk with snapshots is opened through its .vbox. Copying is offered only when the disks fit with 2 GB to spare. Unit-tested with good, rich, snapshot and hostile files; the import dialog and a copy under Wine (2026-12-19)." },
-        { id: "M.look", title: "Manager look and devices (2026-12-19): toolbar, guest-type tiles and state dots, details pane; Settings pages with lists for disks, network cards and shared folders; VNC", status: "drafted",
-          why: "The main window with toolbar, tiles and details pane renders on Windows (owner's screenshot, 2026-12-19). The Settings pages and their dialogs have only been seen under Wine.",
+        { id: "M.look", title: "Manager look and devices (2026-12-19): toolbar, guest-type tiles and state dots, details pane; Settings pages with lists for disks, network cards and shared folders; VNC", status: "done",
           note: "Icons drawn by the manager itself at the screen's DPI (no image files). Writes VM format 2. Under Wine: `--selftest` fills the disk, card and shared-folder dialogs, saves, and draws every page into build/manager-shots/. On Windows (2026-12-19): the main window, its toolbar and details pane render; the Settings pages not yet seen there." }
       ],
       tests: [
-        { text: "On Windows: install vslop, vslop-manager and OVMF.fd in one folder, create a Linux VM in the manager, boot its ISO, stop it", status: "not-run", note: "Only the manager's main window has been opened on Windows (2026-12-19)." }
+        { text: "On Windows: install vslop, vslop-manager and OVMF.fd in one folder, create a Linux VM in the manager, boot its ISO, stop it", status: "passed", note: "Windows (owner, 2026-12-19, 0.2 test build): Windows 11 and Ubuntu VMs created, configured (extra disk, card, shared folder seen by the guest), started and stopped from the manager." }
       ]
     },
     {
@@ -662,7 +658,7 @@ window.VSLOP_STATUS = {
     {
       id: "V", title: "Snapshots and fast restore",
       status: "in-progress",
-      why: "Machine snapshots (RAM, CPUs, devices) run on KVM and on Windows with Linux guests. Being written now (2026-12-19): disk snapshots of a stopped VM. Left after that: Windows and desktop guests, more than 4 GB of RAM.",
+      why: "Machine snapshots (RAM, CPUs, devices) run on KVM and on Windows with Linux guests. Disk snapshots of a stopped VM run on Windows (2026-12-19). Left: live snapshots with disks (0.3), Windows and desktop guests, more than 4 GB of RAM.",
       summary: "Full machine state - RAM, every vCPU, every device - saved and restored to resume exactly where it left off. Feeds Stage R.4 (run-inspect-revert, snapshot fuzzing) and Stage S.5 (throwaway machine state). Since 2026-12-18 the control port's `snapshot save NAME` / `snapshot load NAME` work on a live, paused guest: RAM, every vCPU (registers, MSRs, XSAVE, local APIC, pending events) and every device; a load is checked whole first and changes nothing if the machine differs. Run on KVM (Linux, 1-4 CPUs, -noapic, -usb, -tpm, OVMF) and on WHP (Linux, 1-4 CPUs, -noapic, -usb). Disk contents are not in a snapshot; under 4 GB of RAM for now.",
       note: "One save/load function per device module (each already owns its state in one place), a versioned tagged-section file format, and a hard correctness trap documented up front: the PIT and CMOS/RTC compute time from a host-clock timestamp, so a naive restore makes both appear to jump forward by however long the machine was paused unless every stored timestamp is re-anchored to the restore instant - fixed and tested for PIT/port 61h/CMOS. Disk contents are not in a machine snapshot; disk snapshots of a stopped VM are being written now (2026-12-19, item V.disk). An earlier plan to wait for qcow2's own snapshots (later.formats) was dropped. Network connections cannot be meaningfully snapshotted (OS socket state); a restore just looks like the network dropped momentarily. Dirty-page tracking (WHvQueryGpaRangeDirtyBitmap / KVM_GET_DIRTY_LOG) is the fast-restore optimisation, explicitly not required for a first, correctness-first version.",
       items: [
@@ -671,7 +667,7 @@ window.VSLOP_STATUS = {
         { id: "V.devices", title: "One save()/load() per device module (PIC/PIT/CMOS/i8042/UART/VGA/PCI/AHCI/IDE/xHCI/e1000e/APIC/TPM)", status: "done", note: "2026-12-18, src/core/vslop_snap_dev.c: I/O APIC, PCI configuration (hooks replayed), PM (timer continues), fw_cfg, BIOS video/mouse/CD state, VGA + framebuffer, IDE, AHCI, xHCI + USB HID, e1000e (NAT connections closed on load), virtio-gpu with its resources, virtio-fs (refused while a driver uses a share), TPM volatile state (refused if the -tpm file changed). A disk command in flight refuses the save." },
         { id: "V.clock", title: "Re-anchor PIT/CMOS host-clock timestamps on restore (correctness trap, not optional)", status: "done", note: "snap_t_save()/snap_t_load() in src/core/vslop_snap.c; tests/test_snapshot.c's test_clock_reanchor() advances the clock between save and load and checks the gap does not show up as elapsed time." },
         { id: "V.disk", title: "Disk policy: each snapshot checks its disks; disk snapshots of a stopped VM", status: "in-progress",
-          why: "Being written now (2026-12-19): snapshots of a VM's disks while it is off. Today a machine snapshot only checks that the same disks are there; it does not roll their contents back.",
+          why: "Disk snapshots of a stopped VM (`vslop -snapshot`, the manager's Snapshots window) run on Windows (2026-12-19): take, restore, delete. Left: a machine snapshot still only checks its disks; with a running VM that is 0.3.",
           note: "Each disk's presence and size is recorded in a machine snapshot and a different one refused. Contents are not saved: a disk written after the snapshot is not rolled back (README says so). Disk snapshots while the VM is off are in work (2026-12-19); qcow2 is no longer the plan for this." },
         { id: "V.format", title: "Versioned, tagged-section file format: unknown sections skip instead of failing to parse", status: "done", note: "src/core/vslop_snap.c; tests/test_snapshot.c checks an unrecognised section is skipped and a truncated/corrupt buffer is refused." }
       ],

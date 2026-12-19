@@ -108,7 +108,7 @@ A release candidate needs CI only; the WHP checks are what it is for.
      the build.
    - **sign**: the hook for Authenticode signing (below); skipped today.
    - **package**: `vslop-X.Y.Z-windows-x64.zip` (MinGW + TPM programs,
-     README, LICENSE, CHANGES.md = the CHANGELOG section, NOTICE.txt on
+     README, LICENSE, CHANGES.md = the CHANGELOG section, bootdemo.img, NOTICE.txt on
      GPLv3 and the sources, `licences/`), `vslop-X.Y.Z-windows-x64-msvc.zip`,
      `vslop-X.Y.Z-linux-x86_64.tar.gz`, `vslop-tools-X.Y.Z.iso`,
      `SHA256SUMS`; fixed file times, so the same commit gives the same

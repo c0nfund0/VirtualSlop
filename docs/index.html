@@ -101,10 +101,10 @@
         <li><strong>Enable the Windows Hypervisor Platform</strong> (Windows 10 or 11, 64-bit, an x86-64 CPU with
           virtualization turned on in the firmware). In an Administrator PowerShell, then reboot:
 <pre><code>Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All</code></pre></li>
-        <li><strong>Get vslop.</strong> There are no packaged releases yet: download the
-          <code>vslop-windows</code> artifact (<code>vslop.exe</code>, <code>bootdemo.img</code>) of the latest
-          <a href="https://github.com/c0nfund0/VirtualSlop/actions/workflows/windows-build.yml">Windows build
-          run</a> (needs a GitHub login), or build it: <code>build.bat</code> with Visual Studio or MinGW-w64.
+        <li><strong>Get vslop.</strong> Download <code>vslop-VERSION-windows-x64.zip</code> from the
+          <a href="https://github.com/c0nfund0/VirtualSlop/releases/latest">latest release</a> and unpack it
+          (not code-signed yet: SmartScreen may ask, &ldquo;More info&rdquo;, &ldquo;Run anyway&rdquo;), or build it:
+          <code>build.bat</code> with Visual Studio or MinGW-w64.
           For UEFI guests you also need OVMF, e.g. from Ubuntu's <code>ovmf</code> package
           (<a href="guide.html#need">details</a>).</li>
         <li><strong>Check that it runs:</strong> a window opens and prints &ldquo;vslop test OK&rdquo;.
@@ -120,7 +120,7 @@ vslop -bios OVMF.fd -hda win11.img -cdrom Win11_23H2.iso -tpm win11.tpm -rtc loc
       </ol>
       <p class="small">Every option: the <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/USAGE.md">user
         guide</a> or <code>vslop -help</code>. Prefer a window? <code>vslop-manager.exe</code> creates and runs VMs
-        (<a href="guide.html#manager">VM manager</a>; so far tested under Wine only).</p>
+        (<a href="guide.html#manager">VM manager</a>); double-clicking <code>vslop.exe</code> opens it.</p>
     </section>
 
     <section class="section" aria-labelledby="h-roadmap">

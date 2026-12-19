@@ -188,6 +188,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
   Same protocol: older clients work unchanged.
 
 ### Changed
+- vslop-manager is titled **VirtualSlop VM Manager** (window, dialogs,
+  file description); the program files keep their names.
 - **Licence: GPL-3.0-or-later** (owner, 2026-12-19; was GPL-2.0-or-later).
   The programs built with the TPM were already GPLv3 as a whole (OpenSSL
   3 is Apache-2.0); now the source says so too. Apache-2.0 code may be
@@ -296,6 +298,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   no write bits on a `,ro` share; `chown` to that owner is a no-op.
 
 ### Fixed
+- Tests that typed into a guest before its prompt was there
+  (test_power_button, test_uefi_flash) wait for the prompt (`-waitfor`).
+- The release packages carry `bootdemo.img`, which the README's quick
+  start runs.
 - Linux build: `-timeout` could fail to end a run (a test guest ran 27
   minutes past `-timeout 90`, its CPU 0 loop never back at the check). A
   watchdog thread now ends such a run 10 s after the timeout with exit

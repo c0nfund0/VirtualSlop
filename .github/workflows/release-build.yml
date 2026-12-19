@@ -224,7 +224,7 @@ jobs:
           mkdir -p dist
           stage() {  # DIR: the common files
             mkdir -p "$1"
-            cp README.md LICENSE CHANGES.md "$1/"
+            cp README.md LICENSE CHANGES.md tests/bootdemo.img "$1/"
           }
           W=stage/vslop-$L-windows-x64
           stage "$W"

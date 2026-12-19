@@ -79,13 +79,12 @@
         PowerShell, then reboot:
         <pre><code>Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All</code></pre></li>
       <li><strong><code>vslop.exe</code></strong>, and <code>vslop-manager.exe</code> for the
-        <a href="#manager">VM manager</a>. Build them (<code>build.bat</code> on Windows, or
-        <code>make</code> on Linux with MinGW-w64, which also builds <code>build/vslop.exe</code> and
-        <code>build/vslop-manager.exe</code>), or take the
-        <code>vslop-windows</code> artifact of the latest
-        <a href="https://github.com/c0nfund0/VirtualSlop/actions">Windows CI run</a>. Windows 11 needs a build
-        with TPM support (made with <code>tools/build_mingw_tpm.sh</code>); <code>vslop -h</code> lists
-        <code>-tpm</code> if yours has it.</li>
+        <a href="#manager">VM manager</a>. Download <code>vslop-VERSION-windows-x64.zip</code> from the
+        <a href="https://github.com/c0nfund0/VirtualSlop/releases/latest">latest release</a> and unpack it into a
+        folder of its own (the programs are not code-signed yet: SmartScreen may ask, &ldquo;More info&rdquo;,
+        &ldquo;Run anyway&rdquo;). Or build them: <code>build.bat</code> on Windows, or <code>make</code> on Linux
+        with MinGW-w64. Windows 11 needs a build with TPM support, as the release's is; <code>vslop -h</code>
+        lists <code>-tpm</code> if yours has it.</li>
       <li><strong>UEFI firmware, <code>OVMF.fd</code></strong>, for Windows 11 and modern Linux ISOs. The tested
         one is Ubuntu's: package <code>ovmf</code>, file <code>/usr/share/ovmf/OVMF.fd</code> (2 MB). Copy it
         next to <code>vslop.exe</code>.</li>
@@ -200,10 +199,9 @@ python tools\vslop_ctl.py 127.0.0.1:5555 env debug off</code></pre>
       stopped downloads before 2026-12-17; that is fixed now (the NAT probes the window). The connection list was
       added on 2026-12-17, while that stall was traced in a Windows 11 guest on Windows.</p>
 
-    <h2 id="manager">The VM manager <span class="sub">untested on Windows</span></h2>
+    <h2 id="manager">The VM manager</h2>
     <p><code>vslop-manager.exe</code> creates, configures, starts and stops VMs from a window, so you do not need
-      the command lines in the rest of this guide. It has been tested under Wine only so far; please report what
-      goes wrong on Windows.</p>
+      the command lines in the rest of this guide. Double-clicking <code>vslop.exe</code> opens it too.</p>
     <ol>
       <li><strong>One folder for the programs.</strong> Put <code>vslop.exe</code>, <code>vslop-manager.exe</code>
         and <code>OVMF.fd</code> (see <a href="#need">What you need</a>) in the same folder, for example
