@@ -114,7 +114,9 @@ if [ $FAILS != 0 ]; then cat $W/blk; cp $W/run.log build/drives-linux.log; exit 
 SNAP_MSG="snapshot not run (NIC=0)"
 if [ "${NIC:-1}" = 1 ]; then
     UP="for e in eth0 eth1; do ifconfig \$e up; done; sleep 2; for e in eth0 eth1; do udhcpc -i \$e -s /bin/dhcp.script -q -n -t 5 >/dev/null 2>&1; done; head -c 20 /dev/vdb >/dev/null"
-    AFTER="for n in vdb sda; do echo got-\$(head -c 20 /dev/\$n | tr -c 'a-z0-9-' _); done; echo got-\$(echo GET /m.txt | nc -w 3 10.0.3.2 $HP 2>&1 | grep -o 'vslop-nic-served')"
+    # the AHCI disk (c) and the IDE disk (d) are both sd*, named in the
+    # order their drivers happen to probe: read both, look for c's marker
+    AFTER="for n in vdb sda sdb; do echo got-\$(head -c 20 /dev/\$n | tr -c 'a-z0-9-' _); done; echo got-\$(echo GET /m.txt | nc -w 3 10.0.3.2 $HP 2>&1 | grep -o 'vslop-nic-served')"
     if SNAP_INITRD=$W/initrd.gz VSLOP_TEST_KERNEL=$W/boot/vmlinuz-virt \
        SNAP_OPTS="-smp 2 -drive $W/a.raw,bus=virtio -drive $W/b.raw,bus=virtio -drive $W/c.raw,bus=ahci -drive $W/d.raw,bus=ide -drive $W/e.iso,media=cdrom,bus=ahci $NETOPT" \
        SNAP_PREP="$LOAD; $UP" SNAP_AFTER="$AFTER" \
