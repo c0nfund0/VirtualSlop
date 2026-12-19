@@ -176,7 +176,7 @@ SECURITY.md. Update the row and its STATE.md entry together.
 | USB (xHCI tablet + keyboard) | OVMF, Linux | Ubuntu, Windows 11 | - |
 | Host USB devices over USB/IP (`-usbdev`, `usb attach/detach`), isochronous IN (webcams, 2026-12-19) | `test_usb_pass.sh` (fake server, hostile servers, hostile isochronous replies and their races, a fake UVC camera through Isoch TDs), `test_usb_pass_linux.sh` (Alpine reads/writes two fake disks), `test_usb_isoch_linux.sh` (two fake UVC cameras captured at once under uvcvideo, Ubuntu kernel) | owner 2026-12-19 (proof-of-concept build of the same code): two UVC cameras via usbipd-win in Ubuntu 24.04, 600 frames each at 1280x1024 MJPEG 10 fps, none missing | sticks and serial adapters via usbipd-win; a Windows guest; isochronous OUT (not implemented); the manager's USB page |
 | virtio-input, `-profile secure` | Alpine evdev; secure profile with OVMF | - | all of it; vioinput in a Windows guest |
-| TPM 2.0 + PPI (default with `-bios` + `-hda`: DISK.tpm; `-tpm none`) | unit, Linux `tpm_crb`/`tpm_ppi`, measured boot; the default file (`test_defaults_linux.sh`) | Windows 11: setup check, `Get-Tpm` ready, PPI 1.3 | tpm.msc "Clear TPM"; the default TPM file on WHP |
+| TPM 2.0 + PPI (default with `-bios` + `-hda`: DISK.tpm; `-tpm none`) | unit, Linux `tpm_crb`/`tpm_ppi`, measured boot; the default file (`test_defaults_linux.sh`) | Windows 11: setup check, `Get-Tpm` ready, PPI 1.3 | tpm.msc "Clear TPM"; the default TPM file on WHP; the state file written once a second (SEC-013) |
 | Shared folders (virtio-fs) | unit + escape suite; `test_virtiofs_linux.sh` written | Linux virtiofs; Windows viofs + WinFsp | `,reserve=` and the descriptor budget (WP-J) |
 | Guest agent (on by default since 2026-12-19; `-agent off`), guest tools disc | `test_agent_linux.sh`, second CD drive; the default port (`test_defaults_linux.sh`) | files both ways, guest -> host clipboard | host -> guest clipboard in a desktop, window drops, `install.ps1` |
 | Nested virtualization (`-nested`; off by default: Windows 11 guests turn on VBS when they see VMX/SVM) | with `-nested` the guest sees SVM, without it none; snapshot save refused while SVM/VMX is on (`test_defaults_linux.sh`) | AMD: `/dev/kvm` in the guest, bootdemo passes | Linux boot in the nested guest; `-nested off`, `nested = on` from vslop-manager |
@@ -190,7 +190,7 @@ SECURITY.md. Update the row and its STATE.md entry together.
 | Several disks and NICs (`-drive`, `-nic`), VM format 2 | `test_drives_linux.sh` (virtio/AHCI/IDE disks + CD, e1000e + virtio-net cards), `test_config.sh` | - | all of it; Windows guests |
 | VNC (`-vnc`) | `test_vnc.sh`, `test_vnc_linux.sh` (picture = `screen`, keys, password), fuzz `vnc` | bench 2026-12-19 (owner, 0.2 test build): a viewer on 127.0.0.1:5900 | a password from a Windows viewer |
 | HD Audio (`-audio`) | Alpine `snd-hda-intel` plays two tones, WAV checked (`test_hda_linux.sh`); ALSA host sink into PulseAudio | bench 2026-12-19 (owner, 0.2 test build): sound heard in a recording with `-audio` | Windows' HD Audio driver in detail, MSVC build |
-| Screenshots, recording (`screenshot`, `record`, `-record`) | `test_record.sh` (stub encoder, TSan, AVI read by avi_check.py + ffmpeg, Wine falls back to AVI), `test_record_linux.sh` | bench 2026-12-19 (owner, 0.2 test build): MP4 with sound plays in Photos and VLC, manager Screenshot/Record | under the sandbox with `-record` from start; the manager has no captures view yet (roadmap 0.3) |
+| Screenshots, recording (`screenshot`, `record`, `-record`) | `test_record.sh` (stub encoder, TSan, AVI read by avi_check.py + ffmpeg, Wine falls back to AVI), `test_record_linux.sh` | bench 2026-12-19 (owner, 0.2 test build): MP4 with sound plays in Photos and VLC, manager Screenshot/Record | under the sandbox with `-record` from start; the manager's Captures window (Wine only: listing, thumbnails, rename, delete to the Recycle Bin) |
 | Releases, update check (vslop-manager Preferences > Updates; release.yml, dev-build.yml) | `test_update.sh`, fuzz `update`, `test_release_tool.sh` (+ actionlint), `--selftest` under Wine against a local fake server, pictures | bench 2026-12-19 (owner, 0.2 test build): first-start question, Check now, Development warning | the workflows' first runs; MSVC with winhttp.lib |
 | Large pages for guest RAM (`-mem-pages`, off by default) | THP: `test_mem_pages_linux.sh` (huge pages counted in `stat`), unit test; `tools/memlat` | - | all of it: the privilege, `MEM_LARGE_PAGES` mapped by WHP, 2 MB SLAT (memlat), the dialog, manager checkbox |
 
@@ -324,7 +324,10 @@ How the build and tests compile these: docs/CODING.md 1.3a.
   `--selftest` under Wine, pictures into `build/manager-shots/`);
   `src/manager_import.h` - Import of a vslop command line (split as
   cmd.exe would, checked by `vslop -check-args`, vm.cfg, disk plans);
-  `tests/test_import.sh` (+ `test_import.c`, `test_import_chk.c`)
+  `tests/test_import.sh` (+ `test_import.c`, `test_import_chk.c`);
+  `src/manager_capt.h` (names, folder, sorting; unit-tested in
+  `tests/test_manager.c`) + `src/manager_capt_win.h` - the Captures
+  window (a VM's screenshots and recordings)
 - `src/dev/dev_virtio.c` - virtio over PCI (transport for virtio devices);
   `src/dev/dev_virtiofs.c` - shared folders (virtio-fs + FUSE server, `-share`),
   host side in `src/host/host_fs_posix.c` / `src/host/host_fs_win.c` (linked into

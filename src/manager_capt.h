@@ -5,6 +5,7 @@
  * runs it on Linux under ASan and UBSan:
  *  - which folder holds a VM's screenshots and recordings (capt_dir());
  *  - which names from that folder's listing are shown (capt_name_ok());
+ *  - the check of a new name for Rename (capt_rename_check());
  *  - sorting the list, and the size as text.
  *
  * Untrusted input: the names in the capture folder. Whoever can write into
@@ -108,6 +109,42 @@ static int capt_name_ok(const char *name)
     if (name[0] == ' ' || name[n - 1] == ' ' || name[n - 1] == '.') return 0;   /* Windows drops these */
     if (capt_reserved(name)) return 0;
     return capt_kind(name) >= 0;   /* ".png" alone has no extension (capt_ext) */
+}
+
+/* Rename: the new name as typed (want) for the file old. Spaces around it
+ * are dropped; without an extension the old one is added; another
+ * extension is refused (a picture stays a picture). 1 = the name in out;
+ * 0 = why not in why. Whether the target exists is the caller's check (it
+ * renames without replacing). */
+static int capt_rename_check(const char *old, const char *want, char *out, size_t outn, char *why, size_t whyn)
+{
+    while (*want == ' ' || *want == '\t') want++;
+    size_t n = strlen(want);
+    while (n && (want[n - 1] == ' ' || want[n - 1] == '\t')) n--;
+    char t[CAPT_NAME_MAX + 16];
+    if (!n) { snprintf(why, whyn, "Type a name."); return 0; }
+    if (n > CAPT_NAME_MAX) { snprintf(why, whyn, "The name is too long (at most %d bytes).", CAPT_NAME_MAX); return 0; }
+    memcpy(t, want, n);
+    t[n] = 0;
+    for (size_t i = 0; i < n; i++)
+        if (strchr("/\\:<>\"|?*", t[i]) || (unsigned char)t[i] < 0x20 || t[i] == 0x7F) {
+            snprintf(why, whyn, "A name cannot contain / \\ : < > \" | ? * or control characters.");
+            return 0;
+        }
+    const char *oe = capt_ext(old);
+    int kt = capt_kind(t);
+    if (kt < 0) {                                  /* no capture extension typed: the old one is added */
+        if (n + strlen(oe) > CAPT_NAME_MAX) { snprintf(why, whyn, "The name is too long (at most %d bytes).", CAPT_NAME_MAX); return 0; }
+        snprintf(t + n, sizeof t - n, "%s", oe);
+    } else if (kt != capt_kind(old)) {
+        snprintf(why, whyn, "The name must keep the extension %s.", oe);
+        return 0;
+    }
+    if (strstr(t, "..")) { snprintf(why, whyn, "A name cannot contain \"..\"."); return 0; }
+    if (capt_reserved(t)) { snprintf(why, whyn, "\"%.40s\" is a name Windows keeps for a device.", t); return 0; }
+    if (!capt_name_ok(t)) { snprintf(why, whyn, "Not a usable file name (control or direction characters, or a dot or space at the end)."); return 0; }
+    if (!mgr_copy(out, outn, t)) { snprintf(why, whyn, "The name is too long."); return 0; }
+    return 1;
 }
 
 /* The VM's capture folder (what vslop uses with -config, capture_dir() in
