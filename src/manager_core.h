@@ -30,8 +30,17 @@
 #define MGR_TOKEN     64
 #define MGR_EXTRA     1024
 #define MGR_NOTE      1024
+#define MGR_DISKS     8        /* "disk" lines (-drive), besides hda and cdrom */
+#define MGR_NICS      3        /* network cards after the first (-nic); 4 in all */
 
 typedef struct { char key[CFG_MAX_KEY + 1]; char val[MGR_PATH]; int has_val; } MgrOther;
+/* One "disk" line (vslop -drive FILE[,bus=..][,media=cdrom][,ro]) */
+typedef struct { char file[MGR_PATH]; char bus[8]; int cdrom, ro; } MgrDisk;
+/* One "share" line (vslop -share TAG=DIR[,ro][,uid=N][,gid=N][,reserve=MB]),
+ * as the Shared folders page edits it; -1 / 0: not given */
+typedef struct { char tag[64]; char dir[MGR_PATH]; int ro; long uid, gid, reserve; } MgrShare;
+/* "vnc = [ADDR:]PORT[,password=FILE]" */
+typedef struct { char addr[16]; int port; char password[MGR_PATH]; } MgrVnc;
 
 /* One VM: what vm.cfg holds, plus the manager's per-VM extras (manager.cfg
  * in the VM's folder: debug flags and extra command-line options, which are
@@ -53,8 +62,16 @@ typedef struct {
     char kbd[8];                  /* empty: vslop's default (fi since 2026-12-19); "us"; "fi" */
     int control_port;             /* 0: no control port */
     char control_token[MGR_TOKEN + 1];
-    char share[MGR_SHARES][MGR_PATH];  /* TAG=DIR[,ro] */
+    char share[MGR_SHARES][MGR_PATH];  /* TAG=DIR[,ro][,uid=N]... (mgr_share_parse) */
     int nshare;
+    /* format 2 (docs/VM_FORMAT.md) */
+    MgrDisk disk[MGR_DISKS];      /* more disks and CDs: "disk" lines */
+    int ndisk;
+    char nic[MGR_NICS][64];       /* more network cards: the second, third... "net" line */
+    int nnic;
+    char vnc[MGR_PATH];           /* "vnc" value; empty: none */
+    char desc[MGR_NOTE];          /* "note" (one line, shown in the details pane) */
+    char icon[16];                /* "icon": windows, linux, dos, other; empty: from os */
     MgrOther other[MGR_OTHER];    /* options this struct has no field for, kept as they were */
     int nother;
     char note[MGR_NOTE];          /* the comment lines at the top of vm.cfg, kept */
@@ -143,6 +160,128 @@ static int mgr_parse_control(const char *v, int *port, char *token)
     return 1;
 }
 
+/* A "disk" line's value: FILE[,bus=B][,media=M][,ro], or the options
+ * first and file=FILE last (vslop_config.c reads both). 1 = ok. */
+static int mgr_disk_parse(const char *v, MgrDisk *d)
+{
+    char buf[MGR_PATH];
+    memset(d, 0, sizeof *d);
+    if (!mgr_copy(buf, sizeof buf, v)) return 0;
+    char *file = NULL, *p = buf;
+    /* leading options up to file= */
+    for (;;) {
+        if (!strncmp(p, "file=", 5)) { file = p + 5; break; }
+        char *c = strchr(p, ',');
+        size_t l = c ? (size_t)(c - p) : strlen(p);
+        int known = (l == 2 && !strncmp(p, "ro", 2)) || !strncmp(p, "bus=", 4) || !strncmp(p, "media=", 6);
+        if (!known || !c) break;
+        if (l == 2) d->ro = 1;
+        else if (p[0] == 'b') { if (l - 4 >= sizeof d->bus) return 0; memcpy(d->bus, p + 4, l - 4); d->bus[l - 4] = 0; }
+        else { if (l == 11 && !strncmp(p + 6, "cdrom", 5)) d->cdrom = 1; else if (!(l == 10 && !strncmp(p + 6, "disk", 4))) return 0; }
+        p = c + 1;
+    }
+    if (!file) {
+        file = p;   /* not an option alone ("disk = bus=ahci"): vslop says "no file" too */
+        if (!strcmp(p, "ro") || !strncmp(p, "bus=", 4) || !strncmp(p, "media=", 6)) return 0;
+    }
+    /* trailing known options after the file name */
+    for (;;) {
+        char *c = strrchr(file, ',');
+        if (!c) break;
+        const char *o = c + 1;
+        if (!strcmp(o, "ro")) d->ro = 1;
+        else if (!strncmp(o, "bus=", 4) && strlen(o + 4) < sizeof d->bus) snprintf(d->bus, sizeof d->bus, "%s", o + 4);
+        else if (!strcmp(o, "media=cdrom")) d->cdrom = 1;
+        else if (!strcmp(o, "media=disk")) d->cdrom = 0;
+        else break;
+        *c = 0;
+    }
+    if (d->bus[0] && strcmp(d->bus, "ide") && strcmp(d->bus, "ahci") && strcmp(d->bus, "virtio")) return 0;
+    if (d->cdrom && !strcmp(d->bus, "virtio")) return 0;
+    return *file && mgr_copy(d->file, sizeof d->file, file);
+}
+/* a disk as its line's value: the options first, then file=FILE, so any file name reads back */
+static int mgr_disk_format(const MgrDisk *d, char *out, size_t outn)
+{
+    const char *c = strrchr(d->file, ',');   /* a name that ends like an option would not read back */
+    if (c && (!strcmp(c, ",ro") || !strncmp(c, ",bus=", 5) || !strncmp(c, ",media=", 7))) return 0;
+    int w = snprintf(out, outn, "%s%s%s%s%sfile=%s", d->bus[0] ? "bus=" : "", d->bus, d->bus[0] ? "," : "",
+                     d->cdrom ? "media=cdrom," : "", d->ro ? "ro," : "", d->file);
+    return w > 0 && (size_t)w < outn;
+}
+/* "TAG=DIR[,ro][,uid=N][,gid=N][,reserve=MB]" both ways. The options are
+ * taken from the end, so a folder name may hold commas. 1 = ok. */
+static int mgr_share_parse(const char *v, MgrShare *s)
+{
+    char buf[MGR_PATH];
+    memset(s, 0, sizeof *s);
+    s->uid = s->gid = -1;
+    if (!mgr_copy(buf, sizeof buf, v)) return 0;
+    char *eq = strchr(buf, '=');
+    if (!eq || eq == buf || (size_t)(eq - buf) >= sizeof s->tag) return 0;
+    memcpy(s->tag, buf, (size_t)(eq - buf)); s->tag[eq - buf] = 0;
+    char *dir = eq + 1;
+    for (;;) {
+        char *c = strrchr(dir, ',');
+        if (!c) break;
+        const char *o = c + 1;
+        char *end;
+        if (!strcmp(o, "ro")) s->ro = 1;
+        else if (!strncmp(o, "uid=", 4) && isdigit((unsigned char)o[4])) { s->uid = strtol(o + 4, &end, 10); if (*end) break; }
+        else if (!strncmp(o, "gid=", 4) && isdigit((unsigned char)o[4])) { s->gid = strtol(o + 4, &end, 10); if (*end) break; }
+        else if (!strncmp(o, "reserve=", 8) && isdigit((unsigned char)o[8])) { s->reserve = strtol(o + 8, &end, 10); if (*end) break; }
+        else break;
+        *c = 0;
+    }
+    for (const char *t = s->tag; *t; t++) if ((unsigned char)*t < 0x20 || *t == ',') return 0;
+    return *dir && mgr_copy(s->dir, sizeof s->dir, dir);
+}
+static int mgr_share_format(const MgrShare *s, char *out, size_t outn)
+{
+    char o[96] = "";
+    size_t k = 0;
+    if (s->ro) k += (size_t)snprintf(o + k, sizeof o - k, ",ro");
+    if (s->uid >= 0) k += (size_t)snprintf(o + k, sizeof o - k, ",uid=%ld", s->uid);
+    if (s->gid >= 0) k += (size_t)snprintf(o + k, sizeof o - k, ",gid=%ld", s->gid);
+    if (s->reserve > 0) snprintf(o + k, sizeof o - k, ",reserve=%ld", s->reserve);
+    if (!s->tag[0] || !s->dir[0] || strchr(s->tag, '=') || strchr(s->tag, ',')) return 0;
+    int w = snprintf(out, outn, "%s=%s%s", s->tag, s->dir, o);
+    return w > 0 && (size_t)w < outn;
+}
+/* "[ADDR:]PORT[,password=FILE]" both ways; addr empty: 127.0.0.1. 1 = ok */
+static int mgr_vnc_parse(const char *v, MgrVnc *x)
+{
+    memset(x, 0, sizeof *x);
+    const char *c = strchr(v, ','), *colon = strchr(v, ':');
+    size_t al = c ? (size_t)(c - v) : strlen(v);
+    const char *port = v;
+    if (colon && (size_t)(colon - v) < al) {
+        if ((size_t)(colon - v) >= sizeof x->addr) return 0;
+        memcpy(x->addr, v, (size_t)(colon - v)); x->addr[colon - v] = 0;
+        port = colon + 1;
+        for (const char *q = x->addr; *q; q++) if (!isdigit((unsigned char)*q) && *q != '.') return 0;
+    }
+    char *end;
+    long p = strtol(port, &end, 10);
+    if (!isdigit((unsigned char)*port) || p < 1 || p > 65535 || end != v + al) return 0;
+    x->port = (int)p;
+    if (c) {
+        if (strncmp(c + 1, "password=", 9) || !c[10]) return 0;
+        if (!mgr_copy(x->password, sizeof x->password, c + 10)) return 0;
+    }
+    return 1;
+}
+static int mgr_vnc_format(const MgrVnc *x, char *out, size_t outn)
+{
+    int w = snprintf(out, outn, "%s%s%d%s%s", x->addr, x->addr[0] ? ":" : "", x->port, x->password[0] ? ",password=" : "", x->password);
+    return x->port >= 1 && x->port <= 65535 && w > 0 && (size_t)w < outn;
+}
+/* vslop's own rule (vnc_parse_opt): another address than 127.x needs a password */
+static int mgr_vnc_ok(const MgrVnc *x)
+{
+    return !x->addr[0] || !strncmp(x->addr, "127.", 4) || x->password[0];
+}
+
 static int mgr_switch(const char *val, int *out)
 {
     if (!val || !strcmp(val, "on") || !strcmp(val, "yes") || !strcmp(val, "true") || !strcmp(val, "1")) { *out = 1; return 1; }
@@ -173,10 +312,26 @@ static int mgr_vm_item(void *ctx, int line, const char *key, const char *val, ch
     else if (!strcmp(key, "hda")) ok = mgr_copy(vm->hda, sizeof vm->hda, val);
     else if (!strcmp(key, "cdrom")) ok = mgr_copy(vm->cdrom, sizeof vm->cdrom, val);
     else if (!strcmp(key, "boot")) ok = mgr_copy(vm->boot, sizeof vm->boot, val);
-    else if (!strcmp(key, "net")) {
-        if (!strcmp(val, "none")) vm->net[0] = 0;
-        else ok = mgr_copy(vm->net, sizeof vm->net, val);
+    else if (!strcmp(key, "net") || !strcmp(key, "nic")) {
+        if (!strcmp(val, "none")) {
+            if (key[1] == 'i' || vm->net[0] || vm->nnic) { snprintf(err, errn, "line %d: net = none after a network card", line); return 0; }
+        } else if (!vm->net[0] && key[1] == 'e') ok = mgr_copy(vm->net, sizeof vm->net, val);
+        else if (vm->nnic >= MGR_NICS) { snprintf(err, errn, "line %d: more than %d network cards", line, MGR_NICS + 1); return 0; }
+        else ok = mgr_copy(vm->nic[vm->nnic++], sizeof vm->nic[0], val);
     }
+    else if (!strcmp(key, "format")) {
+        char *end; long v = strtol(val, &end, 10);
+        if (!isdigit((unsigned char)val[0]) || *end || v < 1) ok = 0;
+        else if (v > CFG_FORMAT_MAX) { snprintf(err, errn, "line %d: this VM is in format %ld, written by a newer vslop; this manager reads formats 1-%d", line, v, CFG_FORMAT_MAX); return 0; }
+    }
+    else if (!strcmp(key, "disk") || !strcmp(key, "drive")) {
+        if (vm->ndisk >= MGR_DISKS) { snprintf(err, errn, "line %d: more than %d disk lines", line, MGR_DISKS); return 0; }
+        if (!mgr_disk_parse(val, &vm->disk[vm->ndisk])) { snprintf(err, errn, "line %d: disk = FILE[,bus=ide|ahci|virtio][,media=disk|cdrom][,ro]", line); return 0; }
+        vm->ndisk++;
+    }
+    else if (!strcmp(key, "vnc")) ok = mgr_copy(vm->vnc, sizeof vm->vnc, val);
+    else if (!strcmp(key, "note")) ok = mgr_copy(vm->desc, sizeof vm->desc, val);
+    else if (!strcmp(key, "icon")) ok = mgr_copy(vm->icon, sizeof vm->icon, val);
     else if (!strcmp(key, "usb")) ok = mgr_switch(val, &vm->usb);
     else if (!strcmp(key, "nested")) ok = mgr_switch(val, &vm->nested);
     else if (!strcmp(key, "tpm")) ok = mgr_copy(vm->tpm, sizeof vm->tpm, val);
@@ -265,15 +420,28 @@ static int mgr_vm_write(const MgrVm *vm, char *out, size_t outn, char *err, size
     int w = snprintf(out, outn, MGR_HEAD1 "\n" MGR_HEAD2 "\n%s", vm->note);
     if (w < 0 || (size_t)w >= outn) { snprintf(err, errn, "too long"); return 0; }
     o = (size_t)w;
+    PUT("format", "2");                         /* docs/VM_FORMAT.md */
     if (vm->name[0]) PUT("name", vm->name);
     if (vm->os[0]) PUT("os", vm->os);
+    if (vm->icon[0]) PUT("icon", vm->icon);
+    if (vm->desc[0]) PUT("note", vm->desc);
     if (vm->ram_mb) { snprintf(num, sizeof num, "%u", vm->ram_mb); PUT("m", num); }
     if (vm->cpus) { snprintf(num, sizeof num, "%d", vm->cpus); PUT("smp", num); }
     if (vm->bios[0]) PUT("bios", vm->bios);
     if (vm->hda[0]) PUT("hda", vm->hda);
     if (vm->cdrom[0]) PUT("cdrom", vm->cdrom);
+    for (int i = 0; i < vm->ndisk; i++) {
+        char dl[MGR_PATH + 40];
+        if (!mgr_disk_format(&vm->disk[i], dl, sizeof dl)) { ok = 0; snprintf(err, errn, "a disk's file name is too long"); }
+        PUT("disk", dl);
+    }
     if (vm->boot[0]) PUT("boot", vm->boot);
     if (vm->net[0]) PUT("net", vm->net);
+    for (int i = 0; i < vm->nnic; i++) {
+        if (!vm->net[0]) { ok = 0; snprintf(err, errn, "more network cards without a first one"); }
+        PUT("net", vm->nic[i]);
+    }
+    if (vm->vnc[0]) PUT("vnc", vm->vnc);
     if (vm->usb) PUT("usb", NULL);
     if (!vm->nested) PUT("nested", "off");      /* on is vslop's default */
     if (vm->tpm[0]) PUT("tpm", vm->tpm);
@@ -732,15 +900,15 @@ static int mgr_service_grants(const MgrVm *vm, const char *vmdir, const char *ex
     n = mgr_grant_add(g, n, max, vmdir, vm->cdrom, 0, 0);
     char tpmd[MGR_PATH];
     n = mgr_grant_add_own(g, n, max, vmdir, mgr_tpm_file(vm, tpmd, sizeof tpmd), 1, 0, 1);
+    for (int i = 0; i < vm->ndisk; i++) n = mgr_grant_add(g, n, max, vmdir, vm->disk[i].file, !vm->disk[i].ro && !vm->disk[i].cdrom, 0);
     for (int i = 0; i < vm->nshare; i++) {
-        char d[MGR_PATH];
-        const char *eq = strchr(vm->share[i], '=');
-        if (!eq) continue;
-        snprintf(d, sizeof d, "%s", eq + 1);
-        size_t l = strlen(d);
-        int ro = l > 3 && !strcmp(d + l - 3, ",ro");
-        if (ro) d[l - 3] = 0;
-        n = mgr_grant_add(g, n, max, vmdir, d, !ro, 1);
+        MgrShare sh;
+        if (!mgr_share_parse(vm->share[i], &sh)) continue;
+        n = mgr_grant_add(g, n, max, vmdir, sh.dir, !sh.ro, 1);
+    }
+    {   /* the VNC password file */
+        MgrVnc x;
+        if (vm->vnc[0] && mgr_vnc_parse(vm->vnc, &x) && x.password[0]) n = mgr_grant_add(g, n, max, vmdir, x.password, 0, 0);
     }
     for (int i = 0; i < vm->nother; i++) {
         const CfgOpt *o = cfg_find_opt(vm->other[i].key);
@@ -759,12 +927,19 @@ static int mgr_service_grants(const MgrVm *vm, const char *vmdir, const char *ex
 #define VBOX_MAX_DEPTH 64
 #define VBOX_MAX_MEDIA 256
 
+#define VBOX_NICS 8
 typedef struct {
     char name[MGR_NAME];
     unsigned ram_mb;
-    int cpus, efi, tpm, usb, nic;
+    int cpus, efi, tpm, usb, nic, audio;
     char hda[MGR_PATH], cdrom[MGR_PATH];   /* absolute */
-    char warn[512];                        /* things not imported */
+    char hd_bus[8];                        /* the first disk's controller: ide, ahci, virtio; "" unknown */
+    MgrDisk disk[MGR_DISKS];               /* the other disks and CDs, in place */
+    int ndisk;
+    char nic_model[MGR_NICS + 1][8];       /* per enabled adapter: virtio or e1000e */
+    MgrShare share[MGR_SHARES];
+    int nshare;
+    char warn[2048];                       /* things not imported, or imported differently */
     int use_vbox;                          /* the disk is a snapshot chain or registered globally:
                                               hda must be the .vbox itself (vslop opens the chain) */
 } MgrVbox;
@@ -776,7 +951,10 @@ typedef struct {
     VboxMedium media[VBOX_MAX_MEDIA]; int nmedia;
     char attached_hd[VBOX_MAX_MEDIA][48]; int nhd;
     char attached_dvd[VBOX_MAX_MEDIA][48]; int ndvd;
+    char hd_bus[VBOX_MAX_MEDIA][8], dvd_bus[VBOX_MAX_MEDIA][8];   /* their controllers' buses */
     char cur_attach[16];                   /* type of the AttachedDevice we are in */
+    char cur_bus[8];                       /* the StorageController we are in, as a vslop bus */
+    int cur_adapter;                       /* the enabled Adapter we are in, its index; -1 */
     char stack[VBOX_MAX_DEPTH][32]; int depth;
     int medium_stack[VBOX_MAX_DEPTH];      /* media index of open HardDisk elements, -1 */
     int machines;
@@ -841,6 +1019,7 @@ static int vbox_uuid_eq(const char *a, const char *b)
     return !*a && !*b;
 }
 
+#define VBOX_WARN(...) snprintf(o->warn + strlen(o->warn), sizeof o->warn - strlen(o->warn), __VA_ARGS__)
 static int vbox_element(VboxCtx *c, const char *el, const VboxAttr *a, int na, char *err, size_t errn)
 {
     const char *parent = c->depth ? c->stack[c->depth - 1] : "";
@@ -865,8 +1044,56 @@ static int vbox_element(VboxCtx *c, const char *el, const VboxAttr *a, int na, c
         if (!strcmp(v, "v1_2")) snprintf(o->warn + strlen(o->warn), sizeof o->warn - strlen(o->warn), "TPM 1.2 not imported (vslop has TPM 2.0). ");
     } else if (!strcmp(el, "Controller") && !strcmp(parent, "Controllers")) {
         o->usb = 1;
-    } else if (!strcmp(el, "Adapter") && (v = vbox_attr(a, na, "enabled")) && !strcmp(v, "true")) {
-        o->nic = 1;
+    } else if (!strcmp(el, "DeviceFilter") && (v = vbox_attr(a, na, "active")) && !strcmp(v, "true")) {
+        VBOX_WARN("USB device filter \"%.60s\" not imported (vslop passes no host USB devices through). ", (v = vbox_attr(a, na, "name")) ? v : "");
+    } else if (!strcmp(el, "Adapter")) {
+        c->cur_adapter = -1;
+        if (!(v = vbox_attr(a, na, "enabled")) || strcmp(v, "true")) return 1;
+        if (o->nic >= MGR_NICS + 1) { VBOX_WARN("More than %d network cards: the rest not imported. ", MGR_NICS + 1); return 1; }
+        const char *t = vbox_attr(a, na, "type");
+        c->cur_adapter = o->nic++;
+        if (t && !strcmp(t, "virtio")) snprintf(o->nic_model[c->cur_adapter], 8, "virtio");
+        else {
+            snprintf(o->nic_model[c->cur_adapter], 8, "e1000e");   /* Windows has its driver built in */
+            if (t && strncmp(t, "8254", 4)) VBOX_WARN("Network card %d (%.20s) becomes an Intel e1000e. ", c->cur_adapter + 1, t);
+        }
+    } else if (!strcmp(parent, "Adapter") && c->cur_adapter >= 0 &&
+               (!strcmp(el, "BridgedInterface") || !strcmp(el, "HostOnlyInterface") || !strcmp(el, "InternalNetwork") ||
+                !strcmp(el, "GenericInterface") || !strcmp(el, "NATNetwork") || !strcmp(el, "HostOnlyNetwork"))) {
+        VBOX_WARN("Network card %d was attached to %s: vslop has NAT only (the guest gets 10.0.%d.15 and reaches the network through this computer). ",
+                  c->cur_adapter + 1, el, 2 + c->cur_adapter);
+    } else if (!strcmp(el, "Forwarding")) {
+        const char *hp = vbox_attr(a, na, "hostport"), *gp = vbox_attr(a, na, "guestport"), *nm = vbox_attr(a, na, "name");
+        VBOX_WARN("Port forward \"%.40s\" (host %.6s -> guest %.6s) not imported: vslop's NAT has no port forwarding. ",
+                  nm ? nm : "", hp ? hp : "?", gp ? gp : "?");
+    } else if (!strcmp(el, "SharedFolder") && !strcmp(parent, "SharedFolders")) {
+        const char *nm = vbox_attr(a, na, "name"), *hp = vbox_attr(a, na, "hostPath"), *wr = vbox_attr(a, na, "writable");
+        if (!nm || !hp) return 1;
+        if (o->nshare >= MGR_SHARES) { VBOX_WARN("Shared folder %.40s not imported (at most %d). ", nm, MGR_SHARES); return 1; }
+        MgrShare *sh = &o->share[o->nshare];
+        memset(sh, 0, sizeof *sh);
+        sh->uid = sh->gid = -1;
+        int okn = 1;
+        for (const char *q = nm; *q; q++) if (*q == ',' || *q == '=' || (unsigned char)*q < 0x20) okn = 0;
+        if (!okn || !mgr_copy(sh->tag, sizeof sh->tag, nm) || !mgr_copy(sh->dir, sizeof sh->dir, hp)) { VBOX_WARN("Shared folder %.40s not imported (its name or path). ", nm); return 1; }
+        sh->ro = !wr || strcmp(wr, "true");
+        o->nshare++;
+    } else if (!strcmp(el, "AudioAdapter") && (v = vbox_attr(a, na, "enabled")) && !strcmp(v, "true")) {
+        o->audio = 1;
+    } else if (!strcmp(el, "Port") && !strcmp(parent, "UART") && (v = vbox_attr(a, na, "enabled")) && !strcmp(v, "true")) {
+        VBOX_WARN("Serial port %s not imported (vslop: -serial tcp: or pipe: in Settings' extra options). ", (v = vbox_attr(a, na, "slot")) ? v : "?");
+    } else if (!strcmp(el, "RemoteDisplay") && (v = vbox_attr(a, na, "enabled")) && !strcmp(v, "true")) {
+        VBOX_WARN("VirtualBox remote display not imported: use Settings, Remote display (VNC). ");
+    } else if (!strcmp(el, "NVRAM") && vbox_attr(a, na, "path")) {
+        VBOX_WARN("UEFI variables (boot entries, Secure Boot keys) are not carried over: the VM starts with OVMF's own. ");
+    } else if (!strcmp(el, "StorageController")) {
+        const char *t = vbox_attr(a, na, "type");
+        c->cur_bus[0] = 0;
+        if (!t) return 1;
+        if (!strcmp(t, "AHCI")) snprintf(c->cur_bus, sizeof c->cur_bus, "ahci");
+        else if (!strncmp(t, "PIIX", 4) || !strcmp(t, "ICH6")) snprintf(c->cur_bus, sizeof c->cur_bus, "ide");
+        else if (!strcmp(t, "VirtioSCSI")) { snprintf(c->cur_bus, sizeof c->cur_bus, "virtio"); VBOX_WARN("virtio-SCSI disks become virtio-blk (Windows: the viostor driver). "); }
+        else VBOX_WARN("Disks on the %.20s controller go on SATA (AHCI). ", t);
     } else if ((!strcmp(el, "HardDisk") && (!strcmp(parent, "HardDisks") || !strcmp(parent, "HardDisk"))) ||
                (!strcmp(el, "Image") && !strcmp(parent, "DVDImages"))) {
         const char *u = vbox_attr(a, na, "uuid"), *l = vbox_attr(a, na, "location");
@@ -881,8 +1108,14 @@ static int vbox_element(VboxCtx *c, const char *el, const VboxAttr *a, int na, c
     } else if (!strcmp(el, "AttachedDevice")) {
         snprintf(c->cur_attach, sizeof c->cur_attach, "%.15s", (v = vbox_attr(a, na, "type")) ? v : "");
     } else if (!strcmp(el, "Image") && !strcmp(parent, "AttachedDevice") && (v = vbox_attr(a, na, "uuid"))) {
-        if (!strcmp(c->cur_attach, "HardDisk") && c->nhd < VBOX_MAX_MEDIA) snprintf(c->attached_hd[c->nhd++], 48, "%.47s", v);
-        if (!strcmp(c->cur_attach, "DVD") && c->ndvd < VBOX_MAX_MEDIA) snprintf(c->attached_dvd[c->ndvd++], 48, "%.47s", v);
+        if (!strcmp(c->cur_attach, "HardDisk") && c->nhd < VBOX_MAX_MEDIA) {
+            snprintf(c->hd_bus[c->nhd], 8, "%s", c->cur_bus);
+            snprintf(c->attached_hd[c->nhd++], 48, "%.47s", v);
+        }
+        if (!strcmp(c->cur_attach, "DVD") && c->ndvd < VBOX_MAX_MEDIA) {
+            snprintf(c->dvd_bus[c->ndvd], 8, "%s", c->cur_bus);
+            snprintf(c->attached_dvd[c->ndvd++], 48, "%.47s", v);
+        }
     }
     return 1;
 }
@@ -898,6 +1131,7 @@ static int mgr_vbox_parse(const char *buf, size_t n, const char *dir, MgrVbox *o
     out->cpus = 1;
     c->out = out;
     c->dir = dir;
+    c->cur_adapter = -1;
     if (n > VBOX_MAX_FILE) { snprintf(err, errn, "larger than %u MB", VBOX_MAX_FILE >> 20); return 0; }
     const char *p = buf, *end = buf + n;
     if (n >= 3 && !memcmp(p, "\xEF\xBB\xBF", 3)) p += 3;
@@ -940,6 +1174,8 @@ static int mgr_vbox_parse(const char *buf, size_t n, const char *dir, MgrVbox *o
             if (!c->depth || strcmp(c->stack[c->depth - 1], el)) { snprintf(err, errn, "</%s> does not match", el); return 0; }
             c->depth--;
             if (!strcmp(el, "AttachedDevice")) c->cur_attach[0] = 0;
+            if (!strcmp(el, "StorageController")) c->cur_bus[0] = 0;
+            if (!strcmp(el, "Adapter")) c->cur_adapter = -1;
             continue;
         }
         int na = 0, selfclose = 0;
@@ -996,11 +1232,42 @@ static int mgr_vbox_parse(const char *buf, size_t n, const char *dir, MgrVbox *o
             snprintf(out->warn + strlen(out->warn), sizeof out->warn - strlen(out->warn),
                      "The disk has snapshots or is registered in VirtualBox's own list: the VM uses its .vbox file, and vslop "
                      "runs its current state, writing only into the newest snapshot file. ");
-        if (c->nhd > 1) snprintf(out->warn + strlen(out->warn), sizeof out->warn - strlen(out->warn), "Only the first of %d disks was imported. ", c->nhd);
+        snprintf(out->hd_bus, sizeof out->hd_bus, "%.7s", c->hd_bus[0]);
+        /* the other disks: in place too, unless they have snapshots (only the first follows its chain) */
+        for (int j = 1; j < c->nhd; j++) {
+            int found = 0;
+            for (int i = 0; i < c->nmedia; i++) {
+                VboxMedium *m = &c->media[i];
+                if (m->dvd || !vbox_uuid_eq(m->uuid, c->attached_hd[j])) continue;
+                found = 1;
+                if (m->diff || m->children)
+                    snprintf(out->warn + strlen(out->warn), sizeof out->warn - strlen(out->warn), "Disk %d has snapshots: not imported (only the first disk can follow a snapshot chain). ", j + 1);
+                else if (out->ndisk >= MGR_DISKS)
+                    snprintf(out->warn + strlen(out->warn), sizeof out->warn - strlen(out->warn), "Disk %d not imported (at most %d more disks). ", j + 1, MGR_DISKS);
+                else {
+                    MgrDisk *d = &out->disk[out->ndisk++];
+                    memset(d, 0, sizeof *d);
+                    snprintf(d->file, sizeof d->file, "%.*s", (int)sizeof d->file - 1, m->loc);
+                    snprintf(d->bus, sizeof d->bus, "%.7s", c->hd_bus[j][0] ? c->hd_bus[j] : "ahci");
+                }
+                break;
+            }
+            if (!found) snprintf(out->warn + strlen(out->warn), sizeof out->warn - strlen(out->warn), "Disk %d is in VirtualBox's global list: not imported. ", j + 1);
+        }
     }
-    for (int j = 0; j < c->ndvd && !out->cdrom[0]; j++)
-        for (int i = 0; i < c->nmedia; i++)
-            if (c->media[i].dvd && vbox_uuid_eq(c->media[i].uuid, c->attached_dvd[j])) { snprintf(out->cdrom, sizeof out->cdrom, "%s", c->media[i].loc); break; }
+    for (int j = 0; j < c->ndvd; j++)
+        for (int i = 0; i < c->nmedia; i++) {
+            if (!c->media[i].dvd || !vbox_uuid_eq(c->media[i].uuid, c->attached_dvd[j])) continue;
+            if (!out->cdrom[0]) snprintf(out->cdrom, sizeof out->cdrom, "%s", c->media[i].loc);
+            else if (out->ndisk < MGR_DISKS) {
+                MgrDisk *d = &out->disk[out->ndisk++];
+                memset(d, 0, sizeof *d);
+                snprintf(d->file, sizeof d->file, "%.*s", (int)sizeof d->file - 1, c->media[i].loc);
+                snprintf(d->bus, sizeof d->bus, "%s", !strcmp(c->dvd_bus[j], "ide") ? "ide" : "ahci");
+                d->cdrom = 1;
+            }
+            break;
+        }
     return 1;
 }
 
@@ -1016,7 +1283,16 @@ static void mgr_vbox_to_vm(const MgrVbox *b, const char *ovmf, MgrVm *vm)
     if (b->efi) snprintf(vm->bios, sizeof vm->bios, "%s", ovmf ? ovmf : "");
     snprintf(vm->hda, sizeof vm->hda, "%s", b->hda);
     snprintf(vm->cdrom, sizeof vm->cdrom, "%s", b->cdrom);
-    if (b->nic) snprintf(vm->net, sizeof vm->net, "user");
+    for (int i = 0; i < b->nic && i <= MGR_NICS; i++) {
+        char *n = i ? vm->nic[vm->nnic++] : vm->net;
+        snprintf(n, 64, "user%s%s", strcmp(b->nic_model[i], "e1000e") ? "" : ",model=e1000e", "");
+    }
+    for (int i = 0; i < b->ndisk; i++) vm->disk[vm->ndisk++] = b->disk[i];
+    for (int i = 0; i < b->nshare && vm->nshare < MGR_SHARES; i++)
+        if (!mgr_share_format(&b->share[i], vm->share[vm->nshare], MGR_PATH)) vm->share[vm->nshare][0] = 0; else vm->nshare++;
+    /* the first disk's controller, when it is not vslop's default (AHCI with UEFI, else IDE) */
+    if (b->hd_bus[0] && strcmp(b->hd_bus, b->efi ? "ahci" : "ide")) mgr_other_set(vm, "hd-bus", b->hd_bus);
+    if (b->audio) mgr_other_flag(vm, "audio", 1);
     vm->usb = b->usb;
     if (b->tpm) snprintf(vm->tpm, sizeof vm->tpm, "tpm.state");
     if (b->tpm) mgr_other_set(vm, "rtc", "local");   /* Windows: the hardware clock in local time */

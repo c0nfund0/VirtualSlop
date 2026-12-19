@@ -7,7 +7,10 @@
 # in a scratch library, reads it back, checks its quoting against Windows'
 # own CommandLineToArgvW, starts a child (tests/test_mgr_child.c, which
 # echoes its command line) the way it starts vslop.exe, checks console.log,
-# and draws its main window into a BMP (build/manager-test/window.bmp).
+# and draws its windows into BMPs: the main window, every settings page and
+# the small dialogs, copied to build/manager-shots/ (as PNG where Python has
+# PIL) for a look at the layout. Wine draws them in its own style: Windows'
+# look differs.
 set -e
 cd "$(dirname "$0")/.."
 B=build/manager-test
@@ -25,6 +28,14 @@ if [ "$MANAGER_WINE" != 0 ] && command -v wine >/dev/null && [ -f build/vslop-ma
     WINEDEBUG=-all timeout 180 wine $B/vslop-manager.exe --selftest 'build\manager-test\lib' --vslop 'build\manager-test\test_mgr_child.exe' \
         >$B/wlog 2>&1 || { tr -d '\r' <$B/wlog; echo "FAIL: vslop-manager.exe --selftest under Wine"; exit 1; }
     tr -d '\r' <$B/wlog | grep -q "^selftest: PASS" || { tr -d '\r' <$B/wlog; echo "FAIL: no PASS from --selftest"; exit 1; }
+    S=build/manager-shots
+    rm -rf $S; mkdir -p $S
+    python3 - $B/lib $S <<'EOF' 2>/dev/null || cp $B/lib/*.bmp $S/
+import sys, glob, os
+from PIL import Image
+for f in sorted(glob.glob(os.path.join(sys.argv[1], "*.bmp"))):
+    Image.open(f).save(os.path.join(sys.argv[2], os.path.basename(f)[:-4] + ".png"))
+EOF
     msg="$msg; vslop-manager.exe --selftest under Wine: $(tr -d '\r' <$B/wlog | grep '^selftest: PASS' | sed 's/^selftest: PASS *//')"
 fi
-echo "PASS: VM manager: $msg"
+echo "PASS: VM manager: $msg${S:+ (pictures in $S)}"
