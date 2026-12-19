@@ -12,6 +12,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+- Host USB devices: webcams and other isochronous IN devices over USB/IP
+  (`-usbdev`). vslop keeps the camera's transfers requested from
+  usbipd-win ahead of the guest and queues what comes back (up to about
+  256 ms), so a briefly busy guest loses no frames; `stat` (and `usb`)
+  count every packet dropped, by reason. Run on Windows with two UVC
+  cameras in an Ubuntu 24.04 guest. Not yet: isochronous OUT (USB
+  speakers), Windows guests' camera driver.
+
 ## [0.2.1] - 2026-12-19
 
 Security release: fixes for 24 of the 25 findings of the independent 0.2.0

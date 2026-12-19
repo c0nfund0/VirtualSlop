@@ -33,7 +33,9 @@ Windows 11 and one Ubuntu VM run from the manager on Windows.
 - Live snapshots: disk and running state together, no 4 GB RAM limit,
   extra disks and network cards allowed, Windows and desktop guests.
 - Host USB devices in the guest through usbipd-win (Windows) and usbip
-  (Linux), chosen in the manager.
+  (Linux), chosen in the manager. Webcams too (owner, 2026-12-19: a
+  two-camera UVC scanner in a Linux guest): isochronous IN over USB/IP,
+  run on WHP with the real cameras (docs/USB_PASSTHROUGH.md).
 - A captures view in the manager (owner, 2026-12-19): the VM's
   screenshots and recordings listed with thumbnails, opened, played,
   renamed and deleted there, instead of an Explorer window on the folder.
