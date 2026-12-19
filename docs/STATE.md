@@ -17,6 +17,23 @@ Run on Linux/KVM:
   through the PIC; `tests/test_linux_boot.sh` repeats it. The kernel's
   CPU-clock calibration against the PIT is rejected on some runs here
   (timing noise; this machine is itself a VM); it then uses a coarser clock.
+- **`-timeout` watchdog (2026-12-19).** A test run (`-vga virtio -kernel`,
+  test_virtio_gpu_linux.sh's blank test, machine loaded by other guests)
+  ran 27 minutes past `-timeout 90`: the guest reached its prompt, no key
+  was typed, CPU 0 sat in KVM_RUN. Not reproduced in about 50 runs of
+  the same command under CPU load; the code shows no path that loops
+  without reaching host_poll()'s check, so the cause is still open (the
+  likeliest reading: CPU 0's one-shot wake timer lost, KVM_RUN never
+  interrupted while the guest idles). Now a watchdog thread
+  (`timeout_watchdog()` in vslop_kvm.c) reports where the loop is 5 s
+  past the timeout and wakes CPU 0 once (if that ends the run, it was a
+  lost wake-up), and ends vslop with exit code 3 at 10 s past it;
+  `VSLOP_DEBUG=loop` prints its line every second.
+  `tests/test_timeout_watchdog.sh` (`VSLOP_DEBUG=hangtest` sticks the
+  loop on purpose). The same test's other flake, keys typed during a
+  boot pause (`sh: syntax error`, then the timeout; 4 of 65 runs under
+  load), is fixed with `-waitfor '/ # '`. Windows: vslop.c has no
+  `-timeout`, nothing to change.
 - **Snapshots (Stage V), 2026-12-18: save and load on a live guest.**
   Control port `snapshot save NAME` / `snapshot load NAME` (paused
   machine; NAME a bare file name in `-snapdir DIR` or the working folder;

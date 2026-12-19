@@ -290,6 +290,17 @@ moves those lines under a new version heading (docs/RELEASING.md).
   the new `,uid=N`/`,gid=N`), folders 0755, files 0644 (0444 read-only),
   no write bits on a `,ro` share; `chown` to that owner is a no-op.
 
+### Fixed
+- Linux build: `-timeout` could fail to end a run (a test guest ran 27
+  minutes past `-timeout 90`, its CPU 0 loop never back at the check). A
+  watchdog thread now ends such a run 10 s after the timeout with exit
+  code 3 and says where the loop was (5 s after it, it wakes CPU 0 once
+  and reports that too); `VSLOP_DEBUG=loop` prints its line every second.
+- tests/test_virtio_gpu_linux.sh typed its keys whenever the boot paused
+  for 2 s, which on a loaded machine could be before the shell was up
+  (garbled command, then a 90 s timeout); it now waits for the prompt and
+  runs vslop under coreutils `timeout` as a second limit.
+
 ## [0.1.0] - 2026-12-18
 
 The first numbered version: the project as it stood when releases began,
