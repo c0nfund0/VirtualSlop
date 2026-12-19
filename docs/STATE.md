@@ -639,7 +639,42 @@ Device status in one line each (Linux/KVM):
   the MSVC build (build.bat, CI) has not been compiled yet. Shared folders
   are written as `share = ...` lines, which vslop refuses until `-share`
   exists; there is no second hard disk option (`-hdb`) yet, so the
-  manager has none either.
+  manager has none either. (Both settled since: `-share`, and `-drive`
+  with the manager's Storage list, 2026-12-19.)
+- Manager look and devices (2026-12-19, `src/manager_ui_win.h` + the
+  rewritten dialogs in `src/manager.rc`): a toolbar (ToolbarWindow32, its
+  own tips) whose icons, the VM list's guest-type tiles, the state dots and
+  the settings categories are drawn at run time at the screen's DPI (GDI
+  shapes at 4x, averaged into 32-bit alpha; no image files, nothing
+  copied); a details pane; Explorer-themed list views (uxtheme loaded at
+  run time, no new link dependency). Settings in nine pages (owner-drawn
+  category list; controls shown per page) with lists for the disks (boot
+  disk, CD, up to 8 `disk =` lines: add, create through `vslop -create`,
+  CD, controller, read-only; never deletes a file), network cards (up to
+  4 `net =` lines; one e1000e at most), shared folders (folder picker,
+  name, ro, uid/gid), VNC (port, other computers only with a password
+  file that exists) and `-bios-vars`. The manager writes format 2 and the
+  note line. vm_start() refuses a VM whose boot disk or writable `disk =`
+  line a running VM also writes. Import (manager_core.h `mgr_vbox_*`):
+  every disk and DVD with its controller, the cards (non-Intel types to
+  e1000e, with a note), shared folders, sound; a "not taken over" list
+  (port forwards, bridged/host-only/internal/generic/NAT networks, USB
+  filters, serial ports, VRDE, NVRAM, more than 4 cards, virtio-SCSI and
+  other controllers, extra snapshot chains); an import dialog with the
+  summary and "use in place" (default) or "copy" (CopyFileExW, only when
+  the disks fit with 2 GB to spare; never for a snapshot chain; VirtualBox
+  files only read). Tested: test_manager.c (parsers, format 2 round
+  trip, the rich .vbox, service grants for extra disks, shares and the VNC
+  password file) and `--selftest` under Wine (130 checks: the disk, card
+  and share dialogs filled and their results, VNC refusal without a
+  password, every page's controls, format 2 contents after OK, the
+  extra-disk refusal, the import dialog, a copy import with the
+  VirtualBox disk checked unchanged); pictures of the main window, every
+  page and each dialog in `build/manager-shots/` (title bar drawn with
+  DrawCaption, as Wine's WM_PRINT leaves it out). **Never run on
+  Windows**: the real look (Wine draws its own way: edit borders and
+  combo text are missing in its WM_PRINT pictures), DPI changes, the MSVC
+  build, an import of a real VirtualBox VM.
 - Shared folders (`-share TAG=DIR[,ro][,reserve=MB][,uid=N][,gid=N]`, 2026-12-17;
   R3-7 2026-12-19 (owner's choice: root-only unless `,uid=`): Windows hosts
   show one owner - the mounting user (root) or `,uid=`/`,gid=` - with

@@ -132,7 +132,7 @@ SECURITY.md. Update the row and its STATE.md entry together.
 | Guest agent (on by default since 2026-12-19; `-agent off`), guest tools disc | `test_agent_linux.sh`, second CD drive; the default port (`test_defaults_linux.sh`) | files both ways, guest -> host clipboard | host -> guest clipboard in a desktop, window drops, `install.ps1` |
 | Nested virtualization (on by default since 2026-12-19; `-nested off`; off with `-noapic`, `-profile secure`, a refusing host) | the guest sees SVM; snapshot save refused while SVM/VMX is on (`test_defaults_linux.sh`) | AMD: `/dev/kvm` in the guest, bootdemo passes (as `-nested`) | Linux boot in the nested guest; the default-on fallbacks (refused property, `WHvSetupPartition`) on WHP; Windows 11 guests with VBS/Hyper-V now able to start |
 | Background VMs, close dialog | power button (`test_power_button.sh`) | power button shuts Windows 11 down | `-display none`, `-attach`, `-service`, the close dialog and tray icon |
-| vslop-manager.exe, `-config`, vslop_mgr.py | `--selftest` under Wine; vslop_mgr.py tests | vslop_mgr.py in use on the host (an older copy) | vslop-manager.exe; reinstall vslop_mgr.py for the newer options |
+| vslop-manager.exe (toolbar, details pane, Settings pages with disk/card/share lists, VNC, VirtualBox import in place or copied), `-config`, vslop_mgr.py | `--selftest` under Wine, pictures in `build/manager-shots/`; vslop_mgr.py tests | vslop_mgr.py in use on the host (an older copy) | vslop-manager.exe: its look, import of a real .vbox; reinstall vslop_mgr.py for the newer options |
 | Crashed state (`-on-crash`) | `test_crash_linux.sh` | real emulator failure, crashtest on CPU 0/1, reset | the window title, `-attach`, snapshot while crashed |
 | Process sandbox (always on; no `-sandbox` since 2026-12-19) | `test_sandbox.sh` (incl. `-sandbox` refused, old `sandbox =` ignored, `SANDBOX_DEBUG` log mode), whole suite with it on | Linux `-kernel`, Ubuntu desktop; probe refused | `-service`, `-attach`, close dialog/tray, "Open received files", Windows guests |
 | Build hardening, version | `test_hardening.sh` | hardened MinGW vslop.exe boots Linux | the MSVC flags (not compiled yet) |
@@ -263,10 +263,12 @@ test scripts get the same lists from `tests/srcs.sh`.
 - `src/ctl/vnc.c` - `-vnc` (RFB server); `tests/test_vnc.sh` (+ `.c`),
   `tests/test_vnc_linux.sh` (+ `.py`, a minimal viewer), fuzz target `vnc`
 - `tools/make_icon.py` - draws `src/vslop.ico` and the site's favicon
-- `src/manager_win.c`, `src/manager_core.h`, `src/manager.rc`,
-  `src/manager_res.h`, `src/manager.manifest` - `vslop-manager.exe`, the VM
-  manager window (Windows); `tests/test_manager.sh` (+ `test_manager.c`,
-  `test_mgr_child.c`; `--selftest` under Wine)
+- `src/manager_win.c`, `src/manager_core.h`, `src/manager_ui_win.h`
+  (drawn icons, toolbar, details pane, Settings pages and their small
+  dialogs), `src/manager.rc`, `src/manager_res.h`, `src/manager.manifest`
+  - `vslop-manager.exe`, the VM manager window (Windows);
+  `tests/test_manager.sh` (+ `test_manager.c`, `test_mgr_child.c`;
+  `--selftest` under Wine, pictures into `build/manager-shots/`)
 - `src/dev/dev_virtio.c` - virtio over PCI (transport for virtio devices);
   `src/dev/dev_virtiofs.c` - shared folders (virtio-fs + FUSE server, `-share`),
   host side in `src/host/host_fs_posix.c` / `src/host/host_fs_win.c` (linked into

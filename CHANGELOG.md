@@ -13,6 +13,19 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- vslop-manager's new look: a toolbar with its own drawn icons, the VM list
+  with a tile per guest type and a state dot, a details pane; Settings in
+  pages (General, System, Display, Storage, Network, Shared folders,
+  Sound, Security, Remote display) with lists for disks (add, create,
+  CD, controller, read-only), network cards (up to 4, model, host
+  access, internet only) and shared folders (folder picker, name,
+  read-only, uid/gid); VNC and the UEFI variable store in Settings. The
+  manager writes VM format 2. Import from VirtualBox now takes every
+  disk and DVD, the cards and shared folders, uses the disks where they
+  are or copies them (only when they fit with 2 GB to spare), and lists
+  what it could not take over. A second VM on any writable disk of a
+  running one is refused. Pictures of every page under Wine:
+  `build/manager-shots/` (tests/test_manager.sh).
 - `-vnc [ADDR:]PORT[,password=FILE]`: the VM's screen, keyboard and mouse
   over VNC (RFB 3.8, Raw and Hextile, DesktopSize, scan-code key events),
   for any VNC viewer; 127.0.0.1 unless an address and a password are both

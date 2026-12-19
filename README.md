@@ -141,9 +141,10 @@ creates `win11.vars` from the template on the first run):
 never run it in both at once): `vslop -bios OVMF.fd -hda MyVM.vbox ...`.
 
 **Prefer a window to command lines?** `vslop-manager.exe` creates,
-configures, starts and stops VMs, each a folder with a `vm.cfg` that
-`vslop -config vm.cfg` reads too. So far it has been tested under Wine
-only.
+configures (disks, network cards, shared folders, VNC), starts and stops
+VMs, each a folder with a `vm.cfg` that `vslop -config vm.cfg` reads too,
+and imports VirtualBox VMs, using their disks where they are or copying
+them. So far it has been tested under Wine only.
 
 The [user guide](docs/USAGE.md) covers every option; the website's
 [step-by-step guide](https://c0nfund0.github.io/VirtualSlop/guide.html)

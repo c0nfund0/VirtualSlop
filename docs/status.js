@@ -89,7 +89,7 @@ window.VSLOP_STATUS = {
     { name: "Control port and GDB stub", detail: "keys, screenshots, registers and memory over TCP; breakpoints and watchpoints with 1 and 2 CPUs", win: "works", linux: "works" },
     { name: "Process sandbox", detail: "always on: vslop restricts its own process once the guest runs", win: "works", linux: "works" },
     { name: "Sound", detail: "Intel HD Audio (`-audio`)", win: "not-yet", linux: "works" },
-    { name: "VM manager window", detail: "`vslop-manager.exe`: create, configure, start and stop VMs (tested under Wine)", win: "not-yet", linux: "n-a" },
+    { name: "VM manager window", detail: "`vslop-manager.exe`: create, configure (disks, network cards, shared folders, VNC), start and stop VMs; import VirtualBox VMs (tested under Wine)", win: "not-yet", linux: "n-a" },
     { name: "Secure device profile", detail: "`-profile secure`: virtio devices only; virtio-input", win: "not-yet", linux: "works" }
   ],
 
@@ -566,8 +566,10 @@ window.VSLOP_STATUS = {
           note: "Under Wine (2026-12-17): `--selftest` creates, saves and reloads every setting, starts a stand-in child and checks its command line, folder, environment and console.log, stops it through WM_CLOSE, refuses a second VM on the same disk. Not yet run on Windows." },
         { id: "M.instances", title: "`tools/vslop_mgr.py`: test instances started, driven and stopped from inside another vslop guest", status: "done",
           note: "Not the window above: a host-side script for an agent in the development guest. Windows + WHP (test bench, 2026-12-17): upload and deploy builds, start, stop (ACPI power-off through the control port), list, log, files, with `-share`, `-nested` and `-kbd`; every instance forced to `-net user,nohost`." },
-        { id: "M.import", title: "Import a VirtualBox machine (.vbox): memory, CPUs, firmware, disk and DVD in place, network, USB, TPM", status: "drafted",
-          note: "Small XML reader that refuses DOCTYPE and entities; refuses disks with snapshots. Unit-tested with good, snapshot and hostile files." }
+        { id: "M.import", title: "Import a VirtualBox machine (.vbox): memory, CPUs, firmware, every disk and DVD (in place, or copied), network cards, shared folders, USB, TPM, sound; a list of what could not be taken over", status: "drafted",
+          note: "Small XML reader that refuses DOCTYPE and entities; VirtualBox's files are only read. A disk with snapshots is opened through its .vbox. Copying is offered only when the disks fit with 2 GB to spare. Unit-tested with good, rich, snapshot and hostile files; the import dialog and a copy under Wine (2026-12-19)." },
+        { id: "M.look", title: "Manager look and devices (2026-12-19): toolbar, guest-type tiles and state dots, details pane; Settings pages with lists for disks, network cards and shared folders; VNC", status: "drafted",
+          note: "Icons drawn by the manager itself at the screen's DPI (no image files). Writes VM format 2. Under Wine: `--selftest` fills the disk, card and shared-folder dialogs, saves, and draws every page into build/manager-shots/. Not yet seen on Windows, whose look differs from Wine's." }
       ],
       tests: [
         { text: "On Windows: install vslop, vslop-manager and OVMF.fd in one folder, create a Linux VM in the manager, boot its ISO, stop it", status: "not-run", note: "" }
