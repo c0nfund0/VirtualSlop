@@ -3,7 +3,7 @@
 How versions are made and published. The workflows build and upload
 everything; only the owner creates a tag (or starts the workflow that
 creates it) and presses **Publish release**. Agents prepare the release
-commit and stop there (AGENTS.md rule 4, docs/CODING.md 10).
+commit and stop there (AGENTS.md rules 4 and 10).
 
 ## Channels
 
@@ -156,7 +156,7 @@ packaging for it:
 - Credentials go into a GitHub **environment** (Settings > Environments)
   with the owner as required reviewer, used only by the `sign` job, never
   into the repository. The change to the workflow is reviewed by the
-  owner (docs/CODING.md 10).
+  owner (AGENTS.md rule 10).
 
 ## Version numbers
 

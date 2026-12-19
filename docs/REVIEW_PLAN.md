@@ -1,3 +1,52 @@
+# Review checklist, and the plan from the external review
+
+Section 0 is the standing checklist: authors run it on their own diff
+before committing (AGENTS.md rule 11), the reviewer on every change
+docs/REVIEW_POLICY.md covers. Sections 1-6 are the plan made from the external code review of
+2026-12-18, kept as a record of what was decided and done.
+
+## 0. Standing review checklist
+
+For every change to guest-facing code, listeners, file parsing or host file
+writes. First name the attacker for each new input (docs/CODING.md 2: the
+guest, files the user opens, network peers), then answer:
+
+1. **Listener safety:** does a new or changed listener follow the shared
+   policy (loopback by default, token or password required off loopback
+   and refused without one, rate limit, token never sent back)? (CODING 2.8)
+2. **Safe writes:** is every new host file write done by `host_save_file()`,
+   with no second copy of its logic? (CODING 2.9)
+3. **Terminal filtering:** does every string from a file, the guest or a
+   peer that is printed go through `term_filter()`? (CODING 2.10)
+4. **Single resolution:** is each path resolved once, confined with
+   `dsnap_path_inside()` if it came from a file, and used exactly as
+   checked? (CODING 2.7)
+5. **Numeric bounds:** does every new number from outside have a min and a
+   max, with checked arithmetic (no overflow in `addr + len`, no shift by
+   32 or more, no signed/unsigned mix-up in a bound)? (CODING 2.3)
+6. **Work budgets:** is every guest-driven loop bounded, with a per-doorbell
+   budget and continuation from the poll, and every host resource a guest
+   can cause (allocations, files, sockets, threads) capped? (CODING 2.4,
+   2.5)
+7. **Thread invariants:** is every ownership comment true, and backed by a
+   race test? (CODING 3.1)
+8. **Guest input:** can the guest reach a `die()`, an unbounded allocation
+   or a fail-open path? (CODING 2.6, 2.11)
+
+Also, where it applies:
+- (a) **Guest memory** only through `src/core/guest_mem.h`, each guest
+  structure read once into a copy (CODING 2.1, 2.2).
+- (b) **State machines:** a hostile order of register writes (reset in the
+  middle of a transfer, a ring address changed while running, an index past
+  the ring size) leaves the device in a defined state.
+- (c) **Tests:** a test that fails before a security fix (CODING 2.14), a
+  unit test with hostile input, the fuzz target updated and its reproducers
+  clean (CODING 7.3); a new feature's threat note (CODING 2.13).
+- (d) **Workflows, CI and downloads:** no new secrets exposure, actions and
+  downloads pinned by commit or hash, no `pull_request_target` with a
+  checkout of the fork's code, no self-hosted runner for pull requests from
+  forks.
+
 # Plan from the external code review (2026-12-18)
 
 Source: "VirtualSlop code review", a claude.ai artifact owned by the owner
@@ -37,7 +86,7 @@ few days, **L** a week or more.
 - **vslop-manager.exe** (the owner's VM window) also talks to each VM's
   control port over TCP (Reset, Shut down). A transport change touches it.
 - **Agents may not edit `.github/workflows/`** without an explicit task
-  (docs/CODING.md section 10). The CI items below need the owner's go-ahead.
+  (AGENTS.md rule 10). The CI items below need the owner's go-ahead.
 - **New since the review:** the guest agent (`-agent`, `src/ctl/agent.c`,
   virtio-serial, file transfer both ways), disk safety
   (`src/disk/disk_guard.c`), the close dialog/tray. The review did not

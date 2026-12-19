@@ -1,8 +1,9 @@
 # Working alongside the test bench
 
 Instructions for the coding agent that writes features on another machine
-and pushes them to `bootstrap` (the "feature agent"). Read AGENTS.md first;
-this file adds the rules for working in two places at once.
+and pushes them to `bootstrap` (the "feature agent"). Read AGENTS.md first
+(its security and working rules apply here unchanged); this file adds the
+protocol for working in two places at once.
 
 ## Who does what
 - **Feature agent** (you): writes code, unit tests and docs, pushes to
@@ -45,17 +46,14 @@ this file adds the rules for working in two places at once.
    `CFLAGS="-O2 -Werror=implicit-function-declaration -Werror=int-conversion -Werror=incompatible-pointer-types" make`.
    Test programs built by `tests/*.sh` do not all see these flags, so
    also check both CI workflows after pushing and fix a red run at once.
-3. `make test` (the full suite: before a push only; while developing,
-   `make test-changed` runs just the tests covering what you changed,
-   docs/CODING.md 7.4a). Tests that need what your machine lacks skip;
-   say which skipped in the commit message.
+3. `make test` (the full suite; AGENTS.md rule 9). Tests that need what
+   your machine lacks skip; say which skipped in the commit message.
 4. If MinGW-w64 is installed, `make` also builds `vslop.exe`; make sure it
    compiles, since that is what the bench runs.
 
 ## Commits
 - One feature or fix per commit, so a failing one can be found and
-  reverted alone. Never force-push; never rewrite pushed history.
-- Message: what changed and why, then what was run where.
+  reverted alone. The message as docs/CODING.md 9 describes.
 - End every commit that needs a real hypervisor with a paragraph headed
   `Test on the bench:`. For each test give:
   - the guest: Windows 11, Ubuntu (nested KVM), or an ISO/image that is
@@ -66,7 +64,7 @@ this file adds the rules for working in two places at once.
   - what result means pass, and what to capture on failure (for example
     `VSLOP_DEBUG=stat,net` output, `regs`, a screenshot).
 - Say plainly what was already run (and where: unit test, Wine, KVM) and
-  what was never run (AGENTS.md rule 5). The bench trusts this list to
+  what was never run (AGENTS.md rule 1). The bench trusts this list to
   decide what to test.
 - Commits that need no hypervisor (docs, unit-test-only changes) say so:
   `Test on the bench: nothing needed.`
@@ -81,7 +79,9 @@ Update these in the same push as the feature, not later:
   marks. Add new files to the "## Files" list.
 - docs/ROADMAP.md: move the step it belongs to.
 - docs/USAGE.md: new options and usage; README.md: its feature table
-  when a feature first runs.
+  when a feature first runs; CHANGELOG.md: an entry.
+- SECURITY.md: the feature's threat note (docs/CODING.md 2.13), and the
+  "Open items" table when something is left open.
 - docs/status.js: status and note of what moved; "drafted" until it has
   run on WHP, never "done" or "passed" from your side alone. This file
   drives the website (https://c0nfund0.github.io/VirtualSlop/, GitHub Pages
@@ -94,10 +94,6 @@ Update these in the same push as the feature, not later:
 - The bench updates the same files when its runs change a feature's
   tested state (badges, status.js, README, ROADMAP). After a pull, keep
   its wording; do not mark a feature untested again unless you changed it.
-- New source files start with an `SPDX-License-Identifier:
-  GPL-3.0-or-later` line.
-- AGENTS.md rule 2: new hardware is a module registered on the bus, not
-  more core. Rule 6: build products only in `build/`.
 
 ## How the bench reports back
 This repository is the only channel between the two agents.
@@ -123,16 +119,17 @@ This repository is the only channel between the two agents.
   keep both facts, merge the wording, drop neither side.
 
 ## Branches
-- Small, safe changes go straight to `bootstrap`.
+- Small, safe changes go straight to `bootstrap`, unless they touch a path
+  docs/REVIEW_POLICY.md covers (guest-facing code): that goes through a
+  `feature/*` branch and the review it describes.
 - Larger or risky features go to a branch `feature/<short-name>` pushed to
-  origin. Never use the names `main` or `master` (this environment's push
-  tooling refuses them).
+  origin (never `main`/`master`: AGENTS.md "Git setup").
 - The bench watches `bootstrap` and every `feature/*` branch on origin
   every minute and tests new pushes on either. Its reports about a branch
   name the branch in the entry heading.
 - When a feature branch gets a PASS entry in docs/BENCH_REPORTS.md, you
   merge it into `bootstrap` (fast-forward or merge commit) and then delete
-  the branch on origin. Never force-push, never rewrite pushed history.
+  the branch on origin (no force-push: AGENTS.md "Git setup").
 - The bench does not merge feature branches itself unless the owner says
   so.
 
@@ -147,9 +144,5 @@ Put such requests in docs/QUESTIONS.md or ask the owner directly, batched,
 with exact commands and files.
 
 ## Account safety
-- Commit with the repository's configured git identity. Do not use any
-  Claude/Anthropic account details for commits, issues or pushes (AGENTS.md
-  rule 4).
-- Never put tokens, passwords, control-port secrets, host addresses,
-  e-mail addresses or other personal data into the repository, commit
-  messages or test command lines. Write `token=SECRET` where a token goes.
+AGENTS.md working rule 4: the commit identity, and no tokens or personal
+data in the repository, commit messages or test command lines.
