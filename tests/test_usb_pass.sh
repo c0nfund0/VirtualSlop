@@ -9,7 +9,8 @@
 # reply, unknown seqnum, connection lost mid-transfer, garbage, wrong
 # version, closed after a URB, IN data dribbled while the transfer is
 # cancelled and then answered twice, a slow import), and the reply races
-# of AUD-01/AUD-17 step by step ("race"). Under ASan and UBSan, then TSan.
+# of AUD-01/AUD-17 step by step ("race"), with isochronous replies and
+# their races. Under ASan and UBSan, then TSan.
 set -e
 cd "$(dirname "$0")/.."
 . tests/srcs.sh
@@ -49,9 +50,14 @@ run() {   # run LABEL BINARY
     tail -1 $B/out-$1.txt
 }
 run asan $B/test_usb_pass
-if echo 'int main(void){return 0;}' | cc -fsanitize=thread -x c -o $B/probe - 2>/dev/null && TSAN_OPTIONS=report_bugs=0 $B/probe 2>/dev/null; then
+# TSan fails at start on kernels with many ASLR bits; without ASLR (setarch -R) it runs
+NOASLR=""
+if echo 'int main(void){return 0;}' | cc -fsanitize=thread -x c -o $B/probe - 2>/dev/null; then
+    TSAN_OPTIONS=report_bugs=0 $B/probe 2>/dev/null || { setarch -R true 2>/dev/null && TSAN_OPTIONS=report_bugs=0 setarch -R $B/probe 2>/dev/null && NOASLR="setarch -R"; }
+fi
+if [ -n "$NOASLR" ] || { [ -x $B/probe ] && TSAN_OPTIONS=report_bugs=0 $B/probe 2>/dev/null; }; then
     cc $CF -O1 -fsanitize=thread -o $B/test_usb_pass_tsan $SRCS
-    TSAN_OPTIONS="halt_on_error=1" run tsan $B/test_usb_pass_tsan
+    TSAN_OPTIONS="halt_on_error=1" run tsan "$NOASLR $B/test_usb_pass_tsan"
 else
     echo "SKIP: USB/IP passthrough under TSan (no working -fsanitize=thread)"
 fi

@@ -60,6 +60,17 @@ typedef struct UsbDev {
      * wants x's result; x still completes (done) before it is reused. */
     int (*submit)(struct UsbDev *d, UsbXfer *x);
     void (*cancel)(struct UsbDev *d, UsbXfer *x);
+    /* Isochronous IN streams (asynchronous devices; NULL otherwise). All
+     * on the vCPU thread, under the device lock. iso_start(): the guest
+     * scheduled IN endpoint ep, pkt bytes per service interval, interval
+     * in the URB's units (microframes at high/SuperSpeed, frames at full
+     * speed): the device keeps transfers in flight and queues packets
+     * (1 = streaming, 0 = refused). iso_take(): the oldest queued packet,
+     * at most max bytes, into buf (1, its length in *len; 0 = none yet).
+     * iso_stop(): the guest stopped the endpoint; queued packets go. */
+    int (*iso_start)(struct UsbDev *d, int ep, uint32_t pkt, uint32_t interval);
+    int (*iso_take)(struct UsbDev *d, int ep, uint8_t *buf, uint32_t max, uint32_t *len);
+    void (*iso_stop)(struct UsbDev *d, int ep);
 } UsbDev;
 
 #define USB_REPQ 32
