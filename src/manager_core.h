@@ -56,7 +56,7 @@ typedef struct {
     char boot[8];                 /* e.g. "dc"; empty: vslop's default */
     char net[64];                 /* "user", "user,nohost"...; empty: no card */
     int usb;
-    int nested;                   /* 1 (vslop's default since 2026-12-19); 0: "nested = off" */
+    int nested;                   /* 1: "nested = on"; 0: vslop's default (off), also "nested = off" */
     char tpm[MGR_PATH];           /* empty: vslop's default (DISK.tpm with UEFI and a disk,
                                    * mgr_tpm_file()); "none": no TPM */
     char kbd[8];                  /* empty: vslop's default (fi since 2026-12-19); "us"; "fi" */
@@ -384,8 +384,7 @@ static int mgr_vm_parse(char *buf, size_t n, MgrVm *vm, char *err, size_t errn)
     char debug[sizeof vm->debug], extra[sizeof vm->extra];
     memcpy(debug, vm->debug, sizeof debug);    /* manager.cfg's, read separately */
     memcpy(extra, vm->extra, sizeof extra);
-    memset(vm, 0, sizeof *vm);
-    vm->nested = 1;                             /* vslop's default: on unless "nested = off" */
+    memset(vm, 0, sizeof *vm);                  /* no nested line: off, vslop's default */
     memcpy(vm->debug, debug, sizeof debug);
     memcpy(vm->extra, extra, sizeof extra);
     if (n > CFG_MAX_FILE) { snprintf(err, errn, "larger than %d KB", CFG_MAX_FILE / 1024); return 0; }
@@ -443,7 +442,7 @@ static int mgr_vm_write(const MgrVm *vm, char *out, size_t outn, char *err, size
     }
     if (vm->vnc[0]) PUT("vnc", vm->vnc);
     if (vm->usb) PUT("usb", NULL);
-    if (!vm->nested) PUT("nested", "off");      /* on is vslop's default */
+    if (vm->nested) PUT("nested", "on");        /* off is vslop's default */
     if (vm->tpm[0]) PUT("tpm", vm->tpm);
     if (vm->kbd[0]) PUT("kbd", vm->kbd);
     if (vm->control_port) {
@@ -547,7 +546,7 @@ static void mgr_preset(MgrVm *vm, int os, const char *ovmf)
     snprintf(vm->os, sizeof vm->os, "%s", mgr_os_ids[os]);
     vm->bios[0] = vm->tpm[0] = vm->net[0] = 0;
     vm->usb = 0;
-    vm->nested = 1;                               /* vslop's default */
+    vm->nested = 0;                               /* vslop's default: asked for in the settings */
     mgr_other_set(vm, "rtc", NULL);               /* vslop's default: UTC */
     mgr_other_set(vm, "profile", NULL);
     if (os == MGR_OS_WIN11) {
@@ -567,7 +566,6 @@ static void mgr_preset(MgrVm *vm, int os, const char *ovmf)
         snprintf(vm->bios, sizeof vm->bios, "%s", ovmf ? ovmf : "");
         mgr_other_set(vm, "rtc", "utc");
         mgr_other_set(vm, "profile", "secure");
-        vm->nested = 0;                           /* not part of the profile (vslop turns it off anyway) */
     } else {
         vm->ram_mb = 512; vm->cpus = 1;
     }
@@ -1275,7 +1273,6 @@ static int mgr_vbox_parse(const char *buf, size_t n, const char *dir, MgrVbox *o
 static void mgr_vbox_to_vm(const MgrVbox *b, const char *ovmf, MgrVm *vm)
 {
     memset(vm, 0, sizeof *vm);
-    vm->nested = 1;
     snprintf(vm->name, sizeof vm->name, "%s", b->name);
     snprintf(vm->os, sizeof vm->os, "%s", b->tpm ? "windows11" : b->efi ? "linux" : "other");
     vm->ram_mb = b->ram_mb;

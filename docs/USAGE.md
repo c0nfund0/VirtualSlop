@@ -294,13 +294,13 @@ is made, in [docs/RELEASING.md](RELEASING.md).
 **Defaults (changed 2026-12-19):** what a VM gets without asking, and how
 to turn each off.
 
-- **Nested virtualization is on**: the guest sees VT-x / AMD-V and can run
-  its own hypervisor (Hyper-V, WSL2, KVM). `-nested off` (config `nested =
-  off`) turns it off. vslop turns it off by itself, with a one-line note,
-  where it cannot work: `-noapic`, `-profile secure`, a Windows that
-  refuses it, a Linux host whose `kvm_intel`/`kvm_amd` has `nested=0`.
-  While the guest has VMX/SVM switched on (a hypervisor runs in it), the
-  control port's `snapshot save` is refused.
+- **Nested virtualization stays off** unless asked for: `-nested` (config
+  `nested = on`; vslop-manager: Settings, "Nested virtualization") gives
+  the guest VT-x / AMD-V so it can run its own hypervisor (Hyper-V, WSL2,
+  KVM). Not on by default because a Windows 11 guest that sees VT-x/AMD-V
+  turns on VBS / Memory integrity by itself, which runs Hyper-V inside the
+  guest: slower, and `snapshot save` is refused while the guest has
+  VMX/SVM switched on.
 - **The guest agent's port is on** (virtio-serial, PCI 00:06.0: clipboard
   and files with `vslop-agent` in the guest). `-agent off` (or `-noagent`;
   config `agent = off`). Not with `-profile secure` unless `-agent`.
@@ -354,8 +354,9 @@ to turn each off.
 | `-tpm FILE\|none` | TPM 2.0 (for UEFI firmware and the OS; Windows 11 needs one). Its permanent state (keys, NV memory) is kept in FILE, created if missing. Default with `-bios` and a writable `-hda`: FILE = the disk's name + `.tpm` (since 2026-12-19); `-tpm none`: no TPM. **Keep FILE as safe as the disk image itself**: it holds the TPM's secrets, among them what protects BitLocker's keys and Windows Hello, so whoever has FILE and the disk can unlock the disk. Copy, back up and delete the two together; vslop makes FILE readable by its owner only: on Linux mode 0600, on Windows an access list of SYSTEM, Administrators and the user vslop runs as (and `-attach-owner`), cut from the folder's; a later save keeps it. vslop-manager also gives each VM's folder (vm.cfg, the TPM state, the disk, console.log) such an access list. Only in builds made with libtpms (see "Licences of linked libraries") |
 | `-share TAG=DIR[,ro][,reserve=MB][,uid=N][,gid=N]` | Shared folder: host folder DIR appears in the guest under the name TAG (virtio-fs; see "Shared folders" below). `,ro` makes it read-only; `,reserve=MB`: the guest's writes there fail (no space) while the host drive has less than MB free; `,uid=`/`,gid=` (Windows hosts): the guest user every entry belongs to (default: the user that mounted it). Up to 8 |
 | `-smp`     | Number of virtual CPUs (needs the APIC; default 1) |
+| `-mem-pages small\|large\|auto` | Guest RAM in large (2 MB) host pages; **off by default** (`small`). Meant for guests that work through a lot of memory (fewer TLB misses, shorter nested page walks); the gain is not measured yet (`tools/memlat` measures it). `large`: Windows needs the "Lock pages in memory" right, Linux transparent huge pages (see "Large pages for guest memory" below); when they cannot be had vslop explains why and what to do, then stops (in the Windows window it asks whether to continue with normal pages). `auto`: large when possible, otherwise normal pages with a one-line note. `stat` has a `memory:` line. Config `mem-pages`, manager Settings "Large RAM pages" |
 | `-noapic`  | No local or I/O APIC, no ACPI tables: the 8259 PIC only. PCI devices interrupt through it (IRQ 10 and 11, level-triggered; the built-in BIOS routes them and leaves a `$PIR` table) |
-| `-nested [on\|off]` | Nested virtualization, **on by default since 2026-12-19**; works on Windows with an AMD processor and a Linux guest (2026-12-17; Intel not tried), and on a KVM host with `nested=1`. The guest gets VT-x or AMD-V and can run its own hypervisor (KVM in a Linux guest; Hyper-V, WSL2 or VBS in a Windows guest). Windows: Intel on Windows 10+, AMD on Windows 11 / Server 2022+; needs the APIC. Linux: the host's `kvm_intel`/`kvm_amd` must have `nested=1`. Where it cannot work it is off with a note (`-noapic`, `-profile secure`, a refusing host); an explicit `-nested` there is an error. `-nested off`: the guest sees no VT-x/AMD-V. `snapshot save` is refused while the guest has VMX/SVM on. `tools/nested_check.sh` checks from inside the guest |
+| `-nested [on\|off]` | Nested virtualization, **off by default** (only when asked for: `-nested`, `-nested on`, config `nested = on`); works on Windows with an AMD processor and a Linux guest (2026-12-17; Intel not tried), and on a KVM host with `nested=1`. The guest gets VT-x or AMD-V and can run its own hypervisor (KVM in a Linux guest; Hyper-V, WSL2 or VBS in a Windows guest). Windows: Intel on Windows 10+, AMD on Windows 11 / Server 2022+; needs the APIC. Linux: the host's `kvm_intel`/`kvm_amd` must have `nested=1`. `-nested` is an error with `-noapic` or `-profile secure` and on a Windows that refuses it; on a KVM host with `nested=0` the guest runs without it and a note says why. `-nested off` is accepted (the default). A Windows 11 guest that sees VT-x/AMD-V turns on VBS / Memory integrity by itself (Hyper-V in the guest: slower). `snapshot save` is refused while the guest has VMX/SVM on. `tools/nested_check.sh` checks from inside the guest |
 | `-control [ADDR:]PORT[,token=SECRET]` | Control port: another program types, clicks, takes screenshots, pauses the machine and reads registers and memory over TCP (see "Remote control" below). Off by default |
 | `-control pipe:NAME[,token=SECRET]` | The same on a local pipe only this user can open: Windows `\\.\pipe\vslop-NAME`, Linux the socket `$XDG_RUNTIME_DIR/vslop-NAME` (NAME with a `/`: that path); no token needed. May be given besides a TCP port; one session at a time over both |
 | `-vnc [ADDR:]PORT[,password=FILE]` | The screen, keyboard and mouse over VNC, for any VNC viewer (2026-12-19; see "VNC" below). 127.0.0.1 unless ADDR is given; another address needs `,password=FILE` too. Off by default |
@@ -377,6 +378,52 @@ The Linux build adds options for scripted runs (`-keys`, `-expect`,
 `-timeout`, `-trace`, `-screenshot FILE.png` - any mode, text included);
 `build/vslop` with no arguments lists them.
 With `-control` and none of those, and no terminal, it runs until stopped.
+
+### Large pages for guest memory (-mem-pages)
+
+Off by default. With `-mem-pages large` the guest's RAM sits in 2 MB pages
+of the host instead of 4 KB ones, so the hypervisor's second level of
+address translation (EPT/NPT) can use 2 MB entries: the TLB covers 512
+times as much memory and a TLB miss walks one level less. Programs in the
+guest that jump around a large working set (decompression, databases,
+compilers) may gain; others see no difference. Whether WHP maps such memory
+with 2 MB entries is not documented: `tools/memlat` (its README) measures
+it.
+
+**Windows.** Large pages need the Windows right **"Lock pages in memory"**
+(SeLockMemoryPrivilege). Large-page memory is locked in RAM and cannot be
+paged out, so Windows keeps it for accounts an administrator allows.
+vslop itself does not need to run as administrator: an administrator
+grants the right once, then you sign out and in again:
+
+    secpol.msc > Local Policies > User Rights Assignment > Lock pages in memory
+      > Add User or Group: your user   (sign out and in afterwards)
+
+(Windows Home has no secpol.msc.) A VM run as a service (`-service`) needs
+the right for the service's account. What it costs: the VM's whole RAM is
+taken from Windows when it starts and stays in physical memory until it
+stops - `-m 8192` is 8 GB that nothing else can use, and never swapped.
+Windows must find that much free memory in whole 2 MB pieces; after the
+computer has run for a while it may not (vslop says so: close programs,
+use fewer MB, or start the VM soon after a restart). vslop enables the
+right only for the one allocation and then removes it from its own token.
+
+When `large` cannot be had, vslop explains why and what to do and does not
+start; in the window it asks instead whether to continue with normal pages.
+`-mem-pages auto` tries and quietly falls back (one line says why).
+vslop-manager: Settings > "Large RAM pages" (writes `mem-pages = large`);
+its "Why?" button explains the right and can open secpol.msc (Windows asks
+for the administrator there; vslop elevates nothing).
+
+**Linux.** Transparent huge pages: the RAM buffer is aligned to 2 MB and
+marked `MADV_HUGEPAGE`; KVM then maps 2 MB pages. No privilege needed, but
+the host's THP setting must be `madvise` or `always`
+(`/sys/kernel/mm/transparent_hugepage/enabled`; if it is `never`, vslop
+says so: switching it is root's choice). The kernel fills guest RAM as the
+guest touches it and may use 4 KB pages where it finds no free 2 MB piece,
+so `stat` reports how much is huge right now:
+
+    memory: 2048 MB, large pages: yes (2 MB, 1302 of 2048 MB in them now)
 
 ### The secure profile
 
@@ -577,7 +624,7 @@ any characters; a value in double quotes keeps spaces at its ends.
 
 Keys: `m smp bios kernel initrd append hda fda cdrom boot tpm net kbd
 control serial accel display close share usb nested ahci ide noapic nofast
-gditext virtio-input profile` (and the others in `src/core/vslop_config.h`), plus `name` and `os`, which describe the VM for the manager and
+gditext virtio-input profile mem-pages` (and the others in `src/core/vslop_config.h`), plus `name` and `os`, which describe the VM for the manager and
 are ignored by vslop. Anything else is refused with the line number; a config
 file cannot load another one or create files. Limits: 64 KB, 4096 bytes a
 line, 256 options. The manager writes these files; they can be edited by

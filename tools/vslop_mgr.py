@@ -138,7 +138,7 @@ WIN_DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$"} | \
 
 # vslop's options (src/vslop.c and src/vslop_kvm.c usage). Kind of value:
 #   None  a flag;  "opt-onoff" a flag that may be followed by on or off
-#   (-nested, -agent: on by default since 2026-12-19);  "ro"/"rw" a file
+#   (-nested: off by default, -agent: on by default);  "ro"/"rw" a file
 #   read / written;  "tpm" a file written, or none;  "out" a file vslop
 #   creates;  other strings: checked by check_value()
 OPTIONS = {
@@ -154,6 +154,7 @@ OPTIONS = {
     "-hd-bus": "hdbus", "-virtio-blk-empty": None,
     "-agent": "opt-onoff", "-noagent": None, "-agent-dir": "agentdir", "-agent-clip": "agentmode", "-agent-files": "agentmode",
     "-virtio-input": None, "-profile": "profile", "-audio": "audio",
+    "-mem-pages": "mempages",
     # Linux build only (scripted runs)
     "-keys": "text", "-expect": "text", "-waitfor": "text", "-failon": "text",
     "-timeout": "uint", "-settle": "uint", "-batch": None, "-trace": None, "-iotrace": None,
@@ -464,6 +465,9 @@ class Manager:
         elif kind == "rtc":
             if v not in ("utc", "local"):
                 raise Refused("-rtc: utc or local")
+        elif kind == "mempages":
+            if v not in ("small", "large", "auto"):
+                raise Refused("-mem-pages: small, large or auto")
         elif kind == "vga":
             if v not in ("std", "virtio"):
                 raise Refused("-vga: std or virtio")

@@ -67,7 +67,7 @@ static void good_files(void)
     EXPECT("vm.cfg", "share = t=-d\n", "-share|t=./-d");
     /* switches with on/off */
     EXPECT("vm.cfg", "usb = on\nnoapic = yes\nide = 0\n", "-usb|-noapic");
-    /* switches that are on by default (nested, agent): = off is "-key off" */
+    /* on/off switches (nested: off by default, agent: on): = off is "-key off" */
     EXPECT("vm.cfg", "nested = off\nagent = no\n", "-nested|off|-agent|off");
     EXPECT("vm.cfg", "nested\nagent = on\nnested = 1\n", "-nested|-agent|-nested");
     /* tpm = none: the word, not a file in the config's folder */

@@ -106,6 +106,8 @@ BEGIN
     EDITTEXT        IDC_UUID, 182, 118, 183, 13, ES_AUTOHSCROLL
     PUSHBUTTON      "&Generate", IDC_UUID_NEW, 369, 117, 54, 14
     AUTOCHECKBOX    "Ne&sted virtualization (Hyper-V, WSL2, KVM in the guest)", IDC_NESTED, 182, 138, 241, 10
+    AUTOCHECKBOX    "&Large RAM pages", IDC_MEMPAGES, 182, 156, 120, 10
+    PUSHBUTTON      "Why?", IDC_MEMPAGES_HELP, 369, 154, 54, 14
 
     /* 2 Display */
     LTEXT           "D&isplay adapter:", 3200, 108, 30, 70, 8

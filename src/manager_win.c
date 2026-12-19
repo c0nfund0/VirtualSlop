@@ -1194,6 +1194,29 @@ static int create_disk_file(const char *full8, unsigned gb, char *err, size_t er
     return 1;
 }
 
+/* Settings' "Why?" beside "Large RAM pages" (-mem-pages large): what it
+ * does, why it needs an administrator once, and the policy editor on
+ * request. vslop does no elevation itself: secpol.msc asks Windows for it. */
+static void mempages_help(HWND d)
+{
+    int r = ask(d, MB_YESNO | MB_ICONINFORMATION,
+        "Large RAM pages (-mem-pages large) put the guest's memory in 2 MB pages instead of 4 KB "
+        "ones. Meant for programs in the guest that jump around a lot of memory (fewer TLB misses); the gain depends on the hardware and is still being measured.\n\n"
+        "It needs the Windows right \"Lock pages in memory\" (SeLockMemoryPrivilege): large-page "
+        "memory is locked in RAM and cannot be paged out, so Windows keeps it for accounts an "
+        "administrator allows. The VM's whole memory is taken when it starts and stays in RAM.\n\n"
+        "vslop itself does not need to run as administrator. An administrator grants the right once: "
+        "secpol.msc > Local Policies > User Rights Assignment > Lock pages in memory > Add User or "
+        "Group: your user. Then sign out and in again. (Windows Home has no secpol.msc.)\n\n"
+        "Without the right, or when Windows cannot find enough free memory in 2 MB pieces, vslop "
+        "explains it at start and asks whether to continue with normal pages.\n\n"
+        "Open the Local Security Policy editor (secpol.msc) now?");
+    if (r != IDYES) return;
+    if ((INT_PTR)ShellExecuteW(d, L"open", L"secpol.msc", NULL, NULL, SW_SHOWNORMAL) <= 32)
+        ask(d, MB_OK | MB_ICONWARNING, "secpol.msc could not be opened (this Windows edition may not have it). "
+            "An administrator can grant the right with ntrights or a group policy instead.");
+}
+
 static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 {
     static VmItem *it;
@@ -1284,7 +1307,9 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             CheckDlgButton(d, IDC_VINPUT, mgr_other_get(vm, "virtio-input") ? BST_CHECKED : BST_UNCHECKED);
             { const char *au = mgr_other_get(vm, "audio");
               CheckDlgButton(d, IDC_AUDIO, au && strcmp(au, "off") ? BST_CHECKED : BST_UNCHECKED); }
-            SendDlgItemMessageW(d, IDC_VGA, CB_ADDSTRING, 0, (LPARAM)L"virtio-gpu (default)");
+            { const char *mp = mgr_other_get(vm, "mem-pages");   /* -mem-pages: large or auto = on */
+              CheckDlgButton(d, IDC_MEMPAGES, mp && (!strcmp(mp, "large") || !strcmp(mp, "auto")) ? BST_CHECKED : BST_UNCHECKED); }
+            SendDlgItemMessageW(d, IDC_VGA, CB_ADDSTRING, 0, (LPARAM)L"virtio-vga (default)");
             SendDlgItemMessageW(d, IDC_VGA, CB_ADDSTRING, 0, (LPARAM)L"Standard VGA only");
             SendDlgItemMessageW(d, IDC_VGA, CB_SETCURSEL, vga && !strcmp(vga, "std"), 0);
             CheckDlgButton(d, IDC_HEADLESS, disp && !strcmp(disp, "none") ? BST_CHECKED : BST_UNCHECKED);
@@ -1340,6 +1365,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         case IDC_FIRMWARE: if (HIWORD(w) == CBN_SELCHANGE) settings_enable(d); return TRUE;
         case IDC_HDBUS: if (HIWORD(w) == CBN_SELCHANGE) ui_drives_show(d); return TRUE;
         case IDC_TPM: case IDC_CONTROL: case IDC_TOOLS: case IDC_VNC: settings_enable(d); return TRUE;
+        case IDC_MEMPAGES_HELP: mempages_help(d); return TRUE;
         case IDC_UUID_NEW: { char u[40]; new_uuid(u, sizeof u); set_text8(d, IDC_UUID, u); return TRUE; }
         case IDC_TOOLS_BROWSE: browse_file(d, IDC_TOOLSFILE, L"CD/DVD images (*.iso)\0*.iso\0All files\0*.*\0", 0); return TRUE;
         case IDC_OVMF_BROWSE: browse_file(d, IDC_OVMF, L"Firmware (*.fd)\0*.fd\0All files\0*.*\0", 0); return TRUE;
@@ -1555,6 +1581,8 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                     !mgr_other_set(&v, "on-crash", oc_sel > 0 && oc_sel < 3 ? oncrash_values[oc_sel] : NULL) ||
                     !mgr_other_flag(&v, "virtio-input", IsDlgButtonChecked(d, IDC_VINPUT) == BST_CHECKED) ||
                     !mgr_audio_set(&v, IsDlgButtonChecked(d, IDC_AUDIO) == BST_CHECKED) ||
+                    !mgr_other_set(&v, "mem-pages", IsDlgButtonChecked(d, IDC_MEMPAGES) != BST_CHECKED ? NULL :
+                                   (mgr_other_get(&it->vm, "mem-pages") && !strcmp(mgr_other_get(&it->vm, "mem-pages"), "auto") ? "auto" : "large")) ||
                     !mgr_other_set(&v, "uuid", uu[0] ? uu : NULL) ||
                     !mgr_other_set(&v, "bios-vars", bv[0] ? bv : NULL) ||
                     !mgr_other_set(&v, "guest-tools", IsDlgButtonChecked(d, IDC_TOOLS) ? gt : NULL)) {
@@ -2333,7 +2361,7 @@ static int selftest(const wchar_t *libarg)
     ST(v->ram_mb == 8192 && v->cpus == 2 && v->usb && !strcmp(v->net, "user") && !strcmp(v->tpm, "tpm.state") &&
        !strcmp(v->hda, "disk.img") && !strcmp(v->bios, g_set.ovmf) && !strcmp(v->cdrom, "C:\\iso\\Win 11 \"23H2\".iso") &&
        !strcmp(v->boot, "dc") && !strcmp(v->os, "windows11"), "Windows 11 preset read back");
-    ST(v->nested && mgr_other_get(v, "rtc") && !strcmp(mgr_other_get(v, "rtc"), "local"), "Windows 11 preset: nested on (default), rtc = local");
+    ST(!v->nested && mgr_other_get(v, "rtc") && !strcmp(mgr_other_get(v, "rtc"), "local"), "Windows 11 preset: nested off (default), rtc = local");
 
     /* 3. every setting through save and load */
     MgrVm want = *v;
@@ -2536,9 +2564,10 @@ static int selftest(const wchar_t *libarg)
            "settings dialog: hard disk controller = default");
         ST(SendDlgItemMessageW(sd, IDC_ONCRASH, CB_GETCURSEL, 0, 0) == 0 && SendDlgItemMessageW(sd, IDC_ONCRASH, CB_GETCOUNT, 0, 0) == 3 &&
            !IsDlgButtonChecked(sd, IDC_VINPUT) && !IsDlgButtonChecked(sd, IDC_AUDIO), "settings dialog: on a crash = default, no virtio-input, no sound");
-        ST(IsDlgButtonChecked(sd, IDC_NESTED) && IsDlgButtonChecked(sd, IDC_TPM), "settings dialog: nested virtualization and the TPM on");
-        CheckDlgButton(sd, IDC_NESTED, BST_UNCHECKED);   /* off: written as nested = off */
+        ST(IsDlgButtonChecked(sd, IDC_NESTED) && IsDlgButtonChecked(sd, IDC_TPM), "settings dialog: nested virtualization (saved on above) and the TPM on");
         SendDlgItemMessageW(sd, IDC_ONCRASH, CB_SETCURSEL, 2, 0);
+        ST(!IsDlgButtonChecked(sd, IDC_MEMPAGES), "settings dialog: large RAM pages off");
+        CheckDlgButton(sd, IDC_MEMPAGES, BST_CHECKED);
         CheckDlgButton(sd, IDC_VINPUT, BST_CHECKED);
         CheckDlgButton(sd, IDC_AUDIO, BST_CHECKED);
         /* change them through the dialog: headless on, a new UUID, no guest tools, virtio, close to the background */
@@ -2632,7 +2661,7 @@ static int selftest(const wchar_t *libarg)
             ui_set_page(sd, pg);
 #define SHOWN(id) ((GetWindowLongPtrW(GetDlgItem(sd, (id)), GWL_STYLE) & WS_VISIBLE) != 0)   /* the dialog itself is hidden */
             ST(SHOWN(pg == PG_STORAGE ? IDC_DISKS : pg == PG_REMOTE ? IDC_VNC : pg == PG_GENERAL ? IDC_GEN_NOTE : IDC_PAGE_TITLE) &&
-               (pg == PG_STORAGE) == SHOWN(IDC_DISK_ADD) && (pg == PG_SYSTEM) == SHOWN(IDC_RAM) && (pg == PG_REMOTE) == SHOWN(IDC_VNC_PORT),
+               (pg == PG_STORAGE) == SHOWN(IDC_DISK_ADD) && (pg == PG_SYSTEM) == SHOWN(IDC_RAM) && (pg == PG_SYSTEM) == SHOWN(IDC_MEMPAGES) && (pg == PG_SYSTEM) == SHOWN(IDC_MEMPAGES_HELP) && (pg == PG_REMOTE) == SHOWN(IDC_VNC_PORT),
                "page %d shows its own controls only", pg);
             _snwprintf(fn, 64, L"settings-%d-%ls.bmp", pg + 1, pn[pg]);
             fn[63] = 0;
@@ -2644,7 +2673,7 @@ static int selftest(const wchar_t *libarg)
         i1 = find_vm(name1);
         const MgrVm *sv = i1 >= 0 ? &g_vms[i1].vm : NULL;
         ST(sv && !strcmp(mgr_other_get(sv, "display"), "none") && !strcmp(mgr_other_get(sv, "uuid"), u) &&
-           !mgr_other_get(sv, "guest-tools") && !strcmp(mgr_other_get(sv, "vga"), "virtio") && !sv->nested && !strcmp(sv->kbd, "fi"),
+           !mgr_other_get(sv, "guest-tools") && !strcmp(mgr_other_get(sv, "vga"), "virtio") && sv->nested && !strcmp(sv->kbd, "fi"),
            "settings saved: display none, the new UUID, no guest tools, vga virtio, the rest kept");
         ST(sv && mgr_other_get(sv, "close") && !strcmp(mgr_other_get(sv, "close"), "background"), "settings saved: close = background");
         ST(sv && mgr_other_get(sv, "hd-bus") && !strcmp(mgr_other_get(sv, "hd-bus"), "virtio"), "settings saved: hd-bus = virtio");
@@ -2655,7 +2684,8 @@ static int selftest(const wchar_t *libarg)
             ST(sv && mgr_other_get(sv, "virtio-input") && !*mgr_other_get(sv, "virtio-input") && mgr_vm_write(sv, cb, sizeof cb, e2, sizeof e2) &&
                strstr(cb, "\nvirtio-input\n") && strstr(cb, "\non-crash = exit\n"), "settings saved: virtio-input as a flag in vm.cfg");
             ST(sv && mgr_other_get(sv, "audio") && !*mgr_other_get(sv, "audio") && strstr(cb, "\naudio\n"), "settings saved: sound as a flag in vm.cfg");
-            ST(sv && strstr(cb, "\nnested = off\n") && strstr(cb, "\nrtc = local\n"), "settings saved: nested = off, rtc = local kept");
+            ST(sv && strstr(cb, "\nmem-pages = large\n"), "settings saved: mem-pages = large");
+            ST(sv && strstr(cb, "\nnested = on\n") && strstr(cb, "\nrtc = local\n"), "settings saved: nested = on, rtc = local kept");
             ST(sv && strstr(cb, "\nformat = 2\n") && strstr(cb, "\ndisk = bus=virtio,file=disk2.img\n") &&
                strstr(cb, "\ndisk = bus=ahci,media=cdrom,file=C:\\iso\\drivers.iso\n") && strstr(cb, "\nnet = user,host\n") &&
                strstr(cb, "\nnet = user,restrict=internet,model=e1000e\n") && strstr(cb, "\nshare = projects=") && strstr(cb, ",uid=1000,gid=1000\n") &&

@@ -17,7 +17,7 @@
  *   off:      the PIIX3 IDE function and its ports, the e1000e, xHCI/USB,
  *             the std-VGA alone, the guest agent unless -agent (and its
  *             file transfer unless -agent-files), nested virtualization
- *             (on by default elsewhere), the default TPM (-tpm FILE
+ *             (off by default everywhere), the default TPM (-tpm FILE
  *             still gives one), TCP listeners other
  *             than 127.0.0.1 (-control, -serial tcp:; loopback is kept
  *             with a warning, the instance manager uses it)

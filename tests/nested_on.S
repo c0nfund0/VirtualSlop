@@ -8,7 +8,7 @@
  * CPUID 1 ECX bit 5 (Intel VMX): CR4.VMXE on. Else CPUID 80000001h ECX
  * bit 2 (AMD SVM): EFER.SVME on (WRMSR C0000080h). It prints through the
  * BIOS which one it did - "nested test: VMXE on", "nested test: SVME on" or
- * "nested test: none" (the CPU shows neither: -nested off) - and halts.
+ * "nested test: none" (the CPU shows neither: no -nested) - and halts.
  *
  *   gcc -m16 -c tests/nested_on.S -o n.o
  *   ld -m elf_i386 -Ttext 0x7C00 --oformat binary -o n.img n.o
