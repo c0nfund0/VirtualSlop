@@ -60,6 +60,9 @@ jobs:
 
       - name: Install test dependencies
         run: |
+          # the runner image's Microsoft repository (not used here) has answered 403
+          # and failed apt-get update (2026-12-19)
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends \
             build-essential python3 file curl busybox-static \
@@ -261,6 +264,9 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Install test dependencies
         run: |
+          # the runner image's Microsoft repository (not used here) has answered 403
+          # and failed apt-get update (2026-12-19)
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends \
             build-essential python3 file curl busybox-static qemu-utils ovmf mtools dosfstools fdisk \
