@@ -16,7 +16,7 @@ AGENT_HOST_SRCS="src/ctl/agent.c src/ctl/agent_proto.c"
 MACHINE_SRCS="$(ls src/core/*.c src/bios/*.c src/dev/*.c src/net/*.c src/disk/*.c) $AGENT_HOST_SRCS"
 CTL_SRCS=$(ls src/ctl/*.c | grep -v '/agent')
 HOST_FS_POSIX=src/host/host_fs_posix.c
-HOST_POSIX="src/host/host_posix.c $HOST_FS_POSIX"
+HOST_POSIX="src/host/host_posix.c src/host/sandbox_posix.c $HOST_FS_POSIX"
 HOST_FS_WIN=src/host/host_fs_win.c
 HOST_WIN="src/host/host_win.c $HOST_FS_WIN"
 srcs_except() {

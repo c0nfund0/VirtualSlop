@@ -1682,6 +1682,7 @@ static void usage(void)
          "            stop = every CPU stops, the control port and window stay (stat says why;\n"
          "            reset or poweroff), exit = vslop ends; default stop with -control or a\n"
          "            window, else exit\n"
+         SANDBOX_HELP
          "  -werror stop|report  a disk write the host drive refuses (full): stop = pause the\n"
          "            machine and retry it (default), report = the guest gets a disk error\n"
          "  -disk-reserve MB  pause the machine while the drive holding a writable disk image\n"
@@ -1720,6 +1721,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "-compact") && i + 1 < argc) return disk_compact(argv[i + 1]) ? 0 : 1;
         else if (disk_guard_option(argc, argv, &i)) { }   /* -werror, -disk-reserve */
         else if (vm_crash_option(argc, argv, &i)) { }     /* -on-crash */
+        else if (sandbox_option(argc, argv, &i)) { }      /* -sandbox */
         else if (profile_option(argc, argv, &i)) { }      /* -profile, -virtio-input */
         else if (vblk_option(argc, argv, &i)) { }        /* -hd-bus */
         else if (!strcmp(a, "-m") && i + 1 < argc) { ram_set_mb(strtoull(argv[++i], NULL, 10)); ram_given = 1; }
@@ -1857,6 +1859,16 @@ int main(int argc, char **argv)
 
     debugcon_register();
     agent_setup(tools_iso != NULL);
+    /* -sandbox (core/sandbox.h): the Landlock rules are made before the
+     * first thread (the TPM's worker starts in legacy_devices_register()) */
+    if (g_sdl) g_sandbox_lite = "SDL window";
+    if (g_sandbox) {
+        char d[1024];
+        sandbox_collect();
+        if (ctl_cfg.on) sandbox_add(g_snapdir, SBX_READ | SBX_WRITE | SBX_CREATE | SBX_DIR);   /* snapshot save/load */
+        if (screenshot) { sandbox_parent(screenshot, d, sizeof d); sandbox_add(d, SBX_WRITE | SBX_CREATE); }
+    }
+    host_sandbox_prepare();
     legacy_devices_register();
 
     struct sigaction sa;
@@ -1878,6 +1890,11 @@ int main(int argc, char **argv)
     stcp_start();   /* -serial tcp: */
 
     if (g_interactive) term_raw();
+    if (g_sandbox) {   /* the local sockets' folder: removed at exit, by this thread (atexit) only */
+        char d[1024];
+        for (int i = 0; host_local_path(i); i++) { sandbox_parent(host_local_path(i), d, sizeof d); sandbox_add(d, SBX_SOCKDIR); }
+    }
+    host_sandbox_apply();
     LOCK();
     machine_reset();
     t_start = t_change = host_ns();
@@ -1888,6 +1905,7 @@ int main(int argc, char **argv)
         if (g_quit) break;
         if (ATOM_XCHG(&g_reset, 0)) machine_reset();
         machine_poll();
+        if (sandbox_escape_test()) host_sandbox_probe();   /* VSLOP_DEBUG=escapetest */
         inject();
         if (vm_crashed) continue;   /* a KVM call just failed: park (ctl_cpu0_point) before running */
         wake_arm();

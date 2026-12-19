@@ -101,8 +101,8 @@ $(B):
 # rebuilds only the modules that include it.
 MOD_DIRS := core bios dev net disk ctl
 MOD_SRCS := $(foreach d,$(MOD_DIRS),$(wildcard src/$(d)/*.c))
-LNX_SRCS := src/vslop_kvm.c src/host/host_posix.c src/host/host_fs_posix.c $(MOD_SRCS)
-WIN_SRCS := src/vslop.c src/host/host_win.c src/host/host_fs_win.c $(MOD_SRCS)
+LNX_SRCS := src/vslop_kvm.c src/host/host_posix.c src/host/sandbox_posix.c src/host/host_fs_posix.c $(MOD_SRCS)
+WIN_SRCS := src/vslop.c src/host/host_win.c src/host/sandbox_win.c src/host/host_fs_win.c $(MOD_SRCS)
 LNX_OBJS := $(patsubst src/%.c,$(B)/obj/linux/%.o,$(LNX_SRCS))
 WIN_OBJS := $(patsubst src/%.c,$(B)/obj/win/%.o,$(WIN_SRCS))
 LNX_FLAGS := $(CFLAGS) $(HARDEN_CF) $(HARDEN_PIE) -Isrc $(TPM_CFLAGS) $(SDL_CFLAGS) -pthread
@@ -220,6 +220,7 @@ test: all
 	./tests/test_usb.sh
 	./tests/test_power_button.sh
 	./tests/test_crash_linux.sh
+	./tests/test_sandbox.sh
 	./tests/test_attach.sh
 	./tests/test_close.sh
 	./tests/test_guest_tools.sh
@@ -265,7 +266,7 @@ test-changed:
 # guest over loopback sockets, no hypervisor needed (not part of `test`).
 bench: $(B)/bench_net
 	$(B)/bench_net
-BENCH_SRCS := tests/bench_net.c $(foreach d,core bios dev net disk,$(wildcard src/$(d)/*.c)) src/ctl/agent.c src/ctl/agent_proto.c src/host/host_posix.c src/host/host_fs_posix.c
+BENCH_SRCS := tests/bench_net.c $(foreach d,core bios dev net disk,$(wildcard src/$(d)/*.c)) src/ctl/agent.c src/ctl/agent_proto.c src/host/host_posix.c src/host/sandbox_posix.c src/host/host_fs_posix.c
 $(B)/bench_net: $(BENCH_SRCS) $(wildcard src/*/*.h) | $(B)
 	$(CC) $(CFLAGS) $(HARDEN_CF) $(HARDEN_PIE) $(HARDEN_LD) -Isrc -Wno-unused-function -pthread -o $@ $(BENCH_SRCS)
 

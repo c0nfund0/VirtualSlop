@@ -14,7 +14,7 @@
 set -e
 cd "$(dirname "$0")/.."
 . tests/srcs.sh
-NT_SRCS="$(srcs_except src/net/net_user.c) $HOST_FS_POSIX"   # net_user.c: built in the test, with its knobs
+NT_SRCS="$(srcs_except src/net/net_user.c) $HOST_FS_POSIX src/host/sandbox_posix.c"   # host_posix.c is #included; net_user.c: built in the test, with its knobs
 B=build/net-thread-test
 mkdir -p $B
 N=${NET_THREAD_RUNS:-1}
