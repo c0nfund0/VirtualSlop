@@ -1,0 +1,165 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: Release
+
+# A numbered release (docs/RELEASING.md): builds the files from the tag in
+# clean checkouts (release-build.yml), attests them, and makes a DRAFT
+# GitHub release with the CHANGELOG section as its notes. It never
+# publishes: the owner reviews the draft and presses "Publish release".
+#
+# Two ways in, both only for people with write access:
+#   - a pushed tag vX.Y.Z or vX.Y.Z-rcN (git push origin v0.2.0);
+#   - Actions > Release > Run workflow with the tag name and the branch to
+#     tag (default bootstrap): the job makes the tag itself, for the owner
+#     without git. A tag made with the workflow's token starts no second
+#     run.
+# The tag must match src/version.h's number (an -rcN tag: the number it
+# leads to) and its commit must be on bootstrap. A tag with "-rc" gives a
+# pre-release. If a release for the tag exists already (published on the
+# web before this ran), the files are added to it instead.
+#
+# Third-party actions are pinned to full commit SHAs (tag in the comment).
+
+on:
+  push:
+    tags: ["v[0-9]*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to make and release: vX.Y.Z or vX.Y.Z-rcN (it must match src/version.h)"
+        type: string
+        required: true
+      ref:
+        description: "Branch or commit to tag (on bootstrap)"
+        type: string
+        default: bootstrap
+
+permissions: {}
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    if: github.repository == 'c0nfund0/VirtualSlop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write   # workflow_dispatch: creates the tag
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      sha: ${{ steps.check.outputs.sha }}
+      version: ${{ steps.check.outputs.version }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
+      label: ${{ steps.check.outputs.label }}
+    steps:
+      - name: The tag's name
+        env:
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          # checked before it is used anywhere
+          echo "$TAG" | grep -Eqx 'v(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})(-rc[1-9][0-9]{0,3})?' ||
+            { echo "::error::'$TAG' is not vX.Y.Z or vX.Y.Z-rcN"; exit 1; }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the version, make the tag (Run workflow only)
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -e
+          python3 tools/release_tool.py tag-check "$TAG" | tee -a "$GITHUB_OUTPUT"
+          SHA=$(git rev-parse 'HEAD^{commit}')
+          git merge-base --is-ancestor "$SHA" origin/bootstrap ||
+            { echo "::error::$SHA is not on bootstrap: release only what was merged there"; exit 1; }
+          if [ "$EVENT" = workflow_dispatch ]; then
+            R=$GITHUB_REPOSITORY
+            if OBJ=$(gh api "repos/$R/git/ref/tags/$TAG" --jq '.object.type + " " + .object.sha' 2>/dev/null); then
+              read -r TYPE T <<<"$OBJ"
+              [ "$TYPE" = tag ] && T=$(gh api "repos/$R/git/tags/$T" --jq .object.sha)
+              [ "$T" = "$SHA" ] || { echo "::error::tag $TAG exists already, on $T, not on $SHA"; exit 1; }
+              echo "tag $TAG exists already on $SHA: building it again"
+            else
+              gh api -X POST "repos/$R/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$SHA" >/dev/null
+              echo "made tag $TAG on $SHA"
+            fi
+          fi
+          { echo "tag=$TAG"; echo "sha=$SHA"; echo "label=${TAG#v}"; } >>"$GITHUB_OUTPUT"
+
+  build:
+    needs: tag
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-build.yml
+    with:
+      ref: ${{ needs.tag.outputs.sha }}
+      label: ${{ needs.tag.outputs.label }}
+      expect: ${{ needs.tag.outputs.version }} (${{ needs.tag.outputs.tag }})
+
+  publish:
+    needs: [tag, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write       # the draft release
+      id-token: write       # attestations (Sigstore)
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.tag.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rel-dist
+          path: dist
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.tag.outputs.tag }}
+          VERSION: ${{ needs.tag.outputs.version }}
+          PRE: ${{ needs.tag.outputs.prerelease }}
+        run: |
+          set -e
+          {
+            python3 tools/release_tool.py notes "$VERSION"
+            echo
+            echo "## Files"
+            echo
+            echo "- \`vslop-*-windows-x64.zip\`: vslop.exe with the TPM (MinGW build), vslop-manager.exe, vslop-agent.exe (the guest agent for Windows guests). With the TPM, vslop.exe is distributed under GPL version 3 (NOTICE.txt in the zip)."
+            echo "- \`vslop-*-windows-x64-msvc.zip\`: vslop.exe and vslop-manager.exe built with MSVC, without the TPM."
+            echo "- \`vslop-*-linux-x86_64.tar.gz\`: vslop (built on Ubuntu 24.04; needs glibc 2.39, libssl3, libSDL2) and the static vslop-agent."
+            echo "- \`vslop-tools-*.iso\`: the guest tools disc (\`-guest-tools\`): guest agent, virtio-win drivers, WinFsp, under their own licences."
+            echo "- \`SHA256SUMS\`."
+            echo
+            echo "Linked libraries: $(grep -v '^#' tools/third_party.lock | awk 'NF {printf "%s%s %s", sep, $1, $2; sep=", "}') (tools/third_party.lock)."
+            echo "Check a file: \`sha256sum -c SHA256SUMS\`, and its build provenance: \`gh attestation verify FILE -R $GITHUB_REPOSITORY\`."
+            if [ "$PRE" = true ]; then echo; echo "**Release candidate**: a test version of the next release."; fi
+          } >notes.md
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::warning::a release for $TAG exists already: adding the files to it (its notes stay as they are)"
+            gh release upload "$TAG" dist/* --clobber
+          else
+            if [ "$PRE" = true ]; then
+              gh release create "$TAG" --draft --verify-tag --prerelease --title "VirtualSlop ${TAG#v} (release candidate)" --notes-file notes.md dist/*
+            else
+              gh release create "$TAG" --draft --verify-tag --title "VirtualSlop $VERSION" --notes-file notes.md dist/*
+            fi
+          fi
+          {
+            echo "### Draft release $TAG"
+            echo "Review it under Releases, then press **Publish release** (docs/RELEASING.md)."
+          } >>"$GITHUB_STEP_SUMMARY"

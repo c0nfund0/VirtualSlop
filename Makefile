@@ -267,6 +267,7 @@ test: all
 	./tests/test_log.sh
 	./tests/test_manager.sh
 	./tests/test_update.sh
+	./tests/test_release_tool.sh
 	./tests/test_bootdemo.sh
 	./tests/test_linux_boot.sh
 	./tests/test_vdi.sh
