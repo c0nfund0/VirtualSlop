@@ -15,6 +15,7 @@
 #define IDD_SNAPS       111   /* the Snapshots window (manager_snap_win.h) */
 #define IDD_SNAPTAKE    112
 #define IDD_CAPTS       113   /* the Captures window (manager_capt_win.h) */
+#define IDD_CAPTREN     114
 
 /* main window */
 #define IDC_LIST        1000
@@ -203,6 +204,9 @@
 /* captures (manager_capt_win.h) */
 #define IDC_CA_LIST     1960
 #define IDC_CA_OPEN     1961
+#define IDC_CA_RENAME   1962
+#define IDC_CA_DELETE   1963
 #define IDC_CA_FOLDER   1964
 #define IDC_CA_REFRESH  1965
 #define IDC_CA_STATUS   1966
+#define IDC_CA_NAME     1967

@@ -361,9 +361,23 @@ BEGIN
     CONTROL         "", IDC_CA_LIST, "SysListView32", LVS_REPORT | LVS_OWNERDATA | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 7, 7, 406, 200
     LTEXT           "", IDC_CA_STATUS, 7, 212, 406, 20, SS_NOPREFIX
     PUSHBUTTON      "&Open", IDC_CA_OPEN, 7, 239, 55, 14
-    PUSHBUTTON      "Show in &folder", IDC_CA_FOLDER, 66, 239, 64, 14
-    PUSHBUTTON      "&Refresh", IDC_CA_REFRESH, 134, 239, 50, 14
+    PUSHBUTTON      "Re&name...", IDC_CA_RENAME, 66, 239, 55, 14
+    PUSHBUTTON      "&Delete...", IDC_CA_DELETE, 125, 239, 55, 14
+    PUSHBUTTON      "Show in &folder", IDC_CA_FOLDER, 184, 239, 64, 14
+    PUSHBUTTON      "&Refresh", IDC_CA_REFRESH, 252, 239, 50, 14
     PUSHBUTTON      "Close", IDCANCEL, 358, 239, 55, 14
+END
+
+IDD_CAPTREN DIALOGEX 0, 0, 260, 76
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Rename"
+FONT 9, "Segoe UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "&New name:", -1, 7, 9, 50, 8
+    EDITTEXT        IDC_CA_NAME, 60, 7, 193, 14, ES_AUTOHSCROLL
+    LTEXT           "The extension stays; a name that is already taken is refused.", -1, 7, 28, 246, 18, SS_NOPREFIX
+    DEFPUSHBUTTON   "Rename", IDOK, 147, 55, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 203, 55, 50, 14
 END
 
 #define VI_DESCRIPTION "VirtualSlop VM Manager"

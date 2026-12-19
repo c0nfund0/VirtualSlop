@@ -1231,6 +1231,40 @@ and timing; it cannot start, stop or name a recording. The rules:
   falls back to AVI, a later one stops the recording with its reason.
 Tests: `tests/test_record.sh` (also under TSan), `tests/test_record_linux.sh`.
 
+**vslop-manager's Captures window** (`src/manager_capt_win.h`, 0.3)
+lists, opens, renames and deletes the files in a VM's capture folder.
+Attacker: whoever can write into that folder (the VM's process, which
+saves there; any program running as the user). The folder itself is the
+owner's (`capture-dir` in vm.cfg or the extra options, else the VM's
+`screenshots`). The limits:
+- Names: a file is listed only if `capt_name_ok()` (`src/manager_capt.h`)
+  takes its name: valid UTF-8 (WC_ERR_INVALID_CHARS), at most 200 bytes,
+  no C0/DEL/C1 controls, no bidirectional marks or overrides (a name that
+  would read as another extension), no separators or `..`, no device
+  name, and one of .png .jpg .jpeg .mp4 .avi. Every path is the folder
+  plus such a name, built by the manager; names are shown in list cells
+  and message boxes (no terminal, no format strings).
+- Links: directories, reparse points and devices are not listed. Each
+  action opens the file with `FILE_FLAG_OPEN_REPARSE_POINT` and checks it
+  is a plain disk file. Rename renames that handle
+  (`SetFileInformationByHandle(FileRenameInfo)`, never replacing); a
+  thumbnail is decoded from that handle. Delete passes the path to
+  `SHFileOperationW` (Recycle Bin, `FOF_WANTNUKEWARNING`) right after the
+  check: a file swapped for a link in between is recycled as the link,
+  never its target.
+- Bounds: 10000 files listed, 100000 entries looked at; thumbnails only
+  for files up to 64 MB and pictures up to 16384 pixels a side and 64
+  megapixels, at most 200 kept. Pictures are decoded by Windows' WIC
+  codecs in the manager's process (what Explorer does for the same
+  folder); videos are never decoded.
+- Open uses ShellExecute's "open" on that path: the program Windows has
+  for the extension, which the listing limits to pictures and videos.
+Tests: `tests/test_manager.sh` (the name rules with hostile names; the
+`--selftest` under Wine: hostile and unlisted entries, a broken and an
+oversized picture, rename refusals, a delete). Not run on Windows, so a
+real symbolic link in the folder has not been tried (Wine cannot make
+one).
+
 ## vslop-manager's update check and the release workflows (2026-12-19)
 
 The update check (`src/manager_update.h`, logic in

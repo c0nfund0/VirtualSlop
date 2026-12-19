@@ -12,6 +12,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+- vslop-manager: a **Captures** window (toolbar button) lists the
+  selected VM's screenshots and recordings (its capture folder) with
+  thumbnails, kind, date and size, newest first, and opens, renames
+  (the extension stays; a taken name is refused) and deletes them (to the
+  Recycle Bin), or shows one in Explorer. Names from the folder are
+  treated as untrusted (SECURITY.md "Screenshots and recording"). Run
+  under Wine only; never on Windows.
+
 ## [0.2.1] - 2026-12-19
 
 Security release: fixes for 24 of the 25 findings of the independent 0.2.0
