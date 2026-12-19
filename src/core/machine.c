@@ -3,6 +3,7 @@
 #include "core/machine.h"
 #include "core/vm_crash.h"
 #include "core/options.h"
+#include "core/profile.h"
 #include "disk/disk_guard.h"
 #include "disk/disk_vdi.h"
 #include "disk/drives.h"
@@ -51,6 +52,11 @@ void machine_open_disks(void)
     drives_open();        /* -drive (disk/drives.h): after -hda and -cdrom, which it does not replace */
     disk_guard_start();   /* -disk-reserve: a note if a drive is already below it */
     if (vdi_snapshot && !vdi_snapshot_used) die("-vbox-snapshot needs the VM's .vbox file as the disk (-hda MyVM.vbox)");
+    /* the default TPM: UEFI firmware and a hard disk, no -tpm (-profile
+     * secure: only with -tpm, the TPM is an emulated device) */
+    if (o->bios && o->hda && !g_profile_secure)
+        tpm_default(o->hda, vdi_snapshot ? "-vbox-snapshot: the disk's writes stay in memory, so would the TPM's"
+                            : hd.ro ? "the disk is opened read-only" : NULL);
 }
 
 /* ------------------------------------------------------- device table */

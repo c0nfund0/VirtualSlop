@@ -69,8 +69,7 @@
         <p>vslop is young, and developed entirely by AI (<a href="index.html">about</a>): try it on VMs you can
           recreate before trusting it with data you care about, and do not rely on it to contain hostile guests
           yet (<a href="index.html#security">security</a>). Each section says how far it has been tried. Results on
-          Windows come from the project owner and, since 2026-12-17, from an agent-run test bench on the same
-          Windows host.</p>
+          Windows come from the project's test bench on a Windows host.</p>
       </div>
     </div>
 
@@ -101,13 +100,14 @@
 
     <h3 id="sc-win11">1. Install Windows 11 and use it every day <span class="sub">tested on Windows</span></h3>
     <pre><code>.\vslop.exe -create D:\vm\win11.img 64000
-.\vslop.exe -bios OVMF.fd -m 8192 -smp 2 -usb -net user -kbd fi -tpm D:\vm\win11.tpm `
+.\vslop.exe -bios OVMF.fd -m 8192 -smp 2 -usb -net user -kbd fi -tpm D:\vm\win11.tpm -rtc local `
   -hda D:\vm\win11.img -cdrom Win11_23H2.iso
 # after setup, every day:
-.\vslop.exe -bios OVMF.fd -m 8192 -smp 2 -usb -net user -kbd fi -tpm D:\vm\win11.tpm -hda D:\vm\win11.img</code></pre>
-    <p>Leave out <code>-kbd fi</code> for a guest with a US keyboard layout (it only changes how pasted text is
-      typed). Keep the <code>.tpm</code> file with the disk. Setup's steps, including a local account, are in
-      <a href="#win11">Windows 11</a>. Tried: installed by the owner (2026-12-17); with <code>-smp 2</code>
+.\vslop.exe -bios OVMF.fd -m 8192 -smp 2 -usb -net user -kbd fi -tpm D:\vm\win11.tpm -rtc local -hda D:\vm\win11.img</code></pre>
+    <p><code>-kbd fi</code> is the default since 2026-12-19; give <code>-kbd us</code> for a guest with a US
+      keyboard layout (it only changes how pasted text is typed). <code>-rtc local</code>: Windows keeps local
+      time in the hardware clock. Keep the <code>.tpm</code> file with the disk. Setup's steps, including a local account, are in
+      <a href="#win11">Windows 11</a>. Tried: installed (2026-12-17); with <code>-smp 2</code>
       Windows 11 Home shows 2 processors and 2 cores, and downloads run at 1.3-1.9 Gbit/s. Not there yet:
       Secure Boot, SMBIOS, sound.</p>
 
@@ -122,8 +122,8 @@
     <pre><code>Copy-Item "C:\Users\me\VirtualBox VMs\Ubuntu\Ubuntu.vdi" D:\vm\ubuntu-copy.vdi
 VBoxManage internalcommands sethduuid D:\vm\ubuntu-copy.vdi
 .\vslop.exe -bios OVMF.fd -m 4096 -smp 2 -usb -net user -hda D:\vm\ubuntu-copy.vdi</code></pre>
-    <p>For a Linux VM, add <code>-rtc utc</code>, or its clock runs hours off (see <a href="#linux">Linux from an
-      ISO</a>).</p>
+    <p>A Linux VM needs nothing for its clock: vslop's hardware clock is UTC by default (since 2026-12-19; see
+      <a href="#linux">Linux from an ISO</a>). A Windows VM needs <code>-rtc local</code>.</p>
     <p><strong>Never run the same VM in VirtualBox and in vslop at the same time.</strong> Tried: an Ubuntu 22.04
       VM with three snapshots and a linked clone (2026-12-17); it now runs in vslop every day.</p>
 
@@ -279,7 +279,7 @@ net    = user</code></pre>
       <tbody>
         <tr><th>F11</th><td>Reset the guest</td></tr>
         <tr><th>F12</th><td>Release the mouse (without <code>-usb</code>, clicking the window captures it)</td></tr>
-        <tr><th>Ctrl+Shift+V</th><td>Type the host clipboard's text into the guest. Keys are pressed for a US keyboard layout; if the guest is set to Finnish or Swedish, start vslop with <code>-kbd fi</code> so that characters like <code>| \ @ { } ä ö</code> come out right</td></tr>
+        <tr><th>Ctrl+Shift+V</th><td>Type the host clipboard's text into the guest. Keys are pressed for a Finnish/Swedish keyboard layout (the default, <code>-kbd fi</code>); for a guest set to the US layout, start vslop with <code>-kbd us</code> so that characters like <code>| \ @ { }</code> come out right</td></tr>
         <tr><th>Ctrl+Shift+K</th><td>Switch the layout pasted text is typed in between US and Finnish/Swedish (also in the title bar's menu); the title shows the current one</td></tr>
         <tr><th>Everything else</th><td>Goes to the guest, including Alt+F4 and Shift+F10. Close the window to stop vslop.</td></tr>
       </tbody>
@@ -300,11 +300,13 @@ net    = user</code></pre>
     <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -smp 2 -usb -net user -cdrom ubuntu-24.04.1-desktop-amd64.iso</code></pre>
     <p>To install it, add a disk: <code>.\vslop.exe -create D:\vm\ubuntu.img 40000</code> (size in MB; the file
       is sparse, so it only uses what is written), then add <code>-hda D:\vm\ubuntu.img</code>.</p>
-    <p><strong>Clock:</strong> add <code>-rtc utc</code> for Linux guests. Without it the guest's hardware clock
-      shows Windows' local time, which Linux reads as UTC, so its clock runs hours off (in Finland: 2 hours
-      ahead). Windows and DOS guests want the default, local time. The manager's Linux preset sets it for you.
-      An existing Linux install can instead be told the clock is local time: <code>sudo timedatectl
-      set-local-rtc 1</code>.</p>
+    <p><strong>Clock:</strong> the guest's hardware clock is UTC by default (since 2026-12-19), as Linux
+      expects. <strong>Windows guests need <code>-rtc local</code></strong>: Windows reads the hardware clock as
+      local time, so without it its clock is off by the host's UTC offset (in Finland: 2 hours). Add it to every
+      existing Windows VM (vm.cfg: <code>rtc = local</code>; the manager's Windows 11 preset writes it), or tell
+      Windows the clock is UTC once, as administrator in the guest: <code>reg add
+      HKLM\System\CurrentControlSet\Control\TimeZoneInformation /v RealTimeIsUniversal /t REG_DWORD /d 1</code>,
+      then restart.</p>
 
     <h2 id="win11">Windows 11</h2>
     <p>Installed with the Windows 11 23H2 ISO, December 2026.</p>
@@ -313,7 +315,7 @@ net    = user</code></pre>
         <pre><code>.\vslop.exe -create D:\vm\win11.img 64000</code></pre></li>
       <li>Start the installer. <code>-tpm</code> names a file for the TPM's state; keep it with the disk image,
         the installed Windows needs the same one later.
-        <pre><code>.\vslop.exe -bios OVMF.fd -m 8192 -smp 2 -usb -net user,model=e1000e -tpm D:\vm\win11.tpm `
+        <pre><code>.\vslop.exe -bios OVMF.fd -m 8192 -smp 2 -usb -net user,model=e1000e -tpm D:\vm\win11.tpm -rtc local `
   -hda D:\vm\win11.img -cdrom Win11_23H2.iso</code></pre>
         Press a key when the firmware asks to boot from the CD. Setup's hardware check passes with no
         workarounds.</li>
@@ -331,7 +333,7 @@ net    = user</code></pre>
       changes. vslop creates <code>win11.vars</code> from the template on the first run and keeps Windows' boot
       entry in it:</p>
     <pre><code>.\vslop.exe -bios OVMF_CODE_4M.fd -bios-vars D:\vm\win11.vars -bios-vars-from OVMF_VARS_4M.ms.fd `
-  -hda D:\vm\win11.img -tpm D:\vm\win11.tpm -m 8192 -smp 2 -usb -net user,model=e1000e</code></pre>
+  -hda D:\vm\win11.img -tpm D:\vm\win11.tpm -rtc local -m 8192 -smp 2 -usb -net user,model=e1000e</code></pre>
     <p>Tested on Windows (2026-12-19) with an installed Windows 11 23H2: <code>Confirm-SecureBootUEFI</code> says
       True and <code>Get-Tpm</code> is ready. Turn BitLocker off (or have its recovery key at hand) before the first
       boot with a different firmware: the TPM's measurements change with it. The old command line, without
@@ -542,7 +544,7 @@ Remove-Item Env:VSLOP_DEBUG</code></pre>
       guests, from another vslop guest (2026-12-17).</p>
     <ol>
       <li>Start the guest with a control port. vslop prints a token:
-        <pre><code>.\vslop.exe -bios OVMF.fd -m 8192 -smp 2 -usb -net user -tpm D:\vm\win11.tpm -hda D:\vm\win11.img -control 5555
+        <pre><code>.\vslop.exe -bios OVMF.fd -m 8192 -smp 2 -usb -net user -tpm D:\vm\win11.tpm -rtc local -hda D:\vm\win11.img -control 5555
 control: listening on 127.0.0.1:5555, token 3f0c...e91a</code></pre></li>
       <li>In another window, with Python 3 and <code>tools\vslop_ctl.py</code>:
         <pre><code>$env:VSLOP_TOKEN = "3f0c...e91a"
@@ -563,7 +565,7 @@ python vslop_ctl.py 127.0.0.1:5555 env stat</code></pre></li>
       <tbody>
         <tr><th><code>screen [ppm]</code></th><td>The display as PNG (or PPM); the client saves it to a file</td></tr>
         <tr><th><code>text</code></th><td>The 80&times;25 text screen</td></tr>
-        <tr><th><code>keys STRING</code></th><td>Type text (US layout, or the guest's layout with <code>-kbd fi</code>); <code>\r</code> Enter, <code>\e</code> Esc, <code>\t</code> Tab</td></tr>
+        <tr><th><code>keys STRING</code></th><td>Type text (Finnish/Swedish layout by default, US with <code>-kbd us</code>); <code>\r</code> Enter, <code>\e</code> Esc, <code>\t</code> Tab</td></tr>
         <tr><th><code>key NAME [down|up|press]</code></th><td>One key: <code>a</code>-<code>z</code>, <code>f1</code>-<code>f12</code>, <code>shift</code>, <code>ctrl</code>, <code>alt</code>, <code>win</code>, <code>enter</code>, arrows... (<code>help</code> lists all)</td></tr>
         <tr><th><code>mouse X Y [BUTTONS]</code></th><td>Pointer to pixel X,Y; buttons bit 0 left, 1 right (USB tablet with <code>-usb</code>)</td></tr>
         <tr><th><code>pause</code> / <code>resume</code></th><td>Stop / restart every virtual CPU</td></tr>

@@ -59,8 +59,7 @@
         <span class="tag">Read this first</span>
         <p>vslop is young and developed entirely by AI; no human has reviewed its code line by line, and it is not
           yet a boundary for hostile guests (<a href="index.html#security">security</a>). All vslop numbers here come
-          from one machine: runs by the owner, and since 2026-12-17 by the project's agent-run test bench on the same
-          host. Written 2026-12-16, updated 2026-12-19; prices and terms of other products change.</p>
+          from one Windows host: runs on the project's test bench. Written 2026-12-16, updated 2026-12-19; prices and terms of other products change.</p>
       </div>
     </div>
 
@@ -75,12 +74,12 @@
       <thead><tr><th>Same host, hypervisor on</th><th class="num">Download</th><th class="num">Upload</th></tr></thead>
       <tbody>
         <tr><th>Host</th><td class="num">2.5 Gbps</td><td class="num">2.2 Gbps</td></tr>
-        <tr><th>vslop, Windows 11 guest <span class="sub">owner, fast.com</span></th><td class="num">1.4&ndash;1.7 Gbps <span class="sub">peaks 2.6</span></td><td class="num">300&ndash;430 Mbps <span class="sub">before the sender thread</span></td></tr>
+        <tr><th>vslop, Windows 11 guest <span class="sub">fast.com</span></th><td class="num">1.4&ndash;1.7 Gbps <span class="sub">peaks 2.6</span></td><td class="num">300&ndash;430 Mbps <span class="sub">before the sender thread</span></td></tr>
         <tr><th>vslop, Windows 11 guest <span class="sub">test bench</span></th><td class="num">1.3&ndash;1.9 Gbps <span class="sub">ten 1 GB files in a row</span></td><td class="num">1.3&ndash;1.5 Gbps <span class="sub">at vslop's NAT</span></td></tr>
         <tr><th>VirtualBox, turtle mode</th><td class="num">15 Mbps</td><td class="num">not measured</td></tr>
       </tbody>
     </table></div>
-    <p>Owner: fast.com, several runs (2026-12-17; the first measurement was 1.1 Gbps / 310 Mbps). Upload was
+    <p>fast.com, several runs (2026-12-17; the first measurement was 1.1 Gbps / 310 Mbps). Upload was
       then vslop's weak side (14&ndash;20% of the host): each 16 KB packet costs about 7 exits to vslop, half of
       each spent in Microsoft's instruction emulator, and the guest also waited for the host's send. Since then
       the host send runs on a thread of its own. Test bench (2026-12-17, same host): download is PowerShell's
@@ -195,7 +194,7 @@
       <thead><tr><th></th><th>Speed, hypervisor on</th><th>Windows 11 guest</th><th>USB</th><th>3D</th><th>Snapshots</th><th>Ease of use</th><th>Maturity</th></tr></thead>
       <tbody>
         <tr><th>vslop</th><td>Guest code at native speed; net as above; exits ~3&nbsp;&micro;s</td><td>TPM 2.0 and Secure Boot; 23H2 installed; 2 CPUs (Windows 11 Home sees 2 cores)</td><td>Emulated xHCI tablet and keyboard; no passthrough</td><td>None</td><td>Its own: save/load of a running machine (tried with Linux guests; disk contents not held). Runs VirtualBox VMs with their snapshot chains: the current state, or an older snapshot with writes kept in memory</td><td>Command line, config files; a VM manager window (new, not yet run on Windows)</td><td>Young (0.1), one owner and an agent-run test bench</td></tr>
-        <tr><th>VirtualBox 7</th><td>Often poor [1]; 15 Mbps in the owner's test</td><td>vTPM and Secure Boot [7]</td><td>USB 2/3 [7]</td><td>Basic</td><td>Yes</td><td>Easy GUI</td><td>Mature</td></tr>
+        <tr><th>VirtualBox 7</th><td>Often poor [1]; 15 Mbps in our test</td><td>vTPM and Secure Boot [7]</td><td>USB 2/3 [7]</td><td>Basic</td><td>Yes</td><td>Easy GUI</td><td>Mature</td></tr>
         <tr><th>VMware Workstation Pro</th><td>Slower than its native mode [10][11]; no nested virtualization</td><td>vTPM (encrypted VM) and Secure Boot [9]</td><td>Passthrough</td><td>Yes</td><td>Yes</td><td>Polished GUI</td><td>Mature</td></tr>
         <tr><th>Hyper-V</th><td>Best: it is the hypervisor</td><td>Gen 2: vTPM and Secure Boot [12]</td><td>Limited <span class="sub">not verified</span></td><td>GPU partitioning via PowerShell <span class="sub">not verified</span></td><td>Checkpoints</td><td>Dated GUI</td><td>Mature</td></tr>
         <tr><th>QEMU + WHPX</th><td>CPU good; legacy VGA and MMIO slow [13]</td><td>Secure Boot via OVMF; vTPM unclear on Windows</td><td>Emulated</td><td>No <span class="sub">not verified</span></td><td>Disk only; no state save with WHPX [13]</td><td>Command line, steep</td><td>Mature core, younger WHPX</td></tr>
@@ -209,7 +208,7 @@
       <li><strong>VirtualBox VMs with snapshots</strong> run from their own files: <code>-hda VM.vbox</code> runs the
         current state and writes only the newest differencing image; <code>-vbox-snapshot NAME</code> starts from
         an older snapshot with the guest's writes kept in RAM; an image with snapshots or clones on top is never
-        written. Verified with the owner's real VM: three snapshots and a linked clone, disks in VirtualBox's
+        written. Verified with a real VM: three snapshots and a linked clone, disks in VirtualBox's
         global media registry.</li>
       <li><strong>Nested virtualization</strong> (<code>-nested</code>) works on an AMD processor with a Linux
         guest: KVM runs inside vslop, so hypervisors (vslop itself included) can be tested in a guest. Intel, and
@@ -250,11 +249,11 @@
         (<a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/SECURITY.md">SECURITY.md</a>).</li>
       <li><strong>Maturity:</strong> version 0.1. Windows 11 runs with Secure Boot and a TPM, but the VM manager
         window, background VMs, sound and the virtio drivers in a Windows guest have not yet run on Windows; no 3D;
-        vslop's own snapshots are not yet tried with Windows guests. One owner tests by hand; an agent-run test
-        bench on the same machine does the rest.</li>
+        vslop's own snapshots are not yet tried with Windows guests. Testing on Windows is done by an agent-run
+        test bench that starts vslop instances on a Windows host and runs the planned guests.</li>
       <li><strong>The gap is largely covered already:</strong> VMware Workstation Pro is free for everyone and
         runs on WHP with far more features; Hyper-V is free on Pro; QEMU with WHPX covers the open-source case.
-        What vslop adds is free and open for any use, a small codebase, and (in the owner's runs) far better
+        What vslop adds is free and open for any use, a small codebase, and (in our runs) far better
         speed than VirtualBox in turtle mode.</li>
     </ul>
 

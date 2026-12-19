@@ -73,6 +73,44 @@ moves those lines under a new version heading (docs/RELEASING.md).
   Same protocol: older clients work unchanged.
 
 ### Changed
+- **New defaults (owner, 2026-12-19); what to do on existing VMs:**
+  - **`-rtc utc` is the default** (was local time). **Windows guests need
+    `-rtc local`** (`rtc = local` in vm.cfg) or their clock is off by the
+    host's UTC offset - add it to every existing Windows VM, or set
+    RealTimeIsUniversal in the guest (docs/USAGE.md "Defaults"). vslop-manager
+    writes `rtc = local` into new Windows 11 VMs and VMs imported from
+    VirtualBox with a TPM; vslop_mgr.py forces nothing.
+  - **`-kbd fi` is the default** (was us): text typed through Ctrl+Shift+V
+    and the control port's `keys` uses the Finnish/Swedish layout. `-kbd
+    us` for a US guest. (`-keys` on the Linux build is unchanged: US.)
+  - **Nested virtualization is on by default**; `-nested off` (`nested =
+    off`) turns it off, `-nested [on]` asks for it explicitly. Off with a
+    note under `-noapic`, `-profile secure` (which now accepts `-nested
+    off` and refuses only `-nested [on]`), on a Windows that refuses the
+    partition property or `WHvSetupPartition` with it (vslop retries
+    without), and on a KVM host with `nested=0`; an explicit `-nested` keeps
+    the old errors. The control port's `snapshot save` is refused while a
+    CPU has VMX (CR4.VMXE) or SVM (EFER.SVME) on, since the state of a
+    hypervisor in the guest is not saved (`tests/test_defaults_linux.sh`).
+    A Windows guest may now turn on VBS / Hyper-V by itself; `-nested off`
+    if that is not wanted.
+  - **The guest agent's port is on by default** (virtio-serial 00:06.0,
+    before: only with `-agent` or `-guest-tools`); `-agent off` (`agent =
+    off`), `-noagent` still works; the last of them wins. `-profile secure`
+    unchanged (only with `-agent`); `-agent-clip`/`-agent-files` defaults
+    unchanged (both). Snapshots saved before this do not load into a VM
+    that now has the port (device mismatch): `-agent off` for those.
+  - **A default TPM with `-bios` and `-hda`**: without `-tpm` the state is
+    kept in the disk's name + `.tpm` (`win11.img.tpm`, `DEV.vbox.tpm`),
+    created owner-only. `-tpm none` (`tpm = none`) for none. Not for a
+    read-only disk or `-vbox-snapshot` (a note), not under `-profile
+    secure`, and a build without libtpms only notes it. A UEFI VM that had
+    no TPM now gets one, and its snapshots taken without one do not load.
+    vslop-manager shows the default in Settings (unticking writes `tpm =
+    none`); vslop_mgr.py checks the default file like a `-tpm FILE` and
+    passes `-tpm none` where that path would not be allowed.
+  - `-config`: `nested = off` and `agent = off` mean `-nested off` / `-agent
+    off` (they used to drop the line); `tpm = none` is the word, not a file.
 - Documentation: README.md is now an overview (features with where each
   has run, requirements, quick start, roadmap, contributing, security,
   licence) with a note that the project is developed by AI; the option

@@ -98,7 +98,7 @@ int snap_dev_check(void)
  * whose section came after SNAP_VERSION 5's set is optional: `needed`
  * says, for a snapshot without it, why this machine cannot take that
  * snapshot (NULL: it can). */
-static const char *need_vser(void) { return g_vser ? "the snapshot was taken without -agent; this machine has it" : NULL; }
+static const char *need_vser(void) { return g_vser ? "the snapshot was taken without the agent's port; this machine has it (on by default since 2026-12-19: -agent off)" : NULL; }
 static const char *need_vin(void) { return g_vinput ? "the snapshot was taken without -virtio-input; this machine has it" : NULL; }
 static const char *need_vblk(void)
 {

@@ -18,7 +18,9 @@
  * may keep its dash ("-usb", "--usb"). "#" starts a comment, but only at the
  * start of a line, so values (paths) may hold "#", spaces and any UTF-8.
  * A value in double quotes keeps leading and trailing spaces; there are no
- * escapes. A switch may say "= on" / "= off" (also yes/no, true/false, 1/0).
+ * escapes. A switch may say "= on" / "= off" (also yes/no, true/false, 1/0);
+ * for one that is on by default (nested, agent) "= off" turns it off.
+ * "tpm = none" is -tpm none (no TPM), not a file.
  * "name" and "os" describe the VM for the manager and are ignored here.
  *
  * Format 2 (docs/VM_FORMAT.md, 2026-12-19) adds, for one VM folder with
@@ -58,7 +60,9 @@
 #define CFG_MAX_ITEMS 256
 #define CFG_MAX_KEY   31
 
-/* CFG_AUDIO: "audio" alone (or = on) is the switch -audio, "audio = off"
+/* CFG_ONOFF: a switch that is on by default (nested, agent): "key" or
+ * "key = on" is -key, "key = off" is "-key off".
+ * CFG_AUDIO: "audio" alone (or = on) is the switch -audio, "audio = off"
  * leaves it out, any other value is -audio's sink (wav:FILE: FILE is a path).
  * CFG_GONE: a key older files may still have, for an option that no longer
  * exists; read and ignored with a one-line note on stderr, so the VM still
@@ -67,7 +71,7 @@
  * CFG_FORMAT_MAX: refused, the file needs a newer vslop); CFG_DRIVE "disk"
  * lines become -drive with the file made relative to the folder; CFG_NET
  * "net" lines: the first is -net, each further one -nic (one card each). */
-enum { CFG_FLAG, CFG_VALUE, CFG_PATH, CFG_SHARE, CFG_INFO, CFG_AUDIO, CFG_GONE, CFG_FORMAT, CFG_DRIVE, CFG_NET };
+enum { CFG_FLAG, CFG_VALUE, CFG_PATH, CFG_SHARE, CFG_INFO, CFG_AUDIO, CFG_GONE, CFG_ONOFF, CFG_FORMAT, CFG_DRIVE, CFG_NET };
 #define CFG_FORMAT_MAX 2
 typedef struct { const char *key; int kind; } CfgOpt;
 static const CfgOpt cfg_opts[] = {
@@ -78,11 +82,11 @@ static const CfgOpt cfg_opts[] = {
     { "kbd", CFG_VALUE },    { "rtc", CFG_VALUE },    { "vga", CFG_VALUE },    { "uuid", CFG_VALUE },
     { "control", CFG_VALUE },{ "serial", CFG_VALUE },
     { "accel", CFG_VALUE },  { "display", CFG_VALUE },{ "close", CFG_VALUE },   { "share", CFG_SHARE },
-    { "usb", CFG_FLAG },     { "nested", CFG_FLAG },  { "ahci", CFG_FLAG },
+    { "usb", CFG_FLAG },     { "nested", CFG_ONOFF }, { "ahci", CFG_FLAG },
     { "ide", CFG_FLAG },     { "noapic", CFG_FLAG },  { "nofast", CFG_FLAG },
     { "gditext", CFG_FLAG }, { "guest-tools", CFG_PATH },
     { "werror", CFG_VALUE }, { "disk-reserve", CFG_VALUE }, { "on-crash", CFG_VALUE }, { "hd-bus", CFG_VALUE }, { "sandbox", CFG_GONE },
-    { "agent", CFG_FLAG },   { "noagent", CFG_FLAG }, { "agent-dir", CFG_PATH },
+    { "agent", CFG_ONOFF },  { "noagent", CFG_FLAG }, { "agent-dir", CFG_PATH },
     { "agent-clip", CFG_VALUE }, { "agent-files", CFG_VALUE },
     { "virtio-input", CFG_FLAG }, { "virtio-blk-empty", CFG_FLAG }, { "profile", CFG_VALUE },
     { "audio", CFG_AUDIO },

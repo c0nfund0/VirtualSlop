@@ -66,7 +66,13 @@ static void good_files(void)
     EXPECT("vm.cfg", "guest-tools = -m\nhda = -x.img\n", "-guest-tools|./-m|-hda|./-x.img");
     EXPECT("vm.cfg", "share = t=-d\n", "-share|t=./-d");
     /* switches with on/off */
-    EXPECT("vm.cfg", "usb = on\nnested = off\nnoapic = yes\nide = 0\n", "-usb|-noapic");
+    EXPECT("vm.cfg", "usb = on\nnoapic = yes\nide = 0\n", "-usb|-noapic");
+    /* switches that are on by default (nested, agent): = off is "-key off" */
+    EXPECT("vm.cfg", "nested = off\nagent = no\n", "-nested|off|-agent|off");
+    EXPECT("vm.cfg", "nested\nagent = on\nnested = 1\n", "-nested|-agent|-nested");
+    /* tpm = none: the word, not a file in the config's folder */
+    EXPECT("/v/vm.cfg", "tpm = none\n", "-tpm|none");
+    EXPECT("/v/vm.cfg", "tpm = none.tpm\n", "-tpm|/v/none.tpm");
     /* share: the folder part is a path */
     EXPECT("/v/vm.cfg", "share = home=shared,ro\nshare = t=/abs\n", "-share|home=/v/shared,ro|-share|t=/abs");
     EXPECT("/v/vm.cfg", "share = h=sh,a,reserve=64,ro\n", "-share|h=/v/sh,a,reserve=64,ro");
@@ -91,7 +97,7 @@ static void good_files(void)
     /* every key the table has is accepted */
     for (size_t i = 0; i < sizeof cfg_opts / sizeof cfg_opts[0]; i++) {
         char t[64];
-        snprintf(t, sizeof t, "%s%s\n", cfg_opts[i].key, cfg_opts[i].kind == CFG_FLAG ? "" : cfg_opts[i].kind == CFG_SHARE ? " = a=b" : cfg_opts[i].kind == CFG_FORMAT ? " = 2" : " = x");
+        snprintf(t, sizeof t, "%s%s\n", cfg_opts[i].key, (cfg_opts[i].kind == CFG_FLAG || cfg_opts[i].kind == CFG_ONOFF) ? "" : cfg_opts[i].kind == CFG_SHARE ? " = a=b" : cfg_opts[i].kind == CFG_FORMAT ? " = 2" : " = x");
         const char *got = run("vm.cfg", t);
         CHECK(strncmp(got, "ERR", 3), "key %s refused: %s", cfg_opts[i].key, got);
     }

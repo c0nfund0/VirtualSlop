@@ -135,7 +135,8 @@ Run on Windows + WHP (owner-run, 2026-12-17):
   above 4 GB that stopped all USB interrupts (tests/test_xhci.sh).
 - The new text-mode renderer (built-in VGA font) looks right; the control
   port's screenshot works from another guest through 10.0.2.2.
-- Paste for a Finnish guest: `-kbd fi` (a US guest needs none).
+- Paste for a Finnish guest: `-kbd fi` (the default since 2026-12-19; a US
+  guest needs `-kbd us`).
 - From the stable instance (2026-12-17, agent-run through vslop_mgr.py and
   the control port; nothing pushed to the owner's console):
   - Windows 11 Home ran on ONE CPU with -smp 2 on every earlier run: WHP's
@@ -216,7 +217,10 @@ Device status in one line each (Linux/KVM):
   applies the Alt/Ctrl key-word convention (fixed 2026-12-17); no mouse
   movement through it yet.
 - COM1: transmit, receive and interrupts.
-- CMOS/RTC: works for Linux; reports host local time (docs/QUESTIONS.md 9).
+- CMOS/RTC: works for Linux; reports UTC by default since 2026-12-19
+  (owner's decision; before: host local time, docs/QUESTIONS.md 9);
+  Windows guests need `-rtc local` (vslop-manager's Windows 11 preset
+  writes it; existing Windows VMs must add it).
 - VGA CRT controller: display start and cursor (Linux text console).
 - PCI config space with i440FX/PIIX3 and a PIIX3 IDE controller
   (`src/dev/dev_pci.c`); ATA disk + ATAPI CD on it (`src/dev/dev_ata.c`), PIO and
@@ -402,7 +406,14 @@ Device status in one line each (Linux/KVM):
   WHP after several fast.com runs in a row. Cause: the NAT's missing
   zero-window probe (above). If a network stall comes back:
   `VSLOP_DEBUG=stat,net` and the control port's `stat`/`regs`.
-- TPM 2.0 (`-tpm FILE`): CRB at FED40000h (`src/dev/dev_tpm.c`) with libtpms
+- TPM 2.0 (`-tpm FILE`; **by default since 2026-12-19 with `-bios` and a
+  writable `-hda`: DISK.tpm**, `tpm_default()` called from
+  `machine_open_disks()`; `-tpm none` / `tpm = none` for none; not for a
+  read-only disk or `-vbox-snapshot` (note), not under `-profile secure`;
+  a build without libtpms notes it. vslop-manager's `mgr_tpm_file()`,
+  vslop_mgr.py's `default_tpm()`. KVM: `tests/test_defaults_linux.sh`
+  (Ubuntu's kernel + OVMF: file made 0600, tpm0; `-tpm none`; read-only
+  disk)): CRB at FED40000h (`src/dev/dev_tpm.c`) with libtpms
   behind it (commands on a worker thread off the device lock since WP-J,
   2026-12-19; START reads 1 until done), ACPI `TPM2` + DSDT `MSFT0101`, permanent state in FILE. Only in
   builds linked with libtpms + OpenSSL 3 (then GPLv3, README.md); Linux:
@@ -545,6 +556,24 @@ Device status in one line each (Linux/KVM):
   `tools/nested_check.sh`. **Never run on WHP or KVM** (no `/dev/kvm` here
   when written). Without `-nested`, KVM guests no longer see the host's
   VMX/SVM (before, they did when the host had nested=1).
+  **On by default since 2026-12-19 (owner's decision):** `-nested off`
+  (config `nested = off`, a CFG_ONOFF key) turns it off; `vm_opts.nested_opt`
+  records what was said, `nested_default()` in `src/core/options.c` decides:
+  off with a note under `-noapic` and `-profile secure` (explicit `-nested`
+  there: an error; the profile accepts `-nested off`). WHP: a refused
+  partition property or a failed `WHvSetupPartition` with it -> a note and
+  a partition without it (`vm_create()` starts over); with an explicit
+  `-nested` the old errors. KVM: a host with nested=0 -> a note. Snapshots:
+  vslop does not save KVM_GET_NESTED_STATE (and WHP has no such call), so
+  `snapshot save` is refused while a CPU has CR4.VMXE or EFER.SVME on
+  (`snap_virt_refused()` in `src/core/vslop_snap.c`; unit test in
+  `tests/test_snapshot.c`; on KVM `tests/test_defaults_linux.sh` with
+  `tests/nested_on.S`, which sets EFER.SVME on this AMD host: refused,
+  and with `-nested off` saved). The same script: Alpine sees `svm` in
+  /proc/cpuinfo with no options (this host's kvm_amd has nested=1).
+  **Not run on WHP**: the default-on fallbacks; a Windows guest may now
+  turn on VBS/Hyper-V by itself (slower, and snapshots refused while it
+  runs).
 - **No host access by default (2026-12-18, owner's decision, WP-A of
   docs/REVIEW_PLAN.md; SEC-011 fixed):** `-net user` now behaves as the
   old `-net user,nohost` (`src/net/net_nohost.c`: 10.0.2.2, 127/8 and
@@ -726,6 +755,12 @@ Device status in one line each (Linux/KVM):
   --selftest. **Never run on Windows** (dialog, icon, console hiding).
 - Guest agent (`-agent`, 2026-12-18, branch feature/guest-agent): clipboard
   (text) both ways and file transfer; design in docs/GUEST_AGENT.md.
+  **The port is on by default since 2026-12-19** (owner): `-agent off`
+  (config `agent = off`) or `-noagent`, the last word wins; not under
+  `-profile secure` unless `-agent`; `-agent-clip`/`-agent-files` still
+  default to both. With the sandbox, the default `vslop-transfer` folder
+  is made in the working folder at start (`agent_sandbox_dir()`).
+  `tests/test_defaults_linux.sh`: Alpine sees 1af4:1043 with no options.
   virtio-serial (virtio-console MULTIPORT, 00:06.0, 1AF4:1043, port 1
   "org.virtualslop.agent.0") in `src/dev/dev_virtio_serial.c`; protocol in
   `src/ctl/agent_proto.c` (shared with the guest program); host side in

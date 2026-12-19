@@ -462,12 +462,21 @@ void agent_init(const AgentCfg *cfg)
     vser_set_backend(&ag_backend);
 }
 
+/* on: -agent [on] was given (explicitly), off: -agent off / -noagent; the
+ * last one on the command line wins (a -config file's, then the command
+ * line's). Neither: on, except under -profile secure. */
 static struct { int on, off, clip, files, files_given; const char *dir; } ag_opts = { 0, 0, AGENT_BOTH, AGENT_BOTH, 0, NULL };
 int agent_opt(int argc, char **argv, int *i)
 {
     const char *a = argv[*i];
-    if (!strcmp(a, "-agent")) { ag_opts.on = 1; return 1; }
-    if (!strcmp(a, "-noagent")) { ag_opts.off = 1; return 1; }
+    if (!strcmp(a, "-agent")) {   /* -agent, -agent on, -agent off */
+        const char *v = *i + 1 < argc ? argv[*i + 1] : "";
+        int off = !strcmp(v, "off");
+        if (off || !strcmp(v, "on")) ++*i;
+        ag_opts.on = !off; ag_opts.off = off;
+        return 1;
+    }
+    if (!strcmp(a, "-noagent")) { ag_opts.on = 0; ag_opts.off = 1; return 1; }
     if (*i + 1 >= argc) return 0;
     if (!strcmp(a, "-agent-dir")) { ag_opts.dir = argv[++*i]; if (!*ag_opts.dir) die("-agent-dir: a folder"); return 1; }
     if (!strcmp(a, "-agent-clip") || !strcmp(a, "-agent-files")) {
@@ -479,8 +488,8 @@ int agent_opt(int argc, char **argv, int *i)
     return 0;
 }
 /* -profile secure (src/core/profile.c): the agent only when asked for with
- * -agent (not because of -guest-tools), and file transfer only with an
- * explicit -agent-files. 1 = file transfer was turned off by this. */
+ * -agent, and file transfer only with an explicit -agent-files. 1 = file
+ * transfer was turned off by this. */
 int agent_profile_secure(void)
 {
     if (!ag_opts.on) ag_opts.off = 1;
@@ -490,10 +499,10 @@ int agent_profile_secure(void)
 }
 void agent_setup(int guest_tools)
 {
-    if (ag_opts.on && ag_opts.off) die("-agent and -noagent: one or the other");
-    g_vser = ag_opts.on || (guest_tools && !ag_opts.off);
+    (void)guest_tools;   /* on by default since 2026-12-19, -guest-tools or not */
+    g_vser = !ag_opts.off;
     if (!g_vser) {
-        if (ag_opts.dir) fprintf(stderr, "vslop: -agent-dir has no effect without -agent (or -guest-tools)\n");
+        if (ag_opts.dir) fprintf(stderr, "vslop: -agent-dir has no effect with -agent off\n");
         return;
     }
     AgentCfg c = { ag_opts.dir, ag_opts.clip, ag_opts.files };
