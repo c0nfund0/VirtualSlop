@@ -139,6 +139,70 @@ WACL_MAYBE_UNUSED static int wacl_is_protected(const wchar_t *path)
     return p;
 }
 
+/* Does the volume holding `path` keep access lists (NTFS, ReFS; not FAT,
+ * exFAT)? 1 also when it cannot tell. */
+WACL_MAYBE_UNUSED static int wacl_volume_keeps_acls(const wchar_t *path)
+{
+    wchar_t vol[MAX_PATH + 1];
+    DWORD fl = 0;
+    if (!GetVolumePathNameW(path, vol, MAX_PATH) || !GetVolumeInformationW(vol, NULL, 0, NULL, NULL, &fl, NULL, 0)) return 1;
+    return (fl & FILE_PERSISTENT_ACLS) != 0;
+}
+
+/* Is `path` owned by another user's account (not this user, and not a
+ * group such as Administrators or SYSTEM)? An owner may always change the
+ * access list again, so a folder another user owns cannot be kept
+ * private. 1 = yes, its name in who; 0 = no, or the SID names no account
+ * (a user of an older Windows installation). */
+WACL_MAYBE_UNUSED static int wacl_owner_other_user(const wchar_t *path, char *who, size_t whon)
+{
+    PSECURITY_DESCRIPTOR sd = NULL;
+    PSID own = NULL, self = NULL;
+    int r = 0;
+    who[0] = 0;
+    if (GetNamedSecurityInfoW(path, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &own, NULL, NULL, NULL, &sd) || !own) goto out;
+    if (wacl_self_sid(&self) || EqualSid(own, self)) goto out;
+    {
+        wchar_t name[256], dom[256];
+        DWORD nl = 256, dl = 256;
+        SID_NAME_USE use;
+        if (LookupAccountSidW(NULL, own, name, &nl, dom, &dl, &use) && use == SidTypeUser) {
+            r = 1;
+            WideCharToMultiByte(CP_UTF8, 0, name, -1, who, (int)whon, NULL, NULL);
+            who[whon - 1] = 0;
+        }
+    }
+out:
+    if (self) LocalFree(self);
+    if (sd) LocalFree(sd);
+    return r;
+}
+
+/* A VM's folder before vslop runs what it holds (vm.cfg, manager.cfg),
+ * audit AUD-07: made owner-only if it is not yet (it inherits the
+ * library's list: a folder from an older manager, or one copied in); on a
+ * volume without access lists there is nothing to do. 1 = fine to use;
+ * 0 = refused, why in err: another user owns the folder, or its list
+ * could not be made private. sim_err: a Win32 error to act as if making
+ * it private had failed with (the manager's self-test), else 0. */
+WACL_MAYBE_UNUSED static int wacl_vm_dir_secure(const wchar_t *dir, DWORD sim_err, char *err, size_t errn)
+{
+    char who[256];
+    if (!wacl_volume_keeps_acls(dir)) return 1;
+    if (wacl_owner_other_user(dir, who, sizeof who)) {
+        snprintf(err, errn, "the VM's folder belongs to another user (%s), who could read its control token or change its settings; "
+                 "take ownership of the folder first", who);
+        return 0;
+    }
+    DWORD e = sim_err ? sim_err : wacl_is_protected(dir) ? 0 : wacl_make_private(dir, NULL, 1);
+    if (e && (sim_err || !wacl_is_protected(dir))) {
+        snprintf(err, errn, "the VM's folder cannot be made private (error %lu): other users might read its control token or "
+                 "change its settings", (unsigned long)e);
+        return 0;
+    }
+    return 1;
+}
+
 /* A file about to replace `from` (atomic save: write "X.new", rename over
  * X) gets the access list X has, if X has one of its own (protected): a
  * private file stays private across saves, and the service grants on it

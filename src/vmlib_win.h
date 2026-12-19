@@ -30,6 +30,7 @@
 #define VSLOP_VMLIB_WIN_H
 #include "ctl/vmlib.h"
 #include "attach_view_win.h"   /* the viewer (open) and the power button (stop) */
+#include "host/win_acl.h"     /* the VM's folder made private before a start (AUD-07) */
 
 #define VLW_PATH 2048
 #define VLW_U8   (VLW_PATH * 3)
@@ -186,6 +187,10 @@ static int vlw_spawn(const char *vmdir, const char *const *args, int n, const ch
     wchar_t exe[VLW_PATH], dir[VLW_PATH], logp[VLW_PATH], oldp[VLW_PATH], pidp[VLW_PATH], tmp[VLW_PATH + 8];
     if (!vmlib_cmdline(args, n, line, sizeof line) || !vlw_u2w(line, cmd, 32768)) { snprintf(err, errn, "the command line is too long"); return 0; }
     if (!vlw_u2w(args[0], exe, VLW_PATH) || !vlw_u2w(vmdir, dir, VLW_PATH)) { snprintf(err, errn, "a path is too long"); return 0; }
+    {   /* AUD-07: as vslop-manager's start: no other user may read the token or change the settings */
+        char why[600];
+        if (!wacl_vm_dir_secure(dir, 0, why, sizeof why)) { snprintf(err, errn, "%s", why); return 0; }
+    }
     vlw_join(logp, vmdir, L"console.log");
     vlw_join(oldp, vmdir, L"console.old.log");
     vlw_join(pidp, vmdir, L"running.pid");

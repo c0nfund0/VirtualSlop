@@ -948,6 +948,40 @@ static int mgr_service_grants(const MgrVm *vm, const char *vmdir, const char *ex
     return n;
 }
 
+/* service.grants (manager_service_win.h): what installing the service
+ * granted, one "<W|R><D|F> PATH" line each, so that removing it takes
+ * exactly those back. Read strictly (audit AUD-20): every line complete
+ * (ends in a newline), a known kind, an absolute path with no control
+ * characters, at most max lines. The count, or -1 with why in err (the
+ * remover then takes back what the VM's settings grant instead). */
+static int mgr_grants_parse(const char *b, size_t n, MgrGrant *g, int max, char *err, size_t errn)
+{
+    int k = 0, line = 0;
+    size_t i = 0;
+    while (i < n) {
+        line++;
+        const char *l = b + i, *e = (const char *)memchr(l, '\n', n - i);
+        if (!e) { snprintf(err, errn, "line %d does not end", line); return -1; }
+        size_t len = (size_t)(e - l);
+        i += len + 1;
+        if (len < 4 || (l[0] != 'W' && l[0] != 'R') || (l[1] != 'D' && l[1] != 'F') || l[2] != ' ') {
+            snprintf(err, errn, "line %d is not \"W|R D|F PATH\"", line);
+            return -1;
+        }
+        if (len - 3 >= MGR_PATH) { snprintf(err, errn, "line %d: the path is too long", line); return -1; }
+        for (size_t j = 3; j < len; j++)
+            if ((unsigned char)l[j] < 0x20 || l[j] == 0x7f) { snprintf(err, errn, "line %d: a control character in the path", line); return -1; }
+        if (k >= max) { snprintf(err, errn, "more than %d lines", max); return -1; }
+        memcpy(g[k].path, l + 3, len - 3);
+        g[k].path[len - 3] = 0;
+        if (!mgr_path_abs(g[k].path)) { snprintf(err, errn, "line %d: not an absolute path", line); return -1; }
+        g[k].write = l[0] == 'W';
+        g[k].dir = l[1] == 'D';
+        k++;
+    }
+    return k;
+}
+
 /* ------------------------------------------------------- VirtualBox */
 #define VBOX_MAX_FILE  (4u << 20)
 #define VBOX_MAX_ATTR  4096

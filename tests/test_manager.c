@@ -608,6 +608,31 @@ static void service_tests(void)
     snprintf(vm.bios, sizeof vm.bios, "C:\\fw\\OVMF.fd");
     mgr_other_set(&vm, "profile", "secure");
     CHECK(!mgr_tpm_file(&vm, tb, sizeof tb), "-profile secure: no default TPM");
+    {   /* AUD-20: service.grants is read strictly */
+        static const char good[] = "WD C:\\lib\\My VM\nRF C:\\fw\\OVMF.fd\nWF \\\\srv\\s\\d.img\n";
+        char e[200];
+        n = mgr_grants_parse(good, sizeof good - 1, g, 16, e, sizeof e);
+        CHECK(n == 3 && g[0].write && g[0].dir && !strcmp(g[0].path, "C:\\lib\\My VM") && !g[1].write && !g[1].dir &&
+              !strcmp(g[2].path, "\\\\srv\\s\\d.img") && g[2].write, "grants file read: %d", n);
+        CHECK(mgr_grants_parse("", 0, g, 16, e, sizeof e) == 0, "an empty grants file");
+        static const char *const bad[] = {
+            "WD C:\\x\nbogus line\n", "WD C:\\x",  "XD C:\\x\n", "WQ C:\\x\n", "WDC:\\x\n", "WD relative\\x\n",
+            "WD C:\\x\r\n", "WD C:\\a\tb\n", "WD \n", "\n",
+        };
+        for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++)
+            CHECK(mgr_grants_parse(bad[i], strlen(bad[i]), g, 16, e, sizeof e) < 0, "grants file refused: [%s]", bad[i]);
+        static const char nul[] = "WD C:\\a\0b\n";
+        CHECK(mgr_grants_parse(nul, sizeof nul - 1, g, 16, e, sizeof e) < 0, "a NUL in a grants path");
+        static char many[40 * 8];
+        size_t o = 0;
+        for (int i = 0; i < 17; i++) o += (size_t)snprintf(many + o, sizeof many - o, "RF C:\\%d\n", i);
+        CHECK(mgr_grants_parse(many, o, g, 16, e, sizeof e) < 0 && strstr(e, "more than 16"), "too many grant lines: %s", e);
+        static char lng[MGR_PATH + 16];
+        memset(lng, 'a', sizeof lng);
+        memcpy(lng, "RF C:\\", 6);
+        lng[sizeof lng - 1] = '\n';
+        CHECK(mgr_grants_parse(lng, sizeof lng, g, 16, e, sizeof e) < 0 && strstr(e, "too long"), "a too long grant path: %s", e);
+    }
     cfg_win_paths = 0;
 }
 

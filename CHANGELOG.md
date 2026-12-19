@@ -19,6 +19,16 @@ moves those lines under a new version heading (docs/RELEASING.md).
   could close another connection's socket (AUD-17). IN data now goes
   through the receiver's own buffer; an attach in progress shows as
   "attaching" (docs/audit/0.2.0/, SECURITY.md).
+- vslop-manager makes every VM folder in the library private when it
+  scans it and before each start (also `vslop start NAME`), and refuses
+  to start a VM whose folder another user owns or whose access list
+  cannot be made private (AUD-07, found by the 0.2.0 audit,
+  docs/audit/0.2.0/).
+- vslop-manager's TCP control fallback (VMs an older manager started)
+  sends the token only to the VM's own process and checks vslop's exact
+  greeting (AUD-16).
+- vslop-manager reads service.grants strictly when removing a service and
+  leaves none behind when installing fails (AUD-20, part).
 
 ## [0.2.0] - 2026-12-19
 

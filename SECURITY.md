@@ -2301,3 +2301,63 @@ part 5 runs damaged files.
   `vslop_kvm.c:235,274`: false positives of the same kind (a value used after
   a `die()` or after a successful `recvfrom()`).
 - cppcheck and scan-build were not available.
+
+## The 0.2.0 audit (found by the 0.2.0 audit, docs/audit/0.2.0/)
+
+### AUD-07 - VM library folders were not made private on scan or start
+
+- **Severity:** Medium. **Component:** vslop-manager (`src/manager_win.c`),
+  `vslop start NAME` (`src/vmlib_win.h`), `src/host/win_acl.h`.
+- **Description:** a VM's folder was made owner-only only when the manager
+  wrote it (create, save, import). A folder that came into the library
+  another way (an older manager, a copy) kept the library's inherited
+  list; where other users can read or write the library (`D:\VMs`) they
+  could read `vm.cfg`'s control token, or write `manager.cfg`'s `extra`
+  (e.g. `-share x=C:\Users\owner`) for the VM to run as the owner.
+- **Status: fixed** (2026-12-19): the library scan makes every VM folder
+  private, once per folder per manager run (`acl_first_look()`); every
+  start (`vm_start()`, `vlw_spawn()`) calls `wacl_vm_dir_secure()` first
+  and refuses when another user's account owns the folder (an owner can
+  always reopen its list) or when its list could not be made private.
+  Volumes without access lists (FAT, exFAT) are left alone, as before.
+  Not changed: `mgr_extra_ok()` still refuses only `-config`/`-create` in
+  `extra` (the owner uses it for any option); with the folder private no
+  other user can write it. A folder that was writable before the first
+  scan may already hold what another user wrote. Tests: the manager's
+  `--selftest` (section 13: a folder with the library's list made private
+  by a scan, a start refused when it cannot be; the list itself checked
+  only on Windows, Wine 6 keeps none).
+
+### AUD-16 - manager's TCP control fallback sent the token to any listener
+
+- **Severity:** Low. **Component:** `src/manager_win.c` (`vm_reset`),
+  `src/manager_service_win.h` (`ctl_shutdown`).
+- **Description:** for a VM an older manager started (no control pipe)
+  Reset and Shut down connected to 127.0.0.1:PORT and sent the token at
+  once; another local user listening on that port while the VM was not
+  got the token. vslop sends nothing before the token, so no greeting can
+  be checked first.
+- **Status: fixed** (2026-12-19): `ctl_tcp_cmd()` sends the token only
+  when every listener 127.0.0.1:PORT reaches (on 127.0.0.1 or 0.0.0.0)
+  belongs to the VM's own process (`GetExtendedTcpTable`, the pid the
+  manager started or found in `running.pid`), checked with the connection
+  open, and then wants vslop's exact greeting back before the command.
+  The token is not re-made per start: it is the owner's (Settings shows
+  and accepts it for their own clients). The manager's own VMs use
+  `-control pipe:` as before. Tests: `--selftest` section 14 (a stand-in
+  port: refused for another pid with nothing sent, accepted for its own,
+  a bare `OK` refused).
+
+### AUD-20 (part) - service.grants parsed leniently, left behind on failure
+
+- **Severity:** Low. **Component:** `src/manager_service_win.h`,
+  `src/manager_core.h` (`mgr_grants_parse`).
+- **Status: fixed** (2026-12-19): removal reads `service.grants` strictly
+  (complete lines, `W|R D|F` and an absolute path without control
+  characters, at most 32); a damaged file is not used line by line, the
+  grants of the VM's current settings are taken back instead and the
+  owner is told. Installing writes the file before granting anything
+  (a failure to write it aborts) and deletes it when it rolls back.
+  Tests: `tests/test_manager.c` (good and bad files), `--selftest`
+  section 9 (removal plan from a damaged file). The other parts of AUD-20
+  (EDK2 pin, `.vbox` scan bytes) are not covered here.
