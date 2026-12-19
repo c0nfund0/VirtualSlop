@@ -196,6 +196,11 @@ jobs:
                    build/virtiofs-test-wine/test_virtiofs.exe build/test_tpm.exe; do
             if [ -f "$f" ]; then cp "$f" $D/; fi
           done
+          # vslop.exe with stand-in winhv*.dll (test_manager.sh): what the
+          # manager's import and snapshot checks run; a runner has no WHP
+          if [ -f build/manager-test/win/vslop.exe ]; then
+            mkdir -p $D/win && cp build/manager-test/win/*.exe build/manager-test/win/*.dll $D/win/
+          fi
           ls $D
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -361,6 +366,8 @@ jobs:
           # A GUI program: it prints to the console it attaches to; the exit
           # code is the verdict (0 = "selftest: PASS").
           New-Item -ItemType Directory -Force lib | Out-Null
-          $p = Start-Process -FilePath .\vslop-manager.exe -ArgumentList '--selftest', 'lib', '--vslop', 'test_mgr_child.exe' -PassThru -Wait -NoNewWindow
+          $env:VSLOP_SELFTEST_LOG = "$PWD\selftest.log"
+          $p = Start-Process -FilePath .\vslop-manager.exe -ArgumentList '--selftest', 'lib', '--vslop', 'test_mgr_child.exe', '--vslop-check', 'win\vslop.exe', '--snap-vslop', 'win\vslop.exe' -PassThru -Wait -NoNewWindow
+          if (Test-Path selftest.log) { Get-Content selftest.log | Select-String -Pattern 'FAIL|selftest:' | ForEach-Object { $_.Line } }
           if ($p.ExitCode -ne 0) { throw "--selftest failed (exit code $($p.ExitCode))" }
           Get-ChildItem lib -Recurse -Filter *.bmp | Select-Object -ExpandProperty Name

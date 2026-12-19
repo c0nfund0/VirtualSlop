@@ -3540,7 +3540,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     }
     if (!g_vslop_check[0]) wcscpy(g_vslop_check, g_vslop);
     if (st_lib) {
-        if (AttachConsole(ATTACH_PARENT_PROCESS)) { freopen("CONOUT$", "w", stdout); freopen("CONOUT$", "w", stderr); }
+        wchar_t stlog[MAX_PATH];   /* CI: a runner gives a GUI program no console to print to */
+        if (GetEnvironmentVariableW(L"VSLOP_SELFTEST_LOG", stlog, MAX_PATH) - 1u < MAX_PATH - 1u) {
+            _wfreopen(stlog, L"w", stdout);
+            setvbuf(stdout, NULL, _IONBF, 0);
+        } else if (AttachConsole(ATTACH_PARENT_PROCESS)) { freopen("CONOUT$", "w", stdout); freopen("CONOUT$", "w", stderr); }
         g_selftest = 1;
         int r = selftest(st_lib);
         fflush(stdout);
