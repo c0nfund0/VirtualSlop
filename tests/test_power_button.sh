@@ -38,7 +38,7 @@ CTL="python3 tools/vslop_ctl.py 127.0.0.1:$PORT $TOK"
 # wait for vslop to end; its exit status is left in $LOG.
 run() {
     log=$1; sec=$2; script=$3
-    build/vslop -kernel $W/vmlinuz -initrd $W/initrd.gz -m 256 -control 127.0.0.1:$PORT,token=$TOK -timeout 90 -waitfor '/ # ' \
+    build/vslop -kernel $W/vmlinuz -initrd $W/initrd.gz -m 256 -control 127.0.0.1:$PORT,token=$TOK -timeout 90 -waitfor ' # ' \
         -settle 1500 -failon 'Oops|Kernel panic' -keys "$script" </dev/null >"$log" 2>&1 &
     pid=$!
     i=0

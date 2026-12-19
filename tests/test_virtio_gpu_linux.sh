@@ -67,7 +67,7 @@ PY
 # for longer than -settle, and keys typed then were lost or garbled ("sh:
 # syntax error", then the 90 s timeout; 2026-12-19). GUARD: a second limit
 # if vslop's own -timeout (and its watchdog) ever fail to end a run.
-PROMPT='/ # '
+PROMPT=' # '   # '/ # ' here, '~ # ' with CI's BusyBox
 GUARD="timeout -k 5 150"
 LOG=build/test-virtio-gpu-linux.log
 PIC=build/test-virtio-gpu-linux.ppm

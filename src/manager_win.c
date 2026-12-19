@@ -2898,7 +2898,7 @@ static int selftest(const wchar_t *libarg)
            ConvertSecurityDescriptorToStringSecurityDescriptorW(&sd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &sddl, NULL),
            "build the owner-only list (%lu)", e);
         ST(sddl && !wcsncmp(sddl, L"D:P(D;;FA;;;", 12) && (wcsstr(sddl, L"(D;;FA;;;BG)") || wcsstr(sddl, L"(D;;FA;;;S-1-5-32-546)")) && wcschr(sddl + 12, L'(') && !wcsncmp(wcschr(sddl + 12, L'('), L"(A;OICI;GA;;;SY)", 16) && wcsstr(sddl, L";;;SY)") && wcsstr(sddl, L";;;BA)") &&
-           wcsstr(sddl, L";;;S-1-5-21-11-22-33-1001)") && wcsstr(sddl, L";;;S-1-5-32-547") && !wcsstr(sddl, L";;;WD)"),
+           wcsstr(sddl, L";;;S-1-5-21-11-22-33-1001)") && (wcsstr(sddl, L";;;S-1-5-32-547") || wcsstr(sddl, L";;;PU)")) && !wcsstr(sddl, L";;;WD)"),
            "owner-only list: deny kept first, SYSTEM, Administrators, owner, the folder's own grant; the inherited Everyone gone: %ls",
            sddl ? sddl : L"-");
         /* built again from itself: nothing added twice */
