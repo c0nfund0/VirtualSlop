@@ -131,8 +131,8 @@ This repository is the only channel between the two agents.
 - **Nobody pushes to `bootstrap` directly**, and agents never merge: the
   owner merges after the checks pass (or turns on auto-merge for the pull
   request). The repository's ruleset on `bootstrap` requires a pull
-  request, passing checks (Linux tests, Windows build, Fuzz, CodeQL: no new
-  alert of Medium or higher), signed commits, and no force-push or
+  request, passing checks (Linux tests, Windows build, CodeQL: no new
+  alert of Medium or higher; docs/CI_RUNNER.md lists them), signed commits, and no force-push or
   deletion.
 - **Merge method:** "Create a merge commit" or "Squash and merge", never
   "Rebase and merge": GitHub does not sign rebased commits, and the

@@ -59,9 +59,12 @@
  *
  * Permanent state (seeds, NV indices, hierarchy settings: libtpms'
  * "permall" blob) lives in the -tpm FILE: read when vslop starts, written
- * whole (atomically, through the platform's host_save_file()) every time
- * libtpms stores it. Volatile state is not kept: a vslop restart or a guest
- * reset is a TPM power cycle, as on a PC.
+ * whole (atomically, through the platform's host_save_file()) after
+ * libtpms stores it - at most once a second (SEC-013: a guest looping NV
+ * writes must not rewrite the file thousands of times), at once before a
+ * snapshot is taken and at exit. If vslop itself crashes, the last second's
+ * NV changes can be missing from the file. Volatile state is not kept: a
+ * vslop restart or a guest reset is a TPM power cycle, as on a PC.
  */
 #ifndef VSLOP_DEV_DEV_TPM_H
 #define VSLOP_DEV_DEV_TPM_H
@@ -105,8 +108,10 @@ void tpm_reset(void);
 void tpm_fwcfg_files(void (*add)(const char *, const void *, uint32_t));
 void tpm_register(void);
 #endif
-/* A state file write that failed (host drive full): tried again from
- * machine_poll() every 5 s, and at exit (machine_save_state()). */
+/* The state file: at most once a second machine_poll() hands a copy to
+ * the TPM's worker, which writes it off the device lock (again in 5 s
+ * after a failed write, a full host drive); at exit (machine_save_state())
+ * whatever is pending is written at once. */
 void tpm_state_poll(void);
 void tpm_state_save(void);
 void snap_save_tpm(SnapBuf *out);

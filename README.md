@@ -21,7 +21,8 @@ builds for Linux on KVM.
 > documentation are written by Claude, an Anthropic model, working as coding
 > agents. How it is tested: every change runs `make test` - unit tests,
 > fuzz reproducers and real Linux guests under KVM - while it is developed
-> and again in CI on every push. Windows builds then go to a Windows host
+> and again in CI (the covering tests on each pull request, the whole suite
+> nightly and before each release). Windows builds then go to a Windows host
 > with the Windows Hypervisor Platform, where a test-bench agent starts vslop
 > instances directly through a small instance manager
 > ([`tools/vslop_mgr.py`](tools/vslop_mgr.py)), boots the planned guests
