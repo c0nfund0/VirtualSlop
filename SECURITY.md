@@ -2244,3 +2244,10 @@ part 5 runs damaged files.
   `vslop_kvm.c:235,274`: false positives of the same kind (a value used after
   a `die()` or after a successful `recvfrom()`).
 - cppcheck and scan-build were not available.
+
+## 0.2.0 audit findings (docs/audit/0.2.0/)
+
+### AUD-14 - `-m` unbounded: `mb << 20` wraps near 2^44 MB
+
+- **Severity:** Low. **Component:** `src/core/options.c` (`opt_m`), `src/core/base.c` (`ram_set_mb`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
+- **Fix:** `opt_m` refuses `-m` above `RAM_MB_MAX` (2^24 MB = 16 TiB); `ram_set_mb` clamps at the same bound so `mb << 20` cannot wrap. Test: tests/test_options.c (`-m 16777217`, 2^44 MB and strtoull overflow die; 16 TiB still accepted and split low/high without wrap).

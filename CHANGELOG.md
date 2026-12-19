@@ -12,6 +12,9 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Security
+- `-m` above 16 TiB (2^24 MB) is refused instead of wrapping `mb << 20` (AUD-14, 0.2.0 audit)
+
 ## [0.2.0] - 2026-12-19
 
 ### Added

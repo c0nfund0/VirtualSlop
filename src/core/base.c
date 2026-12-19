@@ -26,6 +26,7 @@ uint32_t fw_flash_len;
 
 void ram_set_mb(uint64_t mb)
 {
+    if (mb > RAM_MB_MAX) mb = RAM_MB_MAX;   /* -m's bound (opt_m): mb << 20 must not wrap (AUD-14) */
     uint64_t total = mb << 20;
     ram_size = (uint32_t)(total > RAM_LOW_MAX ? RAM_LOW_MAX : total);
     ram_high = total - ram_size;

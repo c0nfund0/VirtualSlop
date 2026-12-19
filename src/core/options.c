@@ -40,7 +40,12 @@ VmOpts vm_opts;
 #define WL(w, l) l
 #endif
 
-static int opt_m(const char *v) { ram_set_mb(strtoull(v, NULL, 10)); vm_opts.ram_given = 1; return 1; }
+static int opt_m(const char *v)
+{
+    uint64_t mb = strtoull(v, NULL, 10);
+    if (mb > RAM_MB_MAX) return 0;   /* 16 TiB and up: mb << 20 would wrap uint64_t near 2^44 (AUD-14) */
+    ram_set_mb(mb); vm_opts.ram_given = 1; return 1;
+}
 static int opt_smp(const char *v) { g_ncpu = atoi(v); return g_ncpu >= 1 && g_ncpu <= 64; }
 static int opt_mem_pages(const char *v) { return mem_pages_option(v); }
 static int opt_uuid(const char *v) { return smbios_uuid_parse(v, g_uuid); }

@@ -132,6 +132,13 @@ int main(void)
     CHECK(!g_werror_stop && g_on_crash == VM_CRASH_EXIT && g_hd_bus == HD_BUS_VIRTIO && g_vinput);
     CHECK(plat_calls == 0);   /* the tables took everything */
 
+    /* -m's bound (AUD-14): 2^24 MB = 16 TiB is the most; mb << 20 must not wrap */
+    CHECK(parse("-m", "16777216", "-fda", "x.img", (char *)NULL) == -1 && vm_opts.ram_given && ram_size == 0xC0000000u);
+    CHECK(ram_high == (16777216ull << 20) - 0xC0000000ull);   /* split low/high without wrap */
+    CHECK(dies("-m", "16777217"));                          /* just over: refused */
+    CHECK(dies("-m", "17592186044416"));                    /* 2^44 MB: would wrap mb << 20 */
+    CHECK(dies("-m", "99999999999999999999999999"));        /* strtoull overflow */
+
     /* -drive (disk/drives.h): FILE first or file= last, options either side, commas in names */
     g_ndrives = 0;
     CHECK(parse("-drive", "a.img", "--drive", "b,c.vdi,bus=virtio,ro", "-drive", "media=cdrom,bus=ide,file=x,ro.iso",
