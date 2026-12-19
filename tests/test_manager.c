@@ -363,7 +363,9 @@ static void vbox_tests(void)
         "<UART><Port slot='0' enabled='true' IOBase='0x3f8'/></UART>"
         "<AudioAdapter driver='DirectSound' enabled='true'/>"
         "<RemoteDisplay enabled='true'/>"
-        "<USB><Controllers><Controller name='OHCI' type='OHCI'/></Controllers><DeviceFilters><DeviceFilter name='stick' active='true'/></DeviceFilters></USB>"
+        "<USB><Controllers><Controller name='OHCI' type='OHCI'/></Controllers><DeviceFilters><DeviceFilter name='stick' active='true'/><DeviceFilter name='key' active='true' vendorId='0781' productId='558A' serialNumber='AB12'/>"
+        "<DeviceFilter name='off' active='false' vendorId='1111' productId='2222'/><DeviceFilter name='range' active='true' vendorId='07*' productId='5581'/>"
+        "<DeviceFilter name='bad serial' active='true' vendorId='0001' productId='0002' serialNumber='a b'/></DeviceFilters></USB>"
         "<SharedFolders><SharedFolder name='proj' hostPath='C:\\src' writable='true' autoMount='true'/>"
         "<SharedFolder name='ro, bad' hostPath='C:\\x'/><SharedFolder name='docs' hostPath='D:\\Docs, old' writable='false'/></SharedFolders>"
         "</Hardware><StorageControllers>"
@@ -382,12 +384,14 @@ static void vbox_tests(void)
     CHECK(b.audio && b.usb, "audio, usb");
     static const char *const want_warn[] = { "Port forward \"ssh\" (host 2222 -> guest 22)", "BridgedInterface", "Am79C973", "Serial port 0",
                                              "remote display", "UEFI variables", "USB device filter \"stick\"", "virtio-SCSI", "LsiLogic",
-                                             "Disk 3 has snapshots", "Shared folder ro, bad", NULL };
+                                             "Disk 3 has snapshots", "Shared folder ro, bad", "\"key\" imported as the device 0781:558a, serial AB12",
+                                             "\"range\" not imported", "\"bad serial\" not imported", NULL };
     for (int i = 0; want_warn[i]; i++) CHECK(strstr(b.warn, want_warn[i]), "warning '%s' missing: %s", want_warn[i], b.warn);
     mgr_vbox_to_vm(&b, NULL, &vm);
     CHECK(vm.nnic == 1 && !strcmp(vm.net, "user") && !strcmp(vm.nic[0], "user,model=e1000e") && vm.ndisk == 2 && vm.nshare == 2 &&
           mgr_other_get(&vm, "audio") && !mgr_other_get(&vm, "hd-bus"), "rich as a VM");
-    CHECK(mgr_vm_write(&vm, out, sizeof out, err, sizeof err) && strstr(out, "share = docs=D:\\Docs, old,ro\n") &&
+    CHECK(b.nusb_dev == 1 && !strstr(b.warn, "\"off\"") && vm.nusb == 1 && !strcmp(vm.usbd[0].pid, "558a"), "USB filters: %d", b.nusb_dev);
+    CHECK(mgr_vm_write(&vm, out, sizeof out, err, sizeof err) && strstr(out, "\nusb-device = 0781:558a,serial=AB12\n") && strstr(out, "share = docs=D:\\Docs, old,ro\n") &&
           strstr(out, "disk = bus=ide,media=cdrom,file=") && strstr(out, "net = user\nnet = user,model=e1000e\n"), "rich vm.cfg:\n%s", out);
     { MgrVm back; CHECK(parse_text(out, &back, err, sizeof err) && back.ndisk == 2 && back.nnic == 1 && back.disk[1].cdrom, "rich reads back: %s", err); }
 
@@ -771,6 +775,104 @@ static void net_tests(void)
     CHECK(!mgr_net_set(n, sizeof n, "restrict=internet", 1), "too long refused");
 }
 
+/* host USB devices: usb-device (VID:PID, found at start) and usbdev (a bus ID) lines */
+static void usb_tests(void)
+{
+    MgrVm a, b;
+    static char out[CFG_MAX_FILE];
+    char err[300];
+    memset(&a, 0, sizeof a);
+    a.nusb = 4;
+    snprintf(a.usbd[0].vid, 5, "0781"); snprintf(a.usbd[0].pid, 5, "5581"); snprintf(a.usbd[0].serial, 64, "4C530001234");
+    snprintf(a.usbd[1].vid, 5, "10c4"); snprintf(a.usbd[1].pid, 5, "ea60"); snprintf(a.usbd[1].host, 16, "127.0.0.1"); a.usbd[1].port = 3241;
+    snprintf(a.usbd[2].busid, 32, "1-4");
+    snprintf(a.usbd[3].busid, 32, "2-1.3"); snprintf(a.usbd[3].host, 16, "192.168.1.20"); a.usbd[3].port = 3240;
+    CHECK(mgr_vm_write(&a, out, sizeof out, err, sizeof err), "usb write: %s", err);
+    CHECK(strstr(out, "\nusb-device = 0781:5581,serial=4C530001234\n") && strstr(out, "\nusb-device = 10c4:ea60,server=127.0.0.1:3241\n") &&
+          strstr(out, "\nusbdev = 1-4\n") && strstr(out, "\nusbdev = usbip:192.168.1.20:3240,busid=2-1.3\n"), "usb lines:\n%s", out);
+    memset(&b, 0x55, sizeof b);
+    CHECK(parse_text(out, &b, err, sizeof err), "usb read back: %s", err);
+    CHECK(!memcmp(&a, &b, sizeof a), "usb round trip differs:\n%s", out);
+    {   /* vslop's own reader: usbdev lines are -usbdev, usb-device lines are the manager's */
+        size_t n = strlen(out);
+        char *cp = (char *)malloc(n + 1);
+        memcpy(cp, out, n);
+        int cnt = 0, seen = 0;
+        char **v = cfg_parse("/vm/vm.cfg", cp, n, &cnt, err, sizeof err);
+        CHECK(v != NULL, "vslop refuses the usb lines: %s", err);
+        for (int i = 0; v && i < cnt; i++) {
+            if (!strcmp(v[i], "-usbdev")) seen++;
+            CHECK(!strstr(v[i], "0781"), "usb-device reached vslop's command line: %s", v[i]);
+            free(v[i]);
+        }
+        free(v); free(cp);
+        CHECK(seen == 2, "-usbdev from vm.cfg: %d", seen);
+    }
+    /* forms that read; upper-case hex is kept lower-case */
+    static const struct { const char *line, *key, *vid, *busid, *host; int port; } good[] = {
+        { "usb-device = ABCD:00Ef", "usb-device", "abcd", "", "", 0 },
+        { "usb-device = 0001:0002,server=localhost", "usb-device", "0001", "", "localhost", 0 },
+        { "usb-device = 0001:0002,server=127.1.2.3:65535,serial=A-b.C_9", "usb-device", "0001", "", "127.1.2.3", 65535 },
+        { "usbdev = busid=3-2", "usbdev", "", "3-2", "", 0 },
+        { "usbdev = usbip:,busid=1-1", "usbdev", "", "1-1", "", 0 },
+        { "usbdev = usbip::4000,busid=1-1", "usbdev", "", "1-1", "", 4000 },
+        { "usbdev = usbip:10.0.0.1,busid=1-1", "usbdev", "", "1-1", "10.0.0.1", 0 },
+    };
+    for (size_t i = 0; i < sizeof good / sizeof good[0]; i++) {
+        CHECK(parse_text(good[i].line, &b, err, sizeof err) && b.nusb == 1 && !strcmp(b.usbd[0].vid, good[i].vid) &&
+              !strcmp(b.usbd[0].busid, good[i].busid) && !strcmp(b.usbd[0].host, good[i].host) && b.usbd[0].port == good[i].port,
+              "good usb line %s: %s", good[i].line, err);
+    }
+    /* bounds and charset: every one refused, with the line number */
+    static const char *const bad[] = {
+        "usb-device = 781:5581", "usb-device = 07811:5581", "usb-device = 0781:558g", "usb-device = 0781-5581", "usb-device = 0781:",
+        "usb-device = :5581", "usb-device = 0781:5581,", "usb-device = 0781:5581,serial=", "usb-device = 0781:5581,serial=a b",
+        "usb-device = 0781:5581,serial=a&b", "usb-device = 0781:5581,serial=a\"b", "usb-device = 0781:5581,serial=x=y",
+        "usb-device = 0781:5581,serial=\xc3\xa4", "usb-device = 0781:5581,serial=a,serial=b",
+        "usb-device = 0781:5581,serial=0123456789012345678901234567890123456789012345678901234567890123",
+        "usb-device = 0781:5581,server=192.168.1.2", "usb-device = 0781:5581,server=10.0.0.1:3240",
+        "usb-device = 0781:5581,server=127.0.0.1:0", "usb-device = 0781:5581,server=127.0.0.1:65536",
+        "usb-device = 0781:5581,server=127.0.0.1:99999999999999999999", "usb-device = 0781:5581,server=127.0.0.256",
+        "usb-device = 0781:5581,server=127.0.0", "usb-device = 0781:5581,server=127.0.0.1.1", "usb-device = 0781:5581,server=127.0.0.0001",
+        "usb-device = 0781:5581,server=example.com", "usb-device = 0781:5581,server=127.0.0.1,server=127.0.0.2",
+        "usb-device = 0781:5581,port=1", "usb-device = 0781:5581,server=127.0.0.1:+80", "usb-device = 0781:5581,server=127.0.0.1:-1",
+        "usbdev = 1 4", "usbdev = 1-4;x", "usbdev = usbip:1.2.3.4", "usbdev = usbip:1.2.3.4,1-4", "usbdev = usbip:host.lan,busid=1-4",
+        "usbdev = 01234567890123456789012345678901", "usbdev = busid=", "usb-device", "usbdev",
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        char t[300];
+        snprintf(t, sizeof t, "m = 64\n%s\n", bad[i]);
+        err[0] = 0;
+        CHECK(!parse_text(t, &b, err, sizeof err) && strstr(err, "line 2"), "bad usb line read: %s (%s)", bad[i], err);
+    }
+    CHECK(!parse_text("usbdev = 1-1\nusbdev = 1-2\nusbdev = 1-3\nusbdev = 1-4\nusb-device = 0001:0002\n", &b, err, sizeof err) &&
+          strstr(err, "more than 4"), "a fifth USB device: %s", err);
+    /* the command line: only usb-device entries with a bus ID found, after -control, before the extra options */
+    {
+        const char *args[MGR_RUN_ARGS];
+        static char store[MGR_RUN_ARGS][MGR_PATH];
+        snprintf(a.extra, sizeof a.extra, "-m 512");
+        int na = mgr_run_args(&a, "VM", "vslop.exe", "vm.cfg", args, store, MGR_RUN_ARGS);
+        CHECK(na == 9 && !strcmp(args[7], "-m"), "nothing found: no -usbdev (%d)", na);
+        snprintf(a.usbd[0].at, 32, "1-4");
+        snprintf(a.usbd[1].at, 32, "1-7");
+        snprintf(a.usbd[2].at, 32, "9-9");   /* a usbdev line: vslop reads it from vm.cfg itself */
+        na = mgr_run_args(&a, "VM", "vslop.exe", "vm.cfg", args, store, MGR_RUN_ARGS);
+        CHECK(na == 13 && !strcmp(args[7], "-usbdev") && !strcmp(args[8], "usbip:127.0.0.1:3240,busid=1-4") &&
+              !strcmp(args[9], "-usbdev") && !strcmp(args[10], "usbip:127.0.0.1:3241,busid=1-7") && !strcmp(args[11], "-m"),
+              "-usbdev args (%d): %s %s", na, na > 8 ? args[8] : "", na > 10 ? args[10] : "");
+        snprintf(a.usbd[1].at, 32, "1 7");   /* not a bus ID: refused, never passed on */
+        CHECK(mgr_run_args(&a, "VM", "vslop.exe", "vm.cfg", args, store, MGR_RUN_ARGS) < 0, "bad found bus ID");
+        a.usbd[1].at[0] = 0;
+        CHECK(mgr_run_args(&a, "VM", "vslop.exe", "vm.cfg", args, store, 9) < 0, "no room for -usbdev");
+        static char sstore[MGR_SVC_ARGS][MGR_PATH];
+        const char *sargs[MGR_SVC_ARGS];
+        na = mgr_service_args(&a, "vm.cfg", NULL, 0, sargs, sstore, MGR_SVC_ARGS);
+        CHECK(na == 14 && !strcmp(sargs[10], "-usbdev") && !strcmp(sargs[11], "usbip:127.0.0.1:3240,busid=1-4") && !strcmp(sargs[12], "-m"),
+              "service -usbdev (%d)", na);
+    }
+}
+
 /* the Captures window's logic (src/manager_capt.h): which names from the
  * capture folder are listed (hostile ones too), Rename's check, the
  * folder, sorting */
@@ -853,6 +955,7 @@ static void capt_tests(void)
 
 int main(void)
 {
+    usb_tests();
     capt_tests();
     format2_tests();
     net_tests();

@@ -52,6 +52,13 @@ moves those lines under a new version heading (docs/RELEASING.md).
   memory for it. A read that fails part-way through the RAM leaves the
   machine stopped as crashed (reset it).
 
+- vm.cfg `usb-device = VID:PID[,serial=S][,server=127.0.0.1[:PORT]]`: a
+  host USB device named by its vendor and product ID (and serial), not by
+  the bus ID that changes with the port; vslop-manager and `vslop start
+  NAME` pass it as `-usbdev` with the bus ID it has at that start. vm.cfg's
+  `usbdev` lines are read into the same list. The VirtualBox import turns
+  an active USB device filter with one exact VID:PID into such a line
+  (docs/VM_FORMAT.md).
 ### Fixed
 - vslop-manager's update dialog showed an empty notes box for every real
   release: notes longer than 2047 characters (0.2.1's are 6690) did not fit
