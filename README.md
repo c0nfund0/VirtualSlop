@@ -206,8 +206,9 @@ MSVC build's CFG and CET); `tests/test_hardening.sh` checks it in `make
 test`.
 
 `vslop -version` prints the version (`src/version.h`, plus the git commit
-for a build from a checkout); it is also in the help text and the window
-titles. Changes are listed in [CHANGELOG.md](CHANGELOG.md); how a release
+for a build from a checkout) and, on a second line, what the build was
+linked with: `features: tpm sdl` (`tpm`: libtpms, so `-tpm` works; `sdl`:
+the Linux window); it is also in the help text and the window titles. Changes are listed in [CHANGELOG.md](CHANGELOG.md); how a release
 is made, in [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Usage

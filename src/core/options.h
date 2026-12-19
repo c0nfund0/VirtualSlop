@@ -55,6 +55,8 @@ extern const OptDef opts_ctl[];       /* src/ctl/ctl_options.c: -control, -seria
 
 typedef struct OptPlat {
     const char *version;     /* what -version prints: "vslop 0.1.0 (Linux/KVM)" */
+    const char *features;    /* -version's second line, "features: tpm sdl" ("features:" alone
+                              * for none); scripts grep it (tests/vslop_features.sh) */
     const char *head;        /* usage: the first lines (synopsis) */
     const char *help;        /* usage: the platform's own options */
     const char *tail;        /* usage: last lines, or NULL */

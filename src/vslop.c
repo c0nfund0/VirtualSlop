@@ -3176,6 +3176,9 @@ static int win_option(int argc, char **argv, int *i, int *rc)
 static const OptDef *const win_tables[] = { opts_machine, opts_ctl, NULL };
 static const OptPlat win_plat = {
     .version = "vslop " VSLOP_VERSION " (Windows Hypervisor Platform)",
+#ifdef VSLOP_TPM
+    .features = " tpm",   /* -version's "features:" line */
+#endif
     .head = "vslop " VSLOP_VERSION " - minimal PC virtual machine (Windows Hypervisor Platform)\n\n"
             "  vslop [-m MB] [-hda disk.img] [-fda floppy.img] [-cdrom disc.iso] [-boot cda] [-nofast]\n"
             "  vslop -kernel bzImage [-initrd FILE] [-append \"CMDLINE\"] [-m MB]\n",

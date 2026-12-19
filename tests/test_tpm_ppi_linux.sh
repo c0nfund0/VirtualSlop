@@ -18,7 +18,8 @@ OVMF=/usr/share/ovmf/OVMF.fd
 [ -f "$OVMF" ] && [ -s "$K" ] && [ -s build/test-initrd.gz ] ||
     { echo "SKIP: TPM PPI with Linux (needs $OVMF, $K and build/test-initrd.gz; see the top of $0)"; exit 0; }
 make -s build/vslop 2>/dev/null
-build/vslop -tpm /dev/null -help 2>&1 | grep -q 'no TPM support' && { echo "SKIP: TPM PPI with Linux (vslop built without libtpms)"; exit 0; }
+. tests/vslop_features.sh
+vslop_has tpm || { echo "SKIP: TPM PPI with Linux (vslop built without libtpms: tools/fetch_libtpms.sh)"; exit 0; }
 B=build/ppi-linux
 rm -rf $B; mkdir -p $B
 R=$(python3 tests/test_tpm_ppi_linux.py build/vslop "$OVMF" "$K" build/test-initrd.gz $B/tpm.state 47210 $B) ||
