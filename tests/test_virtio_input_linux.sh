@@ -39,30 +39,49 @@ if [ ! -s $W/initrd.gz ] || [ tests/vin_evtest.c -nt $W/initrd.gz ]; then
     rm -rf $W/modloop $W/boot
 fi
 KEYS="for m in $MODS; do insmod /lib/modules/\$m.ko || echo INSMOD-FA''IL; done; sleep 1; for d in /sys/bus/pci/devices/*; do echo PCI \$(cat \$d/vendor):\$(cat \$d/device); done; cp /vin_evtest /tmp/e; chmod +x /tmp/e; /tmp/e 40; grep virtio /proc/interrupts; echo end-\$((6*7))\r"
-PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+. tests/free_port.sh
+PORT=$(free_port)
 export VSLOP_TOKEN=vin-test-$$
 KB=EVT_vslop_virtio_keyboard
 TB=EVT_vslop_virtio_tablet
 
-# run LOG ARGS...: boot, wait for the evtest, send the input, wait for the end
+# ctl COMMANDS...: one control port session, its answers on stdout
+ctl() { printf '%s\n' "$@" | python3 tools/vslop_ctl.py 127.0.0.1:$PORT env - 2>&1 || true; }
+# until SECONDS CMD...: run CMD every 0.2 s until it succeeds or vslop ends
+# (1 = gave up)
+until_ok() {
+    t=$(($1 * 5)); shift
+    while ! "$@"; do
+        kill -0 $PID 2>/dev/null || return 1
+        t=$((t - 1)); [ $t -gt 0 ] || return 1
+        sleep 0.2
+    done
+}
+guest_ready() { grep -q 'EVT-READY' "$LOG"; }
+# both devices have the driver's event buffers (else the input goes to PS/2)
+vin_read() { ctl stat | grep -q 'keyboard read by the guest.*tablet read by the guest'; }
+# the last event before Esc has reached the guest's evtest
+wheel_seen() { tr -d '\r' <"$LOG" | grep -q '^EVT vslop_virtio_tablet 2 8 -1'; }
+
+# run LOG ARGS...: boot, wait for the evtest, send the input, wait for the end.
+# Each step waits for what it needs, never a fixed time: under load (make
+# test running beside other guests) any sleep is too short sometimes.
 run() {
     LOG=$1; shift
+    # Emptied here, not by the redirection below: that runs in the
+    # background child, and the first grep could still find the previous
+    # run's EVT-READY in the old log and send the input during boot.
+    rm -f "$LOG" "$LOG.ctl"; : >"$LOG"
     build/vslop "$@" -kernel $W/vmlinuz -initrd $W/initrd.gz -timeout 120 -settle 2000 \
         -control 127.0.0.1:$PORT,token=$VSLOP_TOKEN \
         -failon 'Oops|Kernel panic|general protection|BUG:|kernel BUG|invalid opcode' -keys "$KEYS" -expect 'end-42' \
-        </dev/null >"$LOG" 2>&1 &
+        </dev/null >>"$LOG" 2>&1 &
     PID=$!
-    n=0
-    while ! grep -q 'EVT-READY' "$LOG" 2>/dev/null; do
-        kill -0 $PID 2>/dev/null || break
-        n=$((n + 1)); [ $n -lt 900 ] || break
-        sleep 0.1
-    done
-    sleep 0.5
-    printf 'key a\nkeys Hi\nkey up\nmouse 360 200\nmouse 100 50 1\nmouse 100 50 0 -1\n' |
-        python3 tools/vslop_ctl.py 127.0.0.1:$PORT env - >"$LOG.ctl" 2>&1 || true
-    sleep 1   # Esc ends the guest's evtest: after the rest has arrived
-    printf 'stat\nkey esc\n' | python3 tools/vslop_ctl.py 127.0.0.1:$PORT env - >>"$LOG.ctl" 2>&1 || true
+    if until_ok 100 guest_ready && until_ok 20 vin_read; then
+        ctl 'key a' 'keys Hi' 'key up' 'mouse 360 200' 'mouse 100 50 1' 'mouse 100 50 0 -1' >"$LOG.ctl"
+        until_ok 20 wheel_seen || true   # Esc ends the guest's evtest: after the rest has arrived
+    fi
+    ctl stat 'key esc' >>"$LOG.ctl"
     rc=0; wait $PID || rc=$?
     cat "$LOG.ctl" >>"$LOG"; rm -f "$LOG.ctl"
     return $rc

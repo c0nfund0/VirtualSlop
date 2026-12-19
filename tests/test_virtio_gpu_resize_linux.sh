@@ -27,10 +27,11 @@ LOG=build/test-virtio-gpu-resize.log
 PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 export VSLOP_TOKEN=resize-test-$$
 for try in 1 2 3; do
+    : >"$LOG"   # here: the redirection below runs in the background child, after the first grep
     build/vslop -vga virtio -kernel $W/vmlinuz -initrd $W/initrd.gz -timeout 90 -settle 2000 \
         -control 127.0.0.1:$PORT,token=$VSLOP_TOKEN \
         -failon 'Oops|Kernel panic|general protection|BUG:|kernel BUG|invalid opcode' -keys "$KEYS" -expect 'end-42' \
-        </dev/null >"$LOG" 2>&1 &
+        </dev/null >>"$LOG" 2>&1 &
     PID=$!
     n=0
     while ! grep -q 'DRV-UP-[0-9]' "$LOG" 2>/dev/null; do   # the driver is up: now ask
