@@ -3,7 +3,8 @@
 """Run one share of `make test` (the Makefile's `test` recipe), for CI jobs
 that split the suite between them, and time every test.
 
-    tools/test_shard.py K N [--weights FILE] [--times FILE]
+    tools/test_shard.py K N [--tests FILE] [--weights FILE] [--times FILE]
+    tools/test_shard.py --shares-needed N [--tests FILE] [--weights FILE]
 
 Runs the suite commands that fall to share K of N (0 <= K < N). The shares
 are balanced by weight: each command's seconds from FILE (lines "SECONDS
@@ -15,6 +16,13 @@ at the end (exit 1). --times FILE appends "SECONDS COMMAND" for each test
 run, and a table of the slowest goes to stdout.
 
 N = 1 runs the whole suite in order (with timings).
+
+--tests FILE takes the commands from FILE (one a line; blank lines and
+# comments ignored) instead of the whole suite: CI's pull requests give it
+the selection of `tools/test_changed.py --ci-plan`. --shares-needed N
+prints how many of N shares are worth starting for those commands (a
+share is a CI job that spends minutes on its set-up first): one per
+SHARE_SECONDS of tests, at least 1, at most N; 0 for no commands.
 """
 import argparse
 import os
@@ -25,9 +33,16 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_changed  # noqa: E402  (suite(), run_one())
 
 
+SHARE_SECONDS = 900
+
+
 def guess(cmd):
     """Seconds a test takes on a CI runner, roughly, when no timing is known."""
     s = test_changed.script_of(cmd) or cmd
+    if "test_iso_boot" in s:
+        return 180
+    if s.endswith("test_net.sh"):
+        return 120
     if s.endswith("_linux.sh") or "snapshot_linux" in s:
         return 120
     for heavy in ("test_manager", "test_vmwin", "test_import", "test_close", "test_vmlib", "test_record",
@@ -81,24 +96,42 @@ def split(cmds, n, known):
     return [sorted(s, key=order.get) for s in shares], load
 
 
+def read_tests(path):
+    with open(path, encoding="utf-8") as f:
+        return [l.strip() for l in f if l.strip() and not l.lstrip().startswith("#")]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("k", type=int)
-    ap.add_argument("n", type=int)
+    ap.add_argument("k", type=int, nargs="?")
+    ap.add_argument("n", type=int, nargs="?")
+    ap.add_argument("--tests", help="the commands to share out, one a line (default: all of make test)")
+    ap.add_argument("--shares-needed", type=int, metavar="N",
+                    help="only print how many of N shares the commands need")
     ap.add_argument("--weights", help="seconds per command, from an earlier --times")
     ap.add_argument("--times", help="append each test's seconds here")
     ap.add_argument("--list", action="store_true", help="only print the share's commands")
     a = ap.parse_args()
-    if a.n < 1 or not 0 <= a.k < a.n:
+    cmds = read_tests(a.tests) if a.tests else test_changed.suite()
+    if a.shares_needed is not None:
+        if a.shares_needed < 1:
+            ap.error("--shares-needed needs N >= 1")
+        known = weights(a.weights)
+        total = sum(known.get(c, guess(c)) for c in cmds)
+        print(0 if not cmds else max(1, min(a.shares_needed, -(-int(total) // SHARE_SECONDS))))
+        return
+    if a.k is None or a.n is None or a.n < 1 or not 0 <= a.k < a.n:
         ap.error("need 0 <= K < N")
-    cmds = test_changed.suite()
-    if not cmds:
+    if not cmds and not a.tests:
         sys.exit("test_shard: no `test` recipe in the Makefile")
     shares, load = split(cmds, a.n, weights(a.weights))
     mine = shares[a.k]
     if a.list:
         print("# share %d of %d: %d of %d tests, about %.0f s" % (a.k, a.n, len(mine), len(cmds), load[a.k]))
         print("\n".join(mine))
+        return
+    if not mine:
+        print("test_shard: nothing for share %d of %d" % (a.k, a.n))
         return
     failed, took = [], []
     for c in mine:
