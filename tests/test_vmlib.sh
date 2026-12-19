@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# covers: src/ctl/vmlib.c src/ctl/vmlib.h src/vmlib_posix.h src/vmlib_win.h src/manager_core.h tests/test_mgr_child.c
+# covers: src/ctl/vmlib.c src/ctl/vmlib.h src/vmlib_posix.h src/vmlib_win.h src/manager_core.h src/manager_usb.h src/usbipd_win.h tests/test_mgr_child.c tests/usbip_fake.py
 # "vslop list|show|start|stop|open|snapshot" (src/ctl/vmlib.c):
 #  1. tests/test_vmlib.c with ASan+UBSan: the library's location, name
 #     matching, start's command line against the manager's mgr_run_args(),
@@ -52,8 +52,25 @@ if [ -c /dev/kvm ] && [ -w /dev/kvm ] && [ -x build/vslop ]; then
     grep -q "vslop test OK" "$L/Boot Demo/console.log" || { cat "$L/Boot Demo/console.log"; fail "the guest did not run"; }
     $V nosuchcommand 2>$B/unk.txt && fail "an unknown command was taken"
     grep -q 'unknown command "nosuchcommand"' $B/unk.txt || fail "unknown command's hint"
+    # a usb-device line: start finds its bus ID in the USB/IP server's list (tests/usbip_fake.py) and passes -usbdev
+    if command -v python3 >/dev/null; then
+        UP=$((23000 + $$ % 2000))
+        rm -f $B/usb-ready
+        python3 tests/usbip_fake.py $UP --ready $B/usb-ready --log $B/usb-fake.log 2>$B/usb-fake.err &
+        FAKE=$!
+        for i in $(seq 100); do [ -f $B/usb-ready ] && break; sleep 0.05; done
+        printf 'usb\nusb-device = 1209:0003,server=127.0.0.1:%s\nusb-device = 1209:0001,serial=NOPE,server=127.0.0.1:%s\n' $UP $UP >>"$L/Boot Demo/vm.cfg"
+        $V start "Boot Demo" --headless >$B/usb-start.txt 2>&1 || { kill $FAKE; cat $B/usb-start.txt; fail "start with a usb-device line"; }
+        trap '$V stop "Boot Demo" --force --timeout 5 >/dev/null 2>&1 || true; kill $FAKE 2>/dev/null' EXIT
+        for i in $(seq 100); do grep -q "import 2-1 ok" $B/usb-fake.log 2>/dev/null && break; sleep 0.1; done
+        $V stop "Boot Demo" --force >/dev/null 2>&1 || true
+        kill $FAKE 2>/dev/null; trap - EXIT
+        grep -q "import 2-1 ok" $B/usb-fake.log || { cat $B/usb-start.txt $B/usb-fake.log "$L/Boot Demo/console.log"; fail "the usb-device line's device was not imported"; }
+        grep -q "1209:0001 serial NOPE is not plugged in" $B/usb-start.txt || { cat $B/usb-start.txt; fail "no note for the device left out"; }
+        USBMSG=", a usb-device line found in a USB/IP server's list and imported"
+    fi
     unset VSLOP_LIBRARY
-    msg="$msg; KVM: start, list, stop (power button), stop --force on bootdemo"
+    msg="$msg; KVM: start, list, stop (power button), stop --force on bootdemo$USBMSG"
 else
     msg="$msg; KVM part skipped (no /dev/kvm or build/vslop)"
 fi
@@ -65,6 +82,8 @@ if [ "$VMLIB_WINE" != 0 ] && command -v wine >/dev/null && command -v x86_64-w64
     mkdir -p $W/bin "$W/lib/Test VM" "$W/lib/Same Disk"
     cp build/vslop.exe $W/bin/
     x86_64-w64-mingw32-gcc -std=gnu11 -O1 -Wall -Wextra -Werror -municode -o $W/bin/test_mgr_child.exe tests/test_mgr_child.c
+    mkdir -p $W/usbtool
+    x86_64-w64-mingw32-gcc -std=gnu11 -O1 -Wall -Wextra -Werror -municode -o $W/usbtool/usbipd.exe tests/test_usbipd_stub.c
     for dll in winhvplatform winhvemulation; do   # stand-ins: vslop.exe imports WHP
         x86_64-w64-mingw32-objdump -p build/vslop.exe |
             awk -v d="DLL Name: $dll.dll" 'index($0, d) { on = 1; next } /DLL Name:/ { on = 0 } on && NF == 3 && $3 ~ /^WHv/ { print $3 }' |
@@ -93,6 +112,9 @@ echo rc=%ERRORLEVEL%
 echo == list2
 bin\vslop.exe list --library lib --json
 echo == start2
+set PATH=%CD%\usbtool;%PATH%
+echo usb-device = 0781:5581>>"lib\Test VM\vm.cfg"
+echo usb-device = dead:beef>>"lib\Test VM\vm.cfg"
 bin\vslop.exe start "Test VM" --library lib --vslop %S%
 echo == force
 bin\vslop.exe stop "Test VM" --library lib --force
@@ -118,7 +140,10 @@ EOF
     tr -d '\r' <"$log" | grep -q '^VSLOP_DEBUG=stat$' || fail "Wine: VSLOP_DEBUG"
     tr -d '\r' <"$log" | grep -q '^control: shutdown 120$' || fail "Wine: stop's command"
     tr -d '\r' <"$W/lib/Test VM/console.log" | grep -q '^control: poweroff$' || fail "Wine: stop --force's command"
-    msg="$msg; Wine: vslop.exe show/start/list/stop/stop --force with a stand-in VM, the disk check, usage from a console"
+    # usb-device lines: usbipd.exe (a stand-in, tests/test_usbipd_stub.c) found on PATH, its bus ID passed, the missing one noted
+    tr -d '\r' <"$W/lib/Test VM/console.log" | grep -q '=usbip:127.0.0.1:3240,busid=1-4$' || { cat "$W/lib/Test VM/console.log"; fail "Wine: start's -usbdev from usbipd state"; }
+    sec start2 | grep -q "note: USB device dead:beef is not plugged in" || { cat $B/wine.txt; fail "Wine: start's note on a USB device left out"; }
+    msg="$msg; Wine: vslop.exe show/start/list/stop/stop --force with a stand-in VM, the disk check, usage from a console, usb-device lines through a stand-in usbipd.exe on PATH"
 else
     msg="$msg; Wine part skipped (no wine, MinGW or build/vslop.exe, or Wine does not start)"
 fi

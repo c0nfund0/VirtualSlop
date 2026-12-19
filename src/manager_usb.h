@@ -32,7 +32,7 @@
 #define MGR_USBIPD_DEPTH 16            /* JSON nesting */
 #define MGR_USB_DESC     128
 
-typedef struct {
+typedef struct MgrUsbHost {
     char busid[MGR_USB_BUSID];         /* empty: known to usbipd but not plugged in */
     char vid[5], pid[5];               /* lower-case hex; empty: not a USB\VID_x&PID_y instance */
     char serial[MGR_USB_SERIAL + 1];   /* from the instance ID; empty: none (Windows made the ID) */
@@ -268,20 +268,23 @@ static int mgr_usbipd_state_parse(const char *buf, size_t n, MgrUsbHost *out, in
 }
 
 /* ------------------------------------------------------------ bus IDs */
-/* For each usb-device entry of vm (u->at), the bus ID of the one device
- * of h[] that is plugged in, has its VID:PID and (if given) its serial,
- * is shared and is not in use by another client; else u->at stays empty
- * and a line goes into notes (cleaned text, '\n' after each). Two entries
- * never get one device, nor one a usbdev line names. Count found. */
-static int mgr_usb_resolve(MgrVm *vm, const MgrUsbHost *h, int nh, char *notes, size_t notesn)
+static int mgr_usb_port(const MgrUsb *u) { return u->port ? u->port : 3240; }
+/* For each usb-device entry of vm on server port `port` (-1: every
+ * entry), u->at = the bus ID of the one device of h[] that is plugged in,
+ * has its VID:PID and (if given) its serial, is shared and is not in use
+ * by another client; else u->at stays empty and a line goes into notes
+ * (our own text with checked IDs only, '\n' after each, appended).
+ * Two entries never get one device, nor one a usbdev line names. Count
+ * found. */
+static int mgr_usb_resolve(MgrVm *vm, const MgrUsbHost *h, int nh, int port, char *notes, size_t notesn)
 {
     int found = 0;
     size_t o = notes && notesn ? strlen(notes) : 0;
 #define NOTE(...) do { if (notes && o < notesn) { int w_ = snprintf(notes + o, notesn - o, __VA_ARGS__); if (w_ > 0) o += (size_t)w_; if (o >= notesn) o = notesn - 1; } } while (0)
     for (int i = 0; i < vm->nusb && i < MGR_USB; i++) {
         MgrUsb *u = &vm->usbd[i];
+        if (!u->vid[0] || (port >= 0 && mgr_usb_port(u) != port)) continue;
         u->at[0] = 0;
-        if (!u->vid[0]) continue;
         char what[96];
         snprintf(what, sizeof what, "%s:%s%s%s", u->vid, u->pid, u->serial[0] ? " serial " : "", u->serial);
         int match = -1, nmatch = 0;
@@ -300,7 +303,7 @@ static int mgr_usb_resolve(MgrVm *vm, const MgrUsbHost *h, int nh, char *notes, 
         int dup = 0;
         for (int k = 0; k < vm->nusb && k < MGR_USB; k++)
             if (k != i && (!strcmp(vm->usbd[k].at, d->busid) || (!vm->usbd[k].vid[0] && mgr_usb_loopback(&vm->usbd[k]) &&
-                           (vm->usbd[k].port ? vm->usbd[k].port : 3240) == (u->port ? u->port : 3240) && !strcmp(vm->usbd[k].busid, d->busid)))) dup = 1;
+                           mgr_usb_port(&vm->usbd[k]) == mgr_usb_port(u) && !strcmp(vm->usbd[k].busid, d->busid)))) dup = 1;
         if (dup) { NOTE("USB device %s (bus ID %s) is already in this VM's list: left out once\n", what, d->busid); continue; }
         mgr_copy(u->at, sizeof u->at, d->busid);
         found++;

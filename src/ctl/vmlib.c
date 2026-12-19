@@ -23,6 +23,7 @@
 #pragma GCC diagnostic ignored "-Wformat-truncation"   /* its messages are cut to fit on purpose */
 #endif
 #include "manager_core.h"
+#include "manager_usb.h"
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
@@ -418,6 +419,26 @@ static int vl_has_boot(const MgrVm *vm)
     return 0;
 }
 
+/* vm.cfg's usb-device lines: each one's bus ID now (u->at), one list per
+ * server port; why the others are left out into notes */
+static void vl_usb_resolve(const VmlibHost *h, MgrVm *vm, char *notes, size_t notesn)
+{
+    static MgrUsbHost dev[MGR_USBIPD_DEVS];
+    for (int i = 0; i < vm->nusb; i++) vm->usbd[i].at[0] = 0;
+    for (int i = 0; i < vm->nusb; i++) {
+        int port = mgr_usb_port(&vm->usbd[i]), seen = 0;
+        size_t o = strlen(notes);
+        if (!vm->usbd[i].vid[0]) continue;
+        for (int k = 0; k < i; k++) seen |= vm->usbd[k].vid[0] && mgr_usb_port(&vm->usbd[k]) == port;
+        if (seen) continue;
+        char err[300];
+        int n = h->usb_list ? h->usb_list(port, dev, MGR_USBIPD_DEVS, err, sizeof err) : -1;
+        if (!h->usb_list) snprintf(err, sizeof err, "not supported by this build");
+        if (n >= 0) mgr_usb_resolve(vm, dev, n, port, notes, notesn);
+        else if (o < notesn) snprintf(notes + o, notesn - o, "USB devices (server port %d) left out: %s\n", port, err);
+    }
+}
+
 static int vl_start(VlCtx *c, VlVm *v)
 {
     const VmlibHost *h = c->h;
@@ -445,6 +466,12 @@ static int vl_start(VlCtx *c, VlVm *v)
     if (!h->is_file(c->exe)) { fprintf(stderr, "vslop: %s is missing\n", c->exe); return 1; }
     static char store[MGR_RUN_ARGS][MGR_PATH];
     const char *args[VL_ARGS_MAX];
+    char notes[1024] = "";
+    vl_usb_resolve(h, &v->vm, notes, sizeof notes);
+    for (char *l = notes, *e; *l; l = e + 1) {   /* our own text and checked IDs: nothing to filter */
+        if (!(e = strchr(l, '\n'))) break;
+        fprintf(stderr, "vslop: note: %.*s\n", (int)(e - l), l);
+    }
     int n = vl_start_args(h, c->exe, v, c->headless, c->pass, c->npass, args, store, err, sizeof err);
     if (n < 0) { fprintf(stderr, "vslop: cannot start: %s\n", err); return 1; }
     if (!h->spawn(v->dir, args, n, v->vm.debug, &pid, err, sizeof err)) { fprintf(stderr, "vslop: cannot start: %s\n", err); return 1; }

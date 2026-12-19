@@ -984,16 +984,16 @@ static void usbipd_tests(void)
     mgr_usb_parse("usb-device", "046d:c52b", &vm.usbd[2]);              /* in use */
     mgr_usb_parse("usb-device", "dead:beef", &vm.usbd[3]);              /* not there */
     notes[0] = 0;
-    CHECK(mgr_usb_resolve(&vm, h, n, notes, sizeof notes) == 1 && !strcmp(vm.usbd[0].at, "1-4") && !vm.usbd[1].at[0] && !vm.usbd[2].at[0] && !vm.usbd[3].at[0] &&
+    CHECK(mgr_usb_resolve(&vm, h, n, -1, notes, sizeof notes) == 1 && !strcmp(vm.usbd[0].at, "1-4") && !vm.usbd[1].at[0] && !vm.usbd[2].at[0] && !vm.usbd[3].at[0] &&
           strstr(notes, "usbipd bind --busid 1-7") && strstr(notes, "in use by another") && strstr(notes, "dead:beef is not plugged in"), "found: %s", notes);
     mgr_usb_parse("usb-device", "0781:5581,serial=other", &vm.usbd[1]);  /* a serial that is not plugged in (case aside) */
     mgr_usb_parse("usb-device", "0781:5581,serial=4c530001234", &vm.usbd[2]);   /* the same stick as entry 0 */
     mgr_usb_parse("usbdev", "1-4", &vm.usbd[3]);
     notes[0] = 0;
-    CHECK(mgr_usb_resolve(&vm, h, n, notes, sizeof notes) == 0 && strstr(notes, "already in this VM's list"), "duplicates: %s", notes);
+    CHECK(mgr_usb_resolve(&vm, h, n, -1, notes, sizeof notes) == 0 && strstr(notes, "already in this VM's list"), "duplicates: %s", notes);
     vm.nusb = 3;
     notes[0] = 0;
-    CHECK(mgr_usb_resolve(&vm, h, n, notes, sizeof notes) == 1 && vm.usbd[0].at[0] && !vm.usbd[2].at[0] && strstr(notes, "serial other is not plugged in"), "serial: %s", notes);
+    CHECK(mgr_usb_resolve(&vm, h, n, -1, notes, sizeof notes) == 1 && vm.usbd[0].at[0] && !vm.usbd[2].at[0] && strstr(notes, "serial other is not plugged in"), "serial: %s", notes);
     {   /* two identical devices: only a serial tells them apart */
         MgrUsbHost two[2];
         memset(two, 0, sizeof two);
@@ -1003,13 +1003,13 @@ static void usbipd_tests(void)
         vm.nusb = 1;
         mgr_usb_parse("usb-device", "10c4:ea60", &vm.usbd[0]);
         notes[0] = 0;
-        CHECK(mgr_usb_resolve(&vm, two, 2, notes, sizeof notes) == 0 && strstr(notes, "2 plugged-in USB devices"), "ambiguous: %s", notes);
+        CHECK(mgr_usb_resolve(&vm, two, 2, -1, notes, sizeof notes) == 0 && strstr(notes, "2 plugged-in USB devices"), "ambiguous: %s", notes);
         memset(notes, 'x', sizeof notes);
         notes[0] = 0;
-        CHECK(mgr_usb_resolve(&vm, two, 2, notes, 10) == 0 && strlen(notes) == 9 && notes[10] == 'x', "notes bounded: %zu", strlen(notes));
+        CHECK(mgr_usb_resolve(&vm, two, 2, -1, notes, 10) == 0 && strlen(notes) == 9 && notes[10] == 'x', "notes bounded: %zu", strlen(notes));
         mgr_usb_parse("usb-device", "10c4:ea60,serial=b2", &vm.usbd[0]);
         notes[0] = 0;
-        CHECK(mgr_usb_resolve(&vm, two, 2, notes, sizeof notes) == 1 && !strcmp(vm.usbd[0].at, "1-2") && !notes[0], "serial picks");
+        CHECK(mgr_usb_resolve(&vm, two, 2, -1, notes, sizeof notes) == 1 && !strcmp(vm.usbd[0].at, "1-2") && !notes[0], "serial picks");
     }
     char cl[] = "a\x1b[31mb\xc2\x9b" "c\xe2\x80\xae" "d\xe2\x81\xa6" "e\x7f\xff" "f\xc3\xa4";
     mgr_usb_clean(cl);

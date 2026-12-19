@@ -47,6 +47,7 @@
 #include <stdarg.h>
 #include <math.h>
 #include "manager_import.h"   /* manager_core.h, and Import command line */
+#include "usbipd_win.h"        /* usbipd state: host USB devices (manager_usb.h) */
 #include "host/win_acl.h"   /* owner-only VM folders (review S9, D24) */
 #include "manager_res.h"
 #include "version.h"
@@ -100,6 +101,7 @@ static HINSTANCE g_inst;
 static HWND g_main, g_list, g_logdlg;
 static MgrSettings g_set;
 static wchar_t g_set_path[WPATH], g_exe_dir[WPATH], g_vslop[WPATH];
+static wchar_t g_st_usbipd[WPATH];    /* --selftest: the stand-in usbipd.exe (tests/test_usbipd_stub.c) */
 static wchar_t g_vslop_check[WPATH];   /* the vslop.exe that checks an imported command line: g_vslop (--vslop-check in the self-test) */
 static VmItem *g_vms;
 static int g_nvms;
@@ -658,6 +660,7 @@ static int vm_disk_files(const VmItem *it, char out[][MGR_PATH])
         if (!it->vm.disk[i].cdrom && !it->vm.disk[i].ro && full_path8(it->dir8, it->vm.disk[i].file, out[n], MGR_PATH)) n++;
     return n;
 }
+static char g_usb_notes[1024];   /* vm_start(): the usb-device entries left out, and why */
 static int vm_start(int idx, char *err, size_t errn)
 {
     VmItem *it = &g_vms[idx];
@@ -731,6 +734,8 @@ has_boot:;
     w2u(vm_folder_name(it), fname, sizeof fname);
     char why[300];
     if (vm->extra[0] && !mgr_extra_ok(vm->extra, why, sizeof why)) { snprintf(err, errn, "%s", why); return 0; }
+    g_usb_notes[0] = 0;
+    usbipd_resolve(vm, g_usb_notes, sizeof g_usb_notes);   /* usb-device lines: their bus IDs now */
     int na = mgr_run_args(vm, fname, exe8, cfg8, args, store, MGR_RUN_ARGS);
     if (na < 0) { snprintf(err, errn, "Extra options: too many, or one is too long."); return 0; }
     static wchar_t cmd[32768];
@@ -745,6 +750,12 @@ has_boot:;
     HANDLE log = CreateFileW(logp, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa,
                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (log == INVALID_HANDLE_VALUE) { snprintf(err, errn, "Cannot create console.log in the VM's folder (error %lu).", GetLastError()); return 0; }
+    if (g_usb_notes[0]) {   /* why a USB device was left out, at the top of the run's log */
+        char line[sizeof g_usb_notes + 64];
+        DWORD wr;
+        int w = snprintf(line, sizeof line, "vslop-manager: %s", g_usb_notes);
+        if (w > 0) WriteFile(log, line, (DWORD)strlen(line), &wr, NULL);
+    }
     HANDLE nul = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
     STARTUPINFOW si;
     memset(&si, 0, sizeof si);
@@ -2649,6 +2660,7 @@ static void do_start(void)
     }
     if (!vm_start(i, err, sizeof err)) { ask(g_main, MB_OK | MB_ICONERROR, "Cannot start: %s", err); list_refresh(NULL); return; }
     list_refresh(NULL);
+    if (g_usb_notes[0]) ask(g_main, MB_OK | MB_ICONWARNING, "The VM started, but:\n\n%s", g_usb_notes);
 }
 static void do_delete(void)
 {
@@ -3179,6 +3191,71 @@ static int selftest(const wchar_t *libarg)
     }
     ST(vm_start(i2 = find_vm("Second"), err, sizeof err), "second VM starts once the first stopped: %s", err);
     pump(20000, none_running);
+
+    /* 5b. usb-device lines: bus IDs from "usbipd state" (the stand-in), -usbdev on the command line, notes in console.log */
+    if (g_st_usbipd[0]) {
+        usbipd_exe_override = g_st_usbipd;
+        SetEnvironmentVariableW(L"USBIPD_STUB", L"normal");
+        i2 = find_vm("Second");
+        wchar_t cfgw[WPATH];
+        size_t cn = 0;
+        if (i2 >= 0) join_w(cfgw, g_vms[i2].dir, L"vm.cfg");
+        char *c = i2 >= 0 ? read_file_w(cfgw, 1 << 16, &cn) : NULL;
+        static char nc[(1 << 16) + 256];
+        if (c) {
+            snprintf(nc, sizeof nc, "%susb-device = 0781:5581,serial=4c530001234\nusb-device = dead:beef\nusb-device = 10c4:ea60\n", c);
+            free(c);
+        }
+        ST(c && write_file_w(cfgw, nc, strlen(nc)), "usb-device lines written");
+        ST(vm_start(i2, err, sizeof err), "start with usb-device lines: %s", err);
+        ST(strstr(g_usb_notes, "dead:beef is not plugged in") && strstr(g_usb_notes, "usbipd bind --busid 1-7"), "notes: %s", g_usb_notes);
+        pump(20000, none_running);
+        char *lg = i2 >= 0 ? read_log8(g_vms[i2].dir) : NULL;
+        ST(lg && strstr(lg, "vslop-manager: USB device dead:beef is not plugged in") && strstr(lg, "=-usbdev\narg") &&
+           strstr(lg, "=usbip:127.0.0.1:3240,busid=1-4\n") && !strstr(lg, "busid=1-7"), "console.log: -usbdev 1-4 only:\n%s", lg ? lg : "");
+        free(lg);
+        /* the runner's limits: each refused with its reason */
+        static MgrUsbHost hd[MGR_USBIPD_DEVS];
+        int missing = 0;
+        usbipd_timeout_ms = 1500;
+        static const struct { const wchar_t *mode; const char *why; } bad[] = {
+            { L"hang", "did not answer within" }, { L"huge", "longer than" }, { L"fail", "exit code 1" }, { L"garbage", "not the JSON" } };
+        for (int k = 0; k < 4; k++) {
+            SetEnvironmentVariableW(L"USBIPD_STUB", bad[k].mode);
+            DWORD t0 = GetTickCount();
+            ST(usbipd_state(hd, MGR_USBIPD_DEVS, &missing, err, sizeof err) < 0 && strstr(err, bad[k].why) && GetTickCount() - t0 < 6000,
+               "usbipd %ls refused: %s", bad[k].mode, err);
+        }
+        SetEnvironmentVariableW(L"USBIPD_STUB", L"normal");
+        usbipd_timeout_ms = USBIPD_TIMEOUT_MS;
+        /* the search: never the current folder or a relative PATH entry; %ProgramFiles%, then absolute PATH entries */
+        wchar_t sdir[WPATH], cwdd[WPATH], cwdexe[WPATH], oldpath[8192], oldpf[MAX_PATH], oldcwd[WPATH], found[WPATH], *slash;
+        wcscpy(sdir, g_st_usbipd);
+        if ((slash = wcsrchr(sdir, L'\\'))) *slash = 0;
+        join_w(cwdd, lib, L"cwd-test");
+        mkdirs_w(cwdd);
+        join_w(cwdexe, cwdd, L"usbipd.exe");
+        CopyFileW(g_st_usbipd, cwdexe, FALSE);
+        GetEnvironmentVariableW(L"PATH", oldpath, 8192);
+        GetEnvironmentVariableW(L"ProgramFiles", oldpf, MAX_PATH);
+        GetCurrentDirectoryW(WPATH, oldcwd);
+        SetCurrentDirectoryW(cwdd);
+        SetEnvironmentVariableW(L"ProgramFiles", cwdd);   /* no usbipd-win folder in it */
+        SetEnvironmentVariableW(L"PATH", L";.;cwd-test;..\\cwd-test;\"\"");
+        usbipd_exe_override = NULL;
+        ST(!usbipd_find(found, WPATH) && usbipd_state(hd, MGR_USBIPD_DEVS, &missing, err, sizeof err) < 0 && missing && strstr(err, "winget install usbipd"),
+           "usbipd.exe in the current folder and relative PATH entries is not used: %s", err);
+        wchar_t np[WPATH * 2];
+        _snwprintf(np, WPATH * 2 - 1, L"C:\\nonexistent;\"%ls\"", sdir);
+        np[WPATH * 2 - 1] = 0;
+        SetEnvironmentVariableW(L"PATH", np);
+        ST(usbipd_find(found, WPATH) && !_wcsnicmp(found, sdir, wcslen(sdir)) && usbipd_state(hd, MGR_USBIPD_DEVS, &missing, err, sizeof err) == 4,
+           "found on an absolute PATH entry: %ls (%s)", found, err);
+        SetEnvironmentVariableW(L"PATH", oldpath);
+        SetEnvironmentVariableW(L"ProgramFiles", oldpf[0] ? oldpf : NULL);
+        SetCurrentDirectoryW(oldcwd);
+        usbipd_exe_override = g_st_usbipd;
+    }
 
     /* 6. import a VirtualBox machine */
     {
@@ -3758,6 +3835,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
         else if (!wcscmp(argv[i], L"--vslop") && i + 1 < argc) GetFullPathNameW(argv[++i], WPATH, g_vslop, NULL);
         else if (!wcscmp(argv[i], L"--vslop-check") && i + 1 < argc) GetFullPathNameW(argv[++i], WPATH, g_vslop_check, NULL);
         else if (!wcscmp(argv[i], L"--snap-vslop") && i + 1 < argc) GetFullPathNameW(argv[++i], WPATH, g_sn_vslop, NULL);
+        else if (!wcscmp(argv[i], L"--usbipd") && i + 1 < argc) GetFullPathNameW(argv[++i], WPATH, g_st_usbipd, NULL);
         else if (!wcscmp(argv[i], L"--library") && i + 1 < argc) { wchar_t f[WPATH]; GetFullPathNameW(argv[++i], WPATH, f, NULL); w2u(f, g_set.library, sizeof g_set.library); }
     }
     if (svc_op) {   /* the elevated step of Install as service / Remove service (manager_service_win.h) */

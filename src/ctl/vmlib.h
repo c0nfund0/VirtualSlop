@@ -24,6 +24,8 @@
  *     that pair out;
  *   - running.pid in the VM folder ("PID START"), which the manager reads
  *     to find VMs it did not start, and console.log;
+ *   - vm.cfg's usb-device lines: their bus IDs found at start, as the
+ *     manager does (mgr_usb_resolve(), through usb_list below);
  *   - the one-VM-per-disk check (mgr_disk_in_use) against every running VM
  *     of the library;
  *   - Shut down = the control pipe's "shutdown 120" (else the attach
@@ -37,6 +39,7 @@
 #define VSLOP_CTL_VMLIB_H
 #include <stddef.h>
 
+struct MgrUsbHost;   /* src/manager_usb.h */
 typedef struct VmlibHost {
     int has_attach;          /* -attach exists (Windows): start passes it, open uses it */
     const char *exe;         /* vslop itself, a full path: what start runs */
@@ -80,6 +83,11 @@ typedef struct VmlibHost {
     /* vslop -snapshot's code (dsnap_main(): argv[0] the VM folder) */
     int (*snapshot)(int argc, char **argv);
     void (*sleep_ms)(int ms);
+    /* the host's USB devices a USB/IP server on 127.0.0.1:port shares,
+     * for vm.cfg's usb-device lines (manager_usb.h): Windows "usbipd
+     * state", Linux the server's device list. Count, or -1 and why. NULL:
+     * usb-device lines are left out */
+    int (*usb_list)(int port, struct MgrUsbHost *out, int max, char *err, size_t errn);
 } VmlibHost;
 
 /* 1 = word is one of the commands (list, show, start, stop, open,

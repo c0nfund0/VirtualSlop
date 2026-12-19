@@ -8,6 +8,7 @@
  * runs it, then the commands for real (KVM, Wine).
  */
 #define _GNU_SOURCE
+#define VMLIB_NO_USBIP   /* usb_list is the stub below, not the network */
 #include "ctl/vmlib.c"
 #include "vmlib_posix.h"
 #include <assert.h>
@@ -16,6 +17,19 @@ static int fails, checks;
 #define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
 static char root[PATH_MAX];
+/* usb_list: the stick 0781:5581 serial AB1 on 1-4 at port 3240; no server on other ports */
+static int usb_calls;
+static int stub_usb_list(int port, struct MgrUsbHost *out, int max, char *err, size_t errn)
+{
+    usb_calls++;
+    if (port != 3240) { snprintf(err, errn, "no server"); return -1; }
+    if (max < 1) return 0;
+    memset(out, 0, sizeof *out);
+    snprintf(out->busid, sizeof out->busid, "1-4"); snprintf(out->vid, 5, "0781"); snprintf(out->pid, 5, "5581");
+    snprintf(out->serial, sizeof out->serial, "AB1");
+    out->shared = 1;
+    return 1;
+}
 static void put(const char *rel, const char *text)
 {
     char p[PATH_MAX * 2], d[PATH_MAX * 2];
@@ -151,6 +165,27 @@ int main(void)
     CHECK(vl_start_args(&h, "/x/vslop", &one, 0, bad, 2, a1, st1, err, sizeof err) < 0 && strstr(err, "--config"), "-config refused: %s", err);
     snprintf(one.vm.extra, sizeof one.vm.extra, "-create x 1");
     CHECK(vl_start_args(&h, "/x/vslop", &one, 0, NULL, 0, a1, st1, err, sizeof err) < 0 && strstr(err, "manager.cfg"), "manager.cfg -create: %s", err);
+
+    /* usb-device lines: one usb_list per server port, bus IDs found, the rest with a note, -usbdev in start's line */
+    {
+        VlVm u = one;
+        u.vm.extra[0] = 0;
+        u.vm.nusb = 4;
+        CHECK(mgr_usb_parse("usb-device", "0781:5581,serial=ab1", &u.vm.usbd[0]) && mgr_usb_parse("usb-device", "dead:beef", &u.vm.usbd[1]) &&
+              mgr_usb_parse("usb-device", "10c4:ea60,server=127.0.0.1:3241", &u.vm.usbd[2]) && mgr_usb_parse("usbdev", "1-9", &u.vm.usbd[3]), "usb lines");
+        char notes[1024] = "";
+        vl_usb_resolve(&h, &u.vm, notes, sizeof notes);   /* no usb_list here (VMLIB_NO_USBIP): left out, said once per port */
+        CHECK(!u.vm.usbd[0].at[0] && strstr(notes, "port 3240) left out: not supported") && strstr(notes, "port 3241)"), "no usb_list: %s", notes);
+        VmlibHost hu = h;
+        hu.usb_list = stub_usb_list;
+        notes[0] = 0;
+        usb_calls = 0;
+        vl_usb_resolve(&hu, &u.vm, notes, sizeof notes);
+        CHECK(usb_calls == 2 && !strcmp(u.vm.usbd[0].at, "1-4") && !u.vm.usbd[1].at[0] && !u.vm.usbd[2].at[0] &&
+              strstr(notes, "dead:beef is not plugged in") && strstr(notes, "port 3241) left out: no server"), "found: %s", notes);
+        n1 = vl_start_args(&h, "/x/vslop", &u, 0, NULL, 0, a1, st1, err, sizeof err);
+        CHECK(n1 == 7 && !strcmp(a1[5], "-usbdev") && !strcmp(a1[6], "usbip:127.0.0.1:3240,busid=1-4"), "start's -usbdev: n=%d", n1);
+    }
 
     /* the commands */
     int rc = run(&h, out, sizeof out, "list", NULL);

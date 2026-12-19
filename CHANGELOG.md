@@ -19,7 +19,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
   NAME` pass it as `-usbdev` with the bus ID it has at that start. vm.cfg's
   `usbdev` lines are read into the same list. The VirtualBox import turns
   an active USB device filter with one exact VID:PID into such a line
-  (docs/VM_FORMAT.md).
+  (docs/VM_FORMAT.md). On Windows the bus ID comes from `usbipd state`
+  (usbipd-win 2.2.0 or later; usbipd.exe from its install folder or an
+  absolute PATH entry, never the current folder, 10 s and 256 KB at
+  most), on Linux from the USB/IP server's device list; a device not
+  plugged in, not shared, in use or ambiguous is left out with a note.
 
 ## [0.2.1] - 2026-12-19
 

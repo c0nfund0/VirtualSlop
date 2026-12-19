@@ -268,6 +268,51 @@ static int vlp_kill(const char *vmdir, long pid)
 
 static int vlp_snapshot_none(int argc, char **argv) { (void)argc; (void)argv; fprintf(stderr, "vslop: snapshots are not built in\n"); return 1; }
 
+#ifndef VMLIB_NO_USBIP   /* tests/test_vmlib.c: no network code linked */
+#include "net/usbip.h"
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"   /* headers of static functions: part used here */
+#endif
+#include "manager_usb.h"
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+/* usb_list: the device list of the USB/IP server on 127.0.0.1:port (Linux's
+ * usbipd lists the devices it shares, with VID:PID; usbip.c checks the
+ * reply), each device's serial from sysfs (this computer's devices: the
+ * server is loopback). Count, or -1. */
+static int vlp_usb_list(int port, struct MgrUsbHost *out, int max, char *err, size_t errn)
+{
+    static UsbipDev d[USBIP_MAX_DEVS];
+    if (port < 1 || port > 65535) { snprintf(err, errn, "bad port"); return -1; }
+    int n = usbip_devlist(0x7F000001u, (uint16_t)port, d, USBIP_MAX_DEVS, err, errn);
+    if (n < 0) return -1;
+    int k = 0;
+    for (int i = 0; i < n && i < USBIP_MAX_DEVS && k < max; i++) {
+        MgrUsbHost *h = &out[k];
+        memset(h, 0, sizeof *h);
+        if (!mgr_usb_busid_ok(d[i].busid) || d[i].busid[0] == '.') continue;
+        mgr_copy(h->busid, sizeof h->busid, d[i].busid);
+        snprintf(h->vid, sizeof h->vid, "%04x", d[i].vid);
+        snprintf(h->pid, sizeof h->pid, "%04x", d[i].pid);
+        h->shared = 1;              /* listed: exported and free */
+        char p[96], s[MGR_USB_SERIAL + 2];
+        snprintf(p, sizeof p, "/sys/bus/usb/devices/%s/serial", h->busid);
+        int fd = open(p, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        ssize_t got = fd >= 0 ? read(fd, s, sizeof s - 1) : -1;
+        if (fd >= 0) close(fd);
+        if (got > 0) {
+            s[got] = 0;
+            if (s[got - 1] == '\n') s[got - 1] = 0;
+            if (mgr_usb_serial_ok(s)) mgr_copy(h->serial, sizeof h->serial, s);
+        }
+        k++;
+    }
+    return k;
+}
+#endif
+
 /* The host for vmlib_main(); exe is this program's full path. */
 static VmlibHost vlp_host(const char *exe, int (*snapshot)(int argc, char **argv))
 {
@@ -289,6 +334,9 @@ static VmlibHost vlp_host(const char *exe, int (*snapshot)(int argc, char **argv
     h.kill = vlp_kill;
     h.snapshot = snapshot ? snapshot : vlp_snapshot_none;
     h.sleep_ms = vlp_sleep_ms;
+#ifndef VMLIB_NO_USBIP
+    h.usb_list = vlp_usb_list;
+#endif
     return h;
 }
 /* this program's own path, for start */
