@@ -37,6 +37,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   `OVMF_CODE_4M.fd` with `-bios-vars-from OVMF_VARS_4M.ms.fd` boots
   Ubuntu 24.04.1's live ISO and an installed Windows 11 with Secure Boot
   on; exact command lines in README "UEFI variables and Secure Boot".
+- `tools/build_ovmf.sh` runs (it stopped at `edksetup.sh` under `set -u`)
+  and defaults `PYTHON_COMMAND` to python3; `tests/test_uefi_flash.sh`
+  takes `OVMF_CODE=`, `OVMF_VARS=` and `OVMF_NO_SHELL=1` to test another
+  firmware build.
 - `-noapic`: PCI devices get interrupts (PIRQ A-D on IRQ 10/11,
   level-triggered through the PIIX ELCR, interrupt lines set, a `$PIR`
   table); before, they had none.

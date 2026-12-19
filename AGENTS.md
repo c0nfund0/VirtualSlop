@@ -191,7 +191,11 @@ Run on Linux/KVM:
   boot enabled" and refuses the unsigned shell (`tests/test_uefi_flash.sh`,
   in `make test`; `tests/test_fw_vars.sh` unit test; fuzz target
   `pflash`). No EDK2 build is needed for that; `tools/build_ovmf.sh`
-  (never run) builds one from a pinned tag for the owner. Without
+  builds one from a pinned tag (first run 2026-12-19, edk2-stable202411:
+  builds, reproducible hashes, boots shim -> GRUB -> signed kernel with
+  Secure Boot on KVM via `OVMF_CODE=... OVMF_VARS=... OVMF_NO_SHELL=1
+  tests/test_uefi_flash.sh`; no UEFI shell in it - EDK2 drops it from
+  Secure Boot builds). Without
   `-bios-vars` the image is plain memory as before (WHP: Linux via
   OVMF.fd boots on the new build, 2026-12-18). `-bios-vars` is in
   `-config` and `vslop_mgr.py` ("rw"). Old `-bios-vars` files (whole

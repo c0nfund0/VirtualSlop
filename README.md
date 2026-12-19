@@ -363,7 +363,10 @@ kernel lockdown "integrity") and an installed Windows 11 (below):
 
 The two files come from Ubuntu's `ovmf` package (`/usr/share/OVMF/` on
 Ubuntu 22.04); copy them to the Windows machine. `tools/build_ovmf.sh` builds a firmware from a pinned
-EDK2 release (Secure Boot, TPM 2.0, no SMM) for when no package is at hand.
+EDK2 release (Secure Boot, TPM 2.0, no SMM) for when no package is at hand
+(run on Linux 2026-12-19: Secure Boot boots on KVM with Ubuntu's
+`OVMF_VARS_4M.ms.fd` as the template, the store layouts match; it has no
+UEFI shell, which EDK2 leaves out of Secure Boot builds).
 
 vslop refuses a FILE that is not a variable store, or that does not match
 the firmware's store size; one saved by vslop before 2026-12-18 (the whole

@@ -12,13 +12,21 @@
 # script is for a known, reproducible firmware - e.g. on Windows hosts,
 # where no distribution package is at hand, or to pick up a newer EDK2.
 #
-# Never run by an agent so far (its first try was stopped by the session's
-# permission rules); the owner runs it, on a Linux machine:
+# First run 2026-12-19 (Ubuntu 22.04, gcc 11): about a minute to build
+# after the clone; tests/test_uefi_flash.sh with OVMF_CODE=/OVMF_VARS= and
+# OVMF_NO_SHELL=1 boots shim -> GRUB -> Ubuntu's signed kernel with Secure
+# Boot on through the result on KVM. Run it on a Linux machine:
 #   - about 1.5 GB in build/ovmf/src while building (deleted with KEEP=0)
 #   - network: git clones github.com/tianocore/edk2 and its submodules
 #     (OpenSSL, Brotli, MbedTLS, ...); nothing else is downloaded
-#   - packages (Ubuntu/Debian names): build-essential uuid-dev nasm iasl
-#     python3 python-is-python3 git
+#   - packages (Ubuntu/Debian names): build-essential uuid-dev nasm
+#     acpica-tools (iasl) python3 git. Without root, nasm and iasl can be
+#     unpacked from `apt-get download nasm acpica-tools` (dpkg-deb -x) and
+#     put on PATH. EDK2 runs PYTHON_COMMAND (python3 unless set).
+#
+# EDK2 leaves the UEFI shell out of Secure Boot builds (an unsigned way
+# around the checks), so this firmware has none: with no bootable disk it
+# stops in its setup menu.
 #
 # Options (environment): EDK2_TAG (default below), JOBS, KEEP=0 to remove
 # the sources afterwards, TARGET=RELEASE|DEBUG.
@@ -40,6 +48,7 @@ SRC=$OUT/src
 for t in gcc make nasm iasl python3 git; do
     command -v $t >/dev/null || { echo "build_ovmf.sh: $t missing (see the comment at the top)" >&2; exit 1; }
 done
+export PYTHON_COMMAND=${PYTHON_COMMAND:-python3}
 [ -f /usr/include/uuid/uuid.h ] || { echo "build_ovmf.sh: uuid-dev missing" >&2; exit 1; }
 
 mkdir -p $OUT
@@ -54,7 +63,10 @@ fi
 (
     cd $SRC
     make -C BaseTools -j"$JOBS"
+    # edksetup.sh reads variables that may be unset (WORKSPACE, ...)
+    set +u
     . ./edksetup.sh
+    set -u
     build -a X64 -t GCC5 -b "$TARGET" -n "$JOBS" -p OvmfPkg/OvmfPkgX64.dsc \
         -D SECURE_BOOT_ENABLE=TRUE -D SMM_REQUIRE=FALSE -D TPM2_ENABLE=TRUE \
         -D FD_SIZE_4MB -D NETWORK_HTTP_BOOT_ENABLE=FALSE
@@ -68,4 +80,4 @@ for f in OVMF.fd OVMF_CODE.fd OVMF_VARS.fd; do cp "$FV/$f" $OUT/$f; done
 } >$OUT/BUILD-INFO.txt
 [ "$KEEP" = 0 ] && rm -rf $SRC
 cat $OUT/BUILD-INFO.txt
-echo "Use:  build/vslop -bios $OUT/OVMF_CODE.fd -bios-vars MY.vars   (cp $OUT/OVMF_VARS.fd MY.vars first)"
+echo "Use:  build/vslop -bios $OUT/OVMF_CODE.fd -bios-vars MY.vars -bios-vars-from $OUT/OVMF_VARS.fd"
