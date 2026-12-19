@@ -22,7 +22,7 @@
  *                screen is printed and the exit status says whether -expect
  *                was found.
  *
- * The terminal has no mode 13h graphics, mouse input or F11 reset; for
+ * The terminal has no mode 13h graphics, mouse input or reset key; for
  * those, a window: -display sdl (src/ui_sdl.h, builds with SDL2).
  * CPU 0 runs on the main thread: a one-shot timer interrupts KVM_RUN when
  * the guest's next timer interrupt is due and every 10 ms for the terminal,
@@ -1648,6 +1648,7 @@ static const OptDef *const kvm_tables[] = { opts_machine, opts_ctl, NULL };
 #endif
 static const OptPlat kvm_plat = {
     .version = "vslop " VSLOP_VERSION " (Linux/KVM)",
+    .built = VSLOP_BUILD_DATE,
     .features = FEAT_TPM FEAT_SDL FEAT_SBXDBG,
     .head = "vslop " VSLOP_VERSION " - vslop's machine on Linux/KVM, in a terminal\n\n"
             "  vslop [-m MB] [-hda disk.img] [-fda floppy.img] [-cdrom disc.iso] [-boot cda]\n"
@@ -1669,7 +1670,8 @@ static const OptPlat kvm_plat = {
             "            framebuffer) to F: PNG if F ends in .png, else PPM\n"
             "  -display sdl|term|none  show the screen in a window (SDL2; the default with\n"
             "            a graphical desktop and no batch option) or in this terminal (none: the same)\n"
-            "            Window: F11 reset, F12 release mouse, Ctrl+Shift+V types the clipboard\n"
+            "            Window: the host key Right Ctrl + R reset (twice), P pause, V types the\n"
+            "            clipboard, F full screen, Home lists the rest; alone: release the mouse\n"
             "  -close C  the window's close button: ask (default: the first press is the guest's\n"
             "            power button, a second turns the VM off), shutdown (the power button\n"
             "            only) or poweroff (at once)\n",
@@ -1923,6 +1925,10 @@ static int run_end(void)
 int main(int argc, char **argv)
 {
     signal(SIGXFSZ, SIG_IGN);   /* over a file-size limit: the write fails (EFBIG) and -werror decides */
+#ifdef HAVE_SDL2
+    for (int i = 1; i + 1 < argc; i++)   /* the VM's name for the window's title: -config's (expanded below) */
+        if (!strcmp(argv[i], "-config")) { sdl_cfg_path = argv[i + 1]; break; }
+#endif
     int rc = opts_parse(&argc, &argv, &kvm_plat);   /* -config, every option, -profile's checks */
     if (rc >= 0) return rc;
     boot_setup();

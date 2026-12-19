@@ -18,12 +18,18 @@
  *    The BIOS key word assumes a US keyboard layout (Windows asks the host's
  *    layout); a guest with its own keyboard driver gets the scan codes and
  *    applies its own layout either way;
- *  - F11 resets the machine, F12 releases the mouse, Ctrl+Shift+V types the
- *    host clipboard's text (in the -kbd layout), Ctrl+Shift+K switches that
- *    layout between US and Finnish; none of them seen by the guest;
+ *  - every key goes to the guest (F11, F12, Ctrl+Shift+V too) but the host
+ *    key, Right Ctrl, as on Windows (src/ui_vmwin.h): held down, it makes
+ *    the next key a command - Right Ctrl+R resets (pressed twice within
+ *    5 s: there is no dialog here), +P pauses, +H the power button, +V
+ *    types the clipboard's text (in the -kbd layout), +K switches that
+ *    layout, +Del Ctrl+Alt+Del, +F full screen, +A fit, +Q as the X,
+ *    +Home lists them on the terminal (no snapshots or screenshots here:
+ *    the control port); alone, it releases the mouse. None of them seen
+ *    by the guest;
  *  - the mouse: while the guest reads the USB tablet, the pointer's place in
  *    the window, absolute, no capture; otherwise a click captures it
- *    (relative motion to the PS/2 mouse) until F12 or the window loses focus.
+ *    (relative motion to the PS/2 mouse) until Right Ctrl or the window loses focus.
  *    With -usb there is no capture, as on Windows.
  *  - the window can be resized, as on Windows: once the user has, it keeps
  *    its size, the picture is scaled into it with bars (display_view()),
@@ -35,6 +41,7 @@
  */
 #include <SDL.h>
 #include "ui_close.h"
+#include "ui_vmwin.h"
 
 /* -close (src/ui_close.h): what the window's X does. No dialog here: SDL's
  * message box is modal and this runs on CPU 0's thread with the lock held.
@@ -55,8 +62,6 @@ static struct {
     uint32_t paste[65536];
     int paste_len, paste_at;
     uint64_t paste_next;
-    int title_cap, title_fi;    /* what the title shows; -1: not drawn yet */
-    int title_crash;            /* ... and whether it says crashed (vm_crash.h) */
     int user_sized;             /* resized by the user: the window keeps its size */
     int fit_w, fit_h;           /* the size vslop last gave the window */
     uint64_t ask_at;            /* when to ask the guest for the window's size; 0 = not due */
@@ -64,30 +69,31 @@ static struct {
     uint64_t unfocus_at;        /* the guest agent: when the window lost the keyboard focus */
     int agent_was;              /* ... the agent was connected at the last poll */
     uint32_t clip_seen;         /* ... the guest's last clipboard text taken */
+    UiHostKeyState hk;          /* the host key (Right Ctrl) */
+    UiConfirm ask;              /* Right Ctrl+R waiting for its second press */
+    char name[200];             /* the VM's name for the title (ui_vm_name()) */
+    char last_title[1000];
 } sdl;
 
-#include "version.h"
-#define SDL_TITLE_FREE "vslop " VSLOP_VERSION_NUM " - click to capture mouse (F11 reset)"
-#define SDL_TITLE_CAP  "vslop " VSLOP_VERSION_NUM " - mouse captured (F12 releases, F11 resets)"
-
-/* The title: mouse capture and the paste layout. Redrawn only when one of
- * them changed (the control port's kbd command can change the layout). Lock
- * held. */
+/* The title (ui_title(), as on Windows): NAME - vslop and what is going on.
+ * Set only when it changed. Lock held. */
 static void sdl_title(void)
 {
-    int crashed = vm_crashed != 0;
-    if (!sdl.win || (sdl.title_cap == sdl.cap && sdl.title_fi == g_kbd_fi && sdl.title_crash == crashed)) return;
-    sdl.title_cap = sdl.cap; sdl.title_fi = g_kbd_fi; sdl.title_crash = crashed;
-    char t[400];
-    if (crashed) {
-        snprintf(t, sizeof t, "vslop " VSLOP_VERSION_NUM " - CRASHED: %s (F11 resets)", vm_crash_reason());
-        SDL_SetWindowTitle(sdl.win, t);
-        return;
-    }
-    snprintf(t, sizeof t, "%s - paste: %s (Ctrl+Shift+K)%s", sdl.cap ? SDL_TITLE_CAP : SDL_TITLE_FREE,
-             g_kbd_fi ? "Finnish" : "US",
-             !sdl.close_presses ? "" : sdl_close_mode == CLOSE_ASK ? " - shutting down (close again: turn off now)"
-                                                                   : " - shutting down (power button pressed)");
+    if (!sdl.win) return;
+    UiTitle ut;
+    memset(&ut, 0, sizeof ut);
+    char t[1000];
+    ut.name = sdl.name;
+    ut.crashed = vm_crashed != 0;
+    ut.crash_why = vm_crash_reason();
+    ut.paused = ctl_paused != 0;
+    ut.mouse_cap = sdl.cap;
+    ut.asking = ui_confirm_pending(&sdl.ask, host_ns());
+    ut.note = !sdl.close_presses ? "" : sdl_close_mode == CLOSE_ASK ? " - shutting down (close again: turn off now)"
+                                                                    : " - shutting down (power button pressed)";
+    ui_title(&ut, t, sizeof t);
+    if (!strcmp(t, sdl.last_title)) return;
+    snprintf(sdl.last_title, sizeof sdl.last_title, "%s", t);
     SDL_SetWindowTitle(sdl.win, t);
 }
 
@@ -170,7 +176,7 @@ static void sdl_grab(int on)
     sdl_title();
 }
 
-/* Ctrl+Shift+V: the clipboard's text, typed by sdl_paste_step(). */
+/* Right Ctrl+V: the clipboard's text, typed by sdl_paste_step(). */
 static void sdl_paste_start(void)
 {
     if (sdl.paste_at < sdl.paste_len || !SDL_HasClipboardText()) return;   /* one paste at a time */
@@ -194,7 +200,7 @@ static void sdl_paste_step(uint64_t now)
 {
     if (sdl.paste_at >= sdl.paste_len || now < sdl.paste_next) return;
     sdl.paste_next = now + 4000000ull;
-    if (SDL_GetModState() & (KMOD_CTRL | KMOD_SHIFT | KMOD_ALT)) return;   /* the shortcut's keys still held */
+    if (SDL_GetModState() & (KMOD_CTRL | KMOD_SHIFT | KMOD_ALT)) return;   /* the host key or others still held */
     if (kbd_backlog() > 4) return;
     kbd_type_char(sdl.paste[sdl.paste_at++]);
 }
@@ -237,26 +243,87 @@ static void sdl_agent_drop(char *path)
     SDL_free(path);
 }
 
+static void sdl_close_pressed(void);
+static void sdl_fit_again(void);
+static void sdl_key_event(uint8_t sc, int ext, int down)   /* routed as a host key is */
+{
+    if (input_kbd_active()) { input_kbd_scan(sc, ext, down); return; }
+    if (!down) input_kbd_release(sc, ext);
+    kbd_raw(sc, ext, down, 0);
+}
+
+/* A host-key command (ui_vmwin.h). Lock held. */
+static void sdl_cmd(int cmd)
+{
+    switch (cmd) {
+    case VMC_RESET:
+        if (!ui_confirm_press(&sdl.ask, VMC_RESET, host_ns())) {
+            fprintf(stderr, "vslop: press " UI_HOSTKEY_NAME "+R again within 5 s to reset the machine\r\n");
+            break;
+        }
+        if (ctl_paused) ctl_pause_set(0, NULL);
+        ATOM_XCHG(&g_reset, 1);
+        kick();
+        fprintf(stderr, "vslop: reset from the window\r\n");
+        break;
+    case VMC_PAUSE:
+        if (ctl_pause_set(!ctl_paused, NULL) == CTL_PAUSE_CRASHED) fprintf(stderr, "vslop: crashed: reset it (" UI_HOSTKEY_NAME "+R)\r\n");
+        break;
+    case VMC_POWER_BUTTON:
+        pm_power_button();
+        fprintf(stderr, "vslop: power button pressed\r\n");
+        break;
+    case VMC_CLOSE: sdl_close_pressed(); break;
+    case VMC_CAD:
+        sdl_key_event(0x1D, 0, 1); sdl_key_event(0x38, 0, 1); sdl_key_event(0x53, 1, 1);
+        sdl_key_event(0x53, 1, 0); sdl_key_event(0x38, 0, 0); sdl_key_event(0x1D, 0, 0);
+        break;
+    case VMC_PASTE: sdl_paste_start(); break;
+    case VMC_KBD_TOGGLE:
+        g_kbd_fi = !g_kbd_fi;
+        fprintf(stderr, "vslop: pasted text is now typed in the %s layout\r\n", g_kbd_fi ? "Finnish/Swedish" : "US");
+        break;
+    case VMC_RELEASE_MOUSE: sdl_grab(0); break;
+    case VMC_FULLSCREEN: {
+        int fs = (SDL_GetWindowFlags(sdl.win) & SDL_WINDOW_FULLSCREEN_DESKTOP) != 0;
+        SDL_SetWindowFullscreen(sdl.win, fs ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+        break; }
+    case VMC_FIT: sdl_fit_again(); break;
+    case VMC_SCREENSHOT:   /* the sandbox lets vslop write only where its options named */
+        fprintf(stderr, "vslop: screenshots here: -screenshot FILE (at the end of the run) or the control port's screen\r\n");
+        break;
+    case VMC_MENU:
+        fprintf(stderr, "vslop: the window's keys - hold " UI_HOSTKEY_NAME " and press:\r\n");
+        for (int i = 0; i < UI_HOSTKEY_N; i++)
+            if (ui_hostkey_keys[i].cmd != VMC_SNAP_SAVE && ui_hostkey_keys[i].cmd != VMC_MENU &&
+                ui_hostkey_keys[i].cmd != VMC_SCREENSHOT)
+                fprintf(stderr, "  %-5s %s\r\n", ui_hostkey_keys[i].name, ui_hostkey_keys[i].what);
+        fprintf(stderr, "  " UI_HOSTKEY_NAME " alone releases the mouse; every other key goes to the guest\r\n");
+        break;
+    default:   /* snapshots: the control port (this window runs on CPU 0's thread, which a snapshot stops) */
+        fprintf(stderr, "vslop: not in this window: use the control port (-control; snapshot save NAME)\r\n");
+        break;
+    }
+    if (cmd != VMC_RESET) sdl.ask.cmd = 0;
+    sdl_title();
+}
+
 /* One key event. */
 static void sdl_key(const SDL_KeyboardEvent *k)
 {
     int down = k->type == SDL_KEYDOWN;
     SDL_Scancode s = k->keysym.scancode;
     unsigned mod = (unsigned)k->keysym.mod;
-    if (s == SDL_SCANCODE_F11) { if (down) { ATOM_XCHG(&g_reset, 1); kick(); } return; }
-    if (s == SDL_SCANCODE_F12) { if (down) sdl_grab(0); return; }
-    if (s == SDL_SCANCODE_V && (mod & KMOD_CTRL) && (mod & KMOD_SHIFT)) {   /* the guest never sees the V */
-        if (down && !k->repeat) sdl_paste_start();
-        return;
-    }
-    if (s == SDL_SCANCODE_K && (mod & KMOD_CTRL) && (mod & KMOD_SHIFT)) {   /* switch the paste layout */
-        if (down && !k->repeat) {
-            g_kbd_fi = !g_kbd_fi;
-            fprintf(stderr, "vslop: pasted text is now typed in the %s layout\n", g_kbd_fi ? "Finnish/Swedish" : "US");
-            sdl_title();
-        }
-        return;
-    }
+    int key = UIK_OTHER;
+    if (s >= SDL_SCANCODE_A && s <= SDL_SCANCODE_Z) key = 'A' + (s - SDL_SCANCODE_A);
+    else if (s >= SDL_SCANCODE_1 && s <= SDL_SCANCODE_9) key = '1' + (s - SDL_SCANCODE_1);
+    else if (s == SDL_SCANCODE_0) key = '0';
+    else if (s == SDL_SCANCODE_DELETE) key = UIK_DEL;
+    else if (s == SDL_SCANCODE_HOME) key = UIK_HOME;
+    int r = ui_hostkey(&sdl.hk, s == SDL_SCANCODE_RCTRL, key, (int)s & 511, down, down && k->repeat);
+    if (r > 0) { sdl_cmd(r); return; }
+    if (r == UI_HK_EAT) return;
+    if (down && sdl.ask.cmd) { sdl.ask.cmd = 0; sdl_title(); }   /* any other key: no reset */
     int ext = 0;
     uint8_t sc = sdl_sc_from_usage((int)s, &ext);
     if (!sc) return;
@@ -291,7 +358,7 @@ static void sdl_close_pressed(void)
         pm_power_button();
         fprintf(stderr, "vslop: power button pressed; vslop exits when the guest switches off%s\r\n",
                 sdl_close_mode == CLOSE_ASK ? " (close the window again: turn off now)" : "");
-        sdl.title_cap = -1;   /* the title says so */
+        sdl_title();   /* the title says so */
         return;
     }
     ATOM_XCHG(&g_quit, 1);
@@ -306,7 +373,7 @@ static void sdl_event(const SDL_Event *e)
     case SDL_DROPFILE: sdl_agent_drop(e->drop.file); return;
     case SDL_CLIPBOARDUPDATE: if (sdl_focused()) sdl_agent_clip_out(); return;
     case SDL_WINDOWEVENT:
-        if (e->window.event == SDL_WINDOWEVENT_FOCUS_LOST) { sdl_grab(0); sdl.unfocus_at = host_ns(); }
+        if (e->window.event == SDL_WINDOWEVENT_FOCUS_LOST) { sdl_grab(0); ui_hostkey_reset(&sdl.hk); sdl.unfocus_at = host_ns(); }
         if (e->window.event == SDL_WINDOWEVENT_FOCUS_GAINED) sdl_agent_clip_out();
         if (e->window.event == SDL_WINDOWEVENT_EXPOSED) sdl.next_frame = 0;
         if (e->window.event == SDL_WINDOWEVENT_LEAVE) vgpu_host_pointer(0, 0, 0);
@@ -412,6 +479,19 @@ static void sdl_frame(void)
     LOCK();
 }
 
+/* Right Ctrl+A: follow the guest's mode again (out of full screen) */
+static void sdl_fit_again(void)
+{
+    SDL_SetWindowFullscreen(sdl.win, 0);
+    SDL_RestoreWindow(sdl.win);
+    sdl.user_sized = 0;
+    sdl.ask_at = 0;
+    sdl.tw = sdl.th = 0;   /* sdl_frame() sizes the window again */
+}
+
+/* -config FILE, for the title's name (vslop_kvm.c sets it before -config is expanded) */
+static const char *sdl_cfg_path;
+
 /* Open the window. 0 (with a message) if SDL cannot. */
 static int sdl_open(void)
 {
@@ -420,9 +500,10 @@ static int sdl_open(void)
     if (SDL_Init(SDL_INIT_VIDEO) < 0) { fprintf(stderr, "vslop: no window: %s\n", SDL_GetError()); return 0; }
     int ww, wh;
     sdl_fit(TEXT_FB_W, TEXT_FB_H, &ww, &wh);
-    sdl.title_cap = sdl.title_fi = -1;
     sdl.fit_w = ww; sdl.fit_h = wh;
-    sdl.win = SDL_CreateWindow(SDL_TITLE_FREE, SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, ww, wh,
+    sdl.last_title[0] = 0;
+    ui_vm_name(sdl_cfg_path, vm_opts.hda, vm_opts.cdrom, vm_opts.kernel, vm_opts.fda, sdl.name, sizeof sdl.name);
+    sdl.win = SDL_CreateWindow("vslop", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, ww, wh,
                                SDL_WINDOW_RESIZABLE);
     if (sdl.win) sdl.ren = SDL_CreateRenderer(sdl.win, -1, 0);
     SDL_EventState(SDL_DROPFILE, SDL_ENABLE);   /* files dropped on the window: to the guest agent */

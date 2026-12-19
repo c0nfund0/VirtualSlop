@@ -14,7 +14,13 @@ only. The number lives in one place, `src/version.h`
 `vslop-agent --version`, the window titles, vslop-manager's title). Builds
 from a git checkout add the commit, `0.1.0 (v0.1.0-3-g1234abcd56)`, and a
 `-dirty` suffix when the tree had uncommitted changes; a release build
-must show neither (it is built from the tag).
+must show neither (it is built from the tag). Until a `vX.Y.Z` tag
+exists, `tools/version_info.sh` (and build.bat) count from the commit that
+last changed the `#define VSLOP_VERSION_NUM` line and write the same form,
+`v0.1.0-113-g2373ce10c0`. `-version`'s third line is the build date
+(`SOURCE_DATE_EPOCH` sets it for a reproducible build), and the Windows
+programs' VERSIONINFO (src/versioninfo.rc) carries `X,Y,Z,N` - N the
+commits since the tag, 0 for a release - and the same text.
 
 ## Steps
 

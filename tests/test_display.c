@@ -319,7 +319,9 @@ static void test_sdl(const char *dir)
     tap(SDL_SCANCODE_LEFT, 0);
     CHECK(!strcmp(queued(), "E0 4B/4B00 E0 CB"), "Left: %s", queued());
     tap(SDL_SCANCODE_RCTRL, KMOD_RCTRL);
-    CHECK(!strcmp(queued(), "E0 1D E0 9D"), "Right Ctrl");
+    CHECK(!*queued(), "Right Ctrl: the host key, not the guest's");
+    tap(SDL_SCANCODE_LCTRL, KMOD_LCTRL);
+    CHECK(!strcmp(queued(), "1D 9D"), "Left Ctrl: %s", queued());
     tap(SDL_SCANCODE_LSHIFT, KMOD_LSHIFT);
     CHECK(!strcmp(queued(), "2A AA"), "Left Shift");
     tap(SDL_SCANCODE_F1, 0);
@@ -339,21 +341,51 @@ static void test_sdl(const char *dir)
     tap(SDL_SCANCODE_GRAVE, KMOD_LSHIFT);
     CHECK(!strcmp(queued(), "29/297E A9"), "~");
     CHECK(rd8(0x417) == 2, "shift flags: left Shift %02X", rd8(0x417));
-    /* the window's own keys: nothing reaches the guest */
+    /* F11 and F12 are the guest's now (owner, 2026-12-19): make and break, BIOS words 8500h/8600h */
     ATOM_XCHG(&g_reset, 0);
     tap(SDL_SCANCODE_F11, 0);
-    CHECK(g_reset && !*queued(), "F11 resets");
-    ATOM_XCHG(&g_reset, 0);
-    SDL_SetClipboardText("hi\r\n");   /* (the dummy driver may keep no clipboard: either way, no V) */
+    CHECK(!g_reset && !strcmp(queued(), "57/8500 D7"), "F11 to the guest: %s", queued());
+    tap(SDL_SCANCODE_F12, 0);
+    CHECK(!strcmp(queued(), "58/8600 D8"), "F12 to the guest: %s", queued());
     tap(SDL_SCANCODE_V, KMOD_LCTRL | KMOD_LSHIFT);
+    CHECK(strstr(queued(), "2F") != NULL, "Ctrl+Shift+V to the guest");
+    /* the host key, Right Ctrl: never the guest's; + R resets on the second press within 5 s */
+    key(SDL_SCANCODE_RCTRL, KMOD_RCTRL, 1);
+    tap(SDL_SCANCODE_R, KMOD_RCTRL);
+    key(SDL_SCANCODE_RCTRL, 0, 0);
+    sdl_poll(host_ns());
+    CHECK(!g_reset && !*queued() && sdl.ask.cmd == VMC_RESET, "Right Ctrl+R once: asks, no reset");
+    CHECK(strstr(SDL_GetWindowTitle(sdl.win), "again within 5 s to RESET") != NULL, "title asks: %s", SDL_GetWindowTitle(sdl.win));
+    tap(SDL_SCANCODE_A, 0);
+    CHECK(!sdl.ask.cmd && !strcmp(queued(), "1E/1E61 9E"), "another key: no reset, the key the guest's: %s", queued());
+    for (int i = 0; i < 2; i++) {
+        key(SDL_SCANCODE_RCTRL, KMOD_RCTRL, 1);
+        tap(SDL_SCANCODE_R, KMOD_RCTRL);
+        key(SDL_SCANCODE_RCTRL, 0, 0);
+        sdl_poll(host_ns());
+    }
+    CHECK(g_reset && !*queued() && !sdl.ask.cmd, "Right Ctrl+R twice: reset");
+    ATOM_XCHG(&g_reset, 0);
+    /* + P pauses and resumes; + Del sends Ctrl+Alt+Del */
+    key(SDL_SCANCODE_RCTRL, KMOD_RCTRL, 1); tap(SDL_SCANCODE_P, KMOD_RCTRL); key(SDL_SCANCODE_RCTRL, 0, 0); sdl_poll(host_ns());
+    CHECK(ctl_paused && strstr(SDL_GetWindowTitle(sdl.win), "Paused"), "Right Ctrl+P pauses: %s", SDL_GetWindowTitle(sdl.win));
+    key(SDL_SCANCODE_RCTRL, KMOD_RCTRL, 1); tap(SDL_SCANCODE_P, KMOD_RCTRL); key(SDL_SCANCODE_RCTRL, 0, 0); sdl_poll(host_ns());
+    CHECK(!ctl_paused && !*queued(), "... and resumes");
+    key(SDL_SCANCODE_RCTRL, KMOD_RCTRL, 1); tap(SDL_SCANCODE_DELETE, KMOD_RCTRL); key(SDL_SCANCODE_RCTRL, 0, 0); sdl_poll(host_ns());
+    CHECK(!strcmp(queued(), "1D 38 E0 53 E0 D3 B8 9D"), "Right Ctrl+Del: Ctrl+Alt+Del: %s", queued());
+    SDL_SetClipboardText("hi\r\n");   /* (the dummy driver may keep no clipboard: either way, no V) */
+    key(SDL_SCANCODE_RCTRL, KMOD_RCTRL, 1);
+    tap(SDL_SCANCODE_V, KMOD_RCTRL);
+    key(SDL_SCANCODE_RCTRL, 0, 0);
+    sdl_poll(host_ns());
     char typed[512];
     snprintf(typed, sizeof typed, "%s", queued());
-    CHECK(!strstr(typed, "2F"), "Ctrl+Shift+V: no V");
+    CHECK(!strstr(typed, "2F"), "Right Ctrl+V: no V");
     for (int i = 0; i < 10; i++) { stub_now += 5000000ull; sdl_poll(stub_now); }
     const char *t = queued();
     snprintf(typed + strlen(typed), sizeof typed - strlen(typed), "%s%s", *typed && *t ? " " : "", t);
     CHECK(!*typed || !strcmp(typed, "23/2368 A3 17/1769 97 1C/1C0D 9C"), "paste typed: %s", typed);
-    /* the mouse: a click captures (no -usb), motion goes to the PS/2 mouse, F12 releases */
+    /* the mouse: a click captures (no -usb), motion goes to the PS/2 mouse, Right Ctrl alone releases */
     g_usb = 0;
     SDL_Event e;
     memset(&e, 0, sizeof e);
@@ -372,8 +404,9 @@ static void test_sdl(const char *dir)
     SDL_PushEvent(&e);
     while (SDL_PollEvent(&e)) sdl_event(&e);
     CHECK(m_btn == 2, "right button");
-    tap(SDL_SCANCODE_F12, 0);
-    CHECK(sdl.cap == 0 && !*queued(), "F12 releases");
+    CHECK(strstr(SDL_GetWindowTitle(sdl.win), "mouse captured (Right Ctrl releases)") != NULL, "title: %s", SDL_GetWindowTitle(sdl.win));
+    tap(SDL_SCANCODE_RCTRL, 0);
+    CHECK(sdl.cap == 0 && !*queued(), "Right Ctrl alone releases, the guest sees nothing");
     m_btn = 0; acc_dx = acc_dy = 0;
     /* mode change: the texture follows */
     vga_mode = 0x13;
