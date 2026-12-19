@@ -28,10 +28,12 @@ Development builds are never run on WHP before they are published. GitHub's
    `vslop-windows-mingw-0` artifacts of that CI run.
 3. **Start the release:** Actions > **Release** (left list) > **Run
    workflow** (right). "Use workflow from": `bootstrap`. "Tag": `v0.2.0`
-   (or `v0.2.0-rc1` for a release candidate). "Branch or commit to tag":
-   `bootstrap`. Press the green **Run workflow**. The workflow checks that
-   the tag matches `src/version.h`, runs the whole test suite on that
-   commit, and only when it passes makes the tag and builds.
+   (or `v0.2.0-rc1` for a release candidate). Press the green **Run
+   workflow**. The run releases the commit at `bootstrap`'s head when it
+   starts: it checks that the tag matches `src/version.h`, runs the whole
+   test suite on that commit, and only when it passes makes the tag there
+   and builds. To release an older commit of `bootstrap`, push a tag on
+   it instead (below).
 4. **Wait** for the run (about 20-25 minutes: the whole test suite, about
    15 minutes in four jobs side by side; then the build, about 5 minutes).
    It ends with a **draft** release. If a test fails, no tag is made and
@@ -58,11 +60,13 @@ anyway, the tag's creation starts the workflow (GitHub sends a tag push
 event for it; not tried here yet) and the files are added to that
 published release, with a warning in the run.
 
-If a run fails after making the tag (in the build or publish job): fix
-the cause, then run the
-workflow again with the same tag (it builds the existing tag when it is
-on the same commit). If the commit has to change, delete the tag first
-(Code > Tags > the tag > Delete; a published release of it, too).
+If a run fails after making the tag (in the build or publish job), and
+the cause was outside the commit (a download, a runner): press **Re-run
+failed jobs** on that run. Run workflow with the same tag works too while
+`bootstrap`'s head is still the tagged commit; once it moved on, the run
+refuses (the tag is on another commit). If the commit has to change,
+delete the tag first (Code > Tags > the tag > Delete; a published release
+of it, too).
 
 ## What the agent prepares
 
@@ -101,7 +105,10 @@ A release candidate needs CI only; the WHP checks are what it is for.
 1. **check** (read-only, makes nothing): no open Critical or High CodeQL
    alert on `bootstrap` (`tools/codeql_gate.sh`); the name must be
    `vX.Y.Z` or `vX.Y.Z-rcN` and match `src/version.h`; the commit must be
-   on `bootstrap`; a tag of that name on another commit is refused.
+   on `bootstrap` and be the run's own commit (`github.sha`: the pushed
+   tag's commit, or the head of the branch Run workflow started from;
+   the tests check out exactly that); a tag of that name on another
+   commit is refused.
 2. **tests** (`linux-tests.yml` called with `mode: full`, read-only):
    the whole suite on that commit, the same jobs as the nightly run
    (four make-test jobs, sanitizers, windows-native, workflow-lint),

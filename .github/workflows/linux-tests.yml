@@ -58,10 +58,6 @@ on:
         description: "full or smoke"
         type: string
         default: full
-      ref:
-        description: The commit to test (a full SHA; default the caller's)
-        type: string
-        default: ""
 
 permissions: {}
 
@@ -102,7 +98,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
           fetch-depth: 2          # a pull request: the merge commit and its parents
           persist-credentials: false
       - name: What this run tests
@@ -161,7 +156,7 @@ jobs:
             echo "shares=$SHARES"
             echo "tests=$(cat "$D/tests.json")"
             echo "windows=${WIN:+,$WIN,}"   # ",test_tpm,test_manager,", ",all," or empty
-            echo "san=$(echo $SAN)"
+            echo "san=${SAN# }"
           } >>"$GITHUB_OUTPUT"
           {
             echo "### Plan: $MODE"
@@ -200,7 +195,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.ACTIVE == 'true'
         with:
-          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       # Hosted runners have /dev/kvm but only root may open it; this is
@@ -229,8 +223,9 @@ jobs:
             mingw-w64 wine wine64 xvfb xauth \
             perl autoconf automake libtool pkg-config
 
-      # Caches are restored everywhere and saved only by bootstrap's own
-      # runs (pushes, nightly), never by a pull request.
+      # Caches are restored everywhere and saved only by a push to bootstrap
+      # (a merged pull request): never by a pull request, the nightly run,
+      # Run workflow or a release's call.
       - name: Restore the pinned test downloads
         id: dl-cache
         if: env.ACTIVE == 'true'
@@ -253,7 +248,7 @@ jobs:
           fetch build/test-alpine.iso "$ALPINE_ISO_URL" "$ALPINE_ISO_SHA256"
 
       - name: Save the pinned test downloads
-        if: env.ACTIVE == 'true' && steps.dl-cache.outputs.cache-hit != 'true' && matrix.shard == 0 && github.event_name != 'pull_request' && github.ref == 'refs/heads/bootstrap'
+        if: env.ACTIVE == 'true' && steps.dl-cache.outputs.cache-hit != 'true' && matrix.shard == 0 && github.event_name == 'push' && github.ref == 'refs/heads/bootstrap'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -282,7 +277,7 @@ jobs:
 
       # Restored and saved as two steps: a plain actions/cache saves only
       # when the whole job passes, so after a failed run every job built
-      # OpenSSL again (2-4 min). Saved only by bootstrap's own runs.
+      # OpenSSL again (2-4 min). Saved only by a push to bootstrap.
       - name: Restore OpenSSL + libtpms for MinGW
         id: mingw-cache
         if: env.ACTIVE == 'true'
@@ -296,7 +291,7 @@ jobs:
         run: ./tools/build_mingw_tpm.sh
 
       - name: Save OpenSSL + libtpms for MinGW
-        if: env.ACTIVE == 'true' && steps.mingw-cache.outputs.cache-hit != 'true' && matrix.shard == 0 && github.event_name != 'pull_request' && github.ref == 'refs/heads/bootstrap'
+        if: env.ACTIVE == 'true' && steps.mingw-cache.outputs.cache-hit != 'true' && matrix.shard == 0 && github.event_name == 'push' && github.ref == 'refs/heads/bootstrap'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/third_party/mingw
@@ -433,7 +428,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
           persist-credentials: false
       - name: actionlint 1.7.12
         run: |
@@ -467,7 +461,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
           persist-credentials: false
       - name: Allow KVM access
         run: |
@@ -515,7 +508,7 @@ jobs:
               ./tests/test_net.sh
               NET_MODEL=virtio ./tests/test_net.sh
             else
-              ./tests/$t.sh
+              "./tests/$t.sh"
             fi
             echo "::endgroup::"
           done

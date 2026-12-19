@@ -12,10 +12,13 @@ name: Release
 #
 # Two ways in, both only for people with write access:
 #   - a pushed tag vX.Y.Z or vX.Y.Z-rcN (git push origin v0.2.0);
-#   - Actions > Release > Run workflow with the tag name and the branch to
-#     tag (default bootstrap): the "tag" job makes the tag itself after
-#     the tests passed, for the owner without git. A tag made with the workflow's token starts no second
-#     run.
+#   - Actions > Release > Run workflow from bootstrap with the tag name:
+#     the "tag" job tags the commit the run started from (bootstrap's
+#     head then) after the tests passed, for the owner without git. A tag
+#     made with the workflow's token starts no second run. To release an
+#     older commit, push a tag on it instead.
+# The run only ever tests, tags and builds its own commit (github.sha:
+# the pushed tag's commit, or the branch head Run workflow started from).
 # The tag must match src/version.h's number (an -rcN tag: the number it
 # leads to) and its commit must be on bootstrap. A tag with "-rc" gives a
 # pre-release. If a release for the tag exists already (published on the
@@ -32,10 +35,6 @@ on:
         description: "Tag to make and release: vX.Y.Z or vX.Y.Z-rcN (it must match src/version.h)"
         type: string
         required: true
-      ref:
-        description: "Branch or commit to tag (on bootstrap)"
-        type: string
-        default: bootstrap
 
 permissions: {}
 
@@ -70,7 +69,6 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -88,6 +86,10 @@ jobs:
           set -e
           python3 tools/release_tool.py tag-check "$TAG" | tee -a "$GITHUB_OUTPUT"
           SHA=$(git rev-parse 'HEAD^{commit}')
+          # only the run's own commit: the one linux-tests.yml tests (it
+          # checks out github.sha) is the one tagged and built
+          [ "$SHA" = "$(git rev-parse "$GITHUB_SHA^{commit}")" ] ||
+            { echo "::error::checked out $SHA, but this run is for $GITHUB_SHA"; exit 1; }
           git merge-base --is-ancestor "$SHA" origin/bootstrap ||
             { echo "::error::$SHA is not on bootstrap: release only what was merged there"; exit 1; }
           R=$GITHUB_REPOSITORY
@@ -112,7 +114,6 @@ jobs:
     uses: ./.github/workflows/linux-tests.yml
     with:
       mode: full
-      ref: ${{ needs.check.outputs.sha }}
 
   # Run workflow: makes the tag now that the tests passed (a lightweight
   # tag made with the workflow's token, which starts no second run). A

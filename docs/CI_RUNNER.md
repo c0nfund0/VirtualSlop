@@ -36,8 +36,10 @@ Required: `make-test (0/4)`, `make-test (1/4)`, `make-test (2/4)`,
 `Analyze (rust)`, `Analyze (actions)`. (`plan` may be added; the others
 already fail when it fails.)
 
-Caches: restored by every run, saved only by `bootstrap`'s own runs
-(pushes, nightly), never by a pull request; release builds use none.
+Caches: restored by every run, saved only by a push to `bootstrap` (a
+merge): never by a pull request, the nightly run, Run workflow or a
+release's call; release builds use none. Every job tests the run's own
+commit (`github.sha`); no workflow takes a commit or branch as an input.
 
 ## What runs where
 
