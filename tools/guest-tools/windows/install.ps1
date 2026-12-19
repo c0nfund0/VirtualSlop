@@ -198,6 +198,53 @@ if (-not $NoAgent) {
         $logStart = 0
         if ($log -and (Test-Path $log)) { $logStart = (Get-Item $log).Length }
 
+        # vioserial gives its ports to SYSTEM and Administrators only
+        # (SDDL_DEVOBJ_SYS_ALL_ADM_ALL), so the agent, running as the desktop
+        # user and never elevated, got "access denied". Open the port device
+        # to interactive users as well (the device's own security setting,
+        # which Windows applies when the device starts), then restart it.
+        # Ports this VM has not had yet (vslop started without -agent) get it
+        # when this script runs again.
+        $ports = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like '*\VIOSERIALPORT\*' })
+        if ($ports) {
+            if (-not ('VslopDevSec' -as [type])) {
+                Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class VslopDevSec {
+    [StructLayout(LayoutKind.Sequential)]
+    struct DevInfo { public int cbSize; public Guid ClassGuid; public int DevInst; public IntPtr Reserved; }
+    [DllImport("setupapi.dll", SetLastError = true)]
+    static extern IntPtr SetupDiCreateDeviceInfoList(IntPtr guid, IntPtr hwnd);
+    [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool SetupDiOpenDeviceInfoW(IntPtr set, string id, IntPtr hwnd, int flags, ref DevInfo d);
+    [DllImport("setupapi.dll", SetLastError = true)]
+    static extern bool SetupDiSetDeviceRegistryPropertyW(IntPtr set, ref DevInfo d, int prop, byte[] buf, int len);
+    [DllImport("setupapi.dll")]
+    static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
+    // SPDRP_SECURITY_SDS (0x18): the device's security descriptor as SDDL; 0 or a Win32 error
+    public static int SetSddl(string id, string sddl) {
+        IntPtr set = SetupDiCreateDeviceInfoList(IntPtr.Zero, IntPtr.Zero);
+        if (set == new IntPtr(-1)) return Marshal.GetLastWin32Error();
+        try {
+            DevInfo d = new DevInfo(); d.cbSize = Marshal.SizeOf(d);
+            if (!SetupDiOpenDeviceInfoW(set, id, IntPtr.Zero, 0, ref d)) return Marshal.GetLastWin32Error();
+            byte[] b = System.Text.Encoding.Unicode.GetBytes(sddl + "\0");
+            if (!SetupDiSetDeviceRegistryPropertyW(set, ref d, 0x18, b, b.Length)) return Marshal.GetLastWin32Error();
+            return 0;
+        } finally { SetupDiDestroyDeviceInfoList(set); }
+    }
+}
+'@
+            }
+            foreach ($p in $ports) {
+                $r = [VslopDevSec]::SetSddl($p.InstanceId, 'D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)')
+                if ($r) { Say "could not open the agent port to the desktop user (error $r)"; $script:failed++ }
+                elseif ($p.Present) { & pnputil.exe /restart-device "$($p.InstanceId)" | Out-Null }
+            }
+            Say 'agent port opened to the desktop user'
+        }
+
         # Start it now in that user's session: a one-off scheduled task as
         # them (works even when an administrator other than the desktop
         # user runs this); Explorer as the fallback

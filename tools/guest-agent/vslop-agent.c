@@ -402,12 +402,26 @@ static void read_done(void)
     if (got && !on_bytes(g_rd_buf, got)) { port_close(); return; }
     read_start();
 }
+static DWORD g_open_err;   /* the last reason opening the port failed, said once */
 static int port_open(void)
 {
     if (g_port != INVALID_HANDLE_VALUE) return 1;
     g_port = CreateFileW(L"\\\\.\\Global\\" TEXT(AGP_PORT_NAME), GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
                          FILE_FLAG_OVERLAPPED, NULL);
-    if (g_port == INVALID_HANDLE_VALUE) return 0;
+    if (g_port == INVALID_HANDLE_VALUE) {
+        /* retried every 5 s: say why once per new reason (5: the port's
+         * access list lets only administrators in - install.ps1 opens it
+         * to the desktop user; 2: no port, vslop without -agent) */
+        DWORD e = GetLastError();
+        if (e != g_open_err) {
+            g_open_err = e;
+            say("cannot open the port (error %lu%s)", e,
+                e == ERROR_ACCESS_DENIED ? ": access denied - run the guest tools' install.cmd again" :
+                e == ERROR_FILE_NOT_FOUND ? ": not there - is vslop running with -agent?" : "");
+        }
+        return 0;
+    }
+    g_open_err = 0;
     ag.connected = 1;
     say("port open");
     session_start();
@@ -424,7 +438,8 @@ static int port_write(const void *p, size_t n)
         ov.hEvent = g_wr_ev;
         if (!WriteFile(g_port, b, k, &put, &ov)) {
             if (GetLastError() != ERROR_IO_PENDING || !GetOverlappedResult(g_port, &ov, &put, TRUE)) {
-                say("writing the port failed (%lu)", GetLastError());
+                DWORD e = GetLastError();
+                say("writing the port failed (%lu%s)", e, e == 554 /* ERROR_CANT_WAIT */ ? ": the host end is not open" : "");
                 port_close();
                 return 0;
             }
