@@ -7,10 +7,14 @@
  * doorbells, events. No hypervisor. Run by tests/test_usb_pass.sh:
  *
  *   test_usb_pass PORT LOG FAULT:PORT...
+ *   test_usb_pass race
  *
  * PORT: a fake server without faults (its --log is LOG); each FAULT:PORT
- * one with --fault FAULT (bigreply, badseq, dropmid, garbage, badversion)
- * or "close:PORT" (--close-after 2).
+ * one with --fault FAULT (bigreply, badseq, dropmid, garbage, badversion,
+ * dribble, slowimport) or "close:PORT" (--close-after 2).
+ * "race": the receiver/sender races of AUD-01 and AUD-17 played out step
+ * by step on a device with no connection (usb_pass_fake_*()); under ASan
+ * a write into a freed transfer buffer stops it.
  */
 #define _GNU_SOURCE
 #include <pthread.h>
@@ -352,8 +356,120 @@ static void loopback_test(const char *logf)
     CHECK(strstr(st, "(0 now)") != NULL, "nothing left in flight after the unlink:\n%s", st);
 }
 
+/* ---- AUD-01 / AUD-17: a reply whose transfer completes while its data
+ * is still being read. A hostile server answers an IN URB twice: the
+ * first answer comes while the sender is still sending the URB (so it is
+ * kept as "early"), the second one's data is dribbled; meanwhile the
+ * sender finishes, completes the URB from the early answer, and the xHCI
+ * frees the buffer (here: free(), as xa_free() does) and puts a new
+ * transfer into the free slot. The rest of the dribbled data must land
+ * nowhere, and the stale reply must not complete the new transfer. */
+typedef struct { const uint8_t *d; size_t n; int calls; UsbXfer *x, *y; UsbDev *dev; int ys; } RaceRd;
+static void race_collect(RaceRd *r)                        /* the vCPU's xa_collect() + the next submit */
+{
+    LOCK();
+    int done = (int)ATOM_LOAD(&r->x->done);
+    UNLOCK();
+    CHECK(done, "race: the sender completed the URB from the early answer");
+    if (!done) return;
+    free(r->x->buf);
+    r->x->buf = NULL;
+    LOCK();
+    CHECK(r->dev->submit(r->dev, r->y), "race: a new transfer submitted");
+    UNLOCK();
+    r->ys = usb_pass_fake_take(0);
+    usb_pass_fake_sent(0, r->ys);                          /* sent; its own reply never comes */
+}
+static int race_rd(void *ctx, void *p, size_t n)
+{
+    RaceRd *r = (RaceRd *)ctx;
+    if (r->calls++ == 0 && r->x) {                         /* the first piece of the dribble */
+        usb_pass_fake_sent(0, 0);                          /* the sender gets the lock back */
+        race_collect(r);
+    }
+    if (n > r->n) return 0;
+    memcpy(p, r->d, n);                                    /* before the fix: into the freed buffer */
+    r->d += n; r->n -= n;
+    return 1;
+}
+static void put_ret(uint8_t *h, uint32_t seq, int32_t status, uint32_t actual)
+{
+    memset(h, 0, USBIP_HDR);
+    uint32_t v[7] = { 3, seq, 0, 0, 0, (uint32_t)status, actual };
+    for (int i = 0; i < 7; i++) { h[4 * i] = (uint8_t)(v[i] >> 24); h[4 * i + 1] = (uint8_t)(v[i] >> 16); h[4 * i + 2] = (uint8_t)(v[i] >> 8); h[4 * i + 3] = (uint8_t)v[i]; }
+}
+static int race_test(void)
+{
+    static UsbXfer x, y;
+    UsbDev *dev = usb_pass_fake_up(0, 3);
+    enum { N = 40000 };                                    /* more than one bounce-buffer piece */
+    memset(&x, 0, sizeof x); memset(&y, 0, sizeof y);
+    x.ep = 1; x.in = 1; x.type = USB_XT_BULK; x.len = N; x.buf = (uint8_t *)malloc(N);
+    y.ep = 1; y.in = 1; y.type = USB_XT_BULK; y.len = N; y.buf = (uint8_t *)calloc(1, N);
+    LOCK();
+    CHECK(dev->submit(dev, &x), "race: IN transfer submitted");
+    UNLOCK();
+    int i = usb_pass_fake_take(0);                         /* the sender is sending it (slot 0, seq 1) */
+    CHECK(i == 0, "race: the URB is being sent (slot %d)", i);
+    uint8_t h[USBIP_HDR], *data = (uint8_t *)malloc(N);
+    memset(data, 0xA5, N);
+    RaceRd r = { data, 0, 0, NULL, NULL, dev, -1 };
+    put_ret(h, 1, 0, 0);                                   /* answer 1: early, no data */
+    CHECK(usb_pass_reply(0, h, race_rd, &r), "race: the early answer is taken");
+    CHECK(!ATOM_LOAD(&x.done), "race: an early answer waits for the send to end");
+    RaceRd r2 = { data, N, 0, &x, &y, dev, -1 };
+    put_ret(h, 1, 0, N);                                   /* answer 2: the same seqnum, N bytes dribbled */
+    int ok = usb_pass_reply(0, h, race_rd, &r2);
+    CHECK(ok, "race: the second answer is read to its end (the stream stays in step)");
+    CHECK(r2.n == 0, "race: all %d bytes of it were read (%zu left)", N, r2.n);
+    CHECK(r2.ys == 0, "race: the new transfer took the freed slot (%d)", r2.ys);
+    CHECK(!ATOM_LOAD(&y.done), "race: the stale answer did not complete the new transfer (AUD-17)");
+    uint8_t zero[64] = { 0 };
+    CHECK(!memcmp(y.buf, zero, sizeof zero), "race: nor wrote into its buffer");
+    /* the new transfer's own answer still works */
+    RaceRd r3 = { data, 8, 0, NULL, NULL, dev, -1 };
+    put_ret(h, 2, 0, 8);
+    CHECK(usb_pass_reply(0, h, race_rd, &r3) && ATOM_LOAD(&y.done) && y.actual == 8 && y.buf[0] == 0xA5,
+          "race: the new transfer completes with its own answer");
+    free(y.buf); free(data);
+    printf("%s: USB/IP reply races: %d checks, %d failed\n", fails ? "FAIL" : "PASS", checks, fails);
+    return fails != 0;
+}
+
+/* ---- AUD-17: while an attach imports (the server is slow), the slot is
+ * "attaching": not attached, not detachable, not taken twice. */
+typedef struct { uint16_t port; int ok; char msg[600]; } AttachArg;
+static void *attach_thread(void *a)
+{
+    AttachArg *t = (AttachArg *)a;
+    t->ok = usb_pass_attach("1-2", 0x7F000001u, t->port, t->msg, sizeof t->msg);
+    return NULL;
+}
+static void slowimport_test(uint16_t port)
+{
+    AttachArg t = { port, 0, "" };
+    pthread_t th;
+    pthread_create(&th, NULL, attach_thread, &t);
+    char st[2048], msg[600];
+    int seen = 0;
+    for (int i = 0; i < 200 && !seen; i++) { usb_pass_stat(st, sizeof st); seen = strstr(st, "1-2: attaching") != NULL; if (!seen) sleep_ms(5); }
+    CHECK(seen, "slowimport: stat shows the attach in progress:\n%s", st);
+    CHECK(!usb_pass_attach("1-2", 0x7F000001u, port, msg, sizeof msg) && strstr(msg, "being attached"),
+          "slowimport: a second attach while importing is refused: %s", msg);
+    CHECK(!usb_pass_detach("1-2", msg, sizeof msg) && strstr(msg, "being attached"),
+          "slowimport: a detach while importing is refused: %s", msg);
+    pthread_join(th, NULL);
+    CHECK(t.ok, "slowimport: the attach completes: %s", t.msg);
+    usb_pass_stat(st, sizeof st);
+    CHECK(strstr(st, "1-2: 1209:0002") != NULL, "slowimport: attached afterwards:\n%s", st);
+    CHECK(usb_pass_detach("1-2", msg, sizeof msg), "slowimport: detach: %s", msg);
+    for (int i = 0; i < 200 && usb_pass_attached(); i++) { poll1(); sleep_ms(5); }
+    for (int i = 0; i < 50; i++) { poll1(); sleep_ms(2); }
+}
+
 static void fault_test(const char *fault, uint16_t port)
 {
+    if (!strcmp(fault, "slowimport")) { slowimport_test(port); return; }
     char msg[600], st[2048];
     int ok = usb_pass_attach("1-2", 0x7F000001u, port, msg, sizeof msg);
     if (!strcmp(fault, "badversion")) {
@@ -374,7 +490,17 @@ static void fault_test(const char *fault, uint16_t port)
     memset(pat, 0x77, sizeof pat);
     gpa_write(BUF + 0x2000, pat, sizeof pat);
     xfer(slot, 2, BUF + 0x2000, 1024, 3000, NULL);
-    xfer(slot, 5, BUF + 0x4000, 1024, 1000, NULL);         /* the fault comes here; whatever the event */
+    if (!strcmp(fault, "dribble")) {                       /* its data trickles in; Stop Endpoint meanwhile */
+        xfer(slot, 5, BUF + 0x4000, 1024, 0, NULL);
+        sleep_ms(60);
+        ring_put(&cmdr, 0, 0, 15u << 10 | (uint32_t)slot << 24 | 5u << 16);
+        wr(XHCI_DB, 0);
+        Ev e;
+        int done = 0;
+        for (int i = 0; i < 8 && !done; i++) { if (!next_ev(&e, 3000)) break; if (ev_type(&e) == 33) done = ev_cc(&e); }
+        CHECK(done == 1, "dribble: Stop Endpoint while the data comes (%d)", done);
+    } else
+        xfer(slot, 5, BUF + 0x4000, 1024, 1000, NULL);     /* the fault comes here; whatever the event */
     int gone = 0;
     for (int i = 0; i < 300 && !gone; i++) {
         poll1();
@@ -395,11 +521,12 @@ static void fault_test(const char *fault, uint16_t port)
 
 int main(int argc, char **argv)
 {
-    if (argc < 3) { fprintf(stderr, "usage: test_usb_pass PORT LOG [FAULT:PORT...]\n"); return 2; }
     pthread_mutexattr_t ma;
     pthread_mutexattr_init(&ma);
     pthread_mutexattr_settype(&ma, PTHREAD_MUTEX_RECURSIVE);
     pthread_mutex_init(&g_mtx, &ma);
+    if (argc == 2 && !strcmp(argv[1], "race")) return race_test();
+    if (argc < 3) { fprintf(stderr, "usage: test_usb_pass PORT LOG [FAULT:PORT...] | race\n"); return 2; }
     const char *logf = argv[2];
     char a1[80], a2[80], a3[80];
     snprintf(a1, sizeof a1, "usbip:127.0.0.1:%s,busid=1-1", argv[1]);
