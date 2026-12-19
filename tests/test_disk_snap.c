@@ -58,8 +58,10 @@ uint64_t g_disk_reserve = 0;
 
 /* crash injection: every change to a file counts */
 static long crash_at = -1, changes;
+static int counting = 1;   /* livesnap: only the snapshot operation's changes count */
 static void change(void)
 {
+    if (!counting) return;
     changes++;
     if (crash_at > 0 && changes >= crash_at) { fflush(stdout); _exit(99); }
 }
@@ -356,6 +358,77 @@ static int live(const char *vm, const char *mpath)
     return 0;
 }
 
+/* livesnap VM MODEL take|restore NAME [SEED]: the VM "runs" on its current
+ * disk (raw or VDI, as -config opens it); 40 writes, then dsnap_live()
+ * with a stand-in machine state, then 40 more writes - a restore first
+ * makes MODEL the snapshot's (MODEL.NAME, saved by its take). With
+ * -crash N the process dies at the snapshot operation's Nth file change. */
+static int st_checked, st_applied;
+static uint8_t st_want[4 + sizeof(DsStateLink)];
+static int st_save(void *ctx, const char *path, const DsStateLink *l, char *err, size_t errn)
+{
+    (void)ctx;
+    uint8_t b[sizeof st_want];
+    memcpy(b, "VSNP", 4); memcpy(b + 4, l, sizeof *l);
+    if (!host_save_file(path, b, sizeof b)) { snprintf(err, errn, "cannot write the state"); return 0; }
+    return 1;
+}
+static int st_check(void *ctx, const char *path, const DsStateLink *l, char *err, size_t errn)
+{
+    (void)ctx;
+    size_t n;
+    FILE *f = fopen(path, "rb");
+    if (!f) { snprintf(err, errn, "no state file"); return 0; }
+    fclose(f);
+    uint8_t *p = slurp(path, &n);
+    memcpy(st_want, "VSNP", 4); memcpy(st_want + 4, l, sizeof *l);
+    int ok = n == sizeof st_want && !memcmp(p, st_want, n);
+    free(p);
+    if (!ok) { snprintf(err, errn, "the state file is not this snapshot's"); return 0; }
+    st_checked = 1;
+    return 1;
+}
+static int st_apply(void *ctx, char *err, size_t errn) { (void)ctx; (void)err; (void)errn; st_applied = st_checked; return 1; }
+static int livesnap(int argc, char **argv)
+{
+    const char *vm = argv[0], *mpath = argv[1], *op = argv[2], *name = argv[3];
+    if (argc > 4) rng ^= strtoull(argv[4], NULL, 0) * 0x2545F4914F6CDD1DULL;
+    char cfg[4096], keep[4200];
+    snprintf(cfg, sizeof cfg, "%s/vm.cfg", vm);
+    snprintf(keep, sizeof keep, "%s.%s", mpath, name);
+    char *path = current(vm);
+    Disk d;
+    counting = 0;
+    open_disk(&d, path, 1);
+    d.path = strdup(path);
+    d.present = 1;
+    int model = open(mpath, O_RDWR);
+    if (model < 0) die("cannot open %s", mpath);
+    rand_writes(&d, model, 40);
+    int restore = !strcmp(op, "restore");
+    if (!restore) copy_file(mpath, keep);
+    Disk *run[1] = { &d };
+    DsLiveOps ops = { NULL, run, 1, st_save, st_check, st_apply };
+    char msg[1200];
+    counting = 1;
+    int r = dsnap_live(cfg, restore, name, &ops, msg, sizeof msg);
+    counting = 0;
+    printf("%s: %d: %s\n", op, r, msg);
+    if (r <= 0) { compare(&d, model); return r < 0 ? 3 : 2; }   /* refused: the disk as it was */
+    if (restore) {
+        if (!st_applied) die("restored without the state checked and applied");
+        close(model);
+        copy_file(keep, mpath);
+        model = open(mpath, O_RDWR);
+        if (model < 0) die("cannot open %s", mpath);
+    }
+    compare(&d, model);
+    rand_writes(&d, model, 40);
+    compare(&d, model);
+    if (crash_at == 0) printf("changes: %ld\n", changes);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     dsnap_host = &t_host;
@@ -387,6 +460,7 @@ int main(int argc, char **argv)
         printf("ok: %d snapshots, %d images\n", t.nsnap, t.nimg);
         return 0;
     }
+    if (!strcmp(cmd, "livesnap")) { if (argc - i < 5) die("livesnap needs VM MODEL take|restore NAME"); return livesnap(argc - i - 1, argv + i + 1); }
     if (!strcmp(cmd, "live")) { if (argc - i < 3) die("live needs VM and MODEL"); return live(argv[i + 1], argv[i + 2]); }
     if (!strcmp(cmd, "current")) { printf("%s\n", current(argv[i + 1])); return 0; }
     if (!strcmp(cmd, "open")) {   /* PATH as -hda PATH: where the guest's writes go */
