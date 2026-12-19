@@ -12,6 +12,13 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Security
+- The TPM's state file (`-tpm`, or the default DISK.tpm) is written at
+  most once a second, at once before a snapshot, and at exit, instead of in
+  full (with an fsync) after every NV write a guest makes: a guest looping
+  NV writes could otherwise wear the host's SSD (SEC-013). If vslop itself
+  crashes, the file can miss the last second of TPM changes.
+
 ## [0.2.1] - 2026-12-19
 
 Security release: fixes for 24 of the 25 findings of the independent 0.2.0

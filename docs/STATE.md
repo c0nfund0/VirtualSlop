@@ -470,7 +470,11 @@ Device status in one line each (Linux/KVM):
   (Ubuntu's kernel + OVMF: file made 0600, tpm0; `-tpm none`; read-only
   disk)): CRB at FED40000h (`src/dev/dev_tpm.c`) with libtpms
   behind it (commands on a worker thread off the device lock since WP-J,
-  2026-12-19; START reads 1 until done), ACPI `TPM2` + DSDT `MSFT0101`, permanent state in FILE. Only in
+  2026-12-19; START reads 1 until done), ACPI `TPM2` + DSDT `MSFT0101`, permanent state in FILE
+  (since 2026-12-19, SEC-013: written at most once a second from
+  `machine_poll()`, at once before a snapshot and at exit; unit test
+  `tests/test_tpm.sh`, vslop on KVM writes it at exit; **never run on
+  WHP**). Only in
   builds linked with libtpms + OpenSSL 3 (then GPLv3, README.md); Linux:
   `tools/fetch_libtpms.sh`, Windows/MinGW: `tools/build_mingw_tpm.sh`,
   both from `tools/third_party.lock` (pinned + SHA-256; 2026-12-18:

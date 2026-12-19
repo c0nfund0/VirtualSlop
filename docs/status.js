@@ -357,7 +357,7 @@ window.VSLOP_STATUS = {
       what: "`tests/test_tpm.sh` - TPM 2.0 device (`src/dev/dev_tpm.c` + libtpms) driven through its registers",
       where: "Linux, no virtualization (unit test)",
       status: "passed", date: "2026-12-16",
-      note: "A C harness plays the guest driver: locality request, cmdReady, command into the CRB buffer, START, response, goIdle. Startup, SelfTest, GetCapability, GetRandom, PCR_Extend/PCR_Read (checked against SHA-256), CreatePrimary ECC P-256 and RSA 2048, an NV index defined and written; it survives a TPM reset and a new process started from the state file. Also checks the ACPI TPM2 table and the DSDT device. No guest has used the TPM yet."
+      note: "A C harness plays the guest driver: locality request, cmdReady, command into the CRB buffer, START, response, goIdle. Startup, SelfTest, GetCapability, GetRandom, PCR_Extend/PCR_Read (checked against SHA-256), CreatePrimary ECC P-256 and RSA 2048, an NV index defined and written; 1000 NV writes write the state file at most once a second, the last change at exit (SEC-013); it survives a TPM reset and a new process started from the state file. Also checks the ACPI TPM2 table and the DSDT device. No guest has used the TPM yet."
     },
     {
       id: "lin-virtiofs", target: false,
