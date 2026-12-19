@@ -808,7 +808,40 @@ Device status in one line each (Linux/KVM):
   through OVMF to its desktop in a window, probe refused (errors 367,
   1655). Not run on WHP: -service, -attach, the close dialog/tray icon,
   "Open received files", Windows guests.
-- Not written: HD Audio. Secure Boot: KVM only so far; on WHP only the flash (above).
+- HD Audio (`-audio [host|none|wav:FILE]`, 2026-12-19,
+  `src/dev/dev_hda.c`, `src/host/host_audio.c`): ICH6 HDA controller
+  (8086:2668, 00:1B.0, 64-bit BAR0 16 KB, MSI at 60h, INTA) with CORB/RIRB,
+  the immediate command interface, the position buffer, wall clock, one
+  input stream (silence) and one output stream; a codec (1AF4:0021) with
+  an audio function group, one stereo DAC (44.1/48 kHz, 8-32 bit, 74 x
+  1 dB steps + mute, D0/D3) and a line-out pin. Streams advance by the
+  host clock (from `hda_poll()` in `machine_poll()` and on LPIB reads),
+  at most 256 KB / 512 descriptor entries per call; hostile lists end in
+  a descriptor error. Output goes to a 16384-frame lock-free ring at
+  48 kHz stereo s16 (linear resampling), taken by the sink thread: WAV
+  file, ALSA (`HAVE_ALSA`, pkg-config at build time; `-audio host`
+  switches the Linux sandbox to "lite") or waveOut (Windows; chosen over
+  WASAPI: plain C, no COM, the same in MinGW and MSVC, and itself a
+  WASAPI shared-mode client; costs some latency). A full ring drops the
+  newest frames, an empty one gets silence (counted: `stat`'s `audio:`
+  line). Snapshot section HDA0 (registers, streams, codec; the ring is
+  not kept). `-profile secure` refuses it (an emulated DMA device, not
+  paravirtual). `-config` key `audio` (`off` removes it, `wav:` paths
+  relative to the file), vslop_mgr.py (`host|none|wav:FILE`, the file in
+  the instance's folders), vslop-manager Settings "Sound card (HD
+  Audio)". Tested: `tests/test_hda.sh` (ASan+UBSan, 311 checks: codec
+  verbs both ways, playback formats/rates/gain/mute/pin, wrap, IOC/MSI,
+  position buffer, hostile lists/buffers/CORB/RIRB, 200000 random
+  accesses, snapshot cuts), fuzz target `hda` (2 min, 240 k runs, clean),
+  KVM `tests/test_hda_linux.sh` (Alpine 6.6 virt: snd-hda-intel + generic
+  codec, MSI; a static program sets the mixer and plays 440 Hz at 48 kHz
+  and 1000 Hz at 44.1 kHz; `tests/hda_wav_check.py` finds both tones
+  within 1%, RMS and purity in range), and by hand `-audio host` with the
+  ALSA sink into this machine's PulseAudio null sink (8 s tone, 384000
+  frames, underruns only at the start). **Never run on Windows/WHP:**
+  waveOut, Windows' HD Audio driver, the manager checkbox, the MSVC
+  build.
+- Secure Boot: KVM only so far; on WHP only the flash (above).
 
 Linux guests that load kernel modules crash intermittently on this
 development machine because of nested KVM under VirtualBox (QUESTIONS.md

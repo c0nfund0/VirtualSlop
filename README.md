@@ -240,6 +240,7 @@ is made, in [docs/RELEASING.md](docs/RELEASING.md).
 | `-kbd us\|fi` | The guest's keyboard layout, for text typed into it (Ctrl+Shift+V, the control port's `keys`): US (default) or Finnish/Swedish |
 | `-usb`     | USB 3 controller with a tablet and keyboard: once the guest has a USB driver, the pointer follows the host's without capture |
 | `-virtio-input` | virtio keyboard and tablet (PCI 00:10.0 and 00:11.0). Keys and the pointer go to them once the guest's driver runs (Linux has it built in or as `virtio_input`; Windows: vioinput from the guest tools disc), before that to USB (`-usb`) or PS/2 as without them; the pointer follows the host's without capture. On by itself with `-profile secure`. vslop-manager: Settings, "virtio keyboard and tablet" |
+| `-audio [host\|none\|wav:FILE]` | Sound card: Intel HD Audio (PCI 00:1B.0) with a line-out codec; Linux (`snd-hda-intel`) and Windows have the driver built in (Windows: not tried yet). `host` (default): the host's speakers (Windows: waveOut; Linux: ALSA, only in builds made with its headers), `none`: the card works and the sound is dropped, `wav:FILE`: written to FILE. See "Sound" below. Off by default; refused by `-profile secure`. vslop-manager: Settings, "Sound card (HD Audio)" |
 | `-profile secure` | Only paravirtual devices, for guests you do not trust (see "The secure profile" below): needs `-bios`; virtio-gpu, virtio-input, virtio-net (internet only), the hard disk on virtio-blk; AHCI only for `-cdrom`/`-guest-tools`; no IDE, e1000e, USB. Options that would add a legacy device are refused |
 | `-tpm FILE` | TPM 2.0 (for UEFI firmware and the OS; Windows 11 needs one). Its permanent state (keys, NV memory) is kept in FILE, created if missing. **Keep FILE as safe as the disk image itself**: it holds the TPM's secrets, among them what protects BitLocker's keys and Windows Hello, so whoever has FILE and the disk can unlock the disk. Copy, back up and delete the two together; vslop makes FILE readable by its owner only: on Linux mode 0600, on Windows an access list of SYSTEM, Administrators and the user vslop runs as (and `-attach-owner`), cut from the folder's; a later save keeps it. vslop-manager also gives each VM's folder (vm.cfg, the TPM state, the disk, console.log) such an access list. Only in builds made with libtpms (see "Licences of linked libraries") |
 | `-share TAG=DIR[,ro][,reserve=MB]` | Shared folder: host folder DIR appears in the guest under the name TAG (virtio-fs; see "Shared folders" below). `,ro` makes it read-only; `,reserve=MB`: the guest's writes there fail (no space) while the host drive has less than MB free. Up to 8 |
@@ -284,7 +285,7 @@ their code (SECURITY.md, "The secure profile"). What it turns on and off:
 - the hard disk (`-hda`) on virtio-blk (`-hd-bus virtio`; another
   `-hd-bus` is refused)
 - refused: `-usb`, `-ide`, `-fda`, `-vga std`, `-nested`, `-noapic`,
-  `-net user,host`, `model=e1000e`, `-share` without `,ro`, `-sandbox off`, `-control` or
+  `-net user,host`, `model=e1000e`, `-share` without `,ro`, `-sandbox off`, `-audio`, `-control` or
   `-serial tcp:` on another address than 127.x (on 127.0.0.1 they work,
   with a warning)
 - the guest agent only with `-agent` (not because of `-guest-tools`), and
@@ -300,6 +301,37 @@ vioinput and viostor from the guest tools disc,
 so install Windows without the profile first. In `-config`: `profile =
 secure`; in vslop-manager: the "Linux, secure profile (virtio only)"
 preset for a new VM.
+
+### Sound (-audio)
+
+    vslop -audio -bios OVMF.fd -hda disk.vdi -net user -m 4096
+
+`-audio` adds an Intel HD Audio controller (ICH6, 8086:2668, PCI 00:1B.0,
+MSI) with one codec: a stereo DAC behind a line-out jack, 44.1 and 48 kHz,
+8/16/20/24/32-bit, with volume and mute. Linux's `snd-hda-intel` (with
+the generic codec driver) uses it, and Windows' own HD Audio driver
+should (not tried yet); there
+is no recording (the input stream exists and gives silence) and no
+microphone. Where the sound goes:
+
+- `-audio` or `-audio host`: the host's speakers. Windows: waveOut (the
+  default output device; by design about 40-80 ms behind the guest, not
+  yet measured). Linux: ALSA's
+  `default` device (PulseAudio/PipeWire through their ALSA plugin), only in
+  a build made where ALSA's headers were installed (`make` says so;
+  `NOALSA=1` leaves it out); without it, or when the host has no sound
+  device, vslop prints a note and drops the sound.
+- `-audio none`: the card is there, the sound goes nowhere.
+- `-audio wav:FILE`: 48 kHz 16-bit stereo into FILE (made or replaced;
+  silent stretches between the guest's streams are left out; at most 2 GB).
+  For tests: what the guest played, without a speaker.
+
+The guest's sound is turned to 48 kHz stereo; when the host falls behind
+vslop drops the newest sound, when the guest falls behind it plays
+silence - the guest is never slowed down. The control port's `stat` has
+an `audio:` line (frames played and dropped, the DAC's volume). In
+`-config`: `audio`, `audio = wav:out.wav` (relative to the file) or
+`audio = off`. vslop-manager: Settings, "Sound card (HD Audio)".
 
 ### The process sandbox (-sandbox)
 
@@ -318,8 +350,8 @@ more than vslop itself needs (SECURITY.md, "The process sandbox"):
   only KVM's ioctls, IPv4 sockets only. A blocked call ends vslop with
   exit code 159 and a line naming it; `VSLOP_DEBUG=sandbox` logs it and
   lets it through instead (to find a missing one; not a sandbox then).
-  With the SDL window only "no new privileges" applies (its libraries load
-  code at run time).
+  With the SDL window, and with `-audio host` (ALSA), only "no new
+  privileges" applies (their libraries load code at run time).
 - **Windows:** vslop joins a job object of its own (no child processes,
   no desktop switching or system settings changes), turns on process
   mitigation policies (no dynamic code, strict handle checks, no extension

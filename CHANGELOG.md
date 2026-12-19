@@ -13,6 +13,13 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- `-audio [host|none|wav:FILE]`: an Intel HD Audio sound card (00:1B.0)
+  with a line-out codec, for Linux's snd-hda-intel and Windows' own
+  driver; the sound goes to the host's speakers (Windows waveOut; Linux
+  ALSA when built with its headers), nowhere, or a WAV file. Off by
+  default, refused by `-profile secure`; in `-config` (`audio`),
+  vslop-manager Settings ("Sound card (HD Audio)") and vslop_mgr.py;
+  `stat` has an `audio:` line; snapshot section HDA0.
 - `-sandbox on|off` (default on; `sandbox` in `-config`, vslop_mgr.py): the
   vslop process restricts itself once the guest runs. Linux: no new
   privileges, Landlock (files only beneath what the options named, no TCP
