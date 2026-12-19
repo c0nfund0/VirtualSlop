@@ -160,6 +160,12 @@ Double-clicking `vslop.exe` opens it, and
 `vslop list`, `vslop start NAME`, `vslop stop NAME` reach the same VMs from
 a command line ([vslop commands](docs/USAGE.md#vslop-commands)).
 
+<p align="center">
+  <img src="docs/assets/vslop-manager.png" width="640"
+       alt="The VirtualSlop VM Manager window on Windows with a Linux VM running">
+  <br><sub>The VM manager on Windows (0.2.0, 2026-12-19).</sub>
+</p>
+
 The [user guide](docs/USAGE.md) covers every option; the website's
 [step-by-step guide](https://c0nfund0.github.io/VirtualSlop/guide.html)
 walks through common tasks (a local account in Windows setup, drivers,
