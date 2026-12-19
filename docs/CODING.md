@@ -324,7 +324,10 @@ src/plat.h, the Makefile and tests/srcs.sh run all of `make test`;
 the platform files, src/host/, tests/control_stub.h, stub_host_disk.h and
 build.bat add a smoke set (test_guest_mem, bootdemo, linux_boot, control,
 snapshot); a src/ file no test names runs the smoke set; docs (`*.md`,
-`docs/`) run nothing (there is no docs check). Examples: `dev_ahci.c` ->
+`docs/`) run nothing (there is no docs check); a workflow file runs
+test_release_tool.sh (actionlint). CI's pull requests use the same
+selection (`--ci-plan`, docs/CI_RUNNER.md), so a `# covers:` line that is
+missing also leaves a change untested in CI until the nightly run. Examples: `dev_ahci.c` ->
 test_ahci, test_guest_tools, test_disk_safety_linux, fuzz `ahci`,
 test_guest_mem; `net_user.c` -> test_nohost, test_net_thread,
 test_nat_persist, fuzz `e1000e net`, test_guest_mem (test_net.sh with
