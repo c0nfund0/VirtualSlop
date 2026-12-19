@@ -101,6 +101,19 @@ VM without a command line.
 Done when: a candidate has been out for at least two weeks with no open
 data-loss, crash or security bug, and the soak tests pass on the bench.
 
+## Linux release (on hold, owner 2026-12-19)
+
+Until then a release carries only the plain `linux-x86_64` tarball.
+
+- A Linux manager with the same look and feel as vslop-manager.exe: the
+  same window, toolbar, details pane, Settings pages and dialogs, on the
+  same VM folders and `vm.cfg`.
+- Packages built on GitHub with the release: `.deb` (Ubuntu 24.04+,
+  Debian 13), then `.rpm` (Fedora), each installed and started in CI.
+
+Done when: the Linux manager passes the same checks as the Windows one,
+and both packages install, start a VM and uninstall cleanly in CI.
+
 ## Not in 1.0
 
 Said openly so nobody waits for them: 3D acceleration in the guest, macOS
