@@ -283,7 +283,7 @@ their code (SECURITY.md, "The secure profile"). What it turns on and off:
 - the hard disk (`-hda`) on virtio-blk (`-hd-bus virtio`; another
   `-hd-bus` is refused)
 - refused: `-usb`, `-ide`, `-fda`, `-vga std`, `-nested`, `-noapic`,
-  `-net user,host`, `model=e1000e`, `-share` without `,ro`, `-control` or
+  `-net user,host`, `model=e1000e`, `-share` without `,ro`, `-sandbox off`, `-control` or
   `-serial tcp:` on another address than 127.x (on 127.0.0.1 they work,
   with a warning)
 - the guest agent only with `-agent` (not because of `-guest-tools`), and
@@ -299,6 +299,39 @@ vioinput and viostor from the guest tools disc,
 so install Windows without the profile first. In `-config`: `profile =
 secure`; in vslop-manager: the "Linux, secure profile (virtio only)"
 preset for a new VM.
+
+### The process sandbox (-sandbox)
+
+vslop restricts its own process once the guest runs (`-sandbox on`, the
+default; `-sandbox off` or `sandbox = off` in `-config` turns it off). A
+guest that escapes a device model then holds a process that can do little
+more than vslop itself needs (SECURITY.md, "The process sandbox"):
+
+- **Linux:** no new privileges; Landlock (kernel 5.13+): files only beneath
+  what the options named - the `-tpm` and `-bios-vars` files' folders,
+  `-share` folders (read-only ones read-only), `-snapdir` (with
+  `-control`), the guest agent's folder, `-screenshot`'s folder, the local
+  sockets' folder - and no new TCP listening socket (kernel 6.7+); images,
+  firmware and the kernel were opened before. A seccomp filter allows only
+  the system calls vslop uses: no programs started, no executable memory,
+  only KVM's ioctls, IPv4 sockets only. A blocked call ends vslop with
+  exit code 159 and a line naming it; `VSLOP_DEBUG=sandbox` logs it and
+  lets it through instead (to find a missing one; not a sandbox then).
+  With the SDL window only "no new privileges" applies (its libraries load
+  code at run time).
+- **Windows:** vslop joins a job object of its own (no child processes,
+  no desktop switching or system settings changes), turns on process
+  mitigation policies (no dynamic code, strict handle checks, no extension
+  points or remote images, system fonts only, no child processes) and
+  removes every privilege from its token except SeChangeNotify. Each step
+  that Windows refuses is noted, never fatal.
+
+The first line vslop prints says what applied (`vslop: sandbox: ...`);
+the control port's `stat` repeats it. Under the sandbox the window's
+"Open received files" may not open Explorer (no child processes).
+`VSLOP_DEBUG=escapetest` (or `debug escapetest` on the control port) tries
+what an escaped guest would - read `/etc/passwd`, start a program - and
+reports the result; on Linux with the sandbox on, vslop stops there.
 
 ### UEFI variables and Secure Boot
 

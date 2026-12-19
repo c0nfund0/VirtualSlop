@@ -947,7 +947,8 @@ warning: any local program can connect; `-control` has its token,
 `-serial tcp:` none). The guest agent runs only with `-agent`, and its
 file transfer only with `-agent-files`. The hard disk needs virtio-blk
 (not merged yet), so `-hda` is refused for now. What it does not do: it
-does not sandbox the vslop process (Stage S.4), and the virtio models are
+does not itself sandbox the vslop process (that is `-sandbox`, next
+section), and the virtio models are
 as trusted as their fuzzing: dev_virtio, virtio-net, virtio-gpu and
 virtio-input have fuzz targets.
 
@@ -961,6 +962,102 @@ key press is only queued while its release fits, so no key stays held.
 Tests: `tests/test_virtio_input.sh` (ASan+UBSan, every select/subsel,
 hostile buffers, looping chain, snapshot cuts), fuzz target
 `virtio_input`.
+
+## The process sandbox (-sandbox, WP-H, 2026-12-19)
+
+Defence in depth for F6/S4 (docs/REVIEW_PLAN.md): every device model runs
+in the vslop process, so a guest that finds a memory-safety bug in one
+gets the process. `-sandbox on` (the default) takes away what vslop does
+not need once the guest runs. The platform-free part (option, the paths
+the options name, status line) is `src/core/sandbox.c`; the work is in
+`src/host/sandbox_posix.c` and `src/host/sandbox_win.c`. Every step fails
+soft: a refusal is a note in the status line (printed at start, in
+`stat`), never an exit.
+
+**Linux** (`vslop_kvm.c` calls it after setup, before the first
+`machine_reset()`):
+- `PR_SET_NO_NEW_PRIVS`.
+- Landlock (ABI probed; 1-5 handled): the rule set is made before the
+  first thread starts and every thread enters it (Landlock is per thread:
+  threads started before the main thread enforces it - the TPM worker,
+  the control and serial listeners - enforce it themselves in
+  `host_thread()`; later ones inherit it). Allowed paths: the folders of
+  `-tpm` and `-bios-vars` (read, write, make, remove files: they are saved
+  as NAME.new and renamed), each `-share` (read-only shares read-only;
+  writable ones also make/remove folders and rename within), `-snapdir`
+  with `-control` (default: the working folder), the guest agent's folder
+  (the default `vslop-transfer` is made at start so a rule can name it),
+  `-screenshot`'s folder, the local control/serial sockets' folder
+  (remove only: the socket file at exit), and read-only
+  `/etc/resolv.conf`, `/etc/localtime`, `/dev/urandom`. Nothing else is
+  reachable by path - not `$HOME`, not `/etc/passwd`, not other images.
+  Files opened before (disk images, `/dev/kvm`, firmware, kernel, the
+  guest tools disc) keep working. ABI 4+: binding a TCP port is refused
+  (the listeners bound theirs before).
+- seccomp-bpf (x86-64; TSYNC, so every thread): an allow-list of about
+  110 system calls, found with `strace -f -c` on guest runs and then the
+  whole guest test suite run with `VSLOP_DEBUG=sandbox` and
+  `VSLOP_SANDBOX_LOG` collecting every call the list would have blocked.
+  Argument checks: `mmap`/`mprotect` never with `PROT_EXEC` (no new
+  code); `ioctl` only KVM's (type 0xAE) and nine terminal/socket requests;
+  `clone` only with `CLONE_THREAD` (`clone3` gets ENOSYS, glibc falls back);
+  `socket` only `AF_INET` (no netlink, packet or Unix sockets); no
+  `listen` (the listeners exist before; `bind` stays for UDP, which
+  Landlock does not cover - an escaped guest can still bind a UDP port); `tgkill`
+  only to this process; `prlimit64` only on itself; `rt_sigaction` for
+  SIGSYS kills (the reporting handler cannot be replaced). Not allowed,
+  among others: `execve`/`execveat`, `fork`/`vfork`, `ptrace`,
+  `process_vm_*`, `kill`, `prctl`, `socketpair`, `memfd_create`, `bpf`,
+  `unshare`, `mount`, `mknod`, `symlink`/`link`, x32 calls, other
+  architectures. A blocked call raises SIGSYS: the handler writes one line
+  naming it and ends vslop with exit code 159 (128 + SIGSYS).
+  `VSLOP_DEBUG=sandbox` at start makes the handler log the call once and
+  make it itself from one fixed `syscall` instruction the filter lets
+  through - for finding a missing entry; it is not a sandbox then.
+- With the SDL window (`-display sdl`) only no-new-privileges applies:
+  SDL's video and input back ends load libraries and open device files
+  at run time.
+
+**Windows** (`vslop.c` calls it after the listeners, pipes and files are
+open and before the first `WHvCreatePartition()`, which therefore runs
+under all of it, as it does again at every reset):
+- a job object with vslop alone in it: one active process (no child
+  processes), kill on close, UI limits that leave the window and the
+  clipboard alone (no desktop switching, display settings, ExitWindows,
+  SystemParametersInfo changes);
+- `SetProcessMitigationPolicy`: no dynamic code, strict handle checks,
+  extension points off, no images from remote shares or with the low
+  label (System32 preferred), system fonts only, no child processes;
+- every token privilege removed except SeChangeNotifyPrivilege.
+Not done: an AppContainer, a restricted token or a low integrity level.
+Each needs vslop to restart itself inside the restricted context, the
+-tpm/-bios-vars/snapshot/agent/share writes go to the owner's
+medium-integrity folders, and whether `WHvCreatePartition()` works from an
+AppContainer is not documented by Microsoft; it needs an experiment on the
+bench first (docs/CODING.md 4.3). Also not done: win32k lockdown (the
+window, clipboard and tray icon need win32k) and Microsoft-signed-only
+images (a MinGW build and antivirus DLLs would be refused). On Windows
+the sandbox therefore limits what an escaped guest can start, load and
+inject, not which of the user's files it can open.
+
+Tests: `tests/test_sandbox.sh` - the unit part (ASan+UBSan), the Windows
+code under Wine (which accepts the calls without enforcing them), and on
+KVM: a Linux guest boots with it, `stat` shows it, snapshots go into
+`-snapdir`, the `-tpm` file is written; `VSLOP_DEBUG=escapetest` (or the
+control port's `debug escapetest`) is refused `/etc/passwd` and stopped at
+`execve` (exit 159); log mode lets it through; `-sandbox off` allows both.
+Every guest test in `make test` (and test_net, test_iso_boot,
+test_virtiofs_linux) runs with the sandbox on, as it is the default; all
+passed (2026-12-19; the OVMF Secure Boot and TPM PPI guest parts were
+skipped here for want of Ubuntu's kernel in build/ubk).
+On WHP (2026-12-19, through the instance manager): all six mitigations,
+the job object and the privilege removal applied; a Linux guest (`-kernel
+-smp 2 -net user`, control port, serial over TCP) ran, reset (a new
+partition under the mitigations) and powered off; Ubuntu 24.04 live
+through OVMF (`-m 4096 -smp 2 -usb -net user -vga virtio`, in a window)
+reached its desktop and powered off; the escape probe's
+program start was refused with ERROR_CHILD_PROCESS_BLOCKED (367) and its
+executable memory with ERROR_DYNAMIC_CODE_BLOCKED (1655).
 
 ## Third-party dependencies: libtpms and OpenSSL (2026-12-18)
 

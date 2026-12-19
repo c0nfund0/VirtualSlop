@@ -13,6 +13,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- `-sandbox on|off` (default on; `sandbox` in `-config`, vslop_mgr.py): the
+  vslop process restricts itself once the guest runs. Linux: no new
+  privileges, Landlock (files only beneath what the options named, no TCP
+  listening), a seccomp-bpf allow-list (no exec, no executable memory,
+  KVM ioctls only); `VSLOP_DEBUG=sandbox` logs instead of stopping.
+  Windows: a job object (no child processes), process mitigation policies,
+  token privileges removed. `stat` shows what applied;
+  `VSLOP_DEBUG=escapetest` tries an escape (docs/REVIEW_PLAN.md WP-H).
 - `-hd-bus ide|ahci|virtio`: the hard disk on a virtio-blk device
   (00:07.0, 1AF4:1042) with flush, discard, write-zeroes and the disk-full
   pause; in `-config`, vslop-manager Settings and vslop_mgr.py. The guest

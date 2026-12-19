@@ -58,7 +58,7 @@ Status: **valid** (still true at 81b5f41), **fixed**, **partly**,
 | F3 | Run all of `make test` + fuzz reproducers in CI under ASan/UBSan | valid (checked: 34 of the 49 scripts in `make test` are not in `linux-tests.yml`; none of the 9 files in `tests/fuzz/repro/` runs anywhere, against CODING.md 7.3) | P1 | M | `.github/workflows/linux-tests.yml`, `Makefile` (`test`), new `tests/test_fuzz_repro.sh` | owner OK for workflows |
 | F4 | Hardened release builds (stack protector, FORTIFY, RELRO/now, CFG, CET) | valid (checked: Makefile `-O2 -std=gnu11 -Wall -Wextra`; build.bat `cl /O2 /W3`, `gcc -O2 -Wall`; CODING.md 6 asks for them, backlog item 1 open) | P1 | S | `Makefile` (CFLAGS/LDFLAGS lines), `build.bat` | - |
 | F5 | libtpms 0.9.6 has CVE-2025-49133 (guest-reachable); bump, pin, checksum | valid (checked: `tools/build_mingw_tpm.sh` `LIBTPMS=0.9.6`, `OPENSSL=3.0.15`, `curl` without checksum). The Windows TPM build is what runs Windows 11 on the bench. Linux build uses Ubuntu's 0.9.3-0ubuntu1.22.04.x; confirm its changelog carries the fix | **P0** | S | `tools/build_mingw_tpm.sh` | - |
-| F6 | Sandbox the VMM process (restricted token/AppContainer + job object; seccomp + Landlock) | valid (Stage S.4 in docs/ROADMAP.md, not started; the service mode already runs as a virtual account) | P2 | L | `src/vslop.c`, `src/vslop_kvm.c`, new `src/host/sandbox_win.c` / `sandbox_posix.c` | F2 (sockets/pipes opened first), WP-G |
+| F6 | Sandbox the VMM process (restricted token/AppContainer + job object; seccomp + Landlock) | **done in part (WP-H, 2026-12-19):** `-sandbox` (default on): Linux no_new_privs + Landlock + seccomp allow-list; Windows job object + mitigation policies + privileges removed. Not done: AppContainer/restricted token (needs a WHP experiment) | P2 | L | `src/vslop.c`, `src/vslop_kvm.c`, new `src/host/sandbox_win.c` / `sandbox_posix.c` | F2 (sockets/pipes opened first), WP-G |
 
 ### 2.2 Security table
 
@@ -67,7 +67,7 @@ Status: **valid** (still true at 81b5f41), **fixed**, **partly**,
 | S1 | Guests reach unauthenticated host services through 10.0.2.2: `-serial tcp:` (no token), `vslop_ctl.py gdb-proxy` (no token) | **fixed (WP-F, 2026-12-19: serial `,token=` and `pipe:`, gdb-proxy loopback only + Windows warning, gdb-stdio the documented default)**. valid (checked: `src/ctl/serial_tcp.h` header "No token"; `gdb_proxy()` binds 127.0.0.1 with no check of the peer). Already SEC-011 and R3-9 (open). Mostly closed by F1; on the bench gdb-proxy runs inside the dev VM (its own loopback), so only host-side use is exposed | P0 via F1; P1 for the rest | S | `src/net/*` (F1); `tools/vslop_ctl.py` (gdb-proxy: warn, document `gdb-stdio` as the safe form); `serial_tcp.c` (optional `,token=` / pipe) | F1 |
 | S2 | Instance manager is an upload-and-run service on 127.0.0.1:5599; `list` echoes every VM's control token | **token echo fixed (WP-F, 2026-12-19: `list` shows `token *`, `token NAME`)**. partly: instances it starts are already nohost (cannot reach it); the stable instance can, by design (SECURITY.md "The instance manager"). `list` token echo: valid (checked `cmd_list()`), low impact since a manager-token holder can already run code. Not shipped: `windows-build.yml` uploads only `vslop.exe` + `bootdemo.img` | P1 (with F1: only the opted-in VM reaches it); token echo P2 | S | `tools/vslop_mgr.py` | F1 |
 | S3 | = F5 (libtpms CVE, OpenSSL 3.0.15) | valid | **P0** | S | `tools/build_mingw_tpm.sh` | - |
-| S4 | No sandbox in interactive mode | = F6 | P2 | L | see F6 | - |
+| S4 | No sandbox in interactive mode | = F6; **done in part (WP-H)**: on in every mode, except the Linux SDL window (no_new_privs only) | P2 | L | see F6 | - |
 | S5 | NAT has no cap on host sockets (TCP connects, one UDP socket per source port); fd and host ephemeral port exhaustion | valid (checked: `net_user.h` "How many connections: no fixed number"; only a 256 MB buffer budget). Conflicts with CODING.md 2.5 | P1 | M | `src/net/net_user.c`/`.h`, `tests/test_net_thread.c` or new unit test | - |
 | S6 | NAT reaches the host's LAN (RFC 1918), link-local 169.254/16 (cloud metadata) | valid (checked: `nu_host_addr()` refuses only 10.0.2.0/24, 127/8, 0, 224+). For a home desktop the LAN reach is a feature (printers, NAS); make it an option `restrict=lan` and the manager's default for test instances | P2 | S | `src/net/net_nohost.c` (or a new `net_policy.c`), `net_user.c`, `tools/vslop_mgr.py` | WP-A |
 | S7 | = F4 (unhardened builds) | valid | P1 | S | Makefile, build.bat | - |
@@ -344,6 +344,17 @@ an AppContainer need a test first: CODING.md 4.3). Owns new
 `src/host/sandbox_win.c`, `src/host/sandbox_posix.c` and a call in each
 `main()` after start-up. Effort L. Depends on WP-F (sockets/pipes open
 first) and WP-G.
+**Steps 1 and the seccomp half of step 2 done (2026-12-19, branch
+worktree-agent-afbe2bfe18f5d6428):** `-sandbox on|off` (default on;
+`src/core/sandbox.c`, `src/host/sandbox_posix.c`, `src/host/sandbox_win.c`;
+SECURITY.md "The process sandbox"). Linux: no_new_privs, Landlock (paths
+from the options only; no TCP bind; per-thread entry in `host_thread()`),
+seccomp-bpf allow-list with argument checks, `VSLOP_DEBUG=sandbox` log
+mode. Windows: job object (one process, UI limits), six mitigation
+policies, token privileges removed; run on WHP (Linux guest, Ubuntu live
+desktop through OVMF; escape probe refused). Left: AppContainer /
+restricted token / low integrity (needs a WHP experiment and a relaunch;
+reasons in SECURITY.md), win32k lockdown for `-display none`.
 
 **WP-J Resource budgets and locks (P2).** D2, D3, D14/D15, D23 (SEC-006):
 virtio-fs shares one descriptor budget with the NAT; optional per-share
