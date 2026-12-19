@@ -1246,6 +1246,14 @@ static int dead_halt_apic(void)
 static timer_t wake_timer;
 static uint64_t wake_at;
 
+/* Where CPU 0's loop is, for the -timeout watchdog (timeout_watchdog()):
+ * written by CPU 0 only, read by the watchdog without the lock (a stale
+ * value just makes the report a moment old). */
+enum { LP_POLL, LP_CTL, LP_MACHINE, LP_INJECT, LP_RUN, LP_EXIT, LP_END };
+static const char *const lp_names[] = { "host_poll", "control point", "machine_poll", "inject", "KVM_RUN", "exit handler", "ended" };
+static volatile int lp_phase;
+static volatile uint64_t lp_poll_ns, lp_passes, lp_runs, lp_eintr;
+
 static void wake_arm(void)
 {
     uint64_t now = host_ns(), pit = timer_next_at(), at = wake_at;
@@ -1536,6 +1544,7 @@ static void serial_poll(uint64_t now)
 static void host_poll(void)
 {
     uint64_t now = host_ns();
+    lp_poll_ns = now;   /* the watchdog: the loop reached the timeout check */
 #ifdef HAVE_SDL2
     if (g_sdl) sdl_poll(now);   /* the window: its events and frames */
 #endif
@@ -1570,6 +1579,57 @@ static void host_poll(void)
         ATOM_XCHG(&g_quit, 1);
     }
     if ((double)(now - t_start) / 1e9 >= g_timeout) { g_timed_out = 1; ATOM_XCHG(&g_quit, 1); }
+}
+
+/* ------------------------------------------------ the -timeout watchdog
+ * host_poll() ends the run at -timeout, but only if CPU 0's loop gets
+ * there: a loop stuck elsewhere (KVM_RUN never woken, a device waiting
+ * forever) would run on with no end (2026-12-19: 27 minutes in a test).
+ * This thread does not rely on the loop: 5 s after the timeout it says
+ * where the loop is and wakes CPU 0 once (a lost wake-up then ends the run
+ * at the timeout as usual); 10 s after it (2 minutes while a control
+ * request such as snapshot save runs) it ends vslop with exit code 3.
+ * VSLOP_DEBUG=loop: the same line once a second. No lock: CPU 0 may hold
+ * it for good. */
+static volatile atom_t lp_done;   /* CPU 0's loop has ended: nothing to watch */
+static void lp_report(const char *what, uint64_t now)
+{
+    struct itimerspec its;
+    double left = -1;
+    if (timer_gettime(wake_timer, &its) == 0)
+        left = (double)its.it_value.tv_sec * 1e3 + (double)its.it_value.tv_nsec / 1e6;
+    struct kvm_run *r = run;
+    uint64_t pn = lp_poll_ns, wa = wake_at;
+    fprintf(stderr, "\nvslop: %s: %.1f s run; CPU 0 in %s, last at the timeout check %.2f s ago; "
+            "%llu passes, %llu KVM_RUN (%llu interrupted); wake timer due in %.1f ms (0: not armed; wake_at %+.1f ms), "
+            "immediate_exit %d, exit reason %u; keys typed %zu of %zu\n",
+            what, (double)(now - t_start) / 1e9, lp_names[lp_phase < LP_END ? lp_phase : LP_END],
+            pn ? (double)(now - pn) / 1e9 : -1.0, (unsigned long long)lp_passes, (unsigned long long)lp_runs,
+            (unsigned long long)lp_eintr, left,
+            wa ? ((double)wa - (double)now) / 1e6 : 0.0, r ? r->immediate_exit : -1, r ? r->exit_reason : 0u,
+            g_key_pos, g_keys_len);
+}
+static void timeout_watchdog(void *arg)
+{
+    (void)arg;
+    int seen = 0, dbg = 0, kicked = 0;
+    for (;;) {
+        host_sleep_ms(1000);
+        if (lp_done) return;
+        uint64_t t0 = t_start, now = host_ns();
+        if (!t0) continue;
+        double over = (double)(now - t0) / 1e9 - g_timeout;
+        if (debug_on("loop", &seen, &dbg)) lp_report("VSLOP_DEBUG=loop", now);
+        if (over >= 5 && !kicked) {
+            kicked = 1;
+            lp_report("-timeout: the run did not stop at the timeout (watchdog); waking CPU 0", now);
+            pthread_kill(main_th, SIGALRM);
+        }
+        if (over >= (lp_phase == LP_CTL ? 120 : 10)) {
+            lp_report("-timeout: the run still did not stop (watchdog); ending vslop", now);
+            _exit(3);
+        }
+    }
 }
 
 /* ------------------------------------------------------------------ main */
@@ -1856,6 +1916,8 @@ static void threads_setup(void)
     stcp_start();   /* -serial tcp: */
     vnc_start();    /* -vnc: listening before the sandbox applies */
     audio_start();  /* -audio: the host sink's thread */
+    if (!g_interactive && !g_hold && !host_thread(timeout_watchdog, NULL))   /* -timeout applies */
+        vlog(LOG_WARN, "cannot start the -timeout watchdog's thread");
 }
 
 static void sandbox_apply(void)
@@ -1922,22 +1984,33 @@ static void cpu0_exit(struct kvm_run *k)
 static void cpu0_loop(void)
 {
     while (!g_quit) {
+        lp_passes++;
+        lp_phase = LP_POLL;
         host_poll();
+        lp_phase = LP_CTL;
         ctl_cpu0_point(host_poll);   /* control port: requests; stay here while paused */
         if (g_quit) break;
+        lp_phase = LP_MACHINE;
         if (ATOM_XCHG(&g_reset, 0)) machine_reset();
         machine_poll();
         if (sandbox_escape_test()) host_sandbox_probe();   /* VSLOP_DEBUG=escapetest */
+        static int hang_seen, hang_on;   /* VSLOP_DEBUG=hangtest: CPU 0 stuck for good, lock held (the watchdog's test) */
+        while (debug_on("hangtest", &hang_seen, &hang_on)) host_sleep_ms(1000);
+        lp_phase = LP_INJECT;
         inject();
         if (vm_crashed) continue;   /* a KVM call just failed: park (ctl_cpu0_point) before running */
         wake_arm();
+        lp_phase = LP_RUN;
+        lp_runs++;
         UNLOCK();                 /* the other CPUs may touch devices while this one runs */
         int rc = ioctl(vcpu_fd, KVM_RUN, 0);
         LOCK();
         struct kvm_run *k = run;
         k->immediate_exit = 0;
         k->request_interrupt_window = 0;
+        lp_phase = LP_EXIT;
         if (rc < 0) {
+            if (errno == EINTR) lp_eintr++;
             if (errno == EINTR && g_apic && (!g_interactive || g_serial) && !g_hold && dead_halt_apic()) {
                 g_dead_halt = 1; ATOM_XCHG(&g_quit, 1);
             }
@@ -2026,5 +2099,7 @@ int main(int argc, char **argv)
     machine_reset();
     t_start = t_change = host_ns();
     cpu0_loop();
+    ATOM_XCHG(&lp_done, 1);
+    lp_phase = LP_END;
     return run_end();
 }

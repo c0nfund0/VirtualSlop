@@ -44,7 +44,7 @@ blank_test() {
     BKEYS="for m in $MODS; do insmod /lib/modules/\$m.ko || echo INSMOD-FA''IL; done; sleep 2; for i in 1 2 3 4; do echo VSLOP-BLANK-LINE-\$i > /dev/tty1; done; sleep 1; echo 4 > /sys/class/graphics/fb0/blank; sleep 1; echo end-\$((6*7))\r"
     for btry in 1 2 3; do
         rm -f $PIC
-        if build/vslop -vga virtio -kernel $W/vmlinuz -initrd $W/initrd.gz -timeout 90 -settle 2000 \
+        if $GUARD build/vslop -vga virtio -kernel $W/vmlinuz -initrd $W/initrd.gz -timeout 90 -settle 2000 -waitfor "$PROMPT" \
                -failon 'Oops|Kernel panic|general protection|BUG:|kernel BUG|invalid opcode' -keys "$BKEYS" -expect 'end-42' \
                -screenshot $PIC </dev/null >"$LOG" 2>&1; then
             grep -q 'INSMOD-FAIL' "$LOG" && continue
@@ -63,11 +63,17 @@ PY
     done
     echo "SKIP: virtio GPU blank test: the guest kernel crashed 3 times (nested KVM, QUESTIONS.md 11; log: $LOG)"
 }
+# Type only at the shell's prompt: on a loaded machine the boot can pause
+# for longer than -settle, and keys typed then were lost or garbled ("sh:
+# syntax error", then the 90 s timeout; 2026-12-19). GUARD: a second limit
+# if vslop's own -timeout (and its watchdog) ever fail to end a run.
+PROMPT='/ # '
+GUARD="timeout -k 5 150"
 LOG=build/test-virtio-gpu-linux.log
 PIC=build/test-virtio-gpu-linux.ppm
 for try in 1 2 3; do
     rm -f $PIC
-    if build/vslop -vga virtio -kernel $W/vmlinuz -initrd $W/initrd.gz -timeout 90 -settle 2000 \
+    if $GUARD build/vslop -vga virtio -kernel $W/vmlinuz -initrd $W/initrd.gz -timeout 90 -settle 2000 -waitfor "$PROMPT" \
            -failon 'Oops|Kernel panic|general protection|BUG:|kernel BUG|invalid opcode' -keys "$KEYS" -expect 'end-42' \
            -screenshot $PIC </dev/null >"$LOG" 2>&1; then
         if grep -q 'virtio-vga detected' "$LOG" && grep -q '^virtio_gpudrmfb' "$LOG" && grep -q 'card0' "$LOG" &&

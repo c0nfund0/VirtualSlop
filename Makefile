@@ -271,6 +271,7 @@ test: all
 	./tests/test_update.sh
 	./tests/test_release_tool.sh
 	./tests/test_bootdemo.sh
+	./tests/test_timeout_watchdog.sh
 	./tests/test_linux_boot.sh
 	./tests/test_vdi.sh
 	./tests/test_vdi_chain.sh

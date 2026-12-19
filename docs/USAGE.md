@@ -562,6 +562,14 @@ The Linux build adds options for scripted runs (`-keys`, `-expect`,
 `-timeout`, `-trace`, `-screenshot FILE.png` - any mode, text included);
 `build/vslop` with no arguments lists them.
 With `-control` and none of those, and no terminal, it runs until stopped.
+`-timeout` is enforced twice: the run loop stops at it, and a watchdog
+thread that does not depend on that loop steps in if it does not: 5 s
+past the timeout it prints where CPU 0's loop is and wakes it once, 10 s
+past it (2 minutes while a control-port request such as `snapshot save`
+runs) it ends vslop with exit code 3 (1 is a failed `-expect`/`-failon`
+or a timeout, 2 a crash). `VSLOP_DEBUG=loop` prints the watchdog's line
+once a second; `VSLOP_DEBUG=hangtest` keeps the loop stuck on purpose (its
+test, tests/test_timeout_watchdog.sh).
 
 ### Large pages for guest memory (-mem-pages)
 
