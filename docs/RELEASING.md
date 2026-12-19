@@ -55,7 +55,8 @@ must show neither (it is built from the tag).
      build/vslop-agent build/*.exe`; for the MSVC files add `--msvc` (CFG,
      CET compatibility and /GS cookies must be there too). Runs on Windows
      too for the PE files (Python only).
-   - `vslop -version` and `vslop.exe -version` print exactly `X.Y.Z (vX.Y.Z)`.
+   - `vslop -version` and `vslop.exe -version` print exactly `X.Y.Z (vX.Y.Z)`
+     on the first line, and `features: tpm` (plus `sdl` on Linux) on the second.
    - `sha256sum` of every file into `SHA256SUMS`.
 6. **Publish** (owner): a GitHub release for the tag, with the CHANGELOG
    section as its text, the files and `SHA256SUMS`, e.g.

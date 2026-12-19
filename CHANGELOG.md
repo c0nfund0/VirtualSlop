@@ -13,6 +13,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- `vslop -version` prints a second line, `features: tpm sdl`, naming what
+  the build was linked with (`tpm`: libtpms; `sdl`: the Linux window);
+  tests ask it through `tests/vslop_features.sh` and skip TPM parts on a
+  build without libtpms (test_tpm_ppi_linux.sh ran and failed there,
+  test_sandbox.sh failed).
 - `-sandbox on|off` (default on; `sandbox` in `-config`, vslop_mgr.py): the
   vslop process restricts itself once the guest runs. Linux: no new
   privileges, Landlock (files only beneath what the options named, no TCP

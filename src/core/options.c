@@ -231,7 +231,7 @@ int opts_parse(int *argcp, char ***argvp, const OptPlat *p)
     for (int i = 1; i < argc; i++) {
         if (argv[i][0] == '-' && argv[i][1] == '-') argv[i]++;   /* --opt as well as -opt */
         const char *a = argv[i];
-        if (!strcmp(a, "-version")) { printf("%s\n", p->version); return 0; }
+        if (!strcmp(a, "-version")) { printf("%s\nfeatures:%s\n", p->version, p->features ? p->features : ""); return 0; }
         if (!strcmp(a, "-compact") && i + 1 < argc) return disk_compact(argv[i + 1]) ? 0 : 1;
         if (!strcmp(a, "-guest-tools")) {   /* FILE is optional: the next word unless it is an option */
             vm_opts.tools_iso = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : p->guest_tools_default();

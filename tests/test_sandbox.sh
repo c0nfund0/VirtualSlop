@@ -10,7 +10,8 @@
 #  2. On KVM, a Linux guest with the sandbox on (the default): it boots,
 #     the start-up line names what applied, the control port's `stat` has a
 #     "sandbox:" line, a snapshot is saved into -snapdir and loaded, the
-#     -tpm file is written beside its folder's other files.
+#     -tpm file is written beside its folder's other files (builds with
+#     libtpms; tests/vslop_features.sh).
 #  3. The escape probe (VSLOP_DEBUG=escapetest, src/host/sandbox_posix.c):
 #     opening /etc/passwd is refused (Landlock, when the kernel has it) and
 #     execve() stops vslop (seccomp: exit 159, the call named); through the
@@ -84,10 +85,12 @@ else
 
     # the control port: stat, snapshots into -snapdir, the TPM's file, debug escapetest at run time
     . tests/free_port.sh; PORT=$(free_port)
+    . tests/vslop_features.sh
+    TPM=; vslop_has tpm && TPM="-tpm $B/vm/t.tpm"   # a build without libtpms refuses -tpm
     TOK=sandbox-$$-token
     CTL="python3 tools/vslop_ctl.py 127.0.0.1:$PORT $TOK"
     mkdir -p $B/snaps $B/vm
-    timeout 120 build/vslop -kernel $K -initrd build/test-initrd.gz -smp 2 -net user,model=e1000e -tpm $B/vm/t.tpm -snapdir $B/snaps \
+    timeout 120 build/vslop -kernel $K -initrd build/test-initrd.gz -smp 2 -net user,model=e1000e $TPM -snapdir $B/snaps \
         -control 127.0.0.1:$PORT,token=$TOK </dev/null >$B/ctl.log 2>&1 &
     pid=$!
     i=0; until $CTL help >/dev/null 2>&1 || [ $i -ge 100 ]; do sleep 0.1; i=$((i + 1)); done
@@ -97,7 +100,8 @@ else
     $CTL snapshot save s1 >/dev/null && [ -s $B/snaps/s1 ] && ok "snapshot save into -snapdir" || bad "snapshot save"
     $CTL snapshot load s1 >/dev/null && ok "snapshot load" || bad "snapshot load"
     $CTL resume >/dev/null
-    [ -s $B/vm/t.tpm ] && ok "the -tpm file was written" || bad "no -tpm file"
+    if [ -z "$TPM" ]; then echo "  skip: the -tpm file (vslop built without libtpms)"
+    else [ -s $B/vm/t.tpm ] && ok "the -tpm file was written" || bad "no -tpm file"; fi
     $CTL debug escapetest >/dev/null || true
     set +e; wait $pid; rc=$?; set -e
     [ $rc = 159 ] && grep -q 'blocked system call 59' $B/ctl.log && ok "debug escapetest at run time: stopped (exit 159)" ||

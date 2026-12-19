@@ -1630,8 +1630,20 @@ static int kvm_option(int argc, char **argv, int *i, int *rc)
 }
 
 static const OptDef *const kvm_tables[] = { opts_machine, opts_ctl, NULL };
+/* What this build was linked with (-version's "features:" line). */
+#ifdef VSLOP_TPM
+#define FEAT_TPM " tpm"
+#else
+#define FEAT_TPM ""
+#endif
+#ifdef HAVE_SDL2
+#define FEAT_SDL " sdl"
+#else
+#define FEAT_SDL ""
+#endif
 static const OptPlat kvm_plat = {
     .version = "vslop " VSLOP_VERSION " (Linux/KVM)",
+    .features = FEAT_TPM FEAT_SDL,
     .head = "vslop " VSLOP_VERSION " - vslop's machine on Linux/KVM, in a terminal\n\n"
             "  vslop [-m MB] [-hda disk.img] [-fda floppy.img] [-cdrom disc.iso] [-boot cda]\n"
             "            [-keys STRING] [-expect STRING] [-timeout SEC] [-settle MS] [-batch] [-trace]\n"
