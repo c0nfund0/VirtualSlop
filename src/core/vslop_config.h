@@ -96,6 +96,7 @@ static const CfgOpt cfg_opts[] = {
     /* format 2 */
     { "format", CFG_FORMAT },{ "disk", CFG_DRIVE },   { "drive", CFG_DRIVE },
     { "note", CFG_INFO },    { "icon", CFG_INFO },
+    { "usb-device", CFG_INFO },   /* vslop-manager and "vslop start" find its bus ID; -config alone leaves it out */
 };
 const CfgOpt *cfg_find_opt(const char *key);
 #ifdef _WIN32

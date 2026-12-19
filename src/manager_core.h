@@ -41,6 +41,25 @@ typedef struct { char file[MGR_PATH]; char bus[8]; int cdrom, ro; } MgrDisk;
 typedef struct { char tag[64]; char dir[MGR_PATH]; int ro; long uid, gid, reserve; } MgrShare;
 /* "vnc = [ADDR:]PORT[,password=FILE]" */
 typedef struct { char addr[16]; int port; char password[MGR_PATH]; } MgrVnc;
+/* One host USB device (docs/USB_PASSTHROUGH.md "Manager"), either
+ *   usb-device = VID:PID[,serial=S][,server=HOST[:PORT]]  - the device
+ *     itself; its bus ID (which changes with the port it is plugged into)
+ *     is found at each start from the local usbipd's list
+ *     (mgr_usb_resolve() in manager_usb.h) and passed as -usbdev; the
+ *     server must be this computer (that list is local); or
+ *   usbdev = [usbip:HOST[:PORT],busid=]ID  - vslop's own option: a fixed
+ *     bus ID, on any server the owner names. */
+#define MGR_USB        4       /* USB_PASS_MAX in src/dev/usb_pass.h */
+#define MGR_USB_SERIAL 63
+#define MGR_USB_BUSID  32      /* usbip_busid_ok(): at most 31 */
+typedef struct {
+    char vid[5], pid[5];       /* 4 lower-case hex digits; empty: a usbdev line */
+    char serial[MGR_USB_SERIAL + 1];   /* empty: any serial */
+    char host[16];             /* empty: 127.0.0.1 */
+    int port;                  /* 0: 3240 */
+    char busid[MGR_USB_BUSID]; /* usbdev: its bus ID */
+    char at[MGR_USB_BUSID];    /* usb-device: the bus ID found at start; never in vm.cfg */
+} MgrUsb;
 
 /* One VM: what vm.cfg holds, plus the manager's per-VM extras (manager.cfg
  * in the VM's folder: debug flags and extra command-line options, which are
@@ -72,6 +91,8 @@ typedef struct {
     char vnc[MGR_PATH];           /* "vnc" value; empty: none */
     char desc[MGR_NOTE];          /* "note" (one line, shown in the details pane) */
     char icon[16];                /* "icon": windows, linux, dos, other; empty: from os */
+    MgrUsb usbd[MGR_USB];         /* "usb-device" and "usbdev" lines, in file order */
+    int nusb;
     MgrOther other[MGR_OTHER];    /* options this struct has no field for, kept as they were */
     int nother;
     char note[MGR_NOTE];          /* the comment lines at the top of vm.cfg, kept */
@@ -282,6 +303,128 @@ static int mgr_vnc_ok(const MgrVnc *x)
     return !x->addr[0] || !strncmp(x->addr, "127.", 4) || x->password[0];
 }
 
+/* ---- host USB devices (MgrUsb). Every field bounded and checked here:
+ * vm.cfg is untrusted, and these values go onto vslop's command line. */
+static int mgr_usb_hex4(const char *s, size_t n, char *out)
+{
+    if (n != 4) return 0;
+    for (size_t i = 0; i < 4; i++) {
+        if (!isxdigit((unsigned char)s[i])) return 0;
+        out[i] = (char)tolower((unsigned char)s[i]);
+    }
+    out[4] = 0;
+    return 1;
+}
+/* a USB/IP bus ID as vslop takes it (usbip_busid_ok() in src/net/usbip.c) */
+static int mgr_usb_busid_ok(const char *s)
+{
+    size_t n = strlen(s);
+    if (!n || n >= MGR_USB_BUSID) return 0;
+    for (size_t i = 0; i < n; i++) if (!isalnum((unsigned char)s[i]) && !strchr("-.:", s[i])) return 0;
+    return 1;
+}
+/* a serial number as Windows keeps it in a device's instance ID:
+ * printable ASCII without space , = " \ & (Windows makes its own ID,
+ * with '&', for a device whose serial has others) */
+static int mgr_usb_serial_ok(const char *s)
+{
+    size_t n = strlen(s);
+    if (!n || n > MGR_USB_SERIAL) return 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c <= 0x20 || c >= 0x7F || strchr(",=\"\\&", c)) return 0;
+    }
+    return 1;
+}
+/* "HOST[:PORT]" (n bytes) into u: HOST empty, "localhost" or four numbers
+ * 0-255 (what usb_pass_parse_server() takes), PORT 1-65535. 1 = ok. */
+static int mgr_usb_server_parse(const char *s, size_t n, MgrUsb *u)
+{
+    char b[24];
+    if (n >= sizeof b) return 0;
+    memcpy(b, s, n); b[n] = 0;
+    u->host[0] = 0; u->port = 0;
+    char *colon = strchr(b, ':');
+    if (colon) {
+        *colon = 0;
+        const char *p = colon + 1;
+        size_t pl = strlen(p);
+        long v = 0;
+        if (!pl || pl > 5) return 0;
+        for (size_t i = 0; i < pl; i++) { if (!isdigit((unsigned char)p[i])) return 0; v = v * 10 + (p[i] - '0'); }
+        if (v < 1 || v > 65535) return 0;
+        u->port = (int)v;
+    }
+    if (!b[0] || !strcmp(b, "localhost")) return mgr_copy(u->host, sizeof u->host, b);
+    int part = 0, digits = 0, val = 0;
+    for (const char *q = b; ; q++) {
+        if (isdigit((unsigned char)*q)) { if (++digits > 3) return 0; val = val * 10 + (*q - '0'); continue; }
+        if ((*q != '.' && *q) || !digits || val > 255) return 0;
+        part++; digits = 0; val = 0;
+        if (!*q) break;
+    }
+    return part == 4 && mgr_copy(u->host, sizeof u->host, b);
+}
+static int mgr_usb_loopback(const MgrUsb *u)
+{
+    return !u->host[0] || !strcmp(u->host, "localhost") || !strncmp(u->host, "127.", 4);
+}
+/* a "usb-device" or "usbdev" (key) line's value into u. 1 = ok. */
+static int mgr_usb_parse(const char *key, const char *v, MgrUsb *u)
+{
+    memset(u, 0, sizeof *u);
+    if (strcmp(key, "usbdev")) {
+        const char *c = strchr(v, ',');
+        size_t idl = c ? (size_t)(c - v) : strlen(v);
+        const char *colon = memchr(v, ':', idl);
+        if (!colon || !mgr_usb_hex4(v, (size_t)(colon - v), u->vid) || !mgr_usb_hex4(colon + 1, idl - (size_t)(colon - v) - 1, u->pid)) return 0;
+        int had_serial = 0, had_server = 0;
+        while (c) {
+            const char *o = c + 1;
+            c = strchr(o, ',');
+            size_t ol = c ? (size_t)(c - o) : strlen(o);
+            if (ol > 7 && !strncmp(o, "serial=", 7) && !had_serial++) {
+                if (ol - 7 > MGR_USB_SERIAL) return 0;
+                memcpy(u->serial, o + 7, ol - 7); u->serial[ol - 7] = 0;
+                if (!mgr_usb_serial_ok(u->serial)) return 0;
+            } else if (ol > 7 && !strncmp(o, "server=", 7) && !had_server++) {
+                if (!mgr_usb_server_parse(o + 7, ol - 7, u)) return 0;
+            } else return 0;
+        }
+        return mgr_usb_loopback(u);   /* the bus ID comes from this computer's usbipd */
+    }
+    const char *id = v;
+    if (!strncmp(v, "usbip:", 6)) {
+        const char *c = strchr(v + 6, ',');
+        if (!c || strncmp(c + 1, "busid=", 6) || !mgr_usb_server_parse(v + 6, (size_t)(c - v - 6), u)) return 0;
+        id = c + 7;
+    } else if (!strncmp(v, "busid=", 6)) id = v + 6;
+    return mgr_usb_busid_ok(id) && mgr_copy(u->busid, sizeof u->busid, id);
+}
+/* u as its vm.cfg line: *key and the value. 1 = ok. */
+static int mgr_usb_format(const MgrUsb *u, const char **key, char *out, size_t outn)
+{
+    char srv[32] = "";
+    if (u->port) snprintf(srv, sizeof srv, "%s:%d", u->host, u->port);
+    else snprintf(srv, sizeof srv, "%s", u->host);
+    int w;
+    if (u->vid[0]) {
+        *key = "usb-device";
+        w = snprintf(out, outn, "%s:%s%s%s%s%s", u->vid, u->pid, u->serial[0] ? ",serial=" : "", u->serial,
+                     srv[0] ? ",server=" : "", srv);
+    } else {
+        *key = "usbdev";
+        w = srv[0] ? snprintf(out, outn, "usbip:%s,busid=%s", srv, u->busid) : snprintf(out, outn, "%s", u->busid);
+    }
+    return w > 0 && (size_t)w < outn;
+}
+/* the -usbdev value for a usb-device entry found at bus ID u->at */
+static int mgr_usb_arg(const MgrUsb *u, char *out, size_t outn)
+{
+    int w = snprintf(out, outn, "usbip:%s:%d,busid=%s", u->host[0] ? u->host : "127.0.0.1", u->port ? u->port : 3240, u->at);
+    return u->vid[0] && mgr_usb_busid_ok(u->at) && w > 0 && (size_t)w < outn;
+}
+
 static int mgr_switch(const char *val, int *out)
 {
     if (!val || !strcmp(val, "on") || !strcmp(val, "yes") || !strcmp(val, "true") || !strcmp(val, "1")) { *out = 1; return 1; }
@@ -328,6 +471,15 @@ static int mgr_vm_item(void *ctx, int line, const char *key, const char *val, ch
         if (vm->ndisk >= MGR_DISKS) { snprintf(err, errn, "line %d: more than %d disk lines", line, MGR_DISKS); return 0; }
         if (!mgr_disk_parse(val, &vm->disk[vm->ndisk])) { snprintf(err, errn, "line %d: disk = FILE[,bus=ide|ahci|virtio][,media=disk|cdrom][,ro]", line); return 0; }
         vm->ndisk++;
+    }
+    else if (!strcmp(key, "usb-device") || !strcmp(key, "usbdev")) {
+        if (vm->nusb >= MGR_USB) { snprintf(err, errn, "line %d: more than %d USB devices", line, MGR_USB); return 0; }
+        if (!mgr_usb_parse(key, val, &vm->usbd[vm->nusb])) {
+            snprintf(err, errn, key[3] == '-' ? "line %d: usb-device = VID:PID[,serial=S][,server=127.0.0.1[:PORT]] (VID and PID 4 hex digits each)"
+                                              : "line %d: usbdev = [usbip:HOST[:PORT],busid=]ID", line);
+            return 0;
+        }
+        vm->nusb++;
     }
     else if (!strcmp(key, "vnc")) ok = mgr_copy(vm->vnc, sizeof vm->vnc, val);
     else if (!strcmp(key, "note")) ok = mgr_copy(vm->desc, sizeof vm->desc, val);
@@ -442,6 +594,12 @@ static int mgr_vm_write(const MgrVm *vm, char *out, size_t outn, char *err, size
     }
     if (vm->vnc[0]) PUT("vnc", vm->vnc);
     if (vm->usb) PUT("usb", NULL);
+    for (int i = 0; i < vm->nusb; i++) {
+        const char *k = "usbdev";
+        char ul[160] = "";
+        if (!mgr_usb_format(&vm->usbd[i], &k, ul, sizeof ul)) { ok = 0; snprintf(err, errn, "a USB device cannot be written"); }
+        PUT(k, ul);
+    }
     if (vm->nested) PUT("nested", "on");        /* off is vslop's default */
     if (vm->tpm[0]) PUT("tpm", vm->tpm);
     if (vm->kbd[0]) PUT("kbd", vm->kbd);
@@ -817,6 +975,21 @@ static int mgr_uuid_ok(const char *s)
     return 1;
 }
 
+/* "-usbdev usbip:HOST:PORT,busid=ID" for each usb-device entry whose bus
+ * ID was found (u->at, mgr_usb_resolve()); the others are left out (the
+ * caller has said why). The strings go into store[*k...]. -1: no room. */
+static int mgr_usb_run_args(const MgrVm *vm, const char **args, int *n, char store[][MGR_PATH], int *k, int max)
+{
+    for (int i = 0; i < vm->nusb && i < MGR_USB; i++) {
+        if (!vm->usbd[i].vid[0] || !vm->usbd[i].at[0]) continue;
+        if (*n + 2 > max || *k + 1 > max) return -1;
+        if (!mgr_usb_arg(&vm->usbd[i], store[*k], MGR_PATH)) return -1;
+        args[(*n)++] = "-usbdev";
+        args[(*n)++] = store[(*k)++];
+    }
+    return 0;
+}
+
 /* The command line the service runs (after vslop.exe itself): store[] holds
  * the strings, args[] points into it. Count, or -1 (extra options that do
  * not split, too many). */
@@ -838,8 +1011,9 @@ static int mgr_service_args(const MgrVm *vm, const char *cfg, const char *sid, u
     if (sid && *sid) { SA("-attach-owner"); SA(sid); }
     if (timeout) { char t[16]; snprintf(t, sizeof t, "%u", timeout); SA("-service-timeout"); SA(t); }
 #undef SA
+    if (mgr_usb_run_args(vm, args, &n, store, &k, max) < 0) return -1;
     if (vm->extra[0]) {
-        int ne = mgr_split_args(vm->extra, store + k, max - k);
+        int ne = mgr_split_args(vm->extra, store + k, max - n);   /* n >= k: store + k has room */
         if (ne < 0) return -1;
         for (int i = 0; i < ne; i++) args[n++] = store[k + i];
     }
@@ -848,7 +1022,8 @@ static int mgr_service_args(const MgrVm *vm, const char *cfg, const char *sid, u
 
 /* What the manager runs for a VM (vm_start() in manager_win.c, and the
  * command the import dialog shows): EXE -config CFG -attach ID -control
- * pipe:ID [extra options]. fname is the VM's folder name (the attach ID
+ * pipe:ID [-usbdev ... for the usb-device entries found] [extra options].
+ * fname is the VM's folder name (the attach ID
  * when vm.cfg has no name). args[] points into store[] (and at exe, cfg).
  * Count, or -1 (extra options that do not split, max too small). */
 #define MGR_RUN_ARGS 80
@@ -866,10 +1041,12 @@ static int mgr_run_args(const MgrVm *vm, const char *fname, const char *exe, con
     snprintf(store[1], MGR_PATH, "pipe:%.*s", MGR_ID_MAX, store[0]);
     args[n++] = "-control";         /* the manager's own: Reset, Shut down (this user only, no token) */
     args[n++] = store[1];
+    int k = 2;
+    if (mgr_usb_run_args(vm, args, &n, store, &k, max) < 0) return -1;
     if (vm->extra[0]) {
-        int ne = mgr_split_args(vm->extra, store + 2, max - n);   /* n >= 2: store + 2 has room */
+        int ne = mgr_split_args(vm->extra, store + k, max - n);   /* n >= k: store + k has room */
         if (ne < 0) return -1;
-        for (int i = 0; i < ne; i++) args[n++] = store[2 + i];
+        for (int i = 0; i < ne; i++) args[n++] = store[k + i];
     }
     return n;
 }
@@ -1001,6 +1178,8 @@ typedef struct {
     char nic_model[MGR_NICS + 1][8];       /* per enabled adapter: virtio or e1000e */
     MgrShare share[MGR_SHARES];
     int nshare;
+    MgrUsb usb_dev[MGR_USB];               /* active USB device filters with one exact VID:PID */
+    int nusb_dev;
     char warn[2048];                       /* things not imported, or imported differently */
     int use_vbox;                          /* the disk is a snapshot chain or registered globally:
                                               hda must be the .vbox itself (vslop opens the chain) */
@@ -1145,7 +1324,17 @@ static int vbox_element(VboxCtx *c, const char *el, const VboxAttr *a, int na, c
     } else if (!strcmp(el, "Controller") && !strcmp(parent, "Controllers")) {
         o->usb = 1;
     } else if (!strcmp(el, "DeviceFilter") && (v = vbox_attr(a, na, "active")) && !strcmp(v, "true")) {
-        VBOX_WARN("USB device filter \"%.60s\" not imported (vslop passes no host USB devices through). ", (v = vbox_attr(a, na, "name")) ? v : "");
+        /* one exact VID:PID (and serial) becomes a usb-device entry; ranges, wildcards and other criteria do not */
+        const char *vid = vbox_attr(a, na, "vendorId"), *pid = vbox_attr(a, na, "productId"), *ser = vbox_attr(a, na, "serialNumber");
+        const char *nm = (v = vbox_attr(a, na, "name")) ? v : "";
+        MgrUsb u;
+        memset(&u, 0, sizeof u);
+        if (o->nusb_dev < MGR_USB && vid && pid && mgr_usb_hex4(vid, strlen(vid), u.vid) && mgr_usb_hex4(pid, strlen(pid), u.pid) &&
+            (!ser || !*ser || (strlen(ser) <= MGR_USB_SERIAL && mgr_usb_serial_ok(ser) && mgr_copy(u.serial, sizeof u.serial, ser)))) {
+            o->usb_dev[o->nusb_dev++] = u;
+            VBOX_WARN("USB device filter \"%.60s\" imported as the device %s:%s%s%s (usbipd-win shares it: Settings > USB devices). ", nm, u.vid, u.pid,
+                      u.serial[0] ? ", serial " : "", u.serial);
+        } else VBOX_WARN("USB device filter \"%.60s\" not imported (only a filter naming one vendor and product ID becomes a USB device). ", nm);
     } else if (!strcmp(el, "Adapter")) {
         c->cur_adapter = -1;
         if (!(v = vbox_attr(a, na, "enabled")) || strcmp(v, "true")) return 1;
@@ -1400,6 +1589,7 @@ static void mgr_vbox_to_vm(const MgrVbox *b, const char *ovmf, MgrVm *vm)
     if (b->hd_bus[0] && strcmp(b->hd_bus, b->efi ? "ahci" : "ide")) mgr_other_set(vm, "hd-bus", b->hd_bus);
     if (b->audio) mgr_other_flag(vm, "audio", 1);
     vm->usb = b->usb;
+    for (int i = 0; i < b->nusb_dev && vm->nusb < MGR_USB; i++) vm->usbd[vm->nusb++] = b->usb_dev[i];
     if (b->tpm) snprintf(vm->tpm, sizeof vm->tpm, "tpm.state");
     if (b->tpm) mgr_other_set(vm, "rtc", "local");   /* Windows: the hardware clock in local time */
     snprintf(vm->note, sizeof vm->note,

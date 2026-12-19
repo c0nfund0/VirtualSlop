@@ -505,8 +505,35 @@ static void plan_tests(void)
     CHECK(!strcmp(b, "/srv/disks/x.img"), "POSIX norm: %s", b);
 }
 
+/* host USB devices: usb-device entries (VID:PID) found at start and usbdev
+ * lines reach vslop as -usbdev options its own check accepts */
+static void usb_tests(void)
+{
+    static MgrVm vm;
+    memset(&vm, 0, sizeof vm);
+    snprintf(vm.hda, sizeof vm.hda, "/d/disk.img");
+    vm.nusb = 3;
+    CHECK(mgr_usb_parse("usb-device", "0781:5581,serial=ABC123", &vm.usbd[0]) && mgr_usb_parse("usb-device", "10c4:ea60,server=127.0.0.1:3241", &vm.usbd[1]) &&
+          mgr_usb_parse("usbdev", "usbip:192.168.1.5:3240,busid=2-1", &vm.usbd[2]), "usb entries");
+    snprintf(vm.usbd[0].at, sizeof vm.usbd[0].at, "1-4");
+    snprintf(vm.usbd[1].at, sizeof vm.usbd[1].at, "1-7");
+    const char *w[200];
+    int n = manager_words(&vm, w, 200);
+    static char o[1 << 16];
+    static ImpCheck k;
+    CHECK(chk_run(n, w, o, sizeof o), "check ran");
+    imp_check_parse(o, n, &k);
+    int usb = 0, bad = k.nerr;
+    for (int t = 0; t < k.nit; t++) {
+        if (k.it[t].st != 'o') bad++;
+        if (!strcmp(k.it[t].name, "-usbdev") && k.it[t].st == 'o') usb++;
+    }
+    CHECK(!bad && usb == 3, "-check-args on the manager's -usbdev options: %d bad, %d -usbdev\n%s", bad, usb, o);
+}
+
 int main(void)
 {
+    usb_tests();
     split_tests();
     roundtrip_tests();
     owner_tests();
