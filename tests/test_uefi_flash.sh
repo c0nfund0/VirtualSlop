@@ -31,7 +31,7 @@ OK=""; SKIP=""
 fail() { echo "FAIL: UEFI flash: $1 (logs in $T)"; exit 1; }
 shell() {  # $1 log, $2 keys, $3 expected text, then vslop options
     log=$1 k=$2 e=$3; shift 3
-    build/vslop "$@" -keys "$k" -timeout 60 -settle 1500 -expect "$e" </dev/null >"$T/$log" 2>&1
+    build/vslop "$@" -waitfor 'Shell> ' -keys "$k" -timeout 60 -settle 1500 -expect "$e" </dev/null >"$T/$log" 2>&1
 }
 
 # 1 + 2: the UEFI shell's setvar / dmpstore
