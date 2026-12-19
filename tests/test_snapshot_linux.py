@@ -11,7 +11,9 @@ counter went back), keep coming (timer, sleep and the serial port work),
 the file made after the snapshot is gone (RAM went back), the shell still
 answers typed commands, and both CPUs still take timer interrupts.
 Also: load is refused while running, for a missing file, and for a name
-that is a path. Exit 0 = pass.
+that is a path; save never replaces a file, and with SNAP_LOCKED=NAME
+(a file in the snapshot folder vslop cannot open) save says it "already
+exists" rather than failing to write it. Exit 0 = pass.
 
 SNAP_PREP (environment): a shell command typed once the shell is up,
 before the counter starts (load drivers, bring cards up). SNAP_AFTER: a
@@ -141,6 +143,11 @@ def main():
     c("snapshot save ../x", "ERR")
     c("snapshot save s1")
     c("snapshot save s1", "ERR")                      # never replaced
+    locked = os.environ.get("SNAP_LOCKED")
+    if locked:   # present but not openable: still "already exists"
+        text = c("snapshot save " + locked, "ERR")
+        if "already exists" not in text:
+            raise SystemExit("FAIL: a file vslop cannot open was not seen: %r" % text)
     log("saved at tick", saved)
     mark = len(ser.buf)
     c("resume")

@@ -198,10 +198,8 @@ static int snap_build_ex(SnapBuf *out, const CpuState *cpus, int ram_inline)
 }
 int snap_build(SnapBuf *out) { return snap_build_ex(out, NULL, 1); }
 
-/* 1 = something is at path (bench OPEN item: this used to open the file,
- * which a file another process holds exclusively - a running instance's
- * own disk - fails, so it read as "not there"; host_path_exists() asks the
- * file system without opening anything). */
+/* 1 = something is at path, even a file vslop cannot open (held
+ * exclusively, no read access): save never replaces it. */
 int snap_exists(const char *path) { return host_path_exists(path); }
 /* The device sections are built in memory under the device lock; the
  * file is then written as three pieces - the header up to the RAM bytes,

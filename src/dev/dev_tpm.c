@@ -42,8 +42,18 @@ static uint8_t *tpm_perm;          /* the permanent state, as in the file */
 static uint32_t tpm_perm_n;
 static unsigned char *tpm_rsp;     /* libtpms' response buffer, reused */
 static uint32_t tpm_rsp_cap;
-static int tpm_save_failed;        /* the file is behind tpm_perm (a failed write) */
-static uint64_t tpm_retry_at;
+/* The state file trails tpm_perm (SEC-013): libtpms stores the whole
+ * permanent state after every NV change, and a guest can loop NV writes,
+ * so tpm_nv_store() only marks it dirty. tpm_state_poll() starts a write
+ * at most once a second; the worker does it, off the device lock (CODING
+ * 3.2: an fsync must not stall the vCPUs). Before a snapshot and at exit
+ * the write is done at once, by the lock holder (tpm_state_flush()). A
+ * vslop crash loses at most the last second's NV changes. */
+#define TPM_WRITE_GAP_NS 1000000000ull   /* at least this between two writes */
+#define TPM_RETRY_NS     5000000000ull   /* after a failed write */
+static int tpm_dirty;              /* tpm_perm is ahead of the file (or of the write under way) */
+static int tpm_save_failed;        /* the last write failed: said so once */
+static uint64_t tpm_write_at;      /* host_ns() before which no write is due */
 
 static uint32_t crb_get(int off) { uint32_t v; memcpy(&v, crb + off, 4); return v; }
 static void crb_set(int off, uint32_t v) { memcpy(crb + off, &v, 4); }
@@ -68,20 +78,7 @@ static TPM_RESULT tpm_nv_store(const unsigned char *data, uint32_t len, uint32_t
     memcpy(p, data, len);
     free(tpm_perm);
     tpm_perm = p; tpm_perm_n = len;
-    if (!host_save_file(g_tpm_path, data, len)) {
-        /* The state is in tpm_perm, which is what libtpms reads back: the
-         * guest's command goes on, and tpm_state_poll() (every 5 s) and
-         * tpm_state_save() (at exit) try the file again - a full host
-         * drive must not fail the guest's TPM (BitLocker, measured boot). */
-        int full = host_io_error() == HOST_IO_FULL;
-        if (!tpm_save_failed++)
-            fprintf(stderr, "vslop: cannot write the TPM state to %s%s; kept in memory, tried again every 5 s and at exit\n",
-                    g_tpm_path, full ? ": host disk full, free space there" : "");
-        tpm_retry_at = host_ns() + 5000000000ull;
-        return TPM_SUCCESS;
-    }
-    if (tpm_save_failed) fprintf(stderr, "vslop: the TPM state is saved to %s again\n", g_tpm_path);
-    tpm_save_failed = 0;
+    tpm_dirty = 1;          /* the file follows (tpm_state_poll()) */
     return TPM_SUCCESS;
 }
 static TPM_RESULT tpm_nv_delete(uint32_t tpm, const char *name, TPM_BOOL must_exist)
@@ -110,14 +107,26 @@ static uint32_t tpm_be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint
  *   TJ_IDLE  no command: everything is the lock holder's
  *   TJ_RUN   the worker runs tpm_cmd: it alone touches libtpms, tpm_cmd,
  *            tpm_out, tpm_rsp and the permanent state (tpm_perm,
- *            tpm_save_failed, tpm_retry_at: libtpms stores it from inside
- *            the command, through tpm_nv_store())
+ *            tpm_perm_n, tpm_dirty: libtpms stores it from inside the
+ *            command, through tpm_nv_store())
  *   TJ_DONE  the response is in tpm_out; the next lock holder that looks
  *            (tpm_complete(): any TPM register access, machine_poll())
  *            copies it into the buffer, clears START and makes it TJ_IDLE
  * The worker never takes the device lock; whoever needs libtpms or the
- * permanent state under the lock (reset, snapshot, the state file retry)
- * first waits for TJ_RUN to end (tpm_wait()). Without a thread
+ * permanent state under the lock (reset, snapshot, the state file write
+ * at exit) first waits for TJ_RUN to end (tpm_wait()); the poll skips its
+ * turn instead. tpm_save_failed and tpm_write_at are only the lock
+ * holder's.
+ *
+ * The state file write, by tpm_wjob (at most one pending):
+ *   WJ_IDLE  tpm_wbuf is the lock holder's
+ *   WJ_RUN   the worker writes tpm_wbuf (a copy of tpm_perm made under the
+ *            lock) to the file; nobody else touches tpm_wbuf, tpm_wfull
+ *   WJ_OK, WJ_FAIL  written or not (tpm_wfull: the drive is full); the
+ *            next lock holder that looks (tpm_write_collect()) takes the
+ *            result and makes it WJ_IDLE
+ * The worker does a command and a write one after the other, never at
+ * once. Without a thread
  * (host_thread() failed; the tests' stub platforms) the command runs in
  * the START write as before. */
 enum { TJ_IDLE, TJ_RUN, TJ_DONE };
@@ -125,6 +134,11 @@ static volatile atom_t tpm_job;
 static void *tpm_evt;              /* wakes the worker; NULL: no worker */
 static uint8_t tpm_cmd[CRB_DATA_SIZE], tpm_out[CRB_DATA_SIZE];
 static uint32_t tpm_out_n;
+enum { WJ_IDLE, WJ_RUN, WJ_OK, WJ_FAIL };
+static volatile atom_t tpm_wjob;
+static uint8_t *tpm_wbuf;
+static uint32_t tpm_wbuf_n, tpm_wbuf_cap;
+static int tpm_wfull;
 
 /* Run the command in tpm_cmd; the response goes to tpm_out. */
 static void tpm_execute(void)
@@ -157,9 +171,19 @@ static void tpm_worker(void *arg)
 {
     (void)arg;
     for (;;) {
-        if (ATOM_LOAD(&tpm_job) != TJ_RUN) { host_event_wait(tpm_evt, 1000); continue; }
-        tpm_execute();
-        ATOM_XCHG(&tpm_job, TJ_DONE);    /* tpm_out before this, for the reader's ATOM_LOAD */
+        int did = 0;
+        if (ATOM_LOAD(&tpm_job) == TJ_RUN) {
+            tpm_execute();
+            ATOM_XCHG(&tpm_job, TJ_DONE);    /* tpm_out before this, for the reader's ATOM_LOAD */
+            did = 1;
+        }
+        if (ATOM_LOAD(&tpm_wjob) == WJ_RUN) {
+            int ok = host_save_file(g_tpm_path, tpm_wbuf, tpm_wbuf_n);
+            tpm_wfull = !ok && host_io_error() == HOST_IO_FULL;   /* host_io_error() is per thread */
+            ATOM_XCHG(&tpm_wjob, ok ? WJ_OK : WJ_FAIL);          /* tpm_wfull before this */
+            did = 1;
+        }
+        if (!did) host_event_wait(tpm_evt, 1000);
     }
 }
 
@@ -337,7 +361,7 @@ void tpm_register(void)
      * that (host_save_file()). */
     if (!host_file_private(g_tpm_path))
         fprintf(stderr, "vslop: could not make %s readable by this user only; it holds the TPM's secrets\n", g_tpm_path);
-    /* libtpms stores its first state at once */
+    /* libtpms stores its first state at once (in tpm_perm; the file follows) */
     static struct libtpms_callbacks cb;
     cb.sizeOfStruct = sizeof cb;
     cb.tpm_nvram_init = tpm_nv_init;
@@ -357,24 +381,87 @@ void tpm_register(void)
     bus_add_mmio(TPM_PPI_BASE, TPM_PPI_BASE + TPM_PPI_SIZE - 1, tpm_ppi_rd, tpm_ppi_wr, NULL);
 }
 
-/* A failed state write, again (machine_poll(); at exit with force). */
-static void tpm_state_retry(int force)
+/* Lock held, no command running: the outcome of a state file write. */
+static void tpm_write_result(int ok, int full)
 {
-    if (force) tpm_wait();
-    else if (ATOM_LOAD(&tpm_job) == TJ_RUN) return;   /* the worker has the state now */
-    tpm_complete();
-    if (!tpm_save_failed || !tpm_perm || (!force && host_ns() < tpm_retry_at)) return;
-    if (host_save_file(g_tpm_path, tpm_perm, tpm_perm_n)) {
-        fprintf(stderr, "vslop: the TPM state is saved to %s again\n", g_tpm_path);
+    if (ok) {
+        if (tpm_save_failed) fprintf(stderr, "vslop: the TPM state is saved to %s again\n", g_tpm_path);
         tpm_save_failed = 0;
-    } else {
-        host_io_error();
-        tpm_retry_at = host_ns() + 5000000000ull;
-        if (force) fprintf(stderr, "vslop: the TPM state was NOT saved to %s: the guest's latest TPM changes are lost\n", g_tpm_path);
+        return;
     }
+    /* The state stays in tpm_perm, which is what libtpms reads back: the
+     * guest's TPM goes on, and the write is tried again in 5 s and at exit
+     * (a full host drive must not fail BitLocker or measured boot). */
+    if (!tpm_save_failed)
+        fprintf(stderr, "vslop: cannot write the TPM state to %s%s; kept in memory, tried again every 5 s and at exit\n",
+                g_tpm_path, full ? ": host disk full, free space there" : "");
+    tpm_save_failed = 1;
+    tpm_dirty = 1;
+    tpm_write_at = host_ns() + TPM_RETRY_NS;
 }
-void tpm_state_poll(void) { tpm_state_retry(0); }
-void tpm_state_save(void) { tpm_state_retry(1); }
+/* Lock held, no command running: a finished worker write's result. */
+static void tpm_write_collect(void)
+{
+    atom_t w = ATOM_LOAD(&tpm_wjob);
+    if (w != WJ_OK && w != WJ_FAIL) return;
+    tpm_write_result(w == WJ_OK, tpm_wfull);
+    ATOM_XCHG(&tpm_wjob, WJ_IDLE);
+}
+/* Lock held, no command or worker write running: write the file here. */
+static void tpm_write_now(void)
+{
+    if (!tpm_dirty) return;
+    int ok = host_save_file(g_tpm_path, tpm_perm, tpm_perm_n);
+    int full = !ok && host_io_error() == HOST_IO_FULL;
+    tpm_dirty = 0;
+    tpm_write_at = host_ns() + TPM_WRITE_GAP_NS;
+    tpm_write_result(ok, full);
+}
+/* Before a snapshot and at exit the machine is paused or ending, so the
+ * write is done here, under the lock, after any command and any worker
+ * write (an older copy must not land after a newer one). */
+static void tpm_state_flush(void)
+{
+    tpm_wait();
+    while (ATOM_LOAD(&tpm_wjob) == WJ_RUN) host_sleep_ms(1);
+    tpm_write_collect();
+    tpm_write_now();
+}
+/* machine_poll(): at most once a second, hand a copy of the state to the
+ * worker, which writes it without the lock. A running command owns the
+ * state: the poll waits for the next pass. */
+void tpm_state_poll(void)
+{
+    if (!g_tpm || ATOM_LOAD(&tpm_job) == TJ_RUN) return;
+    tpm_complete();
+    tpm_write_collect();
+    if (!tpm_dirty || ATOM_LOAD(&tpm_wjob) != WJ_IDLE) return;
+    uint64_t now = host_ns();
+    if (now < tpm_write_at) return;
+    if (!tpm_evt) { tpm_write_now(); return; }   /* no worker (host_thread() failed): here */
+    if (tpm_wbuf_cap < tpm_perm_n) {
+        uint8_t *p = (uint8_t *)realloc(tpm_wbuf, tpm_perm_n);
+        if (!p) {
+            log_once(LOG_WARN, "TPM: out of memory for the state file write; tried again in 5 s");
+            tpm_write_at = now + TPM_RETRY_NS;
+            return;
+        }
+        tpm_wbuf = p; tpm_wbuf_cap = tpm_perm_n;
+    }
+    memcpy(tpm_wbuf, tpm_perm, tpm_perm_n);
+    tpm_wbuf_n = tpm_perm_n;
+    tpm_dirty = 0;
+    tpm_write_at = now + TPM_WRITE_GAP_NS;
+    ATOM_XCHG(&tpm_wjob, WJ_RUN);                /* tpm_wbuf before this */
+    host_event_set(tpm_evt);
+}
+/* machine_save_state(): at exit, whatever is pending. */
+void tpm_state_save(void)
+{
+    if (!g_tpm) return;
+    tpm_state_flush();
+    if (tpm_dirty) fprintf(stderr, "vslop: the TPM state was NOT saved to %s: the guest's latest TPM changes are lost\n", g_tpm_path);
+}
 #else  /* built without libtpms */
 void tpm_state_poll(void) { }
 void tpm_state_save(void) { }
@@ -408,7 +495,7 @@ void snap_save_tpm(SnapBuf *out)
     snap_pu8(&b, (uint8_t)(g_tpm != 0));
 #ifdef VSLOP_TPM
     if (g_tpm) {
-        tpm_wait();
+        tpm_state_flush();     /* the file holds what the hash says, if it can */
         snap_pu64(&b, snap_fnv(tpm_perm, tpm_perm_n)); snap_pu32(&b, tpm_perm_n);
         snap_pbytes(&b, crb, sizeof crb);
         snap_pbytes(&b, tpm_ppi, sizeof tpm_ppi);

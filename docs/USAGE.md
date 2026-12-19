@@ -187,7 +187,7 @@ snapshots, screenshots and recording, the update check. (The script-driven
 
 The main window (2026-12-19) has a toolbar (New, Import, Settings, Service,
 Snapshots (see "Disk snapshots" below), Start, Shut down, Stop, Reset, Screen, Screenshot, Record (Stop recording
-while it records), Log, Folder, Delete, Preferences;
+while it records), Captures (see "Screenshots and recording"), Log, Folder, Delete, Preferences;
 hover for a tip), the VM list with a tile per guest type and a state dot
 (green running, grey stopped, amber in between, red: vm.cfg has an error),
 and beside it a details pane with the selected VM's memory, CPUs,
@@ -536,7 +536,7 @@ to turn each off.
 | `-virtio-input` | virtio keyboard and tablet (PCI 00:10.0 and 00:11.0). Keys and the pointer go to them once the guest's driver runs (Linux has it built in or as `virtio_input`; Windows: vioinput from the guest tools disc), before that to USB (`-usb`) or PS/2 as without them; the pointer follows the host's without capture. On by itself with `-profile secure`. vslop-manager: Settings, "virtio keyboard and tablet" |
 | `-audio [host\|none\|wav:FILE]` | Sound card: Intel HD Audio (PCI 00:1B.0) with a line-out codec; Linux (`snd-hda-intel`) and Windows have the driver built in (Windows: not tried yet). `host` (default): the host's speakers (Windows: waveOut; Linux: ALSA, only in builds made with its headers), `none`: the card works and the sound is dropped, `wav:FILE`: written to FILE. See "Sound" below. Off by default; refused by `-profile secure`. vslop-manager: Settings, "Sound card (HD Audio)" |
 | `-profile secure` | Only paravirtual devices, for guests you do not trust (see "The secure profile" below): needs `-bios`; virtio-gpu, virtio-input, virtio-net (internet only), the hard disk on virtio-blk; AHCI only for `-cdrom`/`-guest-tools`; no IDE, e1000e, USB. Options that would add a legacy device are refused |
-| `-tpm FILE\|none` | TPM 2.0 (for UEFI firmware and the OS; Windows 11 needs one). Its permanent state (keys, NV memory) is kept in FILE, created if missing. Default with `-bios` and a writable `-hda`: FILE = the disk's name + `.tpm` (since 2026-12-19); `-tpm none`: no TPM. **Keep FILE as safe as the disk image itself**: it holds the TPM's secrets, among them what protects BitLocker's keys and Windows Hello, so whoever has FILE and the disk can unlock the disk. Copy, back up and delete the two together; vslop makes FILE readable by its owner only: on Linux mode 0600, on Windows an access list of SYSTEM, Administrators and the user vslop runs as (and `-attach-owner`), cut from the folder's; a later save keeps it. vslop-manager also gives each VM's folder (vm.cfg, the TPM state, the disk, console.log) such an access list. Only in builds made with libtpms (see "Licences of linked libraries") |
+| `-tpm FILE\|none` | TPM 2.0 (for UEFI firmware and the OS; Windows 11 needs one). Its permanent state (keys, NV memory) is kept in FILE, created if missing. Default with `-bios` and a writable `-hda`: FILE = the disk's name + `.tpm` (since 2026-12-19); `-tpm none`: no TPM. **Keep FILE as safe as the disk image itself**: it holds the TPM's secrets, among them what protects BitLocker's keys and Windows Hello, so whoever has FILE and the disk can unlock the disk. Copy, back up and delete the two together; vslop makes FILE readable by its owner only: on Linux mode 0600, on Windows an access list of SYSTEM, Administrators and the user vslop runs as (and `-attach-owner`), cut from the folder's; a later save keeps it. vslop-manager also gives each VM's folder (vm.cfg, the TPM state, the disk, console.log) such an access list. FILE is written at most once a second while the guest changes the TPM, and at exit: if vslop itself is killed or crashes, the last second's TPM changes can be missing. Only in builds made with libtpms (see "Licences of linked libraries") |
 | `-share TAG=DIR[,ro][,reserve=MB][,uid=N][,gid=N]` | Shared folder: host folder DIR appears in the guest under the name TAG (virtio-fs; see "Shared folders" below). `,ro` makes it read-only; `,reserve=MB`: the guest's writes there fail (no space) while the host drive has less than MB free; `,uid=`/`,gid=` (Windows hosts): the guest user every entry belongs to (default: the user that mounted it). Up to 8 |
 | `-smp`     | Number of virtual CPUs (needs the APIC; default 1) |
 | `-mem-pages small\|large\|auto` | Guest RAM in large (2 MB) host pages; **off by default** (`small`). Meant for guests that work through a lot of memory (fewer TLB misses, shorter nested page walks); the gain is not measured yet (`tools/memlat` measures it). `large`: Windows needs the "Lock pages in memory" right, Linux transparent huge pages (see "Large pages for guest memory" below); when they cannot be had vslop explains why and what to do, then stops (in the Windows window it asks whether to continue with normal pages). `auto`: large when possible, otherwise normal pages with a one-line note. `stat` has a `memory:` line. Config `mem-pages`, manager Settings "Large RAM pages" |
@@ -748,6 +748,20 @@ while a recording runs and the saved file's name for 5 seconds. vslop-manager: *
 **Record** / **Stop recording** for the selected running VM (through its
 control pipe); its State column says "running, recording" and the status
 line shows the file. Scripts: the control port's commands below.
+
+**The Captures window** (vslop-manager's **Captures** button, the VM
+running or not) lists the selected VM's capture folder: its `.png`,
+`.jpg`/`.jpeg`, `.mp4` and `.avi` files with a thumbnail (pictures;
+recordings get an icon), kind, date and size, newest first (click a
+column to sort by it). **Open** (double-click, Enter) opens the file in
+Windows' program for it; **Rename** (F2) keeps the extension and refuses
+a name that is taken, a path, `..` or a device name such as `CON`;
+**Delete** (Del) asks, then moves the file to the Recycle Bin; **Show in
+folder** opens Explorer on it. Only plain files are listed: folders,
+links, other extensions and names with control or text-direction
+characters are not, and at most 10000 files are shown. Thumbnails are
+made by Windows' own picture codecs, for files up to 64 MB. Not yet run
+on Windows (Wine only).
 
 **Files.** Into the capture folder: `-capture-dir DIR` (`capture-dir =`
 in `-config`), else `screenshots` next to the `-config` file (vslop-manager's
