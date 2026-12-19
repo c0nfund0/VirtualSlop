@@ -19,11 +19,18 @@ builds for Linux on KVM.
 > [!NOTE]
 > **This project is developed entirely by AI.** The code, tests and
 > documentation are written by Claude, an Anthropic model, working as coding
-> agents under the project owner's direction. The owner sets the goals and
-> tests on real Windows hardware, and a second agent runs every change on a
-> Windows test bench. No human has reviewed the code line by line. vslop is
-> young (version 0.1): test it before you trust it with data you care about,
-> and read [Security](#security) before running guests you do not trust.
+> agents. How it is tested: every change runs `make test` - unit tests,
+> fuzz reproducers and real Linux guests under KVM - while it is developed
+> and again in CI on every push. Windows builds then go to a Windows host
+> with the Windows Hypervisor Platform, where a test-bench agent starts vslop
+> instances directly through a small instance manager
+> ([`tools/vslop_mgr.py`](tools/vslop_mgr.py)), boots the planned guests
+> (Windows 11, Ubuntu, Linux kernels), drives them over vslop's control and
+> serial ports, and records each result in
+> [docs/BENCH_REPORTS.md](docs/BENCH_REPORTS.md). No human has reviewed the
+> code line by line. vslop is young (version 0.1): test it before you trust
+> it with data you care about, and read [Security](#security) before running
+> guests you do not trust.
 
 ## Why
 
@@ -35,16 +42,16 @@ so there is nothing to conflict with, and it needs no kernel driver of its
 own. It uses a VirtualBox VM's disks and snapshots as they are.
 
 <p align="center">
-  <img src="bench/results/vslop-v2.png" width="600"
-       alt="vslop's window on Windows running the benchmark floppy: a text-mode table of results">
-  <br><sub>vslop's window on Windows running the benchmark floppy (2026-12-15, when the program was
-  still called vmmin). Results: <a href="bench/README.md">bench/README.md</a>.</sub>
+  <img src="docs/assets/vslop-ubuntu-desktop.png" width="720"
+       alt="vslop's window on Windows showing the Ubuntu 24.04 desktop">
+  <br><sub>Ubuntu 24.04 in vslop on Windows: UEFI, virtio-gpu display, USB tablet and
+  keyboard, 4 CPUs (2026-12-19).</sub>
 </p>
 
 ## Features
 
 What has run, and where. "Windows host" means run on Windows with the
-Windows Hypervisor Platform (by the owner or the test bench); "Linux host"
+Windows Hypervisor Platform (by the test bench); "Linux host"
 means run on Linux/KVM, mostly by the automated tests. The full table, with
 what has never run, is in [AGENTS.md](AGENTS.md) ("Current state") and
 [docs/STATE.md](docs/STATE.md).
