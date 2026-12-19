@@ -22,6 +22,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
   with "no space" while the host drive has less than MB free.
 
 ### Changed
+- The windows, `-screenshot` and the control port's `screen` show at
+  most the top-left 8192x8192 of a larger virtio-gpu scanout (R3-8).
 - Windows: the `-tpm` state file gets an owner-only access list (SYSTEM,
   Administrators, the user, `-attach-owner`); a file vslop replaces keeps
   its own list. vslop-manager makes each VM's folder owner-only (vm.cfg

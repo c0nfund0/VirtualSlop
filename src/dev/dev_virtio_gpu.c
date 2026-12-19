@@ -469,11 +469,13 @@ void vgpu_host_pointer(int on, int x, int y)
 }
 
 /* ---- the screen */
+/* what the displays get of a scanout side: at most DISPLAY_MAX_* (R3-8) */
+static uint32_t vgpu_shown(uint32_t n, uint32_t max) { return n < max ? n : max; }
 static int vgpu_size(int *w, int *h)   /* a window's thread: under the lock (recursive) */
 {
     LOCK();
     int on = vgpu.so_res != 0;
-    if (on) { *w = (int)vgpu.so_w; *h = (int)vgpu.so_h; }
+    if (on) { *w = (int)vgpu_shown(vgpu.so_w, DISPLAY_MAX_W); *h = (int)vgpu_shown(vgpu.so_h, DISPLAY_MAX_H); }
     UNLOCK();
     return on;
 }
@@ -487,12 +489,12 @@ static void vgpu_render(uint32_t *out, int w, int h)
     uint32_t cpx[VGPU_CURSOR * VGPU_CURSOR];
     LOCK();
     VgpuRes *r = vgpu.so_res ? vgpu_find(vgpu.so_res) : NULL;
-    if (!r || (uint32_t)w != vgpu.so_w || (uint32_t)h != vgpu.so_h) {
+    if (!r || (uint32_t)w != vgpu_shown(vgpu.so_w, DISPLAY_MAX_W) || (uint32_t)h != vgpu_shown(vgpu.so_h, DISPLAY_MAX_H)) {
         UNLOCK();
         memset(out, 0, (size_t)w * (size_t)h * 4);
         return;
     }
-    for (int y = 0; y < h; y++)    /* SET_SCANOUT checked that the rectangle is inside r */
+    for (int y = 0; y < h; y++)    /* SET_SCANOUT checked that the rectangle is inside r; w, h are within it */
         memcpy(out + (size_t)y * (size_t)w, r->px + (((uint64_t)vgpu.so_y + (uint64_t)y) * r->w + vgpu.so_x) * 4, (size_t)w * 4);
     int ri = r->ri, gi = r->gi, bi = r->bi, cur_on = vgpu.cur_on, x0 = 0, y0 = 0;
     if (cur_on) {

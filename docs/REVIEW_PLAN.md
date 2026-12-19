@@ -148,7 +148,7 @@ Status: **valid** (still true at 81b5f41), **fixed**, **partly**,
 | M4 | Messages name `tools/make_guest_tools.sh`; the script is `.py` | valid (checked: `vslop.c` 3079, 3313; `vslop_kvm.c` 1586, 1779; `bios_disk.c` 9; `tests/test_guest_tools.sh` 7) | P1 | S | those files |
 | M5 | Untested paths presented as features | partly: AGENTS.md and README mark them ("never run"); several have since run on WHP (Windows virtio-fs, GDB, nested on AMD). Keep the honest labels; docs/status.js should match | P3 | S | README, `docs/status.js` |
 | M6 | No release process (CHANGELOG, versions, signing, reproducible builds) | valid | P2 | M | new CHANGELOG.md, workflows | owner Q6 |
-| M7 | Open security items SEC-006/009/011/013 | valid; R3-8, R3-9 also open. SEC-006, 009, 011 fixed (2026-12-19) | see S/D rows | - | - |
+| M7 | Open security items SEC-006/009/011/013 | valid; R3-8, R3-9 also open. SEC-006, 009, 011 and R3-8 fixed (2026-12-19) | see S/D rows | - | - |
 
 ### 2.7 Test results in the review
 

@@ -147,7 +147,7 @@ except where noted. Then the oldest open findings (SEC-006, -009, -010,
 | R3-5 | Info | `src/core/vslop_config.c` | A relative path value starting with `-` (config file in the working folder) reached `main()` as an option word: `guest-tools = -m` became `-guest-tools -m` (FILE is optional there) | fixed |
 | R3-6 | Low | `src/vslop_kvm.c` `hv_msi()`, `hv_msi_pin()` | Every refused MSI printed a line (a guest could grow the host's log file without bound); a route KVM refused for a guest-programmed I/O APIC entry ended vslop | fixed |
 | R3-7 | Info | `src/host/host_fs_win.c` | On Windows hosts every share entry shows as root's with 0777 / 0666 (commit 7ffe6fe), so inside the guest any user may change or delete any file of a writable share | accepted, documented |
-| R3-8 | Info | `src/dev/dev_virtio_gpu.c`, displays | The scanout size is the guest's (each side up to 16384, the resource within the 256 MB budget); the window, `-screenshot` and the control port's `screen` allocate a picture of that size (another 256 MB, plus the PNG) | open |
+| R3-8 | Info | `src/dev/dev_virtio_gpu.c`, displays | The scanout size is the guest's (each side up to 16384, the resource within the 256 MB budget); the window, `-screenshot` and the control port's `screen` allocate a picture of that size (another 256 MB, plus the PNG) | fixed (2026-12-19): the displays get at most the top-left 8192x8192 |
 | R3-9 | Low | `src/ctl/serial_tcp.c` with the guest tools' `serial-console.ps1` | `-serial tcp:` has no token (by design, for kd and plain consoles). Since 2026-12-17 the guest tools and README turn on Windows' SAC on COM1, and SAC answers `restart`, `shutdown`, `crashdump`, process lists and kills, and network settings without a login: any process on the host - and any vslop guest with `-net user,host` (plain `-net user` before 2026-12-18), through 10.0.2.2 - that reaches the port controls the guest that way, and can try passwords at its login prompt | fixed (2026-12-19: optional `,token=`, `-serial pipe:`; the manager forces a token) |
 
 - **R3-1:** `printable()` removes every C0 and C1 control but newline and
@@ -193,9 +193,12 @@ except where noted. Then the oldest open findings (SEC-006, -009, -010,
   unchanged: the share's root, `,ro`, and the escape checks. A guest whose
   users do not trust each other should mount the share for one user, or
   use `,ro`.
-- **R3-8:** bounded (not a crash or an unbounded allocation), so left open;
-  a later change could cap what the displays take from a scanout (e.g.
-  8192 x 8192) and scale.
+- **R3-8:** bounded (not a crash or an unbounded allocation), so left open
+  at first. Fixed 2026-12-19: `DISPLAY_MAX_W`/`_H` (dev_display.h, 8192
+  each) cap what `display_size()` reports for a scanout; a larger one is
+  shown clipped to its top-left part (the guest pointer still maps over
+  the whole scanout). `tests/test_virtio_gpu.c`: 16384x16 and 16x16384
+  scanouts render as 8192x16 / 16x8192, pixel for pixel, under ASan.
 - **R3-9:** not fixed here: a token on the serial line would change its
   contract for every client (kd bridges, `vslop_serial.py`, the manager's
   `serial`), so it needs a design decision. Fix direction: an optional
