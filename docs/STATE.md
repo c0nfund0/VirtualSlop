@@ -822,7 +822,7 @@ Device status in one line each (Linux/KVM):
   through OVMF to its desktop in a window, probe refused (errors 367,
   1655). Not run on WHP: -service, -attach, the close dialog/tray icon,
   "Open received files", Windows guests.
-- Not written: HD Audio. Secure Boot: KVM only so far; on WHP only the flash (above).
+- Not written: HD Audio. Secure Boot runs on KVM and WHP (above).
 
 Linux guests that load kernel modules crash intermittently on this
 development machine because of nested KVM under VirtualBox (QUESTIONS.md
