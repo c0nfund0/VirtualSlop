@@ -52,7 +52,8 @@ machine header at once, for the platform files and the tests.
                       term_filter, kbd_layout, machine (BIOS dispatch,
                       reset, start-up), linux_boot, snap_fmt (snapshot
                       format), vslop_snap + vslop_snap_dev (snapshot
-                      save/load), vslop_config (-config), cpu_nested,
+                      save/load), vslop_config (-config), options
+                      (the command line), cpu_nested,
                       cpu_pmu, cpu_topo (header-only), vslop_core.h
     src/bios/         the built-in BIOS: regs (real-mode registers,
                       interrupt injection), bios_video, bios_kbd,
@@ -101,8 +102,12 @@ module's `.c` and leaves it out of the list (`srcs_except`).
    new tag in `src/core/snap_fmt.h`; call them from `snap_dev_save_all()`
    and `snap_apply_ex()` (src/core/vslop_snap*.c), or refuse the save in
    `snap_dev_check()` while the device is in use.
-5. Options: parse them in both platform files' `main()` (and
-   `-config`/`vslop_mgr.py` lists).
+5. Options: one entry each in `opts_machine[]` (`src/core/options.c`:
+   name, what it sets, help text; or an `OPT_H` hook to the module's own
+   `foo_option()`), parsed and documented for both programs at once; then
+   the `-config` key (`cfg_opts[]` in `src/core/vslop_config.h`;
+   `tests/test_options.sh` checks every key is an option) and
+   `vslop_mgr.py`'s list.
 6. Tests: a unit test on the stub platform (`tests/control_stub.h`,
    linked with `$MACHINE_SRCS $CTL_SRCS $HOST_FS_POSIX`), a fuzz target
    in `tests/fuzz/build.sh`, and the script in the Makefile's `test`.
@@ -113,7 +118,10 @@ module's `.c` and leaves it out of the list (`srcs_except`).
 translate between the hypervisor and the machine. Anything that is not
 hypervisor- or OS-specific (argument parsing, configuration, display
 logic, CPU feature policy) moves out into shared modules: `cpu_topo.h`,
-`cpu_pmu.h` and `dev_display.h` are the pattern to follow.
+`cpu_pmu.h` and `dev_display.h` are the pattern to follow. The command
+line is `src/core/options.c` (`opts_parse()`, `opts_usage()`; `-control`
+and `-serial` in `src/ctl/ctl_options.c`); a platform file keeps only
+its own options, in the `OptPlat` callback and help text it passes.
 
 **1.5 Every device can be snapshotted.** A new device needs `save`/`load`
 in the tagged-section format (`vslop_snap.h`) and a round-trip test before

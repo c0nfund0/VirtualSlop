@@ -22,7 +22,7 @@
  * "name" and "os" describe the VM for the manager and are ignored here.
  *
  * cfg_expand_argv() replaces "-config FILE" in argv with the options the file
- * holds, so main()'s ordinary parser reads them and nothing is parsed twice;
+ * holds, so the ordinary parser (opts_parse(), core/options.h) reads them and nothing is parsed twice;
  * options after -config on the command line win over the file's (the parser
  * takes the last value). Paths that are not absolute are made relative to
  * the file's folder.

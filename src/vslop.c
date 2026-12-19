@@ -744,7 +744,7 @@ static void nested_enable(WHV_PARTITION_HANDLE p)
                 vendor, bank1 < 0 ? "not reported" : bank1 ? "1" : "0");
 }
 
-static int g_cpuid_exits, g_noapic, g_nested;
+static int g_cpuid_exits;
 static void ap_start(int i);
 static void ap_stop(int i);
 
@@ -802,7 +802,7 @@ void vm_create(void)
     WHV_PARTITION_PROPERTY pp;
     memset(&pp, 0, sizeof pp);
     CHECK_SETUP(WHvCreatePartition(&p));
-    if (g_nested) nested_enable(p);
+    if (vm_opts.nested) nested_enable(p);
     {
         /* The hypervisor emulates each CPU's local APIC (xAPIC mode), when
          * this Windows can; vslop provides the I/O APIC and the PIC. */
@@ -812,7 +812,7 @@ void vm_create(void)
         const char *why = "turned off with -noapic";
         HRESULT hr = 0;
         g_apic = 0;
-        if (!g_noapic) {
+        if (!vm_opts.noapic) {
             hr = WHvGetCapability(WHvCapabilityCodeFeatures, &cap, sizeof cap, NULL);
             why = FAILED(hr) ? "cannot read the hypervisor's features" : "this Windows does not offer it";
             if (SUCCEEDED(hr) && cap.Features.LocalApicEmulation) {
@@ -827,7 +827,7 @@ void vm_create(void)
             if (g_apic) fprintf(stderr, "vslop: APIC: on (WHP local APIC emulation, %d CPU%s)\n", g_ncpu, g_ncpu > 1 ? "s" : "");
             else fprintf(stderr, "vslop: APIC: off, %s (0x%08lX); interrupts through the PIC only\n", why, (unsigned long)hr);
         }
-        if (!g_apic && g_nested)   /* WHP refuses it at WHvSetupPartition */
+        if (!g_apic && vm_opts.nested)   /* WHP refuses it at WHvSetupPartition */
             die("-nested needs the hypervisor's local APIC emulation, which is off (%s)", why);
         if (!g_apic && g_ncpu > 1) {
             fprintf(stderr, "vslop: more than one CPU needs the APIC; running with one\n");
@@ -908,7 +908,7 @@ void vm_create(void)
     }
     {
         HRESULT hs = WHvSetupPartition(p);
-        if (FAILED(hs) && g_nested)
+        if (FAILED(hs) && vm_opts.nested)
             die("WHvSetupPartition failed with -nested: 0x%08lX; try without -nested "
                 "(see docs/WHP_VERIFY.md item 8)", (unsigned long)hs);
         CHECK_SETUP(hs);
@@ -1214,10 +1214,10 @@ static void cpuid_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
     {   /* VT-x / AMD-V only with -nested; says once what the guest got */
         uint32_t r[4] = { (uint32_t)v[0].Reg64, (uint32_t)v[1].Reg64, (uint32_t)v[2].Reg64, (uint32_t)v[3].Reg64 };
         static int told[2];
-        cpuid_nested_filter(leaf, r, g_nested);
+        cpuid_nested_filter(leaf, r, vm_opts.nested);
         cpuid_pmu_filter(leaf, r);            /* no performance counters here */
         cpuid_topology(leaf, (uint32_t)c->Rcx, vp, g_ncpu, r);   /* one package, -smp cores (APIC id = vp) */
-        if (g_nested && (leaf == 1 || leaf == 0x80000001u) && !told[leaf != 1]++)
+        if (vm_opts.nested && (leaf == 1 || leaf == 0x80000001u) && !told[leaf != 1]++)
             fprintf(stderr, "vslop: nested: CPUID %s %s %s\n", leaf == 1 ? "1" : "80000001h",
                     leaf == 1 ? "VMX" : "SVM", cpuid_has_virt(leaf, r) ? "on" : "off");
         v[0].Reg64 = r[0]; v[1].Reg64 = r[1]; v[2].Reg64 = r[2]; v[3].Reg64 = r[3];
@@ -1245,7 +1245,7 @@ static void msr_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
         if (!msr_is_quiet(m->MsrNumber) || debug_on("msr", &msr_seen, &msr_on))
             fprintf(stderr, "vslop: MSR %08X (not implemented by the hypervisor) %s on CPU %u: %s\n", (unsigned)m->MsrNumber,
                     m->AccessInfo.IsWrite ? "written" : "read", vp, m->AccessInfo.IsWrite ? "ignored" : "reads 0");
-        if (g_nested && msr_virt_name(m->MsrNumber))
+        if (vm_opts.nested && msr_virt_name(m->MsrNumber))
             fprintf(stderr, "vslop: nested: %s is not implemented by the hypervisor: the guest's own hypervisor may not work\n",
                     msr_virt_name(m->MsrNumber));
     }
@@ -3118,114 +3118,86 @@ static const char *guest_tools_default(void)
     return p;
 }
 
-static void usage(void)
+/* The options only this build has (core/options.h has the shared ones). */
+static int win_create(const char *path, const char *size)
 {
-    puts("vslop " VSLOP_VERSION " - minimal PC virtual machine (Windows Hypervisor Platform)\n\n"
-         "  vslop [-m MB] [-hda disk.img] [-fda floppy.img] [-cdrom disc.iso] [-boot cda] [-nofast]\n"
-         "  vslop -kernel bzImage [-initrd FILE] [-append \"CMDLINE\"] [-m MB]\n"
-         "  vslop -config vm.cfg [more options]\n"
-         "  vslop -version\n"
-         "  vslop -create disk.img SIZE_MB\n"
-         "  vslop -compact IMAGE   give an image's unused space back to the drive (VM stopped)\n\n"
-         "  -on-crash stop|exit  the hypervisor fails or the guest does what vslop cannot handle:\n"
-         "            stop = every CPU stops, the control port and window stay (stat says why;\n"
-         "            reset or poweroff), exit = vslop ends; default stop with -control or a\n"
-         "            window, else exit\n"
-         SANDBOX_HELP
-         "  -werror stop|report  a disk write the host drive refuses (full): stop = pause the\n"
-         "           machine and retry it (default), report = the guest gets a disk error\n"
-         "  -disk-reserve MB  pause the machine while the drive holding a writable disk image\n"
-         "           has less than MB free (default 2048, 0 = off); resumes by itself\n"
-         "  -config F  options from file F, one per line (\"m = 4096\", \"usb\"; see README.md);\n"
-         "           options after it on the command line win\n"
-         "  -kernel  start a Linux kernel directly, no window: this console is its\n"
-         "           serial console (default command line: console=ttyS0; default\n"
-         "           RAM 256 MB). Ctrl-] quits\n"
-         "  -boot  boot order letters: a=floppy c=hard disk d=cdrom (default cda)\n"
-         "  -nofast  answer every BIOS call in the host (slower; for comparison)\n"
-         "  -noapic  no local or I/O APIC: interrupts through the PIC only\n"
-         "  -smp N   N virtual CPUs (default 1; needs the APIC)\n"
-         "  -nested  nested virtualization (experimental): the guest gets VT-x or AMD-V and\n"
-         "           can run its own hypervisor (KVM, Hyper-V); needs the APIC\n"
-         "  -bios F  start firmware image F (e.g. OVMF.fd, UEFI) instead of the built-in BIOS;\n"
-         "           the window shows its screen, this console its serial port\n"
-         "  -bios-vars F  UEFI variables (boot entries, Secure Boot keys) kept in F across runs:\n"
-         "           the variable store becomes a flash chip, saved to F as OVMF writes it.\n"
-         "           -bios OVMF.fd: F is created from its own store; -bios OVMF_CODE.fd:\n"
-         "           copy the matching OVMF_VARS.fd to F first, or add -bios-vars-from\n"
-         "  -bios-vars-from T  while F does not exist, create it from the store T (e.g.\n"
-         "           OVMF_VARS_4M.ms.fd: Microsoft's Secure Boot keys enrolled); T is only read\n"
-         "  -ahci    -hda and -cdrom on the AHCI (SATA) controller, ports 0 and 1\n"
-         "  -guest-tools [FILE]  the guest tools disc (drivers, install scripts) as a\n"
-         "           second, read-only CD drive beside -cdrom; FILE defaults to\n"
-         "           vslop-tools.iso next to vslop. Build it: tools/make_guest_tools.py\n"
-         "           (the default with -bios); -ide: on the IDE controller (default otherwise)\n"
-         "  -accel   hypervisor to use: whp (the only one on Windows; kvm on Linux)\n"
-         "  -net user  network card (virtio-net) with user-mode NAT: the guest\n"
-         "           gets 10.0.2.15 by DHCP; -net none: no card (default)\n"
-         "  -net user,host  the same, and the guest may reach this host: 10.0.2.2 is its\n"
-         "           127.0.0.1. Without ,host it cannot (not 10.0.2.2, not the host's own\n"
-         "           addresses; DNS, the LAN and the internet work); ,nohost: the same\n"
-         "  -net user,restrict=internet  public internet only: no LAN (10/8,\n"
-         "           172.16/12, 192.168/16), link-local 169.254/16, CGNAT 100.64/10\n"
-         "  -net user,model=e1000e  the Intel e1000e instead of virtio-net (the default:\n"
-         "           fewer VM exits, 64 KB TCP packets; Linux has its driver, Windows needs\n"
-         "           netkvm from -guest-tools); options combine: user,host,model=e1000e\n"
-         "  -usb     USB 3 (xHCI) controller with a USB tablet and keyboard: once the\n"
-         "           guest drives them, the pointer follows the host's, no capture\n"
-         "  -virtio-input  virtio keyboard and tablet (PCI 00:10.0, 00:11.0): used once\n"
-         "           the guest's driver runs (Linux built in; Windows: vioinput from\n"
-         "           -guest-tools), before that USB or PS/2 as without it\n"
-         "  -profile secure  only paravirtual devices: needs -bios (OVMF); virtio-gpu,\n"
-         "           virtio-input, virtio-net (internet only), AHCI only for -cdrom;\n"
-         "           no IDE, e1000e, USB; refuses options that would add them\n"
-         "  -kbd L   the guest's keyboard layout, for typing text into it (Ctrl+Shift+V,\n"
-         "           the control port's keys): us (default) or fi (Finnish/Swedish)\n"
-         "  -rtc R   the guest's hardware clock: local (default, as Windows expects) or\n"
-         "           utc (as Linux normally expects; local time puts it hours off)\n"
-         "  -vga V   display: virtio (default: virtio-vga, the standard VGA plus a virtio\n"
-         "           GPU, 2D; Linux virtio_gpu, Windows viogpudo from -guest-tools; the\n"
-         "           pointer is drawn by vslop) or std (the bochs/QEMU standard VGA only)\n"
-         "  -uuid U  the machine's UUID in SMBIOS (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx;\n"
-         "           default all zeros, \"not set\"); keep it the same for one VM\n"
-         "  -tpm F   TPM 2.0 (CRB interface, for UEFI and the OS); its permanent state\n"
-         "           (keys, NV memory) is kept in file F, created if missing\n"
-         AGENT_USAGE
-         VBLK_USAGE
-         "  -share TAG=DIR[,ro][,reserve=MB]\n"
-         "           shared folder (virtio-fs): host folder DIR; Windows guests:\n"
-         "           virtio-win viofs + WinFsp; Linux: mount -t virtiofs TAG /mnt;\n"
-         "           ,ro = read-only; ,reserve=MB: guest writes fail (ENOSPC) while the\n"
-         "           host drive has less than MB free; up to 8 shares\n"
-         "  -control [ADDR:]PORT[,token=SECRET]  control port: another program types, clicks,\n"
-         "           takes screenshots, reads registers and memory (tools\\vslop_ctl.py);\n"
-         "           127.0.0.1 unless ADDR given; a random token is printed if none is given.\n"
-         "           Full control of this machine: see README.md\n"
-         "  -control pipe:NAME[,token=SECRET]  the same on \\\\.\\pipe\\vslop-NAME, for this user\n"
-         "           only (no token needed); may be given besides a TCP port\n"
-         "  -snapdir DIR  where the control port's \"snapshot save/load NAME\" files are (default: the\n"
-         "           working folder); NAME is always a bare file name, never a path\n"
-         "  -serial tcp:[ADDR:]PORT[,token=T]  COM1 on a TCP port (one client) instead of this\n"
-         "           console; with token=, the client's first line must be T\n"
-         "  -serial pipe:NAME[,token=T]  COM1 on \\\\.\\pipe\\vslop-NAME (this user only), as\n"
-         "           WinDbg opens it: -k com:pipe,port=\\\\.\\pipe\\vslop-NAME\n"
-         "  -display none  no window (headless): the control port, -serial tcp: and -attach still\n"
-         "           work; Ctrl-C presses the guest's power button, a second one switches it off\n"
-         "  -close C  what the window's close button (X) does: ask (default: a dialog),\n"
-         "           background (the window closes, the VM keeps running; its notification-area\n"
-         "           icon shows it again), shutdown (the guest's power button), poweroff (at once)\n"
-         "  -attach NAME  let a viewer (vslop-manager's Open screen) show this VM's screen and\n"
-         "           type into it, while it runs; only the VM's owner and administrators may\n"
-         "           (-attach-owner SID: whose VM it is, default the user vslop runs as)\n"
-         "  -service NAME  run as the Windows service vslop-manager installed (implies\n"
-         "           -display none; stopping it presses the power button and waits\n"
-         "           -service-timeout SEC, default 120, before switching the VM off)\n"
-         "  -gditext text mode (and mode 13h) drawn by Windows with the Consolas font, the\n"
-         "           old way, instead of vslop's built-in VGA font (the same on every platform)\n"
-         "  -hda MyVM.vbox  a VirtualBox VM's disk in its current state (snapshots included);\n"
-         "           -vbox-snapshot NAME: as in that snapshot instead, writes kept in memory only\n"
-         "  F11 = reset, F12 = release mouse, click window = capture mouse, X = asks (-close)");
+    /* A sparse file: it takes host disk space only as the guest
+     * writes. Without it NTFS reserves the whole size at once, and
+     * SetEndOfFile failed - unchecked - on a drive with less free
+     * space, leaving a 0-byte image (owner, 2026-12-16). */
+    long long mb = _atoi64(size);
+    if (mb <= 0) die("-create: size in MB must be a positive number, not \"%s\"", size);
+    HANDLE h = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) die("cannot create %s (error %lu; does it exist already?)", path, GetLastError());
+    DWORD ret = 0;
+    int sparse = DeviceIoControl(h, FSCTL_SET_SPARSE, NULL, 0, NULL, 0, &ret, NULL) != 0;
+    LARGE_INTEGER sz; sz.QuadPart = (LONGLONG)mb * 1024 * 1024;
+    if (!SetFilePointerEx(h, sz, NULL, FILE_BEGIN) || !SetEndOfFile(h)) {
+        DWORD e = GetLastError();
+        CloseHandle(h);
+        DeleteFileA(path);
+        die("cannot make %s %lld MB (error %lu%s)", path, mb, e,
+            e == ERROR_DISK_FULL ? ": not enough free space on the drive" : "");
+    }
+    CloseHandle(h);
+    printf("created %s (%lld MB%s)\n", path, mb,
+           sparse ? ", sparse: it uses host disk space only as the guest writes" : "");
+    return 0;
 }
+
+static int win_option(int argc, char **argv, int *i, int *rc)
+{
+    const char *a = argv[*i];
+    if (!strcmp(a, "-create") && *i + 2 < argc) { *rc = win_create(argv[*i + 1], argv[*i + 2]); return 1; }
+    if (!strcmp(a, "-gditext")) { g_gditext = 1; return 1; }
+    if (*i + 1 >= argc) return 0;   /* the rest take a value */
+    const char *v = argv[*i + 1];
+    if (!strcmp(a, "-display")) {
+        if (!strcmp(v, "none")) g_headless = 1; else if (!strcmp(v, "window")) g_headless = 0;
+        else die("-display: window or none");
+    }
+    else if (!strcmp(a, "-close")) {
+        if ((g_close = close_parse(v)) < 0) die("-close: ask, background, shutdown or poweroff");
+    }
+    else if (!strcmp(a, "-attach")) {
+        if (!att_parse_name(v)) die("-attach NAME: 1 to %d of letters, digits, - _ . (not starting with .)", ATT_NAME_MAX);
+    }
+    else if (!strcmp(a, "-attach-owner")) att.owner = v;
+    else if (!strcmp(a, "-service") || !strcmp(a, "-service-timeout")) { }   /* svc_dispatch() */
+    else if (!strcmp(a, "-accel")) {
+        if (strcmp(v, "whp") && strcmp(v, "hyperv") && strcmp(v, "auto"))
+            die("-accel %s is not available in the Windows build (only whp)", v);
+    }
+    else return 0;
+    ++*i;   /* past the value */
+    return 1;
+}
+
+static const OptDef *const win_tables[] = { opts_machine, opts_ctl, NULL };
+static const OptPlat win_plat = {
+    .version = "vslop " VSLOP_VERSION " (Windows Hypervisor Platform)",
+    .head = "vslop " VSLOP_VERSION " - minimal PC virtual machine (Windows Hypervisor Platform)\n\n"
+            "  vslop [-m MB] [-hda disk.img] [-fda floppy.img] [-cdrom disc.iso] [-boot cda] [-nofast]\n"
+            "  vslop -kernel bzImage [-initrd FILE] [-append \"CMDLINE\"] [-m MB]\n",
+    .help = "  -accel    hypervisor to use: whp (the only one on Windows; kvm on Linux)\n"
+            "  -display none  no window (headless): the control port, -serial tcp: and -attach still\n"
+            "            work; Ctrl-C presses the guest's power button, a second one switches it off\n"
+            "  -close C  what the window's close button (X) does: ask (default: a dialog),\n"
+            "            background (the window closes, the VM keeps running; its notification-area\n"
+            "            icon shows it again), shutdown (the guest's power button), poweroff (at once)\n"
+            "  -attach NAME  let a viewer (vslop-manager's Open screen) show this VM's screen and\n"
+            "            type into it, while it runs; only the VM's owner and administrators may\n"
+            "            (-attach-owner SID: whose VM it is, default the user vslop runs as)\n"
+            "  -service NAME  run as the Windows service vslop-manager installed (implies\n"
+            "            -display none; stopping it presses the power button and waits\n"
+            "            -service-timeout SEC, default 120, before switching the VM off)\n"
+            "  -gditext  text mode (and mode 13h) drawn by Windows with the Consolas font, the\n"
+            "            old way, instead of vslop's built-in VGA font (the same on every platform)\n",
+    .tail = "  F11 = reset, F12 = release mouse, click window = capture mouse, X = asks (-close)\n",
+    .tables = win_tables,
+    .option = win_option,
+    .guest_tools_default = guest_tools_default,
+};
 
 /* -kernel mode: guest serial output -> this console */
 static void serial_tx(uint8_t c)
@@ -3265,129 +3237,11 @@ static DWORD WINAPI serial_thread(LPVOID p) { (void)p; serial_console(); return 
 
 static int vslop_main(int argc, char **argv)
 {
-    const char *hda = NULL, *fda = NULL, *iso = NULL, *kernel = NULL, *initrd = NULL, *append = NULL, *bios = NULL;
-    const char *tools_iso = NULL;
-    int ram_given = 0;
-    char cfg_err[400];
-    if (!cfg_expand_argv(&argc, &argv, cfg_err, sizeof cfg_err)) die("%s", cfg_err);   /* -config FILE: its options, in place */
-    for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "-version") || !strcmp(argv[i], "--version")) {
-            printf("vslop %s (Windows Hypervisor Platform)\n", VSLOP_VERSION);
-            return 0;
-        }
-        if (!strcmp(argv[i], "-create") && i + 2 < argc) {
-            /* A sparse file: it takes host disk space only as the guest
-             * writes. Without it NTFS reserves the whole size at once, and
-             * SetEndOfFile failed - unchecked - on a drive with less free
-             * space, leaving a 0-byte image (owner, 2026-12-16). */
-            long long mb = _atoi64(argv[i + 2]);
-            if (mb <= 0) die("-create: size in MB must be a positive number, not \"%s\"", argv[i + 2]);
-            HANDLE h = CreateFileA(argv[i + 1], GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
-            if (h == INVALID_HANDLE_VALUE) die("cannot create %s (error %lu; does it exist already?)", argv[i + 1], GetLastError());
-            DWORD ret = 0;
-            int sparse = DeviceIoControl(h, FSCTL_SET_SPARSE, NULL, 0, NULL, 0, &ret, NULL) != 0;
-            LARGE_INTEGER sz; sz.QuadPart = (LONGLONG)mb * 1024 * 1024;
-            if (!SetFilePointerEx(h, sz, NULL, FILE_BEGIN) || !SetEndOfFile(h)) {
-                DWORD e = GetLastError();
-                CloseHandle(h);
-                DeleteFileA(argv[i + 1]);
-                die("cannot make %s %lld MB (error %lu%s)", argv[i + 1], mb, e,
-                    e == ERROR_DISK_FULL ? ": not enough free space on the drive" : "");
-            }
-            CloseHandle(h);
-            printf("created %s (%lld MB%s)\n", argv[i + 1], mb,
-                   sparse ? ", sparse: it uses host disk space only as the guest writes" : "");
-            return 0;
-        }
-        else if (!strcmp(argv[i], "-compact") && i + 1 < argc) return disk_compact(argv[i + 1]) ? 0 : 1;
-        else if (disk_guard_option(argc, argv, &i)) { }   /* -werror, -disk-reserve */
-        else if (vm_crash_option(argc, argv, &i)) { }     /* -on-crash */
-        else if (sandbox_option(argc, argv, &i)) { }      /* -sandbox */
-        else if (profile_option(argc, argv, &i)) { }      /* -profile, -virtio-input */
-        else if (vblk_option(argc, argv, &i)) { }        /* -hd-bus */
-        else if (!strcmp(argv[i], "-m") && i + 1 < argc) { ram_set_mb(_strtoui64(argv[++i], NULL, 10)); ram_given = 1; }
-        else if (!strcmp(argv[i], "-kernel") && i + 1 < argc) kernel = argv[++i];
-        else if (!strcmp(argv[i], "-bios") && i + 1 < argc) bios = argv[++i];
-        else if (!strcmp(argv[i], "-bios-vars") && i + 1 < argc) g_bios_vars = argv[++i];
-        else if (!strcmp(argv[i], "-bios-vars-from") && i + 1 < argc) g_bios_vars_from = argv[++i];
-        else if (!strcmp(argv[i], "-initrd") && i + 1 < argc) initrd = argv[++i];
-        else if (!strcmp(argv[i], "-append") && i + 1 < argc) append = argv[++i];
-        else if (!strcmp(argv[i], "-hda") && i + 1 < argc) hda = argv[++i];
-        else if (!strcmp(argv[i], "-vbox-snapshot") && i + 1 < argc) vdi_snapshot = argv[++i];
-        else if (!strcmp(argv[i], "-fda") && i + 1 < argc) fda = argv[++i];
-        else if (!strcmp(argv[i], "-cdrom") && i + 1 < argc) iso = argv[++i];
-        else if (agent_opt(argc, argv, &i)) {}
-        else if (!strcmp(argv[i], "-guest-tools")) {   /* FILE is optional: the next word unless it is an option */
-            tools_iso = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : guest_tools_default();
-        }
-        else if (!strcmp(argv[i], "-boot") && i + 1 < argc) boot_order = argv[++i];
-        else if (!strcmp(argv[i], "-nofast")) g_bios_fast = 0;
-        else if (!strcmp(argv[i], "-noapic")) g_noapic = 1;
-        else if (!strcmp(argv[i], "-nested")) g_nested = 1;
-        else if (!strcmp(argv[i], "-ahci")) g_ahci = 1;
-        else if (!strcmp(argv[i], "-ide")) g_ahci = 0;
-        else if (!strcmp(argv[i], "-net") && i + 1 < argc) {
-            if (!net_option(argv[++i])) die("-net: none, or user with ,host (or ,nohost), ,restrict=internet and ,model=e1000e or ,model=virtio");
-        }
-        else if (!strcmp(argv[i], "-usb")) g_usb = 1;
-        else if (!strcmp(argv[i], "-kbd") && i + 1 < argc) {
-            const char *m = argv[++i];
-            if (!strcmp(m, "fi") || !strcmp(m, "se")) g_kbd_fi = 1; else if (!strcmp(m, "us")) g_kbd_fi = 0;
-            else die("-kbd: us or fi (Finnish/Swedish)");
-        }
-        else if (!strcmp(argv[i], "-vga") && i + 1 < argc) {
-            const char *m = argv[++i];
-            if (!strcmp(m, "virtio")) g_vga_virtio = 1; else if (!strcmp(m, "std")) g_vga_virtio = 0;
-            else die("-vga: std or virtio");
-        }
-        else if (!strcmp(argv[i], "-uuid") && i + 1 < argc) {
-            if (!smbios_uuid_parse(argv[++i], g_uuid)) die("-uuid: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (hex digits)");
-        }
-        else if (!strcmp(argv[i], "-rtc") && i + 1 < argc) {
-            const char *m = argv[++i];
-            if (!strcmp(m, "utc")) g_rtc_utc = 1; else if (!strcmp(m, "local") || !strcmp(m, "localtime")) g_rtc_utc = 0;
-            else die("-rtc: utc or local");
-        }
-        else if (!strcmp(argv[i], "-gditext")) g_gditext = 1;
-        else if (!strcmp(argv[i], "-display") && i + 1 < argc) {
-            const char *m = argv[++i];
-            if (!strcmp(m, "none")) g_headless = 1; else if (!strcmp(m, "window")) g_headless = 0;
-            else die("-display: window or none");
-        }
-        else if (!strcmp(argv[i], "-close") && i + 1 < argc) {
-            if ((g_close = close_parse(argv[++i])) < 0) die("-close: ask, background, shutdown or poweroff");
-        }
-        else if (!strcmp(argv[i], "-attach") && i + 1 < argc) {
-            if (!att_parse_name(argv[++i])) die("-attach NAME: 1 to %d of letters, digits, - _ . (not starting with .)", ATT_NAME_MAX);
-        }
-        else if (!strcmp(argv[i], "-attach-owner") && i + 1 < argc) att.owner = argv[++i];
-        else if ((!strcmp(argv[i], "-service") || !strcmp(argv[i], "-service-timeout")) && i + 1 < argc) i++;   /* svc_dispatch() */
-        else if (!strcmp(argv[i], "-tpm") && i + 1 < argc) g_tpm_path = argv[++i];
-        else if (!strcmp(argv[i], "-snapdir") && i + 1 < argc) g_snapdir = argv[++i];
-        else if (!strcmp(argv[i], "-share") && i + 1 < argc) {
-            char err[200];
-            if (!vfs_parse_opt(argv[++i], err, sizeof err)) die("%s", err);
-        }
-        else if (!strcmp(argv[i], "-control") && i + 1 < argc) {
-            char err[200];
-            if (!ctl_parse_opt(argv[++i], err, sizeof err)) die("%s", err);
-        }
-        else if (!strcmp(argv[i], "-serial") && i + 1 < argc) {
-            if (!stcp_parse_opt(argv[++i])) die("-serial: expected tcp:[ADDR:]PORT[,token=SECRET] or pipe:NAME[,token=SECRET]");
-        }
-        else if (!strcmp(argv[i], "-smp") && i + 1 < argc) {
-            g_ncpu = atoi(argv[++i]);
-            if (g_ncpu < 1 || g_ncpu > 64) die("-smp must be between 1 and 64");
-        }
-        else if (!strcmp(argv[i], "-accel") && i + 1 < argc) {
-            i++;
-            if (strcmp(argv[i], "whp") && strcmp(argv[i], "hyperv") && strcmp(argv[i], "auto"))
-                die("-accel %s is not available in the Windows build (only whp)", argv[i]);
-        }
-        else { usage(); return 1; }
-    }
-    profile_finish(argc, argv);   /* -profile secure: checks the options, sets the devices */
-    if (!hda && !fda && !iso && !kernel && !bios) { usage(); return 1; }
+    int done = opts_parse(&argc, &argv, &win_plat);   /* -config, every option, -profile's checks */
+    if (done >= 0) return done;
+    const char *hda = vm_opts.hda, *fda = vm_opts.fda, *iso = vm_opts.cdrom, *kernel = vm_opts.kernel;
+    const char *initrd = vm_opts.initrd, *append = vm_opts.append, *bios = vm_opts.bios, *tools_iso = vm_opts.tools_iso;
+    int ram_given = vm_opts.ram_given;
     if (svc.on) g_headless = 1;
     /* -on-crash default: stop when something can look at the stopped
      * machine - the control port, a window (not -kernel alone), -attach,

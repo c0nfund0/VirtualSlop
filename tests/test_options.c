@@ -1,0 +1,141 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * test_options.c - the shared command line (src/core/options.c) on the
+ * stub platform: options reach their modules, --opt works, values are
+ * checked, the platform callback gets what the tables do not know, every
+ * -config key is an option, and -version/-compact/usage end the parse.
+ */
+#include <stdint.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include "control_stub.h"
+
+static int fails, checks;
+#define CHECK(c) do { checks++; if (!(c)) { fails++; fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+
+static int plat_calls, plat_create;
+static int plat_option(int argc, char **argv, int *i, int *rc)
+{
+    plat_calls++;
+    if (!strcmp(argv[*i], "-plat")) return 1;
+    if (!strcmp(argv[*i], "-create") && *i + 2 < argc) { plat_create++; *rc = 7; return 1; }
+    return 0;
+}
+static const char *tools_default(void) { return "default-tools.iso"; }
+static const OptDef *const tables[] = { opts_machine, opts_ctl, NULL };
+static const OptPlat plat = {
+    .version = "vslop test (stub)", .head = "HEAD\n", .help = "  -plat     the platform's own\n",
+    .tail = "TAIL\n", .tables = tables, .option = plat_option, .guest_tools_default = tools_default,
+};
+
+/* Parse a NULL-terminated list (argv[0] added); returns opts_parse()'s answer. */
+static int parse(const char *first, ...)
+{
+    static char *argv[64];
+    int argc = 0;
+    va_list ap;
+    argv[argc++] = (char *)"vslop";
+    va_start(ap, first);
+    for (const char *s = first; s && argc < 63; s = va_arg(ap, const char *)) argv[argc++] = strdup(s);
+    va_end(ap);
+    argv[argc] = NULL;
+    char **av = argv;
+    memset(&vm_opts, 0, sizeof vm_opts);
+    return opts_parse(&argc, &av, &plat);
+}
+
+/* A parse that must die (bad value): run it in a child. */
+static int dies(const char *opt, const char *val)
+{
+    fflush(NULL);
+    pid_t p = fork();
+    if (p == 0) {
+        if (!freopen("/dev/null", "w", stderr)) _exit(2);
+        parse(opt, val, "-fda", "x.img", (char *)NULL);
+        _exit(0);
+    }
+    int st = 0;
+    waitpid(p, &st, 0);
+    return WIFSIGNALED(st);   /* the stub's die() aborts */
+}
+
+int main(void)
+{
+    /* the machine table: plain values, switches, functions, hooks */
+    CHECK(parse("-m", "64", "-hda", "a.img", "-cdrom", "c.iso", "-boot", "dc", "-smp", "4", "-usb",
+                "-noapic", "-nested", "-ahci", "-kbd", "fi", "-rtc", "utc", "-vga", "std",
+                "-tpm", "t.tpm", "-snapdir", "snaps", "-werror", "report", "-on-crash", "exit",
+                "-sandbox", "off", "-hd-bus", "virtio", "-virtio-input", (char *)NULL) == -1);
+    CHECK(vm_opts.ram_given && ram_size == (64u << 20));
+    CHECK(vm_opts.hda && !strcmp(vm_opts.hda, "a.img") && !strcmp(vm_opts.cdrom, "c.iso"));
+    CHECK(!strcmp(boot_order, "dc") && g_ncpu == 4 && g_usb && vm_opts.noapic && vm_opts.nested && g_ahci);
+    CHECK(g_kbd_fi && g_rtc_utc && !g_vga_virtio && !strcmp(g_tpm_path, "t.tpm") && !strcmp(g_snapdir, "snaps"));
+    CHECK(!g_werror_stop && g_on_crash == VM_CRASH_EXIT && !g_sandbox && g_hd_bus == HD_BUS_VIRTIO && g_vinput);
+    CHECK(plat_calls == 0);   /* the tables took everything */
+
+    /* --opt as -opt (hooks too), -ide after -ahci, -guest-tools with and without FILE */
+    CHECK(parse("--ahci", "--ide", "--werror", "stop", "--fda", "f.img", "-guest-tools", (char *)NULL) == -1);
+    CHECK(!g_ahci && g_werror_stop && !strcmp(vm_opts.fda, "f.img"));
+    CHECK(vm_opts.tools_iso && !strcmp(vm_opts.tools_iso, "default-tools.iso"));
+    CHECK(parse("-guest-tools", "-nofast", "-kernel", "bz", (char *)NULL) == -1);
+    CHECK(!strcmp(vm_opts.tools_iso, "default-tools.iso") && !g_bios_fast && !strcmp(vm_opts.kernel, "bz"));
+    CHECK(parse("-guest-tools", "mine.iso", "-bios", "OVMF.fd", "-bios-vars", "v.fd", (char *)NULL) == -1);
+    CHECK(!strcmp(vm_opts.tools_iso, "mine.iso") && !strcmp(vm_opts.bios, "OVMF.fd") && !strcmp(g_bios_vars, "v.fd"));
+
+    /* the platform's own options, and its exit code */
+    plat_calls = 0;
+    CHECK(parse("-plat", "-fda", "x", (char *)NULL) == -1 && plat_calls == 1);
+    CHECK(parse("-create", "d.img", "10", (char *)NULL) == 7 && plat_create == 1);
+
+    /* the end of the parse: -version, nothing to boot, unknown options, a missing value */
+    CHECK(parse("-version", (char *)NULL) == 0);
+    CHECK(parse("-m", "64", (char *)NULL) == 1);              /* nothing to boot: usage */
+    CHECK(parse("-nosuch", "-fda", "x", (char *)NULL) == 1);
+    CHECK(parse("-fda", "x", "-hda", (char *)NULL) == 1);     /* -hda without its value */
+
+    /* bad values die with the option's message */
+    CHECK(dies("-smp", "0"));
+    CHECK(dies("-kbd", "de"));
+    CHECK(dies("-vga", "cirrus"));
+    CHECK(dies("-rtc", "mars"));
+    CHECK(dies("-uuid", "nope"));
+    CHECK(dies("-net", "tap"));
+    CHECK(dies("-serial", "com9"));
+    CHECK(!dies("-net", "user"));
+
+    /* every -config key (vslop_config.h) is an option of the tables or a
+     * platform's (those the stub platform does not know are listed) */
+    static const char *const plat_keys[] = { "display", "close", "accel", "gditext", NULL };
+    for (size_t k = 0; k < sizeof cfg_opts / sizeof cfg_opts[0]; k++) {
+        const CfgOpt *o = &cfg_opts[k];
+        if (o->kind == CFG_INFO) continue;
+        int platform = 0;
+        for (int j = 0; plat_keys[j]; j++) platform |= !strcmp(plat_keys[j], o->key);
+        char opt[40];
+        snprintf(opt, sizeof opt, "-%s", o->key);
+        const char *val = o->kind == CFG_FLAG ? NULL : !strcmp(o->key, "net") ? "user"
+                        : !strcmp(o->key, "werror") ? "stop" : !strcmp(o->key, "on-crash") ? "stop"
+                        : !strcmp(o->key, "kbd") ? "us" : !strcmp(o->key, "rtc") ? "utc"
+                        : !strcmp(o->key, "vga") ? "virtio" : !strcmp(o->key, "hd-bus") ? "ahci"
+                        : !strcmp(o->key, "profile") ? "default" : !strcmp(o->key, "uuid") ? "00000000-0000-0000-0000-000000000000"
+                        : !strcmp(o->key, "control") ? "5555" : !strcmp(o->key, "serial") ? "tcp:5556"
+                        : !strcmp(o->key, "share") ? "tag=." : !strcmp(o->key, "agent-clip") ? "both"
+                        : !strcmp(o->key, "agent-files") ? "both" : !strcmp(o->key, "smp") ? "1"
+                        : !strcmp(o->key, "disk-reserve") ? "0" : "1";
+        plat_calls = 0;
+        int r = val ? parse(opt, val, "-fda", "x", (char *)NULL) : parse(opt, "-fda", "x", (char *)NULL);
+        if (platform) CHECK(r == 1 && plat_calls == 1);
+        else {
+            if (r != -1 || plat_calls) fprintf(stderr, "-config key %s: not in the option tables\n", o->key);
+            CHECK(r == -1 && plat_calls == 0);
+        }
+    }
+
+    /* the help: the platform's parts around the tables' */
+    fflush(stdout);
+    printf("---- usage ----\n");
+    opts_usage(&plat);
+    printf("---- end ----\n");
+    printf("%s: %d checks\n", fails ? "FAIL" : "options OK", checks);
+    return fails ? 1 : 0;
+}
