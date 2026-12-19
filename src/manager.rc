@@ -77,15 +77,16 @@ BEGIN
     LTEXT           "On a cr&ash:", 3004, 108, 104, 70, 8
     COMBOBOX        IDC_ONCRASH, 182, 102, 241, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     AUTOCHECKBOX    "Run without a &window (a background VM; Open screen shows it)", IDC_HEADLESS, 182, 121, 241, 10
-    GROUPBOX        "Debug traces into console.log (VSLOP_DEBUG)", 3005, 108, 140, 315, 28
-    AUTOCHECKBOX    "stat", IDC_DBG_STAT, 116, 152, 45, 10, WS_GROUP
-    AUTOCHECKBOX    "net", IDC_DBG_NET, 166, 152, 45, 10
-    AUTOCHECKBOX    "keys", IDC_DBG_KEYS, 216, 152, 45, 10
-    AUTOCHECKBOX    "intr", IDC_DBG_INTR, 266, 152, 45, 10
-    AUTOCHECKBOX    "ahci", IDC_DBG_AHCI, 316, 152, 45, 10
-    AUTOCHECKBOX    "xhci", IDC_DBG_XHCI, 366, 152, 45, 10
-    LTEXT           "E&xtra options, added to vslop's command line:", 3006, 108, 176, 315, 8
-    EDITTEXT        IDC_EXTRA, 108, 187, 315, 13, ES_AUTOHSCROLL | WS_GROUP
+    AUTOCHECKBOX    "Always show the VM window's &menu bar", IDC_MENU_ALWAYS, 182, 135, 241, 10
+    GROUPBOX        "Debug traces into console.log (VSLOP_DEBUG)", 3005, 108, 152, 315, 28
+    AUTOCHECKBOX    "stat", IDC_DBG_STAT, 116, 164, 45, 10, WS_GROUP
+    AUTOCHECKBOX    "net", IDC_DBG_NET, 166, 164, 45, 10
+    AUTOCHECKBOX    "keys", IDC_DBG_KEYS, 216, 164, 45, 10
+    AUTOCHECKBOX    "intr", IDC_DBG_INTR, 266, 164, 45, 10
+    AUTOCHECKBOX    "ahci", IDC_DBG_AHCI, 316, 164, 45, 10
+    AUTOCHECKBOX    "xhci", IDC_DBG_XHCI, 366, 164, 45, 10
+    LTEXT           "E&xtra options, added to vslop's command line:", 3006, 108, 188, 315, 8
+    EDITTEXT        IDC_EXTRA, 108, 199, 315, 13, ES_AUTOHSCROLL | WS_GROUP
 
     /* 1 System */
     LTEXT           "&Memory (MB):", 3100, 108, 30, 70, 8

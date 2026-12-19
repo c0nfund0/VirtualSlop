@@ -1332,6 +1332,8 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             SendDlgItemMessageW(d, IDC_VGA, CB_ADDSTRING, 0, (LPARAM)L"Standard VGA only");
             SendDlgItemMessageW(d, IDC_VGA, CB_SETCURSEL, vga && !strcmp(vga, "std"), 0);
             CheckDlgButton(d, IDC_HEADLESS, disp && !strcmp(disp, "none") ? BST_CHECKED : BST_UNCHECKED);
+            { const char *mn = mgr_other_get(vm, "menu");   /* -menu always: the VM window's menu bar stays */
+              CheckDlgButton(d, IDC_MENU_ALWAYS, mn && !strcmp(mn, "always") ? BST_CHECKED : BST_UNCHECKED); }
             set_text8(d, IDC_UUID, uu ? uu : "");
             CheckDlgButton(d, IDC_TOOLS, gt ? BST_CHECKED : BST_UNCHECKED);
             char td[MGR_PATH];
@@ -1595,6 +1597,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 const char *was = mgr_other_get(&v, "vga");
                 if (!mgr_other_set(&v, "vga", std ? "std" : (was ? "virtio" : NULL)) ||
                     !mgr_other_set(&v, "display", IsDlgButtonChecked(d, IDC_HEADLESS) ? "none" : NULL) ||
+                    !mgr_other_set(&v, "menu", IsDlgButtonChecked(d, IDC_MENU_ALWAYS) == BST_CHECKED ? "always" : NULL) ||
                     !mgr_other_set(&v, "close", close_sel > 0 && close_sel < 4 ? close_values[close_sel] : NULL) ||
                     !mgr_other_set(&v, "hd-bus", hb_sel > 0 && hb_sel < 4 ? hdbus_values[hb_sel] : NULL) ||
                     !mgr_other_set(&v, "on-crash", oc_sel > 0 && oc_sel < 3 ? oncrash_values[oc_sel] : NULL) ||
@@ -2403,7 +2406,7 @@ static int selftest(const wchar_t *libarg)
     ST(i1 >= 0 && g_vms[i1].ok, "VM in the list after a scan");
     if (i1 < 0) return 1;
     MgrVm *v = &g_vms[i1].vm;
-    ST(v->ram_mb == 8192 && v->cpus == 2 && v->usb && !strcmp(v->net, "user") && !strcmp(v->tpm, "tpm.state") &&
+    ST(v->ram_mb == 8192 && v->cpus == 2 && v->usb && !strcmp(v->net, "user,model=e1000e") && !strcmp(v->tpm, "tpm.state") &&
        !strcmp(v->hda, "disk.img") && !strcmp(v->bios, g_set.ovmf) && !strcmp(v->cdrom, "C:\\iso\\Win 11 \"23H2\".iso") &&
        !strcmp(v->boot, "dc") && !strcmp(v->os, "windows11"), "Windows 11 preset read back");
     ST(!v->nested && mgr_other_get(v, "rtc") && !strcmp(mgr_other_get(v, "rtc"), "local"), "Windows 11 preset: nested off (default), rtc = local");
@@ -2637,6 +2640,8 @@ static int selftest(const wchar_t *libarg)
         ST(IsDlgButtonChecked(sd, IDC_NESTED) && IsDlgButtonChecked(sd, IDC_TPM), "settings dialog: nested virtualization (saved on above) and the TPM on");
         SendDlgItemMessageW(sd, IDC_ONCRASH, CB_SETCURSEL, 2, 0);
         ST(!IsDlgButtonChecked(sd, IDC_MEMPAGES), "settings dialog: large RAM pages off");
+        ST(!IsDlgButtonChecked(sd, IDC_MENU_ALWAYS), "settings dialog: the VM window's menu bar = auto");
+        CheckDlgButton(sd, IDC_MENU_ALWAYS, BST_CHECKED);
         CheckDlgButton(sd, IDC_MEMPAGES, BST_CHECKED);
         CheckDlgButton(sd, IDC_VINPUT, BST_CHECKED);
         CheckDlgButton(sd, IDC_AUDIO, BST_CHECKED);
@@ -2748,6 +2753,7 @@ static int selftest(const wchar_t *libarg)
         ST(sv && mgr_other_get(sv, "close") && !strcmp(mgr_other_get(sv, "close"), "background"), "settings saved: close = background");
         ST(sv && mgr_other_get(sv, "hd-bus") && !strcmp(mgr_other_get(sv, "hd-bus"), "virtio"), "settings saved: hd-bus = virtio");
         ST(sv && mgr_other_get(sv, "on-crash") && !strcmp(mgr_other_get(sv, "on-crash"), "exit"), "settings saved: on-crash = exit");
+        ST(sv && mgr_other_get(sv, "menu") && !strcmp(mgr_other_get(sv, "menu"), "always"), "settings saved: menu = always");
         {
             static char cb[CFG_MAX_FILE];
             char e2[200];

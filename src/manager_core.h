@@ -551,7 +551,8 @@ static void mgr_preset(MgrVm *vm, int os, const char *ovmf)
     mgr_other_set(vm, "profile", NULL);
     if (os == MGR_OS_WIN11) {
         vm->ram_mb = 8192; vm->cpus = 2; vm->usb = 1;
-        snprintf(vm->net, sizeof vm->net, "user");
+        /* e1000e: Windows setup has its driver, not virtio-net's (NetKVM is on the guest tools disc) */
+        snprintf(vm->net, sizeof vm->net, "user,model=e1000e");
         snprintf(vm->tpm, sizeof vm->tpm, "tpm.state");
         snprintf(vm->bios, sizeof vm->bios, "%s", ovmf ? ovmf : "");
         mgr_other_set(vm, "rtc", "local");        /* Windows keeps the hardware clock in local time */

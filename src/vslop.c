@@ -73,6 +73,7 @@ static WHV_X64_SEGMENT_REGISTER seg_to_whp(SegReg s) { WHV_X64_SEGMENT_REGISTER 
 #endif
 
 static int g_close = CLOSE_ASK;   /* -close */
+static int g_menu = UI_MENU_AUTO;  /* -menu: the menu bar after a host-key tap (auto) or always */
 
 static void vslop_exit(unsigned code)
 {
@@ -2653,6 +2654,7 @@ static void win_title(HWND h)
     ut.held = held ? m : NULL;
     ut.mouse_cap = mouse_cap;
     ut.recording = host_record_active();
+    ut.menu_hint = vmwin_hint();
     int fl = win_flash[0] && (LONG)(win_flash_until - GetTickCount()) > 0;
     snprintf(note, sizeof note, "%s%s%s", closewin_title_note(), fl ? " - " : "", fl ? win_flash : "");
     ut.note = note;
@@ -3208,7 +3210,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         break;
     case WM_SIZE:
         InvalidateRect(h, NULL, FALSE);
-        if (!win_fitting && w != SIZE_MINIMIZED) {   /* the user's resize (or maximize, restore) */
+        if (!win_fitting && !vmw.resizing && w != SIZE_MINIMIZED) {   /* (not the menu bar showing or hiding) */   /* the user's resize (or maximize, restore) */
             win_user_sized = 1;
             SetTimer(h, WIN_TIMER_ASK, 300, NULL);   /* asks once the size has stayed put for 300 ms */
         }
@@ -3407,6 +3409,9 @@ static int win_option(int argc, char **argv, int *i, int *rc)
     else if (!strcmp(a, "-close")) {
         if ((g_close = close_parse(v)) < 0) die("-close: ask, background, shutdown or poweroff");
     }
+    else if (!strcmp(a, "-menu")) {
+        if ((g_menu = ui_menu_parse(v)) < 0) die("-menu: auto or always");
+    }
     else if (!strcmp(a, "-attach")) {
         if (!att_parse_name(v)) die("-attach NAME: 1 to %d of letters, digits, - _ . (not starting with .)", ATT_NAME_MAX);
     }
@@ -3437,6 +3442,8 @@ static const OptPlat win_plat = {
             "  -close C  what the window's close button (X) does: ask (default: a dialog),\n"
             "            background (the window closes, the VM keeps running; its notification-area\n"
             "            icon shows it again), shutdown (the guest's power button), poweroff (at once)\n"
+            "  -menu M   the window's menu bar: auto (default: hidden; Right Ctrl pressed and let go\n"
+            "            alone shows it) or always\n"
             "  -attach NAME  let a viewer (vslop-manager's Open screen) show this VM's screen and\n"
             "            type into it, while it runs; only the VM's owner and administrators may\n"
             "            (-attach-owner SID: whose VM it is, default the user vslop runs as)\n"
@@ -3628,7 +3635,7 @@ static void window_create(void)
     wc.lpszClassName = "vslop";
     RegisterClassA(&wc);
     RECT rc = { 0, 0, WIN_W, WIN_H };
-    AdjustWindowRect(&rc, WIN_STYLE, TRUE);   /* with the menu bar */
+    AdjustWindowRect(&rc, WIN_STYLE, g_menu == UI_MENU_ALWAYS);   /* with the menu bar if it stays */
     win_fitting++;   /* WM_SIZE while it is created is not the user's */
     ui_vm_name(win_cfg_path, vm_opts.hda, vm_opts.cdrom, vm_opts.kernel, vm_opts.fda, win_name, sizeof win_name);
     g_hwnd = CreateWindowA("vslop", "vslop",
@@ -3636,7 +3643,7 @@ static void window_create(void)
         CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top, NULL, NULL, wc.hInstance, NULL);
     win_fitting--;
     win_about_init();
-    vmwin_init(g_hwnd, &vmw_ops);   /* the menu bar (counted in by AdjustWindowRect above) */
+    vmwin_init(g_hwnd, &vmw_ops, g_menu);   /* the menu bar: hidden until a host-key tap, or always (AdjustWindowRect above) */
     if (g_vser) {   /* the guest agent: our clipboard's changes, and files dropped on the window */
         agent_clip_listen(g_hwnd);
         DragAcceptFiles(g_hwnd, TRUE);
