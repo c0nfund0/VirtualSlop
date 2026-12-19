@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # covers: src/dev/dev_ahci.* src/dev/dev_ata.* tools/guest-tools/*
 # -guest-tools: the guest tools disc as a second, read-only CD drive beside
 # -cdrom. OVMF's shell must list it on AHCI port 2 (with -cdrom on port 1)

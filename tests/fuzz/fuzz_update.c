@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * fuzz_update.c - libFuzzer harness for vslop-manager's update check
  * (src/manager_update_core.h): what GitHub's API answers is untrusted.

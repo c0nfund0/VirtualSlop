@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * test_ahci_worker.c - AHCI's worker thread (src/dev/dev_ahci.c, review
  * D14/D15, SEC-006 family) with real threads and a real recursive device

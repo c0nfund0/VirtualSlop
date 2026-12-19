@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* gdbstub.c - see gdbstub.h. */
 #include "ctl/gdbstub.h"
 #include "core/guest_mem.h"

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * sandbox.h - the process sandbox, always on: what the vslop process may
  * still do once the guest runs (docs/REVIEW_PLAN.md F6/S4, WP-H; SECURITY.md "The

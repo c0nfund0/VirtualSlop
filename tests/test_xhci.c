@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * test_xhci.c - the xHCI controller's event ring registers (src/dev/dev_xhci.c)
  * on the stub machine, no hypervisor. The case that broke the owner's

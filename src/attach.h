@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * attach.h - a running vslop's screen and input for a viewer in another
  * process: the protocol, with no platform calls (src/attach_win.h carries

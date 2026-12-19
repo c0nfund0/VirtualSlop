@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* dev_tpm.c - see dev_tpm.h. */
 #include "dev/dev_tpm.h"
 #include "core/bus.h"

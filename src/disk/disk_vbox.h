@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * disk_vbox.h - what disk_vdi.h needs from a VirtualBox machine file (.vbox):
  * the VM's disk images and how they nest, its snapshots, and which disk

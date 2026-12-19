@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * ui_close.h - what the window's close button (X) does: -close
  * ask|background|shutdown|poweroff. Platform-free; the dialog and the

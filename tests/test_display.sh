@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The shared screen renderer (src/dev/dev_display.c) without a hypervisor:
 # tests/test_display.c puts known text, attributes and cursor states into the
 # machine model and checks the pixels; with ASan and UBSan when the compiler

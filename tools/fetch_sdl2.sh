@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Puts SDL2's development files where the Makefile looks for them when
 # pkg-config does not know SDL2: build/third_party/sdl2/{include/SDL2,lib}.
 # For machines with the SDL2 runtime library (libsdl2-2.0-0, which desktop

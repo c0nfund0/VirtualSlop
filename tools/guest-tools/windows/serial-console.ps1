@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Optional: Windows' serial console (EMS/SAC) on COM1, for vslop's
 # -serial tcp:PORT. After a restart Windows prints "SAC started and
 # initialized" on the serial line, answers at a SAC> prompt there, and

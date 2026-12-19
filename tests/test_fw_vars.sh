@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -bios-vars persistence (src/dev/dev_fw.c, docs/ROADMAP.md Stage 4b, Secure
 # Boot): tests/test_fw_vars.c drives fw_load()/fw_vars_save() with real
 # file I/O (not tests/control_stub.h's stubs, which always fail/no-op) in a

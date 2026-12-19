@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # HD Audio (-audio: src/dev/dev_hda.c) without a hypervisor:
 # tests/test_hda.c drives the controller and codec like snd-hda-intel -
 # codec discovery, CORB/RIRB, playback, capture, interrupts, snapshot -

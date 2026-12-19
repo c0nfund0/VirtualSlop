@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * dev_ahci.h - AHCI (Serial ATA) host controller: Intel ICH9 AHCI, PCI
  * 00:03.0 (8086:2922, class 0106h prog-if 01h), with the -hda disk on port 0

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * test_nat_persist.c - a download through the NAT (src/net/net_user.c) whose
  * guest closes its receive window, then opens it again without saying so

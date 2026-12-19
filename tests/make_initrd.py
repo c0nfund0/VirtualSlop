@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Build a tiny Linux initramfs around a static BusyBox, for vslop -kernel tests.
 
     python3 tests/make_initrd.py build/initrd.gz [path/to/busybox] [NAME=FILE ...]

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * sandbox_win.c - the Windows side of the process sandbox (core/sandbox.h).
  *

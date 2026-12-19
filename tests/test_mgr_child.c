@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * Stand-in for vslop.exe in vslop-manager.exe --selftest (tests/test_manager.sh):
  * prints what it was started with - each argument as Windows parsed it, the

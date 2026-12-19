@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * fuzz_control.c - libFuzzer harness for the control port's protocol
  * (src/ctl/control.c): whatever a client sends, on the real machine model with

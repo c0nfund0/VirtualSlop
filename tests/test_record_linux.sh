@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # covers: src/host/host_record.* src/host/rec_avi.c src/host/jpeg_enc.* src/core/capture.* src/ctl/control.*
 # The screen recorder with a real Linux guest on KVM, driven like the
 # manager does it: the control port's "record start" while the guest

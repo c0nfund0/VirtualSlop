@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # covers: src/core/mem_pages.c src/core/mem_pages.h tools/memlat/memlat.c
 # -mem-pages on KVM with a real Linux guest: -m 2048, the guest runs
 # tools/memlat (build/memlat in its initramfs), which touches MEMLAT_MB of

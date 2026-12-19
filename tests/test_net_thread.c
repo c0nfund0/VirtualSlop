@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * test_net_thread.c - the NAT's sender thread (src/net/net_user.c) under load,
  * for ThreadSanitizer, AddressSanitizer and plain runs: tests/test_net_thread.sh.

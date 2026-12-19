@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * dev_virtio_net.h - network card: virtio-net (-net user,model=virtio).
  * Written from the OASIS virtio 1.2 specification, section 5.1 (network

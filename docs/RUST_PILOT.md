@@ -162,12 +162,12 @@ written `wrapping_*`.
 ## 5. Licence
 
 The pilot uses no crates. Rust's own `core` (linked into the binary) is
-MIT OR Apache-2.0, taken under MIT, which is GPL-2.0-compatible. Rule for
-any later crate: GPL-2.0-or-later compatible only (MIT, BSD, Zlib, or a
-dual licence that includes one of them; Apache-2.0-only is **not**
-compatible with GPL-2.0), vendored and hash-pinned, noted next to the
-code as CODING.md 8 asks. rust-vmm crates (`vm-memory`, `virtio-queue`)
-are Apache-2.0 OR BSD-3-Clause: usable under BSD-3-Clause.
+MIT OR Apache-2.0. Rule for any later crate: GPL-3.0-or-later compatible
+only (MIT, BSD, Zlib, Apache-2.0, or a dual licence that includes one of
+them; since vslop moved to GPL-3.0-or-later on 2026-12-19, Apache-2.0-only
+crates are fine; GPL-2.0-only ones are not), vendored and hash-pinned,
+noted next to the code as CODING.md 8 asks. rust-vmm crates (`vm-memory`,
+`virtio-queue`) are Apache-2.0 OR BSD-3-Clause: usable either way.
 
 ## 6. Costs and risks (measured where possible)
 

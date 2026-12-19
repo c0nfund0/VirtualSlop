@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * vm_crash.h - the machine "crashed": the hypervisor failed, or the guest
  * did something vslop cannot handle (an exit reason it does not know, an

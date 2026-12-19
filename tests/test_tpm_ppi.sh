@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The TPM's physical presence / memory clear _DSM (src/dev/tpm_ppi.asl):
 #  1. src/dev/tpm_ppi_aml.h is what iasl makes of the .asl today
 #     (tools/make_tpm_ppi.py), so the two cannot drift apart;

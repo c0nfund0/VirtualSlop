@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * host_audio.c - the host side of -audio (dev_hda.h's host contract): a
  * thread that takes the sound card's 48 kHz stereo 16-bit frames from

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Smoke test of a vslop build on a real hypervisor, driven only through the
 control port, so it runs the same on Windows/WHP (the self-hosted runner,
 .github/workflows/whp-bench.yml) and Linux/KVM (no window, no terminal

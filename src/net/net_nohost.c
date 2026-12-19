@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* net_nohost.c - see net_nohost.h. */
 #include "net/net_nohost.h"
 int g_net_nohost = 1;   /* the guest reaches the host only with -net user,host */

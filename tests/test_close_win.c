@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * test_close_win.c - the window's close button (src/close_win.h) on a
  * stand-in window, with the machine stubbed out: the dialog's three

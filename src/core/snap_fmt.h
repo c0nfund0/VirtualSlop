@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * snap_fmt.h - the snapshot file format: buffers, sections, tags, CPU state, snap_fail().
  * (Split out of vslop_core.h.)

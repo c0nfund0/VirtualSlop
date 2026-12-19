@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* test_close.c - src/ui_close.h: -close values and the SDL window's
  * two-step close (no dialog). tests/test_close.sh runs it. */
 #include <stdio.h>

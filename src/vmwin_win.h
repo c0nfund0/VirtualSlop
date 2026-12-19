@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * vmwin_win.h - the Windows VM window's menu bar, host key and dialogs
  * (owner, 2026-12-19): Machine, Input, Devices, View and Help menus in

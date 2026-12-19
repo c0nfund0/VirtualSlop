@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* log.c - see log.h. */
 #include "core/log.h"
 #include <stdarg.h>

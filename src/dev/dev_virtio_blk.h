@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * dev_virtio_blk.h - the hard disk on virtio-blk (-hd-bus virtio). Written
  * from the OASIS virtio 1.2 specification, section 5.2 (block device); no

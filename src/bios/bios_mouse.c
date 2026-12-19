@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* bios_mouse.c - see bios_mouse.h. */
 #include "bios/bios_mouse.h"
 #include "dev/pic_pit.h"

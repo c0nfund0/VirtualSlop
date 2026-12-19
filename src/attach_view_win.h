@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * attach_view_win.h - the viewer for a running VM started with -attach NAME
  * (src/attach_win.h): a window that shows its screen and sends it the keys

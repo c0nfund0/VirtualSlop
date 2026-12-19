@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * dev_e1000e.h - network card: Intel 82574L gigabit Ethernet ("e1000e").
  *

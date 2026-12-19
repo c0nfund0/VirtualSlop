@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Build a Linux initramfs for the network test: BusyBox plus kernel modules
 (the e1000e driver, and af_packet for the DHCP client), with a DHCP client
 script.

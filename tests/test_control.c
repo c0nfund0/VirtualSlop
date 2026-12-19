@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * test_control.c - the control port's protocol (src/ctl/control.c) and COM1 over
  * TCP (src/ctl/serial_tcp.c), driven without a hypervisor or sockets: a stub

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * test_import_chk.c - the machine's half of tests/test_import.c: vslop's
  * real option table (src/core/options.c, src/ctl/ctl_options.c) on the

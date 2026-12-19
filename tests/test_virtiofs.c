@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * test_virtiofs.c - shared folders (src/dev/dev_virtio.c + src/dev/dev_virtiofs.c +
  * the host file system layer) driven like a guest driver, with no

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * vslop - a minimal PC virtual machine monitor for Windows (WHP)
  *
@@ -3125,7 +3125,7 @@ static void win_about_init(void)
 {
     _snwprintf(win_about_text, 899,
                L"Version %hs\nBuilt %hs, Windows Hypervisor Platform\nFeatures:%hs\n\n"
-               L"Licence: GPL-2.0-or-later (with TPM: libtpms and OpenSSL 3, so GPLv3 as a whole). "
+               L"Licence: GPL-3.0-or-later. "
                L"No warranty.\n\n"
                L"VirtualSlop is developed by AI: its code, tests and documents are written by AI agents "
                L"(Claude), directed and tested by the project's owner.",

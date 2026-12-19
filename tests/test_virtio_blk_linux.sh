@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # virtio-blk (-hd-bus virtio, src/dev/dev_virtio_blk.c) with real guests on
 # KVM:
 #  1. Alpine's kernel + its virtio_blk and ext4 modules on a raw image: the

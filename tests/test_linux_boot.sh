@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # covers: src/core/linux_boot.* src/dev/pic_pit.* src/dev/uart.* src/dev/cmos.* src/dev/dev_acpi.* src/dev/dev_pm.*
 # Boots a real Linux kernel with `vslop -kernel` to a BusyBox shell on the
 # serial console, types a command, and checks its output. Exercises the direct

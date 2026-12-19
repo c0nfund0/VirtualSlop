@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * test_vmwin_win.c - the VM window's menu bar and host key
  * (src/vmwin_win.h) on a stand-in window, the machine stubbed out: the

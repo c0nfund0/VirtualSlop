@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * test_vmwin.c - src/ui_vmwin.h, the VM window's platform-free part: the
  * host key (Right Ctrl) and what it eats, the commands its chords give,

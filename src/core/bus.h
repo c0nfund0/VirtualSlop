@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * bus.h - the device bus: I/O port and memory-mapped ranges.
  * (Split out of vslop_core.h.)

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * dev_fw.h - external firmware (-bios) loading and its persistent variable
  * store (-bios-vars), for Secure Boot (docs/ROADMAP.md Stage 4b item 7).

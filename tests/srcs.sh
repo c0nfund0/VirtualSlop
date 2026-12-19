@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Sourced by the test scripts that build the machine without a hypervisor:
 # where its modules are (docs/CODING.md "Layout"). Run from the repository
 # root.

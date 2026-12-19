@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * net_user.h - user-mode networking (`-net user`): the network card's cable
  * ends in a small NAT inside vslop, so a guest reaches the outside world

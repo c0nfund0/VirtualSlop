@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Cross-compiles OpenSSL and libtpms for Windows with MinGW-w64, static, into
 # build/third_party/mingw/ (include/, lib/), where the Makefile looks for them
 # to give build/vslop.exe the TPM (-tpm). Needs x86_64-w64-mingw32-gcc, perl,

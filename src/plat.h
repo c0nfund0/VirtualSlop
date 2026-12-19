@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * plat.h - the few types and primitives the portable machine (vslop_core.h
  * and every device module) needs from the platform, without including any

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* disk_guard.c - see disk_guard.h. */
 #include "disk/disk_guard.h"
 #include "disk/drives.h"

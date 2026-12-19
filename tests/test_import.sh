@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # vslop-manager's "Import command line" (src/manager_import.h) against
 # vslop's real option table and -check-args (src/core/options.c):
 # tests/test_import.c + tests/test_import_chk.c with ASan and UBSan; then

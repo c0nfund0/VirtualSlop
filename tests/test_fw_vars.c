@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * test_fw_vars.c - -bios-vars (src/dev/dev_fw.c) and the flash chip under it
  * (src/dev/dev_pflash.c), with real file I/O in a temp directory, no

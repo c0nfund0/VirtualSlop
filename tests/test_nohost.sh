@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -net user's policy (no host by default, ,host, ,restrict=internet; src/net/net_nohost.c) and the NAT's host-socket limits without a hypervisor: tests/test_nohost.c
 # hands the NAT guest frames and checks which reach the host's sockets. With
 # ASan and UBSan when the compiler has them.

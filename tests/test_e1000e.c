@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * test_e1000e.c - the e1000e's TCP segmentation (src/dev/dev_e1000e.c)
  * driven like a guest driver, with no hypervisor: a context descriptor and

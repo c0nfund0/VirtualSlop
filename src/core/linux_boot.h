@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * linux_boot.h - direct Linux boot (-kernel, -initrd, -append).
  * (Split out of vslop_core.h.)

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * drives.h - "-drive FILE[,bus=ide|ahci|virtio][,media=disk|cdrom][,ro]":
  * more than one hard disk or CD, each on the controller it names.

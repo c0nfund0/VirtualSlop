@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * test_log.c - the logger in src/core/log.c (vlog(), log_once(),
  * log_limit(), log_debug(), VSLOP_LOG levels), on the stub platform:

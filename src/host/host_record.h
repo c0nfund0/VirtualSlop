@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * host_record.h - screenshots and screen recordings (docs/USAGE.md
  * "Screenshots and recording"; the settings are core/capture.h). Linked

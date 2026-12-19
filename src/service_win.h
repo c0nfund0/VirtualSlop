@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * service_win.h - -service NAME: vslop as a Windows service, started by the
  * Service Control Manager (vslop-manager.exe installs it; see README.md

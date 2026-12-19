@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * profile.h - machine profiles and -virtio-input (both platform files'
  * main() call these; the -config key is `profile = secure`).

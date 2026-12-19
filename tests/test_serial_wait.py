@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """tools/vslop_serial.py against fake serial lines and a fake manager.
 
 Each case starts a TCP server that behaves like vslop's -serial tcp: (one

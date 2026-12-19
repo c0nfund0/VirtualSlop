@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * vslop-agent - the guest side of vslop's shared clipboard and file
  * transfer (docs/GUEST_AGENT.md). One source for Windows (MinGW, a GUI

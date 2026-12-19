@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * win_acl.h - owner-only access lists for files that hold secrets, on
  * Windows (review D24, S9). Header-only, shared by src/host/host_win.c

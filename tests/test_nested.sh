@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -nested without a hypervisor: the CPUID/MSR decisions (tests/test_nested.c),
 # that both platform files apply them, and that the Windows headers name the
 # partition property with the value Microsoft documents (4).

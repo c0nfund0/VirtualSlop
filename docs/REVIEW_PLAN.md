@@ -431,8 +431,8 @@ weighs less:
   `hv_msi`, the lock). The device table (WP-K) is that ABI; build it
   first.
 - **Licence.** rust-vmm crates are Apache-2.0 OR BSD-3-Clause; take them
-  under BSD-3-Clause (GPL-2.0-compatible; Apache-2.0 is not compatible
-  with GPLv2-only, and the project is GPL-2.0-or-later).
+  under either licence (the project is GPL-3.0-or-later since 2026-12-19,
+  which Apache-2.0 is compatible with).
 - **Guest memory.** All Rust device code must go through one accessor
   over the C `guest_mem.h` (or vm-memory's volatile slices over the same
   RAM mapping); never a `&[u8]` over guest RAM that another vCPU can

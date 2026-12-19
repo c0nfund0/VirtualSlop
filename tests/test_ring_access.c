@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * test_ring_access.c - compiled (not run) by tests/test_guest_mem.sh, with
  * the host compiler and, when present, MinGW-w64: the accessors for ring

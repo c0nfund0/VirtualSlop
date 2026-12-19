@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* dev_ahci.c - see dev_ahci.h. */
 #include "dev/dev_ahci.h"
 #include "disk/drives.h"

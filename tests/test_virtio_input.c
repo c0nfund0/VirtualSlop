@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * test_virtio_input.c - virtio-input (src/dev/dev_virtio_input.c,
  * -virtio-input) and the input routing (src/core/input.c) driven like

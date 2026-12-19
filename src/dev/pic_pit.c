@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* pic_pit.c - see pic_pit.h. */
 #include "dev/pic_pit.h"
 #include "core/snap_fmt.h"

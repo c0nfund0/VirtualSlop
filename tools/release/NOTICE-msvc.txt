@@ -3,6 +3,6 @@ VirtualSlop - licences of this package
 
 These programs are built with Microsoft Visual C++ from the git tag this
 package was made from (https://github.com/c0nfund0/VirtualSlop), without
-the TPM 2.0 device (no libtpms, no OpenSSL): GPL-2.0-or-later (LICENSE).
+the TPM 2.0 device (no libtpms, no OpenSSL): GPL-3.0-or-later (LICENSE).
 Use the other Windows package (MinGW build, with the TPM) for Windows 11
 guests, which need a TPM.

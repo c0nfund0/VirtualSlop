@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # src/core/cpu_pmu.h without a hypervisor: WHP guests see no performance counters
 # (CPUID and the counter MSRs), and src/vslop.c applies it.
 set -e

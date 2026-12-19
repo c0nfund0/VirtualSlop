@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * fuzz_config.c - libFuzzer harness for the VM files: vslop's -config
  * loader (src/core/vslop_config.c, format 1 and 2, docs/VM_FORMAT.md) and

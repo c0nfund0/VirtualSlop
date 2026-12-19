@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * rec_avi.c - the recorder's AVI encoder (host_record.h's RecEncOps):
  * MJPEG video (jpeg_enc.c, quality REC_AVI_QUALITY) and 48 kHz stereo

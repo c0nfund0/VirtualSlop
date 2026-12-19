@@ -275,7 +275,7 @@ Windows 11 Home has no Windows Sandbox (Microsoft Learn: not supported on Home) 
 - **Release workflow** (`release.yml`, on `push: tags: v*`), all on hosted runners:
   - Artifacts:
     - `vslop.exe` (MinGW, **with TPM**, GPLv3 as a combined work) and `vslop-manager.exe`;
-    - optionally `vslop-notpm.exe` (MSVC, GPL-2.0-or-later);
+    - optionally `vslop-notpm.exe` (MSVC);
     - the Linux `vslop` (static libtpms, dynamic libcrypto, or a no-TPM build);
     - `bootdemo.img`;
     - `SHA256SUMS`;

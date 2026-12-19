@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * control.h - the control port: another program (a script, an agent in a
  * second vslop guest, vslop-manager.exe) drives and inspects this machine

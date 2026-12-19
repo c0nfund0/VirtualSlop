@@ -8,7 +8,7 @@ builds for Linux on KVM.
 [![Linux tests](https://github.com/c0nfund0/VirtualSlop/actions/workflows/linux-tests.yml/badge.svg?branch=bootstrap)](https://github.com/c0nfund0/VirtualSlop/actions/workflows/linux-tests.yml)
 [![Windows build](https://github.com/c0nfund0/VirtualSlop/actions/workflows/windows-build.yml/badge.svg?branch=bootstrap)](https://github.com/c0nfund0/VirtualSlop/actions/workflows/windows-build.yml)
 [![Fuzz](https://github.com/c0nfund0/VirtualSlop/actions/workflows/fuzz.yml/badge.svg?branch=bootstrap)](https://github.com/c0nfund0/VirtualSlop/actions/workflows/fuzz.yml)
-[![License: GPL-2.0-or-later](https://img.shields.io/badge/license-GPL--2.0--or--later-blue.svg)](LICENSE)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 
 [Website](https://c0nfund0.github.io/VirtualSlop/) ·
 [User guide](docs/USAGE.md) ·
@@ -219,7 +219,7 @@ the Windows bench. To build and test on Linux:
     make test       # all checks; each skips itself when what it needs is missing
 
 `make test-changed` runs only the tests that cover what you changed. Every
-source file carries an `SPDX-License-Identifier: GPL-2.0-or-later` line.
+source file carries an `SPDX-License-Identifier: GPL-3.0-or-later` line.
 
 ## Security
 
@@ -235,8 +235,9 @@ not in a public issue.
 
 ## License
 
-GNU General Public License, version 2 or (at your option) any later version
-([LICENSE](LICENSE)), which keeps it compatible with QEMU. You may use,
+GNU General Public License, version 3 or (at your option) any later version
+([LICENSE](LICENSE)); until 2026-12-19 it was version 2 or later, and
+releases from before that date stay available under those terms. You may use,
 change and redistribute VirtualSlop; if you distribute a modified version or
 a program built from it, you must make its source available under the same
 licence.
@@ -246,10 +247,7 @@ licence.
 The TPM (`-tpm`) is libtpms (https://github.com/stefanberger/libtpms; its
 TPM 2.0 code is the TCG reference implementation under the TCG/IBM
 BSD-style licence, whose notices must be kept), which uses OpenSSL 3
-(Apache License 2.0). The Apache licence is compatible with GPL version 3
-but not with version 2, so **a vslop program built with the TPM is
-distributed under the GPL version 3**. vslop's own source stays
-GPL-2.0-or-later, and a build without libtpms has no such dependency.
+(Apache License 2.0), which is compatible with GPL version 3.
 `tools/fetch_libtpms.sh` (Linux) and `tools/build_mingw_tpm.sh` (Windows:
 OpenSSL, libtpms and TRE, a BSD-2-Clause regex library libtpms needs there)
 build them from upstream source into `build/third_party/`, and refuse a
@@ -258,7 +256,7 @@ in `tools/third_party.lock` (libtpms 0.10.3, OpenSSL 3.5.10 LTS, TRE
 0.9.0). To update them, see the top of that file.
 
 The Linux window (`-display sdl`) is SDL2 (https://libsdl.org, zlib
-licence, compatible with GPL-2.0-or-later), linked dynamically and
+licence, compatible with the GPL), linked dynamically and
 optional.
 
 ### The text-mode font
@@ -269,5 +267,5 @@ Debian/Ubuntu's console-setup package (`FullGreek-VGA16.psf.gz`, with four
 accented letters from `Lat15-VGA16` and `Uni2-VGA16`). Those are built from
 `u_vga16.bdf`, Copyright (c) 2000, 2001 Dmitry Bolkhovityanov, under an
 MIT/X11-style permissive licence (full text in `src/dev/font_vga16.h`),
-which is compatible with GPL-2.0-or-later; its notice is kept in the
+which is compatible with the GPL; its notice is kept in the
 generated file.

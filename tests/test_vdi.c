@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * test_vdi.c - drives src/disk/disk_vdi.c the way vslop's disk_open()/disk_rw() do.
  *

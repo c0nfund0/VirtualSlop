@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* snap_fmt.c - see snap_fmt.h. */
 #include "core/snap_fmt.h"
 

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* net_user.c - see net_user.h. */
 #include "net/net_user.h"
 #include "core/fd_budget.h"

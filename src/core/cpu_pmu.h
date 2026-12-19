@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* No performance counters (WHP): a guest must find none.
  *
  * A WHP partition has no performance monitoring unit: RDPMC raises #GP,

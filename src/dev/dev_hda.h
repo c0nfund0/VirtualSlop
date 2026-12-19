@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * dev_hda.h - sound (-audio): an Intel High Definition Audio controller
  * with one codec that has a DAC and a line-out jack, the way QEMU's

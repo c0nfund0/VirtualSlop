@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* vm_crash.c - see vm_crash.h. */
 #include "core/vm_crash.h"
 

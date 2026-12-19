@@ -184,10 +184,10 @@ should not be tagged on the same commit (git describe could name either).
 
 ## Licences in a release
 
-- vslop itself is GPL-2.0-or-later. A build linked with libtpms and
-  OpenSSL 3 (any `vslop` with TPM) is distributed under GPLv3 as a whole
-  (README.md "Licences of linked libraries"); `NOTICE.txt` in the packages
-  and the release notes say which files have the TPM.
+- vslop is GPL-3.0-or-later (since 2026-12-19); libtpms (BSD-style) and
+  OpenSSL 3 (Apache-2.0) are compatible with it (README.md "Licences of
+  linked libraries"); `NOTICE.txt` in the packages lists them and which
+  files have the TPM.
 - Binary releases need the corresponding source: the tag is it, plus the
   exact versions of what was linked in (`tools/third_party.lock`, named
   in the release notes); their licence texts are in `licences/`.

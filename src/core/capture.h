@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * capture.h - the settings of screenshots and recordings (docs/USAGE.md
  * "Screenshots and recording"): the options, the folder, the file names.

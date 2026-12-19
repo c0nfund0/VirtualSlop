@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * fuzz_hda.c - libFuzzer harness for the HD Audio controller and codec
  * (-audio: src/dev/dev_hda.c), on the machine model with no hypervisor

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * rec_mf_win.c - the recorder's MP4 encoder on Windows (host_record.h's
  * RecEncOps): H.264 video and AAC sound in an MP4 file through Media

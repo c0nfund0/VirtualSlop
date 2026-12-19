@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * manager_update_core.h - vslop-manager's update check without Windows:
  * the JSON reader for GitHub's release list, version numbers and their

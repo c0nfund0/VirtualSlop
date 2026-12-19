@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -noapic and PCI interrupts (src/dev/dev_pci.c pci_bios_route(), the
 # PIC's ELCR in src/dev/pic_pit.c) with a real guest on KVM: Alpine's
 # kernel with -noapic (8259 PIC only, no ACPI, no MSI) and a virtio-blk

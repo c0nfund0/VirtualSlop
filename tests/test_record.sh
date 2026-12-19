@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # covers: src/host/host_record.* src/host/rec_avi.c src/host/jpeg_enc.* src/host/rec_mf_win.c src/core/capture.* src/host/host_audio.c
 # The screen recorder (src/host/host_record.c) without a hypervisor, real
 # threads and clock: tests/test_record.c's unit run (a stub encoder: the

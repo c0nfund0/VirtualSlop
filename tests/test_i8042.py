@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """
 Verifies the i8042 controller state machine in vslop.c (i8042_in()/
 i8042_out() in i8042_register()'s section): self-test responses, the

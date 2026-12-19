@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* bios_boot.c - see bios_boot.h. */
 #include "bios/bios_boot.h"
 #include "core/guest_mem.h"

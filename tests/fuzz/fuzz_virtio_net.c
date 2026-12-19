@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * fuzz_virtio_net.c - libFuzzer harness for virtio-net (-net user,model=virtio:
  * src/dev/dev_virtio_net.c on src/dev/dev_virtio.c, with the real NAT behind it),

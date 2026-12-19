@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # covers: src/net/* src/dev/dev_e1000e.* src/dev/dev_virtio_net.* src/dev/dev_virtio.*
 # Network card (e1000e) and user-mode NAT (-net user): boots Alpine's kernel
 # with the e1000e driver module, gets an address by DHCP, pings the gateway,

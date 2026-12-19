@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * tpm_ppi.asl - the TPM's physical presence interface (PPI 1.3) and memory
  * clear (MOR) _DSM, as an SSDT. Source of src/tpm_ppi_aml.h, which

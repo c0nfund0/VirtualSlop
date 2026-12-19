@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The guest tools disc's tools/guest-tools/linux/install.sh in a fake root
 # and HOME: sudo, apt-get, udevadm and pkill are stubs that log their
 # arguments (nothing touches the real system), the agent's port is a pty

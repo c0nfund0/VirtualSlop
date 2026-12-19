@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * tpm_ppi_test.asl - a DSDT for running src/tpm_ppi.asl's _DSM in
  * acpiexec (tests/test_tpm_ppi.sh): the device it extends, the PPI area as

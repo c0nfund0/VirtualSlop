@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * bios_video.h - BIOS video services (INT 10h) and text/VGA state.
  * (Split out of vslop_core.h.)

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * test_options.c - the shared command line (src/core/options.c) on the
  * stub platform: options reach their modules, --opt works, values are

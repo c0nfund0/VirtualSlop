@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * fuzz_agent.c - libFuzzer harness for the guest agent's host side: the
  * virtio-serial device (src/dev/dev_virtio_serial.c on src/dev/dev_virtio.c)

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * i8042.h - i8042 keyboard controller, ports 60h/64h.
  * (Split out of vslop_core.h.)

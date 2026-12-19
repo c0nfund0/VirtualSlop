@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * test_attach.c - src/attach.h, the screen protocol between a headless
  * vslop and a viewer: a writer thread publishes pictures (sizes changing

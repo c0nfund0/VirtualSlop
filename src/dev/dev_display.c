@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* dev_display.c - see dev_display.h. */
 #include "dev/dev_display.h"
 #include "core/guest_mem.h"

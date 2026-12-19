@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * test_nohost.c - where the NAT may lead (src/net/net_nohost.c: no host access
  * by default, `,host`, `,restrict=internet`) and its host-socket limits

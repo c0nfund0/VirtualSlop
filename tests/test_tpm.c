@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * test_tpm.c - the TPM 2.0 device (src/dev/dev_tpm.c) with libtpms behind it,
  * driven through its memory-mapped registers the way a guest driver (Linux

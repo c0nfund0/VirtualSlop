@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * dev_xhci.h - USB 3 host controller (xHCI 1.0), PCI 00:05.0, with the USB
  * tablet and keyboard from usb_hid.h plugged in. Option -usb.

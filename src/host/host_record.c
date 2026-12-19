@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* host_record.c - see host_record.h. */
 #include "host/host_record.h"
 #include <stdarg.h>

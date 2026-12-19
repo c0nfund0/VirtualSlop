@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * memlat - memory latency by pointer chasing, to tell whether a guest's
  * slow memory-bound code is address translation (TLB misses and nested

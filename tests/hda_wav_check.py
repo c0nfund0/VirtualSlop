@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Check the tones in a WAV file vslop's -audio wav:FILE wrote.
 
     python3 tests/hda_wav_check.py FILE HZ [HZ ...]

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* vslop_snap.c - see vslop_snap.h. */
 #include "core/vslop_snap.h"
 #include "disk/disk_guard.h"

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * stub_host_disk.h - the disk-safety part of the platform contract
  * (src/core/base.h: host_io_error, host_free_space, host_punch,

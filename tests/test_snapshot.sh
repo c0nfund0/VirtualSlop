@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # covers: src/core/snap_fmt.* src/core/vslop_snap*
 # Device-state snapshots (src/core/vslop_snap.c, docs/ROADMAP.md Stage V):
 # tests/test_snapshot.c round-trips RAM and the Stage 2 device modules

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * bench_net.c - throughput benchmark for `-net user` with no hypervisor:
  * the e1000e card (src/dev/dev_e1000e.c), or with -virtio virtio-net

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """A fake vslop host for tests/test_guest_install.sh: a pty whose slave
 stands in for the agent's virtio-serial port. Writes the slave's path to
 argv[1], then answers every HELLO the agent sends (each new session) with

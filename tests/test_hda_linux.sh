@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # covers: src/dev/dev_hda.c src/host/host_audio.c
 # Sound (-audio, src/dev/dev_hda.c) with Linux's own snd-hda-intel driver
 # and its generic codec parser on KVM: Alpine's "virt" kernel with the

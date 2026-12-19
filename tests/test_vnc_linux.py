@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """A VNC viewer for tests/test_vnc_linux.sh (Python 3, standard library;
 the password check uses the 'cryptography' package when it is there).
 

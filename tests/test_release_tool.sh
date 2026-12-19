@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # covers: tools/release_tool.py .github/workflows/*.yml
 # The release helpers (tools/release_tool.py): tag names against
 # src/version.h, the CHANGELOG section that becomes the release notes, the

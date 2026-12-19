@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds libtpms (headers + static library) where the Makefile looks for it,
 # build/third_party/libtpms/{include,lib}, from the upstream release pinned
 # in tools/third_party.lock (version, URL, SHA-256; a download whose hash

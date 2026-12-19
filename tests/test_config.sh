@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -config FILE (src/core/vslop_config.c): tests/test_config.c with ASan and UBSan,
 # then built with MinGW and run under Wine for the Windows path rules and
 # file names, when both are here (CONFIG_WINE=0 skips that part). Last, the

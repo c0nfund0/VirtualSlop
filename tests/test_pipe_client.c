@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * test_pipe_client.c - a Windows client of vslop's named pipes (-control
  * pipe:NAME, -serial pipe:NAME), for tests/test_control_net.sh under Wine:

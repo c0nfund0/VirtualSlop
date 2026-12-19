@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * regs.h - real-mode registers, stack helpers, interrupt injection.
  * (Split out of vslop_core.h.)

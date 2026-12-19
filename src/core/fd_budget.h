@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * fd_budget.h - one budget of host descriptors for everything a guest can
  * make vslop open (review D2, S5; CODING.md 2.5): virtio-fs's open files

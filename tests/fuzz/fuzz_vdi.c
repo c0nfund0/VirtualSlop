@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * fuzz_vdi.c - libFuzzer harness for VirtualBox disks (src/disk/disk_vdi.c and
  * src/disk/disk_vbox.c): untrusted .vdi images, snapshot chains of them and .vbox

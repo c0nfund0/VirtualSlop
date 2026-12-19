@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 name: Release build
 
 # The release files, built from one commit in clean checkouts: called by

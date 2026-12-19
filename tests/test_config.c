@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * Unit test of src/core/vslop_config.c (-config FILE): good files to the argv
  * they must give, malformed and hostile ones to the error they must give,

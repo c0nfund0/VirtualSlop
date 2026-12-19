@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * fuzz_snapshot.c - libFuzzer harness for the snapshot loader
  * (src/core/vslop_snap.c, src/core/vslop_snap_dev.c: snap_apply()) on the machine

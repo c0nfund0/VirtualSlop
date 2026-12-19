@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * test_virtio_gpu.c - the virtio GPU (src/dev/dev_virtio_gpu.c, -vga virtio)
  * driven like a guest driver, with no hypervisor: the std-VGA function as

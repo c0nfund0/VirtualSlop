@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # covers: src/dev/dev_ahci.* src/dev/dev_ata.* src/dev/dev_fw.* src/dev/dev_fwcfg.*
 # AHCI controller (src/dev/dev_ahci.c) through UEFI firmware's own AHCI driver:
 # OVMF boots Alpine's ISO from the SATA CD-ROM (port 1) to GRUB, and GRUB

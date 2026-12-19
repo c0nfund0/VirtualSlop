@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * fseg_layout.h - where the built-in BIOS and Linux direct boot (-kernel)
  * put things in the F segment (F0000h-FFFFFh, reserved in the E820 map

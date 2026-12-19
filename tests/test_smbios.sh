@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # SMBIOS tables (src/dev/dev_smbios.c): tests/test_smbios.c builds them for
 # several machines and walks them back (ASan/UBSan when available; the new
 # module also with -Wconversion -Wshadow). Then, if dmidecode is installed,

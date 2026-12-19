@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The e1000e's TCP segmentation (src/dev/dev_e1000e.c) without a
 # hypervisor: tests/test_e1000e.c puts TSO packets on the transmit ring
 # like a driver and checks the frames the card hands on, including a

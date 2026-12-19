@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * manager_import.h - vslop-manager's "Import command line": a vslop
  * command line (pasted, or a .bat/.cmd file) made into a VM folder.

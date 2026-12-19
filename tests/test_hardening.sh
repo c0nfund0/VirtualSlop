@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # covers: build.bat src/vslop.rc src/*.manifest src/manager.rc src/version.h
 # The programs we ship are built hardened (docs/CODING.md 6, Makefile
 # HARDEN_*): checks the built files with tools/check_hardening.py.

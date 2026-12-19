@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * nested_on.S - a boot sector that switches the CPU's virtualization
  * extension on, as a guest hypervisor does first, for

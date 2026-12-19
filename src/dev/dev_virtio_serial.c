@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* dev_virtio_serial.c - see dev_virtio_serial.h. */
 #include "dev/dev_virtio_serial.h"
 #include "dev/dev_pci.h"

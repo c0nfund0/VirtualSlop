@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * test_smbios.c - src/dev/dev_smbios.c without the machine: the structures
  * walk back cleanly (lengths, string sets, the end marker), the entry

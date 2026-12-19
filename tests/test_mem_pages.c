@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* -mem-pages without a hypervisor (src/core/mem_pages.c): the option, the
  * decision after an attempt, the alignment of low and high RAM, the smaps
  * count, the stat line and the explanations. Run by tests/test_mem_pages.sh. */

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * ui_sdl.h - the Linux build's window (-display sdl), with SDL2 (zlib
  * licence; optional: the Makefile defines HAVE_SDL2 only when it finds it).

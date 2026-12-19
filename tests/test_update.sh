@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # covers: src/manager_update_core.h src/manager_update.h
 # vslop-manager's update check (src/manager_update_core.h): the JSON reader,
 # version order, the channels, the settings file; tests/test_update.c with

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * Unit test of src/core/term_filter.c (SEC-010): what a guest's console output
  * may reach the host terminal with. Built with ASan + UBSan by

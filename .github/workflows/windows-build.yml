@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 name: Windows build
 
 # Builds on a real Windows with both of build.bat's compilers. It cannot

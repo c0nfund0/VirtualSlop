@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # What tools/make_guest_tools.py puts on the guest tools disc: one line per
 # download, "name version sha256 url". Pinned: the builder fetches exactly
 # these files and refuses any whose SHA-256 differs. Never "latest".

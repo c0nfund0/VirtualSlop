@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * manager_win.c - vslop-manager.exe: a window to create, configure, start and
  * stop vslop VMs on Windows, so nobody has to type command lines.

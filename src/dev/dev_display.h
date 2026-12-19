@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * dev_display.h - "pixels out": what the guest's screen shows, as 0x00RRGGBB
  * pixels, the same on every platform. Included by vslop_core.h after

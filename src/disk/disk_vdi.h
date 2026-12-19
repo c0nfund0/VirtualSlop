@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * disk_vdi.h - VirtualBox disk images (.vdi), read and written in place,
  * including VMs with snapshots (chains of differencing images).

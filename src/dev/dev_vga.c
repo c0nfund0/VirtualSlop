@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* dev_vga.c - see dev_vga.h. */
 #include "dev/dev_vga.h"
 #include "core/guest_mem.h"

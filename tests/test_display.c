@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * test_display.c - the shared screen renderer (src/dev/dev_display.c) on the
  * real machine model with the stub platform (tests/control_stub.h), no

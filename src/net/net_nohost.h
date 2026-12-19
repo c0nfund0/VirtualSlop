@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * net_nohost.h - where the guest's NAT (net_user.h) may lead: the host
  * itself only when asked, the LAN unless told not to.

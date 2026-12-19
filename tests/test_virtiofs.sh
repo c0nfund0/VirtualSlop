@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Shared folders (src/dev/dev_virtio.c, src/dev/dev_virtiofs.c, src/host/host_fs_posix.c)
 # without a hypervisor: tests/test_virtiofs.c drives the virtio transport
 # and the FUSE server like a guest driver against real folders in

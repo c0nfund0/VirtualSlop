@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* bus.c - see bus.h. */
 #include "core/bus.h"
 #include "core/term_filter.h"

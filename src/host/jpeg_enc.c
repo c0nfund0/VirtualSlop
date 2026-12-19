@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* jpeg_enc.c - see jpeg_enc.h. */
 #include "host/jpeg_enc.h"
 #include <stdlib.h>

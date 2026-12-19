@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Every fuzz target, built with ASan + UBSan by the ordinary C compiler (no
 # clang or libFuzzer needed: tests/fuzz/standalone_main.c is the main()),
 # runs the inputs that must stay clean (docs/CODING.md 7.3):

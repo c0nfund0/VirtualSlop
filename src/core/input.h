@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * input.h - where host keys and the absolute pointer go: one choice for
  * every source (the Windows and SDL windows, the control port's keys /

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * hda_tone.c - plays a sine tone through ALSA's kernel interface
  * (/dev/snd/pcmC0D0p), with no alsa-lib, for tests/test_hda_linux.sh's

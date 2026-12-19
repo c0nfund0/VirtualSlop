@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * manager_core.h - the VM manager's logic without any user interface:
  * a VM's vm.cfg read into a struct and written back, the manager's own

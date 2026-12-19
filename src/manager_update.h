@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * manager_update.h - vslop-manager's update check (Windows side), included
  * once by manager_win.c. The logic (JSON, versions, channels, settings

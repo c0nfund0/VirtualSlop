@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Source tarballs the TPM build scripts use (tools/build_mingw_tpm.sh for
 # vslop.exe, tools/fetch_libtpms.sh for the Linux build): one line per
 # download, "name version sha256 url". Pinned: the scripts fetch exactly

@@ -243,7 +243,7 @@ cannot open D:\x (access denied)", not "error 5".
   19:29 found...") belongs in commit messages and docs/BENCH_REPORTS.md.
   A comment says what is true now and why the code must be this way.
 - Every source file starts with `SPDX-License-Identifier:
-  GPL-2.0-or-later`.
+  GPL-3.0-or-later`.
 - **Warnings are errors in CI:** `-Wall -Wextra -Werror`, plus
   `-Wconversion` and `-Wshadow` for new modules. Never silence a warning
   without a comment saying why it is wrong.
@@ -308,7 +308,7 @@ counts as a pass.
 
 ## 8. Dependencies and licensing
 
-- Only GPL-2.0-or-later-compatible code. Note where any third-party code
+- Only GPL-3.0-or-later-compatible code (Apache-2.0 is; GPL-2.0-only is not). Note where any third-party code
   came from (project, version, license) next to it.
 - Pin every fetched dependency (`tools/fetch_*.sh`): exact version or
   commit plus a SHA-256 checked before use. Updates go through a pull

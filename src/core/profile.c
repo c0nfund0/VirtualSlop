@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* profile.c - see profile.h. */
 #include "core/profile.h"
 #include "net/net_user.h"

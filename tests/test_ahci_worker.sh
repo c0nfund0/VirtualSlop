@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # AHCI's worker thread (src/dev/dev_ahci.c, review D14/D15) with real
 # threads and a real device lock, no hypervisor (tests/test_ahci_worker.c):
 # small commands inline, large ones on the worker with the lock let go

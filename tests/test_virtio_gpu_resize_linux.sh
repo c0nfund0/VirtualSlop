@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # covers: src/dev/dev_virtio_gpu.* src/dev/dev_display.* src/ctl/control.*
 # The display follows the window (ROADMAP Stage D), with Linux's own
 # virtio_gpu driver on KVM: the guest loads the driver (initramfs made by

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* base.c - see base.h. */
 #include "core/base.h"
 #include "bios/regs.h"

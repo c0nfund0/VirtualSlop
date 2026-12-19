@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* input.c - see input.h. */
 #include "core/input.h"
 #include "dev/usb_hid.h"

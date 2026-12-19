@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* agent_proto.c - see agent_proto.h. */
 #include "ctl/agent_proto.h"
 #include <string.h>

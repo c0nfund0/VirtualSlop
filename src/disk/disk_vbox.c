@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* disk_vbox.c - see disk_vbox.h. */
 #include "disk/disk_vbox.h"
 #define VB_MAX_FILE  (16u << 20)

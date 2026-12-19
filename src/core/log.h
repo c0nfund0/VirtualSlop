@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * log.h - vslop's messages on stderr. Included by core/base.h; its own
  * module (log.c, no other dependencies) so that tests which link one

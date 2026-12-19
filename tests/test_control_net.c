@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * test_control_net.c - the control port and COM1 over TCP with real sockets
  * and threads (src/host/host_posix.c as vslop_kvm.c uses them, or, built with

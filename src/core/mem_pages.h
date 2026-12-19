@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * mem_pages.h - -mem-pages auto|large|small: whether guest RAM sits in
  * large (2 MB) host pages.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # src/attach.h (the screen/input protocol for viewers of a headless vslop):
 # a writer and a reader thread, ASan + UBSan. No hypervisor needed.
 set -e

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* dev_acpi.c - see dev_acpi.h. */
 #include "dev/dev_acpi.h"
 #include "core/guest_mem.h"

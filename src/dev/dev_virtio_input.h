@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * dev_virtio_input.h - virtio-input (-virtio-input): a keyboard and an
  * absolute pointer (tablet) for guests with a virtio driver (Linux's

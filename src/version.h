@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The release number of vslop, vslop-manager and vslop-agent. Changed only
 // when a release is made (docs/RELEASING.md), together with CHANGELOG.md.
 // A build from a checkout says which commit it is: the Makefile and

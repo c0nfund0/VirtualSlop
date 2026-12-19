@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * test_guest_mem.c - checks src/core/guest_mem.h, the one place guest-physical
  * addresses become host pointers, on its own: every boundary of low and high

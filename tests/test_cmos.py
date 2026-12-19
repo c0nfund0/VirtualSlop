@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """
 Verifies the CMOS/RTC logic in vslop.c's cmos_in()/bios_init() additions:
 BCD-vs-binary and 12h-vs-24h mode switching (status register B bits 1/2),

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * gdbstub.h - a GDB remote stub on the control port: gdb (x86-64) debugs
  * the guest. Included at the end of control.h.

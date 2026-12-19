@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * bios_boot.h - boot: equipment word, boot devices, El Torito, the boot sector.
  * (Split out of vslop_core.h.)

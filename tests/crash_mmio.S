@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * crash_mmio.S - a boot sector that makes the hypervisor fail at emulating
  * an instruction on device memory, for tests/test_crash_linux.sh (KVM) and

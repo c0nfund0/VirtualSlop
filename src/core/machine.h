@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * machine.h - the machine: BIOS dispatch, INT 15h, reset, start-up and the I/O entry points.
  * (Split out of vslop_core.h.)

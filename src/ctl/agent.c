@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* agent.c - see agent.h. */
 #include "ctl/agent.h"
 #include "core/base.h"

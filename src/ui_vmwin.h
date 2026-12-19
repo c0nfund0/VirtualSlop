@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * ui_vmwin.h - the VM window's commands, host key and title, shared by the
  * Windows window (src/vslop.c + src/vmwin_win.h: menu bar, dialogs) and

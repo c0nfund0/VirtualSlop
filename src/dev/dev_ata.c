@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* dev_ata.c - see dev_ata.h. */
 #include "dev/dev_ata.h"
 #include "disk/drives.h"

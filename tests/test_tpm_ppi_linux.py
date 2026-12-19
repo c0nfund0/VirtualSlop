@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The TPM's physical presence interface end to end on KVM (run by
 tests/test_tpm_ppi_linux.sh): OVMF + -tpm + a Linux kernel with tpm_crb and
 tpm_ppi (Ubuntu's generic kernel). Linux asks for a TPM Clear through

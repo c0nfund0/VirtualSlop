@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * dev_virtiofs.h - shared folders: virtio-fs (virtio device 26, PCI
  * 1AF4:105A) with a FUSE server inside vslop. Option

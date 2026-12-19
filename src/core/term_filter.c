@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* term_filter.c - see term_filter.h. */
 #include "core/term_filter.h"
 

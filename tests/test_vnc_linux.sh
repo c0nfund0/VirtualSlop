@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # covers: src/ctl/vnc.c src/ctl/vnc.h
 # -vnc on a real guest (KVM): tests/bootdemo.img under vslop with -vnc and
 # -control; tests/test_vnc_linux.py connects as a viewer, compares the

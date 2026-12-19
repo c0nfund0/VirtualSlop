@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Run one fuzz target (or all, one after the other) for a while.
 #
 #   tests/fuzz/run.sh ahci 600       fuzz the AHCI target for 10 minutes

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * pic_pit.h - PIC (8259), PIT (8254) and port 61h.
  * (Split out of vslop_core.h.)

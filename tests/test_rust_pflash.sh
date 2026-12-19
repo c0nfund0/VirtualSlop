@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # covers: src/rust/* src/dev/dev_pflash.* src/dev/dev_fw.*
 # The Rust pilot (docs/RUST_PILOT.md): src/rust/pflash.rs, the Rust version
 # of the -bios-vars flash chip (src/dev/dev_pflash.c), must pass everything

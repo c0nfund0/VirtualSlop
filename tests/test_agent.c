@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * test_agent.c - the guest agent's host side without a hypervisor:
  *  - the protocol codec and file-name cleaning (src/ctl/agent_proto.c);

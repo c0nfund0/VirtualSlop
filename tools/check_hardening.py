@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Report and check the exploit mitigations of built programs (checksec-style).
 
     tools/check_hardening.py [--require LIST] [--msvc] FILE...

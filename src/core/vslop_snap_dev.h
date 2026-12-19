@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * vslop_snap_dev.h - snapshot sections for the device modules after
  * Stage 2 (Stage V, third increment, 2026-12-18): I/O APIC, PCI

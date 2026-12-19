@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Disk safety without a hypervisor (tests/test_disk_guard.c, ASan+UBSan):
 # a host write that fails at every step of VDI block allocation and TRIM
 # leaves a consistent image; a guest write through IDE (PIO, DMA) or AHCI

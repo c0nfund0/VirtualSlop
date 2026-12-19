@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Client for vslop's control port (vslop -control PORT / pipe:NAME).
 Standard library only.
 

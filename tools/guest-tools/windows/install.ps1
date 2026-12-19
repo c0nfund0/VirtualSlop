@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # vslop guest tools for Windows 10/11 (x64): drivers for vslop's virtio
 # devices, WinFsp and the shared-folder service. Run install.cmd as
 # Administrator (it starts this script). Safe to run again: what is already

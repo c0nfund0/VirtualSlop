@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # VirtualBox VMs with snapshots (chains of differencing .vdi images,
 # src/disk/disk_vdi.c, and .vbox machine files, src/disk/disk_vbox.c): reads through
 # 1-4 images and 64, zero and unallocated blocks, copy on write into the

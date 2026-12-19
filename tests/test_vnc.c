@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* test_vnc.c - the VNC server's protocol (src/ctl/vnc.c) without sockets:
  * DES against FIPS/known vectors, the handshake with and without a
  * password (3.3, 3.7, 3.8), pixel formats, framebuffer updates (raw,

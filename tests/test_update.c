@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * test_update.c - vslop-manager's update check logic (src/manager_update_core.h):
  * the strict JSON reader on valid and invalid documents, the fields it

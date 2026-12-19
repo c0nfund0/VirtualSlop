@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * close_win.h - the Windows window's close button (X): a dialog that asks
  * what to do (src/ui_close.h has the choices and -close), and, for "Keep

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! vslop's Rust pilot (docs/RUST_PILOT.md): device modules in Rust behind the
 //! C interface of the module they replace. Built only with `make RUST=1`;
 //! the default build never compiles this file.

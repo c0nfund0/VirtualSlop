@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * disk_guard.h - what vslop does when the host drive cannot take the
  * guest's disk writes.

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * dev_pci.h - PCI configuration space (mechanism #1, ports CF8h/CFCh-CFFh).
  *

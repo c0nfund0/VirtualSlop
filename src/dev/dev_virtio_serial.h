@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * dev_virtio_serial.h - virtio-serial (virtio console with MULTIPORT), the
  * pipe to the guest agent (-agent; src/ctl/agent.c, docs/GUEST_AGENT.md).

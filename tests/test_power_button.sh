@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # covers: src/dev/dev_pm.* src/dev/dev_acpi.* src/ctl/control.*
 # The ACPI power button (dev_pm.h) and the control port's "shutdown
 # [SECONDS]" (control.h), with a real Linux kernel on KVM:

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # covers-only: tools/test_changed.py
 # `make test-changed`'s selection (tools/test_changed.py): fake change lists
 # against the real Makefile and test scripts, and the tests each must pick

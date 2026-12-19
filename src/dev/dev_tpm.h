@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * dev_tpm.h - TPM 2.0 (Trusted Platform Module), CRB interface (-tpm FILE).
  *
@@ -12,10 +12,8 @@
  * reference implementation as packaged by IBM/Stefan Berger (the library
  * QEMU's swtpm uses; https://github.com/stefanberger/libtpms). libtpms is
  * under the TCG/IBM BSD-style licence and uses OpenSSL 3 (Apache-2.0) for
- * cryptography. Both are compatible with GPLv3 but OpenSSL 3 is not with
- * GPLv2, so a vslop binary built with the TPM (VSLOP_TPM) is distributed
- * under GPLv3 (vslop itself is GPL-2.0-or-later; see README.md, "Licences
- * of linked libraries"). Without VSLOP_TPM this file adds no device and
+ * cryptography; both are compatible with vslop's GPL-3.0-or-later (see
+ * README.md, "Licences of linked libraries"). Without VSLOP_TPM this file adds no device and
  * -tpm says the build has none.
  *
  * Command Response Buffer interface (TCG PC Client Platform TPM Profile,

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * vnc.h - "-vnc [ADDR:]PORT[,password=FILE]": the VM's screen, keyboard and
  * pointer over VNC (the RFB protocol, RFC 6143), for any VNC viewer.

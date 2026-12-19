@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * attach_win.h - -attach NAME: this vslop's screen and input for a viewer in
  * another process (vslop-manager.exe's "Open screen"), so a VM running

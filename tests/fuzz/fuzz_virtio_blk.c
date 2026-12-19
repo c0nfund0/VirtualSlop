@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * fuzz_virtio_blk.c - libFuzzer harness for virtio-blk (-hd-bus virtio:
  * src/dev/dev_virtio_blk.c on src/dev/dev_virtio.c), on the machine model

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * test_gdb_net.c - the GDB stub with real sockets and threads but no
  * hypervisor, for tests/test_gdb.sh to drive with stock gdb through

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * test_snapshot.c - src/core/vslop_snap.c's save/load round-trip, entirely
  * in memory (snap_build()/snap_apply(), not the file-backed wrappers), on

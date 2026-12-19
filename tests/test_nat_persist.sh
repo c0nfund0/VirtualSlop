@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The NAT probes a guest's zero receive window (tests/test_nat_persist.c).
 set -e
 cd "$(dirname "$0")/.."

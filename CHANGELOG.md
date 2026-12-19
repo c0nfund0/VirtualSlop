@@ -167,6 +167,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   Same protocol: older clients work unchanged.
 
 ### Changed
+- **Licence: GPL-3.0-or-later** (owner, 2026-12-19; was GPL-2.0-or-later).
+  The programs built with the TPM were already GPLv3 as a whole (OpenSSL
+  3 is Apache-2.0); now the source says so too. Apache-2.0 code may be
+  used; GPL-2.0-only code may not. Earlier commits keep their terms.
 - The VM window's menu bar (Windows) is hidden until asked for: Right
   Ctrl pressed and let go alone shows it and opens it for the keyboard
   (as Alt in Explorer); Esc, a command, a click into the picture or the

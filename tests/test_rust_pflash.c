@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * test_rust_pflash.c - the Rust pilot's flash chip (src/rust/pflash.rs)
  * against the C one (src/dev/dev_pflash.c), operation by operation

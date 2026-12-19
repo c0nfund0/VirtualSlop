@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * test_virtio_blk.c - virtio-blk (src/dev/dev_virtio_blk.c, -hd-bus virtio)
  * driven like a guest driver on the stub platform (tests/control_stub.h)

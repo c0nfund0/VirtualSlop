@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # A crashed machine keeps vslop running (WP-G, SECURITY.md SEC-009), on KVM:
 #  1. tests/crash_mmio.S makes KVM's instruction emulator fail (PCMPESTRI on
 #     the I/O APIC's page: KVM_EXIT_INTERNAL_ERROR). With -on-crash exit

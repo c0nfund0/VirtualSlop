@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* capture.c - see capture.h. */
 #include "core/capture.h"
 #include <stdlib.h>

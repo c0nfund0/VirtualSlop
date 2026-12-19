@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* dev_xhci.c - see dev_xhci.h. */
 #include "dev/dev_xhci.h"
 #include "core/guest_mem.h"

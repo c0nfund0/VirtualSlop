@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The window's close button: src/ui_close.h (the -close values and the SDL
 # window's two-step close) natively; then, when MinGW-w64 and Wine are here
 # (CLOSE_WINE=0 skips it), src/close_win.h - the Windows dialog, hiding to

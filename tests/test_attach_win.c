@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * test_attach_win.c - the Windows transport of -attach (src/attach_win.h,
  * vslop's side) against the viewer's client (src/attach_view_win.h), in one

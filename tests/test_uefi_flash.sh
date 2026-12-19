@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # covers: src/dev/dev_fwcfg.*
 # -bios-vars on KVM with real OVMF builds (src/dev/dev_fw.c, src/dev/dev_pflash.c):
 #  1. one image (/usr/share/ovmf/OVMF.fd, which has a UEFI shell): a

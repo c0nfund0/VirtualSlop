@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* guest_mem.c - see guest_mem.h. */
 #include "core/guest_mem.h"
 uint8_t *gpa_ptr(uint64_t a, uint64_t n)

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # virtio-input (-virtio-input: src/dev/dev_virtio_input.c on src/dev/dev_virtio.c)
 # and the input routing (src/core/input.c) without a hypervisor:
 # tests/test_virtio_input.c drives both devices like Linux's virtio_input

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The guest agent's host side without a hypervisor (tests/test_agent.c):
 # the protocol (src/ctl/agent_proto.c), the virtio-serial device
 # (src/dev/dev_virtio_serial.c) driven like Linux's virtio_console, and the

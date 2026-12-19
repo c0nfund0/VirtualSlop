@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * kbd_layout.h - typing text for a keyboard layout (-kbd).
  * (Split out of vslop_core.h.)

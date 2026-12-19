@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Checks the BIOS fast-path code three ways:
 #   1. bios_fast.S still assembles to the bytes embedded in vslop_core.h
 #   2. those bytes behave correctly on a real-mode CPU (QEMU, software mode)

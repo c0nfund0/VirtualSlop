@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * bios_mouse.h - BIOS PS/2 mouse services (INT 15h/C2h, IRQ 12).
  * (Split out of vslop_core.h.)

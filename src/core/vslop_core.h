@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * vslop_core.h - the whole portable machine's interface, every module's
  * header in one include, for the platform files and the tests. A module's

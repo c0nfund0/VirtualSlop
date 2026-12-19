@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * sandbox_posix.c - the Linux side of the process sandbox (core/sandbox.h).
  *

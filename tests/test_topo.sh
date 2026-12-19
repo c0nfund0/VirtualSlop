@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # src/core/cpu_topo.h without a hypervisor: -smp CPUs are cores of one package
 # in CPUID, and both platform files apply it (the WHP build also asks for
 # CPUID exits on those leaves).

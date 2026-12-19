@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # covers: src/dev/dev_virtio_gpu.* src/dev/dev_virtio.* src/dev/dev_display.*
 # The virtio GPU (-vga virtio) with Linux's own virtio_gpu driver, on KVM:
 # Alpine's "virt" kernel and its drm + virtio-gpu modules (from the ISO's

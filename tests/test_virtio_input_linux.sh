@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # virtio-input (-virtio-input) with Linux's own virtio_input driver on KVM:
 # Alpine's "virt" kernel with evdev + virtio_input from the ISO's modloop
 # and a tiny static evtest (tests/vin_evtest.c) in an initramfs. Once the

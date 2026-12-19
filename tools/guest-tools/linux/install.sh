@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Set up vslop-agent (clipboard and files with the host, vslop -agent) for
 # the user running this, in their desktop session:
 #   1. the clipboard tool the session needs (wl-clipboard on Wayland, xclip

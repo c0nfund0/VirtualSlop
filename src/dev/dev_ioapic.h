@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * dev_ioapic.h - I/O APIC (82093AA-style), and the MP table that tells a
  * guest about it.

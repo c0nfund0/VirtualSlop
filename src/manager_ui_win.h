@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * manager_ui_win.h - the look of vslop-manager.exe, included by
  * src/manager_win.c (one translation unit):

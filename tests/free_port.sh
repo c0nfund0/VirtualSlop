@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # free_port: a TCP port on 127.0.0.1 that nothing listens on now, from the
 # OS (bind to port 0). Sourced by the guest tests that give vslop a
 # -control/-serial port: ports made from $$ collided when tests ran side by

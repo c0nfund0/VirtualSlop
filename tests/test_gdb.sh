@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The GDB stub (src/ctl/gdbstub.c) without a hypervisor:
 #  1. tests/test_gdb.c: packets on the stub platform (tests/control_stub.h),
 #     with ASan and UBSan when the compiler has them; the target

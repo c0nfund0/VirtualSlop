@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # xHCI event ring registers on the stub machine (tests/test_xhci.c), under
 # ASan and UBSan. No hypervisor needed.
 set -e

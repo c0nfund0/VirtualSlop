@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * race_ahci.c - reproducer for SEC-005 (SECURITY.md): AHCI reads the PRD
  * table from guest RAM twice, and the second pass has no bound.

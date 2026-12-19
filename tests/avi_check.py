@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """avi_check.py - an independent reader for the recorder's AVI files
 (src/host/rec_avi.c): parses the RIFF structure itself (standard library
 only) and checks it against the AVI 1.0 rules and against itself.

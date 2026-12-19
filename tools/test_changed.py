@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Run only the tests that cover what changed (`make test-changed`).
 
 The full `make test` is for pushes (docs/CODING.md 7.4); while developing,

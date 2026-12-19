@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * bios_kbd.h - BIOS keyboard services (INT 09h/16h).
  * (Split out of vslop_core.h.)

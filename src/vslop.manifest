@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- vslop.exe: the process code page is UTF-8 (Windows 10 1903 and later), so
      paths with any characters - from the command line or a -config file, which
      is UTF-8 - reach CreateFileA() intact. Older Windows ignores it and keeps

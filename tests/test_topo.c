@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* src/core/cpu_topo.h: every -smp CPU is a core of one package, as Windows
  * (Home: one package only) and Linux read CPUID. */
 #include <stdio.h>

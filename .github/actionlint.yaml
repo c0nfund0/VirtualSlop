@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # actionlint (https://github.com/rhysd/actionlint): the self-hosted runner's
 # own label (docs/CI_RUNNER.md).
 self-hosted-runner:

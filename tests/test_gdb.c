@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * test_gdb.c - the GDB stub (src/ctl/gdbstub.c) without a hypervisor: packets
  * through a control connection on the stub platform (tests/control_stub.h),

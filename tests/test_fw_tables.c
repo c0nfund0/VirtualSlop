@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * test_fw_tables.c - the firmware tables the built-in BIOS leaves in guest
  * memory (MP table, ACPI, SMBIOS; src/dev/fseg_layout.h), read back the way

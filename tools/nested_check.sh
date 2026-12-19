@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Run INSIDE a Linux guest started with vslop -nested: does the guest have a
 # working hypervisor of its own (KVM)? Prints one line per step and ends with
 # a verdict. Needs root for modprobe (run with sudo).

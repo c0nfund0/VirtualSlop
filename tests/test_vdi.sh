@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # VirtualBox .vdi disks (src/disk/disk_vdi.c), checked against qemu-img's own
 # implementation of the format: reading a VDI that qemu-img wrote, writing
 # into one and having qemu-img read it back, and a VDI as a boot floppy.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # covers: src/core/sandbox.* src/host/sandbox_posix.c src/host/sandbox_win.c
 # The process sandbox, always on (WP-H; SECURITY.md "The process sandbox"):
 #  1. tests/test_sandbox.c: the folder rules, the paths taken from the

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * fuzz_vnc.c - libFuzzer harness for the VNC server's protocol
  * (src/ctl/vnc.c): whatever a viewer sends, through vnc_feed(), with a

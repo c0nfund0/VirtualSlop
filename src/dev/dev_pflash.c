@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* dev_pflash.c - see dev_pflash.h. */
 #include "dev/dev_pflash.h"
 

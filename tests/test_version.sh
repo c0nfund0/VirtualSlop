@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Which build this is (docs/RELEASING.md): tools/version_info.sh's header
 # (git describe, or vX.Y.Z-N-gHASH counted from the commit that set the
 # number when there is no tag; the build date; VERSIONINFO's values),

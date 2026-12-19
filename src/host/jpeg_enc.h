@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * jpeg_enc.h - a small baseline JPEG encoder for the recorder's MJPEG
  * video (src/host/rec_avi.c). Written for vslop from the JPEG standard

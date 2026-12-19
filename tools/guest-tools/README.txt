@@ -43,7 +43,7 @@ Licences
     sources at the release's tag); the installer is WinFsp's own, unchanged
     (if you pass this disc on, GPLv3 asks that its source reaches the
     recipients too: https://github.com/winfsp/winfsp/archive/refs/tags/v2.2.tar.gz)
-  The scripts and vslop-agent on this disc: GPL-2.0-or-later, part of vslop
+  The scripts and vslop-agent on this disc: GPL-3.0-or-later, part of vslop
     (sources: tools/guest-agent in vslop's repository).
 This disc is an aggregate of separate programs; none of them is linked
 into vslop.

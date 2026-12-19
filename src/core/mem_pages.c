@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* mem_pages.c - see mem_pages.h. */
 #include "core/mem_pages.h"
 #include <stdio.h>

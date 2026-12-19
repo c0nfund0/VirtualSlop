@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Draw vslop's program icon: src/vslop.ico and the website's favicon.
 
 An original design, drawn here from geometry (no third-party artwork): a

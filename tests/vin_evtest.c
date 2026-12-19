@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * vin_evtest.c - a tiny evtest for tests/test_virtio_input_linux.sh, built
  * static and run inside the guest's initramfs: prints every input device

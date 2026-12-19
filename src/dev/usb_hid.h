@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * usb_hid.h - USB devices for the xHCI controller (dev_xhci.h): a HID tablet
  * (absolute pointer) and a HID boot keyboard.

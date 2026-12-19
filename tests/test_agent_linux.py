@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The guest agent in a running Linux guest (tests/test_agent_linux.sh).
 
   test_agent_linux.py SERIAL_ADDR CONTROL_ADDR TOKEN WORKDIR

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Nested virtualization (-nested): which CPUID bits and MSRs belong to the
  * CPU's own virtualization extensions, Intel VMX and AMD SVM. Shared by both
  * platform files and tests/test_nested.c; no host or hypervisor calls.

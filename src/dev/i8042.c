@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* i8042.c - see i8042.h. */
 #include "dev/i8042.h"
 #include "core/snap_fmt.h"

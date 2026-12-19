@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # covers: src/disk/drives.c src/disk/drives.h
 # -drive (src/disk/drives.c): several disks and CDs on every controller,
 # with Alpine's kernel on KVM. One boot with

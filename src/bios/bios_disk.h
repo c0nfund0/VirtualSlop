@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * bios_disk.h - disk drives and BIOS disk services (INT 13h, El Torito).
  * (Split out of vslop_core.h.)

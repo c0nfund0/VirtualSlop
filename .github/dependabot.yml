@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Dependabot: the GitHub Actions the workflows use. The C dependencies
 # (OpenSSL, libtpms, SDL2, Alpine images) are fetched by scripts, which
 # Dependabot cannot read; see docs/AUTOMATION_PLAN.md (versions.lock,

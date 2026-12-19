@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The control port and COM1 over TCP and local pipes (AF_UNIX; Windows
 # named pipes under Wine) end to end, with real sockets and threads but no
 # hypervisor: tests/test_control_net.c plays the guest,

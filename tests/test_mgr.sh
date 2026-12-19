@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # tools/vslop_mgr.py, the host's instance manager, on Linux: a real manager
 # process over TCP, driven by tools/vslop_mgrctl.py's code, against a fake
 # vslop (tests/mgr_fake_vslop.py) and build/vslop. Uploads, starts, stops,

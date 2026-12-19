@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * agent_proto.h - the guest agent protocol (clipboard, file transfer)
  * spoken over the virtio-serial port "org.virtualslop.agent.0". Pure code:

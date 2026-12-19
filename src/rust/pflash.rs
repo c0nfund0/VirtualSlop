@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! The UEFI variable store as a CFI flash chip (-bios-vars): the Rust
 //! version of src/dev/dev_pflash.c. The behaviour, the command set and the
 //! reasons are in src/dev/dev_pflash.h; this file follows it line for line

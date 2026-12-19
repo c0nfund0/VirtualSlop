@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # -mem-pages without a hypervisor: the decision, alignment, smaps count,
 # stat line and explanations (tests/test_mem_pages.c); that both platform
 # files allocate through it; the option and config key exist.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """
 Verifies the 16550 UART (COM1) register logic in vslop.c (com_in()/
 com_out()): DLAB-dependent register addressing (offsets 0/1 mean DLL/DLM

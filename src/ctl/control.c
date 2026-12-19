@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* control.c - see control.h. */
 #include "ctl/control.h"
 #include "ctl/gdbstub.h"

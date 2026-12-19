@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* uart.c - see uart.h. */
 #include "dev/uart.h"
 #include "core/bus.h"

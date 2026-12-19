@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The VNC server's protocol (src/ctl/vnc.c) with no sockets and no
 # hypervisor: tests/test_vnc.c (DES vectors, handshakes, pixel formats,
 # updates, input, malformed input, keysyms, -vnc's rules). With ASan and

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # src/core/term_filter.c (SEC-010: guest console output to the host terminal):
 # tests/test_term_filter.c with ASan and UBSan. No hypervisor.
 set -e

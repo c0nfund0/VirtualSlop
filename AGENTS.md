@@ -20,10 +20,12 @@ Naming: until 2026-12-15 the program and its sources were called `vmmin`;
 older commits, CI runs and the owner's earlier Windows test reports use that
 name. Same thing.
 
-License: GPL-2.0-or-later (owner's choice, 2026-12-15: GPL, compatible
-with QEMU, most of which is GPL-2.0-only; "or later" keeps GPLv3 code
-usable too). Every source file
-starts with an `SPDX-License-Identifier: GPL-2.0-or-later` line; give new
+License: GPL-3.0-or-later (owner's choice, 2026-12-19; until then
+GPL-2.0-or-later, chosen on 2026-12-15 for QEMU compatibility, which no
+copied code needed). Apache-2.0 code (OpenSSL 3, rust-vmm) is compatible;
+GPL-2.0-only code (most of QEMU, Linux) is not and must not be copied in.
+Every source file
+starts with an `SPDX-License-Identifier: GPL-3.0-or-later` line; give new
 files one too. Do not copy in code under an incompatible license.
 
 ## Working rules

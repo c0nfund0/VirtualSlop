@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # virtio-blk (-hd-bus virtio: src/dev/dev_virtio_blk.c on src/dev/dev_virtio.c)
 # without a hypervisor: tests/test_virtio_blk.c drives it like a guest
 # driver against a real image file - reads and writes (direct and bounced),

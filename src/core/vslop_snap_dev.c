@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* vslop_snap_dev.c - see vslop_snap_dev.h. */
 #include "disk/drives.h"
 #include "core/vslop_snap_dev.h"

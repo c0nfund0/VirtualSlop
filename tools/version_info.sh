@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Writes the build's version header (FILE, default build/gen/vslop_build.h)
 # for the Makefile; build.bat does the same steps in batch. The file is
 # rewritten only when its contents change, so an unchanged commit rebuilds

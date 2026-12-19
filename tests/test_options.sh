@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The shared command line (src/core/options.c, src/ctl/ctl_options.c):
 # tests/test_options.c on the stub platform with ASan and UBSan; then the
 # help of both programs: build/vslop's, and build/vslop.exe's under Wine

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * fuzz_virtiofs.c - libFuzzer harness for shared folders: the virtio
  * transport (src/dev/dev_virtio.c), the FUSE server (src/dev/dev_virtiofs.c) and the

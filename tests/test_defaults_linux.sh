@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # covers: src/core/options.c src/ctl/agent.c src/dev/dev_tpm.c src/core/machine.c src/core/vslop_snap.c
 # The defaults of 2026-12-19 with real guests on KVM:
 #  1. Linux (Alpine's kernel, -kernel, nothing else): no SVM/VMX in

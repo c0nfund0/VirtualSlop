@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * dev_virtio_gpu.h - the virtio GPU, 2D only (-vga virtio). Written from the
  * OASIS virtio 1.2 specification, section 5.7 (GPU device); no code from

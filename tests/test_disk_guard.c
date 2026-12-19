@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * test_disk_guard.c - disk safety (src/disk/disk_guard.c, -werror,
  * -disk-reserve), TRIM (ATA DATA SET MANAGEMENT) and -compact, on the real

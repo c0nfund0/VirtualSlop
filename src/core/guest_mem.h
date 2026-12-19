@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * guest_mem.h - the one place where guest-physical addresses become host
  * pointers. Included by vslop_core.h right after `ram`, `ram_size` and

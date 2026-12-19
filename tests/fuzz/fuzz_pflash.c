@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * fuzz_pflash.c - libFuzzer harness for the UEFI variable flash
  * (src/dev/dev_pflash.c, -bios-vars), standalone: the chip is a pure state

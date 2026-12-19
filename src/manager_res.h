@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Resource IDs shared by src/manager.rc and src/manager_win.c */
 #define IDI_APP         1
 #define IDD_MAIN        100

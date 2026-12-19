@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * agent.h - the host side of the guest agent: shared clipboard and file
  * transfer over the virtio-serial port (src/dev/dev_virtio_serial.c),

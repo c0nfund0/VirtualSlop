@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Build OVMF (UEFI firmware for vslop's -bios) from a pinned EDK2 release,
 # with Secure Boot and TPM 2.0 and without SMM (vslop and WHP have none):
 #

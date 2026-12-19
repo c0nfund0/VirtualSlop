@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* bios_video.c - see bios_video.h. */
 #include "bios/bios_video.h"
 #include "core/guest_mem.h"

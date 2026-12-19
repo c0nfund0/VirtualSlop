@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * dev_virtio.h - virtio 1.x over PCI ("modern" only), the transport for
  * virtio devices (dev_virtiofs.h; later virtio-serial). Written from the

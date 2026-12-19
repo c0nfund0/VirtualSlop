@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* dev_fwcfg.c - see dev_fwcfg.h. */
 #include "dev/dev_fwcfg.h"
 #include "core/guest_mem.h"

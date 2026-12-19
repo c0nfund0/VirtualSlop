@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # VirtualSlop - Linux-side build. Everything built lands in build/ (gitignored),
 # which is also the folder to copy to a Windows machine.
 #

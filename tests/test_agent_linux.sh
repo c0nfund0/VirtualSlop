@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # covers: src/ctl/agent* src/dev/dev_virtio_serial.* src/dev/dev_virtio.* tools/guest-agent/*
 # The guest agent with a real Linux guest on KVM: Alpine's kernel (its
 # virtio_console is built in) and an initrd with BusyBox and the Linux

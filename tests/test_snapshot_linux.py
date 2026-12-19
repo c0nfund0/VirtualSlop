@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Snapshot save + load on a running Linux guest (tests/test_snapshot_linux.sh).
 
   test_snapshot_linux.py SERIAL_ADDR CONTROL_ADDR TOKEN

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * uart.h - 16550 UART, COM1.
  * (Split out of vslop_core.h.)

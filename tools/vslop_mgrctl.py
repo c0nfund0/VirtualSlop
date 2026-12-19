@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Client for tools/vslop_mgr.py, the host's vslop instance manager.
 Standard library only.
 

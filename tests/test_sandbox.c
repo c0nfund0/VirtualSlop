@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * test_sandbox.c - src/core/sandbox.c without a hypervisor:
  * sandbox_parent(), the paths sandbox_collect() takes from the

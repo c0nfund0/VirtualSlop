@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* dev_smbios.c - see dev_smbios.h. */
 #include "dev/dev_smbios.h"
 #include "core/guest_mem.h"

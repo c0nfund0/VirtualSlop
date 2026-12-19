@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* sandbox.c - see sandbox.h. */
 #include "core/sandbox.h"
 #include <stdarg.h>

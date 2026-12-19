@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* vnc.c - see vnc.h. */
 #include "ctl/vnc.h"
 #include "ctl/control.h"

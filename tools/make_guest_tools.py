@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Build the guest tools disc, build/vslop-tools.iso (vslop -guest-tools).
 
     python3 tools/make_guest_tools.py                  build it

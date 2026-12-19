@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * dev_ata.h - IDE controller: two ATA channels with an ATA hard disk and an
  * ATAPI CD-ROM, programmed I/O only.

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * base.h - shared helpers, guest RAM globals, debug switches and the platform contract.
  * (Split out of vslop_core.h.)

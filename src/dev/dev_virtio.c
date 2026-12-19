@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* dev_virtio.c - see dev_virtio.h. */
 #include "dev/dev_virtio.h"
 #include "core/guest_mem.h"

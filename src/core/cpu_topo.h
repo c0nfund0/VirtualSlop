@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* CPU topology in CPUID: all -smp CPUs are cores of one package.
  *
  * The local APIC id of CPU n is n (the MADT says so). CPUID must agree and

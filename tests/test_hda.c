@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * test_hda.c - the HD Audio controller and codec (src/dev/dev_hda.c,
  * -audio) driven like Linux's snd-hda-intel, with no hypervisor: PCI

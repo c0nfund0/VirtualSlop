@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* ctl_options.c - -control and -serial for the shared option table
  * (core/options.h). Here rather than in options.c because the control
  * port and COM1-over-TCP are linked only with src/ctl (tests/srcs.sh's

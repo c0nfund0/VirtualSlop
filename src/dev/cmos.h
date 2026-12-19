@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * cmos.h - CMOS/RTC, ports 70h/71h.
  * (Split out of vslop_core.h.)

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // vslop.exe's resources: its manifest (UTF-8 code page), icon and VERSIONINFO
 #include <winuser.h>
 /* MinGW-w64's headers do not define it: windres then stored the manifest

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * fuzz_virtio_gpu.c - libFuzzer harness for the virtio GPU (-vga virtio:
  * src/dev/dev_virtio_gpu.c on src/dev/dev_virtio.c and the std-VGA function), on

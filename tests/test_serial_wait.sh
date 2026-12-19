@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # covers: src/ctl/serial_tcp.* src/dev/uart.*
 # tools/vslop_serial.py (waiting on a guest's serial console) against fake
 # serial lines and a fake manager: SAC-style escape sequences, timeouts, an

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The VM window's menus and host key: src/ui_vmwin.h natively (the host
 # key, the chords, asking twice, the title, the VM's name); then, when
 # MinGW-w64 and Wine are here (VMWIN_WINE=0 skips it), src/vmwin_win.h on a

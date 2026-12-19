@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* serial_tcp.c - see serial_tcp.h. */
 #include "ctl/serial_tcp.h"
 #include "dev/uart.h"

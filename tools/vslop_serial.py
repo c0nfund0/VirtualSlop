@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Wait for a guest's serial console instead of sleeping. Standard library only.
 
   vslop_serial.py TARGET STEP... [--timeout S] [--failon REGEX] [--log FILE] [--fresh]

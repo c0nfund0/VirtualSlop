@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * test_import.c - vslop-manager's "Import command line" (src/manager_import.h)
  * against vslop's real option table (tests/test_import_chk.c links it):

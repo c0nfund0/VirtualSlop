@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Guest-facing code and CI: changes here need the owner's review
 # (docs/REVIEW_POLICY.md). Takes effect with branch protection on
 # bootstrap ("Require review from Code Owners").

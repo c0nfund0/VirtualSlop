@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 name: Release
 
 # A numbered release (docs/RELEASING.md): builds the files from the tag in

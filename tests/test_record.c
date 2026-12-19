@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * test_record.c - the screen recorder (src/host/host_record.c) with real
  * threads and the host's clock but no hypervisor, for tests/test_record.sh.

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * control_stub.h - the machine (src/core/vslop_core.h) with the control
  * port (src/ctl/control.c) and COM1-over-TCP (src/ctl/serial_tcp.c), on a stub platform

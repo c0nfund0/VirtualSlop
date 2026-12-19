@@ -95,7 +95,7 @@ Update these in the same push as the feature, not later:
   tested state (badges, status.js, README, ROADMAP). After a pull, keep
   its wording; do not mark a feature untested again unless you changed it.
 - New source files start with an `SPDX-License-Identifier:
-  GPL-2.0-or-later` line.
+  GPL-3.0-or-later` line.
 - AGENTS.md rule 2: new hardware is a module registered on the bus, not
   more core. Rule 6: build products only in `build/`.
 

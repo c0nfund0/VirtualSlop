@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """tests/test_mgr.py - tools/vslop_mgr.py on Linux, against a fake vslop
 (tests/mgr_fake_vslop.py) and, when built, the real build/vslop (which
 exits at once here without /dev/kvm: an instance that ends by itself).

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * manager_service_win.h - vslop-manager.exe's background VMs: a VM as a
  * Windows service (install, remove, start, stop), its screen in a viewer

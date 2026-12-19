@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * Unit test of src/manager_core.h, the VM manager's logic: vm.cfg round
  * trips of every setting, the manager's side files, VM name rules, Windows

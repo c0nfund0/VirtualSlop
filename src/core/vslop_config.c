@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* vslop_config.c - see vslop_config.h. */
 #include "core/vslop_config.h"
 #include "core/sandbox.h"   /* SANDBOX_GONE */
