@@ -121,8 +121,8 @@ Run on Linux/KVM:
   `Confirm-SecureBootUEFI` True, Get-Tpm TpmReady, no TPM errors logged,
   boots again from the same store (Windows added its "Windows Boot
   Manager" entry), and the old `-bios images:OVMF.fd` line still boots
-  it (Secure Boot False). Exact lines: README "UEFI variables and Secure
-  Boot".
+  it (Secure Boot False). Exact lines: docs/USAGE.md "UEFI variables and
+  Secure Boot".
 
 Run on Windows + WHP (owner-run, 2026-12-17):
 - Windows 11 23H2 **installed** and runs (local account via Shift+F10 and
@@ -358,7 +358,7 @@ Device status in one line each (Linux/KVM):
   `disks:vblk.img`): vda, serial, discard 2 GB, write-zeroes 32 MB, write
   back; mkfs.ext4, 256 MB file MD5 equal after remount, fstrim 1.6 GB,
   discard and write-zeroes read back zeros. Windows: viostor is on the
-  guest tools disc (install.ps1 makes it a boot driver; README "Moving
+  guest tools disc (install.ps1 makes it a boot driver; docs/USAGE.md "Moving
   Windows to virtio-blk"), **never run in a Windows guest**.
 - virtio-net (**the default since 2026-12-18**: `-net user`; `,model=e1000e` for the Intel card - a Windows guest needs NetKVM from `-guest-tools` first; `src/dev/dev_virtio_net.c`, 2026-12-18,
   branch feature/virtio-net): in the e1000e's place (00:04.0, 1AF4:1041)
@@ -446,8 +446,8 @@ Device status in one line each (Linux/KVM):
   `tests/fuzz/` (`make fuzz`, clang from `build/toolchain/`; run single
   inputs under `setarch -R`, clang 14's ASan crashes at start otherwise
   about one run in four here); each reproducer in `tests/fuzz/repro/` must
-  run clean. README starts with a warning that vslop is not a safe
-  boundary. `docs/security.html` explains SEC-001/002 as a tutorial (cause,
+  run clean. README's "Security" section says vslop is not yet a
+  boundary for hostile guests. `docs/security.html` explains SEC-001/002 as a tutorial (cause,
   impact, other languages, rules for C); read it before writing device code.
 - Control-plane transports (WP-F, 2026-12-19, branch wp-f-transport):
   `-control pipe:NAME[,token=T]` beside a TCP port (one session at a time:
@@ -574,7 +574,7 @@ Device status in one line each (Linux/KVM):
   guest uploads builds, starts/stops test instances (forced to
   `-net user,nohost`, files only in `--images`/`--disks`/the instance's
   folder, `--protect` for the stable disk) and drives them through their
-  control ports at 10.0.2.2. README "Running test instances from a guest".
+  control ports at 10.0.2.2. docs/USAGE.md "Running test instances from a guest".
   Tested on Linux only (`tests/test_mgr.sh`: a fake vslop and build/vslop;
   the PE check with build/vslop.exe); **never run on Windows** (process
   flags, junctions, Windows path checks, `poweroff` on WHP).
@@ -703,7 +703,7 @@ Device status in one line each (Linux/KVM):
   (protocol threads with ASan/UBSan; the Windows producer + viewer under
   Wine, `tests/test_attach_win.c`), manager unit tests and `--selftest`
   under Wine (dialogs, service plan; Wine cannot run services).
-  Owner's morning test steps: README "Background VMs". The host's
+  Owner's morning test steps: docs/USAGE.md "Background VMs". The host's
   vslop_mgr.py needs the new copy for `-display`/`-attach`.
 - Closing the window (2026-12-18, feature/close-dialog; owner's request):
   the X (WM_SYSCOMMAND SC_CLOSE only) asks - Keep running in the

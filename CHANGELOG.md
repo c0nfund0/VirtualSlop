@@ -52,10 +52,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
   Same protocol: older clients work unchanged.
 
 ### Changed
+- Documentation: README.md is now an overview (features with where each
+  has run, requirements, quick start, roadmap, contributing, security,
+  licence) with a note that the project is developed by AI; the option
+  reference and detailed sections moved unchanged to docs/USAGE.md. The
+  website's landing page was rewritten the same way.
 - Secure Boot is now run on Windows/WHP (docs only): Ubuntu's non-SMM
   `OVMF_CODE_4M.fd` with `-bios-vars-from OVMF_VARS_4M.ms.fd` boots
   Ubuntu 24.04.1's live ISO and an installed Windows 11 with Secure Boot
-  on; exact command lines in README "UEFI variables and Secure Boot".
+  on; exact command lines in docs/USAGE.md "UEFI variables and Secure Boot".
 - `tools/build_ovmf.sh` runs (it stopped at `edksetup.sh` under `set -u`)
   and defaults `PYTHON_COMMAND` to python3; `tests/test_uefi_flash.sh`
   takes `OVMF_CODE=`, `OVMF_VARS=` and `OVMF_NO_SHELL=1` to test another

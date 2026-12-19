@@ -201,7 +201,7 @@ except where noted. Then the oldest open findings (SEC-006, -009, -010,
   Inside the guest, other users now get read-only access through the
   guest kernel's own permission check; the host-side boundary (the
   share's root, `,ro`, the escape checks) is unchanged. A user who wants
-  to write as non-root gives the share `,uid=` (README "Shared
+  to write as non-root gives the share `,uid=` (docs/USAGE.md "Shared
   folders"). Tests: `tests/test_virtiofs.sh` (`test_owners()` forces a
   host without owners on Linux too; `VIRTIOFS_WINE=1` checks the Windows
   modes, chmod and chown). Linux hosts are unchanged.
