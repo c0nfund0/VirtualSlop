@@ -204,4 +204,14 @@ void ctl_conn_init(CtlConn *c, int (*send)(CtlConn *, const void *, size_t), int
 int ctl_feed(CtlConn *c, const uint8_t *p, size_t n);
 void ctl_start(void);
 
+/* Screenshots and recording: `screenshot [NAME]`, `record ...` and stat's
+ * line. src/host/host_record.c points this at its functions
+ * (host_record_register()); NULL - a test without them - answers ERR. */
+typedef struct CtlMedia {
+    int (*screenshot)(const char *name, char *msg, size_t n);   /* 1 = OK msg, 0 = ERR msg */
+    int (*record)(const char *args, char *msg, size_t n);
+    void (*stat)(char *out, size_t n);
+} CtlMedia;
+extern const CtlMedia *ctl_media;
+
 #endif /* VSLOP_CTL_CONTROL_H */

@@ -47,7 +47,7 @@ static int takes_value(const char *a)
         "-display", "-close", "-kbd", "-vga", "-uuid", "-rtc", "-tpm", "-snapdir", "-share", "-control", "-serial",
         "-smp", "-accel", "-attach", "-attach-owner", "-service", "-service-timeout", "-net", "-werror",
         "-disk-reserve", "-agent-dir", "-agent-clip", "-agent-files", "-profile", "-compact", "-hd-bus", "-on-crash",
-        "-drive", "-nic", "-vnc",
+        "-drive", "-nic", "-vnc", "-record", "-capture-dir",
     };
     for (size_t k = 0; k < sizeof one / sizeof one[0]; k++)
         if (!strcmp(a, one[k])) return 1;

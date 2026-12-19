@@ -54,7 +54,7 @@ static HFONT ui_font(HWND h, int pt, int weight, int italic)
 
 enum {
     IC_NEW, IC_IMPORT, IC_SETTINGS, IC_SERVICE, IC_START, IC_SHUTDOWN, IC_STOP, IC_RESET, IC_SCREEN, IC_LOG, IC_FOLDER,
-    IC_DELETE, IC_PREFS, IC_TB_N,
+    IC_DELETE, IC_PREFS, IC_SHOT, IC_REC, IC_RECSTOP, IC_TB_N,
     /* the VM list: one tile per guest type */
     IC_OS_WIN = IC_TB_N, IC_OS_LINUX, IC_OS_OTHER, IC_OS_SECURE, IC_OS_ERROR,
     /* state dots */
@@ -143,6 +143,17 @@ static COLORREF ui_shape(int ic, int layer, HDC dc, double k)
         L(0, UI_SLATE) double t[] = { 3, 13, 3, 20.5, 21, 20.5, 21, 13 }; ui_poly(dc, k, 2, t, 4, 0, 0); END_L
         L(1, UI_BLUE) ui_line(dc, k, 2.4, 12, 3, 12, 12); double h[] = { 7, 10, 17, 10, 12, 16 }; ui_poly(dc, k, 1, h, 3, 1, 1); END_L
         break; }
+    case IC_SHOT: {   /* a camera */
+        L(0, UI_SLATE) double b[] = { 2.5, 7.5, 7.5, 7.5, 9.5, 4.5, 14.5, 4.5, 16.5, 7.5, 21.5, 7.5, 21.5, 19.5, 2.5, 19.5 };
+            ui_poly(dc, k, 1.8, b, 8, 0, 1); END_L
+        L(1, UI_TEAL) ui_circle(dc, k, 0, 12, 13, 3.6, 1); END_L
+        break; }
+    case IC_REC:      /* a red dot in a ring */
+        L(0, UI_RED) ui_circle(dc, k, 1.8, 12, 12, 9, 0); ui_circle(dc, k, 0, 12, 12, 5.2, 1); END_L
+        break;
+    case IC_RECSTOP:  /* recording: a red ring with a square to stop it */
+        L(0, UI_RED) ui_circle(dc, k, 1.8, 12, 12, 9, 0); ui_rrect(dc, k, 0, 8, 8, 16, 16, 1.2, 1); END_L
+        break;
     case IC_SETTINGS:
         L(0, UI_SLATE) ui_gear(dc, k, 12, 12, 10, 7.2, 3.2); END_L
         break;
@@ -313,6 +324,8 @@ static const struct { int id, icon; const wchar_t *text, *tip; } ui_tb_buttons[]
     { IDC_STOP, IC_STOP, L"Stop", L"Turn the VM off at once (unsaved work in the guest is lost)" },
     { IDC_RESET, IC_RESET, L"Reset", L"Reset the VM, like a PC's reset button" },
     { IDC_VIEW, IC_SCREEN, L"Screen", L"Open the screen of a VM running in the background" },
+    { IDC_SHOT, IC_SHOT, L"Screenshot", L"Save a picture of the running VM's screen (the VM's capture folder)" },
+    { IDC_REC, IC_REC, L"Record", L"Record the running VM's screen and sound into a video; again to stop" },
     { 0, 0, NULL, NULL },
     { IDC_LOG, IC_LOG, L"Log", L"vslop's messages for this VM" },
     { IDC_FOLDER, IC_FOLDER, L"Folder", L"Open the VM's folder" },
@@ -415,6 +428,17 @@ static void ui_tb_text(int id, const wchar_t *t)
     bi.pszText = (wchar_t *)t;
     SendMessageW(g_tb, TB_SETBUTTONINFOW, (WPARAM)id, (LPARAM)&bi);
     ui_tb_widths();
+}
+static void ui_tb_image(int id, int icon)
+{
+    TBBUTTONINFOW bi;
+    memset(&bi, 0, sizeof bi);
+    bi.cbSize = sizeof bi;
+    bi.dwMask = TBIF_IMAGE;
+    SendMessageW(g_tb, TB_GETBUTTONINFOW, (WPARAM)id, (LPARAM)&bi);
+    if (bi.iImage == icon) return;
+    bi.iImage = icon;
+    SendMessageW(g_tb, TB_SETBUTTONINFOW, (WPARAM)id, (LPARAM)&bi);
 }
 /* tooltips: the toolbar asks */
 static int ui_tb_tooltip(NMHDR *h)
@@ -536,7 +560,7 @@ static void ui_details_paint(HDC dc, RECT rc)
     SetTextColor(dc, RGB(0x1E, 0x24, 0x2C));
     DrawTextW(dc, w, -1, &t, DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
     int run = run_find(it->dir), sv = run < 0 ? svc_query(it) : -1;
-    const wchar_t *st = !it->ok ? L"error in vm.cfg" : run >= 0 ? (g_run[run].stopping ? L"stopping" : L"running") : sv >= 0 ? svc_state_text(sv) : L"stopped";
+    const wchar_t *st = !it->ok ? L"error in vm.cfg" : run >= 0 ? (g_run[run].stopping ? L"stopping" : g_run[run].recording ? L"running, recording" : L"running") : sv >= 0 ? svc_state_text(sv) : L"stopped";
     wchar_t sub[160], osn[64];
     u2w(vm->os[0] ? mgr_os_names[mgr_os_index(vm->os)] : "", osn, 64);
     _snwprintf(sub, 160, L"%ls%ls%ls", osn, osn[0] ? L"  \x2022  " : L"", st);

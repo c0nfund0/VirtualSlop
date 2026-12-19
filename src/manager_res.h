@@ -27,8 +27,10 @@
 #define IDC_VIEW        1012
 #define IDC_SHUTDOWN    1013
 #define IDC_SERVICE     1014
-#define IDC_TOOLBAR     1015
-#define IDC_DETAILS     1016
+#define IDC_SHOT        1015   /* screenshot of the selected running VM */
+#define IDC_REC         1016   /* start/stop recording it */
+#define IDC_TOOLBAR     1017
+#define IDC_DETAILS     1018
 
 /* new VM */
 #define IDC_NAME        1100

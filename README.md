@@ -76,6 +76,7 @@ what has never run, is in [AGENTS.md](AGENTS.md) ("Current state") and
 | **Control port** for scripting (keys, screenshots, registers, memory) and a **GDB stub** | yes | yes |
 | **Process sandbox**, always on: vslop restricts its own process once the guest runs | yes | yes |
 | **HD Audio** sound card (`-audio`) | not yet | yes |
+| **Screenshots and recording** of the screen with sound: MP4 (H.264 + AAC) on Windows, AVI (MJPEG + PCM) everywhere; window menu, VM manager, control port | not yet | yes (AVI) |
 | **VM manager window** (`vslop-manager.exe`) | not yet (Wine only) | - |
 | Secure device profile (`-profile secure`), virtio-input | not yet | yes |
 
