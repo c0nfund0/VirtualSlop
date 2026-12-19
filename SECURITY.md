@@ -1443,6 +1443,13 @@ NAME` look up its current bus ID and pass `-usbdev`
   use by another client may match an entry; none or several (identical
   devices without a serial) means the entry is left out with a note, never
   a guess. Two entries never get one device.
+- **Elevation** (Settings > USB devices, "Share"): the only thing run as
+  administrator is usbipd.exe, found as above, with the parameters `bind
+  --busid ID`, ID a bus ID the parser checked (letters, digits, `-.:`);
+  only after the user confirms a message that shows the command, and
+  Windows' own consent prompt. vslop-manager itself never runs elevated.
+- **The VM's answer to Attach now / Detach now** (the control pipe, the
+  VM's own process): cleaned by `mgr_usb_clean()` before it is shown.
 - The USB/IP server and the device itself stay covered by "Host USB devices
   over USB/IP" above.
 Tests: `tests/test_manager.sh` (the vm.cfg lines with 38 hostile forms;
@@ -1450,7 +1457,8 @@ the usbipd output: real-looking, 25 malformed forms, nesting, size and
 count limits, 20000 random corruptions; the lookup's refusals; under
 Wine with a stand-in usbipd.exe: a hanging, a 300 KB, a failing and a
 garbage answer each refused, usbipd.exe in the current folder and on
-relative PATH entries not used), `tests/test_vmlib.sh` (Linux: a
+relative PATH entries not used; the page's bind ran with exactly those
+parameters; an escape in the VM's answer not shown), `tests/test_vmlib.sh` (Linux: a
 usb-device line found in `tests/usbip_fake.py`'s list and imported; Wine:
 the stand-in found on PATH), fuzz target `usbipd`.
 

@@ -45,6 +45,7 @@
       <li><a href="#nested">Nested virtualization</a></li>
       <li><a href="#kernel">A Linux kernel directly</a></li>
       <li><a href="#share">Shared folders</a></li>
+      <li><a href="#usb">USB devices of this computer</a></li>
       <li><a href="#tools">Guest tools disc</a></li>
       <li><a href="#trouble">When something goes wrong</a></li>
       <li><a href="#control">Remote control</a></li>
@@ -507,6 +508,25 @@ Set-ItemProperty $k JobControl 1 -Type DWord
     </div>
     <p>Moving files between guests: share the same host folder with each (one of them read-only if it only
       collects). Changes made on the host show up in the guest within about a second.</p>
+
+    <h2 id="usb">USB devices of this computer <span class="sub">new: not yet run on Windows</span></h2>
+    <p>A USB stick, a serial adapter or a security key plugged into this computer can be lent to a VM.
+      vslop gets it through <a href="https://github.com/dorssel/usbipd-win">usbipd-win</a>, the free
+      program WSL uses for the same thing; install it once:</p>
+    <pre><code>winget install usbipd</code></pre>
+    <p>In vslop-manager: <b>Settings &gt; USB devices</b>. The lower list shows this computer's devices,
+      the upper one what the VM gets. Select a device and press <b>Add to this VM</b>. A device has to be
+      <i>shared</i> once before any VM can have it, which needs administrator rights: the manager offers to
+      run <code>usbipd bind --busid 1-4</code> for you and Windows asks for permission. The VM remembers the
+      device by what it is (vendor and product ID, and its serial number), not by the socket it is in, so it
+      is found again in another USB port. A device that is not plugged in, not shared or in use elsewhere is
+      left out at the start with a message; the VM starts without it. While the VM runs, <b>Attach now</b> and
+      <b>Detach now</b> plug it in and out. Windows has the device back when the VM stops.</p>
+    <p>Webcams and USB audio do not work (isochronous transfers). From the command line:
+      <code>vslop start NAME</code> does the same lookup; <code>-usbdev 1-4</code> takes a bus ID directly
+      (the <a href="USAGE.md">user guide</a>, "USB devices from the host"). On Linux, run the kernel's
+      <code>usbipd</code> and <code>usbip bind -b 1-4</code>; <code>vslop start NAME</code> finds vm.cfg's
+      <code>usb-device</code> lines in its list.</p>
 
     <h2 id="tools">Guest tools disc <span class="sub">new: not yet tried in a Windows guest</span></h2>
     <p>Like VirtualBox's Guest Additions CD: a second CD drive with the drivers a guest needs for vslop's

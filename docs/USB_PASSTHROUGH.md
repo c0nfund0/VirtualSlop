@@ -321,15 +321,20 @@ reads itself. `vslop -config vm.cfg` alone ignores usb-device lines, and
 a VM installed as a Windows service gets only its usbdev lines (its
 command line is fixed at install time, when the bus IDs may differ).
 
-A "USB" page in Settings lists the devices to attach at start (busid,
-VID:PID, name). When usbipd-win is installed the manager runs
-`usbipd state` (JSON) to list the host's devices with names and whether
-they are shared; otherwise it shows how to install it. Binding needs
-administrator rights once per device: the page explains that and offers
-to run `usbipd bind --busid X` elevated (ShellExecute "runas") only when
-the user clicks. A running VM's details pane gets a "USB devices" menu:
-attach/detach over the control pipe (`usb attach BUSID`,
-`usb detach BUSID`).
+Settings > "USB devices" (`src/manager_usb_win.h`): the VM's list (each
+entry with its name and what it is now: bus ID, shared, not plugged in)
+and the host's devices from `usbipd state`, read when the page is first
+shown and on Refresh, so the other pages never wait for usbipd. "Add to
+this VM" writes a usb-device line with the device's VID:PID and serial.
+Without usbipd-win the page says how to install it (`winget install
+usbipd`). Sharing needs administrator rights once per device: the page
+explains it, and "Share (administrator)..." (also offered when an
+unshared device is added) runs exactly `usbipd bind --busid ID` through
+ShellExecuteEx "runas" after asking - the bus ID was checked by the
+parser, so the command holds nothing else; nothing else runs elevated.
+While the VM runs, "Attach now" / "Detach now" send `usb attach ID` /
+`usb detach ID` on its control pipe (a usb-device entry's bus ID looked
+up as at a start); the VM's answer is shown cleaned.
 
 ## Tests
 

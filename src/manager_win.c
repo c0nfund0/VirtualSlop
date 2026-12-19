@@ -1289,6 +1289,7 @@ static void do_new(void)
     list_refresh(dir);
 }
 
+#include "manager_usb_win.h"   /* the Settings window's USB devices page */
 /* ------------------------------------------------------- settings */
 static const int dbg_ids[] = { IDC_DBG_STAT, IDC_DBG_NET, IDC_DBG_KEYS, IDC_DBG_INTR, IDC_DBG_AHCI, IDC_DBG_XHCI };
 static const char *const dbg_names[] = { "stat", "net", "keys", "intr", "ahci", "xhci" };
@@ -1453,6 +1454,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             ui_lv_columns(d, IDC_SHARELIST, sn, sw, 4);
             g_nshr = 0;
             for (int i = 0; i < vm->nshare; i++) if (mgr_share_parse(vm->share[i], &g_shr[g_nshr])) g_nshr++;
+            ui_usb_init(d, it);
         }
         for (int i = 0; i < 6; i++) {
             const char *p = vm->debug;
@@ -1534,6 +1536,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             if (h->idFrom == IDC_DISKS) { int s = ui_lv_sel(d, IDC_DISKS); EnableWindow(GetDlgItem(d, IDC_DISK_EDIT), s >= 0); EnableWindow(GetDlgItem(d, IDC_DISK_REMOVE), s >= 0); }
             if (h->idFrom == IDC_NICS) { int s = ui_lv_sel(d, IDC_NICS); EnableWindow(GetDlgItem(d, IDC_NIC_EDIT), s >= 0); EnableWindow(GetDlgItem(d, IDC_NIC_REMOVE), s >= 0); }
             if (h->idFrom == IDC_SHARELIST) { int s = ui_lv_sel(d, IDC_SHARELIST); EnableWindow(GetDlgItem(d, IDC_SHARE_EDIT), s >= 0); EnableWindow(GetDlgItem(d, IDC_SHARE_REMOVE), s >= 0); }
+            if (h->idFrom == IDC_USBLIST || h->idFrom == IDC_USBHOST) ui_usb_buttons(d);
         } else if (h->code == NM_DBLCLK) {
             int id = h->idFrom == IDC_DISKS ? IDC_DISK_EDIT : h->idFrom == IDC_NICS ? IDC_NIC_EDIT : h->idFrom == IDC_SHARELIST ? IDC_SHARE_EDIT : 0;
             if (id) SendMessageW(d, WM_COMMAND, MAKEWPARAM(id, BN_CLICKED), 0);
@@ -1543,7 +1546,14 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
     case WM_COMMAND:
         switch (LOWORD(w)) {
         case IDC_PAGES:
-            if (HIWORD(w) == LBN_SELCHANGE) ui_set_page(d, (int)SendDlgItemMessageW(d, IDC_PAGES, LB_GETCURSEL, 0, 0));
+            if (HIWORD(w) == LBN_SELCHANGE) {
+                int pg = (int)SendDlgItemMessageW(d, IDC_PAGES, LB_GETCURSEL, 0, 0);
+                ui_set_page(d, pg);
+                if (pg == PG_USB && !g_usbh_read) ui_usb_refresh(d);   /* usbipd runs only when the page is looked at */
+            }
+            return TRUE;
+        case IDC_USB_REFRESH: case IDC_USB_REMOVE: case IDC_USB_ADD: case IDC_USB_BIND: case IDC_USB_ATTACH: case IDC_USB_DETACH:
+            ui_usb_command(d, LOWORD(w));
             return TRUE;
         case IDC_FIRMWARE: if (HIWORD(w) == CBN_SELCHANGE) settings_enable(d); return TRUE;
         case IDC_HDBUS: if (HIWORD(w) == CBN_SELCHANGE) ui_drives_show(d); return TRUE;
@@ -1667,6 +1677,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         }
         case IDOK: {
             MgrVm v = it->vm;    /* keeps name, other options and the note */
+            ui_usb_store(&v);
             char why[300];
             BOOL ok1, ok2;
 #define PAGE_FOCUS(pg, id) do { ui_set_page(d, (pg)); SetFocus(GetDlgItem(d, (id))); } while (0)
@@ -3245,6 +3256,29 @@ static int selftest(const wchar_t *libarg)
     ST(i1 >= 0 && vm_media(&g_vms[i1], "record start", err, sizeof err) && strstr(err, "recording to"), "record start: %s", err);
     ST(i1 >= 0 && vm_media(&g_vms[i1], "record stop", err, sizeof err) && strstr(err, "stopped"), "record stop: %s", err);
     ST(i1 >= 0 && !vm_media(&g_vms[i1], "record status", err, sizeof err) && strstr(err, "unknown command"), "an ERR answer: %s", err);
+    if (g_st_usbipd[0] && i1 >= 0) {   /* the USB page's Attach now / Detach now on the running VM */
+        usbipd_exe_override = g_st_usbipd;
+        SetEnvironmentVariableW(L"USBIPD_STUB", L"normal");
+        HWND ud = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SETTINGS), mw, settings_proc, (LPARAM)&g_vms[i1]);
+        if (ud) {
+            memset(&g_usbv[0], 0, sizeof g_usbv[0]);
+            snprintf(g_usbv[0].vid, sizeof g_usbv[0].vid, "0781"); snprintf(g_usbv[0].pid, sizeof g_usbv[0].pid, "5581");
+            g_nusbv = 1;
+            ui_usb_show(ud);
+            ListView_SetItemState(GetDlgItem(ud, IDC_USBLIST), 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+            ui_usb_buttons(ud);
+            ST(IsWindowEnabled(GetDlgItem(ud, IDC_USB_ATTACH)), "USB page: Attach now while the VM runs");
+            ui_usb_command(ud, IDC_USB_ATTACH);
+            ST(strstr(g_st_last_ask, "attached 1-4 as USB port 5") && !strchr(g_st_last_ask, 0x1b), "Attach now: usb attach 1-4, the answer cleaned: %s", g_st_last_ask);
+            ui_usb_command(ud, IDC_USB_DETACH);
+            ST(strstr(g_st_last_ask, "detached 1-4"), "Detach now: %s", g_st_last_ask);
+            snprintf(g_usbv[0].vid, sizeof g_usbv[0].vid, "dead");
+            ui_usb_command(ud, IDC_USB_ATTACH);
+            ST(strstr(g_st_last_ask, "not plugged in"), "Attach now of a device not plugged in: %s", g_st_last_ask);
+            DestroyWindow(ud);
+        }
+        ST(ud != NULL, "Settings of a running VM");
+    }
     {   /* the toolbar: Screenshot and Record for the selected running VM; Record turns into Stop recording */
         int sl = i1 >= 0 ? run_find(g_vms[i1].dir) : -1;
         ListView_SetItemState(g_list, i1, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
@@ -3523,15 +3557,56 @@ static int selftest(const wchar_t *libarg)
             set_text8(sd, IDC_VNC_PW, "vnc.pw");
             set_text8(sd, IDC_GEN_NOTE, "Test machine: Windows 11 with two disks");
         }
+        /* the USB devices page, with the stand-in usbipd.exe */
+        if (g_st_usbipd[0]) {
+            wchar_t slog[WPATH], *sl;
+            wcscpy(slog, g_st_usbipd);
+            if ((sl = wcsrchr(slog, L'\\'))) wcscpy(sl + 1, L"usbipd-stub.log");
+            DeleteFileW(slog);
+            usbipd_exe_override = g_st_usbipd;
+            SetEnvironmentVariableW(L"USBIPD_STUB", L"normal");
+            ui_set_page(sd, PG_USB);
+            ui_usb_refresh(sd);
+            HWND hl = GetDlgItem(sd, IDC_USBHOST);
+            ST(g_usbh_read == 1 && g_nusbh == 4 && ListView_GetItemCount(hl) == 4 && !strchr(g_usbh[1].desc, 0x1b), "USB page: usbipd's 4 devices, cleaned");
+            ListView_SetItemState(hl, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+            ui_usb_command(sd, IDC_USB_ADD);
+            ST(g_nusbv == 1 && !strcmp(g_usbv[0].vid, "0781") && !strcmp(g_usbv[0].serial, "4C530001234"), "USB page: the stick added with its serial");
+            ui_usb_command(sd, IDC_USB_ADD);
+            ST(g_nusbv == 1 && strstr(g_st_last_ask, "already"), "USB page: no second copy");
+            ListView_SetItemState(hl, 1, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+            ui_usb_buttons(sd);
+            char info[700];
+            get_text8(sd, IDC_USB_INFO, info, sizeof info);
+            ST(IsWindowEnabled(GetDlgItem(sd, IDC_USB_BIND)) && strstr(info, "usbipd bind --busid 1-7"), "USB page: an unshared device explained: %s", info);
+            ui_usb_command(sd, IDC_USB_ADD);   /* not shared: asks to share it (the self-test answers Yes) */
+            ST(g_nusbv == 2 && strstr(g_st_last_ask, "usbipd bind --busid 1-7"), "USB page: adding an unshared device offers to share it: %s", g_st_last_ask);
+            char *bl = NULL;
+            size_t bn = 0;
+            for (int t = 0; t < 50 && !(bl = read_file_w(slog, 4096, &bn)); t++) Sleep(100);
+            ST(bl && strstr(bl, "bind 1-7\r\n"), "USB page: usbipd bind --busid 1-7 ran (runas): %s", bl ? bl : "(no log)");
+            free(bl);
+            ST(!IsWindowEnabled(GetDlgItem(sd, IDC_USB_ATTACH)), "USB page: Attach now needs a running VM");
+            ui_usb_show(sd);
+            join_w(p, lib, L"settings-usb-added.bmp"); ST(save_bmp(sd, p), "USB page picture");
+            usbipd_exe_override = L"C:\\nonexistent\\usbipd.exe";
+            ui_usb_refresh(sd);
+            get_text8(sd, IDC_USB_INFO, info, sizeof info);
+            ST(g_usbh_read < 0 && strstr(info, "winget install usbipd") && ListView_GetItemCount(hl) == 0, "USB page without usbipd-win: %s", info);
+            join_w(p, lib, L"settings-10-usb-missing.bmp"); ST(save_bmp(sd, p), "USB page picture, no usbipd-win");
+            usbipd_exe_override = g_st_usbipd;
+            ui_usb_refresh(sd);
+        }
         /* a picture of every page */
         mkdirs_w(lib);
         for (int pg = 0; pg < PG_N; pg++) {
-            static const wchar_t *const pn[PG_N] = { L"general", L"system", L"display", L"storage", L"network", L"shares", L"sound", L"security", L"remote" };
+            static const wchar_t *const pn[PG_N] = { L"general", L"system", L"display", L"storage", L"network", L"shares", L"sound", L"security", L"remote", L"usb" };
             wchar_t fn[64];
             ui_set_page(sd, pg);
 #define SHOWN(id) ((GetWindowLongPtrW(GetDlgItem(sd, (id)), GWL_STYLE) & WS_VISIBLE) != 0)   /* the dialog itself is hidden */
             ST(SHOWN(pg == PG_STORAGE ? IDC_DISKS : pg == PG_REMOTE ? IDC_VNC : pg == PG_GENERAL ? IDC_GEN_NOTE : IDC_PAGE_TITLE) &&
-               (pg == PG_STORAGE) == SHOWN(IDC_DISK_ADD) && (pg == PG_SYSTEM) == SHOWN(IDC_RAM) && (pg == PG_SYSTEM) == SHOWN(IDC_MEMPAGES) && (pg == PG_SYSTEM) == SHOWN(IDC_MEMPAGES_HELP) && (pg == PG_REMOTE) == SHOWN(IDC_VNC_PORT),
+               (pg == PG_STORAGE) == SHOWN(IDC_DISK_ADD) && (pg == PG_SYSTEM) == SHOWN(IDC_RAM) && (pg == PG_SYSTEM) == SHOWN(IDC_MEMPAGES) && (pg == PG_SYSTEM) == SHOWN(IDC_MEMPAGES_HELP) && (pg == PG_REMOTE) == SHOWN(IDC_VNC_PORT) &&
+               (pg == PG_USB) == SHOWN(IDC_USBHOST) && (pg == PG_USB) == SHOWN(IDC_USB_INFO) && SHOWN(IDC_SET_NOTE),
                "page %d shows its own controls only", pg);
             _snwprintf(fn, 64, L"settings-%d-%ls.bmp", pg + 1, pn[pg]);
             fn[63] = 0;

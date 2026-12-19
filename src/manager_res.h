@@ -128,6 +128,16 @@
 #define IDC_VNC_ALL     1273
 #define IDC_VNC_PW      1274
 #define IDC_VNC_PW_BROWSE 1275
+#define IDC_USBLIST     1276   /* USB devices page (manager_usb_win.h) */
+#define IDC_USB_REMOVE  1277
+#define IDC_USB_ATTACH  1278
+#define IDC_USB_DETACH  1279
+#define IDC_USBHOST     1280
+#define IDC_USB_ADD     1281
+#define IDC_USB_BIND    1282
+#define IDC_USB_REFRESH 1283
+#define IDC_USB_INFO    1284
+#define IDC_SET_NOTE    2990   /* "Changes take effect at the next start." on every page */
 /* labels of the settings pages: 3000 + 100 * page + n (the page they belong to) */
 #define IDC_PAGE_LABEL  3000
 

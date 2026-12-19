@@ -177,7 +177,20 @@ BEGIN
     EDITTEXT        IDC_CTL_TOKEN, 286, 149, 90, 13, ES_AUTOHSCROLL | ES_READONLY
     PUSHBUTTON      "Ne&w", IDC_CTL_NEW, 380, 148, 38, 14
 
-    LTEXT           "Changes take effect at the next start.", 3900, 108, 272, 200, 8
+    /* 9 USB devices */
+    LTEXT           "Devices of this computer the VM gets at every start (found by what they are, in any USB port):", 3900, 108, 28, 315, 8
+    CONTROL         "", IDC_USBLIST, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 108, 38, 315, 58
+    PUSHBUTTON      "&Remove", IDC_USB_REMOVE, 108, 100, 60, 14
+    PUSHBUTTON      "A&ttach now", IDC_USB_ATTACH, 172, 100, 60, 14
+    PUSHBUTTON      "&Detach now", IDC_USB_DETACH, 236, 100, 60, 14
+    LTEXT           "USB devices of this computer (usbipd-win):", 3901, 108, 122, 315, 8
+    CONTROL         "", IDC_USBHOST, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 108, 132, 315, 72
+    PUSHBUTTON      "&Add to this VM", IDC_USB_ADD, 108, 208, 70, 14
+    PUSHBUTTON      "&Share (administrator)...", IDC_USB_BIND, 182, 208, 92, 14
+    PUSHBUTTON      "Re&fresh", IDC_USB_REFRESH, 278, 208, 50, 14
+    LTEXT           "", IDC_USB_INFO, 108, 228, 315, 40, SS_NOPREFIX
+
+    LTEXT           "Changes take effect at the next start.", IDC_SET_NOTE, 108, 272, 200, 8
     DEFPUSHBUTTON   "OK", IDOK, 317, 269, 50, 14
     PUSHBUTTON      "Cancel", IDCANCEL, 373, 269, 50, 14
 END

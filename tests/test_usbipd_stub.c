@@ -10,8 +10,8 @@
  *   huge              prints 300 KB
  *   garbage           prints text that is not JSON, with control characters
  *   fail              prints a usage message and exits with 1 (an old usbipd)
- * "usbipd bind --busid ID" appends "bind ID" to usbipd-stub.log in the
- * current folder and exits 0.
+ * "usbipd bind --busid ID" appends "bind ID" to usbipd-stub.log next to
+ * this program and exits 0.
  */
 #include <windows.h>
 #include <stdio.h>
@@ -22,11 +22,14 @@ int wmain(int argc, wchar_t **argv)
     wchar_t mode[32] = L"normal";
     GetEnvironmentVariableW(L"USBIPD_STUB", mode, 32);
     if (argc >= 4 && !wcscmp(argv[1], L"bind") && !wcscmp(argv[2], L"--busid")) {
-        /* CreateFileW, not fopen: the log keeps the folder's (the user's) access list */
-        HANDLE h = CreateFileW(L"usbipd-stub.log", FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        /* next to the stand-in; CreateFileW, not fopen: the log keeps the folder's (the user's) access list */
+        wchar_t lp[MAX_PATH], *sl;
+        GetModuleFileNameW(NULL, lp, MAX_PATH);
+        if ((sl = wcsrchr(lp, L'\\'))) wcscpy(sl + 1, L"usbipd-stub.log");
+        HANDLE h = CreateFileW(lp, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
         if (h != INVALID_HANDLE_VALUE) {
             char line[200];
-            int n = snprintf(line, sizeof line, "bind %ls\n", argv[3]);
+            int n = snprintf(line, sizeof line, "bind %ls\r\n", argv[3]);
             DWORD put;
             if (n > 0 && n < (int)sizeof line) WriteFile(h, line, (DWORD)n, &put, NULL);
             CloseHandle(h);

@@ -56,6 +56,8 @@ static DWORD WINAPI ctl_thread(LPVOID p)
                             !strcmp(line, "record stop") ? "OK stopped C:\\vm\\screenshots\\vslop-20261219-120001.mp4: 1.0 s\n" :
                             !strncmp(line, "snapshot take ", 14) ? "OK took snapshot (stand-in)\n" :
                             !strncmp(line, "snapshot restore ", 17) ? "OK restored snapshot (stand-in)\n" :
+                            !strncmp(line, "usb attach ", 11) ? "OK attached 1-4 as USB port 5 \x1b[31m\n" :
+                            !strncmp(line, "usb detach ", 11) ? "OK detached 1-4\n" :
                             "ERR unknown command\n";
             if (!strcmp(line, "poweroff")) r = "OK poweroff\n";
             WriteFile(h, r, (DWORD)strlen(r), &k, NULL);
