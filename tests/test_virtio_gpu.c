@@ -6,7 +6,8 @@
  * and queue set-up, then the 2D commands the way Linux's virtio_gpu sends
  * them, checked through what the windows draw (display_size() and
  * display_render()): formats, partial transfers, flush rectangles, the
- * cursor drawn on top, fences, the VGA coming back after unref and reset.
+ * cursor drawn on top, fences, black (not the VGA) with the scanout off
+ * or its resource gone while a driver runs, the VGA back after a reset.
  * Then hostile requests: bad and duplicate ids, unknown formats, sizes over
  * the limits and the memory budget, rectangles that wrap 32 bits, transfer
  * offsets past the backing, backing lists that are too long, outside RAM,
@@ -226,11 +227,17 @@ static void test_pci(void)
     CHECK(find_cap(2, NULL, &b) == 0x1800 && b == 4, "notify cap");
     CHECK(mr(0x1000 + 8, 4) == 1 && mr(0x1000 + 12, 4) == 0, "one scanout, no capsets");
     mw(0x00, 4, 0);
+    int w, h;
+    CHECK(display_size(&w, &h) == DISPLAY_TEXT, "the VGA shows until a driver runs");
     CHECK((uint32_t)mr(0x04, 4) == 2, "device features: EDID only (no 3D): %X", (uint32_t)mr(0x04, 4));
+    mw(0x14, 1, 0); mw(0x14, 1, 1); mw(0x14, 1, 3);
+    CHECK(display_size(&w, &h) == DISPLAY_TEXT, "still the VGA while the driver sets up (no DRIVER_OK)");
     CHECK(drv_setup(), "driver set-up");
     CHECK(mr(0x12, 2) == 2, "two queues");
-    int w, h;
-    CHECK(display_size(&w, &h) == DISPLAY_TEXT, "the VGA shows until a scanout is set");
+    /* the driver runs: the screen is the device's, black until a scanout
+     * (the VGA's memory holds the firmware's old picture: never shown again) */
+    CHECK(render() == DISPLAY_FB && pw == 1280 && ph == 800 && at(0, 0) == 0 && at(1279, 799) == 0,
+          "driver running, no scanout: black 1280x800 (%dx%d)", pw, ph);
     /* events_clear: writable without harm */
     mw(0x1004, 4, 0xFFFFFFFFu);
     CHECK(mr(0x1000, 4) == 0 && mr(0x1008, 4) == 1, "events_clear clears, num_scanouts read-only");
@@ -568,14 +575,26 @@ static void test_unref_reset(void)
 {
     int w, h;
     CHECK(display_size(&w, &h) == DISPLAY_FB && w == 64, "scanout up");
+    /* Scanout off (Linux on DPMS off / a blanked console): black in the
+     * same size, not the VGA's stale picture (2026-12-19: looked like a
+     * guest frozen on the GRUB picture). Then on again. */
+    render();
+    uint32_t px55 = at(5, 5);
+    unsigned f0 = display_frame();
+    CHECK(scanout(0, 0, 0, 0, 0, 0) == OK, "scanout off");
+    CHECK(display_frame() != f0, "scanout off counts as a change");
+    CHECK(render() == DISPLAY_FB && pw == 64 && ph == 32 && at(0, 0) == 0 && at(63, 31) == 0,
+          "scanout off: black 64x32, not the VGA (%dx%d)", pw, ph);
+    CHECK(scanout(0, 1, 0, 0, 64, 32) == OK && render() == DISPLAY_FB && pw == 64 && at(5, 5) == px55 && px55,
+          "scanout on again: the resource shows");
     CHECK(unref(1) == OK, "unref the scanout's resource");
-    CHECK(display_size(&w, &h) == DISPLAY_TEXT, "the VGA shows again");
+    CHECK(render() == DISPLAY_FB && pw == 64 && ph == 32 && at(0, 0) == 0, "unref'd: black, still the device's screen");
     CHECK(create(1, 2, 8, 8) == OK, "id 1 again");
     uint64_t a = FB_AT; uint32_t l = 256;
     CHECK(attach(1, 1, &a, &l) == OK && scanout(0, 1, 0, 0, 8, 8) == OK, "scanout again");
     CHECK(display_size(&w, &h) == DISPLAY_FB && w == 8, "8x8 shown");
     mw(0x14, 1, 0);                                   /* driver resets the device */
-    CHECK(display_size(&w, &h) == DISPLAY_TEXT && vgpu.mem_used == 0, "reset: VGA again, memory freed");
+    CHECK(display_size(&w, &h) == DISPLAY_TEXT && vgpu.mem_used == 0, "driver reset: VGA again, memory freed");
     for (uint32_t i = 0; i < VGPU_MAX_RES; i++) if (vgpu.res[i].id) { CHECK(0, "resource %u left", vgpu.res[i].id); break; }
     CHECK(drv_setup(), "set up again");
     CHECK(create(1, 2, 8, 8) == OK && attach(1, 1, &a, &l) == OK && scanout(0, 1, 0, 0, 8, 8) == OK, "after reset");

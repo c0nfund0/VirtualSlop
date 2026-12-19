@@ -713,7 +713,12 @@ Device status in one line each (Linux/KVM):
   merged into bootstrap): the std-VGA at 00:02.0 becomes QEMU's
   virtio-vga (1AF4:1050; BAR0/BAR2 and the VGA ports kept, virtio
   registers and MSI-X in BAR4), so a guest has one display: the VGA until
-  a driver sets a scanout, then the scanout. Control queue (display info
+  a driver runs (DRIVER_OK), then the scanout - black while the driver
+  has none (2026-12-19: before, a scanout turned off - Linux's screen
+  blank/DPMS off, `echo 4 > fb0/blank` - showed the VGA's stale picture,
+  e.g. GRUB's, which looked like a frozen guest; KVM test in
+  `tests/test_virtio_gpu_linux.sh`; control port `stat` has a
+  `virtio-gpu:` line: status, scanout, commands, errors). Control queue (display info
   1280x800, create/unref, attach/detach backing, set scanout, transfer,
   flush) and cursor queue (the guest's pointer image drawn by vslop on
   top); `display_frame()`/`display_take_dirty()` in `src/dev/dev_display.c`

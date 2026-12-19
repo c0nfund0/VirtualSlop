@@ -13,8 +13,12 @@
  * One device, so a guest has one display: Linux's virtio_gpu driver binds
  * it as a VGA-class device and takes the firmware framebuffer's place;
  * Windows' virtio-win viogpudo matches PCI\VEN_1AF4&DEV_1050. Until a
- * driver sets a scanout, the screen is the VGA's; from then on (until the
- * driver resets the device, or the machine resets) it is the scanout's.
+ * driver runs (DRIVER_OK), the screen is the VGA's; from then on (until
+ * the driver resets the device, or the machine resets) it is the
+ * scanout's, and black while the driver has none (QEMU's virtio-vga does
+ * the same): never the VGA's old picture, which looked like a frozen
+ * guest (2026-12-19: Ubuntu on WHP "stuck" on the GRUB picture after its
+ * screen blanked).
  *
  * Why a guest gets something from it (ROADMAP Stage D): the driver tells
  * the device which rectangle changed (RESOURCE_FLUSH), so the window can
@@ -104,6 +108,8 @@ struct vgpu_state {
     int32_t hp_x, hp_y;
     uint64_t size_events;           
     uint64_t cmds, flushes, transfers;             
+    uint64_t errors;                /* answers other than OK_* */
+    uint32_t last_err_cmd, last_err;
 };
 extern struct vgpu_state vgpu;
 int vgpu_format(uint32_t fmt, VgpuRes *r);
@@ -112,6 +118,7 @@ void vgpu_free(VgpuRes *r);
 enum { VGPU_REQ_NONE, VGPU_REQ_SAME, VGPU_REQ_SENT, VGPU_REQ_KEPT };
 int vgpu_request_size(int64_t w, int64_t h, uint32_t *ow, uint32_t *oh);
 void vgpu_host_pointer(int on, int x, int y);
+void vgpu_stat(char *s, size_t n);
 void virtio_gpu_register(void);
 void snap_save_vgpu(SnapBuf *out);
 int snap_load_vgpu(SnapRd *r, int apply);
