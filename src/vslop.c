@@ -61,6 +61,12 @@ static WHV_X64_SEGMENT_REGISTER seg_to_whp(SegReg s) { WHV_X64_SEGMENT_REGISTER 
 #include "attach_win.h"     /* -attach NAME: a viewer in another process */
 #include "service_win.h"    /* -service NAME */
 #include "close_win.h"      /* the window's X: ask, background (notification-area icon), shut down */
+/* shlobj.h after close_win.h: it pulls in commctrl.h, which close_win.h needs at comctl32 6.
+ * SHOpenFolderAndSelectItems: "Open received files" without a child process. */
+#include <shlobj.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "ole32.lib")
+#endif
 
 static int g_close = CLOSE_ASK;   /* -close */
 
@@ -2836,7 +2842,25 @@ static void agent_open_folder(HWND h)
     if (!GetFullPathNameA(d, sizeof full, full, NULL)) return;
     wchar_t w[MAX_PATH * 2];
     if (!MultiByteToWideChar(CP_UTF8, 0, full, -1, w, MAX_PATH * 2)) return;
-    ShellExecuteW(h, L"open", w, NULL, NULL, SW_SHOWNORMAL);
+    /* The sandbox (-sandbox, src/host/sandbox_win.c) forbids child
+     * processes, so ShellExecute's new explorer.exe would be refused: ask
+     * the running shell over COM to show the folder (it opens the window
+     * in its own process), and only then try ShellExecute (-sandbox off);
+     * failing both, say where the files are. */
+    HRESULT ci = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    PIDLIST_ABSOLUTE pidl = NULL;
+    int shown = 0;
+    if (SUCCEEDED(SHParseDisplayName(w, NULL, &pidl, 0, NULL)) && pidl) {
+        shown = SUCCEEDED(SHOpenFolderAndSelectItems(pidl, 0, NULL, 0));
+        CoTaskMemFree(pidl);
+    }
+    if (SUCCEEDED(ci)) CoUninitialize();
+    if (!shown && (INT_PTR)ShellExecuteW(h, L"open", w, NULL, NULL, SW_SHOWNORMAL) <= 32) {
+        wchar_t m[MAX_PATH * 2 + 64];
+        _snwprintf(m, sizeof m / sizeof m[0], L"Received files are in:\n%ls", w);
+        m[sizeof m / sizeof m[0] - 1] = 0;
+        MessageBoxW(h, m, L"vslop: received files", MB_OK | MB_ICONINFORMATION);
+    }
 }
 
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
