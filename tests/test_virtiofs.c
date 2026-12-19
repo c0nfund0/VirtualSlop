@@ -23,6 +23,7 @@
  */
 #define VFS_MAX_NODES   300u       /* small tables, so the limits can be reached */
 #define VFS_MAX_HANDLES 64u
+#define VFS_SEEK_MAX    400u       /* (AUD-04's seek walk limit, reachable) */
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -907,6 +908,94 @@ static void test_budget_and_reserve(void)
     forget(&D, f, 1);
 }
 
+/* AUD-04: one doorbell does at most VFS_KICK_BYTES of work; the rest is
+ * done from vfs_poll() (machine_poll()), all of it, each poll bounded too.
+ * 64 READs of 1 MB used to be served in one doorbell (64 MB of host I/O);
+ * a READDIR seek walks forward from where the handle is, and at most
+ * VFS_SEEK_MAX entries. */
+#define KB_REQ  0x1000000u          /* 64 request headers, 128 bytes apart */
+#define KB_REP  0x1200000u          /* one 1 MB reply buffer, shared */
+static void test_kick_budget(void)
+{
+    const uint32_t MB = 1u << 20, N = 64;
+    char *big = (char *)malloc(MB + 1);
+    memset(big, 'k', MB); big[MB] = 0;
+    hwrite(SHARE, "kb", big);
+    free(big);
+    CHECK(lookup(&D, 1, "kb") == 0 && l_size == MB, "lookup kb (1 MB)");
+    uint64_t f = l_node;
+    CHECK(open_(&D, f, 0) == 0, "open kb");
+    uint64_t fh = o_fh;
+    VfsShare *sh = vfs_shares[0];
+    uint16_t u0 = r16(D.used[1] + 2);
+    for (uint32_t i = 0; i < N; i++) {   /* READ 1 MB at 0, header + body in one descriptor */
+        uint8_t h[80];
+        memset(h, 0, sizeof h);
+        uint32_t len = 80, op = READ;
+        uint64_t uq = g_unique++, z = 0;
+        memcpy(h, &len, 4); memcpy(h + 4, &op, 4); memcpy(h + 8, &uq, 8); memcpy(h + 16, &f, 8);
+        memcpy(h + 40, &fh, 8); memcpy(h + 48, &z, 8); memcpy(h + 56, &MB, 4);
+        g_put(KB_REQ + 128u * i, h, 80);
+        uint64_t a[3] = { KB_REQ + 128u * i, KB_REP, KB_REP + 16 };
+        uint32_t l[3] = { 80, 16, MB };
+        uint16_t fl[3] = { VIRTQ_DESC_F_NEXT, VIRTQ_DESC_F_NEXT | VIRTQ_DESC_F_WRITE, VIRTQ_DESC_F_WRITE };
+        for (int k = 0; k < 3; k++) {
+            uint8_t e[16];
+            uint16_t nx = (uint16_t)(3 * i + (uint32_t)k + 1);
+            memcpy(e, &a[k], 8); memcpy(e + 8, &l[k], 4); memcpy(e + 12, &fl[k], 2); memcpy(e + 14, &nx, 2);
+            g_put(D.desc[1] + 16u * (3 * i + (uint32_t)k), e, 16);
+        }
+        g16(D.avail[1] + 4 + 2u * (D.aidx[1] % D.size[1]), (uint16_t)(3 * i));
+        D.aidx[1]++;
+    }
+    g16(D.avail[1] + 2, D.aidx[1]);
+    uint64_t p0 = sh->pauses;
+    mw(&D, 0x1800 + 4, 2, 1);   /* one doorbell */
+    uint16_t done = (uint16_t)(r16(D.used[1] + 2) - u0);
+    uint32_t most = VFS_KICK_BYTES / MB + 1;
+    CHECK(done > 0 && done <= most, "one doorbell: %u of %u 1 MB reads (at most %u)", done, N, most);
+    CHECK(sh->more == 2 && sh->pauses == p0 + 1, "the rest left for vfs_poll() (more %u)", sh->more);
+    int polls = 0, over = 0;
+    while (sh->more && polls < 100) {
+        uint16_t b = r16(D.used[1] + 2);
+        vfs_poll();
+        if ((uint16_t)(r16(D.used[1] + 2) - b) > most) over++;
+        polls++;
+    }
+    done = (uint16_t)(r16(D.used[1] + 2) - u0);
+    CHECK(done == N && !sh->more && polls >= 2 && !over, "all %u done after %d polls (%u; %d over the budget)", N, polls, done, over);
+    uint8_t el[8]; uint32_t w = 0;
+    g_get(D.used[1] + 4 + 8u * ((uint16_t)(u0 + N - 1) % D.size[1]), el, 8);
+    memcpy(&w, el + 4, 4);
+    CHECK(w == 16 + MB, "the last one answered in full (%u bytes)", w);
+    D.useen[1] = r16(D.used[1] + 2);
+    CHECK(release(&D, fh, 0) == 0 && unlink_(&D, 1, "kb", 0) == 0, "kb done");
+    forget(&D, f, 1);
+
+    /* READDIR seeks: forward from the handle's place; at most VFS_SEEK_MAX walked */
+    CHECK(mkdir_(&D, 1, "many") == 0, "mkdir many");
+    uint64_t dn = l_node;
+    char hd[1100];
+    snprintf(hd, sizeof hd, "%s/many", SHARE);
+    for (int i = 0; i < 600; i++) { char n[16]; snprintf(n, sizeof n, "m%03d", i); hwrite(hd, n, "x"); }
+    CHECK(opendir_(&D, dn) == 0, "opendir many");
+    uint64_t dfh = o_fh;
+    uint8_t b[40]; uint32_t sz = 64;   /* one entry per answer */
+    uint64_t off;
+#define RD_AT(o) (memset(b, 0, 40), off = (o), memcpy(b, &dfh, 8), memcpy(b + 8, &off, 8), memcpy(b + 16, &sz, 4), \
+                  fuse(&D, READDIR, dn, b, 40))
+    CHECK(RD_AT(300) == 0 && rn > 0 && u64(rep + 8) == 301, "seek to 300 (300 walked)");
+    CHECK(RD_AT(550) == 0 && rn > 0 && u64(rep + 8) == 551, "seek on to 550: forward from 301, not from 0");
+    CHECK(RD_AT(10) == 0 && rn > 0 && u64(rep + 8) == 11, "back to 10: from the start again");
+    CHECK(RD_AT(500) == E(EINVAL), "500 from 11: more than VFS_SEEK_MAX (400) entries to walk: EINVAL");
+    CHECK(RD_AT(380) == 0 && rn > 0 && u64(rep + 8) == 381, "and the handle still works");
+#undef RD_AT
+    CHECK(release(&D, dfh, 1) == 0, "releasedir many");
+    for (int i = 0; i < 600; i++) { char n[16]; snprintf(n, sizeof n, "m%03d", i); unlink_(&D, dn, n, 0); }
+    CHECK(unlink_(&D, 1, "many", 1) == 0, "rmdir many");
+    forget(&D, dn, 1);
+}
+
 /* Review D4: on a host whose names ignore case (Windows), "Case" and
  * "CASE" must be one node. Simulated here on Linux, where they are two
  * files, by switching the host layer's flag. */
@@ -1263,6 +1352,8 @@ int main(int argc, char **argv)
 #endif
     fprintf(stderr, "-- %s\n", "test_budget_and_reserve();");
     test_budget_and_reserve();
+    fprintf(stderr, "-- %s\n", "test_kick_budget();");
+    test_kick_budget();
     fprintf(stderr, "-- %s\n", "test_ids_and_limits();");
     test_ids_and_limits();
     fprintf(stderr, "-- %s\n", "test_bad_chains();");

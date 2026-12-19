@@ -9,6 +9,7 @@
 #define VGPU_MAX_ENTRIES  16384u
 #define VGPU_QSIZE        256
 #define VGPU_CQSIZE       64
+#define VGPU_CMD_COST     4096u    /* work charged per command, besides its bytes */
 #define VGPU_DEF_W        1280u
 #define VGPU_DEF_H        800u
 #define VGPU_REQ_MIN_W    640u     /* what vgpu_request_size() asks for at least... */
@@ -183,6 +184,7 @@ static uint32_t vgpu_cmd_transfer(VirtioDev *v, const uint8_t *q)
     int ok = 1;
     for (uint32_t i = 0; i < h; i++)
         ok &= vgpu_back_read(r, off + stride * i, r->px + ((uint64_t)y + i) * stride + (uint64_t)x * 4, row);
+    vgpu.work += (uint64_t)h * row;
     vgpu.transfers++;
     return ok ? VGPU_RESP_OK_NODATA : VGPU_RESP_ERR_INVALID_PARAMETER;
 }
@@ -280,6 +282,7 @@ static void vgpu_ctrl(VirtioDev *v)
     uint8_t q[64], rsp[VGPU_HDR + 8 + 1024];      /* the longest answer: GET_EDID's */
     memset(q, 0, sizeof q);
     uint64_t qlen = vgpu.chain.rd_len;
+    vgpu.work += VGPU_CMD_COST + qlen;   /* ATTACH_BACKING reads all of it */
     uint64_t got = vio_read(v, &vgpu.chain, 0, q, sizeof q);
     uint32_t type = got >= VGPU_HDR ? vg_u32(q) : 0, rlen = VGPU_HDR, st;
     memset(rsp, 0, sizeof rsp);
@@ -336,11 +339,22 @@ static void vgpu_ctrl(VirtioDev *v)
     virtq_push(v, 0, &vgpu.chain, (uint32_t)w);
 }
 
-static void vgpu_notify(VirtioDev *v, int qi)
+/* Queue qi: what is waiting, at most VGPU_KICK_BYTES of work and one
+ * queue's worth of commands (AUD-05); the rest from vgpu_poll(). */
+static void vgpu_run(VirtioDev *v, int qi)
 {
-    for (int k = 0; k < VGPU_QSIZE; k++) {
+    vgpu.more &= ~(1u << qi);
+    vgpu.work = 0;
+    for (int k = 0;; k++) {
+        if (k == VGPU_QSIZE || vgpu.work >= VGPU_KICK_BYTES) {
+            vgpu.more |= 1u << qi;
+            vgpu.pauses++;
+            kick();   /* CPU 0 to machine_poll() soon */
+            return;
+        }
         if (virtq_pop(v, qi, &vgpu.chain) <= 0) return;
         if (qi == 0) { vgpu_ctrl(v); continue; }
+        vgpu.work += VGPU_CMD_COST;
         uint8_t q[56];
         memset(q, 0, sizeof q);
         if (vio_read(v, &vgpu.chain, 0, q, sizeof q) == sizeof q) {
@@ -350,12 +364,21 @@ static void vgpu_notify(VirtioDev *v, int qi)
         virtq_push(v, 1, &vgpu.chain, 0);
     }
 }
+static void vgpu_notify(VirtioDev *v, int qi) { if (qi == 0 || qi == 1) vgpu_run(v, qi); }
+/* From machine_poll(): the commands a long batch left. */
+void vgpu_poll(void)
+{
+    if (!vgpu.more) return;
+    for (int qi = 0; qi < 2; qi++)
+        if (vgpu.more & (1u << qi)) vgpu_run(&vgpu.v, qi);
+}
 
 static void vgpu_reset(VirtioDev *v)
 {
     (void)v;
     for (uint32_t i = 0; i < VGPU_MAX_RES; i++) if (vgpu.res[i].id) vgpu_free(&vgpu.res[i]);
     if (vgpu.so_res) display_mark_dirty(0, 0, (int)vgpu.so_w, (int)vgpu.so_h);
+    vgpu.more = 0;
     vgpu.so_res = 0; vgpu.so_w = vgpu.so_h = 0; vgpu.cur_on = 0;   /* the VGA's screen again */ vgpu.hp_on = 0; vgpu.mem_used = 0;
     vg_p32(vgpu.v.devcfg, 0);                      /* events_read */
 }
@@ -731,6 +754,7 @@ int snap_load_vgpu(SnapRd *r, int apply)
         vgpu.cur_on = con; memcpy(vgpu.cur_px, cur, sizeof vgpu.cur_px);
         vgpu.cur_x = (int32_t)cx; vgpu.cur_y = (int32_t)cy; vgpu.cur_hx = (int32_t)hx; vgpu.cur_hy = (int32_t)hy;
         display_mark_dirty(0, 0, (int)vgpu.disp_w, (int)vgpu.disp_h);
+        vgpu.more = 3;   /* commands the saved machine may have left waiting: vgpu_poll() looks */
         UNLOCK();
     }
 out:

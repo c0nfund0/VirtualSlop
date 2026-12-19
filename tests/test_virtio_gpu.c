@@ -571,6 +571,59 @@ static void test_resize(void)
     mw(0x1004, 4, 1);
 }
 
+/* AUD-05: one doorbell does at most VGPU_KICK_BYTES of copying; the
+ * rest comes from vgpu_poll() (machine_poll()), all of it, each poll
+ * bounded too. 32 whole-resource transfers of 8 MB used to be done in one
+ * doorbell (256 MB of memcpy). */
+#define BIG_AT 0x1000000u           /* the 8 MB resource's backing */
+static void test_kick_budget(void)
+{
+    const uint32_t W = 2048, H = 1024, N = 32, BYTES = W * H * 4;
+    CHECK(create(900, 2, W, H) == OK, "create 2048x1024 (8 MB)");
+    uint64_t a = BIG_AT; uint32_t l = BYTES;
+    CHECK(attach(900, 1, &a, &l) == OK, "attach 8 MB of backing");
+    uint8_t px[4] = { 1, 2, 3, 4 };
+    g_put(BIG_AT + BYTES - 4, px, 4);
+    uint16_t u0 = r16(qused[0] + 2);
+    for (uint32_t i = 0; i < N; i++) {   /* N transfers of the whole resource, posted together */
+        uint8_t b[56]; hdr(b, TRANSFER); rect(b + 24, 0, 0, W, H); p64(b + 40, 0); p32(b + 48, 900); p32(b + 52, 0);
+        g_put(REQ_AT + 64u * i, b, 56);
+        Desc ds[2] = { { REQ_AT + 64u * i, 56, VIRTQ_DESC_F_NEXT }, { REP_AT + 64u * i, 24, VIRTQ_DESC_F_WRITE } };
+        for (int k = 0; k < 2; k++) {
+            uint8_t e[16];
+            uint16_t nx = (uint16_t)(2 * i + 1);
+            memcpy(e, &ds[k].addr, 8); memcpy(e + 8, &ds[k].len, 4); memcpy(e + 12, &ds[k].flags, 2); memcpy(e + 14, &nx, 2);
+            g_put(qdesc[0] + 16u * (2 * i + (uint32_t)k), e, 16);
+        }
+        g16(qavail[0] + 4 + 2u * (aidx[0] % qsize[0]), (uint16_t)(2 * i));
+        aidx[0]++;
+    }
+    g16(qavail[0] + 2, aidx[0]);
+    uint64_t t0 = vgpu.transfers, p0 = vgpu.pauses;
+    mw(0x1800, 2, 0);   /* one doorbell */
+    uint32_t most = VGPU_KICK_BYTES / BYTES + 1, done = (uint32_t)(vgpu.transfers - t0);
+    CHECK(done > 0 && done <= most && (uint16_t)(r16(qused[0] + 2) - u0) == done,
+          "one doorbell: %u of %u 8 MB transfers (at most %u)", done, N, most);
+    CHECK(vgpu.more == 1 && vgpu.pauses == p0 + 1, "the rest left for vgpu_poll() (more %u)", vgpu.more);
+    int polls = 0, over = 0;
+    while (vgpu.more && polls < 100) {
+        uint64_t b = vgpu.transfers;
+        vgpu_poll();
+        if (vgpu.transfers - b > most) over++;
+        polls++;
+    }
+    done = (uint32_t)(vgpu.transfers - t0);
+    CHECK(done == N && !vgpu.more && polls >= 2 && !over && (uint16_t)(r16(qused[0] + 2) - u0) == N,
+          "all %u done after %d polls (%u; %d over the budget)", N, polls, done, over);
+    uint8_t r[24];
+    g_get(REP_AT + 64u * (N - 1), r, 24);
+    VgpuRes *br = NULL;
+    for (uint32_t i = 0; i < VGPU_MAX_RES; i++) if (vgpu.res[i].id == 900) br = &vgpu.res[i];
+    CHECK(u32(r) == OK && br && !memcmp(br->px + BYTES - 4, px, 4), "the last one answered OK, pixels copied");
+    useen[0] = r16(qused[0] + 2);
+    CHECK(unref(900) == OK, "unref 900");
+}
+
 static void test_unref_reset(void)
 {
     int w, h;
@@ -709,6 +762,7 @@ int main(void)
 #endif
     fprintf(stderr, "-- cursor\n");  test_cursor();
     fprintf(stderr, "-- hostile\n"); test_hostile();
+    fprintf(stderr, "-- budget\n");  test_kick_budget();
     fprintf(stderr, "-- reset\n");   test_unref_reset();
     fprintf(stderr, "-- chain\n");   test_bad_chain();
     fprintf(stderr, "-- resize\n");  test_resize();

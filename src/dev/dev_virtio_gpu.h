@@ -65,7 +65,13 @@
  *    lie in guest RAM when attached and again (gpa_ptr()) at every copy;
  *    a transfer's source range must lie within the backing's total length;
  *  - the guest's pages are only read, never kept as host pointers: guest
- *    memory can be moved or remapped by the guest between commands.
+ *    memory can be moved or remapped by the guest between commands;
+ *  - per doorbell at most VGPU_KICK_BYTES of work (bytes copied, the
+ *    request's length and VGPU_CMD_COST per command) and one queue's
+ *    worth of commands (AUD-05): a batch that passes it stops after the
+ *    command that did, and vgpu_poll() (machine_poll(), CPU 0 kicked to
+ *    it) carries on. One TRANSFER_TO_HOST_2D is not split: it copies at
+ *    most one resource, at most VGPU_MEM_BUDGET.
  * Threads: commands run on a vCPU thread under LOCK(); the windows and
  * screenshots draw through vgpu_render(), which takes LOCK() itself (both
  * platforms' locks are recursive), so a resource cannot be freed under it.
@@ -79,6 +85,7 @@
 #define VGPU_MAX_DIM      16384u
 #define VGPU_MEM_BUDGET   (256ull << 20)
 #define VGPU_CURSOR       64
+#define VGPU_KICK_BYTES   (32u << 20)   /* work per doorbell (AUD-05); the rest from vgpu_poll() */
 
 typedef struct { uint64_t addr, start; uint32_t len; } VgpuSeg;   /* start: offset in the backing */
 typedef struct {
@@ -110,12 +117,16 @@ struct vgpu_state {
     uint64_t cmds, flushes, transfers;             
     uint64_t errors;                /* answers other than OK_* */
     uint32_t last_err_cmd, last_err;
+    uint64_t work;                  /* bytes of work in this vgpu_run() */
+    uint32_t more;                  /* bit q: queue q has commands left for vgpu_poll() */
+    uint64_t pauses;                /* batches cut short by the budget */
 };
 extern struct vgpu_state vgpu;
 int vgpu_format(uint32_t fmt, VgpuRes *r);
 void vgpu_free(VgpuRes *r);
 
 enum { VGPU_REQ_NONE, VGPU_REQ_SAME, VGPU_REQ_SENT, VGPU_REQ_KEPT };
+void vgpu_poll(void);
 int vgpu_request_size(int64_t w, int64_t h, uint32_t *ow, uint32_t *oh);
 void vgpu_host_pointer(int on, int x, int y);
 void vgpu_stat(char *s, size_t n);

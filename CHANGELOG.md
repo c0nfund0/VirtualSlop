@@ -12,6 +12,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Security
+- virtio-fs, virtio-gpu and virtio-net transmit do a bounded amount of work
+  per doorbell (16 MB, 32 MB and 4 MB) and finish the rest from the
+  machine's poll, so a guest can no longer hold the device lock for
+  seconds with one queue full of large requests; a virtio-fs READDIR
+  offset ahead of the handle walks forward instead of from the start, at
+  most 1M entries (AUD-04, AUD-05, AUD-08; SECURITY.md).
+
 ## [0.2.0] - 2026-12-19
 
 ### Added

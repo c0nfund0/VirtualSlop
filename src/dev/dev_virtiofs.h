@@ -59,6 +59,14 @@
  *    read-only.
  *  - Errors are Linux errno numbers; no host path or host error text is
  *    ever sent to the guest.
+ *  - Per doorbell at most VFS_KICK_BYTES of work - bytes copied in and
+ *    out (so READ/WRITE's host I/O), VFS_REQ_COST per request, and the
+ *    directory entries a READDIR walks or READDIRPLUS looks up - and one
+ *    queue's worth of requests (AUD-04): the batch stops after the request
+ *    that passed it, and vfs_poll() (machine_poll(), CPU 0 kicked to it)
+ *    carries on. A READDIR offset behind the handle's position counts from
+ *    the start again, one ahead walks forward; either walks at most
+ *    VFS_SEEK_MAX entries (else EINVAL).
  */
 
 /* ---------------------------------------------------- host_fs contract
@@ -147,6 +155,10 @@ int vfs_name_ok(const char *name, size_t len);
 #define VFS_MAX_HANDLES 4096u       /* open files and directories */
 #endif
 #define VFS_MAX_DEPTH   128         /* directory levels below the share root */
+#define VFS_KICK_BYTES  (16u << 20) /* work per doorbell (AUD-04); the rest from vfs_poll() */
+#ifndef VFS_SEEK_MAX                /* (the tests make it small) */
+#define VFS_SEEK_MAX    (1u << 20)  /* directory entries one READDIR may walk to reach its offset */
+#endif
 
 typedef struct {
     uint32_t gen;
@@ -190,11 +202,15 @@ typedef struct {
     uint8_t *rep;                /* reply being built */
     VioChain chain;
     uint64_t nreq;
+    uint64_t work;               /* bytes of work in this vfs_run() (AUD-04) */
+    uint32_t more;               /* bit q: queue q has requests left for vfs_poll() */
+    uint64_t pauses;             /* batches cut short by the budget */
 } VfsShare;
 extern VfsShare *vfs_shares[VFS_MAX_SHARES];
 extern int vfs_nshares;
 int vfs_parse_opt(const char *arg, char *err, size_t errn);
 void virtiofs_register(void);
+void vfs_poll(void);
 void snap_save_vfs(SnapBuf *out);
 int snap_load_vfs(SnapRd *r, int apply);
 

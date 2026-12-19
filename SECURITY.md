@@ -1835,6 +1835,64 @@ are vslop's attack surface. Versions are pinned with SHA-256 in
   wrong picture: `vga_fb_render()` re-checks the mode with 64-bit arithmetic
   before reading the framebuffer. Data race, no memory hazard found.
 
+### AUD-04 - virtio-fs: no per-doorbell work budget (guest -> host DoS under the device lock)
+
+- **Severity:** Medium. **Component:** `src/dev/dev_virtiofs.c`. Found by
+  the 0.2.0 audit, docs/audit/0.2.0/ (04_findings_medium.md).
+- **Description:** `vfs_notify()` served up to `VFS_QSIZE` (1024) requests
+  per doorbell, each synchronously under the device lock, each up to 1 MB
+  of READ/WRITE host I/O or a READDIRPLUS with one `fstatat` per entry; a
+  READDIR whose offset was not the handle's position rewound the listing
+  and walked from entry 0. One MMIO write could drive about 1 GB of host
+  disk I/O and millions of syscalls, stalling every vCPU, the window and
+  the control port.
+- **Status: fixed** (2026-12-19): per doorbell at most `VFS_KICK_BYTES`
+  (16 MB) of work (bytes copied in and out, 4 KB per request, 32 bytes per
+  directory entry walked past, 512 bytes per READDIRPLUS host lookup) and
+  one queue's worth of requests; the batch stops after the request that
+  passed it, sets the queue's `more` bit and kicks CPU 0, and `vfs_poll()`
+  (a new `machine_poll()` row) carries on in order. A READDIR offset ahead
+  of the handle walks forward from where it is (no rewind); either way at
+  most `VFS_SEEK_MAX` (1M) entries per request, else EINVAL. Tested:
+  `tests/test_virtiofs.sh` (64 READs of 1 MB in one doorbell: at most 17
+  served, the rest over several polls, each bounded; forward seek, seek
+  limit), fuzz target `virtiofs` calls `vfs_poll()` after every step.
+  **Not run on WHP.**
+
+### AUD-05 - virtio-gpu: no per-doorbell byte budget (guest -> host DoS under the device lock)
+
+- **Severity:** Medium. **Component:** `src/dev/dev_virtio_gpu.c`. Found by
+  the 0.2.0 audit, docs/audit/0.2.0/ (04_findings_medium.md).
+- **Description:** `vgpu_notify()` ran up to 256 commands per doorbell
+  under the device lock; each TRANSFER_TO_HOST_2D copies up to a whole
+  resource (at most `VGPU_MEM_BUDGET`, 256 MB): up to about 64 GB of
+  memcpy for one doorbell. Memory-safe; availability only.
+- **Status: fixed** (2026-12-19): per doorbell at most `VGPU_KICK_BYTES`
+  (32 MB) of work (bytes copied, the request's length, 4 KB per command)
+  and one queue's worth of commands; the rest is continued from
+  `vgpu_poll()` (a new `machine_poll()` row, CPU 0 kicked to it), and after
+  a snapshot load it looks at both queues once. One transfer is not split,
+  so one doorbell is bounded by 32 MB plus one resource. Tested:
+  `tests/test_virtio_gpu.sh` (32 transfers of 8 MB in one doorbell: at
+  most 5, the rest over several polls, pixels copied), fuzz target
+  `virtio_gpu` calls `vgpu_poll()` after every step. **Not run on WHP.**
+
+### AUD-08 - virtio-net: transmit budget per kick about 16 times the e1000e's
+
+- **Severity:** Low. **Component:** `src/dev/dev_virtio_net.c`. Found by
+  the 0.2.0 audit, docs/audit/0.2.0/ (05_findings_low_info.md).
+- **Description:** one transmit kick ran up to `VNET_TX_PASSES` (4) passes
+  of 256 packets, each up to 64 KB: about 64 MB copied and handed to the
+  NAT under the lock, against the e1000e's `E1K_TX_WORK_MAX` of 4 MB.
+- **Status: fixed** (2026-12-19): also at most `VNET_TX_WORK_MAX` (4 MB,
+  bytes copied in plus bytes handed to the NAT) per `vnet_tx_run()`; the
+  rest stays queued with kicks off, `tx_more` set and CPU 0 kicked, and
+  `vnet_poll()` (`net_poll()`) continues, as the e1000e does. Tested:
+  `tests/test_virtio_net.sh` (a full ring of 60 KB TSO packets in one
+  kick: at most 4 MB + one packet, the rest over several polls, every byte
+  once), `make bench` (`build/bench_net -virtio`) unchanged. **Not run on
+  WHP.**
+
 ## Control-plane transports (WP-F, 2026-12-19)
 
 External review F2 (first half), S1 (rest), S2 (token echo), S9; R3-9.
