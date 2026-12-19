@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* disk_guard.c - see disk_guard.h. */
 #include "disk/disk_guard.h"
+#include "disk/drives.h"
 #include "disk/disk_vdi.h"
 
 #define DG_CHECK_NS     2000000000ull   /* -disk-reserve: look at most every 2 s ... */
@@ -57,15 +58,18 @@ static void dg_mb(char *out, size_t n, uint64_t b)
 
 void disk_guard_start(void)
 {
-    Disk *d = &hd;
-    if (!d->present || d->ro || !d->path || !g_disk_reserve || dg_in_memory(d)) return;
+    for (int k = 0; ; k++) {   /* every writable disk: -hda and -drive's (disk/drives.h) */
+    Disk *d = drive_writable(k);
+    if (!d) return;
+    if (!d->path || !g_disk_reserve || dg_in_memory(d)) continue;
     char vol[512], f[32], r[32];
     uint64_t fr = host_free_space(d->path, vol, sizeof vol);
-    if (fr == UINT64_MAX || fr >= g_disk_reserve) return;
+    if (fr == UINT64_MAX || fr >= g_disk_reserve) continue;
     dg_mb(f, sizeof f, fr); dg_mb(r, sizeof r, g_disk_reserve);
     fprintf(stderr, "vslop: note: %s has %s free, less than the %s kept free for the host (-disk-reserve);\n"
             "  the machine pauses at its first disk write until there is. Free space there, or lower -disk-reserve.\n",
             vol, f, r);
+    }
 }
 
 int disk_guard_msg(char *out, size_t n)

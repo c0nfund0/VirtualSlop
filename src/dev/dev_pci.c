@@ -10,7 +10,7 @@
 
 PciFn pci_fns[32];
 static PciFn *pci_isa;       /* the ISA bridge: PIRQ routing registers 60h-63h */
-static void (*pci_adders[16])(void);
+static void (*pci_adders[32])(void);
 static int pci_nadders;
 PciFn *pci_ide;       /* the IDE function, for dev_ata.h */
 int pci_nfns;

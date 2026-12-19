@@ -14,6 +14,7 @@ typedef struct {
     struct Vdi *vdi;   /* a VirtualBox image (disk_vdi.h), or NULL for a raw one */
     char *path;        /* the file written (a VDI chain's top image), for messages and free space */
     uint64_t fs_at, fs_bytes;   /* -disk-reserve: when free space was last looked at, bytes written since */
+    int serial;        /* the number in its serial (VSLOP-HD-0002...): 0 = 1, hd's; -drive's extras count on */
 } Disk;
 extern Disk hd, fd_user, fd, cd;
 extern Disk tools_cd;

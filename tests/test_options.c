@@ -73,6 +73,25 @@ int main(void)
     CHECK(!g_werror_stop && g_on_crash == VM_CRASH_EXIT && !g_sandbox && g_hd_bus == HD_BUS_VIRTIO && g_vinput);
     CHECK(plat_calls == 0);   /* the tables took everything */
 
+    /* -drive (disk/drives.h): FILE first or file= last, options either side, commas in names */
+    g_ndrives = 0;
+    CHECK(parse("-drive", "a.img", "--drive", "b,c.vdi,bus=virtio,ro", "-drive", "media=cdrom,bus=ide,file=x,ro.iso",
+                "-drive", "d.img,bus=sata,media=disk", (char *)NULL) == -1);
+    CHECK(g_ndrives == 4 && !strcmp(g_drives[0].file, "a.img") && g_drives[0].bus == -1 && !g_drives[0].cdrom);
+    CHECK(!strcmp(g_drives[1].file, "b,c.vdi") && g_drives[1].bus == HD_BUS_VIRTIO && g_drives[1].ro);
+    CHECK(!strcmp(g_drives[2].file, "x,ro.iso") && g_drives[2].cdrom && g_drives[2].bus == HD_BUS_IDE && !g_drives[2].ro);
+    CHECK(!strcmp(g_drives[3].file, "d.img") && g_drives[3].bus == HD_BUS_AHCI);
+    {
+        char err[200];
+        CHECK(!drive_parse("x.img,bus=scsi", err, sizeof err) && strstr(err, "bus="));
+        CHECK(!drive_parse("x.iso,media=cdrom,bus=virtio", err, sizeof err) && strstr(err, "CD"));
+        CHECK(!drive_parse("bus=ahci", err, sizeof err) && strstr(err, "no file"));
+        CHECK(!drive_parse(",ro", err, sizeof err) && strstr(err, "no file"));
+        for (int k = g_ndrives; k < DRIVE_MAX; k++) CHECK(drive_parse("more.img", err, sizeof err));
+        CHECK(!drive_parse("one-too-many.img", err, sizeof err) && strstr(err, "at most"));
+    }
+    g_ndrives = 0;
+
     /* --opt as -opt (hooks too), -ide after -ahci, -guest-tools with and without FILE */
     CHECK(parse("--ahci", "--ide", "--werror", "stop", "--fda", "f.img", "-guest-tools", (char *)NULL) == -1);
     CHECK(!g_ahci && g_werror_stop && !strcmp(vm_opts.fda, "f.img"));

@@ -24,6 +24,7 @@
 #include "disk/disk_vdi.h"
 #include "bios/bios_disk.h"
 #include "disk/disk_guard.h"
+#include "disk/drives.h"
 #include "dev/dev_pci.h"
 #include "dev/dev_ata.h"
 #include "dev/dev_ahci.h"

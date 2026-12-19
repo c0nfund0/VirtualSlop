@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* vslop_snap_dev.c - see vslop_snap_dev.h. */
+#include "disk/drives.h"
 #include "core/vslop_snap_dev.h"
 #include "bios/bios_video.h"
 #include "bios/bios_mouse.h"
@@ -64,6 +65,9 @@ int snap_load_bios(SnapRd *r, int apply)
 /* ------------------------------------------------------ save-time check */
 int snap_dev_check(void)
 {
+    if (drives_extra())
+        return snap_fail("this machine has %d extra -drive disk(s) or CD(s), which snapshots do not hold yet: "
+                         "only -hda, -cdrom and -guest-tools (or the first -drive of each kind)", drives_extra());
     for (int i = 0; i < 2; i++)
         if (!snap_ata_idle(&ata_ch[i])) return snap_fail("an IDE command is in progress; pause again in a moment");
     if (ahci.pci)

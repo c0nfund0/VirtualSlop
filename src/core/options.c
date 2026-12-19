@@ -14,6 +14,7 @@
 #include "bios/bios_disk.h"
 #include "disk/disk_vdi.h"
 #include "disk/disk_guard.h"
+#include "disk/drives.h"
 #include "dev/dev_fw.h"
 #include "dev/dev_tpm.h"
 #include "dev/dev_smbios.h"
@@ -109,6 +110,7 @@ const OptDef opts_machine[] = {
           "            (the default with -bios); -ide: on the IDE controller (default otherwise)\n"),
     OPT_F("-ide", &g_ahci, 0, NULL),
     OPT_H(vblk_option, VBLK_USAGE),                 /* -hd-bus */
+    OPT_H(drive_option, DRIVE_USAGE),               /* -drive */
     OPT_S("-vbox-snapshot", &vdi_snapshot,
           "  -hda MyVM.vbox  a VirtualBox VM's disk in its current state (snapshots included);\n"
           "            -vbox-snapshot NAME: as in that snapshot instead, writes kept in memory only\n"),
@@ -248,6 +250,6 @@ int opts_parse(int *argcp, char ***argvp, const OptPlat *p)
         if (!taken) { opts_usage(p); return 1; }
     }
     profile_finish(argc, argv);   /* -profile secure: checks the options, sets the devices */
-    if (!vm_opts.hda && !vm_opts.fda && !vm_opts.cdrom && !vm_opts.kernel && !vm_opts.bios) { opts_usage(p); return 1; }
+    if (!vm_opts.hda && !vm_opts.fda && !vm_opts.cdrom && !vm_opts.kernel && !vm_opts.bios && !g_ndrives) { opts_usage(p); return 1; }
     return -1;
 }

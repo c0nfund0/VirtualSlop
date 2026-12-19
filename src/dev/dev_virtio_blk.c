@@ -5,11 +5,23 @@
 #include "core/guest_mem.h"
 #include "disk/disk_guard.h"
 #include "disk/disk_vdi.h"
+#include "disk/drives.h"
 
 #define VBLK_HDR    16u
 #define VBLK_HELD   (-1)        /* vblk_req(): the request is held (disk_guard.h) */
 
-struct vb_state vb;
+struct vb_state vb;   /* -hda's device (00:07.0); the header's `vb` */
+/* -drive's extra virtio-blk disks (disk/drives.h), each a device of its
+ * own at DRIVE_VBLK_SLOT0 + k. The code below works on *vbc, the device
+ * an entry point (notify, reset, poll, retry) was called for; all of it
+ * runs with the device lock held. */
+static struct vb_state vbx[DRIVE_VIRTIO_MAX];
+static struct vb_state *const vb_all[1 + DRIVE_VIRTIO_MAX] = { &vb, &vbx[0], &vbx[1], &vbx[2] };
+static struct vb_state *vbc = &vb;
+#define vb (*vbc)
+#define VB_EACH(p) for (int vb_i_ = 0; vb_i_ < 1 + DRIVE_VIRTIO_MAX; vb_i_++) \
+                       for (struct vb_state *p = vb_all[vb_i_]; p; p = NULL)
+static void vb_pick(VirtioDev *v) { vbc = (struct vb_state *)(void *)v; }   /* v is the struct's first member */
 
 static void vb_p16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
 static void vb_p32(uint8_t *p, uint32_t v) { vb_p16(p, v); vb_p16(p + 2, v >> 16); }
@@ -196,7 +208,8 @@ static int64_t vblk_req(uint64_t *cost)
         }
         break;
     case VBLK_T_GET_ID: {
-        uint8_t id[20] = "VSLOP-VD-0001";
+        uint8_t id[20] = { 0 };
+        snprintf((char *)id, sizeof id, "VSLOP-VD-%04d", d->serial ? d->serial % 10000 : 1);
         uint64_t k = wlen < 20 ? wlen : 20;
         vio_write(&vb.v, c, 0, id, k);
         written += k;
@@ -248,7 +261,7 @@ out:
 }
 
 /* The machine resumes after a held write (disk_guard.h). */
-static void vblk_retry(void)
+static void vblk_retry_one(void)
 {
     if (!vb.held) return;
     vb.held = 0;
@@ -262,21 +275,28 @@ static void vblk_retry(void)
     vblk_run();
 }
 
+static void vblk_retry(void)
+{
+    VB_EACH(p) if (p->v.pci) { vbc = p; vblk_retry_one(); }
+}
+
 void vblk_poll(void)
 {
-    if (vb.more && !vb.held && !disk_hold) vblk_run();
+    VB_EACH(p) if (p->more && !p->held && !disk_hold) { vbc = p; vblk_run(); }
 }
 
 int vblk_busy(const char **why)
 {
-    if (vb.held) { *why = "a virtio-blk write is held (the host drive is full)"; return 1; }
-    if (vb.more) { *why = "virtio-blk requests are in progress"; return 1; }
+    VB_EACH(p) {
+        if (p->held) { *why = "a virtio-blk write is held (the host drive is full)"; return 1; }
+        if (p->more) { *why = "virtio-blk requests are in progress"; return 1; }
+    }
     return 0;
 }
 
 static void vblk_notify(VirtioDev *v, int q)
 {
-    (void)v;
+    vb_pick(v);
     vb.notifies++;
     if (q != 0) return;
     if (disk_hold) { vb.more = 1; return; }   /* the machine is pausing: vblk_poll() once it runs again */
@@ -284,21 +304,23 @@ static void vblk_notify(VirtioDev *v, int q)
 }
 static void vblk_dev_reset(VirtioDev *v)
 {
-    (void)v;
+    vb_pick(v);
     vb.held = 0;   /* the guest gave up on a held request */
     vb.more = 0;
 }
-static void vblk_pci_add(void) { virtio_pci_add(&vb.v); }
+static void vblk_pci_add0(void) { virtio_pci_add(&vb_all[0]->v); }
+static void vblk_pci_add1(void) { virtio_pci_add(&vb_all[1]->v); }
+static void vblk_pci_add2(void) { virtio_pci_add(&vb_all[2]->v); }
+static void vblk_pci_add3(void) { virtio_pci_add(&vb_all[3]->v); }
+static void (*const vblk_pci_adders[1 + DRIVE_VIRTIO_MAX])(void) = { vblk_pci_add0, vblk_pci_add1, vblk_pci_add2, vblk_pci_add3 };
 
-void virtio_blk_register(void)
+/* One device: k = 0 is -hda's (VBLK_SLOT), 1.. -drive's extras. */
+static void vblk_register_one(int k, Disk *d)
 {
-    Disk *d;
-    if (hd.present && hd_bus() == HD_BUS_VIRTIO) d = &hd;
-    else if (g_vblk_empty) d = &vblk_empty_disk;   /* the hard disk stays on AHCI/IDE */
-    else return;
+    vbc = vb_all[k];
     vb.disk = d;
     VirtioDev *v = &vb.v;
-    v->slot = VBLK_SLOT;
+    v->slot = k ? (uint8_t)(DRIVE_VBLK_SLOT0 + k - 1) : VBLK_SLOT;
     v->virtio_id = 2;
     v->class_rev = 0x01000001u;
     v->bar = 0;
@@ -328,7 +350,18 @@ void virtio_blk_register(void)
     v->dev_reset = vblk_dev_reset;
     virtio_register(v);
     disk_hold_register(vblk_retry);
-    pci_add_device(vblk_pci_add);
+    pci_add_device(vblk_pci_adders[k]);
+}
+
+void virtio_blk_register(void)
+{
+    if (hd.present && hd_bus() == HD_BUS_VIRTIO) vblk_register_one(0, &hd);
+    else if (g_vblk_empty) vblk_register_one(0, &vblk_empty_disk);   /* the hard disk stays on AHCI/IDE */
+    for (int k = 0; k < DRIVE_VIRTIO_MAX; k++) {
+        Disk *d = drive_virtio(k);
+        if (d) vblk_register_one(1 + k, d);
+    }
+    vbc = vb_all[0];
 }
 
 /* ---------------------------------------------------------- snapshot
@@ -337,6 +370,7 @@ void virtio_blk_register(void)
  * VSR0: a machine without the device writes it with present = 0. */
 void snap_save_vblk(SnapBuf *out)
 {
+    vbc = vb_all[0];   /* only -hda's: snapshots refuse -drive's extras (snap_dev_check()) */
     SnapBuf b = { 0 };
     int present = vb.v.pci != NULL && vb.disk != NULL;
     snap_pu8(&b, (uint8_t)present);
@@ -348,6 +382,7 @@ void snap_save_vblk(SnapBuf *out)
 }
 int snap_load_vblk(SnapRd *r, int apply)
 {
+    vbc = vb_all[0];
     uint8_t present;
     uint64_t nsec;
     int here = vb.v.pci != NULL && vb.disk != NULL;

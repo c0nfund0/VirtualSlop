@@ -46,7 +46,7 @@ static int takes_value(const char *a)
         "-display", "-close", "-kbd", "-vga", "-uuid", "-rtc", "-tpm", "-snapdir", "-share", "-control", "-serial",
         "-smp", "-accel", "-attach", "-attach-owner", "-service", "-service-timeout", "-net", "-werror",
         "-disk-reserve", "-agent-dir", "-agent-clip", "-agent-files", "-profile", "-compact", "-hd-bus", "-on-crash",
-        "-sandbox",
+        "-sandbox", "-drive",
     };
     for (size_t k = 0; k < sizeof one / sizeof one[0]; k++)
         if (!strcmp(a, one[k])) return 1;
@@ -96,6 +96,8 @@ int profile_check(int argc, char **argv, char *err, size_t errn)
         else if (!strcmp(a, "-hd-bus") && strcmp(v, "virtio"))
             REFUSE("-hd-bus %s: the hard disk is on virtio-blk (-hd-bus virtio)", v);
 #endif
+        else if (!strcmp(a, "-drive") && (strstr(v, "bus=ide") || (!strstr(v, "media=cdrom") && strstr(v, "bus=ahci"))))
+            REFUSE("-drive %s: disks are on virtio-blk, CD-ROMs on AHCI", v);
         else if (!strcmp(a, "-vga") && strcmp(v, "virtio")) REFUSE("-vga %s: the display is virtio-gpu (-vga virtio)", v);
         else if (!strcmp(a, "-net") && strcmp(v, "none")) {
             const char *o = strchr(v, ',');
@@ -131,6 +133,7 @@ void profile_finish(int argc, char **argv)
         const char *a = argv[i];
         if (a[0] == '-' && a[1] == '-') a++;
         if (!strcmp(a, "-cdrom") || !strcmp(a, "-guest-tools")) cd = 1;
+        if (!strcmp(a, "-drive") && i + 1 < argc && strstr(argv[i + 1], "media=cdrom")) cd = 1;
         if (!strcmp(a, "-control")) ctl = 1;
         if (!strcmp(a, "-serial")) ser = 1;
         if (!strcmp(a, "-guest-tools")) { if (i + 1 < argc && argv[i + 1][0] != '-') i++; }
