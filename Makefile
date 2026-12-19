@@ -62,9 +62,12 @@ MHARDEN_CF := $(if $(filter 1,$(HARDEN)),-fstack-protector-strong -D_FORTIFY_SOU
 MHARDEN_LD := $(if $(filter 1,$(HARDEN)),-Wl$(comma)--dynamicbase -Wl$(comma)--nxcompat -Wl$(comma)--high-entropy-va \
               -Wl$(comma)--image-base$(comma)0x140000000 $(MSSP))
 # The version (CHANGELOG.md; docs/RELEASING.md): src/version.h holds the
-# release number, the git commit is added when building from a checkout.
-GIT_DESC := $(shell git describe --always --dirty --abbrev=10 2>/dev/null)
-VERSION_CF := $(if $(GIT_DESC),-DVSLOP_GIT='"$(GIT_DESC)"')
+# release number; tools/version_info.sh writes the commit (git describe),
+# the build date and the VERSIONINFO values into $(B)/gen/vslop_build.h,
+# rewritten only when they change. Only the files that print the version
+# see it (VERSION_CF), so a new commit rebuilds those and nothing else.
+VER_H := $(shell sh tools/version_info.sh $(B)/gen/vslop_build.h)
+VERSION_CF := -DVSLOP_BUILD_INFO -I$(B)/gen
 WINDRES := x86_64-w64-mingw32-windres
 # MinGW-w64 ships the WHP header in lowercase; src/vslop.c includes it the way
 # the Windows SDK spells it, so give the cross-compiler a correctly-cased alias.
@@ -146,9 +149,8 @@ WIN_FLAGS := $(CFLAGS) $(MHARDEN_CF) -Isrc $(MTPM_CFLAGS) -I$(B)/whp-shim
 flagstamp = $(shell mkdir -p $(dir $(1)) && { [ -f $(1) ] && [ "$$(cat $(1))" = "$(2)" ] || echo "$(2)" > $(1); } && echo $(1))
 LNX_STAMP := $(call flagstamp,$(B)/obj/linux/flags,$(CC) $(LNX_FLAGS))
 WIN_STAMP := $(call flagstamp,$(B)/obj/win/flags,$(MINGW) $(WIN_FLAGS))
-# The commit goes only into the objects that print it, so a new commit
-# rebuilds those and nothing else.
-VER_STAMP := $(call flagstamp,$(B)/obj/version,$(GIT_DESC))
+# The commit goes only into the objects that print it.
+VER_STAMP := $(VER_H)
 $(B)/obj/linux/vslop_kvm.o $(B)/obj/win/vslop.o: $(VER_STAMP) src/version.h
 $(B)/obj/linux/vslop_kvm.o: LNX_FLAGS += $(VERSION_CF)
 $(B)/obj/win/vslop.o: WIN_FLAGS += $(VERSION_CF)
@@ -194,8 +196,8 @@ windows: | $(B)
 	 else echo "MinGW-w64 not found: skipping $(B)/vslop.exe"; fi
 
 # vslop.exe's manifest: UTF-8 process code page (paths from -config files)
-$(B)/vslop_res.o: src/vslop.rc src/vslop.manifest | $(B)
-	$(WINDRES) src/vslop.rc -O coff -o $@
+$(B)/vslop_res.o: src/vslop.rc src/vslop.manifest src/versioninfo.rc src/version.h $(VER_H) | $(B)
+	$(WINDRES) -Isrc $(VERSION_CF) src/vslop.rc -O coff -o $@
 
 # MinGW-w64 ships the WHP headers in lowercase; vslop.c includes them the
 # way the Windows SDK spells them.
@@ -205,13 +207,13 @@ $(B)/whp-shim/WinHvPlatform.h:
 	ln -sf $(dir $(WHPHDR))winhvemulation.h $(B)/whp-shim/WinHvEmulation.h
 
 $(B)/vslop.exe: $(WIN_OBJS) $(MTPM_A) $(WIN_RUST_A) $(RUST_STAMP) $(B)/vslop_res.o | $(B)
-	$(MINGW) $(CFLAGS) $(MHARDEN_CF) -o $@ $(WIN_OBJS) $(WIN_RUST_A) $(B)/vslop_res.o $(MTPM_LIBS) $(MHARDEN_LD) -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lshell32 -lole32 -lwinmm -lws2_32 -liphlpapi -lbcrypt -lmfuuid
+	$(MINGW) $(CFLAGS) $(MHARDEN_CF) -o $@ $(WIN_OBJS) $(WIN_RUST_A) $(B)/vslop_res.o $(MTPM_LIBS) $(MHARDEN_LD) -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lshell32 -lole32 -lcomdlg32 -lwinmm -lws2_32 -liphlpapi -lbcrypt -lmfuuid
 	@$(if $(MTPM),echo "$@: with TPM 2.0 (OpenSSL + libtpms from $(MINGW_TPM_DIR))",echo "$@: without TPM (see tools/build_mingw_tpm.sh)")
 
 # The VM manager (Windows GUI): plain Win32 + common controls; dialogs and
 # manifest in src/manager.rc
-$(B)/manager_res.o: src/manager.rc src/manager_res.h src/manager.manifest | $(B)
-	$(WINDRES) -Isrc src/manager.rc -O coff -o $@
+$(B)/manager_res.o: src/manager.rc src/manager_res.h src/manager.manifest src/versioninfo.rc src/version.h $(VER_H) | $(B)
+	$(WINDRES) -Isrc $(VERSION_CF) src/manager.rc -O coff -o $@
 $(B)/vslop-manager.exe: src/manager_win.c src/manager_core.h src/manager_res.h src/core/vslop_config.c src/core/vslop_config.h src/attach.h src/attach_view_win.h src/version.h $(VER_STAMP) $(B)/manager_res.o | $(B)
 	$(MINGW) $(CFLAGS) $(MHARDEN_CF) $(VERSION_CF) -Isrc -municode -mwindows -o $@ src/manager_win.c src/core/vslop_config.c $(B)/manager_res.o $(MHARDEN_LD) -lcomctl32 -lcomdlg32 -lshell32 -lole32 -lws2_32 -lbcrypt -lgdi32 -luser32
 
@@ -273,6 +275,8 @@ test: all
 	./tests/test_sandbox.sh
 	./tests/test_attach.sh
 	./tests/test_close.sh
+	./tests/test_vmwin.sh
+	./tests/test_version.sh
 	./tests/test_guest_tools.sh
 	./tests/test_tpm.sh
 	./tests/test_tpm_ppi.sh

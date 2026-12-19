@@ -50,11 +50,66 @@ Contents:
        build\vslop -fda build\bootdemo.img
 
    A window opens, prints "vslop test OK" and echoes what you type.
-   F11 resets, F12 releases the mouse, clicking the window captures it.
-   Ctrl+Shift+V types the Windows clipboard's text into the guest (US layout; `-kbd fi` for a guest set to Finnish/Swedish).
+   Clicking the window captures the mouse; Right Ctrl releases it. The
+   menus and keys are under "The VM window" below.
    Text mode is drawn with vslop's own VGA font (the same pixels as on Linux
    and in screenshots); `-gditext` draws it with Windows' Consolas font
    instead, as earlier versions did.
+
+#### The VM window
+
+The title says which VM this is (`NAME - vslop`: the folder of a
+vslop-manager VM's `vm.cfg`, or the `-config` file's, or the disk's name)
+and what is going on: `Paused`, `CRASHED: why`, a held disk write, a
+shutdown under way, `mouse captured (Right Ctrl releases)`, and for a few
+seconds what a command did (a screenshot saved and where); `[REC]` in
+front while the screen is recorded. Nothing is drawn over the picture.
+
+**Every key goes to the guest** - F11, F12, Alt, Alt+F4, F10, Ctrl+Shift+V
+- except the **host key, Right Ctrl** (as VirtualBox's default). Pressed
+and let go alone it releases a captured mouse; held down, the next key is
+one of the window's commands, and neither key reaches the guest:
+
+| Right Ctrl + | Does |
+|---|---|
+| R | Reset the machine - asks first (Reset / Cancel, Cancel the default) |
+| P | Pause / resume |
+| H | Press the power button: the guest shuts itself down |
+| Q | Close the window, as its X (the close dialog below) |
+| Del | Send Ctrl+Alt+Del (Windows keeps the real one for itself) |
+| V | Type the clipboard's text into the guest (the `-kbd` layout) |
+| K | Switch that layout between US and Finnish/Swedish |
+| F | Full screen on / off (no frame, no menu bar) |
+| A | Fit the window to the guest's screen again |
+| E | Save a screenshot (PNG, into the capture folder: "Screenshots and recording") |
+| C | Start / stop recording the screen and sound (the same folder) |
+| T | Save a snapshot (pauses, saves, resumes) |
+| Home | Open the menu - the only way to it in full screen |
+
+Alt and F10 do not open the window's menu (DOS and Windows programs use
+them); Right Ctrl+Home or the mouse do. A laptop with no Right Ctrl: use
+the menus.
+
+The menu bar:
+
+- **Machine**: Pause, Reset... (asks), Press the power button, Power off...
+  (asks: like pulling the plug), Save snapshot / Load snapshot... (into and
+  from the `-snapdir` folder, default the working folder; loading asks, and
+  reminds that disk contents are not part of a snapshot), Close... (the
+  close dialog).
+- **Input**: Send Ctrl+Alt+Del, Type the clipboard's text, the typing
+  layout (US or Finnish/Swedish, as `-kbd`), Release the mouse.
+- **Devices**: Send files to the guest..., Open received files (both need
+  `-agent`, the guest agent).
+- **View**: Full screen, Fit the window to the guest screen, Save a
+  screenshot, Start recording / Stop recording ("Screenshots and
+  recording").
+- **Help**: Keyboard shortcuts, Project website, About vslop (the exact
+  version and build date, the features it was built with, the licence).
+
+The menus only use what can change while a VM runs; CD/DVD and network
+changes at run time are not there yet. In the window's crashed state
+(`-on-crash stop`) Reset asks too, and is the way on.
 
 #### Closing the window
 
@@ -145,8 +200,12 @@ Needs `gcc`, `make` and read/write access to `/dev/kvm`.
     build/vslop -fda tests/bootdemo.img
 
 With SDL2 (optional, see below) and a desktop, a window opens like the
-Windows one: the same picture, F11 resets, F12 releases the mouse, a click
-captures it, Ctrl+Shift+V types the clipboard's text. Closing it presses
+Windows one: the same picture and the same host key (Right Ctrl, see "The
+VM window" below), but no menu bar: Right Ctrl+Home lists the keys on the
+terminal, and Right Ctrl+R resets only when pressed twice within 5 s (the
+title asks). No snapshots from this window: the control port does those;
+Right Ctrl+E saves a screenshot and Right Ctrl+C starts or stops a
+recording, as on Windows. Closing it presses
 the guest's power button (the title then says "shutting down"); closing it
 again turns the VM off at once (`-close poweroff`: at once the first time,
 `-close shutdown`: the power button every time). There is no "background"
@@ -179,10 +238,18 @@ build/vslop build/*.exe` shows what a built file has (`--msvc` for the
 MSVC build's CFG and CET); `tests/test_hardening.sh` checks it in `make
 test`.
 
-`vslop -version` prints the version (`src/version.h`, plus the git commit
-for a build from a checkout) and, on a second line, what the build was
-linked with: `features: tpm sdl` (`tpm`: libtpms, so `-tpm` works; `sdl`:
-the Linux window); it is also in the help text and the window titles. Changes are listed in [CHANGELOG.md](../CHANGELOG.md); how a release
+`vslop -version` prints the version: the release number (`src/version.h`)
+and, for a build from a checkout, which commit it is - `0.1.0
+(v0.1.0-113-g2373ce10c0)` is 113 commits after 0.1.0, at commit
+2373ce10c0, with `-dirty` when the tree had uncommitted changes (until the
+first tag exists the count starts at the commit that set the number). A
+second line says what the build was linked with: `features: tpm sdl`
+(`tpm`: libtpms, so `-tpm` works; `sdl`: the Linux window); a third the
+build date, `built: 2026-12-19`. The same is in the help text, the VM
+window's Help > About, vslop-manager's title, and on Windows in
+Explorer's Properties > Details of `vslop.exe` and `vslop-manager.exe`
+(the file's version is X.Y.Z.N, N the commit count).
+`tools/version_info.sh` (build.bat on Windows) works it out. Changes are listed in [CHANGELOG.md](../CHANGELOG.md); how a release
 is made, in [docs/RELEASING.md](RELEASING.md).
 
 ## Usage
@@ -215,7 +282,7 @@ to turn each off.
   guest: `reg add HKLM\System\CurrentControlSet\Control\TimeZoneInformation
   /v RealTimeIsUniversal /t REG_DWORD /d 1` and restart.
 - **The keyboard layout for typed text is Finnish/Swedish** (`-kbd fi`):
-  Ctrl+Shift+V and the control port's `keys`. `-kbd us` for a guest set to
+  Right Ctrl+V in the window and the control port's `keys`. `-kbd us` for a guest set to
   the US layout.
 - **A TPM comes with UEFI and a disk**: with `-bios` and `-hda` and no
   `-tpm`, the TPM's state is kept next to the disk in the disk's name +
@@ -245,7 +312,7 @@ to turn each off.
 | `-net user,host` | The same, and the guest may reach this host: 10.0.2.2 is the host's 127.0.0.1 (what `-net user` did before 2026-12-18, and QEMU's default). Only for a guest that needs it, such as the stable development instance that drives `vslop_mgr.py` (see below). In `-config`: `net = user,host`; in vslop-manager: Settings, "Guest can reach this computer". `,nohost`, the old way to ask for today's default, is still accepted and changes nothing |
 | `-net user,restrict=internet` | The public internet only: also refuses the LAN (10/8, 172.16/12, 192.168/16: router, NAS, printers), link-local 169.254/16 (a cloud host's metadata service at 169.254.169.254), carrier-grade NAT 100.64/10, 192.0.0/24 and 198.18/15. DNS through 10.0.2.3 still works. Combines with `host`. vslop-manager: "Block the local network (internet only)". The NAT carries no IPv6, so there are no IPv6 ranges to block |
 | `-net user,model=e1000e` | the Intel e1000e instead of virtio-net, the default since 2026-12-18 (combines with the options above). virtio-net has far fewer VM exits per packet and 64 KB TCP packets both ways; Linux has its driver, Windows needs NetKVM from the guest tools disc (`-guest-tools`) - use `model=e1000e` for a Windows guest without it, or for Windows setup |
-| `-kbd fi\|us` | The guest's keyboard layout, for text typed into it (Ctrl+Shift+V, the control port's `keys`): Finnish/Swedish (default since 2026-12-19) or US. `-keys` on the Linux build always types US key words |
+| `-kbd fi\|us` | The guest's keyboard layout, for text typed into it (Right Ctrl+V in the window, the control port's `keys`): Finnish/Swedish (default since 2026-12-19) or US. `-keys` on the Linux build always types US key words |
 | `-rtc utc\|local` | The guest's hardware clock: UTC (default since 2026-12-19, as Linux expects) or the host's local time (`local`: **Windows guests need it**, or Windows' RealTimeIsUniversal; see "Defaults" above) |
 | `-agent [on\|off]` | The guest agent's port (virtio-serial at PCI 00:06.0, 1AF4:1043): clipboard and files with `vslop-agent` in the guest. On by default since 2026-12-19 (before: only with `-guest-tools`); `-agent off` or `-noagent`: no port; under `-profile secure` only with `-agent`. See "Clipboard and files with the guest" |
 | `-usb`     | USB 3 controller with a tablet and keyboard: once the guest has a USB driver, the pointer follows the host's without capture |
@@ -267,7 +334,7 @@ to turn each off.
 | `-create`  | Make a blank disk image and exit |
 | `-compact IMAGE` | Give the host drive back the space a disk image does not need, then exit (see "Disk space" below). The VM must not be running |
 | `-werror stop\|report` | When the host refuses a disk write (its drive is full, or another error): `stop` (default) holds the write and pauses the machine until it can be done - the guest never sees an error; `report` gives the guest a disk error, as a real disk would |
-| `-on-crash stop\|exit` | When the hypervisor fails or the guest does something vslop cannot handle (an exit it does not know, an instruction the hypervisor cannot emulate on a device's memory): `stop` keeps vslop running with every CPU stopped and the reason kept, so the control port, the window (title "CRASHED", F11 resets) and `-attach` stay up - see "A crashed machine" below; `exit` ends vslop with the message, as before. Default: `stop` with `-control`, a window, `-attach` or `-service`, else `exit` (scripted runs). vslop-manager: Settings, "On a crash" |
+| `-on-crash stop\|exit` | When the hypervisor fails or the guest does something vslop cannot handle (an exit it does not know, an instruction the hypervisor cannot emulate on a device's memory): `stop` keeps vslop running with every CPU stopped and the reason kept, so the control port, the window (title "CRASHED"; Machine > Reset or Right Ctrl+R resets) and `-attach` stay up - see "A crashed machine" below; `exit` ends vslop with the message, as before. Default: `stop` with `-control`, a window, `-attach` or `-service`, else `exit` (scripted runs). vslop-manager: Settings, "On a crash" |
 | `-disk-reserve MB` | Pause the machine (as `-werror stop`) before a disk write when the hard disk image's host drive has less than MB free; resumes by itself once there is space again. Default 2048; 0 turns it off |
 | `-nofast`  | Answer every BIOS call in the host (slower; for comparison) |
 | `-accel`   | Hypervisor: `whp` on Windows, `kvm` on Linux. Each build has only its own, and uses it by default |
@@ -347,16 +414,16 @@ an `audio:` line (frames played and dropped, the DAC's volume). In
 
 ### Screenshots and recording
 
-    vslop -config "%USERPROFILE%\vslop VMs\My VM\vm.cfg"     (window menu: Take screenshot, Start recording)
+    vslop -config "%USERPROFILE%\vslop VMs\My VM\vm.cfg"     (View > Save a screenshot, Start recording)
     vslop -audio -bios OVMF.fd -hda disk.vdi -record demo.mp4,fps=30
     python3 tools/vslop_ctl.py pipe:myvm none screenshot
     python3 tools/vslop_ctl.py pipe:myvm none record start
     python3 tools/vslop_ctl.py pipe:myvm none record stop
 
-**Where.** The vslop.exe window's menu (click the icon at the top left, or
-Alt+Space): "Take screenshot" and "Start recording (screen and sound)" /
-"Stop recording". The title bar shows "[REC]" while a recording runs and
-the saved file's name for 5 seconds. vslop-manager: **Screenshot** and
+**Where.** The VM window's View menu: "Save a screenshot" (Right Ctrl+E)
+and "Start recording (screen and sound)" / "Stop recording" (Right
+Ctrl+C); the Linux SDL window has the same keys. The title shows "[REC]"
+while a recording runs and the saved file's name for 5 seconds. vslop-manager: **Screenshot** and
 **Record** / **Stop recording** for the selected running VM (through its
 control pipe); its State column says "running, recording" and the status
 line shows the file. Scripts: the control port's commands below.
@@ -1002,7 +1069,7 @@ ends (`-on-crash stop`, the default with `-control`): every CPU stops where
 it is and the machine is "crashed". `stat`'s first line says
 `crashed: REASON`; `regs`, `read`, `text`, `screen`, `gdb` (reading) and
 `snapshot save` (no `pause` needed) work on the stopped machine; `resume`
-and `snapshot load` are refused; `reset` (or F11 in the window) starts it
+and `snapshot load` are refused; `reset` (or Machine > Reset in the window) starts it
 afresh and `poweroff` ends vslop with a nonzero exit code (Windows 1,
 Linux 2, as the old exit). The window's title says `CRASHED: REASON`.
 Errors before the guest starts (options, files, creating the VM) still end
@@ -1205,7 +1272,7 @@ Notes:
   layout ("'g' packet reply is too long").
 - x87/SSE registers read as zero. Writable: the general registers, RIP and
   EFLAGS.
-- A guest reset (F11, `reset`) clears memory and with it the software
+- A guest reset (Machine > Reset, `reset`) clears memory and with it the software
   breakpoints; continue once more for gdb to put them back.
 - On Windows (WHP), `break` uses one of the four debug registers while one
   is free (shared with `hbreak` and watchpoints, which take precedence) and

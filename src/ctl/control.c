@@ -421,7 +421,7 @@ static const char CTL_HELP[] =
     "                         pgup pgdn insert delete capslock ... (press = down then up, the default)\n"
     "  mouse X Y [BUTTONS [WHEEL]]  pointer to pixel X,Y of the screen; BUTTONS bit 0 left, 1 right,\n"
     "                         2 middle; virtio or USB tablet (-virtio-input, -usb), else PS/2 (relative, DOS)\n"
-    "  reset                  reset the machine (F11)\n"
+    "  reset                  reset the machine (the window's Machine > Reset)\n"
     "  poweroff               switch the machine off now, as pulling the plug: vslop exits\n"
     "  shutdown [SECONDS]     press the ACPI power button: the guest OS shuts down (if it is set to);\n"
     "                         with SECONDS (1-3600), switch the machine off then if it has not\n"
@@ -691,19 +691,31 @@ static void ctl_cmd_stat(CtlConn *c)
     free(o.p);
 }
 
-static void ctl_cmd_pause(CtlConn *c, int on)
+/* Pause or resume without waiting for the CPUs to stop: the control
+ * port's pause/resume and the window's Machine > Pause (vslop.c,
+ * ui_sdl.h; any thread, the lock not held). CTL_PAUSE_CRASHED: refused,
+ * the machine crashed. Else 1 if it was paused before, 0 if not;
+ * *held: a held disk write was being retried (resume). */
+int ctl_pause_set(int on, int *held)
 {
     LOCK();
-    if (!on && vm_crashed) {
-        UNLOCK();
-        ctl_reply(c, "ERR crashed: %s (reset or poweroff; snapshot save, regs, read and screen work)", vm_crash_reason());
-        return;
-    }
-    int was = ctl_paused, held = disk_hold;
+    if (!on && vm_crashed) { UNLOCK(); return CTL_PAUSE_CRASHED; }
+    int was = ctl_paused;
+    if (held) *held = disk_hold != 0;
     ctl_paused = on;
     if (!on) disk_guard_resume();   /* a held disk write: try it again now */
     UNLOCK();
     ctl_plat_kick(1);
+    return was;
+}
+
+static void ctl_cmd_pause(CtlConn *c, int on)
+{
+    int held = 0, was = ctl_pause_set(on, &held);
+    if (was == CTL_PAUSE_CRASHED) {
+        ctl_reply(c, "ERR crashed: %s (reset or poweroff; snapshot save, regs, read and screen work)", vm_crash_reason());
+        return;
+    }
     if (!on && held) { ctl_reply(c, "OK resuming: retrying the held disk write (stat says if it is still held)"); return; }
     if (!on) { ctl_reply(c, was ? "OK resumed" : "OK was not paused"); return; }
     for (int ms = 0; ms < CTL_WAIT_MS; ms += 10) {
@@ -749,6 +761,46 @@ static int ctl_snap_cpu_all(int op)
  * a snapshot (src/core/vslop_snap_dev.c). Not while gdb is attached.
  * NAME, not a path (fixes bench report 2026-12-17 18:13, security): see
  * src/core/vslop_snap.c's snap_name_ok()/snap_path() and g_snapdir (-snapdir DIR). */
+/* The snapshot itself, for the control port and the window's Machine
+ * menu (vslop.c; not a vCPU's thread: it waits for them). NAME (n bytes)
+ * as snap_path() takes it. 1 = done; *msg (msgn bytes) the reply's text
+ * after OK/ERR. */
+int ctl_snapshot(int load, const char *a, size_t an, char *msg, size_t msgn)
+{
+    const char *what = load ? "load" : "save";
+#define CTL_SNAP_ERR(...) do { snprintf(msg, msgn, __VA_ARGS__); return 0; } while (0)
+    if (load && vm_crashed) CTL_SNAP_ERR("snapshot load: the machine crashed; reset it first");
+    if (!ctl_paused && !vm_crashed) CTL_SNAP_ERR("snapshot %s: pause the machine first", what);
+    if (gdb_session_on()) CTL_SNAP_ERR("snapshot %s: not while gdb is attached", what);
+    char path[768];
+    if (!snap_path(a, an, path, sizeof path))
+        CTL_SNAP_ERR("snapshot %s: NAME must be a bare file name (no / \\ : , not . or .., not empty, "
+                     "not a Windows device name, not ending in . or space)", what);
+    if (!load) {
+        if (snap_exists(path)) CTL_SNAP_ERR("snapshot save: %.*s already exists", (int)an, a);
+        if (!ctl_snap_cpu_all(1)) CTL_SNAP_ERR("snapshot save: a CPU did not give its state");
+        if (!snap_save_ex(path, ctl_snap_cpus)) CTL_SNAP_ERR("snapshot save: %s", snap_err);
+        snprintf(msg, msgn, "snapshot saved");
+        return 1;
+    }
+    uint8_t *buf = NULL; size_t n = 0;
+    if (!snap_read(path, &buf, &n)) CTL_SNAP_ERR("snapshot load: %.*s: %s", (int)an, a, snap_err);
+    if (!ctl_snap_cpus) ctl_snap_cpus = (CpuState *)calloc(64, sizeof *ctl_snap_cpus);
+    if (!ctl_snap_cpus) { free(buf); CTL_SNAP_ERR("snapshot load: out of memory"); }
+    LOCK();
+    snap_err[0] = 0;
+    int ok = snap_apply_ex(buf, n, 0, NULL);           /* check everything: nothing changes if refused */
+    int applied = ok && snap_apply_ex(buf, n, 1, ctl_snap_cpus);
+    UNLOCK();
+    free(buf);
+    if (!ok) CTL_SNAP_ERR("snapshot load: %s", snap_err);
+    if (!applied) CTL_SNAP_ERR("snapshot load: %s (the machine is now partly loaded: reset it)", snap_err);
+    if (!ctl_snap_cpu_all(2)) CTL_SNAP_ERR("snapshot load: a CPU refused its state (the machine is now partly loaded: reset it)");
+#undef CTL_SNAP_ERR
+    snprintf(msg, msgn, "snapshot loaded (paused; resume to run)");
+    return 1;
+}
+
 static void ctl_cmd_snapshot(CtlConn *c, const char *p)
 {
     size_t wn, an, xn;
@@ -757,38 +809,9 @@ static void ctl_cmd_snapshot(CtlConn *c, const char *p)
     ctl_word(&p, &xn);
     int load = ctl_is(w, wn, "load");
     if ((!ctl_is(w, wn, "save") && !load) || !an || xn) { ctl_reply(c, "ERR snapshot save|load NAME"); return; }
-    const char *what = load ? "load" : "save";
-    if (load && vm_crashed) { ctl_reply(c, "ERR snapshot load: the machine crashed; reset it first"); return; }
-    if (!ctl_paused && !vm_crashed) { ctl_reply(c, "ERR snapshot %s: pause the machine first", what); return; }
-    if (gdb_session_on()) { ctl_reply(c, "ERR snapshot %s: not while gdb is attached", what); return; }
-    char path[768];
-    if (!snap_path(a, an, path, sizeof path)) {
-        ctl_reply(c, "ERR snapshot %s: NAME must be a bare file name (no / \\ : , not . or .., not empty, "
-                     "not a Windows device name, not ending in . or space)", what);
-        return;
-    }
-    if (!load) {
-        if (snap_exists(path)) { ctl_reply(c, "ERR snapshot save: %.*s already exists", (int)an, a); return; }
-        if (!ctl_snap_cpu_all(1)) { ctl_reply(c, "ERR snapshot save: a CPU did not give its state"); return; }
-        int ok = snap_save_ex(path, ctl_snap_cpus);
-        if (ok) ctl_reply(c, "OK snapshot saved");
-        else ctl_reply(c, "ERR snapshot save: %s", snap_err);
-        return;
-    }
-    uint8_t *buf = NULL; size_t n = 0;
-    if (!snap_read(path, &buf, &n)) { ctl_reply(c, "ERR snapshot load: %.*s: %s", (int)an, a, snap_err); return; }
-    if (!ctl_snap_cpus) ctl_snap_cpus = (CpuState *)calloc(64, sizeof *ctl_snap_cpus);
-    if (!ctl_snap_cpus) { free(buf); ctl_reply(c, "ERR snapshot load: out of memory"); return; }
-    LOCK();
-    snap_err[0] = 0;
-    int ok = snap_apply_ex(buf, n, 0, NULL);           /* check everything: nothing changes if refused */
-    int applied = ok && snap_apply_ex(buf, n, 1, ctl_snap_cpus);
-    UNLOCK();
-    free(buf);
-    if (!ok) { ctl_reply(c, "ERR snapshot load: %s", snap_err); return; }
-    if (!applied) { ctl_reply(c, "ERR snapshot load: %s (the machine is now partly loaded: reset it)", snap_err); return; }
-    if (!ctl_snap_cpu_all(2)) { ctl_reply(c, "ERR snapshot load: a CPU refused its state (the machine is now partly loaded: reset it)"); return; }
-    ctl_reply(c, "OK snapshot loaded (paused; resume to run)");
+    char msg[700];
+    int ok = ctl_snapshot(load, a, an, msg, sizeof msg);
+    ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
 }
 
 static void ctl_cmd_debug(CtlConn *c, const char *p)

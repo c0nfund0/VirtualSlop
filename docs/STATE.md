@@ -174,7 +174,7 @@ Run on Windows + WHP (owner-run, 2026-12-15/16):
   APIC on. Seven Windows-only bugs were fixed on the way (docs/WHP_VERIFY.md
   item 5); `VSLOP_DEBUG=intr` and `VSLOP_DEBUG=xhci` trace interrupts and USB;
   `VSLOP_DEBUG=keys` logs where each key went and USB suspends, for long runs.
-  Window keys: F11 reset, F12 release mouse, Ctrl+Shift+V types the clipboard (`-kbd fi`: Finnish/Swedish guest layout, also for the control port's `keys`); Ctrl+Shift+K switches that layout at run time (also the title-bar menu on Windows and the control port's `kbd us|fi`; title shows it; run on WHP 2026-12-17).
+  Window keys (until 2026-12-19; now the host key, below): F11 reset, F12 release mouse, Ctrl+Shift+V types the clipboard (`-kbd fi`: Finnish/Swedish guest layout, also for the control port's `keys`); Ctrl+Shift+K switches that layout at run time (also the title-bar menu on Windows and the control port's `kbd us|fi`; title shows it; run on WHP 2026-12-17).
 - Windows 11 23H2 installer ISO (`-bios OVMF.fd -m 8192 -smp 2 -usb -net user
   -tpm FILE`, 2026-12-16): setup starts, mouse and keyboard work, and its
   hardware check passes with vslop's TPM, no bypasses (LabConfig was not
@@ -797,6 +797,35 @@ Device status in one line each (Linux/KVM):
   2026-12-18): the hardened MinGW vslop.exe boots Linux `-kernel -smp 2`
   to a shell (2 CPUs). **Not compiled:** the MSVC flags (`/sdl` turns
   some warnings into errors; CI will tell).
+- VM window menus, host key, build identity (2026-12-19, owner: "F11
+  reset is a little dangerous", hotkeys under a help menu, "the version is
+  always 0.1.0"). Windows: a menu bar (src/vmwin_win.h: Machine, Input,
+  Devices, View, Help, and a greyed "Host key: Right Ctrl" at the right);
+  Reset and Power off ask (task dialog, Cancel the default; close_win.h's
+  own dialog without comctl32 6). The host key, Right Ctrl, in both
+  windows (src/ui_vmwin.h, shared with src/ui_sdl.h): every other key goes
+  to the guest (F11, F12, Alt, Ctrl+Shift+V); Right Ctrl alone releases
+  the mouse; chords R P H Q Del V K F A E T Home. The SDL window has no
+  menu: Right Ctrl+R resets on a second press within 5 s (title asks),
+  Home lists the keys on the terminal, snapshots and screenshots stay with
+  the control port (CPU 0's thread runs that window; the sandbox limits
+  where it may write). Title: `NAME - vslop` + state (ui_title()); no line
+  below the picture (owner: the top is enough). The control port's pause
+  and snapshot became `ctl_pause_set()` / `ctl_snapshot()` for the window.
+  Version: tools/version_info.sh / build.bat write build/gen/vslop_build.h
+  (git describe, or `v0.1.0-N-gHASH` counted from the commit that set
+  the number - there is no tag yet; build date; VERSIONINFO values);
+  `-version` has a third line `built: DATE`; src/versioninfo.rc gives
+  vslop.exe and vslop-manager.exe a VERSIONINFO. Tests:
+  tests/test_vmwin.sh (ui_vmwin.h natively; vmwin_win.h on a stand-in
+  window under Wine: menus, routing, the confirm's buttons, host key, F11/
+  F12/Alt to the guest, full screen; pictures in build/vmwin-shots/),
+  tests/test_display.sh (SDL dummy driver: F11/F12/Ctrl+Shift+V reach the
+  guest's keyboard queue, Right Ctrl+R twice resets, +P, +Del, +V),
+  tests/test_version.sh. **Never run on WHP:** the real window's menus,
+  dialogs, full screen, snapshot/screenshot/send-files from the menu (the
+  file dialog under the sandbox's mitigations), F11 inside a Windows guest,
+  the MSVC build's rc with the generated header.
 - Crashed state (2026-12-19, WP-G, branch wp-g-exits; SEC-009): what
   the guest or a failing hypervisor call can cause during the run no
   longer ends vslop. `crash()` in each platform file (unknown exits, KVM
@@ -807,7 +836,7 @@ Device status in one line each (Linux/KVM):
   (`src/core/vm_crash.c`) and every CPU parks (`ctl_held()` in
   control.c). Control port: `stat` "crashed: REASON", regs/read/text/
   screen/snapshot save work, resume/snapshot load refused, `reset` (or
-  F11) makes a fresh VM (`machine_reset()` clears it), `poweroff` exits
+  the window's Machine > Reset, F11 before 2026-12-19) makes a fresh VM (`machine_reset()` clears it), `poweroff` exits
   nonzero (Windows 1, Linux 2). Window titles say CRASHED. `-on-crash
   stop|exit` (config `on-crash`, vslop_mgr.py): default stop with
   -control/window/-attach/-service, else exit (batch runs keep the old
@@ -908,8 +937,8 @@ Device status in one line each (Linux/KVM):
 - Screenshots and recording (2026-12-19, `src/host/host_record.c`,
   `rec_avi.c`, `jpeg_enc.c`, `rec_mf_win.c`, `src/core/capture.c`):
   control port `screenshot [NAME]` and `record start|stop|status`,
-  `-record FILE[,fps=N][,size=WxH]`, `-capture-dir`; vslop.exe's window
-  menu items and "[REC]" title mark; vslop-manager's Screenshot / Record
+  `-record FILE[,fps=N][,size=WxH]`, `-capture-dir`; the VM window's View
+  menu items / Right Ctrl+E and +C (Windows and SDL) and "[REC]" title mark; vslop-manager's Screenshot / Record
   buttons (over the VM's control pipe). A grabber thread renders the
   display (`display_render()`, the screenshot's source, every mode) at a
   fixed rate (default 30 fps) into the size fixed at start (letterboxed
@@ -944,10 +973,9 @@ Device status in one line each (Linux/KVM):
   overwrite refused; `-record` until the guest powers off), by hand on
   KVM: the HDA guest's 440 Hz and 1000 Hz tones recorded into the AVI 1.0
   s apart as played. `tests/test_manager.sh`'s selftest drives the
-  manager's Screenshot/Record pipe calls against the stand-in. Not done:
-  a REC mark in the Linux SDL window's title. **Never run on
+  manager's Screenshot/Record pipe calls against the stand-in. **Never run on
   Windows/WHP:** all of it - MP4 playback (Photos, VLC), Media Foundation
-  under the sandbox's mitigations, the window menu and title, the
+  under the sandbox's mitigations, the View menu and title, the
   manager's buttons, the MSVC build.
 - Secure Boot runs on KVM and WHP (above).
 
