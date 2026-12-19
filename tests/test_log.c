@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * test_log.c - the logger in src/core/base.c (vlog(), log_once(),
+ * test_log.c - the logger in src/core/log.c (vlog(), log_once(),
  * log_limit(), log_debug(), VSLOP_LOG levels), on the stub platform:
  * stderr goes to a file, which is then read back. Threads race on one
  * log_once() call site: it must still print exactly once.

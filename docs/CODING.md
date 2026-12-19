@@ -216,7 +216,7 @@ the guest gets #GP.
 **5.1 One logging facility with categories** (`VSLOP_DEBUG=net,intr,...`).
 It is off by default, switchable at run time through the control port, and
 rate-limited. Use it instead of `fprintf(stderr)` scattered around the
-code: `vlog(LOG_WARN, "e1000e: ...")` (core/base.h; it adds "vslop: " and
+code: `vlog(LOG_WARN, "e1000e: ...")` (core/log.h, included by core/base.h; it adds "vslop: " and
 the newline; `VSLOP_LOG=error|warn|note|debug` filters by level),
 `log_once()` / `log_limit(n, ...)` instead of a `static int told`, and
 `log_debug("net", ...)` for a trace's lines. Converted so far (WP-K): the
@@ -358,7 +358,7 @@ one pull request that builds and passes `make test` on its own.
    fw_cfg.
 4. **Logging facility** (§5.1) replacing ad-hoc `fprintf(stderr)` and
    `static int told` one-shots. The facility exists (2026-12-19, WP-K:
-   `vlog()`, `log_once()`, `log_limit()`, `log_debug()` in core/base,
+   `vlog()`, `log_once()`, `log_limit()`, `log_debug()` in core/log,
    `tests/test_log.sh`) and a few call sites use it; left: the other
    `fprintf(stderr, "vslop: ...")` lines and `static int told`s (`grep -rn
    "static int told" src`), each file when it is next changed.

@@ -28,7 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "disk/disk_vdi.h"   /* -Isrc; disk_vdi.c and disk_vbox.c are built below */
+#include "disk/disk_vdi.h"   /* -Isrc; disk_vdi.c, disk_vbox.c and core/log.c are built below */
 static jmp_buf fz_jmp;
 void die(const char *fmt, ...)
 {
@@ -142,11 +142,13 @@ int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void 
 #ifdef FZ_VERBOSE   /* -DFZ_VERBOSE: vslop's messages, to see what an input does */
 #include "disk/disk_vdi.c"
 #include "disk/disk_vbox.c"
+#include "core/log.c"
 #else
 static int fz_fprintf(FILE *f, const char *fmt, ...) { (void)f; (void)fmt; return 0; }   /* quiet */
 #define fprintf fz_fprintf
 #include "disk/disk_vdi.c"
 #include "disk/disk_vbox.c"
+#include "core/log.c"     /* vlog(): quiet too */
 #undef fprintf
 #endif
 
