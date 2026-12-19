@@ -267,6 +267,7 @@ test: all
 	./tests/test_usb.sh
 	./tests/test_power_button.sh
 	./tests/test_crash_linux.sh
+	./tests/test_defaults_linux.sh
 	./tests/test_sandbox.sh
 	./tests/test_attach.sh
 	./tests/test_close.sh
