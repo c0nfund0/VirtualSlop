@@ -76,6 +76,7 @@ void host_close(HostFile f)
     close(f);
 }
 uint64_t host_size(HostFile f) { struct stat st; return fstat(f, &st) ? 0 : (uint64_t)st.st_size; }
+int host_path_exists(const char *path) { struct stat st; return stat(path, &st) == 0; }   /* disk_snap.c: snapshots.cfg */
 int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n) { return pread(f, buf, n, (off_t)off) == (ssize_t)n; }
 int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n) { return pwrite(f, buf, n, (off_t)off) == (ssize_t)n; }
 #include "stub_host_disk.h"   /* host_punch, host_io_error, ... (src/core/base.h) */

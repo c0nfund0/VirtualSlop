@@ -251,3 +251,23 @@ int host_file_private(const char *path)
 {
     return chmod(path, 0600) == 0;
 }
+
+/* ------------------------------------------- disk snapshots (disk/disk_snap.h) */
+#include "disk/disk_snap.h"
+static int hds_mkdir(const char *path) { return mkdir(path, 0700) == 0 || errno == EEXIST; }
+static int hds_remove(const char *path) { return unlink(path) == 0 || errno == ENOENT; }
+static int hds_set_readonly(const char *path, int ro)
+{
+    struct stat st;
+    if (stat(path, &st) != 0) return 0;
+    mode_t m = ro ? st.st_mode & ~(mode_t)0222 : st.st_mode | S_IWUSR;
+    return (m & 07777) == (st.st_mode & 07777) || chmod(path, m & 07777) == 0;
+}
+static int hds_stamp(const char *path, uint64_t *mtime)
+{
+    struct stat st;
+    if (stat(path, &st) != 0) return 0;
+    *mtime = (uint64_t)st.st_mtim.tv_sec * 1000000000u + (uint64_t)st.st_mtim.tv_nsec + 1;   /* never 0 */
+    return 1;
+}
+const DsnapHost host_dsnap = { hds_mkdir, hds_remove, hds_set_readonly, hds_stamp };

@@ -47,6 +47,7 @@ void plat_lock(void) { EnterCriticalSection(&g_lock); }
 void plat_unlock(void) { LeaveCriticalSection(&g_lock); }
 
 #include "core/vslop_core.h"   /* the machine: every module's interface */
+#include "disk/disk_snap.h"     /* -snapshot, host_dsnap */
 #include "host/host_record.h"  /* screenshots, recording */
 #include "version.h"
 const int snap_plat_here = SNAP_PLAT_WHP;   /* src/core/vslop_snap.h: whose CPU-state encoding a snapshot holds */
@@ -3647,6 +3648,7 @@ static void window_create(void)
 
 static int vslop_main(int argc, char **argv)
 {
+    dsnap_host = &host_dsnap;   /* disk snapshots' file operations (disk/disk_snap.h, host_*.c) */
     for (int i = 1; i + 1 < argc; i++)   /* the VM's name for the title: -config's (opts_parse() expands it) */
         if (!strcmp(argv[i], "-config")) { win_cfg_path = argv[i + 1]; break; }
     int done = opts_parse(&argc, &argv, &win_plat);   /* -config, every option, -profile's checks */

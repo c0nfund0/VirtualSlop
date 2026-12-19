@@ -27,7 +27,7 @@ export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0:allocator_may_return_null=1}
 mkdir -p build/fuzz/tmp; export TMPDIR="$PWD/build/fuzz/tmp"   # fork mode's temporary corpora
 export UBSAN_OPTIONS=${UBSAN_OPTIONS:-print_stacktrace=1:halt_on_error=0}
 if [ "$T" = all ]; then
-    set -- legacy ide ahci e1000e net xhci fwcfg tpm bios vdi control gdb virtiofs virtio_gpu pflash virtio_net virtio_input virtio_blk hda config vnc
+    set -- legacy ide ahci e1000e net xhci fwcfg tpm bios vdi control gdb virtiofs virtio_gpu pflash virtio_net virtio_input virtio_blk hda config vnc snaptree
 else
     set -- "$T"
 fi

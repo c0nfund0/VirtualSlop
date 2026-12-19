@@ -44,7 +44,11 @@ size_t cfg_utf8_len(const unsigned char *s, size_t n)
  * the buffer) into option lines. 1 = ok, 0 = err holds "line N: why". */
 int cfg_lex(char *buf, size_t n, cfg_item_fn fn, void *ctx, char *err, size_t errn)
 {
-    if (n > CFG_MAX_FILE) { snprintf(err, errn, "larger than %d KB", CFG_MAX_FILE / 1024); return 0; }
+    return cfg_lex_lim(buf, n, CFG_MAX_FILE, CFG_MAX_ITEMS, fn, ctx, err, errn);
+}
+int cfg_lex_lim(char *buf, size_t n, size_t max_file, int max_items, cfg_item_fn fn, void *ctx, char *err, size_t errn)
+{
+    if (n > max_file) { snprintf(err, errn, "larger than %u KB", (unsigned)(max_file / 1024)); return 0; }
     buf[n] = 0;
     char *p = buf, *end = buf + n;
     if (n >= 3 && (unsigned char)p[0] == 0xEF && (unsigned char)p[1] == 0xBB && (unsigned char)p[2] == 0xBF) p += 3;
@@ -95,7 +99,7 @@ int cfg_lex(char *buf, size_t n, cfg_item_fn fn, void *ctx, char *err, size_t er
             if (had_eq) { snprintf(err, errn, "line %d: '%s =' needs a value", line, key); return 0; }
             val = NULL;                                      /* a bare switch */
         }
-        if (++items > CFG_MAX_ITEMS) { snprintf(err, errn, "line %d: more than %d options", line, CFG_MAX_ITEMS); return 0; }
+        if (++items > max_items) { snprintf(err, errn, "line %d: more than %d options", line, max_items); return 0; }
         if (!fn(ctx, line, key, val, err, errn)) return 0;
         p = next;
     }

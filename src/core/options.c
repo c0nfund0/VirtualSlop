@@ -17,6 +17,7 @@
 #include "disk/disk_vdi.h"
 #include "disk/disk_guard.h"
 #include "disk/drives.h"
+#include "disk/disk_snap.h"
 #include "dev/dev_fw.h"
 #include "dev/dev_tpm.h"
 #include "dev/dev_smbios.h"
@@ -235,7 +236,9 @@ static const char *const opts_common_head =
     "  vslop -config vm.cfg [more options]\n"
     "  vslop -version\n"
     "  vslop -create disk.img SIZE_MB\n"
-    "  vslop -compact IMAGE    give an image's unused space back to the host drive (VM stopped)\n\n"
+    "  vslop -compact IMAGE    give an image's unused space back to the host drive (VM stopped)\n"
+    "  vslop -snapshot VM list|take NAME|restore NAME|delete NAME   disk snapshots of a powered-off\n"
+    "            VM (its folder or vm.cfg); vslop -snapshot alone explains\n\n"
     "  -config F options from file F, one per line (\"m = 4096\", \"usb\"; see README.md);\n"
     "            options after it on the command line win\n";
 
@@ -286,6 +289,8 @@ int opts_parse(int *argcp, char ***argvp, const OptPlat *p)
     if (!cfg_expand_argv(argcp, argvp, cfg_err, sizeof cfg_err)) die("%s", cfg_err);   /* -config FILE: its options, in place */
     int argc = *argcp;
     char **argv = *argvp;
+    if (argc > 1 && !strcmp(argv[1], "-snapshot")) return dsnap_main(argc - 2, argv + 2);   /* disk snapshots: a command, not a VM */
+    dsnap_cfg_apply(cfg_file, argc, argv);   /* disk snapshots: the current state's images (disk/disk_snap.h) */
     for (int i = 1; i < argc; i++) {
         if (argv[i][0] == '-' && argv[i][1] == '-') argv[i]++;   /* --opt as well as -opt */
         const char *a = argv[i];

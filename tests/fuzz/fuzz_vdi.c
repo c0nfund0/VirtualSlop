@@ -125,6 +125,13 @@ int host_punch(HostFile f, uint64_t off, uint64_t n)
 uint64_t host_alloc_size(HostFile f) { return fz_n[fz_h[f].file]; }
 int host_truncate(HostFile f, uint64_t size) { if (size > FZ_CAP) return 0; fz_n[fz_h[f].file] = (uint32_t)size; return 1; }
 int host_flush(HostFile f) { (void)f; return 1; }
+int host_path_exists(const char *path)
+{
+    char c[512];
+    fz_canon(path, c, sizeof c);
+    for (int i = 0; i < FZ_NF; i++) if (fz_present[i] && !strcmp(c, fz_name[i])) return 1;
+    return 0;
+}
 int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void *ctx)
 {
     char c[512];
@@ -142,12 +149,16 @@ int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void 
 #ifdef FZ_VERBOSE   /* -DFZ_VERBOSE: vslop's messages, to see what an input does */
 #include "disk/disk_vdi.c"
 #include "disk/disk_vbox.c"
+#include "disk/disk_snap.c"      /* snapshots.cfg next to an image (none in these inputs) */
+#include "core/vslop_config.c"
 #include "core/log.c"
 #else
 static int fz_fprintf(FILE *f, const char *fmt, ...) { (void)f; (void)fmt; return 0; }   /* quiet */
 #define fprintf fz_fprintf
 #include "disk/disk_vdi.c"
 #include "disk/disk_vbox.c"
+#include "disk/disk_snap.c"      /* snapshots.cfg next to an image (none in these inputs) */
+#include "core/vslop_config.c"
 #include "core/log.c"     /* vlog(): quiet too */
 #undef fprintf
 #endif

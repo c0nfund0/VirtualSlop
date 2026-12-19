@@ -1,0 +1,125 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * disk_snap.h - disk snapshots of a VM folder, taken while the VM is
+ * powered off (step 1 of the manager's snapshots; docs/VM_FORMAT.md
+ * "Disk snapshots", docs/USAGE.md "Disk snapshots").
+ *
+ * Taking a snapshot freezes every writable disk of the VM (the boot disk
+ * and its read-write `disk` lines; CDs, read-only disks and floppies are
+ * not part of it): the image the VM wrote so far is never written again,
+ * and a new VirtualBox differencing image (VDI, type 4) in the VM's
+ * Snapshots folder takes the VM's later writes (src/disk/vdi_diff.h makes
+ * them; disk_vdi.c reads the chains). A raw base image becomes the bottom
+ * of such a chain, named by a UUID vslop gives it (a raw file has none).
+ *
+ * The list of snapshots - names, notes, times, which image each disk had
+ * in each snapshot, and the current state's images - is one text file in
+ * the VM folder, snapshots.cfg, read with vm.cfg's lexer (cfg_lex). vm.cfg
+ * itself is never changed: it keeps naming the original disks, and vslop
+ * -config replaces each one with the current state's image from
+ * snapshots.cfg (dsnap_cfg_apply()). Every operation commits by replacing
+ * snapshots.cfg atomically (host_save_file()); see disk_snap_ops.c for the
+ * order of each one and why a crash at any point leaves a usable VM.
+ *
+ * The file is untrusted input (a VM folder may come from anywhere): size,
+ * line and count limits, every id, parent and reference checked, cycles
+ * and over-deep chains refused (dsnap_parse()). vslop only ever creates or
+ * deletes files inside the VM's Snapshots folder whose names are its own
+ * ({UUID}.vdi) and whose header says so, whatever the file lists.
+ *
+ * Step 2 (live snapshots: these disks plus the machine's state) adds a
+ * "state = FILE" line to a snapshot; this version keeps such a line when it
+ * rewrites the file and ignores it.
+ */
+#ifndef VSLOP_DISK_DISK_SNAP_H
+#define VSLOP_DISK_DISK_SNAP_H
+#include "core/base.h"
+
+#define DSNAP_FILE      "snapshots.cfg"
+#define DSNAP_DIR       "Snapshots"
+#define DSNAP_FORMAT    1
+#define DSNAP_MAX_DISKS 9            /* -hda and 8 -drive disks */
+#define DSNAP_MAX_SNAPS 200
+#define DSNAP_MAX_IMAGES 2048
+#define DSNAP_MAX_DEPTH 60           /* images in one chain (disk_vdi.c reads 64) */
+#define DSNAP_MAX_FILE  (512u << 10)
+#define DSNAP_MAX_ITEMS 8192
+#define DSNAP_NAME_MAX  100          /* bytes of a snapshot's name */
+#define DSNAP_NOTE_MAX  2000         /* bytes of its description */
+
+typedef struct {
+    int id, parent;        /* parent: an image id, 0 = a base (a disk vm.cfg names) */
+    int raw;               /* a raw file (its UUID given by vslop), else a VDI */
+    int drop;              /* no longer used: listed only until its file is deleted */
+    uint8_t uuid[16];      /* a VDI's header UUID (as stored), or the raw file's given one */
+    uint64_t size, mtime;  /* raw: the file when it was frozen (mtime 0 = not checked) */
+    char *path;            /* as written: relative to the VM folder, or absolute */
+} DsImage;
+
+typedef struct {
+    int id, parent;        /* parent: a snapshot id, 0 = none (the first) */
+    char *name, *time, *note, *state;   /* note: lines joined with \n; state: step 2's, kept */
+    int img[DSNAP_MAX_DISKS];           /* per disk: the image frozen when it was taken */
+} DsSnap;
+
+typedef struct {
+    int ndisk;
+    char *disk[DSNAP_MAX_DISKS];        /* vm.cfg's disks, as vm.cfg writes them */
+    int current;                        /* the snapshot the current state is based on */
+    int ntop, top[DSNAP_MAX_DISKS];     /* per disk: the image the VM writes now */
+    DsImage *img; int nimg;
+    DsSnap *snap; int nsnap;
+    char *pending;                      /* an operation that did not finish ("take", "restore", "delete N", "cleanup") */
+} DsTree;
+
+/* Parse and check snapshots.cfg's n bytes (buf[n] writable). 1 = ok; 0 =
+ * err says why ("line N: ..." or what is inconsistent). */
+int dsnap_parse(char *buf, size_t n, DsTree *t, char *err, size_t errn);
+/* The file's text for t: malloc'ed, *n bytes. NULL = out of memory. */
+char *dsnap_format(const DsTree *t, size_t *n);
+void dsnap_free(DsTree *t);
+DsImage *dsnap_image(const DsTree *t, int id);
+DsSnap *dsnap_snap(const DsTree *t, int id);
+DsSnap *dsnap_find(const DsTree *t, const char *name);   /* by name, or "#ID" */
+int dsnap_uuid_parse(const char *s, uint8_t u[16]);       /* "{xxxxxxxx-...}" as VirtualBox shows it */
+void dsnap_uuid_text(const uint8_t u[16], char out[40]);
+/* Load folder's snapshots.cfg: 1 = loaded, 0 = there is none, -1 = err. */
+int dsnap_load(const char *folder, DsTree *t, char *err, size_t errn);
+/* path resolved against the folder (with its separator) unless absolute: malloc'ed */
+char *dsnap_resolve(const char *folder, const char *path);
+/* Same file? Both paths normalised (separators, "." parts; case on Windows). */
+int dsnap_same_path(const char *a, const char *b);
+
+/* What a platform offers beyond the base contract (src/host/host_posix.c,
+ * host_win.c; NULL members, or no dsnap_host at all, in test stubs): the
+ * snapshot operations need mkdir/remove/set_readonly; stamp makes the start
+ * check that a raw base image is unchanged. Each 1 = ok. */
+typedef struct {
+    int (*mkdir)(const char *path);                   /* 1 also when it exists */
+    int (*remove)(const char *path);                  /* a file (read-only attribute cleared first) */
+    int (*set_readonly)(const char *path, int ro);
+    int (*stamp)(const char *path, uint64_t *mtime);  /* the file's modification time, any unit, never 0 */
+} DsnapHost;
+extern const DsnapHost *dsnap_host;
+extern const DsnapHost host_dsnap;      /* the platform's (src/host/host_posix.c, host_win.c) */
+
+/* For disk_vdi.c: the snapshots.cfg in the folder of near_path or the one
+ * above it (an image in the VM folder, or in its Snapshots folder), loaded
+ * once per folder. dsnap_near_image(): the image with this UUID - its path,
+ * malloc'ed, and *info (its path member not set) - or NULL. */
+char *dsnap_near_image(const char *near_path, const uint8_t uuid[16], DsImage *info);
+/* path is an image of those snapshots that is not one of the current
+ * state's: writing it would change what the snapshots hold. */
+int dsnap_near_frozen(const char *path);
+
+/* -config (src/core/options.c, after cfg_expand_argv()): when the VM
+ * folder has snapshots.cfg, each writable disk in argv that it lists
+ * (-hda FILE, -drive ...file=FILE) becomes the current state's image.
+ * Dies when snapshots.cfg is damaged or an image is missing. */
+void dsnap_cfg_apply(const char *cfg_path, int argc, char **argv);
+
+/* vslop -snapshot VM list|take|restore|delete|repair ... (disk_snap_ops.c).
+ * argv[0] is the VM (folder or vm.cfg). Exit status. */
+int dsnap_main(int argc, char **argv);
+
+#endif /* VSLOP_DISK_DISK_SNAP_H */

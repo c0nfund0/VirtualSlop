@@ -2,22 +2,15 @@
 /* disk_vdi.c - see disk_vdi.h. */
 #include "disk/disk_vdi.h"
 #include "disk/disk_vbox.h"
+#include "disk/disk_snap.h"
 
 #ifndef MAYBE_UNUSED   /* test harnesses include this file without vslop_core.h */
 
 #endif
 
-#define VDI_FREE 0xFFFFFFFFu
-#define VDI_ZERO 0xFFFFFFFEu
 #define VDI_MAX_DEPTH 64              /* images in one chain */
 #define VDI_MAX_CAND 4096             /* .vdi files looked at when searching for parents */
 #define VDI_OVERLAY_MAX (4ull << 30)  /* guest writes kept in memory, at most */
-
-typedef struct {
-    uint32_t type, hdr, bsize, extra, nblocks, nalloc, off_map, off_data;
-    uint64_t size;
-    uint8_t uuid[16], modify[16], link[16], pmodify[16];   /* zero when the header has none */
-} VdiHdr;
 
 static Vdi *vdi_all;
 /* -vbox-snapshot NAME: start a .vbox VM from that snapshot (set by the platform's options) */
@@ -112,6 +105,8 @@ static char *vdi_updir(const char *dir)
 
 /* Read and check a VDI header. 0 = no VDI signature; else 1, with *err NULL
  * when the image is usable, or saying why not. */
+static int vdi_hdr(HostFile f, VdiHdr *o, const char **err);
+int vdi_header(HostFile f, VdiHdr *o, const char **err) { return vdi_hdr(f, o, err); }
 static int vdi_hdr(HostFile f, VdiHdr *o, const char **err)
 {
     uint8_t h[512];
@@ -421,6 +416,35 @@ static const char *vdi_child(VdiFind *f, const uint8_t *uuid)
     return NULL;
 }
 
+/* A raw image as the bottom level of a chain (vslop's snapshots of a raw
+ * disk, disk_snap.h): read-only, checked against what snapshots.cfg
+ * recorded when it was frozen (size, and the modification time where the
+ * platform tells it). Dies when it does not fit. */
+static Vdi *vdi_raw_level(const char *path, const DsImage *im, const Vdi *child)
+{
+    HostFile h;
+    int ro = 0;
+    if (!host_open(&h, path, 0, &ro))
+        die("%s: its base image %s cannot be opened%s", child->path, path, host_open_why(ro));
+    uint64_t sz = host_size(h), mt = 0;
+    if (sz < child->size || (im->size && sz != im->size))
+        die("%s: its base image %s has changed size since the snapshot was taken (%llu bytes, recorded %llu);\n"
+            "  the snapshot's data no longer fits it", child->path, path, (unsigned long long)sz, (unsigned long long)im->size);
+    if (im->mtime && dsnap_host && dsnap_host->stamp && dsnap_host->stamp(path, &mt) && mt != im->mtime)
+        die("%s: its base image %s has been written since the snapshot was taken (its modification time changed);\n"
+            "  the snapshot's data no longer fits it. Restore the original file, or delete the VM's snapshots\n"
+            "  (which needs the original) and start over", child->path, path);
+    Vdi *v = (Vdi *)calloc(1, sizeof *v);
+    if (!v) die("out of memory");
+    v->all_next = vdi_all; vdi_all = v;
+    v->h = h; v->has_h = 1; v->ro = 1; v->raw = 1;
+    v->path = vdi_strdup(path);
+    v->size = sz; v->bsize = child->bsize;
+    v->nblocks = (uint32_t)((sz + child->bsize - 1) / child->bsize);
+    memcpy(v->uuid, im->uuid, 16); memcpy(v->modify, im->uuid, 16);
+    return v;
+}
+
 /* Open the image `want` (its UUID) read-only as the parent of child. */
 static Vdi *vdi_open_parent(VdiFind *f, const Vdi *child)
 {
@@ -430,6 +454,23 @@ static Vdi *vdi_open_parent(VdiFind *f, const Vdi *child)
     int ro = 0;
     VdiHdr hd;
     const char *err;
+    /* 0: the VM's snapshots.cfg (vslop's snapshots): raw base images, and
+     * images outside the folders searched below */
+    {
+        DsImage im;
+        char *p = dsnap_near_image(child->path, want, &im);
+        if (p && im.raw) { Vdi *v = vdi_raw_level(p, &im, child); free(p); return v; }
+        if (p && host_open(&h, p, 0, &ro)) {
+            int isvdi = vdi_hdr(h, &hd, &err);
+            if (isvdi && !err && vdi_uuid_eq(hd.uuid, want)) {
+                Vdi *v = vdi_level(h, p, &hd, 1);
+                free(p);
+                return v;
+            }
+            host_close(h);
+        }
+        free(p);
+    }
     /* 1: the .vbox file's media registry */
     int i = vdi_vb_disk(f, want);
     if (i >= 0 && f->vb.disk[i].loc) {
@@ -528,6 +569,27 @@ static Vdi *vdi_overlay(Vdi *top)
     return o;
 }
 
+/* A raw image that is part of vslop snapshots (dsnap_near_frozen()),
+ * opened for writing: read-only, the guest's writes in memory. */
+static int vdi_open_frozen_raw(Disk *d, const char *path)
+{
+    DsImage im;
+    memset(&im, 0, sizeof im);
+    Vdi fake;   /* vdi_raw_level() checks against a child: the file's own size */
+    memset(&fake, 0, sizeof fake);
+    fake.path = (char *)path; fake.bsize = 1u << 20;
+    Vdi *base = vdi_raw_level(path, &im, &fake);
+    fprintf(stderr, "vslop: %s is the base of the VM's snapshots (snapshots.cfg next to it): writing to it\n"
+            "  would corrupt them, so it is opened read-only; start the VM with -config vm.cfg to run its\n"
+            "  current state. The guest's writes are kept in memory (up to %llu MB) and LOST when vslop exits.\n",
+            path, (unsigned long long)(VDI_OVERLAY_MAX >> 20));
+    d->vdi = vdi_overlay(base);
+    d->h = base->h;
+    d->ro = 0;
+    d->nsec = base->size / d->ssz;
+    return 1;
+}
+
 /* Choose the image a .vbox's VM uses (now, or in snapshot vdi_snapshot);
  * returns its path. */
 static char *vdi_vbox_pick(VdiFind *f, const char *path, uint8_t uuid_out[16])
@@ -609,7 +671,7 @@ int vdi_open(Disk *d, const char *path, int rw)
         host_close(h);
         if (vbox) die("%s: the VM's disk %s is not a VDI image", path, top_path);
         vdi_find_release();
-        return 0;
+        return rw && dsnap_near_frozen(path) ? vdi_open_frozen_raw(d, path) : 0;
     }
     if (err) die("%s: %s", top_path, err);
     if (!vbox && vdi_snapshot) die("-vbox-snapshot needs the VM's .vbox file as the disk (-hda MyVM.vbox), not %s", top_path);
@@ -622,6 +684,8 @@ int vdi_open(Disk *d, const char *path, int rw)
     if (!vbox && !vdi_uuid_zero(top->uuid)) vdi_add_global(f);
     int depth = vdi_chain(f, top);
     const char *child = vdi_child(f, top->uuid);
+    int frozen = rw && !snap && !child && dsnap_near_frozen(top_path);
+    if (frozen) child = "(the VM's snapshots.cfg)";
     int overlay = rw && (snap || child);
     if (rw && !overlay) {
         /* reopen for writing (after closing the read-only handle: on Windows
@@ -655,6 +719,10 @@ int vdi_open(Disk *d, const char *path, int rw)
     if (overlay) {
         if (snap)
             fprintf(stderr, "vslop: starting from snapshot \"%s\". Its images are opened read-only and not changed;\n", vdi_snapshot);
+        else if (frozen)
+            fprintf(stderr, "vslop: %s is part of the VM's snapshots (snapshots.cfg names it): writing to it\n"
+                    "  would corrupt them, so it is opened read-only; start the VM with -config vm.cfg to run\n"
+                    "  its current state;\n", top_path);
         else if (vbox)
             fprintf(stderr, "vslop: %s, the VM's disk, has images on top of it (for example %s);\n"
                     "  writing to it would corrupt them, so it is opened read-only;\n", top_path, child);
@@ -688,6 +756,13 @@ static uint64_t vdi_block_at(const Vdi *v, uint32_t idx)
 static int vdi_read_lv(const Vdi *v, uint64_t off, uint8_t *buf, uint32_t n)
 {
     if (!v) { memset(buf, 0, n); return 1; }
+    if (v->raw) {   /* the file is the disk; past its end, zeros */
+        uint64_t have = off < v->size ? v->size - off : 0;
+        uint32_t k = have < n ? (uint32_t)have : n;
+        if (k && !host_pread(v->h, off, buf, k)) return 0;
+        if (k < n) memset(buf + k, 0, n - k);
+        return 1;
+    }
     while (n) {
         uint64_t b = off / v->bsize;
         uint32_t in = (uint32_t)(off % v->bsize);
