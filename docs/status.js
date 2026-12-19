@@ -77,19 +77,20 @@ window.VSLOP_STATUS = {
     { name: "Secure Boot", detail: "Microsoft's keys, UEFI variables kept in a file (`-bios-vars`)", win: "works", linux: "works" },
     { name: "TPM 2.0", detail: "libtpms with the physical presence interface (`-tpm`)", win: "works", linux: "works" },
     { name: "Several CPUs", detail: "`-smp N`, local and I/O APIC", win: "works", linux: "works" },
-    { name: "Disks", detail: "AHCI, IDE, virtio-blk; raw images and VirtualBox `.vdi`/`.vbox` with snapshots; TRIM; a full host drive pauses the VM. Not yet on Windows: viostor in a Windows guest", win: "partly", linux: "works" },
-    { name: "Network", detail: "built-in NAT with virtio-net or Intel e1000e, no admin rights; no access to the host unless allowed. Not yet on Windows: NetKVM in a Windows guest", win: "partly", linux: "works" },
+    { name: "Disks", detail: "AHCI, IDE, virtio-blk, up to 8 disks and CDs (`-drive`, 2026-12-19: Linux only so far); raw images and VirtualBox `.vdi`/`.vbox` with snapshots; TRIM; a full host drive pauses the VM. Not yet on Windows: viostor in a Windows guest", win: "partly", linux: "works" },
+    { name: "Network", detail: "built-in NAT with virtio-net or Intel e1000e, up to 4 cards each with its own NAT (`-nic`, 2026-12-19: Linux only so far), no admin rights; no access to the host unless allowed. Not yet on Windows: NetKVM in a Windows guest", win: "partly", linux: "works" },
     { name: "Display", detail: "standard VGA and virtio-gpu 2D, resizable. Not yet on Windows: dragging the window's size by hand, viogpudo", win: "partly", linux: "works" },
     { name: "USB 3", detail: "tablet and keyboard: the mouse without capture", win: "works", linux: "works" },
     { name: "Shared folders", detail: "virtio-fs; Linux's driver and Windows' viofs + WinFsp", win: "works", linux: "works" },
     { name: "Guest agent and tools disc", detail: "files both ways, the clipboard; drivers on a second CD. Not yet on Windows: host-to-guest clipboard in a desktop, the install script", win: "partly", linux: "works" },
     { name: "Nested virtualization", detail: "KVM inside a Linux guest (AMD; Intel not tried)", win: "works", linux: "n-a" },
     { name: "Snapshots", detail: "`snapshot save/load` of a running machine; not with Windows or desktop guests yet, disk contents not held", win: "partly", linux: "works" },
+    { name: "VNC", detail: "`-vnc`: the screen, keyboard (scan codes or keysyms) and mouse from any VNC viewer; raw and Hextile, DesktopSize; 127.0.0.1 unless a password is set (VNC's password check is weak: SSH tunnel across machines)", win: "not-yet", linux: "works" },
     { name: "Control port and GDB stub", detail: "keys, screenshots, registers and memory over TCP; breakpoints and watchpoints with 1 and 2 CPUs", win: "works", linux: "works" },
     { name: "Process sandbox", detail: "always on: vslop restricts its own process once the guest runs", win: "works", linux: "works" },
     { name: "Sound", detail: "Intel HD Audio (`-audio`)", win: "not-yet", linux: "works" },
     { name: "Screenshots and recording", detail: "screen + sound: MP4 (H.264 + AAC) on Windows, AVI (MJPEG + PCM) everywhere; window menu, VM manager, control port", win: "not-yet", linux: "works" },
-    { name: "VM manager window", detail: "`vslop-manager.exe`: create, configure, start and stop VMs (tested under Wine)", win: "not-yet", linux: "n-a" },
+    { name: "VM manager window", detail: "`vslop-manager.exe`: create, configure (disks, network cards, shared folders, VNC), start and stop VMs; import VirtualBox VMs (tested under Wine)", win: "not-yet", linux: "n-a" },
     { name: "Secure device profile", detail: "`-profile secure`: virtio devices only; virtio-input", win: "not-yet", linux: "works" }
   ],
 
@@ -566,8 +567,10 @@ window.VSLOP_STATUS = {
           note: "Under Wine (2026-12-17): `--selftest` creates, saves and reloads every setting, starts a stand-in child and checks its command line, folder, environment and console.log, stops it through WM_CLOSE, refuses a second VM on the same disk. Not yet run on Windows." },
         { id: "M.instances", title: "`tools/vslop_mgr.py`: test instances started, driven and stopped from inside another vslop guest", status: "done",
           note: "Not the window above: a host-side script for an agent in the development guest. Windows + WHP (test bench, 2026-12-17): upload and deploy builds, start, stop (ACPI power-off through the control port), list, log, files, with `-share`, `-nested` and `-kbd`; every instance forced to `-net user,nohost`." },
-        { id: "M.import", title: "Import a VirtualBox machine (.vbox): memory, CPUs, firmware, disk and DVD in place, network, USB, TPM", status: "drafted",
-          note: "Small XML reader that refuses DOCTYPE and entities; refuses disks with snapshots. Unit-tested with good, snapshot and hostile files." }
+        { id: "M.import", title: "Import a VirtualBox machine (.vbox): memory, CPUs, firmware, every disk and DVD (in place, or copied), network cards, shared folders, USB, TPM, sound; a list of what could not be taken over", status: "drafted",
+          note: "Small XML reader that refuses DOCTYPE and entities; VirtualBox's files are only read. A disk with snapshots is opened through its .vbox. Copying is offered only when the disks fit with 2 GB to spare. Unit-tested with good, rich, snapshot and hostile files; the import dialog and a copy under Wine (2026-12-19)." },
+        { id: "M.look", title: "Manager look and devices (2026-12-19): toolbar, guest-type tiles and state dots, details pane; Settings pages with lists for disks, network cards and shared folders; VNC", status: "drafted",
+          note: "Icons drawn by the manager itself at the screen's DPI (no image files). Writes VM format 2. Under Wine: `--selftest` fills the disk, card and shared-folder dialogs, saves, and draws every page into build/manager-shots/. Not yet seen on Windows, whose look differs from Wine's." }
       ],
       tests: [
         { text: "On Windows: install vslop, vslop-manager and OVMF.fd in one folder, create a Linux VM in the manager, boot its ISO, stop it", status: "not-run", note: "" }

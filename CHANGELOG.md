@@ -13,6 +13,36 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- vslop-manager's new look: a toolbar with its own drawn icons, the VM list
+  with a tile per guest type and a state dot, a details pane; Settings in
+  pages (General, System, Display, Storage, Network, Shared folders,
+  Sound, Security, Remote display) with lists for disks (add, create,
+  CD, controller, read-only), network cards (up to 4, model, host
+  access, internet only) and shared folders (folder picker, name,
+  read-only, uid/gid); VNC and the UEFI variable store in Settings. The
+  manager writes VM format 2. Import from VirtualBox now takes every
+  disk and DVD, the cards and shared folders, uses the disks where they
+  are or copies them (only when they fit with 2 GB to spare), and lists
+  what it could not take over. A second VM on any writable disk of a
+  running one is refused. Pictures of every page under Wine:
+  `build/manager-shots/` (tests/test_manager.sh).
+- `-vnc [ADDR:]PORT[,password=FILE]`: the VM's screen, keyboard and mouse
+  over VNC (RFB 3.8, Raw and Hextile, DesktopSize, scan-code key events),
+  for any VNC viewer; 127.0.0.1 unless an address and a password are both
+  given; VNC's password check is weak (docs/USAGE.md "VNC", SECURITY.md).
+  `-config` key `vnc`; `-profile secure` allows loopback only; fuzz
+  target `vnc`.
+- `-drive FILE[,bus=ide|ahci|virtio][,media=disk|cdrom][,ro]`: up to 8
+  disks and CDs on AHCI, IDE and up to 3 virtio-blk devices; serial
+  numbers count up per drive.
+- `-nic user[,host][,restrict=internet][,model=...]`: up to 4 network
+  cards, each with its own NAT and network (10.0.3.x for the second).
+- VM format 2 (docs/VM_FORMAT.md): `format = 2` in `vm.cfg`, repeatable
+  `disk` and `net` lines, `note`, `icon`; format 1 files still load.
+  Fuzz target `config`.
+- A program icon (`tools/make_icon.py`, original design, GPL like the
+  rest): vslop.exe and vslop-manager.exe, their windows, the tray icon;
+  the website's favicon.
 - `-mem-pages small|large|auto`: guest RAM in large (2 MB) host pages,
   off by default. Linux: transparent huge pages (`MADV_HUGEPAGE`, no
   privilege). Windows: `MEM_LARGE_PAGES`, which needs the "Lock pages in

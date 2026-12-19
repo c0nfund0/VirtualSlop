@@ -106,6 +106,7 @@ int cfg_lex(char *buf, size_t n, cfg_item_fn fn, void *ctx, char *err, size_t er
 typedef struct {
     char **v; int n, cap;
     const char *dir; size_t dirlen;   /* the config file's folder, with its separator */
+    int nnet;                         /* "net" lines so far: the first is -net, the rest -nic */
 } CfgArgs;
 
 static int cfg_push(CfgArgs *a, char *s)
@@ -168,6 +169,74 @@ static int cfg_item(void *ctx, int line, const char *key, const char *val, char 
         return 0;
     }
     if (o->kind == CFG_INFO) return 1;
+    if (o->kind == CFG_FORMAT) {
+        long f = 0;
+        for (const char *p = val ? val : ""; *p; p++) {
+            if (*p < '0' || *p > '9' || f > 1000) { f = -1; break; }
+            f = f * 10 + (*p - '0');
+        }
+        if (!val || f < 1) { snprintf(err, errn, "line %d: format: a number (1 or 2)", line); return 0; }
+        if (f > CFG_FORMAT_MAX) {
+            snprintf(err, errn, "line %d: this VM is in format %ld, written by a newer vslop; this one reads formats 1-%d",
+                     line, f, CFG_FORMAT_MAX);
+            return 0;
+        }
+        return 1;
+    }
+    if (o->kind == CFG_NET) {
+        if (!val || !*val) { snprintf(err, errn, "line %d: 'net' needs a value", line); return 0; }
+        const char *opt = !strcmp(val, "none") ? "-net" : a->nnet++ ? "-nic" : "-net";
+        if (!strcmp(val, "none") && a->nnet) { snprintf(err, errn, "line %d: net = none after a network card", line); return 0; }
+        if (!cfg_push(a, cfg_strdup(opt, strlen(opt))) || !cfg_push(a, cfg_strdup(val, strlen(val)))) goto oom;
+        return 1;
+    }
+    if (o->kind == CFG_DRIVE) {   /* [opts,]file=PATH[,opts] or PATH[,opts]: out as opts,file=RESOLVED */
+        if (!val || !*val) { snprintf(err, errn, "line %d: '%s' needs a value: FILE[,bus=...][,media=...][,ro]", line, key); return 0; }
+        static const char *const dopt[] = { "ro", "bus=", "media=" };
+        char opts[CFG_MAX_LINE + 1];
+        size_t on = 0, vl = strlen(val);
+        const char *f = NULL, *p = val;
+        size_t fl = 0;
+        for (;;) {   /* leading options up to file= */
+            if (!strncmp(p, "file=", 5)) { f = p + 5; fl = strlen(f); break; }
+            size_t n = strcspn(p, ",");
+            int known = 0;
+            for (int k = 0; k < 3; k++) {
+                size_t kl = strlen(dopt[k]);
+                if (k ? (n > kl && !strncmp(p, dopt[k], kl)) : (n == 2 && !strncmp(p, "ro", 2))) known = 1;
+            }
+            if (known && !p[n]) { snprintf(err, errn, "line %d: %s: no file", line, key); return 0; }
+            if (!known) break;
+            memcpy(opts + on, p, n + 1); on += n + 1;   /* with its comma */
+            p += n + 1;
+        }
+        if (!f) { f = p; fl = vl - (size_t)(p - val); }
+        {   /* known options off the path's end (also after file=, as -drive takes them) */
+            for (;;) {
+                const char *c = NULL;
+                for (size_t k = fl; k-- > 0; ) if (f[k] == ',') { c = f + k; break; }
+                if (!c) break;
+                size_t n = fl - (size_t)(c - f) - 1;
+                int known = 0;
+                for (int k = 0; k < 3; k++) {
+                    size_t kl = strlen(dopt[k]);
+                    if (k ? (n > kl && !strncmp(c + 1, dopt[k], kl)) : (n == 2 && !strncmp(c + 1, "ro", 2))) known = 1;
+                }
+                if (!known) break;
+                memcpy(opts + on, c + 1, n); on += n; opts[on++] = ',';
+                fl = (size_t)(c - f);
+            }
+        }
+        if (!fl) { snprintf(err, errn, "line %d: %s: no file", line, key); return 0; }
+        char *path = cfg_resolve(a, f, fl);
+        if (!path) goto oom;
+        size_t n2 = on + 5 + strlen(path) + 1;
+        char *out = (char *)malloc(n2);
+        if (out) snprintf(out, n2, "%.*sfile=%s", (int)on, opts, path);
+        free(path);
+        if (!cfg_push(a, cfg_strdup("-drive", 6)) || !cfg_push(a, out)) goto oom;
+        return 1;
+    }
     if (o->kind == CFG_GONE) {   /* only "sandbox" so far */
         fprintf(stderr, "vslop: " SANDBOX_GONE "; '%s' in %s ignored\n", key, a->dir);
         return 1;

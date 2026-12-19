@@ -93,5 +93,6 @@ uint32_t vnet_tso_max(void);
 int vnet_receive(const uint8_t *f, uint32_t n);
 void vnet_poll(void);
 void virtio_net_register(void);
+void vnet_select(int card);          /* net_select()'s part: card's state becomes `vn` here */
 
 #endif /* VSLOP_DEV_DEV_VIRTIO_NET_H */

@@ -133,10 +133,12 @@ SECURITY.md. Update the row and its STATE.md entry together.
 | Nested virtualization (`-nested`; off by default: Windows 11 guests turn on VBS when they see VMX/SVM) | with `-nested` the guest sees SVM, without it none; snapshot save refused while SVM/VMX is on (`test_defaults_linux.sh`) | AMD: `/dev/kvm` in the guest, bootdemo passes | Linux boot in the nested guest; `-nested off`, `nested = on` from vslop-manager |
 | VM window: menu bar, host key (Right Ctrl), Reset asks, About; `-version` git describe + date, VERSIONINFO | SDL window under the dummy driver (`test_display.sh`); `test_vmwin.sh` (Wine), `test_version.sh` | - | all of it: the menus, dialogs, full screen, menu snapshot/screenshot/send files, F11 in a Windows guest, MSVC rc |
 | Background VMs, close dialog | power button (`test_power_button.sh`) | power button shuts Windows 11 down | `-display none`, `-attach`, `-service`, the close dialog and tray icon |
-| vslop-manager.exe, `-config`, vslop_mgr.py | `--selftest` under Wine; vslop_mgr.py tests | vslop_mgr.py in use on the host (an older copy) | vslop-manager.exe; reinstall vslop_mgr.py for the newer options |
+| vslop-manager.exe (toolbar, details pane, Settings pages with disk/card/share lists, VNC, VirtualBox import in place or copied), `-config`, vslop_mgr.py | `--selftest` under Wine, pictures in `build/manager-shots/`; vslop_mgr.py tests | vslop_mgr.py in use on the host (an older copy) | vslop-manager.exe: its look, import of a real .vbox; reinstall vslop_mgr.py for the newer options |
 | Crashed state (`-on-crash`) | `test_crash_linux.sh` | real emulator failure, crashtest on CPU 0/1, reset | the window title, `-attach`, snapshot while crashed |
 | Process sandbox (always on; no `-sandbox` since 2026-12-19) | `test_sandbox.sh` (incl. `-sandbox` refused, old `sandbox =` ignored, `SANDBOX_DEBUG` log mode), whole suite with it on | Linux `-kernel`, Ubuntu desktop; probe refused | `-service`, `-attach`, close dialog/tray, "Open received files", Windows guests |
 | Build hardening, version | `test_hardening.sh` | hardened MinGW vslop.exe boots Linux | the MSVC flags (not compiled yet) |
+| Several disks and NICs (`-drive`, `-nic`), VM format 2 | `test_drives_linux.sh` (virtio/AHCI/IDE disks + CD, e1000e + virtio-net cards), `test_config.sh` | - | all of it; Windows guests |
+| VNC (`-vnc`) | `test_vnc.sh`, `test_vnc_linux.sh` (picture = `screen`, keys, password), fuzz `vnc` | - | all of it: a Windows viewer, the Windows build's listener |
 | HD Audio (`-audio`) | Alpine `snd-hda-intel` plays two tones, WAV checked (`test_hda_linux.sh`); ALSA host sink into PulseAudio | - | all of it: waveOut, Windows' HD Audio driver, MSVC build |
 | Screenshots, recording (`screenshot`, `record`, `-record`) | `test_record.sh` (stub encoder, TSan, AVI read by avi_check.py + ffmpeg, Wine falls back to AVI), `test_record_linux.sh` | - | all of it: MP4 via Media Foundation (playback, under the sandbox), View menu/title, manager buttons |
 | Large pages for guest RAM (`-mem-pages`, off by default) | THP: `test_mem_pages_linux.sh` (huge pages counted in `stat`), unit test; `tools/memlat` | - | all of it: the privilege, `MEM_LARGE_PAGES` mapped by WHP, 2 MB SLAT (memlat), the dialog, manager checkbox |
@@ -168,8 +170,8 @@ lists what adding a device touches.
 | `src/bios/` | built-in BIOS: `regs` (real-mode registers, interrupt injection), `bios_video` (INT 10h, CRTC), `bios_kbd` (INT 09h/16h), `bios_mouse`, `bios_disk` (drives, INT 13h, El Torito), `bios_boot`, `bios_fast.S` |
 | `src/dev/` | one device each: `pic_pit` (PIC, PIT, port 61h), `cmos`, `i8042`, `uart` (COM1), `dev_pci`, `dev_ata`, `dev_ahci`, `dev_pm`, `dev_ioapic`, `dev_acpi`, `dev_smbios`, `dev_fwcfg`, `dev_fw` + `dev_pflash` (`-bios`, `-bios-vars`), `dev_vga`, `dev_display` (pixels for every display), `dev_e1000e`, `dev_virtio` (transport) + `dev_virtio_net` / `dev_virtio_blk` (`-hd-bus virtio`) / `dev_virtio_gpu` / `dev_virtiofs` / `dev_virtio_serial` / `dev_virtio_input`, `dev_xhci` + `usb_hid`, `dev_tpm` (+ `tpm_ppi.asl`), `dev_hda` (HD Audio, `-audio`) |
 | `src/net/` | `net_user` (the NAT behind either card), `net_nohost` |
-| `src/disk/` | `disk_vdi`, `disk_vbox` (VirtualBox images and `.vbox`), `disk_guard` (write failures -> pause, `-werror`, `-disk-reserve`, `-compact`) |
-| `src/ctl/` | `control` (control port), `ctl_options` (`-control`/`-serial` for the option table), `gdbstub`, `serial_tcp`, `agent` + `agent_proto` (guest agent, `-agent`) |
+| `src/disk/` | `disk_vdi`, `disk_vbox` (VirtualBox images and `.vbox`), `disk_guard` (write failures -> pause, `-werror`, `-disk-reserve`, `-compact`), `drives` (`-drive`: extra disks and CDs, where each one goes) |
+| `src/ctl/` | `control` (control port), `ctl_options` (`-control`/`-serial` for the option table), `gdbstub`, `serial_tcp`, `agent` + `agent_proto` (guest agent, `-agent`), `vnc` (`-vnc`: RFB server, its own DES) |
 | `src/host/` | host contract per OS: `host_posix.c`/`host_win.c` (sockets, threads, random), `host_fs_posix.c`/`host_fs_win.c` (`-share`'s file system), `host_audio.c` (`-audio`'s sinks: WAV, ALSA, waveOut), `host_record` + `rec_avi` / `rec_mf_win` + `jpeg_enc` (screenshots, recording) |
 | `src/rust/` | the Rust pilot, opt-in only (`make RUST=1`, docs/RUST_PILOT.md): `pflash.rs` replaces `dev_pflash.c` behind the same header; `tests/test_rust_pflash.sh` compares the two. Not in the default build, not merged without the owner's OK |
 | `src/` | `plat.h` (lock, atomics, types the platform provides), `vslop.c` (Windows/WHP), `vslop_kvm.c` (Linux/KVM), Windows-only UI headers (`attach*.h`, `service_win.h`, `close_win.h`, `vmwin_win.h`: the menu bar and dialogs), `ui_sdl.h`, `ui_close.h` (`-close`), `ui_vmwin.h` (the window's commands, host key and title, both windows), `versioninfo.rc` (VERSIONINFO; values from `tools/version_info.sh` / build.bat), the manager (`manager_*`) |
@@ -261,11 +263,19 @@ test scripts get the same lists from `tests/srcs.sh`.
   builds for a client in a guest); `tools/vslop_mgrctl.py` its client;
   `tests/test_mgr.sh` (+ `test_mgr.py`, `mgr_fake_vslop.py`)
 - `src/core/vslop_config.c` - `-config FILE` (lexer shared with the manager);
-  `tests/test_config.sh` (+ `.c`)
-- `src/manager_win.c`, `src/manager_core.h`, `src/manager.rc`,
-  `src/manager_res.h`, `src/manager.manifest` - `vslop-manager.exe`, the VM
-  manager window (Windows); `tests/test_manager.sh` (+ `test_manager.c`,
-  `test_mgr_child.c`; `--selftest` under Wine)
+  `tests/test_config.sh` (+ `.c`), fuzz target `config`; the VM folder and
+  `vm.cfg` format 2: docs/VM_FORMAT.md
+- `src/disk/drives.c` - `-drive` (extra disks/CDs on AHCI, IDE, virtio-blk);
+  `tests/test_drives_linux.sh` (also `-nic`: two cards, two NATs)
+- `src/ctl/vnc.c` - `-vnc` (RFB server); `tests/test_vnc.sh` (+ `.c`),
+  `tests/test_vnc_linux.sh` (+ `.py`, a minimal viewer), fuzz target `vnc`
+- `tools/make_icon.py` - draws `src/vslop.ico` and the site's favicon
+- `src/manager_win.c`, `src/manager_core.h`, `src/manager_ui_win.h`
+  (drawn icons, toolbar, details pane, Settings pages and their small
+  dialogs), `src/manager.rc`, `src/manager_res.h`, `src/manager.manifest`
+  - `vslop-manager.exe`, the VM manager window (Windows);
+  `tests/test_manager.sh` (+ `test_manager.c`, `test_mgr_child.c`;
+  `--selftest` under Wine, pictures into `build/manager-shots/`)
 - `src/dev/dev_virtio.c` - virtio over PCI (transport for virtio devices);
   `src/dev/dev_virtiofs.c` - shared folders (virtio-fs + FUSE server, `-share`),
   host side in `src/host/host_fs_posix.c` / `src/host/host_fs_win.c` (linked into

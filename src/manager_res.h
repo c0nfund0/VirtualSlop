@@ -6,6 +6,10 @@
 #define IDD_SETTINGS    102
 #define IDD_LOG         103
 #define IDD_PREFS       104
+#define IDD_DISK        105
+#define IDD_NIC         106
+#define IDD_SHARE       107
+#define IDD_IMPORT      108
 
 /* main window */
 #define IDC_LIST        1000
@@ -25,6 +29,8 @@
 #define IDC_SERVICE     1014
 #define IDC_SHOT        1015   /* screenshot of the selected running VM */
 #define IDC_REC         1016   /* start/stop recording it */
+#define IDC_TOOLBAR     1017
+#define IDC_DETAILS     1018
 
 /* new VM */
 #define IDC_NAME        1100
@@ -85,6 +91,59 @@
 #define IDC_AUDIO       1240
 #define IDC_MEMPAGES    1241
 #define IDC_MEMPAGES_HELP 1242
+/* settings: the category list and the pages (manager_ui_win.h) */
+#define IDC_PAGES       1250
+#define IDC_PAGE_TITLE  1251
+#define IDC_GEN_NAME    1252
+#define IDC_GEN_OS      1253
+#define IDC_GEN_NOTE    1254
+#define IDC_DISKS       1255
+#define IDC_DISK_ADD    1256
+#define IDC_DISK_CREATE 1257
+#define IDC_CD_ADD      1258
+#define IDC_DISK_EDIT   1259
+#define IDC_DISK_REMOVE 1260
+#define IDC_NICS        1261
+#define IDC_NIC_ADD     1262
+#define IDC_NIC_EDIT    1263
+#define IDC_NIC_REMOVE  1264
+#define IDC_SHARELIST   1265
+#define IDC_SHARE_ADD   1266
+#define IDC_SHARE_EDIT  1267
+#define IDC_SHARE_REMOVE 1268
+#define IDC_BIOSVARS    1269
+#define IDC_BIOSVARS_BROWSE 1270
+#define IDC_VNC         1271
+#define IDC_VNC_PORT    1272
+#define IDC_VNC_ALL     1273
+#define IDC_VNC_PW      1274
+#define IDC_VNC_PW_BROWSE 1275
+/* labels of the settings pages: 3000 + 100 * page + n (the page they belong to) */
+#define IDC_PAGE_LABEL  3000
+
+/* disk, network card, shared folder (small dialogs from the settings pages) */
+#define IDC_DSK_FILE    1500
+#define IDC_DSK_BROWSE  1501
+#define IDC_DSK_SIZE    1502
+#define IDC_DSK_SIZE_L  1503
+#define IDC_DSK_BUS     1504
+#define IDC_DSK_RO      1505
+#define IDC_DSK_HELP    1506
+#define IDC_NIC_MODEL   1510
+#define IDC_NIC_HOST    1511
+#define IDC_NIC_LAN     1512
+#define IDC_SH_TAG      1520
+#define IDC_SH_DIR      1521
+#define IDC_SH_BROWSE   1522
+#define IDC_SH_RO       1523
+#define IDC_SH_UID      1524
+#define IDC_SH_GID      1525
+/* import */
+#define IDC_IMP_SUMMARY 1530
+#define IDC_IMP_INPLACE 1531
+#define IDC_IMP_COPY    1532
+#define IDC_IMP_SPACE   1533
+#define IDC_IMP_NOTMAPPED 1534
 
 /* log */
 #define IDC_LOGTEXT     1300

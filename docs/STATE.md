@@ -644,7 +644,42 @@ Device status in one line each (Linux/KVM):
   the MSVC build (build.bat, CI) has not been compiled yet. Shared folders
   are written as `share = ...` lines, which vslop refuses until `-share`
   exists; there is no second hard disk option (`-hdb`) yet, so the
-  manager has none either.
+  manager has none either. (Both settled since: `-share`, and `-drive`
+  with the manager's Storage list, 2026-12-19.)
+- Manager look and devices (2026-12-19, `src/manager_ui_win.h` + the
+  rewritten dialogs in `src/manager.rc`): a toolbar (ToolbarWindow32, its
+  own tips) whose icons, the VM list's guest-type tiles, the state dots and
+  the settings categories are drawn at run time at the screen's DPI (GDI
+  shapes at 4x, averaged into 32-bit alpha; no image files, nothing
+  copied); a details pane; Explorer-themed list views (uxtheme loaded at
+  run time, no new link dependency). Settings in nine pages (owner-drawn
+  category list; controls shown per page) with lists for the disks (boot
+  disk, CD, up to 8 `disk =` lines: add, create through `vslop -create`,
+  CD, controller, read-only; never deletes a file), network cards (up to
+  4 `net =` lines; one e1000e at most), shared folders (folder picker,
+  name, ro, uid/gid), VNC (port, other computers only with a password
+  file that exists) and `-bios-vars`. The manager writes format 2 and the
+  note line. vm_start() refuses a VM whose boot disk or writable `disk =`
+  line a running VM also writes. Import (manager_core.h `mgr_vbox_*`):
+  every disk and DVD with its controller, the cards (non-Intel types to
+  e1000e, with a note), shared folders, sound; a "not taken over" list
+  (port forwards, bridged/host-only/internal/generic/NAT networks, USB
+  filters, serial ports, VRDE, NVRAM, more than 4 cards, virtio-SCSI and
+  other controllers, extra snapshot chains); an import dialog with the
+  summary and "use in place" (default) or "copy" (CopyFileExW, only when
+  the disks fit with 2 GB to spare; never for a snapshot chain; VirtualBox
+  files only read). Tested: test_manager.c (parsers, format 2 round
+  trip, the rich .vbox, service grants for extra disks, shares and the VNC
+  password file) and `--selftest` under Wine (130 checks: the disk, card
+  and share dialogs filled and their results, VNC refusal without a
+  password, every page's controls, format 2 contents after OK, the
+  extra-disk refusal, the import dialog, a copy import with the
+  VirtualBox disk checked unchanged); pictures of the main window, every
+  page and each dialog in `build/manager-shots/` (title bar drawn with
+  DrawCaption, as Wine's WM_PRINT leaves it out). **Never run on
+  Windows**: the real look (Wine draws its own way: edit borders and
+  combo text are missing in its WM_PRINT pictures), DPI changes, the MSVC
+  build, an import of a real VirtualBox VM.
 - Shared folders (`-share TAG=DIR[,ro][,reserve=MB][,uid=N][,gid=N]`, 2026-12-17;
   R3-7 2026-12-19 (owner's choice: root-only unless `,uid=`): Windows hosts
   show one owner - the mounting user (root) or `,uid=`/`,gid=` - with
@@ -939,6 +974,42 @@ Device status in one line each (Linux/KVM):
   frames, underruns only at the start). **Never run on Windows/WHP:**
   waveOut, Windows' HD Audio driver, the manager checkbox, the MSVC
   build.
+- Several disks and network cards (2026-12-19). `-drive
+  FILE[,bus=ide|ahci|virtio][,media=disk|cdrom][,ro]` (`src/disk/drives.c`):
+  up to 8; the first disk/CD fill `-hda`/`-cdrom`'s places, the rest the
+  first free AHCI port, IDE position or virtio-blk instance (3, PCI
+  00:12.0-00:14.0; `dev_virtio_blk.c` is multi-instance), serials
+  `VSLOP-HD-000N`/`VSLOP-VD-000N`. `-nic user[,host][,restrict=internet]
+  [,model=...]` (`net_user.c`): up to 4 cards, each with its own NAT
+  instance and network (10.0.2.x, 10.0.3.x, ...), MAC ...:56, ...:57...;
+  one e1000e at most. Snapshots refuse extra drives and cards (said in
+  the reply). Tested: `tests/test_options.sh`, `tests/test_drives_linux.sh`
+  (KVM, Alpine: vda/vdb virtio, sda AHCI, sdb IDE, sr0 AHCI CD with sizes,
+  serials and contents, a write reaching the image; e1000e + virtio-net
+  with DHCP on 10.0.2.15 and 10.0.3.15; host reachable only through the
+  `,host` card; snapshot refused). **Never run on WHP**, nor with Windows
+  guests.
+- VM format 2 (2026-12-19, docs/VM_FORMAT.md): `format = 2`, repeatable
+  `disk`/`net` lines, `note`, `icon`; format 1 files load unchanged, a
+  newer format is refused. Tested: `tests/test_config.sh` (+ Wine), fuzz
+  target `config` (also the manager's reader/writer and .vbox reader;
+  found and fixed a token side effect in `mgr_parse_control()`).
+- VNC (`-vnc [ADDR:]PORT[,password=FILE]`, 2026-12-19, `src/ctl/vnc.c`):
+  RFB 3.8 (3.3/3.7 too), None on loopback or VNC authentication (own DES,
+  checked against known-answer vectors), Raw and Hextile (solid or raw
+  tiles), any true-colour format, DesktopSize, QEMU extended key events
+  (scan codes) or keysyms through the `-kbd` layout, absolute pointer
+  through the USB/virtio tablet or relative PS/2. Changed 16x16 tiles
+  only, at most ~33 frames/s, 2 viewers. Listener before the sandbox.
+  Tested: `tests/test_vnc.sh` (79 checks, ASan+UBSan), fuzz target `vnc`
+  (150 s, 620 k runs, clean), `tests/test_vnc_linux.sh` (KVM, sandbox on:
+  the picture over VNC equals the control port's `screen` in raw and
+  Hextile; keysyms, Shift and scan codes echoed by the boot sector; an
+  incremental update carries one rectangle; the same with a password;
+  the refusals). Remmina is installed here but was not run (no display
+  for agents). **Never run on Windows/WHP**: the Windows build compiles
+  (MinGW) and names `-vnc` in its help under Wine; a Windows viewer
+  against it, a guest resolution change seen by a real viewer.
 - Screenshots and recording (2026-12-19, `src/host/host_record.c`,
   `rec_avi.c`, `jpeg_enc.c`, `rec_mf_win.c`, `src/core/capture.c`):
   control port `screenshot [NAME]` and `record start|stop|status`,

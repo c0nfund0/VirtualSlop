@@ -132,6 +132,35 @@ int main(void)
     CHECK(!g_werror_stop && g_on_crash == VM_CRASH_EXIT && g_hd_bus == HD_BUS_VIRTIO && g_vinput);
     CHECK(plat_calls == 0);   /* the tables took everything */
 
+    /* -drive (disk/drives.h): FILE first or file= last, options either side, commas in names */
+    g_ndrives = 0;
+    CHECK(parse("-drive", "a.img", "--drive", "b,c.vdi,bus=virtio,ro", "-drive", "media=cdrom,bus=ide,file=x,ro.iso",
+                "-drive", "d.img,bus=sata,media=disk", (char *)NULL) == -1);
+    CHECK(g_ndrives == 4 && !strcmp(g_drives[0].file, "a.img") && g_drives[0].bus == -1 && !g_drives[0].cdrom);
+    CHECK(!strcmp(g_drives[1].file, "b,c.vdi") && g_drives[1].bus == HD_BUS_VIRTIO && g_drives[1].ro);
+    CHECK(!strcmp(g_drives[2].file, "x,ro.iso") && g_drives[2].cdrom && g_drives[2].bus == HD_BUS_IDE && !g_drives[2].ro);
+    CHECK(!strcmp(g_drives[3].file, "d.img") && g_drives[3].bus == HD_BUS_AHCI);
+    {
+        char err[200];
+        CHECK(!drive_parse("x.img,bus=scsi", err, sizeof err) && strstr(err, "bus="));
+        CHECK(!drive_parse("x.iso,media=cdrom,bus=virtio", err, sizeof err) && strstr(err, "CD"));
+        CHECK(!drive_parse("bus=ahci", err, sizeof err) && strstr(err, "no file"));
+        CHECK(!drive_parse(",ro", err, sizeof err) && strstr(err, "no file"));
+        for (int k = g_ndrives; k < DRIVE_MAX; k++) CHECK(drive_parse("more.img", err, sizeof err));
+        CHECK(!drive_parse("one-too-many.img", err, sizeof err) && strstr(err, "at most"));
+    }
+    g_ndrives = 0;
+
+    /* -nic (net_user.h): cards beside -net's, at most NET_CARDS; -net none drops them */
+    net_nextra = 0;
+    CHECK(parse("-net", "user", "-nic", "user,host,model=e1000e", "--nic", "user,restrict=internet", "-fda", "x", (char *)NULL) == -1);
+    CHECK(g_net && net_nextra == 2 && net_ncards() == 3);
+    CHECK(!net_cards[1].virtio && !net_cards[1].nohost && net_cards[2].virtio && net_cards[2].nohost && net_cards[2].restrict_);
+    CHECK(dies("-nic", "user,host,nohost") && dies("-nic", "none") && dies("-nic", "tap"));
+    CHECK(parse("-nic", "user", "-net", "none", "-fda", "x", (char *)NULL) == -1 && !g_net && net_nextra == 0 && net_ncards() == 0);
+    CHECK(nic_option("user") && nic_option("user") && nic_option("user") && net_nextra == 3);
+    net_nextra = 0;
+
     /* --opt as -opt (hooks too), -ide after -ahci, -guest-tools with and without FILE */
     CHECK(parse("--ahci", "--ide", "--werror", "stop", "--fda", "f.img", "-guest-tools", (char *)NULL) == -1);
     CHECK(!g_ahci && g_werror_stop && !strcmp(vm_opts.fda, "f.img"));
@@ -177,11 +206,11 @@ int main(void)
     static const char *const plat_keys[] = { "display", "close", "accel", "gditext", NULL };
     for (size_t k = 0; k < sizeof cfg_opts / sizeof cfg_opts[0]; k++) {
         const CfgOpt *o = &cfg_opts[k];
-        if (o->kind == CFG_INFO || o->kind == CFG_GONE) continue;
+        if (o->kind == CFG_INFO || o->kind == CFG_GONE || o->kind == CFG_FORMAT) continue;
         int platform = 0;
         for (int j = 0; plat_keys[j]; j++) platform |= !strcmp(plat_keys[j], o->key);
         char opt[40];
-        snprintf(opt, sizeof opt, "-%s", o->key);
+        snprintf(opt, sizeof opt, "-%s", o->kind == CFG_DRIVE ? "drive" : o->key);   /* disk = ... is -drive */
         const char *val = (o->kind == CFG_FLAG || o->kind == CFG_ONOFF) ? NULL : !strcmp(o->key, "net") ? "user"
                         : !strcmp(o->key, "werror") ? "stop" : !strcmp(o->key, "on-crash") ? "stop"
                         : !strcmp(o->key, "kbd") ? "us" : !strcmp(o->key, "rtc") ? "utc"
@@ -191,7 +220,7 @@ int main(void)
                         : !strcmp(o->key, "share") ? "tag=." : !strcmp(o->key, "agent-clip") ? "both"
                         : !strcmp(o->key, "agent-files") ? "both" : !strcmp(o->key, "smp") ? "1"
                         : !strcmp(o->key, "disk-reserve") ? "0" : !strcmp(o->key, "audio") ? "none"
-                        : !strcmp(o->key, "mem-pages") ? "small" : "1";
+                        : !strcmp(o->key, "nic") ? "user" : !strcmp(o->key, "vnc") ? "5900" : !strcmp(o->key, "mem-pages") ? "small" : "1";
         plat_calls = 0;
         int r = val ? parse(opt, val, "-fda", "x", (char *)NULL) : parse(opt, "-fda", "x", (char *)NULL);
         if (platform) CHECK(r == 1 && plat_calls == 1);

@@ -44,6 +44,7 @@
 #include <bcrypt.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include <math.h>
 #include "manager_core.h"
 #include "host/win_acl.h"   /* owner-only VM folders (review S9, D24) */
 #include "manager_res.h"
@@ -120,6 +121,7 @@ static int w2u(const wchar_t *w, char *s, int n)
 static void say(const char *fmt, ...);
 
 /* a message box (UTF-8 text); in --selftest the default answer, logged */
+static char g_st_last_ask[2048];   /* --selftest: the last message */
 static int ask(HWND owner, UINT flags, const char *fmt, ...)
 {
     char b[2048];
@@ -129,6 +131,7 @@ static int ask(HWND owner, UINT flags, const char *fmt, ...)
     va_end(ap);
     if (g_selftest) {
         say("message: %s", b);
+        snprintf(g_st_last_ask, sizeof g_st_last_ask, "%s", b);
         UINT t = flags & 0xF;
         if (t == MB_YESNO || t == MB_YESNOCANCEL) return (flags & MB_DEFBUTTON2) ? IDNO : IDYES;
         if (t == MB_OKCANCEL) return (flags & MB_DEFBUTTON2) ? IDCANCEL : IDOK;
@@ -368,33 +371,41 @@ static int selected(void)
     int i = ListView_GetNextItem(g_list, -1, LVNI_SELECTED);
     return i >= 0 && i < g_nvms ? i : -1;
 }
+static int browse_file(HWND owner, int id, const wchar_t *filter, int save);
+#include "manager_ui_win.h"   /* icons, toolbar, details pane, the settings pages */
 static void update_buttons(void)
 {
     int i = selected();
     int run = i >= 0 && run_find(g_vms[i].dir) >= 0;
     int ok = i >= 0 && g_vms[i].ok;
     int svc = i >= 0 ? svc_query(&g_vms[i]) : -1, svc_run = svc >= 0 && svc != SERVICE_STOPPED;
-    EnableWindow(GetDlgItem(g_main, IDC_SETTINGS), ok);
-    EnableWindow(GetDlgItem(g_main, IDC_START), ok && !run && !svc_run);
-    EnableWindow(GetDlgItem(g_main, IDC_STOP), run || svc == SERVICE_RUNNING);
-    EnableWindow(GetDlgItem(g_main, IDC_SHUTDOWN), run || svc == SERVICE_RUNNING);
-    EnableWindow(GetDlgItem(g_main, IDC_VIEW), run || svc_run);
-    EnableWindow(GetDlgItem(g_main, IDC_SERVICE), ok && !run && !svc_run);
-    SetDlgItemTextW(g_main, IDC_SERVICE, svc >= 0 ? L"Remove ser&vice..." : L"Install as ser&vice...");
-    EnableWindow(GetDlgItem(g_main, IDC_RESET), run);   /* through the control pipe the manager gives every VM */
-    EnableWindow(GetDlgItem(g_main, IDC_SHOT), run);
-    EnableWindow(GetDlgItem(g_main, IDC_REC), run);
-    int rr = i >= 0 ? run_find(g_vms[i].dir) : -1;
-    SetDlgItemTextW(g_main, IDC_REC, rr >= 0 && g_run[rr].recording ? L"Stop re&cording" : L"Re&cord");
-    EnableWindow(GetDlgItem(g_main, IDC_DELETE), i >= 0 && !run && svc < 0);
-    EnableWindow(GetDlgItem(g_main, IDC_FOLDER), i >= 0);
-    EnableWindow(GetDlgItem(g_main, IDC_LOG), i >= 0);
+    ui_tb_enable(IDC_SETTINGS, ok);
+    ui_tb_enable(IDC_START, ok && !run && !svc_run);
+    ui_tb_enable(IDC_STOP, run || svc == SERVICE_RUNNING);
+    ui_tb_enable(IDC_SHUTDOWN, run || svc == SERVICE_RUNNING);
+    ui_tb_enable(IDC_VIEW, run || svc_run);
+    ui_tb_enable(IDC_SERVICE, ok && !run && !svc_run);
+    ui_tb_text(IDC_SERVICE, svc >= 0 ? L"Remove service" : L"Service");
+    ui_tb_enable(IDC_RESET, run);   /* through the control pipe the manager gives every VM */
+    ui_tb_enable(IDC_SHOT, run);
+    ui_tb_enable(IDC_REC, run);
+    {
+        int rr = i >= 0 ? run_find(g_vms[i].dir) : -1;
+        int rec = rr >= 0 && g_run[rr].recording;
+        ui_tb_text(IDC_REC, rec ? L"Stop recording" : L"Record");
+        ui_tb_image(IDC_REC, rec ? IC_RECSTOP : IC_REC);
+    }
+    ui_tb_enable(IDC_DELETE, i >= 0 && !run && svc < 0);
+    ui_tb_enable(IDC_FOLDER, i >= 0);
+    ui_tb_enable(IDC_LOG, i >= 0);
+    ui_details_update();
     wchar_t st[600] = L"";
     if (i >= 0 && !g_vms[i].ok) { u2w(g_vms[i].err, st, 600); }
     else if (i >= 0) {
         wchar_t hd[400];
         u2w(g_vms[i].vm.hda[0] ? g_vms[i].vm.hda : "(no disk)", hd, 400);
-        _snwprintf(st, 600, L"%ls   disk: %ls", g_vms[i].dir, hd);
+        _snwprintf(st, 600, L"%ls", g_vms[i].dir);
+        (void)hd;
         st[599] = 0;
     } else {
         wchar_t lib[WPATH];
@@ -428,14 +439,22 @@ static void list_refresh(const wchar_t *keep)
         else { int sv = svc_query(it); wcscpy(state, sv >= 0 ? svc_state_text(sv) : L"stopped"); }
         LVITEMW lv;
         memset(&lv, 0, sizeof lv);
-        lv.mask = LVIF_TEXT;
+        lv.mask = LVIF_TEXT | LVIF_IMAGE;
         lv.iItem = i;
         lv.pszText = name;
+        lv.iImage = UI_LIST_IMG(ui_os_icon(it));
         ListView_InsertItem(g_list, &lv);
         ListView_SetItemText(g_list, i, 1, os);
         ListView_SetItemText(g_list, i, 2, mem);
         ListView_SetItemText(g_list, i, 3, cpus);
-        ListView_SetItemText(g_list, i, 4, state);
+        memset(&lv, 0, sizeof lv);   /* the state with a dot: green running, grey stopped, amber in between, red error */
+        lv.mask = LVIF_TEXT | LVIF_IMAGE;
+        lv.iItem = i;
+        lv.iSubItem = 4;
+        lv.pszText = state;
+        lv.iImage = UI_LIST_IMG(!it->ok ? IC_DOT_ERR : r >= 0 ? (g_run[r].stopping ? IC_DOT_BUSY : IC_DOT_RUN) :
+                                !wcscmp(state, L"stopped") ? IC_DOT_STOP : !wcscmp(state, L"running") ? IC_DOT_RUN : IC_DOT_BUSY);
+        SendMessageW(g_list, LVM_SETITEMW, 0, (LPARAM)&lv);
         if (sel[0] && !_wcsicmp(sel, it->dir)) pick = i;
     }
     if (pick < 0 && g_nvms) pick = 0;
@@ -592,6 +611,16 @@ static BOOL spawn_with(const wchar_t *exe, wchar_t *cmd, DWORD flags, void *env,
     return CreateProcessW(exe, cmd, NULL, NULL, TRUE, flags, env, dir, si, pi);
 }
 
+/* the full paths of the disks a VM writes: the boot disk and its
+ * read-write "disk" lines (CDs and ro disks may be shared) */
+static int vm_disk_files(const VmItem *it, char out[][MGR_PATH])
+{
+    int n = 0;
+    if (it->vm.hda[0] && full_path8(it->dir8, it->vm.hda, out[n], MGR_PATH)) n++;
+    for (int i = 0; i < it->vm.ndisk; i++)
+        if (!it->vm.disk[i].cdrom && !it->vm.disk[i].ro && full_path8(it->dir8, it->vm.disk[i].file, out[n], MGR_PATH)) n++;
+    return n;
+}
 static int vm_start(int idx, char *err, size_t errn)
 {
     VmItem *it = &g_vms[idx];
@@ -615,6 +644,26 @@ has_boot:;
         w2u(g_run[other].dir, od, sizeof od);
         snprintf(err, errn, "The disk %s is in use by the running VM in %s. Two VMs on one disk would corrupt it.", disk, od);
         return 0;
+    }
+    {   /* the extra disks ("disk =" lines) too: against every disk of the running VMs */
+        static char mine[1 + MGR_DISKS][MGR_PATH], theirs[1 + MGR_DISKS][MGR_PATH];
+        int nm = vm_disk_files(it, mine);
+        for (int r = 0; r < MAX_RUN; r++) {
+            if (!g_run[r].used) continue;
+            for (int j = 0; j < g_nvms; j++) {
+                if (_wcsicmp(g_vms[j].dir, g_run[r].dir)) continue;
+                int nt = vm_disk_files(&g_vms[j], theirs);
+                const char *tp[1 + MGR_DISKS];
+                for (int k = 0; k < nt; k++) tp[k] = theirs[k];
+                for (int k = 0; k < nm; k++)
+                    if (mgr_disk_in_use(mine[k], tp, nt) >= 0) {
+                        char od[WPATH];
+                        w2u(g_run[r].dir, od, sizeof od);
+                        snprintf(err, errn, "The disk %s is in use by the running VM in %s. Two VMs on one disk would corrupt it.", mine[k], od);
+                        return 0;
+                    }
+            }
+        }
     }
     if (vm->bios[0]) {
         char fw[MGR_PATH];
@@ -1125,6 +1174,8 @@ static void settings_enable(HWND d)
     int uefi = SendDlgItemMessageW(d, IDC_FIRMWARE, CB_GETCURSEL, 0, 0) == 1;
     EnableWindow(GetDlgItem(d, IDC_OVMF), uefi);
     EnableWindow(GetDlgItem(d, IDC_OVMF_BROWSE), uefi);
+    EnableWindow(GetDlgItem(d, IDC_BIOSVARS), uefi);
+    EnableWindow(GetDlgItem(d, IDC_BIOSVARS_BROWSE), uefi);
     EnableWindow(GetDlgItem(d, IDC_TPMFILE), IsDlgButtonChecked(d, IDC_TPM));
     EnableWindow(GetDlgItem(d, IDC_TOOLSFILE), IsDlgButtonChecked(d, IDC_TOOLS));
     EnableWindow(GetDlgItem(d, IDC_TOOLS_BROWSE), IsDlgButtonChecked(d, IDC_TOOLS));
@@ -1132,6 +1183,7 @@ static void settings_enable(HWND d)
     EnableWindow(GetDlgItem(d, IDC_CTL_PORT), ctl);
     EnableWindow(GetDlgItem(d, IDC_CTL_TOKEN), ctl);
     EnableWindow(GetDlgItem(d, IDC_CTL_NEW), ctl);
+    ui_vnc_enable(d);
 }
 
 /* Settings' "Closing the window" (vslop -close): the first is the default, not written */
@@ -1139,7 +1191,7 @@ static const char *const close_values[4] = { "ask", "background", "shutdown", "p
 static const wchar_t *const close_labels[4] = {
     L"Ask (default)", L"Keep the VM running in the background", L"Shut down the guest (power button)", L"Turn the VM off at once" };
 
-/* Settings' "Hard disk controller" (vslop -hd-bus): the first is the default, not written */
+/* Settings' "Boot disk controller" (vslop -hd-bus): the first is the default, not written */
 static const char *const hdbus_values[4] = { NULL, "ide", "ahci", "virtio" };
 static const wchar_t *const hdbus_labels[4] = {
     L"Default (SATA with UEFI, else IDE)", L"IDE", L"SATA (AHCI)", L"virtio-blk (fastest; Windows: viostor first)" };
@@ -1149,6 +1201,29 @@ static const wchar_t *const hdbus_labels[4] = {
 static const char *const oncrash_values[3] = { NULL, "stop", "exit" };
 static const wchar_t *const oncrash_labels[3] = {
     L"Default", L"Stop: keep it for inspection", L"Exit vslop" };
+
+/* vslop -create for a new disk at full (UTF-8 path), gb GB. 1 = made */
+static int create_disk_file(const char *full8, unsigned gb, char *err, size_t errn)
+{
+    char mb[32], exe8[WPATH];
+    wchar_t wf[WPATH];
+    u2w(full8, wf, WPATH);
+    if (file_exists_w(wf)) { snprintf(err, errn, "%s exists already.", full8); return 0; }
+    snprintf(mb, sizeof mb, "%u", gb * 1024u);
+    w2u(g_vslop, exe8, sizeof exe8);
+    const char *args[] = { exe8, "-create", full8, mb };
+    static wchar_t cmd[8192];
+    static char out[4096];
+    HCURSOR old = SetCursor(LoadCursor(NULL, IDC_WAIT));
+    long code = build_cmdline(args, 4, cmd, 8192) ? run_capture(cmd, out, sizeof out) : -1;
+    SetCursor(old);
+    if (code != 0 || !file_exists_w(wf)) {
+        snprintf(err, errn, "Creating the disk failed (vslop -create, exit code %ld):\n%s", code, out);
+        DeleteFileW(wf);
+        return 0;
+    }
+    return 1;
+}
 
 /* Settings' "Why?" beside "Large RAM pages" (-mem-pages large): what it
  * does, why it needs an administrator once, and the policy editor on
@@ -1185,18 +1260,20 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         _snwprintf(title, MGR_NAME + 32, L"Settings: %ls", nm);
         title[MGR_NAME + 31] = 0;
         SetWindowTextW(d, title);
+        ui_pages_init(d);
+        /* General */
+        set_text8(d, IDC_GEN_NAME, vm->name[0] ? vm->name : it->dir8);
+        for (int i = 0; i < MGR_OS_N; i++) { wchar_t t[64]; u2w(mgr_os_names[i], t, 64); SendDlgItemMessageW(d, IDC_GEN_OS, CB_ADDSTRING, 0, (LPARAM)t); }
+        SendDlgItemMessageW(d, IDC_GEN_OS, CB_SETCURSEL, (WPARAM)mgr_os_index(vm->os), 0);
+        set_text8(d, IDC_GEN_NOTE, vm->desc);
+        /* System */
         if (vm->ram_mb) SetDlgItemInt(d, IDC_RAM, vm->ram_mb, FALSE);
         SetDlgItemInt(d, IDC_CPUS, vm->cpus ? (UINT)vm->cpus : 1, FALSE);
         SendDlgItemMessageW(d, IDC_FIRMWARE, CB_ADDSTRING, 0, (LPARAM)L"Built-in BIOS");
         SendDlgItemMessageW(d, IDC_FIRMWARE, CB_ADDSTRING, 0, (LPARAM)L"UEFI (OVMF.fd)");
         SendDlgItemMessageW(d, IDC_FIRMWARE, CB_SETCURSEL, vm->bios[0] ? 1 : 0, 0);
         set_text8(d, IDC_OVMF, vm->bios[0] ? vm->bios : g_set.ovmf);
-        set_text8(d, IDC_HDA, vm->hda);
-        set_text8(d, IDC_CDROM, vm->cdrom);
         set_text8(d, IDC_BOOT, vm->boot);
-        CheckDlgButton(d, IDC_NET, vm->net[0] ? BST_CHECKED : BST_UNCHECKED);
-        CheckDlgButton(d, IDC_NET_HOST, mgr_net_has(vm->net, "host") ? BST_CHECKED : BST_UNCHECKED);
-        CheckDlgButton(d, IDC_NET_LAN, mgr_net_has(vm->net, "restrict=internet") ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(d, IDC_USB, vm->usb ? BST_CHECKED : BST_UNCHECKED);
         {   /* the TPM vslop gives it: "tpm =", or the default DISK.tpm (UEFI and a disk) */
             char tb[MGR_PATH];
@@ -1212,11 +1289,22 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         SetDlgItemInt(d, IDC_CTL_PORT, vm->control_port ? (UINT)vm->control_port : 5555, FALSE);
         if (vm->control_token[0]) set_text8(d, IDC_CTL_TOKEN, vm->control_token);
         else { char t[40]; new_token(t, sizeof t); set_text8(d, IDC_CTL_TOKEN, t); }
+        /* Storage, Network, Shared folders: lists edited in place, written back on OK */
         {
-            static char sh[MGR_SHARES * (MGR_PATH + 2) + 1];
-            sh[0] = 0;
-            for (int i = 0; i < vm->nshare; i++) { strcat(sh, vm->share[i]); strcat(sh, "\r\n"); }
-            set_text8(d, IDC_SHARES, sh);
+            static const wchar_t *const dn[] = { L"Drive", L"File", L"Controller", L"Access" };
+            static const int dw[] = { 52, 150, 62, 46 };
+            ui_lv_columns(d, IDC_DISKS, dn, dw, 4);
+            ui_drives_load(vm);
+            static const wchar_t *const nn[] = { L"Card", L"Model", L"Guest address", L"This computer", L"Network" };
+            static const int nw[] = { 26, 60, 58, 64, 70 };
+            ui_lv_columns(d, IDC_NICS, nn, nw, 5);
+            g_nnic = 0;
+            if (vm->net[0]) { snprintf(g_nic[g_nnic++], 64, "%s", vm->net); for (int i = 0; i < vm->nnic; i++) snprintf(g_nic[g_nnic++], 64, "%s", vm->nic[i]); }
+            static const wchar_t *const sn[] = { L"Name", L"Folder", L"Access", L"Owner (Linux)" };
+            static const int sw[] = { 56, 150, 50, 50 };
+            ui_lv_columns(d, IDC_SHARELIST, sn, sw, 4);
+            g_nshr = 0;
+            for (int i = 0; i < vm->nshare; i++) if (mgr_share_parse(vm->share[i], &g_shr[g_nshr])) g_nshr++;
         }
         for (int i = 0; i < 6; i++) {
             const char *p = vm->debug;
@@ -1261,50 +1349,202 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             char td[MGR_PATH];
             tools_default(td, sizeof td);
             set_text8(d, IDC_TOOLSFILE, gt && *gt ? gt : td);
+            const char *bv = mgr_other_get(vm, "bios-vars");
+            set_text8(d, IDC_BIOSVARS, bv ? bv : "");
         }
+        {   /* VNC */
+            MgrVnc x;
+            int on = vm->vnc[0] && mgr_vnc_parse(vm->vnc, &x);
+            CheckDlgButton(d, IDC_VNC, on ? BST_CHECKED : BST_UNCHECKED);
+            SetDlgItemInt(d, IDC_VNC_PORT, on ? (UINT)x.port : 5901, FALSE);
+            CheckDlgButton(d, IDC_VNC_ALL, on && x.addr[0] && strncmp(x.addr, "127.", 4) ? BST_CHECKED : BST_UNCHECKED);
+            set_text8(d, IDC_VNC_PW, on ? x.password : "");
+        }
+        ui_drives_show(d);
+        ui_nics_show(d);
+        ui_shares_show(d);
         settings_enable(d);
+        ui_set_page(d, PG_GENERAL);
+        return TRUE;
+    }
+    case WM_MEASUREITEM:
+        if (w == IDC_PAGES) { ui_pages_measure(d, (MEASUREITEMSTRUCT *)l); SetWindowLongPtrW(d, DWLP_MSGRESULT, TRUE); return TRUE; }
+        break;
+    case WM_DRAWITEM:
+        if (w == IDC_PAGES) { ui_pages_draw((DRAWITEMSTRUCT *)l); SetWindowLongPtrW(d, DWLP_MSGRESULT, TRUE); return TRUE; }
+        break;
+    case WM_CTLCOLORSTATIC:
+        if ((HWND)l == GetDlgItem(d, IDC_PAGE_TITLE)) { SetTextColor((HDC)w, RGB(0x1E, 0x24, 0x2C)); SetBkMode((HDC)w, TRANSPARENT); return (INT_PTR)GetSysColorBrush(COLOR_BTNFACE); }
+        break;
+    case WM_NOTIFY: {
+        NMHDR *h = (NMHDR *)l;
+        if (h->code == LVN_ITEMCHANGED) {
+            if (h->idFrom == IDC_DISKS) { int s = ui_lv_sel(d, IDC_DISKS); EnableWindow(GetDlgItem(d, IDC_DISK_EDIT), s >= 0); EnableWindow(GetDlgItem(d, IDC_DISK_REMOVE), s >= 0); }
+            if (h->idFrom == IDC_NICS) { int s = ui_lv_sel(d, IDC_NICS); EnableWindow(GetDlgItem(d, IDC_NIC_EDIT), s >= 0); EnableWindow(GetDlgItem(d, IDC_NIC_REMOVE), s >= 0); }
+            if (h->idFrom == IDC_SHARELIST) { int s = ui_lv_sel(d, IDC_SHARELIST); EnableWindow(GetDlgItem(d, IDC_SHARE_EDIT), s >= 0); EnableWindow(GetDlgItem(d, IDC_SHARE_REMOVE), s >= 0); }
+        } else if (h->code == NM_DBLCLK) {
+            int id = h->idFrom == IDC_DISKS ? IDC_DISK_EDIT : h->idFrom == IDC_NICS ? IDC_NIC_EDIT : h->idFrom == IDC_SHARELIST ? IDC_SHARE_EDIT : 0;
+            if (id) SendMessageW(d, WM_COMMAND, MAKEWPARAM(id, BN_CLICKED), 0);
+        }
         return TRUE;
     }
     case WM_COMMAND:
         switch (LOWORD(w)) {
+        case IDC_PAGES:
+            if (HIWORD(w) == LBN_SELCHANGE) ui_set_page(d, (int)SendDlgItemMessageW(d, IDC_PAGES, LB_GETCURSEL, 0, 0));
+            return TRUE;
         case IDC_FIRMWARE: if (HIWORD(w) == CBN_SELCHANGE) settings_enable(d); return TRUE;
-        case IDC_TPM: case IDC_CONTROL: case IDC_TOOLS: settings_enable(d); return TRUE;
+        case IDC_HDBUS: if (HIWORD(w) == CBN_SELCHANGE) ui_drives_show(d); return TRUE;
+        case IDC_TPM: case IDC_CONTROL: case IDC_TOOLS: case IDC_VNC: settings_enable(d); return TRUE;
         case IDC_MEMPAGES_HELP: mempages_help(d); return TRUE;
         case IDC_UUID_NEW: { char u[40]; new_uuid(u, sizeof u); set_text8(d, IDC_UUID, u); return TRUE; }
         case IDC_TOOLS_BROWSE: browse_file(d, IDC_TOOLSFILE, L"CD/DVD images (*.iso)\0*.iso\0All files\0*.*\0", 0); return TRUE;
         case IDC_OVMF_BROWSE: browse_file(d, IDC_OVMF, L"Firmware (*.fd)\0*.fd\0All files\0*.*\0", 0); return TRUE;
-        case IDC_HDA_BROWSE: browse_file(d, IDC_HDA, L"Disk images (*.img;*.vdi;*.raw)\0*.img;*.vdi;*.raw\0All files\0*.*\0", 0); return TRUE;
-        case IDC_CD_BROWSE: browse_file(d, IDC_CDROM, L"CD/DVD images (*.iso)\0*.iso\0All files\0*.*\0", 0); return TRUE;
-        case IDC_CD_EJECT: SetDlgItemTextW(d, IDC_CDROM, L""); return TRUE;
+        case IDC_BIOSVARS_BROWSE: browse_file(d, IDC_BIOSVARS, L"UEFI variables (*.fd;*.vars)\0*.fd;*.vars\0All files\0*.*\0", 1); return TRUE;
+        case IDC_VNC_PW_BROWSE: browse_file(d, IDC_VNC_PW, L"Text files (*.txt)\0*.txt\0All files\0*.*\0", 0); return TRUE;
         case IDC_CTL_NEW: { char t[40]; new_token(t, sizeof t); set_text8(d, IDC_CTL_TOKEN, t); return TRUE; }
-        case IDOK: {
-            MgrVm v = it->vm;    /* keeps name, os, other options and the note */
-            char why[300];
-            BOOL ok1, ok2;
-            UINT mb = GetDlgItemInt(d, IDC_RAM, &ok1, FALSE), cpus = GetDlgItemInt(d, IDC_CPUS, &ok2, FALSE);
-            if (!ok1 || mb < 16 || mb > 1048576) { ask(d, MB_OK | MB_ICONWARNING, "Memory: 16 to 1048576 MB."); SetFocus(GetDlgItem(d, IDC_RAM)); return TRUE; }
-            if (!ok2 || cpus < 1 || cpus > 64) { ask(d, MB_OK | MB_ICONWARNING, "CPUs: 1 to 64."); SetFocus(GetDlgItem(d, IDC_CPUS)); return TRUE; }
-            v.ram_mb = mb;
-            v.cpus = (int)cpus;
-            if (SendDlgItemMessageW(d, IDC_FIRMWARE, CB_GETCURSEL, 0, 0) == 1) {
-                get_text8(d, IDC_OVMF, v.bios, sizeof v.bios);
-                if (!v.bios[0]) { ask(d, MB_OK | MB_ICONWARNING, "UEFI needs the OVMF.fd file.\n\n%s", ovmf_help); SetFocus(GetDlgItem(d, IDC_OVMF)); return TRUE; }
-            } else v.bios[0] = 0;
-            get_text8(d, IDC_HDA, v.hda, sizeof v.hda);
-            get_text8(d, IDC_CDROM, v.cdrom, sizeof v.cdrom);
-            get_text8(d, IDC_BOOT, v.boot, sizeof v.boot);
-            for (const char *p = v.boot; *p; p++)
-                if (!strchr("acd", *p)) { ask(d, MB_OK | MB_ICONWARNING, "Boot order: the letters a, c and d only."); SetFocus(GetDlgItem(d, IDC_BOOT)); return TRUE; }
-            if (IsDlgButtonChecked(d, IDC_NET)) {
-                if (!v.net[0]) snprintf(v.net, sizeof v.net, "user");
-                /* vslop's -net user reaches neither this computer (without ,host) nor, with
-                 * restrict=internet, the LAN: src/net/net_nohost.h */
-                if (!mgr_net_set(v.net, sizeof v.net, "host", IsDlgButtonChecked(d, IDC_NET_HOST) == BST_CHECKED) ||
-                    !mgr_net_set(v.net, sizeof v.net, "restrict=internet", IsDlgButtonChecked(d, IDC_NET_LAN) == BST_CHECKED)) {
-                    ask(d, MB_OK | MB_ICONWARNING, "Network: the setting is too long."); return TRUE;
+        /* Storage */
+        case IDC_DISK_ADD: case IDC_CD_ADD: case IDC_DISK_CREATE: {
+            int cd = LOWORD(w) == IDC_CD_ADD, create = LOWORD(w) == IDC_DISK_CREATE;
+            int have_hda = 0, have_cd = 0;
+            for (int i = 0; i < g_ndrv; i++) { have_hda |= g_drv[i].role == DR_HDA; have_cd |= g_drv[i].role == DR_CD; }
+            UiDiskEdit e;
+            memset(&e, 0, sizeof e);
+            e.mode = cd ? 1 : create ? 2 : 0;
+            e.role = cd ? (have_cd ? DR_EXTRA : DR_CD) : (have_hda ? DR_EXTRA : DR_HDA);
+            e.hdbus = (int)SendDlgItemMessageW(d, IDC_HDBUS, CB_GETCURSEL, 0, 0);
+            e.gb = 32;
+            if (cd) snprintf(e.d.bus, sizeof e.d.bus, "%s", SendDlgItemMessageW(d, IDC_FIRMWARE, CB_GETCURSEL, 0, 0) == 1 ? "ahci" : "ide");
+            e.d.cdrom = cd;
+            if (create) {   /* disk.img, disk2.img, ... : the first name free in the VM's folder */
+                for (int k = have_hda ? 2 : 1; k < 100; k++) {
+                    char n[32], full[MGR_PATH];
+                    wchar_t wf[WPATH];
+                    if (k == 1) snprintf(n, sizeof n, "disk.img"); else snprintf(n, sizeof n, "disk%d.img", k);
+                    full_path8(it->dir8, n, full, sizeof full);
+                    u2w(full, wf, WPATH);
+                    int used = file_exists_w(wf);
+                    for (int i = 0; i < g_ndrv; i++) used |= !strcmp(g_drv[i].d.file, n);
+                    if (!used) { snprintf(e.d.file, sizeof e.d.file, "%s", n); break; }
                 }
             }
-            else v.net[0] = 0;
+            if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_DISK), d, ui_disk_proc, (LPARAM)&e) != IDOK) return TRUE;
+            if (create) {
+                char full[MGR_PATH], err[4500];
+                if (!full_path8(it->dir8, e.d.file, full, sizeof full) || !create_disk_file(full, e.gb, err, sizeof err)) {
+                    ask(d, MB_OK | MB_ICONERROR, "%s", full[0] ? err : "The path is too long.");
+                    return TRUE;
+                }
+            }
+            if (e.role == DR_HDA) SendDlgItemMessageW(d, IDC_HDBUS, CB_SETCURSEL, (WPARAM)e.hdbus, 0);
+            UiDrive *x = &g_drv[g_ndrv++];
+            x->role = e.role;
+            x->d = e.d;
+            if (x->role != DR_EXTRA) x->d.bus[0] = 0;
+            /* the boot disk and CD first, as vslop numbers them */
+            for (int i = g_ndrv - 1; i > 0 && g_drv[i].role < g_drv[i - 1].role; i--) { UiDrive t = g_drv[i]; g_drv[i] = g_drv[i - 1]; g_drv[i - 1] = t; }
+            ui_drives_show(d);
+            return TRUE;
+        }
+        case IDC_DISK_EDIT: {
+            int s = ui_lv_sel(d, IDC_DISKS);
+            if (s < 0 || s >= g_ndrv) return TRUE;
+            UiDiskEdit e;
+            memset(&e, 0, sizeof e);
+            e.role = g_drv[s].role;
+            e.mode = g_drv[s].d.cdrom ? 1 : 0;
+            e.d = g_drv[s].d;
+            e.hdbus = (int)SendDlgItemMessageW(d, IDC_HDBUS, CB_GETCURSEL, 0, 0);
+            if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_DISK), d, ui_disk_proc, (LPARAM)&e) != IDOK) return TRUE;
+            g_drv[s].d = e.d;
+            if (e.role != DR_EXTRA) g_drv[s].d.bus[0] = 0;
+            if (e.role == DR_HDA) SendDlgItemMessageW(d, IDC_HDBUS, CB_SETCURSEL, (WPARAM)e.hdbus, 0);
+            ui_drives_show(d);
+            return TRUE;
+        }
+        case IDC_DISK_REMOVE: {
+            int s = ui_lv_sel(d, IDC_DISKS);
+            if (s < 0 || s >= g_ndrv) return TRUE;
+            memmove(&g_drv[s], &g_drv[s + 1], (size_t)(g_ndrv - s - 1) * sizeof g_drv[0]);
+            g_ndrv--;
+            ui_drives_show(d);
+            return TRUE;
+        }
+        /* Network */
+        case IDC_NIC_ADD: case IDC_NIC_EDIT: {
+            int add = LOWORD(w) == IDC_NIC_ADD, s = add ? g_nnic : ui_lv_sel(d, IDC_NICS);
+            if (s < 0 || s > MGR_NICS || (!add && s >= g_nnic)) return TRUE;
+            UiNicEdit e;
+            snprintf(e.net, sizeof e.net, "%s", add ? "user" : g_nic[s]);
+            e.index = s;
+            if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_NIC), d, ui_nic_proc, (LPARAM)&e) != IDOK) return TRUE;
+            snprintf(g_nic[s], 64, "%s", e.net);
+            if (add) g_nnic++;
+            ui_nics_show(d);
+            return TRUE;
+        }
+        case IDC_NIC_REMOVE: {
+            int s = ui_lv_sel(d, IDC_NICS);
+            if (s < 0 || s >= g_nnic) return TRUE;
+            memmove(g_nic[s], g_nic[s + 1], (size_t)(g_nnic - s - 1) * sizeof g_nic[0]);
+            g_nnic--;
+            ui_nics_show(d);
+            return TRUE;
+        }
+        /* Shared folders */
+        case IDC_SHARE_ADD: case IDC_SHARE_EDIT: {
+            int add = LOWORD(w) == IDC_SHARE_ADD, s = add ? g_nshr : ui_lv_sel(d, IDC_SHARELIST);
+            if (s < 0 || s >= MGR_SHARES || (!add && s >= g_nshr)) return TRUE;
+            UiShareEdit e;
+            memset(&e, 0, sizeof e);
+            if (add) { e.s.uid = e.s.gid = -1; } else e.s = g_shr[s];
+            e.index = s;
+            if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_SHARE), d, ui_share_proc, (LPARAM)&e) != IDOK) return TRUE;
+            g_shr[s] = e.s;
+            if (add) g_nshr++;
+            ui_shares_show(d);
+            return TRUE;
+        }
+        case IDC_SHARE_REMOVE: {
+            int s = ui_lv_sel(d, IDC_SHARELIST);
+            if (s < 0 || s >= g_nshr) return TRUE;
+            memmove(&g_shr[s], &g_shr[s + 1], (size_t)(g_nshr - s - 1) * sizeof g_shr[0]);
+            g_nshr--;
+            ui_shares_show(d);
+            return TRUE;
+        }
+        case IDOK: {
+            MgrVm v = it->vm;    /* keeps name, other options and the note */
+            char why[300];
+            BOOL ok1, ok2;
+#define PAGE_FOCUS(pg, id) do { ui_set_page(d, (pg)); SetFocus(GetDlgItem(d, (id))); } while (0)
+            UINT mb = GetDlgItemInt(d, IDC_RAM, &ok1, FALSE), cpus = GetDlgItemInt(d, IDC_CPUS, &ok2, FALSE);
+            if (!ok1 || mb < 16 || mb > 1048576) { ask(d, MB_OK | MB_ICONWARNING, "Memory: 16 to 1048576 MB."); PAGE_FOCUS(PG_SYSTEM, IDC_RAM); return TRUE; }
+            if (!ok2 || cpus < 1 || cpus > 64) { ask(d, MB_OK | MB_ICONWARNING, "CPUs: 1 to 64."); PAGE_FOCUS(PG_SYSTEM, IDC_CPUS); return TRUE; }
+            v.ram_mb = mb;
+            v.cpus = (int)cpus;
+            {
+                int os = (int)SendDlgItemMessageW(d, IDC_GEN_OS, CB_GETCURSEL, 0, 0);
+                if (os >= 0 && os < MGR_OS_N && (v.os[0] || os != mgr_os_index(""))) snprintf(v.os, sizeof v.os, "%s", mgr_os_ids[os]);
+                get_text8(d, IDC_GEN_NOTE, v.desc, sizeof v.desc);
+                if (v.desc[0] && !mgr_value_ok(v.desc)) { ask(d, MB_OK | MB_ICONWARNING, "Description: one line of text."); PAGE_FOCUS(PG_GENERAL, IDC_GEN_NOTE); return TRUE; }
+            }
+            if (SendDlgItemMessageW(d, IDC_FIRMWARE, CB_GETCURSEL, 0, 0) == 1) {
+                get_text8(d, IDC_OVMF, v.bios, sizeof v.bios);
+                if (!v.bios[0]) { ask(d, MB_OK | MB_ICONWARNING, "UEFI needs the OVMF.fd file.\n\n%s", ovmf_help); PAGE_FOCUS(PG_SYSTEM, IDC_OVMF); return TRUE; }
+            } else v.bios[0] = 0;
+            ui_drives_store(&v);
+            get_text8(d, IDC_BOOT, v.boot, sizeof v.boot);
+            for (const char *p = v.boot; *p; p++)
+                if (!strchr("acd", *p)) { ask(d, MB_OK | MB_ICONWARNING, "Boot order: the letters a, c and d only."); PAGE_FOCUS(PG_SYSTEM, IDC_BOOT); return TRUE; }
+            v.net[0] = 0;
+            v.nnic = 0;
+            for (int i = 0; i < g_nnic; i++) {
+                if (!i) snprintf(v.net, sizeof v.net, "%s", g_nic[0]);
+                else snprintf(v.nic[v.nnic++], sizeof v.nic[0], "%s", g_nic[i]);
+            }
+            v.nshare = 0;
+            for (int i = 0; i < g_nshr; i++) if (mgr_share_format(&g_shr[i], v.share[v.nshare], MGR_PATH)) v.nshare++;
             v.usb = IsDlgButtonChecked(d, IDC_USB) == BST_CHECKED;
             v.nested = IsDlgButtonChecked(d, IDC_NESTED) == BST_CHECKED;
             if (IsDlgButtonChecked(d, IDC_TPM)) {
@@ -1318,51 +1558,48 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             snprintf(v.kbd, sizeof v.kbd, "%s", SendDlgItemMessageW(d, IDC_KBD, CB_GETCURSEL, 0, 0) == 1 ? "fi" : "us");
             if (IsDlgButtonChecked(d, IDC_CONTROL)) {
                 UINT port = GetDlgItemInt(d, IDC_CTL_PORT, &ok1, FALSE);
-                if (!ok1 || port < 1 || port > 65535) { ask(d, MB_OK | MB_ICONWARNING, "Control port: 1 to 65535."); SetFocus(GetDlgItem(d, IDC_CTL_PORT)); return TRUE; }
+                if (!ok1 || port < 1 || port > 65535) { ask(d, MB_OK | MB_ICONWARNING, "Control port: 1 to 65535."); PAGE_FOCUS(PG_REMOTE, IDC_CTL_PORT); return TRUE; }
                 v.control_port = (int)port;
                 get_text8(d, IDC_CTL_TOKEN, v.control_token, sizeof v.control_token);
                 if (strlen(v.control_token) < 8) new_token(v.control_token, sizeof v.control_token);
             } else { v.control_port = 0; v.control_token[0] = 0; }
-            {
-                static char sh[MGR_SHARES * (MGR_PATH + 2) * 2];
-                wchar_t *wsh = (wchar_t *)malloc(sizeof sh * sizeof(wchar_t));
-                GetDlgItemTextW(d, IDC_SHARES, wsh, (int)sizeof sh);
-                w2u(wsh, sh, sizeof sh);
-                free(wsh);
-                v.nshare = 0;
-                for (char *p = sh; *p; ) {
-                    size_t k = strcspn(p, "\r\n");
-                    char save = p[k];
-                    p[k] = 0;
-                    char *q = p;
-                    while (*q == ' ' || *q == '\t') q++;
-                    size_t ql = strlen(q);
-                    while (ql && (q[ql - 1] == ' ' || q[ql - 1] == '\t')) q[--ql] = 0;
-                    if (*q) {
-                        char *eq = strchr(q, '=');
-                        if (!eq || eq == q || !eq[1] || v.nshare >= MGR_SHARES || ql >= MGR_PATH || !mgr_value_ok(q)) {
-                            ask(d, MB_OK | MB_ICONWARNING, "Shared folders: up to %d lines of TAG=FOLDER or TAG=FOLDER,ro.", MGR_SHARES);
-                            SetFocus(GetDlgItem(d, IDC_SHARES));
-                            return TRUE;
-                        }
-                        memcpy(v.share[v.nshare++], q, ql + 1);
-                    }
-                    p[k] = save;
-                    p += k;
-                    while (*p == '\r' || *p == '\n') p++;
+            v.vnc[0] = 0;
+            if (IsDlgButtonChecked(d, IDC_VNC)) {
+                MgrVnc x;
+                memset(&x, 0, sizeof x);
+                UINT port = GetDlgItemInt(d, IDC_VNC_PORT, &ok1, FALSE);
+                if (!ok1 || port < 1 || port > 65535) { ask(d, MB_OK | MB_ICONWARNING, "VNC port: 1 to 65535 (5900 + N is display :N)."); PAGE_FOCUS(PG_REMOTE, IDC_VNC_PORT); return TRUE; }
+                if (v.control_port == (int)port) { ask(d, MB_OK | MB_ICONWARNING, "VNC and the control port need different ports."); PAGE_FOCUS(PG_REMOTE, IDC_VNC_PORT); return TRUE; }
+                x.port = (int)port;
+                if (IsDlgButtonChecked(d, IDC_VNC_ALL)) snprintf(x.addr, sizeof x.addr, "0.0.0.0");
+                get_text8(d, IDC_VNC_PW, x.password, sizeof x.password);
+                if (!mgr_vnc_ok(&x)) {
+                    ask(d, MB_OK | MB_ICONWARNING, "Other computers may connect only with a password: choose a password file (its first line, 1-8 characters).");
+                    PAGE_FOCUS(PG_REMOTE, IDC_VNC_PW);
+                    return TRUE;
                 }
+                if (x.password[0]) {
+                    char full[MGR_PATH];
+                    wchar_t wf[WPATH];
+                    full_path8(it->dir8, x.password, full, sizeof full);
+                    u2w(full, wf, WPATH);
+                    if (!file_exists_w(wf)) { ask(d, MB_OK | MB_ICONWARNING, "The password file %s does not exist.", full); PAGE_FOCUS(PG_REMOTE, IDC_VNC_PW); return TRUE; }
+                }
+                if (!mgr_vnc_format(&x, v.vnc, sizeof v.vnc) || !mgr_value_ok(v.vnc)) { ask(d, MB_OK | MB_ICONWARNING, "VNC: the password file's path is too long."); return TRUE; }
             }
             v.debug[0] = 0;
             for (int i = 0; i < 6; i++)
                 if (IsDlgButtonChecked(d, dbg_ids[i])) { if (v.debug[0]) strcat(v.debug, ","); strcat(v.debug, dbg_names[i]); }
             get_text8(d, IDC_EXTRA, v.extra, sizeof v.extra);
-            if (!mgr_extra_ok(v.extra, why, sizeof why)) { ask(d, MB_OK | MB_ICONWARNING, "%s", why); SetFocus(GetDlgItem(d, IDC_EXTRA)); return TRUE; }
+            if (!mgr_extra_ok(v.extra, why, sizeof why)) { ask(d, MB_OK | MB_ICONWARNING, "%s", why); PAGE_FOCUS(PG_GENERAL, IDC_EXTRA); return TRUE; }
             {
-                char uu[MGR_PATH], gt[MGR_PATH];
+                char uu[MGR_PATH], gt[MGR_PATH], bv[MGR_PATH];
                 get_text8(d, IDC_UUID, uu, sizeof uu);
-                if (uu[0] && !mgr_uuid_ok(uu)) { ask(d, MB_OK | MB_ICONWARNING, "SMBIOS UUID: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (hex digits), or empty."); SetFocus(GetDlgItem(d, IDC_UUID)); return TRUE; }
+                if (uu[0] && !mgr_uuid_ok(uu)) { ask(d, MB_OK | MB_ICONWARNING, "SMBIOS UUID: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (hex digits), or empty."); PAGE_FOCUS(PG_SYSTEM, IDC_UUID); return TRUE; }
                 get_text8(d, IDC_TOOLSFILE, gt, sizeof gt);
                 if (IsDlgButtonChecked(d, IDC_TOOLS) && !gt[0]) tools_default(gt, sizeof gt);
+                get_text8(d, IDC_BIOSVARS, bv, sizeof bv);
+                if (!v.bios[0]) bv[0] = 0;   /* only with UEFI firmware */
                 int std = SendDlgItemMessageW(d, IDC_VGA, CB_GETCURSEL, 0, 0) == 1;
                 int close_sel = (int)SendDlgItemMessageW(d, IDC_CLOSE, CB_GETCURSEL, 0, 0);
                 int hb_sel = (int)SendDlgItemMessageW(d, IDC_HDBUS, CB_GETCURSEL, 0, 0);
@@ -1378,11 +1615,13 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                     !mgr_other_set(&v, "mem-pages", IsDlgButtonChecked(d, IDC_MEMPAGES) != BST_CHECKED ? NULL :
                                    (mgr_other_get(&it->vm, "mem-pages") && !strcmp(mgr_other_get(&it->vm, "mem-pages"), "auto") ? "auto" : "large")) ||
                     !mgr_other_set(&v, "uuid", uu[0] ? uu : NULL) ||
+                    !mgr_other_set(&v, "bios-vars", bv[0] ? bv : NULL) ||
                     !mgr_other_set(&v, "guest-tools", IsDlgButtonChecked(d, IDC_TOOLS) ? gt : NULL)) {
                     ask(d, MB_OK | MB_ICONWARNING, "Too many other options in vm.cfg.");
                     return TRUE;
                 }
             }
+#undef PAGE_FOCUS
             char err[300];
             if (!vm_save(it->dir, &v, err, sizeof err)) { ask(d, MB_OK | MB_ICONERROR, "Cannot save: %s", err); return TRUE; }
             it->vm = v;
@@ -1605,7 +1844,8 @@ static int vm_delete(int idx, int disks, char *msg, size_t msgn)
     return 1;
 }
 
-static int import_vbox(const wchar_t *path, wchar_t *dirout, char *msg, size_t msgn)
+/* A .vbox file read into x (VirtualBox's files are only read). 1 = ok, else msg */
+static int vbox_read(const wchar_t *path, MgrVbox *x, char *msg, size_t msgn)
 {
     size_t n;
     char *b = read_file_w(path, VBOX_MAX_FILE, &n);
@@ -1613,16 +1853,49 @@ static int import_vbox(const wchar_t *path, wchar_t *dirout, char *msg, size_t m
     w2u(path, p8, sizeof p8);
     if (!b) { snprintf(msg, msgn, "Cannot read %s (or larger than 4 MB).", p8); return 0; }
     mgr_dirname(p8, dir8, sizeof dir8);
-    MgrVbox x;
-    int ok = mgr_vbox_parse(b, n, dir8, &x, err, sizeof err);
+    int ok = mgr_vbox_parse(b, n, dir8, x, err, sizeof err);
     free(b);
     if (!ok) { snprintf(msg, msgn, "Cannot import %s:\n%s", p8, err); return 0; }
-    if (x.use_vbox) snprintf(x.hda, sizeof x.hda, "%s", p8);   /* vslop opens the chain from the .vbox */
+    if (x->use_vbox) snprintf(x->hda, sizeof x->hda, "%s", p8);   /* vslop opens the chain from the .vbox */
+    return 1;
+}
+/* the disk files an import may copy (not CDs, not a .vbox chain) and their total size */
+static int vbox_copyable(const MgrVbox *x, const char **files, int max, unsigned long long *bytes)
+{
+    int n = 0;
+    *bytes = 0;
+    if (x->hda[0] && !x->use_vbox && n < max) files[n++] = x->hda;
+    for (int i = 0; i < x->ndisk && n < max; i++) if (!x->disk[i].cdrom) files[n++] = x->disk[i].file;
+    for (int i = 0; i < n; i++) {
+        WIN32_FILE_ATTRIBUTE_DATA fa;
+        wchar_t w[WPATH];
+        u2w(files[i], w, WPATH);
+        if (GetFileAttributesExW(w, GetFileExInfoStandard, &fa)) *bytes += (unsigned long long)fa.nFileSizeHigh << 32 | fa.nFileSizeLow;
+    }
+    return n;
+}
+#define IMPORT_RESERVE (2ULL << 30)   /* what a copy must leave free on the library's drive (as vslop's -disk-reserve) */
+static unsigned long long lib_free_bytes(void)
+{
+    wchar_t lib[WPATH];
+    ULARGE_INTEGER fr;
+    u2w(g_set.library, lib, WPATH);
+    mkdirs_w(lib);
+    return GetDiskFreeSpaceExW(lib, &fr, NULL, NULL) ? fr.QuadPart : 0;
+}
+
+/* Import x (read from path) as a new VM: its disks used where they are, or
+ * with copy, copied into the new folder (only when they fit with
+ * IMPORT_RESERVE to spare). VirtualBox's files are never written. */
+static int import_from(const wchar_t *path, MgrVbox *x, int copy, wchar_t *dirout, char *msg, size_t msgn)
+{
+    char p8[WPATH], err[600];
+    w2u(path, p8, sizeof p8);
     MgrVm vm;
-    mgr_vbox_to_vm(&x, g_set.ovmf, &vm);
+    mgr_vbox_to_vm(x, g_set.ovmf, &vm);
     /* the folder name: the VM's, made valid and unused */
     char name[MGR_NAME], why[200];
-    snprintf(name, sizeof name, "%s", x.name[0] ? x.name : "Imported VM");
+    snprintf(name, sizeof name, "%s", x->name[0] ? x->name : "Imported VM");
     for (char *q = name; *q; q++) if (strchr("\\/:*?\"<>|", *q) || (unsigned char)*q < 0x20) *q = '_';
     size_t l = strlen(name);
     while (l && (name[l - 1] == '.' || name[l - 1] == ' ')) name[--l] = 0;
@@ -1640,13 +1913,116 @@ static int import_vbox(const wchar_t *path, wchar_t *dirout, char *msg, size_t m
         snprintf(name, sizeof name, "%s (%d)", base, k);
     }
     snprintf(vm.name, sizeof vm.name, "%s", name);
+    const char *files[1 + MGR_DISKS];
+    unsigned long long need = 0;
+    int nf = copy ? vbox_copyable(x, files, 1 + MGR_DISKS, &need) : 0;
+    if (copy && !nf) { snprintf(msg, msgn, "There is no disk to copy (a disk with snapshots is always used in place)."); return 0; }
+    if (copy && need + IMPORT_RESERVE > lib_free_bytes()) {
+        snprintf(msg, msgn, "Not enough free space for a copy: the disks take %.1f GB, the library's drive has %.1f GB free "
+                 "(and keeps 2 GB to spare). Import them in place instead.", need / 1073741824.0, lib_free_bytes() / 1073741824.0);
+        return 0;
+    }
     if (!CreateDirectoryW(dir, NULL)) { snprintf(msg, msgn, "Cannot create the VM's folder (error %lu).", GetLastError()); return 0; }
-    if (!vm_save(dir, &vm, err, sizeof err)) { RemoveDirectoryW(dir); snprintf(msg, msgn, "%s", err); return 0; }
-    snprintf(msg, msgn, "Imported \"%s\".\n\nIts disk is used where it is:\n%s\nNever run this VM in VirtualBox and in vslop at the same time.%s%s%s",
-             name, vm.hda[0] ? vm.hda : "(none)", x.efi && !g_set.ovmf[0] ? "\n\nIt uses UEFI: choose OVMF.fd in Settings." : "",
-             x.warn[0] ? "\n\n" : "", x.warn);
+    vm_dir_private(dir);
+    char copied[1 + MGR_DISKS][MGR_PATH];
+    int ncopied = 0;
+    for (int i = 0; i < nf; i++) {   /* each file into the folder, by its own name (made unique) */
+        const char *bn = ui_base(files[i]);
+        char rel[MGR_PATH];
+        wchar_t src[WPATH], dst[WPATH], wrel[MGR_PATH];
+        snprintf(rel, sizeof rel, "%s", bn);
+        for (int k = 2; ; k++) {
+            int clash = 0;
+            for (int j = 0; j < ncopied; j++) if (!_stricmp(copied[j], rel)) clash = 1;
+            if (!clash) break;
+            snprintf(rel, sizeof rel, "%d-%s", k, bn);
+        }
+        u2w(files[i], src, WPATH);
+        u2w(rel, wrel, MGR_PATH);
+        join_w(dst, dir, wrel);
+        HCURSOR old = SetCursor(LoadCursor(NULL, IDC_WAIT));
+        BOOL ok = CopyFileExW(src, dst, NULL, NULL, NULL, COPY_FILE_FAIL_IF_EXISTS);
+        SetCursor(old);
+        if (!ok) {
+            DWORD e = GetLastError();
+            for (int j = 0; j < ncopied; j++) { wchar_t wc[MGR_PATH], p[WPATH]; u2w(copied[j], wc, MGR_PATH); join_w(p, dir, wc); DeleteFileW(p); }
+            DeleteFileW(dst);
+            RemoveDirectoryW(dir);
+            snprintf(msg, msgn, "Copying %s failed (error %lu). Nothing was imported.", files[i], e);
+            return 0;
+        }
+        snprintf(copied[ncopied++], MGR_PATH, "%s", rel);
+        /* the VM uses the copy */
+        if (files[i] == x->hda) snprintf(vm.hda, sizeof vm.hda, "%s", rel);
+        for (int j = 0; j < vm.ndisk; j++) if (!strcmp(vm.disk[j].file, files[i])) snprintf(vm.disk[j].file, sizeof vm.disk[j].file, "%s", rel);
+    }
+    if (copy)
+        snprintf(vm.note, sizeof vm.note, "# Imported from VirtualBox (%s); its disks were copied into this folder.\n", p8);
+    if (!vm_save(dir, &vm, err, sizeof err)) {
+        for (int j = 0; j < ncopied; j++) { wchar_t wc[MGR_PATH], p[WPATH]; u2w(copied[j], wc, MGR_PATH); join_w(p, dir, wc); DeleteFileW(p); }
+        RemoveDirectoryW(dir);
+        snprintf(msg, msgn, "%s", err);
+        return 0;
+    }
+    int o = snprintf(msg, msgn, "Imported \"%s\".\n\n", name);
+    if (copy) o += snprintf(msg + o, msgn - (size_t)o, "Its disks were copied into %s.", g_set.library);
+    else o += snprintf(msg + o, msgn - (size_t)o, "Its disks are used where they are:\n%s%s\nNever run this VM in VirtualBox and in vslop at the same time.",
+                       vm.hda[0] ? vm.hda : "(none)", vm.ndisk ? " and more" : "");
+    if (x->efi && !g_set.ovmf[0] && o > 0 && (size_t)o < msgn) o += snprintf(msg + o, msgn - (size_t)o, "\n\nIt uses UEFI: choose OVMF.fd in Settings.");
+    if (x->warn[0] && o > 0 && (size_t)o < msgn) snprintf(msg + o, msgn - (size_t)o, "\n\nNot imported, or imported differently:\n%s", x->warn);
     wcscpy(dirout, dir);
     return 1;
+}
+static int import_vbox(const wchar_t *path, wchar_t *dirout, char *msg, size_t msgn)
+{
+    static MgrVbox x;
+    return vbox_read(path, &x, msg, msgn) && import_from(path, &x, 0, dirout, msg, msgn);
+}
+
+/* the import dialog: what will be imported, in place or copied, what is left out */
+typedef struct { MgrVbox *x; int copy; } ImportAsk;
+static INT_PTR CALLBACK import_proc(HWND d, UINT m, WPARAM w, LPARAM l)
+{
+    static ImportAsk *a;
+    switch (m) {
+    case WM_INITDIALOG: {
+        a = (ImportAsk *)l;
+        MgrVbox *x = a->x;
+        static char s[3000];
+        int o = snprintf(s, sizeof s, "%s: %u MB, %d CPU%s, %s%s%s, %d network card%s%s.\n", x->name[0] ? x->name : "(no name)", x->ram_mb ? x->ram_mb : 512,
+                         x->cpus, x->cpus > 1 ? "s" : "", x->efi ? "UEFI" : "BIOS", x->tpm ? ", TPM 2.0" : "", x->usb ? ", USB" : "",
+                         x->nic, x->nic == 1 ? "" : "s", x->audio ? ", sound" : "");
+        if (x->hda[0]) o += snprintf(s + o, sizeof s - (size_t)o, "Boot disk: %s%s\n", x->hda, x->use_vbox ? " (with snapshots: vslop reads the chain)" : "");
+        if (x->cdrom[0] && o < (int)sizeof s) o += snprintf(s + o, sizeof s - (size_t)o, "CD/DVD: %s\n", x->cdrom);
+        for (int i = 0; i < x->ndisk && o < (int)sizeof s; i++) o += snprintf(s + o, sizeof s - (size_t)o, "%s: %s\n", x->disk[i].cdrom ? "CD/DVD" : "Disk", x->disk[i].file);
+        for (int i = 0; i < x->nshare && o < (int)sizeof s; i++) o += snprintf(s + o, sizeof s - (size_t)o, "Shared folder %s: %s\n", x->share[i].tag, x->share[i].dir);
+        set_text8(d, IDC_IMP_SUMMARY, s);
+        const char *files[1 + MGR_DISKS];
+        unsigned long long need = 0, fr = lib_free_bytes();
+        int nf = vbox_copyable(x, files, 1 + MGR_DISKS, &need);
+        int fits = nf && need + IMPORT_RESERVE <= fr;
+        if (!nf) snprintf(s, sizeof s, "Nothing to copy%s.", x->use_vbox ? ": a disk with snapshots is always used in place" : "");
+        else snprintf(s, sizeof s, "%d disk file%s, %.1f GB; the library's drive has %.1f GB free%s.", nf, nf > 1 ? "s" : "",
+                      need / 1073741824.0, fr / 1073741824.0, fits ? "" : ": not enough (2 GB must stay free)");
+        set_text8(d, IDC_IMP_SPACE, s);
+        EnableWindow(GetDlgItem(d, IDC_IMP_COPY), fits);
+        CheckRadioButton(d, IDC_IMP_INPLACE, IDC_IMP_COPY, IDC_IMP_INPLACE);
+        /* one sentence a line */
+        size_t k = 0;
+        for (const char *p = x->warn; *p && k + 3 < sizeof s; p++) {
+            s[k++] = *p;
+            if (*p == '.' && p[1] == ' ') { s[k++] = '\r'; s[k++] = '\n'; p++; }
+        }
+        s[k] = 0;
+        set_text8(d, IDC_IMP_NOTMAPPED, k ? s : "Nothing: every setting vslop has was taken over.");
+        return TRUE;
+    }
+    case WM_COMMAND:
+        if (LOWORD(w) == IDOK) { a->copy = IsDlgButtonChecked(d, IDC_IMP_COPY) == BST_CHECKED; EndDialog(d, IDOK); return TRUE; }
+        if (LOWORD(w) == IDCANCEL) { EndDialog(d, IDCANCEL); return TRUE; }
+        break;
+    }
+    return FALSE;
 }
 
 /* Screenshot (rec 0) or start/stop recording (rec 1) of the selected
@@ -1676,29 +2052,28 @@ static void do_media(int rec)
 /* ------------------------------------------------------- main window */
 static void layout_main(void)
 {
-    RECT rc, u = { 7, 7, 84, 14 };
+    RECT rc, u = { 7, 7, 0, 10 };
     GetClientRect(g_main, &rc);
     MapDialogRect(g_main, &u);
-    int m = u.left, bw = u.right, bh = u.bottom, gap = bh / 5, big = bh / 2;
-    RECT st = { 0, 0, 0, 10 };
-    MapDialogRect(g_main, &st);
-    int sth = st.bottom;
-    MoveWindow(g_list, m, m, rc.right - 3 * m - bw, rc.bottom - 3 * m - sth, TRUE);
-    static const int ids[] = { IDC_NEW, IDC_IMPORT, 0, IDC_SETTINGS, IDC_SERVICE, 0, IDC_START, IDC_SHUTDOWN, IDC_STOP, IDC_RESET,
-                               IDC_VIEW, IDC_SHOT, IDC_REC, 0, IDC_LOG, IDC_FOLDER, 0, IDC_DELETE, 0, IDC_PREFS };
-    int y = m;
-    for (size_t i = 0; i < sizeof ids / sizeof ids[0]; i++) {
-        if (!ids[i]) { y += big; continue; }
-        MoveWindow(GetDlgItem(g_main, ids[i]), rc.right - m - bw, y, bw, bh, TRUE);
-        y += bh + gap;
-    }
-    MoveWindow(GetDlgItem(g_main, IDC_STATUS), m, rc.bottom - m - sth, rc.right - 3 * m - bw, sth, TRUE);
+    int m = u.left, sth = u.bottom;
+    int tbh = g_tb ? ui_tb_height() : 0;
+    if (g_tb) MoveWindow(g_tb, 0, 0, rc.right, tbh, TRUE);
+    int top = tbh + m / 2, bottom = rc.bottom - m - sth - m / 2;
+    int dw = rc.right * 2 / 5;                                   /* the details pane: 40%, within limits */
+    if (dw < ui_px(g_main, 260)) dw = ui_px(g_main, 260);
+    if (dw > ui_px(g_main, 420)) dw = ui_px(g_main, 420);
+    if (rc.right - dw < ui_px(g_main, 300)) dw = rc.right / 2;
+    MoveWindow(g_list, m, top, rc.right - dw - 2 * m, bottom - top, TRUE);
+    ListView_SetColumnWidth(g_list, 4, LVSCW_AUTOSIZE_USEHEADER);   /* State takes the rest */
+    if (g_details) MoveWindow(g_details, rc.right - dw - m / 2, top, dw, bottom - top, TRUE);
+    MoveWindow(GetDlgItem(g_main, IDC_STATUS), m, rc.bottom - m - sth, rc.right - 2 * m, sth, TRUE);
 }
 static void list_columns(void)
 {
     static const wchar_t *const names[] = { L"Name", L"Type", L"Memory", L"CPUs", L"State" };
-    static const int du[] = { 120, 62, 48, 28, 100 };
-    ListView_SetExtendedListViewStyle(g_list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP);
+    static const int du[] = { 120, 70, 44, 26, 76 };
+    ListView_SetExtendedListViewStyle(g_list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP | LVS_EX_SUBITEMIMAGES);
+    ui_explorer_theme(g_list);
     for (int i = 0; i < 5; i++) {
         RECT r = { 0, 0, du[i], 0 };
         MapDialogRect(g_main, &r);
@@ -1755,8 +2130,12 @@ static void do_import(void)
     o.Flags = OFN_EXPLORER | OFN_HIDEREADONLY | OFN_NOCHANGEDIR | OFN_FILEMUSTEXIST;
     if (!GetOpenFileNameW(&o)) return;
     wchar_t dir[WPATH];
-    char msg[2000];
-    if (!import_vbox(f, dir, msg, sizeof msg)) { ask(g_main, MB_OK | MB_ICONERROR, "%s", msg); return; }
+    static char msg[4000];
+    static MgrVbox x;
+    if (!vbox_read(f, &x, msg, sizeof msg)) { ask(g_main, MB_OK | MB_ICONERROR, "%s", msg); return; }
+    ImportAsk ia = { &x, 0 };
+    if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_IMPORT), g_main, import_proc, (LPARAM)&ia) != IDOK) return;
+    if (!import_from(f, &x, ia.copy, dir, msg, sizeof msg)) { ask(g_main, MB_OK | MB_ICONERROR, "%s", msg); return; }
     list_refresh(dir);
     ask(g_main, MB_OK | MB_ICONINFORMATION, "%s", msg);
 }
@@ -1773,8 +2152,13 @@ static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         HICON ic = LoadIconW(g_inst, MAKEINTRESOURCEW(IDI_APP));
         if (!ic) ic = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
         SendMessageW(d, WM_SETICON, ICON_BIG, (LPARAM)ic);
-        SendMessageW(d, WM_SETICON, ICON_SMALL, (LPARAM)ic);
+        HICON sm = (HICON)LoadImageW(g_inst, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON,
+                                     GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+        SendMessageW(d, WM_SETICON, ICON_SMALL, (LPARAM)(sm ? sm : ic));
+        ui_tb_create();
+        ui_details_create();
         list_columns();
+        ui_list_images();
         layout_main();
         return TRUE;
     }
@@ -1782,12 +2166,16 @@ static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
     case WM_DPICHANGED: {
         RECT *r = (RECT *)l;
         SetWindowPos(d, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        ui_tb_images();
+        ui_list_images();
+        ui_details_fonts();
         list_columns();
         layout_main();
+        ui_details_update();
         return TRUE;
     }
     case WM_GETMINMAXINFO: {
-        RECT r = { 0, 0, 330, 320 };   /* every button visible */
+        RECT r = { 0, 0, 420, 260 };   /* the toolbar's buttons and some of the list */
         if (g_main) { MapDialogRect(d, &r); ((MINMAXINFO *)l)->ptMinTrackSize.x = r.right; ((MINMAXINFO *)l)->ptMinTrackSize.y = r.bottom; }
         return TRUE;
     }
@@ -1795,6 +2183,7 @@ static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
     case WM_TIMER: if (w >= 100 && w < 100 + MAX_RUN) on_stop_timeout((int)w - 100); return TRUE;
     case WM_NOTIFY: {
         NMHDR *h = (NMHDR *)l;
+        if (ui_tb_tooltip(h)) return TRUE;
         if (h->idFrom == IDC_LIST) {
             if (h->code == LVN_ITEMCHANGED) update_buttons();
             else if (h->code == NM_DBLCLK && selected() >= 0) {
@@ -1927,6 +2316,17 @@ static int save_bmp(HWND h, const wchar_t *path)
     HGDIOBJ old = SelectObject(mdc, bm);
     PatBlt(mdc, 0, 0, wd, ht, WHITENESS);
     print_tree(h, h, mdc);
+    if ((GetWindowLongPtrW(h, GWL_STYLE) & WS_CAPTION) == WS_CAPTION) {
+        /* the title bar with the window's icon, drawn by Windows itself
+         * (WM_PRINT leaves it out for a hidden window under Wine) */
+        RECT cr;
+        POINT o = { 0, 0 };
+        GetClientRect(h, &cr);
+        ClientToScreen(h, &o);
+        int bx = o.x - r.left, top = o.y - r.top;
+        RECT cap = { bx, bx, wd - bx, top };
+        if (cap.bottom > cap.top) DrawCaption(h, mdc, &cap, DC_ACTIVE | DC_ICON | DC_TEXT | DC_GRADIENT);
+    }
     BOOL ok = TRUE;
     GdiFlush();
     int stride = (wd * 3 + 3) & ~3;
@@ -2130,6 +2530,27 @@ static int selftest(const wchar_t *libarg)
     ST(i1 >= 0 && vm_media(&g_vms[i1], "record start", err, sizeof err) && strstr(err, "recording to"), "record start: %s", err);
     ST(i1 >= 0 && vm_media(&g_vms[i1], "record stop", err, sizeof err) && strstr(err, "stopped"), "record stop: %s", err);
     ST(i1 >= 0 && !vm_media(&g_vms[i1], "record status", err, sizeof err) && strstr(err, "unknown command"), "an ERR answer: %s", err);
+    {   /* the toolbar: Screenshot and Record for the selected running VM; Record turns into Stop recording */
+        int sl = i1 >= 0 ? run_find(g_vms[i1].dir) : -1;
+        ListView_SetItemState(g_list, i1, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        update_buttons();
+        wchar_t t[64] = L"";
+        TBBUTTONINFOW bi;
+        memset(&bi, 0, sizeof bi);
+        bi.cbSize = sizeof bi; bi.dwMask = TBIF_TEXT | TBIF_IMAGE; bi.pszText = t; bi.cchText = 64;
+        SendMessageW(g_tb, TB_GETBUTTONINFOW, IDC_REC, (LPARAM)&bi);
+        ST(sl >= 0 && SendMessageW(g_tb, TB_ISBUTTONENABLED, IDC_SHOT, 0) && SendMessageW(g_tb, TB_ISBUTTONENABLED, IDC_REC, 0) &&
+           !wcscmp(t, L"Record") && bi.iImage == IC_REC, "toolbar: Screenshot and Record enabled for the running VM (%ls)", t);
+        if (sl >= 0) {
+            g_run[sl].recording = 1;
+            update_buttons();
+            bi.cchText = 64;
+            SendMessageW(g_tb, TB_GETBUTTONINFOW, IDC_REC, (LPARAM)&bi);
+            ST(!wcscmp(t, L"Stop recording") && bi.iImage == IC_RECSTOP, "toolbar: Record turns into Stop recording (%ls)", t);
+            g_run[sl].recording = 0;
+            update_buttons();
+        }
+    }
     if (slot >= 0) vm_stop(slot);
     pump(20000, none_running);
     ST(none_running(), "stopped after WM_CLOSE");
@@ -2179,7 +2600,7 @@ static int selftest(const wchar_t *libarg)
         int k = find_vm("Ubuntu 24");
         char vdi8[WPATH];
         w2u(vdi, vdi8, sizeof vdi8);
-        ST(k >= 0 && g_vms[k].vm.ram_mb == 4096 && g_vms[k].vm.cpus == 2 && g_vms[k].vm.usb && !strcmp(g_vms[k].vm.net, "user") &&
+        ST(k >= 0 && g_vms[k].vm.ram_mb == 4096 && g_vms[k].vm.cpus == 2 && g_vms[k].vm.usb && !strncmp(g_vms[k].vm.net, "user", 4) &&
            !strcmp(g_vms[k].vm.hda, vdi8) && !strcmp(g_vms[k].vm.bios, g_set.ovmf), "imported VM's settings");
         ST(import_vbox(vbf, idir, err, sizeof err), "import again: %s", err);
         list_refresh(NULL);
@@ -2208,8 +2629,10 @@ static int selftest(const wchar_t *libarg)
     if (sd) ST(SendDlgItemMessageW(sd, IDC_FIRMWARE, CB_GETCURSEL, 0, 0) == 1 && SendDlgItemMessageW(sd, IDC_KBD, CB_GETCURSEL, 0, 0) == 1 &&
                IsDlgButtonChecked(sd, IDC_DBG_STAT) && IsDlgButtonChecked(sd, IDC_DBG_NET) && !IsDlgButtonChecked(sd, IDC_DBG_KEYS) &&
                IsDlgButtonChecked(sd, IDC_CONTROL) && GetDlgItemInt(sd, IDC_CTL_PORT, NULL, FALSE) == 5599 &&
-               IsDlgButtonChecked(sd, IDC_NET) && IsDlgButtonChecked(sd, IDC_NET_HOST) && !IsDlgButtonChecked(sd, IDC_NET_LAN),
-               "settings dialog shows the settings");
+               g_nnic == 1 && !strcmp(g_nic[0], "user,host") && ListView_GetItemCount(GetDlgItem(sd, IDC_NICS)) == 1 &&
+               g_nshr == 1 && !strcmp(g_shr[0].tag, "home") && g_shr[0].ro && ListView_GetItemCount(GetDlgItem(sd, IDC_SHARELIST)) == 1 &&
+               g_ndrv == 2 && g_drv[0].role == DR_HDA && g_drv[1].role == DR_CD && ListView_GetItemCount(GetDlgItem(sd, IDC_DISKS)) == 2,
+               "settings dialog shows the settings (disk, CD, one card, one shared folder)");
     if (sd) {
         char u[64], t[MGR_PATH];
         get_text8(sd, IDC_UUID, u, sizeof u);
@@ -2225,6 +2648,8 @@ static int selftest(const wchar_t *libarg)
            !IsDlgButtonChecked(sd, IDC_VINPUT) && !IsDlgButtonChecked(sd, IDC_AUDIO), "settings dialog: on a crash = default, no virtio-input, no sound");
         ST(IsDlgButtonChecked(sd, IDC_NESTED) && IsDlgButtonChecked(sd, IDC_TPM), "settings dialog: nested virtualization (saved on above) and the TPM on");
         SendDlgItemMessageW(sd, IDC_ONCRASH, CB_SETCURSEL, 2, 0);
+        ST(!IsDlgButtonChecked(sd, IDC_MEMPAGES), "settings dialog: large RAM pages off");
+        CheckDlgButton(sd, IDC_MEMPAGES, BST_CHECKED);
         CheckDlgButton(sd, IDC_VINPUT, BST_CHECKED);
         CheckDlgButton(sd, IDC_AUDIO, BST_CHECKED);
         /* change them through the dialog: headless on, a new UUID, no guest tools, virtio, close to the background */
@@ -2236,7 +2661,95 @@ static int selftest(const wchar_t *libarg)
         SendDlgItemMessageW(sd, IDC_VGA, CB_SETCURSEL, 0, 0);
         get_text8(sd, IDC_UUID, u, sizeof u);
         ST(mgr_uuid_ok(u) && strcmp(u, "0123abcd-4567-89ab-cdef-0011223344ff"), "Generate made a new UUID: %s", u);
-        join_w(p, lib, L"settings.bmp"); ST(save_bmp(sd, p), "settings picture");
+        /* the small dialogs, modeless here, filled as a user would */
+        {
+            UiDiskEdit de;
+            memset(&de, 0, sizeof de);
+            de.mode = 2; de.role = DR_EXTRA; de.gb = 32;
+            snprintf(de.d.file, sizeof de.d.file, "disk2.img");
+            HWND dd = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_DISK), sd, ui_disk_proc, (LPARAM)&de);
+            ST(dd != NULL, "disk dialog");
+            if (dd) {
+                SendDlgItemMessageW(dd, IDC_DSK_BUS, CB_SETCURSEL, 3, 0);
+                SetDlgItemInt(dd, IDC_DSK_SIZE, 2, FALSE);
+                join_w(p, lib, L"dialog-disk.bmp"); ST(save_bmp(dd, p), "disk dialog picture");
+                SendMessageW(dd, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+                ST(!strcmp(de.d.file, "disk2.img") && !strcmp(de.d.bus, "virtio") && de.gb == 2 && !de.d.ro, "disk dialog result: %s %s %u", de.d.file, de.d.bus, de.gb);
+                DestroyWindow(dd);
+                char full[MGR_PATH], e2[4500];
+                ST(full_path8(g_vms[i1].dir8, de.d.file, full, sizeof full) && create_disk_file(full, 1, e2, sizeof e2), "create the second disk: %s", e2);
+                ST(!create_disk_file(full, 1, e2, sizeof e2) && strstr(e2, "exists"), "an existing disk is not overwritten: %s", e2);
+                g_drv[g_ndrv].role = DR_EXTRA; g_drv[g_ndrv].d = de.d; g_ndrv++;
+                MgrDisk cd;
+                memset(&cd, 0, sizeof cd);
+                snprintf(cd.file, sizeof cd.file, "C:\\iso\\drivers.iso"); snprintf(cd.bus, sizeof cd.bus, "ahci"); cd.cdrom = 1;
+                g_drv[g_ndrv].role = DR_EXTRA; g_drv[g_ndrv].d = cd; g_ndrv++;
+                ui_drives_show(sd);
+            }
+            UiNicEdit ne;
+            snprintf(ne.net, sizeof ne.net, "user");
+            ne.index = 1;
+            HWND nd2 = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_NIC), sd, ui_nic_proc, (LPARAM)&ne);
+            ST(nd2 != NULL, "network card dialog");
+            if (nd2) {
+                SendDlgItemMessageW(nd2, IDC_NIC_MODEL, CB_SETCURSEL, 1, 0);
+                CheckDlgButton(nd2, IDC_NIC_LAN, BST_CHECKED);
+                join_w(p, lib, L"dialog-nic.bmp"); ST(save_bmp(nd2, p), "network card dialog picture");
+                SendMessageW(nd2, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+                ST(mgr_net_has(ne.net, "model=e1000e") && mgr_net_has(ne.net, "restrict=internet") && !mgr_net_has(ne.net, "host"), "card dialog result: %s", ne.net);
+                DestroyWindow(nd2);
+                snprintf(g_nic[g_nnic++], 64, "%s", ne.net);
+                ui_nics_show(sd);
+            }
+            UiShareEdit se;
+            memset(&se, 0, sizeof se);
+            se.s.uid = se.s.gid = -1;
+            se.index = 1;
+            HWND shd = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SHARE), sd, ui_share_proc, (LPARAM)&se);
+            ST(shd != NULL, "shared folder dialog");
+            if (shd) {
+                set_text8(shd, IDC_SH_TAG, "home");
+                set_text8(shd, IDC_SH_DIR, "C:\\Data\\Projects");
+                SendMessageW(shd, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+                ST(se.s.tag[0] == 0 && strstr(g_st_last_ask, "\"home\""), "a second folder named home is refused");
+                set_text8(shd, IDC_SH_TAG, "projects");
+                SetDlgItemInt(shd, IDC_SH_UID, 1000, FALSE);
+                SetDlgItemInt(shd, IDC_SH_GID, 1000, FALSE);
+                join_w(p, lib, L"dialog-share.bmp"); ST(save_bmp(shd, p), "shared folder dialog picture");
+                SendMessageW(shd, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+                ST(!strcmp(se.s.tag, "projects") && !strcmp(se.s.dir, "C:\\Data\\Projects") && se.s.uid == 1000 && se.s.gid == 1000 && !se.s.ro,
+                   "shared folder dialog result: %s %s %ld:%ld", se.s.tag, se.s.dir, se.s.uid, se.s.gid);
+                DestroyWindow(shd);
+                g_shr[g_nshr++] = se.s;
+                ui_shares_show(sd);
+            }
+            /* VNC: on for other computers needs a password file */
+            CheckDlgButton(sd, IDC_VNC, BST_CHECKED);
+            SetDlgItemInt(sd, IDC_VNC_PORT, 5905, FALSE);
+            CheckDlgButton(sd, IDC_VNC_ALL, BST_CHECKED);
+            settings_enable(sd);
+            SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+            ST(IsWindow(sd) && strstr(g_st_last_ask, "password"), "VNC for other computers without a password refused");
+            join_w(p, g_vms[i1].dir, L"vnc.pw");
+            write_file_w(p, "secret\n", 7);
+            set_text8(sd, IDC_VNC_PW, "vnc.pw");
+            set_text8(sd, IDC_GEN_NOTE, "Test machine: Windows 11 with two disks");
+        }
+        /* a picture of every page */
+        mkdirs_w(lib);
+        for (int pg = 0; pg < PG_N; pg++) {
+            static const wchar_t *const pn[PG_N] = { L"general", L"system", L"display", L"storage", L"network", L"shares", L"sound", L"security", L"remote" };
+            wchar_t fn[64];
+            ui_set_page(sd, pg);
+#define SHOWN(id) ((GetWindowLongPtrW(GetDlgItem(sd, (id)), GWL_STYLE) & WS_VISIBLE) != 0)   /* the dialog itself is hidden */
+            ST(SHOWN(pg == PG_STORAGE ? IDC_DISKS : pg == PG_REMOTE ? IDC_VNC : pg == PG_GENERAL ? IDC_GEN_NOTE : IDC_PAGE_TITLE) &&
+               (pg == PG_STORAGE) == SHOWN(IDC_DISK_ADD) && (pg == PG_SYSTEM) == SHOWN(IDC_RAM) && (pg == PG_SYSTEM) == SHOWN(IDC_MEMPAGES) && (pg == PG_SYSTEM) == SHOWN(IDC_MEMPAGES_HELP) && (pg == PG_REMOTE) == SHOWN(IDC_VNC_PORT),
+               "page %d shows its own controls only", pg);
+            _snwprintf(fn, 64, L"settings-%d-%ls.bmp", pg + 1, pn[pg]);
+            fn[63] = 0;
+            join_w(p, lib, fn); ST(save_bmp(sd, p), "settings page %d picture", pg);
+        }
+#undef SHOWN
         SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
         list_refresh(dir1);
         i1 = find_vm(name1);
@@ -2253,7 +2766,37 @@ static int selftest(const wchar_t *libarg)
             ST(sv && mgr_other_get(sv, "virtio-input") && !*mgr_other_get(sv, "virtio-input") && mgr_vm_write(sv, cb, sizeof cb, e2, sizeof e2) &&
                strstr(cb, "\nvirtio-input\n") && strstr(cb, "\non-crash = exit\n"), "settings saved: virtio-input as a flag in vm.cfg");
             ST(sv && mgr_other_get(sv, "audio") && !*mgr_other_get(sv, "audio") && strstr(cb, "\naudio\n"), "settings saved: sound as a flag in vm.cfg");
+            ST(sv && strstr(cb, "\nmem-pages = large\n"), "settings saved: mem-pages = large");
             ST(sv && strstr(cb, "\nnested = on\n") && strstr(cb, "\nrtc = local\n"), "settings saved: nested = on, rtc = local kept");
+            ST(sv && strstr(cb, "\nformat = 2\n") && strstr(cb, "\ndisk = bus=virtio,file=disk2.img\n") &&
+               strstr(cb, "\ndisk = bus=ahci,media=cdrom,file=C:\\iso\\drivers.iso\n") && strstr(cb, "\nnet = user,host\n") &&
+               strstr(cb, "\nnet = user,restrict=internet,model=e1000e\n") && strstr(cb, "\nshare = projects=") && strstr(cb, ",uid=1000,gid=1000\n") &&
+               strstr(cb, "\nvnc = 0.0.0.0:5905,password=vnc.pw\n") && strstr(cb, "\nnote = Test machine: Windows 11 with two disks\n"),
+               "settings saved: format 2 with disks, two cards, two shared folders, VNC, the note:\n%s", cb);
+        }
+        {   /* the second disk is checked too: a VM on it is refused while this one runs */
+            ST(vm_start(i1, err, sizeof err), "start with two disks: %s", err);
+            memset(&nv, 0, sizeof nv);
+            snprintf(nv.name, sizeof nv.name, "Third");
+            nv.os = MGR_OS_OTHER;
+            nv.disk = 1;
+            w2u(dir1, nv.disk_path, sizeof nv.disk_path);
+            strcat(nv.disk_path, "\\Disk2.IMG");
+            wchar_t dir3[WPATH] = L"";
+            ST(create_vm(&nv, dir3, err, sizeof err), "create Third: %s", err);
+            list_refresh(NULL);
+            int i3 = find_vm("Third");
+            ST(i3 >= 0 && !vm_start(i3, err, sizeof err) && strstr(err, "in use") && strstr(err, "isk2"), "a disk of the running VM's disk lines refused: %s", err);
+            i1 = find_vm(name1);
+            int sl = i1 >= 0 ? run_find(g_vms[i1].dir) : -1;
+            if (sl >= 0) { g_st_pid = g_run[sl].pid; pump(20000, child_has_window); vm_stop(sl); }
+            pump(20000, none_running);
+            ST(none_running(), "stopped again");
+            i3 = find_vm("Third");
+            ST(i3 >= 0 && vm_delete(i3, 0, err, sizeof err), "delete Third: %s", err);
+            list_refresh(dir1);
+            i1 = find_vm(name1);
+            sv = i1 >= 0 ? &g_vms[i1].vm : NULL;
         }
         sd = NULL;
     }
@@ -2298,6 +2841,58 @@ static int selftest(const wchar_t *libarg)
         i1 = find_vm(name1);
         ST(i1 >= 0 && svc_query(&g_vms[i1]) < 0, "no service for the VM");
     }
+    /* 10. import with a copy, and the import dialog */
+    {
+        wchar_t vb[WPATH], vbf[WPATH], vdi[WPATH], idir[WPATH];
+        join_w(vb, lib, L"VirtualBox VMs");
+        join_w(vbf, vb, L"Debian.vbox");
+        join_w(vdi, vb, L"Debian.vdi");
+        write_file_w(vdi, "vdi-bytes", 9);
+        static const char vx[] =
+            "<?xml version=\"1.0\"?>\n<VirtualBox xmlns=\"http://www.virtualbox.org/\" version=\"1.19-windows\">\n"
+            "<Machine uuid=\"{1}\" name=\"Debian\" OSType=\"Debian_64\"><MediaRegistry><HardDisks>"
+            "<HardDisk uuid=\"{d}\" location=\"Debian.vdi\" format=\"VDI\" type=\"Normal\"/></HardDisks></MediaRegistry>"
+            "<Hardware><CPU count=\"4\"/><Memory RAMSize=\"2048\"/>"
+            "<Network><Adapter slot=\"0\" enabled=\"true\" type=\"82540EM\"><NAT><Forwarding name=\"ssh\" proto=\"1\" hostport=\"2222\" guestport=\"22\"/></NAT></Adapter>"
+            "<Adapter slot=\"1\" enabled=\"true\"><BridgedInterface name=\"eth0\"/></Adapter></Network>"
+            "<SharedFolders><SharedFolder name=\"src\" hostPath=\"C:\\src\" writable=\"true\"/></SharedFolders></Hardware>"
+            "<StorageControllers><StorageController name=\"IDE\" type=\"PIIX4\"><AttachedDevice type=\"HardDisk\" port=\"0\" device=\"0\">"
+            "<Image uuid=\"{D}\"/></AttachedDevice></StorageController></StorageControllers></Machine></VirtualBox>\n";
+        write_file_w(vbf, vx, sizeof vx - 1);
+        static MgrVbox x;
+        char msg[4000];
+        ST(vbox_read(vbf, &x, msg, sizeof msg), "read Debian.vbox: %s", msg);
+        ImportAsk ia = { &x, 0 };
+        HWND idl = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_IMPORT), mw, import_proc, (LPARAM)&ia);
+        ST(idl != NULL, "import dialog");
+        if (idl) {
+            char nm[2000];
+            get_text8(idl, IDC_IMP_NOTMAPPED, nm, sizeof nm);
+            ST(strstr(nm, "port forward") || strstr(nm, "forwarding"), "import dialog lists what is not mapped: %s", nm);
+            ST(IsDlgButtonChecked(idl, IDC_IMP_INPLACE) && IsWindowEnabled(GetDlgItem(idl, IDC_IMP_COPY)), "import dialog: in place by default, copy possible");
+            join_w(p, lib, L"dialog-import.bmp"); ST(save_bmp(idl, p), "import dialog picture");
+            CheckRadioButton(idl, IDC_IMP_INPLACE, IDC_IMP_COPY, IDC_IMP_COPY);
+            SendMessageW(idl, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+            ST(ia.copy, "import dialog: copy chosen");
+            DestroyWindow(idl);
+        }
+        ST(import_from(vbf, &x, 1, idir, msg, sizeof msg), "import with a copy: %s", msg);
+        list_refresh(NULL);
+        int k = find_vm("Debian");
+        wchar_t cp[WPATH];
+        join_w(cp, idir, L"Debian.vdi");
+        size_t n1 = 0, n2 = 0;
+        char *a = read_file_w(cp, 64, &n1), *b = read_file_w(vdi, 64, &n2);
+        ST(k >= 0 && !strcmp(g_vms[k].vm.hda, "Debian.vdi") && a && n1 == 9 && !memcmp(a, "vdi-bytes", 9) && b && n2 == 9 && !memcmp(b, "vdi-bytes", 9),
+           "the copy is in the VM's folder, the VirtualBox disk untouched");
+        ST(k >= 0 && g_vms[k].vm.nshare == 1 && g_vms[k].vm.cpus == 4 && strstr(g_vms[k].vm.net, "model=e1000e"), "imported: shared folder, CPUs, e1000e");
+        free(a); free(b);
+    }
+    list_refresh(dir1);
+    SetWindowPos(mw, NULL, 0, 0, 980, 600, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
+    layout_main();
+    join_w(p, lib, L"window-details.bmp");
+    ST(save_bmp(mw, p), "main window picture with the details");
     NewVm nv2;
     HWND nd = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_NEW), mw, new_proc, (LPARAM)&nv2);
     if (nd) { join_w(p, lib, L"new.bmp"); ST(save_bmp(nd, p), "new VM picture"); DestroyWindow(nd); }

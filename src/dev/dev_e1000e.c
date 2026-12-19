@@ -4,7 +4,9 @@
 #include "core/guest_mem.h"
 #include "core/bus.h"
 #include "net/net_user.h"
-#define E1K_SLOT 4
+#define E1K_SLOT 4                /* card 0's; card i of -nic: NET_SLOT0 + i */
+static int e1k_card;              /* which card (net_user.h) the e1000e is: its NAT is selected on entry */
+static uint8_t e1k_slot = E1K_SLOT;
 #define E1K_ICR_TXQE   0x00000002u
 #define E1K_ICR_MDAC   0x00000200u
 #define E1K_ICR_ASSERTED 0x80000000u
@@ -492,6 +494,7 @@ static void e1k_reg_write(uint32_t off, uint32_t v)
 
 static uint64_t e1k_mmio_rd(void *ctx, uint64_t a, int sz)
 {
+    net_select(e1k_card);
     (void)ctx;
     nst.rd++;
     uint32_t off = (uint32_t)(a - pci_bar_addr(e1k.fn, 0));
@@ -501,6 +504,7 @@ static uint64_t e1k_mmio_rd(void *ctx, uint64_t a, int sz)
 }
 static void e1k_mmio_wr(void *ctx, uint64_t a, int sz, uint64_t v)
 {
+    net_select(e1k_card);
     (void)ctx;
     nst.wr++;
     uint32_t off = (uint32_t)(a - pci_bar_addr(e1k.fn, 0));
@@ -514,6 +518,7 @@ static void e1k_mmio_wr(void *ctx, uint64_t a, int sz, uint64_t v)
 }
 static uint32_t e1k_io_in(void *ctx, uint16_t port, int sz)
 {
+    net_select(e1k_card);
     (void)ctx; (void)sz;
     uint32_t off = (uint32_t)(port - pci_bar_addr(e1k.fn, 2));
     if (off < 4) return e1k.ioaddr;
@@ -522,6 +527,7 @@ static uint32_t e1k_io_in(void *ctx, uint16_t port, int sz)
 }
 static void e1k_io_out(void *ctx, uint16_t port, int sz, uint32_t v)
 {
+    net_select(e1k_card);
     (void)ctx; (void)sz;
     uint32_t off = (uint32_t)(port - pci_bar_addr(e1k.fn, 2));
     if (off < 4) e1k.ioaddr = v & (E1K_MMIO_SIZE - 4);
@@ -531,6 +537,7 @@ static void e1k_io_out(void *ctx, uint16_t port, int sz, uint32_t v)
 /* ---- PCI */
 static void e1k_cfg_written(PciFn *f)
 {
+    net_select(e1k_card);
     uint64_t m = pci_bar_addr(f, 0), io = pci_bar_addr(f, 2);
     if (m) bus_move_mmio(e1k.mmio_h, m, m + E1K_MMIO_SIZE - 1); else bus_move_mmio(e1k.mmio_h, 1, 0);
     if (io) bus_move_port(e1k.io_h, (uint16_t)io, (uint16_t)(io + 31)); else bus_move_port(e1k.io_h, 1, 0);
@@ -538,7 +545,8 @@ static void e1k_cfg_written(PciFn *f)
 }
 static void e1k_pci_add(void)
 {
-    PciFn *f = pci_fn_new(E1K_SLOT, 0, 0x8086, 0x10D3, 0x02000000u, 0x00);
+    net_select(e1k_card);
+    PciFn *f = pci_fn_new(e1k_slot, 0, 0x8086, 0x10D3, 0x02000000u, 0x00);
     pci_put16(f, 0x2C, 0x8086);           /* subsystem vendor */
     pci_put16(f, 0x2E, 0x0000);
     f->cfg[0x3D] = 1;                     /* interrupt pin A */
@@ -568,7 +576,16 @@ static void e1k_pci_add(void)
 
 void e1k_register(void)
 {
-    if (!g_net || g_net_virtio) return;
+    if (!g_net) return;
+    e1k_card = -1;
+    for (int i = 0; i < net_ncards(); i++)
+        if (!net_card_virtio(i)) {
+            if (e1k_card >= 0) die("-net/-nic: only one network card can be an e1000e (model=e1000e)");
+            e1k_card = i;
+        }
+    if (e1k_card < 0) { e1k_card = 0; return; }
+    e1k_slot = e1k_card ? (uint8_t)(NET_SLOT0 + e1k_card) : E1K_SLOT;
+    net_card_mac(e1k_card, e1k_mac);
     e1k.mmio_h = bus_add_mmio(1, 0, e1k_mmio_rd, e1k_mmio_wr, NULL);
     e1k.io_h = bus_add_port(1, 0, e1k_io_in, e1k_io_out, NULL);
     pci_add_device(e1k_pci_add);

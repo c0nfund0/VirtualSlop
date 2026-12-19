@@ -16,6 +16,7 @@
 #include "bios/bios_disk.h"
 #include "disk/disk_vdi.h"
 #include "disk/disk_guard.h"
+#include "disk/drives.h"
 #include "dev/dev_fw.h"
 #include "dev/dev_tpm.h"
 #include "dev/dev_smbios.h"
@@ -41,6 +42,7 @@ static int opt_smp(const char *v) { g_ncpu = atoi(v); return g_ncpu >= 1 && g_nc
 static int opt_mem_pages(const char *v) { return mem_pages_option(v); }
 static int opt_uuid(const char *v) { return smbios_uuid_parse(v, g_uuid); }
 static int opt_net(const char *v) { return net_option(v); }
+static int opt_nic(const char *v) { return nic_option(v); }
 static int opt_kbd(const char *v)
 {
     if (!strcmp(v, "fi") || !strcmp(v, "se")) g_kbd_fi = 1;
@@ -143,6 +145,7 @@ const OptDef opts_machine[] = {
           "            (the default with -bios); -ide: on the IDE controller (default otherwise)\n"),
     OPT_F("-ide", &g_ahci, 0, NULL),
     OPT_H(vblk_option, VBLK_USAGE),                 /* -hd-bus */
+    OPT_H(drive_option, DRIVE_USAGE),               /* -drive */
     OPT_S("-vbox-snapshot", &vdi_snapshot,
           "  -hda MyVM.vbox  a VirtualBox VM's disk in its current state (snapshots included);\n"
           "            -vbox-snapshot NAME: as in that snapshot instead, writes kept in memory only\n"),
@@ -163,6 +166,7 @@ const OptDef opts_machine[] = {
              "            netkvm from -guest-tools); options combine: user,host,model=e1000e\n",
              "  -net user,model=e1000e  the Intel e1000e instead of virtio-net (the default:\n"
              "            fewer VM exits, 64 KB TCP packets); options combine: user,host,model=e1000e\n")),
+    OPT_V("-nic", opt_nic, "-nic: user with ,host (or ,nohost), ,restrict=internet and ,model=e1000e or ,model=virtio", NIC_USAGE),
     OPT_F("-usb", &g_usb, 1,
           WL("  -usb      USB 3 (xHCI) controller with a USB tablet and keyboard: once the\n"
              "            guest drives them, the pointer follows the host's, no capture\n",
@@ -306,6 +310,6 @@ int opts_parse(int *argcp, char ***argvp, const OptPlat *p)
     }
     profile_finish(argc, argv);   /* -profile secure: checks the options, sets the devices */
     nested_default();
-    if (!vm_opts.hda && !vm_opts.fda && !vm_opts.cdrom && !vm_opts.kernel && !vm_opts.bios) { opts_usage(p); return 1; }
+    if (!vm_opts.hda && !vm_opts.fda && !vm_opts.cdrom && !vm_opts.kernel && !vm_opts.bios && !g_ndrives) { opts_usage(p); return 1; }
     return -1;
 }

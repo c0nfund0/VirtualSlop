@@ -1,0 +1,154 @@
+# The vslop VM format (format 2)
+
+A vslop VM is **one folder** holding **one text file**, `vm.cfg`, and the
+files the VM owns. The manager keeps its VMs in
+`%USERPROFILE%\vslop VMs\NAME\`; vslop itself starts any of them with
+`vslop -config "...\NAME\vm.cfg"`. Nothing about a VM lives anywhere else:
+no registry, no global media list, no hidden state.
+
+```
+vslop VMs\
+  Windows 11\
+    vm.cfg            the VM: settings and devices (this document)
+    manager.cfg       the manager's own extras for it (debug flags, extra options)
+    disk.vdi          its disk(s), unless vm.cfg points elsewhere
+    tpm.state         the TPM's permanent state (-tpm)
+    efivars.fd        UEFI variables: boot entries, Secure Boot keys (-bios-vars)
+    snapshots\        machine snapshots (snapdir)
+    console.log       the last run's output (the manager writes it)
+```
+
+## The file
+
+UTF-8 text (a BOM is allowed), one setting per line, `key = value`, `key
+value` or a bare `key` for a switch (`usb`, also `usb = on/off`). `#`
+starts a comment **only at the start of a line**, so values (paths) may
+hold `#`, spaces and any character. A value in double quotes keeps
+leading and trailing spaces. Lines end in LF or CRLF. Keys are vslop's
+command-line options without the dash: anything a line says, a command
+line could say, so a VM file can do nothing the command line cannot, and
+`vslop -config vm.cfg -m 4096` overrides the file from the command line
+(the last value wins; `disk`/`net`/`share` lines add devices).
+
+Relative paths are relative to the folder holding `vm.cfg`, which is what
+makes a VM folder portable: copy or move the folder, and the VM comes
+along. Absolute paths (`D:\iso\x.iso`, `/srv/x.img`) stay as they are, so a
+VM can use a disk where it already lies (an imported VirtualBox disk, a
+shared ISO folder) without copying it.
+
+Limits (the file is untrusted input; `src/core/vslop_config.c`): 64 KB,
+4096 bytes per line, 256 settings, valid UTF-8, no control characters
+except tabs. `config` and `create` are not keys (no recursion, no file
+creation).
+
+## Example
+
+```
+# Windows 11 for testing
+format = 2
+name   = Windows 11
+uuid   = 6f1c2a90-4be3-4a5e-9d0c-1b2c3d4e5f60
+os     = windows11
+icon   = windows
+note   = Test machine for the Windows 11 23H2 driver builds.
+note   = Uses the shared ISO folder on D:.
+
+m      = 8192
+smp    = 4
+bios   = C:\vslop\OVMF_CODE.fd
+bios-vars = efivars.fd
+tpm    = tpm.state
+usb
+
+disk   = disk.vdi,bus=ahci
+disk   = file=D:\iso\Win11 23H2.iso,media=cdrom
+disk   = data.vdi,bus=virtio
+
+net    = user,model=virtio
+net    = user,host,model=e1000e
+
+share  = docs=C:\Users\me\Documents,ro
+share  = build=D:\build,uid=1000,gid=1000
+
+vnc    = 5901
+snapdir = snapshots
+control = 5555,token=k3j4h5g6
+```
+
+## Keys
+
+### Identity (format 2)
+
+| Key | Value | Meaning |
+|---|---|---|
+| `format` | `2` | The file's format. Absent or `1`: the older vm.cfg, read the same way. A number higher than this vslop knows is refused ("written by a newer vslop") instead of half-read. |
+| `name` | text | The VM's display name (the folder name is its identity in the manager). |
+| `uuid` | `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` | The machine's SMBIOS UUID (`-uuid`): Windows activation and licensing tie to it, so it stays fixed for a VM's life. The manager makes one for every new or imported VM. |
+| `os` | `windows11`, `linux`, `linux-secure`, `other` | The preset the manager made it from. |
+| `icon` | `windows`, `linux`, `dos`, `other` | The icon the manager shows. Optional; default from `os`. |
+| `note` | text | One line of the VM's description; repeat for more lines. Shown in the manager's details pane. |
+
+`name`, `os`, `icon` and `note` describe the VM; vslop reads and ignores
+them.
+
+### Devices
+
+| Key | Value | Meaning |
+|---|---|---|
+| `disk` (or `drive`) | `FILE[,bus=ide\|ahci\|virtio][,media=disk\|cdrom][,ro]`, or `file=FILE` first | One disk or CD (`-drive`), up to 8. Repeat for more. The first disk is the boot disk (`-hda`), the first CD the boot CD (`-cdrom`); the rest go to free AHCI ports, IDE positions or virtio-blk devices of their own. Options may also come before `file=` (`bus=ahci,ro,file=x.img`). A file name may contain commas; only known options are taken off its end. |
+| `net` | `user[,host][,restrict=internet][,model=virtio\|e1000e]` or `none` | One network card. The first `net` line is card 0 (`-net`, 10.0.2.15), each further line one more card (`-nic`) with a NAT of its own (10.0.3.15, 10.0.4.15, ...), up to 4. |
+| `share` | `TAG=DIR[,ro][,reserve=MB][,uid=N][,gid=N]` | A shared folder (virtio-fs, `-share`), up to 8. |
+| `vnc` | `[ADDR:]PORT[,password=FILE]` | A VNC server on the VM's screen (`-vnc`; 127.0.0.1 unless an address and a password are both given). |
+| `hda`, `cdrom`, `fda`, `hd-bus`, `ahci`, `ide` | as on the command line | Format 1's way to name the boot disk and CD; still read. |
+
+### Everything else
+
+Every other key is the command-line option of the same name: `m`, `smp`,
+`bios`, `bios-vars`, `bios-vars-from`, `tpm`, `usb`, `nested`, `kbd`,
+`rtc`, `vga`, `boot`, `audio`, `agent`, `virtio-input`, `profile`,
+`control`, `serial`, `snapdir`, `werror`, `disk-reserve`, `on-crash`, ...
+(the list is `cfg_opts[]` in `src/core/vslop_config.h`; `docs/USAGE.md`
+explains each option). Paths in `bios`, `bios-vars`, `tpm`, `snapdir`,
+`kernel`, `initrd`, `agent-dir`, `guest-tools`, `disk`, `share` are
+relative to the folder.
+
+## Compatibility
+
+- **Old files load unchanged.** A file without `format` (or `format = 1`)
+  is format 1: `hda`/`cdrom`/`net` read as always. Format 2 only adds keys,
+  so vslop and the manager of this version read both.
+- **Newer files are refused cleanly** by an older vslop: format 3 gets the
+  error "written by a newer vslop", not a half-understood machine. An older
+  vslop that predates `format` stops at the first unknown key with its line
+  number, which says the same.
+- The manager writes `format = 2` when it saves a VM, keeps the comment
+  lines at the top of the file, and keeps options it has no control for in
+  their place.
+
+## Why not VirtualBox's .vbox
+
+| | `.vbox` | vslop's `vm.cfg` |
+|---|---|---|
+| Form | XML with namespaces, version attributes, nested elements; edits by hand break it easily | one `key = value` per line: readable, `diff`-able, mergeable, greppable |
+| State | the VM file plus `VirtualBox.xml` (the global media registry, extra data), `.vbox-prev`, a lock while running | the folder is all of it: no global registry, nothing outside it |
+| Disks | registered by UUID; a moved disk breaks the VM until re-registered | a path, relative to the folder or absolute; move the folder and it still starts |
+| Portability | needs "export appliance" (OVF) to move cleanly | copy the folder |
+| Behaviour | many settings change defaults by VirtualBox version | each line is a documented command-line option; `vslop -config vm.cfg` shows exactly what runs, and the same line works on a command line |
+| Safety | parsed by a full XML parser | a small lexer with size, line, count and UTF-8 limits; fuzzed (`tests/fuzz/fuzz_config.c`) |
+
+Import keeps the VirtualBox VM working: the manager's "Import VirtualBox
+VM..." reads the `.vbox` read-only and writes a new vslop folder whose
+`disk` lines point at the existing `.vdi` files where they are (or at the
+`.vbox` itself when the disk has snapshots, which vslop follows). Never run
+the same disk in VirtualBox and vslop at once.
+
+## Where it is implemented
+
+- `src/core/vslop_config.c` - the lexer and `-config` loader (both
+  programs); `tests/test_config.c` (+ `.sh`) unit tests, also under Wine;
+  `tests/fuzz/fuzz_config.c` fuzz target (with the manager's readers).
+- `src/manager_core.h` - the manager's reader/writer of the same file
+  (`mgr_vm_parse()`, `mgr_vm_write()`) and the `.vbox` importer;
+  `tests/test_manager.c`.
+- `src/disk/drives.c` (`-drive`), `src/net/net_user.c` (`-nic`) - the
+  devices format 2 can list more than one of.

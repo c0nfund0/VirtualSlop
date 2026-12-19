@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* dev_ata.c - see dev_ata.h. */
 #include "dev/dev_ata.h"
+#include "disk/drives.h"
 #include "core/guest_mem.h"
 #include "core/bus.h"
 #include "dev/pic_pit.h"
@@ -89,7 +90,9 @@ static void ata_identify(AtaChan *c, AtaDev *d)
         uint32_t chs = cyl * 16 * 63, l28 = n > 0x0FFFFFFF ? 0x0FFFFFFF : (uint32_t)n;
         w[0] = 0x0040;      /* fixed disk */
         w[1] = (uint16_t)cyl; w[3] = 16; w[6] = 63;
-        id_str(w, 10, 10, "VSLOP-HD-0001");
+        char sn[24];
+        snprintf(sn, sizeof sn, "VSLOP-HD-%04d", d->disk->serial ? d->disk->serial % 10000 : 1);   /* distinct per -drive */
+        id_str(w, 10, 10, sn);
         id_str(w, 23, 4, "1.0");
         id_str(w, 27, 20, "vslop hard disk");
         w[47] = 0x8010;     /* READ/WRITE MULTIPLE: up to 16 sectors */
@@ -613,6 +616,11 @@ void ata_reset(void)
     if (hd.present && hd_bus() == HD_BUS_IDE) ata_ch[0].d[0].disk = &hd;   /* else on AHCI or virtio (-hd-bus) */
     if (cd.present && !ahci_has_disks()) { ata_ch[1].d[0].disk = &cd; ata_ch[1].d[0].atapi = 1; }
     if (tools_cd.present && !ahci_has_disks()) { ata_ch[1].d[1].disk = &tools_cd; ata_ch[1].d[1].atapi = 1; }   /* -guest-tools: secondary slave */
+    for (int u = 0; u < 4; u++) {   /* -drive's extras on IDE (disk/drives.h) */
+        int atapi = 0;
+        Disk *x = drive_at(HD_BUS_IDE, u, &atapi);
+        if (x) { ata_ch[u >> 1].d[u & 1].disk = x; ata_ch[u >> 1].d[u & 1].atapi = atapi; }
+    }
     for (int i = 0; i < 2; i++) {
         AtaChan *c = &ata_ch[i];
         for (int k = 0; k < 2; k++) { c->d[k].mult = 16; ata_signature(&c->d[k]); }

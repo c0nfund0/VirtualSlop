@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<VirtualBox xmlns="http://www.virtualbox.org/" version="1.19-windows">
+  <Machine uuid="{aaaaaaaa-0000-0000-0000-000000000001}" name="Win &amp; Co" OSType="Windows11_64">
+    <MediaRegistry><HardDisks><HardDisk uuid="{bbbbbbbb-0000-0000-0000-000000000001}" location="Win.vdi" format="VDI" type="Normal"/>
+    <HardDisk uuid="{bbbbbbbb-0000-0000-0000-000000000002}" location="Data.vdi" format="VDI" type="Normal"/></HardDisks>
+    <DVDImages><Image uuid="{cccccccc-0000-0000-0000-000000000001}" location="D:\iso\w.iso"/></DVDImages></MediaRegistry>
+    <Hardware><CPU count="4"/><Memory RAMSize="8192"/><Firmware type="EFI"/><TrustedPlatformModule type="v2_0"/>
+      <Network><Adapter slot="0" enabled="true" type="82540EM"><NAT/></Adapter><Adapter slot="1" enabled="true" type="virtio"><NAT/></Adapter></Network>
+      <SharedFolders><SharedFolder name="docs" hostPath="C:\Users\me\Docs" writable="false" autoMount="true"/></SharedFolders>
+    </Hardware>
+    <StorageControllers><StorageController name="SATA" type="AHCI" PortCount="4">
+      <AttachedDevice type="HardDisk" port="0" device="0"><Image uuid="{bbbbbbbb-0000-0000-0000-000000000001}"/></AttachedDevice>
+      <AttachedDevice type="HardDisk" port="1" device="0"><Image uuid="{bbbbbbbb-0000-0000-0000-000000000002}"/></AttachedDevice>
+      <AttachedDevice passthrough="false" type="DVD" port="2" device="0"><Image uuid="{cccccccc-0000-0000-0000-000000000001}"/></AttachedDevice>
+    </StorageController></StorageControllers>
+  </Machine>
+</VirtualBox>

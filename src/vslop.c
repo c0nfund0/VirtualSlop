@@ -3593,6 +3593,7 @@ static void devices_setup(void)
     host_pipe_owner = att.owner;   /* -attach-owner: whose pipes (-control/-serial pipe:) these are */
     ctl_start();    /* -control */
     stcp_start();   /* -serial tcp:/pipe: (after -kernel/-bios pointed COM1 at the console) */
+    vnc_start();    /* -vnc: listening before the sandbox applies */
     if (g_audio) {  /* -audio: the host sink's thread; without it the card works, the sound is dropped */
         char err[300];
         if (!host_audio_start(g_audio_sink, err, sizeof err)) {
@@ -3622,6 +3623,7 @@ static void window_create(void)
     wc.lpfnWndProc = wndproc;
     wc.hInstance = GetModuleHandleA(NULL);
     wc.hCursor = LoadCursorA(NULL, IDC_ARROW);
+    wc.hIcon = LoadIconA(wc.hInstance, MAKEINTRESOURCEA(1));   /* src/vslop.ico (vslop.rc) */
     wc.lpszClassName = "vslop";
     RegisterClassA(&wc);
     RECT rc = { 0, 0, WIN_W, WIN_H };

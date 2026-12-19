@@ -110,10 +110,13 @@
 #ifndef VSLOP_NET_NET_USER_H
 #define VSLOP_NET_NET_USER_H
 #include "core/base.h"
-#define NU_NET      0x0A000200u   /* 10.0.2.0/24 */
-#define NU_GW       0x0A000202u
-#define NU_DNS      0x0A000203u
-#define NU_GUEST    0x0A00020Fu
+/* Card 0's network; card i (-nic, below) has 10.0.(2+i).0/24 with the
+ * same host numbers. g_net_base is the selected card's (net_select()). */
+extern uint32_t g_net_base;
+#define NU_NET      (g_net_base)          /* 10.0.2.0/24 */
+#define NU_GW       (g_net_base | 2u)
+#define NU_DNS      (g_net_base | 3u)
+#define NU_GUEST    (g_net_base | 15u)
 #ifndef NU_BUF_BUDGET
 #define NU_BUF_BUDGET (256u << 20)   /* all connections' buffers together (tests make it smaller) */
 #endif
@@ -244,5 +247,37 @@ int net_active(void);
 void net_backend_reset(void);
 int net_option(const char *m);
 uint32_t nu_sockets_open(void);
+
+/* ------------------------------------------------- more cards (-nic)
+ * "-nic user[,host|,nohost][,restrict=internet][,model=virtio|e1000e]"
+ * adds a card beside -net's (card 0), up to NET_CARDS in all. Each card
+ * has a NAT of its own (its own connections, DHCP, network 10.0.(2+i).0/24:
+ * the guest gets 10.0.(2+i).15, gateway .2, DNS .3) and its own host
+ * access settings; card i's virtio-net/e1000e sits at PCI 00:(14h+i).0
+ * with MAC 52:54:00:12:34:(56h+i). At most one card is an e1000e. Pings
+ * to the outside go through card 0 only (one host ping socket).
+ *
+ * How: every per-card state (the NAT's `nu`, virtio-net's `vn`, the
+ * g_net_* settings, g_net_base) belongs to the card net_select() chose
+ * last; each entry point that comes from one card (its register
+ * accesses, queue kicks, reset, the NAT's poll and sender for it) selects
+ * that card first, under the device lock. With no -nic nothing is ever
+ * switched: one card works exactly as before. Snapshots refuse a machine
+ * with more than one card. */
+#define NET_CARDS 4
+#define NET_SLOT0 0x14                /* card i >= 1 at PCI device NET_SLOT0 + i */
+typedef struct { int virtio, nohost, restrict_; } NetCard;
+extern NetCard net_cards[NET_CARDS];
+extern int net_nextra;                /* cards added with -nic (1..NET_CARDS-1 when present) */
+extern int net_cur;                   /* the selected card */
+int nic_option(const char *m);        /* -nic VALUE: 0 = not understood */
+void net_select(int card);
+int net_ncards(void);                 /* cards in the machine (0 without -net user) */
+int net_card_virtio(int card);        /* card's model: 1 virtio-net, 0 e1000e */
+void net_card_mac(int card, uint8_t mac[6]);
+#define NIC_USAGE \
+    "  -nic user[,host][,restrict=internet][,model=virtio|e1000e]  one more network card\n" \
+    "            beside -net's (up to 4), with a NAT of its own: card N's guest address\n" \
+    "            is 10.0.(2+N).15, gateway 10.0.(2+N).2 (card 0: -net, 10.0.2.15)\n"
 
 #endif /* VSLOP_NET_NET_USER_H */

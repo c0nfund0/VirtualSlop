@@ -10,7 +10,18 @@
 #define VNET_TX_PASSES   4
 #define VNET_GSO_ECN   0x80
 
-struct vn_state vn;
+struct vn_state vn;   /* card 0's (or the first virtio card's); the header's `vn` */
+/* -nic's cards (net_user.h): vn below is the selected card's */
+static struct vn_state vnx[NET_CARDS - 1];
+static struct vn_state *const vn_all[NET_CARDS] = { &vn, &vnx[0], &vnx[1], &vnx[2] };
+static struct vn_state *vn_cur = &vn;
+#define vn (*vn_cur)
+void vnet_select(int card) { vn_cur = vn_all[card]; }
+static int vn_card(const VirtioDev *v)
+{
+    for (int i = 0; i < NET_CARDS; i++) if (&vn_all[i]->v == v) return i;
+    return 0;
+}
 
 #ifndef VNET_TO_BACKEND             /* a test may catch the frames instead */
 
@@ -246,7 +257,7 @@ int vnet_receive(const uint8_t *f, uint32_t n)
 /* ---- the device */
 static void vnet_notify(VirtioDev *v, int q)
 {
-    (void)v;
+    net_select(vn_card(v));
     vn.notifies++;
     nst.wr++;   /* a kick is one VM exit */
     if (q == 1) vnet_tx_run();
@@ -255,7 +266,7 @@ static void vnet_notify(VirtioDev *v, int q)
 }
 static void vnet_dev_reset(VirtioDev *v)
 {
-    (void)v;
+    net_select(vn_card(v));
     vn.tx_more = 0;
 }
 /* Called from net_poll(): packets left by a long transmit batch, and the
@@ -267,17 +278,32 @@ void vnet_poll(void)
     if (vn.tx_more) vnet_tx_run();
     virtq_set_notify(&vn.v, 0, 0);
 }
-static void vnet_pci_add(void)
+static void vnet_pci_add_card(int card)
 {
+    net_select(card);
     virtio_pci_add(&vn.v);
     net_backend_reset();   /* the machine is starting again: forget its connections */
+    net_select(0);
 }
+static void vnet_pci_add0(void) { vnet_pci_add_card(0); }
+static void vnet_pci_add1(void) { vnet_pci_add_card(1); }
+static void vnet_pci_add2(void) { vnet_pci_add_card(2); }
+static void vnet_pci_add3(void) { vnet_pci_add_card(3); }
+static void (*const vnet_pci_adders[NET_CARDS])(void) = { vnet_pci_add0, vnet_pci_add1, vnet_pci_add2, vnet_pci_add3 };
 
+static void virtio_net_register_one(int card);
 void virtio_net_register(void)
 {
-    if (!g_net || !g_net_virtio) return;
+    for (int i = 0; i < net_ncards(); i++)
+        if (net_card_virtio(i)) virtio_net_register_one(i);
+    net_select(0);
+}
+static void virtio_net_register_one(int card)
+{
+    net_select(card);
+    vn_cur = vn_all[card];   /* also with one card (net_select() does nothing then) */
     VirtioDev *v = &vn.v;
-    v->slot = VNET_SLOT;
+    v->slot = card ? (uint8_t)(NET_SLOT0 + card) : VNET_SLOT;
     v->virtio_id = 1;
     v->class_rev = 0x02000001u;
     v->bar = 0;
@@ -285,7 +311,7 @@ void virtio_net_register(void)
     v->qmax[0] = VNET_QSIZE; v->qmax[1] = VNET_QSIZE;
     v->dev_features = VNET_F_CSUM | VNET_F_GUEST_CSUM | VNET_F_MAC | VNET_F_GUEST_TSO4 | VNET_F_HOST_TSO4 |
                       VNET_F_HOST_TSO6 | VNET_F_MRG_RXBUF | VNET_F_STATUS | VIRTIO_F_RING_EVENT_IDX;
-    memcpy(v->devcfg, e1k_mac, 6);
+    net_card_mac(card, v->devcfg);
     vn_p16(v->devcfg + 6, 1);      /* status: link up */
     vn_p16(v->devcfg + 8, 1);      /* max_virtqueue_pairs (read only with MQ) */
     v->devcfg_len = 12;            /* mac, status, max_virtqueue_pairs, mtu (read only with MTU) */
@@ -293,5 +319,5 @@ void virtio_net_register(void)
     v->dev_reset = vnet_dev_reset;
     v->irq_count = &nst.irqs;
     virtio_register(v);
-    pci_add_device(vnet_pci_add);
+    pci_add_device(vnet_pci_adders[card]);
 }

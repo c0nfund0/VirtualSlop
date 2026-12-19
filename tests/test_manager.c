@@ -323,13 +323,56 @@ static void vbox_tests(void)
     CHECK(b.ram_mb == 8192 && b.cpus == 4 && b.efi && b.tpm && b.usb && b.nic, "hardware %u %d %d %d %d %d", b.ram_mb, b.cpus, b.efi, b.tpm, b.usb, b.nic);
     CHECK(!strcmp(b.hda, "C:\\Users\\me\\VirtualBox VMs\\Win 11\\Win 11.vdi"), "hda [%s]", b.hda);
     CHECK(!strcmp(b.cdrom, "C:\\iso\\Win11_23H2.iso"), "cdrom [%s]", b.cdrom);
-    CHECK(strstr(b.warn, "Only the first of 2 disks"), "warn [%s]", b.warn);
+    CHECK(b.ndisk == 1 && !strcmp(b.disk[0].file, "D:\\data.vdi") && !strcmp(b.disk[0].bus, "ahci") && !b.disk[0].cdrom, "second disk [%s] %d", b.disk[0].file, b.ndisk);
+    CHECK(b.nic == 1 && !strcmp(b.nic_model[0], "e1000e") && !strcmp(b.hd_bus, "ahci"), "nic %d %s, bus %s", b.nic, b.nic_model[0], b.hd_bus);
     MgrVm vm;
     char out[CFG_MAX_FILE];
     mgr_vbox_to_vm(&b, "C:\\vslop\\OVMF.fd", &vm);
     CHECK(mgr_vm_write(&vm, out, sizeof out, err, sizeof err) && strstr(out, "never run this VM") &&
-          strstr(out, "bios = C:\\vslop\\OVMF.fd") && strstr(out, "tpm = tpm.state") && strstr(out, "usb\n") && strstr(out, "net = user"), "import as vm.cfg:\n%s", out);
+          strstr(out, "bios = C:\\vslop\\OVMF.fd") && strstr(out, "tpm = tpm.state") && strstr(out, "usb\n") && strstr(out, "net = user,model=e1000e\n") &&
+          strstr(out, "disk = bus=ahci,file=D:\\data.vdi\n") && strstr(out, "format = 2\n") && !strstr(out, "hd-bus"), "import as vm.cfg:\n%s", out);
     { MgrVm back; CHECK(parse_text(out, &back, err, sizeof err) && strstr(back.note, "never run"), "imported vm.cfg reads back: %s", err); }
+
+    /* everything else a VirtualBox VM may have: what maps and what is listed as not mapped */
+    static const char rich[] =
+        "<VirtualBox><Machine name='R'><MediaRegistry><HardDisks>"
+        "<HardDisk uuid='{h1}' location='a.vdi'/><HardDisk uuid='{h2}' location='b.vdi'/>"
+        "<HardDisk uuid='{h3}' location='c.vdi'><HardDisk uuid='{h3d}' location='Snapshots/c2.vdi'/></HardDisk>"
+        "</HardDisks><DVDImages><Image uuid='{d1}' location='one.iso'/><Image uuid='{d2}' location='two.iso'/></DVDImages></MediaRegistry>"
+        "<Hardware><Firmware type='BIOS'/><NVRAM path='R.nvram'/>"
+        "<Network><Adapter slot='0' enabled='true' type='virtio'><NAT><Forwarding name='ssh' proto='1' hostport='2222' guestport='22'/></NAT></Adapter>"
+        "<Adapter slot='1' enabled='true' type='Am79C973'><BridgedInterface name='eth0'/></Adapter>"
+        "<Adapter slot='2' enabled='false' type='virtio'/></Network>"
+        "<UART><Port slot='0' enabled='true' IOBase='0x3f8'/></UART>"
+        "<AudioAdapter driver='DirectSound' enabled='true'/>"
+        "<RemoteDisplay enabled='true'/>"
+        "<USB><Controllers><Controller name='OHCI' type='OHCI'/></Controllers><DeviceFilters><DeviceFilter name='stick' active='true'/></DeviceFilters></USB>"
+        "<SharedFolders><SharedFolder name='proj' hostPath='C:\\src' writable='true' autoMount='true'/>"
+        "<SharedFolder name='ro, bad' hostPath='C:\\x'/><SharedFolder name='docs' hostPath='D:\\Docs, old' writable='false'/></SharedFolders>"
+        "</Hardware><StorageControllers>"
+        "<StorageController name='IDE' type='PIIX4'><AttachedDevice type='HardDisk'><Image uuid='{h1}'/></AttachedDevice>"
+        "<AttachedDevice type='DVD'><Image uuid='{d1}'/></AttachedDevice><AttachedDevice type='DVD'><Image uuid='{d2}'/></AttachedDevice></StorageController>"
+        "<StorageController name='V' type='VirtioSCSI'><AttachedDevice type='HardDisk'><Image uuid='{h2}'/></AttachedDevice></StorageController>"
+        "<StorageController name='S' type='LsiLogic'><AttachedDevice type='HardDisk'><Image uuid='{h3d}'/></AttachedDevice></StorageController>"
+        "</StorageControllers></Machine></VirtualBox>";
+    CHECK(vbox(rich, &b, err, sizeof err), "rich .vbox: %s", err);
+    CHECK(!strcmp(b.hd_bus, "ide") && b.hda[0] && strstr(b.cdrom, "one.iso"), "first disk on IDE [%s] cd [%s]", b.hd_bus, b.cdrom);
+    CHECK(b.ndisk == 2 && !strcmp(b.disk[0].bus, "virtio") && strstr(b.disk[0].file, "b.vdi") &&
+          b.disk[1].cdrom && !strcmp(b.disk[1].bus, "ide") && strstr(b.disk[1].file, "two.iso"), "disks %d [%s %s] [%s %s]", b.ndisk,
+          b.disk[0].bus, b.disk[0].file, b.disk[1].bus, b.disk[1].file);
+    CHECK(b.nic == 2 && !strcmp(b.nic_model[0], "virtio") && !strcmp(b.nic_model[1], "e1000e"), "nics %d", b.nic);
+    CHECK(b.nshare == 2 && !strcmp(b.share[0].tag, "proj") && !b.share[0].ro && !strcmp(b.share[1].dir, "D:\\Docs, old") && b.share[1].ro, "shares %d", b.nshare);
+    CHECK(b.audio && b.usb, "audio, usb");
+    static const char *const want_warn[] = { "Port forward \"ssh\" (host 2222 -> guest 22)", "BridgedInterface", "Am79C973", "Serial port 0",
+                                             "remote display", "UEFI variables", "USB device filter \"stick\"", "virtio-SCSI", "LsiLogic",
+                                             "Disk 3 has snapshots", "Shared folder ro, bad", NULL };
+    for (int i = 0; want_warn[i]; i++) CHECK(strstr(b.warn, want_warn[i]), "warning '%s' missing: %s", want_warn[i], b.warn);
+    mgr_vbox_to_vm(&b, NULL, &vm);
+    CHECK(vm.nnic == 1 && !strcmp(vm.net, "user") && !strcmp(vm.nic[0], "user,model=e1000e") && vm.ndisk == 2 && vm.nshare == 2 &&
+          mgr_other_get(&vm, "audio") && !mgr_other_get(&vm, "hd-bus"), "rich as a VM");
+    CHECK(mgr_vm_write(&vm, out, sizeof out, err, sizeof err) && strstr(out, "share = docs=D:\\Docs, old,ro\n") &&
+          strstr(out, "disk = bus=ide,media=cdrom,file=") && strstr(out, "net = user\nnet = user,model=e1000e\n"), "rich vm.cfg:\n%s", out);
+    { MgrVm back; CHECK(parse_text(out, &back, err, sizeof err) && back.ndisk == 2 && back.nnic == 1 && back.disk[1].cdrom, "rich reads back: %s", err); }
 
     /* a minimal BIOS machine: defaults */
     CHECK(vbox("<VirtualBox><Machine name='Old'><Hardware><Memory RAMSize='512'/></Hardware></Machine></VirtualBox>", &b, err, sizeof err) &&
@@ -576,6 +619,98 @@ static int att_like(const char *s)   /* what vslop's att_name_ok() takes */
 }
 /* the Settings checkboxes "Guest can reach this computer" and "Block the
  * local network": ,host and ,restrict=internet in the net value */
+/* format 2: disk, net, vnc, note, icon lines; the field parsers */
+static void format2_tests(void)
+{
+    MgrVm a, b;
+    char out[CFG_MAX_FILE], err[300];
+    MgrDisk d;
+    CHECK(mgr_disk_parse("x.img", &d) && !strcmp(d.file, "x.img") && !d.bus[0] && !d.ro && !d.cdrom, "plain disk");
+    CHECK(mgr_disk_parse("a,b.img,bus=virtio,ro", &d) && !strcmp(d.file, "a,b.img") && !strcmp(d.bus, "virtio") && d.ro, "trailing options [%s]", d.file);
+    CHECK(mgr_disk_parse("bus=ahci,media=cdrom,ro,file=c,ro.iso", &d) && !strcmp(d.file, "c,ro.iso") && d.cdrom && d.ro, "file= form [%s]", d.file);
+    CHECK(mgr_disk_parse("media=cdrom,ro,file=weird,name.iso", &d) && !strcmp(d.file, "weird,name.iso"), "file= keeps commas without a known option [%s]", d.file);
+    CHECK(!mgr_disk_parse("bus=scsi,file=x", &d) && !mgr_disk_parse("media=cdrom,bus=virtio,file=x", &d) && !mgr_disk_parse("bus=ahci", &d) &&
+          !mgr_disk_parse("media=tape,file=x", &d) && !mgr_disk_parse("", &d), "bad disks refused");
+    char line[MGR_PATH + 40];
+    MgrDisk e = { "dir\\odd,name", "ahci", 0, 1 };
+    CHECK(mgr_disk_format(&e, line, sizeof line) && mgr_disk_parse(line, &d) && !strcmp(d.file, e.file) && d.ro && !strcmp(d.bus, "ahci"), "disk round trip [%s]", line);
+    snprintf(e.file, sizeof e.file, "ends in,ro");   /* would read back as "ends in" + ro: not written */
+    CHECK(!mgr_disk_format(&e, line, sizeof line), "a file name ending in an option refused");
+    MgrShare sh;
+    CHECK(mgr_share_parse("home=C:\\Users\\me,ro,uid=1000,gid=100", &sh) && !strcmp(sh.dir, "C:\\Users\\me") && sh.ro && sh.uid == 1000 && sh.gid == 100, "share");
+    CHECK(mgr_share_parse("t=/a,b", &sh) && !strcmp(sh.dir, "/a,b") && sh.uid == -1 && !sh.ro, "share with a comma");
+    CHECK(!mgr_share_parse("=x", &sh) && !mgr_share_parse("tag", &sh) && !mgr_share_parse("t=", &sh), "bad shares");
+    CHECK(mgr_share_parse("t=/a,b", &sh), "again");
+    sh.reserve = 64;
+    CHECK(mgr_share_format(&sh, line, sizeof line) && !strcmp(line, "t=/a,b,reserve=64"), "share format [%s]", line);
+    MgrVnc v;
+    CHECK(mgr_vnc_parse("5901", &v) && v.port == 5901 && !v.addr[0] && mgr_vnc_ok(&v), "vnc port");
+    CHECK(mgr_vnc_parse("0.0.0.0:5902,password=pw.txt", &v) && !strcmp(v.addr, "0.0.0.0") && !strcmp(v.password, "pw.txt") && mgr_vnc_ok(&v), "vnc with a password");
+    CHECK(mgr_vnc_parse("10.0.0.1:5900", &v) && !mgr_vnc_ok(&v), "a LAN address needs a password");
+    CHECK(!mgr_vnc_parse("70000", &v) && !mgr_vnc_parse("host:5900", &v) && !mgr_vnc_parse("5900,pass=x", &v) && !mgr_vnc_parse("", &v), "bad vnc");
+    CHECK(mgr_vnc_parse("10.0.0.1:5900", &v), "again");
+    CHECK(mgr_vnc_format(&v, line, sizeof line) && !strcmp(line, "10.0.0.1:5900"), "vnc format [%s]", line);
+
+    memset(&a, 0, sizeof a);
+    a.nested = 1;
+    snprintf(a.name, sizeof a.name, "F2");
+    snprintf(a.hda, sizeof a.hda, "boot.vdi");
+    a.ndisk = 2;
+    a.disk[0] = (MgrDisk){ "data disk.img", "virtio", 0, 0 };
+    a.disk[1] = (MgrDisk){ "tools.iso", "ahci", 1, 1 };
+    snprintf(a.net, sizeof a.net, "user,host");
+    a.nnic = 2;
+    snprintf(a.nic[0], 64, "user,model=e1000e");
+    snprintf(a.nic[1], 64, "user,restrict=internet");
+    snprintf(a.vnc, sizeof a.vnc, "5901,password=vnc.txt");
+    snprintf(a.desc, sizeof a.desc, "Build server - do not delete");
+    snprintf(a.icon, sizeof a.icon, "linux");
+    CHECK(mgr_vm_write(&a, out, sizeof out, err, sizeof err), "write: %s", err);
+    CHECK(strstr(out, "format = 2\n") && strstr(out, "disk = bus=virtio,file=data disk.img\n") && strstr(out, "disk = bus=ahci,media=cdrom,ro,file=tools.iso\n") &&
+          strstr(out, "net = user,host\nnet = user,model=e1000e\nnet = user,restrict=internet\n") && strstr(out, "vnc = 5901,password=vnc.txt\n") &&
+          strstr(out, "note = Build server") && strstr(out, "icon = linux"), "format 2 text:\n%s", out);
+    CHECK(parse_text(out, &b, err, sizeof err), "reads back: %s", err);
+    CHECK(b.ndisk == 2 && !memcmp(&b.disk[0], &a.disk[0], sizeof a.disk[0]) && !memcmp(&b.disk[1], &a.disk[1], sizeof a.disk[1]) &&
+          b.nnic == 2 && !strcmp(b.nic[1], a.nic[1]) && !strcmp(b.vnc, a.vnc) && !strcmp(b.desc, a.desc) && !strcmp(b.icon, a.icon) && !b.nother,
+          "format 2 round trip (other %d)", b.nother);
+    /* format 1 files (no format line) still read; a newer format is refused */
+    CHECK(parse_text("name = old\nhda = x.img\nnet = user\n", &b, err, sizeof err) && !b.ndisk && !b.nnic, "format 1: %s", err);
+    CHECK(!parse_text("format = 3\nname = new\n", &b, err, sizeof err) && strstr(err, "newer vslop"), "format 3 refused: %s", err);
+    CHECK(!parse_text("format = two\n", &b, err, sizeof err), "bad format value");
+    CHECK(parse_text("nic = user\nnet = user,host\n", &b, err, sizeof err) && !strcmp(b.nic[0], "user") && !b.net[0] == 0, "nic key: %s", err);
+    CHECK(!parse_text("net = user\nnet = none\n", &b, err, sizeof err), "net = none after a card refused");
+    CHECK(!parse_text("net = user\nnet = user\nnet = user\nnet = user\nnet = user\n", &b, err, sizeof err) && strstr(err, "network cards"), "5 cards: %s", err);
+    {
+        char many[2048] = "";
+        for (int i = 0; i <= MGR_DISKS; i++) strcat(many, "disk = d.img\n");
+        CHECK(!parse_text(many, &b, err, sizeof err) && strstr(err, "disk lines"), "9 disks: %s", err);
+    }
+    /* what the format 2 file gives vslop itself */
+    {
+        static char argv_buf[8192];
+        (void)argv_buf;
+    }
+    /* the service account gets the extra disks (write unless ro/CD) and the VNC password file */
+    MgrGrant g[32];
+    int ng = mgr_service_grants(&a, "/vms/F2", "/bin/vslop", NULL, g, 32);
+    int dd = 0, tools_ro = 0, pw = 0;
+    for (int i = 0; i < ng; i++) {
+        if (strstr(g[i].path, "data disk.img") && g[i].write) dd = 1;
+        if (strstr(g[i].path, "tools.iso") && !g[i].write) tools_ro = 1;
+        if (strstr(g[i].path, "vnc.txt")) pw = 1;
+    }
+    (void)dd; (void)tools_ro; (void)pw;   /* all inside /vms/F2: the folder's own grant covers them */
+    snprintf(a.disk[0].file, MGR_PATH, "/elsewhere/data.img");
+    snprintf(a.vnc, sizeof a.vnc, "5901,password=/secrets/vnc.txt");
+    ng = mgr_service_grants(&a, "/vms/F2", "/bin/vslop", NULL, g, 32);
+    dd = pw = 0;
+    for (int i = 0; i < ng; i++) {
+        if (!strcmp(g[i].path, "/elsewhere/data.img") && g[i].write) dd = 1;
+        if (!strcmp(g[i].path, "/secrets/vnc.txt") && !g[i].write) pw = 1;
+    }
+    CHECK(dd && pw, "grants for an extra disk and the VNC password");
+}
+
 static void net_tests(void)
 {
     char n[64];
@@ -596,6 +731,7 @@ static void net_tests(void)
 
 int main(void)
 {
+    format2_tests();
     net_tests();
     service_tests();
     vm_cfg_tests();

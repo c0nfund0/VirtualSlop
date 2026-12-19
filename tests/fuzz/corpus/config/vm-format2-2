@@ -1,0 +1,18 @@
+# my VM
+format = 2
+name = Test VM
+uuid = 01234567-89ab-cdef-0123-456789abcdef
+os = linux
+icon = linux
+note = Notes line
+m = 2048
+smp = 2
+bios = OVMF.fd
+disk = disk.vdi,bus=virtio
+disk = file=D:\iso\a,b.iso,media=cdrom
+disk = bus=ahci,ro,file=data.img
+net = user,model=virtio
+net = user,host,model=e1000e
+share = docs=C:\Users\me\Docs,ro,uid=1000
+usb
+tpm = tpm.state

@@ -166,16 +166,34 @@ different program and does run there).
    window" above); a VM sent to the background is still listed as running,
    and **Open screen**, **Shut down** and **Stop** work on it.
 
+The main window (2026-12-19) has a toolbar (New, Import, Settings, Service,
+Start, Shut down, Stop, Reset, Screen, Screenshot, Record (Stop recording
+while it records), Log, Folder, Delete, Preferences;
+hover for a tip), the VM list with a tile per guest type and a state dot
+(green running, grey stopped, amber in between, red: vm.cfg has an error),
+and beside it a details pane with the selected VM's memory, CPUs,
+firmware, TPM, disks, network cards, shared folders, display and remote
+access. The icons are drawn by the manager itself for the screen's DPI.
+
 Each VM is a folder in the library (`%USERPROFILE%\vslop VMs` unless
-**Preferences** says otherwise) holding `vm.cfg` (the VM's options, see
-"Config files" below), its disk, TPM state and `console.log`. **Settings**
-covers memory, CPUs, firmware, disk, CD (Eject), boot order, network, USB,
-TPM, keyboard layout, nested virtualization, the control port (127.0.0.1,
-random token), shared folders (`share = TAG=DIR` lines), `VSLOP_DEBUG` traces and extra command-line options.
-**Display** (virtio-vga or the standard VGA only), **SMBIOS UUID**
-(**Generate** makes a random one; keep it for the VM's life) and the **guest
-tools disc** have their own controls; **Run without a window** starts the
-VM headless (`display = none`): **Open screen** shows it in a window of
+**Preferences** says otherwise) holding `vm.cfg` (the VM's options in
+format 2, see [VM_FORMAT.md](VM_FORMAT.md); older files still load), its
+disks, TPM state and `console.log`. **Settings** has a page per category:
+
+| Page | What it sets |
+|---|---|
+| General | type (Windows 11, Linux, ...), a one-line description (`note =`), what the window's X does, on a crash, run without a window, `VSLOP_DEBUG` traces, extra command-line options |
+| System | memory, CPUs, firmware (built-in BIOS or UEFI with OVMF.fd), boot order, keyboard layout, SMBIOS UUID (**Generate**; keep it for the VM's life), nested virtualization |
+| Display | virtio-gpu or the standard VGA only, USB tablet and keyboard, virtio keyboard and tablet |
+| Storage | a list of the boot disk, the CD and up to 8 more disks and CDs (`disk =` lines, vslop's `-drive`): **Add disk...** (an existing `.img`/`.vdi`), **Create disk...** (a new sparse image in the VM's folder, through `vslop -create`), **Add CD/DVD...**, **Change...**, **Remove** (takes it out of the VM, never deletes the file); per disk the controller (IDE, SATA/AHCI, virtio-blk) and read-only; the boot disk's controller; the guest tools disc |
+| Network | up to 4 cards (`net =` lines): model (virtio-net or Intel e1000e, at most one e1000e), whether the guest may reach this computer, internet only (no LAN). Each card has its own NAT (10.0.2.15, 10.0.3.15, ...) |
+| Shared folders | a list of folders: the folder (with a folder picker), its name in the guest, read-only, and for Linux guests the owner (uid, gid) |
+| Sound | the HD Audio card |
+| Security | the TPM and its state file, the UEFI variable store (`-bios-vars`, for Secure Boot) |
+| Remote display | VNC (`vnc =`, see "VNC" below): the port, whether other computers may connect (then a password file is required), the password file; the control port (127.0.0.1, random token) |
+
+Changes take effect at the next start. **Run without a window** starts the
+VM headless (`display = none`): **Screen** shows it in a window of
 its own, which can be closed while the VM runs on (every VM the manager
 starts gets `-attach`, so this works for windowed ones too). **Shut down**
 presses the guest's ACPI power button (through the VM's control pipe, else
@@ -186,11 +204,27 @@ and **Shut down** go through that pipe, which only you, SYSTEM and
 administrators can open, with no token; the TCP control port in Settings
 is only for your own scripts. vslop is started with only its console.log
 and NUL handles passed on, none of the manager's other handles.
-**Import from VirtualBox...** reads a `.vbox` file and uses its disk where
-it is: never run such a VM in VirtualBox and vslop at the same time. Disks
-with VirtualBox snapshots are refused. The manager refuses to start two VMs
-on one disk; VMs keep running when the manager is closed and are found again
-when it starts.
+
+**Import** reads a VirtualBox `.vbox` file (read only: the manager never
+writes VirtualBox's files) and shows what it found: memory, CPUs,
+firmware, TPM, USB, sound, every disk and DVD with its controller, the
+network cards and shared folders, and a list of what could not be taken
+over or was taken over differently (port forwards, bridged, host-only and
+internal networks, network card types vslop does not have, USB filters,
+serial ports, VirtualBox's remote display, its UEFI variable store, more
+than 4 cards, virtio-SCSI and other controllers). Then either:
+
+- **Use the disks where they are** (the default): nothing is copied; the
+  new VM's `vm.cfg` names VirtualBox's `.vdi` files. Never run the VM in
+  VirtualBox and vslop at the same time. A disk with VirtualBox snapshots
+  is opened through its `.vbox` (vslop reads the chain).
+- **Copy the disks into the new VM's folder**: only offered when the disks
+  fit on the library's drive with 2 GB to spare; a disk with snapshots is
+  never copied.
+
+The manager refuses to start a VM whose writable disk (the boot disk or a
+`disk =` line) another running VM uses; VMs keep running when the manager
+is closed and are found again when it starts.
 
 ### Linux
 
@@ -298,6 +332,7 @@ to turn each off.
 |------------|---------|
 | `-config FILE` | Options from a config file (below); options after it on the command line win |
 | `-fda`, `-hda`, `-cdrom` | Floppy image, hard disk image (raw, a VirtualBox `.vdi`, or a VM's `.vbox`), ISO image |
+| `-drive FILE[,bus=ide\|ahci\|virtio][,media=disk\|cdrom][,ro]` | One more disk or CD, up to 8 `-drive`s (2026-12-19). The first disk is the boot disk (as `-hda`), the first CD the boot CD (as `-cdrom`) when nothing else took those places; the rest go on the first free AHCI port (0-5), IDE position (4) or virtio-blk slot (3: PCI 00:12.0-00:14.0, one device each). `bus=` defaults to the hard disk's controller (`-hd-bus`); a CD goes on `ide` or `ahci`. `ro` opens the image read-only. Raw images and VirtualBox `.vdi` files. The serial numbers the guest sees count up (`VSLOP-HD-0002`, `VSLOP-VD-0003`, ...), so Linux's `/dev/disk/by-id` names stay put. `FILE` may also be given as `file=FILE` after the options. In a VM file: `disk = ...` lines (docs/VM_FORMAT.md). Snapshots are refused while extra drives are attached |
 | `-vbox-snapshot NAME` | With a VirtualBox VM: start from this older snapshot, writes kept in memory (see "VirtualBox disks") |
 | `-boot`    | Boot order, letters `a` floppy, `c` hard disk, `d` CD (default `cda`) |
 | `-m`       | Guest RAM in MB (default 512) |
@@ -306,11 +341,12 @@ to turn each off.
 | `-bios-vars FILE` | UEFI variables (boot entries, Secure Boot keys) kept in FILE across runs: the firmware's variable store becomes a flash chip and FILE holds just that store. See "UEFI variables and Secure Boot" below. Without it, every run starts from `-bios`'s own variables, as before |
 | `-bios-vars-from T` | With `-bios-vars FILE`: while FILE does not exist, create it from the store T (read only, e.g. `OVMF_VARS_4M.ms.fd`), so no copy is needed first; once FILE exists T is not used |
 | `-ahci`, `-ide` | Controller for the hard disk and CD: AHCI (SATA; default with `-bios`) or IDE (default otherwise) |
-| `-hd-bus ide\|ahci\|virtio` | Controller for the hard disk (`-hda`) alone. `virtio`: a virtio-blk disk at PCI 00:07.0 (1AF4:1042) - fewer VM exits per request, TRIM and write-zeroes, real flushes to the host drive; the CD stays where `-ahci`/`-ide` put it. Linux has the driver (`/dev/vda`); OVMF boots from it, and so does the built-in BIOS (INT 13h reads the same image). Windows needs viostor from the guest tools disc first - see "Moving Windows to virtio-blk" below. `ahci`/`ide` as `-ahci`/`-ide` for the hard disk. In `-config`: `hd-bus = virtio`; vslop-manager: Settings, "Hard disk controller". Default unchanged (AHCI with `-bios`, else IDE) |
+| `-hd-bus ide\|ahci\|virtio` | Controller for the hard disk (`-hda`) alone. `virtio`: a virtio-blk disk at PCI 00:07.0 (1AF4:1042) - fewer VM exits per request, TRIM and write-zeroes, real flushes to the host drive; the CD stays where `-ahci`/`-ide` put it. Linux has the driver (`/dev/vda`); OVMF boots from it, and so does the built-in BIOS (INT 13h reads the same image). Windows needs viostor from the guest tools disc first - see "Moving Windows to virtio-blk" below. `ahci`/`ide` as `-ahci`/`-ide` for the hard disk. In `-config`: `hd-bus = virtio`; vslop-manager: Settings, Storage, "Boot disk controller". Default unchanged (AHCI with `-bios`, else IDE) |
 | `-virtio-blk-empty` | An empty, read-only virtio-blk disk at 00:07.0 while `-hda` stays on AHCI/IDE: Windows installs viostor on it before its disk moves to `-hd-bus virtio` (see "Moving Windows to virtio-blk"). Ignored with `-hd-bus virtio` |
 | `-net user` | virtio-net network card with built-in NAT: the guest gets 10.0.2.15 by DHCP and reaches the internet and the LAN through the host's ordinary sockets; no admin rights needed. **To the outside, the guest's traffic is this host's traffic**: it leaves from the host's own IP address (and, on a LAN, as the host), so servers, firewalls, logs and abuse reports see the host doing whatever the guest does. It **cannot reach this host** (since 2026-12-18): 10.0.2.2 and the host's own addresses (its LAN address too) are refused, so it reaches no control port, COM1 port or other service listening on the host. DNS through 10.0.2.3 works. The NAT's limits, so a guest cannot use up the host's sockets: 1024 TCP connections (at the limit the one quiet longest is reset if quiet for 10 s, else the new one is refused), 100 new connections a second in bursts of 400, 128 connects in progress, 512 UDP sockets (the quietest is closed). `VSLOP_DEBUG=net` counts what the limits did. Default `-net none` |
-| `-net user,host` | The same, and the guest may reach this host: 10.0.2.2 is the host's 127.0.0.1 (what `-net user` did before 2026-12-18, and QEMU's default). Only for a guest that needs it, such as the stable development instance that drives `vslop_mgr.py` (see below). In `-config`: `net = user,host`; in vslop-manager: Settings, "Guest can reach this computer". `,nohost`, the old way to ask for today's default, is still accepted and changes nothing |
+| `-net user,host` | The same, and the guest may reach this host: 10.0.2.2 is the host's 127.0.0.1 (what `-net user` did before 2026-12-18, and QEMU's default). Only for a guest that needs it, such as the stable development instance that drives `vslop_mgr.py` (see below). In `-config`: `net = user,host`; in vslop-manager: Settings, Network, a card's "Guest can reach this computer". `,nohost`, the old way to ask for today's default, is still accepted and changes nothing |
 | `-net user,restrict=internet` | The public internet only: also refuses the LAN (10/8, 172.16/12, 192.168/16: router, NAS, printers), link-local 169.254/16 (a cloud host's metadata service at 169.254.169.254), carrier-grade NAT 100.64/10, 192.0.0/24 and 198.18/15. DNS through 10.0.2.3 still works. Combines with `host`. vslop-manager: "Block the local network (internet only)". The NAT carries no IPv6, so there are no IPv6 ranges to block |
+| `-nic user[,host][,restrict=internet][,model=virtio\|e1000e]` | One more network card, up to 4 cards with `-net`'s (2026-12-19). Each card has its own NAT and its own network: the second gets 10.0.3.15 (gateway 10.0.3.2, DNS 10.0.3.3), the third 10.0.4.x, and so on, and its own MAC (52:54:00:12:34:57, ...58, ...). `host`, `restrict=internet` and `model=` per card, as for `-net`; a typical use is one card that may reach this computer and one that may not. Only one card can be an e1000e; virtio cards sit at PCI 00:14.0 upwards. `-net none` drops them. In a VM file: a second `net = ...` line. Snapshots are refused with more than one card |
 | `-net user,model=e1000e` | the Intel e1000e instead of virtio-net, the default since 2026-12-18 (combines with the options above). virtio-net has far fewer VM exits per packet and 64 KB TCP packets both ways; Linux has its driver, Windows needs NetKVM from the guest tools disc (`-guest-tools`) - use `model=e1000e` for a Windows guest without it, or for Windows setup |
 | `-kbd fi\|us` | The guest's keyboard layout, for text typed into it (Right Ctrl+V in the window, the control port's `keys`): Finnish/Swedish (default since 2026-12-19) or US. `-keys` on the Linux build always types US key words |
 | `-rtc utc\|local` | The guest's hardware clock: UTC (default since 2026-12-19, as Linux expects) or the host's local time (`local`: **Windows guests need it**, or Windows' RealTimeIsUniversal; see "Defaults" above) |
@@ -327,6 +363,7 @@ to turn each off.
 | `-nested [on\|off]` | Nested virtualization, **off by default** (only when asked for: `-nested`, `-nested on`, config `nested = on`); works on Windows with an AMD processor and a Linux guest (2026-12-17; Intel not tried), and on a KVM host with `nested=1`. The guest gets VT-x or AMD-V and can run its own hypervisor (KVM in a Linux guest; Hyper-V, WSL2 or VBS in a Windows guest). Windows: Intel on Windows 10+, AMD on Windows 11 / Server 2022+; needs the APIC. Linux: the host's `kvm_intel`/`kvm_amd` must have `nested=1`. `-nested` is an error with `-noapic` or `-profile secure` and on a Windows that refuses it; on a KVM host with `nested=0` the guest runs without it and a note says why. `-nested off` is accepted (the default). A Windows 11 guest that sees VT-x/AMD-V turns on VBS / Memory integrity by itself (Hyper-V in the guest: slower). `snapshot save` is refused while the guest has VMX/SVM on. `tools/nested_check.sh` checks from inside the guest |
 | `-control [ADDR:]PORT[,token=SECRET]` | Control port: another program types, clicks, takes screenshots, pauses the machine and reads registers and memory over TCP (see "Remote control" below). Off by default |
 | `-control pipe:NAME[,token=SECRET]` | The same on a local pipe only this user can open: Windows `\\.\pipe\vslop-NAME`, Linux the socket `$XDG_RUNTIME_DIR/vslop-NAME` (NAME with a `/`: that path); no token needed. May be given besides a TCP port; one session at a time over both |
+| `-vnc [ADDR:]PORT[,password=FILE]` | The screen, keyboard and mouse over VNC, for any VNC viewer (2026-12-19; see "VNC" below). 127.0.0.1 unless ADDR is given; another address needs `,password=FILE` too. Off by default |
 | `-capture-dir DIR` | Where screenshots and recordings go (the window menu, vslop-manager, the control port's `screenshot`/`record`): default `screenshots` next to the `-config` file, else Windows `Pictures\vslop`, Linux the working folder. See "Screenshots and recording" |
 | `-record FILE[,fps=N][,size=WxH]` | Record the screen (and `-audio`'s sound) from the start into FILE: `.mp4` (Windows: H.264 + AAC) or `.avi` (MJPEG + PCM); never replaces a file. See "Screenshots and recording" |
 | `-snapdir DIR` | Where the control port's `snapshot save NAME` / `snapshot load NAME` keep their files (see "Remote control" below); default the working folder. NAME is always a bare file name, never a path |
@@ -657,6 +694,11 @@ it. Going back to `-bios OVMF.fd` (no `-bios-vars`) boots the same disk as
 before, with Secure Boot off.
 
 ### Config files
+
+The VM's folder and its `vm.cfg` - format 2, with any number of `disk` and
+`net` lines, a name, a note, an icon - are described in full in
+[VM_FORMAT.md](VM_FORMAT.md), with why vslop has its own format rather
+than VirtualBox's `.vbox`. In short:
 
 `-config FILE` reads a VM's options from a text file (UTF-8), one per line,
 named as on the command line without the dash. A switch is the bare name (or
@@ -1024,6 +1066,51 @@ stays.
 Windows guests turn the power button into "shut down" by default (also at
 the lock screen, nobody logged in). A Linux guest needs something listening
 for it: systemd-logind on desktops and servers, `acpid` on small systems.
+
+### VNC
+
+    vslop -bios OVMF.fd -hda win11.img -usb -net user -vnc 5901
+    vnc: listening on 127.0.0.1:5901 (display :1), no password
+
+`-vnc` serves the VM's screen, keyboard and mouse to a VNC viewer (any:
+TigerVNC, RealVNC, TightVNC, UltraVNC, Remmina, virt-viewer...): connect
+to `127.0.0.1:5901` (or display `:1` - port 5900 + N). It works with the
+window open or with `-display none` and background VMs, and up to 2 viewers
+can watch at once.
+
+- **Screen**: whatever the window shows (text mode, the BIOS, OVMF, a
+  desktop on the VGA or virtio-gpu), sent as raw pixels or Hextile, only
+  the parts that changed. When the guest changes resolution, viewers that
+  know the DesktopSize extension (all common ones) resize with it.
+- **Keyboard**: viewers that send PC scan codes (the QEMU key extension:
+  TigerVNC, Remmina, gvncviewer, virt-viewer) type exactly as a local
+  keyboard would, through the guest's own layout. Others send characters;
+  vslop presses the key that makes the character in the `-kbd` layout
+  (`fi` for a Finnish/Swedish guest), with the viewer's Shift/AltGr.
+- **Mouse**: absolute (follows the viewer's pointer) when the guest has a
+  tablet - `-usb` or `-virtio-input` - otherwise relative PS/2 moves, which
+  a guest's pointer acceleration can make drift.
+- Not supported: the clipboard (use `-agent`), sound, resizing the guest
+  from the viewer, colour-map (256-colour) viewers.
+
+**Security.** A VNC viewer has this VM's keyboard and screen: anything a
+person at the console can do. vslop listens on 127.0.0.1 unless told
+otherwise, so only programs on this computer can connect. To listen on
+another address, give both the address and a password file:
+
+    vslop ... -vnc 192.168.1.10:5901,password=C:\vslop\vnc-password.txt
+
+The password is the file's first line, 1-8 characters (VNC uses 8; a
+longer one is refused rather than silently cut). **VNC's password check is
+weak** (a DES challenge from the 1990s): it keeps out a casual connection,
+but someone who can see the traffic can try passwords offline, and the
+screen and keystrokes are sent unencrypted. Across machines, prefer an SSH
+tunnel to the loopback port:
+
+    ssh -L 5901:127.0.0.1:5901 user@vm-host       # then connect the viewer to 127.0.0.1:5901
+
+`-profile secure` allows `-vnc` on 127.0.0.1 only. In a VM file: `vnc =
+5901` (vslop-manager: Settings, "Remote display").
 
 ### Remote control
 

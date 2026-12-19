@@ -6,6 +6,7 @@
 #include "core/profile.h"
 #include "disk/disk_guard.h"
 #include "disk/disk_vdi.h"
+#include "disk/drives.h"
 #include "core/guest_mem.h"
 #include "dev/pic_pit.h"
 #include "dev/cmos.h"
@@ -44,11 +45,12 @@ void machine_open_disks(void)
 {
     const VmOpts *o = &vm_opts;
     if (o->hda) { if (!disk_open(&hd, o->hda, 1, 512)) die("cannot open %s", o->hda); hd_geom(&hd); }
-    disk_guard_start();   /* -disk-reserve: a note if the drive is already below it */
     if (o->fda) { if (!disk_open(&fd_user, o->fda, 1, 512)) die("cannot open %s", o->fda); fd_geom(&fd_user); }
     if (o->cdrom) { if (!disk_open(&cd, o->cdrom, 0, 2048)) die("cannot open %s", o->cdrom); }
     if (o->tools_iso && !disk_open(&tools_cd, o->tools_iso, 0, 2048))
         die("cannot open the guest tools disc %s (build it with tools/make_guest_tools.py, or give -guest-tools FILE)", o->tools_iso);
+    drives_open();        /* -drive (disk/drives.h): after -hda and -cdrom, which it does not replace */
+    disk_guard_start();   /* -disk-reserve: a note if a drive is already below it */
     if (vdi_snapshot && !vdi_snapshot_used) die("-vbox-snapshot needs the VM's .vbox file as the disk (-hda MyVM.vbox)");
     /* the default TPM: UEFI firmware and a hard disk, no -tpm (-profile
      * secure: only with -tpm, the TPM is an emulated device) */
