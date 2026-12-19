@@ -12,7 +12,11 @@
  * lines with pic_set_irq(), and inject() delivers whatever the PIC has
  * pending at the vector the guest programmed (the built-in BIOS programs
  * 08h and 70h, as a PC BIOS does). Edge-triggered, fully nested, cascade on
- * IR2; no auto-EOI, special mask mode or rotation. vCPU thread only: other
+ * IR2; no auto-EOI, special mask mode or rotation. The PIIX's edge/level
+ * control registers (ELCR, 4D0h master / 4D1h slave) make an input
+ * level-triggered: requesting while its line is high, so a shared PCI
+ * INTx line that stays up after an EOI asks again (the built-in BIOS sets
+ * them for the IRQs it routes PCI interrupts to, dev_pci.h). vCPU thread only: other
  * threads hand their input to a device's queue and kick() the vCPU. */
 typedef struct {
     uint8_t irr, isr, imr;
@@ -20,9 +24,11 @@ typedef struct {
     uint8_t vector_base;
     int read_isr;  /* OCW3 read-select: 0 = next command-port read gives IRR, 1 = ISR */
     uint8_t line;  /* current level of each IR input, for edge detection */
+    uint8_t elcr;  /* PIIX ELCR (ports 4D0h/4D1h): 1 = level-triggered input, pending while its line is high */
 } Pic;
 extern Pic pic_m, pic_s;
 void pic_set_irq(int irq, int level);
+void pic_set_level(int irq, int level);   /* ELCR bit of irq: 1 = level-triggered */
 int pic_pending(void);
 void pic_eoi(int irq);
 uint8_t pic_ack(void);

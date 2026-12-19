@@ -25,6 +25,9 @@ moves those lines under a new version heading (docs/RELEASING.md).
   and tablet" (`-virtio-input`).
 
 ### Changed
+- `-noapic`: PCI devices get interrupts (PIRQ A-D on IRQ 10/11,
+  level-triggered through the PIIX ELCR, interrupt lines set, a `$PIR`
+  table); before, they had none.
 - The windows, `-screenshot` and the control port's `screen` show at
   most the top-left 8192x8192 of a larger virtio-gpu scanout (R3-8).
 - Windows: the `-tpm` state file gets an owner-only access list (SYSTEM,
