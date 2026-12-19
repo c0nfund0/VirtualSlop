@@ -19,7 +19,7 @@
  * start of a line, so values (paths) may hold "#", spaces and any UTF-8.
  * A value in double quotes keeps leading and trailing spaces; there are no
  * escapes. A switch may say "= on" / "= off" (also yes/no, true/false, 1/0);
- * for one that is on by default (nested, agent) "= off" turns it off.
+ * for nested and agent "= off" is "-nested off" / "-agent off".
  * "tpm = none" is -tpm none (no TPM), not a file.
  * "name" and "os" describe the VM for the manager and are ignored here.
  *
@@ -53,7 +53,8 @@
 #define CFG_MAX_ITEMS 256
 #define CFG_MAX_KEY   31
 
-/* CFG_ONOFF: a switch that is on by default (nested, agent): "key" or
+/* CFG_ONOFF: a switch with an explicit off (agent: on by default; nested:
+ * off by default, "nested = off" kept for older files): "key" or
  * "key = on" is -key, "key = off" is "-key off".
  * CFG_AUDIO: "audio" alone (or = on) is the switch -audio, "audio = off"
  * leaves it out, any other value is -audio's sink (wav:FILE: FILE is a path).
@@ -77,7 +78,7 @@ static const CfgOpt cfg_opts[] = {
     { "agent", CFG_ONOFF },  { "noagent", CFG_FLAG }, { "agent-dir", CFG_PATH },
     { "agent-clip", CFG_VALUE }, { "agent-files", CFG_VALUE },
     { "virtio-input", CFG_FLAG }, { "virtio-blk-empty", CFG_FLAG }, { "profile", CFG_VALUE },
-    { "audio", CFG_AUDIO },  { "capture-dir", CFG_PATH },
+    { "audio", CFG_AUDIO },  { "capture-dir", CFG_PATH }, { "mem-pages", CFG_VALUE },
     { "name", CFG_INFO },    { "os", CFG_INFO },
 };
 const CfgOpt *cfg_find_opt(const char *key);

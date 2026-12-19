@@ -135,7 +135,7 @@ static int snap_load_cpu(SnapRd *r, uint32_t *cpu_out, CpuState *s)
  * (g_ncpu entries); NULL reads it here with cpu_state_get() (the tests).
  * The machine must be stopped (every CPU parked). 0 = refused: snap_err
  * says why; *out is untouched. */
-/* Nested virtualization (on by default since 2026-12-19): a CPU with
+/* Nested virtualization (-nested; off by default): a CPU with
  * VMX or SVM switched on (CR4.VMXE, EFER.SVME) holds state of the guest's
  * own hypervisor that a snapshot does not carry - KVM keeps it apart
  * (KVM_GET_NESTED_STATE: VMXON region, the VMCS or VMCB of a running L2,
@@ -149,7 +149,7 @@ static int snap_virt_refused(int cpu, const CpuState *s)
     if (!(s->cr4 & SNAP_CR4_VMXE) && !(s->efer & SNAP_EFER_SVME)) return 0;
     snap_fail("CPU %d has %s on: a hypervisor runs in the guest (nested virtualization) and its state cannot "
               "be saved; stop it in the guest (its VMs, then e.g. rmmod kvm_intel / kvm_amd) or start vslop "
-              "with -nested off", cpu, (s->cr4 & SNAP_CR4_VMXE) ? "VMX (CR4.VMXE)" : "SVM (EFER.SVME)");
+              "without -nested", cpu, (s->cr4 & SNAP_CR4_VMXE) ? "VMX (CR4.VMXE)" : "SVM (EFER.SVME)");
     return 1;
 }
 

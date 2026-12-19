@@ -556,24 +556,29 @@ Device status in one line each (Linux/KVM):
   `tools/nested_check.sh`. **Never run on WHP or KVM** (no `/dev/kvm` here
   when written). Without `-nested`, KVM guests no longer see the host's
   VMX/SVM (before, they did when the host had nested=1).
-  **On by default since 2026-12-19 (owner's decision):** `-nested off`
-  (config `nested = off`, a CFG_ONOFF key) turns it off; `vm_opts.nested_opt`
-  records what was said, `nested_default()` in `src/core/options.c` decides:
-  off with a note under `-noapic` and `-profile secure` (explicit `-nested`
-  there: an error; the profile accepts `-nested off`). WHP: a refused
-  partition property or a failed `WHvSetupPartition` with it -> a note and
-  a partition without it (`vm_create()` starts over); with an explicit
-  `-nested` the old errors. KVM: a host with nested=0 -> a note. Snapshots:
+  **Off by default (owner, 2026-12-19):** it was made the default in
+  6a17d97 and turned back off the same day, because a Windows 11 guest
+  that sees VMX/SVM turns on VBS / Memory integrity (Hyper-V inside the
+  guest: slower, and snapshot save refused). `-nested [on]` (config
+  `nested = on`) turns it on; `-nested off` (`nested = off`, a CFG_ONOFF
+  key) is accepted, the last word wins; `vm_opts.nested_opt` records what
+  was said, `nested_default()` in `src/core/options.c` decides: with
+  `-noapic` or `-profile secure` an explicit `-nested` is an error (the
+  profile accepts `-nested off`). WHP: a refused partition property or a
+  failed `WHvSetupPartition` -> an error, as before 6a17d97 (the
+  automatic fallbacks of the default-on days are gone: nested is only on
+  when asked for, so an error is clearer than quietly running without).
+  KVM: a host with nested=0 -> a note and no VMX/SVM. vslop-manager: the
+  box is unticked for new VMs, ticked writes `nested = on`, no line means
+  off. Snapshots:
   vslop does not save KVM_GET_NESTED_STATE (and WHP has no such call), so
   `snapshot save` is refused while a CPU has CR4.VMXE or EFER.SVME on
   (`snap_virt_refused()` in `src/core/vslop_snap.c`; unit test in
   `tests/test_snapshot.c`; on KVM `tests/test_defaults_linux.sh` with
   `tests/nested_on.S`, which sets EFER.SVME on this AMD host: refused,
-  and with `-nested off` saved). The same script: Alpine sees `svm` in
-  /proc/cpuinfo with no options (this host's kvm_amd has nested=1).
-  **Not run on WHP**: the default-on fallbacks; a Windows guest may now
-  turn on VBS/Hyper-V by itself (slower, and snapshots refused while it
-  runs).
+  and without `-nested` saved). The same script: Alpine sees no `svm` in
+  /proc/cpuinfo with no options, and sees it with `-nested` (this host's
+  kvm_amd has nested=1).
 - **No host access by default (2026-12-18, owner's decision, WP-A of
   docs/REVIEW_PLAN.md; SEC-011 fixed):** `-net user` now behaves as the
   old `-net user,nohost` (`src/net/net_nohost.c`: 10.0.2.2, 127/8 and
@@ -977,6 +982,32 @@ Device status in one line each (Linux/KVM):
   Windows/WHP:** all of it - MP4 playback (Photos, VLC), Media Foundation
   under the sandbox's mitigations, the View menu and title, the
   manager's buttons, the MSVC build.
+- Large pages for guest RAM (`-mem-pages small|large|auto`, 2026-12-19,
+  `src/core/mem_pages.c`; owner: an option, off by default). Linux/KVM:
+  the RAM buffer 2 MB aligned + `MADV_HUGEPAGE` (THP; no privilege; THP
+  "never" is explained and refused with `large`); `stat` counts the huge
+  part from `/proc/self/smaps` (descriptor opened before the sandbox).
+  Windows/WHP: `VirtualAlloc(MEM_LARGE_PAGES)` rounded to
+  `GetLargePageMinimum()`, SeLockMemoryPrivilege enabled for that call and
+  then removed from the token; no right / not enough contiguous memory are
+  explained in plain words (what the right is, why an administrator, how
+  to grant it, that vslop needs no admin); `large` stops on the command
+  line, the window asks "start with normal pages instead?"; `auto` falls
+  back with a note. Low RAM (guest 0) and high RAM (guest 4 GB, only when
+  low is the full 3 GB) both start 2 MB aligned in the buffer. Config key
+  `mem-pages`, vslop_mgr.py, vslop-manager Settings "Large RAM pages" +
+  "Why?" (explains, offers secpol.msc). `tools/memlat` (pointer-chase
+  latency, line and page patterns, bandwidth; Linux static + MinGW) to
+  measure whether translation costs. Tested: `tests/test_mem_pages.sh`
+  (decision, alignment, smaps count, stat line, explanations),
+  `tests/test_mem_pages_linux.sh` (KVM, -m 2048: `large` gives 1302 MB of
+  guest RAM in huge pages after memlat touched 512 MB; `small` none;
+  memlat tables printed - this machine is a VM inside VirtualBox, so the
+  numbers say nothing about WHP). MinGW build compiles. **Never run on
+  Windows/WHP:** all of the Windows path - the privilege, the allocation,
+  whether `WHvMapGpaRange` accepts large-page memory and whether Hyper-V
+  then uses 2 MB SLAT entries (memlat answers it), the dialog, the
+  manager checkbox and "Why?" button.
 - Secure Boot runs on KVM and WHP (above).
 
 Linux guests that load kernel modules crash intermittently on this
