@@ -347,13 +347,26 @@ static void test_device(void)
     /* hostile control messages: short, unknown ids and events, repeats */
     ctl_send(1, 3, 1, 4);              /* short: ignored */
     ctl_send(9, 3, 1, 8);              /* PORT_READY for a port that does not exist */
-    ctl_send(1, 3, 1, 8);              /* again */
     ctl_send(0, 0, 1, 8);              /* DEVICE_READY again */
     ctl_send(1, 5, 0, 8);              /* RESIZE: the device's to send */
     ctl_send(1, 4, 1, 8);              /* CONSOLE_PORT */
     ctl_send(7, 6, 1, 8);              /* PORT_OPEN for another port */
     CHECK(ctl_recv() == 0, "nothing answered to repeated or bogus control messages");
     CHECK(!(status() & VIRTIO_S_NEEDS_RST), "device still running");
+    /* the port restarted (Windows' vioserial: D0Exit clears HostConnected,
+     * D0Entry sends PORT_READY again): the host end must say open again */
+    ctl_send(1, 6, 0, 8);              /* D0Exit: the guest program's side closes */
+    ctl_send(1, 3, 1, 8);              /* D0Entry: PORT_READY again */
+    int nr = ctl_recv();
+    CHECK(nr == 2 && cm[0].ev == 7 && cm[1].ev == 6 && cm[1].id == 1 && cm[1].val == 1,
+          "a repeated PORT_READY gets PORT_NAME and PORT_OPEN 1 again (%d msgs)", nr);
+    for (int i = 0; i < 40; i++) ctl_send(1, 3, 1, 8);   /* a flood with no buffers taken: bounded */
+    CHECK(!(status() & VIRTIO_S_NEEDS_RST), "device still running after a PORT_READY flood");
+    nr = 0;
+    for (int k, i = 0; i < 20 && (k = ctl_recv()) > 0; i++) { nr += k; vser_poll(); }
+    CHECK(nr >= 2 && nr <= 80, "flood answered, bounded (%d msgs)", nr);
+    ctl_send(1, 6, 1, 8);
+    CHECK(vser_guest_open(), "open again after the restart");
     ctl_send(1, 6, 0, 8);
     CHECK(!vser_guest_open(), "closed by the guest");
     ctl_send(1, 6, 1, 8);

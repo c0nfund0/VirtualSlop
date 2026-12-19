@@ -125,7 +125,7 @@ OPTIONS = {
     "-nested": None, "-gditext": None, "-kbd": "kbd", "-rtc": "rtc", "-vga": "vga", "-share": "share", "-uuid": "uuid",
     "-display": "display", "-attach": "attach", "-werror": "werror", "-disk-reserve": "uint", "-close": "close",
     "-on-crash": "oncrash", "-sandbox": "onoff",
-    "-hd-bus": "hdbus",
+    "-hd-bus": "hdbus", "-virtio-blk-empty": None,
     "-agent": None, "-noagent": None, "-agent-dir": "agentdir", "-agent-clip": "agentmode", "-agent-files": "agentmode",
     "-virtio-input": None, "-profile": "profile",
     # Linux build only (scripted runs)

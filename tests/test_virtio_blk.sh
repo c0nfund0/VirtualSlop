@@ -17,5 +17,7 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -Isrc -Ites
 RUN=""; [ -n "$SAN" ] && setarch -R true 2>/dev/null && RUN="setarch -R"
 ASAN_OPTIONS=detect_leaks=0 $RUN $B/test_virtio_blk $B >$B/log 2>&1 ||
     { grep -a 'FAIL\|ERROR\|runtime error\|die' $B/log | head -30; tail -n 5 $B/log; echo "FAIL: virtio-blk unit test (log $B/log)"; exit 1; }
+ASAN_OPTIONS=detect_leaks=0 $RUN $B/test_virtio_blk $B empty >$B/log2 2>&1 ||
+    { grep -a 'FAIL\|ERROR\|runtime error\|die' $B/log2 | head -30; tail -n 5 $B/log2; echo "FAIL: virtio-blk -virtio-blk-empty (log $B/log2)"; exit 1; }
 rm -f $B/disk.raw
-echo "PASS: virtio-blk: $(tail -n 1 $B/log)"
+echo "PASS: virtio-blk: $(tail -n 1 $B/log); -virtio-blk-empty: $(tail -n 1 $B/log2)"
