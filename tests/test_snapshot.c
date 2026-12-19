@@ -43,13 +43,20 @@ int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
 }
 /* host_save_pieces(): a no-op (as control_stub.h's) unless save_real;
  * then it writes the file and notes whether one piece is guest RAM itself. */
+/* Test files are created 0600 (never world-writable), as vslop's own are. */
+static FILE *fopen_wb600(const char *path)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    return fd < 0 ? NULL : fdopen(fd, "wb");
+}
+
 static int save_real, save_ram_piece;
 static uint64_t save_other;
 int host_save_pieces(const char *path, const HostPiece *v, int nv)
 {
     if (!save_real) return 1;
     save_ram_piece = 0; save_other = 0;
-    FILE *f = fopen(path, "wb");
+    FILE *f = fopen_wb600(path);
     int ok = f != NULL;
     for (int i = 0; ok && i < nv; i++) {
         if (v[i].n && v[i].p == ram && v[i].n == gpa_total()) save_ram_piece = 1;
@@ -250,7 +257,7 @@ static void test_big_files(void)
     SnapBuf b;
     CHECK(snap_build(&b), "snap_build (file): %s", snap_err);
     const char *path = "build/snapshot-test/chunks.snap";
-    FILE *f = fopen(path, "wb");
+    FILE *f = fopen_wb600(path);
     CHECK(f && fwrite(b.p, 1, b.n, f) == b.n && fclose(f) == 0, "test file written");
     CHECK(b.n > 10 * SNAP_READ_CHUNK, "the file spans many read chunks (%zu bytes)", b.n);
     uint8_t *got = NULL; size_t gn = 0;

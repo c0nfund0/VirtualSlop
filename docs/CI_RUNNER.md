@@ -1,23 +1,65 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # CI: what runs where, and the self-hosted WHP runner
 
+## What runs when (owner, 2026-12-19)
+
+Each change is tested in full once, not on every push of every branch.
+
+| When | What runs |
+|---|---|
+| Push to a branch other than `bootstrap` | Nothing (open a pull request). |
+| Pull request into `bootstrap` | `windows-build.yml` (MSVC and MinGW builds); `linux-tests.yml` in mode **selected**: its `plan` job runs `tools/test_changed.py --ci-plan` on the pull request's merge commit against `bootstrap` (`HEAD^1..HEAD`) and picks the tests that cover the changed files, guest tests kept out of `make test` included (`test_net.sh` with both cards); they are shared out between as many make-test jobs as they need (`tools/test_shard.py --shares-needed 4`, one per ~15 minutes of tests); sanitizers runs only the guests among them; windows-native only the programs of the picked tests (test_config, test_virtiofs, test_tpm, test_attach, test_close, test_manager). A change to the files everything is built on (docs/CODING.md 7.4a: `src/core/base`, `guest_mem`, `bus`, `machine`, `vslop_core.h`, `src/plat.h`, the Makefile, `tests/srcs.sh`), to `linux-tests.yml`, `tools/test_changed.py` or `tools/test_shard.py` runs mode **full** instead. `fuzz.yml`: 60 s for each target whose sources changed (every target for `fuzz.yml` or `tests/fuzz/build.sh`). workflow-lint always. CodeQL default setup (GitHub's). Docs only: the builds, workflow-lint and CodeQL; every other required check reports in seconds. A new push to the pull request cancels its older runs. |
+| Push to `bootstrap` (a merge) | `windows-build.yml`; `linux-tests.yml` in mode **smoke**: make-test (0/4) builds everything (the `vslop-windows-mingw-0` artifact) and runs `test_linux_boot.sh` and `test_bootdemo.sh`; workflow-lint. `codeql-gate.yml`. Then `dev-build.yml` (both workflows passed). |
+| Nightly, 02:17 UTC | `linux-tests.yml` in mode **full** on `bootstrap`, unless the last successful nightly run tested the same commit (mode **none**: every job reports in seconds); `fuzz.yml`: every target for 5 minutes. |
+| Release (`release.yml`) | `linux-tests.yml` in mode **full** on the commit to release (`workflow_call`, about 15 minutes), before the tag is made (Run workflow) and before `release-build.yml`; nothing is tagged, built or published unless it passes (docs/RELEASING.md). |
+| Run workflow (Actions > Linux tests) | Mode **full** (or smoke, if chosen) on the chosen branch. |
+
+Mode **full** is what every push ran until 2026-12-19: all of `make test`
+four ways, the guest tests kept out of it, sanitizers over all their
+guests, windows-native over every program. A selection can miss a test
+whose coverage is not written down (`# covers:` lines, docs/CODING.md
+7.4a); the nightly run catches it, at the latest before a release.
+
+### Required checks (the `bootstrap` ruleset)
+
+Every job of `linux-tests.yml` reports a status in every mode, so the
+names the ruleset requires never stay "Expected": the four make-test jobs
+run and finish in seconds when their share is empty, and sanitizers and
+windows-native are skipped by a job-level `if:` when nothing is selected
+for them (GitHub counts a job skipped that way as passed; a workflow that
+is not started at all would leave its checks waiting). The fuzz jobs are
+named per target and vary, so they are not required checks.
+
+Required: `make-test (0/4)`, `make-test (1/4)`, `make-test (2/4)`,
+`make-test (3/4)`, `sanitizers`, `workflow-lint`, `windows-native`,
+`mingw-build`, `msvc-build`, `Analyze (c-cpp)`, `Analyze (python)`,
+`Analyze (rust)`, `Analyze (actions)`. (`plan` may be added; the others
+already fail when it fails.)
+
+Caches: restored by every run, saved only by a push to `bootstrap` (a
+merge): never by a pull request, the nightly run, Run workflow or a
+release's call; release builds use none. Every job tests the run's own
+commit (`github.sha`); no workflow takes a commit or branch as an input.
+
 ## What runs where
 
 | Workflow / job | Runner | What it runs |
 |---|---|---|
-| `linux-tests.yml` make-test (4 jobs) | GitHub `ubuntu-24.04` with KVM | `make` (Linux and MinGW builds), all of `make test` split four ways by `tools/test_shard.py` (balanced by `tests/test_times.txt`; each job times its tests into the `test-times-N` artifact and lists its slowest) (with `CONTROL_WINE`, `GDB_WINE`, `TPM_WINE`, `VIRTIOFS_WINE` = 1 under `xvfb-run`), plus the guest tests kept out of `make test`: `test_linux_boot.sh`, `test_iso_boot.sh`, `test_net.sh` (e1000e and virtio), `test_virtiofs_linux.sh`. The step summary lists every SKIP. |
-| `linux-tests.yml` sanitizers | `ubuntu-24.04` with KVM | `build/vslop` itself built with ASan + UBSan, booting real guests (bootdemo, Linux, ISO, snapshots, AHCI, USB, SMBIOS, UEFI flash, power button, disk safety, guest tools disc, virtio GPU, virtio-fs, network). |
-| `linux-tests.yml` windows-native | GitHub `windows-2025` | The MinGW test programs from make-test, run natively: `test_config.exe`, `test_virtiofs.exe` (on NTFS), `test_tpm.exe`, `test_attach_win.exe`, `test_close_win.exe`, `vslop-manager.exe --selftest`. |
+| `linux-tests.yml` plan | `ubuntu-24.04` | The mode (above) and, for a pull request, the selection; the run's summary lists it. |
+| `linux-tests.yml` make-test (4 jobs) | GitHub `ubuntu-24.04` with KVM | Mode full: `make` (Linux and MinGW builds), all of `make test` split four ways by `tools/test_shard.py` (balanced by `tests/test_times.txt`; each job times its tests into the `test-times-N` artifact and lists its slowest) (with `CONTROL_WINE`, `GDB_WINE`, `TPM_WINE`, `VIRTIOFS_WINE` = 1 under `xvfb-run`), plus the guest tests kept out of `make test`: `test_linux_boot.sh`, `test_iso_boot.sh`, `test_net.sh` (e1000e and virtio), `test_virtiofs_linux.sh`. The step summary lists every SKIP. Mode selected: `test_linux_boot.sh`, then the plan's tests, shared out with `tools/test_shard.py K N --tests FILE`; a job with an empty share stops after its first step. Mode smoke: job 0 only, `make` + `test_linux_boot.sh` + `test_bootdemo.sh`. |
+| `linux-tests.yml` sanitizers | `ubuntu-24.04` with KVM | `build/vslop` itself built with ASan + UBSan, booting real guests (bootdemo, Linux, ISO, snapshots, AHCI, USB, SMBIOS, UEFI flash, power button, disk safety, guest tools disc, virtio GPU, virtio-fs, network). Mode selected: only the picked guests among these; skipped when none. |
+| `linux-tests.yml` windows-native | GitHub `windows-2025` | The MinGW test programs from make-test, run natively: `test_config.exe`, `test_virtiofs.exe` (on NTFS), `test_tpm.exe`, `test_attach_win.exe`, `test_close_win.exe`, `vslop-manager.exe --selftest`. Mode selected: only the programs of the picked tests; skipped when none. |
 | `codeql-gate.yml` | GitHub `ubuntu-24.04` | After every push to `bootstrap`: waits for GitHub's CodeQL default setup (C/C++, Python, Rust, Actions) to analyse the commit, then fails on any open Critical or High alert (`tools/codeql_gate.sh`; Medium and lower are warnings in the summary). Alerts are fixed, or dismissed with a reason with the owner's OK. Pull requests: the branch ruleset "Require code scanning results" (High or higher), set by the owner. |
 | `windows-build.yml` | `windows-2025` | `build.bat` with MSVC (the `vslop-windows` artifact) and with MinGW, and `vslop-agent.exe`. |
-| `fuzz.yml` | `ubuntu-24.04` | libFuzzer with ASan + UBSan, one job per target: 60 s on each push/PR, 5 min nightly, any length by hand. |
-| `release.yml` | `ubuntu-24.04`, `windows-2025` (via `release-build.yml`) | A `vX.Y.Z`/`vX.Y.Z-rcN` tag push, or Run workflow with a tag name: checks the tag against `src/version.h`, builds every release file from clean checkouts, attests them, makes a **draft** release (docs/RELEASING.md). |
+| `fuzz.yml` | `ubuntu-24.04` | libFuzzer with ASan + UBSan, one job per target (`tests/fuzz/build.sh`'s list): 60 s per selected target on a pull request, every target 5 min nightly, any length by hand. |
+| `release.yml` | `ubuntu-24.04`, `windows-2025` (via `release-build.yml`) | A `vX.Y.Z`/`vX.Y.Z-rcN` tag push, or Run workflow with a tag name: checks the tag against `src/version.h`, runs the whole suite on the commit (`linux-tests.yml`, mode full), makes the tag (Run workflow) only then, builds every release file from clean checkouts, attests them, makes a **draft** release (docs/RELEASING.md). |
 | `dev-build.yml` | the same | After "Linux tests" and "Windows build" both pass on a push to `bootstrap` (`workflow_run`; pull requests and forks are refused by its gate): the same build, published as the "Development build" pre-release (tag `dev`). |
 | `whp-bench.yml` | **owner's machine** (self-hosted, labels `self-hosted, windows, whp`) | `build.bat`, then `tests/whp_smoke.py`: bootdemo on real WHP through the control port. Off until set up (below). |
 
-Every test in `make test` runs on every push. The fuzz reproducers in
-`tests/fuzz/repro/` and the seed corpora run there too
-(`tests/test_fuzz_repro.sh`, plain gcc + ASan/UBSan, no clang needed).
+Every test in `make test` runs in mode full; a pull request runs those
+that cover it. The fuzz reproducers in `tests/fuzz/repro/` and the seed
+corpora run there too (`tests/test_fuzz_repro.sh`, plain gcc +
+ASan/UBSan, no clang needed; in mode selected only the changed targets).
 
 ### What cannot run on hosted runners, and why
 
