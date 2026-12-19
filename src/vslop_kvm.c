@@ -285,9 +285,17 @@ int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void 
 }
 int host_save_file(const char *path, const void *p, uint32_t n)
 {
+    /* AUD-13: a random, exclusive, no-follow temp name: a pre-planted
+     * NAME.new symlink must never be written through (like vlp_spawn's
+     * pid file and rec_create's captures). */
     char tmp[4096];
-    if (snprintf(tmp, sizeof tmp, "%s.new", path) >= (int)sizeof tmp) return 0;
-    int f = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    uint8_t rnd[4];
+    int f = -1;
+    for (int i = 0; i < 16 && f < 0; i++) {
+        if (!host_random(rnd, sizeof rnd)) return 0;
+        if (snprintf(tmp, sizeof tmp, "%s.%02x%02x%02x%02x.new", path, rnd[0], rnd[1], rnd[2], rnd[3]) >= (int)sizeof tmp) return 0;
+        f = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    }
     if (f < 0) return host_ioerr_set(errno);
     int ok = host_pwrite(f, 0, p, n) && (fsync(f) == 0 || host_ioerr_set(errno));
     if (close(f) != 0) ok = host_ioerr_set(errno);
