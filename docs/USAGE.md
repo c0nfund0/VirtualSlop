@@ -65,10 +65,28 @@ shutdown under way, `mouse captured (Right Ctrl releases)`, and for a few
 seconds what a command did (a screenshot saved and where); `[REC]` in
 front while the screen is recorded. Nothing is drawn over the picture.
 
+**The menu bar shows only when asked for** (2026-12-19; `-menu auto`, the
+default): the window is its title bar and the guest's picture, and for
+the first seconds the title ends in `Right Ctrl: menu`. **Press Right
+Ctrl and let it go** (no other key between): the menu bar appears and is
+open for the keyboard, as Alt does in Explorer - Machine highlighted,
+the arrow keys and Enter or the underlined letters choose. Esc, choosing
+a command, clicking into the picture or tapping Right Ctrl again hides
+it. The window grows by the bar's height while it shows, so the picture
+keeps its size (and moves up if it would leave the screen; a maximized
+window cannot grow, there the picture shrinks a little for that time).
+The same tap releases a captured mouse. Right Ctrl + a key (below) runs
+the command without showing the bar. In full screen the tap opens the
+menus as a pop-up in the top-left corner. `-menu always` (vm.cfg `menu =
+always`, vslop-manager: Settings > General > "Always show the VM
+window's menu bar") keeps the bar shown as before; the tap then only
+opens it for the keyboard.
+
 **Every key goes to the guest** - F11, F12, Alt, Alt+F4, F10, Ctrl+Shift+V
 - except the **host key, Right Ctrl** (as VirtualBox's default). Pressed
-and let go alone it releases a captured mouse; held down, the next key is
-one of the window's commands, and neither key reaches the guest:
+and let go alone it shows the menu (above) and releases a captured mouse;
+held down, the next key is one of the window's commands, and neither key
+reaches the guest:
 
 | Right Ctrl + | Does |
 |---|---|
@@ -84,11 +102,11 @@ one of the window's commands, and neither key reaches the guest:
 | E | Save a screenshot (PNG, into the capture folder: "Screenshots and recording") |
 | C | Start / stop recording the screen and sound (the same folder) |
 | T | Save a snapshot (pauses, saves, resumes) |
-| Home | Open the menu - the only way to it in full screen |
+| Home | Open the menu as a pop-up |
 
 Alt and F10 do not open the window's menu (DOS and Windows programs use
-them); Right Ctrl+Home or the mouse do. A laptop with no Right Ctrl: use
-the menus.
+them); Right Ctrl alone or Right Ctrl+Home do. A laptop with no Right
+Ctrl: use `-menu always` and the mouse.
 
 The menu bar:
 
@@ -182,7 +200,7 @@ disks, TPM state and `console.log`. **Settings** has a page per category:
 
 | Page | What it sets |
 |---|---|
-| General | type (Windows 11, Linux, ...), a one-line description (`note =`), what the window's X does, on a crash, run without a window, `VSLOP_DEBUG` traces, extra command-line options |
+| General | type (Windows 11, Linux, ...), a one-line description (`note =`), what the window's X does, on a crash, run without a window, always show the VM window's menu bar, `VSLOP_DEBUG` traces, extra command-line options |
 | System | memory, CPUs, firmware (built-in BIOS or UEFI with OVMF.fd), boot order, keyboard layout, SMBIOS UUID (**Generate**; keep it for the VM's life), nested virtualization |
 | Display | virtio-gpu or the standard VGA only, USB tablet and keyboard, virtio keyboard and tablet |
 | Storage | a list of the boot disk, the CD and up to 8 more disks and CDs (`disk =` lines, vslop's `-drive`): **Add disk...** (an existing `.img`/`.vdi`), **Create disk...** (a new sparse image in the VM's folder, through `vslop -create`), **Add CD/DVD...**, **Change...**, **Remove** (takes it out of the VM, never deletes the file); per disk the controller (IDE, SATA/AHCI, virtio-blk) and read-only; the boot disk's controller; the guest tools disc |
@@ -377,6 +395,7 @@ to turn each off.
 | `-nofast`  | Answer every BIOS call in the host (slower; for comparison) |
 | `-accel`   | Hypervisor: `whp` on Windows, `kvm` on Linux. Each build has only its own, and uses it by default |
 | `-display sdl\|term` | Linux: the screen in a window (SDL2; default when built with it, on a desktop, and not scripted) or in the terminal |
+| `-menu M` | The Windows VM window's menu bar: `auto` (default: hidden, Right Ctrl pressed and let go alone shows it) or `always`. Accepted by the Linux build (its window has no menu bar). See "The VM window" |
 | `-close C` | What the window's close button does: `ask` (default), `background` (Windows: the VM runs on, a notification-area icon brings the window back), `shutdown` (the guest's power button), `poweroff` (at once). See "Closing the window" |
 | `-gditext` | Windows: text mode drawn by GDI with the Consolas font (the old way) instead of vslop's built-in VGA font |
 

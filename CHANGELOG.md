@@ -130,6 +130,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
   Same protocol: older clients work unchanged.
 
 ### Changed
+- The VM window's menu bar (Windows) is hidden until asked for: Right
+  Ctrl pressed and let go alone shows it and opens it for the keyboard
+  (as Alt in Explorer); Esc, a command, a click into the picture or the
+  tap again hides it. The picture keeps its size (the window grows by the
+  bar's height meanwhile). The title says "Right Ctrl: menu" for the
+  first seconds. `-menu always` (vm.cfg `menu = always`, manager
+  Settings > General "Always show the VM window's menu bar") keeps the
+  bar shown. In full screen the tap opens the menus as a pop-up.
 - Every key in the VM window goes to the guest except the host key: F11
   no longer resets (it was too easy to hit: Windows setup and browsers use
   it), F12 no longer releases the mouse, Ctrl+Shift+V and Ctrl+Shift+K are

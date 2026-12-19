@@ -1622,6 +1622,9 @@ static int kvm_option(int argc, char **argv, int *i, int *rc)
         sdl_close_mode = c;
 #endif
     }
+    else if (!strcmp(a, "-menu")) {   /* the Windows window's menu bar; the SDL window has none (vm.cfg's "menu" is shared) */
+        if (strcmp(v, "auto") && strcmp(v, "always")) die("-menu: auto or always");
+    }
     else if (!strcmp(a, "-accel")) {
         if (strcmp(v, "kvm") && strcmp(v, "auto")) die("-accel %s is not available in the Linux build (only kvm)", v);
     }
@@ -1675,7 +1678,8 @@ static const OptPlat kvm_plat = {
             "            clipboard, F full screen, Home lists the rest; alone: release the mouse\n"
             "  -close C  the window's close button: ask (default: the first press is the guest's\n"
             "            power button, a second turns the VM off), shutdown (the power button\n"
-            "            only) or poweroff (at once)\n",
+            "            only) or poweroff (at once)\n"
+            "  -menu M   auto or always: the Windows window's menu bar (accepted here: no menu bar)\n",
     .tables = kvm_tables,
     .option = kvm_option,
     .guest_tools_default = guest_tools_default,
