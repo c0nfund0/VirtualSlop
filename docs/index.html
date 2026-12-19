@@ -56,9 +56,12 @@
       <div class="note ai">
         <span class="tag">Developed by AI</span>
         <p>VirtualSlop is developed entirely by AI: the code, tests, documentation and this site are written by
-          Claude, an Anthropic model, working as coding agents under the project owner's direction. The owner sets
-          the goals and tests on real Windows hardware, and a second agent runs every change on a Windows test
-          bench. No human has reviewed the code line by line. vslop is young (version 0.1): test it before you
+          Claude, an Anthropic model, working as coding agents. How it is tested: every change runs
+          <code>make test</code> (unit tests, fuzz reproducers and real Linux guests under KVM) while it is developed
+          and again in CI on every push. Windows builds then go to a Windows host with the Windows Hypervisor
+          Platform, where a test-bench agent starts vslop instances directly through a small instance manager, boots
+          the planned guests (Windows 11, Ubuntu, Linux kernels), drives them over vslop's control and serial ports,
+          and records each result. No human has reviewed the code line by line. vslop is young (version 0.1): test it before you
           trust it with data you care about, and read <a href="#security">Security</a> before running guests you
           do not trust.</p>
       </div>
@@ -85,7 +88,7 @@
     <section class="section" aria-labelledby="h-features">
       <h2 id="h-features">Features</h2>
       <p class="prose dim">Where each feature has actually been run. <strong>Windows host</strong>: on Windows
-        with the Windows Hypervisor Platform, by the owner or the test bench. <strong>Linux host</strong>: the
+        with the Windows Hypervisor Platform, by the test bench. <strong>Linux host</strong>: the
         same machine built for Linux/KVM, mostly in the automated tests. Status as of
         <span class="mono" data-updated>&mdash;</span>.</p>
       <div id="features" data-needs-status></div>

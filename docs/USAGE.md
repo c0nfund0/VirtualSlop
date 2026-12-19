@@ -895,7 +895,7 @@ and start WinDbg with `-k com:pipe,port=\\.\pipe\vslop-kd,resets=0,reconnect`
 ### Running test instances from a guest (vslop_mgr.py)
 
 `tools/vslop_mgr.py` runs on the Windows host and starts and stops vslop
-instances there for a client inside a vslop guest: the owner's development
+instances there for a client inside a vslop guest: a development
 VM runs in one long-lived ("stable") vslop, and from inside it an agent
 uploads new vslop builds, starts test guests with them (Windows 11, Ubuntu),
 drives them through their control ports and stops them, without ever
@@ -1129,5 +1129,5 @@ CI ([CI_RUNNER.md](CI_RUNNER.md)) runs all of `make test` on every push on
 a Linux runner with KVM, plus sanitizer builds, the MSVC and MinGW builds,
 the Windows test programs natively on Windows, and short fuzzing runs.
 Hosted runners have no Windows Hypervisor Platform, so the WHP layer
-(`src/vslop.c`) is tested on the owner's machine and by the test bench
+(`src/vslop.c`) is tested on a Windows host by the test bench
 ([BENCH_REPORTS.md](BENCH_REPORTS.md)).
