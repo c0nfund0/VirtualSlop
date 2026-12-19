@@ -456,6 +456,7 @@ const char *snap_vblkx_needed(void)
 {
     for (int k = 1; k <= DRIVE_VIRTIO_MAX; k++)
         if (vb_all[k]->v.pci && vb_all[k]->disk)
-            return "the snapshot was taken by an older vslop, without extra virtio-blk drives; this machine has some (-drive)";
+            return "the snapshot was made by vslop 0.2, which did not save -drive's extra virtio-blk drives; this machine "
+                   "has them: take a new snapshot";
     return NULL;
 }

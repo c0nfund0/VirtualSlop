@@ -392,9 +392,10 @@ int snap_load_vnet(SnapRd *r, int apply)
 }
 const char *snap_vnet_needed(void)
 {
-    if (net_ncards() > 1) return "the snapshot was taken by an older vslop with one network card; this machine has more (-nic)";
+    if (net_ncards() > 1)
+        return "the snapshot was made by vslop 0.2, which did not save -nic cards; this machine has them: take a new snapshot";
     if (net_ncards() && net_card_virtio(0))
-        return "the snapshot was taken by an older vslop, which did not save virtio-net cards; this machine has one "
-               "(start it with -net user,model=e1000e if the snapshot was taken that way)";
+        return "the snapshot was made by vslop 0.2, which did not save the virtio-net card; take a new snapshot "
+               "(or load it on a machine started with -net user,model=e1000e, if it was taken that way)";
     return NULL;
 }

@@ -225,6 +225,6 @@ int snap_load_drives(SnapRd *r, int apply)
 }
 const char *snap_drives_needed(void)
 {
-    return drives_extra() ? "the snapshot was taken by an older vslop, without extra drives; this machine has -drive extras"
-                          : NULL;
+    return drives_extra() ? "the snapshot was made by vslop 0.2, which did not save -drive's extra drives; this machine "
+                            "has them: take a new snapshot" : NULL;
 }
