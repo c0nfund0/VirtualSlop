@@ -2256,3 +2256,8 @@ part 5 runs damaged files.
 
 - **Severity:** Low. **Component:** `src/ctl/serial_tcp.c` (`stcp_parse_opt`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
 - **Fix:** the option is refused at parse time unless it is loopback or has `,token=`, exactly as `vnc_parse_opt` does for `-vnc`. Test: tests/test_control.c (non-loopback and LAN addresses without a token refused; with a token accepted; loopback without one still fine).
+
+### AUD-21 - VNC DES challenge fell back to clock-derived bytes when the OS RNG failed
+
+- **Severity:** Info. **Component:** `src/ctl/vnc.c` (handshake, `VS_SECTYPE`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
+- **Fix:** `host_random()` failure now closes the connection (`vnc_close`) instead of using `host_ns()` bytes. Test: tests/test_vnc.c with `stub_random_fail` in tests/control_stub.h: closed, no challenge sent.

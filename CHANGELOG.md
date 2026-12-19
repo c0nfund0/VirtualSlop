@@ -15,6 +15,7 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ### Security
 - `-m` above 16 TiB (2^24 MB) is refused instead of wrapping `mb << 20` (AUD-14, 0.2.0 audit)
 - `-serial tcp:` on a non-loopback address without `,token=` is now refused at option-parse time, as `-vnc` already did (AUD-09, 0.2.0 audit)
+- VNC auth fails closed when the OS RNG fails, instead of a clock-derived DES challenge (AUD-21, 0.2.0 audit)
 
 ## [0.2.0] - 2026-12-19
 

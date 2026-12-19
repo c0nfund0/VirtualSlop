@@ -173,7 +173,8 @@ int host_recv_wait(intptr_t s, void *p, int n, int ms) { (void)s; (void)p; (void
 int host_send_all(intptr_t s, const void *p, size_t n) { (void)s; (void)p; (void)n; return 0; }
 intptr_t host_tcp_connect_wait(uint32_t ip, uint16_t port, int ms) { (void)ip; (void)port; (void)ms; return -1; }
 int host_thread(void (*fn)(void *), void *arg) { (void)fn; (void)arg; return 0; }
-int host_random(void *p, size_t n) { memset(p, 0xA5, n); return 1; }
+MAYBE_UNUSED static int stub_random_fail;   /* tests set it to make host_random fail */
+int host_random(void *p, size_t n) { if (stub_random_fail) return 0; memset(p, 0xA5, n); return 1; }
 int host_addr_is_local(uint32_t ip) { (void)ip; return 0; }
 void *host_event_new(void) { return NULL; }   /* the NAT sends on the CPU's thread */
 void host_event_set(void *e) { (void)e; }

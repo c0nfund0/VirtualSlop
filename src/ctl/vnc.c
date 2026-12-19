@@ -233,7 +233,7 @@ int vnc_feed(VncConn *c, const uint8_t *p, size_t n)
         chosen:
             if (c->need_auth) {
                 if (!host_random(c->chal, sizeof c->chal))
-                    for (int i = 0; i < 16; i++) c->chal[i] = (uint8_t)(host_ns() >> (i % 8 * 8));
+                    return vnc_close(c, "no random bytes for the challenge (fail closed, AUD-21)");
                 if (!vnc_out(c, c->chal, 16)) return 0;
                 c->st = VS_AUTH;
             } else {

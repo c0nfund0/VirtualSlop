@@ -115,6 +115,14 @@ static void test_handshake(void)
     uint8_t bad[16] = { 0 };
     CHECK(!feed(&c, bad, 16) && c.auth_failed, "wrong password refused");
     CHECK(be32(out + 14 + 16) == 1 && be32(out + 14 + 20) == 14 && !memcmp(out + 14 + 24, "wrong password", 14), "failure reason sent");
+    /* AUD-21: no OS randomness for the DES challenge -> fail closed, never clock-derived bytes */
+    out_n = 0;
+    vnc_conn_init(&c, &ops, NULL, "secret");
+    feed(&c, "RFB 003.008\n", 12);
+    uint8_t t2 = 2;
+    stub_random_fail = 1;
+    CHECK(!feed(&c, &t2, 1) && c.st == VS_CLOSED && out_n == 14, "RNG failure: closed, no challenge sent (AUD-21)");
+    stub_random_fail = 0;
     out_n = 0;
     vnc_conn_init(&c, &ops, NULL, NULL);
     CHECK(!feed(&c, "HTTP/1.1 200", 12), "not RFB: closed");
