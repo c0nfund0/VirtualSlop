@@ -72,6 +72,10 @@ static void good_files(void)
     EXPECT("/v/vm.cfg", "share = h=sh,a,reserve=64,ro\n", "-share|h=/v/sh,a,reserve=64,ro");
     /* audio: a switch with an optional sink; wav:FILE is a path */
     EXPECT("/v/vm.cfg", "audio\n", "-audio");
+    /* sandbox: gone (always on); an old file's line is ignored (a note on stderr), never an error */
+    EXPECT("/v/vm.cfg", "sandbox = off\nm = 64\n", "-m|64");
+    EXPECT("/v/vm.cfg", "sandbox = on\n", "");
+    EXPECT("/v/vm.cfg", "sandbox = maybe\nsandbox\n", "");
     EXPECT("/v/vm.cfg", "audio = on\n", "-audio");
     EXPECT("/v/vm.cfg", "audio = off\n", "");
     EXPECT("/v/vm.cfg", "audio = none\n", "-audio|none");

@@ -638,7 +638,7 @@ safe to run.
 4. **Sandbox vslop itself:** run as a low-privilege or AppContainer process
    on Windows (seccomp and no new privileges on Linux), with only the files
    it was given; process mitigations on (ASLR, DEP, CFG).
-   Written 2026-12-19 (`-sandbox`, default on; SECURITY.md "The process
+   Written 2026-12-19 (always on, no option; SECURITY.md "The process
    sandbox"): Linux no_new_privs + Landlock (only the files the options
    name) + seccomp allow-list, run with every KVM guest test; Windows job
    object + mitigation policies + privileges removed, run on WHP. Not yet:

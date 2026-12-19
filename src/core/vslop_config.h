@@ -52,8 +52,11 @@
 #define CFG_MAX_KEY   31
 
 /* CFG_AUDIO: "audio" alone (or = on) is the switch -audio, "audio = off"
- * leaves it out, any other value is -audio's sink (wav:FILE: FILE is a path) */
-enum { CFG_FLAG, CFG_VALUE, CFG_PATH, CFG_SHARE, CFG_INFO, CFG_AUDIO };
+ * leaves it out, any other value is -audio's sink (wav:FILE: FILE is a path).
+ * CFG_GONE: a key older files may still have, for an option that no longer
+ * exists; read and ignored with a one-line note on stderr, so the VM still
+ * starts ("sandbox": the process sandbox is always on since 2026-12-19). */
+enum { CFG_FLAG, CFG_VALUE, CFG_PATH, CFG_SHARE, CFG_INFO, CFG_AUDIO, CFG_GONE };
 typedef struct { const char *key; int kind; } CfgOpt;
 static const CfgOpt cfg_opts[] = {
     { "m", CFG_VALUE },      { "smp", CFG_VALUE },    { "bios", CFG_PATH },    { "bios-vars", CFG_PATH },  { "bios-vars-from", CFG_PATH },
@@ -66,7 +69,7 @@ static const CfgOpt cfg_opts[] = {
     { "usb", CFG_FLAG },     { "nested", CFG_FLAG },  { "ahci", CFG_FLAG },
     { "ide", CFG_FLAG },     { "noapic", CFG_FLAG },  { "nofast", CFG_FLAG },
     { "gditext", CFG_FLAG }, { "guest-tools", CFG_PATH },
-    { "werror", CFG_VALUE }, { "disk-reserve", CFG_VALUE }, { "on-crash", CFG_VALUE }, { "hd-bus", CFG_VALUE }, { "sandbox", CFG_VALUE },
+    { "werror", CFG_VALUE }, { "disk-reserve", CFG_VALUE }, { "on-crash", CFG_VALUE }, { "hd-bus", CFG_VALUE }, { "sandbox", CFG_GONE },
     { "agent", CFG_FLAG },   { "noagent", CFG_FLAG }, { "agent-dir", CFG_PATH },
     { "agent-clip", CFG_VALUE }, { "agent-files", CFG_VALUE },
     { "virtio-input", CFG_FLAG }, { "virtio-blk-empty", CFG_FLAG }, { "profile", CFG_VALUE },

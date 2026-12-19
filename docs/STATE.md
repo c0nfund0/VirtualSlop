@@ -805,18 +805,23 @@ Device status in one line each (Linux/KVM):
   `-profile secure` with OVMF + `-kernel`: the same, PCI bus only
   8086:1237/7000/7113 and 1AF4:1050/1041/1052x2). Input delivery on KVM
   waits for the vCPU loop's next poll (kick() is a no-op there), as USB.
-- Process sandbox (`-sandbox on|off`, default on, 2026-12-19, WP-H;
-  SECURITY.md "The process sandbox"): `src/core/sandbox.c` (option, paths
+- Process sandbox (always on: no option since 2026-12-19, owner's
+  decision - `-sandbox` is refused, `sandbox =` in an old `-config` file
+  ignored with a note, vslop_mgr.py refuses `-sandbox`; WP-H;
+  SECURITY.md "The process sandbox"): `src/core/sandbox.c` (paths
   from the options, status), `src/host/sandbox_posix.c` (no_new_privs,
   Landlock - rule set made before the first thread, `host_thread()` makes
   early threads enter it -, seccomp-bpf allow-list; SIGSYS handler names
-  the call, exit 159; `VSLOP_DEBUG=sandbox` logs and lets it through,
-  `VSLOP_SANDBOX_LOG=FILE` collects those lines), `src/host/sandbox_win.c`
+  the call, exit 159), `src/host/sandbox_win.c`
   (job object, six mitigation policies, privileges removed). A call
-  missing from the allow-list ends vslop: run the failing test with
-  `VSLOP_DEBUG=sandbox` and add it. `VSLOP_DEBUG=escapetest` / control
+  missing from the allow-list ends vslop: build `make B=build/sandbox-debug
+  SANDBOX_DEBUG=1 build/sandbox-debug/vslop` (developer build only;
+  `-version` lists `sandbox-debug`), run the failing test with it and
+  `VSLOP_DEBUG=sandbox` (logs and lets the call through;
+  `VSLOP_SANDBOX_LOG=FILE` collects the lines), and add it. A default
+  build has no log mode. `VSLOP_DEBUG=escapetest` / control
   `debug escapetest` tries an escape. `stat` has a "sandbox:" line. SDL
-  window: no_new_privs only. Tested: `tests/test_sandbox.sh` (unit, Wine,
+  window and `-audio host`: no_new_privs only (said in that line). Tested: `tests/test_sandbox.sh` (unit, Wine,
   KVM guest + probe) and the whole suite with it on; on WHP through the
   manager: Linux -kernel -smp 2 (reset, poweroff) and Ubuntu 24.04 live
   through OVMF to its desktop in a window, probe refused (errors 367,

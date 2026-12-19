@@ -124,7 +124,7 @@ OPTIONS = {
     "-nofast": None, "-noapic": None, "-ahci": None, "-ide": None, "-usb": None,
     "-nested": None, "-gditext": None, "-kbd": "kbd", "-rtc": "rtc", "-vga": "vga", "-share": "share", "-uuid": "uuid",
     "-display": "display", "-attach": "attach", "-werror": "werror", "-disk-reserve": "uint", "-close": "close",
-    "-on-crash": "oncrash", "-sandbox": "onoff",
+    "-on-crash": "oncrash",
     "-hd-bus": "hdbus", "-virtio-blk-empty": None,
     "-agent": None, "-noagent": None, "-agent-dir": "agentdir", "-agent-clip": "agentmode", "-agent-files": "agentmode",
     "-virtio-input": None, "-profile": "profile", "-audio": "audio",
@@ -421,9 +421,6 @@ class Manager:
         elif kind == "werror":
             if v not in ("stop", "report"):
                 raise Refused("-werror: stop or report")
-        elif kind == "onoff":
-            if v not in ("on", "off"):
-                raise Refused("%s: on or off" % opt)
         elif kind == "oncrash":
             if v not in ("stop", "exit"):
                 raise Refused("-on-crash: stop or exit")
@@ -532,6 +529,8 @@ class Manager:
         out, i = [], 0
         while i < len(args):
             opt = args[i]
+            if opt == "-sandbox":   # gone (2026-12-19): the process sandbox is always on
+                raise Refused("-sandbox: the sandbox is always on; the option is gone")
             if opt not in OPTIONS:
                 raise Refused("unknown or not allowed: %r" % opt[:60])
             kind = OPTIONS[opt]
