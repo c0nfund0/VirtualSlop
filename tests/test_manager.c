@@ -7,7 +7,7 @@
  * hostile files (plus random corruptions of a good one). Built with ASan and
  * UBSan by tests/test_manager.sh.
  */
-#include "manager_core.h"
+#include "manager_usb.h"   /* and manager_core.h */
 #include "manager_capt.h"
 
 static int fails, checks;
@@ -873,6 +873,150 @@ static void usb_tests(void)
     }
 }
 
+/* "usbipd state" (manager_usb.h): real-looking output, hostile output, finding bus IDs */
+static const char usbipd_state[] =
+    "\xEF\xBB\xBF{\r\n  \"Devices\": [\r\n"
+    "    {\r\n      \"BusId\": \"1-4\",\r\n      \"ClientIPAddress\": null,\r\n      \"Description\": \"USB Mass Storage Device\",\r\n"
+    "      \"InstanceId\": \"USB\\\\VID_0781&PID_5581\\\\4C530001234\",\r\n      \"IsForced\": false,\r\n"
+    "      \"PersistedGuid\": \"6f1c2a90-4be3-4a5e-9d0c-1b2c3d4e5f60\",\r\n      \"StubInstanceId\": null\r\n    },\r\n"
+    "    {\"BusId\": \"1-7\", \"ClientIPAddress\": null, \"Description\": \"Silicon Labs CP210x \\u00e4 \\ud83d\\udcbe\\u001b[2J\\u202e\\u0085\",\r\n"
+    "     \"InstanceId\": \"USB\\\\VID_10C4&PID_EA60\\\\0001\", \"IsForced\": false, \"PersistedGuid\": null, \"StubInstanceId\": null},\r\n"
+    "    {\"BusId\": \"2-1\", \"ClientIPAddress\": \"172.20.0.5\", \"Description\": \"Keyboard\", \"InstanceId\": \"USB\\\\VID_046D&PID_C52B\\\\5&2B6F1C4&0&4\","
+    "     \"IsForced\": true, \"PersistedGuid\": \"x\", \"StubInstanceId\": \"USB\\\\Vid_80EE&Pid_CAFE\\\\x\", \"Future\": {\"a\": [1, -2.5e3, true, {}]}},\r\n"
+    "    {\"BusId\": null, \"ClientIPAddress\": null, \"Description\": \"Gone stick\", \"InstanceId\": \"USB\\\\VID_0781&PID_5581\\\\OTHER\","
+    "     \"IsForced\": false, \"PersistedGuid\": \"y\", \"StubInstanceId\": null},\r\n"
+    "    {\"BusId\": \"3-1 \", \"InstanceId\": \"USB\\\\VID_1111&PID_2222\\\\A\", \"PersistedGuid\": \"z\"},\r\n"
+    "    {\"BusId\": \"3-2\", \"InstanceId\": \"HID\\\\VID_1111&PID_2222\\\\A\", \"PersistedGuid\": \"z\"}\r\n"
+    "  ]\r\n}\r\n";
+
+static int state(const char *text, size_t n, MgrUsbHost *h, int max)
+{
+    char err[200];
+    char *b = (char *)malloc(n ? n : 1);   /* exactly n bytes: ASan sees a read past the end */
+    memcpy(b, text, n);
+    int r = mgr_usbipd_state_parse(b, n, h, max, err, sizeof err);
+    free(b);
+    return r;
+}
+static int state_s(const char *text) { static MgrUsbHost h[MGR_USBIPD_DEVS]; return state(text, strlen(text), h, MGR_USBIPD_DEVS); }
+
+static void usbipd_tests(void)
+{
+    static MgrUsbHost h[MGR_USBIPD_DEVS];
+    int n = state(usbipd_state, sizeof usbipd_state - 1, h, MGR_USBIPD_DEVS);
+    CHECK(n == 4, "devices: %d", n);
+    if (n == 4) {
+        CHECK(!strcmp(h[0].busid, "1-4") && !strcmp(h[0].vid, "0781") && !strcmp(h[0].pid, "5581") && !strcmp(h[0].serial, "4C530001234") &&
+              h[0].shared && !h[0].attached && !strcmp(h[0].desc, "USB Mass Storage Device"), "stick: %s %s:%s %s", h[0].busid, h[0].vid, h[0].pid, h[0].serial);
+        CHECK(!strcmp(h[1].vid, "10c4") && !strcmp(h[1].pid, "ea60") && !h[1].shared && !strcmp(h[1].serial, "0001") &&
+              !strcmp(h[1].desc, "Silicon Labs CP210x \xc3\xa4 \xf0\x9f\x92\xbe?[2J??"), "serial adapter, cleaned description [%s]", h[1].desc);
+        CHECK(!h[2].serial[0] && h[2].attached && h[2].shared, "keyboard: Windows' own ID, attached");
+        CHECK(!h[3].busid[0] && h[3].shared && !strcmp(h[3].serial, "OTHER"), "a shared device not plugged in");
+    }
+    /* hostile and malformed output: refused as a whole, never half read */
+    static const char *const bad[] = {
+        "", "null", "[]", "{}", "{\"Devices\": {}}", "{\"Devices\": [] ", "{\"Devices\": []} x", "{\"Devices\": [], \"Devices\": []}",
+        "{\"Devices\": [{\"BusId\": \"1-1\"},]}", "{\"Devices\": [{\"BusId\" \"1-1\"}]}", "{\"Devices\": [{\"BusId\": \"1-1\x01\"}]}",
+        "{\"Devices\": [{\"BusId\": \"\\x\"}]}", "{\"Devices\": [{\"BusId\": \"\\u12\"}]}", "{\"Devices\": [{\"BusId\": \"\\ud800\"}]}",
+        "{\"Devices\": [{\"BusId\": \"\\udc00x\"}]}", "{\"Devices\": [{\"BusId\": \"\\ud800\\u0041\"}]}", "{\"Devices\": [{\"BusId\": \"\xff\"}]}",
+        "{\"Devices\": [{\"BusId\": \"1-1", "{\"Devices\": [{\"BusId\": tru}]}", "{\"Devices\": [{\"BusId\": 12}]}", "{\"Devices\": [1]}",
+        "{\"Devices\": [{\"BusId\": \"\\", "{\"Devices\"", "{\"Devices\":", "{\"Devices\": [{\"Description\": [}]}",
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) CHECK(state_s(bad[i]) < 0, "bad state %zu read: %s", i, bad[i]);
+    {   /* nesting deeper than the limit, in an unknown field */
+        static char deep[4096];
+        size_t o = (size_t)snprintf(deep, sizeof deep, "{\"Devices\": [], \"x\": ");
+        for (int i = 0; i < 2000; i++) deep[o++] = '[';
+        for (int i = 0; i < 2000; i++) deep[o++] = ']';
+        deep[o++] = '}'; deep[o] = 0;
+        CHECK(state_s(deep) < 0, "2000 levels deep");
+        o = (size_t)snprintf(deep, sizeof deep, "{\"Devices\": [], \"x\": ");
+        for (int i = 0; i < 10; i++) deep[o++] = '[';
+        for (int i = 0; i < 10; i++) deep[o++] = ']';
+        deep[o++] = '}'; deep[o] = 0;
+        CHECK(state_s(deep) == 0, "10 levels deep");
+    }
+    {   /* too long; many devices; a huge description */
+        size_t big = MGR_USBIPD_MAX + 1;
+        char *b = (char *)malloc(big);
+        memset(b, ' ', big);
+        memcpy(b, "{\"Devices\": []}", 15);
+        CHECK(state(b, big, h, MGR_USBIPD_DEVS) < 0 && state(b, big - 1, h, MGR_USBIPD_DEVS) == 0, "size limit");
+        size_t o = (size_t)snprintf(b, big, "{\"Devices\": [");
+        for (int i = 0; i < 1000; i++)
+            o += (size_t)snprintf(b + o, big - o, "%s{\"BusId\": \"1-%d\", \"InstanceId\": \"USB\\\\VID_0001&PID_0002\\\\S%d\", \"PersistedGuid\": \"g\"}", i ? "," : "", i, i);
+        o += (size_t)snprintf(b + o, big - o, "]}");
+        CHECK(state(b, o, h, MGR_USBIPD_DEVS) == MGR_USBIPD_DEVS && !strcmp(h[63].busid, "1-63"), "1000 devices: the first 64 kept");
+        CHECK(state(b, o, h, 3) == 3, "max 3");
+        o = (size_t)snprintf(b, big, "{\"Devices\": [{\"BusId\": \"1-1\", \"InstanceId\": \"USB\\\\VID_0001&PID_0002\\\\S\", \"Description\": \"");
+        for (int i = 0; i < 100000; i++) o += (size_t)snprintf(b + o, big - o, i % 3 ? "x" : "\xc3\xa4");
+        o += (size_t)snprintf(b + o, big - o, "\"}]}");
+        CHECK(state(b, o, h, MGR_USBIPD_DEVS) == 1 && strlen(h[0].desc) < MGR_USB_DESC && cfg_utf8_len((const unsigned char *)h[0].desc, strlen(h[0].desc)),
+              "a long description cut at a character");
+        free(b);
+    }
+    {   /* random damage to the real output: ASan/UBSan, and whatever reads is well formed */
+        unsigned seed = 12345;
+        char t[sizeof usbipd_state];
+        for (int r = 0; r < 20000; r++) {
+            memcpy(t, usbipd_state, sizeof t);
+            size_t len = sizeof usbipd_state - 1;
+            for (int k = 0; k < 1 + r % 4; k++) {
+                seed = seed * 1103515245u + 12345u;
+                if (!len) break;
+                size_t at = (seed >> 8) % len;
+                if (seed & 1) t[at] = (char)(seed >> 16);
+                else len = at;
+            }
+            int m = state(t, len, h, MGR_USBIPD_DEVS);
+            for (int i = 0; i < m; i++)
+                for (const char *q = h[i].desc; *q; q++) if ((unsigned char)*q < 0x20 || *q == 0x7f) { CHECK(0, "control character in a description"); break; }
+            for (int i = 0; i < m; i++) CHECK(!h[i].busid[0] || mgr_usb_busid_ok(h[i].busid), "bus ID");
+        }
+    }
+    /* finding the bus ID of each usb-device entry */
+    n = state(usbipd_state, sizeof usbipd_state - 1, h, MGR_USBIPD_DEVS);
+    MgrVm vm;
+    char notes[2048];
+    memset(&vm, 0, sizeof vm);
+    vm.nusb = 4;
+    mgr_usb_parse("usb-device", "0781:5581", &vm.usbd[0]);
+    mgr_usb_parse("usb-device", "10c4:ea60", &vm.usbd[1]);              /* not shared */
+    mgr_usb_parse("usb-device", "046d:c52b", &vm.usbd[2]);              /* in use */
+    mgr_usb_parse("usb-device", "dead:beef", &vm.usbd[3]);              /* not there */
+    notes[0] = 0;
+    CHECK(mgr_usb_resolve(&vm, h, n, notes, sizeof notes) == 1 && !strcmp(vm.usbd[0].at, "1-4") && !vm.usbd[1].at[0] && !vm.usbd[2].at[0] && !vm.usbd[3].at[0] &&
+          strstr(notes, "usbipd bind --busid 1-7") && strstr(notes, "in use by another") && strstr(notes, "dead:beef is not plugged in"), "found: %s", notes);
+    mgr_usb_parse("usb-device", "0781:5581,serial=other", &vm.usbd[1]);  /* a serial that is not plugged in (case aside) */
+    mgr_usb_parse("usb-device", "0781:5581,serial=4c530001234", &vm.usbd[2]);   /* the same stick as entry 0 */
+    mgr_usb_parse("usbdev", "1-4", &vm.usbd[3]);
+    notes[0] = 0;
+    CHECK(mgr_usb_resolve(&vm, h, n, notes, sizeof notes) == 0 && strstr(notes, "already in this VM's list"), "duplicates: %s", notes);
+    vm.nusb = 3;
+    notes[0] = 0;
+    CHECK(mgr_usb_resolve(&vm, h, n, notes, sizeof notes) == 1 && vm.usbd[0].at[0] && !vm.usbd[2].at[0] && strstr(notes, "serial other is not plugged in"), "serial: %s", notes);
+    {   /* two identical devices: only a serial tells them apart */
+        MgrUsbHost two[2];
+        memset(two, 0, sizeof two);
+        for (int i = 0; i < 2; i++) { snprintf(two[i].busid, 32, "1-%d", i + 1); snprintf(two[i].vid, 5, "10c4"); snprintf(two[i].pid, 5, "ea60"); two[i].shared = 1; }
+        snprintf(two[1].serial, 64, "B2");
+        memset(&vm, 0, sizeof vm);
+        vm.nusb = 1;
+        mgr_usb_parse("usb-device", "10c4:ea60", &vm.usbd[0]);
+        notes[0] = 0;
+        CHECK(mgr_usb_resolve(&vm, two, 2, notes, sizeof notes) == 0 && strstr(notes, "2 plugged-in USB devices"), "ambiguous: %s", notes);
+        memset(notes, 'x', sizeof notes);
+        notes[0] = 0;
+        CHECK(mgr_usb_resolve(&vm, two, 2, notes, 10) == 0 && strlen(notes) == 9 && notes[10] == 'x', "notes bounded: %zu", strlen(notes));
+        mgr_usb_parse("usb-device", "10c4:ea60,serial=b2", &vm.usbd[0]);
+        notes[0] = 0;
+        CHECK(mgr_usb_resolve(&vm, two, 2, notes, sizeof notes) == 1 && !strcmp(vm.usbd[0].at, "1-2") && !notes[0], "serial picks");
+    }
+    char cl[] = "a\x1b[31mb\xc2\x9b" "c\xe2\x80\xae" "d\xe2\x81\xa6" "e\x7f\xff" "f\xc3\xa4";
+    mgr_usb_clean(cl);
+    CHECK(!strcmp(cl, "a?[31mb?c?d?e??f\xc3\xa4"), "clean: [%s]", cl);
+}
+
 /* the Captures window's logic (src/manager_capt.h): which names from the
  * capture folder are listed (hostile ones too), Rename's check, the
  * folder, sorting */
@@ -955,6 +1099,7 @@ static void capt_tests(void)
 
 int main(void)
 {
+    usbipd_tests();
     usb_tests();
     capt_tests();
     format2_tests();

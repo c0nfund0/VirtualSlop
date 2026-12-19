@@ -1405,6 +1405,40 @@ ASan and TSan), `tests/test_usb_pass_linux.sh`,
 `tests/test_usb_isoch_linux.sh`, fuzz target `usbip` (with an
 isochronous stream).
 
+## Host USB devices in vslop-manager (usb-device, usbipd state; 0.3)
+
+vm.cfg's `usb-device = VID:PID[,serial=S][,server=...]` lines name a host
+USB device by what it is; at each start vslop-manager and `vslop start
+NAME` look up its current bus ID and pass `-usbdev`
+(docs/USB_PASSTHROUGH.md "Manager"). New inputs and their attackers:
+- **vm.cfg's usb-device and usbdev lines** (a file anyone could edit, as
+  every vm.cfg line): VID and PID exactly 4 hex digits, a serial of 1-63
+  printable ASCII characters without space `,` `=` `"` `\` `&`, a server
+  of four numbers 0-255 or `localhost` with a port 1-65535 (5 digits at
+  most), a bus ID as `usbip_busid_ok()`; at most 4 lines. A usb-device
+  server must be loopback: its bus ID comes from this computer's list, so
+  a line cannot point the lookup at another machine. A refused line stops
+  the VM from loading, with its line number.
+- **The output of `usbipd state`** (a local program's output; its strings
+  come partly from the USB devices: the description, the serial inside the
+  instance ID): read whole up to 256 KB (more is refused), parsed by a
+  small JSON reader in `src/manager_usb.h` with a nesting limit of 16, no
+  allocation, fixed buffers (longer strings cut at a character), at most
+  64 devices; malformed JSON is refused as a whole. A device whose bus ID,
+  VID, PID or serial is not well formed is left out; descriptions pass
+  `mgr_usb_clean()` (C0, DEL, C1 and bidirectional overrides become `?`)
+  before they are shown.
+- **Which device is passed:** exactly one plugged-in, shared device not in
+  use by another client may match an entry; none or several (identical
+  devices without a serial) means the entry is left out with a note, never
+  a guess. Two entries never get one device.
+- The USB/IP server and the device itself stay covered by "Host USB devices
+  over USB/IP" above.
+Tests: `tests/test_manager.sh` (the vm.cfg lines with 38 hostile forms;
+the usbipd output: real-looking, 25 malformed forms, nesting, size and
+count limits, 20000 random corruptions; the lookup's refusals), fuzz
+target `usbipd`.
+
 ## Third-party dependencies: libtpms and OpenSSL (2026-12-18)
 
 The TPM runs guest-supplied commands through libtpms, and libtpms reads
