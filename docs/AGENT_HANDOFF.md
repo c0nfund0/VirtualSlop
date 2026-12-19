@@ -1,15 +1,17 @@
 # Working alongside the test bench
 
 Instructions for the coding agent that writes features on another machine
-and pushes them to `bootstrap` (the "feature agent"). Read AGENTS.md first
+and brings them to `bootstrap` through pull requests (the "feature agent"). Read AGENTS.md first
 (its security and working rules apply here unchanged); this file adds the
 protocol for working in two places at once.
 
 ## Who does what
-- **Feature agent** (you): writes code, unit tests and docs, pushes to
-  `origin/bootstrap` (c0nfund0/VirtualSlop).
-- **Test-bench agent**: checks `origin/bootstrap` every minute, pulls each
-  new push and tests it on real virtual machines on WHP. It writes the
+- **Feature agent** (you): writes code, unit tests and docs on a
+  `feature/*` branch and opens a pull request into `bootstrap`
+  (c0nfund0/VirtualSlop); the owner merges it.
+- **Test-bench agent**: checks `origin/bootstrap` and open pull requests'
+  branches every minute, pulls each new push and tests it on real virtual
+  machines on WHP. It writes the
   results back into the repository and pushes them.
 
 ## What the bench has
@@ -37,15 +39,16 @@ protocol for working in two places at once.
 
 ## Before each push
 1. `git pull --rebase origin bootstrap` before starting work and again just
-   before pushing. The bench pushes too.
+   before pushing your branch.
 2. `make` with no new warnings. CI's gcc is newer than most: implicit
    declarations, int conversions and incompatible pointers are errors
    there (a recent CI break: `tests/test_tpm.c` missed an include). Build
    once with the flags in the environment (not on make's command line,
    which would drop the Makefile's `-std=gnu11 -Wall -Wextra`):
    `CFLAGS="-O2 -Werror=implicit-function-declaration -Werror=int-conversion -Werror=incompatible-pointer-types" make`.
-   Test programs built by `tests/*.sh` do not all see these flags, so
-   also check both CI workflows after pushing and fix a red run at once.
+   Test programs built by `tests/*.sh` do not all see these flags; the
+   pull request's checks show what CI thinks: fix a red one before asking
+   for the merge.
 3. `make test` (the full suite; AGENTS.md rule 9). Tests that need what
    your machine lacks skip; say which skipped in the commit message.
 4. If MinGW-w64 is installed, `make` also builds `vslop.exe`; make sure it
@@ -118,18 +121,33 @@ This repository is the only channel between the two agents.
 - If both agents changed the same doc paragraph, a rebase conflict follows:
   keep both facts, merge the wording, drop neither side.
 
-## Branches
-- Small, safe changes go straight to `bootstrap`, unless they touch a path
-  docs/REVIEW_POLICY.md covers (guest-facing code): that goes through a
-  `feature/*` branch and the review it describes.
-- Larger or risky features go to a branch `feature/<short-name>` pushed to
-  origin (never `main`/`master`: AGENTS.md "Git setup").
-- The bench watches `bootstrap` and every `feature/*` branch on origin
-  every minute and tests new pushes on either. Its reports about a branch
-  name the branch in the entry heading.
-- When a feature branch gets a PASS entry in docs/BENCH_REPORTS.md, you
-  merge it into `bootstrap` (fast-forward or merge commit) and then delete
-  the branch on origin (no force-push: AGENTS.md "Git setup").
+## Branches and pull requests (owner, 2026-12-19)
+- **Every change goes through a pull request.** Work on a branch
+  `feature/<short-name>` (never `main`/`master`: AGENTS.md "Git setup"),
+  push it to origin, and open a pull request into `bootstrap` with
+  `gh pr create`: what changed, why, what was tested where (unit, Wine,
+  KVM, WHP) and what was not, and a "Test on the bench:" note when WHP
+  matters (section "Commits").
+- **Nobody pushes to `bootstrap` directly**, and agents never merge: the
+  owner merges after the checks pass (or turns on auto-merge for the pull
+  request). The repository's ruleset on `bootstrap` requires a pull
+  request, passing checks (Linux tests, Windows build, Fuzz, CodeQL: no new
+  alert of Medium or higher), signed commits, and no force-push or
+  deletion.
+- **Merge method:** "Create a merge commit" or "Squash and merge", never
+  "Rebase and merge": GitHub does not sign rebased commits, and the
+  ruleset refuses unsigned ones.
+- **Every commit is signed** (SSH or GPG; AGENTS.md working rule 4). Set up
+  signing before the first push from a new machine.
+- A red check is fixed on the same branch (new commits, no force-push);
+  the pull request updates itself.
+- The bench tests pull requests' branches as it did `feature/*` branches;
+  its reports name the branch, and a WHP FAIL blocks the merge.
+- The bench's own commits (docs/BENCH_REPORTS.md) come in through pull
+  requests too; a short result can instead be a comment on the pull
+  request it tested.
+- After the merge, delete the branch (GitHub's button, or
+  `git push origin --delete feature/<name>`).
 - The bench does not merge feature branches itself unless the owner says
   so.
 
