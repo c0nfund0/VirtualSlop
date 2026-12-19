@@ -168,6 +168,7 @@ lists what adding a device touches.
 | `src/disk/` | `disk_vdi`, `disk_vbox` (VirtualBox images and `.vbox`), `disk_guard` (write failures -> pause, `-werror`, `-disk-reserve`, `-compact`) |
 | `src/ctl/` | `control` (control port), `ctl_options` (`-control`/`-serial` for the option table), `gdbstub`, `serial_tcp`, `agent` + `agent_proto` (guest agent, `-agent`) |
 | `src/host/` | host contract per OS: `host_posix.c`/`host_win.c` (sockets, threads, random), `host_fs_posix.c`/`host_fs_win.c` (`-share`'s file system), `host_audio.c` (`-audio`'s sinks: WAV, ALSA, waveOut) |
+| `src/rust/` | the Rust pilot, opt-in only (`make RUST=1`, docs/RUST_PILOT.md): `pflash.rs` replaces `dev_pflash.c` behind the same header; `tests/test_rust_pflash.sh` compares the two. Not in the default build, not merged without the owner's OK |
 | `src/` | `plat.h` (lock, atomics, types the platform provides), `vslop.c` (Windows/WHP), `vslop_kvm.c` (Linux/KVM), Windows-only UI headers (`attach*.h`, `service_win.h`, `close_win.h`), `ui_sdl.h`, `ui_close.h` (`-close`), the manager (`manager_*`) |
 
 Builds: the Makefile and `build.bat` compile every `.c` under `src/core`,
