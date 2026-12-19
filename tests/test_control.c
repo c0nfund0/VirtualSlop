@@ -597,6 +597,17 @@ static void test_crashed(void)
     CHECK(starts(r, "ERR snapshot load: the machine crashed"), "snapshot load refused: %s", r);
     r = cmd("snapshot save x.snap");
     CHECK(!strstr(r, "pause the machine first"), "snapshot save needs no pause when crashed: %s", r);
+    /* take/restore (live disk snapshots): words %-decoded, only a -config VM */
+    r = cmd("snapshot take my%20snap a%25b");
+    CHECK(starts(r, "ERR snapshot take: this VM was not started from its folder"), "take without -config: %s", r);
+    r = cmd("snapshot restore x%zz");
+    CHECK(starts(r, "ERR snapshot restore NAME [KEEP]"), "bad %%XX: %s", r);
+    r = cmd("snapshot take a%2");
+    CHECK(starts(r, "ERR snapshot take NAME [NOTE]"), "cut %%XX: %s", r);
+    r = cmd("snapshot take a%00b");
+    CHECK(starts(r, "ERR snapshot take NAME"), "%%00 refused: %s", r);
+    r = cmd("snapshot take a b c");
+    CHECK(starts(r, "ERR snapshot take NAME"), "three words: %s", r);
     stub_cpus_pass();
     CHECK(ctl_parked[0] && ctl_parked[1], "still parked");
     g_reset = 0;

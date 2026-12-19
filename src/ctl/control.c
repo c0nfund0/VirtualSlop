@@ -25,6 +25,10 @@
 #include "dev/dev_virtio_gpu.h"
 #include "core/snap_fmt.h"
 #include "core/vslop_snap.h"
+#include "core/vslop_snap_dev.h"   /* snap_dev_check() */
+#include "core/vslop_config.h"     /* cfg_file: a VM folder's live snapshots */
+#include "disk/disk_snap.h"
+#include "disk/drives.h"
 #include "ctl/agent.h"
 #include "dev/usb_pass.h"
 
@@ -439,6 +443,10 @@ static const char CTL_HELP[] =
     "                         file name in -snapdir DIR or the working folder; never overwrites a file\n"
     "  snapshot load NAME     back to that state (same options and disks; refused, unchanged, if not)\n"
     "                         both need the machine paused; after load it stays paused until resume\n"
+    "                         (a -config VM with a disk it writes: they hold the disks too)\n"
+    "  snapshot take NAME [NOTE]  disk snapshot NAME with the running state (-config VM); pauses for it\n"
+    "  snapshot restore NAME [KEEP]  disks and machine back to NAME (KEEP: the current state kept first);\n"
+    "                         NAME, NOTE, KEEP with %XX for a space, % or line break; runs on if it ran\n"
     "  regs                   CPU 0's registers\n"
     "  read GPA LEN           hex dump of guest-physical memory (GPA hex, LEN <= 65536)\n"
     "  stat                   where CPU 0 is and what it has been doing (as VSLOP_DEBUG=stat)\n"
@@ -721,6 +729,19 @@ int ctl_pause_set(int on, int *held)
     return was;
 }
 
+/* after a pause: 1 once every CPU is parked, 0 if not within CTL_WAIT_MS */
+static int ctl_pause_wait(void)
+{
+    for (int ms = 0; ms < CTL_WAIT_MS; ms += 10) {
+        int n = 0;
+        for (int i = 0; i < g_ncpu && i < 64; i++) n += ctl_parked[i] != 0;
+        if (n == g_ncpu) return 1;
+        host_sleep_ms(10);
+        ctl_plat_kick(1);
+    }
+    return 0;
+}
+
 static void ctl_cmd_pause(CtlConn *c, int on)
 {
     int held = 0, was = ctl_pause_set(on, &held);
@@ -730,13 +751,7 @@ static void ctl_cmd_pause(CtlConn *c, int on)
     }
     if (!on && held) { ctl_reply(c, "OK resuming: retrying the held disk write (stat says if it is still held)"); return; }
     if (!on) { ctl_reply(c, was ? "OK resumed" : "OK was not paused"); return; }
-    for (int ms = 0; ms < CTL_WAIT_MS; ms += 10) {
-        int n = 0;
-        for (int i = 0; i < g_ncpu && i < 64; i++) n += ctl_parked[i] != 0;
-        if (n == g_ncpu) { ctl_reply(c, "OK paused"); return; }
-        host_sleep_ms(10);
-        ctl_plat_kick(1);
-    }
+    if (ctl_pause_wait()) { ctl_reply(c, "OK paused"); return; }
     ctl_reply(c, "ERR not every CPU stopped within %d ms (still pausing)", CTL_WAIT_MS);
 }
 
@@ -777,6 +792,80 @@ static int ctl_snap_cpu_all(int op)
  * menu (vslop.c; not a vCPU's thread: it waits for them). NAME (n bytes)
  * as snap_path() takes it. 1 = done; *msg (msgn bytes) the reply's text
  * after OK/ERR. */
+/* Live snapshots (0.3): a VM started from its folder (-config) with a
+ * disk it writes - "snapshot save/load NAME" are its disk snapshot NAME
+ * together with the running state (disk/disk_snap.h dsnap_live(); the
+ * state file Snapshots/{UUID}.state, linked by its DSN0 section). The
+ * disks' side is disk snapshots' crash-safe order; the state is built and
+ * checked in full before a disk changes where that can be done first. */
+typedef struct { SnapFile sf; int open; } CtlLive;
+static int ctl_live_save(void *ctx, const char *path, const DsStateLink *l, char *err, size_t errn)
+{
+    (void)ctx;
+    snap_link_set((uint32_t)l->snap, l->file);
+    int ok = snap_save_ex(path, ctl_snap_cpus);
+    snap_link_set(0, NULL);
+    if (!ok) snprintf(err, errn, "%s", snap_err);
+    return ok;
+}
+static int ctl_live_check(void *ctx, const char *path, const DsStateLink *l, char *err, size_t errn)
+{
+    CtlLive *c = (CtlLive *)ctx;
+    snap_link_set((uint32_t)l->snap, l->file);   /* until ctl_snapshot_live() is done */
+    if (!snap_open(path, &c->sf)) { snprintf(err, errn, "%s", snap_err); return 0; }
+    c->open = 1;
+    LOCK();
+    snap_err[0] = 0;
+    int ok = snap_apply_file(&c->sf, 0, NULL);   /* everything checked: nothing changes if refused */
+    UNLOCK();
+    if (!ok) snprintf(err, errn, "%s", snap_err);
+    return ok;
+}
+static int ctl_live_apply(void *ctx, char *err, size_t errn)
+{
+    CtlLive *c = (CtlLive *)ctx;
+    if (!snap_load_ram(&c->sf)) { snprintf(err, errn, "%s; RAM is half loaded", snap_err); return 0; }
+    LOCK();
+    int ok = snap_apply_file(&c->sf, 1, ctl_snap_cpus);
+    UNLOCK();
+    if (!ok) { snprintf(err, errn, "%s", snap_err); return 0; }
+    if (!ctl_snap_cpu_all(2)) { snprintf(err, errn, "a CPU refused its state"); return 0; }
+    return 1;
+}
+static int ctl_snapshot_live(int load, const char *name, const char *extra, char *msg, size_t msgn)
+{
+    const char *what = load ? "load" : "save";
+    Disk *run[DSNAP_MAX_DISKS];
+    int n = 0;
+    for (Disk *d; n < DSNAP_MAX_DISKS && (d = drive_writable(n)); n++) run[n] = d;
+    for (int k = 0; k < n; k++)   /* what the snapshot's images freeze is on the host's disk */
+        if (!disk_flush(run[k])) return snprintf(msg, msgn, "snapshot %s: %s could not be flushed", what, run[k]->path ? run[k]->path : "a disk"), 0;
+    if (!load) {
+        LOCK();
+        snap_err[0] = 0;
+        int ok = snap_dev_check();   /* the save's refusals before any disk changes */
+        UNLOCK();
+        if (!ok) return snprintf(msg, msgn, "snapshot save: %s", snap_err), 0;
+        if (!ctl_snap_cpu_all(1)) return snprintf(msg, msgn, "snapshot save: a CPU did not give its state"), 0;
+    } else if (!ctl_snap_cpus && !(ctl_snap_cpus = (CpuState *)calloc(64, sizeof *ctl_snap_cpus))) {
+        return snprintf(msg, msgn, "snapshot load: out of memory"), 0;
+    }
+    CtlLive c;
+    memset(&c, 0, sizeof c);
+    DsLiveOps ops = { &c, run, n, ctl_live_save, ctl_live_check, ctl_live_apply };
+    char m[1200];
+    int r = dsnap_live(cfg_file, load, name, extra, &ops, m, sizeof m);
+    snap_link_set(0, NULL);
+    if (c.open) snap_close(&c.sf);
+    if (r < 0) {   /* the disks are the new state's, the machine is not: it must not run on (fail closed) */
+        vm_crash_set(m);
+        return snprintf(msg, msgn, "snapshot %s: %s: the machine is stopped as crashed (reset or poweroff)", what, m), 0;
+    }
+    if (!r) return snprintf(msg, msgn, "snapshot %s: %s", what, m), 0;
+    snprintf(msg, msgn, "%s", m);
+    return 1;
+}
+
 static int ctl_snapshot_held(int load, const char *a, size_t an, char *msg, size_t msgn);
 int ctl_snapshot(int load, const char *a, size_t an, char *msg, size_t msgn)
 {
@@ -800,6 +889,14 @@ static int ctl_snapshot_held(int load, const char *a, size_t an, char *msg, size
     if (!snap_path(a, an, path, sizeof path))
         CTL_SNAP_ERR("snapshot %s: NAME must be a bare file name (no / \\ : , not . or .., not empty, "
                      "not a Windows device name, not ending in . or space)", what);
+    if (cfg_file && drive_writable(0)) {   /* a VM folder with a disk: live snapshots */
+        char name[256];
+        snprintf(name, sizeof name, "%.*s", (int)(an < sizeof name ? an : sizeof name - 1), a);
+        char m[700];
+        if (!ctl_snapshot_live(load, name, NULL, m, sizeof m)) return snprintf(msg, msgn, "%s", m), 0;
+        snprintf(msg, msgn, load ? "snapshot loaded (paused; resume to run): %s" : "snapshot saved: %s", m);
+        return 1;
+    }
     if (!load) {
         if (snap_exists(path)) CTL_SNAP_ERR("snapshot save: %.*s already exists", (int)an, a);
         if (!ctl_snap_cpu_all(1)) CTL_SNAP_ERR("snapshot save: a CPU did not give its state");
@@ -834,14 +931,74 @@ static int ctl_snapshot_held(int load, const char *a, size_t an, char *msg, size
     return 1;
 }
 
+/* A word of "snapshot take|restore" with %XX decoded (a name or note may
+ * hold spaces; vmlib.c's vl_pct() encodes). Bytes below 0x20 other than
+ * a tab stay refused by dsnap_live()'s checks. 1 = ok. */
+static int ctl_pct(const char *w, size_t n, char *out, size_t outn)
+{
+    size_t k = 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned ch = (unsigned char)w[i];
+        if (ch == '%') {
+            uint64_t v;
+            if (n - i < 3) return 0;
+            if (!ctl_num(w + i + 1, 2, 1, &v)) return 0;
+            ch = (unsigned)v;
+            i += 2;
+        }
+        if (!ch || k + 1 >= outn) return 0;
+        out[k++] = (char)ch;
+    }
+    out[k] = 0;
+    return 1;
+}
+/* "snapshot take NAME [NOTE]", "snapshot restore NAME [KEEP]": the VM's
+ * disk snapshots with the running state (a -config VM with a disk it
+ * writes), as `vslop -snapshot VM take|restore` and vslop-manager do it
+ * for a running VM (ctl/vmlib.c). Unlike save/load, the machine need not
+ * be paused: it is paused for the operation and runs on afterwards if it
+ * ran before (a restore: from the restored state). */
+static void ctl_cmd_dsnap(CtlConn *c, int restore, const char *p)
+{
+    const char *what = restore ? "restore" : "take";
+    size_t an, en, xn;
+    const char *a = ctl_word(&p, &an), *e = ctl_word(&p, &en);
+    ctl_word(&p, &xn);
+    static char name[DSNAP_NAME_MAX * 3 + 8], extra[DSNAP_NOTE_MAX * 2 + 8];
+    if (!an || xn || !ctl_pct(a, an, name, sizeof name) || (en && !ctl_pct(e, en, extra, sizeof extra))) {
+        ctl_reply(c, "ERR snapshot %s NAME [%s] (%%XX for a space, %%, or a line break)", what, restore ? "KEEP" : "NOTE");
+        return;
+    }
+    if (!cfg_file || !drive_writable(0)) {
+        ctl_reply(c, "ERR snapshot %s: this VM was not started from its folder (-config) with a disk it writes: "
+                     "it has no disk snapshots (snapshot save|load NAME hold the running state alone)", what);
+        return;
+    }
+    if (vm_crashed) { ctl_reply(c, "ERR snapshot %s: the machine crashed; reset it first", what); return; }
+    if (gdb_session_on()) { ctl_reply(c, "ERR snapshot %s: not while gdb is attached", what); return; }
+    int was = ctl_pause_set(1, NULL);
+    if (was == CTL_PAUSE_CRASHED) { ctl_reply(c, "ERR snapshot %s: the machine crashed; reset it first", what); return; }
+    char msg[1400];
+    int ok = 0;
+    if (!ctl_pause_wait()) snprintf(msg, sizeof msg, "snapshot %s: not every CPU stopped within %d ms", what, CTL_WAIT_MS);
+    else {
+        ATOM_XCHG(&ctl_snap_busy, 1);
+        ok = ctl_snapshot_live(restore, name, en ? extra : NULL, msg, sizeof msg);
+        ATOM_XCHG(&ctl_snap_busy, 0);
+    }
+    if (!was && !vm_crashed) ctl_pause_set(0, NULL);   /* it ran before: on it goes */
+    ctl_reply(c, "%s %s%s", ok ? "OK" : "ERR", msg, ok && was ? " (still paused, as before)" : "");
+}
+
 static void ctl_cmd_snapshot(CtlConn *c, const char *p)
 {
     size_t wn, an, xn;
     const char *w = ctl_word(&p, &wn);
+    if (ctl_is(w, wn, "take") || ctl_is(w, wn, "restore")) { ctl_cmd_dsnap(c, ctl_is(w, wn, "restore"), p); return; }
     const char *a = ctl_word(&p, &an);
     ctl_word(&p, &xn);
     int load = ctl_is(w, wn, "load");
-    if ((!ctl_is(w, wn, "save") && !load) || !an || xn) { ctl_reply(c, "ERR snapshot save|load NAME"); return; }
+    if ((!ctl_is(w, wn, "save") && !load) || !an || xn) { ctl_reply(c, "ERR snapshot save|load NAME, or take|restore NAME"); return; }
     char msg[700];
     int ok = ctl_snapshot(load, a, an, msg, sizeof msg);
     ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);

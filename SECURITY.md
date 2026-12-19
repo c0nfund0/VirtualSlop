@@ -758,6 +758,23 @@ as before, into copies applied only in the second pass. The fuzz
 target's machine has two cards (one a running virtio-net) and two extra
 drives.
 
+Live snapshots (0.3, `-config` VMs): `snapshot save/load NAME` on the
+control port become disk snapshots with the running state
+(`dsnap_live()`, `src/disk/disk_snap_ops.c`). The state file is
+`Snapshots/{UUID}.state`, named by the snapshot's `state =` line in
+snapshots.cfg; a state line is used only when it is exactly vslop's own
+name inside the VM folder (`dsnap_state_ok()`, AUD-02/03), and the file
+is parsed as any snapshot file, with section DSN0 tying it to its
+snapshot (id and file UUID): a state file under another snapshot, or a
+live snapshot's state loaded by file name, is refused. A restore reads
+and checks the whole state file before any disk changes; a failure
+after the commit (a disk that cannot switch, a state that cannot apply)
+stops the machine as crashed rather than run it on disks that no longer
+match (fail closed). Cleanup deletes only `Snapshots/{UUID}.state`
+files that no snapshot names and that start with the snapshot magic.
+Tested: `tests/test_disk_snap.sh` section 7 (refusals, 22 crash points),
+`tests/test_live_snap_linux.sh` (KVM).
+
 
 ## Disk safety and TRIM (2026-12-18)
 
@@ -1045,7 +1062,11 @@ soft: a refusal is a note in the status line (printed at start, in
   are read at start-up and saved as NAME.RANDOM.new, then renamed;
   AUD-23), each `-share` (read-only shares read-only;
   writable ones also make/remove folders and rename within), `-snapdir`
-  with `-control` (default: the working folder), the guest agent's folder
+  with `-control` (default: the working folder), with `-control` and
+  `-config` and a writable disk the VM folder (read, write, make and
+  remove files: live snapshots' snapshots.cfg, `Snapshots/` images and
+  state files; its `Snapshots` folder is made at start, so no folder
+  rights; 0.3), the guest agent's folder
   (the default `vslop-transfer` is made at start so a rule can name it),
   `-screenshot`'s folder (`-audio wav:FILE` needs none: the file is
   opened before the rules apply), the local control/serial sockets' folder

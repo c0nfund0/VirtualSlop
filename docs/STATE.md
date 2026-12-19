@@ -79,7 +79,36 @@ Run on Linux/KVM:
   running the real vslop.exe -snapshot (pictures `snapshots*.png`).
   **Never run on Windows**: NTFS read-only attribute, MoveFileEx replace,
   exclusive share mode against a running VM, the manager window. Step 2
-  (snapshots of a running VM: a `state =` file per snapshot) not started.
+  (snapshots of a running VM, 0.3): written, see "Live snapshots" below.
+- **Live snapshots (0.3 step 2), 2026-12-19: disks and running state
+  together.** On a `-config` VM with a writable disk the control port's
+  `snapshot save/load NAME` are disk snapshots with a state file
+  `Snapshots/{UUID}.state` (`dsnap_live()`, DSN0 section): take and
+  restore in the running process through the disk snapshots' crash-safe
+  order, the running disks switched without reopening their chains
+  (`vdi_push()`, `vdi_switch()`). Tests: `tests/test_disk_snap.sh`
+  sections 6-7 (push/switch on raw and VDI, qemu-img; live take/restore
+  with refusals and 22 crash points), `tests/test_live_snap_linux.sh`
+  (KVM: Alpine writes the disk after a save, the load undoes the disk
+  writes and RAM; a cold start and the merge back afterwards).
+  **Never run on Windows** (the WHP build compiles): NTFS share modes
+  with the VM's own handles, the read-only attribute on images the VM
+  has open, Windows and desktop guests.
+- **Live snapshots step 3 (0.3), 2026-12-19: the manager and `vslop
+  snapshot NAME` on a running VM.** Control port `snapshot take NAME
+  [NOTE]` / `restore NAME [KEEP]` (%XX-encoded words; pause, operate, run
+  on), `vslop snapshot NAME take|restore` through the VM's control pipe
+  (ctl/vmlib.c; delete/repair refused while it runs), the manager's
+  Snapshots window runs that for a running VM (Delete off, Restore of a
+  powered-off snapshot off, with the reason). Tests: `test_control.sh`
+  (the new words' parsing), `test_vmlib.sh` (unit with a fake pipe; KVM:
+  take, restore -keep, delete refused on a running bootdemo library VM;
+  Wine: vslop.exe snapshot take through the stand-in's control pipe),
+  `test_live_snap_linux.sh` (restore with keep while running, the disk
+  checked), `test_manager.sh` (--selftest: the buttons and reason while
+  running, the take going to `vslop snapshot`; picture
+  `snapshots-running.png`). **Never run on Windows.** Online delete is
+  a later item (ROADMAP Stage V).
 - **vslop commands on the manager's library, and vslop.exe's double-click
   (2026-12-19).** `vslop list [--json]|show|start [--headless] [-- OPTS]|
   stop [--force] [--timeout S]|open|snapshot NAME ...` (`src/ctl/vmlib.c`,

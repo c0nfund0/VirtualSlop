@@ -40,6 +40,7 @@
 
 #include "disk/disk_vdi.h"
 #include "disk/disk_snap.h"
+#include "disk/vdi_diff.h"
 #include "core/vslop_config.h"
 
 void die(const char *fmt, ...)
@@ -57,8 +58,10 @@ uint64_t g_disk_reserve = 0;
 
 /* crash injection: every change to a file counts */
 static long crash_at = -1, changes;
+static int counting = 1;   /* livesnap: only the snapshot operation's changes count */
 static void change(void)
 {
+    if (!counting) return;
     changes++;
     if (crash_at > 0 && changes >= crash_at) { fflush(stdout); _exit(99); }
 }
@@ -191,6 +194,241 @@ static void compare(Disk *d, int model)
     }
 }
 
+/* n random writes to d, the same into model */
+static void rand_writes(Disk *d, int model, int n)
+{
+    uint32_t maxs = d->nsec < 4096 ? (uint32_t)d->nsec : 4096;
+    for (int k = 0; k < n; k++) {
+        uint32_t len = (uint32_t)(1 + rnd() % maxs) * 512;
+        uint64_t off = (rnd() % (d->nsec - len / 512 + 1)) * 512;
+        for (uint32_t j = 0; j < len; j++) a[j] = (uint8_t)rnd();
+        if (!disk_io(d, off, a, len, 1) || pwrite(model, a, len, (off_t)off) != (ssize_t)len) die("write failed");
+    }
+}
+static uint8_t *slurp(const char *path, size_t *n)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) die("cannot read %s", path);
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *p = malloc((size_t)sz + 1);
+    if (!p || fread(p, 1, (size_t)sz, f) != (size_t)sz) die("cannot read %s", path);
+    fclose(f);
+    *n = (size_t)sz;
+    return p;
+}
+static void copy_file(const char *from, const char *to)
+{
+    size_t n;
+    uint8_t *p = slurp(from, &n);
+    int fd = open(to, O_WRONLY | O_CREAT | O_TRUNC, 0600);   /* test files 0600, as vslop's own */
+    FILE *f = fd < 0 ? NULL : fdopen(fd, "wb");
+    if (!f || fwrite(p, 1, n, f) != n || fclose(f)) die("cannot write %s", to);
+    free(p);
+}
+/* A new differencing image at path on the image (uuid, modify) of size. */
+static void new_diff(const char *path, uint64_t size, const uint8_t *pu, const uint8_t *pm, uint8_t uuid[16])
+{
+    char err[300];
+    if (!vdi_uuid_new(uuid) || !vdi_create_diff(path, size, pu, pm, uuid, err, sizeof err)) die("%s: %s", path, err);
+}
+/* live VM MODEL: vdi_push() and vdi_switch() on the running disk (0.3
+ * live snapshots, disk_vdi.h) - the VM's disk, raw or a VDI without
+ * snapshots, open for writing as vslop runs it. */
+static int live(const char *vm, const char *mpath)
+{
+    char p1[4096], p2[4096], bad[4096], fz[4096], err[400];
+    snprintf(p1, sizeof p1, "%s/Snapshots/live1.vdi", vm);
+    snprintf(p2, sizeof p2, "%s/Snapshots/live2.vdi", vm);
+    snprintf(bad, sizeof bad, "%s/Snapshots/bad.vdi", vm);
+    snprintf(fz, sizeof fz, "%s.frozen", mpath);
+    char dir[4096];
+    snprintf(dir, sizeof dir, "%s/Snapshots", vm);
+    mkdir(dir, 0700);
+    char *path = current(vm);
+    Disk d;
+    open_disk(&d, path, 1);
+    d.path = strdup(path);
+    d.present = 1;   /* as disk_open() leaves it */
+    int model = open(mpath, O_RDWR);
+    if (model < 0) die("cannot open %s", mpath);
+    rand_writes(&d, model, 40);
+    /* what the new top builds on */
+    uint8_t pu[16], pm[16], u1[16], u2[16], ub[16], junk[16];
+    uint64_t size = d.nsec * 512;
+    int raw = !d.vdi;
+    if (raw) { if (!vdi_uuid_new(pu)) die("random"); memcpy(pm, pu, 16); }
+    else if (!vdi_ids(d.h, pu, pm, NULL, err, sizeof err)) die("%s", err);
+    /* refused: an image on another parent, a missing one; d unchanged */
+    if (!vdi_uuid_new(junk)) die("random");
+    new_diff(bad, size, junk, junk, ub);
+    if (vdi_push(&d, bad, raw ? pu : NULL, err, sizeof err)) die("a push onto an image on another parent worked");
+    printf("refused: %s\n", err);
+    if (vdi_push(&d, p2, raw ? pu : NULL, err, sizeof err)) die("a push of a missing file worked");
+    if (d.vdi ? d.vdi->ro : raw != !d.vdi) die("a refused push changed the disk");
+    rand_writes(&d, model, 10);
+    compare(&d, model);
+    /* the push */
+    new_diff(p1, size, pu, pm, u1);
+    size_t fn;
+    uint8_t *frozen = slurp(path, &fn);
+    copy_file(mpath, fz);
+    if (!vdi_push(&d, p1, raw ? pu : NULL, err, sizeof err)) die("push: %s", err);
+    Vdi *base = d.vdi->parent;
+    if (!base || strcmp(d.path, p1)) die("the disk is not on the new top");
+    compare(&d, model);
+    rand_writes(&d, model, 60);
+    compare(&d, model);
+    size_t fn2;
+    uint8_t *after = slurp(path, &fn2);
+    if (fn2 != fn || memcmp(frozen, after, fn)) die("the frozen image changed after the push");
+    printf("push: reads as before, writes go to the new top, %s unchanged\n", path);
+    /* a switch to another chain on the frozen image (a restore) */
+    new_diff(p2, size, pu, pm, u2);
+    DsImage i0, i1, *ims[2] = { &i0, &i1 };
+    memset(&i0, 0, sizeof i0); memset(&i1, 0, sizeof i1);
+    memcpy(i0.uuid, u2, 16); memcpy(i1.uuid, pu, 16);
+    i1.raw = raw; i1.size = raw ? fn : 0;
+    const char *ps[2] = { p2, path };
+    DsImage wrong = i0, *wims[2] = { &wrong, &i1 };
+    memcpy(wrong.uuid, ub, 16);
+    if (vdi_switch(&d, ps, (const DsImage *const *)wims, 2, err, sizeof err)) die("a switch to the wrong image worked");
+    printf("refused: %s\n", err);
+    const char *wps[2] = { bad, path };
+    memcpy(wrong.uuid, ub, 16);
+    if (vdi_switch(&d, wps, (const DsImage *const *)wims, 2, err, sizeof err)) die("a switch to an image on another parent worked");
+    printf("refused: %s\n", err);
+    if (strcmp(d.path, p1) || d.vdi->parent != base) die("a refused switch changed the disk");
+    compare(&d, model);
+    if (!vdi_switch(&d, ps, (const DsImage *const *)ims, 2, err, sizeof err)) die("switch: %s", err);
+    if (strcmp(d.path, p2) || d.vdi->parent != base) die("the switch did not keep the base open as it was");
+    char fz2[4200];   /* the frozen state, then what the guest writes after the switch */
+    snprintf(fz2, sizeof fz2, "%s.2", fz);
+    copy_file(fz, fz2);
+    int fzm = open(fz2, O_RDWR);
+    if (fzm < 0) die("%s", fz2);
+    compare(&d, fzm);
+    HostFile h;
+    int ro = 0;
+    if (!host_open(&h, p1, 1, &ro) || ro) die("%s is still open after the switch", p1);
+    host_close(h);
+    rand_writes(&d, fzm, 40);
+    compare(&d, fzm);
+    uint8_t *again = slurp(path, &fn2);
+    if (fn2 != fn || memcmp(frozen, again, fn)) die("the frozen image changed after the switch");
+    printf("switch: reads as the frozen image, writes go to the new top, the old top closed\n");
+    /* another branch, two levels deep: push live3 on live2, then switch to
+     * live4 on live1 (closed since the first switch) - the base is shared,
+     * live1 opened again, live2 and live3 closed */
+    char p3[4096], p4[4096];
+    snprintf(p3, sizeof p3, "%s/Snapshots/live3.vdi", vm);
+    snprintf(p4, sizeof p4, "%s/Snapshots/live4.vdi", vm);
+    uint8_t u3[16], u4[16], m2[16], m1[16], x[16];
+    if (!vdi_ids(d.h, x, m2, NULL, err, sizeof err)) die("%s", err);
+    new_diff(p3, size, u2, m2, u3);
+    if (!vdi_push(&d, p3, NULL, err, sizeof err)) die("push on live2: %s", err);
+    rand_writes(&d, fzm, 20);
+    if (!host_open(&h, p1, 0, &ro) || !vdi_ids(h, x, m1, NULL, err, sizeof err)) die("live1: %s", err);
+    host_close(h);
+    new_diff(p4, size, u1, m1, u4);
+    DsImage j0, j1, *jms[3] = { &j0, &j1, &i1 };
+    memset(&j0, 0, sizeof j0); memset(&j1, 0, sizeof j1);
+    memcpy(j0.uuid, u4, 16); memcpy(j1.uuid, u1, 16);
+    const char *qs[3] = { p4, p1, path };
+    if (!vdi_switch(&d, qs, (const DsImage *const *)jms, 3, err, sizeof err)) die("switch to live1's branch: %s", err);
+    if (strcmp(d.path, p4) || !d.vdi->parent || d.vdi->parent->parent != base) die("the second switch did not keep the base");
+    compare(&d, model);
+    for (int k = 0; k < 2; k++) {
+        if (!host_open(&h, k ? p3 : p2, 1, &ro) || ro) die("%s is still open after the second switch", k ? p3 : p2);
+        host_close(h);
+    }
+    rand_writes(&d, model, 20);
+    compare(&d, model);
+    printf("switch: to another branch (live1), its writes back, live2 and live3 closed\n");
+    if (!raw) {   /* the files as a chain the ordinary way (vdi_open() finds the parents by their UUIDs) */
+        remove(bad); remove(p2); remove(p3);
+        vdi_release_all();
+        Disk e;
+        open_disk(&e, p4, 0);
+        compare(&e, model);
+        printf("reopened: %s reads as written\n", p4);
+    }
+    free(frozen); free(after); free(again);
+    return 0;
+}
+
+/* livesnap VM MODEL take|restore NAME [SEED]: the VM "runs" on its current
+ * disk (raw or VDI, as -config opens it); 40 writes, then dsnap_live()
+ * with a stand-in machine state, then 40 more writes - a restore first
+ * makes MODEL the snapshot's (MODEL.NAME, saved by its take). With
+ * -crash N the process dies at the snapshot operation's Nth file change. */
+static int st_checked, st_applied;
+static uint8_t st_want[4 + sizeof(DsStateLink)];
+static int st_save(void *ctx, const char *path, const DsStateLink *l, char *err, size_t errn)
+{
+    (void)ctx;
+    uint8_t b[sizeof st_want];
+    memcpy(b, "VSNP", 4); memcpy(b + 4, l, sizeof *l);
+    if (!host_save_file(path, b, sizeof b)) { snprintf(err, errn, "cannot write the state"); return 0; }
+    return 1;
+}
+static int st_check(void *ctx, const char *path, const DsStateLink *l, char *err, size_t errn)
+{
+    (void)ctx;
+    size_t n;
+    FILE *f = fopen(path, "rb");
+    if (!f) { snprintf(err, errn, "no state file"); return 0; }
+    fclose(f);
+    uint8_t *p = slurp(path, &n);
+    memcpy(st_want, "VSNP", 4); memcpy(st_want + 4, l, sizeof *l);
+    int ok = n == sizeof st_want && !memcmp(p, st_want, n);
+    free(p);
+    if (!ok) { snprintf(err, errn, "the state file is not this snapshot's"); return 0; }
+    st_checked = 1;
+    return 1;
+}
+static int st_apply(void *ctx, char *err, size_t errn) { (void)ctx; (void)err; (void)errn; st_applied = st_checked; return 1; }
+static int livesnap(int argc, char **argv)
+{
+    const char *vm = argv[0], *mpath = argv[1], *op = argv[2], *name = argv[3];
+    if (argc > 4) rng ^= strtoull(argv[4], NULL, 0) * 0x2545F4914F6CDD1DULL;
+    char cfg[4096], keep[4200];
+    snprintf(cfg, sizeof cfg, "%s/vm.cfg", vm);
+    snprintf(keep, sizeof keep, "%s.%s", mpath, name);
+    char *path = current(vm);
+    Disk d;
+    counting = 0;
+    open_disk(&d, path, 1);
+    d.path = strdup(path);
+    d.present = 1;
+    int model = open(mpath, O_RDWR);
+    if (model < 0) die("cannot open %s", mpath);
+    rand_writes(&d, model, 40);
+    int restore = !strcmp(op, "restore");
+    if (!restore) copy_file(mpath, keep);
+    Disk *run[1] = { &d };
+    DsLiveOps ops = { NULL, run, 1, st_save, st_check, st_apply };
+    char msg[1200];
+    counting = 1;
+    int r = dsnap_live(cfg, restore, name, NULL, &ops, msg, sizeof msg);
+    counting = 0;
+    printf("%s: %d: %s\n", op, r, msg);
+    if (r <= 0) { compare(&d, model); return r < 0 ? 3 : 2; }   /* refused: the disk as it was */
+    if (restore) {
+        if (!st_applied) die("restored without the state checked and applied");
+        close(model);
+        copy_file(keep, mpath);
+        model = open(mpath, O_RDWR);
+        if (model < 0) die("cannot open %s", mpath);
+    }
+    compare(&d, model);
+    rand_writes(&d, model, 40);
+    compare(&d, model);
+    if (crash_at == 0) printf("changes: %ld\n", changes);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     dsnap_host = &t_host;
@@ -222,6 +460,8 @@ int main(int argc, char **argv)
         printf("ok: %d snapshots, %d images\n", t.nsnap, t.nimg);
         return 0;
     }
+    if (!strcmp(cmd, "livesnap")) { if (argc - i < 5) die("livesnap needs VM MODEL take|restore NAME"); return livesnap(argc - i - 1, argv + i + 1); }
+    if (!strcmp(cmd, "live")) { if (argc - i < 3) die("live needs VM and MODEL"); return live(argv[i + 1], argv[i + 2]); }
     if (!strcmp(cmd, "current")) { printf("%s\n", current(argv[i + 1])); return 0; }
     if (!strcmp(cmd, "open")) {   /* PATH as -hda PATH: where the guest's writes go */
         Disk d;

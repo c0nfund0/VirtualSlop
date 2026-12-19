@@ -2,6 +2,7 @@
 /* vslop_snap_dev.c - see vslop_snap_dev.h. */
 #include "disk/drives.h"
 #include "core/vslop_snap_dev.h"
+#include "core/vslop_snap.h"   /* DSN0: snap_save_link() */
 #include "bios/bios_video.h"
 #include "bios/bios_mouse.h"
 #include "bios/bios_disk.h"
@@ -120,6 +121,7 @@ const SnapSect snap_sects[] = {
     { SNAP_T_VNET, snap_save_vnet,   snap_load_vnet,   snap_vnet_needed },   /* since 0.3 */
     { SNAP_T_DRV,  snap_save_drives, snap_load_drives, snap_drives_needed }, /* since 0.3 */
     { SNAP_T_VBX,  snap_save_vblkx,  snap_load_vblkx,  snap_vblkx_needed },  /* since 0.3 */
+    { SNAP_T_DSN,  snap_save_link,   snap_load_link,   snap_link_needed },   /* since 0.3: live snapshots */
     { SNAP_T_PCI,  snap_save_pci,    snap_load_pci,    NULL },
 };
 const int snap_nsects = (int)(sizeof snap_sects / sizeof snap_sects[0]);

@@ -20,6 +20,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
   Recycle Bin), or shows one in Explorer. Names from the folder are
   treated as untrusted (SECURITY.md "Screenshots and recording"). Run
   under Wine only; never on Windows.
+- Live snapshots: on a VM started from its folder (`-config`, as the
+  manager starts it) `snapshot save/load NAME` hold the disks together
+  with the running state - disk snapshots (snapshots.cfg) with a state
+  file `Snapshots/{UUID}.state` each. Not yet run on Windows.
+- The manager's Snapshots window and `vslop snapshot NAME take|restore`
+  work on a running VM: it takes or restores its disks with its running
+  state and runs on (control port `snapshot take|restore`). Deleting a
+  snapshot still needs the VM powered off. Not yet run on Windows.
 - Host USB devices: webcams and other isochronous IN devices over USB/IP
   (`-usbdev`). vslop keeps the camera's transfers requested from
   usbipd-win ahead of the guest and queues what comes back (up to about

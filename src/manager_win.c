@@ -3651,16 +3651,39 @@ static int selftest(const wchar_t *libarg)
             } else {
                 say("note: no --snap-vslop: the snapshot actions are not run");
             }
-            int fs = -1;   /* a running VM: every action off, and why */
+            int fs = -1;   /* a running VM: Take and Restore through it (live), Delete off, and why */
             for (int q = 0; q < MAX_RUN; q++) if (!g_run[q].used) { fs = q; break; }
             if (fs >= 0) {
                 g_run[fs].used = 1;
                 wcscpy(g_run[fs].dir, g_vms[k].dir);
+                TreeView_SelectItem(tv, TreeView_GetRoot(tv));   /* a snapshot taken powered off */
                 sn_info(sd);
-                char why[300];
+                char why[400];
                 get_text8(sd, IDC_SN_REASON, why, sizeof why);
-                ST(!IsWindowEnabled(GetDlgItem(sd, IDC_SN_TAKE)) && strstr(why, "running"), "while the VM runs: no actions, and why: %s", why);
+                int sel = sn_selected(sd);
+                ST(IsWindowEnabled(GetDlgItem(sd, IDC_SN_TAKE)) && !IsWindowEnabled(GetDlgItem(sd, IDC_SN_DELETE)) &&
+                   (!sel || !IsWindowEnabled(GetDlgItem(sd, IDC_SN_RESTORE))) && strstr(why, "running") && strstr(why, "powered off"),
+                   "while the VM runs: Take on, Delete off (and Restore of a powered-off snapshot), and why: %s", why);
                 join_w(p, lib, L"snapshots-running.bmp"); save_bmp(sd, p);
+                if (g_sn_vslop[0]) {
+                    /* the take goes to "vslop snapshot DIR take": vslop.exe asks the VM it finds
+                     * running (running.pid: this process) through its control pipe - none here */
+                    wchar_t pf[WPATH];
+                    FILETIME c0, e0, k0, u0;
+                    GetProcessTimes(GetCurrentProcess(), &c0, &e0, &k0, &u0);
+                    char pl[64];
+                    int pn = snprintf(pl, sizeof pl, "%lu %llu\n", (unsigned long)GetCurrentProcessId(),
+                                      ((unsigned long long)c0.dwHighDateTime << 32) | c0.dwLowDateTime);
+                    join_w(pf, g_vms[k].dir, L"running.pid");
+                    write_file_w(pf, pl, (size_t)pn);
+                    SnTake t3 = { "Live one", "" };
+                    int before = g_sn.l.n;
+                    sn_take(sd, &t3);
+                    ST(wcsstr(g_sn_cmd, L" snapshot \"") && !wcsstr(g_sn_cmd, L"-snapshot") && wcsstr(g_sn_cmd, L" take \"Live one\"") &&
+                       strstr(g_sn.last, "without a control pipe") && g_sn.l.n == before,
+                       "a running VM's take goes through vslop snapshot and its control pipe: %ls -> %s (%d -> %d)", g_sn_cmd, g_sn.last, before, g_sn.l.n);
+                    DeleteFileW(pf);
+                }
                 g_run[fs].used = 0;
                 g_run[fs].dir[0] = 0;
             }

@@ -296,7 +296,7 @@ int host_file_private(const char *path)
 
 /* ------------------------------------------- disk snapshots (disk/disk_snap.h) */
 #include "disk/disk_snap.h"
-static int hds_mkdir(const char *path) { return mkdir(path, 0700) == 0 || errno == EEXIST; }
+static int hds_mkdir(const char *path) { return mkdirat(AT_FDCWD, path, 0700) == 0 || errno == EEXIST; }   /* mkdirat: the sandbox's allow-list */
 static int hds_remove(const char *path) { return unlink(path) == 0 || errno == ENOENT; }
 static int hds_set_readonly(const char *path, int ro)
 {

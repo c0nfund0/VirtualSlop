@@ -241,6 +241,7 @@ static int vlw_spawn(const char *vmdir, const char *const *args, int n, const ch
 
 /* the control pipe: greeting, the command, its answer (the manager's
  * ctl_pipe_ask()) */
+static DWORD vlw_wait_ms = 5000;   /* the answer's wait: VMLIB_CTL_WAIT_MS() (a command runs alone) */
 static int vlw_pipe_io(HANDLE h, HANDLE ev, int write, void *p, DWORD n, DWORD *got)
 {
     OVERLAPPED o;
@@ -249,7 +250,7 @@ static int vlw_pipe_io(HANDLE h, HANDLE ev, int write, void *p, DWORD n, DWORD *
     ResetEvent(ev);
     BOOL ok = write ? WriteFile(h, p, n, got, &o) : ReadFile(h, p, n, got, &o);
     if (!ok && GetLastError() == ERROR_IO_PENDING) {
-        if (WaitForSingleObject(ev, 5000) != WAIT_OBJECT_0) { CancelIo(h); GetOverlappedResult(h, &o, got, TRUE); return 0; }
+        if (WaitForSingleObject(ev, vlw_wait_ms) != WAIT_OBJECT_0) { CancelIo(h); GetOverlappedResult(h, &o, got, TRUE); return 0; }
         ok = GetOverlappedResult(h, &o, got, FALSE);
     }
     return ok && *got;
@@ -283,16 +284,19 @@ static int vlw_ctl(const char *id, const char *cmd, char *reply, size_t replyn, 
     }
     if (h == INVALID_HANDLE_VALUE) { snprintf(err, errn, "the VM's control pipe is busy"); return 0; }
     HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL);
-    char line[1400] = "", c[200];
+    char line[1400] = "", c[4200];
     DWORD got;
     int ok = ev && vlw_pipe_line(h, ev, line, sizeof line) && !strncmp(line, "OK", 2);
     if (!ok) snprintf(err, errn, "the VM's control pipe did not answer (%s)", line);
-    snprintf(c, sizeof c, "%s\n", cmd);
+    int cl = snprintf(c, sizeof c, "%s\n", cmd);
+    if (ok && (cl < 0 || (size_t)cl >= sizeof c)) { ok = 0; snprintf(err, errn, "the command is too long"); }
+    vlw_wait_ms = VMLIB_CTL_WAIT_MS(cmd);
     if (ok && !(vlw_pipe_io(h, ev, 1, c, (DWORD)strlen(c), &got) && vlw_pipe_line(h, ev, line, sizeof line) && !strncmp(line, "OK", 2))) {
         ok = 0;
         snprintf(err, errn, "%s", line[0] == 'E' && line[1] == 'R' && line[2] == 'R' ? line + (line[3] ? 4 : 3) : line);
     }
     if (ok && reply && replyn) snprintf(reply, replyn, "%s", line + (line[2] ? 3 : 2));
+    vlw_wait_ms = 5000;
     if (ok) vlw_pipe_io(h, ev, 1, "quit\n", 5, &got);
     if (ev) CloseHandle(ev);
     CloseHandle(h);
