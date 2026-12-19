@@ -1080,6 +1080,33 @@ Device status in one line each (Linux/KVM):
   then uses 2 MB SLAT entries (memlat answers it), the dialog, the
   manager checkbox and "Why?" button.
 - Secure Boot runs on KVM and WHP (above).
+- **Releases and the update check (2026-12-19, owner's decisions).**
+  Channels: stable `vX.Y.Z` (normal release, after the gate), release
+  candidates `vX.Y.Z-rcN` (pre-release), development builds (pre-release
+  `dev`, from `bootstrap`). `.github/workflows/release.yml` (tag push or
+  Run workflow with a tag name, which makes the tag) +
+  `release-build.yml` (Ubuntu 24.04 Linux build, MinGW with the TPM,
+  MSVC, guest tools disc, licence texts; version and hardening checks;
+  zips, tarball, SHA256SUMS) + attestations + a draft release;
+  `dev-build.yml` replaces the "Development build" after both CI
+  workflows pass on bootstrap. A `sign` job is the hook for Authenticode
+  (skipped; fails if `SIGNING` is set before a step exists).
+  `tools/release_tool.py` (tag check, notes, version check, licences).
+  vslop-manager: Preferences > Updates (first-start question, daily
+  check, channel with warnings, Check now), the update dialog (Open
+  release page / Later / Skip this version), WinHTTP to api.github.com,
+  strict JSON reader (`src/manager_update_core.h`). Tested:
+  `tests/test_update.sh` (JSON conformance, fields, versions, channels,
+  settings), fuzz target `update` (4 million runs, clean),
+  `tests/test_release_tool.sh` (+ actionlint), the manager's
+  `--selftest` under Wine against a fake server on 127.0.0.1 (requests,
+  channels, skip, 404, bad JSON, the 2 MB limit, status line, once a day,
+  the warnings, pictures `prefs.png`, `dialog-update*.png`). **Never
+  run:** the workflows themselves (they run on the first tag/push after
+  the merge), WinHTTP over real HTTPS to api.github.com (Wine and real
+  Windows), the dialogs on Windows, the MSVC build of the manager with
+  winhttp.lib. No `v0.1.0` tag exists (checked 2026-12-19, local and
+  origin): 0.1.0 was a number only.
 
 Linux guests that load kernel modules crash intermittently on this
 development machine because of nested KVM under VirtualBox (QUESTIONS.md
