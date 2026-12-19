@@ -29,7 +29,7 @@ LIBTPMS_DIR=${LIBTPMS_DIR:-build/third_party/libtpms}
 M="$MACHINE_SRCS $HOST_FS_POSIX"            # the machine on fuzz_vslop.c's stub platform
 MC="$MACHINE_SRCS $CTL_SRCS $HOST_FS_POSIX" # ... and the control port (tests/control_stub.h)
 CF="$CF -Isrc"
-ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi race_ahci control gdb virtiofs virtio_gpu pflash snapshot virtio_net agent virtio_input virtio_blk"
+ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi race_ahci control gdb virtiofs virtio_gpu pflash snapshot virtio_net agent virtio_input virtio_blk hda"
 TARGETS=${*:-$ALL}
 for t in $TARGETS; do
     case $t in
@@ -44,6 +44,7 @@ for t in $TARGETS; do
     agent) $CLANG $CF -o "$OUT/fuzz_agent" tests/fuzz/fuzz_agent.c $MC ;;
     virtio_input) $CLANG $CF -o "$OUT/fuzz_virtio_input" tests/fuzz/fuzz_virtio_input.c $MC ;;
     virtio_blk) $CLANG $CF -o "$OUT/fuzz_virtio_blk" tests/fuzz/fuzz_virtio_blk.c $MC ;;
+    hda) $CLANG $CF -o "$OUT/fuzz_hda" tests/fuzz/fuzz_hda.c $MC ;;
     race_ahci)   # SEC-005: two threads, no libFuzzer
         $CLANG -g -O1 -std=gnu11 -fsanitize=address -Wno-unused-function -pthread $EXTRA_CFLAGS \
             -Isrc -o "$OUT/race_ahci" tests/fuzz/race_ahci.c $M ;;
