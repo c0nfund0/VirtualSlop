@@ -60,6 +60,7 @@ typedef struct OptPlat {
     const char *version;     /* what -version prints: "vslop 0.1.0 (Linux/KVM)" */
     const char *features;    /* -version's second line, "features: tpm sdl" ("features:" alone
                               * for none); scripts grep it (tests/vslop_features.sh) */
+    const char *built;       /* -version's third line, "built: 2026-12-19" (VSLOP_BUILD_DATE), or NULL */
     const char *head;        /* usage: the first lines (synopsis) */
     const char *help;        /* usage: the platform's own options */
     const char *tail;        /* usage: last lines, or NULL */

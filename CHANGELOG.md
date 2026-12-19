@@ -13,6 +13,24 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- The VM window (Windows) has a menu bar: Machine (Pause, Reset..., Press
+  the power button, Power off..., Save/Load snapshot, Close), Input (Send
+  Ctrl+Alt+Del, Type the clipboard's text, typing layout, Release the
+  mouse), Devices (Send files to the guest, Open received files), View
+  (Full screen, Fit, Save a screenshot), Help (Keyboard shortcuts, Project
+  website, About: version, build date, features, licence, the
+  AI-development note). Reset and Power off ask first, Cancel the default.
+- The host key, Right Ctrl, in the Windows and the Linux (SDL) window:
+  alone it releases the mouse; with R reset (asks; SDL: press twice within
+  5 s), P pause, H power button, Q close, Del Ctrl+Alt+Del, V type the
+  clipboard, K typing layout, F full screen, A fit, E screenshot, T
+  snapshot, Home the menu (docs/USAGE.md "The VM window").
+- Builds say which commit they are: `vslop -version` shows `0.1.0
+  (v0.1.0-N-gHASH[-dirty])` (counted from the commit that set the number
+  while there is no tag) and a third line `built: DATE`; vslop.exe and
+  vslop-manager.exe carry a VERSIONINFO resource (Explorer: Properties >
+  Details) with the same values. `tools/version_info.sh` / build.bat write
+  `build/gen/vslop_build.h`.
 - `-audio [host|none|wav:FILE]`: an Intel HD Audio sound card (00:1B.0)
   with a line-out codec, for Linux's snd-hda-intel and Windows' own
   driver; the sound goes to the host's speakers (Windows waveOut; Linux
@@ -56,6 +74,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
   Same protocol: older clients work unchanged.
 
 ### Changed
+- Every key in the VM window goes to the guest except the host key: F11
+  no longer resets (it was too easy to hit: Windows setup and browsers use
+  it), F12 no longer releases the mouse, Ctrl+Shift+V and Ctrl+Shift+K are
+  the guest's (Right Ctrl+V and Right Ctrl+K do their old jobs). The title
+  is `NAME - vslop` plus the state (Paused, CRASHED, mouse captured), no
+  longer a list of keys; the title bar's own menu lost the items the menu
+  bar now has. The window's crashed state resets with Machine > Reset or
+  Right Ctrl+R.
 - **New defaults (owner, 2026-12-19); what to do on existing VMs:**
   - **`-rtc utc` is the default** (was local time). **Windows guests need
     `-rtc local`** (`rtc = local` in vm.cfg) or their clock is off by the
@@ -63,7 +89,7 @@ moves those lines under a new version heading (docs/RELEASING.md).
     RealTimeIsUniversal in the guest (docs/USAGE.md "Defaults"). vslop-manager
     writes `rtc = local` into new Windows 11 VMs and VMs imported from
     VirtualBox with a TPM; vslop_mgr.py forces nothing.
-  - **`-kbd fi` is the default** (was us): text typed through Ctrl+Shift+V
+  - **`-kbd fi` is the default** (was us): text typed through Right Ctrl+V (Ctrl+Shift+V before)
     and the control port's `keys` uses the Finnish/Swedish layout. `-kbd
     us` for a US guest. (`-keys` on the Linux build is unchanged: US.)
   - **Nested virtualization is on by default**; `-nested off` (`nested =

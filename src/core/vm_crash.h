@@ -11,7 +11,7 @@
  *                         decides: the control port (stat says
  *                         "crashed: REASON"; regs, read, screen, snapshot
  *                         save, reset, poweroff), the window (title says
- *                         CRASHED; F11 resets) and -attach stay up. exit:
+ *                         CRASHED; Machine > Reset or Right Ctrl+R) and -attach stay up. exit:
  *                         vslop ends with the message, as before this
  *                         option. Default: stop when something can look at
  *                         the stopped machine (-control, a window, -attach,
