@@ -47,6 +47,7 @@ void plat_lock(void) { EnterCriticalSection(&g_lock); }
 void plat_unlock(void) { LeaveCriticalSection(&g_lock); }
 
 #include "core/vslop_core.h"   /* the machine: every module's interface */
+#include "host/host_record.h"  /* screenshots, recording */
 #include "version.h"
 const int snap_plat_here = SNAP_PLAT_WHP;   /* src/core/vslop_snap.h: whose CPU-state encoding a snapshot holds */
 /* src/plat.h's SegReg is laid out as WHV_X64_SEGMENT_REGISTER, so whole
@@ -73,6 +74,7 @@ static int g_close = CLOSE_ASK;   /* -close */
 static void vslop_exit(unsigned code)
 {
     if (!code && vm_crashed) code = 1;   /* ended while crashed (vm_crash.h): as the old die() */
+    host_record_stop();   /* a recording's file finished (ExitProcess runs no atexit handlers) */
     att_end();
     closewin_end();
     svc_exit(code);
@@ -2609,14 +2611,24 @@ static int title_cap = -1, title_fi = -1;
 static unsigned title_disk = ~0u;
 static const char *title_note;
 static int title_crash = -1;
+/* Screenshots and recording (host_record.h): "[REC]" in the title while
+ * recording, and what the last menu command did for a few seconds. */
+#define IDM_SHOT   0x1050
+#define IDM_REC    0x1060
+static int title_rec = -1;
+static char title_media[400];
+static DWORD title_media_until;
 static void win_title(HWND h)
 {
     int fi = g_kbd_fi;
     unsigned dg = disk_hold_gen;   /* a held disk write (disk_guard.h) puts its message in the title */
     const char *note = closewin_title_note();   /* "shutting down" after the close dialog's Shut down */
     int crashed = vm_crashed != 0;   /* the machine crashed (vm_crash.h): the title says why */
-    if (title_cap == mouse_cap && title_fi == fi && title_disk == dg && title_note == note && title_crash == crashed) return;
-    title_cap = mouse_cap; title_fi = fi; title_disk = dg; title_note = note; title_crash = crashed;
+    int rec = host_record_active();
+    if (title_media[0] && (LONG)(GetTickCount() - title_media_until) >= 0) { title_media[0] = 0; title_rec = -1; }
+    if (title_cap == mouse_cap && title_fi == fi && title_disk == dg && title_note == note && title_crash == crashed &&
+        title_rec == rec) return;
+    title_cap = mouse_cap; title_fi = fi; title_disk = dg; title_note = note; title_crash = crashed; title_rec = rec;
     char t[900], m[768];
     LOCK();
     int held = disk_guard_msg(m, sizeof m);
@@ -2628,7 +2640,14 @@ static void win_title(HWND h)
         snprintf(t, sizeof t, "vslop " VSLOP_VERSION_NUM " - %s - paste: %s (Ctrl+Shift+K)%s",
                  mouse_cap ? "mouse captured (F12 releases, F11 resets)" : "click to capture mouse (F11 reset)",
                  fi ? "Finnish" : "US", note);
+    if (rec || title_media[0]) {
+        char t2[sizeof t + sizeof title_media + 16];
+        snprintf(t2, sizeof t2, "%s%s%s%s", rec ? "[REC] " : "", t, title_media[0] ? " - " : "", title_media);
+        snprintf(t, sizeof t, "%s", t2);
+    }
     SetWindowTextA(h, t);
+    HMENU rm = GetSystemMenu(h, FALSE);
+    if (rm) ModifyMenuA(rm, IDM_REC, MF_BYCOMMAND | MF_STRING, IDM_REC, rec ? "Stop &recording" : "Start &recording (screen and sound)");
     HMENU sm = GetSystemMenu(h, FALSE);
     if (sm) CheckMenuRadioItem(sm, IDM_KBD_US, IDM_KBD_FI, fi ? IDM_KBD_FI : IDM_KBD_US, MF_BYCOMMAND);
 }
@@ -2885,6 +2904,17 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     }
     if (m == WM_SYSCOMMAND && (w & 0xFFF0) == IDM_RECEIVED) { agent_open_folder(h); return 0; }
+    if (m == WM_SYSCOMMAND && ((w & 0xFFF0) == IDM_SHOT || (w & 0xFFF0) == IDM_REC)) {   /* host_record.h */
+        char msg[1200];
+        int shot = (w & 0xFFF0) == IDM_SHOT;
+        int ok = shot ? host_screenshot(NULL, msg, sizeof msg) : host_record_toggle(msg, sizeof msg);
+        fprintf(stderr, "vslop: %s%s\n", shot ? (ok ? "screenshot saved: " : "screenshot: ") : "", msg);
+        snprintf(title_media, sizeof title_media, "%s%.300s", shot ? (ok ? "saved " : "screenshot: ") : "", msg);
+        title_media_until = GetTickCount() + 5000;
+        title_rec = -1;
+        win_title(h);
+        return 0;
+    }
     if (m == WM_CLIPBOARDUPDATE) { if (win_focused(h)) agent_clip_out(h); return 0; }
     if (m == WM_DROPFILES) { agent_drop(h, (HDROP)w); return 0; }
     if (m == WM_SETFOCUS) agent_clip_out(h);   /* then on to the usual handling */
@@ -3299,7 +3329,9 @@ static void devices_setup(void)
             if (!host_audio_start("none", err, sizeof err)) vlog(LOG_WARN, "-audio: %s", err);
         }
     }
+    host_record_sandbox(ctl_cfg.on);   /* the control port's screenshot/record */
     host_sandbox_apply();   /* the process sandbox (always on): before the first partition (machine_reset()) is made */
+    host_record_begin();    /* -record FILE */
 }
 
 /* The machine's first partition and its threads (CPU 0, the timer). */
@@ -3336,6 +3368,9 @@ static void window_create(void)
         AppendMenuA(sm, MF_SEPARATOR, 0, NULL);
         AppendMenuA(sm, MF_STRING, IDM_FIT, "Fit &window to the guest screen");
         if (g_vser) AppendMenuA(sm, MF_STRING, IDM_RECEIVED, "Open &received files (from the guest)");
+        AppendMenuA(sm, MF_SEPARATOR, 0, NULL);
+        AppendMenuA(sm, MF_STRING, IDM_SHOT, "Take &screenshot");
+        AppendMenuA(sm, MF_STRING, IDM_REC, "Start &recording (screen and sound)");
     }
     if (g_vser) {   /* the guest agent: our clipboard's changes, and files dropped on the window */
         agent_clip_listen(g_hwnd);

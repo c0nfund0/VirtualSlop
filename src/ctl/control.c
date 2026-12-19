@@ -407,6 +407,11 @@ static const char CTL_HELP[] =
     "  help                   this list\n"
     "  screen [ppm]           the display as a PNG (or PPM) image (text mode: 720x400)\n"
     "  text                   the 80x25 text screen as text; not in graphics modes\n"
+    "  screenshot [NAME]      save the screen as a PNG in the capture folder (-capture-dir; NAME a bare\n"
+    "                         file name, default vslop-DATE-TIME.png); replies with its path\n"
+    "  record start [NAME] [fps=N] [size=WxH]  record the screen (and -audio's sound) into the capture\n"
+    "                         folder: NAME.avi (MJPEG + PCM) or NAME.mp4 (H.264 + AAC, Windows)\n"
+    "  record stop | status   end the recording (the file is finished) / what it is doing\n"
     "  keys STRING            type STRING in the kbd layout; escapes \\r \\n \\t \\e \\\\ \\xHH\n"
     "  kbd [us|fi]            show or set the guest keyboard layout for keys and paste (as -kbd)\n"
     "  resize W H             ask the guest for a W x H display, as resizing the window does\n"
@@ -679,6 +684,7 @@ static void ctl_cmd_stat(CtlConn *c)
               g_usb ? (usb_tablet_active() ? "read by the guest" : "idle") : "none");
     { char gs[320]; vgpu_stat(gs, sizeof gs); if (g_vga_virtio) co_printf(&o, "%s\n", gs); }
     if (g_vinput) { char vs[256]; vin_stat(vs, sizeof vs); co_printf(&o, "%s\n", vs); }
+    if (ctl_media) { char rs[600]; ctl_media->stat(rs, sizeof rs); co_printf(&o, "%s\n", rs); }
     co_printf(&o, "sandbox: %s\n", sandbox_status());
     if (!ctl_cpu0_call(CTL_REQ_STAT, &o)) co_printf(&o, "cpu 0: did not answer within %d ms\n", CTL_WAIT_MS);
     ctl_data(c, &o, "text");
@@ -890,6 +896,28 @@ static void ctl_cmd_drop(CtlConn *c, const char *p)
     else ctl_reply(c, "ERR drop: %s", err);
 }
 
+/* screenshot [NAME] / record ...: src/host/host_record.c, through ctl_media */
+const CtlMedia *ctl_media;
+static void ctl_cmd_media(CtlConn *c, int rec, const char *p)
+{
+    while (*p == ' ') p++;
+    if (!ctl_media) { ctl_reply(c, "ERR %s: not in this build", rec ? "record" : "screenshot"); return; }
+    char msg[1200];
+    int ok;
+    if (rec) ok = ctl_media->record(p, msg, sizeof msg);
+    else {
+        size_t n, xn;
+        const char *w = ctl_word(&p, &n);
+        ctl_word(&p, &xn);
+        char name[256];
+        if (xn || n >= sizeof name) { ctl_reply(c, "ERR screenshot [NAME]"); return; }
+        memcpy(name, w ? w : "", n);
+        name[n] = 0;
+        ok = ctl_media->screenshot(name, msg, sizeof msg);
+    }
+    ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
+}
+
 /* One command line (NUL-free, no line end). */
 static void ctl_command(CtlConn *c, const char *line)
 {
@@ -909,6 +937,8 @@ static void ctl_command(CtlConn *c, const char *line)
         else ctl_cmd_screen(c, an && ctl_is(a, an, "ppm"));
     }
     else if (ctl_is(w, n, "text") && noarg) ctl_cmd_text(c);
+    else if (ctl_is(w, n, "screenshot")) ctl_cmd_media(c, 0, p);
+    else if (ctl_is(w, n, "record")) ctl_cmd_media(c, 1, p);
     else if (ctl_is(w, n, "keys")) {
         if (*p == ' ') p++;                         /* exactly one space; the rest is the text, spaces and all */
         ctl_cmd_keys(c, p);

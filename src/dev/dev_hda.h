@@ -99,6 +99,10 @@ void host_audio_stop(void);
 /* Not NULL: this sink needs the process sandbox's lite mode (the
  * platform sets g_sandbox_lite to it before the sandbox is prepared). */
 const char *host_audio_lite(const char *sink);
+/* Set by the screen recorder (src/host/host_record.c): called on the sink's
+ * thread with every frame it takes from the card (never while the
+ * recorder's own ring is full: it drops what does not fit). */
+extern void (*volatile host_audio_tap)(const int16_t *s, uint32_t frames);
 /* what the sink tells hda_stat(): its name (set once, before the thread
  * starts) and how often it had to play silence because the ring ran dry */
 extern char hda_sink_desc[96];

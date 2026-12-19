@@ -68,6 +68,7 @@ void plat_lock(void) { pthread_mutex_lock(&g_mtx); }
 void plat_unlock(void) { pthread_mutex_unlock(&g_mtx); }
 
 #include "core/vslop_core.h"   /* the machine: every module's interface */
+#include "host/host_record.h"  /* screenshots, recording */
 #include "version.h"
 #include "ui_close.h"           /* -close */
 #ifdef HAVE_SDL2
@@ -1745,6 +1746,7 @@ static void devices_setup(void)
     if (ctl_cfg.on) sandbox_add(g_snapdir, SBX_READ | SBX_WRITE | SBX_CREATE | SBX_DIR);   /* snapshot save/load */
     if (screenshot) { sandbox_parent(screenshot, d, sizeof d); sandbox_add(d, SBX_WRITE | SBX_CREATE); }
     if (g_audio && !strncmp(g_audio_sink, "wav:", 4)) { sandbox_parent(g_audio_sink + 4, d, sizeof d); sandbox_add(d, SBX_WRITE | SBX_CREATE); }
+    host_record_sandbox(ctl_cfg.on);   /* the capture folder, -record's */
     host_sandbox_prepare();
     legacy_devices_register();
 }
@@ -1885,6 +1887,7 @@ static void cpu0_loop(void)
 static int run_end(void)
 {
     machine_save_state();   /* -bios-vars: persist the firmware's NVRAM, if asked to */
+    host_record_stop();     /* a recording's file finished while the screen is still there */
     term_restore();
 #ifdef HAVE_SDL2
     sdl_close();
@@ -1934,6 +1937,7 @@ int main(int argc, char **argv)
     threads_setup();
     if (g_interactive) term_raw();
     sandbox_apply();
+    host_record_begin();   /* -record FILE: its threads after the sandbox, so they are in it */
     LOCK();
     machine_reset();
     t_start = t_change = host_ns();

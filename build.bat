@@ -10,6 +10,8 @@ if exist build\vslop-manager.exe del build\vslop-manager.exe
 rem Every module of the machine (src\core, bios, dev, net, disk, ctl: one .c
 rem each, docs\CODING.md), the Windows platform layer and its host contract.
 set SRCS=src\vslop.c src\host\host_win.c src\host\sandbox_win.c src\host\host_fs_win.c src\host\host_audio.c
+rem the screen recorder: AVI writer and JPEG encoder (both builds), Media Foundation's MP4
+set SRCS=!SRCS! src\host\host_record.c src\host\rec_avi.c src\host\jpeg_enc.c src\host\rec_mf_win.c
 for %%d in (core bios dev net disk ctl) do for %%f in (src\%%d\*.c) do set SRCS=!SRCS! %%f
 rem The version: src\version.h, plus the git commit when git is there.
 set VERDEF=
@@ -33,7 +35,7 @@ if %errorlevel%==0 (
     cl /nologo /O2 /W3 %MSVC_HARDEN% /D_CRT_SECURE_NO_WARNINGS %VERDEF% /Isrc src\manager_win.c src\core\vslop_config.c build\manager.res /Fe:build\vslop-manager.exe /Fo:build\obj\ /link /MANIFEST:NO /SUBSYSTEM:WINDOWS %MSVC_LHARDEN%
 ) else (
     windres -Isrc src\vslop.rc -O coff -o build\vslop_res.o
-    gcc -O2 -Wall %GCC_HARDEN% %VERDEF% -Isrc -o build\vslop.exe !SRCS! build\vslop_res.o %GCC_LHARDEN% -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lshell32 -lole32 -lwinmm -lws2_32 -liphlpapi -lbcrypt
+    gcc -O2 -Wall %GCC_HARDEN% %VERDEF% -Isrc -o build\vslop.exe !SRCS! build\vslop_res.o %GCC_LHARDEN% -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lshell32 -lole32 -lwinmm -lws2_32 -liphlpapi -lbcrypt -lmfuuid
     windres -Isrc src\manager.rc -O coff -o build\manager_res.o
     gcc -O2 -Wall %GCC_HARDEN% %VERDEF% -Isrc -municode -mwindows -o build\vslop-manager.exe src\manager_win.c src\core\vslop_config.c build\manager_res.o %GCC_LHARDEN% -lcomctl32 -lcomdlg32 -lshell32 -lole32 -lws2_32 -lbcrypt -lgdi32 -luser32
 )

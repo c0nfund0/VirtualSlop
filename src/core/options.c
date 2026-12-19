@@ -11,6 +11,7 @@
 #include "core/sandbox.h"
 #include "core/profile.h"
 #include "core/vslop_snap.h"
+#include "core/capture.h"
 #include "bios/bios_disk.h"
 #include "disk/disk_vdi.h"
 #include "disk/disk_guard.h"
@@ -175,6 +176,7 @@ const OptDef opts_machine[] = {
     OPT_S("-snapdir", &g_snapdir,
           "  -snapdir DIR  where the control port's \"snapshot save/load NAME\" files are (default: the\n"
           "            working folder); NAME is always a bare file name, never a path\n"),
+    OPT_H(capture_option, CAPTURE_USAGE),           /* -record, -capture-dir */
     OPT_H(vm_crash_option,                          /* -on-crash */
           "  -on-crash stop|exit  the hypervisor fails or the guest does what vslop cannot handle:\n"
           "            stop = every CPU stops, the control port and window stay (stat says why;\n"

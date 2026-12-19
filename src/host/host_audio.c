@@ -22,7 +22,8 @@
  *          in the file. Stops at 2 GB.
  *   none   frames taken and dropped.
  * Timing: the device paces itself by the host clock and never waits for
- * the sink. A playing sink that finds the ring empty plays silence (an
+ * the sink. host_audio_tap (the screen recorder, src/host/host_record.c)
+ * gets a copy of every frame taken, on this thread. A playing sink that finds the ring empty plays silence (an
  * underrun, counted in hda_sink_underruns); a sink that falls behind makes
  * the device drop frames. A stream start waits until 40 ms are queued (or
  * 100 ms have passed) so the first periods do not underrun.
@@ -45,6 +46,7 @@
 
 enum { SINK_NONE, SINK_WAV, SINK_HOST };
 static int au_kind;
+void (*volatile host_audio_tap)(const int16_t *s, uint32_t frames);
 static volatile atom_t au_stop, au_done, au_started;
 static FILE *au_wav;
 static uint64_t au_wav_bytes;
@@ -84,6 +86,7 @@ static uint32_t au_fill(int16_t *buf, int *was_playing)
     for (int k = 0; k < 3 && playing && hda_audio_queued() < AU_PERIOD && !ATOM_LOAD(&au_stop); k++)
         host_sleep_ms(5);                                  /* the device's next poll is due */
     uint32_t n = hda_audio_take(buf, AU_PERIOD);
+    if (n && host_audio_tap) host_audio_tap(buf, n);
     *was_playing = playing;
     if (!n && !playing) return 0;
     if (n < AU_PERIOD) {
@@ -142,6 +145,7 @@ static void au_thread(void *arg)
             continue;
         }
         uint32_t n = hda_audio_take(buf, AU_PERIOD);
+        if (n && host_audio_tap) host_audio_tap(buf, n);
         if (n && au_kind == SINK_WAV && au_wav) {
             if (au_wav_bytes + 4ull * n > WAV_MAX) log_once(LOG_WARN, "audio: the WAV file is at 2 GB: no more sound is written");
             else if (fwrite(buf, 4, n, au_wav) != n) log_once(LOG_WARN, "audio: cannot write the WAV file (disk full?)");

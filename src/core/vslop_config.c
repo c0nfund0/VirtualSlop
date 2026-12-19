@@ -280,6 +280,8 @@ static char *cfg_read_file(const char *path, size_t *n, char *err, size_t errn)
 /* Replace "-config FILE" (or "--config FILE") in *argv by the file's options.
  * Nothing to do without one. 1 = ok, 0 = err says why. The new argv and its
  * strings live as long as the process. */
+const char *cfg_file;
+
 int cfg_expand_argv(int *argc, char ***argv, char *err, size_t errn)
 {
     int at = -1;
@@ -292,6 +294,7 @@ int cfg_expand_argv(int *argc, char ***argv, char *err, size_t errn)
     }
     if (at < 0) return 1;
     const char *path = (*argv)[at + 1];
+    cfg_file = path;
     char why[200];
     size_t n = 0;
     char *buf = cfg_read_file(path, &n, why, sizeof why);

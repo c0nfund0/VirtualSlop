@@ -54,8 +54,26 @@ void die(const char *fmt, ...)
     abort();   /* a die() from client input is a bug: report it as a crash */
 }
 void kick(void) { }
+#ifdef STUB_REAL_TIME   /* the clock and sleeps are the host's (tests/test_record.c: threads that keep time) */
+#ifdef _WIN32
+uint64_t host_ns(void)
+{
+    LARGE_INTEGER c, f;
+    QueryPerformanceCounter(&c); QueryPerformanceFrequency(&f);
+    return (uint64_t)((double)c.QuadPart * 1e9 / (double)f.QuadPart);
+}
+#else
+uint64_t host_ns(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+}
+#endif
+#else
 static uint64_t stub_now = 1000000000ull;
 uint64_t host_ns(void) { return stub_now += 1000; }
+#endif
 void host_time(HostTime *t) { HostTime h = { 2026, 12, 16, 3, 12, 34, 56 }; *t = h; }
 
 /* the guest's keyboard driver */
@@ -64,11 +82,13 @@ static KbdByte stub_kbd[4096];
 static unsigned stub_kbd_n;
 void host_sleep_ms(uint32_t ms)
 {
+#ifndef STUB_REAL_TIME
     stub_now += (uint64_t)ms * 1000000ull;
-#if defined(STUB_REAL_SOCKETS) && defined(_WIN32)
+#endif
+#if (defined(STUB_REAL_SOCKETS) || defined(STUB_REAL_TIME)) && defined(_WIN32)
     Sleep(ms);
-#elif defined(STUB_REAL_SOCKETS)
-    struct timespec ts = { 0, (long)ms * 1000000L };
+#elif defined(STUB_REAL_SOCKETS) || defined(STUB_REAL_TIME)
+    struct timespec ts = { (time_t)(ms / 1000), (long)(ms % 1000) * 1000000L };
     nanosleep(&ts, NULL);
 #endif
     if (!stub_guest_reads) return;
