@@ -14,7 +14,8 @@
  * dribble, slowimport) or "close:PORT" (--close-after 2).
  * "race": the receiver/sender races of AUD-01 and AUD-17 played out step
  * by step on a device with no connection (usb_pass_fake_*()); under ASan
- * a write into a freed transfer buffer stops it.
+ * a write into a freed transfer buffer stops it. Then hostile isochronous
+ * replies and their races (iso_reply_test()).
  */
 #define _GNU_SOURCE
 #include <pthread.h>
@@ -436,6 +437,159 @@ static int race_test(void)
     return fails != 0;
 }
 
+/* ---- isochronous replies from a hostile server, on a device with no
+ * connection: lengths past the packet size, sums that do not add up, a
+ * packet count other than the one asked for, a full queue, stale replies
+ * after a stop. */
+static void be32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
+/* What happens on another thread while the receiver reads a reply: run
+ * once, at the reply's first read (the race tests below). */
+static void (*iso_hook)(void);
+typedef struct { const uint8_t *d; size_t n; } IsoRd;
+static int iso_rd(void *ctx, void *p, size_t n)
+{
+    IsoRd *r = (IsoRd *)ctx;
+    void (*h)(void) = iso_hook;
+    iso_hook = NULL;
+    if (h) h();
+    if (n > r->n) return 0;
+    memcpy(p, r->d, n);
+    r->d += n; r->n -= n;
+    return 1;
+}
+/* "send" the next URB; answer it with npk packets of plen[k] bytes (each
+ * filled with its index), header actual `actual` (~0: the sum) and
+ * number_of_packets hnpk. Returns usb_pass_reply()'s result. */
+static int iso_answer(UsbDev *dev, uint32_t seq, uint32_t hnpk, uint32_t npk, const uint32_t *plen, uint32_t actual)
+{
+    static uint8_t buf[64 * 1024 + 32 * 16];
+    uint32_t off = 0;
+    for (uint32_t k = 0; k < npk; k++) { memset(buf + off, (int)k, plen[k]); off += plen[k]; }
+    if (actual == ~0u) actual = off;
+    for (uint32_t k = 0; k < npk; k++) {
+        uint8_t *d = buf + off + 16 * k;
+        be32(d, k * 1024); be32(d + 4, 1024); be32(d + 8, plen[k]); be32(d + 12, 0);
+    }
+    uint8_t h[USBIP_HDR];
+    put_ret(h, seq, 0, actual);
+    be32(h + 32, hnpk);
+    (void)dev;
+    IsoRd r = { buf, off + 16 * npk };
+    if (actual != off) r.n = actual + 16 * npk;            /* what the header announces follows */
+    return usb_pass_reply(1, h, iso_rd, &r);
+}
+static int iso_send_next(void)                             /* the next URB "sent": its seqnum, -1 none */
+{
+    int i = usb_pass_fake_take(1);
+    if (i < 0) return -1;
+    uint32_t seq = usb_pass_fake_seq(1, i);
+    usb_pass_fake_sent(1, i);
+    return (int)seq;
+}
+/* The races of a reply's read against the sender and the vCPU, step by
+ * step: the hook runs while the receiver has the lock released. */
+static int iso_race_slot;
+static UsbDev *iso_race_dev;
+static void hook_sent(void) { usb_pass_fake_sent(1, iso_race_slot); }   /* the sender finishes meanwhile */
+static void hook_restart(void)                                          /* the guest restarts the stream */
+{
+    LOCK();
+    iso_race_dev->iso_stop(iso_race_dev, 1);
+    iso_race_dev->iso_start(iso_race_dev, 1, 1024, 1);
+    UNLOCK();
+}
+static void iso_race_test(UsbDev *dev, uint32_t *len)
+{
+    uint8_t got[1024];
+    uint32_t n;
+    char st[4096];
+    for (int k = 0; k < 32; k++) len[k] = 7;
+    /* 1: the reply comes while the URB is still being sent, the send ends during its read */
+    iso_race_slot = usb_pass_fake_take(1);
+    uint32_t seq = usb_pass_fake_seq(1, iso_race_slot);
+    iso_race_dev = dev;
+    iso_hook = hook_sent;
+    CHECK(iso_race_slot >= 0 && iso_answer(dev, seq, 32, 32, len, ~0u), "iso race: a reply while its URB is being sent");
+    int k = 0;
+    LOCK();
+    while (dev->iso_take(dev, 1, got, sizeof got, &n) && n == 7) k++;
+    UNLOCK();
+    CHECK(k == 32, "iso race: its 32 packets queued once (%d)", k);
+    /* 2: the same, the send ending only after the reply */
+    iso_race_slot = usb_pass_fake_take(1);
+    seq = usb_pass_fake_seq(1, iso_race_slot);
+    CHECK(iso_answer(dev, seq, 32, 32, len, ~0u), "iso race: an early reply");
+    usb_pass_fake_sent(1, iso_race_slot);
+    k = 0;
+    LOCK();
+    while (dev->iso_take(dev, 1, got, sizeof got, &n)) k++;
+    UNLOCK();
+    CHECK(k == 32, "iso race: an early reply's packets queued once (%d)", k);
+    /* 3: the guest stops and restarts the stream while a reply's data is read:
+     * the old stream's packets must not land in the new one */
+    seq = (uint32_t)iso_send_next();
+    iso_hook = hook_restart;
+    CHECK(iso_answer(dev, seq, 32, 32, len, ~0u), "iso race: a reply read across a restart");
+    LOCK();
+    CHECK(!dev->iso_take(dev, 1, got, sizeof got, &n), "iso race: nothing of it in the restarted stream");
+    UNLOCK();
+    usb_pass_stat(st, sizeof st);
+    CHECK(strstr(st, "streaming"), "iso race: the restarted stream runs:\n%s", st);
+}
+static void iso_reply_test(void)
+{
+    UsbDev *dev = usb_pass_fake_up(1, 3);
+    uint32_t len[32];
+    char st[4096];
+    LOCK();
+    CHECK(!dev->iso_start(dev, 1, PASS_ISO_PKT_MAX + 1, 1), "iso: a packet size past the limit is refused");
+    CHECK(!dev->iso_start(dev, 0, 1024, 1) && !dev->iso_start(dev, 16, 1024, 1), "iso: endpoint 0 and 16 refused");
+    CHECK(dev->iso_start(dev, 1, 1024, 1), "iso: endpoint 1 streams");
+    UNLOCK();
+    for (int k = 0; k < 32; k++) len[k] = 100;
+    int seq = iso_send_next();
+    CHECK(seq == 1 && iso_answer(dev, 1, 32, 32, len, ~0u), "iso: 32 packets of 100 bytes taken");
+    uint8_t got[1024];
+    uint32_t n = 0;
+    int good = 1;
+    LOCK();
+    for (int k = 0; k < 32; k++) good &= dev->iso_take(dev, 1, got, sizeof got, &n) && n == 100 && got[0] == k && got[99] == k;
+    CHECK(good && !dev->iso_take(dev, 1, got, sizeof got, &n), "iso: the 32 packets come out in order, then none");
+    UNLOCK();
+    seq = iso_send_next();
+    CHECK(iso_answer(dev, (uint32_t)seq, 32, 32, len, 3300), "iso: lengths that do not add up: the URB's packets dropped, the stream goes on");
+    seq = iso_send_next();
+    len[5] = 2000;
+    CHECK(iso_answer(dev, (uint32_t)seq, 32, 32, len, ~0u), "iso: a packet longer than asked for: dropped, the stream goes on");
+    LOCK();
+    CHECK(!dev->iso_take(dev, 1, got, sizeof got, &n), "iso: nothing of those two queued");
+    UNLOCK();
+    for (int k = 0; k < 32; k++) len[k] = 1;
+    int ok = 1;
+    for (int r = 0; r < 65 && ok; r++) { seq = iso_send_next(); ok = seq > 0 && iso_answer(dev, (uint32_t)seq, 32, 32, len, ~0u); }
+    usb_pass_stat(st, sizeof st);
+    CHECK(ok && strstr(st, "dropped: 32 guest too slow (queue full), 0 server errors, 64 bad replies") && strstr(st, "queue 2048/2048"),
+          "iso: a full queue drops and counts:\n%s", st);
+    int pending = iso_send_next();                         /* at the server when the stream stops */
+    LOCK();
+    CHECK(dev->iso_take(dev, 1, got, 0, &n) && n == 0 && strstr((usb_pass_stat(st, sizeof st), st), "1 cut to the TD"),
+          "iso: a packet longer than the TD is cut and counted");
+    dev->iso_stop(dev, 1);
+    UNLOCK();
+    usb_pass_stat(st, sizeof st);
+    CHECK(strstr(st, "stopped") && strstr(st, "2047 flushed at stop"), "iso: stop flushes the queue:\n%s", st);
+    CHECK(pending > 0 && iso_answer(dev, (uint32_t)pending, 32, 32, len, ~0u), "iso: a reply after the stop is read and ignored");
+    usb_pass_stat(st, sizeof st);
+    CHECK(strstr(st, "queue 0/0"), "iso: nothing queued after the stop");
+    LOCK();
+    CHECK(dev->iso_start(dev, 1, 1024, 1), "iso: endpoint 1 streams again");
+    UNLOCK();
+    iso_race_test(dev, len);
+    seq = iso_send_next();
+    CHECK(seq > 0 && !iso_answer(dev, (uint32_t)seq, 5, 0, len, 0), "iso: another packet count: protocol error");
+    printf("%s: isochronous replies: %d checks, %d failed\n", fails ? "FAIL" : "PASS", checks, fails);
+}
+
 /* ---- AUD-17: while an attach imports (the server is slow), the slot is
  * "attaching": not attached, not detachable, not taken twice. */
 typedef struct { uint16_t port; int ok; char msg[600]; } AttachArg;
@@ -525,7 +679,7 @@ int main(int argc, char **argv)
     pthread_mutexattr_init(&ma);
     pthread_mutexattr_settype(&ma, PTHREAD_MUTEX_RECURSIVE);
     pthread_mutex_init(&g_mtx, &ma);
-    if (argc == 2 && !strcmp(argv[1], "race")) return race_test();
+    if (argc == 2 && !strcmp(argv[1], "race")) { race_test(); iso_reply_test(); return fails != 0; }
     if (argc < 3) { fprintf(stderr, "usage: test_usb_pass PORT LOG [FAULT:PORT...] | race\n"); return 2; }
     const char *logf = argv[2];
     char a1[80], a2[80], a3[80];
