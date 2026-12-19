@@ -5,17 +5,19 @@
  *
  * The selected VM's screenshots and recordings: the capture folder's
  * .png/.jpg/.jpeg/.mp4/.avi files with a thumbnail, kind, date and size,
- * newest first (a column header sorts by it), and Open and Show in
- * folder. The rules for names and the folder are in manager_capt.h,
- * tested on Linux.
+ * newest first (a column header sorts by it), and Open, Rename, Delete
+ * (to the Recycle Bin) and Show in folder. The rules for names and the
+ * folder are in manager_capt.h, tested on Linux.
  *
  * Untrusted: the folder's contents (whoever can write into it). A name is
  * listed only if capt_name_ok() takes it (no control or direction
  * characters, no separators, bounded); every path is the folder plus such a
  * name, built here. Links and other reparse points are never listed, and
  * each action opens the file itself with FILE_FLAG_OPEN_REPARSE_POINT and
- * checks it again; a thumbnail is decoded from that handle. The listing
- * stops at CAPT_MAX_FILES files and
+ * checks it again: Rename renames that open handle (no second lookup), a
+ * thumbnail is decoded from that handle. Delete hands the path to the
+ * shell's Recycle Bin right after the check (the shell deletes a link, not
+ * its target). The listing stops at CAPT_MAX_FILES files and
  * CAPT_MAX_SEEN entries; thumbnails are made when the list shows a row,
  * only for files up to CAPT_THUMB_BYTES and pictures up to
  * CAPT_THUMB_PIXELS, and at most CAPT_THUMBS are kept (the oldest
@@ -217,6 +219,8 @@ static void capt_update(HWND d)
 {
     int i = capt_sel(d);
     EnableWindow(GetDlgItem(d, IDC_CA_OPEN), i >= 0);
+    EnableWindow(GetDlgItem(d, IDC_CA_RENAME), i >= 0);
+    EnableWindow(GetDlgItem(d, IDC_CA_DELETE), i >= 0);
     char dir8[WPATH * 3], t[WPATH * 3 + 200];
     w2u(g_cw.dir, dir8, sizeof dir8);
     int o = !g_cw.dir[0] ? snprintf(t, sizeof t, "The capture folder's path is too long.")
@@ -296,6 +300,96 @@ static void capt_show_folder(HWND d)
     }
     ShellExecuteW(d, L"open", g_cw.dir, NULL, NULL, SW_SHOWNORMAL);
 }
+/* Rename listed file i to want (as typed); 1 = done. The file is opened
+ * once, checked, and that handle renamed, never replacing a file. */
+static int capt_rename_to(HWND d, int i, const char *want)
+{
+    char nn[CAPT_NAME_MAX + 1], why[300];
+    wchar_t from[WPATH], wn[CAPT_NAME_MAX + 1];
+    if (!capt_path_w(i, from)) return 0;
+    if (!capt_rename_check(g_cw.f[i].name, want, nn, sizeof nn, why, sizeof why)) { ask(d, MB_ICONWARNING, "%s", why); return 0; }
+    if (!strcmp(nn, g_cw.f[i].name)) return 1;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, nn, -1, wn, CAPT_NAME_MAX + 1) || wcslen(g_cw.dir) + wcslen(wn) + 2 >= WPATH) return 0;
+    wchar_t to[WPATH];
+    join_w(to, g_cw.dir, wn);
+    HANDLE h = capt_open(from, DELETE | FILE_READ_ATTRIBUTES, NULL);
+    if (h == INVALID_HANDLE_VALUE) { ask(d, MB_ICONWARNING, "\"%s\" cannot be renamed: it is not there any more, is in use, or is not a plain file.", g_cw.f[i].name); return 0; }
+    size_t tl = wcslen(to) * sizeof(wchar_t), sz = sizeof(FILE_RENAME_INFO) + tl;
+    FILE_RENAME_INFO *ri = (FILE_RENAME_INFO *)calloc(1, sz);
+    BOOL ok = FALSE;
+    DWORD e = ERROR_NOT_ENOUGH_MEMORY;
+    if (ri) {
+        ri->ReplaceIfExists = FALSE;
+        ri->FileNameLength = (DWORD)tl;
+        memcpy(ri->FileName, to, tl);
+        ok = SetFileInformationByHandle(h, FileRenameInfo, ri, (DWORD)sz);
+        e = ok ? 0 : GetLastError();
+        free(ri);
+    }
+    CloseHandle(h);
+    if (!ok) {
+        if (e == ERROR_ALREADY_EXISTS || e == ERROR_FILE_EXISTS) ask(d, MB_ICONWARNING, "There is already a file named \"%s\".", nn);
+        else ask(d, MB_ICONWARNING, "\"%s\" cannot be renamed (error %lu).", g_cw.f[i].name, e);
+        return 0;
+    }
+    capt_fill(d, nn);
+    return 1;
+}
+static INT_PTR CALLBACK capt_ren_proc(HWND d, UINT m, WPARAM w, LPARAM l)
+{
+    static char *name;
+    switch (m) {
+    case WM_INITDIALOG: {
+        name = (char *)l;
+        set_text8(d, IDC_CA_NAME, name);
+        SendDlgItemMessageW(d, IDC_CA_NAME, EM_LIMITTEXT, CAPT_NAME_MAX, 0);
+        size_t stem = strlen(name) - strlen(capt_ext(name));   /* the name selected without its extension, as Explorer does */
+        wchar_t ws[CAPT_NAME_MAX + 1];
+        char s8[CAPT_NAME_MAX + 1];
+        snprintf(s8, sizeof s8, "%.*s", (int)stem, name);
+        u2w(s8, ws, CAPT_NAME_MAX + 1);
+        SendDlgItemMessageW(d, IDC_CA_NAME, EM_SETSEL, 0, (LPARAM)wcslen(ws));
+        SetFocus(GetDlgItem(d, IDC_CA_NAME));
+        return FALSE;
+    }
+    case WM_COMMAND:
+        if (LOWORD(w) == IDOK) { get_text8(d, IDC_CA_NAME, name, CAPT_NAME_MAX + 1); EndDialog(d, IDOK); return TRUE; }
+        if (LOWORD(w) == IDCANCEL) { EndDialog(d, IDCANCEL); return TRUE; }
+        break;
+    }
+    return FALSE;
+}
+static void capt_rename(HWND d)
+{
+    int i = capt_sel(d);
+    if (i < 0) return;
+    char t[CAPT_NAME_MAX + 1];
+    snprintf(t, sizeof t, "%s", g_cw.f[i].name);
+    while (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_CAPTREN), d, capt_ren_proc, (LPARAM)t) == IDOK && !capt_rename_to(d, i, t)) {}
+}
+/* Delete listed file i to the Recycle Bin, after asking; 1 = done */
+static int capt_delete(HWND d, int i)
+{
+    wchar_t p[WPATH + 1];
+    if (i < 0 || !capt_path_w(i, p)) return 0;
+    if (ask(d, MB_YESNO | MB_ICONQUESTION, "Move \"%s\" to the Recycle Bin?", g_cw.f[i].name) != IDYES) return 0;
+    HANDLE h = capt_open(p, FILE_READ_ATTRIBUTES, NULL);
+    if (h == INVALID_HANDLE_VALUE) { ask(d, MB_ICONWARNING, "\"%s\" is not there any more (or is not a plain file): nothing deleted.", g_cw.f[i].name); capt_fill(d, NULL); return 0; }
+    CloseHandle(h);
+    p[wcslen(p) + 1] = 0;   /* SHFileOperation's list ends in two NULs */
+    SHFILEOPSTRUCTW op;
+    memset(&op, 0, sizeof op);
+    op.hwnd = d;
+    op.wFunc = FO_DELETE;
+    op.pFrom = p;
+    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
+    if (!g_selftest) op.fFlags |= FOF_WANTNUKEWARNING;   /* asks before a delete that cannot go to the Recycle Bin (no dialog in a test run) */
+    int r = SHFileOperationW(&op);
+    if (r || op.fAnyOperationsAborted) { ask(d, MB_ICONWARNING, "\"%s\" could not be moved to the Recycle Bin (error %d).", g_cw.f[i].name, r); return 0; }
+    capt_fill(d, "");
+    return 1;
+}
+
 static void capt_layout(HWND d)
 {
     RECT rc;
@@ -303,9 +397,9 @@ static void capt_layout(HWND d)
     int m = ui_px(d, 10), bw = ui_px(d, 90), bh = ui_px(d, 26), w = rc.right, h = rc.bottom, sh = ui_px(d, 34);
     MoveWindow(GetDlgItem(d, IDC_CA_LIST), m, m, w - 2 * m, h - 3 * m - bh - sh, TRUE);
     MoveWindow(GetDlgItem(d, IDC_CA_STATUS), m, h - 2 * m - bh - sh, w - 2 * m, sh, TRUE);
-    static const int ids[] = { IDC_CA_OPEN, IDC_CA_FOLDER, IDC_CA_REFRESH };
+    static const int ids[] = { IDC_CA_OPEN, IDC_CA_RENAME, IDC_CA_DELETE, IDC_CA_FOLDER, IDC_CA_REFRESH };
     int x = m;
-    for (int k = 0; k < 3; k++) {
+    for (int k = 0; k < 5; k++) {
         int bwk = ids[k] == IDC_CA_FOLDER ? bw * 5 / 4 : bw;
         MoveWindow(GetDlgItem(d, ids[k]), x, h - m - bh, bwk, bh, TRUE);
         x += bwk + m / 2;
@@ -376,7 +470,9 @@ static INT_PTR CALLBACK capt_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             capt_fill(d, NULL);
         } else if (h->code == LVN_KEYDOWN) {
             WORD vk = ((NMLVKEYDOWN *)l)->wVKey;
-            if (vk == VK_F5) capt_fill(d, NULL);
+            if (vk == VK_DELETE) capt_delete(d, capt_sel(d));
+            else if (vk == VK_F2) capt_rename(d);
+            else if (vk == VK_F5) capt_fill(d, NULL);
         }
         return TRUE;
     }
@@ -384,6 +480,8 @@ static INT_PTR CALLBACK capt_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         switch (LOWORD(w)) {
         case IDOK: if (GetFocus() == GetDlgItem(d, IDC_CA_LIST)) capt_open_file(d); return TRUE;   /* Enter */
         case IDC_CA_OPEN: capt_open_file(d); return TRUE;
+        case IDC_CA_RENAME: capt_rename(d); return TRUE;
+        case IDC_CA_DELETE: capt_delete(d, capt_sel(d)); return TRUE;
         case IDC_CA_FOLDER: capt_show_folder(d); return TRUE;
         case IDC_CA_REFRESH: capt_fill(d, NULL); return TRUE;
         case IDCANCEL: EndDialog(d, IDCANCEL); return TRUE;

@@ -3643,7 +3643,8 @@ static int selftest(const wchar_t *libarg)
         if (td) { join_w(p, lib, L"dialog-snapshot-take.bmp"); ST(save_bmp(td, p), "take dialog picture"); DestroyWindow(td); }
     }
     /* 12b. the Captures window: a VM's capture folder with two pictures,
-     * a recording, hostile and unlisted entries; thumbnails, sorting */
+     * a recording, hostile and unlisted entries; thumbnails, sorting,
+     * Rename (good, taken, a path) and Delete to the Recycle Bin */
     {
         wchar_t cdir[WPATH], sdir[WPATH], f[WPATH];
         join_w(cdir, lib, L"Capt VM");
@@ -3705,14 +3706,33 @@ static int selftest(const wchar_t *libarg)
                good, generic, ImageList_GetImageCount(g_cw.il));
             ListView_SetItemState(lv, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
             capt_update(cd);
-            ST(IsWindowEnabled(GetDlgItem(cd, IDC_CA_OPEN)), "a file selected: Open on");
+            ST(IsWindowEnabled(GetDlgItem(cd, IDC_CA_OPEN)) && IsWindowEnabled(GetDlgItem(cd, IDC_CA_RENAME)) && IsWindowEnabled(GetDlgItem(cd, IDC_CA_DELETE)),
+               "a file selected: Open, Rename and Delete on");
             char st[600];
             get_text8(cd, IDC_CA_STATUS, st, sizeof st);
             ST(strstr(st, "5 files in") && strstr(st, "screenshots"), "status: %s", st);
             join_w(p, lib, L"captures.bmp"); ST(save_bmp(cd, p), "captures window picture");
             capt_open_file(cd);
+            ST(!capt_rename_to(cd, 0, "..\\outside") && strstr(g_st_last_ask, "cannot contain"), "rename to a path refused: %s", g_st_last_ask);
+            ST(!capt_rename_to(cd, 0, "vslop-20261219-101500") && strstr(g_st_last_ask, "already"), "rename onto another file refused: %s", g_st_last_ask);
+            join_w(f, sdir, L"vslop-20261219-101500.png");
+            ST(file_exists_w(f), "the other file is still there");
+            ST(capt_rename_to(cd, 0, "Desktop") && capt_sel(cd) >= 0 && !strcmp(g_cw.f[capt_sel(cd)].name, "Desktop.png"), "renamed, still selected: %s", g_st_last_ask);
+            join_w(f, sdir, L"Desktop.png");
+            wchar_t f2[WPATH];
+            join_w(f2, sdir, L"vslop-20261219-101600.png");
+            ST(file_exists_w(f) && !file_exists_w(f2), "the file has its new name on disk");
+            int r = -1;
+            for (int q = 0; q < g_cw.n; q++) if (!strcmp(g_cw.f[q].name, "rec.mp4")) r = q;
+            ST(r >= 0 && capt_delete(cd, r) && g_cw.n == 4, "the recording deleted: %d left (%s)", g_cw.n, g_st_last_ask);
+            join_w(f, sdir, L"rec.mp4");
+            ST(!file_exists_w(f), "rec.mp4 is gone from the folder");
             DestroyWindow(cd);
         }
+        char tn[CAPT_NAME_MAX + 1] = "vslop-20261219-101500.png";
+        HWND rd = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_CAPTREN), mw, capt_ren_proc, (LPARAM)tn);
+        ST(rd != NULL, "rename dialog");
+        if (rd) { join_w(p, lib, L"dialog-capture-rename.bmp"); ST(save_bmp(rd, p), "rename dialog picture"); DestroyWindow(rd); }
     }
     /* 13. AUD-07: a VM folder that came into the library with the
      * library's (inherited) access list is made private by the scan, once,

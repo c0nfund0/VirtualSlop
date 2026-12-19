@@ -1164,6 +1164,28 @@ Device status in one line each (Linux/KVM):
   Windows/WHP:** all of it - MP4 playback (Photos, VLC), Media Foundation
   under the sandbox's mitigations, the View menu and title, the
   manager's buttons, the MSVC build.
+- vslop-manager's Captures window (2026-12-19, 0.3; `src/manager_capt.h`,
+  `src/manager_capt_win.h`): toolbar button Captures; the VM's capture
+  folder (`-capture-dir` in the extra options, else vm.cfg's
+  `capture-dir`, else the VM's `screenshots`) listed newest first in a
+  virtual list view (name, kind, date, size; a column click sorts), with
+  96x64 thumbnails of PNG/JPEG pictures decoded by WIC from a handle
+  opened without following links, made when a row is drawn, at most 200
+  kept; recordings get the Record icon. Open (ShellExecute "open"),
+  Rename (dialog; extension kept, taken names refused, rename by handle),
+  Delete (to the Recycle Bin), Show in folder (Explorer, file selected).
+  Names from the folder are filtered (`capt_name_ok()`); limits and the
+  threat note in SECURITY.md "Screenshots and recording". Tested:
+  `tests/test_manager.sh` - unit tests of the name rules (hostile names:
+  escapes, C1, RLO, bad UTF-8, device names), Rename's check, the folder
+  and sorting; `--selftest` under Wine 6.0 with sample files (two PNGs
+  get thumbnails, a broken and a 20000x20000 PNG get the icon; .txt, a
+  folder and an RLO name are not listed; renames, refusals, delete into
+  Wine's trash), picture `build/manager-shots/captures.png`. Wine cannot
+  make a symbolic link, so the link check runs only on Windows (CI's
+  native selftest, when the runner may make links). **Never run on
+  Windows/WHP:** all of it - the window's look, WIC on Windows, the
+  Recycle Bin, Open with Photos/VLC, Show in folder.
 - Large pages for guest RAM (`-mem-pages small|large|auto`, 2026-12-19,
   `src/core/mem_pages.c`; owner: an option, off by default). Linux/KVM:
   the RAM buffer 2 MB aligned + `MADV_HUGEPAGE` (THP; no privilege; THP

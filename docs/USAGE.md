@@ -187,7 +187,7 @@ snapshots, screenshots and recording, the update check. (The script-driven
 
 The main window (2026-12-19) has a toolbar (New, Import, Settings, Service,
 Snapshots (see "Disk snapshots" below), Start, Shut down, Stop, Reset, Screen, Screenshot, Record (Stop recording
-while it records), Log, Folder, Delete, Preferences;
+while it records), Captures (see "Screenshots and recording"), Log, Folder, Delete, Preferences;
 hover for a tip), the VM list with a tile per guest type and a state dot
 (green running, grey stopped, amber in between, red: vm.cfg has an error),
 and beside it a details pane with the selected VM's memory, CPUs,
@@ -748,6 +748,20 @@ while a recording runs and the saved file's name for 5 seconds. vslop-manager: *
 **Record** / **Stop recording** for the selected running VM (through its
 control pipe); its State column says "running, recording" and the status
 line shows the file. Scripts: the control port's commands below.
+
+**The Captures window** (vslop-manager's **Captures** button, the VM
+running or not) lists the selected VM's capture folder: its `.png`,
+`.jpg`/`.jpeg`, `.mp4` and `.avi` files with a thumbnail (pictures;
+recordings get an icon), kind, date and size, newest first (click a
+column to sort by it). **Open** (double-click, Enter) opens the file in
+Windows' program for it; **Rename** (F2) keeps the extension and refuses
+a name that is taken, a path, `..` or a device name such as `CON`;
+**Delete** (Del) asks, then moves the file to the Recycle Bin; **Show in
+folder** opens Explorer on it. Only plain files are listed: folders,
+links, other extensions and names with control or text-direction
+characters are not, and at most 10000 files are shown. Thumbnails are
+made by Windows' own picture codecs, for files up to 64 MB. Not yet run
+on Windows (Wine only).
 
 **Files.** Into the capture folder: `-capture-dir DIR` (`capture-dir =`
 in `-config`), else `screenshots` next to the `-config` file (vslop-manager's
