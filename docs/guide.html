@@ -418,6 +418,16 @@ net    = user</code></pre>
     <p>No firmware, no window: the console vslop was started from is the guest's serial console. Run on Linux/KVM;
       <strong>untested on Windows</strong>.</p>
 
+    <h2 id="usb">USB devices from the host, webcams too <span class="sub">webcams tested with a Linux guest</span></h2>
+    <p>A USB device plugged into the host goes to the guest through usbipd-win (<code>winget install usbipd</code>).
+      Once per device, as administrator: <code>usbipd list</code>, then <code>usbipd bind --busid 2-3</code>.
+      Then start the VM with it (two cameras: two <code>-usbdev</code>):</p>
+    <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -smp 2 -net user -hda D:\vm\ubuntu.vdi -usbdev 2-3 -usbdev 2-4</code></pre>
+    <p>Sticks, serial adapters and webcams (UVC, with their exposure and gain controls) work; USB speakers do
+      not. Webcams were run with two cameras in an Ubuntu guest, every frame arriving; <code>stat</code> on the
+      control port counts any packet dropped. At run time: <code>usb list</code>, <code>usb attach 2-3</code>,
+      <code>usb detach 2-3</code> on the control port. Details: docs/USAGE.md, "USB devices from the host".</p>
+
     <h2 id="share">Shared folders <span class="sub">works with Linux and Windows 11 guests</span></h2>
     <p>Like VirtualBox's shared folders: a folder on the host that the guest sees as its own drive or mount
       point. Files are not copied: the guest works on the host's files directly, and changes on either side
