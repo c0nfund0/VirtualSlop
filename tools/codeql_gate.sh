@@ -11,7 +11,8 @@
 # it analyses (GitHub's default setup runs on its own after a push), at most
 # --wait minutes (default 40); not analysed in time = failure (fail closed).
 # --ref: the branch whose alerts count (default refs/heads/bootstrap).
-# Needs gh and jq, GH_TOKEN with security-events: read, GITHUB_REPOSITORY;
+# Needs gh and jq, GH_TOKEN with security-events: read (and checks: read
+# for --sha), GITHUB_REPOSITORY;
 # CODEQL_LANGS (space-separated) overrides the language list.
 set -eu
 SHA= WAIT=40 REF=refs/heads/bootstrap
@@ -35,8 +36,11 @@ if [ -n "$SHA" ]; then
     echo "waiting for CodeQL on $SHA ($LANGS), at most $WAIT minutes"
     end=$(( $(date +%s) + WAIT * 60 ))
     while :; do
-        done_langs=$(gh api "repos/$R/code-scanning/analyses?sha=$SHA&per_page=100" \
-            --jq '[.[] | .category | sub("^/language:"; "")] | unique | join(" ")' 2>/dev/null || true)
+        # The commit's own "Analyze (LANG)" check runs, finished successfully
+        # (the analyses list cannot be filtered by commit; needs checks: read).
+        done_langs=$(gh api "repos/$R/commits/$SHA/check-runs?per_page=100" \
+            --jq '[.check_runs[] | select(.status == "completed" and .conclusion == "success")
+                   | .name | capture("^Analyze \\((?<l>[^)]+)\\)$").l] | unique | join(" ")' 2>/dev/null || true)
         missing=
         for l in $LANGS; do
             case " $done_langs " in *" $l "*) ;; *) missing="$missing $l" ;; esac
