@@ -1180,6 +1180,23 @@ Device status in one line each (Linux/KVM):
   Windows), the dialogs on Windows, the MSVC build of the manager with
   winhttp.lib. No `v0.1.0` tag exists (checked 2026-12-19, local and
   origin): 0.1.0 was a number only.
+- **Host USB devices over USB/IP (`-usbdev`, control port `usb`,
+  2026-12-19; docs/USB_PASSTHROUGH.md).** vslop is a USB/IP client
+  (`src/net/usbip.c`, `src/dev/usb_pass.c`); the xHCI got asynchronous
+  transfers for such devices (one TD in flight per endpoint, bulk and
+  interrupt both ways, Stop Endpoint's Stopped event and UNLINK),
+  hot-plug on ports 3-4 (USB 2) and 5-8 (USB 3). Tested:
+  `tests/test_usb_pass.sh` (the xHCI driven like a driver on the stub
+  machine against `tests/usbip_fake.py` with real sockets and threads,
+  ASan/UBSan, TSan where it runs: enumeration, mass storage read/write at
+  high speed and SuperSpeed, stall + Reset Endpoint, bulk echo, unlink by
+  Stop Endpoint, `usb list`, detach/attach at run time, snapshot refusal,
+  six hostile-server cases each ending in a clean detach);
+  `tests/test_usb_pass_linux.sh` (KVM: Alpine's xhci-pci + usb-storage
+  read both fake disks and write one); fuzz target `usbip` (120 s, 4.7 M
+  runs, clean). **Never run on Windows/WHP or against a real server:**
+  usbipd-win, a real device, the Windows build's `host_tcp_connect_wait()`,
+  the manager's USB page.
 
 Linux guests that load kernel modules crash intermittently on this
 development machine because of nested KVM under VirtualBox (QUESTIONS.md

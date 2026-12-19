@@ -129,6 +129,7 @@ SECURITY.md. Update the row and its STATE.md entry together.
 | Network: NAT, e1000e, virtio-net (default) | `test_net.sh` with both cards | Windows 11 e1000e 1.4-1.7 Gbit/s down; Ubuntu virtio_net | no host access by default (WP-A); NetKVM in a Windows guest |
 | Display: std VGA, virtio-gpu 2D, resize, built-in font | OVMF, Alpine virtio_gpu, resize; the SDL window only under SDL's dummy driver | Ubuntu desktop on virtio_gpu, resize via the control port; text renderer | the Windows window's resize/letterbox; viogpudo |
 | USB (xHCI tablet + keyboard) | OVMF, Linux | Ubuntu, Windows 11 | - |
+| Host USB devices over USB/IP (`-usbdev`, `usb attach/detach`) | `test_usb_pass.sh` (fake server, hostile servers), `test_usb_pass_linux.sh` (Alpine reads/writes two fake disks) | - | all of it: usbipd-win, real devices, the manager's USB page |
 | virtio-input, `-profile secure` | Alpine evdev; secure profile with OVMF | - | all of it; vioinput in a Windows guest |
 | TPM 2.0 + PPI (default with `-bios` + `-hda`: DISK.tpm; `-tpm none`) | unit, Linux `tpm_crb`/`tpm_ppi`, measured boot; the default file (`test_defaults_linux.sh`) | Windows 11: setup check, `Get-Tpm` ready, PPI 1.3 | tpm.msc "Clear TPM"; the default TPM file on WHP |
 | Shared folders (virtio-fs) | unit + escape suite; `test_virtiofs_linux.sh` written | Linux virtiofs; Windows viofs + WinFsp | `,reserve=` and the descriptor budget (WP-J) |
@@ -172,8 +173,8 @@ lists what adding a device touches.
 |---|---|
 | `src/core/` | `vm_crash` (the "crashed" state, `-on-crash`), `base` (helpers, RAM globals, `VSLOP_DEBUG` switches, platform contract `host_*`/`hv_*`), `log` (`vlog()`, `log_once()`: vslop's messages, `VSLOP_LOG`), `guest_mem` (the only guest-physical -> host pointer code; ring-field accessors `gpa_ld16`/`gm_ld32`), `bus` (port + MMIO ranges), `machine` (the device table `machine_devs[]`: register, reset, poll, exit-save; `machine_reset()`, BIOS dispatch, `machine_poll()`), `linux_boot` (`-kernel`), `kbd_layout` (`-kbd`, typing text, `i8042_register()`), `input` (where host keys and the pointer go: virtio-input, USB or PS/2), `profile` (`-profile secure`, `-virtio-input`), `term_filter`, `vslop_config` (`-config`), `options` (the command line, both programs: `opts_parse()`, one table with the help text), `mem_pages` (`-mem-pages`: the decision, sizes, `stat` line, explanations; the allocation is the platform's), `capture` (`-record`, `-capture-dir`, the capture folder), `snap_fmt` + `vslop_snap` + `vslop_snap_dev` (snapshot format, CPU section, save/load driver; device sections in `snap_sects[]`), `fd_budget` (host descriptors shared by virtio-fs and the NAT), `cpu_topo.h`/`cpu_pmu.h`/`cpu_nested.h` (CPUID/MSR policy, header-only), `vslop_core.h` (includes every interface) |
 | `src/bios/` | built-in BIOS: `regs` (real-mode registers, interrupt injection), `bios_video` (INT 10h, CRTC), `bios_kbd` (INT 09h/16h), `bios_mouse`, `bios_disk` (drives, INT 13h, El Torito), `bios_boot`, `bios_fast.S` |
-| `src/dev/` | one device each: `pic_pit` (PIC, PIT, port 61h), `cmos`, `i8042`, `uart` (COM1), `dev_pci`, `dev_ata`, `dev_ahci`, `dev_pm`, `dev_ioapic`, `dev_acpi`, `dev_smbios`, `dev_fwcfg`, `dev_fw` + `dev_pflash` (`-bios`, `-bios-vars`), `dev_vga`, `dev_display` (pixels for every display), `dev_e1000e`, `dev_virtio` (transport) + `dev_virtio_net` / `dev_virtio_blk` (`-hd-bus virtio`) / `dev_virtio_gpu` / `dev_virtiofs` / `dev_virtio_serial` / `dev_virtio_input`, `dev_xhci` + `usb_hid`, `dev_tpm` (+ `tpm_ppi.asl`), `dev_hda` (HD Audio, `-audio`) |
-| `src/net/` | `net_user` (the NAT behind either card), `net_nohost` |
+| `src/dev/` | one device each: `pic_pit` (PIC, PIT, port 61h), `cmos`, `i8042`, `uart` (COM1), `dev_pci`, `dev_ata`, `dev_ahci`, `dev_pm`, `dev_ioapic`, `dev_acpi`, `dev_smbios`, `dev_fwcfg`, `dev_fw` + `dev_pflash` (`-bios`, `-bios-vars`), `dev_vga`, `dev_display` (pixels for every display), `dev_e1000e`, `dev_virtio` (transport) + `dev_virtio_net` / `dev_virtio_blk` (`-hd-bus virtio`) / `dev_virtio_gpu` / `dev_virtiofs` / `dev_virtio_serial` / `dev_virtio_input`, `dev_xhci` + `usb_hid` + `usb_pass` (host USB devices over USB/IP), `dev_tpm` (+ `tpm_ppi.asl`), `dev_hda` (HD Audio, `-audio`) |
+| `src/net/` | `net_user` (the NAT behind either card), `net_nohost`, `usbip` (the USB/IP protocol, client side) |
 | `src/disk/` | `disk_vdi`, `disk_vbox` (VirtualBox images and `.vbox`), `disk_guard` (write failures -> pause, `-werror`, `-disk-reserve`, `-compact`), `drives` (`-drive`: extra disks and CDs, where each one goes), `disk_snap` + `disk_snap_ops` (disk snapshots: snapshots.cfg, `vslop -snapshot`), `vdi_diff` (differencing VDIs, merge) |
 | `src/ctl/` | `control` (control port), `ctl_options` (`-control`/`-serial` for the option table), `gdbstub`, `serial_tcp`, `agent` + `agent_proto` (guest agent, `-agent`), `vnc` (`-vnc`: RFB server, its own DES) |
 | `src/host/` | host contract per OS: `host_posix.c`/`host_win.c` (sockets, threads, random), `host_fs_posix.c`/`host_fs_win.c` (`-share`'s file system), `host_audio.c` (`-audio`'s sinks: WAV, ALSA, waveOut), `host_record` + `rec_avi` / `rec_mf_win` + `jpeg_enc` (screenshots, recording) |
@@ -341,6 +342,11 @@ test scripts get the same lists from `tests/srcs.sh`.
   `tests/test_fuzz_repro.sh` (+ `tests/fuzz/standalone_main.c`): every
   fuzz target on its reproducers and seeds with gcc + ASan/UBSan, in
   `make test`; `tests/whp_smoke.py` the WHP runner's boot check
+- `src/dev/usb_pass.c`, `src/net/usbip.c` - host USB devices over USB/IP
+  (`-usbdev`, control port `usb`; docs/USB_PASSTHROUGH.md);
+  `tests/test_usb_pass.sh` (+ `.c`, `tests/usbip_fake.py`: a fake USB/IP
+  server with fault modes), `tests/test_usb_pass_linux.sh`, fuzz target
+  `usbip`
 - `src/core/vslop_snap.c` - machine snapshots (`snapshot save/load` on the
   control port, Stage V): format, CPU state, Stage 2 devices;
   `src/core/vslop_snap_dev.c` - the later devices' sections and save-time

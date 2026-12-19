@@ -58,6 +58,34 @@ int host_recv_wait(intptr_t s, void *p, int n, int ms)
     k = recv((SOCKET)s, (char *)p, n, 0);
     return k > 0 ? k : 0;
 }
+/* net/usbip.h: a blocking TCP connection, made within ms (non-blocking
+ * connect() and select(), then back to blocking). */
+intptr_t host_tcp_connect_wait(uint32_t ip, uint16_t port, int ms)
+{
+    WSADATA w;
+    if (WSAStartup(MAKEWORD(2, 2), &w) != 0) return -1;   /* counted: fine to call again */
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return -1;
+    u_long nb = 1;
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(ip); a.sin_port = htons(port);
+    if (ioctlsocket(s, FIONBIO, &nb) != 0) { closesocket(s); return -1; }
+    if (connect(s, (struct sockaddr *)&a, sizeof a) != 0) {
+        fd_set wr, ex;
+        FD_ZERO(&wr); FD_ZERO(&ex);
+        FD_SET(s, &wr); FD_SET(s, &ex);
+        struct timeval tv = { ms / 1000, (ms % 1000) * 1000 };
+        if (WSAGetLastError() != WSAEWOULDBLOCK || select(0, NULL, &wr, &ex, &tv) != 1 || !FD_ISSET(s, &wr)) {
+            closesocket(s); return -1;
+        }
+    }
+    nb = 0;
+    if (ioctlsocket(s, FIONBIO, &nb) != 0) { closesocket(s); return -1; }
+    BOOL nd = TRUE;
+    setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&nd, sizeof nd);
+    return (intptr_t)s;
+}
 int host_send_all(intptr_t s, const void *p, size_t n)
 {
     const char *b = (const char *)p;

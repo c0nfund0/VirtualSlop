@@ -26,6 +26,7 @@
 #include "dev/dev_virtio_gpu.h"
 #include "dev/dev_virtio_blk.h"
 #include "dev/dev_hda.h"
+#include "dev/usb_pass.h"
 #include "dev/dev_virtiofs.h"
 #include "net/net_user.h"
 #include "ctl/agent.h"
@@ -176,6 +177,7 @@ const OptDef opts_machine[] = {
              "  -usb      USB 3 (xHCI) controller with a USB tablet and keyboard; in -keys,\n"
              "            \\U types on the USB keyboard, \\S back, \\pX,Y,B; moves the tablet\n"
              "            to X,Y (0-32767) with buttons B\n")),
+    OPT_H("-usbdev", usb_pass_option, USB_PASS_USAGE),
     OPT_H("-audio", hda_option, HDA_USAGE),
     OPT_H("-virtio-input", profile_option,
           WL("  -virtio-input  virtio keyboard and tablet (PCI 00:10.0, 00:11.0): used once\n"

@@ -50,6 +50,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
   differencing `.vdi` files in the VM's `Snapshots` folder, the list is
   the new `snapshots.cfg`, vm.cfg is not changed. Every operation is
   ordered to survive a crash; delete merges and checks free space first.
+- Host USB devices in the guest over USB/IP: `-usbdev ID` (or
+  `usbip:HOST[:PORT],busid=ID`, up to 4, vm.cfg `usbdev`), control port
+  `usb`, `usb list`, `usb attach ID`, `usb detach ID`. On Windows the
+  server is usbipd-win (`winget install usbipd`, then `usbipd bind
+  --busid ID` once as administrator). Control, bulk and interrupt
+  transfers, USB 2 and USB 3 devices, hot-plug; no isochronous transfers;
+  snapshots refused while a device is attached. The xHCI completes such
+  transfers asynchronously. docs/USB_PASSTHROUGH.md.
 - vslop-manager's new look: a toolbar with its own drawn icons, the VM list
   with a tile per guest type and a state dot, a details pane; Settings in
   pages (General, System, Display, Storage, Network, Shared folders,

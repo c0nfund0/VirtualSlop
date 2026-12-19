@@ -171,6 +171,7 @@ int host_local_send_all(intptr_t c, const void *p, size_t n) { (void)c; (void)p;
 void host_local_close(intptr_t c) { (void)c; }
 int host_recv_wait(intptr_t s, void *p, int n, int ms) { (void)s; (void)p; (void)n; (void)ms; return 0; }
 int host_send_all(intptr_t s, const void *p, size_t n) { (void)s; (void)p; (void)n; return 0; }
+intptr_t host_tcp_connect_wait(uint32_t ip, uint16_t port, int ms) { (void)ip; (void)port; (void)ms; return -1; }
 int host_thread(void (*fn)(void *), void *arg) { (void)fn; (void)arg; return 0; }
 int host_random(void *p, size_t n) { memset(p, 0xA5, n); return 1; }
 int host_addr_is_local(uint32_t ip) { (void)ip; return 0; }

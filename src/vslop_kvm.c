@@ -63,7 +63,9 @@
 /* One lock for all device state (src/plat.h: LOCK()). CPU 0's thread holds
  * it except while inside KVM_RUN; the other CPUs' threads take it to handle
  * an exit. Recursive, because machine_reset() and kbd_push() take it again. */
-static pthread_mutex_t g_mtx;
+/* recursive from the start: devices take it while they register (-usbdev's
+ * imports), before threads_setup() */
+static pthread_mutex_t g_mtx = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
 void plat_lock(void) { pthread_mutex_lock(&g_mtx); }
 void plat_unlock(void) { pthread_mutex_unlock(&g_mtx); }
 
@@ -1246,7 +1248,7 @@ static uint64_t wake_at;
 static void wake_arm(void)
 {
     uint64_t now = host_ns(), pit = timer_next_at(), at = wake_at;
-    if (at <= now) at = now + (now - port61_read_at < 1000000ULL ? 60000000ULL : net_active() ? 1000000ULL : 10000000ULL);
+    if (at <= now) at = now + (now - port61_read_at < 1000000ULL ? 60000000ULL : net_active() || usb_pass_active() ? 1000000ULL : 10000000ULL);
     if (pit && pit < at) at = pit > now ? pit : now + 1;
     if (at == wake_at) return;
     wake_at = at;
@@ -1834,7 +1836,7 @@ static void audio_start(void)
     }
 }
 
-/* Signals, the device lock, CPU 0's wake-up timer; then the control port
+/* Signals, CPU 0's wake-up timer (the device lock is ready from the start); then the control port
  * and COM1's listener. */
 static void threads_setup(void)
 {
@@ -1843,10 +1845,6 @@ static void threads_setup(void)
     sa.sa_handler = on_alarm;  /* no SA_RESTART: the point is to interrupt KVM_RUN */
     sigaction(SIGALRM, &sa, NULL);
     sigaction(SIGUSR1, &sa, NULL);   /* stops another CPU's thread */
-    pthread_mutexattr_t ma;
-    pthread_mutexattr_init(&ma);
-    pthread_mutexattr_settype(&ma, PTHREAD_MUTEX_RECURSIVE);
-    pthread_mutex_init(&g_mtx, &ma);
     struct sigevent sev;
     memset(&sev, 0, sizeof sev);
     sev.sigev_notify = SIGEV_THREAD_ID; sev.sigev_signo = SIGALRM;   /* to this thread (CPU 0) only */

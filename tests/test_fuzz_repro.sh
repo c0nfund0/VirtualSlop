@@ -29,6 +29,7 @@
 # fuzz-covers tpm: src/dev/dev_tpm.*
 # fuzz-covers bios: src/bios/* src/disk/disk_vdi.*
 # fuzz-covers snapshot: src/core/snap_fmt.*
+# fuzz-covers usbip: src/net/usbip.* src/dev/usb_pass.*
 set -e
 cd "$(dirname "$0")/.."
 . tests/srcs.sh
@@ -41,7 +42,7 @@ if ! echo 'int main(void){return 0;}' | $CC $SAN -x c -o $B/probe - 2>/dev/null;
 fi
 CF="-std=gnu11 -O1 -g -fno-omit-frame-pointer -Wno-unused-function -Wno-unused-parameter -Wno-unused-result $SAN -Isrc"
 
-ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi control gdb virtiofs virtio_gpu pflash snapshot virtio_net agent virtio_input virtio_blk hda config vnc update snaptree"
+ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi control gdb virtiofs virtio_gpu pflash snapshot virtio_net agent virtio_input virtio_blk hda config vnc update snaptree usbip"
 TARGETS=${*:-$ALL}
 
 # Each reproducer must name a target this script knows.
@@ -82,7 +83,7 @@ for t in $TARGETS; do
     BIN=$B/fuzz_$t
     case $t in
     vdi) $CC $CF -o $BIN tests/fuzz/fuzz_vdi.c $MAIN ;;
-    control|gdb|virtio_gpu|snapshot|virtio_net|agent|virtio_input|virtio_blk|hda|vnc)
+    control|gdb|virtio_gpu|snapshot|virtio_net|agent|virtio_input|virtio_blk|hda|vnc|usbip)
         $CC $CF -o $BIN tests/fuzz/fuzz_$t.c $MC $MAIN ;;
     virtiofs) $CC $CF -o $BIN tests/fuzz/fuzz_virtiofs.c $(objs_except src/dev/dev_virtiofs.c) $(objs_of $CTL_SRCS $HOST_FS_POSIX) $MAIN ;;
     pflash) $CC $CF -o $BIN tests/fuzz/fuzz_pflash.c "$(obj src/dev/dev_pflash.c)" $MAIN ;;

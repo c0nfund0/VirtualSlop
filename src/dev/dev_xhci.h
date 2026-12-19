@@ -15,7 +15,7 @@
  *   1000h  runtime registers, one interrupter (at 1020h)
  *   2000h  doorbells, one per slot (0 = command ring)
  * The tablet is on port 1 and the keyboard on port 2, both high speed;
- * the USB 3 ports stay empty.
+ * ports 3-4 and the USB 3 ports take host devices (-usbdev, usb_pass.h).
  *
  * What is modelled: command ring (Enable/Disable Slot, Address Device,
  * Configure Endpoint, Evaluate Context, Reset Endpoint, Stop Endpoint, Set TR
@@ -25,14 +25,19 @@
  * (segment table of up to 16 entries) with Command Completion, Transfer and
  * Port Status Change events, device and input contexts (32-byte) in guest
  * memory, port reset/enable/connect status changes, interrupts through MSI
- * (pci_add_msi()) or INTx. Not modelled: bulk and isochronous endpoints,
- * streams, scratchpad buffers, MSI-X, interrupt moderation, power
- * management, suspend/resume (PLS writes are accepted), the USB legacy
- * support capability (BIOS hand-off: there is no BIOS USB support).
+ * (pci_add_msi()) or INTx; for host devices (-usbdev, usb_pass.h) also bulk
+ * and interrupt OUT endpoints, completed asynchronously (one TD in flight
+ * per endpoint), hot-plug and Stop Endpoint's "Stopped" event. Not
+ * modelled: isochronous endpoints, streams, scratchpad buffers, MSI-X,
+ * interrupt moderation, power management, suspend/resume (PLS writes are
+ * accepted), the USB legacy support capability (BIOS hand-off: there is no
+ * BIOS USB support).
  *
- * Every transfer completes at once: when the guest rings a doorbell, or, for
- * an interrupt endpoint with nothing to report, when host input arrives
- * (xhci_input(), then xhci_poll() on the vCPU thread).
+ * For the tablet and keyboard every transfer completes at once: when the
+ * guest rings a doorbell, or, for an interrupt endpoint with nothing to
+ * report, when host input arrives (xhci_input(), then xhci_poll() on the
+ * vCPU thread). A host device's transfer completes when the USB/IP server
+ * answers (xhci_async_done(), then xhci_poll()).
  */
 #ifndef VSLOP_DEV_DEV_XHCI_H
 #define VSLOP_DEV_DEV_XHCI_H
@@ -81,6 +86,15 @@ int usb_kbd_active(void);
 int usb_kbd_take(uint16_t key);
 int usb_tablet_active(void);
 void xhci_wr32(uint32_t off, uint32_t v);
+/* Asynchronous devices (usb_pass.h; docs/USB_PASSTHROUGH.md). Any thread:
+ * a transfer handed to a device's submit() is done (wakes the vCPU; the
+ * xHCI collects it in xhci_poll()). */
+void xhci_async_done(void);
+/* Plug d into a free root port of its speed's kind (d->speed 4: USB 3
+ * ports 5-8, else USB 2 ports 3-4), or unplug it (on = 0). The port
+ * changes on the next xhci_poll(). Any thread. Returns the port index,
+ * -1 = no free port (on) or not plugged (off). */
+int xhci_plug(UsbDev *d, int on);
 void xhci_register(void);
 void snap_save_xhci(SnapBuf *out);
 int snap_load_xhci(SnapRd *r, int apply);

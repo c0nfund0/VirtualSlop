@@ -193,6 +193,10 @@ int host_sock_recvfrom(intptr_t s, void *p, int n, uint32_t *ip, uint16_t *port)
 }
 void host_sock_shutdown(intptr_t s) { (void)s; }
 void host_sock_close(intptr_t s) { (void)s; }
+/* control.h / net/usbip.h (the USB/IP client, src/dev/usb_pass.c): no server here */
+intptr_t host_tcp_connect_wait(uint32_t ip, uint16_t port, int ms) { (void)ip; (void)port; (void)ms; return -1; }
+int host_recv_wait(intptr_t s, void *p, int n, int ms) { (void)s; (void)p; (void)n; (void)ms; return 0; }
+int host_send_all(intptr_t s, const void *p, size_t n) { (void)s; (void)p; (void)n; return 0; }
 int host_sock_poll(const intptr_t *s, const uint8_t *want, uint8_t *got, int n)
 {
     (void)s;

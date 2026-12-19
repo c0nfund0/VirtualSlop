@@ -23,6 +23,26 @@
 #ifndef VSLOP_DEV_USB_HID_H
 #define VSLOP_DEV_USB_HID_H
 #include "core/base.h"
+
+/* An asynchronous transfer (usb_pass.h: a device on the other end of a
+ * USB/IP connection). The xHCI fills the request and hands it to the
+ * device's submit(); from then until `done` is set the device owns it,
+ * buffer included. The device sets status and actual, then done (with
+ * ATOM_XCHG) and calls xhci_async_done(); the xHCI collects it on the vCPU
+ * thread. */
+enum { USB_XS_OK, USB_XS_STALL, USB_XS_ERROR, USB_XS_CANCELLED, USB_XS_GONE };
+enum { USB_XT_CONTROL, USB_XT_BULK, USB_XT_INT };
+typedef struct UsbXfer {
+    int ep, in, type;              /* endpoint number 0-15, direction, USB_XT_* */
+    uint8_t setup[8];              /* control: the setup packet */
+    uint8_t *buf;                  /* len bytes: OUT data, or room for IN data */
+    uint32_t len;
+    uint32_t interval;             /* the endpoint context's interval field */
+    int status;                    /* USB_XS_*: set by the device */
+    uint32_t actual;               /* bytes transferred */
+    volatile atom_t done;
+} UsbXfer;
+
 typedef struct UsbDev {
     const char *name;
     uint8_t speed;                 /* xHCI port speed ID: 1 full, 2 low, 3 high */
@@ -34,6 +54,12 @@ typedef struct UsbDev {
      * -1 if there is nothing to send (NAK). */
     int (*int_in)(struct UsbDev *d, int ep, uint8_t *buf, int max);
     void (*reset)(struct UsbDev *d);   /* bus reset */
+    /* Asynchronous devices only (NULL for the tablet and keyboard): every
+     * transfer goes through submit(), which takes x (1) or refuses it (0:
+     * the xHCI completes it with an error). cancel(): the xHCI no longer
+     * wants x's result; x still completes (done) before it is reused. */
+    int (*submit)(struct UsbDev *d, UsbXfer *x);
+    void (*cancel)(struct UsbDev *d, UsbXfer *x);
 } UsbDev;
 
 #define USB_REPQ 32

@@ -41,6 +41,8 @@
 #include "net/net_user.h"
 #include "dev/usb_hid.h"
 #include "dev/dev_xhci.h"
+#include "net/usbip.h"
+#include "dev/usb_pass.h"
 #include "dev/dev_virtio.h"
 #include "dev/dev_virtiofs.h"
 #include "dev/dev_virtio_gpu.h"

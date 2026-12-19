@@ -284,6 +284,8 @@ test: all
 	./tests/test_ahci.sh
 	./tests/test_ahci_worker.sh
 	./tests/test_usb.sh
+	./tests/test_usb_pass.sh
+	./tests/test_usb_pass_linux.sh
 	./tests/test_power_button.sh
 	./tests/test_crash_linux.sh
 	./tests/test_defaults_linux.sh
