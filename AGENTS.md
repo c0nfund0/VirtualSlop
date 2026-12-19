@@ -138,6 +138,7 @@ SECURITY.md. Update the row and its STATE.md entry together.
 | Process sandbox (always on; no `-sandbox` since 2026-12-19) | `test_sandbox.sh` (incl. `-sandbox` refused, old `sandbox =` ignored, `SANDBOX_DEBUG` log mode), whole suite with it on | Linux `-kernel`, Ubuntu desktop; probe refused | `-service`, `-attach`, close dialog/tray, "Open received files", Windows guests |
 | Build hardening, version | `test_hardening.sh` | hardened MinGW vslop.exe boots Linux | the MSVC flags (not compiled yet) |
 | HD Audio (`-audio`) | Alpine `snd-hda-intel` plays two tones, WAV checked (`test_hda_linux.sh`); ALSA host sink into PulseAudio | - | all of it: waveOut, Windows' HD Audio driver, MSVC build |
+| Large pages for guest RAM (`-mem-pages`, off by default) | THP: `test_mem_pages_linux.sh` (huge pages counted in `stat`), unit test; `tools/memlat` | - | all of it: the privilege, `MEM_LARGE_PAGES` mapped by WHP, 2 MB SLAT (memlat), the dialog, manager checkbox |
 
 Known gaps: with `-noapic` the PCI devices get no interrupts (the built-in
 BIOS does not route PIRQs). Linux guests that load kernel modules crash
@@ -162,7 +163,7 @@ lists what adding a device touches.
 
 | Folder | Modules |
 |---|---|
-| `src/core/` | `vm_crash` (the "crashed" state, `-on-crash`), `base` (helpers, RAM globals, `VSLOP_DEBUG` switches, platform contract `host_*`/`hv_*`), `log` (`vlog()`, `log_once()`: vslop's messages, `VSLOP_LOG`), `guest_mem` (the only guest-physical -> host pointer code; ring-field accessors `gpa_ld16`/`gm_ld32`), `bus` (port + MMIO ranges), `machine` (the device table `machine_devs[]`: register, reset, poll, exit-save; `machine_reset()`, BIOS dispatch, `machine_poll()`), `linux_boot` (`-kernel`), `kbd_layout` (`-kbd`, typing text, `i8042_register()`), `input` (where host keys and the pointer go: virtio-input, USB or PS/2), `profile` (`-profile secure`, `-virtio-input`), `term_filter`, `vslop_config` (`-config`), `options` (the command line, both programs: `opts_parse()`, one table with the help text), `snap_fmt` + `vslop_snap` + `vslop_snap_dev` (snapshot format, CPU section, save/load driver; device sections in `snap_sects[]`), `fd_budget` (host descriptors shared by virtio-fs and the NAT), `cpu_topo.h`/`cpu_pmu.h`/`cpu_nested.h` (CPUID/MSR policy, header-only), `vslop_core.h` (includes every interface) |
+| `src/core/` | `vm_crash` (the "crashed" state, `-on-crash`), `base` (helpers, RAM globals, `VSLOP_DEBUG` switches, platform contract `host_*`/`hv_*`), `log` (`vlog()`, `log_once()`: vslop's messages, `VSLOP_LOG`), `guest_mem` (the only guest-physical -> host pointer code; ring-field accessors `gpa_ld16`/`gm_ld32`), `bus` (port + MMIO ranges), `machine` (the device table `machine_devs[]`: register, reset, poll, exit-save; `machine_reset()`, BIOS dispatch, `machine_poll()`), `linux_boot` (`-kernel`), `kbd_layout` (`-kbd`, typing text, `i8042_register()`), `input` (where host keys and the pointer go: virtio-input, USB or PS/2), `profile` (`-profile secure`, `-virtio-input`), `term_filter`, `vslop_config` (`-config`), `options` (the command line, both programs: `opts_parse()`, one table with the help text), `mem_pages` (`-mem-pages`: the decision, sizes, `stat` line, explanations; the allocation is the platform's), `snap_fmt` + `vslop_snap` + `vslop_snap_dev` (snapshot format, CPU section, save/load driver; device sections in `snap_sects[]`), `fd_budget` (host descriptors shared by virtio-fs and the NAT), `cpu_topo.h`/`cpu_pmu.h`/`cpu_nested.h` (CPUID/MSR policy, header-only), `vslop_core.h` (includes every interface) |
 | `src/bios/` | built-in BIOS: `regs` (real-mode registers, interrupt injection), `bios_video` (INT 10h, CRTC), `bios_kbd` (INT 09h/16h), `bios_mouse`, `bios_disk` (drives, INT 13h, El Torito), `bios_boot`, `bios_fast.S` |
 | `src/dev/` | one device each: `pic_pit` (PIC, PIT, port 61h), `cmos`, `i8042`, `uart` (COM1), `dev_pci`, `dev_ata`, `dev_ahci`, `dev_pm`, `dev_ioapic`, `dev_acpi`, `dev_smbios`, `dev_fwcfg`, `dev_fw` + `dev_pflash` (`-bios`, `-bios-vars`), `dev_vga`, `dev_display` (pixels for every display), `dev_e1000e`, `dev_virtio` (transport) + `dev_virtio_net` / `dev_virtio_blk` (`-hd-bus virtio`) / `dev_virtio_gpu` / `dev_virtiofs` / `dev_virtio_serial` / `dev_virtio_input`, `dev_xhci` + `usb_hid`, `dev_tpm` (+ `tpm_ppi.asl`), `dev_hda` (HD Audio, `-audio`) |
 | `src/net/` | `net_user` (the NAT behind either card), `net_nohost` |
@@ -250,6 +251,10 @@ test scripts get the same lists from `tests/srcs.sh`.
 - `src/core/cpu_nested.h` - `-nested`: CPUID VMX/SVM filter and VMX/SVM MSR
   names, shared by both platform files; `tests/test_nested.sh` (+ `.c`);
   `tools/nested_check.sh` runs inside a guest
+- `src/core/mem_pages.c` - `-mem-pages` (large pages for guest RAM;
+  the allocation itself is in each platform file); `tests/test_mem_pages.sh`
+  (+ `.c`), `tests/test_mem_pages_linux.sh`; `tools/memlat/` - the memory
+  latency benchmark (`make memlat`) that shows whether translation costs
 - `src/net/net_nohost.c` - `-net user,nohost`; `tests/test_nohost.sh` (+ `.c`)
 - `tools/vslop_mgr.py` - host-side instance manager (start/stop vslop
   builds for a client in a guest); `tools/vslop_mgrctl.py` its client;

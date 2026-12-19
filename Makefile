@@ -225,6 +225,15 @@ $(B)/vslop-agent: $(AGENT_SRCS) src/ctl/agent_proto.h src/version.h $(VER_STAMP)
 $(B)/vslop-agent.exe: $(AGENT_SRCS) src/ctl/agent_proto.h src/version.h $(VER_STAMP) | $(B)
 	$(MINGW) $(CFLAGS) $(MHARDEN_CF) $(VERSION_CF) -s -Isrc -municode -mwindows -o $@ $(AGENT_SRCS) $(MHARDEN_LD) -lole32 -luuid -lshell32
 
+# tools/memlat: memory latency by pointer chasing (tools/memlat/README.md),
+# for the host and for guests (static: runs from a test initramfs). Not in
+# `all`: `make memlat`.
+memlat: $(B)/memlat $(if $(shell command -v $(MINGW) 2>/dev/null),$(B)/memlat.exe)
+$(B)/memlat: tools/memlat/memlat.c | $(B)
+	$(CC) -O2 -Wall -Wextra -static -o $@ $<
+$(B)/memlat.exe: tools/memlat/memlat.c | $(B)
+	$(MINGW) -O2 -Wall -Wextra -static -o $@ $<
+
 # for tests/test_display.sh: the SDL2 compiler flags, then the libraries
 sdl-flags:
 	@$(if $(SDL_CFLAGS),echo "$(SDL_CFLAGS)"; echo "$(SDL_LIBS)",true)
@@ -290,6 +299,7 @@ test: all
 	./tests/test_snapshot_linux.sh
 	./tests/test_gdb.sh
 	./tests/test_nested.sh
+	./tests/test_mem_pages.sh
 	./tests/test_pmu.sh
 	./tests/test_topo.sh
 	./tests/test_xhci.sh
@@ -311,6 +321,7 @@ test: all
 	./tests/test_virtio_gpu_resize_linux.sh
 	./tests/test_virtio_input_linux.sh
 	./tests/test_hda_linux.sh
+	./tests/test_mem_pages_linux.sh
 
 # Only the tests that cover what changed (tools/test_changed.py says how it
 # chooses); it runs `make` first.

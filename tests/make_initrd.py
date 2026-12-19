@@ -8,7 +8,7 @@ The result boots to a shell on the serial console. It is written as a cpio
 archive by hand so that the /dev/console device node can be included without
 being root. BusyBox must be statically linked (Debian/Ubuntu: busybox-static).
 NAME=FILE arguments add files, e.g. lib/modules/usbcore.ko=path/to/usbcore.ko
-(their directories are created).
+(their directories are created; executable files stay executable).
 """
 import gzip, os, shutil, sys
 
@@ -58,7 +58,8 @@ def main():
             if d not in dirs and d not in ("bin", "dev", "proc", "sys", "tmp"):
                 dirs.add(d)
                 a += entry(d, 0o040755)
-        a += entry(name, 0o100644, open(path, "rb").read())
+        mode = 0o100755 if os.access(path, os.X_OK) else 0o100644   # programs stay runnable
+        a += entry(name, mode, open(path, "rb").read())
     a += entry("TRAILER!!!", 0)
     a += b"\0" * (-len(a) % 512)
     with gzip.open(sys.argv[1], "wb", 6) as f:

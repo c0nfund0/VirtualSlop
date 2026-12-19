@@ -161,6 +161,12 @@ int main(void)
     CHECK(dies("-net", "tap"));
     CHECK(dies("-serial", "com9"));
     CHECK(!dies("-net", "user"));
+    /* -mem-pages: small by default (owner, 2026-12-19), large/auto by request */
+    CHECK(g_mem_pages == MP_SMALL);
+    CHECK(parse("-mem-pages", "large", "-fda", "x", (char *)NULL) == -1 && g_mem_pages == MP_LARGE);
+    CHECK(parse("--mem-pages", "auto", "-fda", "x", (char *)NULL) == -1 && g_mem_pages == MP_AUTO);
+    CHECK(parse("-mem-pages", "small", "-fda", "x", (char *)NULL) == -1 && g_mem_pages == MP_SMALL);
+    CHECK(dies("-mem-pages", "huge"));
     /* -sandbox is gone (the sandbox is always on): refused, either value */
     CHECK(dies("-sandbox", "off"));
     CHECK(dies("-sandbox", "on"));
@@ -184,7 +190,8 @@ int main(void)
                         : !strcmp(o->key, "control") ? "5555" : !strcmp(o->key, "serial") ? "tcp:5556"
                         : !strcmp(o->key, "share") ? "tag=." : !strcmp(o->key, "agent-clip") ? "both"
                         : !strcmp(o->key, "agent-files") ? "both" : !strcmp(o->key, "smp") ? "1"
-                        : !strcmp(o->key, "disk-reserve") ? "0" : !strcmp(o->key, "audio") ? "none" : "1";
+                        : !strcmp(o->key, "disk-reserve") ? "0" : !strcmp(o->key, "audio") ? "none"
+                        : !strcmp(o->key, "mem-pages") ? "small" : "1";
         plat_calls = 0;
         int r = val ? parse(opt, val, "-fda", "x", (char *)NULL) : parse(opt, "-fda", "x", (char *)NULL);
         if (platform) CHECK(r == 1 && plat_calls == 1);

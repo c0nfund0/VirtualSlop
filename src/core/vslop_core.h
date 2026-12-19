@@ -69,5 +69,6 @@
 #include "core/cpu_topo.h"
 #include "core/vslop_config.h"
 #include "core/sandbox.h"
+#include "core/mem_pages.h"
 #include "core/options.h"
 #endif

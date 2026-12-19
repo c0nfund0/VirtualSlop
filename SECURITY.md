@@ -1110,6 +1110,39 @@ reached its desktop and powered off; the escape probe's
 program start was refused with ERROR_CHILD_PROCESS_BLOCKED (367) and its
 executable memory with ERROR_DYNAMIC_CODE_BLOCKED (1655).
 
+## Large pages for guest memory (-mem-pages, 2026-12-19)
+
+Off by default (`-mem-pages small`); `large` or `auto` asks for it
+(docs/USAGE.md "Large pages for guest memory").
+
+- **Windows: SeLockMemoryPrivilege.** `VirtualAlloc(MEM_LARGE_PAGES)`
+  needs the "Lock pages in memory" right, which an administrator grants to
+  an account (secpol.msc). vslop never elevates and does not need
+  administrator rights; when the account holds the right, vslop enables it
+  in its token for the one allocation of guest RAM (in `host_setup()`,
+  before the devices, the control port and the sandbox), then removes it
+  from the token (`SE_PRIVILEGE_REMOVED`, not merely disabled) whatever
+  the result, so a guest that escaped into the process cannot use it. The
+  sandbox's privilege removal afterwards finds it gone already. Without
+  `-mem-pages`, vslop does not touch the right (an account that holds it
+  keeps it in the token until the sandbox removes every privilege). What
+  granting the right means for the owner: any program that account runs
+  can lock memory, i.e. take physical RAM that Windows cannot page out;
+  that is a resource risk for the machine, not a way to more privileges.
+- **Locked memory.** Large pages are locked: the VM's whole RAM is taken
+  at start and stays resident, never written to the page file. A large
+  `-m` with large pages can starve the host of memory in a way normal
+  pages (which Windows can page out) cannot; the size is still the
+  owner's `-m`, not the guest's choice. A guest's memory never reaching
+  the page file is, if anything, better for its secrets.
+- **Linux: transparent huge pages.** `madvise(MADV_HUGEPAGE)` on the RAM
+  buffer, no privilege; the seccomp list already allows `madvise` (the
+  call is made before the sandbox anyway). `stat` reads `/proc/self/smaps`
+  through a descriptor opened before the sandbox (Landlock gets no new
+  path).
+- **Guest-visible:** nothing. The guest sees the same RAM; the page size
+  is the host's and the hypervisor's business.
+
 ## Sound: the HD Audio controller (-audio, 2026-12-19)
 
 `src/dev/dev_hda.c` is an emulated DMA device: the guest gives it guest-

@@ -15,6 +15,7 @@
 #include "disk/disk_guard.h"
 #include "core/vm_crash.h"
 #include "core/sandbox.h"
+#include "core/mem_pages.h"
 #include "dev/dev_pm.h"
 #include "dev/dev_ioapic.h"
 #include "dev/dev_vga.h"
@@ -679,6 +680,7 @@ static void ctl_cmd_stat(CtlConn *c)
               g_usb ? (usb_tablet_active() ? "read by the guest" : "idle") : "none");
     { char gs[320]; vgpu_stat(gs, sizeof gs); if (g_vga_virtio) co_printf(&o, "%s\n", gs); }
     if (g_vinput) { char vs[256]; vin_stat(vs, sizeof vs); co_printf(&o, "%s\n", vs); }
+    { char ms[400]; mem_pages_stat(ms, sizeof ms, (uint64_t)ram_size + ram_high); co_printf(&o, "%s\n", ms); }
     co_printf(&o, "sandbox: %s\n", sandbox_status());
     if (!ctl_cpu0_call(CTL_REQ_STAT, &o)) co_printf(&o, "cpu 0: did not answer within %d ms\n", CTL_WAIT_MS);
     ctl_data(c, &o, "text");

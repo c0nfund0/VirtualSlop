@@ -10,6 +10,7 @@
 #include "core/vm_crash.h"
 #include "core/sandbox.h"
 #include "core/profile.h"
+#include "core/mem_pages.h"
 #include "core/vslop_snap.h"
 #include "bios/bios_disk.h"
 #include "disk/disk_vdi.h"
@@ -36,6 +37,7 @@ VmOpts vm_opts;
 
 static int opt_m(const char *v) { ram_set_mb(strtoull(v, NULL, 10)); vm_opts.ram_given = 1; return 1; }
 static int opt_smp(const char *v) { g_ncpu = atoi(v); return g_ncpu >= 1 && g_ncpu <= 64; }
+static int opt_mem_pages(const char *v) { return mem_pages_option(v); }
 static int opt_uuid(const char *v) { return smbios_uuid_parse(v, g_uuid); }
 static int opt_net(const char *v) { return net_option(v); }
 static int opt_kbd(const char *v)
@@ -105,6 +107,16 @@ const OptDef opts_machine[] = {
           "  -noapic   no local or I/O APIC: interrupts through the PIC only\n"),
     OPT_V("-smp", opt_smp, "-smp must be between 1 and 64",
           "  -smp N    N virtual CPUs (default 1; needs the APIC)\n"),
+    OPT_V("-mem-pages", opt_mem_pages, "-mem-pages: small, large or auto",
+          WL("  -mem-pages small|large|auto  guest RAM in large (2 MB) pages, for big working\n"
+             "            sets (fewer TLB misses). Needs the Windows right \"Lock pages in memory\"\n"
+             "            (granted once by an administrator; vslop says how); the RAM is locked\n"
+             "            (never paged out). small: normal pages (default); large: refuse to\n"
+             "            start without (the window asks); auto: large when it can, else normal\n",
+             "  -mem-pages small|large|auto  guest RAM in transparent huge pages (2 MB), for\n"
+             "            big working sets; no privilege, needs THP madvise or always on the\n"
+             "            host. small: normal pages (default); large: refuse to start where THP is\n"
+             "            off; auto: huge pages when it can, else normal with a note\n")),
     OPT_H(nested_option,                            /* -nested [on|off] */
           WL("  -nested [on|off]  nested virtualization: the guest gets VT-x or AMD-V and can run\n"
              "            its own hypervisor (Hyper-V, WSL2, KVM). On by default; off with -noapic,\n"
