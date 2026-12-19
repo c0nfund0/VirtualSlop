@@ -261,13 +261,13 @@ is made, in [docs/RELEASING.md](RELEASING.md).
 **Defaults (changed 2026-12-19):** what a VM gets without asking, and how
 to turn each off.
 
-- **Nested virtualization is on**: the guest sees VT-x / AMD-V and can run
-  its own hypervisor (Hyper-V, WSL2, KVM). `-nested off` (config `nested =
-  off`) turns it off. vslop turns it off by itself, with a one-line note,
-  where it cannot work: `-noapic`, `-profile secure`, a Windows that
-  refuses it, a Linux host whose `kvm_intel`/`kvm_amd` has `nested=0`.
-  While the guest has VMX/SVM switched on (a hypervisor runs in it), the
-  control port's `snapshot save` is refused.
+- **Nested virtualization stays off** unless asked for: `-nested` (config
+  `nested = on`; vslop-manager: Settings, "Nested virtualization") gives
+  the guest VT-x / AMD-V so it can run its own hypervisor (Hyper-V, WSL2,
+  KVM). Not on by default because a Windows 11 guest that sees VT-x/AMD-V
+  turns on VBS / Memory integrity by itself, which runs Hyper-V inside the
+  guest: slower, and `snapshot save` is refused while the guest has
+  VMX/SVM switched on.
 - **The guest agent's port is on** (virtio-serial, PCI 00:06.0: clipboard
   and files with `vslop-agent` in the guest). `-agent off` (or `-noagent`;
   config `agent = off`). Not with `-profile secure` unless `-agent`.
@@ -321,7 +321,7 @@ to turn each off.
 | `-smp`     | Number of virtual CPUs (needs the APIC; default 1) |
 | `-mem-pages small\|large\|auto` | Guest RAM in large (2 MB) host pages; **off by default** (`small`). Meant for guests that work through a lot of memory (fewer TLB misses, shorter nested page walks); the gain is not measured yet (`tools/memlat` measures it). `large`: Windows needs the "Lock pages in memory" right, Linux transparent huge pages (see "Large pages for guest memory" below); when they cannot be had vslop explains why and what to do, then stops (in the Windows window it asks whether to continue with normal pages). `auto`: large when possible, otherwise normal pages with a one-line note. `stat` has a `memory:` line. Config `mem-pages`, manager Settings "Large RAM pages" |
 | `-noapic`  | No local or I/O APIC, no ACPI tables: the 8259 PIC only. PCI devices interrupt through it (IRQ 10 and 11, level-triggered; the built-in BIOS routes them and leaves a `$PIR` table) |
-| `-nested [on\|off]` | Nested virtualization, **on by default since 2026-12-19**; works on Windows with an AMD processor and a Linux guest (2026-12-17; Intel not tried), and on a KVM host with `nested=1`. The guest gets VT-x or AMD-V and can run its own hypervisor (KVM in a Linux guest; Hyper-V, WSL2 or VBS in a Windows guest). Windows: Intel on Windows 10+, AMD on Windows 11 / Server 2022+; needs the APIC. Linux: the host's `kvm_intel`/`kvm_amd` must have `nested=1`. Where it cannot work it is off with a note (`-noapic`, `-profile secure`, a refusing host); an explicit `-nested` there is an error. `-nested off`: the guest sees no VT-x/AMD-V. `snapshot save` is refused while the guest has VMX/SVM on. `tools/nested_check.sh` checks from inside the guest |
+| `-nested [on\|off]` | Nested virtualization, **off by default** (only when asked for: `-nested`, `-nested on`, config `nested = on`); works on Windows with an AMD processor and a Linux guest (2026-12-17; Intel not tried), and on a KVM host with `nested=1`. The guest gets VT-x or AMD-V and can run its own hypervisor (KVM in a Linux guest; Hyper-V, WSL2 or VBS in a Windows guest). Windows: Intel on Windows 10+, AMD on Windows 11 / Server 2022+; needs the APIC. Linux: the host's `kvm_intel`/`kvm_amd` must have `nested=1`. `-nested` is an error with `-noapic` or `-profile secure` and on a Windows that refuses it; on a KVM host with `nested=0` the guest runs without it and a note says why. `-nested off` is accepted (the default). A Windows 11 guest that sees VT-x/AMD-V turns on VBS / Memory integrity by itself (Hyper-V in the guest: slower). `snapshot save` is refused while the guest has VMX/SVM on. `tools/nested_check.sh` checks from inside the guest |
 | `-control [ADDR:]PORT[,token=SECRET]` | Control port: another program types, clicks, takes screenshots, pauses the machine and reads registers and memory over TCP (see "Remote control" below). Off by default |
 | `-control pipe:NAME[,token=SECRET]` | The same on a local pipe only this user can open: Windows `\\.\pipe\vslop-NAME`, Linux the socket `$XDG_RUNTIME_DIR/vslop-NAME` (NAME with a `/`: that path); no token needed. May be given besides a TCP port; one session at a time over both |
 | `-snapdir DIR` | Where the control port's `snapshot save NAME` / `snapshot load NAME` keep their files (see "Remote control" below); default the working folder. NAME is always a bare file name, never a path |

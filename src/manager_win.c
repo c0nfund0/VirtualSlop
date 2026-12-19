@@ -1965,7 +1965,7 @@ static int selftest(const wchar_t *libarg)
     ST(v->ram_mb == 8192 && v->cpus == 2 && v->usb && !strcmp(v->net, "user") && !strcmp(v->tpm, "tpm.state") &&
        !strcmp(v->hda, "disk.img") && !strcmp(v->bios, g_set.ovmf) && !strcmp(v->cdrom, "C:\\iso\\Win 11 \"23H2\".iso") &&
        !strcmp(v->boot, "dc") && !strcmp(v->os, "windows11"), "Windows 11 preset read back");
-    ST(v->nested && mgr_other_get(v, "rtc") && !strcmp(mgr_other_get(v, "rtc"), "local"), "Windows 11 preset: nested on (default), rtc = local");
+    ST(!v->nested && mgr_other_get(v, "rtc") && !strcmp(mgr_other_get(v, "rtc"), "local"), "Windows 11 preset: nested off (default), rtc = local");
 
     /* 3. every setting through save and load */
     MgrVm want = *v;
@@ -2166,8 +2166,7 @@ static int selftest(const wchar_t *libarg)
            "settings dialog: hard disk controller = default");
         ST(SendDlgItemMessageW(sd, IDC_ONCRASH, CB_GETCURSEL, 0, 0) == 0 && SendDlgItemMessageW(sd, IDC_ONCRASH, CB_GETCOUNT, 0, 0) == 3 &&
            !IsDlgButtonChecked(sd, IDC_VINPUT) && !IsDlgButtonChecked(sd, IDC_AUDIO), "settings dialog: on a crash = default, no virtio-input, no sound");
-        ST(IsDlgButtonChecked(sd, IDC_NESTED) && IsDlgButtonChecked(sd, IDC_TPM), "settings dialog: nested virtualization and the TPM on");
-        CheckDlgButton(sd, IDC_NESTED, BST_UNCHECKED);   /* off: written as nested = off */
+        ST(IsDlgButtonChecked(sd, IDC_NESTED) && IsDlgButtonChecked(sd, IDC_TPM), "settings dialog: nested virtualization (saved on above) and the TPM on");
         SendDlgItemMessageW(sd, IDC_ONCRASH, CB_SETCURSEL, 2, 0);
         CheckDlgButton(sd, IDC_VINPUT, BST_CHECKED);
         CheckDlgButton(sd, IDC_AUDIO, BST_CHECKED);
@@ -2186,7 +2185,7 @@ static int selftest(const wchar_t *libarg)
         i1 = find_vm(name1);
         const MgrVm *sv = i1 >= 0 ? &g_vms[i1].vm : NULL;
         ST(sv && !strcmp(mgr_other_get(sv, "display"), "none") && !strcmp(mgr_other_get(sv, "uuid"), u) &&
-           !mgr_other_get(sv, "guest-tools") && !strcmp(mgr_other_get(sv, "vga"), "virtio") && !sv->nested && !strcmp(sv->kbd, "fi"),
+           !mgr_other_get(sv, "guest-tools") && !strcmp(mgr_other_get(sv, "vga"), "virtio") && sv->nested && !strcmp(sv->kbd, "fi"),
            "settings saved: display none, the new UUID, no guest tools, vga virtio, the rest kept");
         ST(sv && mgr_other_get(sv, "close") && !strcmp(mgr_other_get(sv, "close"), "background"), "settings saved: close = background");
         ST(sv && mgr_other_get(sv, "hd-bus") && !strcmp(mgr_other_get(sv, "hd-bus"), "virtio"), "settings saved: hd-bus = virtio");
@@ -2197,7 +2196,7 @@ static int selftest(const wchar_t *libarg)
             ST(sv && mgr_other_get(sv, "virtio-input") && !*mgr_other_get(sv, "virtio-input") && mgr_vm_write(sv, cb, sizeof cb, e2, sizeof e2) &&
                strstr(cb, "\nvirtio-input\n") && strstr(cb, "\non-crash = exit\n"), "settings saved: virtio-input as a flag in vm.cfg");
             ST(sv && mgr_other_get(sv, "audio") && !*mgr_other_get(sv, "audio") && strstr(cb, "\naudio\n"), "settings saved: sound as a flag in vm.cfg");
-            ST(sv && strstr(cb, "\nnested = off\n") && strstr(cb, "\nrtc = local\n"), "settings saved: nested = off, rtc = local kept");
+            ST(sv && strstr(cb, "\nnested = on\n") && strstr(cb, "\nrtc = local\n"), "settings saved: nested = on, rtc = local kept");
         }
         sd = NULL;
     }

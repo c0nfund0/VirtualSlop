@@ -368,7 +368,7 @@ def run_cases(addr, tok, port):
          '"-werror", "report"' in d and '"-disk-reserve", "500"' in d and '"-close", "background"' in d and '"-on-crash", "exit"' in d and '"-sandbox"' not in d and '"-hd-bus", "virtio"' in d and
          '"-audio", "wav:%s"' % os.path.join(B, "disks", "t6.wav") in d,
          "t6 got the real share paths, -nested, -kbd, -rtc, -vga, -uuid, -guest-tools, -bios-vars, -display, -attach, -werror, -disk-reserve, -close, -on-crash, no -sandbox, -hd-bus and -audio: %r" % d[-800:])
-    # the defaults of 2026-12-19: -nested off, -agent off, -tpm none pass; the
+    # -nested on|off, -agent off, -tpm none pass (2026-12-19); the
     # default TPM (-bios + -hda, no -tpm) is checked like a -tpm FILE: allowed
     # next to a disk in --disks (nothing added), "-tpm none" where not allowed
     c.cmd("kill t6")

@@ -83,7 +83,7 @@ int profile_check(int argc, char **argv, char *err, size_t errn)
         else if (!strcmp(a, "-usb")) REFUSE("-usb: no USB controller (the keyboard and tablet are virtio-input)");
         else if (!strcmp(a, "-ide")) REFUSE("-ide: no IDE controller (CD-ROMs are on AHCI)");
         else if (!strcmp(a, "-fda")) REFUSE("-fda: no floppy (the profile boots UEFI firmware)");
-        else if (!strcmp(a, "-nested") && strcmp(v, "off"))   /* on by default: the profile turns it off (options.c) */
+        else if (!strcmp(a, "-nested") && strcmp(v, "off"))   /* -nested off: harmless, it is off anyway */
             REFUSE("-nested: nested virtualization is not part of the profile");
         else if (!strcmp(a, "-noapic")) REFUSE("-noapic: virtio devices need the APIC's interrupts");
         else if (!strcmp(a, "-audio") && !(i + 1 < argc && !strcmp(v, "off")))

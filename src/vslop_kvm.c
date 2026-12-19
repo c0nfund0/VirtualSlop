@@ -466,7 +466,7 @@ static int kioctl(int f, unsigned long req, void *arg)
  * x2APIC and the TSC-deadline timer (WHP's xAPIC mode has neither), and
  * without g_apic the local APIC itself. Plus each CPU's APIC id and a
  * topology of g_ncpu cores in one package, one thread per core. VT-x /
- * AMD-V unless -nested off (on by default), and only if this host's KVM offers them to
+ * AMD-V only with -nested (off by default), and then only if this host's KVM offers them to
  * its guests (kvm_intel or kvm_amd loaded with nested=1: the default for
  * kvm_intel since Linux 4.20, for kvm_amd much longer). */
 static void cpuid_set(int fd, int id)
@@ -500,7 +500,7 @@ static void cpuid_set(int fd, int id)
     if (vm_opts.nested && id == 0) {
         if (vmx || svm) fprintf(stderr, "vslop: nested virtualization: on (the guest sees %s)\n", vmx ? "VMX" : "SVM");
         else fprintf(stderr, "vslop: nested virtualization: off: this host's KVM offers no VMX/SVM to guests (see\n"
-                             "  /sys/module/kvm_intel/parameters/nested or kvm_amd's: needs Y or 1; -nested off hides this)\n");
+                             "  /sys/module/kvm_intel/parameters/nested or kvm_amd's: needs Y or 1)\n");
     }
     cp.h.nent = n;
     KCHECK(kioctl(fd, KVM_SET_CPUID2, &cp), "KVM_SET_CPUID2");

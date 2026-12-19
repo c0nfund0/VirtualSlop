@@ -119,13 +119,12 @@ const OptDef opts_machine[] = {
              "            off; auto: huge pages when it can, else normal with a note\n")),
     OPT_H(nested_option,                            /* -nested [on|off] */
           WL("  -nested [on|off]  nested virtualization: the guest gets VT-x or AMD-V and can run\n"
-             "            its own hypervisor (Hyper-V, WSL2, KVM). On by default; off with -noapic,\n"
-             "            -profile secure or where this Windows refuses it (a note says so);\n"
-             "            -nested off: none. A snapshot cannot be saved while the guest has it on\n",
+             "            its own hypervisor (Hyper-V, WSL2, KVM). Off by default (a Windows guest\n"
+             "            that sees it turns on its own Hyper-V: slower); needs the APIC.\n"
+             "            A snapshot cannot be saved while the guest has it on\n",
              "  -nested [on|off]  nested virtualization: the guest gets VT-x or AMD-V if this\n"
-             "            host's kvm_intel/kvm_amd has nested=1 (else a note). On by default; off\n"
-             "            with -noapic or -profile secure; -nested off: none. A snapshot cannot\n"
-             "            be saved while the guest has it on\n")),
+             "            host's kvm_intel/kvm_amd has nested=1 (else a note). Off by default;\n"
+             "            needs the APIC. A snapshot cannot be saved while the guest has it on\n")),
     OPT_S("-bios", &vm_opts.bios,
           WL("  -bios F   start firmware image F (e.g. OVMF.fd, UEFI) instead of the built-in BIOS;\n"
              "            the window shows its screen, this console its serial port\n",
@@ -246,20 +245,19 @@ void opts_usage(const OptPlat *p)
     fflush(stdout);
 }
 
-/* -nested: on unless -nested off, and off where it cannot work (-noapic:
- * WHP refuses nested virtualization without its local APIC; -profile
- * secure leaves it out). An explicit -nested there is an error (the
- * profile's check refuses it before this). The platform turns it off
- * later where the host refuses it (vslop.c, vslop_kvm.c). */
+/* -nested: off unless asked for (owner, 2026-12-19: a Windows 11 guest
+ * that sees VMX/SVM turns on its own Hyper-V - VBS, Memory integrity -
+ * which is slower, and a snapshot cannot be saved then). Where it cannot
+ * work an explicit -nested is an error (-noapic: WHP refuses nested
+ * virtualization without its local APIC; -profile secure leaves it out,
+ * and its check refuses -nested before this). The platform refuses it
+ * where the host does (vslop.c: an error; vslop_kvm.c: a note). */
 static void nested_default(void)
 {
-    vm_opts.nested = vm_opts.nested_opt >= 0;
+    vm_opts.nested = vm_opts.nested_opt > 0;
     if (!vm_opts.nested) return;
     const char *why = vm_opts.noapic ? "-noapic" : g_profile_secure ? "-profile secure" : NULL;
-    if (!why) return;
-    if (vm_opts.nested_opt > 0) die("-nested and %s: nested virtualization needs the APIC (leave out one of them)", why);
-    vm_opts.nested = 0;
-    fprintf(stderr, "vslop: nested virtualization: off (%s)\n", why);
+    if (why) die("-nested and %s: nested virtualization needs the APIC (leave out one of them)", why);
 }
 
 /* One table entry against argv[*i]: 1 = taken. */
