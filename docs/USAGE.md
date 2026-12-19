@@ -62,8 +62,8 @@ The title says which VM this is (`NAME - vslop`: the folder of a
 vslop-manager VM's `vm.cfg`, or the `-config` file's, or the disk's name)
 and what is going on: `Paused`, `CRASHED: why`, a held disk write, a
 shutdown under way, `mouse captured (Right Ctrl releases)`, and for a few
-seconds what a command did (a screenshot saved and where). Nothing is drawn
-over the picture.
+seconds what a command did (a screenshot saved and where); `[REC]` in
+front while the screen is recorded. Nothing is drawn over the picture.
 
 **Every key goes to the guest** - F11, F12, Alt, Alt+F4, F10, Ctrl+Shift+V
 - except the **host key, Right Ctrl** (as VirtualBox's default). Pressed
@@ -81,7 +81,8 @@ one of the window's commands, and neither key reaches the guest:
 | K | Switch that layout between US and Finnish/Swedish |
 | F | Full screen on / off (no frame, no menu bar) |
 | A | Fit the window to the guest's screen again |
-| E | Save a screenshot (PNG, into your Pictures folder) |
+| E | Save a screenshot (PNG, into the capture folder: "Screenshots and recording") |
+| C | Start / stop recording the screen and sound (the same folder) |
 | T | Save a snapshot (pauses, saves, resumes) |
 | Home | Open the menu - the only way to it in full screen |
 
@@ -101,7 +102,8 @@ The menu bar:
 - **Devices**: Send files to the guest..., Open received files (both need
   `-agent`, the guest agent).
 - **View**: Full screen, Fit the window to the guest screen, Save a
-  screenshot.
+  screenshot, Start recording / Stop recording ("Screenshots and
+  recording").
 - **Help**: Keyboard shortcuts, Project website, About vslop (the exact
   version and build date, the features it was built with, the licence).
 
@@ -201,8 +203,9 @@ With SDL2 (optional, see below) and a desktop, a window opens like the
 Windows one: the same picture and the same host key (Right Ctrl, see "The
 VM window" below), but no menu bar: Right Ctrl+Home lists the keys on the
 terminal, and Right Ctrl+R resets only when pressed twice within 5 s (the
-title asks). No snapshots or screenshots from this window: the control
-port does those. Closing it presses
+title asks). No snapshots from this window: the control port does those;
+Right Ctrl+E saves a screenshot and Right Ctrl+C starts or stops a
+recording, as on Windows. Closing it presses
 the guest's power button (the title then says "shutting down"); closing it
 again turns the VM off at once (`-close poweroff`: at once the first time,
 `-close shutdown`: the power button every time). There is no "background"
@@ -324,6 +327,8 @@ to turn each off.
 | `-nested [on\|off]` | Nested virtualization, **off by default** (only when asked for: `-nested`, `-nested on`, config `nested = on`); works on Windows with an AMD processor and a Linux guest (2026-12-17; Intel not tried), and on a KVM host with `nested=1`. The guest gets VT-x or AMD-V and can run its own hypervisor (KVM in a Linux guest; Hyper-V, WSL2 or VBS in a Windows guest). Windows: Intel on Windows 10+, AMD on Windows 11 / Server 2022+; needs the APIC. Linux: the host's `kvm_intel`/`kvm_amd` must have `nested=1`. `-nested` is an error with `-noapic` or `-profile secure` and on a Windows that refuses it; on a KVM host with `nested=0` the guest runs without it and a note says why. `-nested off` is accepted (the default). A Windows 11 guest that sees VT-x/AMD-V turns on VBS / Memory integrity by itself (Hyper-V in the guest: slower). `snapshot save` is refused while the guest has VMX/SVM on. `tools/nested_check.sh` checks from inside the guest |
 | `-control [ADDR:]PORT[,token=SECRET]` | Control port: another program types, clicks, takes screenshots, pauses the machine and reads registers and memory over TCP (see "Remote control" below). Off by default |
 | `-control pipe:NAME[,token=SECRET]` | The same on a local pipe only this user can open: Windows `\\.\pipe\vslop-NAME`, Linux the socket `$XDG_RUNTIME_DIR/vslop-NAME` (NAME with a `/`: that path); no token needed. May be given besides a TCP port; one session at a time over both |
+| `-capture-dir DIR` | Where screenshots and recordings go (the window menu, vslop-manager, the control port's `screenshot`/`record`): default `screenshots` next to the `-config` file, else Windows `Pictures\vslop`, Linux the working folder. See "Screenshots and recording" |
+| `-record FILE[,fps=N][,size=WxH]` | Record the screen (and `-audio`'s sound) from the start into FILE: `.mp4` (Windows: H.264 + AAC) or `.avi` (MJPEG + PCM); never replaces a file. See "Screenshots and recording" |
 | `-snapdir DIR` | Where the control port's `snapshot save NAME` / `snapshot load NAME` keep their files (see "Remote control" below); default the working folder. NAME is always a bare file name, never a path |
 | `-serial tcp:[ADDR:]PORT[,token=T]` | COM1 on a TCP port (one client) instead of the console: a Linux serial console, or Windows' kernel debugger over serial. With `token=`, the client's first line must be T |
 | `-serial pipe:NAME[,token=T]` | COM1 on a local pipe only this user can open (as `-control pipe:`): WinDbg opens it directly (`-k com:pipe,port=\\.\pipe\vslop-NAME`) |
@@ -453,6 +458,99 @@ silence - the guest is never slowed down. The control port's `stat` has
 an `audio:` line (frames played and dropped, the DAC's volume). In
 `-config`: `audio`, `audio = wav:out.wav` (relative to the file) or
 `audio = off`. vslop-manager: Settings, "Sound card (HD Audio)".
+
+### Screenshots and recording
+
+    vslop -config "%USERPROFILE%\vslop VMs\My VM\vm.cfg"     (View > Save a screenshot, Start recording)
+    vslop -audio -bios OVMF.fd -hda disk.vdi -record demo.mp4,fps=30
+    python3 tools/vslop_ctl.py pipe:myvm none screenshot
+    python3 tools/vslop_ctl.py pipe:myvm none record start
+    python3 tools/vslop_ctl.py pipe:myvm none record stop
+
+**Where.** The VM window's View menu: "Save a screenshot" (Right Ctrl+E)
+and "Start recording (screen and sound)" / "Stop recording" (Right
+Ctrl+C); the Linux SDL window has the same keys. The title shows "[REC]"
+while a recording runs and the saved file's name for 5 seconds. vslop-manager: **Screenshot** and
+**Record** / **Stop recording** for the selected running VM (through its
+control pipe); its State column says "running, recording" and the status
+line shows the file. Scripts: the control port's commands below.
+
+**Files.** Into the capture folder: `-capture-dir DIR` (`capture-dir =`
+in `-config`), else `screenshots` next to the `-config` file (vslop-manager's
+VMs: the VM's folder), else Windows `%USERPROFILE%\Pictures\vslop`, Linux
+the working folder. Made if missing. Names are `vslop-YYYYMMDD-HHMMSS.png`
+(`.mp4`, `.avi`), or a NAME you give - always a bare file name, never a
+path. An existing file is never replaced (the command fails instead); new
+files are readable by you only (Linux mode 0600; Windows an access list of
+you, SYSTEM and the administrators).
+
+**Control port commands** (`-control`; every answer is one line, the
+path first):
+
+| Command | |
+|---|---|
+| `screenshot [NAME]` | The screen as a PNG (text modes included; the guest's own resolution). `OK PATH (WxH)` |
+| `record start [NAME] [fps=N] [size=WxH]` | Start recording; NAME's extension picks the format (`.mp4` Windows only, `.avi`), none: the build's default. `OK recording to PATH (WxH, N fps, FORMAT, with sound)` |
+| `record stop` | Stop and finish the file. `OK stopped PATH: seconds, size, frames (new pictures, dropped), MB` |
+| `record status` | The same line while it runs; after a recording, how it ended |
+
+`stat` has a `record:` line too. `-record FILE[,fps=N][,size=WxH]` records
+from the start (FILE is a path there; not a `-config` key).
+
+**Formats.**
+
+| | Windows | Linux |
+|---|---|---|
+| Default | `.mp4`: H.264 video + AAC sound (Media Foundation, part of Windows) | `.avi`: Motion JPEG video + PCM sound |
+| Also | `.avi` as on Linux; and when Media Foundation cannot start (Windows N without the Media Feature Pack, Server without Desktop Experience), vslop records `.avi` instead and says so | - |
+| Plays in | Windows' own players, VLC, browsers, editors (not yet tried on a real Windows machine) | VLC, mpv, ffmpeg and editors that read Motion JPEG (checked with ffmpeg); Windows' own players: not tried |
+
+Nothing new has to be installed for either: Media Foundation comes with
+Windows and is loaded from System32 when a recording starts; the AVI
+writer and its JPEG encoder are vslop's own. The Linux build does not use
+ffmpeg (the process sandbox does not let vslop start other programs); for
+an MP4 from an AVI: `ffmpeg -i in.avi -c:v libx264 -c:a aac out.mp4`.
+
+**How it records.** A separate thread takes the same picture as
+`screenshot` at a fixed rate (30 fps, `fps=1..60`), scales it into the
+recording's size and hands it to a writer thread through a short queue;
+the guest's CPUs never wait for either. When the writer falls behind the
+queue fills and pictures are dropped - counted in the stop line - and the
+video's timing stays right (the previous picture lasts longer). A screen
+that did not change costs almost nothing (a repeat, a few bytes).
+
+- **Size.** Fixed when the recording starts: the screen's size then (at
+  most 3840x2160), or `size=WxH`. When the guest changes resolution later,
+  the new picture is scaled into that size with black bars where the shape
+  differs (one file, no restart). For a recording of an installation that
+  begins in text mode, give `size=1280x800` (or the desktop's size).
+- **Sound** is the guest's `-audio` output (whatever sink it goes to,
+  `-audio none` included), 48 kHz stereo, placed by the time it was played:
+  silence where the guest played nothing. Without `-audio`: video only.
+- **Ending.** `record stop`, the menu, closing or quitting vslop, and the
+  guest powering off all finish the file so it plays. A write error (the
+  drive full) or less than 512 MB free on the folder's drive stops the
+  recording by itself with the file finished; the machine runs on, and
+  `record status` says why. AVI files go on in a new part (`NAME-2.avi`)
+  every 1 GB (the AVI 1.0 limit).
+
+**Size per minute** (AVI: from picture sizes measured with vslop's
+encoder - a recorded Linux text screen, the Ubuntu desktop screenshot on
+the website; MP4: the bitrate vslop sets, not yet measured on Windows;
+"moving" means the picture changes every frame):
+
+| Screen | AVI (MJPEG, quality 80) | MP4 (H.264; bitrate set, Windows) |
+|---|---|---|
+| Text 720x400, still | 0.05 MB | under 0.1 MB |
+| Text 720x400, scrolling at 30 fps | ~35 MB (~20 KB a picture) | up to 7.8 MB (1.0 Mbit/s) |
+| Desktop 1280x800, still | 0.05 MB | under 0.1 MB |
+| Desktop 1280x800, all moving at 30 fps | ~90 MB (~50 KB a picture), more for photos and video | up to 28 MB (3.7 Mbit/s) |
+| Desktop 1920x1080, all moving at 30 fps | ~180 MB (estimated) | up to 56 MB (7.5 Mbit/s) |
+| Sound | +11.5 MB (PCM) | +1.4 MB (AAC 192 kbit/s) |
+
+The H.264 bitrate is 0.12 bit per pixel per frame (0.5-20 Mbit/s) and is
+an upper bound: unchanged frames are not encoded again. A desktop where
+only the mouse and a few windows move records far below these numbers.
 
 ### The process sandbox
 
@@ -969,7 +1067,8 @@ has not - on WHP, 2026-12-18: Windows 11 at its lock screen shut down
 cleanly in 6-7 s, event 1074 from winlogon; Ubuntu 24.04's live session
 went straight to its shutdown and then waited at "remove the installation
 medium", so the timeout switched it off), `pause`, `resume`, `snapshot save NAME` and `snapshot load NAME` (see
-"Snapshots" below), `regs` (CPU 0), `read GPA LEN` (hex dump
+"Snapshots" below), `screenshot [NAME]` and `record start|stop|status`
+(files in the capture folder: "Screenshots and recording" above), `regs` (CPU 0), `read GPA LEN` (hex dump
 of guest memory), `stat`, `debug FLAGS` (switch `VSLOP_DEBUG` traces on and
 off while running), `gdb` (see below), `quit`. Replies are `OK ...`,
 `ERR ...`, or `DATA n` followed by n bytes, so `nc` works too. Pass `env`

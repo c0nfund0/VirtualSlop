@@ -80,6 +80,7 @@
 
 extern const char *g_snapdir;
 int snap_path(const char *name, size_t n, char *out, size_t outn);
+int snap_name_ok(const char *s, size_t n);   /* a bare file name, as above (capture.h uses it too) */
 int snap_build(SnapBuf *out);
 int snap_exists(const char *path);
 int snap_save_ex(const char *path, const CpuState *cpus);

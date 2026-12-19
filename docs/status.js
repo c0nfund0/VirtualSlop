@@ -61,7 +61,7 @@ window.VSLOP_STATUS = {
   headline: {
     status: "in-progress",
     title: "Windows 11 installs and runs in vslop on Windows, with Secure Boot, vslop's own TPM 2.0 and several CPUs; Ubuntu runs, a VirtualBox VM with its snapshots runs, and a Linux guest can run KVM inside vslop.",
-    detail: "Results on Windows come from the project's test bench on a Windows host. Windows 11 23H2 installs with vslop's TPM 2.0 (`-tpm`) and no bypasses, runs on 2 cores, reads vslop's SMBIOS tables and, with Ubuntu's non-SMM OVMF and Microsoft's keys, boots with Secure Boot on (`Confirm-SecureBootUEFI` True, 2026-12-19). Ubuntu 24.04's live ISO runs to its desktop on SATA or virtio-blk, virtio-gpu and virtio-net; an existing VirtualBox VM with snapshots boots from its own files. Shared folders work with Linux and Windows guests, the guest agent moves files both ways, and KVM runs inside a Linux guest (AMD). The same machine builds for Linux/KVM, where most development and the automated tests run. Not yet run on Windows: sound (`-audio`), the VM manager window, background VMs and services, vslop's snapshots with a Windows or desktop guest, and the virtio drivers in a Windows guest.",
+    detail: "Results on Windows come from the project's test bench on a Windows host. Windows 11 23H2 installs with vslop's TPM 2.0 (`-tpm`) and no bypasses, runs on 2 cores, reads vslop's SMBIOS tables and, with Ubuntu's non-SMM OVMF and Microsoft's keys, boots with Secure Boot on (`Confirm-SecureBootUEFI` True, 2026-12-19). Ubuntu 24.04's live ISO runs to its desktop on SATA or virtio-blk, virtio-gpu and virtio-net; an existing VirtualBox VM with snapshots boots from its own files. Shared folders work with Linux and Windows guests, the guest agent moves files both ways, and KVM runs inside a Linux guest (AMD). The same machine builds for Linux/KVM, where most development and the automated tests run. Not yet run on Windows: sound (`-audio`), screen recording, the VM manager window, background VMs and services, vslop's snapshots with a Windows or desktop guest, and the virtio drivers in a Windows guest.",
     currentStage: "4b",
     nextStep: "Next: the first Windows runs of the VM manager window, background VMs (no window, attach, Windows service, the close dialog), sound, and the virtio drivers in a Windows guest; then hardening for untrusted guests (Stage S)."
   },
@@ -88,6 +88,7 @@ window.VSLOP_STATUS = {
     { name: "Control port and GDB stub", detail: "keys, screenshots, registers and memory over TCP; breakpoints and watchpoints with 1 and 2 CPUs", win: "works", linux: "works" },
     { name: "Process sandbox", detail: "always on: vslop restricts its own process once the guest runs", win: "works", linux: "works" },
     { name: "Sound", detail: "Intel HD Audio (`-audio`)", win: "not-yet", linux: "works" },
+    { name: "Screenshots and recording", detail: "screen + sound: MP4 (H.264 + AAC) on Windows, AVI (MJPEG + PCM) everywhere; window menu, VM manager, control port", win: "not-yet", linux: "works" },
     { name: "VM manager window", detail: "`vslop-manager.exe`: create, configure, start and stop VMs (tested under Wine)", win: "not-yet", linux: "n-a" },
     { name: "Secure device profile", detail: "`-profile secure`: virtio devices only; virtio-input", win: "not-yet", linux: "works" }
   ],

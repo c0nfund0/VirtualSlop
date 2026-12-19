@@ -23,8 +23,9 @@
  *    the next key a command - Right Ctrl+R resets (pressed twice within
  *    5 s: there is no dialog here), +P pauses, +H the power button, +V
  *    types the clipboard's text (in the -kbd layout), +K switches that
- *    layout, +Del Ctrl+Alt+Del, +F full screen, +A fit, +Q as the X,
- *    +Home lists them on the terminal (no snapshots or screenshots here:
+ *    layout, +Del Ctrl+Alt+Del, +F full screen, +A fit, +Q as the X, +E a
+ *    screenshot and +C start/stop recording (the capture folder),
+ *    +Home lists them on the terminal (no snapshots here:
  *    the control port); alone, it releases the mouse. None of them seen
  *    by the guest;
  *  - the mouse: while the guest reads the USB tablet, the pointer's place in
@@ -42,6 +43,7 @@
 #include <SDL.h>
 #include "ui_close.h"
 #include "ui_vmwin.h"
+#include "host/host_record.h"   /* Right Ctrl+E / +C: screenshot, recording */
 
 /* -close (src/ui_close.h): what the window's X does. No dialog here: SDL's
  * message box is modal and this runs on CPU 0's thread with the lock held.
@@ -88,6 +90,7 @@ static void sdl_title(void)
     ut.crash_why = vm_crash_reason();
     ut.paused = ctl_paused != 0;
     ut.mouse_cap = sdl.cap;
+    ut.recording = host_record_active();
     ut.asking = ui_confirm_pending(&sdl.ask, host_ns());
     ut.note = !sdl.close_presses ? "" : sdl_close_mode == CLOSE_ASK ? " - shutting down (close again: turn off now)"
                                                                     : " - shutting down (power button pressed)";
@@ -289,14 +292,15 @@ static void sdl_cmd(int cmd)
         SDL_SetWindowFullscreen(sdl.win, fs ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
         break; }
     case VMC_FIT: sdl_fit_again(); break;
-    case VMC_SCREENSHOT:   /* the sandbox lets vslop write only where its options named */
-        fprintf(stderr, "vslop: screenshots here: -screenshot FILE (at the end of the run) or the control port's screen\r\n");
-        break;
+    case VMC_SCREENSHOT: case VMC_RECORD: {   /* into the capture folder (host_record.h) */
+        char msg[1200];
+        int ok = cmd == VMC_SCREENSHOT ? host_screenshot(NULL, msg, sizeof msg) : host_record_toggle(msg, sizeof msg);
+        fprintf(stderr, "vslop: %s%s\r\n", cmd == VMC_SCREENSHOT ? (ok ? "screenshot saved: " : "screenshot NOT saved: ") : "", msg);
+        break; }
     case VMC_MENU:
         fprintf(stderr, "vslop: the window's keys - hold " UI_HOSTKEY_NAME " and press:\r\n");
         for (int i = 0; i < UI_HOSTKEY_N; i++)
-            if (ui_hostkey_keys[i].cmd != VMC_SNAP_SAVE && ui_hostkey_keys[i].cmd != VMC_MENU &&
-                ui_hostkey_keys[i].cmd != VMC_SCREENSHOT)
+            if (ui_hostkey_keys[i].cmd != VMC_SNAP_SAVE && ui_hostkey_keys[i].cmd != VMC_MENU)
                 fprintf(stderr, "  %-5s %s\r\n", ui_hostkey_keys[i].name, ui_hostkey_keys[i].what);
         fprintf(stderr, "  " UI_HOSTKEY_NAME " alone releases the mouse; every other key goes to the guest\r\n");
         break;

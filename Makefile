@@ -120,8 +120,10 @@ $(B):
 # rebuilds only the modules that include it.
 MOD_DIRS := core bios dev net disk ctl
 MOD_SRCS := $(foreach d,$(MOD_DIRS),$(wildcard src/$(d)/*.c))
-LNX_SRCS := src/vslop_kvm.c src/host/host_posix.c src/host/sandbox_posix.c src/host/host_fs_posix.c src/host/host_audio.c $(MOD_SRCS)
-WIN_SRCS := src/vslop.c src/host/host_win.c src/host/sandbox_win.c src/host/host_fs_win.c src/host/host_audio.c $(MOD_SRCS)
+# the screen recorder (src/host/host_record.h): both builds; Windows adds Media Foundation's
+REC_SRCS := src/host/host_record.c src/host/rec_avi.c src/host/jpeg_enc.c
+LNX_SRCS := src/vslop_kvm.c src/host/host_posix.c src/host/sandbox_posix.c src/host/host_fs_posix.c src/host/host_audio.c $(REC_SRCS) $(MOD_SRCS)
+WIN_SRCS := src/vslop.c src/host/host_win.c src/host/sandbox_win.c src/host/host_fs_win.c src/host/host_audio.c $(REC_SRCS) src/host/rec_mf_win.c $(MOD_SRCS)
 # The Rust pilot (docs/RUST_PILOT.md), off unless RUST=1: src/rust/ is built
 # with rustc alone (no cargo, no crates, so no network) into one static
 # library per target, linked in place of the C modules it replaces (same C
@@ -205,7 +207,7 @@ $(B)/whp-shim/WinHvPlatform.h:
 	ln -sf $(dir $(WHPHDR))winhvemulation.h $(B)/whp-shim/WinHvEmulation.h
 
 $(B)/vslop.exe: $(WIN_OBJS) $(MTPM_A) $(WIN_RUST_A) $(RUST_STAMP) $(B)/vslop_res.o | $(B)
-	$(MINGW) $(CFLAGS) $(MHARDEN_CF) -o $@ $(WIN_OBJS) $(WIN_RUST_A) $(B)/vslop_res.o $(MTPM_LIBS) $(MHARDEN_LD) -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lshell32 -lole32 -lcomdlg32 -lwinmm -lws2_32 -liphlpapi -lbcrypt
+	$(MINGW) $(CFLAGS) $(MHARDEN_CF) -o $@ $(WIN_OBJS) $(WIN_RUST_A) $(B)/vslop_res.o $(MTPM_LIBS) $(MHARDEN_LD) -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lshell32 -lole32 -lcomdlg32 -lwinmm -lws2_32 -liphlpapi -lbcrypt -lmfuuid
 	@$(if $(MTPM),echo "$@: with TPM 2.0 (OpenSSL + libtpms from $(MINGW_TPM_DIR))",echo "$@: without TPM (see tools/build_mingw_tpm.sh)")
 
 # The VM manager (Windows GUI): plain Win32 + common controls; dialogs and
@@ -321,6 +323,8 @@ test: all
 	./tests/test_virtio_gpu_resize_linux.sh
 	./tests/test_virtio_input_linux.sh
 	./tests/test_hda_linux.sh
+	./tests/test_record.sh
+	./tests/test_record_linux.sh
 	./tests/test_mem_pages_linux.sh
 
 # Only the tests that cover what changed (tools/test_changed.py says how it

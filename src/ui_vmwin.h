@@ -38,7 +38,7 @@ enum {
     /* Devices */
     VMC_RECEIVED, VMC_SEND_FILES,
     /* View */
-    VMC_FIT, VMC_FULLSCREEN, VMC_SCREENSHOT,
+    VMC_FIT, VMC_FULLSCREEN, VMC_SCREENSHOT, VMC_RECORD,
     /* Help */
     VMC_SHORTCUTS, VMC_ABOUT, VMC_WEBSITE,
     /* the menu as a pop-up (full screen has no menu bar) */
@@ -65,6 +65,7 @@ static const UiHostKey ui_hostkey_keys[] = {
     { 'F',      VMC_FULLSCREEN,   "F",      "Full screen on / off" },
     { 'A',      VMC_FIT,          "A",      "Fit the window to the guest screen" },
     { 'E',      VMC_SCREENSHOT,   "E",      "Save a screenshot" },
+    { 'C',      VMC_RECORD,       "C",      "Start / stop recording the screen and sound" },
     { 'T',      VMC_SNAP_SAVE,    "T",      "Save a snapshot (pauses first)" },
     { UIK_HOME, VMC_MENU,         "Home",   "Show the menu (also in full screen)" },
 };
@@ -197,12 +198,14 @@ typedef struct {
     int mouse_cap;
     const char *note;        /* " - shutting down (...)" or "" */
     int asking;              /* a command waiting for its second press (SDL) */
+    int recording;           /* host_record.h: "[REC] " in front */
 } UiTitle;
 
 static inline void ui_title(const UiTitle *t, char *out, size_t n)
 {
     size_t o = 0;
-    int k = snprintf(out, n, "%s%svslop", t->name && *t->name ? t->name : "", t->name && *t->name ? " - " : "");
+    int k = snprintf(out, n, "%s%s%svslop", t->recording ? "[REC] " : "", t->name && *t->name ? t->name : "",
+                     t->name && *t->name ? " - " : "");
     o = k > 0 ? (size_t)k : 0;
 #define UI_T_ADD(...) do { if (o < n) { int r_ = snprintf(out + o, n - o, __VA_ARGS__); if (r_ > 0) o += (size_t)r_; } } while (0)
     if (t->crashed) UI_T_ADD(" - CRASHED: %s (" UI_HOSTKEY_NAME "+R resets)", t->crash_why ? t->crash_why : "");

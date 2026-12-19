@@ -21,6 +21,11 @@
 #ifdef HAVE_SDL2
 #include "../src/ui_sdl.h"
 #endif
+#ifdef HAVE_SDL2   /* host_record.c is not linked here: the window's E/C keys answer "not here" */
+int host_screenshot(const char *name, char *msg, size_t n) { (void)name; snprintf(msg, n, "not in this test"); return 0; }
+int host_record_toggle(char *msg, size_t n) { snprintf(msg, n, "not in this test"); return 0; }
+int host_record_active(void) { return 0; }
+#endif
 
 static int fails, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; fprintf(stderr, "FAIL line %d: ", __LINE__); \

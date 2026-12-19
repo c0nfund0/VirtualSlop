@@ -29,6 +29,8 @@ BEGIN
     PUSHBUTTON      "St&op", IDC_STOP, 400, 119, 63, 14
     PUSHBUTTON      "&Reset", IDC_RESET, 400, 136, 63, 14
     PUSHBUTTON      "Open scr&een", IDC_VIEW, 400, 153, 63, 14
+    PUSHBUTTON      "Screensh&ot", IDC_SHOT, 400, 170, 63, 14
+    PUSHBUTTON      "Re&cord", IDC_REC, 400, 187, 63, 14
     PUSHBUTTON      "&Log", IDC_LOG, 400, 175, 63, 14
     PUSHBUTTON      "Open &folder", IDC_FOLDER, 400, 192, 63, 14
     PUSHBUTTON      "&Delete...", IDC_DELETE, 400, 214, 63, 14

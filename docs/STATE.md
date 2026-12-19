@@ -939,6 +939,49 @@ Device status in one line each (Linux/KVM):
   frames, underruns only at the start). **Never run on Windows/WHP:**
   waveOut, Windows' HD Audio driver, the manager checkbox, the MSVC
   build.
+- Screenshots and recording (2026-12-19, `src/host/host_record.c`,
+  `rec_avi.c`, `jpeg_enc.c`, `rec_mf_win.c`, `src/core/capture.c`):
+  control port `screenshot [NAME]` and `record start|stop|status`,
+  `-record FILE[,fps=N][,size=WxH]`, `-capture-dir`; the VM window's View
+  menu items / Right Ctrl+E and +C (Windows and SDL) and "[REC]" title mark; vslop-manager's Screenshot / Record
+  buttons (over the VM's control pipe). A grabber thread renders the
+  display (`display_render()`, the screenshot's source, every mode) at a
+  fixed rate (default 30 fps) into the size fixed at start (letterboxed
+  when the guest's mode changes), compares with the last picture, and
+  passes changed ones through a pool of 3 buffers / queue of 8 to a
+  writer thread; a full queue or a missed tick counts as dropped,
+  unchanged ticks are repeats. Sound: a tap on the HDA output ring
+  (`host_audio_tap`, every sink), placed on the host clock. Encoders
+  behind `RecEncOps`: AVI 1.0 (Motion JPEG quality 80 from vslop's own
+  baseline JPEG encoder + 48 kHz s16 PCM, idx1, parts at 1 GB) on both
+  platforms; Windows MP4 (H.264 + AAC 192 kbit/s, Media Foundation sink
+  writer, `mfplat`/`mfreadwrite` loaded from System32 when recording
+  starts, software MFTs only, VFR, bitrate 0.12 bit/pixel/frame within
+  0.5-20 Mbit/s), falling back to AVI. Linux has no MP4: no encoder
+  library is linked and the sandbox forbids starting ffmpeg. Files:
+  exclusive create, owner-only (0600 / private ACL); stops on a write
+  error or under 512 MB free, finished on stop/exit/power-off. Sandbox:
+  Linux adds the capture folder (and `-record`'s) to Landlock before the
+  rules are fixed (the folder is made at start when `-control` is on);
+  Windows unchanged (MF DLLs are System32 images; whether the H.264/AAC
+  encoders run under "no dynamic code" is untested). Tested:
+  `tests/test_record.sh` (stub encoder with real threads/clock: tick
+  timeline, drops with a slow encoder, letterbox on resize, sound
+  placement within 1 tick, write failure, free space, parts, exit, names,
+  overwrite refused; the same under TSan; a real AVI read by
+  `tests/avi_check.py` - RIFF/idx1/counts/JPEGs/sound length/tone
+  position - and decoded by ffmpeg; `RECORD_WINE=1`: the MinGW build
+  under Wine 6.0, where `MFCreateSinkWriterFromURL` fails with E_NOTIMPL
+  and the AVI fallback records), `tests/test_record_linux.sh` (KVM:
+  Linux writes lines to the text screen, record start/status/stop and
+  screenshot over the control port, 0600 files, second start and
+  overwrite refused; `-record` until the guest powers off), by hand on
+  KVM: the HDA guest's 440 Hz and 1000 Hz tones recorded into the AVI 1.0
+  s apart as played. `tests/test_manager.sh`'s selftest drives the
+  manager's Screenshot/Record pipe calls against the stand-in. **Never run on
+  Windows/WHP:** all of it - MP4 playback (Photos, VLC), Media Foundation
+  under the sandbox's mitigations, the View menu and title, the
+  manager's buttons, the MSVC build.
 - Large pages for guest RAM (`-mem-pages small|large|auto`, 2026-12-19,
   `src/core/mem_pages.c`; owner: an option, off by default). Linux/KVM:
   the RAM buffer 2 MB aligned + `MADV_HUGEPAGE` (THP; no privilege; THP

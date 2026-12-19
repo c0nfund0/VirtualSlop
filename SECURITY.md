@@ -1184,6 +1184,43 @@ Tests: `tests/test_hda.sh` (ASan+UBSan, hostile lists, buffers and
 command rings, 200000 random register accesses, snapshot cuts), fuzz
 target `hda`.
 
+## Screenshots and recording (2026-12-19)
+
+`src/host/host_record.c` and its encoders take pictures and sound the
+guest produced and write files on the host. What the guest controls: the
+picture's content and size (its display mode) and the sound's samples
+and timing; it cannot start, stop or name a recording. The rules:
+- File names from the control port (`screenshot NAME`, `record start
+  NAME`) are bare names checked as snapshot names are (`snap_name_ok`: no
+  separators, no `..`, no device names), in the capture folder only.
+  Every file is created exclusively (`O_EXCL` / `CREATE_NEW`; never
+  replaces or follows an existing file) and made owner-only (0600; the
+  private ACL `-tpm` uses).
+- Sizes are fixed when a recording starts (at most 3840x2160); a guest
+  mode change is scaled into that size, so the guest cannot make the
+  recorder allocate. Buffers: 3 pictures + a 1 MB sound ring, allocated
+  at start. The JPEG encoder's output buffer has the worst-case size for
+  the picture (it never grows).
+- The guest cannot slow itself or the host down through it: the vCPUs
+  never wait for the recorder (a full queue drops pictures, a full
+  sound ring drops sound); the grabber takes the device lock only inside
+  `display_render()`, as the window does.
+- Disk: under 512 MB free on the folder's drive, or on a write error,
+  the recording stops by itself and its file is finished; AVI parts end
+  at 1 GB.
+- The sandbox is not weakened. Linux: the capture folder (made at start
+  when `-control` is on) and `-record`'s folder are added to Landlock's
+  rules before they are fixed; no exec (so no ffmpeg), no new syscalls
+  (threads, files, the same calls the snapshot code uses). Windows: no
+  policy changes; Media Foundation's DLLs are loaded from System32 with
+  `LOAD_LIBRARY_SEARCH_SYSTEM32` when the first MP4 recording starts,
+  after the mitigations apply (System32 images pass the image-load
+  policy; hardware encoder MFTs, which are vendor DLLs, are not enabled).
+  Not yet run on Windows: whether the H.264/AAC encoders work under "no
+  dynamic code"; a failure while the encoders are set up (BeginWriting)
+  falls back to AVI, a later one stops the recording with its reason.
+Tests: `tests/test_record.sh` (also under TSan), `tests/test_record_linux.sh`.
+
 ## Third-party dependencies: libtpms and OpenSSL (2026-12-18)
 
 The TPM runs guest-supplied commands through libtpms, and libtpms reads

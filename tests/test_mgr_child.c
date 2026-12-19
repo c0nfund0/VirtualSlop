@@ -7,7 +7,7 @@
  *   --window          open a window and wait (20 s at most) for WM_CLOSE
  *   -control pipe:ID  (with --window) answer on \\.\pipe\vslop-ID as vslop's
  *                     control port does with no token: a greeting, then
- *                     "OK ..." to reset/shutdown N/quit (logged as
+ *                     "OK ..." to reset/shutdown N/screenshot/record start|stop/quit (logged as
  *                     "control: LINE")
  */
 #include <windows.h>
@@ -45,7 +45,11 @@ static DWORD WINAPI ctl_thread(LPVOID p)
             printf("control: %s\n", line);
             fflush(stdout);
             const char *r = !strcmp(line, "quit") ? "OK bye\n" : !strcmp(line, "reset") ? "OK reset\n" :
-                            !strncmp(line, "shutdown ", 9) ? "OK power button pressed\n" : "ERR unknown command\n";
+                            !strncmp(line, "shutdown ", 9) ? "OK power button pressed\n" :
+                            !strcmp(line, "screenshot") ? "OK saved C:\\vm\\screenshots\\vslop-20261219-120000.png (720x400)\n" :
+                            !strcmp(line, "record start") ? "OK recording to C:\\vm\\screenshots\\vslop-20261219-120001.mp4\n" :
+                            !strcmp(line, "record stop") ? "OK stopped C:\\vm\\screenshots\\vslop-20261219-120001.mp4: 1.0 s\n" :
+                            "ERR unknown command\n";
             WriteFile(h, r, (DWORD)strlen(r), &k, NULL);
             if (!strcmp(line, "quit")) open = 0;
         }

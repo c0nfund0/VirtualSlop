@@ -47,6 +47,7 @@ void plat_lock(void) { EnterCriticalSection(&g_lock); }
 void plat_unlock(void) { LeaveCriticalSection(&g_lock); }
 
 #include "core/vslop_core.h"   /* the machine: every module's interface */
+#include "host/host_record.h"  /* screenshots, recording */
 #include "version.h"
 const int snap_plat_here = SNAP_PLAT_WHP;   /* src/core/vslop_snap.h: whose CPU-state encoding a snapshot holds */
 /* src/plat.h's SegReg is laid out as WHV_X64_SEGMENT_REGISTER, so whole
@@ -76,6 +77,7 @@ static int g_close = CLOSE_ASK;   /* -close */
 static void vslop_exit(unsigned code)
 {
     if (!code && vm_crashed) code = 1;   /* ended while crashed (vm_crash.h): as the old die() */
+    host_record_stop();   /* a recording's file finished (ExitProcess runs no atexit handlers) */
     att_end();
     closewin_end();
     svc_exit(code);
@@ -2649,6 +2651,7 @@ static void win_title(HWND h)
     ut.name = win_name;
     ut.held = held ? m : NULL;
     ut.mouse_cap = mouse_cap;
+    ut.recording = host_record_active();
     int fl = win_flash[0] && (LONG)(win_flash_until - GetTickCount()) > 0;
     snprintf(note, sizeof note, "%s%s%s", closewin_title_note(), fl ? " - " : "", fl ? win_flash : "");
     ut.note = note;
@@ -3031,22 +3034,21 @@ static void win_send_files(HWND h)
         vmw.msgbox(h, m, L"vslop: files to the guest", MB_OK | MB_ICONINFORMATION);
     }
 }
+/* View > Save a screenshot / Start recording: into the capture folder
+ * (host_record.h: -capture-dir, else the VM's folder\screenshots with
+ * -config, else Pictures\vslop); new files only, owner-only. */
 static void win_screenshot(HWND h)
 {
-    wchar_t pics[MAX_PATH];
-    char dir[MAX_PATH * 3], path[MAX_PATH * 3 + 300];
-    if (FAILED(SHGetFolderPathW(NULL, CSIDL_MYPICTURES, NULL, 0, pics)) ||
-        !WideCharToMultiByte(CP_UTF8, 0, pics, -1, dir, sizeof dir, NULL, NULL))
-        snprintf(dir, sizeof dir, ".");
-    SYSTEMTIME t;
-    GetLocalTime(&t);
-    snprintf(path, sizeof path, "%s\\%s%svslop-%04u%02u%02u-%02u%02u%02u.png", dir, win_name, win_name[0] ? "-" : "",
-             t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
-    LOCK();
-    int ok = vga_screenshot(path);
-    UNLOCK();
-    if (ok) win_note("screenshot saved: %s", path);
-    else win_note("screenshot NOT saved (cannot write %s)", path);
+    char msg[1200];
+    if (host_screenshot(NULL, msg, sizeof msg)) win_note("screenshot saved: %s", msg);
+    else win_note("screenshot NOT saved: %s", msg);
+    (void)h;
+}
+static void win_record(HWND h)
+{
+    char msg[1200];
+    int ok = host_record_toggle(msg, sizeof msg);
+    win_note("%s%s", ok ? "" : "recording: ", msg);
     (void)h;
 }
 static void win_open_url(HWND h)
@@ -3098,6 +3100,7 @@ static void win_cmd(HWND h, int cmd)
     case VMC_SEND_FILES: if (g_vser) win_send_files(h); break;
     case VMC_FIT: win_fit_again(h); break;
     case VMC_SCREENSHOT: win_screenshot(h); break;
+    case VMC_RECORD: win_record(h); break;
     case VMC_WEBSITE: win_open_url(h); break;
     }
     win_title(h);
@@ -3110,6 +3113,7 @@ static void win_state(VmwState *s)
     s->kbd_fi = g_kbd_fi;
     s->mouse_cap = mouse_cap;
     s->snapshot = 1;
+    s->recording = host_record_active();
 }
 static wchar_t win_about_text[900];
 static const VmwOps vmw_ops = { win_cmd, win_state, win_about_text };
@@ -3596,7 +3600,9 @@ static void devices_setup(void)
             if (!host_audio_start("none", err, sizeof err)) vlog(LOG_WARN, "-audio: %s", err);
         }
     }
+    host_record_sandbox(ctl_cfg.on);   /* the control port's screenshot/record */
     host_sandbox_apply();   /* the process sandbox (always on): before the first partition (machine_reset()) is made */
+    host_record_begin();    /* -record FILE */
 }
 
 /* The machine's first partition and its threads (CPU 0, the timer). */

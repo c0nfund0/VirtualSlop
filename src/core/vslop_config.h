@@ -78,7 +78,7 @@ static const CfgOpt cfg_opts[] = {
     { "agent", CFG_ONOFF },  { "noagent", CFG_FLAG }, { "agent-dir", CFG_PATH },
     { "agent-clip", CFG_VALUE }, { "agent-files", CFG_VALUE },
     { "virtio-input", CFG_FLAG }, { "virtio-blk-empty", CFG_FLAG }, { "profile", CFG_VALUE },
-    { "audio", CFG_AUDIO },  { "mem-pages", CFG_VALUE },
+    { "audio", CFG_AUDIO },  { "capture-dir", CFG_PATH }, { "mem-pages", CFG_VALUE },
     { "name", CFG_INFO },    { "os", CFG_INFO },
 };
 const CfgOpt *cfg_find_opt(const char *key);
@@ -96,5 +96,8 @@ int cfg_lex(char *buf, size_t n, cfg_item_fn fn, void *ctx, char *err, size_t er
 int cfg_is_abs(const char *p);
 char **cfg_parse(const char *path, char *buf, size_t n, int *count, char *err, size_t errn);
 int cfg_expand_argv(int *argc, char ***argv, char *err, size_t errn);
+/* The file -config named (as given), NULL without one: screenshots go
+ * next to it (core/capture.h). */
+extern const char *cfg_file;
 
 #endif /* VSLOP_CORE_VSLOP_CONFIG_H */

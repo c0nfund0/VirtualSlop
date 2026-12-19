@@ -86,6 +86,7 @@ typedef struct {
     char disk[MGR_PATH];          /* absolute path of its hard disk, "" if none */
     int stopping;
     int wait_s;                   /* how long a stop or shutdown is given before the manager asks */
+    int recording;                /* "record start" answered OK, no stop yet (as far as the manager knows) */
 } Run;
 
 static int svc_query(const VmItem *it);              /* manager_service_win.h */
@@ -381,6 +382,10 @@ static void update_buttons(void)
     EnableWindow(GetDlgItem(g_main, IDC_SERVICE), ok && !run && !svc_run);
     SetDlgItemTextW(g_main, IDC_SERVICE, svc >= 0 ? L"Remove ser&vice..." : L"Install as ser&vice...");
     EnableWindow(GetDlgItem(g_main, IDC_RESET), run);   /* through the control pipe the manager gives every VM */
+    EnableWindow(GetDlgItem(g_main, IDC_SHOT), run);
+    EnableWindow(GetDlgItem(g_main, IDC_REC), run);
+    int rr = i >= 0 ? run_find(g_vms[i].dir) : -1;
+    SetDlgItemTextW(g_main, IDC_REC, rr >= 0 && g_run[rr].recording ? L"Stop re&cording" : L"Re&cord");
     EnableWindow(GetDlgItem(g_main, IDC_DELETE), i >= 0 && !run && svc < 0);
     EnableWindow(GetDlgItem(g_main, IDC_FOLDER), i >= 0);
     EnableWindow(GetDlgItem(g_main, IDC_LOG), i >= 0);
@@ -419,7 +424,7 @@ static void list_refresh(const wchar_t *keep)
         _snwprintf(cpus, 16, L"%d", it->vm.cpus ? it->vm.cpus : 1);
         int r = run_find(it->dir);
         if (!it->ok) wcscpy(state, L"error in vm.cfg");
-        else if (r >= 0) wcscpy(state, g_run[r].stopping ? L"stopping" : L"running");
+        else if (r >= 0) wcscpy(state, g_run[r].stopping ? L"stopping" : g_run[r].recording ? L"running, recording" : L"running");
         else { int sv = svc_query(it); wcscpy(state, sv >= 0 ? svc_state_text(sv) : L"stopped"); }
         LVITEMW lv;
         memset(&lv, 0, sizeof lv);
@@ -776,6 +781,7 @@ static int ctl_line(SOCKET s, char *b, int n)
 /* One command over the VM's control pipe (-control pipe:ID, which the
  * manager always gives; this user only, so no token): greeting, the
  * command, its OK. 1 = done; 0 with the reason in err; -1 no such pipe. */
+static DWORD g_pipe_wait = 5000;   /* ms an answer may take (longer for "record") */
 static int pipe_io(HANDLE h, HANDLE ev, int write, void *p, DWORD n, DWORD *got)
 {
     OVERLAPPED o;
@@ -784,7 +790,7 @@ static int pipe_io(HANDLE h, HANDLE ev, int write, void *p, DWORD n, DWORD *got)
     ResetEvent(ev);
     BOOL ok = write ? WriteFile(h, p, n, got, &o) : ReadFile(h, p, n, got, &o);
     if (!ok && GetLastError() == ERROR_IO_PENDING) {
-        if (WaitForSingleObject(ev, 5000) != WAIT_OBJECT_0) { CancelIoEx(h, &o); GetOverlappedResult(h, &o, got, TRUE); return 0; }
+        if (WaitForSingleObject(ev, g_pipe_wait) != WAIT_OBJECT_0) { CancelIoEx(h, &o); GetOverlappedResult(h, &o, got, TRUE); return 0; }
         ok = GetOverlappedResult(h, &o, got, FALSE);
     }
     return ok && *got;
@@ -802,7 +808,8 @@ static int pipe_line(HANDLE h, HANDLE ev, char *b, int n)
     b[o] = 0;
     return 1;
 }
-static int ctl_pipe_cmd(const char *id, const char *cmd, char *err, size_t errn)
+/* ctl_pipe_cmd() that also gives the answer's text (after "OK ") in reply */
+static int ctl_pipe_ask(const char *id, const char *cmd, char *reply, size_t replyn, char *err, size_t errn)
 {
     wchar_t pn[MGR_ID_MAX + 40];
     _snwprintf(pn, MGR_ID_MAX + 39, L"\\\\.\\pipe\\vslop-%hs", id);
@@ -818,19 +825,39 @@ static int ctl_pipe_cmd(const char *id, const char *cmd, char *err, size_t errn)
     }
     if (h == INVALID_HANDLE_VALUE) { snprintf(err, errn, "The VM's control pipe is busy."); return 0; }
     HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL);
-    char line[300], c[80];
+    char line[1400] = "", c[200];
     DWORD got;
     int ok = ev && pipe_line(h, ev, line, sizeof line) && !strncmp(line, "OK", 2);
     if (!ok) snprintf(err, errn, "The VM's control pipe did not answer (%s).", line);
     snprintf(c, sizeof c, "%s\n", cmd);
     if (ok && !(pipe_io(h, ev, 1, c, (DWORD)strlen(c), &got) && pipe_line(h, ev, line, sizeof line) && !strncmp(line, "OK", 2))) {
         ok = 0;
-        snprintf(err, errn, "%s: %s", cmd, line);
+        snprintf(err, errn, "%s", line[0] == 'E' && line[1] == 'R' && line[2] == 'R' ? line + (line[3] ? 4 : 3) : line);
     }
+    if (ok && reply && replyn) snprintf(reply, replyn, "%s", line + (line[2] ? 3 : 2));
     if (ok) pipe_io(h, ev, 1, "quit\n", 5, &got);
     if (ev) CloseHandle(ev);
     CloseHandle(h);
     return ok;
+}
+static int ctl_pipe_cmd(const char *id, const char *cmd, char *err, size_t errn)
+{
+    return ctl_pipe_ask(id, cmd, NULL, 0, err, errn);
+}
+
+/* Screenshot and recording: through the VM's control pipe (the VM saves
+ * into its folder's "screenshots", vslop's default with -config). 1 done,
+ * the VM's answer in msg; 0 with the reason in msg. */
+static int vm_media(const VmItem *it, const char *cmd, char *msg, size_t msgn)
+{
+    char id[MGR_ID_MAX + 1], fname[MGR_NAME * 3];
+    w2u(vm_folder_name(it), fname, sizeof fname);
+    mgr_attach_id(it->vm.name[0] ? it->vm.name : fname, id, sizeof id);
+    g_pipe_wait = 35000;   /* finishing a recording, opening an encoder */
+    int r = ctl_pipe_ask(id, cmd, msg, msgn, msg, msgn);
+    g_pipe_wait = 5000;
+    if (r < 0) snprintf(msg, msgn, "The VM has no control pipe (started by an older vslop-manager?): restart it.");
+    return r > 0;
 }
 
 /* Reset: through the VM's control pipe; a VM started by an older manager
@@ -1622,6 +1649,30 @@ static int import_vbox(const wchar_t *path, wchar_t *dirout, char *msg, size_t m
     return 1;
 }
 
+/* Screenshot (rec 0) or start/stop recording (rec 1) of the selected
+ * running VM; the answer (the file's path) in the status line. */
+static void do_media(int rec)
+{
+    int i = selected(), r = i >= 0 ? run_find(g_vms[i].dir) : -1;
+    if (r < 0) return;
+    char msg[1400];
+    const char *cmd = !rec ? "screenshot" : g_run[r].recording ? "record stop" : "record start";
+    HCURSOR old = SetCursor(LoadCursor(NULL, IDC_WAIT));
+    int ok = vm_media(&g_vms[i], cmd, msg, sizeof msg);
+    SetCursor(old);
+    if (rec) {
+        if (ok) g_run[r].recording = !g_run[r].recording;
+        else if (g_run[r].recording && strstr(msg, "not recording")) g_run[r].recording = 0;   /* it ended by itself */
+        else if (!g_run[r].recording && strstr(msg, "already recording")) g_run[r].recording = 1;
+        list_refresh(NULL);
+    }
+    if (!ok) { ask(g_main, MB_OK | MB_ICONERROR, "%s", msg); return; }
+    update_buttons();
+    wchar_t w[1400];
+    u2w(msg, w, 1400);
+    SetDlgItemTextW(g_main, IDC_STATUS, w);   /* until the selection changes */
+}
+
 /* ------------------------------------------------------- main window */
 static void layout_main(void)
 {
@@ -1634,7 +1685,7 @@ static void layout_main(void)
     int sth = st.bottom;
     MoveWindow(g_list, m, m, rc.right - 3 * m - bw, rc.bottom - 3 * m - sth, TRUE);
     static const int ids[] = { IDC_NEW, IDC_IMPORT, 0, IDC_SETTINGS, IDC_SERVICE, 0, IDC_START, IDC_SHUTDOWN, IDC_STOP, IDC_RESET,
-                               IDC_VIEW, 0, IDC_LOG, IDC_FOLDER, 0, IDC_DELETE, 0, IDC_PREFS };
+                               IDC_VIEW, IDC_SHOT, IDC_REC, 0, IDC_LOG, IDC_FOLDER, 0, IDC_DELETE, 0, IDC_PREFS };
     int y = m;
     for (size_t i = 0; i < sizeof ids / sizeof ids[0]; i++) {
         if (!ids[i]) { y += big; continue; }
@@ -1780,6 +1831,8 @@ static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 ask(d, MB_OK | MB_ICONERROR, "%s", err);
             return TRUE;
         }
+        case IDC_SHOT: do_media(0); return TRUE;
+        case IDC_REC: do_media(1); return TRUE;
         case IDC_DELETE: do_delete(); return TRUE;
         case IDC_IMPORT: do_import(); return TRUE;
         case IDC_FOLDER: { int i = selected(); if (i >= 0) ShellExecuteW(d, L"open", g_vms[i].dir, NULL, NULL, SW_SHOWNORMAL); return TRUE; }
@@ -2073,6 +2126,10 @@ static int selftest(const wchar_t *libarg)
     g_st_pid = slot >= 0 ? g_run[slot].pid : 0;
     pump(20000, child_has_window);                     /* let the child make its window */
     ST(i1 >= 0 && vm_reset(&g_vms[i1], err, sizeof err), "Reset through the control pipe: %s", err);
+    ST(i1 >= 0 && vm_media(&g_vms[i1], "screenshot", err, sizeof err) && strstr(err, ".png"), "Screenshot through the control pipe: %s", err);
+    ST(i1 >= 0 && vm_media(&g_vms[i1], "record start", err, sizeof err) && strstr(err, "recording to"), "record start: %s", err);
+    ST(i1 >= 0 && vm_media(&g_vms[i1], "record stop", err, sizeof err) && strstr(err, "stopped"), "record stop: %s", err);
+    ST(i1 >= 0 && !vm_media(&g_vms[i1], "record status", err, sizeof err) && strstr(err, "unknown command"), "an ERR answer: %s", err);
     if (slot >= 0) vm_stop(slot);
     pump(20000, none_running);
     ST(none_running(), "stopped after WM_CLOSE");

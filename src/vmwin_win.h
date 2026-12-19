@@ -36,6 +36,7 @@
 typedef struct {
     int paused, crashed, agent, kbd_fi, mouse_cap;
     int snapshot;            /* snapshots can be made (control port module, not crashed for load) */
+    int recording;           /* a screen recording runs (host_record.h) */
 } VmwState;
 
 typedef struct {
@@ -109,6 +110,7 @@ static void vmwin_build(HMENU parent, int bar)
     vmw_item(m, VMC_FIT, L"Fit the &window to the guest screen");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     vmw_item(m, VMC_SCREENSHOT, L"Save a &screenshot");
+    vmw_item(m, VMC_RECORD, L"Start &recording (screen and sound)");
     AppendMenuW(parent, MF_POPUP, (UINT_PTR)m, L"&View");
 
     m = CreatePopupMenu();
@@ -137,6 +139,13 @@ static void vmwin_update(HMENU m)
     VMW_EN(VMC_SEND_FILES, s.agent);
     VMW_EN(VMC_RECEIVED, s.agent);
     VMW_EN(VMC_RELEASE_MOUSE, s.mouse_cap);
+    {
+        wchar_t t[160];
+        const char *k = ui_hostkey_of(VMC_RECORD);
+        _snwprintf(t, 159, L"%ls%ls%hs", s.recording ? L"Stop &recording" : L"Start &recording (screen and sound)", *k ? L"\t" : L"", k);
+        t[159] = 0;
+        ModifyMenuW(m, VMW_ID(VMC_RECORD), MF_BYCOMMAND | MF_STRING, VMW_ID(VMC_RECORD), t);
+    }
     CheckMenuRadioItem(m, VMW_ID(VMC_KBD_US), VMW_ID(VMC_KBD_FI), VMW_ID(s.kbd_fi ? VMC_KBD_FI : VMC_KBD_US),
                        MF_BYCOMMAND);
     VMW_CK(VMC_FULLSCREEN, vmw.fullscreen);

@@ -26,7 +26,7 @@
 #include "core/vslop_snap_dev.h"
 #include "dev/dev_fw.h"
 const char *g_snapdir = ".";
-static int snap_name_ok(const char *s, size_t n)
+int snap_name_ok(const char *s, size_t n)
 {
     if (!n || n > 200) return 0;
     if (n == 1 && s[0] == '.') return 0;
