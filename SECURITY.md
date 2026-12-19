@@ -1853,13 +1853,17 @@ are vslop's attack surface. Versions are pinned with SHA-256 in
 - **Status (TPM state file, 2026-12-19, for 0.3):** fixed. libtpms still
   hands vslop the whole permanent state after each NV change, but
   `tpm_nv_store()` (`src/dev/dev_tpm.c`) only keeps it in memory and marks
-  it dirty; `tpm_state_write()` writes the file through `host_save_file()`
-  at most once a second, from `machine_poll()`, so a guest looping NV
-  writes causes at most one file write (and fsync) a second instead of one
-  per command. Pending changes are written at once before a snapshot is
-  taken (the snapshot's hash of the state then matches the file) and at
-  every exit (`machine_save_state()`); a failed write is tried again every
-  5 s and at exit, as before. **Accepted trade-off** (the owner's proposed
+  it dirty. At most once a second `tpm_state_poll()` (from
+  `machine_poll()`, under the device lock) copies the state and hands the
+  copy to the TPM's worker thread, which writes it through
+  `host_save_file()` without the lock (CODING 3.2: the fsync never stalls
+  the vCPUs; one write pending at most). A guest looping NV writes causes
+  at most one file write (and fsync) a second instead of one per command.
+  Pending changes are written at once, by the lock holder, before a
+  snapshot is taken (the machine is paused; the snapshot's hash of the
+  state then matches the file) and at every exit (`machine_save_state()`);
+  a failed write marks the state dirty again and is tried again every 5 s
+  and at exit, as before. **Accepted trade-off** (the owner's proposed
   fix): the guest is told an NV write succeeded before it is on the host
   disk, so if vslop itself is killed or crashes, or the host loses power,
   the file can miss the last second of NV changes (a TPM counter or NV
@@ -1867,8 +1871,8 @@ are vslop's attack surface. Versions are pinned with SHA-256 in
   guest crash or reset loses nothing: vslop keeps running and writes on.
   Test: `tests/test_tpm.sh` (1000 NV writes write the file at most once a
   second - 1000 times on the old code -, a write due after a second, the
-  pending change and a failed write written at exit; the worker against
-  the poll under TSan). The `host_save_file()` link note was fixed by
+  pending change and a failed write written at exit; no write while the
+  poll holds the device lock; the worker against the poll under TSan). The `host_save_file()` link note was fixed by
   AUD-13.
 
 ## Control-plane transports (WP-F, 2026-12-19)

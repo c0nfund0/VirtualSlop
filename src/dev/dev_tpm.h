@@ -108,9 +108,10 @@ void tpm_reset(void);
 void tpm_fwcfg_files(void (*add)(const char *, const void *, uint32_t));
 void tpm_register(void);
 #endif
-/* The state file: written from machine_poll() at most once a second
- * (again in 5 s after a failed write, a full host drive), and at exit
- * (machine_save_state()) whatever is pending. */
+/* The state file: at most once a second machine_poll() hands a copy to
+ * the TPM's worker, which writes it off the device lock (again in 5 s
+ * after a failed write, a full host drive); at exit (machine_save_state())
+ * whatever is pending is written at once. */
 void tpm_state_poll(void);
 void tpm_state_save(void);
 void snap_save_tpm(SnapBuf *out);

@@ -17,8 +17,10 @@
  *   test_tpm again STATEFILE    a new process from the saved state: the NV
  *                               index is still there, PCR 16 is reset
  *
- * machine_poll() is played by tpm_state_poll() calls while a command runs
- * and after each one, the exit by tpm_state_save() at the end.
+ * machine_poll() is played by poll() (tpm_state_poll() with the "device
+ * lock" flag set) while a command runs and after each one, the exit by
+ * tpm_state_save() at the end. With the worker, no state file write may
+ * happen while the lock is held (CODING 3.2).
  *
  * tests/test_tpm.sh runs both, with the Linux build and, if there is one, the
  * Windows build (build/test_tpm.exe, MinGW libtpms) under Wine.
@@ -68,8 +70,15 @@ void host_close(HostFile f) { close(f); }
 int host_list_dir(const char *dir, int (*fn)(void *, const char *), void *ctx) { (void)dir; (void)fn; (void)ctx; return 0; }
 uint64_t host_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec; }
 int debug_on(const char *name, int *seen, int *on) { (void)seen; *on = getenv("VSLOP_DEBUG") && strstr(getenv("VSLOP_DEBUG"), name); return *on; }
-static int saves;        /* host_save_file() calls */
-static int save_fail;    /* 1: host_save_file() fails, as on a full drive */
+static int saves;        /* host_save_file() calls (atomic: the worker writes too) */
+static int save_fail;    /* 1: host_save_file() fails, as on a full drive (atomic) */
+static pthread_t main_tid;   /* plays CPU 0, the device lock's holder */
+static int in_lock;      /* main thread only: inside poll(), as under the device lock */
+static int locked_saves; /* host_save_file() calls made under that "lock" */
+#define SAVES() __atomic_load_n(&saves, __ATOMIC_SEQ_CST)
+/* what dev_tpm.c's log_once() needs (src/core/log.c is not linked) */
+int log_take(volatile atom_t *count, int n) { (void)count; (void)n; return 1; }
+void vlog(int level, const char *fmt, ...) { va_list a; (void)level; va_start(a, fmt); vfprintf(stderr, fmt, a); va_end(a); fputc('\n', stderr); }
 /* The command worker (dev_tpm.c): a real thread, as the platforms give it;
  * TPM_SYNC=1 refuses it, so commands run in the START write. */
 static int busy_seen;                     /* START read 1 at least once */
@@ -112,13 +121,14 @@ int host_path_exists(const char *path) { (void)path; return 0; }
 int host_save_file(const char *path, const void *p, uint32_t n)
 {
     char tmp[4096];
-    if (save_fail) { saves++; return 0; }
+    if (pthread_equal(pthread_self(), main_tid) && in_lock) locked_saves++;
+    if (__atomic_load_n(&save_fail, __ATOMIC_SEQ_CST)) { __atomic_fetch_add(&saves, 1, __ATOMIC_SEQ_CST); return 0; }
     snprintf(tmp, sizeof tmp, "%s.new", path);
     int f = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY, 0600);
     if (f < 0) return 0;
     int ok = write(f, p, n) == (int)n;
     close(f);
-    saves++;
+    __atomic_fetch_add(&saves, 1, __ATOMIC_SEQ_CST);
 #ifdef _WIN32
     remove(path);       /* rename() does not replace a file there (vslop.c uses MoveFileEx) */
 #endif
@@ -189,6 +199,16 @@ static void locality_request(void)
 
 /* One command, as Linux's tpm_crb sends it: returns the response code;
  * the response is in rsp (rsp_n bytes). */
+/* machine_poll(), under the device lock */
+static void poll(void) { in_lock = 1; tpm_state_poll(); in_lock = 0; }
+/* Poll until the worker has made want writes (at most 2 s), then once
+ * more to take the result. */
+static void settle(int want)
+{
+    for (int i = 0; i < 2000 && SAVES() < want; i++) { poll(); host_sleep_ms(1); }
+    host_sleep_ms(5);
+    poll();
+}
 static uint8_t rsp[4096];
 static uint32_t rsp_n;
 static double cmd_ms;
@@ -211,7 +231,7 @@ static uint32_t tpm_cmd(const uint8_t *cmd, uint32_t n)
     w32(CRB_CTRL_START, 1);
     for (int polls = 0; r32(CRB_CTRL_START) & 1; polls++) {   /* the worker runs it: poll, as a driver does */
         busy_seen = 1;
-        tpm_state_poll();                                     /* CPU 0's machine_poll() meanwhile */
+        poll();                                               /* CPU 0's machine_poll() meanwhile */
         if (polls > 600000) die("START never cleared");
         host_sleep_ms(polls < 100 ? 0 : 1);
     }
@@ -227,7 +247,7 @@ static uint32_t tpm_cmd(const uint8_t *cmd, uint32_t n)
     for (; i < rsp_n; i++) rsp[i] = (uint8_t)mrd(roff + i, 1);
     w32(CRB_CTRL_REQ, 2);                                     /* goIdle */
     CHECK(r32(CRB_CTRL_STS) & 2, "not idle after goIdle");
-    tpm_state_poll();
+    poll();
     return be32(rsp + 6);
 }
 
@@ -283,7 +303,7 @@ static void nv_write(const uint8_t d[16])
 static void nv_write_storm(void)
 {
     uint8_t d[16];
-    int s0 = saves;
+    int s0 = SAVES();
     uint64_t t0 = host_ns();
     for (int k = 0; k < 1000; k++) {
         memset(d, 0, sizeof d);
@@ -291,37 +311,42 @@ static void nv_write_storm(void)
         nv_write(d);
     }
     double secs = (double)(host_ns() - t0) / 1e9;
-    int n = saves - s0;
+    settle(0);
+    int n = SAVES() - s0;
     CHECK(n <= (int)secs + 2, "1000 NV writes in %.1f s wrote the state file %d times (at most one a second)", secs, n);
     printf("SEC-013: 1000 NV writes in %.2f s, the state file written %d times\n", secs, n);
 
     /* the timing, step by step */
     host_sleep_ms(1100);
-    tpm_state_poll();                     /* the storm's last change is due: written */
-    CHECK(saves == s0 + n + 1, "the storm's last change was not written a second later");
+    poll();                               /* the storm's last change is due: written */
+    settle(s0 + n + 1);
+    CHECK(SAVES() == s0 + n + 1, "the storm's last change was not written a second later");
     host_sleep_ms(1100);
-    int s1 = saves;
+    int s1 = SAVES();
     static const uint8_t first_data[16] = "vslop TPM first";
-    nv_write(first_data);                 /* due (over 1 s since): written at the poll after it */
-    CHECK(saves == s1 + 1, "an NV write over a second after the last file write: %d writes, want 1", saves - s1);
+    nv_write(first_data);                 /* due (over 1 s since): written from the poll after it */
+    settle(s1 + 1);
+    CHECK(SAVES() == s1 + 1, "an NV write over a second after the last file write: %d writes, want 1", SAVES() - s1);
     nv_write(nv_data);                    /* within the second: pending */
-    CHECK(saves == s1 + 1, "an NV write within a second of the last file write was written at once");
+    settle(0);
+    CHECK(SAVES() == s1 + 1, "an NV write within a second of the last file write was written at once");
     tpm_state_save();                     /* exit: the pending change */
-    CHECK(saves == s1 + 2, "exit did not write the pending state (%d writes)", saves - s1);
+    CHECK(SAVES() == s1 + 2, "exit did not write the pending state (%d writes)", SAVES() - s1);
     tpm_state_save();
-    CHECK(saves == s1 + 2, "exit wrote the state file with nothing pending");
+    CHECK(SAVES() == s1 + 2, "exit wrote the state file with nothing pending");
 
     /* a failed write (full host drive): kept, tried again in 5 s, and at exit */
     host_sleep_ms(1100);
-    save_fail = 1;
+    __atomic_store_n(&save_fail, 1, __ATOMIC_SEQ_CST);
     nv_write(first_data);                 /* (libtpms stores only a change) */
-    CHECK(saves == s1 + 3, "the failed write was not tried");
+    settle(s1 + 3);
+    CHECK(SAVES() == s1 + 3, "the failed write was not tried");
     nv_write(nv_data);
-    tpm_state_poll();
-    CHECK(saves == s1 + 3, "a failed write was tried again at once, not in 5 s");
-    save_fail = 0;
+    settle(0);
+    CHECK(SAVES() == s1 + 3, "a failed write was tried again at once, not in 5 s");
+    __atomic_store_n(&save_fail, 0, __ATOMIC_SEQ_CST);
     tpm_state_save();
-    CHECK(saves == s1 + 4, "exit did not write the state after a failed write");
+    CHECK(SAVES() == s1 + 4, "exit did not write the state after a failed write");
     printf("SEC-013: written once a second after the last write, pending changes at exit, a failed write again at exit\n");
 }
 
@@ -457,6 +482,7 @@ int main(int argc, char **argv)
     if (argc != 3 || (strcmp(argv[1], "first") && strcmp(argv[1], "again"))) die("usage: test_tpm first|again STATEFILE");
     int first = !strcmp(argv[1], "first");
     g_tpm_path = argv[2];
+    main_tid = pthread_self();
     no_thread = getenv("TPM_SYNC") && !strcmp(getenv("TPM_SYNC"), "1");
     tpm_register();
     CHECK(g_tpm && dev.lo == 0xFED40000u && dev.hi == 0xFED44FFFu, "device not at FED40000h-FED44FFFh");
@@ -534,7 +560,8 @@ int main(int argc, char **argv)
 
     if (first) { acpi_check(); ppi_check(); }
     tpm_state_save();                                         /* vslop's exit: machine_save_state() */
-    printf("state saved %d times this run\n", saves);
+    printf("state saved %d times this run\n", SAVES());
+    if (!no_thread) CHECK(!locked_saves, "%d state file writes under the device lock (the worker must make them)", locked_saves);
     if (privates != 1) { fprintf(stderr, "test_tpm: the state file was made private %d times (want 1)\n", privates); return 1; }
     if (first && !no_thread) {
         CHECK(busy_seen, "START never read 1: the commands did not run on the worker");
