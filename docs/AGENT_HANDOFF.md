@@ -80,7 +80,8 @@ Update these in the same push as the feature, not later:
   the existing entries do. Only the bench (or the owner) removes those
   marks. Add new files to the "## Files" list.
 - docs/ROADMAP.md: move the step it belongs to.
-- README.md: new options and usage.
+- docs/USAGE.md: new options and usage; README.md: its feature table
+  when a feature first runs.
 - docs/status.js: status and note of what moved; "drafted" until it has
   run on WHP, never "done" or "passed" from your side alone. This file
   drives the website (https://c0nfund0.github.io/VirtualSlop/, GitHub Pages
