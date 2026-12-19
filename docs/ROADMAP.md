@@ -822,9 +822,11 @@ times; it is explicitly **not** needed for the first, correctness-first
 version of this stage, and should not block it.
 
 **Live snapshots: disk and running state together (0.3, design
-2026-12-19; steps 1 and 2 written 2026-12-19, KVM only: control port
-`snapshot save/load NAME` on `-config` VMs; step 3, the manager and
-`vslop -snapshot VM take` while running, not started).** Decided from the existing code: a live
+2026-12-19; written 2026-12-19, KVM and Wine only: control port
+`snapshot save/load NAME` and `take/restore` on `-config` VMs, the
+manager's Snapshots window and `vslop snapshot NAME take|restore` on a
+running VM. Later: deleting a snapshot while the VM runs (online merge),
+which 0.3 leaves to a powered-off VM).** Decided from the existing code: a live
 snapshot is a disk snapshot (`snapshots.cfg`, differencing VDIs in the
 VM's `Snapshots` folder, docs/VM_FORMAT.md) plus a machine state file; no
 second disk format.

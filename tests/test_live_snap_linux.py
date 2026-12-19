@@ -146,10 +146,22 @@ def main():
     c("pause")
     c("snapshot save s2")
     c("resume")
-    ser.run("sync", "r4")
+    # take/restore (vmlib's and the manager's way): no pause needed, runs on
+    out = ser.run(PUT % "D" + "; " + READ, "r4")
+    if "seen=D-marker" not in out:
+        raise SystemExit("FAIL: D not written")
+    text = c("snapshot restore s2 kept%20D")
+    if 'kept as "kept D"' not in text:
+        raise SystemExit("FAIL: restore with keep: %s" % text)
+    out = ser.run(READ, "r5")
+    if "seen=C-marker" not in out:
+        raise SystemExit("FAIL: after restore s2 (running) the disk does not hold C:\n" + out[-400:])
+    log("restore s2 while running: the disk holds C, D kept as a snapshot")
+    ser.run("sync", "r6")
     ser.send("kill %1; poweroff -f\r")
     time.sleep(1)
-    print("PASS: live snapshot s1 at tick %d, ran on to %d writing B, load went back to %d with the disk at A; C written, s2 saved"
+    print("PASS: live snapshot s1 at tick %d, ran on to %d writing B, load went back to %d with the disk at A; C written, s2 saved;"
+          " D written, restore s2 (running, D kept) back to C"
           % (saved, ran_to, after[0]))
 
 

@@ -66,6 +66,7 @@ typedef struct VmlibHost {
      * (the answer after "OK " in reply), 0 = refused or failed (err),
      * -1 = there is no such pipe */
     int (*ctl)(const char *id, const char *cmd, char *reply, size_t replyn, char *err, size_t errn);
+    /* (how long ctl() waits for the answer: VMLIB_CTL_WAIT_MS(cmd)) */
     /* the ACPI power button through the attach pipe; NULL where there is none */
     int (*power_button)(const char *id, char *err, size_t errn);
     /* end the VM's process now (pid as running() gave it) */
@@ -81,6 +82,10 @@ typedef struct VmlibHost {
     int (*snapshot)(int argc, char **argv);
     void (*sleep_ms)(int ms);
 } VmlibHost;
+
+/* ms the answer to cmd may take: a snapshot writes or reads the guest's
+ * RAM (gigabytes) and switches its disks */
+#define VMLIB_CTL_WAIT_MS(cmd) (strncmp((cmd), "snapshot ", 9) ? 5000 : 900000)
 
 /* 1 = word is one of the commands (list, show, start, stop, open,
  * snapshot, help) */

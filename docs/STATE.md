@@ -93,8 +93,22 @@ Run on Linux/KVM:
   writes and RAM; a cold start and the merge back afterwards).
   **Never run on Windows** (the WHP build compiles): NTFS share modes
   with the VM's own handles, the read-only attribute on images the VM
-  has open, Windows and desktop guests. Not done: step 3 (the manager's
-  Snapshots window and `vslop -snapshot VM take` for a running VM).
+  has open, Windows and desktop guests.
+- **Live snapshots step 3 (0.3), 2026-12-19: the manager and `vslop
+  snapshot NAME` on a running VM.** Control port `snapshot take NAME
+  [NOTE]` / `restore NAME [KEEP]` (%XX-encoded words; pause, operate, run
+  on), `vslop snapshot NAME take|restore` through the VM's control pipe
+  (ctl/vmlib.c; delete/repair refused while it runs), the manager's
+  Snapshots window runs that for a running VM (Delete off, Restore of a
+  powered-off snapshot off, with the reason). Tests: `test_control.sh`
+  (the new words' parsing), `test_vmlib.sh` (unit with a fake pipe; KVM:
+  take, restore -keep, delete refused on a running bootdemo library VM;
+  Wine: vslop.exe snapshot take through the stand-in's control pipe),
+  `test_live_snap_linux.sh` (restore with keep while running, the disk
+  checked), `test_manager.sh` (--selftest: the buttons and reason while
+  running, the take going to `vslop snapshot`; picture
+  `snapshots-running.png`). **Never run on Windows.** Online delete is
+  a later item (ROADMAP Stage V).
 - **vslop commands on the manager's library, and vslop.exe's double-click
   (2026-12-19).** `vslop list [--json]|show|start [--headless] [-- OPTS]|
   stop [--force] [--timeout S]|open|snapshot NAME ...` (`src/ctl/vmlib.c`,

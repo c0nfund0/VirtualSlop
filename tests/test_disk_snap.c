@@ -411,7 +411,7 @@ static int livesnap(int argc, char **argv)
     DsLiveOps ops = { NULL, run, 1, st_save, st_check, st_apply };
     char msg[1200];
     counting = 1;
-    int r = dsnap_live(cfg, restore, name, &ops, msg, sizeof msg);
+    int r = dsnap_live(cfg, restore, name, NULL, &ops, msg, sizeof msg);
     counting = 0;
     printf("%s: %d: %s\n", op, r, msg);
     if (r <= 0) { compare(&d, model); return r < 0 ? 3 : 2; }   /* refused: the disk as it was */

@@ -49,8 +49,8 @@ kill $VP 2>/dev/null || true; wait $VP 2>/dev/null || true
 # powered off: the list, a cold start, the merge back
 S="build/vslop -snapshot $W/vm"
 $S list -files >$W/list.txt 2>&1 || { cat $W/list.txt; fail "list"; }
-grep -q '#1  s1' $W/list.txt && grep -q 's2' $W/list.txt || { cat $W/list.txt; fail "s1 and s2 are not listed"; }
-[ "$(grep -c '^state = Snapshots/{.*}.state$' $W/vm/snapshots.cfg)" = 2 ] || { cat $W/vm/snapshots.cfg; fail "two state lines"; }
+grep -q '#1  s1' $W/list.txt && grep -q 's2' $W/list.txt && grep -q 'kept D' $W/list.txt || { cat $W/list.txt; fail "s1, s2 and kept D are not listed"; }
+[ "$(grep -c '^state = Snapshots/{.*}.state$' $W/vm/snapshots.cfg)" = 3 ] || { cat $W/vm/snapshots.cfg; fail "three state lines"; }
 for s in $(sed -n 's/^state = //p' $W/vm/snapshots.cfg); do [ -s "$W/vm/$s" ] || fail "missing $s"; done
 [ "$(head -c 8 $W/vm/disk.img)" = A-marker ] || fail "the frozen raw base changed"
 build/vslop -config $W/vm/vm.cfg -kernel $W/boot/vmlinuz-virt -initrd $W/initrd.gz -timeout 90 -settle 2500 \
@@ -58,9 +58,9 @@ build/vslop -config $W/vm/vm.cfg -kernel $W/boot/vmlinuz-virt -initrd $W/initrd.
     -keys "\r\rinsmod /lib/virtio_blk.ko; sleep 2; echo seen=\$(dd if=/dev/vda bs=8 count=1 2>/dev/null); poweroff -f\r" \
     -expect '-marker' </dev/null >$W/cold.log 2>&1 || { tail -n 20 $W/cold.log; fail "cold start"; }
 grep -aq 'seen=C-marker' $W/cold.log || { grep -a seen= $W/cold.log; fail "a cold start does not read the last state (C)"; }
-for n in s2 s1; do $S delete $n >>$W/ops.log 2>&1 || { cat $W/ops.log; fail "delete $n"; }; done
+for n in "kept D" s2 s1; do $S delete "$n" >>$W/ops.log 2>&1 || { cat $W/ops.log; fail "delete $n"; }; done
 [ ! -e $W/vm/snapshots.cfg ] && [ -z "$(ls $W/vm/Snapshots 2>/dev/null)" ] || { ls -la $W/vm/Snapshots; fail "files left after deleting every snapshot"; }
 [ "$(head -c 8 $W/vm/disk.img)" = C-marker ] || fail "disk.img does not hold the last state"
 tail -n 1 $W/test.log
-echo "PASS: live snapshots on KVM: disk and running state saved and loaded together (the guest's later disk writes and RAM undone), refusals, a second snapshot; powered off: listed with their state files, a cold start reads the last state, deleting them merges it into disk.img"
+echo "PASS: live snapshots on KVM: disk and running state saved and loaded together (the guest's later disk writes and RAM undone), refusals, a second snapshot, a restore with keep while running; powered off: listed with their state files, a cold start reads the last state, deleting them merges it into disk.img"
 rm -rf $W

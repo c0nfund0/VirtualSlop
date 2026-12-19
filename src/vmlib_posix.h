@@ -243,10 +243,13 @@ static int vlp_ctl(const char *id, const char *cmd, char *reply, size_t replyn, 
     }
     struct timeval tv = { 5, 0 };
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    char line[1400], c[200];
+    char line[1400], c[4200];
     int ok = vlp_line(s, line, sizeof line) && !strncmp(line, "OK", 2);
     if (!ok) snprintf(err, errn, "the VM's control socket did not answer (%s)", line);
     int cl = snprintf(c, sizeof c, "%s\n", cmd);
+    if (cl < 0 || (size_t)cl >= sizeof c) { ok = 0; snprintf(err, errn, "the command is too long"); }
+    tv.tv_sec = VMLIB_CTL_WAIT_MS(cmd) / 1000;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     if (ok && !(send(s, c, (size_t)cl, MSG_NOSIGNAL) == cl && vlp_line(s, line, sizeof line) && !strncmp(line, "OK", 2))) {
         ok = 0;
         snprintf(err, errn, "%s", !strncmp(line, "ERR", 3) ? line + (line[3] ? 4 : 3) : line);
