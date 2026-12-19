@@ -1,0 +1,167 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * win_acl.h - owner-only access lists for files that hold secrets, on
+ * Windows (review D24, S9). Header-only, shared by src/host/host_win.c
+ * (host_file_private(): the -tpm state file), src/vslop.c's
+ * host_save_file() (a replaced file keeps its access list) and
+ * vslop-manager (the VM's folder, so vm.cfg with its control token,
+ * manager.cfg, console.log and the TPM state are not readable by other
+ * users when the library sits in a folder they can read, such as D:\VMs).
+ *
+ * "Owner-only" is the access list attach_win.h gives its pipe and shared
+ * memory: SYSTEM, Administrators and this process's user, each full
+ * access, inheritance from the parent folder cut (protected), plus one
+ * more SID if given (-attach-owner: the VM's owner when vslop runs as a
+ * service account). ACEs set on the object itself (not inherited) are
+ * kept - the manager's service grants (manager_service_win.h) are such
+ * ACEs - so making something private again is harmless.
+ *
+ * Needs <windows.h> first; links advapi32. Every function returns 0 or a
+ * Win32 error code.
+ */
+#ifndef VSLOP_HOST_WIN_ACL_H
+#define VSLOP_HOST_WIN_ACL_H
+#include <sddl.h>
+#include <aclapi.h>
+#include <stdio.h>
+#include <string.h>
+#if defined(__GNUC__)
+#define WACL_MAYBE_UNUSED __attribute__((unused))
+#else
+#define WACL_MAYBE_UNUSED
+#endif
+
+/* this process's user as a SID (LocalFree() it) */
+WACL_MAYBE_UNUSED static DWORD wacl_self_sid(PSID *out)
+{
+    HANDLE tok;
+    union { TOKEN_USER tu; BYTE b[256]; } u;
+    DWORD n = 0, e = 0;
+    *out = NULL;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return GetLastError();
+    if (!GetTokenInformation(tok, TokenUser, &u, sizeof u, &n)) e = GetLastError();
+    CloseHandle(tok);
+    if (e) return e;
+    DWORD l = GetLengthSid(u.tu.User.Sid);
+    PSID s = (PSID)LocalAlloc(LMEM_FIXED, l);
+    if (!s) return ERROR_NOT_ENOUGH_MEMORY;
+    if (!CopySid(l, s, u.tu.User.Sid)) { e = GetLastError(); LocalFree(s); return e; }
+    *out = s;
+    return 0;
+}
+
+/* The owner-only DACL, followed by the explicit (not inherited) ACEs of
+ * `old` (may be NULL) whose SID is not one of ours. Deny ACEs from `old`
+ * go first, as Windows' canonical order wants. dir: our ACEs are
+ * inherited by what the folder holds. *acl: LocalFree() it. */
+WACL_MAYBE_UNUSED static DWORD wacl_build(PACL old, const char *extra_sid, int dir, PACL *acl)
+{
+    PSID sid[4] = { NULL, NULL, NULL, NULL };
+    int ns = 0;
+    DWORD e = 0;
+    BYTE sy[SECURITY_MAX_SID_SIZE], ba[SECURITY_MAX_SID_SIZE];
+    DWORD l1 = sizeof sy, l2 = sizeof ba;
+    *acl = NULL;
+    if (!CreateWellKnownSid(WinLocalSystemSid, NULL, sy, &l1) || !CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, ba, &l2))
+        return GetLastError();
+    sid[ns++] = sy; sid[ns++] = ba;
+    PSID self = NULL, extra = NULL;
+    if ((e = wacl_self_sid(&self))) return e;
+    sid[ns++] = self;
+    if (extra_sid && *extra_sid) {
+        if (strncmp(extra_sid, "S-1-", 4) || !ConvertStringSidToSidA(extra_sid, &extra)) { LocalFree(self); return ERROR_INVALID_SID; }
+        if (!EqualSid(extra, self)) sid[ns++] = extra;
+    }
+    DWORD size = sizeof(ACL);
+    for (int i = 0; i < ns; i++) size += sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + GetLengthSid(sid[i]);
+    ACL_SIZE_INFORMATION si = { 0 };
+    if (old && GetAclInformation(old, &si, sizeof si, AclSizeInformation)) size += si.AclBytesInUse;
+    else si.AceCount = 0;
+    size = (size + 3) & ~3u;
+    PACL a = (PACL)LocalAlloc(LMEM_FIXED | LMEM_ZEROINIT, size);
+    if (!a) { e = ERROR_NOT_ENOUGH_MEMORY; goto out; }
+    if (!InitializeAcl(a, size, ACL_REVISION)) { e = GetLastError(); goto out; }
+    /* old explicit denies, ours, old explicit allows (and the rest) */
+    for (int pass = 0; pass < 3 && !e; pass++) {
+        if (pass == 1) {
+            DWORD fl = dir ? (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE) : 0;
+            for (int i = 0; i < ns; i++)
+                if (!AddAccessAllowedAceEx(a, ACL_REVISION, fl, GENERIC_ALL, sid[i])) { e = GetLastError(); break; }
+            continue;
+        }
+        for (DWORD i = 0; i < si.AceCount; i++) {
+            ACE_HEADER *h;
+            if (!GetAce(old, i, (void **)&h) || (h->AceFlags & INHERITED_ACE)) continue;
+            int deny = h->AceType == ACCESS_DENIED_ACE_TYPE;
+            if ((pass == 0) != deny) continue;
+            if (h->AceType == ACCESS_ALLOWED_ACE_TYPE) {
+                PSID s = (PSID)&((ACCESS_ALLOWED_ACE *)h)->SidStart;
+                int ours = 0;
+                for (int k = 0; k < ns; k++) if (EqualSid(s, sid[k])) ours = 1;
+                if (ours) continue;
+            }
+            if (!AddAce(a, ACL_REVISION, MAXDWORD, h, h->AceSize)) { e = GetLastError(); break; }
+        }
+    }
+out:
+    if (e && a) { LocalFree(a); a = NULL; }
+    LocalFree(self);
+    if (extra) LocalFree(extra);
+    *acl = a;
+    return e;
+}
+
+/* Make the file or folder at `path` owner-only (see the top). */
+WACL_MAYBE_UNUSED static DWORD wacl_make_private(const wchar_t *path, const char *extra_sid, int dir)
+{
+    PACL old = NULL, acl = NULL;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    DWORD e = GetNamedSecurityInfoW(path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &old, NULL, &sd);
+    if (e) return e;
+    e = wacl_build(old, extra_sid, dir, &acl);
+    if (!e) e = SetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                                      NULL, NULL, acl, NULL);
+    if (acl) LocalFree(acl);
+    LocalFree(sd);
+    return e;
+}
+
+/* Is the folder or file's access list cut from its parent's? 1 = yes */
+WACL_MAYBE_UNUSED static int wacl_is_protected(const wchar_t *path)
+{
+    PSECURITY_DESCRIPTOR sd = NULL;
+    PACL d = NULL;
+    SECURITY_DESCRIPTOR_CONTROL c = 0;
+    DWORD rev = 0;
+    if (GetNamedSecurityInfoW(path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &d, NULL, &sd)) return 0;
+    int p = GetSecurityDescriptorControl(sd, &c, &rev) && (c & SE_DACL_PROTECTED);
+    LocalFree(sd);
+    return p;
+}
+
+/* A file about to replace `from` (atomic save: write "X.new", rename over
+ * X) gets the access list X has, if X has one of its own (protected): a
+ * private file stays private across saves, and the service grants on it
+ * survive. `to` is open with WRITE_DAC. 0 also when there is nothing to
+ * copy (no file, or an ordinary inherited list). */
+WACL_MAYBE_UNUSED static DWORD wacl_copy_protected(const wchar_t *from, HANDLE to)
+{
+    PSECURITY_DESCRIPTOR sd = NULL;
+    PACL d = NULL;
+    SECURITY_DESCRIPTOR_CONTROL c = 0;
+    DWORD rev = 0;
+    DWORD e = GetNamedSecurityInfoW(from, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &d, NULL, &sd);
+    if (e) return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND ? 0 : e;
+    if (GetSecurityDescriptorControl(sd, &c, &rev) && (c & SE_DACL_PROTECTED) && d)
+        e = SetSecurityInfo(to, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, NULL, NULL, d, NULL);
+    LocalFree(sd);
+    return e;
+}
+
+/* UTF-8 path to UTF-16 (vslop's paths are UTF-8: its manifest sets the
+ * process code page). 0 = too long or not UTF-8. */
+WACL_MAYBE_UNUSED static int wacl_wpath(const char *p, wchar_t *w, int wn)
+{
+    return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, p, -1, w, wn) > 0;
+}
+#endif /* VSLOP_HOST_WIN_ACL_H */

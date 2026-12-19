@@ -14,6 +14,8 @@ void pic_set_irq(int irq, int level)
     if (level) { if (!(p->line & m)) p->irr |= m; p->line |= m; }
     else p->line &= (uint8_t)~m;
 }
+/* requests: latched edges, and level-triggered inputs whose line is high */
+static uint8_t pic_req(const Pic *p) { return (uint8_t)(p->irr | (p->line & p->elcr)); }
 /* highest-priority unmasked request not blocked by one in service, or -1 */
 static int pic_top(const Pic *p, uint8_t irr)
 {
@@ -26,7 +28,7 @@ static int pic_top(const Pic *p, uint8_t irr)
 }
 int pic_pending(void)
 {
-    return pic_top(&pic_m, (uint8_t)(pic_m.irr | (pic_top(&pic_s, pic_s.irr) >= 0 ? 4 : 0))) >= 0;
+    return pic_top(&pic_m, (uint8_t)(pic_req(&pic_m) | (pic_top(&pic_s, pic_req(&pic_s)) >= 0 ? 4 : 0))) >= 0;
 }
 /* end of interrupt, as the BIOS's own handlers send it */
 void pic_eoi(int irq)
@@ -37,8 +39,8 @@ void pic_eoi(int irq)
 /* the CPU's interrupt acknowledge: returns the vector to deliver */
 uint8_t pic_ack(void)
 {
-    int s = pic_top(&pic_s, pic_s.irr);
-    int i = pic_top(&pic_m, (uint8_t)(pic_m.irr | (s >= 0 ? 4 : 0)));
+    int s = pic_top(&pic_s, pic_req(&pic_s));
+    int i = pic_top(&pic_m, (uint8_t)(pic_req(&pic_m) | (s >= 0 ? 4 : 0)));
     if (i < 0) return (uint8_t)(pic_m.vector_base + 7);  /* spurious */
     pic_m.isr |= (uint8_t)(1u << i);
     if (i == 2 && s >= 0) {
@@ -51,7 +53,7 @@ uint8_t pic_ack(void)
 
 void pic_reset(Pic *p)
 {
-    memset(p, 0, sizeof *p);
+    memset(p, 0, sizeof *p);   /* ELCR 0: every input edge-triggered */
     p->imr = 0xFF;  /* real 8259 powers up with every line masked */
 }
 static uint32_t pic_in(void *ctx, uint16_t port, int sz)
@@ -59,7 +61,7 @@ static uint32_t pic_in(void *ctx, uint16_t port, int sz)
     (void)sz;
     Pic *p = (Pic *)ctx;
     if (port & 1) return p->imr;
-    return p->read_isr ? p->isr : p->irr;
+    return p->read_isr ? p->isr : pic_req(p);
 }
 void pic_out(void *ctx, uint16_t port, int sz, uint32_t v)
 {
@@ -92,10 +94,29 @@ void pic_out(void *ctx, uint16_t port, int sz, uint32_t v)
     else if (val & 0x20) for (int i = 0; i < 8; i++)                        /* non-specific EOI */
         if (p->isr & (1u << i)) { p->isr &= (uint8_t)~(1u << i); break; }
 }
+/* ELCR: IRQ 0, 1, 2, 8 and 13 are always edge-triggered (masks as the PIIX) */
+static uint32_t elcr_in(void *ctx, uint16_t port, int sz)
+{
+    (void)ctx; (void)sz;
+    return port == 0x4D0 ? pic_m.elcr : pic_s.elcr;
+}
+static void elcr_out(void *ctx, uint16_t port, int sz, uint32_t v)
+{
+    (void)ctx; (void)sz;
+    if (port == 0x4D0) pic_m.elcr = (uint8_t)(v & 0xF8);
+    else pic_s.elcr = (uint8_t)(v & 0xDE);
+}
+void pic_set_level(int irq, int level)
+{
+    Pic *p = irq < 8 ? &pic_m : &pic_s;
+    uint8_t m = (uint8_t)(1u << (irq & 7));
+    elcr_out(NULL, irq < 8 ? 0x4D0 : 0x4D1, 1, level ? (p->elcr | m) : (p->elcr & (uint8_t)~m));
+}
 void pic_register(Pic *p, uint16_t base)
 {
     pic_reset(p);
     bus_add_port(base, (uint16_t)(base + 1), pic_in, pic_out, p);
+    if (p == &pic_m) bus_add_port(0x4D0, 0x4D1, elcr_in, elcr_out, NULL);
 }
 Counter pit_ctr[3];
 /* host_ns() at which counter 0 next raises IRQ0, 0 = nothing scheduled.
@@ -241,6 +262,7 @@ void snap_save_pic(SnapBuf *out)
         snap_pu32(&b, (uint32_t)p->init); snap_pu32(&b, (uint32_t)p->icw_idx); snap_pu32(&b, (uint32_t)p->icw_n);
         snap_pu8(&b, p->vector_base); snap_pu8(&b, (uint8_t)p->read_isr); snap_pu8(&b, p->line);
     }
+    snap_pu8(&b, pic_m.elcr); snap_pu8(&b, pic_s.elcr);   /* (2026-12-19; older files end before: 0) */
     snap_section(out, SNAP_T_PIC, &b);
 }
 int snap_load_pic(SnapRd *r, int apply)
@@ -254,7 +276,10 @@ int snap_load_pic(SnapRd *r, int apply)
             !snap_gu32(r, &init) || !snap_gu32(r, &icw_idx) || !snap_gu32(r, &icw_n) ||
             !snap_gu8(r, &p->vector_base) || !snap_gu8(r, &read_isr) || !snap_gu8(r, &p->line)) return 0;
         p->init = (int)init; p->icw_idx = (int)icw_idx; p->icw_n = (int)icw_n; p->read_isr = read_isr;
+        p->elcr = 0;
     }
+    if (r->i < r->n && (!snap_gu8(r, &loaded[0].elcr) || !snap_gu8(r, &loaded[1].elcr))) return 0;
+    loaded[0].elcr &= 0xF8; loaded[1].elcr &= 0xDE;
     if (!apply) return 1;
     pic_m = loaded[0]; pic_s = loaded[1];
     return 1;

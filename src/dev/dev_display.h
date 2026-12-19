@@ -65,6 +65,13 @@
 #define TEXT_FB_W   (TEXT_COLS * TEXT_CELL_W)    /* 720 */
 #define TEXT_FB_H   (TEXT_ROWS * TEXT_CELL_H)    /* 400 */
 
+/* The largest picture the host side draws (review R3-8): a virtio-gpu
+ * scanout may be 16384x16384 (1 GB as host pixels, on top of the guest's
+ * resource); the windows, -screenshot and the control port's `screen` get
+ * at most its top-left 8192x8192 (256 MB). The std-VGA stays below it
+ * (its 16 MB framebuffer). */
+#define DISPLAY_MAX_W 8192
+#define DISPLAY_MAX_H 8192
 enum { DISPLAY_TEXT, DISPLAY_13H, DISPLAY_FB };
 struct display_ext_state {
     int (*size)(int *w, int *h);

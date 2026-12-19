@@ -500,6 +500,26 @@ static void service_tests(void)
           !strncmp(args[9], "pipe:", 5) && !strcmp(args[9] + 5, args[7]) && !strcmp(args[11], "S-1-5-21-1-2-3-1001") &&
           !strcmp(args[13], "90") && !strcmp(args[15], "4") && !strcmp(args[16], "-x y"),
           "service args (%d): %s %s ... %s", na, na > 1 ? args[1] : "", na > 7 ? args[7] : "", na > 16 ? args[16] : "");
+    {   /* Settings' on-crash (a value) and virtio-input (a key alone) round trip */
+        MgrVm f, back;
+        static char out[CFG_MAX_FILE];
+        char e[200];
+        memset(&f, 0, sizeof f);
+        CHECK(mgr_other_set(&f, "on-crash", "stop") && mgr_other_flag(&f, "virtio-input", 1), "set on-crash, virtio-input");
+        CHECK(mgr_vm_write(&f, out, sizeof out, e, sizeof e) && strstr(out, "\non-crash = stop\n") && strstr(out, "\nvirtio-input\n"),
+              "written: %s", out);
+        memset(&back, 0, sizeof back);
+        CHECK(parse_text(out, &back, e, sizeof e) && mgr_other_get(&back, "on-crash") && !strcmp(mgr_other_get(&back, "on-crash"), "stop") &&
+              mgr_other_get(&back, "virtio-input") && !*mgr_other_get(&back, "virtio-input"), "read back: %s", e);
+        CHECK(mgr_other_flag(&back, "virtio-input", 0) && !mgr_other_get(&back, "virtio-input"), "virtio-input off");
+    }
+    /* review D24: the TPM state inside the VM's folder is granted on its
+     * own (vslop cuts its access list from the folder's) */
+    snprintf(vm.tpm, sizeof vm.tpm, "tpm.state");
+    n = mgr_service_grants(&vm, "C:\\lib\\My VM", "C:\\vslop\\vslop.exe", NULL, g, 16);
+    seen = 0;
+    for (int i = 0; i < n; i++) if (!strcmp(g[i].path, "C:\\lib\\My VM\\tpm.state") && g[i].write && !g[i].dir) seen = 1;
+    CHECK(seen && n == 7, "grants: the TPM state inside the folder (%d entries)", n);
     cfg_win_paths = 0;
 }
 

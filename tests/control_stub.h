@@ -90,7 +90,8 @@ static int stub_path_exists;   /* what host_path_exists() answers */
 int host_path_exists(const char *path) { (void)path; return stub_path_exists; }
 #include "stub_host_disk.h"   /* host_io_error, host_free_space, host_punch, ... */
 int host_save_file(const char *path, const void *p, uint32_t n) { (void)path; (void)p; (void)n; return 1; }
-void vm_create(void) { g_apic = 1; }
+static int stub_noapic;   /* what vm_create() gives: 1 = a machine without local APICs (-noapic) */
+void vm_create(void) { g_apic = !stub_noapic; }
 void vm_destroy(void) { }
 static unsigned stub_msi_n;               /* MSIs sent, and the last one (tests/test_virtiofs.c) */
 static uint64_t stub_msi_addr;

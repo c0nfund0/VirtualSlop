@@ -6,6 +6,7 @@
 #include "dev/pic_pit.h"
 #include "dev/dev_pm.h"
 #include "dev/dev_ioapic.h"
+#include "dev/fseg_layout.h"
 
 PciFn pci_fns[32];
 static PciFn *pci_isa;       /* the ISA bridge: PIRQ routing registers 60h-63h */
@@ -150,6 +151,60 @@ void pci_bios_place(void)
         }
         if (f->cfg_written) f->cfg_written(f);
     }
+    if (!g_apic) pci_bios_route();
+}
+
+/* -noapic: no I/O APIC, so a PCI device's INTx reaches the CPU only through
+ * the PIC, where the PIIX routes PIRQ A-D (ISA bridge 60h-63h). Without an
+ * MSI-capable local APIC either, every PCI device is on INTx. What a PC
+ * BIOS does (and SeaBIOS for QEMU's "pc"): PIRQ A, B -> IRQ 10, C, D ->
+ * IRQ 11, both level-triggered (ELCR), each function's interrupt line
+ * (3Ch) set to its IRQ, and a "$PIR" routing table in the F segment for an
+ * OS that routes them itself (Linux reads it and the PIIX's registers).
+ * With the APIC on, the OS uses the I/O APIC inputs 16-19 (ACPI _PRT) and
+ * none of this is written. */
+static const uint8_t pirq_irq[4] = { 10, 10, 11, 11 };
+void pci_bios_route(void)
+{
+    if (!pci_isa) return;
+    for (int i = 0; i < 4; i++) {
+        pci_isa->cfg[0x60 + i] = pirq_irq[i];
+        pic_set_level(pirq_irq[i], 1);
+    }
+    for (int n = 0; n < pci_nfns; n++) {
+        PciFn *f = &pci_fns[n];
+        if (f->cfg[0x3D] >= 1 && f->cfg[0x3D] <= 4 && f != pci_ide)   /* IDE: legacy mode, IRQ 14/15 */
+            f->cfg[0x3C] = pirq_irq[(f->dev + f->cfg[0x3D] - 1) & 3];
+    }
+    for (int line = 0; line < 4; line++) pci_intx_update(line);   /* a line already up reaches the PIC now */
+    /* $PIR (Microsoft's "PCI IRQ Routing Table Specification" 1.0): header,
+     * then one entry per slot with a function: for INTA-D the link (the
+     * PIIX register that routes it, 60h-63h, as Linux's PIIX router reads
+     * it) and the IRQs it may take. */
+    uint8_t *t = gpa_fixed(FSEG_PIR, FSEG_PIR_MAX);
+    memset(t, 0, FSEG_PIR_MAX);
+    uint32_t used = 0, n = 0;
+    for (int k = 0; k < pci_nfns; k++) used |= 1u << (pci_fns[k].dev & 31);
+    for (int s = 0; s < 32; s++) {
+        if (!(used & (1u << s))) continue;
+        uint8_t *e = t + 32 + 16 * n++;
+        e[0] = 0; e[1] = (uint8_t)(s << 3);
+        for (int p = 0; p < 4; p++) {
+            e[2 + 3 * p] = (uint8_t)(0x60 + ((s + p) & 3));
+            e[3 + 3 * p] = 0x00; e[4 + 3 * p] = 0x0C;   /* IRQ 10 and 11 */
+        }
+        e[14] = (uint8_t)s;   /* slot number: built-in */
+    }
+    uint32_t size = 32 + 16 * n;
+    memcpy(t, "$PIR", 4);
+    t[4] = 0; t[5] = 1;                                     /* version 1.0 */
+    t[6] = (uint8_t)size; t[7] = (uint8_t)(size >> 8);
+    t[8] = 0; t[9] = (uint8_t)(1 << 3);                     /* router: bus 0, 01.0 */
+    t[10] = 0x00; t[11] = 0x0C;                             /* IRQs only PCI uses: 10, 11 */
+    t[12] = 0x86; t[13] = 0x80; t[14] = 0x00; t[15] = 0x70; /* compatible router 8086:7000 (PIIX3) */
+    uint8_t sum = 0;
+    for (uint32_t i = 0; i < size; i++) sum = (uint8_t)(sum + t[i]);
+    t[31] = (uint8_t)-sum;
 }
 
 /* ---- MSI capability (32/64-bit address, one vector)
@@ -256,7 +311,7 @@ int pci_msix_mmio(PciMsix *m, uint64_t off, int sz, uint64_t *v, int write)
 }
 
 /* ---- INTx */
-static void pci_intx_update(int line)
+void pci_intx_update(int line)
 {
     int level = 0;
     for (int n = 0; n < pci_nfns; n++) {

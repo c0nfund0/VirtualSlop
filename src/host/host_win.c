@@ -11,6 +11,7 @@
 #include <bcrypt.h>
 #include <sddl.h>
 #include "core/vslop_core.h"
+#include "host/win_acl.h"
 /*
  * host_win.c - control.h's host contract on Windows: blocking listening
  * sockets (Winsock), named pipes (pipe:NAME), a thread, secure random
@@ -241,4 +242,15 @@ int host_addr_is_local(uint32_t ip)
             (WSAGetLastError() == WSAEADDRNOTAVAIL || WSAGetLastError() == WSAEINVAL) ? 0 : -1;
     closesocket(s);
     return r;
+}
+
+/* The -tpm state file (review D24): SYSTEM, Administrators, this user and
+ * -attach-owner only (win_acl.h). 1 = done. */
+int host_file_private(const char *path)
+{
+    wchar_t w[MAX_PATH + 8];
+    if (!wacl_wpath(path, w, MAX_PATH + 8)) return 0;
+    DWORD e = wacl_make_private(w, host_pipe_owner, 0);
+    if (e) SetLastError(e);
+    return e == 0;
 }

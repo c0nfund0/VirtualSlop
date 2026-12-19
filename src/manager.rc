@@ -64,7 +64,7 @@ BEGIN
     PUSHBUTTON      "Cancel", IDCANCEL, 243, 217, 50, 14
 END
 
-IDD_SETTINGS DIALOGEX 0, 0, 340, 458
+IDD_SETTINGS DIALOGEX 0, 0, 340, 476
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Settings"
 FONT 9, "Segoe UI", 400, 0, 0x1
@@ -126,9 +126,12 @@ BEGIN
     COMBOBOX        IDC_CLOSE, 80, 386, 196, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT           "Hard disk c&ontroller:", -1, 7, 406, 70, 8
     COMBOBOX        IDC_HDBUS, 80, 404, 196, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "Changes take effect at the next start.", -1, 7, 424, 200, 8
-    DEFPUSHBUTTON   "OK", IDOK, 227, 437, 50, 14
-    PUSHBUTTON      "Cancel", IDCANCEL, 283, 437, 50, 14
+    LTEXT           "On a cr&ash:", -1, 7, 424, 70, 8
+    COMBOBOX        IDC_ONCRASH, 80, 422, 132, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    AUTOCHECKBOX    "&virtio keyboard and tablet", IDC_VINPUT, 222, 423, 111, 10
+    LTEXT           "Changes take effect at the next start.", -1, 7, 442, 200, 8
+    DEFPUSHBUTTON   "OK", IDOK, 227, 455, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 283, 455, 50, 14
 END
 
 IDD_LOG DIALOGEX 0, 0, 420, 260

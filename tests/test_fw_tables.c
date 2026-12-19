@@ -224,6 +224,42 @@ static void check_pci(void)
     CHECK(total >= 8, "capabilities on the machine's functions: %d", total);
 }
 
+/* -noapic: PCI INTx through the PIC (pci_bios_route()): the PIIX PIRQ
+ * registers, ELCR, each function's interrupt line and the $PIR table */
+static void check_pir(void)
+{
+    uint32_t t = 0;
+    if (g_apic) { CHECK(scan("$PIR", &t) == 0 && bus_in(0x4D0, 1) == 0 && bus_in(0x4D1, 1) == 0, "APIC on: no $PIR, ELCR all edge"); return; }
+    CHECK(scan("$PIR", &t) == 1, "one $PIR table");
+    if (!t) return;
+    uint32_t size = rd8(t + 6) | rd8(t + 7) << 8;
+    CHECK(rd8(t + 4) == 0 && rd8(t + 5) == 1 && size >= 48 && size % 16 == 0 && sum(t, size) == 0, "$PIR version, size %u, checksum", size);
+    CHECK(rd8(t + 8) == 0 && rd8(t + 9) == 8 && rd8(t + 12) == 0x86 && rd8(t + 13) == 0x80 && rd8(t + 14) == 0 && rd8(t + 15) == 0x70,
+          "$PIR router 00:01.0, compatible 8086:7000");
+    add_range("$PIR", t, size);
+    PciFn *isa = NULL;
+    for (int i = 0; i < pci_nfns; i++) if (pci_fns[i].dev == 1 && pci_fns[i].fn == 0) isa = &pci_fns[i];
+    CHECK(isa && cfg_rd(isa, 0x60) == 0x0B0B0A0Au, "PIRQ A-D -> IRQ 10, 10, 11, 11 (%08x)", isa ? cfg_rd(isa, 0x60) : 0);
+    CHECK(bus_in(0x4D0, 1) == 0 && bus_in(0x4D1, 1) == 0x0C, "ELCR: IRQ 10 and 11 level-triggered");
+    bus_out(0x4D0, 1, 0xFF);
+    CHECK(bus_in(0x4D0, 1) == 0xF8, "ELCR: IRQ 0-2 stay edge-triggered");
+    bus_out(0x4D0, 1, 0);
+    int seen = 0;
+    for (int i = 0; i < pci_nfns; i++) {
+        const PciFn *f = &pci_fns[i];
+        int pin = (cfg_rd(f, 0x3C) >> 8) & 0xFF, line = cfg_rd(f, 0x3C) & 0xFF;
+        if (pin < 1 || pin > 4 || f == pci_ide) continue;
+        int link = (f->dev + pin - 1) & 3;
+        CHECK(line == (link < 2 ? 10 : 11), "%02x.%x INT%c: line %d", f->dev, f->fn, 'A' + pin - 1, line);
+        uint32_t e = 0;   /* its slot's entry: link 60h + PIRQ, IRQs 10/11 */
+        for (uint32_t o = 32; o < size; o += 16) if (rd8(t + o + 1) == (uint32_t)(f->dev << 3)) e = t + o;
+        CHECK(e && rd8(e + 2 + 3 * (pin - 1)) == 0x60u + (uint32_t)link && rd8(e + 4 + 3 * (pin - 1)) == 0x0C,
+              "%02x.%x: $PIR entry for INT%c", f->dev, f->fn, 'A' + pin - 1);
+        seen++;
+    }
+    CHECK(seen >= 2, "functions with an interrupt pin: %d", seen);
+}
+
 int main(void)
 {
     /* the stub machine with xHCI (MSI), e1000e (MSI, its own PM and PCIe
@@ -236,6 +272,17 @@ int main(void)
         check_layout();
     }
     g_ncpu = 1;
+    machine_reset();
+    check_pir();
+    stub_noapic = 1;
+    machine_reset();
+    nrg = 0;
+    check_pir();
+    check_smbios();
+    for (int i = 0; i < nrg; i++)
+        for (int j = i + 1; j < nrg; j++)
+            CHECK(rg[i].lo + rg[i].n <= rg[j].lo || rg[j].lo + rg[j].n <= rg[i].lo, "-noapic: %s overlaps %s", rg[i].what, rg[j].what);
+    stub_noapic = 0;
     machine_reset();
     check_pci();
     printf("%d checks, %d failed\n", checks, fails);

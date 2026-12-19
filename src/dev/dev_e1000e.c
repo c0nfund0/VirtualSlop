@@ -105,6 +105,7 @@ static void e1k_mdic_write(uint32_t v)
 static void e1k_hw_reset(void)
 {
     memset(e1k.r, 0, sizeof e1k.r);
+    e1k.tx_more = 0;
     for (int q = 0; q < 2; q++) {
         e1k.txq[q].txp_n = 0; e1k.txq[q].txp_over = 0;
         memset(&e1k.txq[q].ctx, 0, sizeof e1k.txq[q].ctx);
@@ -269,6 +270,7 @@ static void e1k_send(uint8_t *p, uint32_t len)
     }
     e1k.tx_frames++;
     nst.out++; nst.out_b += len;
+    e1k.tx_work += len;
     net_backend_tx(p, len);
 }
 /* A whole packet has been gathered: segment it and/or insert checksums. */
@@ -308,6 +310,7 @@ static void e1k_tx_packet(void)
         p[ipcss + 2] = (uint8_t)((len - ipcss) >> 8); p[ipcss + 3] = (uint8_t)(len - ipcss);
         e1k.tx_frames++;
         nst.tso_whole++; nst.out++; nst.out_b += len;
+        e1k.tx_work += len;
         net_backend_tx(p, len);
         return;
     }
@@ -360,13 +363,23 @@ static void e1k_tx_packet(void)
 #define E1K_TQ(reg, q) ((reg) + 0x100u * (uint32_t)(q))
 static void e1k_tx_run(int q)
 {
+    e1k.tx_more &= ~(1u << q);
     if (!(E1KR(E1K_TCTL) & 2) || !e1k_dma_ok()) return;
     e1k.tq = &e1k.txq[q];
     const uint32_t TDH = E1K_TQ(E1K_TDH, q), TDT = E1K_TQ(E1K_TDT, q);
     uint32_t n = e1k_ring_n(E1K_TQ(E1K_TDLEN, q)), cause = 0;
     uint64_t base = (uint64_t)E1KR(E1K_TQ(E1K_TDBAH, q)) << 32 | (E1KR(E1K_TQ(E1K_TDBAL, q)) & ~0xFu);
     if (!n || E1KR(TDT) >= n) return;
-    for (int guard = 0; E1KR(TDH) != E1KR(TDT) && guard < 65536; guard++) {
+    e1k.tx_work = 0;
+    for (uint32_t done = 0; E1KR(TDH) != E1KR(TDT); done++) {
+        /* SEC-006: a bounded amount of work per register write; the rest
+         * from e1k_poll() (net_poll()), from TDH on, so the order holds.
+         * A packet being gathered stays in txq[q] across the pause. */
+        if (done >= E1K_TX_DESC_MAX || e1k.tx_work >= E1K_TX_WORK_MAX) {
+            e1k.tx_more |= 1u << q;
+            e1k.tx_pauses++;
+            break;
+        }
         uint32_t h = E1KR(TDH);
         if (h >= n) { E1KR(TDH) = 0; break; }
         uint8_t *dg = gpa_ptr(base + (uint64_t)h * 16, 16), d[16];
@@ -400,6 +413,7 @@ static void e1k_tx_run(int q)
                 uint8_t *b = gpa_ptr(addr, dl);
                 if (b) memcpy(e1k.tq->txp + e1k.tq->txp_n, b, dl); else e1k.tq->txp_over = 1;
                 e1k.tq->txp_n += dl;
+                e1k.tx_work += dl;
             }
             if (cmd & 0x01) {   /* end of packet */
                 if (!e1k.tq->txp_over && e1k.tq->txp_n) e1k_tx_packet();
@@ -413,6 +427,17 @@ static void e1k_tx_run(int q)
     net_backend_flush();   /* the batch is over: one host send and one ACK per connection */
     if (E1KR(TDH) == E1KR(TDT)) cause |= E1K_ICR_TXQE;
     if (cause) e1k_cause(cause);
+    if (e1k.tx_more) kick();   /* CPU 0 to machine_poll() soon */
+}
+/* From net_poll(): what a long transmit batch left (SEC-006). */
+void e1k_poll(void)
+{
+    if (!e1k.fn || !e1k.tx_more) return;
+    for (int q = 0; q < 2; q++)
+        if (e1k.tx_more & (1u << q)) {
+            if (E1KR(E1K_TQ(E1K_TDH, q)) != E1KR(E1K_TQ(E1K_TDT, q))) e1k_tx_run(q);
+            else e1k.tx_more &= ~(1u << q);
+        }
 }
 
 /* ---- register access */
@@ -629,6 +654,7 @@ int snap_load_e1k(SnapRd *r, int apply)
         e1k.txq[0] = tq[0]; e1k.txq[1] = tq[1];
         e1k.tq = &e1k.txq[q1 ? 1 : 0];
         e1k.rx_frames = rxf; e1k.tx_frames = txf;
+        e1k.tx_more = 3;   /* descriptors the saved machine had left: e1k_poll() looks */
         UNLOCK();
         snap_e1k_dropped = 1;
     }

@@ -72,7 +72,7 @@ Status: **valid** (still true at 81b5f41), **fixed**, **partly**,
 | S6 | NAT reaches the host's LAN (RFC 1918), link-local 169.254/16 (cloud metadata) | valid (checked: `nu_host_addr()` refuses only 10.0.2.0/24, 127/8, 0, 224+). For a home desktop the LAN reach is a feature (printers, NAS); make it an option `restrict=lan` and the manager's default for test instances | P2 | S | `src/net/net_nohost.c` (or a new `net_policy.c`), `net_user.c`, `tools/vslop_mgr.py` | WP-A |
 | S7 | = F4 (unhardened builds) | valid | P1 | S | Makefile, build.bat | - |
 | S8 | Supply chain: unchecked downloads, apt-taken deps, Actions pinned by tag | valid (checked: `fetch_libtpms.sh`, `fetch_sdl2.sh` use `apt-get download` unpinned; `actions/checkout@v4`, `ilammy/msvc-dev-cmd@v1`, `upload-artifact@v4`). CODING.md 8 + backlog 8 already require it. Guest tools disc is already pinned+hashed (`tools/guest-tools.lock`) | P1 | S | `tools/build_mingw_tpm.sh`, `tools/fetch_*.sh`, `.github/workflows/*` | owner OK for workflows |
-| S9 | Control token printed to stderr, ends in `console.log`; plain text in `vm.cfg` | **partly fixed (WP-F, 2026-12-19: a given token is not printed; the manager uses a tokenless owner-only pipe; `vm.cfg` access list open)**. valid (checked: `control.c` prints "listening on ..., token %s" always; `manager_core.h` writes `control = PORT,token=T`). Do not print a token the owner gave; owner-only DACL on the VM folder files | P2 | S | `src/ctl/control.c`, `src/manager_core.h`/`manager_win.c` | - |
+| S9 | Control token printed to stderr, ends in `console.log`; plain text in `vm.cfg` | **partly fixed (WP-F, 2026-12-19: a given token is not printed; the manager uses a tokenless owner-only pipe; `vm.cfg` access list done 2026-12-19: vslop-manager makes each VM's folder owner-only - SYSTEM, Administrators, the user; grants on the folder itself kept - `src/host/win_acl.h`; compiled and the list checked in memory under Wine, which keeps no access lists; never run on Windows)**. valid (checked: `control.c` prints "listening on ..., token %s" always; `manager_core.h` writes `control = PORT,token=T`). Do not print a token the owner gave; owner-only DACL on the VM folder files | P2 | S | `src/ctl/control.c`, `src/manager_core.h`/`manager_win.c` | - |
 | S10 | Unhandled exit reasons `die()`, killing control too | **fixed** (2026-12-19, WP-G): a "crashed" state; see WP-G below. Was: `vslop.c` `default: die("Unhandled exit reason...")` x2, `vslop_kvm.c` x2 + internal error. SEC-009 fixed | P2 | M | `src/vslop.c`, `src/vslop_kvm.c`, `src/ctl/control.c` (a "crashed" state) | - |
 | S11 | Manager `CreateProcessW(..., TRUE, ...)` inherits every inheritable handle | **fixed (WP-F, 2026-12-19: `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`)**. valid (checked `manager_win.c` 613, 754) | P2 | S | `src/manager_win.c` | - |
 | S12 | Non-Linux rename TOCTOU in `host_fs_posix.c` | n/a mostly: vslop's POSIX host is Linux only, where `renameat2(RENAME_NOREPLACE)` is used; the fallback runs only on ENOSYS/EINVAL (old kernel or a file system without it). Document | P3 | S | `src/host/host_fs_posix.c` comment | - |
@@ -104,7 +104,7 @@ Status: **valid** (still true at 81b5f41), **fixed**, **partly**,
 | D21 | fw_cfg `fw_off` wraps after 4 GB | agree: harmless; **done anyway (WP-J):** saturates | P3 | - | - | - |
 | D22 | TPM: libtpms is the real surface | = F5 | - | - | - | - |
 | D23 | TPM commands (RSA keygen) under the device lock | **done (WP-J):** worker thread, START busy until the response. Was valid, SEC-006 open | P2 | M | `src/dev/dev_tpm.c` | - |
-| D24 | TPM state file: owner-only DACL on Windows; README says it is as sensitive as the disk | valid (Linux 0600 already) | P2 | S | `src/dev/dev_tpm.c` (via a `host_*` call), `src/host/host_win.c`, README | - |
+| D24 | TPM state file: owner-only DACL on Windows; README says it is as sensitive as the disk | **done (2026-12-19; see the "Done" table)**. valid (Linux 0600 already) | P2 | S | `src/dev/dev_tpm.c` (via a `host_*` call), `src/host/host_win.c`, README | - |
 | D25 | VGA renderer reads registers/framebuffer without the lock (formal data race) | **done (WP-J):** registers and palette copied under the lock. Was valid; harmless by construction. Seqlock/atomic snapshot | P3 | S | `src/dev/dev_vga.c`, `dev_display.c` | - |
 | D26 | INT 15h AH=86h `UNLOCK()` assumes lock depth 1: assert it | **done (WP-J):** `plat_lock_depth`; no wait unless held once. Was valid | P3 | S | `src/core/machine.c`, `src/plat.h` | - |
 | D27 | Exit handlers: unknown exits `die()` | = S10 | - | - | - | - |
@@ -148,7 +148,7 @@ Status: **valid** (still true at 81b5f41), **fixed**, **partly**,
 | M4 | Messages name `tools/make_guest_tools.sh`; the script is `.py` | valid (checked: `vslop.c` 3079, 3313; `vslop_kvm.c` 1586, 1779; `bios_disk.c` 9; `tests/test_guest_tools.sh` 7) | P1 | S | those files |
 | M5 | Untested paths presented as features | partly: AGENTS.md and README mark them ("never run"); several have since run on WHP (Windows virtio-fs, GDB, nested on AMD). Keep the honest labels; docs/status.js should match | P3 | S | README, `docs/status.js` |
 | M6 | No release process (CHANGELOG, versions, signing, reproducible builds) | valid | P2 | M | new CHANGELOG.md, workflows | owner Q6 |
-| M7 | Open security items SEC-006/009/011/013 | valid; R3-8, R3-9 also open | see S/D rows | - | - |
+| M7 | Open security items SEC-006/009/011/013 | valid; R3-8, R3-9 also open. SEC-006, 009, 011 and R3-8 fixed (2026-12-19) | see S/D rows | - | - |
 
 ### 2.7 Test results in the review
 
@@ -364,8 +364,9 @@ Effort L.
 **Done (2026-12-19, branch wp-j-budgets):** D2, D3, D14, D15, D23, and
 the small D4 (ASCII), D7, D21, D25, D26; SECURITY.md "Resource budgets
 and locks". The AHCI worker has no queue of its own: the port's PxCI/PxSACT
-bits are the queue, and the worker takes whole ports. Left of SEC-006:
-descriptors per e1000e TX doorbell.
+bits are the queue, and the worker takes whole ports. The last of
+SEC-006, descriptors per e1000e TX doorbell, done 2026-12-19: 1024
+descriptors / 4 MB per register write, the rest from `e1k_poll()`.
 
 **WP-K Structure (P2/P3).** C1 rest (state structs, device table), C3
 (shared `options.c` filling one config struct), C5, C7, C2, B8. Touches
@@ -382,7 +383,7 @@ reviewed.
 | M3 | `docs/ARCHITECTURE.md`: threads per platform, APIC and `-smp` on both, PCI BARs/MSI and the PCI devices, one renderer, the SDL window, VDI + disk_guard, pointer to the module map; also the stale "single-threaded" header of `src/vslop_kvm.c` |
 | M4 | `tools/make_guest_tools.py` in both platforms' help and `-guest-tools` error, `bios_disk.c`, `tests/test_guest_tools.sh` |
 | D11 | README `-net user`: the guest's traffic is the host's traffic (its IP, logs, abuse reports) |
-| D24 | README part only: the `-tpm` file is as sensitive as the disk (BitLocker); the Windows owner-only DACL is still open |
+| D24 | README: the `-tpm` file is as sensitive as the disk (BitLocker). 2026-12-19: owner-only DACL on Windows (`host_file_private()`, `src/host/win_acl.h`; `host_save_file()` keeps a file's own list), 0600 checked on Linux; the manager grants a service the TPM file on its own |
 | S12 | comment in `hfs_rename()` (`src/host/host_fs_posix.c`) |
 | C8 | empty `#ifndef VFS_MAX_*` blocks removed from `src/dev/dev_virtiofs.c` |
 | K9 | an image in use elsewhere is refused on both hosts (Windows: share violation -> `HOST_OPEN_BUSY`, no silent read-only; Linux: `flock()` shared/exclusive, same rule); read-only for lack of permission gets a WARNING block; README "VirtualBox disks". WHP side compiled only |

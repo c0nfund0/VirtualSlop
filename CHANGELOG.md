@@ -27,14 +27,28 @@ moves those lines under a new version heading (docs/RELEASING.md).
   tools disc carries virtio-win's viostor driver (install.ps1 `-NoDisk`
   skips it). Snapshot section VBK0.
 - `-share TAG=DIR,reserve=MB`: the guest's writes to a shared folder fail
-  with "no space" while the host drive has less than MB free.
+  with "no space" while the host drive has less than MB free; vslop_mgr.py
+  passes it (MB a whole number).
+- vslop-manager Settings: "On a crash" (`-on-crash`) and "virtio keyboard
+  and tablet" (`-virtio-input`).
 
 ### Changed
+- `-noapic`: PCI devices get interrupts (PIRQ A-D on IRQ 10/11,
+  level-triggered through the PIIX ELCR, interrupt lines set, a `$PIR`
+  table); before, they had none.
+- The windows, `-screenshot` and the control port's `screen` show at
+  most the top-left 8192x8192 of a larger virtio-gpu scanout (R3-8).
+- Windows: the `-tpm` state file gets an owner-only access list (SYSTEM,
+  Administrators, the user, `-attach-owner`); a file vslop replaces keeps
+  its own list. vslop-manager makes each VM's folder owner-only (vm.cfg
+  holds the control token), keeping grants set on the folder itself.
 - TPM commands run on a worker thread, off the device lock: RSA key
   generation no longer stops the other CPUs or the window (SEC-006).
 - AHCI: a register write runs at most 4 MB of commands itself; larger ones
   run on a worker thread that lets go of the device lock every 4 MB
   (SEC-006 family); per-port buffers.
+- e1000e: one transmit doorbell walks at most 1024 descriptors / 4 MB;
+  the rest of the ring continues on the next poll, in order (SEC-006).
 - Shared folders and the user-mode network share one budget of host file
   descriptors (ENFILE / refused connections past it).
 - Shared folders on a Windows host: names differing only in ASCII case are

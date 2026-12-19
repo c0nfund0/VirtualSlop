@@ -85,6 +85,12 @@ int  host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void
 /* Replace the file at `path` with these bytes, atomically (a crash leaves the
  * old or the new contents, never a mix); creates it if missing. 1 = ok. */
 int  host_save_file(const char *path, const void *p, uint32_t n);
+/* Make the file at `path` readable and writable by this user only (POSIX:
+ * mode 0600; Windows: SYSTEM, Administrators, this user and -attach-owner,
+ * inheritance cut, src/host/win_acl.h). host_save_file() keeps a file's
+ * own access list when it replaces it. For files holding secrets (the
+ * -tpm state). 1 = done. */
+int  host_file_private(const char *path);
 /* Disk safety (src/disk/disk_guard.c, -werror, -disk-reserve, TRIM, -compact).
  * host_io_error(): why the last host_pwrite()/host_save_file()/host_punch()/
  * host_truncate()/host_flush() that failed on this thread failed, and

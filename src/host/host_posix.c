@@ -244,3 +244,10 @@ int host_addr_is_local(uint32_t ip)
     close(s);
     return r;
 }
+
+/* The -tpm state file (review D24): read and write for this user only, as
+ * host_save_file() creates every file it writes. 1 = done. */
+int host_file_private(const char *path)
+{
+    return chmod(path, 0600) == 0;
+}

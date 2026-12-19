@@ -31,6 +31,8 @@
  *    (s + p - 1) & 3, which reaches I/O APIC input 16 + that (the DSDT's _PRT
  *    says the same) and, if the guest routed it (ISA bridge 60h-63h), a PIC
  *    IRQ. Lines are shared: the level is the OR of every function on it.
+ *    Without the APIC (-noapic) the built-in BIOS routes PIRQ A-D to IRQ
+ *    10, 10, 11, 11 itself (pci_bios_route()), as a PC BIOS does.
  *  - MSI-X (pci_add_msix()): the table and pending bits live in one of the
  *    device's memory BARs; the device passes accesses there to
  *    pci_msix_mmio() and raises vectors with pci_msix_send(). While MSI-X is
@@ -61,6 +63,8 @@ void pci_bar_mem(PciFn *f, int i, uint32_t size, int is64, int prefetch);
 void pci_bar_io(PciFn *f, int i, uint32_t size);
 uint64_t pci_bar_addr(const PciFn *f, int i);
 void pci_bios_place(void);
+void pci_bios_route(void);   /* -noapic: PIRQ -> IRQ 10/11, lines, ELCR, $PIR (from pci_bios_place()) */
+void pci_intx_update(int line);
 void pci_add_msi(PciFn *f, uint8_t at);
 int pci_msi_on(const PciFn *f);
 void pci_msi_send(PciFn *f);

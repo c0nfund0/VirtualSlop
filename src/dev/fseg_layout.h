@@ -15,6 +15,7 @@
  *   F1020h-F103Eh  SMBIOS 2.1 entry point                  (dev_smbios.c)
  *   F2000h-F3FFFh  SMBIOS structures                       (dev_smbios.c)
  *   F4000h-F47FFh  MP configuration table                  (dev_ioapic.c)
+ *   F4800h-F4BFFh  PCI IRQ routing table "$PIR" (-noapic)  (dev_pci.c)
  *
  * The MP configuration table grows with the CPU count (MP_TABLE_SIZE), so
  * it has its own area, big enough for MP_MAX_CPUS; only its 16-byte
@@ -34,6 +35,8 @@
 #define FSEG_SMB_TABLE_MAX  0x2000u
 #define FSEG_MP_TABLE       0xF4000u
 #define FSEG_MP_TABLE_MAX   0x800u
+#define FSEG_PIR            0xF4800u   /* 32 + 16 per slot: at most 32 slots */
+#define FSEG_PIR_MAX        0x400u
 
 /* MP configuration table: 44-byte header; 20 bytes per processor; two bus
  * entries, the I/O APIC, 16 I/O interrupt entries (ExtINT + 15 ISA IRQs)
@@ -47,7 +50,7 @@
 #if FSEG_BIOS_FAST + FSEG_BIOS_FAST_MAX > FSEG_MP_FP || FSEG_MP_FP + 16 > FSEG_ACPI_RSDP || \
     FSEG_ACPI_RSDP + 36 > FSEG_SMB_EP3 || FSEG_SMB_EP3 + 24 > FSEG_SMB_EP21 || \
     FSEG_SMB_EP21 + 31 > FSEG_SMB_TABLE || FSEG_SMB_TABLE + FSEG_SMB_TABLE_MAX > FSEG_MP_TABLE || \
-    FSEG_MP_TABLE + FSEG_MP_TABLE_MAX > 0xFFFF0u
+    FSEG_MP_TABLE + FSEG_MP_TABLE_MAX > FSEG_PIR || FSEG_PIR + FSEG_PIR_MAX > 0xFFFF0u
 #error "F segment areas overlap"
 #endif
 

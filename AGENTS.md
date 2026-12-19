@@ -465,8 +465,15 @@ Device status in one line each (Linux/KVM):
   boot keyboard (`src/dev/usb_hid.c`); keys go to the USB keyboard while the guest
   reads it, else PS/2. OVMF and Linux use it on KVM (`tests/test_usb.sh`).
 - Default RAM is 512 MB for every boot path.
-- Known gaps: with `-noapic` the new PCI devices get no interrupts (the
-  built-in BIOS does not route PIRQs). Network: owner measured 1.1 Gbit/s
+- `-noapic` and PCI interrupts (2026-12-19): the built-in BIOS (and
+  `-kernel`) routes PIRQ A-D to IRQ 10/10/11/11 (ISA bridge 60h-63h),
+  sets each function's interrupt line, marks 10/11 level-triggered in the
+  PIIX ELCR (4D0h/4D1h, now modelled in `src/dev/pic_pit.c`; snapshot PIC
+  section gains the two bytes) and writes a `$PIR` table at F4800h
+  (`pci_bios_route()` in `src/dev/dev_pci.c`); only without the APIC.
+  `tests/test_fw_tables.sh` checks it, `tests/test_pirq_linux.sh` (KVM):
+  Alpine `-noapic` finds INT A -> IRQ 11 and a virtio disk works on
+  XT-PIC. Not run on WHP. Known gaps: network: owner measured 1.1 Gbit/s
   down, 310 Mbit/s up on Windows 11/WHP before the speed work above;
   after it (2026-12-17) 1.4-1.7 Gbit/s down (peaks 2.6), 300-430 Mbit/s up.
   Upload is bounded by per-packet cost: one 16 KB TSO packet per transmit
@@ -507,7 +514,8 @@ Device status in one line each (Linux/KVM):
   4 from a second pass; a third on 2026-12-18 of the 2026-12-17 additions
   and the host-side tools, R3-1..9). Fixed: SEC-001/002 (host memory writes
   through INT 13h and fw_cfg DMA), 003, 004, 005, 007, 008, 010, 012,
-  NEW-1..4, R3-1..6 and SEC-009 (WP-G, below); SEC-006 partly; the rest open (current
+  NEW-1..4, R3-1..6, SEC-009 (WP-G, below) and SEC-006 (the e1000e's
+  transmit doorbell last, 2026-12-19: 1024 descriptors / 4 MB per write); the rest open (current
   list in SECURITY.md). All guest
   memory access goes through `src/core/guest_mem.h`. I/O device fixes
   from the external review (WP-E2, 2026-12-18; SECURITY.md "I/O device
@@ -681,8 +689,8 @@ Device status in one line each (Linux/KVM):
 - Shared folders (`-share TAG=DIR[,ro][,reserve=MB]`, 2026-12-17; WP-J
   2026-12-19: `,reserve=MB` free-space floor -> ENOSPC, one host descriptor
   budget with the NAT in `src/core/fd_budget.c` -> ENFILE, ASCII case
-  folding on Windows hosts; the host's vslop_mgr.py does not pass
-  `,reserve=` yet): virtio 1.x PCI
+  folding on Windows hosts; vslop_mgr.py passes `,reserve=` since
+  2026-12-19, the host's copy once reinstalled): virtio 1.x PCI
   transport in `src/dev/dev_virtio.c` (modern only, split queues, MSI-X + INTx;
   reusable: virtio-serial can sit on it) and virtio-fs (1AF4:105A, one
   device per share at slots 08h-0Fh) with a FUSE server in

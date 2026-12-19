@@ -309,8 +309,16 @@ void tpm_register(void)
             tpm_perm_n = (uint32_t)n;
         }
         host_close(f);
+    } else if (!host_save_file(g_tpm_path, "", 0)) {   /* empty: no state yet; made private before any is written */
+        host_io_error();
+        die("cannot create %s", g_tpm_path);
     }
-    /* a new file is created when libtpms first stores its state, at once */
+    /* The state holds the TPM's seeds (BitLocker's keys come from them):
+     * owner-only (review D24). Every later save replaces the file and keeps
+     * that (host_save_file()). */
+    if (!host_file_private(g_tpm_path))
+        fprintf(stderr, "vslop: could not make %s readable by this user only; it holds the TPM's secrets\n", g_tpm_path);
+    /* libtpms stores its first state at once */
     static struct libtpms_callbacks cb;
     cb.sizeOfStruct = sizeof cb;
     cb.tpm_nvram_init = tpm_nv_init;

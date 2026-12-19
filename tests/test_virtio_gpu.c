@@ -593,6 +593,21 @@ static void test_unref_reset(void)
     uint64_t a = FB_AT; uint32_t l = 256;
     CHECK(attach(1, 1, &a, &l) == OK && scanout(0, 1, 0, 0, 8, 8) == OK, "scanout again");
     CHECK(display_size(&w, &h) == DISPLAY_FB && w == 8, "8x8 shown");
+    /* review R3-8: a scanout wider or taller than DISPLAY_MAX_* is shown
+     * clipped to its top-left part, the picture never larger */
+    CHECK(create(50, 2, 16384, 16) == OK && scanout(0, 50, 0, 0, 16384, 16) == OK, "16384x16 scanout");
+    VgpuRes *br = NULL;
+    for (uint32_t i = 0; i < VGPU_MAX_RES; i++) if (vgpu.res[i].id == 50) br = &vgpu.res[i];
+    if (br) { memset(br->px, 0, (size_t)16384 * 16 * 4); br->px[(15 * 16384 + 8191) * 4 + 2] = 0x7F; br->px[(15 * 16384 + 8192) * 4 + 2] = 0x55; }
+    CHECK(render() == DISPLAY_FB && pw == DISPLAY_MAX_W && ph == 16, "shown as %dx16 (%dx%d)", DISPLAY_MAX_W, pw, ph);
+    CHECK(pic && at(8191, 15) == 0x7F0000 && at(0, 0) == 0, "its top-left part, pixel for pixel (%06X)", pic ? at(8191, 15) : 0);
+    CHECK(create(51, 2, 16, 16384) == OK && scanout(0, 51, 0, 0, 16, 16384) == OK, "16x16384 scanout");
+    CHECK(render() == DISPLAY_FB && pw == 16 && ph == DISPLAY_MAX_H, "shown as 16x%d (%dx%d)", DISPLAY_MAX_H, pw, ph);
+    uint32_t one = 0xDEADBEEF;
+    display_render(&one, 1, 1, 0);   /* a stale size: black, nothing written past it */
+    CHECK(one == 0, "a picture of the wrong size is black");
+    CHECK(scanout(0, 1, 0, 0, 8, 8) == OK && unref(50) == OK && unref(51) == OK && display_size(&w, &h) == DISPLAY_FB && w == 8,
+          "back to the 8x8");
     mw(0x14, 1, 0);                                   /* driver resets the device */
     CHECK(display_size(&w, &h) == DISPLAY_TEXT && vgpu.mem_used == 0, "driver reset: VGA again, memory freed");
     for (uint32_t i = 0; i < VGPU_MAX_RES; i++) if (vgpu.res[i].id) { CHECK(0, "resource %u left", vgpu.res[i].id); break; }

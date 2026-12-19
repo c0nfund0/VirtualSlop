@@ -72,7 +72,7 @@ clang 14 static analyser. No product code was changed; the review added only
 | SEC-003 | Medium | IDE (`dev_ata.h`) | NULL dereference when an empty device is selected mid-command | review; confirmed; also found by the fuzzer | fixed |
 | SEC-004 | Medium | xHCI (`dev_xhci.h`) | Endless loop on an OUT endpoint ring that links to itself | review; confirmed by reproducer | fixed |
 | SEC-005 | Medium | AHCI (`dev_ahci.h`) | PRD table fetched twice from guest memory, unbounded second pass: OOB read past guest RAM | review; confirmed by two-thread reproducer | fixed |
-| SEC-006 | Low | BIOS, fw_cfg, TPM, e1000e | Device lock held across long or guest-chosen waits | review | partially fixed (2026-12-18: INT 15h AH=86h, fw_cfg DMA, TSO MSS; 2026-12-19: TPM commands and large AHCI commands off the lock; TX doorbell open) |
+| SEC-006 | Low | BIOS, fw_cfg, TPM, e1000e | Device lock held across long or guest-chosen waits | review | fixed (2026-12-18: INT 15h AH=86h, fw_cfg DMA, TSO MSS; 2026-12-19: TPM commands and large AHCI commands off the lock, e1000e transmit work per doorbell bounded) |
 | SEC-007 | Low | IDE bus master (`dev_ata.h`) | Shift by 32+ bits (undefined behaviour) | review; fuzzer (UBSan) | fixed |
 | SEC-008 | Low | disk I/O (`vslop_core.h`) | `lba + cnt` range check can wrap | review | fixed |
 | SEC-009 | Low | platform layers | Guest-triggerable process exit (`die()`) | review | fixed (2026-12-19, WP-G): triple fault resets; refused MSIs dropped; everything else during the run stops the machine as "crashed" instead of ending vslop |
@@ -81,12 +81,12 @@ clang 14 static analyser. No product code was changed; the review added only
 | SEC-012 | Low | VDI parser (`disk_vdi.h`) | Header values drive huge allocations; 32-bit size wrap | review; fuzzer (out-of-memory) | fixed |
 | SEC-013 | Info | various | Hardening notes (emu_memory check, TPM state file writes, unchecked malloc, unlocked GUI reads) | review; gcc -fanalyzer | partly fixed (emu_memory, malloc); rest open |
 
-Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info. Fixed so far (11 of 13):
-SEC-001, SEC-002, SEC-003, SEC-004, SEC-005, SEC-007, SEC-008, SEC-009
+Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info. Fixed so far (12 of 13):
+SEC-001, SEC-002, SEC-003, SEC-004, SEC-005, SEC-006 (2026-12-19: the last
+part, the e1000e's transmit doorbell), SEC-007, SEC-008, SEC-009
 (2026-12-19, WP-G: a "crashed" state instead of an exit), SEC-010,
 SEC-011 (2026-12-18: the host is closed by default, `-net user,host` opens
-it), SEC-012; SEC-006 partially (see the finding for what is not
-covered).
+it), SEC-012.
 
 ## Second review (2026-12-16)
 
@@ -147,7 +147,7 @@ except where noted. Then the oldest open findings (SEC-006, -009, -010,
 | R3-5 | Info | `src/core/vslop_config.c` | A relative path value starting with `-` (config file in the working folder) reached `main()` as an option word: `guest-tools = -m` became `-guest-tools -m` (FILE is optional there) | fixed |
 | R3-6 | Low | `src/vslop_kvm.c` `hv_msi()`, `hv_msi_pin()` | Every refused MSI printed a line (a guest could grow the host's log file without bound); a route KVM refused for a guest-programmed I/O APIC entry ended vslop | fixed |
 | R3-7 | Info | `src/host/host_fs_win.c` | On Windows hosts every share entry shows as root's with 0777 / 0666 (commit 7ffe6fe), so inside the guest any user may change or delete any file of a writable share | accepted, documented |
-| R3-8 | Info | `src/dev/dev_virtio_gpu.c`, displays | The scanout size is the guest's (each side up to 16384, the resource within the 256 MB budget); the window, `-screenshot` and the control port's `screen` allocate a picture of that size (another 256 MB, plus the PNG) | open |
+| R3-8 | Info | `src/dev/dev_virtio_gpu.c`, displays | The scanout size is the guest's (each side up to 16384, the resource within the 256 MB budget); the window, `-screenshot` and the control port's `screen` allocate a picture of that size (another 256 MB, plus the PNG) | fixed (2026-12-19): the displays get at most the top-left 8192x8192 |
 | R3-9 | Low | `src/ctl/serial_tcp.c` with the guest tools' `serial-console.ps1` | `-serial tcp:` has no token (by design, for kd and plain consoles). Since 2026-12-17 the guest tools and README turn on Windows' SAC on COM1, and SAC answers `restart`, `shutdown`, `crashdump`, process lists and kills, and network settings without a login: any process on the host - and any vslop guest with `-net user,host` (plain `-net user` before 2026-12-18), through 10.0.2.2 - that reaches the port controls the guest that way, and can try passwords at its login prompt | fixed (2026-12-19: optional `,token=`, `-serial pipe:`; the manager forces a token) |
 
 - **R3-1:** `printable()` removes every C0 and C1 control but newline and
@@ -193,9 +193,12 @@ except where noted. Then the oldest open findings (SEC-006, -009, -010,
   unchanged: the share's root, `,ro`, and the escape checks. A guest whose
   users do not trust each other should mount the share for one user, or
   use `,ro`.
-- **R3-8:** bounded (not a crash or an unbounded allocation), so left open;
-  a later change could cap what the displays take from a scanout (e.g.
-  8192 x 8192) and scale.
+- **R3-8:** bounded (not a crash or an unbounded allocation), so left open
+  at first. Fixed 2026-12-19: `DISPLAY_MAX_W`/`_H` (dev_display.h, 8192
+  each) cap what `display_size()` reports for a scanout; a larger one is
+  shown clipped to its top-left part (the guest pointer still maps over
+  the whole scanout). `tests/test_virtio_gpu.c`: 16384x16 and 16x16384
+  scanouts render as 8192x16 / 16x8192, pixel for pixel, under ASan.
 - **R3-9:** not fixed here: a token on the serial line would change its
   contract for every client (kd bridges, `vslop_serial.py`, the manager's
   `serial`), so it needs a design decision. Fix direction: an optional
@@ -288,6 +291,18 @@ driven on WHP.
   (inject a fault? reset?) and a WHP run to test, so they were left.
 - **SEC-013, partly:** `unescape()`'s `malloc()` is checked. Still open: the
   TPM state file rewritten on every NV write, the window's unlocked reads.
+- **Files holding secrets on Windows (review D24, S9; 2026-12-19):** the
+  `-tpm` state file is owner-only (SYSTEM, Administrators, vslop's user,
+  `-attach-owner`; inheritance cut: `host_file_private()`,
+  `src/host/win_acl.h`); vslop creates it empty and restricts it before
+  libtpms stores anything, and `host_save_file()` gives each new copy the
+  old one's own access list before writing a byte. vslop-manager makes
+  each VM's folder owner-only the same way (inheritable; ACEs set on the
+  folder itself, such as a service's grant, are kept), so vm.cfg's control
+  token, the disk and console.log inherit it. Linux: 0600 as before (now
+  also for a TPM file found world-readable). Compiled; under Wine 6 the
+  calls succeed but Wine keeps no access lists, so the list is checked in
+  memory there; **never run on Windows**.
 
 **Not reviewed this time:** snapshots (`src/core/vslop_snap.c`, being changed by
 another agent), the GDB stub beyond its fuzz run, `vslop-manager.exe`
@@ -1314,12 +1329,22 @@ are vslop's attack surface. Versions are pinned with SHA-256 in
   release the lock, or cap it); cap per-exit work (DMA lengths, segments per
   doorbell) and continue later; run TPM commands outside the lock (the CRB
   protocol allows "command still running").
-- **Status: partially fixed** (2026-12-18, "Third review"): AH=86h without
+- **Status: fixed** (2026-12-18, "Third review"): AH=86h without
   the lock and ended by reset/quit; fw_cfg DMA without a byte loop; TSO MSS
   below 64 refused. 2026-12-19 (WP-J, section "Resource budgets and
   locks"): TPM commands run on a worker thread without the lock; AHCI
   commands past 4 MB per register write run on a worker that lets go of the
-  lock every 4 MB. Open: descriptors per TX doorbell.
+  lock every 4 MB. 2026-12-19: the e1000e's transmit doorbell (TDT, TCTL)
+  walks at most 1024 descriptors and 4 MB of work (bytes gathered from the
+  guest plus bytes handed to the NAT, `E1K_TX_DESC_MAX`/`E1K_TX_WORK_MAX`)
+  per register write; the rest of the ring continues from `e1k_poll()` on
+  the next `machine_poll()`, from TDH on, so packet order holds (a packet
+  being gathered waits in its queue). A single TSO packet is already
+  bounded (64 KB, MSS >= 64). virtio-net was bounded before
+  (`VNET_TX_PASSES`). Tested: `tests/test_e1000e.sh` (3000 packets in one
+  write: 1024 + 2 polls, order, a packet across the pause; the byte
+  budget), `tests/test_net.sh` with the e1000e on KVM, `make bench`
+  per-MB counts unchanged. **Not run on WHP.**
 
 ### SEC-007 - IDE bus-master registers: shift by 32 or more (undefined behaviour)
 

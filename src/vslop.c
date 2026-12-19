@@ -67,6 +67,7 @@ static WHV_X64_SEGMENT_REGISTER seg_to_whp(SegReg s) { WHV_X64_SEGMENT_REGISTER 
 #ifdef _MSC_VER
 #pragma comment(lib, "ole32.lib")
 #endif
+#include "host/win_acl.h"    /* owner-only access lists: host_save_file() keeps one */
 
 static int g_close = CLOSE_ASK;   /* -close */
 
@@ -317,8 +318,14 @@ int host_save_file(const char *path, const void *p, uint32_t n)
 {
     char tmp[MAX_PATH + 8];
     if (snprintf(tmp, sizeof tmp, "%s.new", path) >= (int)sizeof tmp) return 0;
-    HANDLE h = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE h = CreateFileA(tmp, GENERIC_WRITE | WRITE_DAC, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) h = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) return host_ioerr_set(GetLastError());
+    /* a private file (host_file_private(): the TPM state) stays private:
+     * the new copy gets its access list before any byte is written */
+    wchar_t wp[MAX_PATH + 8];
+    DWORD ae = wacl_wpath(path, wp, MAX_PATH + 8) ? wacl_copy_protected(wp, h) : 0;
+    if (ae) fprintf(stderr, "vslop: %s: could not keep its access list (error %lu)\n", path, (unsigned long)ae);
     DWORD got = 0, e = 0;
     BOOL ok = WriteFile(h, p, n, &got, NULL) && got == n && FlushFileBuffers(h);
     if (!ok) e = GetLastError() ? GetLastError() : ERROR_HANDLE_DISK_FULL;

@@ -250,6 +250,12 @@ def run_cases(addr, tok, port):
         ("t1 %s -share w=images:isodir" % sha[:8], "-share writable in --images"),
         ("t1 %s -share w=%s" % (sha[:8], os.path.join(B, "stable", "inner")), "-share protected folder"),
         ("t1 %s -share w=disks:sh1,rw" % sha[:8], "-share ,rw"),
+        ("t1 %s -share w=disks:sh1,reserve=abc" % sha[:8], "-share reserve= not a number"),
+        ("t1 %s -share w=disks:sh1,reserve=-1" % sha[:8], "-share reserve= negative"),
+        ("t1 %s -share w=disks:sh1,reserve=" % sha[:8], "-share reserve= empty"),
+        ("t1 %s -share w=disks:sh1,reserve=12345678" % sha[:8], "-share reserve= too large"),
+        ("t1 %s -share w=disks:sh1,reserve=1,reserve=2" % sha[:8], "-share reserve= twice"),
+        ("t1 %s -share w=disks:sh1,ro,ro" % sha[:8], "-share ,ro twice"),
     ]
     for line, what in bad:
         k, t, _ = start(line)
@@ -344,13 +350,13 @@ def run_cases(addr, tok, port):
         case(k == "ERR" and "in use" in t, "share %s holding t5's disk refused: %s" % (sh, t))
     k, t, _ = start("t6 latest -m 1 -share w=disks:sh3/..")
     case(k == "ERR", "share sh3/.. (the --disks folder) refused: %s" % t)
-    k, t, _ = start("t6 latest -m 1 -nested -gditext -kbd fi -rtc utc -vga virtio -uuid 0123abcd-4567-89ab-cdef-0011223344ff -guest-tools images:boot.iso -bios-vars disks:t6.vars -bios-vars-from images:boot.iso -display none -attach t6-x.1 -werror report -disk-reserve 500 -close background -on-crash exit -sandbox off -hd-bus virtio -share w=disks:sh1 -share r=images:isodir,ro")
+    k, t, _ = start("t6 latest -m 1 -nested -gditext -kbd fi -rtc utc -vga virtio -uuid 0123abcd-4567-89ab-cdef-0011223344ff -guest-tools images:boot.iso -bios-vars disks:t6.vars -bios-vars-from images:boot.iso -display none -attach t6-x.1 -werror report -disk-reserve 500 -close background -on-crash exit -sandbox off -hd-bus virtio -share w=disks:sh1,reserve=500 -share r=images:isodir,reserve=0,ro")
     case(k == "OK", "start t6 with shares: %s" % t)
     time.sleep(0.5)
     k, t, d = c.cmd("log t6 100000")
     d = d.decode() if d else ""
-    case(k == "DATA" and '"w=%s"' % os.path.join(B, "disks", "sh1") in d and
-         '"r=%s,ro"' % os.path.join(B, "images", "isodir") in d and '"-nested"' in d and '"fi"' in d and '"utc"' in d and
+    case(k == "DATA" and '"w=%s,reserve=500"' % os.path.join(B, "disks", "sh1") in d and
+         '"r=%s,ro,reserve=0"' % os.path.join(B, "images", "isodir") in d and '"-nested"' in d and '"fi"' in d and '"utc"' in d and
          '"virtio"' in d and '"-guest-tools", "%s"' % os.path.join(B, "images", "boot.iso") in d and
          '"0123abcd-4567-89ab-cdef-0011223344ff"' in d and '"-bios-vars", "%s"' % os.path.join(B, "disks", "t6.vars") in d and
          '"-bios-vars-from", "%s"' % os.path.join(B, "images", "boot.iso") in d and '"-display", "none"' in d and '"-attach", "t6-x.1"' in d and

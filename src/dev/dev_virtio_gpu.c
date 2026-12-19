@@ -500,6 +500,9 @@ void vgpu_stat(char *s, size_t n)
 }
 
 /* ---- the screen */
+/* what the displays get of a side: at most DISPLAY_MAX_* (R3-8); a larger
+ * scanout is shown as its top-left part */
+static uint32_t vgpu_cap(uint32_t n, uint32_t max) { return n < max ? n : max; }
 /* Whether the screen is this device's, and its size; caller holds LOCK().
  * It is from the moment a driver runs (DRIVER_OK) until the device is
  * reset, scanout or not, as on QEMU's virtio-vga: with no scanout (the
@@ -511,8 +514,8 @@ void vgpu_stat(char *s, size_t n)
 static int vgpu_shown(uint32_t *w, uint32_t *h)
 {
     if (!vgpu.so_res && !(vgpu.v.status & VIRTIO_S_DRIVER_OK)) return 0;
-    *w = vgpu.so_w ? vgpu.so_w : vgpu.disp_w;
-    *h = vgpu.so_h ? vgpu.so_h : vgpu.disp_h;
+    *w = vgpu_cap(vgpu.so_w ? vgpu.so_w : vgpu.disp_w, DISPLAY_MAX_W);
+    *h = vgpu_cap(vgpu.so_h ? vgpu.so_h : vgpu.disp_h, DISPLAY_MAX_H);
     return *w && *h;
 }
 static int vgpu_size(int *w, int *h)   /* a window's thread: under the lock (recursive) */
@@ -534,12 +537,12 @@ static void vgpu_render(uint32_t *out, int w, int h)
     uint32_t cpx[VGPU_CURSOR * VGPU_CURSOR];
     LOCK();
     VgpuRes *r = vgpu.so_res ? vgpu_find(vgpu.so_res) : NULL;
-    if (!r || (uint32_t)w != vgpu.so_w || (uint32_t)h != vgpu.so_h) {   /* no scanout: black */
+    if (!r || (uint32_t)w != vgpu_cap(vgpu.so_w, DISPLAY_MAX_W) || (uint32_t)h != vgpu_cap(vgpu.so_h, DISPLAY_MAX_H)) {   /* no scanout: black */
         UNLOCK();
         memset(out, 0, (size_t)w * (size_t)h * 4);
         return;
     }
-    for (int y = 0; y < h; y++)    /* SET_SCANOUT checked that the rectangle is inside r */
+    for (int y = 0; y < h; y++)    /* SET_SCANOUT checked that the rectangle is inside r; w, h are within it */
         memcpy(out + (size_t)y * (size_t)w, r->px + (((uint64_t)vgpu.so_y + (uint64_t)y) * r->w + vgpu.so_x) * 4, (size_t)w * 4);
     int ri = r->ri, gi = r->gi, bi = r->bi, cur_on = vgpu.cur_on, x0 = 0, y0 = 0;
     if (cur_on) {
