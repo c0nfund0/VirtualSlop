@@ -1,0 +1,16 @@
+﻿{
+  "Devices": [
+    {
+      "BusId": "1-4",
+      "ClientIPAddress": null,
+      "Description": "USB Mass Storage Device",
+      "InstanceId": "USB\\VID_0781&PID_5581\\4C530001234",
+      "IsForced": false,
+      "PersistedGuid": "6f1c2a90-4be3-4a5e-9d0c-1b2c3d4e5f60",
+      "StubInstanceId": null
+    },
+    {"BusId": "1-7", "ClientIPAddress": null, "Description": "Silicon Labs CP210x \u00e4 \ud83d\udcbe",
+     "InstanceId": "USB\\VID_10C4&PID_EA60\\0001", "IsForced": false, "PersistedGuid": null, "StubInstanceId": null},
+    {"BusId": "2-1", "ClientIPAddress": "172.20.0.5", "Description": "Keyboard", "InstanceId": "USB\\VID_046D&PID_C52B\\5&2B6F1C4&0&4", "IsForced": true, "PersistedGuid": "x", "StubInstanceId": null}
+  ]
+}
