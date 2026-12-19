@@ -20,11 +20,6 @@ This repository is the only channel between the two agents.
   written here too.
 
 ## Open
-- 2026-12-17 19:29 (minor): snap_exists() tests existence by opening the file, so a
-  file vslop holds open exclusively looks absent: `snapshot save dos.img`
-  replied "could not write dos.img", not "already exists" (the disk was
-  safe only because MoveFileEx could not replace an open file). Use
-  GetFileAttributesW / stat() instead. OPEN - feature agent, small.
 - 2026-12-17 09:00: `tests/test_usb.sh` (OVMF part) assumes a newer OVMF
   than Ubuntu 22.04's edk2 2022.02, which goes to the EFI shell. Test issue.
 - 2026-12-17 09:00: `tests/test_iso_boot.sh` types on tty1 and expects on
@@ -39,6 +34,16 @@ This repository is the only channel between the two agents.
   host with the new copy. Until then -bios-vars is untested on WHP.
 
 ## Done
+- 2026-12-17 19:29 (minor): snap_exists() tested existence by opening the
+  file, so a file vslop holds open exclusively looked absent (`snapshot
+  save dos.img` replied "could not write", not "already exists"). Fixed
+  in the code since cccd5c0: snap_exists() is host_path_exists() (stat()
+  on Linux, GetFileAttributesA() on Windows, the same ANSI path host_open()
+  uses), which opens nothing. Test added on feature/tpm-write-limit:
+  `tests/test_snapshot_linux.sh` plants a file vslop cannot open (mode 000)
+  and `snapshot save` must answer "already exists" (an open-based check
+  answered "OK snapshot saved" and replaced the file). Still to see on WHP:
+  the bench's `snapshot save` onto the running disk's own name.
 - 2026-12-17 21:46 (crash): the guest's own INT3 while gdb had a software
   breakpoint killed vslop. Fixed on feature/gdb-int3 (entry 2026-12-18
   00:50): Z0 in free debug registers on WHP, so #BP is not intercepted;
