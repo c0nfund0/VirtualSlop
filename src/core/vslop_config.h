@@ -22,7 +22,7 @@
  * "name" and "os" describe the VM for the manager and are ignored here.
  *
  * cfg_expand_argv() replaces "-config FILE" in argv with the options the file
- * holds, so main()'s ordinary parser reads them and nothing is parsed twice;
+ * holds, so the ordinary parser (opts_parse(), core/options.h) reads them and nothing is parsed twice;
  * options after -config on the command line win over the file's (the parser
  * takes the last value). Paths that are not absolute are made relative to
  * the file's folder.
@@ -64,10 +64,10 @@ static const CfgOpt cfg_opts[] = {
     { "usb", CFG_FLAG },     { "nested", CFG_FLAG },  { "ahci", CFG_FLAG },
     { "ide", CFG_FLAG },     { "noapic", CFG_FLAG },  { "nofast", CFG_FLAG },
     { "gditext", CFG_FLAG }, { "guest-tools", CFG_PATH },
-    { "werror", CFG_VALUE }, { "disk-reserve", CFG_VALUE }, { "on-crash", CFG_VALUE }, { "hd-bus", CFG_VALUE },
+    { "werror", CFG_VALUE }, { "disk-reserve", CFG_VALUE }, { "on-crash", CFG_VALUE }, { "hd-bus", CFG_VALUE }, { "sandbox", CFG_VALUE },
     { "agent", CFG_FLAG },   { "noagent", CFG_FLAG }, { "agent-dir", CFG_PATH },
     { "agent-clip", CFG_VALUE }, { "agent-files", CFG_VALUE },
-    { "virtio-input", CFG_FLAG }, { "profile", CFG_VALUE },
+    { "virtio-input", CFG_FLAG }, { "virtio-blk-empty", CFG_FLAG }, { "profile", CFG_VALUE },
     { "name", CFG_INFO },    { "os", CFG_INFO },
 };
 const CfgOpt *cfg_find_opt(const char *key);

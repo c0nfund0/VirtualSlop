@@ -52,7 +52,8 @@ machine header at once, for the platform files and the tests.
                       term_filter, kbd_layout, machine (BIOS dispatch,
                       reset, start-up), linux_boot, snap_fmt (snapshot
                       format), vslop_snap + vslop_snap_dev (snapshot
-                      save/load), vslop_config (-config), cpu_nested,
+                      save/load), vslop_config (-config), options
+                      (the command line), cpu_nested,
                       cpu_pmu, cpu_topo (header-only), vslop_core.h
     src/bios/         the built-in BIOS: regs (real-mode registers,
                       interrupt injection), bios_video, bios_kbd,
@@ -94,15 +95,22 @@ module's `.c` and leaves it out of the list (`srcs_except`).
    uses (`core/bus.h`, `dev/dev_pci.h`, `core/guest_mem.h`, ...). One
    `static` state struct; everything not in the header `static`. Guest
    memory only through `core/guest_mem.h` (§2).
-3. Registration: call `foo_register()` from `legacy_devices_register()`
-   in `src/core/machine.c` (behind its option), and its reset from
-   `machine_reset()`.
-4. Snapshot: `snap_save_foo()` / `snap_load_foo()` in `dev_foo.c` with a
-   new tag in `src/core/snap_fmt.h`; call them from `snap_dev_save_all()`
-   and `snap_apply_ex()` (src/core/vslop_snap*.c), or refuse the save in
-   `snap_dev_check()` while the device is in use.
-5. Options: parse them in both platform files' `main()` (and
-   `-config`/`vslop_mgr.py` lists).
+3. Registration: one row in `machine_devs[]` (`src/core/machine.c`):
+   `foo_register` (which returns at once when its option is off), its
+   reset, poll and exit-save functions or NULL. Each column runs in the
+   table's order.
+4. Snapshot: `snap_save_foo()` / `snap_load_foo()` in `dev_foo.c`, a new
+   tag in `src/core/snap_fmt.h`, and one row in `snap_sects[]`
+   (`src/core/vslop_snap_dev.c`, in file order; a `needed` function makes
+   the section optional, as every section added after the format was set
+   must be); or refuse the save in `snap_dev_check()` while the device is
+   in use.
+5. Options: one entry each in `opts_machine[]` (`src/core/options.c`:
+   name, what it sets, help text; or an `OPT_H` hook to the module's own
+   `foo_option()`), parsed and documented for both programs at once; then
+   the `-config` key (`cfg_opts[]` in `src/core/vslop_config.h`;
+   `tests/test_options.sh` checks every key is an option) and
+   `vslop_mgr.py`'s list.
 6. Tests: a unit test on the stub platform (`tests/control_stub.h`,
    linked with `$MACHINE_SRCS $CTL_SRCS $HOST_FS_POSIX`), a fuzz target
    in `tests/fuzz/build.sh`, and the script in the Makefile's `test`.
@@ -113,7 +121,10 @@ module's `.c` and leaves it out of the list (`srcs_except`).
 translate between the hypervisor and the machine. Anything that is not
 hypervisor- or OS-specific (argument parsing, configuration, display
 logic, CPU feature policy) moves out into shared modules: `cpu_topo.h`,
-`cpu_pmu.h` and `dev_display.h` are the pattern to follow.
+`cpu_pmu.h` and `dev_display.h` are the pattern to follow. The command
+line is `src/core/options.c` (`opts_parse()`, `opts_usage()`; `-control`
+and `-serial` in `src/ctl/ctl_options.c`); a platform file keeps only
+its own options, in the `OptPlat` callback and help text it passes.
 
 **1.5 Every device can be snapshotted.** A new device needs `save`/`load`
 in the tagged-section format (`vslop_snap.h`) and a round-trip test before
@@ -205,7 +216,12 @@ the guest gets #GP.
 **5.1 One logging facility with categories** (`VSLOP_DEBUG=net,intr,...`).
 It is off by default, switchable at run time through the control port, and
 rate-limited. Use it instead of `fprintf(stderr)` scattered around the
-code.
+code: `vlog(LOG_WARN, "e1000e: ...")` (core/log.h, included by core/base.h; it adds "vslop: " and
+the newline; `VSLOP_LOG=error|warn|note|debug` filters by level),
+`log_once()` / `log_limit(n, ...)` instead of a `static int told`, and
+`log_debug("net", ...)` for a trace's lines. Converted so far (WP-K): the
+e1000e, disk_vdi's notes, machine.c's INT 15h note, the KVM gdb hook;
+the rest moves over as files are touched.
 
 **5.2 Errors are values.** Functions return status codes and callers
 check them. A failed operation that still says "OK" is a bug; the snapshot
@@ -341,7 +357,11 @@ one pull request that builds and passes `make test` on its own.
    modules that handle guest sizes: AHCI, ATA, xHCI, e1000e, virtio, NAT,
    fw_cfg.
 4. **Logging facility** (§5.1) replacing ad-hoc `fprintf(stderr)` and
-   `static int told` one-shots.
+   `static int told` one-shots. The facility exists (2026-12-19, WP-K:
+   `vlog()`, `log_once()`, `log_limit()`, `log_debug()` in core/log,
+   `tests/test_log.sh`) and a few call sites use it; left: the other
+   `fprintf(stderr, "vslop: ...")` lines and `static int told`s (`grep -rn
+   "static int told" src`), each file when it is next changed.
 5. ~~**Split `vslop_core.h`** into per-device `.h` + `.c` units (§1.3)~~
    done 2026-12-18 (feature/modules). Left: each module still uses plain
    globals rather than one state struct (§1.2); headers still declare
@@ -352,15 +372,14 @@ one pull request that builds and passes `make test` on its own.
    `service_win.h`, `ui_sdl.h`, `manager_*.h`) are still included into one
    file each; then the platform files (§1.4): argument parsing and config
    into a shared module.
-   Also left: a device table, so that adding a device is one `.c`/`.h`
-   pair plus one line. Today a device is named in up to four places
-   (`legacy_devices_register()` and `machine_reset()` in
-   `src/core/machine.c`, `snap_dev_save_all()` and `snap_apply_ex()`'s tag
-   switch in `src/core/vslop_snap*.c`; §1.3b); one table of
-   `{register, reset, snapshot tag, save, load, busy-check}` entries would
-   replace them. Not done in the split, which changed no behaviour: the
-   reset order in `machine_reset()` and the section order in a snapshot
-   matter and need their own change and test.
+   Device tables: done 2026-12-19 (WP-K): `machine_devs[]` (register,
+   reset, poll, exit-save; `src/core/machine.c`) and `snap_sects[]`
+   (snapshot sections in file order; `src/core/vslop_snap_dev.c`), each in
+   the order the old call lists had, so a device is a `.c`/`.h` pair plus
+   a row in each. Two tables, not one: the snapshot's section order (PCI
+   last) is not the registration order. Left: the busy check
+   (`snap_dev_check()`) is still hand-written; Stage 2's sections (PIC,
+   PIT, CMOS, i8042, UART) are still written by `vslop_snap.c` itself.
 6. ~~**Snapshot save/load for every device** (§1.5)~~ done 2026-12-18
    (`src/core/vslop_snap_dev.c`); since the split each device's section is in
    its own `.c` (§1.3b step 4).

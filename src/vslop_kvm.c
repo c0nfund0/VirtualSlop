@@ -469,7 +469,6 @@ static int kioctl(int f, unsigned long req, void *arg)
  * AMD-V only with -nested, and then only if this host's KVM offers them to
  * its guests (kvm_intel or kvm_amd loaded with nested=1: the default for
  * kvm_intel since Linux 4.20, for kvm_amd much longer). */
-static int g_nested;
 static void cpuid_set(int fd, int id)
 {
     static struct { struct kvm_cpuid2 h; struct kvm_cpuid_entry2 e[256]; } cp;
@@ -492,13 +491,13 @@ static void cpuid_set(int fd, int id)
         }
         uint32_t r[4] = { e.eax, e.ebx, e.ecx, e.edx };
         cpuid_topology(e.function, e.index, (uint32_t)id, g_ncpu, r);   /* one package, -smp cores */
-        cpuid_nested_filter(e.function, r, g_nested);
+        cpuid_nested_filter(e.function, r, vm_opts.nested);
         e.eax = r[0]; e.ebx = r[1]; e.ecx = r[2]; e.edx = r[3];
         if (e.function == 1) vmx |= cpuid_has_virt(1, r);
         if (e.function == 0x80000001u) svm |= cpuid_has_virt(0x80000001u, r);
         cp.e[n++] = e;
     }
-    if (g_nested && id == 0)
+    if (vm_opts.nested && id == 0)
         fprintf(stderr, vmx || svm ? "vslop: nested virtualization: on (the guest sees %s)\n"
                 : "vslop: -nested: this host's KVM offers no VMX/SVM to guests%s; see\n"
                   "  /sys/module/kvm_intel/parameters/nested or kvm_amd's (needs Y or 1)\n",
@@ -633,7 +632,6 @@ void hv_msi(uint64_t addr, uint32_t data)
 /* I/O APIC input n is KVM GSI n, routed as an MSI to the in-kernel local
  * APIC. KVM needs the routes (not just the message) to know which vectors
  * are level-triggered and must report their EOI (KVM_EXIT_IOAPIC_EOI). */
-static int g_noapic;
 static struct { uint64_t addr; uint32_t data; int set; } msi_route[IOAPIC_PINS];
 void hv_msi_pin(int pin, uint64_t addr, uint32_t data)
 {
@@ -702,7 +700,7 @@ void vm_create(void)
     /* Local APIC in the kernel, I/O APIC and PIC in vslop ("split irqchip"):
      * the same division of work as WHP's local APIC emulation. */
     g_apic = 0;
-    if (!g_noapic && kioctl(vm_fd, KVM_CHECK_EXTENSION, (void *)(uintptr_t)KVM_CAP_SPLIT_IRQCHIP) > 0) {
+    if (!vm_opts.noapic && kioctl(vm_fd, KVM_CHECK_EXTENSION, (void *)(uintptr_t)KVM_CAP_SPLIT_IRQCHIP) > 0) {
         struct kvm_enable_cap cap = { .cap = KVM_CAP_SPLIT_IRQCHIP, .args = { IOAPIC_PINS } };
         if (kioctl(vm_fd, KVM_ENABLE_CAP, &cap) == 0) g_apic = 1;
     }
@@ -1106,9 +1104,8 @@ void gdb_plat_debug(int cpu, const GdbDebug *d)
         for (int i = 0; i < 4; i++) g.arch.debugreg[i] = d->dr[i];
         g.arch.debugreg[7] = d->dr7;
     }
-    static int told;
-    if (kioctl(fd, KVM_SET_GUEST_DEBUG, &g) < 0 && !told++)
-        fprintf(stderr, "vslop: gdb: KVM_SET_GUEST_DEBUG failed: %s\n", strerror(errno));
+    if (kioctl(fd, KVM_SET_GUEST_DEBUG, &g) < 0)
+        log_once(LOG_ERR, "gdb: KVM_SET_GUEST_DEBUG failed: %s", strerror(errno));
     /* A step of a CPU that sits halted (its HLT already done, RIP past it)
      * would wait for its next interrupt, maybe for ever in an idle guest:
      * wake it, as an interrupt would, so the step runs now. */
@@ -1582,256 +1579,117 @@ static const char *guest_tools_default(void)
     return p;
 }
 
-static void usage(void)
+/* The options only this build has (core/options.h has the shared ones). */
+static int batch;
+static const char *screenshot, *display;
+
+static int kvm_option(int argc, char **argv, int *i, int *rc)
 {
-    puts("vslop " VSLOP_VERSION " - vslop's machine on Linux/KVM, in a terminal\n\n"
-         "  vslop [-m MB] [-hda disk.img] [-fda floppy.img] [-cdrom disc.iso] [-boot cda]\n"
-         "            [-keys STRING] [-expect STRING] [-timeout SEC] [-settle MS] [-batch] [-trace]\n"
-         "  vslop -kernel bzImage [-initrd FILE] [-append \"CMDLINE\"] [-m MB]\n"
-         "  vslop -config vm.cfg [more options]\n"
-         "  vslop -version\n"
-         "  vslop -create disk.img SIZE_MB\n"
-         "  vslop -compact IMAGE      give an image's unused space back to the host (VM stopped)\n\n"
-         "  -config F options from file F, one per line (\"m = 4096\", \"usb\"; see README.md);\n"
-         "            options after it on the command line win\n"
-         "  -kernel   start a Linux kernel directly; the terminal becomes its serial\n"
-         "            console (default command line: console=ttyS0; default RAM 256 MB)\n"
-         "  -boot     boot order letters: a=floppy c=hard disk d=cdrom (default cda)\n"
-         "  Interactive in a terminal (Ctrl-] quits) unless a batch option is given:\n"
-         "  -keys     keys to type once the screen is quiet; \\r \\n \\t \\e \\xHH escapes\n"
-         "  -expect   text that must be on the final screen (exit 0 if found, 1 if not)\n"
-         "  -waitfor  type no keys, and do not stop, until this text has appeared\n"
-         "  -failon   stop at once and exit 1 when this text appears (a crash message, say);\n"
-         "            'a|b' means either\n"
-         "  -timeout  give up after SEC seconds (default 20)\n"
-         "  -settle   how long the screen must be unchanged to count as quiet (default 300)\n"
-         "  -batch    batch mode with no keys: run until quiet or timeout, print the screen\n"
-         "  -screenshot F  when the run ends, save the screen (text, mode 13h or the\n"
-         "            framebuffer) to F: PNG if F ends in .png, else PPM\n"
-         "  -display sdl|term|none  show the screen in a window (SDL2; the default with\n"
-         "            a graphical desktop and no batch option) or in this terminal (none: the same)\n"
-         "            Window: F11 reset, F12 release mouse, Ctrl+Shift+V types the clipboard\n"
-         "  -close C  the window's close button: ask (default: the first press is the guest's\n"
-         "            power button, a second turns the VM off), shutdown (the power button\n"
-         "            only) or poweroff (at once)\n"
-         "  -trace    log every BIOS call the guest makes to stderr (implies -nofast)\n"
-         "  -nofast   answer every BIOS call in the host (slower; for comparison)\n"
-         "  -iotrace  log every port access to stderr\n"
-         "  -noapic   no local or I/O APIC: interrupts through the PIC only\n"
-         "  -smp N    N virtual CPUs (default 1; needs the APIC)\n"
-         "  -nested   nested virtualization (experimental): the guest gets VT-x or AMD-V\n"
-         "            if this host's kvm_intel/kvm_amd has nested=1\n"
-         "  -bios F   start firmware image F (e.g. OVMF.fd, UEFI) instead of the built-in BIOS\n"
-         "  -bios-vars F  UEFI variables (boot entries, Secure Boot keys) kept in F across runs:\n"
-         "            the variable store becomes a flash chip, saved to F as OVMF writes it.\n"
-         "            -bios OVMF.fd: F is created from its own store; -bios OVMF_CODE.fd:\n"
-         "            copy the matching OVMF_VARS.fd to F first, or add -bios-vars-from\n"
-         "  -bios-vars-from T  while F does not exist, create it from the store T (e.g.\n"
-         "            OVMF_VARS_4M.ms.fd: Microsoft's Secure Boot keys enrolled); T is only read\n"
-         "  -ahci     -hda and -cdrom on the AHCI (SATA) controller, ports 0 and 1\n"
-         "  -hd-bus B  the hard disk alone on ide, ahci or virtio (virtio-blk, 00:07.0)\n"
-         "  -virtio-blk-empty  an empty virtio-blk disk beside an AHCI/IDE hard disk, so\n"
-         "           Windows installs viostor before -hd-bus virtio (README)\n"
-         "  -guest-tools [FILE]  the guest tools disc (drivers, install scripts) as a\n"
-         "           second, read-only CD drive beside -cdrom; FILE defaults to\n"
-         "           vslop-tools.iso next to vslop. Build it: tools/make_guest_tools.py\n"
-         "            (the default with -bios); -ide: on the IDE controller (default otherwise)\n"
-         "  -accel    hypervisor to use: kvm (the only one on Linux; whp on Windows)\n"
-         "  -net user network card (virtio-net) with user-mode NAT: the guest\n"
-         "            gets 10.0.2.15 by DHCP; -net none: no card (default)\n"
-         "  -net user,host  the same, and the guest may reach this host: 10.0.2.2 is its\n"
-         "            127.0.0.1. Without ,host it cannot (not 10.0.2.2, not the host's own\n"
-         "            addresses; DNS, the LAN and the internet work); ,nohost: the same\n"
-         "  -net user,restrict=internet  public internet only: no LAN (10/8,\n"
-         "            172.16/12, 192.168/16), link-local 169.254/16, CGNAT 100.64/10\n"
-         "  -net user,model=e1000e  the Intel e1000e instead of virtio-net (the default:\n"
-         "            fewer VM exits, 64 KB TCP packets); options combine: user,host,model=e1000e\n"
-         "  -usb      USB 3 (xHCI) controller with a USB tablet and keyboard; in -keys,\n"
-         "            \\U types on the USB keyboard, \\S back, \\pX,Y,B; moves the tablet\n"
-         "            to X,Y (0-32767) with buttons B\n"
-         "  -virtio-input  virtio keyboard and tablet (PCI 00:10.0, 00:11.0): used once\n"
-         "            the guest's driver runs (Linux built in), before that USB or PS/2;\n"
-         "            \\U and \\p in -keys go to them too\n"
-         "  -profile secure  only paravirtual devices: needs -bios (OVMF); virtio-gpu,\n"
-         "            virtio-input, virtio-net (internet only), AHCI only for -cdrom;\n"
-         "            no IDE, e1000e, USB; refuses options that would add them\n"
-         "  -kbd L    the guest's keyboard layout, for typing text (Ctrl+Shift+V, keys): us\n"
-         "            (default) or fi (Finnish/Swedish)\n"
-         "  -rtc R    the guest's hardware clock: local (default, as Windows expects) or\n"
-         "            utc (as Linux normally expects; local time puts it hours off)\n"
-         "  -vga V    display: virtio (default: virtio-vga, the standard VGA plus a virtio\n"
-         "            GPU, 2D; Linux virtio_gpu, Windows viogpudo from -guest-tools; the\n"
-         "            pointer is drawn by vslop) or std (the bochs/QEMU standard VGA only)\n"
-         "  -uuid U   the machine's UUID in SMBIOS (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx;\n"
-         "            default all zeros, \"not set\"); keep it the same for one VM\n"
-         "  -tpm F    TPM 2.0 (CRB interface, for UEFI and the OS); its permanent state\n"
-         "            (keys, NV memory) is kept in file F, created if missing\n"
-         AGENT_USAGE
-         VBLK_USAGE
-         "  -share TAG=DIR[,ro][,reserve=MB]\n"
-         "            shared folder (virtio-fs): host folder DIR, mounted in the\n"
-         "            guest by TAG (Linux: mount -t virtiofs TAG /mnt);\n"
-         "            ,ro = read-only; ,reserve=MB: guest writes fail (ENOSPC) while the\n"
-         "            host drive has less than MB free; up to 8 shares\n"
-         "  -control [ADDR:]PORT[,token=SECRET]  control port: another program types, clicks,\n"
-         "            takes screenshots, reads registers and memory (tools/vslop_ctl.py);\n"
-         "            127.0.0.1 unless ADDR given; a random token is printed if none is given.\n"
-         "            Full control of this machine: see README.md. Without a batch option\n"
-         "            and a terminal, runs until stopped\n"
-         "  -control pipe:NAME[,token=SECRET]  the same on the AF_UNIX socket\n"
-         "            $XDG_RUNTIME_DIR/vslop-NAME (NAME with a '/': that path), mode 0600,\n"
-         "            this user only (no token needed); may be given besides a TCP port\n"
-         "  -on-crash stop|exit  the hypervisor fails or the guest does what vslop cannot handle:\n"
-         "            stop = every CPU stops, the control port and window stay (stat says why;\n"
-         "            reset or poweroff), exit = vslop ends; default stop with -control or a\n"
-         "            window, else exit\n"
-         SANDBOX_HELP
-         "  -werror stop|report  a disk write the host drive refuses (full): stop = pause the\n"
-         "            machine and retry it (default), report = the guest gets a disk error\n"
-         "  -disk-reserve MB  pause the machine while the drive holding a writable disk image\n"
-         "            has less than MB free (default 2048, 0 = off); resumes by itself\n"
-         "  -snapdir DIR  where the control port's \"snapshot save/load NAME\" files are (default: the\n"
-         "            working folder); NAME is always a bare file name, never a path\n"
-         "  -serial tcp:[ADDR:]PORT[,token=T]  COM1 on a TCP port (one client) instead of the\n"
-         "            terminal; with token=, the client's first line must be T\n"
-         "  -serial pipe:NAME[,token=T]  COM1 on the AF_UNIX socket $XDG_RUNTIME_DIR/vslop-NAME\n"
-         "            (NAME with a '/': that path), mode 0600\n"
-         "  -hda MyVM.vbox  a VirtualBox VM's disk in its current state (snapshots included);\n"
-         "            -vbox-snapshot NAME: as in that snapshot instead, writes kept in memory only");
+    const char *a = argv[*i];
+    const char *v = *i + 1 < argc ? argv[*i + 1] : NULL;   /* the value, for options that take one */
+    if (!strcmp(a, "-create") && *i + 2 < argc) {
+        int f = open(argv[*i + 1], O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if (f < 0) die("cannot create %s: %s", argv[*i + 1], strerror(errno));
+        if (ftruncate(f, (off_t)atoll(argv[*i + 2]) * 1024 * 1024) < 0) die("ftruncate: %s", strerror(errno));
+        close(f);
+        printf("created %s (%s MB)\n", argv[*i + 1], argv[*i + 2]);
+        *rc = 0;
+        return 1;
+    }
+    if (!strcmp(a, "-batch")) { batch = 1; return 1; }
+    if (!strcmp(a, "-trace")) { g_trace = 1; g_bios_fast = 0; return 1; }  /* a trace should show every call */
+    if (!strcmp(a, "-iotrace")) { g_iotrace = 1; return 1; }
+    if (a[0] != '-' && !vm_opts.fda) { vm_opts.fda = a; return 1; }  /* bare image name = floppy, as the old harness took it */
+    if (!v) return 0;   /* the rest take a value */
+    if (!strcmp(a, "-keys")) { g_keys = unescape(v, &g_keys_len); batch = 1; }
+    else if (!strcmp(a, "-expect")) { g_expect = v; batch = 1; }
+    else if (!strcmp(a, "-waitfor")) { g_waitfor = v; batch = 1; }
+    else if (!strcmp(a, "-failon")) { g_failon = v; batch = 1; }
+    else if (!strcmp(a, "-timeout")) { g_timeout = atof(v); batch = 1; }
+    else if (!strcmp(a, "-settle")) g_settle_ns = (uint64_t)atoi(v) * 1000000ULL;
+    else if (!strcmp(a, "-screenshot")) screenshot = v;
+    else if (!strcmp(a, "-display")) {
+        display = v;
+        if (!strcmp(display, "none")) display = "term";   /* no window: as the Windows build's -display none */
+        if (strcmp(display, "sdl") && strcmp(display, "term")) die("-display: sdl, term or none");
+    }
+    else if (!strcmp(a, "-close")) {
+        int c = close_parse(v);
+        if (c == CLOSE_BACKGROUND) die("-close background: the Linux window has no notification area to come back from; use -display none");
+        if (c < 0) die("-close: ask, shutdown or poweroff (background: Windows only)");
+#ifdef HAVE_SDL2
+        sdl_close_mode = c;
+#endif
+    }
+    else if (!strcmp(a, "-accel")) {
+        if (strcmp(v, "kvm") && strcmp(v, "auto")) die("-accel %s is not available in the Linux build (only kvm)", v);
+    }
+    else return 0;
+    ++*i;   /* past the value */
+    return 1;
 }
 
-int main(int argc, char **argv)
+static const OptDef *const kvm_tables[] = { opts_machine, opts_ctl, NULL };
+static const OptPlat kvm_plat = {
+    .version = "vslop " VSLOP_VERSION " (Linux/KVM)",
+    .head = "vslop " VSLOP_VERSION " - vslop's machine on Linux/KVM, in a terminal\n\n"
+            "  vslop [-m MB] [-hda disk.img] [-fda floppy.img] [-cdrom disc.iso] [-boot cda]\n"
+            "            [-keys STRING] [-expect STRING] [-timeout SEC] [-settle MS] [-batch] [-trace]\n"
+            "  vslop -kernel bzImage [-initrd FILE] [-append \"CMDLINE\"] [-m MB]\n",
+    .help = "  -accel    hypervisor to use: kvm (the only one on Linux; whp on Windows)\n"
+            "  -trace    log every BIOS call the guest makes to stderr (implies -nofast)\n"
+            "  -iotrace  log every port access to stderr\n"
+            "  Interactive in a terminal (Ctrl-] quits) unless a batch option is given:\n"
+            "  -keys     keys to type once the screen is quiet; \\r \\n \\t \\e \\xHH escapes\n"
+            "  -expect   text that must be on the final screen (exit 0 if found, 1 if not)\n"
+            "  -waitfor  type no keys, and do not stop, until this text has appeared\n"
+            "  -failon   stop at once and exit 1 when this text appears (a crash message, say);\n"
+            "            'a|b' means either\n"
+            "  -timeout  give up after SEC seconds (default 20)\n"
+            "  -settle   how long the screen must be unchanged to count as quiet (default 300)\n"
+            "  -batch    batch mode with no keys: run until quiet or timeout, print the screen\n"
+            "  -screenshot F  when the run ends, save the screen (text, mode 13h or the\n"
+            "            framebuffer) to F: PNG if F ends in .png, else PPM\n"
+            "  -display sdl|term|none  show the screen in a window (SDL2; the default with\n"
+            "            a graphical desktop and no batch option) or in this terminal (none: the same)\n"
+            "            Window: F11 reset, F12 release mouse, Ctrl+Shift+V types the clipboard\n"
+            "  -close C  the window's close button: ask (default: the first press is the guest's\n"
+            "            power button, a second turns the VM off), shutdown (the power button\n"
+            "            only) or poweroff (at once)\n",
+    .tables = kvm_tables,
+    .option = kvm_option,
+    .guest_tools_default = guest_tools_default,
+};
+
+/* main()'s steps, in order. */
+
+/* -kernel/-bios: load it; their console is COM1 on this terminal. */
+static void boot_setup(void)
 {
-    const char *hda = NULL, *fda = NULL, *iso = NULL, *kernel = NULL, *initrd = NULL, *append = NULL, *bios = NULL;
-    const char *tools_iso = NULL;
-    const char *screenshot = NULL, *display = NULL;
-    int batch = 0, ram_given = 0;
-    char cfg_err[400];
-    if (!cfg_expand_argv(&argc, &argv, cfg_err, sizeof cfg_err)) die("%s", cfg_err);   /* -config FILE: its options, in place */
-    signal(SIGXFSZ, SIG_IGN);   /* over a file-size limit: the write fails (EFBIG) and -werror decides */
-    for (int i = 1; i < argc; i++) {
-        const char *a = argv[i];
-        if (a[0] == '-' && a[1] == '-') a++;  /* accept --opt as well as -opt */
-        if (!strcmp(a, "-version")) { printf("vslop %s (Linux/KVM)\n", VSLOP_VERSION); return 0; }
-        if (!strcmp(a, "-create") && i + 2 < argc) {
-            int f = open(argv[i + 1], O_WRONLY | O_CREAT | O_EXCL, 0644);
-            if (f < 0) die("cannot create %s: %s", argv[i + 1], strerror(errno));
-            if (ftruncate(f, (off_t)atoll(argv[i + 2]) * 1024 * 1024) < 0) die("ftruncate: %s", strerror(errno));
-            close(f);
-            printf("created %s (%s MB)\n", argv[i + 1], argv[i + 2]);
-            return 0;
-        }
-        else if (!strcmp(a, "-compact") && i + 1 < argc) return disk_compact(argv[i + 1]) ? 0 : 1;
-        else if (disk_guard_option(argc, argv, &i)) { }   /* -werror, -disk-reserve */
-        else if (vm_crash_option(argc, argv, &i)) { }     /* -on-crash */
-        else if (sandbox_option(argc, argv, &i)) { }      /* -sandbox */
-        else if (profile_option(argc, argv, &i)) { }      /* -profile, -virtio-input */
-        else if (vblk_option(argc, argv, &i)) { }        /* -hd-bus */
-        else if (!strcmp(a, "-m") && i + 1 < argc) { ram_set_mb(strtoull(argv[++i], NULL, 10)); ram_given = 1; }
-        else if (!strcmp(a, "-kernel") && i + 1 < argc) kernel = argv[++i];
-        else if (!strcmp(a, "-bios") && i + 1 < argc) bios = argv[++i];
-        else if (!strcmp(a, "-bios-vars") && i + 1 < argc) g_bios_vars = argv[++i];
-        else if (!strcmp(a, "-bios-vars-from") && i + 1 < argc) g_bios_vars_from = argv[++i];
-        else if (!strcmp(a, "-initrd") && i + 1 < argc) initrd = argv[++i];
-        else if (!strcmp(a, "-append") && i + 1 < argc) append = argv[++i];
-        else if (!strcmp(a, "-hda") && i + 1 < argc) hda = argv[++i];
-        else if (!strcmp(a, "-vbox-snapshot") && i + 1 < argc) vdi_snapshot = argv[++i];
-        else if (!strcmp(a, "-fda") && i + 1 < argc) fda = argv[++i];
-        else if (!strcmp(a, "-cdrom") && i + 1 < argc) iso = argv[++i];
-        else if (agent_opt(argc, argv, &i)) {}
-        else if (!strcmp(a, "-guest-tools")) {   /* FILE is optional: the next word unless it is an option */
-            tools_iso = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : guest_tools_default();
-        }
-        else if (!strcmp(a, "-boot") && i + 1 < argc) boot_order = argv[++i];
-        else if (!strcmp(a, "-keys") && i + 1 < argc) { g_keys = unescape(argv[++i], &g_keys_len); batch = 1; }
-        else if (!strcmp(a, "-expect") && i + 1 < argc) { g_expect = argv[++i]; batch = 1; }
-        else if (!strcmp(a, "-waitfor") && i + 1 < argc) { g_waitfor = argv[++i]; batch = 1; }
-        else if (!strcmp(a, "-failon") && i + 1 < argc) { g_failon = argv[++i]; batch = 1; }
-        else if (!strcmp(a, "-timeout") && i + 1 < argc) { g_timeout = atof(argv[++i]); batch = 1; }
-        else if (!strcmp(a, "-settle") && i + 1 < argc) g_settle_ns = (uint64_t)atoi(argv[++i]) * 1000000ULL;
-        else if (!strcmp(a, "-screenshot") && i + 1 < argc) screenshot = argv[++i];
-        else if (!strcmp(a, "-display") && i + 1 < argc) {
-            display = argv[++i];
-            if (!strcmp(display, "none")) display = "term";   /* no window: as the Windows build's -display none */
-            if (strcmp(display, "sdl") && strcmp(display, "term")) die("-display: sdl, term or none");
-        }
-        else if (!strcmp(a, "-close") && i + 1 < argc) {
-            int c = close_parse(argv[++i]);
-            if (c == CLOSE_BACKGROUND) die("-close background: the Linux window has no notification area to come back from; use -display none");
-            if (c < 0) die("-close: ask, shutdown or poweroff (background: Windows only)");
-#ifdef HAVE_SDL2
-            sdl_close_mode = c;
-#endif
-        }
-        else if (!strcmp(a, "-batch")) batch = 1;
-        else if (!strcmp(a, "-trace")) { g_trace = 1; g_bios_fast = 0; }  /* a trace should show every call */
-        else if (!strcmp(a, "-nofast")) g_bios_fast = 0;
-        else if (!strcmp(a, "-iotrace")) g_iotrace = 1;
-        else if (!strcmp(a, "-noapic")) g_noapic = 1;
-        else if (!strcmp(a, "-nested")) g_nested = 1;
-        else if (!strcmp(a, "-ahci")) g_ahci = 1;
-        else if (!strcmp(a, "-ide")) g_ahci = 0;
-        else if (!strcmp(a, "-net") && i + 1 < argc) {
-            if (!net_option(argv[++i])) die("-net: none, or user with ,host (or ,nohost), ,restrict=internet and ,model=e1000e or ,model=virtio");
-        }
-        else if (!strcmp(a, "-usb")) g_usb = 1;
-        else if (!strcmp(a, "-kbd") && i + 1 < argc) {
-            const char *m = argv[++i];
-            if (!strcmp(m, "fi") || !strcmp(m, "se")) g_kbd_fi = 1; else if (!strcmp(m, "us")) g_kbd_fi = 0;
-            else die("-kbd: us or fi (Finnish/Swedish)");
-        }
-        else if (!strcmp(a, "-vga") && i + 1 < argc) {
-            const char *m = argv[++i];
-            if (!strcmp(m, "virtio")) g_vga_virtio = 1; else if (!strcmp(m, "std")) g_vga_virtio = 0;
-            else die("-vga: std or virtio");
-        }
-        else if (!strcmp(a, "-uuid") && i + 1 < argc) {
-            if (!smbios_uuid_parse(argv[++i], g_uuid)) die("-uuid: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (hex digits)");
-        }
-        else if (!strcmp(a, "-rtc") && i + 1 < argc) {
-            const char *m = argv[++i];
-            if (!strcmp(m, "utc")) g_rtc_utc = 1; else if (!strcmp(m, "local") || !strcmp(m, "localtime")) g_rtc_utc = 0;
-            else die("-rtc: utc or local");
-        }
-        else if (!strcmp(a, "-tpm") && i + 1 < argc) g_tpm_path = argv[++i];
-        else if (!strcmp(a, "-snapdir") && i + 1 < argc) g_snapdir = argv[++i];
-        else if (!strcmp(a, "-share") && i + 1 < argc) {
-            char err[200];
-            if (!vfs_parse_opt(argv[++i], err, sizeof err)) die("%s", err);
-        }
-        else if (!strcmp(a, "-control") && i + 1 < argc) {
-            char err[200];
-            if (!ctl_parse_opt(argv[++i], err, sizeof err)) die("%s", err);
-        }
-        else if (!strcmp(a, "-serial") && i + 1 < argc) {
-            if (!stcp_parse_opt(argv[++i])) die("-serial: expected tcp:[ADDR:]PORT[,token=SECRET] or pipe:NAME[,token=SECRET]");
-        }
-        else if (!strcmp(a, "-smp") && i + 1 < argc) {
-            g_ncpu = atoi(argv[++i]);
-            if (g_ncpu < 1 || g_ncpu > 64) die("-smp must be between 1 and 64");
-        }
-        else if (!strcmp(a, "-accel") && i + 1 < argc) {
-            if (strcmp(argv[++i], "kvm") && strcmp(argv[i], "auto"))
-                die("-accel %s is not available in the Linux build (only kvm)", argv[i]);
-        }
-        else if (a[0] != '-' && !fda) fda = a;  /* bare image name = floppy, as the old harness took it */
-        else { usage(); return 1; }
+    if (vm_opts.kernel) {
+        linux_setup(vm_opts.kernel, vm_opts.initrd, vm_opts.append, vm_opts.ram_given);
+        g_serial = 1; com1_tx = serial_tx;
     }
-    profile_finish(argc, argv);   /* -profile secure: checks the options, sets the devices */
-    if (!hda && !fda && !iso && !kernel && !bios) { usage(); return 1; }
-    if (kernel) { linux_setup(kernel, initrd, append, ram_given); g_serial = 1; com1_tx = serial_tx; }
-    if (bios) { fw_load(bios); g_serial = 1; com1_tx = serial_tx; }   /* firmware console: serial for now */
+    if (vm_opts.bios) { fw_load(vm_opts.bios); g_serial = 1; com1_tx = serial_tx; }   /* firmware console: serial for now */
     if (ram_size < (2u << 20)) die("-m must be at least 2 MB");
+}
+
+static void kvm_open(void)
+{
     kvm_fd = open("/dev/kvm", O_RDWR | O_CLOEXEC);
     if (kvm_fd < 0) die("open /dev/kvm: %s\n(needs KVM enabled and read/write access, e.g. membership of the kvm group)",
                         strerror(errno));
     if (ioctl(kvm_fd, KVM_GET_API_VERSION, 0) != 12) die("unexpected KVM API version");
+}
 
+/* Window or terminal, and how long to run. */
+static void display_setup(void)
+{
     /* a window: when asked for, or by default when there is a desktop to put
      * it on and nothing is scripted (-kernel has no screen: serial only) */
     g_sdl = display ? !strcmp(display, "sdl")
-                    : !batch && !kernel && ((getenv("DISPLAY") && *getenv("DISPLAY")) ||
-                                            (getenv("WAYLAND_DISPLAY") && *getenv("WAYLAND_DISPLAY")));
+                    : !batch && !vm_opts.kernel && ((getenv("DISPLAY") && *getenv("DISPLAY")) ||
+                                                    (getenv("WAYLAND_DISPLAY") && *getenv("WAYLAND_DISPLAY")));
 #ifdef HAVE_SDL2
     if (g_sdl && !sdl_open()) {
         if (display) die("-display sdl: cannot open a window");
@@ -1847,23 +1705,22 @@ int main(int argc, char **argv)
     g_hold = (ctl_cfg.on || g_sdl) && !batch && !g_interactive;   /* run until stopped */
     vm_crash_policy(ctl_cfg.on || g_sdl);   /* -on-crash default: stop when the control port or a window can look */
     if (g_sdl && !batch && !g_serial) fprintf(stderr, "vslop: running in a window; close it to quit\n");
+}
 
+static void guest_ram_alloc(void)
+{
     ram = mmap(NULL, ram_size + ram_high + fw_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);   /* guest-ram-setup */
     if (ram == MAP_FAILED) die("cannot allocate %llu MB of guest RAM", (unsigned long long)((ram_size + ram_high) >> 20));   /* guest-ram-setup */
     fw_mem = fw_size ? ram + ram_size + ram_high : NULL;   /* guest-ram-setup */
+}
 
-    if (hda) { if (!disk_open(&hd, hda, 1, 512)) die("cannot open %s", hda); hd_geom(&hd); }
-    disk_guard_start();   /* -disk-reserve: a note if the drive is already below it */
-    if (fda) { if (!disk_open(&fd_user, fda, 1, 512)) die("cannot open %s", fda); fd_geom(&fd_user); }
-    if (iso) { if (!disk_open(&cd, iso, 0, 2048)) die("cannot open %s", iso); }
-    if (tools_iso && !disk_open(&tools_cd, tools_iso, 0, 2048))
-        die("cannot open the guest tools disc %s (build it with tools/make_guest_tools.py, or give -guest-tools FILE)", tools_iso);
-    if (vdi_snapshot && !vdi_snapshot_used) die("-vbox-snapshot needs the VM's .vbox file as the disk (-hda MyVM.vbox)");
-
+/* The devices, after the sandbox's path list (core/sandbox.h): the Landlock
+ * rules are made before the first thread (the TPM's worker starts in
+ * legacy_devices_register()). */
+static void devices_setup(void)
+{
     debugcon_register();
-    agent_setup(tools_iso != NULL);
-    /* -sandbox (core/sandbox.h): the Landlock rules are made before the
-     * first thread (the TPM's worker starts in legacy_devices_register()) */
+    agent_setup(vm_opts.tools_iso != NULL);
     if (g_sdl) g_sandbox_lite = "SDL window";
     if (g_sandbox) {
         char d[1024];
@@ -1873,7 +1730,12 @@ int main(int argc, char **argv)
     }
     host_sandbox_prepare();
     legacy_devices_register();
+}
 
+/* Signals, the device lock, CPU 0's wake-up timer; then the control port
+ * and COM1's listener. */
+static void threads_setup(void)
+{
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = on_alarm;  /* no SA_RESTART: the point is to interrupt KVM_RUN */
@@ -1891,17 +1753,73 @@ int main(int argc, char **argv)
     main_th = pthread_self();
     ctl_start();    /* -control */
     stcp_start();   /* -serial tcp: */
+}
 
-    if (g_interactive) term_raw();
+static void sandbox_apply(void)
+{
     if (g_sandbox) {   /* the local sockets' folder: removed at exit, by this thread (atexit) only */
         char d[1024];
         for (int i = 0; host_local_path(i); i++) { sandbox_parent(host_local_path(i), d, sizeof d); sandbox_add(d, SBX_SOCKDIR); }
     }
     host_sandbox_apply();
-    LOCK();
-    machine_reset();
-    t_start = t_change = host_ns();
+}
 
+/* KVM_EXIT_HLT: halted with interrupts off and nothing to wait for ends the
+ * run; else sleep until the next timer interrupt is due or input arrives. */
+static void cpu0_halt(const struct kvm_run *k)
+{
+    /* Halted with interrupts off: nothing can ever wake this guest. */
+    if (!k->if_flag && (!g_interactive || g_serial) && !g_hold) { g_dead_halt = 1; ATOM_XCHG(&g_quit, 1); return; }
+    /* Sleep until the next timer interrupt is due or input arrives
+     * (interactive), at most 10 ms. Halted with interrupts off
+     * (interactive only): nothing will come, just keep the
+     * terminal responsive. */
+    uint64_t now = host_ns(), at = k->if_flag ? timer_next_at() : 0, ns = 10000000;
+    if (k->if_flag && pic_pending()) return;
+    if (at && at <= now) return;
+    if (at && at - now < ns) ns = at - now;
+    struct timespec ts = { 0, (long)ns };
+    struct pollfd p = { STDIN_FILENO, POLLIN, 0 };
+    UNLOCK();   /* as in KVM_RUN: other threads (CPUs, the NAT's sender) may use the devices */
+    ppoll(&p, g_interactive ? 1 : 0, &ts, NULL);
+    LOCK();
+}
+
+/* One exit of CPU 0's KVM_RUN (the device lock held). */
+static void cpu0_exit(struct kvm_run *k)
+{
+    switch (k->exit_reason) {
+    case KVM_EXIT_IO: handle_io(); break;
+    case KVM_EXIT_HLT: cpu0_halt(k); break;
+    case KVM_EXIT_IRQ_WINDOW_OPEN: case KVM_EXIT_INTR: break;
+    case KVM_EXIT_IOAPIC_EOI: ioapic_eoi(k->eoi.vector); break;
+    case KVM_EXIT_DEBUG: kvm_debug_exit(vcpu_fd, 0, k); break;
+    case KVM_EXIT_MMIO: {   /* KVM has decoded the instruction; data is little-endian */
+        int n = (int)k->mmio.len;
+        uint64_t v = 0;
+        if (k->mmio.is_write) { memcpy(&v, k->mmio.data, (size_t)n); mmio_write(k->mmio.phys_addr, n, v); }
+        else { v = mmio_read(k->mmio.phys_addr, n); memcpy(k->mmio.data, &v, (size_t)n); }
+        break; }
+    /* SECURITY.md SEC-009: reset instead of exiting the process - a
+     * triple fault resets a real PC, and g_reset is checked at the top of
+     * cpu0_loop(), so this is a same-thread reset request, not a new
+     * synchronization path. */
+    case KVM_EXIT_SHUTDOWN: ATOM_XCHG(&g_reset, 1); break;
+    case KVM_EXIT_FAIL_ENTRY:
+        crash("KVM entry failed, hardware reason 0x%llX",
+              (unsigned long long)k->fail_entry.hardware_entry_failure_reason);
+        break;
+    case KVM_EXIT_INTERNAL_ERROR:   /* e.g. an instruction KVM cannot emulate on a device's memory */
+        crash("KVM internal error, suberror %u%s", k->internal.suberror,
+              k->internal.suberror == KVM_INTERNAL_ERROR_EMULATION ? " (instruction emulation failed)" : "");
+        break;
+    default: crash("Unhandled KVM exit reason %u", k->exit_reason);
+    }
+}
+
+/* CPU 0 on the main thread, until the run ends (the device lock held). */
+static void cpu0_loop(void)
+{
     while (!g_quit) {
         host_poll();
         ctl_cpu0_point(host_poll);   /* control port: requests; stay here while paused */
@@ -1931,53 +1849,14 @@ int main(int argc, char **argv)
             crash("Unhandled KVM exit reason %u (simulated: VSLOP_DEBUG=crashtest)", k->exit_reason);
             continue;
         }
-        switch (k->exit_reason) {
-        case KVM_EXIT_IO: handle_io(); break;
-        case KVM_EXIT_HLT:
-            /* Halted with interrupts off: nothing can ever wake this guest. */
-            if (!k->if_flag && (!g_interactive || g_serial) && !g_hold) { g_dead_halt = 1; ATOM_XCHG(&g_quit, 1); break; }
-            {
-                /* Sleep until the next timer interrupt is due or input arrives
-                 * (interactive), at most 10 ms. Halted with interrupts off
-                 * (interactive only): nothing will come, just keep the
-                 * terminal responsive. */
-                uint64_t now = host_ns(), at = k->if_flag ? timer_next_at() : 0, ns = 10000000;
-                if (k->if_flag && pic_pending()) break;
-                if (at && at <= now) break;
-                if (at && at - now < ns) ns = at - now;
-                struct timespec ts = { 0, (long)ns };
-                struct pollfd p = { STDIN_FILENO, POLLIN, 0 };
-                UNLOCK();   /* as in KVM_RUN: other threads (CPUs, the NAT's sender) may use the devices */
-                ppoll(&p, g_interactive ? 1 : 0, &ts, NULL);
-                LOCK();
-            }
-            break;
-        case KVM_EXIT_IRQ_WINDOW_OPEN: case KVM_EXIT_INTR: break;
-        case KVM_EXIT_IOAPIC_EOI: ioapic_eoi(k->eoi.vector); break;
-        case KVM_EXIT_DEBUG: kvm_debug_exit(vcpu_fd, 0, k); break;
-        case KVM_EXIT_MMIO: {   /* KVM has decoded the instruction; data is little-endian */
-            int n = (int)k->mmio.len;
-            uint64_t v = 0;
-            if (k->mmio.is_write) { memcpy(&v, k->mmio.data, (size_t)n); mmio_write(k->mmio.phys_addr, n, v); }
-            else { v = mmio_read(k->mmio.phys_addr, n); memcpy(k->mmio.data, &v, (size_t)n); }
-            break; }
-        /* SECURITY.md SEC-009: reset instead of exiting the process - a
-         * triple fault resets a real PC, and g_reset is already checked at
-         * the top of this same loop (line above), so this is a same-thread,
-         * same-iteration reset request, not a new synchronization path. */
-        case KVM_EXIT_SHUTDOWN: ATOM_XCHG(&g_reset, 1); break;
-        case KVM_EXIT_FAIL_ENTRY:
-            crash("KVM entry failed, hardware reason 0x%llX",
-                  (unsigned long long)k->fail_entry.hardware_entry_failure_reason);
-            break;
-        case KVM_EXIT_INTERNAL_ERROR:   /* e.g. an instruction KVM cannot emulate on a device's memory */
-            crash("KVM internal error, suberror %u%s", k->internal.suberror,
-                  k->internal.suberror == KVM_INTERNAL_ERROR_EMULATION ? " (instruction emulation failed)" : "");
-            break;
-        default: crash("Unhandled KVM exit reason %u", k->exit_reason);
-        }
+        cpu0_exit(k);
     }
+}
 
+/* After the run: save what must be saved, say why it ended and how the
+ * script fared; the exit code. */
+static int run_end(void)
+{
     machine_save_state();   /* -bios-vars: persist the firmware's NVRAM, if asked to */
     term_restore();
 #ifdef HAVE_SDL2
@@ -2011,4 +1890,26 @@ int main(int argc, char **argv)
     int found = screen_has(g_expect);
     printf("%s: %s\n", found ? "PASS" : "FAIL", g_expect);
     return END(found ? 0 : 1);
+#undef END
+}
+
+int main(int argc, char **argv)
+{
+    signal(SIGXFSZ, SIG_IGN);   /* over a file-size limit: the write fails (EFBIG) and -werror decides */
+    int rc = opts_parse(&argc, &argv, &kvm_plat);   /* -config, every option, -profile's checks */
+    if (rc >= 0) return rc;
+    boot_setup();
+    kvm_open();
+    display_setup();
+    guest_ram_alloc();
+    machine_open_disks();
+    devices_setup();
+    threads_setup();
+    if (g_interactive) term_raw();
+    sandbox_apply();
+    LOCK();
+    machine_reset();
+    t_start = t_change = host_ns();
+    cpu0_loop();
+    return run_end();
 }

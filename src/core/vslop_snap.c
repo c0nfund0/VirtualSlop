@@ -224,7 +224,7 @@ int snap_save(const char *path) { return snap_save_ex(path, NULL); }
  * An unrecognised section is skipped (a newer vslop's extra module); one
  * truncated off the end is caught by the required-sections check. 0 =
  * refused; snap_err says why. */
-#define SNAP_NREQ 22
+#define SNAP_NREQ 7   /* RAM and Stage 2's sections; the devices' are snap_sects[] */
 int snap_apply_ex(const uint8_t *buf, size_t sz, int apply, CpuState *cpus)
 {
     SnapRd r = { buf, sz, 0, 0 };
@@ -239,8 +239,7 @@ int snap_apply_ex(const uint8_t *buf, size_t sz, int apply, CpuState *cpus)
     uint64_t now = host_ns();
     uint32_t seen = 0;
     uint64_t cpu_seen = 0;   /* bit i: vCPU i's section was seen */
-    int vser_seen = 0, vin_seen = 0;   /* optional sections (not in SNAP_NREQ): since 2026-12-18 / -19 */
-    int vblk_seen = 0;       /* ... and since 2026-12-19 (virtio-blk) */
+    uint32_t dev_seen = 0;   /* bit k: snap_sects[k] was seen */
     CpuState *cs = (CpuState *)malloc(sizeof *cs);
     if (!cs) return snap_fail("out of memory");
     int ok = 1;
@@ -265,24 +264,6 @@ int snap_apply_ex(const uint8_t *buf, size_t sz, int apply, CpuState *cpus)
         case SNAP_T_CMOS: ok = snap_load_cmos(&body, now, apply); bit = 4; break;
         case SNAP_T_KBD:  ok = snap_load_kbd(&body, apply); bit = 5; break;
         case SNAP_T_UART: ok = snap_load_uart(&body, apply); bit = 6; break;
-        case SNAP_T_IOA:  ok = snap_load_ioapic(&body, apply); bit = 7; break;
-        case SNAP_T_PM:   ok = snap_load_pm(&body, apply); bit = 8; break;
-        case SNAP_T_FWC:  ok = snap_load_fwcfg(&body, apply); bit = 9; break;
-        case SNAP_T_BIOS: ok = snap_load_bios(&body, apply); bit = 10; break;
-        case SNAP_T_VGA:  ok = snap_load_vga(&body, apply); bit = 11; break;
-        case SNAP_T_DISK: ok = snap_load_disks(&body, apply); bit = 12; break;
-        case SNAP_T_ATA:  ok = snap_load_ata(&body, apply); bit = 13; break;
-        case SNAP_T_AHCI: ok = snap_load_ahci(&body, apply); bit = 14; break;
-        case SNAP_T_XHCI: ok = snap_load_xhci(&body, apply); bit = 15; break;
-        case SNAP_T_E1K:  ok = snap_load_e1k(&body, apply); bit = 16; break;
-        case SNAP_T_VGPU: ok = snap_load_vgpu(&body, apply); bit = 17; break;
-        case SNAP_T_VFS:  ok = snap_load_vfs(&body, apply); bit = 18; break;
-        case SNAP_T_TPM:  ok = snap_load_tpm(&body, apply); bit = 19; break;
-        case SNAP_T_PCI:  ok = snap_load_pci(&body, apply); bit = 20; break;
-        case SNAP_T_FWV:  ok = snap_load_fwvars(&body, apply); bit = 21; break;
-        case SNAP_T_VSER: ok = !vser_seen++ && snap_load_vser(&body, apply); break;
-        case SNAP_T_VIN:  ok = !vin_seen++ && snap_load_vin(&body, apply); break;
-        case SNAP_T_VBLK: ok = !vblk_seen++ && snap_load_vblk(&body, apply); break;
         case SNAP_T_CPU: {
             uint32_t which = 0;
             ok = snap_load_cpu(&body, &which, cs);
@@ -299,7 +280,12 @@ int snap_apply_ex(const uint8_t *buf, size_t sz, int apply, CpuState *cpus)
                 else if (apply && !cpu_state_set((int)which, cs)) ok = snap_fail("cannot set CPU %u's state", which);
             }
             break; }
-        default: break;   /* an unrecognised section from a newer vslop: skip it */
+        default: {        /* a device's (vslop_snap_dev.c), or an unrecognised one from a newer vslop: skipped */
+            int k = snap_sect_find(tag);
+            if (k < 0) break;
+            ok = !(dev_seen >> k & 1) && snap_sects[k].load(&body, apply);   /* a section twice: damaged */
+            dev_seen |= 1u << k;
+            break; }
         }
         if (ok && bit >= 0) {
             if (seen >> bit & 1) ok = 0;   /* a section twice: damaged */
@@ -312,10 +298,9 @@ int snap_apply_ex(const uint8_t *buf, size_t sz, int apply, CpuState *cpus)
     if (!ok) { if (!snap_err[0]) snap_fail("the snapshot is damaged"); return 0; }
     uint64_t cpu_required = g_ncpu >= 64 ? ~0ull : (1ull << g_ncpu) - 1;
     if (seen != (1u << SNAP_NREQ) - 1) return snap_fail("the snapshot is incomplete (a section is missing)");
+    if (!snap_dev_complete(dev_seen, 0)) return 0;
     if (cpu_seen != cpu_required) return snap_fail("the snapshot's CPU count differs from this machine's (-smp)");
-    if (g_vser && !vser_seen) return snap_fail("the snapshot was taken without -agent; this machine has it");
-    if (g_vinput && !vin_seen) return snap_fail("the snapshot was taken without -virtio-input; this machine has it");
-    if (vb.v.pci && vb.disk && !vblk_seen) return snap_fail("the snapshot was taken without -hd-bus virtio; this machine has it");
+    if (!snap_dev_complete(dev_seen, 1)) return 0;
     if (apply) snap_dev_finish();
     return 1;
 }

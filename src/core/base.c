@@ -50,7 +50,12 @@ void debug_load(void)
 {
     const char *e = getenv("VSLOP_DEBUG");
     if (e) snprintf(g_debug, sizeof g_debug - 1, "%s", e);
+    static const char *const levels[] = { "error", "warn", "note", "debug" };
+    const char *l = getenv("VSLOP_LOG");
+    for (int i = 0; l && i < 4; i++)
+        if (!strcmp(l, levels[i])) g_log_level = i;
 }
+
 /* Is trace `name` on? `seen` and `on` are the caller's own statics. */
 int debug_on(const char *name, int *seen, int *on)
 {

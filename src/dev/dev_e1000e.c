@@ -163,8 +163,7 @@ int e1k_receive(const uint8_t *frame, uint32_t len)
     if (!(E1KR(E1K_RCTL) & 2) || !e1k_dma_ok()) return 1;
     if (len > 16384) return 1;
     if (E1KR(E1K_RCTL) & 0x00000400u) {   /* packet split: not implemented */
-        static int told;
-        if (!told++) fprintf(stderr, "vslop: e1000e: packet-split receive descriptors are not supported\n");
+        log_once(LOG_WARN, "e1000e: packet-split receive descriptors are not supported");
         return 1;
     }
     const uint8_t *src = frame;

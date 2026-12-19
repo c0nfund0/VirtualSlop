@@ -38,6 +38,7 @@ extern char g_debug[128];
 extern volatile int dbg_gen;
 void debug_load(void);
 int debug_on(const char *name, int *seen, int *on);
+#include "core/log.h"   /* vlog(), log_once(), log_limit(), log_debug() */
 struct xst_state { uint64_t mmio, mmio_ns, io, io_ns, dev_ns, cb_reg, cb_xlate; };
 extern struct xst_state xst;
 int xt_on(void);

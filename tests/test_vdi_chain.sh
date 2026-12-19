@@ -11,7 +11,7 @@ set -e
 cd "$(dirname "$0")/.."
 B=build/vdi-chain
 mkdir -p $B
-cc -std=gnu11 -O2 -Wall -Wextra -Isrc -o $B/test_vdi tests/test_vdi.c src/disk/disk_vdi.c src/disk/disk_vbox.c
+cc -std=gnu11 -O2 -Wall -Wextra -Isrc -o $B/test_vdi tests/test_vdi.c src/disk/disk_vdi.c src/disk/disk_vbox.c src/core/log.c
 python3 tests/test_vdi_chain.py $B/test_vdi $B/work >$B/log 2>&1 || { cat $B/log; exit 1; }
 N=$(grep -c '^ok' $B/log)
 rm -rf $B

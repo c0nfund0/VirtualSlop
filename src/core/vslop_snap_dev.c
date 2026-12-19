@@ -85,13 +85,60 @@ int snap_dev_check(void)
     return 1;
 }
 
+/* The device sections, in the order a snapshot holds them (and a load
+ * applies them: PCI last, after the devices whose BARs it maps). A device
+ * whose section came after SNAP_VERSION 5's set is optional: `needed`
+ * says, for a snapshot without it, why this machine cannot take that
+ * snapshot (NULL: it can). */
+static const char *need_vser(void) { return g_vser ? "the snapshot was taken without -agent; this machine has it" : NULL; }
+static const char *need_vin(void) { return g_vinput ? "the snapshot was taken without -virtio-input; this machine has it" : NULL; }
+static const char *need_vblk(void)
+{
+    return vb.v.pci && vb.disk ? "the snapshot was taken without -hd-bus virtio; this machine has it" : NULL;
+}
+const SnapSect snap_sects[] = {
+    { SNAP_T_IOA,  snap_save_ioapic, snap_load_ioapic, NULL },
+    { SNAP_T_PM,   snap_save_pm,     snap_load_pm,     NULL },
+    { SNAP_T_FWC,  snap_save_fwcfg,  snap_load_fwcfg,  NULL },
+    { SNAP_T_BIOS, snap_save_bios,   snap_load_bios,   NULL },
+    { SNAP_T_VGA,  snap_save_vga,    snap_load_vga,    NULL },
+    { SNAP_T_DISK, snap_save_disks,  snap_load_disks,  NULL },
+    { SNAP_T_ATA,  snap_save_ata,    snap_load_ata,    NULL },
+    { SNAP_T_AHCI, snap_save_ahci,   snap_load_ahci,   NULL },
+    { SNAP_T_XHCI, snap_save_xhci,   snap_load_xhci,   NULL },
+    { SNAP_T_E1K,  snap_save_e1k,    snap_load_e1k,    NULL },
+    { SNAP_T_VGPU, snap_save_vgpu,   snap_load_vgpu,   NULL },
+    { SNAP_T_VFS,  snap_save_vfs,    snap_load_vfs,    NULL },
+    { SNAP_T_TPM,  snap_save_tpm,    snap_load_tpm,    NULL },
+    { SNAP_T_FWV,  snap_save_fwvars, snap_load_fwvars, NULL },
+    { SNAP_T_VSER, snap_save_vser,   snap_load_vser,   need_vser },   /* since 2026-12-18 */
+    { SNAP_T_VIN,  snap_save_vin,    snap_load_vin,    need_vin },    /* since 2026-12-19 */
+    { SNAP_T_VBLK, snap_save_vblk,   snap_load_vblk,   need_vblk },   /* since 2026-12-19 */
+    { SNAP_T_PCI,  snap_save_pci,    snap_load_pci,    NULL },
+};
+const int snap_nsects = (int)(sizeof snap_sects / sizeof snap_sects[0]);
+typedef char snap_sects_fit_a_mask[sizeof snap_sects / sizeof snap_sects[0] <= 32 ? 1 : -1];
+
+int snap_sect_find(uint32_t tag)
+{
+    for (int k = 0; k < snap_nsects; k++)
+        if (snap_sects[k].tag == tag) return k;
+    return -1;
+}
+
 void snap_dev_save_all(SnapBuf *b)
 {
-    snap_save_ioapic(b); snap_save_pm(b); snap_save_fwcfg(b); snap_save_bios(b); snap_save_vga(b);
-    snap_save_disks(b); snap_save_ata(b); snap_save_ahci(b); snap_save_xhci(b); snap_save_e1k(b);
-    snap_save_vgpu(b); snap_save_vfs(b); snap_save_tpm(b); snap_save_fwvars(b); snap_save_vser(b); snap_save_vin(b);
-    snap_save_vblk(b);
-    snap_save_pci(b);
+    for (int k = 0; k < snap_nsects; k++) snap_sects[k].save(b);
+}
+
+int snap_dev_complete(uint32_t seen, int optional)
+{
+    for (int k = 0; k < snap_nsects; k++) {
+        if ((seen >> k & 1) || !snap_sects[k].needed != !optional) continue;   /* seen, or the other kind */
+        const char *why = optional ? snap_sects[k].needed() : "the snapshot is incomplete (a section is missing)";
+        if (why) return snap_fail("%s", why);
+    }
+    return 1;
 }
 /* After every section applied: what depends on several of them. */
 void snap_dev_finish(void)

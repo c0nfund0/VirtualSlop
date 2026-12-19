@@ -109,7 +109,9 @@ int vblk_option(int argc, char **argv, int *i);
 #define VBLK_USAGE \
     "  -hd-bus B the controller -hda is on: ide, ahci (SATA) or virtio (virtio-blk:\n" \
     "            fewest VM exits; Linux has the driver, Windows needs viostor from\n" \
-    "            -guest-tools first). Default: ahci with -bios, else ide (-ahci/-ide)\n"
+    "            -guest-tools first). Default: ahci with -bios, else ide (-ahci/-ide)\n" \
+    "  -virtio-blk-empty  an empty read-only virtio-blk disk beside an AHCI/IDE hard\n" \
+    "            disk, so Windows sets up viostor before -hd-bus virtio (README)\n"
 int vblk_busy(const char **why);       /* a snapshot must wait */
 void vblk_poll(void);
 void virtio_blk_register(void);

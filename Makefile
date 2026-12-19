@@ -205,7 +205,9 @@ test: all
 	./tests/test_display.sh
 	./tests/test_bios_fast.sh
 	./tests/test_config.sh
+	./tests/test_options.sh
 	./tests/test_term_filter.sh
+	./tests/test_log.sh
 	./tests/test_manager.sh
 	./tests/test_bootdemo.sh
 	./tests/test_linux_boot.sh

@@ -389,6 +389,18 @@ reviewed.
 | K9 | an image in use elsewhere is refused on both hosts (Windows: share violation -> `HOST_OPEN_BUSY`, no silent read-only; Linux: `flock()` shared/exclusive, same rule); read-only for lack of permission gets a WARNING block; README "VirtualBox disks". WHP side compiled only |
 | CI | `tests/test_tpm_ppi_linux.py` (4a44364): waited for BusyBox 1.30's `/ # ` prompt; the CI runner's 1.36 prints `~ # `; now waits for the banner and an echoed marker |
 
+### WP-K status (2026-12-19)
+
+| ID | Done |
+|---|---|
+| C3 | `src/core/options.c` (+ `src/ctl/ctl_options.c` for -control/-serial): one table of the shared options with their help; both platform files call `opts_parse()` with an `OptPlat` (own options as a callback, own help). `--opt` everywhere; help from one place. `tests/test_options.sh` (parser + both programs' help, vslop.exe under Wine) |
+| C2 | `main()` (KVM) 312 -> 20 lines, `vslop_main()` (WHP) 225 -> 29, split into named steps; disk opening shared as `machine_open_disks()` |
+| C1 rest, device table | `machine_devs[]` (register, reset, poll, exit-save) in `machine.c`; `snap_sects[]` (snapshot sections, file order) in `vslop_snap_dev.c`. Same orders as before. Left: per-module state structs; `snap_dev_check()` and Stage 2's sections hand-written |
+| C7 | `vlog()`/`log_once()`/`log_limit()`/`log_debug()` + `VSLOP_LOG` in `src/core/log.c`, `tests/test_log.sh`; four modules converted as examples, the rest file by file |
+| C5 | AGENTS.md "Current state" -> a table; the long form moved unchanged to `docs/STATE.md` (AGENTS.md 1149 -> 388 lines) |
+| C8 | already done by WP-I |
+| B8 | half: the help comes from the option table; the `-config` keys (`cfg_opts[]`) are still a separate list, checked against the table by `tests/test_options.sh` |
+
 ## 4. C or Rust
 
 The review's analysis is sound: 7 of the 17 SECURITY.md findings

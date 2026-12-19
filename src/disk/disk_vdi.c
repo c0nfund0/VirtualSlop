@@ -323,7 +323,7 @@ static void vdi_add_global(VdiFind *f)
     if (!gp) return;
     VbMachine g;
     const char *err = vb_load_any(gp, &g, 1);
-    if (err) { fprintf(stderr, "vslop: note: ignoring %s: %s\n", gp, err); free(gp); return; }
+    if (err) { vlog(LOG_NOTE, "note: ignoring %s: %s", gp, err); free(gp); return; }
     if (!g.ndisk) { vb_free(&g); free(gp); return; }
     if (!f->have_vb) {   /* no .vbox: the global registry alone */
         memset(&f->vb, 0, sizeof f->vb);
@@ -382,7 +382,7 @@ static int vdi_vbox_one(void *ctx, const char *name)
     char *p = vdi_join(f->scan_dir, name);
     const char *err = vb_load(p, &f->vb);
     if (err) {
-        fprintf(stderr, "vslop: note: ignoring %s: %s\n", p, err);
+        vlog(LOG_NOTE, "note: ignoring %s: %s", p, err);
         free(p);
         return 1;
     }
@@ -448,7 +448,7 @@ static Vdi *vdi_open_parent(VdiFind *f, const Vdi *child)
             fprintf(stderr, "vslop: note: %s (from %s) is not the image %s; looking for it in the folders\n",
                     p, f->vbpath, vdi_uuid_str(want, us));
         } else {
-            fprintf(stderr, "vslop: note: cannot open %s (from %s); looking for the image in the folders\n", p, f->vbpath);
+            vlog(LOG_NOTE, "note: cannot open %s (from %s); looking for the image in the folders", p, f->vbpath);
         }
         free(p);
     }
@@ -725,9 +725,8 @@ static int vdi_write_top(Vdi *v, uint64_t off, const uint8_t *buf, uint32_t n)
             uint8_t *p = v->mem[b];
             if (!p) {
                 if (v->mem_used + v->bsize > VDI_OVERLAY_MAX) {
-                    static int told;
-                    if (!told++) fprintf(stderr, "vslop: the in-memory overlay is full (%llu MB); further writes fail\n",
-                                         (unsigned long long)(VDI_OVERLAY_MAX >> 20));
+                    log_once(LOG_WARN, "the in-memory overlay is full (%llu MB); further writes fail",
+                             (unsigned long long)(VDI_OVERLAY_MAX >> 20));
                     return 0;
                 }
                 if (!(p = (uint8_t *)malloc(v->bsize))) return 0;
