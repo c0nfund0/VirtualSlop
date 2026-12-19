@@ -14,6 +14,7 @@
 #define IDD_UPDATE      120   /* manager_update.h */
 #define IDD_SNAPS       111   /* the Snapshots window (manager_snap_win.h) */
 #define IDD_SNAPTAKE    112
+#define IDD_CAPTS       113   /* the Captures window (manager_capt_win.h) */
 
 /* main window */
 #define IDC_LIST        1000
@@ -36,6 +37,7 @@
 #define IDC_TOOLBAR     1017
 #define IDC_DETAILS     1018
 #define IDC_SNAPS       1019   /* toolbar: Snapshots */
+#define IDC_CAPTS       1020   /* toolbar: Captures */
 
 /* new VM */
 #define IDC_NAME        1100
@@ -197,3 +199,10 @@
 #define IDC_SN_REASON   1955
 #define IDC_SN_NAME     1956
 #define IDC_SN_NOTE     1957
+
+/* captures (manager_capt_win.h) */
+#define IDC_CA_LIST     1960
+#define IDC_CA_OPEN     1961
+#define IDC_CA_FOLDER   1964
+#define IDC_CA_REFRESH  1965
+#define IDC_CA_STATUS   1966
