@@ -62,7 +62,7 @@ fi
 
 ALERTS=$(gh api --paginate "repos/$R/code-scanning/alerts?state=open&ref=$REF&per_page=100" \
     --jq '.[] | [(.rule.security_severity_level // .rule.severity // "none"), (.number|tostring), .rule.id,
-          ((.most_recent_instance.location.path // "?") + ":" + ((.most_recent_instance.location.start_line // 0)|tostring)), .html_url] | @tsv'') ||
+          ((.most_recent_instance.location.path // "?") + ":" + ((.most_recent_instance.location.start_line // 0)|tostring)), .html_url] | @tsv') ||
     { echo "::error::cannot read the code-scanning alerts (the token needs security-events: read); the gate fails closed"; exit 1; }
 bad=$(printf '%s\n' "$ALERTS" | awk -F'\t' '$1 == "critical" || $1 == "high"')
 warn=$(printf '%s\n' "$ALERTS" | awk -F'\t' 'NF && $1 != "critical" && $1 != "high"')
