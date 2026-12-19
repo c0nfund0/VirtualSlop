@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Security audit of 0.2.0 - VirtualSlop</title>
+<meta name="description" content="Independent security audit of VirtualSlop 0.2.0: scope, threat model, the 25 findings and their remediation status.">
+<link rel="icon" type="image/png" href="assets/favicon.png">
+<script>(function(){try{var q=/[?&]theme=(dark|light)/.exec(location.search);var t=q?q[1]:localStorage.getItem("vslop-theme");if(t==="dark"||t==="light")document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-head">
+  <div class="shell">
+    <a class="brand" href="index.html"><b>VirtualSlop</b><span>vslop</span></a>
+    <nav class="site-nav" aria-label="Site">
+      <a href="index.html">Overview</a>
+      <a href="guide.html">Guide</a>
+      <a href="progress.html">Progress</a>
+      <a href="how-it-works.html">How it works</a>
+      <a href="compare.html">Compare</a>
+      <a href="security.html">Security lessons</a>
+      <a href="audit.html" aria-current="page">Audit</a>
+      <a href="https://github.com/c0nfund0/VirtualSlop">GitHub</a>
+      <button class="theme-btn" id="theme-btn" type="button" hidden>dark</button>
+    </nav>
+  </div>
+</header>
+
+<div class="shell doc">
+
+  <nav class="toc" aria-label="On this page">
+    <p>On this page</p>
+    <ol>
+      <li><a href="#summary">Summary</a></li>
+      <li><a href="#findings">Findings and status</a></li>
+      <li><a href="#high">High severity</a></li>
+      <li><a href="#medium">Medium severity</a></li>
+      <li><a href="#scope">Scope and method</a></li>
+      <li><a href="#prior">Earlier findings re-checked</a></li>
+      <li><a href="#posture">What held up</a></li>
+      <li><a href="#verify">Verifying a download</a></li>
+      <li><a href="#report">Full report</a></li>
+    </ol>
+  </nav>
+
+  <main id="main" class="doc-main">
+
+    <div class="pagehead">
+      <p class="eyebrow">Security audit &middot; VS-AUDIT-2026-0.2.0</p>
+      <h1>Security audit of VirtualSlop 0.2.0</h1>
+      <p class="lede">An independent, AI-assisted manual source review of the 0.2.0 code, done on
+        2026-12-19 at commit <code>dafe81f</code>. It covered everything a hostile guest, a hostile
+        file or a network peer can reach in the host process, plus the build and release pipeline.
+        It found no guest escape in the device emulators, two High and five Medium issues elsewhere,
+        and confirmed that every earlier finding (SEC-001 to SEC-013) stays fixed.</p>
+      <div class="note caution">
+        <span class="tag">Remediation status &middot; 0.2.1</span>
+        <p>24 of the 25 findings are fixed in <strong>0.2.1</strong>, each with a regression test that fails on the
+          0.2.0 code. The one open item is release signing (AUD-06): until it is in place, verify downloads as
+          described <a href="#verify">below</a>. If you still run 0.2.0: use <code class="nowrap">-usbdev</code> only with
+          a USB/IP server you trust on your own machine, and open only VM folders and disk images you made yourself.</p>
+      </div>
+    </div>
+
+    <section id="summary">
+      <h2>Summary</h2>
+      <div class="tablewrap"><table>
+        <thead><tr><th>Severity</th><th>Count</th><th>Findings</th></tr></thead>
+        <tbody>
+          <tr><td><span class="badge t-block">Critical</span></td><td>0</td><td>&mdash;</td></tr>
+          <tr><td><span class="badge t-bad">High</span></td><td>2</td><td>AUD-01, AUD-02</td></tr>
+          <tr><td><span class="badge t-warn">Medium</span></td><td>5</td><td>AUD-03 &hellip; AUD-07</td></tr>
+          <tr><td><span class="badge t-info">Low</span></td><td>13</td><td>AUD-08 &hellip; AUD-20</td></tr>
+          <tr><td><span class="badge t-mute">Info</span></td><td>5</td><td>AUD-21 &hellip; AUD-25</td></tr>
+        </tbody>
+      </table></div>
+      <p>The realistic risks at 0.2.0 are, in order:</p>
+      <ul>
+        <li><strong>Malicious VM folders and disk images</strong> (AUD-02, AUD-03, AUD-15): a crafted folder can make
+          vslop read, or change, files outside it.</li>
+        <li><strong>The opt-in USB/IP path</strong> (AUD-01): a hostile USB/IP server can corrupt the host process's memory.</li>
+        <li><strong>Guest-caused stalls</strong> (AUD-04, AUD-05, AUD-08): three virtio devices lack the per-request work
+          limits the others have. Availability only; no memory-safety impact.</li>
+        <li><strong>Release signing</strong> (AUD-06): the Windows binaries are not code-signed yet; checksums and build
+          attestations are published instead.</li>
+      </ul>
+      <p>The auditor's recommendation was a <em>conditional go</em> for 0.2.0, with AUD-01, 02, 03 and 07 to be fixed
+        first or soon after. 0.2.0 was published as a pre-release; all four, and every other finding but
+        AUD-06, are fixed in 0.2.1.</p>
+    </section>
+
+    <section id="findings">
+      <h2>Findings and status</h2>
+      <div class="tablewrap"><table>
+        <thead><tr><th>ID</th><th>Severity</th><th>Area</th><th>Finding</th><th>Status</th></tr></thead>
+        <tbody>
+          <tr><td class="mono nowrap">AUD-01</td><td><span class="badge t-bad">High</span></td><td>USB passthrough</td><td>Use-after-free write in the USB/IP reply path (hostile USB/IP server)</td><td><span class="badge t-ok">Fixed for 0.2.1</span></td></tr>
+          <tr><td class="mono nowrap">AUD-02</td><td><span class="badge t-bad">High</span></td><td>Disk images</td><td>snapshots.cfg raw-image lookup can read any host file into the guest</td><td><span class="badge t-ok">Fixed for 0.2.1</span></td></tr>
+          <tr><td class="mono nowrap">AUD-03</td><td><span class="badge t-warn">Medium</span></td><td>Disk images</td><td>Snapshot operations open, chmod and merge paths outside the VM folder</td><td><span class="badge t-ok">Fixed for 0.2.1</span></td></tr>
+          <tr><td class="mono nowrap">AUD-04</td><td><span class="badge t-warn">Medium</span></td><td>virtio-fs</td><td>No per-doorbell work budget: one guest write can stall the host process</td><td><span class="badge t-ok">Fixed for 0.2.1</span></td></tr>
+          <tr><td class="mono nowrap">AUD-05</td><td><span class="badge t-warn">Medium</span></td><td>virtio-gpu</td><td>No per-doorbell byte budget for 2D transfers</td><td><span class="badge t-ok">Fixed for 0.2.1</span></td></tr>
+          <tr><td class="mono nowrap">AUD-06</td><td><span class="badge t-warn">Medium</span></td><td>Release</td><td>Windows binaries are not Authenticode-signed</td><td><span class="badge t-info">Documented; signing planned</span></td></tr>
+          <tr><td class="mono nowrap">AUD-07</td><td><span class="badge t-warn">Medium</span></td><td>Manager</td><td>VM folders not re-protected when listed or started</td><td><span class="badge t-ok">Fixed for 0.2.1</span></td></tr>
+          <tr><td class="mono nowrap">AUD-08</td><td><span class="badge t-info">Low</span></td><td>virtio-net</td><td>Transmit budget per doorbell ~16× the e1000e one</td><td><span class="badge t-ok">Fixed for 0.2.1</span></td></tr>
+          <tr><td class="mono nowrap">AUD-09</td><td><span class="badge t-info">Low</span></td><td>Serial over TCP</td><td>Non-loopback listener without a token only warns</td><td><span class="badge t-ok">Fixed for 0.2.1</span></td></tr>
+          <tr><td class="mono nowrap">AUD-10</td><td><span class="badge t-info">Low</span></td><td>VNC</td><td>Passwordless VNC on loopback is reachable from a guest with host NAT access</td><td><span class="badge t-ok">Fixed for 0.2.1</span></td></tr>
+          <tr><td class="mono nowrap">AUD-11</td><td><span class="badge t-info">Low</span></td><td>Control port</td><td>One session slot, no per-source rate limit off loopback</td><td><span class="badge t-ok">Fixed for 0.2.1</span></td></tr>
+          <tr><td class="mono nowrap">AUD-12</td><td><span class="badge t-info">Low</span></td><td>Tools</td><td>gdb-proxy accepts hostnames that start with &quot;127.&quot;</td><td><span class="badge t-ok">Fixed for 0.2.1</span></td></tr>
+          <tr><td class="mono nowrap">AUD-13</td><td><span class="badge t-info">Low</span></td><td>Host files</td><td>State files written through a predictable NAME.new that follows links</td><td><span class="badge t-ok">Fixed for 0.2.1</span></td></tr>
+          <tr><td class="mono nowrap">AUD-14</td><td><span class="badge t-info">Low</span></td><td>Options</td><td>-m is unbounded; the size calculation can wrap</td><td><span class="badge t-ok">Fixed for 0.2.1</span></td></tr>
+          <tr><td class="mono nowrap">AUD-15</td><td><span class="badge t-info">Low</span></td><td>Manager import</td><td>.vbox import uses an absolute disk location from the file</td><td><span class="badge t-ok">Fixed for 0.2.1</span></td></tr>
+          <tr><td class="mono nowrap">AUD-16</td><td><span class="badge t-info">Low</span></td><td>Manager</td><td>TCP fallback sends the control token before checking the peer</td><td><span class="badge t-ok">Fixed for 0.2.1</span></td></tr>
+          <tr><td class="mono nowrap">AUD-17</td><td><span class="badge t-info">Low</span></td><td>USB passthrough</td><td>Slot reuse and attach races (correctness, fd confusion)</td><td><span class="badge t-ok">Fixed for 0.2.1</span></td></tr>
+          <tr><td class="mono nowrap">AUD-18</td><td><span class="badge t-info">Low</span></td><td>CLI output</td><td>Snapshot names can carry terminal control codes</td><td><span class="badge t-ok">Fixed for 0.2.1</span></td></tr>
+          <tr><td class="mono nowrap">AUD-19</td><td><span class="badge t-info">Low</span></td><td>Tools</td><td>vslop_mgr.py path check returns a different path than it checked</td><td><span class="badge t-ok">Fixed for 0.2.1</span></td></tr>
+          <tr><td class="mono nowrap">AUD-20</td><td><span class="badge t-info">Low</span></td><td>Build / disks</td><td>EDK2 cloned at a mutable tag; service grants; .vbox scan size</td><td><span class="badge t-ok">Fixed for 0.2.1</span></td></tr>
+          <tr><td class="mono nowrap">AUD-21</td><td><span class="badge t-mute">Info</span></td><td>VNC</td><td>Challenge falls back to clock bytes if the OS random source fails</td><td><span class="badge t-ok">Fixed for 0.2.1</span></td></tr>
+          <tr><td class="mono nowrap">AUD-22</td><td><span class="badge t-mute">Info</span></td><td>BIOS trap</td><td>Port E0h trap accepted in any guest mode</td><td><span class="badge t-ok">Fixed for 0.2.1</span></td></tr>
+          <tr><td class="mono nowrap">AUD-23</td><td><span class="badge t-mute">Info</span></td><td>Sandbox</td><td>Landlock rule granularity and limit; old ABI allows bind()</td><td><span class="badge t-ok">Fixed for 0.2.1</span></td></tr>
+          <tr><td class="mono nowrap">AUD-24</td><td><span class="badge t-mute">Info</span></td><td>NAT</td><td>Dropped frame counted as sent; UDP source address not checked</td><td><span class="badge t-ok">Fixed for 0.2.1</span></td></tr>
+          <tr><td class="mono nowrap">AUD-25</td><td><span class="badge t-mute">Info</span></td><td>VDI writer</td><td>Native-endian header writes; partial header compare on reopen</td><td><span class="badge t-ok">Fixed for 0.2.1</span></td></tr>
+        </tbody>
+      </table></div>
+      <p class="small dim">Severity follows the auditor's rubric (appendix of the full report). Info items were
+        observations; they were fixed too. SECURITY.md has the details of each fix and its test.</p>
+    </section>
+
+    <section id="high">
+      <h2>High severity</h2>
+      <h3>AUD-01: use-after-free write in USB/IP passthrough</h3>
+      <p>With <code>-usbdev</code>, a receiver thread reads a USB transfer's data from the USB/IP server into the
+        transfer buffer after releasing the device lock. A server that answers with an "unlink" at the right moment
+        lets the vCPU thread complete the transfer and free that buffer while the read is still writing into it.
+        The server chooses the bytes and the length (up to 4 MB). The connection is plain TCP, so anyone who can sit
+        between vslop and the server on a network counts as the server.</p>
+      <p><strong>Who can exploit it:</strong> the USB/IP server, only when <code>-usbdev</code> is used.
+        <strong>Fixed:</strong> the reply is read into a buffer the device owns and copied into the transfer only under
+        the lock, after checking the transfer is still the one waiting. (The exact trigger turned out to be a
+        duplicate answer rather than the unlink the audit names; the fix covers both.)</p>
+      <h3>AUD-02: a crafted snapshot list can read any host file</h3>
+      <p>A differencing <code>.vdi</code> names its parent by UUID. vslop looked that UUID up in a
+        <code>snapshots.cfg</code> next to the image, and if the entry was a raw image, opened the path written there,
+        which could be any absolute path. A shipped VM folder could therefore present, say, the user's SSH key as the
+        first sectors of a disk the guest reads.</p>
+      <p><strong>Who can exploit it:</strong> whoever made a VM folder or disk image the user opens.
+        <strong>Fixed:</strong> paths that vslop finds next to a disk (a snapshot list, a <code>.vbox</code>, a parent
+        UUID) must stay inside the VM's folder, and a parent found by UUID must really be an ancestor in the list.
+        Paths the user names (on the command line or in <code>vm.cfg</code>) are trusted as before.</p>
+    </section>
+
+    <section id="medium">
+      <h2>Medium severity</h2>
+      <h3>AUD-03: snapshot operations act on paths outside the VM folder</h3>
+      <p>The write side of AUD-02: taking, restoring or deleting a snapshot of a crafted folder could open another file
+        for writing, merge data into it, or change its read-only flag. Fixed together with AUD-02; the
+        manager's VirtualBox import also asks before using a disk outside the <code>.vbox</code>'s folder (AUD-15).</p>
+      <h3>AUD-04 and AUD-05: virtio-fs and virtio-gpu do too much per guest request</h3>
+      <p>One guest write to the device's doorbell could make vslop do up to about 1 GB of file I/O (virtio-fs) or many
+        gigabytes of copying (virtio-gpu) while holding the device lock, freezing the VM's other processors and its
+        window. virtio-blk, e1000e and AHCI already stop after a fixed amount and continue later; these two (and
+        virtio-net, AUD-08) now have the same kind of limit: 16, 32 and 4 MB per doorbell, the rest done shortly after.</p>
+      <h3>AUD-06: Windows binaries are not code-signed</h3>
+      <p>The release workflow has a place for Authenticode signing but no signing service is connected yet. The
+        updater cannot be abused for this: vslop-manager only <em>checks</em> for a newer version and never downloads
+        or installs anything. Until signing is in place, verify a download as described <a href="#verify">below</a>.</p>
+      <h3>AUD-07: VM folders are not re-protected</h3>
+      <p>vslop-manager makes each VM folder private when it creates or saves the VM, but not when it lists or starts one
+        from an older or copied library. On a drive other users can read, they could read <code>vm.cfg</code> (with the
+        VM's control-port token) or change its options. The manager now re-applies the folder's permissions when it
+        scans the library and before it starts a VM, and refuses to start one it cannot protect.</p>
+    </section>
+
+    <section id="scope">
+      <h2>Scope and method</h2>
+      <p><strong>In scope:</strong> the <code>vslop</code> process and <code>vslop-manager</code> (BIOS, core, every
+        emulated device, disk image parsers, the control port, VNC, GDB stub, serial over TCP, guest agent, NAT, USB/IP,
+        sandbox, Windows manager and service), the Python tools, all GitHub workflows and the third-party pinning.
+        <strong>Out of scope:</strong> guest operating systems, the website, and third-party code itself (libtpms,
+        OpenSSL, SDL2, EDK2), of which only fetching and pinning were reviewed.</p>
+      <p><strong>Threat model:</strong> (1) a malicious guest attacking the host process through device registers, DMA,
+        virtqueues, BIOS calls and the network; (2) malicious files the user opens: disk images, <code>.vbox</code>,
+        <code>vm.cfg</code>, snapshot files; (3) peers on vslop's listening sockets; (4) the supply chain.</p>
+      <p><strong>Method:</strong> line-by-line manual review in six tracks, every finding re-read by the lead reviewer;
+        all guest-controlled sizes traced for overflow; lock discipline of every threaded path; re-verification of every
+        earlier finding. <strong>Limits:</strong> static review only, of one commit; the Windows hypervisor code was
+        reviewed but not run; DoS magnitudes are worst-case estimates from the code.</p>
+    </section>
+
+    <section id="prior">
+      <h2>Earlier findings re-checked</h2>
+      <p>All thirteen findings of the first review (SEC-001 to SEC-013, two of them VM escapes described in
+        <a href="security.html">Security lessons</a>) and the later review items were re-verified at <code>dafe81f</code>.
+        Twelve are fixed and correct; SEC-013 is partly open and continues as AUD-13. The audit found no remaining path
+        where a guest address becomes a host pointer outside the single checked accessor.</p>
+    </section>
+
+    <section id="posture">
+      <h2>What held up</h2>
+      <ul>
+        <li>All guest memory access goes through one wrap-safe accessor (<code>gpa_ptr()</code>).</li>
+        <li>File and protocol parsers read once and fail closed, and 18 of them are fuzzed in CI.</li>
+        <li>Listeners bind to loopback by default and need a random 128-bit token, compared in constant time.</li>
+        <li>The process sandbox is always on (seccomp and Landlock on Linux; job object and mitigation policies on Windows).</li>
+        <li>CI pins actions by commit, runs with no default permissions, checks third-party downloads by hash, and builds
+          reproducibly; releases are drafts until a person publishes them, with checksums and build attestations.</li>
+        <li>The update check only queries; it never downloads or runs anything.</li>
+      </ul>
+    </section>
+
+    <section id="verify">
+      <h2>Verifying a download</h2>
+      <p>Until the Windows binaries are signed, check what you downloaded against the release's
+        <code>SHA256SUMS</code> and its build attestation (GitHub's record of which workflow run built the file):</p>
+      <pre><code># PowerShell: compare with the line for the zip in SHA256SUMS
+Get-FileHash vslop-0.2.0-windows-x64.zip -Algorithm SHA256
+
+# with the GitHub CLI: proves the zip was built by this repository's release workflow
+gh attestation verify vslop-0.2.0-windows-x64.zip -R c0nfund0/VirtualSlop</code></pre>
+    </section>
+
+    <section id="report">
+      <h2>Full report</h2>
+      <p>The complete report, with code locations, CWE numbers, the severity rubric and the list of files reviewed, is
+        kept in the repository under <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/audit/0.2.0/00_INDEX.md"><code>docs/audit/0.2.0/</code></a>; the running log of
+        all security findings is <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/SECURITY.md">SECURITY.md</a>.</p>
+      <ol>
+        <li><a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/audit/0.2.0/01_executive_summary.md">Executive summary</a></li>
+        <li><a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/audit/0.2.0/02_scope_methodology.md">Scope, threat model, method, limitations</a></li>
+        <li><a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/audit/0.2.0/03_findings_high.md">Findings: High</a>, <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/audit/0.2.0/04_findings_medium.md">Medium</a>,
+          <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/audit/0.2.0/05_findings_low_info.md">Low and Info</a></li>
+        <li><a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/audit/0.2.0/06_prior_fixes.md">Earlier findings re-verified</a></li>
+        <li><a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/audit/0.2.0/07_secure_design.md">Secure design observed</a> and <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/audit/0.2.0/08_code_quality.md">code quality</a></li>
+        <li><a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/audit/0.2.0/09_recommendations.md">Recommendations</a> and <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/audit/0.2.0/10_appendix.md">appendix</a></li>
+        <li><a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/audit/0.2.0/11_lessons.md">Lessons</a>: the six patterns behind the findings and what changes in
+          rules, tests, CI and review</li>
+      </ol>
+    </section>
+
+  </main>
+</div>
+
+<footer class="site-foot">
+  <div class="shell">
+    <p>VirtualSlop / <span class="mono">vslop</span>. Status data last updated <span class="mono" data-updated>&mdash;</span>.
+      Source: <a href="https://github.com/c0nfund0/VirtualSlop">c0nfund0/VirtualSlop</a>.</p>
+    <p>Developed by AI (Claude, an Anthropic model) under the owner's direction. GPL-3.0-or-later.
+      Static page: no trackers, no external resources.</p>
+  </div>
+</footer>
+
+<script src="status.js"></script>
+<script src="assets/site.js"></script>
+</body>
+</html>

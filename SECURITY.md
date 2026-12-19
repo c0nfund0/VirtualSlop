@@ -9,7 +9,9 @@ each finding's **Status** line for what is and is not covered); the rest are
 NEW-4, section "Second review"); all four are addressed. A third review
 (2026-12-18, section "Third review") covered the code added on 2026-12-17
 and the host-side tools, and worked down the open findings: SEC-010 is
-fixed, SEC-006 and SEC-009 further narrowed. Whether to fix them in C or to move to Rust is a later decision;
+fixed, SEC-006 and SEC-009 further narrowed. The 0.2.0 audit (2026-12-19, section
+"The 0.2.0 audit", report in docs/audit/0.2.0/) found 25 more; all are fixed
+for 0.2.1 except AUD-06 (release signing), listed under "Open items". Whether to fix them in C or to move to Rust is a later decision;
 the section "Patterns" collects what bears on it.
 
 ## Scope, threat model, method
@@ -1847,118 +1849,6 @@ are vslop's attack surface. Versions are pinned with SHA-256 in
   wrong picture: `vga_fb_render()` re-checks the mode with 64-bit arithmetic
   before reading the framebuffer. Data race, no memory hazard found.
 
-### AUD-01 - USB/IP: heap use-after-free write in the reply path (hostile USB/IP server)
-
-- **Severity:** High. Found by the 0.2.0 audit, docs/audit/0.2.0/
-  (03_findings_high.md). Precondition: `-usbdev` in use; the attacker is
-  the USB/IP server (or a man in the middle on its plain TCP connection).
-- **What was wrong:** `usb_pass_reply()` (`src/dev/usb_pass.c`) checked a
-  RET_SUBMIT under the lock, then let go of the lock and read the IN data
-  straight into the transfer's buffer. A server that answers one IN URB
-  twice, the first answer while the sender thread is still sending the
-  URB, makes the sender complete the URB from the early answer while the
-  receiver is still reading the second answer's data; the xHCI then frees
-  the buffer (`xa_free()`) and the rest of the data, chosen by the server
-  and up to 4 MB, is written into freed heap. (The audit names the
-  RET_UNLINK path as the trigger; that path cannot mark a URB early while
-  it is being sent, but a duplicate RET_SUBMIT can, with the same result.)
-- **Fix (2026-12-19):** the receiver reads IN data into its own 16 KB
-  buffer per device and copies each piece into the transfer's buffer
-  under the lock, only while the URB's slot still holds the same transfer
-  and seqnum, not yet done; the rest of a reply whose transfer is gone is
-  read and dropped, so the stream stays in step.
-- **Test:** `tests/test_usb_pass.sh` "race" (`race_test()` in
-  `tests/test_usb_pass.c`, under ASan): the two answers played step by
-  step with `usb_pass_fake_take()`/`usb_pass_fake_sent()`; the old code
-  stops with "heap-use-after-free WRITE". The fake server's `dribble`
-  fault does it over a socket (data in 16-byte pieces, the guest cancels
-  meanwhile, then the same RET_SUBMIT again).
-- **Status:** fixed.
-
-### AUD-17 - USB/IP: a stale reply completes another URB; attach races
-
-- **Severity:** Low. Found by the 0.2.0 audit, docs/audit/0.2.0/
-  (05_findings_low_info.md).
-- **What was wrong:** after reading a reply's data, `usb_pass_reply()`
-  completed whatever was in the URB's slot by then, which could be a new
-  transfer that took the slot meanwhile (a wrong result, clamped to its
-  length; no overflow). During an attach the slot was marked `PS_UP` with
-  no threads; when the sender thread could not start, the failed attach
-  marked the slot free while the receiver thread still ran, so a new
-  attach could take it and the old receiver then close the new socket
-  (a double close, host descriptor confusion).
-- **Fix (2026-12-19):** the slot is checked again after re-locking (same
-  state, seqnum and transfer), else the reply completes nothing. A new
-  state `PS_ATTACHING` holds the slot while the import runs: `stat` says
-  "attaching", a second attach and a detach are refused; when a thread
-  of the connection was started, that thread alone cleans up (the
-  attach's error path no longer touches the slot), and `pass_connect()`
-  clears `p->sock` under the lock.
-- **Test:** `race_test()` checks the stale reply leaves the new transfer
-  alone; the fake server's `slowimport` fault holds an attach open while
-  `stat`, a second attach and a detach are tried.
-- **Status:** fixed. The thread-start failure itself has no test (it
-  needs a failing `host_thread()`).
-
-
-### AUD-04 - virtio-fs: no per-doorbell work budget (guest -> host DoS under the device lock)
-
-- **Severity:** Medium. **Component:** `src/dev/dev_virtiofs.c`. Found by
-  the 0.2.0 audit, docs/audit/0.2.0/ (04_findings_medium.md).
-- **Description:** `vfs_notify()` served up to `VFS_QSIZE` (1024) requests
-  per doorbell, each synchronously under the device lock, each up to 1 MB
-  of READ/WRITE host I/O or a READDIRPLUS with one `fstatat` per entry; a
-  READDIR whose offset was not the handle's position rewound the listing
-  and walked from entry 0. One MMIO write could drive about 1 GB of host
-  disk I/O and millions of syscalls, stalling every vCPU, the window and
-  the control port.
-- **Status: fixed** (2026-12-19): per doorbell at most `VFS_KICK_BYTES`
-  (16 MB) of work (bytes copied in and out, 4 KB per request, 32 bytes per
-  directory entry walked past, 512 bytes per READDIRPLUS host lookup) and
-  one queue's worth of requests; the batch stops after the request that
-  passed it, sets the queue's `more` bit and kicks CPU 0, and `vfs_poll()`
-  (a new `machine_poll()` row) carries on in order. A READDIR offset ahead
-  of the handle walks forward from where it is (no rewind); either way at
-  most `VFS_SEEK_MAX` (1M) entries per request, else EINVAL. Tested:
-  `tests/test_virtiofs.sh` (64 READs of 1 MB in one doorbell: at most 17
-  served, the rest over several polls, each bounded; forward seek, seek
-  limit), fuzz target `virtiofs` calls `vfs_poll()` after every step.
-  **Not run on WHP.**
-
-### AUD-05 - virtio-gpu: no per-doorbell byte budget (guest -> host DoS under the device lock)
-
-- **Severity:** Medium. **Component:** `src/dev/dev_virtio_gpu.c`. Found by
-  the 0.2.0 audit, docs/audit/0.2.0/ (04_findings_medium.md).
-- **Description:** `vgpu_notify()` ran up to 256 commands per doorbell
-  under the device lock; each TRANSFER_TO_HOST_2D copies up to a whole
-  resource (at most `VGPU_MEM_BUDGET`, 256 MB): up to about 64 GB of
-  memcpy for one doorbell. Memory-safe; availability only.
-- **Status: fixed** (2026-12-19): per doorbell at most `VGPU_KICK_BYTES`
-  (32 MB) of work (bytes copied, the request's length, 4 KB per command)
-  and one queue's worth of commands; the rest is continued from
-  `vgpu_poll()` (a new `machine_poll()` row, CPU 0 kicked to it), and after
-  a snapshot load it looks at both queues once. One transfer is not split,
-  so one doorbell is bounded by 32 MB plus one resource. Tested:
-  `tests/test_virtio_gpu.sh` (32 transfers of 8 MB in one doorbell: at
-  most 5, the rest over several polls, pixels copied), fuzz target
-  `virtio_gpu` calls `vgpu_poll()` after every step. **Not run on WHP.**
-
-### AUD-08 - virtio-net: transmit budget per kick about 16 times the e1000e's
-
-- **Severity:** Low. **Component:** `src/dev/dev_virtio_net.c`. Found by
-  the 0.2.0 audit, docs/audit/0.2.0/ (05_findings_low_info.md).
-- **Description:** one transmit kick ran up to `VNET_TX_PASSES` (4) passes
-  of 256 packets, each up to 64 KB: about 64 MB copied and handed to the
-  NAT under the lock, against the e1000e's `E1K_TX_WORK_MAX` of 4 MB.
-- **Status: fixed** (2026-12-19): also at most `VNET_TX_WORK_MAX` (4 MB,
-  bytes copied in plus bytes handed to the NAT) per `vnet_tx_run()`; the
-  rest stays queued with kicks off, `tx_more` set and CPU 0 kicked, and
-  `vnet_poll()` (`net_poll()`) continues, as the e1000e does. Tested:
-  `tests/test_virtio_net.sh` (a full ring of 60 KB TSO packets in one
-  kick: at most 4 MB + one packet, the rest over several polls, every byte
-  once), `make bench` (`build/bench_net -virtio`) unchanged. **Not run on
-  WHP.**
-
 ## Control-plane transports (WP-F, 2026-12-19)
 
 External review F2 (first half), S1 (rest), S2 (token echo), S9; R3-9.
@@ -2371,66 +2261,27 @@ part 5 runs damaged files.
   a `die()` or after a successful `recvfrom()`).
 - cppcheck and scan-build were not available.
 
-## The 0.2.0 audit (found by the 0.2.0 audit, docs/audit/0.2.0/)
+## The 0.2.0 audit (2026-12-19)
 
-### AUD-07 - VM library folders were not made private on scan or start
+An independent, AI-assisted review of the 0.2.0 code (commit `dafe81f`) by a
+different model than the one that writes vslop. The full report is
+docs/audit/0.2.0/ (website: docs/audit.html); what the findings teach the
+process is docs/audit/0.2.0/11_lessons.md. 25 findings: 0 Critical, 2 High,
+5 Medium, 13 Low, 5 Info. Every one was confirmed in the code before it was
+fixed, with a regression test that fails on the old code; all are fixed for
+0.2.1 except AUD-06.
 
-- **Severity:** Medium. **Component:** vslop-manager (`src/manager_win.c`),
-  `vslop start NAME` (`src/vmlib_win.h`), `src/host/win_acl.h`.
-- **Description:** a VM's folder was made owner-only only when the manager
-  wrote it (create, save, import). A folder that came into the library
-  another way (an older manager, a copy) kept the library's inherited
-  list; where other users can read or write the library (`D:\VMs`) they
-  could read `vm.cfg`'s control token, or write `manager.cfg`'s `extra`
-  (e.g. `-share x=C:\Users\owner`) for the VM to run as the owner.
-- **Status: fixed** (2026-12-19): the library scan makes every VM folder
-  private, once per folder per manager run (`acl_first_look()`); every
-  start (`vm_start()`, `vlw_spawn()`) calls `wacl_vm_dir_secure()` first
-  and refuses when another user's account owns the folder (an owner can
-  always reopen its list) or when its list could not be made private.
-  Volumes without access lists (FAT, exFAT) are left alone, as before.
-  Not changed: `mgr_extra_ok()` still refuses only `-config`/`-create` in
-  `extra` (the owner uses it for any option); with the folder private no
-  other user can write it. A folder that was writable before the first
-  scan may already hold what another user wrote. Tests: the manager's
-  `--selftest` (section 13: a folder with the library's list made private
-  by a scan, a start refused when it cannot be; the list itself checked
-  only on Windows, Wine 6 keeps none).
+### Open items
 
-### AUD-16 - manager's TCP control fallback sent the token to any listener
+| Item | Severity | Owner | Target | State |
+|---|---|---|---|---|
+| AUD-06: Windows release binaries are not Authenticode-signed | Medium | owner (SignPath application) | 0.2.1 or 0.3 | open; until then the release notes and docs/audit.html tell users to check SHA256SUMS and `gh attestation verify` |
+| SEC-013: TPM state file rewritten in full on every guest NV write (SSD wear) | Info | unassigned | 0.3 | open; proposed fix: write at most once a second, the rest from the 5 s poll |
 
-- **Severity:** Low. **Component:** `src/manager_win.c` (`vm_reset`),
-  `src/manager_service_win.h` (`ctl_shutdown`).
-- **Description:** for a VM an older manager started (no control pipe)
-  Reset and Shut down connected to 127.0.0.1:PORT and sent the token at
-  once; another local user listening on that port while the VM was not
-  got the token. vslop sends nothing before the token, so no greeting can
-  be checked first.
-- **Status: fixed** (2026-12-19): `ctl_tcp_cmd()` sends the token only
-  when every listener 127.0.0.1:PORT reaches (on 127.0.0.1 or 0.0.0.0)
-  belongs to the VM's own process (`GetExtendedTcpTable`, the pid the
-  manager started or found in `running.pid`), checked with the connection
-  open, and then wants vslop's exact greeting back before the command.
-  The token is not re-made per start: it is the owner's (Settings shows
-  and accepts it for their own clients). The manager's own VMs use
-  `-control pipe:` as before. Tests: `--selftest` section 14 (a stand-in
-  port: refused for another pid with nothing sent, accepted for its own,
-  a bare `OK` refused).
+Keep this table current: every open item names its owner and target release.
 
-### AUD-20 (part) - service.grants parsed leniently, left behind on failure
+### Path rule for VM folders (AUD-02, AUD-03, AUD-15, AUD-20)
 
-- **Severity:** Low. **Component:** `src/manager_service_win.h`,
-  `src/manager_core.h` (`mgr_grants_parse`).
-- **Status: fixed** (2026-12-19): removal reads `service.grants` strictly
-  (complete lines, `W|R D|F` and an absolute path without control
-  characters, at most 32); a damaged file is not used line by line, the
-  grants of the VM's current settings are taken back instead and the
-  owner is told. Installing writes the file before granting anything
-  (a failure to write it aborts) and deletes it when it rolls back.
-  Tests: `tests/test_manager.c` (good and bad files), `--selftest`
-  section 9 (removal plan from a damaged file). The other parts of AUD-20
-  (EDK2 pin, `.vbox` scan bytes) are not covered here.
-## The 0.2.0 audit: VM folders and VirtualBox files (2026-12-19)
 
 Found by the 0.2.0 audit, docs/audit/0.2.0/ (AUD-02 in
 03_findings_high.md, AUD-03 in 04_findings_medium.md, AUD-15 and AUD-20
@@ -2445,6 +2296,34 @@ a VDI header's parent UUID - may only lead to files inside that VM folder
 (`dsnap_path_inside()`: relative, no `..`, no drive or stream, and where
 the platform can tell - `realpath()`, `GetFinalPathNameByHandle()` - not
 out of the folder through a link), or back to a disk the user named.
+
+### AUD-01 - USB/IP: heap use-after-free write in the reply path (hostile USB/IP server)
+
+- **Severity:** High. Found by the 0.2.0 audit, docs/audit/0.2.0/
+  (03_findings_high.md). Precondition: `-usbdev` in use; the attacker is
+  the USB/IP server (or a man in the middle on its plain TCP connection).
+- **What was wrong:** `usb_pass_reply()` (`src/dev/usb_pass.c`) checked a
+  RET_SUBMIT under the lock, then let go of the lock and read the IN data
+  straight into the transfer's buffer. A server that answers one IN URB
+  twice, the first answer while the sender thread is still sending the
+  URB, makes the sender complete the URB from the early answer while the
+  receiver is still reading the second answer's data; the xHCI then frees
+  the buffer (`xa_free()`) and the rest of the data, chosen by the server
+  and up to 4 MB, is written into freed heap. (The audit names the
+  RET_UNLINK path as the trigger; that path cannot mark a URB early while
+  it is being sent, but a duplicate RET_SUBMIT can, with the same result.)
+- **Fix (2026-12-19):** the receiver reads IN data into its own 16 KB
+  buffer per device and copies each piece into the transfer's buffer
+  under the lock, only while the URB's slot still holds the same transfer
+  and seqnum, not yet done; the rest of a reply whose transfer is gone is
+  read and dropped, so the stream stays in step.
+- **Test:** `tests/test_usb_pass.sh` "race" (`race_test()` in
+  `tests/test_usb_pass.c`, under ASan): the two answers played step by
+  step with `usb_pass_fake_take()`/`usb_pass_fake_sent()`; the old code
+  stops with "heap-use-after-free WRITE". The fake server's `dribble`
+  fault does it over a socket (data in 16-byte pieces, the guest cancels
+  meanwhile, then the same RET_SUBMIT again).
+- **Status:** fixed.
 
 ### AUD-02 - snapshots.cfg raw-image UUID indirection reads an arbitrary host file into the guest
 
@@ -2518,6 +2397,118 @@ out of the folder through a link), or back to a disk the user named.
   anywhere whose UUID it names (as VirtualBox would); and a vm.cfg the user
   starts may name any disk - starting someone else's vm.cfg is trusting it.
 
+### AUD-04 - virtio-fs: no per-doorbell work budget (guest -> host DoS under the device lock)
+
+- **Severity:** Medium. **Component:** `src/dev/dev_virtiofs.c`. Found by
+  the 0.2.0 audit, docs/audit/0.2.0/ (04_findings_medium.md).
+- **Description:** `vfs_notify()` served up to `VFS_QSIZE` (1024) requests
+  per doorbell, each synchronously under the device lock, each up to 1 MB
+  of READ/WRITE host I/O or a READDIRPLUS with one `fstatat` per entry; a
+  READDIR whose offset was not the handle's position rewound the listing
+  and walked from entry 0. One MMIO write could drive about 1 GB of host
+  disk I/O and millions of syscalls, stalling every vCPU, the window and
+  the control port.
+- **Status: fixed** (2026-12-19): per doorbell at most `VFS_KICK_BYTES`
+  (16 MB) of work (bytes copied in and out, 4 KB per request, 32 bytes per
+  directory entry walked past, 512 bytes per READDIRPLUS host lookup) and
+  one queue's worth of requests; the batch stops after the request that
+  passed it, sets the queue's `more` bit and kicks CPU 0, and `vfs_poll()`
+  (a new `machine_poll()` row) carries on in order. A READDIR offset ahead
+  of the handle walks forward from where it is (no rewind); either way at
+  most `VFS_SEEK_MAX` (1M) entries per request, else EINVAL. Tested:
+  `tests/test_virtiofs.sh` (64 READs of 1 MB in one doorbell: at most 17
+  served, the rest over several polls, each bounded; forward seek, seek
+  limit), fuzz target `virtiofs` calls `vfs_poll()` after every step.
+  **Not run on WHP.**
+
+### AUD-05 - virtio-gpu: no per-doorbell byte budget (guest -> host DoS under the device lock)
+
+- **Severity:** Medium. **Component:** `src/dev/dev_virtio_gpu.c`. Found by
+  the 0.2.0 audit, docs/audit/0.2.0/ (04_findings_medium.md).
+- **Description:** `vgpu_notify()` ran up to 256 commands per doorbell
+  under the device lock; each TRANSFER_TO_HOST_2D copies up to a whole
+  resource (at most `VGPU_MEM_BUDGET`, 256 MB): up to about 64 GB of
+  memcpy for one doorbell. Memory-safe; availability only.
+- **Status: fixed** (2026-12-19): per doorbell at most `VGPU_KICK_BYTES`
+  (32 MB) of work (bytes copied, the request's length, 4 KB per command)
+  and one queue's worth of commands; the rest is continued from
+  `vgpu_poll()` (a new `machine_poll()` row, CPU 0 kicked to it), and after
+  a snapshot load it looks at both queues once. One transfer is not split,
+  so one doorbell is bounded by 32 MB plus one resource. Tested:
+  `tests/test_virtio_gpu.sh` (32 transfers of 8 MB in one doorbell: at
+  most 5, the rest over several polls, pixels copied), fuzz target
+  `virtio_gpu` calls `vgpu_poll()` after every step. **Not run on WHP.**
+
+### AUD-07 - VM library folders were not made private on scan or start
+
+- **Severity:** Medium. **Component:** vslop-manager (`src/manager_win.c`),
+  `vslop start NAME` (`src/vmlib_win.h`), `src/host/win_acl.h`.
+- **Description:** a VM's folder was made owner-only only when the manager
+  wrote it (create, save, import). A folder that came into the library
+  another way (an older manager, a copy) kept the library's inherited
+  list; where other users can read or write the library (`D:\VMs`) they
+  could read `vm.cfg`'s control token, or write `manager.cfg`'s `extra`
+  (e.g. `-share x=C:\Users\owner`) for the VM to run as the owner.
+- **Status: fixed** (2026-12-19): the library scan makes every VM folder
+  private, once per folder per manager run (`acl_first_look()`); every
+  start (`vm_start()`, `vlw_spawn()`) calls `wacl_vm_dir_secure()` first
+  and refuses when another user's account owns the folder (an owner can
+  always reopen its list) or when its list could not be made private.
+  Volumes without access lists (FAT, exFAT) are left alone, as before.
+  Not changed: `mgr_extra_ok()` still refuses only `-config`/`-create` in
+  `extra` (the owner uses it for any option); with the folder private no
+  other user can write it. A folder that was writable before the first
+  scan may already hold what another user wrote. Tests: the manager's
+  `--selftest` (section 13: a folder with the library's list made private
+  by a scan, a start refused when it cannot be; the list itself checked
+  only on Windows, Wine 6 keeps none).
+
+### AUD-08 - virtio-net: transmit budget per kick about 16 times the e1000e's
+
+- **Severity:** Low. **Component:** `src/dev/dev_virtio_net.c`. Found by
+  the 0.2.0 audit, docs/audit/0.2.0/ (05_findings_low_info.md).
+- **Description:** one transmit kick ran up to `VNET_TX_PASSES` (4) passes
+  of 256 packets, each up to 64 KB: about 64 MB copied and handed to the
+  NAT under the lock, against the e1000e's `E1K_TX_WORK_MAX` of 4 MB.
+- **Status: fixed** (2026-12-19): also at most `VNET_TX_WORK_MAX` (4 MB,
+  bytes copied in plus bytes handed to the NAT) per `vnet_tx_run()`; the
+  rest stays queued with kicks off, `tx_more` set and CPU 0 kicked, and
+  `vnet_poll()` (`net_poll()`) continues, as the e1000e does. Tested:
+  `tests/test_virtio_net.sh` (a full ring of 60 KB TSO packets in one
+  kick: at most 4 MB + one packet, the rest over several polls, every byte
+  once), `make bench` (`build/bench_net -virtio`) unchanged. **Not run on
+  WHP.**
+
+### AUD-09 - `-serial tcp:` on a non-loopback address without a token was only a warning
+
+- **Severity:** Low. **Component:** `src/ctl/serial_tcp.c` (`stcp_parse_opt`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
+- **Fix:** the option is refused at parse time unless it is loopback or has `,token=`, exactly as `vnc_parse_opt` does for `-vnc`. Test: tests/test_control.c (non-loopback and LAN addresses without a token refused; with a token accepted; loopback without one still fine).
+
+### AUD-10 - passwordless VNC on loopback is reachable cross-VM when another VM runs `,host`
+
+- **Severity:** Low. **Component:** `src/ctl/vnc.c` (`vnc_start`, new `vnc_pw_required()`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
+- **Fix:** with `-net user,host` a passwordless `-vnc` is refused at start (10.0.2.2 = host 127.0.0.1 would give the guest the keyboard/screen); a passwordless loopback listener now prints a warning. docs/USAGE.md documents that any `,host` VM reaches loopback services. Test: tests/test_vnc.c `vnc_pw_required()` cases.
+
+### AUD-11 - control listener: one session, 10 s unauthenticated window, no per-source rate limit
+
+- **Severity:** Low. **Component:** `src/ctl/control.c` (`ctl_server`, `ctl_feed`), new `host_peer_addr()` in `src/host/host_posix.c`/`host_win.c`. Found by the 0.2.0 audit (docs/audit/0.2.0/).
+- **Fix:** on a non-loopback TCP listener the unauthenticated window is 3 s (10 s on loopback), at most 64 unauthenticated connections per 60 s, and 8 wrong tokens from one source in 60 s block that source for 60 s. The token stays 128-bit random, constant-time compared. Tests: tests/test_control.c `test_ratelimit()`; tests/test_control_net.sh still passes over real sockets.
+
+### AUD-12 - `vslop_ctl.py gdb-proxy` accepted any host string starting with `127.`
+
+- **Severity:** Low. **Component:** `tools/vslop_ctl.py` (`gdb_proxy`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
+- **Fix:** the relay port (no token by design) now takes a literal IP only and requires `ipaddress.ip_address(h).is_loopback`; names like `127.evil.com` are refused before any bind. Test: tests/test_gdb.sh runs the refusal cases (old code reached bind() with `127.evil.com`, verified).
+
+### AUD-13 - `host_save_file()` wrote through a predictable `NAME.new`, following symlinks/reparse points
+
+- **Severity:** Low. **Component:** `src/vslop_kvm.c` and `src/vslop.c` (`host_save_file`; SEC-013's open item). Found by the 0.2.0 audit (docs/audit/0.2.0/).
+- **Fix:** the temp file now has a random suffix and is created `O_CREAT|O_EXCL|O_NOFOLLOW` (POSIX) or `CREATE_NEW` + `FILE_FLAG_OPEN_REPARSE_POINT` (Windows), then renamed over the target - the same discipline `vlp_spawn`/`rec_create` already had. Test: tests/test_tpm.sh plants `state.new -> victim`, runs vslop -tpm on KVM, and asserts the symlink and victim are untouched (old code failed this run).
+
+### AUD-14 - `-m` unbounded: `mb << 20` wraps near 2^44 MB
+
+- **Severity:** Low. **Component:** `src/core/options.c` (`opt_m`), `src/core/base.c` (`ram_set_mb`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
+- **Fix:** `opt_m` refuses `-m` above `RAM_MB_MAX` (2^24 MB = 16 TiB); `ram_set_mb` clamps at the same bound so `mb << 20` cannot wrap. Test: tests/test_options.c (`-m 16777217`, 2^44 MB and strtoull overflow die; 16 TiB still accepted and split low/high without wrap).
+
 ### AUD-15 - .vbox import uses an attacker-named location as the read-write disk
 
 - **Severity:** Low. **Component:** `src/manager_core.h`
@@ -2542,6 +2533,75 @@ out of the folder through a link), or back to a disk the user named.
   dialog's question itself was compiled (MinGW) but not run: the selftest's
   import has no disk outside its folder, so it never asks.
 
+### AUD-16 - manager's TCP control fallback sent the token to any listener
+
+- **Severity:** Low. **Component:** `src/manager_win.c` (`vm_reset`),
+  `src/manager_service_win.h` (`ctl_shutdown`).
+- **Description:** for a VM an older manager started (no control pipe)
+  Reset and Shut down connected to 127.0.0.1:PORT and sent the token at
+  once; another local user listening on that port while the VM was not
+  got the token. vslop sends nothing before the token, so no greeting can
+  be checked first.
+- **Status: fixed** (2026-12-19): `ctl_tcp_cmd()` sends the token only
+  when every listener 127.0.0.1:PORT reaches (on 127.0.0.1 or 0.0.0.0)
+  belongs to the VM's own process (`GetExtendedTcpTable`, the pid the
+  manager started or found in `running.pid`), checked with the connection
+  open, and then wants vslop's exact greeting back before the command.
+  The token is not re-made per start: it is the owner's (Settings shows
+  and accepts it for their own clients). The manager's own VMs use
+  `-control pipe:` as before. Tests: `--selftest` section 14 (a stand-in
+  port: refused for another pid with nothing sent, accepted for its own,
+  a bare `OK` refused).
+
+### AUD-17 - USB/IP: a stale reply completes another URB; attach races
+
+- **Severity:** Low. Found by the 0.2.0 audit, docs/audit/0.2.0/
+  (05_findings_low_info.md).
+- **What was wrong:** after reading a reply's data, `usb_pass_reply()`
+  completed whatever was in the URB's slot by then, which could be a new
+  transfer that took the slot meanwhile (a wrong result, clamped to its
+  length; no overflow). During an attach the slot was marked `PS_UP` with
+  no threads; when the sender thread could not start, the failed attach
+  marked the slot free while the receiver thread still ran, so a new
+  attach could take it and the old receiver then close the new socket
+  (a double close, host descriptor confusion).
+- **Fix (2026-12-19):** the slot is checked again after re-locking (same
+  state, seqnum and transfer), else the reply completes nothing. A new
+  state `PS_ATTACHING` holds the slot while the import runs: `stat` says
+  "attaching", a second attach and a detach are refused; when a thread
+  of the connection was started, that thread alone cleans up (the
+  attach's error path no longer touches the slot), and `pass_connect()`
+  clears `p->sock` under the lock.
+- **Test:** `race_test()` checks the stale reply leaves the new transfer
+  alone; the fake server's `slowimport` fault holds an attach open while
+  `stat`, a second attach and a detach are tried.
+- **Status:** fixed. The thread-start failure itself has no test (it
+  needs a failing `host_thread()`).
+
+### AUD-18 - `vslop -snapshot VM list` printed cfg-controlled names/notes with UTF-8 C1 controls unfiltered
+
+- **Severity:** Low. **Component:** `src/disk/disk_snap_ops.c` (the printing lines in `ds_list_one` and the delete message). Found by the 0.2.0 audit (docs/audit/0.2.0/); same class as SEC-010.
+- **Fix:** those strings now go through `term_filter()` (core/term_filter.c) before printing. Test: tests/test_disk_snap.sh takes a snapshot whose note contains U+009B (C2 9B) and asserts the list output has neither the C1 bytes nor lost text (old code printed the raw bytes).
+
+### AUD-19 - `vslop_mgr.py` `resolve()` re-resolved the path after the containment check (TOCTOU)
+
+- **Severity:** Low. **Component:** `tools/vslop_mgr.py` (`resolve`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
+- **Fix:** returns `real` (the `norm()` result that was checked against the allowed roots) instead of a second `os.path.realpath(p)`. Test: tests/test_mgr.py makes a second resolution of the same path report an escaping path; old code returned it (2 resolutions), fixed code returns the checked path (1).
+
+### AUD-20 (part) - service.grants parsed leniently, left behind on failure
+
+- **Severity:** Low. **Component:** `src/manager_service_win.h`,
+  `src/manager_core.h` (`mgr_grants_parse`).
+- **Status: fixed** (2026-12-19): removal reads `service.grants` strictly
+  (complete lines, `W|R D|F` and an absolute path without control
+  characters, at most 32); a damaged file is not used line by line, the
+  grants of the VM's current settings are taken back instead and the
+  owner is told. Installing writes the file before granting anything
+  (a failure to write it aborts) and deletes it when it rolls back.
+  Tests: `tests/test_manager.c` (good and bad files), `--selftest`
+  section 9 (removal plan from a damaged file). The other parts of AUD-20
+  (EDK2 pin, `.vbox` scan bytes) are not covered here.
+
 ### AUD-20 (part) - EDK2 pinned by a mutable tag; .vbox bytes read by the folder scan
 
 - **Severity:** Low. **Component:** `tools/build_ovmf.sh`,
@@ -2557,41 +2617,15 @@ out of the folder through a link), or back to a disk the user named.
   the search stops, the chain is still found by the scan). The script
   change was checked with `sh -n` only (not run: it downloads EDK2).
 
-### AUD-14 - `-m` unbounded: `mb << 20` wraps near 2^44 MB
-
-- **Severity:** Low. **Component:** `src/core/options.c` (`opt_m`), `src/core/base.c` (`ram_set_mb`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
-- **Fix:** `opt_m` refuses `-m` above `RAM_MB_MAX` (2^24 MB = 16 TiB); `ram_set_mb` clamps at the same bound so `mb << 20` cannot wrap. Test: tests/test_options.c (`-m 16777217`, 2^44 MB and strtoull overflow die; 16 TiB still accepted and split low/high without wrap).
-
-### AUD-09 - `-serial tcp:` on a non-loopback address without a token was only a warning
-
-- **Severity:** Low. **Component:** `src/ctl/serial_tcp.c` (`stcp_parse_opt`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
-- **Fix:** the option is refused at parse time unless it is loopback or has `,token=`, exactly as `vnc_parse_opt` does for `-vnc`. Test: tests/test_control.c (non-loopback and LAN addresses without a token refused; with a token accepted; loopback without one still fine).
-
 ### AUD-21 - VNC DES challenge fell back to clock-derived bytes when the OS RNG failed
 
 - **Severity:** Info. **Component:** `src/ctl/vnc.c` (handshake, `VS_SECTYPE`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
 - **Fix:** `host_random()` failure now closes the connection (`vnc_close`) instead of using `host_ns()` bytes. Test: tests/test_vnc.c with `stub_random_fail` in tests/control_stub.h: closed, no challenge sent.
 
-### AUD-10 - passwordless VNC on loopback is reachable cross-VM when another VM runs `,host`
+### AUD-22 - the port-0xE0 BIOS trap was accepted from any guest mode, even under `-bios`/`-kernel`
 
-- **Severity:** Low. **Component:** `src/ctl/vnc.c` (`vnc_start`, new `vnc_pw_required()`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
-- **Fix:** with `-net user,host` a passwordless `-vnc` is refused at start (10.0.2.2 = host 127.0.0.1 would give the guest the keyboard/screen); a passwordless loopback listener now prints a warning. docs/USAGE.md documents that any `,host` VM reaches loopback services. Test: tests/test_vnc.c `vnc_pw_required()` cases.
-
-### AUD-11 - control listener: one session, 10 s unauthenticated window, no per-source rate limit
-
-- **Severity:** Low. **Component:** `src/ctl/control.c` (`ctl_server`, `ctl_feed`), new `host_peer_addr()` in `src/host/host_posix.c`/`host_win.c`. Found by the 0.2.0 audit (docs/audit/0.2.0/).
-- **Fix:** on a non-loopback TCP listener the unauthenticated window is 3 s (10 s on loopback), at most 64 unauthenticated connections per 60 s, and 8 wrong tokens from one source in 60 s block that source for 60 s. The token stays 128-bit random, constant-time compared. Tests: tests/test_control.c `test_ratelimit()`; tests/test_control_net.sh still passes over real sockets.
-
-### AUD-12 - `vslop_ctl.py gdb-proxy` accepted any host string starting with `127.`
-
-- **Severity:** Low. **Component:** `tools/vslop_ctl.py` (`gdb_proxy`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
-- **Fix:** the relay port (no token by design) now takes a literal IP only and requires `ipaddress.ip_address(h).is_loopback`; names like `127.evil.com` are refused before any bind. Test: tests/test_gdb.sh runs the refusal cases (old code reached bind() with `127.evil.com`, verified).
-
-### AUD-13 - `host_save_file()` wrote through a predictable `NAME.new`, following symlinks/reparse points
-
-- **Severity:** Low. **Component:** `src/vslop_kvm.c` and `src/vslop.c` (`host_save_file`; SEC-013's open item). Found by the 0.2.0 audit (docs/audit/0.2.0/).
-- **Fix:** the temp file now has a random suffix and is created `O_CREAT|O_EXCL|O_NOFOLLOW` (POSIX) or `CREATE_NEW` + `FILE_FLAG_OPEN_REPARSE_POINT` (Windows), then renamed over the target - the same discipline `vlp_spawn`/`rec_create` already had. Test: tests/test_tpm.sh plants `state.new -> victim`, runs vslop -tpm on KVM, and asserts the symlink and victim are untouched (old code failed this run).
-
+- **Severity:** Info. **Component:** `src/vslop_kvm.c` and `src/vslop.c` (I/O-exit handlers), shared check in `src/core/machine.c`. Found by the 0.2.0 audit (docs/audit/0.2.0/). Contained by the `gpa_*` checks, but kept ~700 lines of legacy BIOS in a modern guest's reach.
+- **Fix:** both platforms now ask `machine_bios_trap_ok(cr0, cs_base)` (built-in BIOS only, real mode only, CS base F000h) before calling `bios_trap()`. Tests: tests/test_control.c `test_bios_trap_gate()` (PE set / -bios / -kernel / wrong CS base all refuse); tests/test_bootdemo.sh under KVM still boots (built-in BIOS, real mode).
 
 ### AUD-23 - sandbox: Landlock paths silently capped at 48, folder-wide rights, bind() left open
 
@@ -2682,18 +2716,3 @@ out of the folder through a link), or back to a disk the user named.
   sockets made, none left after exit). A big-endian host was not
   available: the byte-order part is checked by the helper test only.
 - **Status:** fixed.
-
-### AUD-18 - `vslop -snapshot VM list` printed cfg-controlled names/notes with UTF-8 C1 controls unfiltered
-
-- **Severity:** Low. **Component:** `src/disk/disk_snap_ops.c` (the printing lines in `ds_list_one` and the delete message). Found by the 0.2.0 audit (docs/audit/0.2.0/); same class as SEC-010.
-- **Fix:** those strings now go through `term_filter()` (core/term_filter.c) before printing. Test: tests/test_disk_snap.sh takes a snapshot whose note contains U+009B (C2 9B) and asserts the list output has neither the C1 bytes nor lost text (old code printed the raw bytes).
-
-### AUD-19 - `vslop_mgr.py` `resolve()` re-resolved the path after the containment check (TOCTOU)
-
-- **Severity:** Low. **Component:** `tools/vslop_mgr.py` (`resolve`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
-- **Fix:** returns `real` (the `norm()` result that was checked against the allowed roots) instead of a second `os.path.realpath(p)`. Test: tests/test_mgr.py makes a second resolution of the same path report an escaping path; old code returned it (2 resolutions), fixed code returns the checked path (1).
-
-### AUD-22 - the port-0xE0 BIOS trap was accepted from any guest mode, even under `-bios`/`-kernel`
-
-- **Severity:** Info. **Component:** `src/vslop_kvm.c` and `src/vslop.c` (I/O-exit handlers), shared check in `src/core/machine.c`. Found by the 0.2.0 audit (docs/audit/0.2.0/). Contained by the `gpa_*` checks, but kept ~700 lines of legacy BIOS in a modern guest's reach.
-- **Fix:** both platforms now ask `machine_bios_trap_ok(cr0, cs_base)` (built-in BIOS only, real mode only, CS base F000h) before calling `bios_trap()`. Tests: tests/test_control.c `test_bios_trap_gate()` (PE set / -bios / -kernel / wrong CS base all refuse); tests/test_bootdemo.sh under KVM still boots (built-in BIOS, real mode).
