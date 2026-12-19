@@ -2858,6 +2858,7 @@ static int selftest(const wchar_t *libarg)
     snprintf(want.debug, sizeof want.debug, "stat,net");
     snprintf(want.extra, sizeof want.extra, "--echo \"x y\" --window");
     snprintf(want.kbd, sizeof want.kbd, "fi");
+    memset(want.net, 0, sizeof want.net);   /* compared byte for byte below: no tail of the preset's longer value */
     snprintf(want.net, sizeof want.net, "user,host");
     want.nested = 1;
     mgr_other_set(&want, "vga", "std");
@@ -2905,6 +2906,20 @@ static int selftest(const wchar_t *libarg)
     }
     list_refresh(NULL);
     i1 = find_vm(name1);
+    if (i1 < 0) for (int q = 0; q < g_nvms; q++) say("not found: %s; listed: '%s' ok=%d %s", name1, g_vms[q].vm.name, g_vms[q].ok, g_vms[q].err);
+    if (i1 >= 0 && memcmp(&g_vms[i1].vm, &want, sizeof want)) {   /* say what differs */
+        static char a[16384], b[16384];
+        char e1[200], e2[200];
+        if (mgr_vm_write(&want, a, sizeof a, e1, sizeof e1) && mgr_vm_write(&g_vms[i1].vm, b, sizeof b, e2, sizeof e2) && strcmp(a, b))
+            say("saved:\n%s\nread back:\n%s", a, b);
+        else {
+            const unsigned char *x = (const unsigned char *)&want, *y = (const unsigned char *)&g_vms[i1].vm;
+            size_t o = 0;
+            while (o < sizeof want && x[o] == y[o]) o++;
+            say("same text, first different byte at offset %zu of %zu (other[] at %zu, nother %d/%d)", o, sizeof want,
+                (size_t)((const char *)&want.other[0] - (const char *)&want), want.nother, g_vms[i1].vm.nother);
+        }
+    }
     ST(i1 >= 0 && !memcmp(&g_vms[i1].vm, &want, sizeof want), "all settings read back");
 
     /* 4. quoting against Windows' own CommandLineToArgvW */
@@ -3387,7 +3402,8 @@ static int selftest(const wchar_t *libarg)
             join_w(p, lib, L"dialog-importcmd-errors.bmp"); ST(save_bmp(id, p), "picture");
             DestroyWindow(id);
         }
-    /* 11. snapshots: the window, and Take/Restore/Delete through vslop.exe
+    }
+    /* 12. snapshots: the window, and Take/Restore/Delete through vslop.exe
      * -snapshot (--snap-vslop: the real one, with stand-in WHP DLLs) */
     {
         wchar_t sdir[WPATH], f[WPATH];

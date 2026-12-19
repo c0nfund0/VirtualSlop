@@ -519,7 +519,8 @@ static int mgr_other_set(MgrVm *vm, const char *key, const char *val)
     int i;
     for (i = 0; i < vm->nother && strcmp(vm->other[i].key, key); i++) {}
     if (!val) {
-        if (i < vm->nother) { memmove(&vm->other[i], &vm->other[i + 1], (size_t)(vm->nother - i - 1) * sizeof vm->other[0]); vm->nother--; }
+        if (i < vm->nother) { memmove(&vm->other[i], &vm->other[i + 1], (size_t)(vm->nother - i - 1) * sizeof vm->other[0]); vm->nother--;
+                                memset(&vm->other[vm->nother], 0, sizeof vm->other[0]); }   /* the freed slot as a fresh read leaves it */
         return 1;
     }
     if (i == vm->nother) {
