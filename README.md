@@ -78,9 +78,7 @@ what has never run, is in [AGENTS.md](AGENTS.md) ("Current state") and
 | **VM manager window** (`vslop-manager.exe`) | not yet (Wine only) | - |
 | Secure device profile (`-profile secure`), virtio-input | not yet | yes |
 
-Benchmarks against VirtualBox (real-mode code only, so far):
-[bench/README.md](bench/README.md). How vslop compares with the other ways
-to run a VM on Windows:
+How vslop compares with the other ways to run a VM on Windows:
 [comparison](https://c0nfund0.github.io/VirtualSlop/compare.html).
 
 ## Requirements
@@ -163,7 +161,6 @@ shared folders, the guest's clock).
 | [docs/STATE.md](docs/STATE.md) | Each feature's state in detail: tests, Windows runs, what never ran |
 | [docs/GUEST_AGENT.md](docs/GUEST_AGENT.md) | The guest agent |
 | [SECURITY.md](SECURITY.md) | Security reviews and their findings |
-| [bench/README.md](bench/README.md) | Benchmark method and results |
 
 ## Roadmap
 
