@@ -1662,27 +1662,35 @@ static const OptPlat kvm_plat = {
     .guest_tools_default = guest_tools_default,
 };
 
-int main(int argc, char **argv)
+/* main()'s steps, in order. */
+
+/* -kernel/-bios: load it; their console is COM1 on this terminal. */
+static void boot_setup(void)
 {
-    signal(SIGXFSZ, SIG_IGN);   /* over a file-size limit: the write fails (EFBIG) and -werror decides */
-    int rc = opts_parse(&argc, &argv, &kvm_plat);   /* -config, every option, -profile's checks */
-    if (rc >= 0) return rc;
-    const char *hda = vm_opts.hda, *fda = vm_opts.fda, *iso = vm_opts.cdrom, *kernel = vm_opts.kernel;
-    const char *initrd = vm_opts.initrd, *append = vm_opts.append, *bios = vm_opts.bios, *tools_iso = vm_opts.tools_iso;
-    int ram_given = vm_opts.ram_given;
-    if (kernel) { linux_setup(kernel, initrd, append, ram_given); g_serial = 1; com1_tx = serial_tx; }
-    if (bios) { fw_load(bios); g_serial = 1; com1_tx = serial_tx; }   /* firmware console: serial for now */
+    if (vm_opts.kernel) {
+        linux_setup(vm_opts.kernel, vm_opts.initrd, vm_opts.append, vm_opts.ram_given);
+        g_serial = 1; com1_tx = serial_tx;
+    }
+    if (vm_opts.bios) { fw_load(vm_opts.bios); g_serial = 1; com1_tx = serial_tx; }   /* firmware console: serial for now */
     if (ram_size < (2u << 20)) die("-m must be at least 2 MB");
+}
+
+static void kvm_open(void)
+{
     kvm_fd = open("/dev/kvm", O_RDWR | O_CLOEXEC);
     if (kvm_fd < 0) die("open /dev/kvm: %s\n(needs KVM enabled and read/write access, e.g. membership of the kvm group)",
                         strerror(errno));
     if (ioctl(kvm_fd, KVM_GET_API_VERSION, 0) != 12) die("unexpected KVM API version");
+}
 
+/* Window or terminal, and how long to run. */
+static void display_setup(void)
+{
     /* a window: when asked for, or by default when there is a desktop to put
      * it on and nothing is scripted (-kernel has no screen: serial only) */
     g_sdl = display ? !strcmp(display, "sdl")
-                    : !batch && !kernel && ((getenv("DISPLAY") && *getenv("DISPLAY")) ||
-                                            (getenv("WAYLAND_DISPLAY") && *getenv("WAYLAND_DISPLAY")));
+                    : !batch && !vm_opts.kernel && ((getenv("DISPLAY") && *getenv("DISPLAY")) ||
+                                                    (getenv("WAYLAND_DISPLAY") && *getenv("WAYLAND_DISPLAY")));
 #ifdef HAVE_SDL2
     if (g_sdl && !sdl_open()) {
         if (display) die("-display sdl: cannot open a window");
@@ -1698,23 +1706,22 @@ int main(int argc, char **argv)
     g_hold = (ctl_cfg.on || g_sdl) && !batch && !g_interactive;   /* run until stopped */
     vm_crash_policy(ctl_cfg.on || g_sdl);   /* -on-crash default: stop when the control port or a window can look */
     if (g_sdl && !batch && !g_serial) fprintf(stderr, "vslop: running in a window; close it to quit\n");
+}
 
+static void guest_ram_alloc(void)
+{
     ram = mmap(NULL, ram_size + ram_high + fw_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);   /* guest-ram-setup */
     if (ram == MAP_FAILED) die("cannot allocate %llu MB of guest RAM", (unsigned long long)((ram_size + ram_high) >> 20));   /* guest-ram-setup */
     fw_mem = fw_size ? ram + ram_size + ram_high : NULL;   /* guest-ram-setup */
+}
 
-    if (hda) { if (!disk_open(&hd, hda, 1, 512)) die("cannot open %s", hda); hd_geom(&hd); }
-    disk_guard_start();   /* -disk-reserve: a note if the drive is already below it */
-    if (fda) { if (!disk_open(&fd_user, fda, 1, 512)) die("cannot open %s", fda); fd_geom(&fd_user); }
-    if (iso) { if (!disk_open(&cd, iso, 0, 2048)) die("cannot open %s", iso); }
-    if (tools_iso && !disk_open(&tools_cd, tools_iso, 0, 2048))
-        die("cannot open the guest tools disc %s (build it with tools/make_guest_tools.py, or give -guest-tools FILE)", tools_iso);
-    if (vdi_snapshot && !vdi_snapshot_used) die("-vbox-snapshot needs the VM's .vbox file as the disk (-hda MyVM.vbox)");
-
+/* The devices, after the sandbox's path list (core/sandbox.h): the Landlock
+ * rules are made before the first thread (the TPM's worker starts in
+ * legacy_devices_register()). */
+static void devices_setup(void)
+{
     debugcon_register();
-    agent_setup(tools_iso != NULL);
-    /* -sandbox (core/sandbox.h): the Landlock rules are made before the
-     * first thread (the TPM's worker starts in legacy_devices_register()) */
+    agent_setup(vm_opts.tools_iso != NULL);
     if (g_sdl) g_sandbox_lite = "SDL window";
     if (g_sandbox) {
         char d[1024];
@@ -1724,7 +1731,12 @@ int main(int argc, char **argv)
     }
     host_sandbox_prepare();
     legacy_devices_register();
+}
 
+/* Signals, the device lock, CPU 0's wake-up timer; then the control port
+ * and COM1's listener. */
+static void threads_setup(void)
+{
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = on_alarm;  /* no SA_RESTART: the point is to interrupt KVM_RUN */
@@ -1742,17 +1754,73 @@ int main(int argc, char **argv)
     main_th = pthread_self();
     ctl_start();    /* -control */
     stcp_start();   /* -serial tcp: */
+}
 
-    if (g_interactive) term_raw();
+static void sandbox_apply(void)
+{
     if (g_sandbox) {   /* the local sockets' folder: removed at exit, by this thread (atexit) only */
         char d[1024];
         for (int i = 0; host_local_path(i); i++) { sandbox_parent(host_local_path(i), d, sizeof d); sandbox_add(d, SBX_SOCKDIR); }
     }
     host_sandbox_apply();
-    LOCK();
-    machine_reset();
-    t_start = t_change = host_ns();
+}
 
+/* KVM_EXIT_HLT: halted with interrupts off and nothing to wait for ends the
+ * run; else sleep until the next timer interrupt is due or input arrives. */
+static void cpu0_halt(const struct kvm_run *k)
+{
+    /* Halted with interrupts off: nothing can ever wake this guest. */
+    if (!k->if_flag && (!g_interactive || g_serial) && !g_hold) { g_dead_halt = 1; ATOM_XCHG(&g_quit, 1); return; }
+    /* Sleep until the next timer interrupt is due or input arrives
+     * (interactive), at most 10 ms. Halted with interrupts off
+     * (interactive only): nothing will come, just keep the
+     * terminal responsive. */
+    uint64_t now = host_ns(), at = k->if_flag ? timer_next_at() : 0, ns = 10000000;
+    if (k->if_flag && pic_pending()) return;
+    if (at && at <= now) return;
+    if (at && at - now < ns) ns = at - now;
+    struct timespec ts = { 0, (long)ns };
+    struct pollfd p = { STDIN_FILENO, POLLIN, 0 };
+    UNLOCK();   /* as in KVM_RUN: other threads (CPUs, the NAT's sender) may use the devices */
+    ppoll(&p, g_interactive ? 1 : 0, &ts, NULL);
+    LOCK();
+}
+
+/* One exit of CPU 0's KVM_RUN (the device lock held). */
+static void cpu0_exit(struct kvm_run *k)
+{
+    switch (k->exit_reason) {
+    case KVM_EXIT_IO: handle_io(); break;
+    case KVM_EXIT_HLT: cpu0_halt(k); break;
+    case KVM_EXIT_IRQ_WINDOW_OPEN: case KVM_EXIT_INTR: break;
+    case KVM_EXIT_IOAPIC_EOI: ioapic_eoi(k->eoi.vector); break;
+    case KVM_EXIT_DEBUG: kvm_debug_exit(vcpu_fd, 0, k); break;
+    case KVM_EXIT_MMIO: {   /* KVM has decoded the instruction; data is little-endian */
+        int n = (int)k->mmio.len;
+        uint64_t v = 0;
+        if (k->mmio.is_write) { memcpy(&v, k->mmio.data, (size_t)n); mmio_write(k->mmio.phys_addr, n, v); }
+        else { v = mmio_read(k->mmio.phys_addr, n); memcpy(k->mmio.data, &v, (size_t)n); }
+        break; }
+    /* SECURITY.md SEC-009: reset instead of exiting the process - a
+     * triple fault resets a real PC, and g_reset is checked at the top of
+     * cpu0_loop(), so this is a same-thread reset request, not a new
+     * synchronization path. */
+    case KVM_EXIT_SHUTDOWN: ATOM_XCHG(&g_reset, 1); break;
+    case KVM_EXIT_FAIL_ENTRY:
+        crash("KVM entry failed, hardware reason 0x%llX",
+              (unsigned long long)k->fail_entry.hardware_entry_failure_reason);
+        break;
+    case KVM_EXIT_INTERNAL_ERROR:   /* e.g. an instruction KVM cannot emulate on a device's memory */
+        crash("KVM internal error, suberror %u%s", k->internal.suberror,
+              k->internal.suberror == KVM_INTERNAL_ERROR_EMULATION ? " (instruction emulation failed)" : "");
+        break;
+    default: crash("Unhandled KVM exit reason %u", k->exit_reason);
+    }
+}
+
+/* CPU 0 on the main thread, until the run ends (the device lock held). */
+static void cpu0_loop(void)
+{
     while (!g_quit) {
         host_poll();
         ctl_cpu0_point(host_poll);   /* control port: requests; stay here while paused */
@@ -1782,53 +1850,14 @@ int main(int argc, char **argv)
             crash("Unhandled KVM exit reason %u (simulated: VSLOP_DEBUG=crashtest)", k->exit_reason);
             continue;
         }
-        switch (k->exit_reason) {
-        case KVM_EXIT_IO: handle_io(); break;
-        case KVM_EXIT_HLT:
-            /* Halted with interrupts off: nothing can ever wake this guest. */
-            if (!k->if_flag && (!g_interactive || g_serial) && !g_hold) { g_dead_halt = 1; ATOM_XCHG(&g_quit, 1); break; }
-            {
-                /* Sleep until the next timer interrupt is due or input arrives
-                 * (interactive), at most 10 ms. Halted with interrupts off
-                 * (interactive only): nothing will come, just keep the
-                 * terminal responsive. */
-                uint64_t now = host_ns(), at = k->if_flag ? timer_next_at() : 0, ns = 10000000;
-                if (k->if_flag && pic_pending()) break;
-                if (at && at <= now) break;
-                if (at && at - now < ns) ns = at - now;
-                struct timespec ts = { 0, (long)ns };
-                struct pollfd p = { STDIN_FILENO, POLLIN, 0 };
-                UNLOCK();   /* as in KVM_RUN: other threads (CPUs, the NAT's sender) may use the devices */
-                ppoll(&p, g_interactive ? 1 : 0, &ts, NULL);
-                LOCK();
-            }
-            break;
-        case KVM_EXIT_IRQ_WINDOW_OPEN: case KVM_EXIT_INTR: break;
-        case KVM_EXIT_IOAPIC_EOI: ioapic_eoi(k->eoi.vector); break;
-        case KVM_EXIT_DEBUG: kvm_debug_exit(vcpu_fd, 0, k); break;
-        case KVM_EXIT_MMIO: {   /* KVM has decoded the instruction; data is little-endian */
-            int n = (int)k->mmio.len;
-            uint64_t v = 0;
-            if (k->mmio.is_write) { memcpy(&v, k->mmio.data, (size_t)n); mmio_write(k->mmio.phys_addr, n, v); }
-            else { v = mmio_read(k->mmio.phys_addr, n); memcpy(k->mmio.data, &v, (size_t)n); }
-            break; }
-        /* SECURITY.md SEC-009: reset instead of exiting the process - a
-         * triple fault resets a real PC, and g_reset is already checked at
-         * the top of this same loop (line above), so this is a same-thread,
-         * same-iteration reset request, not a new synchronization path. */
-        case KVM_EXIT_SHUTDOWN: ATOM_XCHG(&g_reset, 1); break;
-        case KVM_EXIT_FAIL_ENTRY:
-            crash("KVM entry failed, hardware reason 0x%llX",
-                  (unsigned long long)k->fail_entry.hardware_entry_failure_reason);
-            break;
-        case KVM_EXIT_INTERNAL_ERROR:   /* e.g. an instruction KVM cannot emulate on a device's memory */
-            crash("KVM internal error, suberror %u%s", k->internal.suberror,
-                  k->internal.suberror == KVM_INTERNAL_ERROR_EMULATION ? " (instruction emulation failed)" : "");
-            break;
-        default: crash("Unhandled KVM exit reason %u", k->exit_reason);
-        }
+        cpu0_exit(k);
     }
+}
 
+/* After the run: save what must be saved, say why it ended and how the
+ * script fared; the exit code. */
+static int run_end(void)
+{
     machine_save_state();   /* -bios-vars: persist the firmware's NVRAM, if asked to */
     term_restore();
 #ifdef HAVE_SDL2
@@ -1862,4 +1891,26 @@ int main(int argc, char **argv)
     int found = screen_has(g_expect);
     printf("%s: %s\n", found ? "PASS" : "FAIL", g_expect);
     return END(found ? 0 : 1);
+#undef END
+}
+
+int main(int argc, char **argv)
+{
+    signal(SIGXFSZ, SIG_IGN);   /* over a file-size limit: the write fails (EFBIG) and -werror decides */
+    int rc = opts_parse(&argc, &argv, &kvm_plat);   /* -config, every option, -profile's checks */
+    if (rc >= 0) return rc;
+    boot_setup();
+    kvm_open();
+    display_setup();
+    guest_ram_alloc();
+    machine_open_disks();
+    devices_setup();
+    threads_setup();
+    if (g_interactive) term_raw();
+    sandbox_apply();
+    LOCK();
+    machine_reset();
+    t_start = t_change = host_ns();
+    cpu0_loop();
+    return run_end();
 }

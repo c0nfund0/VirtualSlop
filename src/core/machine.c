@@ -2,6 +2,9 @@
 /* machine.c - see machine.h. */
 #include "core/machine.h"
 #include "core/vm_crash.h"
+#include "core/options.h"
+#include "disk/disk_guard.h"
+#include "disk/disk_vdi.h"
 #include "core/guest_mem.h"
 #include "dev/pic_pit.h"
 #include "dev/cmos.h"
@@ -35,6 +38,18 @@
 #include "dev/dev_fw.h"
 #include "core/linux_boot.h"
 #include "dev/fseg_layout.h"
+void machine_open_disks(void)
+{
+    const VmOpts *o = &vm_opts;
+    if (o->hda) { if (!disk_open(&hd, o->hda, 1, 512)) die("cannot open %s", o->hda); hd_geom(&hd); }
+    disk_guard_start();   /* -disk-reserve: a note if the drive is already below it */
+    if (o->fda) { if (!disk_open(&fd_user, o->fda, 1, 512)) die("cannot open %s", o->fda); fd_geom(&fd_user); }
+    if (o->cdrom) { if (!disk_open(&cd, o->cdrom, 0, 2048)) die("cannot open %s", o->cdrom); }
+    if (o->tools_iso && !disk_open(&tools_cd, o->tools_iso, 0, 2048))
+        die("cannot open the guest tools disc %s (build it with tools/make_guest_tools.py, or give -guest-tools FILE)", o->tools_iso);
+    if (vdi_snapshot && !vdi_snapshot_used) die("-vbox-snapshot needs the VM's .vbox file as the disk (-hda MyVM.vbox)");
+}
+
                   /* -usb: xHCI controller with a USB tablet and keyboard */
 void legacy_devices_register(void)
 {

@@ -3235,13 +3235,13 @@ static void serial_console(void)
  * framebuffer and also writes to COM1) */
 static DWORD WINAPI serial_thread(LPVOID p) { (void)p; serial_console(); return 0; }
 
-static int vslop_main(int argc, char **argv)
+/* vslop_main()'s steps, in order. */
+
+/* After the options: what they decide together; -kernel/-bios loaded, their
+ * console is COM1 on this console. */
+static void boot_setup(void)
 {
-    int done = opts_parse(&argc, &argv, &win_plat);   /* -config, every option, -profile's checks */
-    if (done >= 0) return done;
-    const char *hda = vm_opts.hda, *fda = vm_opts.fda, *iso = vm_opts.cdrom, *kernel = vm_opts.kernel;
-    const char *initrd = vm_opts.initrd, *append = vm_opts.append, *bios = vm_opts.bios, *tools_iso = vm_opts.tools_iso;
-    int ram_given = vm_opts.ram_given;
+    const char *kernel = vm_opts.kernel, *bios = vm_opts.bios;
     if (svc.on) g_headless = 1;
     /* -on-crash default: stop when something can look at the stopped
      * machine - the control port, a window (not -kernel alone), -attach,
@@ -3253,50 +3253,57 @@ static int vslop_main(int argc, char **argv)
         con_in = GetStdHandle(STD_INPUT_HANDLE);
         con_out = GetStdHandle(STD_OUTPUT_HANDLE);
         com1_tx = serial_tx;
-        if (kernel) linux_setup(kernel, initrd, append, ram_given);
+        if (kernel) linux_setup(kernel, vm_opts.initrd, vm_opts.append, vm_opts.ram_given);
     }
     if (ram_size < (2u << 20)) die("-m must be at least 2 MB");
+}
 
+static void whp_check(void)
+{
     WHV_CAPABILITY cap;
     memset(&cap, 0, sizeof cap);
     if (FAILED(WHvGetCapability(WHvCapabilityCodeHypervisorPresent, &cap, sizeof cap, NULL)) ||
         !cap.HypervisorPresent)
         die("Windows Hypervisor Platform is not available.\n"
             "Turn on 'Windows Hypervisor Platform' in Windows Features, then reboot.");
+}
 
+/* The locks, CPU 0's event, guest RAM. */
+static void host_setup(void)
+{
     InitializeCriticalSection(&g_lock);
     InitializeCriticalSection(&hv_map_lock);
     g_evt = CreateEventA(NULL, FALSE, FALSE, NULL);
     ram = (uint8_t *)VirtualAlloc(NULL, (SIZE_T)(ram_size + ram_high + fw_size), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);   /* guest-ram-setup */
     if (!ram) die("cannot allocate %llu MB of guest RAM", (unsigned long long)((ram_size + ram_high) >> 20));   /* guest-ram-setup */
     fw_mem = fw_size ? ram + ram_size + ram_high : NULL;   /* guest-ram-setup */
+}
 
-    if (hda) { if (!disk_open(&hd, hda, 1, 512)) die("cannot open %s", hda); hd_geom(&hd); }
-    disk_guard_start();   /* -disk-reserve: a note if the drive is already below it */
-    if (fda) { if (!disk_open(&fd_user, fda, 1, 512)) die("cannot open %s", fda); fd_geom(&fd_user); }
-    if (iso) { if (!disk_open(&cd, iso, 0, 2048)) die("cannot open %s", iso); }
-    if (tools_iso && !disk_open(&tools_cd, tools_iso, 0, 2048))
-        die("cannot open the guest tools disc %s (build it with tools/make_guest_tools.py, or give -guest-tools FILE)", tools_iso);
-    if (vdi_snapshot && !vdi_snapshot_used) die("-vbox-snapshot needs the VM's .vbox file as the disk (-hda MyVM.vbox)");
-
+/* The devices, the control port and COM1's listener, then the sandbox. */
+static void devices_setup(void)
+{
     debugcon_register();   /* optional modules register themselves here */
-    agent_setup(tools_iso != NULL);
+    agent_setup(vm_opts.tools_iso != NULL);
     legacy_devices_register();
     cp_init();
     host_pipe_owner = att.owner;   /* -attach-owner: whose pipes (-control/-serial pipe:) these are */
     ctl_start();    /* -control */
     stcp_start();   /* -serial tcp:/pipe: (after -kernel/-bios pointed COM1 at the console) */
     host_sandbox_apply();   /* -sandbox: before the first partition (machine_reset()) is made */
+}
 
-    if (g_headless) headless_run(bios != NULL);
-    att_start();   /* -attach with a window too: the manager's Open screen, and its Shut down */
-    if (g_serial && !bios) {   /* -kernel alone: no window */
-        machine_reset();
-        CreateThread(NULL, 0, vcpu_thread, NULL, 0, NULL);
-        CreateThread(NULL, 0, timer_thread, NULL, 0, NULL);
-        serial_console();
-    }
+/* The machine's first partition and its threads (CPU 0, the timer). */
+static void cpus_start(void)
+{
+    machine_reset();
+    CreateThread(NULL, 0, vcpu_thread, NULL, 0, NULL);
+    CreateThread(NULL, 0, timer_thread, NULL, 0, NULL);
+}
 
+/* The window: its class, title-bar menu, the agent's clipboard and drops,
+ * the close dialog, the frame timer. */
+static void window_create(void)
+{
     WNDCLASSA wc;
     memset(&wc, 0, sizeof wc);
     wc.lpfnWndProc = wndproc;
@@ -3327,11 +3334,27 @@ static int vslop_main(int argc, char **argv)
     closewin_init(g_hwnd, g_close, &close_ops);
     win_title(g_hwnd);
     SetTimer(g_hwnd, 1, 33, NULL);
-    if (bios) CreateThread(NULL, 0, serial_thread, NULL, 0, NULL);
+}
 
-    machine_reset();
-    CreateThread(NULL, 0, vcpu_thread, NULL, 0, NULL);
-    CreateThread(NULL, 0, timer_thread, NULL, 0, NULL);
+static int vslop_main(int argc, char **argv)
+{
+    int done = opts_parse(&argc, &argv, &win_plat);   /* -config, every option, -profile's checks */
+    if (done >= 0) return done;
+    boot_setup();
+    whp_check();
+    host_setup();
+    machine_open_disks();
+    devices_setup();
+
+    if (g_headless) headless_run(vm_opts.bios != NULL);   /* does not return */
+    att_start();   /* -attach with a window too: the manager's Open screen, and its Shut down */
+    if (g_serial && !vm_opts.bios) {   /* -kernel alone: no window */
+        cpus_start();
+        serial_console();   /* does not return */
+    }
+    window_create();
+    if (vm_opts.bios) CreateThread(NULL, 0, serial_thread, NULL, 0, NULL);
+    cpus_start();
 
     MSG msg;
     while (GetMessageA(&msg, NULL, 0, 0) > 0) {
