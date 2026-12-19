@@ -516,8 +516,8 @@ window.VSLOP_STATUS = {
           note: "Done in Stage 4b: Ubuntu's non-SMM `OVMF_CODE_4M.fd` with `OVMF_VARS_4M.ms.fd` (Microsoft's keys) through `-bios-vars-from`; `tools/build_ovmf.sh` builds an equivalent from a pinned EDK2 release. Run on WHP 2026-12-19 (Ubuntu live, Windows 11)." }
       ],
       tests: [
-        { text: "Linux installer completes onto a disk", status: "not-run", note: "Ubuntu 24.04 has run live on WHP (SATA and virtio-blk, mkfs and files on a scratch disk), not installed." },
-        { text: "Windows 10 installer runs", status: "not-run", note: "Windows 10 not tried; Windows 11 23H2's installer runs and installs on WHP (Stage 4b, 2026-12-17)." }
+        { text: "Linux installer completes onto a disk", status: "passed", note: "Windows (owner, reported 2026-12-19): a Linux installer completed onto a vslop disk on WHP." },
+        { text: "Windows 10 installer runs", status: "passed", note: "Windows (owner, reported 2026-12-19): the Windows 10 installer runs on WHP; Windows 11 23H2 installs and runs too (Stage 4b, 2026-12-17)." }
       ]
     },
     {
@@ -629,7 +629,7 @@ window.VSLOP_STATUS = {
     {
       id: "S", title: "Security hardening: safe enough for hostile guests",
       status: "in-progress",
-      why: "Partly done: three reviews, fuzzing in CI and an always-on process sandbox. Left: a stronger Windows sandbox (AppContainer), isolated networking with packet capture, throw-away disks, a written threat model for hostile guests.",
+      why: "Partly done: four reviews (the latest an independent audit, docs/audit.html), fuzzing in CI and an always-on process sandbox. Left: a stronger Windows sandbox (AppContainer), isolated networking with packet capture, throw-away disks, a written threat model for hostile guests.",
       summary: "Make vslop fit to run malware: the hypervisor isolates CPU and memory, but vslop's device models read guest-controlled data. The first review (SECURITY.md, 2026-12-16) found 13 issues, two of them VM escapes (now fixed); expect more.",
       note: "Owner's request (2026-12-15). Until this is done, run hostile guests only inside a disposable environment (a dedicated machine, or a Hyper-V VM with nested virtualization and no shared folders).",
       items: [
@@ -637,7 +637,7 @@ window.VSLOP_STATUS = {
           why: "Running: 25 targets in CI on every push and nightly, green on 2026-12-19. It never ends by design: each new guest-facing device gets its own target (VNC and sound did on 2026-12-19).",
           note: "libFuzzer with ASan + UBSan, `tests/fuzz/` (make fuzz). In CI since 2026-12-18 (`.github/workflows/fuzz.yml`): 25 targets, 60 s each on every push, 5 minutes each every night; a crash uploads its input. The saved reproducers and seeds also run in `make test` (`tests/test_fuzz_repro.sh`). Fuzzing needs no hypervisor, so this is never a Windows run." },
         { id: "S.review", title: "Security review of guest-controlled lengths, indexes and addresses; one checked guest-memory accessor for all devices", status: "in-progress",
-          why: "Three reviews done; 12 of the first review's 13 findings and all 9 of the third's are fixed. Left: the rest of SEC-013 (hardening notes), and each new guest-facing feature gets its own review section in SECURITY.md.",
+          why: "Four reviews done, the latest an independent audit of 0.2.0 (docs/audit.html): 24 of its 25 findings fixed for 0.2.1, each with a regression test. Left: release signing (AUD-06), SEC-013's TPM write limit, and the audit's lessons as automatic checks (docs/audit/0.2.0/11_lessons.md).",
           note: "First review done: SECURITY.md, 2 Critical, 4 Medium, 6 Low, 1 Info. Fixed (12 of 13): SEC-001 (BIOS INT 13h) and SEC-002 (fw_cfg DMA), both host memory writes, SEC-003 (IDE crash), SEC-004 (xHCI endless loop), SEC-005 (AHCI PRD table double fetch), SEC-006 (device lock held across long waits; last part 2026-12-19), SEC-007 (IDE bus-master shift UB), SEC-008 (disk LBA range wrap), SEC-009 (guest-triggerable die(): since 2026-12-19 the machine stops as crashed and the control port and window stay up; run on KVM and WHP), SEC-010 (terminal escapes), SEC-011 (host closed to the guest by default) and SEC-012 (VDI header validation); SEC-013 partly. A second independent review's four new items (NEW-1 to NEW-4) are addressed too. Third review (2026-12-18): the 2026-12-17 additions and the host-side tools (R3-1 to R3-9, all fixed by 2026-12-19). Later features each have a section in SECURITY.md (virtio-blk, the secure profile, the sandbox, sound, recording, VNC, 2026-12-19). The shared accessor is written: src/core/guest_mem.h is the only code that turns guest addresses into host pointers, and `make test` fails if any other file touches guest RAM directly (2026-12-16)." },
         { id: "S.net", title: "Network modes: none, internet without host loopback, isolated with fake DNS/HTTP; packet capture", status: "in-progress",
           why: "Done: no host access by default and an internet-only mode. Not written: the isolated mode with fake DNS/HTTP and packet capture; `restrict=internet` has not run on Windows.",
