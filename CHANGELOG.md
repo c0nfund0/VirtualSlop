@@ -285,6 +285,16 @@ build attestation, docs/RELEASING.md "Checking downloaded files").
   Same protocol: older clients work unchanged.
 
 ### Changed
+- CI tests each change in full once instead of on every push of every
+  branch (owner, 2026-12-19; docs/CI_RUNNER.md): a pull request into
+  `bootstrap` runs the builds and the tests that cover its files
+  (`tools/test_changed.py --ci-plan`; the whole suite when it touches the
+  files everything is built on, or the CI itself) and fuzzes only its
+  changed targets; a merge into `bootstrap` runs the builds and a smoke
+  test; the whole suite runs nightly when `bootstrap` moved, and a release
+  runs it on its commit before it makes the tag or builds anything. Pushes to other
+  branches run nothing. The nightly fuzzing now includes the `snaptree`
+  and `usbip` targets, which were missing from its list.
 - vslop-manager is titled **VirtualSlop VM Manager** (window, dialogs,
   file description); the program files keep their names.
 - **Licence: GPL-3.0-or-later** (owner, 2026-12-19; was GPL-2.0-or-later).
