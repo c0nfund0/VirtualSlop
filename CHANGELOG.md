@@ -12,6 +12,27 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-19
+
+Security release: fixes for 24 of the 25 findings of the independent 0.2.0
+audit (docs/audit/0.2.0/, website: docs/audit.html) and two from the CodeQL
+triage, each with a regression test. Open: AUD-06, release signing (the
+Windows programs are not yet Authenticode-signed; check SHA256SUMS and the
+build attestation, docs/RELEASING.md "Checking downloaded files").
+
+### Changed
+- Development: every change now reaches `bootstrap` through a pull
+  request that the owner merges, with signed commits and the CI and
+  CodeQL checks required (docs/AGENT_HANDOFF.md "Branches and pull
+  requests"). A new CI job, the CodeQL gate, fails on any open Critical or
+  High code-scanning alert, and a release checks the same before it tags
+  (`tools/codeql_gate.sh`).
+- The agent instructions were rewritten with security rules first
+  (AGENTS.md, docs/CODING.md section 2, docs/REVIEW_PLAN.md section 0),
+  from the audit's lessons (docs/audit/0.2.0/11_lessons.md).
+- The website has an Audit page (docs/audit.html) with every finding and
+  its state.
+
 ### Security
 - vslop-agent (Linux guest): the `--clip file:` backend creates its
   clipboard file 0600 and new (no link followed, no file someone else
@@ -248,6 +269,16 @@ moves those lines under a new version heading (docs/RELEASING.md).
   Same protocol: older clients work unchanged.
 
 ### Changed
+- CI tests each change in full once instead of on every push of every
+  branch (owner, 2026-12-19; docs/CI_RUNNER.md): a pull request into
+  `bootstrap` runs the builds and the tests that cover its files
+  (`tools/test_changed.py --ci-plan`; the whole suite when it touches the
+  files everything is built on, or the CI itself) and fuzzes only its
+  changed targets; a merge into `bootstrap` runs the builds and a smoke
+  test; the whole suite runs nightly when `bootstrap` moved, and a release
+  runs it on its commit before it makes the tag or builds anything. Pushes to other
+  branches run nothing. The nightly fuzzing now includes the `snaptree`
+  and `usbip` targets, which were missing from its list.
 - vslop-manager is titled **VirtualSlop VM Manager** (window, dialogs,
   file description); the program files keep their names.
 - **Licence: GPL-3.0-or-later** (owner, 2026-12-19; was GPL-2.0-or-later).
@@ -441,6 +472,7 @@ date is the day of the version number; the tag is made by the owner
   through `src/core/guest_mem.h`. vslop is not a security boundary yet:
   see the warning at the top of README.md.
 
-[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/c0nfund0/VirtualSlop/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.2.0
 [0.1.0]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.1.0

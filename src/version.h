@@ -10,7 +10,7 @@
 #ifndef VSLOP_VERSION_H
 #define VSLOP_VERSION_H
 
-#define VSLOP_VERSION_NUM "0.2.0"
+#define VSLOP_VERSION_NUM "0.2.1"
 
 #ifdef VSLOP_BUILD_INFO
 #include "vslop_build.h"

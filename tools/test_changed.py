@@ -44,13 +44,26 @@ Escalation:
   FULL   (the whole `make test`): FULL_PATTERNS below - the files every
          module and test is built on.
   BROAD  (the SMOKE set + whatever the data selects): BROAD_PATTERNS.
-  docs   (*.md, docs/, licences, .github/): nothing; there is no docs check.
+  docs   (*.md, docs/, licences, .github/): nothing; there is no docs check
+         (a .github/ file a test's `# covers:` names runs that test: the
+         workflows, linted by tests/test_release_tool.sh).
   a src/ file no test names: SMOKE, and it says so.
   anything else no test names: nothing, listed as uncovered.
 
 Tests kept out of `make test` (tests/test_*.sh not in its recipe:
 test_net.sh, test_iso_boot.sh, test_virtiofs_linux.sh) are listed when
 they cover a change; --extra (make EXTRA=1) runs them too.
+
+--ci-plan (CI's pull requests, .github/workflows/linux-tests.yml and
+fuzz.yml; docs/CI_RUNNER.md) prints the plan as JSON instead of running:
+  mode     "full" when the selection is the whole suite, or a file in
+           CI_FULL_PATTERNS changed (the CI workflow, the selector and
+           the sharder themselves); else "selected"
+  tests    the commands to run (selected: the selection plus the covering
+           tests kept out of make test; test_net.sh with both cards)
+  windows  the tests whose Windows programs CI's windows-native job runs
+  fuzz     the libFuzzer targets of tests/fuzz/build.sh to run (all for
+           "full", for a changed harness script or fuzz.yml)
 """
 import argparse
 import fnmatch
@@ -81,6 +94,12 @@ SMOKE = [
 ]
 DOC_PATTERNS = ["*.md", "docs/*", "LICENSE*", "COPYING*", ".github/*", ".gitignore"]
 FUZZ_SCRIPT = "./tests/test_fuzz_repro.sh"
+# --ci-plan: files whose change runs CI's whole suite (they decide what CI
+# runs), files whose change runs every libFuzzer target, and the tests that
+# build the programs CI's windows-native job runs on a real Windows.
+CI_FULL_PATTERNS = [".github/workflows/linux-tests.yml", "tools/test_changed.py", "tools/test_shard.py"]
+CI_FUZZ_ALL = [".github/workflows/fuzz.yml", "tests/fuzz/build.sh", "tests/fuzz/standalone_main.c"]
+WINDOWS_NATIVE = ["test_config", "test_virtiofs", "test_tpm", "test_attach", "test_close", "test_manager"]
 GUEST_FILES = ["src/vslop_kvm.c", "src/host/host_posix.c", "src/host/sandbox_posix.c"]
 HOST_VARS = {
     "HOST_POSIX": ["src/host/host_posix.c", "src/host/sandbox_posix.c", "src/host/host_fs_posix.c"],
@@ -309,7 +328,9 @@ def select(files):
             where[cmd].append(why)
 
     for f in files:
-        if matches(f, DOC_PATTERNS):
+        # docs run nothing; a .github/ file a test names by `# covers:` (the
+        # workflows: actionlint in test_release_tool.sh) runs that test
+        if matches(f, DOC_PATTERNS) and not (f.startswith(".github/") and any(t.covers(f) for t in tests)):
             docs.append(f)
             continue
         if matches(f, FULL_PATTERNS):
@@ -357,6 +378,33 @@ def select(files):
                 uncovered=uncovered, full=full)
 
 
+def ci_plan(files):
+    """--ci-plan: what CI runs for a pull request changing FILES (a dict)."""
+    sel = select(files)
+    full = sel["full"] or any(matches(f, CI_FULL_PATTERNS) for f in files)
+    if full:
+        tests = suite()
+    else:
+        tests = [c for c, _ in sel["run"]] + [c for c, _ in sel["extra"]]
+        if "./tests/test_net.sh" in tests:
+            tests.append("NET_MODEL=virtio ./tests/test_net.sh")
+    names = {os.path.basename(script_of(c) or "")[:-3] for c in tests}
+    m = re.search(r'^ALL="([^"]*)"', read("tests/fuzz/build.sh"), re.M)
+    every = m.group(1).split() if m else []
+    fuzz = set()
+    for c in tests:
+        w = c.split()
+        if w[0] == FUZZ_SCRIPT:
+            fuzz |= set(w[1:]) if len(w) > 1 else set(every)
+    if full or any(matches(f, CI_FUZZ_ALL) for f in files):
+        fuzz = set(every)
+    if "ahci" in fuzz or "tests/fuzz/race_ahci.c" in files:
+        fuzz.add("race_ahci")
+    return dict(mode="full" if full else "selected", files=len(files), tests=tests,
+                windows=[t for t in WINDOWS_NATIVE if full or t in names],
+                fuzz=[t for t in every if t in fuzz])
+
+
 def run_one(cmd):
     """Run one test command; returns (ok, skip line or None)."""
     print("\n=== %s" % cmd, flush=True)
@@ -379,6 +427,7 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="show the selection, run nothing")
     ap.add_argument("--list", action="store_true", help="with --dry-run: only the commands, one a line")
     ap.add_argument("--extra", action="store_true", help="also run the tests kept out of make test")
+    ap.add_argument("--ci-plan", action="store_true", help="print CI's plan for the change as JSON, run nothing")
     a = ap.parse_args()
 
     if a.files is not None:
@@ -386,6 +435,10 @@ def main():
     else:
         mb, files = changed_files(a.base)
         where = "%s (merge-base with %s) + working tree" % (mb[:10], a.base or "origin/bootstrap")
+    if a.ci_plan:
+        import json
+        print(json.dumps(ci_plan(files)))
+        return 0
     sel = select(files)
     cmds = [c for c, _ in sel["run"]]
     if a.extra:
