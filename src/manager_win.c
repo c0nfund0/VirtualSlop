@@ -60,6 +60,7 @@
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "bcrypt.lib")
 #pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "winhttp.lib")
 #endif
 
 #ifndef WM_DPICHANGED
@@ -374,6 +375,7 @@ static int selected(void)
 }
 static int browse_file(HWND owner, int id, const wchar_t *filter, int save);
 #include "manager_ui_win.h"   /* icons, toolbar, details pane, the settings pages */
+#include "manager_update.h"   /* the update check, Preferences > Updates */
 static void update_buttons(void)
 {
     int i = selected();
@@ -1782,8 +1784,13 @@ static INT_PTR CALLBACK prefs_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         set_text8(d, IDC_LIBRARY, g_set.library);
         set_text8(d, IDC_OVMF, g_set.ovmf);
         set_text8(d, IDC_OVMF_HELP, ovmf_help);
+        upd_prefs_init(d);
         return TRUE;
+    case WM_DESTROY:
+        if (g_upd_prefs == d) g_upd_prefs = NULL;
+        break;
     case WM_COMMAND:
+        if (upd_prefs_command(d, w)) return TRUE;
         switch (LOWORD(w)) {
         case IDC_LIB_BROWSE: browse_folder(d, IDC_LIBRARY, L"The folder for your VMs"); return TRUE;
         case IDC_OVMF_BROWSE: browse_file(d, IDC_OVMF, L"Firmware (*.fd)\0*.fd\0All files\0*.*\0", 0); return TRUE;
@@ -1794,10 +1801,11 @@ static INT_PTR CALLBACK prefs_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             if (!s.library[0] || !mgr_value_ok(s.library) || !mgr_value_ok(s.ovmf)) { ask(d, MB_OK | MB_ICONWARNING, "Choose a library folder."); return TRUE; }
             g_set = s;
             if (!settings_save()) ask(d, MB_OK | MB_ICONWARNING, "The settings could not be saved.");
+            upd_prefs_done(d, 1);
             EndDialog(d, IDOK);
             return TRUE;
         }
-        case IDCANCEL: EndDialog(d, IDCANCEL); return TRUE;
+        case IDCANCEL: upd_prefs_done(d, 0); EndDialog(d, IDCANCEL); return TRUE;
         }
         break;
     }
@@ -2561,6 +2569,7 @@ static void do_import(void)
 
 static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 {
+    if (upd_main_msg(d, m, w, l)) return TRUE;
     switch (m) {
     case WM_INITDIALOG: {
         g_main = d;
@@ -3386,6 +3395,7 @@ static int selftest(const wchar_t *libarg)
     if (nd) { join_w(p, lib, L"new.bmp"); ST(save_bmp(nd, p), "new VM picture"); DestroyWindow(nd); }
     show_log(dir1);
     if (g_logdlg) { SetWindowPos(g_logdlg, NULL, 0, 0, 700, 300, SWP_NOZORDER | SWP_NOMOVE); join_w(p, lib, L"log.bmp"); ST(save_bmp(g_logdlg, p), "log picture"); }
+    upd_selftest(mw, lib);
     DestroyWindow(mw);
 
     if (g_st_fail) { printf("selftest: FAIL %d of %d checks\n", g_st_fail, g_st_checks); return 1; }
@@ -3452,6 +3462,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
     list_refresh(NULL);
     ShowWindow(mw, show);
     SetFocus(g_list);
+    upd_start(mw);
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
         if (g_logdlg && IsDialogMessageW(g_logdlg, &msg)) continue;

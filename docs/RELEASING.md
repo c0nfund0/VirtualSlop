@@ -1,8 +1,162 @@
 # Releasing VirtualSlop
 
-How a numbered version is made. Only the owner tags and publishes a
-release; agents prepare the commit and stop there (AGENTS.md rule 4,
-docs/CODING.md 10).
+How versions are made and published. The workflows build and upload
+everything; only the owner creates a tag (or starts the workflow that
+creates it) and presses **Publish release**. Agents prepare the release
+commit and stop there (AGENTS.md rule 4, docs/CODING.md 10).
+
+## Channels
+
+| Channel | What | How it is published | vslop-manager offers it |
+|---|---|---|---|
+| Stable | tag `vX.Y.Z` | a normal GitHub release, published by the owner after the gate below | on every channel (the default: Stable) |
+| Release candidate | tag `vX.Y.Z-rcN` | a GitHub **pre-release**, published by the owner | on "Release candidates" and "Development builds" |
+| Development build | tag `dev`, moved to each commit | the pre-release "Development build", replaced automatically after every push to `bootstrap` whose Linux tests and Windows build pass | on "Development builds" only, with a warning |
+
+Development builds are never run on WHP before they are published. GitHub's
+"latest release" is always the newest stable one (pre-releases never are).
+
+## How to make a release (owner, on the GitHub website, no git needed)
+
+1. **The release commit is on `bootstrap`** (an agent prepares it, below)
+   and its CI is green: on the repository page, the commit's check mark,
+   or Actions > "Linux tests" and "Windows build" for it.
+2. **The WHP checks** (the gate, below) pass with the `vslop-windows` and
+   `vslop-windows-mingw` artifacts of that CI run.
+3. **Start the release:** Actions > **Release** (left list) > **Run
+   workflow** (right). "Use workflow from": `bootstrap`. "Tag": `v0.2.0`
+   (or `v0.2.0-rc1` for a release candidate). "Branch or commit to tag":
+   `bootstrap`. Press the green **Run workflow**. The workflow makes the
+   tag on that commit, checks that it matches `src/version.h`, and builds.
+4. **Wait** for the run (about 40 minutes: OpenSSL and libtpms are built
+   from source). It ends with a **draft** release.
+5. **Review the draft:** Code > Releases (right column) > the draft
+   "VirtualSlop 0.2.0". Check the notes (the CHANGELOG section) and the
+   files: two Windows zips, the Linux tarball, the tools ISO, `SHA256SUMS`.
+   Edit the text if needed.
+6. **Publish:** the pencil (Edit) > **Publish release**. For a release
+   candidate leave "Set as a pre-release" ticked. Users of vslop-manager
+   on that channel see it within a day.
+
+With git instead of step 3 (the tag push starts the same workflow):
+
+    git fetch origin && git checkout origin/bootstrap
+    git tag -s v0.2.0 -m "VirtualSlop 0.2.0"     # -a if there is no signing key
+    git push origin v0.2.0
+
+Do **not** start with Releases > "Draft a new release" on the website: a
+draft made there creates its tag only when it is published, so nothing is
+built for it. If a release was published on the website with a new tag
+anyway, the tag's creation starts the workflow (GitHub sends a tag push
+event for it; not tried here yet) and the files are added to that
+published release, with a warning in the run.
+
+If a run fails after making the tag: fix the cause, then run the
+workflow again with the same tag (it builds the existing tag when it is
+on the same commit). If the commit has to change, delete the tag first
+(Code > Tags > the tag > Delete; a published release of it, too).
+
+## What the agent prepares
+
+A separate last commit on its branch, merged into `bootstrap` by the
+agent doing the merge (after the full `make test`):
+
+- `src/version.h`: `VSLOP_VERSION_NUM` the new number. A release
+  candidate has the number it leads to: `v0.2.0-rc1` is built from a
+  commit with `0.2.0`.
+- `CHANGELOG.md`: the lines under "Unreleased" moved to a new
+  `## [X.Y.Z] - YYYY-MM-DD` heading, "Unreleased" left empty, the compare
+  links at the bottom updated. (Release candidates need no heading: their
+  notes are the "Unreleased" section.) The date is the day it is
+  expected to be published; change it in the draft if it slips.
+- AGENTS.md and `docs/status.js` if the state they describe changed.
+
+## The gate (before a stable release)
+
+- Linux: the full `make clean && make && make test`, every test passing or
+  skipping with a reason (`tests/test_hardening.sh` included).
+- CI green on the commit: Linux tests (all jobs) and Windows build.
+- On WHP (the bench, docs/AGENT_HANDOFF.md): at least one Windows 11 and
+  one Linux guest boot with the MSVC `vslop.exe` from CI and with the MinGW
+  one; vslop-manager starts a VM.
+
+A release candidate needs CI only; the WHP checks are what it is for.
+
+## What the workflows do
+
+`.github/workflows/release.yml` (tag push or Run workflow):
+
+1. **tag**: the name must be `vX.Y.Z` or `vX.Y.Z-rcN` and match
+   `src/version.h`; the commit must be on `bootstrap`; on Run workflow it
+   creates the tag (a lightweight tag made with the workflow's token,
+   which starts no second run).
+2. **build** (`release-build.yml`, read-only), from clean checkouts of the
+   commit:
+   - Ubuntu 24.04: `build/vslop` (glibc 2.39; libtpms static from
+     `tools/fetch_libtpms.sh`, the system's OpenSSL 3 and SDL2 dynamic)
+     and the static `build/vslop-agent`; with MinGW-w64 and the pinned
+     OpenSSL + libtpms + TRE (`tools/build_mingw_tpm.sh`): `vslop.exe`
+     with the TPM, `vslop-manager.exe`, `vslop-agent.exe`; the guest tools
+     disc (`tools/make_guest_tools.py`); the libraries' licence texts from
+     their pinned tarballs (`tools/release_tool.py licences`).
+     `SOURCE_DATE_EPOCH` is the commit's time.
+   - Windows: `build.bat` with MSVC (no TPM).
+   - Checks: the version every program carries is exactly `X.Y.Z (vTAG)`
+     (`tools/release_tool.py check-version`; no `-dirty`), `vslop
+     -version` says so and lists `tpm`, `tools/check_hardening.py
+     --require default` (MSVC: `--msvc` too), the checkout unchanged by
+     the build.
+   - **sign**: the hook for Authenticode signing (below); skipped today.
+   - **package**: `vslop-X.Y.Z-windows-x64.zip` (MinGW + TPM programs,
+     README, LICENSE, CHANGES.md = the CHANGELOG section, NOTICE.txt on
+     GPLv3 and the sources, `licences/`), `vslop-X.Y.Z-windows-x64-msvc.zip`,
+     `vslop-X.Y.Z-linux-x86_64.tar.gz`, `vslop-tools-X.Y.Z.iso`,
+     `SHA256SUMS`; fixed file times, so the same commit gives the same
+     archives.
+3. **publish**: GitHub artifact attestations (build provenance, Sigstore)
+   for every file, then `gh release create TAG --draft` (`--prerelease`
+   for `-rc`) with the CHANGELOG section and a list of the files as notes.
+   Never published by the workflow. Permissions: `contents: write`,
+   `id-token: write`, `attestations: write`, in this job only.
+
+`.github/workflows/dev-build.yml` follows "Linux tests" and "Windows
+build" (`workflow_run`). When both passed for the same push to
+`bootstrap` of this repository, and that commit is still `bootstrap`'s
+tip, it runs the same build with the label `dev`, moves the tag `dev`
+there, deletes the old "Development build" pre-release and makes a new
+one (fresh date) with the files, attestations and notes that say it is
+untested on WHP. The line `vslop-build: v0.2.0-5-gabcdef1234` in the notes
+is what vslop-manager compares. Runs caused by pull requests or forks are
+ignored by the gate.
+
+## Checking downloaded files
+
+    sha256sum -c SHA256SUMS
+    gh attestation verify vslop-0.2.0-windows-x64.zip -R c0nfund0/VirtualSlop
+
+The attestation says which workflow run on which commit built the file.
+
+## Signing the Windows programs (hook, not set up)
+
+Windows SmartScreen warns about unsigned programs. Signing is undecided
+(SignPath Foundation's free programme for open source, Azure Artifact
+Signing, or an OV certificate in a cloud HSM such as Certum or SSL.com
+eSigner). `release-build.yml` has a `sign` job between the builds and
+packaging for it:
+
+- It runs only when the repository variable `SIGNING` (Settings > Secrets
+  and variables > Actions > Variables) is `signpath`, `azure` or
+  `certificate`; today it then fails on purpose, since no signing step
+  exists. Leave `SIGNING` unset.
+- To add one: in that job, download `rel-windows-mingw` and
+  `rel-windows-msvc`, sign every `.exe` (timestamped), verify (`signtool
+  verify /pa`), and upload them again under the same names with
+  `overwrite: true`. Packaging, `SHA256SUMS` and the attestations come
+  after it, so they cover the signed files.
+- Credentials go into a GitHub **environment** (Settings > Environments)
+  with the owner as required reviewer, used only by the `sign` job, never
+  into the repository. The change to the workflow is reviewed by the
+  owner (docs/CODING.md 10).
 
 ## Version numbers
 
@@ -12,79 +166,30 @@ snapshot or `-tpm` state formats, guest-visible hardware), PATCH for fixes
 only. The number lives in one place, `src/version.h`
 (`VSLOP_VERSION_NUM`); every program prints it (`vslop -version`,
 `vslop-agent --version`, the window titles, vslop-manager's title). Builds
-from a git checkout add the commit, `0.1.0 (v0.1.0-3-g1234abcd56)`, and a
+from a git checkout add the commit, `0.2.0 (v0.2.0-3-g1234abcd56)`, and a
 `-dirty` suffix when the tree had uncommitted changes; a release build
-must show neither (it is built from the tag). Until a `vX.Y.Z` tag
-exists, `tools/version_info.sh` (and build.bat) count from the commit that
-last changed the `#define VSLOP_VERSION_NUM` line and write the same form,
-`v0.1.0-113-g2373ce10c0`. `-version`'s third line is the build date
-(`SOURCE_DATE_EPOCH` sets it for a reproducible build), and the Windows
-programs' VERSIONINFO (src/versioninfo.rc) carries `X,Y,Z,N` - N the
-commits since the tag, 0 for a release - and the same text.
+shows neither (it is built from the tag: `0.2.0 (v0.2.0)`, a release
+candidate `0.2.0 (v0.2.0-rc1)`). Until a `vX.Y.Z` tag exists,
+`tools/version_info.sh` (and build.bat) count from the commit that last
+changed the `#define VSLOP_VERSION_NUM` line and write the same form.
+`-version`'s third line is the build date (`SOURCE_DATE_EPOCH` sets it for
+a reproducible build), and the Windows programs' VERSIONINFO
+(src/versioninfo.rc) carries `X,Y,Z,N` - N the commits since the tag, 0
+for a release - and the same text.
 
-## Steps
-
-1. **Prepare the release commit** (on a branch, like any change):
-   - `src/version.h`: the new number.
-   - `CHANGELOG.md`: move the lines under "Unreleased" to a new
-     `## [X.Y.Z] - YYYY-MM-DD` heading, leave "Unreleased" empty, update
-     the compare links at the bottom.
-   - AGENTS.md and `docs/status.js` if the state they describe changed.
-2. **Test it.**
-   - Linux: `make clean && make && make test` - every test passes or skips
-     with a reason; `tests/test_hardening.sh` is part of it.
-   - CI green on the commit: the Linux tests and the MSVC build.
-   - On WHP (the bench, docs/AGENT_HANDOFF.md): at least one Windows 11
-     and one Linux guest boot with the MSVC `vslop.exe` from CI and with
-     the MinGW one; vslop-manager starts a VM.
-3. **Tag** (owner): after the release commit is merged into `bootstrap`,
-
-       git tag -s vX.Y.Z -m "VirtualSlop X.Y.Z"
-       git push origin vX.Y.Z
-
-   A signed tag (`-s`) if the owner has a signing key set up; otherwise
-   `-a`.
-4. **Build the artifacts from the tag**, in a clean checkout
-   (`git clone --branch vX.Y.Z ...`), so the version shows no `-dirty`:
-   - Linux: `make` gives `build/vslop` and `build/vslop-agent`
-     (static). `vslop` links the build machine's glibc, OpenSSL and SDL2
-     dynamically: say which distribution it was built on.
-   - Windows, MinGW (with TPM): `tools/build_mingw_tpm.sh`, then `make`
-     gives `build/vslop.exe`, `build/vslop-manager.exe` and
-     `build/vslop-agent.exe`.
-   - Windows, MSVC (no TPM): the `vslop-windows` artifact of the CI run on
-     the tag, or `build.bat` in a VS x64 Native Tools prompt.
-   - The guest tools disc: `python3 tools/make_guest_tools.py` (pinned and
-     hash-checked downloads, `tools/guest-tools.lock`).
-5. **Check the artifacts.**
-   - `python3 tools/check_hardening.py --require default build/vslop
-     build/vslop-agent build/*.exe`; for the MSVC files add `--msvc` (CFG,
-     CET compatibility and /GS cookies must be there too). Runs on Windows
-     too for the PE files (Python only).
-   - `vslop -version` and `vslop.exe -version` print exactly `X.Y.Z (vX.Y.Z)`
-     on the first line, and `features: tpm` (plus `sdl` on Linux) on the second.
-   - `sha256sum` of every file into `SHA256SUMS`.
-6. **Publish** (owner): a GitHub release for the tag, with the CHANGELOG
-   section as its text, the files and `SHA256SUMS`, e.g.
-
-       gh release create vX.Y.Z --title "VirtualSlop X.Y.Z" --notes-file NOTES.md \
-           vslop-X.Y.Z-linux-x86_64.tar.gz vslop-X.Y.Z-windows-x64.zip \
-           vslop-tools-X.Y.Z.iso SHA256SUMS
+vslop-manager orders versions as MAJOR.MINOR.PATCH, then a release above
+its candidates (`-rc1` < `-rc2` < the release), then the commits since
+the tag (`git describe`'s `-N-`). A release candidate and the release
+should not be tagged on the same commit (git describe could name either).
 
 ## Licences in a release
 
 - vslop itself is GPL-2.0-or-later. A build linked with libtpms and
   OpenSSL 3 (any `vslop` with TPM) is distributed under GPLv3 as a whole
-  (README.md "Licences of linked libraries"); the release text says
-  which files have the TPM.
+  (README.md "Licences of linked libraries"); `NOTICE.txt` in the packages
+  and the release notes say which files have the TPM.
 - Binary releases need the corresponding source: the tag is it, plus the
-  exact versions of what was linked in (`tools/build_mingw_tpm.sh` and
-  `tools/fetch_*.sh` pin them). Name them in the release text.
+  exact versions of what was linked in (`tools/third_party.lock`, named
+  in the release notes); their licence texts are in `licences/`.
 - The guest tools disc carries virtio-win drivers and WinFsp under their
   own licences (`tools/guest-tools/README*`).
-
-## What is not automated yet
-
-No release workflow builds or uploads anything; steps 4-6 are by hand.
-A workflow for it changes `.github/workflows/`, which needs the owner's
-review (docs/CODING.md 10).

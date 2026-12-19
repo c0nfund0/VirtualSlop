@@ -1221,6 +1221,51 @@ and timing; it cannot start, stop or name a recording. The rules:
   falls back to AVI, a later one stops the recording with its reason.
 Tests: `tests/test_record.sh` (also under TSan), `tests/test_record_linux.sh`.
 
+## vslop-manager's update check and the release workflows (2026-12-19)
+
+The update check (`src/manager_update.h`, logic in
+`src/manager_update_core.h`) is the first code in VirtualSlop that
+contacts a server on its own. The rules:
+- **Off until the user says yes**, asked once at the first start; at most
+  one automatic check a day (also when it failed), plus **Check now**.
+- **Only api.github.com, over HTTPS** with WinHTTP's own certificate
+  checks (no `SECURITY_FLAG_IGNORE_*`), TLS 1.2 or later, the system's
+  proxy. The request: `GET /repos/c0nfund0/VirtualSlop/releases/latest`
+  (or `/releases?per_page=20`), User-Agent `vslop-manager/VERSION`,
+  GitHub's Accept and API version headers. Cookies off, automatic logon
+  at the highest security level (no Windows credentials), no
+  identifiers. GitHub sees the IP address and the version. Only the
+  `--selftest` can point the check elsewhere (a fake server on
+  127.0.0.1, plain HTTP).
+- **The answer is untrusted** (a compromised account or proxy, a bug):
+  read on a worker thread, at most 2 MB, then a strict JSON reader
+  (RFC 8259 only: valid UTF-8, no lone surrogates, nesting at most 32, no
+  trailing text) that keeps seven fields per release, each bounded; a
+  wrong type or an over-long tag, link or date makes the release
+  unusable. Release notes are shown as plain text in a read-only edit
+  control, with control characters and bidirectional overrides removed.
+  The release page link is opened only when it starts with
+  `https://github.com/c0nfund0/VirtualSlop/releases/` and holds only
+  `[A-Za-z0-9._~%/-]`; otherwise the fixed releases page is opened.
+  Tests: `tests/test_update.sh`, fuzz target `update`, the manager's
+  `--selftest` against the fake server.
+- **Nothing is downloaded, installed or run.** A malicious answer can at
+  worst show wrong text and offer a link into this repository's release
+  pages.
+
+The release workflows (docs/RELEASING.md): `release.yml` runs only for a
+tag push or Run workflow, both of which need write access; it checks the
+tag's name before using it, builds only commits on `bootstrap`, and
+creates drafts that the owner publishes. `dev-build.yml` runs on
+`workflow_run`, which has write access whoever caused the run it follows:
+its gate accepts only completed, successful push runs on `bootstrap` of
+this repository (not pull requests, not forks) for the commit that is
+`bootstrap`'s tip. The builds (`release-build.yml`) run with a read-only
+token and no secrets; only the publishing jobs get `contents: write`,
+`id-token: write` and `attestations: write`. Actions are pinned by SHA.
+Release files carry build provenance attestations and `SHA256SUMS`; they
+are not Authenticode-signed (a hook exists for that).
+
 ## Third-party dependencies: libtpms and OpenSSL (2026-12-18)
 
 The TPM runs guest-supplied commands through libtpms, and libtpms reads

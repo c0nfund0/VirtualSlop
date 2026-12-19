@@ -10,6 +10,8 @@
 | `linux-tests.yml` windows-native | GitHub `windows-2025` | The MinGW test programs from make-test, run natively: `test_config.exe`, `test_virtiofs.exe` (on NTFS), `test_tpm.exe`, `test_attach_win.exe`, `test_close_win.exe`, `vslop-manager.exe --selftest`. |
 | `windows-build.yml` | `windows-2025` | `build.bat` with MSVC (the `vslop-windows` artifact) and with MinGW, and `vslop-agent.exe`. |
 | `fuzz.yml` | `ubuntu-24.04` | libFuzzer with ASan + UBSan, one job per target: 60 s on each push/PR, 5 min nightly, any length by hand. |
+| `release.yml` | `ubuntu-24.04`, `windows-2025` (via `release-build.yml`) | A `vX.Y.Z`/`vX.Y.Z-rcN` tag push, or Run workflow with a tag name: checks the tag against `src/version.h`, builds every release file from clean checkouts, attests them, makes a **draft** release (docs/RELEASING.md). |
+| `dev-build.yml` | the same | After "Linux tests" and "Windows build" both pass on a push to `bootstrap` (`workflow_run`; pull requests and forks are refused by its gate): the same build, published as the "Development build" pre-release (tag `dev`). |
 | `whp-bench.yml` | **owner's machine** (self-hosted, labels `self-hosted, windows, whp`) | `build.bat`, then `tests/whp_smoke.py`: bootdemo on real WHP through the control port. Off until set up (below). |
 
 Every test in `make test` runs on every push. The fuzz reproducers in

@@ -309,6 +309,35 @@ The manager refuses to start a VM whose writable disk (the boot disk or a
 `disk =` line) another running VM uses; VMs keep running when the manager
 is closed and are found again when it starts.
 
+#### Updates
+
+At its first start the manager asks whether it should check for new
+versions once a day; until you answer, and after No, it contacts nobody.
+**Preferences > Updates** changes that and has:
+
+- **Channel**: **Stable releases** (the default), **Release candidates**
+  (test versions of the next release, plus the stable releases; a short
+  note when you choose it) or **Development builds** (built from every
+  change that passes the automatic tests, untested on the Windows
+  hypervisor, and they may break your VMs or their files: you are warned
+  and Cancel is the default). docs/RELEASING.md explains the channels.
+- **Check now**: checks the channel shown, even with daily checks off,
+  and shows a version you skipped again.
+
+A check asks `api.github.com` over HTTPS which releases of VirtualSlop
+exist (`/repos/c0nfund0/VirtualSlop/releases/latest` for Stable,
+`/releases?per_page=20` otherwise). The request carries the User-Agent
+`vslop-manager/VERSION` and nothing else about you or your VMs: no
+cookies, no Windows credentials, no identifiers; like every connection it
+shows your IP address to GitHub. A newer version opens a window with its
+number, date and release notes, and three buttons: **Open release page**
+(the browser, on github.com), **Later** (asks again at the next check),
+**Skip this version** (not offered again; a newer one is). Nothing is
+downloaded or installed: you download from the release page and replace
+the programs yourself. A failed automatic check only leaves a note in the
+status line at the bottom. The settings are in `manager-update.cfg` next
+to the manager's own settings (`%APPDATA%\vslop`).
+
 ### Linux
 
 Needs `gcc`, `make` and read/write access to `/dev/kvm`.

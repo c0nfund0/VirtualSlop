@@ -1,0 +1,257 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: Release build
+
+# The release files, built from one commit in clean checkouts: called by
+# release.yml (a vX.Y.Z or vX.Y.Z-rcN tag) and dev-build.yml (the "dev"
+# pre-release). It only builds and packages: publishing, attestations and
+# tags are the callers' jobs, the only ones with write permissions.
+# docs/RELEASING.md describes the flow.
+#
+#   linux    Ubuntu 24.04: build/vslop (glibc 2.39; libtpms static, the
+#            system's OpenSSL and SDL2 dynamic) and the static
+#            build/vslop-agent; with MinGW-w64 and the pinned OpenSSL +
+#            libtpms + TRE (tools/build_mingw_tpm.sh): vslop.exe with the
+#            TPM, vslop-manager.exe, vslop-agent.exe; the guest tools disc;
+#            the libraries' licence texts. Hardening and version checks.
+#   msvc     build.bat with MSVC on Windows (no TPM), hardening with --msvc.
+#   sign     HOOK for Authenticode signing of the Windows programs. Skipped
+#            unless the repository variable SIGNING names a service; none
+#            is set up yet, so naming one fails the run (docs/RELEASING.md
+#            "Signing the Windows programs").
+#   package  the zips, the tarball, the ISO and SHA256SUMS, from the
+#            (signed, when signing ran) programs: artifact "rel-dist".
+#
+# Third-party actions are pinned to full commit SHAs (tag in the comment).
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit to build (a full SHA)
+        type: string
+        required: true
+      label:
+        description: The version part of the file names (0.2.0, 0.2.0-rc1, dev)
+        type: string
+        required: true
+      expect:
+        description: The exact version the programs must print ("0.2.0 (v0.2.0)"); empty for a development build
+        type: string
+        default: ""
+    outputs:
+      version:
+        description: The version the programs print, e.g. "0.2.0 (v0.2.0)"
+        value: ${{ jobs.linux.outputs.version }}
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0          # the tags, for git describe
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            build-essential python3 file curl libssl-dev libsdl2-dev \
+            mingw-w64 perl autoconf automake libtool pkg-config \
+            libarchive-tools xorriso
+
+      # From source, no cache: a release links exactly the pinned versions.
+      - name: libtpms (Linux) and OpenSSL + libtpms + TRE (MinGW), pinned
+        run: |
+          ./tools/fetch_libtpms.sh
+          ./tools/build_mingw_tpm.sh
+
+      - name: Build (Linux and Windows programs)
+        run: |
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          make -j"$(nproc)"
+          git status --porcelain
+          test -z "$(git status --porcelain)"   # nothing the build wrote outside build/
+
+      - name: Version check (no -dirty; exactly the tag for a release)
+        id: ver
+        env:
+          EXPECT: ${{ inputs.expect }}
+        run: |
+          V=$(sed -n 's/^#define VSLOP_RC_VERSION "\(.*\)"$/\1/p' build/gen/vslop_build.h)
+          echo "built: $V"
+          [ -n "$V" ] || { echo "::error::no version in build/gen/vslop_build.h"; exit 1; }
+          if [ -n "$EXPECT" ] && [ "$V" != "$EXPECT" ]; then echo "::error::built '$V', expected '$EXPECT'"; exit 1; fi
+          # (vslop-agent.exe prints no version: it has no console)
+          python3 tools/release_tool.py check-version "$V" build/vslop build/vslop-agent \
+            build/vslop.exe build/vslop-manager.exe
+          build/vslop -version | tee build/version.txt
+          head -n 1 build/version.txt | grep -qF "vslop $V " || { echo "::error::vslop -version does not say '$V'"; exit 1; }
+          sed -n 2p build/version.txt | grep -qw tpm || { echo "::error::build/vslop has no TPM"; exit 1; }
+          echo "version=$V" >>"$GITHUB_OUTPUT"
+
+      - name: Hardening check
+        run: |
+          python3 tools/check_hardening.py --require default build/vslop build/vslop-agent \
+            build/vslop.exe build/vslop-manager.exe build/vslop-agent.exe
+
+      - name: Guest tools disc (pinned, hash-checked downloads)
+        run: python3 tools/make_guest_tools.py
+
+      - name: Licence texts of the linked libraries
+        run: python3 tools/release_tool.py licences build/licences
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rel-linux
+          path: |
+            build/vslop
+            build/vslop-agent
+            build/vslop-tools.iso
+            build/licences/
+          if-no-files-found: error
+      # unsigned until the sign job (if any) replaces it
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rel-windows-mingw
+          path: |
+            build/vslop.exe
+            build/vslop-manager.exe
+            build/vslop-agent.exe
+          if-no-files-found: error
+
+  msvc:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+
+      - name: build.bat (MSVC)
+        shell: cmd
+        run: build.bat
+
+      - name: Version and hardening check
+        id: ver
+        shell: bash
+        run: |
+          V=$(sed -n 's/^#define VSLOP_RC_VERSION "\(.*\)"\r*$/\1/p' build/gen/vslop_build.h)
+          echo "built: $V"
+          [ -n "$V" ] || { echo "::error::no version in build/gen/vslop_build.h"; exit 1; }
+          python tools/release_tool.py check-version "$V" build/vslop.exe build/vslop-manager.exe
+          python tools/check_hardening.py --require default --msvc build/vslop.exe build/vslop-manager.exe
+          echo "version=$V" >>"$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rel-windows-msvc
+          path: |
+            build/vslop.exe
+            build/vslop-manager.exe
+          if-no-files-found: error
+
+  # HOOK: Authenticode signing (owner's choice pending: SignPath Foundation,
+  # Azure Artifact Signing, or a cloud-HSM OV certificate). To add one:
+  # download rel-windows-mingw and rel-windows-msvc, sign every .exe with
+  # the service's action or signtool (timestamped), check the signatures
+  # (signtool verify /pa), and upload them again under the same names with
+  # `overwrite: true`; package then takes the signed files, and SHA256SUMS
+  # and the attestations (computed later) cover what was signed. Secrets go
+  # in a GitHub environment with the owner as required reviewer, never in
+  # the repository. Until then a SIGNING value stops the run here.
+  sign:
+    needs: [linux, msvc]
+    if: vars.SIGNING == 'signpath' || vars.SIGNING == 'azure' || vars.SIGNING == 'certificate'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Signing is not set up yet
+        shell: bash
+        env:
+          SIGNING: ${{ vars.SIGNING }}
+        run: |
+          echo "::error::SIGNING=$SIGNING, but no signing step exists yet in release-build.yml (docs/RELEASING.md)"
+          exit 1
+
+  package:
+    needs: [linux, msvc, sign]
+    if: >-
+      ${{ !cancelled() && needs.linux.result == 'success' && needs.msvc.result == 'success' &&
+          (needs.sign.result == 'success' || needs.sign.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: rel-*
+          path: dl
+
+      - name: Package
+        env:
+          L: ${{ inputs.label }}
+          V_LINUX: ${{ needs.linux.outputs.version }}
+          V_MSVC: ${{ needs.msvc.outputs.version }}
+        run: |
+          set -e
+          [ "$V_LINUX" = "$V_MSVC" ] || { echo "::error::the builds differ: '$V_LINUX' and '$V_MSVC'"; exit 1; }
+          num=$(sed -n 's/^#define VSLOP_VERSION_NUM "\(.*\)"/\1/p' src/version.h)
+          if [ "$L" = dev ]; then
+            python3 tools/release_tool.py notes Unreleased >CHANGES.md 2>/dev/null || echo "No changes listed since the last release." >CHANGES.md
+          else
+            python3 tools/release_tool.py notes "$num" >CHANGES.md
+          fi
+          T=$(git log -1 --format=%ct)
+          mkdir -p dist
+          stage() {  # DIR: the common files
+            mkdir -p "$1"
+            cp README.md LICENSE CHANGES.md "$1/"
+          }
+          W=stage/vslop-$L-windows-x64
+          stage "$W"
+          cp dl/rel-windows-mingw/vslop.exe dl/rel-windows-mingw/vslop-manager.exe dl/rel-windows-mingw/vslop-agent.exe "$W/"
+          cp tools/release/NOTICE-tpm.txt "$W/NOTICE.txt"
+          mkdir -p "$W/licences" && cp dl/rel-linux/licences/* "$W/licences/"
+          M=stage/vslop-$L-windows-x64-msvc
+          stage "$M"
+          cp dl/rel-windows-msvc/vslop.exe dl/rel-windows-msvc/vslop-manager.exe "$M/"
+          cp tools/release/NOTICE-msvc.txt "$M/NOTICE.txt"
+          X=stage/vslop-$L-linux-x86_64
+          stage "$X"
+          install -m 755 dl/rel-linux/vslop dl/rel-linux/vslop-agent "$X/"
+          cp tools/release/NOTICE-tpm.txt "$X/NOTICE.txt"
+          mkdir -p "$X/licences" && cp dl/rel-linux/licences/libtpms-* "$X/licences/"
+          # the same bytes for the same commit: fixed times, sorted names
+          find stage -exec touch -h -d "@$T" {} +
+          (cd stage && for d in "vslop-$L-windows-x64" "vslop-$L-windows-x64-msvc"; do
+             find "$d" -print | LC_ALL=C sort | zip -X -q -@ "../dist/$d.zip"
+           done)
+          tar -C stage --sort=name --mtime="@$T" --owner=0 --group=0 --numeric-owner \
+              -czf "dist/vslop-$L-linux-x86_64.tar.gz" "vslop-$L-linux-x86_64"
+          cp dl/rel-linux/vslop-tools.iso "dist/vslop-tools-$L.iso"
+          (cd dist && sha256sum -- * >SHA256SUMS && cat SHA256SUMS)
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rel-dist
+          path: dist/
+          if-no-files-found: error

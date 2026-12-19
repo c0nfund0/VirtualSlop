@@ -11,6 +11,7 @@
 #define IDD_SHARE       107
 #define IDD_IMPORT      108
 #define IDD_IMPORTCMD   109   /* Import, vslop command line */
+#define IDD_UPDATE      120   /* manager_update.h */
 
 /* main window */
 #define IDC_LIST        1000
@@ -173,3 +174,12 @@
 /* preferences */
 #define IDC_LIBRARY     1400
 #define IDC_LIB_BROWSE  1401
+/* Preferences > Updates and the update dialog (manager_update.h) */
+#define IDC_UPD_ON      1600
+#define IDC_UPD_CHANNEL 1601
+#define IDC_UPD_NOW     1602
+#define IDC_UPD_STATUS  1603
+#define IDC_UPD_HEAD    1604
+#define IDC_UPD_NOTES   1605
+#define IDC_UPD_OPEN    1606
+#define IDC_UPD_SKIP    1607

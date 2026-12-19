@@ -1,0 +1,21 @@
+VirtualSlop - licences of this package
+======================================
+
+vslop's own source is GPL-2.0-or-later (LICENSE). The vslop programs in
+this package that have the TPM 2.0 device (vslop, vslop.exe) are linked
+with libtpms (BSD-style licences; its TPM 2.0 code is the TCG reference
+implementation under the TCG/IBM BSD-style licence) and OpenSSL 3 (Apache
+License 2.0; on Linux the system's libcrypto, not included here). The Apache
+licence is compatible with GPL version 3 but not with version 2, so these
+programs are distributed under the GNU General Public License version 3
+as a whole. vslop.exe also contains TRE (BSD-2-Clause), a regular
+expression library libtpms needs on Windows. Their licence texts are in
+the licences/ folder.
+
+The corresponding source: the git tag this package was built from, at
+https://github.com/c0nfund0/VirtualSlop, and the library versions pinned
+(with their SHA-256) in that tag's tools/third_party.lock, built by
+tools/build_mingw_tpm.sh (Windows) and tools/fetch_libtpms.sh (Linux).
+
+vslop-manager.exe and vslop-agent(.exe) are not linked with these
+libraries: GPL-2.0-or-later.

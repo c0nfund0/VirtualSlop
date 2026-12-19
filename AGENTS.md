@@ -141,6 +141,7 @@ SECURITY.md. Update the row and its STATE.md entry together.
 | VNC (`-vnc`) | `test_vnc.sh`, `test_vnc_linux.sh` (picture = `screen`, keys, password), fuzz `vnc` | - | all of it: a Windows viewer, the Windows build's listener |
 | HD Audio (`-audio`) | Alpine `snd-hda-intel` plays two tones, WAV checked (`test_hda_linux.sh`); ALSA host sink into PulseAudio | - | all of it: waveOut, Windows' HD Audio driver, MSVC build |
 | Screenshots, recording (`screenshot`, `record`, `-record`) | `test_record.sh` (stub encoder, TSan, AVI read by avi_check.py + ffmpeg, Wine falls back to AVI), `test_record_linux.sh` | - | all of it: MP4 via Media Foundation (playback, under the sandbox), View menu/title, manager buttons |
+| Releases, update check (vslop-manager Preferences > Updates; release.yml, dev-build.yml) | `test_update.sh`, fuzz `update`, `test_release_tool.sh` (+ actionlint), `--selftest` under Wine against a local fake server, pictures | - | all of it: the workflows' first runs, HTTPS to api.github.com, the update dialog on Windows, MSVC with winhttp.lib |
 | Large pages for guest RAM (`-mem-pages`, off by default) | THP: `test_mem_pages_linux.sh` (huge pages counted in `stat`), unit test; `tools/memlat` | - | all of it: the privilege, `MEM_LARGE_PAGES` mapped by WHP, 2 MB SLAT (memlat), the dialog, manager checkbox |
 
 Known gaps: with `-noapic` the PCI devices get no interrupts (the built-in
@@ -332,7 +333,8 @@ test scripts get the same lists from `tests/srcs.sh`.
   that one file when the state changes. Published with GitHub Pages from
   `docs/` on `bootstrap`: https://c0nfund0.github.io/VirtualSlop/
 - `.github/workflows/` - `linux-tests.yml`, `windows-build.yml`, `fuzz.yml`,
-  `whp-bench.yml` (self-hosted, off until set up); docs/CI_RUNNER.md.
+  `whp-bench.yml` (self-hosted, off until set up), `release.yml` +
+  `release-build.yml` + `dev-build.yml` (releases); docs/CI_RUNNER.md.
   `tests/test_fuzz_repro.sh` (+ `tests/fuzz/standalone_main.c`): every
   fuzz target on its reproducers and seeds with gcc + ASan/UBSan, in
   `make test`; `tests/whp_smoke.py` the WHP runner's boot check
@@ -375,6 +377,14 @@ test scripts get the same lists from `tests/srcs.sh`.
   `src/core/capture.c` - screenshots and recording (control port
   `screenshot`/`record`, `-record`, `-capture-dir`); `tests/test_record.sh`
   (+ `.c`, `tests/avi_check.py`), `tests/test_record_linux.sh`
+- `.github/workflows/release.yml`, `release-build.yml`, `dev-build.yml` -
+  releases and the "Development build" (docs/RELEASING.md: what the owner
+  does to release); `tools/release_tool.py` + `tests/test_release_tool.sh`;
+  `tools/release/NOTICE-*.txt` go into the packages
+- `src/manager_update.h` (+ `manager_update_core.h`: JSON, versions,
+  channels) - vslop-manager's update check; `tests/test_update.sh`
+  (+ `.c`), `tests/fuzz/fuzz_update.c`; the Windows side in
+  test_manager.sh's `--selftest`
 - `src/version.h` - the version number (docs/RELEASING.md, CHANGELOG.md);
   `tools/check_hardening.py` + `tests/test_hardening.sh` - the build
   hardening check; docs/REVIEW_POLICY.md + `.github/CODEOWNERS` - review

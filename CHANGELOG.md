@@ -23,6 +23,26 @@ moves those lines under a new version heading (docs/RELEASING.md).
   importing. The disks are used where they are, moved into the VM's
   folder (same drive, not in use) or copied; TPM state and UEFI vars
   follow them.
+- Releases from GitHub Actions (docs/RELEASING.md): a `vX.Y.Z` or
+  `vX.Y.Z-rcN` tag - pushed, or made by Actions > Release > Run workflow
+  for the owner without git - builds every file from clean checkouts
+  (vslop.exe with the TPM and the MSVC build, vslop-manager.exe, the
+  guest agents, the Linux vslop built on Ubuntu 24.04, the guest tools
+  disc), checks versions and hardening, packages zips, a tarball and
+  `SHA256SUMS` with the licence texts, attests every file and makes a
+  draft release; the owner publishes it. A hook for Authenticode signing
+  (not set up). Every push to `bootstrap` that passes the Linux tests and
+  the Windows build replaces the "Development build" pre-release (tag
+  `dev`). `tools/release_tool.py`, `tests/test_release_tool.sh`.
+- vslop-manager checks for updates (Preferences > Updates; asks at the
+  first start, off until answered): once a day or with **Check now**, it
+  asks api.github.com over HTTPS for the releases of the chosen channel -
+  Stable (default), Release candidates, or Development builds (with a
+  warning) - and shows a newer version's notes with Open release page,
+  Later and Skip this version. Nothing is downloaded or installed; a
+  failed check is a note in the status line. A strict JSON reader with a
+  size limit (`src/manager_update_core.h`), `tests/test_update.sh`, fuzz
+  target `update`.
 - vslop-manager's new look: a toolbar with its own drawn icons, the VM list
   with a tile per guest type and a state dot, a details pane; Settings in
   pages (General, System, Display, Storage, Network, Shared folders,
