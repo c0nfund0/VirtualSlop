@@ -79,6 +79,7 @@
 #define VSLOP_DISK_DISK_VDI_H
 #include "core/base.h"
 #include "bios/bios_disk.h"
+#include "disk/disk_snap.h"   /* DsImage */
 
 #ifndef MAYBE_UNUSED   /* test harnesses include this file without vslop_core.h */
 #define MAYBE_UNUSED __attribute__((unused))
@@ -154,5 +155,21 @@ int vdi_rw(Disk *d, uint64_t off, uint8_t *buf, uint32_t n, int wr);
 int vdi_discard(Disk *d, uint64_t off, uint64_t n);
 /* vslop -compact IMAGE.vdi: see disk_vdi.c. 1 = done (or nothing to do). */
 int vdi_compact(const char *path);
+
+/* Live snapshots (0.3; the machine paused, no disk request in flight, the
+ * disk flushed by the caller). Both refuse - 0, err says why - with d
+ * running on exactly as before, or switch it completely.
+ * vdi_push(): d's next writes go to the differencing image at path, made
+ * (vdi_create_diff()) on d's current top - a VDI file level, or a whole
+ * raw file, which then needs raw_uuid, the UUID snapshots.cfg gives it.
+ * The old top stays open as its read-only parent; nothing is re-read.
+ * vdi_switch(): d runs on the chain paths[0] (the new top, a differencing
+ * image opened for writing) .. paths[n-1] (its base), ims[i] the image
+ * snapshots.cfg lists for paths[i] (its UUID; a raw base's recorded size
+ * and modification time). Each level is checked against the next as
+ * vdi_open() checks a chain. The lowest levels the running chain has
+ * already stay open as they are; the rest of the old chain is closed. */
+int vdi_push(Disk *d, const char *path, const uint8_t raw_uuid[16], char *err, size_t errn);
+int vdi_switch(Disk *d, const char *const *paths, const DsImage *const *ims, int n, char *err, size_t errn);
 
 #endif /* VSLOP_DISK_DISK_VDI_H */

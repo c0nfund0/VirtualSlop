@@ -22,6 +22,8 @@
 #     vm.cfg names outside the folder (imported in place) still works.
 #  5. snapshots.cfg as untrusted input: damaged files refused, every good
 #     one written back identically.
+#  6. live snapshots (0.3): a new top pushed on a running disk, the disk
+#     switched to another chain, refusals that change nothing.
 set -e
 cd "$(dirname "$0")/.."
 B=build/disk-snap-test
@@ -237,5 +239,26 @@ $T snap c list >c-list.txt 2>>log || fail "list with a C1 control in the note"
 if LC_ALL=C grep -q "$(printf '\302\233')" c-list.txt; then fail "AUD-18: a C1 control (U+009B) reached the terminal in 'snapshot list' output"; fi
 grep -q 'S1' c-list.txt || fail "AUD-18: the snapshot name was lost"
 grep -q 'zqqw' c-list.txt || fail "AUD-18: the note's text around the C1 was lost"
+
+# ---------------------------------------------------------------- 6
+# live snapshots' disk side (0.3): vdi_push() puts a new top on the
+# running disk, vdi_switch() moves it to another chain; refused ones change
+# nothing; the frozen image is never written; qemu-img checks a VDI base
+live=""
+for kind in raw vdi; do
+    [ $kind = vdi ] && ! command -v qemu-img >/dev/null && { echo "note: no qemu-img, live VDI skipped"; continue; }
+    mkvm l-$kind $kind
+    q $T live l-$kind l-$kind/m0
+    grep -q "^switch: reads as the frozen image" log || fail "live $kind: no switch"
+    if [ $kind = vdi ]; then
+        q qemu-img check -f vdi l-vdi/disk.vdi
+        q qemu-img compare -f vdi -F raw l-vdi/disk.vdi l-vdi/m0.frozen
+        grep -q "^reopened: " log || fail "live vdi: the chain did not reopen"
+    else
+        cmp -s l-raw/disk.img l-raw/m0.frozen || fail "live raw: the frozen base is not what it was at the push"
+    fi
+    live="${live:+$live, }$kind"
+done
+
 cd ..; rm -rf disk-snap-test
-echo "PASS: disk snapshots: raw and VDI bases (take, restore, -keep, delete with merges; qemu-img checks the merged VDI), $crashes crash points each repaired, frozen bases kept unwritten, changed/missing images and a running VM refused, damaged snapshots.cfg refused, a VM folder that names files outside it refused (AUD-02/03), a disk outside named by vm.cfg works"
+echo "PASS: disk snapshots: live push and switch on a running disk ($live), raw and VDI bases (take, restore, -keep, delete with merges; qemu-img checks the merged VDI), $crashes crash points each repaired, frozen bases kept unwritten, changed/missing images and a running VM refused, damaged snapshots.cfg refused, a VM folder that names files outside it refused (AUD-02/03), a disk outside named by vm.cfg works"
