@@ -34,6 +34,25 @@ void usbip_put_submit(uint8_t *h, uint32_t seq, uint32_t devid, int in, int ep, 
     put32(h + 36, interval);
     if (setup) memcpy(h + 40, setup, 8);
 }
+void usbip_put_submit_iso(uint8_t *h, uint32_t seq, uint32_t devid, int ep, uint32_t npk, uint32_t pkt,
+                          uint32_t interval)
+{
+    put_basic(h, USBIP_CMD_SUBMIT, seq, devid, USBIP_DIR_IN, (uint32_t)ep & 15);
+    put32(h + 20, USBIP_URB_DIR_IN | USBIP_URB_ISO_ASAP);
+    put32(h + 24, npk * pkt);                   /* the caller keeps npk * pkt small (usb_pass.h) */
+    put32(h + 28, 0);                           /* start_frame: ASAP */
+    put32(h + 32, npk);
+    put32(h + 36, interval);
+}
+void usbip_put_iso_desc(uint8_t *d, uint32_t offset, uint32_t len)
+{
+    put32(d, offset); put32(d + 4, len); put32(d + 8, 0); put32(d + 12, 0);
+}
+void usbip_parse_iso_desc(const uint8_t *d, uint32_t *actual, int32_t *status)
+{
+    *actual = get32(d + 8);
+    *status = (int32_t)get32(d + 12);
+}
 void usbip_put_unlink(uint8_t *h, uint32_t seq, uint32_t devid, uint32_t target)
 {
     put_basic(h, USBIP_CMD_UNLINK, seq, devid, 0, 0);
@@ -46,9 +65,10 @@ int usbip_parse_ret(const uint8_t *h, UsbipRet *r, char *err, size_t errn)
     r->cmd = get32(h);
     r->seq = get32(h + 4);
     r->status = (int32_t)get32(h + 20);
-    r->actual = 0;
+    r->actual = r->npk = 0;
     if (r->cmd == USBIP_RET_SUBMIT) {
         r->actual = get32(h + 24);
+        r->npk = get32(h + 32);
         return 1;
     }
     if (r->cmd == USBIP_RET_UNLINK) return 1;

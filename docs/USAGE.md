@@ -664,9 +664,25 @@ device. `stat` has one line per device.
 
 Limits: USB 1.1/2.0 devices go to the controller's USB 2 ports 3 and 4,
 USB 3 devices to ports 5-8, so at most two USB 2 devices at once (four in
-all). Isochronous transfers (webcams, USB audio) do not work. Snapshots are
+all). Isochronous OUT transfers (USB speakers) do not work. Snapshots are
 refused while a host device is attached (`usb detach` first). Bulk transfer
 speed is below native: one transfer per endpoint at a time over TCP.
+
+**Webcams** (UVC) work: their isochronous IN stream is carried too, and
+their controls (exposure, gain, a vendor's extension unit) reach the
+camera unchanged. Two cameras need the two USB 2 ports, so no other USB 2
+host device at the same time. In a Linux guest:
+
+    v4l2-ctl --list-devices
+    v4l2-ctl -d /dev/video0 -c auto_exposure=1,exposure_time_absolute=60,gain=255
+    v4l2-ctl -d /dev/video0 --set-fmt-video=width=1280,height=1024,pixelformat=MJPG --stream-mmap --stream-count=100
+
+`stat` (or `usb`) has a line per camera stream: packets from the server,
+packets to the guest, and every packet dropped by reason ("guest too
+slow" when the guest fell more than about 256 ms behind). Isochronous OUT
+(USB speakers, the playback side of headsets) does not work: use
+`-audio`. Run on Windows with two cameras in an Ubuntu 24.04 guest; not
+yet tried with a Windows guest's camera driver.
 
 ### The secure profile
 

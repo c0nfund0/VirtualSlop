@@ -10,7 +10,10 @@
  *                code) for a device with eight transfers in flight:
  *                IN and OUT, control, bulk and interrupt, 0 to 4096 bytes,
  *                seqnums 1-8 (bits 1-3 of flags: which of them were
- *                cancelled, so unlinks with seqnums 9 and up are out too)
+ *                cancelled, so unlinks are out too); with bit 4, also an
+ *                isochronous IN stream on endpoint 1 (512-byte packets,
+ *                3072 with bit 5) whose eight URBs are seqnums 9-16, and
+ *                the unlinks come after them
  * Checked: no transfer reports more bytes than it asked for, and a
  * protocol error ends the stream (the client would disconnect).
  * Seeds: tests/fuzz/corpus/usbip. tests/fuzz/build.sh usbip, run.sh usbip.
@@ -57,8 +60,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n)
         x[i].len = spec[i].len; x[i].buf = bufs[i];
         if (!dev->submit(dev, &x[i])) __builtin_trap();
     }
+    if ((flags & 16) && !dev->iso_start(dev, 1, flags & 32 ? 3072 : 512, 1)) __builtin_trap();
     UNLOCK();
-    usb_pass_fake_send(0);                       /* seqnums 1-8 sent */
+    usb_pass_fake_send(0);                       /* seqnums 1-8 sent (9-16: the stream) */
     LOCK();
     for (int i = 0; i < 3; i++) if (flags & (2 << i)) dev->cancel(dev, &x[2 + i]);
     UNLOCK();
@@ -68,5 +72,14 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n)
         if (!usb_pass_reply(0, h, fz_read, &r)) break;
     for (int i = 0; i < 8; i++)
         if (ATOM_LOAD(&x[i].done) && x[i].actual > x[i].len) __builtin_trap();
+    if (flags & 16) {                            /* the queued packets: each within the packet size */
+        static uint8_t pk[3072];
+        uint32_t len;
+        LOCK();
+        for (int i = 0; i < 4096 && dev->iso_take(dev, 1, pk, sizeof pk, &len); i++)
+            if (len > (flags & 32 ? 3072u : 512u)) __builtin_trap();
+        dev->iso_stop(dev, 1);
+        UNLOCK();
+    }
     return 0;
 }

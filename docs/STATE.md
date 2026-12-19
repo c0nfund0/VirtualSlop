@@ -1270,6 +1270,31 @@ Device status in one line each (Linux/KVM):
   runs, clean). **Never run on Windows/WHP or against a real server:**
   usbipd-win, a real device, the Windows build's `host_tcp_connect_wait()`,
   the manager's USB page.
+- **Isochronous IN over USB/IP (webcams; 2026-12-19, 0.3;
+  docs/USB_PASSTHROUGH.md "Isochronous IN").** For the owner's two-camera
+  UVC scanner. usb_pass keeps 8 ISO URBs x 32 packets in flight per
+  stream from the guest's first doorbell, queues the packets (2 MB, at
+  most 2048), and the xHCI fills Isoch TDs from the queue; drops counted
+  by reason in `stat`. Tested: `tests/test_usb_pass.sh` (hostile
+  isochronous replies, three reply races step by step, a fake UVC camera
+  through Isoch TDs, a stalled guest's drops counted, Stop Endpoint;
+  ASan/UBSan and TSan), `tests/test_usb_isoch_linux.sh` (KVM, Ubuntu's
+  6.8 kernel: two fake UVC cameras, MJPEG 1280x1024 at 10 fps, captured
+  at once by uvcvideo, 50 frames each without gaps, exposure, gain and an
+  extension unit control set, no packet dropped; 300 frames each in a
+  longer run), fuzz target `usbip` with an isochronous stream (its seed
+  in the reproducer run; libFuzzer not run locally). **Run on WHP by the
+  owner** (2026-12-19, the proof-of-concept build of this code):
+  usbipd-win, the two real cameras (`-usbdev` twice), Ubuntu 24.04 guest
+  from its installed disk: both listed by v4l2-ctl, 600 frames each at
+  1280x1024 MJPEG with manual exposure 60 and gain 255, 10.00 fps, no
+  timestamp or driver sequence gaps; the two streams' frames arrived
+  11 ms apart on average (29 ms at most); the second camera, triggered
+  in hardware by the first, works through the passthrough. So
+  usbipd-win's isochronous format is the Linux stub's. **Never run:** a
+  Windows guest's camera driver, other isochronous IN devices (USB
+  microphones, DVB sticks), isochronous OUT (not implemented: refused),
+  USB 3 isochronous devices.
 
 Linux guests that load kernel modules crash intermittently on this
 development machine because of nested KVM under VirtualBox (QUESTIONS.md
