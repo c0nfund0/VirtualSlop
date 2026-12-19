@@ -2261,3 +2261,8 @@ part 5 runs damaged files.
 
 - **Severity:** Info. **Component:** `src/ctl/vnc.c` (handshake, `VS_SECTYPE`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
 - **Fix:** `host_random()` failure now closes the connection (`vnc_close`) instead of using `host_ns()` bytes. Test: tests/test_vnc.c with `stub_random_fail` in tests/control_stub.h: closed, no challenge sent.
+
+### AUD-10 - passwordless VNC on loopback is reachable cross-VM when another VM runs `,host`
+
+- **Severity:** Low. **Component:** `src/ctl/vnc.c` (`vnc_start`, new `vnc_pw_required()`). Found by the 0.2.0 audit (docs/audit/0.2.0/).
+- **Fix:** with `-net user,host` a passwordless `-vnc` is refused at start (10.0.2.2 = host 127.0.0.1 would give the guest the keyboard/screen); a passwordless loopback listener now prints a warning. docs/USAGE.md documents that any `,host` VM reaches loopback services. Test: tests/test_vnc.c `vnc_pw_required()` cases.

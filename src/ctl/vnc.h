@@ -33,7 +33,10 @@
  * Security (SECURITY.md "VNC"). A viewer has the machine's keyboard and
  * screen: it can do anything a person at the console can.
  *  - 127.0.0.1 unless an address is given; any other address needs
- *    ,password=FILE as well (else vslop refuses to start). The password is
+ *    ,password=FILE as well (else vslop refuses to start). So does a
+ *    passwordless listener while -net user,host is on: the guest then
+ *    reaches this machine's 127.0.0.1 as 10.0.2.2 and would get the
+ *    keyboard and screen (AUD-10). The password is
  *    the file's first line, 1-8 characters (the protocol uses 8; longer is
  *    refused rather than cut). VNC authentication is a DES challenge -
  *    weak: it keeps out a casual connection, not an attacker who can see
@@ -123,6 +126,9 @@ void vnc_des_encrypt(const uint8_t key[8], const uint8_t in[8], uint8_t out[8]);
 
 /* -vnc's value; 1 = ok, else err */
 int vnc_parse_opt(const char *v, char *err, size_t errn);
+/* 1 = a password is required for this configuration: none given while
+ * -net user,host lets the guest reach 127.0.0.1 (AUD-10); err says why. */
+int vnc_pw_required(const char *password, char *err, size_t errn);
 /* After the options: read the password, listen, start the thread (dies on
  * failure). Before the sandbox applies. */
 void vnc_start(void);
