@@ -76,6 +76,10 @@ int agent_send_path(const char *path, char *err, size_t errn);
 int agent_send_name(const char *name, char *err, size_t errn);
 /* The folder files from the guest land in, as given (or the default). */
 const char *agent_dir(void);
+/* The sandbox (core/sandbox.c): the folder file transfer reads from (and,
+ * *rw = 1, writes into), NULL when file transfer is off. The default
+ * folder is made here when files come from the guest, so a rule can name it. */
+const char *agent_sandbox_dir(int *rw);
 /* Files received so far (the window may offer to open the folder). */
 uint32_t agent_received(void);
 /* Human-readable state for the control port's `agent`. */

@@ -67,4 +67,5 @@
 #include "core/cpu_pmu.h"
 #include "core/cpu_topo.h"
 #include "core/vslop_config.h"
+#include "core/sandbox.h"
 #endif

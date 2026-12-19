@@ -81,9 +81,9 @@ SMOKE = [
 ]
 DOC_PATTERNS = ["*.md", "docs/*", "LICENSE*", "COPYING*", ".github/*", ".gitignore"]
 FUZZ_SCRIPT = "./tests/test_fuzz_repro.sh"
-GUEST_FILES = ["src/vslop_kvm.c", "src/host/host_posix.c"]
+GUEST_FILES = ["src/vslop_kvm.c", "src/host/host_posix.c", "src/host/sandbox_posix.c"]
 HOST_VARS = {
-    "HOST_POSIX": ["src/host/host_posix.c", "src/host/host_fs_posix.c"],
+    "HOST_POSIX": ["src/host/host_posix.c", "src/host/sandbox_posix.c", "src/host/host_fs_posix.c"],
     "HOST_FS_POSIX": ["src/host/host_fs_posix.c"],
     "HOST_WIN": ["src/host/host_win.c", "src/host/host_fs_win.c"],
     "HOST_FS_WIN": ["src/host/host_fs_win.c"],

@@ -19,6 +19,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/random.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
@@ -139,6 +140,7 @@ intptr_t host_local_listen(const char *name, char *where, size_t wn, char *err, 
     }
     return s;
 }
+const char *host_local_path(int i) { return i >= 0 && i < host_local_npaths ? host_local_paths[i] : NULL; }
 intptr_t host_local_accept(intptr_t ls)
 {
     for (;;) {
@@ -159,11 +161,12 @@ intptr_t host_local_accept(intptr_t ls)
 int host_local_recv_wait(intptr_t c, void *p, int n, int ms) { return host_recv_wait(c, p, n, ms); }
 int host_local_send_all(intptr_t c, const void *p, size_t n) { return host_send_all(c, p, n); }
 void host_local_close(intptr_t c) { close((int)c); }
-typedef struct { void (*fn)(void *); void *arg; } HostThread;
+typedef struct { void (*fn)(void *); void *arg; int sbx; } HostThread;
 static void *host_thread_main(void *p)
 {
     HostThread t = *(HostThread *)p;
     free(p);
+    host_sandbox_thread_child(t.sbx);   /* Landlock is per thread (core/sandbox.h) */
     t.fn(t.arg);
     return NULL;
 }
@@ -171,7 +174,7 @@ int host_thread(void (*fn)(void *), void *arg)
 {
     HostThread *t = malloc(sizeof *t);
     if (!t) return 0;
-    t->fn = fn; t->arg = arg;
+    t->fn = fn; t->arg = arg; t->sbx = host_sandbox_thread_parent();
     sigset_t ss, old;   /* the new thread must not take CPU 0's timer or the CPUs' stop signal */
     sigemptyset(&ss); sigaddset(&ss, SIGALRM); sigaddset(&ss, SIGUSR1);
     pthread_sigmask(SIG_BLOCK, &ss, &old);
@@ -218,6 +221,7 @@ void host_event_wait(void *p, uint32_t ms)
 }
 int host_random(void *p, size_t n)
 {
+    if (getrandom(p, n, 0) == (ssize_t)n) return 1;   /* no file to open (the sandbox) */
     int f = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
     if (f < 0) return 0;
     int ok = read(f, p, n) == (ssize_t)n;

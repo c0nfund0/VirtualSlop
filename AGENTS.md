@@ -878,6 +878,23 @@ Device status in one line each (Linux/KVM):
   `-profile secure` with OVMF + `-kernel`: the same, PCI bus only
   8086:1237/7000/7113 and 1AF4:1050/1041/1052x2). Input delivery on KVM
   waits for the vCPU loop's next poll (kick() is a no-op there), as USB.
+- Process sandbox (`-sandbox on|off`, default on, 2026-12-19, WP-H;
+  SECURITY.md "The process sandbox"): `src/core/sandbox.c` (option, paths
+  from the options, status), `src/host/sandbox_posix.c` (no_new_privs,
+  Landlock - rule set made before the first thread, `host_thread()` makes
+  early threads enter it -, seccomp-bpf allow-list; SIGSYS handler names
+  the call, exit 159; `VSLOP_DEBUG=sandbox` logs and lets it through,
+  `VSLOP_SANDBOX_LOG=FILE` collects those lines), `src/host/sandbox_win.c`
+  (job object, six mitigation policies, privileges removed). A call
+  missing from the allow-list ends vslop: run the failing test with
+  `VSLOP_DEBUG=sandbox` and add it. `VSLOP_DEBUG=escapetest` / control
+  `debug escapetest` tries an escape. `stat` has a "sandbox:" line. SDL
+  window: no_new_privs only. Tested: `tests/test_sandbox.sh` (unit, Wine,
+  KVM guest + probe) and the whole suite with it on; on WHP through the
+  manager: Linux -kernel -smp 2 (reset, poweroff) and Ubuntu 24.04 live
+  through OVMF to its desktop in a window, probe refused (errors 367,
+  1655). Not run on WHP: -service, -attach, the close dialog/tray icon,
+  "Open received files", Windows guests.
 - Not written: HD Audio. Secure Boot: KVM only so far; on WHP only the flash (above).
 
 Linux guests that load kernel modules crash intermittently on this

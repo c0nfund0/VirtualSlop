@@ -2107,6 +2107,7 @@ static DWORD WINAPI vcpu_thread(LPVOID unused)
             fprintf(stderr, "  port %X %s size %d\n", (unsigned)ex.IoPortAccess.PortNumber,
                     ex.IoPortAccess.AccessInfo.IsWrite ? "out" : "in", (int)ex.IoPortAccess.AccessInfo.AccessSize);
         if (FAILED(hr)) { crash("WHvRunVirtualProcessor failed: 0x%08lX", (unsigned long)hr); continue; }
+        if (sandbox_escape_test()) host_sandbox_probe();   /* VSLOP_DEBUG=escapetest */
         if (vm_crash_test()) {   /* VSLOP_DEBUG=crashtest */
             crash("Unhandled exit reason 0x%X (simulated: VSLOP_DEBUG=crashtest)", (unsigned)ex.ExitReason);
             continue;
@@ -3106,6 +3107,7 @@ static void usage(void)
          "            stop = every CPU stops, the control port and window stay (stat says why;\n"
          "            reset or poweroff), exit = vslop ends; default stop with -control or a\n"
          "            window, else exit\n"
+         SANDBOX_HELP
          "  -werror stop|report  a disk write the host drive refuses (full): stop = pause the\n"
          "           machine and retry it (default), report = the guest gets a disk error\n"
          "  -disk-reserve MB  pause the machine while the drive holding a writable disk image\n"
@@ -3276,6 +3278,7 @@ static int vslop_main(int argc, char **argv)
         else if (!strcmp(argv[i], "-compact") && i + 1 < argc) return disk_compact(argv[i + 1]) ? 0 : 1;
         else if (disk_guard_option(argc, argv, &i)) { }   /* -werror, -disk-reserve */
         else if (vm_crash_option(argc, argv, &i)) { }     /* -on-crash */
+        else if (sandbox_option(argc, argv, &i)) { }      /* -sandbox */
         else if (profile_option(argc, argv, &i)) { }      /* -profile, -virtio-input */
         else if (vblk_option(argc, argv, &i)) { }        /* -hd-bus */
         else if (!strcmp(argv[i], "-m") && i + 1 < argc) { ram_set_mb(_strtoui64(argv[++i], NULL, 10)); ram_given = 1; }
@@ -3405,6 +3408,7 @@ static int vslop_main(int argc, char **argv)
     host_pipe_owner = att.owner;   /* -attach-owner: whose pipes (-control/-serial pipe:) these are */
     ctl_start();    /* -control */
     stcp_start();   /* -serial tcp:/pipe: (after -kernel/-bios pointed COM1 at the console) */
+    host_sandbox_apply();   /* -sandbox: before the first partition (machine_reset()) is made */
 
     if (g_headless) headless_run(bios != NULL);
     att_start();   /* -attach with a window too: the manager's Open screen, and its Shut down */

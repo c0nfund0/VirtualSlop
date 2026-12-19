@@ -9,7 +9,7 @@ if exist build\vslop.exe del build\vslop.exe
 if exist build\vslop-manager.exe del build\vslop-manager.exe
 rem Every module of the machine (src\core, bios, dev, net, disk, ctl: one .c
 rem each, docs\CODING.md), the Windows platform layer and its host contract.
-set SRCS=src\vslop.c src\host\host_win.c src\host\host_fs_win.c
+set SRCS=src\vslop.c src\host\host_win.c src\host\sandbox_win.c src\host\host_fs_win.c
 for %%d in (core bios dev net disk ctl) do for %%f in (src\%%d\*.c) do set SRCS=!SRCS! %%f
 rem The version: src\version.h, plus the git commit when git is there.
 set VERDEF=

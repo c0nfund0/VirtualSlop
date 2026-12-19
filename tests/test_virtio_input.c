@@ -452,6 +452,8 @@ static void test_profile(void)
     CHECK(!prof_ok("-profile secure -bios OVMF.fd -net user,model=e1000e"), "secure refuses the e1000e");
     CHECK(!prof_ok("-profile secure -bios OVMF.fd -nested"), "secure refuses -nested");
     CHECK(!prof_ok("-profile secure -bios OVMF.fd -noapic"), "secure refuses -noapic");
+    CHECK(!prof_ok("-profile secure -bios OVMF.fd -sandbox off"), "secure refuses -sandbox off");
+    CHECK(prof_ok("-profile secure -bios OVMF.fd -sandbox on"), "secure takes -sandbox on");
     CHECK(!prof_ok("-profile secure -bios OVMF.fd -control 0.0.0.0:5555"), "secure refuses -control on all addresses");
     CHECK(!prof_ok("-profile secure -bios OVMF.fd -serial tcp:10.0.0.1:5"), "secure refuses -serial on a LAN address");
     CHECK(!prof_ok("-profile secure -bios OVMF.fd -share a=/tmp"), "secure refuses a writable share");

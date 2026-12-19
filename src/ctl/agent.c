@@ -138,11 +138,15 @@ static int ag_root(void)
     HfsH r;
     if (ag.dir_default) {
         HfsH cwd;
-        if (hfs_root_open(".", &cwd)) return 0;
-        int e = hfs_mkdir(cwd, AGENT_DEF_DIR, 0755);
-        int ok = (e == 0 || e == -VFS_EEXIST) && hfs_dir_open(cwd, AGENT_DEF_DIR, &r) == 0;
-        hfs_close(cwd);
-        if (!ok) return 0;
+        int ok = 0;
+        if (hfs_root_open(".", &cwd) == 0) {
+            int e = hfs_mkdir(cwd, AGENT_DEF_DIR, 0755);
+            ok = (e == 0 || e == -VFS_EEXIST) && hfs_dir_open(cwd, AGENT_DEF_DIR, &r) == 0;
+            hfs_close(cwd);
+        }
+        /* the sandbox (Landlock) gives no access to the working folder
+         * itself, only to the folder agent_sandbox_dir() made in it */
+        if (!ok && hfs_root_open(AGENT_DEF_DIR, &r)) return 0;
     } else if (hfs_root_open(ag.dir, &r)) return 0;
     ag.root = r;
     return 1;
@@ -575,6 +579,16 @@ int agent_send_name(const char *name, char *err, size_t errn)
 }
 
 const char *agent_dir(void) { return ag.dir; }
+const char *agent_sandbox_dir(int *rw)
+{
+    if (!ag.on || ag.files == AGENT_OFF) return NULL;
+    *rw = (ag.files & AGENT_FROM_GUEST) != 0;
+    if (ag.dir_default && *rw) {   /* made now, so that a rule can name it */
+        HfsH cwd;
+        if (hfs_root_open(".", &cwd) == 0) { hfs_mkdir(cwd, AGENT_DEF_DIR, 0755); hfs_close(cwd); }
+    }
+    return ag.dir;
+}
 uint32_t agent_received(void) { LOCK(); uint32_t r = ag.received; UNLOCK(); return r; }
 
 void agent_status(char *out, size_t cap)

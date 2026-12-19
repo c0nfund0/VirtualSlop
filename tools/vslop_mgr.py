@@ -124,7 +124,7 @@ OPTIONS = {
     "-nofast": None, "-noapic": None, "-ahci": None, "-ide": None, "-usb": None,
     "-nested": None, "-gditext": None, "-kbd": "kbd", "-rtc": "rtc", "-vga": "vga", "-share": "share", "-uuid": "uuid",
     "-display": "display", "-attach": "attach", "-werror": "werror", "-disk-reserve": "uint", "-close": "close",
-    "-on-crash": "oncrash",
+    "-on-crash": "oncrash", "-sandbox": "onoff",
     "-hd-bus": "hdbus",
     "-agent": None, "-noagent": None, "-agent-dir": "agentdir", "-agent-clip": "agentmode", "-agent-files": "agentmode",
     "-virtio-input": None, "-profile": "profile",
@@ -415,6 +415,9 @@ class Manager:
         elif kind == "werror":
             if v not in ("stop", "report"):
                 raise Refused("-werror: stop or report")
+        elif kind == "onoff":
+            if v not in ("on", "off"):
+                raise Refused("%s: on or off" % opt)
         elif kind == "oncrash":
             if v not in ("stop", "exit"):
                 raise Refused("-on-crash: stop or exit")

@@ -638,6 +638,11 @@ safe to run.
 4. **Sandbox vslop itself:** run as a low-privilege or AppContainer process
    on Windows (seccomp and no new privileges on Linux), with only the files
    it was given; process mitigations on (ASLR, DEP, CFG).
+   Written 2026-12-19 (`-sandbox`, default on; SECURITY.md "The process
+   sandbox"): Linux no_new_privs + Landlock (only the files the options
+   name) + seccomp allow-list, run with every KVM guest test; Windows job
+   object + mitigation policies + privileges removed, run on WHP. Not yet:
+   AppContainer / low integrity on Windows.
 5. **A minimal machine profile:** only the devices a run asks for, disks
    read-only or thrown away after the run (with R.4/Stage V snapshots).
    Owner approved (2026-12-19) three steps toward it, the "small surface"
