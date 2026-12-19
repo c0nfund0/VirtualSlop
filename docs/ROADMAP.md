@@ -821,6 +821,55 @@ snapshot-based fuzzing (kAFL/Nyx-style) fast enough to repeat thousands of
 times; it is explicitly **not** needed for the first, correctness-first
 version of this stage, and should not block it.
 
+**Live snapshots: disk and running state together (0.3, design
+2026-12-19, not yet written).** Decided from the existing code: a live
+snapshot is a disk snapshot (`snapshots.cfg`, differencing VDIs in the
+VM's `Snapshots` folder, docs/VM_FORMAT.md) plus a machine state file; no
+second disk format.
+- *Scope:* a VM started with `-config` (a VM folder). Without one,
+  `snapshot save/load NAME` stay what they are (no disk contents). A disk
+  that is a `.vbox`, opened read-only or with its writes in memory is
+  refused with the reason, as `vslop -snapshot VM take` refuses it.
+- *Take* (`snapshot save NAME`, machine paused): build the state in
+  memory first (a refusal changes nothing); flush every writable disk;
+  then `ds_take()`'s crash-safe order in the running process: new
+  overlays listed as `drop` with `pending = take` and written, the state
+  written to `Snapshots/{UUID}.state` (`host_save_file()`), commit (the
+  snapshot with `state = Snapshots/{UUID}.state`, the overlays current);
+  then each running disk switches to its overlay - the old top stays open
+  as the read-only parent, nothing is re-read - and the frozen images get
+  the read-only attribute. A raw disk is frozen as disk snapshots freeze
+  it (a UUID and size+mtime in snapshots.cfg); it is never converted.
+- *The link:* the state file gets a section DSN0 with the snapshot's id
+  and each disk's frozen image UUID; a load refuses a state file whose
+  DSN0 does not match its snapshot's images.
+- *Restore* (`snapshot load NAME`, paused, NAME a snapshot of the list
+  that has a state): read and check the state file whole (pass 1, nothing
+  changed if refused); then `ds_restore()`'s order: overlays on the
+  snapshot's images, commit (old tops `drop`, `pending = cleanup`), the
+  running disks switched (old tops closed), the state applied, the old
+  tops deleted. Killed between the commit and the apply, the VM starts
+  next time from the snapshot's disks with a cold boot - consistent, as
+  for a powered-off restore. Delete of a snapshot while the VM runs:
+  refused (a merge under a running chain is later work).
+- *Confinement:* `state =` must be vslop's own name
+  (`Snapshots/{UUID}.state`) inside the folder (`dsnap_path_inside()`),
+  as snapshot images are (AUD-02/03); the file is parsed as any snapshot
+  file (bounded size, two passes).
+- *No `die()` at run time:* the take/restore cores of
+  `src/disk/disk_snap_ops.c` return errors instead of dying (the CLI
+  keeps its messages); `src/disk/disk_vdi.c` gets a checked
+  "push an overlay on an open disk" and "switch a disk to another chain".
+- *Steps (each its own pull request):* 2a the error-returning cores, no
+  change in behaviour (`tests/test_disk_snap.sh` unchanged); 2b the
+  overlay push / chain switch on a running disk (unit test with real VDI
+  files, qemu-img check); 2c the control port's save/load through
+  snapshots.cfg, DSN0, crash points of the live order in
+  `tests/test_disk_snap.c`, a KVM test (Alpine from a VM folder: take,
+  write a file, load, the file gone and `fsck` clean). Then step 3: the
+  manager's Snapshots window and `vslop -snapshot VM take` for a running
+  VM through its control port.
+
 **Written since (see Status at the top of this section):** the file format
 and RAM + Stage 2 device save/load, `src/core/vslop_snap.c`. Still not attempted:
 vCPU register capture (needed before `snapshot load` is safe to run on a
