@@ -40,7 +40,9 @@ S=$(sel tests/control_stub.h); has "$S" ./tests/test_control.sh control_stub.h; 
 has "$S" ./tests/test_bootdemo.sh "control_stub.h (smoke)"; check
 # fuzz reproducers and seeds run their target only
 [ "$(sel tests/fuzz/repro/ide-dma-empty-slave)" = "./tests/test_fuzz_repro.sh ide" ] || fail "an ide reproducer"
-[ "$(sel tests/fuzz/fuzz_pflash.c)" = "./tests/test_fuzz_repro.sh pflash" ] || fail "fuzz_pflash.c"
+# (fuzz_pflash.c is also built by the Rust pilot's test, which runs its inputs on the Rust chip)
+[ "$(sel tests/fuzz/fuzz_pflash.c)" = "./tests/test_fuzz_repro.sh pflash
+./tests/test_rust_pflash.sh" ] || fail "fuzz_pflash.c"
 [ "$(sel tests/test_fuzz_repro.sh)" = "./tests/test_fuzz_repro.sh" ] || fail "the fuzz script itself: every target"; check
 # a src file no test names: the smoke set
 S=$(sel src/core/not_yet_tested.c)
