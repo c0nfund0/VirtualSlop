@@ -12,6 +12,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-19
+
 ### Added
 - `vslop list|show|start|stop|open|snapshot NAME`: vslop-manager's VMs from
   a command line, as VBoxManage does it (docs/USAGE.md "vslop commands"):
@@ -370,5 +372,6 @@ date is the day of the version number; the tag is made by the owner
   through `src/core/guest_mem.h`. vslop is not a security boundary yet:
   see the warning at the top of README.md.
 
-[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.2.0
 [0.1.0]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.1.0
