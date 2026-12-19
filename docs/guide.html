@@ -251,6 +251,21 @@ python tools\vslop_ctl.py 127.0.0.1:5555 env debug off</code></pre>
       delete its disk and TPM state (only files inside the VM's folder; an imported VirtualBox disk is never
       deleted). <strong>Open folder</strong> shows the VM's folder in Explorer.</p>
 
+    <h3 id="captures">Screenshots and recordings: the Captures window <span class="sub">new: not yet run on Windows</span></h3>
+    <p><strong>Screenshot</strong> and <strong>Record</strong> save into the VM's capture folder
+      (<code>screenshots</code> in its folder, or <code>capture-dir</code> in its <code>vm.cfg</code>).
+      <strong>Captures</strong> shows that folder: every picture with a thumbnail, every recording, with its date
+      and size, newest first.</p>
+    <ul>
+      <li><strong>Open</strong> (or double-click): the file in Windows' viewer or video player.</li>
+      <li><strong>Rename...</strong> (F2): a new name; the extension stays, and a name another file has is
+        refused rather than replaced.</li>
+      <li><strong>Delete...</strong> (Del): asks, then moves the file to the Recycle Bin.</li>
+      <li><strong>Show in folder</strong>: Explorer with the file selected.</li>
+    </ul>
+    <p>Only plain picture and video files are listed; links, folders and odd names (control or text-direction
+      characters) are left out. Tested with Wine; not yet run on Windows.</p>
+
     <h2 id="config">Config files</h2>
     <p>The manager keeps each VM's options in <code>vm.cfg</code>; vslop reads it with <code>-config</code>. You
       can write such files by hand and use them without the manager:</p>

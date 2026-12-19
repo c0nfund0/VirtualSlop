@@ -772,7 +772,8 @@ static void net_tests(void)
 }
 
 /* the Captures window's logic (src/manager_capt.h): which names from the
- * capture folder are listed (hostile ones too), the folder, sorting */
+ * capture folder are listed (hostile ones too), Rename's check, the
+ * folder, sorting */
 static void capt_tests(void)
 {
     static const char *const good[] = { "vslop-20261219-101500.png", "Shot.PNG", "a.jpg", "b.JPEG", "rec.mp4", "old.avi",
@@ -794,6 +795,27 @@ static void capt_tests(void)
     CHECK(!capt_name_ok(longn), "a name of %d bytes refused", CAPT_NAME_MAX + 1);
     CHECK(capt_kind("A.Jpeg") == CAPT_JPG && capt_kind("x.MP4") == CAPT_MP4 && capt_kind("x.avi") == CAPT_AVI && capt_kind("x.gif") < 0, "kinds");
     CHECK(capt_is_picture(CAPT_PNG) && capt_is_picture(CAPT_JPG) && !capt_is_picture(CAPT_MP4), "pictures");
+
+    char out[CAPT_NAME_MAX + 1], why[200];
+    CHECK(capt_rename_check("a.png", "  holiday  ", out, sizeof out, why, sizeof why) && !strcmp(out, "holiday.png"), "extension added: %s", out);
+    CHECK(capt_rename_check("a.png", "v1.2", out, sizeof out, why, sizeof why) && !strcmp(out, "v1.2.png"), "a dot, no capture extension: %s", out);
+    CHECK(capt_rename_check("a.png", "Holiday.PNG", out, sizeof out, why, sizeof why) && !strcmp(out, "Holiday.PNG"), "same extension typed: %s", out);
+    CHECK(capt_rename_check("a.jpg", "b.jpeg", out, sizeof out, why, sizeof why), "jpg and jpeg are one kind");
+    CHECK(!capt_rename_check("a.png", "b.mp4", out, sizeof out, why, sizeof why) && strstr(why, ".png"), "another kind refused: %s", why);
+    CHECK(!capt_rename_check("a.png", "   ", out, sizeof out, why, sizeof why), "empty refused");
+    static const char *const rbad[] = { "../x", "..\\x", "a/b", "a\\b", "C:x", "x..y", "..", ".", "con", "COM1", "lpt1.png", "x.", "a\x01", "a?",
+                                        "a\xe2\x80\xae" "gnp", "a\xff" };
+    for (size_t i = 0; i < sizeof rbad / sizeof rbad[0]; i++) {
+        int ok = capt_rename_check("a.png", rbad[i], out, sizeof out, why, sizeof why);
+        CHECK(!ok, "rename to [%s] refused (got %s)", rbad[i], ok ? out : "");
+    }
+    memset(longn, 'b', sizeof longn);
+    longn[CAPT_NAME_MAX - 4] = 0;
+    CHECK(capt_rename_check("a.png", longn, out, sizeof out, why, sizeof why) && strlen(out) == CAPT_NAME_MAX, "longest name with its extension");
+    longn[CAPT_NAME_MAX - 4] = 'b'; longn[CAPT_NAME_MAX - 3] = 0;
+    CHECK(!capt_rename_check("a.png", longn, out, sizeof out, why, sizeof why), "one byte longer refused");
+    char small[8];
+    CHECK(!capt_rename_check("a.png", "longer", small, sizeof small, why, sizeof why), "out too small refused");
 
     MgrVm vm;
     memset(&vm, 0, sizeof vm);
