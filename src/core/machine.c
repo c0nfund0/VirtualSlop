@@ -50,33 +50,68 @@ void machine_open_disks(void)
     if (vdi_snapshot && !vdi_snapshot_used) die("-vbox-snapshot needs the VM's .vbox file as the disk (-hda MyVM.vbox)");
 }
 
-                  /* -usb: xHCI controller with a USB tablet and keyboard */
+/* ------------------------------------------------------- device table */
+/* Every device of the machine, one row each: what registers it, what puts
+ * it back to its power-on state, what it does on every pass of CPU 0's
+ * loop (machine_poll()) and what it writes at exit (machine_save_state()).
+ * Each column runs in the table's order, so the order matters: a device
+ * registers after what it builds on (the VGA before PCI makes the
+ * functions), resets in this order (before the platform's vm_create()),
+ * and polls in this order. A row may fill only some columns (poll-only
+ * rows sit where their poll must run). Options decide inside each
+ * register function whether the device exists (-net, -tpm, -share...);
+ * snapshots have their own table (snap_sects[], src/core/vslop_snap_dev.c). */
+typedef struct MachDev {
+    const char *name;
+    void (*reg)(void);     /* legacy_devices_register() */
+    void (*reset)(void);   /* machine_reset() */
+    void (*poll)(void);    /* machine_poll(), under the device lock */
+    void (*save)(void);    /* machine_save_state(): files beside the disk */
+} MachDev;
+
+static void pics_register(void) { pic_register(&pic_m, 0x20); pic_register(&pic_s, 0xA0); }
+static void pics_reset(void) { pic_reset(&pic_m); pic_reset(&pic_s); }
+static void pit_reset(void) { pit_irq_at = 0; }
+static void rtc_poll_due(void) { if (rtc_irq_at && host_ns() >= rtc_irq_at) rtc_poll(); }
+static void xhci_register_opt(void) { if (g_usb) xhci_register(); }   /* -usb: xHCI controller with a USB tablet and keyboard */
+
+static const MachDev machine_devs[] = {
+    /* name           register               reset          poll           save */
+    { "pic",          pics_register,         pics_reset,    NULL,          NULL },
+    { "pit",          pit_init,              pit_reset,     pit_poll,      NULL },
+    { "pm",           NULL,                  NULL,          pm_poll,       NULL },   /* its ports appear when the guest (or firmware) sets PMBA */
+    { "port61",       port61_init,           NULL,          NULL,          NULL },
+    { "cmos",         cmos_register,         NULL,          rtc_poll_due,  NULL },
+    { "i8042",        i8042_register,        i8042_reset,   NULL,          NULL },
+    { "com1",         com1_register,         NULL,          com_irq,       NULL },
+    { "i8042 queue",  NULL,                  NULL,          i8042_fill,    NULL },
+    { "bios mouse",   NULL,                  NULL,          mouse_poll,    NULL },
+    { "vga",          vga_register,          NULL,          NULL,          NULL },   /* PCI 00:02.0, before pci_register() creates the functions */
+    { "virtio-gpu",   virtio_gpu_register,   NULL,          NULL,          NULL },   /* -vga virtio: the same function as virtio-vga */
+    { "pci",          pci_register,          pci_reset,     NULL,          NULL },
+    { "ata",          ata_register,          ata_reset,     NULL,          NULL },
+    { "ahci",         ahci_register,         NULL,          NULL,          NULL },
+    { "crtc",         crtc_register,         crtc_reset,    NULL,          NULL },
+    { "ioapic",       ioapic_register,       ioapic_reset,  NULL,          NULL },
+    { "fw_cfg",       fwcfg_register,        NULL,          NULL,          NULL },   /* only with -bios */
+    { "e1000e",       e1k_register,          NULL,          NULL,          NULL },   /* only with -net user,model=e1000e */
+    { "virtio-net",   virtio_net_register,   NULL,          NULL,          NULL },   /* -net user: in the e1000e's place */
+    { "nat",          NULL,                  NULL,          net_poll,      NULL },   /* behind either card */
+    { "xhci",         xhci_register_opt,     NULL,          xhci_poll,     NULL },
+    { "tpm",          tpm_register,          tpm_reset,     NULL,          NULL },   /* only with -tpm; reset = a TPM power cycle */
+    { "virtio-fs",    virtiofs_register,     NULL,          NULL,          NULL },   /* one device per -share */
+    { "virtio-serial",virtio_serial_register,NULL,          vser_poll,     NULL },   /* -agent: the guest agent's port */
+    { "virtio-input", virtio_input_register, NULL,          vin_poll,      NULL },   /* -virtio-input: keyboard and tablet */
+    { "virtio-blk",   virtio_blk_register,   NULL,          vblk_poll,     NULL },   /* -hd-bus virtio: -hda on virtio-blk */
+    { "uefi vars",    NULL,                  NULL,          fw_vars_poll,  fw_vars_save },   /* -bios-vars (dev_fw.h) */
+    { "tpm state",    NULL,                  NULL,          tpm_state_poll, tpm_state_save }, /* -tpm's file */
+};
+#define FOR_DEVS(d) for (const MachDev *d = machine_devs; d < machine_devs + sizeof machine_devs / sizeof machine_devs[0]; d++)
+
 void legacy_devices_register(void)
 {
     debug_load();
-    pic_register(&pic_m, 0x20);
-    pic_register(&pic_s, 0xA0);
-    pit_init();
-    port61_init();
-    cmos_register();
-    i8042_register();
-    com1_register();
-    vga_register();     /* PCI 00:02.0, before pci_register() creates the functions */
-    virtio_gpu_register(); /* -vga virtio: the same function as virtio-vga */
-    pci_register();
-    ata_register();
-    ahci_register();
-    crtc_register();
-    ioapic_register();
-    fwcfg_register();   /* only with -bios */
-    e1k_register();     /* only with -net user */
-    virtio_net_register(); /* -net user,model=virtio: in the e1000e's place */
-    if (g_usb) xhci_register();
-    tpm_register();     /* only with -tpm */
-    virtiofs_register(); /* one device per -share */
-    virtio_serial_register(); /* -agent: the guest agent's port */
-    virtio_input_register(); /* -virtio-input: keyboard and tablet */
-    virtio_blk_register(); /* -hd-bus virtio: -hda on virtio-blk */
+    FOR_DEVS(d) if (d->reg) d->reg();
 }
 
 /* -------------------------------------------------------------- system */
@@ -187,29 +222,16 @@ static void int08(Regs *r)
     wr32(0x46C, t);
     if (rd32(0x1C * 4) != (((uint32_t)0xF000 << 16) | (0x100 + 0x1C * 8)))
         guest_int(r, 0x1C, 0x100 + 8 * 8 + 2);
-}   /* dev_fw.h: -bios-vars saves */
+}
 void machine_poll(void)
 {
-    pit_poll();
-    pm_poll();
-    if (rtc_irq_at && host_ns() >= rtc_irq_at) rtc_poll();
-    com_irq();
-    i8042_fill();
-    mouse_poll();
-    net_poll();
-    xhci_poll();
-    vser_poll();
-    vin_poll();
-    vblk_poll();
-    fw_vars_poll();
-    tpm_state_poll();
+    FOR_DEVS(d) if (d->poll) d->poll();
 }
 /* At every point a platform's main loop can end: what the guest keeps in
  * files beside its disk (UEFI variables, TPM state), written if behind. */
 void machine_save_state(void)
 {
-    fw_vars_save();
-    tpm_state_save();
+    FOR_DEVS(d) if (d->save) d->save();
 }
 
 static int bios_call(Regs *r, int vec)
@@ -373,15 +395,7 @@ void machine_reset(void)
     vm_crash_clear();     /* a fresh machine: a crash (vm_crash.h) is over; one in what follows stays */
     gpa_clear_all();
     mq_n = 0; mh_seg = mh_off = 0; m_en = 0;
-    /* devices back to power-on state */
-    pic_reset(&pic_m); pic_reset(&pic_s);
-    pit_irq_at = 0;
-    i8042_reset();
-    pci_reset();
-    ata_reset();
-    crtc_reset();
-    ioapic_reset();
-    tpm_reset();          /* a TPM power cycle */
+    FOR_DEVS(d) if (d->reset) d->reset();   /* devices back to power-on state */
     vm_create();          /* the platform sets g_apic here */
     if (!fw_size) { pm_enable_default(); pci_bios_place(); }   /* a firmware places these itself */
     if (fw_size) {
