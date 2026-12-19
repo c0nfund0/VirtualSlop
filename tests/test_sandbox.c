@@ -18,8 +18,14 @@
 char g_debug[128];
 volatile int dbg_gen = 1;
 int debug_on(const char *name, int *seen, int *on) { (void)seen; *on = strstr(g_debug, name) != NULL; return *on; }
-static int died;
-void die(const char *fmt, ...) { (void)fmt; died++; }
+/* die() never returns (base.h): a call here is a failed check, so say so and stop */
+void die(const char *fmt, ...)
+{
+    va_list a; va_start(a, fmt);
+    printf("FAIL: die() reached: "); vprintf(fmt, a); printf("\n");
+    va_end(a);
+    exit(1);
+}
 const char *g_bios_vars, *g_tpm_path;
 VfsShare *vfs_shares[VFS_MAX_SHARES];
 int vfs_nshares;
@@ -62,7 +68,7 @@ int main(void)
     for (int k = 0; k < 300; k++) { char p[32]; snprintf(p, sizeof p, "p%d", k); sandbox_add(p, SBX_READ); }
     CHECK(sbx_npaths == 304, "every path kept, past the old limit of 48");
     CHECK(what_of("p299") == SBX_READ, "the last one too");
-    CHECK(!died && !strstr(sandbox_status(), "left out"), "nothing left out, no stop");
+    CHECK(!strstr(sandbox_status(), "left out"), "nothing left out, no stop (a die() would have exited)");
 
 #ifdef _WIN32
     host_sandbox_apply();   /* under Wine: refusals become notes */

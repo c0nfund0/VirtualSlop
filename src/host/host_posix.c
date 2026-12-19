@@ -300,10 +300,18 @@ static int hds_mkdir(const char *path) { return mkdir(path, 0700) == 0 || errno 
 static int hds_remove(const char *path) { return unlink(path) == 0 || errno == ENOENT; }
 static int hds_set_readonly(const char *path, int ro)
 {
+    /* one open file for the look and the change: the mode set is the mode
+     * of the file looked at, even if the name is swapped in between (CQL-63) */
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NONBLOCK);
+    if (fd < 0) return 0;
     struct stat st;
-    if (stat(path, &st) != 0) return 0;
-    mode_t m = ro ? st.st_mode & ~(mode_t)0222 : st.st_mode | S_IWUSR;
-    return (m & 07777) == (st.st_mode & 07777) || chmod(path, m & 07777) == 0;
+    int ok = fstat(fd, &st) == 0;
+    if (ok) {
+        mode_t m = ro ? st.st_mode & ~(mode_t)0222 : st.st_mode | S_IWUSR;
+        ok = (m & 07777) == (st.st_mode & 07777) || fchmod(fd, m & 07777) == 0;
+    }
+    close(fd);
+    return ok;
 }
 static int hds_stamp(const char *path, uint64_t *mtime)
 {

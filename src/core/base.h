@@ -32,8 +32,13 @@ extern uint32_t fw_flash_len;
 void ram_set_mb(uint64_t mb);
 #if defined(__GNUC__)
 #define MAYBE_UNUSED __attribute__((unused))
+#define NORETURN __attribute__((noreturn))
+#elif defined(_MSC_VER)
+#define MAYBE_UNUSED
+#define NORETURN __declspec(noreturn)
 #else
 #define MAYBE_UNUSED
+#define NORETURN
 #endif
 extern char g_debug[128];
 extern volatile int dbg_gen;
@@ -49,7 +54,9 @@ typedef struct { int year, month, day, dow, hour, min, sec; } HostTime;
 extern int g_rtc_utc;
 struct Regs;
 struct CpuState;
-void     die(const char *fmt, ...);
+/* die(): never returns (exit, abort, or a test harness's longjmp); code
+ * after it may rely on that, e.g. a buffer freed just before die() */
+NORETURN void die(const char *fmt, ...);
 void     kick(void);                      /* wake the vCPU loop from another thread */
 uint64_t host_ns(void);                   /* monotonic nanoseconds */
 void     host_time(HostTime *t);          /* wall-clock time: local, or UTC when g_rtc_utc */

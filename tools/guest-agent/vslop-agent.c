@@ -870,8 +870,14 @@ static void clip_set(const char *t, size_t n)
     if (g_clip == CLIP_FILE) {
         char tmp[4200];
         snprintf(tmp, sizeof tmp, "%s.tmp", g_clip_file);
-        FILE *f = fopen(tmp, "wb");
-        if (!f) return;
+        /* the host's clipboard may hold a password: only this user reads it
+         * (0600), and a file or link someone else put at the .tmp name is
+         * neither followed nor written into (CQL-35) */
+        unlink(tmp);
+        int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (fd < 0) return;
+        FILE *f = fdopen(fd, "wb");
+        if (!f) { close(fd); unlink(tmp); return; }
         fwrite(t, 1, n, f);
         if (fclose(f) == 0) rename(tmp, g_clip_file);
     } else if (g_clip == CLIP_X11) {
