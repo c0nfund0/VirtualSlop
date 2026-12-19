@@ -89,7 +89,7 @@ int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void 
     closedir(dp);
     return 1;
 }
-int host_save_file(const char *path, const void *p, uint32_t n)
+int host_save_file(const char *path, const void *p, size_t n)
 {
     change();
     char tmp[4096];

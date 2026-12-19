@@ -42,15 +42,12 @@
  * (checked against each field's own code before relying on it here) and
  * is passed through unchanged, never offset.
  *
- * Size limit (2026-12-17, bench report 18:13): the whole snapshot is built
- * in one in-memory buffer and written/read with a single host_save_file()/
- * host_pread() call, both of which take a 32-bit length. A snapshot whose
- * total size (dominated by RAM) would reach 4 GiB is refused outright by
- * snap_save()/snap_load() rather than silently truncated, which is what a
- * version-1 build of this file did. Lifting this needs a streaming
- * file-write primitive (write the header, then RAM, then the device
- * sections, in bounded chunks at increasing file offsets) that the host
- * contract does not have yet - not attempted this round.
+ * Size: any. The snapshot is built in one in-memory buffer (RAM copied
+ * under the device lock, so the copy is consistent) and written by
+ * host_save_file() / read by snap_read() in pieces of at most 1 GB; the
+ * host needs about the guest's RAM free in memory while a save or load
+ * runs. A file larger than this machine's RAM plus SNAP_DEV_BYTES_MAX is
+ * refused before anything is allocated for it.
  */
 
 /* Where "snapshot save NAME" (src/ctl/control.c) writes, and the only thing

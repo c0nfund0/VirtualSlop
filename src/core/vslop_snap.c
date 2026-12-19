@@ -201,13 +201,13 @@ int snap_build(SnapBuf *out) { return snap_build_ex(out, NULL); }
  * own disk - fails, so it read as "not there"; host_path_exists() asks the
  * file system without opening anything). */
 int snap_exists(const char *path) { return host_path_exists(path); }
-/* host_save_file()'s length is a single uint32_t, same limit as
- * snap_load()'s host_pread(): refuse cleanly past it rather than repeat
- * the truncate-and-say-"OK" bug (bench report 18:13) the other way. */
+/* The whole snapshot is built in memory (a copy of RAM, taken under the
+ * device lock) and written by host_save_file() in pieces: any size, but the
+ * host needs as much free memory as the guest has RAM while it runs. A
+ * failed allocation is refused with a message, never a short file. */
 int snap_save_ex(const char *path, const CpuState *cpus)
 {
     snap_err[0] = 0;
-    if (gpa_total() > 0xFFF00000u) return snap_fail("RAM of 4 GB or more is not supported yet (one 32-bit file write)");
     if (snap_exists(path)) return snap_fail("the file already exists");
     SnapBuf out = { 0 };
     LOCK();   /* the devices still for the copy; not for the file write */
@@ -227,7 +227,7 @@ int snap_save_ex(const char *path, const CpuState *cpus)
                          (unsigned long long)(g_disk_reserve >> 20), (unsigned long long)(fr >> 20));
     }
     host_io_error();
-    int ok = out.n <= 0xFFFFFFFFu && host_save_file(path, out.p, (uint32_t)out.n);
+    int ok = host_save_file(path, out.p, out.n);
     free(out.p);
     if (ok) return 1;
     return snap_fail(host_io_error() == HOST_IO_FULL ? "could not write the file: host disk full (nothing was left behind)"
@@ -333,20 +333,36 @@ MAYBE_UNUSED static int snap_apply_cpus(const uint8_t *buf, size_t sz, CpuState 
 }
 int snap_apply(const uint8_t *buf, size_t sz) { return snap_apply_cpus(buf, sz, NULL); }
 
-/* Reads a snapshot file into memory (*buf is the caller's to free). */
+/* Reads a snapshot file into memory (*buf is the caller's to free). Its
+ * size is bounded before anything is allocated: this machine's RAM plus
+ * SNAP_DEV_BYTES_MAX for everything else (a larger file cannot be one this
+ * machine loads). Read in pieces of SNAP_READ_CHUNK (host_pread() takes
+ * 32 bits; a test makes it small). */
+#ifndef SNAP_READ_CHUNK
+#define SNAP_READ_CHUNK (1u << 30)
+#endif
 int snap_read(const char *path, uint8_t **buf, size_t *n)
 {
     HostFile f; int ro;
     snap_err[0] = 0;
     if (!host_open(&f, path, 0, &ro)) return snap_fail("cannot open the file");
-    uint64_t sz = host_size(f);
-    /* host_pread()'s length is a single uint32_t: a file at or past 4 GiB
-     * would need more than one read (bench report 18:13 - a `(uint32_t)sz`
-     * cast silently truncated it). Refused for now. */
-    if (sz < 8 || sz > 0xFFFFFFFFu) { host_close(f); return snap_fail(sz < 8 ? "not a vslop snapshot" : "files of 4 GB or more are not supported yet"); }
+    uint64_t sz = host_size(f), max = gpa_total() + SNAP_DEV_BYTES_MAX;
+    if (sz < 8 || sz > max || sz > SIZE_MAX) {
+        host_close(f);
+        return snap_fail(sz < 8 ? "not a vslop snapshot"
+                                : "the file is larger than a snapshot of this machine can be (%llu MB of RAM)",
+                         (unsigned long long)(gpa_total() >> 20));
+    }
     uint8_t *p = (uint8_t *)malloc((size_t)sz);
-    if (!p || !host_pread(f, 0, p, (uint32_t)sz)) { free(p); host_close(f); return snap_fail("cannot read the file"); }
+    int ok = p != NULL;
+    for (uint64_t at = 0; ok && at < sz; ) {
+        uint32_t k = sz - at < SNAP_READ_CHUNK ? (uint32_t)(sz - at) : SNAP_READ_CHUNK;
+        ok = host_pread(f, at, p + at, k);
+        at += k;
+    }
     host_close(f);
+    if (!p) return snap_fail("out of memory for the file (%llu MB)", (unsigned long long)(sz >> 20));
+    if (!ok) { free(p); return snap_fail("cannot read the file"); }
     *buf = p; *n = (size_t)sz;
     return 1;
 }

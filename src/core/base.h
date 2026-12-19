@@ -92,8 +92,11 @@ int  host_path_exists(const char *path);
  * until it returns 0. 0 = the folder cannot be read. */
 int  host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void *ctx);
 /* Replace the file at `path` with these bytes, atomically (a crash leaves the
- * old or the new contents, never a mix); creates it if missing. 1 = ok. */
-int  host_save_file(const char *path, const void *p, uint32_t n);
+ * old or the new contents, never a mix); creates it if missing. Any size:
+ * written in pieces of at most HOST_SAVE_CHUNK (machine snapshots pass
+ * 4 GB). 1 = ok. */
+int  host_save_file(const char *path, const void *p, size_t n);
+#define HOST_SAVE_CHUNK (1u << 30)
 /* Make the file at `path` readable and writable by this user only (POSIX:
  * mode 0600; Windows: SYSTEM, Administrators, this user and -attach-owner,
  * inheritance cut, src/host/win_acl.h). host_save_file() keeps a file's

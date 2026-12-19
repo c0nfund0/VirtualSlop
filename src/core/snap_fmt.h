@@ -23,6 +23,10 @@
  * and pending events; sections for every later device module.
  * Version 5 (2026-12-18): SNAP_T_FWV, the UEFI variable store (-bios-vars). */
 #define SNAP_VERSION 5u
+/* Everything in a snapshot but RAM is below this (virtio-gpu's resources,
+ * the VGA framebuffer, the UEFI store, 64 CPUs): snap_read() refuses a larger file
+ * before allocating for it. */
+#define SNAP_DEV_BYTES_MAX (1ull << 30)
 
 typedef struct { uint8_t *p; size_t n, cap; } SnapBuf;
 uint8_t *snap_reserve(SnapBuf *b, size_t n);

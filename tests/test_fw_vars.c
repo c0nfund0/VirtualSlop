@@ -61,7 +61,7 @@ void host_close(HostFile f) { close(f); }
 static int saves;
 int host_path_exists(const char *path) { (void)path; return 0; }
 #include "stub_host_disk.h"   /* host_io_error, host_free_space, host_punch, ... */
-int host_save_file(const char *path, const void *p, uint32_t n)
+int host_save_file(const char *path, const void *p, size_t n)
 {
     char tmp[4096];
     snprintf(tmp, sizeof tmp, "%s.new", path);

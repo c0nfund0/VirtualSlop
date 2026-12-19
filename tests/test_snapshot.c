@@ -14,7 +14,29 @@
  * read right after load matches what it was right before save, not
  * "load instant" or "jumped forward by the gap."
  */
+#define STUB_OWN_FILES   /* real files: snap_read() below */
 #include "control_stub.h"
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/stat.h>
+int host_open(HostFile *f, const char *path, int rw, int *ro)
+{
+    *ro = !rw;
+    int fd = open(path, (rw ? O_RDWR : O_RDONLY) | O_CLOEXEC);
+    if (fd < 0) return 0;
+    *f = fd;
+    return 1;
+}
+uint64_t host_size(HostFile f) { struct stat st; return fstat(f, &st) ? 0 : (uint64_t)st.st_size; }
+static uint32_t pread_max;   /* the longest single read snap_read() asked for */
+int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
+{
+    if (n > pread_max) pread_max = n;
+    return pread(f, buf, n, (off_t)off) == (ssize_t)n;
+}
+int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n) { (void)f; (void)off; (void)buf; (void)n; return 0; }
+void host_close(HostFile f) { close(f); }
+int host_list_dir(const char *dir, int (*fn)(void *, const char *), void *ctx) { (void)dir; (void)fn; (void)ctx; return 0; }
 
 static int fails, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; fprintf(stderr, "FAIL line %d: ", __LINE__); \
@@ -190,18 +212,44 @@ static void test_snapshot_name_validation(void)
     CHECK(!snap_path(toolong, sizeof toolong, out, sizeof out), "an overlong name is rejected, not overflowed");
 }
 
-/* Bench report 2026-12-17 18:13: a >= 4 GiB guest got a truncated, silently
- * "OK"-reported file (32-bit section length and file-I/O lengths). Checked
- * at snap_save()'s own gate (uint32_t ram_size alone cannot reach 4 GiB, so
- * this sets ram_high instead) - it must refuse before ever touching `ram`
- * or the (stub) file write, not produce a short file and say "OK". */
-static void test_oversized_ram_refused(void)
+/* No 4 GB limit (0.3): the file is written and read in pieces. A guest
+ * of 4 GB or more cannot run here (the test machine's memory), so these
+ * check the pieces: snap_read() with SNAP_READ_CHUNK made 4096 bytes by
+ * tests/test_snapshot.sh reads a real file across many chunk boundaries;
+ * a file larger than this machine's snapshot can be is refused before
+ * anything is allocated (a sparse file past 4 GB, the size the old code
+ * refused outright); the buffer grows by an eighth, not by doubling, once
+ * it is large, and a size that would wrap is refused. */
+static void test_big_files(void)
 {
-    uint32_t saved_size = ram_size;
-    uint64_t saved_high = ram_high;
-    ram_size = 0; ram_high = 5ull << 30;   /* 5 GiB, all "high" RAM */
-    CHECK(!snap_save("test-oversized.bin"), "a >= 4 GiB snapshot is refused, not truncated");
-    ram_size = saved_size; ram_high = saved_high;
+    SnapBuf b;
+    CHECK(snap_build(&b), "snap_build (file): %s", snap_err);
+    const char *path = "build/snapshot-test/chunks.snap";
+    FILE *f = fopen(path, "wb");
+    CHECK(f && fwrite(b.p, 1, b.n, f) == b.n && fclose(f) == 0, "test file written");
+    CHECK(b.n > 10 * SNAP_READ_CHUNK, "the file spans many read chunks (%zu bytes)", b.n);
+    uint8_t *got = NULL; size_t gn = 0;
+    CHECK(snap_read(path, &got, &gn) && gn == b.n && !memcmp(got, b.p, b.n), "read back in chunks, byte for byte: %s", snap_err);
+    CHECK(pread_max == SNAP_READ_CHUNK, "no read longer than a chunk (%u)", pread_max);
+    CHECK(got && snap_apply(got, gn), "and it loads: %s", snap_err);
+    free(got);
+    remove(path);
+    uint64_t big = gpa_total() + SNAP_DEV_BYTES_MAX + 1;
+    if (big < (5ull << 30)) big = 5ull << 30;
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    CHECK(fd >= 0 && ftruncate(fd, (off_t)big) == 0, "sparse file of %llu bytes", (unsigned long long)big);
+    if (fd >= 0) close(fd);
+    got = NULL;
+    CHECK(!snap_read(path, &got, &gn) && !got && strstr(snap_err, "larger"), "an oversized file is refused unread: %s", snap_err);
+    remove(path);
+    free(b.p);
+    SnapBuf g = { 0 };
+    CHECK(snap_reserve(&g, 1) && g.cap == 4096, "small: one page");
+    CHECK(snap_reserve(&g, 100u << 20) && g.cap >= g.n && g.cap - g.n <= g.n / 8 + 1,
+          "large: an eighth to spare, not double (cap %zu for %zu)", g.cap, g.n);
+    size_t n0 = g.n;
+    CHECK(!snap_reserve(&g, SIZE_MAX - 8) && g.n == n0 && g.p, "a size that would wrap is refused, buffer intact");
+    free(g.p);
 }
 
 /* Per-vCPU state (the second Stage V increment): known, distinctive values
@@ -545,7 +593,7 @@ int main(void)
     test_unknown_section_skipped();
     test_huge_section_length_refused();
     test_snapshot_name_validation();
-    test_oversized_ram_refused();
+    test_big_files();
     test_cpu_state_roundtrip();
     test_missing_cpu_section_refused();
     test_cpu_ext_roundtrip();
