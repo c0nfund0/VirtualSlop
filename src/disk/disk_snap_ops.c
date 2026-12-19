@@ -60,6 +60,25 @@ typedef struct {
 
 #define SAY(...) fprintf(stderr, "vslop: snapshot: " __VA_ARGS__)
 
+/* An operation that cannot go on says why in ds_err and returns 0 (NULL
+ * for a pointer); dsnap_main() is the only place that ends the process
+ * (die(), as the command did before). Files are left as the crash-safe
+ * order above allows: the next operation repairs. */
+static char ds_err[1024];
+#if defined(__MINGW32__)
+__attribute__((format(gnu_printf, 1, 2)))   /* %llu, as die()'s vsnprintf() takes it there */
+#elif defined(__GNUC__)
+__attribute__((format(printf, 1, 2)))
+#endif
+static int ds_fail(const char *fmt, ...)
+{
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(ds_err, sizeof ds_err, fmt, a);
+    va_end(a);
+    return 0;
+}
+
 /* cfg-sourced strings printed to the terminal go through the filter
  * (SEC-010, AUD-18); defined in the list section below */
 static void ds_say(const char *s);
@@ -69,14 +88,14 @@ static char *ds_dup(const char *s)
 {
     size_t n = strlen(s) + 1;
     char *p = (char *)malloc(n);
-    if (!p) die("out of memory");
+    if (!p) { ds_fail("out of memory"); return NULL; }
     memcpy(p, s, n);
     return p;
 }
 static char *ds_path(const DsVm *vm, const char *p)
 {
     char *r = dsnap_resolve(vm->folder, p);
-    if (!r) die("out of memory");
+    if (!r) ds_fail("out of memory");
     return r;
 }
 static int ds_ends_ci(const char *s, const char *suf)
@@ -90,43 +109,45 @@ static int ds_ends_ci(const char *s, const char *suf)
     }
     return 1;
 }
-static void ds_need_host(void)
+static int ds_need_host(void)
 {
     if (!dsnap_host || !dsnap_host->mkdir || !dsnap_host->remove || !dsnap_host->set_readonly)
-        die("snapshots: this build has no file operations for them");
+        return ds_fail("snapshots: this build has no file operations for them");
+    return 1;
 }
 
 /* ------------------------------------------------------------ the VM */
-static void ds_vm_load(DsVm *vm, const char *arg)
+static int ds_vm_load(DsVm *vm, const char *arg)
 {
     memset(vm, 0, sizeof *vm);
     size_t al = strlen(arg);
     if (ds_ends_ci(arg, ".cfg")) {
-        vm->cfg = ds_dup(arg);
+        if (!(vm->cfg = ds_dup(arg))) return 0;
     } else {
         vm->cfg = (char *)malloc(al + 8);
-        if (!vm->cfg) die("out of memory");
+        if (!vm->cfg) return ds_fail("out of memory");
         snprintf(vm->cfg, al + 8, "%s%svm.cfg", arg, al && (arg[al - 1] == '/' || arg[al - 1] == '\\') ? "" : "/");
     }
     size_t dl = 0;
     for (const char *s = vm->cfg; *s; s++)
         if (*s == '/' || (cfg_win_paths && (*s == '\\' || (s == vm->cfg + 1 && *s == ':')))) dl = (size_t)(s - vm->cfg) + 1;
     vm->folder = (char *)malloc(dl + 1);
-    if (!vm->folder) die("out of memory");
+    if (!vm->folder) return ds_fail("out of memory");
     memcpy(vm->folder, vm->cfg, dl);
     vm->folder[dl] = 0;
     /* vm.cfg's disks, read the way -config reads them */
     FILE *f = fopen(vm->cfg, "rb");
-    if (!f) die("snapshot: cannot open %s (give the VM's folder or its vm.cfg)", vm->cfg);
+    if (!f) return ds_fail("snapshot: cannot open %s (give the VM's folder or its vm.cfg)", vm->cfg);
     char *buf = (char *)malloc(CFG_MAX_FILE + 2), err[400];
     size_t n = buf ? fread(buf, 1, CFG_MAX_FILE + 1, f) : 0;
     fclose(f);
-    if (!buf) die("out of memory");
+    if (!buf) return ds_fail("out of memory");
     int cnt = 0;
     char **o = cfg_parse(vm->cfg, buf, n, &cnt, err, sizeof err);
     free(buf);
-    if (!o) die("snapshot: %s: %s", vm->cfg, err);
-    for (int i = 0; i + 1 < cnt; i++) {
+    if (!o) return ds_fail("snapshot: %s: %s", vm->cfg, err);
+    int ok = 1;
+    for (int i = 0; ok && i + 1 < cnt; i++) {
         const char *file = NULL;
         if (!strcmp(o[i], "-hda")) file = o[++i];
         else if (!strcmp(o[i], "-drive")) {
@@ -141,30 +162,35 @@ static void ds_vm_load(DsVm *vm, const char *arg)
         }
         if (!file) continue;
         if (ds_ends_ci(file, ".vbox"))
-            die("snapshot: the disk %s is a VirtualBox VM (.vbox); take its snapshots in VirtualBox, or import a copy of it", file);
-        if (vm->ndisk >= DSNAP_MAX_DISKS) die("snapshot: more than %d disks", DSNAP_MAX_DISKS);
-        vm->disk[vm->ndisk++] = ds_dup(dl && !strncmp(file, vm->folder, dl) ? file + dl : file);
+            ok = ds_fail("snapshot: the disk %s is a VirtualBox VM (.vbox); take its snapshots in VirtualBox, or import a copy of it", file);
+        else if (vm->ndisk >= DSNAP_MAX_DISKS) ok = ds_fail("snapshot: more than %d disks", DSNAP_MAX_DISKS);
+        else if (!(vm->disk[vm->ndisk] = ds_dup(dl && !strncmp(file, vm->folder, dl) ? file + dl : file))) ok = 0;
+        else vm->ndisk++;
     }
     for (int i = 0; i < cnt; i++) free(o[i]);
     free(o);
+    if (!ok) return 0;
     for (int d = 0; d < vm->ndisk; d++) {   /* vm.cfg names them: they may be anywhere (AUD-03) */
         char *p = ds_path(vm, vm->disk[d]);
+        if (!p) return 0;
         dsnap_trust_disk(p);
         free(p);
     }
     int got = dsnap_load(vm->folder, &vm->t, err, sizeof err);
-    if (got < 0) die("snapshot: %s", err);
+    if (got < 0) return ds_fail("snapshot: %s", err);
     vm->have = got;
+    return 1;
 }
 /* AUD-03: every file the list names is in the VM folder, or a base image
  * vm.cfg names - before any of them is opened, locked, merged into or has
  * its attributes changed */
-static void ds_vm_confine(const DsVm *vm)
+static int ds_vm_confine(const DsVm *vm)
 {
     for (int i = 0; vm->have && i < vm->t.nimg; i++)
         if (!dsnap_image_allowed(vm->folder, &vm->t.img[i]))
-            die("snapshot: %s names %s, outside the VM's folder and not one of vm.cfg's disks;\n"
-                "  vslop does not open or change it (SECURITY.md AUD-03)", DSNAP_FILE, vm->t.img[i].path);
+            return ds_fail("snapshot: %s names %s, outside the VM's folder and not one of vm.cfg's disks;\n"
+                           "  vslop does not open or change it (SECURITY.md AUD-03)", DSNAP_FILE, vm->t.img[i].path);
+    return 1;
 }
 static void ds_vm_free(DsVm *vm)
 {
@@ -181,21 +207,25 @@ static void ds_unlock(DsVm *vm)
 }
 /* Open the current state's images for writing and keep them open: the VM
  * must not run (now, or while this works). */
-static void ds_lock(DsVm *vm)
+static int ds_lock(DsVm *vm)
 {
     ds_unlock(vm);
     int n = vm->have ? vm->t.ndisk : vm->ndisk;
     for (int d = 0; d < n; d++) {
         char *p = ds_path(vm, vm->have ? dsnap_image(&vm->t, vm->t.top[d])->path : vm->disk[d]);
-        int ro = 0;
+        int ro = 0, ok = 1;
+        if (!p) return 0;
         if (!host_open(&vm->lock[d], p, 1, &ro)) {
-            if (ro == HOST_OPEN_BUSY) die("snapshot: %s is in use: the VM is running (or another program has the disk open). Power it off first", p);
-            die("snapshot: cannot open %s", p);
+            if (ro == HOST_OPEN_BUSY) ok = ds_fail("snapshot: %s is in use: the VM is running (or another program has the disk open). Power it off first", p);
+            else ok = ds_fail("snapshot: cannot open %s", p);
+        } else {
+            vm->nlock = d + 1;
+            if (ro) ok = ds_fail("snapshot: %s cannot be written (a read-only file?); the VM could not use it either", p);
         }
-        vm->nlock = d + 1;
-        if (ro) die("snapshot: %s cannot be written (a read-only file?); the VM could not use it either", p);
         free(p);
+        if (!ok) return 0;
     }
+    return 1;
 }
 /* the lock handle of image id, if it is a current image */
 static int ds_locked(const DsVm *vm, int id, HostFile *h)
@@ -205,21 +235,23 @@ static int ds_locked(const DsVm *vm, int id, HostFile *h)
     return 0;
 }
 
-static void ds_save(DsVm *vm)
+static int ds_save(DsVm *vm)
 {
     size_t n = 0;
-    char *txt = dsnap_format(&vm->t, &n), *p = ds_path(vm, DSNAP_FILE);
-    if (!txt) die("out of memory");
+    char *txt = dsnap_format(&vm->t, &n), *p = ds_path(vm, DSNAP_FILE), err[300];
     /* what is written must read back: never commit a list vslop would refuse */
-    char *chk = ds_dup(txt), err[300];
+    char *chk = txt ? ds_dup(txt) : NULL;
     DsTree back;
-    if (!dsnap_parse(chk, n, &back, err, sizeof err)) die("snapshot: internal error, the new list does not check: %s", err);
-    dsnap_free(&back);
+    int ok = 1;
+    if (!txt || !p || !chk) ok = txt ? 0 : ds_fail("out of memory");
+    else if (!dsnap_parse(chk, n, &back, err, sizeof err)) ok = ds_fail("snapshot: internal error, the new list does not check: %s", err);
+    else dsnap_free(&back);
     free(chk);
-    if (!host_save_file(p, txt, (uint32_t)n))
-        die("snapshot: cannot write %s%s; nothing has changed", p, host_io_error() == HOST_IO_FULL ? " (the drive is full)" : "");
+    if (ok && !host_save_file(p, txt, (uint32_t)n))
+        ok = ds_fail("snapshot: cannot write %s%s; nothing has changed", p, host_io_error() == HOST_IO_FULL ? " (the drive is full)" : "");
     free(txt); free(p);
-    vm->have = 1;
+    if (ok) vm->have = 1;
+    return ok;
 }
 
 static int ds_next_img(const DsTree *t) { int m = 0; for (int i = 0; i < t->nimg; i++) if (t->img[i].id > m) m = t->img[i].id; return m + 1; }
@@ -241,27 +273,36 @@ static void ds_drop_image(DsTree *t, int id)
     for (int i = 0; i < t->nimg; i++)
         if (t->img[i].id == id) { free(t->img[i].path); t->img[i] = t->img[--t->nimg]; return; }
 }
-static void ds_set_pending(DsTree *t, const char *p) { free(t->pending); t->pending = p ? ds_dup(p) : NULL; }
+static int ds_set_pending(DsTree *t, const char *p)
+{
+    char *n = NULL;
+    if (p && !(n = ds_dup(p))) return 0;
+    free(t->pending);
+    t->pending = n;
+    return 1;
+}
 
 /* What a child records of image im: its UUID and modification UUID. */
-static void ds_ids_of(const DsVm *vm, const DsImage *im, uint8_t uuid[16], uint8_t modify[16])
+static int ds_ids_of(const DsVm *vm, const DsImage *im, uint8_t uuid[16], uint8_t modify[16])
 {
-    if (im->raw) { memcpy(uuid, im->uuid, 16); memcpy(modify, im->uuid, 16); return; }
+    if (im->raw) { memcpy(uuid, im->uuid, 16); memcpy(modify, im->uuid, 16); return 1; }
     HostFile h;
-    int own = ds_locked(vm, im->id, &h), ro = 0;
+    int own = ds_locked(vm, im->id, &h), ro = 0, ok = 1;
     char *p = ds_path(vm, im->path), err[300];
-    if (!own && !host_open(&h, p, 0, &ro)) die("snapshot: cannot open %s%s", p, host_open_why(ro));
-    if (!vdi_ids(h, uuid, modify, NULL, err, sizeof err)) die("snapshot: %s: %s", p, err);
-    if (memcmp(uuid, im->uuid, 16)) die("snapshot: %s is not the image %s lists (its UUID differs)", p, DSNAP_FILE);
+    if (!p) return 0;
+    if (!own && !host_open(&h, p, 0, &ro)) { ok = ds_fail("snapshot: cannot open %s%s", p, host_open_why(ro)); own = 1; }
+    else if (!vdi_ids(h, uuid, modify, NULL, err, sizeof err)) ok = ds_fail("snapshot: %s: %s", p, err);
+    else if (memcmp(uuid, im->uuid, 16)) ok = ds_fail("snapshot: %s is not the image %s lists (its UUID differs)", p, DSNAP_FILE);
     if (!own) host_close(h);
     free(p);
+    return ok;
 }
 
 /* "Snapshots/{UUID}.vdi" for uuid */
 static char *ds_new_name(const uint8_t uuid[16])
 {
     char u[40], *p = (char *)malloc(64);
-    if (!p) die("out of memory");
+    if (!p) { ds_fail("out of memory"); return NULL; }
     dsnap_uuid_text(uuid, u);
     snprintf(p, 64, "%s/%s.vdi", DSNAP_DIR, u);
     return p;
@@ -302,63 +343,68 @@ static void ds_now(char *out, size_t n)
 }
 
 /* Room for `need` more bytes on the drive of path, -disk-reserve's floor
- * kept (disk_guard.h). Dies with what is missing. */
-static void ds_space(const char *path, uint64_t need, const char *what)
+ * kept (disk_guard.h). 0: refused, ds_err says what is missing. */
+static int ds_space(const char *path, uint64_t need, const char *what)
 {
     char vol[300];
     uint64_t fr = host_free_space(path, vol, sizeof vol);
-    if (fr == UINT64_MAX) return;
+    if (fr == UINT64_MAX) return 1;
     if (fr < need || fr - need < g_disk_reserve)
-        die("snapshot: %s needs up to %llu MB on %s, which has %llu MB free; vslop keeps %llu MB free there\n"
-            "  (-disk-reserve). Free some space first", what, (unsigned long long)(need >> 20), vol,
-            (unsigned long long)(fr >> 20), (unsigned long long)(g_disk_reserve >> 20));
+        return ds_fail("snapshot: %s needs up to %llu MB on %s, which has %llu MB free; vslop keeps %llu MB free there\n"
+                       "  (-disk-reserve). Free some space first", what, (unsigned long long)(need >> 20), vol,
+                       (unsigned long long)(fr >> 20), (unsigned long long)(g_disk_reserve >> 20));
+    return 1;
 }
 
 /* A new differencing image on top of image `parent` for disk d, listed as
- * "drop" until the caller commits. Returns its id. */
+ * "drop" until the caller commits. Returns its id (0: refused). */
 static int ds_add_overlay(DsVm *vm, int parent)
 {
     DsTree *t = &vm->t;
-    if (t->nimg >= DSNAP_MAX_IMAGES) die("snapshot: more than %d images", DSNAP_MAX_IMAGES);
+    if (t->nimg >= DSNAP_MAX_IMAGES) return ds_fail("snapshot: more than %d images", DSNAP_MAX_IMAGES);
     DsImage *im = &t->img[t->nimg];
     memset(im, 0, sizeof *im);
     im->id = ds_next_img(t);
     im->parent = parent;
     im->drop = 1;
-    if (!vdi_uuid_new(im->uuid)) die("snapshot: no random numbers from the host");
-    im->path = ds_new_name(im->uuid);
+    if (!vdi_uuid_new(im->uuid)) return ds_fail("snapshot: no random numbers from the host");
+    if (!(im->path = ds_new_name(im->uuid))) return 0;
     t->nimg++;
     return im->id;
 }
 /* Write the file of overlay id (listed by ds_add_overlay(), saved). */
-static void ds_write_overlay(DsVm *vm, int id)
+static int ds_write_overlay(DsVm *vm, int id)
 {
     DsImage *im = dsnap_image(&vm->t, id), *par = dsnap_image(&vm->t, im->parent);
     uint8_t pu[16], pm[16];
-    ds_ids_of(vm, par, pu, pm);
+    if (!ds_ids_of(vm, par, pu, pm)) return 0;
     uint64_t size = par->size;
     if (!par->raw) {
         HostFile h;
-        int own = ds_locked(vm, par->id, &h), ro = 0;
+        int own = ds_locked(vm, par->id, &h), ro = 0, ok = 1;
         char *p = ds_path(vm, par->path), err[300];
-        if (!own && !host_open(&h, p, 0, &ro)) die("snapshot: cannot open %s%s", p, host_open_why(ro));
-        if (!vdi_ids(h, pu, pm, &size, err, sizeof err)) die("snapshot: %s: %s", p, err);
+        if (!p) return 0;
+        if (!own && !host_open(&h, p, 0, &ro)) { ok = ds_fail("snapshot: cannot open %s%s", p, host_open_why(ro)); own = 1; }
+        else if (!vdi_ids(h, pu, pm, &size, err, sizeof err)) ok = ds_fail("snapshot: %s: %s", p, err);
         if (!own) host_close(h);
         free(p);
+        if (!ok) return 0;
     }
-    char *dir = ds_path(vm, DSNAP_DIR), *p = ds_path(vm, im->path), err[400];
-    if (!dsnap_host->mkdir(dir)) die("snapshot: cannot create the folder %s", dir);
-    if (!vdi_create_diff(p, size, pu, pm, im->uuid, err, sizeof err)) die("snapshot: %s", err);
+    char *dir = ds_path(vm, DSNAP_DIR), *p = dir ? ds_path(vm, im->path) : NULL, err[400];
+    int ok = p != NULL;
+    if (ok && !dsnap_host->mkdir(dir)) ok = ds_fail("snapshot: cannot create the folder %s", dir);
+    else if (ok && !vdi_create_diff(p, size, pu, pm, im->uuid, err, sizeof err)) ok = ds_fail("snapshot: %s", err);
     free(dir); free(p);
+    return ok;
 }
 
 /* ------------------------------------------------------------ repair */
-static void ds_finish(DsVm *vm);
-static void ds_delete_run(DsVm *vm, DsSnap *s, int resume);
+static int ds_finish(DsVm *vm);
+static int ds_delete_run(DsVm *vm, DsSnap *s, int resume);
 
 /* Point every differencing image's header at the parent the list gives
  * (after a delete, C's children still name C until this). */
-static void ds_relink_all(DsVm *vm)
+static int ds_relink_all(DsVm *vm)
 {
     DsTree *t = &vm->t;
     for (int i = 0; i < t->nimg; i++) {
@@ -366,34 +412,39 @@ static void ds_relink_all(DsVm *vm)
         if (im->drop || !im->parent || im->raw) continue;
         DsImage *par = dsnap_image(t, im->parent);
         uint8_t pu[16], pm[16];
-        ds_ids_of(vm, par, pu, pm);
+        if (!ds_ids_of(vm, par, pu, pm)) return 0;
         HostFile h;
-        int own = ds_locked(vm, im->id, &h), ro = 0, top = 0;
+        int own = ds_locked(vm, im->id, &h), ro = 0, top = 0, ok = 1, fix = 0;
         for (int d = 0; d < t->ndisk; d++) top |= t->top[d] == im->id;
         char *p = ds_path(vm, im->path), err[300];
         VdiHdr hd;
         const char *why = NULL;
-        if (!own && !host_open(&h, p, 0, &ro)) die("snapshot: cannot open %s%s", p, host_open_why(ro));
-        if (!vdi_header(h, &hd, &why) || why) die("snapshot: %s: %s", p, why ? why : "not a VDI image");
-        int fix = memcmp(hd.link, pu, 16) || memcmp(hd.pmodify, pm, 16);
-        if (fix && !own) {
+        if (!p) return 0;
+        int opened = !own && host_open(&h, p, 0, &ro);   /* h is ours to close */
+        if (!own && !opened) ok = ds_fail("snapshot: cannot open %s%s", p, host_open_why(ro));
+        else if (!vdi_header(h, &hd, &why) || why) ok = ds_fail("snapshot: %s: %s", p, why ? why : "not a VDI image");
+        else fix = memcmp(hd.link, pu, 16) || memcmp(hd.pmodify, pm, 16);
+        if (ok && fix && !own) {
             host_close(h);
             dsnap_host->set_readonly(p, 0);
-            if (!host_open(&h, p, 1, &ro) || ro) die("snapshot: cannot open %s for writing%s", p, host_open_why(ro));
+            opened = host_open(&h, p, 1, &ro);
+            if (!opened || ro) ok = ds_fail("snapshot: cannot open %s for writing%s", p, host_open_why(ro));
         }
-        if (fix && !vdi_relink(h, pu, pm, err, sizeof err)) die("snapshot: %s: %s", p, err);
-        if (fix) SAY("%s now builds on %s\n", im->path, par->path);
-        if (!own) host_close(h);
-        if (fix && !own && !top) dsnap_host->set_readonly(p, 1);
+        if (ok && fix && !vdi_relink(h, pu, pm, err, sizeof err)) ok = ds_fail("snapshot: %s: %s", p, err);
+        if (ok && fix) SAY("%s now builds on %s\n", im->path, par->path);
+        if (opened) host_close(h);
+        if (ok && fix && !own && !top) dsnap_host->set_readonly(p, 1);
         free(p);
+        if (!ok) return 0;
     }
+    return 1;
 }
 /* Delete the "drop" images, clear pending, save (or remove the list when no
  * snapshot is left). */
-static void ds_finish(DsVm *vm)
+static int ds_finish(DsVm *vm)
 {
     DsTree *t = &vm->t;
-    ds_relink_all(vm);
+    if (!ds_relink_all(vm)) return 0;
     for (int i = 0; i < t->nimg; ) {
         if (t->img[i].drop && ds_delete_file(vm, &t->img[i])) { ds_drop_image(t, t->img[i].id); continue; }
         if (t->img[i].drop) { i++; continue; }   /* kept listed: the next repair tries again */
@@ -401,32 +452,32 @@ static void ds_finish(DsVm *vm)
     }
     int left = 0;
     for (int i = 0; i < t->nimg; i++) left |= t->img[i].drop;
-    ds_set_pending(t, left ? "cleanup" : NULL);
+    if (!ds_set_pending(t, left ? "cleanup" : NULL)) return 0;
     for (int d = 0; d < t->ndisk; d++) {   /* the current images are never read-only */
         char *p = ds_path(vm, dsnap_image(t, t->top[d])->path);
+        if (!p) return 0;
         dsnap_host->set_readonly(p, 0);
         free(p);
     }
     if (!t->nsnap && !left) {   /* no snapshot left: the disks vm.cfg names are the VM's again */
         char *p = ds_path(vm, DSNAP_FILE);
-        if (!dsnap_host->remove(p)) die("snapshot: cannot delete %s", p);
+        if (!p) return 0;
+        if (!dsnap_host->remove(p)) { ds_fail("snapshot: cannot delete %s", p); free(p); return 0; }
         free(p);
         dsnap_free(t);
         vm->have = 0;
-        return;
+        return 1;
     }
-    ds_save(vm);
+    return ds_save(vm);
 }
-static void ds_repair(DsVm *vm, int say)
+static int ds_repair(DsVm *vm, int say)
 {
-    if (!vm->have || !vm->t.pending) { if (say) printf("nothing to repair\n"); return; }
+    if (!vm->have || !vm->t.pending) { if (say) printf("nothing to repair\n"); return 1; }
     SAY("finishing an interrupted operation (%s)\n", vm->t.pending);
     int id = 0;
-    if (sscanf(vm->t.pending, "delete %d", &id) == 1 && dsnap_snap(&vm->t, id)) {
-        ds_delete_run(vm, dsnap_snap(&vm->t, id), 1);
-        return;
-    }
-    ds_finish(vm);
+    if (sscanf(vm->t.pending, "delete %d", &id) == 1 && dsnap_snap(&vm->t, id))
+        return ds_delete_run(vm, dsnap_snap(&vm->t, id), 1);
+    return ds_finish(vm);
 }
 
 /* ------------------------------------------------------------ take */
@@ -445,99 +496,100 @@ static int ds_name_ok(const char *name, char *err, size_t errn)
     return 1;
 }
 /* the disks of vm.cfg and of the list are the same ones */
-static void ds_disks_match(const DsVm *vm)
+static int ds_disks_match(const DsVm *vm)
 {
     int ok = vm->t.ndisk == vm->ndisk;
     for (int d = 0; ok && d < vm->ndisk; d++) ok = dsnap_same_path(vm->disk[d], vm->t.disk[d]);
-    if (ok) return;
+    if (ok) return 1;
     fprintf(stderr, "vslop: snapshot: vm.cfg's disks are not the ones the snapshots hold:\n  vm.cfg:");
     for (int d = 0; d < vm->ndisk; d++) fprintf(stderr, " %s", vm->disk[d]);
     fprintf(stderr, "\n  %s:", DSNAP_FILE);
     for (int d = 0; d < vm->t.ndisk; d++) fprintf(stderr, " %s", vm->t.disk[d]);
-    die("\n  Put the disks back in vm.cfg, or delete every snapshot first");
+    return ds_fail("\n  Put the disks back in vm.cfg, or delete every snapshot first");
 }
-static void ds_take(DsVm *vm, const char *name, const char *note)
+static int ds_take(DsVm *vm, const char *name, const char *note)
 {
     char err[400];
-    if (!ds_name_ok(name, err, sizeof err)) die("snapshot: %s", err);
-    if (note && strlen(note) > DSNAP_NOTE_MAX) die("snapshot: the note is longer than %d bytes", DSNAP_NOTE_MAX);
+    if (!ds_name_ok(name, err, sizeof err)) return ds_fail("snapshot: %s", err);
+    if (note && strlen(note) > DSNAP_NOTE_MAX) return ds_fail("snapshot: the note is longer than %d bytes", DSNAP_NOTE_MAX);
     for (const char *p = note; p && *p; p++)
-        if ((unsigned char)*p < 0x20 && *p != '\n' && *p != '\t') die("snapshot: the note has a control character");
-    if (!vm->ndisk) die("snapshot: the VM has no disk that it writes (CDs and read-only disks are not in snapshots)");
+        if ((unsigned char)*p < 0x20 && *p != '\n' && *p != '\t') return ds_fail("snapshot: the note has a control character");
+    if (!vm->ndisk) return ds_fail("snapshot: the VM has no disk that it writes (CDs and read-only disks are not in snapshots)");
     if (vm->have) {
-        ds_disks_match(vm);
-        if (dsnap_find(&vm->t, name)) die("snapshot: there is a snapshot named \"%s\" already", name);
-        if (vm->t.nsnap >= DSNAP_MAX_SNAPS) die("snapshot: the VM has %d snapshots, the most it can have; delete one first", vm->t.nsnap);
+        if (!ds_disks_match(vm)) return 0;
+        if (dsnap_find(&vm->t, name)) return ds_fail("snapshot: there is a snapshot named \"%s\" already", name);
+        if (vm->t.nsnap >= DSNAP_MAX_SNAPS) return ds_fail("snapshot: the VM has %d snapshots, the most it can have; delete one first", vm->t.nsnap);
         for (int d = 0; d < vm->t.ndisk; d++)
             if (ds_depth(&vm->t, vm->t.top[d]) >= DSNAP_MAX_DEPTH - 1)
-                die("snapshot: disk %s has %d snapshots in a row, the most a chain can have; delete one of them first", vm->t.disk[d], DSNAP_MAX_DEPTH - 1);
+                return ds_fail("snapshot: disk %s has %d snapshots in a row, the most a chain can have; delete one of them first",
+                               vm->t.disk[d], DSNAP_MAX_DEPTH - 1);
     }
     /* each current image must open as the VM opens it (not as a read-only
      * image of VirtualBox's own snapshots), before anything is changed */
     for (int d = 0; d < vm->ndisk; d++) {
         char *p = ds_path(vm, vm->have ? dsnap_image(&vm->t, vm->t.top[d])->path : vm->disk[d]);
+        if (!p) return 0;
         Disk dk;
         memset(&dk, 0, sizeof dk);
         dk.ssz = 512;
-        if (vdi_open(&dk, p, 1) && (dk.vdi->mem || dk.ro))
-            die("snapshot: %s is opened read-only when the VM runs (see above); a snapshot of it would not hold the VM's writes", p);
+        int ok = !(vdi_open(&dk, p, 1) && (dk.vdi->mem || dk.ro)) ||
+                 ds_fail("snapshot: %s is opened read-only when the VM runs (see above); a snapshot of it would not hold the VM's writes", p);
         vdi_release_all();
         free(p);
+        if (!ok) return 0;
     }
-    ds_lock(vm);
+    if (!ds_lock(vm)) return 0;
     DsTree *t = &vm->t;
     if (!vm->have) {   /* the first snapshot: the list starts with vm.cfg's disks as they are */
         memset(t, 0, sizeof *t);
         t->img = (DsImage *)calloc(DSNAP_MAX_IMAGES, sizeof *t->img);
         t->snap = (DsSnap *)calloc(DSNAP_MAX_SNAPS, sizeof *t->snap);
-        if (!t->img || !t->snap) die("out of memory");
+        if (!t->img || !t->snap) return ds_fail("out of memory");
         t->ndisk = t->ntop = vm->ndisk;
         for (int d = 0; d < vm->ndisk; d++) {
             DsImage *im = &t->img[t->nimg++];
-            t->disk[d] = ds_dup(vm->disk[d]);
             im->id = d + 1;
-            im->path = ds_dup(vm->disk[d]);
             t->top[d] = im->id;
+            if (!(t->disk[d] = ds_dup(vm->disk[d])) || !(im->path = ds_dup(vm->disk[d]))) return 0;
             VdiHdr hd;
             const char *why;
             if (vdi_header(vm->lock[d], &hd, &why)) {
-                if (why) die("snapshot: %s: %s", im->path, why);
+                if (why) return ds_fail("snapshot: %s: %s", im->path, why);
                 memcpy(im->uuid, hd.uuid, 16);
                 int z = 1;
                 for (int k = 0; k < 16; k++) z &= !hd.uuid[k];
-                if (z) die("snapshot: %s is a VDI image without a UUID (a very old format); convert it first", im->path);
+                if (z) return ds_fail("snapshot: %s is a VDI image without a UUID (a very old format); convert it first", im->path);
             } else {
                 im->raw = 1;
-                if (!vdi_uuid_new(im->uuid)) die("snapshot: no random numbers from the host");
+                if (!vdi_uuid_new(im->uuid)) return ds_fail("snapshot: no random numbers from the host");
             }
         }
     }
     /* 1: the new images, listed as "drop", then written */
     int newid[DSNAP_MAX_DISKS];
-    for (int d = 0; d < t->ndisk; d++) newid[d] = ds_add_overlay(vm, t->top[d]);
-    ds_set_pending(t, "take");
-    ds_save(vm);
+    for (int d = 0; d < t->ndisk; d++)
+        if (!(newid[d] = ds_add_overlay(vm, t->top[d]))) return 0;
+    if (!ds_set_pending(t, "take") || !ds_save(vm)) return 0;
     for (int d = 0; d < t->ndisk; d++) {
         DsImage *top = dsnap_image(t, t->top[d]);
         if (top->raw) {   /* what the start checks: the file as it is frozen */
             char *p = ds_path(vm, top->path);
+            if (!p) return 0;
             top->size = host_size(vm->lock[d]);
             top->mtime = 0;
             if (dsnap_host->stamp) dsnap_host->stamp(p, &top->mtime);
             free(p);
         }
-        ds_write_overlay(vm, newid[d]);
+        if (!ds_write_overlay(vm, newid[d])) return 0;
     }
     /* 2: commit */
     DsSnap *s = &t->snap[t->nsnap++];
     memset(s, 0, sizeof *s);
     s->id = ds_next_snap(t);
     s->parent = t->current;
-    s->name = ds_dup(name);
     char now[64];
     ds_now(now, sizeof now);
-    s->time = ds_dup(now);
-    s->note = note && *note ? ds_dup(note) : NULL;
+    if (!(s->name = ds_dup(name)) || !(s->time = ds_dup(now)) || (note && *note && !(s->note = ds_dup(note)))) return 0;
     int frozen[DSNAP_MAX_DISKS];
     for (int d = 0; d < t->ndisk; d++) {
         frozen[d] = s->img[d] = t->top[d];
@@ -545,31 +597,33 @@ static void ds_take(DsVm *vm, const char *name, const char *note)
         dsnap_image(t, newid[d])->drop = 0;
     }
     t->current = s->id;
-    ds_set_pending(t, NULL);
-    ds_save(vm);
+    if (!ds_set_pending(t, NULL) || !ds_save(vm)) return 0;
     /* 3: the frozen images read-only on the host too */
     ds_unlock(vm);
     for (int d = 0; d < t->ndisk; d++) {
         char *p = ds_path(vm, dsnap_image(t, frozen[d])->path);
+        if (!p) return 0;
         if (!dsnap_host->set_readonly(p, 1)) SAY("note: could not make %s read-only (vslop keeps it unchanged all the same)\n", p);
         free(p);
     }
     printf("took snapshot \"%s\" (#%d) of %d disk%s\n", name, s->id, t->ndisk, t->ndisk > 1 ? "s" : "");
+    return 1;
 }
 
 /* ------------------------------------------------------------ restore */
-static void ds_restore(DsVm *vm, const char *name)
+static int ds_restore(DsVm *vm, const char *name)
 {
-    if (!vm->have) die("snapshot: the VM has no snapshots");
+    if (!vm->have) return ds_fail("snapshot: the VM has no snapshots");
     DsTree *t = &vm->t;
     DsSnap *s = dsnap_find(t, name);
-    if (!s) die("snapshot: no snapshot named \"%s\" (vslop -snapshot VM list shows them)", name);
-    ds_lock(vm);
+    if (!s) return ds_fail("snapshot: no snapshot named \"%s\" (vslop -snapshot VM list shows them)", name);
+    if (!ds_lock(vm)) return 0;
     int sid = s->id, newid[DSNAP_MAX_DISKS], old[DSNAP_MAX_DISKS];
-    for (int d = 0; d < t->ndisk; d++) newid[d] = ds_add_overlay(vm, dsnap_snap(t, sid)->img[d]);
-    ds_set_pending(t, "restore");
-    ds_save(vm);
-    for (int d = 0; d < t->ndisk; d++) ds_write_overlay(vm, newid[d]);
+    for (int d = 0; d < t->ndisk; d++)
+        if (!(newid[d] = ds_add_overlay(vm, dsnap_snap(t, sid)->img[d]))) return 0;
+    if (!ds_set_pending(t, "restore") || !ds_save(vm)) return 0;
+    for (int d = 0; d < t->ndisk; d++)
+        if (!ds_write_overlay(vm, newid[d])) return 0;
     for (int d = 0; d < t->ndisk; d++) {
         old[d] = t->top[d];
         t->top[d] = newid[d];
@@ -577,15 +631,15 @@ static void ds_restore(DsVm *vm, const char *name)
         dsnap_image(t, old[d])->drop = 1;
     }
     t->current = sid;
-    ds_set_pending(t, "cleanup");
-    ds_save(vm);
+    if (!ds_set_pending(t, "cleanup") || !ds_save(vm)) return 0;
     ds_unlock(vm);
-    ds_finish(vm);
+    if (!ds_finish(vm)) return 0;
     printf("restored snapshot \"%s\": the disks are as they were when it was taken\n", name);
+    return 1;
 }
 
 /* ------------------------------------------------------------ delete */
-static void ds_delete_run(DsVm *vm, DsSnap *s, int resume)
+static int ds_delete_run(DsVm *vm, DsSnap *s, int resume)
 {
     DsTree *t = &vm->t;
     int sid = s->id, child[DSNAP_MAX_DISKS], img[DSNAP_MAX_DISKS], nch = -1;
@@ -597,51 +651,58 @@ static void ds_delete_run(DsVm *vm, DsSnap *s, int resume)
         if (n > 1) {
             int later = 0;
             for (int i = 0; i < t->nsnap; i++) later += t->snap[i].parent == sid;
-            die("snapshot: \"%s\" has %d states built on it (%d later snapshot%s%s); vslop can delete a snapshot with one at most.\n"
-                "  Delete the snapshots of all but one of those branches first", s->name, n, later, later == 1 ? "" : "s",
-                t->current == sid ? " and the current state" : "");
+            return ds_fail("snapshot: \"%s\" has %d states built on it (%d later snapshot%s%s); vslop can delete a snapshot with one at most.\n"
+                           "  Delete the snapshots of all but one of those branches first", s->name, n, later, later == 1 ? "" : "s",
+                           t->current == sid ? " and the current state" : "");
         }
-        if (nch >= 0 && (n > 0) != nch) die("snapshot: the disks' images of \"%s\" do not agree; run repair", s->name);
+        if (nch >= 0 && (n > 0) != nch) return ds_fail("snapshot: the disks' images of \"%s\" do not agree; run repair", s->name);
         nch = n > 0;
     }
-    ds_lock(vm);
+    if (!ds_lock(vm)) return 0;
     if (nch) {
         /* room first: each merge may grow its parent */
         for (int d = 0; d < t->ndisk; d++) {
             DsImage *I = dsnap_image(t, img[d]), *C = dsnap_image(t, child[d]);
             HostFile hc, hi;
-            int ownc = ds_locked(vm, C->id, &hc), ro = 0;
-            char *pc = ds_path(vm, C->path), *pi = ds_path(vm, I->path), err[400];
-            if (!ownc && !host_open(&hc, pc, 0, &ro)) die("snapshot: cannot open %s%s", pc, host_open_why(ro));
-            if (!host_open(&hi, pi, 0, &ro)) die("snapshot: cannot open %s%s", pi, host_open_why(ro));
+            int ownc = ds_locked(vm, C->id, &hc), ro = 0, ok = 1, openi = 0;
+            char *pc = ds_path(vm, C->path), *pi = pc ? ds_path(vm, I->path) : NULL, err[400];
             uint64_t need = 0;
-            if (!vdi_merge_need(hc, hi, I->raw, &need, err, sizeof err)) die("snapshot: %s into %s: %s", pc, pi, err);
-            host_close(hi);
+            if (!pi) ok = 0, ownc = 1;
+            else if (!ownc && !host_open(&hc, pc, 0, &ro)) ok = ds_fail("snapshot: cannot open %s%s", pc, host_open_why(ro)), ownc = 1;
+            else if (!(openi = host_open(&hi, pi, 0, &ro))) ok = ds_fail("snapshot: cannot open %s%s", pi, host_open_why(ro));
+            else if (!vdi_merge_need(hc, hi, I->raw, &need, err, sizeof err)) ok = ds_fail("snapshot: %s into %s: %s", pc, pi, err);
+            if (openi) host_close(hi);
             if (!ownc) host_close(hc);
-            ds_space(pi, need, "merging the snapshot's changes");
+            if (ok) ok = ds_space(pi, need, "merging the snapshot's changes");
             free(pc); free(pi);
+            if (!ok) return 0;
         }
         /* 1 */
         snprintf(pend, sizeof pend, "delete %d", sid);
-        ds_set_pending(t, pend);
+        if (!ds_set_pending(t, pend)) return 0;
         for (int d = 0; d < t->ndisk; d++) dsnap_image(t, img[d])->mtime = 0;
-        ds_save(vm);
+        if (!ds_save(vm)) return 0;
         /* 2: merge each C into its I */
         for (int d = 0; d < t->ndisk; d++) {
             DsImage *I = dsnap_image(t, img[d]), *C = dsnap_image(t, child[d]);
             HostFile hc, hi;
-            int ownc = ds_locked(vm, C->id, &hc), ro = 0;
-            char *pc = ds_path(vm, C->path), *pi = ds_path(vm, I->path), err[400];
-            if (!ownc && !host_open(&hc, pc, 0, &ro)) die("snapshot: cannot open %s%s", pc, host_open_why(ro));
-            dsnap_host->set_readonly(pi, 0);
-            if (!host_open(&hi, pi, 1, &ro) || ro) die("snapshot: cannot open %s for writing%s", pi, host_open_why(ro));
-            if (!vdi_merge(hc, hi, I->raw, err, sizeof err))
-                die("snapshot: merging %s into %s: %s\n  Nothing is lost: the VM still starts as before; repair tries again", pc, pi, err);
-            if (I->raw) I->size = host_size(hi);
-            host_close(hi);
+            int ownc = ds_locked(vm, C->id, &hc), ro = 0, ok = 1, openi = 0;
+            char *pc = ds_path(vm, C->path), *pi = pc ? ds_path(vm, I->path) : NULL, err[400];
+            if (!pi) ok = 0, ownc = 1;
+            else if (!ownc && !host_open(&hc, pc, 0, &ro)) ok = ds_fail("snapshot: cannot open %s%s", pc, host_open_why(ro)), ownc = 1;
+            if (ok) {
+                dsnap_host->set_readonly(pi, 0);
+                openi = host_open(&hi, pi, 1, &ro);
+                if (!openi || ro) ok = ds_fail("snapshot: cannot open %s for writing%s", pi, host_open_why(ro));
+            }
+            if (ok && !vdi_merge(hc, hi, I->raw, err, sizeof err))
+                ok = ds_fail("snapshot: merging %s into %s: %s\n  Nothing is lost: the VM still starts as before; repair tries again", pc, pi, err);
+            if (ok && I->raw) I->size = host_size(hi);
+            if (openi) host_close(hi);
             if (!ownc) host_close(hc);
-            if (I->raw && dsnap_host->stamp) dsnap_host->stamp(pi, &I->mtime);
+            if (ok && I->raw && dsnap_host->stamp) dsnap_host->stamp(pi, &I->mtime);
             free(pc); free(pi);
+            if (!ok) return 0;
         }
         /* 3: commit - I takes C's place */
         for (int d = 0; d < t->ndisk; d++) {
@@ -655,18 +716,18 @@ static void ds_delete_run(DsVm *vm, DsSnap *s, int resume)
     } else {
         for (int d = 0; d < t->ndisk; d++) {
             DsImage *I = dsnap_image(t, img[d]);
-            if (!I->parent) die("snapshot: \"%s\" holds the base disk %s and nothing builds on it; run repair", s->name, I->path);
+            if (!I->parent) return ds_fail("snapshot: \"%s\" holds the base disk %s and nothing builds on it; run repair", s->name, I->path);
             I->drop = 1;
         }
     }
     for (int k = 0; k < t->nsnap; k++) if (t->snap[k].parent == sid) t->snap[k].parent = s->parent;
     if (t->current == sid) t->current = s->parent;
     char *gone = ds_dup(s->name);
+    if (!gone) return 0;
     free(s->name); free(s->time); free(s->note); free(s->state);
     *s = t->snap[--t->nsnap];
-    ds_set_pending(t, "cleanup");
     /* a deleted root with a branch left: the list must still check */
-    ds_save(vm);
+    if (!ds_set_pending(t, "cleanup") || !ds_save(vm)) { free(gone); return 0; }
     /* 4, 5 */
     for (int d = 0; d < t->ndisk; d++) {   /* frozen images stay read-only; a new current one is writable */
         DsImage *I = dsnap_image(t, img[d]);
@@ -674,15 +735,17 @@ static void ds_delete_run(DsVm *vm, DsSnap *s, int resume)
         int top = 0;
         for (int e = 0; e < t->ndisk; e++) top |= t->top[e] == I->id;
         char *p = ds_path(vm, I->path);
+        if (!p) { free(gone); return 0; }
         if (!top) dsnap_host->set_readonly(p, 1);
         free(p);
     }
     ds_unlock(vm);
-    ds_finish(vm);
+    if (!ds_finish(vm)) { free(gone); return 0; }
     printf("%s snapshot \"", resume ? "finished deleting" : "deleted");
     ds_say(gone);   /* from snapshots.cfg: through the terminal filter (AUD-18) */
     printf("\"%s\n", nch ? " (its changes merged into the next state)" : "");
     free(gone);
+    return 1;
 }
 
 /* ------------------------------------------------------------ list */
@@ -735,6 +798,54 @@ static void ds_list(DsVm *vm, int files)
 }
 
 /* ------------------------------------------------------------ main */
+/* The command on vm (loaded here); 0 = refused, ds_err says why. */
+static int ds_command(DsVm *vm, int argc, char **argv)
+{
+    const char *cmd = argv[1];
+    if (!ds_vm_load(vm, argv[0])) return 0;
+    if (!strcmp(cmd, "list")) {
+        ds_list(vm, argc > 2 && !strcmp(argv[2], "-files"));
+        return 1;
+    }
+    if (!ds_need_host() || !ds_vm_confine(vm)) return 0;
+    if (strcmp(cmd, "repair") && strcmp(cmd, "take") && strcmp(cmd, "restore") && strcmp(cmd, "delete"))
+        return ds_fail("snapshot: unknown command \"%s\"", cmd);
+    if (strcmp(cmd, "repair") && argc < 3) return ds_fail("snapshot: %s needs a snapshot's name", cmd);
+    if (vm->have && vm->t.pending) {   /* an interrupted operation first */
+        if (!ds_lock(vm) || !ds_repair(vm, 0)) return 0;
+        ds_unlock(vm);
+    }
+    if (!strcmp(cmd, "repair")) {
+        if (vm->have && vm->t.pending) return ds_fail("snapshot: the interrupted operation could not be finished; see above");
+        printf("the snapshots are in order\n");
+        return 1;
+    }
+    if (!strcmp(cmd, "take")) {
+        char *note = NULL;
+        if (argc > 4 && !strcmp(argv[3], "-note")) {
+            if (!(note = ds_dup(argv[4]))) return 0;
+            for (char *p = note, *q = note; ; ) {   /* "\n": a new line */
+                if (p[0] == '\\' && p[1] == 'n') { *q++ = '\n'; p += 2; continue; }
+                if (!(*q++ = *p++)) break;
+            }
+        }
+        int ok = ds_take(vm, argv[2], note);
+        free(note);
+        return ok;
+    }
+    if (!strcmp(cmd, "restore")) {
+        if (argc > 4 && !strcmp(argv[3], "-keep")) {
+            if (!vm->have || !dsnap_find(&vm->t, argv[2])) return ds_fail("snapshot: no snapshot named \"%s\"", argv[2]);
+            if (!ds_take(vm, argv[4], NULL)) return 0;
+        }
+        return ds_restore(vm, argv[2]);
+    }
+    if (!vm->have) return ds_fail("snapshot: the VM has no snapshots");
+    DsSnap *s = dsnap_find(&vm->t, argv[2]);
+    if (!s) return ds_fail("snapshot: no snapshot named \"%s\"", argv[2]);
+    return ds_delete_run(vm, s, 0);
+}
+
 int dsnap_main(int argc, char **argv)
 {
     if (argc < 2) {
@@ -747,49 +858,9 @@ int dsnap_main(int argc, char **argv)
                 "  VM is the VM's folder or its vm.cfg; NAME may also be #NUMBER. The VM must be powered off.\n");
         return 1;
     }
-    const char *cmd = argv[1];
     DsVm vm;
-    ds_vm_load(&vm, argv[0]);
-    if (!strcmp(cmd, "list")) {
-        ds_list(&vm, argc > 2 && !strcmp(argv[2], "-files"));
-        ds_vm_free(&vm);
-        return 0;
-    }
-    ds_need_host();
-    ds_vm_confine(&vm);
-    if (strcmp(cmd, "repair") && strcmp(cmd, "take") && strcmp(cmd, "restore") && strcmp(cmd, "delete")) die("snapshot: unknown command \"%s\"", cmd);
-    if (strcmp(cmd, "repair") && argc < 3) die("snapshot: %s needs a snapshot's name", cmd);
-    if (vm.have && vm.t.pending) {   /* an interrupted operation first */
-        ds_lock(&vm);
-        ds_repair(&vm, 0);
-        ds_unlock(&vm);
-    }
-    if (!strcmp(cmd, "repair")) {
-        if (vm.have && vm.t.pending) die("snapshot: the interrupted operation could not be finished; see above");
-        printf("the snapshots are in order\n");
-    } else if (!strcmp(cmd, "take")) {
-        char *note = NULL;
-        if (argc > 4 && !strcmp(argv[3], "-note")) {
-            note = ds_dup(argv[4]);
-            for (char *p = note, *q = note; ; ) {   /* "\n": a new line */
-                if (p[0] == '\\' && p[1] == 'n') { *q++ = '\n'; p += 2; continue; }
-                if (!(*q++ = *p++)) break;
-            }
-        }
-        ds_take(&vm, argv[2], note);
-        free(note);
-    } else if (!strcmp(cmd, "restore")) {
-        if (argc > 4 && !strcmp(argv[3], "-keep")) {
-            if (!vm.have || !dsnap_find(&vm.t, argv[2])) die("snapshot: no snapshot named \"%s\"", argv[2]);
-            ds_take(&vm, argv[4], NULL);
-        }
-        ds_restore(&vm, argv[2]);
-    } else {
-        if (!vm.have) die("snapshot: the VM has no snapshots");
-        DsSnap *s = dsnap_find(&vm.t, argv[2]);
-        if (!s) die("snapshot: no snapshot named \"%s\"", argv[2]);
-        ds_delete_run(&vm, s, 0);
-    }
+    /* die() here only, as the command always did (message, exit status) */
+    if (!ds_command(&vm, argc, argv)) die("%s", ds_err);
     ds_vm_free(&vm);
     return 0;
 }
