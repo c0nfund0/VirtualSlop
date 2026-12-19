@@ -29,7 +29,7 @@ int wmain(int argc, wchar_t **argv)
         HANDLE h = CreateFileW(lp, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
         if (h != INVALID_HANDLE_VALUE) {
             char line[200];
-            int n = snprintf(line, sizeof line, "bind %ls\n", argv[3]);
+            int n = snprintf(line, sizeof line, "bind %ls\r\n", argv[3]);
             DWORD put;
             if (n > 0 && n < (int)sizeof line) WriteFile(h, line, (DWORD)n, &put, NULL);
             CloseHandle(h);
