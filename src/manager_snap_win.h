@@ -102,7 +102,10 @@ static DWORD WINAPI sn_worker(LPVOID p)
     return 0;
 }
 
-typedef struct { VmItem *it; SnList l; int busy; char last[8192]; } SnWin;
+/* it points at the window's own copy of the VM's entry: g_vms is freed
+ * and read again by every list_refresh() (a VM that exits, the manager
+ * activated again), which may happen while this window is open */
+typedef struct { VmItem *it, item; SnList l; int busy; char last[8192]; } SnWin;
 static SnWin g_sn;
 
 static void sn_info(HWND d);
@@ -372,7 +375,8 @@ static INT_PTR CALLBACK sn_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 {
     switch (m) {
     case WM_INITDIALOG: {
-        g_sn.it = (VmItem *)l;
+        g_sn.item = *(const VmItem *)l;
+        g_sn.it = &g_sn.item;
         g_sn.busy = 0;
         g_sn.last[0] = 0;
         char t[MGR_NAME + 40];
