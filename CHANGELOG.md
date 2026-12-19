@@ -24,6 +24,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
   absolute PATH entry, never the current folder, 10 s and 256 KB at
   most), on Linux from the USB/IP server's device list; a device not
   plugged in, not shared, in use or ambiguous is left out with a note.
+- vslop-manager: Settings > USB devices - this computer's USB devices from
+  usbipd-win (how to install it when it is missing), Add to this VM,
+  Remove, Share (runs `usbipd bind --busid ID` as administrator after
+  asking; never run on Windows yet), Attach now / Detach now while the VM
+  runs.
 
 ## [0.2.1] - 2026-12-19
 

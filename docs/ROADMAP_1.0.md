@@ -33,7 +33,11 @@ Windows 11 and one Ubuntu VM run from the manager on Windows.
 - Live snapshots: disk and running state together, no 4 GB RAM limit,
   extra disks and network cards allowed, Windows and desktop guests.
 - Host USB devices in the guest through usbipd-win (Windows) and usbip
-  (Linux), chosen in the manager.
+  (Linux), chosen in the manager. Drafted 2026-12-19: vm.cfg
+  `usb-device` lines found by VID:PID and serial at each start
+  (`usbipd state` / the USB/IP device list), Settings > USB devices with
+  Share (usbipd bind, elevated) and Attach/Detach now; Wine and KVM only,
+  never run on WHP or with usbipd-win.
 - A captures view in the manager (owner, 2026-12-19): the VM's
   screenshots and recordings listed with thumbnails, opened, played,
   renamed and deleted there, instead of an Explorer window on the folder.

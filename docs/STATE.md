@@ -1233,8 +1233,29 @@ Device status in one line each (Linux/KVM):
   `tests/test_usb_pass_linux.sh` (KVM: Alpine's xhci-pci + usb-storage
   read both fake disks and write one); fuzz target `usbip` (120 s, 4.7 M
   runs, clean). **Never run on Windows/WHP or against a real server:**
-  usbipd-win, a real device, the Windows build's `host_tcp_connect_wait()`,
-  the manager's USB page.
+  usbipd-win, a real device, the Windows build's `host_tcp_connect_wait()`.
+- **Host USB devices in vslop-manager and `vslop start` (2026-12-19,
+  drafted; docs/USB_PASSTHROUGH.md "Manager").** vm.cfg `usb-device =
+  VID:PID[,serial=S][,server=127.0.0.1[:PORT]]` (manager_core.h; VirtualBox
+  device filters naming one VID:PID import as such lines); at each start
+  the bus ID is looked up (`src/manager_usb.h`: `usbipd state` JSON parser,
+  `mgr_usb_resolve()`; `src/usbipd_win.h` runs usbipd.exe; Linux:
+  `usbip_devlist()` in `src/vmlib_posix.h`) and passed as `-usbdev`;
+  Settings > USB devices (`src/manager_usb_win.h`): host list, Add,
+  Remove, Share (usbipd bind elevated), Attach/Detach now. Tested:
+  tests/test_manager.sh (vm.cfg round trip, 38 bad lines, the parser on
+  hostile input and 20000 corruptions, resolve rules; `--selftest` under
+  Wine with a stand-in usbipd.exe, tests/test_usbipd_stub.c: start's
+  -usbdev and notes, hang/huge/fail/garbage refused, no usbipd.exe from
+  the current folder or relative PATH entries, the page, bind through
+  runas, Attach/Detach now on a stand-in VM; pictures
+  build/manager-shots/settings-10-usb*.png), tests/test_import.sh (the
+  -usbdev words through `vslop -check-args`), tests/test_vmlib.sh (KVM:
+  a usb-device line found in tests/usbip_fake.py's list and imported by
+  bootdemo; Wine: vslop.exe start with the stand-in on PATH), fuzz target
+  `usbipd` (90 s, 5.8 M runs, clean). **Never run on Windows/WHP, with
+  usbipd-win or a real device;** the elevation prompt (Wine runs runas
+  without one); services get usbdev lines only.
 
 Linux guests that load kernel modules crash intermittently on this
 development machine because of nested KVM under VirtualBox (QUESTIONS.md

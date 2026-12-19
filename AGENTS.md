@@ -165,7 +165,8 @@ SECURITY.md. Update the row and its STATE.md entry together.
 | Network: NAT, e1000e, virtio-net (default) | `test_net.sh` with both cards | Windows 11 e1000e 1.4-1.7 Gbit/s down; Ubuntu virtio_net | no host access by default (WP-A); NetKVM in a Windows guest |
 | Display: std VGA, virtio-gpu 2D, resize, built-in font | OVMF, Alpine virtio_gpu, resize; the SDL window only under SDL's dummy driver | Ubuntu desktop on virtio_gpu, resize via the control port; text renderer | the Windows window's resize/letterbox; viogpudo |
 | USB (xHCI tablet + keyboard) | OVMF, Linux | Ubuntu, Windows 11 | - |
-| Host USB devices over USB/IP (`-usbdev`, `usb attach/detach`) | `test_usb_pass.sh` (fake server, hostile servers), `test_usb_pass_linux.sh` (Alpine reads/writes two fake disks) | - | all of it: usbipd-win, real devices, the manager's USB page |
+| Host USB devices over USB/IP (`-usbdev`, `usb attach/detach`) | `test_usb_pass.sh` (fake server, hostile servers), `test_usb_pass_linux.sh` (Alpine reads/writes two fake disks) | - | all of it: usbipd-win, real devices |
+| USB devices in the manager (vm.cfg `usb-device` by VID:PID, Settings > USB devices, Share = `usbipd bind` elevated, Attach/Detach now; `vslop start NAME`) | `test_manager.sh` (parser on hostile input, `--selftest` under Wine with a stand-in usbipd.exe), `test_vmlib.sh` (KVM: found in `usbip_fake.py`'s list), fuzz `usbipd` | - | all of it: usbipd-win, the elevation prompt, real devices |
 | virtio-input, `-profile secure` | Alpine evdev; secure profile with OVMF | - | all of it; vioinput in a Windows guest |
 | TPM 2.0 + PPI (default with `-bios` + `-hda`: DISK.tpm; `-tpm none`) | unit, Linux `tpm_crb`/`tpm_ppi`, measured boot; the default file (`test_defaults_linux.sh`) | Windows 11: setup check, `Get-Tpm` ready, PPI 1.3 | tpm.msc "Clear TPM"; the default TPM file on WHP |
 | Shared folders (virtio-fs) | unit + escape suite; `test_virtiofs_linux.sh` written | Linux virtiofs; Windows viofs + WinFsp | `,reserve=` and the descriptor budget (WP-J) |
@@ -376,6 +377,12 @@ How the build and tests compile these: docs/CODING.md 1.3a.
   `tests/test_fuzz_repro.sh` (+ `tests/fuzz/standalone_main.c`): every
   fuzz target on its reproducers and seeds with gcc + ASan/UBSan, in
   `make test`; `tests/whp_smoke.py` the WHP runner's boot check
+- `src/manager_usb.h` (the `usbipd state` parser, `mgr_usb_resolve()`:
+  a usb-device line's bus ID), `src/usbipd_win.h` (runs usbipd.exe:
+  search, no shell, timeout, size), `src/manager_usb_win.h` (Settings >
+  USB devices) - host USB devices chosen in the manager;
+  `tests/test_usbipd_stub.c` (a stand-in usbipd.exe), fuzz target
+  `usbipd`
 - `src/dev/usb_pass.c`, `src/net/usbip.c` - host USB devices over USB/IP
   (`-usbdev`, control port `usb`; docs/USB_PASSTHROUGH.md);
   `tests/test_usb_pass.sh` (+ `.c`, `tests/usbip_fake.py`: a fake USB/IP

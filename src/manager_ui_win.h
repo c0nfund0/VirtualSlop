@@ -61,7 +61,7 @@ enum {
     IC_DOT_RUN, IC_DOT_STOP, IC_DOT_BUSY, IC_DOT_ERR,
     /* settings categories */
     IC_CAT_GENERAL, IC_CAT_SYSTEM, IC_CAT_DISPLAY, IC_CAT_STORAGE, IC_CAT_NETWORK, IC_CAT_SHARE, IC_CAT_SOUND,
-    IC_CAT_SECURITY, IC_CAT_REMOTE, IC_N
+    IC_CAT_SECURITY, IC_CAT_REMOTE, IC_CAT_USB, IC_N
 };
 
 /* Pens and brushes in the 24-unit space (k = pixels per unit) */
@@ -239,6 +239,13 @@ static COLORREF ui_shape(int ic, int layer, HDC dc, double k)
     case IC_CAT_SECURITY: {
         L(0, UI_GREEN) double s[] = { 12, 2.5, 20, 5.5, 19, 13.5, 12, 21.5, 5, 13.5, 4, 5.5 }; ui_poly(dc, k, 1, s, 6, 1, 1); END_L
         L(1, UI_WHITE) double c[] = { 8.5, 12, 11, 14.5, 15.5, 9 }; ui_poly(dc, k, 2, c, 3, 0, 0); END_L
+        break; }
+    case IC_CAT_USB: {   /* the USB trident */
+        L(0, UI_SLATE) ui_line(dc, k, 2, 12, 4.5, 12, 18.5); ui_circle(dc, k, 0, 12, 19.5, 2.4, 1);
+            double l[] = { 12, 14, 7, 11, 7, 8.5 }; ui_poly(dc, k, 2, l, 3, 0, 0);
+            double r[] = { 12, 12, 17, 9, 17, 7 }; ui_poly(dc, k, 2, r, 3, 0, 0); END_L
+        L(1, UI_BLUE) double t[] = { 12, 1.5, 9.5, 5, 14.5, 5 }; ui_poly(dc, k, 1, t, 3, 1, 1);
+            ui_rrect(dc, k, 0, 5.3, 5.5, 8.7, 8.9, 0.6, 1); ui_circle(dc, k, 0, 17, 6.2, 1.9, 1); END_L
         break; }
     case IC_CAT_REMOTE:
         L(0, UI_SLATE) ui_rrect(dc, k, 2, 2.5, 4, 21.5, 17, 2, 0); ui_line(dc, k, 2, 8.5, 21, 15.5, 21); ui_line(dc, k, 2, 12, 17, 12, 21); END_L
@@ -691,11 +698,11 @@ static void ui_details_create(void)
 static void ui_details_update(void) { if (g_details) InvalidateRect(g_details, NULL, FALSE); }
 
 /* ------------------------------------------------------------ settings pages */
-enum { PG_GENERAL, PG_SYSTEM, PG_DISPLAY, PG_STORAGE, PG_NETWORK, PG_SHARE, PG_SOUND, PG_SECURITY, PG_REMOTE, PG_N };
+enum { PG_GENERAL, PG_SYSTEM, PG_DISPLAY, PG_STORAGE, PG_NETWORK, PG_SHARE, PG_SOUND, PG_SECURITY, PG_REMOTE, PG_USB, PG_N };
 static const wchar_t *const ui_page_names[PG_N] = { L"General", L"System", L"Display", L"Storage", L"Network", L"Shared folders",
-                                                    L"Sound", L"Security", L"Remote display" };
+                                                    L"Sound", L"Security", L"Remote display", L"USB devices" };
 static const int ui_page_icons[PG_N] = { IC_CAT_GENERAL, IC_CAT_SYSTEM, IC_CAT_DISPLAY, IC_CAT_STORAGE, IC_CAT_NETWORK, IC_CAT_SHARE,
-                                         IC_CAT_SOUND, IC_CAT_SECURITY, IC_CAT_REMOTE };
+                                         IC_CAT_SOUND, IC_CAT_SECURITY, IC_CAT_REMOTE, IC_CAT_USB };
 static const struct { int id, page; } ui_page_of[] = {
     { IDC_GEN_NAME, PG_GENERAL }, { IDC_GEN_OS, PG_GENERAL }, { IDC_GEN_NOTE, PG_GENERAL }, { IDC_CLOSE, PG_GENERAL },
     { IDC_ONCRASH, PG_GENERAL }, { IDC_HEADLESS, PG_GENERAL }, { IDC_MENU_ALWAYS, PG_GENERAL }, { IDC_DBG_STAT, PG_GENERAL }, { IDC_DBG_NET, PG_GENERAL },
@@ -714,6 +721,8 @@ static const struct { int id, page; } ui_page_of[] = {
     { IDC_VNC, PG_REMOTE }, { IDC_VNC_PORT, PG_REMOTE }, { IDC_VNC_ALL, PG_REMOTE }, { IDC_VNC_PW, PG_REMOTE },
     { IDC_VNC_PW_BROWSE, PG_REMOTE }, { IDC_CONTROL, PG_REMOTE }, { IDC_CTL_PORT, PG_REMOTE }, { IDC_CTL_TOKEN, PG_REMOTE },
     { IDC_CTL_NEW, PG_REMOTE },
+    { IDC_USBLIST, PG_USB }, { IDC_USB_REMOVE, PG_USB }, { IDC_USB_ATTACH, PG_USB }, { IDC_USB_DETACH, PG_USB }, { IDC_USBHOST, PG_USB },
+    { IDC_USB_ADD, PG_USB }, { IDC_USB_BIND, PG_USB }, { IDC_USB_REFRESH, PG_USB }, { IDC_USB_INFO, PG_USB },
 };
 /* the page a control is on; -1: on every page */
 static int ui_page_for(int id)

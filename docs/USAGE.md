@@ -656,6 +656,27 @@ devices; `-usbdev` turns on `-usb`. In vm.cfg: `usbdev = 1-4` (one line per
 device). If the device cannot be attached at start (usbipd not running,
 not bound, in use elsewhere) vslop says why and starts without it.
 
+**In vslop-manager:** Settings > USB devices lists the host's devices
+(from `usbipd state`; usbipd-win 2.2.0 or later), adds one to the VM by
+its vendor and product ID and serial number, and offers to share
+("bind") a device that is not shared yet: it runs exactly `usbipd bind
+--busid ID` as administrator after asking, and Windows asks too. In
+vm.cfg such a device is a line `usb-device = 0781:5581,serial=4C53...`
+(docs/VM_FORMAT.md). At every start the manager - and `vslop start
+NAME` - looks up which bus ID the device has now (another USB port,
+another bus ID) and passes `-usbdev usbip:127.0.0.1:3240,busid=ID`; a
+device not plugged in, not shared, in use or matching twice (two
+identical devices without a serial) is left out with a note, and the VM
+starts without it. "Attach now" / "Detach now" on the page do `usb
+attach` / `usb detach` on a running VM. A VM installed as a Windows
+service gets only its `usbdev` lines; `vslop -config vm.cfg` alone
+ignores `usb-device` lines.
+
+**Linux, `vslop start NAME`:** with the kernel's `usbipd` running (`modprobe
+usbip-host; usbipd -D; usbip bind -b 1-4`), the usb-device lines are
+found in its device list on 127.0.0.1 (port 3240, or `server=` in the
+line) by VID:PID and serial. There is no window for it on Linux.
+
 At run time, on the control port: `usb` (what is attached, with transfer
 counts), `usb list [HOST[:PORT]]` (what the server shares: bus ID,
 VID:PID, speed, interface classes), `usb attach ID [HOST[:PORT]]`,

@@ -10,8 +10,8 @@
  *   huge              prints 300 KB
  *   garbage           prints text that is not JSON, with control characters
  *   fail              prints a usage message and exits with 1 (an old usbipd)
- * "usbipd bind --busid ID" appends "bind ID" to usbipd-stub.log in the
- * current folder and exits 0.
+ * "usbipd bind --busid ID" appends "bind ID" to usbipd-stub.log next to
+ * this program and exits 0.
  */
 #include <windows.h>
 #include <stdio.h>
@@ -22,7 +22,10 @@ int wmain(int argc, wchar_t **argv)
     wchar_t mode[32] = L"normal";
     GetEnvironmentVariableW(L"USBIPD_STUB", mode, 32);
     if (argc >= 4 && !wcscmp(argv[1], L"bind") && !wcscmp(argv[2], L"--busid")) {
-        FILE *f = _wfopen(L"usbipd-stub.log", L"a");
+        wchar_t lp[MAX_PATH], *sl;
+        GetModuleFileNameW(NULL, lp, MAX_PATH);
+        if ((sl = wcsrchr(lp, L'\\'))) wcscpy(sl + 1, L"usbipd-stub.log");
+        FILE *f = _wfopen(lp, L"a");
         if (f) { fprintf(f, "bind %ls\n", argv[3]); fclose(f); }
         return 0;
     }
