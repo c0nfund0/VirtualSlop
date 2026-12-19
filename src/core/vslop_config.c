@@ -186,7 +186,7 @@ static int cfg_item(void *ctx, int line, const char *key, const char *val, char 
     size_t vl = strlen(val);
     char *out;
     if (o->kind == CFG_PATH) out = cfg_resolve(a, val, vl);
-    else if (o->kind == CFG_SHARE) {           /* TAG=DIR[,ro][,reserve=MB]: DIR is a path */
+    else if (o->kind == CFG_SHARE) {           /* TAG=DIR[,ro][,reserve=MB][,uid=N][,gid=N]: DIR is a path */
         const char *eq = strchr(val, '=');
         if (!eq || eq == val || !eq[1]) { snprintf(err, errn, "line %d: share: expected TAG=DIR[,ro]", line); return 0; }
         size_t dl = strlen(eq + 1);
@@ -196,7 +196,8 @@ static int cfg_item(void *ctx, int line, const char *key, const char *val, char 
             for (size_t k = dl; k-- > 0; ) if (d[k] == ',') { c = d + k; break; }
             if (!c) break;
             size_t ol = dl - (size_t)(c - d) - 1;
-            if (!(ol == 2 && !memcmp(c + 1, "ro", 2)) && !(ol > 8 && !memcmp(c + 1, "reserve=", 8))) break;
+            if (!(ol == 2 && !memcmp(c + 1, "ro", 2)) && !(ol > 8 && !memcmp(c + 1, "reserve=", 8)) &&
+                !(ol > 4 && (!memcmp(c + 1, "uid=", 4) || !memcmp(c + 1, "gid=", 4)))) break;
             dl = (size_t)(c - d);
         }
         if (!dl) { snprintf(err, errn, "line %d: share: expected TAG=DIR[,ro]", line); return 0; }
