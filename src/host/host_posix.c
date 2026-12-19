@@ -54,6 +54,28 @@ int host_recv_wait(intptr_t s, void *p, int n, int ms)
     do k = recv((int)s, p, (size_t)n, 0); while (k < 0 && errno == EINTR);
     return k > 0 ? (int)k : 0;
 }
+/* net/usbip.h: a blocking TCP connection, made within ms (a non-blocking
+ * connect() and poll(), then back to blocking). */
+intptr_t host_tcp_connect_wait(uint32_t ip, uint16_t port, int ms)
+{
+    int s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0), one = 1, fl;
+    if (s < 0) return -1;
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(ip); a.sin_port = htons(port);
+    if ((fl = fcntl(s, F_GETFL)) < 0 || fcntl(s, F_SETFL, fl | O_NONBLOCK) < 0) { close(s); return -1; }
+    if (connect(s, (struct sockaddr *)&a, sizeof a) < 0) {
+        struct pollfd pf = { s, POLLOUT, 0 };
+        int err = 0;
+        socklen_t el = sizeof err;
+        if (errno != EINPROGRESS || poll(&pf, 1, ms) != 1 || getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &el) < 0 || err) {
+            close(s); return -1;
+        }
+    }
+    if (fcntl(s, F_SETFL, fl) < 0) { close(s); return -1; }
+    setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    return s;
+}
 int host_send_all(intptr_t s, const void *p, size_t n)
 {
     const uint8_t *b = p;

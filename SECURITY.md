@@ -1221,6 +1221,44 @@ and timing; it cannot start, stop or name a recording. The rules:
   falls back to AVI, a later one stops the recording with its reason.
 Tests: `tests/test_record.sh` (also under TSan), `tests/test_record_linux.sh`.
 
+## Host USB devices over USB/IP (-usbdev, 2026-12-19)
+
+`src/dev/usb_pass.c` and `src/net/usbip.c` (docs/USB_PASSTHROUGH.md)
+connect to a USB/IP server and pass a real USB device's traffic between
+it and the guest. New untrusted input: the **server and the device**
+(BadUSB, a hostile process on port 3240), besides the guest. The rules:
+- The server's address comes from the owner (`-usbdev`, vm.cfg, the
+  control port), never from the guest; 127.0.0.1 by default. The guest
+  only sends URBs to devices the owner attached; it cannot open
+  connections through this.
+- Everything the server sends is checked before use: reply versions and
+  codes, device count (<= 64) and interface count (<= 32), strings cut at
+  their field and made printable, bus IDs checked; a RET_SUBMIT must name
+  a URB that was sent, and its length may not exceed the URB's (else the
+  connection is a protocol error and the device is unplugged); IN data
+  goes only into the URB's own buffer, whose length is known before the
+  read. Linux error numbers are protocol constants, not the host's.
+- The guest side: the xHCI copies at most a TD's own length, through
+  `core/guest_mem.h`, only with bus mastering on. Budgets: 4 devices, 2
+  threads and a socket each, 32 URBs per device, 16 TDs in flight, each
+  at most 4 MB (64 MB in all, allocated per TD and freed at completion),
+  TDs of at most 512 TRBs.
+- Ownership: a transfer's buffer belongs to the device from submit until
+  `done`; the sender writes from it with the lock released and marks it
+  `sending` (a reply that arrives early is held until the send ends); the
+  receiver reads into it with the lock released; only the last of the two
+  threads completes what is left, so nothing frees a buffer a thread is
+  using.
+- Descriptors are not parsed by vslop: they go to the guest's USB stack,
+  which must cope with hostile devices as on hardware.
+- Snapshots are refused while a device is attached.
+- Sandbox: unchanged. Linux: `socket(AF_INET)`/`connect` were allowed
+  already (the NAT), and Landlock's network rules cover binding only, so a
+  "port 3240 only" rule is not possible next to the NAT. Windows: no
+  policy restricts outgoing connections.
+Tests: `tests/test_usb_pass.sh` (six hostile-server cases),
+`tests/test_usb_pass_linux.sh`, fuzz target `usbip`.
+
 ## Third-party dependencies: libtpms and OpenSSL (2026-12-18)
 
 The TPM runs guest-supplied commands through libtpms, and libtpms reads

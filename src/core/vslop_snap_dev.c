@@ -18,6 +18,7 @@
 #include "dev/dev_e1000e.h"
 #include "net/net_user.h"
 #include "dev/dev_xhci.h"
+#include "dev/usb_pass.h"
 #include "dev/dev_virtiofs.h"
 #include "dev/dev_virtio_gpu.h"
 #include "dev/dev_virtio_net.h"
@@ -87,6 +88,9 @@ int snap_dev_check(void)
     if (vn.v.pci && vn.v.status)
         return snap_fail("the virtio-net card is in use and snapshots do not save it yet: start with -net user (e1000e) "
                          "to take snapshots");
+    if (usb_pass_attached())
+        return snap_fail("%d host USB device(s) attached (-usbdev): a real device's state cannot be saved; "
+                         "detach them first (usb detach BUSID)", usb_pass_attached());
     const char *why;
     if (g_vser && agent_busy(&why)) return snap_fail("%s; pause again when it has finished", why);
     if (vblk_busy(&why)) return snap_fail("%s; pause again in a moment", why);

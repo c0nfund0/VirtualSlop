@@ -4,6 +4,7 @@
 #include "core/guest_mem.h"
 #include "core/bus.h"
 #include "core/kbd_layout.h"
+#include "dev/usb_pass.h"
 #define XHCI_SLOT    0x05          /* PCI device number */
 #define XHCI_EXTCAP  0x800
 #define XHCI_DB      0x2000
@@ -16,11 +17,15 @@ enum { TRB_NORMAL = 1, TRB_SETUP, TRB_DATA, TRB_STATUS, TRB_ISOCH, TRB_LINK, TRB
 /* completion codes */
 enum { CC_SUCCESS = 1, CC_DATA_BUFFER = 2, CC_TX_ERROR = 4, CC_TRB_ERROR = 5, CC_STALL = 6,
        CC_NO_SLOTS = 9, CC_SLOT_NOT_ENABLED = 11, CC_EP_NOT_ENABLED = 12, CC_SHORT = 13,
-       CC_PARAMETER = 17, CC_CONTEXT_STATE = 19, CC_CMD_RING_STOPPED = 24 };
+       CC_PARAMETER = 17, CC_CONTEXT_STATE = 19, CC_CMD_RING_STOPPED = 24, CC_STOPPED = 26 };
 
 Xhci xhci;
 
 static volatile atom_t xhci_input_waiting;
+/* asynchronous devices (the section after the transfers) */
+static void xa_cancel(int slot, int dci, int stopped);
+static void xa_cancel_slot(int slot);
+static void xa_cancel_dev(const UsbDev *d);
 
 /* ---- guest memory (DMA): only while the guest lets the device master the bus */
 static uint8_t *xhci_ptr(uint64_t a, uint64_t n)
@@ -166,7 +171,8 @@ static void xhci_port_init(int p)
     uint32_t v = 1u << 9;                          /* PP: always powered (HCCPARAMS1.PPC = 0) */
     if (x->port_dev[p]) {
         v |= 1 | (uint32_t)x->port_dev[p]->speed << 10 | 1u << 17;   /* CCS, speed, CSC */
-        v |= 7u << 5;                              /* PLS Polling: USB 2 port, connected, not yet reset */
+        if (p >= 4) v |= 1u << 1;                  /* USB 3 port: enabled, link in U0, at once */
+        else v |= 7u << 5;                         /* PLS Polling: USB 2 port, connected, not yet reset */
     } else v |= 5u << 5;                         /* RxDetect */
     x->portsc[p] = v;
 }
@@ -213,6 +219,7 @@ static void xhci_port_write(int p, uint32_t v)
     int changed = 0;
     if (((v & 0x10) || (v & 0x80000000u)) && (s & 1)) {   /* PR (or WPR): reset the device, enable the port */
         UsbDev *d = x->port_dev[p];
+        if (d) xa_cancel_dev(d);                   /* a host device's transfers in flight end with the reset */
         if (d && d->reset) d->reset(d);
         s = (s & ~(0xFu << 5)) | 1u << 1;          /* PED, PLS U0 */
         s |= 1u << 21;                             /* PRC */
@@ -295,6 +302,7 @@ static int cmd_address(const Trb *t, int slot)
     if ((ictl1 & 3) != 3) return CC_PARAMETER;   /* A0 and A1 must be set */
     int port = (int)((ctx_rd(in, 1, 1) >> 16) & 0xFF) - 1;
     if (port < 0 || port >= XHCI_PORTS || !x->port_dev[port] || !(x->portsc[port] & 2)) return CC_TX_ERROR;
+    xa_cancel_slot(slot);
     uint8_t buf[64];
     xhci_read(in + 32, buf, 64);                 /* slot context + EP0 context */
     xhci_write(out, buf, 64);
@@ -315,12 +323,13 @@ static int cmd_configure(const Trb *t, int slot)
     uint32_t st = ctx_rd(out, 0, 3) >> 27;
     if (st < 2) return CC_CONTEXT_STATE;
     if (t->ctrl & (1u << 9)) {                   /* deconfigure */
-        for (int i = 2; i < 32; i++) ep_set_state(slot, i, 0);
+        for (int i = 2; i < 32; i++) { xa_cancel(slot, i, 0); ep_set_state(slot, i, 0); }
         ctx_wr(out, 0, 3, (ctx_rd(out, 0, 3) & ~0xF8000000u) | 2u << 27);
         return CC_SUCCESS;
     }
     uint32_t drop = ctx_rd(in, 0, 0), add = ctx_rd(in, 0, 1);
     for (int i = 2; i < 32; i++) {
+        if ((drop | add) & (1u << i)) xa_cancel(slot, i, 0);
         if (drop & (1u << i)) ep_set_state(slot, i, 0);
         if (add & (1u << i)) {
             uint8_t e[32];
@@ -378,6 +387,7 @@ static void xhci_commands(void)
             break;
         case TRB_DISABLE_SLOT:
             if (!slot_ok) { cc = CC_SLOT_NOT_ENABLED; break; }
+            xa_cancel_slot(slot);
             x->slot_on[slot] = 0; x->slot_dev[slot] = NULL;
             if (xhci_devctx(slot)) {
                 for (int i = 1; i < 32; i++) ep_set_state(slot, i, 0);
@@ -395,6 +405,7 @@ static void xhci_commands(void)
         case TRB_STOP_EP:
             if (!slot_ok) { cc = CC_SLOT_NOT_ENABLED; break; }
             if (dci < 1 || !ep_state(slot, dci)) { cc = CC_CONTEXT_STATE; break; }
+            xa_cancel(slot, dci, 1);             /* the dequeue pointer stays at the TD in flight */
             if (ep_state(slot, dci) == 1) ep_set_state(slot, dci, 3);
             ep_sync(slot, dci);
             break;
@@ -402,6 +413,7 @@ static void xhci_commands(void)
             if (!slot_ok) { cc = CC_SLOT_NOT_ENABLED; break; }
             int st = dci >= 1 ? ep_state(slot, dci) : 0;
             if (st != 3 && st != 4) { cc = CC_CONTEXT_STATE; break; }
+            xa_cancel(slot, dci, 0);
             x->ep[slot][dci].deq = t.param & ~0xFull;
             x->ep[slot][dci].ccs = (int)(t.param & 1);
             ep_sync(slot, dci);
@@ -410,6 +422,7 @@ static void xhci_commands(void)
             if (!slot_ok) { cc = CC_SLOT_NOT_ENABLED; break; }
             uint64_t out = xhci_devctx(slot);
             if (!out) { cc = CC_CONTEXT_STATE; break; }
+            xa_cancel_slot(slot);
             for (int i = 2; i < 32; i++) ep_set_state(slot, i, 0);
             ctx_wr(out, 0, 3, (ctx_rd(out, 0, 3) & ~0xF80000FFu) | 1u << 27);   /* Default, address 0 */
             ctx_wr(out, 0, 0, (ctx_rd(out, 0, 0) & ~0xF8000000u) | 1u << 27);
@@ -429,12 +442,13 @@ typedef struct { Trb t; uint64_t at; } TdTrb;
 
 /* The TRBs of one TD starting at the ring's dequeue pointer: up to and
  * including the first TRB without the chain bit (for a control transfer: the
- * whole Setup..Status sequence). Returns the count, 0 if not all there yet. */
-static int td_gather(XhciRing *r, TdTrb *td, int control)
+ * whole Setup..Status sequence). Returns the count, 0 if not all there yet,
+ * -1 if the TD has more than max TRBs. */
+static int td_gather(XhciRing *r, TdTrb *td, int max, int control)
 {
     XhciRing p = *r;
     int n = 0;
-    while (n < XHCI_TD_MAX) {
+    while (n < max) {
         if (!ring_peek(&p, &td[n].t, &td[n].at)) return 0;
         p.deq = td[n].at + 16;
         int chain = (td[n].t.ctrl >> 4) & 1;
@@ -448,7 +462,7 @@ static int td_gather(XhciRing *r, TdTrb *td, int control)
         r->deq = p.deq; r->ccs = p.ccs;          /* the caller commits by keeping *r */
         return n;
     }
-    return 0;
+    return -1;
 }
 
 static uint32_t trb_len(const Trb *t) { return t->status & 0x1FFFF; }
@@ -478,7 +492,7 @@ static uint32_t td_data(TdTrb *td, int from, int to, int in, uint8_t *buf, uint3
             if (n) xhci_write(t->param, buf + done, n);
         } else {
             if (n > have - done) n = have - done;
-            if (n) {
+            if (n && buf) {                      /* buf NULL: the data went already (usb_pass.h), events only */
                 if (t->ctrl & (1u << 6)) memcpy(buf + done, &t->param, n > 8 ? 8 : n);   /* immediate data */
                 else xhci_read(t->param, buf + done, n);
             }
@@ -502,8 +516,8 @@ static void xhci_control(int slot)
     TdTrb td[XHCI_TD_MAX];
     for (int guard = 0; guard < 64 && ep_state(slot, 1) == 1; guard++) {
         XhciRing save = *r;
-        int n = td_gather(r, td, 1);
-        if (!n) { *r = save; break; }
+        int n = td_gather(r, td, XHCI_TD_MAX, 1);
+        if (n <= 0) { *r = save; break; }
         if (trb_type(&td[0].t) != TRB_SETUP) {   /* stray TRB: complete it with an error */
             xhci_xfer_event(td[n - 1].at, CC_TRB_ERROR, 0, slot, 1, 0);
             continue;
@@ -521,10 +535,10 @@ static void xhci_control(int slot)
         if (!in) {
             uint32_t got = td_data(td, 1, st, 0, buf, wlen, slot, 1);
             (void)got;
-            res = d ? d->control(d, setup, buf) : -1;
+            res = d && d->control ? d->control(d, setup, buf) : -1;
         } else {
             memset(buf, 0, wlen);
-            res = d ? d->control(d, setup, buf) : -1;
+            res = d && d->control ? d->control(d, setup, buf) : -1;
             if (res >= 0) td_data(td, 1, st, 1, buf, (uint32_t)res, slot, 1);
         }
         if (res < 0) {                           /* STALL: the endpoint halts */
@@ -550,11 +564,11 @@ static void xhci_int_in(int slot, int dci)
     XhciRing *r = &x->ep[slot][dci];
     UsbDev *d = x->slot_dev[slot];
     TdTrb td[XHCI_TD_MAX];
-    if (!d) return;
+    if (!d || !d->int_in) return;
     for (int guard = 0; guard < 64 && ep_state(slot, dci) == 1; guard++) {
         XhciRing save = *r;
-        int n = td_gather(r, td, 0);
-        if (!n) { *r = save; break; }
+        int n = td_gather(r, td, XHCI_TD_MAX, 0);
+        if (n <= 0) { *r = save; break; }
         for (int p = 0; p < XHCI_PORTS; p++) if (x->port_dev[p] == d) x->t_listen[p] = host_ns();
         uint32_t total = 0;
         for (int i = 0; i < n; i++) if (trb_type(&td[i].t) == TRB_NORMAL) total += trb_len(&td[i].t);
@@ -566,6 +580,257 @@ static void xhci_int_in(int slot, int dci)
     ep_sync(slot, dci);
 }
 
+/* ---- asynchronous devices (usb_pass.h, docs/USB_PASSTHROUGH.md)
+ * A TD for a host device becomes one UsbXfer, handed to the device's
+ * submit() and completed in xhci_poll() when the device says it is done.
+ * One TD in flight per endpoint: the ring's dequeue pointer stays at its
+ * first TRB until it completes, so Stop Endpoint can leave it there and a
+ * halted endpoint runs nothing queued behind it. Budget: XHCI_ASYNC TDs in
+ * flight, each at most XHCI_ASYNC_BYTES of data and XHCI_ATD_MAX TRBs (a
+ * 1 MB bulk TD in 4 KB pages has 256). All of it on the vCPU thread, under
+ * the device lock; the buffers belong to the device from submit() until
+ * x.done. */
+#define XHCI_ASYNC       16
+#define XHCI_ATD_MAX     512
+#define XHCI_ASYNC_BYTES (4u << 20)
+typedef struct {
+    UsbXfer x;
+    UsbDev *dev;
+    int busy;                      /* handed to dev, not yet collected */
+    int dropped;                   /* cancelled: the result is thrown away */
+    int slot, dci, n, st;          /* st: control, the Status TRB's index */
+    XhciRing next;                 /* the ring position after the TD */
+    TdTrb td[XHCI_ATD_MAX];
+} XhciAsync;
+static XhciAsync xa[XHCI_ASYNC];
+static XhciAsync *xa_ep[XHCI_SLOTS + 1][32];   /* the TD in flight on each endpoint */
+static volatile atom_t xa_waiting;               /* xhci_async_done() was called */
+static int xa_starved;                           /* an endpoint waited for a free entry */
+
+void xhci_async_done(void) { ATOM_XCHG(&xa_waiting, 1); kick(); }
+
+static void xa_free(XhciAsync *a)
+{
+    free(a->x.buf);
+    memset(&a->x, 0, sizeof a->x);
+    a->busy = a->dropped = 0;
+    a->dev = NULL;
+}
+
+/* The TD in flight on (slot, dci) is no longer wanted; with `stopped` (Stop
+ * Endpoint) its first TRB gets a Stopped event, as the specification asks. */
+static void xa_cancel(int slot, int dci, int stopped)
+{
+    if (slot < 1 || slot > XHCI_SLOTS || dci < 1 || dci > 31) return;
+    XhciAsync *a = xa_ep[slot][dci];
+    if (!a) return;
+    xa_ep[slot][dci] = NULL;
+    a->dropped = 1;
+    if (stopped) xhci_xfer_event(a->td[0].at, CC_STOPPED, trb_len(&a->td[0].t), slot, dci, 0);
+    if (a->dev && a->dev->cancel) a->dev->cancel(a->dev, &a->x);
+}
+static void xa_cancel_slot(int slot) { for (int dci = 1; dci < 32; dci++) xa_cancel(slot, dci, 0); }
+static void xa_cancel_dev(const UsbDev *d)
+{
+    for (int s = 1; s <= XHCI_SLOTS; s++) if (xhci.slot_dev[s] == d) xa_cancel_slot(s);
+}
+
+/* OUT data of TRBs from..to-1 into buf (max bytes), no events. */
+static void td_out_copy(const TdTrb *td, int from, int to, uint8_t *buf, uint32_t max)
+{
+    uint32_t done = 0;
+    for (int i = from; i < to && done < max; i++) {
+        const Trb *t = &td[i].t;
+        if (trb_type(t) != TRB_DATA && trb_type(t) != TRB_NORMAL) continue;
+        uint32_t n = trb_len(t);
+        if (n > max - done) n = max - done;
+        if (t->ctrl & (1u << 6)) memcpy(buf + done, &t->param, n > 8 ? 8 : n);   /* immediate data */
+        else xhci_read(t->param, buf + done, n);
+        done += n;
+    }
+}
+
+/* Fill a->x from the gathered TRBs. CC_SUCCESS, or the code to complete
+ * the TD with at once. */
+static int xa_build(XhciAsync *a)
+{
+    UsbXfer *x = &a->x;
+    const Trb *t0 = &a->td[0].t;
+    uint64_t out = xhci_devctx(a->slot);
+    uint32_t eptype = out ? (ctx_rd(out, a->dci, 1) >> 3) & 7 : 0;
+    x->interval = out ? (ctx_rd(out, a->dci, 0) >> 16) & 0xFF : 0;
+    uint64_t len = 0;
+    int from = 0, to = a->n;
+    if (a->dci == 1) {
+        if (trb_type(t0) != TRB_SETUP) return CC_TRB_ERROR;
+        memcpy(x->setup, &t0->param, 8);
+        x->ep = 0; x->in = (x->setup[0] & 0x80) != 0; x->type = USB_XT_CONTROL;
+        len = (uint32_t)(x->setup[6] | x->setup[7] << 8);
+        a->st = a->n;
+        for (int i = 1; i < a->n; i++) if (trb_type(&a->td[i].t) == TRB_STATUS) { a->st = i; break; }
+        from = 1; to = a->st;
+    } else {
+        if (eptype == 1 || eptype == 5) {
+            log_once(LOG_WARN, "USB device %s: isochronous endpoints (webcams, audio) are not supported; "
+                     "their transfers fail", a->dev->name ? a->dev->name : "?");
+            return CC_TX_ERROR;
+        }
+        x->ep = a->dci / 2; x->in = a->dci & 1;
+        x->type = eptype == 3 || eptype == 7 ? USB_XT_INT : USB_XT_BULK;
+        for (int i = 0; i < a->n; i++) {
+            int ty = trb_type(&a->td[i].t);
+            if (ty == TRB_ISOCH) return CC_TX_ERROR;
+            if (ty == TRB_NORMAL || ty == TRB_DATA) len += trb_len(&a->td[i].t);
+        }
+    }
+    if (len > XHCI_ASYNC_BYTES) {
+        log_once(LOG_WARN, "xHCI: a %llu-byte transfer for a host USB device is over the %u-byte limit",
+                 (unsigned long long)len, XHCI_ASYNC_BYTES);
+        return CC_TRB_ERROR;
+    }
+    x->len = (uint32_t)len;
+    if (len && !(x->buf = (uint8_t *)calloc(1, (size_t)len))) return CC_TX_ERROR;
+    if (!x->in && len) td_out_copy(a->td, from, to, x->buf, x->len);
+    return CC_SUCCESS;
+}
+
+/* The TD is finished (result cc, actual bytes): events, data, ring. */
+static void xa_finish(XhciAsync *a, int cc, uint32_t actual)
+{
+    int slot = a->slot, dci = a->dci, n = a->n, halt = cc != CC_SUCCESS;
+    UsbXfer *x = &a->x;
+    if (actual > x->len) actual = x->len;
+    if (dci == 1) {
+        int st = a->st;
+        if (trb_type(&a->td[0].t) == TRB_SETUP && (a->td[0].t.ctrl & (1u << 5)))
+            xhci_xfer_event(a->td[0].at, CC_SUCCESS, 0, slot, 1, 0);
+        if (!halt) {
+            td_data(a->td, 1, st, x->in, x->in ? x->buf : NULL, actual, slot, 1);
+            for (int i = st; i < n; i++) {       /* status stage, and an Event Data TRB after it */
+                const Trb *t = &a->td[i].t;
+                if (trb_type(t) == TRB_EVDATA) {
+                    if (t->ctrl & (1u << 5)) xhci_xfer_event(t->param, CC_SUCCESS, 0, slot, 1, 1);
+                } else if (t->ctrl & (1u << 5)) xhci_xfer_event(a->td[i].at, CC_SUCCESS, 0, slot, 1, 0);
+            }
+        } else xhci_xfer_event(a->td[st < n ? st : n - 1].at, cc, 0, slot, 1, 0);
+    } else if (!halt) td_data(a->td, 0, n, x->in, x->in ? x->buf : NULL, actual, slot, dci);
+    else {
+        int k = 0;                                 /* the first data TRB: where the error happened */
+        while (k < n - 1 && trb_type(&a->td[k].t) != TRB_NORMAL) k++;
+        xhci_xfer_event(a->td[k].at, cc, trb_len(&a->td[k].t), slot, dci, 0);
+    }
+    xhci.ep[slot][dci] = a->next;
+    if (halt && a->busy) ep_set_state(slot, dci, 2);   /* Halted: the driver resets it (not for a TD never sent) */
+    ep_sync(slot, dci);
+}
+
+/* Start TDs on (slot, dci) while the endpoint runs and nothing is in
+ * flight there. */
+static void xa_start(int slot, int dci)
+{
+    Xhci *x = &xhci;
+    for (int guard = 0; guard < 64; guard++) {
+        UsbDev *d = x->slot_dev[slot];
+        if (!d || !d->submit || xa_ep[slot][dci] || ep_state(slot, dci) != 1) return;
+        XhciAsync *a = NULL;
+        for (int i = 0; i < XHCI_ASYNC && !a; i++) if (!xa[i].busy) a = &xa[i];
+        if (!a) { xa_starved = 1; return; }
+        XhciRing p = x->ep[slot][dci];
+        int n = td_gather(&p, a->td, XHCI_ATD_MAX, dci == 1);
+        if (!n) return;                            /* not all of it there yet */
+        a->slot = slot; a->dci = dci; a->dev = d; a->dropped = 0;
+        if (n < 0) {                               /* longer than we take: halt with a TRB Error */
+            log_once(LOG_WARN, "xHCI: a TD of more than %d TRBs for a host USB device: endpoint halted", XHCI_ATD_MAX);
+            xhci_xfer_event(x->ep[slot][dci].deq, CC_TRB_ERROR, 0, slot, dci, 0);
+            ep_set_state(slot, dci, 2);
+            ep_sync(slot, dci);
+            return;
+        }
+        a->n = n; a->next = p;
+        memset(&a->x, 0, sizeof a->x);
+        int cc = xa_build(a);
+        if (cc == CC_SUCCESS) {
+            a->busy = 1;
+            xa_ep[slot][dci] = a;
+            if (d->submit(d, &a->x)) return;       /* one in flight: the next starts when it completes */
+            xa_ep[slot][dci] = NULL;
+            cc = CC_TX_ERROR;
+        }
+        xa_finish(a, cc, 0);
+        xa_free(a);
+    }
+}
+
+/* Finished transfers (vCPU thread, xhci_poll()). */
+static void xa_collect(void)
+{
+    Xhci *x = &xhci;
+    for (int i = 0; i < XHCI_ASYNC; i++) {
+        XhciAsync *a = &xa[i];
+        if (!a->busy || !ATOM_LOAD(&a->x.done)) continue;
+        int slot = a->slot, dci = a->dci;
+        if (!a->dropped && xa_ep[slot][dci] == a) {
+            xa_ep[slot][dci] = NULL;
+            if (x->slot_on[slot] && x->slot_dev[slot] == a->dev && ep_state(slot, dci) == 1) {
+                int st = a->x.status;
+                xa_finish(a, st == USB_XS_OK ? CC_SUCCESS : st == USB_XS_STALL ? CC_STALL : CC_TX_ERROR, a->x.actual);
+            }
+        }
+        xa_free(a);
+        if (x->slot_on[slot]) xa_start(slot, dci);
+    }
+    if (xa_starved) {                              /* an entry is free again: endpoints that waited for one */
+        xa_starved = 0;
+        for (int s = 1; s <= XHCI_SLOTS; s++)
+            if (x->slot_on[s] && x->slot_dev[s] && x->slot_dev[s]->submit)
+                for (int dci = 1; dci < 32; dci++) if (!xa_ep[s][dci] && ep_state(s, dci) == 1) xa_start(s, dci);
+    }
+}
+
+/* ---- hot-plug: requests from any thread, carried out in xhci_poll() */
+static UsbDev *xhci_want[XHCI_PORTS];             /* under the lock */
+static unsigned xhci_want_gen[XHCI_PORTS], xhci_have_gen[XHCI_PORTS];
+static volatile atom_t xhci_plug_waiting;
+
+int xhci_plug(UsbDev *d, int on)
+{
+    LOCK();
+    int port = -1;
+    for (int p = 2; p < XHCI_PORTS && port < 0; p++) if (xhci_want[p] == d) port = p;
+    if (on && port < 0) {
+        int lo = d->speed == 4 ? 4 : 2, hi = d->speed == 4 ? XHCI_PORTS : 4;
+        for (int p = lo; p < hi && port < 0; p++) if (!xhci_want[p]) port = p;
+        if (port >= 0) { xhci_want[port] = d; xhci_want_gen[port]++; }
+    } else if (!on && port >= 0) { xhci_want[port] = NULL; xhci_want_gen[port]++; }
+    UNLOCK();
+    ATOM_XCHG(&xhci_plug_waiting, 1);
+    kick();
+    return port;
+}
+static void xhci_plug_sync(void)
+{
+    Xhci *x = &xhci;
+    for (int p = 2; p < XHCI_PORTS; p++) {
+        if (x->port_dev[p] == xhci_want[p] && xhci_have_gen[p] == xhci_want_gen[p]) continue;
+        xhci_have_gen[p] = xhci_want_gen[p];
+        UsbDev *old = x->port_dev[p];
+        if (old) {                                 /* unplugged: its slots lose their device */
+            for (int s = 1; s <= XHCI_SLOTS; s++)
+                if (x->slot_dev[s] == old) { xa_cancel_slot(s); x->slot_dev[s] = NULL; }
+            x->port_dev[p] = NULL;
+            x->portsc[p] = 1u << 9 | 5u << 5 | 1u << 17;   /* powered, RxDetect, CSC (CCS and PED 0) */
+            xhci_port_change(p);
+        }
+        if (xhci_want[p]) {
+            x->port_dev[p] = xhci_want[p];
+            uint32_t keep = x->portsc[p] & 1u << 17;
+            xhci_port_init(p);
+            x->portsc[p] |= keep;
+            xhci_port_change(p);
+        }
+    }
+}
+
 static void xhci_doorbell(int slot, uint32_t v)
 {
     Xhci *x = &xhci;
@@ -575,6 +840,7 @@ static void xhci_doorbell(int slot, uint32_t v)
     int dci = (int)(v & 0xFF);
     if (dci < 1 || dci > 31 || !xhci_devctx(slot)) return;   /* no output context: no endpoints */
     if (ep_state(slot, dci) == 3) ep_set_state(slot, dci, 1);   /* ringing restarts a stopped endpoint */
+    if (x->slot_dev[slot] && x->slot_dev[slot]->submit) { xa_start(slot, dci); return; }   /* a host device */
     if (dci == 1) xhci_control(slot);
     else if (dci & 1) xhci_int_in(slot, dci);
     else {                                       /* OUT endpoints: nothing here has one */
@@ -596,9 +862,12 @@ static void xhci_doorbell(int slot, uint32_t v)
 void xhci_poll(void)
 {
     Xhci *x = &xhci;
-    if (!g_usb || !ATOM_XCHG(&xhci_input_waiting, 0) || !(x->usbcmd & 1)) return;
+    if (!g_usb) return;
+    if (ATOM_XCHG(&xhci_plug_waiting, 0)) xhci_plug_sync();
+    if (ATOM_XCHG(&xa_waiting, 0)) xa_collect();
+    if (!ATOM_XCHG(&xhci_input_waiting, 0) || !(x->usbcmd & 1)) return;
     for (int s = 1; s <= XHCI_SLOTS; s++) {
-        if (!x->slot_on[s] || !x->slot_dev[s]) continue;
+        if (!x->slot_on[s] || !x->slot_dev[s] || x->slot_dev[s]->submit) continue;
         for (int dci = 3; dci < 32; dci += 2)
             if (ep_state(s, dci) == 1) xhci_int_in(s, dci);
     }
@@ -640,6 +909,7 @@ static void xhci_reset_regs(void)
     x->usbcmd = 0; x->usbsts = 1;                /* HCHalted */
     x->dnctrl = 0; x->config = 0; x->dcbaap = 0;
     memset(&x->cr, 0, sizeof x->cr); x->crr = 0;
+    for (int s = 1; s <= XHCI_SLOTS; s++) xa_cancel_slot(s);
     x->iman = 0; x->imod = 4000; x->erstsz = 0; x->erstba = 0; x->erdp = 0;
     x->er_seg_base = x->er_enq = 0; x->er_seg_size = x->er_seg = x->er_idx = 0; x->er_pcs = 1;
     memset(x->slot_on, 0, sizeof x->slot_on);
@@ -842,6 +1112,8 @@ void xhci_register(void)
     xhci.port_dev[0] = &usb_tablet.u;
     xhci.port_dev[1] = &usb_kbd.u;
     xhci.mmio = bus_add_mmio(1, 0, xhci_mmio_rd, xhci_mmio_wr, NULL);
+    usb_pass_register();                         /* -usbdev: host devices on ports 3-8 */
+    xhci_plug_sync();                            /* plugged before the controller's first reset */
     pci_add_device(xhci_pci_add);
 }
 
@@ -898,6 +1170,9 @@ int snap_load_xhci(SnapRd *r, int apply)
     uint8_t present, ccs, crr, pcs, warned; uint32_t np, ns;
     if (!snap_gu8(r, &present)) return 0;
     if (present != (g_usb != 0)) return snap_fail("the snapshot was taken %s -usb; this machine is the other way", present ? "with" : "without");
+    for (int p = 0; p < XHCI_PORTS; p++)
+        if (xhci.port_dev[p] && xhci.port_dev[p]->submit)
+            return snap_fail("a host USB device is attached: detach it first (usb detach %s)", xhci.port_dev[p]->name);
     Xhci *x = (Xhci *)malloc(sizeof *x);
     UsbHid *h = (UsbHid *)malloc(2 * sizeof *h);
     int ok = x && h;

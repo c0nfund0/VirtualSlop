@@ -26,6 +26,7 @@
 #include "core/snap_fmt.h"
 #include "core/vslop_snap.h"
 #include "ctl/agent.h"
+#include "dev/usb_pass.h"
 
 #define CTL_READ_MAX   65536         /* most bytes one "read" returns */
 #define CTL_OUT_MAX    (96u << 20)   /* most bytes one reply may hold (a 4K screen as PNG is ~25 MB) */
@@ -443,6 +444,10 @@ static const char CTL_HELP[] =
     "  clipboard              the guest's clipboard text, as its agent last sent it\n"
     "  clipboard set TEXT     put TEXT (keys' escapes) on the guest's clipboard, as a copy on the host does\n"
     "  drop NAME              send file NAME from the -agent-dir folder to the guest (a bare name)\n"
+    "  usb                    the host USB devices (-usbdev) and their state\n"
+    "  usb list [HOST[:PORT]] the devices a USB/IP server shares (default 127.0.0.1:3240)\n"
+    "  usb attach ID [HOST[:PORT]]  plug the shared device with bus ID ID into the guest\n"
+    "  usb detach ID          unplug it (it goes back to the host)\n"
     "  gdb                    stop the machine; this connection then speaks GDB's remote protocol\n"
     "                         (for stock gdb: tools/vslop_ctl.py ... gdb-proxy PORT)\n"
     "  quit                   close this connection (the machine runs on)\n";
@@ -685,6 +690,7 @@ static void ctl_cmd_stat(CtlConn *c)
               g_usb ? (usb_tablet_active() ? "read by the guest" : "idle") : "none");
     { char gs[320]; vgpu_stat(gs, sizeof gs); if (g_vga_virtio) co_printf(&o, "%s\n", gs); }
     if (g_vinput) { char vs[256]; vin_stat(vs, sizeof vs); co_printf(&o, "%s\n", vs); }
+    { char us[2048]; usb_pass_stat(us, sizeof us); if (*us) co_put(&o, us, strlen(us)); }
     if (ctl_media) { char rs[600]; ctl_media->stat(rs, sizeof rs); co_printf(&o, "%s\n", rs); }
     { char ms[400]; mem_pages_stat(ms, sizeof ms, (uint64_t)ram_size + ram_high); co_printf(&o, "%s\n", ms); }
     co_printf(&o, "sandbox: %s\n", sandbox_status());
@@ -921,6 +927,49 @@ static void ctl_cmd_drop(CtlConn *c, const char *p)
     else ctl_reply(c, "ERR drop: %s", err);
 }
 
+/* usb [list [SERVER] | attach ID [SERVER] | detach ID]: src/dev/usb_pass.c.
+ * These wait on the network (the USB/IP server), on this thread. */
+static void ctl_cmd_usb(CtlConn *c, const char *p)
+{
+    size_t n, an, sn, xn;
+    const char *w = ctl_word(&p, &n);
+    const char *a = ctl_word(&p, &an);
+    const char *sv = ctl_word(&p, &sn);
+    ctl_word(&p, &xn);
+    uint32_t ip = 0x7F000001u;
+    uint16_t port = USBIP_PORT;
+    char id[32], msg[600];
+    if (!n) {
+        char st[4096];
+        usb_pass_stat(st, sizeof st);
+        CtlOut o = { 0 };
+        if (*st) co_put(&o, st, strlen(st));
+        else co_printf(&o, "no host USB devices (-usbdev, usb attach ID)\n");
+        ctl_data(c, &o, "text");
+        free(o.p);
+        return;
+    }
+    if (ctl_is(w, n, "list")) {
+        if (sn || (an && !usb_pass_parse_server(a, an, &ip, &port))) { ctl_reply(c, "ERR usb list [HOST[:PORT]]"); return; }
+        char *t = (char *)malloc(16384);
+        if (!t) { ctl_reply(c, "ERR out of memory"); return; }
+        int ok = usb_pass_list(ip, port, t, 16384);
+        if (!ok) ctl_reply(c, "ERR usb list: %s", t);
+        else { CtlOut o = { 0 }; co_put(&o, t, strlen(t)); ctl_data(c, &o, "text"); free(o.p); }
+        free(t);
+        return;
+    }
+    int att = ctl_is(w, n, "attach"), det = ctl_is(w, n, "detach");
+    if ((!att && !det) || !an || an >= sizeof id || xn || (det && sn) || (sn && !usb_pass_parse_server(sv, sn, &ip, &port))) {
+        ctl_reply(c, "ERR usb [list [HOST[:PORT]] | attach ID [HOST[:PORT]] | detach ID]");
+        return;
+    }
+    memcpy(id, a, an);
+    id[an] = 0;
+    int ok = att ? usb_pass_attach(id, ip, port, msg, sizeof msg) : usb_pass_detach(id, msg, sizeof msg);
+    ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
+}
+
 /* screenshot [NAME] / record ...: src/host/host_record.c, through ctl_media */
 const CtlMedia *ctl_media;
 static void ctl_cmd_media(CtlConn *c, int rec, const char *p)
@@ -1003,6 +1052,7 @@ static void ctl_command(CtlConn *c, const char *line)
     else if (ctl_is(w, n, "agent") && noarg) ctl_cmd_agent(c);
     else if (ctl_is(w, n, "clipboard")) ctl_cmd_clipboard(c, p);
     else if (ctl_is(w, n, "drop")) ctl_cmd_drop(c, p);
+    else if (ctl_is(w, n, "usb")) ctl_cmd_usb(c, p);
     else if (ctl_is(w, n, "gdb") && noarg) gdb_attach(c);
     else if (ctl_is(w, n, "quit") && noarg) { ctl_reply(c, "OK bye"); c->closing = 1; }
     else if (ctl_is(w, n, "help") || ctl_is(w, n, "text") || ctl_is(w, n, "reset") || ctl_is(w, n, "pause") ||

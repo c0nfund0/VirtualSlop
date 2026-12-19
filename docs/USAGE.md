@@ -352,6 +352,7 @@ to turn each off.
 | `-rtc utc\|local` | The guest's hardware clock: UTC (default since 2026-12-19, as Linux expects) or the host's local time (`local`: **Windows guests need it**, or Windows' RealTimeIsUniversal; see "Defaults" above) |
 | `-agent [on\|off]` | The guest agent's port (virtio-serial at PCI 00:06.0, 1AF4:1043): clipboard and files with `vslop-agent` in the guest. On by default since 2026-12-19 (before: only with `-guest-tools`); `-agent off` or `-noagent`: no port; under `-profile secure` only with `-agent`. See "Clipboard and files with the guest" |
 | `-usb`     | USB 3 controller with a tablet and keyboard: once the guest has a USB driver, the pointer follows the host's without capture |
+| `-usbdev ID` | a USB device of the host, shared by a USB/IP server (usbipd-win: `usbipd bind --busid ID` once as administrator); `usbip:HOST[:PORT],busid=ID` for another server; up to 4; see "USB devices from the host" |
 | `-virtio-input` | virtio keyboard and tablet (PCI 00:10.0 and 00:11.0). Keys and the pointer go to them once the guest's driver runs (Linux has it built in or as `virtio_input`; Windows: vioinput from the guest tools disc), before that to USB (`-usb`) or PS/2 as without them; the pointer follows the host's without capture. On by itself with `-profile secure`. vslop-manager: Settings, "virtio keyboard and tablet" |
 | `-audio [host\|none\|wav:FILE]` | Sound card: Intel HD Audio (PCI 00:1B.0) with a line-out codec; Linux (`snd-hda-intel`) and Windows have the driver built in (Windows: not tried yet). `host` (default): the host's speakers (Windows: waveOut; Linux: ALSA, only in builds made with its headers), `none`: the card works and the sound is dropped, `wav:FILE`: written to FILE. See "Sound" below. Off by default; refused by `-profile secure`. vslop-manager: Settings, "Sound card (HD Audio)" |
 | `-profile secure` | Only paravirtual devices, for guests you do not trust (see "The secure profile" below): needs `-bios`; virtio-gpu, virtio-input, virtio-net (internet only), the hard disk on virtio-blk; AHCI only for `-cdrom`/`-guest-tools`; no IDE, e1000e, USB. Options that would add a legacy device are refused |
@@ -431,6 +432,53 @@ so `stat` reports how much is huge right now:
 
     memory: 2048 MB, large pages: yes (2 MB, 1302 of 2048 MB in them now)
 
+### USB devices from the host
+
+A USB device plugged into the host (a stick, a serial adapter, a security
+key, a phone) can be handed to the guest. vslop does not drive host USB
+hardware itself: a USB/IP server shares the device, and vslop imports it
+and plugs it into the guest's USB 3 controller. How it works and its
+limits: docs/USB_PASSTHROUGH.md.
+
+**Windows: usbipd-win** (free, MIT licence, its own signed driver; the same
+program WSL uses for USB):
+
+    winget install usbipd
+
+Then, in a terminal, list the devices and share the one you want. Sharing
+("binding") needs an administrator terminal, **once per device**; it stays
+shared across reboots. Windows keeps using the device until a client
+(vslop) attaches it, and gets it back when vslop detaches it or exits.
+
+    usbipd list
+    usbipd bind --busid 1-4          (as administrator, once)
+
+**Linux** (as root): `modprobe usbip-host; usbipd -D; usbip list -l;
+usbip bind -b 1-4`.
+
+**Giving it to the guest:**
+
+    vslop ... -usbdev 1-4
+    vslop ... -usbdev usbip:192.168.1.5:3240,busid=1-4
+
+`-usbdev ID` uses the server on this machine (127.0.0.1, port 3240);
+`usbip:HOST[:PORT],busid=ID` another one (HOST as four numbers). Up to 4
+devices; `-usbdev` turns on `-usb`. In vm.cfg: `usbdev = 1-4` (one line per
+device). If the device cannot be attached at start (usbipd not running,
+not bound, in use elsewhere) vslop says why and starts without it.
+
+At run time, on the control port: `usb` (what is attached, with transfer
+counts), `usb list [HOST[:PORT]]` (what the server shares: bus ID,
+VID:PID, speed, interface classes), `usb attach ID [HOST[:PORT]]`,
+`usb detach ID`. The guest sees a plug-in and an unplug, as with a real
+device. `stat` has one line per device.
+
+Limits: USB 1.1/2.0 devices go to the controller's USB 2 ports 3 and 4,
+USB 3 devices to ports 5-8, so at most two USB 2 devices at once (four in
+all). Isochronous transfers (webcams, USB audio) do not work. Snapshots are
+refused while a host device is attached (`usb detach` first). Bulk transfer
+speed is below native: one transfer per endpoint at a time over TCP.
+
 ### The secure profile
 
     vslop -profile secure -bios OVMF.fd -cdrom ubuntu.iso -net user -m 4096 -smp 2
@@ -447,7 +495,7 @@ their code (SECURITY.md, "The secure profile"). What it turns on and off:
   one is given; no IDE controller
 - the hard disk (`-hda`) on virtio-blk (`-hd-bus virtio`; another
   `-hd-bus` is refused)
-- refused: `-usb`, `-ide`, `-fda`, `-vga std`, `-nested`, `-noapic`,
+- refused: `-usb` (and so `-usbdev`), `-ide`, `-fda`, `-vga std`, `-nested`, `-noapic`,
   `-net user,host`, `model=e1000e`, `-share` without `,ro`, `-audio`, `-control` or
   `-serial tcp:` on another address than 127.x (on 127.0.0.1 they work,
   with a warning)
@@ -1155,7 +1203,8 @@ cleanly in 6-7 s, event 1074 from winlogon; Ubuntu 24.04's live session
 went straight to its shutdown and then waited at "remove the installation
 medium", so the timeout switched it off), `pause`, `resume`, `snapshot save NAME` and `snapshot load NAME` (see
 "Snapshots" below), `screenshot [NAME]` and `record start|stop|status`
-(files in the capture folder: "Screenshots and recording" above), `regs` (CPU 0), `read GPA LEN` (hex dump
+(files in the capture folder: "Screenshots and recording" above), `usb`, `usb list`,
+`usb attach ID`, `usb detach ID` ("USB devices from the host" above), `regs` (CPU 0), `read GPA LEN` (hex dump
 of guest memory), `stat`, `debug FLAGS` (switch `VSLOP_DEBUG` traces on and
 off while running), `gdb` (see below), `quit`. Replies are `OK ...`,
 `ERR ...`, or `DATA n` followed by n bytes, so `nc` works too. Pass `env`

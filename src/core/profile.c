@@ -47,7 +47,7 @@ static int takes_value(const char *a)
         "-display", "-close", "-kbd", "-vga", "-uuid", "-rtc", "-tpm", "-snapdir", "-share", "-control", "-serial",
         "-smp", "-accel", "-attach", "-attach-owner", "-service", "-service-timeout", "-net", "-werror",
         "-disk-reserve", "-agent-dir", "-agent-clip", "-agent-files", "-profile", "-compact", "-hd-bus", "-on-crash",
-        "-drive", "-nic", "-vnc", "-record", "-capture-dir",
+        "-drive", "-nic", "-vnc", "-record", "-capture-dir", "-usbdev",
     };
     for (size_t k = 0; k < sizeof one / sizeof one[0]; k++)
         if (!strcmp(a, one[k])) return 1;
@@ -83,6 +83,7 @@ int profile_check(int argc, char **argv, char *err, size_t errn)
         const char *v = i + 1 < argc ? argv[i + 1] : "";
         if (!strcmp(a, "-bios")) bios = 1;
         else if (!strcmp(a, "-usb")) REFUSE("-usb: no USB controller (the keyboard and tablet are virtio-input)");
+        else if (!strcmp(a, "-usbdev")) REFUSE("-usbdev %s: no USB controller, so no host USB devices (docs/USB_PASSTHROUGH.md)", v);
         else if (!strcmp(a, "-ide")) REFUSE("-ide: no IDE controller (CD-ROMs are on AHCI)");
         else if (!strcmp(a, "-fda")) REFUSE("-fda: no floppy (the profile boots UEFI firmware)");
         else if (!strcmp(a, "-nested") && strcmp(v, "off"))   /* -nested off: harmless, it is off anyway */

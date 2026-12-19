@@ -1,0 +1,278 @@
+# USB devices from the host (USB/IP passthrough)
+
+Design of `-usbdev`, the control port's `usb` commands and the manager's
+USB page: how a USB device plugged into the host reaches a guest. Owner's
+request and agreed approach, 2026-12-19. The user guide is docs/USAGE.md
+"USB devices from the host"; this file is how it works and why.
+
+## Approach: vslop is a USB/IP client
+
+vslop does not talk to host USB devices itself. A USB/IP server owns the
+device and exports it over TCP; vslop imports it and presents it to the
+guest on its emulated xHCI controller, as a USB device plugged into a
+root port.
+
+- **Windows:** [usbipd-win](https://github.com/dorssel/usbipd-win) (MIT,
+  its own signed filter driver; `winget install usbipd`). Once per device,
+  as administrator: `usbipd bind --busid 1-4`. From then on any client may
+  import it from TCP port 3240 while it is not in use elsewhere. Binding
+  takes the device away from Windows only while a client has it attached.
+- **Linux:** the kernel's `usbip-host` driver and `usbipd`
+  (`modprobe usbip-host; usbipd -D; usbip bind -b 1-4`).
+
+Why: writing a USB host-side driver for Windows (and signing it) is far
+outside a small VM; usbipd-win already is that driver, maintained and
+signed, and it is what WSL2 uses for the same job. The protocol is small,
+documented (Linux `Documentation/usb/usbip_protocol.rst`) and the same on
+both hosts. vslop's client is written from that document; no code is
+taken from the Linux client (`vhci-hcd`, GPL-2.0-only: not usable in
+this GPL-3.0-or-later project) or anywhere else.
+
+Costs: one TCP round trip per transfer (on 127.0.0.1, tens of
+microseconds), so bulk throughput is below native (one transfer in flight
+per endpoint, see below); no isochronous transfers.
+
+## Modules
+
+| Module | What |
+|---|---|
+| `src/net/usbip.c` (+ `.h`) | the protocol: encoding requests, checking and decoding replies, the two blocking operations (device list, import) on a fresh connection. Pure functions apart from those two; no device state |
+| `src/dev/usb_pass.c` (+ `.h`) | the passthrough device: `-usbdev`, up to `USB_PASS_MAX` (4) imported devices, each a `UsbDev` for the xHCI, with its connection, its two threads, its table of transfers in flight; `usb list/attach/detach`; `stat` lines; the snapshot refusal |
+| `src/dev/dev_xhci.c` | asynchronous transfers: a TD for a passthrough device becomes a `UsbXfer` handed to the device and completed later on the vCPU thread; hot-plug of ports; cancelling |
+| `src/dev/usb_hid.h` | `UsbDev` gains `submit`/`cancel` (NULL for the tablet and keyboard) and the `UsbXfer` type |
+| `src/host/host_posix.c`, `host_win.c` | `host_tcp_connect_wait()`: a blocking TCP connection with a time limit |
+
+## Protocol use
+
+Big-endian on the wire.
+
+1. `usb list`: connect, `OP_REQ_DEVLIST` (version 0x0111, code 0x8005),
+   read `OP_REP_DEVLIST`: count, then per device a 312-byte record (path,
+   busid, bus/dev number, speed, VID, PID, bcdDevice, classes,
+   configuration count, interface count) and 4 bytes per interface.
+   Close.
+2. Attach: connect, `OP_REQ_IMPORT` with the busid, read `OP_REP_IMPORT`
+   (status, then the 312-byte record). From then on the connection carries
+   URBs for that device only; `devid` = busnum << 16 | devnum.
+3. Transfers: `USBIP_CMD_SUBMIT` (48-byte header: seqnum, devid,
+   direction, endpoint, transfer flags, length, interval, setup packet;
+   OUT data follows) and `USBIP_RET_SUBMIT` (status as a negative Linux
+   errno, actual length; IN data follows). The reply does not repeat the
+   direction (it is 0 in the reply), so the client must know it from its
+   own record of the seqnum.
+4. Cancelling: `USBIP_CMD_UNLINK` (its own seqnum, the target's seqnum)
+   and `USBIP_RET_UNLINK` (status `-ECONNRESET`: the URB was cancelled and
+   no RET_SUBMIT comes for it; 0: it had completed, its RET_SUBMIT comes
+   or came).
+
+Error numbers are Linux's on every host (usbipd-win sends the same):
+`USBIP_EPIPE` (-32, stall), `-ECONNRESET`/`-ENOENT` (cancelled),
+`-ESHUTDOWN`/`-ENODEV` (device gone), `-EREMOTEIO` (short packet with
+"short not OK"; treated as success with the shorter length), anything
+else a transaction error. They are written out as constants in
+`usbip.h`, never taken from the host's `errno.h` (Windows' differ).
+
+## Threads
+
+Per attached device, two threads (`host_thread()`), started at attach and
+ending at detach or when the connection fails:
+
+- **sender**: waits on an event; takes the oldest queued URB (and queued
+  unlinks) from the device's table under the device lock, then sends
+  header and OUT data with the lock released. While it sends from a
+  transfer's buffer the entry is marked `sending`; nothing frees or
+  completes that buffer meanwhile (a reply that arrives early is kept
+  until the send is over).
+- **receiver**: reads 48-byte reply headers (`host_recv_wait()` with a
+  200 ms limit, to notice a detach), looks the seqnum up in the table
+  under the lock, checks the reply against the record (see Security), reads
+  IN data straight into the transfer's buffer with the lock released (the
+  device owns the buffer until it marks the transfer done), then marks the
+  transfer done and wakes the vCPU (`xhci_async_done()` -> `kick()`).
+
+The xHCI's side runs on the vCPU thread, under the device lock, as every
+device does: `xhci_poll()` collects finished transfers, writes IN data
+into the guest's buffers, posts transfer events, and starts the next TD.
+Port changes (attach, detach, a lost connection) are requests to the
+xHCI (`xhci_plug()`), carried out in `xhci_poll()` too, so every event and
+interrupt still comes from a vCPU thread.
+
+The last of the two threads to end completes every transfer still in the
+table with "device gone", closes the socket and frees the slot.
+
+Budget (docs/CODING.md 2.5): at most 4 devices, 8 threads, 4 sockets; per
+device at most `USB_PASS_URBS` (32) URBs in its table; per xHCI at most
+`XHCI_ASYNC` (16) TDs in flight, each at most `XHCI_ASYNC_BYTES` (4 MB);
+so at most 64 MB of transfer buffers, allocated per TD and freed at
+completion.
+
+## xHCI transfer rings to URBs
+
+One TD in flight per endpoint. When the guest rings an endpoint's
+doorbell and nothing is in flight there, the xHCI gathers the TD at the
+dequeue pointer (up to `XHCI_ATD_MAX` = 512 TRBs: a 1 MB bulk TD in 4 KB
+pages is 256), without moving the dequeue pointer:
+
+- **control (DCI 1)**: Setup TRB -> the setup packet; Data TRBs ->
+  the buffer (OUT: copied from the guest now); the URB goes to endpoint 0
+  with the setup packet's direction and wLength.
+- **bulk and interrupt (other DCIs)**: Normal TRBs -> one URB of their
+  total length on endpoint DCI/2, IN for odd DCIs. OUT data is copied from
+  the guest when the TD is gathered. Immediate data (IDT) works as for the
+  emulated devices.
+- **isochronous**: not supported (see below): each TD completes at once
+  with a transaction error and one log line.
+
+On completion (vCPU thread): IN data goes into the Data/Normal TRBs' buffers
+in order; the events are the ones the TRBs ask for (IOC, ISP and short
+packets, Event Data TRBs), as for the emulated devices; the dequeue pointer
+moves past the TD. A stall (-EPIPE) halts the endpoint with a Stall
+event, any other error halts it with a USB Transaction Error event; the
+guest's driver then resets the endpoint as on real hardware.
+
+**Why one TD per endpoint:** the dequeue pointer must always point at the
+oldest TD not finished, Stop Endpoint must be able to put it back, and a
+halted endpoint must not run TDs queued behind the failed one. With one TD
+in flight all three are simple. Throughput is then bounded by one round
+trip per TD; a 120 KB mass-storage read per round trip on 127.0.0.1 is
+still tens of MB/s. Pipelining (several TDs per bulk endpoint) can come
+later without changing the protocol side.
+
+**Stop Endpoint, Reset Device, Disable Slot, Configure Endpoint (drop),
+port reset, controller reset:** the TD in flight is cancelled: the
+dequeue pointer stays at its first TRB (Stop Endpoint posts a Transfer
+Event with "Stopped" for it, as the specification asks), an UNLINK goes to
+the server, and the result, when it comes, is thrown away. The guest
+driver then moves the dequeue pointer itself (Set TR Dequeue Pointer).
+
+## Speeds and ports
+
+The xHCI has USB 2.0 ports 1-4 (tablet on 1, keyboard on 2) and USB 3
+ports 5-8. A passthrough device goes to a free port of its kind:
+
+| USB/IP speed | xHCI port speed | Ports |
+|---|---|---|
+| low (1) | 2 (low) | 3, 4 |
+| full (2) | 1 (full) | 3, 4 |
+| high (3) | 3 (high) | 3, 4 |
+| super (5), super+ (6) | 4 (super) | 5-8 |
+
+So at most two USB 1.1/2.0 devices and four USB 3 devices at once (four in
+all); a fifth, or a third USB 2 device, is refused with that reason. Not
+more ports: the port count is guest-visible (HCSPARAMS1) and in the
+snapshot format. A USB 3 port with a device is enabled at once (link in U0,
+as on hardware); a USB 2 port waits for the guest's port reset.
+
+## Hot-plug, reset, errors, disconnect
+
+- **attach** (`-usbdev` at start, `usb attach` later): import; on
+  success the device is plugged into its port: Current Connect Status and
+  Connect Status Change set, Port Status Change Event. Before the guest has
+  started the controller, the port simply shows the device.
+- **detach** (`usb detach`, vslop exiting, the server closing the
+  connection, a protocol error): the port shows disconnect (CCS 0, CSC,
+  PED 0) with a Port Status Change Event; TDs in flight complete with
+  USB Transaction Error if the guest still has the endpoint running.
+  The device goes back to the host (usbipd-win: back to Windows).
+- **port reset** by the guest (and controller reset, which resets every
+  port): a hub-class SET_FEATURE(PORT_RESET) control URB goes to the
+  server, which resets the real device (the Linux stub driver and
+  usbipd-win treat that request as "reset the device"); its result is not
+  waited for. The device keeps its address on the host side; the guest's
+  Address Device command never reaches the device (the xHCI answers it, as
+  for the emulated devices).
+- **server errors**: an unknown seqnum in a reply, IN data longer than
+  asked for, an unknown command, a short read: the connection is a
+  protocol error; the device is detached with the reason in `stat` and
+  the log. vslop and the guest go on.
+
+## Snapshots
+
+Refused while any passthrough device is attached (`snap_dev_check()`):
+a real device's state (its configuration, a half-read file on a stick, a
+security key's session) cannot be saved or restored. Message: "detach the
+host USB devices first (usb detach BUSID)". Loading a snapshot is refused
+the same way while one is attached.
+
+## Sandbox
+
+- **Linux:** nothing new. Connecting is allowed: the seccomp list has
+  `socket(AF_INET)`, `connect`, `poll`, `getsockopt` already (the NAT
+  needs them); Landlock (ABI 4+) restricts only binding TCP ports, not
+  connecting, because the NAT must connect anywhere. A rule for
+  "connect only to port 3240" is not possible while the NAT runs in the
+  same process.
+- **Windows:** nothing new: the job object and mitigation policies do not
+  restrict outgoing connections.
+- The server address comes from the owner (command line, vm.cfg, the
+  control port), never from the guest.
+
+## Security
+
+The USB/IP server and the device behind it are untrusted input, like the
+guest. A malicious USB device (BadUSB, a fuzzing device) or a malicious
+process listening on port 3240 can send anything. The parts that read
+from them:
+
+- `usbip_parse_*()`: fixed-size records; strings (path, busid) cut at
+  their field size, NUL-terminated, anything outside printable ASCII
+  replaced before it is shown or logged; device count at most 64,
+  interface count at most 32 per device; a reply whose version is not
+  0x0111 or whose code is not the one asked for is refused.
+- The receiver: a RET_SUBMIT must name a seqnum in the table that was
+  sent; its actual length must be at most the URB's length (IN) or 0
+  bytes follow (OUT); a negative or larger value is a protocol error
+  (disconnect), never a copy. A RET_UNLINK for no known unlink is ignored.
+  Every read has a length known before it starts.
+- The xHCI copies at most the TD's own length into guest memory, through
+  `core/guest_mem.h` like every other DMA, and only while bus mastering is
+  on.
+- Descriptors from the device are not parsed by vslop at all: they pass
+  to the guest, whose USB stack must cope with hostile devices anyway, as
+  on real hardware.
+- The guest cannot reach the network through this: it only sends URBs to
+  the one device the owner attached.
+
+`src/dev/usb_pass.c`, `src/net/usbip.c` and the xHCI changes are
+guest-facing (docs/REVIEW_POLICY.md); the fuzz target `usbip` feeds
+arbitrary server replies to the receiver and the list parser.
+
+## Isochronous transfers: not now, maybe never
+
+Webcams, USB audio and some DVB sticks use isochronous endpoints. They
+need a transfer per (micro)frame with timing the guest expects, iso packet
+descriptors in USB/IP, and xHCI's frame scheduling (MFINDEX, Frame ID in
+the TRB). Over a TCP round trip per URB the timing would be poor anyway,
+and HD Audio (`-audio`) and the network cover the common cases. Not
+planned; a device with only isochronous endpoints enumerates but those
+endpoints fail.
+
+## Manager
+
+A "USB" page in Settings lists the devices to attach at start (busid,
+VID:PID, name). When usbipd-win is installed the manager runs
+`usbipd state` (JSON) to list the host's devices with names and whether
+they are shared; otherwise it shows how to install it. Binding needs
+administrator rights once per device: the page explains that and offers
+to run `usbipd bind --busid X` elevated (ShellExecute "runas") only when
+the user clicks. A running VM's details pane gets a "USB devices" menu:
+attach/detach over the control pipe (`usb attach BUSID`,
+`usb detach BUSID`).
+
+## Tests
+
+- `tests/usbip_fake.py`: a USB/IP server in Python (standard library):
+  exports a mass-storage device (bulk-only transport, SCSI over a small
+  disk image, high speed), the same at SuperSpeed, and a loopback device
+  (bulk echo, an interrupt IN endpoint that never answers, for unlinks);
+  fault modes for the client tests (oversized length, unknown seqnum,
+  disconnect in the middle of a transfer, garbage).
+- `tests/test_usb_pass.sh` (+ `.c`): the xHCI driven through its
+  registers on the stub machine, real sockets to the fake server:
+  enumeration, bulk round trips, stall, unlink by Stop Endpoint, every
+  fault mode (the device detaches, nothing crashes), `usb list`, snapshot
+  refusal. ASan/UBSan.
+- `tests/test_usb_pass_linux.sh`: Alpine's kernel with xhci and
+  usb-storage on KVM reads the fake mass-storage disk (high speed and
+  SuperSpeed).
+- fuzz target `usbip` (`tests/fuzz/fuzz_usbip.c`).
