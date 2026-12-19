@@ -15,7 +15,9 @@
  * "race": the receiver/sender races of AUD-01 and AUD-17 played out step
  * by step on a device with no connection (usb_pass_fake_*()); under ASan
  * a write into a freed transfer buffer stops it. Then hostile isochronous
- * replies and their races (iso_reply_test()).
+ * replies and their races (iso_reply_test()). With a server, also a fake
+ * UVC camera's isochronous IN stream through the xHCI's Isoch TDs
+ * (iso_test()).
  */
 #define _GNU_SOURCE
 #include <pthread.h>
@@ -590,6 +592,85 @@ static void iso_reply_test(void)
     printf("%s: isochronous replies: %d checks, %d failed\n", fails ? "FAIL" : "PASS", checks, fails);
 }
 
+/* ---- a fake UVC camera (3-1) through Isoch TDs: SET_INTERFACE to alt 2
+ * (1024-byte packets), an isochronous IN endpoint, frames whose counter
+ * goes up by one; then a guest that stops taking packets (drops counted),
+ * and Stop Endpoint (the stream stops, its URBs are unlinked). */
+static void iso_test(uint16_t port, const char *logf)
+{
+    char msg[600], st[4096];
+    CHECK(usb_pass_attach("3-1", 0x7F000001u, port, msg, sizeof msg), "usb attach 3-1 (camera): %s", msg);
+    int p = -1;
+    for (int i = 0; i < 200 && p < 0; i++) {
+        poll1();
+        for (int k = 2; k < 4; k++) if ((xhci.portsc[k] & 1) && xhci.port_dev[k] && !strcmp(xhci.port_dev[k]->name, "3-1")) p = k;
+        if (p < 0) sleep_ms(5);
+    }
+    CHECK(p >= 0, "camera plugged in");
+    if (p < 0) return;
+    int slot = bring_up(p, 64);
+    CHECK(ctl(slot, 0, 9, 1, 0, 0, NULL) == 1, "camera: SET_CONFIGURATION");
+    CHECK(ctl(slot, 1, 11, 2, 1, 0, NULL) == 1, "camera: SET_INTERFACE(1, alt 2) passes through");
+    uint8_t z[0x400] = { 0 };
+    gpa_write(INCTX, z, sizeof z);
+    Ring *r = &trr[slot][3];
+    r->base = RINGS + 0x100ull * (unsigned)(slot * 32 + 3); r->idx = 0; r->cyc = 1;
+    gpa_write(r->base, z, 0x100);
+    ctx_put(INCTX, 4, 0, 0);                               /* interval 2^0 microframes */
+    ctx_put(INCTX, 4, 1, 5u << 3 | 1024u << 16);           /* Isoch IN, 1024 bytes */
+    ctx_put(INCTX, 4, 2, (uint32_t)r->base | 1);
+    ctx_put(INCTX, 4, 4, 1024u << 16);                     /* Max ESIT Payload */
+    ctx_put(INCTX, 0, 1, 1u | 1u << 3);
+    ctx_put(INCTX, 1, 0, 3u << 27);
+    Ev e;
+    CHECK(cmd(12, INCTX, slot, 0, &e) == 1, "camera: Configure Endpoint (isochronous IN)");
+    /* 2 frames = 1600 microframes: Isoch TDs 14 at a time */
+    uint32_t frames[8], nf = 0, packets = 0, bytes = 0, bad = 0;
+    uint8_t pk[1024];
+    for (int round = 0; round < 200 && nf < 3; round++) {
+        uint64_t at[14];
+        for (int k = 0; k < 14; k++)
+            at[k] = ring_put(r, BUF + 1024ull * (unsigned)k, 1024, 5u << 10 | 1u << 5 | 1u << 2 | 1u << 31);   /* Isoch, IOC, ISP, SIA */
+        wr(XHCI_DB + 4u * (unsigned)slot, 3);
+        for (int k = 0; k < 14; k++) {
+            if (!wait_ev(32, &e, 3000)) { bad++; break; }
+            if (e.param != at[k] || (ev_cc(&e) != 1 && ev_cc(&e) != 13)) bad++;
+            uint32_t got = 1024 - (e.status & 0xFFFFFF);
+            gpa_read(BUF + 1024ull * (unsigned)k, pk, got);
+            packets++; bytes += got;
+            if (got < 2 || pk[0] != 2 || !(pk[1] & 0x80)) bad++;
+            if (got >= 2 + 26 && !memcmp(pk + 2 + 6, "VSLOPCAM", 8) && nf < 8)
+                frames[nf++] = (uint32_t)pk[2 + 18] | (uint32_t)pk[2 + 19] << 8 | (uint32_t)pk[2 + 20] << 16 | (uint32_t)pk[2 + 21] << 24;
+        }
+    }
+    CHECK(!bad && nf >= 3 && frames[1] == frames[0] + 1 && frames[2] == frames[1] + 1,
+          "camera: %u packets (%u bytes) through Isoch TDs, %u frame starts, counters %u %u %u, %u bad",
+          packets, bytes, nf, nf > 0 ? frames[0] : 0, nf > 1 ? frames[1] : 0, nf > 2 ? frames[2] : 0, bad);
+    /* the guest stops taking packets: the queue (2048 packets, 256 ms) fills, then drops are counted */
+    int dropped = 0;
+    for (int i = 0; i < 100 && !dropped; i++) {
+        sleep_ms(20);
+        poll1();
+        usb_pass_stat(st, sizeof st);
+        const char *d = strstr(st, "dropped: ");
+        dropped = d && atoi(d + 9) > 0;
+    }
+    CHECK(dropped, "camera: a guest too slow for the stream: drops counted:\n%s", st);
+    ring_put(&cmdr, 0, 0, 15u << 10 | (uint32_t)slot << 24 | 3u << 16);   /* Stop Endpoint */
+    wr(XHCI_DB, 0);
+    int done = 0;
+    for (int i = 0; i < 16 && !done; i++) { if (!next_ev(&e, 3000)) break; if (ev_type(&e) == 33) done = ev_cc(&e); }
+    CHECK(done == 1, "camera: Stop Endpoint (%d)", done);
+    for (int i = 0; i < 300 && !log_has(logf, "unlink"); i++) sleep_ms(10);
+    usb_pass_stat(st, sizeof st);
+    CHECK(strstr(st, "iso in ep 1: stopped") && log_has(logf, "unlink"), "camera: the stream stopped, its URBs unlinked:\n%s", st);
+    printf("%s", st);
+    CHECK(cmd(10, 0, slot, 0, &e) == 1, "camera: Disable Slot");
+    CHECK(usb_pass_detach("3-1", msg, sizeof msg), "camera: detach: %s", msg);
+    for (int i = 0; i < 200 && usb_pass_attached(); i++) { poll1(); sleep_ms(5); }
+    for (int i = 0; i < 50; i++) { poll1(); sleep_ms(2); }
+}
+
 /* ---- AUD-17: while an attach imports (the server is slow), the slot is
  * "attaching": not attached, not detachable, not taken twice. */
 typedef struct { uint16_t port; int ok; char msg[600]; } AttachArg;
@@ -709,7 +790,7 @@ int main(int argc, char **argv)
     CHECK(strstr(st, "usb device 1-1: 1209:0001 high speed") && strstr(st, "usb device 2-1: 1209:0003 super speed"), "stat lines");
 
     char *lst = (char *)malloc(16384);
-    CHECK(usb_pass_list(0x7F000001u, (uint16_t)atoi(argv[1]), lst, 16384) && strstr(lst, "3 devices") &&
+    CHECK(usb_pass_list(0x7F000001u, (uint16_t)atoi(argv[1]), lst, 16384) && strstr(lst, "5 devices") &&
           strstr(lst, "1-1 1209:0001 high speed, class 00, interfaces 08, attached here") && strstr(lst, "1-2 1209:0002"),
           "usb list:\n%s", lst);
     CHECK(!usb_pass_list(0x7F000001u, 1, lst, 16384) && strstr(lst, "no USB/IP server"), "usb list with no server: %s", lst);
@@ -746,6 +827,7 @@ int main(int argc, char **argv)
     CHECK(!usb_pass_attached(), "all detached");
     for (int i = 0; i < 50; i++) { poll1(); sleep_ms(2); }
     CHECK(snap_dev_check(), "snapshots allowed again");
+    iso_test((uint16_t)atoi(argv[1]), logf);
 
     for (int i = 3; i < argc; i++) {
         char f[32];
