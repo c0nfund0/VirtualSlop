@@ -63,6 +63,33 @@ USB stick and a USB serial adapter work in a Windows and a Linux guest.
     can be a server on this computer.
   The file is one the owner names; its entries are bounded and checked like
   every other input (CODING 2.3), and logged names go through `term_filter()`.
+- From the comparison with VirtualBox, Hyper-V, QEMU and libvirt (owner,
+  2026-12-19), the small and the important ones:
+  - **virtio-rng**: entropy for the guest from `host_random()`, so a fresh
+    guest's crypto (SSH host keys, TLS) never starts with a weak pool;
+    rate-limited, the guest's requests bounded like every ring.
+  - **Hyper-V enlightenments for Windows guests** (paravirtual reference
+    timer, synthetic interrupt controller and timers, the hypercall page,
+    as QEMU's `hv-*` options give them): first an experiment on which of
+    them WHP provides itself (its synthetic processor features), then
+    those that are possible; measured with a Windows 11 guest's CPU load
+    at idle and its boot time.
+  - **`vslop set NAME KEY=VALUE`**: change a VM's settings from a command
+    line, as `VBoxManage modifyvm` and `Set-VM` do, through the same
+    checks as the Settings pages.
+  - **Clone** a VM (full copy; linked to a snapshot once live snapshots
+    are in), in the manager and as `vslop clone`.
+  - **Save state**: close a VM and continue exactly where it stopped
+    later (built on the live snapshots of 0.3), a button and
+    `vslop stop --save`.
+  - **Disk resize**: grow a raw or `.vdi` disk while the VM is off, in the
+    manager and as `vslop -resize`.
+  - **Guest agent**: the guest's IP addresses in the manager, a clean
+    shutdown and time sync through it.
+  - **The control port documented as a stable API** (part of the format
+    freeze below), so scripts can rely on it as on libvirt's or
+    VirtualBox's.
+  - **IPv6** in the NAT.
 - The `-noapic` gap closed (PCI interrupts routed without the APIC) or the
   mode removed.
 - Formats frozen: `vm.cfg`, snapshot files, TPM and UEFI variable state,
@@ -96,6 +123,12 @@ entry and a sinkhole answer are used by the guest; the format documents carry a 
   release candidate.
 - Signed Windows programs (Authenticode; SignPath's open-source programme,
   Certum's open-source certificate, or another option decided then).
+- From the comparison (owner, 2026-12-19): an **NVMe** disk controller
+  (fast, with an inbox Windows driver); the guest agent **running a
+  command** in the guest (as `VBoxManage guestcontrol`); **OVA/OVF
+  import**; **adding disks to a running VM**; **bandwidth limits** per
+  network card; VM **groups and tags** in the manager; a look at the
+  **Q35/PCIe chipset** (the base for PCIe passthrough and hot-plug).
 - An installer: MSI, or a zip with Start-menu entries and an uninstaller.
 - A finished user guide with troubleshooting.
 - Honest performance figures against VirtualBox and Hyper-V, with the
@@ -141,6 +174,15 @@ Until then a release carries only the plain `linux-x86_64` tarball.
 
 Done when: the Linux manager passes the same checks as the Windows one,
 and both packages install, start a VM and uninstall cleanly in CI.
+
+## After 1.0 (from the comparison, owner 2026-12-19)
+
+Wanted, but not needed to replace VirtualBox for everyday VMs: several
+monitors; a microphone (audio input); a remote display that carries sound,
+USB and the clipboard (RDP or SPICE); drag and drop and a seamless mode;
+PXE network boot; disk encryption (and the TPM state file encrypted);
+network filters per VM; PCI and GPU passthrough (to be researched: what
+WHP allows).
 
 ## Not in 1.0
 
