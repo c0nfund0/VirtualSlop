@@ -191,7 +191,7 @@ jobs:
           for f in build/config-test/test_config.exe build/attach-test/test_attach_win.exe \
                    build/close-test/test_close_win.exe build/manager-test/test_mgr_child.exe \
                    build/virtiofs-test-wine/test_virtiofs.exe build/test_tpm.exe; do
-            [ -f "$f" ] && cp "$f" $D/ || true
+            if [ -f "$f" ]; then cp "$f" $D/; fi
           done
           ls $D
 
