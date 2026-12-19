@@ -80,9 +80,11 @@ Numbered as before 2026-12-19; other files cite them by number.
    agent reads docs/AGENT_HANDOFF.md before its first commit and
    docs/BENCH_REPORTS.md after every pull.
 9. **Tests** (owner, 2026-12-19): `make test-changed` while developing and
-   before handing work back; the full `make test` runs in CI on every
-   pull request and push (locally before a merge only when CI cannot cover it).
-   Details: docs/CODING.md 7.4a.
+   before handing work back. CI runs the same selection on a pull request,
+   the whole suite (all of `make test` and more) nightly, before a release
+   and on a pull request that touches the files everything is built on
+   (docs/CI_RUNNER.md); locally before a merge only when CI cannot cover
+   it. Details: docs/CODING.md 7.4a.
 10. **Protected files.** Do not edit `.github/workflows/`, release or signing
     scripts, SECURITY.md's threat model or docs/CODING.md unless the task is
     explicitly about them; the owner reviews every change to them.
@@ -133,8 +135,15 @@ source file starts with: docs/CODING.md 8.
 - There is no automated way to run on WHP. Ask the owner, batch what needs
   testing into one request, and give exact commands and the files from
   `build/` to copy.
-- CI: every push runs all of `make test` and more on hosted runners
-  (docs/CI_RUNNER.md has the table). Hosted runners have no WHP: nothing
+- CI (docs/CI_RUNNER.md has the table; owner, 2026-12-19): a pull request
+  into `bootstrap` runs the builds and the tests `tools/test_changed.py
+  --ci-plan` selects for its files (the whole suite when it touches the
+  files everything is built on); a push to `bootstrap` (a merge) the
+  builds and a smoke test; the whole suite - all of `make test`, the guest
+  tests kept out of it, sanitizers, the Windows test programs - runs
+  nightly when `bootstrap` moved, before every release, and by hand
+  (Actions > Linux tests > Run workflow). Pushes to other branches run
+  nothing. Hosted runners have no WHP: nothing
   there runs `vslop.c`'s hypervisor code. `whp-bench.yml` is for a
   self-hosted runner on the owner's machine (off until set up; never for
   pull requests). The Windows workflow uploads `vslop-windows` (`vslop.exe`

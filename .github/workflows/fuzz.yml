@@ -2,9 +2,11 @@
 name: Fuzz
 
 # libFuzzer with ASan + UBSan, one job per fuzz target (tests/fuzz/build.sh):
-# 60 s each on a push or pull request, 5 minutes each every night (and by
-# hand, for as long as asked). The saved reproducers and seed corpora also run
-# on every push without clang, in `make test` (tests/test_fuzz_repro.sh).
+# on a pull request 60 s each for the targets whose sources it changes
+# (tools/test_changed.py --ci-plan; none for docs, so the fuzz jobs are
+# skipped), every target 5 minutes each night, and by hand for as long as
+# asked. The saved reproducers and seed corpora also run without clang in
+# `make test` (tests/test_fuzz_repro.sh), selected the same way.
 # Any crash, sanitizer report, timeout or out-of-memory fails the job; the
 # input that did it is uploaded as an artifact (fuzz-TARGET); reproduce it
 # with build/fuzz/fuzz_TARGET FILE and save it under tests/fuzz/repro/.
@@ -12,8 +14,8 @@ name: Fuzz
 # Third-party actions are pinned to full commit SHAs (tag in the comment).
 
 on:
-  push:
   pull_request:
+    branches: [bootstrap]
   schedule:
     - cron: "17 2 * * *"
   workflow_dispatch:
@@ -22,18 +24,54 @@ on:
         description: Seconds per target
         default: "300"
 
-permissions:
-  contents: read
+permissions: {}
+
+concurrency:
+  # a pull request's new push cancels its older run; other runs never wait
+  group: fuzz-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Which targets: a pull request's (its merge commit against bootstrap),
+  # else every target in tests/fuzz/build.sh.
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      targets: ${{ steps.p.outputs.targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Targets to fuzz
+        id: p
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -eu
+          if [ "$EVENT" = pull_request ] && git rev-parse -q --verify 'HEAD^2' >/dev/null; then
+            T=$(python3 tools/test_changed.py --ci-plan --base 'HEAD^1' | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["fuzz"]))')
+          else
+            T=$(sed -n 's/^ALL="\(.*\)"$/\1/p' tests/fuzz/build.sh | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))')
+          fi
+          echo "targets: $T"
+          echo "targets=$T" >>"$GITHUB_OUTPUT"
+          echo "### Fuzz targets: $T" >>"$GITHUB_STEP_SUMMARY"
+
   fuzz:
+    needs: plan
+    if: needs.plan.outputs.targets != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
-        target: [legacy, ide, ide2, ahci, e1000e, net, xhci, fwcfg, tpm, bios, vdi,
-                 control, gdb, virtiofs, virtio_gpu, pflash, snapshot, virtio_net, agent, virtio_input, virtio_blk, hda, config, vnc, update, race_ahci]
+        target: ${{ fromJSON(needs.plan.outputs.targets) }}
     env:
       T: ${{ matrix.target }}
       SECS: ${{ github.event_name == 'schedule' && '300' || github.event_name == 'workflow_dispatch' && inputs.seconds || '60' }}

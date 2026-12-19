@@ -8,22 +8,33 @@ name: Windows build
 # natively in linux-tests.yml's windows-native job.
 # The MSVC build is uploaded as an artifact, a way to get a fresh vslop.exe
 # onto a WHP machine without Visual Studio there.
+# Runs on every pull request into bootstrap and every push to bootstrap
+# (msvc-build and mingw-build are required checks), not on other branches'
+# pushes (docs/CI_RUNNER.md).
 #
 # Third-party actions are pinned to full commit SHAs (tag in the comment);
 # Dependabot (.github/dependabot.yml) proposes updates.
 
 on:
   push:
+    branches: [bootstrap]
   pull_request:
+    branches: [bootstrap]
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
+
+concurrency:
+  # a pull request's new push cancels its older run; other runs never wait
+  group: windows-build-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   msvc-build:
     runs-on: windows-2025
     timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,6 +61,8 @@ jobs:
   mingw-build:
     runs-on: windows-2025
     timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
