@@ -128,3 +128,15 @@ missed TLB or nested-paging invalidation), not a vslop bug. Not proven at the
 root-cause level. Consequences: module-heavy Linux tests (tests/test_iso_boot.sh)
 run in CI, not here; and nested virtualization became a roadmap stage (N)
 with its own test.
+
+## 12. Secure Boot with Ubuntu 24.04's OVMF (open, 2026-12-19)
+
+CI's Ubuntu 24.04 runner has OVMF 2024.02: with `OVMF_CODE_4M.fd` and
+`OVMF_VARS_4M.ms.fd`, shim, GRUB and the signed kernel boot, but Linux
+reports "secureboot: Secure boot disabled". Ubuntu 22.04's OVMF 2022.02
+(the files run on Windows, with Ubuntu and Windows 11 guests) turns it on.
+Likely: 24.04 enforces Secure Boot only in its SMM build
+(`OVMF_CODE_4M.secboot.fd`), and vslop has no SMM. Open: confirm, then
+either document 22.04's files (or `tools/build_ovmf.sh`) as the ones for
+Secure Boot, or emulate SMM. Until then tests/test_uefi_flash.sh reports
+the Secure Boot step as skipped with that OVMF.

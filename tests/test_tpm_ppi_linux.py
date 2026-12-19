@@ -90,8 +90,9 @@ time.sleep(1)
 subprocess.run([sys.executable, "tools/vslop_ctl.py", "127.0.0.1:%d" % (port + 1), TOKEN, "key", "f12"],
                check=True, stdout=subprocess.DEVNULL)
 step(shell(120), "no shell after the Clear")
-s.sendall(b"mount -t sysfs s /sys 2>/dev/null; echo resp-$(cat /sys/class/tpm/tpm0/ppi/response)-end\r")
-m = wait(rb"resp-([^\r\n]*)-end", 20)
+# resp-42-: computed by the shell, so the echo of the typed line cannot match
+s.sendall(b"mount -t sysfs s /sys 2>/dev/null; echo resp-$((6*7))-$(cat /sys/class/tpm/tpm0/ppi/response)-end\r")
+m = wait(rb"resp-42-([^\r\n]*)-end", 20)
 step(m, "cannot read the PPI response")
 s.sendall(b"poweroff -f\r")
 time.sleep(1)

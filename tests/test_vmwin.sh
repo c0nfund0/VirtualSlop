@@ -24,6 +24,13 @@ if [ "$VMWIN_WINE" != 0 ] && command -v x86_64-w64-mingw32-gcc >/dev/null && com
     # a virtual desktop of its own: the pictures show this window and nothing else of the screen
     WINEDEBUG=-all timeout 120 wine explorer /desktop=vmwintest,800x520 "$(winepath -w $B/test_vmwin_win.exe)" \
         "$(winepath -w $S 2>/dev/null || echo $S)" >$B/wlog 2>&1 || true
+    if ! tr -d '\r' <$B/wlog | grep -q '^PASS'; then
+        # Wine 9 (CI) prints nothing from inside explorer /desktop: run it plain
+        echo "note: no result from the virtual desktop; running without it"
+        rm -f $S/*.bmp
+        WINEDEBUG=-all timeout 120 wine "$(winepath -w $B/test_vmwin_win.exe)" \
+            "$(winepath -w $S 2>/dev/null || echo $S)" >$B/wlog 2>&1 || true
+    fi
     tr -d '\r' <$B/wlog
     tr -d '\r' <$B/wlog | grep -q '^PASS' || { echo "FAIL: VM window menus under Wine"; exit 1; }
     python3 - $S/*.bmp <<'PY'

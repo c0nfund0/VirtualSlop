@@ -140,6 +140,8 @@ static void pump_wait(int ms)
     for (int i = 0; i < ms / 20; i++) { pump(); Sleep(20); }
     pump();
 }
+/* pump until cond holds, at most ms (a loaded machine is slower than 300 ms) */
+#define PUMP_UNTIL(cond, ms) do { for (int pu_ = 0; pu_ < (ms) / 20 && !(cond); pu_++) { pump(); Sleep(20); } pump(); } while (0)
 static void cmd(HWND h, int c) { SendMessageW(h, WM_COMMAND, VMW_ID(c), 0); pump(); }
 static LPARAM kl(int sc, int ext, int up) { return 1 | (LPARAM)sc << 16 | (LPARAM)ext << 24 | (up ? (LPARAM)3 << 30 : 0); }
 static void key(HWND h, int vk, int sc, int ext, int down)
@@ -433,7 +435,7 @@ int main(int argc, char **argv)
     SetTimer(h, 78, 500, NULL);
     int taps = vmw.taps;
     tap(h);
-    pump_wait(300);
+    PUMP_UNTIL(loop_seen && !vmw.in_loop && !GetMenu(h), 3000);
     CHECK(vmw.taps == taps + 1 && loop_seen == 1 && loop_bar && loop_in && loop_same_client,
           "tap: in the menu's loop with the bar, the client the same (seen %d, bar %d, loop %d, same %d)",
           loop_seen, loop_bar, loop_in, loop_same_client);
@@ -443,7 +445,7 @@ int main(int argc, char **argv)
     loop_seen = loop_forced = 0;
     SetTimer(h, 78, 500, NULL);
     tap(h);
-    pump_wait(300);
+    PUMP_UNTIL(loop_seen && !vmw.in_loop && !GetMenu(h), 3000);
     CHECK(loop_seen == 1 && loop_bar && !loop_forced && !vmw.in_loop && !GetMenu(h) && csame(h, &c0),
           "a second tap in the menu left it (seen %d, forced %d)", loop_seen, loop_forced);
     CHECK(guest_keys == 1, "the guest saw none of the menu's keys (%d)", guest_keys);
@@ -458,13 +460,14 @@ int main(int argc, char **argv)
     SetTimer(h, 78, 500, NULL);
     taps = vmw.taps;
     tap(h);
-    pump_wait(300);
+    PUMP_UNTIL(loop_seen && !vmw.in_loop, 3000);
     CHECK(vmw.taps == taps + 1 && loop_seen == 1 && loop_in && !loop_bar && !GetMenu(h) && !vmw.in_loop,
           "full screen: the tap opens the pop-up, no bar (seen %d, loop %d)", loop_seen, loop_in);
     key(h, VK_CONTROL, 0x1D, 1, 1);
     key(h, 'F', 0x21, 0, 1);
     key(h, 'F', 0x21, 0, 0);
     key(h, VK_CONTROL, 0x1D, 1, 0);
+    PUMP_UNTIL(!vmw.fullscreen && csame(h, &c0), 3000);
     CHECK(!vmw.fullscreen && !GetMenu(h) && (GetWindowLongPtrW(h, GWL_STYLE) & WS_CAPTION) && csame(h, &c0),
           "Right Ctrl+F: back, the bar hidden");
     DestroyWindow(h);
