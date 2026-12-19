@@ -744,6 +744,15 @@ target `snapshot` (`tests/fuzz/fuzz_snapshot.c`: raw sections, and edits
 to a valid snapshot; checks a refused file leaves RAM unchanged):
 328,813 runs in 10 minutes on 2026-12-18, no crash, no UBSan report.
 
+Since 0.3 (no RAM limit, more devices): the file's size is bounded before
+anything is allocated for it (this machine's RAM + 1 GB, `snap_read()`),
+and read in 1 GB pieces. The new sections (VNT0 network cards, DRV0 and
+VBX0 extra drives) compare every count, model, place and size with this
+machine's and parse virtio transports through the same `snap_get_vio()`
+as before, into copies applied only in the second pass. The fuzz
+target's machine has two cards (one a running virtio-net) and two extra
+drives.
+
 
 ## Disk safety and TRIM (2026-12-18)
 

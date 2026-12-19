@@ -48,7 +48,14 @@ Run on Linux/KVM:
   nothing if refused, then apply. Refused at save: disk command in
   flight; a `-share` in use by its guest driver. Not held: disk contents
   (not rolled back - load only onto unchanged disks), NAT connections
-  (closed on load). Under 4 GB RAM. Run: KVM (`tests/test_snapshot_linux.sh`:
+  (closed on load). Since 0.3 (feature/live-snap-1, 2026-12-19): no RAM
+  limit (host_save_file() and snap_read() work in 1 GB pieces; a file
+  larger than RAM + 1 GB refused unread), virtio-net, `-nic` and `-drive`
+  extras saved (VNT0, DRV0, VBX0; `tests/test_drives_linux.sh` takes a
+  live snapshot of Alpine with every extra drive and two cards running
+  and loads it twice on KVM). **Never run on WHP: a guest of 4 GB or
+  more, virtio-net/-nic/-drive in a snapshot.** A guest of 4 GB or more
+  was not run on KVM either (this machine's memory). Run: KVM (`tests/test_snapshot_linux.sh`:
   Linux 1/2/4 CPUs, -noapic, -usb, -tpm, OVMF) and WHP via the manager
   (same driver, Linux: -smp 2 -usb, -smp 4, -smp 1 -noapic, 2026-12-18;
   no MSR/APIC/XSAVE refusals

@@ -689,7 +689,9 @@ nothing if it is refused (format, `-m`, `-smp`, devices, disk sizes, the
 `-tpm` file's contents, KVM vs WHP). Refused at save: a disk command in
 flight, a `-share` folder in use by its driver (open host files). Not in
 a snapshot: disk contents (below) and NAT connections (closed on load,
-with a note). Limit: under 4 GB of RAM (one 32-bit file write).
+with a note). Since 0.3 (feature/live-snap-1): no RAM limit (the file
+written and read in pieces), and virtio-net cards, `-nic` cards and
+`-drive` extras are saved (sections VNT0, DRV0, VBX0).
 Tested: `tests/test_snapshot.c` (144 checks with ASan/UBSan, 3000 damaged
 files), fuzz target `snapshot`; `tests/test_snapshot_linux.sh` on KVM
 (Linux with 1, 2 and 4 CPUs, `-noapic`, `-usb`, `-tpm`, through OVMF): a

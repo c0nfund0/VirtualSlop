@@ -12,6 +12,16 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Changed
+- Machine snapshots (`snapshot save/load` on the control port) have no
+  4 GB RAM limit any more: the file is written and read in pieces, and a
+  file larger than the machine's snapshot can be is refused before it is
+  read. The host needs about the guest's RAM free while a save or load
+  runs.
+- Machine snapshots hold virtio-net cards (the default card), extra cards
+  (`-nic`) and extra drives (`-drive`), which they refused before. A
+  snapshot from vslop 0.2 is refused on a machine with any of them.
+
 ## [0.2.1] - 2026-12-19
 
 Security release: fixes for 24 of the 25 findings of the independent 0.2.0
