@@ -136,6 +136,7 @@ static void vm_cfg_tests(void)
     mgr_preset(&a, MGR_OS_WIN11, "C:\\fw\\OVMF.fd");
     CHECK(!a.nested && mgr_other_get(&a, "rtc") && !strcmp(mgr_other_get(&a, "rtc"), "local"), "Windows preset: rtc = local, nested off");
     CHECK(mgr_vm_write(&a, out, sizeof out, err, sizeof err) && strstr(out, "\nrtc = local\n") && !strstr(out, "nested"), "Windows preset written");
+    CHECK(strstr(out, "\nnet = user,model=e1000e\n") != NULL, "Windows preset: e1000e (Windows setup has its driver)");
     mgr_preset(&a, MGR_OS_LINUX, NULL);
     CHECK(!a.nested && !strcmp(mgr_other_get(&a, "rtc"), "utc"), "Linux preset: rtc = utc");
     mgr_preset(&a, MGR_OS_SECURE, "C:\\fw\\OVMF.fd");

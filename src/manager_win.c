@@ -2415,7 +2415,7 @@ static int selftest(const wchar_t *libarg)
     ST(i1 >= 0 && g_vms[i1].ok, "VM in the list after a scan");
     if (i1 < 0) return 1;
     MgrVm *v = &g_vms[i1].vm;
-    ST(v->ram_mb == 8192 && v->cpus == 2 && v->usb && !strcmp(v->net, "user") && !strcmp(v->tpm, "tpm.state") &&
+    ST(v->ram_mb == 8192 && v->cpus == 2 && v->usb && !strcmp(v->net, "user,model=e1000e") && !strcmp(v->tpm, "tpm.state") &&
        !strcmp(v->hda, "disk.img") && !strcmp(v->bios, g_set.ovmf) && !strcmp(v->cdrom, "C:\\iso\\Win 11 \"23H2\".iso") &&
        !strcmp(v->boot, "dc") && !strcmp(v->os, "windows11"), "Windows 11 preset read back");
     ST(!v->nested && mgr_other_get(v, "rtc") && !strcmp(mgr_other_get(v, "rtc"), "local"), "Windows 11 preset: nested off (default), rtc = local");
