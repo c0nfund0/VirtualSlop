@@ -1722,14 +1722,27 @@ static void devices_setup(void)
     debugcon_register();
     agent_setup(vm_opts.tools_iso != NULL);
     if (g_sdl) g_sandbox_lite = "SDL window";
+    if (g_audio && host_audio_lite(g_audio_sink)) g_sandbox_lite = host_audio_lite(g_audio_sink);
     if (g_sandbox) {
         char d[1024];
         sandbox_collect();
         if (ctl_cfg.on) sandbox_add(g_snapdir, SBX_READ | SBX_WRITE | SBX_CREATE | SBX_DIR);   /* snapshot save/load */
         if (screenshot) { sandbox_parent(screenshot, d, sizeof d); sandbox_add(d, SBX_WRITE | SBX_CREATE); }
+        if (g_audio && !strncmp(g_audio_sink, "wav:", 4)) { sandbox_parent(g_audio_sink + 4, d, sizeof d); sandbox_add(d, SBX_WRITE | SBX_CREATE); }
     }
     host_sandbox_prepare();
     legacy_devices_register();
+}
+
+/* -audio: the sound card's host side; without it the card still works
+ * and the sound is dropped. */
+static void audio_start(void)
+{
+    char err[300];
+    if (g_audio && !host_audio_start(g_audio_sink, err, sizeof err)) {
+        vlog(LOG_WARN, "-audio %s: %s; the sound card runs without sound", g_audio_sink, err);
+        if (!host_audio_start("none", err, sizeof err)) vlog(LOG_WARN, "-audio: %s", err);
+    }
 }
 
 /* Signals, the device lock, CPU 0's wake-up timer; then the control port
@@ -1753,6 +1766,7 @@ static void threads_setup(void)
     main_th = pthread_self();
     ctl_start();    /* -control */
     stcp_start();   /* -serial tcp: */
+    audio_start();  /* -audio: the host sink's thread */
 }
 
 static void sandbox_apply(void)

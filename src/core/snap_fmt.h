@@ -155,6 +155,7 @@ int snap_fail(const char *fmt, ...);
 #define SNAP_T_VSER SNAP_TAG4('V', 'S', 'R', '0')   /* virtio-serial (-agent); optional section */
 #define SNAP_T_VIN  SNAP_TAG4('V', 'I', 'N', '0')   /* virtio-input (-virtio-input); optional section */
 #define SNAP_T_VBLK SNAP_TAG4('V', 'B', 'K', '0')   /* virtio-blk (-hd-bus virtio); optional section */
+#define SNAP_T_HDA  SNAP_TAG4('H', 'D', 'A', '0')   /* HD Audio (-audio); optional section */
 void snap_pbytes(SnapBuf *b, const void *p, uint32_t n);
 int snap_gfixed(SnapRd *r, void *d, uint32_t n);
 

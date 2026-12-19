@@ -19,7 +19,8 @@
  *             file transfer unless -agent-files), TCP listeners other
  *             than 127.0.0.1 (-control, -serial tcp:; loopback is kept
  *             with a warning, the instance manager uses it)
- *   refused:  -usb, -ide, -vga std, -fda, -hda (see above), -nested,
+ *   refused:  -usb, -ide, -vga std, -fda, -hda (see above), -nested, -audio
+ *             (HD Audio is an emulated DMA device),
  *             -noapic, -net user,host and ,model=e1000e, -share without
  *             ,ro, -control / -serial on another address than 127.x
  *   kept:     the platform: PIC, PIT, I/O APIC, CMOS, PCI host and ISA

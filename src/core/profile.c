@@ -86,6 +86,8 @@ int profile_check(int argc, char **argv, char *err, size_t errn)
         else if (!strcmp(a, "-fda")) REFUSE("-fda: no floppy (the profile boots UEFI firmware)");
         else if (!strcmp(a, "-nested")) REFUSE("-nested: nested virtualization is not part of the profile");
         else if (!strcmp(a, "-noapic")) REFUSE("-noapic: virtio devices need the APIC's interrupts");
+        else if (!strcmp(a, "-audio") && !(i + 1 < argc && !strcmp(v, "off")))
+            REFUSE("-audio: the HD Audio controller is an emulated DMA device, not paravirtual");
         else if (!strcmp(a, "-sandbox") && strcmp(v, "on")) REFUSE("-sandbox %s: the profile runs with the process sandbox", v);
 #ifndef PROFILE_HD_VIRTIO
         else if (!strcmp(a, "-hda") || !strcmp(a, "-vbox-snapshot"))
