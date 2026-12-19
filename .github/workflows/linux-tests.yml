@@ -1,16 +1,36 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 name: Linux tests
 
-# Every test there is, on GitHub's hosted runners (docs/CI_RUNNER.md has
-# the table of what runs where, and why some things cannot):
-#   make-test       the whole `make test` with KVM, the Windows builds under
-#                   Wine, split between 4 jobs (tools/test_shard.py, balanced
-#                   by tests/test_times.txt), plus the Linux guest tests kept
-#                   out of `make test` (they crash on the development
-#                   machine, a nested-KVM VM), one per job
+# The tests on GitHub's hosted runners (docs/CI_RUNNER.md has the table of
+# what runs when and where, and why some things cannot):
+#   plan            what this run tests: its mode, from the event
+#   make-test       `make` (Linux and MinGW builds) and tests with KVM, the
+#                   Windows builds under Wine, split between 4 jobs
+#                   (tools/test_shard.py, balanced by tests/test_times.txt)
 #   sanitizers      build/vslop itself with ASan + UBSan, booting real guests
 #   windows-native  the Windows test programs make-test cross-compiled, run
 #                   on a real Windows (no WHP there: no guest runs)
+#   workflow-lint   actionlint over the workflow files, always
+#
+# Modes (owner, 2026-12-19: the whole suite once per change, not three times):
+#   selected  a pull request: the tests tools/test_changed.py picks for the
+#             files the pull request changes (`--ci-plan`; covering guest
+#             tests kept out of `make test` included), shared out between
+#             as many make-test jobs as they need; sanitizers only for its
+#             guest tests among them, windows-native only when a test that
+#             builds one of its programs was picked. A change to the files
+#             everything is built on, or to this workflow or the selector,
+#             is the whole suite. Docs only: nothing but the plan.
+#   smoke     a push to bootstrap (the merge of a pull request that passed):
+#             the builds, bootdemo and test_linux_boot.sh.
+#   full      every night (02:17 UTC, when bootstrap moved since the last
+#             nightly success), a release (release.yml calls this file
+#             before it builds), Run workflow: all of `make test` four ways,
+#             the guest tests kept out of it, sanitizers, windows-native.
+#   none      a nightly run with nothing new.
+# Every job reports in every mode (jobs with nothing to do finish in
+# seconds): the branch ruleset requires them by name, and a check that
+# never reports leaves a pull request waiting.
 # Hosted runners have KVM but not WHP: nothing here runs vslop.exe's
 # platform layer (src/vslop.c). That needs the owner's bench
 # (whp-bench.yml, docs/CI_RUNNER.md).
@@ -20,11 +40,31 @@ name: Linux tests
 
 on:
   push:
+    branches: [bootstrap]
   pull_request:
+    branches: [bootstrap]
+  schedule:
+    - cron: "17 2 * * *"
   workflow_dispatch:
+    inputs:
+      mode:
+        description: What to run
+        type: choice
+        options: [full, smoke]
+        default: full
+  workflow_call:
+    inputs:
+      mode:
+        description: "full or smoke"
+        type: string
+        default: full
 
-permissions:
-  contents: read
+permissions: {}
+
+concurrency:
+  # a pull request's new push cancels its older run; other runs never wait
+  group: linux-tests-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # Test downloads, pinned: the scripts fetch these themselves when missing;
@@ -34,24 +74,133 @@ env:
   ALPINE_KERNEL_SHA256: be523954ad673a78c9cdfd3d473a8d39609f5901adfcc68402c67dc037a64c7e
   ALPINE_ISO_URL: https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/x86_64/alpine-virt-3.20.8-x86_64.iso
   ALPINE_ISO_SHA256: a5cfa6d96aef1571992c43231c046aacccc2eb34267c6f8788dbd590ba25591a
+  # The sanitizers job's guests (test_net: both cards); in mode selected,
+  # those the plan picked
+  SAN_TESTS: >-
+    test_bootdemo test_linux_boot test_iso_boot test_snapshot_linux test_ahci test_usb
+    test_smbios test_uefi_flash test_power_button test_disk_safety_linux
+    test_guest_tools test_virtio_gpu_linux test_virtio_gpu_resize_linux test_virtio_input_linux
+    test_serial_wait test_virtiofs_linux test_virtio_blk_linux test_pirq_linux test_net
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read   # nightly: the last successful nightly run's commit
+    outputs:
+      mode: ${{ steps.p.outputs.mode }}
+      shares: ${{ steps.p.outputs.shares }}
+      tests: ${{ steps.p.outputs.tests }}
+      windows: ${{ steps.p.outputs.windows }}
+      san: ${{ steps.p.outputs.san }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2          # a pull request: the merge commit and its parents
+          persist-credentials: false
+      - name: What this run tests
+        id: p
+        env:
+          EVENT: ${{ github.event_name }}
+          IN_MODE: ${{ inputs.mode }}
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          D=$RUNNER_TEMP
+          MODE=
+          if [ -n "$IN_MODE" ]; then
+            MODE=$IN_MODE      # Run workflow, or a caller (release.yml)
+          elif [ "$EVENT" = pull_request ]; then
+            MODE=selected
+          elif [ "$EVENT" = push ]; then
+            MODE=smoke
+          elif [ "$EVENT" = schedule ]; then
+            LAST=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/linux-tests.yml/runs?event=schedule&status=success&branch=bootstrap&per_page=1" \
+                   --jq '.workflow_runs[0].head_sha // ""' || true)
+            if [ "$LAST" = "$SHA" ]; then echo "the last successful nightly run tested $SHA already"; MODE=none; else MODE=full; fi
+          fi
+          case "$MODE" in full|smoke|selected|none) ;; *) echo "::error::unknown mode '$MODE'"; exit 1 ;; esac
+          echo '[]' >"$D/tests.json"
+          WIN=
+          if [ "$MODE" = selected ]; then
+            # the pull request's merge commit: its first parent is bootstrap,
+            # so HEAD^1..HEAD is exactly what the pull request changes
+            if git rev-parse -q --verify 'HEAD^2' >/dev/null; then
+              python3 tools/test_changed.py --ci-plan --base 'HEAD^1' >"$D/plan.json"
+              python3 -m json.tool "$D/plan.json"
+              MODE=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["mode"])' "$D/plan.json")
+              python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["tests"]))' "$D/plan.json" >"$D/tests.json"
+              WIN=$(python3 -c 'import json,sys; print(",".join(json.load(open(sys.argv[1]))["windows"]))' "$D/plan.json")
+            else
+              echo "::warning::not a merge commit: running the whole suite"
+              MODE=full
+            fi
+          fi
+          python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))))' "$D/tests.json" >"$D/tests.txt"
+          SAN=
+          case "$MODE" in
+            full) SHARES=4; WIN=all; SAN=$SAN_TESTS ;;
+            smoke) SHARES=1; WIN= ;;
+            none) SHARES=0; WIN= ;;
+            selected)
+              SHARES=$(python3 tools/test_shard.py --shares-needed 4 --tests "$D/tests.txt")
+              for t in $SAN_TESTS; do
+                if grep -qE "(^|[ /])$t\.sh\$" "$D/tests.txt"; then SAN="$SAN $t"; fi
+              done ;;
+          esac
+          {
+            echo "mode=$MODE"
+            echo "shares=$SHARES"
+            echo "tests=$(cat "$D/tests.json")"
+            echo "windows=${WIN:+,$WIN,}"   # ",test_tpm,test_manager,", ",all," or empty
+            echo "san=${SAN# }"
+          } >>"$GITHUB_OUTPUT"
+          {
+            echo "### Plan: $MODE"
+            case "$MODE" in
+              selected) echo "$(wc -l <"$D/tests.txt") test command(s) in $SHARES make-test job(s); sanitizers: ${SAN:-none}; windows-native: ${WIN:-none}"
+                        awk '{print "- `" $0 "`"}' "$D/tests.txt" ;;
+              full) echo "the whole suite" ;;
+              smoke) echo "builds, bootdemo, test_linux_boot.sh" ;;
+              none) echo "nothing new since the last nightly run" ;;
+            esac
+          } >>"$GITHUB_STEP_SUMMARY"
+
   make-test:
+    needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
         shard: [0, 1, 2, 3]
     name: make-test (${{ matrix.shard }}/4)
+    env:
+      MODE: ${{ needs.plan.outputs.mode }}
+      SHARES: ${{ needs.plan.outputs.shares }}
+      # this job has work: every share in full, share 0 in smoke, the first
+      # SHARES in selected (the plan's tests split between them)
+      ACTIVE: ${{ (needs.plan.outputs.mode == 'full' || needs.plan.outputs.mode == 'smoke' || needs.plan.outputs.mode == 'selected') && matrix.shard < fromJSON(needs.plan.outputs.shares) }}
     steps:
+      - name: Plan for this share
+        run: |
+          if [ "$ACTIVE" = true ]; then echo "mode $MODE: share ${{ matrix.shard }} of $SHARES has work"
+          else echo "mode $MODE: nothing selected for share ${{ matrix.shard }} (the plan job's summary lists what runs)"; fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.ACTIVE == 'true'
         with:
           persist-credentials: false
 
       # Hosted runners have /dev/kvm but only root may open it; this is
       # GitHub's documented way to let the job's user at it.
       - name: Allow KVM access
+        if: env.ACTIVE == 'true'
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
@@ -59,6 +208,7 @@ jobs:
           ls -l /dev/kvm
 
       - name: Install test dependencies
+        if: env.ACTIVE == 'true'
         run: |
           # the runner image's Microsoft repository (not used here) has answered 403
           # and failed apt-get update (2026-12-19)
@@ -73,8 +223,13 @@ jobs:
             mingw-w64 wine wine64 xvfb xauth \
             perl autoconf automake libtool pkg-config
 
-      - name: Cache the pinned test downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Caches are restored everywhere and saved only by a push to bootstrap
+      # (a merged pull request): never by a pull request, the nightly run,
+      # Run workflow or a release's call.
+      - name: Restore the pinned test downloads
+        id: dl-cache
+        if: env.ACTIVE == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             build/test-vmlinuz
@@ -82,6 +237,7 @@ jobs:
           key: alpine-${{ env.ALPINE_KERNEL_SHA256 }}-${{ env.ALPINE_ISO_SHA256 }}
 
       - name: Fetch and check the test downloads (Alpine kernel and ISO)
+        if: env.ACTIVE == 'true'
         run: |
           mkdir -p build
           fetch() {  # FILE URL SHA256: download when missing; check always (a cache is input too)
@@ -91,10 +247,20 @@ jobs:
           fetch build/test-vmlinuz "$ALPINE_KERNEL_URL" "$ALPINE_KERNEL_SHA256"
           fetch build/test-alpine.iso "$ALPINE_ISO_URL" "$ALPINE_ISO_SHA256"
 
+      - name: Save the pinned test downloads
+        if: env.ACTIVE == 'true' && steps.dl-cache.outputs.cache-hit != 'true' && matrix.shard == 0 && github.event_name == 'push' && github.ref == 'refs/heads/bootstrap'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/test-vmlinuz
+            build/test-alpine.iso
+          key: alpine-${{ env.ALPINE_KERNEL_SHA256 }}-${{ env.ALPINE_ISO_SHA256 }}
+
       # Ubuntu's signed generic kernel: tpm_crb/tpm_ppi built in (Alpine's has
       # no TPM drivers) and signed for the Secure Boot test. apt checks the
       # package against the archive's signed index.
       - name: Ubuntu kernel for the TPM PPI and Secure Boot tests (build/ubk/vmlinuz)
+        if: env.ACTIVE == 'true' && env.MODE != 'smoke'
         run: |
           P=$(apt-cache depends linux-image-generic | grep -m1 -o 'linux-image-[0-9][^ ]*-generic')
           echo "kernel package: $P"
@@ -106,53 +272,64 @@ jobs:
           rm -rf build/ubk/dl build/ubk/x
 
       - name: libtpms for the Linux build (into build/third_party)
+        if: env.ACTIVE == 'true'
         run: ./tools/fetch_libtpms.sh
 
       # Restored and saved as two steps: a plain actions/cache saves only
       # when the whole job passes, so after a failed run every job built
-      # OpenSSL again (2-4 min).
+      # OpenSSL again (2-4 min). Saved only by a push to bootstrap.
       - name: Restore OpenSSL + libtpms for MinGW
         id: mingw-cache
+        if: env.ACTIVE == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/third_party/mingw
           key: mingw-tpm-${{ hashFiles('tools/build_mingw_tpm.sh', 'tools/third_party.lock') }}
 
       - name: OpenSSL + libtpms for MinGW (vslop.exe with the TPM, TPM_WINE)
+        if: env.ACTIVE == 'true'
         run: ./tools/build_mingw_tpm.sh
 
       - name: Save OpenSSL + libtpms for MinGW
-        if: steps.mingw-cache.outputs.cache-hit != 'true' && matrix.shard == 0
+        if: env.ACTIVE == 'true' && steps.mingw-cache.outputs.cache-hit != 'true' && matrix.shard == 0 && github.event_name == 'push' && github.ref == 'refs/heads/bootstrap'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/third_party/mingw
           key: mingw-tpm-${{ hashFiles('tools/build_mingw_tpm.sh', 'tools/third_party.lock') }}
 
       - name: Build everything (Linux and Windows programs)
+        if: env.ACTIVE == 'true'
         run: make -j"$(nproc)"
 
       # Kept out of `make test` (nested KVM on the development machine, see
       # the scripts' heads); run first, since later tests use their files.
       - name: Linux direct boot (kernel + initrd used by later tests)
+        if: env.ACTIVE == 'true'
         run: ./tests/test_linux_boot.sh
       - name: Alpine ISO through the built-in BIOS to a shell
-        if: matrix.shard == 1
+        if: env.ACTIVE == 'true' && env.MODE == 'full' && matrix.shard == 1
         run: ./tests/test_iso_boot.sh
+      - name: Smoke - bootdemo
+        if: env.ACTIVE == 'true' && env.MODE == 'smoke'
+        run: ./tests/test_bootdemo.sh
 
       # Wine's first start makes its prefix; without a display, or with the
       # Mono/Gecko installers asking, it would hang a test instead.
       - name: Prepare Wine
+        if: env.ACTIVE == 'true' && env.MODE != 'smoke'
         env:
           WINEDLLOVERRIDES: mscoree=;mshtml=
         run: |
           xvfb-run -a wineboot --init
           wineserver -w
 
-      # Everything in `make test`; *_WINE=1 adds the Windows builds of the
-      # socket, TPM and virtio-fs tests under Wine (the others run under
-      # Wine by default when it is installed). Wine needs a display for
-      # the window tests: xvfb-run gives it one.
-      - name: make test, share ${{ matrix.shard }} of 4
+      # *_WINE=1 adds the Windows builds of the socket, TPM and virtio-fs
+      # tests under Wine (the others run under Wine by default when it is
+      # installed). Wine needs a display for the window tests: xvfb-run
+      # gives it one. full: share K of all of `make test`; selected: share
+      # K of the plan's tests (test_linux_boot.sh ran above).
+      - name: Tests, share ${{ matrix.shard }}
+        if: env.ACTIVE == 'true' && env.MODE != 'smoke'
         env:
           CONTROL_WINE: 1
           GDB_WINE: 1
@@ -160,35 +337,47 @@ jobs:
           VIRTIOFS_WINE: 1
           WINEDEBUG: -all
           WINEDLLOVERRIDES: mscoree=;mshtml=
+          TESTS: ${{ needs.plan.outputs.tests }}
+          K: ${{ matrix.shard }}
         run: |
           set -o pipefail
-          xvfb-run -a python3 tools/test_shard.py ${{ matrix.shard }} 4 --weights tests/test_times.txt \
-            --times build/test-times.txt 2>&1 | tee build/make-test.log
+          if [ "$MODE" = full ]; then
+            xvfb-run -a python3 tools/test_shard.py "$K" 4 --weights tests/test_times.txt \
+              --times build/test-times.txt 2>&1 | tee build/make-test.log
+          else
+            printf '%s' "$TESTS" | python3 -c 'import json,sys; print("\n".join(c for c in json.load(sys.stdin) if c != "./tests/test_linux_boot.sh"))' >build/selected.txt
+            xvfb-run -a python3 tools/test_shard.py "$K" "$SHARES" --tests build/selected.txt --weights tests/test_times.txt \
+              --times build/test-times.txt 2>&1 | tee build/make-test.log
+          fi
 
       - name: Network with Linux's drivers (e1000e, then virtio-net)
-        if: matrix.shard == 2
+        if: env.ACTIVE == 'true' && env.MODE == 'full' && matrix.shard == 2
         run: |
           ./tests/test_net.sh
           NET_MODEL=virtio ./tests/test_net.sh
       - name: Shared folders with Linux's virtiofs driver
-        if: matrix.shard == 3
+        if: env.ACTIVE == 'true' && env.MODE == 'full' && matrix.shard == 3
         run: ./tests/test_virtiofs_linux.sh
 
       # docs/CODING.md 7.4: CI says which tests skipped.
       - name: List what skipped
-        if: always()
+        if: always() && env.ACTIVE == 'true' && env.MODE != 'smoke'
         run: |
           S=$(grep -h 'SKIP' build/make-test.log 2>/dev/null || true)
           { echo "### Skipped tests (share ${{ matrix.shard }})"; if [ -n "$S" ]; then awk '{print "- " $0}' <<<"$S"; else echo "none"; fi; } >>"$GITHUB_STEP_SUMMARY"
           echo "${S:-none skipped}"
 
       # Each share builds the test programs of its own tests; windows-native
-      # merges the four artifacts (and fails on any program missing).
+      # merges the artifacts (and fails on any program it needs missing).
+      # Share 0 always adds the Windows programs (the vslop-windows-mingw-0
+      # artifact the WHP checks use, docs/RELEASING.md); the share that
+      # ran test_manager.sh too, for the manager's self-test.
       - name: Collect the Windows programs and their test programs
+        if: env.ACTIVE == 'true'
         run: |
           D=build/win-artifact
           mkdir -p $D
-          if [ "${{ matrix.shard }}" = 0 ]; then
+          if [ "${{ matrix.shard }}" = 0 ] || [ -f build/manager-test/test_mgr_child.exe ]; then
             cp build/vslop.exe build/vslop-manager.exe build/vslop-agent.exe build/bootdemo.img $D/
           fi
           for f in build/config-test/test_config.exe build/attach-test/test_attach_win.exe \
@@ -204,13 +393,14 @@ jobs:
           ls $D
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.ACTIVE == 'true'
         with:
           name: vslop-windows-mingw-${{ matrix.shard }}
           path: build/win-artifact/
           if-no-files-found: ignore
 
       - name: Test times (for tests/test_times.txt)
-        if: always()
+        if: always() && env.ACTIVE == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-times-${{ matrix.shard }}
@@ -218,7 +408,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Keep the logs of a failed run
-        if: failure()
+        if: failure() && env.ACTIVE == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: make-test-logs-${{ matrix.shard }}
@@ -229,10 +419,12 @@ jobs:
           if-no-files-found: ignore
 
   # The workflow files themselves (and .github/actionlint.yaml), with a
-  # pinned, hash-checked actionlint.
+  # pinned, hash-checked actionlint. Every run.
   workflow-lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -250,14 +442,22 @@ jobs:
   # real guests on KVM. Not the whole `make test`: the static guest agent
   # cannot link with ASan, and the MinGW builds take no ASan, so MinGW is not
   # installed here and the agent's test is left to make-test.
+  # full: every guest in SAN_TESTS; selected: those the plan picked (with
+  # test_linux_boot.sh first, which makes their kernel and initrd); none
+  # picked, or smoke: skipped (a skipped job counts as passed).
   sanitizers:
+    needs: plan
+    if: needs.plan.outputs.san != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    permissions:
+      contents: read
     env:
       CFLAGS: -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined
       HARDEN: 0   # FORTIFY and ASan do not mix
       ASAN_OPTIONS: detect_leaks=0:abort_on_error=1
       UBSAN_OPTIONS: print_stacktrace=1
+      SAN: ${{ needs.plan.outputs.san }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -276,8 +476,8 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends \
             build-essential python3 file curl busybox-static qemu-utils ovmf mtools dosfstools fdisk \
             libarchive-tools squashfs-tools xorriso libssl-dev dmidecode
-      - name: Cache the pinned test downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore the pinned test downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             build/test-vmlinuz
@@ -299,16 +499,19 @@ jobs:
       - name: Guests on the sanitized vslop
         run: |
           set -e
-          for t in test_bootdemo test_linux_boot test_iso_boot test_snapshot_linux test_ahci test_usb \
-                   test_smbios test_uefi_flash test_power_button test_disk_safety_linux \
-                   test_guest_tools test_virtio_gpu_linux test_virtio_gpu_resize_linux test_virtio_input_linux \
-                   test_serial_wait test_virtiofs_linux test_virtio_blk_linux test_pirq_linux; do
+          echo "guests: $SAN"
+          L=test_linux_boot
+          for t in $SAN; do [ "$t" = test_linux_boot ] || L="$L $t"; done
+          for t in $L; do
             echo "::group::$t"
-            ./tests/$t.sh
+            if [ "$t" = test_net ]; then
+              ./tests/test_net.sh
+              NET_MODEL=virtio ./tests/test_net.sh
+            else
+              "./tests/$t.sh"
+            fi
             echo "::endgroup::"
           done
-          ./tests/test_net.sh
-          NET_MODEL=virtio ./tests/test_net.sh
       - name: Keep the logs of a failed run
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -323,11 +526,18 @@ jobs:
   # The Windows test programs from make-test, on a real Windows: the
   # Win32 parts Wine only imitates (NTFS reparse points for virtio-fs,
   # the UTF-8 code page manifest, real window messages). No WHP on hosted
-  # runners, so vslop.exe itself is not started.
+  # runners, so vslop.exe itself is not started. Runs when the plan picked
+  # a test that builds one of these programs (all in full), each step only
+  # for its own test; otherwise skipped (a skipped job counts as passed).
   windows-native:
-    needs: make-test
+    needs: [plan, make-test]
+    if: needs.plan.outputs.windows != ''
     runs-on: windows-2025
     timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      WIN: ${{ needs.plan.outputs.windows }}
     defaults:
       run:
         shell: pwsh
@@ -339,29 +549,38 @@ jobs:
           merge-multiple: true
           path: w
       - name: Config files (test_config.exe; non-ASCII paths, which Wine skips)
+        if: contains(env.WIN, ',all,') || contains(env.WIN, ',test_config,')
         run: |
           New-Item -ItemType Directory -Force scratch | Out-Null
           .\test_config.exe scratch
           if ($LASTEXITCODE -ne 0) { throw "test_config.exe failed ($LASTEXITCODE)" }
       - name: Shared folder server on NTFS (test_virtiofs.exe)
+        if: contains(env.WIN, ',all,') || contains(env.WIN, ',test_virtiofs,')
         run: |
           New-Item -ItemType Directory -Force share, outside, roshare | Out-Null
           .\test_virtiofs.exe share outside roshare
           if ($LASTEXITCODE -ne 0) { throw "test_virtiofs.exe failed ($LASTEXITCODE)" }
       - name: TPM through the CRB registers, state kept in a file (test_tpm.exe)
+        if: contains(env.WIN, ',all,') || contains(env.WIN, ',test_tpm,')
         run: |
           .\test_tpm.exe first tpm.state
           if ($LASTEXITCODE -ne 0) { throw "test_tpm.exe first failed" }
           .\test_tpm.exe again tpm.state
           if ($LASTEXITCODE -ne 0) { throw "test_tpm.exe again failed" }
-      - name: -attach transport (test_attach_win.exe) and the close dialog (test_close_win.exe)
+      - name: -attach transport (test_attach_win.exe)
+        if: contains(env.WIN, ',all,') || contains(env.WIN, ',test_attach,')
         run: |
-          foreach ($t in "test_attach_win.exe", "test_close_win.exe") {
-            $out = & ".\$t" 2>&1 | Out-String
-            Write-Output $out
-            if ($out -notmatch '(?m)^PASS') { throw "$t did not pass" }
-          }
+          $out = & .\test_attach_win.exe 2>&1 | Out-String
+          Write-Output $out
+          if ($out -notmatch '(?m)^PASS') { throw "test_attach_win.exe did not pass" }
+      - name: The close dialog (test_close_win.exe)
+        if: contains(env.WIN, ',all,') || contains(env.WIN, ',test_close,')
+        run: |
+          $out = & .\test_close_win.exe 2>&1 | Out-String
+          Write-Output $out
+          if ($out -notmatch '(?m)^PASS') { throw "test_close_win.exe did not pass" }
       - name: VM manager self-test (vslop-manager.exe --selftest)
+        if: contains(env.WIN, ',all,') || contains(env.WIN, ',test_manager,')
         run: |
           # A GUI program: it prints to the console it attaches to; the exit
           # code is the verdict (0 = "selftest: PASS").
