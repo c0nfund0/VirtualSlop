@@ -42,10 +42,10 @@ so there is nothing to conflict with, and it needs no kernel driver of its
 own. It uses a VirtualBox VM's disks and snapshots as they are.
 
 <p align="center">
-  <img src="bench/results/vslop-v2.png" width="600"
-       alt="vslop's window on Windows running the benchmark floppy: a text-mode table of results">
-  <br><sub>vslop's window on Windows running the benchmark floppy (2026-12-15, when the program was
-  still called vmmin). Results: <a href="bench/README.md">bench/README.md</a>.</sub>
+  <img src="docs/assets/vslop-ubuntu-desktop.png" width="720"
+       alt="vslop's window on Windows showing the Ubuntu 24.04 desktop">
+  <br><sub>Ubuntu 24.04 in vslop on Windows: UEFI, virtio-gpu display, USB tablet and
+  keyboard, 4 CPUs (2026-12-19).</sub>
 </p>
 
 ## Features
