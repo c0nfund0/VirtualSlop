@@ -66,17 +66,17 @@ moves those lines under a new version heading (docs/RELEASING.md).
   - **`-kbd fi` is the default** (was us): text typed through Ctrl+Shift+V
     and the control port's `keys` uses the Finnish/Swedish layout. `-kbd
     us` for a US guest. (`-keys` on the Linux build is unchanged: US.)
-  - **Nested virtualization is on by default**; `-nested off` (`nested =
-    off`) turns it off, `-nested [on]` asks for it explicitly. Off with a
-    note under `-noapic`, `-profile secure` (which now accepts `-nested
-    off` and refuses only `-nested [on]`), on a Windows that refuses the
-    partition property or `WHvSetupPartition` with it (vslop retries
-    without), and on a KVM host with `nested=0`; an explicit `-nested` keeps
-    the old errors. The control port's `snapshot save` is refused while a
-    CPU has VMX (CR4.VMXE) or SVM (EFER.SVME) on, since the state of a
-    hypervisor in the guest is not saved (`tests/test_defaults_linux.sh`).
-    A Windows guest may now turn on VBS / Hyper-V by itself; `-nested off`
-    if that is not wanted.
+  - **Nested virtualization stays off by default** (owner, 2026-12-19,
+    after briefly making it the default): only `-nested` / `-nested on`
+    (`nested = on`, vslop-manager's "Nested virtualization" box) turns it
+    on, because a Windows 11 guest that sees VT-x/AMD-V turns on VBS /
+    Memory integrity by itself and then runs Hyper-V inside the guest:
+    slower, and snapshots cannot be saved. New: `-nested off` (`nested =
+    off`) is accepted, also under `-profile secure` (which still refuses
+    `-nested [on]`); the last word wins. The control port's `snapshot save`
+    is refused while a CPU has VMX (CR4.VMXE) or SVM (EFER.SVME) on, since
+    the state of a hypervisor in the guest is not saved
+    (`tests/test_defaults_linux.sh`).
   - **The guest agent's port is on by default** (virtio-serial 00:06.0,
     before: only with `-agent` or `-guest-tools`); `-agent off` (`agent =
     off`), `-noagent` still works; the last of them wins. `-profile secure`
@@ -94,6 +94,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
     passes `-tpm none` where that path would not be allowed.
   - `-config`: `nested = off` and `agent = off` mean `-nested off` / `-agent
     off` (they used to drop the line); `tpm = none` is the word, not a file.
+    vslop-manager writes `nested = on` for a ticked box and nothing when
+    unticked; a vm.cfg without a nested line is off.
 - Documentation: README.md is now an overview (features with where each
   has run, requirements, quick start, roadmap, contributing, security,
   licence) with a note that the project is developed by AI; the option

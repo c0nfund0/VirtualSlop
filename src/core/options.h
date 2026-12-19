@@ -27,9 +27,8 @@ typedef struct VmOpts {
     const char *tools_iso;   /* -guest-tools: the disc's file, NULL without */
     int ram_given;           /* -m was given (else -kernel picks its default) */
     int noapic;              /* -noapic: PIC only */
-    int nested;              /* VT-x/AMD-V for the guest: on unless -nested off, -noapic or
-                              * -profile secure (set at the end of opts_parse()); the
-                              * platform turns it off where the host refuses it */
+    int nested;              /* VT-x/AMD-V for the guest: only with -nested [on] (off by
+                              * default; set at the end of opts_parse()) */
     int nested_opt;          /* what the command line said: 0 nothing, 1 -nested [on], -1 -nested off */
 } VmOpts;
 extern VmOpts vm_opts;

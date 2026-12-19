@@ -138,7 +138,7 @@ WIN_DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$"} | \
 
 # vslop's options (src/vslop.c and src/vslop_kvm.c usage). Kind of value:
 #   None  a flag;  "opt-onoff" a flag that may be followed by on or off
-#   (-nested, -agent: on by default since 2026-12-19);  "ro"/"rw" a file
+#   (-nested: off by default, -agent: on by default);  "ro"/"rw" a file
 #   read / written;  "tpm" a file written, or none;  "out" a file vslop
 #   creates;  other strings: checked by check_value()
 OPTIONS = {

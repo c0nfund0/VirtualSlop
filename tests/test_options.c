@@ -81,12 +81,12 @@ static int dies_list(const char *first, ...)
 
 int main(void)
 {
-    /* the defaults (owner, 2026-12-19): nested on, -kbd fi, -rtc utc, no
+    /* the defaults (owner, 2026-12-19): nested off, -kbd fi, -rtc utc, no
      * -tpm given (the default TPM is picked when the disk opens) */
     CHECK(parse("-fda", "x", (char *)NULL) == -1);
-    CHECK(vm_opts.nested == 1 && vm_opts.nested_opt == 0);
+    CHECK(vm_opts.nested == 0 && vm_opts.nested_opt == 0);
     CHECK(g_kbd_fi == 1 && g_rtc_utc == 1 && !g_tpm_path && !g_tpm_none);
-    /* their off switches */
+    /* their off switches (-nested off: accepted, off anyway) */
     CHECK(parse("-nested", "off", "-kbd", "us", "-rtc", "local", "-tpm", "none", "-fda", "x", (char *)NULL) == -1);
     CHECK(vm_opts.nested == 0 && vm_opts.nested_opt == -1);
     CHECK(g_kbd_fi == 0 && g_rtc_utc == 0 && !g_tpm_path && g_tpm_none);
@@ -106,7 +106,7 @@ int main(void)
     CHECK(parse("-nested", "on", "-fda", "x", (char *)NULL) == -1 && vm_opts.nested == 1 && vm_opts.nested_opt == 1);
     CHECK(parse("-nested", "off", "-nested", "-fda", "x", (char *)NULL) == -1 && vm_opts.nested == 1);
     CHECK(parse("--nested", "off", "-fda", "x", (char *)NULL) == -1 && vm_opts.nested == 0);
-    /* -noapic turns the default off; an explicit -nested with it is an error */
+    /* -noapic: nested stays off; an explicit -nested with it is an error */
     CHECK(parse("-noapic", "-fda", "x", (char *)NULL) == -1 && vm_opts.nested == 0);
     CHECK(parse("-noapic", "-nested", "off", "-fda", "x", (char *)NULL) == -1 && vm_opts.nested == 0);
     CHECK(dies("-nested", "-noapic"));

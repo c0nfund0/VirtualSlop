@@ -708,15 +708,14 @@ void cpu_enter_pm32(uint32_t eip, uint32_t esi, uint32_t gdt_base, uint16_t gdt_
 }
 
 /* ------------------------------------------------------------- VM + loop */
-/* Nested virtualization (on unless -nested off): let the guest run its own
- * hypervisor (KVM, Hyper-V). One
+/* Nested virtualization (-nested; off by default): let the guest run its
+ * own hypervisor (KVM, Hyper-V). One
  * partition property, set before WHvSetupPartition(); the hypervisor then
  * gives the guest VT-x or AMD-V and implements the VMX/SVM instructions and
  * MSRs itself. Needs the hypervisor's local APIC (WHP refuses the partition
  * otherwise) and a Windows that offers it: Intel on Windows 10 and later,
  * AMD on Windows 11 / Server 2022 and later. docs/WHP_VERIFY.md item 8.
- * Refused: an error with an explicit -nested, else a note and
- * vm_opts.nested = 0 (the default must not stop a VM from starting). */
+ * Refused: an error (it was asked for by name). */
 static void nested_enable(WHV_PARTITION_HANDLE p)
 {
     static int told;
@@ -738,16 +737,10 @@ static void nested_enable(WHV_PARTITION_HANDLE p)
     memset(&pp, 0, sizeof pp);
     pp.NestedVirtualization = TRUE;
     HRESULT hr = WHvSetPartitionProperty(p, WHvPartitionPropertyCodeNestedVirtualization, &pp, sizeof pp);
-    if (FAILED(hr) && vm_opts.nested_opt > 0)   /* asked for by name: an error */
+    if (FAILED(hr))
         die("-nested: this Windows refused nested virtualization (0x%08lX; CPU %s, NestedVirtSupport %s).\n"
             "Needed: Intel VT-x with EPT on Windows 10 or later, or AMD on Windows 11 / Server 2022 or later",
             (unsigned long)hr, vendor, bank1 < 0 ? "not reported" : bank1 ? "1" : "0");
-    if (FAILED(hr)) {   /* the default: go on without */
-        fprintf(stderr, "vslop: nested virtualization: off: this Windows refused it (0x%08lX; CPU %s, NestedVirtSupport %s; "
-                "-nested off hides this)\n", (unsigned long)hr, vendor, bank1 < 0 ? "not reported" : bank1 ? "1" : "0");
-        vm_opts.nested = 0;
-        return;
-    }
     if (!told++)
         fprintf(stderr, "vslop: nested virtualization: on (CPU %s, NestedVirtSupport %s)\n",
                 vendor, bank1 < 0 ? "not reported" : bank1 ? "1" : "0");
@@ -836,19 +829,8 @@ void vm_create(void)
             if (g_apic) fprintf(stderr, "vslop: APIC: on (WHP local APIC emulation, %d CPU%s)\n", g_ncpu, g_ncpu > 1 ? "s" : "");
             else fprintf(stderr, "vslop: APIC: off, %s (0x%08lX); interrupts through the PIC only\n", why, (unsigned long)hr);
         }
-        if (!g_apic && vm_opts.nested) {   /* WHP refuses it at WHvSetupPartition */
-            if (vm_opts.nested_opt > 0) die("-nested needs the hypervisor's local APIC emulation, which is off (%s)", why);
-            fprintf(stderr, "vslop: nested virtualization: off: it needs the local APIC emulation (%s)\n", why);
-            memset(&pp, 0, sizeof pp);
-            pp.NestedVirtualization = FALSE;
-            if (FAILED(WHvSetPartitionProperty(p, WHvPartitionPropertyCodeNestedVirtualization, &pp, sizeof pp))) {
-                WHvDeletePartition(p);   /* cannot take it back: a partition without it */
-                vm_opts.nested = 0;
-                vm_create();
-                return;
-            }
-            vm_opts.nested = 0;
-        }
+        if (!g_apic && vm_opts.nested)   /* WHP refuses it at WHvSetupPartition */
+            die("-nested needs the hypervisor's local APIC emulation, which is off (%s)", why);
         if (!g_apic && g_ncpu > 1) {
             fprintf(stderr, "vslop: more than one CPU needs the APIC; running with one\n");
             g_ncpu = 1;
@@ -928,17 +910,9 @@ void vm_create(void)
     }
     {
         HRESULT hs = WHvSetupPartition(p);
-        if (FAILED(hs) && vm_opts.nested && vm_opts.nested_opt > 0)
-            die("WHvSetupPartition failed with -nested: 0x%08lX; try -nested off "
+        if (FAILED(hs) && vm_opts.nested)
+            die("WHvSetupPartition failed with -nested: 0x%08lX; try without -nested "
                 "(see docs/WHP_VERIFY.md item 8)", (unsigned long)hs);
-        if (FAILED(hs) && vm_opts.nested) {   /* the default: once more, without it */
-            fprintf(stderr, "vslop: nested virtualization: off: the partition could not be set up with it (0x%08lX; "
-                    "-nested off hides this)\n", (unsigned long)hs);
-            WHvDeletePartition(p);
-            vm_opts.nested = 0;
-            vm_create();
-            return;
-        }
         CHECK_SETUP(hs);
     }
     CHECK_SETUP(WHvMapGpaRange(p, ram, 0, ram_size,   /* guest-ram-setup */
@@ -1239,13 +1213,13 @@ static void cpuid_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
     } else if ((leaf & 0xFFFFFF00u) == 0x40000000u) {
         v[0].Reg64 = v[1].Reg64 = v[2].Reg64 = v[3].Reg64 = 0;   /* no hypervisor leaves */
     }
-    {   /* VT-x / AMD-V unless -nested off; with an explicit -nested, says once what the guest got */
+    {   /* VT-x / AMD-V only with -nested; says once what the guest got */
         uint32_t r[4] = { (uint32_t)v[0].Reg64, (uint32_t)v[1].Reg64, (uint32_t)v[2].Reg64, (uint32_t)v[3].Reg64 };
         static int told[2];
         cpuid_nested_filter(leaf, r, vm_opts.nested);
         cpuid_pmu_filter(leaf, r);            /* no performance counters here */
         cpuid_topology(leaf, (uint32_t)c->Rcx, vp, g_ncpu, r);   /* one package, -smp cores (APIC id = vp) */
-        if (vm_opts.nested && vm_opts.nested_opt > 0 && (leaf == 1 || leaf == 0x80000001u) && !told[leaf != 1]++)
+        if (vm_opts.nested && (leaf == 1 || leaf == 0x80000001u) && !told[leaf != 1]++)
             fprintf(stderr, "vslop: nested: CPUID %s %s %s\n", leaf == 1 ? "1" : "80000001h",
                     leaf == 1 ? "VMX" : "SVM", cpuid_has_virt(leaf, r) ? "on" : "off");
         v[0].Reg64 = r[0]; v[1].Reg64 = r[1]; v[2].Reg64 = r[2]; v[3].Reg64 = r[3];

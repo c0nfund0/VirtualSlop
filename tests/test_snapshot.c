@@ -274,7 +274,7 @@ static void test_nested_refused(void)
     c[1].cr4 |= 1u << 13;   /* VMXE */
     CHECK(cpu_state_set(0, &c[0]) && cpu_state_set(1, &c[1]), "stub set");
     SnapBuf b = { 0 };
-    CHECK(!snap_build(&b) && strstr(snap_err, "CPU 1 has VMX (CR4.VMXE) on") && strstr(snap_err, "-nested off"),
+    CHECK(!snap_build(&b) && strstr(snap_err, "CPU 1 has VMX (CR4.VMXE) on") && strstr(snap_err, "without -nested"),
           "VMXE on CPU 1: refused (%s)", snap_err);
     CHECK(!snap_save_ex("test-nested.bin", c) && strstr(snap_err, "CPU 1 has VMX"), "the same through the control port's states");
     c[1].cr4 &= ~(1u << 13);
