@@ -184,7 +184,7 @@ windows: | $(B)
 	 else echo "MinGW-w64 not found: skipping $(B)/vslop.exe"; fi
 
 # vslop.exe's manifest: UTF-8 process code page (paths from -config files)
-$(B)/vslop_res.o: src/vslop.rc src/vslop.manifest | $(B)
+$(B)/vslop_res.o: src/vslop.rc src/vslop.manifest src/vslop.ico | $(B)
 	$(WINDRES) src/vslop.rc -O coff -o $@
 
 # MinGW-w64 ships the WHP headers in lowercase; vslop.c includes them the
@@ -200,7 +200,7 @@ $(B)/vslop.exe: $(WIN_OBJS) $(MTPM_A) $(WIN_RUST_A) $(RUST_STAMP) $(B)/vslop_res
 
 # The VM manager (Windows GUI): plain Win32 + common controls; dialogs and
 # manifest in src/manager.rc
-$(B)/manager_res.o: src/manager.rc src/manager_res.h src/manager.manifest | $(B)
+$(B)/manager_res.o: src/manager.rc src/manager_res.h src/manager.manifest src/vslop.ico | $(B)
 	$(WINDRES) -Isrc src/manager.rc -O coff -o $@
 $(B)/vslop-manager.exe: src/manager_win.c src/manager_core.h src/manager_res.h src/core/vslop_config.c src/core/vslop_config.h src/attach.h src/attach_view_win.h src/version.h $(VER_STAMP) $(B)/manager_res.o | $(B)
 	$(MINGW) $(CFLAGS) $(MHARDEN_CF) $(VERSION_CF) -Isrc -municode -mwindows -o $@ src/manager_win.c src/core/vslop_config.c $(B)/manager_res.o $(MHARDEN_LD) -lcomctl32 -lcomdlg32 -lshell32 -lole32 -lws2_32 -lbcrypt -lgdi32 -luser32

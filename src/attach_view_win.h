@@ -270,6 +270,7 @@ static HWND attv_open(HINSTANCE inst, const char *name, const wchar_t *title, ch
         wc.lpfnWndProc = attv_proc;
         wc.hInstance = inst;
         wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+        wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));   /* the program icon (src/vslop.ico) */
         wc.lpszClassName = L"vslopAttachView";
         if (!RegisterClassW(&wc)) { snprintf(err, errn, "cannot register the window class"); return NULL; }
         reg = 1;

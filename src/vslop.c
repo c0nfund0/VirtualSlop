@@ -3319,6 +3319,7 @@ static void window_create(void)
     wc.lpfnWndProc = wndproc;
     wc.hInstance = GetModuleHandleA(NULL);
     wc.hCursor = LoadCursorA(NULL, IDC_ARROW);
+    wc.hIcon = LoadIconA(wc.hInstance, MAKEINTRESOURCEA(1));   /* src/vslop.ico (vslop.rc) */
     wc.lpszClassName = "vslop";
     RegisterClassA(&wc);
     RECT rc = { 0, 0, WIN_W, WIN_H };

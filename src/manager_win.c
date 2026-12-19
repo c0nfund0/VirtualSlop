@@ -1685,7 +1685,9 @@ static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         HICON ic = LoadIconW(g_inst, MAKEINTRESOURCEW(IDI_APP));
         if (!ic) ic = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
         SendMessageW(d, WM_SETICON, ICON_BIG, (LPARAM)ic);
-        SendMessageW(d, WM_SETICON, ICON_SMALL, (LPARAM)ic);
+        HICON sm = (HICON)LoadImageW(g_inst, MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON,
+                                     GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+        SendMessageW(d, WM_SETICON, ICON_SMALL, (LPARAM)(sm ? sm : ic));
         list_columns();
         layout_main();
         return TRUE;

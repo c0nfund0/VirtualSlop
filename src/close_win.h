@@ -104,7 +104,9 @@ static int closewin_tray(HWND h, DWORD op)
     if (op == NIM_DELETE) return Shell_NotifyIconW(NIM_DELETE, &nd) != 0;
     nd.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nd.uCallbackMessage = CW_TRAY_MSG;
-    nd.hIcon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
+    nd.hIcon = (HICON)LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                 GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);   /* src/vslop.ico */
+    if (!nd.hIcon) nd.hIcon = LoadIconW(NULL, (LPCWSTR)IDI_APPLICATION);
     _snwprintf(nd.szTip, 127, L"vslop: the VM runs in the background. Click: show the window");
     if (!cw.told) {   /* once: say where the window went */
         nd.uFlags |= NIF_INFO;

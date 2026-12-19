@@ -13,6 +13,9 @@
 
 CREATE_PROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "manager.manifest"
 
+/* the program icon (tools/make_icon.py draws it): ID 1, the one Explorer shows */
+1 ICON "vslop.ico"
+
 IDD_MAIN DIALOGEX 0, 0, 480, 330
 STYLE DS_SETFONT | WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN
 EXSTYLE WS_EX_APPWINDOW | WS_EX_CONTROLPARENT
