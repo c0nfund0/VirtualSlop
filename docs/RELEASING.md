@@ -22,7 +22,7 @@ Development builds are never run on WHP before they are published. GitHub's
    and its CI is green: on the repository page, the commit's check mark,
    or Actions > "Linux tests" and "Windows build" for it.
 2. **The WHP checks** (the gate, below) pass with the `vslop-windows` and
-   `vslop-windows-mingw` artifacts of that CI run.
+   `vslop-windows-mingw-0` artifacts of that CI run.
 3. **Start the release:** Actions > **Release** (left list) > **Run
    workflow** (right). "Use workflow from": `bootstrap`. "Tag": `v0.2.0`
    (or `v0.2.0-rc1` for a release candidate). "Branch or commit to tag":

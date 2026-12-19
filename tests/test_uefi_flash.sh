@@ -31,7 +31,7 @@ OK=""; SKIP=""
 fail() { echo "FAIL: UEFI flash: $1 (logs in $T)"; exit 1; }
 shell() {  # $1 log, $2 keys, $3 expected text, then vslop options
     log=$1 k=$2 e=$3; shift 3
-    build/vslop "$@" -waitfor 'Shell> ' -keys "$k" -timeout 60 -settle 1500 -expect "$e" </dev/null >"$T/$log" 2>&1
+    build/vslop "$@" -waitfor 'Shell> ' -keys "$k" -timeout ${TMO:-60} -settle 1500 -expect "$e" </dev/null >"$T/$log" 2>&1
 }
 
 # 1 + 2: the UEFI shell's setvar / dmpstore
@@ -44,7 +44,8 @@ persist() {  # $1 name, then -bios ... options
 O1=/usr/share/ovmf/OVMF.fd
 if [ -f $O1 ] && build/vslop -bios $O1 -batch -timeout 30 -settle 8000 2>&1 | grep -q 'Shell>'; then
     persist one -bios $O1 -bios-vars $T/one.vars
-    shell one-3.log "dmpstore -guid $G\r" "*val-one*" -bios $O1 && fail "one: a variable kept without -bios-vars"
+    # (it passes by not finding the text: a short timeout, the shell is up in ~10 s)
+    TMO=25 shell one-3.log "dmpstore -guid $G\r" "*val-one*" -bios $O1 && fail "one: a variable kept without -bios-vars"
     OK="$OK one-image"
 else SKIP="$SKIP one-image(no OVMF.fd with a shell)"; fi
 C4=${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd} V4=${OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}

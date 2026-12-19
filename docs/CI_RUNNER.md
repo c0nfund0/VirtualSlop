@@ -5,7 +5,7 @@
 
 | Workflow / job | Runner | What it runs |
 |---|---|---|
-| `linux-tests.yml` make-test | GitHub `ubuntu-24.04` with KVM | `make` (Linux and MinGW builds), all of `make test` (with `CONTROL_WINE`, `GDB_WINE`, `TPM_WINE`, `VIRTIOFS_WINE` = 1 under `xvfb-run`), plus the guest tests kept out of `make test`: `test_linux_boot.sh`, `test_iso_boot.sh`, `test_net.sh` (e1000e and virtio), `test_virtiofs_linux.sh`. The step summary lists every SKIP. |
+| `linux-tests.yml` make-test (4 jobs) | GitHub `ubuntu-24.04` with KVM | `make` (Linux and MinGW builds), all of `make test` split four ways by `tools/test_shard.py` (balanced by `tests/test_times.txt`; each job times its tests into the `test-times-N` artifact and lists its slowest) (with `CONTROL_WINE`, `GDB_WINE`, `TPM_WINE`, `VIRTIOFS_WINE` = 1 under `xvfb-run`), plus the guest tests kept out of `make test`: `test_linux_boot.sh`, `test_iso_boot.sh`, `test_net.sh` (e1000e and virtio), `test_virtiofs_linux.sh`. The step summary lists every SKIP. |
 | `linux-tests.yml` sanitizers | `ubuntu-24.04` with KVM | `build/vslop` itself built with ASan + UBSan, booting real guests (bootdemo, Linux, ISO, snapshots, AHCI, USB, SMBIOS, UEFI flash, power button, disk safety, guest tools disc, virtio GPU, virtio-fs, network). |
 | `linux-tests.yml` windows-native | GitHub `windows-2025` | The MinGW test programs from make-test, run natively: `test_config.exe`, `test_virtiofs.exe` (on NTFS), `test_tpm.exe`, `test_attach_win.exe`, `test_close_win.exe`, `vslop-manager.exe --selftest`. |
 | `windows-build.yml` | `windows-2025` | `build.bat` with MSVC (the `vslop-windows` artifact) and with MinGW, and `vslop-agent.exe`. |
