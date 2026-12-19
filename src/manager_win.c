@@ -2000,9 +2000,12 @@ static INT_PTR CALLBACK import_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         int o = snprintf(s, sizeof s, "%s: %u MB, %d CPU%s, %s%s%s, %d network card%s%s.\n", x->name[0] ? x->name : "(no name)", x->ram_mb ? x->ram_mb : 512,
                          x->cpus, x->cpus > 1 ? "s" : "", x->efi ? "UEFI" : "BIOS", x->tpm ? ", TPM 2.0" : "", x->usb ? ", USB" : "",
                          x->nic, x->nic == 1 ? "" : "s", x->audio ? ", sound" : "");
-        if (x->hda[0]) o += snprintf(s + o, sizeof s - (size_t)o, "Boot disk: %s%s\n", x->hda, x->use_vbox ? " (with snapshots: vslop reads the chain)" : "");
-        if (x->cdrom[0] && o < (int)sizeof s) o += snprintf(s + o, sizeof s - (size_t)o, "CD/DVD: %s\n", x->cdrom);
-        for (int i = 0; i < x->ndisk && o < (int)sizeof s; i++) o += snprintf(s + o, sizeof s - (size_t)o, "%s: %s\n", x->disk[i].cdrom ? "CD/DVD" : "Disk", x->disk[i].file);
+        static const char outside_tag[] = " [OUTSIDE the VM's folder]";
+        if (x->hda[0]) o += snprintf(s + o, sizeof s - (size_t)o, "Boot disk: %s%s%s\n", x->hda, x->use_vbox ? " (with snapshots: vslop reads the chain)" : "",
+                                     x->hda_outside ? outside_tag : "");
+        if (x->cdrom[0] && o < (int)sizeof s) o += snprintf(s + o, sizeof s - (size_t)o, "CD/DVD: %s%s\n", x->cdrom, x->cdrom_outside ? outside_tag : "");
+        for (int i = 0; i < x->ndisk && o < (int)sizeof s; i++)
+            o += snprintf(s + o, sizeof s - (size_t)o, "%s: %s%s\n", x->disk[i].cdrom ? "CD/DVD" : "Disk", x->disk[i].file, x->disk_outside[i] ? outside_tag : "");
         for (int i = 0; i < x->nshare && o < (int)sizeof s; i++) o += snprintf(s + o, sizeof s - (size_t)o, "Shared folder %s: %s\n", x->share[i].tag, x->share[i].dir);
         set_text8(d, IDC_IMP_SUMMARY, s);
         const char *files[1 + MGR_DISKS];
@@ -2026,7 +2029,27 @@ static INT_PTR CALLBACK import_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         return TRUE;
     }
     case WM_COMMAND:
-        if (LOWORD(w) == IDOK) { a->copy = IsDlgButtonChecked(d, IDC_IMP_COPY) == BST_CHECKED; EndDialog(d, IDOK); return TRUE; }
+        if (LOWORD(w) == IDOK) {
+            a->copy = IsDlgButtonChecked(d, IDC_IMP_COPY) == BST_CHECKED;
+            /* SECURITY.md AUD-15: a hard disk the .vbox names outside its own
+             * folder is used read-write only when the owner says so */
+            if (a->x->noutside) {
+                char l[1400];
+                int k = 0;
+                if (a->x->hda_outside) k += snprintf(l + k, sizeof l - (size_t)k, "\n  %.300s", a->x->hda);
+                for (int i = 0; i < a->x->ndisk && k < (int)sizeof l; i++)
+                    if (a->x->disk_outside[i] && !a->x->disk[i].cdrom) k += snprintf(l + k, sizeof l - (size_t)k, "\n  %.300s", a->x->disk[i].file);
+                if (ask(d, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+                        "The .vbox file names %d disk%s outside its own folder:%s\n\n"
+                        "The VM will read and write %s (in place, or %s copy). That is normal for your own VirtualBox VM with a\n"
+                        "disk on another drive; a .vbox file from someone else could name any file this way.\n\nUse %s?",
+                        a->x->noutside, a->x->noutside > 1 ? "s" : "", l, a->x->noutside > 1 ? "them" : "it",
+                        a->x->noutside > 1 ? "their" : "its", a->x->noutside > 1 ? "them" : "it") != IDYES)
+                    return TRUE;   /* back to the dialog */
+            }
+            EndDialog(d, IDOK);
+            return TRUE;
+        }
         if (LOWORD(w) == IDCANCEL) { EndDialog(d, IDCANCEL); return TRUE; }
         break;
     }

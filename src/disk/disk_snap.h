@@ -27,6 +27,20 @@
  * deletes files inside the VM's Snapshots folder whose names are its own
  * ({UUID}.vdi) and whose header says so, whatever the file lists.
  *
+ * Which files it may name (SECURITY.md AUD-02, AUD-03): a snapshot image
+ * (an image with a parent) is always vslop's own Snapshots/{UUID}.vdi with
+ * its own UUID (dsnap_parse() refuses anything else); a raw image is the
+ * base of a disk line. Before vslop opens, locks, changes the attributes of
+ * or merges into a file the list names, dsnap_image_allowed() checks it is
+ * inside the VM folder (relative, no "..", no drive, and not out of it
+ * through a link where the platform can tell), or else a base image that
+ * is one of the disks the user named: vm.cfg's disks (registered by
+ * dsnap_cfg_apply() and vslop -snapshot), which may be anywhere - a disk
+ * imported "in place". A list found next to an image the user named
+ * directly (-hda) therefore cannot steer vslop to a file outside the VM
+ * folder; and the image found by a VDI header's parent UUID must be that
+ * image's ancestor in the list (dsnap_near_image()).
+ *
  * Step 2 (live snapshots: these disks plus the machine's state) adds a
  * "state = FILE" line to a snapshot; this version keeps such a line when it
  * rewrites the file and ignores it.
@@ -93,21 +107,37 @@ int dsnap_same_path(const char *a, const char *b);
 /* What a platform offers beyond the base contract (src/host/host_posix.c,
  * host_win.c; NULL members, or no dsnap_host at all, in test stubs): the
  * snapshot operations need mkdir/remove/set_readonly; stamp makes the start
- * check that a raw base image is unchanged. Each 1 = ok. */
+ * check that a raw base image is unchanged; canon lets dsnap_path_inside()
+ * see links out of the VM folder. Each 1 = ok. */
 typedef struct {
     int (*mkdir)(const char *path);                   /* 1 also when it exists */
     int (*remove)(const char *path);                  /* a file (read-only attribute cleared first) */
     int (*set_readonly)(const char *path, int ro);
     int (*stamp)(const char *path, uint64_t *mtime);  /* the file's modification time, any unit, never 0 */
+    int (*canon)(const char *path, char *out, size_t n);   /* an existing file's or folder's real path, links followed */
 } DsnapHost;
 extern const DsnapHost *dsnap_host;
 extern const DsnapHost host_dsnap;      /* the platform's (src/host/host_posix.c, host_win.c) */
 
+/* Confinement (AUD-02, AUD-03; see the top). dsnap_path_inside(): path, as
+ * a list or a .vbox file writes it, names a file inside folder ("" = the
+ * current one). dsnap_trust_disk(): path (as vm.cfg's -hda/-drive gives it)
+ * is a disk the user named. dsnap_image_allowed(): vslop may open the file
+ * of image im of the list in folder. */
+int dsnap_path_inside(const char *folder, const char *path);
+void dsnap_trust_disk(const char *path);
+int dsnap_image_allowed(const char *folder, const DsImage *im);
+/* im's path is vslop's own name for a snapshot image: Snapshots/{its UUID}.vdi */
+int dsnap_own_name(const DsImage *im);
+
 /* For disk_vdi.c: the snapshots.cfg in the folder of near_path or the one
  * above it (an image in the VM folder, or in its Snapshots folder), loaded
- * once per folder. dsnap_near_image(): the image with this UUID - its path,
- * malloc'ed, and *info (its path member not set) - or NULL. */
-char *dsnap_near_image(const char *near_path, const uint8_t uuid[16], DsImage *info);
+ * once per folder. dsnap_near_image(): the parent with UUID uuid of the
+ * image near_path whose own UUID is child - its path, malloc'ed, and *info
+ * (its path member not set) - or NULL when the list does not have the
+ * child or the parent is not its ancestor there (the other lookups go on).
+ * Dies when the list names it outside the VM folder (dsnap_image_allowed()). */
+char *dsnap_near_image(const char *near_path, const uint8_t child[16], const uint8_t uuid[16], DsImage *info);
 /* path is an image of those snapshots that is not one of the current
  * state's: writing it would change what the snapshots hold. */
 int dsnap_near_frozen(const char *path);

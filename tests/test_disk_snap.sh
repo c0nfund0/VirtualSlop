@@ -17,6 +17,9 @@
 #  4. safety: a frozen base opened directly gets its writes in memory; a
 #     changed raw base and a missing image are refused; a running VM (its
 #     image locked) refuses every operation; -compact refuses a frozen base.
+#  4b. a VM folder whose snapshots.cfg names files outside it (SECURITY.md
+#     AUD-02, AUD-03) is refused, by -hda and by the operations; a disk
+#     vm.cfg names outside the folder (imported in place) still works.
 #  5. snapshots.cfg as untrusted input: damaged files refused, every good
 #     one written back identically.
 set -e
@@ -144,6 +147,56 @@ mkvm s vdi 2>/dev/null && command -v qemu-img >/dev/null && {
     [ "$($T open s/disk.vdi 2>>log)" = memory ] || fail "a frozen VDI base opened for writing"
 }
 
+# ---------------------------------------------------------------- 4b
+# AUD-02/AUD-03: a VM folder (from anywhere) whose snapshots.cfg names a
+# file outside it. The "secret" is the size of the disk, so that before the
+# fix the guest read it as the raw base.
+head -c 8M /dev/zero >secret; printf 'SECRET-KEY' | dd of=secret conv=notrunc 2>/dev/null; chmod 600 secret
+SEC=$(pwd)/secret
+mkvm a raw; q $T snap a take S1
+cur=$($T current a 2>/dev/null)
+sed -i "s|disk.img|$SEC|g; s|^\(image = 1,0,raw,{[^}]*},[0-9]*\),[0-9]*,|\1,0,|" a/snapshots.cfg   # base + disk line: the secret, no time check
+: >log; qn $T open "$cur"                                     # -hda Snapshots/{..}.vdi
+grep -q "outside the VM's folder" log || fail "a raw base outside the folder (snapshots.cfg) was not refused by name"
+: >log; qn $T snap a restore S1                               # vm.cfg names disk.img, not the secret
+grep -q "outside the VM's folder and not one of vm.cfg's disks" log || fail "snapshot ops followed snapshots.cfg out of the folder"
+[ "$(stat -c %a secret)" = 600 ] || fail "the secret's permissions were changed"
+# an extra raw entry (not a disk's base) that the child's header points at
+mkvm a raw; q $T snap a take S1
+cur=$($T current a 2>/dev/null)
+X='{99999999-2222-4333-8444-555555555555}'
+python3 - "$cur" <<'PY'
+import sys
+p = sys.argv[1]
+f = open(p, "r+b"); f.seek(0x1A8)
+u = bytes.fromhex("99999999222243338444555555555555")
+f.write(u[3::-1] + u[5:3:-1] + u[7:5:-1] + u[8:]); f.close()
+PY
+sed -i "s|^current|image = 9,0,raw,$X,0,0,$SEC\ncurrent|" a/snapshots.cfg
+: >log; qn $T open "$cur"
+qn $T snap a list
+grep -q "a raw image must be one of the 'disk' lines" log || fail "an extra raw entry was not refused"
+# a link out of the folder: the base named relatively, a link to the secret
+mkvm a raw; q $T snap a take S1
+cur=$($T current a 2>/dev/null)
+chmod u+w a/disk.img; rm a/disk.img; ln -s "$SEC" a/disk.img
+: >log; qn $T open "$cur"
+grep -q "outside the VM's folder" log || fail "a link out of the folder was followed"
+# a snapshot image named by any other path than Snapshots/{UUID}.vdi
+mkvm a raw; q $T snap a take S1
+sed -i "s|,Snapshots/{|,../a/Snapshots/{|" a/snapshots.cfg
+: >log; qn $T snap a list
+grep -q "a snapshot image is Snapshots/{its UUID}.vdi" log || fail "a snapshot image outside Snapshots/ was accepted"
+# the legitimate case: vm.cfg names a disk outside the folder ("in place")
+rm -rf out ip; mkdir -p out ip
+head -c 8M /dev/urandom >out/base.img; cp out/base.img ip/m0
+printf 'format = 2\nname = t\ndisk = %s,bus=ahci\n' "$(pwd)/out/base.img" >ip/vm.cfg
+q $T snap ip take S1
+cp ip/m0 ip/m1; q $T write ip ip/m1 31; q $T read ip ip/m1
+q $T snap ip take S2; q $T snap ip restore S1; q $T read ip ip/m0
+q $T snap ip delete S2; q $T snap ip delete S1; q $T read ip ip/m0
+[ ! -f ip/snapshots.cfg ] || fail "in place: snapshots left"
+
 # ---------------------------------------------------------------- 5
 U='{11111111-2222-4333-8444-555555555555}'
 W='{11111111-2222-4333-8444-666666666666}'
@@ -158,6 +211,8 @@ bad "format = 1\ndisk = d.img\nimage = 1,2,raw,$U,0,0,d.img\nimage = 2,1,vdi,$W,
 bad "format = 1\ndisk = d.img\nimage = 1,0,raw,$U,0,0,d.img\nimage = 1,0,raw,$W,0,0,d.img\ntop = 1\n" "an id twice"
 bad "format = 1\ndisk = d.img\nimage = 1,0,raw,$U,0,0,d.img\nimage = 2,1,vdi,$U,0,0,e\ntop = 2\n" "a UUID twice"
 bad "format = 1\ndisk = d.img\nimage = 1,0,raw,$U,0,0,other.img\ntop = 1\n" "a chain not on its disk"
+bad "format = 1\ndisk = d.img\nimage = 1,0,raw,$U,0,0,d.img\nimage = 2,1,vdi,$W,0,0,/etc/passwd\ntop = 2\n" "a snapshot image outside Snapshots/"
+bad "format = 1\ndisk = d.img\nimage = 1,0,raw,$U,0,0,d.img\nimage = 2,0,raw,$W,0,0,/etc/passwd\ntop = 1\n" "a raw image that is no disk's"
 bad "format = 1\ndisk = d.img\nimage = 1,0,raw,$U,0,0,d.img\nimage = 2,1,vdi,$W,0,0,e\ncurrent = 1\ntop = 2\nsnapshot = 1\nparent = 0\nname = a\nimages = 2\n" "a snapshot holding the current image"
 bad "format = 1\ndisk = d.img\nimage = 1,0,raw,$U,0,0,d.img\nimage = 2,1,vdi,$W,0,0,e\ncurrent = 1\ntop = 2\nsnapshot = 1\nparent = 1\nname = a\nimages = 1\n" "a snapshot its own parent"
 bad "format = 1\ndisk = d.img\nimage = 1,0,raw,$U,0,0,d.img\nimage = 2,1,vdi,$W,0,0,e\ncurrent = 1\ntop = 2\nsnapshot = 1\nparent = 0\nimages = 1\n" "no name"
@@ -172,4 +227,4 @@ print("top = 63")
 EOF
 if $T tree big.cfg >>log 2>&1; then fail "accepted a chain of 63 images"; fi
 cd ..; rm -rf disk-snap-test
-echo "PASS: disk snapshots: raw and VDI bases (take, restore, -keep, delete with merges; qemu-img checks the merged VDI), $crashes crash points each repaired, frozen bases kept unwritten, changed/missing images and a running VM refused, damaged snapshots.cfg refused"
+echo "PASS: disk snapshots: raw and VDI bases (take, restore, -keep, delete with merges; qemu-img checks the merged VDI), $crashes crash points each repaired, frozen bases kept unwritten, changed/missing images and a running VM refused, damaged snapshots.cfg refused, a VM folder that names files outside it refused (AUD-02/03), a disk outside named by vm.cfg works"

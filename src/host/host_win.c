@@ -307,4 +307,14 @@ static int hds_stamp(const char *path, uint64_t *mtime)
     *mtime = ((uint64_t)d.ftLastWriteTime.dwHighDateTime << 32 | d.ftLastWriteTime.dwLowDateTime) + 1;   /* never 0 */
     return 1;
 }
-const DsnapHost host_dsnap = { hds_mkdir, hds_remove, hds_set_readonly, hds_stamp };
+/* the final path (links and junctions followed) of an existing file or folder */
+static int hds_canon(const char *path, char *out, size_t n)
+{
+    HANDLE h = CreateFileA(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                           FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    DWORD k = GetFinalPathNameByHandleA(h, out, (DWORD)n, FILE_NAME_NORMALIZED);
+    CloseHandle(h);
+    return k > 0 && k < n;
+}
+const DsnapHost host_dsnap = { hds_mkdir, hds_remove, hds_set_readonly, hds_stamp, hds_canon };

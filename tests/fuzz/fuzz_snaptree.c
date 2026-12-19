@@ -7,7 +7,9 @@
  * Input: the file. Besides ASan/UBSan: a file dsnap_parse() accepts must be
  * written by dsnap_format() into text that parses again and writes the
  * same text (the snapshot operations commit only what reads back), and
- * every reference in it must resolve (dsnap_image()/dsnap_snap()).
+ * every reference in it must resolve (dsnap_image()/dsnap_snap()); and
+ * (SECURITY.md AUD-02) every snapshot image is vslop's own
+ * Snapshots/{UUID}.vdi, every raw image one of the disk lines.
  */
 #include <stdarg.h>
 #include <stdint.h>
@@ -33,6 +35,13 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n)
     char err[400];
     if (!dsnap_parse(buf, n, &t, err, sizeof err)) return 0;
     for (int i = 0; i < t.nimg; i++) if (t.img[i].parent && !dsnap_image(&t, t.img[i].parent)) abort();
+    for (int i = 0; i < t.nimg; i++) {
+        const DsImage *im = &t.img[i];
+        if (im->parent && (!dsnap_own_name(im) || !dsnap_path_inside("vm", im->path))) abort();
+        int on = !im->raw;
+        for (int d2 = 0; d2 < t.ndisk && !on; d2++) on = dsnap_same_path(im->path, t.disk[d2]);
+        if (!on) abort();
+    }
     for (int d2 = 0; d2 < t.ndisk; d2++) if (!dsnap_image(&t, t.top[d2])) abort();
     for (int i = 0; i < t.nsnap; i++) {
         if (t.snap[i].parent && !dsnap_snap(&t, t.snap[i].parent)) abort();

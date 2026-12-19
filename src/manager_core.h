@@ -970,9 +970,15 @@ typedef struct {
     char warn[2048];                       /* things not imported, or imported differently */
     int use_vbox;                          /* the disk is a snapshot chain or registered globally:
                                               hda must be the .vbox itself (vslop opens the chain) */
+    /* SECURITY.md AUD-15: files the .vbox names outside its own folder (an
+     * absolute or UNC location, or one with ".."): legitimate for a disk on
+     * another drive, but a .vbox from elsewhere could name any file. The
+     * import shows them and asks before it uses such a hard disk in place. */
+    int hda_outside, cdrom_outside, disk_outside[MGR_DISKS];
+    int noutside;                          /* hard disks among them (used read-write) */
 } MgrVbox;
 
-typedef struct { char uuid[48]; char loc[MGR_PATH]; int dvd, diff, children; } VboxMedium;
+typedef struct { char uuid[48]; char loc[MGR_PATH]; int dvd, diff, children, outside; } VboxMedium;
 typedef struct {
     MgrVbox *out;
     const char *dir;
@@ -988,6 +994,38 @@ typedef struct {
     int machines;
     int last_medium;                       /* media index the last element added, -1 */
 } VboxCtx;
+
+/* A location (as the .vbox writes it) outside the .vbox's folder dir:
+ * absolute (a drive, UNC, or /) and not under dir, or with a ".." part */
+static int vbox_outside(const char *dir, const char *loc)
+{
+    for (const char *q = loc; *q; ) {
+        size_t n = strcspn(q, "/\\");
+        if (n == 2 && q[0] == '.' && q[1] == '.') return 1;
+        q += n;
+        if (*q) q++;
+    }
+    if (!mgr_path_abs(loc) && loc[0] != '\\' && loc[0] != '/') return 0;
+    size_t dl = strlen(dir);
+    while (dl && (dir[dl - 1] == '/' || dir[dl - 1] == '\\')) dl--;
+    if (!dl) return 1;
+    for (size_t i = 0; i < dl; i++) {
+        char a = loc[i], b = dir[i];
+        if (!a) return 1;
+        if (a == '\\') a = '/';
+        if (b == '\\') b = '/';
+        if (cfg_win_paths && a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+        if (cfg_win_paths && b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+        if (a != b) return 1;
+    }
+    return loc[dl] != '/' && loc[dl] != '\\';
+}
+/* the sentence about a hard disk outside the folder */
+static void vbox_warn_outside(MgrVbox *o, const char *what, const char *path)
+{
+    snprintf(o->warn + strlen(o->warn), sizeof o->warn - strlen(o->warn),
+             "%s %.300s is outside the VM's folder: it is used read-write where it is (the import asks first). ", what, path);
+}
 
 /* "&amp;" and friends and &#N; / &#xN; in [s, e) into out (UTF-8). 1 = ok. */
 static int vbox_unescape(const char *s, const char *e, char *out, size_t outn)
@@ -1130,6 +1168,7 @@ static int vbox_element(VboxCtx *c, const char *el, const VboxAttr *a, int na, c
         VboxMedium *m = &c->media[c->nmedia];
         if (!mgr_copy(m->uuid, sizeof m->uuid, u) || !mgr_join(c->dir, l, m->loc, sizeof m->loc)) { snprintf(err, errn, "a medium's uuid or location is too long"); return 0; }
         m->dvd = el[0] == 'I';
+        m->outside = vbox_outside(c->dir, l);
         m->diff = !strcmp(parent, "HardDisk");
         if (m->diff && c->depth && c->medium_stack[c->depth - 1] >= 0) c->media[c->medium_stack[c->depth - 1]].children++;
         c->last_medium = c->nmedia++;
@@ -1253,6 +1292,10 @@ static int mgr_vbox_parse(const char *buf, size_t n, const char *dir, MgrVbox *o
             found = 1;
             if (m->diff || m->children) out->use_vbox = 1;   /* snapshots: vslop follows the chain */
             else snprintf(out->hda, sizeof out->hda, "%s", m->loc);
+            if (m->outside && out->use_vbox)   /* vslop itself refuses it from the .vbox (disk_vdi.c, AUD-03) */
+                snprintf(out->warn + strlen(out->warn), sizeof out->warn - strlen(out->warn),
+                         "The VM's current disk %.300s is outside its folder: vslop will not start it from the .vbox file. ", m->loc);
+            else if (m->outside) { out->hda_outside = 1; out->noutside++; vbox_warn_outside(out, "The boot disk", m->loc); }
             break;
         }
         if (!found) out->use_vbox = 1;   /* in VirtualBox's global registry (linked clones, older VMs): vslop reads it */
@@ -1273,6 +1316,7 @@ static int mgr_vbox_parse(const char *buf, size_t n, const char *dir, MgrVbox *o
                 else if (out->ndisk >= MGR_DISKS)
                     snprintf(out->warn + strlen(out->warn), sizeof out->warn - strlen(out->warn), "Disk %d not imported (at most %d more disks). ", j + 1, MGR_DISKS);
                 else {
+                    if (m->outside) { out->disk_outside[out->ndisk] = 1; out->noutside++; vbox_warn_outside(out, "The disk", m->loc); }
                     MgrDisk *d = &out->disk[out->ndisk++];
                     memset(d, 0, sizeof *d);
                     snprintf(d->file, sizeof d->file, "%.*s", (int)sizeof d->file - 1, m->loc);
@@ -1286,8 +1330,9 @@ static int mgr_vbox_parse(const char *buf, size_t n, const char *dir, MgrVbox *o
     for (int j = 0; j < c->ndvd; j++)
         for (int i = 0; i < c->nmedia; i++) {
             if (!c->media[i].dvd || !vbox_uuid_eq(c->media[i].uuid, c->attached_dvd[j])) continue;
-            if (!out->cdrom[0]) snprintf(out->cdrom, sizeof out->cdrom, "%s", c->media[i].loc);
+            if (!out->cdrom[0]) { snprintf(out->cdrom, sizeof out->cdrom, "%s", c->media[i].loc); out->cdrom_outside = c->media[i].outside; }
             else if (out->ndisk < MGR_DISKS) {
+                out->disk_outside[out->ndisk] = c->media[i].outside;   /* a CD: read only, shown, not asked */
                 MgrDisk *d = &out->disk[out->ndisk++];
                 memset(d, 0, sizeof *d);
                 snprintf(d->file, sizeof d->file, "%.*s", (int)sizeof d->file - 1, c->media[i].loc);

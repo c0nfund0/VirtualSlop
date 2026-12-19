@@ -326,6 +326,21 @@ static void vbox_tests(void)
     CHECK(!strcmp(b.cdrom, "C:\\iso\\Win11_23H2.iso"), "cdrom [%s]", b.cdrom);
     CHECK(b.ndisk == 1 && !strcmp(b.disk[0].file, "D:\\data.vdi") && !strcmp(b.disk[0].bus, "ahci") && !b.disk[0].cdrom, "second disk [%s] %d", b.disk[0].file, b.ndisk);
     CHECK(b.nic == 1 && !strcmp(b.nic_model[0], "e1000e") && !strcmp(b.hd_bus, "ahci"), "nic %d %s, bus %s", b.nic, b.nic_model[0], b.hd_bus);
+    /* AUD-15: files outside the .vbox's folder are marked, hard disks counted (the import asks) */
+    CHECK(!b.hda_outside && b.cdrom_outside && b.disk_outside[0] && b.noutside == 1 && strstr(b.warn, "D:\\data.vdi is outside the VM's folder"),
+          "outside: hda %d cd %d disk %d n %d [%s]", b.hda_outside, b.cdrom_outside, b.disk_outside[0], b.noutside, b.warn);
+    {
+        const char *dir = "C:\\Users\\me\\VirtualBox VMs\\Win 11";
+        static const struct { const char *loc; int out; } oc[] = {
+            { "Win 11.vdi", 0 }, { "Snapshots\\{a}.vdi", 0 }, { "Snapshots/{a}.vdi", 0 },
+            { "C:\\Users\\me\\VirtualBox VMs\\Win 11\\Win 11.vdi", 0 }, { "c:/users/ME/virtualbox vms/win 11/x.vdi", 0 },
+            { "..\\Other\\x.vdi", 1 }, { "Snapshots\\..\\..\\x.vdi", 1 }, { "D:\\data.vdi", 1 },
+            { "\\\\server\\share\\x.vdi", 1 }, { "C:\\Users\\me\\VirtualBox VMs\\Win 11x\\a.vdi", 1 },
+            { "C:\\Users\\me\\VirtualBox VMs\\Win 11", 1 }, { "/etc/passwd", 1 },
+        };
+        for (size_t i = 0; i < sizeof oc / sizeof oc[0]; i++)
+            CHECK(vbox_outside(dir, oc[i].loc) == oc[i].out, "vbox_outside(%s) != %d", oc[i].loc, oc[i].out);
+    }
     MgrVm vm;
     char out[CFG_MAX_FILE];
     mgr_vbox_to_vm(&b, "C:\\vslop\\OVMF.fd", &vm);
