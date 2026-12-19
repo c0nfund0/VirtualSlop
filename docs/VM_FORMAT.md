@@ -137,7 +137,11 @@ in full and refuses a damaged one).
 - `image = ID,PARENT,raw|vdi,{UUID},SIZE,MTIME,PATH`: every image file of
   the chain. A raw base has a UUID only here, and its size and
   modification time as they were when it was frozen (a different one is
-  refused). A VDI's UUID is the one in its header.
+  refused). A VDI's UUID is the one in its header. An image with a parent
+  is always `Snapshots/{UUID}.vdi` (its own UUID), a raw image is one of
+  the `disk` lines, and vslop opens a listed file only when it is inside
+  the VM folder (links followed) or one of vm.cfg's disks - which may be
+  anywhere (SECURITY.md AUD-02, AUD-03).
 - `drop = ID`, `pending = take|cleanup|delete N`: an operation that was
   cut off; the next one (or `repair`) finishes it.
 - `state = FILE` per snapshot: reserved for snapshots of a running VM (a

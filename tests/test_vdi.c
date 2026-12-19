@@ -28,6 +28,7 @@
 #include <unistd.h>
 
 #include "disk/disk_vdi.h"   /* -Isrc; linked with src/disk/disk_vdi.c, disk_vbox.c */
+#include "disk/disk_snap.h"
 void die(const char *fmt, ...)
 {
     va_list a;
@@ -91,6 +92,16 @@ int host_list_dir(const char *dir, int (*fn)(void *ctx, const char *name), void 
     return 1;
 }
 
+/* the platform's real paths, as host_posix.c gives them (links out of a folder, AUD-03) */
+static int t_canon(const char *p, char *out, size_t n)
+{
+    char *r = realpath(p, NULL);
+    int ok = r && strlen(r) < n;
+    if (ok) memcpy(out, r, strlen(r) + 1);
+    free(r);
+    return ok;
+}
+static const DsnapHost t_host = { NULL, NULL, NULL, NULL, t_canon };
 
 static uint64_t rng = 0x9E3779B97F4A7C15ULL;
 static uint64_t rnd(void) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return rng; }
@@ -113,6 +124,7 @@ static void compare_all(Disk *d, int raw, uint64_t size)
 int main(int argc, char **argv)
 {
     int i = 1, nwr = 300;
+    dsnap_host = &t_host;
     for (; i + 1 < argc && argv[i][0] == '-'; i += 2) {
         if (!strcmp(argv[i], "-s")) vdi_snapshot = argv[i + 1];
         else if (!strcmp(argv[i], "-n")) nwr = atoi(argv[i + 1]);

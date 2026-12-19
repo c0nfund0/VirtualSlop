@@ -11,6 +11,7 @@
 #define VDI_MAX_DEPTH 64              /* images in one chain */
 #define VDI_MAX_CAND 4096             /* .vdi files looked at when searching for parents */
 #define VDI_OVERLAY_MAX (4ull << 30)  /* guest writes kept in memory, at most */
+#define VDI_VBOX_BYTES (64u << 20)    /* .vbox files read while searching for a VM's, at most (AUD-20) */
 
 static Vdi *vdi_all;
 /* -vbox-snapshot NAME: start a .vbox VM from that snapshot (set by the platform's options) */
@@ -209,6 +210,9 @@ void vdi_release_all(void)
 typedef struct { char *path; VdiHdr h; } VdiCand;
 typedef struct {
     VbMachine vb; char *vbpath, *vbdir; int have_vb;
+    int vb_named;          /* the .vbox is the one the user gave (-hda MyVM.vbox), not one found near the image */
+    int vb_local;          /* vb.disk[0..vb_local) are from that .vbox; the rest from VirtualBox.xml (the user's own) */
+    uint64_t vbox_bytes;   /* .vbox files read by vdi_find_vbox() */
     VdiCand *c; int nc, scanned, seen;
     char *dirs[3]; int ndirs;
     const char *scan_dir;
@@ -231,9 +235,28 @@ static void vdi_find_release(void)
     vdi_find_cur = NULL;
 }
 
-/* a registry location as a path: relative ones are in the .vbox's folder */
-static char *vdi_vb_path(VdiFind *f, const char *loc)
+/* loc (a .vbox location) inside dir, with its backslashes read as vdi_join() reads them */
+static int vdi_inside(const char *dir, const char *loc)
 {
+    char *l = vdi_join("", loc);
+    int in = dsnap_path_inside(dir, l);
+    free(l);
+    return in;
+}
+/* Registry entry i's location as a path: relative ones are in the .vbox's
+ * folder. NULL when it is not to be followed (AUD-03): a .vbox found near
+ * an image (not one the user gave) names files in its own folder only;
+ * VirtualBox's own registry (VirtualBox.xml) and a .vbox the user gave may
+ * name disks anywhere, as VirtualBox does for disks on other drives (the
+ * written image of a given .vbox: vdi_vbox_pick()). */
+static char *vdi_vb_path(VdiFind *f, int i)
+{
+    const char *loc = f->vb.disk[i].loc;
+    if (!loc) return NULL;
+    if (i < f->vb_local && !f->vb_named && !vdi_inside(f->vbdir, loc)) {
+        vlog(LOG_NOTE, "note: %s names the image %s outside its folder; not following it (looking in the folders)", f->vbpath, loc);
+        return NULL;
+    }
     return vdi_is_abs(loc) ? vdi_join("", loc) : vdi_join(f->vbdir, loc);
 }
 
@@ -375,6 +398,18 @@ static int vdi_vbox_one(void *ctx, const char *name)
     if (f->have_vb || ++f->seen > 200000) return 0;
     if (!vdi_ends_ci(name, ".vbox")) return 1;
     char *p = vdi_join(f->scan_dir, name);
+    /* AUD-20: each file is capped (16 MB), the bytes read for the search too */
+    HostFile h;
+    int ro = 0;
+    if (host_open(&h, p, 0, &ro)) {
+        f->vbox_bytes += host_size(h);
+        host_close(h);
+    }
+    if (f->vbox_bytes > VDI_VBOX_BYTES) {
+        vlog(LOG_NOTE, "note: more than %u MB of .vbox files near the image; not reading more of them (%s and later)", VDI_VBOX_BYTES >> 20, p);
+        free(p);
+        return 0;
+    }
     const char *err = vb_load(p, &f->vb);
     if (err) {
         vlog(LOG_NOTE, "note: ignoring %s: %s", p, err);
@@ -382,6 +417,7 @@ static int vdi_vbox_one(void *ctx, const char *name)
         return 1;
     }
     f->have_vb = 1;
+    f->vb_local = f->vb.ndisk;
     if (vdi_vb_disk(f, s->uuid) < 0) { vb_free(&f->vb); f->have_vb = 0; free(p); return 1; }
     f->vbpath = p;
     f->vbdir = vdi_dirname(p);
@@ -458,7 +494,7 @@ static Vdi *vdi_open_parent(VdiFind *f, const Vdi *child)
      * images outside the folders searched below */
     {
         DsImage im;
-        char *p = dsnap_near_image(child->path, want, &im);
+        char *p = dsnap_near_image(child->path, child->uuid, want, &im);
         if (p && im.raw) { Vdi *v = vdi_raw_level(p, &im, child); free(p); return v; }
         if (p && host_open(&h, p, 0, &ro)) {
             int isvdi = vdi_hdr(h, &hd, &err);
@@ -473,10 +509,10 @@ static Vdi *vdi_open_parent(VdiFind *f, const Vdi *child)
     }
     /* 1: the .vbox file's media registry */
     int i = vdi_vb_disk(f, want);
-    if (i >= 0 && f->vb.disk[i].loc) {
+    char *p = i >= 0 ? vdi_vb_path(f, i) : NULL;
+    if (p) {
         if (f->vb.disk[i].fmt && !vdi_ends_ci(f->vb.disk[i].fmt, "vdi"))
             die("%s: its parent %s is a %s image; vslop reads VDI images only", child->path, f->vb.disk[i].loc, f->vb.disk[i].fmt);
-        char *p = vdi_vb_path(f, f->vb.disk[i].loc);
         if (host_open(&h, p, 0, &ro)) {
             int isvdi = vdi_hdr(h, &hd, &err);
             if (isvdi && err) { f->tmp = p; die("%s: %s", p, err); }   /* the VM's own image, damaged */
@@ -629,8 +665,16 @@ static char *vdi_vbox_pick(VdiFind *f, const char *path, uint8_t uuid_out[16])
         die("%s: the attached disk %s is in neither the file's media registry nor VirtualBox's (VirtualBox.xml)", path, vdi_uuid_str(u, us));
     if (m->disk[d].fmt && !vdi_ends_ci(m->disk[d].fmt, "vdi"))
         die("%s: the VM's disk %s is a %s image; vslop reads VDI images only", path, m->disk[d].loc, m->disk[d].fmt);
+    /* AUD-03: the image vslop writes is in the .vbox's folder (VirtualBox
+     * keeps a VM's disks and snapshots there; it writes such locations
+     * relative), or comes from VirtualBox's own registry */
+    if (d < f->vb_local && !vdi_inside(f->vbdir, m->disk[d].loc))
+        die("%s: the VM's disk %s is outside the .vbox file's folder; vslop does not take a disk out of a\n"
+            "  .vbox file's folder on the .vbox's word (SECURITY.md AUD-03). If the VM is yours, pass the disk itself:\n"
+            "  -hda \"%s\" (or import the VM in vslop-manager, which shows its disks first)",
+            path, m->disk[d].loc, m->disk[d].loc);
     memcpy(uuid_out, u, 16);
-    return vdi_vb_path(f, m->disk[d].loc);
+    return vdi_vb_path(f, d);
 }
 
 /* 1 = path is a VDI image or a VirtualBox VM (.vbox) and d is set up (d->h,
@@ -649,6 +693,8 @@ int vdi_open(Disk *d, const char *path, int rw)
         const char *err = vb_load(path, &f->vb);
         if (err) die("%s: %s", path, err);
         f->have_vb = 1;
+        f->vb_named = 1;
+        f->vb_local = f->vb.ndisk;
         f->vbpath = vdi_strdup(path);
         f->vbdir = vdi_dirname(path);
         vdi_add_global(f);

@@ -2278,9 +2278,11 @@ its own limits (512 KB, 8192 items; UTF-8, line length as before), then
 `ds_check()`: counts bounded (9 disks, 200 snapshots, 2048 images, depth
 60), every reference to an existing image or snapshot, no loops, raw images
 only at the bottom, unique UUIDs and names, each chain ending at its own
-disk. Paths are taken relative to the VM folder; an image path can name
-any file, but a VDI is used only if its header carries the UUID listed,
-and a raw base only if its size and modification time match. Files are
+disk. Paths are taken relative to the VM folder. (Until the 0.2.0 audit
+an image path could name any file, and a raw base was used if only its
+size matched: AUD-02 below. Since then a snapshot image is always
+`Snapshots/{UUID}.vdi`, a raw image one of the disk lines, and every file
+the list names must be inside the VM folder or a disk vm.cfg names.) Files are
 deleted only when they are `Snapshots/{UUID}.vdi` in the VM folder and
 their header is a differencing image with that same UUID, so a crafted
 snapshots.cfg cannot make vslop delete or merge into an unrelated file
@@ -2361,3 +2363,130 @@ part 5 runs damaged files.
   Tests: `tests/test_manager.c` (good and bad files), `--selftest`
   section 9 (removal plan from a damaged file). The other parts of AUD-20
   (EDK2 pin, `.vbox` scan bytes) are not covered here.
+## The 0.2.0 audit: VM folders and VirtualBox files (2026-12-19)
+
+Found by the 0.2.0 audit, docs/audit/0.2.0/ (AUD-02 in
+03_findings_high.md, AUD-03 in 04_findings_medium.md, AUD-15 and AUD-20
+in 05_findings_low_info.md). Each was confirmed in the code before the fix.
+
+**The rule since (one design for all four):** what the user names is
+trusted - the disk on the command line (`-hda FILE`), vm.cfg's disk lines
+(which may be anywhere: a disk imported "in place"), a `.vbox` file given
+as the disk, VirtualBox's own `VirtualBox.xml`. What vslop *finds near* an
+image - snapshots.cfg, a `.vbox` in the image's folder or the one above,
+a VDI header's parent UUID - may only lead to files inside that VM folder
+(`dsnap_path_inside()`: relative, no `..`, no drive or stream, and where
+the platform can tell - `realpath()`, `GetFinalPathNameByHandle()` - not
+out of the folder through a link), or back to a disk the user named.
+
+### AUD-02 - snapshots.cfg raw-image UUID indirection reads an arbitrary host file into the guest
+
+- **Severity:** High (CWE-22/200). **Component:** `src/disk/disk_vdi.c`
+  (`vdi_open_parent()` step 0), `src/disk/disk_snap.c`
+  (`dsnap_near_image()`, `dsnap_resolve()`).
+- **Description (confirmed):** a differencing VDI's parent UUID was looked
+  up in any snapshots.cfg near the image; a matching `raw` line's path,
+  absolute or not, was opened as the raw base, checked only by size (and
+  modification time, skipped when 0). A shipped folder could make
+  `vslop -hda shipped.vdi` give the guest any user-readable host file.
+  `tests/test_disk_snap.sh` part 4b reproduced it on the old code (the
+  guest read the 8 MB "secret" as its disk).
+- **Status: fixed.** (1) `dsnap_parse()` accepts only lists vslop writes:
+  an image with a parent is `Snapshots/{its UUID}.vdi` (the name
+  `ds_delete_file()` already required, now `dsnap_own_name()`), a raw
+  image is one of the `disk` lines. (2) `dsnap_near_image()` returns an
+  image only when it is an ancestor of the child (found by the child's own
+  UUID) in the list's parent chain - or any listed image while the child
+  is being dropped by an interrupted delete, whose header is the truth
+  until repair. (3) The file must pass `dsnap_image_allowed()`: inside the
+  VM folder, or a base image that is one of vm.cfg's disks
+  (`dsnap_trust_disk()`, registered by `-config` and `vslop -snapshot`).
+  Otherwise vslop stops with a message naming the file and saying to start
+  the VM with `-config vm.cfg`. `-config` also checks the current image it
+  substitutes for a vm.cfg disk.
+- **Tests:** `tests/test_disk_snap.sh` part 4b: the raw base pointed at a
+  file outside (refused by `-hda` and by the operations, the file's mode
+  unchanged); an extra raw entry that the child's header names (refused
+  at parse); a link in the folder to a file outside (refused); a snapshot
+  image path other than `Snapshots/{UUID}.vdi` (refused); and the
+  legitimate case: vm.cfg's disk outside the folder - take, write, restore,
+  delete merging into it. Part 5 and fuzz target `snaptree` (new seed
+  `raw-outside.cfg`; the harness asserts the new invariants on every list
+  it accepts).
+
+### AUD-03 - snapshot operations and registry paths open, lock, chmod and merge arbitrary paths
+
+- **Severity:** Medium (CWE-22). **Component:** `src/disk/disk_snap_ops.c`
+  (`ds_lock()`, `set_readonly()`, `vdi_merge()` targets), `src/disk/disk_vdi.c`
+  (`vdi_vb_path()`, the image reopened for writing).
+- **Description (confirmed):** `vslop -snapshot` opened every path in
+  snapshots.cfg (absolute ones as they were) for writing, changed their
+  read-only attribute and merged into them; a `.vbox` file's locations were
+  followed anywhere, also for the image vslop writes.
+- **Status: fixed.** `vslop -snapshot` registers vm.cfg's disks as
+  trusted and checks every image of the list with `dsnap_image_allowed()`
+  before any operation but `list` (`ds_vm_confine()`): nothing is opened,
+  locked, merged or has its attributes changed otherwise. Deletion keeps
+  its own stricter check. `.vbox` files: a `.vbox` *found* near an image
+  (not given by the user) may only name files in its own folder; a
+  location outside is skipped with a note and the folder scan takes over.
+  A `.vbox` *given* as the disk (`-hda MyVM.vbox`, also from vm.cfg) may
+  have parents (read-only, checked by UUID) anywhere, as VirtualBox allows
+  for a base disk on another drive, but the image vslop writes (its
+  current disk) must be in the `.vbox`'s folder - VirtualBox keeps a VM's
+  disk and its Snapshots there - or come from VirtualBox.xml; else vslop
+  stops and says to pass that disk itself (`-hda DISK`). An absolute
+  location that is inside the folder is fine (the owner's
+  `-hda D:\VirtualVM\DEV\DEV.vbox` with its disks beside it keeps working).
+  `hds_set_readonly()` itself is unchanged; its callers only reach it with
+  allowed paths.
+- **Tests:** `tests/test_disk_snap.sh` part 4b (operations refused on a
+  list naming a file outside); `tests/test_vdi_chain.py`
+  `confinement_tests()`: a given `.vbox` whose written disk is outside its
+  folder (refused; the same disk named directly opens), an absolute
+  location inside the folder (opens), a link out of the folder (refused),
+  a parent on "another drive" through a given `.vbox` (read), and the same
+  `.vbox` found next to the image (location not followed).
+- **Residual:** a `.vbox` the user gives can still make vslop *read* a VDI
+  anywhere whose UUID it names (as VirtualBox would); and a vm.cfg the user
+  starts may name any disk - starting someone else's vm.cfg is trusting it.
+
+### AUD-15 - .vbox import uses an attacker-named location as the read-write disk
+
+- **Severity:** Low. **Component:** `src/manager_core.h`
+  (`mgr_vbox_parse()`), `src/manager_win.c` (import dialog).
+- **Description (confirmed):** absolute and UNC `location`s (and `..`)
+  became the imported VM's disks unchanged.
+- **Status: fixed.** `vbox_outside()` marks every medium outside the
+  `.vbox`'s folder (absolute, UNC or `/` and not under the folder, or a
+  `..` part). Such hard disks are listed in "Not imported, or imported
+  differently", marked `[OUTSIDE the VM's folder]` in the import dialog's
+  summary (CDs too), and OK then asks "Use them?" (No by default) before
+  the import uses them, in place or copied. A real VirtualBox VM with a
+  disk on another drive imports after that one question. A current disk
+  with snapshots outside the folder gets a note that vslop will not start
+  it from the `.vbox` (AUD-03). Not covered: shared folders' `hostPath`
+  (shown in the summary as before, not asked about), and links inside the
+  `.vbox`'s folder (the manager checks the text; vslop checks links when
+  it opens a `.vbox` itself).
+- **Tests:** `tests/test_manager.c` (the flags on the sample VM - its
+  `D:\data.vdi` counted, its CD marked - and `vbox_outside()` on relative,
+  `..`, absolute inside/outside, case, UNC and prefix-trick paths). The
+  dialog's question itself was compiled (MinGW) but not run: the selftest's
+  import has no disk outside its folder, so it never asks.
+
+### AUD-20 (part) - EDK2 pinned by a mutable tag; .vbox bytes read by the folder scan
+
+- **Severity:** Low. **Component:** `tools/build_ovmf.sh`,
+  `src/disk/disk_vdi.c` (`vdi_vbox_one()`).
+- **Status: fixed** (the two parts given to this fix; the `service.grants`
+  part is separate). `tools/build_ovmf.sh` pins `edk2-stable202411` to
+  commit `0f3867fa6ef0553e26c42f7d71ff6bdb98429742` (from `git ls-remote`,
+  2026-12-19) and refuses to build when the clone is elsewhere; another
+  `EDK2_TAG` needs its `EDK2_COMMIT`. Submodules are pinned by EDK2's tree
+  at that commit. The search for a `.vbox` near an image now stops after
+  64 MB of `.vbox` files (each one was already capped at 16 MB), with a
+  note. Test: `tests/test_vdi_chain.py` (six sparse 15 MB `.vbox` files:
+  the search stops, the chain is still found by the scan). The script
+  change was checked with `sh -n` only (not run: it downloads EDK2).
+

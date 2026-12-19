@@ -28,8 +28,16 @@
 # around the checks), so this firmware has none: with no bootable disk it
 # stops in its setup menu.
 #
-# Options (environment): EDK2_TAG (default below), JOBS, KEEP=0 to remove
-# the sources afterwards, TARGET=RELEASE|DEBUG.
+# Options (environment): EDK2_TAG and EDK2_COMMIT (default below; another
+# tag needs its commit too), JOBS, KEEP=0 to remove the sources afterwards,
+# TARGET=RELEASE|DEBUG.
+#
+# The release is pinned by its commit, not only its tag (a tag can be moved;
+# SECURITY.md AUD-20): the clone must be at EDK2_COMMIT or the script stops.
+# The submodules are pinned by EDK2's own tree at that commit. To move to a
+# newer release: git ls-remote https://github.com/tianocore/edk2.git
+# 'refs/tags/edk2-stable*' gives each tag's commit (for an annotated tag,
+# the line ending in ^{}).
 #
 # The result has no keys enrolled (Secure Boot off) in OVMF_VARS.fd. For
 # Microsoft's keys, either use a distribution's OVMF_VARS_4M.ms.fd (the
@@ -38,7 +46,13 @@
 # -bios-vars, which now keeps what you enroll.
 set -eu
 cd "$(dirname "$0")/.."
+if [ -n "${EDK2_TAG:-}" ] && [ -z "${EDK2_COMMIT:-}" ]; then
+    echo "build_ovmf.sh: EDK2_TAG=$EDK2_TAG needs EDK2_COMMIT (the commit it points at; see the comment at the top)" >&2
+    exit 1
+fi
 EDK2_TAG=${EDK2_TAG:-edk2-stable202411}
+# the commit edk2-stable202411 points at (git ls-remote, 2026-12-19)
+EDK2_COMMIT=${EDK2_COMMIT:-0f3867fa6ef0553e26c42f7d71ff6bdb98429742}
 TARGET=${TARGET:-RELEASE}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
 KEEP=${KEEP:-1}
@@ -54,10 +68,16 @@ export PYTHON_COMMAND=${PYTHON_COMMAND:-python3}
 mkdir -p $OUT
 if [ ! -d $SRC/.git ]; then
     git clone --depth 1 --branch "$EDK2_TAG" https://github.com/tianocore/edk2.git $SRC
+    if [ "$(git -C $SRC rev-parse HEAD)" != "$EDK2_COMMIT" ]; then
+        echo "build_ovmf.sh: $EDK2_TAG is at $(git -C $SRC rev-parse HEAD), not the pinned $EDK2_COMMIT: refusing to build (delete $SRC to start over)" >&2
+        exit 1
+    fi
     git -C $SRC submodule update --init --depth 1 --recommend-shallow
 fi
-[ "$(git -C $SRC describe --tags --exact-match 2>/dev/null || true)" = "$EDK2_TAG" ] ||
-    echo "build_ovmf.sh: note: $SRC is not at $EDK2_TAG; delete it to start over" >&2
+[ "$(git -C $SRC rev-parse HEAD 2>/dev/null || true)" = "$EDK2_COMMIT" ] || {
+    echo "build_ovmf.sh: $SRC is not at $EDK2_TAG ($EDK2_COMMIT); delete it to start over" >&2
+    exit 1
+}
 
 # EDK2's own build environment; edksetup.sh needs to be sourced from its folder
 (

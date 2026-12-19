@@ -301,7 +301,10 @@ than 4 cards, virtio-SCSI and other controllers). Then either:
 - **Use the disks where they are** (the default): nothing is copied; the
   new VM's `vm.cfg` names VirtualBox's `.vdi` files. Never run the VM in
   VirtualBox and vslop at the same time. A disk with VirtualBox snapshots
-  is opened through its `.vbox` (vslop reads the chain).
+  is opened through its `.vbox` (vslop reads the chain). A disk the `.vbox`
+  names outside its own folder (another drive, a network path) is marked
+  `[OUTSIDE the VM's folder]`, and the import asks before using it, in
+  place or copied (SECURITY.md AUD-15).
 - **Copy the disks into the new VM's folder**: only offered when the disks
   fit on the library's drive with 2 GB to spare; a disk with snapshots is
   never copied.
@@ -1020,6 +1023,15 @@ image that has it, down to the base image, and writes only to the newest:
   somewhere vslop does not look (a VM with a snapshot folder elsewhere, and
   no `.vbox` next to the disk) cannot be recognised as having snapshots:
   pass the `.vbox` file.
+- Where a `.vbox` may send vslop (SECURITY.md AUD-03): a `.vbox` you give
+  may name parent images anywhere (read-only, checked by UUID), but the
+  image vslop writes - the VM's current disk - must be in the `.vbox`'s
+  folder (where VirtualBox keeps a VM's disk and Snapshots) or in
+  VirtualBox's own `VirtualBox.xml`; otherwise vslop stops and says to pass
+  that disk itself (`-hda DISK`). A `.vbox` vslop finds next to a disk you
+  gave is followed only inside its own folder. Likewise a VM folder's
+  `snapshots.cfg` names only files in the folder, or the disks `vm.cfg`
+  names (AUD-02).
 
 Only VDI images: a VM whose disk is a `.vmdk` or `.vhd` is refused. Tested
 against images and `.vbox` files written to VirtualBox's format by

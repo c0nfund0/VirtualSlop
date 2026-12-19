@@ -127,7 +127,15 @@ static int t_stamp(const char *p, uint64_t *m)
     *m = (uint64_t)st.st_mtim.tv_sec * 1000000000u + (uint64_t)st.st_mtim.tv_nsec + 1;
     return 1;
 }
-static const DsnapHost t_host = { t_mkdir, t_remove, t_ro, t_stamp };
+static int t_canon(const char *p, char *out, size_t n)
+{
+    char *r = realpath(p, NULL);
+    int ok = r && strlen(r) < n;
+    if (ok) memcpy(out, r, strlen(r) + 1);
+    free(r);
+    return ok;
+}
+static const DsnapHost t_host = { t_mkdir, t_remove, t_ro, t_stamp, t_canon };
 
 static uint64_t rng = 0x9E3779B97F4A7C15ULL;
 static uint64_t rnd(void) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return rng; }

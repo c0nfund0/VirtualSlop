@@ -29,6 +29,19 @@ moves those lines under a new version heading (docs/RELEASING.md).
   greeting (AUD-16).
 - vslop-manager reads service.grants strictly when removing a service and
   leaves none behind when installing fails (AUD-20, part).
+- A VM folder can no longer steer vslop to files outside it (SECURITY.md
+  AUD-02, AUD-03; found by the 0.2.0 audit, docs/audit/0.2.0/):
+  snapshots.cfg names only vslop's own `Snapshots/{UUID}.vdi` images and
+  raw bases that are its disk lines, and every file it names must be in
+  the VM folder (links followed) or one of vm.cfg's disks; an image found
+  by a VDI header's parent UUID must be its ancestor in the list. A
+  `.vbox` found near an image is followed only inside its folder; a
+  `.vbox` given as the disk must have its current (written) disk in its
+  folder - else vslop says to pass that disk itself.
+- vslop-manager's VirtualBox import marks disks outside the `.vbox`'s
+  folder and asks before using them (AUD-15).
+- `tools/build_ovmf.sh` pins EDK2 by commit, not only by tag; the search
+  for a VM's `.vbox` reads at most 64 MB of `.vbox` files (AUD-20, part).
 
 ## [0.2.0] - 2026-12-19
 

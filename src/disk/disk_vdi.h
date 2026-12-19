@@ -61,10 +61,16 @@
  *
  * vslop's own snapshots (disk_snap.h): a chain may end in a raw image (a
  * "raw level": no header, the file is the disk), named with its UUID in the
- * VM's snapshots.cfg, which also names images outside the folders searched
- * above. An image that snapshots.cfg lists as frozen (part of a snapshot,
- * not the VM's current state) is never written either: opened for writing
- * directly it gets the in-memory overlay too.
+ * VM's snapshots.cfg, which also names a base disk of vm.cfg's outside the
+ * folders searched above. An image that snapshots.cfg lists as frozen (part
+ * of a snapshot, not the VM's current state) is never written either:
+ * opened for writing directly it gets the in-memory overlay too.
+ *
+ * Where files found near an image may lead (SECURITY.md AUD-02, AUD-03):
+ * snapshots.cfg and a .vbox found near the image only into their own
+ * folder (or, for snapshots.cfg, to a disk vm.cfg names: disk_snap.h); a
+ * .vbox given as the disk names parents anywhere, but the image written
+ * must be in its folder or in VirtualBox.xml (the user's own registry).
  *
  * Every header value, offset, block map entry and size comes from an
  * untrusted file and is checked before use (SECURITY.md SEC-012).

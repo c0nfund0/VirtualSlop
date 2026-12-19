@@ -526,6 +526,59 @@ def global_registry_tests():
             os.environ["VBOX_USER_HOME"] = old
 
 
+def confinement_tests():
+    """SECURITY.md AUD-03, AUD-20: where a .vbox file may send vslop."""
+    root = os.path.join(WORK, "confine")
+    # a .vbox given as the disk whose current (written) image is outside its folder
+    imgs, vbox = make_vm(root, 1)
+    out_dir = os.path.join(root, "elsewhere")
+    os.makedirs(out_dir)
+    moved = os.path.join(out_dir, "X.vdi")
+    os.rename(imgs[0].path, moved)
+    text = readf(vbox).decode()
+    with open(vbox, "w") as f:
+        f.write(text.replace('location="MyVM.vdi"', 'location="%s"' % os.path.abspath(moved)))
+    g, out = run("open", vbox, ok=False, expect="outside the .vbox file's folder")
+    check("a .vbox whose written disk is outside its folder: refused, with advice", g, out)
+    check("... the same disk named directly opens", *run("open", moved))
+    # an absolute location that is inside the folder: fine
+    os.rename(moved, imgs[0].path)
+    with open(vbox, "w") as f:
+        f.write(text.replace('location="MyVM.vdi"', 'location="%s"' % os.path.abspath(imgs[0].path)))
+    check("a .vbox naming its disk by an absolute path inside its folder opens", *run("open", vbox))
+    # a link in the folder to a disk outside: refused as well
+    os.rename(imgs[0].path, moved)
+    os.symlink(os.path.abspath(moved), imgs[0].path)
+    with open(vbox, "w") as f:
+        f.write(text)
+    g, out = run("open", vbox, ok=False, expect="outside the .vbox file's folder")
+    check("a .vbox whose disk is a link out of its folder: refused", g, out)
+
+    # the base (a parent, read only) on another drive, as VirtualBox allows
+    imgs, vbox = make_vm(root, 3)
+    os.makedirs(out_dir)
+    base = os.path.join(out_dir, "base.vdi")
+    os.rename(imgs[0].path, base)
+    text = readf(vbox).decode()
+    with open(vbox, "w") as f:
+        f.write(text.replace('location="MyVM.vdi"', 'location="%s"' % os.path.abspath(base)))
+    imgs[0].path = base
+    r = raw(os.path.join(root, "e.raw"), imgs[-1].expected())
+    check("a .vbox given as the disk: a parent outside its folder is followed (read only)", *run("read", vbox, r))
+    g, out = run("open", imgs[-1].path, ok=False, expect="not following it")
+    check("a .vbox found next to an image: its location outside its folder is not followed", g, out)
+
+    # AUD-20: the .vbox files read while looking for the VM's are capped in bytes
+    imgs, vbox = make_vm(root, 2)
+    os.rename(vbox, vbox + ".away")
+    vmdir = os.path.dirname(vbox)
+    for k in range(6):
+        with open(os.path.join(vmdir, "big%d.vbox" % k), "wb") as f:
+            f.truncate(15 << 20)   # sparse: nothing really read past the cap
+    g, out = run("open", imgs[-1].path, expect="of .vbox files near the image")
+    check("many large .vbox files near an image: the search stops at its byte cap (the scan still finds the chain)", g, out)
+
+
 def main():
     os.makedirs(WORK, exist_ok=True)
     os.environ["VBOX_USER_HOME"] = os.path.join(WORK, "no-vbox-home")   # never the user's own VirtualBox.xml
@@ -536,6 +589,7 @@ def main():
     refusal_tests()
     entity_names()
     global_registry_tests()
+    confinement_tests()
     if failures:
         print("FAIL: %d VDI chain check(s): %s" % (len(failures), "; ".join(failures)))
         sys.exit(1)

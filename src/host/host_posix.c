@@ -292,4 +292,12 @@ static int hds_stamp(const char *path, uint64_t *mtime)
     *mtime = (uint64_t)st.st_mtim.tv_sec * 1000000000u + (uint64_t)st.st_mtim.tv_nsec + 1;   /* never 0 */
     return 1;
 }
-const DsnapHost host_dsnap = { hds_mkdir, hds_remove, hds_set_readonly, hds_stamp };
+static int hds_canon(const char *path, char *out, size_t n)
+{
+    char *r = realpath(path, NULL);
+    int ok = r && strlen(r) < n;
+    if (ok) memcpy(out, r, strlen(r) + 1);
+    free(r);
+    return ok;
+}
+const DsnapHost host_dsnap = { hds_mkdir, hds_remove, hds_set_readonly, hds_stamp, hds_canon };

@@ -141,9 +141,24 @@ static void ds_vm_load(DsVm *vm, const char *arg)
     }
     for (int i = 0; i < cnt; i++) free(o[i]);
     free(o);
+    for (int d = 0; d < vm->ndisk; d++) {   /* vm.cfg names them: they may be anywhere (AUD-03) */
+        char *p = ds_path(vm, vm->disk[d]);
+        dsnap_trust_disk(p);
+        free(p);
+    }
     int got = dsnap_load(vm->folder, &vm->t, err, sizeof err);
     if (got < 0) die("snapshot: %s", err);
     vm->have = got;
+}
+/* AUD-03: every file the list names is in the VM folder, or a base image
+ * vm.cfg names - before any of them is opened, locked, merged into or has
+ * its attributes changed */
+static void ds_vm_confine(const DsVm *vm)
+{
+    for (int i = 0; vm->have && i < vm->t.nimg; i++)
+        if (!dsnap_image_allowed(vm->folder, &vm->t.img[i]))
+            die("snapshot: %s names %s, outside the VM's folder and not one of vm.cfg's disks;\n"
+                "  vslop does not open or change it (SECURITY.md AUD-03)", DSNAP_FILE, vm->t.img[i].path);
 }
 static void ds_vm_free(DsVm *vm)
 {
@@ -249,9 +264,8 @@ static char *ds_new_name(const uint8_t uuid[16])
  * a differencing VDI with that UUID). 1 = gone (or was not there). */
 static int ds_delete_file(const DsVm *vm, const DsImage *im)
 {
-    char *own = ds_new_name(im->uuid), *p = ds_path(vm, im->path);
-    int ours = !im->raw && dsnap_same_path(own, im->path), ok = 0;
-    free(own);
+    char *p = ds_path(vm, im->path);
+    int ours = dsnap_own_name(im) && dsnap_path_inside(vm->folder, im->path), ok = 0;
     if (!ours) { SAY("note: %s is not one of vslop's snapshot images; left in place\n", p); free(p); return 1; }
     if (!host_path_exists(p)) { free(p); return 1; }
     HostFile h;
@@ -715,6 +729,7 @@ int dsnap_main(int argc, char **argv)
         return 0;
     }
     ds_need_host();
+    ds_vm_confine(&vm);
     if (strcmp(cmd, "repair") && strcmp(cmd, "take") && strcmp(cmd, "restore") && strcmp(cmd, "delete")) die("snapshot: unknown command \"%s\"", cmd);
     if (strcmp(cmd, "repair") && argc < 3) die("snapshot: %s needs a snapshot's name", cmd);
     if (vm.have && vm.t.pending) {   /* an interrupted operation first */

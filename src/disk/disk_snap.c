@@ -82,6 +82,77 @@ int dsnap_same_path(const char *a, const char *b)
     ds_norm(b, y, sizeof y);
     return !strcmp(x, y);
 }
+
+/* ------------------------------------------------------------ confinement (AUD-02, AUD-03) */
+static int ds_prefix_ci(const char *s, const char *pre, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        char a = s[i], b = pre[i];
+        if (cfg_win_paths) {
+            if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+            if (a == '\\') a = '/';
+            if (b == '\\') b = '/';
+        }
+        if (a != b) return 0;
+    }
+    return 1;
+}
+int dsnap_path_inside(const char *folder, const char *path)
+{
+    if (!path[0]) return 0;
+    /* where the platform can tell, the real paths decide (links followed;
+     * an absolute path into the folder is fine) */
+    if (dsnap_host && dsnap_host->canon) {
+        char *full = dsnap_resolve(folder, path);
+        if (!full) return 0;
+        static char rf[4096], rp[4096];
+        int got = dsnap_host->canon(folder && folder[0] ? folder : ".", rf, sizeof rf) && dsnap_host->canon(full, rp, sizeof rp);
+        free(full);
+        if (got) {
+            size_t n = strlen(rf);
+            while (n > 1 && (rf[n - 1] == '/' || rf[n - 1] == '\\')) n--;   /* "/a/" -> "/a"; "/" stays */
+            int root = rf[n - 1] == '/' || rf[n - 1] == '\\';
+            return ds_prefix_ci(rp, rf, n) && (root || rp[n] == '/' || rp[n] == '\\');
+        }
+    }
+    /* else (no such file yet, or no way to tell) the text: relative, no
+     * drive or stream (':'), no ".." part; both kinds of separator count on
+     * every platform (stricter than POSIX needs) */
+    if (path[0] == '/' || path[0] == '\\' || strchr(path, ':')) return 0;
+    for (const char *s = path; *s; ) {
+        size_t n = strcspn(s, "/\\");
+        if (n == 2 && s[0] == '.' && s[1] == '.') return 0;
+        s += n;
+        if (*s) s++;
+    }
+    return 1;
+}
+static char *ds_trusted[32];
+static int ds_ntrusted;
+void dsnap_trust_disk(const char *path)
+{
+    for (int i = 0; i < ds_ntrusted; i++) if (dsnap_same_path(ds_trusted[i], path)) return;
+    if (ds_ntrusted < (int)(sizeof ds_trusted / sizeof ds_trusted[0]) && (ds_trusted[ds_ntrusted] = ds_strdup(path))) ds_ntrusted++;
+}
+int dsnap_image_allowed(const char *folder, const DsImage *im)
+{
+    if (dsnap_path_inside(folder, im->path)) return 1;
+    if (im->parent) return 0;   /* snapshot images are always inside (dsnap_own_name()) */
+    char *p = dsnap_resolve(folder, im->path);
+    int ok = 0;
+    for (int i = 0; p && i < ds_ntrusted && !ok; i++) ok = dsnap_same_path(ds_trusted[i], p);
+    free(p);
+    return ok;
+}
+int dsnap_own_name(const DsImage *im)
+{
+    char u[40], own[64];
+    dsnap_uuid_text(im->uuid, u);
+    snprintf(own, sizeof own, "%s/%s.vdi", DSNAP_DIR, u);
+    return !im->raw && dsnap_same_path(own, im->path);
+}
+
 /* the folder a path is in, without the separator ("" for a bare name) */
 static char *ds_dirname(const char *path)
 {
@@ -288,6 +359,14 @@ static int ds_check(const DsTree *t, char *err, size_t errn)
         const DsImage *im = &t->img[i];
         if (im->parent && !dsnap_image(t, im->parent)) BAD("image %d: its parent %d is not listed", im->id, im->parent);
         if (im->raw && im->parent) BAD("image %d: a raw image cannot have a parent", im->id);
+        /* AUD-02: what vslop writes, nothing else - a snapshot image is its
+         * own Snapshots/{UUID}.vdi, a raw image the base of a disk line */
+        if (im->parent && !dsnap_own_name(im)) BAD("image %d: a snapshot image is %s/{its UUID}.vdi, not %s", im->id, DSNAP_DIR, im->path);
+        if (im->raw) {
+            int on = 0;
+            for (int d = 0; d < t->ndisk && !on; d++) on = dsnap_same_path(im->path, t->disk[d]);
+            if (!on) BAD("image %d: a raw image must be one of the 'disk' lines, not %s", im->id, im->path);
+        }
         if (!ds_root(t, im->id, NULL)) BAD("image %d: its chain loops or is longer than %d images", im->id, DSNAP_MAX_DEPTH);
         for (int k = 0; k < i; k++)
             if (!memcmp(t->img[k].uuid, im->uuid, 16)) BAD("images %d and %d have the same UUID", t->img[k].id, im->id);
@@ -476,17 +555,32 @@ static const DsTree *ds_near_tree(const char *path, char **folder_out)
     if (t) *folder_out = d; else free(d);
     return t;
 }
-char *dsnap_near_image(const char *near_path, const uint8_t uuid[16], DsImage *info)
+char *dsnap_near_image(const char *near_path, const uint8_t child[16], const uint8_t uuid[16], DsImage *info)
 {
     char *folder = NULL;
     const DsTree *t = ds_near_tree(near_path, &folder);
+    const DsImage *c = NULL, *w = NULL;
+    for (int i = 0; t && i < t->nimg && !c; i++) if (!memcmp(t->img[i].uuid, child, 16)) c = &t->img[i];
+    /* AUD-02: the parent the child's header names must be its ancestor in
+     * the list - or, for an image being dropped by an interrupted delete
+     * (its header is the truth until repair), any image the list has */
+    if (c && c->drop) {
+        for (int i = 0; i < t->nimg && !w; i++) if (!memcmp(t->img[i].uuid, uuid, 16)) w = &t->img[i];
+    } else if (c) {
+        int hops = 0;
+        for (const DsImage *a = dsnap_image(t, c->parent); a && !w && hops++ <= DSNAP_MAX_DEPTH; a = dsnap_image(t, a->parent))
+            if (!memcmp(a->uuid, uuid, 16)) w = a;
+    }
     char *r = NULL;
-    for (int i = 0; t && i < t->nimg && !r; i++)
-        if (!memcmp(t->img[i].uuid, uuid, 16)) {
-            *info = t->img[i];
-            info->path = NULL;
-            r = dsnap_resolve(folder, t->img[i].path);
-        }
+    if (w) {
+        if (!dsnap_image_allowed(folder, w))
+            die("%s: %s in %s names its parent image as %s, outside the VM's folder; vslop opens a disk\n"
+                "  outside the folder only when vm.cfg names it. Start the VM with -config vm.cfg, or pass that disk\n"
+                "  itself", near_path, DSNAP_FILE, folder[0] ? folder : ".", w->path);
+        *info = *w;
+        info->path = NULL;
+        r = dsnap_resolve(folder, w->path);
+    }
     free(folder);
     return r;
 }
@@ -548,7 +642,11 @@ void dsnap_cfg_apply(const char *cfg_path, int argc, char **argv)
             continue;
         }
         if (used[d]++) die("%s: the disk %s is named twice", cfg_path, f);
+        dsnap_trust_disk(f);   /* vm.cfg names it: it may be anywhere (AUD-02) */
         const DsImage *im = dsnap_image(&t, t.top[d]);
+        if (!dsnap_image_allowed(folder, im))
+            die("%s: %s names the current image of %s as %s, outside the VM's folder; vslop does not\n"
+                "  open it (SECURITY.md AUD-02)", cfg_path, DSNAP_FILE, t.disk[d], im->path);
         char *top = dsnap_resolve(folder, im->path);
         if (!top) die("out of memory");
         if (!host_path_exists(top))
