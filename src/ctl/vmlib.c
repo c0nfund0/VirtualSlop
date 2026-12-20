@@ -54,11 +54,13 @@ typedef struct {
     int keep_mac;              /* clone --keep-mac */
     const char *linked;        /* clone --linked SNAPSHOT */
     int list;                  /* set --list */
+    int share;                 /* usb attach --share */
     char *pos[8]; int npos;    /* words that are not options */
     char **pass; int npass;    /* start: after "--"; snapshot: after the VM's name */
 } VlCtx;
 
 static const char *const vl_cmds[] = { "list", "show", "start", "stop", "open", "snapshot", "set", "clone", "help" };
+static const char *const vl_cmds[] = { "list", "show", "start", "stop", "open", "snapshot", "usb", "help" };
 
 int vmlib_is_command(const char *word)
 {
@@ -650,6 +652,108 @@ static int vl_snap_live(VlCtx *c, VlVm *v)
     return 0;
 }
 
+/* ------------------------------------------------------------ usb */
+/* "vslop usb NAME [list | attach DEV [--share] | detach DEV]": this
+ * computer's USB devices (usbipd-win's list on Windows, the USB/IP
+ * server's on Linux) and a running VM's attach/detach through its control
+ * pipe - the VM window's Devices > USB menu and the manager's Attach now
+ * for a terminal. DEV is a bus ID or VID:PID. */
+static void vl_usb_missing(void)
+{
+    printf("usbipd-win is not installed: vslop passes this computer's USB devices to VMs through it.\n"
+           "Install it with the Windows Package Manager:\n    " MGR_USBIPD_WINGET "\n"
+           "or by hand: download the .msi from " MGR_USBIPD_URL " (the newest release's Assets),\n"
+           "run it, and run this command again.\n");
+}
+static int vl_is_vidpid(const char *s)
+{
+    char v[5], p[5];
+    return strlen(s) == 9 && s[4] == ':' && mgr_usb_hex4(s, 4, v) && mgr_usb_hex4(s + 5, 4, p);
+}
+static const char *vl_usb_state(const MgrUsbHost *d)
+{
+    return d->attached ? "in use (a USB/IP client)" : d->shared ? "shared" : "not shared";
+}
+/* the plugged-in device DEV names in d[0..n), or -1 with why */
+static int vl_usb_pick(const MgrUsbHost *d, int n, const char *dev, char *err, size_t errn)
+{
+    int vp = vl_is_vidpid(dev), hit = -1, hits = 0;
+    for (int i = 0; i < n; i++) {
+        if (!d[i].busid[0]) continue;
+        if (vp ? (!mgr_ascii_ncmp(d[i].vid, dev, 4) && !mgr_ascii_ncmp(d[i].pid, dev + 5, 4)) : !strcmp(d[i].busid, dev)) { hit = i; hits++; }
+    }
+    if (!hits) { snprintf(err, errn, "no plugged-in USB device %s (vslop usb NAME lists them)", dev); return -1; }
+    if (hits > 1) { snprintf(err, errn, "%d plugged-in USB devices are %s: give the bus ID", hits, dev); return -1; }
+    return hit;
+}
+static int vl_usb(VlCtx *c, VlVm *v)
+{
+    const VmlibHost *h = c->h;
+    const char *op = c->npos >= 2 ? c->pos[1] : "list", *dev = c->npos >= 3 ? c->pos[2] : NULL;
+    int list = !strcmp(op, "list"), att = !strcmp(op, "attach"), det = !strcmp(op, "detach");
+    if ((!list && !att && !det) || (list && dev) || (!list && (!dev || c->npos > 3)) || (c->share && !att)) {
+        fprintf(stderr, "usage: vslop usb NAME [list | attach BUSID|VID:PID [--share] | detach BUSID|VID:PID]\n");
+        return 1;
+    }
+    if (dev && !mgr_usb_busid_ok(dev)) { fprintf(stderr, "vslop usb: \"%s\" is neither a bus ID (1-4) nor VID:PID (0781:5581)\n", dev); return 1; }
+    static MgrUsbHost d[MGR_USBIPD_DEVS];
+    char err[600] = "", busid[MGR_USB_BUSID];
+    int n = -1;
+    if (!(det && !vl_is_vidpid(dev))) {   /* detach by bus ID needs no list */
+        n = h->usb_list ? h->usb_list(3240, d, MGR_USBIPD_DEVS, err, sizeof err) : -1;
+        if (!h->usb_list) snprintf(err, sizeof err, "not supported by this build");
+        if (n == -2) { vl_usb_missing(); return 1; }
+        if (n < 0) { fprintf(stderr, "vslop: cannot list this computer's USB devices: %s\n", err); return 1; }
+    }
+    if (list) {   /* strings: checked IDs, and descriptions cleaned by the parser (mgr_usb_clean) */
+        int shown = 0;
+        for (int i = 0; i < n; i++) {
+            if (!d[i].busid[0]) continue;
+            if (!shown++) printf("%-8s %-10s %-25s %s\n", "BUS ID", "VID:PID", "STATE", "NAME");
+            char id[12];
+            snprintf(id, sizeof id, "%s:%s", d[i].vid, d[i].pid);
+            printf("%-8s %-10s %-25s %s\n", d[i].busid, id, vl_usb_state(&d[i]), d[i].desc);
+        }
+        if (!shown) printf("No USB devices found%s.\n", h->usb_share ? "" : " (the USB/IP server lists only the devices it shares: usbip bind -b BUSID)");
+        printf("\n  vslop usb \"%s\" attach BUSID|VID:PID   plug one into the running VM%s\n"
+               "  vslop usb \"%s\" detach BUSID|VID:PID   give it back to this computer\n", vl_name(v),
+               h->usb_share ? " (--share: share it first;\n                                         Windows asks for administrator rights once per device)" : "", vl_name(v));
+        return 0;
+    }
+    long pid;
+    if (!vl_up(vl_state(h, v, &pid))) { fprintf(stderr, "vslop: \"%s\" is not running (vslop start \"%s\")\n", vl_name(v), vl_name(v)); return 1; }
+    if (n >= 0) {
+        int k = vl_usb_pick(d, n, dev, err, sizeof err);
+        if (k < 0) { fprintf(stderr, "vslop: %s\n", err); return 1; }
+        mgr_copy(busid, sizeof busid, d[k].busid);
+        if (att && d[k].attached) {
+            fprintf(stderr, "vslop: USB device %s is in use by a USB/IP client (another VM, WSL or computer): detach it there first\n", busid);
+            return 1;
+        }
+        if (att && !d[k].shared) {
+            if (!c->share || !h->usb_share) {
+                fprintf(stderr, "vslop: USB device %s is not shared yet. Sharing lends it to VMs; it needs administrator rights once and\n"
+                                "stays until you unshare it. %s\n", busid, h->usb_share ? "Add --share to do it now (Windows asks)." :
+                                "As root: usbip bind -b BUSID.");
+                return 1;
+            }
+            printf("Sharing %s (usbipd bind --busid %s, as administrator: Windows asks)...\n", busid, busid);
+            fflush(stdout);
+            if (h->usb_share(busid, err, sizeof err) != 1) { fprintf(stderr, "vslop: %s\n", err); return 1; }
+        }
+    } else mgr_copy(busid, sizeof busid, dev);
+    char cmd[64], id[MGR_ID_MAX + 1], reply[700];
+    snprintf(cmd, sizeof cmd, "usb %s %s", att ? "attach" : "detach", busid);
+    vl_id(v, id, sizeof id);
+    err[0] = reply[0] = 0;
+    int r = h->ctl ? h->ctl(id, cmd, reply, sizeof reply, err, sizeof err) : -1;
+    if (r < 0) { fprintf(stderr, "vslop: \"%s\" is running without a control pipe (started by an older vslop?): restart it\n", vl_name(v)); return 1; }
+    mgr_usb_clean(r ? reply : err);   /* the VM's answer: another process's text */
+    if (!r) { fprintf(stderr, "vslop: %s\n", err); return 1; }
+    printf("%s\n", reply);
+    return 0;
+}
+
 /* ------------------------------------------------------------ show */
 /* a value with any "token=SECRET" hidden */
 static void vl_hide_token(const char *in, char *out, size_t outn)
@@ -1115,11 +1219,14 @@ static void vl_help(FILE *f, const VmlibHost *h)
         "                               snapshots), a new TPM, SMBIOS UUID and MAC addresses\n"
         "                               (--keep-mac: the same MACs); --linked SNAPSHOT: no copies,\n"
         "                               its disks build on that snapshot of NAME, which then keeps it\n"
+        "  vslop usb NAME [list]        this computer's USB devices%s\n"
+        "  vslop usb NAME attach|detach BUSID|VID:PID%s   plug one into the running VM / take it out\n"
         "NAME is the VM's name (any case) or its folder. The library: --library DIR, else\n"
         "VSLOP_LIBRARY, else vslop-manager's Preferences, else %s.\n"
         "VM options start with a dash: run vslop alone for them.\n",
         h->has_attach ? " (vslop open shows it)" : "", VL_WAIT_STOP_S, VL_SHUTDOWN_S,
         h->open_screen ? "" : " (Windows only)",
+        h->usb_share ? " (usbipd-win)" : " (the USB/IP server's)", h->usb_share ? " [--share]" : "",
         cfg_win_paths ? "%USERPROFILE%\\vslop VMs" : "~/vslop VMs");
 }
 
@@ -1135,6 +1242,7 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
     const char *cmd = argv[1];
     if (!vmlib_is_command(cmd)) {
         fprintf(stderr, "vslop: unknown command \"%s\". Commands: list, show, start, stop, open, snapshot, set, clone (vslop help).\n"
+        fprintf(stderr, "vslop: unknown command \"%s\". Commands: list, show, start, stop, open, snapshot, usb (vslop help).\n"
                         "VM options start with a dash (run vslop alone for them).\n", cmd);
         if (h->is_file(cmd)) fprintf(stderr, "To boot the image %s: vslop -fda %s (a floppy), -hda (a disk) or -cdrom (a CD).\n", cmd, cmd);
         return 1;
@@ -1148,6 +1256,7 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
     static char *pass[256];
     c.pass = pass;
     int snap = !strcmp(cmd, "snapshot"), start = !strcmp(cmd, "start"), set = !strcmp(cmd, "set");
+    int snap = !strcmp(cmd, "snapshot"), start = !strcmp(cmd, "start"), usb = !strcmp(cmd, "usb");
     for (int i = 2; i < argc; i++) {
         char *a = argv[i];
         if (snap && c.npos >= 1) { if (c.npass < 255) c.pass[c.npass++] = a; continue; }   /* snapshot NAME ...: dsnap_main()'s */
@@ -1167,6 +1276,7 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
         else if (vl_opt(a, "-list") && set) c.list = 1;
         else if (vl_opt(a, "-keep-mac") && !strcmp(cmd, "clone")) c.keep_mac = 1;
         else if (vl_opt(a, "-linked") && !strcmp(cmd, "clone") && i + 1 < argc) c.linked = argv[++i];
+        else if (vl_opt(a, "-share") && usb) c.share = 1;
         else if (vl_opt(a, "-timeout") && !strcmp(cmd, "stop") && i + 1 < argc) {
             char *e;
             long t = strtol(argv[++i], &e, 10);
@@ -1194,6 +1304,12 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
     int clone = !strcmp(cmd, "clone");
     if (clone && c.npos != 2) { fprintf(stderr, "usage: vslop clone NAME NEWNAME [--keep-mac] [--linked SNAPSHOT] (vslop help)\n"); return 1; }
     if (c.npos != 1 && !clone) {
+    if (usb && c.npos >= 1) {
+        static VlVm uv;
+        if (!vl_find(&c, c.pos[0], &uv, err, sizeof err)) { fprintf(stderr, "vslop: %s\n", err); return 1; }
+        return vl_usb(&c, &uv);
+    }
+    if (c.npos != 1) {
         if (snap && !c.npos) { fprintf(stderr, "usage: vslop snapshot NAME list|take|restore|delete|repair ...\n"); return 1; }
         fprintf(stderr, "usage: vslop %s NAME (vslop help)\n", cmd);
         return 1;

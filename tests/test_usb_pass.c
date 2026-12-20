@@ -816,6 +816,8 @@ int main(int argc, char **argv)
     for (int i = 0; i < 100; i++) { poll1(); sleep_ms(5); }
     CHECK(usb_pass_attach("1-2", 0x7F000001u, (uint16_t)atoi(argv[1]), msg, sizeof msg), "usb attach 1-2: %s", msg);
     CHECK(!usb_pass_attach("1-2", 0x7F000001u, (uint16_t)atoi(argv[1]), msg, sizeof msg) && strstr(msg, "already"), "attached twice refused: %s", msg);
+    CHECK(usb_pass_has("1-2", 0x7F000001u, (uint16_t)atoi(argv[1])) && !usb_pass_has("1-2", 0x7F000001u, (uint16_t)(atoi(argv[1]) + 1)) &&
+          !usb_pass_has("9-9", 0x7F000001u, (uint16_t)atoi(argv[1])), "usb_pass_has: the VM window's tick (bus ID, server)");
     int plugged = 0;
     for (int i = 0; i < 200 && !plugged; i++) { poll1(); plugged = xhci.portsc[3] & 1; sleep_ms(5); }
     CHECK(plugged, "port 4 has it again");
@@ -825,6 +827,7 @@ int main(int argc, char **argv)
           "detach all");
     for (int i = 0; i < 200 && usb_pass_attached(); i++) { poll1(); sleep_ms(5); }
     CHECK(!usb_pass_attached(), "all detached");
+    CHECK(!usb_pass_has("1-2", 0x7F000001u, (uint16_t)atoi(argv[1])), "usb_pass_has: no tick once detached");
     for (int i = 0; i < 50; i++) { poll1(); sleep_ms(2); }
     CHECK(snap_dev_check(), "snapshots allowed again");
     iso_test((uint16_t)atoi(argv[1]), logf);

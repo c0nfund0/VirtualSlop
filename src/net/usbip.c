@@ -172,7 +172,7 @@ static intptr_t usbip_connect(uint32_t ip, uint16_t port, char *err, size_t errn
     intptr_t s = host_tcp_connect_wait(ip, port, USBIP_CONNECT_MS);
     if (s == -1)
         seterr(err, errn, "no USB/IP server answers on %u.%u.%u.%u:%u (on Windows: install usbipd-win, "
-               "\"winget install usbipd\"; on Linux: start usbipd)",
+               "\"winget install --exact --id dorssel.usbipd-win\"; on Linux: start usbipd)",
                (unsigned)(ip >> 24), (unsigned)(ip >> 16 & 255), (unsigned)(ip >> 8 & 255), (unsigned)(ip & 255), (unsigned)port);
     return s;
 }

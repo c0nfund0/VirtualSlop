@@ -3283,9 +3283,17 @@ static void win_state(VmwState *s)
     s->snapshot = 1;
     s->savestate = cfg_file && drive_writable(0);
     s->recording = host_record_active();
+    s->usb = g_usb && usbh_running();
 }
+/* Devices > USB devices (vmwin_usb_win.h): usbipd-win's server on this computer */
+static int win_usb_here(const char *busid) { return usb_pass_has(busid, 0x7F000001u, USBIP_PORT); }
+static int win_usb_plug(int attach, const char *busid, char *msg, size_t n)
+{
+    return attach ? usb_pass_attach(busid, 0x7F000001u, USBIP_PORT, msg, n) : usb_pass_detach(busid, msg, n);
+}
+static void win_usb_note(HWND h, const char *m) { win_note("%s", m); win_title(h); }
 static wchar_t win_about_text[900];
-static const VmwOps vmw_ops = { win_cmd, win_state, win_about_text };
+static const VmwOps vmw_ops = { win_cmd, win_state, win_about_text, win_usb_here, win_usb_plug, win_usb_note };
 static void win_about_init(void)
 {
     _snwprintf(win_about_text, 899,
@@ -3784,6 +3792,8 @@ static void devices_setup(void)
         }
     }
     host_record_sandbox(ctl_cfg.on);   /* the control port's screenshot/record */
+    if (g_usb && !g_headless && !(g_serial && !vm_opts.bios) && !usbh_start())   /* the window's USB menu: usbipd-win (usb_helper_win.h) */
+        vlog(LOG_WARN, "the USB helper did not start: Devices > USB devices is not available (the control port's usb commands are)");
     host_sandbox_apply();   /* the process sandbox (always on): before the first partition (machine_reset()) is made */
     host_record_begin();    /* -record FILE */
 }
@@ -3889,6 +3899,7 @@ int main(int argc, char **argv)
         return vlw_main(argc, argv, &core);
     }
     if (argc > 1 && !strcmp(argv[1], "-check-args")) return opts_check(argc - 1, argv + 1, &win_plat);   /* vslop-manager's import */
+    if (argc == 2 && !strcmp(argv[1], "-usb-helper")) return usbh_main();   /* the VM window's USB helper (usb_helper_win.h) */
     int r = svc_dispatch(argc, argv, vslop_main);   /* -service NAME: the SCM runs vslop_main() */
     return r >= 0 ? r : vslop_main(argc, argv);
 }

@@ -1599,7 +1599,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 if (pg == PG_USB && !g_usbh_read) ui_usb_refresh(d);   /* usbipd runs only when the page is looked at */
             }
             return TRUE;
-        case IDC_USB_REFRESH: case IDC_USB_REMOVE: case IDC_USB_ADD: case IDC_USB_BIND: case IDC_USB_ATTACH: case IDC_USB_DETACH:
+        case IDC_USB_REFRESH: case IDC_USB_REMOVE: case IDC_USB_ADD: case IDC_USB_BIND: case IDC_USB_ATTACH: case IDC_USB_DETACH: case IDC_USB_INSTALL: case IDC_USB_MANUAL:
             ui_usb_command(d, LOWORD(w));
             return TRUE;
         case IDC_FIRMWARE: if (HIWORD(w) == CBN_SELCHANGE) settings_enable(d); return TRUE;
@@ -3490,7 +3490,7 @@ static int selftest(const wchar_t *libarg)
         SetEnvironmentVariableW(L"ProgramFiles", cwdd);   /* no usbipd-win folder in it */
         SetEnvironmentVariableW(L"PATH", L";.;cwd-test;..\\cwd-test;\"\"");
         usbipd_exe_override = NULL;
-        ST(!usbipd_find(found, WPATH) && usbipd_state(hd, MGR_USBIPD_DEVS, &missing, err, sizeof err) < 0 && missing && strstr(err, "winget install usbipd"),
+        ST(!usbipd_find(found, WPATH) && usbipd_state(hd, MGR_USBIPD_DEVS, &missing, err, sizeof err) < 0 && missing && strstr(err, "winget install --exact --id dorssel.usbipd-win"),
            "usbipd.exe in the current folder and relative PATH entries is not used: %s", err);
         wchar_t np[WPATH * 2];
         _snwprintf(np, WPATH * 2 - 1, L"C:\\nonexistent;\"%ls\"", sdir);
@@ -3839,10 +3839,33 @@ static int selftest(const wchar_t *libarg)
             usbipd_exe_override = L"C:\\nonexistent\\usbipd.exe";
             ui_usb_refresh(sd);
             get_text8(sd, IDC_USB_INFO, info, sizeof info);
-            ST(g_usbh_read < 0 && strstr(info, "winget install usbipd") && ListView_GetItemCount(hl) == 0, "USB page without usbipd-win: %s", info);
+            ST(g_usbh_read < 0 && strstr(info, "winget install --exact --id dorssel.usbipd-win") && ListView_GetItemCount(hl) == 0 &&
+               IsWindowEnabled(GetDlgItem(sd, IDC_USB_INSTALL)), "USB page without usbipd-win: %s", info);
             join_w(p, lib, L"settings-10-usb-missing.bmp"); ST(save_bmp(sd, p), "USB page picture, no usbipd-win");
+            /* Install usbipd-win: winget (the stand-in) in a console of its own; no winget: the releases page */
+            wchar_t wg[WPATH];
+            wcscpy(wg, g_st_usbipd);
+            if ((sl = wcsrchr(wg, L'\\'))) wcscpy(sl + 1, L"winget.exe");
+            DeleteFileW(slog);
+            usbipd_winget_override = wg;
+            usbipd_url_test = 1; usbipd_url_count = 0;
+            ui_usb_command(sd, IDC_USB_INSTALL);
+            bl = NULL;
+            for (int t = 0; t < 50 && !(bl = read_file_w(slog, 4096, &bn)); t++) Sleep(100);
+            ST(bl && strstr(bl, "winget install --exact --id dorssel.usbipd-win\r\n") && !usbipd_url_count,
+               "Install usbipd-win ran winget: %s", bl ? bl : "(no log)");
+            free(bl);
+            usbipd_winget_override = L"C:\\nonexistent\\winget.exe";
+            ui_usb_command(sd, IDC_USB_INSTALL);
+            ST(usbipd_url_count == 1 && strstr(g_st_last_ask, MGR_USBIPD_URL) && strstr(g_st_last_ask, ".msi"),
+               "Install usbipd-win without winget opens the releases page: %s", g_st_last_ask);
+            ui_usb_command(sd, IDC_USB_MANUAL);
+            ST(usbipd_url_count == 2 && strstr(g_st_last_ask, "Check again"), "Manual install: the page and the steps: %s", g_st_last_ask);
+            usbipd_winget_override = NULL;
+            usbipd_url_test = 0;
             usbipd_exe_override = g_st_usbipd;
-            ui_usb_refresh(sd);
+            ui_usb_refresh(sd);   /* Check again: the list is back without a restart */
+            ST(g_usbh_read == 1 && g_nusbh == 4 && !IsWindowEnabled(GetDlgItem(sd, IDC_USB_INSTALL)), "USB page: Check again after the install");
         }
         /* a picture of every page */
         mkdirs_w(lib);

@@ -1556,6 +1556,52 @@ NAME` look up its current bus ID and pass `-usbdev`
   VM's own process): cleaned by `mgr_usb_clean()` before it is shown.
 - The USB/IP server and the device itself stay covered by "Host USB devices
   over USB/IP" above.
+- **Installing usbipd-win** (0.4: the USB page, the VM window, `vslop
+  usb`): vslop never downloads or runs an installer. "Install usbipd-win"
+  starts winget.exe (absolute PATH entries, then
+  `%LOCALAPPDATA%\Microsoft\WindowsApps`; never the current folder) with
+  the fixed arguments `install --exact --id dorssel.usbipd-win` in a
+  console of its own, after the user confirms a message that shows the
+  command; winget checks the package and Windows asks for elevation. The
+  other way opens one fixed URL (the project's releases page).
+- **The VM window's USB helper** (0.4, `src/usb_helper_win.h`):
+  `vslop.exe -usb-helper`, started by a VM with a window and a USB
+  controller before its process sandbox applies, outside the sandbox's
+  job, so that the window's Devices > USB devices menu can run usbipd-win
+  (the sandboxed VM process cannot start programs). Attacker: a guest that
+  has taken over the VM process talks to it. What it can ask for is four
+  fixed requests - `state` (read the list), `bind BUSID`, `install`,
+  `url` (the fixed releases page only) - and no program, path or argument
+  of its own. **The sandboxed process does not decide that a bind or an
+  install happens:** the helper asks the user in its own message box
+  before either (No is the default button), naming the device by the
+  helper's own `usbipd state` reading (description cleaned, VID:PID, bus
+  ID), never by text the VM process sent; a bus ID that reading does not
+  show plugged in is refused unasked, an already shared one is answered
+  "ok" with nothing run; No means nothing runs. Then Windows' elevation
+  prompt (bind) or winget's console and prompts (install) follow. The
+  helper takes one request at a time; requests that were already waiting
+  in its pipe when a question or bind ended are refused unread ("busy"),
+  so a queue cannot pop up one box after another; and at most 5 of bind,
+  install and url a minute, the rest refused unasked. The question's
+  answer is replaced only in the test program (`USBH_TEST`, defined by
+  `tests/test_vmwin_win.c` alone; vslop.exe always shows the box). The
+  helper inherits only its two pipes (a handle list, or it is
+  not started), has no window, reads requests of at most 80 bytes (a
+  longer one is refused) and ends when the VM process closes its stdin.
+  The other way, the helper's replies are untrusted to the window: a
+  length of at most `USBH_REPLY` read within a time limit (else the helper
+  is ended), each device line's bus ID, VID and PID checked, its name
+  cleaned again (`mgr_usb_clean()`), as are messages. Labels double `&`
+  (no menu accelerators from a device's name). Owner's decision asked:
+  the helper is the one process a VM starts that runs outside the
+  sandbox (docs/USB_PASSTHROUGH.md "The VM window's USB menu"). What is
+  left for a hostile VM process: at most five questions a minute that the
+  user must answer Yes to, each followed by Windows' or winget's own
+  prompt, and the releases page opened at most five times a minute.
+- **`vslop usb NAME attach|detach DEV`**: DEV must pass
+  `mgr_usb_busid_ok()` before it reaches the control pipe's command; the
+  VM's answer is cleaned before it is printed.
 Tests: `tests/test_manager.sh` (the vm.cfg lines with 38 hostile forms;
 the usbipd output: real-looking, 25 malformed forms, nesting, size and
 count limits, 20000 random corruptions; the lookup's refusals; under
@@ -1564,7 +1610,14 @@ garbage answer each refused, usbipd.exe in the current folder and on
 relative PATH entries not used; the page's bind ran with exactly those
 parameters; an escape in the VM's answer not shown), `tests/test_vmlib.sh` (Linux: a
 usb-device line found in `tests/usbip_fake.py`'s list and imported; Wine:
-the stand-in found on PATH), fuzz target `usbipd`.
+the stand-in found on PATH; `vslop usb` refusing a bad DEV, the answer
+cleaned; the real `vslop.exe -usb-helper` refusing a bad bus ID and an
+unknown request), `tests/test_vmwin.sh` (the USB menu under Wine with the
+test as the helper: hostile helper replies left out or cleaned, names and
+notes cleaned, '&' doubled; the helper's question: No runs neither bind
+nor winget, the device named from the helper's own reading, a bus ID it
+does not see refused unasked; the rate limit; requests waiting during a
+pending one refused), fuzz target `usbipd`.
 
 ## VM operations: vslop set, clone, save state, disk resize (0.4, 2026-12-20)
 
@@ -2919,6 +2972,7 @@ fixed, with a regression test that fails on the old code; all are fixed for
 | Item | Severity | Owner | Target | State |
 |---|---|---|---|---|
 | AUD-06: Windows release binaries are not Authenticode-signed | Medium | owner (SignPath application) | 0.2.1 or 0.3 | open; until then the release notes and docs/audit.html tell users to check SHA256SUMS and `gh attestation verify` |
+| USB helper (`vslop.exe -usb-helper`) runs outside the VM's process sandbox, for the window's USB menu ("Host USB devices in vslop-manager"). Design: four fixed requests; bind and install happen only after the helper's own Yes/No box (the device named from its own `usbipd state`, not from the VM process); one request pending at a time, others waiting refused; at most 5 bind/install/url a minute; `url` = the fixed releases page | Low | owner (decision: accept, or drop the menu's usbipd parts) | 0.4 | open; tested under Wine (tests/test_vmwin.sh), never run on WHP |
 
 | IPv6 `restrict=internet`: a LAN that is routed (a site prefix beyond this host's own /64s, not a ULA) is reached as "internet" | Low | feature agent | 0.5 | open; ULAs, this host's /64s and every special range are refused; a list of extra LAN prefixes (`lan6=`) would close it |
 

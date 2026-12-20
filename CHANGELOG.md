@@ -170,6 +170,27 @@ moves those lines under a new version heading (docs/RELEASING.md).
   a vm.cfg from someone else could make vslop empty and overwrite any file
   of the user's (SEC-014). `-audio wav:FILE` on the command line is
   unchanged; vslop-manager's import writes the file's name only.
+- The VM window's **Devices > USB devices** (Windows): this computer's USB
+  devices from usbipd-win, a tick on those in this VM; a click attaches or
+  detaches one. A device not shared yet says "(share and attach)": vslop
+  asks once, runs `usbipd bind --busid ID` as administrator (Windows asks
+  too) and attaches it. Devices another VM or computer has are greyed with
+  the reason. The result shows in the title bar, a failure in a message
+  box. The menu works through a small helper process (`vslop.exe
+  -usb-helper`, started with the VM before its sandbox), since the
+  sandboxed VM cannot start programs.
+- `vslop usb NAME [list | attach DEV [--share] | detach DEV]`: the same
+  from a terminal (DEV a bus ID or VID:PID).
+- Without usbipd-win, the VM window, the manager's USB page and `vslop
+  usb` say so and offer **Install usbipd-win** (`winget install --exact
+  --id dorssel.usbipd-win` in a console window of its own, after asking),
+  **Manual install** (the releases page, with the steps) and **Check
+  again** (no restart needed). vslop never downloads or runs an installer
+  itself.
+
+### Fixed
+- The docs named usbipd-win's licence as MIT; it is GPL-3.0. The install
+  command is now `winget install --exact --id dorssel.usbipd-win`.
 
 ## [0.3.0] - 2026-12-20
 

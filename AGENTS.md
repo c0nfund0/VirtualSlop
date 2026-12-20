@@ -181,6 +181,7 @@ SECURITY.md. Update the row and its STATE.md entry together.
 | Host USB devices over USB/IP (`-usbdev`, `usb attach/detach`), isochronous IN (webcams, 2026-12-19) | `test_usb_pass.sh` (fake server, hostile servers, hostile isochronous replies and their races, a fake UVC camera through Isoch TDs), `test_usb_pass_linux.sh` (Alpine reads/writes two fake disks), `test_usb_isoch_linux.sh` (two fake UVC cameras captured at once under uvcvideo, Ubuntu kernel) | owner 2026-12-19 (proof-of-concept build of the same code): two UVC cameras via usbipd-win in Ubuntu 24.04, 600 frames each at 1280x1024 MJPEG 10 fps, none missing | sticks and serial adapters via usbipd-win; a Windows guest; isochronous OUT (not implemented); the manager's USB page |
 | USB devices in the manager (vm.cfg `usb-device` by VID:PID, Settings > USB devices, Share = `usbipd bind` elevated, Attach/Detach now; `vslop start NAME`) | `test_manager.sh` (parser on hostile input, `--selftest` under Wine with a stand-in usbipd.exe), `test_vmlib.sh` (KVM: found in `usbip_fake.py`'s list), fuzz `usbipd` | - | all of it: usbipd-win, the elevation prompt, real devices |
 | virtio-rng (`-rng`, on by default since 0.4; `-rng off`) | `test_virtio_rng.sh` (unit, rate limit, failing source, hostile rings), fuzz `virtio_rng`, `test_virtio_rng_linux.sh` (Alpine virtio_rng: `/dev/hwrng`, 3 MB in 3 s) | - | all of it; viorng in a Windows guest; a 0.3 snapshot loaded on WHP |
+| USB devices from the VM window (Devices > USB devices: attach/detach, share and attach, install usbipd-win; the USB helper `vslop.exe -usb-helper`), `vslop usb NAME`, the manager's Install/Manual install/Check again (0.4) | `test_vmwin.sh` (items; Wine: the menu with the test as the helper and stand-in usbipd/winget), `test_vmlib.sh` (`vslop usb`; real `-usb-helper` under Wine), `test_manager.sh`, `test_usb_pass.sh` | - | all of it: the helper under the job object, elevation, winget, a real device; Linux has no menu (control port, `vslop usb`) |
 | virtio-input, `-profile secure` | Alpine evdev; secure profile with OVMF | - | all of it; vioinput in a Windows guest |
 | TPM 2.0 + PPI (default with `-bios` + `-hda`: DISK.tpm; `-tpm none`) | unit, Linux `tpm_crb`/`tpm_ppi`, measured boot; the default file (`test_defaults_linux.sh`) | Windows 11: setup check, `Get-Tpm` ready, PPI 1.3 | tpm.msc "Clear TPM"; the default TPM file on WHP; the state file written once a second (SEC-013) |
 | Shared folders (virtio-fs) | unit + escape suite; `test_virtiofs_linux.sh` written | Linux virtiofs; Windows viofs + WinFsp | `,reserve=` and the descriptor budget (WP-J) |
@@ -426,8 +427,12 @@ How the build and tests compile these: docs/CODING.md 1.3a.
   `make test`; `tests/whp_smoke.py` the WHP runner's boot check
 - `src/manager_usb.h` (the `usbipd state` parser, `mgr_usb_resolve()`:
   a usb-device line's bus ID), `src/usbipd_win.h` (runs usbipd.exe:
-  search, no shell, timeout, size), `src/manager_usb_win.h` (Settings >
+  search, no shell, timeout, size; bind as administrator, winget install,
+  the releases page), `src/manager_usb_win.h` (Settings >
   USB devices) - host USB devices chosen in the manager;
+  `src/usb_helper_win.h` (`vslop.exe -usb-helper`: usbipd-win for the
+  sandboxed VM window), `src/ui_usbmenu.h` + `src/vmwin_usb_win.h` (the VM
+  window's Devices > USB devices), tested by `tests/test_vmwin.sh`;
   `tests/test_usbipd_stub.c` (a stand-in usbipd.exe), fuzz target
   `usbipd`
 - `src/dev/usb_pass.c`, `src/net/usbip.c` - host USB devices over USB/IP

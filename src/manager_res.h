@@ -138,6 +138,8 @@
 #define IDC_USB_BIND    1282
 #define IDC_USB_REFRESH 1283
 #define IDC_USB_INFO    1284
+#define IDC_USB_INSTALL 1285   /* winget install --exact --id dorssel.usbipd-win (or the releases page) */
+#define IDC_USB_MANUAL  1286   /* the releases page and the steps */
 #define IDC_SET_NOTE    2990   /* "Changes take effect at the next start." on every page */
 /* labels of the settings pages: 3000 + 100 * page + n (the page they belong to) */
 #define IDC_PAGE_LABEL  3000

@@ -400,8 +400,10 @@ static int vlw_usb_list(int port, struct MgrUsbHost *out, int max, char *err, si
 {
     int missing;
     (void)port;
-    return usbipd_state(out, max, &missing, err, errn);
+    int n = usbipd_state(out, max, &missing, err, errn);
+    return n < 0 && missing ? -2 : n;
 }
+static int vlw_usb_share(const char *busid, char *err, size_t errn) { return usbipd_bind_admin(NULL, busid, err, errn); }
 
 static UINT vlw_old_cp;
 static void vlw_restore_cp(void) { if (vlw_old_cp) SetConsoleOutputCP(vlw_old_cp); }
@@ -450,6 +452,7 @@ static int vlw_main(int argc, char **argv, const VmlibHost *core)
     if (vlw_old_cp && SetConsoleOutputCP(CP_UTF8)) atexit(vlw_restore_cp);
     else vlw_old_cp = 0;
     VmlibHost h = vlw_host(core);
+    h.usb_share = vlw_usb_share;
     return vmlib_main(argc, argv, &h);
 }
 #endif /* VSLOP_VMLIB_WIN_H */

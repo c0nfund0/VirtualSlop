@@ -739,6 +739,7 @@ static const struct { int id, page; } ui_page_of[] = {
     { IDC_CTL_NEW, PG_REMOTE },
     { IDC_USBLIST, PG_USB }, { IDC_USB_REMOVE, PG_USB }, { IDC_USB_ATTACH, PG_USB }, { IDC_USB_DETACH, PG_USB }, { IDC_USBHOST, PG_USB },
     { IDC_USB_ADD, PG_USB }, { IDC_USB_BIND, PG_USB }, { IDC_USB_REFRESH, PG_USB }, { IDC_USB_INFO, PG_USB },
+    { IDC_USB_INSTALL, PG_USB }, { IDC_USB_MANUAL, PG_USB },
 };
 /* the page a control is on; -1: on every page */
 static int ui_page_for(int id)

@@ -117,8 +117,10 @@ The menu bar:
   close dialog).
 - **Input**: Send Ctrl+Alt+Del, Type the clipboard's text, the typing
   layout (US or Finnish/Swedish, as `-kbd`), Release the mouse.
-- **Devices**: Send files to the guest..., Open received files (both need
-  `-agent`, the guest agent).
+- **Devices**: USB devices (this computer's USB devices: tick = in this
+  VM, click to attach or detach; "USB devices from the host" below), Send
+  files to the guest..., Open received files (both need `-agent`, the
+  guest agent).
 - **View**: Full screen, Fit the window to the guest screen, Save a
   screenshot, Start recording / Stop recording ("Screenshots and
   recording").
@@ -356,6 +358,9 @@ command; options for a VM still start with a dash.
     vslop set debian --list          every key with its value now
     vslop clone debian "debian 2"    a copy of the VM (powered off)
     vslop stop debian --save         save its running state; start resumes it
+    vslop usb debian                 this computer's USB devices ("USB devices from the host")
+    vslop usb debian attach 0781:5581 [--share]   plug one into the running VM
+    vslop usb debian detach 0781:5581
     vslop help
 
 **NAME** is the VM's name as the manager shows it, in any letter case, or
@@ -462,6 +467,9 @@ why).
 
 Linux: `list`, `show`, `start`, `stop`, `snapshot` and `set` work the same
 (`start` without `-attach`: the Linux build has none; the VM's window is
+Linux: `list`, `show`, `start`, `stop`, `snapshot` and `usb` work the same
+(`usb` lists the USB/IP server's shared devices and has no `--share`;
+`start` without `-attach`: the Linux build has none; the VM's window is
 SDL's unless `--headless`); `open` is Windows only (use a window, or
 `vnc =`). A bare image name as the first argument (`vslop disk.img`, the
 old floppy shortcut) is now an unknown command: use `-fda disk.img`.
@@ -845,18 +853,63 @@ hardware itself: a USB/IP server shares the device, and vslop imports it
 and plugs it into the guest's USB 3 controller. How it works and its
 limits: docs/USB_PASSTHROUGH.md.
 
-**Windows: usbipd-win** (free, MIT licence, its own signed driver; the same
-program WSL uses for USB):
+**Windows: usbipd-win** (free, GPL-3.0 like vslop, its own signed
+driver; the same program WSL uses for USB). vslop says when it is missing
+and offers to install it (the VM window's Devices > USB devices, the
+manager's USB page, `vslop usb`); by hand:
 
-    winget install usbipd
+    winget install --exact --id dorssel.usbipd-win
 
-Then, in a terminal, list the devices and share the one you want. Sharing
-("binding") needs an administrator terminal, **once per device**; it stays
-shared across reboots. Windows keeps using the device until a client
-(vslop) attaches it, and gets it back when vslop detaches it or exits.
+or download the `.msi` from https://github.com/dorssel/usbipd-win/releases
+(the newest release's Assets) and run it. vslop never downloads or runs
+an installer itself: "Install usbipd-win" opens a console window in which
+winget does it, with its own questions and Windows' elevation prompt.
+
+**Sharing, for VirtualBox users.** VirtualBox installs its own USB capture
+driver and takes a device straight from Windows. vslop has no driver of
+its own: usbipd-win holds the device and lends it to vslop over USB/IP (a
+local network connection). usbipd-win lends only devices that were
+**shared** ("bound") with it, and sharing needs administrator rights,
+**once per device**: it stays shared across reboots until you unshare it
+(`usbipd unbind --busid ID`). Windows keeps using a shared device until a
+VM attaches it, and gets it back when the VM detaches it or stops. In
+vslop the sharing is one click: a device not shared yet says "(share and
+attach)" in the VM window's menu; vslop asks once, Windows asks for
+administrator rights, then the device is attached. By hand, in a terminal:
 
     usbipd list
     usbipd bind --busid 1-4          (as administrator, once)
+
+Instead of sharing each device, usbipd-win 4.2 and later can be told once
+(as administrator) that devices of a kind may be shared on demand:
+`usbipd policy add --effect Allow --operation AutoBind --hardware-id
+0781:5581`. A device a policy allows is shared by usbipd-win itself the
+moment a client attaches it (and stays shared). vslop does not set
+policies; docs/USB_PASSTHROUGH.md "Policies" has the details.
+
+**In the VM window** (Windows): Right Ctrl, then Devices > USB devices
+lists this computer's plugged-in USB devices as usbipd-win sees them,
+each with its vendor and product ID and bus ID. A tick: it is in this VM
+(click: detach, back to Windows). A click on another one attaches it; one
+not shared yet says "(share and attach)" (above); a device another VM,
+WSL or computer has is greyed with that reason. The title says what
+happened ("attached 1-4 ..."), a message box why it did not. Without
+usbipd-win the menu says so and offers "Install usbipd-win...",
+"Manual install (download page)..." and "Check again"; the list is read
+each time the menu opens, so nothing needs a restart after the install.
+(The window runs in the process sandbox, which cannot start programs:
+a small helper, a second `vslop.exe` without a window, is started with it
+and runs usbipd-win for the menu. It ends with the VM.)
+
+**From a terminal** (`vslop usb`, on a VM of the manager's library):
+
+    vslop usb debian                       this computer's USB devices: bus ID, VID:PID,
+                                           shared / not shared / in use, name
+    vslop usb debian attach 0781:5581      plug it into the running VM (or by bus ID: 1-4)
+    vslop usb debian attach 1-7 --share    share it first (Windows asks), then attach
+    vslop usb debian detach 1-4            back to this computer
+
+Without usbipd-win it prints the winget command and the download page.
 
 **Linux** (as root): `modprobe usbip-host; usbipd -D; usbip list -l;
 usbip bind -b 1-4`.
@@ -884,14 +937,18 @@ another bus ID) and passes `-usbdev usbip:127.0.0.1:3240,busid=ID`; a
 device not plugged in, not shared, in use or matching twice (two
 identical devices without a serial) is left out with a note, and the VM
 starts without it. "Attach now" / "Detach now" on the page do `usb
-attach` / `usb detach` on a running VM. A VM installed as a Windows
+attach` / `usb detach` on a running VM. Without usbipd-win the page says
+so and offers "Install usbipd-win" (winget), "Manual install..." (the
+download page and the steps) and "Check again". A VM installed as a Windows
 service gets only its `usbdev` lines; `vslop -config vm.cfg` alone
 ignores `usb-device` lines.
 
 **Linux, `vslop start NAME`:** with the kernel's `usbipd` running (`modprobe
 usbip-host; usbipd -D; usbip bind -b 1-4`), the usb-device lines are
 found in its device list on 127.0.0.1 (port 3240, or `server=` in the
-line) by VID:PID and serial. There is no window for it on Linux.
+line) by VID:PID and serial. The SDL window has no menus: on Linux use
+`vslop usb NAME` (it lists what the server shares; sharing is `usbip
+bind` as root) or the control port.
 
 At run time, on the control port: `usb` (what is attached, with transfer
 counts), `usb list [HOST[:PORT]]` (what the server shares: bus ID,

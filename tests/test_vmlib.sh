@@ -3,6 +3,8 @@
 # covers: src/ctl/control.c src/disk/disk_copy.c src/disk/disk_copy.h src/ctl/vmlib.c src/ctl/vmlib.h src/vmlib_posix.h src/vmlib_win.h src/manager_core.h src/manager_usb.h src/usbipd_win.h tests/test_mgr_child.c tests/usbip_fake.py
 # "vslop list|show|start|stop|open|snapshot|set|clone" (src/ctl/vmlib.c,
 # clone's files: src/disk/disk_copy.c):
+# covers: src/ctl/vmlib.c src/ctl/vmlib.h src/vmlib_posix.h src/vmlib_win.h src/manager_core.h src/manager_usb.h src/usbipd_win.h src/usb_helper_win.h tests/test_mgr_child.c tests/usbip_fake.py
+# "vslop list|show|start|stop|open|snapshot|usb" (src/ctl/vmlib.c):
 #  1. tests/test_vmlib.c with ASan+UBSan: the library's location, name
 #     matching, start's command line against the manager's mgr_run_args(),
 #     list (text, JSON), show, the errors;
@@ -208,6 +210,7 @@ if [ "$VMLIB_WINE" != 0 ] && command -v wine >/dev/null && command -v x86_64-w64
     truncate -s 4M "$W/lib/Clone Me/r.img"
     head -c 1048576 /dev/urandom | dd of="$W/lib/Clone Me/r.img" bs=1M seek=1 conv=notrunc status=none
     printf 'format = 2\nname = Clone Me\nm = 16\nhda = r.img\nshare = s=sub\n' >"$W/lib/Clone Me/vm.cfg"
+    printf 'state\nbind 1;x\nfrob\n' >$W/helper-req.txt   # vslop.exe -usb-helper, the VM window's USB helper (src/usb_helper_win.h)
     cat >$W/t.bat <<'EOF'
 @echo off
 set S=bin\test_mgr_child.exe
@@ -249,12 +252,23 @@ bin\vslop.exe set "Test VM" --library lib rtc=sometimes
 echo rc=%ERRORLEVEL%
 echo == clone
 bin\vslop.exe clone "clone me" "Clone Two" --library lib
+echo == usbmissing
+bin\vslop.exe usb "Test VM" --library lib
 echo rc=%ERRORLEVEL%
 echo == start2
 set PATH=%CD%\usbtool;%PATH%
 echo usb-device = 0781:5581>>"lib\Test VM\vm.cfg"
 echo usb-device = dead:beef>>"lib\Test VM\vm.cfg"
 bin\vslop.exe start "Test VM" --library lib --vslop %S%
+echo == usb
+bin\vslop.exe -usb-helper <helper-req.txt >helper-out.bin
+bin\vslop.exe usb "Test VM" --library lib
+bin\vslop.exe usb "Test VM" --library lib attach 0781:5581
+echo rc=%ERRORLEVEL%
+bin\vslop.exe usb "Test VM" --library lib attach 1-7 --share
+echo rc=%ERRORLEVEL%
+bin\vslop.exe usb "Test VM" --library lib detach 1-4
+echo rc=%ERRORLEVEL%
 echo == force
 bin\vslop.exe stop "Test VM" --library lib --force
 echo rc=%ERRORLEVEL%
@@ -297,6 +311,19 @@ EOF
     tr -d '\r' <"$W/lib/Test VM/console.log" | grep -q '=usbip:127.0.0.1:3240,busid=1-4$' || { cat "$W/lib/Test VM/console.log"; fail "Wine: start's -usbdev from usbipd state"; }
     sec start2 | grep -q "note: USB device dead:beef is not plugged in" || { cat $B/wine.txt; fail "Wine: start's note on a USB device left out"; }
     msg="$msg; Wine: vslop.exe set (vslop.exe's checks), clone (a disk copied, paths made absolute), show (Guest IP through the pipe, $(sec pipe | sed -n 's/^tries=//p') tries)/start/list/snapshot take (control pipe)/stop/stop --force with a stand-in VM, the disk check, usage from a console, usb-device lines through a stand-in usbipd.exe on PATH"
+    # vslop usb: without usbipd-win the install text; with the stand-in the list, attach, share-and-attach, detach on the control pipe
+    sec usbmissing | grep -q "winget install --exact --id dorssel.usbipd-win" && sec usbmissing | grep -q "^rc=1" ||
+        { cat $B/wine.txt; fail "Wine: vslop usb without usbipd-win"; }
+    sec usb | grep -q "^1-7 .*10c4:ea60 .*not shared .*CP210x" && sec usb | grep -q "^attached 1-4 as USB port 5" &&
+        sec usb | grep -q "^Sharing 1-7" && [ "$(sec usb | grep -c '^rc=0')" = 3 ] || { cat $B/wine.txt; fail "Wine: vslop usb list/attach/--share/detach"; }
+    tr -d '\0\a\020\023\027' <$W/helper-out.bin | grep -a -q 'dev 1-4 0781 5581 1 0 USB Mass Storage Device' &&
+        grep -a -q 'err not a bus ID' $W/helper-out.bin && grep -a -q 'err unknown request' $W/helper-out.bin ||
+        { od -c $W/helper-out.bin | head -20; fail "Wine: vslop.exe -usb-helper's answers"; }
+    tr -d '\r' <$W/usbtool/usbipd-stub.log | grep -q '^bind 1-7$' || fail "Wine: vslop usb attach --share ran usbipd bind --busid 1-7"
+    for want in 'usb attach 1-4' 'usb attach 1-7' 'usb detach 1-4'; do
+        tr -d '\r' <"$W/lib/Test VM/console.log" | grep -q "^control: $want\$" || { cat "$W/lib/Test VM/console.log"; fail "Wine: the VM got $want"; }
+    done
+    msg="$msg; Wine: vslop.exe show/start/list/snapshot take (control pipe)/stop/stop --force with a stand-in VM, the disk check, usage from a console, usb-device lines through a stand-in usbipd.exe on PATH, vslop usb list/attach (--share)/detach and its install text, vslop.exe -usb-helper"
 else
     msg="$msg; Wine part skipped (no wine, MinGW or build/vslop.exe, or Wine does not start)"
 fi

@@ -86,9 +86,10 @@ typedef struct VmlibHost {
     int (*snapshot)(int argc, char **argv);
     void (*sleep_ms)(int ms);
     /* the host's USB devices a USB/IP server on 127.0.0.1:port shares,
-     * for vm.cfg's usb-device lines (manager_usb.h): Windows "usbipd
-     * state", Linux the server's device list. Count, or -1 and why. NULL:
-     * usb-device lines are left out */
+     * for vm.cfg's usb-device lines (manager_usb.h) and "vslop usb":
+     * Windows "usbipd state", Linux the server's device list. Count, or -1
+     * and why, or -2: usbipd-win is not installed. NULL: usb-device lines
+     * are left out */
     int (*usb_list)(int port, struct MgrUsbHost *out, int max, char *err, size_t errn);
     /* vslop set: vslop's own check of the options argv[1..argc)
      * (opts_check_words(), core/options.h): 1 = taken, else 0 and why.
@@ -110,6 +111,17 @@ typedef struct VmlibHost {
 /* ms the answer to cmd may take: a snapshot writes or reads the guest's
  * RAM (gigabytes) and switches its disks */
 #define VMLIB_CTL_WAIT_MS(cmd) (strncmp((cmd), "snapshot ", 9) && strcmp((cmd), "savestate") ? 5000 : 900000)
+    /* share (bind) a device for USB/IP clients, as administrator (Windows:
+     * usbipd_bind_admin(), Windows asks): 1 = done, 0 = failed (err), -1 =
+     * the user said no. NULL where vslop cannot (Linux: the server's owner
+     * binds) */
+    int (*usb_share)(const char *busid, char *err, size_t errn);
+} VmlibHost;
+
+/* ms the answer to cmd may take: a snapshot writes or reads the guest's
+ * RAM (gigabytes) and switches its disks; a USB import waits for the
+ * USB/IP server (the manager's Attach now waits as long) */
+#define VMLIB_CTL_WAIT_MS(cmd) (!strncmp((cmd), "snapshot ", 9) ? 900000 : !strncmp((cmd), "usb ", 4) ? 15000 : 5000)
 
 /* 1 = word is one of the commands (list, show, start, stop, open,
  * snapshot, set, clone, help) */

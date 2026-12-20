@@ -189,8 +189,10 @@ BEGIN
     CONTROL         "", IDC_USBHOST, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 108, 132, 315, 72
     PUSHBUTTON      "&Add to this VM", IDC_USB_ADD, 108, 208, 70, 14
     PUSHBUTTON      "&Share (administrator)...", IDC_USB_BIND, 182, 208, 92, 14
-    PUSHBUTTON      "Re&fresh", IDC_USB_REFRESH, 278, 208, 50, 14
-    LTEXT           "", IDC_USB_INFO, 108, 228, 315, 40, SS_NOPREFIX
+    PUSHBUTTON      "Check a&gain", IDC_USB_REFRESH, 278, 208, 56, 14
+    LTEXT           "", IDC_USB_INFO, 108, 226, 315, 24, SS_NOPREFIX
+    PUSHBUTTON      "&Install usbipd-win", IDC_USB_INSTALL, 108, 252, 80, 14
+    PUSHBUTTON      "&Manual install...", IDC_USB_MANUAL, 192, 252, 72, 14
 
     LTEXT           "Changes take effect at the next start.", IDC_SET_NOTE, 108, 272, 200, 8
     DEFPUSHBUTTON   "OK", IDOK, 317, 269, 50, 14
