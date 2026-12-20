@@ -18,6 +18,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   server only, at most 4 devices. (`-bios-vars` it has taken since 2026-12-18.)
 
 ### Changed
+- `make test-changed` and CI's pull-request plan: a new fuzz target
+  (its harness, seeds, its name and case line in tests/fuzz/build.sh and
+  tests/test_fuzz_repro.sh) runs only that target; a change to the
+  scripts' shared parts still runs every target.
 - `-noapic` with `-bios` (a UEFI firmware) is refused: without the APIC
   vslop gives no ACPI tables, and the firmware's guest had no PCI
   interrupt routing it could use (on KVM a Linux guest's virtio-net got
