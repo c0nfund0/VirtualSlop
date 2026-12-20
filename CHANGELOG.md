@@ -23,7 +23,7 @@ moves those lines under a new version heading (docs/RELEASING.md).
   average; a failing host source gives nothing (the request waits).
   Snapshots get a section for it: a snapshot taken by 0.3 or older loads
   only with `-rng off`. The guest tools disc installs viorng for Windows
-  guests. Linux's virtio_rng run on KVM; never run on WHP.
+  guests.
 
 ### Changed
 - `make test-changed` and CI's pull-request plan: a new fuzz target
@@ -32,10 +32,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   scripts' shared parts still runs every target.
 - `-noapic` with `-bios` (a UEFI firmware) is refused: without the APIC
   vslop gives no ACPI tables, and the firmware's guest had no PCI
-  interrupt routing it could use (on KVM a Linux guest's virtio-net got
-  no DHCP lease). `-noapic` with the built-in BIOS or `-kernel` routes PCI
+  interrupt routing it could use (a Linux guest's virtio-net got no
+  DHCP lease). `-noapic` with the built-in BIOS or `-kernel` routes PCI
   interrupts through the PIC (IRQ 10/11, `$PIR`); virtio-net now shown to
-  work there too. Never run on WHP.
+  work there too.
 
 ### Fixed
 - vslop-manager's Snapshots window, for a VM still running from an older
@@ -43,21 +43,19 @@ moves those lines under a new version heading (docs/RELEASING.md).
   started by an older vslop: power it off and start it again from this
   manager to take live snapshots" and Take and Restore are off, where a
   live Take used to fail with no clear reason. `vslop snapshot NAME
-  take|restore` says the same. Run under Wine only.
+  take|restore` says the same.
 - `vslop -snapshot ""` (an empty VM folder, as vslop-manager could pass)
   never ended on Windows: the refusal went through `die()`, whose message
   box nobody saw while the manager ran the command hidden. An empty or
   missing VM folder is now refused with a message and exit status 1, and
   every `vslop -snapshot` refusal is printed (through `term_filter()`)
-  instead of `die()`. Run on Linux; the Windows message box is gone by
-  construction, never run on Windows.
+  instead of `die()`.
 - `-hda` (or a writable `-drive`) on a disk that another VM's disk
   snapshot froze (a disk imported in place, outside its VM folder) only
   warned "READ-ONLY", and the guest then got write errors. vslop now
   looks for the VM in the manager's library whose `snapshots.cfg` froze
   it and refuses at start: "DISK belongs to a snapshot of VM X: start that
   VM, or restore or delete its snapshot". `-drive DISK,ro` still works.
-  Run on KVM; never run on Windows.
 
 ## [0.3.0] - 2026-12-20
 
