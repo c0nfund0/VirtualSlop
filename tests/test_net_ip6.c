@@ -39,6 +39,7 @@ static int tg_out(const uint8_t *f, uint32_t n);
 #include "core/vslop_core.h"   /* -Isrc; linked with the machine but net_user.c */
 #include "net/net_user.c"      /* built here, with NU_TO_GUEST above */
 #include "net/net_ip6.h"
+#include "net/net_dnsctl.h"
 #define host_thread host_thread_real
 #define host_addr6_check host_addr6_check_real
 #include "host/host_posix.c"   /* built here, without its host_thread() and host_addr6_check() */
@@ -378,6 +379,11 @@ static void t_udp(void)
     CHECK(n_send6 == s0 + 1 && !memcmp(last6, far, 16) && last_port == 443 && nout == 0, "UDP to the outside: host_sock_sendto6()");
     clear(); udp6(G, DNS6, 53, 30);
     CHECK(n_send4 == s4 + 1 && last4 == 0x7F000035u && last_port == 53, "DNS to ::3: to the host's resolver over IPv4");
+    clear(); udp6(LL, DNS6, 53, 30);
+    CHECK(n_send4 == s4 + 2 && last4 == 0x7F000035u, "DNS to ::3 from the link-local address (the guest's still tentative): forwarded");
+    s0 = n_send6;
+    clear(); udp6(LL, far, 443, 20);
+    CHECK(n_send6 == s0 && nout == 0, "UDP from the link-local address to the outside: dropped");
     g_net_restrict = NET_RESTRICT_INTERNET; s0 = n_send6;
     clear(); udp6(G, ula, 53, 20);
     CHECK(n_send6 == s0 && got_unreach(), "UDP to the LAN with restrict=internet: unreachable, with the packet");
@@ -392,6 +398,25 @@ static void t_udp(void)
     CHECK(n_send6 == s0 && got_unreach(), "isolated: nothing out");
     clear(); udp6(G, DNS6, 53, 30);
     CHECK(n_send4 == s4, "isolated: DNS not forwarded");
+    {   /* isolated + an IPv6 sinkhole: the NAT answers AAAA from ::3 itself */
+        NdcCfg dc;
+        memset(&dc, 0, sizeof dc);
+        char err[200];
+        static const char p6[] = "dns=sinkhole:2001:db8::beef";
+        CHECK(ndc_parse_opt(&dc, 0, p6, sizeof p6 - 1, err, sizeof err) == 1, "sinkhole option: %s", err);
+        ndc_set(0, &dc);
+        static const uint8_t qq[] = "\x12\x34\x01\x00\x00\x01\0\0\0\0\0\0\x04some\x07" "example\0\0\x1c\0\x01";
+        uint8_t *u = fr + 54;
+        uint32_t qn = sizeof qq - 1;
+        nu_put16(u, 5353); nu_put16(u + 2, 53); nu_put16(u + 4, (uint16_t)(8 + qn)); u[6] = u[7] = 0;
+        memcpy(u + 8, qq, qn);
+        clear(); send6(G, DNS6, 17, 64, 0, 8 + qn);
+        const uint8_t *r = nout == 1 ? out[0] : NULL, *a = r ? r + 62 : NULL;
+        CHECK(r && n_send4 == s4 && out_n[0] == 62 + qn + 28 && r[20] == 17 && !memcmp(r + 22, DNS6, 16) && !memcmp(r + 38, G, 16) &&
+              nu_get16(r + 54) == 53 && nu_get16(r + 56) == 5353 && csum_ok(r, out_n[0]) && a[7] == 1 && a[qn + 3] == 28 &&
+              a[qn + 12] == 0x20 && a[qn + 26] == 0xbe && a[qn + 27] == 0xef, "isolated: AAAA from the sinkhole, from ::3 (%d frames)", nout);
+        ndc_set(0, NULL);
+    }
     g_net_restrict = 0;
     /* a datagram longer than its packet */
     s0 = n_send6;

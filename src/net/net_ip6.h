@@ -32,7 +32,8 @@
  * The guest's packets (who attacks: the guest, every byte). A frame is
  * taken when: version 6, the payload length fits the frame, the source is
  * the guest's (link-local fe80::/64 for NDP and ICMPv6, the card's /64
- * for TCP and UDP; :: only in a solicitation), and the chain of extension
+ * for TCP and UDP - link-local too when sent to the gateway or DNS; ::
+ * only in a solicitation), and the chain of extension
  * headers ends in ICMPv6, TCP or UDP within NIP6_EXT_MAX headers. Hop-by-
  * hop, destination options and a routing header with no segments left are
  * skipped; a fragment, a routing header with segments left, ESP, AH and

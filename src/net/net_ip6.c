@@ -189,7 +189,10 @@ void nip6_rx(const uint8_t *f, uint32_t len)
         if (unspec || mine || nip6_ll(k.src)) nip6_icmp(&k, unspec);
         return;
     }
-    if (!mine || k.dst[0] == 0xFF) return;   /* TCP, UDP: from the guest's /64, to one address */
+    /* TCP, UDP: from the guest's /64 to one address; or from its link-local
+     * address to the gateway or DNS (a guest whose address is still in
+     * duplicate address detection has no other source for them) */
+    if (k.dst[0] == 0xFF || !(mine || (nip6_ll(k.src) && nip6_in_prefix(k.dst)))) return;
     if (k.nh == 6) nu6_tcp_in(&k);
     else nu6_udp_in(&k);
 }
