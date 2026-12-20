@@ -86,7 +86,14 @@ static void good_files(void)
     EXPECT("/v/vm.cfg", "audio = off\n", "");
     EXPECT("/v/vm.cfg", "audio = none\n", "-audio|none");
     EXPECT("/v/vm.cfg", "audio = wav:out.wav\n", "-audio|wav:/v/out.wav");
-    EXPECT("/v/vm.cfg", "audio = wav:/abs/o.wav\n", "-audio|wav:/abs/o.wav");
+    /* a file vslop writes (and empties) stays inside the VM's folder (security rules 1 and 4) */
+    EXPECT("/v/vm.cfg", "audio = wav:sub/o.wav\n", "-audio|wav:/v/sub/o.wav");
+    EXPECT_ERR("audio = wav:/abs/o.wav\n", "inside the VM's folder");
+    EXPECT_ERR("audio = wav:../o.wav\n", "inside the VM's folder");
+    EXPECT_ERR("audio = wav:a/../../o.wav\n", "inside the VM's folder");
+    EXPECT_ERR("audio = wav:a\\..\\..\\o.wav\n", "inside the VM's folder");
+    EXPECT_ERR("audio = wav:C:\\o.wav\n", "inside the VM's folder");
+    EXPECT_ERR("audio = wav:\\\\srv\\s\\o.wav\n", "inside the VM's folder");
     /* net: capture=FILE relative to the VM's folder; the rest as written (0.4) */
     EXPECT("/v/vm.cfg", "net = user,restrict=isolated,capture=n.pcap,capture-max=5\n", "-net|user,restrict=isolated,capture=/v/n.pcap,capture-max=5");
     EXPECT("/v/vm.cfg", "net = user,capture=/abs/n.pcap\nnet = user,restrict=hostonly\n", "-net|user,capture=/abs/n.pcap|-nic|user,restrict=hostonly");

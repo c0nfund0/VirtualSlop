@@ -281,6 +281,17 @@ static void sample_for(const char *name, const char **w, int *n)
         if (!strcmp(s[i].name, name)) for (int k = 0; k < 6 && s[i].w[k]; k++) w[(*n)++] = s[i].w[k];
 }
 
+/* a written file goes into the VM's folder: the command's wav:/d/out.wav
+ * is the VM's wav:out.wav, which reads back as /lib/VM/out.wav */
+static void imp_wav_rel(char *a)
+{
+    char *p = strstr(a, "wav:/d/out.wav");
+    if (!p) return;
+    static const char to[] = "wav:/lib/VM/out.wav";
+    size_t n = strlen(p + 14), k = sizeof to - 1;
+    memmove(p + k, p + 14, n + 1);
+    memcpy(p, to, k);
+}
 static void roundtrip_tests(void)
 {
     const char *names[200];
@@ -319,6 +330,7 @@ static void roundtrip_tests(void)
         static char a[1 << 15], b[1 << 15];
         canon(n, w, a, sizeof a);
         canon(mn, mw, b, sizeof b);
+        imp_wav_rel(a);
         CHECK(!strcmp(a, b), "%s: round trip differs:\n  command: %s\n  manager: %s", name, a, b);
         if (i < nn && run[i]) CHECK(!strstr(b, name), "%s: a run option reached the VM", name);
     }
@@ -347,6 +359,7 @@ static void roundtrip_tests(void)
         static char a[1 << 15], b[1 << 15];
         canon(n, w, a, sizeof a);
         canon(mn, mw, b, sizeof b);
+        imp_wav_rel(a);
         CHECK(!strcmp(a, b), "all options: round trip differs:\n  command: %s\n  manager: %s", a, b);
     }
 }

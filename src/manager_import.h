@@ -586,8 +586,12 @@ static int imp_fix_value(const ImpEnv *env, ImpResult *r, const char *name, cons
         return mgr_share_format(&s, out, outn);
     }
     if (o->kind == CFG_AUDIO && !strncmp(val, "wav:", 4) && val[4]) {
-        if (!imp_path(env, r, name, val + 4, 1, 0, p, sizeof p)) return 0;
-        int w = snprintf(out, outn, "wav:%s", p);
+        /* vm.cfg's files vslop writes stay in the VM's folder (cfg_path_inside()): the name only */
+        const char *b = imp_base(val + 4), *c = strrchr(b, ':');
+        if (c) b = c + 1;   /* "C:x.wav" */
+        if (!*b || !strcmp(b, "..") || !strcmp(b, ".")) { imp_say(&r->msgs, IMP_ERROR, "%s %s: no file name", name, val); return 0; }
+        if (b != val + 4) imp_say(&r->msgs, IMP_NOTE, "%s %s: written into the VM's folder as %s (a VM file names files inside its folder only)", name, val, b);
+        int w = snprintf(out, outn, "wav:%s", b);
         return w > 0 && (size_t)w < outn;
     }
     if (!strcmp(key, "vnc")) {

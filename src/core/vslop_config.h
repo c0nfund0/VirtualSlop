@@ -113,6 +113,9 @@ int cfg_lex(char *buf, size_t n, cfg_item_fn fn, void *ctx, char *err, size_t er
 /* The same with other limits (snapshots.cfg, src/disk/disk_snap.h). */
 int cfg_lex_lim(char *buf, size_t n, size_t max_file, int max_items, cfg_item_fn fn, void *ctx, char *err, size_t errn);
 int cfg_is_abs(const char *p);
+/* 1 = path (n bytes) names a file inside the config's folder: relative,
+ * no ':' and no ".." part (vm.cfg's files vslop writes: audio = wav:) */
+int cfg_path_inside(const char *path, size_t n);
 char **cfg_parse(const char *path, char *buf, size_t n, int *count, char *err, size_t errn);
 int cfg_expand_argv(int *argc, char ***argv, char *err, size_t errn);
 /* The file -config named (as given), NULL without one: screenshots go

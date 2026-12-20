@@ -142,6 +142,22 @@ int cfg_is_abs(const char *p)
     }
     return 0;
 }
+/* A file vslop writes, named in the VM file: it stays inside the VM's
+ * folder (AGENTS.md security rules 1 and 4: a path found in a file).
+ * dsnap_path_inside()'s rule for a file not there yet, kept here as text
+ * so the config reader links alone: relative, no drive or stream (':'),
+ * no ".." part, both separators on every platform. 1 = inside. */
+int cfg_path_inside(const char *path, size_t n)
+{
+    if (!n || path[0] == '/' || path[0] == '\\' || memchr(path, ':', n)) return 0;
+    for (size_t i = 0; i < n; ) {
+        size_t k = i;
+        while (k < n && path[k] != '/' && path[k] != '\\') k++;
+        if (k - i == 2 && path[i] == '.' && path[i + 1] == '.') return 0;
+        i = k + 1;
+    }
+    return 1;
+}
 /* path (n bytes) made relative to the config's folder unless absolute. A
  * result that would start with '-' gets "./" in front: main() would read it
  * as the next option otherwise (-guest-tools takes its FILE only when the
@@ -266,6 +282,10 @@ static int cfg_item(void *ctx, int line, const char *key, const char *val, char 
         if (!val) return 1;
         char *out = NULL;
         if (!strncmp(val, "wav:", 4) && val[4]) {
+            if (!cfg_path_inside(val + 4, strlen(val + 4))) {
+                snprintf(err, errn, "line %d: audio = wav:FILE: FILE must be inside the VM's folder (a name relative to it, no '..')", line);
+                return 0;
+            }
             char *f = cfg_resolve(a, val + 4, strlen(val + 4));
             if (!f) goto oom;
             size_t n2 = strlen(f) + 5;

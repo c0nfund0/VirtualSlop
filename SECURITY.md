@@ -82,6 +82,7 @@ clang 14 static analyser. No product code was changed; the review added only
 | SEC-011 | Medium | NAT (`net_user.h`) | Guest reaches the host's loopback-only services through 10.0.2.2 | review | fixed (2026-12-18): no host access by default; `-net user,host` opts in; `restrict=internet` also blocks the LAN |
 | SEC-012 | Low | VDI parser (`disk_vdi.h`) | Header values drive huge allocations; 32-bit size wrap | review; fuzzer (out-of-memory) | fixed |
 | SEC-013 | Info | various | Hardening notes (emu_memory check, TPM state file writes, unchecked malloc, unlocked GUI reads) | review; gcc -fanalyzer | fixed (emu_memory, malloc; for 0.3 the TPM state file, written at most once a second); the GUI reads stay a note: a data race with no memory hazard |
+| SEC-014 | Medium | VM file (`vslop_config.c`) | `audio = wav:FILE` in a vm.cfg could name any file the user can write, outside the VM folder; vslop empties and overwrites it at start | review (2026-12-20, with the 0.4 capture= work) | fixed (2026-12-20): FILE must be inside the VM's folder (`cfg_path_inside()`), else the file is refused |
 
 Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info. Fixed so far (13 of 13):
 SEC-001, SEC-002, SEC-003, SEC-004, SEC-005, SEC-006 (2026-12-19: the last
@@ -90,6 +91,17 @@ part, the e1000e's transmit doorbell), SEC-007, SEC-008, SEC-009
 SEC-011 (2026-12-18: the host is closed by default, `-net user,host` opens
 it), SEC-012, SEC-013 (for 0.3: the TPM state file's writes; its GUI-read
 note is a data race without a memory hazard and stays a note).
+SEC-014 (2026-12-20, after that count): a VM file's `audio = wav:FILE`
+was a path found in a file (security rules 1 and 4) used as a write
+target with no containment: a VM folder from someone else could make
+vslop empty any file of the user's. Now a vm.cfg names such files only
+inside its folder (relative, no drive or `:`, no `..`), checked by
+`cfg_path_inside()` with `dsnap_path_inside()`'s text rule, and the line
+is refused otherwise; `-audio wav:FILE` on the command line is the
+user's own path and unchanged. vslop-manager's command-line import
+writes the file's name only (into the VM's folder) and says so. Test:
+`tests/test_config.c` (absolute, `..`, backslash `..`, drive and UNC
+paths refused; failed before the fix).
 
 ## Second review (2026-12-16)
 
@@ -2159,9 +2171,7 @@ anything, so it is the same trust level as the control port.
   O_NOFOLLOW|O_NONBLOCK and checked with fstat on the open descriptor;
   Windows: FILE_FLAG_OPEN_REPARSE_POINT, no reparse point, folder or
   device, one link), else vslop does not start; on Windows a new file
-  whose access list cannot be set is deleted again (fail closed). A vm.cfg can name any
-  plain file of the user's to be emptied this way - the same trust as its
-  `audio = wav:` and disk lines (vm.cfg is the owner's VM file). From the
+  whose access list cannot be set is deleted again (fail closed). From the
   control port: a bare NAME in the capture folder (`capture_path()`), an
   existing file refused, as screenshots. Not `host_save_file()`: a
   capture is written incrementally for hours, not replaced at once; the

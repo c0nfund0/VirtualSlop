@@ -26,6 +26,13 @@ moves those lines under a new version heading (docs/RELEASING.md).
   control port `capture start [CARD] [NAME]` / `capture stop [CARD]`,
   `stat` shows the counts.
 
+### Security
+- A VM file's `audio = wav:FILE` must name a file inside the VM's folder
+  (no absolute path, no `..`); vslop refuses the file otherwise. Before,
+  a vm.cfg from someone else could make vslop empty and overwrite any file
+  of the user's (SEC-014). `-audio wav:FILE` on the command line is
+  unchanged; vslop-manager's import writes the file's name only.
+
 ## [0.3.0] - 2026-12-20
 
 Snapshots and USB devices: live snapshots of a running VM with its disks,

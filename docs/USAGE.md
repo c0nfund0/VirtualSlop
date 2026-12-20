@@ -770,7 +770,8 @@ The guest's sound is turned to 48 kHz stereo; when the host falls behind
 vslop drops the newest sound, when the guest falls behind it plays
 silence - the guest is never slowed down. The control port's `stat` has
 an `audio:` line (frames played and dropped, the DAC's volume). In
-`-config`: `audio`, `audio = wav:out.wav` (relative to the file) or
+`-config`: `audio`, `audio = wav:out.wav` (inside the VM file's folder: an absolute path
+or `..` is refused, SEC-014) or
 `audio = off`. vslop-manager: Settings, "Sound card (HD Audio)".
 
 ### Screenshots and recording
