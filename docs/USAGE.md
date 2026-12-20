@@ -185,9 +185,14 @@ snapshots, screenshots and recording, the update check. (The script-driven
    folder** (a rename on the same drive - nothing is copied; the disk's
    default TPM state, `DISK.tpm` beside it, follows). Move is not offered
    for a `.vbox` (a VirtualBox VM with its own snapshots), for a disk with
-   `snapshots.cfg` beside it, one that is in use, or one on another drive;
-   the reason is shown and Keep is used. **Import** > VirtualBox is
-   unchanged: it always uses the disks where they are.
+   `snapshots.cfg` beside it, for a VirtualBox differencing (snapshot)
+   `.vdi` or one that other images use as their parent (its snapshots are
+   found where it is), for a read-only or otherwise not writable disk,
+   one that is in use, or one on another drive; the reason is shown and
+   Keep is used. If a move or the saving of the new vm.cfg fails, what was
+   moved is moved back and the new folder removed; a file that cannot be
+   moved back is named in the message with where it stayed. **Import** >
+   VirtualBox is unchanged: it always uses the disks where they are.
 3. **Start**. The VM's window opens; its console output goes to
    `console.log` (**Log** shows it). **Stop** closes the VM's window, which
    is like pulling the plug: shut the guest down from inside first (or use

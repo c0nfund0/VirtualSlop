@@ -113,6 +113,7 @@ static Run g_run[MAX_RUN];
 static wchar_t g_logdir[WPATH];
 static int g_selftest;
 static int g_st_fail, g_st_checks;
+static wchar_t g_st_save_hook[WPATH];  /* --selftest: when set, create_vm makes saving vm.cfg fail after the rename, and first creates this file (to block a rollback move) */
 
 /* ------------------------------------------------------------ strings */
 static int u2w(const char *s, wchar_t *w, int n)
@@ -1198,6 +1199,100 @@ static int nv_snap_beside(const char *path)
     snprintf(cfg, sizeof cfg, "%s%s%s", dir, n && (dir[n - 1] == '/' || dir[n - 1] == '\\') ? "" : "/", "snapshots.cfg");
     return ic_exists(NULL, cfg) == 1;
 }
+/* ---- the disk's own metadata for the Move guard (a VDI header, read only) ---- */
+#define NV_VDI_HDR 0x1C0u          /* the fields up to the parent UUIDs */
+#define NV_VDI_MAX_CAND 4096       /* .vdi files looked at for children (disk_vdi.c's VDI_MAX_CAND) */
+static uint32_t nv_rd32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+static int nv_uuid_zero(const uint8_t *u)
+{
+    for (int i = 0; i < 16; i++) if (u[i]) return 0;
+    return 1;
+}
+/* the first n bytes of the file; 1 = read */
+static int nv_head(const char *path, uint8_t *h, size_t n)
+{
+    wchar_t w[WPATH];
+    if (!u2w(path, w, WPATH)) return 0;
+    HANDLE f = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    DWORD got = 0;
+    int ok = ReadFile(f, h, (DWORD)n, &got, NULL) && got == n;
+    CloseHandle(f);
+    return ok;
+}
+/* a VDI 1.1 header (the fields disk_vdi.c checks as well): 1 = it is one */
+static int nv_vdi_is(const uint8_t *h)
+{
+    static const char sig[] = "<<< Oracle VM VirtualBox Disk Image >>>\n";
+    return !memcmp(h, sig, sizeof sig - 1) && nv_rd32(h + 0x40) == 0xBEDA107Fu && nv_rd32(h + 0x44) == 0x00010001u;
+}
+/* a differencing image (a snapshot): it reads its parent, found where it is */
+static int nv_vdi_diff(const uint8_t *h)
+{
+    return nv_rd32(h + 0x4C) == 4 || !nv_uuid_zero(h + 0x1A8);
+}
+static int nv_vdi_child_dir(const char *dir, const uint8_t uuid[16], int *cand)
+{
+    wchar_t sd[WPATH], pat[WPATH];
+    if (!u2w(dir, sd, WPATH)) return 0;
+    join_w(pat, sd, L"*.vdi");
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    int found = 0;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        if (++*cand > NV_VDI_MAX_CAND) break;
+        wchar_t fp[WPATH];
+        char p8[MGR_PATH];
+        uint8_t x[NV_VDI_HDR];
+        join_w(fp, sd, fd.cFileName);
+        if (!w2u(fp, p8, sizeof p8)) continue;
+        if (!nv_head(p8, x, sizeof x) || !nv_vdi_is(x) || !nv_vdi_diff(x)) continue;
+        if (!memcmp(x + 0x1A8, uuid, 16)) { found = 1; break; }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return found;
+}
+/* a .vdi near `path` (its folder, its Snapshots subfolder, the folder above -
+ * where disk_vdi.c looks for parents) that names `uuid` as its parent:
+ * 1 = the image has children */
+static int nv_vdi_child(const char *path, const uint8_t uuid[16])
+{
+    char dir[MGR_PATH], sd[MGR_PATH];
+    snprintf(dir, sizeof dir, "%s", path);
+    char *s = strrchr(dir, '/'), *t = strrchr(dir, '\\');
+    if (t && (!s || t > s)) s = t;
+    if (s) *s = 0; else snprintf(dir, sizeof dir, ".");
+    int cand = 0;
+    if (nv_vdi_child_dir(dir, uuid, &cand)) return 1;
+    snprintf(sd, sizeof sd, "%s/Snapshots", dir);
+    if (nv_vdi_child_dir(sd, uuid, &cand)) return 1;
+    snprintf(sd, sizeof sd, "%s/..", dir);
+    return nv_vdi_child_dir(sd, uuid, &cand);
+}
+/* the file is writable on its own (not read-only, openable for writing): a
+ * move renames it, so this must hold; 1 = ok, else why says why not */
+static int nv_writable(const char *path, char *why, size_t whyn)
+{
+    wchar_t w[WPATH];
+    if (!u2w(path, w, WPATH)) { snprintf(why, whyn, "%s: the path is too long", imp_base(path)); return 0; }
+    DWORD a = GetFileAttributesW(w);
+    if (a == INVALID_FILE_ATTRIBUTES) { snprintf(why, whyn, "%s cannot be checked (error %lu)", imp_base(path), GetLastError()); return 0; }
+    if (a & FILE_ATTRIBUTE_READONLY) { snprintf(why, whyn, "%s is read-only", imp_base(path)); return 0; }
+    HANDLE f = CreateFileW(w, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError();
+        if (e == ERROR_SHARING_VIOLATION || e == ERROR_LOCK_VIOLATION) return 1;   /* held open: the busy check reports it, not writability */
+        snprintf(why, whyn, "%s cannot be opened for writing (error %lu)", imp_base(path), e);
+        return 0;
+    }
+    CloseHandle(f);
+    return 1;
+}
 /* Why the existing disk `path` cannot be moved into the VM's folder (ok = it
  * can; then out and pl are its plan, imp_plan IMP_MOVE). base: the VM as it
  * will be (hda = path; its bios decides whether the default TPM state
@@ -1210,7 +1305,18 @@ static int nv_move_why(const char *path, const MgrVm *base, int check_busy, MgrV
     int e = ic_exists(NULL, path);
     if (e != 1) { snprintf(why, whyn, e == 2 ? "%s is a folder, not a disk file" : "%s does not exist", path); return 0; }
     if (nv_snap_beside(path)) { snprintf(why, whyn, "snapshots.cfg beside %s: its disk snapshots need it where it is", imp_base(path)); return 0; }
+    /* the disk's own metadata: a differencing image reads its parent, found
+     * relative to where it is - moving it breaks the chain; an image other
+     * images name as their parent must not move either */
+    uint8_t h[NV_VDI_HDR];
+    if (nv_head(path, h, sizeof h) && nv_vdi_is(h)) {
+        if (nv_vdi_diff(h)) { snprintf(why, whyn, "%s is a VirtualBox differencing image (a snapshot): its parent images are found where it is", imp_base(path)); return 0; }
+        if (!nv_uuid_zero(h + 0x188) && nv_vdi_child(path, h + 0x188)) { snprintf(why, whyn, "other disk images have %s as their parent (its snapshots); it stays where it is", imp_base(path)); return 0; }
+    }
     if (!imp_plan(base, IMP_MOVE, g_set.library, ic_exists, NULL, out, pl, why, whyn)) return 0;
+    /* every file the move renames must be writable on its own */
+    for (int i = 0; i < pl->n; i++)
+        if (pl->f[i].exists && !nv_writable(pl->f[i].src, why, whyn)) return 0;
     if (check_busy) {   /* at creation the move loop checks each file right before renaming it */
         char who[300];
         for (int i = 0; i < pl->n; i++)
@@ -1310,25 +1416,36 @@ static int create_vm(const NewVm *nv, wchar_t *dirout, char *err, size_t errn)
                 if (ok) {
                     vm = out;   /* hda = its name in the folder; the default TPM state followed */
                 } else {
-                    char rb[600];
+                    char rb[600], cause[400];
                     nv_rollback(dir, &plan, done, rb, sizeof rb);
                     wchar_t p[WPATH];
                     join_w(p, dir, L"vm.cfg"); DeleteFileW(p);
                     RemoveDirectoryW(dir);
-                    if (who[0]) snprintf(err, errn, "Cannot move %s: %s. Nothing was changed.%s", nv->disk_path, who, rb);
-                    else snprintf(err, errn, "Moving %s into the VM's folder failed (error %lu). Nothing was changed.%s", nv->disk_path, e, rb);
+                    if (who[0]) snprintf(cause, sizeof cause, "%s", who);
+                    else snprintf(cause, sizeof cause, "moving into the VM's folder failed (error %lu)", e);
+                    if (rb[0]) snprintf(err, errn, "Cannot move %s: %s. Not everything could be moved back: %s", nv->disk_path, cause, rb);
+                    else snprintf(err, errn, "Cannot move %s: %s. Nothing was changed.", nv->disk_path, cause);
                     return 0;
                 }
             }
             /* else: not movable - keep it where it is (vm.hda stays the original path) */
         }
     }
-    if (!vm_save(dir, &vm, err, errn)) {
+    int saved;
+    if (g_st_save_hook[0]) {   /* --selftest: the rename worked, saving vm.cfg fails (and the hook file blocks a rollback move) */
+        HANDLE b = CreateFileW(g_st_save_hook, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (b != INVALID_HANDLE_VALUE) CloseHandle(b);
+        snprintf(err, errn, "Cannot save vm.cfg in the new VM's folder (selftest: made to fail).");
+        saved = 0;
+    } else saved = vm_save(dir, &vm, err, errn);
+    if (!saved) {
         if (nv->disk == 0) DeleteFileW(diskp);
         if (moved) {   /* roll the moves back; say where a file stayed if that fails */
             char rb[600];
             nv_rollback(dir, &plan, moved, rb, sizeof rb);
-            if (rb[0]) { size_t o = strlen(err); snprintf(err + o, errn - o, " %s", rb); }
+            size_t o = strlen(err);
+            if (rb[0]) snprintf(err + o, errn - o, " Not everything could be moved back: %s", rb);
+            else snprintf(err + o, errn - o, " The move was rolled back; nothing was changed.");
         }
         RemoveDirectoryW(dir);
         return 0;
@@ -3353,6 +3470,20 @@ static DWORD WINAPI st_watchdog(LPVOID arg)
     return 0;
 }
 
+/* --selftest: a minimal VDI 1.1 header (the fields the Move guard reads) */
+static void st_make_vdi(const wchar_t *p, uint32_t type, const uint8_t uuid[16], const uint8_t puuid[16])
+{
+    uint8_t h[0x1C0];
+    memset(h, 0, sizeof h);
+    memcpy(h, "<<< Oracle VM VirtualBox Disk Image >>>\n", 40);
+    h[0x40] = 0x7F; h[0x41] = 0x10; h[0x42] = 0xDA; h[0x43] = 0xBE;   /* signature BEDA107Fh */
+    h[0x44] = 0x01; h[0x46] = 0x01;                                     /* version 1.1 (00010001h) */
+    h[0x48] = 0x80; h[0x49] = 0x01;                                     /* header size 180h */
+    h[0x4C] = (uint8_t)type; h[0x4D] = (uint8_t)(type >> 8);            /* image type */
+    if (uuid) memcpy(h + 0x188, uuid, 16);
+    if (puuid) memcpy(h + 0x1A8, puuid, 16);
+    write_file_w(p, (const char *)h, sizeof h);
+}
 static int selftest(const wchar_t *libarg)
 {
     char err[2000];
@@ -4708,6 +4839,26 @@ static int selftest(const wchar_t *libarg)
         join_w(f, ext, L"box.VBOX");      write_file_w(f, "VBOXDATA", 8);
         join_w(f, ext, L"rb.img");        write_file_w(f, "RBDISK", 6);
         join_w(f, ext, L"rb.img.tpm");    write_file_w(f, "TPM", 3);
+        /* the disk's own metadata (0.5 review): a differencing VDI, a base
+         * with a child beside it, a read-only disk, and disks for the
+         * vm.cfg-save-failure cases */
+        static const uint8_t uuid_b[16] = { 0xB0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1 };
+        static const uint8_t uuid_d[16] = { 0xD0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1 };
+        static const uint8_t uuid_p[16] = { 0x90,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1 };
+        static const uint8_t uuid_c[16] = { 0xC0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1 };
+        wchar_t snapshots[WPATH];
+        join_w(snapshots, ext, L"Snapshots");
+        CreateDirectoryW(snapshots, NULL);
+        join_w(f, ext, L"diff.vdi");      st_make_vdi(f, 4, uuid_d, uuid_p);
+        join_w(f, ext, L"base.vdi");      st_make_vdi(f, 1, uuid_b, NULL);
+        join_w(f, snapshots, L"child.vdi"); st_make_vdi(f, 4, uuid_c, uuid_b);
+        join_w(f, ext, L"ro2.img");       write_file_w(f, "RO", 2);
+        join_w(f, ext, L"ext3.img");      write_file_w(f, "E3", 2);
+        join_w(f, ext, L"ext3.img.tpm");  write_file_w(f, "T3", 2);
+        join_w(f, ext, L"ext4.img");      write_file_w(f, "E4", 2);
+        join_w(f, ext, L"ext4.img.tpm");  write_file_w(f, "T4", 2);
+        join_w(f, ext, L"ro2.img");
+        ST(SetFileAttributesW(f, FILE_ATTRIBUTE_READONLY) || GetFileAttributesW(f) & FILE_ATTRIBUTE_READONLY, "ro2.img made read-only");
         NewVm nvx;
         size_t cn = 0;
         char *cfg;
@@ -4775,9 +4926,102 @@ static int selftest(const wchar_t *libarg)
         ST(create_vm(&nvx, dirout, e8, sizeof e8), "New VM, snapshots beside the disk: %s", e8);
         join_w(f, snaps, L"snap.img");
         ST(file_exists_w(f), "a disk with snapshots.cfg beside it stays where it is");
+        /* a directly selected differencing VDI asked to move: enforced in place */
+        memset(&nvx, 0, sizeof nvx);
+        snprintf(nvx.name, sizeof nvx.name, "StDiff");
+        nvx.os = MGR_OS_OTHER;
+        nvx.disk = 1;
+        join_w(f, ext, L"diff.vdi"); w2u(f, nvx.disk_path, sizeof nvx.disk_path);
+        nvx.disk_move = 1;
+        ST(create_vm(&nvx, dirout, e8, sizeof e8), "New VM, a differencing VDI: %s", e8);
+        join_w(f, ext, L"diff.vdi");
+        ST(file_exists_w(f), "a differencing VDI stays where it is even when Move was asked");
+        join_w(cfgw, dirout, L"diff.vdi");
+        ST(!file_exists_w(cfgw), "a differencing VDI is not moved into the VM's folder");
+        join_w(cfgw, dirout, L"vm.cfg");
+        cfg = read_file_w(cfgw, 1 << 20, &cn);
+        ST(cfg && strstr(cfg, nvx.disk_path), "differencing VDI: vm.cfg names the original path:\n%s", cfg ? cfg : "");
+        free(cfg);
+        /* a base image with a dependent child: enforced in place too */
+        memset(&nvx, 0, sizeof nvx);
+        snprintf(nvx.name, sizeof nvx.name, "StBase");
+        nvx.os = MGR_OS_OTHER;
+        nvx.disk = 1;
+        join_w(f, ext, L"base.vdi"); w2u(f, nvx.disk_path, sizeof nvx.disk_path);
+        nvx.disk_move = 1;
+        ST(create_vm(&nvx, dirout, e8, sizeof e8), "New VM, a base with children: %s", e8);
+        join_w(f, ext, L"base.vdi");
+        ST(file_exists_w(f), "a base with dependent children stays where it is even when Move was asked");
+        join_w(f, snapshots, L"child.vdi");
+        ST(file_exists_w(f), "the child image is untouched");
+        /* a read-only disk: enforced in place too */
+        memset(&nvx, 0, sizeof nvx);
+        snprintf(nvx.name, sizeof nvx.name, "StRo");
+        nvx.os = MGR_OS_OTHER;
+        nvx.disk = 1;
+        join_w(f, ext, L"ro2.img"); w2u(f, nvx.disk_path, sizeof nvx.disk_path);
+        nvx.disk_move = 1;
+        ST(create_vm(&nvx, dirout, e8, sizeof e8), "New VM, a read-only disk: %s", e8);
+        join_w(f, ext, L"ro2.img");
+        ST(file_exists_w(f), "a read-only disk stays where it is even when Move was asked");
+        join_w(f, ext, L"ro2.img");
+        SetFileAttributesW(f, FILE_ATTRIBUTE_NORMAL);
+        /* vm.cfg cannot be saved after the rename: the move is rolled back
+         * and the message says so (selftest hook) */
+        {
+            wchar_t blk[WPATH];
+            join_w(blk, ext, L"blocker.tmp");
+            wcscpy(g_st_save_hook, blk);
+            memset(&nvx, 0, sizeof nvx);
+            snprintf(nvx.name, sizeof nvx.name, "StSave1");
+            nvx.os = MGR_OS_LINUX;
+            snprintf(nvx.ovmf, sizeof nvx.ovmf, "OVMF.fd");
+            nvx.disk = 1;
+            join_w(f, ext, L"ext3.img"); w2u(f, nvx.disk_path, sizeof nvx.disk_path);
+            nvx.disk_move = 1;
+            int ok3 = create_vm(&nvx, dirout, e8, sizeof e8);
+            ST(!ok3, "a vm.cfg save failure after the rename is refused: %s", e8);
+            ST(strstr(e8, "vm.cfg"), "the error names vm.cfg: %s", e8);
+            ST(strstr(e8, "rolled back"), "the error says the move was rolled back: %s", e8);
+            ST(!strstr(e8, "still at"), "nothing was left behind, and the error does not claim any: %s", e8);
+            join_w(f, ext, L"ext3.img");
+            ST(file_exists_w(f), "save failure: the disk is back at its source");
+            join_w(f, ext, L"ext3.img.tpm");
+            ST(file_exists_w(f), "save failure: the TPM state is back at its source");
+            join_w(rd, lib, L"StSave1");
+            ST(!dir_exists_w(rd), "save failure: the VM's folder is removed");
+            join_w(f, ext, L"blocker.tmp");
+            DeleteFileW(f);
+            /* the save fails and the rollback of the .tpm fails too (a file
+             * blocks its source path): the message says where it stayed */
+            join_w(blk, ext, L"ext4.img.tpm");
+            wcscpy(g_st_save_hook, blk);
+            memset(&nvx, 0, sizeof nvx);
+            snprintf(nvx.name, sizeof nvx.name, "StSave2");
+            nvx.os = MGR_OS_LINUX;
+            snprintf(nvx.ovmf, sizeof nvx.ovmf, "OVMF.fd");
+            nvx.disk = 1;
+            join_w(f, ext, L"ext4.img"); w2u(f, nvx.disk_path, sizeof nvx.disk_path);
+            nvx.disk_move = 1;
+            int ok4 = create_vm(&nvx, dirout, e8, sizeof e8);
+            ST(!ok4, "a vm.cfg save failure with a failed rollback is refused: %s", e8);
+            ST(strstr(e8, "still at"), "the error says which file is still at the destination: %s", e8);
+            ST(!strstr(e8, "Nothing was changed"), "the error does not claim nothing changed when a file stayed: %s", e8);
+            join_w(f, ext, L"ext4.img");
+            ST(file_exists_w(f), "save failure, rollback blocked: the disk is back at its source");
+            join_w(rd, lib, L"StSave2");
+            join_w(cfgw, rd, L"ext4.img.tpm");
+            ST(file_exists_w(cfgw), "save failure, rollback blocked: the TPM state is still in the VM's folder");
+            DeleteFileW(cfgw);
+            RemoveDirectoryW(rd);
+            join_w(f, ext, L"ext4.img.tpm");
+            DeleteFileW(f);
+            g_st_save_hook[0] = 0;
+        }
         /* the dialog: a .vbox path hides the move choice and checks Keep; a
-         * real disk enables Move; snapshots beside and a missing file
-         * disable it with the reason; IDOK yields the right disk_move */
+         * real disk enables Move; snapshots beside, a differencing VDI, a
+         * base with children, a read-only disk and a missing file disable
+         * it with the reason; IDOK yields the right disk_move */
         {
             NewVm nvd;
             HWND nd2 = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_NEW), mw, new_proc, (LPARAM)&nvd);
@@ -4814,6 +5058,26 @@ static int selftest(const wchar_t *libarg)
                 get_text8(nd2, IDC_DISK_MOVE_WHY, w8, sizeof w8);
                 ST(strstr(w8, "snapshots.cfg"), "the reason names snapshots.cfg: %s", w8);
                 ST(IsDlgButtonChecked(nd2, IDC_DISK_KEEP) == BST_CHECKED, "an unavailable Move falls back to Keep");
+                join_w(wv, ext, L"diff.vdi");
+                SetDlgItemTextW(nd2, IDC_DISK_PATH, wv);
+                SendMessageW(nd2, WM_COMMAND, MAKEWPARAM(IDC_DISK_PATH, EN_CHANGE), 0);
+                ST(!IsWindowEnabled(GetDlgItem(nd2, IDC_DISK_MOVE)), "a differencing VDI: Move disabled");
+                get_text8(nd2, IDC_DISK_MOVE_WHY, w8, sizeof w8);
+                ST(strstr(w8, "differencing"), "the reason names the differencing image: %s", w8);
+                join_w(wv, ext, L"base.vdi");
+                SetDlgItemTextW(nd2, IDC_DISK_PATH, wv);
+                SendMessageW(nd2, WM_COMMAND, MAKEWPARAM(IDC_DISK_PATH, EN_CHANGE), 0);
+                ST(!IsWindowEnabled(GetDlgItem(nd2, IDC_DISK_MOVE)), "a base with dependent children: Move disabled");
+                get_text8(nd2, IDC_DISK_MOVE_WHY, w8, sizeof w8);
+                ST(strstr(w8, "parent"), "the reason names the parent role: %s", w8);
+                join_w(wv, ext, L"ro2.img");
+                SetFileAttributesW(wv, FILE_ATTRIBUTE_READONLY);
+                SetDlgItemTextW(nd2, IDC_DISK_PATH, wv);
+                SendMessageW(nd2, WM_COMMAND, MAKEWPARAM(IDC_DISK_PATH, EN_CHANGE), 0);
+                ST(!IsWindowEnabled(GetDlgItem(nd2, IDC_DISK_MOVE)), "a read-only disk: Move disabled");
+                get_text8(nd2, IDC_DISK_MOVE_WHY, w8, sizeof w8);
+                ST(strstr(w8, "read-only"), "the reason says read-only: %s", w8);
+                SetFileAttributesW(wv, FILE_ATTRIBUTE_NORMAL);
                 SetDlgItemTextW(nd2, IDC_DISK_PATH, L"Q:\\no\\such.img");
                 SendMessageW(nd2, WM_COMMAND, MAKEWPARAM(IDC_DISK_PATH, EN_CHANGE), 0);
                 ST(!IsWindowEnabled(GetDlgItem(nd2, IDC_DISK_MOVE)), "a missing file: Move disabled");
