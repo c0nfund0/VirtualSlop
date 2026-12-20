@@ -18,7 +18,9 @@ name: Release build
 #            unless the repository variable SIGNING names a service; none
 #            is set up yet, so naming one fails the run (docs/RELEASING.md
 #            "Signing the Windows programs").
-#   package  the zips, the tarball, the ISO and SHA256SUMS, from the
+#   package  the zips and the tarball (each carrying the guest tools ISO,
+#            vslop-tools.iso, beside the programs - the same bytes as the
+#            standalone ISO), the standalone ISO and SHA256SUMS, from the
 #            (signed, when signing ran) programs: artifact "rel-dist".
 #
 # Third-party actions are pinned to full commit SHAs (tag in the comment).
@@ -229,6 +231,10 @@ jobs:
           stage() {  # DIR: the common files
             mkdir -p "$1"
             cp README.md LICENSE CHANGES.md tests/bootdemo.img dl/rel-linux/vslbench.img "$1/"
+            # the guest tools disc beside the programs (vslop -guest-tools
+            # finds vslop-tools.iso next to itself): the same bytes as the
+            # standalone dist/vslop-tools-$L.iso copied below
+            cp dl/rel-linux/vslop-tools.iso "$1/vslop-tools.iso"
           }
           W=stage/vslop-$L-windows-x64
           stage "$W"

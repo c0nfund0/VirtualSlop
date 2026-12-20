@@ -69,8 +69,11 @@ own. It supports VirtualBox VM disks and snapshots.
 **2. Get vslop.** Download `vslop-VERSION-windows-x64.zip` from the
 [latest release](https://github.com/c0nfund0/VirtualSlop/releases/latest)
 and unpack it into a folder of its own: `vslop.exe`, `vslop-manager.exe`,
-`vslop-agent.exe` and `bootdemo.img` (a test floppy). The programs are not
-code-signed yet, so Windows SmartScreen may warn on the first start
+`vslop-agent.exe`, `bootdemo.img` (a test floppy) and `vslop-tools.iso`
+(the guest tools disc - drivers and install scripts for Windows guests;
+`-guest-tools` finds it next to `vslop.exe`, no download needed; the
+standalone `vslop-tools-VERSION.iso` is published too). The programs are
+not code-signed yet, so Windows SmartScreen may warn on the first start
 ("More info", "Run anyway"). Or build from source: `build.bat` on Windows
 (Visual Studio with the Windows SDK, or MinGW-w64 `gcc` on the PATH), `make`
 on Linux. Windows 11 needs a build with the TPM: `vslop -version` lists

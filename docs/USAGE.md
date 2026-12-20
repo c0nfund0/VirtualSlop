@@ -1633,6 +1633,11 @@ Drivers and an install script for guests, as a second CD drive beside
     vslop ... -guest-tools                   # vslop-tools.iso next to vslop(.exe)
     vslop ... -guest-tools path/to/vslop-tools.iso
 
+The release archives (`vslop-VERSION-windows-x64.zip`,
+`vslop-VERSION-linux-x86_64.tar.gz`) carry `vslop-tools.iso` next to the
+programs, so `-guest-tools` works offline from an unpacked release; the
+standalone `vslop-tools-VERSION.iso` is published for a source build.
+
 In a Windows 10/11 guest, run `windows\install.cmd` from the disc as
 administrator: it installs the virtio-fs driver, WinFsp and the
 VirtioFsSvc service (shared folders as drive letters) and the virtio-gpu
