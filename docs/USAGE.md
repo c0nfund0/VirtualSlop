@@ -359,7 +359,7 @@ command; options for a VM still start with a dash.
     vslop clone debian "debian 2"    a copy of the VM (powered off)
     vslop stop debian --save         save its running state; start resumes it
     vslop usb debian                 this computer's USB devices ("USB devices from the host")
-    vslop usb debian attach 0781:5581 [--share]   plug one into the running VM
+    vslop usb debian attach 0781:5581      plug one into the running VM (shared already)
     vslop usb debian detach 0781:5581
     vslop help
 
@@ -468,7 +468,7 @@ why).
 Linux: `list`, `show`, `start`, `stop`, `snapshot` and `set` work the same
 (`start` without `-attach`: the Linux build has none; the VM's window is
 Linux: `list`, `show`, `start`, `stop`, `snapshot` and `usb` work the same
-(`usb` lists the USB/IP server's shared devices and has no `--share`;
+(`usb` lists the USB/IP server's shared devices; vslop never runs `usbipd bind` itself);
 `start` without `-attach`: the Linux build has none; the VM's window is
 SDL's unless `--headless`); `open` is Windows only (use a window, or
 `vnc =`). A bare image name as the first argument (`vslop disk.img`, the
@@ -887,29 +887,32 @@ Instead of sharing each device, usbipd-win 4.2 and later can be told once
 moment a client attaches it (and stays shared). vslop does not set
 policies; docs/USB_PASSTHROUGH.md "Policies" has the details.
 
-**In the VM window** (Windows): Right Ctrl, then Devices > USB devices
-lists this computer's plugged-in USB devices as usbipd-win sees them,
-each with its vendor and product ID and bus ID. A tick: it is in this VM
-(click: detach, back to Windows). A click on another one attaches it; one
-not shared yet says "(share and attach)" (above); a device another VM,
-WSL or computer has is greyed with that reason. The title says what
-happened ("attached 1-4 ..."), a message box why it did not. Without
-usbipd-win the menu says so and offers "Install usbipd-win...",
-"Manual install (download page)..." and "Check again"; the list is read
-each time the menu opens, so nothing needs a restart after the install.
-(The window runs in the process sandbox, which cannot start programs:
-a small helper, a second `vslop.exe` without a window, is started with it
-and runs usbipd-win for the menu. It ends with the VM.)
+**In the VM window** (Windows): Right Ctrl, then Devices > USB devices.
+The window runs in the process sandbox, which cannot start programs, so
+(option B) the menu only attaches and detaches devices that are **already
+shared**: "Attach a shared device..." / "Detach a device..." ask for the
+bus ID (e.g. 1-4; `vslop usb NAME list` in a terminal lists this
+computer's devices with their bus IDs), and the click runs the attach or
+detach. The title says what happened ("attached 1-4 ..."), a message box
+why it did not - with the share steps if the device was not shared.
+"Share a device / install usbipd-win..." shows the manual steps: share and
+install in **vslop-manager** (Settings > USB devices, which is not
+sandboxed), or by hand as administrator (`usbipd bind --busid 1-4`,
+`winget install --exact --id dorssel.usbipd-win`, the .msi from the
+releases page).
 
 **From a terminal** (`vslop usb`, on a VM of the manager's library):
 
     vslop usb debian                       this computer's USB devices: bus ID, VID:PID,
                                            shared / not shared / in use, name
     vslop usb debian attach 0781:5581      plug it into the running VM (or by bus ID: 1-4)
-    vslop usb debian attach 1-7 --share    share it first (Windows asks), then attach
     vslop usb debian detach 1-4            back to this computer
 
-Without usbipd-win it prints the winget command and the download page.
+Attaching a device that is not shared yet is refused with the manual share
+steps (vslop never runs `usbipd bind` itself): share it in vslop-manager
+(Settings > USB devices > Share) or as administrator (`usbipd bind -b
+BUSID`), then attach again. Without usbipd-win, `vslop usb` prints the
+winget command and the download page.
 
 **Linux** (as root): `modprobe usbip-host; usbipd -D; usbip list -l;
 usbip bind -b 1-4`.

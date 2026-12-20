@@ -32,7 +32,7 @@ static int stub_usb_list(int port, struct MgrUsbHost *out, int max, char *err, s
 }
 /* "vslop usb": four devices as usbipd-win lists them (one not shared, one in
  * use, one unplugged), or usbipd-win missing (usb_mode 1) */
-static int usb_mode, share_calls; static char share_id[64];
+static int usb_mode;
 static int stub_usb_four(int port, struct MgrUsbHost *out, int max, char *err, size_t errn)
 {
     static const struct { const char *b, *v, *p, *d; int sh, at; } t[] = {
@@ -49,13 +49,6 @@ static int stub_usb_four(int port, struct MgrUsbHost *out, int max, char *err, s
         out[n].shared = t[i].sh; out[n].attached = t[i].at;
     }
     return n;
-}
-static int stub_usb_share(const char *busid, char *err, size_t errn)
-{
-    (void)err; (void)errn;
-    share_calls++;
-    snprintf(share_id, sizeof share_id, "%s", busid);
-    return 1;
 }
 static void put(const char *rel, const char *text)
 {
@@ -86,7 +79,7 @@ static int fake_ctl(const char *id, const char *cmd, char *reply, size_t replyn,
     if (ctl_ret > 0 && !strcmp(cmd, "agent ip"))   /* the guest's text, hostile */
         snprintf(reply, replyn, "ip eth0 52:54:00:12:34:56 10.0.2.15/24 \x1b]0;pwn\x07/1 fe80::1/64; x - fd00::7/64");
     else if (ctl_ret > 0 && !strncmp(cmd, "shutdown ", 9)) snprintf(reply, replyn, "the guest agent is shutting the guest down; switching off in 120 s");
-    if (ctl_ret > 0 && !strncmp(cmd, "usb ", 4)) snprintf(reply, replyn, "%s \x1b[31mok", cmd + 4);   /* a VM's answer with a control sequence */
+    else if (ctl_ret > 0 && !strncmp(cmd, "usb ", 4)) snprintf(reply, replyn, "%s \x1b[31mok", cmd + 4);   /* a VM's answer with a control sequence */
     else if (ctl_ret > 0) snprintf(reply, replyn, "took snapshot");
     else if (!ctl_ret) snprintf(err, errn, "snapshot take: refused here");
     return ctl_ret;
@@ -572,7 +565,8 @@ int main(void)
     rc = run(&h, out, sizeof out, "stop", "alpha", "--save", "--force", NULL);
     CHECK(rc == 1 && ctl_calls == 5, "stop --save --force refused");
     CHECK(VMLIB_CTL_WAIT_MS("savestate") > 60000 && VMLIB_CTL_WAIT_MS("poweroff") == 5000, "savestate's answer may take long");
-    /* vslop usb: the list, attach (by bus ID or VID:PID; --share first for an unshared one), detach, the refusals */
+    /* vslop usb: the list, attach (by bus ID or VID:PID; an unshared one is refused with the manual
+     * share steps - option B: vslop never binds, only vslop-manager does), detach, the refusals */
     ctl_ret = 1;
     rc = run(&h, out, sizeof out, "usb", "alpha", NULL);
     CHECK(rc == 1 && !out[0], "usb without usb_list (VMLIB_NO_USBIP): refused");
@@ -587,41 +581,43 @@ int main(void)
     CHECK(rc == 1 && strstr(out, "usbipd-win is not installed") && strstr(out, "winget install --exact --id dorssel.usbipd-win") &&
           strstr(out, "https://github.com/dorssel/usbipd-win/releases") && strstr(out, ".msi"), "usbipd-win missing:\n%s", out);
     rc = run(&h, out, sizeof out, "usb", "alpha", "attach", "1-4", NULL);
-    CHECK(rc == 1 && ctl_calls == 3 && strstr(out, "winget install"), "attach without usbipd-win: %s", out);
+    CHECK(rc == 1 && ctl_calls == 5 && strstr(out, "winget install"), "attach without usbipd-win: %s", out);
     usb_mode = 0;
     rc = run(&h, out, sizeof out, "usb", "alpha", "attach", "1-4", NULL);
-    CHECK(rc == 0 && ctl_calls == 4 && !strcmp(ctl_cmd, "usb attach 1-4") && !strcmp(ctl_id, "Alpha") && strstr(out, "attach 1-4 ?[31mok") &&
+    CHECK(rc == 0 && ctl_calls == 6 && !strcmp(ctl_cmd, "usb attach 1-4") && !strcmp(ctl_id, "Alpha") && strstr(out, "attach 1-4 ?[31mok") &&
           !strchr(out, 0x1b), "attach 1-4 (the answer cleaned): %s / %s", ctl_cmd, out);
     rc = run(&h, out, sizeof out, "usb", "alpha", "attach", "0781:5581", NULL);
-    CHECK(rc == 0 && ctl_calls == 5 && !strcmp(ctl_cmd, "usb attach 1-4"), "attach by VID:PID: %s", ctl_cmd);
+    CHECK(rc == 0 && ctl_calls == 7 && !strcmp(ctl_cmd, "usb attach 1-4"), "attach by VID:PID: %s", ctl_cmd);
+    run_err = 1;   /* the refusals below print to stderr: take it into out too */
     rc = run(&h, out, sizeof out, "usb", "alpha", "attach", "1-7", NULL);
-    CHECK(rc == 1 && ctl_calls == 5 && share_calls == 0, "attach of an unshared device without --share: refused");
+    CHECK(rc == 1 && ctl_calls == 7 && strstr(out, "usbipd bind --busid 1-7") && strstr(out, "vslop-manager"),
+          "attach of an unshared device: refused with the manual share steps (option B): %s", out);
     rc = run(&h, out, sizeof out, "usb", "alpha", "attach", "1-7", "--share", NULL);
-    CHECK(rc == 1 && ctl_calls == 5 && share_calls == 0, "--share where vslop cannot share (Linux): refused");
-    h.usb_share = stub_usb_share;
-    rc = run(&h, out, sizeof out, "usb", "alpha", "attach", "10C4:EA60", "--share", NULL);
-    CHECK(rc == 0 && share_calls == 1 && !strcmp(share_id, "1-7") && ctl_calls == 6 && !strcmp(ctl_cmd, "usb attach 1-7") && strstr(out, "Sharing 1-7"),
-          "attach --share: shared, then attached: %s / %s", ctl_cmd, out);
+    CHECK(rc == 1 && ctl_calls == 7 && strstr(out, "--share is gone") && strstr(out, "usbipd bind -b BUSID"),
+          "--share is refused with the pointer to the manager (vslop never binds): %s", out);
+    run_err = 0;
     rc = run(&h, out, sizeof out, "usb", "alpha", "attach", "2-1", NULL);
-    CHECK(rc == 1 && ctl_calls == 6, "a device another client has: refused");
+    CHECK(rc == 1 && ctl_calls == 7, "a device another client has: refused");
     rc = run(&h, out, sizeof out, "usb", "alpha", "attach", "9-9", NULL);
-    CHECK(rc == 1 && ctl_calls == 6, "a device not plugged in: refused");
+    CHECK(rc == 1 && ctl_calls == 7, "a device not plugged in: refused");
     usb_calls = 0;
     rc = run(&h, out, sizeof out, "usb", "alpha", "detach", "1-4", NULL);
-    CHECK(rc == 0 && usb_calls == 0 && ctl_calls == 7 && !strcmp(ctl_cmd, "usb detach 1-4"), "detach by bus ID, no list needed: %s", ctl_cmd);
+    CHECK(rc == 0 && usb_calls == 0 && ctl_calls == 8 && !strcmp(ctl_cmd, "usb detach 1-4"), "detach by bus ID, no list needed: %s", ctl_cmd);
     rc = run(&h, out, sizeof out, "usb", "alpha", "detach", "1-4;x", NULL);
-    CHECK(rc == 1 && ctl_calls == 7, "a bus ID with other characters: refused");
+    CHECK(rc == 1 && ctl_calls == 8, "a bus ID with other characters: refused");
+    run_err = 1;
     rc = run(&h, out, sizeof out, "usb", "alpha", "list", "--share", NULL);
-    CHECK(rc == 1, "--share with list: usage");
+    CHECK(rc == 1 && strstr(out, "--share is gone"), "--share with list: refused with the pointer");
+    run_err = 0;
     rc = run(&h, out, sizeof out, "usb", "beta", "attach", "1-4", NULL);
-    CHECK(rc == 1 && ctl_calls == 7, "attach to a VM that is not running: refused");
+    CHECK(rc == 1 && ctl_calls == 8, "attach to a VM that is not running: refused");
     ctl_ret = 0;
     rc = run(&h, out, sizeof out, "usb", "alpha", "detach", "1-4", NULL);
-    CHECK(rc == 1 && ctl_calls == 8, "the VM's refusal: exit 1");
+    CHECK(rc == 1 && ctl_calls == 9, "the VM's refusal: exit 1");
     ctl_ret = 1;
     rc = run(&h, out, sizeof out, "help", NULL);
-    CHECK(strstr(out, "vslop usb NAME attach|detach BUSID|VID:PID [--share]"), "help names vslop usb");
-    h.usb_list = NULL; h.usb_share = NULL;
+    CHECK(strstr(out, "vslop usb NAME attach|detach BUSID|VID:PID") && strstr(out, "usbipd bind -b BUSID"), "help names vslop usb and the share steps");
+    h.usb_list = NULL;
     h.ctl = vlp_ctl;
     rc = run(&h, out, sizeof out, "snapshot", "alpha", "list", NULL);
     CHECK(rc == 7 && snap_calls == 2, "snapshot list while running");

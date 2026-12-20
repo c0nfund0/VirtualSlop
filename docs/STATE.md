@@ -1687,35 +1687,36 @@ Device status in one line each (Linux/KVM):
   usbipd-win or a real device;** the elevation prompt (Wine runs runas
   without one); services get usbdev lines only.
 - **USB devices from the VM window, `vslop usb`, installing usbipd-win
-  (2026-12-20, 0.4, drafted; docs/USB_PASSTHROUGH.md "The VM window's USB
-  menu", "Sharing, for VirtualBox users").** Devices > USB devices in the
-  Windows VM window (`src/vmwin_usb_win.h`, items `src/ui_usbmenu.h`):
-  plugged-in devices from `usbipd state`, ticked when in this VM, click
-  attaches/detaches (usb_pass), "(share and attach)" asks once, runs
-  `usbipd bind` elevated, attaches; another client's greyed; without
-  usbipd-win "Install usbipd-win..." (winget `--exact --id
-  dorssel.usbipd-win` in its own console; without winget the releases
-  page), "Manual install (download page)...", "Check again"; notes in the
-  title, failures in a message box. Through the USB helper
-  (`src/usb_helper_win.h`, `vslop.exe -usb-helper`, started before the
-  sandbox; four fixed requests). `vslop usb NAME [list|attach DEV
-  [--share]|detach DEV]` (src/ctl/vmlib.c). The manager's USB page:
-  Install usbipd-win / Manual install... / Check again; usbipd_win.h holds
-  the one copy of bind, install and the releases page. usbipd-win
-  policies (AutoBind) read in its source and documented as an option, not
-  configured. Tested: tests/test_vmwin.sh (the items natively; under Wine
-  the menu with the test as the helper and the stand-in
-  usbipd.exe/winget.exe: ticks, greyed, attach/detach, share and attach,
-  failing bind and attach, install, manual, Check again, no helper, no
-  controller, hostile helper replies; picture
-  build/vmwin-shots/vmwin_menu_usb.png), tests/test_vmlib.sh (`vslop
-  usb` unit and under Wine with the stand-ins; the real `vslop.exe
-  -usb-helper` answering), tests/test_manager.sh (Install, Manual install,
-  Check again), tests/test_usb_pass.sh (`usb_pass_has()`). **Never run on
-  Windows/WHP:** the helper under the real job object, the elevation
-  prompt, winget, a real usbipd-win and device, the window's own menu
-  loop; a policy-allowed device. Linux's SDL window has no menu (`vslop
-  usb` and the control port).
+  (2026-12-20, 0.4, drafted; option B - no helper process; docs/USB_PASSTHROUGH.md
+  "The VM window's USB menu", "Sharing, for VirtualBox users")**. Devices
+  > USB devices in the Windows VM window (`src/vmwin_usb_win.h`): fixed
+  items - "Attach a shared device..." / "Detach a device..." ask the bus
+  ID (checked, `mgr_usb_busid_ok()`), the click runs the machine's
+  attach/detach (usb_pass) on a worker thread; a failed attach shows the
+  reason cleaned, plus the share steps when the device was not shared;
+  "Share a device / install usbipd-win..." prints the manual steps
+  (vslop-manager's Settings > USB devices, which is not sandboxed and does
+  the bind/install, or by hand). No USB controller: one greyed line. The
+  sandboxed VM process never starts usbipd/winget (there is no
+  `vslop.exe -usb-helper`). `vslop usb NAME [list|attach DEV|detach DEV]`
+  (src/ctl/vmlib.c): list, attach by bus ID or VID:PID, detach; an unshared
+  device is refused with the manual share steps, `--share` is gone.
+  The manager's USB page: Install usbipd-win / Share (administrator) /
+  Manual install... / Check again; usbipd_win.h holds the one copy of
+  state/bind/install/the releases page. usbipd-win policies (AutoBind)
+  read in its source and documented as an option, not configured. Tested:
+  tests/test_vmwin.sh (under Wine: the fixed items, attach/detach through
+  the stubbed usb_plug with a checked bus ID, a bad bus ID refused, a
+  failed attach cleaned with the share steps, the instructions box, the
+  busy and no-controller states; picture
+  build/vmwin-shots/vmwin_menu_usb.png), tests/test_vmlib.sh (`vslop usb`
+  unit and under Wine with the stand-in usbipd.exe: list, attach, detach,
+  the unshared one refused with the steps, `--share` gone),
+  tests/test_manager.sh (Install, Share, Manual install, Check again),
+  tests/test_usb_pass.sh (`usb_pass_has()`). **Never run on
+  Windows/WHP:** the elevation prompt, winget, a real usbipd-win and
+  device, the window's own menu loop; a policy-allowed device. Linux's SDL
+  window has no menu (`vslop usb` and the control port).
 
 Linux guests that load kernel modules crash intermittently on this
 development machine because of nested KVM under VirtualBox (QUESTIONS.md

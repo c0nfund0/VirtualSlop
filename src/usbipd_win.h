@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * usbipd_win.h - usbipd-win's command line, run by vslop-manager (the USB
- * page, the bus IDs at a VM's start), "vslop start|usb NAME"
- * (src/vmlib_win.h) and the VM window's USB helper (src/usb_helper_win.h).
+ * page, the bus IDs at a VM's start) and "vslop start|usb NAME"
+ * (src/vmlib_win.h; listing only - option B: vslop never binds).
  * Windows only; one copy of each step:
  *   - usbipd_state(): "usbipd state", read by manager_usb.h;
  *   - usbipd_bind_admin(): "usbipd bind --busid ID" as administrator

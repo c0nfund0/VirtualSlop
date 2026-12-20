@@ -106,25 +106,18 @@ typedef struct VmlibHost {
     /* vslop clone --linked: dcopy_linked_image() (disk/disk_copy.h). NULL:
      * --linked is refused */
     int (*linked_image)(const char *src_dir, const char *snap, const char *disk, char *out, size_t n, char *err, size_t errn);
+    /* No usb_share hook (option B, 2026-12-20): vslop never binds (shares) a
+     * device itself - that needs administrator rights and is done from
+     * vslop-manager, which is not sandboxed, or by hand (usbipd bind). */
 } VmlibHost;
 
-/* ms the answer to cmd may take: a snapshot writes or reads the guest's
- * RAM (gigabytes) and switches its disks */
-#define VMLIB_CTL_WAIT_MS(cmd) (strncmp((cmd), "snapshot ", 9) && strcmp((cmd), "savestate") ? 5000 : 900000)
-    /* share (bind) a device for USB/IP clients, as administrator (Windows:
-     * usbipd_bind_admin(), Windows asks): 1 = done, 0 = failed (err), -1 =
-     * the user said no. NULL where vslop cannot (Linux: the server's owner
-     * binds) */
-    int (*usb_share)(const char *busid, char *err, size_t errn);
-} VmlibHost;
-
-/* ms the answer to cmd may take: a snapshot writes or reads the guest's
- * RAM (gigabytes) and switches its disks; a USB import waits for the
- * USB/IP server (the manager's Attach now waits as long) */
-#define VMLIB_CTL_WAIT_MS(cmd) (!strncmp((cmd), "snapshot ", 9) ? 900000 : !strncmp((cmd), "usb ", 4) ? 15000 : 5000)
+/* ms the answer to cmd may take: a snapshot or save state writes or reads
+ * the guest's RAM (gigabytes) and switches its disks; a USB import waits
+ * for the USB/IP server (the manager's Attach now waits as long) */
+#define VMLIB_CTL_WAIT_MS(cmd) (!strncmp((cmd), "snapshot ", 9) || !strcmp((cmd), "savestate") ? 900000 : !strncmp((cmd), "usb ", 4) ? 15000 : 5000)
 
 /* 1 = word is one of the commands (list, show, start, stop, open,
- * snapshot, set, clone, help) */
+ * snapshot, set, clone, usb, help) */
 int vmlib_is_command(const char *word);
 /* args[0..n) as one Windows command line (each quoted so that
  * CommandLineToArgvW gives it back: the manager's mgr_cmdline()). 1 = ok */

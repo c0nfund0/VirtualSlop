@@ -485,7 +485,7 @@ static void vmwin_popup(HWND h)
 /* ---- WM_COMMAND: one command; 1 = it was one of ours */
 static int vmwin_command(HWND h, int id)
 {
-    if (id >= VMW_USB_ID0 && id < VMW_USB_ID0 + UIU_MAX) { vmwin_untap(h); vmwu_click(h, id - VMW_USB_ID0); return 1; }
+    if (id >= VMW_USB_ID0 && id < VMW_USB_ID0 + VMW_USB_N) { vmwin_untap(h); vmwu_click(h, id - VMW_USB_ID0); return 1; }
     int cmd = id - VMW_ID0;
     if (cmd <= VMC_NONE || cmd >= VMC_COUNT) return 0;
     vmwin_untap(h);   /* a command from the tapped-open bar: the bar goes first (Fit, full screen see the window without it) */

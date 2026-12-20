@@ -561,12 +561,12 @@ Set-ItemProperty $k JobControl 1 -Type DWord
       usbipd-win</b> (winget, in a console window of its own), <b>Manual install</b> (the download page:
       download the <code>.msi</code>, run it) and <b>Check again</b>. By hand:</p>
     <pre><code>winget install --exact --id dorssel.usbipd-win</code></pre>
-    <p><b>In the VM's window</b>: Right Ctrl, then <b>Devices &gt; USB devices</b>. A tick means the device is
-      in this VM; a click attaches or detaches it. A device that was never shared says <i>(share and
-      attach)</i>: vslop asks once, Windows asks for administrator rights, and the device is shared for good
-      and attached. Devices another VM, WSL or computer has are greyed. From a terminal:
-      <code>vslop usb NAME</code>, <code>vslop usb NAME attach 0781:5581 --share</code>,
-      <code>vslop usb NAME detach 0781:5581</code>.</p>
+    <p><b>In the VM's window</b>: Right Ctrl, then <b>Devices &gt; USB devices</b>. The VM window runs in
+      a sandbox and cannot start programs, so the menu only attaches and detaches devices that are
+      <i>already shared</i>: <b>Attach a shared device...</b> / <b>Detach a device...</b> ask for the bus ID
+      (e.g. <code>1-4</code>), and <b>Share a device / install usbipd-win...</b> shows the manual steps.
+      From a terminal: <code>vslop usb NAME</code>, <code>vslop usb NAME attach 0781:5581</code> (the device
+      must be shared already - the refusal says how), <code>vslop usb NAME detach 0781:5581</code>.</p>
     <p>In vslop-manager: <b>Settings &gt; USB devices</b>. The lower list shows this computer's devices,
       the upper one what the VM gets. Select a device and press <b>Add to this VM</b>. A device has to be
       <i>shared</i> once before any VM can have it, which needs administrator rights: the manager offers to
