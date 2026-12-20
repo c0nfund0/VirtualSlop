@@ -2123,6 +2123,73 @@ anything, so it is the same trust level as the control port.
   clean on 2026-12-19); `tests/test_vnc_linux.sh` on a real guest.
 - Not reviewed by a second party yet.
 
+## Network modes and packet capture (0.4, 2026-12-20)
+
+`src/net/net_nohost.c` (`restrict=hostonly|isolated`), `src/net/net_dns.c`
+(the NAT's own DNS answers), `src/net/net_pcap.c` (packet capture).
+
+- **Who attacks it**: the guest - every frame it sends (and so every byte
+  of a DNS query to 10.0.2.3 in isolated mode, and every frame written to
+  a capture file), and the pace it sends them at; the owner's command
+  line and vm.cfg name the capture FILE; a control-port client names a
+  capture NAME. The far side of the NAT can make frames arrive that end
+  up in the capture too.
+- **The modes** are refusals in the same place as `,host` and
+  `restrict=internet` (`nu_net_blocks()`, before any host socket is
+  made): hostonly lets only 10.0.2.2 (the host's 127.0.0.1) and DNS
+  through, and only accepts UDP replies from 127/8 or the resolver;
+  isolated refuses everything, including DNS to the host's resolver.
+  `-profile secure` never widens either (it only raises "no restriction"
+  to internet only). Fail closed: hostonly with `,nohost` is refused.
+- **DNS answers** (`net_dns_answer()`): one question, opcode QUERY, a
+  name of labels 1-63 bytes, 253 characters at most, no compression
+  pointer in the question; the query at most 1472 bytes; the answer at
+  most 12 + the question + 16 bytes, into a buffer of at least 512; no
+  state. Anything else: FORMERR/NOTIMP or no answer. A name with bytes
+  other than letters, digits, `-`, `_` is answered NXDOMAIN without
+  reaching the hook (`net_dns_entry`, none yet), so the hook gets only
+  plain names. Fuzz target `dns`; `tests/test_nohost.sh` checks every
+  length 0-299 with many byte values against the bounds.
+- **The capture file** is a new host file. From the command line or
+  vm.cfg (the owner's path; vm.cfg's relative to the VM folder, as
+  `audio = wav:FILE`): made with O_CREAT|O_EXCL|O_NOFOLLOW, mode 0600
+  (Windows: CREATE_NEW, an access list of this user, SYSTEM and the
+  administrators); an existing file is only emptied and reused when it is
+  a regular file of this user's with one link (Linux: opened
+  O_NOFOLLOW|O_NONBLOCK and checked with fstat on the open descriptor;
+  Windows: FILE_FLAG_OPEN_REPARSE_POINT, no reparse point, folder or
+  device, one link), else vslop does not start; on Windows a new file
+  whose access list cannot be set is deleted again (fail closed). A vm.cfg can name any
+  plain file of the user's to be emptied this way - the same trust as its
+  `audio = wav:` and disk lines (vm.cfg is the owner's VM file). From the
+  control port: a bare NAME in the capture folder (`capture_path()`), an
+  existing file refused, as screenshots. Not `host_save_file()`: a
+  capture is written incrementally for hours, not replaced at once; the
+  create rules above are the same ones `host_record.c` uses for
+  recordings.
+- **Resources**: the guest controls how fast frames come. Each frame is
+  copied into a 4 MB queue per card under the device lock; a frame that
+  does not fit is dropped and counted (`stat`), never waited for. Frames
+  over 262144 bytes are cut (the snap length). The file stops at
+  `capture-max` MB (1-1048576, default 1024), with one log line; a failed
+  write stops the capture with one log line. One writer thread per
+  capture, which writes with no lock held. The guest never reaches
+  `die()`: a failure ends the capture only.
+- **Threads**: `ncap_frame()` on the vCPU (lock held), the writer takes a
+  piece of the queue under the lock and writes it outside; start/stop on
+  the control thread take the lock; the file handle is the writer's
+  alone once it runs. The exit handler takes the lock (recursive) and
+  writes what is left. `tests/test_net_capture.sh` holds the lock while
+  4000 frames arrive (drops counted, no wait) and exits with the lock
+  held (the queue still written).
+- **What a capture holds**: everything the guest sent and received in
+  clear, passwords included. The file is readable by this user only;
+  sharing it is the owner's choice.
+- **Sandbox**: the start-up capture file is made before the sandbox
+  applies; `capture start` later makes its file in the capture folder,
+  which the sandbox already allows for screenshots and recordings.
+- Not reviewed by a second party yet.
+
 ## The instance manager (tools/vslop_mgr.py, 2026-12-17)
 
 `tools/vslop_mgr.py` runs on the host and starts vslop processes for a

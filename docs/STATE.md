@@ -700,6 +700,46 @@ Device status in one line each (Linux/KVM):
   `--selftest` under Wine, fuzz `net` 60 s. `make bench`: per-MB costs
   unchanged. **Not run on WHP.** The control port has `poweroff` (vslop exits as on the
   guest's ACPI S5); unit-tested only.
+- **Host only, isolated, packet capture (0.4, 2026-12-20):**
+  `-net user,restrict=hostonly` (implies `,host`; with `,nohost`
+  refused): 10.0.2.2 and DNS only, every other address refused
+  (`nu_net_blocks()` in `src/net/net_nohost.c`; UDP replies only from
+  127/8 or the resolver). `restrict=isolated`: nothing reaches a host
+  socket; DNS to 10.0.2.3 is answered by `src/net/net_dns.c` (one
+  question, NXDOMAIN unless the hook `net_dns_entry` knows the name; the
+  hook is for 0.4's DNS control, none set yet), DHCP and ping to
+  .2/.3 still answered. `-profile secure` only raises restrict 0 to
+  internet, so hostonly under the profile is DNS only. Packet capture
+  `src/net/net_pcap.c`: `capture=FILE[,capture-max=MB]` per card,
+  `ncap_frame()` at `net_backend_tx()` (guest -> NAT) and
+  `net_card_receive()` (NAT -> guest, when the card took it), a 4 MB queue
+  per card under the device lock, one writer thread per capture
+  (`host_pwrite()` with no lock), drop + count when full, the cap ends the
+  capture with one log line, a write error too, atexit drains the queue.
+  The file: `host_capture_create()` in host_posix.c (O_EXCL|O_NOFOLLOW
+  0600; an existing one only if regular, one link, ours) and host_win.c
+  (CREATE_NEW + this-user ACL; reuse with FILE_FLAG_OPEN_REPARSE_POINT,
+  no reparse point/folder/device, one link). Control `capture start
+  [CARD] [NAME]` (bare name in the capture folder, never overwrites) /
+  `capture stop [CARD]`; `stat` lines. vm.cfg: capture= resolved against
+  the VM folder (as `audio = wav:`). vslop-manager: the card dialog's
+  Network drop-down (4 modes; host only ticks and greys "reach this
+  computer"), net lines up to 1200 bytes (`MGR_NET`) so a capture path
+  survives, options the dialog does not show are kept. Tested:
+  `tests/test_net_capture.sh` (64 checks: options, pcap records, snap
+  length, the file's safety against links/FIFO/folder/hard link, NAME
+  rules, capture-max, a full queue never waiting, a failed write, the
+  exit drain), `tests/test_nohost.sh` (hostonly/isolated refusals and
+  the DNS answers, 5181 checks), `tests/test_net_restrict_linux.sh` on KVM
+  (Alpine: hostonly reaches a host HTTP server and not the outside, the
+  capture read back by `tests/pcap_check.py` with DHCP both ways;
+  isolated: DHCP, NXDOMAIN, 10.0.2.2 and the outside unreachable;
+  capture start/stop on the control port with the sandbox on),
+  test_config (capture= resolved), test_manager + `--selftest` under Wine
+  (the dialog's modes), fuzz target `dns` (reproducer run only: no clang
+  here). **Not run on WHP**: none of it (the Windows file create, the
+  manager dialog on Windows, Wireshark opening a capture). Port forwarding
+  was left out of 0.4 (owner, 2026-12-20).
 - Instance manager (`tools/vslop_mgr.py` + client `tools/vslop_mgrctl.py`,
   2026-12-17): runs on the Windows host; the agent in the stable development
   guest uploads builds, starts/stops test instances (forced to

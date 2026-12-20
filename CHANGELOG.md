@@ -12,6 +12,20 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+- Network modes `-net user,restrict=hostonly` (the guest reaches this
+  computer's 127.0.0.1 through 10.0.2.2 and DNS, nothing else) and
+  `restrict=isolated` (nothing at all: DHCP, and DNS answered by the NAT
+  itself with "no such name"), per card, in vm.cfg `net` lines and in
+  vslop-manager's card dialog (a Network drop-down instead of the "Block
+  the local network" tick box).
+- Packet capture: `-net user,capture=FILE[,capture-max=MB]` writes every
+  frame a card sends and receives into a pcap file for Wireshark (made
+  0600 / this user only, links never followed, at most 1024 MB by
+  default, frames dropped and counted rather than slowing the guest);
+  control port `capture start [CARD] [NAME]` / `capture stop [CARD]`,
+  `stat` shows the counts.
+
 ## [0.3.0] - 2026-12-20
 
 Snapshots and USB devices: live snapshots of a running VM with its disks,
