@@ -36,8 +36,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n)
             if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.')) break;
             name[len++] = c;
         }
-        uint32_t ip = 0;
-        int r = len ? ndc_hosts_find(h, name, len, &ip) : 0;
+        NdnsAddr ad;
+        int r = len ? ndc_hosts_find(h, name, len, &ad) : 0;
         free(name);
         if (r < 0 || r > 2) abort();
     }

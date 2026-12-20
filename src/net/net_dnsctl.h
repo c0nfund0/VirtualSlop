@@ -4,7 +4,9 @@
  * and redirects of guest connections to a port on this host. Per card:
  *
  *   -net user,dns-hosts=FILE       own entries, hosts-file form (below)
- *   -net user,dns=sinkhole:IP      every other name answered with IP
+ *   -net user,dns=sinkhole:IP      every other name answered with IP (an
+ *                                  IPv4 or IPv6 address; one of each with
+ *                                  two dns=sinkhole: parts, 0.4)
  *   -net user,redirect=IP:PORT-HOSTPORT   the guest's TCP and UDP to
  *                                  IP:PORT go to 127.0.0.1:HOSTPORT (up
  *                                  to NDC_REDIR_MAX per card)
@@ -13,12 +15,14 @@
  * dns-log[=FILE], is net_dnslog.h.) Control port: `dns reload [CARD]`
  * reads the hosts files again; `dns log [CARD] [N]` the last queries.
  *
- * Which queries: UDP to the card's DNS address (10.0.2.3) port 53, the
- * one DHCP hands out. A query is answered by the first that applies:
+ * Which queries: UDP to the card's DNS address port 53: 10.0.2.3, the one
+ * DHCP hands out, and the IPv6 one the Router Advertisement names
+ * (fd56:736c:6f70:2::3, net_ip6.h). A query is answered by the first that applies:
  *   1. the hosts file: an entry for the name, or for a wildcard covering
  *      it (an exact name before a wildcard, a longer wildcard before a
  *      shorter one);
- *   2. the sinkhole: an A query gets IP, any other type an empty answer;
+ *   2. the sinkhole: an A query gets its IPv4 address, an AAAA query its
+ *      IPv6 one, either without one and any other type an empty answer;
  *   3. normal modes: the host's resolver (forwarded as before);
  *      restrict=isolated: NXDOMAIN.
  * With entries or a sinkhole, a query the NAT cannot read (not one
@@ -36,12 +40,14 @@
  *   block         ads.example.com    no such name (NXDOMAIN)
  *   0.0.0.0       tracker.example    answered with 0.0.0.0, as hosts
  *                                    files do
- *   ::1           ip6-localhost      IPv6: checked, then left out (the
- *                                    NAT carries no IPv6; counted in the
- *                                    load message)
- * A name of an IPv4 entry gets an empty answer for every other type
- * (AAAA too), so the guest uses the IPv4 address; a block entry is
- * NXDOMAIN for every type. Names: letters, digits, '-', '_', labels of
+ *   2001:db8::7   example.com        IPv6 (0.4): the AAAA answer; a name
+ *                                    may have one of each family
+ *   fe80::1%eth0  router.lan         with a %zone: left out (link-local,
+ *                                    of no use to the guest; counted in
+ *                                    the load message)
+ * A name gets its address for A (IPv4) and AAAA (IPv6) queries and an
+ * empty answer for every other type, and for the family it has no
+ * address of; a block entry is NXDOMAIN for every type. Names: letters, digits, '-', '_', labels of
  * 1-63, at most 253 characters, one trailing dot allowed, any case. The
  * first entry for a name wins (later ones are counted as duplicates).
  *
@@ -70,8 +76,8 @@
 typedef struct { uint32_t ip; uint16_t port, hport; } NdcRedirect;
 typedef struct {
     const char *hosts;               /* dns-hosts=FILE (kept for good), NULL = none */
-    int sinkhole;                    /* dns=sinkhole:IP */
-    uint32_t sink_ip;
+    int sinkhole;                    /* dns=sinkhole:IP (one or both of these) */
+    NdnsAddr sink;
     NdcRedirect redir[NDC_REDIR_MAX];
     uint32_t nredir;
     int log;                         /* dns-log[=FILE][,dns-log-max=MB] (net_dnslog.h) */
@@ -100,7 +106,8 @@ int  ndc_start(char *err, size_t errn);
  * NDNS_ANSWER_MIN; 0 = dropped); 0 = for the host's resolver, as before.
  * isolated: restrict=isolated (never forwarded). */
 int  ndc_udp_query(uint16_t gport, const uint8_t *m, uint32_t n, uint8_t *a, uint32_t amax, uint32_t *alen, int isolated);
-/* A guest connection to dst:*port: 1 = redirected, to 127.0.0.1:*port. */
+/* A guest connection to dst:*port: 1 = redirected, to 127.0.0.1:*port.
+ * (IPv4 only: an IPv6 connection is never redirected.) */
 int  ndc_redirect(uint32_t dst, uint16_t *port);
 /* A datagram from 127.0.0.1:*port: 1 = from a redirect's host port, so
  * the guest sees it from *ip:*port (the address it wrote to). */

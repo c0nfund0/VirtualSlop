@@ -210,6 +210,7 @@ static uint32_t query(uint8_t *q, uint16_t id, const char *name, uint16_t qtype)
 /* The guest asks the NAT's DNS; what came back: -1 nothing (forwarded or
  * dropped), else the RCODE, with the A record's address in *ip (*has). */
 static uint16_t ask_id = 100;   /* the last query's ID */
+static NdnsAddr ask_ad;          /* the last answer's addresses (AAAA: ask_ad.ip6) */
 static int ask(const char *name, uint16_t qtype, uint32_t *ip, int *has)
 {
     uint16_t id = ++ask_id;
@@ -222,7 +223,8 @@ static int ask(const char *name, uint16_t qtype, uint32_t *ip, int *has)
     const uint8_t *a = out_f + 42;
     uint32_t an = out_n - 42;
     uint16_t rid; unsigned rc;
-    if (nu_get16(out_f + 34) != 53 || !net_dns_reply(a, an, &rid, &rc, ip, has) || rid != id) return -2;
+    if (nu_get16(out_f + 34) != 53 || !net_dns_reply(a, an, &rid, &rc, &ask_ad) || rid != id) return -2;
+    *ip = ask_ad.ip4; *has = ask_ad.has4 || ask_ad.has6;
     return (int)rc;
 }
 
@@ -258,7 +260,8 @@ static void expect_bad(const char *s, const char *why_part, const char *what)
 }
 static void test_parser(void)
 {
-    uint32_t v6, d, ip;
+    uint32_t v6, d;
+    NdnsAddr ad;
     char err[300];
     static const char good[] =
         "# a hosts file\r\n"
@@ -273,25 +276,35 @@ static void test_parser(void)
         "::1 ip6-localhost ip6-loopback\n"
         "fe80::1%lo0 link6\n"
         "2001:db8::10.1.2.3 mapped6\n"
+        "2001:DB8:0:0:1::7 example.com dual6\n"     /* example.com gets an IPv6 address too */
+        "2001:db8::8 example.com\n"                 /* a second IPv6 address: a duplicate */
+        "::ffff:1.2.3.4 ads.example.com\n"          /* an address for a block entry: a duplicate */
         "1.1.1.1 example.com\n"                     /* a duplicate: the first wins */
         "1.2.3.4 a_b-c.x";                          /* no newline at the end */
     NdcHosts *h = parse(good, &v6, &d, err);
     CHECK(h != NULL, "the good file: %s", err);
     if (!h) return;
-    CHECK(ndc_hosts_count(h) == 11 && v6 == 4 && d == 1, "names %u (want 11), IPv6 %u (want 4), duplicates %u (want 1)", ndc_hosts_count(h), v6, d);
-    CHECK(ndc_hosts_find(h, "localhost.localdomain", 21, &ip) == 1 && ip == 0x7F000001u, "upper case and a trailing dot");
-    CHECK(ndc_hosts_find(h, "example.com", 11, &ip) == 1 && ip == 0x5DB8D822u, "the first entry wins");
-    CHECK(ndc_hosts_find(h, "a.test.example", 14, &ip) == 1 && ip == 0x0A090807u, "a wildcard");
-    CHECK(ndc_hosts_find(h, "x.y.test.example", 16, &ip) == 1 && ip == 0x0A090807u, "a wildcard, two labels deep");
-    CHECK(ndc_hosts_find(h, "test.example", 12, &ip) == 0, "a wildcard does not match its own domain");
-    CHECK(ndc_hosts_find(h, "z.deep.test.example", 19, &ip) == 1 && ip == 0x0A090808u, "the longer wildcard first");
-    CHECK(ndc_hosts_find(h, "exact.deep.test.example", 23, &ip) == 1 && ip == 0x0A090809u, "an exact name before a wildcard");
-    CHECK(ndc_hosts_find(h, "ads.example.com", 15, &ip) == 2, "block");
-    CHECK(ndc_hosts_find(h, "q.tracker.example", 17, &ip) == 2, "a blocked wildcard");
-    CHECK(ndc_hosts_find(h, "null.example", 12, &ip) == 1 && ip == 0, "0.0.0.0");
-    CHECK(ndc_hosts_find(h, "ip6-localhost", 13, &ip) == 0, "IPv6 entries left out");
-    CHECK(ndc_hosts_find(h, "a_b-c.x", 7, &ip) == 1, "underscore and dash; no final newline");
-    CHECK(ndc_hosts_find(h, "nope.example", 12, &ip) == 0 && ndc_hosts_find(NULL, "x", 1, &ip) == 0, "no entry");
+    CHECK(ndc_hosts_count(h) == 15 && v6 == 1 && d == 3, "names %u (want 15), IPv6 %u (want 1), duplicates %u (want 3)", ndc_hosts_count(h), v6, d);
+    CHECK(ndc_hosts_find(h, "localhost.localdomain", 21, &ad) == 1 && ad.ip4 == 0x7F000001u, "upper case and a trailing dot");
+    CHECK(ndc_hosts_find(h, "example.com", 11, &ad) == 1 && ad.ip4 == 0x5DB8D822u, "the first entry wins");
+    CHECK(ndc_hosts_find(h, "a.test.example", 14, &ad) == 1 && ad.ip4 == 0x0A090807u, "a wildcard");
+    CHECK(ndc_hosts_find(h, "x.y.test.example", 16, &ad) == 1 && ad.ip4 == 0x0A090807u, "a wildcard, two labels deep");
+    CHECK(ndc_hosts_find(h, "test.example", 12, &ad) == 0, "a wildcard does not match its own domain");
+    CHECK(ndc_hosts_find(h, "z.deep.test.example", 19, &ad) == 1 && ad.ip4 == 0x0A090808u, "the longer wildcard first");
+    CHECK(ndc_hosts_find(h, "exact.deep.test.example", 23, &ad) == 1 && ad.ip4 == 0x0A090809u, "an exact name before a wildcard");
+    CHECK(ndc_hosts_find(h, "ads.example.com", 15, &ad) == 2, "block");
+    CHECK(ndc_hosts_find(h, "q.tracker.example", 17, &ad) == 2, "a blocked wildcard");
+    CHECK(ndc_hosts_find(h, "null.example", 12, &ad) == 1 && ad.ip4 == 0, "0.0.0.0");
+    static const uint8_t lo6[16] = { [15] = 1 }, ex6[16] = { 0x20, 0x01, 0x0d, 0xb8, [9] = 1, [15] = 7 },
+                         m6[16] = { 0x20, 0x01, 0x0d, 0xb8, [12] = 10, 1, 2, 3 };
+    CHECK(ndc_hosts_find(h, "ip6-localhost", 13, &ad) == 1 && ad.has6 && !ad.has4 && !memcmp(ad.ip6, lo6, 16), "an IPv6 entry: ::1");
+    CHECK(ndc_hosts_find(h, "example.com", 11, &ad) == 1 && ad.has4 && ad.has6 && !memcmp(ad.ip6, ex6, 16), "one address of each family (the first IPv6 one)");
+    CHECK(ndc_hosts_find(h, "mapped6", 7, &ad) == 1 && ad.has6 && !memcmp(ad.ip6, m6, 16), "an IPv4 tail");
+    CHECK(ndc_hosts_find(h, "link6", 5, &ad) == 0, "a %%zone left out");
+    CHECK(ndc_hosts_find(h, "ads.example.com", 15, &ad) == 2, "block stays block");
+    CHECK(ndc_hosts_find(h, "localhost", 9, &ad) == 1 && ad.has4 && !ad.has6, "an IPv4 entry has no IPv6 address");
+    CHECK(ndc_hosts_find(h, "a_b-c.x", 7, &ad) == 1, "underscore and dash; no final newline");
+    CHECK(ndc_hosts_find(h, "nope.example", 12, &ad) == 0 && ndc_hosts_find(NULL, "x", 1, &ad) == 0, "no entry");
     ndc_hosts_free(h);
     h = parse("", &v6, &d, err);
     CHECK(h && ndc_hosts_count(h) == 0, "an empty file: %s", err);
@@ -345,7 +358,7 @@ static void test_parser(void)
         name[63] = name[127] = name[191] = '.';
         snprintf(b, sizeof b, "1.2.3.4 %s\n", name);
         h = parse(b, &v6, &d, err);
-        CHECK(h != NULL && ndc_hosts_find(h, name, 253, &ip) == 1, "a 253-character name: %s", err);
+        CHECK(h != NULL && ndc_hosts_find(h, name, 253, &ad) == 1, "a 253-character name: %s", err);
         ndc_hosts_free(h);
         snprintf(b, sizeof b, "1.2.3.4 %s.\n", name);   /* the trailing dot does not count */
         h = parse(b, &v6, &d, err);
@@ -367,8 +380,8 @@ static void test_parser(void)
         size_t dl = 0;
         for (int i = 0; i < 100; i++) { deep[dl++] = 'a'; deep[dl++] = '.'; }
         memcpy(deep + dl, "n9999.example", 13); dl += 13; deep[dl] = 0;
-        CHECK(h && ndc_hosts_find(h, deep, (uint32_t)dl, &ip) == 1 && ip == ((10u << 24) | (39u << 8) | 15u), "a deep name under the last wildcard");
-        CHECK(h && ndc_hosts_find(h, deep, (uint32_t)dl - 8, &ip) == 0, "a deep name under none");
+        CHECK(h && ndc_hosts_find(h, deep, (uint32_t)dl, &ad) == 1 && ad.ip4 == ((10u << 24) | (39u << 8) | 15u), "a deep name under the last wildcard");
+        CHECK(h && ndc_hosts_find(h, deep, (uint32_t)dl - 8, &ad) == 0, "a deep name under none");
         ndc_hosts_free(h);
         o += (size_t)snprintf(b + o, cap - o, "1.1.1.1 one.more\n");
         h = ndc_hosts_parse(b, o, &v6, &d, err, sizeof err);
@@ -392,7 +405,20 @@ static void test_options(void)
     char err[300];
     CHECK(net_parse_card("user,dns=sinkhole:10.1.2.3,redirect=10.1.2.3:80-8080,redirect=10.1.2.3:53-5353", 0, &c, err, sizeof err),
           "sinkhole and two redirects: %s", err);
+    {   /* a sinkhole of each family, straight into the card's settings */
+        NdcCfg dc;
+        memset(&dc, 0, sizeof dc);
+        static const char p4[] = "dns=sinkhole:10.1.2.3", p6[] = "dns=sinkhole:2001:db8::66";
+        CHECK(ndc_parse_opt(&dc, 0, p4, sizeof p4 - 1, err, sizeof err) == 1 && ndc_parse_opt(&dc, 0, p6, sizeof p6 - 1, err, sizeof err) == 1 &&
+              dc.sink.has4 && dc.sink.has6 && dc.sink.ip4 == 0x0A010203u && dc.sink.ip6[0] == 0x20 && dc.sink.ip6[15] == 0x66,
+              "a sinkhole of each family: %s", err);
+    }
+    CHECK(net_parse_card("user,dns=sinkhole:10.1.2.3,dns=sinkhole:2001:db8::66", 0, &c, err, sizeof err), "both on the command line: %s", err);
+    CHECK(net_parse_card("user,dns=sinkhole:::", 0, &c, err, sizeof err), "an IPv6 sinkhole alone (::): %s", err);
     static const char *const bad[][2] = {
+        { "user,dns=sinkhole:1.2.3.4,dns=sinkhole:1.2.3.5", "at most one of each" },
+        { "user,dns=sinkhole:::1,dns=sinkhole:::2", "at most one of each" }, { "user,dns=sinkhole:fe80::1%eth0", "dns=: sinkhole:IP" },
+        { "user,dns=sinkhole:1::2::3", "dns=: sinkhole:IP" },
         { "user,dns=sinkhole:", "dns=: sinkhole:IP" }, { "user,dns=sinkhole:1.2.3", "dns=: sinkhole:IP" },
         { "user,dns=resolver:1.2.3.4", "dns=: sinkhole:IP" }, { "user,dns=", "dns=: sinkhole:IP" },
         { "user,redirect=1.2.3.4:80", "IP:PORT-HOSTPORT" }, { "user,redirect=1.2.3.4-80", "IP:PORT-HOSTPORT" },
@@ -436,9 +462,11 @@ static void test_nat(void)
     uint32_t ip;
     int has, rc;
     const char *hosts = in_dir("hosts");
-    static const char hs[] = "10.1.1.1 own.example *.wild.example\nblock blocked.example\n0.0.0.0 zero.example\n";
+    static const char hs[] = "10.1.1.1 own.example *.wild.example\nblock blocked.example\n0.0.0.0 zero.example\n"
+                             "2001:db8::1 own.example six.example\n";
     put_file(hosts, hs, sizeof hs - 1);
     char opt[1300];
+    static const uint8_t own6[16] = { 0x20, 0x01, 0x0d, 0xb8, [15] = 1 }, sink6[16] = { 0x20, 0x01, 0x0d, 0xb8, [14] = 0xbe, [15] = 0xef };
 
     /* nothing set: every query goes to the resolver, as before */
     start("user");
@@ -464,6 +492,12 @@ static void test_nat(void)
     rc = ask("a.b.wild.example", 1, &ip, &has);
     CHECK(rc == 0 && has && ip == 0x0A010101u, "hosts: a wildcard (rc %d)", rc);
     rc = ask("own.example", 28, &ip, &has);
+    CHECK(rc == 0 && ask_ad.has6 && !ask_ad.has4 && !memcmp(ask_ad.ip6, own6, 16), "hosts: AAAA of a name with both (rc %d)", rc);
+    rc = ask("six.example", 28, &ip, &has);
+    CHECK(rc == 0 && ask_ad.has6 && !memcmp(ask_ad.ip6, own6, 16), "hosts: AAAA of an IPv6 entry (rc %d)", rc);
+    rc = ask("six.example", 1, &ip, &has);
+    CHECK(rc == 0 && !has, "hosts: A of an IPv6 entry is an empty answer, not the sinkhole (rc %d)", rc);
+    rc = ask("a.b.wild.example", 28, &ip, &has);
     CHECK(rc == 0 && !has, "hosts: AAAA of an IPv4 entry is an empty answer (rc %d)", rc);
     rc = ask("blocked.example", 1, &ip, &has);
     CHECK(rc == 3, "hosts: block = NXDOMAIN (rc %d)", rc);
@@ -476,7 +510,7 @@ static void test_nat(void)
     rc = ask("wild.example", 1, &ip, &has);
     CHECK(rc == 0 && has && ip == 0xC0000242u, "sinkhole: a wildcard's own domain (rc %d)", rc);
     rc = ask("anything.else", 28, &ip, &has);
-    CHECK(rc == 0 && !has, "sinkhole: AAAA empty (rc %d)", rc);
+    CHECK(rc == 0 && !has, "sinkhole without an IPv6 address: AAAA empty (rc %d)", rc);
     rc = ask("anything.else", 16, &ip, &has);
     CHECK(rc == 0 && !has, "sinkhole: TXT empty (rc %d)", rc);
     rc = ask("sp ace.example", 1, &ip, &has);
@@ -507,6 +541,18 @@ static void test_nat(void)
     s = n_sendto;
     CHECK(ask("own.example", 1, &ip, &has) == 0 && ip == 0x0A010101u, "hosts only: an entry");
     CHECK(ask("other.example", 1, &ip, &has) == -1 && n_sendto == s + 1 && last_ip == 0x7F000035u, "hosts only: the rest forwarded");
+
+    /* a sinkhole of each family: A and AAAA get theirs */
+    snprintf(opt, sizeof opt, "user,dns=sinkhole:192.0.2.66,dns=sinkhole:2001:db8::beef");
+    start(opt);
+    rc = ask("anything.else", 28, &ip, &has);
+    CHECK(rc == 0 && ask_ad.has6 && !memcmp(ask_ad.ip6, sink6, 16), "sinkhole: AAAA gets the IPv6 address (rc %d)", rc);
+    rc = ask("anything.else", 1, &ip, &has);
+    CHECK(rc == 0 && has && ip == 0xC0000242u, "sinkhole: A still the IPv4 one (rc %d)", rc);
+    snprintf(opt, sizeof opt, "user,dns=sinkhole:2001:db8::beef");
+    start(opt);
+    rc = ask("anything.else", 1, &ip, &has);
+    CHECK(rc == 0 && !has, "an IPv6 sinkhole alone: A empty (rc %d)", rc);
 
     /* isolated: hosts, sinkhole, else NXDOMAIN; never the resolver */
     snprintf(opt, sizeof opt, "user,restrict=isolated,dns-hosts=%s", hosts);
@@ -623,7 +669,7 @@ static void test_log(void)
 {
     char opt[1300], err[1500];
     const char *hosts = in_dir("log-hosts"), *f0 = in_dir("card0.log"), *f1 = in_dir("card1.log");
-    static const char hs[] = "10.1.1.1 own.example\nblock blocked.example\n";
+    static const char hs[] = "10.1.1.1 own.example\nblock blocked.example\n2001:DB8:0:0:0:0:0:1 six.example\n";
     put_file(hosts, hs, sizeof hs - 1);
     g_capture_dir = dir;
     net_cap_create = host_capture_create;
@@ -656,6 +702,7 @@ static void test_log(void)
     ask("blocked.example", 28, &ip, &has);
     ask("else.example", 1, &ip, &has);
     ask("else.example", 16, &ip, &has);
+    ask("six.example", 28, &ip, &has);
     uint8_t q[600];
     static const uint8_t evil[] = "x\x1b]0;pwn\x07\ny z";
     uint32_t n = raw_query(q, 77, evil, sizeof evil - 1);
@@ -670,12 +717,13 @@ static void test_log(void)
     CHECK(b && strstr(b, " AAAA blocked.example NXDOMAIN hosts\n"), "a block line");
     CHECK(b && strstr(b, " A else.example 192.0.2.66 sinkhole\n"), "a sinkhole line");
     CHECK(b && strstr(b, " TXT else.example NODATA sinkhole\n"), "an empty answer");
+    CHECK(b && strstr(b, " AAAA six.example 2001:db8::1 hosts\n"), "an AAAA line");
     CHECK(b && strstr(b, " A x\\x1b\\x5d0\\x3bpwn\\x07\\x0ay\\x20z.com NXDOMAIN nat\n"), "an odd name escaped");
     CHECK(b && strstr(b, " - - FORMERR nat\n"), "a malformed query");
     CHECK(b && printable(b), "the file is printable text");
     char text[40000];
-    CHECK(ndl_text(0, 3, text, sizeof text) && strstr(text, "TXT else.example") && strstr(text, "FORMERR nat") && !strstr(text, "own.example"),
-          "dns log 0 3: %s", text);
+    CHECK(ndl_text(0, 4, text, sizeof text) && strstr(text, "TXT else.example") && strstr(text, "FORMERR nat") && !strstr(text, "own.example"),
+          "dns log 0 4: %s", text);
     CHECK(!ndl_text(3, 3, text, sizeof text) && strstr(text, "no network card 3"), "dns log of no card: %s", text);
 
     /* ---- card 1: forwarded; the reply matched by the guest's port and the ID */
@@ -694,6 +742,12 @@ static void test_log(void)
     r[1] ^= 1;
     ndl_reply(5353, r, rn);
     ndl_reply(5353, r, rn);     /* a second copy: nothing waits for it */
+    CHECK(ask("fwd6.example", 28, &ip, &has) == -1, "an AAAA query forwarded");
+    rn = query(r, ask_id, "fwd6.example", 28);
+    r[2] = 0x81; r[3] = 0x80; nu_put16(r + 6, 2);
+    memcpy(r + rn, "\xc0\x0c\0\1\0\1\0\0\0\x3c\0\4\x5d\xb8\xd8\x22", 16); rn += 16;    /* an A first (odd) */
+    memcpy(r + rn, "\xc0\x0c\0\x1c\0\1\0\0\0\x3c\0\x10\x26\x06\x28\0\2\x20\0\1\x2\x48\x18\x93\x25\xc8\x19\x46", 28); rn += 28;
+    ndl_reply(5353, r, rn);
     ask("gone.example", 28, &ip, &has);   /* never answered */
     n = raw_query(q, 79, evil, sizeof evil - 1);
     udp_to(NU_DNS, 5353, 53, q, n);       /* an odd name: sent on, its reply logged escaped */
@@ -702,7 +756,7 @@ static void test_log(void)
     n = query(q, 80, "x", 1);
     nu_put16(q + 4, 0);
     udp_to(NU_DNS, 5353, 53, q, n);       /* malformed: sent on as before */
-    CHECK(n_sendto == s + 4, "only logging: everything forwarded (%d)", n_sendto - s);
+    CHECK(n_sendto == s + 5, "only logging: everything forwarded (%d)", n_sendto - s);
     UNLOCK();
     td_now += 6000000000ull;   /* the resolver's time is up */
     LOCK(); net_poll(); UNLOCK();
@@ -710,6 +764,7 @@ static void test_log(void)
     CHECK(b && strstr(b, " A fwd.example 93.184.216.34 resolver\n") && !strstr(b + (strstr(b, "fwd.example") - b) + 1, "fwd.example"),
           "the resolver's answer, once: %s", b ? b : "(no file)");
     CHECK(b && strstr(b, " AAAA gone.example no-reply resolver\n"), "no reply");
+    CHECK(b && strstr(b, " AAAA fwd6.example 2606:2800:220:1:248:1893:25c8:1946 resolver\n"), "the resolver's AAAA answer");
     CHECK(b && strstr(b, " A x\\x1b\\x5d0\\x3bpwn\\x07\\x0ay\\x20z.com NXDOMAIN resolver\n"), "an odd name forwarded, escaped");
     CHECK(b && strstr(b, " - - sent-on resolver\n"), "malformed, sent on");
     CHECK(b && printable(b), "card 1's file is printable text");
