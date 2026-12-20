@@ -186,6 +186,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
 - `vslop usb NAME [list | attach DEV | detach DEV]`: the same from a
   terminal (DEV a bus ID or VID:PID). Attaching a device that is not
   shared yet is refused with the manual share steps.
+- `-config FILE` (src/core/vslop_config.c): the allocations for a value
+  read from the file now refuse any length above CFG_MAX_LINE (4096) out
+  right instead of trusting it - the lexer already bounds every line to
+  that, and the check now sits at the allocation too, so a file can never
+  size a malloc (CodeQL cpp/uncontrolled-allocation-size). No valid file
+  changes meaning; tests/test_config.c covers the limit from both sides.
 
 ### Fixed
 - The docs named usbipd-win's licence as MIT; it is GPL-3.0. The install

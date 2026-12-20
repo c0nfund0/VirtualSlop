@@ -128,6 +128,11 @@ static int cfg_push(CfgArgs *a, char *s)
 }
 static char *cfg_strdup(const char *s, size_t n)
 {
+    /* every caller passes a piece of one lexed line, and cfg_lex_lim()
+     * refuses lines longer than CFG_MAX_LINE; anything longer cannot come
+     * from a config file - fail closed instead of allocating it
+     * (AGENTS.md rule 8; CodeQL cpp/uncontrolled-allocation-size) */
+    if (n > CFG_MAX_LINE) return NULL;
     char *d = (char *)malloc(n + 1);
     if (d) { memcpy(d, s, n); d[n] = 0; }
     return d;
@@ -164,6 +169,10 @@ int cfg_path_inside(const char *path, size_t n)
  * next word is not an option). */
 static char *cfg_resolve(const CfgArgs *a, const char *path, size_t n)
 {
+    /* as in cfg_strdup(): n is a piece of one line (at most CFG_MAX_LINE,
+     * checked by cfg_lex_lim()); refuse anything longer - the copy into
+     * tmp[] below and the allocation both assume it */
+    if (n > CFG_MAX_LINE) return NULL;
     char tmp[CFG_MAX_LINE + 1];
     memcpy(tmp, path, n); tmp[n] = 0;
     if (!a->dirlen && tmp[0] == '-') {

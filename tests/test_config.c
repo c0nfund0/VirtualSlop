@@ -219,6 +219,11 @@ static void bad_files(void)
         line[CFG_MAX_LINE] = 0;                       /* exactly the limit: fine */
         const char *g = run("vm.cfg", line);
         CHECK(!strncmp(g, "-hda|aaa", 8), "line at the limit refused: %.60s", g);
+        /* the limit through cfg_resolve()'s folder-joining branch too (the
+         * allocation there is dirlen + n + 1: n at its maximum must pass
+         * the bound check, a longer line must never reach it) */
+        g = run("sub/vm.cfg", line);
+        CHECK(!strncmp(g, "-hda|sub/aaa", 12), "line at the limit refused with a folder: %.60s", g);
         char *many = (char *)malloc(CFG_MAX_ITEMS * 4 + 10);
         many[0] = 0;
         for (int i = 0; i <= CFG_MAX_ITEMS; i++) strcat(many, "usb\n");
