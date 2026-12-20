@@ -1009,6 +1009,13 @@ a shutdown or clock request). What a guest could try, and what stops it:
 Guest side: the agent runs no command the host names; shutdown is one of
 two fixed actions, clock values outside 2000..2200 are refused, and
 `--no-power`/`--no-time` turn them off.
+In the guest, `install.ps1` grants the desktop user one right,
+`SeSystemtimePrivilege`, through LSA: that one account, only when it does
+not hold it already, recorded under `HKLM\SOFTWARE\vslop-tools` so that
+`-UninstallAgent` removes exactly what was added (`-NoClock` skips it).
+That user's programs may then set the guest's clock, which a guest
+administrator chooses by running the installer; Linux has no automatic
+grant (`setcap cap_sys_time` is a documented opt-in).
 
 Tested: `tests/test_agent.sh` (ASan + UBSan, 2086 checks since protocol
 2 incl. hostile lists - every truncation, 17 interfaces, 9 addresses, bad

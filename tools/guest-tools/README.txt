@@ -19,8 +19,12 @@ folder, Run as administrator. It installs, after checking each signature:
     right-click > Send to > VirtualSlop host sends a file to the host;
     it also tells vslop the guest's addresses, shuts Windows down when
     vslop asks (Shut down tries it before the power button) and sets the
-    clock after a snapshot load if it holds SeSystemtimePrivilege
-    (vslop-agent.exe --no-power / --no-time turn those off)
+    clock after a snapshot load. For the clock, install grants the user
+    at the desktop (that one account) the right to set it
+    (SeSystemtimePrivilege, from the next logon; an administrator's
+    everyday token under UAC does not carry it, a standard user's does)
+    and says so; -NoClock skips that. vslop-agent.exe --no-power /
+    --no-time turn shutdown and the clock off
   - vioinput: the virtio keyboard and tablet (vslop -virtio-input and
     -profile secure)
   - viostor: the virtio-blk disk driver (vslop -hd-bus virtio), made a boot
@@ -31,7 +35,10 @@ folder, Run as administrator. It installs, after checking each signature:
     New installs: in Windows Setup's "Where do you want to install
     Windows?", Load driver > Browse > this disc's
     windows\drivers\viostor\w11\amd64 (w10 for Windows 10).
-Options (install.ps1): -NoFs, -NoGpu, -NoNet, -NoAgent, -NoInput, -NoDisk. Running it again updates in place.
+Options (install.ps1): -NoFs, -NoGpu, -NoNet, -NoAgent, -NoInput, -NoDisk, -NoClock. Running it again updates in place.
+install.cmd -UninstallAgent removes the guest agent (program, logon entry)
+and takes back the clock right from the accounts install granted it to;
+drivers and the shared-folder service stay.
 windows\serial-console.ps1 (optional) turns on Windows' serial console for
 -serial tcp: (test automation).
 

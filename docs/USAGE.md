@@ -1393,9 +1393,12 @@ show them as "Guest IP"), Shut down (manager, `vslop stop NAME`, control
 port `shutdown`) asks the agent first and presses the power button only
 when that does not work, and the guest's clock is set to the host's
 after a snapshot is loaded, after a resume or host sleep (at most every
-10 s). Setting the clock needs a right the desktop user usually lacks
-(Linux: root or `CAP_SYS_TIME`; Windows: `SeSystemtimePrivilege`); without
-it the control port's `agent` says so. An older agent keeps working for
+10 s). Setting the clock needs a right the desktop user lacks by
+default: in Windows `install.cmd` grants that user `SeSystemtimePrivilege`
+(from the next logon; not in an administrator's everyday token under UAC;
+`-NoClock` skips it, `install.cmd -UninstallAgent` takes it back); in
+Linux it is your choice: `sudo setcap cap_sys_time+ep
+~/.local/bin/vslop-agent`. Without it the control port's `agent` says so. An older agent keeps working for
 the clipboard and files; vslop says "update the guest tools" for the rest.
 In the guest, `vslop-agent --no-power` and `--no-time` turn shutdown and
 clock setting off.

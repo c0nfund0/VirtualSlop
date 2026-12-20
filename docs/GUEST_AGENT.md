@@ -194,6 +194,17 @@ when its polls stopped for 30 s, or when the host's wall clock moved 5 s
 against its monotonic clock; at most every 10 s. A failure (no right to
 set the clock in the guest) is said once per session in `agent`.
 
+Fixed timings (`src/ctl/agent.h`, `src/ctl/agent.c`; not options):
+
+| constant | value | what |
+|---|---|---|
+| `AGENT_REPLY_MS` | 3 s | longest wait for an answer (control port, shutdown chain, service stop) |
+| `AGENT_BUTTON_AFTER_S` | 30 s | the power button after the agent agreed to shut down, if the guest still runs |
+| `AGENT_IP_FRESH_MS` | 10 s | an older interface list is renewed at the next `agent ip` |
+| `AGENT_TSYNC_MIN_S` | 10 s | at most one automatic clock setting in this time |
+| `AG_STILL_NS` | 30 s | polls stopped this long (host sleep, long pause): set the clock |
+| `AG_JUMP_NS` | 5 s | the host's wall clock moved this much against its monotonic clock: set the clock |
+
 The guest's answers make the host do nothing it did not ask for: each
 counts only for the one request of its kind waiting, by id; unasked
 INFO and REPLY messages are dropped; a malformed one ends the session.
@@ -206,9 +217,17 @@ Protocol 2 (vslop-agent 2): interfaces from `getifaddrs()` (Linux) or
 user), else `poweroff`/`reboot` (Linux), or `ExitWindowsEx` with
 `SeShutdownPrivilege` (Windows; held by desktop users); the clock through
 `clock_settime()` (root or `CAP_SYS_TIME`) or `SetSystemTime()` with
-`SeSystemtimePrivilege` (not held by a desktop user, administrator or
-not, under UAC). Both agents run as the desktop user, so setting the
-clock answers "not allowed" in a default install. `--no-power` and
+`SeSystemtimePrivilege`. Both agents run as the desktop user, who holds
+neither by default. Windows: `install.ps1` (elevated) grants
+`SeSystemtimePrivilege` to the user at the desktop, that one account
+(LSA `LsaAddAccountRights`), records it under `HKLM\SOFTWARE\vslop-tools`
+`ClockRightSids` only when it added the right, and `install.cmd
+-UninstallAgent` removes it from those accounts again; `-NoClock` skips
+it. It takes effect at the next logon, and UAC strips it from an
+administrator's filtered token, so it helps standard users. Linux: an
+opt-in, `sudo setcap cap_sys_time+ep ~/.local/bin/vslop-agent`, nothing
+automatic. Without the right setting the clock answers "not allowed",
+noted once per session. `--no-power` and
 `--no-time` turn the two off. Nothing the host sends is run as a command.
 
 One C program, `vslop-agent.c`, for both OSes (MinGW for Windows, static

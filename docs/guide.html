@@ -562,8 +562,9 @@ vslop ... -guest-tools D:\iso\vslop-tools.iso</code></pre>
       <li><em>Shut down</em> (manager, <code>vslop stop NAME</code>) asks the agent to shut the guest down,
         and presses the power button only when that does not work;</li>
       <li>after a snapshot is loaded, a resume or host sleep, the guest's clock is set to the host's
-        (the guest needs the right to set it: root or <code>CAP_SYS_TIME</code> on Linux,
-        <code>SeSystemtimePrivilege</code> on Windows).</li>
+        (the guest needs the right to set it: <code>install.cmd</code> gives it to the Windows user at
+        the desktop from the next logon, a standard user, not an administrator under UAC; on Linux run
+        <code>sudo setcap cap_sys_time+ep ~/.local/bin/vslop-agent</code> if you want it).</li>
     </ul>
     <p>An agent from an older disc (0.3) keeps the clipboard and files; vslop says "update the guest tools"
       for the rest. On the control port: <code>agent ip</code>, <code>agent shutdown</code>,
