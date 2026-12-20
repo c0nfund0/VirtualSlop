@@ -28,9 +28,8 @@ at 1.3-1.9 Gbit/s; upload about 1.3-1.5 Gbit/s at the NAT with the sender
 thread (was 300-430 Mbit/s). Linux guests no longer see a fake PMU
 (`src/core/cpu_pmu.h`).
 
-**Next on this path:** Windows 11 with Secure Boot on WHP (step 7: works
-on KVM since 2026-12-18 with the flash behind `-bios-vars` and Ubuntu's
-non-SMM OVMF; the flash itself works on WHP). Done 2026-12-17:
+**Secure Boot (step 7):** Ubuntu live and Windows 11 booted with Secure
+Boot on WHP on 2026-12-19 (docs/STATE.md). Done 2026-12-17:
 SMBIOS tables (on WHP Windows 11 sees memory, CPU, maker), TPM physical
 presence (Windows' TPM event 15 gone, Get-Tpm works), Linux's tpm_crb
 (KVM: measured boot, a TPM Clear through PPI). The freeze after repeated
@@ -115,12 +114,10 @@ guest, Intel nested virtualization.
    template such as `OVMF_VARS_4M.ms.fd` on the first run, for managers
    that cannot copy files (KVM: Secure Boot on, the unsigned shell
    refused); snapshots carry the store (section FWV, SNAP_VERSION 5).
-   **Next:** Windows 11 with Secure Boot on (`-bios OVMF_CODE_4M.fd
-   -bios-vars win11.vars -bios-vars-from OVMF_VARS_4M.ms.fd`;
-   `Confirm-SecureBootUEFI`), which needs the host's `vslop_mgr.py`
-   reinstalled (the installed one refuses `-bios-vars-from`); split
-   CODE + VARS on WHP waits for the same. The test disk has BitLocker off
-   and reports Secure Boot off, TPM ready (2026-12-18).
+   **WHP (2026-12-19):** split CODE + VARS with Microsoft's keys booted
+   Ubuntu 24.04.1 live and Windows 11. Windows reported
+   `Confirm-SecureBootUEFI` True and booted again with the same store
+   (docs/USAGE.md "UEFI variables and Secure Boot").
    History: until 2026-12-18 `-bios` was plain memory, OVMF kept its
    variables in RAM and `-bios-vars` saved a whole image OVMF never wrote
    (EDK2 source reading, 2026-12-17); Ubuntu's `OVMF_CODE*.secboot.fd`

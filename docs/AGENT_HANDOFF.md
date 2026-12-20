@@ -14,6 +14,19 @@ protocol for working in two places at once.
   machines on WHP. It writes the
   results back into the repository and pushes them.
 
+## Handing work to another agent
+Use GitHub's `bootstrap` for merged work and the pull request's head
+commit for work in progress. Check the commit before relying on a test
+result. A session transcript can help explain a decision, but record the
+decision in the repository so the next agent can find it.
+
+When a significant task ends, update the relevant files under "Docs in
+the same push" and leave the tests run, skips and remaining work on the
+pull request. For work handed over mid-task, include the branch and
+commit tested. Independent reviewers stay read-only and give their report
+to the owner or coordinating agent (docs/REVIEW_POLICY.md). The feature
+agent records resulting changes and the bench records WHP results.
+
 ## What the bench has
 - The bench agent runs in an Ubuntu 22.04 guest that itself runs in vslop
   on the owner's Windows 11 host (AMD Ryzen 7800X3D, WHP). That guest has
@@ -49,8 +62,10 @@ protocol for working in two places at once.
    Test programs built by `tests/*.sh` do not all see these flags; the
    pull request's checks show what CI thinks: fix a red one before asking
    for the merge.
-3. `make test` (the full suite; AGENTS.md rule 9). Tests that need what
-   your machine lacks skip; say which skipped in the commit message.
+3. Run `make test-changed` during development and before handoff
+   (AGENTS.md rule 9, docs/CODING.md 7.4a). If CI cannot cover the full
+   suite before merge, run `make test` locally. Record skips and failures
+   in the commit message.
 4. If MinGW-w64 is installed, `make` also builds `vslop.exe`; make sure it
    compiles, since that is what the bench runs.
 

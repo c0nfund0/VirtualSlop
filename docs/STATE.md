@@ -298,7 +298,7 @@ Run on Linux/KVM:
   type 6 refused too, ICEBP does not exit on the AMD host). Also: a stop
   on CPU 1 was answered with CPU 0's registers (gdb sends no Hg after a
   stop) - fixed; see docs/BENCH_REPORTS.md 2026-12-18 00:50.
-- **Secure Boot (Stage 4b item 7): works on KVM; the flash works on WHP (2026-12-18).**
+- **Secure Boot (Stage 4b item 7): works on KVM and WHP (2026-12-19).**
   `-bios-vars FILE` turns the firmware's variable store into a CFI flash
   chip on the memory bus (`src/dev/dev_pflash.c`, QEMU pflash_cfi01's command
   set as OVMF's QemuFlash.c probes and uses it; glue in `src/dev/dev_fw.c`);
@@ -468,8 +468,9 @@ Device status in one line each (Linux/KVM):
   NAME` starts from an older one with writes in memory; an image with
   children is never written. `.vbox` reader in `src/disk/disk_vbox.c`;
   `tests/test_vdi_chain.sh` (generated chains, own reference reader), fuzz
-  target `vdi` covers chains and `.vbox` files. Not yet tried with images
-  VirtualBox itself made.
+  target `vdi` covers chains and `.vbox` files. The owner confirmed a
+  cold start of DEV on WHP with the local 0.4 saved-state check fix
+  (2026-12-20, docs/BENCH_REPORTS.md).
 - Disk safety (2026-12-18, branch feature/disk-safety; after the owner's
   D: filled and a guest's file system was corrupted by the I/O errors):
   `src/disk/disk_guard.c`. A host write failure on the hard disk (full

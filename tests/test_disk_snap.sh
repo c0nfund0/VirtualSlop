@@ -42,6 +42,19 @@ cd $B
 fail() { echo "FAIL: disk snapshots: $*"; exit 1; }
 q() { "$@" >>log 2>&1 || { tail -n 20 log; fail "$*"; }; }
 qn() { if "$@" >>log 2>&1; then tail -n 20 log; fail "should have been refused: $*"; fi; }
+# Import in place: startup checks for a saved state even on a .vbox VM.
+mkdir imported
+printf 'hda = DEV.vbox\n' >imported/vm.cfg
+q $T cold imported/vm.cfg
+printf 'format = 2\ndisk = DEV.vbox,bus=ahci\n' >imported/vm.cfg
+q $T cold imported/vm.cfg
+qn $T snap imported take forbidden
+grep -q 'is a VirtualBox VM' log || fail ".vbox snapshot refusal"
+mkdir imported/Snapshots
+marker=imported/Snapshots/resume-1-{11111111-2222-3333-4444-555555555555}.state
+touch "$marker"
+qn $T cold imported/vm.cfg
+grep -q 'cannot use vslop snapshots or saved state' log && [ -f "$marker" ] || fail ".vbox interrupted resume"
 mkvm() {   # mkvm DIR raw|vdi
     rm -rf $1; mkdir -p $1
     head -c 8M /dev/urandom >$1/base.raw
@@ -49,6 +62,12 @@ mkvm() {   # mkvm DIR raw|vdi
     printf 'format = 2\nname = t\ndisk = %s,bus=ahci\ndisk = cd.iso,media=cdrom\n' $D >$1/vm.cfg
     cp $1/base.raw $1/m0; rm $1/base.raw
 }
+mkvm mixed raw
+q $T snap mixed take first
+printf 'disk = DEV.vbox,bus=ahci\n' >>mixed/vm.cfg
+: >log
+qn $T cold mixed/vm.cfg
+grep -q 'cannot use vslop snapshots or saved state' log || fail ".vbox with snapshots.cfg"
 names() { sed -n 's/^name = //p' $1/snapshots.cfg 2>/dev/null; }
 delete_all() {   # every snapshot, leaves first: the base must end as the current state
     for round in 1 2 3 4 5 6 7 8; do

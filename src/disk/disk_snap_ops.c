@@ -50,6 +50,7 @@
 typedef struct {
     char *folder;                        /* the VM folder: vm.cfg's, with its separator ("" = here) */
     char *cfg;                           /* vm.cfg */
+    int vbox;                            /* imported in place: cold start only */
     int ndisk;
     char *disk[DSNAP_MAX_DISKS];         /* vm.cfg's writable disks, as written (relative to folder when in it) */
     DsTree t;
@@ -131,7 +132,7 @@ static int ds_need_host(void)
 }
 
 /* ------------------------------------------------------------ the VM */
-static int ds_vm_load(DsVm *vm, const char *arg)
+static int ds_vm_read(DsVm *vm, const char *arg, int resume_probe)
 {
     memset(vm, 0, sizeof *vm);
     size_t al = strlen(arg);
@@ -175,9 +176,10 @@ static int ds_vm_load(DsVm *vm, const char *arg)
             if (fe && !skip) file = fe + 5;
         }
         if (!file) continue;
-        if (ds_ends_ci(file, ".vbox"))
+        if (ds_ends_ci(file, ".vbox")) {
+            if (resume_probe) { vm->vbox = 1; continue; }
             ok = ds_fail("snapshot: the disk %s is a VirtualBox VM (.vbox); take its snapshots in VirtualBox, or import a copy of it", file);
-        else if (vm->ndisk >= DSNAP_MAX_DISKS) ok = ds_fail("snapshot: more than %d disks", DSNAP_MAX_DISKS);
+        } else if (vm->ndisk >= DSNAP_MAX_DISKS) ok = ds_fail("snapshot: more than %d disks", DSNAP_MAX_DISKS);
         else if (!(vm->disk[vm->ndisk] = ds_dup(dl && !strncmp(file, vm->folder, dl) ? file + dl : file))) ok = 0;
         else vm->ndisk++;
     }
@@ -194,6 +196,10 @@ static int ds_vm_load(DsVm *vm, const char *arg)
     if (got < 0) return ds_fail("snapshot: %s", err);
     vm->have = got;
     return 1;
+}
+static int ds_vm_load(DsVm *vm, const char *arg)
+{
+    return ds_vm_read(vm, arg, 0);
 }
 /* AUD-03: every file the list names is in the VM folder, or a base image
  * vm.cfg names - before any of them is opened, locked, merged into or has
@@ -1120,7 +1126,7 @@ int dsnap_resume_prepare(const char *cfg, char **path, uint32_t *snap, char file
     DsVm vm;
     *path = NULL;
     msg[0] = 0;
-    if (!ds_vm_load(&vm, cfg)) { snprintf(msg, msgn, "%s", ds_err); ds_vm_free(&vm); return -1; }
+    if (!ds_vm_read(&vm, cfg, 1)) { snprintf(msg, msgn, "%s", ds_err); ds_vm_free(&vm); return -1; }
     DsResumeScan sc;
     memset(&sc, 0, sizeof sc);
     char *dir = ds_path(&vm, DSNAP_DIR);
@@ -1128,7 +1134,12 @@ int dsnap_resume_prepare(const char *cfg, char **path, uint32_t *snap, char file
     free(dir);
     int r = 0;
     char rel[96];
-    if (sc.found > 1) { snprintf(msg, msgn, "%s holds %d resume-*.state files; delete them (a cold start)", DSNAP_DIR, sc.found); r = -1; }
+    /* A .vbox has its own disk chain. Never resume or change a vslop
+     * snapshot tree against it, even after an interrupted resume. */
+    if (vm.vbox && (vm.have || sc.found)) {
+        snprintf(msg, msgn, "cannot use vslop snapshots or saved state with a VirtualBox VM (.vbox)");
+        r = -1;
+    } else if (sc.found > 1) { snprintf(msg, msgn, "%s holds %d resume-*.state files; delete them (a cold start)", DSNAP_DIR, sc.found); r = -1; }
     else if (sc.found) {   /* an earlier start got this far */
         ds_resume_name(sc.name, snap, file);
         snprintf(rel, sizeof rel, "%s/%s", DSNAP_DIR, sc.name);

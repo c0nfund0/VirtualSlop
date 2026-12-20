@@ -44,6 +44,11 @@ every other; docs/CODING.md section 2 has each one in detail with examples.
 11. No open Critical or High CodeQL alert at a push or a release: fix it, or
     dismiss it with its reason - a dismissal needs the owner's OK. CI's
     "CodeQL gate" and the release check enforce it (tools/codeql_gate.sh).
+    This includes test code and fixtures. A build and its tests can pass
+    while an open High or Critical alert blocks the release. Keep tests
+    in CodeQL. When testing invalid input, make the data invalid and keep
+    the test harness safe. For a suspected false positive, document the
+    evidence and ask the owner before dismissing that individual alert.
 
 ## Working rules
 Numbered as before 2026-12-19; other files cite them by number.
@@ -168,7 +173,7 @@ SECURITY.md. Update the row and its STATE.md entry together.
 | Disk snapshots (`vslop -snapshot VM take/restore/delete`, manager Snapshots window; take/restore also on a running VM since 0.3) | `test_disk_snap.sh` (crash points, qemu-img), `test_disk_snap_linux.sh`, fuzz `snaptree`, manager selftest running vslop.exe under Wine; running: `test_live_snap_linux.sh`, `test_vmlib.sh` (KVM + Wine) | bench 2026-12-19 (owner, 0.2 test build): take, restore, delete; refused while the VM runs | take/restore of a running VM (0.3) never on WHP; delete still powered off |
 | GDB stub | unit tests, stock gdb against a simulated machine | 1 and 2 CPUs, hbreak, watchpoints, guest INT3 (debug registers) | TF leaking into a stepped PUSHF |
 | Control port, `-serial tcp:` | unit + socket tests | in daily use through the manager | `-control pipe:`/`-serial pipe:` (WP-F): pipe DACL, the manager's pipes, Python's pipe client |
-| IDE, AHCI, VDI/`.vbox` | tests; AHCI worker (WP-J) on KVM | AHCI; the owner's VirtualBox VM from its `.vbox` | AHCI worker thread (WP-J) |
+| IDE, AHCI, VDI/`.vbox` | tests; AHCI worker (WP-J) on KVM | AHCI; DEV from its `.vbox` (owner, 2026-12-20, local 0.4 cold-start fix) | AHCI worker thread (WP-J) |
 | Disk safety (hold on a refused write, `-disk-reserve`, TRIM, `-compact`) | `test_disk_guard.sh`, `test_disk_safety_linux.sh` | TRIM, `stat`'s free-space line | a really full drive, the reserve pause, `-compact`, the window title |
 | virtio-blk (`-hd-bus virtio`) | Alpine, OVMF, full drive, VDI | Ubuntu 24.04 live (test build) | viostor in a Windows guest |
 | Network: NAT, e1000e, virtio-net (default) | `test_net.sh` with both cards | Windows 11 e1000e 1.4-1.7 Gbit/s down; Ubuntu virtio_net | no host access by default (WP-A); NetKVM in a Windows guest |

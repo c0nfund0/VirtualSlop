@@ -145,6 +145,9 @@ moves those lines under a new version heading (docs/RELEASING.md).
   the power button; `shutdown button [SECONDS]` keeps the button alone.
 
 ### Fixed
+- Starting a VM imported in place with a `.vbox` disk works again.
+  The saved-state check used to reject it even on a cold start.
+  VirtualBox still manages that disk's snapshots.
 - vslop-manager's Snapshots window, for a VM still running from an older
   vslop (no control pipe): the line under the tree says "This VM was
   started by an older vslop: power it off and start it again from this
