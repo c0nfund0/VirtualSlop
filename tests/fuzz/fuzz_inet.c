@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * fuzz_inet.c - libFuzzer harness for the internal network's formats
- * (src/net/net_inet_proto.c, src/net/net_seal.c): the input is
+ * (src/net/net_inet_proto.c, src/net/net_seal.c: ChaCha20-Poly1305): the input is
  *  - a member file: whatever parses is exactly what inet_member_format()
  *    writes for its port and key (no second spelling is taken);
  *  - a network name and a member file's name: their rules hold for
@@ -62,7 +62,7 @@ static void datagram(const uint8_t *in, size_t n)
     /* the input as a frame (or a hello): seals, opens, any change refused */
     size_t m = n > INET_FRAME_MAX ? INET_FRAME_MAX : n;
     int type = m == INET_HELLO && n && (in[0] & 1) ? INET_T_HELLO : INET_T_FRAME;
-    size_t dn = inet_seal(d, sizeof d, type, n ? in[0] * 0x0101010101ull : 7, &k, in, m);
+    size_t dn = inet_seal(d, sizeof d, type, n ? in[0] * 0x0101010101ull : 7, (type == INET_T_HELLO ? 0x123456u : 0), &k, in, m);
     if (m < INET_FRAME_MIN && type == INET_T_FRAME) { if (dn) abort(); return; }
     if (dn != m + INET_HDR + INET_TAG || inet_peek(d, dn) != type) abort();
     r = inet_open(d, dn, &k, pt, sizeof pt, &seq);

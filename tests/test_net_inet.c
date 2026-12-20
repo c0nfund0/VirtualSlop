@@ -10,8 +10,10 @@
  * platforms.
  *
  * Checked:
- *  - ChaCha20 (RFC 8439 2.4.2) and SipHash-2-4 (the paper's vector and
- *    OpenSSL's output) against published values;
+ *  - ChaCha20 (RFC 8439 2.4.2), Poly1305 (2.5.2, A.3's edge cases) and
+ *    the AEAD (2.8.2) against the RFC; every changed byte of AAD,
+ *    ciphertext or tag refused; random vectors from Python's cryptography
+ *    when tests/test_net_inet.sh can make them;
  *  - sealing: every one-bit change of a datagram, every cut and an extra
  *    byte refused; a wrong key refused; hello and frame lengths;
  *  - the member file: every cut, every byte replaced by hostile values;
@@ -195,13 +197,73 @@ static void test_seal(void)
     CHECK(!memcmp(out, want, n), "ChaCha20: RFC 8439 2.4.2's ciphertext");
     seal_chacha20(key, nonce, 1, out, out, n);
     CHECK(!memcmp(out, pt, n), "ChaCha20 in place: back to the plaintext");
-    uint8_t m[64];
-    for (int i = 0; i < 64; i++) m[i] = (uint8_t)i;
-    CHECK(seal_siphash(key, m, 15) == 0xa129ca6149be45e5ull, "SipHash-2-4: the paper's vector");
-    static const uint64_t ossl[] = {   /* openssl mac -macopt hexkey:000102..0f -macopt size:8 SIPHASH, bytes reversed */
-        0x726fdb47dd0e0e31ull, 0xab0200f58b01d137ull, 0xf723ca908e7af2eeull, 0xd0f2cbb02e3b67c7ull, 0xde4daaaca71dc9a5ull,
-        0x15e034d40fa197aeull, 0x187306c89bc215a9ull, 0xc766e62cfcadaf96ull, 0xb78dbfaf3a8d83bdull, 0x958a324ceb064572ull };
-    for (int i = 0; i < 10; i++) CHECK(seal_siphash(key, m, (size_t)(7 * i)) == ossl[i], "SipHash-2-4 of %d bytes as OpenSSL", 7 * i);
+    /* Poly1305: RFC 8439 2.5.2, and A.3's vectors that reach the final reduction's edges */
+    uint8_t pk[32], tag[16], wt[16], msg[64];
+    unhex("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b", pk);
+    unhex("a8061dc1305136c6c22b8baf0c0127a9", wt);
+    seal_poly1305(tag, pk, (const uint8_t *)"Cryptographic Forum Research Group", 34);
+    CHECK(!memcmp(tag, wt, 16), "Poly1305: RFC 8439 2.5.2");
+    static const struct { const char *key, *msg, *tag; } a3[] = {
+        { "0200000000000000000000000000000000000000000000000000000000000000", "ffffffffffffffffffffffffffffffff", "03000000000000000000000000000000" },
+        { "02000000000000000000000000000000ffffffffffffffffffffffffffffffff", "02000000000000000000000000000000", "03000000000000000000000000000000" },
+        { "0100000000000000000000000000000000000000000000000000000000000000",
+          "fffffffffffffffffffffffffffffffff0ffffffffffffffffffffffffffffff11000000000000000000000000000000", "05000000000000000000000000000000" },
+        { "0100000000000000000000000000000000000000000000000000000000000000",
+          "fffffffffffffffffffffffffffffffffbfefefefefefefefefefefefefefefe01010101010101010101010101010101", "00000000000000000000000000000000" },
+        { "0200000000000000000000000000000000000000000000000000000000000000", "fdffffffffffffffffffffffffffffff", "faffffffffffffffffffffffffffffff" },
+    };
+    for (unsigned i = 0; i < sizeof a3 / sizeof a3[0]; i++) {
+        unhex(a3[i].key, pk); unhex(a3[i].msg, msg); unhex(a3[i].tag, wt);
+        seal_poly1305(tag, pk, msg, strlen(a3[i].msg) / 2);
+        CHECK(!memcmp(tag, wt, 16), "Poly1305: RFC 8439 A.3 vector %u", i);
+    }
+    /* the AEAD: RFC 8439 2.8.2 */
+    uint8_t ak[32], an[12], aad[12], ct[128], at[16];
+    unhex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f", ak);
+    unhex("070000004041424344454647", an);
+    unhex("50515253c0c1c2c3c4c5c6c7", aad);
+    unhex("d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b6116", want);
+    unhex("1ae10b594f09e26a7e902ecbd0600691", wt);
+    seal_aead_seal(ak, an, aad, sizeof aad, (const uint8_t *)pt, n, ct, at);
+    CHECK(!memcmp(ct, want, n) && !memcmp(at, wt, 16), "AEAD_CHACHA20_POLY1305: RFC 8439 2.8.2");
+    memset(out, 0xa5, sizeof out);
+    CHECK(seal_aead_open(ak, an, aad, sizeof aad, ct, n, at, out) && !memcmp(out, pt, n), "AEAD: opens to the plaintext");
+    for (size_t i = 0; i < n + sizeof aad + 16; i += 7) {   /* any changed byte (AAD, ciphertext, tag) refused, output untouched */
+        uint8_t *p = i < sizeof aad ? aad + i : i < sizeof aad + n ? ct + i - sizeof aad : at + i - sizeof aad - n;
+        *p ^= 0x10;
+        memset(out, 0xa5, sizeof out);
+        int ok = seal_aead_open(ak, an, aad, sizeof aad, ct, n, at, out);
+        *p ^= 0x10;
+        CHECK(!ok && out[0] == 0xa5 && out[n - 1] == 0xa5, "AEAD: byte %zu changed: refused", i);
+    }
+    an[11] ^= 1;
+    CHECK(!seal_aead_open(ak, an, aad, sizeof aad, ct, n, at, out), "AEAD: another nonce refused");
+    /* Python's cryptography on random inputs (tests/test_net_inet.sh writes them when it has the module) */
+    const char *vf = getenv("INET_AEAD_VECTORS");
+    FILE *v = vf && *vf ? fopen(vf, "r") : NULL;
+    int nv = 0;
+    if (v) {
+        static char line[8192];
+        static uint8_t vk[32], vn[12], va[256], vp[1100], vc[1100], vt[16], vo[1100];
+        while (fgets(line, sizeof line, v)) {   /* kind key nonce aad pt ct tag (hex; '-' = empty) */
+            char kind[8], hk[80], hn[40], ha[600], hp[2300], hc[2300], ht[40];
+            if (sscanf(line, "%7s %79s %39s %599s %2299s %2299s %39s", kind, hk, hn, ha, hp, hc, ht) != 7) continue;
+            size_t la = strcmp(ha, "-") ? strlen(ha) / 2 : 0, lp = strcmp(hp, "-") ? strlen(hp) / 2 : 0;
+            unhex(hk, vk); unhex(hn, vn); if (la) unhex(ha, va); if (lp) unhex(hp, vp); if (lp) unhex(hc, vc); unhex(ht, vt);
+            if (!strcmp(kind, "poly")) {
+                seal_poly1305(tag, vk, vp, lp);
+                CHECK(!memcmp(tag, vt, 16), "Poly1305 as Python's cryptography: %zu bytes", lp);
+            } else {
+                uint8_t c2[1100];
+                seal_aead_seal(vk, vn, va, la, vp, lp, c2, tag);
+                CHECK((!lp || !memcmp(c2, vc, lp)) && !memcmp(tag, vt, 16), "ChaCha20Poly1305 as Python's cryptography: aad %zu, %zu bytes", la, lp);
+                CHECK(seal_aead_open(vk, vn, va, la, vc, lp, vt, vo) && (!lp || !memcmp(vo, vp, lp)), "and opens");
+            }
+            nv++;
+        }
+        fclose(v);
+    }
+    printf("crypto: %d vectors from Python's cryptography\n", nv);
     CHECK(seal_equal((const uint8_t *)"abc", (const uint8_t *)"abc", 3) && !seal_equal((const uint8_t *)"abc", (const uint8_t *)"abd", 3), "seal_equal");
 }
 
@@ -214,12 +276,14 @@ static void test_dgram(void)
     for (size_t i = 0; i < sizeof f; i++) f[i] = (uint8_t)(i * 13 + 5);
     uint64_t seq = 0;
     /* lengths */
-    CHECK(!inet_seal(d, sizeof d, INET_T_FRAME, 1, &k, f, 13) && !inet_seal(d, sizeof d, INET_T_FRAME, 1, &k, f, INET_FRAME_MAX + 1), "frame of 13 / 9019 not sealed");
-    CHECK(!inet_seal(d, sizeof d, INET_T_HELLO, 1, &k, f, INET_HELLO - 1) && !inet_seal(d, sizeof d, 3, 1, &k, f, 100), "hello of 47, type 3 not sealed");
-    CHECK(!inet_seal(d, 100, INET_T_FRAME, 1, &k, f, 100), "no room: not sealed");
+    CHECK(!inet_seal(d, sizeof d, INET_T_FRAME, 1, 0, &k, f, 13) && !inet_seal(d, sizeof d, INET_T_FRAME, 1, 0, &k, f, INET_FRAME_MAX + 1), "frame of 13 / 9019 not sealed");
+    CHECK(!inet_seal(d, sizeof d, INET_T_HELLO, 1, 0xabcdefu, &k, f, INET_HELLO - 1) && !inet_seal(d, sizeof d, 3, 1, 0, &k, f, 100), "hello of 47, type 3 not sealed");
+    CHECK(!inet_seal(d, 100, INET_T_FRAME, 1, 0, &k, f, 100), "no room: not sealed");
+    CHECK(!inet_seal(d, sizeof d, INET_T_FRAME, 1, 5, &k, f, 100) && !inet_seal(d, sizeof d, INET_T_HELLO, 1, 0x1000000u, &k, f, INET_HELLO),
+          "a frame with a salt, a salt over 24 bits: not sealed");
     size_t lens[] = { 14, 60, 1514, INET_FRAME_MAX };
     for (unsigned li = 0; li < 4; li++) {
-        size_t n = inet_seal(d, sizeof d, INET_T_FRAME, 1000 + li, &k, f, lens[li]);
+        size_t n = inet_seal(d, sizeof d, INET_T_FRAME, 1000 + li, 0, &k, f, lens[li]);
         CHECK(n == lens[li] + INET_HDR + INET_TAG, "frame %zu sealed", lens[li]);
         CHECK(inet_peek(d, n) == INET_T_FRAME, "peek");
         CHECK(inet_open(d, n, &k, pt, sizeof pt, &seq) == (int)lens[li] && seq == 1000 + li && !memcmp(pt, f, lens[li]), "frame %zu opened", lens[li]);
@@ -231,7 +295,7 @@ static void test_dgram(void)
         CHECK(inet_open(d, n, &k, pt, lens[li] - 1, &seq) < 0, "too little room for the plaintext refused");
     }
     /* every bit of a 60-byte frame's datagram */
-    size_t n = inet_seal(d, sizeof d, INET_T_FRAME, 77, &k, f, 60);
+    size_t n = inet_seal(d, sizeof d, INET_T_FRAME, 77, 0, &k, f, 60);
     int bad = 0;
     for (size_t i = 0; i < n * 8; i++) {
         d[i / 8] ^= (uint8_t)(1u << (i % 8));
@@ -243,12 +307,12 @@ static void test_dgram(void)
     for (size_t c = 0; c < n; c++) if (inet_open(d, c, &k, pt, sizeof pt, &seq) >= 0) bad++;
     CHECK(!bad, "every cut refused");
     /* hello */
-    n = inet_seal(d, sizeof d, INET_T_HELLO, 0x0102030405060708ull, &k, f, INET_HELLO);
+    n = inet_seal(d, sizeof d, INET_T_HELLO, 0x0102030405060708ull, 0xabcdefu, &k, f, INET_HELLO);
     CHECK(n == INET_HELLO + INET_HDR + INET_TAG && inet_peek(d, n) == INET_T_HELLO, "hello sealed");
     CHECK(inet_open(d, n, &k, pt, sizeof pt, &seq) == (int)INET_HELLO && seq == 0x0102030405060708ull && !memcmp(pt, f, INET_HELLO), "hello opened");
     /* the same sequence as a frame and as a hello: other nonces */
     uint8_t d2[INET_DGRAM_MAX];
-    inet_seal(d2, sizeof d2, INET_T_FRAME, 0x0102030405060708ull, &k, f, INET_HELLO);
+    inet_seal(d2, sizeof d2, INET_T_FRAME, 0x0102030405060708ull, 0, &k, f, INET_HELLO);
     CHECK(memcmp(d + INET_HDR, d2 + INET_HDR, INET_HELLO), "frame and hello nonces differ");
     /* a hello's type byte made a frame: refused (length, and the tag covers the type) */
     d[4] = INET_T_FRAME;
@@ -551,19 +615,19 @@ static void test_network(void)
     int ts = tsock(0x7F000001u, &tp), ts2 = tsock(0x7F000002u, NULL);
     uint8_t dg[INET_DGRAM_MAX];
     frame(fr, 60, bc, mac1, 0x55);
-    size_t dn = inet_seal(dg, sizeof dg, INET_T_FRAME, 1u << 30, &ic[1].k, fr, 60);   /* card 1's key, from the test's port */
+    size_t dn = inet_seal(dg, sizeof dg, INET_T_FRAME, 1u << 30, 0, &ic[1].k, fr, 60);   /* card 1's key, from the test's port */
     host_sock_sendto(ts, dg, (int)dn, 0x7F000001u, ic[0].port);
     host_sock_sendto(ts2, dg, (int)dn, 0x7F000001u, ic[0].port);                       /* from 127.0.0.2 */
     host_sock_sendto(ts, "garbage", 7, 0x7F000001u, ic[0].port);
     dg[20] ^= 1;
     host_sock_sendto(ic[1].s, dg, (int)dn, 0x7F000001u, ic[0].port);                   /* card 1's port, a bad tag */
-    dn = inet_seal(dg, sizeof dg, INET_T_FRAME, 1u << 30, &ic[3].k, fr, 60);
+    dn = inet_seal(dg, sizeof dg, INET_T_FRAME, 1u << 30, 0, &ic[3].k, fr, 60);
     host_sock_sendto(ic[1].s, dg, (int)dn, 0x7F000001u, ic[0].port);                   /* card 1's port, card 3's key */
-    dn = inet_seal(dg, sizeof dg, INET_T_FRAME, 1, &ic[1].k, fr, 60);
+    dn = inet_seal(dg, sizeof dg, INET_T_FRAME, 1, 0, &ic[1].k, fr, 60);
     host_sock_sendto(ic[1].s, dg, (int)dn, 0x7F000001u, ic[0].port);                   /* card 1's port and key, an old sequence */
     uint8_t hp[INET_HELLO];
     memset(hp, 7, sizeof hp);
-    dn = inet_seal(dg, sizeof dg, INET_T_HELLO, 5, &ic[1].k, hp, sizeof hp);
+    dn = inet_seal(dg, sizeof dg, INET_T_HELLO, 5, 0xabcdefu, &ic[1].k, hp, sizeof hp);
     host_sock_sendto(ts, dg, (int)dn, 0x7F000001u, ic[0].port);                        /* a hello under the wrong key */
     poll_all(30);
     CHECK(tn_got[0] == 0 && ic[0].bad == bad0 + 7, "hostile datagrams: none delivered, %llu refused (want 7)", (unsigned long long)(ic[0].bad - bad0));
@@ -574,7 +638,7 @@ static void test_network(void)
     for (unsigned i = known; i < INET_PEERS_MAX + 2; i++) {
         extra[nextra] = tsock(0x7F000001u, NULL);
         hp[0] = (uint8_t)i;
-        dn = inet_seal(dg, sizeof dg, INET_T_HELLO, 100 + i, &ic[0].k, hp, sizeof hp);
+        dn = inet_seal(dg, sizeof dg, INET_T_HELLO, 100 + i, 0xabcdefu, &ic[0].k, hp, sizeof hp);
         host_sock_sendto(extra[nextra++], dg, (int)dn, 0x7F000001u, ic[0].port);
     }
     poll_only(0, 20);

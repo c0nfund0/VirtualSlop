@@ -8,14 +8,7 @@
 static const char inet_magic[4] = { 'V', 'S', 'I', '1' };
 static const char inet_file_head[] = "vslop-internal-network 1\nport ";
 
-void inet_key_set(InetKey *k, const uint8_t key[32])
-{
-    static const uint8_t zero[16] = { 0 };
-    uint8_t n[12];
-    memset(n, 0xff, sizeof n);
-    memcpy(k->key, key, 32);
-    seal_chacha20(key, n, 0, zero, k->mac, sizeof k->mac);   /* block 0 of nonce ff*12: never used to encrypt */
-}
+void inet_key_set(InetKey *k, const uint8_t key[32]) { memcpy(k->key, key, 32); }
 
 static int inet_lower(char c) { return c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c; }
 int inet_name_ok(const char *s, size_t n)
@@ -85,34 +78,28 @@ int inet_member_parse(const char *buf, size_t n, uint16_t *port, uint8_t key[32]
     return 1;
 }
 
-static void inet_nonce(uint8_t n[12], int type, uint64_t seq)
-{
-    memset(n, type == INET_T_HELLO ? 0xff : 0, 4);
-    for (int i = 0; i < 8; i++) n[4 + i] = (uint8_t)(seq >> (56 - 8 * i));
-}
 static int inet_len_ok(int type, size_t pt)
 {
     if (type == INET_T_HELLO) return pt == INET_HELLO;
     return type == INET_T_FRAME && pt >= INET_FRAME_MIN && pt <= INET_FRAME_MAX;
 }
 
-size_t inet_seal(uint8_t *out, size_t outn, int type, uint64_t seq, const InetKey *k, const uint8_t *pt, size_t n)
+size_t inet_seal(uint8_t *out, size_t outn, int type, uint64_t seq, uint32_t salt, const InetKey *k, const uint8_t *pt, size_t n)
 {
-    if (!inet_len_ok(type, n) || outn < INET_HDR + n + INET_TAG) return 0;
-    uint8_t nonce[12];
+    if (!inet_len_ok(type, n) || outn < INET_HDR + n + INET_TAG || salt > 0xffffffu || (type == INET_T_FRAME && salt)) return 0;
     memcpy(out, inet_magic, 4);
-    out[4] = (uint8_t)type; out[5] = out[6] = out[7] = 0;
+    out[4] = (uint8_t)type;
+    out[5] = (uint8_t)(salt >> 16); out[6] = (uint8_t)(salt >> 8); out[7] = (uint8_t)salt;
     for (int i = 0; i < 8; i++) out[8 + i] = (uint8_t)(seq >> (56 - 8 * i));
-    inet_nonce(nonce, type, seq);
-    seal_chacha20(k->key, nonce, 1, pt, out + INET_HDR, n);
-    uint64_t t = seal_siphash(k->mac, out, INET_HDR + n);
-    for (int i = 0; i < 8; i++) out[INET_HDR + n + (size_t)i] = (uint8_t)(t >> (8 * i));
+    /* nonce = header bytes 4..15; AAD = the whole header */
+    seal_aead_seal(k->key, out + 4, out, INET_HDR, pt, n, out + INET_HDR, out + INET_HDR + n);
     return INET_HDR + n + INET_TAG;
 }
 
 int inet_peek(const uint8_t *d, size_t n)
 {
-    if (n < INET_HDR + INET_TAG || memcmp(d, inet_magic, 4) || d[5] || d[6] || d[7]) return 0;
+    if (n < INET_HDR + INET_TAG || memcmp(d, inet_magic, 4)) return 0;
+    if (d[4] == INET_T_FRAME && (d[5] || d[6] || d[7])) return 0;
     return inet_len_ok(d[4], n - INET_HDR - INET_TAG) ? d[4] : 0;
 }
 
@@ -121,16 +108,9 @@ int inet_open(const uint8_t *d, size_t n, const InetKey *k, uint8_t *pt, size_t 
     int type = inet_peek(d, n);
     if (!type) return -1;
     size_t m = n - INET_HDR - INET_TAG;
-    if (ptn < m) return -1;
-    uint64_t t = seal_siphash(k->mac, d, INET_HDR + m);
-    uint8_t want[8];
-    for (int i = 0; i < 8; i++) want[i] = (uint8_t)(t >> (8 * i));
-    if (!seal_equal(want, d + INET_HDR + m, 8)) return -1;
+    if (ptn < m || !seal_aead_open(k->key, d + 4, d, INET_HDR, d + INET_HDR, m, d + INET_HDR + m, pt)) return -1;
     uint64_t s = 0;
     for (int i = 0; i < 8; i++) s = s << 8 | d[8 + i];
-    uint8_t nonce[12];
-    inet_nonce(nonce, type, s);
-    seal_chacha20(k->key, nonce, 1, d + INET_HDR, pt, m);
     *seq = s;
     return (int)m;
 }

@@ -70,14 +70,13 @@ void inet_card_mac(int card, uint8_t mac[6])
     if (card < 0 || card >= NET_CARDS) card = 0;
     InetCard *k = &ic[card];
     if (!k->mac_made) {
-        static const uint8_t zero[16], key[16] = { 'v', 's', 'l', 'o', 'p', '-', 'i', 'n', 'e', 't', '-', 'm', 'a', 'c' };
+        static const uint8_t zero[16];
         uint8_t r[3];
         if (memcmp(g_uuid, zero, 16)) {   /* -uuid: the same MAC every start, another for each VM and card */
-            uint8_t in[16 + 1];
-            memcpy(in, g_uuid, 16);
-            in[16] = (uint8_t)card;
-            uint64_t h = seal_siphash(key, in, sizeof in);
-            r[0] = (uint8_t)h; r[1] = (uint8_t)(h >> 8); r[2] = (uint8_t)(h >> 16);
+            uint8_t key[32] = { 0 }, nonce[12] = { 'v', 's', 'l', 'o', 'p', '-', 'm', 'a', 'c', 0, 0, 0 };
+            memcpy(key, g_uuid, 16);   /* not a secret: a stable derivation, ChaCha20's key stream as the hash */
+            nonce[11] = (uint8_t)card;
+            seal_chacha20(key, nonce, 0, zero, r, sizeof r);
         } else if (!host_random(r, sizeof r)) {   /* not a secret: the clock will do */
             uint64_t t = host_ns() ^ (uint64_t)card << 40;
             r[0] = (uint8_t)t; r[1] = (uint8_t)(t >> 8); r[2] = (uint8_t)(t >> 16);
@@ -248,7 +247,7 @@ void inet_tx(int card, const uint8_t *f, uint32_t n)
     uint64_t now = host_ns();
     int to = inet_mac_find(&k->macs, f, now);
     if (to >= 0 && !inet_live(&k->peer[to], now)) to = -1;
-    size_t d = inet_seal(k->tx, sizeof k->tx, INET_T_FRAME, ++k->seq, &k->k, f, n);
+    size_t d = inet_seal(k->tx, sizeof k->tx, INET_T_FRAME, ++k->seq, 0, &k->k, f, n);
     if (!d) return;
     if (to >= 0) { inet_send(k, &k->peer[to], k->tx, d); return; }
     for (unsigned i = 0; i < INET_PEERS_MAX; i++)
@@ -260,10 +259,12 @@ static void inet_hello(InetCard *k, const InetPeer *p)
 {
     uint8_t pt[INET_HELLO];
     uint64_t nonce;
-    if (!host_random(&nonce, sizeof nonce)) return;   /* fail closed: no hello this round */
+    uint32_t salt = 0;
+    if (!host_random(&nonce, sizeof nonce) || !host_random(&salt, sizeof salt)) return;   /* fail closed: no hello this round */
+    salt &= 0xffffffu;
     memcpy(pt, k->id, INET_ID);
     memcpy(pt + INET_ID, k->k.key, 32);
-    size_t d = inet_seal(k->tx, sizeof k->tx, INET_T_HELLO, nonce, &p->k, pt, sizeof pt);
+    size_t d = inet_seal(k->tx, sizeof k->tx, INET_T_HELLO, nonce, salt, &p->k, pt, sizeof pt);
     memset(pt, 0, sizeof pt);
     if (d && host_sock_sendto(k->s, k->tx, (int)d, 0x7F000001u, p->port) <= 0) k->full++;
 }

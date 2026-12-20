@@ -794,20 +794,22 @@ Device status in one line each (Linux/KVM):
   (a file whose port binds again is stale and removed; more than 15 others:
   refused). Members send hellos once a second sealed under the receiver's
   key (carrying the sender's id and key); frames are sealed under the
-  sender's key with a counting sequence (`src/net/net_seal.c`: ChaCha20,
-  RFC 8439, and a SipHash-2-4 tag over header and ciphertext; replays and
-  anything not from 127.0.0.1 refused and counted). A learning MAC table
+  sender's key with a counting sequence (`src/net/net_seal.c`:
+  AEAD_CHACHA20_POLY1305, RFC 8439 2.8, the header as AAD and its last 12
+  bytes as the nonce; replays and anything not from 127.0.0.1 refused and
+  counted). A learning MAC table
   (64 entries, 5 min) sends unicast to one peer, the rest to every live
   one (heard from within 5 s; forgotten after 60 s). Bounds: 16 members,
   frames 14-9018 bytes, 256 datagrams a poll, a full socket drops the
   frame and counts it, a guest with no room leaves datagrams in the socket
   (on the hello tick they are read and dropped, counted). MAC address
-  52:54:00 + 3 bytes of SipHash(the VM's UUID, card), random without
+  52:54:00 + 3 bytes of ChaCha20's key stream under the VM's UUID (per card), random without
   `-uuid`. `stat` lines per card; `capture=`; snapshot load resets the
   switch's table; the member file removed at exit (atexit; `vslop_exit` on
   Windows). The manager: the card dialog's Network "Internal network" and
   a name field (DNS and host greyed), the list and details pane show it.
-  Tested: `tests/test_net_inet.sh` (171 checks with real sockets and
+  Tested: `tests/test_net_inet.sh` (691 checks, among them RFC 8439's
+  vectors and 300 random ones from Python's cryptography with real sockets and
   files: join, hellos, unicast/flood, replay, forged and foreign
   datagrams, a 17th member refused, stale files, folder checks, timeouts;
   ASan+UBSan; and 15 checks of host_win.c's folder and socket code under

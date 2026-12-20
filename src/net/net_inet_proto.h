@@ -17,25 +17,32 @@
  * that can write in the folder, which is this user's alone (net_inet.h);
  * still parsed strictly: one wrong byte refuses the file.
  *
- * Datagram (UDP payload, 127.0.0.1 to 127.0.0.1):
+ * Datagram (UDP payload, 127.0.0.1 to 127.0.0.1), sealed with
+ * AEAD_CHACHA20_POLY1305 (RFC 8439 2.8, net_seal.h):
  *
  *   0   4  "VSI1"
  *   4   1  type: 1 hello, 2 frame
- *   5   3  zero
- *   8   8  sequence (big-endian): a frame's counter, a hello's random nonce
- *   16  n  ciphertext (ChaCha20)
- *   16+n 8 tag: SipHash-2-4 of bytes 0 .. 16+n (little-endian)
+ *   5   3  salt: a hello's 24 random bits; zero in a frame
+ *   8   8  sequence (big-endian): a frame's counter, a hello's 64 random bits
+ *   16  n  ciphertext
+ *   16+n 16 Poly1305 tag
  *
- * Keys. Each member has a random 256-bit key K (in its file); its MAC key
- * is the first 16 bytes of ChaCha20(K, nonce ff*12, block 0). A frame is
- * sealed under the sender's own K, nonce 00000000 || sequence, the
- * sequence counting up from 1 for every frame the member sends (K is new
- * every start, so a nonce is never used twice under one key). A hello is
- * sealed under the RECEIVER's K, nonce ffffffff || random sequence, and
- * holds the sender's id and K: proof that the sender can read the folder
- * (it knows the receiver's key), and how the receiver learns the sender.
- * The two nonce spaces of one key never meet (first word 0 or ~0).
- * Opening checks the tag (constant time) before anything is decrypted.
+ * The nonce is bytes 4..15 of the header (type, salt, sequence), the AAD
+ * the whole 16-byte header, so no header byte can be changed unseen.
+ *
+ * Keys and nonces. Each member has a random 256-bit key K, made new at
+ * every start (in its member file). A frame is sealed under the sender's
+ * own K with nonce 02 000000 || sequence, the sequence counting up from 1
+ * for every frame that member sends: one K never sees a nonce twice, and
+ * a restart brings a new K, so no counter has to survive one. A hello is
+ * sealed under the RECEIVER's K (proof that the sender can read the
+ * folder) and holds the sender's id and K, which is how the receiver
+ * learns the sender. Several members seal hellos under one receiver's
+ * key, so a hello's nonce is 01 || 88 random bits: after a billion hellos
+ * to one member (16 a second for two years) the chance that two shared a
+ * nonce is below 2^-29. Frame and hello nonces never meet (the type
+ * byte). Opening checks the 128-bit tag (constant time) before anything
+ * is decrypted.
  *
  * MAC table: at most INET_MACS entries (source MAC -> peer), each
  * forgotten INET_MAC_AGE_NS after it was last seen, the oldest replaced
@@ -50,7 +57,7 @@
 #define INET_FILE_MAX    256u     /* a member file's bytes */
 #define INET_ID          16u      /* a member's id, bytes (32 hex digits in its file's name) */
 #define INET_HDR         16u
-#define INET_TAG         8u
+#define INET_TAG         16u      /* Poly1305 */
 #define INET_FRAME_MIN   14u      /* an Ethernet header */
 #define INET_FRAME_MAX   9018u    /* a jumbo frame with a VLAN tag */
 #define INET_HELLO       (INET_ID + 32u)
@@ -59,9 +66,8 @@
 #define INET_MAC_AGE_NS  300000000000ull   /* 5 minutes, as a switch's default */
 enum { INET_T_HELLO = 1, INET_T_FRAME = 2 };
 
-typedef struct { uint8_t key[32], mac[16]; } InetKey;
-/* key's MAC key into k (k->key = key) */
-void inet_key_set(InetKey *k, const uint8_t key[32]);
+typedef struct { uint8_t key[32]; } InetKey;
+void inet_key_set(InetKey *k, const uint8_t key[32]);   /* k->key = key */
 
 /* A network's name: 1-INET_NAME_MAX of A-Z a-z 0-9 - _ . (not starting with
  * '.'): it becomes a folder's name. n = its length. 1 = ok. */
@@ -75,10 +81,11 @@ size_t inet_member_format(char *out, size_t outn, uint16_t port, const uint8_t k
 int inet_member_parse(const char *buf, size_t n, uint16_t *port, uint8_t key[32]);
 
 /* Seal pt[0..n) into out (INET_HDR + n + INET_TAG bytes, outn at least
- * that): a frame (n INET_FRAME_MIN..INET_FRAME_MAX) under the sender's own
- * key and sequence, or a hello (n = INET_HELLO) under the receiver's key
- * and a random sequence. Returns the datagram's length, 0 = refused. */
-size_t inet_seal(uint8_t *out, size_t outn, int type, uint64_t seq, const InetKey *k, const uint8_t *pt, size_t n);
+ * that): a frame (n INET_FRAME_MIN..INET_FRAME_MAX, salt 0) under the
+ * sender's own key and sequence, or a hello (n = INET_HELLO) under the
+ * receiver's key with a random sequence and a random 24-bit salt.
+ * Returns the datagram's length, 0 = refused. */
+size_t inet_seal(uint8_t *out, size_t outn, int type, uint64_t seq, uint32_t salt, const InetKey *k, const uint8_t *pt, size_t n);
 /* The datagram's type (INET_T_*), 0 = not one of ours (magic, zeros,
  * length). Nothing authenticated yet. */
 int inet_peek(const uint8_t *d, size_t n);

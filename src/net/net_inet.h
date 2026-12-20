@@ -22,8 +22,8 @@
  *   Windows %LOCALAPPDATA%\vslop\net\NAME, its access list SYSTEM,
  *           Administrators and this user (win_acl.h), no reparse point.
  * The file holds the member's port and a random 256-bit key (format:
- * net_inet_proto.h). Frames travel sealed (ChaCha20 + SipHash-2-4 under
- * the sender's key, net_seal.h): whoever cannot read the folder - another
+ * net_inet_proto.h). Frames travel sealed (ChaCha20-Poly1305, RFC 8439,
+ * under the sender's key, net_seal.h): whoever cannot read the folder - another
  * user, another computer - can neither read the frames nor make one that
  * is accepted.
  *

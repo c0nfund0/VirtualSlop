@@ -610,7 +610,7 @@ How it works, and what it costs:
   `%LOCALAPPDATA%\vslop\net\NAME`), readable by this user only. The file
   holds the socket's port and a random key. No admin rights, no drivers.
 - Every frame between two vslops is encrypted and authenticated with the
-  sender's key (ChaCha20 and a SipHash tag), so another user or program
+  sender's key (ChaCha20-Poly1305, RFC 8439), so another user or program
   on this computer can neither read the frames nor send any in; a frame
   seen twice is refused. The switch learns where each MAC address is, so
   a frame for one guest goes to that vslop only; broadcasts go to all.

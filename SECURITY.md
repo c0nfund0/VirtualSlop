@@ -2278,9 +2278,10 @@ replies read for the log). Options in docs/USAGE.md.
 
 `src/net/net_inet.c` (the switch, members, hellos), `src/net/net_inet_proto.c`
 (names, member files, the datagram format, the MAC table),
-`src/net/net_seal.c` (ChaCha20 and SipHash-2-4, written from RFC 8439 and
-the SipHash paper; ChaCha20 checked against the RFC's test vector and
-Python's `cryptography`, SipHash against OpenSSL), `host_inet` in `src/host/host_posix.c` /
+`src/net/net_seal.c` (the standard AEAD ChaCha20-Poly1305, RFC 8439
+section 2.8, written from the RFC; checked against its ChaCha20, Poly1305
+(with appendix A.3's edge cases) and AEAD vectors, and against Python's
+`cryptography` on 300 random inputs at every test run), `host_inet` in `src/host/host_posix.c` /
 `host_win.c` (the folder, the socket). Options in docs/USAGE.md
 "Internal networks".
 
@@ -2318,16 +2319,24 @@ Python's `cryptography`, SipHash against OpenSSL), `host_inet` in `src/host/host
   16 members). Fuzz target `inet` checks that whatever parses is written
   back the same.
 - **Datagrams**: anything not from 127.0.0.1 is dropped and counted. The
-  format is `VSI1`, type, 3 zero bytes, an 8-byte sequence, ciphertext and
-  an 8-byte SipHash tag over header and ciphertext, checked (in constant
-  time) before anything is decrypted. Frames are sealed under the
-  sender's key with nonce 0||sequence, the sequence counting up from 1
-  for each key, and a key is new each start, so no nonce repeats; the
-  receiver finds the peer by the source port and refuses a sequence not
-  above the last one it took from that peer (a replay, or a datagram
-  from a squatted port). Hellos are sealed under the receiver's key with
-  nonce ffffffff||64 random bits; they carry the sender's id and key, so
-  the receiver learns a new member without reading files at run time.
+  format is a 16-byte header (`VSI1`, type, a 3-byte salt, an 8-byte
+  sequence), the ciphertext and a 128-bit Poly1305 tag: AEAD_CHACHA20_POLY1305
+  with a 256-bit key, the header as AAD and its bytes 4-15 (type, salt,
+  sequence) as the 96-bit nonce; the tag is compared in constant time
+  before anything is decrypted, and a refused datagram leaves no
+  plaintext behind. Frames are sealed under the sender's key with nonce
+  02 000000 || sequence, the sequence counting up from 1; the key is
+  random and new at every start (it is never stored past the run but in
+  the member file, which is removed at exit), so a nonce never repeats
+  under one key, also across restarts, and no counter needs to be kept.
+  The receiver finds the peer by the source port and refuses a sequence
+  not above the last one it took from that peer (a replay, or a datagram
+  from a squatted port). Hellos are sealed under the receiver's key
+  (several senders share it) with nonce 01 || 88 random bits: a billion
+  hellos to one member (16 a second for two years) share a nonce with a
+  chance below 2^-29. The type byte keeps the two nonce spaces apart.
+  Hellos carry the sender's id and key, so the receiver learns a new
+  member without reading files at run time.
   A local attacker without the keys can therefore neither read a frame,
   nor inject one, nor make itself a member; what it sees on a squatted
   port of a gone member is at most hellos it cannot open (frames go only
