@@ -190,6 +190,9 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ### Fixed
 - The docs named usbipd-win's licence as MIT; it is GPL-3.0. The install
   command is now `winget install --exact --id dorssel.usbipd-win`.
+- tests/fuzz: the corpus file `tests/fuzz/corpus/dnshosts/nul` is renamed
+  `nul-in-name` - `nul` is a reserved device name and a Windows checkout
+  of the repository failed on it.
 
 ## [0.3.0] - 2026-12-20
 
