@@ -16,7 +16,8 @@
 #     afterwards must leave the base equal to the current state.
 #  4. safety: a frozen base opened directly gets its writes in memory; a
 #     changed raw base and a missing image are refused; a running VM (its
-#     image locked) refuses every operation; -compact refuses a frozen base.
+#     image locked) refuses every operation; -compact refuses a frozen base;
+#     an empty or missing VM folder is refused with exit status 1.
 #  4b. a VM folder whose snapshots.cfg names files outside it (SECURITY.md
 #     AUD-02, AUD-03) is refused, by -hda and by the operations; a disk
 #     vm.cfg names outside the folder (imported in place) still works.
@@ -142,6 +143,21 @@ sleep 0.5
 qn $T snap s take S2
 grep -q "the VM is running" log || fail "no message for a VM that runs"
 wait
+# no VM, or a folder that is not there: refused with a message and exit
+# status 1, never through die() (on Windows a message box nobody sees when
+# vslop-manager runs the command; the test's die() exits 3)
+for vm in "" " " nothere nothere/vm.cfg; do
+    : >log; rc=0; $T snap "$vm" list >>log 2>&1 || rc=$?
+    [ $rc = 1 ] || { cat log; fail "snapshot of VM '$vm': exit $rc, not a refusal"; }
+done
+: >log; $T snap "" take S1 >>log 2>&1 || true
+grep -q "no VM given" log || fail "no message for an empty VM folder"
+: >log; $T snap nothere list >>log 2>&1 || true
+grep -q "cannot open nothere/vm.cfg" log || fail "no message for a missing VM folder"
+if [ -x ../vslop ]; then
+    : >log; rc=0; timeout 20 ../vslop -snapshot "" list >>log 2>&1 </dev/null || rc=$?
+    [ $rc = 1 ] && grep -q "no VM given" log || fail "vslop -snapshot \"\": exit $rc"
+fi
 if [ -x ../vslop ]; then
     qn ../vslop -compact s/disk.img
     q ../vslop -snapshot s list

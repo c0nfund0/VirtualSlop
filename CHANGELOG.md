@@ -12,6 +12,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Fixed
+- `vslop -snapshot ""` (an empty VM folder, as vslop-manager could pass)
+  never ended on Windows: the refusal went through `die()`, whose message
+  box nobody saw while the manager ran the command hidden. An empty or
+  missing VM folder is now refused with a message and exit status 1, and
+  every `vslop -snapshot` refusal is printed (through `term_filter()`)
+  instead of `die()`. Run on Linux; the Windows message box is gone by
+  construction, never run on Windows.
+
 ## [0.3.0] - 2026-12-20
 
 Snapshots and USB devices: live snapshots of a running VM with its disks,
