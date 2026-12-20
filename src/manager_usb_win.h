@@ -11,7 +11,9 @@
  *     Share, which runs exactly "usbipd bind --busid ID" elevated
  *     (ShellExecuteEx "runas") after asking - the one step usbipd-win
  *     needs administrator rights for. Without usbipd-win the page says
- *     how to install it.
+ *     so and offers "Install usbipd-win" (winget, in a console of its own;
+ *     without winget the releases page), "Manual install..." (the
+ *     releases page and the steps) and "Check again" (usbipd_win.h).
  * Every string shown from usbipd's output was cleaned by its parser
  * (manager_usb.h); bus IDs, VIDs, PIDs and serials were checked there, so
  * the commands built from them hold nothing else.
@@ -51,8 +53,8 @@ static void ui_usb_info(HWND d)
     char t[600];
     int s = ui_lv_sel(d, IDC_USBHOST);
     if (g_usbh_read < 0 && g_usbh_missing)
-        snprintf(t, sizeof t, "usbipd-win is not installed. It lends this computer's USB devices to VMs (and to WSL). "
-                              "Install it once, in a terminal:  " USBIPD_WINGET "  - then press Refresh.");
+        snprintf(t, sizeof t, "usbipd-win is not installed: it lends this computer's USB devices to VMs (and to WSL). "
+                              "\"Install usbipd-win\" runs  " MGR_USBIPD_WINGET "  in a window of its own; then press Check again.");
     else if (g_usbh_read < 0) snprintf(t, sizeof t, "Cannot list the USB devices: %s.", g_usbh_err);
     else if (s >= 0 && s < g_nusbh && g_usbh[s].busid[0] && !g_usbh[s].shared)
         snprintf(t, sizeof t, "Device %s is not shared yet. Sharing is a one-time step that needs administrator rights: "
@@ -71,6 +73,7 @@ static void ui_usb_buttons(HWND d)
     EnableWindow(GetDlgItem(d, IDC_USB_DETACH), s >= 0 && running);
     EnableWindow(GetDlgItem(d, IDC_USB_ADD), h >= 0 && g_nusbv < MGR_USB);
     EnableWindow(GetDlgItem(d, IDC_USB_BIND), h >= 0 && h < g_nusbh && g_usbh[h].busid[0] && !g_usbh[h].shared);
+    EnableWindow(GetDlgItem(d, IDC_USB_INSTALL), g_usbh_read < 0 && g_usbh_missing);
     ui_usb_info(d);
 }
 static void ui_usb_show(HWND d)
@@ -139,34 +142,38 @@ static void ui_usb_store(MgrVm *v)
 /* "usbipd bind --busid ID" as administrator, after asking. 1 = it ran and ended with 0. */
 static int ui_usb_bind(HWND d, const char *busid)
 {
-    wchar_t exe[MAX_PATH + 64], par[64];
+    char err[300];
     if (!mgr_usb_busid_ok(busid)) return 0;
-    if (!usbipd_find(exe, sizeof exe / sizeof exe[0])) { ask(d, MB_OK | MB_ICONWARNING, "usbipd-win is not installed (" USBIPD_WINGET ")."); return 0; }
     if (ask(d, MB_YESNO | MB_ICONQUESTION, "Share the USB device %s for VMs?\n\nThis runs, as administrator:\n\n    usbipd bind --busid %s\n\n"
-            "Windows asks for permission first. It is needed once per device.", busid, busid) != IDYES) return 0;
-    _snwprintf(par, 63, L"bind --busid %hs", busid);   /* checked: letters, digits, - . : */
-    par[63] = 0;
-    SHELLEXECUTEINFOW se;
-    memset(&se, 0, sizeof se);
-    se.cbSize = sizeof se;
-    se.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
-    se.hwnd = d;
-    se.lpVerb = L"runas";
-    se.lpFile = exe;
-    se.lpParameters = par;
-    se.nShow = SW_HIDE;
-    if (!ShellExecuteExW(&se)) {
-        DWORD e = GetLastError();
-        if (e != ERROR_CANCELLED) ask(d, MB_OK | MB_ICONWARNING, "Could not run usbipd as administrator (error %lu).", e);
-        return 0;
+            "Windows asks for permission first. It is needed once per device; the device stays shared until you unshare it "
+            "(usbipd unbind --busid %s).", busid, busid, busid) != IDYES) return 0;
+    int r = usbipd_bind_admin(d, busid, err, sizeof err);
+    if (r == 0) ask(d, MB_OK | MB_ICONWARNING, "%s.", err);
+    return r == 1;
+}
+
+/* Install usbipd-win: winget in a console of its own after asking; no
+ * winget: the releases page (the manual way) */
+static void ui_usb_install(HWND d)
+{
+    char err[300];
+    int no_winget;
+    if (ask(d, MB_YESNO | MB_ICONQUESTION, "Install usbipd-win?\n\nThis opens a console window that runs\n\n    " MGR_USBIPD_WINGET "\n\n"
+            "winget shows what it installs and Windows asks for administrator rights. When the window has closed, "
+            "press Check again.") != IDYES) return;
+    if (usbipd_install(&no_winget, err, sizeof err)) return;
+    if (no_winget) {
+        ask(d, MB_OK | MB_ICONINFORMATION, "%s: the download page opens instead.\n\n" MGR_USBIPD_STEPS, err);
+        if (!usbipd_open_url(d)) ask(d, MB_OK | MB_ICONWARNING, "Cannot open the web browser. The page is " MGR_USBIPD_URL);
+        return;
     }
-    DWORD code = 1;
-    if (se.hProcess) {
-        if (WaitForSingleObject(se.hProcess, 60000) == WAIT_OBJECT_0) GetExitCodeProcess(se.hProcess, &code);
-        CloseHandle(se.hProcess);
-    }
-    if (code) ask(d, MB_OK | MB_ICONWARNING, "usbipd bind --busid %s did not succeed (exit code %lu).", busid, code);
-    return code == 0;
+    ask(d, MB_OK | MB_ICONWARNING, "%s.", err);
+}
+/* Manual install: the releases page, and the steps */
+static void ui_usb_manual(HWND d)
+{
+    int ok = usbipd_open_url(d);
+    ask(d, MB_OK | MB_ICONINFORMATION, "%s" MGR_USBIPD_STEPS, ok ? "" : "Cannot open the web browser: go to " MGR_USBIPD_URL "\n\n");
 }
 
 /* Attach now / Detach now on the running VM's control pipe */
@@ -248,6 +255,8 @@ static int ui_usb_command(HWND d, int id)
         }
         return 1;
     case IDC_USB_ATTACH: case IDC_USB_DETACH: ui_usb_now(d, id == IDC_USB_ATTACH); return 1;
+    case IDC_USB_INSTALL: ui_usb_install(d); return 1;
+    case IDC_USB_MANUAL: ui_usb_manual(d); return 1;
     }
     return 0;
 }

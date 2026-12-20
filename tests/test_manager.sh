@@ -26,6 +26,7 @@ if [ "$MANAGER_WINE" != 0 ] && command -v wine >/dev/null && [ -f build/vslop-ma
     x86_64-w64-mingw32-gcc -std=gnu11 -O1 -Wall -Wextra -Werror -municode -o $B/test_mgr_child.exe tests/test_mgr_child.c
     mkdir -p $B/usbipd
     x86_64-w64-mingw32-gcc -std=gnu11 -O1 -Wall -Wextra -Werror -municode -o $B/usbipd/usbipd.exe tests/test_usbipd_stub.c
+    cp $B/usbipd/usbipd.exe $B/usbipd/winget.exe   # the same stand-in answers "winget install"
     cp build/vslop-manager.exe $B/
     # the import of a command line asks the real vslop.exe (-check-args), with stand-in winhv*.dll
     CHECK_ARG=""
