@@ -434,7 +434,7 @@ L=lib; rm -rf $L; mkdir -p $L
 mkvm $L/src raw
 q $T snap $L/src take one; q $T snap $L/src take two; q $T snap $L/src take three
 mkdir -p "$L/Cl Link"; : >"$L/Cl Link/vm.cfg"
-printf '# a comment\nclone = 2,Cl Link\n' >$L/src/linked-clones.cfg
+printf '# a comment\nformat = 1\nclone = 2,Cl Link\n' >$L/src/linked-clones.cfg
 : >log; qn $T snap $L/src delete two
 grep -q 'the linked clone "Cl Link" is built on snapshot "two"; deleting "two"' log || fail "linked: delete of the clone's snapshot"
 : >log; qn $T snap $L/src restore two
@@ -455,6 +455,16 @@ grep -q "more than 64 linked clones" log || fail "linked: too many records"
 head -c 70000 /dev/zero | tr '\0' '#' >$L/src/linked-clones.cfg
 : >log; qn $T snap $L/src delete one
 grep -q "larger than 64 KB" log || fail "linked: a large record file"
+# its format line (0.4: formats frozen): 1 read, a newer one refused,
+# only before the records
+printf 'format = 2\nclone = 1,x\n' >$L/src/linked-clones.cfg
+: >log; qn $T snap $L/src delete one
+grep -q "linked-clones.cfg is format 2, written by a newer vslop" log || { cat log; fail "linked: format 2"; }
+for bad in 'clone = 1,x\nformat = 1' 'format = 12' 'format = x'; do
+    printf "$bad\n" >$L/src/linked-clones.cfg
+    : >log; qn $T snap $L/src delete one
+    grep -q 'not "format = 1" before the records' log || { cat log; fail "linked: format line '$bad'"; }
+done
 printf 'clone = 9,x\n\0clone = 1,Cl Link\n' >$L/src/linked-clones.cfg   # a NUL could hide a record
 : >log; qn $T snap $L/src delete one
 grep -q "is not a text file" log || fail "linked: a record file with a NUL"

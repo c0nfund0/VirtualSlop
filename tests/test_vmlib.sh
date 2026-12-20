@@ -160,7 +160,7 @@ if [ -c /dev/kvm ] && [ -w /dev/kvm ] && [ -x build/vslop ]; then
         grep -q 'no snapshot named "nope"' $B/clone.txt && [ ! -e "$L/Cl Link" ] || { cat $B/clone.txt; fail "--linked nope's refusal"; }
         $V clone "cl src" "Cl Link" --linked two >$B/clone.txt 2>&1 || { cat $B/clone.txt; fail "clone --linked"; }
         E="$L/Cl Link"
-        grep -q '(linked to snapshot "two")' $B/clone.txt && grep -q "^linked = 1" "$E/snapshots.cfg" && grep -qx "clone = 2,Cl Link" "$C/linked-clones.cfg" ||
+        grep -q '(linked to snapshot "two")' $B/clone.txt && grep -q "^linked = 1" "$E/snapshots.cfg" && grep -qx "clone = 2,Cl Link" "$C/linked-clones.cfg" && grep -qx "format = 1" "$C/linked-clones.cfg" ||
             { cat $B/clone.txt "$E/snapshots.cfg" "$C/linked-clones.cfg"; fail "clone --linked's files"; }
         grep -q "^hda = $C/Snapshots/{.*}.vdi$" "$E/vm.cfg" && [ "$(ls "$E/Snapshots" | wc -l)" = 2 ] && [ ! -e "$E/r.img" ] || { cat "$E/vm.cfg"; ls -la "$E"; fail "clone --linked copied or named the wrong disks"; }
         $V snapshot "cl src" delete two >$B/clone.txt 2>&1 && fail "the source deleted the linked clone's snapshot"

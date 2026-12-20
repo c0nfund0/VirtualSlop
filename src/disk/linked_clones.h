@@ -8,7 +8,9 @@
  * DSNAP_LINKS_FILE bytes, no NUL, at most DSNAP_LINKS_MAX records, each
  * "clone = ID,NAME" with ID 1..1000000 and NAME a bare folder name (no
  * separator, ':', leading dot or control character). Blank lines and
- * lines starting with '#' are skipped. Any other line refuses the file.
+ * lines starting with '#' are skipped. "format = 1" (written since the
+ * format was frozen in 0.4) may come before the records; a higher number
+ * is refused (a newer vslop wrote the file), as is any other line.
  */
 #ifndef VSLOP_LINKED_CLONES_H
 #define VSLOP_LINKED_CLONES_H
@@ -18,6 +20,7 @@
 #define DSNAP_LINKS      "linked-clones.cfg"
 #define DSNAP_LINKS_MAX  64
 #define DSNAP_LINKS_FILE (64u << 10)
+#define DSNAP_LINKS_FORMAT 1     /* the "format = N" this vslop writes and reads */
 typedef struct { int snap; char name[204]; } DsLink;
 
 static inline int dsnap_link_name_ok(const char *n, size_t l)
@@ -46,6 +49,11 @@ static inline int dsnap_links_parse(const char *buf, size_t n, DsLink out[DSNAP_
         const char *v = q;
         while (l && (*v == ' ' || *v == '\t')) v++, l--;
         if (!l || *v == '#') continue;
+        if (l > 9 && !strncmp(v, "format = ", 9)) {
+            if (recs || l != 10 || v[9] < '1' || v[9] > '9') { snprintf(err, errn, "%s line %d: not \"format = 1\" before the records", DSNAP_LINKS, line); return -1; }
+            if (v[9] - '0' > DSNAP_LINKS_FORMAT) { snprintf(err, errn, "%s is format %c, written by a newer vslop: this one reads format %d", DSNAP_LINKS, v[9], DSNAP_LINKS_FORMAT); return -1; }
+            continue;
+        }
         if (l < 8 || strncmp(v, "clone = ", 8)) { snprintf(err, errn, "%s line %d: not \"clone = ID,NAME\"", DSNAP_LINKS, line); return -1; }
         v += 8; l -= 8;
         long id = 0;

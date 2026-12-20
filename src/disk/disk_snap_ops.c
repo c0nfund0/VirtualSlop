@@ -815,7 +815,7 @@ int dsnap_link_add(const char *folder, int snap, const char *name, char *err, si
     size_t cap = 200 + (size_t)n * (sizeof L[0].name + 24), o = 0;
     char *b = (char *)malloc(cap);
     if (!b) { snprintf(err, errn, "out of memory"); return 0; }
-    o += (size_t)snprintf(b + o, cap - o, "# vslop: the linked clones of this VM (vslop clone --linked); their snapshots are kept\n");
+    o += (size_t)snprintf(b + o, cap - o, "# vslop: the linked clones of this VM (vslop clone --linked); their snapshots are kept\nformat = %d\n", DSNAP_LINKS_FORMAT);
     for (int i = 0; i < n; i++) o += (size_t)snprintf(b + o, cap - o, "clone = %d,%s\n", L[i].snap, L[i].name);
     char *p = dsnap_resolve(folder, DSNAP_LINKS);
     int ok = p && o < cap && host_save_file(p, b, o);
