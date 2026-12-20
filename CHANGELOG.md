@@ -20,16 +20,16 @@ moves those lines under a new version heading (docs/RELEASING.md).
   changes nothing); an empty value removes a key; the first value of a
   repeating key (`disk`, `net`, `share`, `usb-device`, `usbdev`) replaces
   its lines, further ones add; `--list` shows every key with its value.
-  Refused while the VM runs. Not yet run on Windows (run under Wine).
+  Refused while the VM runs.
 - `vslop clone NAME NEWNAME`: a new library VM from a powered-off one;
   its disks copied as they are now (through its snapshots, flat, sparse;
   VDI stays VDI with a new UUID), a new TPM and SMBIOS UUID, UEFI
   variables copied, made in a temporary folder renamed at the end, the
-  space checked first. Not yet run on Windows (run under Wine).
+  space checked first.
 - `vslop -resize IMAGE SIZE`: a disk image made larger (never smaller):
   raw as a sparse file, a dynamic VDI with its block map grown in place
   or with its first blocks moved, crash-safe; refused with snapshots, for
-  fixed-size VDIs and while in use. Not yet run on Windows.
+  fixed-size VDIs and while in use.
 
 ## [0.3.0] - 2026-12-20
 
