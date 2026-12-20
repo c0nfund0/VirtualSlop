@@ -740,6 +740,47 @@ Device status in one line each (Linux/KVM):
   here). **Not run on WHP**: none of it (the Windows file create, the
   manager dialog on Windows, Wireshark opening a capture). Port forwarding
   was left out of 0.4 (owner, 2026-12-20).
+- DNS control (0.4, drafted 2026-12-20): per card `dns-hosts=FILE`,
+  `dns=sinkhole:IP`, `redirect=IP:PORT-HOSTPORT`, `dns-log[=FILE]
+  [,dns-log-max=MB]` (docs/USAGE.md). `src/net/net_dnshosts.c` parses the
+  hosts file (1 MB, 10000 names, 253/63; IPv6 lines read and left out;
+  an open-addressing hash table, wildcards looked up by suffix from the
+  longest, so a lookup is a few hash probes, not a scan).
+  `src/net/net_dnsctl.c`: the options, the answer order hosts > sinkhole >
+  this computer's resolver (normal) / NXDOMAIN (isolated), queries the
+  NAT cannot read answered FORMERR/NOTIMP once it answers for the card,
+  `dns reload` (the file read with no lock, the table swapped under the
+  device lock; a bad file keeps the old one), redirects (checked by
+  `nu_host_addr()` before the restrict filters, replies mapped back in
+  `nu_udp_poll()`), `stat`'s `dns card N:` line. `src/net/net_dns.c` now
+  parses a query once (`net_dns_parse()`), builds the answer
+  (`net_dns_build()`) and reads a resolver's reply for the log
+  (`net_dns_reply()`, bounded: 32 records, 128 name steps).
+  `src/net/net_dnslog.c`: the log - a line per query once answered
+  (forwarded ones wait for the reply, matched by the guest's port and the
+  ID, 64 a card, 5 s, then `no-reply`), names escaped to `\xHH`, 100
+  lines a second in bursts of 500 (the rest counted in one note), a 256 KB
+  queue a card, one writer thread for all cards, `dns-log-max` (default
+  64 MB) with one log line; the file made by `host_capture_create()` as
+  `capture=`'s; `dns log [CARD] [N]` and `stat`'s `dns-log card N:` lines.
+  vm.cfg: `dns-hosts=` and `dns-log=` confined to the VM folder (as
+  `capture=`, SEC-014). vslop-manager: the card dialog's DNS box (log,
+  hosts file - one from elsewhere copied into the VM folder as
+  `dns-hosts.txt` after asking -, sinkhole); import keeps the names only.
+  Tested: `tests/test_net_dns.sh` (163 checks: the parser on hostile
+  files, precedence, wildcards, block/0.0.0.0, AAAA/TXT, malformed
+  queries, reload, redirect bounds and mapping, the log's lines, escaping,
+  flood, cap, links, the default file; TSan: the log writer and a reload
+  thread against the vCPU), fuzz targets `dns` (replies too) and new
+  `dnshosts` (reproducers only: no clang here), test_config, test_manager
+  + `--selftest` under Wine, test_import, and
+  `tests/test_net_dns_linux.sh` on KVM (Alpine: hosts entry, wildcard,
+  block, sinkhole, TCP and UDP redirects to servers on 127.0.0.1 from an
+  isolated card, the log file, `dns log`, `stat`, `dns reload` seen by the
+  guest, normal mode logging the resolver's answer). **Not run on WHP**:
+  none of it (the Windows file create for the log, the hosts file read
+  under the Windows sandbox, the manager's DNS box and its copy, a Windows
+  guest's resolver).
 - Instance manager (`tools/vslop_mgr.py` + client `tools/vslop_mgrctl.py`,
   2026-12-17): runs on the Windows host; the agent in the stable development
   guest uploads builds, starts/stops test instances (forced to

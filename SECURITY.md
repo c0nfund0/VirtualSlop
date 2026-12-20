@@ -2202,6 +2202,78 @@ anything, so it is the same trust level as the control port.
   which the sandbox already allows for screenshots and recordings.
 - Not reviewed by a second party yet.
 
+## DNS control (0.4, 2026-12-20)
+
+`src/net/net_dnsctl.c` (options, answer order, `redirect=`, `dns
+reload`), `src/net/net_dnshosts.c` (the hosts file), `src/net/net_dnslog.c`
+(`dns-log`), `src/net/net_dns.c` (queries, answers, the resolver's
+replies read for the log). Options in docs/USAGE.md.
+
+- **Who attacks it**: the guest - every byte of every DNS query to
+  10.0.2.3 (the name above all, which ends up in the log), the pace of
+  queries, the ports and IDs it uses, and every packet to a redirected
+  IP:PORT; this computer's resolver (or whatever answers in its name) -
+  the replies the log reads; the contents of the hosts file (a file the
+  owner names, but often downloaded: a block list from the internet), and
+  a vm.cfg from someone else naming `dns-hosts=`/`dns-log=` files; a
+  control-port client (`dns reload`, `dns log`; it has the token).
+- **The hosts file** is read whole once (at start before the sandbox, and
+  on `dns reload` - the sandbox lets that one path be read), at most 1 MB;
+  10000 names, names 253 characters, labels 63, only letters, digits,
+  `-`, `_` (lower-cased); a NUL byte, a bad address, a malformed name or
+  more entries stop vslop at start with the line's number, or keep the
+  old entries on a reload. IPv6 lines are parsed (one `::`, groups,
+  IPv4 tail, zone at most 32) and left out. Memory is bounded by the file
+  (names arena at most its size, a 32768-slot table). The lookup hashes
+  the name and each of its suffixes (at most 127): no scan of the file
+  per query. The file is the owner's to point at: vm.cfg's `dns-hosts=`
+  and `dns-log=` are confined to the VM's folder as `capture=`
+  (`cfg_path_inside()`, SEC-014), the manager copies a file from
+  elsewhere into the folder.
+- **Answers**: built from the parsed copy of the query (`net_dns_parse()`:
+  one question, labels 1-63, no compression in the question, at most 1472
+  bytes), at most the question + 28 bytes, into the 1472-byte payload of
+  the NAT's frame buffer. Once a card has DNS control (or is isolated), a
+  query the NAT cannot read is answered here (FORMERR, NOTIMP, or
+  NXDOMAIN for a name with other bytes or another class) rather than
+  passed on; only logging changes no answer (everything goes to the
+  resolver as before).
+- **Redirects**: an address the owner names (not 0/8, 127/8, 224/4 and
+  up, not the card's own 10.0.N.0/24), at most 16 per card. They map one
+  IP:PORT to 127.0.0.1:HOSTPORT for that card only, ahead of the
+  `restrict=` checks: an isolated card reaches exactly those ports and
+  nothing else; vslop opens no listener. UDP replies are mapped back only
+  when they come from 127.0.0.1 and the redirected port.
+- **The log**: a guest name may hold any byte; every byte other than a
+  letter, digit, `-`, `_` or `.` is written `\xHH`, so each line is
+  printable ASCII, one line per query, and a name cannot fake a line, a
+  `#` note or a terminal escape - stricter than `term_filter()`, which is
+  what the control port's `dns log` and `stat` and the file all get. The
+  guest controls the pace: 100 lines a second in bursts of 500, then one
+  `# N queries not logged` line; a 256 KB queue per card (a line that
+  does not fit is dropped and counted); the file stops at `dns-log-max`
+  (1-4096 MB, default 64) with one log line. Forwarded queries wait for
+  the resolver's reply in a table of 64 per card (oldest evicted, 5 s
+  then `no-reply`), matched by the guest's port and the ID, so a guest
+  can only confuse its own log lines. The resolver's reply is only read
+  (`net_dns_reply()`: 32 records, 128 name steps, every offset checked;
+  fuzz target `dns`). The file is made as a capture file (above: new
+  0600 / this user only, an existing one reused only when it is a plain
+  file of this user's with one link, a link refused); default name in
+  the capture folder. One writer thread, which writes with no lock held.
+- **Threads**: answers and log lines on the vCPU under the device lock;
+  `dns reload` reads the file with no lock and swaps the table under it
+  (`tests/test_net_dns.sh` runs a reloader against 3000 queries and the
+  log writer under TSan); `dns log`/`stat` copy under the lock.
+- **What the log holds**: every name the guest looked up - its browsing,
+  in effect. Readable by this user only; sharing it is the owner's
+  choice.
+- **Not covered**: DNS over TCP, DNS to any server other than 10.0.N.3
+  (a guest that asks 8.8.8.8 directly is not logged or controlled unless
+  the card is isolated, where it reaches nothing), DNS over HTTPS. IPv6:
+  the NAT carries none.
+- Not reviewed by a second party yet.
+
 ## The instance manager (tools/vslop_mgr.py, 2026-12-17)
 
 `tools/vslop_mgr.py` runs on the host and starts vslop processes for a

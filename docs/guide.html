@@ -715,6 +715,22 @@ python tools\vslop_ctl.py 127.0.0.1:5555 capture stop</code></pre>
       slows the guest for the capture, it drops frames when the disk falls behind. With virtio-net, turn off
       Wireshark's checksum validation: large TCP segments arrive whole, their checksums left to the card.</p>
 
+    <h3 id="dns">DNS: your own names, a sinkhole, a log <span class="sub">new: run on Linux, not yet on Windows</span></h3>
+    <pre><code>.\vslop.exe ... -net user,dns-hosts=D:\lab\hosts.txt,dns-log
+.\vslop.exe ... -net user,restrict=isolated,dns=sinkhole:192.0.2.80,redirect=192.0.2.80:80-8080,dns-log
+python tools\vslop_ctl.py 127.0.0.1:5555 dns log
+python tools\vslop_ctl.py 127.0.0.1:5555 dns reload</code></pre>
+    <p>The card's DNS server, 10.0.2.3, can answer names itself. <code>dns-hosts=FILE</code> is a hosts file:
+      <code>10.1.2.3 intranet.example</code>, <code>10.1.2.4 *.lab.example</code> for every name under lab.example,
+      <code>block ads.example</code> (or <code>0.0.0.0 ads.example</code>) for "no such name". Other names go to
+      this computer's resolver as before. <code>dns=sinkhole:IP</code> answers every other name with IP; with
+      <code>restrict=isolated</code> and <code>redirect=IP:PORT-HOSTPORT</code> the guest then reaches a server
+      on this computer's 127.0.0.1:HOSTPORT by any name, and nothing else: a closed lab for software that phones
+      home. <code>dns-log</code> writes every query with its answer and where the answer came from into a text
+      file in the capture folder (or <code>dns-log=FILE</code>); <code>dns log</code> on the control port shows the
+      last ones, <code>dns reload</code> reads a changed hosts file. In vslop-manager: Settings, Network, a card's
+      DNS box (log, hosts file, sinkhole); a hosts file from elsewhere is copied into the VM's folder.</p>
+
     <h2 id="mgr">Test instances from a guest <span class="sub">tested on Windows</span></h2>
     <p><code>tools\vslop_mgr.py</code> (Python 3.8+, nothing to install) runs on the host and starts and stops vslop
       instances for a client inside one vslop guest, the long-lived development machine. From there an agent

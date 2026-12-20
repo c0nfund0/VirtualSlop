@@ -25,6 +25,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
   default, frames dropped and counted rather than slowing the guest);
   control port `capture start [CARD] [NAME]` / `capture stop [CARD]`,
   `stat` shows the counts.
+- DNS control per network card: `dns-hosts=FILE` (a hosts file the NAT
+  answers from: names, `*.example.com` wildcards, `block name`;
+  `dns reload` on the control port reads it again), `dns=sinkhole:IP`
+  (every other name gets IP), `redirect=IP:PORT-HOSTPORT` (the guest's
+  TCP and UDP to IP:PORT go to this computer's 127.0.0.1:HOSTPORT, also
+  on an isolated card), and `dns-log[=FILE]` (every query with its
+  answer and source in a text file, `dns log` and `stat` on the control
+  port). In vm.cfg `net` lines and in vslop-manager's network card
+  dialog (log, hosts file copied into the VM's folder, sinkhole).
 
 ### Security
 - A VM file's `audio = wav:FILE` must name a file inside the VM's folder

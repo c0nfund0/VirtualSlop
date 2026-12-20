@@ -71,6 +71,11 @@ USB stick and a USB serial adapter work in a Windows and a Linux guest.
     can be a server on this computer.
   The file is one the owner names; its entries are bounded and checked like
   every other input (CODING 2.3), and logged names go through `term_filter()`.
+  Drafted 2026-12-20 (run on Linux/KVM, not yet on Windows): all four, as
+  `dns-log[=FILE]`, `dns-hosts=FILE`, `dns=sinkhole:IP` and
+  `redirect=IP:PORT-HOSTPORT` per card, with the manager's DNS box; logged
+  names are escaped to printable `\xHH` before they are written anywhere,
+  which is stricter than `term_filter()` (docs/USAGE.md).
 - From the comparison with VirtualBox, Hyper-V, QEMU and libvirt (owner,
   2026-12-19), the small and the important ones:
   - **virtio-rng**: entropy for the guest from `host_random()`, so a fresh
