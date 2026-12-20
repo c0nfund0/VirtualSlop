@@ -1736,6 +1736,16 @@ the clipboard and files; vslop says "update the guest tools" for the rest.
 In the guest, `vslop-agent --no-power` and `--no-time` turn shutdown and
 clock setting off.
 
+Since 0.5 the Windows agent is one binary with three modes: the
+`vslop-agent-svc` service (`--service`, installed by `install.cmd` under
+its own virtual account with only `SeShutdownPrivilege` and
+`SeSystemtimePrivilege`) owns the agent port and answers shutdown and
+clock sync itself - so both work with no user logged on - while the
+logon agent (`--interactive`) relays clipboard and files through the
+service's local pipe; `--standalone` keeps the 0.4 behavior of opening
+the port directly. See docs/GUEST_AGENT.md "Service mode" for the pipe
+ACL, the port-ACL transaction and rollback.
+
 Options: `-agent-dir DIR`, `-agent-clip both|to-guest|from-guest|off`,
 `-agent-files both|to-guest|from-guest|off`, `-agent off` (or `-noagent`). The control port
 has `agent` (status), `clipboard` / `clipboard set TEXT`, `drop NAME`

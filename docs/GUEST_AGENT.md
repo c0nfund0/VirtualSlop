@@ -269,6 +269,63 @@ for Linux), linked with `src/ctl/agent_proto.c`.
 Neither agent runs or opens a received file; names are cleaned again on
 the guest side before use.
 
+## Service mode (Windows, 0.5)
+
+One binary, three explicit modes: `vslop-agent.exe --service` (the
+`vslop-agent-svc` Windows service), `--interactive` (the default, the
+`HKLM\...\Run` entry) and `--standalone` (always opens the port
+directly). Linux is unchanged; standalone Windows installs keep working.
+
+While the service is installed and running it **owns the virtio-serial
+port**: it answers the host's `AGP_INFO_REQ`, `AGP_POWER` (off/restart
+only - no general command execution in 0.5) and `AGP_TIME_SET` (still
+bounded by `AGP_TIME_MIN..MAX`) itself, so clock sync after resume and
+shutdown work with no user logged on. Only clipboard/file frames (plus
+the host's HELLO, so the client learns the caps) are relayed to the
+interactive agent over the local named pipe `\\.\pipe\vslop-agent`.
+
+- **Least privilege**: the service runs under its own virtual account
+  `NT SERVICE\vslop-agent-svc` (not LocalSystem, not the shared
+  LocalService). `install.ps1` (elevated) grants exactly
+  `SeShutdownPrivilege` and `SeSystemtimePrivilege` to that one SID via
+  LSA and records each grant under `HKLM\SOFTWARE\vslop-tools\SvcRights`
+  (`SID|right` lines); `-UninstallAgent` removes them from the recorded
+  SIDs only. The service verifies both rights in its token at start and
+  reports a missing one by name in its log and in the AGP reply. The
+  desktop user's clock grant (above) stays for standalone mode.
+- **Local pipe access**: the service creates the pipe with a DACL
+  granting `GA` only to the service SID and the active console session's
+  user SID - never the interactive-users group, and clients get no
+  `FILE_CREATE_PIPE_INSTANCE`. The client's identity is checked on
+  connect: its image must be `Program Files\vslop-tools\agent\...` or
+  the tools disc's `<drive>:\agent\vslop-agent.exe`, and
+  `ProcessIdToSessionId` of the client must equal the active console
+  session (remote sessions refused via `WTSClientProtocolType`). On a
+  logon-session change the pipe is recreated with the new user's DACL;
+  the old client then fails the check.
+- **No privileged dispatch over the pipe**: only the allow-listed frame
+  types (HELLO, CLIP_TEXT, FILE_*) cross it; anything else - including a
+  forged INFO/POWER/TIME_SET - is dropped and logged, never dispatched.
+  Relay is capped at 16 MiB per direction; overflow drops and counts.
+- **Port ACL transaction**: while the service runs, the vioserial port's
+  device SDDL grants the service SID instead of `IU`; `install.ps1`
+  records the previous SDDL per device under
+  `HKLM\SOFTWARE\vslop-tools\PortAcl` (marker `PortAclBy`) before
+  changing it - one owner at every intermediate version - and
+  `-UninstallAgent` restores exactly the recorded SDDLs. A pipe protocol
+  mismatch alone never reopens the port.
+- **Install/upgrade/rollback**: binaries and the Run entry first, the
+  service last (delayed autostart), so a failed service install leaves
+  the standalone Run-entry agent fully working; the previous binaries
+  stay replaceable in place under Program Files (Administrators only).
+  `-UninstallAgent` stops and deletes the service, removes the recorded
+  service rights and port ACLs, the Run entry and the program.
+
+Tests: `vslop-agent.exe --selftest` (runs under Wine) checks the pipe
+allow-list, the SDDL shape, the relay caps and the client image paths;
+`tests/test_agent_svc.sh`. Service rights, LSA grants and session
+checks need native Windows: pending the WHP bench.
+
 ## Snapshots
 
 The device has a snapshot section `VSR0` (transport, port state;
