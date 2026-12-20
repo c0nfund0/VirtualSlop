@@ -162,7 +162,7 @@ const OptDef opts_machine[] = {
           "  -guest-tools [FILE]  the guest tools disc (drivers, install scripts) as a\n"
           "            second, read-only CD drive beside -cdrom; FILE defaults to\n"
           "            vslop-tools.iso next to vslop. Build it: tools/make_guest_tools.py\n"),
-    OPT_V("-net", opt_net, "-net: none, or user with ,host (or ,nohost), ,restrict=internet|hostonly|isolated and ,model=e1000e or ,model=virtio",
+    OPT_V("-net", opt_net, "-net: none, or user with ,host (or ,nohost), ,restrict=internet|hostonly|isolated, ,model=e1000e or ,model=virtio and ,capture=FILE[,capture-max=MB]",
           "  -net user network card (virtio-net) with user-mode NAT: the guest\n"
           "            gets 10.0.2.15 by DHCP; -net none: no card (default)\n"
           "  -net user,host  the same, and the guest may reach this host: 10.0.2.2 is its\n"
@@ -173,12 +173,14 @@ const OptDef opts_machine[] = {
           "  -net user,restrict=hostonly  this host only: 10.0.2.2 (its 127.0.0.1) and DNS;\n"
           "            no LAN, no internet. restrict=isolated: nothing at all (DHCP; the\n"
           "            NAT answers DNS itself: no such name)\n"
+          "  -net user,capture=FILE[,capture-max=MB]  every frame the card sends and\n"
+          "            receives into FILE (pcap, for Wireshark), at most MB (default 1024)\n"
           WL("  -net user,model=e1000e  the Intel e1000e instead of virtio-net (the default:\n"
              "            fewer VM exits, 64 KB TCP packets; Linux has its driver, Windows needs\n"
              "            netkvm from -guest-tools); options combine: user,host,model=e1000e\n",
              "  -net user,model=e1000e  the Intel e1000e instead of virtio-net (the default:\n"
              "            fewer VM exits, 64 KB TCP packets); options combine: user,host,model=e1000e\n")),
-    OPT_V("-nic", opt_nic, "-nic: user with ,host (or ,nohost), ,restrict=internet|hostonly|isolated and ,model=e1000e or ,model=virtio", NIC_USAGE),
+    OPT_V("-nic", opt_nic, "-nic: user with ,host (or ,nohost), ,restrict=internet|hostonly|isolated, ,model=e1000e or ,model=virtio and ,capture=FILE[,capture-max=MB]", NIC_USAGE),
     OPT_F("-usb", &g_usb, 1,
           WL("  -usb      USB 3 (xHCI) controller with a USB tablet and keyboard: once the\n"
              "            guest drives them, the pointer follows the host's, no capture\n",

@@ -87,6 +87,9 @@ static void good_files(void)
     EXPECT("/v/vm.cfg", "audio = none\n", "-audio|none");
     EXPECT("/v/vm.cfg", "audio = wav:out.wav\n", "-audio|wav:/v/out.wav");
     EXPECT("/v/vm.cfg", "audio = wav:/abs/o.wav\n", "-audio|wav:/abs/o.wav");
+    /* net: capture=FILE relative to the VM's folder; the rest as written (0.4) */
+    EXPECT("/v/vm.cfg", "net = user,restrict=isolated,capture=n.pcap,capture-max=5\n", "-net|user,restrict=isolated,capture=/v/n.pcap,capture-max=5");
+    EXPECT("/v/vm.cfg", "net = user,capture=/abs/n.pcap\nnet = user,restrict=hostonly\n", "-net|user,capture=/abs/n.pcap|-nic|user,restrict=hostonly");
     EXPECT("/v/vm.cfg", "share = h=sh,uid=1000,ro,gid=100\n", "-share|h=/v/sh,uid=1000,ro,gid=100");
     /* UTF-8 values pass unchanged */
     EXPECT("/v/vm.cfg", "hda = J\xC3\xA4rjestelm\xC3\xA4 \xF0\x9F\x92\xBE.img\n", "-hda|/v/J\xC3\xA4rjestelm\xC3\xA4 \xF0\x9F\x92\xBE.img");

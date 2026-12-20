@@ -6,6 +6,7 @@
 #include "net/net_nohost.h"
 #include "dev/dev_virtio_net.h"
 #include "net/net_dns.h"
+#include "net/net_pcap.h"
 
 #define NU_BUF_MIN  (64u << 10)   /* a connection's buffer, each direction, while in use... */
 #define NU_TXMAX    (256u << 10)  /* ...growing to this (host -> guest) */
@@ -196,7 +197,12 @@ void nu_put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8
 static uint64_t nu_age(uint64_t now, uint64_t t) { return now > t ? now - t : 0; }
 static int seq_lt(uint32_t a, uint32_t b) { return (int32_t)(a - b) < 0; }
 static int seq_le(uint32_t a, uint32_t b) { return (int32_t)(a - b) <= 0; }
-int net_card_receive(const uint8_t *f, uint32_t n) { return g_net_virtio ? vnet_receive(f, n) : e1k_receive(f, n); }
+int net_card_receive(const uint8_t *f, uint32_t n)
+{
+    int r = g_net_virtio ? vnet_receive(f, n) : e1k_receive(f, n);
+    if (r) ncap_frame(f, n);   /* capture= (net_pcap.h): what the guest was given */
+    return r;
+}
 static int net_card_rx_room(uint32_t frames) { return g_net_virtio ? vnet_rx_room(frames) : e1k_rx_room(frames); }
 /* The longest frame the card takes for one TCP segment of many MSS (0: one MSS only). */
 static uint32_t net_card_tso_max(void) { return g_net_virtio ? vnet_tso_max() : 0; }
@@ -1018,6 +1024,7 @@ int net_backend_whole_tso(void) { return 1; }
 void net_backend_tx(const uint8_t *f, uint32_t len)
 {
     if (!nu.ready || len < 14) return;
+    ncap_frame(f, len);   /* capture= (net_pcap.h): every frame the guest sent */
     if (!(f[6] & 1)) { memcpy(nu.gmac, f + 6, 6); nu.gmac_known = 1; }
     uint16_t type = nu_get16(f + 12);
     if (type == 0x0806) { nu_arp(f + 14, len - 14); return; }
@@ -1192,7 +1199,8 @@ void net_backend_reset(void)
 /* -net VALUE: "none", or "user" followed by any of ",host" (the guest
  * may reach this host; net_nohost.h), ",nohost" (the default, accepted for
  * old command lines), ",restrict=internet", ",model=e1000e",
- * ",model=virtio", ",restrict=hostonly|isolated" (net_nohost.h). 0 = not
+ * ",model=virtio", ",restrict=hostonly|isolated" (net_nohost.h), ",capture=FILE" and
+ * ",capture-max=MB" (net_pcap.h; FILE without commas). 0 = not
  * understood (also: host and nohost together); err says why when it can. */
 int net_parse_card(const char *m, int card, NetCard *c, char *err, size_t errn)
 {
@@ -1200,6 +1208,9 @@ int net_parse_card(const char *m, int card, NetCard *c, char *err, size_t errn)
     memset(c, 0, sizeof *c);
     if (strncmp(m, "user", 4) || (m[4] && m[4] != ',')) return 0;
     int host = 0, nohost = 0, restrict_ = 0, virt = VNET_DEFAULT;
+    const char *cap = NULL;
+    size_t capn = 0;
+    uint32_t cap_mb = 0;
     for (const char *p = m + 4; *p; ) {
         p++;   /* the comma */
         size_t n = strcspn(p, ",");
@@ -1210,6 +1221,14 @@ int net_parse_card(const char *m, int card, NetCard *c, char *err, size_t errn)
         else if (n == 17 && !strncmp(p, "restrict=isolated", 17)) restrict_ = NET_RESTRICT_ISOLATED;
         else if (n == 12 && !strncmp(p, "model=virtio", 12)) virt = 1;
         else if (n == 12 && !strncmp(p, "model=e1000e", 12)) virt = 0;
+        else if (n > 8 && !strncmp(p, "capture=", 8)) cap = p + 8, capn = n - 8;
+        else if (n > 12 && !strncmp(p, "capture-max=", 12)) {
+            uint32_t v = 0;
+            size_t i = 12;
+            for (; i < n && i < 20 && p[i] >= '0' && p[i] <= '9'; i++) v = v * 10 + (uint32_t)(p[i] - '0');
+            if (i != n || !v || v > NCAP_MB_MAX) { snprintf(err, errn, "capture-max=: 1 to %u (MB)", NCAP_MB_MAX); return 0; }
+            cap_mb = v;
+        }
         else return 0;
         p += n;
     }
@@ -1219,7 +1238,11 @@ int net_parse_card(const char *m, int card, NetCard *c, char *err, size_t errn)
         host = 1;
     }
     c->nohost = !host; c->restrict_ = restrict_; c->virtio = virt;
-    (void)card;
+    if (cap_mb && !cap) { snprintf(err, errn, "capture-max= without capture=FILE"); return 0; }
+    char *path = cap ? (char *)malloc(capn + 1) : NULL;   /* the option's, kept for good */
+    if (cap && !path) { snprintf(err, errn, "out of memory"); return 0; }
+    if (path) { memcpy(path, cap, capn); path[capn] = 0; }
+    ncap_set(card, path, cap_mb);
     return 1;
 }
 int net_option(const char *m)
@@ -1228,6 +1251,7 @@ int net_option(const char *m)
     NetCard c;
     if (!strcmp(m, "none")) {
         g_net = 0; g_net_nohost = 1; g_net_restrict = 0; net_nextra = 0;
+        ncap_set(0, NULL, 0);
         return 1;
     }
     if (!net_parse_card(m, 0, &c, err, sizeof err)) {

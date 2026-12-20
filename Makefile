@@ -318,6 +318,7 @@ test: all
 	./tests/test_topo.sh
 	./tests/test_xhci.sh
 	./tests/test_nohost.sh
+	./tests/test_net_capture.sh
 	./tests/test_mgr.sh
 	./tests/test_serial_wait.sh
 	./tests/test_net_thread.sh

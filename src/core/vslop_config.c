@@ -191,7 +191,20 @@ static int cfg_item(void *ctx, int line, const char *key, const char *val, char 
         if (!val || !*val) { snprintf(err, errn, "line %d: 'net' needs a value", line); return 0; }
         const char *opt = !strcmp(val, "none") ? "-net" : a->nnet++ ? "-nic" : "-net";
         if (!strcmp(val, "none") && a->nnet) { snprintf(err, errn, "line %d: net = none after a network card", line); return 0; }
-        if (!cfg_push(a, cfg_strdup(opt, strlen(opt))) || !cfg_push(a, cfg_strdup(val, strlen(val)))) goto oom;
+        /* capture=FILE: relative to the VM's folder, as audio's wav:FILE */
+        const char *c = strstr(val, ",capture=");
+        char *out = NULL;
+        if (c && c[9] && c[9] != ',') {
+            size_t pre = (size_t)(c - val) + 9, fl = strcspn(c + 9, ",");
+            char *f = cfg_resolve(a, c + 9, fl);
+            if (!f) goto oom;
+            size_t n2 = pre + strlen(f) + strlen(c + 9 + fl) + 1;
+            out = (char *)malloc(n2);
+            if (out) snprintf(out, n2, "%.*s%s%s", (int)pre, val, f, c + 9 + fl);
+            free(f);
+        } else out = cfg_strdup(val, strlen(val));
+        if (!cfg_push(a, cfg_strdup(opt, strlen(opt)))) { free(out); goto oom; }
+        if (!cfg_push(a, out)) goto oom;
         return 1;
     }
     if (o->kind == CFG_DRIVE) {   /* [opts,]file=PATH[,opts] or PATH[,opts]: out as opts,file=RESOLVED */
