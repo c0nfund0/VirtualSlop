@@ -1682,8 +1682,8 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             BOOL ok1, ok2;
 #define PAGE_FOCUS(pg, id) do { ui_set_page(d, (pg)); SetFocus(GetDlgItem(d, (id))); } while (0)
             UINT mb = GetDlgItemInt(d, IDC_RAM, &ok1, FALSE), cpus = GetDlgItemInt(d, IDC_CPUS, &ok2, FALSE);
-            if (!ok1 || mb < 16 || mb > 1048576) { ask(d, MB_OK | MB_ICONWARNING, "Memory: 16 to 1048576 MB."); PAGE_FOCUS(PG_SYSTEM, IDC_RAM); return TRUE; }
-            if (!ok2 || cpus < 1 || cpus > 64) { ask(d, MB_OK | MB_ICONWARNING, "CPUs: 1 to 64."); PAGE_FOCUS(PG_SYSTEM, IDC_CPUS); return TRUE; }
+            if (!ok1 || mb < MGR_RAM_MIN || mb > MGR_RAM_MAX) { ask(d, MB_OK | MB_ICONWARNING, "Memory: %d to %d MB.", MGR_RAM_MIN, MGR_RAM_MAX); PAGE_FOCUS(PG_SYSTEM, IDC_RAM); return TRUE; }
+            if (!ok2 || cpus < 1 || cpus > MGR_CPUS_MAX) { ask(d, MB_OK | MB_ICONWARNING, "CPUs: 1 to %d.", MGR_CPUS_MAX); PAGE_FOCUS(PG_SYSTEM, IDC_CPUS); return TRUE; }
             v.ram_mb = mb;
             v.cpus = (int)cpus;
             {
@@ -1698,8 +1698,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             } else v.bios[0] = 0;
             ui_drives_store(&v);
             get_text8(d, IDC_BOOT, v.boot, sizeof v.boot);
-            for (const char *p = v.boot; *p; p++)
-                if (!strchr("acd", *p)) { ask(d, MB_OK | MB_ICONWARNING, "Boot order: the letters a, c and d only."); PAGE_FOCUS(PG_SYSTEM, IDC_BOOT); return TRUE; }
+            if (v.boot[0] && !mgr_boot_ok(v.boot)) { ask(d, MB_OK | MB_ICONWARNING, "Boot order: the letters a, c and d only."); PAGE_FOCUS(PG_SYSTEM, IDC_BOOT); return TRUE; }
             v.net[0] = 0;
             v.nnic = 0;
             for (int i = 0; i < g_nnic; i++) {
@@ -1724,7 +1723,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 if (!ok1 || port < 1 || port > 65535) { ask(d, MB_OK | MB_ICONWARNING, "Control port: 1 to 65535."); PAGE_FOCUS(PG_REMOTE, IDC_CTL_PORT); return TRUE; }
                 v.control_port = (int)port;
                 get_text8(d, IDC_CTL_TOKEN, v.control_token, sizeof v.control_token);
-                if (strlen(v.control_token) < 8) new_token(v.control_token, sizeof v.control_token);
+                if (strlen(v.control_token) < MGR_TOKEN_MIN) new_token(v.control_token, sizeof v.control_token);
             } else { v.control_port = 0; v.control_token[0] = 0; }
             v.vnc[0] = 0;
             if (IsDlgButtonChecked(d, IDC_VNC)) {

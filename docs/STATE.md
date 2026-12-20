@@ -109,6 +109,18 @@ Run on Linux/KVM:
   running, the take going to `vslop snapshot`; picture
   `snapshots-running.png`). **Never run on Windows.** Online delete is
   a later item (ROADMAP Stage V).
+- **vslop set (0.4, 2026-12-20, branch feature/0.4-vmops).** `vslop set
+  NAME KEY=VALUE ...` and `--list` (`vl_set()` in `src/ctl/vmlib.c`;
+  `mgr_set_key()`, `mgr_set_finish()` in `src/manager_core.h`, sharing the
+  Settings dialog's limits `MGR_RAM_MIN/MAX`, `MGR_CPUS_MAX`,
+  `mgr_boot_ok()`, `MGR_TOKEN_MIN`; vslop's own check
+  `opts_check_words()` in `src/core/options.c`, the write through the
+  platform's `host_save_file()`). Tests: `tests/test_vmlib.sh` (unit: a
+  round trip with repeated keys, removal, 22 refusals each with its reason
+  and vm.cfg unchanged, refused while running and on a broken vm.cfg;
+  KVM part: `build/vslop set` with the real option checks, refused while
+  running; Wine: `vslop.exe set` with vslop.exe's checks). **Never run on
+  Windows.**
 - **vslop commands on the manager's library, and vslop.exe's double-click
   (2026-12-19).** `vslop list [--json]|show|start [--headless] [-- OPTS]|
   stop [--force] [--timeout S]|open|snapshot NAME ...` (`src/ctl/vmlib.c`,

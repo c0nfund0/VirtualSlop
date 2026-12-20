@@ -448,3 +448,44 @@ int opts_check(int argc, char **argv, const OptPlat *p)
     fflush(stdout);
     return 0;
 }
+
+/* opts_check() without its output: every word of argv[1..argc) an option
+ * of the tables (vslop set's check of one vm.cfg value, ctl/vmlib.h). */
+int opts_check_words(int argc, char **argv, const OptPlat *p, char *why, size_t whyn)
+{
+    static jmp_buf jb;
+    static int i, ok;            /* static: kept across longjmp */
+    static char name[64];
+    ok = 1;
+    for (i = 1; i < argc && ok; i++) {
+        if (argv[i][0] == '-' && argv[i][1] == '-' && argv[i][2]) argv[i]++;
+        snprintf(name, sizeof name, "%s", argv[i]);
+        if (argv[i][0] != '-' || !argv[i][1] || !strcmp(argv[i], "-config") || !strcmp(argv[i], "-create") ||
+            !strcmp(argv[i], "-compact") || !strcmp(argv[i], "-check-args")) {
+            snprintf(why, whyn, "%s is not a VM option", name);
+            return 0;
+        }
+        if (!strcmp(argv[i], "-guest-tools")) {   /* opts_parse()'s own: FILE is any path */
+            if (i + 1 < argc && argv[i + 1][0] != '-') i++;
+            continue;
+        }
+        chk_jmp = &jb;
+        if (setjmp(jb)) {
+            chk_jmp = NULL;
+            snprintf(why, whyn, "%s", chk_msg);
+            return 0;
+        }
+        static int taken, rc;
+        taken = 0; rc = -1;
+        for (const OptDef *const *t = p->tables; *t && !taken; t++)
+            for (const OptDef *e = *t; e->kind >= 0 && !taken; e++)
+                taken = opt_try(e, argc, argv, &i);
+        if (!taken) taken = p->option(argc, argv, &i, &rc);
+        chk_jmp = NULL;
+        if (!taken) {
+            snprintf(why, whyn, opt_entry(p, name) ? "%s needs a value" : "%s is not a vslop option", name);
+            ok = 0;
+        }
+    }
+    return ok;
+}

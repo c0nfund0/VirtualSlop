@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # covers: src/ctl/vmlib.c src/ctl/vmlib.h src/vmlib_posix.h src/vmlib_win.h src/manager_core.h src/manager_usb.h src/usbipd_win.h tests/test_mgr_child.c tests/usbip_fake.py
-# "vslop list|show|start|stop|open|snapshot" (src/ctl/vmlib.c):
+# "vslop list|show|start|stop|open|snapshot|set" (src/ctl/vmlib.c):
 #  1. tests/test_vmlib.c with ASan+UBSan: the library's location, name
 #     matching, start's command line against the manager's mgr_run_args(),
 #     list (text, JSON), show, the errors;
@@ -22,7 +22,7 @@ rm -rf $B; mkdir -p $B
 fail() { echo "FAIL: vslop commands: $*"; exit 1; }
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
 if ! echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; then SAN=""; fi
-cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -Isrc -o $B/test_vmlib tests/test_vmlib.c src/core/vslop_config.c
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -Isrc -o $B/test_vmlib tests/test_vmlib.c src/core/vslop_config.c src/core/term_filter.c
 RUN=""; [ -n "$SAN" ] && setarch -R true 2>/dev/null && RUN="setarch -R"
 $RUN $B/test_vmlib >$B/log 2>&1 || { cat $B/log; fail "unit test"; }
 msg="$(tail -n 1 $B/log | sed 's/^PASS: //')"
@@ -36,11 +36,22 @@ if [ -c /dev/kvm ] && [ -w /dev/kvm ] && [ -x build/vslop ]; then
     printf 'format = 2\nname = Boot Demo\nos = other\nm = 16\nfda = bootdemo.img\nhda = disk.img\nboot = a\n' >"$L/Boot Demo/vm.cfg"
     export VSLOP_LIBRARY="$L"
     V=build/vslop
+    # vslop set with vslop's own option checks: a refusal says why and writes nothing, a change round-trips
+    $V set "boot demo" m=32 rtc=bogus >$B/set.txt 2>&1 && fail "set rtc=bogus was taken"
+    grep -q "rtc: -rtc: utc or local" $B/set.txt || { cat $B/set.txt; fail "set's refusal from vslop's -rtc"; }
+    grep -q "^m = 16$" "$L/Boot Demo/vm.cfg" || fail "a refused set changed vm.cfg"
+    $V set "boot demo" m=24 rtc=local guest-tools=tools.iso >$B/set.txt 2>&1 || { cat $B/set.txt; fail "set m=24 rtc=local"; }
+    grep -q "^m = 24$" "$L/Boot Demo/vm.cfg" && grep -q "^rtc = local$" "$L/Boot Demo/vm.cfg" && grep -q "^fda = bootdemo.img$" "$L/Boot Demo/vm.cfg" &&
+        grep -q "^guest-tools = tools.iso$" "$L/Boot Demo/vm.cfg" ||
+        { cat "$L/Boot Demo/vm.cfg"; fail "set's vm.cfg"; }
+    $V set "boot demo" m=16 rtc= guest-tools= >$B/set.txt 2>&1 || { cat $B/set.txt; fail "set back"; }
     $V start "boot demo" --headless >$B/start.txt 2>&1 || { cat $B/start.txt; fail "start"; }
     trap '$V stop "Boot Demo" --force --timeout 5 >/dev/null 2>&1 || true' EXIT
     $V list >$B/list.txt
     grep -q "^Boot Demo .*running" $B/list.txt || { cat $B/list.txt; fail "list does not show it running"; }
     $V list --json | grep -q '"state": "running".*"pid": [0-9]' || fail "list --json"
+    $V set "Boot Demo" m=32 >$B/set.txt 2>&1 && fail "set on a running VM was taken"
+    grep -q "is running: power it off" $B/set.txt || { cat $B/set.txt; fail "set's refusal while running"; }
     $V start "Boot Demo" >$B/again.txt 2>&1 && fail "a second start was not refused"
     grep -q "running already" $B/again.txt || { cat $B/again.txt; fail "second start's message"; }
     # live snapshots through the control pipe (0.3): take, restore (with keep), delete refused
@@ -84,7 +95,7 @@ if [ -c /dev/kvm ] && [ -w /dev/kvm ] && [ -x build/vslop ]; then
         USBMSG=", a usb-device line found in a USB/IP server's list and imported"
     fi
     unset VSLOP_LIBRARY
-    msg="$msg; KVM: start, list, live snapshot take/restore -keep (delete refused while running), stop (power button), stop --force on bootdemo$USBMSG"
+    msg="$msg; KVM: set (vslop's checks, round trip, refused while running), start, list, live snapshot take/restore -keep (delete refused while running), stop (power button), stop --force on bootdemo$USBMSG"
 else
     msg="$msg; KVM part skipped (no /dev/kvm or build/vslop)"
 fi
@@ -130,6 +141,11 @@ bin\vslop.exe stop "Test VM" --library lib --timeout 10
 echo rc=%ERRORLEVEL%
 echo == list2
 bin\vslop.exe list --library lib --json
+echo == set
+bin\vslop.exe set "Test VM" --library lib m=96 smp=2 rtc=local
+echo rc=%ERRORLEVEL%
+bin\vslop.exe set "Test VM" --library lib rtc=sometimes
+echo rc=%ERRORLEVEL%
 echo == start2
 set PATH=%CD%\usbtool;%PATH%
 echo usb-device = 0781:5581>>"lib\Test VM\vm.cfg"
@@ -155,6 +171,11 @@ EOF
     sec stop | grep -q "is stopped" && sec stop | grep -q "^rc=0" || { cat $B/wine.txt; fail "Wine: stop"; }
     sec list2 | grep -q '"name": "Test VM".*"state": "stopped"' || { cat $B/wine.txt; fail "Wine: list --json after stop"; }
     sec force | grep -q "is stopped" || { cat $B/wine.txt; fail "Wine: stop --force"; }
+    sec set | grep -q '^Changed "Test VM": m=96 smp=2 rtc=local' && sec set | grep -q "rtc: -rtc: utc or local" &&
+        [ "$(sec set | grep -c '^rc=')" = 2 ] && sec set | grep -q "^rc=1" ||
+        { cat $B/wine.txt; fail "Wine: set"; }
+    tr -d '\r' <"$W/lib/Test VM/vm.cfg" | grep -q '^m = 96$' && tr -d '\r' <"$W/lib/Test VM/vm.cfg" | grep -q '^rtc = local$' ||
+        { cat "$W/lib/Test VM/vm.cfg"; fail "Wine: set's vm.cfg"; }
     sec usage | grep -q "vslop -config vm.cfg" || { cat $B/wine.txt; fail "Wine: no arguments from a console is not the usage"; }
     # the stand-in saw what the manager would have run, in its folder, with manager.cfg's debug flags
     log="$W/lib/Test VM/console.old.log"
@@ -166,7 +187,7 @@ EOF
     # usb-device lines: usbipd.exe (a stand-in, tests/test_usbipd_stub.c) found on PATH, its bus ID passed, the missing one noted
     tr -d '\r' <"$W/lib/Test VM/console.log" | grep -q '=usbip:127.0.0.1:3240,busid=1-4$' || { cat "$W/lib/Test VM/console.log"; fail "Wine: start's -usbdev from usbipd state"; }
     sec start2 | grep -q "note: USB device dead:beef is not plugged in" || { cat $B/wine.txt; fail "Wine: start's note on a USB device left out"; }
-    msg="$msg; Wine: vslop.exe show/start/list/snapshot take (control pipe)/stop/stop --force with a stand-in VM, the disk check, usage from a console, usb-device lines through a stand-in usbipd.exe on PATH"
+    msg="$msg; Wine: vslop.exe set (vslop.exe's checks), show/start/list/snapshot take (control pipe)/stop/stop --force with a stand-in VM, the disk check, usage from a console, usb-device lines through a stand-in usbipd.exe on PATH"
 else
     msg="$msg; Wine part skipped (no wine, MinGW or build/vslop.exe, or Wine does not start)"
 fi

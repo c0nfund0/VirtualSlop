@@ -104,6 +104,10 @@ void opts_usage(const OptPlat *p);
  * vm.cfg has no key for: vslop-manager keeps it as an extra option).
  * Other lines (vslop's notes on stderr) may come between. Returns 0. */
 int opts_check(int argc, char **argv, const OptPlat *p);
+/* The same check without output, for the options in argv[1..argc) (argv[0]
+ * unused): 1 = all taken, else 0 and why (the option's own message).
+ * vslop set (src/ctl/vmlib.c) checks a vm.cfg value with it. */
+int opts_check_words(int argc, char **argv, const OptPlat *p, char *why, size_t whyn);
 /* die() calls it first: during opts_check() it does not return (the
  * option is reported as bad and the check goes on); else it returns. */
 void opts_check_die(const char *msg);

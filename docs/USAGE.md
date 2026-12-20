@@ -340,6 +340,9 @@ command; options for a VM still start with a dash.
     vslop open debian                the screen of a VM running without a window
     vslop snapshot debian list       disk snapshots (see "Disk snapshots"):
     vslop snapshot debian take before-update -note "kernel 6.8"
+    vslop set debian m=8192 smp=4 rtc=local   change vm.cfg (VM powered off)
+    vslop set debian net=user net=user,model=e1000e   two network cards
+    vslop set debian --list          every key with its value now
     vslop help
 
 **NAME** is the VM's name as the manager shows it, in any letter case, or
@@ -365,12 +368,34 @@ service. If vslop ends within 1.5 seconds (a bad option, a missing disk),
 started outside the terminal's job where Windows allows it, so closing the
 terminal does not end the VM.
 
-The commands only read and start things: none of them makes a VM in the
-process they run in, and the process sandbox applies to the started VM as
-to any run. Exit status: 0 done, 1 refused or failed (the message says
+**`vslop set NAME KEY=VALUE ...`** changes a powered-off VM's `vm.cfg`, as
+`VBoxManage modifyvm` and `Set-VM` do. Every key of the VM format
+(docs/VM_FORMAT.md; `vslop set NAME --list` shows them with their values)
+can be set; an empty value (`smp=`) removes the line, back to vslop's
+default. Each value goes through the checks of the manager's Settings
+dialog (memory 16 to 1048576 MB, 1 to 64 CPUs, the boot order's letters,
+an SMBIOS UUID's form, a control port with a token of 8 characters or
+more, a VNC address other than 127.0.0.1 only with a password file that
+exists, the disk, shared folder and USB device forms) and then through
+vslop's own option table, so a value vslop would refuse at start is
+refused here, with vslop's reason (`vslop set: rtc: -rtc: utc or local`).
+The keys that repeat (`disk`, `net`, `share`, `usb-device`, `usbdev`):
+the first `KEY=VALUE` of a command replaces every line of that key, each
+further one adds a line (`net=user net=user,model=e1000e` is two cards;
+`disk=` removes every disk line). Switches take `on` or `off`. One
+refused value changes nothing; otherwise vm.cfg is written whole as the
+manager writes it (its comment lines and the keys not named kept), read
+back, and then replaces the old file atomically. A running VM is refused
+(it read vm.cfg at its start); so is a vm.cfg that does not read. The
+manager's own per-VM extras (debug flags, extra options: manager.cfg) are
+not vm.cfg keys and stay in its Settings.
+
+The other commands only read and start things: none of them makes a VM in
+the process they run in, and the process sandbox applies to the started VM
+as to any run. Exit status: 0 done, 1 refused or failed (the message says
 why).
 
-Linux: `list`, `show`, `start`, `stop` and `snapshot` work the same
+Linux: `list`, `show`, `start`, `stop`, `snapshot` and `set` work the same
 (`start` without `-attach`: the Linux build has none; the VM's window is
 SDL's unless `--headless`); `open` is Windows only (use a window, or
 `vnc =`). A bare image name as the first argument (`vslop disk.img`, the

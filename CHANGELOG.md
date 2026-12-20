@@ -12,6 +12,16 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+- `vslop set NAME KEY=VALUE ...`: change a powered-off library VM's
+  vm.cfg from a command line, as `VBoxManage modifyvm` and `Set-VM` do;
+  every key of the VM format, checked as the manager's Settings check it
+  and then by vslop's own option table (a refusal names the reason and
+  changes nothing); an empty value removes a key; the first value of a
+  repeating key (`disk`, `net`, `share`, `usb-device`, `usbdev`) replaces
+  its lines, further ones add; `--list` shows every key with its value.
+  Refused while the VM runs. Not yet run on Windows (run under Wine).
+
 ## [0.3.0] - 2026-12-20
 
 Snapshots and USB devices: live snapshots of a running VM with its disks,

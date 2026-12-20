@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * vmlib.c - the "vslop list|show|start|stop|open|snapshot" commands on
+ * vmlib.c - the "vslop list|show|start|stop|open|snapshot|set" commands on
  * vslop-manager's VM library (ctl/vmlib.h says what is shared with the
  * manager, and why).
  *
@@ -27,6 +27,7 @@
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
+#include "core/term_filter.h"
 
 #define VL_SHUTDOWN_S   120    /* the guest's time before vslop switches off: the manager's Shut down (SVC_TIMEOUT) */
 #define VL_WAIT_STOP_S  150    /* how long stop waits by default: that, and a margin */
@@ -49,11 +50,12 @@ typedef struct {
     const char *lib_arg;       /* --library */
     const char *exe;           /* --vslop: what start runs (tests), else h->exe */
     int json, headless, force, timeout;   /* timeout -1: the default */
+    int list;                  /* set --list */
     char *pos[8]; int npos;    /* words that are not options */
     char **pass; int npass;    /* start: after "--"; snapshot: after the VM's name */
 } VlCtx;
 
-static const char *const vl_cmds[] = { "list", "show", "start", "stop", "open", "snapshot", "help" };
+static const char *const vl_cmds[] = { "list", "show", "start", "stop", "open", "snapshot", "set", "help" };
 
 int vmlib_is_command(const char *word)
 {
@@ -679,6 +681,149 @@ static int vl_show(VlCtx *c, VlVm *v)
     return 0;
 }
 
+/* ------------------------------------------------------------ set */
+/* text from vm.cfg (untrusted) to the terminal: through term_filter() */
+static void vl_say(FILE *f, const char *s)
+{
+    TermFilter tf;
+    uint8_t ob[TF_SEQ_MAX + 2];
+    memset(&tf, 0, sizeof tf);
+    for (; *s; s++) {
+        size_t k = term_filter(&tf, (uint8_t)*s, ob);
+        if (k) fwrite(ob, 1, k, f);
+    }
+}
+/* what each key takes, for --list (the rest: vslop's option of that name) */
+static const struct { const char *key, *what; } vl_set_help[] = {
+    { "name", "the name shown" }, { "note", "one line of description" },
+    { "os", "windows11, linux, linux-secure, other" }, { "icon", "windows, linux, dos, other" },
+    { "m", "memory in MB, 16 to 1048576" }, { "smp", "CPUs, 1 to 64" }, { "boot", "a, c, d in order (e.g. dc)" },
+    { "bios", "firmware file (OVMF); empty: the built-in BIOS" }, { "tpm", "TPM state file, or none" },
+    { "hda", "boot disk (format 1)" }, { "cdrom", "boot CD (format 1)" },
+    { "disk", "FILE[,bus=ide|ahci|virtio][,media=disk|cdrom][,ro]; repeat for more" },
+    { "net", "user[,host][,restrict=internet][,model=virtio|e1000e], or none; repeat for more cards" },
+    { "share", "TAG=FOLDER[,ro][,uid=N][,gid=N][,reserve=MB]; repeat for more" },
+    { "usb-device", "VID:PID[,serial=S][,server=127.0.0.1[:PORT]]; repeat for more" },
+    { "usbdev", "[usbip:HOST[:PORT],busid=]ID; repeat for more" },
+    { "usb", "on or off" }, { "nested", "on or off" }, { "kbd", "us or fi" },
+    { "control", "PORT,token=SECRET (8 or more characters)" }, { "vnc", "[ADDR:]PORT[,password=FILE]" },
+    { "uuid", "SMBIOS UUID xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" },
+};
+typedef struct { const char *key; FILE *f; int n; } VlSetShow;
+static int vl_set_show_one(void *ctx, int line, const char *key, const char *val, char *err, size_t errn)
+{
+    VlSetShow *s = (VlSetShow *)ctx;
+    (void)line; (void)err; (void)errn;
+    if (strcmp(mgr_set_canon(key), s->key)) return 1;
+    fputs(s->n++ ? ", " : "", s->f);
+    vl_say(s->f, val ? val : "on");
+    return 1;
+}
+/* every key with the VM's value(s) now, as vm.cfg would be written */
+static int vl_set_list(const VlVm *v)
+{
+    static char text[CFG_MAX_FILE + 1], copy[CFG_MAX_FILE + 1];
+    char err[300];
+    if (!mgr_vm_write(&v->vm, text, sizeof text - 1, err, sizeof err)) { fprintf(stderr, "vslop: %s\n", err); return 1; }
+    printf("vslop set \"");
+    vl_say(stdout, vl_name(v));
+    printf("\" KEY=VALUE ...  (an empty VALUE removes the key: vslop's default)\n");
+    for (size_t i = 0; i < sizeof cfg_opts / sizeof cfg_opts[0]; i++) {
+        const char *k = cfg_opts[i].key, *what = NULL;
+        if (cfg_opts[i].kind == CFG_GONE || cfg_opts[i].kind == CFG_FORMAT || strcmp(mgr_set_canon(k), k)) continue;
+        for (size_t j = 0; j < sizeof vl_set_help / sizeof vl_set_help[0]; j++) if (!strcmp(vl_set_help[j].key, k)) what = vl_set_help[j].what;
+        VlSetShow s = { k, stdout, 0 };
+        printf("  %-16s ", k);
+        size_t n = strlen(text);
+        memcpy(copy, text, n + 1);
+        cfg_lex(copy, n, vl_set_show_one, &s, err, sizeof err);
+        if (!s.n) printf("-");
+        if (what) printf("   (%s)\n", what);
+        else printf("   (as vslop's -%s)\n", k);
+    }
+    return 0;
+}
+
+static int vl_set(VlCtx *c, VlVm *v)
+{
+    const VmlibHost *h = c->h;
+    long pid;
+    char why[600];
+    if (!v->ok) { fprintf(stderr, "vslop: %s: %s (fix it by hand first)\n", v->dir, v->err); return 1; }
+    if (c->list) return vl_set_list(v);
+    if (!c->npass) { fprintf(stderr, "usage: vslop set NAME KEY=VALUE [KEY=VALUE...]   (vslop set NAME --list shows the keys)\n"); return 1; }
+    int st = vl_state(h, v, &pid);
+    if (vl_up(st)) {   /* vslop reads vm.cfg at start: a change now would not apply, and the manager may write it too */
+        fprintf(stderr, "vslop: \"%s\" is %s: power it off to change its settings (vslop stop \"%s\")\n", vl_name(v), vl_state_names[st], vl_name(v));
+        return 1;
+    }
+    if (!h->save_file) { fprintf(stderr, "vslop set: not supported by this build\n"); return 1; }
+    static MgrVm vm;
+    vm = v->vm;
+    char seen[8][CFG_MAX_KEY + 1];
+    int nseen = 0;
+    for (int i = 0; i < c->npass; i++) {
+        char key[CFG_MAX_KEY + 1], opt[CFG_MAX_KEY + 2], arg[MGR_PATH];
+        const char *w = c->pass[i], *eq = strchr(w, '=');
+        while (*w == '-') w++;
+        size_t kl = eq ? (size_t)(eq - w) : 0;
+        if (!eq || !kl || kl > CFG_MAX_KEY || eq < w) {
+            fprintf(stderr, "vslop set: \"%s\": KEY=VALUE (vslop set NAME --list shows the keys)\n", c->pass[i]);
+            return 1;
+        }
+        for (size_t k = 0; k < kl; k++) key[k] = (char)tolower((unsigned char)w[k]);
+        key[kl] = 0;
+        const char *val = eq + 1, *ck = mgr_set_canon(key);
+        int first = 1;
+        for (int k = 0; k < nseen; k++) if (!strcmp(seen[k], ck)) first = 0;
+        if (first && mgr_set_is_list(ck) && nseen < 8) mgr_copy(seen[nseen++], sizeof seen[0], ck);
+        if (!mgr_set_key(&vm, key, val, first, why, sizeof why)) {
+            fprintf(stderr, "vslop set: %s: %s\n", key, why);
+            return 1;
+        }
+        if (h->check_opt && mgr_set_check_args(v->dir, key, val, opt, sizeof opt, arg, sizeof arg)) {
+            char *args[3] = { (char *)"vslop", opt, arg };
+            if (!h->check_opt(3, args, why, sizeof why)) {
+                fprintf(stderr, "vslop set: %s: ", key);
+                vl_say(stderr, why);   /* the option's message quotes the value */
+                fputc('\n', stderr);
+                return 1;
+            }
+        }
+    }
+    if (!mgr_set_finish(&vm, why, sizeof why)) { fprintf(stderr, "vslop set: %s\n", why); return 1; }
+    MgrVnc x;
+    if (vm.vnc[0] && mgr_vnc_parse(vm.vnc, &x) && x.password[0]) {   /* the Settings dialog's check */
+        char pw[MGR_PATH];
+        if (!mgr_join(v->dir, x.password, pw, sizeof pw) || !h->is_file(pw)) {
+            fprintf(stderr, "vslop set: vnc: the password file %s does not exist\n", x.password);
+            return 1;
+        }
+    }
+    /* written as the manager writes it, and read back before it replaces vm.cfg */
+    static char text[CFG_MAX_FILE + 1], copy[CFG_MAX_FILE + 1];
+    static MgrVm back;
+    char cfg[MGR_PATH];
+    if (!mgr_vm_write(&vm, text, sizeof text - 1, why, sizeof why)) { fprintf(stderr, "vslop set: %s\n", why); return 1; }
+    size_t n = strlen(text);
+    memcpy(copy, text, n + 1);
+    memset(&back, 0, sizeof back);
+    if (n > CFG_MAX_FILE || !mgr_vm_parse(copy, n, &back, why, sizeof why)) {
+        fprintf(stderr, "vslop set: the new vm.cfg would not read back (%s); nothing changed\n", n > CFG_MAX_FILE ? "too large" : why);
+        return 1;
+    }
+    if (!mgr_join(v->dir, "vm.cfg", cfg, sizeof cfg) || !h->save_file(cfg, text, n)) {
+        fprintf(stderr, "vslop set: cannot write %s; nothing changed\n", cfg);
+        return 1;
+    }
+    printf("Changed \"");
+    vl_say(stdout, vl_name(v));
+    printf("\":");
+    for (int i = 0; i < c->npass; i++) { printf(" "); vl_say(stdout, c->pass[i]); }
+    printf("\n");
+    return 0;
+}
+
 /* ------------------------------------------------------------ help */
 static void vl_help(FILE *f, const VmlibHost *h)
 {
@@ -695,6 +840,9 @@ static void vl_help(FILE *f, const VmlibHost *h)
         "  vslop snapshot NAME list|take|restore|delete|repair ...   disk snapshots (vslop snapshot\n"
         "                               NAME alone explains); take and restore also while the VM\n"
         "                               runs (with its running state), delete and repair powered off\n"
+        "  vslop set NAME KEY=VALUE ...  change a powered-off VM's vm.cfg, checked as vslop-manager's\n"
+        "                               Settings check it; an empty VALUE removes the key; --list shows\n"
+        "                               every key with its value\n"
         "NAME is the VM's name (any case) or its folder. The library: --library DIR, else\n"
         "VSLOP_LIBRARY, else vslop-manager's Preferences, else %s.\n"
         "VM options start with a dash: run vslop alone for them.\n",
@@ -714,7 +862,7 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
 {
     const char *cmd = argv[1];
     if (!vmlib_is_command(cmd)) {
-        fprintf(stderr, "vslop: unknown command \"%s\". Commands: list, show, start, stop, open, snapshot (vslop help).\n"
+        fprintf(stderr, "vslop: unknown command \"%s\". Commands: list, show, start, stop, open, snapshot, set (vslop help).\n"
                         "VM options start with a dash (run vslop alone for them).\n", cmd);
         if (h->is_file(cmd)) fprintf(stderr, "To boot the image %s: vslop -fda %s (a floppy), -hda (a disk) or -cdrom (a CD).\n", cmd, cmd);
         return 1;
@@ -727,10 +875,15 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
     c.timeout = -1;
     static char *pass[256];
     c.pass = pass;
-    int snap = !strcmp(cmd, "snapshot"), start = !strcmp(cmd, "start");
+    int snap = !strcmp(cmd, "snapshot"), start = !strcmp(cmd, "start"), set = !strcmp(cmd, "set");
     for (int i = 2; i < argc; i++) {
         char *a = argv[i];
         if (snap && c.npos >= 1) { if (c.npass < 255) c.pass[c.npass++] = a; continue; }   /* snapshot NAME ...: dsnap_main()'s */
+        if (set && c.npos >= 1 && (a[0] != '-' || strchr(a, '='))) {   /* set NAME KEY=VALUE... (--key=value too) */
+            if (c.npass >= 255) { fprintf(stderr, "vslop set: too many settings at once\n"); return 1; }
+            c.pass[c.npass++] = a;
+            continue;
+        }
         if (start && !strcmp(a, "--")) { for (i++; i < argc; i++) if (c.npass < 255) c.pass[c.npass++] = argv[i]; break; }
         if (a[0] != '-' || !a[1]) { if (c.npos < 8) c.pos[c.npos++] = a; else { fprintf(stderr, "vslop %s: too many words\n", cmd); return 1; } continue; }
         if (vl_opt(a, "-library") && i + 1 < argc) c.lib_arg = argv[++i];
@@ -738,6 +891,7 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
         else if (vl_opt(a, "-json") && !strcmp(cmd, "list")) c.json = 1;
         else if (vl_opt(a, "-headless") && start) c.headless = 1;
         else if (vl_opt(a, "-force") && !strcmp(cmd, "stop")) c.force = 1;
+        else if (vl_opt(a, "-list") && set) c.list = 1;
         else if (vl_opt(a, "-timeout") && !strcmp(cmd, "stop") && i + 1 < argc) {
             char *e;
             long t = strtol(argv[++i], &e, 10);
@@ -771,6 +925,7 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
     if (!vl_find(&c, c.pos[0], &v, err, sizeof err)) { fprintf(stderr, "vslop: %s\n", err); return 1; }
     if (!strcmp(cmd, "show")) return vl_show(&c, &v);
     if (start) return vl_start(&c, &v);
+    if (set) return vl_set(&c, &v);
     if (!strcmp(cmd, "stop")) return vl_stop(&c, &v);
     long pid;
     int st = vl_state(h, &v, &pid);

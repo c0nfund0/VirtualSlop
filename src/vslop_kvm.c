@@ -2094,6 +2094,10 @@ static int run_end(void)
 #undef END
 }
 
+/* vslop set (ctl/vmlib.h): vslop's own check of a vm.cfg value, and the write */
+static int kvm_check_opt(int argc, char **argv, char *why, size_t whyn) { return opts_check_words(argc, argv, &kvm_plat, why, whyn); }
+static int kvm_save_file(const char *path, const void *p, size_t n) { return host_save_file(path, p, n); }
+
 int main(int argc, char **argv)
 {
     signal(SIGXFSZ, SIG_IGN);   /* over a file-size limit: the write fails (EFBIG) and -werror decides */
@@ -2102,6 +2106,8 @@ int main(int argc, char **argv)
         static char self[PATH_MAX];
         vlp_self(self, sizeof self);
         VmlibHost vh = vlp_host(self, dsnap_main);
+        vh.check_opt = kvm_check_opt;
+        vh.save_file = kvm_save_file;
         return vmlib_main(argc, argv, &vh);
     }
 #ifdef HAVE_SDL2

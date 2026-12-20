@@ -60,6 +60,34 @@ static int fake_ctl(const char *id, const char *cmd, char *reply, size_t replyn,
     else if (!ctl_ret) snprintf(err, errn, "snapshot take: refused here");
     return ctl_ret;
 }
+/* vslop set's host side: vslop's option check (here: -rtc refused unless
+ * utc/local, as vslop's own message), and the write (counted) */
+static int stub_check_opt(int argc, char **argv, char *why, size_t whyn)
+{
+    if (argc == 3 && !strcmp(argv[1], "-rtc") && strcmp(argv[2], "utc") && strcmp(argv[2], "local")) {
+        snprintf(why, whyn, "-rtc: utc or local, not %s", argv[2]);
+        return 0;
+    }
+    return 1;
+}
+static int saves;
+static int stub_save_file(const char *path, const void *p, size_t n)
+{
+    int f = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    if (f < 0) return 0;
+    int ok = write(f, p, n) == (ssize_t)n;
+    close(f);
+    saves += ok;
+    return ok;
+}
+static char *slurp(const char *rel)
+{
+    char p[PATH_MAX * 2];
+    size_t n;
+    snprintf(p, sizeof p, "%s/%s", root, rel);
+    char *b = vlp_read_file(p, 1 << 20, &n);
+    return b ? b : strdup("");
+}
 /* run a command, its stdout into out */
 static int run(VmlibHost *h, char *out, size_t n, ...)
 {
@@ -234,6 +262,68 @@ int main(void)
     rc = run(&h, out, sizeof out, "snapshot", "--library", root, "beta", "list", NULL);
     CHECK(rc == 1 && snap_calls == 1, "snapshot --library elsewhere: no such VM");
 
+    /* vslop set: the manager's checks and vslop's, a round trip through vm.cfg */
+    h.check_opt = stub_check_opt;
+    h.save_file = stub_save_file;
+    put("lib/Delta/vm.cfg", "# my own comment\nformat = 2\nname = Delta\nm = 512\nhda = d.img\nserial = tcp:7001,token=k3y\nrtc = utc\n");
+    rc = run(&h, out, sizeof out, "set", "delta", "--list", NULL);
+    CHECK(rc == 0 && strstr(out, "  m                512") && strstr(out, "  rtc              utc") && strstr(out, "  smp              -") &&
+          strstr(out, "(memory in MB, 16 to 1048576)") && strstr(out, "(as vslop's -werror)") && !strstr(out, "  format ") && !strstr(out, "  sandbox "),
+          "set --list:\n%s", out);
+    rc = run(&h, out, sizeof out, "set", "delta", "m=2048", "smp=4", "net=user", "net=user,model=e1000e", "note=Two cards", "usb=on",
+             "--rtc=local", "virtio-input=on", "share=docs=/srv/docs,ro", NULL);
+    char *tx = slurp("lib/Delta/vm.cfg");
+    CHECK(rc == 0 && saves == 1 && strstr(out, "Changed \"Delta\": m=2048") && strstr(tx, "# my own comment\n") && strstr(tx, "\nm = 2048\n") &&
+          strstr(tx, "\nsmp = 4\n") && strstr(tx, "\nnet = user\nnet = user,model=e1000e\n") && strstr(tx, "\nnote = Two cards\n") &&
+          strstr(tx, "\nusb\n") && strstr(tx, "\nrtc = local\n") && strstr(tx, "\nvirtio-input\n") && strstr(tx, "\nshare = docs=/srv/docs,ro\n") &&
+          strstr(tx, "serial = tcp:7001,token=k3y"), "set round trip (%d):\n%s", rc, tx);
+    free(tx);
+    VlVm dv;
+    CHECK(vl_find(&c, "delta", &dv, err, sizeof err) && dv.ok && dv.vm.ram_mb == 2048 && dv.vm.cpus == 4 && dv.vm.nnic == 1 && dv.vm.usb,
+          "set: read back by the manager's parser");
+    rc = run(&h, out, sizeof out, "set", "delta", "net=user,model=virtio", "smp=", "usb=off", "virtio-input=", "rtc=", NULL);   /* first net replaces both */
+    tx = slurp("lib/Delta/vm.cfg");
+    CHECK(rc == 0 && strstr(tx, "\nnet = user,model=virtio\n") && !strstr(tx, "e1000e") && !strstr(tx, "smp") && !strstr(tx, "\nusb\n") &&
+          !strstr(tx, "virtio-input") && !strstr(tx, "rtc"), "set: replace and remove:\n%s", tx);
+    free(tx);
+    /* refusals: the reason, and vm.cfg untouched */
+    static const struct { const char *arg, *why; } sbad[] = {
+        { "m=8", "16 to 1048576" }, { "m=lots", "16 to 1048576" }, { "smp=65", "1 to 64" }, { "boot=cx", "a (floppy), c (disk) and d (CD)" },
+        { "uuid=12345", "hex digits" }, { "vnc=0.0.0.0:5901", "needs a password file" }, { "control=5555", "token of 8" },
+        { "control=5555,token=short", "token of 8" }, { "nonsense=1", "not a vm.cfg key" }, { "format=3", "not a vm.cfg key" },
+        { "sandbox=on", "not a vm.cfg key" }, { "rtc=bogus", "-rtc: utc or local, not bogus" }, { "os=beos", "windows11, linux" },
+        { "kbd=de", "us or fi" }, { "usb=maybe", "on or off" }, { "disk=bus=sata,file=x.img", "bus=ide|ahci|virtio" },
+        { "share=nodir", "TAG=FOLDER" }, { "usb-device=12:34", "4 hex digits" }, { "note=a\x01b", "no control characters" },
+        { "m", "KEY=VALUE" }, { "=5", "KEY=VALUE" }, { "vnc=5901,password=nope.txt", "password file nope.txt does not exist" },
+    };
+    char *before = slurp("lib/Delta/vm.cfg");
+    int saves0 = saves;
+    for (size_t i = 0; i < sizeof sbad / sizeof sbad[0]; i++) {
+        char eo[4096] = "";
+        fflush(stderr);
+        int se = dup(2), pf[2];
+        if (pipe(pf)) break;
+        dup2(pf[1], 2); close(pf[1]);
+        rc = run(&h, out, sizeof out, "set", "delta", "m=1024", sbad[i].arg, NULL);
+        fflush(stderr);
+        dup2(se, 2); close(se);
+        ssize_t got = read(pf[0], eo, sizeof eo - 1);
+        close(pf[0]);
+        eo[got > 0 ? got : 0] = 0;
+        CHECK(rc == 1 && strstr(eo, sbad[i].why), "set %s: rc %d, said: %s", sbad[i].arg, rc, eo);
+    }
+    rc = run(&h, out, sizeof out, "set", "delta", "net=user", "net=none", NULL);
+    CHECK(rc == 1, "net=none after a card refused");
+    rc = run(&h, out, sizeof out, "set", "delta", "vnc=5901", "control=5901,token=abcdefgh", NULL);
+    CHECK(rc == 1, "vnc and control on one port refused");
+    tx = slurp("lib/Delta/vm.cfg");
+    CHECK(saves == saves0 && !strcmp(tx, before), "refused sets wrote nothing");
+    free(tx); free(before);
+    rc = run(&h, out, sizeof out, "set", "bad", "m=512", NULL);
+    CHECK(rc == 1 && saves == saves0, "set on a broken vm.cfg refused");
+    rc = run(&h, out, sizeof out, "set", "delta", NULL);
+    CHECK(rc == 1, "set without KEY=VALUE: usage");
+
     /* a running VM (running.pid naming this process): its disk is busy for another */
     char pidl[64];
     unsigned long long t;
@@ -244,6 +334,8 @@ int main(void)
     put("lib/Alpha/disk.img", "x");
     rc = run(&h, out, sizeof out, "list", NULL);
     CHECK(strstr(out, "running"), "running.pid seen:\n%s", out);
+    rc = run(&h, out, sizeof out, "set", "alpha", "m=1024", NULL);
+    CHECK(rc == 1 && saves == saves0, "set on a running VM refused");
     vl_find(&c, "Ünicode \"q\"", &one, err, sizeof err);
     CHECK(vl_disk_busy(&c, &one, err, sizeof err) && strstr(err, "is in use by the running VM"), "disk busy: %s", err);
     rc = run(&h, out, sizeof out, "snapshot", "alpha", "take", "x", NULL);

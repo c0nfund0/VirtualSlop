@@ -1462,6 +1462,26 @@ parameters; an escape in the VM's answer not shown), `tests/test_vmlib.sh` (Linu
 usb-device line found in `tests/usbip_fake.py`'s list and imported; Wine:
 the stand-in found on PATH), fuzz target `usbipd`.
 
+## VM operations: vslop set, clone, save state, disk resize (0.4, 2026-12-20)
+
+Commands that change a powered-off VM of the library (docs/USAGE.md "vslop
+commands"). They run in the vslop process before any VM is made (no
+sandbox needed: no guest, no peer). New inputs and their attackers:
+- **`vslop set NAME KEY=VALUE`**: the words are the owner's (trusted); the
+  VM's vm.cfg it starts from is untrusted as always (read with
+  `mgr_vm_parse()`, bounded). Each value is bounded and checked twice: by
+  the manager's Settings checks (`mgr_set_key()`, the same limits as the
+  dialog) and by vslop's own option table (`opts_check_words()`: what a
+  start would refuse is refused now); text values must pass
+  `mgr_value_ok()` (one line, valid UTF-8, no control characters), so a
+  value cannot add a line to vm.cfg. The result is written as the manager
+  writes it, read back with the manager's parser, and only then written
+  through `host_save_file()` (one helper: a new file, links not
+  followed, renamed over vm.cfg). One refusal writes nothing. Values from
+  vm.cfg shown by `--list` and vslop's messages quoting a value go
+  through `term_filter()`. A running VM is refused (it holds what it read
+  at start; the manager may write the file too).
+
 ## Third-party dependencies: libtpms and OpenSSL (2026-12-18)
 
 The TPM runs guest-supplied commands through libtpms, and libtpms reads
