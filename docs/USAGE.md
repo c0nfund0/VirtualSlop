@@ -187,11 +187,15 @@ snapshots, screenshots and recording, the update check. (The script-driven
    for a `.vbox` (a VirtualBox VM with its own snapshots), for a disk with
    `snapshots.cfg` beside it, for a VirtualBox differencing (snapshot)
    `.vdi` or one that other images use as their parent (its snapshots are
-   found where it is), for a `.vdi` whose header is damaged or whose
-   dependents cannot be ruled out (the checks mirror vslop's own VDI parser
-   and fail closed), for a read-only or otherwise not writable disk,
-   one that is in use, or one on another drive; the reason is shown and
-   Keep is used. If a move or the saving of the new vm.cfg/manager.cfg
+   found where it is), for a `.vdi` whose header is damaged, whose
+   dependents cannot be ruled out (a partial scan fails closed), or which
+   VirtualBox may know through a nearby `.vbox` or its media registry (the
+   checks mirror vslop's own VDI parser and fail closed), for a disk whose
+   file name (long or 8.3 alias) is one the VM's own files use, for a
+   read-only or otherwise not writable disk, one that is in use, or one on
+   another drive; the reason is shown, and when Move was selected but can
+   no longer be done, the dialog asks whether to Keep in place explicitly
+   (a `.vbox` is always kept in place). If a move or the saving of the new vm.cfg/manager.cfg
    fails, what was moved is moved back, the config files are removed (a
    folder without vm.cfg is not listed as a VM), the new folder is removed
    when possible, and a file that cannot be moved back is named in the

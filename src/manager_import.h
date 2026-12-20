@@ -822,7 +822,12 @@ static int imp_same_drive(const char *a, const char *b)
 }
 static int imp_plan_add(ImpPlan *p, const char *src, int exists, int disk, const char *want)
 {
-    static const char *const ours[] = { "vm.cfg", "manager.cfg", "console.log", "console.old.log", "running.pid" };
+    /* the manager's own files in a VM folder, and the temporary names its
+     * writers use before renaming over them (write_file_w writes PATH.new):
+     * a moved-in file must never take one of these names - CREATE_ALWAYS on
+     * the temporary would truncate it, and failure cleanup would delete it */
+    static const char *const ours[] = { "vm.cfg", "manager.cfg", "console.log", "console.old.log", "running.pid",
+                                        "vm.cfg.new", "manager.cfg.new", "console.log.new" };
     if (p->n >= IMP_FILES) return -1;
     ImpFile *f = &p->f[p->n];
     snprintf(f->src, sizeof f->src, "%s", src);
