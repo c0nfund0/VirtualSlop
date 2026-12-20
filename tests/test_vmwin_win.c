@@ -21,13 +21,18 @@
  * stand-ins named by VMWT_USBIPD / VMWT_WINGET, which only this test reads)
  * and the menu is filled from it: ticks, greyed items, attach and detach
  * through VmwOps.usb_plug (stubbed: no machine here), share and attach
- * (the stand-in's "bind" logged; a failing bind), without usbipd-win the
+ * (asked by the helper, not this process - its question answered by
+ * VMWT_CONFIRM through USBH_TEST, which only this test defines: No runs
+ * nothing, Yes runs the stand-in's "bind"; a failing bind; a bus ID the
+ * helper does not see; its rate limit; requests sent while one was
+ * pending refused), without usbipd-win the
  * install items (winget's stand-in logged; no winget: the download page
  * and the steps), Check again, no USB controller, no helper, and the
  * helper's replies parsed as untrusted.
  */
 #include <windows.h>
 #include <stdio.h>
+#define USBH_TEST   /* the USB helper's question answered by usbh_test_confirm() below */
 #include "close_win.h"
 #include "vmwin_win.h"
 
@@ -239,6 +244,44 @@ static LRESULT CALLBACK cbt(int code, WPARAM w, LPARAM l)
 }
 
 /* ---- Devices > USB devices */
+/* In the helper (this program as "-usb-helper"): its question to the user,
+ * answered by VMWT_CONFIRM ("yes"; anything else is No) and logged to
+ * VMWT_ASKLOG as one line. */
+static int usbh_test_confirm(const wchar_t *title, const wchar_t *text)
+{
+    wchar_t a[8] = L"", lp[MAX_PATH];
+    GetEnvironmentVariableW(L"VMWT_CONFIRM", a, 8);
+    if (GetEnvironmentVariableW(L"VMWT_ASKLOG", lp, MAX_PATH)) {
+        static wchar_t w[1600];
+        char u[3200];
+        _snwprintf(w, 1599, L"ask %ls | %ls\n", title, text);
+        w[1599] = 0;
+        for (wchar_t *q = w; *q && q[1]; q++) if (*q == L'\n') *q = L'|';
+        int k = WideCharToMultiByte(CP_UTF8, 0, w, -1, u, sizeof u, NULL, NULL);
+        HANDLE f = CreateFileW(lp, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, 0, NULL);
+        DWORD wr;
+        if (f != INVALID_HANDLE_VALUE) { if (k > 1) WriteFile(f, u, (DWORD)(k - 1), &wr, NULL); CloseHandle(f); }
+    }
+    return !wcscmp(a, L"yes");
+}
+static wchar_t ask_log[MAX_PATH];
+static char *read_ask_log(void)
+{
+    static char b[16384];
+    b[0] = 0;
+    HANDLE f = CreateFileW(ask_log, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return b;
+    DWORD k = 0;
+    if (ReadFile(f, b, sizeof b - 1, &k, NULL)) b[k] = 0;
+    CloseHandle(f);
+    return b;
+}
+static int count_of(const char *h, const char *n)
+{
+    int c = 0;
+    for (const char *p = h; (p = strstr(p, n)); p += strlen(n)) c++;
+    return c;
+}
 static wchar_t stub_log[MAX_PATH];
 static char *read_stub_log(void)
 {
@@ -289,6 +332,7 @@ static void usb_click(HWND h, int i)
     PUMP_UNTIL(vmu.done != before || !vmu.busy, 20000);
     PUMP_UNTIL(vmu.done != before, 20000);
 }
+static MgrUsbHost d_scratch[MGR_USBIPD_DEVS];
 static void usb_tests(const char *stub)
 {
     wchar_t usbipd[MAX_PATH], winget[MAX_PATH], *sl;
@@ -298,6 +342,11 @@ static void usb_tests(const char *stub)
     wcscpy(stub_log, usbipd);
     if ((sl = wcsrchr(stub_log, L'\\'))) wcscpy(sl + 1, L"usbipd-stub.log");
     DeleteFileW(stub_log);
+    wcscpy(ask_log, usbipd);
+    if ((sl = wcsrchr(ask_log, L'\\'))) wcscpy(sl + 1, L"helper-ask.log");
+    DeleteFileW(ask_log);
+    SetEnvironmentVariableW(L"VMWT_ASKLOG", ask_log);
+    SetEnvironmentVariableW(L"VMWT_CONFIRM", L"yes");
     helper_restart(usbipd, winget, L"normal");
     HWND h = make_window(0);
     char txt[4000];
@@ -330,19 +379,62 @@ static void usb_tests(const char *stub)
     SendMessageW(h, WM_COMMAND, (WPARAM)(VMW_USB_ID0 + 2), 0);
     pump_wait(200);
     CHECK(plugs == 2 && !vmu.busy, "USB menu: the greyed device takes no click");
-    /* share and attach: asks once (the task dialog's Share and attach), the helper runs usbipd bind, then the attach */
+    /* share and attach: the helper asks (not this process), naming the device by its own usbipd state reading */
     usb_open(h, txt, sizeof txt, st, UIU_MAX);
-    int asked = vmw.asked;
-    vmw.test_click = IDCANCEL;
-    SendMessageW(h, WM_COMMAND, (WPARAM)(VMW_USB_ID0 + 1), 0);
-    pump_wait(200);
-    CHECK(vmw.asked == asked + 1 && plugs == 2 && !vmu.busy && !strstr(read_stub_log(), "bind"), "USB menu: share and attach asks; Cancel does nothing");
-    vmw.test_click = VMW_OK;
+    int asked = vmw.asked, b0 = boxes;
+    SetEnvironmentVariableW(L"VMWT_CONFIRM", L"no");
+    helper_restart(usbipd, winget, L"normal");
+    usb_click(h, 1);
+    CHECK(vmw.asked == asked && count_of(read_ask_log(), "ask vslop: share a USB device") == 1 &&
+          strstr(read_ask_log(), "Silicon Labs CP210x USB to UART Bridge (COM3)?[2J|    10c4:ea60, bus ID 1-7") && !strchr(read_ask_log(), 0x1b) &&
+          !strstr(read_stub_log(), "bind") && plugs == 2 && boxes == b0 && strstr(note_text, "1-7 was not shared (cancelled)"),
+          "USB menu: share and attach is asked by the helper; No: nothing runs, no box: %s / %s", read_ask_log(), note_text);
+    SetEnvironmentVariableW(L"VMWT_CONFIRM", L"yes");
+    helper_restart(usbipd, winget, L"normal");
+    usb_open(h, txt, sizeof txt, st, UIU_MAX);
     usb_click(h, 1);
     PUMP_UNTIL(strstr(read_stub_log(), "bind 1-7"), 5000);
-    CHECK(strstr(read_stub_log(), "bind 1-7\r\n") && plugs == 3 && plug_attach && !strcmp(plug_busid, "1-7") &&
-          strstr(note_text, "shared 1-7; attached 1-7"), "USB menu: share and attach ran usbipd bind --busid 1-7, then the attach: %s / %s",
-          read_stub_log(), note_text);
+    CHECK(count_of(read_ask_log(), "ask vslop: share") == 2 && strstr(read_stub_log(), "bind 1-7\r\n") && plugs == 3 && plug_attach &&
+          !strcmp(plug_busid, "1-7") && strstr(note_text, "shared 1-7; attached 1-7"),
+          "USB menu: Yes: usbipd bind --busid 1-7, then the attach: %s / %s", read_stub_log(), note_text);
+    /* the helper refuses what it was not asked about: a bus ID not plugged in; one already shared needs no question */
+    {
+        char e[400];
+        int a0 = count_of(read_ask_log(), "ask vslop:");
+        CHECK(usbh_bind("9-9", e, sizeof e) == 0 && strstr(e, "no USB device with bus ID 9-9") && count_of(read_ask_log(), "ask vslop:") == a0,
+              "helper: bind of a device it does not see refused, unasked: %s", e);
+        CHECK(usbh_bind("1-4", e, sizeof e) == 1 && count_of(read_ask_log(), "ask vslop:") == a0 && count_of(read_stub_log(), "bind 1-4") == 0,
+              "helper: an already shared device: ok, nothing asked or run");
+        /* rate: 5 of bind/install/url a minute (the click's bind, 9-9 and 1-4 were three) */
+        CHECK(usbh_simple("url", 5000, e, sizeof e) == 1 && usbh_bind("1-4", e, sizeof e) == 1, "helper: 4th and 5th request");
+        CHECK(usbh_bind("1-4", e, sizeof e) == 0 && strstr(e, "too many requests") && usbh_simple("install", 5000, e, sizeof e) == 0 &&
+              strstr(e, "too many") && count_of(read_ask_log(), "ask vslop:") == a0, "helper: the 6th and 7th refused unasked: %s", e);
+        int ms = 0, nd = usbh_state(d_scratch, MGR_USBIPD_DEVS, &ms, e, sizeof e);
+        CHECK(nd == 4, "helper: state is not limited (%d)", nd);
+    }
+    /* one pending at a time: requests sent while a bind was pending are refused unread, state still answered */
+    helper_restart(usbipd, winget, L"normal");
+    {
+        static char r1[USBH_REPLY + 1];
+        char r2[200], r3[200];
+        int a0 = count_of(read_ask_log(), "ask vslop:");
+        const char req[] = "bind 1-7\nbind 1-7\ninstall\nstate\n";
+        DWORD k, t0 = GetTickCount();
+        unsigned char len[4];
+        uint32_t l;
+        int ok = WriteFile(usbh.to, req, sizeof req - 1, &k, NULL) && k == sizeof req - 1;
+        ok = ok && usbh_read(len, 4, t0, 10000) && (l = len[0] | len[1] << 8) < sizeof r2 && usbh_read(r2, l, t0, 10000);
+        if (ok) r2[l] = 0;
+        ok = ok && usbh_read(len, 4, t0, 10000) && (l = len[0] | len[1] << 8) < sizeof r3 && usbh_read(r3, l, t0, 10000);
+        if (ok) r3[l] = 0;
+        ok = ok && usbh_read(len, 4, t0, 10000) && (l = len[0] | len[1] << 8) < sizeof r3 && usbh_read(r3, l, t0, 10000);
+        if (ok) r3[l] = 0;
+        int ok3 = ok && !strncmp(r3, "err busy", 8);
+        ok = ok && usbh_read(len, 4, t0, 10000) && (l = (uint32_t)(len[0] | len[1] << 8)) < sizeof r1 && usbh_read(r1, l, t0, 10000);
+        if (ok) r1[l] = 0;
+        CHECK(ok && !strcmp(r2, "ok") && ok3 && !strncmp(r1, "dev ", 4) && count_of(read_ask_log(), "ask vslop:") == a0 + 1,
+              "helper: one bind asked; the bind and install waiting meanwhile refused, state answered: %s / %s / %.20s", r2, r3, r1);
+    }
     /* while a click's work runs, the menu shows it and takes nothing else */
     vmu.busy = 1; snprintf(vmu.what, sizeof vmu.what, "attaching 9-9");
     n = usb_open(h, txt, sizeof txt, st, UIU_MAX);
@@ -351,7 +443,7 @@ static void usb_tests(const char *stub)
     /* a failing bind: no attach, the reason in a message box */
     helper_restart(usbipd, winget, L"bindfail");
     usb_open(h, txt, sizeof txt, st, UIU_MAX);
-    int b0 = boxes;
+    b0 = boxes;
     usb_click(h, 1);
     CHECK(plugs == 3 && boxes == b0 + 1 && strstr(note_text, "could not be shared") && strstr(note_text, "exit code 1"),
           "USB menu: a failed bind stops there, said: %s", note_text);
@@ -370,6 +462,18 @@ static void usb_tests(const char *stub)
     CHECK(n == 4 && strstr(txt, "usbipd-win is not installed") && (st[0] & MF_GRAYED) && strstr(txt, "Install usbipd-win...") &&
           strstr(txt, "Manual install (download page)...") && strstr(txt, "Check again"), "USB menu without usbipd-win:\n%s", txt);
     DeleteFileW(stub_log);
+    SetEnvironmentVariableW(L"VMWT_CONFIRM", L"no");
+    helper_restart(L"C:\\nonexistent\\usbipd.exe", winget, L"normal");
+    usb_open(h, txt, sizeof txt, st, UIU_MAX);
+    b0 = boxes;
+    usb_click(h, 1);
+    CHECK(!strstr(read_stub_log(), "winget") && boxes == b0 && strstr(note_text, "not installed (cancelled)") &&
+          strstr(read_ask_log(), "ask vslop: install usbipd-win | Install usbipd-win?") &&
+          strstr(read_ask_log(), "winget install --exact --id dorssel.usbipd-win"),
+          "USB menu: Install is asked by the helper; No: winget not run: %s", note_text);
+    SetEnvironmentVariableW(L"VMWT_CONFIRM", L"yes");
+    helper_restart(L"C:\\nonexistent\\usbipd.exe", winget, L"normal");
+    usb_open(h, txt, sizeof txt, st, UIU_MAX);
     usb_click(h, 1);
     PUMP_UNTIL(strstr(read_stub_log(), "winget"), 5000);
     CHECK(strstr(read_stub_log(), "winget install --exact --id dorssel.usbipd-win\r\n") && strstr(note_text, "being installed"),

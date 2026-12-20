@@ -22,7 +22,8 @@
  * Attach and detach are the machine's own (VmwOps.usb_plug: usb_pass.c,
  * the control port's "usb attach/detach" code); share, install and the
  * download page go through the helper, which runs usbipd_win.h's code, the
- * manager's.
+ * manager's, and asks the user itself before a share or an install (this
+ * sandboxed process does not decide either).
  */
 #ifndef VSLOP_VMWIN_USB_WIN_H
 #define VSLOP_VMWIN_USB_WIN_H
@@ -98,7 +99,8 @@ static DWORD WINAPI vmwu_worker(LPVOID arg)
     switch (vmu.action) {
     case UIU_SHARE_ATTACH:
         r = usbh_bind(vmu.busid, err, sizeof err);
-        if (r != 1) { snprintf(m, sizeof m, r < 0 ? "USB device %s was not shared: %s" : "USB device %s could not be shared: %s", vmu.busid, err); break; }
+        if (r < 0) { snprintf(m, sizeof m, "USB device %s was not shared (cancelled)", vmu.busid); r = 1; break; }   /* the user said no: no box */
+        if (r != 1) { snprintf(m, sizeof m, "USB device %s could not be shared: %s", vmu.busid, err); break; }
         /* fall through - shared, now attach */
     case UIU_ATTACH: case UIU_DETACH: {
         char pm[600] = "";
@@ -108,7 +110,8 @@ static DWORD WINAPI vmwu_worker(LPVOID arg)
         break;
     }
     case UIU_DO_INSTALL:
-        r = usbh_simple("install", 15000, err, sizeof err);
+        r = usbh_simple("install", USBH_ASK_WAIT_MS, err, sizeof err);
+        if (r == -1) { snprintf(m, sizeof m, "usbipd-win was not installed (cancelled)"); r = 1; break; }   /* no box */
         if (r == 1) { snprintf(m, sizeof m, "usbipd-win is being installed in its own window: open Devices > USB devices again when it has closed"); break; }
         if (r != -2) { snprintf(m, sizeof m, "usbipd-win could not be installed: %s", err); break; }
         /* fall through - no winget: the download page */
@@ -186,24 +189,11 @@ static void vmwu_click(HWND h, int i)
     snprintf(what, sizeof what, "%s %s", it->action == UIU_DETACH ? "detaching" : "attaching", it->busid);
     switch (it->action) {
     case UIU_ATTACH: case UIU_DETACH: vmwu_start(h, it->action, it->busid, what); break;
-    case UIU_SHARE_ATTACH: {
-        wchar_t t[600];
-        _snwprintf(t, 599, L"Windows will ask for administrator rights to share this device (bus ID %hs) with VMs; it "
-                           L"stays shared until you unshare it (usbipd unbind --busid %hs). Then it is attached to this VM.\n\n"
-                           L"Sharing runs: usbipd bind --busid %hs", it->busid, it->busid, it->busid);
-        t[599] = 0;
-        if (!vmwin_ask(h, L"Share this USB device with VMs?", t, L"&Share and attach")) break;
+    case UIU_SHARE_ATTACH:   /* the helper asks the user (it, not this sandboxed process, decides) */
         snprintf(what, sizeof what, "sharing and attaching %s", it->busid);
         vmwu_start(h, UIU_SHARE_ATTACH, it->busid, what);
         break;
-    }
-    case UIU_DO_INSTALL:
-        if (!vmwin_ask(h, L"Install usbipd-win?", L"A console window opens and runs\n\n    " MGR_USBIPD_WINGET L"\n\n"
-                       L"winget shows what it installs and Windows asks for administrator rights. When the window has "
-                       L"closed, open Devices > USB devices again.", L"&Install"))
-            break;
-        vmwu_start(h, UIU_DO_INSTALL, NULL, "installing usbipd-win");
-        break;
+    case UIU_DO_INSTALL: vmwu_start(h, UIU_DO_INSTALL, NULL, "installing usbipd-win"); break;
     case UIU_DO_URL: vmwu_start(h, UIU_DO_URL, NULL, "opening the download page"); break;
     case UIU_DO_CHECK: vmwu_check(h); break;
     }

@@ -404,7 +404,7 @@ Devices > USB devices (`src/vmwin_usb_win.h`, items from
 `src/ui_usbmenu.h`): opening it reads `usbipd state`; each plugged-in
 device is one item - ticked when this VM has it (`usb_pass_has()`; click:
 detach), shared and free (click: attach), not shared ("(share and
-attach)": asks once, shares, attaches), or another client's (greyed,
+attach)": the helper asks once, shares, attaches), or another client's (greyed,
 "(in use by another VM or computer)"). Without usbipd-win: "Install
 usbipd-win..." (winget in a console of its own; without winget the
 releases page), "Manual install (download page)...", "Check again". A
@@ -423,7 +423,13 @@ and only for a window with a USB controller, vslop starts itself again as
 pipe handles inherited (a handle list), not in vslop's job, ending when
 its stdin closes. It answers four fixed requests, each with
 `usbipd_win.h`'s code: `state`, `bind BUSID` (checked again there),
-`install`, `url`. A reply is a length (at most `USBH_REPLY`) and text; the
+`install`, `url` (the fixed releases page). The sandboxed VM process does
+not decide a share or an install: the helper asks the user in its own
+message box first, naming the device from its own `usbipd state` reading
+(a bus ID it does not see plugged in is refused; an already shared one
+needs nothing), and No means nothing runs. One request at a time;
+requests already waiting when a question or bind ends are refused
+("busy"); at most 5 bind/install/url a minute. A reply is a length (at most `USBH_REPLY`) and text; the
 window reads it within a time limit and parses it as untrusted; a late or
 malformed reply ends the helper. The VM process's sandbox is unchanged;
 SECURITY.md "Host USB devices in vslop-manager" has the threat note.

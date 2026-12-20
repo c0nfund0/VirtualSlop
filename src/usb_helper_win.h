@@ -12,18 +12,30 @@
  * controller), is not in vslop's job, and does four fixed things on
  * request, each with usbipd_win.h's code (the manager's, one copy):
  *   "state"          usbipd state: the device list
- *   "bind BUSID"     usbipd bind --busid BUSID as administrator (Windows
- *                    asks; the window has asked the user first)
+ *   "bind BUSID"     usbipd bind --busid BUSID as administrator
  *   "install"        winget install --exact --id dorssel.usbipd-win, in a
  *                    console of its own
  *   "url"            usbipd-win's releases page in the browser
  * Nothing else: no file names, programs or arguments come from the VM
- * process, and the bus ID is checked again here (mgr_usb_busid_ok). So a
- * guest that took over the VM process gains from the helper at most an
- * elevation prompt for sharing a USB device, which the user must accept,
- * a winget console for one fixed package, and one fixed web page - less
- * than it could already do over COM (the shell opens folders for the
- * sandboxed process, src/vslop.c agent_open_folder()).
+ * process, and the bus ID is checked again here (mgr_usb_busid_ok).
+ *
+ * The sandboxed VM process does not decide that a bind or an install
+ * happens (coordinator, 2026-12-20): the helper asks the user itself, in
+ * its own message box, before either - for a bind naming the device as
+ * the helper's own "usbipd state" reading has it (description, VID:PID,
+ * bus ID), never with text from the VM process; a device that reading
+ * does not list as plugged in is refused, one already shared is "ok"
+ * without asking (nothing to elevate). "No" is answered "cancel" and
+ * nothing runs. Requests come one at a time (the helper reads the next
+ * line only after answering), and requests that were already waiting
+ * while a box or a bind was pending are refused unread ("err busy"), so a
+ * queue of them cannot pop up boxes one after the other; at most
+ * USBH_RATE_MAX of bind, install and url per USBH_RATE_MS, the rest
+ * refused ("err too many requests"). "url" opens only MGR_USBIPD_URL. So a
+ * guest that took over the VM process gains from the helper a few
+ * questions a minute that the user must answer yes to, then Windows'
+ * elevation prompt or winget's console for one fixed package, and one
+ * fixed web page.
  *
  * Wire: the helper's stdin and stdout are the two pipes; it inherits those
  * two handles only (a handle list; without one it is not started), has no
@@ -31,8 +43,7 @@
  * gives up on it). A request is one line of at most USBH_LINE bytes; a
  * reply is 4 bytes of length (little-endian, at most USBH_REPLY) and
  * that many bytes of text: "ok", "cancel", "nowinget WHY", "err WHY",
- * "missing", or for state the lines "dev BUSID VID PID SHARED ATTACHED
- * DESC". The window side reads the reply within a time limit and parses it
+ * "missing", or for state the lines "dev BUSID VID PID SHARED ATTACHED\n * DESC". The window side reads the reply within a time limit and parses it
  * as untrusted (bus IDs, VIDs, PIDs checked, descriptions cleaned); a
  * late or malformed reply ends the helper (no half-read stream later).
  *
@@ -55,6 +66,57 @@
 #define USBH_LINE  80                       /* a request */
 #define USBH_REPLY (MGR_USBIPD_DEVS * 200 + 64)   /* a reply: 64 devices of at most ~190 bytes */
 #define USBH_ARG   L"-usb-helper"
+#define USBH_RATE_MAX 5                     /* bind, install, url: at most this many */
+#define USBH_RATE_MS  60000                 /* ... per minute */
+#define USBH_ASK_WAIT_MS 600000             /* the window waits this long for the user's answer */
+
+/* The helper's question to the user: 1 = yes. Tests (USBH_TEST, defined
+ * only by tests/test_vmwin_win.c) answer it instead of a box and log it. */
+#ifdef USBH_TEST
+static int usbh_test_confirm(const wchar_t *title, const wchar_t *text);
+#endif
+static int usbh_confirm(const wchar_t *title, const wchar_t *text)
+{
+#ifdef USBH_TEST
+    return usbh_test_confirm(title, text);
+#else
+    return MessageBoxW(NULL, text, title, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND) == IDYES;
+#endif
+}
+static struct { DWORD t[USBH_RATE_MAX]; int n; } usbh_rate;
+/* one more bind/install/url allowed now? (counted when it is) */
+static int usbh_rate_ok(void)
+{
+    DWORD now = GetTickCount();
+    int k = 0;
+    for (int i = 0; i < usbh_rate.n; i++) if (now - usbh_rate.t[i] < USBH_RATE_MS) usbh_rate.t[k++] = usbh_rate.t[i];
+    usbh_rate.n = k;
+    if (k >= USBH_RATE_MAX) return 0;
+    usbh_rate.t[usbh_rate.n++] = now;
+    return 1;
+}
+/* bind BUSID: the device by the helper's own reading, the user asked here */
+static int usbh_bind_asked(const char *busid, char *err, size_t errn)
+{
+    static MgrUsbHost d[MGR_USBIPD_DEVS];
+    int missing = 0, n = usbipd_state(d, MGR_USBIPD_DEVS, &missing, err, errn), i;
+    if (n < 0) return 0;
+    for (i = 0; i < n && strcmp(d[i].busid, busid); i++) {}
+    if (i == n) { snprintf(err, errn, "no USB device with bus ID %s is plugged in", busid); return 0; }
+    if (d[i].shared) return 1;   /* nothing to elevate */
+    char desc[MGR_USB_DESC];
+    mgr_copy(desc, sizeof desc, d[i].desc[0] ? d[i].desc : "USB device");
+    mgr_usb_clean(desc);
+    wchar_t wd[MGR_USB_DESC], t[1200];
+    if (!MultiByteToWideChar(CP_UTF8, 0, desc, -1, wd, MGR_USB_DESC)) wcscpy(wd, L"USB device");
+    _snwprintf(t, 1199, L"Share this USB device with virtual machines?\n\n    %ls\n    %hs:%hs, bus ID %hs\n\n"
+                        L"The VM window asked for it to be shared and attached. Windows will ask for administrator rights; "
+                        L"the device stays shared until you unshare it (usbipd unbind --busid %hs).\n\nShare it?",
+               wd, d[i].vid, d[i].pid, busid, busid);
+    t[1199] = 0;
+    if (!usbh_confirm(L"vslop: share a USB device", t)) return -1;
+    return usbipd_bind_admin(NULL, busid, err, errn);
+}
 
 /* ------------------------------------------------------------ the helper */
 static void usbh_put(HANDLE out, const char *s, size_t n)
@@ -83,17 +145,23 @@ static size_t usbh_do(const char *req, char *r, size_t rn)
         }
         return o;
     }
-    if (!strncmp(req, "bind ", 5)) {
-        int x = mgr_usb_busid_ok(req + 5) ? usbipd_bind_admin(NULL, req + 5, err, sizeof err) : 0;
-        if (!mgr_usb_busid_ok(req + 5)) snprintf(err, sizeof err, "not a bus ID");
+    int bind = !strncmp(req, "bind ", 5), inst = !strcmp(req, "install"), url = !strcmp(req, "url");
+    if (bind && !mgr_usb_busid_ok(req + 5)) return (size_t)snprintf(r, rn, "err not a bus ID");
+    if ((bind || inst || url) && !usbh_rate_ok()) return (size_t)snprintf(r, rn, "err too many requests (at most %d a minute)", USBH_RATE_MAX);
+    if (bind) {
+        int x = usbh_bind_asked(req + 5, err, sizeof err);
         return (size_t)snprintf(r, rn, x == 1 ? "ok" : x < 0 ? "cancel" : "err %s", err);
     }
-    if (!strcmp(req, "install")) {
+    if (inst) {
         int no_winget = 0;
+        if (!usbh_confirm(L"vslop: install usbipd-win", L"Install usbipd-win?\n\nThe VM window asked for it. A console window "
+                          L"opens and runs\n\n    " MGR_USBIPD_WINGET L"\n\nwinget shows what it installs and Windows asks for "
+                          L"administrator rights. When it has closed, open Devices > USB devices again.\n\nInstall it?"))
+            return (size_t)snprintf(r, rn, "cancel");
         if (usbipd_install(&no_winget, err, sizeof err)) return (size_t)snprintf(r, rn, "ok");
         return (size_t)snprintf(r, rn, "%s %s", no_winget ? "nowinget" : "err", err);
     }
-    if (!strcmp(req, "url")) return (size_t)snprintf(r, rn, usbipd_open_url(NULL) ? "ok" : "err cannot open the web browser");
+    if (url) return (size_t)snprintf(r, rn, usbipd_open_url(NULL) ? "ok" : "err cannot open the web browser");
     return (size_t)snprintf(r, rn, "err unknown request");
 }
 /* vslop.exe -usb-helper: requests from stdin until it closes */
@@ -104,19 +172,28 @@ static int usbh_main(void)
     char line[USBH_LINE + 1];
     size_t n = 0;
     int skip = 0;
+    DWORD stale = 0;   /* bytes that were waiting when a question or a bind ended: their requests refused */
     for (;;) {
         char c;
         DWORD k = 0;
         if (!ReadFile(in, &c, 1, &k, NULL) || k != 1) return 0;
+        if (stale) stale--;
         if (c != '\n') {
             if (n < USBH_LINE) line[n++] = c;
             else skip = 1;   /* too long: answered "err" as a whole */
             continue;
         }
         line[n] = 0;
-        size_t rl = skip ? (size_t)snprintf(r, sizeof r, "err request too long") : usbh_do(line, r, sizeof r);
+        int act = !strncmp(line, "bind ", 5) || !strcmp(line, "install");
+        size_t rl = skip ? (size_t)snprintf(r, sizeof r, "err request too long")
+                  : stale && strcmp(line, "state") ? (size_t)snprintf(r, sizeof r, "err busy: another request was pending")
+                  : usbh_do(line, r, sizeof r);
         usbh_put(out, r, rl < sizeof r ? rl : sizeof r - 1);
         n = 0; skip = 0;
+        if (act && !stale) {   /* what arrived meanwhile was sent while this one was pending */
+            DWORD avail = 0;
+            if (PeekNamedPipe(in, NULL, 0, NULL, &avail, NULL)) stale = avail;
+        }
     }
 }
 
@@ -273,10 +350,12 @@ static int usbh_state(MgrUsbHost *d, int max, int *missing, char *err, size_t er
     }
     return usbh_parse_state(r, d, max, missing, err, errn);
 }
-/* bind / install / url: 1 ok, 0 failed (err), -1 cancelled, -2 no winget */
+/* bind / install / url: 1 ok, 0 failed (err), -1 cancelled, -2 no winget.
+ * bind and install wait for the helper's question to be answered. */
 static int usbh_simple(const char *req, DWORD ms, char *err, size_t errn)
 {
     char r[600];
+    if (usbh.proc) AllowSetForegroundWindow(GetProcessId(usbh.proc));   /* its question in front */
     if (!usbh_ask(req, r, sizeof r, ms)) { snprintf(err, errn, "vslop's USB helper did not answer (restart the VM)"); return 0; }
     if (!strcmp(r, "ok")) return 1;
     if (!strcmp(r, "cancel")) { snprintf(err, errn, "cancelled"); return -1; }
@@ -290,7 +369,7 @@ static int usbh_bind(const char *busid, char *err, size_t errn)
     char req[USBH_LINE];
     if (!mgr_usb_busid_ok(busid)) { snprintf(err, errn, "not a bus ID"); return 0; }
     snprintf(req, sizeof req, "bind %s", busid);
-    return usbh_simple(req, USBIPD_BIND_WAIT_MS + 5000, err, errn);
+    return usbh_simple(req, USBH_ASK_WAIT_MS + USBIPD_BIND_WAIT_MS, err, errn);
 }
 
 #endif /* VSLOP_USB_HELPER_WIN_H */
