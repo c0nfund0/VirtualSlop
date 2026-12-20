@@ -30,6 +30,11 @@ extern const char *boot_order;
 extern int et_valid, et_media, et_seg, et_cnt;
 extern uint32_t et_rba;
 int disk_open(Disk *d, const char *path, int rw, uint32_t ssz);
+/* Set by the platform (NULL: not asked): a disk to be written that opened
+ * read-only is asked about here; 1 = it is a frozen image of the disk
+ * snapshots of the VM named in vm (its vm.cfg name, untrusted text), and
+ * disk_open() refuses it at start instead of giving the guest write errors. */
+extern int (*disk_snap_owner)(const char *path, char *vm, size_t vmn);
 void hd_geom(Disk *d);
 void fd_geom(Disk *d);
 extern uint64_t disk_st_rd, disk_st_wr, disk_st_rd_b, disk_st_wr_b, disk_st_fail;

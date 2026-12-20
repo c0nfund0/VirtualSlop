@@ -174,6 +174,22 @@ static int vl_scan(const VmlibHost *h, const char *lib, VlVm **out)
     return s.n;
 }
 
+int vmlib_disk_owner(const VmlibHost *h, const char *disk, int (*frozen_in)(const char *folder, const char *path),
+                     char *vm, size_t vmn)
+{
+    VlCtx c;
+    char err[300], full[MGR_PATH];
+    memset(&c, 0, sizeof c);
+    c.h = h;
+    if (!h->full_path(disk, full, sizeof full) || !vl_library(&c, err, sizeof err)) return 0;
+    VlVm *v;
+    int n = vl_scan(h, c.lib, &v), found = 0;
+    for (int i = 0; i < n && !found; i++)
+        if (frozen_in(v[i].dir, full)) { snprintf(vm, vmn, "%s", vl_name(&v[i])); found = 1; }
+    free(v);
+    return found;
+}
+
 /* NAME: the VM's name in the library (any case), else its folder (a path,
  * or the VM folder's vm.cfg). 1 = *out loaded (or with v->ok 0 and why) */
 static int vl_find(VlCtx *c, const char *name, VlVm *out, char *err, size_t errn)

@@ -1165,7 +1165,13 @@ and `snapshot restore NAME [KEEP]` (spaces and `%` as `%20`, `%25`).
   next to it (docs/VM_FORMAT.md). `vslop -config vm.cfg` runs the current
   state. Opening a frozen disk directly (`-hda disk.img`) runs with the
   writes kept in memory, as for a VirtualBox disk with snapshots, and
-  `-compact` refuses it. A raw base image changed behind vslop's back
+  `-compact` refuses it. A frozen disk that lies outside its VM folder (a
+  disk imported in place), given to another VM or to `-hda`, is refused
+  at start - "DISK belongs to a snapshot of VM X: start that VM, or
+  restore or delete its snapshot" - when VM X is in the manager's library
+  (`vslop list`'s; `VSLOP_LIBRARY`); elsewhere vslop warns that the disk
+  is read-only. `-drive DISK,ro` still opens it read-only, on purpose.
+  A raw base image changed behind vslop's back
   (size or modification time differ from the snapshot's record) is
   refused, as is a missing image.
 - **VirtualBox.** On a `.vdi` base the chain is a normal VirtualBox

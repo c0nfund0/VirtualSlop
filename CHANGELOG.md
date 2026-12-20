@@ -20,6 +20,13 @@ moves those lines under a new version heading (docs/RELEASING.md).
   every `vslop -snapshot` refusal is printed (through `term_filter()`)
   instead of `die()`. Run on Linux; the Windows message box is gone by
   construction, never run on Windows.
+- `-hda` (or a writable `-drive`) on a disk that another VM's disk
+  snapshot froze (a disk imported in place, outside its VM folder) only
+  warned "READ-ONLY", and the guest then got write errors. vslop now
+  looks for the VM in the manager's library whose `snapshots.cfg` froze
+  it and refuses at start: "DISK belongs to a snapshot of VM X: start that
+  VM, or restore or delete its snapshot". `-drive DISK,ro` still works.
+  Run on KVM; never run on Windows.
 
 ## [0.3.0] - 2026-12-20
 

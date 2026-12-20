@@ -149,6 +149,12 @@ char *dsnap_near_image(const char *near_path, const uint8_t child[16], const uin
 /* path is an image of those snapshots that is not one of the current
  * state's: writing it would change what the snapshots hold. */
 int dsnap_near_frozen(const char *path);
+/* The same for the snapshots.cfg of the VM folder `folder` (a full path):
+ * path (a full path) is one of its images that no disk's current state
+ * uses - a base or snapshot image frozen by a snapshot of that VM.
+ * Read only; a missing or damaged list is "no". For -hda/-drive on another
+ * VM's frozen disk (bios_disk.h disk_snap_owner, ctl/vmlib.h). */
+int dsnap_frozen_in(const char *folder, const char *path);
 
 /* -config (src/core/options.c, after cfg_expand_argv()): when the VM
  * folder has snapshots.cfg, each writable disk in argv that it lists

@@ -597,10 +597,9 @@ char *dsnap_near_image(const char *near_path, const uint8_t child[16], const uin
     free(folder);
     return r;
 }
-int dsnap_near_frozen(const char *path)
+/* path is an image of t (in folder) that no disk's current state uses */
+static int ds_tree_frozen(const DsTree *t, const char *folder, const char *path)
 {
-    char *folder = NULL;
-    const DsTree *t = ds_near_tree(path, &folder);
     int frozen = 0;
     for (int i = 0; t && i < t->nimg && !frozen; i++) {
         int top = 0;
@@ -609,8 +608,19 @@ int dsnap_near_frozen(const char *path)
         frozen = p && dsnap_same_path(p, path);
         free(p);
     }
+    return frozen;
+}
+int dsnap_near_frozen(const char *path)
+{
+    char *folder = NULL;
+    const DsTree *t = ds_near_tree(path, &folder);
+    int frozen = ds_tree_frozen(t, folder, path);
     free(folder);
     return frozen;
+}
+int dsnap_frozen_in(const char *folder, const char *path)
+{
+    return ds_tree_frozen(ds_near_in(folder), folder, path);
 }
 
 /* ------------------------------------------------------------ -config */

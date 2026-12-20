@@ -3704,8 +3704,16 @@ static int vslop_main(int argc, char **argv)
     return 0;
 }
 
+/* bios_disk.h disk_snap_owner: a read-only disk frozen by a library VM's snapshots */
+static int win_disk_snap_owner(const char *path, char *vm, size_t vmn)
+{
+    VmlibHost vh = vlw_host(NULL);
+    return vmlib_disk_owner(&vh, path, dsnap_frozen_in, vm, vmn);
+}
+
 int main(int argc, char **argv)
 {
+    disk_snap_owner = win_disk_snap_owner;
     /* before anything else: neither starts a VM, so neither reaches the sandbox */
     if (argc == 1 && vlw_own_console()) return vlw_open_manager();   /* double-clicked: the manager */
     if (argc > 1 && argv[1][0] && argv[1][0] != '-') {   /* a command on the manager's VM library */

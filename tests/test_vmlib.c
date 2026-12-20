@@ -61,6 +61,15 @@ static int fake_ctl(const char *id, const char *cmd, char *reply, size_t replyn,
     return ctl_ret;
 }
 /* run a command, its stdout into out */
+/* frozen_in for vmlib_disk_owner(): Gamma Dir's snapshots froze .../outside.img */
+static int frozen_calls; static char frozen_path[PATH_MAX + 64];
+static int fake_frozen_in(const char *folder, const char *path)
+{
+    frozen_calls++;
+    snprintf(frozen_path, sizeof frozen_path, "%s", path);
+    size_t n = strlen(folder);
+    return n >= 10 && !strcmp(folder + n - 10, "/Gamma Dir") && strstr(path, "/outside.img") != NULL;
+}
 static int run(VmlibHost *h, char *out, size_t n, ...)
 {
     char *argv[16] = { "vslop" };
@@ -131,6 +140,18 @@ int main(void)
           !strcmp(v[3].folder, "Gamma Dir"), "order %s %s %s %s", v[0].folder, v[1].folder, v[2].folder, v[3].folder);
     CHECK(n == 7 && v[0].ok && !v[1].ok && strstr(v[1].err, "nonsense-key"), "ok flags; bad: %s", n == 7 ? v[1].err : "");
     free(v);
+
+    /* vmlib_disk_owner(): which library VM froze a disk; the path made full */
+    char owner[64] = "";
+    CHECK(vmlib_disk_owner(&h, "outside.img", fake_frozen_in, owner, sizeof owner) && !strcmp(owner, "Ünicode \"q\"") &&
+          frozen_path[0] == '/', "disk owner: \"%s\", asked about %s", owner, frozen_path);
+    frozen_calls = 0;
+    CHECK(!vmlib_disk_owner(&h, "/elsewhere/other.img", fake_frozen_in, owner, sizeof owner) && frozen_calls == 7,
+          "a disk no VM froze: every VM asked (%d), none found", frozen_calls);
+    setenv("VSLOP_LIBRARY", "/nonexistent/lib", 1);
+    frozen_calls = 0;
+    CHECK(!vmlib_disk_owner(&h, "outside.img", fake_frozen_in, owner, sizeof owner) && !frozen_calls, "no library: no owner");
+    setenv("VSLOP_LIBRARY", lib, 1);
 
     /* name matching */
     VlVm one;
@@ -276,6 +297,6 @@ int main(void)
     char rm[PATH_MAX + 16];
     snprintf(rm, sizeof rm, "rm -rf '%s'", root);
     if (system(rm)) {}
-    printf("%s: %d checks%s\n", fails ? "FAIL" : "PASS", checks, fails ? "" : ": library, names, start's command line = the manager's, list, show, errors");
+    printf("%s: %d checks%s\n", fails ? "FAIL" : "PASS", checks, fails ? "" : ": library, names, start's command line = the manager's, list, show, errors, a frozen disk's VM");
     return fails ? 1 : 0;
 }

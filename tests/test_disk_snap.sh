@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# covers: src/disk/disk_snap.* src/disk/disk_snap_ops.c src/disk/vdi_diff.* src/disk/disk_vdi.* src/core/vslop_config.*
+# covers: src/disk/disk_snap.* src/bios/bios_disk.c src/disk/disk_snap_ops.c src/disk/vdi_diff.* src/disk/disk_vdi.* src/core/vslop_config.*
 # Disk snapshots of a powered-off VM (vslop -snapshot; src/disk/disk_snap*.c,
 # vdi_diff.c), no hypervisor: tests/test_disk_snap.c runs the same code as
 # vslop on real files.
@@ -214,7 +214,25 @@ printf 'format = 2\nname = t\ndisk = %s,bus=ahci\n' "$(pwd)/out/base.img" >ip/vm
 q $T snap ip take S1
 cp ip/m0 ip/m1; q $T write ip ip/m1 31; q $T read ip ip/m1
 q $T snap ip take S2; q $T snap ip restore S1; q $T read ip ip/m0
-q $T snap ip delete S2; q $T snap ip delete S1; q $T read ip ip/m0
+q $T snap ip delete S2
+# that frozen base given to another VM (-hda): refused at start, naming the
+# VM whose snapshot froze it (the library: VSLOP_LIBRARY), not opened for
+# the guest to get write errors; read-only (-drive FILE,ro) it still works
+if [ -x ../vslop ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+    : >log; rc=0
+    VSLOP_LIBRARY=$(pwd) timeout 30 ../vslop -hda out/base.img -fda ../../tests/bootdemo.img -boot a -m 16 -timeout 10 \
+        </dev/null >>log 2>&1 || rc=$?
+    [ $rc != 0 ] && grep -q 'out/base.img belongs to a snapshot of VM "t"' log || { cat log; fail "-hda on another VM's frozen base: exit $rc"; }
+    : >log
+    VSLOP_LIBRARY=$(pwd) timeout 30 ../vslop -drive out/base.img,ro -fda ../../tests/bootdemo.img -boot a -m 16 \
+        -keys 'hi\e' -expect 'vslop test OK' -timeout 20 </dev/null >>log 2>&1 || { cat log; fail "-drive FILE,ro on a frozen base"; }
+    : >log; rc=0   # outside the library: the warning (with its hint), as before
+    VSLOP_LIBRARY=$(pwd)/out timeout 30 ../vslop -hda out/base.img -fda ../../tests/bootdemo.img -boot a -m 16 \
+        -keys 'hi\e' -expect 'vslop test OK' -timeout 20 </dev/null >>log 2>&1 || rc=$?
+    grep -q "READ-ONLY" log && grep -q "start the VM it belongs to" log || { cat log; fail "the read-only warning's hint"; }
+    frozen_checked=", another VM's frozen base refused at start"
+fi
+q $T snap ip delete S1; q $T read ip ip/m0
 [ ! -f ip/snapshots.cfg ] || fail "in place: snapshots left"
 
 # ---------------------------------------------------------------- 5
@@ -339,4 +357,4 @@ for kind in raw vdi; do
 done
 
 cd ..; rm -rf disk-snap-test
-echo "PASS: disk snapshots: live snapshots (take, restore, refusals, $lcrash crash points), live push and switch on a running disk ($live), raw and VDI bases (take, restore, -keep, delete with merges; qemu-img checks the merged VDI), $crashes crash points each repaired, frozen bases kept unwritten, changed/missing images and a running VM refused, damaged snapshots.cfg refused, a VM folder that names files outside it refused (AUD-02/03), a disk outside named by vm.cfg works"
+echo "PASS: disk snapshots: live snapshots (take, restore, refusals, $lcrash crash points), live push and switch on a running disk ($live), raw and VDI bases (take, restore, -keep, delete with merges; qemu-img checks the merged VDI), $crashes crash points each repaired, frozen bases kept unwritten, changed/missing images and a running VM refused, damaged snapshots.cfg refused, a VM folder that names files outside it refused (AUD-02/03), a disk outside named by vm.cfg works${frozen_checked:-}"
