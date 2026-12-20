@@ -4782,6 +4782,7 @@ static int selftest(const wchar_t *libarg)
             NewVm nvd;
             HWND nd2 = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_NEW), mw, new_proc, (LPARAM)&nvd);
             ST(nd2 != NULL, "new VM dialog for the move choice");
+            if (nd2) ShowWindow(nd2, SW_SHOW);   /* CreateDialogParam leaves it hidden without WS_VISIBLE; children report not visible then */
             if (nd2) {
                 wchar_t wv[WPATH];
                 CheckRadioButton(nd2, IDC_DISK_NEW, IDC_DISK_NONE, IDC_DISK_OLD);
@@ -4794,6 +4795,14 @@ static int selftest(const wchar_t *libarg)
                 join_w(wv, ext, L"ext2b.img"); write_file_w(wv, "Y", 1);
                 SetDlgItemTextW(nd2, IDC_DISK_PATH, wv);
                 SendMessageW(nd2, WM_COMMAND, MAKEWPARAM(IDC_DISK_PATH, EN_CHANGE), 0);
+                {
+                    char dbg[MGR_PATH], dbg2[MGR_PATH];
+                    get_text8(nd2, IDC_DISK_PATH, dbg, sizeof dbg);
+                    w2u(wv, dbg2, sizeof dbg2);
+                    ST(!strcmp(dbg, dbg2), "path read back after EN_CHANGE: [%s] vs [%s]", dbg, dbg2);
+                    ST(IsDlgButtonChecked(nd2, IDC_DISK_OLD) == BST_CHECKED, "OLD radio checked in the dialog");
+                    ST(GetDlgItem(nd2, IDC_DISK_MOVE) != NULL, "the move radio exists in the template");
+                }
                 ST(IsWindowVisible(GetDlgItem(nd2, IDC_DISK_MOVE)), "a real disk on the library's drive: Move shown");
                 get_text8(nd2, IDC_DISK_MOVE_WHY, w8, sizeof w8);
                 ST(IsWindowEnabled(GetDlgItem(nd2, IDC_DISK_MOVE)), "a real disk on the library's drive: Move enabled (why: %s)", w8);
@@ -4815,7 +4824,7 @@ static int selftest(const wchar_t *libarg)
                 ST(nvd.disk == 1 && nvd.disk_move == 0, "IDOK: disk_move = 0 when Move is unavailable (disk=%d move=%d)", nvd.disk, nvd.disk_move);
                 DestroyWindow(nd2);
                 HWND nd3 = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_NEW), mw, new_proc, (LPARAM)&nvd);
-                if (nd3) {
+                if (nd3) { ShowWindow(nd3, SW_SHOW);
                     join_w(wv, ext, L"ext2b.img");
                     SetDlgItemTextW(nd3, IDC_DISK_PATH, wv);
                     CheckRadioButton(nd3, IDC_DISK_NEW, IDC_DISK_NONE, IDC_DISK_OLD);
