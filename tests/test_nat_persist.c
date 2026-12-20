@@ -86,6 +86,7 @@ static uint64_t tp_host_off;
 int host_net_init(void) { return 1; }
 intptr_t host_tcp_connect(uint32_t ip, uint16_t port) { (void)ip; (void)port; return 5; }
 intptr_t host_udp_open(void) { return -1; }
+#include "stub_host_net6.h"   /* IPv6 sockets: none */
 int host_sock_send(intptr_t s, const void *p, int n) { (void)s; (void)p; return n; }
 int host_sock_recv(intptr_t s, void *p, int n)
 {

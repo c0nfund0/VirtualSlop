@@ -280,6 +280,26 @@ int host_addr_is_local(uint32_t ip)
     return r;
 }
 
+/* IPv6 (base.h): the routing table's answer through a connected UDP
+ * socket (nothing is sent), as host_posix.c asks it. */
+int host_addr6_check(const uint8_t ip[16])
+{
+    SOCKET s = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) return -1;
+    struct sockaddr_in6 a, me;
+    int ml = sizeof me, r;
+    memset(&a, 0, sizeof a);
+    a.sin6_family = AF_INET6; memcpy(&a.sin6_addr, ip, 16); a.sin6_port = htons(9);
+    if (connect(s, (struct sockaddr *)&a, sizeof a) != 0) {
+        int e = WSAGetLastError();
+        r = e == WSAENETUNREACH || e == WSAEHOSTUNREACH || e == WSAEADDRNOTAVAIL ? NH6_NOROUTE : -1;
+    } else if (getsockname(s, (struct sockaddr *)&me, &ml) != 0 || me.sin6_family != AF_INET6) r = -1;
+    else if (!memcmp(&me.sin6_addr, ip, 16)) r = NH6_LOCAL;
+    else r = !memcmp(&me.sin6_addr, ip, 8) ? NH6_LAN : 0;
+    closesocket(s);
+    return r;
+}
+
 /* The -tpm state file (review D24): SYSTEM, Administrators, this user and
  * -attach-owner only (win_acl.h). 1 = done. */
 int host_file_private(const char *path)

@@ -150,6 +150,7 @@ static int fz_nsock;
 int host_net_init(void) { return 1; }
 intptr_t host_tcp_connect(uint32_t ip, uint16_t port) { (void)ip; (void)port; return 100 + (fz_nsock++ & 0xFFFF); }
 intptr_t host_udp_open(void) { return 100 + (fz_nsock++ & 0xFFFF); }
+#include "../stub_host_net6.h"   /* IPv6 sockets: none */
 static int fz_send_mode;           /* 0 all, 1 part, 2 would block, 3 error */
 static uint32_t fz_send_sum;       /* the bytes the last send() saw */
 static uint32_t fz_frame_n;        /* the last frame's length (fz_frame, below) */
@@ -214,6 +215,7 @@ int host_ping_recv(uint32_t *ip, uint8_t *icmp, int max)
 }
 int host_ping_busy(void) { return 0; }
 int host_addr_is_local(uint32_t ip) { (void)ip; return 0; }
+int host_addr6_check(const uint8_t ip[16]) { (void)ip; return NH6_NOROUTE; }
 int host_random(void *p, size_t n) { memset(p, 0x5A, n); return 1; }
 /* The NAT's sender thread: NET pretends one started and plays its part
  * itself (fz_job_*); E1000E has none, so sends run on the "vCPU". */

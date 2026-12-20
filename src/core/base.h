@@ -173,6 +173,13 @@ void     host_sock_close(intptr_t s);
 /* want[i]/got[i]: 1 readable (or closed), 2 writable (connected), 4 error. Never waits. */
 int      host_sock_poll(const intptr_t *s, const uint8_t *want, uint8_t *got, int n);
 uint32_t host_dns_server(void);                            /* the host's resolver, 0 = none */
+/* The same over IPv6 (net_ip6.h): addresses 16 bytes in network order;
+ * the socket calls above (send, recv, poll, shutdown, close) take these
+ * sockets too. A host without IPv6 gives -1 from each. */
+intptr_t host_tcp_connect6(const uint8_t ip[16], uint16_t port);
+intptr_t host_udp_open6(void);
+int      host_sock_sendto6(intptr_t s, const void *p, int n, const uint8_t ip[16], uint16_t port);   /* -2 = no route */
+int      host_sock_recvfrom6(intptr_t s, void *p, int n, uint8_t ip[16], uint16_t *port);       /* -1 = none */
 /* ping from the host, no privileges needed: send an ICMP echo request (whole
  * ICMP message, guest's identifier and sequence; <0 = this host cannot);
  * collect a reply (ICMP message with the guest's identifier restored, length,
@@ -187,6 +194,14 @@ uint32_t host_fd_limit(void);
 /* -net user,nohost: 1 = ip (host byte order) is one of the host's own
  * addresses, 0 = not, -1 = cannot tell. host_posix.h / host_win.h. */
 int      host_addr_is_local(uint32_t ip);
+/* IPv6 (net_nohost.h): what this host knows of ip, asked of its routing
+ * table with a connected UDP socket (nothing is sent): NH6_LOCAL one of
+ * its own addresses, NH6_LAN on one of its networks (the same /64 as the
+ * address it would send from), NH6_NOROUTE no route; -1 = cannot tell. */
+#define NH6_LOCAL   1
+#define NH6_LAN     2
+#define NH6_NOROUTE 4
+int      host_addr6_check(const uint8_t ip[16]);
 /* The NAT's sender thread (net_user.h): host_thread() starts a thread
  * (1 = started; the same function control.h uses). An event wakes it: set
  * from any thread, it stays set until a wait returns because of it. */

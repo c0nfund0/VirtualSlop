@@ -482,6 +482,57 @@ int host_sock_recvfrom(intptr_t s, void *p, int n, uint32_t *ip, uint16_t *port)
     *ip = ntohl(a.sin_addr.s_addr); *port = ntohs(a.sin_port);
     return k;
 }
+/* IPv6 (net_ip6.h): the same with AF_INET6 sockets carrying IPv6 only. */
+static struct sockaddr_in6 sin6_of(const uint8_t ip[16], uint16_t port)
+{
+    struct sockaddr_in6 a;
+    memset(&a, 0, sizeof a);
+    a.sin6_family = AF_INET6; memcpy(&a.sin6_addr, ip, 16); a.sin6_port = htons(port);
+    return a;
+}
+static intptr_t sock6_nb(int type, int proto)
+{
+    SOCKET s = socket(AF_INET6, type, proto);
+    DWORD one = 1;
+    if (s != INVALID_SOCKET && setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&one, sizeof one) != 0) { closesocket(s); return -1; }
+    return sock_nb(s);
+}
+intptr_t host_tcp_connect6(const uint8_t ip[16], uint16_t port)
+{
+    intptr_t s = sock6_nb(SOCK_STREAM, IPPROTO_TCP);
+    if (s == -1) return -1;
+    BOOL nd = TRUE;
+    setsockopt((SOCKET)s, IPPROTO_TCP, TCP_NODELAY, (const char *)&nd, sizeof nd);
+    net_watch((SOCKET)s, FD_READ | FD_WRITE | FD_CONNECT | FD_CLOSE);
+    struct sockaddr_in6 a = sin6_of(ip, port);
+    if (connect((SOCKET)s, (struct sockaddr *)&a, sizeof a) != 0 && WSAGetLastError() != WSAEWOULDBLOCK) {
+        closesocket((SOCKET)s); return -1;
+    }
+    return s;
+}
+intptr_t host_udp_open6(void)
+{
+    intptr_t s = sock6_nb(SOCK_DGRAM, IPPROTO_UDP);
+    if (s != -1) net_watch((SOCKET)s, FD_READ);
+    return s;
+}
+int host_sock_sendto6(intptr_t s, const void *p, int n, const uint8_t ip[16], uint16_t port)
+{
+    struct sockaddr_in6 a = sin6_of(ip, port);
+    int k = sendto((SOCKET)s, (const char *)p, n, 0, (struct sockaddr *)&a, sizeof a);
+    if (k >= 0) return k;
+    int e = WSAGetLastError();
+    return e == WSAENETUNREACH || e == WSAEHOSTUNREACH ? -2 : -1;
+}
+int host_sock_recvfrom6(intptr_t s, void *p, int n, uint8_t ip[16], uint16_t *port)
+{
+    struct sockaddr_in6 a;
+    int al = sizeof a;
+    int k = recvfrom((SOCKET)s, (char *)p, n, 0, (struct sockaddr *)&a, &al);
+    if (k < 0 || a.sin6_family != AF_INET6) return -1;
+    memcpy(ip, &a.sin6_addr, 16); *port = ntohs(a.sin6_port);
+    return k;
+}
 /* Ping with the ICMP helper API (IcmpSendEcho2): no administrator rights.
  * Each request in flight has its own reply buffer and event; the reply's
  * data comes back without the ICMP header, which is rebuilt from the
