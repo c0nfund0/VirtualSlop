@@ -193,6 +193,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
 - tests/fuzz: the corpus file `tests/fuzz/corpus/dnshosts/nul` is renamed
   `nul-in-name` - `nul` is a reserved device name and a Windows checkout
   of the repository failed on it.
+- Build: `src/net/net_inet.c` no longer builds a member file's path with
+  snprintf into one member of the same struct while reading another
+  (gcc `-Werror=restrict` refused it); the path is built in a local
+  buffer and copied over after the length check.
 
 ## [0.3.0] - 2026-12-20
 

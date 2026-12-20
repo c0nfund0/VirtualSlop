@@ -190,12 +190,16 @@ static int inet_join(int c, char *err, size_t errn)
 static int inet_join_rest(InetCard *k, uint8_t key[32], char *err, size_t errn)
 {
     /* our file first, then the others' */
-    char idh[2 * INET_ID + 1], body[INET_FILE_MAX];
+    char idh[2 * INET_ID + 1], body[INET_FILE_MAX], path[sizeof k->file];
     inet_hex(idh, k->id, INET_ID);
-    int n = snprintf(k->file, sizeof k->file, "%s/%s.member", k->dir, idh);
+    /* into a local first: k->file and k->dir are both members of the one
+     * global ic[], and snprintf must not read and write it at once
+     * (-Wrestrict, an error in CI's newer gcc) */
+    int n = snprintf(path, sizeof path, "%s/%s.member", k->dir, idh);
     size_t bn = inet_member_format(body, sizeof body, k->port, key);
     memset(key, 0, 32);
     if (n < 0 || (size_t)n >= sizeof k->file || !bn) { k->file[0] = 0; snprintf(err, errn, "internal=%s: the folder's path is too long", k->name); return 0; }
+    memcpy(k->file, path, (size_t)n + 1);   /* fits: n < sizeof k->file */
     if (!host_save_file(k->file, body, bn) || !inet_host->private_file(k->file)) {
         inet_host->remove(k->file);
         k->file[0] = 0;
