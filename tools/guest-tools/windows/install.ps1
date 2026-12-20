@@ -464,11 +464,20 @@ if (-not $NoAgent) {
             $svcRunning = ($svc -and $svc.Status -eq 'Running' -and $svcSid)
             $sddl = if ($svcRunning) { "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;$svcSid)" }
                     else { 'D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GWGR;;;IU)' }   # as Windows stores it (GRGW comes back GWGR)
+            # SDDL compare with Windows' normalisation (GRGW is stored GWGR)
+            function Norm-Sddl($s) { return ($s -replace 'GWGR', 'GRGW').ToUpperInvariant() }
             foreach ($p in $ports) {
-                $had = $null
-                try { $had = (Get-PnpDeviceProperty -InstanceId $p.InstanceId -KeyName 'DEVPKEY_Device_SecuritySDS' -ErrorAction Stop).Data } catch { }
-                if ($had -eq $sddl) { continue }
+                # read the current ACL via setupapi (authoritative); if it cannot
+                # be read, fail closed: leave this port exactly as it is
+                $had = [VslopDevSec]::GetSddl($p.InstanceId)
+                if ($null -eq $had) {
+                    if ($svcRunning) { Say "cannot read the current port ACL of $($p.InstanceId): leaving it unchanged (standalone mode for this port)"; $script:failed++ }
+                    continue
+                }
+                if ((Norm-Sddl $had) -eq (Norm-Sddl $sddl)) { continue }
                 if ($svcRunning) {
+                    # marker-owned transaction: record the previous SDDL verbatim
+                    # BEFORE changing it; a crash mid-way resumes from the record
                     $aclSub = "$toolsKey\PortAcl"
                     if (-not (Test-Path $aclSub)) {
                         New-Item -Path $aclSub -Force | Out-Null
@@ -476,14 +485,22 @@ if (-not $NoAgent) {
                         New-ItemProperty -Path $toolsKey -Name 'PortAclBy' -Value '0.5-service' -Force | Out-Null
                     }
                     if (-not (Get-ItemProperty -Path $aclSub -Name $p.InstanceId -ErrorAction SilentlyContinue)) {
-                        New-ItemProperty -Path $aclSub -Name $p.InstanceId -Value ([string]$had) -Force | Out-Null
+                        New-ItemProperty -Path $aclSub -Name $p.InstanceId -Value $had -Force | Out-Null
                     }
                 }
                 $r = [VslopDevSec]::SetSddl($p.InstanceId, $sddl)
-                if ($r) { Say "could not set the agent port ACL (error $r)"; $script:failed++ }
-                elseif ($p.Present) { $script:portRestart = $true }
+                if ($r) { Say "could not set the agent port ACL of $($p.InstanceId) (error $r)"; $script:failed++; continue }
+                # verify the read-back; on mismatch restore the recorded SDDL and fail closed
+                $back = [VslopDevSec]::GetSddl($p.InstanceId)
+                if ($null -eq $back -or (Norm-Sddl $back) -ne (Norm-Sddl $sddl)) {
+                    Say "the new port ACL of $($p.InstanceId) did not verify: restoring the previous one"
+                    [VslopDevSec]::SetSddl($p.InstanceId, $had) | Out-Null
+                    $script:failed++
+                    continue
+                }
+                if ($p.Present) { $script:portRestart = $true }
             }
-            if ($svcRunning) { Say 'agent port given to the vslop-agent-svc service account (previous SDDL recorded for rollback)' }
+            if ($svcRunning) { Say 'agent port given to the vslop-agent-svc service account (previous SDDL recorded per device for rollback; verified read-back)' }
             else { Say 'agent port opened to the desktop user (standalone mode; no service running)' }
         }
 

@@ -295,23 +295,34 @@ interactive agent over the local named pipe `\\.\pipe\vslop-agent`.
   desktop user's clock grant (above) stays for standalone mode.
 - **Local pipe access**: the service creates the pipe with a DACL
   granting `GA` only to the service SID and the active console session's
-  user SID - never the interactive-users group, and clients get no
-  `FILE_CREATE_PIPE_INSTANCE`. The client's identity is checked on
-  connect: its image must be `Program Files\vslop-tools\agent\...` or
-  the tools disc's `<drive>:\agent\vslop-agent.exe`, and
-  `ProcessIdToSessionId` of the client must equal the active console
-  session (remote sessions refused via `WTSClientProtocolType`). On a
-  logon-session change the pipe is recreated with the new user's DACL;
-  the old client then fails the check.
+  **logon SID** (`S-1-5-5-<LUID>` from `WTSLogonId` - bound to this logon
+  session, so the same account in a second session is refused), never the
+  interactive-users group, and clients get no `FILE_CREATE_PIPE_INSTANCE`.
+  The client's identity is checked on connect: its image must be
+  `Program Files\vslop-tools\agent\...` or the tools disc's
+  `<drive>:\agent\vslop-agent.exe`, and `ProcessIdToSessionId` of the
+  client must equal the active console session (remote sessions refused
+  via `WTSClientProtocolType`). The client also verifies the **server**:
+  the SCM's own record (`QueryServiceStatusEx`: `vslop-agent-svc` RUNNING
+  with the pipe server's exact PID) plus that PID's image in session 0 -
+  an image path alone does not identify the running service, and no shared
+  secret is used. On a logon-session change the pipe is recreated with the
+  new logon SID; the old client then fails the check. If the WTS lookup
+  fails or there is no console session, the pipe is restricted to the
+  service only (fail closed) and any connected client is dropped; clock
+  and shutdown keep working. A locked console still has an active console
+  session, so nothing changes there.
 - **No privileged dispatch over the pipe**: only the allow-listed frame
   types (HELLO, CLIP_TEXT, FILE_*) cross it; anything else - including a
   forged INFO/POWER/TIME_SET - is dropped and logged, never dispatched.
   Relay is capped at 16 MiB per direction; overflow drops and counts.
-- **Port ACL transaction**: while the service runs, the vioserial port's
-  device SDDL grants the service SID instead of `IU`; `install.ps1`
-  records the previous SDDL per device under
-  `HKLM\SOFTWARE\vslop-tools\PortAcl` (marker `PortAclBy`) before
-  changing it - one owner at every intermediate version - and
+- **Port ACL transaction (fail closed)**: while the service runs, the
+  vioserial port's device SDDL grants the service SID instead of `IU`.
+  `install.ps1` reads the current SDDL via setupapi first - if it cannot
+  be read, the port is left unchanged; records it verbatim per device under
+  `HKLM\SOFTWARE\vslop-tools\PortAcl` (marker `PortAclBy`) before changing
+  it; applies the new SDDL; and verifies the read-back, restoring the
+  recorded SDDL on mismatch. One owner at every intermediate version;
   `-UninstallAgent` restores exactly the recorded SDDLs. A pipe protocol
   mismatch alone never reopens the port.
 - **Install/upgrade/rollback**: binaries and the Run entry first, the
