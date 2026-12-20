@@ -632,8 +632,10 @@ static void ui_details_paint(HDC dc, RECT rc)
             const char *n = k ? vm->nic[k - 1] : vm->net;
             char lab[32];
             snprintf(lab, sizeof lab, "Card %d", k + 1);
-            snprintf(line, sizeof line, "%s, NAT%s%s", strstr(n, "model=e1000e") ? "Intel e1000e" : "virtio-net",
-                     mgr_net_has(n, "host") ? ", reaches this PC" : "", mgr_net_has(n, "restrict=internet") ? ", internet only" : "");
+            int md = mgr_net_mode(n);
+            snprintf(line, sizeof line, "%s, NAT%s%s%s%s", strstr(n, "model=e1000e") ? "Intel e1000e" : "virtio-net",
+                     md == 3 ? ", isolated" : md == 2 ? ", this PC only" : mgr_net_has(n, "host") ? ", reaches this PC" : "",
+                     md == 1 ? ", internet only" : "", mgr_net_has_prefix(n, "capture=") ? ", captured" : "", "");
             ui_row(dc, &r, &y, lw, lab, line);
         }
     }
@@ -961,7 +963,7 @@ static INT_PTR CALLBACK ui_disk_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 }
 
 /* ---- the Network page */
-static char g_nic[MGR_NICS + 1][64];
+static char g_nic[MGR_NICS + 1][MGR_NET];
 static int g_nnic;
 static void ui_nics_show(HWND d)
 {
@@ -973,8 +975,8 @@ static void ui_nics_show(HWND d)
         snprintf(card, sizeof card, "%d", i + 1);
         snprintf(addr, sizeof addr, "10.0.%d.15", 2 + i);
         const char *cells[5] = { card, strstr(g_nic[i], "model=e1000e") ? "Intel e1000e" : "virtio-net", addr,
-                                 mgr_net_has(g_nic[i], "host") ? "can reach it" : "cannot reach it",
-                                 mgr_net_has(g_nic[i], "restrict=internet") ? "internet only" : "internet and LAN" };
+                                 mgr_net_mode(g_nic[i]) == 2 || (mgr_net_mode(g_nic[i]) != 3 && mgr_net_has(g_nic[i], "host")) ? "can reach it" : "cannot reach it",
+                                 mgr_net_mode_text(g_nic[i]) };
         ui_lv_row(lv, i, cells, 5);
     }
     if (keep >= g_nnic) keep = g_nnic - 1;
@@ -984,7 +986,14 @@ static void ui_nics_show(HWND d)
     EnableWindow(GetDlgItem(d, IDC_NIC_REMOVE), s >= 0);
     EnableWindow(GetDlgItem(d, IDC_NIC_ADD), g_nnic < MGR_NICS + 1);
 }
-typedef struct { char net[64]; int index; } UiNicEdit;
+typedef struct { char net[MGR_NET]; int index; } UiNicEdit;
+/* host only reaches this computer by definition, isolated never: the tick box follows */
+static void ui_nic_mode_changed(HWND d)
+{
+    int mode = (int)SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_GETCURSEL, 0, 0);
+    if (mode >= 2) CheckDlgButton(d, IDC_NIC_HOST, mode == 2 ? BST_CHECKED : BST_UNCHECKED);
+    EnableWindow(GetDlgItem(d, IDC_NIC_HOST), mode < 2);
+}
 static INT_PTR CALLBACK ui_nic_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 {
     static UiNicEdit *e;
@@ -999,22 +1008,30 @@ static INT_PTR CALLBACK ui_nic_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         SendDlgItemMessageW(d, IDC_NIC_MODEL, CB_ADDSTRING, 0, (LPARAM)L"Intel e1000e (Windows has the driver built in)");
         SendDlgItemMessageW(d, IDC_NIC_MODEL, CB_SETCURSEL, strstr(e->net, "model=e1000e") != NULL, 0);
         CheckDlgButton(d, IDC_NIC_HOST, mgr_net_has(e->net, "host") ? BST_CHECKED : BST_UNCHECKED);
-        CheckDlgButton(d, IDC_NIC_LAN, mgr_net_has(e->net, "restrict=internet") ? BST_CHECKED : BST_UNCHECKED);
+        SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_ADDSTRING, 0, (LPARAM)L"Internet and the local network");
+        SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_ADDSTRING, 0, (LPARAM)L"Internet only, not the local network");
+        SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_ADDSTRING, 0, (LPARAM)L"This computer only (no internet, no local network)");
+        SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_ADDSTRING, 0, (LPARAM)L"Isolated: no network at all (DHCP only)");
+        SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_SETCURSEL, (WPARAM)mgr_net_mode(e->net), 0);
+        ui_nic_mode_changed(d);
         return TRUE;
     }
     case WM_COMMAND:
+        if (LOWORD(w) == IDC_NIC_NETMODE && HIWORD(w) == CBN_SELCHANGE) { ui_nic_mode_changed(d); return TRUE; }
         if (LOWORD(w) == IDOK) {
-            char n[64] = "user";
+            char n[MGR_NET];
+            int mode = (int)SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_GETCURSEL, 0, 0);
+            snprintf(n, sizeof n, "%s", e->net[0] ? e->net : "user");   /* options this dialog does not show (capture=) kept */
             int e1k = SendDlgItemMessageW(d, IDC_NIC_MODEL, CB_GETCURSEL, 0, 0) == 1;
             for (int i = 0; i < g_nnic; i++)
                 if (i != e->index && e1k && strstr(g_nic[i], "model=e1000e")) {
                     ask(d, MB_OK | MB_ICONWARNING, "Card %d is an e1000e already: a VM can have one e1000e (any number of virtio-net cards).", i + 1);
                     return TRUE;
                 }
-            mgr_net_set(n, sizeof n, "host", IsDlgButtonChecked(d, IDC_NIC_HOST) == BST_CHECKED);
-            mgr_net_set(n, sizeof n, "restrict=internet", IsDlgButtonChecked(d, IDC_NIC_LAN) == BST_CHECKED);
-            if (e1k) mgr_net_set(n, sizeof n, "model=e1000e", 1);
-            else if (strstr(e->net, "model=virtio")) mgr_net_set(n, sizeof n, "model=virtio", 1);
+            mgr_net_set(n, sizeof n, "host", mode < 2 && IsDlgButtonChecked(d, IDC_NIC_HOST) == BST_CHECKED);
+            mgr_net_set_mode(n, sizeof n, mode < 0 ? 0 : mode);
+            mgr_net_set(n, sizeof n, "model=e1000e", e1k);
+            if (e1k) mgr_net_set(n, sizeof n, "model=virtio", 0);
             snprintf(e->net, sizeof e->net, "%s", n);
             EndDialog(d, IDOK);
             return TRUE;

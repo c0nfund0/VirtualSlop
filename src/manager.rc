@@ -265,7 +265,8 @@ BEGIN
     LTEXT           "&Model:", -1, 7, 9, 40, 8
     COMBOBOX        IDC_NIC_MODEL, 50, 7, 223, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     AUTOCHECKBOX    "Guest can &reach this computer (the gateway address is its 127.0.0.1)", IDC_NIC_HOST, 7, 28, 266, 10
-    AUTOCHECKBOX    "Block the local network (internet onl&y)", IDC_NIC_LAN, 7, 44, 266, 10
+    LTEXT           "&Network:", -1, 7, 46, 40, 8
+    COMBOBOX        IDC_NIC_NETMODE, 50, 44, 223, 70, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     DEFPUSHBUTTON   "OK", IDOK, 167, 75, 50, 14
     PUSHBUTTON      "Cancel", IDCANCEL, 223, 75, 50, 14
 END

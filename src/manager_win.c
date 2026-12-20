@@ -1448,7 +1448,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             static const int nw[] = { 26, 60, 58, 64, 70 };
             ui_lv_columns(d, IDC_NICS, nn, nw, 5);
             g_nnic = 0;
-            if (vm->net[0]) { snprintf(g_nic[g_nnic++], 64, "%s", vm->net); for (int i = 0; i < vm->nnic; i++) snprintf(g_nic[g_nnic++], 64, "%s", vm->nic[i]); }
+            if (vm->net[0]) { snprintf(g_nic[g_nnic++], MGR_NET, "%s", vm->net); for (int i = 0; i < vm->nnic; i++) snprintf(g_nic[g_nnic++], MGR_NET, "%s", vm->nic[i]); }
             static const wchar_t *const sn[] = { L"Name", L"Folder", L"Access", L"Owner (Linux)" };
             static const int sw[] = { 56, 150, 50, 50 };
             ui_lv_columns(d, IDC_SHARELIST, sn, sw, 4);
@@ -1640,7 +1640,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             snprintf(e.net, sizeof e.net, "%s", add ? "user" : g_nic[s]);
             e.index = s;
             if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_NIC), d, ui_nic_proc, (LPARAM)&e) != IDOK) return TRUE;
-            snprintf(g_nic[s], 64, "%s", e.net);
+            snprintf(g_nic[s], MGR_NET, "%s", e.net);
             if (add) g_nnic++;
             ui_nics_show(d);
             return TRUE;
@@ -3515,12 +3515,36 @@ static int selftest(const wchar_t *libarg)
             ST(nd2 != NULL, "network card dialog");
             if (nd2) {
                 SendDlgItemMessageW(nd2, IDC_NIC_MODEL, CB_SETCURSEL, 1, 0);
-                CheckDlgButton(nd2, IDC_NIC_LAN, BST_CHECKED);
+                SendDlgItemMessageW(nd2, IDC_NIC_NETMODE, CB_SETCURSEL, 1, 0);
                 join_w(p, lib, L"dialog-nic.bmp"); ST(save_bmp(nd2, p), "network card dialog picture");
                 SendMessageW(nd2, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
                 ST(mgr_net_has(ne.net, "model=e1000e") && mgr_net_has(ne.net, "restrict=internet") && !mgr_net_has(ne.net, "host"), "card dialog result: %s", ne.net);
                 DestroyWindow(nd2);
-                snprintf(g_nic[g_nnic++], 64, "%s", ne.net);
+            }
+            {   /* the network modes: host only ticks "reach this computer" and greys it; a capture= kept */
+                UiNicEdit n3;
+                snprintf(n3.net, sizeof n3.net, "user,nohost,restrict=internet,capture=C:\\cap\\a.pcap");
+                n3.index = 2;
+                HWND nd3 = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_NIC), sd, ui_nic_proc, (LPARAM)&n3);
+                ST(nd3 != NULL && SendDlgItemMessageW(nd3, IDC_NIC_NETMODE, CB_GETCURSEL, 0, 0) == 1, "the dialog shows internet only");
+                if (nd3) {
+                    SendDlgItemMessageW(nd3, IDC_NIC_NETMODE, CB_SETCURSEL, 2, 0);
+                    SendMessageW(nd3, WM_COMMAND, MAKEWPARAM(IDC_NIC_NETMODE, CBN_SELCHANGE), (LPARAM)GetDlgItem(nd3, IDC_NIC_NETMODE));
+                    ST(IsDlgButtonChecked(nd3, IDC_NIC_HOST) == BST_CHECKED && !IsWindowEnabled(GetDlgItem(nd3, IDC_NIC_HOST)), "host only: the tick box set and greyed");
+                    join_w(p, lib, L"dialog-nic-hostonly.bmp"); ST(save_bmp(nd3, p), "network card dialog picture (host only)");
+                    SendMessageW(nd3, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+                    ST(!strcmp(n3.net, "user,capture=C:\\cap\\a.pcap,restrict=hostonly"), "host only result: %s", n3.net);
+                    DestroyWindow(nd3);
+                }
+                nd3 = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_NIC), sd, ui_nic_proc, (LPARAM)&n3);
+                if (nd3) {
+                    SendDlgItemMessageW(nd3, IDC_NIC_NETMODE, CB_SETCURSEL, 3, 0);
+                    SendMessageW(nd3, WM_COMMAND, MAKEWPARAM(IDC_NIC_NETMODE, CBN_SELCHANGE), (LPARAM)GetDlgItem(nd3, IDC_NIC_NETMODE));
+                    SendMessageW(nd3, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+                    ST(!strcmp(n3.net, "user,capture=C:\\cap\\a.pcap,restrict=isolated"), "isolated result: %s", n3.net);
+                    DestroyWindow(nd3);
+                }
+                snprintf(g_nic[g_nnic++], MGR_NET, "%s", ne.net);
                 ui_nics_show(sd);
             }
             UiShareEdit se;

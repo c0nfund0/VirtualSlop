@@ -32,6 +32,7 @@
 #define MGR_NOTE      1024
 #define MGR_DISKS     8        /* "disk" lines (-drive), besides hda and cdrom */
 #define MGR_NICS      3        /* network cards after the first (-nic); 4 in all */
+#define MGR_NET       1200     /* a "net" line's value (",capture=PATH" fits) */
 
 typedef struct { char key[CFG_MAX_KEY + 1]; char val[MGR_PATH]; int has_val; } MgrOther;
 /* One "disk" line (vslop -drive FILE[,bus=..][,media=cdrom][,ro]) */
@@ -73,7 +74,7 @@ typedef struct {
     char hda[MGR_PATH];
     char cdrom[MGR_PATH];
     char boot[8];                 /* e.g. "dc"; empty: vslop's default */
-    char net[64];                 /* "user", "user,nohost"...; empty: no card */
+    char net[MGR_NET];            /* "user", "user,nohost"...; empty: no card */
     int usb;
     int nested;                   /* 1: "nested = on"; 0: vslop's default (off), also "nested = off" */
     char tpm[MGR_PATH];           /* empty: vslop's default (DISK.tpm with UEFI and a disk,
@@ -86,7 +87,7 @@ typedef struct {
     /* format 2 (docs/VM_FORMAT.md) */
     MgrDisk disk[MGR_DISKS];      /* more disks and CDs: "disk" lines */
     int ndisk;
-    char nic[MGR_NICS][64];       /* more network cards: the second, third... "net" line */
+    char nic[MGR_NICS][MGR_NET];  /* more network cards: the second, third... "net" line */
     int nnic;
     char vnc[MGR_PATH];           /* "vnc" value; empty: none */
     char desc[MGR_NOTE];          /* "note" (one line, shown in the details pane) */
@@ -126,9 +127,40 @@ static int mgr_net_has(const char *net, const char *opt)
         if (!strncmp(p + 1, opt, k) && (p[1 + k] == ',' || !p[1 + k])) return 1;
     return 0;
 }
+/* an ,OPT starting with prefix ("capture=") */
+static int mgr_net_has_prefix(const char *net, const char *prefix)
+{
+    for (const char *p = strchr(net, ','); p; p = strchr(p + 1, ','))
+        if (!strncmp(p + 1, prefix, strlen(prefix))) return 1;
+    return 0;
+}
+/* The card's network mode (-net user,restrict=...): 0 internet and LAN,
+ * 1 internet only, 2 this computer only, 3 isolated. */
+static const char *const mgr_net_modes[4] = { "", "restrict=internet", "restrict=hostonly", "restrict=isolated" };
+static int mgr_net_mode(const char *net)
+{
+    for (int i = 3; i > 0; i--) if (mgr_net_has(net, mgr_net_modes[i])) return i;
+    return 0;
+}
+static int mgr_net_set(char *net, size_t n, const char *opt, int on);
+/* Set the mode: the other restrict= values removed; host only drops a
+ * ,nohost (vslop refuses the two together). 0 = no room. */
+static int mgr_net_set_mode(char *net, size_t n, int mode)
+{
+    int ok = 1;
+    for (int i = 1; i < 4; i++) ok &= mgr_net_set(net, n, mgr_net_modes[i], 0);
+    if (mode == 2) ok &= mgr_net_set(net, n, "nohost", 0);
+    if (mode > 0 && mode < 4) ok &= mgr_net_set(net, n, mgr_net_modes[mode], 1);
+    return ok;
+}
+static const char *mgr_net_mode_text(const char *net)
+{
+    static const char *const t[4] = { "internet and LAN", "internet only", "this computer only", "isolated" };
+    return t[mgr_net_mode(net)];
+}
 static int mgr_net_set(char *net, size_t n, const char *opt, int on)
 {
-    char out[64];
+    char out[MGR_NET];
     const char *p = strchr(net, ',');
     size_t o = p ? (size_t)(p - net) : strlen(net), k = strlen(opt);
     if (!o || o >= sizeof out) return 0;
@@ -1580,7 +1612,7 @@ static void mgr_vbox_to_vm(const MgrVbox *b, const char *ovmf, MgrVm *vm)
     snprintf(vm->cdrom, sizeof vm->cdrom, "%s", b->cdrom);
     for (int i = 0; i < b->nic && i <= MGR_NICS; i++) {
         char *n = i ? vm->nic[vm->nnic++] : vm->net;
-        snprintf(n, 64, "user%s%s", strcmp(b->nic_model[i], "e1000e") ? "" : ",model=e1000e", "");
+        snprintf(n, MGR_NET, "user%s%s", strcmp(b->nic_model[i], "e1000e") ? "" : ",model=e1000e", "");
     }
     for (int i = 0; i < b->ndisk; i++) vm->disk[vm->ndisk++] = b->disk[i];
     for (int i = 0; i < b->nshare && vm->nshare < MGR_SHARES; i++)
