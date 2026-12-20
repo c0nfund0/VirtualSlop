@@ -9,7 +9,7 @@
  * One line a query, written once its answer is known:
  *   2026-12-20T12:34:56Z A example.com 93.184.216.34 resolver
  * time (host_time(): the guest clock's zone, local or UTC with "Z"),
- * type (A, AAAA, ... or TYPEn), the name, the answer (the A record's
+ * type (A, AAAA, ... or TYPEn), the name, the answer (the A or AAAA record's
  * address, NXDOMAIN, NODATA = the name exists but not with that type,
  * FORMERR, NOTIMP, SERVFAIL, REFUSED, RCODEn, no-reply when the
  * resolver did not answer within NDL_WAIT_NS, sent-on for a query only

@@ -15,7 +15,7 @@
 #include <string.h>
 #include "net/net_dns.h"   /* -Isrc; linked with src/net/net_dns.c */
 
-static int hook(const char *name, uint16_t qtype, uint32_t *ip)
+static int hook(const char *name, uint16_t qtype, NdnsAddr *ad)
 {
     size_t n = strlen(name);
     if (!n || n > 253) abort();
@@ -23,7 +23,8 @@ static int hook(const char *name, uint16_t qtype, uint32_t *ip)
         char c = name[i];
         if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.')) abort();
     }
-    *ip = 0x0A000263u;
+    ad->ip4 = 0x0A000263u; ad->has4 = (int)(n & 1);
+    memset(ad->ip6, 0xFD, 16); ad->has6 = (int)(n >> 1 & 1);
     return (int)((n + qtype) % 3);
 }
 
@@ -32,6 +33,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n)
 {
     if (n < 1) return 0;
     uint32_t room = NDNS_ANSWER_MIN + (uint32_t)(d[0] >> 1) * 8u;
+    NdnsQuery pq0;
     net_dns_entry = d[0] & 1 ? hook : NULL;
     d++; n--;
     if (n > sizeof q) n = sizeof q;
@@ -42,8 +44,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n)
     if (k > room || (k && k < 12)) abort();
     if (k && memcmp(a, q, 2)) abort();
     free(a);
-    uint16_t id; unsigned rc; uint32_t ip; int has;
-    if (net_dns_reply(q, (uint32_t)n, &id, &rc, &ip, &has) && (rc > 15 || (has != 0 && has != 1))) abort();
+    uint16_t id; unsigned rc; NdnsAddr ad;
+    if (net_dns_reply(q, (uint32_t)n, &id, &rc, &ad) && (rc > 15 || (ad.has4 != 0 && ad.has4 != 1) || (ad.has6 != 0 && ad.has6 != 1))) abort();
+    char t[48], t6[46];
+    if (ad.has6) { net_dns_ip6_text(ad.ip6, t6); if (strlen(t6) > 39) abort(); }
+    if (net_dns_parse(q, (uint32_t)n, &pq0)) { net_dns_answer_text(&pq0, d[-1] >> 1 & 3, &ad, t); if (strlen(t) > 39) abort(); }
     NdnsQuery pq;
     if (net_dns_parse(q, (uint32_t)n, &pq) && pq.ok) {
         if (pq.len > 253 || pq.end > n) abort();

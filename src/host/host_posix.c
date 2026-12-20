@@ -314,6 +314,26 @@ int host_addr_is_local(uint32_t ip)
     return r;
 }
 
+/* IPv6 (base.h): the same question of the routing table, and whether
+ * the source the host would use shares ip's /64 (its LAN). */
+int host_addr6_check(const uint8_t ip[16])
+{
+    int s = socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (s < 0) return -1;
+    struct sockaddr_in6 a, me;
+    socklen_t ml = sizeof me;
+    memset(&a, 0, sizeof a);
+    a.sin6_family = AF_INET6; memcpy(&a.sin6_addr, ip, 16); a.sin6_port = htons(9);   /* nothing is sent */
+    int r;
+    if (connect(s, (struct sockaddr *)&a, sizeof a) != 0)
+        r = errno == ENETUNREACH || errno == EHOSTUNREACH || errno == EADDRNOTAVAIL ? NH6_NOROUTE : -1;
+    else if (getsockname(s, (struct sockaddr *)&me, &ml) != 0 || me.sin6_family != AF_INET6) r = -1;
+    else if (!memcmp(&me.sin6_addr, ip, 16)) r = NH6_LOCAL;
+    else r = !memcmp(&me.sin6_addr, ip, 8) ? NH6_LAN : 0;
+    close(s);
+    return r;
+}
+
 /* The -tpm state file (review D24): read and write for this user only, as
  * host_save_file() creates every file it writes. 1 = done. */
 int host_file_private(const char *path)

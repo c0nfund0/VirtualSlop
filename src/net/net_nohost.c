@@ -52,3 +52,54 @@ int nu_net_blocks(uint32_t dst)
     if (g_net_restrict == NET_RESTRICT_INTERNET && nu_private_addr(dst)) return 1;
     return nu_nohost_blocks(dst);
 }
+
+/* ------------------------------------------------ IPv6 */
+#include "net/net_ip6.h"
+static struct { uint8_t ip[16]; int r; uint64_t t; } nh6_cache[NH6_CACHE];
+static unsigned nh6_next;
+static int nh6_check(const uint8_t a[16])
+{
+    uint64_t now = host_ns();
+    for (int i = 0; i < NH6_CACHE; i++)
+        if (nh6_cache[i].t && !memcmp(nh6_cache[i].ip, a, 16) && now - nh6_cache[i].t < NH_TTL_NS) return nh6_cache[i].r;
+    int r = host_addr6_check(a);
+    unsigned k = nh6_next++ % NH6_CACHE;
+    memcpy(nh6_cache[k].ip, a, 16); nh6_cache[k].r = r; nh6_cache[k].t = now ? now : 1;
+    return r;
+}
+/* the classes never reached (net_nohost.h) */
+static int nh6_never(const uint8_t a[16])
+{
+    static const uint8_t z[10];
+    if (a[0] == 0xFF) return 1;                                   /* multicast */
+    if (a[0] == 0xFE && (a[1] & 0x80)) return 1;                  /* fe80::/10, fec0::/10 */
+    if (!memcmp(a, z, 10) && ((!a[10] && !a[11]) || (a[10] == 0xFF && a[11] == 0xFF))) return 1;   /* ::/96 (:: and ::1 too), ::ffff:0:0/96 */
+    if (a[0] == 0x20 && a[1] == 0x02) return 1;                   /* 6to4 */
+    if (a[0] == 0x20 && a[1] == 0x01 && !a[2] && !a[3]) return 1;  /* Teredo */
+    return 0;
+}
+static int nh6_lan_prefix(const uint8_t a[16])
+{
+    static const uint8_t lu64[6] = { 0, 0x64, 0xFF, 0x9B, 0, 1 };   /* 64:ff9b:1::/48 */
+    return (a[0] & 0xFE) == 0xFC || !memcmp(a, lu64, 6);
+}
+int nu_private6(const uint8_t a[16])
+{
+    uint32_t v4;
+    if (nip6_nat64(a, &v4)) return nu_private_addr(v4);
+    return nh6_never(a) || nh6_lan_prefix(a);
+}
+int nu_net_blocks6(const uint8_t a[16])
+{
+    uint32_t v4;
+    if (g_net_restrict == NET_RESTRICT_ISOLATED || g_net_restrict == NET_RESTRICT_HOSTONLY) return 1;
+    if (nh6_never(a)) return 1;
+    if (nip6_nat64(a, &v4))   /* IPv4's rules for the address inside; never loopback, 0/8 or multicast through it */
+        return (v4 >> 24) == 127 || (v4 >> 24) == 0 || (v4 >> 28) >= 14 || nu_net_blocks(v4);
+    int internet = g_net_restrict == NET_RESTRICT_INTERNET;
+    if (internet && nh6_lan_prefix(a)) return 1;
+    if (!internet && !g_net_nohost) return 0;   /* the host and the LAN both allowed: nothing to ask */
+    int r = nh6_check(a);
+    if (r < 0) return 1;   /* cannot tell: refuse */
+    return (g_net_nohost && (r & NH6_LOCAL)) || (internet && (r & (NH6_LAN | NH6_LOCAL)));
+}

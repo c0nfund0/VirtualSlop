@@ -132,6 +132,47 @@ def frames():
     return dict(arp=arp, dhcp_d=dhcp_d, dhcp_r=dhcp_r, ping_gw=ping_gw, ping_out=ping_out, dns=dns, udp_out=udp_out, syn=syn)
 
 
+# IPv6 (src/net/net_ip6.c): card 0's prefix fd56:736c:6f70:2::/64
+G6 = bytes.fromhex("fd56736c6f7000025054fffe123456aa")
+LL6 = bytes.fromhex("fe80000000000000505400fffe123456")
+GW6 = bytes.fromhex("fd56736c6f7000020000000000000002")
+DNS6 = bytes.fromhex("fd56736c6f7000020000000000000003")
+R6 = bytes.fromhex("fe800000000000000000000000000002")
+FAR6 = bytes.fromhex("0064ff9b0000000000000000c0000207")   # NAT64 of 192.0.2.7
+
+
+def ip6(nh, src, dst, payload, hlim=64, ext=b""):
+    return struct.pack("!IHBB", 0x60000000, len(ext) + len(payload), nh, hlim) + src + dst + ext + payload
+
+
+def csum6(src, dst, nh, data):
+    return csum(src + dst + struct.pack("!IxxxB", len(data), nh) + data)
+
+
+def icmp6(src, dst, msg, hlim=64):
+    msg = msg[:2] + b"\0\0" + msg[4:]
+    msg = msg[:2] + struct.pack("!H", csum6(src, dst, 58, msg)) + msg[4:]
+    return eth(GW_MAC, 0x86DD, ip6(58, src, dst, msg, hlim))
+
+
+def frames6():
+    rs = icmp6(LL6, bytes.fromhex("ff020000000000000000000000000002"), bytes([133, 0, 0, 0, 0, 0, 0, 0]), 255)
+    ns = icmp6(G6, bytes.fromhex("ff0200000000000000000001ff000002"), bytes([135, 0, 0, 0, 0, 0, 0, 0]) + GW6, 255)
+    echo = icmp6(G6, GW6, bytes([128, 0, 0, 0, 0, 1, 0, 1]) + b"ping6" * 8)
+    t = struct.pack("!HHIIBBHHH", 40010, 80, 1000, 0, 6 << 4, 0x02, 65535, 0, 0) + bytes([2, 4, 5, 0xA0])
+    syn6 = eth(GW_MAC, 0x86DD, ip6(6, G6, FAR6, t))
+    syn6_gw = eth(GW_MAC, 0x86DD, ip6(6, G6, GW6, t))
+    u = struct.pack("!HHHH", 40011, 443, 8 + 5, 0) + b"hello"
+    udp6_out = eth(GW_MAC, 0x86DD, ip6(17, G6, FAR6, u))
+    q = b"\x12\x34\x01\x00\x00\x01\0\0\0\0\0\0\x07example\x03com\0\0\x1c\0\x01"
+    dns6 = eth(GW_MAC, 0x86DD, ip6(17, G6, DNS6, struct.pack("!HHHH", 40012, 53, 8 + len(q), 0) + q))
+    # hop-by-hop + destination options in front of UDP; a fragment header
+    ext = bytes([60, 0, 1, 4, 0, 0, 0, 0]) + bytes([17, 0, 1, 4, 0, 0, 0, 0])
+    udp6_ext = eth(GW_MAC, 0x86DD, ip6(0, G6, FAR6, u, ext=ext))
+    frag = eth(GW_MAC, 0x86DD, ip6(44, G6, FAR6, u, ext=bytes([17, 0, 0, 1, 0, 0, 0, 7])))
+    return dict(rs6=rs, ns6=ns, echo6=echo, syn6=syn6, syn6_gw=syn6_gw, udp6_out=udp6_out, dns6=dns6, udp6_ext=udp6_ext, frag6=frag)
+
+
 def iss_after(now_ns):
     return (1 * 1103515245 + 12345 + now_ns) & 0xFFFFFFFF
 
@@ -185,6 +226,22 @@ def seeds_net():
     p.extra(6, bytes([1]) + struct.pack("<H", 1000)).extra(5).extra(7, [20]).poll().extra(6, bytes([2, 0, 0]))
     p.tick(1000).poll().extra(5).extra(6, bytes([0, 0, 0])).tick(1000).poll()
     out["tcp_bulk"] = p
+    # IPv6: each frame alone, then a connection through NAT64's prefix
+    # (,host and every mode by extra 2's byte), a datagram answered
+    for k, v in frames6().items():
+        out[k] = P().extra(0, struct.pack("<H", len(f["arp"])) + f["arp"]).extra(0, struct.pack("<H", len(v)) + v).tick(1000).poll()
+    f6 = frames6()
+    p = P().extra(2, [0x0B]).extra(0, struct.pack("<H", len(f6["rs6"])) + f6["rs6"])
+    p.extra(0, struct.pack("<H", len(f6["syn6"])) + f6["syn6"]).tick(1000).poll()
+    t = struct.pack("!HHIIBBHHH", 40010, 80, 1001, iss + 1, 5 << 4, 0x18, 65535, 0, 0) + b"GET / HTTP/1.0\r\n\r\n"
+    d6 = eth(GW_MAC, 0x86DD, ip6(6, G6, FAR6, t))
+    p.extra(0, struct.pack("<H", len(d6)) + d6)
+    p.extra(1, bytes([0]) + struct.pack("<H", 8) + b"HTTP/1.0").tick(1000).poll()
+    p.extra(0, struct.pack("<H", len(f6["udp6_out"])) + f6["udp6_out"]).extra(3, le32(0xC0000207) + struct.pack("<H", 443))
+    p.extra(1, bytes([0]) + struct.pack("<H", 5) + b"reply").tick(1000).poll()
+    p.extra(2, [0x2B | 0x40]).extra(0, struct.pack("<H", len(f6["syn6_gw"])) + f6["syn6_gw"]).tick(1000).poll()
+    p.extra(2, [0x83]).extra(0, struct.pack("<H", len(f6["syn6"])) + f6["syn6"]).tick(1000).poll()
+    out["v6_session"] = p
     # a DNS answer coming back
     out["dns_reply"] = P().extra(0, struct.pack("<H", len(f["dns"])) + f["dns"]).extra(3, le32(0x08080808) + struct.pack("<H", 53)) \
         .extra(1, bytes([0]) + struct.pack("<H", 12) + b"\x12\x34\x81\x80\0\x01\0\x01\0\0\0\0").tick(1000).poll()

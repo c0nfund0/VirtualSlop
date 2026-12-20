@@ -99,6 +99,7 @@ int hv_map_ram(int id, void *host, uint64_t gpa, uint64_t size) { (void)id; (voi
 int host_net_init(void) { return 1; }
 intptr_t host_tcp_connect(uint32_t ip, uint16_t port) { (void)ip; (void)port; return -1; }
 intptr_t host_udp_open(void) { return -1; }
+#include "stub_host_net6.h"   /* IPv6 sockets: none */
 int host_sock_send(intptr_t s, const void *p, int n) { (void)s; (void)p; (void)n; return -1; }
 int host_sock_recv(intptr_t s, void *p, int n) { (void)s; (void)p; (void)n; return -1; }
 int host_sock_sendto(intptr_t s, const void *p, int n, uint32_t ip, uint16_t port) { (void)s; (void)p; (void)n; (void)ip; (void)port; return -1; }

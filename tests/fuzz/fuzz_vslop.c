@@ -191,6 +191,22 @@ int host_sock_recvfrom(intptr_t s, void *p, int n, uint32_t *ip, uint16_t *port)
     *ip = fz_from_ip; *port = fz_from_port;
     return fz_take(p, n);
 }
+/* IPv6 (net_ip6.h): the same fakes; replies from fz_from_ip inside NAT64's 64:ff9b::/96 */
+static int fz_route6;   /* host_addr6_check()'s answer, set with the other socket knobs */
+intptr_t host_tcp_connect6(const uint8_t ip[16], uint16_t port) { (void)ip; (void)port; return fz_route6 & 8 ? -2 : 100 + (fz_nsock++ & 0xFFFF); }
+intptr_t host_udp_open6(void) { return 100 + (fz_nsock++ & 0xFFFF); }
+int host_sock_sendto6(intptr_t s, const void *p, int n, const uint8_t ip[16], uint16_t port) { (void)s; (void)p; (void)ip; (void)port; return fz_route6 & 8 ? -2 : n; }
+int host_sock_recvfrom6(intptr_t s, void *p, int n, uint8_t ip[16], uint16_t *port)
+{
+    (void)s;
+    if (fz_hrx_at >= fz_hrx_n) return -1;
+    static const uint8_t wkp[12] = { 0, 0x64, 0xFF, 0x9B };
+    memcpy(ip, wkp, 12);
+    ip[12] = (uint8_t)(fz_from_ip >> 24); ip[13] = (uint8_t)(fz_from_ip >> 16); ip[14] = (uint8_t)(fz_from_ip >> 8); ip[15] = (uint8_t)fz_from_ip;
+    if ((fz_from_ip >> 24) == 127) { memset(ip, 0, 16); ip[15] = 1; }   /* ::1 */
+    *port = fz_from_port;
+    return fz_take(p, n);
+}
 void host_sock_shutdown(intptr_t s) { (void)s; }
 void host_sock_close(intptr_t s) { (void)s; }
 /* control.h / net/usbip.h (the USB/IP client, src/dev/usb_pass.c): no server here */
@@ -214,6 +230,7 @@ int host_ping_recv(uint32_t *ip, uint8_t *icmp, int max)
 }
 int host_ping_busy(void) { return 0; }
 int host_addr_is_local(uint32_t ip) { (void)ip; return 0; }
+int host_addr6_check(const uint8_t ip[16]) { (void)ip; return (fz_route6 & 7) == 7 ? -1 : fz_route6 & 7; }
 int host_random(void *p, size_t n) { memset(p, 0x5A, n); return 1; }
 /* The NAT's sender thread: NET pretends one started and plays its part
  * itself (fz_job_*); E1000E has none, so sends run on the "vCPU". */
@@ -457,6 +474,8 @@ static void fz_extra(In *in)
     case 2: {   /* which sockets have something; bits 3-4: -net user,host / restrict=internet */
         uint8_t b = u8(in);
         fz_poll_mask = b & 7; g_net_nohost = !(b & 8); g_net_restrict = (b >> 4) & 1;
+        if (b & 0x20) g_net_restrict = (b >> 6) & 3;   /* any restrict= mode */
+        fz_route6 = (b >> 6) | ((b & 0x20) ? 0 : 8 * ((b >> 7) & 1));   /* IPv6: what the host says of an address, no route */
         break; }
     case 3: fz_from_ip = u32(in); fz_from_port = u16(in); break;
     case 4: {   /* a frame from the backend to the card */

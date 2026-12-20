@@ -10,7 +10,7 @@ typedef struct {
     uint16_t qtype;
     uint8_t src, len;
     char name[254];
-    char ans[24];
+    char ans[48];
 } NdlEntry;
 typedef struct {
     int used;
@@ -176,17 +176,18 @@ void ndl_reply(uint16_t gport, const uint8_t *m, uint32_t n)
     if (!k->on) return;
     uint16_t id;
     unsigned rc;
-    uint32_t ip;
-    int has;
-    int readable = net_dns_reply(m, n, &id, &rc, &ip, &has);
+    NdnsAddr ad;
+    int readable = net_dns_reply(m, n, &id, &rc, &ad);
     if (n < 12) return;
     for (uint32_t i = 0; i < NDL_PENDING; i++) {
         NdlPend *p = &k->pend[i];
         if (!p->used || p->gport != gport || p->id != id) continue;
         static const char *const rcn[6] = { "NODATA", "FORMERR", "SERVFAIL", "NXDOMAIN", "NOTIMP", "REFUSED" };
-        char a[24];
+        char a[48];
         if (!readable) snprintf(a, sizeof a, "unreadable");
-        else if (has && !rc) snprintf(a, sizeof a, "%u.%u.%u.%u", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
+        else if (ad.has6 && !rc && p->qtype == 28) net_dns_ip6_text(ad.ip6, a);
+        else if (ad.has4 && !rc) snprintf(a, sizeof a, "%u.%u.%u.%u", ad.ip4 >> 24, (ad.ip4 >> 16) & 255, (ad.ip4 >> 8) & 255, ad.ip4 & 255);
+        else if (ad.has6 && !rc) net_dns_ip6_text(ad.ip6, a);
         else if (rc < 6) snprintf(a, sizeof a, "%s", rcn[rc]);
         else snprintf(a, sizeof a, "RCODE%u", rc);
         ndl_pend_done(k, p, a);

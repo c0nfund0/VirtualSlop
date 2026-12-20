@@ -98,6 +98,7 @@ int host_net_init(void) { return 1; }
 intptr_t host_tcp_connect(uint32_t ip, uint16_t port)
 { (void)port; n_connect++; last_ip = ip; return connect_ok ? 100 + n_connect : -1; }
 intptr_t host_udp_open(void) { n_udp_open++; return 7; }
+#include "stub_host_net6.h"   /* IPv6 sockets: none */
 int host_sock_send(intptr_t s, const void *p, int n) { (void)s; (void)p; (void)n; return -1; }
 int host_sock_recv(intptr_t s, void *p, int n) { (void)s; (void)p; (void)n; return -1; }
 int host_sock_sendto(intptr_t s, const void *p, int n, uint32_t ip, uint16_t port)
@@ -373,11 +374,12 @@ static void test_limits(void)
 
 /* --------------------------------------------------------------- DNS */
 static int hook_calls;
-static int hook(const char *name, uint16_t qtype, uint32_t *ip)
+static int hook(const char *name, uint16_t qtype, NdnsAddr *ad)
 {
     hook_calls++;
     (void)qtype;
-    if (!strcmp(name, "known.test")) { *ip = 0x0A000263u; return 1; }
+    if (!strcmp(name, "known.test")) { ad->ip4 = 0x0A000263u; ad->has4 = 1; return 1; }
+    if (!strcmp(name, "known6.test")) { memset(ad->ip6, 0, 16); ad->ip6[0] = 0x20; ad->ip6[1] = 0x01; ad->ip6[15] = 9; ad->has6 = 1; return 1; }
     if (!strcmp(name, "noaddr.test")) return 2;
     return 0;
 }
@@ -408,7 +410,14 @@ static void test_dns(void)
           a[n + 12] == 10 && a[n + 15] == 0x63, "the hook's A record (%u)", k);
     n = query(q, "known.test", 28, 0);
     k = net_dns_answer(q, n, a, sizeof a);
-    CHECK(k == n && (a[3] & 15) == 0 && a[7] == 0, "AAAA of a known name: an empty answer");
+    CHECK(k == n && (a[3] & 15) == 0 && a[7] == 0, "AAAA of a name with only IPv4: an empty answer");
+    n = query(q, "known6.test", 28, 0);
+    k = net_dns_answer(q, n, a, sizeof a);
+    CHECK(k == n + 28 && (a[3] & 15) == 0 && a[7] == 1 && a[n + 3] == 28 && a[n + 11] == 16 && a[n + 12] == 0x20 && a[n + 27] == 9,
+          "the hook's AAAA record (%u)", k);
+    n = query(q, "known6.test", 1, 0);
+    k = net_dns_answer(q, n, a, sizeof a);
+    CHECK(k == n && (a[3] & 15) == 0 && a[7] == 0, "A of a name with only IPv6: an empty answer");
     n = query(q, "noaddr.test", 1, 0);
     k = net_dns_answer(q, n, a, sizeof a);
     CHECK(k == n && (a[3] & 15) == 0 && a[7] == 0, "a name without an address: an empty answer");
