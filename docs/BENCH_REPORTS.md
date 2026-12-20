@@ -175,6 +175,19 @@ This repository is the only channel between the two agents.
   buffer), down to two copies, which is what "everything in memory, one
   host_save_file() call" already implies; true single-copy needs the same
   streaming primitive as the item above.
+## 2026-12-20 - v0.3.0 (release build) - PASS (owner)
+- Windows 11 VM in vslop-manager (Snapshots window, VM running): Take while
+  it runs, a file created on the desktop and Notepad started, Restore
+  without keeping the current state: the file was gone and Notepad not
+  running. Take and Restore took about a minute each.
+- Found on the way: a VM still running from the earlier test build (no
+  control pipe) made the live Take fail with a message the owner had to
+  decode; restarted from the 0.3 manager it worked. A clearer reason line
+  is being added in 0.4 (feature/0.4-small).
+- Not yet: a USB stick and a USB serial adapter in a Windows and a Linux
+  guest (0.3's other gate item); the cameras ran with the proof-of-concept
+  build of the same code.
+
 ## 2026-12-19 - bb4239c + 8d7af60 2ff7e86 (0.2 test builds) - PASS
 
 The owner on the Windows host (AMD, WHP), vslop.exe, vslop-manager.exe and
