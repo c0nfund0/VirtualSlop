@@ -135,6 +135,24 @@ Run on Linux/KVM:
   removed, the clone boots bootdemo; refused while running; Wine:
   vslop.exe clone, a share path made absolute). Not tested: the space
   refusal (no small drive here), large disks. **Never run on Windows.**
+- **Manager and VM window for the 0.4 operations (2026-12-20, branch
+  feature/0.4-vmops).** `src/manager_vmops_win.h`: the VM list's
+  right-click menu, Save state (`vslop stop DIR --save` in a worker
+  thread), Clone... (`vslop clone`, output read line by line for the
+  progress bar; Cancel terminates it and deletes the `.NAME.clone`
+  folder's plain files), Settings > Storage > Size... (`vslop -resize`),
+  `saved` in the list (`mgr_snap_saved()`), a question before Settings of
+  a saved VM. `vslop.exe`: Machine > Save state and power off, the close
+  dialog's fourth choice (`CloseOps.can_save/savestate`). Tests:
+  `tests/test_manager.sh` (`--selftest` under Wine: saved listed, the
+  clone dialog clones through the real vslop.exe, Size... 2 MB -> 1 GB,
+  Size... under a snapshot refused, Save state without a control pipe
+  refused and the VM shown running again; picture
+  `dialog-clone.png`), `tests/test_close.sh` (the fourth choice in both
+  dialogs, absent when it cannot run), `tests/test_vmwin.sh` (the menu
+  item). Not tested: the right-click menu itself (TrackPopupMenu), a
+  Cancel during a real copy, Save state through a real VM's pipe from the
+  manager. **Never run on Windows.**
 - **Save state (0.4, 2026-12-20, branch feature/0.4-vmops).** Control
   port `savestate` (`ctl_savestate()` in `src/ctl/control.c`: pause, live
   take of "Saved state", power off), `vslop stop NAME --save`, `vslop

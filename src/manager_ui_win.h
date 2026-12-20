@@ -719,7 +719,7 @@ static const struct { int id, page; } ui_page_of[] = {
     { IDC_BOOT, PG_SYSTEM }, { IDC_KBD, PG_SYSTEM }, { IDC_UUID, PG_SYSTEM }, { IDC_UUID_NEW, PG_SYSTEM }, { IDC_NESTED, PG_SYSTEM }, { IDC_MEMPAGES, PG_SYSTEM }, { IDC_MEMPAGES_HELP, PG_SYSTEM }, { IDC_RTC_LOCAL, PG_SYSTEM },
     { IDC_VGA, PG_DISPLAY }, { IDC_USB, PG_DISPLAY }, { IDC_VINPUT, PG_DISPLAY },
     { IDC_DISKS, PG_STORAGE }, { IDC_DISK_ADD, PG_STORAGE }, { IDC_DISK_CREATE, PG_STORAGE }, { IDC_CD_ADD, PG_STORAGE },
-    { IDC_DISK_EDIT, PG_STORAGE }, { IDC_DISK_REMOVE, PG_STORAGE }, { IDC_HDBUS, PG_STORAGE }, { IDC_TOOLS, PG_STORAGE },
+    { IDC_DISK_EDIT, PG_STORAGE }, { IDC_DISK_SIZE, PG_STORAGE }, { IDC_DISK_REMOVE, PG_STORAGE }, { IDC_HDBUS, PG_STORAGE }, { IDC_TOOLS, PG_STORAGE },
     { IDC_TOOLSFILE, PG_STORAGE }, { IDC_TOOLS_BROWSE, PG_STORAGE },
     { IDC_NICS, PG_NETWORK }, { IDC_NIC_ADD, PG_NETWORK }, { IDC_NIC_EDIT, PG_NETWORK }, { IDC_NIC_REMOVE, PG_NETWORK },
     { IDC_SHARELIST, PG_SHARE }, { IDC_SHARE_ADD, PG_SHARE }, { IDC_SHARE_EDIT, PG_SHARE }, { IDC_SHARE_REMOVE, PG_SHARE },
@@ -866,6 +866,7 @@ static void ui_drives_show(HWND d)
     int s = ui_lv_sel(d, IDC_DISKS);
     EnableWindow(GetDlgItem(d, IDC_DISK_EDIT), s >= 0);
     EnableWindow(GetDlgItem(d, IDC_DISK_REMOVE), s >= 0);
+    EnableWindow(GetDlgItem(d, IDC_DISK_SIZE), s >= 0 && s < g_ndrv && !g_drv[s].d.cdrom);
     int extra = 0;
     for (int i = 0; i < g_ndrv; i++) extra += g_drv[i].role == DR_EXTRA;
     int full = extra >= MGR_DISKS;

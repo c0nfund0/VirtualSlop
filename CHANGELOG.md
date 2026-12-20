@@ -30,6 +30,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   `savestate` keep the running state with the disks (a live snapshot
   "Saved state") and switch off; the next start resumes from it and
   removes it; `vslop list` shows such a VM as `saved`.
+- vslop-manager: a right-click menu on the VM list with Save state and
+  power off, Clone... (progress, Cancel), and the `saved` state in the
+  list; Settings > Storage > Size... makes a disk larger. The VM window:
+  Machine > Save state and power off, and Save state in its close dialog.
 - `vslop -resize IMAGE SIZE`: a disk image made larger (never smaller):
   raw as a sparse file, a dynamic VDI with its block map grown in place
   or with its first blocks moved, crash-safe; refused with snapshots, for

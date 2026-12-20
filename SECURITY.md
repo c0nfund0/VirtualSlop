@@ -1494,6 +1494,15 @@ sandbox needed: no guest, no peer). New inputs and their attackers:
   header or map. Small files (fda, bios-vars, manager.cfg) are read only
   up to 64 MB. The temporary folder's leftover is emptied of plain files
   only. A failure removes what was written; the source is only read.
+- **vslop-manager's VM operations** (right-click menu, Clone...,
+  Size...): each runs vslop.exe with arguments the user typed (a name,
+  a size), so the checks are vslop's; its output is only shown, and a
+  progress line is read only for a number 0-100. Cancel of a clone
+  deletes the plain files of the library's `.NAME.clone` folder (its
+  path made from the library and the typed name, not read from a file;
+  folders and links in it are left alone) and then the folder if empty.
+  The size dialog reads a disk image's first 0x180 bytes for the size it
+  shows (a file the user chose; shown, not used).
 - **Save state** (`savestate`, the resume at start): the control port's
   command is one more machine command for an authenticated client (as
   `snapshot take` and `poweroff`). The resume reads files in the VM

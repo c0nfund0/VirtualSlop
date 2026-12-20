@@ -204,7 +204,7 @@ disks, TPM state and `console.log`. **Settings** has a page per category:
 | General | type (Windows 11, Linux, ...), a one-line description (`note =`), what the window's X does, on a crash, run without a window, always show the VM window's menu bar, `VSLOP_DEBUG` traces, extra command-line options |
 | System | memory, CPUs, firmware (built-in BIOS or UEFI with OVMF.fd), boot order, keyboard layout, SMBIOS UUID (**Generate**; keep it for the VM's life), nested virtualization, large RAM pages, hardware clock in local time (`rtc = local`: tick it for Windows guests) |
 | Display | virtio-gpu or the standard VGA only, USB tablet and keyboard, virtio keyboard and tablet |
-| Storage | a list of the boot disk, the CD and up to 8 more disks and CDs (`disk =` lines, vslop's `-drive`): **Add disk...** (an existing `.img`/`.vdi`), **Create disk...** (a new sparse image in the VM's folder, through `vslop -create`), **Add CD/DVD...**, **Change...**, **Remove** (takes it out of the VM, never deletes the file); per disk the controller (IDE, SATA/AHCI, virtio-blk) and read-only; the boot disk's controller; the guest tools disc |
+| Storage | a list of the boot disk, the CD and up to 8 more disks and CDs (`disk =` lines, vslop's `-drive`): **Add disk...** (an existing `.img`/`.vdi`), **Create disk...** (a new sparse image in the VM's folder, through `vslop -create`), **Add CD/DVD...**, **Change...**, **Size...** (makes the selected disk larger at once, through `vslop -resize`; powered off, not under a snapshot), **Remove** (takes it out of the VM, never deletes the file); per disk the controller (IDE, SATA/AHCI, virtio-blk) and read-only; the boot disk's controller; the guest tools disc |
 | Network | up to 4 cards (`net =` lines): model (virtio-net or Intel e1000e, at most one e1000e), whether the guest may reach this computer, internet only (no LAN). Each card has its own NAT (10.0.2.15, 10.0.3.15, ...) |
 | Shared folders | a list of folders: the folder (with a folder picker), its name in the guest, read-only, and for Linux guests the owner (uid, gid) |
 | Sound | the HD Audio card |
@@ -223,6 +223,17 @@ and **Shut down** go through that pipe, which only you, SYSTEM and
 administrators can open, with no token; the TCP control port in Settings
 is only for your own scripts. vslop is started with only its console.log
 and NUL handles passed on, none of the manager's other handles.
+
+**Right-click a VM** (0.4) for a menu: Start, Settings..., Snapshots...,
+**Save state and power off** (a running VM: `vslop stop DIR --save`; the
+list then shows it as `saved` and Start resumes it), **Clone...** (a
+powered-off VM: `vslop clone`, with the new name, a progress bar and
+Cancel, which deletes what was copied), Delete.... The VM's own window has
+**Machine > Save state and power off** too, and its close dialog offers
+**Save the state and turn off** for a VM started from its folder with a
+disk it writes (see "Save state" under "Disk snapshots"). Settings of a
+saved VM can be changed only after a question: a changed setting can keep
+the saved state from loading.
 
 **Import** offers two things: a VirtualBox VM, or a vslop command line.
 

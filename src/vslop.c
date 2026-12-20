@@ -2969,6 +2969,20 @@ static void win_snap_save(HWND h)
     MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 800);
     vmw.msgbox(h, wm, L"vslop: snapshot", MB_OK | MB_ICONWARNING);
 }
+/* Machine > Save state, the close dialog's Save state: a live snapshot
+ * "Saved state", then off (ctl_savestate()); the window waits for it */
+static void win_savestate(HWND h)
+{
+    char msg[1500];
+    HCURSOR c = SetCursor(LoadCursor(NULL, IDC_WAIT));
+    win_note("saving the state...");
+    int ok = ctl_savestate(msg, sizeof msg);
+    SetCursor(c);
+    if (ok) { fprintf(stderr, "vslop: %s\n", msg); return; }   /* vslop is switching off */
+    wchar_t wm[1500];
+    MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1500);
+    vmw.msgbox(h, wm, L"vslop: save state", MB_OK | MB_ICONWARNING);
+}
 static void win_snap_load(HWND h)
 {
     wchar_t file[MAX_PATH * 2] = L"", dir[MAX_PATH * 2];
@@ -3110,6 +3124,7 @@ static void win_cmd(HWND h, int cmd)
     case VMC_POWER_BUTTON: closewin_shutdown(h); break;   /* as the close dialog's Shut down: the title says so */
     case VMC_POWEROFF: closewin_do(h, CLOSE_POWEROFF); break;
     case VMC_SNAP_SAVE: win_snap_save(h); break;
+    case VMC_SAVESTATE: win_savestate(h); break;
     case VMC_SNAP_LOAD: win_snap_load(h); break;
     case VMC_CAD: win_send_cad(); break;
     case VMC_PASTE: paste_start(h); break;
@@ -3134,6 +3149,7 @@ static void win_state(VmwState *s)
     s->kbd_fi = g_kbd_fi;
     s->mouse_cap = mouse_cap;
     s->snapshot = 1;
+    s->savestate = cfg_file && drive_writable(0);
     s->recording = host_record_active();
 }
 static wchar_t win_about_text[900];
@@ -3330,7 +3346,8 @@ static void close_hiding(HWND h)
     ATOM_XCHG(&m_btn, 0);
 }
 static int close_can_view(void) { return att.on; }
-static const CloseOps close_ops = { pm_power_button, close_hiding, close_can_view };
+static int close_can_save(void) { return cfg_file && drive_writable(0) && !vm_crashed; }
+static const CloseOps close_ops = { pm_power_button, close_hiding, close_can_view, close_can_save, win_savestate };
 
 /* ------------------------------------------------------------ headless
  * -display none, and -service: no window. COM1 stays on this console when
