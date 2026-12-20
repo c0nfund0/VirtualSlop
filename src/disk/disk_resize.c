@@ -124,7 +124,9 @@ static int drs_step(HostFile f, const VdiHdr *h, const char *path, uint64_t nb, 
             extra = front > holes ? front - holes : 0;
             int fits = m * stride / 4 > h->nblocks;   /* the new map holds more than the old */
             if (fits && (!extra || base + extra <= h->nblocks)) break;
-            if (m == 1 || !fits) { free(pre); free(ref); free(map); return drs_fail(err, errn, "%s has every block allocated, and its block map has no room to grow; grow it with qemu-img resize", path); }
+            if (m == 1 || !fits) { free(pre); free(ref); free(map); return drs_fail(err, errn, "%s has every block allocated, so its block map has no room to grow in place; "
+                                    "copy it to a new VDI first (vslop clone of the VM, or VBoxManage clonemedium), then resize the copy; "
+                                    "or grow it with qemu-img resize", path); }
         }
         free(pre);
         if (m * stride / 4 < nb) { nb = m * stride / 4; bytes = nb * h->bsize; }   /* this step's size */

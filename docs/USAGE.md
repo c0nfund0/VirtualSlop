@@ -1330,13 +1330,16 @@ unpartitioned room at the end: make the partition larger in the guest
   needed) and the map takes their place; done in an order that leaves the
   image whole if vslop or the host stops midway (running `-resize` again
   finishes it; `qemu-img check` may then report "allocated blocks
-  mismatch" for a moved block counted twice, harmless as above). With
-  very few unused blocks it grows in two steps.
+  mismatch" for a moved block counted twice: room in the file that is not
+  used, no data lost; `vslop -compact` gives it back). With very few
+  unused blocks it grows in two steps.
 - Refused: a fixed-size `.vdi`, a disk with snapshots (vslop's, or a
   VirtualBox snapshot's image in the `Snapshots` folder next to it: the
   snapshots would no longer match - delete them first), a snapshot's own
   image, a disk in use, and a `.vdi` with every block allocated and no
-  room for its map (grow that one with `qemu-img resize`).
+  room for its map: copy it to a new VDI first (`vslop clone` of the VM,
+  or `VBoxManage clonemedium`) and resize the copy, or use `qemu-img
+  resize`.
 
 ### Shared folders
 

@@ -349,6 +349,9 @@ for target in 100M 2G 16T; do
         q $T resize $R/a.vdi $target                     # again: it finishes
         q $T open $R/a.vdi
         q qemu-img compare $R/a.vdi $R/src.raw
+        q ../vslop -compact $R/a.vdi                     # -compact gives a leaked block back
+        q qemu-img check $R/a.vdi
+        q qemu-img compare $R/a.vdi $R/src.raw
         n=$((n + 1)); rcrash=$((rcrash + 1))
         [ $n -lt 200 ] || fail "resize $target: no end"
     done
@@ -365,7 +368,7 @@ cp $R/a0.vdi $R/c.vdi
 qn $T resize $R/c.vdi 32M
 head -c 8M /dev/urandom >$R/full.raw; qemu-img convert -f raw -O vdi $R/full.raw $R/full.vdi
 qn $T resize $R/full.vdi 4G                          # every block allocated, no room in the map
-grep -q "every block allocated" log || fail "resize: the full VDI's reason"
+grep -q "every block allocated.*copy it to a new VDI first" log || fail "resize: the full VDI's reason"
 qemu-img convert -f raw -O vdi -o static=on $R/full.raw $R/fixed.vdi
 qn $T resize $R/fixed.vdi 1G
 grep -q "fixed-size VDI" log || fail "resize: the fixed VDI's reason"
@@ -389,4 +392,4 @@ grep -q "in use" log || fail "resize: a disk in use"
 rm -rf $R
 
 cd ..; rm -rf disk-snap-test
-echo "PASS: disk snapshots: resize (raw; VDI in place, blocks moved, two steps to 16T, $rcrash crash points each checked by qemu-img and finished; fixed, full, snapshots, busy refused), live snapshots (take, restore, refusals, $lcrash crash points), live push and switch on a running disk ($live), raw and VDI bases (take, restore, -keep, delete with merges; qemu-img checks the merged VDI), $crashes crash points each repaired, frozen bases kept unwritten, changed/missing images and a running VM refused, damaged snapshots.cfg refused, a VM folder that names files outside it refused (AUD-02/03), a disk outside named by vm.cfg works"
+echo "PASS: disk snapshots: resize (raw; VDI in place, blocks moved, two steps to 16T, $rcrash crash points each checked by qemu-img, finished, compacted clean; fixed, full, snapshots, busy refused), live snapshots (take, restore, refusals, $lcrash crash points), live push and switch on a running disk ($live), raw and VDI bases (take, restore, -keep, delete with merges; qemu-img checks the merged VDI), $crashes crash points each repaired, frozen bases kept unwritten, changed/missing images and a running VM refused, damaged snapshots.cfg refused, a VM folder that names files outside it refused (AUD-02/03), a disk outside named by vm.cfg works"

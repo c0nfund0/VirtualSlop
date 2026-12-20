@@ -184,6 +184,12 @@ Until then a release carries only the plain `linux-x86_64` tarball.
 Done when: the Linux manager passes the same checks as the Windows one,
 and both packages install, start a VM and uninstall cleanly in CI.
 
+## Backlog (found while building 0.4)
+
+- `vslop -resize` of a dynamic VDI with every block allocated is
+  refused (its block map cannot grow in place); a resize that writes a
+  new VDI would lift that (owner 2026-12-20: accepted for 0.4).
+
 ## After 1.0 (from the comparison, owner 2026-12-19)
 
 Wanted, but not needed to replace VirtualBox for everyday VMs: several
