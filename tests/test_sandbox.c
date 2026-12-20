@@ -31,6 +31,8 @@ VfsShare *vfs_shares[VFS_MAX_SHARES];
 int vfs_nshares;
 static const char *agent_dir_v; static int agent_rw;
 const char *agent_sandbox_dir(int *rw) { *rw = agent_rw; return agent_dir_v; }
+static const char *dns_hosts_v;   /* net_dnsctl.c's part: a card's dns-hosts= file, read on `dns reload` */
+void ndc_sandbox(void) { if (dns_hosts_v) sandbox_add(dns_hosts_v, SBX_READ); }
 
 static int fails;
 #define CHECK(c, what) do { if (!(c)) { printf("FAIL: %s\n", what); fails++; } } while (0)
@@ -58,15 +60,17 @@ int main(void)
     vfs_shares[0] = &s1; vfs_shares[1] = &s2; vfs_nshares = 2;
     g_bios_vars = "vm/OVMF_VARS.fd"; g_tpm_path = "vm/t.tpm";
     agent_dir_v = "xfer"; agent_rw = 0;
+    dns_hosts_v = "lab/hosts.txt";
     sandbox_collect();
     CHECK(what_of("vm") == (SBX_WRITE | SBX_CREATE), "-bios-vars and -tpm: their folder, once, write/create, not read (AUD-23)");
     CHECK(what_of("share-rw") == (SBX_READ | SBX_DIR | SBX_WRITE | SBX_CREATE | SBX_TREE), "a read-write share");
     CHECK(what_of("share-ro") == (SBX_READ | SBX_DIR), "a read-only share: read only");
     CHECK(what_of("xfer") == (SBX_READ | SBX_DIR), "agent folder, files only to the guest: read only");
-    CHECK(sbx_npaths == 4, "four paths");
+    CHECK(what_of("lab/hosts.txt") == SBX_READ, "a dns-hosts= file: read only");
+    CHECK(sbx_npaths == 5, "five paths");
     /* AUD-23: no limit (it was 48, the rest silently dropped) */
     for (int k = 0; k < 300; k++) { char p[32]; snprintf(p, sizeof p, "p%d", k); sandbox_add(p, SBX_READ); }
-    CHECK(sbx_npaths == 304, "every path kept, past the old limit of 48");
+    CHECK(sbx_npaths == 305, "every path kept, past the old limit of 48");
     CHECK(what_of("p299") == SBX_READ, "the last one too");
     CHECK(!strstr(sandbox_status(), "left out"), "nothing left out, no stop (a die() would have exited)");
 
