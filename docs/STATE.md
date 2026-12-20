@@ -124,7 +124,9 @@ Run on Linux/KVM:
 - **vslop clone (0.4, 2026-12-20, branch feature/0.4-vmops).** `vslop
   clone NAME NEWNAME`: the plan in `vl_clone()` (`src/ctl/vmlib.c`: what
   is copied, renamed or made absolute, the new vm.cfg with a new SMBIOS
-  UUID), the files in `dcopy_clone()` (`src/disk/disk_copy.c`: the current
+  UUID and new MACs, `mac=` on each `net` line, unless `--keep-mac`;
+  `mac=` parsed by `net_parse()` in `src/net/net_user.c`, unit-tested in
+  `tests/test_nohost.c`), the files in `dcopy_clone()` (`src/disk/disk_copy.c`: the current
   state of each disk through snapshots.cfg read with `disk_open()`,
   written as a raw file or a new dynamic VDI (`vdi_create_dynamic()`),
   zero blocks skipped; the space check; the temporary folder and its

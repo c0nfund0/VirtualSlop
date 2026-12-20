@@ -163,7 +163,7 @@ const OptDef opts_machine[] = {
           "  -guest-tools [FILE]  the guest tools disc (drivers, install scripts) as a\n"
           "            second, read-only CD drive beside -cdrom; FILE defaults to\n"
           "            vslop-tools.iso next to vslop. Build it: tools/make_guest_tools.py\n"),
-    OPT_V("-net", opt_net, "-net: none, or user with ,host (or ,nohost), ,restrict=internet and ,model=e1000e or ,model=virtio",
+    OPT_V("-net", opt_net, "-net: none, or user with ,host (or ,nohost), ,restrict=internet, ,model=e1000e or ,model=virtio and ,mac=XX:XX:XX:XX:XX:XX",
           "  -net user network card (virtio-net) with user-mode NAT: the guest\n"
           "            gets 10.0.2.15 by DHCP; -net none: no card (default)\n"
           "  -net user,host  the same, and the guest may reach this host: 10.0.2.2 is its\n"
@@ -175,8 +175,10 @@ const OptDef opts_machine[] = {
              "            fewer VM exits, 64 KB TCP packets; Linux has its driver, Windows needs\n"
              "            netkvm from -guest-tools); options combine: user,host,model=e1000e\n",
              "  -net user,model=e1000e  the Intel e1000e instead of virtio-net (the default:\n"
-             "            fewer VM exits, 64 KB TCP packets); options combine: user,host,model=e1000e\n")),
-    OPT_V("-nic", opt_nic, "-nic: user with ,host (or ,nohost), ,restrict=internet and ,model=e1000e or ,model=virtio", NIC_USAGE),
+             "            fewer VM exits, 64 KB TCP packets); options combine: user,host,model=e1000e\n")
+          "  -net user,mac=52:54:00:AB:CD:EF  the card's MAC address (a unicast one); default\n"
+          "            52:54:00:12:34:56, the next cards ...57, ...58 (vslop clone sets new ones)\n"),
+    OPT_V("-nic", opt_nic, "-nic: user with ,host (or ,nohost), ,restrict=internet, ,model=e1000e or ,model=virtio and ,mac=XX:XX:XX:XX:XX:XX", NIC_USAGE),
     OPT_F("-usb", &g_usb, 1,
           WL("  -usb      USB 3 (xHCI) controller with a USB tablet and keyboard: once the\n"
              "            guest drives them, the pointer follows the host's, no capture\n",

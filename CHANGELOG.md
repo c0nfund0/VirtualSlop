@@ -23,9 +23,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
   Refused while the VM runs.
 - `vslop clone NAME NEWNAME`: a new library VM from a powered-off one;
   its disks copied as they are now (through its snapshots, flat, sparse;
-  VDI stays VDI with a new UUID), a new TPM and SMBIOS UUID, UEFI
-  variables copied, made in a temporary folder renamed at the end, the
+  VDI stays VDI with a new UUID), a new TPM, SMBIOS UUID and MAC
+  addresses (`--keep-mac` keeps the MACs), UEFI variables copied, made in a temporary folder renamed at the end, the
   space checked first.
+- `mac=XX:XX:XX:XX:XX:XX` on `-net`, `-nic` and a VM file's `net` line:
+  the card's MAC address.
 - Save state: `vslop stop NAME --save` and the control port's
   `savestate` keep the running state with the disks (a live snapshot
   "Saved state") and switch off; the next start resumes from it and

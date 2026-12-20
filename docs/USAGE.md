@@ -403,7 +403,7 @@ back, and then replaces the old file atomically. A running VM is refused
 manager's own per-VM extras (debug flags, extra options: manager.cfg) are
 not vm.cfg keys and stay in its Settings.
 
-**`vslop clone NAME NEWNAME`** makes a new VM in the library from a
+**`vslop clone NAME NEWNAME [--keep-mac]`** makes a new VM in the library from a
 powered-off one (a running VM is refused: its disks change while it
 runs). What the clone gets:
 - each disk the VM writes (`hda`, `disk` lines that are not CDs or `ro`)
@@ -422,8 +422,10 @@ runs). What the clone gets:
 - the same CDs, read-only disks, firmware, kernel, shared folders and VNC
   password file, named by their full path; the output folders (`snapdir`,
   `capture-dir`, `agent-dir`) stay relative: the clone's own.
-The network cards keep their MAC addresses: each VM has its own NAT, so
-two VMs with one MAC never meet (vslop has no bridged network).
+Each network card of the copy gets a new MAC address (`mac=` on its
+`net` line, 52:54:00 and three random bytes), so the two VMs never share
+one; `--keep-mac` keeps the source's (each VM has its own NAT, so today
+they would not meet anyway).
 The copy goes into a temporary folder (`.NEWNAME.clone` in the library)
 that is renamed to `NEWNAME` at the end: an interrupted clone leaves no
 half VM (the next clone to that name removes the leftover). Before
@@ -593,6 +595,7 @@ to turn each off.
 | `-net user,host` | The same, and the guest may reach this host: 10.0.2.2 is the host's 127.0.0.1 (what `-net user` did before 2026-12-18, and QEMU's default). Only for a guest that needs it, such as the stable development instance that drives `vslop_mgr.py` (see below). **Any VM with `,host` reaches this host's loopback services**: 10.0.2.2 is 127.0.0.1, so the guest can connect to anything listening there - this VM's and every other VM's `-vnc` (a passwordless one gives it their keyboard and screen; vslop refuses a passwordless `-vnc` while `,host` is on), `-control` and `-serial tcp:` ports (they need their token), `vslop_mgr.py`, and anything else on 127.0.0.1. In `-config`: `net = user,host`; in vslop-manager: Settings, Network, a card's "Guest can reach this computer". `,nohost`, the old way to ask for today's default, is still accepted and changes nothing |
 | `-net user,restrict=internet` | The public internet only: also refuses the LAN (10/8, 172.16/12, 192.168/16: router, NAS, printers), link-local 169.254/16 (a cloud host's metadata service at 169.254.169.254), carrier-grade NAT 100.64/10, 192.0.0/24 and 198.18/15. DNS through 10.0.2.3 still works. Combines with `host`. vslop-manager: "Block the local network (internet only)". The NAT carries no IPv6, so there are no IPv6 ranges to block |
 | `-nic user[,host][,restrict=internet][,model=virtio\|e1000e]` | One more network card, up to 4 cards with `-net`'s (2026-12-19). Each card has its own NAT and its own network: the second gets 10.0.3.15 (gateway 10.0.3.2, DNS 10.0.3.3), the third 10.0.4.x, and so on, and its own MAC (52:54:00:12:34:57, ...58, ...). `host`, `restrict=internet` and `model=` per card, as for `-net`; a typical use is one card that may reach this computer and one that may not. Only one card can be an e1000e; virtio cards sit at PCI 00:14.0 upwards. `-net none` drops them. In a VM file: a second `net = ...` line. Machine snapshots (`snapshot save`) hold every card (0.3) |
+| `-net user,mac=52:54:00:AB:CD:EF` | The card's MAC address (0.4; also on `-nic` and in a `net =` line): six hex bytes with colons, a unicast address, not all zero. Without it card 0 is 52:54:00:12:34:56 and each further card one more. `vslop clone` gives each card of the copy a new random one (52:54:00:xx:xx:xx) unless `--keep-mac` |
 | `-net user,model=e1000e` | the Intel e1000e instead of virtio-net, the default since 2026-12-18 (combines with the options above). virtio-net has far fewer VM exits per packet and 64 KB TCP packets both ways; Linux has its driver, Windows needs NetKVM from the guest tools disc (`-guest-tools`) - use `model=e1000e` for a Windows guest without it, or for Windows setup |
 | `-kbd fi\|us` | The guest's keyboard layout, for text typed into it (Right Ctrl+V in the window, the control port's `keys`): Finnish/Swedish (default since 2026-12-19) or US. `-keys` on the Linux build always types US key words |
 | `-rtc utc\|local` | The guest's hardware clock: UTC (default since 2026-12-19, as Linux expects) or the host's local time (`local`: **Windows guests need it**, or Windows' RealTimeIsUniversal; see "Defaults" above) |

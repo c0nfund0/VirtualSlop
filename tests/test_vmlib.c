@@ -370,7 +370,8 @@ int main(void)
     put("lib/Echo/vm.cfg", "# comment\nformat = 2\nname = Echo\nm = 512\nbios = OVMF.fd\nhda = sys.vbox\ncdrom = inst.iso\n"
         "disk = data.img\ndisk = sub/data.img,bus=ide\ndisk = tools.iso,media=cdrom\ndisk = /abs/ro.img,ro\n"
         "tpm = /elsewhere/vm.tpm\nbios-vars = vars.fd\nfda = boot.img\nkernel = vmlinuz\nsnapdir = snaps\n"
-        "share = h=hostdir,ro\nvnc = 5905,password=pw.txt\nuuid = 11111111-2222-4333-8444-555555555555\n");
+        "share = h=hostdir,ro\nvnc = 5905,password=pw.txt\nuuid = 11111111-2222-4333-8444-555555555555\n"
+        "net = user,host,mac=02:00:00:00:00:01\nnet = user,model=e1000e\n");
     put("lib/Echo/vars.fd", "v");
     put("lib/Echo/manager.cfg", "debug = stat\n");
     rc = run(&h, out, sizeof out, "clone", "echo", "Foxtrot", NULL);
@@ -406,10 +407,16 @@ int main(void)
         snprintf(want[nw++], sizeof want[0], "\nvnc = 5905,password=%spw.txt\n", ed);
         snprintf(want[nw++], sizeof want[0], "\nuuid = a5a5a5a5-a5a5-45a5-a5a5-a5a5a5a5a5a5\n");
         snprintf(want[nw++], sizeof want[0], "# comment\n");
+        snprintf(want[nw++], sizeof want[0], "\nnet = user,host,mac=52:54:00:a5:a5:a5\n");   /* new MACs */
+        snprintf(want[nw++], sizeof want[0], "\nnet = user,model=e1000e,mac=52:54:00:a5:a5:a5\n");
         for (int i = 0; i < nw; i++) CHECK(strstr(ccfg, want[i]), "clone's vm.cfg has %s:\n%s", want[i], ccfg);
     }
     rc = run(&h, out, sizeof out, "clone", "echo", "foxtrot", NULL);
     CHECK(rc == 1 && clones == 1, "clone onto a VM that exists refused");
+    rc = run(&h, out, sizeof out, "clone", "echo", "Kilo", "--keep-mac", NULL);
+    CHECK(rc == 0 && clones == 2 && strstr(ccfg, "\nnet = user,host,mac=02:00:00:00:00:01\n") && strstr(ccfg, "\nnet = user,model=e1000e\n"),
+          "clone --keep-mac keeps them:\n%s", ccfg);
+    clones--;
     rc = run(&h, out, sizeof out, "clone", "echo", "Fox/trot", NULL);
     CHECK(rc == 1 && clones == 1, "clone to a bad name refused");
     rc = run(&h, out, sizeof out, "clone", "echo", NULL);

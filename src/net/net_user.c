@@ -37,11 +37,35 @@ static int net_card0_known;
 
 int net_ncards(void) { return g_net ? 1 + net_nextra : 0; }
 int net_card_virtio(int card) { return card && card <= net_nextra ? net_cards[card].virtio : net_card0_known ? net_cards[0].virtio : g_net_virtio; }
+static int net_mac0_set;   /* -net's ,mac= (card 0) */
+static uint8_t net_mac0[6];
 void net_card_mac(int card, uint8_t mac[6])
 {
     static const uint8_t base[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
+    if (card == 0 && net_mac0_set) { memcpy(mac, net_mac0, 6); return; }
+    if (card > 0 && card <= net_nextra && card < NET_CARDS && net_cards[card].has_mac) { memcpy(mac, net_cards[card].mac, 6); return; }
     memcpy(mac, base, 6);
     mac[5] = (uint8_t)(base[5] + card);
+}
+/* "XX:XX:XX:XX:XX:XX" (N bytes of text, hex either case): a unicast
+ * address that is not all zero. 1 = taken. */
+static int net_mac_parse(const char *p, size_t n, uint8_t mac[6])
+{
+    if (n != 17) return 0;
+    for (int i = 0; i < 6; i++) {
+        unsigned v = 0;
+        for (int k = 0; k < 2; k++) {
+            char c = p[i * 3 + k];
+            unsigned d = c >= '0' && c <= '9' ? (unsigned)(c - '0') : c >= 'a' && c <= 'f' ? (unsigned)(c - 'a' + 10) :
+                         c >= 'A' && c <= 'F' ? (unsigned)(c - 'A' + 10) : 16u;
+            if (d > 15) return 0;
+            v = v << 4 | d;
+        }
+        if (i < 5 && p[i * 3 + 2] != ':') return 0;
+        mac[i] = (uint8_t)v;
+    }
+    if (mac[0] & 1) return 0;   /* multicast */
+    return (mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) != 0;
 }
 void net_select(int card)
 {
@@ -1185,11 +1209,13 @@ void net_backend_reset(void)
 /* -net VALUE: "none", or "user" followed by any of ",host" (the guest
  * may reach this host; net_nohost.h), ",nohost" (the default, accepted for
  * old command lines), ",restrict=internet", ",model=e1000e",
- * ",model=virtio". 0 = not understood (also: host and nohost together). */
+ * ",model=virtio", ",mac=XX:XX:XX:XX:XX:XX" (0.4). 0 = not understood
+ * (also: host and nohost together, two macs). */
 static int net_parse(const char *m, NetCard *c)
 {
     if (strncmp(m, "user", 4) || (m[4] && m[4] != ',')) return 0;
-    int host = 0, nohost = 0, restrict_ = 0, virt = VNET_DEFAULT;
+    int host = 0, nohost = 0, restrict_ = 0, virt = VNET_DEFAULT, has_mac = 0;
+    uint8_t mac[6] = { 0 };
     for (const char *p = m + 4; *p; ) {
         p++;   /* the comma */
         size_t n = strcspn(p, ",");
@@ -1198,18 +1224,23 @@ static int net_parse(const char *m, NetCard *c)
         else if (n == 17 && !strncmp(p, "restrict=internet", 17)) restrict_ = 1;
         else if (n == 12 && !strncmp(p, "model=virtio", 12)) virt = 1;
         else if (n == 12 && !strncmp(p, "model=e1000e", 12)) virt = 0;
+        else if (n > 4 && !strncmp(p, "mac=", 4) && !has_mac && net_mac_parse(p + 4, n - 4, mac)) has_mac = 1;
         else return 0;
         p += n;
     }
     if (host && nohost) return 0;
     c->nohost = !host; c->restrict_ = restrict_; c->virtio = virt;
+    c->has_mac = has_mac;
+    memcpy(c->mac, mac, 6);
     return 1;
 }
 int net_option(const char *m)
 {
-    if (!strcmp(m, "none")) { g_net = 0; g_net_nohost = 1; g_net_restrict = 0; net_nextra = 0; return 1; }
+    if (!strcmp(m, "none")) { g_net = 0; g_net_nohost = 1; g_net_restrict = 0; net_nextra = 0; net_mac0_set = 0; return 1; }
     NetCard c;
     if (!net_parse(m, &c)) return 0;
+    net_mac0_set = c.has_mac;
+    memcpy(net_mac0, c.mac, 6);
     g_net = 1; g_net_nohost = c.nohost; g_net_restrict = c.restrict_; g_net_virtio = c.virtio;
     return 1;
 }

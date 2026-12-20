@@ -126,6 +126,30 @@ static int mgr_net_has(const char *net, const char *opt)
         if (!strncmp(p + 1, opt, k) && (p[1 + k] == ',' || !p[1 + k])) return 1;
     return 0;
 }
+/* ,mac=: drop any (whatever its value), then add MAC if given. 0 = no room. */
+MAYBE_UNUSED static int mgr_net_mac(char *net, size_t n, const char *mac)
+{
+    char out[64];
+    const char *p = strchr(net, ',');
+    size_t o = p ? (size_t)(p - net) : strlen(net);
+    if (!o || o >= sizeof out) return 0;
+    memcpy(out, net, o);
+    for (; p; p = strchr(p + 1, ',')) {
+        const char *e = strchr(p + 1, ',');
+        size_t l = e ? (size_t)(e - (p + 1)) : strlen(p + 1);
+        if (l >= 4 && !strncmp(p + 1, "mac=", 4)) continue;
+        if (o + 1 + l >= sizeof out) return 0;
+        out[o++] = ','; memcpy(out + o, p + 1, l); o += l;
+    }
+    if (mac) {
+        size_t k = strlen(mac);
+        if (o + 5 + k >= sizeof out) return 0;
+        memcpy(out + o, ",mac=", 5); o += 5;
+        memcpy(out + o, mac, k); o += k;
+    }
+    out[o] = 0;
+    return mgr_copy(net, n, out);
+}
 static int mgr_net_set(char *net, size_t n, const char *opt, int on)
 {
     char out[64];

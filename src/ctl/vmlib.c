@@ -51,6 +51,8 @@ typedef struct {
     const char *exe;           /* --vslop: what start runs (tests), else h->exe */
     int json, headless, force, timeout;   /* timeout -1: the default */
     int save;                  /* stop --save */
+    int keep_mac;              /* clone --keep-mac */
+    const char *linked;        /* clone --linked SNAPSHOT */
     int list;                  /* set --list */
     char *pos[8]; int npos;    /* words that are not options */
     char **pass; int npass;    /* start: after "--"; snapshot: after the VM's name */
@@ -986,6 +988,16 @@ static int vl_clone(VlCtx *c, VlVm *v, const char *newname)
     if (!h->random(r, sizeof r)) { fprintf(stderr, "vslop clone: no random numbers from the host\n"); return 1; }
     mgr_uuid_from(r, u, sizeof u);
     if (!mgr_other_set(&nv, "uuid", u)) { fprintf(stderr, "vslop clone: vm.cfg has too many keys\n"); return 1; }
+    /* and new MAC addresses (two VMs on one network must not share one), unless --keep-mac */
+    for (int i = -1; i < nv.nnic && !c->keep_mac; i++) {
+        char *net = i < 0 ? nv.net : nv.nic[i], mac[24];
+        size_t netn = i < 0 ? sizeof nv.net : sizeof nv.nic[i];
+        if (!net[0] || !strcmp(net, "none")) continue;
+        uint8_t m[3];
+        if (!h->random(m, sizeof m)) { fprintf(stderr, "vslop clone: no random numbers from the host\n"); return 1; }
+        snprintf(mac, sizeof mac, "52:54:00:%02x:%02x:%02x", m[0], m[1], m[2]);
+        if (!mgr_net_mac(net, netn, mac)) { fprintf(stderr, "vslop clone: a net line is too long for a mac= (%s)\n", net); return 1; }
+    }
     static char out[CFG_MAX_FILE + 1], back[CFG_MAX_FILE + 1];
     static MgrVm chk;
     if (!mgr_vm_write(&nv, out, sizeof out, why, sizeof why)) { fprintf(stderr, "vslop clone: %s\n", why); return 1; }
@@ -1033,7 +1045,8 @@ static void vl_help(FILE *f, const VmlibHost *h)
         "                               Settings check it; an empty VALUE removes the key; --list shows\n"
         "                               every key with its value\n"
         "  vslop clone NAME NEWNAME     a copy of a powered-off VM: its disks as they are now (no\n"
-        "                               snapshots), a new TPM and SMBIOS UUID\n"
+        "                               snapshots), a new TPM, SMBIOS UUID and MAC addresses\n"
+        "                               (--keep-mac: the same MACs)\n"
         "NAME is the VM's name (any case) or its folder. The library: --library DIR, else\n"
         "VSLOP_LIBRARY, else vslop-manager's Preferences, else %s.\n"
         "VM options start with a dash: run vslop alone for them.\n",
@@ -1084,6 +1097,8 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
         else if (vl_opt(a, "-force") && !strcmp(cmd, "stop")) c.force = 1;
         else if (vl_opt(a, "-save") && !strcmp(cmd, "stop")) c.save = 1;
         else if (vl_opt(a, "-list") && set) c.list = 1;
+        else if (vl_opt(a, "-keep-mac") && !strcmp(cmd, "clone")) c.keep_mac = 1;
+        else if (vl_opt(a, "-linked") && !strcmp(cmd, "clone") && i + 1 < argc) c.linked = argv[++i];
         else if (vl_opt(a, "-timeout") && !strcmp(cmd, "stop") && i + 1 < argc) {
             char *e;
             long t = strtol(argv[++i], &e, 10);
