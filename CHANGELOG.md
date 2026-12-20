@@ -16,9 +16,7 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 Snapshots and USB devices: live snapshots of a running VM with its disks,
 webcams and other isochronous USB devices over USB/IP, host USB devices
-chosen in the manager, and a Captures window. Not yet run on Windows: live
-snapshots, the manager's USB page and the Captures window (see
-"Not yet run on Windows" in each entry).
+chosen in the manager, and a Captures window.
 
 ### Added
 - vslop-manager: a **Captures** window (toolbar button) lists the
@@ -26,23 +24,21 @@ snapshots, the manager's USB page and the Captures window (see
   thumbnails, kind, date and size, newest first, and opens, renames
   (the extension stays; a taken name is refused) and deletes them (to the
   Recycle Bin), or shows one in Explorer. Names from the folder are
-  treated as untrusted (SECURITY.md "Screenshots and recording"). Run
-  under Wine only; never on Windows.
+  treated as untrusted (SECURITY.md "Screenshots and recording").
 - Live snapshots: on a VM started from its folder (`-config`, as the
   manager starts it) `snapshot save/load NAME` hold the disks together
   with the running state - disk snapshots (snapshots.cfg) with a state
-  file `Snapshots/{UUID}.state` each. Not yet run on Windows.
+  file `Snapshots/{UUID}.state` each.
 - The manager's Snapshots window and `vslop snapshot NAME take|restore`
   work on a running VM: it takes or restores its disks with its running
   state and runs on (control port `snapshot take|restore`). Deleting a
-  snapshot still needs the VM powered off. Not yet run on Windows.
+  snapshot still needs the VM powered off.
 - Host USB devices: webcams and other isochronous IN devices over USB/IP
   (`-usbdev`). vslop keeps the camera's transfers requested from
   usbipd-win ahead of the guest and queues what comes back (up to about
   256 ms), so a briefly busy guest loses no frames; `stat` (and `usb`)
-  count every packet dropped, by reason. Run on Windows with two UVC
-  cameras in an Ubuntu 24.04 guest. Not yet: isochronous OUT (USB
-  speakers), Windows guests' camera driver.
+  count every packet dropped, by reason. Isochronous OUT (USB speakers)
+  is not supported yet.
 - vm.cfg `usb-device = VID:PID[,serial=S][,server=127.0.0.1[:PORT]]`: a
   host USB device named by its vendor and product ID (and serial), not by
   the bus ID that changes with the port; vslop-manager and `vslop start
@@ -57,7 +53,7 @@ snapshots, the manager's USB page and the Captures window (see
 - vslop-manager: Settings > USB devices - this computer's USB devices from
   usbipd-win (how to install it when it is missing), Add to this VM,
   Remove, Share (runs `usbipd bind --busid ID` as administrator after
-  asking; never run on Windows yet), Attach now / Detach now while the VM
+  asking), Attach now / Detach now while the VM
   runs.
 
 ### Changed
