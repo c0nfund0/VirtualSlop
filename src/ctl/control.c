@@ -452,6 +452,8 @@ static const char CTL_HELP[] =
     "  snapshot take NAME [NOTE]  disk snapshot NAME with the running state (-config VM); pauses for it\n"
     "  snapshot restore NAME [KEEP]  disks and machine back to NAME (KEEP: the current state kept first);\n"
     "                         NAME, NOTE, KEEP with %XX for a space, % or line break; runs on if it ran\n"
+    "  savestate              save the running state (disk snapshot \"Saved state\", -config VM) and\n"
+    "                         switch off; the next start resumes from it and deletes it\n"
     "  regs                   CPU 0's registers\n"
     "  read GPA LEN           hex dump of guest-physical memory (GPA hex, LEN <= 65536)\n"
     "  stat                   where CPU 0 is and what it has been doing (as VSLOP_DEBUG=stat)\n"
@@ -1009,6 +1011,86 @@ static void ctl_cmd_dsnap(CtlConn *c, int restore, const char *p)
     ctl_reply(c, "%s %s%s", ok ? "OK" : "ERR", msg, ok && was ? " (still paused, as before)" : "");
 }
 
+/* ------------------------------------------------------------ save state */
+int ctl_savestate(char *msg, size_t msgn)
+{
+    if (!cfg_file || !drive_writable(0))
+        return snprintf(msg, msgn, "savestate: this VM was not started from its folder (-config) with a disk it writes; "
+                                   "its state cannot be saved with its disks"), 0;
+    if (vm_crashed) return snprintf(msg, msgn, "savestate: the machine crashed"), 0;
+    if (gdb_session_on()) return snprintf(msg, msgn, "savestate: not while gdb is attached"), 0;
+    int was = ctl_pause_set(1, NULL);
+    if (was == CTL_PAUSE_CRASHED) return snprintf(msg, msgn, "savestate: the machine crashed"), 0;
+    char m[1400];
+    int ok = 0;
+    if (!ctl_pause_wait()) snprintf(m, sizeof m, "not every CPU stopped within %d ms", CTL_WAIT_MS);
+    else {
+        ATOM_XCHG(&ctl_snap_busy, 1);
+        ok = ctl_snapshot_live(0, DSNAP_SAVED, "Saved by Save state: the next start resumes from it and deletes it.", m, sizeof m);
+        ATOM_XCHG(&ctl_snap_busy, 0);
+    }
+    if (!ok) {
+        if (!was && !vm_crashed) ctl_pause_set(0, NULL);   /* refused: it runs on */
+        return snprintf(msg, msgn, "savestate: %s", m), 0;
+    }
+    snprintf(msg, msgn, "state saved; switching off (the next start resumes it)");
+    ATOM_XCHG(&g_poweroff, 1);   /* paused until vslop exits: nothing runs after the save */
+    ATOM_XCHG(&g_quit, 1);
+    ctl_plat_kick(1);
+    return 1;
+}
+
+#define ctl_resume dsnap_resume   /* disk/disk_snap.h: filled by opts_parse() */
+static int ctl_resume_load(char *why, size_t whyn)
+{
+    SnapFile sf;
+    if (!ctl_snap_cpus && !(ctl_snap_cpus = (CpuState *)calloc(64, sizeof *ctl_snap_cpus))) return snprintf(why, whyn, "out of memory"), 0;
+    snap_link_set(ctl_resume.snap, ctl_resume.file);
+    int ok = snap_open(ctl_resume.path, &sf);
+    if (!ok) { snprintf(why, whyn, "%s", snap_err); snap_link_set(0, NULL); return 0; }
+    LOCK();
+    snap_err[0] = 0;
+    ok = snap_apply_file(&sf, 0, NULL);   /* checked whole before anything changes */
+    UNLOCK();
+    if (ok && !snap_load_ram(&sf)) ok = 0;
+    if (ok) {
+        LOCK();
+        ok = snap_apply_file(&sf, 1, ctl_snap_cpus);
+        UNLOCK();
+    }
+    if (!ok) snprintf(why, whyn, "%s", snap_err);
+    snap_close(&sf);
+    snap_link_set(0, NULL);
+    if (ok && !ctl_snap_cpu_all(2)) { snprintf(why, whyn, "a CPU refused its state"); ok = 0; }
+    return ok;
+}
+static void ctl_resume_thread(void *arg)
+{
+    (void)arg;
+    char why[600], msg[800];
+    int parked = 0;
+    for (int ms = 0; ms < 120000 && !parked && !g_quit; ms += 10) {   /* every CPU at its first stop, after the reset */
+        int n = 0;
+        for (int i = 0; i < g_ncpu && i < 64; i++) n += ctl_parked[i] != 0;
+        parked = n == g_ncpu;
+        if (!parked) { host_sleep_ms(10); ctl_plat_kick(1); }
+    }
+    ATOM_XCHG(&ctl_snap_busy, 1);
+    int ok = parked && ctl_resume_load(why, sizeof why);
+    ATOM_XCHG(&ctl_snap_busy, 0);
+    if (!parked) snprintf(why, sizeof why, "the CPUs did not stop to take it");
+    /* the file goes either way: a later start must never load it onto disks that changed since */
+    int gone = dsnap_host && dsnap_host->remove(ctl_resume.path);
+    if (ok && !gone) { ok = 0; snprintf(why, sizeof why, "%s cannot be deleted (it would be loaded again later)", ctl_resume.path); }
+    if (!ok) {
+        snprintf(msg, sizeof msg, "the saved state could not be resumed: %s; Reset starts the VM fresh (its disks are as they were saved)", why);
+        vm_crash_set(msg);
+        return;
+    }
+    fprintf(stderr, "vslop: resumed the saved state\n");
+    ctl_pause_set(0, NULL);
+}
+
 static void ctl_cmd_snapshot(CtlConn *c, const char *p)
 {
     size_t wn, an, xn;
@@ -1292,6 +1374,11 @@ static void ctl_command(CtlConn *c, const char *line)
     else if (ctl_is(w, n, "pause") && noarg) ctl_cmd_pause(c, 1);
     else if (ctl_is(w, n, "resume") && noarg) ctl_cmd_pause(c, 0);
     else if (ctl_is(w, n, "snapshot")) ctl_cmd_snapshot(c, p);
+    else if (ctl_is(w, n, "savestate") && noarg) {
+        char msg[1500];
+        int ok = ctl_savestate(msg, sizeof msg);
+        ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
+    }
     else if (ctl_is(w, n, "regs") && noarg) ctl_cmd_regs(c);
     else if (ctl_is(w, n, "read")) ctl_cmd_read(c, p);
     else if (ctl_is(w, n, "stat") && noarg) ctl_cmd_stat(c);
@@ -1308,7 +1395,7 @@ static void ctl_command(CtlConn *c, const char *line)
     else if (ctl_is(w, n, "quit") && noarg) { ctl_reply(c, "OK bye"); c->closing = 1; }
     else if (ctl_is(w, n, "help") || ctl_is(w, n, "text") || ctl_is(w, n, "reset") || ctl_is(w, n, "pause") ||
              ctl_is(w, n, "resume") || ctl_is(w, n, "regs") || ctl_is(w, n, "stat") || ctl_is(w, n, "quit") ||
-             ctl_is(w, n, "gdb") || ctl_is(w, n, "poweroff"))
+             ctl_is(w, n, "gdb") || ctl_is(w, n, "poweroff") || ctl_is(w, n, "savestate"))
         ctl_reply(c, "ERR %.*s takes no arguments", (int)n, w);
     else ctl_reply(c, "ERR unknown command (try help)");
 }
@@ -1487,6 +1574,10 @@ static void ctl_server(void *arg)
  * failure. A token is printed only when vslop made it up. */
 void ctl_start(void)
 {
+    if (ctl_resume.path) {   /* save state: parked from the first instruction until the state is in */
+        ctl_paused = 1;
+        if (!host_thread(ctl_resume_thread, NULL)) die("cannot start the thread that resumes the saved state");
+    }
     if (!ctl_cfg.on) return;
     static CtlServer tcp_sv, pipe_sv;
     if (ctl_cfg.tcp) {

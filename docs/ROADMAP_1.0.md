@@ -93,8 +93,9 @@ USB stick and a USB serial adapter work in a Windows and a Linux guest.
   - **`vslop set NAME KEY=VALUE`**: change a VM's settings from a command
     line, as `VBoxManage modifyvm` and `Set-VM` do, through the same
     checks as the Settings pages.
-  - **Clone** a VM (full copy; linked to a snapshot once live snapshots
-    are in), in the manager and as `vslop clone`.
+    Written 2026-12-20 (feature/0.4-vmops), not yet run on Windows.
+  - **Clone** a VM (full copy, or linked to a snapshot), in the manager
+    and as `vslop clone`.
   - **Save state**: close a VM and continue exactly where it stopped
     later (built on the live snapshots of 0.3), a button and
     `vslop stop --save`.
@@ -192,6 +193,12 @@ Until then a release carries only the plain `linux-x86_64` tarball.
 
 Done when: the Linux manager passes the same checks as the Windows one,
 and both packages install, start a VM and uninstall cleanly in CI.
+
+## Backlog (found while building 0.4)
+
+- `vslop -resize` of a dynamic VDI with every block allocated is
+  refused (its block map cannot grow in place); a resize that writes a
+  new VDI would lift that (owner 2026-12-20: accepted for 0.4).
 
 ## After 1.0 (from the comparison, owner 2026-12-19)
 

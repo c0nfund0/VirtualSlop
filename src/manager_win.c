@@ -52,6 +52,7 @@
 #include "host/win_acl.h"   /* owner-only VM folders (review S9, D24) */
 #include "manager_res.h"
 #include "version.h"
+#include "disk/linked_clones.h"   /* a VM's linked clones: Delete... refused while they exist */
 
 #ifdef _MSC_VER
 #pragma comment(lib, "user32.lib")
@@ -472,6 +473,18 @@ static void update_buttons(void)
     SetDlgItemTextW(g_main, IDC_STATUS, st);
 }
 static void reattach_all(void);
+/* save state (0.4): the VM folder's snapshots.cfg says its next start
+ * resumes (mgr_snap_saved(): a file, read bounded, only looked at) */
+static int vo_saved_dir(const wchar_t *dir)
+{
+    wchar_t p[WPATH];
+    size_t n = 0;
+    join_w(p, dir, L"snapshots.cfg");
+    char *b = read_file_w(p, 512 * 1024, &n);
+    int s = b && mgr_snap_saved(b, n);
+    free(b);
+    return s;
+}
 static void list_refresh(const wchar_t *keep)
 {
     wchar_t sel[WPATH] = L"";
@@ -494,7 +507,7 @@ static void list_refresh(const wchar_t *keep)
         int r = run_find(it->dir);
         if (!it->ok) wcscpy(state, L"error in vm.cfg");
         else if (r >= 0) wcscpy(state, g_run[r].stopping ? L"stopping" : g_run[r].recording ? L"running, recording" : L"running");
-        else { int sv = svc_query(it); wcscpy(state, sv >= 0 ? svc_state_text(sv) : L"stopped"); }
+        else { int sv = svc_query(it); wcscpy(state, sv >= 0 ? svc_state_text(sv) : vo_saved_dir(it->dir) ? L"saved" : L"stopped"); }
         LVITEMW lv;
         memset(&lv, 0, sizeof lv);
         lv.mask = LVIF_TEXT | LVIF_IMAGE;
@@ -862,7 +875,7 @@ static void on_exited(int slot)
     int stopping = r->stopping;
     r->used = 0;
     wchar_t st[64];
-    if (code) _snwprintf(st, 64, L"stopped (exit code %lu)", (unsigned long)code); else wcscpy(st, L"stopped");
+    if (code) _snwprintf(st, 64, L"stopped (exit code %lu)", (unsigned long)code); else wcscpy(st, vo_saved_dir(dir) ? L"saved" : L"stopped");
     set_state_text(dir, st);
     if (g_selftest) say("exited: code %lu", (unsigned long)code);
     if (code && !(stopping && code == 1)) {
@@ -1397,6 +1410,7 @@ static void mempages_help(HWND d)
             "An administrator can grant the right with ntrights or a group policy instead.");
 }
 
+static void disk_size_dialog(HWND d, const VmItem *it, const char *file);   /* manager_vmops_win.h */
 static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 {
     static VmItem *it;
@@ -1533,7 +1547,12 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
     case WM_NOTIFY: {
         NMHDR *h = (NMHDR *)l;
         if (h->code == LVN_ITEMCHANGED) {
-            if (h->idFrom == IDC_DISKS) { int s = ui_lv_sel(d, IDC_DISKS); EnableWindow(GetDlgItem(d, IDC_DISK_EDIT), s >= 0); EnableWindow(GetDlgItem(d, IDC_DISK_REMOVE), s >= 0); }
+            if (h->idFrom == IDC_DISKS) {
+                int s = ui_lv_sel(d, IDC_DISKS);
+                EnableWindow(GetDlgItem(d, IDC_DISK_EDIT), s >= 0);
+                EnableWindow(GetDlgItem(d, IDC_DISK_REMOVE), s >= 0);
+                EnableWindow(GetDlgItem(d, IDC_DISK_SIZE), s >= 0 && s < g_ndrv && !g_drv[s].d.cdrom);
+            }
             if (h->idFrom == IDC_NICS) { int s = ui_lv_sel(d, IDC_NICS); EnableWindow(GetDlgItem(d, IDC_NIC_EDIT), s >= 0); EnableWindow(GetDlgItem(d, IDC_NIC_REMOVE), s >= 0); }
             if (h->idFrom == IDC_SHARELIST) { int s = ui_lv_sel(d, IDC_SHARELIST); EnableWindow(GetDlgItem(d, IDC_SHARE_EDIT), s >= 0); EnableWindow(GetDlgItem(d, IDC_SHARE_REMOVE), s >= 0); }
             if (h->idFrom == IDC_USBLIST || h->idFrom == IDC_USBHOST) ui_usb_buttons(d);
@@ -1624,6 +1643,11 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             ui_drives_show(d);
             return TRUE;
         }
+        case IDC_DISK_SIZE: {
+            int s = ui_lv_sel(d, IDC_DISKS);
+            if (s >= 0 && s < g_ndrv && !g_drv[s].d.cdrom) disk_size_dialog(d, it, g_drv[s].d.file);
+            return TRUE;
+        }
         case IDC_DISK_REMOVE: {
             int s = ui_lv_sel(d, IDC_DISKS);
             if (s < 0 || s >= g_ndrv) return TRUE;
@@ -1683,8 +1707,8 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             BOOL ok1, ok2;
 #define PAGE_FOCUS(pg, id) do { ui_set_page(d, (pg)); SetFocus(GetDlgItem(d, (id))); } while (0)
             UINT mb = GetDlgItemInt(d, IDC_RAM, &ok1, FALSE), cpus = GetDlgItemInt(d, IDC_CPUS, &ok2, FALSE);
-            if (!ok1 || mb < 16 || mb > 1048576) { ask(d, MB_OK | MB_ICONWARNING, "Memory: 16 to 1048576 MB."); PAGE_FOCUS(PG_SYSTEM, IDC_RAM); return TRUE; }
-            if (!ok2 || cpus < 1 || cpus > 64) { ask(d, MB_OK | MB_ICONWARNING, "CPUs: 1 to 64."); PAGE_FOCUS(PG_SYSTEM, IDC_CPUS); return TRUE; }
+            if (!ok1 || mb < MGR_RAM_MIN || mb > MGR_RAM_MAX) { ask(d, MB_OK | MB_ICONWARNING, "Memory: %d to %d MB.", MGR_RAM_MIN, MGR_RAM_MAX); PAGE_FOCUS(PG_SYSTEM, IDC_RAM); return TRUE; }
+            if (!ok2 || cpus < 1 || cpus > MGR_CPUS_MAX) { ask(d, MB_OK | MB_ICONWARNING, "CPUs: 1 to %d.", MGR_CPUS_MAX); PAGE_FOCUS(PG_SYSTEM, IDC_CPUS); return TRUE; }
             v.ram_mb = mb;
             v.cpus = (int)cpus;
             {
@@ -1699,8 +1723,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             } else v.bios[0] = 0;
             ui_drives_store(&v);
             get_text8(d, IDC_BOOT, v.boot, sizeof v.boot);
-            for (const char *p = v.boot; *p; p++)
-                if (!strchr("acd", *p)) { ask(d, MB_OK | MB_ICONWARNING, "Boot order: the letters a, c and d only."); PAGE_FOCUS(PG_SYSTEM, IDC_BOOT); return TRUE; }
+            if (v.boot[0] && !mgr_boot_ok(v.boot)) { ask(d, MB_OK | MB_ICONWARNING, "Boot order: the letters a, c and d only."); PAGE_FOCUS(PG_SYSTEM, IDC_BOOT); return TRUE; }
             v.net[0] = 0;
             v.nnic = 0;
             for (int i = 0; i < g_nnic; i++) {
@@ -1725,7 +1748,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 if (!ok1 || port < 1 || port > 65535) { ask(d, MB_OK | MB_ICONWARNING, "Control port: 1 to 65535."); PAGE_FOCUS(PG_REMOTE, IDC_CTL_PORT); return TRUE; }
                 v.control_port = (int)port;
                 get_text8(d, IDC_CTL_TOKEN, v.control_token, sizeof v.control_token);
-                if (strlen(v.control_token) < 8) new_token(v.control_token, sizeof v.control_token);
+                if (strlen(v.control_token) < MGR_TOKEN_MIN) new_token(v.control_token, sizeof v.control_token);
             } else { v.control_port = 0; v.control_token[0] = 0; }
             v.vnc[0] = 0;
             if (IsDlgButtonChecked(d, IDC_VNC)) {
@@ -1806,6 +1829,10 @@ static void do_settings(void)
 {
     int i = selected();
     if (i < 0 || !g_vms[i].ok) return;
+    if (run_find(g_vms[i].dir) < 0 && vo_saved_dir(g_vms[i].dir) &&
+        ask(g_main, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+            "This VM has a saved state, taken with its settings as they are. A changed setting can keep it from "
+            "resuming (the VM then stops as crashed, and Reset starts it fresh).\n\nChange the settings anyway?") != IDYES) return;
     if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_SETTINGS), g_main, settings_proc, (LPARAM)&g_vms[i]) == IDOK) {
         if (run_find(g_vms[i].dir) >= 0) ask(g_main, MB_OK | MB_ICONINFORMATION, "Saved. The VM is running: the changes take effect at its next start.");
         list_refresh(NULL);
@@ -1985,10 +2012,53 @@ static INT_PTR CALLBACK prefs_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 }
 
 /* ------------------------------------------------------- delete, import */
+/* 1 = no linked clone builds on the VM in dir (its linked-clones.cfg,
+ * read as untrusted: disk/linked_clones.h); else msg names them. A record
+ * counts while the folder next to dir it names has a vm.cfg; a file that
+ * does not read refuses (fail closed: the clones' disks are this VM's) */
+static int vm_links_ok(const wchar_t *dir, const char *dir8, char *msg, size_t msgn)
+{
+    wchar_t f[WPATH], up[WPATH];
+    join_w(f, dir, L"" DSNAP_LINKS);
+    if (GetFileAttributesW(f) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND) return 1;
+    size_t n = 0;
+    char *b = read_file_w(f, DSNAP_LINKS_FILE, &n), err[300];
+    static DsLink L[DSNAP_LINKS_MAX];
+    int recs = b ? dsnap_links_parse(b, n, L, err, sizeof err) : -1;
+    if (!b) snprintf(err, sizeof err, "%s cannot be read or is larger than %u KB", DSNAP_LINKS, DSNAP_LINKS_FILE >> 10);
+    free(b);
+    if (recs < 0) {
+        snprintf(msg, msgn, "%s holds linked clones' disks, but %s; fix or remove that file before deleting the VM.", dir8, err);
+        return 0;
+    }
+    wcscpy(up, dir);
+    wchar_t *sl = wcsrchr(up, L'\\');
+    if (sl) *sl = 0;
+    size_t o = 0;
+    int live = 0;
+    msg[0] = 0;
+    for (int i = 0; i < recs; i++) {
+        wchar_t nw[256], cd[WPATH], cf[WPATH];
+        if (!sl || !u2w(L[i].name, nw, 256)) continue;
+        join_w(cd, up, nw);
+        join_w(cf, cd, L"vm.cfg");
+        if (!file_exists_w(cf)) continue;   /* stale: the clone was deleted */
+        live++;
+        if (o < msgn) o += (size_t)snprintf(msg + o, msgn - o, "%s\"%s\"", live > 1 ? ", " : "", L[i].name);
+    }
+    if (!live) return 1;
+    char names[1000];
+    snprintf(names, sizeof names, "%s", msg);
+    snprintf(msg, msgn, "The linked clone%s %s build%s on this VM's snapshots, so it cannot be deleted. Delete %s first, or "
+             "make %s full copies (Clone... of a linked clone copies its disks as they are now) and delete the linked ones.",
+             live > 1 ? "s" : "", names, live > 1 ? "" : "s", live > 1 ? "them" : "it", live > 1 ? "them" : "it");
+    return 0;
+}
 static int vm_delete(int idx, int disks, char *msg, size_t msgn)
 {
     VmItem *it = &g_vms[idx];
     if (run_find(it->dir) >= 0) { snprintf(msg, msgn, "Stop the VM first."); return 0; }
+    if (!vm_links_ok(it->dir, it->dir8, msg, msgn)) return 0;
     static const wchar_t *const mine[] = { L"vm.cfg", L"manager.cfg", L"console.log", L"console.old.log", L"running.pid", L"vm.cfg.new", L"manager.cfg.new" };
     wchar_t p[WPATH];
     for (size_t i = 0; i < sizeof mine / sizeof mine[0]; i++) { join_w(p, it->dir, mine[i]); DeleteFileW(p); }
@@ -2765,6 +2835,7 @@ static void do_import(void)
 #include "manager_snap_win.h"      /* the Snapshots window */
 #include "manager_capt.h"          /* the Captures window: names, folder, sorting */
 #include "manager_capt_win.h"      /* the Captures window */
+#include "manager_vmops_win.h"     /* right-click menu, Save state, Clone..., Size... */
 
 static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 {
@@ -2808,6 +2879,8 @@ static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         if (w && g_list && IsWindowEnabled(d)) list_refresh(NULL);
         return FALSE;
     case WM_APP_EXITED: on_exited((int)w); return TRUE;
+    case WM_APP_VMOPDONE: vo_save_done((VoJob *)l); return TRUE;
+    case WM_APP_CLPROG: free((void *)l); return TRUE;   /* Save state's lines: only the end is shown */
     case WM_TIMER: if (w >= 100 && w < 100 + MAX_RUN) on_stop_timeout((int)w - 100); return TRUE;
     case WM_NOTIFY: {
         NMHDR *h = (NMHDR *)l;
@@ -2817,7 +2890,7 @@ static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             else if (h->code == NM_DBLCLK && selected() >= 0) {
                 if (run_find(g_vms[selected()].dir) < 0) do_start();
             } else if (h->code == LVN_KEYDOWN && ((NMLVKEYDOWN *)l)->wVKey == VK_DELETE) do_delete();
-            else if (h->code == NM_RCLICK) do_settings();
+            else if (h->code == NM_RCLICK) do_vm_menu();
         }
         return TRUE;
     }
@@ -3429,6 +3502,32 @@ static int selftest(const wchar_t *libarg)
         ST(!import_vbox(vbf, idir, err, sizeof err) && strstr(err, "DOCTYPE"), "hostile .vbox refused: %s", err);
     }
 
+    /* 7a. a VM with linked clones is not deleted: a live record refuses,
+     * a damaged file refuses, a stale record (no vm.cfg) does not */
+    list_refresh(NULL);
+    i2 = find_vm("Second");
+    if (i2 >= 0) {
+        wchar_t lf[WPATH], cdir[WPATH], cf[WPATH];
+        join_w(lf, g_vms[i2].dir, L"linked-clones.cfg");
+        join_w(cdir, lib, L"Second link");
+        CreateDirectoryW(cdir, NULL);
+        join_w(cf, cdir, L"vm.cfg");
+        write_file_w(cf, "format = 2\n", 11);
+        write_file_w(lf, "# x\nclone = 3,Second link\n", strlen("# x\nclone = 3,Second link\n"));
+        ST(!vm_delete(i2, 0, err, sizeof err) && strstr(err, "\"Second link\" builds on") && strstr(err, "Clone..."), "delete with a linked clone refused: %s", err);
+        join_w(p, g_vms[i2].dir, L"vm.cfg");
+        ST(file_exists_w(p), "the refused delete kept vm.cfg");
+        write_file_w(lf, "clone = 3,..\\x\n", strlen("clone = 3,..\\x\n"));
+        ST(!vm_delete(i2, 0, err, sizeof err) && strstr(err, "fix or remove that file"), "delete with a damaged record file refused: %s", err);
+        write_file_w(lf, "clone = 3,Second link\n", strlen("clone = 3,Second link\n"));
+        DeleteFileW(cf);
+        RemoveDirectoryW(cdir);
+        list_refresh(NULL);
+        i2 = find_vm("Second");
+        ST(i2 >= 0 && vm_links_ok(g_vms[i2].dir, g_vms[i2].dir8, err, sizeof err), "a stale record does not refuse: %s", err);
+        DeleteFileW(lf);
+    }
+
     /* 7. delete keeps the disk unless asked */
     list_refresh(NULL);
     i2 = find_vm("Second");
@@ -4020,6 +4119,134 @@ static int selftest(const wchar_t *libarg)
         HWND td = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SNAPTAKE), mw, sn_take_proc, (LPARAM)&tk);
         ST(td != NULL, "take dialog");
         if (td) { join_w(p, lib, L"dialog-snapshot-take.bmp"); ST(save_bmp(td, p), "take dialog picture"); DestroyWindow(td); }
+    }
+    /* 12a. VM operations (0.4): "saved" in the list, Clone... through
+     * vslop.exe clone (progress, the copy listed), Size... through vslop
+     * -resize, Save state of a VM with no control pipe (refused, runs on) */
+    {
+        wchar_t vdir[WPATH], f[WPATH];
+        join_w(vdir, lib, L"Saved VM");
+        CreateDirectoryW(vdir, NULL);
+        static const char vcfg[] = "format = 2\nname = Saved VM\nhda = disk.img\n";
+        static const char vsnap[] = "format = 1\ndisk = disk.img\ncurrent = 1\ntop = 2\n\nsnapshot = 1\nparent = 0\nname = Saved state\n"
+                                    "state = Snapshots/{11111111-2222-4333-8444-555555555555}.state\nimages = 1\n";
+        join_w(f, vdir, L"vm.cfg"); write_file_w(f, vcfg, sizeof vcfg - 1);
+        join_w(f, vdir, L"snapshots.cfg"); write_file_w(f, vsnap, sizeof vsnap - 1);
+        list_refresh(NULL);
+        int k = find_vm("Saved VM");
+        wchar_t st[64] = L"";
+        if (k >= 0) ListView_GetItemText(g_list, k, 4, st, 64);
+        ST(k >= 0 && !wcscmp(st, L"saved"), "a saved VM is listed as saved: %ls", st);
+        join_w(f, vdir, L"snapshots.cfg"); DeleteFileW(f);
+        join_w(f, vdir, L"vm.cfg"); DeleteFileW(f);
+        RemoveDirectoryW(vdir);
+        list_refresh(NULL);
+        ST(vo_percent("copying disk.vdi: 35%") == 35 && vo_percent("copying a b: 100%") == 100 && vo_percent("copying x:5%") < 0 &&
+           vo_percent("Cloned 50%") < 0 && vo_percent("copying x: 1000%") < 0, "progress lines read");
+        k = find_vm("Snap VM");
+        if (k >= 0 && g_sn_vslop[0]) {
+            memset(&g_vc, 0, sizeof g_vc);
+            static VmItem copy;
+            copy = g_vms[k];
+            g_vc.it = &copy;
+            HWND cd = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_CLONE), mw, vo_clone_proc, 0);
+            ST(cd != NULL, "clone dialog");
+            if (cd) {
+                char n[200];
+                get_text8(cd, IDC_CL_NAME, n, sizeof n);
+                ST(!strcmp(n, "Snap VM copy"), "the copy's name offered: %s", n);
+                join_w(p, lib, L"dialog-clone.bmp"); ST(save_bmp(cd, p), "clone dialog picture");
+                SendMessageW(cd, WM_COMMAND, IDOK, 0);
+                DWORD t0 = GetTickCount();
+                while (!g_vc.done && GetTickCount() - t0 < 60000) pump(100, NULL);
+                ST(g_vc.done && g_vc.code == 0 && wcsstr(g_vo_cmd, L" clone \"") && wcsstr(g_vo_cmd, L"\"Snap VM copy\" --library "),
+                   "clone through vslop.exe: %ls -> %ld %s", g_vo_cmd, g_vc.code, g_vc.msg);
+                if (IsWindow(cd)) DestroyWindow(cd);
+            }
+            list_refresh(NULL);
+            int c = find_vm("Snap VM copy");
+            ST(c >= 0, "the copy is listed");
+            if (c >= 0) {
+                join_w(f, g_vms[c].dir, L"disk.img");
+                ST(vo_disk_size(f) == sizeof(char[2 << 20]), "the copy's disk: %llu", vo_disk_size(f));
+                HWND sdlg = GetDesktopWindow();
+                disk_size_dialog_run(sdlg, f, 1);
+                ST(vo_disk_size(f) == 1ULL << 30 && strstr(g_st_last_ask, "1024 MB"), "Size...: vslop -resize made it 1 GB: %s", g_st_last_ask);
+                wchar_t fz[WPATH];   /* the source's disk.img: frozen under its snapshots */
+                join_w(fz, g_vms[k].dir, L"disk.img");
+                disk_size_dialog_run(sdlg, fz, 2);
+                ST(vo_disk_size(fz) == sizeof(char[2 << 20]) && strstr(g_st_last_ask, "snapshot"), "Size... of a disk under a snapshot: refused: %s", g_st_last_ask);
+                /* Save state of a VM running without a control pipe: refused, it runs on */
+                int fs = -1;
+                for (int q = 0; q < MAX_RUN; q++) if (!g_run[q].used) { fs = q; break; }
+                if (fs >= 0) {
+                    wchar_t pf[WPATH];
+                    FILETIME c0, e0, k0, u0;
+                    GetProcessTimes(GetCurrentProcess(), &c0, &e0, &k0, &u0);
+                    char pl[64];
+                    int pn = snprintf(pl, sizeof pl, "%lu %llu\n", (unsigned long)GetCurrentProcessId(),
+                                      ((unsigned long long)c0.dwHighDateTime << 32) | c0.dwLowDateTime);
+                    join_w(pf, g_vms[c].dir, L"running.pid");
+                    write_file_w(pf, pl, (size_t)pn);
+                    g_run[fs].used = 1;
+                    g_run[fs].stopping = 0;
+                    wcscpy(g_run[fs].dir, g_vms[c].dir);
+                    ListView_SetItemState(g_list, -1, 0, LVIS_SELECTED);
+                    ListView_SetItemState(g_list, c, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+                    ST(selected() == c, "the copy selected");
+                    do_savestate();
+                    DWORD t0 = GetTickCount();
+                    while (g_vo_saving && GetTickCount() - t0 < 30000) pump(100, NULL);
+                    ST(!g_vo_saving && !g_run[fs].stopping && wcsstr(g_vo_cmd, L" stop \"") && wcsstr(g_vo_cmd, L" --save") &&
+                       strstr(g_st_last_ask, "not saved"), "save state without a control pipe: refused: %ls -> %s", g_vo_cmd, g_st_last_ask);
+                    DeleteFileW(pf);
+                    g_run[fs].used = 0;
+                    g_run[fs].dir[0] = 0;
+                }
+            }
+            /* a linked clone: the tick box offered (the VM has snapshots),
+             * vslop.exe clone --linked with the snapshot chosen */
+            k = find_vm("Snap VM");
+            memset(&g_vc, 0, sizeof g_vc);
+            static VmItem copy2;
+            if (k >= 0) copy2 = g_vms[k];
+            g_vc.it = &copy2;
+            HWND ld = k >= 0 ? CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_CLONE), mw, vo_clone_proc, 0) : NULL;
+            ST(ld && IsWindowEnabled(GetDlgItem(ld, IDC_CL_LINKED)) && !IsWindowEnabled(GetDlgItem(ld, IDC_CL_SNAP)) &&
+               SendDlgItemMessageW(ld, IDC_CL_SNAP, CB_GETCOUNT, 0, 0) > 0, "clone dialog: Linked clone offered for a VM with snapshots");
+            if (ld) {
+                set_text8(ld, IDC_CL_NAME, "Snap VM link");
+                CheckDlgButton(ld, IDC_CL_LINKED, BST_CHECKED);
+                SendMessageW(ld, WM_COMMAND, MAKEWPARAM(IDC_CL_LINKED, BN_CLICKED), 0);
+                ST(IsWindowEnabled(GetDlgItem(ld, IDC_CL_SNAP)), "the snapshot list enabled by the tick");
+                join_w(p, lib, L"dialog-clone-linked.bmp"); ST(save_bmp(ld, p), "linked clone dialog picture");
+                SendMessageW(ld, WM_COMMAND, IDOK, 0);
+                DWORD t0 = GetTickCount();
+                while (!g_vc.done && GetTickCount() - t0 < 60000) pump(100, NULL);
+                ST(g_vc.done && g_vc.code == 0 && wcsstr(g_vo_cmd, L"\"Snap VM link\" --linked ") && g_vc.snap[0],
+                   "linked clone through vslop.exe: %ls -> %ld %s", g_vo_cmd, g_vc.code, g_vc.msg);
+                if (IsWindow(ld)) DestroyWindow(ld);
+                list_refresh(NULL);
+                int c2 = find_vm("Snap VM link");
+                ST(c2 >= 0, "the linked clone is listed");
+                if (c2 >= 0) {   /* removed again: its record in Snap VM goes stale */
+                    wchar_t sd[WPATH], pat[WPATH], f2[WPATH];
+                    join_w(sd, g_vms[c2].dir, L"Snapshots");
+                    join_w(pat, sd, L"*.vdi");
+                    WIN32_FIND_DATAW fd;
+                    HANDLE fh = FindFirstFileW(pat, &fd);
+                    if (fh != INVALID_HANDLE_VALUE) {
+                        do { join_w(f2, sd, fd.cFileName); DeleteFileW(f2); } while (FindNextFileW(fh, &fd));
+                        FindClose(fh);
+                    }
+                    RemoveDirectoryW(sd);
+                    join_w(f2, g_vms[c2].dir, L"snapshots.cfg"); DeleteFileW(f2);
+                    join_w(f2, g_vms[c2].dir, L"vm.cfg"); DeleteFileW(f2);
+                    ST(RemoveDirectoryW(g_vms[c2].dir), "the linked clone's folder removed");
+                    list_refresh(NULL);
+                }
+            }
+        } else if (!g_sn_vslop[0]) say("note: no --snap-vslop: clone, size and save state are not run");
     }
     /* 12b. the Captures window: a VM's capture folder with two pictures,
      * a recording, hostile and unlisted entries; thumbnails, sorting,

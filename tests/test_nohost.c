@@ -251,6 +251,23 @@ static void test_options(void)
     CHECK(net_option("user,host,restrict=isolated") && g_net_restrict == NET_RESTRICT_ISOLATED, "restrict=isolated");
     CHECK(!net_option("user,restrict=offline") && !net_option("user,restrict=host"), "other restrict= values refused");
     CHECK(net_option("none") && !g_net && g_net_nohost && !g_net_restrict, "none: closed again");
+    /* ,mac= (0.4): card 0's and a -nic card's own; bad ones refused */
+    uint8_t m[6];
+    net_card_mac(0, m);
+    CHECK(m[0] == 0x52 && m[5] == 0x56, "the default MAC");
+    CHECK(net_option("user,mac=02:aB:cd:00:11:FF"), "mac= taken");
+    net_card_mac(0, m);
+    CHECK(m[0] == 0x02 && m[1] == 0xab && m[2] == 0xcd && m[3] == 0 && m[4] == 0x11 && m[5] == 0xff, "card 0's MAC: %02x:%02x", m[0], m[5]);
+    CHECK(nic_option("user,model=virtio,mac=52:54:00:01:02:03"), "-nic mac= taken");
+    net_card_mac(1, m);
+    CHECK(m[3] == 1 && m[4] == 2 && m[5] == 3, "card 1's MAC");
+    CHECK(!net_option("user,mac=01:00:5e:00:00:01") && !net_option("user,mac=00:00:00:00:00:00") && !net_option("user,mac=52:54:00:01:02") &&
+          !net_option("user,mac=52-54-00-01-02-03") && !net_option("user,mac=52:54:00:01:02:0g") && !net_option("user,mac=") &&
+          !net_option("user,mac=52:54:00:01:02:03,mac=52:54:00:01:02:04") && !net_option("user,mac=52:54:00:01:02:033"),
+          "multicast, zero, short, wrong separators, bad hex, empty, twice, long: refused");
+    CHECK(net_option("none"), "none again");
+    net_card_mac(0, m);
+    CHECK(m[5] == 0x56, "none: the default MAC again");
     g_net = 1; g_net_virtio = 0;
 }
 

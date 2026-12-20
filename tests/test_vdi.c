@@ -117,7 +117,7 @@ static int t_canon(const char *p, char *out, size_t n)
     free(r);
     return ok;
 }
-static const DsnapHost t_host = { NULL, NULL, NULL, NULL, t_canon };
+static const DsnapHost t_host = { NULL, NULL, NULL, NULL, t_canon, NULL, NULL };
 
 static uint64_t rng = 0x9E3779B97F4A7C15ULL;
 static uint64_t rnd(void) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return rng; }

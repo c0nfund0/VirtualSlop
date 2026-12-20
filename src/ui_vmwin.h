@@ -40,6 +40,7 @@ enum {
     VMC_NONE = 0,
     /* Machine */
     VMC_PAUSE, VMC_RESET, VMC_POWER_BUTTON, VMC_POWEROFF, VMC_SNAP_SAVE, VMC_SNAP_LOAD, VMC_CLOSE,
+    VMC_SAVESTATE,           /* save state and switch off (0.4; a -config VM) */
     /* Input */
     VMC_CAD, VMC_PASTE, VMC_KBD_US, VMC_KBD_FI, VMC_KBD_TOGGLE, VMC_RELEASE_MOUSE,
     /* Devices */

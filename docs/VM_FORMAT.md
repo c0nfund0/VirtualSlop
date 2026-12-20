@@ -96,7 +96,7 @@ them.
 | Key | Value | Meaning |
 |---|---|---|
 | `disk` (or `drive`) | `FILE[,bus=ide\|ahci\|virtio][,media=disk\|cdrom][,ro]`, or `file=FILE` first | One disk or CD (`-drive`), up to 8. Repeat for more. The first disk is the boot disk (`-hda`), the first CD the boot CD (`-cdrom`); the rest go to free AHCI ports, IDE positions or virtio-blk devices of their own. Options may also come before `file=` (`bus=ahci,ro,file=x.img`). A file name may contain commas; only known options are taken off its end. |
-| `net` | `user[,host][,restrict=internet\|hostonly\|isolated][,model=virtio\|e1000e][,capture=FILE[,capture-max=MB]][,dns-hosts=FILE][,dns=sinkhole:IP][,dns-log[=FILE][,dns-log-max=MB]][,redirect=IP:PORT-HOSTPORT]...` or `none` | One network card. The first `net` line is card 0 (`-net`, 10.0.2.15), each further line one more card (`-nic`) with a NAT of its own (10.0.3.15, 10.0.4.15, ...), up to 4. `restrict=hostonly` and `restrict=isolated` (0.4): this computer only, or no network at all (docs/USAGE.md). `capture=FILE` (0.4): a pcap file of the card's frames; FILE relative to the VM's folder and inside it (an absolute path or `..` is refused), no commas; `capture-max` in MB, 1-1048576 (default 1024). DNS control (0.4, docs/USAGE.md): `dns-hosts=FILE` a hosts file, `dns=sinkhole:IP`, `dns-log` (the capture folder's file) or `dns-log=FILE`, `dns-log-max` 1-4096 MB, `redirect=IP:PORT-HOSTPORT` up to 16; every FILE (`capture=`, `dns-hosts=`, `dns-log=`) relative to the VM's folder and inside it, no commas. These values are stable from 0.4 on. |
+| `net` | `user[,host][,restrict=internet\|hostonly\|isolated][,model=virtio\|e1000e][,mac=XX:XX:XX:XX:XX:XX][,capture=FILE[,capture-max=MB]][,dns-hosts=FILE][,dns=sinkhole:IP][,dns-log[=FILE][,dns-log-max=MB]][,redirect=IP:PORT-HOSTPORT]...` or `none` (`mac=`: 0.4) | One network card. The first `net` line is card 0 (`-net`, 10.0.2.15), each further line one more card (`-nic`) with a NAT of its own (10.0.3.15, 10.0.4.15, ...), up to 4. `restrict=hostonly` and `restrict=isolated` (0.4): this computer only, or no network at all (docs/USAGE.md). `capture=FILE` (0.4): a pcap file of the card's frames; FILE relative to the VM's folder and inside it (an absolute path or `..` is refused), no commas; `capture-max` in MB, 1-1048576 (default 1024). DNS control (0.4, docs/USAGE.md): `dns-hosts=FILE` a hosts file, `dns=sinkhole:IP`, `dns-log` (the capture folder's file) or `dns-log=FILE`, `dns-log-max` 1-4096 MB, `redirect=IP:PORT-HOSTPORT` up to 16; every FILE (`capture=`, `dns-hosts=`, `dns-log=`) relative to the VM's folder and inside it, no commas. These values are stable from 0.4 on. |
 | `share` | `TAG=DIR[,ro][,reserve=MB][,uid=N][,gid=N]` | A shared folder (virtio-fs, `-share`), up to 8. |
 | `vnc` | `[ADDR:]PORT[,password=FILE]` | A VNC server on the VM's screen (`-vnc`; 127.0.0.1 unless an address and a password are both given). |
 | `usb-device` | `VID:PID[,serial=S][,server=127.0.0.1[:PORT]]` | A USB device of this computer, shared by usbipd-win (Windows) or usbipd (Linux), named by what it is rather than by the port it is plugged into. VID and PID are 4 hex digits each; the serial (printable ASCII without space, `,` `=` `"` `\` `&`, at most 63) picks one of two identical devices. The server must be this computer (default 127.0.0.1:3240). vslop-manager and `vslop start NAME` look the device up at each start and pass its current bus ID as `-usbdev`; one that is not plugged in, not shared, or matches more than one device is left out with a note. `vslop -config vm.cfg` alone ignores these lines. |
@@ -158,6 +158,29 @@ in full and refuses a damaged one).
   is used; a restore of the VM powered off ignores it (a cold start from
   the snapshot's disks). A state file no snapshot names is deleted by the
   next operation's cleanup.
+- Save state (0.4): the snapshot named `Saved state` that the control
+  port's `savestate` takes (with a `state` line) before vslop switches
+  off. At the next start, when it is the current snapshot, has no later
+  one and its images are empty, its state file is renamed
+  `Snapshots/resume-ID-{UUID}.state` (ID the snapshot's number, {UUID}
+  its state file's), the snapshot is deleted, and the machine loads that
+  file before it runs and deletes it. A `resume-...` file found at a
+  start (a start cut off between those steps) is resumed from. The rest
+  of the format is unchanged; a vslop older than 0.4 sees `Saved state` as
+  an ordinary snapshot.
+- `linked = 1` in a snapshot (0.4): a linked clone's base (`vslop clone
+  --linked`). Its images are another VM's (the `disk` lines and their
+  images name them by full path); vslop never deletes that snapshot nor
+  merges into its images. A vslop older than 0.4 refuses the file.
+- `linked-clones.cfg` (0.4), in the source VM's folder: one line
+  `clone = SNAPSHOT_ID,FOLDER` per linked clone, FOLDER the clone's
+  folder name next to this VM's folder (no path, not starting with a
+  dot); `#` lines are comments. While FOLDER has a vm.cfg, that snapshot
+  is kept (no delete, no restore) and so is every snapshot its images
+  build on; a line whose folder has no vm.cfg is ignored and dropped at
+  the next linked clone. Read as untrusted: at most 64 lines of records
+  and 64 KB; a file that does not read refuses every snapshot delete and
+  restore of the VM until it is fixed or removed.
 - Limits: 9 disks, 200 snapshots, 2048 images, a chain at most 60 images
   deep, names 100 bytes, a note 2000 bytes. Checked: every reference
   exists, no loops, a raw image only at the bottom, unique UUIDs and

@@ -1494,6 +1494,87 @@ parameters; an escape in the VM's answer not shown), `tests/test_vmlib.sh` (Linu
 usb-device line found in `tests/usbip_fake.py`'s list and imported; Wine:
 the stand-in found on PATH), fuzz target `usbipd`.
 
+## VM operations: vslop set, clone, save state, disk resize (0.4, 2026-12-20)
+
+Commands that change a powered-off VM of the library (docs/USAGE.md "vslop
+commands"). They run in the vslop process before any VM is made (no
+sandbox needed: no guest, no peer). New inputs and their attackers:
+- **`vslop set NAME KEY=VALUE`**: the words are the owner's (trusted); the
+  VM's vm.cfg it starts from is untrusted as always (read with
+  `mgr_vm_parse()`, bounded). Each value is bounded and checked twice: by
+  the manager's Settings checks (`mgr_set_key()`, the same limits as the
+  dialog) and by vslop's own option table (`opts_check_words()`: what a
+  start would refuse is refused now); text values must pass
+  `mgr_value_ok()` (one line, valid UTF-8, no control characters), so a
+  value cannot add a line to vm.cfg. The result is written as the manager
+  writes it, read back with the manager's parser, and only then written
+  through `host_save_file()` (one helper: a new file, links not
+  followed, renamed over vm.cfg). One refusal writes nothing. Values from
+  vm.cfg shown by `--list` and vslop's messages quoting a value go
+  through `term_filter()`. A running VM is refused (it holds what it read
+  at start; the manager may write the file too).
+- **`vslop clone NAME NEWNAME`**: NEWNAME is the owner's, checked as the
+  manager checks a VM name (no separators, no reserved device names), so
+  the new folder is one level inside the library. The source's vm.cfg,
+  snapshots.cfg and VDI headers are untrusted files, read as at a VM start
+  (the same parsers; snapshots.cfg's images confined to the VM folder or
+  vm.cfg's own disks, AUD-02/03); the copies are written only into the
+  temporary folder, by names vmlib.c makes from the last part of each path
+  (never a folder part, never a dot first, never vm.cfg/manager.cfg/
+  snapshots.cfg). The VDI copy is a new file vslop writes from what it
+  read through the checked chain reader, not a copy of the source's
+  header or map. Small files (fda, bios-vars, manager.cfg) are read only
+  up to 64 MB. The temporary folder's leftover is emptied of plain files
+  only. A failure removes what was written; the source is only read.
+- **Linked clones** (`vslop clone --linked SNAPSHOT`):
+  `linked-clones.cfg` in a VM folder is an untrusted file (a VM folder
+  may come from anywhere): read only up to 64 KB and 64 records, each
+  `clone = ID,NAME` with NAME a bare folder name (no separator, no `:`,
+  not starting with a dot, no control characters), resolved only as the
+  folder next to this VM's and only tested for a vm.cfg there - nothing
+  in it is opened, written or deleted. A file that does not read refuses
+  every snapshot delete and restore of the VM (fail closed: a clone's
+  base is never merged away because its record was damaged). The worst a
+  hostile file can do is keep the owner from deleting a snapshot, which
+  removing the file undoes. The clone's own snapshots.cfg names images
+  outside its folder only as its vm.cfg's disks (AUD-02's rule: the base
+  image is a vm.cfg disk; the differencing images are its own
+  `Snapshots/{UUID}.vdi`), and the snapshot marked `linked = 1` is never
+  deleted or merged into, so a clone never writes the source's files.
+  vslop-manager's Delete... reads the same file with the same parser
+  (`src/disk/linked_clones.h`) and refuses to delete a VM with a live
+  linked clone, or whose file does not read.
+  The record is written through host_save_file() before the clone's
+  folder appears: an interrupted clone leaves a stale record (ignored),
+  never a clone without one.
+- **vslop-manager's VM operations** (right-click menu, Clone...,
+  Size...): each runs vslop.exe with arguments the user typed (a name,
+  a size), so the checks are vslop's; its output is only shown, and a
+  progress line is read only for a number 0-100. Cancel of a clone
+  deletes the plain files of the library's `.NAME.clone` folder (its
+  path made from the library and the typed name, not read from a file;
+  folders and links in it are left alone) and then the folder if empty.
+  The size dialog reads a disk image's first 0x180 bytes for the size it
+  shows (a file the user chose; shown, not used).
+- **Save state** (`savestate`, the resume at start): the control port's
+  command is one more machine command for an authenticated client (as
+  `snapshot take` and `poweroff`). The resume reads files in the VM
+  folder (untrusted): the name `resume-ID-{UUID}.state` is parsed
+  strictly (digits, the state file's UUID form, `dsnap_state_ok()`'s
+  confinement), at most one is taken, and the file goes through the
+  snapshot loader as any live restore does (checked whole, DSN0 link
+  required to match the ID and UUID of its name). It is deleted before
+  the guest runs - refused (crashed state) if it cannot be - so a state is
+  never loaded twice onto disks that changed since.
+- **`vslop -resize IMAGE SIZE`**: the image is a file the user opens (its
+  header is the attacker's): vdi_header() checks it (SEC-012 limits:
+  block count, block size, offsets inside the file), every block map
+  entry is checked against the allocated count before it is used as a
+  slot number, SIZE is bounded (whole MB, at most 16 TB, parsed without
+  overflow), the new block count at most VDI_MAX_BLOCKS and the new data
+  offset within the header's 32 bits. VDIs in the Snapshots folder next
+  to it are opened read-only and only their header is read.
+
 ## Third-party dependencies: libtpms and OpenSSL (2026-12-18)
 
 The TPM runs guest-supplied commands through libtpms, and libtpms reads

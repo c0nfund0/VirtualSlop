@@ -292,6 +292,24 @@ net    = user</code></pre>
         describe the VM. Anything else stops vslop with the line number. A config file cannot load another one or
         create files.</li>
     </ul>
+    <h3 id="vmset">Changing a VM from a command line <span class="sub">new in 0.4: not yet run on Windows</span></h3>
+    <p><code>vslop set</code> changes a powered-off VM of the manager's library, as <code>VBoxManage modifyvm</code>
+      does, with the same checks as the manager's Settings and then vslop's own:</p>
+    <pre><code>.\vslop.exe set "Windows 11" m=16384 smp=4
+.\vslop.exe set debian net=user net=user,model=e1000e     # two network cards
+.\vslop.exe set debian smp=                               # empty: back to vslop's default
+.\vslop.exe set debian --list                             # every key and its value</code></pre>
+    <p>A refused value says why and changes nothing (<code>vslop set: rtc: -rtc: utc or local</code>). The first
+      value of <code>disk</code>, <code>net</code>, <code>share</code> or <code>usb-device</code> replaces those
+      lines, further ones add. A running VM is refused: power it off first.</p>
+    <p><code>vslop clone</code> copies a powered-off VM: its disks as they are now (without its snapshots), a new
+      TPM and a new SMBIOS UUID, so the guest sees a new machine:</p>
+    <pre><code>.\vslop.exe clone "Windows 11" "Windows 11 test"</code></pre>
+    <p>Save a running VM's state and switch it off; the next start continues where it was:</p>
+    <pre><code>.\vslop.exe stop "Windows 11" --save</code></pre>
+    <p>A disk that has become too small grows with <code>-resize</code> (the VM powered off, no snapshots on it);
+      then make the partition larger in the guest (Windows: Disk Management, Extend Volume):</p>
+    <pre><code>.\vslop.exe -resize "C:\Users\me\vslop VMs\Windows 11\disk.vdi" 120G</code></pre>
 
     <h2 id="window">The window and its keys</h2>
     <div class="tablewrap"><table>

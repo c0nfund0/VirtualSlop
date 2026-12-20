@@ -45,6 +45,38 @@ moves those lines under a new version heading (docs/RELEASING.md).
   answer and source in a text file, `dns log` and `stat` on the control
   port). In vm.cfg `net` lines and in vslop-manager's network card
   dialog (log, hosts file copied into the VM's folder, sinkhole).
+- `vslop set NAME KEY=VALUE ...`: change a powered-off library VM's
+  vm.cfg from a command line, as `VBoxManage modifyvm` and `Set-VM` do;
+  every key of the VM format, checked as the manager's Settings check it
+  and then by vslop's own option table (a refusal names the reason and
+  changes nothing); an empty value removes a key; the first value of a
+  repeating key (`disk`, `net`, `share`, `usb-device`, `usbdev`) replaces
+  its lines, further ones add; `--list` shows every key with its value.
+  Refused while the VM runs.
+- `vslop clone NAME NEWNAME`: a new library VM from a powered-off one;
+  its disks copied as they are now (through its snapshots, flat, sparse;
+  VDI stays VDI with a new UUID), a new TPM, SMBIOS UUID and MAC
+  addresses (`--keep-mac` keeps the MACs), UEFI variables copied, made in a temporary folder renamed at the end, the
+  space checked first.
+- `vslop clone NAME NEWNAME --linked SNAPSHOT`, and the manager's Clone...
+  "Linked clone" tick box: a clone that copies no disk; its disks are
+  differencing images on that snapshot of the source, which the source
+  then keeps (delete and restore of it refused, naming the clone) for as
+  long as the clone exists.
+- `mac=XX:XX:XX:XX:XX:XX` on `-net`, `-nic` and a VM file's `net` line:
+  the card's MAC address.
+- Save state: `vslop stop NAME --save` and the control port's
+  `savestate` keep the running state with the disks (a live snapshot
+  "Saved state") and switch off; the next start resumes from it and
+  removes it; `vslop list` shows such a VM as `saved`.
+- vslop-manager: a right-click menu on the VM list with Save state and
+  power off, Clone... (progress, Cancel), and the `saved` state in the
+  list; Settings > Storage > Size... makes a disk larger. The VM window:
+  Machine > Save state and power off, and Save state in its close dialog.
+- `vslop -resize IMAGE SIZE`: a disk image made larger (never smaller):
+  raw as a sparse file, a dynamic VDI with its block map grown in place
+  or with its first blocks moved, crash-safe; refused with snapshots, for
+  fixed-size VDIs and while in use.
 
 ### Changed
 - `make test-changed` and CI's pull-request plan: a new fuzz target

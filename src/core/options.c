@@ -19,6 +19,7 @@
 #include "disk/disk_guard.h"
 #include "disk/drives.h"
 #include "disk/disk_snap.h"
+#include "disk/disk_resize.h"
 #include "dev/dev_fw.h"
 #include "dev/dev_tpm.h"
 #include "dev/dev_smbios.h"
@@ -163,7 +164,7 @@ const OptDef opts_machine[] = {
           "  -guest-tools [FILE]  the guest tools disc (drivers, install scripts) as a\n"
           "            second, read-only CD drive beside -cdrom; FILE defaults to\n"
           "            vslop-tools.iso next to vslop. Build it: tools/make_guest_tools.py\n"),
-    OPT_V("-net", opt_net, "-net: none, or user with ,host (or ,nohost), ,restrict=internet|hostonly|isolated, ,model=e1000e or ,model=virtio, ,capture=FILE[,capture-max=MB], ,dns-hosts=FILE, ,dns=sinkhole:IP and ,redirect=IP:PORT-HOSTPORT",
+    OPT_V("-net", opt_net, "-net: none, or user with ,host (or ,nohost), ,restrict=internet|hostonly|isolated, ,model=e1000e or ,model=virtio, ,mac=XX:XX:XX:XX:XX:XX, ,capture=FILE[,capture-max=MB], ,dns-hosts=FILE, ,dns=sinkhole:IP and ,redirect=IP:PORT-HOSTPORT",
           "  -net user network card (virtio-net) with user-mode NAT: the guest\n"
           "            gets 10.0.2.15 by DHCP; -net none: no card (default)\n"
           "  -net user,host  the same, and the guest may reach this host: 10.0.2.2 is its\n"
@@ -184,8 +185,10 @@ const OptDef opts_machine[] = {
              "            fewer VM exits, 64 KB TCP packets; Linux has its driver, Windows needs\n"
              "            netkvm from -guest-tools); options combine: user,host,model=e1000e\n",
              "  -net user,model=e1000e  the Intel e1000e instead of virtio-net (the default:\n"
-             "            fewer VM exits, 64 KB TCP packets); options combine: user,host,model=e1000e\n")),
-    OPT_V("-nic", opt_nic, "-nic: user with ,host (or ,nohost), ,restrict=internet|hostonly|isolated, ,model=e1000e or ,model=virtio, ,capture=FILE[,capture-max=MB], ,dns-hosts=FILE, ,dns=sinkhole:IP and ,redirect=IP:PORT-HOSTPORT", NIC_USAGE),
+             "            fewer VM exits, 64 KB TCP packets); options combine: user,host,model=e1000e\n")
+          "  -net user,mac=52:54:00:AB:CD:EF  the card's MAC address (a unicast one); default\n"
+          "            52:54:00:12:34:56, the next cards ...57, ...58 (vslop clone sets new ones)\n"),
+    OPT_V("-nic", opt_nic, "-nic: user with ,host (or ,nohost), ,restrict=internet|hostonly|isolated, ,model=e1000e or ,model=virtio, ,mac=XX:XX:XX:XX:XX:XX, ,capture=FILE[,capture-max=MB], ,dns-hosts=FILE, ,dns=sinkhole:IP and ,redirect=IP:PORT-HOSTPORT", NIC_USAGE),
     OPT_F("-usb", &g_usb, 1,
           WL("  -usb      USB 3 (xHCI) controller with a USB tablet and keyboard: once the\n"
              "            guest drives them, the pointer follows the host's, no capture\n",
@@ -264,6 +267,7 @@ static const char *const opts_common_head =
     "  vslop -version\n"
     "  vslop -create disk.img SIZE_MB\n"
     "  vslop -compact IMAGE    give an image's unused space back to the host drive (VM stopped)\n"
+    "  vslop -resize IMAGE SIZE   make a disk image larger (SIZE: MB, or 40G; VM stopped, no snapshots)\n"
     "  vslop -snapshot VM list|take NAME|restore NAME|delete NAME   disk snapshots of a powered-off\n"
     "            VM (its folder or vm.cfg); vslop -snapshot alone explains\n"
     "  vslop list|show|start|stop|open|snapshot NAME ...   vslop-manager's VMs by name (vslop help)\n\n"
@@ -335,6 +339,20 @@ int opts_parse(int *argcp, char ***argvp, const OptPlat *p)
     int argc = *argcp;
     char **argv = *argvp;
     if (argc > 1 && !strcmp(argv[1], "-snapshot")) return dsnap_main(argc - 2, argv + 2);   /* disk snapshots: a command, not a VM */
+    if (cfg_file) {   /* save state: a "Saved state" snapshot to resume (disk/disk_snap.h) */
+        char *rp = NULL, rfile[40], rmsg[900];
+        uint32_t rsnap = 0;
+        int r = dsnap_resume_prepare(cfg_file, &rp, &rsnap, rfile, rmsg, sizeof rmsg);
+        if (r < 0) die("%s: %s", cfg_file, rmsg);
+        if (r > 0) {   /* src/ctl/control.c's ctl_start() takes it from here */
+            dsnap_resume.path = rp;
+            dsnap_resume.snap = rsnap;
+            snprintf(dsnap_resume.file, sizeof dsnap_resume.file, "%s", rfile);
+            rp = NULL;
+            fprintf(stderr, "vslop: resuming the saved state\n");
+        }
+        free(rp);
+    }
     dsnap_cfg_apply(cfg_file, argc, argv);   /* disk snapshots: the current state's images (disk/disk_snap.h) */
     for (int i = 1; i < argc; i++) {
         if (argv[i][0] == '-' && argv[i][1] == '-') argv[i]++;   /* --opt as well as -opt */
@@ -346,6 +364,7 @@ int opts_parse(int *argcp, char ***argvp, const OptPlat *p)
         }
         if (!strcmp(a, "-sandbox")) die("-sandbox: " SANDBOX_GONE "; it has no off switch (SECURITY.md \"The process sandbox\")");
         if (!strcmp(a, "-compact") && i + 1 < argc) return disk_compact(argv[i + 1]) ? 0 : 1;
+        if (!strcmp(a, "-resize") && i + 2 < argc) return disk_resize_main(argv[i + 1], argv[i + 2]);
         if (!strcmp(a, "-guest-tools")) {   /* FILE is optional: the next word unless it is an option */
             vm_opts.tools_iso = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : p->guest_tools_default();
             continue;
@@ -421,8 +440,8 @@ int opts_check(int argc, char **argv, const OptPlat *p)
             printf("ok\t%d\t1\trun\t%s\n", i, a);
             continue;
         }
-        if (!strcmp(a, "-create") || !strcmp(a, "-compact")) {   /* tools, not a VM; never run here */
-            int n = !strcmp(a, "-create") ? 3 : 2;
+        if (!strcmp(a, "-create") || !strcmp(a, "-compact") || !strcmp(a, "-resize")) {   /* tools, not a VM; never run here */
+            int n = strcmp(a, "-compact") ? 3 : 2;
             if (i + n - 1 >= argc) n = argc - i;
             printf("ok\t%d\t%d\trun\t%s\n", i, n, a);
             i += n - 1;
@@ -475,4 +494,45 @@ int opts_check(int argc, char **argv, const OptPlat *p)
     printf("end\n");
     fflush(stdout);
     return 0;
+}
+
+/* opts_check() without its output: every word of argv[1..argc) an option
+ * of the tables (vslop set's check of one vm.cfg value, ctl/vmlib.h). */
+int opts_check_words(int argc, char **argv, const OptPlat *p, char *why, size_t whyn)
+{
+    static jmp_buf jb;
+    static int i, ok;            /* static: kept across longjmp */
+    static char name[64];
+    ok = 1;
+    for (i = 1; i < argc && ok; i++) {
+        if (argv[i][0] == '-' && argv[i][1] == '-' && argv[i][2]) argv[i]++;
+        snprintf(name, sizeof name, "%s", argv[i]);
+        if (argv[i][0] != '-' || !argv[i][1] || !strcmp(argv[i], "-config") || !strcmp(argv[i], "-create") ||
+            !strcmp(argv[i], "-compact") || !strcmp(argv[i], "-resize") || !strcmp(argv[i], "-check-args")) {
+            snprintf(why, whyn, "%s is not a VM option", name);
+            return 0;
+        }
+        if (!strcmp(argv[i], "-guest-tools")) {   /* opts_parse()'s own: FILE is any path */
+            if (i + 1 < argc && argv[i + 1][0] != '-') i++;
+            continue;
+        }
+        chk_jmp = &jb;
+        if (setjmp(jb)) {
+            chk_jmp = NULL;
+            snprintf(why, whyn, "%s", chk_msg);
+            return 0;
+        }
+        static int taken, rc;
+        taken = 0; rc = -1;
+        for (const OptDef *const *t = p->tables; *t && !taken; t++)
+            for (const OptDef *e = *t; e->kind >= 0 && !taken; e++)
+                taken = opt_try(e, argc, argv, &i);
+        if (!taken) taken = p->option(argc, argv, &i, &rc);
+        chk_jmp = NULL;
+        if (!taken) {
+            snprintf(why, whyn, opt_entry(p, name) ? "%s needs a value" : "%s is not a vslop option", name);
+            ok = 0;
+        }
+    }
+    return ok;
 }

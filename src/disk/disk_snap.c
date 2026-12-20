@@ -339,6 +339,9 @@ static int ds_item(void *ctx, int line, const char *key, const char *val, char *
     } else if (!strcmp(key, "state")) {
         if (s->state) BAD("state: one");
         if (!(s->state = ds_strdup(val))) BAD("out of memory");
+    } else if (!strcmp(key, "linked")) {
+        if (s->linked || strcmp(val, "1")) BAD("linked: 1, once");
+        s->linked = 1;
     } else if (!strcmp(key, "note")) {
         if (!ds_append(&s->note, val, DSNAP_NOTE_MAX)) BAD("note: at most %d bytes", DSNAP_NOTE_MAX);
     } else if (!strcmp(key, "images")) {
@@ -492,6 +495,7 @@ char *dsnap_format(const DsTree *t, size_t *n)
             p += l + (p[l] == '\n');
         }
         if (s->state) ds_kv(&b, "state", s->state);
+        if (s->linked) ds_put(&b, "linked = 1\n");
         ds_put(&b, "images = ");
         for (int d = 0; d < t->ndisk; d++) ds_put(&b, d ? ",%d" : "%d", s->img[d]);
         ds_put(&b, "\n");
@@ -529,6 +533,57 @@ int dsnap_load(const char *folder, DsTree *t, char *err, size_t errn)
     return 1;
 }
 
+/* ------------------------------------------------------------ linked clones */
+char *dsnap_link_dir(const char *folder, const char *name)
+{
+    size_t n = strlen(folder);
+    while (n > 1 && ds_sep(folder[n - 1])) n--;
+    char *f = (char *)malloc(n + 1);
+    if (!f) return NULL;
+    memcpy(f, folder, n);
+    f[n] = 0;
+    char *up = ds_dirname(f), *dir = up && strcmp(up, f) ? dsnap_resolve(up, name) : NULL;
+    free(f); free(up);
+    return dir;
+}
+/* the clone's folder still has its vm.cfg */
+static int ds_link_live(const char *folder, const char *name)
+{
+    char *dir = dsnap_link_dir(folder, name), *cfg = dir ? dsnap_resolve(dir, "vm.cfg") : NULL;
+    int live = cfg && host_path_exists(cfg);
+    free(dir); free(cfg);
+    return live;
+}
+int dsnap_links(const char *folder, DsLink *out, int max, int all, char *err, size_t errn)
+{
+    char *p = dsnap_resolve(folder, DSNAP_LINKS);
+    if (!p) { snprintf(err, errn, "out of memory"); return -1; }
+    HostFile h;
+    int ro = 0;
+    if (!host_open(&h, p, 0, &ro)) {
+        int there = host_path_exists(p);
+        free(p);
+        if (!there) return 0;
+        snprintf(err, errn, "%s cannot be read%s", DSNAP_LINKS, host_open_why(ro));
+        return -1;
+    }
+    free(p);
+    uint64_t sz = host_size(h);
+    if (sz > DSNAP_LINKS_FILE) { host_close(h); snprintf(err, errn, "%s is larger than %u KB", DSNAP_LINKS, DSNAP_LINKS_FILE >> 10); return -1; }
+    char *buf = (char *)malloc((size_t)sz + 1);
+    int ok = buf && (!sz || host_pread(h, 0, buf, (uint32_t)sz));
+    host_close(h);
+    if (!ok) { free(buf); snprintf(err, errn, "%s cannot be read", DSNAP_LINKS); return -1; }
+    static DsLink all_[DSNAP_LINKS_MAX];
+    int recs = dsnap_links_parse(buf, (size_t)sz, all_, err, errn), n = 0;
+    free(buf);
+    for (int i = 0; i < recs; i++) {
+        if (!all && !ds_link_live(folder, all_[i].name)) continue;
+        if (n < max) out[n] = all_[i];
+        n++;
+    }
+    return recs < 0 ? -1 : n < max ? n : max;
+}
 /* ------------------------------------------------------------ for disk_vdi.c */
 static struct { char *folder; DsTree t; int state; } ds_near;   /* the last one read; state: 1 loaded, 0 none */
 
