@@ -184,9 +184,12 @@ This repository is the only channel between the two agents.
   control pipe) made the live Take fail with a message the owner had to
   decode; restarted from the 0.3 manager it worked. A clearer reason line
   is being added in 0.4 (feature/0.4-small).
-- Not yet: a USB stick and a USB serial adapter in a Windows and a Linux
-  guest (0.3's other gate item); the cameras ran with the proof-of-concept
-  build of the same code.
+- Later the same day (owner): the rest of 0.3's gate tested on 0.3.0 -
+  host USB devices from the manager's Settings > USB devices (Share through
+  usbipd bind, Attach now) work. The owner noted that usbipd-win's sharing
+  step is new to VirtualBox users; 0.4 adds share-and-attach in one click,
+  a Devices > USB menu in the VM window, and an install offer when
+  usbipd-win is missing (feature/0.4-usb-menu).
 
 ## 2026-12-19 - bb4239c + 8d7af60 2ff7e86 (0.2 test builds) - PASS
 
