@@ -468,8 +468,9 @@ Device status in one line each (Linux/KVM):
   NAME` starts from an older one with writes in memory; an image with
   children is never written. `.vbox` reader in `src/disk/disk_vbox.c`;
   `tests/test_vdi_chain.sh` (generated chains, own reference reader), fuzz
-  target `vdi` covers chains and `.vbox` files. Not yet tried with images
-  VirtualBox itself made.
+  target `vdi` covers chains and `.vbox` files. The owner confirmed a
+  cold start of DEV on WHP with the local 0.4 saved-state check fix
+  (2026-12-20, docs/BENCH_REPORTS.md).
 - Disk safety (2026-12-18, branch feature/disk-safety; after the owner's
   D: filled and a guest's file system was corrupted by the I/O errors):
   `src/disk/disk_guard.c`. A host write failure on the hard disk (full

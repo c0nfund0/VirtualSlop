@@ -176,6 +176,12 @@ This repository is the only channel between the two agents.
   buffer), down to two copies, which is what "everything in memory, one
   host_save_file() call" already implies; true single-copy needs the same
   streaming primitive as the item above.
+## 2026-12-20 - feature/codex 7cc16fa + local .vbox fix - PARTIAL (owner)
+- WHP, DEV imported in place. The 0.4 development build refused the
+  `.vbox` disk during the saved-state check. The owner confirmed DEV
+  booted with `vslop-0.4.0-vbox-fix-win64.zip`. Only cold start was
+  confirmed. VirtualBox still manages the disk snapshots.
+
 ## 2026-12-20 - v0.3.0 (release build) - PASS (owner)
 - Windows 11 VM in vslop-manager (Snapshots window, VM running): Take while
   it runs, a file created on the desktop and Notepad started, Restore

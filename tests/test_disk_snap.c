@@ -437,6 +437,14 @@ int main(int argc, char **argv)
     if (i + 1 < argc && !strcmp(argv[i], "-crash")) { crash_at = atol(argv[i + 1]); i += 2; }
     if (argc - i < 2) die("usage: see tests/test_disk_snap.c");
     const char *cmd = argv[i];
+    if (!strcmp(cmd, "cold")) {
+        char *path = NULL, file[40], msg[900];
+        uint32_t snap = 0;
+        int r = dsnap_resume_prepare(argv[i + 1], &path, &snap, file, msg, sizeof msg);
+        free(path);
+        if (r != 0) die("expected a cold start: %s", msg);
+        return 0;
+    }
     if (!strcmp(cmd, "snap")) {
         int rc = dsnap_main(argc - i - 1, argv + i + 1);
         if (crash_at == 0) printf("changes: %ld\n", changes);
