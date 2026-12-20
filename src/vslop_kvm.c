@@ -70,6 +70,7 @@ void plat_lock(void) { pthread_mutex_lock(&g_mtx); }
 void plat_unlock(void) { pthread_mutex_unlock(&g_mtx); }
 
 #include "core/vslop_core.h"   /* the machine: every module's interface */
+#include "core/cpu_hyperv.h"   /* -hyperv */
 #include "disk/disk_snap.h"     /* -snapshot, host_dsnap */
 #include "vmlib_posix.h"        /* vslop list|show|start|stop|snapshot (ctl/vmlib.h) */
 #include "host/host_record.h"  /* screenshots, recording */
@@ -519,6 +520,18 @@ static void cpuid_set(int fd, int id)
         if (e.function == 0x80000001u) svm |= cpuid_has_virt(0x80000001u, r);
         cp.e[n++] = e;
     }
+    if (vm_opts.hyperv) {   /* -hyperv: Microsoft's leaves, which KVM reads to offer the enlightenments */
+        for (uint32_t leaf = 0x40000000u; leaf <= HV_CPUID_MAX_LEAF && n < 256; leaf++) {
+            struct kvm_cpuid_entry2 e;
+            uint32_t r[4];
+            memset(&e, 0, sizeof e);
+            hv_cpuid(leaf, vm_opts.hyperv, g_ncpu, r);
+            e.function = leaf; e.eax = r[0]; e.ebx = r[1]; e.ecx = r[2]; e.edx = r[3];
+            cp.e[n++] = e;
+        }
+        for (uint32_t i = 0; i < n; i++)
+            if (cp.e[i].function == 1) cp.e[i].ecx |= 1u << 31;   /* "a hypervisor is present" */
+    }
     if (vm_opts.nested && id == 0) {
         if (vmx || svm) fprintf(stderr, "vslop: nested virtualization: on (the guest sees %s)\n", vmx ? "VMX" : "SVM");
         else fprintf(stderr, "vslop: nested virtualization: off: this host's KVM offers no VMX/SVM to guests (see\n"
@@ -526,6 +539,64 @@ static void cpuid_set(int fd, int id)
     }
     cp.h.nent = n;
     KCHECK(kioctl(fd, KVM_SET_CPUID2, &cp), "KVM_SET_CPUID2");
+}
+
+/* -hyperv on KVM (core/cpu_hyperv.h): the kernel implements the
+ * enlightenments once CPUID names them (cpuid_set()); SynIC is switched on
+ * per CPU. What this KVM offers: KVM_GET_SUPPORTED_HV_CPUID on the first
+ * CPU (Linux 5.4 and later); SynIC also needs the in-kernel local APIC.
+ * A named list that cannot be given whole refuses to start; "on" leaves
+ * the rest out with a note. Narrows vm_opts.hyperv to what the guest gets. */
+static void hyperv_settle(int fd)
+{
+    static int told;
+    if (!vm_opts.hyperv) return;
+    static struct { struct kvm_cpuid2 h; struct kvm_cpuid_entry2 e[64]; } hv;
+    memset(&hv, 0, sizeof hv);
+    hv.h.nent = 64;
+    uint32_t c3a = 0, c3d = 0, c4a = 0, avail = 0;
+    if (kioctl(vm_fd, KVM_CHECK_EXTENSION, (void *)(uintptr_t)KVM_CAP_HYPERV_CPUID) > 0 &&
+        kioctl(fd, KVM_GET_SUPPORTED_HV_CPUID, &hv) == 0) {
+        for (uint32_t i = 0; i < hv.h.nent && i < 64; i++) {
+            if (hv.e[i].function == 0x40000003u) { c3a = hv.e[i].eax; c3d = hv.e[i].edx; }
+            if (hv.e[i].function == 0x40000004u) c4a = hv.e[i].eax;
+        }
+        avail = hv_from_cpuid(c3a, c3d, c4a);
+    }
+    if (kioctl(vm_fd, KVM_CHECK_EXTENSION, (void *)(uintptr_t)KVM_CAP_HYPERV_SYNIC2) <= 0)
+        avail &= ~(uint32_t)HVF_SYNIC;
+    uint32_t got = 0, dropped = 0;
+    char err[300], n1[160], n2[160];
+    if (!hv_settle(vm_opts.hyperv, vm_opts.hyperv_named, avail, g_apic, &got, &dropped, err, sizeof err))
+        die("%s (this KVM offers: %s)", err, hv_names(avail, n1, sizeof n1));
+    vm_opts.hyperv = got;
+    if (!told++) {
+        if (got) vlog(LOG_NOTE, "Hyper-V enlightenments: %s", hv_names(got, n1, sizeof n1));
+        if (dropped) vlog(LOG_NOTE, "note: -hyperv: left out %s (%s)", hv_names(dropped, n2, sizeof n2),
+                          !g_apic ? "no APIC, or not offered by this KVM" : "not offered by this KVM");
+    }
+}
+/* After cpuid_set(): SynIC on for this CPU (its message and event pages,
+ * SINTs and the synthetic timers live in KVM). */
+static void hyperv_vcpu(int fd)
+{
+    if (!(vm_opts.hyperv & HVF_SYNIC)) return;
+    struct kvm_enable_cap cap;
+    memset(&cap, 0, sizeof cap);
+    cap.cap = KVM_CAP_HYPERV_SYNIC2;
+    KCHECK(kioctl(fd, KVM_ENABLE_CAP, &cap), "KVM_ENABLE_CAP (Hyper-V SynIC)");
+}
+/* KVM_EXIT_HYPERV: the guest's doing, so never a crash. SynIC's MSRs were
+ * written (KVM keeps them; nothing to do), or a hypercall KVM leaves to
+ * user space (HvPostMessage, HvSignalEvent: there is no VMBus here, so
+ * "invalid hypercall code", as Hyper-V answers what it does not know). */
+static void hyperv_exit(struct kvm_run *k)
+{
+    if (k->hyperv.type == KVM_EXIT_HYPERV_HCALL) {
+        k->hyperv.u.hcall.result = 2;   /* HV_STATUS_INVALID_HYPERCALL_CODE */
+        log_limit(5, LOG_NOTE, "Hyper-V hypercall 0x%llX from the guest: not implemented",
+                  (unsigned long long)(k->hyperv.u.hcall.input & 0xFFFF));
+    }
 }
 
 /* ------------------------------------------------- the other CPUs (SMP)
@@ -602,6 +673,7 @@ static void *ap_main(void *arg)
             else { v = mmio_read(k->mmio.phys_addr, n); memcpy(k->mmio.data, &v, (size_t)n); }
             break; }
         case KVM_EXIT_IOAPIC_EOI: ioapic_eoi(k->eoi.vector); break;
+        case KVM_EXIT_HYPERV: hyperv_exit(k); break;
         case KVM_EXIT_DEBUG: kvm_debug_exit(a->fd, (int)(a - aps), k); break;
         case KVM_EXIT_FAIL_ENTRY:
             crash("KVM entry failed on CPU %d, hardware reason 0x%llX", (int)(a - aps),
@@ -622,6 +694,7 @@ static void ap_start(int i)
     a->run = mmap(NULL, run_size, PROT_READ | PROT_WRITE, MAP_SHARED, a->fd, 0);
     if (a->run == MAP_FAILED) die("mmap kvm_run: %s", strerror(errno));
     cpuid_set(a->fd, i);
+    hyperv_vcpu(a->fd);
     a->stop = 0;
     if (pthread_create(&a->th, NULL, ap_main, a)) die("cannot start the thread for CPU %d", i);
 }
@@ -765,7 +838,9 @@ void vm_create(void)
     if (r == MAP_FAILED) die("mmap kvm_run: %s", strerror(errno));
     run = r;
 
+    hyperv_settle(vcpu_fd);   /* before any CPU's CPUID: what -hyperv gives */
     cpuid_set(vcpu_fd, 0);
+    hyperv_vcpu(vcpu_fd);
     /* KVM derives CPUID's "has a local APIC" bit from the APIC base MSR's
      * enable bit rather than from what KVM_SET_CPUID2 was given, so turn
      * that off too. */
@@ -1982,6 +2057,7 @@ static void cpu0_exit(struct kvm_run *k)
     case KVM_EXIT_HLT: cpu0_halt(k); break;
     case KVM_EXIT_IRQ_WINDOW_OPEN: case KVM_EXIT_INTR: break;
     case KVM_EXIT_IOAPIC_EOI: ioapic_eoi(k->eoi.vector); break;
+    case KVM_EXIT_HYPERV: hyperv_exit(k); break;
     case KVM_EXIT_DEBUG: kvm_debug_exit(vcpu_fd, 0, k); break;
     case KVM_EXIT_MMIO: {   /* KVM has decoded the instruction; data is little-endian */
         int n = (int)k->mmio.len;

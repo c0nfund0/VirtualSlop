@@ -13,6 +13,7 @@
 #include "core/profile.h"
 #include "core/mem_pages.h"
 #include "core/vslop_snap.h"
+#include "core/cpu_hyperv.h"
 #include "core/capture.h"
 #include "bios/bios_disk.h"
 #include "disk/disk_vdi.h"
@@ -90,6 +91,17 @@ static int nested_option(int argc, char **argv, int *i)
     else { vm_opts.nested_opt = 1; if (!strcmp(v, "on")) ++*i; }
     return 1;
 }
+/* -hyperv [on|off|LIST]: the value is optional ("-hyperv" alone is on); a
+ * following word is taken as it only when it looks like one (hv_is_value()),
+ * so the Linux build's bare disk name after it stays a disk. */
+static int hyperv_option(int argc, char **argv, int *i)
+{
+    if (strcmp(argv[*i], "-hyperv")) return 0;
+    const char *v = *i + 1 < argc && hv_is_value(argv[*i + 1]) ? argv[++*i] : "on";
+    char err[300];
+    if (!hv_parse(v, &vm_opts.hyperv, &vm_opts.hyperv_named, err, sizeof err)) die("%s", err);
+    return 1;
+}
 static int opt_share(const char *v)
 {
     char err[200];
@@ -136,6 +148,20 @@ const OptDef opts_machine[] = {
              "  -nested [on|off]  nested virtualization: the guest gets VT-x or AMD-V if this\n"
              "            host's kvm_intel/kvm_amd has nested=1 (else a note). Off by default;\n"
              "            needs the APIC. A snapshot cannot be saved while the guest has it on\n")),
+    OPT_H("-hyperv", hyperv_option,
+          WL("  -hyperv [on|off|LIST]  Hyper-V enlightenments: Windows guests use the\n"
+             "            hypervisor's paravirtual timers, interrupts and hypercalls instead of\n"
+             "            emulated hardware (less CPU at idle). Off by default. on: all that this\n"
+             "            Windows and the options allow (the rest left out, with a note); LIST\n"
+             "            (e.g. relaxed,vpindex,time,synic,stimer,frequencies): exactly those, or\n"
+             "            refuse to start. Features: relaxed vpindex runtime time synic stimer\n"
+             "            stimer-direct frequencies vapic ipi tlbflush idle. No snapshots with it\n",
+             "  -hyperv [on|off|LIST]  Hyper-V enlightenments, given by KVM: the guest sees\n"
+             "            Microsoft's hypervisor interface (paravirtual clock, SynIC, timers).\n"
+             "            Off by default. on: all that this KVM and the options allow; LIST (e.g.\n"
+             "            relaxed,vpindex,time,synic,stimer,frequencies): exactly those, or\n"
+             "            refuse to start. Features: relaxed vpindex runtime time synic stimer\n"
+             "            stimer-direct frequencies vapic ipi tlbflush idle. No snapshots with it\n")),
     OPT_S("-bios", &vm_opts.bios,
           WL("  -bios F   start firmware image F (e.g. OVMF.fd, UEFI) instead of the built-in BIOS;\n"
              "            the window shows its screen, this console its serial port\n",
@@ -281,9 +307,17 @@ void opts_usage(const OptPlat *p)
 static void nested_default(void)
 {
     vm_opts.nested = vm_opts.nested_opt > 0;
-    if (!vm_opts.nested) return;
-    const char *why = vm_opts.noapic ? "-noapic" : g_profile_secure ? "-profile secure" : NULL;
-    if (why) die("-nested and %s: nested virtualization needs the APIC (leave out one of them)", why);
+    if (vm_opts.nested) {
+        const char *why = vm_opts.noapic ? "-noapic" : g_profile_secure ? "-profile secure" : NULL;
+        if (why) die("-nested and %s: nested virtualization needs the APIC (leave out one of them)", why);
+    }
+    /* -hyperv LIST with -noapic: refused here, as the platform would (the
+     * features that need the local APIC); "on" just leaves them out there */
+    if (vm_opts.hyperv_named && vm_opts.noapic && (vm_opts.hyperv & hv_apic_feats())) {
+        char n[160];
+        die("-hyperv %s and -noapic: that needs the APIC (leave out -noapic, or those features)",
+            hv_names(vm_opts.hyperv & hv_apic_feats(), n, sizeof n));
+    }
 }
 
 /* One table entry against argv[*i]: 1 = taken. */

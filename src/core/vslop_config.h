@@ -20,7 +20,8 @@
  * A value in double quotes keeps leading and trailing spaces; there are no
  * escapes. A switch may say "= on" / "= off" (also yes/no, true/false, 1/0);
  * for nested and agent "= off" is "-nested off" / "-agent off".
- * "tpm = none" is -tpm none (no TPM), not a file.
+ * "tpm = none" is -tpm none (no TPM), not a file. "hyperv" alone is
+ * "hyperv = on" (-hyperv's value is optional).
  * "name" and "os" describe the VM for the manager and are ignored here.
  *
  * Format 2 (docs/VM_FORMAT.md, 2026-12-19) adds, for one VM folder with
@@ -83,7 +84,7 @@ static const CfgOpt cfg_opts[] = {
     { "kbd", CFG_VALUE },    { "rtc", CFG_VALUE },    { "vga", CFG_VALUE },    { "uuid", CFG_VALUE },
     { "control", CFG_VALUE },{ "serial", CFG_VALUE },
     { "accel", CFG_VALUE },  { "display", CFG_VALUE },{ "close", CFG_VALUE },   { "menu", CFG_VALUE },   { "share", CFG_SHARE },
-    { "usb", CFG_FLAG },     { "nested", CFG_ONOFF }, { "ahci", CFG_FLAG },
+    { "usb", CFG_FLAG },     { "nested", CFG_ONOFF }, { "hyperv", CFG_VALUE }, { "ahci", CFG_FLAG },
     { "ide", CFG_FLAG },     { "noapic", CFG_FLAG },  { "nofast", CFG_FLAG },
     { "gditext", CFG_FLAG }, { "guest-tools", CFG_PATH },
     { "werror", CFG_VALUE }, { "disk-reserve", CFG_VALUE }, { "on-crash", CFG_VALUE }, { "hd-bus", CFG_VALUE }, { "sandbox", CFG_GONE },

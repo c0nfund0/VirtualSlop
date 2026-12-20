@@ -30,6 +30,10 @@ typedef struct VmOpts {
     int nested;              /* VT-x/AMD-V for the guest: only with -nested [on] (off by
                               * default; set at the end of opts_parse()) */
     int nested_opt;          /* what the command line said: 0 nothing, 1 -nested [on], -1 -nested off */
+    uint32_t hyperv;         /* -hyperv: HVF_* features asked for (core/cpu_hyperv.h); the
+                              * platform's vm_create() narrows it to what the guest got */
+    int hyperv_named;        /* 1: a list of names (all of them, or refuse to start);
+                              * 0: "on" (what the host can give) or nothing */
 } VmOpts;
 extern VmOpts vm_opts;
 

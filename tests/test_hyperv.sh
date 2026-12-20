@@ -1,11 +1,12 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# covers: src/core/cpu_hyperv.h
+# covers: src/core/cpu_hyperv.h src/core/options.c src/core/vslop_snap.c
 # -hyperv without a hypervisor: the policy in src/core/cpu_hyperv.h
 # (tests/test_hyperv.c: values, needs, what a host without a feature or the
-# APIC keeps, the WHP bank and the KVM CPUID leaves), and - where the
-# MinGW-w64 headers are new enough to name them - that its WHP numbers
-# match the headers.
+# APIC keeps, the WHP bank and the KVM CPUID leaves), that both platform
+# files apply it, the option and vm.cfg key exist, and - where the MinGW-w64
+# headers are new enough to name them - that vslop.c's numbers for the WHP
+# property and capability match the headers.
 set -e
 cd "$(dirname "$0")/.."
 B=build/hyperv-test
@@ -14,6 +15,13 @@ SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
 if ! echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; then SAN=""; fi
 cc -std=gnu11 -O1 -g -Wall -Wextra -Wconversion -Wshadow -Werror $SAN -Isrc -o $B/test_hyperv tests/test_hyperv.c
 $B/test_hyperv
+grep -q 'hv_whp_bank(' src/vslop.c && grep -q '0x0000100C' src/vslop.c && grep -q '0x00001008' src/vslop.c ||
+    { echo "FAIL: src/vslop.c does not set the synthetic processor features"; exit 1; }
+grep -q 'hv_cpuid(' src/vslop_kvm.c && grep -q 'KVM_CAP_HYPERV_SYNIC2' src/vslop_kvm.c && grep -q 'KVM_EXIT_HYPERV:' src/vslop_kvm.c ||
+    { echo "FAIL: src/vslop_kvm.c does not give -hyperv's leaves, SynIC or handle KVM_EXIT_HYPERV"; exit 1; }
+grep -q '"-hyperv"' src/core/options.c || { echo "FAIL: src/core/options.c has no -hyperv option"; exit 1; }
+grep -q '"hyperv", CFG_VALUE' src/core/vslop_config.h || { echo "FAIL: vm.cfg has no hyperv key"; exit 1; }
+grep -q 'snap_hyperv_refused()' src/core/vslop_snap.c || { echo "FAIL: a snapshot with -hyperv is not refused"; exit 1; }
 # The WHP numbers against a header that names them (newer MinGW-w64 or the SDK)
 if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1 &&
    printf '#include <windows.h>\n#include <WinHvPlatform.h>\nint x = WHvPartitionPropertyCodeSyntheticProcessorFeaturesBanks;\n' |

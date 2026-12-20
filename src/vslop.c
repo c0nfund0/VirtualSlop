@@ -47,6 +47,7 @@ void plat_lock(void) { EnterCriticalSection(&g_lock); }
 void plat_unlock(void) { LeaveCriticalSection(&g_lock); }
 
 #include "core/vslop_core.h"   /* the machine: every module's interface */
+#include "core/cpu_hyperv.h"   /* -hyperv */
 #include "disk/disk_snap.h"     /* -snapshot, host_dsnap */
 #include "host/host_record.h"  /* screenshots, recording */
 #include "version.h"
@@ -770,6 +771,58 @@ static void nested_enable(WHV_PARTITION_HANDLE p)
                 vendor, bank1 < 0 ? "not reported" : bank1 ? "1" : "0");
 }
 
+/* Hyper-V enlightenments (-hyperv; off by default; core/cpu_hyperv.h):
+ * the hypervisor implements them itself once the partition's synthetic
+ * processor features name them, set before WHvSetupPartition() (Windows
+ * 11 / Server 2022, build 20348, and later: QEMU's WHPX does the same).
+ * The MinGW-w64 headers this builds with predate the property, so its
+ * codes and layout are written here, as in the Windows SDK's
+ * WinHvPlatformDefs.h (docs/HYPERV_ENLIGHTENMENTS.md). What this Windows
+ * offers is asked first; a named list it cannot give whole refuses to
+ * start, "on" leaves the rest out with a note. Narrows vm_opts.hyperv to
+ * what the guest gets. Needs g_apic decided. */
+#define VSLOP_WHV_CAP_SYNTH_BANKS  ((WHV_CAPABILITY_CODE)0x00001008)          /* WHvCapabilityCodeSyntheticProcessorFeaturesBanks */
+#define VSLOP_WHV_PROP_SYNTH_BANKS ((WHV_PARTITION_PROPERTY_CODE)0x0000100C)  /* WHvPartitionPropertyCodeSyntheticProcessorFeaturesBanks */
+typedef struct { UINT32 BanksCount, Reserved0; UINT64 Bank0; } VslopSynthBanks;   /* WHV_SYNTHETIC_PROCESSOR_FEATURES_BANKS, 1 bank */
+static void hyperv_enable(WHV_PARTITION_HANDLE p)
+{
+    static int told;
+    if (!vm_opts.hyperv) return;
+    VslopSynthBanks cap;
+    UINT32 cap_len = 0;
+    memset(&cap, 0, sizeof cap);
+    HRESULT hr = WHvGetCapability(VSLOP_WHV_CAP_SYNTH_BANKS, &cap, sizeof cap, &cap_len);
+    uint64_t have = SUCCEEDED(hr) && cap.BanksCount >= 1 ? cap.Bank0 : 0;
+    uint32_t got = 0, dropped = 0;
+    char err[300], n1[160], n2[160];
+    if (!hv_settle(vm_opts.hyperv, vm_opts.hyperv_named, hv_from_whp_bank(have), g_apic, &got, &dropped, err, sizeof err))
+        die("%s (WHP synthetic features 0x%llX%s)", err, (unsigned long long)have,
+            FAILED(hr) ? "; this Windows cannot report them: Windows 11 or Server 2022 and later" : "");
+    if (got) {
+        VslopSynthBanks b;
+        memset(&b, 0, sizeof b);
+        b.BanksCount = 1;
+        b.Bank0 = hv_whp_bank(got);
+        hr = WHvSetPartitionProperty(p, VSLOP_WHV_PROP_SYNTH_BANKS, &b, sizeof b);
+        if (FAILED(hr)) {
+            if (vm_opts.hyperv_named)
+                die("-hyperv %s: WHP refused the synthetic features 0x%llX (0x%08lX)", hv_names(got, n1, sizeof n1),
+                    (unsigned long long)b.Bank0, (unsigned long)hr);
+            vlog(LOG_WARN, "note: -hyperv: WHP refused the synthetic features 0x%llX (0x%08lX): running without them",
+                 (unsigned long long)b.Bank0, (unsigned long)hr);
+            dropped |= got;
+            got = 0;
+        }
+    }
+    vm_opts.hyperv = got;
+    if (!told++) {
+        if (got) vlog(LOG_NOTE, "Hyper-V enlightenments: %s (WHP synthetic features 0x%llX of 0x%llX)",
+                      hv_names(got, n1, sizeof n1), (unsigned long long)hv_whp_bank(got), (unsigned long long)have);
+        if (dropped) vlog(LOG_NOTE, "note: -hyperv: left out %s (%s)", hv_names(dropped, n2, sizeof n2),
+                          !g_apic ? "no APIC, or not offered by this Windows" : "not offered by this Windows");
+    }
+}
+
 static int g_cpuid_exits;
 static void ap_start(int i);
 static void ap_stop(int i);
@@ -860,6 +913,7 @@ void vm_create(void)
             g_ncpu = 1;
         }
     }
+    hyperv_enable(p);
     memset(&pp, 0, sizeof pp);
     pp.ProcessorCount = (UINT32)g_ncpu;
     CHECK_SETUP(WHvSetPartitionProperty(p, WHvPartitionPropertyCodeProcessorCount, &pp, sizeof pp));
@@ -1218,7 +1272,8 @@ void hv_msi_pin(int pin, uint64_t addr, uint32_t data) { (void)pin; hv_msi(addr,
  * the hypervisor would have answered and remove what this machine lacks:
  * x2APIC and the TSC-deadline timer (the emulated APIC is xAPIC), without
  * APIC emulation the local APIC itself, the Hyper-V guest interface
- * (there is no VMBus here for a guest to use) and performance counters
+ * unless -hyperv set the partition up for it (hyperv_enable()) and
+ * performance counters
  * (cpu_pmu.h); and describe one package with -smp cores (cpu_topo.h). */
 static void cpuid_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
 {
@@ -1238,11 +1293,23 @@ static void cpuid_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
          * and synthetic timers this partition does not give it; its kernel
          * then stopped with interrupts off at the firmware logo (owner's
          * Windows 11 test, 2026-12-16). */
-        v[2].Reg64 &= ~((1ULL << 21) | (1ULL << 24) | (1ULL << 31));
+        v[2].Reg64 &= ~((1ULL << 21) | (1ULL << 24));
+        if (!vm_opts.hyperv) v[2].Reg64 &= ~(1ULL << 31);
     } else if (leaf == 0x80000001u) {
         if (!g_apic) v[3].Reg64 &= ~(1ULL << 9);
     } else if ((leaf & 0xFFFFFF00u) == 0x40000000u) {
-        v[0].Reg64 = v[1].Reg64 = v[2].Reg64 = v[3].Reg64 = 0;   /* no hypervisor leaves */
+        if (!vm_opts.hyperv) v[0].Reg64 = v[1].Reg64 = v[2].Reg64 = v[3].Reg64 = 0;   /* no hypervisor leaves */
+        else {   /* -hyperv: the hypervisor's own answer, which follows the synthetic features */
+            if (leaf == 0x40000004u) {   /* relaxed timing is a recommendation only vslop makes */
+                if (vm_opts.hyperv & HVF_RELAXED) v[0].Reg64 |= HVC4A_RELAXED;
+                else v[0].Reg64 &= ~(UINT64)HVC4A_RELAXED;
+            }
+            static int seen, on, told_leaf[17];   /* VSLOP_DEBUG=hyperv: each leaf once, for the bench */
+            if (leaf - 0x40000000u < 17 && !told_leaf[leaf - 0x40000000u]++ && debug_on("hyperv", &seen, &on))
+                vlog(LOG_NOTE, "hyperv: CPUID %08X = %08llX %08llX %08llX %08llX", (unsigned)leaf,
+                     (unsigned long long)v[0].Reg64, (unsigned long long)v[1].Reg64,
+                     (unsigned long long)v[2].Reg64, (unsigned long long)v[3].Reg64);
+        }
     }
     {   /* VT-x / AMD-V only with -nested; says once what the guest got */
         uint32_t r[4] = { (uint32_t)v[0].Reg64, (uint32_t)v[1].Reg64, (uint32_t)v[2].Reg64, (uint32_t)v[3].Reg64 };
