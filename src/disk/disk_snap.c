@@ -44,6 +44,110 @@ int dsnap_uuid_parse(const char *s, uint8_t u[16])
     return s[0] == '}' && !s[1];
 }
 
+/* ------------------------------------------------------------ SHA-256 */
+/* The raw bases' content identity (format 2): a whole-file hash, so a
+ * byte-identical copy of a VM folder (new file times) passes and any
+ * changed byte is refused. Self-contained (FIPS 180-4), no dependency. */
+static const uint32_t ds_sha_k[64] = {
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+};
+static uint32_t ds_ror(uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
+static void ds_sha_block(DsSha256 *c, const uint8_t *p)
+{
+    uint32_t w[64];
+    for (int i = 0; i < 16; i++)
+        w[i] = (uint32_t)p[i * 4] << 24 | (uint32_t)p[i * 4 + 1] << 16 | (uint32_t)p[i * 4 + 2] << 8 | p[i * 4 + 3];
+    for (int i = 16; i < 64; i++) {
+        uint32_t s0 = ds_ror(w[i - 15], 7) ^ ds_ror(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        uint32_t s1 = ds_ror(w[i - 2], 17) ^ ds_ror(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    uint32_t a = c->st[0], b = c->st[1], cc = c->st[2], d = c->st[3], e = c->st[4], f = c->st[5], g = c->st[6], h = c->st[7];
+    for (int i = 0; i < 64; i++) {
+        uint32_t s1 = ds_ror(e, 6) ^ ds_ror(e, 11) ^ ds_ror(e, 25);
+        uint32_t ch = (e & f) ^ (~e & g);
+        uint32_t t1 = h + s1 + ch + ds_sha_k[i] + w[i];
+        uint32_t s0 = ds_ror(a, 2) ^ ds_ror(a, 13) ^ ds_ror(a, 22);
+        uint32_t mj = (a & b) ^ (a & cc) ^ (b & cc);
+        uint32_t t2 = s0 + mj;
+        h = g; g = f; f = e; e = d + t1; d = cc; cc = b; b = a; a = t1 + t2;
+    }
+    c->st[0] += a; c->st[1] += b; c->st[2] += cc; c->st[3] += d;
+    c->st[4] += e; c->st[5] += f; c->st[6] += g; c->st[7] += h;
+}
+void dsnap_sha256_init(DsSha256 *c)
+{
+    static const uint32_t iv[8] = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 };
+    memcpy(c->st, iv, sizeof iv);
+    c->len = 0; c->n = 0;
+}
+void dsnap_sha256_update(DsSha256 *c, const void *p, size_t n)
+{
+    const uint8_t *q = (const uint8_t *)p;
+    c->len += n;
+    if (c->n) {
+        size_t k = 64 - c->n < n ? 64 - c->n : n;
+        memcpy(c->buf + c->n, q, k);
+        c->n += k; q += k; n -= k;
+        if (c->n == 64) { ds_sha_block(c, c->buf); c->n = 0; }
+    }
+    while (n >= 64) { ds_sha_block(c, q); q += 64; n -= 64; }
+    if (n) { memcpy(c->buf, q, n); c->n = n; }
+}
+void dsnap_sha256_final(DsSha256 *c, uint8_t out[DSNAP_HASH_LEN])
+{
+    uint64_t bits = c->len * 8;
+    uint8_t pad = 0x80;
+    dsnap_sha256_update(c, &pad, 1);
+    uint8_t z = 0;
+    while (c->n != 56) dsnap_sha256_update(c, &z, 1);
+    uint8_t lb[8];
+    for (int i = 0; i < 8; i++) lb[i] = (uint8_t)(bits >> (56 - i * 8));
+    dsnap_sha256_update(c, lb, 8);
+    for (int i = 0; i < 8; i++) {
+        out[i * 4] = (uint8_t)(c->st[i] >> 24); out[i * 4 + 1] = (uint8_t)(c->st[i] >> 16);
+        out[i * 4 + 2] = (uint8_t)(c->st[i] >> 8); out[i * 4 + 3] = (uint8_t)c->st[i];
+    }
+}
+/* The whole file, streamed through the host's pread: any short read is a
+ * failure (0), never a hash of a prefix. */
+int dsnap_hash_file(HostFile h, uint64_t size, uint8_t out[DSNAP_HASH_LEN])
+{
+    static uint8_t buf[1u << 20];
+    DsSha256 c;
+    dsnap_sha256_init(&c);
+    for (uint64_t off = 0; off < size; ) {
+        uint32_t n = size - off > sizeof buf ? (uint32_t)sizeof buf : (uint32_t)(size - off);
+        if (!host_pread(h, off, buf, n)) return 0;
+        dsnap_sha256_update(&c, buf, n);
+        off += n;
+    }
+    dsnap_sha256_final(&c, out);
+    return 1;
+}
+void dsnap_hash_text(const uint8_t in[DSNAP_HASH_LEN], char out[65])
+{
+    for (int i = 0; i < DSNAP_HASH_LEN; i++) snprintf(out + i * 2, 3, "%02x", in[i]);
+}
+int dsnap_hash_parse(const char *s, uint8_t out[DSNAP_HASH_LEN])
+{
+    if (strlen(s) != DSNAP_HASH_LEN * 2) return 0;
+    for (int i = 0; i < DSNAP_HASH_LEN * 2; i++) {
+        int v = ds_hex(s[i]);
+        if (v < 0 || (s[i] >= 'A' && s[i] <= 'F')) return 0;   /* lowercase only, as written */
+        if (i % 2 == 0) out[i / 2] = (uint8_t)(v << 4);
+        else out[i / 2] |= (uint8_t)v;
+    }
+    return 1;
+}
+
 /* ------------------------------------------------------------ paths */
 static int ds_sep(char c) { return c == '/' || (cfg_win_paths && c == '\\'); }
 char *dsnap_resolve(const char *folder, const char *path)
@@ -279,14 +383,16 @@ static int ds_item(void *ctx, int line, const char *key, const char *val, char *
         if (s) BAD("'disk' after the first snapshot");
         if (t->ndisk >= DSNAP_MAX_DISKS) BAD("more than %d disks", DSNAP_MAX_DISKS);
         if (!(t->disk[t->ndisk++] = ds_strdup(val))) BAD("out of memory");
-    } else if (!strcmp(key, "image")) {   /* ID,PARENT,raw|vdi,{UUID},SIZE,MTIME,PATH */
+    } else if (!strcmp(key, "image")) {   /* format 1: ID,PARENT,raw|vdi,{UUID},SIZE,MTIME,PATH;
+                                              format 2: one more field after MTIME: the raw base's
+                                              content hash (64 hex) or "-" (a VDI always "-") */
         if (s) BAD("'image' after the first snapshot");
         if (t->nimg >= DSNAP_MAX_IMAGES) BAD("more than %d images", DSNAP_MAX_IMAGES);
         DsImage im;
         memset(&im, 0, sizeof im);
         const char *p = val;
         char u[40];
-        if ((im.id = ds_id(&p, 0)) < 0 || *p++ != ',' || (im.parent = ds_id(&p, 1)) < 0 || *p++ != ',') BAD("image: ID,PARENT,raw|vdi,{UUID},SIZE,MTIME,FILE");
+        if ((im.id = ds_id(&p, 0)) < 0 || *p++ != ',' || (im.parent = ds_id(&p, 1)) < 0 || *p++ != ',') BAD("image: ID,PARENT,raw|vdi,{UUID},SIZE,MTIME[,HASH],FILE");
         if (!strncmp(p, "raw,", 4)) im.raw = 1;
         else if (strncmp(p, "vdi,", 4)) BAD("image: the kind is raw or vdi");
         p += 4;
@@ -294,7 +400,22 @@ static int ds_item(void *ctx, int line, const char *key, const char *val, char *
         memcpy(u, p, 38); u[38] = 0;
         if (!dsnap_uuid_parse(u, im.uuid) || p[38] != ',') BAD("image: a UUID is {xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}");
         p += 39;
-        if (!ds_u64(&p, &im.size) || *p++ != ',' || !ds_u64(&p, &im.mtime) || *p++ != ',' || !*p) BAD("image: ID,PARENT,raw|vdi,{UUID},SIZE,MTIME,FILE");
+        if (!ds_u64(&p, &im.size) || *p++ != ',' || !ds_u64(&p, &im.mtime) || *p++ != ',') BAD("image: ID,PARENT,raw|vdi,{UUID},SIZE,MTIME[,HASH],FILE");
+        if (ps->format >= 2) {
+            const char *c = strchr(p, ',');
+            size_t hl = c ? (size_t)(c - p) : strlen(p);
+            char hs[DSNAP_HASH_LEN * 2 + 1];
+            if (hl == 1 && p[0] == '-') im.have_hash = 0;
+            else if (hl == DSNAP_HASH_LEN * 2) {
+                memcpy(hs, p, hl); hs[hl] = 0;
+                if (!dsnap_hash_parse(hs, im.hash)) BAD("image: the hash is 64 lowercase hex digits or \"-\"");
+                im.have_hash = 1;
+            } else BAD("image: the hash is 64 lowercase hex digits or \"-\"");
+            if (!im.raw && im.have_hash) BAD("image: a VDI image has no content hash (\"-\")");
+            if (!c) BAD("image: ID,PARENT,raw|vdi,{UUID},SIZE,MTIME,HASH,FILE");
+            p = c + 1;
+        }
+        if (!*p) BAD("image: ID,PARENT,raw|vdi,{UUID},SIZE,MTIME[,HASH],FILE");
         if (dsnap_image(t, im.id)) BAD("image %d twice", im.id);
         if (!(im.path = ds_strdup(p))) BAD("out of memory");
         t->img[t->nimg++] = im;
@@ -472,9 +593,11 @@ char *dsnap_format(const DsTree *t, size_t *n)
     for (int d = 0; d < t->ndisk; d++) ds_kv(&b, "disk", t->disk[d]);
     for (int i = 0; i < t->nimg; i++) {
         const DsImage *im = &t->img[i];
+        char hs[DSNAP_HASH_LEN * 2 + 1] = "-";
+        if (im->raw && im->have_hash) dsnap_hash_text(im->hash, hs);
         dsnap_uuid_text(im->uuid, u);
-        snprintf(v, sizeof v, "%d,%d,%s,%s,%llu,%llu,%s", im->id, im->parent, im->raw ? "raw" : "vdi", u,
-                 (unsigned long long)im->size, (unsigned long long)im->mtime, im->path);
+        snprintf(v, sizeof v, "%d,%d,%s,%s,%llu,%llu,%s,%s", im->id, im->parent, im->raw ? "raw" : "vdi", u,
+                 (unsigned long long)im->size, (unsigned long long)im->mtime, hs, im->path);
         ds_kv(&b, "image", v);
     }
     for (int i = 0; i < t->nimg; i++) if (t->img[i].drop) ds_put(&b, "drop = %d\n", t->img[i].id);

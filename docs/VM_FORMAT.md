@@ -128,10 +128,10 @@ whole to a new file and renamed over the old one, so it is either the old
 or the new list. vslop writes it; do not edit it by hand (vslop checks it
 in full and refuses a damaged one).
 
-    format = 1
+    format = 2
     disk = disk.img                        # one per writable disk, vm.cfg's path
-    image = 1,0,raw,{1a2b...},67108864,1734600000,disk.img
-    image = 2,1,vdi,{3c4d...},0,0,Snapshots/{3c4d...}.vdi
+    image = 1,0,raw,{1a2b...},67108864,1734600000,9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08,disk.img
+    image = 2,1,vdi,{3c4d...},0,0,-,Snapshots/{3c4d...}.vdi
     current = 1                            # the snapshot the current state builds on
     top = 2                                # the image the VM runs on, per disk
     snapshot = 1
@@ -141,14 +141,28 @@ in full and refuses a damaged one).
     note = first line                      # repeat for more lines
     images = 1                             # the frozen image, per disk
 
-- `image = ID,PARENT,raw|vdi,{UUID},SIZE,MTIME,PATH`: every image file of
-  the chain. A raw base has a UUID only here, and its size and
-  modification time as they were when it was frozen (a different one is
-  refused). A VDI's UUID is the one in its header. An image with a parent
-  is always `Snapshots/{UUID}.vdi` (its own UUID), a raw image is one of
-  the `disk` lines, and vslop opens a listed file only when it is inside
-  the VM folder (links followed) or one of vm.cfg's disks - which may be
-  anywhere (SECURITY.md AUD-02, AUD-03).
+- `image = ID,PARENT,raw|vdi,{UUID},SIZE,MTIME,HASH,PATH` (format 2, 0.5;
+  format 1, 0.4 and older, has no HASH field and is still read as it was):
+  every image file of the chain. A raw base has a UUID only here, and its
+  size, modification time and content hash as they were when it was
+  frozen. HASH is the SHA-256 of the whole raw file as 64 lowercase hex
+  digits, or `-` when there is none (a VDI image always `-`; a raw image
+  carried over from a format 1 list, or one whose delete-merge is still
+  pending). The check at start: the size must match; then, when HASH is
+  present, the modification time is only the fast path - if it still
+  matches, the file is not read again; if it does not (a VM folder copied
+  without file times, or a changed file), the whole file is hashed and
+  compared, so a byte-identical copy passes and any changed byte -
+  including one in the middle with a new time - is refused, as is a file
+  that cannot be read. Without HASH (format 1) the check is size and
+  modification time, exactly as 0.4. A VDI's UUID is the one in its
+  header. An image with a parent is always `Snapshots/{UUID}.vdi` (its
+  own UUID), a raw image is one of the `disk` lines, and vslop opens a
+  listed file only when it is inside the VM folder (links followed) or
+  one of vm.cfg's disks - which may be anywhere (SECURITY.md AUD-02,
+  AUD-03). HASH is recorded when a raw base is frozen (take) and
+  refreshed when a delete merges into it (delete, repair); a linked
+  clone's base record carries the source's HASH unchanged.
 - `drop = ID`, `pending = take|cleanup|delete N`: an operation that was
   cut off; the next one (or `repair`) finishes it.
 - `state = Snapshots/{UUID}.state` per snapshot: a snapshot of the running

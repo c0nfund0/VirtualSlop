@@ -21,8 +21,8 @@
  *           3. the old images' files are deleted; the list without them.
  *  delete   (each disk's image I of the snapshot has one child C - more is
  *           refused, as VirtualBox does - or none)
- *           1. pending = delete N (a raw I's modification time is no longer
- *              checked: it is about to change).
+ *           1. pending = delete N (a raw I's modification time and content
+ *              hash are no longer checked: it is about to change).
  *           2. C is merged into I (vdi_merge(): C keeps reading as before
  *              at every step, so the VM still starts from the old list).
  *           3. commit: I takes C's place, the snapshot is gone, C is "drop"
@@ -670,23 +670,31 @@ static int ds_take(DsVm *vm, const char *name, const char *note)
             }
         }
     }
+    /* A raw top is frozen now - its size, modification time and content
+     * hash (format 2), what the start check compares against. Before
+     * anything is changed: a file that cannot be read refuses the take at
+     * once, with nothing written. */
+    for (int d = 0; d < t->ndisk; d++) {
+        DsImage *top = dsnap_image(t, t->top[d]);
+        if (!top->raw) continue;
+        char *p = ds_path(vm, top->path);
+        if (!p) return 0;
+        top->size = host_size(vm->lock[d]);
+        top->mtime = 0;
+        if (dsnap_host->stamp) dsnap_host->stamp(p, &top->mtime);
+        int hashed = dsnap_hash_file(vm->lock[d], top->size, top->hash);
+        free(p);
+        if (!hashed)
+            return ds_fail("snapshot: %s cannot be read to record its content; the snapshot would not survive a copy of the VM folder. Nothing has changed", top->path);
+        top->have_hash = 1;
+    }
     /* 1: the new images, listed as "drop", then written */
     int newid[DSNAP_MAX_DISKS];
     for (int d = 0; d < t->ndisk; d++)
         if (!(newid[d] = ds_add_overlay(vm, t->top[d]))) return 0;
     if (!ds_set_pending(t, "take") || !ds_save(vm)) return 0;
-    for (int d = 0; d < t->ndisk; d++) {
-        DsImage *top = dsnap_image(t, t->top[d]);
-        if (top->raw) {   /* what the start checks: the file as it is frozen */
-            char *p = ds_path(vm, top->path);
-            if (!p) return 0;
-            top->size = host_size(vm->lock[d]);
-            top->mtime = 0;
-            if (dsnap_host->stamp) dsnap_host->stamp(p, &top->mtime);
-            free(p);
-        }
+    for (int d = 0; d < t->ndisk; d++)
         if (!ds_write_overlay(vm, newid[d])) return 0;
-    }
     /* live: the machine's state, after the disks' new images and before
      * the commit; refused, dsnap_live() undoes the take (ds_finish(): the
      * "drop" images and a state file no snapshot names are deleted) */
@@ -905,7 +913,11 @@ static int ds_delete_run(DsVm *vm, DsSnap *s, int resume)
         /* 1 */
         snprintf(pend, sizeof pend, "delete %d", sid);
         if (!ds_set_pending(t, pend)) return 0;
-        for (int d = 0; d < t->ndisk; d++) dsnap_image(t, img[d])->mtime = 0;
+        for (int d = 0; d < t->ndisk; d++) {   /* a raw I is about to change: its time and hash are not checked while pending */
+            DsImage *I = dsnap_image(t, img[d]);
+            I->mtime = 0;
+            I->have_hash = 0;
+        }
         if (!ds_save(vm)) return 0;
         /* 2: merge each C into its I */
         for (int d = 0; d < t->ndisk; d++) {
@@ -922,7 +934,12 @@ static int ds_delete_run(DsVm *vm, DsSnap *s, int resume)
             }
             if (ok && !vdi_merge(hc, hi, I->raw, err, sizeof err))
                 ok = ds_fail("snapshot: merging %s into %s: %s\n  Nothing is lost: the VM still starts as before; repair tries again", pc, pi, err);
-            if (ok && I->raw) I->size = host_size(hi);
+            if (ok && I->raw) {   /* the merge changed it: refresh its identity (format 2) before the commit */
+                I->size = host_size(hi);
+                if (!dsnap_hash_file(hi, I->size, I->hash))
+                    ok = ds_fail("snapshot: %s cannot be read after merging into it; nothing is lost - the VM still starts as before, and repair finishes it", pi);
+                else I->have_hash = 1;
+            }
             if (openi) host_close(hi);
             if (!ownc) host_close(hc);
             if (ok && I->raw && dsnap_host->stamp) dsnap_host->stamp(pi, &I->mtime);
