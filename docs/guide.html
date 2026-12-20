@@ -420,7 +420,7 @@ net    = user</code></pre>
       <strong>untested on Windows</strong>.</p>
 
     <h2 id="usb">USB devices from the host, webcams too <span class="sub">webcams tested with a Linux guest</span></h2>
-    <p>A USB device plugged into the host goes to the guest through usbipd-win (<code>winget install usbipd</code>).
+    <p>A USB device plugged into the host goes to the guest through usbipd-win (<code>winget install --exact --id dorssel.usbipd-win</code>).
       Once per device, as administrator: <code>usbipd list</code>, then <code>usbipd bind --busid 2-3</code>.
       Then start the VM with it (two cameras: two <code>-usbdev</code>):</p>
     <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -smp 2 -net user -hda D:\vm\ubuntu.vdi -usbdev 2-3 -usbdev 2-4</code></pre>
@@ -512,8 +512,16 @@ Set-ItemProperty $k JobControl 1 -Type DWord
     <h2 id="usb">USB devices of this computer <span class="sub">new: not yet run on Windows</span></h2>
     <p>A USB stick, a serial adapter or a security key plugged into this computer can be lent to a VM.
       vslop gets it through <a href="https://github.com/dorssel/usbipd-win">usbipd-win</a>, the free
-      program WSL uses for the same thing; install it once:</p>
-    <pre><code>winget install usbipd</code></pre>
+      program WSL uses for the same thing. When it is missing, vslop says so and offers <b>Install
+      usbipd-win</b> (winget, in a console window of its own), <b>Manual install</b> (the download page:
+      download the <code>.msi</code>, run it) and <b>Check again</b>. By hand:</p>
+    <pre><code>winget install --exact --id dorssel.usbipd-win</code></pre>
+    <p><b>In the VM's window</b>: Right Ctrl, then <b>Devices &gt; USB devices</b>. A tick means the device is
+      in this VM; a click attaches or detaches it. A device that was never shared says <i>(share and
+      attach)</i>: vslop asks once, Windows asks for administrator rights, and the device is shared for good
+      and attached. Devices another VM, WSL or computer has are greyed. From a terminal:
+      <code>vslop usb NAME</code>, <code>vslop usb NAME attach 0781:5581 --share</code>,
+      <code>vslop usb NAME detach 0781:5581</code>.</p>
     <p>In vslop-manager: <b>Settings &gt; USB devices</b>. The lower list shows this computer's devices,
       the upper one what the VM gets. Select a device and press <b>Add to this VM</b>. A device has to be
       <i>shared</i> once before any VM can have it, which needs administrator rights: the manager offers to
@@ -522,7 +530,7 @@ Set-ItemProperty $k JobControl 1 -Type DWord
       is found again in another USB port. A device that is not plugged in, not shared or in use elsewhere is
       left out at the start with a message; the VM starts without it. While the VM runs, <b>Attach now</b> and
       <b>Detach now</b> plug it in and out. Windows has the device back when the VM stops.</p>
-    <p>Webcams and USB audio do not work (isochronous transfers). From the command line:
+    <p>USB speakers do not work (isochronous OUT). From the command line:
       <code>vslop start NAME</code> does the same lookup; <code>-usbdev 1-4</code> takes a bus ID directly
       (the <a href="USAGE.md">user guide</a>, "USB devices from the host"). On Linux, run the kernel's
       <code>usbipd</code> and <code>usbip bind -b 1-4</code>; <code>vslop start NAME</code> finds vm.cfg's

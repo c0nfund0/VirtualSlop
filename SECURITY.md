@@ -1452,6 +1452,40 @@ NAME` look up its current bus ID and pass `-usbdev`
   VM's own process): cleaned by `mgr_usb_clean()` before it is shown.
 - The USB/IP server and the device itself stay covered by "Host USB devices
   over USB/IP" above.
+- **Installing usbipd-win** (0.4: the USB page, the VM window, `vslop
+  usb`): vslop never downloads or runs an installer. "Install usbipd-win"
+  starts winget.exe (absolute PATH entries, then
+  `%LOCALAPPDATA%\Microsoft\WindowsApps`; never the current folder) with
+  the fixed arguments `install --exact --id dorssel.usbipd-win` in a
+  console of its own, after the user confirms a message that shows the
+  command; winget checks the package and Windows asks for elevation. The
+  other way opens one fixed URL (the project's releases page).
+- **The VM window's USB helper** (0.4, `src/usb_helper_win.h`):
+  `vslop.exe -usb-helper`, started by a VM with a window and a USB
+  controller before its process sandbox applies, outside the sandbox's
+  job, so that the window's Devices > USB devices menu can run usbipd-win
+  (the sandboxed VM process cannot start programs). Attacker: a guest that
+  has taken over the VM process talks to it. What it can ask for is four
+  fixed requests - `state` (read the list), `bind BUSID` (the bus ID
+  checked again by the helper: the elevation prompt for sharing one USB
+  device, which the user must accept), `install` (winget's console for the
+  one fixed package; winget and Windows ask), `url` (the fixed releases
+  page) - and no program, path or argument of its own. That is less than
+  such a guest could already do from inside the VM process (the shell's
+  COM objects, which the sandbox does not block, open folders and pages
+  for it). The helper inherits only its two pipes (a handle list, or it is
+  not started), has no window, reads requests of at most 80 bytes (a
+  longer one is refused) and ends when the VM process closes its stdin.
+  The other way, the helper's replies are untrusted to the window: a
+  length of at most `USBH_REPLY` read within a time limit (else the helper
+  is ended), each device line's bus ID, VID and PID checked, its name
+  cleaned again (`mgr_usb_clean()`), as are messages. Labels double `&`
+  (no menu accelerators from a device's name). Owner's decision asked:
+  the helper is the one process a VM starts that runs outside the
+  sandbox (docs/USB_PASSTHROUGH.md "The VM window's USB menu").
+- **`vslop usb NAME attach|detach DEV`**: DEV must pass
+  `mgr_usb_busid_ok()` before it reaches the control pipe's command; the
+  VM's answer is cleaned before it is printed.
 Tests: `tests/test_manager.sh` (the vm.cfg lines with 38 hostile forms;
 the usbipd output: real-looking, 25 malformed forms, nesting, size and
 count limits, 20000 random corruptions; the lookup's refusals; under
@@ -1460,7 +1494,11 @@ garbage answer each refused, usbipd.exe in the current folder and on
 relative PATH entries not used; the page's bind ran with exactly those
 parameters; an escape in the VM's answer not shown), `tests/test_vmlib.sh` (Linux: a
 usb-device line found in `tests/usbip_fake.py`'s list and imported; Wine:
-the stand-in found on PATH), fuzz target `usbipd`.
+the stand-in found on PATH; `vslop usb` refusing a bad DEV, the answer
+cleaned; the real `vslop.exe -usb-helper` refusing a bad bus ID and an
+unknown request), `tests/test_vmwin.sh` (the USB menu under Wine with the
+test as the helper: hostile helper replies left out or cleaned, names and
+notes cleaned, '&' doubled), fuzz target `usbipd`.
 
 ## Third-party dependencies: libtpms and OpenSSL (2026-12-18)
 
@@ -2445,6 +2483,7 @@ fixed, with a regression test that fails on the old code; all are fixed for
 | Item | Severity | Owner | Target | State |
 |---|---|---|---|---|
 | AUD-06: Windows release binaries are not Authenticode-signed | Medium | owner (SignPath application) | 0.2.1 or 0.3 | open; until then the release notes and docs/audit.html tell users to check SHA256SUMS and `gh attestation verify` |
+| USB helper (`vslop.exe -usb-helper`) runs outside the VM's process sandbox, for the window's USB menu ("Host USB devices in vslop-manager") | Low | owner (decision: accept, or drop the menu's usbipd parts) | 0.4 | open; never run on WHP |
 
 Keep this table current: every open item names its owner and target release.
 

@@ -138,6 +138,14 @@ entry and a sinkhole answer are used by the guest; the format documents carry a 
   network card; VM **groups and tags** in the manager; a look at the
   **Q35/PCIe chipset** (the base for PCIe passthrough and hot-plug).
 - An installer: MSI, or a zip with Start-menu entries and an uninstaller.
+  Question for the owner (from 0.4's USB menu, 2026-12-20): bundle
+  usbipd-win in it? usbipd-win is GPL-3.0 (its COPYING.md; source files
+  GPL-3.0-only), which vslop's GPL-3.0-or-later can carry: shipping its
+  MSI unchanged next to ours, with its licence and a pointer to its
+  source, is allowed. Today vslop offers "Install usbipd-win" (winget)
+  and the download page instead; bundling would save the user that step
+  but makes vslop's installer install a kernel driver and pins its
+  usbipd-win version to our releases.
 - A finished user guide with troubleshooting.
 - Honest performance figures against VirtualBox and Hyper-V, with the
   method published; the decompression gap measured and explained.
