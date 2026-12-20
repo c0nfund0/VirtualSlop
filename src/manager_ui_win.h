@@ -635,7 +635,8 @@ static void ui_details_paint(HDC dc, RECT rc)
             int md = mgr_net_mode(n);
             snprintf(line, sizeof line, "%s, NAT%s%s%s%s", strstr(n, "model=e1000e") ? "Intel e1000e" : "virtio-net",
                      md == 3 ? ", isolated" : md == 2 ? ", this PC only" : mgr_net_has(n, "host") ? ", reaches this PC" : "",
-                     md == 1 ? ", internet only" : "", mgr_net_has_prefix(n, "capture=") ? ", captured" : "", "");
+                     md == 1 ? ", internet only" : "", mgr_net_has_prefix(n, "capture=") ? ", captured" : "",
+                     mgr_net_has_prefix(n, "dns-hosts=") || mgr_net_has_prefix(n, "dns=") ? ", DNS rules" : mgr_net_has_prefix(n, "dns-log") ? ", DNS logged" : "");
             ui_row(dc, &r, &y, lw, lab, line);
         }
     }
@@ -986,13 +987,44 @@ static void ui_nics_show(HWND d)
     EnableWindow(GetDlgItem(d, IDC_NIC_REMOVE), s >= 0);
     EnableWindow(GetDlgItem(d, IDC_NIC_ADD), g_nnic < MGR_NICS + 1);
 }
-typedef struct { char net[MGR_NET]; int index; } UiNicEdit;
+/* dir: the VM's folder, where a hosts file from elsewhere is copied (NULL: none) */
+typedef struct { char net[MGR_NET]; int index; const wchar_t *dir; } UiNicEdit;
 /* host only reaches this computer by definition, isolated never: the tick box follows */
 static void ui_nic_mode_changed(HWND d)
 {
     int mode = (int)SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_GETCURSEL, 0, 0);
     if (mode >= 2) CheckDlgButton(d, IDC_NIC_HOST, mode == 2 ? BST_CHECKED : BST_UNCHECKED);
     EnableWindow(GetDlgItem(d, IDC_NIC_HOST), mode < 2);
+}
+/* The hosts file the dialog names, as vm.cfg may name it: a file in the
+ * VM's folder by its name. A path to one in the folder becomes its name;
+ * one from elsewhere is copied in as dns-hosts.txt, if the owner agrees
+ * (vm.cfg names files inside the VM's folder only, docs/VM_FORMAT.md).
+ * 0 = the owner said no or the copy failed (the dialog stays open). */
+static int ui_nic_hosts_file(HWND d, const wchar_t *dir, char *hosts, size_t n)
+{
+    if (!hosts[0] || !strpbrk(hosts, "\\/:")) return 1;   /* none, or a name: mgr_net_set_dns() checks it */
+    wchar_t src[WPATH], full[WPATH], dst[WPATH];
+    if (!u2w(hosts, src, WPATH) || !GetFullPathNameW(src, WPATH, full, NULL)) { ask(d, MB_OK | MB_ICONWARNING, "The hosts file's name is too long."); return 0; }
+    if (!dir) { ask(d, MB_OK | MB_ICONWARNING, "Give the hosts file's name in the VM's folder."); return 0; }
+    size_t dl = wcslen(dir);
+    if (!_wcsnicmp(full, dir, dl) && full[dl] == L'\\' && full[dl + 1] && !wcschr(full + dl + 1, L'\\')) {   /* in the folder: its name */
+        char nm[MGR_PATH];
+        if (w2u(full + dl + 1, nm, (int)sizeof nm)) { snprintf(hosts, n, "%s", nm); return 1; }
+    }
+    if (ask(d, MB_OKCANCEL | MB_ICONQUESTION,
+            "A VM's settings can name only files in its folder. Copy %s into it as dns-hosts.txt (replacing one there)?\n\n"
+            "Later changes to the original are not seen: edit the copy (the control port's \"dns reload\" reads it again).", hosts) != IDOK)
+        return 0;
+    size_t len = 0;
+    char *b = read_file_w(full, 1u << 20, &len);
+    if (!b) { ask(d, MB_OK | MB_ICONWARNING, "Cannot read %s, or it is bigger than 1 MB (vslop's limit for a hosts file).", hosts); return 0; }
+    join_w(dst, dir, L"dns-hosts.txt");
+    int ok = write_file_w(dst, b, len);
+    free(b);
+    if (!ok) { ask(d, MB_OK | MB_ICONWARNING, "Cannot write dns-hosts.txt into the VM's folder."); return 0; }
+    snprintf(hosts, n, "dns-hosts.txt");
+    return 1;
 }
 static INT_PTR CALLBACK ui_nic_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 {
@@ -1014,10 +1046,18 @@ static INT_PTR CALLBACK ui_nic_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_ADDSTRING, 0, (LPARAM)L"Isolated: no network at all (DHCP only)");
         SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_SETCURSEL, (WPARAM)mgr_net_mode(e->net), 0);
         ui_nic_mode_changed(d);
+        /* DNS */
+        char v[MGR_PATH];
+        CheckDlgButton(d, IDC_NIC_DNSLOG, mgr_net_has(e->net, "dns-log") || mgr_net_has_prefix(e->net, "dns-log=") ? BST_CHECKED : BST_UNCHECKED);
+        if (mgr_net_get(e->net, "dns-hosts=", v, sizeof v)) set_text8(d, IDC_NIC_DNSHOSTS, v);
+        if (mgr_net_get(e->net, "dns=sinkhole:", v, sizeof v)) set_text8(d, IDC_NIC_SINK, v);
+        SendDlgItemMessageW(d, IDC_NIC_DNSHOSTS, EM_LIMITTEXT, MGR_PATH - 1, 0);
+        SendDlgItemMessageW(d, IDC_NIC_SINK, EM_LIMITTEXT, 15, 0);
         return TRUE;
     }
     case WM_COMMAND:
         if (LOWORD(w) == IDC_NIC_NETMODE && HIWORD(w) == CBN_SELCHANGE) { ui_nic_mode_changed(d); return TRUE; }
+        if (LOWORD(w) == IDC_NIC_DNSBROWSE) { browse_file(d, IDC_NIC_DNSHOSTS, L"Hosts files\0*.txt;hosts*\0All files\0*.*\0", 0); return TRUE; }
         if (LOWORD(w) == IDOK) {
             char n[MGR_NET];
             int mode = (int)SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_GETCURSEL, 0, 0);
@@ -1032,6 +1072,15 @@ static INT_PTR CALLBACK ui_nic_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             mgr_net_set_mode(n, sizeof n, mode < 0 ? 0 : mode);
             mgr_net_set(n, sizeof n, "model=e1000e", e1k);
             if (e1k) mgr_net_set(n, sizeof n, "model=virtio", 0);
+            char hosts[MGR_PATH], sink[32], why[200];
+            get_text8(d, IDC_NIC_DNSHOSTS, hosts, sizeof hosts);
+            get_text8(d, IDC_NIC_SINK, sink, sizeof sink);
+            if (sink[0] && !mgr_ip4_ok(sink)) { ask(d, MB_OK | MB_ICONWARNING, "The sinkhole address must be an IPv4 address such as 192.0.2.1."); return TRUE; }   /* before a copy */
+            if (!ui_nic_hosts_file(d, e->dir, hosts, sizeof hosts)) return TRUE;
+            if (!mgr_net_set_dns(n, sizeof n, IsDlgButtonChecked(d, IDC_NIC_DNSLOG) == BST_CHECKED, hosts, sink, why, sizeof why)) {
+                ask(d, MB_OK | MB_ICONWARNING, "%s", why);
+                return TRUE;
+            }
             snprintf(e->net, sizeof e->net, "%s", n);
             EndDialog(d, IDOK);
             return TRUE;

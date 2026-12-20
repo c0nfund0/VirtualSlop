@@ -180,6 +180,81 @@ static int mgr_net_set(char *net, size_t n, const char *opt, int on)
     return mgr_copy(net, n, out);
 }
 
+/* The value of a card's ,PREFIXVALUE part (prefix "dns-hosts="): 1 = there
+ * (out = VALUE, cut to outn). */
+static int mgr_net_get(const char *net, const char *prefix, char *out, size_t outn)
+{
+    size_t k = strlen(prefix);
+    for (const char *p = strchr(net, ','); p; p = strchr(p + 1, ','))
+        if (!strncmp(p + 1, prefix, k)) {
+            size_t l = strcspn(p + 1 + k, ",");
+            if (outn) { if (l >= outn) l = outn - 1; memcpy(out, p + 1 + k, l); out[l] = 0; }
+            return 1;
+        }
+    return 0;
+}
+/* Every ,PREFIX... part removed, then ,PREFIXVALUE added (not with value
+ * NULL). 0 = no room. */
+static int mgr_net_put(char *net, size_t n, const char *prefix, const char *value)
+{
+    char out[MGR_NET];
+    const char *p = strchr(net, ',');
+    size_t o = p ? (size_t)(p - net) : strlen(net), k = strlen(prefix);
+    if (!o || o >= sizeof out) return 0;
+    memcpy(out, net, o);
+    for (; p; p = strchr(p + 1, ',')) {
+        size_t l = strcspn(p + 1, ",");
+        if (l >= k && !strncmp(p + 1, prefix, k)) continue;
+        if (o + 1 + l >= sizeof out) return 0;
+        out[o++] = ','; memcpy(out + o, p + 1, l); o += l;
+    }
+    if (value) {
+        size_t v = strlen(value);
+        if (o + 1 + k + v >= sizeof out) return 0;
+        out[o++] = ','; memcpy(out + o, prefix, k); o += k; memcpy(out + o, value, v); o += v;
+    }
+    out[o] = 0;
+    return mgr_copy(net, n, out);
+}
+/* The card's DNS part (the Network card dialog): dns-log on or off (off
+ * drops dns-log, dns-log=FILE and dns-log-max=; on keeps a FILE/max set
+ * by hand), the hosts file's name inside the VM's folder ("" none) and
+ * the sinkhole's address ("" none). A name or address vslop would refuse
+ * is not written: 0 and err says why. */
+static int mgr_ip4_ok(const char *s)
+{
+    int parts = 0;
+    while (parts < 4) {
+        int v = 0, d = 0;
+        while (*s >= '0' && *s <= '9' && d < 4) { v = v * 10 + (*s++ - '0'); d++; }
+        if (!d || d > 3 || v > 255) return 0;
+        parts++;
+        if (parts < 4 && *s++ != '.') return 0;
+    }
+    return !*s;
+}
+static int mgr_value_ok(const char *s);
+static int mgr_net_set_dns(char *net, size_t n, int log, const char *hosts, const char *sink, char *err, size_t errn)
+{
+    char t[MGR_NET];
+    snprintf(t, sizeof t, "%s", net);
+    if (hosts[0]) {
+        if (strpbrk(hosts, ",\\/:") || !strcmp(hosts, ".") || !strcmp(hosts, "..") || !mgr_value_ok(hosts)) {
+            snprintf(err, errn, "The hosts file must be a file in the VM's folder, its name without a comma.");
+            return 0;
+        }
+    }
+    if (sink[0] && !mgr_ip4_ok(sink)) { snprintf(err, errn, "The sinkhole address must be an IPv4 address such as 192.0.2.1."); return 0; }
+    int had = mgr_net_has(t, "dns-log") || mgr_net_has_prefix(t, "dns-log=");
+    char v[40];
+    snprintf(v, sizeof v, "sinkhole:%s", sink);
+    int ok = mgr_net_put(t, sizeof t, "dns-hosts=", hosts[0] ? hosts : NULL) && mgr_net_put(t, sizeof t, "dns=", sink[0] ? v : NULL);
+    if (ok && !log) ok = mgr_net_put(t, sizeof t, "dns-log", NULL);   /* dns-log, dns-log=, dns-log-max= */
+    if (ok && log && !had) ok = mgr_net_set(t, sizeof t, "dns-log", 1);
+    if (!ok || !mgr_copy(net, n, t)) { snprintf(err, errn, "The card's settings are too long."); return 0; }
+    return 1;
+}
+
 /* a value the manager can write: one line, valid UTF-8 (cfg_lex's rules) */
 static int mgr_value_ok(const char *s)
 {
