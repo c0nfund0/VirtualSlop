@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# covers: src/ctl/vmlib.c src/ctl/vmlib.h src/vmlib_posix.h src/vmlib_win.h src/manager_core.h src/manager_usb.h src/usbipd_win.h tests/test_mgr_child.c tests/usbip_fake.py
+# covers: src/ctl/vmlib.c src/ctl/vmlib.h src/vmlib_posix.h src/vmlib_win.h src/manager_core.h src/manager_usb.h src/usbipd_win.h src/usb_helper_win.h tests/test_mgr_child.c tests/usbip_fake.py
 # "vslop list|show|start|stop|open|snapshot|usb" (src/ctl/vmlib.c):
 #  1. tests/test_vmlib.c with ASan+UBSan: the library's location, name
 #     matching, start's command line against the manager's mgr_run_args(),
@@ -107,6 +107,7 @@ if [ "$VMLIB_WINE" != 0 ] && command -v wine >/dev/null && command -v x86_64-w64
     printf 'format = 2\nname = Test VM\nos = linux\nm = 64\nhda = disk.img\n' >"$W/lib/Test VM/vm.cfg"
     printf 'extra = --window --off-on-shutdown\ndebug = stat\n' >"$W/lib/Test VM/manager.cfg"
     printf 'name = Same Disk\nhda = ..\\Test VM\\disk.img\n' >"$W/lib/Same Disk/vm.cfg"
+    printf 'state\nbind 1;x\nfrob\n' >$W/helper-req.txt   # vslop.exe -usb-helper, the VM window's USB helper (src/usb_helper_win.h)
     cat >$W/t.bat <<'EOF'
 @echo off
 set S=bin\test_mgr_child.exe
@@ -139,6 +140,7 @@ echo usb-device = 0781:5581>>"lib\Test VM\vm.cfg"
 echo usb-device = dead:beef>>"lib\Test VM\vm.cfg"
 bin\vslop.exe start "Test VM" --library lib --vslop %S%
 echo == usb
+bin\vslop.exe -usb-helper <helper-req.txt >helper-out.bin
 bin\vslop.exe usb "Test VM" --library lib
 bin\vslop.exe usb "Test VM" --library lib attach 0781:5581
 echo rc=%ERRORLEVEL%
@@ -182,11 +184,14 @@ EOF
         { cat $B/wine.txt; fail "Wine: vslop usb without usbipd-win"; }
     sec usb | grep -q "^1-7 .*10c4:ea60 .*not shared .*CP210x" && sec usb | grep -q "^attached 1-4 as USB port 5" &&
         sec usb | grep -q "^Sharing 1-7" && [ "$(sec usb | grep -c '^rc=0')" = 3 ] || { cat $B/wine.txt; fail "Wine: vslop usb list/attach/--share/detach"; }
+    tr -d '\0\a\020\023\027' <$W/helper-out.bin | grep -a -q 'dev 1-4 0781 5581 1 0 USB Mass Storage Device' &&
+        grep -a -q 'err not a bus ID' $W/helper-out.bin && grep -a -q 'err unknown request' $W/helper-out.bin ||
+        { od -c $W/helper-out.bin | head -20; fail "Wine: vslop.exe -usb-helper's answers"; }
     tr -d '\r' <$W/usbtool/usbipd-stub.log | grep -q '^bind 1-7$' || fail "Wine: vslop usb attach --share ran usbipd bind --busid 1-7"
     for want in 'usb attach 1-4' 'usb attach 1-7' 'usb detach 1-4'; do
         tr -d '\r' <"$W/lib/Test VM/console.log" | grep -q "^control: $want\$" || { cat "$W/lib/Test VM/console.log"; fail "Wine: the VM got $want"; }
     done
-    msg="$msg; Wine: vslop.exe show/start/list/snapshot take (control pipe)/stop/stop --force with a stand-in VM, the disk check, usage from a console, usb-device lines through a stand-in usbipd.exe on PATH, vslop usb list/attach (--share)/detach and its install text"
+    msg="$msg; Wine: vslop.exe show/start/list/snapshot take (control pipe)/stop/stop --force with a stand-in VM, the disk check, usage from a console, usb-device lines through a stand-in usbipd.exe on PATH, vslop usb list/attach (--share)/detach and its install text, vslop.exe -usb-helper"
 else
     msg="$msg; Wine part skipped (no wine, MinGW or build/vslop.exe, or Wine does not start)"
 fi

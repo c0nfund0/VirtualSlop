@@ -750,6 +750,16 @@ int usb_pass_attached(void)
     UNLOCK();
     return n;
 }
+int usb_pass_has(const char *busid, uint32_t ip, uint16_t port)
+{
+    int r = 0;
+    LOCK();
+    for (int k = 0; k < USB_PASS_MAX; k++)
+        r |= (pass[k].state == PS_UP || pass[k].state == PS_ATTACHING) && pass[k].ip == ip && pass[k].port == port &&
+             !strcmp(pass[k].busid, busid);
+    UNLOCK();
+    return r;
+}
 int usb_pass_active(void)
 {
     for (int k = 0; k < USB_PASS_MAX; k++) if (pass[k].state == PS_UP) return 1;   /* a racy read is fine: a hint */
