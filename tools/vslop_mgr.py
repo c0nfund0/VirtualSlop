@@ -140,7 +140,9 @@ WIN_DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$"} | \
 
 # vslop's options (src/vslop.c and src/vslop_kvm.c usage). Kind of value:
 #   None  a flag;  "opt-onoff" a flag that may be followed by on or off
-#   (-nested: off by default, -agent: on by default);  "ro"/"rw" a file
+#   (-nested: off by default, -agent: on by default);  "opt-hyperv" a flag
+#   that may be followed by on, off or a feature list (vslop checks the
+#   names);  "ro"/"rw" a file
 #   read / written;  "tpm" a file written, or none;  "out" a file vslop
 #   creates;  other strings: checked by check_value()
 OPTIONS = {
@@ -156,7 +158,7 @@ OPTIONS = {
     "-hd-bus": "hdbus", "-virtio-blk-empty": None,
     "-agent": "opt-onoff", "-rng": "opt-onoff", "-noagent": None, "-agent-dir": "agentdir", "-agent-clip": "agentmode", "-agent-files": "agentmode",
     "-virtio-input": None, "-profile": "profile", "-audio": "audio",
-    "-mem-pages": "mempages",
+    "-mem-pages": "mempages", "-hyperv": "opt-hyperv",
     "-usbdev": "usbdev",           # a host USB device from the USB/IP server on this host only
     # Linux build only (scripted runs)
     "-keys": "text", "-expect": "text", "-waitfor": "text", "-failon": "text",
@@ -623,6 +625,11 @@ class Manager:
             if kind == "opt-onoff":
                 out.append(opt); i += 1
                 if i < len(args) and args[i] in ("on", "off"):
+                    out.append(args[i]); i += 1
+                continue
+            if kind == "opt-hyperv":   # as vslop's hv_is_value(): lower-case names, '-' and ','
+                out.append(opt); i += 1
+                if i < len(args) and re.match(r"^[a-z,][a-z,-]{0,199}$", args[i]):
                     out.append(args[i]); i += 1
                 continue
             need = 2 if kind == "create" else 1

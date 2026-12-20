@@ -255,7 +255,7 @@ static void sample_for(const char *name, const char **w, int *n)
         { "-cdrom", { "-cdrom", "/iso/x y.iso" } }, { "-initrd", { "-kernel", "/k/vmlinuz", "-initrd", "/k/initrd.gz" } },
         { "-append", { "-kernel", "/k/vmlinuz", "-append", "console=ttyS0 quiet" } }, { "-kernel", { "-kernel", "/k/vmlinuz" } },
         { "-boot", { "-boot", "dc" } }, { "-nofast", { "-nofast" } }, { "-noapic", { "-noapic" } }, { "-smp", { "-smp", "4" } },
-        { "-mem-pages", { "-mem-pages", "auto" } }, { "-nested", { "-nested", "on" } }, { "-bios", { "-bios", "/fw/OVMF.fd" } },
+        { "-mem-pages", { "-mem-pages", "auto" } }, { "-nested", { "-nested", "on" } }, { "-hyperv", { "-hyperv", "relaxed,vpindex,time" } }, { "-bios", { "-bios", "/fw/OVMF.fd" } },
         { "-bios-vars", { "-bios", "/fw/OVMF_CODE.fd", "-bios-vars", "/d/vars.fd" } },
         { "-bios-vars-from", { "-bios", "/fw/OVMF_CODE.fd", "-bios-vars", "/d/vars.fd", "-bios-vars-from", "/fw/OVMF_VARS.ms.fd" } },
         { "-ahci", { "-ahci" } }, { "-ide", { "-ide" } }, { "-hd-bus", { "-hd-bus", "virtio" } }, { "-virtio-blk-empty", { "-virtio-blk-empty" } },

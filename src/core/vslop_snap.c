@@ -25,6 +25,7 @@
 #include "dev/dev_virtio_blk.h"
 #include "core/vslop_snap_dev.h"
 #include "dev/dev_fw.h"
+#include "core/options.h"
 const char *g_snapdir = ".";
 int snap_name_ok(const char *s, size_t n)
 {
@@ -153,11 +154,26 @@ static int snap_virt_refused(int cpu, const CpuState *s)
     return 1;
 }
 
+/* Hyper-V enlightenments (-hyperv; off by default): their state is the
+ * hypervisor's, not vslop's - the hypercall and reference TSC overlay pages,
+ * SynIC's message and event pages and SINTs, the synthetic timers, the
+ * partition reference time. WHP names registers for some of it but none for
+ * the synthetic timers, and no run has shown what a restore needs, so a
+ * snapshot would lose it: refused at save. 1 = refused. */
+static int snap_hyperv_refused(void)
+{
+    if (!vm_opts.hyperv) return 0;
+    snap_fail("Hyper-V enlightenments are on (-hyperv): the hypervisor holds their state (synthetic timers, "
+              "SynIC, reference TSC page) and a snapshot cannot carry it; start vslop without -hyperv to take snapshots");
+    return 1;
+}
+
 /* ram_inline 0: the RAM section's header only (its length, no bytes):
  * snap_save_ex() writes the bytes from guest memory itself. */
 static int snap_build_ex(SnapBuf *out, const CpuState *cpus, int ram_inline)
 {
     snap_err[0] = 0;
+    if (snap_hyperv_refused()) return 0;
     for (int i = 0; cpus && i < g_ncpu && i < 64; i++)
         if (snap_virt_refused(i, &cpus[i])) return 0;
     if (!snap_dev_check()) return 0;

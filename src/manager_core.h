@@ -822,6 +822,15 @@ static int mgr_other_set(MgrVm *vm, const char *key, const char *val)
     return 1;
 }
 
+/* vm.cfg's "hyperv" for the Settings tick box: unticked, no line (vslop's
+ * default, off); ticked, the list the file had (a feature list chosen by
+ * hand is kept) or else "on". */
+static const char *mgr_hyperv_value(const char *had, int ticked)
+{
+    if (!ticked) return NULL;
+    return had && *had && strcmp(had, "off") ? had : "on";
+}
+
 /* an option without a value (vm.cfg: a key alone, e.g. virtio-input): on or off */
 static int mgr_other_flag(MgrVm *vm, const char *key, int on)
 {

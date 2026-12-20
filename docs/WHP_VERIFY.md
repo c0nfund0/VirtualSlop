@@ -221,3 +221,14 @@ SeLockMemoryPrivilege enabled in the token for the call) and maps it with
   vs `large` (tools/memlat/README.md, "How to read it").
 - Whether mapping a 2 MB page range is slower or faster at partition
   creation (F11 makes a new partition and maps it again).
+
+## 10. Hyper-V enlightenments (`-hyperv`), researched and written 2026-12-20, never run
+
+`WHvPartitionPropertyCodeSyntheticProcessorFeaturesBanks` (0x100C) and
+`WHvCapabilityCodeSyntheticProcessorFeaturesBanks` (0x1008), bank 0's bit
+layout and what QEMU's WHPX sets: docs/HYPERV_ENLIGHTENMENTS.md, from
+documentation, not yet measured. The numbers are checked against mingw-w64
+master's header (tests/test_hyperv.sh does it when the installed MinGW-w64
+names them; this machine's does not). To find out on the bench: whether the
+owner's Windows offers the bank, which bits, whether WHvSetPartitionProperty
+accepts it, and Windows 11's behaviour with it (QUESTIONS.md 14).

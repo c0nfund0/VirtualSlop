@@ -70,6 +70,8 @@ static void good_files(void)
     /* on/off switches (nested: off by default, agent: on): = off is "-key off" */
     EXPECT("vm.cfg", "nested = off\nagent = no\n", "-nested|off|-agent|off");
     EXPECT("vm.cfg", "nested\nagent = on\nnested = 1\n", "-nested|-agent|-nested");
+    /* hyperv: a value (on, off, a list; vslop checks the names); alone it is on */
+    EXPECT("vm.cfg", "hyperv = relaxed,vpindex,time\nhyperv\nhyperv = off\n", "-hyperv|relaxed,vpindex,time|-hyperv|on|-hyperv|off");
     /* tpm = none: the word, not a file in the config's folder */
     EXPECT("/v/vm.cfg", "tpm = none\n", "-tpm|none");
     EXPECT("/v/vm.cfg", "tpm = none.tpm\n", "-tpm|/v/none.tpm");

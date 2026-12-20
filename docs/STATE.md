@@ -780,6 +780,32 @@ Device status in one line each (Linux/KVM):
   and without `-nested` saved). The same script: Alpine sees no `svm` in
   /proc/cpuinfo with no options, and sees it with `-nested` (this host's
   kvm_amd has nested=1).
+- Hyper-V enlightenments (`-hyperv [on|off|LIST]`, 0.4, 2026-12-20; off
+  by default): research and design in docs/HYPERV_ENLIGHTENMENTS.md (from
+  documentation and QEMU's WHPX code, not measured). Policy in
+  `src/core/cpu_hyperv.h` (names, needs, what needs the APIC, the WHP
+  synthetic processor feature bank, the Hyper-V CPUID leaves for KVM);
+  `on` narrows to what the host offers with a note, a list is all or
+  refused; `-noapic` with an APIC feature in a list is refused when the
+  options are read. WHP (`hyperv_enable()` in src/vslop.c): asks
+  `WHvCapabilityCodeSyntheticProcessorFeaturesBanks`, sets
+  `WHvPartitionPropertyCodeSyntheticProcessorFeaturesBanks` before
+  WHvSetupPartition (codes as numbers: this MinGW-w64 predates them), keeps
+  the hypervisor bit and the hypervisor's own answers for 40000000h-
+  40000010h (relaxed timing set by vslop); `VSLOP_DEBUG=hyperv` logs the
+  leaves. **Never run on WHP.** KVM (src/vslop_kvm.c): checks
+  `KVM_GET_SUPPORTED_HV_CPUID` and `KVM_CAP_HYPERV_SYNIC2`, writes
+  40000000h-40000005h, SynIC on per CPU, `KVM_EXIT_HYPERV` answered
+  (hypercalls: invalid code). `tests/test_hyperv_linux.sh` on this KVM
+  (Linux 6.8, AMD, 2026-12-20): Alpine 6.6 reports "Hypervisor detected:
+  Microsoft Hyper-V" and switches to hyperv_clocksource_tsc_page; a named
+  list with -smp 2 and -nested; no Hyper-V without the option; the
+  refusals; `snapshot save` refused with it, saved without. Every feature
+  but `idle` is offered by this KVM. vm.cfg `hyperv` (alone = on),
+  vslop-manager Settings > System tick box (keeps a hand-written list;
+  `--selftest` under Wine), `vslop_mgr.py` passes it.
+  `tools/hyperv_bench.ps1` (never run: no PowerShell here) is the
+  measurement; QUESTIONS.md 14 what the bench settles.
 - **No host access by default (2026-12-18, owner's decision, WP-A of
   docs/REVIEW_PLAN.md; SEC-011 fixed):** `-net user` now behaves as the
   old `-net user,nohost` (`src/net/net_nohost.c`: 10.0.2.2, 127/8 and

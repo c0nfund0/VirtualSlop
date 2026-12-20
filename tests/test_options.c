@@ -9,6 +9,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "control_stub.h"
+#include "core/cpu_hyperv.h"
 
 static int fails, checks;
 #define CHECK(c) do { checks++; if (!(c)) { fails++; fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); } } while (0)
@@ -126,6 +127,24 @@ int main(void)
     memset(&vm_opts, 0, sizeof vm_opts);
     g_vga_virtio = 1; g_usb = 0; g_ahci = 0;
 
+    /* -hyperv: off by default; alone or "on" every feature (not named); a
+     * list exactly those (named); a word that is no value stays a word */
+    CHECK(parse("-fda", "x", (char *)NULL) == -1 && vm_opts.hyperv == 0);
+    CHECK(parse("-hyperv", "-fda", "x", (char *)NULL) == -1 && vm_opts.hyperv == HVF_ALL && !vm_opts.hyperv_named);
+    CHECK(parse("-hyperv", "on", "-fda", "x", (char *)NULL) == -1 && vm_opts.hyperv == HVF_ALL && !vm_opts.hyperv_named);
+    CHECK(parse("-hyperv", "relaxed,vpindex,time", "-fda", "x", (char *)NULL) == -1 &&
+          vm_opts.hyperv == (HVF_RELAXED | HVF_VPINDEX | HVF_TIME) && vm_opts.hyperv_named);
+    CHECK(parse("-hyperv", "relaxed", "-hyperv", "off", "-fda", "x", (char *)NULL) == -1 && vm_opts.hyperv == 0 && !vm_opts.hyperv_named);
+    CHECK(parse("--hyperv", "-fda", "x", (char *)NULL) == -1 && vm_opts.hyperv == HVF_ALL);
+    CHECK(parse("-noapic", "-hyperv", "on", "-fda", "x", (char *)NULL) == -1 && vm_opts.hyperv == HVF_ALL);   /* the platform leaves out */
+    CHECK(parse("-noapic", "-hyperv", "relaxed,time", "-fda", "x", (char *)NULL) == -1);
+    CHECK(dies("-hyperv", "fast"));
+    CHECK(dies("-hyperv", "synic"));
+    CHECK(dies("-hyperv", "relaxed,relaxed"));
+    CHECK(dies_list("-noapic", "-hyperv", "vpindex,synic", "-fda", "x", (char *)NULL));
+    CHECK(dies("-hyperv", "vpindex,synic") == 0);
+    memset(&vm_opts, 0, sizeof vm_opts);
+
     /* the machine table: plain values, switches, functions, hooks */
     CHECK(parse("-m", "64", "-hda", "a.img", "-cdrom", "c.iso", "-boot", "dc", "-smp", "4", "-usb",
                 "-noapic", "-ahci", "-kbd", "fi", "-rtc", "utc", "-vga", "std",
@@ -233,7 +252,8 @@ int main(void)
                         : !strcmp(o->key, "share") ? "tag=." : !strcmp(o->key, "agent-clip") ? "both"
                         : !strcmp(o->key, "agent-files") ? "both" : !strcmp(o->key, "smp") ? "1"
                         : !strcmp(o->key, "disk-reserve") ? "0" : !strcmp(o->key, "audio") ? "none"
-                        : !strcmp(o->key, "menu") ? "auto" : !strcmp(o->key, "nic") ? "user" : !strcmp(o->key, "vnc") ? "5900" : !strcmp(o->key, "mem-pages") ? "small" : "1";
+                        : !strcmp(o->key, "menu") ? "auto" : !strcmp(o->key, "nic") ? "user" : !strcmp(o->key, "vnc") ? "5900" : !strcmp(o->key, "mem-pages") ? "small"
+                        : !strcmp(o->key, "hyperv") ? "relaxed,time" : "1";
         plat_calls = 0;
         int r = val ? parse(opt, val, "-fda", "x", (char *)NULL) : parse(opt, "-fda", "x", (char *)NULL);
         if (platform) CHECK(r == 1 && plat_calls == 1);

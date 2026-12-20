@@ -710,6 +710,9 @@ window.VSLOP_STATUS = {
         { id: "later.config", title: "Configuration file", status: "drafted",
           why: "`-config FILE` works in the Linux build and under Wine; no VM has been started from one on Windows yet (item M.config).",
           note: "-config FILE and the VM folder format 2 (Stage M, docs/VM_FORMAT.md)." },
+        { id: "later.hyperv", title: "Hyper-V enlightenments for Windows guests (`-hyperv`, 0.4)", status: "drafted",
+          why: "Written 2026-12-20, off by default; runs on Linux/KVM, never run on WHP: what Windows offers and whether a Windows 11 guest gets faster is the bench experiment in docs/HYPERV_ENLIGHTENMENTS.md.",
+          note: "`-hyperv [on|off|LIST]` (vm.cfg `hyperv`, manager Settings > System tick box): relaxed timing, VP index, reference counter and TSC page, SynIC, synthetic timers, frequency MSRs, APIC MSRs, IPI and TLB-flush hypercalls, guest idle. On WHP the hypervisor implements them once the partition's synthetic processor features name them (Windows 11 / Server 2022 and later); on KVM the kernel does from vslop's Hyper-V CPUID leaves. On KVM (2026-12-20, `tests/test_hyperv_linux.sh`): Alpine's kernel reports \"Hypervisor detected: Microsoft Hyper-V\" and switches to hyperv_clocksource_tsc_page, also with -smp 2 and -nested. Snapshots are refused while it is on." },
         { id: "later.formats", title: "Disk formats (qcow2, vhdx)", status: "not-started", note: "Raw images and VirtualBox .vdi work today (item 4.vdi); qcow2 and vhdx not started. Not needed for snapshots any more (V.disk)." }
       ],
       tests: []

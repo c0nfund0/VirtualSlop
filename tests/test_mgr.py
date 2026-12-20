@@ -406,12 +406,13 @@ def run_cases(addr, tok, port):
     # default TPM (-bios + -hda, no -tpm) is checked like a -tpm FILE: allowed
     # next to a disk in --disks (nothing added), "-tpm none" where not allowed
     c.cmd("kill t6")
-    k, t, _ = start("t6 latest -m 1 -nested off -agent off -agent -nested on -tpm none -fda disks:bootdemo.img")
+    k, t, _ = start("t6 latest -m 1 -nested off -agent off -agent -nested on -tpm none -hyperv relaxed,stimer-direct -hyperv -fda disks:bootdemo.img")
     case(k == "OK", "start t6 with -nested off, -agent off: %s" % t)
     time.sleep(0.5)
     k, t, d = c.cmd("log t6 100000")
     d = d.decode() if d else ""
-    case('"-nested", "off", "-agent", "off", "-agent", "-nested", "on", "-tpm", "none"' in d, "on/off and -tpm none passed: %r" % d[-300:])
+    case('"-nested", "off", "-agent", "off", "-agent", "-nested", "on", "-tpm", "none", "-hyperv", "relaxed,stimer-direct", "-hyperv", "-fda"' in d,
+         "on/off, -tpm none and -hyperv [LIST] passed: %r" % d[-300:])
     c.cmd("kill t6")
     k, t, _ = start("t6 latest -m 1 -bios images:boot.iso -hda disks:b.img")
     case(k == "OK", "start t6 with -bios -hda: %s" % t)

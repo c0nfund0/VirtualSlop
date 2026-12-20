@@ -43,6 +43,7 @@
       <li><a href="#win11">Windows 11</a></li>
       <li><a href="#vdi">A VirtualBox disk</a></li>
       <li><a href="#nested">Nested virtualization</a></li>
+      <li><a href="#hyperv">Hyper-V enlightenments</a></li>
       <li><a href="#kernel">A Linux kernel directly</a></li>
       <li><a href="#share">Shared folders</a></li>
       <li><a href="#usb">USB devices of this computer</a></li>
@@ -288,7 +289,7 @@ net    = user</code></pre>
         <code>#</code> and non-English letters (save the file as UTF-8). A value in double quotes keeps spaces at
         its ends.</li>
       <li>Keys: <code>m smp bios kernel initrd append hda fda cdrom boot tpm net kbd control serial accel display
-        share usb nested ahci ide noapic nofast gditext</code>, and <code>name</code> and <code>os</code>, which only
+        share usb nested hyperv ahci ide noapic nofast gditext</code>, and <code>name</code> and <code>os</code>, which only
         describe the VM. Anything else stops vslop with the line number. A config file cannot load another one or
         create files.</li>
     </ul>
@@ -431,6 +432,32 @@ net    = user</code></pre>
       <code>/dev/kvm</code> (<code>kvm_amd</code>), and vslop's own tests pass inside it under KVM (boot image,
       Linux boot with 2 CPUs, SATA, network, shared folders). Not tried: Intel processors, and Windows guests
       running Hyper-V or WSL2.</p>
+
+    <h2 id="hyperv">Hyper-V enlightenments <span class="sub">new in 0.4, not yet tried on Windows</span></h2>
+    <p>A Windows guest that knows it runs on Microsoft's hypervisor uses a paravirtual clock, synthetic timers
+      and interrupts and hypercalls instead of emulated timer hardware, which should cost the host less CPU while
+      the guest is idle. <code>-hyperv</code> turns this on; it is off by default until it has been measured.
+      On Windows the hypervisor itself provides these features (Windows 11 or Server 2022 and later); on Linux,
+      KVM does.</p>
+    <pre><code>.\vslop.exe -config "C:\Users\me\vslop VMs\Windows 11\vm.cfg" -hyperv
+.\vslop.exe -config vm.cfg -hyperv relaxed,vpindex,time,synic,stimer,frequencies</code></pre>
+    <ul>
+      <li><code>-hyperv</code> or <code>-hyperv on</code>: every feature this Windows offers; what it cannot give
+        is left out with a note. A list gives exactly those features or vslop refuses to start and says which one
+        is missing.</li>
+      <li>Features: <code>relaxed vpindex runtime time synic stimer stimer-direct frequencies vapic ipi tlbflush
+        idle</code>. <code>synic</code> needs <code>vpindex</code>; <code>stimer</code> needs <code>vpindex</code>,
+        <code>synic</code> and <code>time</code>. SynIC, the timers, <code>vapic</code>, <code>ipi</code>,
+        <code>tlbflush</code> and <code>idle</code> need the APIC (no <code>-noapic</code>).</li>
+      <li>In vm.cfg: <code>hyperv = on</code> (or the list). In the VM manager: Settings, System, "Hyper-V
+        enlightenments (faster Windows guests)".</li>
+      <li>vslop's console says what the guest got: <code>vslop: Hyper-V enlightenments: ...</code>. In the
+        Windows guest, <code>systeminfo</code> then says "A hypervisor has been detected".</li>
+      <li>A snapshot cannot be saved while it is on.</li>
+    </ul>
+    <p>Tested with Linux guests on KVM: Linux detects Hyper-V and uses its reference clock. Not yet tried on
+      Windows: <code>tools\hyperv_bench.ps1</code> measures a Windows guest's boot and idle CPU with and without
+      it (docs/HYPERV_ENLIGHTENMENTS.md).</p>
 
     <h2 id="kernel">A Linux kernel directly</h2>
     <pre><code>.\vslop.exe -kernel bzImage -initrd initrd.gz -append "console=ttyS0"</code></pre>

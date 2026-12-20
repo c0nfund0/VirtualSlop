@@ -313,6 +313,8 @@ test: all
 	./tests/test_snapshot_linux.sh
 	./tests/test_gdb.sh
 	./tests/test_nested.sh
+	./tests/test_hyperv.sh
+	./tests/test_hyperv_linux.sh
 	./tests/test_mem_pages.sh
 	./tests/test_pmu.sh
 	./tests/test_topo.sh

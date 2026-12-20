@@ -88,6 +88,20 @@ moves those lines under a new version heading (docs/RELEASING.md).
   answers are checked and count only for a request the host made
   (SECURITY.md "Guest agent"). An agent from the 0.3 disc keeps the
   clipboard and files; vslop says "update the guest tools" for the rest.
+- **Hyper-V enlightenments** for Windows guests: `-hyperv [on|off|LIST]`
+  (vm.cfg `hyperv = on`; vslop-manager Settings > System, "Hyper-V
+  enlightenments (faster Windows guests)"). The guest then uses the
+  hypervisor's paravirtual reference clock, synthetic interrupt controller
+  and timers, hypercall page and frequency MSRs instead of emulated timers.
+  Off by default. `on` gives everything this Windows (Windows 11 or Server
+  2022 and later) or this KVM offers and leaves the rest out with a note;
+  a list such as `relaxed,vpindex,time,synic,stimer,frequencies` gives
+  exactly those or refuses to start. Features: relaxed, vpindex, runtime,
+  time, synic, stimer, stimer-direct, frequencies, vapic, ipi, tlbflush,
+  idle; those from synic on (except frequencies) need the APIC. A snapshot
+  cannot be saved while it is on. Details and the measurement plan:
+  docs/HYPERV_ENLIGHTENMENTS.md; `tools/hyperv_bench.ps1` measures a
+  Windows guest with and without it.
 
 ### Changed
 - `make test-changed` and CI's pull-request plan: a new fuzz target
