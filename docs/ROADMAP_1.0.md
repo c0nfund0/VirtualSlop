@@ -81,7 +81,9 @@ USB stick and a USB serial adapter work in a Windows and a Linux guest.
     as QEMU's `hv-*` options give them): first an experiment on which of
     them WHP provides itself (its synthetic processor features), then
     those that are possible; measured with a Windows 11 guest's CPU load
-    at idle and its boot time.
+    at idle and its boot time. Drafted 2026-12-20: `-hyperv`
+    (docs/HYPERV_ENLIGHTENMENTS.md), off by default; runs on KVM, never
+    on WHP: the bench experiment there is the measurement.
   - **`vslop set NAME KEY=VALUE`**: change a VM's settings from a command
     line, as `VBoxManage modifyvm` and `Set-VM` do, through the same
     checks as the Settings pages.

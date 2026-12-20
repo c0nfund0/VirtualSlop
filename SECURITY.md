@@ -1188,6 +1188,39 @@ Off by default (`-mem-pages small`); `large` or `auto` asks for it
 - **Guest-visible:** nothing. The guest sees the same RAM; the page size
   is the host's and the hypervisor's business.
 
+## Hyper-V enlightenments (-hyperv, 0.4, 2026-12-20)
+
+Off by default (`-hyperv` turns it on; docs/HYPERV_ENLIGHTENMENTS.md).
+
+- **Who can attack it:** the guest, through the synthetic MSRs, the
+  hypercall page and hypercalls, SynIC's message and event pages and the
+  synthetic timers; a vm.cfg the user opens, through the `hyperv` value.
+- **What implements it:** the hypervisor, not vslop. On WHP every
+  enlightenment is Microsoft's code behind the synthetic processor features
+  vslop asks for (src/vslop.c `hyperv_enable()`); vslop parses nothing the
+  guest writes to them. On KVM the kernel implements them; the only guest
+  input vslop sees is `KVM_EXIT_HYPERV` (`hyperv_exit()`): a SynIC MSR
+  write (nothing to do) or a hypercall KVM leaves to user space, answered
+  "invalid hypercall code" with a rate-limited note - never a crash or
+  `die()`, no allocation, no guest memory read. So the attack surface
+  added is the hypervisor's own Hyper-V interface, which Microsoft's and
+  KVM's guests already face; vslop's own code gains no guest-driven loop.
+- **The option's value** (command line, or vm.cfg: a file the user opens)
+  is parsed by `hv_parse()` (src/core/cpu_hyperv.h): at most 200
+  characters, copied into a fixed buffer, only known names, each once;
+  a refusal quotes the bad word (at most 40 characters) only when it is
+  plain a-z, 0-9 and '-', so no terminal control reaches stderr from a
+  vm.cfg (CODING 2.10 without term_filter: nothing else is shown). Random
+  input in `tests/test_hyperv.c` under ASan/UBSan.
+- **Fail closed:** a named list the host cannot give whole refuses to
+  start; only `on` (a request for "what you have") is narrowed.
+- **Snapshots:** refused while it is on (`snap_hyperv_refused()`), because
+  the state lives in the hypervisor and a snapshot would silently drop it.
+- **Trusted:** what the guest can reach through the enlightenments
+  (hypercalls handled by the hypervisor) is Microsoft's documented Hyper-V
+  guest interface, the same that Hyper-V's own VMs have; vslop adds
+  nothing to it.
+
 ## Sound: the HD Audio controller (-audio, 2026-12-19)
 
 `src/dev/dev_hda.c` is an emulated DMA device: the guest gives it guest-
