@@ -6,7 +6,9 @@
  * answer (NDNS_ANSWER_MIN or more) and whether the hook knows names. The
  * answer must fit that room, be 0 or at least a header, echo the query's
  * ID, and a name handed to the hook must be plain (letters, digits, '-',
- * '_', dots).
+ * '_', dots). The same bytes as a reply from the resolver
+ * (net_dns_reply(), what DNS control logs) and the parsed name escaped
+ * for a log (net_dns_escape(): printable, within NDNS_ESC_MAX).
  */
 #include <stdint.h>
 #include <stdlib.h>
@@ -40,5 +42,18 @@ int LLVMFuzzerTestOneInput(const uint8_t *d, size_t n)
     if (k > room || (k && k < 12)) abort();
     if (k && memcmp(a, q, 2)) abort();
     free(a);
+    uint16_t id; unsigned rc; uint32_t ip; int has;
+    if (net_dns_reply(q, (uint32_t)n, &id, &rc, &ip, &has) && (rc > 15 || (has != 0 && has != 1))) abort();
+    NdnsQuery pq;
+    if (net_dns_parse(q, (uint32_t)n, &pq) && pq.ok) {
+        if (pq.len > 253 || pq.end > n) abort();
+        char *e = (char *)malloc(NDNS_ESC_MAX);
+        if (!e) return 0;
+        net_dns_escape(pq.name, pq.len, e);
+        size_t el = strlen(e);
+        if (el >= NDNS_ESC_MAX) abort();
+        for (size_t i = 0; i < el; i++) if (e[i] < 0x21 || e[i] > 0x7e) abort();
+        free(e);
+    }
     return 0;
 }

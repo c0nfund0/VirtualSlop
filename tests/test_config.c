@@ -104,6 +104,13 @@ static void good_files(void)
     EXPECT_ERR("net = user,capture=../n.pcap\n", "inside the VM's folder");
     EXPECT_ERR("net = user,capture=ok.pcap,capture=/etc/x\n", "inside the VM's folder");
     EXPECT_ERR("net = user\nnet = user,capture=C:\\x.pcap\n", "inside the VM's folder");
+    /* dns-hosts=FILE and dns-log=FILE: the same rule; dns-log alone and the other DNS parts as written */
+    EXPECT("/v/vm.cfg", "net = user,dns-hosts=hosts.txt,dns=sinkhole:10.1.2.3,redirect=10.1.2.3:80-8080\n",
+           "-net|user,dns-hosts=/v/hosts.txt,dns=sinkhole:10.1.2.3,redirect=10.1.2.3:80-8080");
+    EXPECT("/v/vm.cfg", "net = user,dns-log,dns-hosts=d/h\n", "-net|user,dns-log,dns-hosts=/v/d/h");
+    EXPECT_ERR("net = user,dns-hosts=/etc/hosts\n", "dns-hosts=FILE: FILE must be inside the VM's folder");
+    EXPECT_ERR("net = user,dns-hosts=../hosts\n", "inside the VM's folder");
+    EXPECT_ERR("net = user,dns-hosts=ok,dns-hosts=C:\\Windows\\System32\\drivers\\etc\\hosts\n", "inside the VM's folder");
     EXPECT("/v/vm.cfg", "share = h=sh,uid=1000,ro,gid=100\n", "-share|h=/v/sh,uid=1000,ro,gid=100");
     /* UTF-8 values pass unchanged */
     EXPECT("/v/vm.cfg", "hda = J\xC3\xA4rjestelm\xC3\xA4 \xF0\x9F\x92\xBE.img\n", "-hda|/v/J\xC3\xA4rjestelm\xC3\xA4 \xF0\x9F\x92\xBE.img");

@@ -18,7 +18,8 @@
  *    replies handed back with the guest's own identifier and sequence.
  *  - UDP: each guest port gets a host socket; datagrams to anywhere go out
  *    through it and replies come back. Port 53 at 10.0.2.3 goes to the host's
- *    DNS server (host_dns_server()).
+ *    DNS server (host_dns_server()), unless the NAT answers it itself
+ *    (restrict=isolated, DNS control: net_dnsctl.h).
  *  - TCP: the guest's connections are terminated here, in a small TCP of our
  *    own (window scaling both ways when the guest offers it; no SACK or
  *    timestamps; go-back-N retransmission), and their data is relayed over
@@ -250,7 +251,8 @@ int net_option(const char *m);
 uint32_t nu_sockets_open(void);
 
 /* ------------------------------------------------- more cards (-nic)
- * "-nic user[,host|,nohost][,restrict=...][,model=virtio|e1000e][,capture=FILE]"
+ * "-nic user[,host|,nohost][,restrict=...][,model=virtio|e1000e][,capture=FILE]
+ * [,dns-hosts=FILE][,dns=sinkhole:IP][,redirect=...]" (net_pcap.h, net_dnsctl.h)
  * adds a card beside -net's (card 0), up to NET_CARDS in all. Each card
  * has a NAT of its own (its own connections, DHCP, network 10.0.(2+i).0/24:
  * the guest gets 10.0.(2+i).15, gateway .2, DNS .3) and its own host
@@ -282,7 +284,7 @@ int net_ncards(void);                 /* cards in the machine (0 without -net us
 int net_card_virtio(int card);        /* card's model: 1 virtio-net, 0 e1000e */
 void net_card_mac(int card, uint8_t mac[6]);
 #define NIC_USAGE \
-    "  -nic user[,host][,restrict=...][,model=...][,capture=FILE]  one more network card\n" \
+    "  -nic user[,host][,restrict=...][,model=...][,capture=FILE][,dns-...]  one more network card\n" \
     "            beside -net's (up to 4), with a NAT of its own: card N's guest address\n" \
     "            is 10.0.(2+N).15, gateway 10.0.(2+N).2 (card 0: -net, 10.0.2.15)\n"
 

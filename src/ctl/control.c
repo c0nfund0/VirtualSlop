@@ -32,6 +32,7 @@
 #include "ctl/agent.h"
 #include "net/net_user.h"         /* the cards */
 #include "net/net_pcap.h"         /* capture */
+#include "net/net_dnsctl.h"       /* dns */
 #include "dev/usb_pass.h"
 
 #define CTL_READ_MAX   65536         /* most bytes one "read" returns */
@@ -465,6 +466,8 @@ static const char CTL_HELP[] =
     "  capture start [CARD] [NAME]  every frame of network card CARD (default 0) into NAME, a bare\n"
     "                         file name in the capture folder (default vslop-DATE-TIME.pcap); pcap\n"
     "  capture stop [CARD]    end it (the rest of its queue is still written); stat shows captures\n"
+    "  dns reload [CARD]      read the dns-hosts= file(s) again (default: every card's); a file that\n"
+    "                         does not parse leaves the old entries in use\n"
     "  gdb                    stop the machine; this connection then speaks GDB's remote protocol\n"
     "                         (for stock gdb: tools/vslop_ctl.py ... gdb-proxy PORT)\n"
     "  quit                   close this connection (the machine runs on)\n";
@@ -704,6 +707,7 @@ static void ctl_cmd_stat(CtlConn *c)
     if (g_audio) { char as[400]; hda_stat(as, sizeof as); co_printf(&o, "%s\n", as); }
     UNLOCK();
     { char cs[2048]; ncap_stat(cs, sizeof cs); if (*cs) co_put(&o, cs, strlen(cs)); }   /* takes the lock itself */
+    { char ds[2048]; ndc_stat(ds, sizeof ds); if (*ds) co_put(&o, ds, strlen(ds)); }    /* the same */
     co_printf(&o, "usb: keyboard %s, tablet %s\n", g_usb ? (usb_kbd_active() ? "read by the guest" : "idle") : "none",
               g_usb ? (usb_tablet_active() ? "read by the guest" : "idle") : "none");
     { char gs[320]; vgpu_stat(gs, sizeof gs); if (g_vga_virtio) co_printf(&o, "%s\n", gs); }
@@ -1178,6 +1182,22 @@ static void ctl_cmd_capture(CtlConn *c, const char *p)
     ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
 }
 
+/* dns reload [CARD] (net/net_dnsctl.h) */
+static void ctl_cmd_dns(CtlConn *c, const char *p)
+{
+    size_t n, an, xn;
+    const char *w = ctl_word(&p, &n), *a = ctl_word(&p, &an);
+    ctl_word(&p, &xn);
+    int card = -1;
+    if (!ctl_is(w, n, "reload") || xn || (an && !ctl_int(a, an, 0, NET_CARDS - 1, &card))) {
+        ctl_reply(c, "ERR dns reload [CARD]");
+        return;
+    }
+    char msg[3000];
+    int ok = ndc_reload(card, msg, sizeof msg);
+    ctl_reply(c, "%s %s", ok ? "OK" : "ERR", msg);
+}
+
 /* screenshot [NAME] / record ...: src/host/host_record.c, through ctl_media */
 const CtlMedia *ctl_media;
 static void ctl_cmd_media(CtlConn *c, int rec, const char *p)
@@ -1262,6 +1282,7 @@ static void ctl_command(CtlConn *c, const char *line)
     else if (ctl_is(w, n, "drop")) ctl_cmd_drop(c, p);
     else if (ctl_is(w, n, "usb")) ctl_cmd_usb(c, p);
     else if (ctl_is(w, n, "capture")) ctl_cmd_capture(c, p);
+    else if (ctl_is(w, n, "dns")) ctl_cmd_dns(c, p);
     else if (ctl_is(w, n, "gdb") && noarg) gdb_attach(c);
     else if (ctl_is(w, n, "quit") && noarg) { ctl_reply(c, "OK bye"); c->closing = 1; }
     else if (ctl_is(w, n, "help") || ctl_is(w, n, "text") || ctl_is(w, n, "reset") || ctl_is(w, n, "pause") ||

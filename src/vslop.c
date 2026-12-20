@@ -50,6 +50,7 @@ void plat_unlock(void) { LeaveCriticalSection(&g_lock); }
 #include "disk/disk_snap.h"     /* -snapshot, host_dsnap */
 #include "host/host_record.h"  /* screenshots, recording */
 #include "net/net_pcap.h"        /* capture= */
+#include "net/net_dnsctl.h"      /* dns-hosts= */
 #include "version.h"
 const int snap_plat_here = SNAP_PLAT_WHP;   /* src/core/vslop_snap.h: whose CPU-state encoding a snapshot holds */
 /* src/plat.h's SegReg is laid out as WHV_X64_SEGMENT_REGISTER, so whole
@@ -3624,6 +3625,7 @@ static void devices_setup(void)
     net_cap_create = host_capture_create;   /* capture=: its file, before the sandbox */
     char cerr[1500];
     if (!net_cap_start(cerr, sizeof cerr)) die("-net %s", cerr);
+    if (!ndc_start(cerr, sizeof cerr)) die("-net %s", cerr);   /* dns-hosts=: read before the sandbox too */
     if (g_audio) {  /* -audio: the host sink's thread; without it the card works, the sound is dropped */
         char err[300];
         if (!host_audio_start(g_audio_sink, err, sizeof err)) {

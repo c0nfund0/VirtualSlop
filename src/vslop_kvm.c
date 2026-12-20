@@ -74,6 +74,7 @@ void plat_unlock(void) { pthread_mutex_unlock(&g_mtx); }
 #include "vmlib_posix.h"        /* vslop list|show|start|stop|snapshot (ctl/vmlib.h) */
 #include "host/host_record.h"  /* screenshots, recording */
 #include "net/net_pcap.h"        /* capture= */
+#include "net/net_dnsctl.h"      /* dns-hosts= */
 #include "version.h"
 #include "ui_close.h"           /* -close */
 #ifdef HAVE_SDL2
@@ -1945,6 +1946,7 @@ static void threads_setup(void)
     net_cap_create = host_capture_create;   /* capture=: its file, before the sandbox */
     char cerr[1500];
     if (!net_cap_start(cerr, sizeof cerr)) die("-net %s", cerr);
+    if (!ndc_start(cerr, sizeof cerr)) die("-net %s", cerr);   /* dns-hosts=: read before the sandbox too */
     audio_start();  /* -audio: the host sink's thread */
     if (!g_interactive && !g_hold && !host_thread(timeout_watchdog, NULL))   /* -timeout applies */
         vlog(LOG_WARN, "cannot start the -timeout watchdog's thread");

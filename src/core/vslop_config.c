@@ -179,6 +179,18 @@ static char *cfg_resolve(const CfgArgs *a, const char *path, size_t n)
     return d;
 }
 
+/* A net line's part that names a file (capture=, dns-hosts=, dns-log=):
+ * the length of its "KEY=", 0 = none (or no FILE after it). */
+static size_t cfg_net_file_key(const char *q, size_t pl)
+{
+    static const char *const keys[] = { "capture=", "dns-hosts=", "dns-log=" };
+    for (unsigned i = 0; i < sizeof keys / sizeof keys[0]; i++) {
+        size_t kl = strlen(keys[i]);
+        if (pl > kl && !strncmp(q, keys[i], kl)) return kl;
+    }
+    return 0;
+}
+
 static int cfg_item(void *ctx, int line, const char *key, const char *val, char *err, size_t errn)
 {
     CfgArgs *a = (CfgArgs *)ctx;
@@ -207,24 +219,25 @@ static int cfg_item(void *ctx, int line, const char *key, const char *val, char 
         if (!val || !*val) { snprintf(err, errn, "line %d: 'net' needs a value", line); return 0; }
         const char *opt = !strcmp(val, "none") ? "-net" : a->nnet++ ? "-nic" : "-net";
         if (!strcmp(val, "none") && a->nnet) { snprintf(err, errn, "line %d: net = none after a network card", line); return 0; }
-        /* every capture=FILE: inside the VM's folder (as audio = wav:, SEC-014), made absolute */
+        /* every capture=FILE, dns-hosts=FILE and dns-log=FILE: inside the VM's
+         * folder (as audio = wav:, SEC-014), made absolute */
         size_t cap = strlen(val) + 1 + a->dirlen + 2, o = 0;   /* each part grows by the folder (or "./") at most */
         for (const char *q = val; *q; q++) if (*q == ',') cap += a->dirlen + 2;
         char *out = (char *)malloc(cap);
         if (!out) goto oom;
         for (const char *q = val; ; ) {
-            size_t pl = strcspn(q, ",");
-            if (pl > 8 && !strncmp(q, "capture=", 8)) {
-                if (!cfg_path_inside(q + 8, pl - 8)) {
+            size_t pl = strcspn(q, ","), kl = cfg_net_file_key(q, pl);
+            if (kl) {
+                if (!cfg_path_inside(q + kl, pl - kl)) {
                     free(out);
-                    snprintf(err, errn, "line %d: net = ...,capture=FILE: FILE must be inside the VM's folder (a name relative to it, no '..')", line);
+                    snprintf(err, errn, "line %d: net = ...,%.*sFILE: FILE must be inside the VM's folder (a name relative to it, no '..')", line, (int)kl, q);
                     return 0;
                 }
-                char *f = cfg_resolve(a, q + 8, pl - 8);
+                char *f = cfg_resolve(a, q + kl, pl - kl);
                 if (!f) { free(out); goto oom; }
                 size_t fl = strlen(f);
-                if (o + 8 + fl + 1 > cap) { free(f); free(out); goto oom; }   /* cannot happen: cap counts it */
-                memcpy(out + o, "capture=", 8); memcpy(out + o + 8, f, fl); o += 8 + fl;
+                if (o + kl + fl + 1 > cap) { free(f); free(out); goto oom; }   /* cannot happen: cap counts it */
+                memcpy(out + o, q, kl); memcpy(out + o + kl, f, fl); o += kl + fl;
                 free(f);
             } else {
                 memcpy(out + o, q, pl); o += pl;
