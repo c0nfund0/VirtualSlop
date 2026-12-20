@@ -187,12 +187,16 @@ snapshots, screenshots and recording, the update check. (The script-driven
    for a `.vbox` (a VirtualBox VM with its own snapshots), for a disk with
    `snapshots.cfg` beside it, for a VirtualBox differencing (snapshot)
    `.vdi` or one that other images use as their parent (its snapshots are
-   found where it is), for a read-only or otherwise not writable disk,
+   found where it is), for a `.vdi` whose header is damaged or whose
+   dependents cannot be ruled out (the checks mirror vslop's own VDI parser
+   and fail closed), for a read-only or otherwise not writable disk,
    one that is in use, or one on another drive; the reason is shown and
-   Keep is used. If a move or the saving of the new vm.cfg fails, what was
-   moved is moved back and the new folder removed; a file that cannot be
-   moved back is named in the message with where it stayed. **Import** >
-   VirtualBox is unchanged: it always uses the disks where they are.
+   Keep is used. If a move or the saving of the new vm.cfg/manager.cfg
+   fails, what was moved is moved back, the config files are removed (a
+   folder without vm.cfg is not listed as a VM), the new folder is removed
+   when possible, and a file that cannot be moved back is named in the
+   message with where it stayed. **Import** > VirtualBox is unchanged: it
+   always uses the disks where they are.
 3. **Start**. The VM's window opens; its console output goes to
    `console.log` (**Log** shows it). **Stop** closes the VM's window, which
    is like pulling the plug: shut the guest down from inside first (or use
