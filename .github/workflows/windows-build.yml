@@ -84,7 +84,7 @@ jobs:
 
       - name: Guest agent (vslop-agent.exe)
         shell: cmd
-        run: gcc -O2 -Wall -Wextra -Isrc -municode -mwindows -o build\vslop-agent.exe tools\guest-agent\vslop-agent.c src\ctl\agent_proto.c -lole32 -luuid -lshell32
+        run: gcc -O2 -Wall -Wextra -Isrc -municode -mwindows -o build\vslop-agent.exe tools\guest-agent\vslop-agent.c src\ctl\agent_proto.c -lole32 -luuid -lshell32 -liphlpapi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
