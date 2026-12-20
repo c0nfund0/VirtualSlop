@@ -1509,6 +1509,9 @@ sandbox needed: no guest, no peer). New inputs and their attackers:
   image is a vm.cfg disk; the differencing images are its own
   `Snapshots/{UUID}.vdi`), and the snapshot marked `linked = 1` is never
   deleted or merged into, so a clone never writes the source's files.
+  vslop-manager's Delete... reads the same file with the same parser
+  (`src/disk/linked_clones.h`) and refuses to delete a VM with a live
+  linked clone, or whose file does not read.
   The record is written through host_save_file() before the clone's
   folder appears: an interrupted clone leaves a stale record (ignored),
   never a clone without one.

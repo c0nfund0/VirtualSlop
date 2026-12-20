@@ -152,7 +152,13 @@ Run on Linux/KVM:
   (unit: the plan; KVM: a clone linked to a snapshot of a raw disk +
   VDI, nothing copied, the source refuses delete/restore, the clone
   boots and takes a live snapshot, a stale record ignored), manager
-  `--selftest` under Wine (the tick box, vslop.exe clone --linked).
+  `--selftest` under Wine (the tick box, vslop.exe clone --linked; Delete...
+  of a VM with a live linked clone or a damaged record file refused, a
+  stale record not), `tests/test_disk_snap_linux.sh` section 5 (KVM: an
+  Alpine guest reads the source snapshot's marker through a linked
+  clone on a differencing VDI and writes its own; the source's images
+  unchanged by sha256). The parser is `src/disk/linked_clones.h`, shared
+  by vslop and vslop-manager.
   **Never run on Windows.**
 - **Manager and VM window for the 0.4 operations (2026-12-20, branch
   feature/0.4-vmops).** `src/manager_vmops_win.h`: the VM list's

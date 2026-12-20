@@ -140,10 +140,7 @@ extern const DsnapHost host_dsnap;      /* the platform's (src/host/host_posix.c
  * and a file that does not read refuses every delete and restore (fail
  * closed). dsnap_links(): the records (all, or only the live ones); n, or
  * -1 with err. dsnap_link_add(): one more, stale ones dropped. */
-#define DSNAP_LINKS      "linked-clones.cfg"
-#define DSNAP_LINKS_MAX  64
-#define DSNAP_LINKS_FILE (64u << 10)
-typedef struct { int snap; char name[204]; } DsLink;
+#include "disk/linked_clones.h"   /* DSNAP_LINKS, DsLink, the parser */
 int dsnap_links(const char *folder, DsLink *out, int max, int all, char *err, size_t errn);
 int dsnap_link_add(const char *folder, int snap, const char *name, char *err, size_t errn);
 char *dsnap_link_dir(const char *folder, const char *name);

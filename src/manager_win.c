@@ -52,6 +52,7 @@
 #include "host/win_acl.h"   /* owner-only VM folders (review S9, D24) */
 #include "manager_res.h"
 #include "version.h"
+#include "disk/linked_clones.h"   /* a VM's linked clones: Delete... refused while they exist */
 
 #ifdef _MSC_VER
 #pragma comment(lib, "user32.lib")
@@ -2010,10 +2011,53 @@ static INT_PTR CALLBACK prefs_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 }
 
 /* ------------------------------------------------------- delete, import */
+/* 1 = no linked clone builds on the VM in dir (its linked-clones.cfg,
+ * read as untrusted: disk/linked_clones.h); else msg names them. A record
+ * counts while the folder next to dir it names has a vm.cfg; a file that
+ * does not read refuses (fail closed: the clones' disks are this VM's) */
+static int vm_links_ok(const wchar_t *dir, const char *dir8, char *msg, size_t msgn)
+{
+    wchar_t f[WPATH], up[WPATH];
+    join_w(f, dir, L"" DSNAP_LINKS);
+    if (GetFileAttributesW(f) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND) return 1;
+    size_t n = 0;
+    char *b = read_file_w(f, DSNAP_LINKS_FILE, &n), err[300];
+    static DsLink L[DSNAP_LINKS_MAX];
+    int recs = b ? dsnap_links_parse(b, n, L, err, sizeof err) : -1;
+    if (!b) snprintf(err, sizeof err, "%s cannot be read or is larger than %u KB", DSNAP_LINKS, DSNAP_LINKS_FILE >> 10);
+    free(b);
+    if (recs < 0) {
+        snprintf(msg, msgn, "%s holds linked clones' disks, but %s; fix or remove that file before deleting the VM.", dir8, err);
+        return 0;
+    }
+    wcscpy(up, dir);
+    wchar_t *sl = wcsrchr(up, L'\\');
+    if (sl) *sl = 0;
+    size_t o = 0;
+    int live = 0;
+    msg[0] = 0;
+    for (int i = 0; i < recs; i++) {
+        wchar_t nw[256], cd[WPATH], cf[WPATH];
+        if (!sl || !u2w(L[i].name, nw, 256)) continue;
+        join_w(cd, up, nw);
+        join_w(cf, cd, L"vm.cfg");
+        if (!file_exists_w(cf)) continue;   /* stale: the clone was deleted */
+        live++;
+        if (o < msgn) o += (size_t)snprintf(msg + o, msgn - o, "%s\"%s\"", live > 1 ? ", " : "", L[i].name);
+    }
+    if (!live) return 1;
+    char names[1000];
+    snprintf(names, sizeof names, "%s", msg);
+    snprintf(msg, msgn, "The linked clone%s %s build%s on this VM's snapshots, so it cannot be deleted. Delete %s first, or "
+             "make %s full copies (Clone... of a linked clone copies its disks as they are now) and delete the linked ones.",
+             live > 1 ? "s" : "", names, live > 1 ? "" : "s", live > 1 ? "them" : "it", live > 1 ? "them" : "it");
+    return 0;
+}
 static int vm_delete(int idx, int disks, char *msg, size_t msgn)
 {
     VmItem *it = &g_vms[idx];
     if (run_find(it->dir) >= 0) { snprintf(msg, msgn, "Stop the VM first."); return 0; }
+    if (!vm_links_ok(it->dir, it->dir8, msg, msgn)) return 0;
     static const wchar_t *const mine[] = { L"vm.cfg", L"manager.cfg", L"console.log", L"console.old.log", L"running.pid", L"vm.cfg.new", L"manager.cfg.new" };
     wchar_t p[WPATH];
     for (size_t i = 0; i < sizeof mine / sizeof mine[0]; i++) { join_w(p, it->dir, mine[i]); DeleteFileW(p); }
@@ -3455,6 +3499,32 @@ static int selftest(const wchar_t *libarg)
         ST(find_vm("Ubuntu 24 (2)") >= 0, "second import gets a new name");
         write_file_w(vbf, "<!DOCTYPE x [<!ENTITY a 'b'>]><VirtualBox/>", 44);
         ST(!import_vbox(vbf, idir, err, sizeof err) && strstr(err, "DOCTYPE"), "hostile .vbox refused: %s", err);
+    }
+
+    /* 7a. a VM with linked clones is not deleted: a live record refuses,
+     * a damaged file refuses, a stale record (no vm.cfg) does not */
+    list_refresh(NULL);
+    i2 = find_vm("Second");
+    if (i2 >= 0) {
+        wchar_t lf[WPATH], cdir[WPATH], cf[WPATH];
+        join_w(lf, g_vms[i2].dir, L"linked-clones.cfg");
+        join_w(cdir, lib, L"Second link");
+        CreateDirectoryW(cdir, NULL);
+        join_w(cf, cdir, L"vm.cfg");
+        write_file_w(cf, "format = 2\n", 11);
+        write_file_w(lf, "# x\nclone = 3,Second link\n", strlen("# x\nclone = 3,Second link\n"));
+        ST(!vm_delete(i2, 0, err, sizeof err) && strstr(err, "\"Second link\" builds on") && strstr(err, "Clone..."), "delete with a linked clone refused: %s", err);
+        join_w(p, g_vms[i2].dir, L"vm.cfg");
+        ST(file_exists_w(p), "the refused delete kept vm.cfg");
+        write_file_w(lf, "clone = 3,..\\x\n", strlen("clone = 3,..\\x\n"));
+        ST(!vm_delete(i2, 0, err, sizeof err) && strstr(err, "fix or remove that file"), "delete with a damaged record file refused: %s", err);
+        write_file_w(lf, "clone = 3,Second link\n", strlen("clone = 3,Second link\n"));
+        DeleteFileW(cf);
+        RemoveDirectoryW(cdir);
+        list_refresh(NULL);
+        i2 = find_vm("Second");
+        ST(i2 >= 0 && vm_links_ok(g_vms[i2].dir, g_vms[i2].dir8, err, sizeof err), "a stale record does not refuse: %s", err);
+        DeleteFileW(lf);
     }
 
     /* 7. delete keeps the disk unless asked */

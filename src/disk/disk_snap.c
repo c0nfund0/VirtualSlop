@@ -534,15 +534,6 @@ int dsnap_load(const char *folder, DsTree *t, char *err, size_t errn)
 }
 
 /* ------------------------------------------------------------ linked clones */
-int dsnap_link_name_ok(const char *n, size_t l)
-{
-    if (!l || l >= sizeof ((DsLink *)0)->name || n[0] == '.') return 0;
-    for (size_t i = 0; i < l; i++) {
-        unsigned char c = (unsigned char)n[i];
-        if (c < 0x20 || c == 0x7f || c == '/' || c == '\\' || c == ':') return 0;
-    }
-    return 1;
-}
 char *dsnap_link_dir(const char *folder, const char *name)
 {
     size_t n = strlen(folder);
@@ -583,39 +574,15 @@ int dsnap_links(const char *folder, DsLink *out, int max, int all, char *err, si
     int ok = buf && (!sz || host_pread(h, 0, buf, (uint32_t)sz));
     host_close(h);
     if (!ok) { free(buf); snprintf(err, errn, "%s cannot be read", DSNAP_LINKS); return -1; }
-    buf[sz] = 0;
-    if (memchr(buf, 0, (size_t)sz)) { free(buf); snprintf(err, errn, "%s is not a text file", DSNAP_LINKS); return -1; }
-    int n = 0, line = 0, recs = 0;
-    for (char *q = buf; *q; ) {
-        char *e = strchr(q, '\n');
-        size_t l = e ? (size_t)(e - q) : strlen(q);
-        line++;
-        if (l && q[l - 1] == '\r') l--;
-        char *v = q;
-        q = e ? e + 1 : q + strlen(q);
-        while (l && (*v == ' ' || *v == '\t')) v++, l--;
-        if (!l || *v == '#') continue;
-        if (l < 8 || strncmp(v, "clone = ", 8)) { snprintf(err, errn, "%s line %d: not \"clone = ID,NAME\"", DSNAP_LINKS, line); free(buf); return -1; }
-        v += 8; l -= 8;
-        long id = 0;
-        size_t k = 0;
-        while (k < l && v[k] >= '0' && v[k] <= '9' && id <= 1000000) id = id * 10 + (v[k++] - '0');
-        if (!k || id < 1 || id > 1000000 || k >= l || v[k] != ',' || !dsnap_link_name_ok(v + k + 1, l - k - 1)) {
-            snprintf(err, errn, "%s line %d: not \"clone = ID,NAME\" (NAME a folder name next to this VM's)", DSNAP_LINKS, line);
-            free(buf);
-            return -1;
-        }
-        if (++recs > DSNAP_LINKS_MAX) { snprintf(err, errn, "%s: more than %d linked clones", DSNAP_LINKS, DSNAP_LINKS_MAX); free(buf); return -1; }
-        DsLink L;
-        L.snap = (int)id;
-        memcpy(L.name, v + k + 1, l - k - 1);
-        L.name[l - k - 1] = 0;
-        if (!all && !ds_link_live(folder, L.name)) continue;
-        if (n < max) out[n] = L;
+    static DsLink all_[DSNAP_LINKS_MAX];
+    int recs = dsnap_links_parse(buf, (size_t)sz, all_, err, errn), n = 0;
+    free(buf);
+    for (int i = 0; i < recs; i++) {
+        if (!all && !ds_link_live(folder, all_[i].name)) continue;
+        if (n < max) out[n] = all_[i];
         n++;
     }
-    free(buf);
-    return n < max ? n : max;
+    return recs < 0 ? -1 : n < max ? n : max;
 }
 /* ------------------------------------------------------------ for disk_vdi.c */
 static struct { char *folder; DsTree t; int state; } ds_near;   /* the last one read; state: 1 loaded, 0 none */

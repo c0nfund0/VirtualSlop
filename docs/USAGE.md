@@ -443,8 +443,12 @@ room its own changes need. Its snapshots.cfg has one snapshot, SNAPSHOT
 The source keeps a list of its linked clones, `linked-clones.cfg` in its
 folder; while a clone is in the library, the source refuses to delete or
 restore SNAPSHOT and to delete a snapshot SNAPSHOT builds on (the message
-names the clone). Deleting the clone's folder (the manager's Delete...)
-ends that: a record whose folder has no vm.cfg is ignored. The two VMs
+names the clone), and vslop-manager refuses to delete the source VM
+(naming the clones: delete them first, or make full copies of them with
+Clone..., which copies a linked clone's disks as they are now). Deleting
+the clone (the manager's Delete...) ends that: a record whose folder has
+no vm.cfg is ignored. A `linked-clones.cfg` that does not read refuses
+all of these until it is fixed or removed. The two VMs
 must stay in the same library folder, and the source must stay where it
 is. A linked clone is refused for the `Saved state` snapshot (the next
 start uses it up), for a disk added after SNAPSHOT, and while a snapshot
