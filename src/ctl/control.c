@@ -925,6 +925,10 @@ static int ctl_snapshot_held(int load, const char *a, size_t an, char *msg, size
     if (load && vm_crashed) CTL_SNAP_ERR("snapshot load: the machine crashed; reset it first");
     if (!ctl_paused && !vm_crashed) CTL_SNAP_ERR("snapshot %s: pause the machine first", what);
     if (gdb_session_on()) CTL_SNAP_ERR("snapshot %s: not while gdb is attached", what);
+    if (load) {   /* the vCPUs are parked: host-threaded devices must be quiesced before anything is read or applied */
+        char qwhy[200];
+        if (!snap_dev_quiesce(qwhy, sizeof qwhy)) CTL_SNAP_ERR("snapshot load: %s", qwhy);
+    }
     char path[768];
     if (!snap_path(a, an, path, sizeof path))
         CTL_SNAP_ERR("snapshot %s: NAME must be a bare file name (no / \\ : , not . or .., not empty, "
@@ -953,8 +957,6 @@ static int ctl_snapshot_held(int load, const char *a, size_t an, char *msg, size
     int ok = snap_apply_file(&sf, 0, NULL);           /* check everything: nothing changes if refused */
     UNLOCK();
     if (!ok) { snap_close(&sf); CTL_SNAP_ERR("snapshot load: %s", snap_err); }
-    char qwhy[200];
-    if (!snap_dev_quiesce(qwhy, sizeof qwhy)) { snap_close(&sf); CTL_SNAP_ERR("snapshot load: %s", qwhy); }
     if (!snap_load_ram(&sf)) {
         char why[300];
         snprintf(why, sizeof why, "snapshot load: %s; RAM is half loaded", snap_err);

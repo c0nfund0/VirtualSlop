@@ -384,6 +384,30 @@ int main(int argc, char **argv)
     CHECK(wait_done(0, NULL) && !port_err(0), "quiesce: the held write completes after the retry");
     CHECK(ahci_quiesce(), "quiesce: idle again -> 1");
 
+    /* quiesce under concurrency (review 121). The real callers (control.c)
+     * run snap_dev_quiesce only with the vCPUs parked - load without pause is
+     * refused - so no new command can be submitted while quiesce waits; that
+     * precondition is what makes the wait terminate. Here it is exercised by
+     * draining repeatedly and by a concurrent COMRESET (a register write,
+     * never a new command): no deadlock, and quiesce ends idle both times. */
+    for (int k = 0; k < 20; k++) {
+        fill_ram(DATA, 8u << 20, 10 + k, 0);
+        cmd_build(0, 7, 0x35, 0, (8u << 20) / 512, 1, DATA, 8u << 20, -1, NULL);
+        issue(0, 1u << 7, 0);
+        until_worker_busy(0);
+        CHECK(ahci_quiesce(), "quiesce drain %d: waits out the worker, returns 1", k);
+        CHECK(wait_done(0, NULL) && !port_err(0) && !preg(0, 0x38), "quiesce drain %d: command completed, PxCI clear", k);
+    }
+    fill_ram(DATA, 8u << 20, 30, 0);
+    cmd_build(0, 8, 0x35, 0, (8u << 20) / 512, 1, DATA, 8u << 20, -1, NULL);
+    issue(0, 1u << 8, 0);
+    until_worker_busy(0);
+    pwreg(0, 0x2C, 1); pwreg(0, 0x2C, 0);   /* COMRESET from the "vCPU" side while quiesce waits */
+    CHECK(ahci_quiesce(), "quiesce with a concurrent COMRESET: returns 1, no register-lock deadlock");
+    for (int i = 0; i < 2000; i++) { LOCK(); int w = ahci.wk_port[0]; UNLOCK(); if (!w) break; nap(); }
+    port_start(0);
+    CHECK(ahci_quiesce(), "quiesce after the reset: idle -> 1");
+
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

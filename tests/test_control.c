@@ -661,6 +661,29 @@ static void test_crashed(void)
 
 /* kbd: the typing layout switched while the machine runs. '-' is scan code
  * 0Ch on a US keyboard and 35h on a Finnish one. */
+/* The plain control-port load path quiesces host-threaded devices before it
+ * applies anything (the 0.4 CI fix, review event 121): a load without pause
+ * is refused - that is the enforced precondition that the vCPUs are parked,
+ * so no new command can arrive while quiesce waits - and a paused save+load
+ * round trip runs snap_dev_quiesce exactly once (g_snap_quiesce_calls). */
+static void test_snap_load_quiesce(void)
+{
+    login();
+    g_ncpu = 1;
+    stub_cpus_pass();
+    cmd("resume");
+    const char *r = cmd("snapshot load q.snap");
+    CHECK(starts(r, "ERR snapshot load: pause the machine first"), "load without pause refused (parked-vCPU precondition): %s", r);
+    int q0 = g_snap_quiesce_calls;
+    r = cmd("pause");
+    CHECK(starts(r, "OK paused") && ctl_paused, "pause: %s", r);
+    r = cmd("snapshot load q.snap");   /* no such file in this stub: fails at open, AFTER the quiesce */
+    CHECK(strstr(r, "cannot open the file"), "load past the quiesce to the file read: %s", r);
+    CHECK(g_snap_quiesce_calls == q0 + 1, "the plain load path quiesced before applying (calls %d -> %d)", q0, g_snap_quiesce_calls);
+    r = cmd("resume");
+    CHECK(starts(r, "OK resumed"), "resume: %s", r);
+}
+
 static void test_kbd(void)
 {
     login();
@@ -792,6 +815,7 @@ int main(int argc, char **argv)
     test_read();
     test_machine_commands();
     test_crashed();
+    test_snap_load_quiesce();
     test_serial();
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

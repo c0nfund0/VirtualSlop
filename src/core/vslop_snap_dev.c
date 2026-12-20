@@ -95,8 +95,10 @@ int snap_dev_check(void)
  * "I/O error ... cmd_age=30s" right after a snapshot load). The vCPUs are
  * parked, so once idle they stay idle until resume. Call WITHOUT the lock;
  * 1 = quiesced, else why says so. */
+volatile int g_snap_quiesce_calls;   /* test hook: snap_dev_quiesce() ran */
 int snap_dev_quiesce(char *why, size_t whyn)
 {
+    g_snap_quiesce_calls++;
     if (ahci.pci && !ahci_quiesce()) {
         snprintf(why, whyn, "a SATA command is still running on the AHCI worker thread; try again in a moment");
         return 0;
