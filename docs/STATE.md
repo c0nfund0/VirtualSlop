@@ -1060,13 +1060,18 @@ Device status in one line each (Linux/KVM):
   waits, nothing else is given); at most 4 KB per buffer, 64 KB per
   doorbell, a 1 MB/s token bucket 64 KB deep, the rest served from
   `vrng_poll()`. Snapshot section RNG0 (optional: a 0.3 snapshot is
-  refused naming `-rng off` / `rng = off`). `stat` line. Guest tools
-  disc: viorng. Tested: `tests/test_virtio_rng.sh` (ASan+UBSan, 76
+  loaded with `-rng on`, owner 2026-12-20: what 0.2/0.3 wrote keeps
+  loading - the PCI function is `snap_optional`, so the snapshot may lack
+  it, and the device is left as at power-on; a -rng off snapshot the same;
+  refused: the state with `-rng off`, or the state without its PCI
+  function). `stat` line. Guest tools
+  disc: viorng. Tested: `tests/test_virtio_rng.sh` (ASan+UBSan, 80
   checks), fuzz target `virtio_rng` (seeds; gcc standalone run on 3000
-  mutated inputs, clean), `tests/test_snapshot.sh` (RNG0 round trip, the
-  0.3 refusal), KVM `tests/test_virtio_rng_linux.sh` (Alpine 6.6
+  mutated inputs, clean), `tests/test_snapshot.sh` (RNG0 round trip; a
+  0.3-style and a -rng off snapshot load with -rng on), KVM `tests/test_virtio_rng_linux.sh` (Alpine 6.6
   virtio_rng: rng_current virtio_rng.0, 4096 bytes that gzip does not
-  shrink, 3 MB in about 3 s; `-rng off`: no device). Never run on WHP;
+  shrink, 3 MB in about 3 s; `-rng off`: no device; a snapshot saved
+  with `-rng off` loaded into a `-rng on` vslop, the guest goes on). Never run on WHP;
   viorng in a Windows guest never tried.
 - virtio-input and the secure profile (2026-12-19, branch
   feature/virtio-input; owner approved, docs/ROADMAP.md Stage S.5):

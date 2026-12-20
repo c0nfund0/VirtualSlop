@@ -109,7 +109,8 @@ static void vrng_dev_reset(VirtioDev *v)
     vrng.tokens = VRNG_BURST;
     vrng.at_ns = host_ns();
 }
-static void vrng_pci_add(void) { virtio_pci_add(&vrng.v); }
+/* snap_optional: a snapshot from vslop 0.3 or older has no virtio-rng */
+static void vrng_pci_add(void) { virtio_pci_add(&vrng.v); if (vrng.v.pci) vrng.v.pci->snap_optional = 1; }
 
 void virtio_rng_register(void)
 {
@@ -145,13 +146,19 @@ void snap_save_vrng(SnapBuf *out)
     }
     snap_section(out, SNAP_T_VRNG, &b);
 }
+static int vrng_snap_state;   /* the last RNG0 section held the device's state */
+int snap_vrng_had_state(void) { return vrng_snap_state; }
 int snap_load_vrng(SnapRd *r, int apply)
 {
     uint8_t present;
-    if (!snap_gu8(r, &present)) return 0;
-    if (present != (g_rng != 0)) return snap_fail("the snapshot was taken %s virtio-rng; this machine is %s it (-rng %s)",
-                                                  present ? "with" : "without", g_rng ? "with" : "without", present ? "on" : "off");
+    vrng_snap_state = 0;
+    if (!snap_gu8(r, &present) || present > 1) return 0;
+    /* taken with the device, loaded without it: refused (the guest knew it).
+     * Taken without it (-rng off), loaded with it: as an older vslop's
+     * snapshot - the device as at power-on (snap_vrng_absent()) */
+    if (present && !g_rng) return snap_fail("the snapshot was taken with virtio-rng; this machine is without it (-rng off): start with -rng on");
     if (!present) return 1;
+    vrng_snap_state = 1;
     VirtioDev *t = (VirtioDev *)calloc(1, sizeof *t);
     if (!t) return snap_fail("out of memory");
     int ok = snap_get_vio(r, t, &vrng.v);
@@ -167,8 +174,16 @@ int snap_load_vrng(SnapRd *r, int apply)
     free(t);
     return ok;
 }
-const char *snap_vrng_needed(void)
+/* A snapshot without RNG0 (vslop 0.3 or older; owner, 2026-12-20: what
+ * 0.2/0.3 wrote keeps loading): that guest never saw the device, so it is
+ * left as at power-on - reset, its PCI function's decoding off
+ * (snap_pci_finish()) - and the load goes on. */
+const char *snap_vrng_needed(void) { return NULL; }
+void snap_vrng_absent(void)
 {
-    return g_rng ? "the snapshot was taken without virtio-rng (vslop 0.3 or older; on by default since 0.4): "
-                   "start with -rng off (vm.cfg: rng = off) to load it" : NULL;
+    if (!g_rng) return;
+    LOCK();
+    vio_reset(&vrng.v);                                /* calls vrng_dev_reset() */
+    UNLOCK();
+    log_once(LOG_NOTE, "virtio-rng: the snapshot is from an older vslop (no virtio-rng): the device starts as at power-on");
 }

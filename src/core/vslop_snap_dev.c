@@ -141,8 +141,13 @@ void snap_dev_save_all(SnapBuf *b)
     for (int k = 0; k < snap_nsects; k++) snap_sects[k].save(b);
 }
 
+static uint32_t snap_dev_seen;   /* the last load's device sections (snap_dev_finish()) */
 int snap_dev_complete(uint32_t seen, int optional)
 {
+    snap_dev_seen = seen;
+    int kr = snap_sect_find(SNAP_T_VRNG);   /* its section and its PCI function come together */
+    if (optional && kr >= 0 && (seen >> kr & 1) && snap_vrng_had_state() && snap_pci_absent(VRNG_SLOT))
+        return snap_fail("the snapshot has virtio-rng's state but not its PCI function: it is damaged");
     for (int k = 0; k < snap_nsects; k++) {
         if ((seen >> k & 1) || !snap_sects[k].needed != !optional) continue;   /* seen, or the other kind */
         const char *why = optional ? snap_sects[k].needed() : "the snapshot is incomplete (a section is missing)";
@@ -154,6 +159,8 @@ int snap_dev_complete(uint32_t seen, int optional)
 void snap_dev_finish(void)
 {
     snap_pci_finish();
+    int kr = snap_sect_find(SNAP_T_VRNG);
+    if (kr >= 0 && (!(snap_dev_seen >> kr & 1) || !snap_vrng_had_state())) snap_vrng_absent();   /* an older vslop's snapshot */
     if (snap_e1k_dropped) {   /* every card's NAT (-nic) */
         LOCK();
         for (int i = 0; i < net_ncards(); i++) { net_select(i); net_backend_reset(); }

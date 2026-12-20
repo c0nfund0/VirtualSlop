@@ -21,8 +21,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
   for the guest's kernel at PCI 00:18.0 (1AF4:1044), so a fresh guest's
   keys never come from a weak pool. At most 64 KB per doorbell, 1 MB/s on
   average; a failing host source gives nothing (the request waits).
-  Snapshots get a section for it: a snapshot taken by 0.3 or older loads
-  only with `-rng off`. The guest tools disc installs viorng for Windows
+  Snapshots get a section for it; a machine snapshot taken by 0.3 or
+  older loads as before, the new device starting as at power-on. The guest tools disc installs viorng for Windows
   guests.
 
 ### Changed

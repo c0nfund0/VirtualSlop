@@ -208,10 +208,18 @@ static void test_snapshot(void)
     }
     g_rng = 0;
     SnapRd r3 = { b.p + 12, b.n - 12, 0, 0 };
-    CHECK(!snap_load_vrng(&r3, 0), "refused by a machine with -rng off");
+    CHECK(!snap_load_vrng(&r3, 0) && strstr(snap_err, "-rng on"), "refused by a machine with -rng off: %s", snap_err);
     CHECK(snap_vrng_needed() == NULL, "a snapshot without the section suits -rng off");
     g_rng = 1;
-    CHECK(snap_vrng_needed() && strstr(snap_vrng_needed(), "-rng off"), "and is refused with -rng on, naming the way out");
+    CHECK(snap_vrng_needed() == NULL, "and -rng on (an older vslop's: the device as at power-on)");
+    uint8_t off0[1] = { 0 }, bad2[1] = { 2 };
+    SnapRd r4 = { off0, 1, 0, 0 }, r5 = { bad2, 1, 0, 0 };
+    CHECK(snap_load_vrng(&r4, 0) && !snap_vrng_had_state(), "a -rng off section loads with -rng on, holding no state");
+    CHECK(!snap_load_vrng(&r5, 0), "a presence byte of 2: refused");
+    mw(0x14, 1, 0x0F);
+    snap_vrng_absent();
+    CHECK(status() == 0, "snap_vrng_absent(): the device reset");
+    CHECK(drv_setup(QN), "set up again");
     free(b.p);
 }
 

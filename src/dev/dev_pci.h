@@ -51,12 +51,16 @@ typedef struct PciFn {
     uint8_t msi_cap;                         /* offset of the MSI capability, 0 = none */
     uint8_t msix_cap;                        /* offset of the MSI-X capability, 0 = none */
     uint8_t irq_level;                       /* pci_irq() state */
+    uint8_t snap_optional;                   /* a snapshot from an older vslop may lack it (virtio-rng) */
 } PciFn;
 extern PciFn pci_fns[32];
 extern PciFn *pci_ide;
 extern int g_ide;          /* the IDE function and its ports exist (0: -profile secure) */
 extern int pci_nfns;
 void pci_put16(PciFn *f, int off, uint16_t v);
+/* the last snapshot load: was the function in slot dev missing from it
+ * (an optional function: snap_optional)? */
+int snap_pci_absent(uint8_t dev);
 PciFn *pci_fn_new(uint8_t dev, uint8_t fn, uint16_t vendor, uint16_t device, uint32_t class_rev, uint8_t header_type);
 uint16_t pci_io_bar(const PciFn *f, int off);
 void pci_bar_mem(PciFn *f, int i, uint32_t size, int is64, int prefetch);

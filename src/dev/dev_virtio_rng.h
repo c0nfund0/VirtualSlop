@@ -33,7 +33,9 @@
  * checks on queues and chains apply; nothing is read from the guest's
  * buffers; a read-only or empty buffer is handed back with 0 bytes.
  * Snapshots: section RNG0 (snap_save_vrng()): the transport. The bucket is
- * host time: full again after a load.
+ * host time: full again after a load. A snapshot without the device (vslop
+ * 0.3 or older, or -rng off) loads with it: its PCI function is
+ * snap_optional and the device starts as at power-on (snap_vrng_absent()).
  *
  * Not implemented: nothing the specification asks of the device is left
  * out (it has no features or configuration).
@@ -62,6 +64,8 @@ void vrng_stat(char *out, size_t n);    /* bytes given, requests waiting */
 
 void snap_save_vrng(SnapBuf *out);
 int snap_load_vrng(SnapRd *r, int apply);
-const char *snap_vrng_needed(void);     /* a snapshot without RNG0: why this machine cannot take it */
+const char *snap_vrng_needed(void);     /* a snapshot without RNG0: NULL, it loads (an older vslop's) */
+void snap_vrng_absent(void);
+int snap_vrng_had_state(void);          /* the last RNG0 section held the device (it was on when saved) */            /* after loading such a snapshot: the device as at power-on */
 
 #endif /* VSLOP_DEV_DEV_VIRTIO_RNG_H */
