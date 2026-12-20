@@ -19,6 +19,7 @@
 #include "disk/disk_guard.h"
 #include "disk/drives.h"
 #include "disk/disk_snap.h"
+#include "disk/disk_resize.h"
 #include "dev/dev_fw.h"
 #include "dev/dev_tpm.h"
 #include "dev/dev_smbios.h"
@@ -253,6 +254,7 @@ static const char *const opts_common_head =
     "  vslop -version\n"
     "  vslop -create disk.img SIZE_MB\n"
     "  vslop -compact IMAGE    give an image's unused space back to the host drive (VM stopped)\n"
+    "  vslop -resize IMAGE SIZE   make a disk image larger (SIZE: MB, or 40G; VM stopped, no snapshots)\n"
     "  vslop -snapshot VM list|take NAME|restore NAME|delete NAME   disk snapshots of a powered-off\n"
     "            VM (its folder or vm.cfg); vslop -snapshot alone explains\n"
     "  vslop list|show|start|stop|open|snapshot NAME ...   vslop-manager's VMs by name (vslop help)\n\n"
@@ -318,6 +320,7 @@ int opts_parse(int *argcp, char ***argvp, const OptPlat *p)
         }
         if (!strcmp(a, "-sandbox")) die("-sandbox: " SANDBOX_GONE "; it has no off switch (SECURITY.md \"The process sandbox\")");
         if (!strcmp(a, "-compact") && i + 1 < argc) return disk_compact(argv[i + 1]) ? 0 : 1;
+        if (!strcmp(a, "-resize") && i + 2 < argc) return disk_resize_main(argv[i + 1], argv[i + 2]);
         if (!strcmp(a, "-guest-tools")) {   /* FILE is optional: the next word unless it is an option */
             vm_opts.tools_iso = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : p->guest_tools_default();
             continue;
@@ -393,8 +396,8 @@ int opts_check(int argc, char **argv, const OptPlat *p)
             printf("ok\t%d\t1\trun\t%s\n", i, a);
             continue;
         }
-        if (!strcmp(a, "-create") || !strcmp(a, "-compact")) {   /* tools, not a VM; never run here */
-            int n = !strcmp(a, "-create") ? 3 : 2;
+        if (!strcmp(a, "-create") || !strcmp(a, "-compact") || !strcmp(a, "-resize")) {   /* tools, not a VM; never run here */
+            int n = strcmp(a, "-compact") ? 3 : 2;
             if (i + n - 1 >= argc) n = argc - i;
             printf("ok\t%d\t%d\trun\t%s\n", i, n, a);
             i += n - 1;
@@ -461,7 +464,7 @@ int opts_check_words(int argc, char **argv, const OptPlat *p, char *why, size_t 
         if (argv[i][0] == '-' && argv[i][1] == '-' && argv[i][2]) argv[i]++;
         snprintf(name, sizeof name, "%s", argv[i]);
         if (argv[i][0] != '-' || !argv[i][1] || !strcmp(argv[i], "-config") || !strcmp(argv[i], "-create") ||
-            !strcmp(argv[i], "-compact") || !strcmp(argv[i], "-check-args")) {
+            !strcmp(argv[i], "-compact") || !strcmp(argv[i], "-resize") || !strcmp(argv[i], "-check-args")) {
             snprintf(why, whyn, "%s is not a VM option", name);
             return 0;
         }

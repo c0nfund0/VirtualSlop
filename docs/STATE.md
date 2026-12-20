@@ -135,6 +135,21 @@ Run on Linux/KVM:
   removed, the clone boots bootdemo; refused while running; Wine:
   vslop.exe clone, a share path made absolute). Not tested: the space
   refusal (no small drive here), large disks. **Never run on Windows.**
+- **vslop -resize (0.4, 2026-12-20, branch feature/0.4-vmops).**
+  `src/disk/disk_resize.c`: raw images truncated longer; dynamic VDIs get
+  more blocks - the map extended in place when it fits, else data slots
+  below the new map's end moved (into unused slots, else new ones at the
+  end; the old header's block count limits a step, so a nearly full
+  image takes two), the new map written there, the header's layout
+  switched in one write of its first sector. Refusals: fixed VDI,
+  differencing VDI, snapshots (snapshots.cfg, or a child VDI in
+  Snapshots/), in use, every block allocated. Tests:
+  `tests/test_disk_snap.sh` section 8 (64 MB VDI to 100 MB, 2 GB and 16 TB,
+  qemu-img check/compare and size; every write of each crashed: the image
+  opens in vslop and reads the same in qemu-img, a second run finishes;
+  raw; the refusals). Known: after a crash midway `qemu-img check` may
+  count a moved block twice ("allocated blocks mismatch"), as after TRIM.
+  **Never run on Windows**, not with a VirtualBox-made VDI.
 - **vslop commands on the manager's library, and vslop.exe's double-click
   (2026-12-19).** `vslop list [--json]|show|start [--headless] [-- OPTS]|
   stop [--force] [--timeout S]|open|snapshot NAME ...` (`src/ctl/vmlib.c`,

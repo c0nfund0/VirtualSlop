@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# covers: src/disk/disk_snap.* src/disk/disk_snap_ops.c src/disk/vdi_diff.* src/disk/disk_vdi.* src/core/vslop_config.*
+# covers: src/disk/disk_resize.* src/disk/disk_snap.* src/disk/disk_snap_ops.c src/disk/vdi_diff.* src/disk/disk_vdi.* src/core/vslop_config.*
 # Disk snapshots of a powered-off VM (vslop -snapshot; src/disk/disk_snap*.c,
 # vdi_diff.c), no hypervisor: tests/test_disk_snap.c runs the same code as
 # vslop on real files.
@@ -33,7 +33,7 @@ rm -rf $B; mkdir -p $B
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
 if ! echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; then SAN=""; fi
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror $SAN -Isrc -Itests -o $B/t tests/test_disk_snap.c \
-    src/disk/disk_vdi.c src/disk/disk_vbox.c src/disk/disk_snap.c src/disk/disk_snap_ops.c src/disk/vdi_diff.c \
+    src/disk/disk_vdi.c src/disk/disk_vbox.c src/disk/disk_snap.c src/disk/disk_snap_ops.c src/disk/vdi_diff.c src/disk/disk_resize.c \
     src/core/vslop_config.c src/core/log.c src/core/term_filter.c
 export ASAN_OPTIONS=detect_leaks=0
 T=$(pwd)/$B/t
@@ -322,5 +322,71 @@ for kind in raw vdi; do
     done
 done
 
+# 8. vslop -resize (0.4): raw and dynamic VDI grown, compared with qemu-img;
+#    the VDI's map grown in place, with blocks moved, in two steps; every
+#    write of each crashed: the image checks and reads as before (or as
+#    after), and running it again finishes; refusals change nothing
+R=resize
+rm -rf $R; mkdir -p $R
+head -c 3M /dev/urandom >$R/r3
+truncate -s 64M $R/src.raw
+dd if=$R/r3 of=$R/src.raw bs=1M seek=0 conv=notrunc status=none
+dd if=$R/r3 of=$R/src.raw bs=1M seek=30 conv=notrunc status=none
+dd if=$R/r3 of=$R/src.raw bs=1M seek=61 conv=notrunc status=none
+rcrash=0
+for target in 100M 2G 16T; do
+    qemu-img convert -f raw -O vdi $R/src.raw $R/a0.vdi
+    n=1
+    while :; do
+        cp $R/a0.vdi $R/a.vdi
+        rc=0; $T -crash $n resize $R/a.vdi $target >>log 2>&1 || rc=$?
+        [ $rc = 0 ] && break
+        [ $rc = 99 ] || { tail -n 5 log; fail "resize $target: exit $rc at write $n"; }
+        # whole: vslop opens it, qemu-img reads the same data (its check may
+        # count a moved block twice: a leak, not a loss - docs/USAGE.md)
+        q $T open $R/a.vdi
+        q qemu-img compare $R/a.vdi $R/src.raw
+        q $T resize $R/a.vdi $target                     # again: it finishes
+        q $T open $R/a.vdi
+        q qemu-img compare $R/a.vdi $R/src.raw
+        n=$((n + 1)); rcrash=$((rcrash + 1))
+        [ $n -lt 200 ] || fail "resize $target: no end"
+    done
+    q qemu-img check $R/a.vdi
+    q qemu-img compare $R/a.vdi $R/src.raw
+    qemu-img info $R/a.vdi | grep -q "virtual size: $(echo $target | sed 's/M$/ MiB/; s/G$/ GiB/; s/T$/ TiB/')" || { qemu-img info $R/a.vdi; fail "resize $target: size"; }
+done
+cp $R/src.raw $R/b.raw
+q $T resize $R/b.raw 1G
+[ "$(stat -c %s $R/b.raw)" = 1073741824 ] && cmp -n 67108864 $R/b.raw $R/src.raw || fail "resize of a raw image"
+qn $T resize $R/b.raw 512                            # never smaller
+qn $T resize $R/b.raw 2x
+cp $R/a0.vdi $R/c.vdi
+qn $T resize $R/c.vdi 32M
+head -c 8M /dev/urandom >$R/full.raw; qemu-img convert -f raw -O vdi $R/full.raw $R/full.vdi
+qn $T resize $R/full.vdi 4G                          # every block allocated, no room in the map
+grep -q "every block allocated" log || fail "resize: the full VDI's reason"
+qemu-img convert -f raw -O vdi -o static=on $R/full.raw $R/fixed.vdi
+qn $T resize $R/fixed.vdi 1G
+grep -q "fixed-size VDI" log || fail "resize: the fixed VDI's reason"
+mkvm $R/vm vdi                                      # with a snapshot: neither the base nor its top
+q $T snap $R/vm take one
+cp $R/vm/disk.vdi $R/before.vdi
+qn $T resize $R/vm/disk.vdi 1G
+grep -q "has snapshots" log || fail "resize: a disk with snapshots"
+top=$(ls $R/vm/Snapshots/*.vdi | head -1)
+qn $T resize "$top" 1G
+cmp -s $R/vm/disk.vdi $R/before.vdi || fail "resize: a refused resize changed the disk"
+rm -f $R/vm/snapshots.cfg; chmod u+w $R/vm/disk.vdi   # VirtualBox's way: only the child in Snapshots names it
+qn $T resize $R/vm/disk.vdi 1G
+grep -q "builds on it" log || fail "resize: a VDI with a child in Snapshots"
+qemu-img convert -f raw -O vdi $R/src.raw $R/busy.vdi
+flock -x $R/busy.vdi sleep 3 & FL=$!
+sleep 0.3
+qn $T resize $R/busy.vdi 1G
+wait $FL
+grep -q "in use" log || fail "resize: a disk in use"
+rm -rf $R
+
 cd ..; rm -rf disk-snap-test
-echo "PASS: disk snapshots: live snapshots (take, restore, refusals, $lcrash crash points), live push and switch on a running disk ($live), raw and VDI bases (take, restore, -keep, delete with merges; qemu-img checks the merged VDI), $crashes crash points each repaired, frozen bases kept unwritten, changed/missing images and a running VM refused, damaged snapshots.cfg refused, a VM folder that names files outside it refused (AUD-02/03), a disk outside named by vm.cfg works"
+echo "PASS: disk snapshots: resize (raw; VDI in place, blocks moved, two steps to 16T, $rcrash crash points each checked by qemu-img and finished; fixed, full, snapshots, busy refused), live snapshots (take, restore, refusals, $lcrash crash points), live push and switch on a running disk ($live), raw and VDI bases (take, restore, -keep, delete with merges; qemu-img checks the merged VDI), $crashes crash points each repaired, frozen bases kept unwritten, changed/missing images and a running VM refused, damaged snapshots.cfg refused, a VM folder that names files outside it refused (AUD-02/03), a disk outside named by vm.cfg works"

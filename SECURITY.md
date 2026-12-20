@@ -1494,6 +1494,14 @@ sandbox needed: no guest, no peer). New inputs and their attackers:
   header or map. Small files (fda, bios-vars, manager.cfg) are read only
   up to 64 MB. The temporary folder's leftover is emptied of plain files
   only. A failure removes what was written; the source is only read.
+- **`vslop -resize IMAGE SIZE`**: the image is a file the user opens (its
+  header is the attacker's): vdi_header() checks it (SEC-012 limits:
+  block count, block size, offsets inside the file), every block map
+  entry is checked against the allocated count before it is used as a
+  slot number, SIZE is bounded (whole MB, at most 16 TB, parsed without
+  overflow), the new block count at most VDI_MAX_BLOCKS and the new data
+  offset within the header's 32 bits. VDIs in the Snapshots folder next
+  to it are opened read-only and only their header is read.
 
 ## Third-party dependencies: libtpms and OpenSSL (2026-12-18)
 

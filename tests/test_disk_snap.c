@@ -41,6 +41,7 @@
 #include "disk/disk_vdi.h"
 #include "disk/disk_snap.h"
 #include "disk/vdi_diff.h"
+#include "disk/disk_resize.h"
 #include "core/vslop_config.h"
 
 void die(const char *fmt, ...)
@@ -438,6 +439,12 @@ int main(int argc, char **argv)
     const char *cmd = argv[i];
     if (!strcmp(cmd, "snap")) {
         int rc = dsnap_main(argc - i - 1, argv + i + 1);
+        if (crash_at == 0) printf("changes: %ld\n", changes);
+        return rc;
+    }
+    if (!strcmp(cmd, "resize")) {   /* vslop -resize IMAGE SIZE */
+        if (argc - i < 3) die("resize needs IMAGE SIZE");
+        int rc = disk_resize_main(argv[i + 1], argv[i + 2]);
         if (crash_at == 0) printf("changes: %ld\n", changes);
         return rc;
     }

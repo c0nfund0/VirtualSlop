@@ -526,6 +526,7 @@ is made, in [docs/RELEASING.md](RELEASING.md).
     vslop -config vm.cfg [more options]
     vslop -create disk.img SIZE_MB
     vslop -compact disk.img|disk.vdi
+    vslop -resize disk.img|disk.vdi SIZE
 
 **Defaults (changed 2026-12-19):** what a VM gets without asking, and how
 to turn each off.
@@ -604,6 +605,7 @@ to turn each off.
 | `-serial tcp:[ADDR:]PORT[,token=T]` | COM1 on a TCP port (one client) instead of the console: a Linux serial console, or Windows' kernel debugger over serial. With `token=`, the client's first line must be T |
 | `-serial pipe:NAME[,token=T]` | COM1 on a local pipe only this user can open (as `-control pipe:`): WinDbg opens it directly (`-k com:pipe,port=\\.\pipe\vslop-NAME`) |
 | `-create`  | Make a blank disk image and exit |
+| `-resize IMAGE SIZE` | Make a disk image larger (SIZE in MB, or `40G`, `1T`), then exit (see "Disk space" below). Never smaller. The VM must not be running |
 | `-compact IMAGE` | Give the host drive back the space a disk image does not need, then exit (see "Disk space" below). The VM must not be running |
 | `-werror stop\|report` | When the host refuses a disk write (its drive is full, or another error): `stop` (default) holds the write and pauses the machine until it can be done - the guest never sees an error; `report` gives the guest a disk error, as a real disk would |
 | `-on-crash stop\|exit` | When the hypervisor fails or the guest does something vslop cannot handle (an exit it does not know, an instruction the hypervisor cannot emulate on a device's memory): `stop` keeps vslop running with every CPU stopped and the reason kept, so the control port, the window (title "CRASHED"; Machine > Reset or Right Ctrl+R resets) and `-attach` stay up - see "A crashed machine" below; `exit` ends vslop with the message, as before. Default: `stop` with `-control`, a window, `-attach` or `-service`, else `exit` (scripted runs). vslop-manager: Settings, "On a crash" |
@@ -1277,6 +1279,30 @@ trimmed while running keeps their room inside the file (reused for new
 blocks, holes on the host drive) and counts them as allocated until it is
 compacted; `qemu-img check` reports "allocated blocks mismatch" for such an
 image until then (harmless, and gone after `-compact`).
+
+**`vslop -resize IMAGE SIZE`** (VM stopped; vslop-manager: Settings >
+Disks > Size...): makes a disk larger - as `VBoxManage modifymedium
+--resize` and `qemu-img resize` do. SIZE is the new size in MB, or with
+`M`, `G` or `T` (`40G`), at most 16 TB. Never smaller: a smaller size is
+refused (the guest's partitions would be cut; shrink the partition in the
+guest and copy the disk instead). The guest sees the new space as
+unpartitioned room at the end: make the partition larger in the guest
+(Windows: Disk Management > Extend Volume; Linux: `growpart` and
+`resize2fs`).
+- A raw image grows as a sparse file (no space taken until written).
+- A dynamic `.vdi` (VirtualBox's default) gets more blocks, which read as
+  zeros. When its bigger block map does not fit in front of the data, the
+  first data blocks move to the end of the file (that much free space is
+  needed) and the map takes their place; done in an order that leaves the
+  image whole if vslop or the host stops midway (running `-resize` again
+  finishes it; `qemu-img check` may then report "allocated blocks
+  mismatch" for a moved block counted twice, harmless as above). With
+  very few unused blocks it grows in two steps.
+- Refused: a fixed-size `.vdi`, a disk with snapshots (vslop's, or a
+  VirtualBox snapshot's image in the `Snapshots` folder next to it: the
+  snapshots would no longer match - delete them first), a snapshot's own
+  image, a disk in use, and a `.vdi` with every block allocated and no
+  room for its map (grow that one with `qemu-img resize`).
 
 ### Shared folders
 
