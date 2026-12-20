@@ -7,12 +7,13 @@
  *   -net user,dns-log[=FILE][,dns-log-max=MB]     (-nic, vm.cfg too)
  *
  * One line a query, written once its answer is known:
- *   2026-12-20 12:34:56 A example.com 93.184.216.34 resolver
- * time (the host's clock: local, or UTC with -rtc utc... as host_time()),
+ *   2026-12-20T12:34:56Z A example.com 93.184.216.34 resolver
+ * time (host_time(): the guest clock's zone, local or UTC with "Z"),
  * type (A, AAAA, ... or TYPEn), the name, the answer (the A record's
  * address, NXDOMAIN, NODATA = the name exists but not with that type,
- * FORMERR, NOTIMP, SERVFAIL, REFUSED, RCODEn, or no-reply when the
- * resolver did not answer within NDL_WAIT_NS), and the source: hosts,
+ * FORMERR, NOTIMP, SERVFAIL, REFUSED, RCODEn, no-reply when the
+ * resolver did not answer within NDL_WAIT_NS, sent-on for a query only
+ * logging passed on unread), and the source: hosts,
  * sinkhole, resolver, isolated (NXDOMAIN of restrict=isolated) or nat (a
  * query the NAT refused: malformed, another class, an odd name). Lines
  * starting with '#' are notes (the header, "N queries not logged").
