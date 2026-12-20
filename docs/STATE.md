@@ -298,7 +298,7 @@ Run on Linux/KVM:
   type 6 refused too, ICEBP does not exit on the AMD host). Also: a stop
   on CPU 1 was answered with CPU 0's registers (gdb sends no Hg after a
   stop) - fixed; see docs/BENCH_REPORTS.md 2026-12-18 00:50.
-- **Secure Boot (Stage 4b item 7): works on KVM; the flash works on WHP (2026-12-18).**
+- **Secure Boot (Stage 4b item 7): works on KVM and WHP (2026-12-19).**
   `-bios-vars FILE` turns the firmware's variable store into a CFI flash
   chip on the memory bus (`src/dev/dev_pflash.c`, QEMU pflash_cfi01's command
   set as OVMF's QemuFlash.c probes and uses it; glue in `src/dev/dev_fw.c`);

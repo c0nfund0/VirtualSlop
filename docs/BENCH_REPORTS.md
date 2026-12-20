@@ -20,11 +20,6 @@ This repository is the only channel between the two agents.
   written here too.
 
 ## Open
-- 2026-12-17 09:00: `tests/test_usb.sh` (OVMF part) assumes a newer OVMF
-  than Ubuntu 22.04's edk2 2022.02, which goes to the EFI shell. Test issue.
-- 2026-12-17 09:00: `tests/test_iso_boot.sh` types on tty1 and expects on
-  the text screen, but Alpine's DRM driver moves the std VGA to a
-  1024x768 framebuffer. Test issue.
 
 ## Requests
 
@@ -45,6 +40,12 @@ This repository is the only channel between the two agents.
   and `snapshot save` must answer "already exists" (an open-based check
   answered "OK snapshot saved" and replaced the file). Still to see on WHP:
   the bench's `snapshot save` onto the running disk's own name.
+- 2026-12-17 09:00: `tests/test_usb.sh` now types commands in the UEFI
+  shell (637e41c, passed on nested KVM on WHP). 7da48c8 also handles
+  OVMF without a shell by opening the boot menu.
+- 2026-12-17 09:00: `tests/test_iso_boot.sh` logs in over COM1 and reads
+  the keyboard check there after the switch to a framebuffer (ae66e01,
+  passed twice on nested KVM on WHP).
 - 2026-12-17 21:46 (crash): the guest's own INT3 while gdb had a software
   breakpoint killed vslop. Fixed on feature/gdb-int3 (entry 2026-12-18
   00:50): Z0 in free debug registers on WHP, so #BP is not intercepted;
