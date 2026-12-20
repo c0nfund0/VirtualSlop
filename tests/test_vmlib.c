@@ -104,6 +104,14 @@ static int stub_clone(const DcPlan *p, char *err, size_t errn)
     return ok;
 }
 static int stub_random(void *p, size_t n) { memset(p, 0xA5, n); return 1; }
+/* --linked: the snapshot "snap1" has each disk's image as SRC/Snapshots/{disk's name} */
+static int stub_linked_image(const char *src_dir, const char *snap, const char *disk, char *out, size_t n, char *err, size_t errn)
+{
+    if (strcmp(snap, "snap1")) { snprintf(err, errn, "the VM has no snapshot named \"%s\"", snap); return 0; }
+    const char *b = strrchr(disk, '/');
+    snprintf(out, n, "%s/Snapshots/%s", src_dir, b ? b + 1 : disk);
+    return 1;
+}
 static char *slurp(const char *rel)
 {
     char p[PATH_MAX * 2];
@@ -416,6 +424,29 @@ int main(void)
     rc = run(&h, out, sizeof out, "clone", "echo", "Kilo", "--keep-mac", NULL);
     CHECK(rc == 0 && clones == 2 && strstr(ccfg, "\nnet = user,host,mac=02:00:00:00:00:01\n") && strstr(ccfg, "\nnet = user,model=e1000e\n"),
           "clone --keep-mac keeps them:\n%s", ccfg);
+    clones--;
+    /* --linked: no copies of the disks it writes, each named by the
+     * snapshot's image; the plan says which snapshot and the new folder */
+    rc = run(&h, out, sizeof out, "clone", "echo", "Lima", "--linked", "snap1", NULL);
+    CHECK(rc == 1 && clones == 1, "--linked without the host's lookup refused");
+    h.linked_image = stub_linked_image;
+    rc = run(&h, out, sizeof out, "clone", "echo", "Lima", "--linked", "snap1", NULL);
+    {
+        char s0[PATH_MAX + 32], w0[PATH_MAX + 64], w1[PATH_MAX + 64], w2[PATH_MAX + 64];
+        snprintf(s0, sizeof s0, "%ssys.vbox", ed);
+        snprintf(w0, sizeof w0, "\nhda = %sSnapshots/sys.vbox\n", ed);
+        snprintf(w1, sizeof w1, "\ndisk = file=%sSnapshots/data.img\n", ed);
+        snprintf(w2, sizeof w2, "\ndisk = bus=ide,file=%sSnapshots/data.img\n", ed);
+        CHECK(rc == 0 && clones == 2 && cplan.linked && !strcmp(cplan.linked, "snap1") && cplan.dst_name && !strcmp(cplan.dst_name, "Lima") &&
+              cplan.njob == 6 && cjob[0].kind == DC_LINK && !strcmp(cjobs[0][0], s0) && cjob[1].kind == DC_LINK && cjob[2].kind == DC_LINK &&
+              cjob[3].kind == DC_FILE && strstr(out, "(linked to snapshot \"snap1\")"),
+              "clone --linked's plan: %d jobs, %s; %s", cplan.njob, cjobs[0][0], out);
+        CHECK(strstr(ccfg, w0) && strstr(ccfg, w1) && strstr(ccfg, w2) && strstr(ccfg, "mac=52:54:00:a5:a5:a5"), "clone --linked's vm.cfg:\n%s", ccfg);
+    }
+    rc = run(&h, out, sizeof out, "clone", "echo", "Mike", "--linked", "nope", NULL);
+    CHECK(rc == 1 && clones == 2, "--linked to no such snapshot refused");
+    rc = run(&h, out, sizeof out, "clone", "echo", "Mike", "--linked", NULL);
+    CHECK(rc == 1 && clones == 2, "--linked without SNAPSHOT: usage");
     clones--;
     rc = run(&h, out, sizeof out, "clone", "echo", "Fox/trot", NULL);
     CHECK(rc == 1 && clones == 1, "clone to a bad name refused");

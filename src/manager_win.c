@@ -4031,6 +4031,48 @@ static int selftest(const wchar_t *libarg)
                     g_run[fs].dir[0] = 0;
                 }
             }
+            /* a linked clone: the tick box offered (the VM has snapshots),
+             * vslop.exe clone --linked with the snapshot chosen */
+            k = find_vm("Snap VM");
+            memset(&g_vc, 0, sizeof g_vc);
+            static VmItem copy2;
+            if (k >= 0) copy2 = g_vms[k];
+            g_vc.it = &copy2;
+            HWND ld = k >= 0 ? CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_CLONE), mw, vo_clone_proc, 0) : NULL;
+            ST(ld && IsWindowEnabled(GetDlgItem(ld, IDC_CL_LINKED)) && !IsWindowEnabled(GetDlgItem(ld, IDC_CL_SNAP)) &&
+               SendDlgItemMessageW(ld, IDC_CL_SNAP, CB_GETCOUNT, 0, 0) > 0, "clone dialog: Linked clone offered for a VM with snapshots");
+            if (ld) {
+                set_text8(ld, IDC_CL_NAME, "Snap VM link");
+                CheckDlgButton(ld, IDC_CL_LINKED, BST_CHECKED);
+                SendMessageW(ld, WM_COMMAND, MAKEWPARAM(IDC_CL_LINKED, BN_CLICKED), 0);
+                ST(IsWindowEnabled(GetDlgItem(ld, IDC_CL_SNAP)), "the snapshot list enabled by the tick");
+                join_w(p, lib, L"dialog-clone-linked.bmp"); ST(save_bmp(ld, p), "linked clone dialog picture");
+                SendMessageW(ld, WM_COMMAND, IDOK, 0);
+                DWORD t0 = GetTickCount();
+                while (!g_vc.done && GetTickCount() - t0 < 60000) pump(100, NULL);
+                ST(g_vc.done && g_vc.code == 0 && wcsstr(g_vo_cmd, L"\"Snap VM link\" --linked ") && g_vc.snap[0],
+                   "linked clone through vslop.exe: %ls -> %ld %s", g_vo_cmd, g_vc.code, g_vc.msg);
+                if (IsWindow(ld)) DestroyWindow(ld);
+                list_refresh(NULL);
+                int c2 = find_vm("Snap VM link");
+                ST(c2 >= 0, "the linked clone is listed");
+                if (c2 >= 0) {   /* removed again: its record in Snap VM goes stale */
+                    wchar_t sd[WPATH], pat[WPATH], f2[WPATH];
+                    join_w(sd, g_vms[c2].dir, L"Snapshots");
+                    join_w(pat, sd, L"*.vdi");
+                    WIN32_FIND_DATAW fd;
+                    HANDLE fh = FindFirstFileW(pat, &fd);
+                    if (fh != INVALID_HANDLE_VALUE) {
+                        do { join_w(f2, sd, fd.cFileName); DeleteFileW(f2); } while (FindNextFileW(fh, &fd));
+                        FindClose(fh);
+                    }
+                    RemoveDirectoryW(sd);
+                    join_w(f2, g_vms[c2].dir, L"snapshots.cfg"); DeleteFileW(f2);
+                    join_w(f2, g_vms[c2].dir, L"vm.cfg"); DeleteFileW(f2);
+                    ST(RemoveDirectoryW(g_vms[c2].dir), "the linked clone's folder removed");
+                    list_refresh(NULL);
+                }
+            }
         } else if (!g_sn_vslop[0]) say("note: no --snap-vslop: clone, size and save state are not run");
     }
     /* 12b. the Captures window: a VM's capture folder with two pictures,

@@ -26,6 +26,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
   VDI stays VDI with a new UUID), a new TPM, SMBIOS UUID and MAC
   addresses (`--keep-mac` keeps the MACs), UEFI variables copied, made in a temporary folder renamed at the end, the
   space checked first.
+- `vslop clone NAME NEWNAME --linked SNAPSHOT`, and the manager's Clone...
+  "Linked clone" tick box: a clone that copies no disk; its disks are
+  differencing images on that snapshot of the source, which the source
+  then keeps (delete and restore of it refused, naming the clone) for as
+  long as the clone exists.
 - `mac=XX:XX:XX:XX:XX:XX` on `-net`, `-nic` and a VM file's `net` line:
   the card's MAC address.
 - Save state: `vslop stop NAME --save` and the control port's

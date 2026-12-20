@@ -391,5 +391,52 @@ wait $FL
 grep -q "in use" log || fail "resize: a disk in use"
 rm -rf $R
 
+# ---------------------------------------------------------------- 8
+# linked clones (0.4): the source's linked-clones.cfg (untrusted) keeps the
+# snapshots a clone builds on; a stale record (no vm.cfg) is ignored; a
+# damaged file refuses every delete and restore; the clone's own "linked"
+# snapshot is never deleted
+L=lib; rm -rf $L; mkdir -p $L
+mkvm $L/src raw
+q $T snap $L/src take one; q $T snap $L/src take two; q $T snap $L/src take three
+mkdir -p "$L/Cl Link"; : >"$L/Cl Link/vm.cfg"
+printf '# a comment\nclone = 2,Cl Link\n' >$L/src/linked-clones.cfg
+: >log; qn $T snap $L/src delete two
+grep -q 'the linked clone "Cl Link" is built on snapshot "two"; deleting "two"' log || fail "linked: delete of the clone's snapshot"
+: >log; qn $T snap $L/src restore two
+grep -q 'restoring "two" is refused' log || fail "linked: restore of the clone's snapshot"
+: >log; qn $T snap $L/src delete one                # two's images build on one's
+grep -q 'whose disks build on this one' log || fail "linked: delete of an ancestor"
+q $T snap $L/src delete three; q $T snap $L/src restore one
+rm "$L/Cl Link/vm.cfg"                                # the clone deleted: the record is stale
+q $T snap $L/src restore two; q $T snap $L/src delete two
+for bad in 'clone = 1,../x' 'clone = 1,a/b' 'clone = 1,.hid' 'clone = 0,x' 'clone = 1,' 'clone=1,x' 'clone = 99999999,x' 'other = 1'; do
+    printf '%s\n' "$bad" >$L/src/linked-clones.cfg
+    : >log; qn $T snap $L/src delete one
+    grep -q 'linked-clones.cfg line 1: not "clone = ID,NAME"' log || { cat log; fail "linked: bad record '$bad'"; }
+done
+i=0; : >$L/src/linked-clones.cfg; while [ $i -lt 65 ]; do echo "clone = 1,c$i" >>$L/src/linked-clones.cfg; i=$((i+1)); done
+: >log; qn $T snap $L/src delete one
+grep -q "more than 64 linked clones" log || fail "linked: too many records"
+head -c 70000 /dev/zero | tr '\0' '#' >$L/src/linked-clones.cfg
+: >log; qn $T snap $L/src delete one
+grep -q "larger than 64 KB" log || fail "linked: a large record file"
+printf 'clone = 9,x\n\0clone = 1,Cl Link\n' >$L/src/linked-clones.cfg   # a NUL could hide a record
+: >log; qn $T snap $L/src delete one
+grep -q "is not a text file" log || fail "linked: a record file with a NUL"
+rm $L/src/linked-clones.cfg
+q $T snap $L/src delete one
+# a clone's own snapshot marked linked: the tree round-trips it, delete refuses it
+mkvm $L/c raw
+q $T snap $L/c take base
+sed -i 's/^images = /linked = 1\nimages = /' $L/c/snapshots.cfg
+q $T tree $L/c/snapshots.cfg
+: >log; qn $T snap $L/c delete base
+grep -q "is this linked clone's base" log || fail "linked: the clone's base deleted"
+sed 's/^linked = 1/linked = 2/' $L/c/snapshots.cfg >$L/bad.cfg
+: >log; qn $T tree $L/bad.cfg; grep -q "linked: 1, once" log || fail "linked: a bad linked value"
+rm -rf $L
+lnk="linked clones (records keep the snapshot and its ancestors from delete and restore, stale ones ignored, 12 bad files refused, the clone's base kept)"
+
 cd ..; rm -rf disk-snap-test
-echo "PASS: disk snapshots: resize (raw; VDI in place, blocks moved, two steps to 16T, $rcrash crash points each checked by qemu-img, finished, compacted clean; fixed, full, snapshots, busy refused), live snapshots (take, restore, refusals, $lcrash crash points), live push and switch on a running disk ($live), raw and VDI bases (take, restore, -keep, delete with merges; qemu-img checks the merged VDI), $crashes crash points each repaired, frozen bases kept unwritten, changed/missing images and a running VM refused, damaged snapshots.cfg refused, a VM folder that names files outside it refused (AUD-02/03), a disk outside named by vm.cfg works"
+echo "PASS: disk snapshots: $lnk, resize (raw; VDI in place, blocks moved, two steps to 16T, $rcrash crash points each checked by qemu-img, finished, compacted clean; fixed, full, snapshots, busy refused), live snapshots (take, restore, refusals, $lcrash crash points), live push and switch on a running disk ($live), raw and VDI bases (take, restore, -keep, delete with merges; qemu-img checks the merged VDI), $crashes crash points each repaired, frozen bases kept unwritten, changed/missing images and a running VM refused, damaged snapshots.cfg refused, a VM folder that names files outside it refused (AUD-02/03), a disk outside named by vm.cfg works"

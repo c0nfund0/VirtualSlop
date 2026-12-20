@@ -86,8 +86,8 @@ USB stick and a USB serial adapter work in a Windows and a Linux guest.
     line, as `VBoxManage modifyvm` and `Set-VM` do, through the same
     checks as the Settings pages.
     Written 2026-12-20 (feature/0.4-vmops), not yet run on Windows.
-  - **Clone** a VM (full copy; linked to a snapshot once live snapshots
-    are in), in the manager and as `vslop clone`.
+  - **Clone** a VM (full copy, or linked to a snapshot), in the manager
+    and as `vslop clone`.
   - **Save state**: close a VM and continue exactly where it stopped
     later (built on the live snapshots of 0.3), a button and
     `vslop stop --save`.

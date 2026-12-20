@@ -233,6 +233,8 @@
 #define IDC_CL_NAME     1970
 #define IDC_CL_PROGRESS 1971
 #define IDC_CL_STATUS   1972
+#define IDC_CL_LINKED   1976
+#define IDC_CL_SNAP     1977
 #define IDC_DISK_SIZE   1973
 #define IDC_DS_GB       1974
 #define IDC_DS_NOW      1975

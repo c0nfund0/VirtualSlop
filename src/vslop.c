@@ -3739,6 +3739,7 @@ int main(int argc, char **argv)
         core.save_file = win_save_file;
         core.clone = dcopy_clone;
         core.random = win_random;
+        core.linked_image = dcopy_linked_image;
         return vlw_main(argc, argv, &core);
     }
     if (argc > 1 && !strcmp(argv[1], "-check-args")) return opts_check(argc - 1, argv + 1, &win_plat);   /* vslop-manager's import */

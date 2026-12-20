@@ -79,6 +79,7 @@ typedef struct {
     int id, parent;        /* parent: a snapshot id, 0 = none (the first) */
     char *name, *time, *note, *state;   /* note: lines joined with \n; state: step 2's, kept */
     int img[DSNAP_MAX_DISKS];           /* per disk: the image frozen when it was taken */
+    int linked;            /* 0.4: a linked clone's base: its images are another VM's (never deleted, never merged into) */
 } DsSnap;
 
 typedef struct {
@@ -127,6 +128,26 @@ typedef struct {
 } DsnapHost;
 extern const DsnapHost *dsnap_host;
 extern const DsnapHost host_dsnap;      /* the platform's (src/host/host_posix.c, host_win.c) */
+
+/* Linked clones (0.4, `vslop clone NAME NEW --linked SNAPSHOT`): the
+ * clone's disks are differencing images on this VM's snapshot images, so
+ * those must never change while the clone exists. The source folder's
+ * DSNAP_LINKS lists each clone ("clone = SNAPSHOT_ID,FOLDER_NAME"; the
+ * clone's folder is FOLDER_NAME next to this one, a bare name); a record
+ * whose folder has no vm.cfg any more is stale and ignored. The file is
+ * untrusted (a VM folder may come from anywhere): at most DSNAP_LINKS_MAX
+ * records, the size bounded, a name that is not a bare folder name refused,
+ * and a file that does not read refuses every delete and restore (fail
+ * closed). dsnap_links(): the records (all, or only the live ones); n, or
+ * -1 with err. dsnap_link_add(): one more, stale ones dropped. */
+#define DSNAP_LINKS      "linked-clones.cfg"
+#define DSNAP_LINKS_MAX  64
+#define DSNAP_LINKS_FILE (64u << 10)
+typedef struct { int snap; char name[204]; } DsLink;
+int dsnap_links(const char *folder, DsLink *out, int max, int all, char *err, size_t errn);
+int dsnap_link_add(const char *folder, int snap, const char *name, char *err, size_t errn);
+char *dsnap_link_dir(const char *folder, const char *name);
+int dsnap_link_name_ok(const char *name, size_t n);          /* a bare folder name, as a record holds */   /* the folder NAME next to folder (malloc'ed) */
 
 /* Confinement (AUD-02, AUD-03; see the top). dsnap_path_inside(): path, as
  * a list or a .vbox file writes it, names a file inside folder ("" = the

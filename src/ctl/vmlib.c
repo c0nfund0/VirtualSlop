@@ -903,6 +903,22 @@ static int vl_clone_job(VlClone *k, const char *dir, char *val, size_t valn, int
     k->n++;
     return 1;
 }
+/* --linked: the disk vm.cfg names as *val stays the source's; *val becomes
+ * the absolute path of the image snapshot c->linked froze for it, on
+ * which the clone's differencing image goes (dcopy_clone()) */
+static int vl_link_job(const VlCtx *c, VlClone *k, const char *dir, char *val, size_t valn, char *why, size_t whyn)
+{
+    if (k->n >= DC_JOBS_MAX) { snprintf(why, whyn, "more than %d disks", DC_JOBS_MAX); return 0; }
+    if (!mgr_join(dir, val, k->src[k->n], MGR_PATH)) { snprintf(why, whyn, "a path too long"); return 0; }
+    if (!c->h->linked_image(dir, c->linked, k->src[k->n], k->dst[k->n], MGR_PATH, why, whyn)) return 0;
+    if (strlen(k->dst[k->n]) >= valn) { snprintf(why, whyn, "a path too long"); return 0; }
+    k->job[k->n].src = k->src[k->n];
+    k->job[k->n].dst = k->dst[k->n];
+    k->job[k->n].kind = DC_LINK;
+    snprintf(val, valn, "%s", k->dst[k->n]);
+    k->n++;
+    return 1;
+}
 static int vl_abs(const char *dir, char *val, size_t valn)
 {
     char t[MGR_PATH];
@@ -946,9 +962,27 @@ static int vl_clone(VlCtx *c, VlVm *v, const char *newname)
     nv = v->vm;
     const char *dir = v->dir;
     int ok = mgr_copy(nv.name, sizeof nv.name, newname);
+    if (c->linked && !h->linked_image) { fprintf(stderr, "vslop clone: --linked is not built in\n"); return 1; }
+    if (c->linked) {   /* the disks it writes: differencing images on the snapshot's (dcopy_clone()) */
+        why[0] = 0;
+        if (ok && nv.hda[0]) ok = vl_link_job(c, &k, dir, nv.hda, sizeof nv.hda, why, sizeof why);
+        for (int i = 0; ok && i < nv.ndisk; i++) {
+            MgrDisk *d = &nv.disk[i];
+            if (d->cdrom || d->ro) ok = vl_abs(dir, d->file, sizeof d->file);
+            else ok = vl_link_job(c, &k, dir, d->file, sizeof d->file, why, sizeof why);
+        }
+        if (!ok) {
+            fprintf(stderr, "vslop clone --linked \"");
+            vl_say(stderr, c->linked);
+            fprintf(stderr, "\": ");
+            vl_say(stderr, why[0] ? why : "out of memory");
+            fprintf(stderr, "\n");
+            return 1;
+        }
+    }
     /* the disks it writes: copied; CDs and read-only disks: the same files */
-    if (ok && nv.hda[0]) ok = vl_clone_job(&k, dir, nv.hda, sizeof nv.hda, DC_DISK, vl_ends(nv.hda, ".vbox") ? ".vdi" : NULL);
-    for (int i = 0; ok && i < nv.ndisk; i++) {
+    if (ok && nv.hda[0] && !c->linked) ok = vl_clone_job(&k, dir, nv.hda, sizeof nv.hda, DC_DISK, vl_ends(nv.hda, ".vbox") ? ".vdi" : NULL);
+    for (int i = 0; ok && i < nv.ndisk && !c->linked; i++) {
         MgrDisk *d = &nv.disk[i];
         if (d->cdrom || d->ro) ok = vl_abs(dir, d->file, sizeof d->file);
         else ok = vl_clone_job(&k, dir, d->file, sizeof d->file, DC_DISK, vl_ends(d->file, ".vbox") ? ".vdi" : NULL);
@@ -1009,6 +1043,8 @@ static int vl_clone(VlCtx *c, VlVm *v, const char *newname)
     plan.src_dir = v->dir; plan.tmp_dir = tmp; plan.dst_dir = dst;
     plan.job = k.job; plan.njob = k.n;
     plan.cfg = out; plan.ncfg = len;
+    plan.linked = c->linked;
+    plan.dst_name = newname;
     if (!h->clone(&plan, why, sizeof why)) {
         fprintf(stderr, "vslop clone: ");
         vl_say(stderr, why);
@@ -1021,6 +1057,11 @@ static int vl_clone(VlCtx *c, VlVm *v, const char *newname)
     vl_say(stdout, newname);
     printf("\" in ");
     vl_say(stdout, dst);
+    if (c->linked) {
+        printf(" (linked to snapshot \"");
+        vl_say(stdout, c->linked);
+        printf("\")");
+    }
     printf("\n");
     return 0;
 }
@@ -1046,7 +1087,8 @@ static void vl_help(FILE *f, const VmlibHost *h)
         "                               every key with its value\n"
         "  vslop clone NAME NEWNAME     a copy of a powered-off VM: its disks as they are now (no\n"
         "                               snapshots), a new TPM, SMBIOS UUID and MAC addresses\n"
-        "                               (--keep-mac: the same MACs)\n"
+        "                               (--keep-mac: the same MACs); --linked SNAPSHOT: no copies,\n"
+        "                               its disks build on that snapshot of NAME, which then keeps it\n"
         "NAME is the VM's name (any case) or its folder. The library: --library DIR, else\n"
         "VSLOP_LIBRARY, else vslop-manager's Preferences, else %s.\n"
         "VM options start with a dash: run vslop alone for them.\n",
@@ -1124,7 +1166,7 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
         return 0;
     }
     int clone = !strcmp(cmd, "clone");
-    if (clone && c.npos != 2) { fprintf(stderr, "usage: vslop clone NAME NEWNAME (vslop help)\n"); return 1; }
+    if (clone && c.npos != 2) { fprintf(stderr, "usage: vslop clone NAME NEWNAME [--keep-mac] [--linked SNAPSHOT] (vslop help)\n"); return 1; }
     if (c.npos != 1 && !clone) {
         if (snap && !c.npos) { fprintf(stderr, "usage: vslop snapshot NAME list|take|restore|delete|repair ...\n"); return 1; }
         fprintf(stderr, "usage: vslop %s NAME (vslop help)\n", cmd);

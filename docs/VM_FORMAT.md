@@ -168,6 +168,19 @@ in full and refuses a damaged one).
   start (a start cut off between those steps) is resumed from. The rest
   of the format is unchanged; a vslop older than 0.4 sees `Saved state` as
   an ordinary snapshot.
+- `linked = 1` in a snapshot (0.4): a linked clone's base (`vslop clone
+  --linked`). Its images are another VM's (the `disk` lines and their
+  images name them by full path); vslop never deletes that snapshot nor
+  merges into its images. A vslop older than 0.4 refuses the file.
+- `linked-clones.cfg` (0.4), in the source VM's folder: one line
+  `clone = SNAPSHOT_ID,FOLDER` per linked clone, FOLDER the clone's
+  folder name next to this VM's folder (no path, not starting with a
+  dot); `#` lines are comments. While FOLDER has a vm.cfg, that snapshot
+  is kept (no delete, no restore) and so is every snapshot its images
+  build on; a line whose folder has no vm.cfg is ignored and dropped at
+  the next linked clone. Read as untrusted: at most 64 lines of records
+  and 64 KB; a file that does not read refuses every snapshot delete and
+  restore of the VM until it is fixed or removed.
 - Limits: 9 disks, 200 snapshots, 2048 images, a chain at most 60 images
   deep, names 100 bytes, a note 2000 bytes. Checked: every reference
   exists, no loops, a raw image only at the bottom, unique UUIDs and

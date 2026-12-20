@@ -732,12 +732,14 @@ static int ds_take(DsVm *vm, const char *name, const char *note)
 }
 
 /* ------------------------------------------------------------ restore */
+static int ds_links_guard(DsVm *vm, const DsSnap *s, int restore);
 static int ds_restore(DsVm *vm, const char *name)
 {
     if (!vm->have) return ds_fail("snapshot: the VM has no snapshots");
     DsTree *t = &vm->t;
     DsSnap *s = dsnap_find(t, name);
     if (!s) return ds_fail("snapshot: no snapshot named \"%s\" (vslop -snapshot VM list shows them)", name);
+    if (!ds_links_guard(vm, s, 1)) return 0;
     const DsLiveOps *lv = vm->live;
     char err[400];
     if (lv) {   /* the state file read and checked whole before anything changes */
@@ -797,10 +799,67 @@ static int ds_restore(DsVm *vm, const char *name)
     return 1;
 }
 
+/* ------------------------------------------------------------ linked clones */
+/* disk_snap.h (here, not in disk_snap.c: the readers of snapshots.cfg link no file writer) */
+int dsnap_link_add(const char *folder, int snap, const char *name, char *err, size_t errn)
+{
+    static DsLink L[DSNAP_LINKS_MAX];
+    if (!dsnap_link_name_ok(name, strlen(name))) { snprintf(err, errn, "\"%s\" is not a folder name", name); return 0; }
+    int n = dsnap_links(folder, L, DSNAP_LINKS_MAX, 0, err, errn);   /* the live ones: stale records go */
+    if (n < 0) return 0;
+    if (n >= DSNAP_LINKS_MAX) { snprintf(err, errn, "%s: more than %d linked clones", DSNAP_LINKS, DSNAP_LINKS_MAX); return 0; }
+    L[n].snap = snap;
+    snprintf(L[n].name, sizeof L[n].name, "%s", name);
+    n++;
+    size_t cap = 200 + (size_t)n * (sizeof L[0].name + 24), o = 0;
+    char *b = (char *)malloc(cap);
+    if (!b) { snprintf(err, errn, "out of memory"); return 0; }
+    o += (size_t)snprintf(b + o, cap - o, "# vslop: the linked clones of this VM (vslop clone --linked); their snapshots are kept\n");
+    for (int i = 0; i < n; i++) o += (size_t)snprintf(b + o, cap - o, "clone = %d,%s\n", L[i].snap, L[i].name);
+    char *p = dsnap_resolve(folder, DSNAP_LINKS);
+    int ok = p && o < cap && host_save_file(p, b, o);
+    if (!ok) snprintf(err, errn, "cannot write %s in %s", DSNAP_LINKS, folder);
+    free(p); free(b);
+    return ok;
+}
+
+/* 1 = s may be deleted (restore 0) or restored (restore 1): no live
+ * linked clone (dsnap_links()) is built on it, or, for a delete, on an
+ * image it would change or drop (its own, or an ancestor of the clone's) */
+static int ds_links_guard(DsVm *vm, const DsSnap *s, int restore)
+{
+    static DsLink L[DSNAP_LINKS_MAX];
+    char err[300];
+    int n = dsnap_links(vm->folder, L, DSNAP_LINKS_MAX, 0, err, sizeof err);
+    if (n < 0) return ds_fail("snapshot: %s; while it cannot be read, vslop changes no snapshot a linked clone may need", err);
+    const DsTree *t = &vm->t;
+    for (int k = 0; k < n; k++) {
+        const DsSnap *S = dsnap_snap(t, L[k].snap);
+        if (!S) continue;
+        int hit = S == s;
+        for (int d = 0; d < t->ndisk && !hit && !restore; d++) {
+            int hops = 0;
+            for (const DsImage *a = dsnap_image(t, S->img[d]); a && !hit && hops++ <= DSNAP_MAX_DEPTH; a = dsnap_image(t, a->parent))
+                hit = a->id == s->img[d];
+        }
+        if (hit) {
+            ds_fail("snapshot: the linked clone \"%s\" is built on snapshot \"%s\"%s; %s \"%s\" is refused while it exists.\n"
+                    "  Delete that VM first (or clone it again as a full copy)", L[k].name, S->name, S == s ? "" : " (whose disks build on this one)",
+                    restore ? "restoring" : "deleting", s->name);
+            return 0;
+        }
+    }
+    return 1;
+}
+
 /* ------------------------------------------------------------ delete */
 static int ds_delete_run(DsVm *vm, DsSnap *s, int resume)
 {
     DsTree *t = &vm->t;
+    if (!resume && s->linked)
+        return ds_fail("snapshot: \"%s\" is this linked clone's base: its images belong to the VM it was cloned from and are\n"
+                       "  never changed; it cannot be deleted (vslop clone makes a full copy without it)", s->name);
+    if (!resume && !ds_links_guard(vm, s, 0)) return 0;
     int sid = s->id, child[DSNAP_MAX_DISKS], img[DSNAP_MAX_DISKS], nch = -1;
     char pend[32];
     for (int d = 0; d < t->ndisk; d++) {

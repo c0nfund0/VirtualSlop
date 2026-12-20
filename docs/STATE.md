@@ -137,6 +137,23 @@ Run on Linux/KVM:
   removed, the clone boots bootdemo; refused while running; Wine:
   vslop.exe clone, a share path made absolute). Not tested: the space
   refusal (no small drive here), large disks. **Never run on Windows.**
+  **Linked clones** (`--linked SNAPSHOT`): `vl_link_job()` in vmlib.c
+  (the source snapshot's image per disk through the host hook
+  `linked_image` = `dcopy_linked_image()`), `dc_link_build()` in
+  disk_copy.c (a differencing VDI per disk on that image, the clone's
+  snapshots.cfg with one snapshot marked `linked = 1`, the source's
+  record added through `dsnap_link_add()` before the rename);
+  `linked-clones.cfg` read by `dsnap_links()` (disk_snap.c, untrusted:
+  bounded, bare folder names only, fail closed), checked by
+  `ds_links_guard()` in disk_snap_ops.c on delete and restore. Tests:
+  `tests/test_disk_snap.sh` section 8 (delete/restore refused for the
+  snapshot and its ancestors, stale record ignored, 11 hostile files
+  refused, the clone's own base never deleted), `tests/test_vmlib.sh`
+  (unit: the plan; KVM: a clone linked to a snapshot of a raw disk +
+  VDI, nothing copied, the source refuses delete/restore, the clone
+  boots and takes a live snapshot, a stale record ignored), manager
+  `--selftest` under Wine (the tick box, vslop.exe clone --linked).
+  **Never run on Windows.**
 - **Manager and VM window for the 0.4 operations (2026-12-20, branch
   feature/0.4-vmops).** `src/manager_vmops_win.h`: the VM list's
   right-click menu, Save state (`vslop stop DIR --save` in a worker

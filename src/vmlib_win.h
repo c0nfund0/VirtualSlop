@@ -441,6 +441,7 @@ static int vlw_main(int argc, char **argv, const VmlibHost *core)
     h.save_file = core->save_file;
     h.clone = core->clone;
     h.random = core->random;
+    h.linked_image = core->linked_image;
     return vmlib_main(argc, argv, &h);
 }
 #endif /* VSLOP_VMLIB_WIN_H */

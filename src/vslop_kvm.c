@@ -2111,6 +2111,7 @@ int main(int argc, char **argv)
         vh.save_file = kvm_save_file;
         vh.clone = dcopy_clone;
         vh.random = kvm_random;
+        vh.linked_image = dcopy_linked_image;
         return vmlib_main(argc, argv, &vh);
     }
 #ifdef HAVE_SDL2

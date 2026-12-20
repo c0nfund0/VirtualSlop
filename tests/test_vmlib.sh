@@ -152,7 +152,33 @@ if [ -c /dev/kvm ] && [ -w /dev/kvm ] && [ -x build/vslop ]; then
         $V stop "Cl Copy" --force >/dev/null 2>&1 || true
         trap - EXIT
         grep -q "vslop test OK" "$D/console.log" || { cat "$D/console.log"; fail "the clone did not boot"; }
-        CLMSG=", clone (raw + VDI under a snapshot: cmp, qemu-img check/compare; the clone boots; refused while running)"
+        # --linked: differencing images on the source's snapshot (its
+        # images in Snapshots/, the chain through the source's list), the
+        # snapshot kept while the clone exists, the clone boots
+        $V snapshot "cl src" take two >$B/clone.txt 2>&1 || { cat $B/clone.txt; fail "second snapshot before the linked clone"; }
+        $V clone "cl src" "Cl Link" --linked nope >$B/clone.txt 2>&1 && fail "--linked to no such snapshot was taken"
+        grep -q 'no snapshot named "nope"' $B/clone.txt && [ ! -e "$L/Cl Link" ] || { cat $B/clone.txt; fail "--linked nope's refusal"; }
+        $V clone "cl src" "Cl Link" --linked two >$B/clone.txt 2>&1 || { cat $B/clone.txt; fail "clone --linked"; }
+        E="$L/Cl Link"
+        grep -q '(linked to snapshot "two")' $B/clone.txt && grep -q "^linked = 1" "$E/snapshots.cfg" && grep -qx "clone = 2,Cl Link" "$C/linked-clones.cfg" ||
+            { cat $B/clone.txt "$E/snapshots.cfg" "$C/linked-clones.cfg"; fail "clone --linked's files"; }
+        grep -q "^hda = $C/Snapshots/{.*}.vdi$" "$E/vm.cfg" && [ "$(ls "$E/Snapshots" | wc -l)" = 2 ] && [ ! -e "$E/r.img" ] || { cat "$E/vm.cfg"; ls -la "$E"; fail "clone --linked copied or named the wrong disks"; }
+        $V snapshot "cl src" delete two >$B/clone.txt 2>&1 && fail "the source deleted the linked clone's snapshot"
+        grep -q 'the linked clone "Cl Link" is built on snapshot "two"' $B/clone.txt || { cat $B/clone.txt; fail "the source's refusal"; }
+        $V snapshot "cl src" restore two >$B/clone.txt 2>&1 && fail "the source restored the linked clone's snapshot"
+        $V snapshot "cl link" delete two >$B/clone.txt 2>&1 && fail "the linked clone deleted its base"
+        grep -q "linked clone's base" $B/clone.txt || { cat $B/clone.txt; fail "the clone's refusal"; }
+        $V start "Cl Link" --headless >$B/clone.txt 2>&1 || { cat $B/clone.txt; fail "start the linked clone"; }
+        trap '$V stop "Cl Link" --force --timeout 5 >/dev/null 2>&1 || true' EXIT
+        for i in $(seq 50); do grep -q "vslop test OK" "$E/console.log" 2>/dev/null && break; sleep 0.2; done
+        $V snapshot "cl link" take mine >$B/clone.txt 2>&1 || { cat $B/clone.txt; fail "a live snapshot of the linked clone"; }
+        $V stop "Cl Link" --force >/dev/null 2>&1 || true
+        trap - EXIT
+        grep -q "vslop test OK" "$E/console.log" || { cat "$E/console.log"; fail "the linked clone did not boot"; }
+        $V snapshot "cl link" delete mine >$B/clone.txt 2>&1 || { cat $B/clone.txt; fail "the linked clone's own snapshot"; }
+        rm -rf "$E"                                    # the clone gone: its record is stale
+        $V snapshot "cl src" delete two >$B/clone.txt 2>&1 || { cat $B/clone.txt; fail "a stale record still kept the snapshot"; }
+        CLMSG=", clone (raw + VDI under a snapshot: cmp, qemu-img check/compare; the clone boots; refused while running), clone --linked (no copies, the source's snapshot kept from delete/restore, the clone's base kept, boots, takes a live snapshot; stale record ignored)"
     fi
     unset VSLOP_LIBRARY
     msg="$msg; KVM: set (vslop's checks, round trip, refused while running), start, list, live snapshot take/restore -keep (delete refused while running), stop (power button), stop --force on bootdemo$SSMSG$USBMSG$CLMSG"

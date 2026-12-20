@@ -32,7 +32,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { DC_DISK, DC_FILE };
+enum { DC_DISK, DC_FILE, DC_LINK };
 #define DC_FILE_MAX    (64u << 20)
 #define DC_SPARE_BYTES (256ull << 20)
 #define DC_JOBS_MAX    16
@@ -40,7 +40,7 @@ enum { DC_DISK, DC_FILE };
 typedef struct {
     const char *src;   /* an absolute path, as vm.cfg names it */
     const char *dst;   /* a file name in the new folder (no folder part) */
-    int kind;          /* DC_DISK, DC_FILE */
+    int kind;          /* DC_DISK, DC_FILE, DC_LINK (src: the source snapshot's image, from dcopy_linked_image()) */
 } DcJob;
 
 typedef struct {
@@ -52,9 +52,21 @@ typedef struct {
     const char *cfg;       /* the new vm.cfg */
     size_t ncfg;
     int quiet;             /* no progress lines */
+    const char *linked;    /* --linked SNAPSHOT: its name (DC_LINK jobs); NULL for a full copy */
+    const char *dst_name;  /* the new folder's name (the source's record of its linked clones) */
 } DcPlan;
 
 /* 1 = the new folder is there, whole; 0 = nothing was made, err says why. */
 int dcopy_clone(const DcPlan *p, char *err, size_t errn);
+
+/* Linked clone (0.4): the clone's disks are new differencing images in
+ * its Snapshots folder on the source snapshot's images, which the clone's
+ * vm.cfg names by absolute path; its snapshots.cfg has one snapshot, the
+ * source's (marked "linked": never deleted or merged into), and the
+ * source's DSNAP_LINKS records the clone (disk_snap.h), so the source
+ * keeps those images. dcopy_linked_image(): the absolute path of the
+ * image snapshot snap of the VM in src_dir froze for the disk vm.cfg
+ * names as disk (absolute); 1 = out has it, else err says why. */
+int dcopy_linked_image(const char *src_dir, const char *snap, const char *disk, char *out, size_t n, char *err, size_t errn);
 
 #endif /* VSLOP_DISK_DISK_COPY_H */

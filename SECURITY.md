@@ -1494,6 +1494,24 @@ sandbox needed: no guest, no peer). New inputs and their attackers:
   header or map. Small files (fda, bios-vars, manager.cfg) are read only
   up to 64 MB. The temporary folder's leftover is emptied of plain files
   only. A failure removes what was written; the source is only read.
+- **Linked clones** (`vslop clone --linked SNAPSHOT`):
+  `linked-clones.cfg` in a VM folder is an untrusted file (a VM folder
+  may come from anywhere): read only up to 64 KB and 64 records, each
+  `clone = ID,NAME` with NAME a bare folder name (no separator, no `:`,
+  not starting with a dot, no control characters), resolved only as the
+  folder next to this VM's and only tested for a vm.cfg there - nothing
+  in it is opened, written or deleted. A file that does not read refuses
+  every snapshot delete and restore of the VM (fail closed: a clone's
+  base is never merged away because its record was damaged). The worst a
+  hostile file can do is keep the owner from deleting a snapshot, which
+  removing the file undoes. The clone's own snapshots.cfg names images
+  outside its folder only as its vm.cfg's disks (AUD-02's rule: the base
+  image is a vm.cfg disk; the differencing images are its own
+  `Snapshots/{UUID}.vdi`), and the snapshot marked `linked = 1` is never
+  deleted or merged into, so a clone never writes the source's files.
+  The record is written through host_save_file() before the clone's
+  folder appears: an interrupted clone leaves a stale record (ignored),
+  never a clone without one.
 - **vslop-manager's VM operations** (right-click menu, Clone...,
   Size...): each runs vslop.exe with arguments the user typed (a name,
   a size), so the checks are vslop's; its output is only shown, and a

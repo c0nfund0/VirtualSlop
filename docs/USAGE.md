@@ -403,7 +403,7 @@ back, and then replaces the old file atomically. A running VM is refused
 manager's own per-VM extras (debug flags, extra options: manager.cfg) are
 not vm.cfg keys and stay in its Settings.
 
-**`vslop clone NAME NEWNAME [--keep-mac]`** makes a new VM in the library from a
+**`vslop clone NAME NEWNAME [--keep-mac] [--linked SNAPSHOT]`** makes a new VM in the library from a
 powered-off one (a running VM is refused: its disks change while it
 runs). What the clone gets:
 - each disk the VM writes (`hda`, `disk` lines that are not CDs or `ro`)
@@ -431,6 +431,25 @@ that is renamed to `NEWNAME` at the end: an interrupted clone leaves no
 half VM (the next clone to that name removes the leftover). Before
 anything is written, the drive must have room for what the disks hold
 plus 256 MB. Progress: `copying FILE: N%` lines; Ctrl-C cancels.
+
+**A linked clone** (`--linked SNAPSHOT`, 0.4; in the manager's Clone...
+dialog the "Linked clone" tick box, offered when the VM has snapshots)
+copies no disk: each disk the VM writes gets a new differencing VDI in the
+clone's `Snapshots` folder on the image that SNAPSHOT of the source froze,
+and the clone's vm.cfg names that image by its full path. The clone
+starts as the source was when SNAPSHOT was taken, and it takes only the
+room its own changes need. Its snapshots.cfg has one snapshot, SNAPSHOT
+(marked `linked = 1`), which the clone can restore to but never delete.
+The source keeps a list of its linked clones, `linked-clones.cfg` in its
+folder; while a clone is in the library, the source refuses to delete or
+restore SNAPSHOT and to delete a snapshot SNAPSHOT builds on (the message
+names the clone). Deleting the clone's folder (the manager's Delete...)
+ends that: a record whose folder has no vm.cfg is ignored. The two VMs
+must stay in the same library folder, and the source must stay where it
+is. A linked clone is refused for the `Saved state` snapshot (the next
+start uses it up), for a disk added after SNAPSHOT, and while a snapshot
+operation of the source is unfinished. Everything else (floppy, UEFI
+variables, TPM, UUID, MACs) is as for a full clone.
 
 The other commands only read and start things: none of them makes a VM in
 the process they run in, and the process sandbox applies to the started VM

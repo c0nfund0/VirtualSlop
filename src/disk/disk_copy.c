@@ -169,12 +169,16 @@ static int dc_copy_file(const char *src, const char *dst, DcProg *pg, char *err,
 }
 
 /* ------------------------------------------------------------ the folder */
-typedef struct { const char *dir; int bad; } DcRm;
+typedef struct { const char *dir; int bad, depth; } DcRm;
+static int dc_rm_one(void *ctx, const char *name);
 static int dc_rm_one(void *ctx, const char *name)
 {
     DcRm *r = (DcRm *)ctx;
     char *p = dc_join(r->dir, name);
-    if (!p || !dsnap_host->remove(p)) r->bad = 1;
+    if (p && !dsnap_host->remove(p) && !strcmp(name, DSNAP_DIR) && r->depth == 0) {   /* a linked clone's Snapshots folder: its files */
+        DcRm s = { p, 0, 1 };
+        if (!host_list_dir(p, dc_rm_one, &s) || s.bad || !dsnap_host->rmdir(p)) r->bad = 1;
+    } else if (!p || host_path_exists(p)) r->bad = 1;
     free(p);
     return !r->bad;
 }
@@ -182,9 +186,143 @@ static int dc_rm_one(void *ctx, const char *name)
 static int dc_rm_tmp(const char *tmp)
 {
     if (!host_path_exists(tmp)) return 1;
-    DcRm r = { tmp, 0 };
+    DcRm r = { tmp, 0, 0 };
     if (!host_list_dir(tmp, dc_rm_one, &r) || r.bad) return 0;
     return dsnap_host->rmdir(tmp);
+}
+
+/* ------------------------------------------------------------ linked */
+/* the source snapshot's image for the disk vm.cfg names as disk, in t */
+static const DsImage *dc_link_image(const char *src_dir, const DsTree *t, const DsSnap *S, const char *disk, char **abs)
+{
+    for (int d = 0; d < t->ndisk; d++) {
+        char *p = dsnap_resolve(src_dir, t->disk[d]);
+        int same = p && dsnap_same_path(p, disk);
+        free(p);
+        if (!same) continue;
+        const DsImage *I = dsnap_image(t, S->img[d]);
+        dsnap_trust_disk(disk);   /* vm.cfg names it: it may be anywhere (AUD-02) */
+        if (!I || !dsnap_image_allowed(src_dir, I)) return NULL;
+        *abs = dsnap_resolve(src_dir, I->path);
+        return *abs ? I : NULL;
+    }
+    return NULL;
+}
+static int dc_link_load(const char *src_dir, const char *snap, DsTree *t, const DsSnap **S, char *err, size_t errn)
+{
+    char why[400];
+    int got = dsnap_load(src_dir, t, why, sizeof why);
+    if (got < 0) return dc_fail(err, errn, "%s", why);
+    if (!got) return dc_fail(err, errn, "the VM has no snapshots: a linked clone builds on one");
+    if (t->pending) { dsnap_free(t); return dc_fail(err, errn, "a snapshot operation of the VM was interrupted (%s); run vslop -snapshot \"%s\" repair first", t->pending, src_dir); }
+    if (!(*S = dsnap_find(t, snap))) { dsnap_free(t); return dc_fail(err, errn, "the VM has no snapshot named \"%s\"", snap); }
+    if (!strcmp((*S)->name, DSNAP_SAVED)) {   /* the next start resumes from it and deletes it */
+        dsnap_free(t);
+        return dc_fail(err, errn, "\"%s\" is the VM's saved state, used up at its next start; a linked clone needs a snapshot that stays", DSNAP_SAVED);
+    }
+    return 1;
+}
+int dcopy_linked_image(const char *src_dir, const char *snap, const char *disk, char *out, size_t n, char *err, size_t errn)
+{
+    DsTree t;
+    const DsSnap *S;
+    if (!dc_link_load(src_dir, snap, &t, &S, err, errn)) return 0;
+    char *abs = NULL;
+    const DsImage *I = dc_link_image(src_dir, &t, S, disk, &abs);
+    int ok = I && strlen(abs) < n;
+    if (ok) snprintf(out, n, "%s", abs);
+    else dc_fail(err, errn, "%s is not one of the disks of snapshot \"%s\" (added after it?), or its image is outside the VM's folder", disk, snap);
+    free(abs);
+    dsnap_free(&t);
+    return ok;
+}
+/* the clone's differencing images and snapshots.cfg in p->tmp_dir, and the
+ * source's record of it (before the rename: a clone cut off leaves a
+ * stale record, ignored, never a clone without one) */
+static int dc_link_build(const DcPlan *p, char *err, size_t errn)
+{
+    DsTree t, c;
+    const DsSnap *S;
+    char *want = p->dst_name ? dsnap_link_dir(p->src_dir, p->dst_name) : NULL;
+    int beside = want && dsnap_same_path(want, p->dst_dir);
+    free(want);
+    if (!beside) return dc_fail(err, errn, "a linked clone goes into the folder next to its source's (the same library)");
+    if (!dc_link_load(p->src_dir, p->linked, &t, &S, err, errn)) return 0;
+    static DsImage img[2 * DSNAP_MAX_DISKS];
+    DsSnap snap;
+    memset(&c, 0, sizeof c);
+    memset(img, 0, sizeof img);
+    memset(&snap, 0, sizeof snap);
+    char *own[3 * DSNAP_MAX_DISKS + 4] = { NULL };
+    int nown = 0, nd = 0, ok = 1;
+    char *dir = dc_join(p->tmp_dir, DSNAP_DIR);
+    if (!dir || !dsnap_host->mkdir(dir)) ok = dc_fail(err, errn, "cannot create %s", dir ? dir : DSNAP_DIR);
+    for (int i = 0; ok && i < p->njob; i++) {
+        const DcJob *j = &p->job[i];
+        if (j->kind != DC_LINK) continue;
+        if (nd >= DSNAP_MAX_DISKS) { ok = dc_fail(err, errn, "more than %d disks", DSNAP_MAX_DISKS); break; }
+        char *abs = NULL;
+        const DsImage *I = dc_link_image(p->src_dir, &t, S, j->src, &abs);
+        if (!I) { free(abs); ok = dc_fail(err, errn, "%s is not an image of snapshot \"%s\"", j->src, p->linked); break; }
+        own[nown++] = abs;
+        uint8_t pu[16], pm[16];
+        uint64_t size = I->size;
+        memcpy(pu, I->uuid, 16); memcpy(pm, I->uuid, 16);
+        if (!I->raw) {
+            HostFile h;
+            int ro = 0;
+            char why[300];
+            if (!host_open(&h, abs, 0, &ro)) { ok = dc_fail(err, errn, "cannot open %s%s", abs, host_open_why(ro)); break; }
+            int got = vdi_ids(h, pu, pm, &size, why, sizeof why);
+            host_close(h);
+            if (!got) { ok = dc_fail(err, errn, "%s: %s", abs, why); break; }
+            if (memcmp(pu, I->uuid, 16)) { ok = dc_fail(err, errn, "%s is not the image %s lists (its UUID differs)", abs, DSNAP_FILE); break; }
+        }
+        DsImage *b = &img[2 * nd], *o = &img[2 * nd + 1];
+        b->id = 2 * nd + 1; b->parent = 0; b->raw = I->raw; memcpy(b->uuid, I->uuid, 16); b->size = I->size; b->mtime = I->mtime; b->path = abs;
+        o->id = 2 * nd + 2; o->parent = b->id;
+        char u[40], rel[64];
+        if (!vdi_uuid_new(o->uuid)) { ok = dc_fail(err, errn, "no random numbers from the host"); break; }
+        dsnap_uuid_text(o->uuid, u);
+        snprintf(rel, sizeof rel, "%s/%s.vdi", DSNAP_DIR, u);
+        char *rp = dsnap_resolve("", rel), *ap = dc_join(p->tmp_dir, rel), why[400];
+        own[nown++] = rp; own[nown++] = ap;
+        if (!rp || !ap) { ok = dc_fail(err, errn, "out of memory"); break; }
+        o->path = rp;
+        if (!vdi_create_diff(ap, size, pu, pm, o->uuid, why, sizeof why)) { ok = dc_fail(err, errn, "%s", why); break; }
+        c.disk[nd] = abs;
+        c.top[nd] = o->id;
+        snap.img[nd] = b->id;
+        nd++;
+    }
+    char note[300];
+    snprintf(note, sizeof note, "A linked clone: its disks build on this snapshot of the VM it was cloned from, which keeps it.");
+    char *text = NULL, *back = NULL;
+    size_t n = 0;
+    if (ok && !nd) ok = dc_fail(err, errn, "the VM has no disk it writes");
+    if (ok) {
+        c.ndisk = c.ntop = nd;
+        c.current = 1;
+        c.img = img; c.nimg = 2 * nd;
+        snap.id = 1; snap.parent = 0; snap.name = S->name; snap.time = S->time; snap.note = note; snap.linked = 1;
+        c.snap = &snap; c.nsnap = 1;
+        text = dsnap_format(&c, &n);
+        DsTree chk;
+        char why[400];
+        if (!text || !(back = (char *)malloc(n + 1))) ok = dc_fail(err, errn, "out of memory");
+        else {
+            memcpy(back, text, n);
+            if (!dsnap_parse(back, n, &chk, why, sizeof why)) ok = dc_fail(err, errn, "the new %s does not read back: %s", DSNAP_FILE, why);
+            else dsnap_free(&chk);
+        }
+    }
+    char *cf = ok ? dc_join(p->tmp_dir, DSNAP_FILE) : NULL;
+    if (ok && (!cf || !host_save_file(cf, text, n))) ok = dc_fail(err, errn, "cannot write the new %s", DSNAP_FILE);
+    if (ok && !dsnap_link_add(p->src_dir, S->id, p->dst_name ? p->dst_name : "", err, errn)) ok = 0;
+    free(cf); free(text); free(back); free(dir);
+    for (int i = 0; i < nown; i++) free(own[i]);
+    dsnap_free(&t);
+    return ok;
 }
 
 int dcopy_clone(const DcPlan *p, char *err, size_t errn)
@@ -208,6 +346,7 @@ int dcopy_clone(const DcPlan *p, char *err, size_t errn)
     int ok = 1;
     for (int i = 0; ok && i < p->njob; i++) {
         const DcJob *j = &p->job[i];
+        if (j->kind == DC_LINK) { if (!p->linked) ok = dc_fail(err, errn, "a linked disk without --linked"); continue; }
         if (j->kind == DC_FILE) {
             HostFile f;
             int ro = 0;
@@ -240,6 +379,7 @@ int dcopy_clone(const DcPlan *p, char *err, size_t errn)
     DcProg pg = { 0, total, -5, p->quiet, "" };
     for (int i = 0; ok && i < p->njob; i++) {
         const DcJob *j = &p->job[i];
+        if (j->kind == DC_LINK) continue;   /* dc_link_build() */
         char *dst = dc_join(p->tmp_dir, j->dst);
         pg.name = j->dst;
         if (!dst) ok = dc_fail(err, errn, "out of memory");
@@ -247,6 +387,7 @@ int dcopy_clone(const DcPlan *p, char *err, size_t errn)
         else ok = dc_copy_disk(top[i], dst, &pg, err, errn);
         free(dst);
     }
+    if (ok && p->linked) ok = dc_link_build(p, err, errn);
     /* 3: vm.cfg, and the folder under its name */
     char *cfg = ok ? dc_join(p->tmp_dir, "vm.cfg") : NULL;
     if (ok && (!cfg || !host_save_file(cfg, p->cfg, p->ncfg))) ok = dc_fail(err, errn, "cannot write the new vm.cfg");

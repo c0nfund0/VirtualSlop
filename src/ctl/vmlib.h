@@ -102,6 +102,9 @@ typedef struct VmlibHost {
      * random bytes for the new SMBIOS UUID. NULL: clone is refused */
     int (*clone)(const DcPlan *p, char *err, size_t errn);
     int (*random)(void *p, size_t n);
+    /* vslop clone --linked: dcopy_linked_image() (disk/disk_copy.h). NULL:
+     * --linked is refused */
+    int (*linked_image)(const char *src_dir, const char *snap, const char *disk, char *out, size_t n, char *err, size_t errn);
 } VmlibHost;
 
 /* ms the answer to cmd may take: a snapshot writes or reads the guest's

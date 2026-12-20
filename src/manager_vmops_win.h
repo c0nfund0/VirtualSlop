@@ -161,28 +161,39 @@ static void vo_save_done(VoJob *j)
 }
 
 /* ------------------------------------------------------------ Clone */
-typedef struct { const VmItem *it; VoJob *job; char name[MGR_NAME]; int done; long code; char msg[8192]; } VoClone;
+typedef struct { const VmItem *it; VoJob *job; char name[MGR_NAME], snap[104]; int done; long code; char msg[8192]; } VoClone;
 static VoClone g_vc;
-static void vo_clone_leftover(void)   /* a cancelled clone's ".NAME.clone" folder: its files, then itself */
+/* the plain files of dir, then dir; a linked clone's Snapshots folder
+ * (sub) too, one level; other folders and links are left alone */
+static void vo_rm_plain(const wchar_t *dir, int sub)
 {
-    wchar_t lib[WPATH], tn[MGR_NAME + 16], tmp[WPATH], pat[WPATH], f[WPATH];
-    char t8[MGR_NAME + 16];
-    snprintf(t8, sizeof t8, ".%s.clone", g_vc.name);
-    if (!u2w(g_set.library, lib, WPATH) || !lib[0] || !u2w(t8, tn, MGR_NAME + 16)) return;
-    join_w(tmp, lib, tn);
-    join_w(pat, tmp, L"*");
+    wchar_t pat[WPATH], f[WPATH];
+    join_w(pat, dir, L"*");
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(pat, &fd);
     if (h != INVALID_HANDLE_VALUE) {
-        do {   /* vslop made only plain files there: a folder or a link is left alone */
-            if (fd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
-            join_w(f, tmp, fd.cFileName);
+        do {   /* vslop made only plain files there, and Snapshots for a linked clone */
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue;
+            join_w(f, dir, fd.cFileName);
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                if (sub && !_wcsicmp(fd.cFileName, L"Snapshots")) vo_rm_plain(f, 0);
+                continue;
+            }
             SetFileAttributesW(f, FILE_ATTRIBUTE_NORMAL);
             DeleteFileW(f);
         } while (FindNextFileW(h, &fd));
         FindClose(h);
     }
-    RemoveDirectoryW(tmp);
+    RemoveDirectoryW(dir);
+}
+static void vo_clone_leftover(void)   /* a cancelled clone's ".NAME.clone" folder: its files, then itself */
+{
+    wchar_t lib[WPATH], tn[MGR_NAME + 16], tmp[WPATH];
+    char t8[MGR_NAME + 16];
+    snprintf(t8, sizeof t8, ".%s.clone", g_vc.name);
+    if (!u2w(g_set.library, lib, WPATH) || !lib[0] || !u2w(t8, tn, MGR_NAME + 16)) return;
+    join_w(tmp, lib, tn);
+    vo_rm_plain(tmp, 1);
 }
 static void vo_clone_start(HWND d)
 {
@@ -192,13 +203,27 @@ static void vo_clone_start(HWND d)
     snprintf(g_vc.name, sizeof g_vc.name, "%s", n);
     w2u(g_vc.it->dir, dir8, sizeof dir8);
     snprintf(lib8, sizeof lib8, "%s", g_set.library);
-    const char *a[] = { "", "clone", dir8, g_vc.name, "--library", lib8 };
+    g_vc.snap[0] = 0;
+    if (IsDlgButtonChecked(d, IDC_CL_LINKED) == BST_CHECKED) {
+        int sel = (int)SendDlgItemMessageW(d, IDC_CL_SNAP, CB_GETCURSEL, 0, 0);
+        wchar_t sw[104];
+        if (sel < 0 || SendDlgItemMessageW(d, IDC_CL_SNAP, CB_GETLBTEXTLEN, (WPARAM)sel, 0) >= 104 ||
+            SendDlgItemMessageW(d, IDC_CL_SNAP, CB_GETLBTEXT, (WPARAM)sel, (LPARAM)sw) <= 0 || !w2u(sw, g_vc.snap, sizeof g_vc.snap)) {
+            ask(d, MB_OK | MB_ICONWARNING, "Choose the snapshot the linked clone builds on.");
+            return;
+        }
+    }
+    const char *a[] = { "", "clone", dir8, g_vc.name, "--linked", g_vc.snap, "--library", lib8 };
+    const char *b[] = { "", "clone", dir8, g_vc.name, "--library", lib8 };
     VoJob *j = (VoJob *)calloc(1, sizeof *j);
     if (!j) return;
     j->to = d;
-    if (!vo_spawn(j, a, lib8[0] ? 6 : 4, err, sizeof err)) { free(j); ask(d, MB_OK | MB_ICONERROR, "%s", err); return; }
+    int ok = g_vc.snap[0] ? vo_spawn(j, a, lib8[0] ? 8 : 6, err, sizeof err) : vo_spawn(j, b, lib8[0] ? 6 : 4, err, sizeof err);
+    if (!ok) { free(j); ask(d, MB_OK | MB_ICONERROR, "%s", err); return; }
     g_vc.job = j;
     EnableWindow(GetDlgItem(d, IDC_CL_NAME), FALSE);
+    EnableWindow(GetDlgItem(d, IDC_CL_LINKED), FALSE);
+    EnableWindow(GetDlgItem(d, IDC_CL_SNAP), FALSE);
     EnableWindow(GetDlgItem(d, IDOK), FALSE);
     SetDlgItemTextW(d, IDC_CL_STATUS, L"Checking the disks and the free space...");
     HANDLE th = CreateThread(NULL, 0, vo_clone_reader, j, 0, NULL);
@@ -214,6 +239,21 @@ static INT_PTR CALLBACK vo_clone_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         set_text8(d, IDC_CL_NAME, n);
         SendDlgItemMessageW(d, IDC_CL_NAME, EM_LIMITTEXT, MGR_NAME - 1, 0);
         SendDlgItemMessageW(d, IDC_CL_PROGRESS, PBM_SETRANGE32, 0, 100);
+        /* Linked clone: offered when the VM has snapshots (not its saved
+         * state, which the next start uses up); the current one first */
+        static SnList sl;
+        sn_load(g_vc.it, &sl);
+        int cur = -1;
+        for (int i = 0; sl.have && !sl.pending && i < sl.n; i++) {
+            wchar_t sw[104];
+            if (!sl.s[i].name[0] || !strcmp(sl.s[i].name, MGR_SAVED_NAME) || !u2w(sl.s[i].name, sw, 104)) continue;
+            int at = (int)SendDlgItemMessageW(d, IDC_CL_SNAP, CB_ADDSTRING, 0, (LPARAM)sw);
+            if (sl.s[i].id == sl.current) cur = at;
+        }
+        int nsn = (int)SendDlgItemMessageW(d, IDC_CL_SNAP, CB_GETCOUNT, 0, 0);
+        SendDlgItemMessageW(d, IDC_CL_SNAP, CB_SETCURSEL, cur >= 0 ? (WPARAM)cur : 0, 0);
+        EnableWindow(GetDlgItem(d, IDC_CL_LINKED), nsn > 0);
+        EnableWindow(GetDlgItem(d, IDC_CL_SNAP), FALSE);
         return TRUE;
     }
     case WM_APP_CLPROG: {
@@ -237,6 +277,10 @@ static INT_PTR CALLBACK vo_clone_proc(HWND d, UINT m, WPARAM w, LPARAM l)
     }
     case WM_COMMAND:
         if (LOWORD(w) == IDOK && !g_vc.job) { vo_clone_start(d); return TRUE; }
+        if (LOWORD(w) == IDC_CL_LINKED && !g_vc.job) {
+            EnableWindow(GetDlgItem(d, IDC_CL_SNAP), IsDlgButtonChecked(d, IDC_CL_LINKED) == BST_CHECKED);
+            return TRUE;
+        }
         if (LOWORD(w) == IDCANCEL) {
             if (!g_vc.job) { EndDialog(d, IDCANCEL); return TRUE; }
             if (g_selftest || ask(d, MB_YESNO | MB_ICONQUESTION, "Stop the copy? What was copied so far is deleted.") == IDYES) {
