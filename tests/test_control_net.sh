@@ -109,10 +109,16 @@ run_pipes_linux() {
     grep -q "listening on unix $XDG_RUNTIME_DIR/vslop-ctl$$ (this user only)" $LOG || fail "where the pipe is"
     grep -q "token $TOKEN" $LOG && fail "printed a token it was given"
     [ "$(stat -c %a $B/xdg/vslop-ctl$$)" = 600 ] || fail "socket mode $(stat -c %a $B/xdg/vslop-ctl$$)"
-    C="python3 tools/vslop_ctl.py pipe:ctl$$ none"
+    # a session ends on the server's side a moment after the client closes
+    # it, so a client started at once can be told "busy": try again
+    ctlr() { for _ in 1 2 3 4 5 6 7 8 9 10; do
+        out=$(python3 tools/vslop_ctl.py "$@" 2>&1) && { printf '%s\n' "$out"; return 0; }
+        case $out in *busy*) sleep 0.3;; *) printf '%s\n' "$out"; return 1;; esac
+    done; printf '%s\n' "$out"; return 1; }
+    C="ctlr pipe:ctl$$ none"
     $C text | grep -q "^NET TEST" || fail "pipe: text"
     $C regs | grep -q "^rip 0000000000001234" || fail "pipe: regs"
-    python3 tools/vslop_ctl.py unix:$B/xdg/vslop-ctl$$ none stat | grep -q "paused 0" || fail "unix:PATH"
+    ctlr unix:$B/xdg/vslop-ctl$$ none stat | grep -q "paused 0" || fail "unix:PATH"
     # one session at a time: TCP is refused while the pipe's is open, and back after
     python3 - ctl$$ 127.0.0.1:$P1 $TOKEN <<'PY' || fail "one session at a time"
 import sys
@@ -125,7 +131,13 @@ try:
 except CtlError as e:
     assert "busy" in str(e), e
 a.close()
-b = Ctl(sys.argv[2], sys.argv[3])
+import time
+for i in range(30):   # the pipe's session ends on the server's side a moment later
+    try:
+        b = Ctl(sys.argv[2], sys.argv[3]); break
+    except CtlError as e:
+        if "busy" not in str(e) or i == 29: raise
+        time.sleep(0.1)
 assert b.cmd("help")[0] == "DATA"
 b.close()
 PY
