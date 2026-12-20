@@ -125,6 +125,12 @@ entry and a sinkhole answer are used by the guest; the format documents carry a 
 
 ## 0.5 - everything on Windows, signed, installed
 
+- The Windows guest agent as a service (found while building 0.4): the
+  part that sets the clock (and shuts down) runs as a small SYSTEM
+  service, the desktop part (clipboard, files) talks to it over a local
+  pipe, so time sync also works when the desktop user is an
+  administrator (UAC strips SeSystemtimePrivilege from their everyday
+  token; 0.4's install.ps1 grant helps standard users only).
 - Every user-facing feature run on Windows: the manager's dialogs and
   imports, background VMs and the Windows service, the close dialog and
   tray icon, sound, recording (MP4), VNC, extra disks and cards, the
