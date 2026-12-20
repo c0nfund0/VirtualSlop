@@ -9,9 +9,9 @@
  *                                  IP:PORT go to 127.0.0.1:HOSTPORT (up
  *                                  to NDC_REDIR_MAX per card)
  *
- * (-nic and vm.cfg's net lines take the same; the query log, dns-log, is
- * net_dnslog.h.) Control port: `dns reload [CARD]` reads the hosts files
- * again.
+ * (-nic and vm.cfg's net lines take the same; the query log,
+ * dns-log[=FILE], is net_dnslog.h.) Control port: `dns reload [CARD]`
+ * reads the hosts files again; `dns log [CARD] [N]` the last queries.
  *
  * Which queries: UDP to the card's DNS address (10.0.2.3) port 53, the
  * one DHCP hands out. A query is answered by the first that applies:
@@ -74,17 +74,23 @@ typedef struct {
     uint32_t sink_ip;
     NdcRedirect redir[NDC_REDIR_MAX];
     uint32_t nredir;
+    int log;                         /* dns-log[=FILE][,dns-log-max=MB] (net_dnslog.h) */
+    const char *log_path;            /* NULL = the capture folder's */
+    uint32_t log_mb;                 /* 0 = the default */
 } NdcCfg;
 
 /* One part of a -net/-nic value (p, n bytes, no comma) for card's c
  * (zeroed first): 1 = taken, 0 = not a DNS-control part, -1 = wrong (err
- * says why). ndc_set() then stores c for the card (NULL: none). */
+ * says why). Then ndc_cfg_check() (the parts together: 1 = ok) and
+ * ndc_set(), which stores c for the card (NULL: none). */
 int  ndc_parse_opt(NdcCfg *c, int card, const char *p, size_t n, char *err, size_t errn);
+int  ndc_cfg_check(const NdcCfg *c, char *err, size_t errn);
 void ndc_set(int card, const NdcCfg *c);
 /* sandbox_collect(): the hosts files, read again by `dns reload`. */
 void ndc_sandbox(void);
-/* Platform, at start (before the sandbox): every card's hosts file. 1 =
- * ok; 0 = one could not be read or parsed (err; vslop stops). */
+/* Platform, at start (before the sandbox, after net_cap_create is set):
+ * every card's hosts file and query log (net_dnslog.h). 1 = ok; 0 = one
+ * could not be read, parsed or made (err; vslop stops). */
 int  ndc_start(char *err, size_t errn);
 
 /* ------------------------------------------------ the NAT's side

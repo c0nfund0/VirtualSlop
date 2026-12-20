@@ -7,6 +7,7 @@
 #include "dev/dev_virtio_net.h"
 #include "net/net_pcap.h"
 #include "net/net_dnsctl.h"
+#include "net/net_dnslog.h"
 
 #define NU_BUF_MIN  (64u << 10)   /* a connection's buffer, each direction, while in use... */
 #define NU_TXMAX    (256u << 10)  /* ...growing to this (host -> guest) */
@@ -376,7 +377,7 @@ static void nu_udp_poll(NuUdp *u)
         }
         if (!dns && g_net_restrict == NET_RESTRICT_INTERNET && nu_private_addr(ip)) continue;   /* not from the LAN either */
         if (!dns && g_net_restrict >= NET_RESTRICT_HOSTONLY && (ip >> 24) != 127) continue;    /* this host's loopback only */
-        if (dns) src = NU_DNS;
+        if (dns) { src = NU_DNS; if (ndl_on()) ndl_reply(u->gport, nu.fb + 42, (uint32_t)n); }   /* dns-log (net_dnslog.h) */
         else if ((ip >> 24) == 127) src = NU_GW;
         u->t_active = host_ns();
         nu_udp_out(src, port, u->gport, NU_GUEST, (uint32_t)n);
@@ -1078,6 +1079,7 @@ static void net_poll_one(void)
     for (NuTcp *c; (c = nu.aq.head); ) { nu_aq_del(c); nu_tcp_attn(c); }   /* what the sender left */
     uint64_t now = host_ns();
     nu_stat_line(now);
+    ndl_poll(now);   /* dns-log: queries the resolver left unanswered */
     if (nu_age(now, nu.t_poll) < NU_POLL_GAP) return;
     nu.t_poll = now;
     net_polled_at = now;
@@ -1246,6 +1248,7 @@ int net_parse_card(const char *m, int card, NetCard *c, char *err, size_t errn)
         }
         p += n;
     }
+    if (!ndc_cfg_check(&dc, err, errn)) return 0;
     if (host && nohost) return 0;
     if (restrict_ == NET_RESTRICT_HOSTONLY) {   /* this host is the point of it */
         if (nohost) { snprintf(err, errn, "restrict=hostonly is this host only: not with nohost"); return 0; }

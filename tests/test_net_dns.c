@@ -16,9 +16,16 @@
  *  - redirect=: parsing and its bounds, a guest's TCP and UDP to IP:PORT
  *    reaching 127.0.0.1:HOSTPORT with restrict=isolated and no host
  *    access, other ports still refused, replies coming back from IP:PORT;
+ *  - dns-log: the file's lines for each source (hosts, sinkhole, nat,
+ *    isolated, resolver with its reply matched by port and ID, no-reply
+ *    after 5 s), names with odd bytes escaped (the file stays printable),
+ *    the rate (a flood counted and noted, not written), the size cap (one
+ *    log line), the default file in the capture folder, a link refused,
+ *    `dns log`'s text and stat's line;
  *  - `dns reload`: new entries used; a broken file keeps the old ones;
  *    reloads on another thread while the "vCPU" asks (the table swapped
- *    under the device lock: run under TSan by the script, "race").
+ *    under the device lock). The script runs the log's and the reload's
+ *    threads under TSan too ("race").
  * tests/test_net_dns.sh.
  */
 #define _GNU_SOURCE
@@ -39,6 +46,10 @@ static int td_out(const uint8_t *f, uint32_t n);
 #include "net/net_user.c"      /* built here, with NU_TO_GUEST above */
 #include "net/net_dns.h"
 #include "net/net_dnsctl.h"
+#include "net/net_dnslog.h"
+#include "net/net_pcap.h"
+#include "core/capture.h"
+#include <dirent.h>
 #define host_thread host_thread_real
 #include "host/host_posix.c"   /* built here, without its host_thread() */
 #undef host_thread
@@ -47,7 +58,8 @@ static pthread_mutex_t td_mtx;   /* the device lock: recursive, as the platforms
 void plat_lock(void) { pthread_mutex_lock(&td_mtx); }
 void plat_unlock(void) { pthread_mutex_unlock(&td_mtx); }
 const int snap_plat_here = SNAP_PLAT_NONE;
-int host_thread(void (*fn)(void *), void *arg) { (void)fn; (void)arg; return 0; }   /* sends on the "vCPU" */
+/* the NAT's sends on the "vCPU"; the dns-log writer a real thread */
+int host_thread(void (*fn)(void *), void *arg) { return fn == nu_sender_main ? 0 : host_thread_real(fn, arg); }
 
 void die(const char *fmt, ...)
 {
@@ -196,11 +208,12 @@ static uint32_t query(uint8_t *q, uint16_t id, const char *name, uint16_t qtype)
 }
 /* The guest asks the NAT's DNS; what came back: -1 nothing (forwarded or
  * dropped), else the RCODE, with the A record's address in *ip (*has). */
+static uint16_t ask_id = 100;   /* the last query's ID */
 static int ask(const char *name, uint16_t qtype, uint32_t *ip, int *has)
 {
-    static uint16_t id = 100;
+    uint16_t id = ++ask_id;
     uint8_t q[600];
-    uint32_t n = query(q, ++id, name, qtype);
+    uint32_t n = query(q, id, name, qtype);
     int before = out_count;
     *has = 0; *ip = 0;
     udp_to(NU_DNS, 5353, 53, q, n);
@@ -568,6 +581,192 @@ static void test_redirect(void)
     ndc_set(0, NULL);
 }
 
+/* ------------------------------------------- the query log */
+static char *slurp(const char *path, size_t *n)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    static char b[2 << 20];
+    *n = fread(b, 1, sizeof b - 1, f);
+    b[*n] = 0;
+    fclose(f);
+    return b;
+}
+/* until the log file holds `want` (the writer is a thread) */
+static char *wait_for(const char *path, const char *want)
+{
+    size_t n;
+    char *b = NULL;
+    for (int i = 0; i < 500; i++) {
+        b = slurp(path, &n);
+        if (b && strstr(b, want)) return b;
+        usleep(10000);
+    }
+    return b;
+}
+static int printable(const char *b)
+{
+    for (const unsigned char *p = (const unsigned char *)b; *p; p++)
+        if ((*p < 0x20 && *p != '\n') || *p > 0x7e) return 0;
+    return 1;
+}
+static uint32_t raw_query(uint8_t *q, uint16_t id, const uint8_t *label, uint32_t ll)
+{
+    memset(q, 0, 12);
+    nu_put16(q, id); q[2] = 1; nu_put16(q + 4, 1);
+    q[12] = (uint8_t)ll; memcpy(q + 13, label, ll);
+    memcpy(q + 13 + ll, "\3com\0\0\1\0\1", 9);
+    return 13 + ll + 9;
+}
+static void test_log(void)
+{
+    char opt[1300], err[1500];
+    const char *hosts = in_dir("log-hosts"), *f0 = in_dir("card0.log"), *f1 = in_dir("card1.log");
+    static const char hs[] = "10.1.1.1 own.example\nblock blocked.example\n";
+    put_file(hosts, hs, sizeof hs - 1);
+    g_capture_dir = dir;
+    net_cap_create = host_capture_create;
+    /* bounds */
+    {
+        NetCard c;
+        CHECK(!net_parse_card("user,dns-log-max=5", 0, &c, err, sizeof err) && strstr(err, "without dns-log"), "dns-log-max alone: %s", err);
+        CHECK(!net_parse_card("user,dns-log,dns-log-max=0", 0, &c, err, sizeof err) && strstr(err, "1 to 4096"), "0 MB: %s", err);
+        CHECK(!net_parse_card("user,dns-log,dns-log-max=4097", 0, &c, err, sizeof err) && strstr(err, "1 to 4096"), "4097 MB: %s", err);
+        CHECK(!net_parse_card("user,dns-log,dns-log-max=99999999999999999999", 0, &c, err, sizeof err), "a huge MB");
+        CHECK(!net_parse_card("user,dns-log=", 0, &c, err, sizeof err), "dns-log= with no file");
+        ndc_set(0, NULL);
+    }
+    /* card 0: hosts + sinkhole, logged; card 1: only logged (the resolver
+     * answers); card 2: isolated, the capture folder's file, 1 MB at most */
+    net_nextra = 0;
+    snprintf(opt, sizeof opt, "user,dns-hosts=%s,dns=sinkhole:192.0.2.66,dns-log=%s", hosts, f0);
+    if (!net_option(opt)) die("-net %s", opt);
+    snprintf(opt, sizeof opt, "user,dns-log=%s", f1);
+    if (!nic_option(opt)) die("-nic %s", opt);
+    if (!nic_option("user,restrict=isolated,dns-log,dns-log-max=1")) die("-nic 2");
+    if (!ndc_start(err, sizeof err)) die("ndc_start: %s", err);
+    for (int c = 0; c < 3; c++) { net_select(c); net_backend_reset(); }
+
+    /* ---- card 0: every source the NAT answers from */
+    net_select(0);
+    uint32_t ip; int has;
+    LOCK();
+    ask("own.example", 1, &ip, &has);
+    ask("blocked.example", 28, &ip, &has);
+    ask("else.example", 1, &ip, &has);
+    ask("else.example", 16, &ip, &has);
+    uint8_t q[600];
+    static const uint8_t evil[] = "x\x1b]0;pwn\x07\ny z";
+    uint32_t n = raw_query(q, 77, evil, sizeof evil - 1);
+    udp_to(NU_DNS, 5353, 53, q, n);
+    n = query(q, 78, "x", 1);
+    nu_put16(q + 4, 0);
+    udp_to(NU_DNS, 5353, 53, q, n);   /* no question: FORMERR */
+    UNLOCK();
+    char *b = wait_for(f0, "FORMERR nat");
+    CHECK(b && strstr(b, "# vslop DNS log of network card 0, started 2026-12-20T12:34:56"), "the header: %s", b ? b : "(no file)");
+    CHECK(b && strstr(b, "\n2026-12-20T12:34:56Z A own.example 10.1.1.1 hosts\n"), "a hosts line");
+    CHECK(b && strstr(b, " AAAA blocked.example NXDOMAIN hosts\n"), "a block line");
+    CHECK(b && strstr(b, " A else.example 192.0.2.66 sinkhole\n"), "a sinkhole line");
+    CHECK(b && strstr(b, " TXT else.example NODATA sinkhole\n"), "an empty answer");
+    CHECK(b && strstr(b, " A x\\x1b\\x5d0\\x3bpwn\\x07\\x0ay\\x20z.com NXDOMAIN nat\n"), "an odd name escaped");
+    CHECK(b && strstr(b, " - - FORMERR nat\n"), "a malformed query");
+    CHECK(b && printable(b), "the file is printable text");
+    char text[40000];
+    CHECK(ndl_text(0, 3, text, sizeof text) && strstr(text, "TXT else.example") && strstr(text, "FORMERR nat") && !strstr(text, "own.example"),
+          "dns log 0 3: %s", text);
+    CHECK(!ndl_text(3, 3, text, sizeof text) && strstr(text, "no network card 3"), "dns log of no card: %s", text);
+
+    /* ---- card 1: forwarded; the reply matched by the guest's port and the ID */
+    net_select(1);
+    LOCK();
+    int s = n_sendto;
+    CHECK(ask("fwd.example", 1, &ip, &has) == -1 && n_sendto == s + 1, "only logging: forwarded");
+    uint8_t r[600];
+    uint32_t rn = query(r, ask_id, "fwd.example", 1);
+    r[2] = 0x81; r[3] = 0x80; nu_put16(r + 6, 2);
+    memcpy(r + rn, "\xc0\x0c\0\5\0\1\0\0\0\x3c\0\2\xc0\x0c", 14); rn += 14;            /* a CNAME first */
+    memcpy(r + rn, "\xc0\x0c\0\1\0\1\0\0\0\x3c\0\4\x5d\xb8\xd8\x22", 16); rn += 16;    /* then 93.184.216.34 */
+    ndl_reply(5354, r, rn);     /* another port: not this query */
+    r[1] ^= 1;
+    ndl_reply(5353, r, rn);     /* another ID: not this query */
+    r[1] ^= 1;
+    ndl_reply(5353, r, rn);
+    ndl_reply(5353, r, rn);     /* a second copy: nothing waits for it */
+    ask("gone.example", 28, &ip, &has);   /* never answered */
+    n = raw_query(q, 79, evil, sizeof evil - 1);
+    udp_to(NU_DNS, 5353, 53, q, n);       /* an odd name: sent on, its reply logged escaped */
+    memcpy(r, q, n); r[2] = 0x81; r[3] = 0x83;
+    ndl_reply(5353, r, n);
+    n = query(q, 80, "x", 1);
+    nu_put16(q + 4, 0);
+    udp_to(NU_DNS, 5353, 53, q, n);       /* malformed: sent on as before */
+    CHECK(n_sendto == s + 4, "only logging: everything forwarded (%d)", n_sendto - s);
+    UNLOCK();
+    td_now += 6000000000ull;   /* the resolver's time is up */
+    LOCK(); net_poll(); UNLOCK();
+    b = wait_for(f1, "no-reply");
+    CHECK(b && strstr(b, " A fwd.example 93.184.216.34 resolver\n") && !strstr(b + (strstr(b, "fwd.example") - b) + 1, "fwd.example"),
+          "the resolver's answer, once: %s", b ? b : "(no file)");
+    CHECK(b && strstr(b, " AAAA gone.example no-reply resolver\n"), "no reply");
+    CHECK(b && strstr(b, " A x\\x1b\\x5d0\\x3bpwn\\x07\\x0ay\\x20z.com NXDOMAIN resolver\n"), "an odd name forwarded, escaped");
+    CHECK(b && strstr(b, " - - sent-on resolver\n"), "malformed, sent on");
+    CHECK(b && printable(b), "card 1's file is printable text");
+
+    /* ---- card 0 again: a flood is counted and noted, not written */
+    net_select(0);
+    LOCK();
+    for (int i = 0; i < 3000; i++) ask("flood.example", 1, &ip, &has);
+    UNLOCK();
+    td_now += 2000000000ull;
+    LOCK(); net_poll(); UNLOCK();
+    b = wait_for(f0, "queries not logged");
+    size_t lines = 0;
+    for (const char *p = b; p && (p = strstr(p, " A flood.example ")); p++) lines++;
+    unsigned long long noted = 0;
+    const char *nl = b ? strstr(b, "# ") : NULL;
+    while (nl && !strstr(nl, "queries not logged")) nl = NULL;
+    if (b && (nl = strstr(b, "queries not logged"))) { while (nl > b && nl[-1] != '#') nl--; noted = strtoull(nl + 1, NULL, 10); }
+    CHECK(lines >= NDL_BURST - 10 && lines <= NDL_BURST + 50 && noted + lines == 3000, "a flood: %zu lines written, %llu noted (want about %u + the rest)",
+          lines, noted, NDL_BURST);
+    CHECK(ndl_text(0, 32, text, sizeof text) && strstr(text, "flood.example"), "dns log keeps the flood's last queries");
+
+    /* ---- card 2: the capture folder's file; the size cap */
+    net_select(2);
+    char name[220];
+    memset(name, 'n', 200); memcpy(name + 200, ".example", 9);
+    name[60] = name[121] = name[182] = '.';   /* labels of at most 63 */
+    for (int i = 0; i < 5000; i++) {   /* the lock taken per frame, as a vCPU does: the writer keeps up */
+        td_now += 20000000ull;
+        LOCK(); ask(name, 1, &ip, &has); UNLOCK();
+        if (i % 100 == 99) usleep(2000);
+    }
+    char f2[1100] = "";
+    DIR *dd = opendir(dir);
+    for (struct dirent *de; dd && (de = readdir(dd)); )
+        if (!strcmp(de->d_name, "vslop-20261220-123456-card2-dns.log")) snprintf(f2, sizeof f2, "%s/%s", dir, de->d_name);
+    if (dd) closedir(dd);
+    CHECK(f2[0], "card 2's file in the capture folder (vslop-DATE-TIME-card2-dns.log)");
+    char st[16384];
+    for (int i = 0; i < 500; i++) { ndl_stat(st, sizeof st); if (strstr(st, "dns-log card 2: stopped at dns-log-max") && strstr(st, "1.0 MB written")) break; usleep(10000); }
+    CHECK(strstr(st, "dns-log card 2: stopped at dns-log-max") && strstr(st, "isolated"), "stat: %s", st);
+    struct stat sb;
+    CHECK(f2[0] && !stat(f2, &sb) && sb.st_size > 1000000 && sb.st_size <= (1 << 20), "the cap: %lld bytes", f2[0] ? (long long)sb.st_size : -1LL);
+    CHECK(strstr(st, "dns-log card 0: on, ") && strstr(st, "dns-log card 1: on, ") && strstr(st, "  2026-12-20T12:34:56Z A flood.example 192.0.2.66 sinkhole"), "stat's lines: %s", st);
+
+    /* ---- a link is not followed */
+    const char *lk = in_dir("link.log");
+    unlink(lk);
+    if (symlink(in_dir("target.log"), lk)) die("symlink");
+    snprintf(opt, sizeof opt, "user,dns-log=%s", lk);
+    if (!nic_option(opt)) die("-nic 3");
+    CHECK(!ndc_start(err, sizeof err) && strstr(err, "is a link"), "dns-log= naming a link: %s", err);
+    CHECK(access(in_dir("target.log"), F_OK) != 0, "nothing made behind the link");
+    for (int c = 0; c < 4; c++) ndc_set(c, NULL);
+    net_select(0);   /* before net_nextra = 0: with one card net_select() switches nothing */
+    net_nextra = 0;
+}
+
 /* `dns reload` on the control thread while the vCPU answers queries: the
  * vCPU side holds the device lock around each frame, as the platforms do */
 static atom_t race_stop;
@@ -611,7 +810,8 @@ int main(int argc, char **argv)
     pthread_mutexattr_settype(&ma, PTHREAD_MUTEX_RECURSIVE);
     pthread_mutex_init(&td_mtx, &ma);
     g_net = 1; g_net_virtio = 0;   /* the e1000e: its receive room is there without a guest driver */
-    if (argc > 2 && !strcmp(argv[2], "race")) {
+    if (argc > 2 && !strcmp(argv[2], "race")) {   /* the threads: the log's writer, then reloads */
+        test_log();
         test_race();
         printf("race: %d checks, %d failed\n", checks, fails);
         return fails != 0;
@@ -620,6 +820,7 @@ int main(int argc, char **argv)
     test_options();
     test_nat();
     test_redirect();
+    test_log();
     test_race();
     printf("%d checks, %d failed\n", checks, fails);
     return fails != 0;

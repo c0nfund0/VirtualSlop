@@ -3,6 +3,7 @@
 #include "net/net_dnsctl.h"
 #include "net/net_dns.h"
 #include "net/net_dnshosts.h"
+#include "net/net_dnslog.h"
 #include "net/net_user.h"
 #include "core/sandbox.h"
 
@@ -19,6 +20,13 @@ void ndc_set(int card, const NdcCfg *c)
 {
     if (card < 0 || card >= NET_CARDS) return;
     if (c) ndc[card].cfg = *c; else memset(&ndc[card].cfg, 0, sizeof ndc[card].cfg);
+    ndl_set(card, ndc[card].cfg.log, ndc[card].cfg.log_path, ndc[card].cfg.log_mb);
+}
+
+int ndc_cfg_check(const NdcCfg *c, char *err, size_t errn)
+{
+    if (c->log_mb && !c->log) { snprintf(err, errn, "dns-log-max= without dns-log"); return 0; }
+    return 1;
 }
 
 int ndc_parse_opt(NdcCfg *c, int card, const char *p, size_t n, char *err, size_t errn)
@@ -28,6 +36,22 @@ int ndc_parse_opt(NdcCfg *c, int card, const char *p, size_t n, char *err, size_
         if (!path) { snprintf(err, errn, "out of memory"); return -1; }
         memcpy(path, p + 10, n - 10); path[n - 10] = 0;
         c->hosts = path;
+        return 1;
+    }
+    if (n == 7 && !strncmp(p, "dns-log", 7)) { c->log = 1; return 1; }
+    if (n > 8 && !strncmp(p, "dns-log=", 8)) {
+        char *path = (char *)malloc(n - 8 + 1);   /* the option's, kept for good */
+        if (!path) { snprintf(err, errn, "out of memory"); return -1; }
+        memcpy(path, p + 8, n - 8); path[n - 8] = 0;
+        c->log = 1; c->log_path = path;
+        return 1;
+    }
+    if (n >= 12 && !strncmp(p, "dns-log-max=", 12)) {
+        uint32_t v = 0;
+        size_t i = 12;
+        for (; i < n && i < 20 && ndc_digit(p[i]); i++) v = v * 10 + (uint32_t)(p[i] - '0');
+        if (i != n || !v || v > NDL_MB_MAX) { snprintf(err, errn, "dns-log-max=: 1 to %u (MB)", NDL_MB_MAX); return -1; }
+        c->log_mb = v;
         return 1;
     }
     if (n >= 4 && !strncmp(p, "dns=", 4)) {
@@ -116,7 +140,7 @@ int ndc_start(char *err, size_t errn)
         if (!ndc_load_card(c, msg, sizeof msg)) { snprintf(err, errn, "dns-hosts=%s", msg); return 0; }
         vlog(LOG_NOTE, "dns-hosts: %s", msg);
     }
-    return 1;
+    return ndl_start(err, errn);
 }
 
 int ndc_reload(int card, char *msg, size_t n)
@@ -161,23 +185,44 @@ void ndc_stat(char *out, size_t n)
 }
 
 /* ------------------------------------------------ the NAT's side */
+/* The answer as the log writes it (net_dnslog.h). */
+static void ndc_answer_text(const NdnsQuery *q, int how, uint32_t ip, char a[24])
+{
+    if (!q->ok) snprintf(a, 24, "%s", q->opcode ? "NOTIMP" : "FORMERR");
+    else if (how == NDNS_NXDOMAIN) snprintf(a, 24, "NXDOMAIN");
+    else if (how == NDNS_ADDR && q->qtype == 1) snprintf(a, 24, "%u.%u.%u.%u", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
+    else snprintf(a, 24, "NODATA");
+}
+
 int ndc_udp_query(uint16_t gport, const uint8_t *m, uint32_t n, uint8_t *a, uint32_t amax, uint32_t *alen, int isolated)
 {
     NdcCard *k = &ndc[net_cur];
-    int control = k->hosts || k->cfg.sinkhole;
-    (void)gport;
+    int control = k->hosts || k->cfg.sinkhole || isolated, logs = ndl_on();
     *alen = 0;
-    if (!control && !isolated) return 0;   /* nothing to change: the resolver answers */
+    if (!control && !logs) return 0;   /* nothing to change or see: the resolver answers */
     NdnsQuery q;
-    if (!net_dns_parse(m, n, &q)) return 1;   /* not a query: dropped */
-    int how = NDNS_NXDOMAIN, r = 0;
+    if (!net_dns_parse(m, n, &q)) return control;   /* not a query: dropped (only logging: sent on untouched) */
+    int how = NDNS_NXDOMAIN, r = 0, src;
     uint32_t ip = 0;
-    if (!q.ok || !q.plain || q.qclass != 1) k->q_nat++;   /* FORMERR/NOTIMP, or no such name */
-    else if ((r = ndc_hosts_find(k->hosts, q.name, q.len, &ip)) != 0) { how = r == 1 ? NDNS_ADDR : NDNS_NXDOMAIN; k->q_hosts++; }
-    else if (k->cfg.sinkhole) { how = NDNS_ADDR; ip = k->cfg.sink_ip; k->q_sink++; }
-    else if (isolated) k->q_iso++;
-    else { k->q_fwd++; return 0; }
+    if (!q.ok || !q.plain || q.qclass != 1) {   /* FORMERR/NOTIMP, or no such name */
+        if (!control) {   /* only logging: the resolver answers it, as without the log */
+            k->q_fwd++;
+            if (q.ok) ndl_forwarded(gport, &q);
+            else ndl_answered(&q, "sent-on", NDL_RESOLVER);
+            return 0;
+        }
+        src = NDL_NAT; k->q_nat++;
+    }
+    else if ((r = ndc_hosts_find(k->hosts, q.name, q.len, &ip)) != 0) { how = r == 1 ? NDNS_ADDR : NDNS_NXDOMAIN; src = NDL_HOSTS; k->q_hosts++; }
+    else if (k->cfg.sinkhole) { how = NDNS_ADDR; ip = k->cfg.sink_ip; src = NDL_SINKHOLE; k->q_sink++; }
+    else if (isolated) { src = NDL_ISOLATED; k->q_iso++; }
+    else { k->q_fwd++; ndl_forwarded(gport, &q); return 0; }
     *alen = net_dns_build(m, &q, how, ip, a, amax);
+    if (logs) {
+        char t[24];
+        ndc_answer_text(&q, how, ip, t);
+        ndl_answered(&q, t, src);
+    }
     return 1;
 }
 
