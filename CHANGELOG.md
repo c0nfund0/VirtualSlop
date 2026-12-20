@@ -197,6 +197,13 @@ moves those lines under a new version heading (docs/RELEASING.md).
   snprintf into one member of the same struct while reading another
   (gcc `-Werror=restrict` refused it); the path is built in a local
   buffer and copied over after the length check.
+- tests/fuzz/fuzz_virtio_rng.c: the harness no longer assumed the used
+  ring's head was a chain it posted with the current avail index; op 9
+  can forge the avail index and the descriptor table can change between
+  the doorbell and the check, so a crashing input aborted on a
+  memory-safe device. It now walks the descriptor chain at the used head
+  and checks right after each doorbell. The crashing input is kept as
+  tests/fuzz/repro/virtio_rng-forged-avail.
 
 ## [0.3.0] - 2026-12-20
 

@@ -26,7 +26,6 @@
 static const uint64_t DESC = 0x100000, AVAIL = 0x108000, USED = 0x10C000;
 static uint64_t bar;
 static uint16_t aidx, useen;
-static uint32_t posted_len[NQ];
 static uint64_t mr(uint32_t off, int sz) { return mmio_read(bar + off, sz); }
 static void mw(uint32_t off, int sz, uint64_t v) { mmio_write(bar + off, sz, v); }
 static void cfg_wr(int off, int sz, uint32_t v)
@@ -53,24 +52,26 @@ static void setup(uint16_t qs)
     mw(0x1C, 2, 1);
     mw(0x14, 1, 0x0F);
     aidx = useen = 0;
-    memset(posted_len, 0, sizeof posted_len);
 }
-static void post(const uint64_t *a, const uint32_t *l, const uint16_t *fl, int n)
+/* the writable bytes of the chain at head, as the device read it: the
+ * descriptor table does not change between the doorbell and this check.
+ * (The avail index can be forged - op 9 - so the chain at head is not
+ * necessarily the one last posted with that head; the device's own bound is
+ * the chain it popped, which virtq_pop() copied once: w <= its wr_len.) */
+static uint32_t chain_wr(uint16_t head)
 {
-    uint16_t base = (uint16_t)((aidx * 8u) % NQ);
-    uint32_t wlen = 0;
-    for (int i = 0; i < n; i++) {
-        uint8_t e[16];
-        uint16_t f = (uint16_t)(fl[i] | (i + 1 < n ? 1 : 0)), nx = (uint16_t)((base + i + 1) % NQ);
-        memcpy(e, &a[i], 8); memcpy(e + 8, &l[i], 4); memcpy(e + 12, &f, 2); memcpy(e + 14, &nx, 2);
-        gpa_write(DESC + 16u * ((base + (uint32_t)i) % NQ), e, 16);
-        if (fl[i] & 2) wlen += l[i];
+    uint32_t total = 0;
+    uint16_t i = head;
+    for (int n = 0; n < (int)NQ && i < NQ; n++) {
+        uint8_t d[16];
+        gpa_read(DESC + 16u * i, d, 16);
+        uint32_t l; uint16_t fl, nx;
+        memcpy(&l, d + 8, 4); memcpy(&fl, d + 12, 2); memcpy(&nx, d + 14, 2);
+        if (fl & 2) total += l;          /* VRING_DESC_F_WRITE */
+        if (!(fl & 1)) break;            /* VRING_DESC_F_NEXT */
+        i = nx;
     }
-    posted_len[base % NQ] = wlen;
-    gpa_write(AVAIL + 4 + 2u * (aidx % NQ), &base, 2);
-    aidx++;
-    gpa_write(AVAIL + 2, &aidx, 2);
-    mw(0x1800, 2, 0);
+    return total;
 }
 /* the used ring: no buffer got more than the cap or than it holds */
 static void check_used(void)
@@ -81,10 +82,25 @@ static void check_used(void)
         uint32_t e[2] = { 0, 0 };
         gpa_read(USED + 4 + 8u * (useen % NQ), e, 8);
         if (e[1] > VRNG_REQ_MAX) abort();
-        if (e[0] < NQ && posted_len[e[0]] && e[1] > posted_len[e[0]]) abort();
+        if (e[0] < NQ && e[1] > chain_wr(e[0])) abort();
     }
 }
 
+static void post(const uint64_t *a, const uint32_t *l, const uint16_t *fl, int n)
+{
+    uint16_t base = (uint16_t)((aidx * 8u) % NQ);
+    for (int i = 0; i < n; i++) {
+        uint8_t e[16];
+        uint16_t f = (uint16_t)(fl[i] | (i + 1 < n ? 1 : 0)), nx = (uint16_t)((base + i + 1) % NQ);
+        memcpy(e, &a[i], 8); memcpy(e + 8, &l[i], 4); memcpy(e + 12, &f, 2); memcpy(e + 14, &nx, 2);
+        gpa_write(DESC + 16u * ((base + (uint32_t)i) % NQ), e, 16);
+    }
+    gpa_write(AVAIL + 4 + 2u * (aidx % NQ), &base, 2);
+    aidx++;
+    gpa_write(AVAIL + 2, &aidx, 2);
+    mw(0x1800, 2, 0);
+    check_used();   /* now: the descriptor table is as the device read it */
+}
 static const uint8_t *p, *end;
 static int more(size_t n) { return (size_t)(end - p) >= n; }
 static uint8_t g8(void) { return more(1) ? *p++ : 0; }
