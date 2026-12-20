@@ -154,8 +154,12 @@ void profile_finish(int argc, char **argv)
     g_ide = 0;
     g_ahci = cd;                   /* AHCI for the CD-ROMs only; none without one */
     g_hd_bus = HD_BUS_VIRTIO;      /* -hda on virtio-blk */
-    if (g_net) { g_net_virtio = 1; g_net_nohost = 1; g_net_restrict = 1; }
-    for (int k = 1; k <= net_nextra && k < NET_CARDS; k++) { net_cards[k].virtio = 1; net_cards[k].nohost = 1; net_cards[k].restrict_ = 1; }
+    /* internet only and no host, unless the owner asked for less already (hostonly, isolated) */
+    if (g_net) { g_net_virtio = 1; g_net_nohost = 1; if (!g_net_restrict) g_net_restrict = NET_RESTRICT_INTERNET; }
+    for (int k = 1; k <= net_nextra && k < NET_CARDS; k++) {
+        net_cards[k].virtio = 1; net_cards[k].nohost = 1;
+        if (!net_cards[k].restrict_) net_cards[k].restrict_ = NET_RESTRICT_INTERNET;
+    }
     /* virtio-rng stays as -rng says (on by default): it is paravirtual, it
      * reads nothing from the guest's buffers and is rate-limited, and a
      * guest that is not trusted is better off with a good entropy pool

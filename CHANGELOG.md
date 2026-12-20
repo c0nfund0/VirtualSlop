@@ -24,6 +24,27 @@ moves those lines under a new version heading (docs/RELEASING.md).
   Snapshots get a section for it; a machine snapshot taken by 0.3 or
   older loads as before, the new device starting as at power-on. The guest tools disc installs viorng for Windows
   guests.
+- Network modes `-net user,restrict=hostonly` (the guest reaches this
+  computer's 127.0.0.1 through 10.0.2.2 and DNS, nothing else) and
+  `restrict=isolated` (nothing at all: DHCP, and DNS answered by the NAT
+  itself with "no such name"), per card, in vm.cfg `net` lines and in
+  vslop-manager's card dialog (a Network drop-down instead of the "Block
+  the local network" tick box).
+- Packet capture: `-net user,capture=FILE[,capture-max=MB]` writes every
+  frame a card sends and receives into a pcap file for Wireshark (made
+  0600 / this user only, links never followed, at most 1024 MB by
+  default, frames dropped and counted rather than slowing the guest);
+  control port `capture start [CARD] [NAME]` / `capture stop [CARD]`,
+  `stat` shows the counts.
+- DNS control per network card: `dns-hosts=FILE` (a hosts file the NAT
+  answers from: names, `*.example.com` wildcards, `block name`;
+  `dns reload` on the control port reads it again), `dns=sinkhole:IP`
+  (every other name gets IP), `redirect=IP:PORT-HOSTPORT` (the guest's
+  TCP and UDP to IP:PORT go to this computer's 127.0.0.1:HOSTPORT, also
+  on an isolated card), and `dns-log[=FILE]` (every query with its
+  answer and source in a text file, `dns log` and `stat` on the control
+  port). In vm.cfg `net` lines and in vslop-manager's network card
+  dialog (log, hosts file copied into the VM's folder, sinkhole).
 
 ### Changed
 - `make test-changed` and CI's pull-request plan: a new fuzz target
@@ -56,6 +77,13 @@ moves those lines under a new version heading (docs/RELEASING.md).
   looks for the VM in the manager's library whose `snapshots.cfg` froze
   it and refuses at start: "DISK belongs to a snapshot of VM X: start that
   VM, or restore or delete its snapshot". `-drive DISK,ro` still works.
+
+### Security
+- A VM file's `audio = wav:FILE` must name a file inside the VM's folder
+  (no absolute path, no `..`); vslop refuses the file otherwise. Before,
+  a vm.cfg from someone else could make vslop empty and overwrite any file
+  of the user's (SEC-014). `-audio wav:FILE` on the command line is
+  unchanged; vslop-manager's import writes the file's name only.
 
 ## [0.3.0] - 2026-12-20
 

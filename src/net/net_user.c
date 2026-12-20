@@ -5,6 +5,9 @@
 #include "dev/dev_e1000e.h"
 #include "net/net_nohost.h"
 #include "dev/dev_virtio_net.h"
+#include "net/net_pcap.h"
+#include "net/net_dnsctl.h"
+#include "net/net_dnslog.h"
 
 #define NU_BUF_MIN  (64u << 10)   /* a connection's buffer, each direction, while in use... */
 #define NU_TXMAX    (256u << 10)  /* ...growing to this (host -> guest) */
@@ -195,7 +198,12 @@ void nu_put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8
 static uint64_t nu_age(uint64_t now, uint64_t t) { return now > t ? now - t : 0; }
 static int seq_lt(uint32_t a, uint32_t b) { return (int32_t)(a - b) < 0; }
 static int seq_le(uint32_t a, uint32_t b) { return (int32_t)(a - b) <= 0; }
-int net_card_receive(const uint8_t *f, uint32_t n) { return g_net_virtio ? vnet_receive(f, n) : e1k_receive(f, n); }
+int net_card_receive(const uint8_t *f, uint32_t n)
+{
+    int r = g_net_virtio ? vnet_receive(f, n) : e1k_receive(f, n);
+    if (r) ncap_frame(f, n);   /* capture= (net_pcap.h): what the guest was given */
+    return r;
+}
 static int net_card_rx_room(uint32_t frames) { return g_net_virtio ? vnet_rx_room(frames) : e1k_rx_room(frames); }
 /* The longest frame the card takes for one TCP segment of many MSS (0: one MSS only). */
 static uint32_t net_card_tso_max(void) { return g_net_virtio ? vnet_tso_max() : 0; }
@@ -283,12 +291,15 @@ static void nu_dhcp(const uint8_t *b, uint32_t n)
 }
 
 /* ---------------------------------------------------------------- UDP */
-static uint32_t nu_host_addr(uint32_t dst, uint16_t port, int *ok)
+/* Where a guest datagram or connection to dst:*port goes on the host;
+ * *port may change (a redirect). */
+static uint32_t nu_host_addr(uint32_t dst, uint16_t *port, int *ok)
 {
     *ok = 1;
+    if (ndc_redirect(dst, port)) return 0x7F000001u;   /* redirect= (net_dnsctl.h): the owner's port, in every mode */
     if (nu_net_blocks(dst)) { *ok = 0; return dst; }   /* no host access, restrict=internet (net_nohost.h) */
     if (dst == NU_GW) return 0x7F000001u;
-    if (dst == NU_DNS) { *ok = port == 53 && nu.dns; return nu.dns; }
+    if (dst == NU_DNS) { *ok = *port == 53 && nu.dns; return nu.dns; }
     if ((dst & 0xFFFFFF00u) == NU_NET || (dst >> 24) == 127 || (dst >> 28) >= 14 || !dst) *ok = 0;
     return dst;
 }
@@ -325,8 +336,13 @@ static void nu_udp_in(uint32_t dst, const uint8_t *u, uint32_t n)
     uint16_t sport = nu_get16(u), dport = nu_get16(u + 2), ul = nu_get16(u + 4);
     if (ul < 8 || ul > n) return;
     if (dport == 67) { nu_dhcp(u + 8, ul - 8u); return; }
+    uint32_t k;   /* the NAT's own DNS answers: restrict=isolated, DNS control (net_dnsctl.h) */
+    if (dst == NU_DNS && dport == 53 && ndc_udp_query(sport, u + 8, ul - 8u, nu.fb + 42, 1472, &k, g_net_restrict == NET_RESTRICT_ISOLATED)) {
+        if (k) nu_udp_out(NU_DNS, 53, sport, NU_GUEST, k);
+        return;
+    }
     int ok;
-    uint32_t hip = nu_host_addr(dst, dport, &ok);
+    uint32_t hip = nu_host_addr(dst, &dport, &ok);
     if (!ok) return;
     NuUdp *s = nu_udp_find(sport);
     if (!s) {
@@ -354,8 +370,14 @@ static void nu_udp_poll(NuUdp *u)
         /* the reply's source, as the guest addressed it */
         uint32_t src = ip;
         int dns = ip == nu.dns && port == 53;
-        if (!dns && g_net_restrict && nu_private_addr(ip)) continue;   /* restrict=internet: not from the LAN either */
-        if (dns) src = NU_DNS;
+        if (!dns && ndc_redirect_from(&src, &port)) {   /* a redirect's host port: from the address the guest wrote to */
+            u->t_active = host_ns();
+            nu_udp_out(src, port, u->gport, NU_GUEST, (uint32_t)n);
+            continue;
+        }
+        if (!dns && g_net_restrict == NET_RESTRICT_INTERNET && nu_private_addr(ip)) continue;   /* not from the LAN either */
+        if (!dns && g_net_restrict >= NET_RESTRICT_HOSTONLY && (ip >> 24) != 127) continue;    /* this host's loopback only */
+        if (dns) { src = NU_DNS; if (ndl_on()) ndl_reply(u->gport, nu.fb + 42, (uint32_t)n); }   /* dns-log (net_dnslog.h) */
         else if ((ip >> 24) == 127) src = NU_GW;
         u->t_active = host_ns();
         nu_udp_out(src, port, u->gport, NU_GUEST, (uint32_t)n);
@@ -801,7 +823,8 @@ static void nu_tcp_in(uint32_t src, uint32_t dst, const uint8_t *t, uint32_t n)
             return;
         }
         int ok;
-        uint32_t hip = nu_host_addr(dst, dport, &ok);
+        uint16_t hport = dport;
+        uint32_t hip = nu_host_addr(dst, &hport, &ok);
         if (ok && !nu_tcp_admit()) return;   /* too fast or too many at once: no answer, the guest's TCP asks again */
         /* at the cap, or out of the descriptor budget shared with
          * virtio-fs (fd_budget.h): the quietest goes, if quiet long enough */
@@ -812,7 +835,7 @@ static void nu_tcp_in(uint32_t src, uint32_t dst, const uint8_t *t, uint32_t n)
         else if (full && nu.tcp.live >= nu.tcp_max && !nu.tcp_cap_warned++)
             fprintf(stderr, "net: the guest has %u connections open, the most it may; refusing new ones while all are busy\n",
                     (unsigned)nu.tcp_max);
-        intptr_t h = ok && !full ? host_tcp_connect(hip, dport) : -1;
+        intptr_t h = ok && !full ? host_tcp_connect(hip, hport) : -1;
         if (h != -1 && !(c = (NuTcp *)nu_pool_take(&nu.tcp, sizeof *c, 1))) { host_sock_close(h); h = -1; }
         if (h == -1) {   /* not allowed, or the host has no socket for us */
             static int warned;
@@ -1011,6 +1034,7 @@ int net_backend_whole_tso(void) { return 1; }
 void net_backend_tx(const uint8_t *f, uint32_t len)
 {
     if (!nu.ready || len < 14) return;
+    ncap_frame(f, len);   /* capture= (net_pcap.h): every frame the guest sent */
     if (!(f[6] & 1)) { memcpy(nu.gmac, f + 6, 6); nu.gmac_known = 1; }
     uint16_t type = nu_get16(f + 12);
     if (type == 0x0806) { nu_arp(f + 14, len - 14); return; }
@@ -1055,6 +1079,7 @@ static void net_poll_one(void)
     for (NuTcp *c; (c = nu.aq.head); ) { nu_aq_del(c); nu_tcp_attn(c); }   /* what the sender left */
     uint64_t now = host_ns();
     nu_stat_line(now);
+    ndl_poll(now);   /* dns-log: queries the resolver left unanswered */
     if (nu_age(now, nu.t_poll) < NU_POLL_GAP) return;
     nu.t_poll = now;
     net_polled_at = now;
@@ -1185,39 +1210,85 @@ void net_backend_reset(void)
 /* -net VALUE: "none", or "user" followed by any of ",host" (the guest
  * may reach this host; net_nohost.h), ",nohost" (the default, accepted for
  * old command lines), ",restrict=internet", ",model=e1000e",
- * ",model=virtio". 0 = not understood (also: host and nohost together). */
-static int net_parse(const char *m, NetCard *c)
+ * ",model=virtio", ",restrict=hostonly|isolated" (net_nohost.h), ",capture=FILE" and
+ * ",capture-max=MB" (net_pcap.h; FILE without commas). 0 = not
+ * understood (also: host and nohost together); err says why when it can. */
+int net_parse_card(const char *m, int card, NetCard *c, char *err, size_t errn)
 {
+    err[0] = 0;
+    memset(c, 0, sizeof *c);
     if (strncmp(m, "user", 4) || (m[4] && m[4] != ',')) return 0;
     int host = 0, nohost = 0, restrict_ = 0, virt = VNET_DEFAULT;
+    const char *cap = NULL;
+    size_t capn = 0;
+    uint32_t cap_mb = 0;
+    NdcCfg dc;   /* DNS control (net_dnsctl.h) */
+    memset(&dc, 0, sizeof dc);
     for (const char *p = m + 4; *p; ) {
         p++;   /* the comma */
         size_t n = strcspn(p, ",");
         if (n == 4 && !strncmp(p, "host", 4)) host = 1;
         else if (n == 6 && !strncmp(p, "nohost", 6)) nohost = 1;
-        else if (n == 17 && !strncmp(p, "restrict=internet", 17)) restrict_ = 1;
+        else if (n == 17 && !strncmp(p, "restrict=internet", 17)) restrict_ = NET_RESTRICT_INTERNET;
+        else if (n == 17 && !strncmp(p, "restrict=hostonly", 17)) restrict_ = NET_RESTRICT_HOSTONLY;
+        else if (n == 17 && !strncmp(p, "restrict=isolated", 17)) restrict_ = NET_RESTRICT_ISOLATED;
         else if (n == 12 && !strncmp(p, "model=virtio", 12)) virt = 1;
         else if (n == 12 && !strncmp(p, "model=e1000e", 12)) virt = 0;
-        else return 0;
+        else if (n > 8 && !strncmp(p, "capture=", 8)) cap = p + 8, capn = n - 8;
+        else if (n > 12 && !strncmp(p, "capture-max=", 12)) {
+            uint32_t v = 0;
+            size_t i = 12;
+            for (; i < n && i < 20 && p[i] >= '0' && p[i] <= '9'; i++) v = v * 10 + (uint32_t)(p[i] - '0');
+            if (i != n || !v || v > NCAP_MB_MAX) { snprintf(err, errn, "capture-max=: 1 to %u (MB)", NCAP_MB_MAX); return 0; }
+            cap_mb = v;
+        }
+        else {
+            int r = ndc_parse_opt(&dc, card, p, n, err, errn);
+            if (r <= 0) return 0;
+        }
         p += n;
     }
+    if (!ndc_cfg_check(&dc, err, errn)) return 0;
     if (host && nohost) return 0;
+    if (restrict_ == NET_RESTRICT_HOSTONLY) {   /* this host is the point of it */
+        if (nohost) { snprintf(err, errn, "restrict=hostonly is this host only: not with nohost"); return 0; }
+        host = 1;
+    }
     c->nohost = !host; c->restrict_ = restrict_; c->virtio = virt;
+    if (cap_mb && !cap) { snprintf(err, errn, "capture-max= without capture=FILE"); return 0; }
+    char *path = cap ? (char *)malloc(capn + 1) : NULL;   /* the option's, kept for good */
+    if (cap && !path) { snprintf(err, errn, "out of memory"); return 0; }
+    if (path) { memcpy(path, cap, capn); path[capn] = 0; }
+    ncap_set(card, path, cap_mb);
+    ndc_set(card, &dc);
     return 1;
 }
 int net_option(const char *m)
 {
-    if (!strcmp(m, "none")) { g_net = 0; g_net_nohost = 1; g_net_restrict = 0; net_nextra = 0; return 1; }
+    char err[300];
     NetCard c;
-    if (!net_parse(m, &c)) return 0;
+    if (!strcmp(m, "none")) {
+        g_net = 0; g_net_nohost = 1; g_net_restrict = 0; net_nextra = 0;
+        ncap_set(0, NULL, 0);
+        ndc_set(0, NULL);
+        return 1;
+    }
+    if (!net_parse_card(m, 0, &c, err, sizeof err)) {
+        if (err[0]) die("-net %s: %s", m, err);
+        return 0;
+    }
     g_net = 1; g_net_nohost = c.nohost; g_net_restrict = c.restrict_; g_net_virtio = c.virtio;
     return 1;
 }
 int nic_option(const char *m)
 {
+    char err[300];
     NetCard c;
-    if (!net_parse(m, &c)) return 0;
     if (net_nextra >= NET_CARDS - 1) die("-nic: at most %d network cards in all", NET_CARDS);
+    if (!net_parse_card(m, net_nextra + 1, &c, err, sizeof err)) {
+        if (err[0]) die("-nic %s: %s", m, err);
+        return 0;
+    }
     net_cards[++net_nextra] = c;
     return 1;
 }

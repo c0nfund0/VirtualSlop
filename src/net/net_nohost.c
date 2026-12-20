@@ -2,7 +2,7 @@
 /* net_nohost.c - see net_nohost.h. */
 #include "net/net_nohost.h"
 int g_net_nohost = 1;   /* the guest reaches the host only with -net user,host */
-int g_net_restrict;     /* -net user,restrict=internet */
+int g_net_restrict;     /* -net user,restrict=... (NET_RESTRICT_*) */
 
 #include "net/net_user.h"
 #define NH_GW      NU_GW         /* the selected card's gateway: 10.0.2.2 for card 0 */
@@ -47,6 +47,8 @@ int nu_private_addr(uint32_t dst)
 
 int nu_net_blocks(uint32_t dst)
 {
-    if (g_net_restrict && nu_private_addr(dst)) return 1;
+    if (g_net_restrict == NET_RESTRICT_ISOLATED) return 1;   /* DHCP and DNS are the NAT's own (net_dns.h) */
+    if (g_net_restrict == NET_RESTRICT_HOSTONLY && dst != NH_GW && dst != NU_DNS) return 1;
+    if (g_net_restrict == NET_RESTRICT_INTERNET && nu_private_addr(dst)) return 1;
     return nu_nohost_blocks(dst);
 }

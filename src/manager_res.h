@@ -151,7 +151,11 @@
 #define IDC_DSK_HELP    1506
 #define IDC_NIC_MODEL   1510
 #define IDC_NIC_HOST    1511
-#define IDC_NIC_LAN     1512
+#define IDC_NIC_NETMODE 1512
+#define IDC_NIC_DNSLOG  1513
+#define IDC_NIC_DNSHOSTS 1514
+#define IDC_NIC_DNSBROWSE 1515
+#define IDC_NIC_SINK    1516
 #define IDC_SH_TAG      1520
 #define IDC_SH_DIR      1521
 #define IDC_SH_BROWSE   1522

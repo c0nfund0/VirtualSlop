@@ -773,6 +773,48 @@ static void net_tests(void)
     CHECK(mgr_net_set(n, sizeof n, "restrict=internet", 0) && !strcmp(n, "user,model=e1000e,host"), "off when absent: %s", n);
     snprintf(n, sizeof n, "user,model=virtio,model=virtio,model=virtio,model=virtio");
     CHECK(!mgr_net_set(n, sizeof n, "restrict=internet", 1), "too long refused");
+    /* the network modes (0.4): one restrict= at a time, host only drops nohost, capture= kept */
+    char m[MGR_NET];
+    snprintf(m, sizeof m, "user,nohost,capture=C:\\x y\\a.pcap,capture-max=5");
+    CHECK(mgr_net_mode(m) == 0 && !strcmp(mgr_net_mode_text(m), "internet and LAN") && mgr_net_has_prefix(m, "capture="), "mode 0: %s", m);
+    CHECK(mgr_net_set_mode(m, sizeof m, 1) && mgr_net_mode(m) == 1 && !strcmp(m, "user,nohost,capture=C:\\x y\\a.pcap,capture-max=5,restrict=internet"), "internet only: %s", m);
+    CHECK(mgr_net_set_mode(m, sizeof m, 2) && mgr_net_mode(m) == 2 && !strcmp(m, "user,capture=C:\\x y\\a.pcap,capture-max=5,restrict=hostonly"), "host only: %s", m);
+    CHECK(mgr_net_set_mode(m, sizeof m, 3) && mgr_net_mode(m) == 3 && !mgr_net_has(m, "restrict=hostonly") && !strcmp(mgr_net_mode_text(m), "isolated"), "isolated: %s", m);
+    CHECK(mgr_net_set_mode(m, sizeof m, 0) && mgr_net_mode(m) == 0 && !strcmp(m, "user,capture=C:\\x y\\a.pcap,capture-max=5"), "back to 0: %s", m);
+    CHECK(!mgr_net_has_prefix("user,host", "capture="), "no capture");
+    /* the card's DNS part (Network card dialog) */
+    {
+        char d[MGR_NET] = "user,restrict=isolated,capture=a.pcap", g[64], e[200];
+        CHECK(mgr_net_set_dns(d, sizeof d, 1, "dns-hosts.txt", "192.0.2.1", e, sizeof e)
+              && !strcmp(d, "user,restrict=isolated,capture=a.pcap,dns-hosts=dns-hosts.txt,dns=sinkhole:192.0.2.1,dns-log"), "DNS set: %s", d);
+        CHECK(mgr_net_get(d, "dns-hosts=", g, sizeof g) && !strcmp(g, "dns-hosts.txt"), "hosts read back: %s", g);
+        CHECK(mgr_net_get(d, "dns=sinkhole:", g, sizeof g) && !strcmp(g, "192.0.2.1"), "sinkhole read back: %s", g);
+        CHECK(!mgr_net_get(d, "dns-log=", g, sizeof g), "no log file named");
+        CHECK(mgr_net_set_dns(d, sizeof d, 1, "other.txt", "10.0.0.9", e, sizeof e)
+              && !strcmp(d, "user,restrict=isolated,capture=a.pcap,dns-log,dns-hosts=other.txt,dns=sinkhole:10.0.0.9"), "DNS changed: %s", d);
+        snprintf(d, sizeof d, "user,dns-log=q.log,dns-log-max=5,dns-hosts=h");
+        CHECK(mgr_net_set_dns(d, sizeof d, 1, "h", "", e, sizeof e) && !strcmp(d, "user,dns-log=q.log,dns-log-max=5,dns-hosts=h"), "a log file set by hand kept: %s", d);
+        CHECK(mgr_net_set_dns(d, sizeof d, 0, "", "", e, sizeof e) && !strcmp(d, "user"), "all off: %s", d);
+        snprintf(d, sizeof d, "user,host");
+        static const char *const badh[] = { "a,b", "..\\x", "C:\\h", "d/h", "..", "." };
+        for (size_t i = 0; i < sizeof badh / sizeof *badh; i++)
+            CHECK(!mgr_net_set_dns(d, sizeof d, 0, badh[i], "", e, sizeof e) && strstr(e, "VM's folder") && !strcmp(d, "user,host"), "hosts %s refused", badh[i]);
+        static const char *const bads[] = { "1.2.3", "1.2.3.4.5", "256.1.1.1", "1.2.3.4 ", "a.b.c.d", "1..2.3", "0001.2.3.4", "-1.2.3.4" };
+        for (size_t i = 0; i < sizeof bads / sizeof *bads; i++)
+            CHECK(!mgr_net_set_dns(d, sizeof d, 0, "", bads[i], e, sizeof e) && strstr(e, "IPv4") && !strcmp(d, "user,host"), "sinkhole %s refused", bads[i]);
+        char big[MGR_NET];
+        memset(big, 'h', sizeof big - 20); big[sizeof big - 20] = 0;
+        CHECK(!mgr_net_set_dns(d, sizeof d, 1, big, "", e, sizeof e) && strstr(e, "too long") && !strcmp(d, "user,host"), "too long refused, nothing changed");
+    }
+    /* a long net line (a capture path) survives the VM file's round trip */
+    MgrVm v;
+    char err[300];
+    static char cfg[CFG_MAX_FILE];
+    char line[MGR_NET + 16], val[MGR_NET - 40];
+    memset(val, 'p', sizeof val - 1); val[sizeof val - 1] = 0;
+    snprintf(line, sizeof line, "net = user,restrict=isolated,capture=%s\n", val);
+    snprintf(cfg, sizeof cfg, "format = 2\nname = n\n%s", line);
+    CHECK(mgr_vm_parse(cfg, strlen(cfg), &v, err, sizeof err) && strstr(v.net, val) && mgr_net_mode(v.net) == 3, "a long net line read: %s", err);
 }
 
 /* host USB devices: usb-device (VID:PID, found at start) and usbdev (a bus ID) lines */

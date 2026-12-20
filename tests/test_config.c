@@ -86,7 +86,31 @@ static void good_files(void)
     EXPECT("/v/vm.cfg", "audio = off\n", "");
     EXPECT("/v/vm.cfg", "audio = none\n", "-audio|none");
     EXPECT("/v/vm.cfg", "audio = wav:out.wav\n", "-audio|wav:/v/out.wav");
-    EXPECT("/v/vm.cfg", "audio = wav:/abs/o.wav\n", "-audio|wav:/abs/o.wav");
+    /* a file vslop writes (and empties) stays inside the VM's folder (security rules 1 and 4) */
+    EXPECT("/v/vm.cfg", "audio = wav:sub/o.wav\n", "-audio|wav:/v/sub/o.wav");
+    EXPECT_ERR("audio = wav:/abs/o.wav\n", "inside the VM's folder");
+    EXPECT_ERR("audio = wav:../o.wav\n", "inside the VM's folder");
+    EXPECT_ERR("audio = wav:a/../../o.wav\n", "inside the VM's folder");
+    EXPECT_ERR("audio = wav:a\\..\\..\\o.wav\n", "inside the VM's folder");
+    EXPECT_ERR("audio = wav:C:\\o.wav\n", "inside the VM's folder");
+    EXPECT_ERR("audio = wav:\\\\srv\\s\\o.wav\n", "inside the VM's folder");
+    /* net: capture=FILE relative to the VM's folder; the rest as written (0.4) */
+    EXPECT("/v/vm.cfg", "net = user,restrict=isolated,capture=n.pcap,capture-max=5\n", "-net|user,restrict=isolated,capture=/v/n.pcap,capture-max=5");
+    EXPECT("/v/vm.cfg", "net = user,capture=c/n.pcap\nnet = user,restrict=hostonly\n", "-net|user,capture=/v/c/n.pcap|-nic|user,restrict=hostonly");
+    EXPECT("/v/vm.cfg", "net = user,capture=a.pcap,model=virtio,capture=b.pcap\n", "-net|user,capture=/v/a.pcap,model=virtio,capture=/v/b.pcap");
+    EXPECT("vm.cfg", "net = user,capture=-x.pcap\n", "-net|user,capture=./-x.pcap");
+    /* ... and like wav:, only inside the VM's folder (SEC-014); every capture= of the line checked */
+    EXPECT_ERR("net = user,capture=/abs/n.pcap\n", "inside the VM's folder");
+    EXPECT_ERR("net = user,capture=../n.pcap\n", "inside the VM's folder");
+    EXPECT_ERR("net = user,capture=ok.pcap,capture=/etc/x\n", "inside the VM's folder");
+    EXPECT_ERR("net = user\nnet = user,capture=C:\\x.pcap\n", "inside the VM's folder");
+    /* dns-hosts=FILE and dns-log=FILE: the same rule; dns-log alone and the other DNS parts as written */
+    EXPECT("/v/vm.cfg", "net = user,dns-hosts=hosts.txt,dns=sinkhole:10.1.2.3,redirect=10.1.2.3:80-8080\n",
+           "-net|user,dns-hosts=/v/hosts.txt,dns=sinkhole:10.1.2.3,redirect=10.1.2.3:80-8080");
+    EXPECT("/v/vm.cfg", "net = user,dns-log,dns-hosts=d/h\n", "-net|user,dns-log,dns-hosts=/v/d/h");
+    EXPECT_ERR("net = user,dns-hosts=/etc/hosts\n", "dns-hosts=FILE: FILE must be inside the VM's folder");
+    EXPECT_ERR("net = user,dns-hosts=../hosts\n", "inside the VM's folder");
+    EXPECT_ERR("net = user,dns-hosts=ok,dns-hosts=C:\\Windows\\System32\\drivers\\etc\\hosts\n", "inside the VM's folder");
     EXPECT("/v/vm.cfg", "share = h=sh,uid=1000,ro,gid=100\n", "-share|h=/v/sh,uid=1000,ro,gid=100");
     /* UTF-8 values pass unchanged */
     EXPECT("/v/vm.cfg", "hda = J\xC3\xA4rjestelm\xC3\xA4 \xF0\x9F\x92\xBE.img\n", "-hda|/v/J\xC3\xA4rjestelm\xC3\xA4 \xF0\x9F\x92\xBE.img");

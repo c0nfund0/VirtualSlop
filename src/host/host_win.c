@@ -291,6 +291,49 @@ int host_file_private(const char *path)
     return e == 0;
 }
 
+/* capture= (net/net_pcap.h net_cap_create): a new file (CREATE_NEW: an
+ * existing name, link or not, is never opened that way), this user only;
+ * with reuse, an existing one only if it is a plain file with one link
+ * (no reparse point: opened as itself, not followed), then emptied. */
+int host_capture_create(const char *path, int reuse, HostFile *f, uint64_t *epoch_us, char *err, size_t errn)
+{
+    wchar_t w[MAX_PATH + 8];
+    if (!MultiByteToWideChar(CP_ACP, 0, path, -1, w, MAX_PATH + 8)) { snprintf(err, errn, "%s: path too long", path); return 0; }
+    HANDLE h = CreateFileW(w, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    DWORD e = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+    int made = h != INVALID_HANDLE_VALUE;
+    if (!made && reuse && (e == ERROR_FILE_EXISTS || e == ERROR_ALREADY_EXISTS)) {
+        h = CreateFileW(w, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        BY_HANDLE_FILE_INFORMATION bi;
+        if (h != INVALID_HANDLE_VALUE && (!GetFileInformationByHandle(h, &bi) || bi.nNumberOfLinks != 1 ||
+            (bi.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE)) ||
+            GetFileType(h) != FILE_TYPE_DISK)) {
+            CloseHandle(h);
+            snprintf(err, errn, "%s: exists and is not a plain file; not overwritten", path);
+            return 0;
+        }
+        if (h != INVALID_HANDLE_VALUE && !SetEndOfFile(h)) { CloseHandle(h); h = INVALID_HANDLE_VALUE; }   /* at offset 0: empty */
+        e = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+    }
+    if (h == INVALID_HANDLE_VALUE) {
+        snprintf(err, errn, "%s: %s", path, e == ERROR_FILE_EXISTS || e == ERROR_ALREADY_EXISTS ? "exists already" :
+                 e == ERROR_PATH_NOT_FOUND ? "no such folder" : e == ERROR_ACCESS_DENIED ? "access denied" : "cannot create it");
+        return 0;
+    }
+    if (made && !host_file_private(path)) {   /* fail closed: no capture readable by others */
+        CloseHandle(h);
+        DeleteFileW(w);
+        snprintf(err, errn, "%s: cannot make it private to this user", path);
+        return 0;
+    }
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    uint64_t t = (uint64_t)ft.dwHighDateTime << 32 | ft.dwLowDateTime;   /* 100 ns since 1601 */
+    *epoch_us = t / 10u - 11644473600000000ull;
+    *f = h;
+    return 1;
+}
+
 /* ------------------------------------------- disk snapshots (disk/disk_snap.h) */
 #include "disk/disk_snap.h"
 static int hds_mkdir(const char *path) { return CreateDirectoryA(path, NULL) || GetLastError() == ERROR_ALREADY_EXISTS; }

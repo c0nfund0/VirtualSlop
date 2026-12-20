@@ -264,6 +264,33 @@ int host_random(void *p, size_t n)
     close(f);
     return ok;
 }
+/* capture= (net/net_pcap.h net_cap_create): a new file, mode 0600, a link
+ * never followed; with reuse, an existing one only if it is a regular
+ * file of this user's with one link, then emptied. 1 = ok. */
+int host_capture_create(const char *path, int reuse, HostFile *f, uint64_t *epoch_us, char *err, size_t errn)
+{
+    int fd = open(path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0 && errno == EEXIST && reuse) {
+        fd = open(path, O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);   /* a FIFO must not block this */
+        struct stat st;
+        if (fd >= 0 && (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_uid != geteuid())) {
+            close(fd);
+            snprintf(err, errn, "%s: exists and is not a plain file of yours; not overwritten", path);
+            return 0;
+        }
+        if (fd >= 0 && (ftruncate(fd, 0) || fcntl(fd, F_SETFL, O_RDWR) < 0)) { close(fd); fd = -1; }
+    }
+    if (fd < 0) {
+        snprintf(err, errn, "%s: %s", path, errno == EEXIST ? "exists already" : errno == ELOOP ? "is a link; not followed" : strerror(errno));
+        return 0;
+    }
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    *epoch_us = (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
+    *f = fd;
+    return 1;
+}
+
 /* -net user,nohost (net_nohost.h): is ip one of this host's own addresses?
  * The kernel answers: a UDP socket connected to a local address gets that
  * address as its source (the "local" routing table), any other address a

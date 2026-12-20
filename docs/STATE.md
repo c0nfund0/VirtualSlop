@@ -705,6 +705,87 @@ Device status in one line each (Linux/KVM):
   `--selftest` under Wine, fuzz `net` 60 s. `make bench`: per-MB costs
   unchanged. **Not run on WHP.** The control port has `poweroff` (vslop exits as on the
   guest's ACPI S5); unit-tested only.
+- **Host only, isolated, packet capture (0.4, 2026-12-20):**
+  `-net user,restrict=hostonly` (implies `,host`; with `,nohost`
+  refused): 10.0.2.2 and DNS only, every other address refused
+  (`nu_net_blocks()` in `src/net/net_nohost.c`; UDP replies only from
+  127/8 or the resolver). `restrict=isolated`: nothing reaches a host
+  socket; DNS to 10.0.2.3 is answered by `src/net/net_dns.c` (one
+  question, NXDOMAIN unless the hook `net_dns_entry` knows the name; the
+  hook is for 0.4's DNS control, none set yet), DHCP and ping to
+  .2/.3 still answered. `-profile secure` only raises restrict 0 to
+  internet, so hostonly under the profile is DNS only. Packet capture
+  `src/net/net_pcap.c`: `capture=FILE[,capture-max=MB]` per card,
+  `ncap_frame()` at `net_backend_tx()` (guest -> NAT) and
+  `net_card_receive()` (NAT -> guest, when the card took it), a 4 MB queue
+  per card under the device lock, one writer thread per capture
+  (`host_pwrite()` with no lock), drop + count when full, the cap ends the
+  capture with one log line, a write error too, atexit drains the queue.
+  The file: `host_capture_create()` in host_posix.c (O_EXCL|O_NOFOLLOW
+  0600; an existing one only if regular, one link, ours) and host_win.c
+  (CREATE_NEW + this-user ACL; reuse with FILE_FLAG_OPEN_REPARSE_POINT,
+  no reparse point/folder/device, one link). Control `capture start
+  [CARD] [NAME]` (bare name in the capture folder, never overwrites) /
+  `capture stop [CARD]`; `stat` lines. vm.cfg: capture= confined to (SEC-014) and resolved against
+  the VM folder (as `audio = wav:`). vslop-manager: the card dialog's
+  Network drop-down (4 modes; host only ticks and greys "reach this
+  computer"), net lines up to 1200 bytes (`MGR_NET`) so a capture path
+  survives, options the dialog does not show are kept. Tested:
+  `tests/test_net_capture.sh` (64 checks: options, pcap records, snap
+  length, the file's safety against links/FIFO/folder/hard link, NAME
+  rules, capture-max, a full queue never waiting, a failed write, the
+  exit drain), `tests/test_nohost.sh` (hostonly/isolated refusals and
+  the DNS answers, 5181 checks), `tests/test_net_restrict_linux.sh` on KVM
+  (Alpine: hostonly reaches a host HTTP server and not the outside, the
+  capture read back by `tests/pcap_check.py` with DHCP both ways;
+  isolated: DHCP, NXDOMAIN, 10.0.2.2 and the outside unreachable;
+  capture start/stop on the control port with the sandbox on),
+  test_config (capture= resolved), test_manager + `--selftest` under Wine
+  (the dialog's modes), fuzz target `dns` (reproducer run only: no clang
+  here). **Not run on WHP**: none of it (the Windows file create, the
+  manager dialog on Windows, Wireshark opening a capture). Port forwarding
+  was left out of 0.4 (owner, 2026-12-20).
+- DNS control (0.4, drafted 2026-12-20): per card `dns-hosts=FILE`,
+  `dns=sinkhole:IP`, `redirect=IP:PORT-HOSTPORT`, `dns-log[=FILE]
+  [,dns-log-max=MB]` (docs/USAGE.md). `src/net/net_dnshosts.c` parses the
+  hosts file (1 MB, 10000 names, 253/63; IPv6 lines read and left out;
+  an open-addressing hash table, wildcards looked up by suffix from the
+  longest, so a lookup is a few hash probes, not a scan).
+  `src/net/net_dnsctl.c`: the options, the answer order hosts > sinkhole >
+  this computer's resolver (normal) / NXDOMAIN (isolated), queries the
+  NAT cannot read answered FORMERR/NOTIMP once it answers for the card,
+  `dns reload` (the file read with no lock, the table swapped under the
+  device lock; a bad file keeps the old one), redirects (checked by
+  `nu_host_addr()` before the restrict filters, replies mapped back in
+  `nu_udp_poll()`), `stat`'s `dns card N:` line. `src/net/net_dns.c` now
+  parses a query once (`net_dns_parse()`), builds the answer
+  (`net_dns_build()`) and reads a resolver's reply for the log
+  (`net_dns_reply()`, bounded: 32 records, 128 name steps).
+  `src/net/net_dnslog.c`: the log - a line per query once answered
+  (forwarded ones wait for the reply, matched by the guest's port and the
+  ID, 64 a card, 5 s, then `no-reply`), names escaped to `\xHH`, 100
+  lines a second in bursts of 500 (the rest counted in one note), a 256 KB
+  queue a card, one writer thread for all cards, `dns-log-max` (default
+  64 MB) with one log line; the file made by `host_capture_create()` as
+  `capture=`'s; `dns log [CARD] [N]` and `stat`'s `dns-log card N:` lines.
+  vm.cfg: `dns-hosts=` and `dns-log=` confined to the VM folder (as
+  `capture=`, SEC-014). vslop-manager: the card dialog's DNS box (log,
+  hosts file - one from elsewhere copied into the VM folder as
+  `dns-hosts.txt` after asking -, sinkhole); import keeps the names only.
+  Tested: `tests/test_net_dns.sh` (163 checks: the parser on hostile
+  files, precedence, wildcards, block/0.0.0.0, AAAA/TXT, malformed
+  queries, reload, redirect bounds and mapping, the log's lines, escaping,
+  flood, cap, links, the default file; TSan: the log writer and a reload
+  thread against the vCPU), fuzz targets `dns` (replies too) and new
+  `dnshosts` (reproducers only: no clang here), test_config, test_manager
+  + `--selftest` under Wine, test_import, and
+  `tests/test_net_dns_linux.sh` on KVM (Alpine: hosts entry, wildcard,
+  block, sinkhole, TCP and UDP redirects to servers on 127.0.0.1 from an
+  isolated card, the log file, `dns log`, `stat`, `dns reload` seen by the
+  guest, normal mode logging the resolver's answer). **Not run on WHP**:
+  none of it (the Windows file create for the log, the hosts file read
+  under the Windows sandbox, the manager's DNS box and its copy, a Windows
+  guest's resolver).
 - Instance manager (`tools/vslop_mgr.py` + client `tools/vslop_mgrctl.py`,
   2026-12-17): runs on the Windows host; the agent in the stable development
   guest uploads builds, starts/stops test instances (forced to

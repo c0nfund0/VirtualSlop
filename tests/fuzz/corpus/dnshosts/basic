@@ -1,0 +1,7 @@
+# seed
+127.0.0.1 localhost
+93.184.216.34 example.com www.example.com
+10.9.8.7 *.test.example
+block ads.example.com
+0.0.0.0 null.example
+::1 ip6-localhost

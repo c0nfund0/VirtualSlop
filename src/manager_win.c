@@ -1448,7 +1448,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             static const int nw[] = { 26, 60, 58, 64, 70 };
             ui_lv_columns(d, IDC_NICS, nn, nw, 5);
             g_nnic = 0;
-            if (vm->net[0]) { snprintf(g_nic[g_nnic++], 64, "%s", vm->net); for (int i = 0; i < vm->nnic; i++) snprintf(g_nic[g_nnic++], 64, "%s", vm->nic[i]); }
+            if (vm->net[0]) { snprintf(g_nic[g_nnic++], MGR_NET, "%s", vm->net); for (int i = 0; i < vm->nnic; i++) snprintf(g_nic[g_nnic++], MGR_NET, "%s", vm->nic[i]); }
             static const wchar_t *const sn[] = { L"Name", L"Folder", L"Access", L"Owner (Linux)" };
             static const int sw[] = { 56, 150, 50, 50 };
             ui_lv_columns(d, IDC_SHARELIST, sn, sw, 4);
@@ -1639,8 +1639,9 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             UiNicEdit e;
             snprintf(e.net, sizeof e.net, "%s", add ? "user" : g_nic[s]);
             e.index = s;
+            e.dir = it->dir;
             if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_NIC), d, ui_nic_proc, (LPARAM)&e) != IDOK) return TRUE;
-            snprintf(g_nic[s], 64, "%s", e.net);
+            snprintf(g_nic[s], MGR_NET, "%s", e.net);
             if (add) g_nnic++;
             ui_nics_show(d);
             return TRUE;
@@ -3511,17 +3512,92 @@ static int selftest(const wchar_t *libarg)
             UiNicEdit ne;
             snprintf(ne.net, sizeof ne.net, "user");
             ne.index = 1;
+            ne.dir = NULL;
             HWND nd2 = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_NIC), sd, ui_nic_proc, (LPARAM)&ne);
             ST(nd2 != NULL, "network card dialog");
             if (nd2) {
                 SendDlgItemMessageW(nd2, IDC_NIC_MODEL, CB_SETCURSEL, 1, 0);
-                CheckDlgButton(nd2, IDC_NIC_LAN, BST_CHECKED);
+                SendDlgItemMessageW(nd2, IDC_NIC_NETMODE, CB_SETCURSEL, 1, 0);
                 join_w(p, lib, L"dialog-nic.bmp"); ST(save_bmp(nd2, p), "network card dialog picture");
                 SendMessageW(nd2, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
                 ST(mgr_net_has(ne.net, "model=e1000e") && mgr_net_has(ne.net, "restrict=internet") && !mgr_net_has(ne.net, "host"), "card dialog result: %s", ne.net);
                 DestroyWindow(nd2);
-                snprintf(g_nic[g_nnic++], 64, "%s", ne.net);
+            }
+            {   /* the network modes: host only ticks "reach this computer" and greys it; a capture= kept */
+                UiNicEdit n3;
+                snprintf(n3.net, sizeof n3.net, "user,nohost,restrict=internet,capture=C:\\cap\\a.pcap");
+                n3.index = 2;
+                n3.dir = NULL;
+                HWND nd3 = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_NIC), sd, ui_nic_proc, (LPARAM)&n3);
+                ST(nd3 != NULL && SendDlgItemMessageW(nd3, IDC_NIC_NETMODE, CB_GETCURSEL, 0, 0) == 1, "the dialog shows internet only");
+                if (nd3) {
+                    SendDlgItemMessageW(nd3, IDC_NIC_NETMODE, CB_SETCURSEL, 2, 0);
+                    SendMessageW(nd3, WM_COMMAND, MAKEWPARAM(IDC_NIC_NETMODE, CBN_SELCHANGE), (LPARAM)GetDlgItem(nd3, IDC_NIC_NETMODE));
+                    ST(IsDlgButtonChecked(nd3, IDC_NIC_HOST) == BST_CHECKED && !IsWindowEnabled(GetDlgItem(nd3, IDC_NIC_HOST)), "host only: the tick box set and greyed");
+                    join_w(p, lib, L"dialog-nic-hostonly.bmp"); ST(save_bmp(nd3, p), "network card dialog picture (host only)");
+                    SendMessageW(nd3, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+                    ST(!strcmp(n3.net, "user,capture=C:\\cap\\a.pcap,restrict=hostonly"), "host only result: %s", n3.net);
+                    DestroyWindow(nd3);
+                }
+                nd3 = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_NIC), sd, ui_nic_proc, (LPARAM)&n3);
+                if (nd3) {
+                    SendDlgItemMessageW(nd3, IDC_NIC_NETMODE, CB_SETCURSEL, 3, 0);
+                    SendMessageW(nd3, WM_COMMAND, MAKEWPARAM(IDC_NIC_NETMODE, CBN_SELCHANGE), (LPARAM)GetDlgItem(nd3, IDC_NIC_NETMODE));
+                    SendMessageW(nd3, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+                    ST(!strcmp(n3.net, "user,capture=C:\\cap\\a.pcap,restrict=isolated"), "isolated result: %s", n3.net);
+                    DestroyWindow(nd3);
+                }
+                snprintf(g_nic[g_nnic++], MGR_NET, "%s", ne.net);
                 ui_nics_show(sd);
+            }
+            {   /* the DNS part: a hosts file from outside copied into the VM's folder, a sinkhole, the log */
+                UiNicEdit n4;
+                wchar_t vmd[WPATH], hsrc[WPATH], hdst[WPATH];
+                join_w(vmd, lib, L"dns-vm");
+                CreateDirectoryW(vmd, NULL);
+                join_w(hsrc, lib, L"my-hosts");
+                static const char hs[] = "10.1.1.1 own.example\r\nblock ads.example\r\n";
+                ST(write_file_w(hsrc, hs, sizeof hs - 1), "a hosts file outside the VM's folder");
+                snprintf(n4.net, sizeof n4.net, "user,restrict=isolated");
+                n4.index = 0;
+                n4.dir = vmd;
+                HWND nd4 = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_NIC), sd, ui_nic_proc, (LPARAM)&n4);
+                ST(nd4 != NULL, "network card dialog (DNS)");
+                if (nd4) {
+                    char h8[MGR_PATH];
+                    w2u(hsrc, h8, (int)sizeof h8);
+                    CheckDlgButton(nd4, IDC_NIC_DNSLOG, BST_CHECKED);
+                    set_text8(nd4, IDC_NIC_DNSHOSTS, h8);
+                    set_text8(nd4, IDC_NIC_SINK, "300.1.1.1");
+                    join_w(p, lib, L"dialog-nic-dns.bmp"); ST(save_bmp(nd4, p), "network card dialog picture (DNS)");
+                    SendMessageW(nd4, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+                    ST(!strcmp(n4.net, "user,restrict=isolated") && strstr(g_st_last_ask, "IPv4"), "a bad sinkhole refused: %s / %s", n4.net, g_st_last_ask);
+                    set_text8(nd4, IDC_NIC_SINK, "192.0.2.1");
+                    SendMessageW(nd4, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+                    ST(!strcmp(n4.net, "user,restrict=isolated,dns-hosts=dns-hosts.txt,dns=sinkhole:192.0.2.1,dns-log"), "DNS result: %s", n4.net);
+                    join_w(hdst, vmd, L"dns-hosts.txt");
+                    size_t hn = 0;
+                    char *hb = read_file_w(hdst, 1 << 20, &hn);
+                    ST(hb && hn == sizeof hs - 1 && !memcmp(hb, hs, hn), "the hosts file copied into the VM's folder");
+                    free(hb);
+                    DestroyWindow(nd4);
+                }
+                nd4 = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_NIC), sd, ui_nic_proc, (LPARAM)&n4);
+                if (nd4) {   /* shown again; a path inside the folder becomes its name; all off */
+                    char h8[MGR_PATH];
+                    get_text8(nd4, IDC_NIC_DNSHOSTS, h8, sizeof h8);
+                    ST(!strcmp(h8, "dns-hosts.txt") && IsDlgButtonChecked(nd4, IDC_NIC_DNSLOG) == BST_CHECKED, "the DNS part shown again: %s", h8);
+                    w2u(hdst, h8, (int)sizeof h8);
+                    set_text8(nd4, IDC_NIC_DNSHOSTS, h8);
+                    SendMessageW(nd4, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+                    ST(strstr(n4.net, ",dns-hosts=dns-hosts.txt,"), "a path in the VM's folder: its name: %s", n4.net);
+                    CheckDlgButton(nd4, IDC_NIC_DNSLOG, BST_UNCHECKED);
+                    set_text8(nd4, IDC_NIC_DNSHOSTS, "");
+                    set_text8(nd4, IDC_NIC_SINK, "");
+                    SendMessageW(nd4, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+                    ST(!strcmp(n4.net, "user,restrict=isolated"), "DNS all off: %s", n4.net);
+                    DestroyWindow(nd4);
+                }
             }
             UiShareEdit se;
             memset(&se, 0, sizeof se);

@@ -586,9 +586,44 @@ static int imp_fix_value(const ImpEnv *env, ImpResult *r, const char *name, cons
         return mgr_share_format(&s, out, outn);
     }
     if (o->kind == CFG_AUDIO && !strncmp(val, "wav:", 4) && val[4]) {
-        if (!imp_path(env, r, name, val + 4, 1, 0, p, sizeof p)) return 0;
-        int w = snprintf(out, outn, "wav:%s", p);
+        /* vm.cfg's files vslop writes stay in the VM's folder (cfg_path_inside()): the name only */
+        const char *b = imp_base(val + 4), *c = strrchr(b, ':');
+        if (c) b = c + 1;   /* "C:x.wav" */
+        if (!*b || !strcmp(b, "..") || !strcmp(b, ".")) { imp_say(&r->msgs, IMP_ERROR, "%s %s: no file name", name, val); return 0; }
+        if (b != val + 4) imp_say(&r->msgs, IMP_NOTE, "%s %s: written into the VM's folder as %s (a VM file names files inside its folder only)", name, val, b);
+        int w = snprintf(out, outn, "wav:%s", b);
         return w > 0 && (size_t)w < outn;
+    }
+    if (o->kind == CFG_NET) {   /* capture=, dns-log=, dns-hosts=FILE: the name only, in the VM's folder (as wav: above) */
+        static const char *const fk[3] = { "capture=", "dns-log=", "dns-hosts=" };
+        size_t on = 0;
+        for (const char *q = val; ; ) {
+            size_t pl = strcspn(q, ",");
+            const char *part = q;
+            size_t partl = pl;
+            char nm[MGR_PATH];
+            int f = -1;
+            for (int i = 0; i < 3; i++) if (pl > strlen(fk[i]) && !strncmp(q, fk[i], strlen(fk[i]))) f = i;
+            size_t kl = f >= 0 ? strlen(fk[f]) : 0;
+            if (f >= 0 && pl - kl < sizeof nm) {
+                memcpy(nm, q + kl, pl - kl); nm[pl - kl] = 0;
+                const char *b = imp_base(nm), *c = strrchr(b, ':');
+                if (c) b = c + 1;
+                if (!*b || !strcmp(b, "..") || !strcmp(b, ".")) { imp_say(&r->msgs, IMP_ERROR, "%s %s: %s has no file name", name, val, fk[f]); return 0; }
+                if (b != nm && f < 2) imp_say(&r->msgs, IMP_NOTE, "%s %s: the %s is written into the VM's folder as %s (a VM file names files inside its folder only)", name, val, f ? "DNS log" : "capture", b);
+                if (b != nm && f == 2) imp_say(&r->msgs, IMP_WARN, "%s %s: copy %s into the VM's folder: the VM reads its hosts file %s from there (a VM file names files inside its folder only)", name, val, nm, b);
+                if (on + kl + strlen(b) + 2 > outn) return 0;
+                memcpy(out + on, fk[f], kl); on += kl;
+                part = b; partl = strlen(b);
+            }
+            if (on + partl + 2 > outn) return 0;
+            memcpy(out + on, part, partl); on += partl;
+            q += pl;
+            if (!*q) break;
+            out[on++] = *q++;
+        }
+        out[on] = 0;
+        return 1;
     }
     if (!strcmp(key, "vnc")) {
         MgrVnc x;
@@ -701,7 +736,8 @@ static int imp_build(const ImpCmd *c, const ImpCheck *k, const ImpEnv *env, ImpR
         }
         if (!strcmp(key, "net") && v && (vm->net[0] || vm->nnic)) {   /* vslop: a second -net replaces card 0, -net none drops them all */
             if (!strcmp(v, "none")) { vm->net[0] = 0; vm->nnic = 0; }
-            else { snprintf(vm->net, sizeof vm->net, "%.63s", v); continue; }
+            else if (mgr_copy(vm->net, sizeof vm->net, v)) continue;
+            else { imp_say(&r->msgs, IMP_ERROR, "%s %s: too long for vm.cfg", it->name, v); continue; }
             imp_say(&r->msgs, IMP_NOTE, "%s %s: replaces the network card%s before it, as in vslop (the last -net wins)", it->name, v, vm->nnic ? "s" : "");
         }
         char err[300];

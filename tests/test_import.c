@@ -262,7 +262,7 @@ static void sample_for(const char *name, const char **w, int *n)
         { "-drive", { "-drive", "/d/data,1.img,bus=virtio,ro", "-drive", "media=cdrom,file=/iso/b.iso" } },
         { "-vbox-snapshot", { "-hda", "/v/My VM.vbox", "-vbox-snapshot", "Before update" } },
         { "-guest-tools", { "-guest-tools", "/t/vslop-tools.iso", "-guest-tools" } },
-        { "-net", { "-net", "user,host,model=e1000e" } }, { "-nic", { "-net", "user", "-nic", "user,model=e1000e", "-nic", "user,restrict=internet" } },
+        { "-net", { "-net", "user,host,model=e1000e,capture=/d/n.pcap,dns-log=/d/q.log,dns-hosts=/d/h.txt,dns=sinkhole:192.0.2.1,redirect=192.0.2.80:80-8080" } }, { "-nic", { "-net", "user", "-nic", "user,model=e1000e", "-nic", "user,restrict=internet" } },
         { "-usb", { "-usb" } }, { "-audio", { "-audio", "wav:/d/out.wav" } }, { "-virtio-input", { "-virtio-input" } },
         { "-profile", { "-bios", "/fw/OVMF.fd", "-profile", "secure" } }, { "-kbd", { "-kbd", "us" } }, { "-rtc", { "-rtc", "local" } },
         { "-vga", { "-vga", "std" } }, { "-uuid", { "-uuid", "6f1c2a90-4be3-4a5e-9d0c-1b2c3d4e5f60" } }, { "-tpm", { "-tpm", "/d/t.tpm" } },
@@ -281,6 +281,26 @@ static void sample_for(const char *name, const char **w, int *n)
         if (!strcmp(s[i].name, name)) for (int k = 0; k < 6 && s[i].w[k]; k++) w[(*n)++] = s[i].w[k];
 }
 
+/* a written file goes into the VM's folder: the command's wav:/d/out.wav
+ * is the VM's wav:out.wav, which reads back as /lib/VM/out.wav */
+static void imp_wav_rel(char *a)
+{
+    static const char *const fr[3][2] = {   /* the same for a capture file, a DNS log, a hosts file */
+        { "capture=/d/n.pcap", "capture=/lib/VM/n.pcap" }, { "dns-log=/d/q.log", "dns-log=/lib/VM/q.log" }, { "dns-hosts=/d/h.txt", "dns-hosts=/lib/VM/h.txt" } };
+    for (int i = 0; i < 3; i++) {
+        char *c = strstr(a, fr[i][0]);
+        if (!c) continue;
+        size_t f = strlen(fr[i][0]), k2 = strlen(fr[i][1]), n2 = strlen(c + f);
+        memmove(c + k2, c + f, n2 + 1);
+        memcpy(c, fr[i][1], k2);
+    }
+    char *p = strstr(a, "wav:/d/out.wav");
+    if (!p) return;
+    static const char to[] = "wav:/lib/VM/out.wav";
+    size_t n = strlen(p + 14), k = sizeof to - 1;
+    memmove(p + k, p + 14, n + 1);
+    memcpy(p, to, k);
+}
 static void roundtrip_tests(void)
 {
     const char *names[200];
@@ -319,6 +339,7 @@ static void roundtrip_tests(void)
         static char a[1 << 15], b[1 << 15];
         canon(n, w, a, sizeof a);
         canon(mn, mw, b, sizeof b);
+        imp_wav_rel(a);
         CHECK(!strcmp(a, b), "%s: round trip differs:\n  command: %s\n  manager: %s", name, a, b);
         if (i < nn && run[i]) CHECK(!strstr(b, name), "%s: a run option reached the VM", name);
     }
@@ -347,6 +368,7 @@ static void roundtrip_tests(void)
         static char a[1 << 15], b[1 << 15];
         canon(n, w, a, sizeof a);
         canon(mn, mw, b, sizeof b);
+        imp_wav_rel(a);
         CHECK(!strcmp(a, b), "all options: round trip differs:\n  command: %s\n  manager: %s", a, b);
     }
 }

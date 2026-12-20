@@ -82,6 +82,7 @@ clang 14 static analyser. No product code was changed; the review added only
 | SEC-011 | Medium | NAT (`net_user.h`) | Guest reaches the host's loopback-only services through 10.0.2.2 | review | fixed (2026-12-18): no host access by default; `-net user,host` opts in; `restrict=internet` also blocks the LAN |
 | SEC-012 | Low | VDI parser (`disk_vdi.h`) | Header values drive huge allocations; 32-bit size wrap | review; fuzzer (out-of-memory) | fixed |
 | SEC-013 | Info | various | Hardening notes (emu_memory check, TPM state file writes, unchecked malloc, unlocked GUI reads) | review; gcc -fanalyzer | fixed (emu_memory, malloc; for 0.3 the TPM state file, written at most once a second); the GUI reads stay a note: a data race with no memory hazard |
+| SEC-014 | Medium | VM file (`vslop_config.c`) | `audio = wav:FILE` in a vm.cfg could name any file the user can write, outside the VM folder; vslop empties and overwrites it at start | review (2026-12-20, with the 0.4 capture= work) | fixed (2026-12-20): FILE must be inside the VM's folder (`cfg_path_inside()`), else the file is refused; the same rule for `net = ...,capture=FILE` |
 
 Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info. Fixed so far (13 of 13):
 SEC-001, SEC-002, SEC-003, SEC-004, SEC-005, SEC-006 (2026-12-19: the last
@@ -90,6 +91,17 @@ part, the e1000e's transmit doorbell), SEC-007, SEC-008, SEC-009
 SEC-011 (2026-12-18: the host is closed by default, `-net user,host` opens
 it), SEC-012, SEC-013 (for 0.3: the TPM state file's writes; its GUI-read
 note is a data race without a memory hazard and stays a note).
+SEC-014 (2026-12-20, after that count): a VM file's `audio = wav:FILE`
+was a path found in a file (security rules 1 and 4) used as a write
+target with no containment: a VM folder from someone else could make
+vslop empty any file of the user's. Now a vm.cfg names such files only
+inside its folder (relative, no drive or `:`, no `..`), checked by
+`cfg_path_inside()` with `dsnap_path_inside()`'s text rule, and the line
+is refused otherwise; `-audio wav:FILE` on the command line is the
+user's own path and unchanged. vslop-manager's command-line import
+writes the file's name only (into the VM's folder) and says so. Test:
+`tests/test_config.c` (absolute, `..`, backslash `..`, drive and UNC
+paths refused; failed before the fix).
 
 ## Second review (2026-12-16)
 
@@ -2141,6 +2153,145 @@ anything, so it is the same trust level as the control port.
   fuzz target `vnc` (`tests/fuzz/fuzz_vnc.c`: the parser with framebuffer
   updates in every pixel format, and the option parser; 150 s, 620k runs
   clean on 2026-12-19); `tests/test_vnc_linux.sh` on a real guest.
+- Not reviewed by a second party yet.
+
+## Network modes and packet capture (0.4, 2026-12-20)
+
+`src/net/net_nohost.c` (`restrict=hostonly|isolated`), `src/net/net_dns.c`
+(the NAT's own DNS answers), `src/net/net_pcap.c` (packet capture).
+
+- **Who attacks it**: the guest - every frame it sends (and so every byte
+  of a DNS query to 10.0.2.3 in isolated mode, and every frame written to
+  a capture file), and the pace it sends them at; the owner's command
+  line and vm.cfg name the capture FILE; a control-port client names a
+  capture NAME. The far side of the NAT can make frames arrive that end
+  up in the capture too.
+- **The modes** are refusals in the same place as `,host` and
+  `restrict=internet` (`nu_net_blocks()`, before any host socket is
+  made): hostonly lets only 10.0.2.2 (the host's 127.0.0.1) and DNS
+  through, and only accepts UDP replies from 127/8 or the resolver;
+  isolated refuses everything, including DNS to the host's resolver.
+  `-profile secure` never widens either (it only raises "no restriction"
+  to internet only). Fail closed: hostonly with `,nohost` is refused.
+- **DNS answers** (`net_dns_answer()`): one question, opcode QUERY, a
+  name of labels 1-63 bytes, 253 characters at most, no compression
+  pointer in the question; the query at most 1472 bytes; the answer at
+  most 12 + the question + 16 bytes, into a buffer of at least 512; no
+  state. Anything else: FORMERR/NOTIMP or no answer. A name with bytes
+  other than letters, digits, `-`, `_` is answered NXDOMAIN without
+  reaching the hook (`net_dns_entry`, none yet), so the hook gets only
+  plain names. Fuzz target `dns`; `tests/test_nohost.sh` checks every
+  length 0-299 with many byte values against the bounds.
+- **The capture file** is a new host file. From the command line or
+  vm.cfg (the owner's path; vm.cfg's relative to the VM folder, as
+  `audio = wav:FILE`, and like it confined to that folder: an absolute
+  path or `..` is refused, every `capture=` of the line checked,
+  SEC-014): made with O_CREAT|O_EXCL|O_NOFOLLOW, mode 0600
+  (Windows: CREATE_NEW, an access list of this user, SYSTEM and the
+  administrators); an existing file is only emptied and reused when it is
+  a regular file of this user's with one link (Linux: opened
+  O_NOFOLLOW|O_NONBLOCK and checked with fstat on the open descriptor;
+  Windows: FILE_FLAG_OPEN_REPARSE_POINT, no reparse point, folder or
+  device, one link), else vslop does not start; on Windows a new file
+  whose access list cannot be set is deleted again (fail closed). From the
+  control port: a bare NAME in the capture folder (`capture_path()`), an
+  existing file refused, as screenshots. Not `host_save_file()`: a
+  capture is written incrementally for hours, not replaced at once; the
+  create rules above are the same ones `host_record.c` uses for
+  recordings.
+- **Resources**: the guest controls how fast frames come. Each frame is
+  copied into a 4 MB queue per card under the device lock; a frame that
+  does not fit is dropped and counted (`stat`), never waited for. Frames
+  over 262144 bytes are cut (the snap length). The file stops at
+  `capture-max` MB (1-1048576, default 1024), with one log line; a failed
+  write stops the capture with one log line. One writer thread per
+  capture, which writes with no lock held. The guest never reaches
+  `die()`: a failure ends the capture only.
+- **Threads**: `ncap_frame()` on the vCPU (lock held), the writer takes a
+  piece of the queue under the lock and writes it outside; start/stop on
+  the control thread take the lock; the file handle is the writer's
+  alone once it runs. The exit handler takes the lock (recursive) and
+  writes what is left. `tests/test_net_capture.sh` holds the lock while
+  4000 frames arrive (drops counted, no wait) and exits with the lock
+  held (the queue still written).
+- **What a capture holds**: everything the guest sent and received in
+  clear, passwords included. The file is readable by this user only;
+  sharing it is the owner's choice.
+- **Sandbox**: the start-up capture file is made before the sandbox
+  applies; `capture start` later makes its file in the capture folder,
+  which the sandbox already allows for screenshots and recordings.
+- Not reviewed by a second party yet.
+
+## DNS control (0.4, 2026-12-20)
+
+`src/net/net_dnsctl.c` (options, answer order, `redirect=`, `dns
+reload`), `src/net/net_dnshosts.c` (the hosts file), `src/net/net_dnslog.c`
+(`dns-log`), `src/net/net_dns.c` (queries, answers, the resolver's
+replies read for the log). Options in docs/USAGE.md.
+
+- **Who attacks it**: the guest - every byte of every DNS query to
+  10.0.2.3 (the name above all, which ends up in the log), the pace of
+  queries, the ports and IDs it uses, and every packet to a redirected
+  IP:PORT; this computer's resolver (or whatever answers in its name) -
+  the replies the log reads; the contents of the hosts file (a file the
+  owner names, but often downloaded: a block list from the internet), and
+  a vm.cfg from someone else naming `dns-hosts=`/`dns-log=` files; a
+  control-port client (`dns reload`, `dns log`; it has the token).
+- **The hosts file** is read whole once (at start before the sandbox, and
+  on `dns reload` - the sandbox lets that one path be read), at most 1 MB;
+  10000 names, names 253 characters, labels 63, only letters, digits,
+  `-`, `_` (lower-cased); a NUL byte, a bad address, a malformed name or
+  more entries stop vslop at start with the line's number, or keep the
+  old entries on a reload. IPv6 lines are parsed (one `::`, groups,
+  IPv4 tail, zone at most 32) and left out. Memory is bounded by the file
+  (names arena at most its size, a 32768-slot table). The lookup hashes
+  the name and each of its suffixes (at most 127): no scan of the file
+  per query. The file is the owner's to point at: vm.cfg's `dns-hosts=`
+  and `dns-log=` are confined to the VM's folder as `capture=`
+  (`cfg_path_inside()`, SEC-014), the manager copies a file from
+  elsewhere into the folder.
+- **Answers**: built from the parsed copy of the query (`net_dns_parse()`:
+  one question, labels 1-63, no compression in the question, at most 1472
+  bytes), at most the question + 28 bytes, into the 1472-byte payload of
+  the NAT's frame buffer. Once a card has DNS control (or is isolated), a
+  query the NAT cannot read is answered here (FORMERR, NOTIMP, or
+  NXDOMAIN for a name with other bytes or another class) rather than
+  passed on; only logging changes no answer (everything goes to the
+  resolver as before).
+- **Redirects**: an address the owner names (not 0/8, 127/8, 224/4 and
+  up, not the card's own 10.0.N.0/24), at most 16 per card. They map one
+  IP:PORT to 127.0.0.1:HOSTPORT for that card only, ahead of the
+  `restrict=` checks: an isolated card reaches exactly those ports and
+  nothing else; vslop opens no listener. UDP replies are mapped back only
+  when they come from 127.0.0.1 and the redirected port.
+- **The log**: a guest name may hold any byte; every byte other than a
+  letter, digit, `-`, `_` or `.` is written `\xHH`, so each line is
+  printable ASCII, one line per query, and a name cannot fake a line, a
+  `#` note or a terminal escape - stricter than `term_filter()`, which is
+  what the control port's `dns log` and `stat` and the file all get. The
+  guest controls the pace: 100 lines a second in bursts of 500, then one
+  `# N queries not logged` line; a 256 KB queue per card (a line that
+  does not fit is dropped and counted); the file stops at `dns-log-max`
+  (1-4096 MB, default 64) with one log line. Forwarded queries wait for
+  the resolver's reply in a table of 64 per card (oldest evicted, 5 s
+  then `no-reply`), matched by the guest's port and the ID, so a guest
+  can only confuse its own log lines. The resolver's reply is only read
+  (`net_dns_reply()`: 32 records, 128 name steps, every offset checked;
+  fuzz target `dns`). The file is made as a capture file (above: new
+  0600 / this user only, an existing one reused only when it is a plain
+  file of this user's with one link, a link refused); default name in
+  the capture folder. One writer thread, which writes with no lock held.
+- **Threads**: answers and log lines on the vCPU under the device lock;
+  `dns reload` reads the file with no lock and swaps the table under it
+  (`tests/test_net_dns.sh` runs a reloader against 3000 queries and the
+  log writer under TSan); `dns log`/`stat` copy under the lock.
+- **What the log holds**: every name the guest looked up - its browsing,
+  in effect. Readable by this user only; sharing it is the owner's
+  choice.
+- **Not covered**: DNS over TCP, DNS to any server other than 10.0.N.3
+  (a guest that asks 8.8.8.8 directly is not logged or controlled unless
+  the card is isolated, where it reaches nothing), DNS over HTTPS. IPv6:
+  the NAT carries none.
 - Not reviewed by a second party yet.
 
 ## The instance manager (tools/vslop_mgr.py, 2026-12-17)

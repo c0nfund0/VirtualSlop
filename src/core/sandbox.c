@@ -6,6 +6,7 @@
 #include "dev/dev_tpm.h"
 #include "dev/dev_virtiofs.h"
 #include "ctl/agent.h"
+#include "net/net_dnsctl.h"
 
 const char *g_sandbox_lite;
 SbxPath *sbx_paths;
@@ -69,6 +70,7 @@ void sandbox_collect(void)
     int rw = 0;
     const char *ad = agent_sandbox_dir(&rw);
     if (ad) sandbox_add(ad, SBX_READ | SBX_DIR | (rw ? SBX_WRITE | SBX_CREATE : 0));
+    ndc_sandbox();   /* dns-hosts= files, read again by `dns reload` */
 }
 
 void sandbox_note(const char *fmt, ...)
