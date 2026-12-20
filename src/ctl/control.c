@@ -858,6 +858,8 @@ static int ctl_live_check(void *ctx, const char *path, const DsStateLink *l, cha
 static int ctl_live_apply(void *ctx, char *err, size_t errn)
 {
     CtlLive *c = (CtlLive *)ctx;
+    char qwhy[200];
+    if (!snap_dev_quiesce(qwhy, sizeof qwhy)) { snprintf(err, errn, "%s", qwhy); return 0; }   /* before anything is applied */
     if (!snap_load_ram(&c->sf)) { snprintf(err, errn, "%s; RAM is half loaded", snap_err); return 0; }
     LOCK();
     int ok = snap_apply_file(&c->sf, 1, ctl_snap_cpus);
@@ -883,6 +885,10 @@ static int ctl_snapshot_live(int load, const char *name, const char *extra, char
         if (!ctl_snap_cpu_all(1)) return snprintf(msg, msgn, "snapshot save: a CPU did not give its state"), 0;
     } else if (!ctl_snap_cpus && !(ctl_snap_cpus = (CpuState *)calloc(64, sizeof *ctl_snap_cpus))) {
         return snprintf(msg, msgn, "snapshot load: out of memory"), 0;
+    }
+    if (load) {   /* before any disk or machine state changes: host-threaded devices must be idle */
+        char qwhy[200];
+        if (!snap_dev_quiesce(qwhy, sizeof qwhy)) return snprintf(msg, msgn, "snapshot load: %s", qwhy), 0;
     }
     CtlLive c;
     memset(&c, 0, sizeof c);
@@ -947,6 +953,8 @@ static int ctl_snapshot_held(int load, const char *a, size_t an, char *msg, size
     int ok = snap_apply_file(&sf, 0, NULL);           /* check everything: nothing changes if refused */
     UNLOCK();
     if (!ok) { snap_close(&sf); CTL_SNAP_ERR("snapshot load: %s", snap_err); }
+    char qwhy[200];
+    if (!snap_dev_quiesce(qwhy, sizeof qwhy)) { snap_close(&sf); CTL_SNAP_ERR("snapshot load: %s", qwhy); }
     if (!snap_load_ram(&sf)) {
         char why[300];
         snprintf(why, sizeof why, "snapshot load: %s; RAM is half loaded", snap_err);

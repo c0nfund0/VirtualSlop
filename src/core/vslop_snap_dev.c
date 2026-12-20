@@ -88,6 +88,22 @@ int snap_dev_check(void)
     return 1;
 }
 
+/* Load time, BEFORE the machine lock is taken for the apply pass: a device
+ * with a host thread (the AHCI worker) must be idle, or applying the
+ * snapshot would drop its in-flight command (gen++) and the guest's command
+ * would never complete - it errors only after the SCSI timeout (seen in CI:
+ * "I/O error ... cmd_age=30s" right after a snapshot load). The vCPUs are
+ * parked, so once idle they stay idle until resume. Call WITHOUT the lock;
+ * 1 = quiesced, else why says so. */
+int snap_dev_quiesce(char *why, size_t whyn)
+{
+    if (ahci.pci && !ahci_quiesce()) {
+        snprintf(why, whyn, "a SATA command is still running on the AHCI worker thread; try again in a moment");
+        return 0;
+    }
+    return 1;
+}
+
 /* The device sections, in the order a snapshot holds them (and a load
  * applies them: PCI last, after the devices whose BARs it maps). A device
  * whose section came after SNAP_VERSION 5's set is optional: `needed`

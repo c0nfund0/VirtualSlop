@@ -360,6 +360,30 @@ int main(int argc, char **argv)
     CHECK(wait_done(0, NULL) && !port_err(0) && !disk_hold, "held write: completes after the retry");
     CHECK(file_has(0, 24u << 20, 7), "held write: the data in the file");
 
+    /* ahci_quiesce (the snapshot-load guard; a load with the worker mid-command
+     * used to drop it via gen++ and the guest's command errored only after the
+     * 30 s SCSI timeout - release CI run 50621737557): idle -> 1 at once; a
+     * worker command -> waits, then 1; a held command (PxCI still set) -> 0 */
+    CHECK(ahci_quiesce(), "quiesce: idle machine returns 1");
+    fill_ram(DATA, 8u << 20, 8, 0);
+    cmd_build(0, 6, 0x35, 0, (8u << 20) / 512, 1, DATA, 8u << 20, -1, NULL);
+    issue(0, 64, 0);
+    until_worker_busy(0);
+    CHECK(ahci_quiesce(), "quiesce: waits out the worker's command, returns 1");
+    CHECK(wait_done(0, NULL) && !port_err(0), "quiesce: the command completed while quiescing");
+    fill_ram(DATA, 24u << 20, 9, 0);
+    LOCK(); pw_all_fail = 1; UNLOCK();
+    cmd_build(0, 5, 0x35, 0, (24u << 20) / 512, 1, DATA, 24u << 20, -1, NULL);
+    issue(0, 32, 0);
+    for (int i = 0; i < 100000; i++) { LOCK(); int h = ahci.p[0].held; UNLOCK(); if (h) break; nap(); }
+    LOCK();
+    CHECK(ahci.p[0].held && !ahci.wk_port[0], "quiesce: held write parked the worker");
+    UNLOCK();
+    CHECK(!ahci_quiesce(), "quiesce: a held command (PxCI set) keeps it busy -> 0 after the bound");
+    LOCK(); pw_all_fail = 0; disk_guard_resume(); disk_guard_park(); UNLOCK();
+    CHECK(wait_done(0, NULL) && !port_err(0), "quiesce: the held write completes after the retry");
+    CHECK(ahci_quiesce(), "quiesce: idle again -> 1");
+
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

@@ -699,6 +699,29 @@ void ahci_register(void)
  * This device's section of a machine snapshot (src/core/vslop_snap.c,
  * docs/ROADMAP.md Stage V); src/core/snap_fmt.h has the format. */
 /* ---------------------------------------------------------------- AHCI */
+#ifndef AHCI_QUIESCE_WAIT_MS
+#define AHCI_QUIESCE_WAIT_MS 5000   /* bounded: a command the disk cannot finish must refuse the load, not hang it */
+#endif
+int ahci_quiesce(void)
+{
+    if (!ahci.wk_evt) {   /* no worker thread: commands run inline in a vCPU, and the vCPUs are parked */
+        LOCK();
+        int busy = 0;
+        for (int i = 0; i < AHCI_PORTS; i++) busy |= ahci.p[i].ci || ahci.p[i].sact;
+        UNLOCK();
+        return !busy;
+    }
+    for (int t = 0; t < AHCI_QUIESCE_WAIT_MS; t += 10) {
+        LOCK();
+        int busy = ahci.on_worker;
+        for (int i = 0; i < AHCI_PORTS && !busy; i++)
+            busy = ahci.wk_port[i] || ahci.p[i].ci || ahci.p[i].sact;
+        UNLOCK();
+        if (!busy) return 1;
+        host_sleep_ms(10);
+    }
+    return 0;
+}
 void snap_save_ahci(SnapBuf *out)
 {
     SnapBuf b = { 0 };
