@@ -38,6 +38,7 @@
 #include "net/net_dnslog.h"       /* dns log */
 #include "ctl/agent_proto.h"
 #include "dev/usb_pass.h"
+#include "version.h"          /* version: VSLOP_VERSION_NUM */
 
 #define CTL_READ_MAX   65536         /* most bytes one "read" returns */
 #define CTL_OUT_MAX    (96u << 20)   /* most bytes one reply may hold (a 4K screen as PNG is ~25 MB) */
@@ -422,6 +423,7 @@ static void ctl_data(CtlConn *c, CtlOut *o, const char *what)
 static const char CTL_HELP[] =
     "commands (one reply each: OK ..., ERR ..., or DATA n followed by n bytes):\n"
     "  help                   this list\n"
+    "  version                vslop's version and the control API's: vslop VERSION api N\n"
     "  screen [ppm]           the display as a PNG (or PPM) image (text mode: 720x400)\n"
     "  text                   the 80x25 text screen as text; not in graphics modes\n"
     "  screenshot [NAME]      save the screen as a PNG in the capture folder (-capture-dir; NAME a bare\n"
@@ -1442,10 +1444,11 @@ static void ctl_command(CtlConn *c, const char *line)
     else if (ctl_is(w, n, "capture")) ctl_cmd_capture(c, p);
     else if (ctl_is(w, n, "dns")) ctl_cmd_dns(c, p);
     else if (ctl_is(w, n, "gdb") && noarg) gdb_attach(c);
+    else if (ctl_is(w, n, "version") && noarg) ctl_reply(c, "OK vslop %s api %d", VSLOP_VERSION_NUM, CTL_API);
     else if (ctl_is(w, n, "quit") && noarg) { ctl_reply(c, "OK bye"); c->closing = 1; }
     else if (ctl_is(w, n, "help") || ctl_is(w, n, "text") || ctl_is(w, n, "reset") || ctl_is(w, n, "pause") ||
              ctl_is(w, n, "resume") || ctl_is(w, n, "regs") || ctl_is(w, n, "stat") || ctl_is(w, n, "quit") ||
-             ctl_is(w, n, "gdb") || ctl_is(w, n, "poweroff") || ctl_is(w, n, "savestate"))
+             ctl_is(w, n, "gdb") || ctl_is(w, n, "poweroff") || ctl_is(w, n, "savestate") || ctl_is(w, n, "version"))
         ctl_reply(c, "ERR %.*s takes no arguments", (int)n, w);
     else ctl_reply(c, "ERR unknown command (try help)");
 }
@@ -1497,7 +1500,7 @@ int ctl_feed(CtlConn *c, const uint8_t *p, size_t n)
             }
             if (c->on_auth && !c->on_auth(c)) return 0;
             c->authed = 1;
-            ctl_reply(c, "OK vslop control 1 (help lists the commands)");
+            ctl_reply(c, "OK vslop control %d (help lists the commands)", CTL_API);
             continue;
         }
         if (memchr(c->line, 0, len)) { ctl_reply(c, "ERR NUL byte in the line"); continue; }
@@ -1599,7 +1602,7 @@ static void ctl_server(void *arg)
         int open = 1;
         if (!sv->token[0]) {   /* a pipe with no token: its access list was the check */
             open = ctl_take_session(conn);
-            if (open) { conn->authed = 1; ctl_reply(conn, "OK vslop control 1 (help lists the commands)"); }
+            if (open) { conn->authed = 1; ctl_reply(conn, "OK vslop control %d (help lists the commands)", CTL_API); }
         }
         uint64_t t0 = host_ns();
         while (open) {

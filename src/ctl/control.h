@@ -37,7 +37,11 @@
  *   OK [text]\n            done
  *   ERR text\n             not done, and why
  *   DATA n [what]\n        followed by exactly n bytes (text or an image)
- * "help" lists the commands. Everything from the client is untrusted:
+ * "help" lists the commands; "version" answers "OK vslop VERSION api N".
+ * The protocol is a stable API since 0.4 (docs/CONTROL_API.md): CTL_API,
+ * the N in the greeting and in "version", changes only when a command's
+ * form or meaning does; new commands, new words at the end of a reply and
+ * new lines of stat/help leave it as it is. Everything from the client is untrusted:
  * lengths are bounded, numbers are parsed strictly, guest memory is read
  * only through guest_mem.h.
  *
@@ -61,6 +65,7 @@
 #ifndef VSLOP_CTL_CONTROL_H
 #define VSLOP_CTL_CONTROL_H
 #include "core/base.h"
+#define CTL_API        1             /* the protocol's version (docs/CONTROL_API.md) */
 #define CTL_LINE_MAX   4096          /* longest command line */
 #define CTL_TOKEN_MAX  128
 #define CTL_WAIT_MS    2000          /* how long to wait for CPU 0 or for the guest to take keys */

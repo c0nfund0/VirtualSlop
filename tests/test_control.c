@@ -12,6 +12,7 @@
  *                           tests/test_control.sh to check
  */
 #include "control_stub.h"
+#include "version.h"   /* VSLOP_VERSION_NUM: the version command */
 
 static int fails, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; fprintf(stderr, "FAIL line %d: ", __LINE__); \
@@ -39,7 +40,7 @@ static void login(void)
 {
     ctl_conn_init(&conn, stub_send, 0);
     const char *r = cmd(ctl_cfg.token);
-    CHECK(starts(r, "OK vslop control"), "login: %s", r);
+    CHECK(starts(r, "OK vslop control 1 ("), "login: %s", r);
 }
 /* A DATA reply: its length matches the bytes that came; returns the body. */
 static const char *data_body(const char *r, size_t *n)
@@ -226,6 +227,14 @@ static void test_lines(void)
     CHECK(data_body(r, &n) && strstr(r, "keys STRING"), "help");
     r = cmd("  help  ");
     CHECK(data_body(r, &n), "help with spaces around");
+    /* the API version (docs/CONTROL_API.md): "version" and the greeting carry the same number */
+    char want[64];
+    snprintf(want, sizeof want, "OK vslop %s api %d\n", VSLOP_VERSION_NUM, CTL_API);
+    r = cmd("version");
+    CHECK(!strcmp(r, want) && CTL_API == 1, "version: %s", r);
+    r = cmd("version 2");
+    CHECK(starts(r, "ERR version takes no arguments"), "version with an argument: %s", r);
+    CHECK(strstr(cmd("help"), "\n  version  "), "version in help");
     /* over-long line: an error, then the session goes on */
     static char big[CTL_LINE_MAX * 3];
     memset(big, 'k', sizeof big);
