@@ -108,9 +108,29 @@ def main():
     log("shell up")
     st = c("agent", "DATA").decode()
     assert "not connected" in st, st
-    sh("chmod +x /bin/vslop-agent; mkdir -p /tmp/in; printf guest-clip-1 > /tmp/clip; ls /sys/class/virtio-ports/", "prep")
+    sh("chmod +x /bin/vslop-agent; mkdir -p /tmp/in; printf guest-clip-1 > /tmp/clip; ls /sys/class/virtio-ports/; "
+       "ip link set lo up; ip addr add 10.9.8.7/24 dev lo; ip -6 addr add fd00::7/64 dev lo", "prep")
     ser.send("vslop-agent --clip file:/tmp/clip --dir /tmp/in 2>/tmp/agent.log &\r")
     until("the agent to connect", lambda: c("agent", "DATA").decode().startswith("guest agent connected"), 20)
+
+    # protocol 2: the guest's addresses (asked at hello), its clock
+    ip = c("agent ip")
+    if "lo - 10.9.8.7/24 fd00::7/64" not in ip or "127.0.0.1" in ip:
+        raise SystemExit("FAIL: agent ip: %r" % ip)
+    log("agent ip ok:", ip)
+
+    def guest_clock():
+        m = sh("echo clk-$(date +%s)-", "clock")
+        got = re.findall(r"clk-(\d+)-", ser.buf[:m.end()])
+        return int(got[-1])
+
+    sh("date -s '2001-01-01 00:00:00' >/dev/null", "setold")
+    if abs(guest_clock() - time.time()) < 3600:
+        raise SystemExit("FAIL: the guest's clock did not move to 2001")
+    c("agent time-sync")
+    if abs(guest_clock() - time.time()) > 5:
+        raise SystemExit("FAIL: agent time-sync: the guest's clock is not the host's")
+    log("agent time-sync ok")
 
     # clipboard, guest -> host
     until("the guest's clipboard", lambda: ctl.cmd("clipboard")[2] == b"guest-clip-1", 10)
@@ -196,9 +216,34 @@ def main():
     until("the guest's clipboard after the load", lambda: ctl.cmd("clipboard")[2] == b"guest-after-load", 10)
     log("snapshot save/load: the agent's session goes on")
     os.unlink(os.path.join(sys.argv[4], "s2"))
+
+    # a snapshot taken with the guest's clock in 2001 and loaded: the agent sets it to now
+    sh("date -s '2001-01-01 00:00:00' >/dev/null", "setold2")
+    c("pause")
+    c("snapshot save s3")
+    c("resume")
+    time.sleep(1)
+    c("pause")
+    c("snapshot load s3")
+    c("resume")
+    until("the agent to reconnect after the second load", lambda: c("agent", "DATA").decode().startswith("guest agent connected"), 20)
+    until("the guest's clock set after the load", lambda: abs(guest_clock() - time.time()) <= 5, 15)
+    log("clock set by itself after a snapshot load")
+    os.unlink(os.path.join(sys.argv[4], "s3"))
     sh("cat /tmp/agent.log", "alog")
+
+    # shut down: through the agent (nothing in this guest answers the power button)
+    # (poweroff -f is so quick that vslop may exit before its answer is out)
+    try:
+        r = c("shutdown 60")
+        if "guest agent" not in r:
+            raise SystemExit("FAIL: shutdown did not go through the agent: %r" % r)
+    except vslop_ctl.CtlError:
+        log("vslop exited before answering shutdown")
+    ser.expect(r"fake systemctl: --no-ask-password poweroff", 15)
     print("PASS: guest agent with Linux's virtio_console: clipboard both ways (no echo), files both ways "
-          "(MD5s match, names cleaned, never replaced), snapshot refused mid-transfer and the session going on after a load")
+          "(MD5s match, names cleaned, never replaced), snapshot refused mid-transfer and the session going on after a load; "
+          "agent ip, time-sync and the clock set after a load, shutdown through the agent")
 
 
 if __name__ == "__main__":
