@@ -138,6 +138,12 @@ entry and a sinkhole answer are used by the guest; the format documents carry a 
 
 ## 0.5 - everything on Windows, signed, installed
 
+- Raw base disks in snapshots.cfg are checked by size and modification
+  time (found in 0.4's format review): a VM folder copied without file
+  times (some zip tools, Linux <-> Windows) refuses its snapshots. A
+  check that survives copying (a hash of the disk's first and last MB
+  with the size, or a stamp file) as a new snapshots.cfg format, the old
+  one still read.
 - The Windows guest agent as a service (found while building 0.4): the
   part that sets the clock (and shuts down) runs as a small SYSTEM
   service, the desktop part (clipboard, files) talks to it over a local

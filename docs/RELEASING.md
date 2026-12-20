@@ -102,6 +102,11 @@ Fixes to a published stable version come out as patch releases
   of the **next** milestone moves those lines to `## [X.Y.Z] - DATE` (the
   stable release's publication date) and updates the compare links at the
   bottom, in the same commit that sets the next version in version.h.
+- Compatibility fixtures: the first commit of the next milestone also
+  adds `tests/compat/X.Y/` for the release just published, written by
+  that release's own build with `tests/compat/make_fixtures.sh`, so
+  `tests/test_compat.sh` keeps loading what every release wrote
+  (docs/CONTROL_API.md and docs/VM_FORMAT.md "Stable since 0.4").
 - So the release itself needs no commit: tag, test, build, publish.
   AGENTS.md and `docs/status.js` describe the state as each change lands.
 
