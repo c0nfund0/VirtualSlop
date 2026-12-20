@@ -56,7 +56,10 @@ static int fake_ctl(const char *id, const char *cmd, char *reply, size_t replyn,
     ctl_calls++;
     snprintf(ctl_id, sizeof ctl_id, "%s", id);
     snprintf(ctl_cmd, sizeof ctl_cmd, "%s", cmd);
-    if (ctl_ret > 0) snprintf(reply, replyn, "took snapshot");
+    if (ctl_ret > 0 && !strcmp(cmd, "agent ip"))   /* the guest's text, hostile */
+        snprintf(reply, replyn, "ip eth0 52:54:00:12:34:56 10.0.2.15/24 \x1b]0;pwn\x07/1 fe80::1/64; x - fd00::7/64");
+    else if (ctl_ret > 0 && !strncmp(cmd, "shutdown ", 9)) snprintf(reply, replyn, "the guest agent is shutting the guest down; switching off in 120 s");
+    else if (ctl_ret > 0) snprintf(reply, replyn, "took snapshot");
     else if (!ctl_ret) snprintf(err, errn, "snapshot take: refused here");
     return ctl_ret;
 }
@@ -259,6 +262,11 @@ int main(void)
     CHECK(rc == 1 && ctl_calls == 2 && snap_calls == 1, "delete while running: refused");
     rc = run(&h, out, sizeof out, "snapshot", "alpha", "take", "a", "-keep", "b", NULL);
     CHECK(rc == 1 && ctl_calls == 2, "take -keep: usage");
+    rc = run(&h, out, sizeof out, "show", "alpha", NULL);
+    CHECK(rc == 0 && strstr(out, "Guest IP:       10.0.2.15, fd00::7\n") && !strchr(out, 0x1b), "show: the guest's addresses only:\n%s", out);
+    rc = run(&h, out, sizeof out, "stop", "alpha", "--timeout", "0", NULL);
+    CHECK(rc == 0 && !strcmp(ctl_cmd, "shutdown 120") && strstr(out, "Asked the guest agent"), "stop through the agent: %s", out);
+    ctl_calls -= 2;
     ctl_ret = 0;
     rc = run(&h, out, sizeof out, "snapshot", "alpha", "take", "z", NULL);
     CHECK(rc == 1 && ctl_calls == 3, "the VM's refusal: exit 1");

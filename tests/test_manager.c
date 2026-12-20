@@ -522,6 +522,15 @@ static int att_like(const char *s);
 static void service_tests(void)
 {
     char id[64], sv[64];
+    {   /* the guest's addresses from "agent ip" (guest text: only address tokens taken) */
+        char ips[200];
+        CHECK(mgr_agent_ips("ip eth0 52:54:00:12:34:56 10.0.2.15/24 fe80::1/64 fec0::5054:ff:fe12:3456/64; lo - 10.9.8.7/8", ips, sizeof ips) == 3 &&
+              !strcmp(ips, "10.0.2.15, 10.9.8.7, fec0::5054:ff:fe12:3456"), "agent ip -> %s", ips);
+        CHECK(mgr_agent_ips("ip 1.2.3.4/5 66:66:66:66:66:66 \x1b[2J/1 9.9.9.9 ab:cd/x", ips, sizeof ips) == 0 && !ips[0],
+              "a name shaped like an address, escapes, no prefix: nothing (%s)", ips);
+        CHECK(mgr_agent_ips("ip none", ips, sizeof ips) == 0 && mgr_agent_ips("bogus 1.2.3.4/8", ips, sizeof ips) == 0, "none");
+        CHECK(mgr_agent_ips("ip a - 10.0.0.1/8 10.0.0.2/8", ips, 12) == 1 && !strcmp(ips, "10.0.0.1"), "cut to the buffer: %s", ips);
+    }
     mgr_attach_id("win11-test", id, sizeof id);
     CHECK(!strcmp(id, "win11-test"), "plain name kept: %s", id);
     mgr_attach_id("Test VM \xC3\xA4", id, sizeof id);

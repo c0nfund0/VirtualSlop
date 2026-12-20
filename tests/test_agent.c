@@ -809,6 +809,11 @@ static void test_requests(void)
     CHECK(agent_ip(t, sizeof t, 0) == AGENT_R_OK && !strcmp(t, SAMPLE_TEXT), "agent ip: %s", t);
     agent_status(t, sizeof t);
     CHECK(strstr(t, "guest interfaces: eth0 ") && !strstr(t, "update the guest tools"), "status lists them");
+    host_sleep_ms(AGENT_IP_FRESH_MS + 10);
+    gm_clear();
+    CHECK(agent_ip(t, sizeof t, 0) == AGENT_R_OK && !strcmp(t, SAMPLE_TEXT), "an old list: answered at once");
+    pump(1);
+    CHECK(gm_find(AGP_INFO_REQ) != NULL, "...and a new one asked for");
     /* a flood of unasked answers: dropped, the list unchanged, the session up */
     memset(&l, 0, sizeof l);
     l.n = 1; snprintf(l.ifs[0].name, sizeof l.ifs[0].name, "evil");

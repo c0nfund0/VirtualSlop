@@ -115,7 +115,7 @@ enum {
     AGENT_R_TIMEOUT = -7   /* no answer in time */
 };
 #define AGENT_REPLY_MS     3000u   /* how long an answer may take */
-#define AGENT_IP_FRESH_MS  10000u  /* `agent ip` answers from what it has when this new */
+#define AGENT_IP_FRESH_MS  10000u  /* `agent ip`: an older list is renewed for the next ask */
 #define AGENT_TSYNC_MIN_S  10u     /* automatic clock settings at most this often */
 #define AGENT_BUTTON_AFTER_S 30u   /* the guest agent took a shutdown: the power button if still running then */
 const char *agent_result_text(int r);
@@ -129,8 +129,10 @@ int agent_result(int kind, uint32_t id);
  * thread (the answer arrives there). */
 int agent_wait(int kind, uint32_t arg, uint32_t ms);
 /* The guest's interfaces as agp_fmt_ifs() writes them: AGENT_R_OK, or a
- * result < 0 (nothing known). Asks for a fresh list (waiting up to wait_ms)
- * when what it has is older than AGENT_IP_FRESH_MS. */
+ * result < 0 (nothing known). Answers at once from the last list (asked at
+ * the agent's hello), asking for a new one for next time when that is
+ * older than AGENT_IP_FRESH_MS; waits up to wait_ms only when there is
+ * none. */
 int agent_ip(char *out, size_t cap, uint32_t wait_ms);
 /* The time to send the guest next (a snapshot load, a resume): from the
  * poll, rate-limited. */

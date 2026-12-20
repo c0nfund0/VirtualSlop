@@ -528,7 +528,10 @@ static int vl_stop(VlCtx *c, VlVm *v)
                     vl_name(v), r < 0 && !err[0] ? "it has no control pipe (started by an older vslop?)" : err, err2[0] ? "; " : "", err2, vl_name(v));
             return 1;
         }
-        printf("Pressed the power button of \"%s\"; vslop switches it off if the guest has not shut down in %d s.\n", vl_name(v), VL_SHUTDOWN_S);
+        if (strstr(reply, "guest agent"))
+            printf("Asked the guest agent of \"%s\" to shut it down; vslop presses the power button if it still runs in 30 s, "
+                   "and switches it off if the guest has not shut down in %d s.\n", vl_name(v), VL_SHUTDOWN_S);
+        else printf("Pressed the power button of \"%s\"; vslop switches it off if the guest has not shut down in %d s.\n", vl_name(v), VL_SHUTDOWN_S);
     } else {   /* the manager's Stop: off now, like pulling the plug */
         int r = h->ctl(id, "poweroff", reply, sizeof reply, err, sizeof err);
         if (r <= 0) {
@@ -633,6 +636,13 @@ static int vl_show(VlCtx *c, VlVm *v)
     vl_line("Folder:", v->dir);
     if (st == VL_RUNNING) { snprintf(b, sizeof b, "running (process %ld)", pid); vl_line("State:", b); }
     else vl_line("State:", vl_state_names[st]);
+    if (st == VL_RUNNING) {   /* the guest agent's list; only address characters reach the terminal (mgr_agent_ips()) */
+        char id[MGR_ID_MAX + 1], reply[4200], err[300], ips[600];
+        vl_id(v, id, sizeof id);
+        int r = h->ctl(id, "agent ip", reply, sizeof reply, err, sizeof err);
+        if (r > 0 && mgr_agent_ips(reply, ips, sizeof ips)) vl_line("Guest IP:", ips);
+        else vl_line("Guest IP:", "unknown (needs the guest agent in the guest)");
+    }
     if (!v->ok) { vl_line("Error:", v->err); return 1; }
     vl_line("Type:", vl_type(v));
     vl_line("Note:", vm->desc);

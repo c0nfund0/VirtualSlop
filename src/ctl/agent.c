@@ -823,12 +823,14 @@ int agent_wait(int kind, uint32_t arg, uint32_t ms)
 }
 int agent_ip(char *out, size_t cap, uint32_t wait_ms)
 {
+    uint32_t id;
     LOCK();
-    int fresh = ag.ifs_ok && host_ns() - ag.ifs_at < AGENT_IP_FRESH_MS * 1000000ull;
+    int have = ag.ifs_ok && ag_up();
+    if (have && host_ns() - ag.ifs_at >= AGENT_IP_FRESH_MS * 1000000ull) ag_req_send(AGENT_REQ_INFO, 0, &id);   /* for next time */
     UNLOCK();
-    int r = fresh ? AGENT_R_OK : agent_wait(AGENT_REQ_INFO, 0, wait_ms);
+    int r = have ? AGENT_R_OK : agent_wait(AGENT_REQ_INFO, 0, wait_ms);
     LOCK();
-    if (ag.ifs_ok && ag_up()) { agp_fmt_ifs(&ag.ifs, out, cap); r = AGENT_R_OK; }   /* an older list over none */
+    if (ag.ifs_ok && ag_up()) { agp_fmt_ifs(&ag.ifs, out, cap); r = AGENT_R_OK; }
     else if (r == AGENT_R_OK) r = AGENT_R_NOAGENT;
     UNLOCK();
     return r;
