@@ -791,7 +791,13 @@ static int priv_on(const WCHAR *name)
     CloseHandle(t);
     return ok;
 }
-static int power_check(uint32_t action) { (void)action; return priv_on(L"SeShutdownPrivilege") ? AGP_R_OK : AGP_R_DENIED; }
+static int power_check(uint32_t action)
+{
+    (void)action;
+    /* the AGP_REPLY status is numeric only; the privilege name goes to the log */
+    if (!priv_on(L"SeShutdownPrivilege")) { say("SeShutdownPrivilege is not held: shutdown denied"); return AGP_R_DENIED; }
+    return AGP_R_OK;
+}
 static int power_do(uint32_t action)
 {
     UINT how = (action == AGP_POWER_REBOOT ? EWX_REBOOT : EWX_POWEROFF) | EWX_FORCEIFHUNG;
@@ -800,7 +806,7 @@ static int power_do(uint32_t action)
 }
 static int clock_set(uint64_t sec, uint32_t nsec)
 {
-    if (!priv_on(L"SeSystemtimePrivilege")) return AGP_R_DENIED;
+    if (!priv_on(L"SeSystemtimePrivilege")) { say("SeSystemtimePrivilege is not held: clock set denied"); return AGP_R_DENIED; }
     uint64_t ft = (sec * 10000000ull + nsec / 100u) + 116444736000000000ull;   /* 100 ns since 1601 */
     FILETIME f;
     SYSTEMTIME st;
@@ -912,6 +918,7 @@ static AgpDec g_pdec;
 static DWORD g_sess_cur = 0xFFFFFFFF;
 static uint32_t g_relay[2];       /* bytes in flight per direction (port->pipe, pipe->port) */
 static uint32_t g_relay_drops;
+static uint32_t g_in_id, g_out_id;   /* the FILE_START last forwarded per direction, for cancellation */
 static SERVICE_STATUS g_svc_st;
 static SERVICE_STATUS_HANDLE g_svc_h;
 static void pipe_on_msg(uint16_t type, const uint8_t *b, uint32_t n);
@@ -1116,6 +1123,26 @@ static void pipe_read_done(void)
     if (got && !(g_mode == MODE_SERVICE ? pipe_on_bytes(g_rd_buf, got) : on_bytes(g_rd_buf, got))) { if (g_mode == MODE_SERVICE) pipe_server_restart(); else pipe_close(); return; }
     pipe_read_start();
 }
+/* The pipe server must be our service binary in session 0 (the pipe name
+ * alone proves nothing: any local process could squat it first; the
+ * unsigned agent is accepted by its install-root image path) */
+static int server_ok(void)
+{
+    DWORD pid = 0;
+    if (g_pipe == INVALID_HANDLE_VALUE || !GetNamedPipeServerProcessId(g_pipe, &pid)) return 0;
+    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!p) return 0;
+    WCHAR img[1024];
+    DWORD sz = 1024;
+    int ok = QueryFullProcessImageNameW(p, 0, img, &sz) && client_image_ok(img);
+    if (ok) {
+        DWORD sess = 0xFFFFFFFF;
+        if (!ProcessIdToSessionId(pid, &sess) || sess != 0) ok = 0;   /* session 0: the service */
+    }
+    CloseHandle(p);
+    if (!ok) say("pipe server pid %lu refused (image or session)", pid);
+    return ok;
+}
 /* The interactive client connecting to the service's pipe */
 static int svc_running(void)
 {
@@ -1137,6 +1164,11 @@ static int pipe_connect(void)
     HANDLE h = CreateFileW(PIPE_NAME, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
     if (h == INVALID_HANDLE_VALUE) return 0;
     g_pipe = h;
+    if (!server_ok()) {   /* not our service: refuse, never fall back silently */
+        say("the pipe's server is not the vslop agent service; not connecting");
+        pipe_close();
+        return 0;
+    }
     ag.connected = 1;
     say("connected to the agent service's pipe");
     session_start();
@@ -1147,15 +1179,38 @@ static int pipe_connect(void)
 /* ---- service-side dispatch: port input. INFO/POWER/TIME are answered here;
  * clip/file (and the host's HELLO, so the client learns the caps) are
  * relayed to the pipe client */
+/* Relay failure keeps the wire contract: a host->guest transfer is ended
+ * toward the host with FILE_DONE(id, AGP_E_CANCELLED) (the receiver's
+ * terminal response); a guest->host transfer is cancelled toward the host
+ * with FILE_CANCEL(id) (the sender's). AGP_R_* stays on AGP_REPLY only. */
+static void relay_cancel_to_port(int incoming)
+{
+    uint32_t id = incoming ? g_in_id : g_out_id;
+    if (!id) return;
+    uint8_t h[AGP_HDR], b[8];
+    if (incoming) {   /* host->guest: the receiver's terminal response to the host */
+        agp_put_hdr(h, AGP_FILE_DONE, 8);
+        agp_p32(b, id); agp_p32(b + 4, AGP_E_CANCELLED);
+        port_write_raw(h, AGP_HDR);
+        port_write_raw(b, 8);
+    } else {          /* guest->host: the sender's cancellation to the host */
+        agp_put_hdr(h, AGP_FILE_CANCEL, 4);
+        agp_p32(b, id);
+        port_write_raw(h, AGP_HDR);
+        port_write_raw(b, 4);
+    }
+    /* a failed port is itself the host-visible signal; this is best effort */
+}
 static void pipe_forward(uint16_t type, const uint8_t *b, uint32_t n)
 {
     if (g_pipe == INVALID_HANDLE_VALUE || !g_pipe_hello) return;   /* no session: dropped; clock/power are answered directly, never via the pipe */
+    if (type == AGP_FILE_START && n >= 4) g_in_id = agp_g32(b);
     if (!relay_note(0, AGP_HDR + n)) return;
     uint8_t h[AGP_HDR];
     agp_put_hdr(h, type, n);
     int ok = pipe_write_raw(h, AGP_HDR) && (!n || pipe_write_raw(b, n));
     relay_done(0, AGP_HDR + n);
-    if (!ok) say("relay to the pipe failed; the client will retry or cancel");
+    if (!ok) { say("relay to the pipe failed; telling the host the transfer is cancelled"); relay_cancel_to_port(1); }
 }
 static void svc_on_msg(uint16_t type, const uint8_t *b, uint32_t n)
 {
@@ -1188,12 +1243,13 @@ static void pipe_on_msg(uint16_t type, const uint8_t *b, uint32_t n)
     }
     if (!g_pipe_hello || type == AGP_HELLO) return;
     if (!pipe_frame_allowed(type)) { g_relay_drops++; say("dropped frame type %u from the pipe (never relayed)", type); return; }
+    if (type == AGP_FILE_START && n >= 4) g_out_id = agp_g32(b);
     if (!relay_note(1, AGP_HDR + n)) return;
     uint8_t h[AGP_HDR];
     agp_put_hdr(h, type, n);
     int ok = port_write_raw(h, AGP_HDR) && (!n || port_write_raw(b, n));
     relay_done(1, AGP_HDR + n);
-    if (!ok) say("relay to the port failed");
+    if (!ok) { say("relay to the port failed; cancelling the guest->host transfer"); relay_cancel_to_port(0); }
 }
 
 /* ---- the service loop */
