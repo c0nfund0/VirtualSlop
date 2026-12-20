@@ -175,6 +175,22 @@ This repository is the only channel between the two agents.
   buffer), down to two copies, which is what "everything in memory, one
   host_save_file() call" already implies; true single-copy needs the same
   streaming primitive as the item above.
+## 2026-12-20 - v0.3.0 (release build) - PASS (owner)
+- Windows 11 VM in vslop-manager (Snapshots window, VM running): Take while
+  it runs, a file created on the desktop and Notepad started, Restore
+  without keeping the current state: the file was gone and Notepad not
+  running. Take and Restore took about a minute each.
+- Found on the way: a VM still running from the earlier test build (no
+  control pipe) made the live Take fail with a message the owner had to
+  decode; restarted from the 0.3 manager it worked. A clearer reason line
+  is being added in 0.4 (feature/0.4-small).
+- Later the same day (owner): the rest of 0.3's gate tested on 0.3.0 -
+  host USB devices from the manager's Settings > USB devices (Share through
+  usbipd bind, Attach now) work. The owner noted that usbipd-win's sharing
+  step is new to VirtualBox users; 0.4 adds share-and-attach in one click,
+  a Devices > USB menu in the VM window, and an install offer when
+  usbipd-win is missing (feature/0.4-usb-menu).
+
 ## 2026-12-19 - bb4239c + 8d7af60 2ff7e86 (0.2 test builds) - PASS
 
 The owner on the Windows host (AMD, WHP), vslop.exe, vslop-manager.exe and

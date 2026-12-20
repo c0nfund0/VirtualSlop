@@ -92,7 +92,7 @@ window.VSLOP_STATUS = {
     { name: "Shared folders", detail: "virtio-fs; Linux's driver and Windows' viofs + WinFsp", win: "works", linux: "works" },
     { name: "Guest agent and tools disc", detail: "files both ways, the clipboard; drivers on a second CD. Not yet on Windows: host-to-guest clipboard in a desktop, the install script", win: "partly", linux: "works" },
     { name: "Nested virtualization", detail: "KVM inside a Linux guest (AMD; Intel not tried)", win: "works", linux: "n-a" },
-    { name: "Snapshots", detail: "`snapshot save/load` of a running machine; drafted for 0.3 (not yet run on Windows): no 4 GB RAM limit, extra disks and network cards held, and for a VM started from its folder the disks too (live snapshots); not with Windows or desktop guests yet", win: "partly", linux: "works" },
+    { name: "Snapshots", detail: "`snapshot save/load` of a running machine: no 4 GB RAM limit, extra disks and network cards held, and for a VM started from its folder the disks too (live snapshots). Run on Windows (owner, 2026-12-20): a live snapshot of a Windows 11 guest taken and restored from the manager, about a minute each way", win: "partly", linux: "works" },
     { name: "VNC", detail: "`-vnc`: the screen, keyboard (scan codes or keysyms) and mouse from any VNC viewer; raw and Hextile, DesktopSize; 127.0.0.1 unless a password is set (VNC's password check is weak: SSH tunnel across machines)", win: "works", linux: "works" },
     { name: "Control port and GDB stub", detail: "keys, screenshots, registers and memory over TCP; breakpoints and watchpoints with 1 and 2 CPUs", win: "works", linux: "works" },
     { name: "Process sandbox", detail: "always on: vslop restricts its own process once the guest runs", win: "works", linux: "works" },
