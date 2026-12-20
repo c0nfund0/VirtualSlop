@@ -896,7 +896,8 @@ Device status in one line each (Linux/KVM):
 - DNS control (0.4, drafted 2026-12-20): per card `dns-hosts=FILE`,
   `dns=sinkhole:IP`, `redirect=IP:PORT-HOSTPORT`, `dns-log[=FILE]
   [,dns-log-max=MB]` (docs/USAGE.md). `src/net/net_dnshosts.c` parses the
-  hosts file (1 MB, 10000 names, 253/63; IPv6 lines read and left out;
+  hosts file (1 MB, 10000 names, 253/63; IPv6 lines too since the
+  IPv6 NAT: AAAA answers, a `%zone` address left out;
   an open-addressing hash table, wildcards looked up by suffix from the
   longest, so a lookup is a few hash probes, not a scan).
   `src/net/net_dnsctl.c`: the options, the answer order hosts > sinkhole >
@@ -934,6 +935,34 @@ Device status in one line each (Linux/KVM):
   none of it (the Windows file create for the log, the hosts file read
   under the Windows sandbox, the manager's DNS box and its copy, a Windows
   guest's resolver).
+- IPv6 in the NAT (0.4, drafted 2026-12-20; on by default, `ipv6=off`):
+  `src/net/net_ip6.c` (packet checks with at most 4 extension headers,
+  no fragments; NDP for fe80::2, ::2, ::3; Router Advertisements with
+  SLAAC prefix fd56:736c:6f70:(2+card)::/64, MTU 1500, RDNSS ::3, a
+  router lifetime only when the host has an IPv6 route and the mode lets
+  the guest out; echo; ICMPv6 unreachable), IPv6 TCP and UDP in
+  `net_user.c` (the same engine, limits and sender thread; MSS 1440, no
+  segmentation offload towards the guest over IPv6), `nu_net_blocks6()`
+  in `net_nohost.c` (every mode and `,host`; NAT64 under the IPv4 rules;
+  6to4/Teredo/mapped refused), `host_tcp_connect6()`/`host_udp_open6()`/
+  `host_sock_sendto6()`/`host_sock_recvfrom6()`/`host_addr6_check()` on
+  both platforms, AF_INET6 in the Linux sandbox. DNS over ::3 is the
+  card's DNS (forwarded to the IPv4 resolver); DNS control answers AAAA
+  (hosts file, IPv6 sinkhole, log). Tested: `tests/test_net_ip6.sh` (141
+  checks with ASan/UBSan: hostile headers, RA fields per mode and host
+  route, NA/DAD, echo, RST/unreachable per refusal and for no route, the
+  policy table, ipv6=off), `test_net_dns.sh` (186 + TSan 35: AAAA),
+  fuzz `net` (IPv6 seeds; 425 226 libFuzzer runs clean) and `dns`/
+  `dnshosts`, `tests/test_net_ip6_linux.sh` on KVM (Alpine: SLAAC,
+  ping6 ::2 and fe80::2, AAAA from a hosts entry over ::3, HTTP from
+  this host's ::1 through ::2 with `,host`, no default route on an
+  IPv6-less host, an outside connection failed in under 10 ms with and
+  without the guest's own route, restrict=internet refusing a ULA,
+  ipv6=off, the capture's IPv6 frames). **Not run on WHP**: none of it
+  (Winsock AF_INET6 sockets and their events, `host_addr6_check()` on
+  Windows, a Windows guest's SLAAC and RDNSS, a host with IPv6). Not
+  run here: a host with an IPv6 route (this development machine has
+  none). vslop-manager has no IPv6 switch (edit the `net =` line).
 - Internal networks (0.4, drafted 2026-12-20): `-net internal=NAME`,
   `-nic internal=NAME`, vm.cfg `net = internal=NAME` (docs/USAGE.md
   "Internal networks"; SECURITY.md "Internal networks"). A card on one has

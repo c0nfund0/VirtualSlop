@@ -2103,7 +2103,8 @@ are vslop's attack surface. Versions are pinned with SHA-256 in
   198.18/15, besides loopback, 0/8 and multicast - for TCP, UDP and ping,
   and drops datagrams from them; DNS through 10.0.2.3 still works (that
   path is the NAT's own). The LAN stays reachable by default (owner: a
-  desktop guest uses printers and NAS boxes). IPv6: the NAT carries none.
+  desktop guest uses printers and NAS boxes). IPv6 (0.4): the same rules,
+  see "IPv6 in the NAT".
   Host-socket limits (CODING.md 2.5): at most 1024 TCP connections (at the
   cap the one quiet longest is reset if quiet for 10 s, else the new one
   is refused), 128 connects in progress and 100 new connections a second
@@ -2396,7 +2397,8 @@ replies read for the log). Options in docs/USAGE.md.
   `-`, `_` (lower-cased); a NUL byte, a bad address, a malformed name or
   more entries stop vslop at start with the line's number, or keep the
   old entries on a reload. IPv6 lines are parsed (one `::`, groups,
-  IPv4 tail, zone at most 32) and left out. Memory is bounded by the file
+  IPv4 tail, zone at most 32) into 16 bytes (0.4: AAAA answers); a
+  `%zone` address is left out. Memory is bounded by the file
   (names arena at most its size, a 32768-slot table). The lookup hashes
   the name and each of its suffixes (at most 127): no scan of the file
   per query. The file is the owner's to point at: vm.cfg's `dns-hosts=`
@@ -2443,8 +2445,67 @@ replies read for the log). Options in docs/USAGE.md.
   choice.
 - **Not covered**: DNS over TCP, DNS to any server other than 10.0.N.3
   (a guest that asks 8.8.8.8 directly is not logged or controlled unless
-  the card is isolated, where it reaches nothing), DNS over HTTPS. IPv6:
-  the NAT carries none.
+  the card is isolated, where it reaches nothing), DNS over HTTPS.
+  Over IPv6 (0.4) the same server is ::3 and answers AAAA from the
+  hosts file and the sinkhole; `redirect=` stays IPv4 only, so a sinkhole
+  meant to lead to a redirect should have an IPv4 address only.
+- Not reviewed by a second party yet.
+
+## IPv6 in the NAT (0.4, 2026-12-20)
+
+`src/net/net_ip6.c` (the link: packet checks, NDP, Router
+Advertisements, echo, ICMPv6 errors), the IPv6 parts of
+`src/net/net_user.c` (TCP and UDP on the same engine, pools and sender
+thread as IPv4), `nu_net_blocks6()` in `src/net/net_nohost.c` (where
+IPv6 may go), `host_*6()` and `host_addr6_check()` in the platform files.
+Option and addresses in docs/USAGE.md "IPv6". On by default;
+`ipv6=off` drops every IPv6 frame as before.
+
+- **Who attacks it**: the guest - every byte of every IPv6 frame, and its
+  pace; the far side of the NAT (an IPv6 peer's TCP and UDP data, as over
+  IPv4). The host's own network answers `host_addr6_check()` (which of
+  its addresses a destination would leave from).
+- **Packet checks** (`nip6_parse()`, fuzz target `net` with IPv6 seeds,
+  `tests/test_net_ip6.c`): version 6, payload length within the frame;
+  at most 4 extension headers, each length checked against what is left
+  (hop-by-hop only first, destination options, routing only with no
+  segments left); fragments, ESP, AH, "no next header" and unknown
+  headers end the packet unanswered - no reassembly, so no reassembly
+  memory. TCP and UDP only from the card's /64 (or from the guest's
+  link-local address to the card's own ::2/::3), never to multicast.
+  NDP needs hop limit 255 (RFC 4861) and is answered only for the NAT's
+  three addresses; an echo only to them. Error messages are not sent for
+  errors, for multicast destinations or for the unspecified source, and
+  carry at most 1232 bytes of the packet (RFC 4443's 1280).
+- **Work per frame**: one reply at most (an RA, NA, echo reply, RST or
+  unreachable); RAs unsolicited once a minute. The NAT's TCP and UDP
+  limits (connections, rate, connects in progress, sockets) count IPv6
+  and IPv4 together.
+- **Where it may go** (`nu_net_blocks6()`, tested per mode): never ::,
+  ::1 and the rest of ::/96, IPv4-mapped (::ffff:0:0/96), link-local,
+  site-local, multicast, 6to4 (2002::/16) and Teredo (2001::/32), which
+  would carry IPv4 past the IPv4 rules; NAT64 (64:ff9b::/96) only where
+  the IPv4 rules allow the address inside. `restrict=internet` also
+  refuses fc00::/7, 64:ff9b:1::/48 and any address on one of this host's
+  IPv6 networks; without `,host` this host's own addresses are refused;
+  `hostonly` and `isolated` reach nothing outside the card's /64 (::2 is
+  this host's ::1 only with `,host`; ::3 is the NAT's DNS). The host's
+  answer is cached 2 s (16 entries); an address the host cannot place is
+  refused. A refusal is a TCP reset or ICMPv6 "administratively
+  prohibited" at once, so a guest falls back to IPv4 without waiting.
+- **Default route**: the RA names the NAT a default router only when the
+  host has an IPv6 route (asked at most every 10 s) and the mode lets the
+  guest out; otherwise a guest has no IPv6 route and uses IPv4.
+- **Sockets**: `AF_INET6` with `IPV6_V6ONLY`; the Linux sandbox's filter
+  allows `socket()` for AF_INET6 besides AF_INET (nothing else changed).
+  No listening socket. No ICMPv6 socket (ping is not carried).
+- **Threads**: as IPv4: frames from the guest on the vCPU under the
+  device lock, host data on the poll and the sender thread
+  (`tests/test_net_thread.sh` unchanged and passing).
+- **Not covered**: a LAN address beyond this host's own /64s (a routed
+  site prefix) is not recognised as LAN by `restrict=internet` - see
+  "Open items"; the guest's own address is predictable (SLAAC from the
+  MAC), as on any NAT.
 - Not reviewed by a second party yet.
 
 ## Internal networks (0.4, 2026-12-20)
@@ -2858,6 +2919,8 @@ fixed, with a regression test that fails on the old code; all are fixed for
 | Item | Severity | Owner | Target | State |
 |---|---|---|---|---|
 | AUD-06: Windows release binaries are not Authenticode-signed | Medium | owner (SignPath application) | 0.2.1 or 0.3 | open; until then the release notes and docs/audit.html tell users to check SHA256SUMS and `gh attestation verify` |
+
+| IPv6 `restrict=internet`: a LAN that is routed (a site prefix beyond this host's own /64s, not a ULA) is reached as "internet" | Low | feature agent | 0.5 | open; ULAs, this host's /64s and every special range are refused; a list of extra LAN prefixes (`lan6=`) would close it |
 
 Keep this table current: every open item names its owner and target release.
 
