@@ -12,6 +12,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+- tools/vslop_mgr.py (the bench's instance manager) takes `-usbdev BUSID`
+  and `-usbdev usbip:127.0.0.1[:PORT],busid=BUSID`: this host's USB/IP
+  server only, at most 4 devices. (`-bios-vars` it has taken since 2026-12-18.)
+
 ### Changed
 - `-noapic` with `-bios` (a UEFI firmware) is refused: without the APIC
   vslop gives no ACPI tables, and the firmware's guest had no PCI

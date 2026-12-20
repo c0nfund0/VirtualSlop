@@ -287,6 +287,13 @@ def run_cases(addr, tok, port):
         ("t1 %s -share w=disks:sh1,gid=1234567890" % sha[:8], "-share gid= too large"),
         ("t1 %s -share w=disks:sh1,uid=1,uid=2" % sha[:8], "-share uid= twice"),
         ("t1 %s -share w=disks:sh1,ro,ro" % sha[:8], "-share ,ro twice"),
+        ("t1 %s -usbdev usbip:192.168.1.5:3240,busid=1-4" % sha[:8], "-usbdev on another host"),
+        ("t1 %s -usbdev usbip:localhost,busid=1-4" % sha[:8], "-usbdev by host name"),
+        ("t1 %s -usbdev usbip:127.0.0.1:70000,busid=1-4" % sha[:8], "-usbdev port out of range"),
+        ("t1 %s -usbdev usbip:127.0.0.1,busid=1-4,x" % sha[:8], "-usbdev trailing option"),
+        ("t1 %s -usbdev 1-4;x" % sha[:8], "-usbdev bad bus ID"),
+        ("t1 %s -usbdev ../1-4" % sha[:8], "-usbdev bus ID with a path"),
+        ("t1 %s -usbdev 1-1 -usbdev 1-2 -usbdev 1-3 -usbdev 1-4 -usbdev 1-5" % sha[:8], "-usbdev five times"),
     ]
     for line, what in bad:
         k, t, _ = start(line)
@@ -381,7 +388,7 @@ def run_cases(addr, tok, port):
         case(k == "ERR" and "in use" in t, "share %s holding t5's disk refused: %s" % (sh, t))
     k, t, _ = start("t6 latest -m 1 -share w=disks:sh3/..")
     case(k == "ERR", "share sh3/.. (the --disks folder) refused: %s" % t)
-    k, t, _ = start("t6 latest -m 1 -nested -gditext -kbd fi -rtc utc -vga virtio -uuid 0123abcd-4567-89ab-cdef-0011223344ff -guest-tools images:boot.iso -bios-vars disks:t6.vars -bios-vars-from images:boot.iso -display none -attach t6-x.1 -werror report -disk-reserve 500 -close background -on-crash exit -hd-bus virtio -audio wav:disks:t6.wav -share w=disks:sh1,uid=1000,reserve=500,gid=100 -share r=images:isodir,reserve=0,ro")
+    k, t, _ = start("t6 latest -m 1 -nested -gditext -kbd fi -rtc utc -vga virtio -uuid 0123abcd-4567-89ab-cdef-0011223344ff -guest-tools images:boot.iso -bios-vars disks:t6.vars -bios-vars-from images:boot.iso -display none -attach t6-x.1 -werror report -disk-reserve 500 -close background -on-crash exit -hd-bus virtio -audio wav:disks:t6.wav -share w=disks:sh1,uid=1000,reserve=500,gid=100 -share r=images:isodir,reserve=0,ro -usbdev 1-4 -usbdev usbip:127.0.0.1,busid=3-1.2")
     case(k == "OK", "start t6 with shares: %s" % t)
     time.sleep(0.5)
     k, t, d = c.cmd("log t6 100000")
@@ -390,10 +397,11 @@ def run_cases(addr, tok, port):
          '"r=%s,ro,reserve=0"' % os.path.join(B, "images", "isodir") in d and '"-nested"' in d and '"fi"' in d and '"utc"' in d and
          '"virtio"' in d and '"-guest-tools", "%s"' % os.path.join(B, "images", "boot.iso") in d and
          '"0123abcd-4567-89ab-cdef-0011223344ff"' in d and '"-bios-vars", "%s"' % os.path.join(B, "disks", "t6.vars") in d and
+         '"-usbdev", "1-4"' in d and '"-usbdev", "usbip:127.0.0.1:3240,busid=3-1.2"' in d and
          '"-bios-vars-from", "%s"' % os.path.join(B, "images", "boot.iso") in d and '"-display", "none"' in d and '"-attach", "t6-x.1"' in d and
          '"-werror", "report"' in d and '"-disk-reserve", "500"' in d and '"-close", "background"' in d and '"-on-crash", "exit"' in d and '"-sandbox"' not in d and '"-hd-bus", "virtio"' in d and
          '"-audio", "wav:%s"' % os.path.join(B, "disks", "t6.wav") in d,
-         "t6 got the real share paths, -nested, -kbd, -rtc, -vga, -uuid, -guest-tools, -bios-vars, -display, -attach, -werror, -disk-reserve, -close, -on-crash, no -sandbox, -hd-bus and -audio: %r" % d[-800:])
+         "t6 got the real share paths, -nested, -kbd, -rtc, -vga, -uuid, -guest-tools, -bios-vars, -display, -attach, -werror, -disk-reserve, -close, -on-crash, no -sandbox, -hd-bus, -audio and -usbdev: %r" % d[-800:])
     # -nested on|off, -agent off, -tpm none pass (2026-12-19); the
     # default TPM (-bios + -hda, no -tpm) is checked like a -tpm FILE: allowed
     # next to a disk in --disks (nothing added), "-tpm none" where not allowed
