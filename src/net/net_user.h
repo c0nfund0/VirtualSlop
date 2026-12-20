@@ -24,7 +24,8 @@
  *    own (window scaling both ways when the guest offers it; no SACK or
  *    timestamps; go-back-N retransmission), and their data is relayed over
  *    a host socket connected to the same address and port.
- * Not done: IPv6, IP fragments, ICMP other than echo (no "unreachable" or
+ * IPv6 (0.4): net_ip6.h; its TCP and UDP use the same code below.
+ * Not done: IP fragments, ICMP other than echo (no "unreachable" or
  * "time exceeded" back to the guest, so traceroute shows nothing),
  * connections from the outside in (port forwarding).
  *
@@ -170,6 +171,10 @@ typedef struct NuTcp {
     int serr;                     /* the host socket failed a send: net_poll() resets the connection */
     int wupd;                     /* the sender made room: net_poll() may tell the guest */
     uint8_t *rx_old; uint32_t rx_old_cap;   /* rx's buffer before it grew during a send */
+    /* IPv6 (net_ip6.h): the remote address and the guest's own, as the
+     * guest sent them; rip is then only their hash */
+    int v6;
+    uint8_t rip6[16], gip6[16];
 } NuTcp;
 
 /* A pool of records of one kind: grows, never shrinks, never frees one. */
@@ -241,6 +246,13 @@ int nu_job_send(const NuJob *j);
 int nu_job_done(NuJob *j, int r, uint64_t ns);
 void net_backend_flush(void);
 int net_backend_whole_tso(void);
+/* For net_ip6.c (the selected card): its NAT state, a frame to the guest
+ * (NU_TO_GUEST), and the guest's IPv6 TCP and UDP. */
+struct Nip6Pkt;
+struct nu_state *nu_selected(void);
+int nu_to_guest(const uint8_t *f, uint32_t n);
+void nu6_tcp_in(const struct Nip6Pkt *k);
+void nu6_udp_in(const struct Nip6Pkt *k);
 void net_backend_tx(const uint8_t *f, uint32_t len);
 void net_poll(void);
 /* net_poll() looks at the host sockets at most every NU_POLL_GAP ns */
@@ -254,8 +266,9 @@ int net_option(const char *m);
 uint32_t nu_sockets_open(void);
 
 /* ------------------------------------------------- more cards (-nic)
- * "-nic user[,host|,nohost][,restrict=...][,model=virtio|e1000e][,mac=M][,capture=FILE]
- * [,dns-hosts=FILE][,dns=sinkhole:IP][,redirect=...]" (net_pcap.h, net_dnsctl.h)
+ * "-nic user[,host|,nohost][,restrict=...][,model=virtio|e1000e][,mac=M][,ipv6=on|off]
+ * [,capture=FILE][,dns-hosts=FILE][,dns=sinkhole:IP][,redirect=...]" (net_ip6.h,
+ * net_pcap.h, net_dnsctl.h)
  * adds a card beside -net's (card 0), up to NET_CARDS in all. Each card
  * has a NAT of its own (its own connections, DHCP, network 10.0.(2+i).0/24:
  * the guest gets 10.0.(2+i).15, gateway .2, DNS .3) and its own host

@@ -506,7 +506,9 @@ intptr_t host_tcp_connect6(const uint8_t ip[16], uint16_t port)
     net_watch((SOCKET)s, FD_READ | FD_WRITE | FD_CONNECT | FD_CLOSE);
     struct sockaddr_in6 a = sin6_of(ip, port);
     if (connect((SOCKET)s, (struct sockaddr *)&a, sizeof a) != 0 && WSAGetLastError() != WSAEWOULDBLOCK) {
-        closesocket((SOCKET)s); return -1;
+        int e = WSAGetLastError();
+        closesocket((SOCKET)s);
+        return e == WSAENETUNREACH || e == WSAEHOSTUNREACH ? -2 : -1;
     }
     return s;
 }

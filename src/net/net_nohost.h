@@ -43,8 +43,8 @@
  * not handed to the guest either. DNS through 10.0.2.3 still works, even
  * when the host's resolver is the LAN's router: that one path is the
  * NAT's own. `restrict=internet` and `host` combine: the host through
- * 10.0.2.2, the internet, nothing else. IPv6: the NAT carries none, so
- * there are no IPv6 ranges (ULA, link-local) to refuse.
+ * 10.0.2.2, the internet, nothing else. IPv6 (0.4): nu_net_blocks6()
+ * below, the same rules for IPv6 addresses.
  *
  * This host only, or nothing (0.4). `restrict=hostonly`: the guest
  * reaches this host and nothing else: 10.0.2.2 (the host's 127.0.0.1, as
@@ -87,5 +87,26 @@ int nu_private_addr(uint32_t dst);
  * hostonly: 10.0.2.2 and 10.0.2.3 only; internet: nu_private_addr()),
  * then nu_nohost_blocks(). The one check net_user.h asks. */
 int nu_net_blocks(uint32_t dst);
+
+/* IPv6 (net_ip6.h), for an address outside the card's own /64 (the
+ * gateway and DNS there are net_user.c's, with nu_net_blocks(NU_GW) and
+ * (NU_DNS) deciding as over IPv4). Never reached: ::, ::1, IPv4-mapped and
+ * -compatible (::ffff:0:0/96, ::/96: the guest has IPv4 for those),
+ * link-local fe80::/10 and site-local fec0::/10 (no zone to send them
+ * on), multicast ff00::/8, 6to4 2002::/16 and Teredo 2001::/32 (tunnels
+ * to IPv4 addresses the rules could not see). NAT64 64:ff9b::/96: the
+ * IPv4 address inside, under IPv4's rules (nu_net_blocks()). The LAN
+ * (restrict=internet refuses it): unique local fc00::/7, local-use NAT64
+ * 64:ff9b:1::/48, and any address on one of this host's networks (the
+ * same /64 as the host's own source address for it, host_addr6_check()).
+ * The host (refused without ,host): every address of its own. hostonly
+ * and isolated: nothing outside the card's /64. Answers are cached like
+ * the IPv4 ones (NH6_CACHE, NH_TTL_NS). */
+#define NH6_CACHE 16
+int nu_net_blocks6(const uint8_t dst[16]);
+/* 1 = src is not a public internet address (the never-reached classes
+ * and the LAN prefixes above, without asking the host): a datagram from
+ * it is not handed to a restrict=internet guest. */
+int nu_private6(const uint8_t a[16]);
 
 #endif /* VSLOP_NET_NET_NOHOST_H */

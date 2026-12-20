@@ -398,7 +398,11 @@ intptr_t host_tcp_connect6(const uint8_t ip[16], uint16_t port)
     if (s < 0) return -1;
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
     struct sockaddr_in6 a = sin6_of(ip, port);
-    if (connect(s, (struct sockaddr *)&a, sizeof a) < 0 && errno != EINPROGRESS) { close(s); return -1; }
+    if (connect(s, (struct sockaddr *)&a, sizeof a) < 0 && errno != EINPROGRESS) {
+        int e = errno;
+        close(s);
+        return e == ENETUNREACH || e == EHOSTUNREACH ? -2 : -1;
+    }
     return s;
 }
 intptr_t host_udp_open6(void) { return sock6_nb(SOCK_DGRAM); }

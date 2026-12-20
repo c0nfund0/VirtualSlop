@@ -176,7 +176,7 @@ uint32_t host_dns_server(void);                            /* the host's resolve
 /* The same over IPv6 (net_ip6.h): addresses 16 bytes in network order;
  * the socket calls above (send, recv, poll, shutdown, close) take these
  * sockets too. A host without IPv6 gives -1 from each. */
-intptr_t host_tcp_connect6(const uint8_t ip[16], uint16_t port);
+intptr_t host_tcp_connect6(const uint8_t ip[16], uint16_t port);   /* -2 = no route */
 intptr_t host_udp_open6(void);
 int      host_sock_sendto6(intptr_t s, const void *p, int n, const uint8_t ip[16], uint16_t port);   /* -2 = no route */
 int      host_sock_recvfrom6(intptr_t s, void *p, int n, uint8_t ip[16], uint16_t *port);       /* -1 = none */
