@@ -15,7 +15,7 @@ for SAN in "-fsanitize=address,undefined -fno-sanitize-recover=undefined" "-fsan
     if ! echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; then
         SUM="$SUM ($SAN: not available here);"; continue
     fi
-    cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -pthread -Isrc -Itests -o $B/test_ahci_worker \
+    cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -pthread -Isrc -Itests -DAHCI_QUIESCE_WAIT_MS=1000 -DSTUB_REAL_TIME -o $B/test_ahci_worker \
         tests/test_ahci_worker.c $MACHINE_SRCS $CTL_SRCS $HOST_FS_POSIX
     RUN=""; setarch -R true 2>/dev/null && RUN="setarch -R"
     if ! ASAN_OPTIONS=detect_leaks=0 TSAN_OPTIONS="halt_on_error=1" $RUN $B/test_ahci_worker $B >$B/log 2>&1; then

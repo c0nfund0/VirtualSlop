@@ -74,5 +74,12 @@ int64_t ahci_disk_xfer(const uint8_t *t, int prdtl, Disk *dk, uint64_t lba, uint
 void ahci_register(void);
 void snap_save_ahci(SnapBuf *out);
 int snap_load_ahci(SnapRd *r, int apply);
+/* Snapshot load, before the machine lock is taken for the apply pass: the
+ * worker thread is not parked with the vCPUs, so a command it holds would
+ * be dropped by the load's gen++ and the guest's command would never
+ * complete (it errors only after the SCSI timeout). Call WITHOUT the
+ * machine lock (the worker needs it to finish). 1 = idle, 0 = still busy
+ * after a bounded wait. */
+int ahci_quiesce(void);
 
 #endif /* VSLOP_DEV_DEV_AHCI_H */

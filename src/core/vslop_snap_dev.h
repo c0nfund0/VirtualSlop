@@ -36,6 +36,10 @@
 
 int snap_load_bios(SnapRd *r, int apply);
 int snap_dev_check(void);
+/* Load time, before the apply pass takes the machine lock (see
+ * vslop_snap_dev.c): host-threaded devices must be quiesced first. */
+int snap_dev_quiesce(char *why, size_t whyn);
+extern volatile int g_snap_quiesce_calls;   /* tests: how often the load path quiesced */
 
 /* The device sections (after Stage 2's, which vslop_snap.c writes itself):
  * one row per device, in file order. A new device adds a row and a tag
