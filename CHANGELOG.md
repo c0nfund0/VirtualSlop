@@ -12,6 +12,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Changed
+- `-noapic` with `-bios` (a UEFI firmware) is refused: without the APIC
+  vslop gives no ACPI tables, and the firmware's guest had no PCI
+  interrupt routing it could use (on KVM a Linux guest's virtio-net got
+  no DHCP lease). `-noapic` with the built-in BIOS or `-kernel` routes PCI
+  interrupts through the PIC (IRQ 10/11, `$PIR`); virtio-net now shown to
+  work there too. Never run on WHP.
+
 ### Fixed
 - `vslop -snapshot ""` (an empty VM folder, as vslop-manager could pass)
   never ended on Windows: the refusal went through `die()`, whose message

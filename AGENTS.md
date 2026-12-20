@@ -195,8 +195,11 @@ SECURITY.md. Update the row and its STATE.md entry together.
 | Releases, update check (vslop-manager Preferences > Updates; release.yml, dev-build.yml) | `test_update.sh`, fuzz `update`, `test_release_tool.sh` (+ actionlint), `--selftest` under Wine against a local fake server, pictures | bench 2026-12-19 (owner, 0.2 test build): first-start question, Check now, Development warning | the workflows' first runs; MSVC with winhttp.lib |
 | Large pages for guest RAM (`-mem-pages`, off by default) | THP: `test_mem_pages_linux.sh` (huge pages counted in `stat`), unit test; `tools/memlat` | - | all of it: the privilege, `MEM_LARGE_PAGES` mapped by WHP, 2 MB SLAT (memlat), the dialog, manager checkbox |
 
-Known gaps: with `-noapic` the PCI devices get no interrupts (the built-in
-BIOS does not route PIRQs). Linux guests that load kernel modules crash
+Known gaps: `-noapic` routes PCI interrupts through the PIC with the
+built-in BIOS and `-kernel` (PIRQ A-D -> IRQ 10/11, `$PIR`;
+`test_pirq_linux.sh`: virtio-blk and virtio-net on XT-PIC, never run on
+WHP); with a UEFI firmware (`-bios`) it is refused, since vslop gives no
+ACPI tables without the APIC. Linux guests that load kernel modules crash
 intermittently on this development machine (nested KVM under VirtualBox,
 QUESTIONS.md 11), so module-heavy Linux tests run in CI
 (`tests/test_iso_boot.sh`).

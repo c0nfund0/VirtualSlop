@@ -110,6 +110,12 @@ int main(void)
     CHECK(parse("-noapic", "-fda", "x", (char *)NULL) == -1 && vm_opts.nested == 0);
     CHECK(parse("-noapic", "-nested", "off", "-fda", "x", (char *)NULL) == -1 && vm_opts.nested == 0);
     CHECK(dies("-nested", "-noapic"));
+    /* -noapic with a UEFI firmware: refused (no ACPI tables, no PCI interrupt
+     * routing the guest can use); with the built-in BIOS or -kernel: fine */
+    CHECK(dies_list("-noapic", "-bios", "fw.fd", (char *)NULL));
+    CHECK(dies_list("-bios", "fw.fd", "-noapic", "-hda", "d.img", (char *)NULL));
+    CHECK(dies_list("-noapic", "-kernel", "bzImage", (char *)NULL) == 0);
+    CHECK(dies_list("-bios", "fw.fd", (char *)NULL) == 0);
     CHECK(dies("-nested", "on") == 0);
     /* -profile secure: nested off; -nested off accepted, -nested [on] refused */
     CHECK(parse("-profile", "secure", "-bios", "OVMF.fd", (char *)NULL) == -1 && vm_opts.nested == 0);

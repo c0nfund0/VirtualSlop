@@ -286,6 +286,23 @@ static void nested_default(void)
     if (why) die("-nested and %s: nested virtualization needs the APIC (leave out one of them)", why);
 }
 
+/* -noapic with a UEFI firmware (-bios): vslop gives no ACPI tables without
+ * the APIC, so the firmware's guest has no PCI interrupt routing it can
+ * use (no _PRT, no $PIR: that table is the built-in BIOS's); Linux even
+ * clears the ELCR expecting ACPI to set it, and level interrupts are lost.
+ * -noapic is for the built-in BIOS and -kernel, which route the PIRQs. */
+static void noapic_firmware(void)
+{
+    if (vm_opts.noapic && vm_opts.bios)
+        die("-noapic and -bios: without the APIC a UEFI firmware gets no ACPI tables and its guest no working "
+            "PCI interrupts; -noapic works with the built-in BIOS and -kernel (leave out one of them)");
+}
+static void opts_together(void)
+{
+    nested_default();
+    noapic_firmware();
+}
+
 /* One table entry against argv[*i]: 1 = taken. */
 static int opt_try(const OptDef *o, int argc, char **argv, int *i)
 {
@@ -331,7 +348,7 @@ int opts_parse(int *argcp, char ***argvp, const OptPlat *p)
         if (!taken) { opts_usage(p); return 1; }
     }
     profile_finish(argc, argv);   /* -profile secure: checks the options, sets the devices */
-    nested_default();
+    opts_together();
     if (!vm_opts.hda && !vm_opts.fda && !vm_opts.cdrom && !vm_opts.kernel && !vm_opts.bios && !g_ndrives) { opts_usage(p); return 1; }
     return -1;
 }
@@ -439,7 +456,7 @@ int opts_check(int argc, char **argv, const OptPlat *p)
         chk_jmp = &jb;
         if (setjmp(jb)) { chk_jmp = NULL; printf("error\t%s\n", chk_msg); continue; }
         if (step == 0) profile_finish(argc, argv);
-        else if (step == 1) nested_default();
+        else if (step == 1) opts_together();
         else if (!vm_opts.hda && !vm_opts.fda && !vm_opts.cdrom && !vm_opts.kernel && !vm_opts.bios && !g_ndrives)
             printf("error\tnothing to start from: give -hda, -cdrom, -fda, -drive, -bios or -kernel\n");
         chk_jmp = NULL;

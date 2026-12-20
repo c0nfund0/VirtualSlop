@@ -489,7 +489,12 @@ Device status in one line each (Linux/KVM):
   (`pci_bios_route()` in `src/dev/dev_pci.c`); only without the APIC.
   `tests/test_fw_tables.sh` checks it, `tests/test_pirq_linux.sh` (KVM):
   Alpine `-noapic` finds INT A -> IRQ 11 and a virtio disk works on
-  XT-PIC. Not run on WHP. Known gaps: network: owner measured 1.1 Gbit/s
+  XT-PIC, and (2026-12-20) the virtio-net card gets a DHCP lease on its
+  XT-PIC line. With `-bios` (OVMF) `-noapic` is refused since 2026-12-20:
+  vslop gives no ACPI tables without the APIC, OVMF's own have no FADT,
+  Linux then clears the ELCR expecting ACPI to route the PCI IRQs, and
+  level interrupts are lost (tried on KVM: virtio-net got no DHCP lease).
+  Not run on WHP. Known gaps: network: owner measured 1.1 Gbit/s
   down, 310 Mbit/s up on Windows 11/WHP before the speed work above;
   after it (2026-12-17) 1.4-1.7 Gbit/s down (peaks 2.6), 300-430 Mbit/s up.
   Upload is bounded by per-packet cost: one 16 KB TSO packet per transmit
