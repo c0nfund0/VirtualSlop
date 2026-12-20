@@ -16,7 +16,11 @@ folder, Run as administrator. It installs, after checking each signature:
     at logon and right after installing, and install says whether it
     reached vslop (or that the VM has no agent port: start vslop with
     -agent); files from the host land in Downloads\vslop, and
-    right-click > Send to > VirtualSlop host sends a file to the host
+    right-click > Send to > VirtualSlop host sends a file to the host;
+    it also tells vslop the guest's addresses, shuts Windows down when
+    vslop asks (Shut down tries it before the power button) and sets the
+    clock after a snapshot load if it holds SeSystemtimePrivilege
+    (vslop-agent.exe --no-power / --no-time turn those off)
   - vioinput: the virtio keyboard and tablet (vslop -virtio-input and
     -profile secure)
   - viostor: the virtio-blk disk driver (vslop -hd-bus virtio), made a boot

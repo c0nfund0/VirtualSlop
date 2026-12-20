@@ -93,7 +93,9 @@ USB stick and a USB serial adapter work in a Windows and a Linux guest.
   - **Disk resize**: grow a raw or `.vdi` disk while the VM is off, in the
     manager and as `vslop -resize`.
   - **Guest agent**: the guest's IP addresses in the manager, a clean
-    shutdown and time sync through it.
+    shutdown and time sync through it. Drafted (branch
+    feature/0.4-guest-agent: protocol 2, docs/GUEST_AGENT.md); run on
+    Linux/KVM, not yet on Windows.
   - **The control port documented as a stable API** (part of the format
     freeze below), so scripts can rely on it as on libvirt's or
     VirtualBox's.

@@ -12,6 +12,23 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+- Guest agent protocol 2 (`vslop-agent 2` on the guest tools disc): the
+  guest's network addresses are shown as "Guest IP" in vslop-manager's
+  details pane and by `vslop show NAME` (control port `agent ip`); Shut
+  down (manager, `vslop stop NAME`, control port `shutdown`, a service
+  stop) asks the guest agent first and presses the ACPI power button only
+  when the agent is missing, refuses or does not answer, or 30 s after
+  it agreed; the guest's clock is set to the host's after a snapshot is
+  loaded, a resume or host sleep, and by `agent time-sync`. The guest's
+  answers are checked and count only for a request the host made
+  (SECURITY.md "Guest agent"). An agent from the 0.3 disc keeps the
+  clipboard and files; vslop says "update the guest tools" for the rest.
+
+### Changed
+- The control port's `shutdown [SECONDS]` tries the guest agent before
+  the power button; `shutdown button [SECONDS]` keeps the button alone.
+
 ## [0.3.0] - 2026-12-20
 
 Snapshots and USB devices: live snapshots of a running VM with its disks,
