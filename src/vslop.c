@@ -51,6 +51,7 @@ void plat_unlock(void) { LeaveCriticalSection(&g_lock); }
 #include "host/host_record.h"  /* screenshots, recording */
 #include "net/net_pcap.h"        /* capture= */
 #include "net/net_dnsctl.h"      /* dns-hosts= */
+#include "net/net_inet.h"        /* -net internal= */
 #include "version.h"
 const int snap_plat_here = SNAP_PLAT_WHP;   /* src/core/vslop_snap.h: whose CPU-state encoding a snapshot holds */
 /* src/plat.h's SegReg is laid out as WHV_X64_SEGMENT_REGISTER, so whole
@@ -83,6 +84,7 @@ NORETURN static void vslop_exit(unsigned code)
 {
     if (!code && vm_crashed) code = 1;   /* ended while crashed (vm_crash.h): as the old die() */
     host_record_stop();   /* a recording's file finished (ExitProcess runs no atexit handlers) */
+    inet_exit();          /* the internal networks' member files */
     att_end();
     closewin_end();
     svc_exit(code);
@@ -3626,6 +3628,8 @@ static void devices_setup(void)
     char cerr[1500];
     if (!net_cap_start(cerr, sizeof cerr)) die("-net %s", cerr);
     if (!ndc_start(cerr, sizeof cerr)) die("-net %s", cerr);   /* dns-hosts=: read before the sandbox too */
+    inet_host = &host_inet;   /* internal networks: their sockets bound before the sandbox */
+    if (!inet_start(cerr, sizeof cerr)) die("-net %s", cerr);
     if (g_audio) {  /* -audio: the host sink's thread; without it the card works, the sound is dropped */
         char err[300];
         if (!host_audio_start(g_audio_sink, err, sizeof err)) {

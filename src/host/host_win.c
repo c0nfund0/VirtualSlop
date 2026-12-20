@@ -334,6 +334,79 @@ int host_capture_create(const char *path, int reuse, HostFile *f, uint64_t *epoc
     return 1;
 }
 
+/* ------------------------------------- internal networks (net/net_inet.h)
+ * The network's folder: %LOCALAPPDATA%\vslop\net\NAME (the user's own
+ * profile), each level made if missing and refused if it is not a plain
+ * folder (a reparse point is never followed into); vslop\net and NAME get
+ * the owner-only access list (win_acl.h; -attach-owner's SID too). */
+#include "net/net_inet.h"
+#ifndef SIO_UDP_CONNRESET
+#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+#endif
+static int hin_dir1(const char *d, int priv, char *err, size_t errn)
+{
+    if (!CreateDirectoryA(d, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) { snprintf(err, errn, "cannot make %s", d); return 0; }
+    DWORD a = GetFileAttributesA(d);
+    if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY) || (a & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        snprintf(err, errn, "%s is not a plain folder", d);
+        return 0;
+    }
+    wchar_t w[MAX_PATH + 8];
+    DWORD e = 0;
+    if (priv && (!wacl_wpath(d, w, MAX_PATH + 8) || (e = wacl_make_private(w, host_pipe_owner, 1)) != 0)) {
+        snprintf(err, errn, "%s: cannot make it private to this user (error %lu)", d, (unsigned long)e);
+        return 0;
+    }
+    return 1;
+}
+static int hin_dir(const char *name, char *out, size_t outn, char *err, size_t errn)
+{
+    char base[MAX_PATH];
+    DWORD k = GetEnvironmentVariableA("LOCALAPPDATA", base, sizeof base);
+    if (!k || k >= sizeof base) { snprintf(err, errn, "LOCALAPPDATA is not set"); return 0; }
+    static const char *const sub[3] = { "vslop", "vslop\\net", NULL };
+    for (int i = 0; i < 3; i++) {
+        int n = sub[i] ? snprintf(out, outn, "%s\\%s", base, sub[i]) : snprintf(out, outn, "%s\\vslop\\net\\%s", base, name);
+        if (n < 0 || (size_t)n >= outn) { snprintf(err, errn, "the folder's path is too long"); return 0; }
+        if (!hin_dir1(out, i > 0, err, errn)) return 0;
+    }
+    return 1;
+}
+/* 127.0.0.1:port with SO_EXCLUSIVEADDRUSE: no other socket, of this user
+ * or another, can bind it while this one is open (which is also how a
+ * stale member file is told: its port binds). No "connection reset" from
+ * a peer that is gone (SIO_UDP_CONNRESET off), not inherited, 1 MB
+ * buffers. */
+static intptr_t hin_bind(uint16_t port, uint16_t *got)
+{
+    WSADATA wd;
+    if (WSAStartup(MAKEWORD(2, 2), &wd) != 0) return -1;   /* counted: fine to call again */
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) return -1;
+    SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0);
+    BOOL one = TRUE, off = FALSE;
+    u_long nb = 1;
+    DWORD ret = 0;
+    struct sockaddr_in a;
+    int al = sizeof a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(0x7F000001u); a.sin_port = htons(port);
+    if (setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&one, sizeof one) != 0 ||
+        bind(s, (struct sockaddr *)&a, sizeof a) != 0 || getsockname(s, (struct sockaddr *)&a, &al) != 0 ||
+        ioctlsocket(s, FIONBIO, &nb) != 0) {
+        closesocket(s);
+        return -1;
+    }
+    WSAIoctl(s, SIO_UDP_CONNRESET, &off, sizeof off, NULL, 0, &ret, NULL, NULL);
+    int b = 1 << 20;
+    setsockopt(s, SOL_SOCKET, SO_RCVBUF, (const char *)&b, sizeof b);
+    setsockopt(s, SOL_SOCKET, SO_SNDBUF, (const char *)&b, sizeof b);
+    *got = ntohs(a.sin_port);
+    return (intptr_t)s;
+}
+static int hin_remove(const char *path) { return DeleteFileA(path) || GetLastError() == ERROR_FILE_NOT_FOUND; }
+const InetHost host_inet = { hin_dir, hin_bind, hin_remove, host_file_private };
+
 /* ------------------------------------------- disk snapshots (disk/disk_snap.h) */
 #include "disk/disk_snap.h"
 static int hds_mkdir(const char *path) { return CreateDirectoryA(path, NULL) || GetLastError() == ERROR_ALREADY_EXISTS; }

@@ -162,7 +162,7 @@ const OptDef opts_machine[] = {
           "  -guest-tools [FILE]  the guest tools disc (drivers, install scripts) as a\n"
           "            second, read-only CD drive beside -cdrom; FILE defaults to\n"
           "            vslop-tools.iso next to vslop. Build it: tools/make_guest_tools.py\n"),
-    OPT_V("-net", opt_net, "-net: none, or user with ,host (or ,nohost), ,restrict=internet|hostonly|isolated, ,model=e1000e or ,model=virtio, ,capture=FILE[,capture-max=MB], ,dns-hosts=FILE, ,dns=sinkhole:IP and ,redirect=IP:PORT-HOSTPORT",
+    OPT_V("-net", opt_net, "-net: none, internal=NAME (with ,model= and ,capture=), or user with ,host (or ,nohost), ,restrict=internet|hostonly|isolated, ,model=e1000e or ,model=virtio, ,capture=FILE[,capture-max=MB], ,dns-hosts=FILE, ,dns=sinkhole:IP and ,redirect=IP:PORT-HOSTPORT",
           "  -net user network card (virtio-net) with user-mode NAT: the guest\n"
           "            gets 10.0.2.15 by DHCP; -net none: no card (default)\n"
           "  -net user,host  the same, and the guest may reach this host: 10.0.2.2 is its\n"
@@ -179,12 +179,16 @@ const OptDef opts_machine[] = {
           "            (IP name..., *.domain, \"block name\"); dns=sinkhole:IP: every other\n"
           "            name answered with IP; redirect=IP:PORT-HOSTPORT: the guest's TCP and\n"
           "            UDP to IP:PORT go to this host's 127.0.0.1:HOSTPORT (also isolated)\n"
+          "  -net internal=NAME  a card on internal network NAME, shared by every VM of\n"
+          "            this user on this computer with a card on NAME: the guests reach\n"
+          "            each other, nothing else (no DHCP: static addresses); takes\n"
+          "            ,model= and ,capture=\n"
           WL("  -net user,model=e1000e  the Intel e1000e instead of virtio-net (the default:\n"
              "            fewer VM exits, 64 KB TCP packets; Linux has its driver, Windows needs\n"
              "            netkvm from -guest-tools); options combine: user,host,model=e1000e\n",
              "  -net user,model=e1000e  the Intel e1000e instead of virtio-net (the default:\n"
              "            fewer VM exits, 64 KB TCP packets); options combine: user,host,model=e1000e\n")),
-    OPT_V("-nic", opt_nic, "-nic: user with ,host (or ,nohost), ,restrict=internet|hostonly|isolated, ,model=e1000e or ,model=virtio, ,capture=FILE[,capture-max=MB], ,dns-hosts=FILE, ,dns=sinkhole:IP and ,redirect=IP:PORT-HOSTPORT", NIC_USAGE),
+    OPT_V("-nic", opt_nic, "-nic: internal=NAME (with ,model= and ,capture=), or user with ,host (or ,nohost), ,restrict=internet|hostonly|isolated, ,model=e1000e or ,model=virtio, ,capture=FILE[,capture-max=MB], ,dns-hosts=FILE, ,dns=sinkhole:IP and ,redirect=IP:PORT-HOSTPORT", NIC_USAGE),
     OPT_F("-usb", &g_usb, 1,
           WL("  -usb      USB 3 (xHCI) controller with a USB tablet and keyboard: once the\n"
              "            guest drives them, the pointer follows the host's, no capture\n",

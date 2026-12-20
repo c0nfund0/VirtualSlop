@@ -33,6 +33,7 @@
 #include "net/net_user.h"         /* the cards */
 #include "net/net_pcap.h"         /* capture */
 #include "net/net_dnsctl.h"       /* dns */
+#include "net/net_inet.h"          /* stat: internal networks */
 #include "net/net_dnslog.h"       /* dns log */
 #include "dev/usb_pass.h"
 
@@ -711,6 +712,7 @@ static void ctl_cmd_stat(CtlConn *c)
     UNLOCK();
     { char cs[2048]; ncap_stat(cs, sizeof cs); if (*cs) co_put(&o, cs, strlen(cs)); }   /* takes the lock itself */
     { char ds[2048]; ndc_stat(ds, sizeof ds); if (*ds) co_put(&o, ds, strlen(ds)); }    /* the same */
+    { char is[2048]; inet_stat(is, sizeof is); if (*is) co_put(&o, is, strlen(is)); }   /* the same */
     {   /* the same; on the heap: a TCP and a pipe connection may ask at once */
         char *ls = (char *)malloc(16384);
         if (ls) { ndl_stat(ls, 16384); if (*ls) co_put(&o, ls, strlen(ls)); free(ls); }

@@ -30,6 +30,8 @@
  *
  * Where the guest may go: net_nohost.h (the host only with `,host`; the
  * LAN unless `,restrict=internet`; `,restrict=hostonly|isolated`).
+ * A card on an internal network (`internal=NAME`, net_inet.h) has no NAT:
+ * the entry points below hand its frames to net_inet.c instead.
  * Packet capture of a card: net_pcap.h.
  *
  * How many connections (review S5, CODING.md 2.5). Each is a host socket,
@@ -212,6 +214,7 @@ uint32_t nu_get32(const uint8_t *p);
 void nu_put16(uint8_t *p, uint32_t v);
 void nu_put32(uint8_t *p, uint32_t v);
 int net_card_receive(const uint8_t *f, uint32_t n);
+int net_card_room(uint32_t frames);   /* the selected card can take this many frames now */
 #ifndef NU_TO_GUEST                  /* a test may catch the frames instead */
 #define NU_TO_GUEST(f, n) net_card_receive((f), (n))
 #endif
@@ -286,6 +289,8 @@ void net_card_mac(int card, uint8_t mac[6]);
 #define NIC_USAGE \
     "  -nic user[,host][,restrict=...][,model=...][,capture=FILE][,dns-...]  one more network card\n" \
     "            beside -net's (up to 4), with a NAT of its own: card N's guest address\n" \
-    "            is 10.0.(2+N).15, gateway 10.0.(2+N).2 (card 0: -net, 10.0.2.15)\n"
+    "            is 10.0.(2+N).15, gateway 10.0.(2+N).2 (card 0: -net, 10.0.2.15)\n" \
+    "  -nic internal=NAME[,model=...][,capture=FILE]  one more card, on internal\n" \
+    "            network NAME (as -net internal=NAME)\n"
 
 #endif /* VSLOP_NET_NET_USER_H */

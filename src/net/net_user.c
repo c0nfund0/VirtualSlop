@@ -8,6 +8,7 @@
 #include "net/net_pcap.h"
 #include "net/net_dnsctl.h"
 #include "net/net_dnslog.h"
+#include "net/net_inet.h"
 
 #define NU_BUF_MIN  (64u << 10)   /* a connection's buffer, each direction, while in use... */
 #define NU_TXMAX    (256u << 10)  /* ...growing to this (host -> guest) */
@@ -42,6 +43,7 @@ int net_ncards(void) { return g_net ? 1 + net_nextra : 0; }
 int net_card_virtio(int card) { return card && card <= net_nextra ? net_cards[card].virtio : net_card0_known ? net_cards[0].virtio : g_net_virtio; }
 void net_card_mac(int card, uint8_t mac[6])
 {
+    if (inet_on(card)) { inet_card_mac(card, mac); return; }   /* its own, not card N's of every VM */
     static const uint8_t base[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
     memcpy(mac, base, 6);
     mac[5] = (uint8_t)(base[5] + card);
@@ -204,7 +206,7 @@ int net_card_receive(const uint8_t *f, uint32_t n)
     if (r) ncap_frame(f, n);   /* capture= (net_pcap.h): what the guest was given */
     return r;
 }
-static int net_card_rx_room(uint32_t frames) { return g_net_virtio ? vnet_rx_room(frames) : e1k_rx_room(frames); }
+int net_card_room(uint32_t frames) { return g_net_virtio ? vnet_rx_room(frames) : e1k_rx_room(frames); }
 /* The longest frame the card takes for one TCP segment of many MSS (0: one MSS only). */
 static uint32_t net_card_tso_max(void) { return g_net_virtio ? vnet_tso_max() : 0; }
 
@@ -363,7 +365,7 @@ static void nu_udp_in(uint32_t dst, const uint8_t *u, uint32_t n)
 static void nu_udp_poll(NuUdp *u)
 {
     for (int k = 0; k < 16; k++) {
-        if (!net_card_rx_room(2)) return;   /* leave it in the socket until the guest has buffers */
+        if (!net_card_room(2)) return;   /* leave it in the socket until the guest has buffers */
         uint32_t ip; uint16_t port;
         int n = host_sock_recvfrom(u->s, nu.fb + 42, 1472, &ip, &port);
         if (n < 0) return;
@@ -1028,11 +1030,12 @@ static void nu_icmp(uint32_t dst, const uint8_t *p, uint32_t n)
 /* The card may hand over a TSO packet unsegmented: TCP from the guest ends
  * here, so one 64 KB segment is as good as 45 small ones, and cheaper. Its
  * TCP checksum is not filled in (nothing here checks checksums). */
-int net_backend_whole_tso(void) { return 1; }
+int net_backend_whole_tso(void) { return !inet_on(net_cur); }   /* an internal network carries real frames */
 
 /* A frame the guest sent. */
 void net_backend_tx(const uint8_t *f, uint32_t len)
 {
+    if (inet_on(net_cur)) { ncap_frame(f, len); inet_tx(net_cur, f, len); return; }   /* net_inet.h */
     if (!nu.ready || len < 14) return;
     ncap_frame(f, len);   /* capture= (net_pcap.h): every frame the guest sent */
     if (!(f[6] & 1)) { memcpy(nu.gmac, f + 6, 6); nu.gmac_known = 1; }
@@ -1073,6 +1076,11 @@ void net_poll(void)
 }
 static void net_poll_one(void)
 {
+    if (inet_on(net_cur)) {   /* an internal network (net_inet.h), no NAT */
+        if (g_net_virtio) vnet_poll(); else e1k_poll();
+        inet_poll(net_cur);
+        return;
+    }
     if (!nu.ready) return;
     if (g_net_virtio) vnet_poll(); else e1k_poll();   /* a long transmit batch's rest */
     net_backend_flush();   /* frames that came in without a flush after them */
@@ -1083,7 +1091,7 @@ static void net_poll_one(void)
     if (nu_age(now, nu.t_poll) < NU_POLL_GAP) return;
     nu.t_poll = now;
     net_polled_at = now;
-    if (net_card_rx_room(2)) {   /* echo replies from the outside */
+    if (net_card_room(2)) {   /* echo replies from the outside */
         uint32_t from;
         int k;
         while ((k = host_ping_recv(&from, nu.fb + 34, 1472)) >= 8) {
@@ -1091,7 +1099,7 @@ static void net_poll_one(void)
             r[0] = 0; r[1] = 0; r[2] = r[3] = 0;
             nu_put16(r + 2, csum_fold(csum_add(0, r, (uint32_t)k)));
             nu_ip_out(from, 1, (uint32_t)k);
-            if (!net_card_rx_room(2)) break;
+            if (!net_card_room(2)) break;
         }
     }
     /* the sockets to ask about: arrays as big as both pools (the device
@@ -1118,7 +1126,7 @@ static void net_poll_one(void)
         hs[nh] = c->s; want[nh] = w; who[nh] = c; nh++;
     }
     int nt = nh;
-    if (net_card_rx_room(2))
+    if (net_card_room(2))
         NU_FOR_UDP(u)
             if (u->used && (uint32_t)nh < hcap) { hs[nh] = u->s; want[nh] = 1; who[nh] = u; nh++; }
     if (nh && host_sock_poll(hs, want, got, nh) > 0) {
@@ -1177,11 +1185,12 @@ int net_active(void)
         ready = 1;
         if (s->tcp.live || s->udp.live) return 1;
     }
-    return ready && host_ping_busy();
+    return (ready && host_ping_busy()) || inet_active();
 }
 
 void net_backend_reset(void)
 {
+    if (inet_on(net_cur)) { inet_reset(net_cur); return; }
     nu.pend_n = 0;
     NU_FOR_TCP(c) if (c->used) nu_tcp_free(c);
     NU_FOR_UDP(u) if (u->used) nu_udp_close(u);
@@ -1207,7 +1216,8 @@ void net_backend_reset(void)
     else fprintf(stderr, "vslop: no thread for network sends; they run on the virtual CPU's thread\n");
 }
 
-/* -net VALUE: "none", or "user" followed by any of ",host" (the guest
+/* -net VALUE: "none", "internal=NAME" with only ,model=, ,capture= and
+ * ,capture-max= after it (net_inet.h), or "user" followed by any of ",host" (the guest
  * may reach this host; net_nohost.h), ",nohost" (the default, accepted for
  * old command lines), ",restrict=internet", ",model=e1000e",
  * ",model=virtio", ",restrict=hostonly|isolated" (net_nohost.h), ",capture=FILE" and
@@ -1217,16 +1227,29 @@ int net_parse_card(const char *m, int card, NetCard *c, char *err, size_t errn)
 {
     err[0] = 0;
     memset(c, 0, sizeof *c);
-    if (strncmp(m, "user", 4) || (m[4] && m[4] != ',')) return 0;
+    /* "user..." (the NAT) or "internal=NAME..." (net_inet.h) */
+    const char *iname = NULL, *rest = m + 4;
+    size_t inl = 0;
+    if (!strncmp(m, "internal=", 9)) {
+        iname = m + 9; inl = strcspn(iname, ","); rest = iname + inl;
+        if (!inet_name_ok(iname, inl)) {
+            snprintf(err, errn, "internal=NAME: 1 to %u letters, digits, '-', '_' or '.' (not first or last; not a Windows device name)", INET_NAME_MAX);
+            return 0;
+        }
+    } else if (strncmp(m, "user", 4) || (m[4] && m[4] != ',')) return 0;
     int host = 0, nohost = 0, restrict_ = 0, virt = VNET_DEFAULT;
     const char *cap = NULL;
     size_t capn = 0;
     uint32_t cap_mb = 0;
     NdcCfg dc;   /* DNS control (net_dnsctl.h) */
     memset(&dc, 0, sizeof dc);
-    for (const char *p = m + 4; *p; ) {
+    for (const char *p = rest; *p; ) {
         p++;   /* the comma */
         size_t n = strcspn(p, ",");
+        if (iname && !(n > 6 && !strncmp(p, "model=", 6)) && !(n > 8 && !strncmp(p, "capture", 7))) {
+            snprintf(err, errn, "%.*s: not on an internal network (no NAT there); it takes model=, capture= and capture-max=", (int)(n > 60 ? 60 : n), p);
+            return 0;
+        }
         if (n == 4 && !strncmp(p, "host", 4)) host = 1;
         else if (n == 6 && !strncmp(p, "nohost", 6)) nohost = 1;
         else if (n == 17 && !strncmp(p, "restrict=internet", 17)) restrict_ = NET_RESTRICT_INTERNET;
@@ -1261,6 +1284,7 @@ int net_parse_card(const char *m, int card, NetCard *c, char *err, size_t errn)
     if (path) { memcpy(path, cap, capn); path[capn] = 0; }
     ncap_set(card, path, cap_mb);
     ndc_set(card, &dc);
+    inet_set(card, iname, inl, err, errn);   /* NULL: not internal; the name was checked above */
     return 1;
 }
 int net_option(const char *m)
@@ -1271,6 +1295,7 @@ int net_option(const char *m)
         g_net = 0; g_net_nohost = 1; g_net_restrict = 0; net_nextra = 0;
         ncap_set(0, NULL, 0);
         ndc_set(0, NULL);
+        inet_set(0, NULL, 0, NULL, 0);
         return 1;
     }
     if (!net_parse_card(m, 0, &c, err, sizeof err)) {

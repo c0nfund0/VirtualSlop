@@ -321,6 +321,54 @@ int host_file_private(const char *path)
     return chmod(path, 0600) == 0;
 }
 
+/* ------------------------------------- internal networks (net/net_inet.h)
+ * The network's folder: <host_local_dir()>/vslop-net/NAME, each level made
+ * 0700 if missing and then checked with lstat: a folder (not a link) of
+ * this user's with no rights for anyone else, else refused. */
+#include "net/net_inet.h"
+static int hin_dir1(const char *d, char *err, size_t errn)
+{
+    struct stat st;
+    if (mkdir(d, 0700) != 0 && errno != EEXIST) { snprintf(err, errn, "cannot make %s: %s", d, strerror(errno)); return 0; }
+    if (lstat(d, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != getuid() || (st.st_mode & 077)) {
+        snprintf(err, errn, "%s is not a folder of this user's with mode 0700", d);
+        return 0;
+    }
+    return 1;
+}
+static int hin_dir(const char *name, char *out, size_t outn, char *err, size_t errn)
+{
+    char base[sizeof(((struct sockaddr_un *)0)->sun_path) + 64];
+    if (!host_local_dir(base, sizeof base, err, errn)) return 0;
+    int n = snprintf(out, outn, "%s/vslop-net", base);
+    if (n < 0 || (size_t)n >= outn) { snprintf(err, errn, "the folder's path is too long"); return 0; }
+    if (!hin_dir1(out, err, errn)) return 0;
+    n = snprintf(out, outn, "%s/vslop-net/%s", base, name);
+    if (n < 0 || (size_t)n >= outn) { snprintf(err, errn, "the folder's path is too long"); return 0; }
+    return hin_dir1(out, err, errn);
+}
+/* 127.0.0.1:port, no SO_REUSEADDR/SO_REUSEPORT: no other socket can bind
+ * it while this one is open (which is also how a stale member file is
+ * told: its port binds). Buffers of 1 MB, so a burst between two guests
+ * is not lost at the default size. */
+static intptr_t hin_bind(uint16_t port, uint16_t *got)
+{
+    int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (s < 0) return -1;
+    struct sockaddr_in a;
+    socklen_t al = sizeof a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(0x7F000001u); a.sin_port = htons(port);
+    if (bind(s, (struct sockaddr *)&a, sizeof a) != 0 || getsockname(s, (struct sockaddr *)&a, &al) != 0) { close(s); return -1; }
+    int b = 1 << 20;
+    setsockopt(s, SOL_SOCKET, SO_RCVBUF, &b, sizeof b);
+    setsockopt(s, SOL_SOCKET, SO_SNDBUF, &b, sizeof b);
+    *got = ntohs(a.sin_port);
+    return s;
+}
+static int hin_remove(const char *path) { return unlink(path) == 0 || errno == ENOENT; }
+const InetHost host_inet = { hin_dir, hin_bind, hin_remove, host_file_private };
+
 /* ------------------------------------------- disk snapshots (disk/disk_snap.h) */
 #include "disk/disk_snap.h"
 static int hds_mkdir(const char *path) { return mkdirat(AT_FDCWD, path, 0700) == 0 || errno == EEXIST; }   /* mkdirat: the sandbox's allow-list */

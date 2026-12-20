@@ -320,6 +320,7 @@ test: all
 	./tests/test_nohost.sh
 	./tests/test_net_capture.sh
 	./tests/test_net_dns.sh
+	./tests/test_net_inet.sh
 	./tests/test_mgr.sh
 	./tests/test_serial_wait.sh
 	./tests/test_net_thread.sh
