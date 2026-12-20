@@ -112,6 +112,8 @@ USB stick and a USB serial adapter work in a Windows and a Linux guest.
   - **The control port documented as a stable API** (part of the format
     freeze below), so scripts can rely on it as on libvirt's or
     VirtualBox's.
+    Drafted 2026-12-20: docs/CONTROL_API.md (every command, its replies,
+    the release that added it; `version` answers `api 1`).
   - **IPv6** in the NAT.
 - The `-noapic` gap closed (PCI interrupts routed without the APIC) or the
   mode removed. Done 2026-12-20 on KVM: with the built-in BIOS and
@@ -121,7 +123,12 @@ USB stick and a USB serial adapter work in a Windows and a Linux guest.
 - Formats frozen: `vm.cfg`, snapshot files, TPM and UEFI variable state,
   the command-line options and the control-port protocol are reviewed
   once more and documented as stable; every later change must load the
-  old form.
+  old form. Drafted 2026-12-20 (branch feature/0.4-freeze): "Stable since 0.4"
+  in docs/VM_FORMAT.md (vm.cfg, snapshots.cfg, linked-clones.cfg, machine
+  state files, TPM and UEFI state), docs/CONTROL_API.md and
+  docs/GUEST_AGENT.md, stable and experimental options in docs/USAGE.md;
+  `tests/test_compat.sh` loads what vslop 0.2 and 0.3 wrote
+  (tests/compat/) on Linux/KVM; never run on WHP.
 
 Done when: the threat model and review are published in SECURITY.md with
 no open Critical or High findings; two VMs reach each other on an

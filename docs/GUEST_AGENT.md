@@ -101,11 +101,7 @@ nothing may follow, the body is at most 3461 bytes. The agents leave out
 interfaces that are down, loopback interfaces and loopback addresses.
 TIME_SET's seconds must lie in 2000-01-01..2200-01-01.
 
-**Stable from 0.4** (the format freeze, docs/ROADMAP_1.0.md): the header,
-message types 1-12, their bodies, caps and status values above and the
-control port lines below do not change; later versions add types, caps
-and statuses (which older peers skip or answer "unknown") and raise the
-version.
+The protocol is stable since 0.4: see "Stable since 0.4" below.
 
 Clipboard is pushed, not offered and fetched: text is small (1 MiB limit),
 and a push needs no request/reply state on either side. Each side
@@ -283,6 +279,30 @@ are buffered in either direction. After a load the host starts a new
 session and asks the guest agent for its HELLO (above); a clipboard text
 in flight may be lost. KVM test: save and load while idle, then clipboard
 both ways.
+
+## Stable since 0.4
+
+The format freeze (docs/ROADMAP_1.0.md): from 0.4 on, every later vslop
+and vslop-agent
+- keep the message header (`0x5356`, u16 type, u32 length), message types
+  1-12 with the bodies, limits, caps bits and REPLY status values above,
+  and the virtio-serial port's name `org.virtualslop.agent.0`;
+- talk to a peer of every older protocol version: a protocol 1 agent (the
+  0.3 guest tools disc) keeps clipboard and files, and the host never asks
+  it what its caps do not name; a newer agent talks to an older vslop
+  with what that vslop's HELLO offers;
+- keep the control port's agent commands (`agent`, `agent ip`, `agent
+  shutdown|reboot`, `agent time-sync`, `clipboard`, `clipboard set`,
+  `drop`; docs/CONTROL_API.md).
+
+What may change: new message types (a peer skips one it does not know,
+and a protocol 2 agent answers an unknown request with REPLY status 1),
+new caps bits (ignored by older peers), new REPLY status values, a higher
+version in HELLO. A change to an existing type's body is a new type
+instead.
+
+Known quirk: a protocol 1 agent answers nothing to a request (the host
+does not send it one, so this only matters to a peer that ignores caps).
 
 ## Tests
 

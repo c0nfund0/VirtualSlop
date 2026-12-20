@@ -208,6 +208,29 @@ Run on Linux/KVM:
   raw; the refusals). Known: after a crash midway `qemu-img check` may
   count a moved block twice ("allocated blocks mismatch"), as after TRIM.
   **Never run on Windows**, not with a VirtualBox-made VDI.
+- **Formats frozen (0.4, 2026-12-20, branch feature/0.4-freeze).**
+  "Stable since 0.4" sections in docs/VM_FORMAT.md (vm.cfg, snapshots.cfg,
+  linked-clones.cfg, machine state files, TPM and UEFI state; with their
+  known quirks), docs/CONTROL_API.md (new: the control port as an API -
+  transport, framing, every command with its replies and the release
+  that added it; the `version` command, `OK vslop 0.4.0 api 1`, CTL_API in
+  src/ctl/control.h) and docs/GUEST_AGENT.md; docs/USAGE.md marks each
+  option stable or experimental. linked-clones.cfg got `format = 1`
+  (a higher one refused). `tests/test_compat.sh` (in `make test`) loads
+  the files vslop 0.2.0 and 0.3.0 wrote (tests/compat/0.2, 0.3: written
+  by those releases built from their tags with
+  tests/compat/make_fixtures.sh): vm.cfg of each manager preset and one
+  with every field (the options -config makes are the old release's; the
+  manager's rewrite means the same), the TPM state (tests/test_tpm.c's NV
+  index), machine snapshots of bootdemo (one with -smp 2, -usb, a TPM and
+  an e1000e) loaded and resumed, disk snapshot trees (the old `-snapshot
+  list`; restores read the differencing VDIs the old vslop wrote through
+  tests/compat/diskmark.S; 0.3's live snapshot restored into a running
+  VM; delete merges), a UEFI store with a variable set under the old
+  release (OVMF shell), and every control command of the old help. Run
+  on Linux/KVM (25 s). **Never run on WHP**: machine snapshots are
+  platform-bound, so WHP has no fixtures; vm.cfg, snapshots.cfg, TPM and
+  UEFI files are read by the same code there.
 - **vslop commands on the manager's library, and vslop.exe's double-click
   (2026-12-19).** `vslop list [--json]|show|start [--headless] [-- OPTS]|
   stop [--force] [--timeout S]|open|snapshot NAME ...` (`src/ctl/vmlib.c`,

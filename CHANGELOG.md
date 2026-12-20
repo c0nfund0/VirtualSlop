@@ -3,9 +3,12 @@
 All notable changes to VirtualSlop (`vslop`, `vslop-manager`, `vslop-agent`)
 are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers
-follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0
-anything may change between minor versions: guest-visible hardware,
-command-line options, snapshot and config file formats.
+follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Since 0.4
+the file formats (vm.cfg, snapshots, TPM and UEFI state), the stable
+command-line options and the control port are frozen: later versions load
+what older ones wrote (docs/VM_FORMAT.md, docs/CONTROL_API.md). Before 1.0,
+guest-visible hardware and the experimental options may still change
+between minor versions.
 
 Each change adds a line under **Unreleased** (docs/CODING.md 9). A release
 moves those lines under a new version heading (docs/RELEASING.md).
@@ -112,6 +115,20 @@ moves those lines under a new version heading (docs/RELEASING.md).
   loopback UDP with every frame encrypted and authenticated, at most 16
   cards per network, jumbo frames up to 9018 bytes; `stat` and
   `capture=` work on these cards.
+- Formats frozen (docs/ROADMAP_1.0.md 0.4): vm.cfg, snapshots.cfg and
+  linked-clones.cfg, machine snapshot and state files, the TPM state, the
+  UEFI variable store, the command-line options and the control port are
+  documented as stable, with what later versions keep and what they may
+  add (docs/VM_FORMAT.md "Stable since 0.4", docs/CONTROL_API.md,
+  docs/GUEST_AGENT.md, docs/USAGE.md "Which options are stable": stable
+  and experimental options). Files that vslop 0.2 and 0.3 wrote load
+  unchanged.
+- docs/CONTROL_API.md: the control port as an API reference - transport,
+  login, framing, every command with its arguments, replies and the
+  release that added it, and the versioning rule. New command `version`:
+  `OK vslop 0.4.0 api 1`.
+- linked-clones.cfg starts with `format = 1`; a higher format is refused
+  as written by a newer vslop (files without the line read as before).
 
 ### Changed
 - `make test-changed` and CI's pull-request plan: a new fuzz target

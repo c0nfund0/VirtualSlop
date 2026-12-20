@@ -678,6 +678,26 @@ or a timeout, 2 a crash). `VSLOP_DEBUG=loop` prints the watchdog's line
 once a second; `VSLOP_DEBUG=hangtest` keeps the loop stuck on purpose (its
 test, tests/test_timeout_watchdog.sh).
 
+**Which options are stable (since 0.4).** The command line is frozen with
+the formats (docs/VM_FORMAT.md "Stable since 0.4"): a **stable** option
+keeps its name, its values and their meaning in every later vslop, and
+`vslop -help` keeps describing it the same way; later releases add
+options and values, never rename them. An option that loses its use is
+still accepted (with a note) or refused with the reason, never silently
+taken to mean something else. An **experimental** option may still change
+its values or go away; scripts and vm.cfg files that use one may need a
+change after an update (CHANGELOG.md says when); a vm.cfg line with a
+value an option no longer takes is refused with the reason, and the VM
+starts again once the line is changed (vslop-manager's Settings).
+
+| | Options |
+|---|---|
+| Stable | `-config`, `-m`, `-smp`, `-fda`, `-hda`, `-cdrom`, `-drive`, `-boot`, `-kernel`, `-initrd`, `-append`, `-bios`, `-bios-vars`, `-bios-vars-from`, `-tpm`, `-ahci`, `-ide`, `-hd-bus`, `-vbox-snapshot`, `-net` and `-nic` (every value in the table above, `internal=` too), `-usb`, `-usbdev`, `-share`, `-vga`, `-kbd`, `-rtc`, `-uuid`, `-audio`, `-agent`, `-noagent`, `-agent-dir`, `-agent-clip`, `-agent-files`, `-rng`, `-nested`, `-noapic`, `-profile`, `-virtio-input`, `-control`, `-serial`, `-vnc`, `-snapdir`, `-capture-dir`, `-record`, `-on-crash`, `-werror`, `-disk-reserve`, `-display`, `-close`, `-menu`, `-guest-tools`; the commands `-create`, `-resize`, `-compact`, `-snapshot VM ...`, `-check-args` (its output's first line is `vslop-check 1 VERSION`), `-version`, `-help`, and `vslop list\|show\|start\|stop\|open\|snapshot\|set\|clone NAME` |
+| Experimental | `-hyperv` (until its benefit is measured on WHP), `-mem-pages` (until it has run on WHP), `-virtio-blk-empty`; for debugging and tests: `-nofast`, `-gditext`, `-accel`, `-trace`, `-iotrace`, `-keys`, `-expect`, `-failon`, `-waitfor`, `-settle`, `-timeout`, `-batch`, `-screenshot`; used by vslop-manager and the service between themselves: `-attach`, `-attach-owner`, `-service`, `-service-timeout` |
+
+`-sandbox` is refused since 2026-12-19 (the sandbox is always on); a
+vm.cfg's `sandbox` line is read and ignored.
+
 ### Internal networks
 
 `-net internal=NAME` (or `-nic internal=NAME`, or `net = internal=NAME`
@@ -1736,7 +1756,9 @@ printed (only one vslop made up).
 
 From inside another vslop guest with `-net user,host`, use `10.0.2.2:5555`:
 that address reaches the host's 127.0.0.1 (plain `-net user` cannot reach
-the host at all). Commands (`help` lists them): `screen`
+the host at all). The protocol is a stable API since 0.4: every command,
+its replies and what may change are in docs/CONTROL_API.md; `version`
+answers `OK vslop 0.4.0 api 1`. Commands (`help` lists them): `screen`
 (PNG or PPM), `text` (the text screen), `keys`, `key NAME down|up|press`,
 `mouse X Y [BUTTONS [WHEEL]]` (pixels; the virtio tablet with `-virtio-input` or the USB tablet with `-usb`), `reset`,
 `poweroff` (vslop exits, as when the guest switches itself off),

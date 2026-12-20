@@ -172,8 +172,9 @@ in full and refuses a damaged one).
   --linked`). Its images are another VM's (the `disk` lines and their
   images name them by full path); vslop never deletes that snapshot nor
   merges into its images. A vslop older than 0.4 refuses the file.
-- `linked-clones.cfg` (0.4), in the source VM's folder: one line
-  `clone = SNAPSHOT_ID,FOLDER` per linked clone, FOLDER the clone's
+- `linked-clones.cfg` (0.4), in the source VM's folder: `format = 1`,
+  then one line `clone = SNAPSHOT_ID,FOLDER` per linked clone (exactly
+  these spaces: vslop writes the file), FOLDER the clone's
   folder name next to this VM's folder (no path, not starting with a
   dot); `#` lines are comments. While FOLDER has a vm.cfg, that snapshot
   is kept (no delete, no restore) and so is every snapshot its images
@@ -186,6 +187,92 @@ in full and refuses a damaged one).
   exists, no loops, a raw image only at the bottom, unique UUIDs and
   names, each disk's chain ends at that disk, a snapshot's images are
   below the current ones.
+
+## Machine state files
+
+`snapshot save NAME` (the control port), a live snapshot's
+`Snapshots/{UUID}.state`, and save state's `Snapshots/resume-ID-{UUID}.state`
+are one format (`src/core/snap_fmt.h`, `src/core/vslop_snap.h`): a header
+(`VSNP`, format number 5, the RAM's sizes), then tagged sections, each
+`u32 tag, u64 length, body`, little-endian: the RAM, every CPU (`CPU0`,
+one per vCPU), every device (`PIC0`, `PIT0`, ... `RNG0`). The last
+character of a tag is the section's own version. A section this vslop does
+not know is skipped; a device's section added after format 5 was set
+(virtio-serial, virtio-input, virtio-blk, HD Audio, the network cards,
+`-drive`, a live snapshot's link, virtio-rng) is optional, so an older
+file without it loads when the machine can do without (the device starts
+as at power-on, or the load is refused with the reason). The CPU sections
+hold each platform's own encoding of the local APIC and pending events:
+a file from Linux/KVM loads only on Linux/KVM, one from Windows/WHP only
+on WHP.
+
+`tpm.state` (`-tpm`) is libtpms' own permanent-state blob, as libtpms
+writes it; `efivars.fd` (`-bios-vars`) is the firmware's variable store,
+the same bytes as OVMF_VARS.fd. vslop adds no header to either.
+
+## Stable since 0.4
+
+From 0.4 on (docs/ROADMAP_1.0.md "Formats frozen"), every later vslop and
+vslop-manager:
+- **reads every vm.cfg** a vslop-manager from 0.2 on wrote, and every
+  file in format 1 or 2, to the same options: a key keeps its name and
+  meaning, a value its spelling. Keys and values are added, never
+  renamed; a key that loses its option is read and ignored with a note
+  (as `sandbox` is), never refused. A file in a format above what it
+  knows is refused ("written by a newer vslop"). Exempt: the keys of the
+  experimental options (docs/USAGE.md "Which options are stable":
+  `hyperv`, `mem-pages`, `virtio-blk-empty`, `nofast`, `gditext`,
+  `accel`), whose values may still change;
+- **reads every snapshots.cfg** (format 1) and its images and state
+  files, and every `linked-clones.cfg`, as 0.2, 0.3 and 0.4 wrote them;
+- **loads every machine state file** of format 5 that a vslop from 0.2 on
+  saved on the same platform, on a machine started with the same options
+  (the exceptions 0.2 already had are below). A section's layout never
+  changes under its tag: a new layout gets a new tag (`PIC1`), and the old
+  tag stays readable;
+- **reads every TPM state and UEFI variable store** an older vslop wrote
+  (their formats are libtpms' and the firmware's; vslop pins libtpms and
+  takes a new release only when it reads the older state:
+  tools/third_party.lock).
+
+What may change: new keys and values (a vslop older than the file then
+stops at the first one it does not know, with its line number, which is
+the intended refusal), new optional sections, new files in the folder.
+
+`tests/test_compat.sh` holds vslop to this: it loads what vslop 0.2 and
+0.3 wrote (`tests/compat/0.2/`, `tests/compat/0.3/`, written by those
+releases with `tests/compat/make_fixtures.sh`): vm.cfg from each preset,
+machine snapshots, a disk snapshot tree with differencing VDIs and a live
+snapshot, a TPM state, a UEFI variable store. Each release adds its own
+fixtures.
+
+## Known quirks (kept for compatibility)
+
+- **vm.cfg**: `disk` and `drive` are the same key; `hda`, `cdrom`, `fda`,
+  `hd-bus`, `ahci`, `ide` (format 1's way to name the boot disk) stay
+  beside `disk`; `noagent` and `agent = off` are the same; `nic` is a key
+  as well as the second `net` line. `#` starts a comment only at the start
+  of a line. `name`, `os`, `icon`, `note` and `usb-device` are the
+  manager's; vslop itself ignores them.
+- **snapshots.cfg**: a raw base image is recognised by its size and
+  modification time. The time is the host's own (Linux: nanoseconds + 1,
+  Windows: FILETIME), so a VM folder with snapshots must be copied with
+  its files' times (Explorer, robocopy, `cp -p`, tar), and moving one
+  between a Linux and a Windows host makes its raw-based snapshots refuse
+  to open ("has been written since the snapshot was taken"). VDI-based
+  snapshots do not have this.
+- **snapshots.cfg** keeps `format = 1` for the keys 0.3 and 0.4 added
+  (`state`, `linked`): a vslop older than the key refuses the file at
+  that key.
+- **Machine state files** need the same options at load (RAM, CPUs,
+  devices, disk sizes, TPM file), do not hold disk contents (except a
+  live snapshot's, through snapshots.cfg), and do not move between KVM
+  and WHP. A snapshot saved by vslop 0.2 is refused on a machine with a
+  virtio-net card, `-nic` cards or `-drive` extras (0.2 did not save
+  them).
+- **TPM and UEFI files** have no vslop header, so vslop cannot say which
+  vslop wrote them. A UEFI store fits only a firmware build with the
+  same store size (OVMF's 2 MB and 4 MB builds differ).
 
 ## Compatibility
 

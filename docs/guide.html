@@ -685,6 +685,9 @@ python vslop_ctl.py 127.0.0.1:5555 env stat</code></pre></li>
       <li>From inside another vslop guest started with <code>-net user</code>, use <code>10.0.2.2:5555</code>: that
         address reaches the host's 127.0.0.1.</li>
     </ol>
+    <p>Since 0.4 the protocol is a stable API: scripts written against it keep working with later vslops.
+      <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/CONTROL_API.md">docs/CONTROL_API.md</a>
+      lists every command, its replies, the release that added it and what may change.</p>
     <div class="tablewrap"><table>
       <thead><tr><th>Command</th><th>Does</th></tr></thead>
       <tbody>
@@ -698,6 +701,7 @@ python vslop_ctl.py 127.0.0.1:5555 env stat</code></pre></li>
         <tr><th><code>regs</code>, <code>read GPA LEN</code></th><td>CPU 0's registers; hex dump of guest memory (up to 64 KB)</td></tr>
         <tr><th><code>stat</code>, <code>debug FLAGS</code></th><td>Where CPU 0 is; switch <code>VSLOP_DEBUG</code> traces on or off</td></tr>
         <tr><th><code>reset</code>, <code>quit</code></th><td>Reset the guest; close the connection (the guest keeps running)</td></tr>
+        <tr><th><code>version</code></th><td>vslop's version and the control API's, e.g. <code>OK vslop 0.4.0 api 1</code> (0.4; drafted, run on Linux/KVM only)</td></tr>
         <tr><th><code>poweroff</code></th><td>Switch the machine off at once; vslop exits</td></tr>
       </tbody>
     </table></div>

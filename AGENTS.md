@@ -191,6 +191,7 @@ SECURITY.md. Update the row and its STATE.md entry together.
 | vslop-manager.exe (toolbar, details pane, Settings pages with disk/card/share lists, VNC, VirtualBox import in place or copied, command-line import checked by `vslop -check-args`, disks in place/moved/copied), `-config`, vslop_mgr.py | `--selftest` under Wine, pictures in `build/manager-shots/`; `test_import.sh` (every option round-tripped through vm.cfg); vslop_mgr.py tests | bench 2026-12-19 (owner, 0.2 test build): look, New (Windows 11 preset), start/stop, Settings disks/NIC/share seen by the guest, .vbox and command-line import, rtc tick box | import move/copy of a large real VM; reinstall vslop_mgr.py for the newer options |
 | vslop commands (`vslop list/show/start/stop/open/snapshot/set/clone NAME`, `stop --save`, library by name), vslop.exe double-click opens the manager | `test_vmlib.sh`: unit (start's args = `mgr_run_args()`; `set`'s checks and round trip), bootdemo started/stopped on KVM, `set` with vslop's checks on KVM and under Wine, vslop.exe under Wine with a stand-in VM; clone (raw + VDI, qemu-img), linked clone and save state (bootdemo resumed, 1 and 2 CPUs) on KVM | bench 2026-12-19 (owner, 0.2 test build): list, start, stop, double-click opens the manager | `open`, `--headless`, services, non-ASCII names; `set`, `clone` (also `--linked`), `stop --save` (0.4) never on WHP |
 | VM operations 0.4: save state (resume at start), `-resize`, manager right-click menu (Save state, Clone...), Settings > Storage > Size..., VM window Save state | `test_vmlib.sh` (KVM), `test_disk_snap.sh` (resize, crash points), `test_manager.sh` (`--selftest` under Wine: clone, Size..., saved), `test_close.sh`, `test_vmwin.sh` | - | all of it |
+| Formats frozen (0.4): vm.cfg, snapshots.cfg, machine state, TPM/UEFI state, options, control port (docs/VM_FORMAT.md "Stable since 0.4", docs/CONTROL_API.md, `version`: api 1) | `test_compat.sh`: files vslop 0.2 and 0.3 wrote (tests/compat/) load - vm.cfg, TPM state, machine snapshots, disk snapshot trees with a live snapshot, UEFI store, control commands | - | never run on WHP (machine snapshots are platform-bound: no WHP fixtures) |
 | Crashed state (`-on-crash`) | `test_crash_linux.sh` | real emulator failure, crashtest on CPU 0/1, reset | the window title, `-attach`, snapshot while crashed |
 | Process sandbox (always on; no `-sandbox` since 2026-12-19) | `test_sandbox.sh` (incl. `-sandbox` refused, old `sandbox =` ignored, `SANDBOX_DEBUG` log mode), whole suite with it on | Linux `-kernel`, Ubuntu desktop; probe refused | `-service`, `-attach`, close dialog/tray, "Open received files", Windows guests |
 | Build hardening, version | `test_hardening.sh` | hardened MinGW vslop.exe boots Linux | the MSVC flags (not compiled yet) |
@@ -480,6 +481,14 @@ How the build and tests compile these: docs/CODING.md 1.3a.
   channels) - vslop-manager's update check; `tests/test_update.sh`
   (+ `.c`), `tests/fuzz/fuzz_update.c`; the Windows side in
   test_manager.sh's `--selftest`
+- `tests/test_compat.sh` - the format freeze (0.4): loads what vslop 0.2
+  and 0.3 wrote, kept in `tests/compat/0.2/` and `tests/compat/0.3/`;
+  `tests/compat/make_fixtures.sh` writes a release's fixtures with that
+  release built from its tag (once per release), `compat_cfg.c` (vm.cfg
+  written and read through any release's code), `compat_run.py` (drives a
+  vslop through its control port), `diskmark.S` (a boot sector that reads
+  and writes the disk's first bytes); docs/CONTROL_API.md the control port
+  as a stable API
 - `src/version.h` - the version number (docs/RELEASING.md, CHANGELOG.md);
   `tools/check_hardening.py` + `tests/test_hardening.sh` - the build
   hardening check; docs/REVIEW_POLICY.md + `.github/CODEOWNERS` - review
