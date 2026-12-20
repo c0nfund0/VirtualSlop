@@ -1,7 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# covers: src/ctl/vmlib.c src/ctl/vmlib.h src/vmlib_posix.h src/vmlib_win.h src/manager_core.h src/manager_usb.h src/usbipd_win.h tests/test_mgr_child.c tests/usbip_fake.py
-# "vslop list|show|start|stop|open|snapshot|set" (src/ctl/vmlib.c):
+# covers: src/disk/disk_copy.c src/disk/disk_copy.h src/ctl/vmlib.c src/ctl/vmlib.h src/vmlib_posix.h src/vmlib_win.h src/manager_core.h src/manager_usb.h src/usbipd_win.h tests/test_mgr_child.c tests/usbip_fake.py
+# "vslop list|show|start|stop|open|snapshot|set|clone" (src/ctl/vmlib.c,
+# clone's files: src/disk/disk_copy.c):
 #  1. tests/test_vmlib.c with ASan+UBSan: the library's location, name
 #     matching, start's command line against the manager's mgr_run_args(),
 #     list (text, JSON), show, the errors;
@@ -94,8 +95,43 @@ if [ -c /dev/kvm ] && [ -w /dev/kvm ] && [ -x build/vslop ]; then
         grep -q "1209:0001 serial NOPE is not plugged in" $B/usb-start.txt || { cat $B/usb-start.txt; fail "no note for the device left out"; }
         USBMSG=", a usb-device line found in a USB/IP server's list and imported"
     fi
+    # vslop clone with the real copies: a raw disk and a VDI, both under a
+    # snapshot (the clone has their current state, flat, no snapshots), a
+    # leftover of an interrupted clone cleaned up, the clone boots
+    if command -v qemu-img >/dev/null; then
+        C="$L/Cl Src"
+        mkdir -p "$C"
+        cp tests/bootdemo.img "$C/"
+        truncate -s 16M "$C/r.img"
+        head -c 3145728 /dev/urandom >$B/rnd.bin
+        dd if=$B/rnd.bin of="$C/r.img" bs=1M seek=5 conv=notrunc status=none
+        qemu-img convert -O vdi "$C/r.img" "$C/v.vdi"
+        printf 'format = 2\nname = Cl Src\nm = 16\nfda = bootdemo.img\nhda = r.img\ndisk = v.vdi\nboot = a\nuuid = 11111111-2222-4333-8444-555555555555\n' >"$C/vm.cfg"
+        $V snapshot "cl src" take one >$B/clone.txt 2>&1 || { cat $B/clone.txt; fail "snapshot before the clone"; }
+        mkdir -p "$L/.Cl Copy.clone"; echo junk >"$L/.Cl Copy.clone/left.img"
+        $V clone "cl src" "Cl Copy" >$B/clone.txt 2>&1 || { cat $B/clone.txt; fail "clone"; }
+        D="$L/Cl Copy"
+        grep -q 'Cloned "Cl Src" as "Cl Copy"' $B/clone.txt && grep -q "copying v.vdi: [0-9]*%" $B/clone.txt || { cat $B/clone.txt; fail "clone's output"; }
+        [ ! -e "$L/.Cl Copy.clone" ] && [ ! -e "$D/snapshots.cfg" ] && [ ! -e "$D/Snapshots" ] || { ls -la "$L" "$D"; fail "clone's folders"; }
+        cmp -s "$C/r.img" "$D/r.img" && cmp -s "$C/bootdemo.img" "$D/bootdemo.img" || fail "the raw disk's copy differs"
+        qemu-img check "$D/v.vdi" >$B/qcheck.txt 2>&1 || { cat $B/qcheck.txt; fail "qemu-img check of the VDI copy"; }
+        qemu-img compare "$C/v.vdi" "$D/v.vdi" >/dev/null || fail "the VDI copy differs (qemu-img compare)"
+        [ "$(qemu-img info --output=json "$D/v.vdi" | grep -c '"format": "vdi"')" = 1 ] || fail "the copy is not a VDI"
+        grep -q "^uuid = " "$D/vm.cfg" && ! grep -q "11111111-2222" "$D/vm.cfg" && grep -q "^name = Cl Copy$" "$D/vm.cfg" || { cat "$D/vm.cfg"; fail "clone's vm.cfg"; }
+        $V list | grep -q "^Cl Copy " || fail "list does not show the clone"
+        $V clone "cl src" "cl copy" >$B/clone.txt 2>&1 && fail "a clone onto an existing VM was taken"
+        $V start "Cl Copy" --headless >$B/clone.txt 2>&1 || { cat $B/clone.txt; fail "start the clone"; }
+        trap '$V stop "Cl Copy" --force --timeout 5 >/dev/null 2>&1 || true' EXIT
+        $V clone "cl copy" "Cl Third" >$B/clone.txt 2>&1 && fail "clone of a running VM was taken"
+        grep -q "is running: shut it down first" $B/clone.txt || { cat $B/clone.txt; fail "clone's refusal while running"; }
+        for i in $(seq 50); do grep -q "vslop test OK" "$D/console.log" 2>/dev/null && break; sleep 0.2; done
+        $V stop "Cl Copy" --force >/dev/null 2>&1 || true
+        trap - EXIT
+        grep -q "vslop test OK" "$D/console.log" || { cat "$D/console.log"; fail "the clone did not boot"; }
+        CLMSG=", clone (raw + VDI under a snapshot: cmp, qemu-img check/compare; the clone boots; refused while running)"
+    fi
     unset VSLOP_LIBRARY
-    msg="$msg; KVM: set (vslop's checks, round trip, refused while running), start, list, live snapshot take/restore -keep (delete refused while running), stop (power button), stop --force on bootdemo$USBMSG"
+    msg="$msg; KVM: set (vslop's checks, round trip, refused while running), start, list, live snapshot take/restore -keep (delete refused while running), stop (power button), stop --force on bootdemo$USBMSG$CLMSG"
 else
     msg="$msg; KVM part skipped (no /dev/kvm or build/vslop)"
 fi
@@ -118,6 +154,10 @@ if [ "$VMLIB_WINE" != 0 ] && command -v wine >/dev/null && command -v x86_64-w64
     printf 'format = 2\nname = Test VM\nos = linux\nm = 64\nhda = disk.img\n' >"$W/lib/Test VM/vm.cfg"
     printf 'extra = --window --off-on-shutdown\ndebug = stat\n' >"$W/lib/Test VM/manager.cfg"
     printf 'name = Same Disk\nhda = ..\\Test VM\\disk.img\n' >"$W/lib/Same Disk/vm.cfg"
+    mkdir -p "$W/lib/Clone Me"
+    truncate -s 4M "$W/lib/Clone Me/r.img"
+    head -c 1048576 /dev/urandom | dd of="$W/lib/Clone Me/r.img" bs=1M seek=1 conv=notrunc status=none
+    printf 'format = 2\nname = Clone Me\nm = 16\nhda = r.img\nshare = s=sub\n' >"$W/lib/Clone Me/vm.cfg"
     cat >$W/t.bat <<'EOF'
 @echo off
 set S=bin\test_mgr_child.exe
@@ -145,6 +185,9 @@ echo == set
 bin\vslop.exe set "Test VM" --library lib m=96 smp=2 rtc=local
 echo rc=%ERRORLEVEL%
 bin\vslop.exe set "Test VM" --library lib rtc=sometimes
+echo rc=%ERRORLEVEL%
+echo == clone
+bin\vslop.exe clone "clone me" "Clone Two" --library lib
 echo rc=%ERRORLEVEL%
 echo == start2
 set PATH=%CD%\usbtool;%PATH%
@@ -176,6 +219,10 @@ EOF
         { cat $B/wine.txt; fail "Wine: set"; }
     tr -d '\r' <"$W/lib/Test VM/vm.cfg" | grep -q '^m = 96$' && tr -d '\r' <"$W/lib/Test VM/vm.cfg" | grep -q '^rtc = local$' ||
         { cat "$W/lib/Test VM/vm.cfg"; fail "Wine: set's vm.cfg"; }
+    sec clone | grep -q '^Cloned "Clone Me" as "Clone Two"' && sec clone | grep -q "^rc=0" || { cat $B/wine.txt; fail "Wine: clone"; }
+    cmp -s "$W/lib/Clone Me/r.img" "$W/lib/Clone Two/r.img" || fail "Wine: clone's disk differs"
+    tr -d '\r' <"$W/lib/Clone Two/vm.cfg" | grep -q '^share = s=[A-Z]:\\.*\\lib\\Clone Me\\sub$' || { cat "$W/lib/Clone Two/vm.cfg"; fail "Wine: clone's share path"; }
+    [ ! -e "$W/lib/.Clone Two.clone" ] || fail "Wine: clone's temporary folder left"
     sec usage | grep -q "vslop -config vm.cfg" || { cat $B/wine.txt; fail "Wine: no arguments from a console is not the usage"; }
     # the stand-in saw what the manager would have run, in its folder, with manager.cfg's debug flags
     log="$W/lib/Test VM/console.old.log"
@@ -187,7 +234,7 @@ EOF
     # usb-device lines: usbipd.exe (a stand-in, tests/test_usbipd_stub.c) found on PATH, its bus ID passed, the missing one noted
     tr -d '\r' <"$W/lib/Test VM/console.log" | grep -q '=usbip:127.0.0.1:3240,busid=1-4$' || { cat "$W/lib/Test VM/console.log"; fail "Wine: start's -usbdev from usbipd state"; }
     sec start2 | grep -q "note: USB device dead:beef is not plugged in" || { cat $B/wine.txt; fail "Wine: start's note on a USB device left out"; }
-    msg="$msg; Wine: vslop.exe set (vslop.exe's checks), show/start/list/snapshot take (control pipe)/stop/stop --force with a stand-in VM, the disk check, usage from a console, usb-device lines through a stand-in usbipd.exe on PATH"
+    msg="$msg; Wine: vslop.exe set (vslop.exe's checks), clone (a disk copied, paths made absolute), show/start/list/snapshot take (control pipe)/stop/stop --force with a stand-in VM, the disk check, usage from a console, usb-device lines through a stand-in usbipd.exe on PATH"
 else
     msg="$msg; Wine part skipped (no wine, MinGW or build/vslop.exe, or Wine does not start)"
 fi

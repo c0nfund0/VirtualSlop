@@ -80,6 +80,30 @@ static int stub_save_file(const char *path, const void *p, size_t n)
     saves += ok;
     return ok;
 }
+/* vslop clone's host side: the plan kept, the new folder made with vm.cfg
+ * (the files themselves: dcopy_clone(), on KVM and under Wine) */
+static DcPlan cplan; static DcJob cjob[DC_JOBS_MAX]; static char cjobs[DC_JOBS_MAX][2][PATH_MAX], ccfg[CFG_MAX_FILE + 1], cdst[PATH_MAX], ctmp[PATH_MAX];
+static int clones, clone_ret = 1;
+static int stub_clone(const DcPlan *p, char *err, size_t errn)
+{
+    clones++;
+    cplan = *p;
+    for (int i = 0; i < p->njob && i < DC_JOBS_MAX; i++) {
+        snprintf(cjobs[i][0], PATH_MAX, "%s", p->job[i].src);
+        snprintf(cjobs[i][1], PATH_MAX, "%s", p->job[i].dst);
+        cjob[i] = p->job[i];
+    }
+    snprintf(ccfg, sizeof ccfg, "%.*s", (int)p->ncfg, p->cfg);
+    snprintf(cdst, sizeof cdst, "%s", p->dst_dir);
+    snprintf(ctmp, sizeof ctmp, "%s", p->tmp_dir);
+    if (!clone_ret) { snprintf(err, errn, "the copy needs up to 9 MB"); return 0; }
+    char c[PATH_MAX + 16];
+    snprintf(c, sizeof c, "%s/vm.cfg", p->dst_dir);
+    int ok = mkdir(p->dst_dir, 0700) == 0 && stub_save_file(c, p->cfg, p->ncfg);
+    saves -= ok;   /* counted are set's writes */
+    return ok;
+}
+static int stub_random(void *p, size_t n) { memset(p, 0xA5, n); return 1; }
 static char *slurp(const char *rel)
 {
     char p[PATH_MAX * 2];
@@ -265,6 +289,8 @@ int main(void)
     /* vslop set: the manager's checks and vslop's, a round trip through vm.cfg */
     h.check_opt = stub_check_opt;
     h.save_file = stub_save_file;
+    h.clone = stub_clone;
+    h.random = stub_random;
     put("lib/Delta/vm.cfg", "# my own comment\nformat = 2\nname = Delta\nm = 512\nhda = d.img\nserial = tcp:7001,token=k3y\nrtc = utc\n");
     rc = run(&h, out, sizeof out, "set", "delta", "--list", NULL);
     CHECK(rc == 0 && strstr(out, "  m                512") && strstr(out, "  rtc              utc") && strstr(out, "  smp              -") &&
@@ -324,6 +350,62 @@ int main(void)
     rc = run(&h, out, sizeof out, "set", "delta", NULL);
     CHECK(rc == 1, "set without KEY=VALUE: usage");
 
+    /* vslop clone: the plan (what is copied, what is named by its full
+     * path), the new vm.cfg, the refusals */
+    put("lib/Echo/vm.cfg", "# comment\nformat = 2\nname = Echo\nm = 512\nbios = OVMF.fd\nhda = sys.vbox\ncdrom = inst.iso\n"
+        "disk = data.img\ndisk = sub/data.img,bus=ide\ndisk = tools.iso,media=cdrom\ndisk = /abs/ro.img,ro\n"
+        "tpm = /elsewhere/vm.tpm\nbios-vars = vars.fd\nfda = boot.img\nkernel = vmlinuz\nsnapdir = snaps\n"
+        "share = h=hostdir,ro\nvnc = 5905,password=pw.txt\nuuid = 11111111-2222-4333-8444-555555555555\n");
+    put("lib/Echo/vars.fd", "v");
+    put("lib/Echo/manager.cfg", "debug = stat\n");
+    rc = run(&h, out, sizeof out, "clone", "echo", "Foxtrot", NULL);
+    char ed[PATH_MAX + 16];
+    snprintf(ed, sizeof ed, "%s/Echo/", lib);
+#define CJ(i, s_, d_, k_) (cplan.njob > (i) && !strcmp(cjobs[i][0], s_) && !strcmp(cjobs[i][1], d_) && cjob[i].kind == (k_))
+    {
+        char s0[PATH_MAX + 32], s1[PATH_MAX + 32], s2[PATH_MAX + 32], s3[PATH_MAX + 32], s4[PATH_MAX + 32], s5[PATH_MAX + 32];
+        snprintf(s0, sizeof s0, "%ssys.vbox", ed); snprintf(s1, sizeof s1, "%sdata.img", ed); snprintf(s2, sizeof s2, "%ssub/data.img", ed);
+        snprintf(s3, sizeof s3, "%sboot.img", ed); snprintf(s4, sizeof s4, "%svars.fd", ed); snprintf(s5, sizeof s5, "%smanager.cfg", ed);
+        CHECK(rc == 0 && clones == 1 && cplan.njob == 6 && CJ(0, s0, "sys.vdi", DC_DISK) && CJ(1, s1, "data.img", DC_DISK) &&
+              CJ(2, s2, "data-2.img", DC_DISK) && CJ(3, s4, "vars.fd", DC_FILE) && CJ(4, s3, "boot.img", DC_FILE) && CJ(5, s5, "manager.cfg", DC_FILE),
+              "clone's copies: %d jobs: %s>%s %s>%s %s>%s", cplan.njob, cjobs[0][0], cjobs[0][1], cjobs[1][0], cjobs[1][1], cjobs[2][0], cjobs[2][1]);
+    }
+    CHECK(strstr(cdst, "/lib/Foxtrot") && strstr(ctmp, "/lib/.Foxtrot.clone") && strstr(out, "Cloned \"Echo\" as \"Foxtrot\""), "clone's folders: %s %s; %s", cdst, ctmp, out);
+    {
+        char want[64][PATH_MAX + 64];
+        int nw = 0;
+        snprintf(want[nw++], sizeof want[0], "\nname = Foxtrot\n");
+        snprintf(want[nw++], sizeof want[0], "\nhda = sys.vdi\n");
+        snprintf(want[nw++], sizeof want[0], "\nbios = %sOVMF.fd\n", ed);
+        snprintf(want[nw++], sizeof want[0], "\ncdrom = %sinst.iso\n", ed);
+        snprintf(want[nw++], sizeof want[0], "\ndisk = file=data.img\n");
+        snprintf(want[nw++], sizeof want[0], "\ndisk = bus=ide,file=data-2.img\n");
+        snprintf(want[nw++], sizeof want[0], "\ndisk = media=cdrom,file=%stools.iso\n", ed);
+        snprintf(want[nw++], sizeof want[0], "\ndisk = ro,file=/abs/ro.img\n");
+        snprintf(want[nw++], sizeof want[0], "\ntpm = vm.tpm\n");
+        snprintf(want[nw++], sizeof want[0], "\nbios-vars = vars.fd\n");
+        snprintf(want[nw++], sizeof want[0], "\nfda = boot.img\n");
+        snprintf(want[nw++], sizeof want[0], "\nkernel = %svmlinuz\n", ed);
+        snprintf(want[nw++], sizeof want[0], "\nsnapdir = snaps\n");
+        snprintf(want[nw++], sizeof want[0], "\nshare = h=%shostdir,ro\n", ed);
+        snprintf(want[nw++], sizeof want[0], "\nvnc = 5905,password=%spw.txt\n", ed);
+        snprintf(want[nw++], sizeof want[0], "\nuuid = a5a5a5a5-a5a5-45a5-a5a5-a5a5a5a5a5a5\n");
+        snprintf(want[nw++], sizeof want[0], "# comment\n");
+        for (int i = 0; i < nw; i++) CHECK(strstr(ccfg, want[i]), "clone's vm.cfg has %s:\n%s", want[i], ccfg);
+    }
+    rc = run(&h, out, sizeof out, "clone", "echo", "foxtrot", NULL);
+    CHECK(rc == 1 && clones == 1, "clone onto a VM that exists refused");
+    rc = run(&h, out, sizeof out, "clone", "echo", "Fox/trot", NULL);
+    CHECK(rc == 1 && clones == 1, "clone to a bad name refused");
+    rc = run(&h, out, sizeof out, "clone", "echo", NULL);
+    CHECK(rc == 1 && clones == 1, "clone without NEWNAME: usage");
+    rc = run(&h, out, sizeof out, "clone", "bad", "Golf", NULL);
+    CHECK(rc == 1 && clones == 1, "clone of a broken vm.cfg refused");
+    clone_ret = 0;
+    rc = run(&h, out, sizeof out, "clone", "echo", "Golf", NULL);
+    CHECK(rc == 1 && clones == 2, "a failed copy is the command's failure");
+    clone_ret = 1;
+
     /* a running VM (running.pid naming this process): its disk is busy for another */
     char pidl[64];
     unsigned long long t;
@@ -336,6 +418,8 @@ int main(void)
     CHECK(strstr(out, "running"), "running.pid seen:\n%s", out);
     rc = run(&h, out, sizeof out, "set", "alpha", "m=1024", NULL);
     CHECK(rc == 1 && saves == saves0, "set on a running VM refused");
+    rc = run(&h, out, sizeof out, "clone", "alpha", "Hotel", NULL);
+    CHECK(rc == 1 && clones == 2, "clone of a running VM refused");
     vl_find(&c, "Ünicode \"q\"", &one, err, sizeof err);
     CHECK(vl_disk_busy(&c, &one, err, sizeof err) && strstr(err, "is in use by the running VM"), "disk busy: %s", err);
     rc = run(&h, out, sizeof out, "snapshot", "alpha", "take", "x", NULL);

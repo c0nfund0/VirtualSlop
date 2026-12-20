@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * vmlib.h - "vslop list|show|start|stop|open|snapshot|set ...": vslop-manager's
+ * vmlib.h - "vslop list|show|start|stop|open|snapshot|set|clone ...": vslop-manager's
  * VM library from the command line, as VBoxManage does it for VirtualBox
  * (docs/USAGE.md "vslop commands").
  *
@@ -38,6 +38,7 @@
 #ifndef VSLOP_CTL_VMLIB_H
 #define VSLOP_CTL_VMLIB_H
 #include <stddef.h>
+#include "disk/disk_copy.h"
 
 struct MgrUsbHost;   /* src/manager_usb.h */
 typedef struct VmlibHost {
@@ -97,6 +98,10 @@ typedef struct VmlibHost {
      * (core/base.h: a new file, renamed over it). 1 = ok. NULL: set is
      * refused */
     int (*save_file)(const char *path, const void *p, size_t n);
+    /* vslop clone: the plan's files (dcopy_clone(), disk/disk_copy.h);
+     * random bytes for the new SMBIOS UUID. NULL: clone is refused */
+    int (*clone)(const DcPlan *p, char *err, size_t errn);
+    int (*random)(void *p, size_t n);
 } VmlibHost;
 
 /* ms the answer to cmd may take: a snapshot writes or reads the guest's
@@ -104,7 +109,7 @@ typedef struct VmlibHost {
 #define VMLIB_CTL_WAIT_MS(cmd) (strncmp((cmd), "snapshot ", 9) ? 5000 : 900000)
 
 /* 1 = word is one of the commands (list, show, start, stop, open,
- * snapshot, set, help) */
+ * snapshot, set, clone, help) */
 int vmlib_is_command(const char *word);
 /* args[0..n) as one Windows command line (each quoted so that
  * CommandLineToArgvW gives it back: the manager's mgr_cmdline()). 1 = ok */

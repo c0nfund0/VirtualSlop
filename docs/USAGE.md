@@ -343,6 +343,7 @@ command; options for a VM still start with a dash.
     vslop set debian m=8192 smp=4 rtc=local   change vm.cfg (VM powered off)
     vslop set debian net=user net=user,model=e1000e   two network cards
     vslop set debian --list          every key with its value now
+    vslop clone debian "debian 2"    a copy of the VM (powered off)
     vslop help
 
 **NAME** is the VM's name as the manager shows it, in any letter case, or
@@ -389,6 +390,33 @@ back, and then replaces the old file atomically. A running VM is refused
 (it read vm.cfg at its start); so is a vm.cfg that does not read. The
 manager's own per-VM extras (debug flags, extra options: manager.cfg) are
 not vm.cfg keys and stay in its Settings.
+
+**`vslop clone NAME NEWNAME`** makes a new VM in the library from a
+powered-off one (a running VM is refused: its disks change while it
+runs). What the clone gets:
+- each disk the VM writes (`hda`, `disk` lines that are not CDs or `ro`)
+  copied as it is now: through its snapshots (the current state, flat),
+  into one image without snapshots - a VDI as a new dynamic VDI with a new
+  UUID (`.vbox` disks too: VirtualBox's current state as a `.vdi`), a raw
+  image as a raw file; blocks of zeros are not written (the copy is
+  sparse). The VM's snapshots are not copied;
+- the floppy (`fda`), the UEFI variables (`bios-vars`) and manager.cfg
+  copied;
+- a new TPM: its state is not copied (`tpm = FILE` gets a file of its own
+  name in the new folder, which vslop creates at the first start), so
+  BitLocker or Windows Hello in a Windows guest do not carry over;
+- a new SMBIOS UUID (`uuid`): to the guest it is another machine
+  (Windows may ask to be activated again);
+- the same CDs, read-only disks, firmware, kernel, shared folders and VNC
+  password file, named by their full path; the output folders (`snapdir`,
+  `capture-dir`, `agent-dir`) stay relative: the clone's own.
+The network cards keep their MAC addresses: each VM has its own NAT, so
+two VMs with one MAC never meet (vslop has no bridged network).
+The copy goes into a temporary folder (`.NEWNAME.clone` in the library)
+that is renamed to `NEWNAME` at the end: an interrupted clone leaves no
+half VM (the next clone to that name removes the leftover). Before
+anything is written, the drive must have room for what the disks hold
+plus 256 MB. Progress: `copying FILE: N%` lines; Ctrl-C cancels.
 
 The other commands only read and start things: none of them makes a VM in
 the process they run in, and the process sandbox applies to the started VM

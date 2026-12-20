@@ -21,6 +21,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
   repeating key (`disk`, `net`, `share`, `usb-device`, `usbdev`) replaces
   its lines, further ones add; `--list` shows every key with its value.
   Refused while the VM runs. Not yet run on Windows (run under Wine).
+- `vslop clone NAME NEWNAME`: a new library VM from a powered-off one;
+  its disks copied as they are now (through its snapshots, flat, sparse;
+  VDI stays VDI with a new UUID), a new TPM and SMBIOS UUID, UEFI
+  variables copied, made in a temporary folder renamed at the end, the
+  space checked first. Not yet run on Windows (run under Wine).
 
 ## [0.3.0] - 2026-12-20
 

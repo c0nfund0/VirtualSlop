@@ -3707,6 +3707,7 @@ static int vslop_main(int argc, char **argv)
 /* vslop set (ctl/vmlib.h): vslop's own check of a vm.cfg value, and the write */
 static int win_check_opt(int argc, char **argv, char *why, size_t whyn) { return opts_check_words(argc, argv, &win_plat, why, whyn); }
 static int win_save_file(const char *path, const void *p, size_t n) { return host_save_file(path, p, n); }
+static int win_random(void *p, size_t n) { return host_random(p, n); }
 
 int main(int argc, char **argv)
 {
@@ -3714,7 +3715,14 @@ int main(int argc, char **argv)
     if (argc == 1 && vlw_own_console()) return vlw_open_manager();   /* double-clicked: the manager */
     if (argc > 1 && argv[1][0] && argv[1][0] != '-') {   /* a command on the manager's VM library */
         dsnap_host = &host_dsnap;
-        return vlw_main(argc, argv, dsnap_main, win_check_opt, win_save_file);
+        VmlibHost core;
+        memset(&core, 0, sizeof core);
+        core.snapshot = dsnap_main;
+        core.check_opt = win_check_opt;
+        core.save_file = win_save_file;
+        core.clone = dcopy_clone;
+        core.random = win_random;
+        return vlw_main(argc, argv, &core);
     }
     if (argc > 1 && !strcmp(argv[1], "-check-args")) return opts_check(argc - 1, argv + 1, &win_plat);   /* vslop-manager's import */
     int r = svc_dispatch(argc, argv, vslop_main);   /* -service NAME: the SCM runs vslop_main() */

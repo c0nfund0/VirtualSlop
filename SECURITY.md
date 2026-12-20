@@ -1481,6 +1481,19 @@ sandbox needed: no guest, no peer). New inputs and their attackers:
   vm.cfg shown by `--list` and vslop's messages quoting a value go
   through `term_filter()`. A running VM is refused (it holds what it read
   at start; the manager may write the file too).
+- **`vslop clone NAME NEWNAME`**: NEWNAME is the owner's, checked as the
+  manager checks a VM name (no separators, no reserved device names), so
+  the new folder is one level inside the library. The source's vm.cfg,
+  snapshots.cfg and VDI headers are untrusted files, read as at a VM start
+  (the same parsers; snapshots.cfg's images confined to the VM folder or
+  vm.cfg's own disks, AUD-02/03); the copies are written only into the
+  temporary folder, by names vmlib.c makes from the last part of each path
+  (never a folder part, never a dot first, never vm.cfg/manager.cfg/
+  snapshots.cfg). The VDI copy is a new file vslop writes from what it
+  read through the checked chain reader, not a copy of the source's
+  header or map. Small files (fda, bios-vars, manager.cfg) are read only
+  up to 64 MB. The temporary folder's leftover is emptied of plain files
+  only. A failure removes what was written; the source is only read.
 
 ## Third-party dependencies: libtpms and OpenSSL (2026-12-18)
 

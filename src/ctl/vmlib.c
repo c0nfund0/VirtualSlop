@@ -55,7 +55,7 @@ typedef struct {
     char **pass; int npass;    /* start: after "--"; snapshot: after the VM's name */
 } VlCtx;
 
-static const char *const vl_cmds[] = { "list", "show", "start", "stop", "open", "snapshot", "set", "help" };
+static const char *const vl_cmds[] = { "list", "show", "start", "stop", "open", "snapshot", "set", "clone", "help" };
 
 int vmlib_is_command(const char *word)
 {
@@ -825,6 +825,170 @@ static int vl_set(VlCtx *c, VlVm *v)
 }
 
 /* ------------------------------------------------------------ help */
+/* ------------------------------------------------------------ clone */
+/* vslop clone NAME NEWNAME: plan here (names, the new vm.cfg), files in
+ * h->clone (disk/disk_copy.h). The new VM: its writable disks copied as
+ * they are now (no snapshots), a floppy, the UEFI variables and
+ * manager.cfg copied; a new TPM (its state not copied: a new machine,
+ * new keys), a new SMBIOS UUID; CDs, read-only disks, firmware, kernel,
+ * shared folders and the like named by absolute path (the same files);
+ * output folders (snapdir, capture-dir, agent-dir, audio's WAV file)
+ * stay relative: the clone's own. */
+typedef struct {
+    DcJob job[DC_JOBS_MAX];
+    char src[DC_JOBS_MAX][MGR_PATH], dst[DC_JOBS_MAX][MGR_PATH];
+    int n;
+    char used[DC_JOBS_MAX + 4][MGR_PATH];   /* file names taken in the new folder */
+    int nused;
+} VlClone;
+/* a file name for the new folder from path's last part, unique ("disk-2.vdi") */
+static int vl_clone_name(VlClone *k, const char *path, const char *ext, char *out, size_t outn)
+{
+    char base[MGR_PATH];
+    snprintf(base, sizeof base, "%s", vl_base(path));
+    char *dot = strrchr(base, '.');
+    if (ext && dot) *dot = 0;
+    for (int i = 1; i < 100; i++) {
+        char suf[16] = "";
+        const char *e = ext ? ext : "";
+        if (i > 1) snprintf(suf, sizeof suf, "-%d", i);
+        char *d2 = ext ? NULL : strrchr(base, '.');
+        int w = d2 && d2 != base ? snprintf(out, outn, "%.*s%s%s", (int)(d2 - base), base, suf, d2)
+                                 : snprintf(out, outn, "%s%s%s", base, suf, e);
+        if (w < 0 || (size_t)w >= outn || !out[0] || out[0] == '.') return 0;
+        int taken = !vl_casecmp(out, "vm.cfg") || !vl_casecmp(out, "manager.cfg") || !vl_casecmp(out, "snapshots.cfg");
+        for (int j = 0; j < k->nused && !taken; j++) taken = !vl_casecmp(k->used[j], out);
+        if (taken) continue;
+        if (k->nused < DC_JOBS_MAX + 4) snprintf(k->used[k->nused++], MGR_PATH, "%s", out);
+        return 1;
+    }
+    return 0;
+}
+/* a copy job for the file vm.cfg names as *val (relative to dir); *val
+ * becomes the copy's name in the new folder */
+static int vl_clone_job(VlClone *k, const char *dir, char *val, size_t valn, int kind, const char *ext)
+{
+    if (k->n >= DC_JOBS_MAX) return 0;
+    if (!mgr_join(dir, val, k->src[k->n], MGR_PATH) || !vl_clone_name(k, val, ext, k->dst[k->n], MGR_PATH)) return 0;
+    k->job[k->n].src = k->src[k->n];
+    k->job[k->n].dst = k->dst[k->n];
+    k->job[k->n].kind = kind;
+    snprintf(val, valn, "%s", k->dst[k->n]);
+    k->n++;
+    return 1;
+}
+static int vl_abs(const char *dir, char *val, size_t valn)
+{
+    char t[MGR_PATH];
+    if (!val[0] || mgr_path_abs(val)) return 1;
+    if (!mgr_join(dir, val, t, sizeof t) || strlen(t) >= valn) return 0;
+    snprintf(val, valn, "%s", t);
+    return 1;
+}
+static int vl_ends(const char *s, const char *e)
+{
+    size_t n = strlen(s), m = strlen(e);
+    return n > m && !vl_casecmp(s + n - m, e);
+}
+
+static int vl_clone(VlCtx *c, VlVm *v, const char *newname)
+{
+    const VmlibHost *h = c->h;
+    char why[600], dst[MGR_PATH], tmp[MGR_PATH], tname[MGR_NAME + 16];
+    if (!v->ok) { fprintf(stderr, "vslop clone: \"%s\": %s\n", vl_name(v), v->err); return 1; }
+    if (!h->clone || !h->random) { fprintf(stderr, "vslop clone: not built in\n"); return 1; }
+    long pid;
+    int st = vl_state(h, v, &pid);
+    if (vl_up(st)) {
+        fprintf(stderr, "vslop clone: \"%s\" is %s: shut it down first (its disks change while it runs)\n", vl_name(v), vl_state_names[st]);
+        return 1;
+    }
+    if (!mgr_name_ok(newname, why, sizeof why)) { fprintf(stderr, "vslop clone: \"%s\": %s\n", newname, why); return 1; }
+    VlVm *all;
+    int n = vl_scan(h, c->lib, &all), clash = 0;
+    for (int i = 0; i < n; i++) clash |= !vl_casecmp(vl_name(&all[i]), newname) || !vl_casecmp(all[i].folder, newname);
+    free(all);
+    snprintf(tname, sizeof tname, ".%s.clone", newname);
+    if (clash || !mgr_join(c->lib, newname, dst, sizeof dst) || h->is_dir(dst) || h->is_file(dst) ||
+        !mgr_join(c->lib, tname, tmp, sizeof tmp)) {
+        fprintf(stderr, "vslop clone: the library has a VM or folder named \"%s\" already\n", newname);
+        return 1;
+    }
+    static MgrVm nv;
+    static VlClone k;
+    memset(&k, 0, sizeof k);
+    nv = v->vm;
+    const char *dir = v->dir;
+    int ok = mgr_copy(nv.name, sizeof nv.name, newname);
+    /* the disks it writes: copied; CDs and read-only disks: the same files */
+    if (ok && nv.hda[0]) ok = vl_clone_job(&k, dir, nv.hda, sizeof nv.hda, DC_DISK, vl_ends(nv.hda, ".vbox") ? ".vdi" : NULL);
+    for (int i = 0; ok && i < nv.ndisk; i++) {
+        MgrDisk *d = &nv.disk[i];
+        if (d->cdrom || d->ro) ok = vl_abs(dir, d->file, sizeof d->file);
+        else ok = vl_clone_job(&k, dir, d->file, sizeof d->file, DC_DISK, vl_ends(d->file, ".vbox") ? ".vdi" : NULL);
+    }
+    ok = ok && vl_abs(dir, nv.bios, sizeof nv.bios) && vl_abs(dir, nv.cdrom, sizeof nv.cdrom);
+    /* a TPM of its own: the state is not copied (vslop makes a new one) */
+    if (ok && nv.tpm[0] && strcmp(nv.tpm, "none")) ok = vl_clone_name(&k, nv.tpm, NULL, nv.tpm, sizeof nv.tpm);
+    for (int i = 0; ok && i < nv.nshare; i++) {
+        MgrShare sh;
+        ok = mgr_share_parse(nv.share[i], &sh) && vl_abs(dir, sh.dir, sizeof sh.dir) && mgr_share_format(&sh, nv.share[i], sizeof nv.share[i]);
+    }
+    if (ok && nv.vnc[0]) {
+        MgrVnc x;
+        ok = mgr_vnc_parse(nv.vnc, &x) && vl_abs(dir, x.password, sizeof x.password) && mgr_vnc_format(&x, nv.vnc, sizeof nv.vnc);
+    }
+    for (int i = 0; ok && i < nv.nother; i++) {
+        MgrOther *o = &nv.other[i];
+        if (!o->has_val || !o->val[0]) continue;
+        if (!strcmp(o->key, "fda")) ok = vl_clone_job(&k, dir, o->val, sizeof o->val, DC_FILE, NULL);
+        else if (!strcmp(o->key, "bios-vars")) {
+            char p[MGR_PATH];
+            if (mgr_join(dir, o->val, p, sizeof p) && h->is_file(p)) ok = vl_clone_job(&k, dir, o->val, sizeof o->val, DC_FILE, NULL);
+            else ok = vl_clone_name(&k, o->val, NULL, o->val, sizeof o->val);
+        } else if (!strcmp(o->key, "snapdir") || !strcmp(o->key, "capture-dir") || !strcmp(o->key, "agent-dir")) continue;
+        else if (cfg_find_opt(o->key) && cfg_find_opt(o->key)->kind == CFG_PATH) ok = vl_abs(dir, o->val, sizeof o->val);
+    }
+    char mcfg[MGR_PATH];
+    if (ok && mgr_join(dir, "manager.cfg", mcfg, sizeof mcfg) && h->is_file(mcfg)) {
+        char name[32] = "manager.cfg";
+        ok = vl_clone_job(&k, dir, name, sizeof name, DC_FILE, NULL);
+        if (ok) snprintf(k.dst[k.n - 1], MGR_PATH, "manager.cfg");
+    }
+    if (!ok) { fprintf(stderr, "vslop clone: \"%s\": more than %d files to copy, or a path too long\n", vl_name(v), DC_JOBS_MAX); return 1; }
+    /* a new machine to the guest: a new SMBIOS UUID */
+    uint8_t r[16];
+    char u[40];
+    if (!h->random(r, sizeof r)) { fprintf(stderr, "vslop clone: no random numbers from the host\n"); return 1; }
+    mgr_uuid_from(r, u, sizeof u);
+    if (!mgr_other_set(&nv, "uuid", u)) { fprintf(stderr, "vslop clone: vm.cfg has too many keys\n"); return 1; }
+    static char out[CFG_MAX_FILE + 1], back[CFG_MAX_FILE + 1];
+    static MgrVm chk;
+    if (!mgr_vm_write(&nv, out, sizeof out, why, sizeof why)) { fprintf(stderr, "vslop clone: %s\n", why); return 1; }
+    size_t len = strlen(out);
+    memcpy(back, out, len + 1);
+    if (!mgr_vm_parse(back, len, &chk, why, sizeof why)) { fprintf(stderr, "vslop clone: the new vm.cfg does not read back: %s\n", why); return 1; }
+    DcPlan plan;
+    memset(&plan, 0, sizeof plan);
+    plan.src_dir = v->dir; plan.tmp_dir = tmp; plan.dst_dir = dst;
+    plan.job = k.job; plan.njob = k.n;
+    plan.cfg = out; plan.ncfg = len;
+    if (!h->clone(&plan, why, sizeof why)) {
+        fprintf(stderr, "vslop clone: ");
+        vl_say(stderr, why);
+        fprintf(stderr, "; nothing was made\n");
+        return 1;
+    }
+    printf("Cloned \"");
+    vl_say(stdout, vl_name(v));
+    printf("\" as \"");
+    vl_say(stdout, newname);
+    printf("\" in ");
+    vl_say(stdout, dst);
+    printf("\n");
+    return 0;
+}
+
 static void vl_help(FILE *f, const VmlibHost *h)
 {
     fprintf(f,
@@ -843,6 +1007,8 @@ static void vl_help(FILE *f, const VmlibHost *h)
         "  vslop set NAME KEY=VALUE ...  change a powered-off VM's vm.cfg, checked as vslop-manager's\n"
         "                               Settings check it; an empty VALUE removes the key; --list shows\n"
         "                               every key with its value\n"
+        "  vslop clone NAME NEWNAME     a copy of a powered-off VM: its disks as they are now (no\n"
+        "                               snapshots), a new TPM and SMBIOS UUID\n"
         "NAME is the VM's name (any case) or its folder. The library: --library DIR, else\n"
         "VSLOP_LIBRARY, else vslop-manager's Preferences, else %s.\n"
         "VM options start with a dash: run vslop alone for them.\n",
@@ -862,7 +1028,7 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
 {
     const char *cmd = argv[1];
     if (!vmlib_is_command(cmd)) {
-        fprintf(stderr, "vslop: unknown command \"%s\". Commands: list, show, start, stop, open, snapshot, set (vslop help).\n"
+        fprintf(stderr, "vslop: unknown command \"%s\". Commands: list, show, start, stop, open, snapshot, set, clone (vslop help).\n"
                         "VM options start with a dash (run vslop alone for them).\n", cmd);
         if (h->is_file(cmd)) fprintf(stderr, "To boot the image %s: vslop -fda %s (a floppy), -hda (a disk) or -cdrom (a CD).\n", cmd, cmd);
         return 1;
@@ -916,7 +1082,9 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
         free(v);
         return 0;
     }
-    if (c.npos != 1) {
+    int clone = !strcmp(cmd, "clone");
+    if (clone && c.npos != 2) { fprintf(stderr, "usage: vslop clone NAME NEWNAME (vslop help)\n"); return 1; }
+    if (c.npos != 1 && !clone) {
         if (snap && !c.npos) { fprintf(stderr, "usage: vslop snapshot NAME list|take|restore|delete|repair ...\n"); return 1; }
         fprintf(stderr, "usage: vslop %s NAME (vslop help)\n", cmd);
         return 1;
@@ -926,6 +1094,7 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
     if (!strcmp(cmd, "show")) return vl_show(&c, &v);
     if (start) return vl_start(&c, &v);
     if (set) return vl_set(&c, &v);
+    if (clone) return vl_clone(&c, &v, c.pos[1]);
     if (!strcmp(cmd, "stop")) return vl_stop(&c, &v);
     long pid;
     int st = vl_state(h, &v, &pid);

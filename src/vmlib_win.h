@@ -405,8 +405,8 @@ static int vlw_usb_list(int port, struct MgrUsbHost *out, int max, char *err, si
 
 static UINT vlw_old_cp;
 static void vlw_restore_cp(void) { if (vlw_old_cp) SetConsoleOutputCP(vlw_old_cp); }
-static int vlw_main(int argc, char **argv, int (*snapshot)(int argc, char **argv),
-                    int (*check_opt)(int argc, char **argv, char *why, size_t whyn), int (*save_file)(const char *path, const void *p, size_t n))
+/* core: what vslop.c gives (snapshot, check_opt, save_file, clone, random) */
+static int vlw_main(int argc, char **argv, const VmlibHost *core)
 {
     static char self[VLW_U8];
     wchar_t w[VLW_PATH];
@@ -434,11 +434,13 @@ static int vlw_main(int argc, char **argv, int (*snapshot)(int argc, char **argv
     h.kill = vlw_kill;
     h.service = vlw_service;
     h.open_screen = vlw_open_screen;
-    h.snapshot = snapshot;
+    h.snapshot = core->snapshot;
     h.sleep_ms = vlw_sleep_ms;
     h.usb_list = vlw_usb_list;
-    h.check_opt = check_opt;
-    h.save_file = save_file;
+    h.check_opt = core->check_opt;
+    h.save_file = core->save_file;
+    h.clone = core->clone;
+    h.random = core->random;
     return vmlib_main(argc, argv, &h);
 }
 #endif /* VSLOP_VMLIB_WIN_H */

@@ -120,6 +120,10 @@ typedef struct {
     int (*set_readonly)(const char *path, int ro);
     int (*stamp)(const char *path, uint64_t *mtime);  /* the file's modification time, any unit, never 0 */
     int (*canon)(const char *path, char *out, size_t n);   /* an existing file's or folder's real path, links followed */
+    /* vslop clone (disk_copy.h): a folder renamed, refused when `to`
+     * exists; an empty folder removed */
+    int (*rename_dir)(const char *from, const char *to);
+    int (*rmdir)(const char *path);
 } DsnapHost;
 extern const DsnapHost *dsnap_host;
 extern const DsnapHost host_dsnap;      /* the platform's (src/host/host_posix.c, host_win.c) */

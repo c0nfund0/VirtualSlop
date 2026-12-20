@@ -302,6 +302,9 @@ net    = user</code></pre>
     <p>A refused value says why and changes nothing (<code>vslop set: rtc: -rtc: utc or local</code>). The first
       value of <code>disk</code>, <code>net</code>, <code>share</code> or <code>usb-device</code> replaces those
       lines, further ones add. A running VM is refused: power it off first.</p>
+    <p><code>vslop clone</code> copies a powered-off VM: its disks as they are now (without its snapshots), a new
+      TPM and a new SMBIOS UUID, so the guest sees a new machine:</p>
+    <pre><code>.\vslop.exe clone "Windows 11" "Windows 11 test"</code></pre>
 
     <h2 id="window">The window and its keys</h2>
     <div class="tablewrap"><table>

@@ -325,4 +325,6 @@ static int hds_canon(const char *path, char *out, size_t n)
     CloseHandle(h);
     return k > 0 && k < n;
 }
-const DsnapHost host_dsnap = { hds_mkdir, hds_remove, hds_set_readonly, hds_stamp, hds_canon };
+static int hds_rename_dir(const char *from, const char *to) { return MoveFileExA(from, to, 0) != 0; }   /* no REPLACE_EXISTING */
+static int hds_rmdir(const char *path) { return RemoveDirectoryA(path) != 0; }
+const DsnapHost host_dsnap = { hds_mkdir, hds_remove, hds_set_readonly, hds_stamp, hds_canon, hds_rename_dir, hds_rmdir };

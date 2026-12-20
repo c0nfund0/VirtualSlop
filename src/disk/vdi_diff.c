@@ -14,12 +14,14 @@ int vdi_uuid_new(uint8_t u[16])
     return 1;
 }
 
-int vdi_create_diff(const char *path, uint64_t size, const uint8_t parent_uuid[16], const uint8_t parent_modify[16],
-                    const uint8_t uuid[16], char *err, size_t errn)
+/* type 4 (differencing: parent_uuid set) or 1 (dynamic: parent_uuid NULL) */
+static int vd_create(const char *path, uint64_t size, const uint8_t *parent_uuid, const uint8_t *parent_modify,
+                     const uint8_t uuid[16], char *err, size_t errn)
 {
     size &= ~511ull;
     uint64_t nb = (size + VDI_DIFF_BLOCK - 1) / VDI_DIFF_BLOCK;
-    if (!size || nb > (16u << 20)) { snprintf(err, errn, "a disk of %llu bytes cannot have a snapshot image", (unsigned long long)size); return 0; }
+    if (!size || nb > VDI_MAX_BLOCKS)
+        { snprintf(err, errn, "a disk of %llu bytes cannot have a%s VDI image", (unsigned long long)size, parent_uuid ? " snapshot" : ""); return 0; }
     if (host_path_exists(path)) { snprintf(err, errn, "%s exists already", path); return 0; }
     uint32_t off_map = 0x200, off_data = (uint32_t)((off_map + nb * 4 + 511) & ~511ull);
     uint8_t *b = (uint8_t *)calloc(1, off_data);
@@ -29,7 +31,7 @@ int vdi_create_diff(const char *path, uint64_t size, const uint8_t parent_uuid[1
     vd_wr32(b + 0x40, 0xBEDA107Fu);
     vd_wr32(b + 0x44, 0x00010001u);
     vd_wr32(b + 0x48, 0x190);
-    vd_wr32(b + 0x4C, 4);                       /* differencing */
+    vd_wr32(b + 0x4C, parent_uuid ? 4 : 1);     /* differencing, or dynamic */
     vd_wr32(b + 0x154, off_map);
     vd_wr32(b + 0x158, off_data);
     vd_wr32(b + 0x168, 512);                    /* legacy geometry: sector size (VirtualBox checks it) */
@@ -40,14 +42,26 @@ int vdi_create_diff(const char *path, uint64_t size, const uint8_t parent_uuid[1
     if (!vdi_uuid_new(modify)) { free(b); snprintf(err, errn, "no random numbers from the host"); return 0; }
     memcpy(b + 0x188, uuid, 16);
     memcpy(b + 0x198, modify, 16);
-    memcpy(b + 0x1A8, parent_uuid, 16);
-    memcpy(b + 0x1B8, parent_modify, 16);
+    if (parent_uuid) {
+        memcpy(b + 0x1A8, parent_uuid, 16);
+        memcpy(b + 0x1B8, parent_modify, 16);
+    }
     vd_wr32(b + 0x1D4, 512);                    /* LCHS geometry: sector size */
-    memset(b + off_map, 0xFF, (size_t)nb * 4);  /* every block: the parent's */
+    memset(b + off_map, 0xFF, (size_t)nb * 4);  /* every block: the parent's (dynamic: zeros) */
     int ok = host_save_file(path, b, off_data);
     free(b);
     if (!ok) { snprintf(err, errn, "cannot write %s%s", path, host_io_error() == HOST_IO_FULL ? ": the drive is full" : ""); return 0; }
     return 1;
+}
+
+int vdi_create_diff(const char *path, uint64_t size, const uint8_t parent_uuid[16], const uint8_t parent_modify[16],
+                    const uint8_t uuid[16], char *err, size_t errn)
+{
+    return vd_create(path, size, parent_uuid, parent_modify, uuid, err, errn);
+}
+int vdi_create_dynamic(const char *path, uint64_t size, const uint8_t uuid[16], char *err, size_t errn)
+{
+    return vd_create(path, size, NULL, NULL, uuid, err, errn);
 }
 
 int vdi_ids(HostFile f, uint8_t uuid[16], uint8_t modify[16], uint64_t *size, char *err, size_t errn)

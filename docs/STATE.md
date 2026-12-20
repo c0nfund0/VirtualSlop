@@ -121,6 +121,20 @@ Run on Linux/KVM:
   KVM part: `build/vslop set` with the real option checks, refused while
   running; Wine: `vslop.exe set` with vslop.exe's checks). **Never run on
   Windows.**
+- **vslop clone (0.4, 2026-12-20, branch feature/0.4-vmops).** `vslop
+  clone NAME NEWNAME`: the plan in `vl_clone()` (`src/ctl/vmlib.c`: what
+  is copied, renamed or made absolute, the new vm.cfg with a new SMBIOS
+  UUID), the files in `dcopy_clone()` (`src/disk/disk_copy.c`: the current
+  state of each disk through snapshots.cfg read with `disk_open()`,
+  written as a raw file or a new dynamic VDI (`vdi_create_dynamic()`),
+  zero blocks skipped; the space check; the temporary folder and its
+  rename through `DsnapHost.rename_dir`/`rmdir`). Tests:
+  `tests/test_vmlib.sh` (unit: the plan for a VM with every kind of path;
+  refusals; KVM: a raw disk and a VDI under a snapshot cloned, `cmp` and
+  `qemu-img check`/`compare`, the leftover of an interrupted clone
+  removed, the clone boots bootdemo; refused while running; Wine:
+  vslop.exe clone, a share path made absolute). Not tested: the space
+  refusal (no small drive here), large disks. **Never run on Windows.**
 - **vslop commands on the manager's library, and vslop.exe's double-click
   (2026-12-19).** `vslop list [--json]|show|start [--headless] [-- OPTS]|
   stop [--force] [--timeout S]|open|snapshot NAME ...` (`src/ctl/vmlib.c`,
