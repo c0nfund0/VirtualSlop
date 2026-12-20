@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Random Poly1305 and ChaCha20-Poly1305 vectors from Python's cryptography
-module, for tests/test_net_inet.c (INET_AEAD_VECTORS=FILE): one line each,
+module, for tests/test_net_inet.c (standard input): one line each,
 `kind key nonce aad pt ct tag` in hex, '-' for an empty field. Exit 2 when
 the module is not installed (the test then runs on RFC 8439's vectors only).
 

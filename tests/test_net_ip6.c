@@ -39,6 +39,7 @@ static int tg_out(const uint8_t *f, uint32_t n);
 #include "core/vslop_core.h"   /* -Isrc; linked with the machine but net_user.c */
 #include "net/net_user.c"      /* built here, with NU_TO_GUEST above */
 #include "net/net_ip6.h"
+#include "net_test_hex.h"
 #include "net/net_dnsctl.h"
 #define host_thread host_thread_real
 #define host_addr6_check host_addr6_check_real
@@ -148,7 +149,7 @@ static const uint8_t gmac[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
 static uint8_t G[16], GW[16], DNS6[16], LL[16];   /* the guest's global and link-local, the NAT's two */
 static void a6(uint8_t a[16], const char *hex)   /* 32 hex digits */
 {
-    for (int i = 0; i < 16; i++) { unsigned v; sscanf(hex + 2 * i, "%2x", &v); a[i] = (uint8_t)v; }
+    if (strlen(hex) != 32 || !test_hex(hex, a, 16)) die("invalid IPv6 test address");
 }
 static uint8_t fr[1600];
 /* An IPv6 frame: header, `ext` extension bytes (already written at fr+54),

@@ -22,8 +22,16 @@ cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -pthread -I
     $(srcs_except src/net/net_inet.c) $HOST_POSIX
 RUN=""; [ -n "$SAN" ] && setarch -R true 2>/dev/null && RUN="setarch -R"
 # ChaCha20-Poly1305 against Python's cryptography on random inputs, when it is installed
-VEC=""; python3 -I tests/inet_aead_vectors.py $B/aead.txt 300 && VEC=$PWD/$B/aead.txt
-INET_AEAD_VECTORS=$VEC ASAN_OPTIONS=detect_leaks=0 timeout 120 $RUN $B/test_net_inet $PWD/$B/run >$B/log 2>&1 || { cat $B/log; echo "FAIL: internal networks"; exit 1; }
+VEC=/dev/null
+if python3 -I tests/inet_aead_vectors.py $B/aead.txt 300; then
+    VEC=$B/aead.txt
+else
+    [ "$?" = 2 ] || exit 1
+fi
+ASAN_OPTIONS=detect_leaks=0 timeout 120 $RUN $B/test_net_inet "$PWD/$B/run" <"$VEC" >$B/log 2>&1 || { cat $B/log; echo "FAIL: internal networks"; exit 1; }
+if [ "$VEC" != /dev/null ]; then
+    grep -q '^crypto: 300 vectors ' $B/log || { echo "FAIL: missing generated vectors"; exit 1; }
+fi
 grep -q 'is not a member file; left alone' $B/log || { cat $B/log; echo "FAIL: the bad member file was not reported"; exit 1; }
 echo "PASS: internal networks: $(tail -n 1 $B/log) ($(grep '^crypto:' $B/log))"
 if [ "${INET_WINE:-}" != 0 ]; then

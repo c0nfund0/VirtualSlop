@@ -55,6 +55,7 @@
 
 #include "core/vslop_core.h"   /* -Isrc; linked with the machine (without net_inet.c) and src/host/host_posix.c */
 #include "net/net_inet_proto.h"
+#include "net_test_hex.h"
 
 /* ---- what the card would hand its guest */
 static int tn_room = 1;
@@ -184,7 +185,7 @@ int host_ping_busy(void) { return 0; }
 static int fails, checks;
 #define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
-static void unhex(const char *s, uint8_t *o) { for (size_t i = 0; s[2 * i]; i++) { unsigned v; sscanf(s + 2 * i, "%2x", &v); o[i] = (uint8_t)v; } }
+#define unhex(s, out) do { if (!test_hex(s, out, sizeof(out))) die("invalid test vector"); } while (0)
 
 /* ------------------------------------------------------------ primitives */
 static void test_seal(void)
@@ -240,30 +241,35 @@ static void test_seal(void)
     an[11] ^= 1;
     CHECK(!seal_aead_open(ak, an, aad, sizeof aad, ct, n, at, out), "AEAD: another nonce refused");
     /* Python's cryptography on random inputs (tests/test_net_inet.sh writes them when it has the module) */
-    const char *vf = getenv("INET_AEAD_VECTORS");
-    FILE *v = vf && *vf ? fopen(vf, "r") : NULL;
     int nv = 0;
-    if (v) {
-        static char line[8192];
-        static uint8_t vk[32], vn[12], va[256], vp[1100], vc[1100], vt[16], vo[1100];
-        while (fgets(line, sizeof line, v)) {   /* kind key nonce aad pt ct tag (hex; '-' = empty) */
-            char kind[8], hk[80], hn[40], ha[600], hp[2300], hc[2300], ht[40];
-            if (sscanf(line, "%7s %79s %39s %599s %2299s %2299s %39s", kind, hk, hn, ha, hp, hc, ht) != 7) continue;
-            size_t la = strcmp(ha, "-") ? strlen(ha) / 2 : 0, lp = strcmp(hp, "-") ? strlen(hp) / 2 : 0;
-            unhex(hk, vk); unhex(hn, vn); if (la) unhex(ha, va); if (lp) unhex(hp, vp); if (lp) unhex(hc, vc); unhex(ht, vt);
-            if (!strcmp(kind, "poly")) {
-                seal_poly1305(tag, vk, vp, lp);
-                CHECK(!memcmp(tag, vt, 16), "Poly1305 as Python's cryptography: %zu bytes", lp);
-            } else {
-                uint8_t c2[1100];
-                seal_aead_seal(vk, vn, va, la, vp, lp, c2, tag);
-                CHECK((!lp || !memcmp(c2, vc, lp)) && !memcmp(tag, vt, 16), "ChaCha20Poly1305 as Python's cryptography: aad %zu, %zu bytes", la, lp);
-                CHECK(seal_aead_open(vk, vn, va, la, vc, lp, vt, vo) && (!lp || !memcmp(vo, vp, lp)), "and opens");
-            }
-            nv++;
+    static char line[8192];
+    static uint8_t vk[32], vn[12], va[256], vp[1100], vc[1100], vt[16], vo[1100];
+    while (fgets(line, sizeof line, stdin)) {   /* kind key nonce aad pt ct tag (hex; '-' = empty) */
+        char kind[8], hk[80], hn[40], ha[600], hp[2300], hc[2300], ht[40];
+        if (sscanf(line, "%7s %79s %39s %599s %2299s %2299s %39s", kind, hk, hn, ha, hp, hc, ht) != 7) die("invalid vector fields");
+        int poly = !strcmp(kind, "poly");
+        if ((!poly && strcmp(kind, "aead")) || strlen(hk) != 64 || strlen(ht) != 32 ||
+            (poly ? strcmp(hn, "-") || strcmp(ha, "-") || strcmp(hc, "-") : strlen(hn) != 24 || strlen(hc) != strlen(hp)))
+            die("invalid vector format");
+        size_t la = strcmp(ha, "-") ? strlen(ha) / 2 : 0, lp = strcmp(hp, "-") ? strlen(hp) / 2 : 0;
+        unhex(hk, vk);
+        unhex(ht, vt);
+        if (strcmp(hp, "-")) unhex(hp, vp);
+        if (poly) {
+            seal_poly1305(tag, vk, vp, lp);
+            CHECK(!memcmp(tag, vt, 16), "Poly1305 as Python's cryptography: %zu bytes", lp);
+        } else {
+            uint8_t c2[1100];
+            unhex(hn, vn);
+            if (strcmp(ha, "-")) unhex(ha, va);
+            if (strcmp(hc, "-")) unhex(hc, vc);
+            seal_aead_seal(vk, vn, va, la, vp, lp, c2, tag);
+            CHECK((!lp || !memcmp(c2, vc, lp)) && !memcmp(tag, vt, 16), "ChaCha20Poly1305 as Python's cryptography: aad %zu, %zu bytes", la, lp);
+            CHECK(seal_aead_open(vk, vn, va, la, vc, lp, vt, vo) && (!lp || !memcmp(vo, vp, lp)), "and opens");
         }
-        fclose(v);
+        nv++;
     }
+    if (ferror(stdin)) die("reading test vectors");
     printf("crypto: %d vectors from Python's cryptography\n", nv);
     CHECK(seal_equal((const uint8_t *)"abc", (const uint8_t *)"abc", 3) && !seal_equal((const uint8_t *)"abc", (const uint8_t *)"abd", 3), "seal_equal");
 }
@@ -479,9 +485,7 @@ static void fake_member(const char *net, int idx, uint16_t port)
     for (int i = 0; i < 32; i++) key[i] = (uint8_t)(idx + i);
     size_t n = inet_member_format(body, sizeof body, port, key);
     snprintf(name, sizeof name, "%032x.member", idx + 1);
-    FILE *f = fopen(in_net(net, name), "wb");
-    if (!f || fwrite(body, 1, n, f) != n) die("fake member");
-    fclose(f);
+    if (!host_save_file(in_net(net, name), body, n)) die("fake member");
 }
 static void poll_all(int ms)
 {
@@ -570,9 +574,12 @@ static void test_network(void)
     int busy = tsock(0x7F000001u, &busyp);
     fake_member("lab", 100, freep);
     fake_member("lab", 101, busyp);
-    FILE *f = fopen(in_net("lab", "000000000000000000000000000000aa.member"), "wb");
-    fputs("vslop-internal-network 1\nport 99999\n", f); fclose(f);
-    f = fopen(in_net("lab", "notes.txt"), "wb"); fputs("hi\n", f); fclose(f);
+    static const char bad[] = "vslop-internal-network 1\nport 99999\n";
+    if (!host_save_file(in_net("lab", "000000000000000000000000000000aa.member"), bad, sizeof bad - 1) ||
+        !host_save_file(in_net("lab", "notes.txt"), "hi\n", 3)) die("lab fixtures");
+    const char *fixtures[] = { "00000000000000000000000000000065.member", "000000000000000000000000000000aa.member", "notes.txt" };
+    for (size_t i = 0; i < sizeof fixtures / sizeof fixtures[0]; i++)
+        CHECK(!lstat(in_net("lab", fixtures[i]), &st) && (st.st_mode & 0777) == 0600, "%s: owner only", fixtures[i]);
     CHECK(inet_start(err, sizeof err), "inet_start: %s", err);
     CHECK(!host_path_exists(in_net("lab", "00000000000000000000000000000065.member")), "the stale file removed");
     CHECK(host_path_exists(in_net("lab", "00000000000000000000000000000066.member")), "the busy one kept");
@@ -730,6 +737,9 @@ int main(int argc, char **argv)
     setenv("XDG_RUNTIME_DIR", run, 1);
     inet_host = &host_inet;
     g_net = 1;
+    uint8_t byte;
+    CHECK(!test_hex("0", &byte, 1) && !test_hex("0z", &byte, 1) && !test_hex("abcd", &byte, 1),
+          "odd, non-hex and oversized inputs refused");
     test_seal();
     test_dgram();
     test_member_file();
