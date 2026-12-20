@@ -106,7 +106,7 @@ static int dc_copy_disk(const char *top, const char *dst, DcProg *pg, char *err,
     uint32_t *map = NULL, nalloc = 0;
     VdiHdr hd;
     memset(&hd, 0, sizeof hd);
-    HostFile o;
+    HostFile o = 0;   /* (MSVC C4703: set by host_open when have_o) */
     uint8_t *buf = (uint8_t *)malloc(DC_CHUNK);
     if (!buf) ok = dc_fail(err, errn, "out of memory");
     if (ok && vdi) {
