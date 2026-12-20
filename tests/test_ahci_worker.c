@@ -408,6 +408,26 @@ int main(int argc, char **argv)
     port_start(0);
     CHECK(ahci_quiesce(), "quiesce after the reset: idle -> 1");
 
+    /* snap_load_ahci restores the whole port struct from a malloc'd temp:
+     * fields the format does not save (held) must keep their LIVE values,
+     * not malloc garbage - a garbage held wedged the port after a load and
+     * commands hung until the 30 s SCSI timeout (release CI run
+     * 50621737557). Dirty the heap first so the old bug is deterministic. */
+    {
+        SnapBuf b;
+        CHECK(snap_build(&b), "snap_build for the AHCI load test: %s", snap_err);
+        LOCK(); ahci.p[0].held = 0; UNLOCK();
+        void *dirty = malloc(AHCI_PORTS * sizeof(AhciPort));
+        if (dirty) { memset(dirty, 0xFF, AHCI_PORTS * sizeof(AhciPort)); free(dirty); }
+        LOCK();
+        int ok = snap_apply(b.p, b.n);
+        int h = ahci.p[0].held;
+        UNLOCK();
+        CHECK(ok, "snap_apply: %s", snap_err);
+        CHECK(h == 0, "AHCI load: unsaved port fields keep their live values (held=%d, not garbage)", h);
+        free(b.p);
+    }
+
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }
