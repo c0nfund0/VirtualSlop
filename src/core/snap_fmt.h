@@ -164,6 +164,7 @@ int snap_fail(const char *fmt, ...);
 #define SNAP_T_VNET SNAP_TAG4('V', 'N', 'T', '0')   /* every network card (-net, -nic), virtio-net's transport; optional */
 #define SNAP_T_DRV  SNAP_TAG4('D', 'R', 'V', '0')   /* -drive's extra drives: where each is, its size; optional */
 #define SNAP_T_VBX  SNAP_TAG4('V', 'B', 'X', '0')   /* -drive's extra virtio-blk devices' transports; optional */
+#define SNAP_T_VRNG SNAP_TAG4('R', 'N', 'G', '0')   /* virtio-rng (-rng, on by default since 0.4); optional section */
 #define SNAP_T_DSN  SNAP_TAG4('D', 'S', 'N', '0')   /* a live snapshot's state: its snapshot in snapshots.cfg; optional */
 void snap_pbytes(SnapBuf *b, const void *p, uint32_t n);
 int snap_gfixed(SnapRd *r, void *d, uint32_t n);

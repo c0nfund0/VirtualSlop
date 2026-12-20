@@ -25,7 +25,8 @@
 #define VSLOP_UI_CLOSE_H
 #include <string.h>
 
-enum { CLOSE_ASK, CLOSE_BACKGROUND, CLOSE_SHUTDOWN, CLOSE_POWEROFF, CLOSE_CANCEL };
+enum { CLOSE_ASK, CLOSE_BACKGROUND, CLOSE_SHUTDOWN, CLOSE_POWEROFF, CLOSE_CANCEL,
+       CLOSE_SAVESTATE };   /* the close dialog's Save state (not a -close policy) */
 
 /* -close VALUE: the policy, or -1 */
 static inline int close_parse(const char *s)

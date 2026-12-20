@@ -109,6 +109,128 @@ Run on Linux/KVM:
   running, the take going to `vslop snapshot`; picture
   `snapshots-running.png`). **Never run on Windows.** Online delete is
   a later item (ROADMAP Stage V).
+- **vslop set (0.4, 2026-12-20, branch feature/0.4-vmops).** `vslop set
+  NAME KEY=VALUE ...` and `--list` (`vl_set()` in `src/ctl/vmlib.c`;
+  `mgr_set_key()`, `mgr_set_finish()` in `src/manager_core.h`, sharing the
+  Settings dialog's limits `MGR_RAM_MIN/MAX`, `MGR_CPUS_MAX`,
+  `mgr_boot_ok()`, `MGR_TOKEN_MIN`; vslop's own check
+  `opts_check_words()` in `src/core/options.c`, the write through the
+  platform's `host_save_file()`). Tests: `tests/test_vmlib.sh` (unit: a
+  round trip with repeated keys, removal, 22 refusals each with its reason
+  and vm.cfg unchanged, refused while running and on a broken vm.cfg;
+  KVM part: `build/vslop set` with the real option checks, refused while
+  running; Wine: `vslop.exe set` with vslop.exe's checks). **Never run on
+  Windows.**
+- **vslop clone (0.4, 2026-12-20, branch feature/0.4-vmops).** `vslop
+  clone NAME NEWNAME`: the plan in `vl_clone()` (`src/ctl/vmlib.c`: what
+  is copied, renamed or made absolute, the new vm.cfg with a new SMBIOS
+  UUID and new MACs, `mac=` on each `net` line, unless `--keep-mac`;
+  `mac=` parsed by `net_parse()` in `src/net/net_user.c`, unit-tested in
+  `tests/test_nohost.c`), the files in `dcopy_clone()` (`src/disk/disk_copy.c`: the current
+  state of each disk through snapshots.cfg read with `disk_open()`,
+  written as a raw file or a new dynamic VDI (`vdi_create_dynamic()`),
+  zero blocks skipped; the space check; the temporary folder and its
+  rename through `DsnapHost.rename_dir`/`rmdir`). Tests:
+  `tests/test_vmlib.sh` (unit: the plan for a VM with every kind of path;
+  refusals; KVM: a raw disk and a VDI under a snapshot cloned, `cmp` and
+  `qemu-img check`/`compare`, the leftover of an interrupted clone
+  removed, the clone boots bootdemo; refused while running; Wine:
+  vslop.exe clone, a share path made absolute). Not tested: the space
+  refusal (no small drive here), large disks. **Never run on Windows.**
+  **Linked clones** (`--linked SNAPSHOT`): `vl_link_job()` in vmlib.c
+  (the source snapshot's image per disk through the host hook
+  `linked_image` = `dcopy_linked_image()`), `dc_link_build()` in
+  disk_copy.c (a differencing VDI per disk on that image, the clone's
+  snapshots.cfg with one snapshot marked `linked = 1`, the source's
+  record added through `dsnap_link_add()` before the rename);
+  `linked-clones.cfg` read by `dsnap_links()` (disk_snap.c, untrusted:
+  bounded, bare folder names only, fail closed), checked by
+  `ds_links_guard()` in disk_snap_ops.c on delete and restore. Tests:
+  `tests/test_disk_snap.sh` section 8 (delete/restore refused for the
+  snapshot and its ancestors, stale record ignored, 11 hostile files
+  refused, the clone's own base never deleted), `tests/test_vmlib.sh`
+  (unit: the plan; KVM: a clone linked to a snapshot of a raw disk +
+  VDI, nothing copied, the source refuses delete/restore, the clone
+  boots and takes a live snapshot, a stale record ignored), manager
+  `--selftest` under Wine (the tick box, vslop.exe clone --linked; Delete...
+  of a VM with a live linked clone or a damaged record file refused, a
+  stale record not), `tests/test_disk_snap_linux.sh` section 5 (KVM: an
+  Alpine guest reads the source snapshot's marker through a linked
+  clone on a differencing VDI and writes its own; the source's images
+  unchanged by sha256). The parser is `src/disk/linked_clones.h`, shared
+  by vslop and vslop-manager.
+  **Never run on Windows.**
+- **Manager and VM window for the 0.4 operations (2026-12-20, branch
+  feature/0.4-vmops).** `src/manager_vmops_win.h`: the VM list's
+  right-click menu, Save state (`vslop stop DIR --save` in a worker
+  thread), Clone... (`vslop clone`, output read line by line for the
+  progress bar; Cancel terminates it and deletes the `.NAME.clone`
+  folder's plain files), Settings > Storage > Size... (`vslop -resize`),
+  `saved` in the list (`mgr_snap_saved()`), a question before Settings of
+  a saved VM. `vslop.exe`: Machine > Save state and power off, the close
+  dialog's fourth choice (`CloseOps.can_save/savestate`). Tests:
+  `tests/test_manager.sh` (`--selftest` under Wine: saved listed, the
+  clone dialog clones through the real vslop.exe, Size... 2 MB -> 1 GB,
+  Size... under a snapshot refused, Save state without a control pipe
+  refused and the VM shown running again; picture
+  `dialog-clone.png`), `tests/test_close.sh` (the fourth choice in both
+  dialogs, absent when it cannot run), `tests/test_vmwin.sh` (the menu
+  item). Not tested: the right-click menu itself (TrackPopupMenu), a
+  Cancel during a real copy, Save state through a real VM's pipe from the
+  manager. **Never run on Windows.**
+- **Save state (0.4, 2026-12-20, branch feature/0.4-vmops).** Control
+  port `savestate` (`ctl_savestate()` in `src/ctl/control.c`: pause, live
+  take of "Saved state", power off), `vslop stop NAME --save`, `vslop
+  list` state `saved` (`mgr_snap_saved()`), `vslop set` refused while
+  saved. Resume: `dsnap_resume_prepare()` (`src/disk/disk_snap_ops.c`,
+  called by `opts_parse()`) renames the state file to
+  `Snapshots/resume-ID-{UUID}.state` and deletes the snapshot powered
+  off; `ctl_resume_set()`/`ctl_start()` keep the CPUs parked from the
+  start, a thread loads the file once all are parked (after
+  `machine_reset()`), deletes it, resumes. Tests: `tests/test_vmlib.sh`
+  (unit: --save on the pipe, refusals, `saved` in list; KVM: bootdemo
+  with typed keys saved, listed saved, set refused, resumed with the keys
+  on the screen, nothing left; by hand also with -smp 2). Not tested: a
+  start cut off between rename and delete, the not-resumable note, a
+  Linux or Windows guest. **Never run on Windows.**
+- **vslop -resize (0.4, 2026-12-20, branch feature/0.4-vmops).**
+  `src/disk/disk_resize.c`: raw images truncated longer; dynamic VDIs get
+  more blocks - the map extended in place when it fits, else data slots
+  below the new map's end moved (into unused slots, else new ones at the
+  end; the old header's block count limits a step, so a nearly full
+  image takes two), the new map written there, the header's layout
+  switched in one write of its first sector. Refusals: fixed VDI,
+  differencing VDI, snapshots (snapshots.cfg, or a child VDI in
+  Snapshots/), in use, every block allocated. Tests:
+  `tests/test_disk_snap.sh` section 8 (64 MB VDI to 100 MB, 2 GB and 16 TB,
+  qemu-img check/compare and size; every write of each crashed: the image
+  opens in vslop and reads the same in qemu-img, a second run finishes;
+  raw; the refusals). Known: after a crash midway `qemu-img check` may
+  count a moved block twice ("allocated blocks mismatch"), as after TRIM.
+  **Never run on Windows**, not with a VirtualBox-made VDI.
+- **Formats frozen (0.4, 2026-12-20, branch feature/0.4-freeze).**
+  "Stable since 0.4" sections in docs/VM_FORMAT.md (vm.cfg, snapshots.cfg,
+  linked-clones.cfg, machine state files, TPM and UEFI state; with their
+  known quirks), docs/CONTROL_API.md (new: the control port as an API -
+  transport, framing, every command with its replies and the release
+  that added it; the `version` command, `OK vslop 0.4.0 api 1`, CTL_API in
+  src/ctl/control.h) and docs/GUEST_AGENT.md; docs/USAGE.md marks each
+  option stable or experimental. linked-clones.cfg got `format = 1`
+  (a higher one refused). `tests/test_compat.sh` (in `make test`) loads
+  the files vslop 0.2.0 and 0.3.0 wrote (tests/compat/0.2, 0.3: written
+  by those releases built from their tags with
+  tests/compat/make_fixtures.sh): vm.cfg of each manager preset and one
+  with every field (the options -config makes are the old release's; the
+  manager's rewrite means the same), the TPM state (tests/test_tpm.c's NV
+  index), machine snapshots of bootdemo (one with -smp 2, -usb, a TPM and
+  an e1000e) loaded and resumed, disk snapshot trees (the old `-snapshot
+  list`; restores read the differencing VDIs the old vslop wrote through
+  tests/compat/diskmark.S; 0.3's live snapshot restored into a running
+  VM; delete merges), a UEFI store with a variable set under the old
+  release (OVMF shell), and every control command of the old help. Run
+  on Linux/KVM (25 s). **Never run on WHP**: machine snapshots are
+  platform-bound, so WHP has no fixtures; vm.cfg, snapshots.cfg, TPM and
+  UEFI files are read by the same code there.
 - **vslop commands on the manager's library, and vslop.exe's double-click
   (2026-12-19).** `vslop list [--json]|show|start [--headless] [-- OPTS]|
   stop [--force] [--timeout S]|open|snapshot NAME ...` (`src/ctl/vmlib.c`,
@@ -489,7 +611,12 @@ Device status in one line each (Linux/KVM):
   (`pci_bios_route()` in `src/dev/dev_pci.c`); only without the APIC.
   `tests/test_fw_tables.sh` checks it, `tests/test_pirq_linux.sh` (KVM):
   Alpine `-noapic` finds INT A -> IRQ 11 and a virtio disk works on
-  XT-PIC. Not run on WHP. Known gaps: network: owner measured 1.1 Gbit/s
+  XT-PIC, and (2026-12-20) the virtio-net card gets a DHCP lease on its
+  XT-PIC line. With `-bios` (OVMF) `-noapic` is refused since 2026-12-20:
+  vslop gives no ACPI tables without the APIC, OVMF's own have no FADT,
+  Linux then clears the ELCR expecting ACPI to route the PCI IRQs, and
+  level interrupts are lost (tried on KVM: virtio-net got no DHCP lease).
+  Not run on WHP. Known gaps: network: owner measured 1.1 Gbit/s
   down, 310 Mbit/s up on Windows 11/WHP before the speed work above;
   after it (2026-12-17) 1.4-1.7 Gbit/s down (peaks 2.6), 300-430 Mbit/s up.
   Upload is bounded by per-packet cost: one 16 KB TSO packet per transmit
@@ -676,6 +803,32 @@ Device status in one line each (Linux/KVM):
   and without `-nested` saved). The same script: Alpine sees no `svm` in
   /proc/cpuinfo with no options, and sees it with `-nested` (this host's
   kvm_amd has nested=1).
+- Hyper-V enlightenments (`-hyperv [on|off|LIST]`, 0.4, 2026-12-20; off
+  by default): research and design in docs/HYPERV_ENLIGHTENMENTS.md (from
+  documentation and QEMU's WHPX code, not measured). Policy in
+  `src/core/cpu_hyperv.h` (names, needs, what needs the APIC, the WHP
+  synthetic processor feature bank, the Hyper-V CPUID leaves for KVM);
+  `on` narrows to what the host offers with a note, a list is all or
+  refused; `-noapic` with an APIC feature in a list is refused when the
+  options are read. WHP (`hyperv_enable()` in src/vslop.c): asks
+  `WHvCapabilityCodeSyntheticProcessorFeaturesBanks`, sets
+  `WHvPartitionPropertyCodeSyntheticProcessorFeaturesBanks` before
+  WHvSetupPartition (codes as numbers: this MinGW-w64 predates them), keeps
+  the hypervisor bit and the hypervisor's own answers for 40000000h-
+  40000010h (relaxed timing set by vslop); `VSLOP_DEBUG=hyperv` logs the
+  leaves. **Never run on WHP.** KVM (src/vslop_kvm.c): checks
+  `KVM_GET_SUPPORTED_HV_CPUID` and `KVM_CAP_HYPERV_SYNIC2`, writes
+  40000000h-40000005h, SynIC on per CPU, `KVM_EXIT_HYPERV` answered
+  (hypercalls: invalid code). `tests/test_hyperv_linux.sh` on this KVM
+  (Linux 6.8, AMD, 2026-12-20): Alpine 6.6 reports "Hypervisor detected:
+  Microsoft Hyper-V" and switches to hyperv_clocksource_tsc_page; a named
+  list with -smp 2 and -nested; no Hyper-V without the option; the
+  refusals; `snapshot save` refused with it, saved without. Every feature
+  but `idle` is offered by this KVM. vm.cfg `hyperv` (alone = on),
+  vslop-manager Settings > System tick box (keeps a hand-written list;
+  `--selftest` under Wine), `vslop_mgr.py` passes it.
+  `tools/hyperv_bench.ps1` (never run: no PowerShell here) is the
+  measurement; QUESTIONS.md 14 what the bench settles.
 - **No host access by default (2026-12-18, owner's decision, WP-A of
   docs/REVIEW_PLAN.md; SEC-011 fixed):** `-net user` now behaves as the
   old `-net user,nohost` (`src/net/net_nohost.c`: 10.0.2.2, 127/8 and
@@ -700,6 +853,156 @@ Device status in one line each (Linux/KVM):
   `--selftest` under Wine, fuzz `net` 60 s. `make bench`: per-MB costs
   unchanged. **Not run on WHP.** The control port has `poweroff` (vslop exits as on the
   guest's ACPI S5); unit-tested only.
+- **Host only, isolated, packet capture (0.4, 2026-12-20):**
+  `-net user,restrict=hostonly` (implies `,host`; with `,nohost`
+  refused): 10.0.2.2 and DNS only, every other address refused
+  (`nu_net_blocks()` in `src/net/net_nohost.c`; UDP replies only from
+  127/8 or the resolver). `restrict=isolated`: nothing reaches a host
+  socket; DNS to 10.0.2.3 is answered by `src/net/net_dns.c` (one
+  question, NXDOMAIN unless the hook `net_dns_entry` knows the name; the
+  hook is for 0.4's DNS control, none set yet), DHCP and ping to
+  .2/.3 still answered. `-profile secure` only raises restrict 0 to
+  internet, so hostonly under the profile is DNS only. Packet capture
+  `src/net/net_pcap.c`: `capture=FILE[,capture-max=MB]` per card,
+  `ncap_frame()` at `net_backend_tx()` (guest -> NAT) and
+  `net_card_receive()` (NAT -> guest, when the card took it), a 4 MB queue
+  per card under the device lock, one writer thread per capture
+  (`host_pwrite()` with no lock), drop + count when full, the cap ends the
+  capture with one log line, a write error too, atexit drains the queue.
+  The file: `host_capture_create()` in host_posix.c (O_EXCL|O_NOFOLLOW
+  0600; an existing one only if regular, one link, ours) and host_win.c
+  (CREATE_NEW + this-user ACL; reuse with FILE_FLAG_OPEN_REPARSE_POINT,
+  no reparse point/folder/device, one link). Control `capture start
+  [CARD] [NAME]` (bare name in the capture folder, never overwrites) /
+  `capture stop [CARD]`; `stat` lines. vm.cfg: capture= confined to (SEC-014) and resolved against
+  the VM folder (as `audio = wav:`). vslop-manager: the card dialog's
+  Network drop-down (4 modes; host only ticks and greys "reach this
+  computer"), net lines up to 1200 bytes (`MGR_NET`) so a capture path
+  survives, options the dialog does not show are kept. Tested:
+  `tests/test_net_capture.sh` (64 checks: options, pcap records, snap
+  length, the file's safety against links/FIFO/folder/hard link, NAME
+  rules, capture-max, a full queue never waiting, a failed write, the
+  exit drain), `tests/test_nohost.sh` (hostonly/isolated refusals and
+  the DNS answers, 5181 checks), `tests/test_net_restrict_linux.sh` on KVM
+  (Alpine: hostonly reaches a host HTTP server and not the outside, the
+  capture read back by `tests/pcap_check.py` with DHCP both ways;
+  isolated: DHCP, NXDOMAIN, 10.0.2.2 and the outside unreachable;
+  capture start/stop on the control port with the sandbox on),
+  test_config (capture= resolved), test_manager + `--selftest` under Wine
+  (the dialog's modes), fuzz target `dns` (reproducer run only: no clang
+  here). **Not run on WHP**: none of it (the Windows file create, the
+  manager dialog on Windows, Wireshark opening a capture). Port forwarding
+  was left out of 0.4 (owner, 2026-12-20).
+- DNS control (0.4, drafted 2026-12-20): per card `dns-hosts=FILE`,
+  `dns=sinkhole:IP`, `redirect=IP:PORT-HOSTPORT`, `dns-log[=FILE]
+  [,dns-log-max=MB]` (docs/USAGE.md). `src/net/net_dnshosts.c` parses the
+  hosts file (1 MB, 10000 names, 253/63; IPv6 lines too since the
+  IPv6 NAT: AAAA answers, a `%zone` address left out;
+  an open-addressing hash table, wildcards looked up by suffix from the
+  longest, so a lookup is a few hash probes, not a scan).
+  `src/net/net_dnsctl.c`: the options, the answer order hosts > sinkhole >
+  this computer's resolver (normal) / NXDOMAIN (isolated), queries the
+  NAT cannot read answered FORMERR/NOTIMP once it answers for the card,
+  `dns reload` (the file read with no lock, the table swapped under the
+  device lock; a bad file keeps the old one), redirects (checked by
+  `nu_host_addr()` before the restrict filters, replies mapped back in
+  `nu_udp_poll()`), `stat`'s `dns card N:` line. `src/net/net_dns.c` now
+  parses a query once (`net_dns_parse()`), builds the answer
+  (`net_dns_build()`) and reads a resolver's reply for the log
+  (`net_dns_reply()`, bounded: 32 records, 128 name steps).
+  `src/net/net_dnslog.c`: the log - a line per query once answered
+  (forwarded ones wait for the reply, matched by the guest's port and the
+  ID, 64 a card, 5 s, then `no-reply`), names escaped to `\xHH`, 100
+  lines a second in bursts of 500 (the rest counted in one note), a 256 KB
+  queue a card, one writer thread for all cards, `dns-log-max` (default
+  64 MB) with one log line; the file made by `host_capture_create()` as
+  `capture=`'s; `dns log [CARD] [N]` and `stat`'s `dns-log card N:` lines.
+  vm.cfg: `dns-hosts=` and `dns-log=` confined to the VM folder (as
+  `capture=`, SEC-014). vslop-manager: the card dialog's DNS box (log,
+  hosts file - one from elsewhere copied into the VM folder as
+  `dns-hosts.txt` after asking -, sinkhole); import keeps the names only.
+  Tested: `tests/test_net_dns.sh` (163 checks: the parser on hostile
+  files, precedence, wildcards, block/0.0.0.0, AAAA/TXT, malformed
+  queries, reload, redirect bounds and mapping, the log's lines, escaping,
+  flood, cap, links, the default file; TSan: the log writer and a reload
+  thread against the vCPU), fuzz targets `dns` (replies too) and new
+  `dnshosts` (reproducers only: no clang here), test_config, test_manager
+  + `--selftest` under Wine, test_import, and
+  `tests/test_net_dns_linux.sh` on KVM (Alpine: hosts entry, wildcard,
+  block, sinkhole, TCP and UDP redirects to servers on 127.0.0.1 from an
+  isolated card, the log file, `dns log`, `stat`, `dns reload` seen by the
+  guest, normal mode logging the resolver's answer). **Not run on WHP**:
+  none of it (the Windows file create for the log, the hosts file read
+  under the Windows sandbox, the manager's DNS box and its copy, a Windows
+  guest's resolver).
+- IPv6 in the NAT (0.4, drafted 2026-12-20; on by default, `ipv6=off`):
+  `src/net/net_ip6.c` (packet checks with at most 4 extension headers,
+  no fragments; NDP for fe80::2, ::2, ::3; Router Advertisements with
+  SLAAC prefix fd56:736c:6f70:(2+card)::/64, MTU 1500, RDNSS ::3, a
+  router lifetime only when the host has an IPv6 route and the mode lets
+  the guest out; echo; ICMPv6 unreachable), IPv6 TCP and UDP in
+  `net_user.c` (the same engine, limits and sender thread; MSS 1440, no
+  segmentation offload towards the guest over IPv6), `nu_net_blocks6()`
+  in `net_nohost.c` (every mode and `,host`; NAT64 under the IPv4 rules;
+  6to4/Teredo/mapped refused), `host_tcp_connect6()`/`host_udp_open6()`/
+  `host_sock_sendto6()`/`host_sock_recvfrom6()`/`host_addr6_check()` on
+  both platforms, AF_INET6 in the Linux sandbox. DNS over ::3 is the
+  card's DNS (forwarded to the IPv4 resolver); DNS control answers AAAA
+  (hosts file, IPv6 sinkhole, log). Tested: `tests/test_net_ip6.sh` (141
+  checks with ASan/UBSan: hostile headers, RA fields per mode and host
+  route, NA/DAD, echo, RST/unreachable per refusal and for no route, the
+  policy table, ipv6=off), `test_net_dns.sh` (186 + TSan 35: AAAA),
+  fuzz `net` (IPv6 seeds; 425 226 libFuzzer runs clean) and `dns`/
+  `dnshosts`, `tests/test_net_ip6_linux.sh` on KVM (Alpine: SLAAC,
+  ping6 ::2 and fe80::2, AAAA from a hosts entry over ::3, HTTP from
+  this host's ::1 through ::2 with `,host`, no default route on an
+  IPv6-less host, an outside connection failed in under 10 ms with and
+  without the guest's own route, restrict=internet refusing a ULA,
+  ipv6=off, the capture's IPv6 frames). **Not run on WHP**: none of it
+  (Winsock AF_INET6 sockets and their events, `host_addr6_check()` on
+  Windows, a Windows guest's SLAAC and RDNSS, a host with IPv6). Not
+  run here: a host with an IPv6 route (this development machine has
+  none). vslop-manager has no IPv6 switch (edit the `net =` line).
+- Internal networks (0.4, drafted 2026-12-20): `-net internal=NAME`,
+  `-nic internal=NAME`, vm.cfg `net = internal=NAME` (docs/USAGE.md
+  "Internal networks"; SECURITY.md "Internal networks"). A card on one has
+  no NAT: `net_user.c` hands its frames to `src/net/net_inet.c` (TSO
+  segmented by the cards, as `net_backend_whole_tso()` says no). Each card
+  binds a UDP socket on 127.0.0.1 (before the sandbox) and writes a member
+  file (`<id>.member`: port, a random 256-bit key) into the network's
+  folder (`$XDG_RUNTIME_DIR/vslop-net/NAME` or `/tmp/vslop-UID/...`, each
+  level 0700 and checked; Windows `%LOCALAPPDATA%\vslop\net\NAME` with
+  an owner-only ACL, reparse points refused), then reads the others' files
+  (a file whose port binds again is stale and removed; more than 15 others:
+  refused). Members send hellos once a second sealed under the receiver's
+  key (carrying the sender's id and key); frames are sealed under the
+  sender's key with a counting sequence (`src/net/net_seal.c`:
+  AEAD_CHACHA20_POLY1305, RFC 8439 2.8, the header as AAD and its last 12
+  bytes as the nonce; replays and anything not from 127.0.0.1 refused and
+  counted). A learning MAC table
+  (64 entries, 5 min) sends unicast to one peer, the rest to every live
+  one (heard from within 5 s; forgotten after 60 s). Bounds: 16 members,
+  frames 14-9018 bytes, 256 datagrams a poll, a full socket drops the
+  frame and counts it, a guest with no room leaves datagrams in the socket
+  (on the hello tick they are read and dropped, counted). MAC address
+  52:54:00 + 3 bytes of ChaCha20's key stream under the VM's UUID (per card), random without
+  `-uuid`. `stat` lines per card; `capture=`; snapshot load resets the
+  switch's table; the member file removed at exit (atexit; `vslop_exit` on
+  Windows). The manager: the card dialog's Network "Internal network" and
+  a name field (DNS and host greyed), the list and details pane show it.
+  Tested: `tests/test_net_inet.sh` (691 checks, among them RFC 8439's
+  vectors and 300 random ones from Python's cryptography with real sockets and
+  files: join, hellos, unicast/flood, replay, forged and foreign
+  datagrams, a 17th member refused, stale files, folder checks, timeouts;
+  ASan+UBSan; and 15 checks of host_win.c's folder and socket code under
+  Wine), fuzz target `inet` (reproducers, and 1.1 million libFuzzer runs
+  with the toolchain's clang 14), test_manager + `--selftest` under Wine
+  (the dialog), and `tests/test_net_inet_linux.sh` on KVM (three Alpine
+  guests: virtio-net and e1000e guests on one network ping each other and
+  send 2 MB over TCP with the same md5sum; a guest on another network gets
+  no answer; `stat`; the capture read back; no member file left). **Not
+  run on WHP**: none of it (the Windows folder ACL, Winsock's loopback
+  path under the sandbox, the manager dialog on Windows, a Windows guest).
 - Instance manager (`tools/vslop_mgr.py` + client `tools/vslop_mgrctl.py`,
   2026-12-17): runs on the Windows host; the agent in the stable development
   guest uploads builds, starts/stops test instances (forced to
@@ -947,6 +1250,21 @@ Device status in one line each (Linux/KVM):
   install.ps1 (the host's images folder still has the old disc; the new
   one is on the share as vslop-tools-agent.iso), the host's vslop_mgr.py
   does not know `-agent*` until reinstalled (use `-guest-tools`).
+  Protocol 2 (0.4, branch feature/0.4-guest-agent, drafted): INFO_REQ/
+  INFO (interfaces: control `agent ip`, manager "Guest IP",
+  `vslop show`), POWER (`agent shutdown|reboot`; `shutdown` tries the
+  agent, then the button: `agent_clean_shutdown()`, `pm_shutdown_later()`),
+  TIME_SET (`agent time-sync`, automatic after a snapshot load, resume,
+  poll gap, host clock jump; 10 s rate limit), REPLY; protocol 1 agents
+  get "update the guest tools". Tested: `tests/test_agent.sh` 2086 checks
+  (hostile lists, unasked answers, ids, timeouts), fuzz seeds,
+  `tests/test_agent_linux.sh` on KVM (agent ip, time-sync from 2001,
+  clock set after a snapshot load, shutdown through the agent with a
+  stand-in systemctl), `test_manager.sh` (mgr_agent_ips), `test_vmlib.sh`
+  (show with a hostile answer, stop through the agent). Never run on WHP:
+  the Windows agent's new code, the manager's Guest IP row, a service
+  stop through the agent, the platform UTC clock on Windows. Desktop
+  users lack the clock right on both systems (owner decision open).
 - Build hardening and releases (2026-12-18, WP-D, branch wp-d-build):
   Makefile `HARDEN_*` flags (Linux: canaries, FORTIFY 3 or 2, PIE, full
   RELRO, noexecstack, -fcf-protection, stack-clash; MinGW: canaries with
@@ -1046,6 +1364,28 @@ Device status in one line each (Linux/KVM):
   exit 1, after a recovery exit 0. Not run on WHP: the window title,
   -attach, snapshot save while crashed (D: space), `-on-crash` itself
   (the host's vslop_mgr.py does not know it until reinstalled).
+- virtio-rng (2026-12-20, branch feature/0.4-small; docs/ROADMAP_1.0.md
+  0.4): `-rng [on|off]`, on by default and kept under `-profile secure`
+  (paravirtual, reads nothing from the guest, rate-limited; an untrusted
+  guest is better off with good keys). `src/dev/dev_virtio_rng.c`: PCI
+  00:18.0, 1AF4:1044, class FF0000h, one queue of 64; bytes only from
+  `host_random()` (a failure rolls the request back into the ring: it
+  waits, nothing else is given); at most 4 KB per buffer, 64 KB per
+  doorbell, a 1 MB/s token bucket 64 KB deep, the rest served from
+  `vrng_poll()`. Snapshot section RNG0 (optional: a 0.3 snapshot is
+  loaded with `-rng on`, owner 2026-12-20: what 0.2/0.3 wrote keeps
+  loading - the PCI function is `snap_optional`, so the snapshot may lack
+  it, and the device is left as at power-on; a -rng off snapshot the same;
+  refused: the state with `-rng off`, or the state without its PCI
+  function). `stat` line. Guest tools
+  disc: viorng. Tested: `tests/test_virtio_rng.sh` (ASan+UBSan, 80
+  checks), fuzz target `virtio_rng` (seeds; gcc standalone run on 3000
+  mutated inputs, clean), `tests/test_snapshot.sh` (RNG0 round trip; a
+  0.3-style and a -rng off snapshot load with -rng on), KVM `tests/test_virtio_rng_linux.sh` (Alpine 6.6
+  virtio_rng: rng_current virtio_rng.0, 4096 bytes that gzip does not
+  shrink, 3 MB in about 3 s; `-rng off`: no device; a snapshot saved
+  with `-rng off` loaded into a `-rng on` vslop, the guest goes on). Never run on WHP;
+  viorng in a Windows guest never tried.
 - virtio-input and the secure profile (2026-12-19, branch
   feature/virtio-input; owner approved, docs/ROADMAP.md Stage S.5):
   `-virtio-input` adds a virtio keyboard (00:10.0) and tablet (00:11.0),
@@ -1346,6 +1686,37 @@ Device status in one line each (Linux/KVM):
   `usbipd` (90 s, 5.8 M runs, clean). **Never run on Windows/WHP, with
   usbipd-win or a real device;** the elevation prompt (Wine runs runas
   without one); services get usbdev lines only.
+- **USB devices from the VM window, `vslop usb`, installing usbipd-win
+  (2026-12-20, 0.4, drafted; option B - no helper process; docs/USB_PASSTHROUGH.md
+  "The VM window's USB menu", "Sharing, for VirtualBox users")**. Devices
+  > USB devices in the Windows VM window (`src/vmwin_usb_win.h`): fixed
+  items - "Attach a shared device..." / "Detach a device..." ask the bus
+  ID (checked, `mgr_usb_busid_ok()`), the click runs the machine's
+  attach/detach (usb_pass) on a worker thread; a failed attach shows the
+  reason cleaned, plus the share steps when the device was not shared;
+  "Share a device / install usbipd-win..." prints the manual steps
+  (vslop-manager's Settings > USB devices, which is not sandboxed and does
+  the bind/install, or by hand). No USB controller: one greyed line. The
+  sandboxed VM process never starts usbipd/winget (there is no
+  `vslop.exe -usb-helper`). `vslop usb NAME [list|attach DEV|detach DEV]`
+  (src/ctl/vmlib.c): list, attach by bus ID or VID:PID, detach; an unshared
+  device is refused with the manual share steps, `--share` is gone.
+  The manager's USB page: Install usbipd-win / Share (administrator) /
+  Manual install... / Check again; usbipd_win.h holds the one copy of
+  state/bind/install/the releases page. usbipd-win policies (AutoBind)
+  read in its source and documented as an option, not configured. Tested:
+  tests/test_vmwin.sh (under Wine: the fixed items, attach/detach through
+  the stubbed usb_plug with a checked bus ID, a bad bus ID refused, a
+  failed attach cleaned with the share steps, the instructions box, the
+  busy and no-controller states; picture
+  build/vmwin-shots/vmwin_menu_usb.png), tests/test_vmlib.sh (`vslop usb`
+  unit and under Wine with the stand-in usbipd.exe: list, attach, detach,
+  the unshared one refused with the steps, `--share` gone),
+  tests/test_manager.sh (Install, Share, Manual install, Check again),
+  tests/test_usb_pass.sh (`usb_pass_has()`). **Never run on
+  Windows/WHP:** the elevation prompt, winget, a real usbipd-win and
+  device, the window's own menu loop; a policy-allowed device. Linux's SDL
+  window has no menu (`vslop usb` and the control port).
 
 Linux guests that load kernel modules crash intermittently on this
 development machine because of nested KVM under VirtualBox (QUESTIONS.md

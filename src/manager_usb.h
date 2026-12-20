@@ -32,6 +32,17 @@
 #define MGR_USBIPD_DEPTH 16            /* JSON nesting */
 #define MGR_USB_DESC     128
 
+/* Getting usbipd-win (its winget package: microsoft/winget-pkgs
+ * manifests/d/dorssel/usbipd-win), shown wherever it is missing: the
+ * manager's USB page, the VM window's USB menu, "vslop usb" */
+#define MGR_USBIPD_WINGET_ID "dorssel.usbipd-win"
+#define MGR_USBIPD_WINGET    "winget install --exact --id " MGR_USBIPD_WINGET_ID
+#define MGR_USBIPD_URL       "https://github.com/dorssel/usbipd-win/releases"
+#define MGR_USBIPD_HOWTO     MGR_USBIPD_WINGET ", or the .msi from " MGR_USBIPD_URL
+#define MGR_USBIPD_STEPS     "Manual install of usbipd-win:\n1. On " MGR_USBIPD_URL ", under the newest release's Assets, " \
+                             "download the .msi file.\n2. Run it (Windows asks for administrator rights).\n" \
+                             "3. Come back and press Check again (or open the USB menu again)."
+
 typedef struct MgrUsbHost {
     char busid[MGR_USB_BUSID];         /* empty: known to usbipd but not plugged in */
     char vid[5], pid[5];               /* lower-case hex; empty: not a USB\VID_x&PID_y instance */

@@ -164,7 +164,7 @@ SECURITY.md. Update the row and its STATE.md entry together.
 | Secure Boot, `-bios-vars` flash | shim -> GRUB -> signed kernel, unsigned refused (`test_uefi_flash.sh`) | split CODE+VARS with MS keys (2026-12-19): Ubuntu live "SecureBoot enabled"; Windows 11 `Confirm-SecureBootUEFI` True with the TPM (docs/USAGE.md "UEFI variables and Secure Boot") | - |
 | Windows 11 guest | - | installed and runs (23H2, `-tpm`, 2 cores with `-smp 2`) | needs `-rtc local` since UTC became the default (2026-12-19) |
 | APIC, `-smp N` | yes | yes (Linux, Windows 11) | - |
-| Snapshots (`snapshot save/load`) | Linux 1/2/4 CPUs, -noapic, -usb, -tpm, OVMF (`test_snapshot_linux.sh`); extra drives + two cards running (`test_drives_linux.sh`); live (disks too, `-config` VMs): `test_live_snap_linux.sh` | Linux through the manager | never with Windows or a desktop guest; no 4 GB limit since live-snap-1 (never run with 4 GB+); virtio-net/-nic/-drive in a snapshot never on WHP; live snapshots never on WHP; without `-config` disk contents are not held |
+| Snapshots (`snapshot save/load`) | Linux 1/2/4 CPUs, -noapic, -usb, -tpm, OVMF (`test_snapshot_linux.sh`); extra drives + two cards running (`test_drives_linux.sh`); live (disks too, `-config` VMs): `test_live_snap_linux.sh` | Linux through the manager; live snapshot of a Windows 11 guest from the manager (owner, 2026-12-20, 0.3.0: about a minute each way) | 4 GB+ never measured on its own; virtio-net/-nic/-drive in a snapshot never on WHP; without `-config` disk contents are not held |
 | Disk snapshots (`vslop -snapshot VM take/restore/delete`, manager Snapshots window; take/restore also on a running VM since 0.3) | `test_disk_snap.sh` (crash points, qemu-img), `test_disk_snap_linux.sh`, fuzz `snaptree`, manager selftest running vslop.exe under Wine; running: `test_live_snap_linux.sh`, `test_vmlib.sh` (KVM + Wine) | bench 2026-12-19 (owner, 0.2 test build): take, restore, delete; refused while the VM runs | take/restore of a running VM (0.3) never on WHP; delete still powered off |
 | GDB stub | unit tests, stock gdb against a simulated machine | 1 and 2 CPUs, hbreak, watchpoints, guest INT3 (debug registers) | TF leaking into a stepped PUSHF |
 | Control port, `-serial tcp:` | unit + socket tests | in daily use through the manager | `-control pipe:`/`-serial pipe:` (WP-F): pipe DACL, the manager's pipes, Python's pipe client |
@@ -172,19 +172,28 @@ SECURITY.md. Update the row and its STATE.md entry together.
 | Disk safety (hold on a refused write, `-disk-reserve`, TRIM, `-compact`) | `test_disk_guard.sh`, `test_disk_safety_linux.sh` | TRIM, `stat`'s free-space line | a really full drive, the reserve pause, `-compact`, the window title |
 | virtio-blk (`-hd-bus virtio`) | Alpine, OVMF, full drive, VDI | Ubuntu 24.04 live (test build) | viostor in a Windows guest |
 | Network: NAT, e1000e, virtio-net (default) | `test_net.sh` with both cards | Windows 11 e1000e 1.4-1.7 Gbit/s down; Ubuntu virtio_net | no host access by default (WP-A); NetKVM in a Windows guest |
+| Network modes `restrict=hostonly\|isolated` (NAT's own DNS), packet capture (`capture=`, control `capture start\|stop`) (0.4) | `test_net_capture.sh`, `test_nohost.sh`, `test_net_restrict_linux.sh` (Alpine: host only, isolated, the capture read back) | - | all of it: the Windows file create, the manager's Network drop-down, Wireshark |
+| DNS control (`dns-hosts=`, `dns=sinkhole:`, `redirect=`, `dns-log`; control `dns reload\|log`; the manager's DNS box) (0.4) | `test_net_dns.sh` (+ TSan), fuzz `dns`/`dnshosts`, `test_net_dns_linux.sh` (Alpine: entries, sinkhole, redirects from an isolated card, the log, reload) | - | all of it: the log file and the hosts file under the Windows sandbox, the manager's DNS box, a Windows guest |
+| IPv6 in the NAT (SLAAC, DNS ::3, TCP/UDP over the host's IPv6, every `restrict=` mode; `ipv6=off`) (0.4) | `test_net_ip6.sh`, fuzz `net`, `test_net_dns.sh` (AAAA), `test_net_ip6_linux.sh` (Alpine: SLAAC, ping6, AAAA over ::3, HTTP from ::1, fast refusal, ipv6=off) | - | all of it: Winsock IPv6, a host with IPv6, a Windows guest |
+| Internal networks between VMs (`-net/-nic internal=NAME`, vm.cfg, the manager's card dialog; no DHCP) (0.4) | `test_net_inet.sh` (real sockets; host_win's part under Wine), fuzz `inet`, `test_net_inet_linux.sh` (three Alpine guests: ping and 2 MB over TCP between two, a third network apart) | - | all of it: the Windows folder ACL, Winsock loopback under the sandbox, the manager dialog, a Windows guest |
 | Display: std VGA, virtio-gpu 2D, resize, built-in font | OVMF, Alpine virtio_gpu, resize; the SDL window only under SDL's dummy driver | Ubuntu desktop on virtio_gpu, resize via the control port; text renderer | the Windows window's resize/letterbox; viogpudo |
 | USB (xHCI tablet + keyboard) | OVMF, Linux | Ubuntu, Windows 11 | - |
 | Host USB devices over USB/IP (`-usbdev`, `usb attach/detach`), isochronous IN (webcams, 2026-12-19) | `test_usb_pass.sh` (fake server, hostile servers, hostile isochronous replies and their races, a fake UVC camera through Isoch TDs), `test_usb_pass_linux.sh` (Alpine reads/writes two fake disks), `test_usb_isoch_linux.sh` (two fake UVC cameras captured at once under uvcvideo, Ubuntu kernel) | owner 2026-12-19 (proof-of-concept build of the same code): two UVC cameras via usbipd-win in Ubuntu 24.04, 600 frames each at 1280x1024 MJPEG 10 fps, none missing | sticks and serial adapters via usbipd-win; a Windows guest; isochronous OUT (not implemented); the manager's USB page |
 | USB devices in the manager (vm.cfg `usb-device` by VID:PID, Settings > USB devices, Share = `usbipd bind` elevated, Attach/Detach now; `vslop start NAME`) | `test_manager.sh` (parser on hostile input, `--selftest` under Wine with a stand-in usbipd.exe), `test_vmlib.sh` (KVM: found in `usbip_fake.py`'s list), fuzz `usbipd` | - | all of it: usbipd-win, the elevation prompt, real devices |
+| virtio-rng (`-rng`, on by default since 0.4; `-rng off`) | `test_virtio_rng.sh` (unit, rate limit, failing source, hostile rings), fuzz `virtio_rng`, `test_virtio_rng_linux.sh` (Alpine virtio_rng: `/dev/hwrng`, 3 MB in 3 s) | - | all of it; viorng in a Windows guest; a 0.3 snapshot loaded on WHP |
+| USB devices from the VM window (Devices > USB devices: attach/detach of shared devices by bus ID, and the manual share/install steps - option B, no helper process; 0.4), `vslop usb NAME`, the manager's Share/Install/Manual install/Check again (0.4) | `test_vmwin.sh` (Wine: the fixed menu, attach/detach with a checked bus ID, instructions box), `test_vmlib.sh` (`vslop usb`: list/attach/detach, unshared refused with the steps), `test_manager.sh`, `test_usb_pass.sh` | - | all of it: elevation, winget, a real device; Linux has no menu (control port, `vslop usb`) |
 | virtio-input, `-profile secure` | Alpine evdev; secure profile with OVMF | - | all of it; vioinput in a Windows guest |
 | TPM 2.0 + PPI (default with `-bios` + `-hda`: DISK.tpm; `-tpm none`) | unit, Linux `tpm_crb`/`tpm_ppi`, measured boot; the default file (`test_defaults_linux.sh`) | Windows 11: setup check, `Get-Tpm` ready, PPI 1.3 | tpm.msc "Clear TPM"; the default TPM file on WHP; the state file written once a second (SEC-013) |
 | Shared folders (virtio-fs) | unit + escape suite; `test_virtiofs_linux.sh` written | Linux virtiofs; Windows viofs + WinFsp | `,reserve=` and the descriptor budget (WP-J) |
-| Guest agent (on by default since 2026-12-19; `-agent off`), guest tools disc | `test_agent_linux.sh`, second CD drive; the default port (`test_defaults_linux.sh`) | files both ways, guest -> host clipboard | host -> guest clipboard in a desktop, window drops, `install.ps1` |
+| Guest agent (on by default since 2026-12-19; `-agent off`), guest tools disc; protocol 2 (0.4, drafted): `agent ip`/Guest IP, shutdown through the agent, clock sync | `test_agent_linux.sh` (also agent ip, time-sync, clock after a snapshot load, shutdown through the agent), second CD drive; the default port (`test_defaults_linux.sh`) | files both ways, guest -> host clipboard | host -> guest clipboard in a desktop, window drops, `install.ps1`; all of protocol 2: the Windows agent's addresses/shutdown/clock, the manager's Guest IP, a service stop through the agent |
 | Nested virtualization (`-nested`; off by default: Windows 11 guests turn on VBS when they see VMX/SVM) | with `-nested` the guest sees SVM, without it none; snapshot save refused while SVM/VMX is on (`test_defaults_linux.sh`) | AMD: `/dev/kvm` in the guest, bootdemo passes | Linux boot in the nested guest; `-nested off`, `nested = on` from vslop-manager |
+| Hyper-V enlightenments (`-hyperv [on\|off\|LIST]`, vm.cfg `hyperv`, manager System tick box; off by default; 0.4) | `test_hyperv.sh` (policy unit test), `test_hyperv_linux.sh` (Alpine: "Hypervisor detected: Microsoft Hyper-V", TSC page clock, -smp 2 + -nested, refusals, snapshot refused); manager `--selftest` under Wine | - | **all of it, never run on WHP**: the synthetic processor features, Windows 11 with it, the measurement (docs/HYPERV_ENLIGHTENMENTS.md, `tools/hyperv_bench.ps1`) |
 | VM window: menu bar (hidden until Right Ctrl is tapped; `-menu always`), host key (Right Ctrl), Reset asks, About; `-version` git describe + date, VERSIONINFO | SDL window under the dummy driver (`test_display.sh`); `test_vmwin.sh` (Wine: tap shows/hides, picture size kept, Esc/click, menu loop), `test_version.sh` | bench 2026-12-19 (owner, 0.2 test build): hidden bar, tap/Esc/click, Reset asks, F11/F12 in Windows, About, full screen + pop-up | menu Send files; DPI scaling; MSVC rc |
 | Background VMs, close dialog | power button (`test_power_button.sh`) | power button shuts Windows 11 down | `-display none`, `-attach`, `-service`, the close dialog and tray icon |
 | vslop-manager.exe (toolbar, details pane, Settings pages with disk/card/share lists, VNC, VirtualBox import in place or copied, command-line import checked by `vslop -check-args`, disks in place/moved/copied), `-config`, vslop_mgr.py | `--selftest` under Wine, pictures in `build/manager-shots/`; `test_import.sh` (every option round-tripped through vm.cfg); vslop_mgr.py tests | bench 2026-12-19 (owner, 0.2 test build): look, New (Windows 11 preset), start/stop, Settings disks/NIC/share seen by the guest, .vbox and command-line import, rtc tick box | import move/copy of a large real VM; reinstall vslop_mgr.py for the newer options |
-| vslop commands (`vslop list/show/start/stop/open/snapshot NAME`, library by name), vslop.exe double-click opens the manager | `test_vmlib.sh`: unit (start's args = `mgr_run_args()`), bootdemo started/stopped on KVM, vslop.exe under Wine with a stand-in VM | bench 2026-12-19 (owner, 0.2 test build): list, start, stop, double-click opens the manager | `open`, `--headless`, services, non-ASCII names |
+| vslop commands (`vslop list/show/start/stop/open/snapshot/set/clone NAME`, `stop --save`, library by name), vslop.exe double-click opens the manager | `test_vmlib.sh`: unit (start's args = `mgr_run_args()`; `set`'s checks and round trip), bootdemo started/stopped on KVM, `set` with vslop's checks on KVM and under Wine, vslop.exe under Wine with a stand-in VM; clone (raw + VDI, qemu-img), linked clone and save state (bootdemo resumed, 1 and 2 CPUs) on KVM | bench 2026-12-19 (owner, 0.2 test build): list, start, stop, double-click opens the manager | `open`, `--headless`, services, non-ASCII names; `set`, `clone` (also `--linked`), `stop --save` (0.4) never on WHP |
+| VM operations 0.4: save state (resume at start), `-resize`, manager right-click menu (Save state, Clone...), Settings > Storage > Size..., VM window Save state | `test_vmlib.sh` (KVM), `test_disk_snap.sh` (resize, crash points), `test_manager.sh` (`--selftest` under Wine: clone, Size..., saved), `test_close.sh`, `test_vmwin.sh` | - | all of it |
+| Formats frozen (0.4): vm.cfg, snapshots.cfg, machine state, TPM/UEFI state, options, control port (docs/VM_FORMAT.md "Stable since 0.4", docs/CONTROL_API.md, `version`: api 1) | `test_compat.sh`: files vslop 0.2 and 0.3 wrote (tests/compat/) load - vm.cfg, TPM state, machine snapshots, disk snapshot trees with a live snapshot, UEFI store, control commands | - | never run on WHP (machine snapshots are platform-bound: no WHP fixtures) |
 | Crashed state (`-on-crash`) | `test_crash_linux.sh` | real emulator failure, crashtest on CPU 0/1, reset | the window title, `-attach`, snapshot while crashed |
 | Process sandbox (always on; no `-sandbox` since 2026-12-19) | `test_sandbox.sh` (incl. `-sandbox` refused, old `sandbox =` ignored, `SANDBOX_DEBUG` log mode), whole suite with it on | Linux `-kernel`, Ubuntu desktop; probe refused | `-service`, `-attach`, close dialog/tray, "Open received files", Windows guests |
 | Build hardening, version | `test_hardening.sh` | hardened MinGW vslop.exe boots Linux | the MSVC flags (not compiled yet) |
@@ -195,8 +204,11 @@ SECURITY.md. Update the row and its STATE.md entry together.
 | Releases, update check (vslop-manager Preferences > Updates; release.yml, dev-build.yml) | `test_update.sh`, fuzz `update`, `test_release_tool.sh` (+ actionlint), `--selftest` under Wine against a local fake server, pictures | bench 2026-12-19 (owner, 0.2 test build): first-start question, Check now, Development warning | the workflows' first runs; MSVC with winhttp.lib |
 | Large pages for guest RAM (`-mem-pages`, off by default) | THP: `test_mem_pages_linux.sh` (huge pages counted in `stat`), unit test; `tools/memlat` | - | all of it: the privilege, `MEM_LARGE_PAGES` mapped by WHP, 2 MB SLAT (memlat), the dialog, manager checkbox |
 
-Known gaps: with `-noapic` the PCI devices get no interrupts (the built-in
-BIOS does not route PIRQs). Linux guests that load kernel modules crash
+Known gaps: `-noapic` routes PCI interrupts through the PIC with the
+built-in BIOS and `-kernel` (PIRQ A-D -> IRQ 10/11, `$PIR`;
+`test_pirq_linux.sh`: virtio-blk and virtio-net on XT-PIC, never run on
+WHP); with a UEFI firmware (`-bios`) it is refused, since vslop gives no
+ACPI tables without the APIC. Linux guests that load kernel modules crash
 intermittently on this development machine (nested KVM under VirtualBox,
 QUESTIONS.md 11), so module-heavy Linux tests run in CI
 (`tests/test_iso_boot.sh`).
@@ -218,10 +230,10 @@ lists what adding a device touches.
 
 | Folder | Modules |
 |---|---|
-| `src/core/` | `vm_crash` (the "crashed" state, `-on-crash`), `base` (helpers, RAM globals, `VSLOP_DEBUG` switches, platform contract `host_*`/`hv_*`), `log` (`vlog()`, `log_once()`: vslop's messages, `VSLOP_LOG`), `guest_mem` (the only guest-physical -> host pointer code; ring-field accessors `gpa_ld16`/`gm_ld32`), `bus` (port + MMIO ranges), `machine` (the device table `machine_devs[]`: register, reset, poll, exit-save; `machine_reset()`, BIOS dispatch, `machine_poll()`), `linux_boot` (`-kernel`), `kbd_layout` (`-kbd`, typing text, `i8042_register()`), `input` (where host keys and the pointer go: virtio-input, USB or PS/2), `profile` (`-profile secure`, `-virtio-input`), `term_filter`, `vslop_config` (`-config`), `options` (the command line, both programs: `opts_parse()`, one table with the help text), `mem_pages` (`-mem-pages`: the decision, sizes, `stat` line, explanations; the allocation is the platform's), `capture` (`-record`, `-capture-dir`, the capture folder), `snap_fmt` + `vslop_snap` + `vslop_snap_dev` (snapshot format, CPU section, save/load driver; device sections in `snap_sects[]`), `fd_budget` (host descriptors shared by virtio-fs and the NAT), `cpu_topo.h`/`cpu_pmu.h`/`cpu_nested.h` (CPUID/MSR policy, header-only), `vslop_core.h` (includes every interface) |
+| `src/core/` | `vm_crash` (the "crashed" state, `-on-crash`), `base` (helpers, RAM globals, `VSLOP_DEBUG` switches, platform contract `host_*`/`hv_*`), `log` (`vlog()`, `log_once()`: vslop's messages, `VSLOP_LOG`), `guest_mem` (the only guest-physical -> host pointer code; ring-field accessors `gpa_ld16`/`gm_ld32`), `bus` (port + MMIO ranges), `machine` (the device table `machine_devs[]`: register, reset, poll, exit-save; `machine_reset()`, BIOS dispatch, `machine_poll()`), `linux_boot` (`-kernel`), `kbd_layout` (`-kbd`, typing text, `i8042_register()`), `input` (where host keys and the pointer go: virtio-input, USB or PS/2), `profile` (`-profile secure`, `-virtio-input`), `term_filter`, `vslop_config` (`-config`), `options` (the command line, both programs: `opts_parse()`, one table with the help text), `mem_pages` (`-mem-pages`: the decision, sizes, `stat` line, explanations; the allocation is the platform's), `capture` (`-record`, `-capture-dir`, the capture folder), `snap_fmt` + `vslop_snap` + `vslop_snap_dev` (snapshot format, CPU section, save/load driver; device sections in `snap_sects[]`), `fd_budget` (host descriptors shared by virtio-fs and the NAT), `cpu_topo.h`/`cpu_pmu.h`/`cpu_nested.h` (CPUID/MSR policy, header-only; `cpu_hyperv.h` too, included by the platform files themselves), `vslop_core.h` (includes every interface) |
 | `src/bios/` | built-in BIOS: `regs` (real-mode registers, interrupt injection), `bios_video` (INT 10h, CRTC), `bios_kbd` (INT 09h/16h), `bios_mouse`, `bios_disk` (drives, INT 13h, El Torito), `bios_boot`, `bios_fast.S` |
-| `src/dev/` | one device each: `pic_pit` (PIC, PIT, port 61h), `cmos`, `i8042`, `uart` (COM1), `dev_pci`, `dev_ata`, `dev_ahci`, `dev_pm`, `dev_ioapic`, `dev_acpi`, `dev_smbios`, `dev_fwcfg`, `dev_fw` + `dev_pflash` (`-bios`, `-bios-vars`), `dev_vga`, `dev_display` (pixels for every display), `dev_e1000e`, `dev_virtio` (transport) + `dev_virtio_net` / `dev_virtio_blk` (`-hd-bus virtio`) / `dev_virtio_gpu` / `dev_virtiofs` / `dev_virtio_serial` / `dev_virtio_input`, `dev_xhci` + `usb_hid` + `usb_pass` (host USB devices over USB/IP), `dev_tpm` (+ `tpm_ppi.asl`), `dev_hda` (HD Audio, `-audio`) |
-| `src/net/` | `net_user` (the NAT behind either card), `net_nohost`, `usbip` (the USB/IP protocol, client side) |
+| `src/dev/` | one device each: `pic_pit` (PIC, PIT, port 61h), `cmos`, `i8042`, `uart` (COM1), `dev_pci`, `dev_ata`, `dev_ahci`, `dev_pm`, `dev_ioapic`, `dev_acpi`, `dev_smbios`, `dev_fwcfg`, `dev_fw` + `dev_pflash` (`-bios`, `-bios-vars`), `dev_vga`, `dev_display` (pixels for every display), `dev_e1000e`, `dev_virtio` (transport) + `dev_virtio_net` / `dev_virtio_blk` (`-hd-bus virtio`) / `dev_virtio_gpu` / `dev_virtiofs` / `dev_virtio_serial` / `dev_virtio_input` / `dev_virtio_rng` (`-rng`), `dev_xhci` + `usb_hid` + `usb_pass` (host USB devices over USB/IP), `dev_tpm` (+ `tpm_ppi.asl`), `dev_hda` (HD Audio, `-audio`) |
+| `src/net/` | `net_user` (the NAT behind either card), `net_nohost` (where the guest may go: `,host`, `restrict=`), `net_ip6` (IPv6 in the NAT: packet checks, NDP, Router Advertisements; `ipv6=`), `net_dns` (the NAT's own DNS answers, `restrict=isolated`), `net_dnsctl` + `net_dnshosts` + `net_dnslog` (DNS control: `dns-hosts=`, sinkhole, `redirect=`, `dns-log`), `net_pcap` (packet capture, `capture=`), `net_inet` + `net_inet_proto` + `net_seal` (internal networks: `internal=NAME`, the switch between vslops, its datagram format, ChaCha20-Poly1305), `usbip` (the USB/IP protocol, client side) |
 | `src/disk/` | `disk_vdi`, `disk_vbox` (VirtualBox images and `.vbox`), `disk_guard` (write failures -> pause, `-werror`, `-disk-reserve`, `-compact`), `drives` (`-drive`: extra disks and CDs, where each one goes), `disk_snap` + `disk_snap_ops` (disk snapshots: snapshots.cfg, `vslop -snapshot`), `vdi_diff` (differencing VDIs, merge) |
 | `src/ctl/` | `control` (control port), `ctl_options` (`-control`/`-serial` for the option table), `gdbstub`, `serial_tcp`, `agent` + `agent_proto` (guest agent, `-agent`), `vnc` (`-vnc`: RFB server, its own DES), `vmlib` (`vslop list|start|stop...` on the manager's library) |
 | `src/host/` | host contract per OS: `host_posix.c`/`host_win.c` (sockets, threads, random), `host_fs_posix.c`/`host_fs_win.c` (`-share`'s file system), `host_audio.c` (`-audio`'s sinks: WAV, ALSA, waveOut), `host_record` + `rec_avi` / `rec_mf_win` + `jpeg_enc` (screenshots, recording) |
@@ -296,11 +308,35 @@ How the build and tests compile these: docs/CODING.md 1.3a.
 - `src/core/cpu_nested.h` - `-nested`: CPUID VMX/SVM filter and VMX/SVM MSR
   names, shared by both platform files; `tests/test_nested.sh` (+ `.c`);
   `tools/nested_check.sh` runs inside a guest
+- `src/core/cpu_hyperv.h` - `-hyperv`: feature names and needs, the WHP
+  synthetic feature bank, the Hyper-V CPUID leaves for KVM (header-only);
+  `tests/test_hyperv.sh` (+ `.c`), `tests/test_hyperv_linux.sh`;
+  `tools/hyperv_bench.ps1` the bench experiment;
+  docs/HYPERV_ENLIGHTENMENTS.md research, design and bench steps
 - `src/core/mem_pages.c` - `-mem-pages` (large pages for guest RAM;
   the allocation itself is in each platform file); `tests/test_mem_pages.sh`
   (+ `.c`), `tests/test_mem_pages_linux.sh`; `tools/memlat/` - the memory
   latency benchmark (`make memlat`) that shows whether translation costs
-- `src/net/net_nohost.c` - `-net user,nohost`; `tests/test_nohost.sh` (+ `.c`)
+- `src/net/net_nohost.c` - `-net user,nohost`, `restrict=`; `tests/test_nohost.sh` (+ `.c`)
+- `src/net/net_ip6.c` - IPv6 in the NAT (docs/USAGE.md "IPv6");
+  `tests/test_net_ip6.sh` (+ `.c`), `tests/test_net_ip6_linux.sh` (KVM);
+  `tests/stub_host_net6.h` - the IPv6 host sockets for test stubs
+- `src/net/net_pcap.c`, `src/net/net_dns.c` - packet capture (`capture=`,
+  control `capture`) and the NAT's own DNS (`restrict=isolated`);
+  `tests/test_net_capture.sh` (+ `.c`), `tests/pcap_check.py` (reads a
+  capture), `tests/test_net_restrict_linux.sh` (KVM), fuzz target `dns`
+- `src/net/net_dnsctl.c` (options, answer order, `redirect=`, `dns
+  reload`), `src/net/net_dnshosts.c` (the hosts file: parser, hash
+  table), `src/net/net_dnslog.c` (`dns-log`: lines, rate, writer thread,
+  `dns log`) - DNS control (0.4); `tests/test_net_dns.sh` (+ `.c`),
+  `tests/test_net_dns_linux.sh` (KVM), fuzz targets `dns`, `dnshosts`
+- `src/net/net_inet.c` (switch, members, hellos, `stat`),
+  `src/net/net_inet_proto.c` (names, member files, datagrams, the MAC
+  table), `src/net/net_seal.c` (ChaCha20-Poly1305) - internal networks
+  (0.4); the platform part `host_inet` in `host_posix.c`/`host_win.c`;
+  `tests/test_net_inet.sh` (+ `.c`, `test_net_inet_win.c` under Wine,
+  `inet_aead_vectors.py`),
+  `tests/test_net_inet_linux.sh` (KVM), fuzz target `inet`
 - `src/ctl/vmlib.c` (+ `.h`) - `vslop list|show|start|stop|open|snapshot
   NAME` on the manager's library (manager_core.h's parsers and
   `mgr_run_args()`); the OS side in `src/vmlib_win.h` (also the
@@ -391,8 +427,13 @@ How the build and tests compile these: docs/CODING.md 1.3a.
   `make test`; `tests/whp_smoke.py` the WHP runner's boot check
 - `src/manager_usb.h` (the `usbipd state` parser, `mgr_usb_resolve()`:
   a usb-device line's bus ID), `src/usbipd_win.h` (runs usbipd.exe:
-  search, no shell, timeout, size), `src/manager_usb_win.h` (Settings >
+  search, no shell, timeout, size; bind as administrator, winget install,
+  the releases page), `src/manager_usb_win.h` (Settings >
   USB devices) - host USB devices chosen in the manager;
+  `src/vmwin_usb_win.h` (the VM window's Devices > USB devices: attach/
+  detach of shared devices by bus ID plus the manual steps, option B - no
+  helper; the sandboxed VM process never runs usbipd), tested by
+  `tests/test_vmwin.sh`;
   `tests/test_usbipd_stub.c` (a stand-in usbipd.exe), fuzz target
   `usbipd`
 - `src/dev/usb_pass.c`, `src/net/usbip.c` - host USB devices over USB/IP
@@ -423,6 +464,9 @@ How the build and tests compile these: docs/CODING.md 1.3a.
   (+ `.c`), `tests/fuzz/fuzz_virtio_input.c`,
   `tests/test_virtio_input_linux.sh` (+ `tests/vin_evtest.c`, a static
   evtest for the guest's initramfs)
+- `src/dev/dev_virtio_rng.c` - virtio-rng (`-rng`, on by default; entropy
+  from `host_random()`, 64 KB per doorbell, 1 MB/s); `tests/test_virtio_rng.sh`
+  (+ `.c`), `tests/fuzz/fuzz_virtio_rng.c`, `tests/test_virtio_rng_linux.sh`
 - `src/dev/dev_virtio_blk.c` - virtio-blk (`-hd-bus virtio`); `tests/test_virtio_blk.sh`
   (+ `.c`), `tests/fuzz/fuzz_virtio_blk.c`, `tests/test_virtio_blk_linux.sh`
   (KVM: Alpine, OVMF, full drive, VDI, AHCI comparison)
@@ -447,6 +491,14 @@ How the build and tests compile these: docs/CODING.md 1.3a.
   channels) - vslop-manager's update check; `tests/test_update.sh`
   (+ `.c`), `tests/fuzz/fuzz_update.c`; the Windows side in
   test_manager.sh's `--selftest`
+- `tests/test_compat.sh` - the format freeze (0.4): loads what vslop 0.2
+  and 0.3 wrote, kept in `tests/compat/0.2/` and `tests/compat/0.3/`;
+  `tests/compat/make_fixtures.sh` writes a release's fixtures with that
+  release built from its tag (once per release), `compat_cfg.c` (vm.cfg
+  written and read through any release's code), `compat_run.py` (drives a
+  vslop through its control port), `diskmark.S` (a boot sector that reads
+  and writes the disk's first bytes); docs/CONTROL_API.md the control port
+  as a stable API
 - `src/version.h` - the version number (docs/RELEASING.md, CHANGELOG.md);
   `tools/check_hardening.py` + `tests/test_hardening.sh` - the build
   hardening check; docs/REVIEW_POLICY.md + `.github/CODEOWNERS` - review

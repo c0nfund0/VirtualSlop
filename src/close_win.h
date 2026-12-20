@@ -53,12 +53,15 @@ typedef struct {
     void (*power_button)(void);   /* press the guest's ACPI power button */
     void (*hiding)(HWND);         /* the window is about to hide: let go of the mouse */
     int (*can_view)(void);        /* 1: a viewer can show the screen without the icon (-attach) */
+    int (*can_save)(void);        /* 1: Save state is offered (NULL: never) */
+    void (*savestate)(HWND);      /* save the state and switch off (says why not, if it cannot) */
 } CloseOps;
 
 #define CW_TRAY_MSG   (WM_APP + 40)
 #define CW_BACKGROUND 101          /* the dialog's buttons */
 #define CW_SHUTDOWN   102
 #define CW_POWEROFF   103
+#define CW_SAVESTATE  104
 enum { CW_CMD_SHOW = 1, CW_CMD_SHUTDOWN, CW_CMD_POWEROFF };   /* the icon's menu */
 
 static int closewin_msgbox_real(HWND h, const wchar_t *text, UINT flags) { return MessageBoxW(h, text, L"vslop", flags); }
@@ -180,6 +183,7 @@ static void closewin_do(HWND h, int action)
     switch (action) {
     case CLOSE_BACKGROUND: closewin_hide(h); break;
     case CLOSE_SHUTDOWN: closewin_shutdown(h); break;
+    case CLOSE_SAVESTATE: if (cw.ops && cw.ops->savestate) cw.ops->savestate(h); break;
     case CLOSE_POWEROFF:
         if (cw.tray) { closewin_tray(h, NIM_DELETE); cw.tray = 0; }
         DestroyWindow(h);   /* WM_DESTROY: vslop ends, as a close always did */
@@ -327,8 +331,9 @@ static int closewin_ask(HWND h)
     closewin_tdi_fn tdi = cc ? (closewin_tdi_fn)(void (*)(void))GetProcAddress(cc, "TaskDialogIndirect") : NULL;
     HRESULT r = E_FAIL;
     int pressed = 0;
+    int save = cw.ops && cw.ops->can_save && cw.ops->savestate && cw.ops->can_save();
     if (tdi) {
-        TASKDIALOG_BUTTON b[3] = {
+        TASKDIALOG_BUTTON b[4] = {
             { CW_BACKGROUND, L"Keep running in the background\n"
                              L"The window closes and the VM keeps running. Click vslop's icon in the notification "
                              L"area (or vslop-manager's Open screen) to show it again." },
@@ -337,6 +342,8 @@ static int closewin_ask(HWND h)
                              L"switches off. The window stays open meanwhile." },
             { CW_POWEROFF,   L"Turn off now\n"
                              L"Like pulling the plug: anything the guest has not saved is lost." },
+            { CW_SAVESTATE,  L"Save the state and turn off\n"
+                             L"The running state is kept with the disks; the next start continues from it." },
         };
         TASKDIALOGCONFIG c;
         memset(&c, 0, sizeof c);
@@ -347,7 +354,7 @@ static int closewin_ask(HWND h)
         c.pszWindowTitle = L"vslop";
         c.pszMainInstruction = head;
         c.pszContent = content;
-        c.cButtons = 3;
+        c.cButtons = save ? 4 : 3;
         c.pButtons = b;
         c.nDefaultButton = CW_BACKGROUND;
         c.pszFooter = foot;
@@ -357,14 +364,15 @@ static int closewin_ask(HWND h)
     if (!cw.no_taskdialog && (!tdi || FAILED(r))) closewin_td_note(cc, tdi != NULL, r);
     if (cc) FreeLibrary(cc);
     if (!tdi || FAILED(r)) {   /* vslop's own dialog */
-        static const CloseChoice ch[3] = {
+        static const CloseChoice ch[4] = {
             { CW_BACKGROUND, L"&Keep running in background",
               L"The window closes and the VM keeps running. Click vslop's icon in the notification area to show it again." },
             { CW_SHUTDOWN, L"&Shut down guest",
               L"Presses the VM's power button: the guest shuts itself down and vslop exits when it switches off." },
             { CW_POWEROFF, L"&Turn off now", L"Like pulling the plug: anything the guest has not saved is lost." },
+            { CW_SAVESTATE, L"Sa&ve state, turn off", L"The running state is kept with the disks; the next start continues from it." },
         };
-        pressed = closewin_choose(h, head, content, ch, 3, CW_BACKGROUND, foot);
+        pressed = closewin_choose(h, head, content, ch, save ? 4 : 3, CW_BACKGROUND, foot);
         if (pressed < 0) {   /* not even that: a message box, its buttons explained in the text */
             wchar_t t[700];
             _snwprintf(t, 699, L"%ls\n\nYes: keep running in the background (vslop's icon in the notification area "
@@ -377,7 +385,7 @@ static int closewin_ask(HWND h)
         }
     }
     return pressed == CW_BACKGROUND ? CLOSE_BACKGROUND : pressed == CW_SHUTDOWN ? CLOSE_SHUTDOWN :
-           pressed == CW_POWEROFF ? CLOSE_POWEROFF : CLOSE_CANCEL;
+           pressed == CW_POWEROFF ? CLOSE_POWEROFF : pressed == CW_SAVESTATE && save ? CLOSE_SAVESTATE : CLOSE_CANCEL;
 }
 
 /* The icon's "Turn off now...": 1 if confirmed */

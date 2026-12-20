@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * vmlib.h - "vslop list|show|start|stop|open|snapshot ...": vslop-manager's
+ * vmlib.h - "vslop list|show|start|stop|open|snapshot|set|clone ...": vslop-manager's
  * VM library from the command line, as VBoxManage does it for VirtualBox
  * (docs/USAGE.md "vslop commands").
  *
@@ -38,6 +38,7 @@
 #ifndef VSLOP_CTL_VMLIB_H
 #define VSLOP_CTL_VMLIB_H
 #include <stddef.h>
+#include "disk/disk_copy.h"
 
 struct MgrUsbHost;   /* src/manager_usb.h */
 typedef struct VmlibHost {
@@ -85,24 +86,56 @@ typedef struct VmlibHost {
     int (*snapshot)(int argc, char **argv);
     void (*sleep_ms)(int ms);
     /* the host's USB devices a USB/IP server on 127.0.0.1:port shares,
-     * for vm.cfg's usb-device lines (manager_usb.h): Windows "usbipd
-     * state", Linux the server's device list. Count, or -1 and why. NULL:
-     * usb-device lines are left out */
+     * for vm.cfg's usb-device lines (manager_usb.h) and "vslop usb":
+     * Windows "usbipd state", Linux the server's device list. Count, or -1
+     * and why, or -2: usbipd-win is not installed. NULL: usb-device lines
+     * are left out */
     int (*usb_list)(int port, struct MgrUsbHost *out, int max, char *err, size_t errn);
+    /* vslop set: vslop's own check of the options argv[1..argc)
+     * (opts_check_words(), core/options.h): 1 = taken, else 0 and why.
+     * NULL: only the manager's checks */
+    int (*check_opt)(int argc, char **argv, char *why, size_t whyn);
+    /* vslop set: vm.cfg replaced by these n bytes through host_save_file()
+     * (core/base.h: a new file, renamed over it). 1 = ok. NULL: set is
+     * refused */
+    int (*save_file)(const char *path, const void *p, size_t n);
+    /* vslop clone: the plan's files (dcopy_clone(), disk/disk_copy.h);
+     * random bytes for the new SMBIOS UUID. NULL: clone is refused */
+    int (*clone)(const DcPlan *p, char *err, size_t errn);
+    int (*random)(void *p, size_t n);
+    /* vslop clone --linked: dcopy_linked_image() (disk/disk_copy.h). NULL:
+     * --linked is refused */
+    int (*linked_image)(const char *src_dir, const char *snap, const char *disk, char *out, size_t n, char *err, size_t errn);
+    /* No usb_share hook (option B, 2026-12-20): vslop never binds (shares) a
+     * device itself - that needs administrator rights and is done from
+     * vslop-manager, which is not sandboxed, or by hand (usbipd bind). */
 } VmlibHost;
 
-/* ms the answer to cmd may take: a snapshot writes or reads the guest's
- * RAM (gigabytes) and switches its disks */
-#define VMLIB_CTL_WAIT_MS(cmd) (strncmp((cmd), "snapshot ", 9) ? 5000 : 900000)
+/* ms the answer to cmd may take: a snapshot or save state writes or reads
+ * the guest's RAM (gigabytes) and switches its disks; a USB import waits
+ * for the USB/IP server (the manager's Attach now waits as long) */
+#define VMLIB_CTL_WAIT_MS(cmd) (!strncmp((cmd), "snapshot ", 9) || !strcmp((cmd), "savestate") ? 900000 : !strncmp((cmd), "usb ", 4) ? 15000 : 5000)
 
 /* 1 = word is one of the commands (list, show, start, stop, open,
- * snapshot, help) */
+ * snapshot, set, clone, usb, help) */
 int vmlib_is_command(const char *word);
 /* args[0..n) as one Windows command line (each quoted so that
  * CommandLineToArgvW gives it back: the manager's mgr_cmdline()). 1 = ok */
 int vmlib_cmdline(const char *const *args, int n, char *out, size_t outn);
+/* The library VM whose disk snapshots froze disk (a path as given to
+ * -hda or -drive): frozen_in(VM folder, disk's full path) is asked for each
+ * VM of the library (disk_snap.h dsnap_frozen_in()). 1 = found, its name
+ * (vm.cfg's, else the folder's; untrusted text) in vm; 0 = none, or no
+ * library to look in. */
+int vmlib_disk_owner(const VmlibHost *h, const char *disk, int (*frozen_in)(const char *folder, const char *path),
+                     char *vm, size_t vmn);
 /* argv[1] is a word that does not start with '-': the command. Exit
  * status (an unknown word: 1 and a hint). */
 int vmlib_main(int argc, char **argv, const VmlibHost *h);
+
+/* A running VM without a control pipe (started by an older vslop): what
+ * vslop snapshot NAME take|restore says, as the manager's Snapshots window
+ * does (SN_OLD_VSLOP in src/manager_snap_win.h). %s: take or restore. */
+#define VMLIB_OLD_VSLOP "This VM was started by an older vslop: power it off and start it again from the manager to %s live snapshots"
 
 #endif /* VSLOP_CTL_VMLIB_H */

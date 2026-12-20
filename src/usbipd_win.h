@@ -1,15 +1,26 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * usbipd_win.h - running usbipd-win's "usbipd state" (Windows only), for
- * vslop-manager (the USB page, the bus IDs at a VM's start) and for
- * "vslop start NAME" (src/vmlib_win.h). The output is read by
- * manager_usb.h.
+ * usbipd_win.h - usbipd-win's command line, run by vslop-manager (the USB
+ * page, the bus IDs at a VM's start) and "vslop start|usb NAME"
+ * (src/vmlib_win.h; listing only - option B: vslop never binds).
+ * Windows only; one copy of each step:
+ *   - usbipd_state(): "usbipd state", read by manager_usb.h;
+ *   - usbipd_bind_admin(): "usbipd bind --busid ID" as administrator
+ *     (ShellExecuteEx "runas": Windows asks), the one step usbipd-win needs
+ *     those rights for; the caller asks the user first;
+ *   - usbipd_install(): "winget install --exact --id dorssel.usbipd-win" in
+ *     a console window of its own (the user sees winget's questions and
+ *     its own elevation prompt); vslop itself never downloads or runs an
+ *     installer; without winget the caller opens the releases page
+ *     (usbipd_open_url()).
  *
  * Which program runs: usbipd.exe from %ProgramFiles%\usbipd-win\ (where its
  * installer and winget put it), else from the absolute folders on PATH in
  * order - never the current folder, never a relative PATH entry, no shell
- * (CreateProcessW with the full path as the program). usbipd_exe_override
- * replaces the search (vslop-manager's --selftest: a stand-in).
+ * (CreateProcessW with the full path as the program). winget.exe: the
+ * absolute PATH folders, then %LOCALAPPDATA%\Microsoft\WindowsApps (its App
+ * Installer alias). usbipd_exe_override / usbipd_winget_override replace
+ * the search (vslop-manager's --selftest, tests/test_vmwin_win.c: stand-ins).
  *
  * Bounds: the child inherits only its stdout pipe (a handle list; without
  * one it is not started), gets no window, must finish within
@@ -19,12 +30,16 @@
 #ifndef VSLOP_USBIPD_WIN_H
 #define VSLOP_USBIPD_WIN_H
 #include <windows.h>
+#include <shellapi.h>   /* ShellExecuteEx: bind as administrator, the releases page */
 #include "manager_usb.h"
 
 #define USBIPD_TIMEOUT_MS 10000u
-#define USBIPD_WINGET "winget install usbipd"
+#define USBIPD_BIND_WAIT_MS 120000u   /* the elevation prompt waits for the user */
+#define USBIPD_WINGET MGR_USBIPD_WINGET
 
 static const wchar_t *usbipd_exe_override;   /* --selftest */
+static const wchar_t *usbipd_winget_override;   /* tests: a stand-in winget.exe */
+static int usbipd_url_test, usbipd_url_count;   /* tests: count the releases page instead of opening a browser */
 static DWORD usbipd_timeout_ms = USBIPD_TIMEOUT_MS;   /* --selftest: shorter */
 
 /* a, b and c one after the other into out[n]; 1 = it fits */
@@ -35,22 +50,17 @@ static int usbipd_cat(wchar_t *out, size_t n, const wchar_t *a, const wchar_t *b
     memcpy(out, a, la * sizeof *a); memcpy(out + la, b, lb * sizeof *b); memcpy(out + la + lb, c, (lc + 1) * sizeof *c);
     return 1;
 }
-/* the full path of usbipd.exe into out (MAX_PATH-ish n); 1 = found */
-static int usbipd_find(wchar_t *out, size_t n)
+/* 1 = out names an existing file (not a folder) */
+static int usbipd_is_file(const wchar_t *p)
 {
-    if (usbipd_exe_override) {
-        if (wcslen(usbipd_exe_override) >= n) return 0;
-        wcscpy(out, usbipd_exe_override);
-        return GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES;
-    }
+    DWORD a = GetFileAttributesW(p);
+    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+/* name ("\\usbipd.exe") in the absolute folders of PATH, in order: 1 = found */
+static int usbipd_on_path(const wchar_t *name, wchar_t *out, size_t n)
+{
     static wchar_t path[32767];
-    wchar_t pf[MAX_PATH];
-    DWORD l = GetEnvironmentVariableW(L"ProgramFiles", pf, MAX_PATH);
-    if (l && l < MAX_PATH && usbipd_cat(out, n, pf, L"\\usbipd-win\\usbipd.exe", L"")) {
-        DWORD a = GetFileAttributesW(out);
-        if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) return 1;
-    }
-    l = GetEnvironmentVariableW(L"PATH", path, 32767);
+    DWORD l = GetEnvironmentVariableW(L"PATH", path, 32767);
     if (!l || l >= 32767) return 0;
     for (wchar_t *p = path; *p; ) {
         wchar_t *e = wcschr(p, L';');
@@ -60,14 +70,39 @@ static int usbipd_find(wchar_t *out, size_t n)
         if (p[0] == L'"' && k > 1 && p[k - 1] == L'"') { p[k - 1] = 0; p++; k -= 2; }
         /* absolute only: "C:\..." or "\\server\..."; "." and "bin" would be relative to the current folder */
         int abs = (k >= 3 && iswalpha(p[0]) && p[1] == L':' && (p[2] == L'\\' || p[2] == L'/')) || (k >= 3 && p[0] == L'\\' && p[1] == L'\\');
-        if (abs && usbipd_cat(out, n, p, L"\\usbipd.exe", L"")) {
-            DWORD a = GetFileAttributesW(out);
-            if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) return 1;
-        }
+        if (abs && usbipd_cat(out, n, p, name, L"") && usbipd_is_file(out)) return 1;
         if (!e) break;
         p = e + 1;
     }
     return 0;
+}
+/* the full path of usbipd.exe into out (MAX_PATH-ish n); 1 = found */
+static int usbipd_find(wchar_t *out, size_t n)
+{
+    if (usbipd_exe_override) {
+        if (wcslen(usbipd_exe_override) >= n) return 0;
+        wcscpy(out, usbipd_exe_override);
+        return GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES;
+    }
+    wchar_t pf[MAX_PATH];
+    DWORD l = GetEnvironmentVariableW(L"ProgramFiles", pf, MAX_PATH);
+    if (l && l < MAX_PATH && usbipd_cat(out, n, pf, L"\\usbipd-win\\usbipd.exe", L"") && usbipd_is_file(out)) return 1;
+    return usbipd_on_path(L"\\usbipd.exe", out, n);
+}
+/* the full path of winget.exe; 1 = found */
+static int usbipd_winget_find(wchar_t *out, size_t n)
+{
+    if (usbipd_winget_override) {
+        if (wcslen(usbipd_winget_override) >= n) return 0;
+        wcscpy(out, usbipd_winget_override);
+        return usbipd_is_file(out);
+    }
+    if (usbipd_on_path(L"\\winget.exe", out, n)) return 1;
+    wchar_t la[MAX_PATH];
+    DWORD l = GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH);
+    /* the App Installer's alias: a reparse point, not a folder */
+    return l && l < MAX_PATH && la[0] && la[1] == L':' && usbipd_cat(out, n, la, L"\\Microsoft\\WindowsApps\\winget.exe", L"") &&
+           usbipd_is_file(out);
 }
 
 /* "usbipd state" into h[max]: the count, or -1 with why in err (*missing
@@ -78,7 +113,7 @@ static int usbipd_state(MgrUsbHost *h, int max, int *missing, char *err, size_t 
     *missing = 0;
     if (!usbipd_find(exe, sizeof exe / sizeof exe[0])) {
         *missing = 1;
-        snprintf(err, errn, "usbipd-win is not installed (" USBIPD_WINGET ")");
+        snprintf(err, errn, "usbipd-win is not installed (" MGR_USBIPD_HOWTO ")");
         return -1;
     }
     if (!usbipd_cat(cmd, sizeof cmd / sizeof cmd[0], L"\"", exe, L"\" state")) { snprintf(err, errn, "the path of usbipd.exe is too long"); return -1; }
@@ -151,10 +186,82 @@ static int usbipd_state(MgrUsbHost *h, int max, int *missing, char *err, size_t 
     if (fail == 1) snprintf(err, errn, "out of memory");
     else if (fail == 2) snprintf(err, errn, "usbipd did not answer within %lu s", (unsigned long)(usbipd_timeout_ms + 999) / 1000);
     else if (fail == 3) snprintf(err, errn, "usbipd's answer is longer than %u KB", MGR_USBIPD_MAX >> 10);
-    else if (code) snprintf(err, errn, "\"usbipd state\" failed (exit code %lu): usbipd-win 2.2.0 or later is needed (winget upgrade usbipd)", code);
+    else if (code) snprintf(err, errn, "\"usbipd state\" failed (exit code %lu): usbipd-win 2.2.0 or later is needed (winget upgrade --exact --id " MGR_USBIPD_WINGET_ID ")", code);
     else r = mgr_usbipd_state_parse(buf, n, h, max, err, errn);
     free(buf);
     return r;
+}
+
+/* "usbipd bind --busid ID" as administrator (ShellExecuteEx "runas":
+ * Windows asks; parent: the window it belongs to, or NULL). The caller has
+ * asked the user already. 1 = it ran and ended with 0; 0 = failed (err);
+ * -1 = the user said no to Windows' prompt. */
+static int usbipd_bind_admin(HWND parent, const char *busid, char *err, size_t errn)
+{
+    wchar_t exe[MAX_PATH + 64], par[64];
+    if (!mgr_usb_busid_ok(busid)) { snprintf(err, errn, "not a USB bus ID"); return 0; }
+    if (!usbipd_find(exe, sizeof exe / sizeof exe[0])) { snprintf(err, errn, "usbipd-win is not installed (" MGR_USBIPD_HOWTO ")"); return 0; }
+    _snwprintf(par, 63, L"bind --busid %hs", busid);   /* checked: letters, digits, - . : */
+    par[63] = 0;
+    SHELLEXECUTEINFOW se;
+    memset(&se, 0, sizeof se);
+    se.cbSize = sizeof se;
+    se.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+    se.hwnd = parent;
+    se.lpVerb = L"runas";
+    se.lpFile = exe;
+    se.lpParameters = par;
+    se.nShow = SW_HIDE;
+    if (!ShellExecuteExW(&se)) {
+        DWORD e = GetLastError();
+        if (e == ERROR_CANCELLED) { snprintf(err, errn, "sharing %s was cancelled", busid); return -1; }
+        snprintf(err, errn, "could not run usbipd as administrator (error %lu)", e);
+        return 0;
+    }
+    DWORD code = 1;
+    if (se.hProcess) {
+        if (WaitForSingleObject(se.hProcess, USBIPD_BIND_WAIT_MS) == WAIT_OBJECT_0) GetExitCodeProcess(se.hProcess, &code);
+        CloseHandle(se.hProcess);
+    }
+    if (code) { snprintf(err, errn, "usbipd bind --busid %s did not succeed (exit code %lu)", busid, code); return 0; }
+    return 1;
+}
+
+/* "winget install --exact --id dorssel.usbipd-win" in a console window of
+ * its own, not waited for. 1 = started; 0 = no winget (*no_winget) or it
+ * could not start (err). */
+static int usbipd_install(int *no_winget, char *err, size_t errn)
+{
+    wchar_t exe[MAX_PATH + 64], cmd[MAX_PATH + 160];
+    *no_winget = 0;
+    if (!usbipd_winget_find(exe, sizeof exe / sizeof exe[0])) {
+        *no_winget = 1;
+        snprintf(err, errn, "winget (the Windows Package Manager) is not on this computer");
+        return 0;
+    }
+    if (!usbipd_cat(cmd, sizeof cmd / sizeof cmd[0], L"\"", exe, L"\" install --exact --id " MGR_USBIPD_WINGET_ID)) {
+        snprintf(err, errn, "the path of winget.exe is too long");
+        return 0;
+    }
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    memset(&pi, 0, sizeof pi);
+    if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, CREATE_NEW_CONSOLE, NULL, NULL, &si, &pi)) {
+        snprintf(err, errn, "cannot start winget (error %lu)", GetLastError());
+        return 0;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return 1;
+}
+
+/* usbipd-win's releases page in the browser: 1 = opened */
+static int usbipd_open_url(HWND parent)
+{
+    if (usbipd_url_test) { usbipd_url_count++; return 1; }
+    return (INT_PTR)ShellExecuteW(parent, L"open", L"" MGR_USBIPD_URL, NULL, NULL, SW_SHOWNORMAL) > 32;
 }
 
 /* the usb-device entries of vm found in usbipd's list (u->at); why the

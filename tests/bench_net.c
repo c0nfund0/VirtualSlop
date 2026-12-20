@@ -159,6 +159,7 @@ intptr_t host_tcp_connect(uint32_t ip, uint16_t port)
     return s;
 }
 intptr_t host_udp_open(void) { return sock_nb(socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)); }
+#include "stub_host_net6.h"   /* IPv6 sockets: none */
 int host_sock_send(intptr_t s, const void *p, int n)
 {
     bn_sends++;

@@ -9,6 +9,7 @@
 set -e
 cd "$(dirname "$0")/.."
 sel() { python3 tools/test_changed.py --dry-run --list --files "$@"; }
+selo() { python3 tools/test_changed.py --dry-run --list "$@"; }   # selo --old PATH=FILE ... --files FILES
 fail() { echo "FAIL: test-changed selection: $*"; exit 1; }
 has() { echo "$1" | grep -qxF -- "$2" || fail "$3 did not select '$2'; got: $(echo "$1" | tr '\n' ' ')"; }
 hasnt() { if echo "$1" | grep -qxF -- "$2"; then fail "$3 selected '$2'"; fi; }
@@ -45,7 +46,27 @@ has "$S" ./tests/test_bootdemo.sh "control_stub.h (smoke)"; check
 # (fuzz_pflash.c is also built by the Rust pilot's test, which runs its inputs on the Rust chip)
 [ "$(sel tests/fuzz/fuzz_pflash.c)" = "./tests/test_fuzz_repro.sh pflash
 ./tests/test_rust_pflash.sh" ] || fail "fuzz_pflash.c"
-[ "$(sel tests/test_fuzz_repro.sh)" = "./tests/test_fuzz_repro.sh" ] || fail "the fuzz script itself: every target"; check
+# (the fuzz scripts against a given base: --old; the same file = no new target)
+[ "$(selo --old tests/test_fuzz_repro.sh=tests/test_fuzz_repro.sh --files tests/test_fuzz_repro.sh)" = "./tests/test_fuzz_repro.sh" ] ||
+    fail "the fuzz script itself: every target"; check
+# a new fuzz target (here: as if hda had just been added): its harness, its
+# seeds, its name in ALL and its case line or alternative in both scripts
+# run that target only; a change to their shared parts runs every target
+O=$(mktemp -d); trap 'rm -rf "$O"' EXIT
+sed -e 's/ hda / /' -e 's/|hda|/|/' tests/test_fuzz_repro.sh >"$O/repro.sh"
+sed -e 's/ hda / /' -e '/^    hda) /d' tests/fuzz/build.sh >"$O/build.sh"
+! cmp -s "$O/repro.sh" tests/test_fuzz_repro.sh && ! cmp -s "$O/build.sh" tests/fuzz/build.sh || fail "could not take hda out of the scripts"
+NEWT="--old tests/test_fuzz_repro.sh=$O/repro.sh --old tests/fuzz/build.sh=$O/build.sh"
+# shellcheck disable=SC2086
+[ "$(selo $NEWT --files tests/test_fuzz_repro.sh tests/fuzz/fuzz_hda.c tests/fuzz/corpus/hda/new-seed)" = "./tests/test_fuzz_repro.sh hda" ] ||
+    fail "a new fuzz target ran more than itself: $(selo $NEWT --files tests/test_fuzz_repro.sh tests/fuzz/fuzz_hda.c)"
+[ "$(sel tests/fuzz/corpus/hda/new-seed tests/fuzz/corpus/hda/other)" = "./tests/test_fuzz_repro.sh hda" ] || fail "seeds of one target"
+sed 's/^CF="-std=gnu11 -O1/CF="-std=gnu11 -O2/' "$O/repro.sh" >"$O/repro2.sh"
+[ "$(selo --old tests/test_fuzz_repro.sh="$O/repro2.sh" --files tests/test_fuzz_repro.sh)" = "./tests/test_fuzz_repro.sh" ] ||
+    fail "a new target with a shared change did not run every target"
+sed 's/^ALL="legacy /ALL="legacy gone /' tests/test_fuzz_repro.sh >"$O/repro3.sh"
+[ "$(selo --old tests/test_fuzz_repro.sh="$O/repro3.sh" --files tests/test_fuzz_repro.sh)" = "./tests/test_fuzz_repro.sh" ] ||
+    fail "a removed target did not run every target"; check
 # a src file no test names: the smoke set
 S=$(sel src/core/not_yet_tested.c)
 for t in ./tests/test_bootdemo.sh ./tests/test_linux_boot.sh ./tests/test_control.sh; do has "$S" "$t" "an unnamed src file"; done; check
@@ -86,8 +107,17 @@ for f in src/core/machine.c .github/workflows/linux-tests.yml tools/test_shard.p
     has "$(echo "$P" | pj fuzz)" usbip "ci-plan $f fuzz"; done; check
 [ "$(plan .github/workflows/fuzz.yml | pj mode)" = selected ] && has "$(plan .github/workflows/fuzz.yml | pj fuzz)" vnc "ci-plan fuzz.yml" ||
     fail "ci-plan fuzz.yml: every fuzz target, no tests"; check
+# build.sh that only gained a target: that libFuzzer target; a shared change: all
+# shellcheck disable=SC2086
+P=$(python3 tools/test_changed.py --ci-plan $NEWT --files tests/fuzz/build.sh tests/test_fuzz_repro.sh tests/fuzz/fuzz_hda.c)
+[ "$(echo "$P" | pj fuzz)" = hda ] && [ "$(echo "$P" | pj tests)" = "./tests/test_fuzz_repro.sh hda" ] || fail "ci-plan of a new target: $P"
+sed 's/^CF="-g -O1/CF="-g -O2/' "$O/build.sh" >"$O/build2.sh"
+has "$(python3 tools/test_changed.py --ci-plan --old tests/fuzz/build.sh="$O/build2.sh" --files tests/fuzz/build.sh | pj fuzz)" vnc \
+    "ci-plan build.sh shared change"
+has "$(python3 tools/test_changed.py --ci-plan --old tests/fuzz/build.sh=tests/fuzz/build.sh --files tests/fuzz/build.sh | pj fuzz)" vnc \
+    "ci-plan build.sh unchanged base"; check
 # test_shard.py on a list: how many shares, each command in exactly one
-L=$(mktemp); trap 'rm -f "$L"' EXIT
+L=$(mktemp); trap 'rm -rf "$L" "$O"' EXIT
 : >"$L"; [ "$(python3 tools/test_shard.py --shares-needed 4 --tests "$L")" = 0 ] || fail "shares for no tests"
 printf '# a comment\n./tests/test_ahci.sh\n\n./tests/test_net.sh\n' >"$L"
 [ "$(python3 tools/test_shard.py --shares-needed 4 --tests "$L")" = 1 ] || fail "shares for two tests"

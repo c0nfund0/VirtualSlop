@@ -117,8 +117,10 @@ The menu bar:
   close dialog).
 - **Input**: Send Ctrl+Alt+Del, Type the clipboard's text, the typing
   layout (US or Finnish/Swedish, as `-kbd`), Release the mouse.
-- **Devices**: Send files to the guest..., Open received files (both need
-  `-agent`, the guest agent).
+- **Devices**: USB devices (this computer's USB devices: tick = in this
+  VM, click to attach or detach; "USB devices from the host" below), Send
+  files to the guest..., Open received files (both need `-agent`, the
+  guest agent).
 - **View**: Full screen, Fit the window to the guest screen, Save a
   screenshot, Start recording / Stop recording ("Screenshots and
   recording").
@@ -202,9 +204,9 @@ disks, TPM state and `console.log`. **Settings** has a page per category:
 | Page | What it sets |
 |---|---|
 | General | type (Windows 11, Linux, ...), a one-line description (`note =`), what the window's X does, on a crash, run without a window, always show the VM window's menu bar, `VSLOP_DEBUG` traces, extra command-line options |
-| System | memory, CPUs, firmware (built-in BIOS or UEFI with OVMF.fd), boot order, keyboard layout, SMBIOS UUID (**Generate**; keep it for the VM's life), nested virtualization, large RAM pages, hardware clock in local time (`rtc = local`: tick it for Windows guests) |
+| System | memory, CPUs, firmware (built-in BIOS or UEFI with OVMF.fd), boot order, keyboard layout, SMBIOS UUID (**Generate**; keep it for the VM's life), nested virtualization, large RAM pages, hardware clock in local time (`rtc = local`: tick it for Windows guests), Hyper-V enlightenments (`hyperv = on`; a feature list already in vm.cfg is kept while ticked) |
 | Display | virtio-gpu or the standard VGA only, USB tablet and keyboard, virtio keyboard and tablet |
-| Storage | a list of the boot disk, the CD and up to 8 more disks and CDs (`disk =` lines, vslop's `-drive`): **Add disk...** (an existing `.img`/`.vdi`), **Create disk...** (a new sparse image in the VM's folder, through `vslop -create`), **Add CD/DVD...**, **Change...**, **Remove** (takes it out of the VM, never deletes the file); per disk the controller (IDE, SATA/AHCI, virtio-blk) and read-only; the boot disk's controller; the guest tools disc |
+| Storage | a list of the boot disk, the CD and up to 8 more disks and CDs (`disk =` lines, vslop's `-drive`): **Add disk...** (an existing `.img`/`.vdi`), **Create disk...** (a new sparse image in the VM's folder, through `vslop -create`), **Add CD/DVD...**, **Change...**, **Size...** (makes the selected disk larger at once, through `vslop -resize`; powered off, not under a snapshot), **Remove** (takes it out of the VM, never deletes the file); per disk the controller (IDE, SATA/AHCI, virtio-blk) and read-only; the boot disk's controller; the guest tools disc |
 | Network | up to 4 cards (`net =` lines): model (virtio-net or Intel e1000e, at most one e1000e), whether the guest may reach this computer, internet only (no LAN). Each card has its own NAT (10.0.2.15, 10.0.3.15, ...) |
 | Shared folders | a list of folders: the folder (with a folder picker), its name in the guest, read-only, and for Linux guests the owner (uid, gid) |
 | Sound | the HD Audio card |
@@ -223,6 +225,17 @@ and **Shut down** go through that pipe, which only you, SYSTEM and
 administrators can open, with no token; the TCP control port in Settings
 is only for your own scripts. vslop is started with only its console.log
 and NUL handles passed on, none of the manager's other handles.
+
+**Right-click a VM** (0.4) for a menu: Start, Settings..., Snapshots...,
+**Save state and power off** (a running VM: `vslop stop DIR --save`; the
+list then shows it as `saved` and Start resumes it), **Clone...** (a
+powered-off VM: `vslop clone`, with the new name, a progress bar and
+Cancel, which deletes what was copied), Delete.... The VM's own window has
+**Machine > Save state and power off** too, and its close dialog offers
+**Save the state and turn off** for a VM started from its folder with a
+disk it writes (see "Save state" under "Disk snapshots"). Settings of a
+saved VM can be changed only after a question: a changed setting can keep
+the saved state from loading.
 
 **Import** offers two things: a VirtualBox VM, or a vslop command line.
 
@@ -340,6 +353,14 @@ command; options for a VM still start with a dash.
     vslop open debian                the screen of a VM running without a window
     vslop snapshot debian list       disk snapshots (see "Disk snapshots"):
     vslop snapshot debian take before-update -note "kernel 6.8"
+    vslop set debian m=8192 smp=4 rtc=local   change vm.cfg (VM powered off)
+    vslop set debian net=user net=user,model=e1000e   two network cards
+    vslop set debian --list          every key with its value now
+    vslop clone debian "debian 2"    a copy of the VM (powered off)
+    vslop stop debian --save         save its running state; start resumes it
+    vslop usb debian                 this computer's USB devices ("USB devices from the host")
+    vslop usb debian attach 0781:5581      plug one into the running VM (shared already)
+    vslop usb debian detach 0781:5581
     vslop help
 
 **NAME** is the VM's name as the manager shows it, in any letter case, or
@@ -365,13 +386,90 @@ service. If vslop ends within 1.5 seconds (a bad option, a missing disk),
 started outside the terminal's job where Windows allows it, so closing the
 terminal does not end the VM.
 
-The commands only read and start things: none of them makes a VM in the
-process they run in, and the process sandbox applies to the started VM as
-to any run. Exit status: 0 done, 1 refused or failed (the message says
+**`vslop set NAME KEY=VALUE ...`** changes a powered-off VM's `vm.cfg`, as
+`VBoxManage modifyvm` and `Set-VM` do. Every key of the VM format
+(docs/VM_FORMAT.md; `vslop set NAME --list` shows them with their values)
+can be set; an empty value (`smp=`) removes the line, back to vslop's
+default. Each value goes through the checks of the manager's Settings
+dialog (memory 16 to 1048576 MB, 1 to 64 CPUs, the boot order's letters,
+an SMBIOS UUID's form, a control port with a token of 8 characters or
+more, a VNC address other than 127.0.0.1 only with a password file that
+exists, the disk, shared folder and USB device forms) and then through
+vslop's own option table, so a value vslop would refuse at start is
+refused here, with vslop's reason (`vslop set: rtc: -rtc: utc or local`).
+The keys that repeat (`disk`, `net`, `share`, `usb-device`, `usbdev`):
+the first `KEY=VALUE` of a command replaces every line of that key, each
+further one adds a line (`net=user net=user,model=e1000e` is two cards;
+`disk=` removes every disk line). Switches take `on` or `off`. One
+refused value changes nothing; otherwise vm.cfg is written whole as the
+manager writes it (its comment lines and the keys not named kept), read
+back, and then replaces the old file atomically. A running VM is refused
+(it read vm.cfg at its start); so is a vm.cfg that does not read. The
+manager's own per-VM extras (debug flags, extra options: manager.cfg) are
+not vm.cfg keys and stay in its Settings.
+
+**`vslop clone NAME NEWNAME [--keep-mac] [--linked SNAPSHOT]`** makes a new VM in the library from a
+powered-off one (a running VM is refused: its disks change while it
+runs). What the clone gets:
+- each disk the VM writes (`hda`, `disk` lines that are not CDs or `ro`)
+  copied as it is now: through its snapshots (the current state, flat),
+  into one image without snapshots - a VDI as a new dynamic VDI with a new
+  UUID (`.vbox` disks too: VirtualBox's current state as a `.vdi`), a raw
+  image as a raw file; blocks of zeros are not written (the copy is
+  sparse). The VM's snapshots are not copied;
+- the floppy (`fda`), the UEFI variables (`bios-vars`) and manager.cfg
+  copied;
+- a new TPM: its state is not copied (`tpm = FILE` gets a file of its own
+  name in the new folder, which vslop creates at the first start), so
+  BitLocker or Windows Hello in a Windows guest do not carry over;
+- a new SMBIOS UUID (`uuid`): to the guest it is another machine
+  (Windows may ask to be activated again);
+- the same CDs, read-only disks, firmware, kernel, shared folders and VNC
+  password file, named by their full path; the output folders (`snapdir`,
+  `capture-dir`, `agent-dir`) stay relative: the clone's own.
+Each network card of the copy gets a new MAC address (`mac=` on its
+`net` line, 52:54:00 and three random bytes), so the two VMs never share
+one; `--keep-mac` keeps the source's (each VM has its own NAT, so today
+they would not meet anyway).
+The copy goes into a temporary folder (`.NEWNAME.clone` in the library)
+that is renamed to `NEWNAME` at the end: an interrupted clone leaves no
+half VM (the next clone to that name removes the leftover). Before
+anything is written, the drive must have room for what the disks hold
+plus 256 MB. Progress: `copying FILE: N%` lines; Ctrl-C cancels.
+
+**A linked clone** (`--linked SNAPSHOT`, 0.4; in the manager's Clone...
+dialog the "Linked clone" tick box, offered when the VM has snapshots)
+copies no disk: each disk the VM writes gets a new differencing VDI in the
+clone's `Snapshots` folder on the image that SNAPSHOT of the source froze,
+and the clone's vm.cfg names that image by its full path. The clone
+starts as the source was when SNAPSHOT was taken, and it takes only the
+room its own changes need. Its snapshots.cfg has one snapshot, SNAPSHOT
+(marked `linked = 1`), which the clone can restore to but never delete.
+The source keeps a list of its linked clones, `linked-clones.cfg` in its
+folder; while a clone is in the library, the source refuses to delete or
+restore SNAPSHOT and to delete a snapshot SNAPSHOT builds on (the message
+names the clone), and vslop-manager refuses to delete the source VM
+(naming the clones: delete them first, or make full copies of them with
+Clone..., which copies a linked clone's disks as they are now). Deleting
+the clone (the manager's Delete...) ends that: a record whose folder has
+no vm.cfg is ignored. A `linked-clones.cfg` that does not read refuses
+all of these until it is fixed or removed. The two VMs
+must stay in the same library folder, and the source must stay where it
+is. A linked clone is refused for the `Saved state` snapshot (the next
+start uses it up), for a disk added after SNAPSHOT, and while a snapshot
+operation of the source is unfinished. Everything else (floppy, UEFI
+variables, TPM, UUID, MACs) is as for a full clone.
+
+The other commands only read and start things: none of them makes a VM in
+the process they run in, and the process sandbox applies to the started VM
+as to any run. Exit status: 0 done, 1 refused or failed (the message says
 why).
 
-Linux: `list`, `show`, `start`, `stop` and `snapshot` work the same
+Linux: `list`, `show`, `start`, `stop`, `snapshot` and `set` work the same
 (`start` without `-attach`: the Linux build has none; the VM's window is
+Linux: `list`, `show`, `start`, `stop`, `snapshot` and `usb` work the same
+(`usb` lists the USB/IP server's shared devices; vslop never runs `usbipd bind` itself);
+`start` without `-attach`: the Linux build has none; the VM's window is
 SDL's unless `--headless`); `open` is Windows only (use a window, or
 `vnc =`). A bare image name as the first argument (`vslop disk.img`, the
 old floppy shortcut) is now an unknown command: use `-fda disk.img`.
@@ -473,6 +571,7 @@ is made, in [docs/RELEASING.md](RELEASING.md).
     vslop -config vm.cfg [more options]
     vslop -create disk.img SIZE_MB
     vslop -compact disk.img|disk.vdi
+    vslop -resize disk.img|disk.vdi SIZE
 
 **Defaults (changed 2026-12-19):** what a VM gets without asking, and how
 to turn each off.
@@ -525,8 +624,18 @@ to turn each off.
 | `-virtio-blk-empty` | An empty, read-only virtio-blk disk at 00:07.0 while `-hda` stays on AHCI/IDE: Windows installs viostor on it before its disk moves to `-hd-bus virtio` (see "Moving Windows to virtio-blk"). Ignored with `-hd-bus virtio` |
 | `-net user` | virtio-net network card with built-in NAT: the guest gets 10.0.2.15 by DHCP and reaches the internet and the LAN through the host's ordinary sockets; no admin rights needed. **To the outside, the guest's traffic is this host's traffic**: it leaves from the host's own IP address (and, on a LAN, as the host), so servers, firewalls, logs and abuse reports see the host doing whatever the guest does. It **cannot reach this host** (since 2026-12-18): 10.0.2.2 and the host's own addresses (its LAN address too) are refused, so it reaches no control port, COM1 port or other service listening on the host. DNS through 10.0.2.3 works. The NAT's limits, so a guest cannot use up the host's sockets: 1024 TCP connections (at the limit the one quiet longest is reset if quiet for 10 s, else the new one is refused), 100 new connections a second in bursts of 400, 128 connects in progress, 512 UDP sockets (the quietest is closed). `VSLOP_DEBUG=net` counts what the limits did. Default `-net none` |
 | `-net user,host` | The same, and the guest may reach this host: 10.0.2.2 is the host's 127.0.0.1 (what `-net user` did before 2026-12-18, and QEMU's default). Only for a guest that needs it, such as the stable development instance that drives `vslop_mgr.py` (see below). **Any VM with `,host` reaches this host's loopback services**: 10.0.2.2 is 127.0.0.1, so the guest can connect to anything listening there - this VM's and every other VM's `-vnc` (a passwordless one gives it their keyboard and screen; vslop refuses a passwordless `-vnc` while `,host` is on), `-control` and `-serial tcp:` ports (they need their token), `vslop_mgr.py`, and anything else on 127.0.0.1. In `-config`: `net = user,host`; in vslop-manager: Settings, Network, a card's "Guest can reach this computer". `,nohost`, the old way to ask for today's default, is still accepted and changes nothing |
-| `-net user,restrict=internet` | The public internet only: also refuses the LAN (10/8, 172.16/12, 192.168/16: router, NAS, printers), link-local 169.254/16 (a cloud host's metadata service at 169.254.169.254), carrier-grade NAT 100.64/10, 192.0.0/24 and 198.18/15. DNS through 10.0.2.3 still works. Combines with `host`. vslop-manager: "Block the local network (internet only)". The NAT carries no IPv6, so there are no IPv6 ranges to block |
-| `-nic user[,host][,restrict=internet][,model=virtio\|e1000e]` | One more network card, up to 4 cards with `-net`'s (2026-12-19). Each card has its own NAT and its own network: the second gets 10.0.3.15 (gateway 10.0.3.2, DNS 10.0.3.3), the third 10.0.4.x, and so on, and its own MAC (52:54:00:12:34:57, ...58, ...). `host`, `restrict=internet` and `model=` per card, as for `-net`; a typical use is one card that may reach this computer and one that may not. Only one card can be an e1000e; virtio cards sit at PCI 00:14.0 upwards. `-net none` drops them. In a VM file: a second `net = ...` line. Machine snapshots (`snapshot save`) hold every card (0.3) |
+| `-net user,restrict=internet` | The public internet only: also refuses the LAN (10/8, 172.16/12, 192.168/16: router, NAS, printers), link-local 169.254/16 (a cloud host's metadata service at 169.254.169.254), carrier-grade NAT 100.64/10, 192.0.0/24 and 198.18/15. DNS through 10.0.2.3 still works. Combines with `host`. vslop-manager: a card's Network "Internet only, not the local network". Over IPv6 (0.4) it refuses the unique local addresses fc00::/7 and any address on one of this host's own IPv6 networks; see "IPv6" below |
+| `-net user,restrict=hostonly` | This computer only (0.4): the guest reaches 10.0.2.2 (this host's 127.0.0.1, as with `,host`, which it implies) and DNS through 10.0.2.3, nothing else - no LAN, no internet, not the host's other addresses (TCP is reset, UDP and ping dropped). For a guest that should talk to a service on this computer and nowhere else. `,nohost` with it is refused. With `-profile secure` (which never gives the host) only DNS is left. vslop-manager: "This computer only" |
+| `-net user,restrict=isolated` | No network at all (0.4): DHCP still gives the guest its address, ping to 10.0.2.2/.3 is answered, and DNS through 10.0.2.3 (and the IPv6 one, ::3) is answered by the NAT itself - every name "does not exist" (NXDOMAIN) - so nothing, not even a DNS query, leaves this computer. Every other packet is dropped (TCP reset); `,host` is ignored. vslop-manager: "Isolated" |
+| `-net user,capture=FILE[,capture-max=MB]` | Packet capture (0.4): every Ethernet frame the card sends and receives, into FILE as pcap (Wireshark, tcpdump), from the start. FILE is made new (Linux mode 0600, Windows readable by you only); an existing FILE is emptied and reused only if it is a plain file of yours with one link - a link, folder, device or pipe is refused and vslop does not start. FILE cannot contain a comma. The file stops at `capture-max` MB (1-1048576, default 1024) with one log line. Frames are written by a thread of their own; if the disk falls behind by more than 4 MB, frames are dropped and counted (`stat`), the guest is never slowed. A virtio-net card's 64 KB TCP segments appear whole, their checksums not filled in (Wireshark: turn off checksum validation). Per card: also on `-nic`. In a VM file: `net = user,capture=FILE` (FILE inside the VM's folder: an absolute path or `..` is refused; vslop-manager's import keeps the file name only). While running: the control port's `capture start|stop` |
+| `-net user,dns-hosts=FILE` | DNS control (0.4): the card's DNS server 10.0.2.3 answers names in FILE itself, a hosts file: `IP name ...` (`10.1.2.3 intranet.example`), `IP *.example.com` (every name under example.com, not example.com itself; the longest matching wildcard wins, an exact name before any wildcard), `block name` or `0.0.0.0 name` (the name does not exist: NXDOMAIN). `#` starts a comment. IPv6 addresses too (0.4): `2001:db8::7 intranet.example`; a name may have one IPv4 and one IPv6 address (two lines), and gets the IPv4 one for A queries, the IPv6 one for AAAA queries, an empty answer for a family it has no address of and for any other type; otherwise the first entry for a name wins. An IPv6 address with a `%zone` (link-local, `fe80::1%eth0`) is left out with a note. At most 1 MB and 10000 names, a name at most 253 characters, labels 63; a file over that, a NUL byte or a malformed line stops vslop with the line's number. Read at start (before the sandbox); the control port's `dns reload` reads it again (a file that does not parse leaves the old entries in use). FILE cannot contain a comma. In a VM file: `net = user,dns-hosts=FILE` (inside the VM's folder); vslop-manager: a card's "Hosts file", which copies a file from elsewhere into the VM's folder as `dns-hosts.txt` |
+| `-net user,dns=sinkhole:IP` | Every A query that the hosts file does not answer gets IP (other types an empty answer). IP may be an IPv6 address (0.4): AAAA queries get it; give `dns=sinkhole:` twice for one address of each family: a malware lab's fake internet, with `redirect=` to a server on this computer. With `restrict=isolated` it is the only way a name resolves; without it, nothing reaches the real resolver either. vslop-manager: a card's "Sinkhole" |
+| `-net user,redirect=IP:PORT-HOSTPORT` | The guest's TCP connections and UDP datagrams to IP:PORT go to this computer's 127.0.0.1:HOSTPORT instead (0.4), replies come back from IP:PORT. IPv4 only: an IPv6 connection is never redirected (with a sinkhole, give it an IPv4 address only, so the guest connects over IPv4). Allowed with every `restrict=` mode, isolated too (the one way out of it), and without `,host`; vslop listens on nothing for it. IP: an IPv4 address, not 0/8, 127/8, 224/4 and up, nor the card's own 10.0.N.0/24; ports 1-65535; at most 16 per card, each IP:PORT and each HOSTPORT once. Example: `-net user,restrict=isolated,dns=sinkhole:192.0.2.80,redirect=192.0.2.80:80-8080` sends every web request by name to the web server on this computer's port 8080 |
+| `-net user,dns-log[=FILE][,dns-log-max=MB]` | The guest's DNS queries to 10.0.2.3 (and ::3 over IPv6) in a text file (0.4), a line each once its answer is known: `2026-12-20T12:34:56Z A example.com 93.184.216.34 resolver` - time (`Z`: UTC, with `-rtc utc`), type, name, answer (the address, an AAAA query's IPv6 address, `NXDOMAIN`, `NODATA` for an answer with no address, `SERVFAIL`, `REFUSED`, `FORMERR`, `NOTIMP`, `no-reply` after 5 s, `sent-on` for a query the NAT could not read and passed on), source (`hosts`, `sinkhole`, `resolver`, `isolated`, `nat`). Every byte of a name other than letters, digits, `-`, `_` and `.` is written `\xHH`, so a line is printable text. Without FILE: `vslop-YYYYMMDD-HHMMSS-dns.log` (`-cardN-dns.log` for cards after the first) in the capture folder. FILE is made as `capture=` makes its file (new, yours only; a link refused). At most 100 lines a second (bursts of 500): the rest is counted in one `# N queries not logged` line; the file stops at `dns-log-max` MB (1-4096, default 64) with one log line. Only logging changes no answer. While running: `dns log [CARD] [N]`, `stat`. vslop-manager: a card's "Log the guest's DNS queries" |
+| `-net internal=NAME[,model=virtio\|e1000e][,mac=M][,capture=FILE[,capture-max=MB]]` | A card on internal network NAME (0.4): every VM of this user on this computer with a card on NAME is on one virtual switch with it, and the guests reach each other and nothing else - no NAT, no DHCP, no DNS, no host, no internet. Give the guests static addresses, for example 192.168.200.1, .2, ... with netmask 255.255.255.0, or run a DHCP server in one of them. NAME: 1 to 32 letters, digits, `-`, `_` or `.` (not first or last), not a Windows device name (`con`, `nul`, `com1`...). At most 16 cards on one network. `model=`, `mac=` and `capture=` as for `-net user` (an explicit `mac=` replaces the address made from the VM's UUID); the NAT's options (`host`, `restrict=`, `dns...`, `redirect=`) are refused here. `-nic internal=NAME` adds such a card beside others; a VM can have NAT cards and internal cards. See "Internal networks" below. In a VM file: `net = internal=NAME`; vslop-manager: a card's Network "Internal network" and its name |
+| `-nic user[,host][,restrict=...][,model=virtio\|e1000e][,mac=M][,capture=FILE][,dns-...][,redirect=...]`, `-nic internal=NAME[,...]` | One more network card, up to 4 cards with `-net`'s (2026-12-19). Each card has its own NAT and its own network: the second gets 10.0.3.15 (gateway 10.0.3.2, DNS 10.0.3.3), the third 10.0.4.x, and so on, and its own MAC (52:54:00:12:34:57, ...58, ...). `host`, `restrict=`, `model=`, `capture=`, `dns-hosts=`, `dns=`, `dns-log` and `redirect=` per card, as for `-net`; a typical use is one card that may reach this computer and one that may not. Only one card can be an e1000e; virtio cards sit at PCI 00:14.0 upwards. `-net none` drops them. In a VM file: a second `net = ...` line. Machine snapshots (`snapshot save`) hold every card (0.3) |
+| `-net user,ipv6=on\|off` | IPv6 in the NAT (0.4), **on by default**; `ipv6=off` drops every IPv6 frame, as before 0.4. Also on `-nic` and in a `net =` line. See "IPv6" below |
+| `-net user,mac=52:54:00:AB:CD:EF` | The card's MAC address (0.4; also on `-nic` and in a `net =` line): six hex bytes with colons, a unicast address, not all zero. Without it card 0 is 52:54:00:12:34:56 and each further card one more. `vslop clone` gives each card of the copy a new random one (52:54:00:xx:xx:xx) unless `--keep-mac` |
 | `-net user,model=e1000e` | the Intel e1000e instead of virtio-net, the default since 2026-12-18 (combines with the options above). virtio-net has far fewer VM exits per packet and 64 KB TCP packets both ways; Linux has its driver, Windows needs NetKVM from the guest tools disc (`-guest-tools`) - use `model=e1000e` for a Windows guest without it, or for Windows setup |
 | `-kbd fi\|us` | The guest's keyboard layout, for text typed into it (Right Ctrl+V in the window, the control port's `keys`): Finnish/Swedish (default since 2026-12-19) or US. `-keys` on the Linux build always types US key words |
 | `-rtc utc\|local` | The guest's hardware clock: UTC (default since 2026-12-19, as Linux expects) or the host's local time (`local`: **Windows guests need it**, or Windows' RealTimeIsUniversal; see "Defaults" above) |
@@ -540,8 +649,10 @@ to turn each off.
 | `-share TAG=DIR[,ro][,reserve=MB][,uid=N][,gid=N]` | Shared folder: host folder DIR appears in the guest under the name TAG (virtio-fs; see "Shared folders" below). `,ro` makes it read-only; `,reserve=MB`: the guest's writes there fail (no space) while the host drive has less than MB free; `,uid=`/`,gid=` (Windows hosts): the guest user every entry belongs to (default: the user that mounted it). Up to 8 |
 | `-smp`     | Number of virtual CPUs (needs the APIC; default 1) |
 | `-mem-pages small\|large\|auto` | Guest RAM in large (2 MB) host pages; **off by default** (`small`). Meant for guests that work through a lot of memory (fewer TLB misses, shorter nested page walks); the gain is not measured yet (`tools/memlat` measures it). `large`: Windows needs the "Lock pages in memory" right, Linux transparent huge pages (see "Large pages for guest memory" below); when they cannot be had vslop explains why and what to do, then stops (in the Windows window it asks whether to continue with normal pages). `auto`: large when possible, otherwise normal pages with a one-line note. `stat` has a `memory:` line. Config `mem-pages`, manager Settings "Large RAM pages" |
-| `-noapic`  | No local or I/O APIC, no ACPI tables: the 8259 PIC only. PCI devices interrupt through it (IRQ 10 and 11, level-triggered; the built-in BIOS routes them and leaves a `$PIR` table) |
+| `-noapic`  | No local or I/O APIC, no ACPI tables: the 8259 PIC only. PCI devices interrupt through it (IRQ 10 and 11, level-triggered; the built-in BIOS, and `-kernel`, route them and leave a `$PIR` table). Refused with `-bios`: a UEFI firmware gets no ACPI tables without the APIC, so its guest would have no PCI interrupt routing it can use |
+| `-rng [on\|off]` | virtio-rng, **on by default** (since 0.4; also under `-profile secure`): an entropy device at PCI 00:18.0 (1AF4:1044) that hands the guest's kernel random bytes from the host's random source (BCryptGenRandom, getrandom), so a fresh guest's SSH host keys and TLS secrets never come from a weak pool. Linux: `virtio_rng` (built in or a module; `/dev/hwrng`, `cat /sys/class/misc/hw_random/rng_current` shows `virtio_rng.0`); Windows: viorng from the guest tools disc (without it Device Manager shows an unknown PCI device, nothing else). At most 64 KB per request round and 1 MB/s on average; `stat` on the control port counts the bytes. `-rng off` (config `rng = off`): no device. A machine snapshot taken by vslop 0.3 or older (no virtio-rng), or with `-rng off`, loads with it on: the device starts as at power-on, as that guest never saw it. One taken with virtio-rng does not load with `-rng off` |
 | `-nested [on\|off]` | Nested virtualization, **off by default** (only when asked for: `-nested`, `-nested on`, config `nested = on`); works on Windows with an AMD processor and a Linux guest (2026-12-17; Intel not tried), and on a KVM host with `nested=1`. The guest gets VT-x or AMD-V and can run its own hypervisor (KVM in a Linux guest; Hyper-V, WSL2 or VBS in a Windows guest). Windows: Intel on Windows 10+, AMD on Windows 11 / Server 2022+; needs the APIC. Linux: the host's `kvm_intel`/`kvm_amd` must have `nested=1`. `-nested` is an error with `-noapic` or `-profile secure` and on a Windows that refuses it; on a KVM host with `nested=0` the guest runs without it and a note says why. `-nested off` is accepted (the default). A Windows 11 guest that sees VT-x/AMD-V turns on VBS / Memory integrity by itself (Hyper-V in the guest: slower). `snapshot save` is refused while the guest has VMX/SVM on. `tools/nested_check.sh` checks from inside the guest |
+| `-hyperv [on\|off\|LIST]` | Hyper-V enlightenments, **off by default**: the guest sees Microsoft's hypervisor interface (CPUID "Hv#1") and uses its paravirtual reference clock and TSC page, synthetic interrupt controller (SynIC) and timers, hypercall page, frequency and APIC MSRs, instead of emulated timers and APIC registers. Meant for Windows guests (less CPU at idle; to be measured, docs/HYPERV_ENLIGHTENMENTS.md). Windows: the hypervisor implements them (Windows 11 / Server 2022 and later); Linux: KVM does. `-hyperv` alone or `on`: every feature this host offers and the options allow, the rest left out with a note. `LIST`, comma-separated: exactly those, or vslop refuses to start and says what is missing. Features: `relaxed` (no watchdog on late timer interrupts), `vpindex`, `runtime`, `time` (reference counter and TSC page), `synic` (needs vpindex), `stimer` (needs vpindex, synic, time), `stimer-direct` (needs stimer), `frequencies`, `vapic` (APIC MSRs, VP assist page), `ipi`, `tlbflush` (both need vpindex), `idle`. Those from `synic` on, except `frequencies`, need the APIC: with `-noapic` a list naming one is refused, `on` leaves them out. vslop prints `vslop: Hyper-V enlightenments: LIST` (what the guest got). `snapshot save` is refused while it is on (the hypervisor holds the state). Config `hyperv = on` (or a list; `hyperv` alone is on), manager Settings > System "Hyper-V enlightenments". `VSLOP_DEBUG=hyperv` (Windows) logs the hypervisor CPUID leaves the guest reads |
 | `-control [ADDR:]PORT[,token=SECRET]` | Control port: another program types, clicks, takes screenshots, pauses the machine and reads registers and memory over TCP (see "Remote control" below). Off by default |
 | `-control pipe:NAME[,token=SECRET]` | The same on a local pipe only this user can open: Windows `\\.\pipe\vslop-NAME`, Linux the socket `$XDG_RUNTIME_DIR/vslop-NAME` (NAME with a `/`: that path); no token needed. May be given besides a TCP port; one session at a time over both |
 | `-vnc [ADDR:]PORT[,password=FILE]` | The screen, keyboard and mouse over VNC, for any VNC viewer (2026-12-19; see "VNC" below). 127.0.0.1 unless ADDR is given; another address needs `,password=FILE` too. Off by default |
@@ -551,6 +662,7 @@ to turn each off.
 | `-serial tcp:[ADDR:]PORT[,token=T]` | COM1 on a TCP port (one client) instead of the console: a Linux serial console, or Windows' kernel debugger over serial. With `token=`, the client's first line must be T |
 | `-serial pipe:NAME[,token=T]` | COM1 on a local pipe only this user can open (as `-control pipe:`): WinDbg opens it directly (`-k com:pipe,port=\\.\pipe\vslop-NAME`) |
 | `-create`  | Make a blank disk image and exit |
+| `-resize IMAGE SIZE` | Make a disk image larger (SIZE in MB, or `40G`, `1T`), then exit (see "Disk space" below). Never smaller. The VM must not be running |
 | `-compact IMAGE` | Give the host drive back the space a disk image does not need, then exit (see "Disk space" below). The VM must not be running |
 | `-werror stop\|report` | When the host refuses a disk write (its drive is full, or another error): `stop` (default) holds the write and pauses the machine until it can be done - the guest never sees an error; `report` gives the guest a disk error, as a real disk would |
 | `-on-crash stop\|exit` | When the hypervisor fails or the guest does something vslop cannot handle (an exit it does not know, an instruction the hypervisor cannot emulate on a device's memory): `stop` keeps vslop running with every CPU stopped and the reason kept, so the control port, the window (title "CRASHED"; Machine > Reset or Right Ctrl+R resets) and `-attach` stay up - see "A crashed machine" below; `exit` ends vslop with the message, as before. Default: `stop` with `-control`, a window, `-attach` or `-service`, else `exit` (scripted runs). vslop-manager: Settings, "On a crash" |
@@ -574,6 +686,118 @@ runs) it ends vslop with exit code 3 (1 is a failed `-expect`/`-failon`
 or a timeout, 2 a crash). `VSLOP_DEBUG=loop` prints the watchdog's line
 once a second; `VSLOP_DEBUG=hangtest` keeps the loop stuck on purpose (its
 test, tests/test_timeout_watchdog.sh).
+
+**Which options are stable (since 0.4).** The command line is frozen with
+the formats (docs/VM_FORMAT.md "Stable since 0.4"): a **stable** option
+keeps its name, its values and their meaning in every later vslop, and
+`vslop -help` keeps describing it the same way; later releases add
+options and values, never rename them. An option that loses its use is
+still accepted (with a note) or refused with the reason, never silently
+taken to mean something else. An **experimental** option may still change
+its values or go away; scripts and vm.cfg files that use one may need a
+change after an update (CHANGELOG.md says when); a vm.cfg line with a
+value an option no longer takes is refused with the reason, and the VM
+starts again once the line is changed (vslop-manager's Settings).
+
+| | Options |
+|---|---|
+| Stable | `-config`, `-m`, `-smp`, `-fda`, `-hda`, `-cdrom`, `-drive`, `-boot`, `-kernel`, `-initrd`, `-append`, `-bios`, `-bios-vars`, `-bios-vars-from`, `-tpm`, `-ahci`, `-ide`, `-hd-bus`, `-vbox-snapshot`, `-net` and `-nic` (every value in the table above, `internal=` too), `-usb`, `-usbdev`, `-share`, `-vga`, `-kbd`, `-rtc`, `-uuid`, `-audio`, `-agent`, `-noagent`, `-agent-dir`, `-agent-clip`, `-agent-files`, `-rng`, `-nested`, `-noapic`, `-profile`, `-virtio-input`, `-control`, `-serial`, `-vnc`, `-snapdir`, `-capture-dir`, `-record`, `-on-crash`, `-werror`, `-disk-reserve`, `-display`, `-close`, `-menu`, `-guest-tools`; the commands `-create`, `-resize`, `-compact`, `-snapshot VM ...`, `-check-args` (its output's first line is `vslop-check 1 VERSION`), `-version`, `-help`, and `vslop list\|show\|start\|stop\|open\|snapshot\|set\|clone NAME` |
+| Experimental | `-hyperv` (until its benefit is measured on WHP), `-mem-pages` (until it has run on WHP), `-virtio-blk-empty`; for debugging and tests: `-nofast`, `-gditext`, `-accel`, `-trace`, `-iotrace`, `-keys`, `-expect`, `-failon`, `-waitfor`, `-settle`, `-timeout`, `-batch`, `-screenshot`; used by vslop-manager and the service between themselves: `-attach`, `-attach-owner`, `-service`, `-service-timeout` |
+
+`-sandbox` is refused since 2026-12-19 (the sandbox is always on); a
+vm.cfg's `sandbox` line is read and ignored.
+
+### IPv6
+
+Since 0.4 the NAT (`-net user`) carries IPv6 as well as IPv4. Nothing to
+set up: a Linux or Windows guest configures itself from the NAT's Router
+Advertisement (SLAAC).
+
+| Address | What it is |
+|---|---|
+| `fd56:736c:6f70:2::/64` | card 0's network (card 1 `...:3::/64`, card 2 `...:4::/64`, ...): the guest picks its own address in it, usually from its MAC (`fd56:736c:6f70:2:5054:ff:fe12:3456`). A unique local prefix: the same on every computer, never routed outside |
+| `fe80::2` | the router (the NAT), the guest's default route when there is one |
+| `fd56:736c:6f70:2::2` | the gateway: with `,host` this computer's `::1` (as 10.0.2.2 is its 127.0.0.1), without it refused |
+| `fd56:736c:6f70:2::3` | DNS, in the Router Advertisement (RDNSS): the same server as 10.0.2.3 - hosts file, sinkhole, log, `isolated` - asked over IPv4 when it goes to the resolver |
+
+**Never slower than no IPv6.** The NAT offers itself as a default router
+only when this computer has a route to the IPv6 internet (checked again at
+most every 10 s) and the card's `restrict=` lets the guest out. Without
+it, the guest has its local address and no route, so programs go straight
+to IPv4. If a guest sends to an outside IPv6 address anyway (its own
+route, or this computer lost its IPv6), the NAT answers at once: a TCP
+reset, or "destination unreachable" for UDP. Because the prefix is a
+unique local one, guests prefer IPv4 for names that have both addresses
+(RFC 6724); they use IPv6 for names with only an AAAA record.
+
+**The same rules as IPv4.** Without `,host`, this computer's own
+addresses are refused; `restrict=internet` also refuses unique local
+addresses (fc00::/7) and every address on one of this computer's IPv6
+networks; `hostonly` reaches `::2` and `::3` only; `isolated` nothing but
+`::3` (answered by the NAT itself). `-profile secure` gives no `,host`,
+as for IPv4. Always refused: link-local and multicast destinations,
+`::1` and other special addresses, IPv4-mapped and -compatible addresses,
+6to4 (2002::/16) and Teredo (2001::/32), which would carry IPv4 past the
+IPv4 rules. NAT64 addresses (64:ff9b::/96) follow the IPv4 rules for the
+IPv4 address inside.
+
+**Limits.** At most 4 extension headers (hop-by-hop, destination
+options, routing with no segments left); fragments, IPsec (ESP, AH) and
+anything else are dropped, so the guest keeps its packets under 1500
+bytes (the advertised MTU) and TCP under 1440 bytes of data. Ping
+(ICMPv6 echo) is answered for the router, gateway and DNS addresses, not
+carried outside. `redirect=` is IPv4 only. The TCP and UDP limits
+(connections, rate, sockets) are shared with IPv4.
+
+`ipv6=off` (`-net user,ipv6=off`, `-nic`, or a `net =` line) turns it
+off: the NAT drops IPv6 frames, as before 0.4. vslop-manager has no
+switch for it; edit the `net =` line.
+
+### Internal networks
+
+`-net internal=NAME` (or `-nic internal=NAME`, or `net = internal=NAME`
+in a VM file) puts a card on a virtual switch that every vslop of this
+user on this computer joins when one of its cards names the same NAME
+(0.4). Two VMs on `internal=lab` see each other's frames as on one
+Ethernet; a VM on `internal=other` sees none of them; nothing on the
+switch reaches the host, the LAN or the internet.
+
+    vslop -hda server.vdi -net internal=lab
+    vslop -hda client.vdi -net internal=lab -nic user     (a second card, with the NAT)
+
+There is no DHCP server on the switch: give each guest an address, for
+example (Linux) `ip addr add 192.168.200.2/24 dev eth0; ip link set eth0
+up`, or (Windows) Settings > Network > the adapter > IP assignment >
+Manual. 192.168.200.0/24 is a good choice: the NAT's networks are
+10.0.2.0/24 and up, so a VM with both kinds of card has no clash. A guest
+may also run its own DHCP server for the others.
+
+How it works, and what it costs:
+
+- Each card has a UDP socket on 127.0.0.1 and a member file in the
+  network's folder (Linux: `$XDG_RUNTIME_DIR/vslop-net/NAME`, else
+  `/tmp/vslop-UID/vslop-net/NAME`; Windows:
+  `%LOCALAPPDATA%\vslop\net\NAME`), readable by this user only. The file
+  holds the socket's port and a random key. No admin rights, no drivers.
+- Every frame between two vslops is encrypted and authenticated with the
+  sender's key (ChaCha20-Poly1305, RFC 8439), so another user or program
+  on this computer can neither read the frames nor send any in; a frame
+  seen twice is refused. The switch learns where each MAC address is, so
+  a frame for one guest goes to that vslop only; broadcasts go to all.
+- At most 16 cards on one network (a 17th is refused at start); frames up
+  to 9018 bytes (jumbo frames); members announce themselves once a
+  second, and one silent for 5 s gets no frames until it speaks again.
+  A vslop that ended without tidying up leaves a member file the next
+  one removes.
+- The card's MAC address is 52:54:00 and three bytes from the VM's UUID
+  (every VM made by vslop-manager has one), so it stays the same across
+  starts; without `-uuid` it is random each start.
+- `stat` on the control port shows, per internal card, the network, the
+  peers heard from and the frames and bytes each way, and what was
+  dropped and why (a peer's full socket, a refused datagram, a guest that
+  had no room). `capture=FILE` records the card's frames as on a NAT card.
+- Machine snapshots hold an internal card as they hold a NAT card; after
+  `snapshot load` the switch forgets the MAC addresses it learnt.
 
 ### Large pages for guest memory (-mem-pages)
 
@@ -629,18 +853,66 @@ hardware itself: a USB/IP server shares the device, and vslop imports it
 and plugs it into the guest's USB 3 controller. How it works and its
 limits: docs/USB_PASSTHROUGH.md.
 
-**Windows: usbipd-win** (free, MIT licence, its own signed driver; the same
-program WSL uses for USB):
+**Windows: usbipd-win** (free, GPL-3.0 like vslop, its own signed
+driver; the same program WSL uses for USB). vslop says when it is missing
+and offers to install it (the VM window's Devices > USB devices, the
+manager's USB page, `vslop usb`); by hand:
 
-    winget install usbipd
+    winget install --exact --id dorssel.usbipd-win
 
-Then, in a terminal, list the devices and share the one you want. Sharing
-("binding") needs an administrator terminal, **once per device**; it stays
-shared across reboots. Windows keeps using the device until a client
-(vslop) attaches it, and gets it back when vslop detaches it or exits.
+or download the `.msi` from https://github.com/dorssel/usbipd-win/releases
+(the newest release's Assets) and run it. vslop never downloads or runs
+an installer itself: "Install usbipd-win" opens a console window in which
+winget does it, with its own questions and Windows' elevation prompt.
+
+**Sharing, for VirtualBox users.** VirtualBox installs its own USB capture
+driver and takes a device straight from Windows. vslop has no driver of
+its own: usbipd-win holds the device and lends it to vslop over USB/IP (a
+local network connection). usbipd-win lends only devices that were
+**shared** ("bound") with it, and sharing needs administrator rights,
+**once per device**: it stays shared across reboots until you unshare it
+(`usbipd unbind --busid ID`). Windows keeps using a shared device until a
+VM attaches it, and gets it back when the VM detaches it or stops. In
+vslop the sharing is one click: a device not shared yet says "(share and
+attach)" in the VM window's menu; vslop asks once, Windows asks for
+administrator rights, then the device is attached. By hand, in a terminal:
 
     usbipd list
     usbipd bind --busid 1-4          (as administrator, once)
+
+Instead of sharing each device, usbipd-win 4.2 and later can be told once
+(as administrator) that devices of a kind may be shared on demand:
+`usbipd policy add --effect Allow --operation AutoBind --hardware-id
+0781:5581`. A device a policy allows is shared by usbipd-win itself the
+moment a client attaches it (and stays shared). vslop does not set
+policies; docs/USB_PASSTHROUGH.md "Policies" has the details.
+
+**In the VM window** (Windows): Right Ctrl, then Devices > USB devices.
+The window runs in the process sandbox, which cannot start programs, so
+(option B) the menu only attaches and detaches devices that are **already
+shared**: "Attach a shared device..." / "Detach a device..." ask for the
+bus ID (e.g. 1-4; `vslop usb NAME list` in a terminal lists this
+computer's devices with their bus IDs), and the click runs the attach or
+detach. The title says what happened ("attached 1-4 ..."), a message box
+why it did not - with the share steps if the device was not shared.
+"Share a device / install usbipd-win..." shows the manual steps: share and
+install in **vslop-manager** (Settings > USB devices, which is not
+sandboxed), or by hand as administrator (`usbipd bind --busid 1-4`,
+`winget install --exact --id dorssel.usbipd-win`, the .msi from the
+releases page).
+
+**From a terminal** (`vslop usb`, on a VM of the manager's library):
+
+    vslop usb debian                       this computer's USB devices: bus ID, VID:PID,
+                                           shared / not shared / in use, name
+    vslop usb debian attach 0781:5581      plug it into the running VM (or by bus ID: 1-4)
+    vslop usb debian detach 1-4            back to this computer
+
+Attaching a device that is not shared yet is refused with the manual share
+steps (vslop never runs `usbipd bind` itself): share it in vslop-manager
+(Settings > USB devices > Share) or as administrator (`usbipd bind -b
+BUSID`), then attach again. Without usbipd-win, `vslop usb` prints the
+winget command and the download page.
 
 **Linux** (as root): `modprobe usbip-host; usbipd -D; usbip list -l;
 usbip bind -b 1-4`.
@@ -668,14 +940,18 @@ another bus ID) and passes `-usbdev usbip:127.0.0.1:3240,busid=ID`; a
 device not plugged in, not shared, in use or matching twice (two
 identical devices without a serial) is left out with a note, and the VM
 starts without it. "Attach now" / "Detach now" on the page do `usb
-attach` / `usb detach` on a running VM. A VM installed as a Windows
+attach` / `usb detach` on a running VM. Without usbipd-win the page says
+so and offers "Install usbipd-win" (winget), "Manual install..." (the
+download page and the steps) and "Check again". A VM installed as a Windows
 service gets only its `usbdev` lines; `vslop -config vm.cfg` alone
 ignores `usb-device` lines.
 
 **Linux, `vslop start NAME`:** with the kernel's `usbipd` running (`modprobe
 usbip-host; usbipd -D; usbip bind -b 1-4`), the usb-device lines are
 found in its device list on 127.0.0.1 (port 3240, or `server=` in the
-line) by VID:PID and serial. There is no window for it on Linux.
+line) by VID:PID and serial. The SDL window has no menus: on Linux use
+`vslop usb NAME` (it lists what the server shares; sharing is `usbip
+bind` as root) or the control port.
 
 At run time, on the control port: `usb` (what is attached, with transfer
 counts), `usb list [HOST[:PORT]]` (what the server shares: bus ID,
@@ -767,7 +1043,8 @@ The guest's sound is turned to 48 kHz stereo; when the host falls behind
 vslop drops the newest sound, when the guest falls behind it plays
 silence - the guest is never slowed down. The control port's `stat` has
 an `audio:` line (frames played and dropped, the DAC's volume). In
-`-config`: `audio`, `audio = wav:out.wav` (relative to the file) or
+`-config`: `audio`, `audio = wav:out.wav` (inside the VM file's folder: an absolute path
+or `..` is refused, SEC-014) or
 `audio = off`. vslop-manager: Settings, "Sound card (HD Audio)".
 
 ### Screenshots and recording
@@ -818,8 +1095,12 @@ path first):
 | `record start [NAME] [fps=N] [size=WxH]` | Start recording; NAME's extension picks the format (`.mp4` Windows only, `.avi`), none: the build's default. `OK recording to PATH (WxH, N fps, FORMAT, with sound)` |
 | `record stop` | Stop and finish the file. `OK stopped PATH: seconds, size, frames (new pictures, dropped), MB` |
 | `record status` | The same line while it runs; after a recording, how it ended |
+| `capture start [CARD] [NAME]` | Packet capture of network card CARD (0-3, default 0; see `-net user,capture=`) into NAME, a bare file name in the capture folder (default `vslop-YYYYMMDD-HHMMSS.pcap`; an existing file is never replaced). `OK capturing card N's frames into PATH (at most M MB)`; refused while that card captures already. The size limit is the card's `capture-max` |
+| `dns reload [CARD]` | Read the `dns-hosts=` file of card CARD (default: every card that has one) again: `OK card N: E names from FILE`; a file that cannot be read or does not parse leaves the old entries in use (`ERR card N: kept the old entries: line L: ...`) |
+| `dns log [CARD] [N]` | The last N (1-32, default 10) queries of card CARD (default 0) with `dns-log` on, as the log file has them |
+| `capture stop [CARD]` | End it; what is queued is still written. `OK capture of card N stopped: F frames, D dropped; PATH is finished once written` |
 
-`stat` has a `record:` line too. `-record FILE[,fps=N][,size=WxH]` records
+`stat` has a `record:` line too, and a `capture card N:` line for each card captured since the start (state, file, frames and MB, dropped, MB written), a `dns card N:` line for each card with DNS control (hosts entries, sinkhole, redirects, how many queries each source answered) and a `dns-log card N:` line with the last 3 queries for each logging card. `-record FILE[,fps=N][,size=WxH]` records
 from the start (FILE is a path there; not a `-config` key).
 
 **Formats.**
@@ -1010,7 +1291,7 @@ any characters; a value in double quotes keeps spaces at its ends.
     vslop -config "C:\Users\me\vslop VMs\Windows 11\vm.cfg" -m 4096
 
 Keys: `m smp bios kernel initrd append hda fda cdrom boot tpm net kbd
-control serial accel display close share usb nested ahci ide noapic nofast
+control serial accel display close share usb nested hyperv ahci ide noapic nofast
 gditext virtio-input profile mem-pages` (and the others in `src/core/vslop_config.h`), plus `name` and `os`, which describe the VM for the manager and
 are ignored by vslop. Anything else is refused with the line number; a config
 file cannot load another one or create files. Limits: 64 KB, 4096 bytes a
@@ -1135,6 +1416,25 @@ manager shows those buttons off, with the reason. `vslop -snapshot DIR`
 The control port's own commands for this are `snapshot take NAME [NOTE]`
 and `snapshot restore NAME [KEEP]` (spaces and `%` as `%20`, `%25`).
 
+**Save state** (as VirtualBox's "Save the machine state"): `vslop stop
+NAME --save`, the control port's `savestate`. The running state and the
+disks are kept as a live snapshot named `Saved state`, then vslop
+switches off; `vslop list` shows the VM as `saved`. The next start
+(`vslop start`, the manager, `vslop -config vm.cfg`) resumes it: the
+snapshot is deleted (its disks are the VM's again, as saved) and the
+machine continues from the saved moment; the saved state is used once.
+Refused, with the reason, where a live snapshot is refused (a VM not
+started from its folder, no disk it writes, nested virtualization on, a
+crashed machine, gdb attached, a "Saved state" snapshot already there).
+If the disks changed after the save (a snapshot restored, a later
+snapshot taken) the start is a cold start with a note, and the snapshot
+stays. Settings cannot be changed while the VM is saved (`vslop set`
+refuses; the resume needs the settings it was saved with): start it and
+shut it down, or discard the saved state with `vslop snapshot NAME
+delete "Saved state"`. If the state cannot be loaded at the start (the
+settings were changed by hand, say), the machine stops as crashed with
+the reason; Reset starts it fresh, from the disks as saved.
+
 - **Take** freezes every writable disk of the VM - the boot disk and every
   `disk =` line that is not a CD, not `ro` - and puts a new, empty
   differencing image on top of each in the VM's `Snapshots` folder
@@ -1165,7 +1465,13 @@ and `snapshot restore NAME [KEEP]` (spaces and `%` as `%20`, `%25`).
   next to it (docs/VM_FORMAT.md). `vslop -config vm.cfg` runs the current
   state. Opening a frozen disk directly (`-hda disk.img`) runs with the
   writes kept in memory, as for a VirtualBox disk with snapshots, and
-  `-compact` refuses it. A raw base image changed behind vslop's back
+  `-compact` refuses it. A frozen disk that lies outside its VM folder (a
+  disk imported in place), given to another VM or to `-hda`, is refused
+  at start - "DISK belongs to a snapshot of VM X: start that VM, or
+  restore or delete its snapshot" - when VM X is in the manager's library
+  (`vslop list`'s; `VSLOP_LIBRARY`); elsewhere vslop warns that the disk
+  is read-only. `-drive DISK,ro` still opens it read-only, on purpose.
+  A raw base image changed behind vslop's back
   (size or modification time differ from the snapshot's record) is
   refused, as is a missing image.
 - **VirtualBox.** On a `.vdi` base the chain is a normal VirtualBox
@@ -1224,6 +1530,33 @@ trimmed while running keeps their room inside the file (reused for new
 blocks, holes on the host drive) and counts them as allocated until it is
 compacted; `qemu-img check` reports "allocated blocks mismatch" for such an
 image until then (harmless, and gone after `-compact`).
+
+**`vslop -resize IMAGE SIZE`** (VM stopped; vslop-manager: Settings >
+Disks > Size...): makes a disk larger - as `VBoxManage modifymedium
+--resize` and `qemu-img resize` do. SIZE is the new size in MB, or with
+`M`, `G` or `T` (`40G`), at most 16 TB. Never smaller: a smaller size is
+refused (the guest's partitions would be cut; shrink the partition in the
+guest and copy the disk instead). The guest sees the new space as
+unpartitioned room at the end: make the partition larger in the guest
+(Windows: Disk Management > Extend Volume; Linux: `growpart` and
+`resize2fs`).
+- A raw image grows as a sparse file (no space taken until written).
+- A dynamic `.vdi` (VirtualBox's default) gets more blocks, which read as
+  zeros. When its bigger block map does not fit in front of the data, the
+  first data blocks move to the end of the file (that much free space is
+  needed) and the map takes their place; done in an order that leaves the
+  image whole if vslop or the host stops midway (running `-resize` again
+  finishes it; `qemu-img check` may then report "allocated blocks
+  mismatch" for a moved block counted twice: room in the file that is not
+  used, no data lost; `vslop -compact` gives it back). With very few
+  unused blocks it grows in two steps.
+- Refused: a fixed-size `.vdi`, a disk with snapshots (vslop's, or a
+  VirtualBox snapshot's image in the `Snapshots` folder next to it: the
+  snapshots would no longer match - delete them first), a snapshot's own
+  image, a disk in use, and a `.vdi` with every block allocated and no
+  room for its map: copy it to a new VDI first (`vslop clone` of the VM,
+  or `VBoxManage clonemedium`) and resize the copy, or use `qemu-img
+  resize`.
 
 ### Shared folders
 
@@ -1387,10 +1720,28 @@ whether it is connected.
   the window's title-bar menu has "Open received files"). Folders are not
   sent; zip them first. Existing files are never replaced.
 
+With the agent of the 0.4 guest tools (protocol 2) the host also learns
+the guest's addresses (`vslop show NAME` and the manager's details pane
+show them as "Guest IP"), Shut down (manager, `vslop stop NAME`, control
+port `shutdown`) asks the agent first and presses the power button only
+when that does not work, and the guest's clock is set to the host's
+after a snapshot is loaded, after a resume or host sleep (at most every
+10 s). Setting the clock needs a right the desktop user lacks by
+default: in Windows `install.cmd` grants that user `SeSystemtimePrivilege`
+(from the next logon; not in an administrator's everyday token under UAC;
+`-NoClock` skips it, `install.cmd -UninstallAgent` takes it back); in
+Linux it is your choice: `sudo setcap cap_sys_time+ep
+~/.local/bin/vslop-agent`. Without it the control port's `agent` says so. An older agent keeps working for
+the clipboard and files; vslop says "update the guest tools" for the rest.
+In the guest, `vslop-agent --no-power` and `--no-time` turn shutdown and
+clock setting off.
+
 Options: `-agent-dir DIR`, `-agent-clip both|to-guest|from-guest|off`,
 `-agent-files both|to-guest|from-guest|off`, `-agent off` (or `-noagent`). The control port
-has `agent` (status), `clipboard` / `clipboard set TEXT` and `drop NAME`
-(a file in `-agent-dir`). Design and protocol: docs/GUEST_AGENT.md;
+has `agent` (status), `clipboard` / `clipboard set TEXT`, `drop NAME`
+(a file in `-agent-dir`), `agent ip` (the guest's interfaces, one line:
+`OK ip NAME MAC ADDR/PREFIX ...; ...`), `agent shutdown`, `agent reboot`
+and `agent time-sync`. These replies are a stable format from 0.4 on. Design and protocol: docs/GUEST_AGENT.md;
 what a hostile guest can and cannot do: SECURITY.md "Guest agent".
 
 ### Background VMs: headless, and as Windows services
@@ -1512,13 +1863,20 @@ printed (only one vslop made up).
 
 From inside another vslop guest with `-net user,host`, use `10.0.2.2:5555`:
 that address reaches the host's 127.0.0.1 (plain `-net user` cannot reach
-the host at all). Commands (`help` lists them): `screen`
+the host at all). The protocol is a stable API since 0.4: every command,
+its replies and what may change are in docs/CONTROL_API.md; `version`
+answers `OK vslop 0.4.0 api 1`. Commands (`help` lists them): `screen`
 (PNG or PPM), `text` (the text screen), `keys`, `key NAME down|up|press`,
 `mouse X Y [BUTTONS [WHEEL]]` (pixels; the virtio tablet with `-virtio-input` or the USB tablet with `-usb`), `reset`,
 `poweroff` (vslop exits, as when the guest switches itself off),
-`shutdown [SECONDS]` (presses the ACPI power button, so the guest shuts
-itself down; with SECONDS, vslop switches the machine off then if the guest
-has not - on WHP, 2026-12-18: Windows 11 at its lock screen shut down
+`savestate` (save the running state and the disks as the snapshot "Saved
+state", then switch off: the next start resumes it; see "Save state"),
+`shutdown [SECONDS]` (asks the guest agent to shut the guest down, and
+presses the ACPI power button when there is no agent with that ability, it
+refuses or does not answer in 3 s, or 30 s after it agreed if the guest
+still runs; `shutdown button [SECONDS]` presses the button alone; with
+SECONDS, vslop switches the machine off then if the guest
+has not - the button on WHP, 2026-12-18: Windows 11 at its lock screen shut down
 cleanly in 6-7 s, event 1074 from winlogon; Ubuntu 24.04's live session
 went straight to its shutdown and then waited at "remove the installation
 medium", so the timeout switched it off), `pause`, `resume`, `snapshot save NAME` and `snapshot load NAME` (see

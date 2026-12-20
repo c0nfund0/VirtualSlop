@@ -12,11 +12,13 @@ device and exports it over TCP; vslop imports it and presents it to the
 guest on its emulated xHCI controller, as a USB device plugged into a
 root port.
 
-- **Windows:** [usbipd-win](https://github.com/dorssel/usbipd-win) (MIT,
-  its own signed filter driver; `winget install usbipd`). Once per device,
-  as administrator: `usbipd bind --busid 1-4`. From then on any client may
-  import it from TCP port 3240 while it is not in use elsewhere. Binding
-  takes the device away from Windows only while a client has it attached.
+- **Windows:** [usbipd-win](https://github.com/dorssel/usbipd-win)
+  (GPL-3.0, its COPYING.md; its own signed filter driver; `winget install
+  --exact --id dorssel.usbipd-win`, the package id in microsoft/winget-pkgs
+  `manifests/d/dorssel/usbipd-win`). Once per device, as administrator:
+  `usbipd bind --busid 1-4`. From then on any client may import it from
+  TCP port 3240 while it is not in use elsewhere. Binding takes the device
+  away from Windows only while a client has it attached.
 - **Linux:** the kernel's `usbip-host` driver and `usbipd`
   (`modprobe usbip-host; usbipd -D; usbip bind -b 1-4`).
 
@@ -42,6 +44,8 @@ isochronous OUT.
 | `src/dev/dev_xhci.c` | asynchronous transfers: a TD for a passthrough device becomes a `UsbXfer` handed to the device and completed later on the vCPU thread; hot-plug of ports; cancelling |
 | `src/dev/usb_hid.h` | `UsbDev` gains `submit`/`cancel` (NULL for the tablet and keyboard) and the `UsbXfer` type |
 | `src/host/host_posix.c`, `host_win.c` | `host_tcp_connect_wait()`: a blocking TCP connection with a time limit |
+| `src/usbipd_win.h` | usbipd-win's command line, one copy for the manager and `vslop start/usb`: `usbipd state`, `usbipd bind` as administrator, winget install, the releases page |
+| `src/vmwin_usb_win.h` | the VM window's Devices > USB devices menu (option B, below: no helper process) |
 
 ## Protocol use
 
@@ -326,8 +330,12 @@ entry with its name and what it is now: bus ID, shared, not plugged in)
 and the host's devices from `usbipd state`, read when the page is first
 shown and on Refresh, so the other pages never wait for usbipd. "Add to
 this VM" writes a usb-device line with the device's VID:PID and serial.
-Without usbipd-win the page says how to install it (`winget install
-usbipd`). Sharing needs administrator rights once per device: the page
+Without usbipd-win the page says so and offers "Install usbipd-win"
+(winget in a console of its own, after asking; without winget the
+releases page), "Manual install..." (the releases page and the steps) and
+"Check again" (reads `usbipd state` again: usbipd.exe is looked for in
+`%ProgramFiles%\usbipd-win` first, so a fresh install is found without a
+restart). Sharing needs administrator rights once per device: the page
 explains it, and "Share (administrator)..." (also offered when an
 unshared device is added) runs exactly `usbipd bind --busid ID` through
 ShellExecuteEx "runas" after asking - the bus ID was checked by the
@@ -335,6 +343,93 @@ parser, so the command holds nothing else; nothing else runs elevated.
 While the VM runs, "Attach now" / "Detach now" send `usb attach ID` /
 `usb detach ID` on its control pipe (a usb-device entry's bus ID looked
 up as at a start); the VM's answer is shown cleaned.
+
+## Sharing, for VirtualBox users
+
+VirtualBox ships its own USB capture driver: any device can be taken
+from Windows at a click. vslop has no driver: usbipd-win holds the device
+and lends it over USB/IP, and it lends only devices that were **shared**
+("bound", `usbipd bind --busid ID`). Sharing changes a system setting
+(usbipd-win's registry entry for the device, and its filter driver on the
+device), so it needs administrator rights; it is done once per device and
+stays until `usbipd unbind`. A shared device still belongs to Windows
+until a client attaches it.
+
+Only vslop-manager makes that step one click (its USB page has "Share
+(administrator)..."; it is not sandboxed): it runs exactly `usbipd bind
+--busid ID` through ShellExecuteEx "runas" (`usbipd_bind_admin()`, one
+copy); Windows shows its elevation prompt; the bus ID was checked
+(`mgr_usb_busid_ok()`), so the command holds nothing else. The VM window
+and `vslop usb` (both possibly in the sandboxed VM process) never run
+usbipd's bind - they only print the manual steps (option B, 2026-12-20).
+
+### Policies (usbipd-win 4.2 and later)
+
+Found in usbipd-win's source (`Usbipd/ConnectedClient.cs`
+`HandleRequestImportAsync`, `Usbipd/Policy.cs`, `Usbipd/Program.cs`;
+read 2026-12-20, release 5.3.0), not by running it: no Windows machine
+here.
+
+- `usbipd policy add --effect Allow --operation AutoBind --hardware-id
+  VID:PID` (or `--busid ID`; at least one of them) adds a rule;
+  `usbipd policy list`, `usbipd policy remove --guid G | --all`. AutoBind
+  is the only operation. Adding a rule needs write access to usbipd-win's
+  settings (the command returns "access denied" otherwise: an
+  administrator terminal).
+- An import from **any** USB/IP client - not only `usbipd attach --wsl` -
+  of a device an Allow rule matches (and no Deny rule) binds it on the
+  spot: the server persists it as shared, as `usbipd bind` would, then
+  lends it. The client's address is not looked at ("Firewalling is not
+  supported yet").
+- Such a device is in the server's device list (OP_REQ_DEVLIST) even
+  before it is bound, and from then on stays shared.
+
+So a policy is a way to share a kind of device once, ahead of time,
+instead of each device as it is first used: with a rule for 0781:5581
+every such stick in any port attaches without an elevation prompt. It
+widens what any local USB/IP client may take (the server listens on port
+3240 for every client, WSL included), so vslop does not add policies on
+the user's machine; the user guide names the command as an option. vslop
+reads `usbipd state`, whose `PersistedGuid` is null for a device a policy
+would allow but that was never attached. Never run: an attach of a
+policy-allowed device from vslop (the window's plain attach works for it,
+since the server binds on import; the menu does not know about policies).
+
+## The VM window's USB menu (Windows)
+
+Devices > USB devices (`src/vmwin_usb_win.h`; **option B**, the owner's
+choice of 2026-12-20: **no helper process**): vslop.exe runs in the process
+sandbox once the guest starts (a job object with one active process and
+the "no child processes" mitigation, SECURITY.md "The process sandbox"), so
+the window cannot run usbipd.exe, winget or a browser - and never tries.
+The menu has fixed items: "Attach a shared device..." and "Detach a
+device..." ask for the bus ID (e.g. 1-4; `vslop usb NAME list` in a
+terminal shows this computer's devices and their bus IDs), check it
+(`mgr_usb_busid_ok()`), and run the machine's own attach/detach
+(`usb_pass_attach()`/`usb_pass_detach()` on 127.0.0.1:3240, the same code
+as the control port's `usb attach/detach`) on one worker thread; the result
+is a note in the title and, when it failed, a message box with the reason
+cleaned (`mgr_usb_clean()`) plus the share steps if the device was not
+shared. "Share a device / install usbipd-win..." shows the manual steps:
+vslop-manager's Settings > USB devices (the manager is not sandboxed and
+does both), or by hand as administrator (`usbipd bind --busid BUSID`,
+`winget install --exact --id dorssel.usbipd-win`, the .msi from the
+releases page). Without a USB controller the submenu is one greyed line
+saying so. SECURITY.md "Host USB devices in vslop-manager" has the threat
+note.
+
+The Linux SDL window has no menus: `vslop usb NAME` and the control port.
+
+## vslop usb (a terminal)
+
+`vslop usb NAME [list | attach DEV | detach DEV]` (src/ctl/vmlib.c,
+DEV a bus ID or VID:PID): the list from `usbipd state` (Linux: the
+server's device list), attach and detach through the running VM's control
+pipe (`usb attach|detach BUSID`). vslop never runs `usbipd bind` itself
+(option B): attaching a device that is not shared yet is refused with the
+manual share steps (vslop-manager's Settings > USB devices, or
+`usbipd bind -b BUSID` as administrator). Without usbipd-win it prints the
+winget command and the releases page and exits 1.
 
 ## Tests
 
@@ -369,3 +464,14 @@ up as at a start); the VM's answer is shown cleaned.
   set.
 - fuzz target `usbip` (`tests/fuzz/fuzz_usbip.c`), an isochronous stream
   included.
+- `tests/test_vmwin.sh`: the USB menu under Wine (option B): the fixed
+  items, attach/detach through the stubbed usb_plug with a checked bus ID,
+  a bad bus ID refused before any work, a failed attach shown cleaned with
+  the share steps, the instructions box, the busy and no-USB-controller
+  states (`tests/test_vmwin_win.c` answers the bus ID dialog through
+  `vmu.ask`).
+- `tests/test_vmlib.sh`: `vslop usb` (unit, and vslop.exe under Wine with
+  the stand-in usbipd.exe): list, attach/detach, the unshared device
+  refused with the manual share steps, `--share` gone.
+- `tests/test_manager.sh`: the USB page's Install / Manual install / Check
+  again.

@@ -18,17 +18,22 @@
  *    replies handed back with the guest's own identifier and sequence.
  *  - UDP: each guest port gets a host socket; datagrams to anywhere go out
  *    through it and replies come back. Port 53 at 10.0.2.3 goes to the host's
- *    DNS server (host_dns_server()).
+ *    DNS server (host_dns_server()), unless the NAT answers it itself
+ *    (restrict=isolated, DNS control: net_dnsctl.h).
  *  - TCP: the guest's connections are terminated here, in a small TCP of our
  *    own (window scaling both ways when the guest offers it; no SACK or
  *    timestamps; go-back-N retransmission), and their data is relayed over
  *    a host socket connected to the same address and port.
- * Not done: IPv6, IP fragments, ICMP other than echo (no "unreachable" or
+ * IPv6 (0.4): net_ip6.h; its TCP and UDP use the same code below.
+ * Not done: IP fragments, ICMP other than echo (no "unreachable" or
  * "time exceeded" back to the guest, so traceroute shows nothing),
  * connections from the outside in (port forwarding).
  *
  * Where the guest may go: net_nohost.h (the host only with `,host`; the
- * LAN unless `,restrict=internet`).
+ * LAN unless `,restrict=internet`; `,restrict=hostonly|isolated`).
+ * A card on an internal network (`internal=NAME`, net_inet.h) has no NAT:
+ * the entry points below hand its frames to net_inet.c instead.
+ * Packet capture of a card: net_pcap.h.
  *
  * How many connections (review S5, CODING.md 2.5). Each is a host socket,
  * so the guest must not be able to use up the host's descriptors or its
@@ -166,6 +171,10 @@ typedef struct NuTcp {
     int serr;                     /* the host socket failed a send: net_poll() resets the connection */
     int wupd;                     /* the sender made room: net_poll() may tell the guest */
     uint8_t *rx_old; uint32_t rx_old_cap;   /* rx's buffer before it grew during a send */
+    /* IPv6 (net_ip6.h): the remote address and the guest's own, as the
+     * guest sent them; rip is then only their hash */
+    int v6;
+    uint8_t rip6[16], gip6[16];
 } NuTcp;
 
 /* A pool of records of one kind: grows, never shrinks, never frees one. */
@@ -210,6 +219,7 @@ uint32_t nu_get32(const uint8_t *p);
 void nu_put16(uint8_t *p, uint32_t v);
 void nu_put32(uint8_t *p, uint32_t v);
 int net_card_receive(const uint8_t *f, uint32_t n);
+int net_card_room(uint32_t frames);   /* the selected card can take this many frames now */
 #ifndef NU_TO_GUEST                  /* a test may catch the frames instead */
 #define NU_TO_GUEST(f, n) net_card_receive((f), (n))
 #endif
@@ -236,6 +246,13 @@ int nu_job_send(const NuJob *j);
 int nu_job_done(NuJob *j, int r, uint64_t ns);
 void net_backend_flush(void);
 int net_backend_whole_tso(void);
+/* For net_ip6.c (the selected card): its NAT state, a frame to the guest
+ * (NU_TO_GUEST), and the guest's IPv6 TCP and UDP. */
+struct Nip6Pkt;
+struct nu_state *nu_selected(void);
+int nu_to_guest(const uint8_t *f, uint32_t n);
+void nu6_tcp_in(const struct Nip6Pkt *k);
+void nu6_udp_in(const struct Nip6Pkt *k);
 void net_backend_tx(const uint8_t *f, uint32_t len);
 void net_poll(void);
 /* net_poll() looks at the host sockets at most every NU_POLL_GAP ns */
@@ -249,12 +266,16 @@ int net_option(const char *m);
 uint32_t nu_sockets_open(void);
 
 /* ------------------------------------------------- more cards (-nic)
- * "-nic user[,host|,nohost][,restrict=internet][,model=virtio|e1000e]"
+ * "-nic user[,host|,nohost][,restrict=...][,model=virtio|e1000e][,mac=M][,ipv6=on|off]
+ * [,capture=FILE][,dns-hosts=FILE][,dns=sinkhole:IP][,redirect=...]" (net_ip6.h,
+ * net_pcap.h, net_dnsctl.h)
  * adds a card beside -net's (card 0), up to NET_CARDS in all. Each card
  * has a NAT of its own (its own connections, DHCP, network 10.0.(2+i).0/24:
  * the guest gets 10.0.(2+i).15, gateway .2, DNS .3) and its own host
  * access settings; card i's virtio-net/e1000e sits at PCI 00:(14h+i).0
- * with MAC 52:54:00:12:34:(56h+i). At most one card is an e1000e. Pings
+ * with MAC 52:54:00:12:34:(56h+i), or ,mac=XX:XX:XX:XX:XX:XX (0.4: a
+ * unicast address, not all zero; vslop clone gives each card a new one).
+ * At most one card is an e1000e. Pings
  * to the outside go through card 0 only (one host ping socket).
  *
  * How: every per-card state (the NAT's `nu`, virtio-net's `vn`, the
@@ -267,18 +288,24 @@ uint32_t nu_sockets_open(void);
  * load. */
 #define NET_CARDS 4
 #define NET_SLOT0 0x14                /* card i >= 1 at PCI device NET_SLOT0 + i */
-typedef struct { int virtio, nohost, restrict_; } NetCard;
+typedef struct { int virtio, nohost, restrict_; int has_mac; uint8_t mac[6]; } NetCard;   /* mac: ,mac= (0.4) */
 extern NetCard net_cards[NET_CARDS];
 extern int net_nextra;                /* cards added with -nic (1..NET_CARDS-1 when present) */
 extern int net_cur;                   /* the selected card */
 int nic_option(const char *m);        /* -nic VALUE: 0 = not understood */
+/* -net/-nic's VALUE for `card` (0: -net) into *c, err saying what is
+ * wrong (empty: not understood at all). 1 = ok. For tests: net_option()
+ * and nic_option() are this, and then die() with err. */
+int net_parse_card(const char *m, int card, NetCard *c, char *err, size_t errn);
 void net_select(int card);
 int net_ncards(void);                 /* cards in the machine (0 without -net user) */
 int net_card_virtio(int card);        /* card's model: 1 virtio-net, 0 e1000e */
 void net_card_mac(int card, uint8_t mac[6]);
 #define NIC_USAGE \
-    "  -nic user[,host][,restrict=internet][,model=virtio|e1000e]  one more network card\n" \
+    "  -nic user[,host][,restrict=...][,model=...][,mac=M][,capture=FILE][,dns-...]  one more network card\n" \
     "            beside -net's (up to 4), with a NAT of its own: card N's guest address\n" \
-    "            is 10.0.(2+N).15, gateway 10.0.(2+N).2 (card 0: -net, 10.0.2.15)\n"
+    "            is 10.0.(2+N).15, gateway 10.0.(2+N).2 (card 0: -net, 10.0.2.15)\n" \
+    "  -nic internal=NAME[,model=...][,mac=...][,capture=FILE]  one more card,\n" \
+    "            on internal network NAME (as -net internal=NAME)\n"
 
 #endif /* VSLOP_NET_NET_USER_H */

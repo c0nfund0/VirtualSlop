@@ -1,4 +1,4 @@
-# Guest agent: clipboard and file transfer
+# Guest agent: clipboard, file transfer, addresses, shutdown, clock
 
 Design for shared clipboard (text) and file transfer in both directions
 between the host and a Windows or Linux guest (branch feature/guest-agent,
@@ -59,13 +59,18 @@ guest). Types:
 
 | type | name        | body                                                   | direction |
 |------|-------------|--------------------------------------------------------|-----------|
-| 1    | HELLO       | u16 version (1), u16 flags, u32 caps, name (<= 64)     | both      |
+| 1    | HELLO       | u16 version (2; 0.3's agents 1), u16 flags, u32 caps, name (<= 64) | both |
 | 2    | CLIP_TEXT   | UTF-8 text, no NUL, <= 1 MiB                           | both      |
 | 3    | FILE_START  | u32 id, u32 0, u64 size, UTF-8 name (1..255 bytes)     | sender    |
 | 4    | FILE_DATA   | u32 id, data (1..64 KiB)                               | sender    |
 | 5    | FILE_END    | u32 id                                                 | sender    |
 | 6    | FILE_DONE   | u32 id, u32 status (0 ok, else AGP_E_*)                | receiver  |
 | 7    | FILE_CANCEL | u32 id                                                 | sender    |
+| 8    | INFO_REQ    | u32 id                                                 | host      |
+| 9    | INFO        | u32 id, u8 count, interfaces (below)                   | guest     |
+| 10   | POWER       | u32 id, u32 action (1 power off, 2 restart)            | host      |
+| 11   | TIME_SET    | u32 id, u32 nanoseconds, u64 seconds since 1970 (UTC)  | host      |
+| 12   | REPLY       | u32 id, u16 the request's type, u16 status             | guest     |
 
 HELLO: the host sends one with flag 1 (`AGP_HELLO_REQUEST`) when its
 session starts - the guest opened the port, or a snapshot was loaded - and
@@ -74,10 +79,29 @@ with flag 0. The session counts as up once the host has the guest's HELLO
 (a guest agent that connects first just sends it unasked).
 
 caps: 1 clipboard to guest, 2 clipboard from guest, 4 files to guest,
-8 files from guest. The host's HELLO says what the owner allows
+8 files from guest; protocol 2: 16 interfaces (INFO), 32 shutdown
+(POWER), 64 clock (TIME_SET), named only by the guest. The host's HELLO says what the owner allows
 (`-agent-clip`, `-agent-files`); the guest's what it can do. Unknown
 message types with a well-formed header are skipped (later versions may
 add some); unknown caps bits are ignored.
+
+**Requests (protocol 2, since 0.4).** The host asks, the guest answers
+with the same id: INFO_REQ with INFO, POWER and TIME_SET with REPLY
+(status 0 done, 1 unknown request, 2 not allowed, 3 failed, 4 malformed or
+out of range). A protocol 2 agent answers any request type it does not
+know with REPLY status 1, so later requests degrade to "update the guest
+tools"; a protocol 1 agent (the 0.3 disc) answers nothing, so the host
+never sends it what its caps do not name and says the same at once.
+POWER is answered before the guest acts (the shutdown may end the
+agent); a failure after that comes as a second REPLY. INFO's body:
+`u32 id, u8 count (<= 16)`, then per interface `u8 name length (1-63),
+name, u8 MAC length (0 or 6), MAC, u8 address count (<= 8)` and per
+address `u8 family (4 or 6), u8 prefix (<= 32 or 128), 4 or 16 bytes`;
+nothing may follow, the body is at most 3461 bytes. The agents leave out
+interfaces that are down, loopback interfaces and loopback addresses.
+TIME_SET's seconds must lie in 2000-01-01..2200-01-01.
+
+The protocol is stable since 0.4: see "Stable since 0.4" below.
 
 Clipboard is pushed, not offered and fetched: text is small (1 MiB limit),
 and a push needs no request/reply state on either side. Each side
@@ -141,8 +165,66 @@ Control port (for scripts and agents without a GUI):
 - `clipboard`: the last text the guest sent (DATA); `clipboard set TEXT`
   sends TEXT (with `keys`' escapes) to the guest as if copied on the host.
 - `drop NAME`: send `-agent-dir`/NAME (a bare name) to the guest.
+- `agent ip`: one line `OK ip NAME MAC ADDR/PREFIX ...; NAME - ADDR/PREFIX`
+  (`-`: no MAC; `OK ip none`: no interfaces). The list is asked for at the
+  agent's hello; `agent ip` answers at once from the last one and asks
+  for a new one for next time when it is older than 10 s (it waits, at
+  most 3 s, only when there is none). Names are printable ASCII without
+  spaces or `;` (anything else `_`).
+- `agent shutdown`, `agent reboot`: the guest agent shuts the guest down
+  or restarts it (OK once it agreed; 3 s at most).
+- `agent time-sync`: the guest's clock set to the host's (UTC).
+- `shutdown [SECONDS]` (also the manager's and `vslop stop`'s Shut down,
+  and a service stop) tries the guest agent first, then the ACPI power
+  button: the button at once when no agent with the shutdown cap is
+  connected, it refuses or it does not answer in 3 s, else 30 s later
+  if the guest still runs (or at once when the agent reports the
+  shutdown failed). SECONDS switches the machine off as before.
+  `shutdown button [SECONDS]`: the button alone.
+
+**Clock.** After a snapshot load the guest's clock is the one it had when
+the snapshot was saved; after host sleep or a long pause it is behind.
+vslop sends the host's time by itself (when the agent can set the clock)
+after a snapshot load (the device's `restored` callback), a `resume`,
+when its polls stopped for 30 s, or when the host's wall clock moved 5 s
+against its monotonic clock; at most every 10 s. A failure (no right to
+set the clock in the guest) is said once per session in `agent`.
+
+Fixed timings (`src/ctl/agent.h`, `src/ctl/agent.c`; not options):
+
+| constant | value | what |
+|---|---|---|
+| `AGENT_REPLY_MS` | 3 s | longest wait for an answer (control port, shutdown chain, service stop) |
+| `AGENT_BUTTON_AFTER_S` | 30 s | the power button after the agent agreed to shut down, if the guest still runs |
+| `AGENT_IP_FRESH_MS` | 10 s | an older interface list is renewed at the next `agent ip` |
+| `AGENT_TSYNC_MIN_S` | 10 s | at most one automatic clock setting in this time |
+| `AG_STILL_NS` | 30 s | polls stopped this long (host sleep, long pause): set the clock |
+| `AG_JUMP_NS` | 5 s | the host's wall clock moved this much against its monotonic clock: set the clock |
+
+The guest's answers make the host do nothing it did not ask for: each
+counts only for the one request of its kind waiting, by id; unasked
+INFO and REPLY messages are dropped; a malformed one ends the session.
 
 ## Guest agents (tools/guest-agent/)
+
+Protocol 2 (vslop-agent 2): interfaces from `getifaddrs()` (Linux) or
+`GetAdaptersAddresses()` (Windows); shutdown and restart through
+`systemctl --no-ask-password poweroff|reboot` (logind lets the desktop
+user), else `poweroff`/`reboot` (Linux), or `ExitWindowsEx` with
+`SeShutdownPrivilege` (Windows; held by desktop users); the clock through
+`clock_settime()` (root or `CAP_SYS_TIME`) or `SetSystemTime()` with
+`SeSystemtimePrivilege`. Both agents run as the desktop user, who holds
+neither by default. Windows: `install.ps1` (elevated) grants
+`SeSystemtimePrivilege` to the user at the desktop, that one account
+(LSA `LsaAddAccountRights`), records it under `HKLM\SOFTWARE\vslop-tools`
+`ClockRightSids` only when it added the right, and `install.cmd
+-UninstallAgent` removes it from those accounts again; `-NoClock` skips
+it. It takes effect at the next logon, and UAC strips it from an
+administrator's filtered token, so it helps standard users. Linux: an
+opt-in, `sudo setcap cap_sys_time+ep ~/.local/bin/vslop-agent`, nothing
+automatic. Without the right setting the clock answers "not allowed",
+noted once per session. `--no-power` and
+`--no-time` turn the two off. Nothing the host sends is run as a command.
 
 One C program, `vslop-agent.c`, for both OSes (MinGW for Windows, static
 for Linux), linked with `src/ctl/agent_proto.c`.
@@ -197,6 +279,30 @@ are buffered in either direction. After a load the host starts a new
 session and asks the guest agent for its HELLO (above); a clipboard text
 in flight may be lost. KVM test: save and load while idle, then clipboard
 both ways.
+
+## Stable since 0.4
+
+The format freeze (docs/ROADMAP_1.0.md): from 0.4 on, every later vslop
+and vslop-agent
+- keep the message header (`0x5356`, u16 type, u32 length), message types
+  1-12 with the bodies, limits, caps bits and REPLY status values above,
+  and the virtio-serial port's name `org.virtualslop.agent.0`;
+- talk to a peer of every older protocol version: a protocol 1 agent (the
+  0.3 guest tools disc) keeps clipboard and files, and the host never asks
+  it what its caps do not name; a newer agent talks to an older vslop
+  with what that vslop's HELLO offers;
+- keep the control port's agent commands (`agent`, `agent ip`, `agent
+  shutdown|reboot`, `agent time-sync`, `clipboard`, `clipboard set`,
+  `drop`; docs/CONTROL_API.md).
+
+What may change: new message types (a peer skips one it does not know,
+and a protocol 2 agent answers an unknown request with REPLY status 1),
+new caps bits (ignored by older peers), new REPLY status values, a higher
+version in HELLO. A change to an existing type's body is a new type
+instead.
+
+Known quirk: a protocol 1 agent answers nothing to a request (the host
+does not send it one, so this only matters to a peer that ignores caps).
 
 ## Tests
 

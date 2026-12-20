@@ -1,0 +1,11 @@
+-m
+16
+-smp
+2
+-usb
+-tpm
+devices.tpm
+-net
+user,model=e1000e
+-fda
+bootdemo.img

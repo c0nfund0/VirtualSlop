@@ -20,7 +20,11 @@ static int fails, checks, powers, hidings, view_ok, destroyed, td_shown, boxes, 
 static void st_power(void) { powers++; }
 static void st_hiding(HWND h) { (void)h; hidings++; }
 static int st_can_view(void) { return view_ok; }
-static const CloseOps ops = { st_power, st_hiding, st_can_view };
+static const CloseOps ops = { st_power, st_hiding, st_can_view, NULL, NULL };
+static int saves, save_ok;   /* Save state (0.4): offered when can_save says so */
+static int st_can_save(void) { return save_ok; }
+static void st_savestate(HWND h) { (void)h; saves++; }
+static const CloseOps ops_save = { st_power, st_hiding, st_can_view, st_can_save, st_savestate };
 static int st_box(HWND h, const wchar_t *t, UINT f) { (void)h; (void)t; (void)f; boxes++; return box_answer; }
 
 static LRESULT CALLBACK wp(HWND h, UINT m, WPARAM w, LPARAM l)
@@ -192,6 +196,32 @@ int main(void)
     closewin_tray_cmd(h, CW_CMD_POWEROFF);
     pump();
     CHECK(!IsWindow(h) && destroyed == 1 && !boxes, "icon: Turn off confirmed");
+
+    /* Save state (0.4): a fourth choice when the VM can save it, else not there */
+    destroyed = 0; powers = 0; boxes = 0;
+    h = mkwin(CLOSE_ASK);
+    cw.ops = &ops_save;
+    save_ok = 1;
+    cw.no_taskdialog = 0;
+    cw.test_click = CW_SAVESTATE;
+    x(h);
+    CHECK(saves == 1 && IsWindow(h) && !destroyed && !powers, "task dialog: Save state");
+    save_ok = 0;
+    x(h);
+    CHECK(saves == 1 && IsWindow(h) && !destroyed, "task dialog: no Save state when it cannot run");
+    cw.no_taskdialog = 1;
+    cw.test_click = 0;
+    save_ok = 1;
+    want = L"Save state, turn off"; own_shown = 0;
+    x(h);
+    CHECK(own_shown == 1 && saves == 2 && wcsstr(own_buttons, L"Save state, turn off|") && IsWindow(h), "own dialog: Save state (%ls)", own_buttons);
+    save_ok = 0;
+    want = L"Cancel"; own_shown = 0;
+    x(h);
+    CHECK(own_shown == 1 && !wcsstr(own_buttons, L"Save state") && saves == 2, "own dialog: no Save state when it cannot run (%ls)", own_buttons);
+    DestroyWindow(h);
+    pump();
+    destroyed = 0;
 
     /* the manifest is resource ID 1 (linked in from src/vslop.rc): else
      * Windows ignores it - no common controls 6, so no task dialog */

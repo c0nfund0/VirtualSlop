@@ -264,6 +264,33 @@ int host_random(void *p, size_t n)
     close(f);
     return ok;
 }
+/* capture= (net/net_pcap.h net_cap_create): a new file, mode 0600, a link
+ * never followed; with reuse, an existing one only if it is a regular
+ * file of this user's with one link, then emptied. 1 = ok. */
+int host_capture_create(const char *path, int reuse, HostFile *f, uint64_t *epoch_us, char *err, size_t errn)
+{
+    int fd = open(path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0 && errno == EEXIST && reuse) {
+        fd = open(path, O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);   /* a FIFO must not block this */
+        struct stat st;
+        if (fd >= 0 && (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_uid != geteuid())) {
+            close(fd);
+            snprintf(err, errn, "%s: exists and is not a plain file of yours; not overwritten", path);
+            return 0;
+        }
+        if (fd >= 0 && (ftruncate(fd, 0) || fcntl(fd, F_SETFL, O_RDWR) < 0)) { close(fd); fd = -1; }
+    }
+    if (fd < 0) {
+        snprintf(err, errn, "%s: %s", path, errno == EEXIST ? "exists already" : errno == ELOOP ? "is a link; not followed" : strerror(errno));
+        return 0;
+    }
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    *epoch_us = (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
+    *f = fd;
+    return 1;
+}
+
 /* -net user,nohost (net_nohost.h): is ip one of this host's own addresses?
  * The kernel answers: a UDP socket connected to a local address gets that
  * address as its source (the "local" routing table), any other address a
@@ -287,12 +314,80 @@ int host_addr_is_local(uint32_t ip)
     return r;
 }
 
+/* IPv6 (base.h): the same question of the routing table, and whether
+ * the source the host would use shares ip's /64 (its LAN). */
+int host_addr6_check(const uint8_t ip[16])
+{
+    int s = socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (s < 0) return -1;
+    struct sockaddr_in6 a, me;
+    socklen_t ml = sizeof me;
+    memset(&a, 0, sizeof a);
+    a.sin6_family = AF_INET6; memcpy(&a.sin6_addr, ip, 16); a.sin6_port = htons(9);   /* nothing is sent */
+    int r;
+    if (connect(s, (struct sockaddr *)&a, sizeof a) != 0)
+        r = errno == ENETUNREACH || errno == EHOSTUNREACH || errno == EADDRNOTAVAIL ? NH6_NOROUTE : -1;
+    else if (getsockname(s, (struct sockaddr *)&me, &ml) != 0 || me.sin6_family != AF_INET6) r = -1;
+    else if (!memcmp(&me.sin6_addr, ip, 16)) r = NH6_LOCAL;
+    else r = !memcmp(&me.sin6_addr, ip, 8) ? NH6_LAN : 0;
+    close(s);
+    return r;
+}
+
 /* The -tpm state file (review D24): read and write for this user only, as
  * host_save_file() creates every file it writes. 1 = done. */
 int host_file_private(const char *path)
 {
     return chmod(path, 0600) == 0;
 }
+
+/* ------------------------------------- internal networks (net/net_inet.h)
+ * The network's folder: <host_local_dir()>/vslop-net/NAME, each level made
+ * 0700 if missing and then checked with lstat: a folder (not a link) of
+ * this user's with no rights for anyone else, else refused. */
+#include "net/net_inet.h"
+static int hin_dir1(const char *d, char *err, size_t errn)
+{
+    struct stat st;
+    if (mkdir(d, 0700) != 0 && errno != EEXIST) { snprintf(err, errn, "cannot make %s: %s", d, strerror(errno)); return 0; }
+    if (lstat(d, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != getuid() || (st.st_mode & 077)) {
+        snprintf(err, errn, "%s is not a folder of this user's with mode 0700", d);
+        return 0;
+    }
+    return 1;
+}
+static int hin_dir(const char *name, char *out, size_t outn, char *err, size_t errn)
+{
+    char base[sizeof(((struct sockaddr_un *)0)->sun_path) + 64];
+    if (!host_local_dir(base, sizeof base, err, errn)) return 0;
+    int n = snprintf(out, outn, "%s/vslop-net", base);
+    if (n < 0 || (size_t)n >= outn) { snprintf(err, errn, "the folder's path is too long"); return 0; }
+    if (!hin_dir1(out, err, errn)) return 0;
+    n = snprintf(out, outn, "%s/vslop-net/%s", base, name);
+    if (n < 0 || (size_t)n >= outn) { snprintf(err, errn, "the folder's path is too long"); return 0; }
+    return hin_dir1(out, err, errn);
+}
+/* 127.0.0.1:port, no SO_REUSEADDR/SO_REUSEPORT: no other socket can bind
+ * it while this one is open (which is also how a stale member file is
+ * told: its port binds). Buffers of 1 MB, so a burst between two guests
+ * is not lost at the default size. */
+static intptr_t hin_bind(uint16_t port, uint16_t *got)
+{
+    int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (s < 0) return -1;
+    struct sockaddr_in a;
+    socklen_t al = sizeof a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(0x7F000001u); a.sin_port = htons(port);
+    if (bind(s, (struct sockaddr *)&a, sizeof a) != 0 || getsockname(s, (struct sockaddr *)&a, &al) != 0) { close(s); return -1; }
+    int b = 1 << 20;
+    setsockopt(s, SOL_SOCKET, SO_RCVBUF, &b, sizeof b);
+    setsockopt(s, SOL_SOCKET, SO_SNDBUF, &b, sizeof b);
+    *got = ntohs(a.sin_port);
+    return s;
+}
+static int hin_remove(const char *path) { return unlink(path) == 0 || errno == ENOENT; }
+const InetHost host_inet = { hin_dir, hin_bind, hin_remove, host_file_private };
 
 /* ------------------------------------------- disk snapshots (disk/disk_snap.h) */
 #include "disk/disk_snap.h"
@@ -328,4 +423,6 @@ static int hds_canon(const char *path, char *out, size_t n)
     free(r);
     return ok;
 }
-const DsnapHost host_dsnap = { hds_mkdir, hds_remove, hds_set_readonly, hds_stamp, hds_canon };
+static int hds_rename_dir(const char *from, const char *to) { return renameat2(AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE) == 0; }
+static int hds_rmdir(const char *path) { return rmdir(path) == 0; }
+const DsnapHost host_dsnap = { hds_mkdir, hds_remove, hds_set_readonly, hds_stamp, hds_canon, hds_rename_dir, hds_rmdir };

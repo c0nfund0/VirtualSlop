@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * agent_proto.h - the guest agent protocol (clipboard, file transfer)
+ * agent_proto.h - the guest agent protocol (clipboard, file transfer;
+ * from protocol 2 also the guest's addresses, shutdown and its clock)
  * spoken over the virtio-serial port "org.virtualslop.agent.0". Pure code:
  * no host, guest or device calls, only <stdint.h>/<string.h>, so the host
  * (src/ctl/agent.c) and both guest agents (tools/guest-agent/) link the
@@ -20,7 +21,7 @@
 
 #define AGP_PORT_NAME   "org.virtualslop.agent.0"
 #define AGP_MAGIC       0x5356u          /* "VS" */
-#define AGP_VERSION     1u
+#define AGP_VERSION     2u               /* 1: 0.3's agents (clipboard, files) */
 #define AGP_HDR         8u
 #define AGP_CLIP_MAX    (1u << 20)       /* clipboard text, bytes of UTF-8 */
 #define AGP_CHUNK       65536u           /* file data per FILE_DATA */
@@ -36,7 +37,13 @@ enum {
     AGP_FILE_DATA = 4,    /* u32 id, data */
     AGP_FILE_END = 5,     /* u32 id */
     AGP_FILE_DONE = 6,    /* u32 id, u32 status */
-    AGP_FILE_CANCEL = 7   /* u32 id */
+    AGP_FILE_CANCEL = 7,  /* u32 id */
+    /* protocol 2: requests from the host, each answered by the guest */
+    AGP_INFO_REQ = 8,     /* host: u32 id - the guest's network interfaces */
+    AGP_INFO = 9,         /* guest: u32 id, u8 count, interfaces (agp_parse_info()) */
+    AGP_POWER = 10,       /* host: u32 id, u32 AGP_POWER_OFF or AGP_POWER_REBOOT */
+    AGP_TIME_SET = 11,    /* host: u32 id, u32 nanoseconds, u64 seconds since 1970 (UTC) */
+    AGP_REPLY = 12        /* guest: u32 id, u16 the request's type, u16 AGP_R_* */
 };
 /* HELLO flags: the host asks the guest to send its HELLO (again), as at
  * the start of a session on the host side (after a snapshot load) */
@@ -47,6 +54,22 @@ enum {
 #define AGP_CAP_FILES_TO_GUEST   4u
 #define AGP_CAP_FILES_FROM_GUEST 8u
 #define AGP_CAP_ALL              15u
+/* protocol 2: what the guest agent can do (the host's HELLO sets none) */
+#define AGP_CAP_INFO             16u
+#define AGP_CAP_POWER            32u
+#define AGP_CAP_TIME             64u
+#define AGP_CAP_V2               (AGP_CAP_INFO | AGP_CAP_POWER | AGP_CAP_TIME)
+/* AGP_POWER actions */
+#define AGP_POWER_OFF            1u
+#define AGP_POWER_REBOOT         2u
+/* AGP_REPLY status. A guest agent answers a message type it does not know
+ * with AGP_R_UNKNOWN (protocol 2 on); protocol 1 agents answer nothing, so
+ * the host asks them nothing their caps do not name. */
+enum { AGP_R_OK = 0, AGP_R_UNKNOWN = 1, AGP_R_DENIED = 2, AGP_R_FAILED = 3, AGP_R_BAD = 4 };
+const char *agp_reply_text(uint32_t r);
+/* AGP_TIME_SET's seconds: what a guest accepts (2000-01-01 to 2200-01-01) */
+#define AGP_TIME_MIN             946684800ull
+#define AGP_TIME_MAX             7258118400ull
 /* FILE_DONE status */
 enum {
     AGP_E_OK = 0, AGP_E_REFUSED = 1, AGP_E_NAME = 2, AGP_E_TOO_BIG = 3, AGP_E_NOSPACE = 4,
@@ -101,5 +124,39 @@ size_t agp_name_clean(const uint8_t *in, size_t n, char out[AGP_NAME_OUT + 1]);
 /* "stem (k).ext" for name "stem.ext" (k 1-99), into out (cap bytes).
  * 0 = does not fit. */
 size_t agp_name_variant(const char *name, int k, char *out, size_t cap);
+
+/* ------------------------------------------------------------ the guest's interfaces
+ * AGP_INFO's body: u32 id, u8 count (<= AGP_IFS), then per interface
+ *   u8 name length (1..AGP_IFNAME_MAX), name, u8 MAC length (0 or 6), MAC,
+ *   u8 address count (<= AGP_IF_ADDRS), per address u8 family (4 or 6),
+ *   u8 prefix length (<= 32 or 128), 4 or 16 address bytes.
+ * Nothing else may follow. Addresses are binary, so there is no text to
+ * parse; names are display text only, cleaned to printable ASCII without
+ * spaces or ';' (anything else becomes '_'). */
+#define AGP_IFS          16u
+#define AGP_IF_ADDRS     8u
+#define AGP_IFNAME_MAX   63u
+#define AGP_INFO_MAX     (5u + AGP_IFS * (1u + AGP_IFNAME_MAX + 7u + 1u + AGP_IF_ADDRS * 18u))
+typedef struct { uint8_t family, prefix; uint8_t a[16]; } AgpAddr;        /* family 4 or 6 */
+typedef struct {
+    char name[AGP_IFNAME_MAX + 1];
+    uint8_t mac[6], has_mac, naddr;
+    AgpAddr addr[AGP_IF_ADDRS];
+} AgpIf;
+typedef struct { uint32_t n; AgpIf ifs[AGP_IFS]; } AgpIfList;
+/* 1 = well formed (out filled); 0 = refused as a whole. */
+int agp_parse_info(const uint8_t *b, uint32_t n, uint32_t *id, AgpIfList *out);
+/* The body for l (names cut to AGP_IFNAME_MAX, counts to the limits):
+ * its length, 0 = out (cap bytes) too small. */
+uint32_t agp_put_info(uint8_t *out, uint32_t cap, uint32_t id, const AgpIfList *l);
+/* "10.0.2.15/24", "fec0::5054:ff:fe12:3456/64" (RFC 5952: lower case, the
+ * longest run of two or more zero groups as "::"): its length. cap >= 44. */
+size_t agp_fmt_addr(const AgpAddr *a, char *out, size_t cap);
+/* One line: "NAME MAC ADDR/P ...; NAME - ADDR/P" ("-": no MAC), whole
+ * interfaces only, " ..." when the rest did not fit; "none" for no
+ * interfaces. Its length (< cap). */
+size_t agp_fmt_ifs(const AgpIfList *l, char *out, size_t cap);
+/* AGP_REPLY's body */
+int agp_parse_reply(const uint8_t *b, uint32_t n, uint32_t *id, uint16_t *type, uint16_t *status);
 
 #endif /* VSLOP_CTL_AGENT_PROTO_H */

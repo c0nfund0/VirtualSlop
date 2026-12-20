@@ -25,6 +25,11 @@ Files from the host land in ~/Downloads/vslop; send one to the host with
     vslop-agent send FILE...
 Is it connected?   vslop-agent status
 "no agent port": vslop was started without -agent (or -guest-tools).
+The agent also tells vslop the guest's addresses, shuts the guest down
+when vslop asks (systemctl poweroff; Shut down tries it before the power
+button) and sets the clock after a snapshot load when it may (root or
+CAP_SYS_TIME: sudo setcap cap_sys_time+ep ~/.local/bin/vslop-agent).
+--no-power and --no-time turn those off.
 
 Clock: start vslop with -rtc utc for Linux guests (Linux keeps the hardware
 clock in UTC).

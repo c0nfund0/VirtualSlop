@@ -647,6 +647,88 @@ static void test_vnet_roundtrip(void)
     g_net = saved_net; g_net_virtio = saved_virt;
 }
 
+/* virtio-rng (-rng, on by default since 0.4). An older vslop's snapshot:
+ * b rewritten as 0.3 wrote it - no RNG0 section (rng_off 0), or RNG0
+ * saying "off" as 0.4 with -rng off writes it (rng_off 1) - and without the
+ * PCI function at 00:18.0. Walks the sections (RAM's bytes could hold any
+ * tag). 1 = done. */
+static int snap_as_older(SnapBuf *b, int rng_off)
+{
+    size_t i = 20;   /* magic, version, RAM size, high RAM */
+    int pci = 0, rng = 0;
+    while (i + 12 <= b->n) {
+        uint32_t tag; uint64_t len;
+        memcpy(&tag, b->p + i, 4); memcpy(&len, b->p + i + 4, 8);
+        if (len > b->n - i - 12) return 0;
+        uint8_t *body = b->p + i + 12;
+        if (tag == SNAP_T_VRNG) {
+            if (rng_off) {   /* the body becomes the one byte 0 */
+                body[0] = 0;
+                memmove(body + 1, body + len, b->n - (size_t)(body + len - b->p));
+                b->n -= (size_t)len - 1; len = 1;
+                memcpy(b->p + i + 4, &len, 8);
+            } else memcpy(b->p + i, "XXX0", 4);   /* an unknown section: skipped */
+            rng = 1;
+        }
+        if (tag == SNAP_T_PCI) {
+            uint32_t n; memcpy(&n, body + 4, 4);
+            for (uint32_t k = 0; k < n; k++) {
+                uint8_t *e = body + 8 + 259u * k;
+                if (e[0] != VRNG_SLOT) continue;
+                memmove(e, e + 259, b->n - (size_t)(e + 259 - b->p));
+                b->n -= 259; len -= 259; n--;
+                memcpy(body + 4, &n, 4); memcpy(b->p + i + 4, &len, 8);
+                pci = 1;
+                break;
+            }
+        }
+        i += 12 + (size_t)len;
+    }
+    return pci && rng;
+}
+
+/* virtio-rng: its section RNG0 round trips; what 0.2/0.3 wrote (no RNG0,
+ * no PCI function at 00:18.0) loads with -rng on, the device left as at
+ * power-on (owner, 2026-12-20: formats frozen in 0.4); so does a -rng off
+ * snapshot. Refused: the state with -rng off, or the state without its
+ * PCI function (damaged). */
+static void test_rng_roundtrip(void)
+{
+    CHECK(g_rng == 1, "virtio-rng is on by default");
+    pci_reset();   /* the PCI functions the stub machine registered */
+    PciFn *f = NULL;
+    for (int i = 0; i < pci_nfns; i++) if (pci_fns[i].dev == VRNG_SLOT) f = &pci_fns[i];
+    CHECK(f && f->snap_optional, "its PCI function is there, optional in a snapshot");
+    if (!f) return;
+    VirtioDev *v = (VirtioDev *)f->ctx;
+    SnapBuf b;
+    CHECK(snap_build(&b), "a machine with virtio-rng is saved: %s", snap_err);
+    CHECK(snap_apply(b.p, b.n), "and loaded: %s", snap_err);
+    SnapBuf o = { (uint8_t *)malloc(b.n), b.n, b.n };
+    for (int off = 0; off < 2; off++) {
+        memcpy(o.p, b.p, b.n); o.n = b.n;
+        CHECK(snap_as_older(&o, off), "a snapshot as %s wrote it", off ? "-rng off" : "0.3");
+        v->status = 0x0F; v->drv_features = 1ull << 32; f->cfg[4] = 6;   /* this guest's driver runs */
+        CHECK(snap_apply(o.p, o.n), "%s snapshot loads with -rng on: %s", off ? "a -rng off" : "a 0.3", snap_err);
+        CHECK(v->status == 0 && v->drv_features == 0 && f->cfg[4] == 0 && !v->q[0].enabled,
+              "and virtio-rng is as at power-on (status %02X, command %02X)", v->status, f->cfg[4]);
+    }
+    g_rng = 0;
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "-rng on"), "a snapshot with virtio-rng's state is refused with -rng off: %s", snap_err);
+    g_rng = 1;
+    /* the state without the function: damaged */
+    memcpy(o.p, b.p, b.n); o.n = b.n;
+    snap_as_older(&o, 0);
+    for (size_t i = 20; i + 12 <= o.n; ) {   /* put RNG0 back */
+        uint64_t len; memcpy(&len, o.p + i + 4, 8);
+        if (!memcmp(o.p + i, "XXX0", 4)) { uint32_t t = SNAP_T_VRNG; memcpy(o.p + i, &t, 4); break; }
+        i += 12 + (size_t)len;
+    }
+    CHECK(!snap_apply(o.p, o.n) && strstr(snap_err, "damaged"), "virtio-rng's state without its PCI function is refused: %s", snap_err);
+    free(o.p);
+    free(b.p);
+}
+
 /* Extra drives (-drive, 0.3): an AHCI disk and a virtio-blk disk of
  * their own are saved with their place and size (DRV0) and the virtio
  * device's transport (VBX0); other drives are refused. Last: it adds a
@@ -771,6 +853,7 @@ int main(void)
     test_vgpu_roundtrip();
     test_fwvars_roundtrip();
     test_vnet_roundtrip();
+    test_rng_roundtrip();
     test_drives_roundtrip();   /* last: adds a PCI device */
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

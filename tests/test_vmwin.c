@@ -2,11 +2,14 @@
 /*
  * test_vmwin.c - src/ui_vmwin.h, the VM window's platform-free part: the
  * host key (Right Ctrl) and what it eats, the commands its chords give,
- * asking by pressing twice (SDL), the VM's name and the title, -menu. Run by
- * tests/test_vmwin.sh.
+ * asking by pressing twice (SDL), the VM's name and the title, -menu.
+ * Run by tests/test_vmwin.sh.
  */
 #include <stdio.h>
 #include "ui_vmwin.h"
+#if defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wunused-function"   /* manager_core.h: a header of static functions */
+#endif
 
 static int fails, checks;
 #define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)

@@ -5,6 +5,11 @@
 #include "dev/dev_e1000e.h"
 #include "net/net_nohost.h"
 #include "dev/dev_virtio_net.h"
+#include "net/net_pcap.h"
+#include "net/net_dnsctl.h"
+#include "net/net_dnslog.h"
+#include "net/net_inet.h"
+#include "net/net_ip6.h"
 
 #define NU_BUF_MIN  (64u << 10)   /* a connection's buffer, each direction, while in use... */
 #define NU_TXMAX    (256u << 10)  /* ...growing to this (host -> guest) */
@@ -22,7 +27,11 @@ typedef char nu_ws_check[NU_RXMAX <= (65535u << NU_WS) + 4 ? 1 : -1];
 #endif
 enum { NU_CONNECTING = 1, NU_OPEN };
 
-typedef struct NuUdp { struct NuUdp *hnext; int used; intptr_t s; uint16_t gport; uint64_t t_active; } NuUdp;
+/* kind: NU_UDP4 an IPv4 flow; NU_UDP6 IPv6 through an AF_INET6 socket;
+ * NU_UDP64 IPv6 from the guest to the DNS address, through an IPv4 socket
+ * to the host's resolver. gip6: the guest's address of an IPv6 flow. */
+enum { NU_UDP4, NU_UDP6, NU_UDP64 };
+typedef struct NuUdp { struct NuUdp *hnext; int used; intptr_t s; uint16_t gport; uint64_t t_active; int kind; uint8_t gip6[16]; } NuUdp;
 
 struct nu_state nu;   /* card 0's NAT; the header's `nu` */
 /* -nic's cards (net_user.h): the code below works on the selected card's */
@@ -37,11 +46,36 @@ static int net_card0_known;
 
 int net_ncards(void) { return g_net ? 1 + net_nextra : 0; }
 int net_card_virtio(int card) { return card && card <= net_nextra ? net_cards[card].virtio : net_card0_known ? net_cards[0].virtio : g_net_virtio; }
+static int net_mac0_set;   /* -net's ,mac= (card 0) */
+static uint8_t net_mac0[6];
 void net_card_mac(int card, uint8_t mac[6])
 {
     static const uint8_t base[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
+    if (card == 0 && net_mac0_set) { memcpy(mac, net_mac0, 6); return; }   /* an explicit mac= wins, also on an internal card */
+    if (card > 0 && card <= net_nextra && card < NET_CARDS && net_cards[card].has_mac) { memcpy(mac, net_cards[card].mac, 6); return; }
+    if (inet_on(card)) { inet_card_mac(card, mac); return; }   /* its own, not card N's of every VM */
     memcpy(mac, base, 6);
     mac[5] = (uint8_t)(base[5] + card);
+}
+/* "XX:XX:XX:XX:XX:XX" (N bytes of text, hex either case): a unicast
+ * address that is not all zero. 1 = taken. */
+static int net_mac_parse(const char *p, size_t n, uint8_t mac[6])
+{
+    if (n != 17) return 0;
+    for (int i = 0; i < 6; i++) {
+        unsigned v = 0;
+        for (int k = 0; k < 2; k++) {
+            char c = p[i * 3 + k];
+            unsigned d = c >= '0' && c <= '9' ? (unsigned)(c - '0') : c >= 'a' && c <= 'f' ? (unsigned)(c - 'a' + 10) :
+                         c >= 'A' && c <= 'F' ? (unsigned)(c - 'A' + 10) : 16u;
+            if (d > 15) return 0;
+            v = v << 4 | d;
+        }
+        if (i < 5 && p[i * 3 + 2] != ':') return 0;
+        mac[i] = (uint8_t)v;
+    }
+    if (mac[0] & 1) return 0;   /* multicast */
+    return (mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) != 0;
 }
 void net_select(int card)
 {
@@ -64,8 +98,16 @@ static uint32_t nu_hash3(uint32_t ip, uint16_t a, uint16_t b)
     uint32_t h = ip * 0x9E3779B1u ^ ((uint32_t)a << 16 | b) * 0x85EBCA77u;
     return h ^ h >> 15;
 }
+/* An IPv6 connection's two addresses, folded (its rip, for the hash) */
+static uint32_t nu6_fold(const uint8_t r[16], const uint8_t g[16])
+{
+    uint32_t h = 6;
+    for (int i = 0; i < 16; i += 4) h = (h ^ nu_get32(r + i)) * 0x9E3779B1u ^ nu_get32(g + i);
+    return h;
+}
+static const uint8_t nu6_zero[16];
 #define NU_TCP_H(c) nu_hash3((c)->rip, (c)->gport, (c)->rport)
-#define NU_UDP_H(u) nu_hash3(0, (u)->gport, 0)
+#define NU_UDP_H(u) nu_hash3((u)->kind ? nu6_fold(nu6_zero, (u)->gip6) ^ (uint32_t)(u)->kind : 0, (u)->gport, 0)
 /* hnext is the first member of both record kinds, `used` the second */
 typedef char nu_layout_check[offsetof(NuTcp, used) == sizeof(void *) && offsetof(NuUdp, used) == sizeof(void *) ? 1 : -1];
 static int nu_rec_used(void *r) { return *(int *)((char *)r + sizeof(void *)); }
@@ -195,8 +237,13 @@ void nu_put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8
 static uint64_t nu_age(uint64_t now, uint64_t t) { return now > t ? now - t : 0; }
 static int seq_lt(uint32_t a, uint32_t b) { return (int32_t)(a - b) < 0; }
 static int seq_le(uint32_t a, uint32_t b) { return (int32_t)(a - b) <= 0; }
-int net_card_receive(const uint8_t *f, uint32_t n) { return g_net_virtio ? vnet_receive(f, n) : e1k_receive(f, n); }
-static int net_card_rx_room(uint32_t frames) { return g_net_virtio ? vnet_rx_room(frames) : e1k_rx_room(frames); }
+int net_card_receive(const uint8_t *f, uint32_t n)
+{
+    int r = g_net_virtio ? vnet_receive(f, n) : e1k_receive(f, n);
+    if (r) ncap_frame(f, n);   /* capture= (net_pcap.h): what the guest was given */
+    return r;
+}
+int net_card_room(uint32_t frames) { return g_net_virtio ? vnet_rx_room(frames) : e1k_rx_room(frames); }
 /* The longest frame the card takes for one TCP segment of many MSS (0: one MSS only). */
 static uint32_t net_card_tso_max(void) { return g_net_virtio ? vnet_tso_max() : 0; }
 
@@ -219,6 +266,8 @@ static int nu_ip_out(uint32_t src, uint8_t proto, uint32_t plen)
     nu_put16(ip + 10, csum_fold(csum_add(0, ip, 20)));
     return NU_TO_GUEST(f, 34 + plen);
 }
+struct nu_state *nu_selected(void) { return &nu; }
+int nu_to_guest(const uint8_t *f, uint32_t n) { return NU_TO_GUEST(f, n); }
 static uint32_t nu_pseudo(uint32_t src, uint32_t dst, uint8_t proto, uint32_t len)
 {
     return (src >> 16) + (src & 0xFFFF) + (dst >> 16) + (dst & 0xFFFF) + proto + len;
@@ -283,12 +332,15 @@ static void nu_dhcp(const uint8_t *b, uint32_t n)
 }
 
 /* ---------------------------------------------------------------- UDP */
-static uint32_t nu_host_addr(uint32_t dst, uint16_t port, int *ok)
+/* Where a guest datagram or connection to dst:*port goes on the host;
+ * *port may change (a redirect). */
+static uint32_t nu_host_addr(uint32_t dst, uint16_t *port, int *ok)
 {
     *ok = 1;
+    if (ndc_redirect(dst, port)) return 0x7F000001u;   /* redirect= (net_dnsctl.h): the owner's port, in every mode */
     if (nu_net_blocks(dst)) { *ok = 0; return dst; }   /* no host access, restrict=internet (net_nohost.h) */
     if (dst == NU_GW) return 0x7F000001u;
-    if (dst == NU_DNS) { *ok = port == 53 && nu.dns; return nu.dns; }
+    if (dst == NU_DNS) { *ok = *port == 53 && nu.dns; return nu.dns; }
     if ((dst & 0xFFFFFF00u) == NU_NET || (dst >> 24) == 127 || (dst >> 28) >= 14 || !dst) *ok = 0;
     return dst;
 }
@@ -313,52 +365,147 @@ static void nu_udp_evict(void)
                 (unsigned)nu.udp_max);
     nu_udp_close(old);
 }
-static NuUdp *nu_udp_find(uint16_t gport)
+static NuUdp *nu_udp_find(int kind, const uint8_t *gip6, uint16_t gport)
 {
     if (!nu.udp.hn) return NULL;
-    for (NuUdp *u = (NuUdp *)nu.udp.hash[nu_hash3(0, gport, 0) & (nu.udp.hn - 1)]; u; u = u->hnext)
-        if (u->gport == gport) return u;
+    uint32_t h = nu_hash3(kind ? nu6_fold(nu6_zero, gip6) ^ (uint32_t)kind : 0, gport, 0);
+    for (NuUdp *u = (NuUdp *)nu.udp.hash[h & (nu.udp.hn - 1)]; u; u = u->hnext)
+        if (u->gport == gport && u->kind == kind && (!kind || !memcmp(u->gip6, gip6, 16))) return u;
     return NULL;
+}
+/* The flow's socket, made when it is new (within the cap and the shared
+ * descriptor budget: the longest-quiet one goes). NULL = none: the
+ * datagram is lost. */
+static NuUdp *nu_udp_get(int kind, const uint8_t *gip6, uint16_t sport)
+{
+    NuUdp *s = nu_udp_find(kind, gip6, sport);
+    if (s) return s;
+    if (nu.udp.live >= nu.udp_max || (nu.udp.live && !fd_budget_room(1))) nu_udp_evict();
+    if (!fd_budget_room(1)) { nu.budget_refused++; return NULL; }   /* none of ours to give back */
+    intptr_t h = kind == NU_UDP6 ? host_udp_open6() : host_udp_open();
+    if (h == -1) return NULL;   /* the host has no socket for us */
+    if (!(s = (NuUdp *)nu_pool_take(&nu.udp, sizeof *s, 0))) { host_sock_close(h); return NULL; }
+    s->used = 1; s->s = h; s->gport = sport; s->kind = kind;
+    if (kind) memcpy(s->gip6, gip6, 16);
+    nu_hash_add(&nu.udp, s, NU_UDP_H(s));
+    nu.udp.live++;
+    return s;
 }
 static void nu_udp_in(uint32_t dst, const uint8_t *u, uint32_t n)
 {
     uint16_t sport = nu_get16(u), dport = nu_get16(u + 2), ul = nu_get16(u + 4);
     if (ul < 8 || ul > n) return;
     if (dport == 67) { nu_dhcp(u + 8, ul - 8u); return; }
-    int ok;
-    uint32_t hip = nu_host_addr(dst, dport, &ok);
-    if (!ok) return;
-    NuUdp *s = nu_udp_find(sport);
-    if (!s) {
-        /* the cap, or the descriptor budget shared with virtio-fs
-         * (fd_budget.h): the longest-quiet one goes */
-        if (nu.udp.live >= nu.udp_max || (nu.udp.live && !fd_budget_room(1))) nu_udp_evict();
-        if (!fd_budget_room(1)) { nu.budget_refused++; return; }   /* none of ours to give back: lost */
-        intptr_t h = host_udp_open();
-        if (h == -1) return;   /* the host has no socket for us: the datagram is lost */
-        if (!(s = (NuUdp *)nu_pool_take(&nu.udp, sizeof *s, 0))) { host_sock_close(h); return; }
-        s->used = 1; s->s = h; s->gport = sport;
-        nu_hash_add(&nu.udp, s, NU_UDP_H(s));
-        nu.udp.live++;
+    uint32_t k;   /* the NAT's own DNS answers: restrict=isolated, DNS control (net_dnsctl.h) */
+    if (dst == NU_DNS && dport == 53 && ndc_udp_query(sport, u + 8, ul - 8u, nu.fb + 42, 1472, &k, g_net_restrict == NET_RESTRICT_ISOLATED)) {
+        if (k) nu_udp_out(NU_DNS, 53, sport, NU_GUEST, k);
+        return;
     }
+    int ok;
+    uint32_t hip = nu_host_addr(dst, &dport, &ok);
+    if (!ok) return;
+    NuUdp *s = nu_udp_get(NU_UDP4, NULL, sport);
+    if (!s) return;
     s->t_active = host_ns();
     host_sock_sendto(s->s, u + 8, ul - 8u, hip, dport);
 }
+static void nu6_udp_poll(NuUdp *u);
 static void nu_udp_poll(NuUdp *u)
 {
+    if (u->kind) { nu6_udp_poll(u); return; }
     for (int k = 0; k < 16; k++) {
-        if (!net_card_rx_room(2)) return;   /* leave it in the socket until the guest has buffers */
+        if (!net_card_room(2)) return;   /* leave it in the socket until the guest has buffers */
         uint32_t ip; uint16_t port;
         int n = host_sock_recvfrom(u->s, nu.fb + 42, 1472, &ip, &port);
         if (n < 0) return;
         /* the reply's source, as the guest addressed it */
         uint32_t src = ip;
         int dns = ip == nu.dns && port == 53;
-        if (!dns && g_net_restrict && nu_private_addr(ip)) continue;   /* restrict=internet: not from the LAN either */
-        if (dns) src = NU_DNS;
+        if (!dns && ndc_redirect_from(&src, &port)) {   /* a redirect's host port: from the address the guest wrote to */
+            u->t_active = host_ns();
+            nu_udp_out(src, port, u->gport, NU_GUEST, (uint32_t)n);
+            continue;
+        }
+        if (!dns && g_net_restrict == NET_RESTRICT_INTERNET && nu_private_addr(ip)) continue;   /* not from the LAN either */
+        if (!dns && g_net_restrict >= NET_RESTRICT_HOSTONLY && (ip >> 24) != 127) continue;    /* this host's loopback only */
+        if (dns) { src = NU_DNS; if (ndl_on()) ndl_reply(u->gport, nu.fb + 42, (uint32_t)n); }   /* dns-log (net_dnslog.h) */
         else if ((ip >> 24) == 127) src = NU_GW;
         u->t_active = host_ns();
         nu_udp_out(src, port, u->gport, NU_GUEST, (uint32_t)n);
+    }
+}
+
+/* ---------------------------------------------------------------- UDP over IPv6 */
+static const uint8_t nu6_loop[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
+/* Where a guest's IPv6 datagram or connection to dst:*port goes on the
+ * host: 6 = hip6 (an AF_INET6 socket), 4 = *hip4 (the resolver, for the
+ * DNS address), 0 = nowhere (refused). Redirects (redirect=) are IPv4's. */
+static int nu6_host_addr(const uint8_t dst[16], uint16_t port, uint8_t hip6[16], uint32_t *hip4)
+{
+    if (nip6_in_prefix(dst)) {   /* the card's own /64: the gateway and DNS only */
+        if (nip6_is(dst, 2) && !nu_net_blocks(NU_GW)) { memcpy(hip6, nu6_loop, 16); return 6; }   /* ,host: this host's ::1 */
+        if (nip6_is(dst, 3) && port == 53 && nu.dns && !nu_net_blocks(NU_DNS)) { *hip4 = nu.dns; return 4; }
+        return 0;
+    }
+    if (nu_net_blocks6(dst)) return 0;
+    memcpy(hip6, dst, 16);
+    return 6;
+}
+/* UDP datagram (payload already at nu.fb + NIP6_PAY + 8) to the guest */
+static int nu6_udp_out(const uint8_t src[16], uint16_t sport, uint16_t dport, const uint8_t dst[16], uint32_t n)
+{
+    uint8_t *u = nu.fb + NIP6_PAY;
+    nu_put16(u, sport); nu_put16(u + 2, dport); nu_put16(u + 4, 8 + n); u[6] = u[7] = 0;
+    uint16_t c = csum_fold(csum_add(nip6_pseudo(src, dst, 17, 8 + n), u, 8 + n));
+    nu_put16(u + 6, c ? c : 0xFFFF);
+    return nip6_out(src, dst, 17, 8 + n);
+}
+void nu6_udp_in(const Nip6Pkt *k)
+{
+    const uint8_t *u = k->p;
+    if (k->n < 8) return;
+    uint16_t sport = nu_get16(u), dport = nu_get16(u + 2), ul = nu_get16(u + 4);
+    if (ul < 8 || ul > k->n) return;
+    uint32_t alen;   /* the NAT's own DNS answers, as over IPv4 */
+    if (nip6_is(k->dst, 3) && dport == 53 &&
+        ndc_udp_query(sport, u + 8, ul - 8u, nu.fb + NIP6_PAY + 8, 1500 - 48, &alen, g_net_restrict == NET_RESTRICT_ISOLATED)) {
+        uint8_t src[16], dst[16];
+        memcpy(src, k->dst, 16); memcpy(dst, k->src, 16);
+        if (alen) nu6_udp_out(src, 53, sport, dst, alen);
+        return;
+    }
+    uint8_t hip6[16];
+    uint32_t hip4 = 0;
+    int fam = nu6_host_addr(k->dst, dport, hip6, &hip4);
+    if (!fam) { nip6_unreach(k, 1); return; }   /* refused: the guest hears at once */
+    NuUdp *s = nu_udp_get(fam == 6 ? NU_UDP6 : NU_UDP64, k->src, sport);
+    if (!s) return;
+    s->t_active = host_ns();
+    int r = fam == 6 ? host_sock_sendto6(s->s, u + 8, ul - 8u, hip6, dport) : host_sock_sendto(s->s, u + 8, ul - 8u, hip4, dport);
+    if (r == -2) nip6_unreach(k, 1);   /* the host has no route there (code 1: a hard error, see nip6_unreach) */
+}
+static void nu6_udp_poll(NuUdp *u)
+{
+    for (int k = 0; k < 16; k++) {
+        if (!net_card_room(2)) return;
+        uint8_t ip6[16], src[16];
+        uint16_t port;
+        int n;
+        if (u->kind == NU_UDP64) {   /* the resolver's answers only, from the DNS address */
+            uint32_t ip;
+            if ((n = host_sock_recvfrom(u->s, nu.fb + NIP6_PAY + 8, 1500 - 48, &ip, &port)) < 0) return;
+            if (ip != nu.dns || port != 53) continue;
+            if (ndl_on()) ndl_reply(u->gport, nu.fb + NIP6_PAY + 8, (uint32_t)n);
+            nip6_addr(net_cur, 3, src);
+        } else {
+            if ((n = host_sock_recvfrom6(u->s, nu.fb + NIP6_PAY + 8, 1500 - 48, ip6, &port)) < 0) return;
+            int loop = !memcmp(ip6, nu6_loop, 16);
+            if (g_net_restrict >= NET_RESTRICT_HOSTONLY && !loop) continue;            /* this host's loopback only */
+            if (g_net_restrict == NET_RESTRICT_INTERNET && !loop && nu_private6(ip6)) continue;   /* not from the LAN */
+            if (loop) nip6_addr(net_cur, 2, src); else memcpy(src, ip6, 16);
+        }
+        u->t_active = host_ns();
+        nu6_udp_out(src, port, u->gport, u->gip6, (uint32_t)n);
     }
 }
 
@@ -392,7 +539,7 @@ static uint32_t nu_tx_want(const NuTcp *c)
  * (from snd_una), sequence number `seq`. 1 = handed to the card. */
 static int nu_tcp_send(NuTcp *c, uint8_t flags, uint32_t seq, uint32_t at, uint32_t n)
 {
-    uint8_t *t = nu.fb + 34;
+    uint8_t *t = nu.fb + (c->v6 ? NIP6_PAY : 34);
     uint32_t hl = (flags & TH_SYN) ? (c->ws_ok ? 28 : 24) : 20;
     nu_put16(t, c->rport); nu_put16(t + 2, c->gport);
     nu_put32(t + 4, seq); nu_put32(t + 8, (flags & TH_ACK) ? c->rcv_nxt : 0);
@@ -402,22 +549,27 @@ static int nu_tcp_send(NuTcp *c, uint8_t flags, uint32_t seq, uint32_t at, uint3
     uint32_t wf = (flags & TH_SYN) ? (w > 65535 ? 65535 : w) : w >> (c->ws_ok ? NU_WS : 0);
     nu_put16(t + 14, wf); t[16] = t[17] = 0; t[18] = t[19] = 0;
     if (flags & TH_SYN) {
-        t[20] = 2; t[21] = 4; nu_put16(t + 22, NU_MSS);                           /* our MSS */
+        t[20] = 2; t[21] = 4; nu_put16(t + 22, c->v6 ? NIP6_MSS : NU_MSS);          /* our MSS */
         if (c->ws_ok) { t[24] = 1; t[25] = 3; t[26] = 3; t[27] = (uint8_t)NU_WS; }   /* window scale */
     }
     if (n) nu_ring_get(&c->tx, at, t + hl, n);   /* data, from the ring */
-    nu_put16(t + 16, csum_fold(csum_add(nu_pseudo(c->rip, NU_GUEST, 6, hl + n), t, hl + n)));
-    if (!nu_ip_out(c->rip, 6, hl + n)) return 0;
+    uint32_t ps = c->v6 ? nip6_pseudo(c->rip6, c->gip6, 6, hl + n) : nu_pseudo(c->rip, NU_GUEST, 6, hl + n);
+    nu_put16(t + 16, csum_fold(csum_add(ps, t, hl + n)));
+    if (!(c->v6 ? nip6_out(c->rip6, c->gip6, 6, hl + n) : nu_ip_out(c->rip, 6, hl + n))) return 0;
     c->wnd_told = w;
     if (flags & TH_ACK) c->ack_due = 0;
     return 1;
 }
-/* A reply to a segment with no connection: RST. */
-static void nu_tcp_rst(uint32_t src, uint16_t sport, uint16_t dport, uint32_t seq, uint32_t ack, int with_ack)
+/* The remote end of a guest's segment, as it addressed it: IPv4 ip, or
+ * IPv6 ip6 with the guest's own address g6 (net_ip6.h). */
+typedef struct { int v6; uint32_t ip; const uint8_t *ip6, *g6; } NuEnd;
+/* A reply to a segment with no connection: RST, from e's address. */
+static void nu_tcp_rst(const NuEnd *e, uint16_t sport, uint16_t dport, uint32_t seq, uint32_t ack, int with_ack)
 {
     NuTcp t;
     memset(&t, 0, sizeof t);
-    t.rip = src; t.rport = sport; t.gport = dport; t.rcv_nxt = ack;
+    t.rip = e->ip; t.rport = sport; t.gport = dport; t.rcv_nxt = ack;
+    if (e->v6) { t.v6 = 1; memcpy(t.rip6, e->ip6, 16); memcpy(t.gip6, e->g6, 16); }
     nu_tcp_send(&t, (uint8_t)(TH_RST | (with_ack ? TH_ACK : 0)), seq, 0, 0);
 }
 /* The sender's lists (device lock held). A record is on one only while
@@ -468,7 +620,15 @@ NuTcp *nu_tcp_find(uint32_t rip, uint16_t gport, uint16_t rport)
 {
     if (!nu.tcp.hn) return NULL;
     for (NuTcp *c = (NuTcp *)nu.tcp.hash[nu_hash3(rip, gport, rport) & (nu.tcp.hn - 1)]; c; c = c->hnext)
-        if (c->gport == gport && c->rport == rport && c->rip == rip) return c;
+        if (c->gport == gport && c->rport == rport && c->rip == rip && !c->v6) return c;
+    return NULL;
+}
+static NuTcp *nu_tcp_find_end(const NuEnd *e, uint16_t gport, uint16_t rport)
+{
+    if (!e->v6) return nu_tcp_find(e->ip, gport, rport);
+    if (!nu.tcp.hn) return NULL;
+    for (NuTcp *c = (NuTcp *)nu.tcp.hash[nu_hash3(e->ip, gport, rport) & (nu.tcp.hn - 1)]; c; c = c->hnext)
+        if (c->v6 && c->gport == gport && c->rport == rport && !memcmp(c->rip6, e->ip6, 16) && !memcmp(c->gip6, e->g6, 16)) return c;
     return NULL;
 }
 static void nu_tcp_pend(NuTcp *c);
@@ -499,7 +659,7 @@ static void nu_tcp_output(NuTcp *c)
         uint32_t room = c->gwnd > inflight ? c->gwnd - inflight : 0;
         /* a card that takes TCP whole (virtio-net's GUEST_TSO4) gets up to
          * 64 KB in one frame; the guest sees c->mss-sized segments */
-        uint32_t big = net_card_tso_max(), seg = big > 54 + c->mss ? big - 54 : c->mss;
+        uint32_t big = c->v6 ? 0 : net_card_tso_max(), seg = big > 54 + c->mss ? big - 54 : c->mss;   /* (IPv6: one MSS a frame) */
         uint32_t n = unsent < seg ? unsent : seg;
         if (n > room) n = room;
         if (!n) break;
@@ -781,7 +941,7 @@ static int nu_tcp_admit(void)
     nu.conn_credit -= unit;
     return 1;
 }
-static void nu_tcp_in(uint32_t src, uint32_t dst, const uint8_t *t, uint32_t n)
+static void nu_tcp_in(const NuEnd *e, const uint8_t *t, uint32_t n)
 {
     if (n < 20) return;
     uint32_t hl = (uint32_t)(t[12] >> 4) * 4;
@@ -790,18 +950,21 @@ static void nu_tcp_in(uint32_t src, uint32_t dst, const uint8_t *t, uint32_t n)
     uint32_t seq = nu_get32(t + 4), ack = nu_get32(t + 8), len = n - hl;
     uint8_t fl = t[13];
     const uint8_t *data = t + hl;
-    (void)src;
-    NuTcp *c = nu_tcp_find(dst, sport, dport);
+    NuTcp *c = nu_tcp_find_end(e, sport, dport);
     uint32_t seg_len = len + ((fl & TH_SYN) ? 1 : 0) + ((fl & TH_FIN) ? 1 : 0);
     if (!c) {
         if (fl & TH_RST) return;
         if ((fl & (TH_SYN | TH_ACK)) != TH_SYN) {   /* not a connection we know */
-            if (fl & TH_ACK) nu_tcp_rst(dst, dport, sport, ack, 0, 0);
-            else nu_tcp_rst(dst, dport, sport, 0, seq + seg_len, 1);
+            if (fl & TH_ACK) nu_tcp_rst(e, dport, sport, ack, 0, 0);
+            else nu_tcp_rst(e, dport, sport, 0, seq + seg_len, 1);
             return;
         }
-        int ok;
-        uint32_t hip = nu_host_addr(dst, dport, &ok);
+        int ok, fam = 4;
+        uint16_t hport = dport;
+        uint8_t hip6[16];
+        uint32_t hip = 0;
+        if (e->v6) ok = (fam = nu6_host_addr(e->ip6, hport, hip6, &hip)) != 0;
+        else hip = nu_host_addr(e->ip, &hport, &ok);
         if (ok && !nu_tcp_admit()) return;   /* too fast or too many at once: no answer, the guest's TCP asks again */
         /* at the cap, or out of the descriptor budget shared with
          * virtio-fs (fd_budget.h): the quietest goes, if quiet long enough */
@@ -812,17 +975,19 @@ static void nu_tcp_in(uint32_t src, uint32_t dst, const uint8_t *t, uint32_t n)
         else if (full && nu.tcp.live >= nu.tcp_max && !nu.tcp_cap_warned++)
             fprintf(stderr, "net: the guest has %u connections open, the most it may; refusing new ones while all are busy\n",
                     (unsigned)nu.tcp_max);
-        intptr_t h = ok && !full ? host_tcp_connect(hip, dport) : -1;
-        if (h != -1 && !(c = (NuTcp *)nu_pool_take(&nu.tcp, sizeof *c, 1))) { host_sock_close(h); h = -1; }
-        if (h == -1) {   /* not allowed, or the host has no socket for us */
+        intptr_t h = !ok || full ? -1 : fam == 6 ? host_tcp_connect6(hip6, hport) : host_tcp_connect(hip, hport);
+        if (h == -2) ok = 0;   /* IPv6, no route on the host: reset, as a refusal (the guest falls back to IPv4) */
+        if (h >= 0 && !(c = (NuTcp *)nu_pool_take(&nu.tcp, sizeof *c, 1))) { host_sock_close(h); h = -1; }
+        if (h < 0) {   /* not allowed, or the host has no socket for us */
             static int warned;
             if (ok && !full && !warned++) fprintf(stderr, "net: the host refused a socket (%u connections open); resetting new ones\n",
                                          (unsigned)nu.tcp.live);
-            nu_tcp_rst(dst, dport, sport, 0, seq + 1, 1);
+            nu_tcp_rst(e, dport, sport, 0, seq + 1, 1);
             return;
         }
         c->used = 1; c->state = NU_CONNECTING; c->s = h;
-        c->gport = sport; c->rport = dport; c->rip = dst;
+        c->gport = sport; c->rport = dport; c->rip = e->ip;
+        if (e->v6) { c->v6 = 1; memcpy(c->rip6, e->ip6, 16); memcpy(c->gip6, e->g6, 16); }
         nu_hash_add(&nu.tcp, c, NU_TCP_H(c));
         nu.tcp.live++;
         nu.tcp_connecting++;
@@ -838,7 +1003,7 @@ static void nu_tcp_in(uint32_t src, uint32_t dst, const uint8_t *t, uint32_t n)
             if (t[i] == 3 && t[i + 1] == 3 && i + 3 <= hl) { c->ws_ok = 1; c->gws = t[i + 2] > 14 ? 14 : t[i + 2]; }
             i += t[i + 1];
         }
-        if (c->mss > NU_MSS) c->mss = NU_MSS;
+        if (c->mss > (c->v6 ? NIP6_MSS : NU_MSS)) c->mss = c->v6 ? NIP6_MSS : NU_MSS;
         if (c->mss < 64) c->mss = 64;
         c->t_start = c->t_active = c->t_data = host_ns();
         return;   /* the SYN-ACK goes out once the host's connect() completes */
@@ -891,6 +1056,13 @@ static void nu_tcp_in(uint32_t src, uint32_t dst, const uint8_t *t, uint32_t n)
         }
     }
     nu_tcp_pend(c);
+}
+
+/* An IPv6 segment from the guest (net_ip6.c checked the packet). */
+void nu6_tcp_in(const Nip6Pkt *k)
+{
+    NuEnd e = { 1, nu6_fold(k->dst, k->src), k->dst, k->src };
+    nu_tcp_in(&e, k->p, k->n);
 }
 
 /* The rest of the work for a connection the guest sent to: once per batch
@@ -1005,15 +1177,18 @@ static void nu_icmp(uint32_t dst, const uint8_t *p, uint32_t n)
 /* The card may hand over a TSO packet unsegmented: TCP from the guest ends
  * here, so one 64 KB segment is as good as 45 small ones, and cheaper. Its
  * TCP checksum is not filled in (nothing here checks checksums). */
-int net_backend_whole_tso(void) { return 1; }
+int net_backend_whole_tso(void) { return !inet_on(net_cur); }   /* an internal network carries real frames */
 
 /* A frame the guest sent. */
 void net_backend_tx(const uint8_t *f, uint32_t len)
 {
+    if (inet_on(net_cur)) { ncap_frame(f, len); inet_tx(net_cur, f, len); return; }   /* net_inet.h */
     if (!nu.ready || len < 14) return;
+    ncap_frame(f, len);   /* capture= (net_pcap.h): every frame the guest sent */
     if (!(f[6] & 1)) { memcpy(nu.gmac, f + 6, 6); nu.gmac_known = 1; }
     uint16_t type = nu_get16(f + 12);
     if (type == 0x0806) { nu_arp(f + 14, len - 14); return; }
+    if (type == 0x86DD) { nip6_rx(f, len); return; }   /* net_ip6.h */
     if (type != 0x0800 || len < 34) return;   /* IPv4 only */
     const uint8_t *ip = f + 14;
     uint32_t ihl = (uint32_t)(ip[0] & 15) * 4, tl = nu_get16(ip + 2);
@@ -1027,7 +1202,7 @@ void net_backend_tx(const uint8_t *f, uint32_t len)
      * guest with another address reaches nothing, as TCP always did. */
     switch (ip[9]) {
     case 1: if (src == NU_GUEST) nu_icmp(dst, p, n); break;
-    case 6: if (src == NU_GUEST) nu_tcp_in(src, dst, p, n); break;
+    case 6: if (src == NU_GUEST) { NuEnd e = { 0, dst, NULL, NULL }; nu_tcp_in(&e, p, n); } break;
     case 17: if (n >= 8 && (src == NU_GUEST || (!src && nu_get16(p + 2) == 67))) nu_udp_in(dst, p, n); break;
     }
 }
@@ -1049,16 +1224,23 @@ void net_poll(void)
 }
 static void net_poll_one(void)
 {
+    if (inet_on(net_cur)) {   /* an internal network (net_inet.h), no NAT */
+        if (g_net_virtio) vnet_poll(); else e1k_poll();
+        inet_poll(net_cur);
+        return;
+    }
     if (!nu.ready) return;
     if (g_net_virtio) vnet_poll(); else e1k_poll();   /* a long transmit batch's rest */
     net_backend_flush();   /* frames that came in without a flush after them */
     for (NuTcp *c; (c = nu.aq.head); ) { nu_aq_del(c); nu_tcp_attn(c); }   /* what the sender left */
     uint64_t now = host_ns();
     nu_stat_line(now);
+    ndl_poll(now);   /* dns-log: queries the resolver left unanswered */
+    nip6_poll(now);  /* IPv6: Router Advertisements */
     if (nu_age(now, nu.t_poll) < NU_POLL_GAP) return;
     nu.t_poll = now;
     net_polled_at = now;
-    if (net_card_rx_room(2)) {   /* echo replies from the outside */
+    if (net_card_room(2)) {   /* echo replies from the outside */
         uint32_t from;
         int k;
         while ((k = host_ping_recv(&from, nu.fb + 34, 1472)) >= 8) {
@@ -1066,7 +1248,7 @@ static void net_poll_one(void)
             r[0] = 0; r[1] = 0; r[2] = r[3] = 0;
             nu_put16(r + 2, csum_fold(csum_add(0, r, (uint32_t)k)));
             nu_ip_out(from, 1, (uint32_t)k);
-            if (!net_card_rx_room(2)) break;
+            if (!net_card_room(2)) break;
         }
     }
     /* the sockets to ask about: arrays as big as both pools (the device
@@ -1093,7 +1275,7 @@ static void net_poll_one(void)
         hs[nh] = c->s; want[nh] = w; who[nh] = c; nh++;
     }
     int nt = nh;
-    if (net_card_rx_room(2))
+    if (net_card_room(2))
         NU_FOR_UDP(u)
             if (u->used && (uint32_t)nh < hcap) { hs[nh] = u->s; want[nh] = 1; who[nh] = u; nh++; }
     if (nh && host_sock_poll(hs, want, got, nh) > 0) {
@@ -1104,7 +1286,7 @@ static void net_poll_one(void)
             if (!c->used) continue;
             if (c->state == NU_CONNECTING) {
                 if (got[i] & 4) {   /* refused or unreachable */
-                    nu_tcp_rst(c->rip, c->rport, c->gport, 0, c->rcv_nxt, 1);
+                    nu_tcp_send(c, TH_RST | TH_ACK, 0, 0, 0);   /* (ACK: c->rcv_nxt) */
                     nu_tcp_free(c);
                     continue;
                 }
@@ -1152,12 +1334,14 @@ int net_active(void)
         ready = 1;
         if (s->tcp.live || s->udp.live) return 1;
     }
-    return ready && host_ping_busy();
+    return (ready && host_ping_busy()) || inet_active();
 }
 
 void net_backend_reset(void)
 {
+    if (inet_on(net_cur)) { inet_reset(net_cur); return; }
     nu.pend_n = 0;
+    nip6_reset();
     NU_FOR_TCP(c) if (c->used) nu_tcp_free(c);
     NU_FOR_UDP(u) if (u->used) nu_udp_close(u);
     nu.gmac_known = 0;
@@ -1182,42 +1366,114 @@ void net_backend_reset(void)
     else fprintf(stderr, "vslop: no thread for network sends; they run on the virtual CPU's thread\n");
 }
 
-/* -net VALUE: "none", or "user" followed by any of ",host" (the guest
+/* -net VALUE: "none", "internal=NAME" with only ,model=, ,capture= and
+ * ,capture-max= after it (net_inet.h), or "user" followed by any of ",host" (the guest
  * may reach this host; net_nohost.h), ",nohost" (the default, accepted for
  * old command lines), ",restrict=internet", ",model=e1000e",
- * ",model=virtio". 0 = not understood (also: host and nohost together). */
-static int net_parse(const char *m, NetCard *c)
+ * ",model=virtio", ",mac=XX:XX:XX:XX:XX:XX" (0.4, at most one), ",restrict=hostonly|isolated" (net_nohost.h),
+ * ",ipv6=on|off" (net_ip6.h, 0.4; on by default), ",capture=FILE" and
+ * ",capture-max=MB" (net_pcap.h; FILE without commas). 0 = not
+ * understood (also: host and nohost together); err says why when it can. */
+int net_parse_card(const char *m, int card, NetCard *c, char *err, size_t errn)
 {
-    if (strncmp(m, "user", 4) || (m[4] && m[4] != ',')) return 0;
-    int host = 0, nohost = 0, restrict_ = 0, virt = VNET_DEFAULT;
-    for (const char *p = m + 4; *p; ) {
+    err[0] = 0;
+    memset(c, 0, sizeof *c);
+    /* "user..." (the NAT) or "internal=NAME..." (net_inet.h) */
+    const char *iname = NULL, *rest = m + 4;
+    size_t inl = 0;
+    if (!strncmp(m, "internal=", 9)) {
+        iname = m + 9; inl = strcspn(iname, ","); rest = iname + inl;
+        if (!inet_name_ok(iname, inl)) {
+            snprintf(err, errn, "internal=NAME: 1 to %u letters, digits, '-', '_' or '.' (not first or last; not a Windows device name)", INET_NAME_MAX);
+            return 0;
+        }
+    } else if (strncmp(m, "user", 4) || (m[4] && m[4] != ',')) return 0;
+    int host = 0, nohost = 0, restrict_ = 0, virt = VNET_DEFAULT, has_mac = 0, ip6 = 1;
+    uint8_t mac[6] = { 0 };
+    const char *cap = NULL;
+    size_t capn = 0;
+    uint32_t cap_mb = 0;
+    NdcCfg dc;   /* DNS control (net_dnsctl.h) */
+    memset(&dc, 0, sizeof dc);
+    for (const char *p = rest; *p; ) {
         p++;   /* the comma */
         size_t n = strcspn(p, ",");
+        if (iname && !(n > 6 && !strncmp(p, "model=", 6)) && !(n > 4 && !strncmp(p, "mac=", 4)) && !(n > 8 && !strncmp(p, "capture", 7))) {
+            snprintf(err, errn, "%.*s: not on an internal network (no NAT there); it takes model=, mac=, capture= and capture-max=", (int)(n > 60 ? 60 : n), p);
+            return 0;
+        }
         if (n == 4 && !strncmp(p, "host", 4)) host = 1;
         else if (n == 6 && !strncmp(p, "nohost", 6)) nohost = 1;
-        else if (n == 17 && !strncmp(p, "restrict=internet", 17)) restrict_ = 1;
+        else if (n == 17 && !strncmp(p, "restrict=internet", 17)) restrict_ = NET_RESTRICT_INTERNET;
+        else if (n == 17 && !strncmp(p, "restrict=hostonly", 17)) restrict_ = NET_RESTRICT_HOSTONLY;
+        else if (n == 17 && !strncmp(p, "restrict=isolated", 17)) restrict_ = NET_RESTRICT_ISOLATED;
         else if (n == 12 && !strncmp(p, "model=virtio", 12)) virt = 1;
         else if (n == 12 && !strncmp(p, "model=e1000e", 12)) virt = 0;
-        else return 0;
+        else if (n > 4 && !strncmp(p, "mac=", 4) && !has_mac && net_mac_parse(p + 4, n - 4, mac)) has_mac = 1;
+        else if (n == 7 && !strncmp(p, "ipv6=on", 7)) ip6 = 1;
+        else if (n == 8 && !strncmp(p, "ipv6=off", 8)) ip6 = 0;
+        else if (n > 8 && !strncmp(p, "capture=", 8)) cap = p + 8, capn = n - 8;
+        else if (n > 12 && !strncmp(p, "capture-max=", 12)) {
+            uint32_t v = 0;
+            size_t i = 12;
+            for (; i < n && i < 20 && p[i] >= '0' && p[i] <= '9'; i++) v = v * 10 + (uint32_t)(p[i] - '0');
+            if (i != n || !v || v > NCAP_MB_MAX) { snprintf(err, errn, "capture-max=: 1 to %u (MB)", NCAP_MB_MAX); return 0; }
+            cap_mb = v;
+        }
+        else {
+            int r = ndc_parse_opt(&dc, card, p, n, err, errn);
+            if (r <= 0) return 0;
+        }
         p += n;
     }
+    if (!ndc_cfg_check(&dc, err, errn)) return 0;
     if (host && nohost) return 0;
+    if (restrict_ == NET_RESTRICT_HOSTONLY) {   /* this host is the point of it */
+        if (nohost) { snprintf(err, errn, "restrict=hostonly is this host only: not with nohost"); return 0; }
+        host = 1;
+    }
     c->nohost = !host; c->restrict_ = restrict_; c->virtio = virt;
+    if (cap_mb && !cap) { snprintf(err, errn, "capture-max= without capture=FILE"); return 0; }
+    char *path = cap ? (char *)malloc(capn + 1) : NULL;   /* the option's, kept for good */
+    if (cap && !path) { snprintf(err, errn, "out of memory"); return 0; }
+    if (path) { memcpy(path, cap, capn); path[capn] = 0; }
+    ncap_set(card, path, cap_mb);
+    ndc_set(card, &dc);
+    nip6_set(card, ip6);
+    c->has_mac = has_mac;
+    memcpy(c->mac, mac, 6);
+    inet_set(card, iname, inl, err, errn);   /* NULL: not internal; the name was checked above */
     return 1;
 }
 int net_option(const char *m)
 {
-    if (!strcmp(m, "none")) { g_net = 0; g_net_nohost = 1; g_net_restrict = 0; net_nextra = 0; return 1; }
+    char err[300];
     NetCard c;
-    if (!net_parse(m, &c)) return 0;
+    if (!strcmp(m, "none")) {
+        g_net = 0; g_net_nohost = 1; g_net_restrict = 0; net_nextra = 0; net_mac0_set = 0;
+        ncap_set(0, NULL, 0);
+        ndc_set(0, NULL);
+        inet_set(0, NULL, 0, NULL, 0);
+        return 1;
+    }
+    if (!net_parse_card(m, 0, &c, err, sizeof err)) {
+        if (err[0]) die("-net %s: %s", m, err);
+        return 0;
+    }
+    net_mac0_set = c.has_mac;
+    memcpy(net_mac0, c.mac, 6);
     g_net = 1; g_net_nohost = c.nohost; g_net_restrict = c.restrict_; g_net_virtio = c.virtio;
     return 1;
 }
 int nic_option(const char *m)
 {
+    char err[300];
     NetCard c;
-    if (!net_parse(m, &c)) return 0;
     if (net_nextra >= NET_CARDS - 1) die("-nic: at most %d network cards in all", NET_CARDS);
+    if (!net_parse_card(m, net_nextra + 1, &c, err, sizeof err)) {
+        if (err[0]) die("-nic %s: %s", m, err);
+        return 0;
+    }
     net_cards[++net_nextra] = c;
     return 1;
 }

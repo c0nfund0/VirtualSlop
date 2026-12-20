@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * test_nohost.c - where the NAT may lead (src/net/net_nohost.c: no host access
- * by default, `,host`, `,restrict=internet`) and its host-socket limits
+ * by default, `,host`, `,restrict=internet|hostonly|isolated`) and its host-socket limits
  * (src/net/net_user.c: TCP/UDP caps, the new-connection rate, connects in
  * progress, random ISNs), without a hypervisor:
  * the NAT (src/net/net_user.c) is handed guest frames - TCP SYNs, UDP datagrams,
@@ -17,6 +17,11 @@
  *  - net_option(): `user` is without host access, `,host` opens it
  *  - restrict=internet: RFC 1918, link-local, CGNAT refused; internet and
  *    DNS through 10.0.2.3 still pass
+ *  - restrict=hostonly: 10.0.2.2 and DNS only; restrict=isolated: nothing
+ *    reaches the host, DNS included (the NAT answers it: net_dns.h)
+ *  - the NAT's DNS answers (net_dns.c): NXDOMAIN, an A record from the
+ *    hook, FORMERR, NOTIMP, a compression pointer and an over-long label
+ *    refused, responses not answered, an odd name never handed to the hook
  *  - the limits: rate (token bucket), connects in progress, the TCP cap
  *    (refuse while all are busy, reset the quietest once idle), the UDP
  *    cap (close the quietest), distinct ISNs
@@ -34,6 +39,7 @@
 #include <time.h>
 
 #include "core/vslop_core.h"   /* -Isrc; linked with the machine and src/host/host_posix.c, host_fs_posix.c */
+#include "net/net_dns.h"
 void plat_lock(void) { }
 void plat_unlock(void) { }
 const int snap_plat_here = SNAP_PLAT_NONE;
@@ -92,6 +98,7 @@ int host_net_init(void) { return 1; }
 intptr_t host_tcp_connect(uint32_t ip, uint16_t port)
 { (void)port; n_connect++; last_ip = ip; return connect_ok ? 100 + n_connect : -1; }
 intptr_t host_udp_open(void) { n_udp_open++; return 7; }
+#include "stub_host_net6.h"   /* IPv6 sockets: none */
 int host_sock_send(intptr_t s, const void *p, int n) { (void)s; (void)p; (void)n; return -1; }
 int host_sock_recv(intptr_t s, void *p, int n) { (void)s; (void)p; (void)n; return -1; }
 int host_sock_sendto(intptr_t s, const void *p, int n, uint32_t ip, uint16_t port)
@@ -203,7 +210,31 @@ static void test_restrict(void)
         CHECK(n_sendto == s + 1, "restrict=internet: DNS through 10.0.2.3 still works (host %d)", host);
         expect(host ? "10.0.2.2, host + restrict" : "10.0.2.2, restrict", NU_GW, host, host, -1);
     }
+    /* restrict=hostonly (the option sets host): 10.0.2.2 and DNS only */
+    g_net_nohost = 0;
+    g_net_restrict = NET_RESTRICT_HOSTONLY;
+    expect("10.0.2.2, hostonly", NU_GW, 1, 1, -1);
+    CHECK(last_ip == 0x7F000001u, "hostonly: 10.0.2.2 is 127.0.0.1");
+    expect("192.168.1.1, hostonly", 0xC0A80101u, 0, 0, 0);
+    expect("8.8.8.8, hostonly", 0x08080808u, 0, 0, 0);
+    expect("127.0.0.1, hostonly", 0x7F000001u, 0, 0, 0);
+    int s = n_sendto;
+    udp(NU_DNS, 53);
+    CHECK(n_sendto == s + 1, "hostonly: DNS through 10.0.2.3 still reaches the resolver");
+    /* restrict=isolated: nothing reaches the host, ,host or not; DNS is the NAT's own */
+    for (int host = 0; host < 2; host++) {
+        g_net_nohost = !host;
+        g_net_restrict = NET_RESTRICT_ISOLATED;
+        expect("10.0.2.2, isolated", NU_GW, 0, 0, -1);
+        expect("192.168.1.1, isolated", 0xC0A80101u, 0, 0, 0);
+        expect("8.8.8.8, isolated", 0x08080808u, 0, 0, 0);
+        s = n_sendto;
+        int u = n_udp_open;
+        udp(NU_DNS, 53);
+        CHECK(n_sendto == s && n_udp_open == u, "isolated: DNS never reaches the host's resolver (host %d)", host);
+    }
     g_net_restrict = 0;
+    g_net_nohost = 1;
 }
 
 /* -net VALUE */
@@ -217,7 +248,27 @@ static void test_options(void)
     CHECK(!net_option("user,host,nohost") && !net_option("user,nohost,host"), "host and nohost together refused");
     CHECK(!net_option("user,restrict") && !net_option("user,restrict=on") && !net_option("user,restrict=lan") &&
           !net_option("user,host=1") && !net_option("user,,host"), "unknown values refused");
+    CHECK(net_option("user,restrict=hostonly") && g_net_restrict == NET_RESTRICT_HOSTONLY && !g_net_nohost, "restrict=hostonly opens the host");
+    CHECK(net_option("user,host,restrict=isolated") && g_net_restrict == NET_RESTRICT_ISOLATED, "restrict=isolated");
+    CHECK(!net_option("user,restrict=offline") && !net_option("user,restrict=host"), "other restrict= values refused");
     CHECK(net_option("none") && !g_net && g_net_nohost && !g_net_restrict, "none: closed again");
+    /* ,mac= (0.4): card 0's and a -nic card's own; bad ones refused */
+    uint8_t m[6];
+    net_card_mac(0, m);
+    CHECK(m[0] == 0x52 && m[5] == 0x56, "the default MAC");
+    CHECK(net_option("user,mac=02:aB:cd:00:11:FF"), "mac= taken");
+    net_card_mac(0, m);
+    CHECK(m[0] == 0x02 && m[1] == 0xab && m[2] == 0xcd && m[3] == 0 && m[4] == 0x11 && m[5] == 0xff, "card 0's MAC: %02x:%02x", m[0], m[5]);
+    CHECK(nic_option("user,model=virtio,mac=52:54:00:01:02:03"), "-nic mac= taken");
+    net_card_mac(1, m);
+    CHECK(m[3] == 1 && m[4] == 2 && m[5] == 3, "card 1's MAC");
+    CHECK(!net_option("user,mac=01:00:5e:00:00:01") && !net_option("user,mac=00:00:00:00:00:00") && !net_option("user,mac=52:54:00:01:02") &&
+          !net_option("user,mac=52-54-00-01-02-03") && !net_option("user,mac=52:54:00:01:02:0g") && !net_option("user,mac=") &&
+          !net_option("user,mac=52:54:00:01:02:03,mac=52:54:00:01:02:04") && !net_option("user,mac=52:54:00:01:02:033"),
+          "multicast, zero, short, wrong separators, bad hex, empty, twice, long: refused");
+    CHECK(net_option("none"), "none again");
+    net_card_mac(0, m);
+    CHECK(m[5] == 0x56, "none: the default MAC again");
     g_net = 1; g_net_virtio = 0;
 }
 
@@ -321,6 +372,94 @@ static void test_limits(void)
     limits_reset(NU_TCP_MAX, NU_CONNECTING_MAX, NU_CONN_RATE, NU_CONN_BURST, NU_UDP_MAX);
 }
 
+/* --------------------------------------------------------------- DNS */
+static int hook_calls;
+static int hook(const char *name, uint16_t qtype, NdnsAddr *ad)
+{
+    hook_calls++;
+    (void)qtype;
+    if (!strcmp(name, "known.test")) { ad->ip4 = 0x0A000263u; ad->has4 = 1; return 1; }
+    if (!strcmp(name, "known6.test")) { memset(ad->ip6, 0, 16); ad->ip6[0] = 0x20; ad->ip6[1] = 0x01; ad->ip6[15] = 9; ad->has6 = 1; return 1; }
+    if (!strcmp(name, "noaddr.test")) return 2;
+    return 0;
+}
+static uint32_t query(uint8_t *q, const char *name, uint16_t qtype, uint8_t flags2)
+{
+    memset(q, 0, 12);
+    q[0] = 0x12; q[1] = 0x34; q[2] = flags2; q[5] = 1;
+    uint32_t n = 12;
+    for (const char *s = name; *s; ) {
+        size_t l = strcspn(s, ".");
+        q[n++] = (uint8_t)l; memcpy(q + n, s, l); n += (uint32_t)l;
+        s += l; if (*s) s++;
+    }
+    q[n++] = 0; q[n++] = (uint8_t)(qtype >> 8); q[n++] = (uint8_t)qtype; q[n++] = 0; q[n++] = 1;
+    return n;
+}
+static void test_dns(void)
+{
+    uint8_t q[1600], a[1600];
+    uint32_t n = query(q, "Example.COM", 1, 0x01), k;
+    k = net_dns_answer(q, n, a, sizeof a);
+    CHECK(k == n && a[0] == 0x12 && a[1] == 0x34 && (a[2] & 0x80) && (a[2] & 1) && (a[3] & 15) == 3 && a[5] == 1 && a[7] == 0,
+          "no hook: NXDOMAIN, the question echoed (%u)", k);
+    net_dns_entry = hook;
+    n = query(q, "KNOWN.test", 1, 0x01);
+    k = net_dns_answer(q, n, a, sizeof a);
+    CHECK(k == n + 16 && (a[3] & 15) == 0 && a[7] == 1 && a[n] == 0xC0 && a[n + 1] == 0x0C && a[n + 11] == 4 &&
+          a[n + 12] == 10 && a[n + 15] == 0x63, "the hook's A record (%u)", k);
+    n = query(q, "known.test", 28, 0);
+    k = net_dns_answer(q, n, a, sizeof a);
+    CHECK(k == n && (a[3] & 15) == 0 && a[7] == 0, "AAAA of a name with only IPv4: an empty answer");
+    n = query(q, "known6.test", 28, 0);
+    k = net_dns_answer(q, n, a, sizeof a);
+    CHECK(k == n + 28 && (a[3] & 15) == 0 && a[7] == 1 && a[n + 3] == 28 && a[n + 11] == 16 && a[n + 12] == 0x20 && a[n + 27] == 9,
+          "the hook's AAAA record (%u)", k);
+    n = query(q, "known6.test", 1, 0);
+    k = net_dns_answer(q, n, a, sizeof a);
+    CHECK(k == n && (a[3] & 15) == 0 && a[7] == 0, "A of a name with only IPv6: an empty answer");
+    n = query(q, "noaddr.test", 1, 0);
+    k = net_dns_answer(q, n, a, sizeof a);
+    CHECK(k == n && (a[3] & 15) == 0 && a[7] == 0, "a name without an address: an empty answer");
+    int calls = hook_calls;
+    n = query(q, "bad\x1b[2Jname.test", 1, 0);
+    k = net_dns_answer(q, n, a, sizeof a);
+    CHECK(k == n && (a[3] & 15) == 3 && hook_calls == calls, "an odd name: NXDOMAIN, the hook not asked");
+    /* FORMERR: two questions, a compression pointer, a label over 63, cut short */
+    n = query(q, "x.test", 1, 0); q[5] = 2;
+    CHECK(net_dns_answer(q, n, a, sizeof a) == 12 && (a[3] & 15) == 1, "two questions: FORMERR");
+    n = query(q, "x.test", 1, 0); q[12] = 0xC0; q[13] = 0x0C;
+    CHECK(net_dns_answer(q, n, a, sizeof a) == 12 && (a[3] & 15) == 1, "a pointer in the question: FORMERR");
+    memset(q, 0, 12); q[5] = 1; q[12] = 64; memset(q + 13, 'a', 64); q[77] = 0; memset(q + 78, 0, 4);
+    CHECK(net_dns_answer(q, 82, a, sizeof a) == 12 && (a[3] & 15) == 1, "a 64-byte label: FORMERR");
+    n = query(q, "x.test", 1, 0);
+    CHECK(net_dns_answer(q, n - 3, a, sizeof a) == 12 && (a[3] & 15) == 1, "cut short: FORMERR");
+    /* a 254-character name */
+    memset(q, 0, 12); q[5] = 1; n = 12;
+    for (int i = 0; i < 4; i++) { q[n++] = 63; memset(q + n, 'b', 63); n += 63; }
+    q[n++] = 0; q[n++] = 0; q[n++] = 1; q[n++] = 0; q[n++] = 1;
+    CHECK(net_dns_answer(q, n, a, sizeof a) == 12 && (a[3] & 15) == 1, "a 255-character name: FORMERR");
+    /* NOTIMP: another opcode; no answer at all: a response, too short, too long, too little room */
+    n = query(q, "x.test", 1, 2 << 3);
+    CHECK(net_dns_answer(q, n, a, sizeof a) == 12 && (a[3] & 15) == 4, "opcode 2: NOTIMP");
+    n = query(q, "x.test", 1, 0x80);
+    CHECK(net_dns_answer(q, n, a, sizeof a) == 0, "a response: no answer");
+    CHECK(net_dns_answer(q, 11, a, sizeof a) == 0, "11 bytes: no answer");
+    CHECK(net_dns_answer(q, NDNS_QUERY_MAX + 1, a, sizeof a) == 0, "over NDNS_QUERY_MAX: no answer");
+    n = query(q, "x.test", 1, 0);
+    CHECK(net_dns_answer(q, n, a, NDNS_ANSWER_MIN - 1) == 0, "too little room: no answer");
+    /* every length of a query, every byte value at one place: never more than the bounds */
+    for (uint32_t len = 0; len < 300; len++)
+        for (int v = 0; v < 256; v += 17) {
+            n = query(q, "abc.example.test", 1, 0);
+            memset(q + n, (uint8_t)v, sizeof q - n);
+            if (len >= 12 && len < n) q[len] = (uint8_t)v;
+            k = net_dns_answer(q, len, a, NDNS_ANSWER_MIN);
+            CHECK(k <= NDNS_ANSWER_MIN && (k == 0 || k >= 12), "len %u: %u", len, k);
+        }
+    net_dns_entry = NULL;
+}
+
 int main(void)
 {
     g_net = 1; g_net_virtio = 0;   /* these drive the e1000e (virtio-net is the default since 2026-12-18) */
@@ -412,6 +551,7 @@ int main(void)
     test_restrict();
     test_options();
     test_limits();
+    test_dns();
 
     /* host_posix.c's local sockets (-control/-serial pipe:): every one made
      * is noted for removal at exit, not only the first 4 (AUD-25). The

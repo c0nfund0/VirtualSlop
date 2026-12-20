@@ -37,7 +37,11 @@
  *   OK [text]\n            done
  *   ERR text\n             not done, and why
  *   DATA n [what]\n        followed by exactly n bytes (text or an image)
- * "help" lists the commands. Everything from the client is untrusted:
+ * "help" lists the commands; "version" answers "OK vslop VERSION api N".
+ * The protocol is a stable API since 0.4 (docs/CONTROL_API.md): CTL_API,
+ * the N in the greeting and in "version", changes only when a command's
+ * form or meaning does; new commands, new words at the end of a reply and
+ * new lines of stat/help leave it as it is. Everything from the client is untrusted:
  * lengths are bounded, numbers are parsed strictly, guest memory is read
  * only through guest_mem.h.
  *
@@ -61,6 +65,7 @@
 #ifndef VSLOP_CTL_CONTROL_H
 #define VSLOP_CTL_CONTROL_H
 #include "core/base.h"
+#define CTL_API        1             /* the protocol's version (docs/CONTROL_API.md) */
 #define CTL_LINE_MAX   4096          /* longest command line */
 #define CTL_TOKEN_MAX  128
 #define CTL_WAIT_MS    2000          /* how long to wait for CPU 0 or for the guest to take keys */
@@ -206,6 +211,15 @@ void ctl_screen_size(int *w, int *h);
 void ctl_conn_init(CtlConn *c, int (*send)(CtlConn *, const void *, size_t), intptr_t sock);
 int ctl_feed(CtlConn *c, const uint8_t *p, size_t n);
 void ctl_start(void);
+/* Save state (0.4): when opts_parse() found a state to resume
+ * (disk/disk_snap.h dsnap_resume), ctl_start() keeps every CPU parked
+ * from the first instruction, loads the file once all are (after
+ * machine_reset()), deletes it and lets them run; a load that fails
+ * stops the machine as crashed (Reset: a cold start, the disks as saved). */
+/* "savestate" (the control port, the window's menu): a live snapshot
+ * DSNAP_SAVED, then power off. 1 = saved (vslop is switching off); 0 =
+ * refused, msg says why, the machine runs on as before. */
+int ctl_savestate(char *msg, size_t msgn);
 /* Rate limit for a non-loopback TCP listener (AUD-11): wrong tokens per source
  * address. ctl_force_remote makes even a loopback listener take the remote
  * path (tests). */

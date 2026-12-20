@@ -30,6 +30,10 @@ typedef struct VmOpts {
     int nested;              /* VT-x/AMD-V for the guest: only with -nested [on] (off by
                               * default; set at the end of opts_parse()) */
     int nested_opt;          /* what the command line said: 0 nothing, 1 -nested [on], -1 -nested off */
+    uint32_t hyperv;         /* -hyperv: HVF_* features asked for (core/cpu_hyperv.h); the
+                              * platform's vm_create() narrows it to what the guest got */
+    int hyperv_named;        /* 1: a list of names (all of them, or refuse to start);
+                              * 0: "on" (what the host can give) or nothing */
 } VmOpts;
 extern VmOpts vm_opts;
 
@@ -104,6 +108,10 @@ void opts_usage(const OptPlat *p);
  * vm.cfg has no key for: vslop-manager keeps it as an extra option).
  * Other lines (vslop's notes on stderr) may come between. Returns 0. */
 int opts_check(int argc, char **argv, const OptPlat *p);
+/* The same check without output, for the options in argv[1..argc) (argv[0]
+ * unused): 1 = all taken, else 0 and why (the option's own message).
+ * vslop set (src/ctl/vmlib.c) checks a vm.cfg value with it. */
+int opts_check_words(int argc, char **argv, const OptPlat *p, char *why, size_t whyn);
 /* die() calls it first: during opts_check() it does not return (the
  * option is reported as bad and the check goes on); else it returns. */
 void opts_check_die(const char *msg);

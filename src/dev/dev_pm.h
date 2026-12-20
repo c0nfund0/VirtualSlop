@@ -26,6 +26,9 @@
  * Linux: logind/acpid power off, or a desktop's dialog first).
  * pm_shutdown(seconds) presses it and, if the guest has not switched itself
  * off within that time, switches the machine off as "poweroff" does.
+ * pm_shutdown_later(seconds, press_in) presses it only press_in seconds
+ * from now (when the guest agent took the shutdown: src/ctl/agent.c
+ * agent_clean_shutdown()); pm_press_now() brings that press forward.
  */
 #ifndef VSLOP_DEV_DEV_PM_H
 #define VSLOP_DEV_DEV_PM_H
@@ -42,6 +45,8 @@ void pm_enable_default(void);
 void pm_power_button(void);
 void pm_poll(void);
 int pm_shutdown(unsigned seconds);
+int pm_shutdown_later(unsigned seconds, unsigned press_in);
+void pm_press_now(void);
 void snap_save_pm(SnapBuf *out);
 int snap_load_pm(SnapRd *r, int apply);
 

@@ -159,6 +159,7 @@ uint32_t host_dns_server(void) { return 0; }
 int host_ping_send(uint32_t ip, const uint8_t *icmp, int n) { (void)ip; (void)icmp; (void)n; return -1; }
 int host_ping_recv(uint32_t *ip, uint8_t *icmp, int max) { (void)ip; (void)icmp; (void)max; return -1; }
 int host_ping_busy(void) { return 0; }
+#include "stub_host_net6.h"   /* IPv6 sockets: none */
 
 /* control.h's contract: with STUB_REAL_SOCKETS the real thing, linked in
  * (src/host/host_posix.c or host_win.c, as vslop has it) */
@@ -179,6 +180,7 @@ int host_thread(void (*fn)(void *), void *arg) { (void)fn; (void)arg; return 0; 
 MAYBE_UNUSED static int stub_random_fail;   /* tests set it to make host_random fail */
 int host_random(void *p, size_t n) { if (stub_random_fail) return 0; memset(p, 0xA5, n); return 1; }
 int host_addr_is_local(uint32_t ip) { (void)ip; return 0; }
+int host_addr6_check(const uint8_t ip[16]) { (void)ip; return NH6_NOROUTE; }
 void *host_event_new(void) { return NULL; }   /* the NAT sends on the CPU's thread */
 void host_event_set(void *e) { (void)e; }
 void host_event_wait(void *e, uint32_t ms) { (void)e; (void)ms; }

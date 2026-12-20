@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# covers: src/manager_* src/manager.rc src/manager.manifest src/usbipd_win.h
+# covers: src/manager_* src/manager.rc src/manager.manifest src/usbipd_win.h src/disk/linked_clones.h
 # The VM manager's logic (src/manager_core.h): tests/test_manager.c with
 # ASan and UBSan. Then, when MinGW-w64 and Wine are here (MANAGER_WINE=0
 # skips it), build/vslop-manager.exe --selftest under Wine: it creates a VM
@@ -17,7 +17,7 @@ B=build/manager-test
 rm -rf $B; mkdir -p $B
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
 if ! echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; then SAN=""; fi
-cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -Isrc -o $B/test_manager tests/test_manager.c src/core/vslop_config.c
+cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-function $SAN -Isrc -o $B/test_manager tests/test_manager.c src/core/vslop_config.c src/net/net_inet_proto.c src/net/net_seal.c
 RUN=""; [ -n "$SAN" ] && setarch -R true 2>/dev/null && RUN="setarch -R"
 $RUN $B/test_manager >$B/log 2>&1 || { cat $B/log; echo "FAIL: manager unit test"; exit 1; }
 msg="$(tail -n 1 $B/log)"
@@ -26,6 +26,7 @@ if [ "$MANAGER_WINE" != 0 ] && command -v wine >/dev/null && [ -f build/vslop-ma
     x86_64-w64-mingw32-gcc -std=gnu11 -O1 -Wall -Wextra -Werror -municode -o $B/test_mgr_child.exe tests/test_mgr_child.c
     mkdir -p $B/usbipd
     x86_64-w64-mingw32-gcc -std=gnu11 -O1 -Wall -Wextra -Werror -municode -o $B/usbipd/usbipd.exe tests/test_usbipd_stub.c
+    cp $B/usbipd/usbipd.exe $B/usbipd/winget.exe   # the same stand-in answers "winget install"
     cp build/vslop-manager.exe $B/
     # the import of a command line asks the real vslop.exe (-check-args), with stand-in winhv*.dll
     CHECK_ARG=""

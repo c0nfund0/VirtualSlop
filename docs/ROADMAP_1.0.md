@@ -56,9 +56,11 @@ USB stick and a USB serial adapter work in a Windows and a Linux guest.
   reviewed, every SECURITY.md finding fixed, fuzzing of every device model
   in CI (already running), the Windows sandbox tightened (AppContainer or
   low integrity, if WHP allows it).
-- Networking: port forwarding into the guest; a host-only network and an
-  internal network between VMs (guests only: no internet, no host); an
-  isolated mode with packet capture.
+- Networking (port forwarding left out for now: owner, 2026-12-20): a
+  host-only network and an internal network between VMs (guests only: no internet, no host); an
+  isolated mode with packet capture. (Internal networks drafted
+  2026-12-20 as `-net internal=NAME`, without DHCP: guests use static
+  addresses.)
 - DNS control in the built-in NAT (owner, 2026-12-19), no drivers or admin
   rights needed:
   - `dns-log`: every name the guest asks for, with the time and the answer,
@@ -71,49 +73,83 @@ USB stick and a USB serial adapter work in a Windows and a Linux guest.
     can be a server on this computer.
   The file is one the owner names; its entries are bounded and checked like
   every other input (CODING 2.3), and logged names go through `term_filter()`.
+  Drafted 2026-12-20 (run on Linux/KVM, not yet on Windows): all four, as
+  `dns-log[=FILE]`, `dns-hosts=FILE`, `dns=sinkhole:IP` and
+  `redirect=IP:PORT-HOSTPORT` per card, with the manager's DNS box; logged
+  names are escaped to printable `\xHH` before they are written anywhere,
+  which is stricter than `term_filter()` (docs/USAGE.md).
 - From the comparison with VirtualBox, Hyper-V, QEMU and libvirt (owner,
   2026-12-19), the small and the important ones:
   - **virtio-rng**: entropy for the guest from `host_random()`, so a fresh
     guest's crypto (SSH host keys, TLS) never starts with a weak pool;
     rate-limited, the guest's requests bounded like every ring.
+    Done 2026-12-20 on KVM (`-rng`, on by default; `src/dev/dev_virtio_rng.c`;
+    Alpine's virtio_rng reads /dev/hwrng at the 1 MB/s limit); never run on
+    WHP, viorng in a Windows guest never tried.
   - **Hyper-V enlightenments for Windows guests** (paravirtual reference
     timer, synthetic interrupt controller and timers, the hypercall page,
     as QEMU's `hv-*` options give them): first an experiment on which of
     them WHP provides itself (its synthetic processor features), then
     those that are possible; measured with a Windows 11 guest's CPU load
-    at idle and its boot time.
+    at idle and its boot time. Drafted 2026-12-20: `-hyperv`
+    (docs/HYPERV_ENLIGHTENMENTS.md), off by default; runs on KVM, never
+    on WHP: the bench experiment there is the measurement.
   - **`vslop set NAME KEY=VALUE`**: change a VM's settings from a command
     line, as `VBoxManage modifyvm` and `Set-VM` do, through the same
     checks as the Settings pages.
-  - **Clone** a VM (full copy; linked to a snapshot once live snapshots
-    are in), in the manager and as `vslop clone`.
+    Written 2026-12-20 (feature/0.4-vmops), not yet run on Windows.
+  - **Clone** a VM (full copy, or linked to a snapshot), in the manager
+    and as `vslop clone`.
   - **Save state**: close a VM and continue exactly where it stopped
     later (built on the live snapshots of 0.3), a button and
     `vslop stop --save`.
   - **Disk resize**: grow a raw or `.vdi` disk while the VM is off, in the
     manager and as `vslop -resize`.
   - **Guest agent**: the guest's IP addresses in the manager, a clean
-    shutdown and time sync through it.
+    shutdown and time sync through it. Drafted (branch
+    feature/0.4-guest-agent: protocol 2, docs/GUEST_AGENT.md); run on
+    Linux/KVM, not yet on Windows.
   - **The control port documented as a stable API** (part of the format
     freeze below), so scripts can rely on it as on libvirt's or
     VirtualBox's.
+    Drafted 2026-12-20: docs/CONTROL_API.md (every command, its replies,
+    the release that added it; `version` answers `api 1`).
   - **IPv6** in the NAT.
 - The `-noapic` gap closed (PCI interrupts routed without the APIC) or the
-  mode removed.
+  mode removed. Done 2026-12-20 on KVM: with the built-in BIOS and
+  `-kernel` the PIRQs are routed (virtio-blk and virtio-net on XT-PIC,
+  `tests/test_pirq_linux.sh`); `-noapic` with `-bios` (UEFI, which gets no
+  ACPI tables without the APIC) is refused. Never run on WHP.
 - Formats frozen: `vm.cfg`, snapshot files, TPM and UEFI variable state,
   the command-line options and the control-port protocol are reviewed
   once more and documented as stable; every later change must load the
-  old form.
+  old form. Drafted 2026-12-20 (branch feature/0.4-freeze): "Stable since 0.4"
+  in docs/VM_FORMAT.md (vm.cfg, snapshots.cfg, linked-clones.cfg, machine
+  state files, TPM and UEFI state), docs/CONTROL_API.md and
+  docs/GUEST_AGENT.md, stable and experimental options in docs/USAGE.md;
+  `tests/test_compat.sh` loads what vslop 0.2 and 0.3 wrote
+  (tests/compat/) on Linux/KVM; never run on WHP.
 
 Done when: the threat model and review are published in SECURITY.md with
-no open Critical or High findings; a guest's web server is reachable from
-the host through a port forward and two VMs reach each other on an
+no open Critical or High findings; two VMs reach each other on an
 internal network, on Windows; a guest's DNS queries are logged, an own
 entry and a sinkhole answer are used by the guest; the format documents carry a "stable since
 0.4" line and tests load files written by 0.2 and 0.3.
 
 ## 0.5 - everything on Windows, signed, installed
 
+- Raw base disks in snapshots.cfg are checked by size and modification
+  time (found in 0.4's format review): a VM folder copied without file
+  times (some zip tools, Linux <-> Windows) refuses its snapshots. A
+  check that survives copying (a hash of the disk's first and last MB
+  with the size, or a stamp file) as a new snapshots.cfg format, the old
+  one still read.
+- The Windows guest agent as a service (found while building 0.4): the
+  part that sets the clock (and shuts down) runs as a small SYSTEM
+  service, the desktop part (clipboard, files) talks to it over a local
+  pipe, so time sync also works when the desktop user is an
+  administrator (UAC strips SeSystemtimePrivilege from their everyday
+  token; 0.4's install.ps1 grant helps standard users only).
 - Every user-facing feature run on Windows: the manager's dialogs and
   imports, background VMs and the Windows service, the close dialog and
   tray icon, sound, recording (MP4), VNC, extra disks and cards, the
@@ -138,6 +174,14 @@ entry and a sinkhole answer are used by the guest; the format documents carry a 
   network card; VM **groups and tags** in the manager; a look at the
   **Q35/PCIe chipset** (the base for PCIe passthrough and hot-plug).
 - An installer: MSI, or a zip with Start-menu entries and an uninstaller.
+  Question for the owner (from 0.4's USB menu, 2026-12-20): bundle
+  usbipd-win in it? usbipd-win is GPL-3.0 (its COPYING.md; source files
+  GPL-3.0-only), which vslop's GPL-3.0-or-later can carry: shipping its
+  MSI unchanged next to ours, with its licence and a pointer to its
+  source, is allowed. Today vslop offers "Install usbipd-win" (winget)
+  and the download page instead; bundling would save the user that step
+  but makes vslop's installer install a kernel driver and pins its
+  usbipd-win version to our releases.
 - A finished user guide with troubleshooting.
 - Honest performance figures against VirtualBox and Hyper-V, with the
   method published; the decompression gap measured and explained.
@@ -183,9 +227,18 @@ Until then a release carries only the plain `linux-x86_64` tarball.
 Done when: the Linux manager passes the same checks as the Windows one,
 and both packages install, start a VM and uninstall cleanly in CI.
 
+## Backlog (found while building 0.4)
+
+- `vslop -resize` of a dynamic VDI with every block allocated is
+  refused (its block map cannot grow in place); a resize that writes a
+  new VDI would lift that (owner 2026-12-20: accepted for 0.4).
+
 ## After 1.0 (from the comparison, owner 2026-12-19)
 
-Wanted, but not needed to replace VirtualBox for everyday VMs: several
+Wanted, but not needed to replace VirtualBox for everyday VMs: port
+forwarding into the guest (left out of 0.4 by the owner, 2026-12-20; a
+forward off 127.0.0.1 would be a listener without a token, AGENTS.md
+security rule 5, to be decided with it); several
 monitors; a microphone (audio input); a remote display that carries sound,
 USB and the clipboard (RDP or SPICE); drag and drop and a seamless mode;
 PXE network boot; disk encryption (and the TPM state file encrypted);

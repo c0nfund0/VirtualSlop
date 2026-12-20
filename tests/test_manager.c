@@ -9,6 +9,7 @@
  */
 #include "manager_usb.h"   /* and manager_core.h */
 #include "manager_capt.h"
+#include "net/net_inet_proto.h"   /* inet_name_ok(): the manager's copy of its rules checked against it */
 
 static int fails, checks;
 #define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -522,6 +523,15 @@ static int att_like(const char *s);
 static void service_tests(void)
 {
     char id[64], sv[64];
+    {   /* the guest's addresses from "agent ip" (guest text: only address tokens taken) */
+        char ips[200];
+        CHECK(mgr_agent_ips("ip eth0 52:54:00:12:34:56 10.0.2.15/24 fe80::1/64 fec0::5054:ff:fe12:3456/64; lo - 10.9.8.7/8", ips, sizeof ips) == 3 &&
+              !strcmp(ips, "10.0.2.15, 10.9.8.7, fec0::5054:ff:fe12:3456"), "agent ip -> %s", ips);
+        CHECK(mgr_agent_ips("ip 1.2.3.4/5 66:66:66:66:66:66 \x1b[2J/1 9.9.9.9 ab:cd/x", ips, sizeof ips) == 0 && !ips[0],
+              "a name shaped like an address, escapes, no prefix: nothing (%s)", ips);
+        CHECK(mgr_agent_ips("ip none", ips, sizeof ips) == 0 && mgr_agent_ips("bogus 1.2.3.4/8", ips, sizeof ips) == 0, "none");
+        CHECK(mgr_agent_ips("ip a - 10.0.0.1/8 10.0.0.2/8", ips, 12) == 1 && !strcmp(ips, "10.0.0.1"), "cut to the buffer: %s", ips);
+    }
     mgr_attach_id("win11-test", id, sizeof id);
     CHECK(!strcmp(id, "win11-test"), "plain name kept: %s", id);
     mgr_attach_id("Test VM \xC3\xA4", id, sizeof id);
@@ -602,6 +612,13 @@ static void service_tests(void)
         CHECK(parse_text(out, &back, e, sizeof e) && mgr_other_get(&back, "on-crash") && !strcmp(mgr_other_get(&back, "on-crash"), "stop") &&
               mgr_other_get(&back, "virtio-input") && !*mgr_other_get(&back, "virtio-input"), "read back: %s", e);
         CHECK(mgr_other_flag(&back, "virtio-input", 0) && !mgr_other_get(&back, "virtio-input"), "virtio-input off");
+        /* hyperv: the tick box's value; a hand-written list is kept, off is no line */
+        CHECK(!mgr_hyperv_value(NULL, 0) && !mgr_hyperv_value("on", 0) && !mgr_hyperv_value("relaxed,time", 0), "hyperv unticked: no line");
+        CHECK(!strcmp(mgr_hyperv_value(NULL, 1), "on") && !strcmp(mgr_hyperv_value("off", 1), "on") && !strcmp(mgr_hyperv_value("", 1), "on"),
+              "hyperv ticked: on");
+        CHECK(!strcmp(mgr_hyperv_value("relaxed,vpindex,time", 1), "relaxed,vpindex,time"), "hyperv ticked: the file's list kept");
+        CHECK(mgr_other_set(&back, "hyperv", mgr_hyperv_value("relaxed,vpindex,time", 1)) &&
+              mgr_vm_write(&back, out, sizeof out, e, sizeof e) && strstr(out, "\nhyperv = relaxed,vpindex,time\n"), "hyperv written: %s", out);
     }
     /* review D24: the TPM state inside the VM's folder is granted on its
      * own (vslop cuts its access list from the folder's) */
@@ -773,6 +790,73 @@ static void net_tests(void)
     CHECK(mgr_net_set(n, sizeof n, "restrict=internet", 0) && !strcmp(n, "user,model=e1000e,host"), "off when absent: %s", n);
     snprintf(n, sizeof n, "user,model=virtio,model=virtio,model=virtio,model=virtio");
     CHECK(!mgr_net_set(n, sizeof n, "restrict=internet", 1), "too long refused");
+    /* the network modes (0.4): one restrict= at a time, host only drops nohost, capture= kept */
+    char m[MGR_NET];
+    snprintf(m, sizeof m, "user,nohost,capture=C:\\x y\\a.pcap,capture-max=5");
+    CHECK(mgr_net_mode(m) == 0 && !strcmp(mgr_net_mode_text(m), "internet and LAN") && mgr_net_has_prefix(m, "capture="), "mode 0: %s", m);
+    CHECK(mgr_net_set_mode(m, sizeof m, 1) && mgr_net_mode(m) == 1 && !strcmp(m, "user,nohost,capture=C:\\x y\\a.pcap,capture-max=5,restrict=internet"), "internet only: %s", m);
+    CHECK(mgr_net_set_mode(m, sizeof m, 2) && mgr_net_mode(m) == 2 && !strcmp(m, "user,capture=C:\\x y\\a.pcap,capture-max=5,restrict=hostonly"), "host only: %s", m);
+    CHECK(mgr_net_set_mode(m, sizeof m, 3) && mgr_net_mode(m) == 3 && !mgr_net_has(m, "restrict=hostonly") && !strcmp(mgr_net_mode_text(m), "isolated"), "isolated: %s", m);
+    CHECK(mgr_net_set_mode(m, sizeof m, 0) && mgr_net_mode(m) == 0 && !strcmp(m, "user,capture=C:\\x y\\a.pcap,capture-max=5"), "back to 0: %s", m);
+    CHECK(!mgr_net_has_prefix("user,host", "capture="), "no capture");
+    /* internal networks (0.4): the name's rules as vslop's, the card moved there and back */
+    {
+        static const char *const names[] = { "lab", "a", "Lab-2_x.y", "12345678901234567890123456789012", "123456789012345678901234567890123",
+                                             "", ".lab", "lab.", "a b", "a,b", "a/b", "a\\b", "con", "CON", "nul.txt", "com1", "COM9.x", "lpt0",
+                                             "com", "comx", "console", "lpt", "aux1", "prn.", "\xc3\xa4", "a=b", "con.d.e", "cOm7" };
+        for (unsigned i = 0; i < sizeof names / sizeof names[0]; i++)
+            CHECK(mgr_inet_name_ok(names[i]) == inet_name_ok(names[i], strlen(names[i])), "name rules agree with vslop's: \"%s\"", names[i]);
+        char x[MGR_NET] = "user,host,restrict=isolated,model=e1000e,capture=C:\\c\\a.pcap,capture-max=9,dns-log", nm[40];
+        CHECK(!mgr_net_internal(x, nm, sizeof nm), "a NAT card is not internal");
+        CHECK(mgr_net_to_internal(x, sizeof x, "lab") && !strcmp(x, "internal=lab,model=e1000e,capture=C:\\c\\a.pcap,capture-max=9"), "to internal: %s", x);
+        CHECK(mgr_net_internal(x, nm, sizeof nm) && !strcmp(nm, "lab") && mgr_net_has(x, "model=e1000e"), "internal: %s", nm);
+        CHECK(!mgr_net_to_internal(x, sizeof x, "con") && !mgr_net_to_internal(x, sizeof x, "a,b") && !strcmp(x, "internal=lab,model=e1000e,capture=C:\\c\\a.pcap,capture-max=9"),
+              "an invalid name refused, the card kept: %s", x);
+        CHECK(mgr_net_to_internal(x, sizeof x, "other") && !strcmp(x, "internal=other,model=e1000e,capture=C:\\c\\a.pcap,capture-max=9"), "renamed: %s", x);
+        CHECK(mgr_net_set(x, sizeof x, "model=e1000e", 0) && !strcmp(x, "internal=other,capture=C:\\c\\a.pcap,capture-max=9"), "the model set on an internal card: %s", x);
+        CHECK(mgr_net_to_internal(x, sizeof x, NULL) && !strcmp(x, "user,capture=C:\\c\\a.pcap,capture-max=9") && mgr_net_mode(x) == 0, "back to the NAT: %s", x);
+        CHECK(mgr_net_internal("internal=x", nm, 1) && !nm[0], "the name cut to its room");
+        snprintf(x, sizeof x, "user,mac=52:54:00:aa:bb:cc,dns-log");
+        CHECK(mgr_net_to_internal(x, sizeof x, "lab") && !strcmp(x, "internal=lab,mac=52:54:00:aa:bb:cc"), "mac= kept: %s", x);
+        CHECK(mgr_net_mac(x, sizeof x, "52:54:00:01:02:03") && !strcmp(x, "internal=lab,mac=52:54:00:01:02:03"), "a new mac= on an internal card (clone): %s", x);
+        static MgrVm iv;
+        char ie[200], icfg[] = "format = 2\nname = I\nnet = internal=lab,model=e1000e\nnet = internal=other\n";
+        CHECK(mgr_vm_parse(icfg, strlen(icfg), &iv, ie, sizeof ie) && !strcmp(iv.net, "internal=lab,model=e1000e") && iv.nnic == 1 && !strcmp(iv.nic[0], "internal=other"),
+              "vm.cfg with internal cards read: %s", ie);
+    }
+    /* the card's DNS part (Network card dialog) */
+    {
+        char d[MGR_NET] = "user,restrict=isolated,capture=a.pcap", g[64], e[200];
+        CHECK(mgr_net_set_dns(d, sizeof d, 1, "dns-hosts.txt", "192.0.2.1", e, sizeof e)
+              && !strcmp(d, "user,restrict=isolated,capture=a.pcap,dns-hosts=dns-hosts.txt,dns=sinkhole:192.0.2.1,dns-log"), "DNS set: %s", d);
+        CHECK(mgr_net_get(d, "dns-hosts=", g, sizeof g) && !strcmp(g, "dns-hosts.txt"), "hosts read back: %s", g);
+        CHECK(mgr_net_get(d, "dns=sinkhole:", g, sizeof g) && !strcmp(g, "192.0.2.1"), "sinkhole read back: %s", g);
+        CHECK(!mgr_net_get(d, "dns-log=", g, sizeof g), "no log file named");
+        CHECK(mgr_net_set_dns(d, sizeof d, 1, "other.txt", "10.0.0.9", e, sizeof e)
+              && !strcmp(d, "user,restrict=isolated,capture=a.pcap,dns-log,dns-hosts=other.txt,dns=sinkhole:10.0.0.9"), "DNS changed: %s", d);
+        snprintf(d, sizeof d, "user,dns-log=q.log,dns-log-max=5,dns-hosts=h");
+        CHECK(mgr_net_set_dns(d, sizeof d, 1, "h", "", e, sizeof e) && !strcmp(d, "user,dns-log=q.log,dns-log-max=5,dns-hosts=h"), "a log file set by hand kept: %s", d);
+        CHECK(mgr_net_set_dns(d, sizeof d, 0, "", "", e, sizeof e) && !strcmp(d, "user"), "all off: %s", d);
+        snprintf(d, sizeof d, "user,host");
+        static const char *const badh[] = { "a,b", "..\\x", "C:\\h", "d/h", "..", "." };
+        for (size_t i = 0; i < sizeof badh / sizeof *badh; i++)
+            CHECK(!mgr_net_set_dns(d, sizeof d, 0, badh[i], "", e, sizeof e) && strstr(e, "VM's folder") && !strcmp(d, "user,host"), "hosts %s refused", badh[i]);
+        static const char *const bads[] = { "1.2.3", "1.2.3.4.5", "256.1.1.1", "1.2.3.4 ", "a.b.c.d", "1..2.3", "0001.2.3.4", "-1.2.3.4" };
+        for (size_t i = 0; i < sizeof bads / sizeof *bads; i++)
+            CHECK(!mgr_net_set_dns(d, sizeof d, 0, "", bads[i], e, sizeof e) && strstr(e, "IPv4") && !strcmp(d, "user,host"), "sinkhole %s refused", bads[i]);
+        char big[MGR_NET];
+        memset(big, 'h', sizeof big - 20); big[sizeof big - 20] = 0;
+        CHECK(!mgr_net_set_dns(d, sizeof d, 1, big, "", e, sizeof e) && strstr(e, "too long") && !strcmp(d, "user,host"), "too long refused, nothing changed");
+    }
+    /* a long net line (a capture path) survives the VM file's round trip */
+    MgrVm v;
+    char err[300];
+    static char cfg[CFG_MAX_FILE];
+    char line[MGR_NET + 16], val[MGR_NET - 40];
+    memset(val, 'p', sizeof val - 1); val[sizeof val - 1] = 0;
+    snprintf(line, sizeof line, "net = user,restrict=isolated,capture=%s\n", val);
+    snprintf(cfg, sizeof cfg, "format = 2\nname = n\n%s", line);
+    CHECK(mgr_vm_parse(cfg, strlen(cfg), &v, err, sizeof err) && strstr(v.net, val) && mgr_net_mode(v.net) == 3, "a long net line read: %s", err);
 }
 
 /* host USB devices: usb-device (VID:PID, found at start) and usbdev (a bus ID) lines */

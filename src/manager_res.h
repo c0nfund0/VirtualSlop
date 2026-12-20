@@ -101,6 +101,7 @@
 #define IDC_MEMPAGES_HELP 1242
 #define IDC_MENU_ALWAYS 1243
 #define IDC_RTC_LOCAL   1244   /* System: rtc = local */
+#define IDC_HYPERV      1245   /* System: hyperv = on (or the list vm.cfg had) */
 /* settings: the category list and the pages (manager_ui_win.h) */
 #define IDC_PAGES       1250
 #define IDC_PAGE_TITLE  1251
@@ -137,6 +138,8 @@
 #define IDC_USB_BIND    1282
 #define IDC_USB_REFRESH 1283
 #define IDC_USB_INFO    1284
+#define IDC_USB_INSTALL 1285   /* winget install --exact --id dorssel.usbipd-win (or the releases page) */
+#define IDC_USB_MANUAL  1286   /* the releases page and the steps */
 #define IDC_SET_NOTE    2990   /* "Changes take effect at the next start." on every page */
 /* labels of the settings pages: 3000 + 100 * page + n (the page they belong to) */
 #define IDC_PAGE_LABEL  3000
@@ -151,7 +154,12 @@
 #define IDC_DSK_HELP    1506
 #define IDC_NIC_MODEL   1510
 #define IDC_NIC_HOST    1511
-#define IDC_NIC_LAN     1512
+#define IDC_NIC_NETMODE 1512
+#define IDC_NIC_DNSLOG  1513
+#define IDC_NIC_DNSHOSTS 1514
+#define IDC_NIC_DNSBROWSE 1515
+#define IDC_NIC_SINK    1516
+#define IDC_NIC_INAME   1517
 #define IDC_SH_TAG      1520
 #define IDC_SH_DIR      1521
 #define IDC_SH_BROWSE   1522
@@ -220,3 +228,21 @@
 #define IDC_CA_REFRESH  1965
 #define IDC_CA_STATUS   1966
 #define IDC_CA_NAME     1967
+/* VM operations (manager_vmops_win.h, 0.4): the VM list's right-click
+ * menu, Clone..., Settings > Storage's Size... */
+#define IDD_CLONE       115
+#define IDD_DISKSIZE    116
+#define IDM_VM_START    1570
+#define IDM_VM_SETTINGS 1571
+#define IDM_VM_SNAPS    1572
+#define IDM_VM_SAVE     1573
+#define IDM_VM_CLONE    1574
+#define IDM_VM_DELETE   1575
+#define IDC_CL_NAME     1970
+#define IDC_CL_PROGRESS 1971
+#define IDC_CL_STATUS   1972
+#define IDC_CL_LINKED   1976
+#define IDC_CL_SNAP     1977
+#define IDC_DISK_SIZE   1973
+#define IDC_DS_GB       1974
+#define IDC_DS_NOW      1975

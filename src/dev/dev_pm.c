@@ -153,16 +153,25 @@ void pm_poll(void)
  * machine off itself within `seconds`, switch it off then (as the control
  * port's "poweroff"). One watcher thread at a time; a later call moves the
  * deadline. seconds 0: press only. Returns 0 if the watcher could not start
- * (the press still happened). */
+ * (the press still happened). pm_shutdown_later(): the same with the press
+ * press_in seconds from now (the guest agent was asked first: the button
+ * only if the guest still runs then); pm_press_now() brings such a press
+ * forward (the agent reported its shutdown failed). */
 static volatile uint64_t pm_off_deadline;   /* host_ns(); 0 = none */
+static volatile uint64_t pm_press_deadline; /* host_ns(); 0 = none */
 static volatile atom_t pm_watcher_on;
 static void pm_watch_main(void *arg)
 {
     (void)arg;
     for (;;) {
-        uint64_t d = pm_off_deadline;
+        uint64_t d = pm_off_deadline, pd = pm_press_deadline, now = host_ns();
         if (g_poweroff || g_quit) break;
-        if (d && host_ns() >= d) {
+        if (pd && now >= pd) {
+            pm_press_deadline = 0;
+            fprintf(stderr, "vslop: the guest is still running: pressing its power button\n");
+            pm_power_button();
+        }
+        if (d && now >= d) {
             fprintf(stderr, "vslop: the guest did not shut down in time: switching the machine off\n");
             ATOM_XCHG(&g_poweroff, 1);
             ATOM_XCHG(&g_quit, 1);
@@ -173,15 +182,28 @@ static void pm_watch_main(void *arg)
     }
     ATOM_XCHG(&pm_watcher_on, 0);
 }
-int pm_shutdown(unsigned seconds)
+static int pm_watch(void)
 {
-    pm_power_button();
-    if (!seconds) return 1;
-    pm_off_deadline = host_ns() + (uint64_t)seconds * 1000000000ull;
-    if (ATOM_XCHG(&pm_watcher_on, 1)) return 1;   /* already watching: the new deadline counts */
+    if (ATOM_XCHG(&pm_watcher_on, 1)) return 1;   /* already watching: the new deadlines count */
     if (host_thread(pm_watch_main, NULL)) return 1;
     ATOM_XCHG(&pm_watcher_on, 0);
     return 0;
+}
+int pm_shutdown_later(unsigned seconds, unsigned press_in)
+{
+    uint64_t now = host_ns();
+    if (press_in) pm_press_deadline = now + (uint64_t)press_in * 1000000000ull;
+    else pm_power_button();
+    if (seconds) pm_off_deadline = now + (uint64_t)seconds * 1000000000ull;
+    if (!seconds && !press_in) return 1;
+    return pm_watch();
+}
+int pm_shutdown(unsigned seconds) { return pm_shutdown_later(seconds, 0); }
+void pm_press_now(void)
+{
+    if (!pm_press_deadline) return;
+    pm_press_deadline = 0;
+    pm_power_button();
 }
 
 /* ---------------------------------------------------------- snapshot

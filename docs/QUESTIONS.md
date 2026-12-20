@@ -156,3 +156,17 @@ thread that does not hold the lock write it (one pending write at most;
 on failure mark it dirty again under the lock); at exit and before a
 snapshot write it directly. Open: who and when (a candidate for 0.3 or
 0.4).
+
+## 14. Hyper-V enlightenments on WHP (open, 2026-12-20)
+
+`-hyperv` (docs/HYPERV_ENLIGHTENMENTS.md) is written from documentation and
+QEMU's WHPX code and runs on KVM; nothing of it has run on WHP. Only the
+bench can settle: which synthetic processor features the owner's Windows
+offers (`WHvGetCapability`, printed in vslop's "Hyper-V enlightenments"
+line); whether Windows 11 boots with `-hyperv on` and with a list (the
+2026-12-16 hang at the logo came from "Hv#1" *without* the features);
+whether its idle CPU and boot time improve (`tools/hyperv_bench.ps1`); how
+it behaves with `-smp 2` and with `-nested` (VBS); and whether snapshots
+could save the state through the registers WHP names (synthetic timers
+have none in the headers). Then: make `on` the Windows 11 preset's
+default, or keep it opt-in. Owner: the test bench; target 0.4.

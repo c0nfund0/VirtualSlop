@@ -57,12 +57,18 @@ typedef struct {
     int paused, crashed, agent, kbd_fi, mouse_cap;
     int snapshot;            /* snapshots can be made (control port module, not crashed for load) */
     int recording;           /* a screen recording runs (host_record.h) */
+    int savestate;           /* Save state can run (a -config VM with a disk it writes) */
+    int usb;                 /* the machine has a USB controller: Devices > USB devices works */
 } VmwState;
 
 typedef struct {
     void (*cmd)(HWND, int cmd);    /* carry out a command (after any question) */
     void (*state)(VmwState *);     /* for the menus' checks and greyed items */
     const wchar_t *about;          /* About's text: version, build, features */
+    /* Devices > USB devices (vmwin_usb_win.h); NULL: none */
+    int (*usb_here)(const char *busid);   /* attached to this VM now */
+    int (*usb_plug)(int attach, const char *busid, char *msg, size_t n);   /* attach/detach (a worker thread): 1 = done */
+    void (*note)(HWND, const char *utf8);  /* a short note in the title */
 } VmwOps;
 
 static struct {
@@ -94,6 +100,7 @@ static struct {
 } vmw;
 
 static int vmw_msgbox_real(HWND h, const wchar_t *t, const wchar_t *c, UINT f) { return MessageBoxW(h, t, c, f); }
+static HMENU vmw_usb_menus[2];   /* Devices > USB devices: in the bar, in the pop-up (vmwin_usb_win.h) */
 
 /* ---- the menus */
 static void vmw_item(HMENU m, int cmd, const wchar_t *text)
@@ -115,6 +122,7 @@ static void vmwin_build(HMENU parent, int bar)
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     vmw_item(m, VMC_POWER_BUTTON, L"Press the power &button (shut down)");
     vmw_item(m, VMC_POWEROFF, L"Power &off...");
+    vmw_item(m, VMC_SAVESTATE, L"Sa&ve state and power off");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     vmw_item(m, VMC_SNAP_SAVE, L"&Save snapshot");
     vmw_item(m, VMC_SNAP_LOAD, L"&Load snapshot...");
@@ -133,6 +141,13 @@ static void vmwin_build(HMENU parent, int bar)
     AppendMenuW(parent, MF_POPUP, (UINT_PTR)m, L"&Input");
 
     m = CreatePopupMenu();
+    {   /* filled when it opens (vmwin_usb_win.h); one item so it shows as a submenu */
+        HMENU u = CreatePopupMenu();
+        AppendMenuW(u, MF_STRING | MF_GRAYED, VMW_ID0 + 0x100, L"...");
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)u, L"&USB devices");
+        vmw_usb_menus[bar ? 0 : 1] = u;
+        AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    }
     vmw_item(m, VMC_SEND_FILES, L"&Send files to the guest...");
     vmw_item(m, VMC_RECEIVED, L"Open &received files");
     AppendMenuW(parent, MF_POPUP, (UINT_PTR)m, L"&Devices");
@@ -167,6 +182,7 @@ static void vmwin_update(HMENU m)
     VMW_EN(VMC_PAUSE, !s.crashed);
     VMW_EN(VMC_POWER_BUTTON, !s.crashed && !s.paused);
     VMW_EN(VMC_SNAP_SAVE, s.snapshot);
+    VMW_EN(VMC_SAVESTATE, s.savestate && !s.crashed);
     VMW_EN(VMC_SNAP_LOAD, s.snapshot && !s.crashed);
     VMW_EN(VMC_SEND_FILES, s.agent);
     VMW_EN(VMC_RECEIVED, s.agent);
@@ -337,6 +353,8 @@ static int vmwin_ask(HWND h, const wchar_t *head, const wchar_t *text, const wch
     return pressed == VMW_OK;
 }
 
+#include "vmwin_usb_win.h"   /* Devices > USB devices (needs vmwin_ask) */
+
 static int vmwin_confirm(HWND h, int cmd)
 {
     VmwState s;
@@ -467,6 +485,7 @@ static void vmwin_popup(HWND h)
 /* ---- WM_COMMAND: one command; 1 = it was one of ours */
 static int vmwin_command(HWND h, int id)
 {
+    if (id >= VMW_USB_ID0 && id < VMW_USB_ID0 + VMW_USB_N) { vmwin_untap(h); vmwu_click(h, id - VMW_USB_ID0); return 1; }
     int cmd = id - VMW_ID0;
     if (cmd <= VMC_NONE || cmd >= VMC_COUNT) return 0;
     vmwin_untap(h);   /* a command from the tapped-open bar: the bar goes first (Fit, full screen see the window without it) */
@@ -531,7 +550,11 @@ static int vmwin_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res)
     case WM_COMMAND:
         if (HIWORD(w) == 0 || HIWORD(w) == 1) return vmwin_command(h, LOWORD(w));
         return 0;
-    case WM_INITMENUPOPUP: vmwin_update((HMENU)w); return 1;
+    case WM_INITMENUPOPUP:
+        if ((HMENU)w == vmw_usb_menus[0] || (HMENU)w == vmw_usb_menus[1]) vmwu_fill((HMENU)w);
+        else vmwin_update((HMENU)w);
+        return 1;
+    case VMW_MSG_USB_DONE: vmwu_done(h, (int)w); return 1;
     case WM_TIMER:
         if (w != VMW_TIMER_HINT) return 0;
         KillTimer(h, VMW_TIMER_HINT);

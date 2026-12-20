@@ -39,6 +39,10 @@ int vdi_uuid_new(uint8_t u[16]);
  * and flushed (host_save_file()). 1 = ok, else err says why. */
 int vdi_create_diff(const char *path, uint64_t size, const uint8_t parent_uuid[16], const uint8_t parent_modify[16],
                     const uint8_t uuid[16], char *err, size_t errn);
+/* The same as a dynamic image (VDI type 1, no parent, every block free =
+ * zeros), for vslop clone's copies (disk_copy.h). */
+#define VDI_MAX_BLOCKS (16u << 20)   /* 16 TB in 1 MB blocks */
+int vdi_create_dynamic(const char *path, uint64_t size, const uint8_t uuid[16], char *err, size_t errn);
 /* The UUID and modification UUID of an open VDI (what a child records). */
 int vdi_ids(HostFile f, uint8_t uuid[16], uint8_t modify[16], uint64_t *size, char *err, size_t errn);
 /* Point the open differencing image f at another parent, flushed. */

@@ -43,11 +43,61 @@ so there is nothing to conflict with, and it needs no kernel driver of its
 own. It supports VirtualBox VM disks and snapshots.
 
 <p align="center">
-  <img src="docs/assets/vslop-ubuntu-desktop.png" width="720"
-       alt="vslop's window on Windows showing the Ubuntu 24.04 desktop">
-  <br><sub>Ubuntu 24.04 in vslop on Windows: UEFI, virtio-gpu display, USB tablet and
-  keyboard, 4 CPUs (2026-12-19).</sub>
+  <img src="docs/assets/vslop-manager.png" width="640"
+       alt="The VirtualSlop VM Manager window on Windows with a Linux VM running">
+  <br><sub>The VM manager on Windows (0.2.0, 2026-12-19).</sub>
 </p>
+
+## Requirements
+
+- **Windows 10 or 11, 64-bit,** with the **Windows Hypervisor Platform**
+  feature, on an x86-64 CPU with hardware virtualization (Intel VT-x or
+  AMD-V) turned on in the firmware settings. Nested virtualization needs
+  Windows 11 on AMD or Windows 10+ on Intel.
+- **UEFI firmware** for Windows 11 and modern Linux ISOs: OVMF, e.g. from
+  Ubuntu's `ovmf` package (`OVMF.fd`; for Secure Boot `OVMF_CODE_4M.fd` and
+  `OVMF_VARS_4M.ms.fd`). DOS and old boot loaders run on the built-in BIOS.
+- **Linux build** (optional, mainly for development): gcc, make and access
+  to `/dev/kvm`; SDL2 for a window.
+
+## Quick start
+
+**1. Enable the hypervisor platform** (Administrator PowerShell), then reboot:
+
+    Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All
+
+**2. Get vslop.** Download `vslop-VERSION-windows-x64.zip` from the
+[latest release](https://github.com/c0nfund0/VirtualSlop/releases/latest)
+and unpack it into a folder of its own: `vslop.exe`, `vslop-manager.exe`,
+`vslop-agent.exe` and `bootdemo.img` (a test floppy). The programs are not
+code-signed yet, so Windows SmartScreen may warn on the first start
+("More info", "Run anyway"). Or build from source: `build.bat` on Windows
+(Visual Studio with the Windows SDK, or MinGW-w64 `gcc` on the PATH), `make`
+on Linux. Windows 11 needs a build with the TPM: `vslop -version` lists
+`tpm` among its features.
+
+**3. Install Windows 11.** Make a 64 GB disk image, then start setup with
+UEFI and a TPM (press a key when the firmware asks to boot from the CD;
+afterwards start it the same way without `-cdrom`):
+
+    vslop -create win11.img 65536
+    vslop -bios OVMF.fd -hda win11.img -cdrom Win11_23H2.iso -tpm win11.tpm -rtc local ^
+          -m 8192 -smp 2 -usb -net user,model=e1000e
+
+**4. Or boot a Linux live ISO:**
+
+    vslop -bios OVMF.fd -cdrom ubuntu-24.04.1-desktop-amd64.iso -m 4096 -smp 2 -usb -net user
+
+**Prefer a window to command lines?** Double-click `vslop.exe` to open
+`vslop-manager.exe`: it creates, configures (disks, network cards, shared
+folders, VNC), starts and stops VMs, takes disk snapshots, and imports
+VirtualBox VMs. `vslop list`, `vslop start NAME`, `vslop stop NAME` reach the
+same VMs from a command line ([vslop commands](docs/USAGE.md#vslop-commands)).
+
+The [user guide](docs/USAGE.md) covers every option (Secure Boot, snapshots,
+shared folders, the guest's clock); the website's
+[step-by-step guide](https://c0nfund0.github.io/VirtualSlop/guide.html)
+walks through common tasks.
 
 ## Features
 
@@ -87,90 +137,12 @@ what has never run, is in [AGENTS.md](AGENTS.md) ("Current state") and
 How vslop compares with the other ways to run a VM on Windows:
 [comparison](https://c0nfund0.github.io/VirtualSlop/compare.html).
 
-## Requirements
-
-- **Windows 10 or 11, 64-bit,** with the **Windows Hypervisor Platform**
-  feature, on an x86-64 CPU with hardware virtualization (Intel VT-x or
-  AMD-V) turned on in the firmware settings. Nested virtualization needs
-  Windows 11 on AMD or Windows 10+ on Intel.
-- **UEFI firmware** for Windows 11 and modern Linux ISOs: OVMF, e.g. from
-  Ubuntu's `ovmf` package (`OVMF.fd`; for Secure Boot `OVMF_CODE_4M.fd` and
-  `OVMF_VARS_4M.ms.fd`). DOS and old boot loaders run on the built-in BIOS.
-- **Linux build** (optional, mainly for development): gcc, make and access
-  to `/dev/kvm`; SDL2 for a window.
-
-## Quick start
-
-**1. Enable the hypervisor platform** (Administrator PowerShell), then reboot:
-
-    Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All
-
-**2. Get vslop.** Download `vslop-VERSION-windows-x64.zip` from the
-[latest release](https://github.com/c0nfund0/VirtualSlop/releases/latest)
-and unpack it into a folder of its own: `vslop.exe`, `vslop-manager.exe`
-and `vslop-agent.exe` (the guest agent), `bootdemo.img` (a test floppy), `vslbench.img` (a benchmark floppy: `vslop
--fda vslbench.img` runs eight short tests and prints a table, see
-[bench/README.md](bench/README.md)) and the licences. The programs
-are not code-signed yet, so Windows SmartScreen may warn on the first
-start ("More info", "Run anyway"). Or build from source: `build.bat` from an "x64
-Native Tools Command Prompt" (Visual Studio with the Windows SDK) or with
-MinGW-w64 `gcc` on the PATH. On Linux, `make` also cross-compiles
-`build/vslop.exe` and `build/vslop-manager.exe` when MinGW-w64 is
-installed. Windows 11 needs a build with the TPM: `vslop -version` lists
-`tpm` among its features.
-
-**3. Check that it runs:**
-
-    vslop -fda bootdemo.img
-
-A window opens and prints "vslop test OK". The host key is Right Ctrl:
-tapped alone it shows the menu bar (Machine, Input, Devices, View, Help;
-hidden otherwise, `-menu always` keeps it) and releases a captured mouse;
-with a letter it runs a command (Right Ctrl+R resets, after asking). Every
-other key goes to the guest.
-
-**Install Windows 11.** Make a 64 GB disk image (sparse: it takes only what
-is written), then start setup with UEFI and a TPM. The TPM's state is kept
-in a file of its own; keep it with the disk:
-
-    vslop -create win11.img 65536
-    vslop -bios OVMF.fd -hda win11.img -cdrom Win11_23H2.iso -tpm win11.tpm -rtc local ^
-          -m 8192 -smp 2 -usb -net user,model=e1000e
-
-Press a key when the firmware asks to boot from the CD. Afterwards, start
-it the same way without `-cdrom`. To turn **Secure Boot** on, switch to
-the split firmware and a variable store with Microsoft's keys (vslop
-creates `win11.vars` from the template on the first run):
-
-    vslop -bios OVMF_CODE_4M.fd -bios-vars win11.vars -bios-vars-from OVMF_VARS_4M.ms.fd ^
-          -hda win11.img -tpm win11.tpm -rtc local -m 8192 -smp 2 -usb -net user,model=e1000e
-
-**Boot a Linux live ISO:**
-
-    vslop -bios OVMF.fd -cdrom ubuntu-24.04.1-desktop-amd64.iso -m 4096 -smp 2 -usb -net user
-
-**Use an existing VirtualBox VM** (shut it down in VirtualBox first, and
-never run it in both at once): `vslop -bios OVMF.fd -hda MyVM.vbox ...`.
-
-**Prefer a window to command lines?** `vslop-manager.exe` creates,
-configures (disks, network cards, shared folders, VNC), starts and stops
-VMs, each a folder with a `vm.cfg` that `vslop -config vm.cfg` reads too,
-takes disk snapshots, and imports VirtualBox VMs and pasted vslop
-command lines, using their disks where they are or copying them.
-Double-clicking `vslop.exe` opens it, and
-`vslop list`, `vslop start NAME`, `vslop stop NAME` reach the same VMs from
-a command line ([vslop commands](docs/USAGE.md#vslop-commands)).
-
 <p align="center">
-  <img src="docs/assets/vslop-manager.png" width="640"
-       alt="The VirtualSlop VM Manager window on Windows with a Linux VM running">
-  <br><sub>The VM manager on Windows (0.2.0, 2026-12-19).</sub>
+  <img src="docs/assets/vslop-ubuntu-desktop.png" width="720"
+       alt="vslop's window on Windows showing the Ubuntu 24.04 desktop">
+  <br><sub>Ubuntu 24.04 in vslop on Windows: UEFI, virtio-gpu display, USB tablet and
+  keyboard, 4 CPUs (2026-12-19).</sub>
 </p>
-
-The [user guide](docs/USAGE.md) covers every option; the website's
-[step-by-step guide](https://c0nfund0.github.io/VirtualSlop/guide.html)
-walks through common tasks (a local account in Windows setup, drivers,
-shared folders, the guest's clock).
 
 ## Documentation
 

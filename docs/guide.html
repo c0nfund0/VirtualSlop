@@ -43,6 +43,7 @@
       <li><a href="#win11">Windows 11</a></li>
       <li><a href="#vdi">A VirtualBox disk</a></li>
       <li><a href="#nested">Nested virtualization</a></li>
+      <li><a href="#hyperv">Hyper-V enlightenments</a></li>
       <li><a href="#kernel">A Linux kernel directly</a></li>
       <li><a href="#share">Shared folders</a></li>
       <li><a href="#usb">USB devices of this computer</a></li>
@@ -288,10 +289,28 @@ net    = user</code></pre>
         <code>#</code> and non-English letters (save the file as UTF-8). A value in double quotes keeps spaces at
         its ends.</li>
       <li>Keys: <code>m smp bios kernel initrd append hda fda cdrom boot tpm net kbd control serial accel display
-        share usb nested ahci ide noapic nofast gditext</code>, and <code>name</code> and <code>os</code>, which only
+        share usb nested hyperv ahci ide noapic nofast gditext</code>, and <code>name</code> and <code>os</code>, which only
         describe the VM. Anything else stops vslop with the line number. A config file cannot load another one or
         create files.</li>
     </ul>
+    <h3 id="vmset">Changing a VM from a command line <span class="sub">new in 0.4: not yet run on Windows</span></h3>
+    <p><code>vslop set</code> changes a powered-off VM of the manager's library, as <code>VBoxManage modifyvm</code>
+      does, with the same checks as the manager's Settings and then vslop's own:</p>
+    <pre><code>.\vslop.exe set "Windows 11" m=16384 smp=4
+.\vslop.exe set debian net=user net=user,model=e1000e     # two network cards
+.\vslop.exe set debian smp=                               # empty: back to vslop's default
+.\vslop.exe set debian --list                             # every key and its value</code></pre>
+    <p>A refused value says why and changes nothing (<code>vslop set: rtc: -rtc: utc or local</code>). The first
+      value of <code>disk</code>, <code>net</code>, <code>share</code> or <code>usb-device</code> replaces those
+      lines, further ones add. A running VM is refused: power it off first.</p>
+    <p><code>vslop clone</code> copies a powered-off VM: its disks as they are now (without its snapshots), a new
+      TPM and a new SMBIOS UUID, so the guest sees a new machine:</p>
+    <pre><code>.\vslop.exe clone "Windows 11" "Windows 11 test"</code></pre>
+    <p>Save a running VM's state and switch it off; the next start continues where it was:</p>
+    <pre><code>.\vslop.exe stop "Windows 11" --save</code></pre>
+    <p>A disk that has become too small grows with <code>-resize</code> (the VM powered off, no snapshots on it);
+      then make the partition larger in the guest (Windows: Disk Management, Extend Volume):</p>
+    <pre><code>.\vslop.exe -resize "C:\Users\me\vslop VMs\Windows 11\disk.vdi" 120G</code></pre>
 
     <h2 id="window">The window and its keys</h2>
     <div class="tablewrap"><table>
@@ -414,13 +433,39 @@ net    = user</code></pre>
       Linux boot with 2 CPUs, SATA, network, shared folders). Not tried: Intel processors, and Windows guests
       running Hyper-V or WSL2.</p>
 
+    <h2 id="hyperv">Hyper-V enlightenments <span class="sub">new in 0.4, not yet tried on Windows</span></h2>
+    <p>A Windows guest that knows it runs on Microsoft's hypervisor uses a paravirtual clock, synthetic timers
+      and interrupts and hypercalls instead of emulated timer hardware, which should cost the host less CPU while
+      the guest is idle. <code>-hyperv</code> turns this on; it is off by default until it has been measured.
+      On Windows the hypervisor itself provides these features (Windows 11 or Server 2022 and later); on Linux,
+      KVM does.</p>
+    <pre><code>.\vslop.exe -config "C:\Users\me\vslop VMs\Windows 11\vm.cfg" -hyperv
+.\vslop.exe -config vm.cfg -hyperv relaxed,vpindex,time,synic,stimer,frequencies</code></pre>
+    <ul>
+      <li><code>-hyperv</code> or <code>-hyperv on</code>: every feature this Windows offers; what it cannot give
+        is left out with a note. A list gives exactly those features or vslop refuses to start and says which one
+        is missing.</li>
+      <li>Features: <code>relaxed vpindex runtime time synic stimer stimer-direct frequencies vapic ipi tlbflush
+        idle</code>. <code>synic</code> needs <code>vpindex</code>; <code>stimer</code> needs <code>vpindex</code>,
+        <code>synic</code> and <code>time</code>. SynIC, the timers, <code>vapic</code>, <code>ipi</code>,
+        <code>tlbflush</code> and <code>idle</code> need the APIC (no <code>-noapic</code>).</li>
+      <li>In vm.cfg: <code>hyperv = on</code> (or the list). In the VM manager: Settings, System, "Hyper-V
+        enlightenments (faster Windows guests)".</li>
+      <li>vslop's console says what the guest got: <code>vslop: Hyper-V enlightenments: ...</code>. In the
+        Windows guest, <code>systeminfo</code> then says "A hypervisor has been detected".</li>
+      <li>A snapshot cannot be saved while it is on.</li>
+    </ul>
+    <p>Tested with Linux guests on KVM: Linux detects Hyper-V and uses its reference clock. Not yet tried on
+      Windows: <code>tools\hyperv_bench.ps1</code> measures a Windows guest's boot and idle CPU with and without
+      it (docs/HYPERV_ENLIGHTENMENTS.md).</p>
+
     <h2 id="kernel">A Linux kernel directly</h2>
     <pre><code>.\vslop.exe -kernel bzImage -initrd initrd.gz -append "console=ttyS0"</code></pre>
     <p>No firmware, no window: the console vslop was started from is the guest's serial console. Run on Linux/KVM;
       <strong>untested on Windows</strong>.</p>
 
     <h2 id="usb">USB devices from the host, webcams too <span class="sub">webcams tested with a Linux guest</span></h2>
-    <p>A USB device plugged into the host goes to the guest through usbipd-win (<code>winget install usbipd</code>).
+    <p>A USB device plugged into the host goes to the guest through usbipd-win (<code>winget install --exact --id dorssel.usbipd-win</code>).
       Once per device, as administrator: <code>usbipd list</code>, then <code>usbipd bind --busid 2-3</code>.
       Then start the VM with it (two cameras: two <code>-usbdev</code>):</p>
     <pre><code>.\vslop.exe -bios OVMF.fd -m 4096 -smp 2 -net user -hda D:\vm\ubuntu.vdi -usbdev 2-3 -usbdev 2-4</code></pre>
@@ -512,8 +557,16 @@ Set-ItemProperty $k JobControl 1 -Type DWord
     <h2 id="usb">USB devices of this computer <span class="sub">new: not yet run on Windows</span></h2>
     <p>A USB stick, a serial adapter or a security key plugged into this computer can be lent to a VM.
       vslop gets it through <a href="https://github.com/dorssel/usbipd-win">usbipd-win</a>, the free
-      program WSL uses for the same thing; install it once:</p>
-    <pre><code>winget install usbipd</code></pre>
+      program WSL uses for the same thing. When it is missing, vslop says so and offers <b>Install
+      usbipd-win</b> (winget, in a console window of its own), <b>Manual install</b> (the download page:
+      download the <code>.msi</code>, run it) and <b>Check again</b>. By hand:</p>
+    <pre><code>winget install --exact --id dorssel.usbipd-win</code></pre>
+    <p><b>In the VM's window</b>: Right Ctrl, then <b>Devices &gt; USB devices</b>. The VM window runs in
+      a sandbox and cannot start programs, so the menu only attaches and detaches devices that are
+      <i>already shared</i>: <b>Attach a shared device...</b> / <b>Detach a device...</b> ask for the bus ID
+      (e.g. <code>1-4</code>), and <b>Share a device / install usbipd-win...</b> shows the manual steps.
+      From a terminal: <code>vslop usb NAME</code>, <code>vslop usb NAME attach 0781:5581</code> (the device
+      must be shared already - the refusal says how), <code>vslop usb NAME detach 0781:5581</code>.</p>
     <p>In vslop-manager: <b>Settings &gt; USB devices</b>. The lower list shows this computer's devices,
       the upper one what the VM gets. Select a device and press <b>Add to this VM</b>. A device has to be
       <i>shared</i> once before any VM can have it, which needs administrator rights: the manager offers to
@@ -522,11 +575,20 @@ Set-ItemProperty $k JobControl 1 -Type DWord
       is found again in another USB port. A device that is not plugged in, not shared or in use elsewhere is
       left out at the start with a message; the VM starts without it. While the VM runs, <b>Attach now</b> and
       <b>Detach now</b> plug it in and out. Windows has the device back when the VM stops.</p>
-    <p>Webcams and USB audio do not work (isochronous transfers). From the command line:
+    <p>USB speakers do not work (isochronous OUT). From the command line:
       <code>vslop start NAME</code> does the same lookup; <code>-usbdev 1-4</code> takes a bus ID directly
       (the <a href="USAGE.md">user guide</a>, "USB devices from the host"). On Linux, run the kernel's
       <code>usbipd</code> and <code>usbip bind -b 1-4</code>; <code>vslop start NAME</code> finds vm.cfg's
       <code>usb-device</code> lines in its list.</p>
+
+    <h2 id="rng">Random numbers for the guest <span class="sub">new: not yet run on Windows</span></h2>
+    <p>Every VM has a virtio entropy device (virtio-rng) from 0.4 on: the guest's kernel gets random bytes
+      from the host's own random source, so a freshly installed guest makes its SSH host keys and TLS secrets
+      from a good pool, not from what little a new VM can gather itself. Linux uses it by itself
+      (<code>virtio_rng</code>); Windows guests get the viorng driver from the guest tools disc. The guest can
+      take at most 1 MB a second. To leave it out: <code>-rng off</code> (or <code>rng = off</code> in
+      vm.cfg). Machine snapshots taken by vslop 0.3 or older still load: the device then starts as if the VM
+      had just been switched on.</p>
 
     <h2 id="tools">Guest tools disc <span class="sub">new: not yet tried in a Windows guest</span></h2>
     <p>Like VirtualBox's Guest Additions CD: a second CD drive with the drivers a guest needs for vslop's
@@ -552,6 +614,23 @@ vslop ... -guest-tools D:\iso\vslop-tools.iso</code></pre>
     <h3 id="tools-linux">Linux</h3>
     <p>Nothing to install: the kernel has the drivers. The disc's <code>linux/README.txt</code> repeats the mount
       commands.</p>
+    <h3 id="tools-agent">The guest agent: clipboard, files, guest IP, clean shutdown, clock</h3>
+    <p>The disc also carries <code>vslop-agent</code>, a small program that runs in the guest at logon
+      (<code>windows\install.cmd</code>, or <code>sh linux/install.sh</code> in a Linux desktop terminal). With it:</p>
+    <ul>
+      <li>the clipboard works both ways and files can be dropped on the vslop window;</li>
+      <li>vslop-manager's details pane and <code>vslop show NAME</code> show the guest's addresses
+        ("Guest IP");</li>
+      <li><em>Shut down</em> (manager, <code>vslop stop NAME</code>) asks the agent to shut the guest down,
+        and presses the power button only when that does not work;</li>
+      <li>after a snapshot is loaded, a resume or host sleep, the guest's clock is set to the host's
+        (the guest needs the right to set it: <code>install.cmd</code> gives it to the Windows user at
+        the desktop from the next logon, a standard user, not an administrator under UAC; on Linux run
+        <code>sudo setcap cap_sys_time+ep ~/.local/bin/vslop-agent</code> if you want it).</li>
+    </ul>
+    <p>An agent from an older disc (0.3) keeps the clipboard and files; vslop says "update the guest tools"
+      for the rest. On the control port: <code>agent ip</code>, <code>agent shutdown</code>,
+      <code>agent reboot</code>, <code>agent time-sync</code>.</p>
     <h3 id="tools-updates">Where the drivers come from, and updates</h3>
     <p>The disc is built from fixed versions listed in <code>tools/guest-tools.lock</code>: virtio-win 0.1.302
       (Fedora's release, BSD-3-Clause) and WinFsp 2.2 (GPLv3 with a FLOSS exception). Each download is checked
@@ -614,6 +693,9 @@ python vslop_ctl.py 127.0.0.1:5555 env stat</code></pre></li>
       <li>From inside another vslop guest started with <code>-net user</code>, use <code>10.0.2.2:5555</code>: that
         address reaches the host's 127.0.0.1.</li>
     </ol>
+    <p>Since 0.4 the protocol is a stable API: scripts written against it keep working with later vslops.
+      <a href="https://github.com/c0nfund0/VirtualSlop/blob/bootstrap/docs/CONTROL_API.md">docs/CONTROL_API.md</a>
+      lists every command, its replies, the release that added it and what may change.</p>
     <div class="tablewrap"><table>
       <thead><tr><th>Command</th><th>Does</th></tr></thead>
       <tbody>
@@ -627,6 +709,7 @@ python vslop_ctl.py 127.0.0.1:5555 env stat</code></pre></li>
         <tr><th><code>regs</code>, <code>read GPA LEN</code></th><td>CPU 0's registers; hex dump of guest memory (up to 64 KB)</td></tr>
         <tr><th><code>stat</code>, <code>debug FLAGS</code></th><td>Where CPU 0 is; switch <code>VSLOP_DEBUG</code> traces on or off</td></tr>
         <tr><th><code>reset</code>, <code>quit</code></th><td>Reset the guest; close the connection (the guest keeps running)</td></tr>
+        <tr><th><code>version</code></th><td>vslop's version and the control API's, e.g. <code>OK vslop 0.4.0 api 1</code> (0.4; drafted, run on Linux/KVM only)</td></tr>
         <tr><th><code>poweroff</code></th><td>Switch the machine off at once; vslop exits</td></tr>
       </tbody>
     </table></div>
@@ -694,6 +777,55 @@ python3 tools/vslop_serial.py 127.0.0.1:5556 --fresh windows-shutdown</code></pr
       host's addresses are refused has been checked on the NAT alone, not yet from a real guest.</p>
     <p>What it cannot stop: a way back to the host from outside it, such as a router that forwards a port to
       the host. Services listening on 127.0.0.1 only (the control port, the manager) are not reachable that way.</p>
+
+    <h3 id="netmodes">This computer only, or no network at all <span class="sub">new: run on Linux, not yet on Windows</span></h3>
+    <pre><code>.\vslop.exe ... -net user,restrict=hostonly
+.\vslop.exe ... -net user,restrict=isolated</code></pre>
+    <p><code>restrict=hostonly</code>: the guest reaches this computer (10.0.2.2 is its 127.0.0.1) and DNS, nothing
+      else: no LAN, no internet. <code>restrict=isolated</code>: nothing at all. The guest still gets its address by
+      DHCP, and the NAT answers DNS itself with "no such name", so not even a DNS query leaves the computer.
+      In vslop-manager: Settings, Network, a card's Network drop-down (internet and the local network, internet only,
+      this computer only, isolated).</p>
+
+    <h3 id="capture">Packet capture for Wireshark <span class="sub">new: run on Linux, not yet on Windows</span></h3>
+    <pre><code>.\vslop.exe ... -net user,capture=D:\captures\guest.pcap
+python tools\vslop_ctl.py 127.0.0.1:5555 capture start
+python tools\vslop_ctl.py 127.0.0.1:5555 capture stop</code></pre>
+    <p>Every frame the card sends and receives goes into a pcap file that Wireshark opens. From the start with
+      <code>capture=FILE</code> (at most 1024 MB unless <code>capture-max=MB</code> says otherwise), or while the
+      guest runs with the control port's <code>capture start [CARD] [NAME]</code>, which writes into the capture
+      folder as screenshots do. <code>stat</code> shows how many frames were captured and dropped: vslop never
+      slows the guest for the capture, it drops frames when the disk falls behind. With virtio-net, turn off
+      Wireshark's checksum validation: large TCP segments arrive whole, their checksums left to the card.</p>
+
+    <h3 id="dns">DNS: your own names, a sinkhole, a log <span class="sub">new: run on Linux, not yet on Windows</span></h3>
+    <pre><code>.\vslop.exe ... -net user,dns-hosts=D:\lab\hosts.txt,dns-log
+.\vslop.exe ... -net user,restrict=isolated,dns=sinkhole:192.0.2.80,redirect=192.0.2.80:80-8080,dns-log
+python tools\vslop_ctl.py 127.0.0.1:5555 dns log
+python tools\vslop_ctl.py 127.0.0.1:5555 dns reload</code></pre>
+    <p>The card's DNS server, 10.0.2.3, can answer names itself. <code>dns-hosts=FILE</code> is a hosts file:
+      <code>10.1.2.3 intranet.example</code>, <code>10.1.2.4 *.lab.example</code> for every name under lab.example,
+      <code>block ads.example</code> (or <code>0.0.0.0 ads.example</code>) for "no such name". Other names go to
+      this computer's resolver as before. <code>dns=sinkhole:IP</code> answers every other name with IP; with
+      <code>restrict=isolated</code> and <code>redirect=IP:PORT-HOSTPORT</code> the guest then reaches a server
+      on this computer's 127.0.0.1:HOSTPORT by any name, and nothing else: a closed lab for software that phones
+      home. <code>dns-log</code> writes every query with its answer and where the answer came from into a text
+      file in the capture folder (or <code>dns-log=FILE</code>); <code>dns log</code> on the control port shows the
+      last ones, <code>dns reload</code> reads a changed hosts file. In vslop-manager: Settings, Network, a card's
+      DNS box (log, hosts file, sinkhole); a hosts file from elsewhere is copied into the VM's folder.</p>
+
+    <h3 id="intnet">Internal networks between VMs <span class="sub">new: run on Linux, not yet on Windows</span></h3>
+    <pre><code>.\vslop.exe ... -net internal=lab
+.\vslop.exe ... -net internal=lab -nic user</code></pre>
+    <p>Every VM of yours on this computer with a card on <code>internal=lab</code> is on one virtual switch: the
+      guests reach each other and nothing else, not this computer, not the LAN, not the internet. There is no DHCP:
+      give the guests addresses, such as 192.168.200.1, .2, .3 with netmask 255.255.255.0. A VM can have an
+      internal card and a NAT card (the second line). Up to 16 cards per network; the name is 1 to 32 letters,
+      digits, <code>-</code>, <code>_</code> or <code>.</code>. No admin rights or drivers: the frames travel
+      between the vslops over 127.0.0.1, encrypted, so other users and programs on the computer can neither read
+      nor inject them. <code>stat</code> shows the peers and the frames each way; <code>capture=FILE</code> works
+      as on a NAT card. In vslop-manager: Settings, Network, a card's Network drop-down, "Internal network", and its
+      name.</p>
 
     <h2 id="mgr">Test instances from a guest <span class="sub">tested on Windows</span></h2>
     <p><code>tools\vslop_mgr.py</code> (Python 3.8+, nothing to install) runs on the host and starts and stops vslop

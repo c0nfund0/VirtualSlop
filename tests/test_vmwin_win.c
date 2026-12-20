@@ -14,6 +14,16 @@
  * the window (bar hidden, bar tapped open, -menu always with its Machine
  * menu open, full screen) as BMP into the folder given (tests/test_vmwin.sh
  * turns them into PNG). Built with MinGW; run under Wine (or on Windows).
+ *
+ * Devices > USB devices (src/vmwin_usb_win.h; option B, no helper
+ * process): the fixed items - attach a shared device, detach a device,
+ * the share/install instructions. Attach/detach ask the bus ID through
+ * vmu.ask (this test answers it, no dialog) and run through VmwOps.usb_plug
+ * (stubbed: no machine here); a failed attach shows its reason cleaned,
+ * with the manual share steps; the instructions item shows the manager /
+ * usbipd bind / winget steps in a box; while a click's work runs the menu
+ * shows one greyed "Working" line; without a USB controller, one greyed
+ * line. A picture of the menu as it opens is saved too.
  */
 #include <windows.h>
 #include <stdio.h>
@@ -26,8 +36,27 @@ static int fails, checks;
 static int ran[VMC_COUNT], guest_keys, last_guest_vk, st_paused, st_crashed, st_agent, boxes;
 static wchar_t box_text[4096];
 static void st_cmd(HWND h, int c) { (void)h; if (c > 0 && c < VMC_COUNT) ran[c]++; }
-static void st_state(VmwState *s) { s->paused = st_paused; s->crashed = st_crashed; s->agent = st_agent; s->snapshot = 1; }
-static const VmwOps ops = { st_cmd, st_state, L"Version 0.1.0 (test)\nBuilt today" };
+static int st_usb = 1;
+static void st_state(VmwState *s) { s->paused = st_paused; s->crashed = st_crashed; s->agent = st_agent; s->snapshot = 1; s->usb = st_usb; }
+/* the machine's side of the USB menu: which bus IDs are attached here, and attach/detach */
+static char usb_here_ids[4][32];
+static int plugs, plug_attach, plug_fail;
+static char plug_busid[32], note_text[800];
+static int st_usb_here(const char *b)
+{
+    for (int i = 0; i < 4; i++) if (!strcmp(usb_here_ids[i], b)) return 1;
+    return 0;
+}
+static int st_usb_plug(int attach, const char *busid, char *msg, size_t n)
+{
+    plugs++; plug_attach = attach;
+    snprintf(plug_busid, sizeof plug_busid, "%s", busid);
+    if (plug_fail) { snprintf(msg, n, "no USB/IP server answers \x1b[2J"); return 0; }
+    snprintf(msg, n, "%s %s (0781:5581 high speed) \x1b]0;x\x07", attach ? "attached" : "detached", busid);
+    return 1;
+}
+static void st_note(HWND h, const char *m) { (void)h; snprintf(note_text, sizeof note_text, "%s", m); }
+static const VmwOps ops = { st_cmd, st_state, L"Version 0.1.0 (test)\nBuilt today", st_usb_here, st_usb_plug, st_note };
 static int st_box(HWND h, const wchar_t *t, const wchar_t *c, UINT f)
 {
     (void)h; (void)c; (void)f;
@@ -38,7 +67,7 @@ static int st_box(HWND h, const wchar_t *t, const wchar_t *c, UINT f)
 static void st_power(void) {}
 static void st_hiding(HWND h) { (void)h; }
 static int st_view(void) { return 1; }
-static const CloseOps cops = { st_power, st_hiding, st_view };
+static const CloseOps cops = { st_power, st_hiding, st_view, NULL, NULL };
 
 static const char *shots;
 static int shot_menu_open;
@@ -85,6 +114,13 @@ static LRESULT CALLBACK wp(HWND h, UINT m, WPARAM w, LPARAM l)
         KillTimer(h, 77);
         shot_menu_open = 1;
         save_bmp("vmwin_menu_machine", h, 0);
+        EndMenu();
+        return 0;
+    }
+    if (m == WM_TIMER && w == 80 && shots) {   /* the USB devices menu is open: its picture */
+        KillTimer(h, 80);
+        shot_menu_open = 2;
+        save_bmp("vmwin_menu_usb", h, 60);
         EndMenu();
         return 0;
     }
@@ -199,6 +235,128 @@ static LRESULT CALLBACK cbt(int code, WPARAM w, LPARAM l)
         }
     }
     return CallNextHookEx(hook, code, w, l);
+}
+
+/* ---- Devices > USB devices (option B: no helper, no usbipd run from the
+ * sandboxed VM process) */
+/* vmu.ask: this test's answer to the bus ID dialog instead of the dialog */
+static wchar_t ask_answer[64];
+static int ask_calls, ask_ok = 1;
+static int test_ask(HWND h, const wchar_t *head, const wchar_t *text, wchar_t *out, int n)
+{
+    (void)h; (void)head; (void)text;
+    ask_calls++;
+    if (!ask_ok || n < 1) return 0;
+    wcsncpy(out, ask_answer, (size_t)n - 1);
+    out[n - 1] = 0;
+    return 1;
+}
+/* the submenu as it opens: its items' texts (UTF-8, one per line) and states */
+static int usb_open(HWND h, char *txt, size_t n, UINT *st, int max)
+{
+    HMENU u = vmw_usb_menus[0];
+    SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)u, 0);
+    int c = GetMenuItemCount(u), k = 0;
+    (void)max;
+    size_t o = 0;
+    txt[0] = 0;
+    for (int i = 0; i < c && k < max; i++) {
+        UINT id = GetMenuItemID(u, i);
+        if (id == (UINT)-1 || !id) continue;   /* a separator */
+        wchar_t w[300];
+        char a[600];
+        GetMenuStringW(u, (UINT)i, w, 300, MF_BYPOSITION);
+        WideCharToMultiByte(CP_UTF8, 0, w, -1, a, sizeof a, NULL, NULL);
+        st[k++] = GetMenuState(u, (UINT)i, MF_BYPOSITION);
+        int wr = snprintf(txt + o, n - o, "%s\n", a);
+        if (wr > 0 && (size_t)wr < n - o) o += (size_t)wr;
+    }
+    return k;
+}
+/* click item i of the submenu, wait for its work */
+static void usb_click(HWND h, int i)
+{
+    int before = vmu.done;
+    SendMessageW(h, WM_COMMAND, (WPARAM)(VMW_USB_ID0 + i), 0);
+    PUMP_UNTIL(vmu.done != before || !vmu.busy, 20000);
+    PUMP_UNTIL(vmu.done != before, 20000);
+}
+static void usb_tests(void)
+{
+    vmu.ask = test_ask;
+    HWND h = make_window(0);
+    char txt[4000];
+    UINT st[VMW_USB_N + 1];
+    int n = usb_open(h, txt, sizeof txt, st, VMW_USB_N);
+    CHECK(n == 3 && strstr(txt, "Attach a shared device...") && strstr(txt, "Detach a device...") &&
+          strstr(txt, "Share a device / install usbipd-win...") && !(st[0] & MF_GRAYED) && !(st[1] & MF_GRAYED) &&
+          !(st[2] & MF_GRAYED), "USB menu: the fixed items (attach, detach, instructions):\n%s", txt);
+    if (shots) {   /* a picture: the menu as it drops from the window's top-left corner */
+        RECT wr;
+        GetWindowRect(h, &wr);
+        InvalidateRect(h, NULL, TRUE);
+        UpdateWindow(h);
+        SetTimer(h, 80, 700, NULL);
+        TrackPopupMenu(vmw_usb_menus[0], TPM_LEFTALIGN | TPM_TOPALIGN, wr.left + 20, wr.top + 40, 0, h, NULL);
+        pump();
+        CHECK(shot_menu_open == 2, "the USB devices menu opened (picture taken)");
+    }
+    /* attach: the dialog's bus ID goes to usb_plug */
+    wcscpy(ask_answer, L"1-4");
+    usb_click(h, 0);
+    CHECK(plugs == 1 && plug_attach && !strcmp(plug_busid, "1-4") && strstr(note_text, "attached 1-4") &&
+          !strchr(note_text, 0x1b) && !strchr(note_text, 0x07), "USB menu: Attach asks the bus ID, attaches 1-4, the note cleaned: %s", note_text);
+    usb_click(h, 1);
+    CHECK(plugs == 2 && !plug_attach && !strcmp(plug_busid, "1-4") && strstr(note_text, "detached 1-4"),
+          "USB menu: Detach 1-4: %s", note_text);
+    /* a bad bus ID: refused before any work */
+    wcscpy(ask_answer, L"1;rm");
+    n = plugs;
+    usb_click(h, 0);
+    CHECK(plugs == n && strstr(note_text, "not a bus ID"), "USB menu: a bad bus ID is refused: %s", note_text);
+    /* a cancelled dialog: nothing runs */
+    ask_ok = 0;
+    usb_click(h, 0);
+    CHECK(plugs == n, "USB menu: Cancel on the bus ID dialog: nothing runs");
+    ask_ok = 1;
+    /* the real dialog path (vmu.ask unset): the test's dialog answers 1-4 itself */
+    vmu.ask = NULL;
+    vmu_test_dialog = 1;
+    int p0 = plugs;
+    usb_click(h, 0);
+    CHECK(plugs == p0 + 1 && plug_attach && !strcmp(plug_busid, "1-4"),
+          "USB menu: the bus ID dialog itself works (test answer 1-4 attached)");
+    vmu_test_dialog = 0;
+    vmu.ask = test_ask;
+    /* a failing attach: the reason cleaned, in a box, with the manual share steps appended */
+    wcscpy(ask_answer, L"1-7");
+    plug_fail = 1;
+    int b0 = boxes;
+    usb_click(h, 0);
+    CHECK(boxes == b0 + 1 && strstr(note_text, "no USB/IP server answers") && !strchr(note_text, 0x1b) &&
+          !wcschr(box_text, 0x1b) && wcsstr(box_text, L"usbipd bind --busid 1-7") && wcsstr(box_text, L"vslop-manager"),
+          "USB menu: a failed attach is shown cleaned, with the share steps: %s / %ls", note_text, box_text);
+    plug_fail = 0;
+    /* the instructions item: a box with the manual steps at once, no worker */
+    b0 = boxes; n = vmu.done;
+    SendMessageW(h, WM_COMMAND, (WPARAM)(VMW_USB_ID0 + 2), 0);
+    pump_wait(150);
+    CHECK(boxes == b0 + 1 && vmu.done == n && wcsstr(box_text, L"usbipd bind --busid BUSID") &&
+          wcsstr(box_text, L"" MGR_USBIPD_WINGET) && wcsstr(box_text, L"" MGR_USBIPD_URL) &&
+          wcsstr(box_text, L"Settings > USB devices"), "USB menu: the instructions box (manager, bind, winget, page): %ls", box_text);
+    /* while a click's work runs, the menu shows one greyed line and takes nothing else */
+    vmu.busy = 1; snprintf(vmu.what, sizeof vmu.what, "attaching 9-9");
+    n = usb_open(h, txt, sizeof txt, st, VMW_USB_N);
+    CHECK(n == 1 && strstr(txt, "Working: attaching 9-9") && (st[0] & MF_GRAYED), "USB menu while working: %s", txt);
+    vmu.busy = 0;
+    /* no USB controller */
+    st_usb = 0;
+    n = usb_open(h, txt, sizeof txt, st, VMW_USB_N);
+    CHECK(n == 1 && strstr(txt, "no USB controller") && (st[0] & MF_GRAYED), "USB menu, no USB controller:\n%s", txt);
+    st_usb = 1;
+    DestroyWindow(h);
+    pump();
+    vmu.ask = NULL;
 }
 
 int main(int argc, char **argv)
@@ -503,6 +661,7 @@ int main(int argc, char **argv)
         CHECK(shot_menu_open, "the Machine menu opened (picture taken)");
     }
     DestroyWindow(h);
-    printf("%s: VM window menus and host key under Wine: %d checks\n", fails ? "FAIL" : "PASS", checks);
+    usb_tests();
+    printf("%s: VM window menus and host key, USB devices menu, under Wine: %d checks\n", fails ? "FAIL" : "PASS", checks);
     return fails != 0;
 }

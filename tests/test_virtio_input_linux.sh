@@ -124,7 +124,7 @@ for try in 1 2 3; do
         for id in 0x8086:0x7010 0x8086:0x2922 0x8086:0x10d3 0x1b36:0x000d; do
             echo "$P" | grep -q "$id" && bad="$bad $id"
         done
-        for id in 0x1af4:0x1050 0x1af4:0x1041 0x1af4:0x1042; do
+        for id in 0x1af4:0x1050 0x1af4:0x1041 0x1af4:0x1042 0x1af4:0x1044; do   # 1044: virtio-rng, kept under the profile
             echo "$P" | grep -q "$id" || bad="$bad missing-$id"
         done
         [ "$(echo "$P" | grep -o '0x1af4:0x1052' | wc -l)" = 2 ] || bad="$bad not-two-virtio-input"

@@ -47,8 +47,12 @@ void plat_lock(void) { EnterCriticalSection(&g_lock); }
 void plat_unlock(void) { LeaveCriticalSection(&g_lock); }
 
 #include "core/vslop_core.h"   /* the machine: every module's interface */
+#include "core/cpu_hyperv.h"   /* -hyperv */
 #include "disk/disk_snap.h"     /* -snapshot, host_dsnap */
 #include "host/host_record.h"  /* screenshots, recording */
+#include "net/net_pcap.h"        /* capture= */
+#include "net/net_dnsctl.h"      /* dns-hosts= */
+#include "net/net_inet.h"        /* -net internal= */
 #include "version.h"
 const int snap_plat_here = SNAP_PLAT_WHP;   /* src/core/vslop_snap.h: whose CPU-state encoding a snapshot holds */
 /* src/plat.h's SegReg is laid out as WHV_X64_SEGMENT_REGISTER, so whole
@@ -81,6 +85,7 @@ NORETURN static void vslop_exit(unsigned code)
 {
     if (!code && vm_crashed) code = 1;   /* ended while crashed (vm_crash.h): as the old die() */
     host_record_stop();   /* a recording's file finished (ExitProcess runs no atexit handlers) */
+    inet_exit();          /* the internal networks' member files */
     att_end();
     closewin_end();
     svc_exit(code);
@@ -165,6 +170,14 @@ uint64_t host_ns(void)
     QueryPerformanceCounter(&c);
     return (uint64_t)(c.QuadPart / f.QuadPart) * 1000000000ULL +
            (uint64_t)(c.QuadPart % f.QuadPart) * 1000000000ULL / (uint64_t)f.QuadPart;
+}
+/* UTC ns since 1970, for the guest agent's time sync (agent_set_clock()) */
+static uint64_t host_utc_ns(void)
+{
+    FILETIME f;
+    GetSystemTimePreciseAsFileTime(&f);   /* 100 ns since 1601 */
+    uint64_t t = (uint64_t)f.dwHighDateTime << 32 | f.dwLowDateTime;
+    return (t - 116444736000000000ull) * 100u;
 }
 void host_time(HostTime *t)
 {
@@ -469,6 +482,59 @@ int host_sock_recvfrom(intptr_t s, void *p, int n, uint32_t *ip, uint16_t *port)
     *ip = ntohl(a.sin_addr.s_addr); *port = ntohs(a.sin_port);
     return k;
 }
+/* IPv6 (net_ip6.h): the same with AF_INET6 sockets carrying IPv6 only. */
+static struct sockaddr_in6 sin6_of(const uint8_t ip[16], uint16_t port)
+{
+    struct sockaddr_in6 a;
+    memset(&a, 0, sizeof a);
+    a.sin6_family = AF_INET6; memcpy(&a.sin6_addr, ip, 16); a.sin6_port = htons(port);
+    return a;
+}
+static intptr_t sock6_nb(int type, int proto)
+{
+    SOCKET s = socket(AF_INET6, type, proto);
+    DWORD one = 1;
+    if (s != INVALID_SOCKET && setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&one, sizeof one) != 0) { closesocket(s); return -1; }
+    return sock_nb(s);
+}
+intptr_t host_tcp_connect6(const uint8_t ip[16], uint16_t port)
+{
+    intptr_t s = sock6_nb(SOCK_STREAM, IPPROTO_TCP);
+    if (s == -1) return -1;
+    BOOL nd = TRUE;
+    setsockopt((SOCKET)s, IPPROTO_TCP, TCP_NODELAY, (const char *)&nd, sizeof nd);
+    net_watch((SOCKET)s, FD_READ | FD_WRITE | FD_CONNECT | FD_CLOSE);
+    struct sockaddr_in6 a = sin6_of(ip, port);
+    if (connect((SOCKET)s, (struct sockaddr *)&a, sizeof a) != 0 && WSAGetLastError() != WSAEWOULDBLOCK) {
+        int e = WSAGetLastError();
+        closesocket((SOCKET)s);
+        return e == WSAENETUNREACH || e == WSAEHOSTUNREACH ? -2 : -1;
+    }
+    return s;
+}
+intptr_t host_udp_open6(void)
+{
+    intptr_t s = sock6_nb(SOCK_DGRAM, IPPROTO_UDP);
+    if (s != -1) net_watch((SOCKET)s, FD_READ);
+    return s;
+}
+int host_sock_sendto6(intptr_t s, const void *p, int n, const uint8_t ip[16], uint16_t port)
+{
+    struct sockaddr_in6 a = sin6_of(ip, port);
+    int k = sendto((SOCKET)s, (const char *)p, n, 0, (struct sockaddr *)&a, sizeof a);
+    if (k >= 0) return k;
+    int e = WSAGetLastError();
+    return e == WSAENETUNREACH || e == WSAEHOSTUNREACH ? -2 : -1;
+}
+int host_sock_recvfrom6(intptr_t s, void *p, int n, uint8_t ip[16], uint16_t *port)
+{
+    struct sockaddr_in6 a;
+    int al = sizeof a;
+    int k = recvfrom((SOCKET)s, (char *)p, n, 0, (struct sockaddr *)&a, &al);
+    if (k < 0 || a.sin6_family != AF_INET6) return -1;
+    memcpy(ip, &a.sin6_addr, 16); *port = ntohs(a.sin6_port);
+    return k;
+}
 /* Ping with the ICMP helper API (IcmpSendEcho2): no administrator rights.
  * Each request in flight has its own reply buffer and event; the reply's
  * data comes back without the ICMP header, which is rebuilt from the
@@ -770,6 +836,58 @@ static void nested_enable(WHV_PARTITION_HANDLE p)
                 vendor, bank1 < 0 ? "not reported" : bank1 ? "1" : "0");
 }
 
+/* Hyper-V enlightenments (-hyperv; off by default; core/cpu_hyperv.h):
+ * the hypervisor implements them itself once the partition's synthetic
+ * processor features name them, set before WHvSetupPartition() (Windows
+ * 11 / Server 2022, build 20348, and later: QEMU's WHPX does the same).
+ * The MinGW-w64 headers this builds with predate the property, so its
+ * codes and layout are written here, as in the Windows SDK's
+ * WinHvPlatformDefs.h (docs/HYPERV_ENLIGHTENMENTS.md). What this Windows
+ * offers is asked first; a named list it cannot give whole refuses to
+ * start, "on" leaves the rest out with a note. Narrows vm_opts.hyperv to
+ * what the guest gets. Needs g_apic decided. */
+#define VSLOP_WHV_CAP_SYNTH_BANKS  ((WHV_CAPABILITY_CODE)0x00001008)          /* WHvCapabilityCodeSyntheticProcessorFeaturesBanks */
+#define VSLOP_WHV_PROP_SYNTH_BANKS ((WHV_PARTITION_PROPERTY_CODE)0x0000100C)  /* WHvPartitionPropertyCodeSyntheticProcessorFeaturesBanks */
+typedef struct { UINT32 BanksCount, Reserved0; UINT64 Bank0; } VslopSynthBanks;   /* WHV_SYNTHETIC_PROCESSOR_FEATURES_BANKS, 1 bank */
+static void hyperv_enable(WHV_PARTITION_HANDLE p)
+{
+    static int told;
+    if (!vm_opts.hyperv) return;
+    VslopSynthBanks cap;
+    UINT32 cap_len = 0;
+    memset(&cap, 0, sizeof cap);
+    HRESULT hr = WHvGetCapability(VSLOP_WHV_CAP_SYNTH_BANKS, &cap, sizeof cap, &cap_len);
+    uint64_t have = SUCCEEDED(hr) && cap.BanksCount >= 1 ? cap.Bank0 : 0;
+    uint32_t got = 0, dropped = 0;
+    char err[300], n1[160], n2[160];
+    if (!hv_settle(vm_opts.hyperv, vm_opts.hyperv_named, hv_from_whp_bank(have), g_apic, &got, &dropped, err, sizeof err))
+        die("%s (WHP synthetic features 0x%llX%s)", err, (unsigned long long)have,
+            FAILED(hr) ? "; this Windows cannot report them: Windows 11 or Server 2022 and later" : "");
+    if (got) {
+        VslopSynthBanks b;
+        memset(&b, 0, sizeof b);
+        b.BanksCount = 1;
+        b.Bank0 = hv_whp_bank(got);
+        hr = WHvSetPartitionProperty(p, VSLOP_WHV_PROP_SYNTH_BANKS, &b, sizeof b);
+        if (FAILED(hr)) {
+            if (vm_opts.hyperv_named)
+                die("-hyperv %s: WHP refused the synthetic features 0x%llX (0x%08lX)", hv_names(got, n1, sizeof n1),
+                    (unsigned long long)b.Bank0, (unsigned long)hr);
+            vlog(LOG_WARN, "note: -hyperv: WHP refused the synthetic features 0x%llX (0x%08lX): running without them",
+                 (unsigned long long)b.Bank0, (unsigned long)hr);
+            dropped |= got;
+            got = 0;
+        }
+    }
+    vm_opts.hyperv = got;
+    if (!told++) {
+        if (got) vlog(LOG_NOTE, "Hyper-V enlightenments: %s (WHP synthetic features 0x%llX of 0x%llX)",
+                      hv_names(got, n1, sizeof n1), (unsigned long long)hv_whp_bank(got), (unsigned long long)have);
+        if (dropped) vlog(LOG_NOTE, "note: -hyperv: left out %s (%s)", hv_names(dropped, n2, sizeof n2),
+                          !g_apic ? "no APIC, or not offered by this Windows" : "not offered by this Windows");
+    }
+}
+
 static int g_cpuid_exits;
 static void ap_start(int i);
 static void ap_stop(int i);
@@ -860,6 +978,7 @@ void vm_create(void)
             g_ncpu = 1;
         }
     }
+    hyperv_enable(p);
     memset(&pp, 0, sizeof pp);
     pp.ProcessorCount = (UINT32)g_ncpu;
     CHECK_SETUP(WHvSetPartitionProperty(p, WHvPartitionPropertyCodeProcessorCount, &pp, sizeof pp));
@@ -1218,7 +1337,8 @@ void hv_msi_pin(int pin, uint64_t addr, uint32_t data) { (void)pin; hv_msi(addr,
  * the hypervisor would have answered and remove what this machine lacks:
  * x2APIC and the TSC-deadline timer (the emulated APIC is xAPIC), without
  * APIC emulation the local APIC itself, the Hyper-V guest interface
- * (there is no VMBus here for a guest to use) and performance counters
+ * unless -hyperv set the partition up for it (hyperv_enable()) and
+ * performance counters
  * (cpu_pmu.h); and describe one package with -smp cores (cpu_topo.h). */
 static void cpuid_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
 {
@@ -1238,11 +1358,23 @@ static void cpuid_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
          * and synthetic timers this partition does not give it; its kernel
          * then stopped with interrupts off at the firmware logo (owner's
          * Windows 11 test, 2026-12-16). */
-        v[2].Reg64 &= ~((1ULL << 21) | (1ULL << 24) | (1ULL << 31));
+        v[2].Reg64 &= ~((1ULL << 21) | (1ULL << 24));
+        if (!vm_opts.hyperv) v[2].Reg64 &= ~(1ULL << 31);
     } else if (leaf == 0x80000001u) {
         if (!g_apic) v[3].Reg64 &= ~(1ULL << 9);
     } else if ((leaf & 0xFFFFFF00u) == 0x40000000u) {
-        v[0].Reg64 = v[1].Reg64 = v[2].Reg64 = v[3].Reg64 = 0;   /* no hypervisor leaves */
+        if (!vm_opts.hyperv) v[0].Reg64 = v[1].Reg64 = v[2].Reg64 = v[3].Reg64 = 0;   /* no hypervisor leaves */
+        else {   /* -hyperv: the hypervisor's own answer, which follows the synthetic features */
+            if (leaf == 0x40000004u) {   /* relaxed timing is a recommendation only vslop makes */
+                if (vm_opts.hyperv & HVF_RELAXED) v[0].Reg64 |= HVC4A_RELAXED;
+                else v[0].Reg64 &= ~(UINT64)HVC4A_RELAXED;
+            }
+            static int seen, on, told_leaf[17];   /* VSLOP_DEBUG=hyperv: each leaf once, for the bench */
+            if (leaf - 0x40000000u < 17 && !told_leaf[leaf - 0x40000000u]++ && debug_on("hyperv", &seen, &on))
+                vlog(LOG_NOTE, "hyperv: CPUID %08X = %08llX %08llX %08llX %08llX", (unsigned)leaf,
+                     (unsigned long long)v[0].Reg64, (unsigned long long)v[1].Reg64,
+                     (unsigned long long)v[2].Reg64, (unsigned long long)v[3].Reg64);
+        }
     }
     {   /* VT-x / AMD-V only with -nested; says once what the guest got */
         uint32_t r[4] = { (uint32_t)v[0].Reg64, (uint32_t)v[1].Reg64, (uint32_t)v[2].Reg64, (uint32_t)v[3].Reg64 };
@@ -2969,6 +3101,20 @@ static void win_snap_save(HWND h)
     MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 800);
     vmw.msgbox(h, wm, L"vslop: snapshot", MB_OK | MB_ICONWARNING);
 }
+/* Machine > Save state, the close dialog's Save state: a live snapshot
+ * "Saved state", then off (ctl_savestate()); the window waits for it */
+static void win_savestate(HWND h)
+{
+    char msg[1500];
+    HCURSOR c = SetCursor(LoadCursor(NULL, IDC_WAIT));
+    win_note("saving the state...");
+    int ok = ctl_savestate(msg, sizeof msg);
+    SetCursor(c);
+    if (ok) { fprintf(stderr, "vslop: %s\n", msg); return; }   /* vslop is switching off */
+    wchar_t wm[1500];
+    MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1500);
+    vmw.msgbox(h, wm, L"vslop: save state", MB_OK | MB_ICONWARNING);
+}
 static void win_snap_load(HWND h)
 {
     wchar_t file[MAX_PATH * 2] = L"", dir[MAX_PATH * 2];
@@ -3110,6 +3256,7 @@ static void win_cmd(HWND h, int cmd)
     case VMC_POWER_BUTTON: closewin_shutdown(h); break;   /* as the close dialog's Shut down: the title says so */
     case VMC_POWEROFF: closewin_do(h, CLOSE_POWEROFF); break;
     case VMC_SNAP_SAVE: win_snap_save(h); break;
+    case VMC_SAVESTATE: win_savestate(h); break;
     case VMC_SNAP_LOAD: win_snap_load(h); break;
     case VMC_CAD: win_send_cad(); break;
     case VMC_PASTE: paste_start(h); break;
@@ -3134,10 +3281,19 @@ static void win_state(VmwState *s)
     s->kbd_fi = g_kbd_fi;
     s->mouse_cap = mouse_cap;
     s->snapshot = 1;
+    s->savestate = cfg_file && drive_writable(0);
     s->recording = host_record_active();
+    s->usb = g_usb;
 }
+/* Devices > USB devices (vmwin_usb_win.h): usbipd-win's server on this computer */
+static int win_usb_here(const char *busid) { return usb_pass_has(busid, 0x7F000001u, USBIP_PORT); }
+static int win_usb_plug(int attach, const char *busid, char *msg, size_t n)
+{
+    return attach ? usb_pass_attach(busid, 0x7F000001u, USBIP_PORT, msg, n) : usb_pass_detach(busid, msg, n);
+}
+static void win_usb_note(HWND h, const char *m) { win_note("%s", m); win_title(h); }
 static wchar_t win_about_text[900];
-static const VmwOps vmw_ops = { win_cmd, win_state, win_about_text };
+static const VmwOps vmw_ops = { win_cmd, win_state, win_about_text, win_usb_here, win_usb_plug, win_usb_note };
 static void win_about_init(void)
 {
     _snwprintf(win_about_text, 899,
@@ -3330,7 +3486,8 @@ static void close_hiding(HWND h)
     ATOM_XCHG(&m_btn, 0);
 }
 static int close_can_view(void) { return att.on; }
-static const CloseOps close_ops = { pm_power_button, close_hiding, close_can_view };
+static int close_can_save(void) { return cfg_file && drive_writable(0) && !vm_crashed; }
+static const CloseOps close_ops = { pm_power_button, close_hiding, close_can_view, close_can_save, win_savestate };
 
 /* ------------------------------------------------------------ headless
  * -display none, and -service: no window. COM1 stays on this console when
@@ -3614,12 +3771,19 @@ static void devices_setup(void)
 {
     debugcon_register();   /* optional modules register themselves here */
     agent_setup(vm_opts.tools_iso != NULL);
+    agent_set_clock(host_utc_ns);
     legacy_devices_register();
     cp_init();
     host_pipe_owner = att.owner;   /* -attach-owner: whose pipes (-control/-serial pipe:) these are */
     ctl_start();    /* -control */
     stcp_start();   /* -serial tcp:/pipe: (after -kernel/-bios pointed COM1 at the console) */
     vnc_start();    /* -vnc: listening before the sandbox applies */
+    net_cap_create = host_capture_create;   /* capture=: its file, before the sandbox */
+    char cerr[1500];
+    if (!net_cap_start(cerr, sizeof cerr)) die("-net %s", cerr);
+    if (!ndc_start(cerr, sizeof cerr)) die("-net %s", cerr);   /* dns-hosts=: read before the sandbox too */
+    inet_host = &host_inet;   /* internal networks: their sockets bound before the sandbox */
+    if (!inet_start(cerr, sizeof cerr)) die("-net %s", cerr);
     if (g_audio) {  /* -audio: the host sink's thread; without it the card works, the sound is dropped */
         char err[300];
         if (!host_audio_start(g_audio_sink, err, sizeof err)) {
@@ -3628,6 +3792,11 @@ static void devices_setup(void)
         }
     }
     host_record_sandbox(ctl_cfg.on);   /* the control port's screenshot/record */
+    /* No helper process for Devices > USB devices (owner, option B): this
+     * sandboxed process never runs usbipd/winget; the menu attaches and
+     * detaches devices that are already shared and otherwise prints the
+     * manual steps. Sharing and installing are done from vslop-manager,
+     * which is not sandboxed. */
     host_sandbox_apply();   /* the process sandbox (always on): before the first partition (machine_reset()) is made */
     host_record_begin();    /* -record FILE */
 }
@@ -3704,13 +3873,33 @@ static int vslop_main(int argc, char **argv)
     return 0;
 }
 
+/* bios_disk.h disk_snap_owner: a read-only disk frozen by a library VM's snapshots */
+static int win_disk_snap_owner(const char *path, char *vm, size_t vmn)
+{
+    VmlibHost vh = vlw_host(NULL);
+    return vmlib_disk_owner(&vh, path, dsnap_frozen_in, vm, vmn);
+}
+/* vslop set (ctl/vmlib.h): vslop's own check of a vm.cfg value, and the write */
+static int win_check_opt(int argc, char **argv, char *why, size_t whyn) { return opts_check_words(argc, argv, &win_plat, why, whyn); }
+static int win_save_file(const char *path, const void *p, size_t n) { return host_save_file(path, p, n); }
+static int win_random(void *p, size_t n) { return host_random(p, n); }
+
 int main(int argc, char **argv)
 {
+    disk_snap_owner = win_disk_snap_owner;
     /* before anything else: neither starts a VM, so neither reaches the sandbox */
     if (argc == 1 && vlw_own_console()) return vlw_open_manager();   /* double-clicked: the manager */
     if (argc > 1 && argv[1][0] && argv[1][0] != '-') {   /* a command on the manager's VM library */
         dsnap_host = &host_dsnap;
-        return vlw_main(argc, argv, dsnap_main);
+        VmlibHost core;
+        memset(&core, 0, sizeof core);
+        core.snapshot = dsnap_main;
+        core.check_opt = win_check_opt;
+        core.save_file = win_save_file;
+        core.clone = dcopy_clone;
+        core.random = win_random;
+        core.linked_image = dcopy_linked_image;
+        return vlw_main(argc, argv, &core);
     }
     if (argc > 1 && !strcmp(argv[1], "-check-args")) return opts_check(argc - 1, argv + 1, &win_plat);   /* vslop-manager's import */
     int r = svc_dispatch(argc, argv, vslop_main);   /* -service NAME: the SCM runs vslop_main() */

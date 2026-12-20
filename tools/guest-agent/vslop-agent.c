@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * vslop-agent - the guest side of vslop's shared clipboard and file
- * transfer (docs/GUEST_AGENT.md). One source for Windows (MinGW, a GUI
+ * transfer, and (protocol 2) the guest's addresses, a clean shutdown or
+ * restart, and setting the clock for the host (docs/GUEST_AGENT.md). One source for Windows (MinGW, a GUI
  * program with no window shown) and Linux (static), linked with
  * src/ctl/agent_proto.c.
  *
@@ -17,6 +18,8 @@
  *   --dir DIR        where files from the host land (default: Downloads\vslop
  *                    on Windows, ~/Downloads/vslop on Linux)
  *   --no-files / --no-clip   do not take part in that
+ *   --no-power       do not shut down or restart when the host asks
+ *   --no-time        do not set the clock when the host asks
  * Linux only:
  *   --port PATH      the port device (default: found by name in sysfs)
  *   --clip x11|wayland|none|file:PATH   clipboard backend (default: wayland
@@ -32,13 +35,20 @@
  * What the host sends is untrusted like any input: names are cleaned with
  * agp_name_clean() again here, files are written under the folder only
  * (created new, never replacing one: "name (1).ext"), nothing received is
- * run or opened, sizes are checked against what was announced.
+ * run or opened, sizes are checked against what was announced. A
+ * shutdown is only ever off or restart (no command from the host is run);
+ * a time outside AGP_TIME_MIN..AGP_TIME_MAX is refused. Setting the clock
+ * needs the right to (Linux: root or CAP_SYS_TIME; Windows: the "change
+ * the system time" privilege): without it the host is told "denied".
  */
 #ifdef _WIN32
 #ifndef UNICODE
 #define UNICODE
 #endif
 #define _WIN32_WINNT 0x0601
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <iphlpapi.h>
 #include <windows.h>
 #include <shlobj.h>
 #include <shellapi.h>
@@ -58,6 +68,10 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <netpacket/packet.h>
 #endif
 #include <stdarg.h>
 #include <stdint.h>
@@ -67,7 +81,7 @@
 #include "ctl/agent_proto.h"
 #include "version.h"
 
-#define AGENT_NAME "vslop-agent 1"
+#define AGENT_NAME "vslop-agent 2"
 #define SEND_QUEUE 256
 #define TEXT_MAX AGP_CLIP_MAX
 
@@ -81,7 +95,7 @@ static uint64_t hash64(const void *p, size_t n)
 
 /* ------------------------------------------------------------ shared state */
 static struct {
-    int no_files, no_clip, once_hello, no_open;
+    int no_files, no_clip, once_hello, no_open, no_power, no_time;
     int connected;                 /* the port is open */
     int hello;                     /* the host answered */
     uint32_t hcaps;
@@ -119,6 +133,10 @@ static int out_open(const char *path, uint64_t *size, const char **base);
 static int out_read(uint64_t off, void *p, uint32_t n);
 static void out_close(void);
 static void files_arrived(void);
+static int ifs_get(AgpIfList *l);                        /* 1 = ok */
+static int power_check(uint32_t action);                 /* AGP_R_OK, or why it cannot */
+static int power_do(uint32_t action);                    /* AGP_R_*: started, or why not */
+static int clock_set(uint64_t sec, uint32_t nsec);       /* AGP_R_* */
 
 /* ------------------------------------------------------------ protocol */
 static int send_msg(uint16_t type, const void *a, uint32_t an, const void *b, uint32_t bn)
@@ -136,6 +154,9 @@ static void send_hello(void)
     uint32_t caps = 0;
     if (!ag.no_clip) caps |= AGP_CAP_CLIP_TO_GUEST | AGP_CAP_CLIP_FROM_GUEST;
     if (!ag.no_files) caps |= AGP_CAP_FILES_TO_GUEST | AGP_CAP_FILES_FROM_GUEST;
+    caps |= AGP_CAP_INFO;
+    if (!ag.no_power) caps |= AGP_CAP_POWER;
+    if (!ag.no_time) caps |= AGP_CAP_TIME;
     agp_p16(b, AGP_VERSION); agp_p16(b + 2, 0); agp_p32(b + 4, caps);
     send_msg(AGP_HELLO, b, 8, AGENT_NAME, (uint32_t)strlen(AGENT_NAME));
 }
@@ -144,6 +165,51 @@ static void send_done(uint32_t id, uint32_t st)
     uint8_t b[8];
     agp_p32(b, id); agp_p32(b + 4, st);
     send_msg(AGP_FILE_DONE, b, 8, NULL, 0);
+}
+
+static void send_reply(uint32_t id, uint16_t type, uint16_t st)
+{
+    uint8_t b[8];
+    agp_p32(b, id); agp_p16(b + 4, type); agp_p16(b + 6, st);
+    send_msg(AGP_REPLY, b, 8, NULL, 0);
+}
+/* ---- protocol 2: the host's requests */
+static void on_info_req(const uint8_t *b, uint32_t n)
+{
+    static AgpIfList l;
+    static uint8_t out[AGP_INFO_MAX];
+    if (n != 4) return;
+    memset(&l, 0, sizeof l);
+    if (!ifs_get(&l)) { send_reply(agp_g32(b), AGP_INFO_REQ, AGP_R_FAILED); return; }
+    uint32_t k = agp_put_info(out, sizeof out, agp_g32(b), &l);
+    if (k) send_msg(AGP_INFO, out, k, NULL, 0);
+    else send_reply(agp_g32(b), AGP_INFO_REQ, AGP_R_FAILED);
+}
+static void on_power(const uint8_t *b, uint32_t n)
+{
+    if (n != 8) return;
+    uint32_t id = agp_g32(b), act = agp_g32(b + 4);
+    if (act != AGP_POWER_OFF && act != AGP_POWER_REBOOT) { send_reply(id, AGP_POWER, AGP_R_BAD); return; }
+    if (ag.no_power) { send_reply(id, AGP_POWER, AGP_R_DENIED); return; }
+    int r = power_check(act);
+    if (r != AGP_R_OK) { say("cannot %s: %s", act == AGP_POWER_OFF ? "shut down" : "restart", agp_reply_text((uint32_t)r)); send_reply(id, AGP_POWER, (uint16_t)r); return; }
+    say("the host asks to %s", act == AGP_POWER_OFF ? "shut down" : "restart");
+    send_reply(id, AGP_POWER, AGP_R_OK);              /* first: the shutdown may end this program */
+    r = power_do(act);
+    if (r != AGP_R_OK) { say("%s failed", act == AGP_POWER_OFF ? "shutting down" : "restarting"); send_reply(id, AGP_POWER, (uint16_t)r); }
+}
+static void on_time_set(const uint8_t *b, uint32_t n)
+{
+    if (n != 16) return;
+    uint32_t id = agp_g32(b), ns = agp_g32(b + 4);
+    uint64_t sec = agp_g64(b + 8);
+    int r;
+    if (sec < AGP_TIME_MIN || sec > AGP_TIME_MAX || ns >= 1000000000u) r = AGP_R_BAD;
+    else if (ag.no_time) r = AGP_R_DENIED;
+    else r = clock_set(sec, ns);
+    static int told;
+    if (r != AGP_R_OK && !told) { told = 1; say("cannot set the clock: %s", agp_reply_text((uint32_t)r)); }
+    send_reply(id, AGP_TIME_SET, (uint16_t)r);
 }
 
 /* The clipboard changed here: text in UTF-8 with LF line ends. */
@@ -265,7 +331,13 @@ static void on_msg(uint16_t type, const uint8_t *b, uint32_t n)
         else say("the host refused %s: %s", ag.out.name, agp_err_text(st));
         out_close(); ag.out.active = 0;
         break;
-    default: break;
+    case AGP_INFO_REQ: on_info_req(b, n); break;
+    case AGP_POWER: on_power(b, n); break;
+    case AGP_TIME_SET: on_time_set(b, n); break;
+    case AGP_INFO: case AGP_REPLY: break;           /* ours to send, not to take */
+    default:   /* a later protocol's request: say so, so the host can tell the user to update */
+        send_reply(n >= 4 ? agp_g32(b) : 0, type, AGP_R_UNKNOWN);
+        break;
     }
 }
 /* Bytes from the port. 0 = the stream is broken: reconnect. */
@@ -578,6 +650,90 @@ static void files_arrived(void)
     ag.received_batch = 0;
 }
 
+
+/* ---- protocol 2: interfaces, power, clock */
+static int prefix_ok(unsigned p, int fam) { return p <= (fam == 4 ? 32u : 128u); }
+static int ifs_get(AgpIfList *l)
+{
+    ULONG sz = 32768;
+    IP_ADAPTER_ADDRESSES *aa = NULL;
+    ULONG r = ERROR_BUFFER_OVERFLOW;
+    for (int tries = 0; tries < 3 && r == ERROR_BUFFER_OVERFLOW; tries++) {
+        free(aa);
+        aa = (IP_ADAPTER_ADDRESSES *)malloc(sz);
+        if (!aa) return 0;
+        r = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, NULL, aa, &sz);
+    }
+    if (r != NO_ERROR) { free(aa); return 0; }
+    for (IP_ADAPTER_ADDRESSES *a = aa; a && l->n < AGP_IFS; a = a->Next) {
+        if (a->IfType == IF_TYPE_SOFTWARE_LOOPBACK || a->OperStatus != IfOperStatusUp) continue;
+        AgpIf *f = &l->ifs[l->n];
+        memset(f, 0, sizeof *f);
+        size_t un = 0;
+        char *u = a->FriendlyName ? w2u(a->FriendlyName, (int)wcslen(a->FriendlyName), &un) : NULL;
+        snprintf(f->name, sizeof f->name, "%s", u && un ? u : "?");
+        free(u);
+        if (a->PhysicalAddressLength == 6) { memcpy(f->mac, a->PhysicalAddress, 6); f->has_mac = 1; }
+        for (IP_ADAPTER_UNICAST_ADDRESS *ua = a->FirstUnicastAddress; ua && f->naddr < AGP_IF_ADDRS; ua = ua->Next) {
+            const struct sockaddr *sa = ua->Address.lpSockaddr;
+            AgpAddr *ad = &f->addr[f->naddr];
+            if (!sa) continue;
+            if (sa->sa_family == AF_INET) {
+                const struct sockaddr_in *s4 = (const struct sockaddr_in *)sa;
+                memcpy(ad->a, &s4->sin_addr, 4);
+                if (ad->a[0] == 127) continue;
+                ad->family = 4;
+            } else if (sa->sa_family == AF_INET6) {
+                const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)sa;
+                memcpy(ad->a, &s6->sin6_addr, 16);
+                static const uint8_t lo6[16] = { [15] = 1 };
+                if (!memcmp(ad->a, lo6, 16)) continue;
+                ad->family = 6;
+            } else continue;
+            if (!prefix_ok(ua->OnLinkPrefixLength, ad->family)) continue;
+            ad->prefix = ua->OnLinkPrefixLength;
+            f->naddr++;
+        }
+        if (f->naddr || f->has_mac) l->n++;
+    }
+    free(aa);
+    return 1;
+}
+/* A privilege of this program's token switched on: 1 = held and on. */
+static int priv_on(const WCHAR *name)
+{
+    HANDLE t;
+    TOKEN_PRIVILEGES tp;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &t)) return 0;
+    memset(&tp, 0, sizeof tp);
+    int ok = LookupPrivilegeValueW(NULL, name, &tp.Privileges[0].Luid);
+    if (ok) {
+        tp.PrivilegeCount = 1;
+        tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        ok = AdjustTokenPrivileges(t, FALSE, &tp, 0, NULL, NULL) && GetLastError() == ERROR_SUCCESS;   /* not ERROR_NOT_ALL_ASSIGNED */
+    }
+    CloseHandle(t);
+    return ok;
+}
+static int power_check(uint32_t action) { (void)action; return priv_on(L"SeShutdownPrivilege") ? AGP_R_OK : AGP_R_DENIED; }
+static int power_do(uint32_t action)
+{
+    UINT how = (action == AGP_POWER_REBOOT ? EWX_REBOOT : EWX_POWEROFF) | EWX_FORCEIFHUNG;
+    if (ExitWindowsEx(how, SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_MINOR_OTHER | SHTDN_REASON_FLAG_PLANNED)) return AGP_R_OK;
+    return GetLastError() == ERROR_PRIVILEGE_NOT_HELD ? AGP_R_DENIED : AGP_R_FAILED;
+}
+static int clock_set(uint64_t sec, uint32_t nsec)
+{
+    if (!priv_on(L"SeSystemtimePrivilege")) return AGP_R_DENIED;
+    uint64_t ft = (sec * 10000000ull + nsec / 100u) + 116444736000000000ull;   /* 100 ns since 1601 */
+    FILETIME f;
+    SYSTEMTIME st;
+    f.dwLowDateTime = (DWORD)ft; f.dwHighDateTime = (DWORD)(ft >> 32);
+    if (!FileTimeToSystemTime(&f, &st)) return AGP_R_BAD;
+    if (SetSystemTime(&st)) return AGP_R_OK;
+    return GetLastError() == ERROR_PRIVILEGE_NOT_HELD ? AGP_R_DENIED : AGP_R_FAILED;
+}
+
 /* "Send to > VirtualSlop host" for this user: a shortcut to this program
  * with "send" (idempotent). */
 static void sendto_shortcut(void)
@@ -670,6 +826,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         if (!wcscmp(argv[i], L"--no-files")) ag.no_files = 1;
         else if (!wcscmp(argv[i], L"--no-clip")) ag.no_clip = 1;
         else if (!wcscmp(argv[i], L"--no-open")) ag.no_open = 1;
+        else if (!wcscmp(argv[i], L"--no-power")) ag.no_power = 1;
+        else if (!wcscmp(argv[i], L"--no-time")) ag.no_time = 1;
         else if (!wcscmp(argv[i], L"--dir") && i + 1 < argc) swprintf(g_dir, MAX_PATH, L"%ls", argv[++i]);
     }
     WCHAR *la = NULL;
@@ -908,6 +1066,93 @@ static void clip_poll(void)
     if (t) { n = crlf_to_lf(t, n); clip_changed(t, n); free(t); }
 }
 
+
+/* ---- protocol 2: interfaces, power, clock */
+static int ifs_get(AgpIfList *l)
+{
+    struct ifaddrs *ia = NULL;
+    if (getifaddrs(&ia)) return 0;
+    for (struct ifaddrs *e = ia; e; e = e->ifa_next) {
+        if (!e->ifa_name || !e->ifa_addr || !(e->ifa_flags & IFF_UP)) continue;
+        AgpIf *f = NULL;
+        for (uint32_t k = 0; k < l->n; k++) if (!strncmp(l->ifs[k].name, e->ifa_name, AGP_IFNAME_MAX)) f = &l->ifs[k];
+        int fam = e->ifa_addr->sa_family;
+        if (fam != AF_PACKET && fam != AF_INET && fam != AF_INET6) continue;
+        if (!f) {
+            if (l->n == AGP_IFS) continue;
+            f = &l->ifs[l->n++];
+            memset(f, 0, sizeof *f);
+            snprintf(f->name, sizeof f->name, "%s", e->ifa_name);
+        }
+        if (fam == AF_PACKET) {
+            const struct sockaddr_ll *ll = (const struct sockaddr_ll *)e->ifa_addr;
+            static const uint8_t zero[6];
+            if (ll->sll_halen == 6 && memcmp(ll->sll_addr, zero, 6)) { memcpy(f->mac, ll->sll_addr, 6); f->has_mac = 1; }
+            continue;
+        }
+        if (f->naddr == AGP_IF_ADDRS) continue;
+        AgpAddr *a = &f->addr[f->naddr];
+        const uint8_t *m;
+        unsigned bits = 0, len;
+        if (fam == AF_INET) {
+            memcpy(a->a, &((const struct sockaddr_in *)e->ifa_addr)->sin_addr, 4);
+            if (a->a[0] == 127) continue;
+            a->family = 4; len = 4;
+            m = e->ifa_netmask ? (const uint8_t *)&((const struct sockaddr_in *)e->ifa_netmask)->sin_addr : NULL;
+        } else {
+            static const uint8_t lo6[16] = { [15] = 1 };
+            memcpy(a->a, &((const struct sockaddr_in6 *)e->ifa_addr)->sin6_addr, 16);
+            if (!memcmp(a->a, lo6, 16)) continue;
+            a->family = 6; len = 16;
+            m = e->ifa_netmask ? (const uint8_t *)&((const struct sockaddr_in6 *)e->ifa_netmask)->sin6_addr : NULL;
+        }
+        for (unsigned i = 0; m && i < len; i++) for (int b = 7; b >= 0 && (m[i] >> b & 1); b--) bits++;
+        a->prefix = (uint8_t)bits;
+        f->naddr++;
+    }
+    freeifaddrs(ia);
+    /* interfaces with nothing to show (lo: no MAC, only loopback addresses) go */
+    uint32_t w = 0;
+    for (uint32_t k = 0; k < l->n; k++) if (l->ifs[k].naddr || l->ifs[k].has_mac) l->ifs[w++] = l->ifs[k];
+    l->n = w;
+    return 1;
+}
+static int power_check(uint32_t action) { (void)action; return AGP_R_OK; }
+/* systemctl where there is one (logind lets the desktop user without a
+ * password), else the classic poweroff/reboot (root). The tool is waited
+ * for 10 s at most: still running then means it is under way. */
+static int power_do(uint32_t action)
+{
+    int off = action == AGP_POWER_OFF;
+    char *sys[] = { "systemctl", "--no-ask-password", off ? "poweroff" : "reboot", NULL };
+    char *classic[] = { off ? "poweroff" : "reboot", NULL };
+    char **argv = have_prog("systemctl") ? sys : classic;
+    pid_t pid = fork();
+    if (pid < 0) return AGP_R_FAILED;
+    if (pid == 0) {
+        int nul = open("/dev/null", O_RDWR);
+        if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); }
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    for (int i = 0; i < 200; i++) {
+        int st;
+        pid_t r = waitpid(pid, &st, WNOHANG);
+        if (r == pid) return WIFEXITED(st) && WEXITSTATUS(st) == 0 ? AGP_R_OK : AGP_R_FAILED;
+        if (r < 0 && errno != EINTR) return AGP_R_FAILED;
+        struct timespec ts = { 0, 50000000 };
+        nanosleep(&ts, NULL);
+    }
+    return AGP_R_OK;
+}
+static int clock_set(uint64_t sec, uint32_t nsec)
+{
+    struct timespec ts;
+    ts.tv_sec = (time_t)sec; ts.tv_nsec = (long)nsec;
+    if (clock_settime(CLOCK_REALTIME, &ts) == 0) return AGP_R_OK;
+    return errno == EPERM ? AGP_R_DENIED : AGP_R_FAILED;
+}
+
 /* ---- files */
 static int in_create(uint32_t id)
 {
@@ -1106,10 +1351,13 @@ int main(int argc, char **argv)
         if (!strcmp(argv[i], "--no-files")) ag.no_files = 1;
         else if (!strcmp(argv[i], "--no-clip")) ag.no_clip = 1;
         else if (!strcmp(argv[i], "--once-hello")) ag.once_hello = 1;
+        else if (!strcmp(argv[i], "--no-power")) ag.no_power = 1;
+        else if (!strcmp(argv[i], "--no-time")) ag.no_time = 1;
         else if (!strcmp(argv[i], "--dir") && i + 1 < argc) snprintf(g_dir, sizeof g_dir, "%s", argv[++i]);
         else if (!strcmp(argv[i], "--port") && i + 1 < argc) snprintf(g_port_path, sizeof g_port_path, "%s", argv[++i]);
         else if (!strcmp(argv[i], "--clip") && i + 1 < argc) clip = argv[++i];
         else { fprintf(stderr, "usage: vslop-agent [--dir DIR] [--port PATH] [--clip x11|wayland|none|file:PATH] [--no-files] [--no-clip]\n"
+                               "                   [--no-power] [--no-time]\n"
                                "       vslop-agent send FILE...\n       vslop-agent status\n"); return 2; }
     }
     if (clip && !strncmp(clip, "file:", 5)) { g_clip = CLIP_FILE; snprintf(g_clip_file, sizeof g_clip_file, "%s", clip + 5); }

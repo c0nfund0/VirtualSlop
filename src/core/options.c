@@ -13,12 +13,14 @@
 #include "core/profile.h"
 #include "core/mem_pages.h"
 #include "core/vslop_snap.h"
+#include "core/cpu_hyperv.h"
 #include "core/capture.h"
 #include "bios/bios_disk.h"
 #include "disk/disk_vdi.h"
 #include "disk/disk_guard.h"
 #include "disk/drives.h"
 #include "disk/disk_snap.h"
+#include "disk/disk_resize.h"
 #include "dev/dev_fw.h"
 #include "dev/dev_tpm.h"
 #include "dev/dev_smbios.h"
@@ -30,6 +32,7 @@
 #include "dev/dev_virtiofs.h"
 #include "net/net_user.h"
 #include "ctl/agent.h"
+#include "dev/dev_virtio_rng.h"
 
 VmOpts vm_opts;
 
@@ -90,6 +93,17 @@ static int nested_option(int argc, char **argv, int *i)
     else { vm_opts.nested_opt = 1; if (!strcmp(v, "on")) ++*i; }
     return 1;
 }
+/* -hyperv [on|off|LIST]: the value is optional ("-hyperv" alone is on); a
+ * following word is taken as it only when it looks like one (hv_is_value()),
+ * so the Linux build's bare disk name after it stays a disk. */
+static int hyperv_option(int argc, char **argv, int *i)
+{
+    if (strcmp(argv[*i], "-hyperv")) return 0;
+    const char *v = *i + 1 < argc && hv_is_value(argv[*i + 1]) ? argv[++*i] : "on";
+    char err[300];
+    if (!hv_parse(v, &vm_opts.hyperv, &vm_opts.hyperv_named, err, sizeof err)) die("%s", err);
+    return 1;
+}
 static int opt_share(const char *v)
 {
     char err[200];
@@ -136,6 +150,20 @@ const OptDef opts_machine[] = {
              "  -nested [on|off]  nested virtualization: the guest gets VT-x or AMD-V if this\n"
              "            host's kvm_intel/kvm_amd has nested=1 (else a note). Off by default;\n"
              "            needs the APIC. A snapshot cannot be saved while the guest has it on\n")),
+    OPT_H("-hyperv", hyperv_option,
+          WL("  -hyperv [on|off|LIST]  Hyper-V enlightenments: Windows guests use the\n"
+             "            hypervisor's paravirtual timers, interrupts and hypercalls instead of\n"
+             "            emulated hardware (less CPU at idle). Off by default. on: all that this\n"
+             "            Windows and the options allow (the rest left out, with a note); LIST\n"
+             "            (e.g. relaxed,vpindex,time,synic,stimer,frequencies): exactly those, or\n"
+             "            refuse to start. Features: relaxed vpindex runtime time synic stimer\n"
+             "            stimer-direct frequencies vapic ipi tlbflush idle. No snapshots with it\n",
+             "  -hyperv [on|off|LIST]  Hyper-V enlightenments, given by KVM: the guest sees\n"
+             "            Microsoft's hypervisor interface (paravirtual clock, SynIC, timers).\n"
+             "            Off by default. on: all that this KVM and the options allow; LIST (e.g.\n"
+             "            relaxed,vpindex,time,synic,stimer,frequencies): exactly those, or\n"
+             "            refuse to start. Features: relaxed vpindex runtime time synic stimer\n"
+             "            stimer-direct frequencies vapic ipi tlbflush idle. No snapshots with it\n")),
     OPT_S("-bios", &vm_opts.bios,
           WL("  -bios F   start firmware image F (e.g. OVMF.fd, UEFI) instead of the built-in BIOS;\n"
              "            the window shows its screen, this console its serial port\n",
@@ -162,7 +190,7 @@ const OptDef opts_machine[] = {
           "  -guest-tools [FILE]  the guest tools disc (drivers, install scripts) as a\n"
           "            second, read-only CD drive beside -cdrom; FILE defaults to\n"
           "            vslop-tools.iso next to vslop. Build it: tools/make_guest_tools.py\n"),
-    OPT_V("-net", opt_net, "-net: none, or user with ,host (or ,nohost), ,restrict=internet and ,model=e1000e or ,model=virtio",
+    OPT_V("-net", opt_net, "-net: none, internal=NAME (with ,model=, ,mac= and ,capture=), or user with ,host (or ,nohost), ,restrict=internet|hostonly|isolated, ,model=e1000e or ,model=virtio, ,mac=XX:XX:XX:XX:XX:XX, ,capture=FILE[,capture-max=MB], ,dns-hosts=FILE, ,dns=sinkhole:IP, ,redirect=IP:PORT-HOSTPORT and ,ipv6=on|off",
           "  -net user network card (virtio-net) with user-mode NAT: the guest\n"
           "            gets 10.0.2.15 by DHCP; -net none: no card (default)\n"
           "  -net user,host  the same, and the guest may reach this host: 10.0.2.2 is its\n"
@@ -170,12 +198,31 @@ const OptDef opts_machine[] = {
           "            addresses; DNS, the LAN and the internet work); ,nohost: the same\n"
           "  -net user,restrict=internet  public internet only: no LAN (10/8,\n"
           "            172.16/12, 192.168/16), link-local 169.254/16, CGNAT 100.64/10\n"
+          "  -net user,restrict=hostonly  this host only: 10.0.2.2 (its 127.0.0.1) and DNS;\n"
+          "            no LAN, no internet. restrict=isolated: nothing at all (DHCP; the\n"
+          "            NAT answers DNS itself: no such name)\n"
+          "  -net user,capture=FILE[,capture-max=MB]  every frame the card sends and\n"
+          "            receives into FILE (pcap, for Wireshark), at most MB (default 1024)\n"
+          "  -net user,dns-hosts=FILE  own DNS answers for the guest, in hosts-file form\n"
+          "            (IP name..., *.domain, \"block name\"; IPv4 and IPv6); dns=sinkhole:IP:\n"
+          "            every other name answered with IP (one IPv4, one IPv6 address);\n"
+          "            redirect=IP:PORT-HOSTPORT: the guest's TCP and UDP to IP:PORT go to\n"
+          "            this host's 127.0.0.1:HOSTPORT (also isolated; IPv4 only)\n"
+          "  -net user,ipv6=off  no IPv6. On by default: the guest gets an address in\n"
+          "            fd56:736c:6f70:2::/64 (SLAAC) and DNS on ::3; IPv6 beyond it only when\n"
+          "            this host has IPv6 itself, under the same rules (,host: ::2 is ::1)\n"
+          "  -net internal=NAME  a card on internal network NAME, shared by every VM of\n"
+          "            this user on this computer with a card on NAME: the guests reach\n"
+          "            each other, nothing else (no DHCP: static addresses); takes\n"
+          "            ,model=, ,mac= and ,capture=\n"
           WL("  -net user,model=e1000e  the Intel e1000e instead of virtio-net (the default:\n"
              "            fewer VM exits, 64 KB TCP packets; Linux has its driver, Windows needs\n"
              "            netkvm from -guest-tools); options combine: user,host,model=e1000e\n",
              "  -net user,model=e1000e  the Intel e1000e instead of virtio-net (the default:\n"
-             "            fewer VM exits, 64 KB TCP packets); options combine: user,host,model=e1000e\n")),
-    OPT_V("-nic", opt_nic, "-nic: user with ,host (or ,nohost), ,restrict=internet and ,model=e1000e or ,model=virtio", NIC_USAGE),
+             "            fewer VM exits, 64 KB TCP packets); options combine: user,host,model=e1000e\n")
+          "  -net user,mac=52:54:00:AB:CD:EF  the card's MAC address (a unicast one); default\n"
+          "            52:54:00:12:34:56, the next cards ...57, ...58 (vslop clone sets new ones)\n"),
+    OPT_V("-nic", opt_nic, "-nic: internal=NAME (with ,model=, ,mac= and ,capture=), or user with ,host (or ,nohost), ,restrict=internet|hostonly|isolated, ,model=e1000e or ,model=virtio, ,mac=XX:XX:XX:XX:XX:XX, ,capture=FILE[,capture-max=MB], ,dns-hosts=FILE, ,dns=sinkhole:IP, ,redirect=IP:PORT-HOSTPORT and ,ipv6=on|off", NIC_USAGE),
     OPT_F("-usb", &g_usb, 1,
           WL("  -usb      USB 3 (xHCI) controller with a USB tablet and keyboard: once the\n"
              "            guest drives them, the pointer follows the host's, no capture\n",
@@ -215,6 +262,7 @@ const OptDef opts_machine[] = {
           "            (keys, NV memory) is kept in file F, created if missing. Default with\n"
           "            -bios and a writable -hda: F = the disk's name + .tpm (win11.img.tpm,\n"
           "            DEV.vbox.tpm); -tpm none: no TPM\n"),
+    OPT_H("-rng", rng_option, RNG_USAGE),
     OPT_H("-agent", agent_opt, AGENT_USAGE),
     OPT_H("-noagent", agent_opt, NULL),
     OPT_H("-agent-dir", agent_opt, NULL),
@@ -253,6 +301,7 @@ static const char *const opts_common_head =
     "  vslop -version\n"
     "  vslop -create disk.img SIZE_MB\n"
     "  vslop -compact IMAGE    give an image's unused space back to the host drive (VM stopped)\n"
+    "  vslop -resize IMAGE SIZE   make a disk image larger (SIZE: MB, or 40G; VM stopped, no snapshots)\n"
     "  vslop -snapshot VM list|take NAME|restore NAME|delete NAME   disk snapshots of a powered-off\n"
     "            VM (its folder or vm.cfg); vslop -snapshot alone explains\n"
     "  vslop list|show|start|stop|open|snapshot NAME ...   vslop-manager's VMs by name (vslop help)\n\n"
@@ -281,9 +330,34 @@ void opts_usage(const OptPlat *p)
 static void nested_default(void)
 {
     vm_opts.nested = vm_opts.nested_opt > 0;
-    if (!vm_opts.nested) return;
-    const char *why = vm_opts.noapic ? "-noapic" : g_profile_secure ? "-profile secure" : NULL;
-    if (why) die("-nested and %s: nested virtualization needs the APIC (leave out one of them)", why);
+    if (vm_opts.nested) {
+        const char *why = vm_opts.noapic ? "-noapic" : g_profile_secure ? "-profile secure" : NULL;
+        if (why) die("-nested and %s: nested virtualization needs the APIC (leave out one of them)", why);
+    }
+    /* -hyperv LIST with -noapic: refused here, as the platform would (the
+     * features that need the local APIC); "on" just leaves them out there */
+    if (vm_opts.hyperv_named && vm_opts.noapic && (vm_opts.hyperv & hv_apic_feats())) {
+        char n[160];
+        die("-hyperv %s and -noapic: that needs the APIC (leave out -noapic, or those features)",
+            hv_names(vm_opts.hyperv & hv_apic_feats(), n, sizeof n));
+    }
+}
+
+/* -noapic with a UEFI firmware (-bios): vslop gives no ACPI tables without
+ * the APIC, so the firmware's guest has no PCI interrupt routing it can
+ * use (no _PRT, no $PIR: that table is the built-in BIOS's); Linux even
+ * clears the ELCR expecting ACPI to set it, and level interrupts are lost.
+ * -noapic is for the built-in BIOS and -kernel, which route the PIRQs. */
+static void noapic_firmware(void)
+{
+    if (vm_opts.noapic && vm_opts.bios)
+        die("-noapic and -bios: without the APIC a UEFI firmware gets no ACPI tables and its guest no working "
+            "PCI interrupts; -noapic works with the built-in BIOS and -kernel (leave out one of them)");
+}
+static void opts_together(void)
+{
+    nested_default();
+    noapic_firmware();
 }
 
 /* One table entry against argv[*i]: 1 = taken. */
@@ -307,6 +381,20 @@ int opts_parse(int *argcp, char ***argvp, const OptPlat *p)
     int argc = *argcp;
     char **argv = *argvp;
     if (argc > 1 && !strcmp(argv[1], "-snapshot")) return dsnap_main(argc - 2, argv + 2);   /* disk snapshots: a command, not a VM */
+    if (cfg_file) {   /* save state: a "Saved state" snapshot to resume (disk/disk_snap.h) */
+        char *rp = NULL, rfile[40], rmsg[900];
+        uint32_t rsnap = 0;
+        int r = dsnap_resume_prepare(cfg_file, &rp, &rsnap, rfile, rmsg, sizeof rmsg);
+        if (r < 0) die("%s: %s", cfg_file, rmsg);
+        if (r > 0) {   /* src/ctl/control.c's ctl_start() takes it from here */
+            dsnap_resume.path = rp;
+            dsnap_resume.snap = rsnap;
+            snprintf(dsnap_resume.file, sizeof dsnap_resume.file, "%s", rfile);
+            rp = NULL;
+            fprintf(stderr, "vslop: resuming the saved state\n");
+        }
+        free(rp);
+    }
     dsnap_cfg_apply(cfg_file, argc, argv);   /* disk snapshots: the current state's images (disk/disk_snap.h) */
     for (int i = 1; i < argc; i++) {
         if (argv[i][0] == '-' && argv[i][1] == '-') argv[i]++;   /* --opt as well as -opt */
@@ -318,6 +406,7 @@ int opts_parse(int *argcp, char ***argvp, const OptPlat *p)
         }
         if (!strcmp(a, "-sandbox")) die("-sandbox: " SANDBOX_GONE "; it has no off switch (SECURITY.md \"The process sandbox\")");
         if (!strcmp(a, "-compact") && i + 1 < argc) return disk_compact(argv[i + 1]) ? 0 : 1;
+        if (!strcmp(a, "-resize") && i + 2 < argc) return disk_resize_main(argv[i + 1], argv[i + 2]);
         if (!strcmp(a, "-guest-tools")) {   /* FILE is optional: the next word unless it is an option */
             vm_opts.tools_iso = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : p->guest_tools_default();
             continue;
@@ -331,7 +420,7 @@ int opts_parse(int *argcp, char ***argvp, const OptPlat *p)
         if (!taken) { opts_usage(p); return 1; }
     }
     profile_finish(argc, argv);   /* -profile secure: checks the options, sets the devices */
-    nested_default();
+    opts_together();
     if (!vm_opts.hda && !vm_opts.fda && !vm_opts.cdrom && !vm_opts.kernel && !vm_opts.bios && !g_ndrives) { opts_usage(p); return 1; }
     return -1;
 }
@@ -393,8 +482,8 @@ int opts_check(int argc, char **argv, const OptPlat *p)
             printf("ok\t%d\t1\trun\t%s\n", i, a);
             continue;
         }
-        if (!strcmp(a, "-create") || !strcmp(a, "-compact")) {   /* tools, not a VM; never run here */
-            int n = !strcmp(a, "-create") ? 3 : 2;
+        if (!strcmp(a, "-create") || !strcmp(a, "-compact") || !strcmp(a, "-resize")) {   /* tools, not a VM; never run here */
+            int n = strcmp(a, "-compact") ? 3 : 2;
             if (i + n - 1 >= argc) n = argc - i;
             printf("ok\t%d\t%d\trun\t%s\n", i, n, a);
             i += n - 1;
@@ -439,7 +528,7 @@ int opts_check(int argc, char **argv, const OptPlat *p)
         chk_jmp = &jb;
         if (setjmp(jb)) { chk_jmp = NULL; printf("error\t%s\n", chk_msg); continue; }
         if (step == 0) profile_finish(argc, argv);
-        else if (step == 1) nested_default();
+        else if (step == 1) opts_together();
         else if (!vm_opts.hda && !vm_opts.fda && !vm_opts.cdrom && !vm_opts.kernel && !vm_opts.bios && !g_ndrives)
             printf("error\tnothing to start from: give -hda, -cdrom, -fda, -drive, -bios or -kernel\n");
         chk_jmp = NULL;
@@ -447,4 +536,45 @@ int opts_check(int argc, char **argv, const OptPlat *p)
     printf("end\n");
     fflush(stdout);
     return 0;
+}
+
+/* opts_check() without its output: every word of argv[1..argc) an option
+ * of the tables (vslop set's check of one vm.cfg value, ctl/vmlib.h). */
+int opts_check_words(int argc, char **argv, const OptPlat *p, char *why, size_t whyn)
+{
+    static jmp_buf jb;
+    static int i, ok;            /* static: kept across longjmp */
+    static char name[64];
+    ok = 1;
+    for (i = 1; i < argc && ok; i++) {
+        if (argv[i][0] == '-' && argv[i][1] == '-' && argv[i][2]) argv[i]++;
+        snprintf(name, sizeof name, "%s", argv[i]);
+        if (argv[i][0] != '-' || !argv[i][1] || !strcmp(argv[i], "-config") || !strcmp(argv[i], "-create") ||
+            !strcmp(argv[i], "-compact") || !strcmp(argv[i], "-resize") || !strcmp(argv[i], "-check-args")) {
+            snprintf(why, whyn, "%s is not a VM option", name);
+            return 0;
+        }
+        if (!strcmp(argv[i], "-guest-tools")) {   /* opts_parse()'s own: FILE is any path */
+            if (i + 1 < argc && argv[i + 1][0] != '-') i++;
+            continue;
+        }
+        chk_jmp = &jb;
+        if (setjmp(jb)) {
+            chk_jmp = NULL;
+            snprintf(why, whyn, "%s", chk_msg);
+            return 0;
+        }
+        static int taken, rc;
+        taken = 0; rc = -1;
+        for (const OptDef *const *t = p->tables; *t && !taken; t++)
+            for (const OptDef *e = *t; e->kind >= 0 && !taken; e++)
+                taken = opt_try(e, argc, argv, &i);
+        if (!taken) taken = p->option(argc, argv, &i, &rc);
+        chk_jmp = NULL;
+        if (!taken) {
+            snprintf(why, whyn, opt_entry(p, name) ? "%s needs a value" : "%s is not a vslop option", name);
+            ok = 0;
+        }
+    }
+    return ok;
 }

@@ -4,6 +4,7 @@
 #include "core/guest_mem.h"
 #include "disk/disk_vdi.h"
 #include "disk/disk_guard.h"
+#include "core/term_filter.h"
 
 Disk hd, fd_user, fd, cd;
 /* -guest-tools: the guest tools disc (drivers, scripts; tools/make_guest_tools.py),
@@ -23,6 +24,36 @@ const char *boot_order = "cda";
 int et_valid, et_media, et_seg, et_cnt;
 uint32_t et_rba;
 
+int (*disk_snap_owner)(const char *path, char *vm, size_t vmn);
+
+/* A disk to be written that the host lets vslop only read. The base of
+ * another VM's disk snapshots (made read-only by the snapshot) is refused:
+ * the guest would see nothing but write errors, and the owner one fix. */
+static void disk_ro_check(const char *path)
+{
+    char vm[256], shown[256];
+    if (disk_snap_owner && disk_snap_owner(path, vm, sizeof vm)) {
+        TermFilter tf;   /* vm.cfg's name: untrusted text (SEC-010) */
+        memset(&tf, 0, sizeof tf);
+        size_t k = 0;
+        uint8_t ob[TF_SEQ_MAX + 2];
+        for (const char *c = vm; *c; c++) {
+            size_t m = term_filter(&tf, (uint8_t)*c, ob);
+            if (k + m >= sizeof shown) break;
+            memcpy(shown + k, ob, m);
+            k += m;
+        }
+        shown[k] = 0;
+        die("%s belongs to a snapshot of VM \"%s\": start that VM, or restore or delete its snapshot "
+            "(vslop -snapshot VM list); or give the disk read-only (-drive FILE,ro)", path, shown);
+    }
+    fprintf(stderr, "\nvslop: WARNING: %s is READ-ONLY: vslop may not write to it\n"
+            "vslop: (no write permission, or a read-only file or drive). Every write the guest\n"
+            "vslop: makes to this disk will fail as a disk error. Fix the permission and restart\n"
+            "vslop: unless that is what you want. (A disk snapshot makes the images it keeps\n"
+            "vslop: read-only: then start the VM it belongs to instead.)\n\n", path);
+}
+
 int disk_open(Disk *d, const char *path, int rw, uint32_t ssz)
 {
     memset(d, 0, sizeof *d);
@@ -40,11 +71,7 @@ int disk_open(Disk *d, const char *path, int rw, uint32_t ssz)
         if ((d->path = (char *)malloc(n))) memcpy(d->path, p, n);
     }
     if (!d->nsec) fprintf(stderr, "vslop: warning: %s is empty (smaller than one %u-byte sector); the guest sees a 0-byte disk\n", path, ssz);
-    if (d->ro && rw)
-        fprintf(stderr, "\nvslop: WARNING: %s is READ-ONLY: vslop may not write to it\n"
-                "vslop: (no write permission, or a read-only file or drive). Every write the guest\n"
-                "vslop: makes to this disk will fail as a disk error. Fix the permission and restart\n"
-                "vslop: unless that is what you want.\n\n", path);
+    if (d->ro && rw) disk_ro_check(path);
     d->present = 1;
     return 1;
 }

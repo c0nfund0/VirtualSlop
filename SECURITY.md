@@ -82,6 +82,7 @@ clang 14 static analyser. No product code was changed; the review added only
 | SEC-011 | Medium | NAT (`net_user.h`) | Guest reaches the host's loopback-only services through 10.0.2.2 | review | fixed (2026-12-18): no host access by default; `-net user,host` opts in; `restrict=internet` also blocks the LAN |
 | SEC-012 | Low | VDI parser (`disk_vdi.h`) | Header values drive huge allocations; 32-bit size wrap | review; fuzzer (out-of-memory) | fixed |
 | SEC-013 | Info | various | Hardening notes (emu_memory check, TPM state file writes, unchecked malloc, unlocked GUI reads) | review; gcc -fanalyzer | fixed (emu_memory, malloc; for 0.3 the TPM state file, written at most once a second); the GUI reads stay a note: a data race with no memory hazard |
+| SEC-014 | Medium | VM file (`vslop_config.c`) | `audio = wav:FILE` in a vm.cfg could name any file the user can write, outside the VM folder; vslop empties and overwrites it at start | review (2026-12-20, with the 0.4 capture= work) | fixed (2026-12-20): FILE must be inside the VM's folder (`cfg_path_inside()`), else the file is refused; the same rule for `net = ...,capture=FILE` |
 
 Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info. Fixed so far (13 of 13):
 SEC-001, SEC-002, SEC-003, SEC-004, SEC-005, SEC-006 (2026-12-19: the last
@@ -90,6 +91,17 @@ part, the e1000e's transmit doorbell), SEC-007, SEC-008, SEC-009
 SEC-011 (2026-12-18: the host is closed by default, `-net user,host` opens
 it), SEC-012, SEC-013 (for 0.3: the TPM state file's writes; its GUI-read
 note is a data race without a memory hazard and stays a note).
+SEC-014 (2026-12-20, after that count): a VM file's `audio = wav:FILE`
+was a path found in a file (security rules 1 and 4) used as a write
+target with no containment: a VM folder from someone else could make
+vslop empty any file of the user's. Now a vm.cfg names such files only
+inside its folder (relative, no drive or `:`, no `..`), checked by
+`cfg_path_inside()` with `dsnap_path_inside()`'s text rule, and the line
+is refused otherwise; `-audio wav:FILE` on the command line is the
+user's own path and unchanged. vslop-manager's command-line import
+writes the file's name only (into the VM's folder) and says so. Test:
+`tests/test_config.c` (absolute, `..`, backslash `..`, drive and UNC
+paths refused; failed before the fix).
 
 ## Second review (2026-12-16)
 
@@ -981,7 +993,46 @@ own session (Windows). The Windows agent is unsigned; install.ps1 puts
 it under Program Files (Administrators-only writes) and starts it at
 logon, not elevated.
 
-Tested: `tests/test_agent.sh` (ASan + UBSan, 1889 checks incl. hostile
+**Protocol 2 (0.4): addresses, shutdown, clock.** New guest-controlled
+inputs: the INFO list (the guest's interfaces) and REPLY (the answer to
+a shutdown or clock request). What a guest could try, and what stops it:
+- **A crafted list**: `agp_parse_info()` reads it field by field against
+  the body length: at most 16 interfaces, 8 addresses each, names of
+  1-63 bytes, MAC 0 or 6 bytes, family 4 or 6, prefix within 32/128,
+  nothing left over; anything else ends the session. Names are cleaned to
+  printable ASCII without spaces or `;` before the host keeps them; the
+  manager and `vslop show` take only address tokens out of the text
+  (`mgr_agent_ips()`), so no guest text reaches a terminal or window.
+- **Answers nobody asked for**: each kind (list, shutdown, clock) has at
+  most one request waiting, with an id; an answer counts only with that
+  id and type, everything else is dropped and counted. Answering makes
+  the host act on nothing it did not ask for; a flood costs the guest's
+  own queue (128 chains per kick, as before).
+- **Holding the host up**: the host waits for an answer at most 3 s, on
+  the control thread or the service handler, never on the vCPU thread.
+  A shutdown the agent agreed to and did not carry out is followed by
+  the power button 30 s later and the switch-off timer as before, so an
+  agent that lies about shutting down gains nothing; a silent or old
+  agent gets the button at once. Never weaker than the button alone.
+- **The clock**: only the host sends the time (UTC, range-checked by
+  the guest agent); it is sent at most every 10 s, after a snapshot load,
+  a resume, a poll gap or a host clock jump. A protocol 1 agent is never
+  sent the new requests.
+Guest side: the agent runs no command the host names; shutdown is one of
+two fixed actions, clock values outside 2000..2200 are refused, and
+`--no-power`/`--no-time` turn them off.
+In the guest, `install.ps1` grants the desktop user one right,
+`SeSystemtimePrivilege`, through LSA: that one account, only when it does
+not hold it already, recorded under `HKLM\SOFTWARE\vslop-tools` so that
+`-UninstallAgent` removes exactly what was added (`-NoClock` skips it).
+That user's programs may then set the guest's clock, which a guest
+administrator chooses by running the installer; Linux has no automatic
+grant (`setcap cap_sys_time` is a documented opt-in).
+
+Tested: `tests/test_agent.sh` (ASan + UBSan, 2086 checks since protocol
+2 incl. hostile lists - every truncation, 17 interfaces, 9 addresses, bad
+lengths, families and prefixes - unasked answers and a flood, wrong ids;
+before it 1889 checks incl. hostile
 control messages, oversized chains, bad names, size lies, partial files);
 fuzz target `agent` (device + agent, files really written): 1.26 M runs
 in 5 minutes on 2026-12-18, no crash, no UBSan report.
@@ -1031,6 +1082,26 @@ key press is only queued while its release fits, so no key stays held.
 Tests: `tests/test_virtio_input.sh` (ASan+UBSan, every select/subsel,
 hostile buffers, looping chain, snapshot cuts), fuzz target
 `virtio_input`.
+
+## virtio-rng (2026-12-20)
+
+`-rng` (on by default, also under `-profile secure`) adds one more virtio
+device the guest can reach (`src/dev/dev_virtio_rng.c`). Attacker: the
+guest (the request queue and its buffers, from several vCPUs; the device
+works under the device lock). What it takes from the guest: the ring
+(dev_virtio.c's checks: chain length, loops, an index running ahead,
+addresses through guest_mem.h) and the buffers' lengths; it never reads
+their contents. A read-only or empty buffer is handed back with 0 bytes.
+Work per doorbell is bounded (64 buffers, 64 KB) and so is the total
+(1 MB/s, a 64 KB bucket): a guest asking without pause costs the host at
+most that much of `host_random()`, and what waits is served from the poll.
+No allocation, no thread. If the host's random source fails, nothing is
+given (the request goes back into the ring), never weaker bytes. The
+buffer the bytes pass through is cleared after each round. Tests:
+`tests/test_virtio_rng.sh` (ASan+UBSan: hostile buffers, looping chain,
+an index far ahead, a bad queue size, the full queue of 64 KB buffers),
+fuzz target `virtio_rng` (it also checks no buffer gets more than 4 KB
+or more than it holds).
 
 ## The process sandbox (WP-H, 2026-12-19; always on)
 
@@ -1187,6 +1258,39 @@ Off by default (`-mem-pages small`); `large` or `auto` asks for it
   path).
 - **Guest-visible:** nothing. The guest sees the same RAM; the page size
   is the host's and the hypervisor's business.
+
+## Hyper-V enlightenments (-hyperv, 0.4, 2026-12-20)
+
+Off by default (`-hyperv` turns it on; docs/HYPERV_ENLIGHTENMENTS.md).
+
+- **Who can attack it:** the guest, through the synthetic MSRs, the
+  hypercall page and hypercalls, SynIC's message and event pages and the
+  synthetic timers; a vm.cfg the user opens, through the `hyperv` value.
+- **What implements it:** the hypervisor, not vslop. On WHP every
+  enlightenment is Microsoft's code behind the synthetic processor features
+  vslop asks for (src/vslop.c `hyperv_enable()`); vslop parses nothing the
+  guest writes to them. On KVM the kernel implements them; the only guest
+  input vslop sees is `KVM_EXIT_HYPERV` (`hyperv_exit()`): a SynIC MSR
+  write (nothing to do) or a hypercall KVM leaves to user space, answered
+  "invalid hypercall code" with a rate-limited note - never a crash or
+  `die()`, no allocation, no guest memory read. So the attack surface
+  added is the hypervisor's own Hyper-V interface, which Microsoft's and
+  KVM's guests already face; vslop's own code gains no guest-driven loop.
+- **The option's value** (command line, or vm.cfg: a file the user opens)
+  is parsed by `hv_parse()` (src/core/cpu_hyperv.h): at most 200
+  characters, copied into a fixed buffer, only known names, each once;
+  a refusal quotes the bad word (at most 40 characters) only when it is
+  plain a-z, 0-9 and '-', so no terminal control reaches stderr from a
+  vm.cfg (CODING 2.10 without term_filter: nothing else is shown). Random
+  input in `tests/test_hyperv.c` under ASan/UBSan.
+- **Fail closed:** a named list the host cannot give whole refuses to
+  start; only `on` (a request for "what you have") is narrowed.
+- **Snapshots:** refused while it is on (`snap_hyperv_refused()`), because
+  the state lives in the hypervisor and a snapshot would silently drop it.
+- **Trusted:** what the guest can reach through the enlightenments
+  (hypercalls handled by the hypervisor) is Microsoft's documented Hyper-V
+  guest interface, the same that Hyper-V's own VMs have; vslop adds
+  nothing to it.
 
 ## Sound: the HD Audio controller (-audio, 2026-12-19)
 
@@ -1452,6 +1556,32 @@ NAME` look up its current bus ID and pass `-usbdev`
   VM's own process): cleaned by `mgr_usb_clean()` before it is shown.
 - The USB/IP server and the device itself stay covered by "Host USB devices
   over USB/IP" above.
+- **Installing usbipd-win** (0.4: the USB page, the VM window, `vslop
+  usb`): vslop never downloads or runs an installer. "Install usbipd-win"
+  starts winget.exe (absolute PATH entries, then
+  `%LOCALAPPDATA%\Microsoft\WindowsApps`; never the current folder) with
+  the fixed arguments `install --exact --id dorssel.usbipd-win` in a
+  console of its own, after the user confirms a message that shows the
+  command; winget checks the package and Windows asks for elevation. The
+  other way opens one fixed URL (the project's releases page).
+- **The VM window's USB menu** (0.4, `src/vmwin_usb_win.h`; option B,
+  owner 2026-12-20: **no helper process**): the sandboxed VM process never
+  starts usbipd, winget or a browser - there is no `vslop.exe -usb-helper`.
+  Devices > USB devices attaches and detaches devices that are already
+  shared, by bus ID: the ID is checked (`mgr_usb_busid_ok()`) before it
+  reaches the machine's `usb_plug`, and the VM's answer is cleaned
+  (`mgr_usb_clean()`) before it is shown, in the title note and in the
+  message box. For anything else - sharing a device, installing usbipd-win -
+  the menu only prints the manual steps. Those two actions are done from
+  vslop-manager (Settings > USB devices; the manager is not sandboxed, see
+  the bullet above) or by hand as administrator (`usbipd bind --busid
+  BUSID`, winget, the releases page). Attacker: a guest that has taken over
+  the VM process - what it gains from the menu is a control-port
+  `usb attach/detach BUSID` with a checked bus ID and a cleaned reply, plus
+  fixed or cleaned text; it cannot make the process start anything.
+- **`vslop usb NAME attach|detach DEV`**: DEV must pass
+  `mgr_usb_busid_ok()` before it reaches the control pipe's command; the
+  VM's answer is cleaned before it is printed.
 Tests: `tests/test_manager.sh` (the vm.cfg lines with 38 hostile forms;
 the usbipd output: real-looking, 25 malformed forms, nesting, size and
 count limits, 20000 random corruptions; the lookup's refusals; under
@@ -1460,7 +1590,95 @@ garbage answer each refused, usbipd.exe in the current folder and on
 relative PATH entries not used; the page's bind ran with exactly those
 parameters; an escape in the VM's answer not shown), `tests/test_vmlib.sh` (Linux: a
 usb-device line found in `tests/usbip_fake.py`'s list and imported; Wine:
-the stand-in found on PATH), fuzz target `usbipd`.
+the stand-in found on PATH; `vslop usb` refusing a bad DEV, the answer
+cleaned, an unshared device refused with the manual share steps and
+`--share` refused with the pointer to the manager), `tests/test_vmwin.sh`
+(the USB menu under Wine: the fixed items; attach/detach through the
+stubbed usb_plug with a checked bus ID; a bad bus ID refused before any
+work; a failed attach shown cleaned with the share steps; the instructions
+box with the manager/bind/winget/page steps; the busy and no-USB-controller
+states), fuzz target `usbipd`.
+
+## VM operations: vslop set, clone, save state, disk resize (0.4, 2026-12-20)
+
+Commands that change a powered-off VM of the library (docs/USAGE.md "vslop
+commands"). They run in the vslop process before any VM is made (no
+sandbox needed: no guest, no peer). New inputs and their attackers:
+- **`vslop set NAME KEY=VALUE`**: the words are the owner's (trusted); the
+  VM's vm.cfg it starts from is untrusted as always (read with
+  `mgr_vm_parse()`, bounded). Each value is bounded and checked twice: by
+  the manager's Settings checks (`mgr_set_key()`, the same limits as the
+  dialog) and by vslop's own option table (`opts_check_words()`: what a
+  start would refuse is refused now); text values must pass
+  `mgr_value_ok()` (one line, valid UTF-8, no control characters), so a
+  value cannot add a line to vm.cfg. The result is written as the manager
+  writes it, read back with the manager's parser, and only then written
+  through `host_save_file()` (one helper: a new file, links not
+  followed, renamed over vm.cfg). One refusal writes nothing. Values from
+  vm.cfg shown by `--list` and vslop's messages quoting a value go
+  through `term_filter()`. A running VM is refused (it holds what it read
+  at start; the manager may write the file too).
+- **`vslop clone NAME NEWNAME`**: NEWNAME is the owner's, checked as the
+  manager checks a VM name (no separators, no reserved device names), so
+  the new folder is one level inside the library. The source's vm.cfg,
+  snapshots.cfg and VDI headers are untrusted files, read as at a VM start
+  (the same parsers; snapshots.cfg's images confined to the VM folder or
+  vm.cfg's own disks, AUD-02/03); the copies are written only into the
+  temporary folder, by names vmlib.c makes from the last part of each path
+  (never a folder part, never a dot first, never vm.cfg/manager.cfg/
+  snapshots.cfg). The VDI copy is a new file vslop writes from what it
+  read through the checked chain reader, not a copy of the source's
+  header or map. Small files (fda, bios-vars, manager.cfg) are read only
+  up to 64 MB. The temporary folder's leftover is emptied of plain files
+  only. A failure removes what was written; the source is only read.
+- **Linked clones** (`vslop clone --linked SNAPSHOT`):
+  `linked-clones.cfg` in a VM folder is an untrusted file (a VM folder
+  may come from anywhere): read only up to 64 KB and 64 records, each
+  `clone = ID,NAME` with NAME a bare folder name (no separator, no `:`,
+  not starting with a dot, no control characters), resolved only as the
+  folder next to this VM's and only tested for a vm.cfg there - nothing
+  in it is opened, written or deleted. A file that does not read refuses
+  every snapshot delete and restore of the VM (fail closed: a clone's
+  base is never merged away because its record was damaged). The worst a
+  hostile file can do is keep the owner from deleting a snapshot, which
+  removing the file undoes. The clone's own snapshots.cfg names images
+  outside its folder only as its vm.cfg's disks (AUD-02's rule: the base
+  image is a vm.cfg disk; the differencing images are its own
+  `Snapshots/{UUID}.vdi`), and the snapshot marked `linked = 1` is never
+  deleted or merged into, so a clone never writes the source's files.
+  vslop-manager's Delete... reads the same file with the same parser
+  (`src/disk/linked_clones.h`) and refuses to delete a VM with a live
+  linked clone, or whose file does not read.
+  The record is written through host_save_file() before the clone's
+  folder appears: an interrupted clone leaves a stale record (ignored),
+  never a clone without one.
+- **vslop-manager's VM operations** (right-click menu, Clone...,
+  Size...): each runs vslop.exe with arguments the user typed (a name,
+  a size), so the checks are vslop's; its output is only shown, and a
+  progress line is read only for a number 0-100. Cancel of a clone
+  deletes the plain files of the library's `.NAME.clone` folder (its
+  path made from the library and the typed name, not read from a file;
+  folders and links in it are left alone) and then the folder if empty.
+  The size dialog reads a disk image's first 0x180 bytes for the size it
+  shows (a file the user chose; shown, not used).
+- **Save state** (`savestate`, the resume at start): the control port's
+  command is one more machine command for an authenticated client (as
+  `snapshot take` and `poweroff`). The resume reads files in the VM
+  folder (untrusted): the name `resume-ID-{UUID}.state` is parsed
+  strictly (digits, the state file's UUID form, `dsnap_state_ok()`'s
+  confinement), at most one is taken, and the file goes through the
+  snapshot loader as any live restore does (checked whole, DSN0 link
+  required to match the ID and UUID of its name). It is deleted before
+  the guest runs - refused (crashed state) if it cannot be - so a state is
+  never loaded twice onto disks that changed since.
+- **`vslop -resize IMAGE SIZE`**: the image is a file the user opens (its
+  header is the attacker's): vdi_header() checks it (SEC-012 limits:
+  block count, block size, offsets inside the file), every block map
+  entry is checked against the allocated count before it is used as a
+  slot number, SIZE is bounded (whole MB, at most 16 TB, parsed without
+  overflow), the new block count at most VDI_MAX_BLOCKS and the new data
+  offset within the header's 32 bits. VDIs in the Snapshots folder next
+  to it are opened read-only and only their header is read.
 
 ## Third-party dependencies: libtpms and OpenSSL (2026-12-18)
 
@@ -1918,7 +2136,8 @@ are vslop's attack surface. Versions are pinned with SHA-256 in
   198.18/15, besides loopback, 0/8 and multicast - for TCP, UDP and ping,
   and drops datagrams from them; DNS through 10.0.2.3 still works (that
   path is the NAT's own). The LAN stays reachable by default (owner: a
-  desktop guest uses printers and NAS boxes). IPv6: the NAT carries none.
+  desktop guest uses printers and NAS boxes). IPv6 (0.4): the same rules,
+  see "IPv6 in the NAT".
   Host-socket limits (CODING.md 2.5): at most 1024 TCP connections (at the
   cap the one quiet longest is reset if quiet for 10 s, else the new one
   is refused), 128 connects in progress and 100 new connections a second
@@ -2121,6 +2340,294 @@ anything, so it is the same trust level as the control port.
   fuzz target `vnc` (`tests/fuzz/fuzz_vnc.c`: the parser with framebuffer
   updates in every pixel format, and the option parser; 150 s, 620k runs
   clean on 2026-12-19); `tests/test_vnc_linux.sh` on a real guest.
+- Not reviewed by a second party yet.
+
+## Network modes and packet capture (0.4, 2026-12-20)
+
+`src/net/net_nohost.c` (`restrict=hostonly|isolated`), `src/net/net_dns.c`
+(the NAT's own DNS answers), `src/net/net_pcap.c` (packet capture).
+
+- **Who attacks it**: the guest - every frame it sends (and so every byte
+  of a DNS query to 10.0.2.3 in isolated mode, and every frame written to
+  a capture file), and the pace it sends them at; the owner's command
+  line and vm.cfg name the capture FILE; a control-port client names a
+  capture NAME. The far side of the NAT can make frames arrive that end
+  up in the capture too.
+- **The modes** are refusals in the same place as `,host` and
+  `restrict=internet` (`nu_net_blocks()`, before any host socket is
+  made): hostonly lets only 10.0.2.2 (the host's 127.0.0.1) and DNS
+  through, and only accepts UDP replies from 127/8 or the resolver;
+  isolated refuses everything, including DNS to the host's resolver.
+  `-profile secure` never widens either (it only raises "no restriction"
+  to internet only). Fail closed: hostonly with `,nohost` is refused.
+- **DNS answers** (`net_dns_answer()`): one question, opcode QUERY, a
+  name of labels 1-63 bytes, 253 characters at most, no compression
+  pointer in the question; the query at most 1472 bytes; the answer at
+  most 12 + the question + 16 bytes, into a buffer of at least 512; no
+  state. Anything else: FORMERR/NOTIMP or no answer. A name with bytes
+  other than letters, digits, `-`, `_` is answered NXDOMAIN without
+  reaching the hook (`net_dns_entry`, none yet), so the hook gets only
+  plain names. Fuzz target `dns`; `tests/test_nohost.sh` checks every
+  length 0-299 with many byte values against the bounds.
+- **The capture file** is a new host file. From the command line or
+  vm.cfg (the owner's path; vm.cfg's relative to the VM folder, as
+  `audio = wav:FILE`, and like it confined to that folder: an absolute
+  path or `..` is refused, every `capture=` of the line checked,
+  SEC-014): made with O_CREAT|O_EXCL|O_NOFOLLOW, mode 0600
+  (Windows: CREATE_NEW, an access list of this user, SYSTEM and the
+  administrators); an existing file is only emptied and reused when it is
+  a regular file of this user's with one link (Linux: opened
+  O_NOFOLLOW|O_NONBLOCK and checked with fstat on the open descriptor;
+  Windows: FILE_FLAG_OPEN_REPARSE_POINT, no reparse point, folder or
+  device, one link), else vslop does not start; on Windows a new file
+  whose access list cannot be set is deleted again (fail closed). From the
+  control port: a bare NAME in the capture folder (`capture_path()`), an
+  existing file refused, as screenshots. Not `host_save_file()`: a
+  capture is written incrementally for hours, not replaced at once; the
+  create rules above are the same ones `host_record.c` uses for
+  recordings.
+- **Resources**: the guest controls how fast frames come. Each frame is
+  copied into a 4 MB queue per card under the device lock; a frame that
+  does not fit is dropped and counted (`stat`), never waited for. Frames
+  over 262144 bytes are cut (the snap length). The file stops at
+  `capture-max` MB (1-1048576, default 1024), with one log line; a failed
+  write stops the capture with one log line. One writer thread per
+  capture, which writes with no lock held. The guest never reaches
+  `die()`: a failure ends the capture only.
+- **Threads**: `ncap_frame()` on the vCPU (lock held), the writer takes a
+  piece of the queue under the lock and writes it outside; start/stop on
+  the control thread take the lock; the file handle is the writer's
+  alone once it runs. The exit handler takes the lock (recursive) and
+  writes what is left. `tests/test_net_capture.sh` holds the lock while
+  4000 frames arrive (drops counted, no wait) and exits with the lock
+  held (the queue still written).
+- **What a capture holds**: everything the guest sent and received in
+  clear, passwords included. The file is readable by this user only;
+  sharing it is the owner's choice.
+- **Sandbox**: the start-up capture file is made before the sandbox
+  applies; `capture start` later makes its file in the capture folder,
+  which the sandbox already allows for screenshots and recordings.
+- Not reviewed by a second party yet.
+
+## DNS control (0.4, 2026-12-20)
+
+`src/net/net_dnsctl.c` (options, answer order, `redirect=`, `dns
+reload`), `src/net/net_dnshosts.c` (the hosts file), `src/net/net_dnslog.c`
+(`dns-log`), `src/net/net_dns.c` (queries, answers, the resolver's
+replies read for the log). Options in docs/USAGE.md.
+
+- **Who attacks it**: the guest - every byte of every DNS query to
+  10.0.2.3 (the name above all, which ends up in the log), the pace of
+  queries, the ports and IDs it uses, and every packet to a redirected
+  IP:PORT; this computer's resolver (or whatever answers in its name) -
+  the replies the log reads; the contents of the hosts file (a file the
+  owner names, but often downloaded: a block list from the internet), and
+  a vm.cfg from someone else naming `dns-hosts=`/`dns-log=` files; a
+  control-port client (`dns reload`, `dns log`; it has the token).
+- **The hosts file** is read whole once (at start before the sandbox, and
+  on `dns reload` - the sandbox lets that one path be read), at most 1 MB;
+  10000 names, names 253 characters, labels 63, only letters, digits,
+  `-`, `_` (lower-cased); a NUL byte, a bad address, a malformed name or
+  more entries stop vslop at start with the line's number, or keep the
+  old entries on a reload. IPv6 lines are parsed (one `::`, groups,
+  IPv4 tail, zone at most 32) into 16 bytes (0.4: AAAA answers); a
+  `%zone` address is left out. Memory is bounded by the file
+  (names arena at most its size, a 32768-slot table). The lookup hashes
+  the name and each of its suffixes (at most 127): no scan of the file
+  per query. The file is the owner's to point at: vm.cfg's `dns-hosts=`
+  and `dns-log=` are confined to the VM's folder as `capture=`
+  (`cfg_path_inside()`, SEC-014), the manager copies a file from
+  elsewhere into the folder.
+- **Answers**: built from the parsed copy of the query (`net_dns_parse()`:
+  one question, labels 1-63, no compression in the question, at most 1472
+  bytes), at most the question + 28 bytes, into the 1472-byte payload of
+  the NAT's frame buffer. Once a card has DNS control (or is isolated), a
+  query the NAT cannot read is answered here (FORMERR, NOTIMP, or
+  NXDOMAIN for a name with other bytes or another class) rather than
+  passed on; only logging changes no answer (everything goes to the
+  resolver as before).
+- **Redirects**: an address the owner names (not 0/8, 127/8, 224/4 and
+  up, not the card's own 10.0.N.0/24), at most 16 per card. They map one
+  IP:PORT to 127.0.0.1:HOSTPORT for that card only, ahead of the
+  `restrict=` checks: an isolated card reaches exactly those ports and
+  nothing else; vslop opens no listener. UDP replies are mapped back only
+  when they come from 127.0.0.1 and the redirected port.
+- **The log**: a guest name may hold any byte; every byte other than a
+  letter, digit, `-`, `_` or `.` is written `\xHH`, so each line is
+  printable ASCII, one line per query, and a name cannot fake a line, a
+  `#` note or a terminal escape - stricter than `term_filter()`, which is
+  what the control port's `dns log` and `stat` and the file all get. The
+  guest controls the pace: 100 lines a second in bursts of 500, then one
+  `# N queries not logged` line; a 256 KB queue per card (a line that
+  does not fit is dropped and counted); the file stops at `dns-log-max`
+  (1-4096 MB, default 64) with one log line. Forwarded queries wait for
+  the resolver's reply in a table of 64 per card (oldest evicted, 5 s
+  then `no-reply`), matched by the guest's port and the ID, so a guest
+  can only confuse its own log lines. The resolver's reply is only read
+  (`net_dns_reply()`: 32 records, 128 name steps, every offset checked;
+  fuzz target `dns`). The file is made as a capture file (above: new
+  0600 / this user only, an existing one reused only when it is a plain
+  file of this user's with one link, a link refused); default name in
+  the capture folder. One writer thread, which writes with no lock held.
+- **Threads**: answers and log lines on the vCPU under the device lock;
+  `dns reload` reads the file with no lock and swaps the table under it
+  (`tests/test_net_dns.sh` runs a reloader against 3000 queries and the
+  log writer under TSan); `dns log`/`stat` copy under the lock.
+- **What the log holds**: every name the guest looked up - its browsing,
+  in effect. Readable by this user only; sharing it is the owner's
+  choice.
+- **Not covered**: DNS over TCP, DNS to any server other than 10.0.N.3
+  (a guest that asks 8.8.8.8 directly is not logged or controlled unless
+  the card is isolated, where it reaches nothing), DNS over HTTPS.
+  Over IPv6 (0.4) the same server is ::3 and answers AAAA from the
+  hosts file and the sinkhole; `redirect=` stays IPv4 only, so a sinkhole
+  meant to lead to a redirect should have an IPv4 address only.
+- Not reviewed by a second party yet.
+
+## IPv6 in the NAT (0.4, 2026-12-20)
+
+`src/net/net_ip6.c` (the link: packet checks, NDP, Router
+Advertisements, echo, ICMPv6 errors), the IPv6 parts of
+`src/net/net_user.c` (TCP and UDP on the same engine, pools and sender
+thread as IPv4), `nu_net_blocks6()` in `src/net/net_nohost.c` (where
+IPv6 may go), `host_*6()` and `host_addr6_check()` in the platform files.
+Option and addresses in docs/USAGE.md "IPv6". On by default;
+`ipv6=off` drops every IPv6 frame as before.
+
+- **Who attacks it**: the guest - every byte of every IPv6 frame, and its
+  pace; the far side of the NAT (an IPv6 peer's TCP and UDP data, as over
+  IPv4). The host's own network answers `host_addr6_check()` (which of
+  its addresses a destination would leave from).
+- **Packet checks** (`nip6_parse()`, fuzz target `net` with IPv6 seeds,
+  `tests/test_net_ip6.c`): version 6, payload length within the frame;
+  at most 4 extension headers, each length checked against what is left
+  (hop-by-hop only first, destination options, routing only with no
+  segments left); fragments, ESP, AH, "no next header" and unknown
+  headers end the packet unanswered - no reassembly, so no reassembly
+  memory. TCP and UDP only from the card's /64 (or from the guest's
+  link-local address to the card's own ::2/::3), never to multicast.
+  NDP needs hop limit 255 (RFC 4861) and is answered only for the NAT's
+  three addresses; an echo only to them. Error messages are not sent for
+  errors, for multicast destinations or for the unspecified source, and
+  carry at most 1232 bytes of the packet (RFC 4443's 1280).
+- **Work per frame**: one reply at most (an RA, NA, echo reply, RST or
+  unreachable); RAs unsolicited once a minute. The NAT's TCP and UDP
+  limits (connections, rate, connects in progress, sockets) count IPv6
+  and IPv4 together.
+- **Where it may go** (`nu_net_blocks6()`, tested per mode): never ::,
+  ::1 and the rest of ::/96, IPv4-mapped (::ffff:0:0/96), link-local,
+  site-local, multicast, 6to4 (2002::/16) and Teredo (2001::/32), which
+  would carry IPv4 past the IPv4 rules; NAT64 (64:ff9b::/96) only where
+  the IPv4 rules allow the address inside. `restrict=internet` also
+  refuses fc00::/7, 64:ff9b:1::/48 and any address on one of this host's
+  IPv6 networks; without `,host` this host's own addresses are refused;
+  `hostonly` and `isolated` reach nothing outside the card's /64 (::2 is
+  this host's ::1 only with `,host`; ::3 is the NAT's DNS). The host's
+  answer is cached 2 s (16 entries); an address the host cannot place is
+  refused. A refusal is a TCP reset or ICMPv6 "administratively
+  prohibited" at once, so a guest falls back to IPv4 without waiting.
+- **Default route**: the RA names the NAT a default router only when the
+  host has an IPv6 route (asked at most every 10 s) and the mode lets the
+  guest out; otherwise a guest has no IPv6 route and uses IPv4.
+- **Sockets**: `AF_INET6` with `IPV6_V6ONLY`; the Linux sandbox's filter
+  allows `socket()` for AF_INET6 besides AF_INET (nothing else changed).
+  No listening socket. No ICMPv6 socket (ping is not carried).
+- **Threads**: as IPv4: frames from the guest on the vCPU under the
+  device lock, host data on the poll and the sender thread
+  (`tests/test_net_thread.sh` unchanged and passing).
+- **Not covered**: a LAN address beyond this host's own /64s (a routed
+  site prefix) is not recognised as LAN by `restrict=internet` - see
+  "Open items"; the guest's own address is predictable (SLAAC from the
+  MAC), as on any NAT.
+- Not reviewed by a second party yet.
+
+## Internal networks (0.4, 2026-12-20)
+
+`src/net/net_inet.c` (the switch, members, hellos), `src/net/net_inet_proto.c`
+(names, member files, the datagram format, the MAC table),
+`src/net/net_seal.c` (the standard AEAD ChaCha20-Poly1305, RFC 8439
+section 2.8, written from the RFC; checked against its ChaCha20, Poly1305
+(with appendix A.3's edge cases) and AEAD vectors, and against Python's
+`cryptography` on 300 random inputs at every test run), `host_inet` in `src/host/host_posix.c` /
+`host_win.c` (the folder, the socket). Options in docs/USAGE.md
+"Internal networks".
+
+- **Who attacks it**: the guest - every frame it sends (length, MAC
+  addresses, pace); the other guests on the same network - every frame
+  they send arrives here; other users and programs on this computer -
+  any datagram to a member's 127.0.0.1 port, a port squatted after a
+  vslop ended, files they could place; the member files themselves (this
+  user's, but parsed as input). Not covered: a program running as this
+  user (it can read the keys, as it can read the VMs' disks), and an
+  administrator.
+- **What a guest can do to another guest on the network**: what it could
+  on a real Ethernet switch - send them anything, ARP-spoof, flood, claim
+  their MAC address so the switch sends it their unicast frames. Guests on
+  one internal network trust each other as machines on one LAN do; to
+  keep two guests apart, put them on different networks. A guest reaches
+  nothing else: there is no NAT, no DHCP, no DNS and no route to the host
+  or the LAN behind the card.
+- **The folder** is the only rendezvous: Linux
+  `$XDG_RUNTIME_DIR/vslop-net/NAME` (else `/tmp/vslop-UID/vslop-net/NAME`),
+  each level made 0700 and then checked with `lstat()` (a folder, this
+  user's, no group or other bits, not a link); Windows
+  `%LOCALAPPDATA%\vslop\net\NAME` with an owner-only ACL on `net` and
+  `NAME`, a reparse point refused. NAME is checked first (1-32 of
+  `[A-Za-z0-9._-]`, no leading or trailing dot, no Windows device name),
+  so it is one path component. A member file is written through
+  `host_save_file()` and made this user's only; it holds the port and a
+  256-bit key from the system's random source (no random numbers: start
+  refused). Other users can neither read the keys nor add a file.
+- **Member files read at start** (`inet_member_parse()`): at most 256
+  bytes, the exact layout `vslop-internal-network 1`, `port N`
+  (1024-65535, no leading zero), `key` + 64 lower-case hex digits;
+  anything else is left alone with a log line. A file whose port can be
+  bound is stale and removed. More than 15 others: start refused (at most
+  16 members). Fuzz target `inet` checks that whatever parses is written
+  back the same.
+- **Datagrams**: anything not from 127.0.0.1 is dropped and counted. The
+  format is a 16-byte header (`VSI1`, type, a 3-byte salt, an 8-byte
+  sequence), the ciphertext and a 128-bit Poly1305 tag: AEAD_CHACHA20_POLY1305
+  with a 256-bit key, the header as AAD and its bytes 4-15 (type, salt,
+  sequence) as the 96-bit nonce; the tag is compared in constant time
+  before anything is decrypted, and a refused datagram leaves no
+  plaintext behind. Frames are sealed under the sender's key with nonce
+  02 000000 || sequence, the sequence counting up from 1; the key is
+  random and new at every start (it is never stored past the run but in
+  the member file, which is removed at exit), so a nonce never repeats
+  under one key, also across restarts, and no counter needs to be kept.
+  The receiver finds the peer by the source port and refuses a sequence
+  not above the last one it took from that peer (a replay, or a datagram
+  from a squatted port). Hellos are sealed under the receiver's key
+  (several senders share it) with nonce 01 || 88 random bits: a billion
+  hellos to one member (16 a second for two years) share a nonce with a
+  chance below 2^-29. The type byte keeps the two nonce spaces apart.
+  Hellos carry the sender's id and key, so the receiver learns a new
+  member without reading files at run time.
+  A local attacker without the keys can therefore neither read a frame,
+  nor inject one, nor make itself a member; what it sees on a squatted
+  port of a gone member is at most hellos it cannot open (frames go only
+  to peers that sent a valid hello within 5 s). Lengths: a frame 14-9018
+  bytes, a hello exactly 48; every other length refused and counted.
+  Replaying a captured hello (capturing loopback traffic needs an
+  administrator) only keeps a peer marked live; it delivers nothing.
+- **Bounds**: 16 members (15 peers per card); a learning MAC table of 64
+  entries per card, unicast source addresses only, entries aged out after
+  5 minutes and dropped when their peer is forgotten (60 s silent);
+  256 datagrams read per poll; a guest that has no room for a frame
+  leaves datagrams in the socket (1 MB), and on the once-a-second hello
+  tick they are read and dropped (counted), so hellos still get through;
+  a full peer socket drops the frame and counts it (vslop never waits on
+  a peer). Each frame from the guest is sealed once, then sent to one
+  peer or every live one.
+- **Threads**: everything on the vCPU/poll path under the device lock;
+  `stat` copies under the lock; `inet_active()` (the platform's timer)
+  reads one int per card. The socket is made before the sandbox applies
+  (seccomp refuses `bind()` later), the folder is added to the sandbox
+  for the exit's file removal.
+- **Not run on Windows yet**: the folder ACL, Winsock's loopback path
+  under the Windows sandbox. `tests/test_net_inet.sh` runs the Windows
+  folder and socket code under Wine, which does not enforce ACLs.
 - Not reviewed by a second party yet.
 
 ## The instance manager (tools/vslop_mgr.py, 2026-12-17)
@@ -2445,6 +2952,9 @@ fixed, with a regression test that fails on the old code; all are fixed for
 | Item | Severity | Owner | Target | State |
 |---|---|---|---|---|
 | AUD-06: Windows release binaries are not Authenticode-signed | Medium | owner (SignPath application) | 0.2.1 or 0.3 | open; until then the release notes and docs/audit.html tell users to check SHA256SUMS and `gh attestation verify` |
+| USB helper process for the VM window's USB menu (ran outside the VM's sandbox) | Low | owner | 0.4 | **resolved 2026-12-20: option B - no helper.** The VM window attaches/detaches already-shared devices only and prints the manual steps; sharing and installing usbipd-win happen in vslop-manager (not sandboxed) or by hand. See "Host USB devices in vslop-manager" |
+
+| IPv6 `restrict=internet`: a LAN that is routed (a site prefix beyond this host's own /64s, not a ULA) is reached as "internet" | Low | feature agent | 0.5 | open; ULAs, this host's /64s and every special range are refused; a list of extra LAN prefixes (`lan6=`) would close it |
 
 Keep this table current: every open item names its owner and target release.
 

@@ -14,8 +14,9 @@
  *             SVC_LOG_MAX - this is written on the user's disk for as long
  *             as the VM runs).
  *   stop      SERVICE_CONTROL_STOP, and PRESHUTDOWN when Windows itself
- *             shuts down: the ACPI power button (dev_pm.h pm_shutdown()),
- *             so the guest shuts down cleanly; if it has not switched
+ *             shuts down: the guest agent, else the ACPI power button
+ *             (ctl/agent.h agent_clean_shutdown()), so the guest shuts
+ *             down cleanly; if it has not switched
  *             itself off within -service-timeout SECONDS (default 120),
  *             vslop switches it off. STOP_PENDING is reported with a
  *             moving checkpoint meanwhile, so the SCM does not give up.
@@ -91,11 +92,11 @@ static DWORD WINAPI svc_handler(DWORD ctl, DWORD type, LPVOID data, LPVOID ctx)
     case SERVICE_CONTROL_PRESHUTDOWN:
     case SERVICE_CONTROL_SHUTDOWN:
         if (!InterlockedExchange(&svc.stopping, 1)) {
-            fprintf(stderr, "vslop: service %s: pressing the power button; switching off in %u s unless the guest does first\n",
+            fprintf(stderr, "vslop: service %s: shutting the guest down (its agent, else the power button); switching off in %u s unless the guest does first\n",
                     ctl == SERVICE_CONTROL_STOP ? "stop" : "shutdown", svc.timeout);
             svc_report(SERVICE_STOP_PENDING, 0, 10000);
             CreateThread(NULL, 0, svc_pending_thread, NULL, 0, NULL);
-            pm_shutdown(svc.timeout);
+            agent_clean_shutdown(svc.timeout, NULL);   /* waits up to AGENT_REPLY_MS for the agent */
         }
         return NO_ERROR;
     default:

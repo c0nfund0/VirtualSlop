@@ -10,30 +10,46 @@
  *   huge              prints 300 KB
  *   garbage           prints text that is not JSON, with control characters
  *   fail              prints a usage message and exits with 1 (an old usbipd)
+ *   bindfail          as normal, but "bind" exits with 1
  * "usbipd bind --busid ID" appends "bind ID" to usbipd-stub.log next to
- * this program and exits 0.
+ * this program and exits 0. Built as winget.exe it stands in for winget:
+ * "winget install ARGS..." appends "winget install ARGS..." to the same
+ * log and exits 0.
  */
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
 
+/* one line into usbipd-stub.log next to the stand-in; CreateFileW, not
+ * fopen: the log keeps the folder's (the user's) access list */
+static void stub_log(const char *line, int n)
+{
+    wchar_t lp[MAX_PATH], *sl;
+    GetModuleFileNameW(NULL, lp, MAX_PATH);
+    if ((sl = wcsrchr(lp, L'\\'))) wcscpy(sl + 1, L"usbipd-stub.log");
+    HANDLE h = CreateFileW(lp, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD put;
+    if (n > 0) WriteFile(h, line, (DWORD)n, &put, NULL);
+    CloseHandle(h);
+}
+
 int wmain(int argc, wchar_t **argv)
 {
     wchar_t mode[32] = L"normal";
     GetEnvironmentVariableW(L"USBIPD_STUB", mode, 32);
+    if (argc >= 2 && !wcscmp(argv[1], L"install")) {   /* as winget */
+        char line[400];
+        int n = snprintf(line, sizeof line, "winget");
+        for (int i = 1; i < argc && n > 0 && n < (int)sizeof line; i++) n += snprintf(line + n, sizeof line - (size_t)n, " %ls", argv[i]);
+        if (n > 0 && n < (int)sizeof line - 2) { memcpy(line + n, "\r\n", 2); stub_log(line, n + 2); }
+        return 0;
+    }
     if (argc >= 4 && !wcscmp(argv[1], L"bind") && !wcscmp(argv[2], L"--busid")) {
-        /* next to the stand-in; CreateFileW, not fopen: the log keeps the folder's (the user's) access list */
-        wchar_t lp[MAX_PATH], *sl;
-        GetModuleFileNameW(NULL, lp, MAX_PATH);
-        if ((sl = wcsrchr(lp, L'\\'))) wcscpy(sl + 1, L"usbipd-stub.log");
-        HANDLE h = CreateFileW(lp, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-        if (h != INVALID_HANDLE_VALUE) {
-            char line[200];
-            int n = snprintf(line, sizeof line, "bind %ls\r\n", argv[3]);
-            DWORD put;
-            if (n > 0 && n < (int)sizeof line) WriteFile(h, line, (DWORD)n, &put, NULL);
-            CloseHandle(h);
-        }
+        char line[200];
+        int n = snprintf(line, sizeof line, "bind %ls\r\n", argv[3]);
+        if (n > 0 && n < (int)sizeof line) stub_log(line, n);
+        if (!wcscmp(mode, L"bindfail")) return 1;
         return 0;
     }
     if (argc < 2 || wcscmp(argv[1], L"state")) { printf("usbipd stand-in: unknown command\n"); return 2; }

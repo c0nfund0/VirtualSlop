@@ -128,6 +128,11 @@ static int cfg_push(CfgArgs *a, char *s)
 }
 static char *cfg_strdup(const char *s, size_t n)
 {
+    /* every caller passes a piece of one lexed line, and cfg_lex_lim()
+     * refuses lines longer than CFG_MAX_LINE; anything longer cannot come
+     * from a config file - fail closed instead of allocating it
+     * (AGENTS.md rule 8; CodeQL cpp/uncontrolled-allocation-size) */
+    if (n > CFG_MAX_LINE) return NULL;
     char *d = (char *)malloc(n + 1);
     if (d) { memcpy(d, s, n); d[n] = 0; }
     return d;
@@ -142,12 +147,32 @@ int cfg_is_abs(const char *p)
     }
     return 0;
 }
+/* A file vslop writes, named in the VM file: it stays inside the VM's
+ * folder (AGENTS.md security rules 1 and 4: a path found in a file).
+ * dsnap_path_inside()'s rule for a file not there yet, kept here as text
+ * so the config reader links alone: relative, no drive or stream (':'),
+ * no ".." part, both separators on every platform. 1 = inside. */
+int cfg_path_inside(const char *path, size_t n)
+{
+    if (!n || path[0] == '/' || path[0] == '\\' || memchr(path, ':', n)) return 0;
+    for (size_t i = 0; i < n; ) {
+        size_t k = i;
+        while (k < n && path[k] != '/' && path[k] != '\\') k++;
+        if (k - i == 2 && path[i] == '.' && path[i + 1] == '.') return 0;
+        i = k + 1;
+    }
+    return 1;
+}
 /* path (n bytes) made relative to the config's folder unless absolute. A
  * result that would start with '-' gets "./" in front: main() would read it
  * as the next option otherwise (-guest-tools takes its FILE only when the
  * next word is not an option). */
 static char *cfg_resolve(const CfgArgs *a, const char *path, size_t n)
 {
+    /* as in cfg_strdup(): n is a piece of one line (at most CFG_MAX_LINE,
+     * checked by cfg_lex_lim()); refuse anything longer - the copy into
+     * tmp[] below and the allocation both assume it */
+    if (n > CFG_MAX_LINE) return NULL;
     char tmp[CFG_MAX_LINE + 1];
     memcpy(tmp, path, n); tmp[n] = 0;
     if (!a->dirlen && tmp[0] == '-') {
@@ -161,6 +186,18 @@ static char *cfg_resolve(const CfgArgs *a, const char *path, size_t n)
     memcpy(d, a->dir, a->dirlen);
     memcpy(d + a->dirlen, tmp, n + 1);
     return d;
+}
+
+/* A net line's part that names a file (capture=, dns-hosts=, dns-log=):
+ * the length of its "KEY=", 0 = none (or no FILE after it). */
+static size_t cfg_net_file_key(const char *q, size_t pl)
+{
+    static const char *const keys[] = { "capture=", "dns-hosts=", "dns-log=" };
+    for (unsigned i = 0; i < sizeof keys / sizeof keys[0]; i++) {
+        size_t kl = strlen(keys[i]);
+        if (pl > kl && !strncmp(q, keys[i], kl)) return kl;
+    }
+    return 0;
 }
 
 static int cfg_item(void *ctx, int line, const char *key, const char *val, char *err, size_t errn)
@@ -191,7 +228,36 @@ static int cfg_item(void *ctx, int line, const char *key, const char *val, char 
         if (!val || !*val) { snprintf(err, errn, "line %d: 'net' needs a value", line); return 0; }
         const char *opt = !strcmp(val, "none") ? "-net" : a->nnet++ ? "-nic" : "-net";
         if (!strcmp(val, "none") && a->nnet) { snprintf(err, errn, "line %d: net = none after a network card", line); return 0; }
-        if (!cfg_push(a, cfg_strdup(opt, strlen(opt))) || !cfg_push(a, cfg_strdup(val, strlen(val)))) goto oom;
+        /* every capture=FILE, dns-hosts=FILE and dns-log=FILE: inside the VM's
+         * folder (as audio = wav:, SEC-014), made absolute */
+        size_t cap = strlen(val) + 1 + a->dirlen + 2, o = 0;   /* each part grows by the folder (or "./") at most */
+        for (const char *q = val; *q; q++) if (*q == ',') cap += a->dirlen + 2;
+        char *out = (char *)malloc(cap);
+        if (!out) goto oom;
+        for (const char *q = val; ; ) {
+            size_t pl = strcspn(q, ","), kl = cfg_net_file_key(q, pl);
+            if (kl) {
+                if (!cfg_path_inside(q + kl, pl - kl)) {
+                    free(out);
+                    snprintf(err, errn, "line %d: net = ...,%.*sFILE: FILE must be inside the VM's folder (a name relative to it, no '..')", line, (int)kl, q);
+                    return 0;
+                }
+                char *f = cfg_resolve(a, q + kl, pl - kl);
+                if (!f) { free(out); goto oom; }
+                size_t fl = strlen(f);
+                if (o + kl + fl + 1 > cap) { free(f); free(out); goto oom; }   /* cannot happen: cap counts it */
+                memcpy(out + o, q, kl); memcpy(out + o + kl, f, fl); o += kl + fl;
+                free(f);
+            } else {
+                memcpy(out + o, q, pl); o += pl;
+            }
+            q += pl;
+            if (!*q) break;
+            out[o++] = *q++;   /* the comma */
+        }
+        out[o] = 0;
+        if (!cfg_push(a, cfg_strdup(opt, strlen(opt)))) { free(out); goto oom; }
+        if (!cfg_push(a, out)) goto oom;
         return 1;
     }
     if (o->kind == CFG_DRIVE) {   /* [opts,]file=PATH[,opts] or PATH[,opts]: out as opts,file=RESOLVED */
@@ -253,6 +319,10 @@ static int cfg_item(void *ctx, int line, const char *key, const char *val, char 
         if (!val) return 1;
         char *out = NULL;
         if (!strncmp(val, "wav:", 4) && val[4]) {
+            if (!cfg_path_inside(val + 4, strlen(val + 4))) {
+                snprintf(err, errn, "line %d: audio = wav:FILE: FILE must be inside the VM's folder (a name relative to it, no '..')", line);
+                return 0;
+            }
             char *f = cfg_resolve(a, val + 4, strlen(val + 4));
             if (!f) goto oom;
             size_t n2 = strlen(f) + 5;
@@ -263,6 +333,7 @@ static int cfg_item(void *ctx, int line, const char *key, const char *val, char 
         if (!cfg_push(a, out)) goto oom;
         return 1;
     }
+    if (!strcmp(key, "hyperv") && (!val || !*val)) val = "on";   /* "hyperv" alone, as "-hyperv" alone */
     int onoff_off = 0;   /* CFG_ONOFF = off: "-key off" */
     if (o->kind == CFG_FLAG || o->kind == CFG_ONOFF) {
         if (val) {

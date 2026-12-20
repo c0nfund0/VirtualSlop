@@ -23,7 +23,7 @@
  *    no PROT_EXEC in mmap/mprotect (no new code), ioctl only KVM's
  *    (type 0xAE) and a few terminal/socket ones, clone only for threads
  *    (clone3 answers ENOSYS so glibc falls back to clone), socket only
- *    AF_INET, tgkill only to this process, rt_sigaction never for SIGSYS
+ *    AF_INET and AF_INET6, tgkill only to this process, rt_sigaction never for SIGSYS
  *    (the handler below cannot be replaced). Anything else raises SIGSYS:
  *    the handler names the call and ends vslop (exit 159). Only in a build
  *    made with -DSANDBOX_DEBUG (make SANDBOX_DEBUG=1, for developers):
@@ -185,7 +185,7 @@ __asm__(".text\n"
 
 static const struct { int nr; const char *name; } sbx_names[] = {
     { SYS_execve, "execve" }, { SYS_execveat, "execveat" }, { SYS_fork, "fork" }, { SYS_vfork, "vfork" },
-    { SYS_clone, "clone (not a thread)" }, { SYS_ptrace, "ptrace" }, { SYS_socket, "socket (not AF_INET)" },
+    { SYS_clone, "clone (not a thread)" }, { SYS_ptrace, "ptrace" }, { SYS_socket, "socket (not AF_INET/AF_INET6)" },
     { SYS_mmap, "mmap (executable)" }, { SYS_mprotect, "mprotect (executable)" }, { SYS_ioctl, "ioctl (not KVM)" },
     { SYS_open, "open" }, { SYS_kill, "kill" }, { SYS_tgkill, "tgkill (another process)" }, { SYS_prctl, "prctl" },
     { SYS_socketpair, "socketpair" }, { SYS_memfd_create, "memfd_create" }, { SYS_mknodat, "mknodat" },
@@ -250,6 +250,16 @@ static void allow_if_arg(int nr, int n, uint32_t v)
     emit(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)nr, 0, 4);
     LD(ARG_LO(n));
     emit(BPF_JMP | BPF_JEQ | BPF_K, v, 0, 1);
+    RET(ALLOW);
+    RET(TRAP);
+}
+/* nr allowed when argument n is a or b */
+static void allow_if_arg2(int nr, int n, uint32_t a, uint32_t b)
+{
+    emit(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)nr, 0, 5);
+    LD(ARG_LO(n));
+    emit(BPF_JMP | BPF_JEQ | BPF_K, a, 1, 0);
+    emit(BPF_JMP | BPF_JEQ | BPF_K, b, 0, 1);
     RET(ALLOW);
     RET(TRAP);
 }
@@ -323,7 +333,7 @@ static int sbx_build(void)
     LD(NR_OFF);   /* not needed after a block that always returns, but cheap to keep the pattern obvious */
     emit(BPF_JMP | BPF_JEQ | BPF_K, SYS_clone3, 0, 1);
     RET(SECCOMP_RET_ERRNO | ENOSYS);
-    allow_if_arg(SYS_socket, 0, AF_INET);
+    allow_if_arg2(SYS_socket, 0, AF_INET, AF_INET6);   /* AF_INET6: the NAT's IPv6 (net_ip6.h) */
     allow_if_arg(SYS_tgkill, 0, (uint32_t)sbx_pid);
     allow_if_arg(SYS_prlimit64, 0, 0);
     /* a thread made just before the rules applied enters them itself
