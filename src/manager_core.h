@@ -180,6 +180,50 @@ static int mgr_net_set(char *net, size_t n, const char *opt, int on)
     return mgr_copy(net, n, out);
 }
 
+/* A card on an internal network ("internal=NAME[,model=...][,capture=...]",
+ * src/net/net_inet.h). mgr_inet_name_ok(): NAME as vslop takes it
+ * (inet_name_ok() in src/net/net_inet_proto.c; test_manager.c checks the
+ * two agree). mgr_net_internal(): 1 = such a card, name = NAME (cut to n). */
+static int mgr_inet_name_ok(const char *s)
+{
+    size_t n = strlen(s), base = strcspn(s, ".");
+    if (!n || n > 32 || s[0] == '.' || s[n - 1] == '.') return 0;
+    for (size_t i = 0; i < n; i++)
+        if (!((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= '0' && s[i] <= '9') || s[i] == '-' || s[i] == '_' || s[i] == '.'))
+            return 0;
+    static const char *const dev[] = { "con", "prn", "aux", "nul", "com", "lpt" };   /* Windows' device names, also "nul.x" */
+    for (unsigned d = 0; d < 6; d++) {
+        if (base < 3 || (s[0] | 0x20) != dev[d][0] || (s[1] | 0x20) != dev[d][1] || (s[2] | 0x20) != dev[d][2]) continue;
+        if ((base == 3 && d < 4) || (base == 4 && d >= 4 && s[3] >= '0' && s[3] <= '9')) return 0;
+    }
+    return 1;
+}
+static int mgr_net_internal(const char *net, char *name, size_t n)
+{
+    if (strncmp(net, "internal=", 9)) return 0;
+    size_t l = strcspn(net + 9, ",");
+    if (n) { if (l >= n) l = n - 1; memcpy(name, net + 9, l); name[l] = 0; }
+    return 1;
+}
+/* The card moved to internal network NAME (name NULL: back to the NAT,
+ * "user"): model= and capture= / capture-max= kept, the NAT's own parts
+ * dropped (vslop refuses them on an internal card; a card going back to
+ * the NAT starts with its defaults). 0 = an invalid name or no room. */
+static int mgr_net_to_internal(char *net, size_t n, const char *name)
+{
+    char out[MGR_NET];
+    if (name && !mgr_inet_name_ok(name)) return 0;
+    int o = snprintf(out, sizeof out, "%s%s", name ? "internal=" : "user", name ? name : "");
+    for (const char *p = strchr(net, ','); p; p = strchr(p + 1, ',')) {
+        size_t l = strcspn(p + 1, ",");
+        if (strncmp(p + 1, "model=", 6) && strncmp(p + 1, "capture=", 8) && strncmp(p + 1, "capture-max=", 12)) continue;
+        if ((size_t)o + 1 + l >= sizeof out) return 0;
+        out[o++] = ','; memcpy(out + o, p + 1, l); o += (int)l;
+    }
+    out[o] = 0;
+    return mgr_copy(net, n, out);
+}
+
 /* The value of a card's ,PREFIXVALUE part (prefix "dns-hosts="): 1 = there
  * (out = VALUE, cut to outn). */
 static int mgr_net_get(const char *net, const char *prefix, char *out, size_t outn)

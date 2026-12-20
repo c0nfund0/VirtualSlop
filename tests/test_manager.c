@@ -9,6 +9,7 @@
  */
 #include "manager_usb.h"   /* and manager_core.h */
 #include "manager_capt.h"
+#include "net/net_inet_proto.h"   /* inet_name_ok(): the manager's copy of its rules checked against it */
 
 static int fails, checks;
 #define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -782,6 +783,28 @@ static void net_tests(void)
     CHECK(mgr_net_set_mode(m, sizeof m, 3) && mgr_net_mode(m) == 3 && !mgr_net_has(m, "restrict=hostonly") && !strcmp(mgr_net_mode_text(m), "isolated"), "isolated: %s", m);
     CHECK(mgr_net_set_mode(m, sizeof m, 0) && mgr_net_mode(m) == 0 && !strcmp(m, "user,capture=C:\\x y\\a.pcap,capture-max=5"), "back to 0: %s", m);
     CHECK(!mgr_net_has_prefix("user,host", "capture="), "no capture");
+    /* internal networks (0.4): the name's rules as vslop's, the card moved there and back */
+    {
+        static const char *const names[] = { "lab", "a", "Lab-2_x.y", "12345678901234567890123456789012", "123456789012345678901234567890123",
+                                             "", ".lab", "lab.", "a b", "a,b", "a/b", "a\\b", "con", "CON", "nul.txt", "com1", "COM9.x", "lpt0",
+                                             "com", "comx", "console", "lpt", "aux1", "prn.", "\xc3\xa4", "a=b", "con.d.e", "cOm7" };
+        for (unsigned i = 0; i < sizeof names / sizeof names[0]; i++)
+            CHECK(mgr_inet_name_ok(names[i]) == inet_name_ok(names[i], strlen(names[i])), "name rules agree with vslop's: \"%s\"", names[i]);
+        char x[MGR_NET] = "user,host,restrict=isolated,model=e1000e,capture=C:\\c\\a.pcap,capture-max=9,dns-log", nm[40];
+        CHECK(!mgr_net_internal(x, nm, sizeof nm), "a NAT card is not internal");
+        CHECK(mgr_net_to_internal(x, sizeof x, "lab") && !strcmp(x, "internal=lab,model=e1000e,capture=C:\\c\\a.pcap,capture-max=9"), "to internal: %s", x);
+        CHECK(mgr_net_internal(x, nm, sizeof nm) && !strcmp(nm, "lab") && mgr_net_has(x, "model=e1000e"), "internal: %s", nm);
+        CHECK(!mgr_net_to_internal(x, sizeof x, "con") && !mgr_net_to_internal(x, sizeof x, "a,b") && !strcmp(x, "internal=lab,model=e1000e,capture=C:\\c\\a.pcap,capture-max=9"),
+              "an invalid name refused, the card kept: %s", x);
+        CHECK(mgr_net_to_internal(x, sizeof x, "other") && !strcmp(x, "internal=other,model=e1000e,capture=C:\\c\\a.pcap,capture-max=9"), "renamed: %s", x);
+        CHECK(mgr_net_set(x, sizeof x, "model=e1000e", 0) && !strcmp(x, "internal=other,capture=C:\\c\\a.pcap,capture-max=9"), "the model set on an internal card: %s", x);
+        CHECK(mgr_net_to_internal(x, sizeof x, NULL) && !strcmp(x, "user,capture=C:\\c\\a.pcap,capture-max=9") && mgr_net_mode(x) == 0, "back to the NAT: %s", x);
+        CHECK(mgr_net_internal("internal=x", nm, 1) && !nm[0], "the name cut to its room");
+        static MgrVm iv;
+        char ie[200], icfg[] = "format = 2\nname = I\nnet = internal=lab,model=e1000e\nnet = internal=other\n";
+        CHECK(mgr_vm_parse(icfg, strlen(icfg), &iv, ie, sizeof ie) && !strcmp(iv.net, "internal=lab,model=e1000e") && iv.nnic == 1 && !strcmp(iv.nic[0], "internal=other"),
+              "vm.cfg with internal cards read: %s", ie);
+    }
     /* the card's DNS part (Network card dialog) */
     {
         char d[MGR_NET] = "user,restrict=isolated,capture=a.pcap", g[64], e[200];

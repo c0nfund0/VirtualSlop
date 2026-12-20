@@ -3547,6 +3547,42 @@ static int selftest(const wchar_t *libarg)
                     ST(!strcmp(n3.net, "user,capture=C:\\cap\\a.pcap,restrict=isolated"), "isolated result: %s", n3.net);
                     DestroyWindow(nd3);
                 }
+                /* an internal network (0.4): its name only, DNS greyed; a bad name refused; back to the NAT */
+                nd3 = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_NIC), sd, ui_nic_proc, (LPARAM)&n3);
+                if (nd3) {
+                    ST(!IsWindowEnabled(GetDlgItem(nd3, IDC_NIC_INAME)), "a NAT card: the internal network's name greyed");
+                    SendDlgItemMessageW(nd3, IDC_NIC_NETMODE, CB_SETCURSEL, 4, 0);
+                    SendMessageW(nd3, WM_COMMAND, MAKEWPARAM(IDC_NIC_NETMODE, CBN_SELCHANGE), (LPARAM)GetDlgItem(nd3, IDC_NIC_NETMODE));
+                    ST(IsWindowEnabled(GetDlgItem(nd3, IDC_NIC_INAME)) && !IsWindowEnabled(GetDlgItem(nd3, IDC_NIC_DNSHOSTS)) && !IsWindowEnabled(GetDlgItem(nd3, IDC_NIC_HOST)),
+                       "internal network: its name open, DNS and host greyed");
+                    set_text8(nd3, IDC_NIC_INAME, "nul");
+                    g_st_last_ask[0] = 0;
+                    SendMessageW(nd3, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+                    ST(strstr(g_st_last_ask, "internal network's name") && !strcmp(n3.net, "user,capture=C:\\cap\\a.pcap,restrict=isolated"), "a device name refused: %s", n3.net);
+                    set_text8(nd3, IDC_NIC_INAME, "test-lab");
+                    join_w(p, lib, L"dialog-nic-internal.bmp"); ST(save_bmp(nd3, p), "network card dialog picture (internal network)");
+                    SendMessageW(nd3, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+                    ST(!strcmp(n3.net, "internal=test-lab,capture=C:\\cap\\a.pcap"), "internal network result: %s", n3.net);
+                    DestroyWindow(nd3);
+                }
+                nd3 = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_NIC), sd, ui_nic_proc, (LPARAM)&n3);
+                if (nd3) {
+                    char nm[40];
+                    get_text8(nd3, IDC_NIC_INAME, nm, sizeof nm);
+                    ST(SendDlgItemMessageW(nd3, IDC_NIC_NETMODE, CB_GETCURSEL, 0, 0) == 4 && !strcmp(nm, "test-lab"), "the dialog shows the internal network: %s", nm);
+                    SendDlgItemMessageW(nd3, IDC_NIC_MODEL, CB_SETCURSEL, 1, 0);
+                    SendMessageW(nd3, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+                    ST(!strcmp(n3.net, "internal=test-lab,capture=C:\\cap\\a.pcap,model=e1000e"), "internal network, e1000e: %s", n3.net);
+                    DestroyWindow(nd3);
+                }
+                nd3 = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_NIC), sd, ui_nic_proc, (LPARAM)&n3);
+                if (nd3) {
+                    SendDlgItemMessageW(nd3, IDC_NIC_NETMODE, CB_SETCURSEL, 0, 0);
+                    SendMessageW(nd3, WM_COMMAND, MAKEWPARAM(IDC_NIC_NETMODE, CBN_SELCHANGE), (LPARAM)GetDlgItem(nd3, IDC_NIC_NETMODE));
+                    SendMessageW(nd3, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+                    ST(!strcmp(n3.net, "user,capture=C:\\cap\\a.pcap,model=e1000e"), "back to the NAT: %s", n3.net);
+                    DestroyWindow(nd3);
+                }
                 snprintf(g_nic[g_nnic++], MGR_NET, "%s", ne.net);
                 ui_nics_show(sd);
             }

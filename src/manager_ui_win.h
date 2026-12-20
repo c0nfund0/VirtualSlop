@@ -633,7 +633,11 @@ static void ui_details_paint(HDC dc, RECT rc)
             char lab[32];
             snprintf(lab, sizeof lab, "Card %d", k + 1);
             int md = mgr_net_mode(n);
-            snprintf(line, sizeof line, "%s, NAT%s%s%s%s", strstr(n, "model=e1000e") ? "Intel e1000e" : "virtio-net",
+            char iname[40];
+            if (mgr_net_internal(n, iname, sizeof iname))
+                snprintf(line, sizeof line, "%s, internal network %s%s", strstr(n, "model=e1000e") ? "Intel e1000e" : "virtio-net", iname,
+                         mgr_net_has_prefix(n, "capture=") ? ", captured" : "");
+            else snprintf(line, sizeof line, "%s, NAT%s%s%s%s", strstr(n, "model=e1000e") ? "Intel e1000e" : "virtio-net",
                      md == 3 ? ", isolated" : md == 2 ? ", this PC only" : mgr_net_has(n, "host") ? ", reaches this PC" : "",
                      md == 1 ? ", internet only" : "", mgr_net_has_prefix(n, "capture=") ? ", captured" : "",
                      mgr_net_has_prefix(n, "dns-hosts=") || mgr_net_has_prefix(n, "dns=") ? ", DNS rules" : mgr_net_has_prefix(n, "dns-log") ? ", DNS logged" : "");
@@ -975,9 +979,13 @@ static void ui_nics_show(HWND d)
         char card[16], addr[24];
         snprintf(card, sizeof card, "%d", i + 1);
         snprintf(addr, sizeof addr, "10.0.%d.15", 2 + i);
+        char iname[40], itext[64];
+        int internal = mgr_net_internal(g_nic[i], iname, sizeof iname);
+        if (internal) { snprintf(addr, sizeof addr, "static"); snprintf(itext, sizeof itext, "internal network %s", iname); }
         const char *cells[5] = { card, strstr(g_nic[i], "model=e1000e") ? "Intel e1000e" : "virtio-net", addr,
+                                 internal ? "cannot reach it" :
                                  mgr_net_mode(g_nic[i]) == 2 || (mgr_net_mode(g_nic[i]) != 3 && mgr_net_has(g_nic[i], "host")) ? "can reach it" : "cannot reach it",
-                                 mgr_net_mode_text(g_nic[i]) };
+                                 internal ? itext : mgr_net_mode_text(g_nic[i]) };
         ui_lv_row(lv, i, cells, 5);
     }
     if (keep >= g_nnic) keep = g_nnic - 1;
@@ -989,12 +997,17 @@ static void ui_nics_show(HWND d)
 }
 /* dir: the VM's folder, where a hosts file from elsewhere is copied (NULL: none) */
 typedef struct { char net[MGR_NET]; int index; const wchar_t *dir; } UiNicEdit;
-/* host only reaches this computer by definition, isolated never: the tick box follows */
+/* host only reaches this computer by definition, isolated never: the tick
+ * box follows. Mode 4, an internal network (no NAT, no DNS): its name only. */
+#define UI_NIC_INTERNAL 4
 static void ui_nic_mode_changed(HWND d)
 {
     int mode = (int)SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_GETCURSEL, 0, 0);
     if (mode >= 2) CheckDlgButton(d, IDC_NIC_HOST, mode == 2 ? BST_CHECKED : BST_UNCHECKED);
     EnableWindow(GetDlgItem(d, IDC_NIC_HOST), mode < 2);
+    static const int dns[] = { IDC_NIC_DNSLOG, IDC_NIC_DNSHOSTS, IDC_NIC_DNSBROWSE, IDC_NIC_SINK };
+    for (unsigned i = 0; i < sizeof dns / sizeof dns[0]; i++) EnableWindow(GetDlgItem(d, dns[i]), mode != UI_NIC_INTERNAL);
+    EnableWindow(GetDlgItem(d, IDC_NIC_INAME), mode == UI_NIC_INTERNAL);
 }
 /* The hosts file the dialog names, as vm.cfg may name it: a file in the
  * VM's folder by its name. A path to one in the folder becomes its name;
@@ -1044,7 +1057,12 @@ static INT_PTR CALLBACK ui_nic_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_ADDSTRING, 0, (LPARAM)L"Internet only, not the local network");
         SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_ADDSTRING, 0, (LPARAM)L"This computer only (no internet, no local network)");
         SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_ADDSTRING, 0, (LPARAM)L"Isolated: no network at all (DHCP only)");
-        SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_SETCURSEL, (WPARAM)mgr_net_mode(e->net), 0);
+        SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_ADDSTRING, 0, (LPARAM)L"Internal network: only the VMs on the same one");
+        char iname[40];
+        int internal = mgr_net_internal(e->net, iname, sizeof iname);
+        set_text8(d, IDC_NIC_INAME, internal ? iname : "lab");
+        SendDlgItemMessageW(d, IDC_NIC_INAME, EM_LIMITTEXT, 32, 0);
+        SendDlgItemMessageW(d, IDC_NIC_NETMODE, CB_SETCURSEL, (WPARAM)(internal ? UI_NIC_INTERNAL : mgr_net_mode(e->net)), 0);
         ui_nic_mode_changed(d);
         /* DNS */
         char v[MGR_PATH];
@@ -1068,6 +1086,21 @@ static INT_PTR CALLBACK ui_nic_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                     ask(d, MB_OK | MB_ICONWARNING, "Card %d is an e1000e already: a VM can have one e1000e (any number of virtio-net cards).", i + 1);
                     return TRUE;
                 }
+            if (mode == UI_NIC_INTERNAL) {   /* model= and capture= only */
+                char iname[64];
+                get_text8(d, IDC_NIC_INAME, iname, sizeof iname);
+                if (!mgr_net_to_internal(n, sizeof n, iname)) {
+                    ask(d, MB_OK | MB_ICONWARNING, "The internal network's name: 1 to 32 letters, digits, - _ or . (not first or last), not a Windows device name such as CON.");
+                    SetFocus(GetDlgItem(d, IDC_NIC_INAME));
+                    return TRUE;
+                }
+                mgr_net_set(n, sizeof n, "model=e1000e", e1k);
+                if (e1k) mgr_net_set(n, sizeof n, "model=virtio", 0);
+                snprintf(e->net, sizeof e->net, "%s", n);
+                EndDialog(d, IDOK);
+                return TRUE;
+            }
+            if (mgr_net_internal(n, NULL, 0)) mgr_net_to_internal(n, sizeof n, NULL);   /* back to the NAT */
             mgr_net_set(n, sizeof n, "host", mode < 2 && IsDlgButtonChecked(d, IDC_NIC_HOST) == BST_CHECKED);
             mgr_net_set_mode(n, sizeof n, mode < 0 ? 0 : mode);
             mgr_net_set(n, sizeof n, "model=e1000e", e1k);
