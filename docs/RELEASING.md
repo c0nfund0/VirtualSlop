@@ -1,9 +1,9 @@
 # Releasing VirtualSlop
 
 How versions are made and published. The workflows build and upload
-everything; only the owner creates a tag (or starts the workflow that
-creates it) and presses **Publish release**. Agents prepare the release
-commit and stop there (AGENTS.md rules 4 and 10).
+everything. Since 2026-12-19 the owner lets the agent start the Release
+workflow, which makes the tag and a **draft**; only the owner presses
+**Publish release**, after the Windows checks (AGENTS.md rules 4 and 10).
 
 ## Channels
 
@@ -18,8 +18,9 @@ Development builds are never run on WHP before they are published. GitHub's
 
 ## How to make a release (owner, on the GitHub website, no git needed)
 
-1. **The release commit is on `bootstrap`** (an agent prepares it, below)
-   and its CI is green: on the repository page, the commit's check mark,
+1. **The commit to release is `bootstrap`'s head** (no release commit is
+   needed: version.h already holds the milestone, below) and its CI is
+   green: on the repository page, the commit's check mark,
    or Actions > "Linux tests" and "Windows build" for it. A push to
    `bootstrap` runs only a smoke test; the whole suite runs nightly and
    again in the release run (step 4). To see it before tagging: Actions >
@@ -68,20 +69,41 @@ refuses (the tag is on another commit). If the commit has to change,
 delete the tag first (Code > Tags > the tag > Delete; a published release
 of it, too).
 
-## What the agent prepares
+## The path to a stable release (owner, 2026-12-20)
 
-A separate last commit on its branch, merged into `bootstrap` by the
-agent doing the merge (after the full `make test`):
+Each milestone (0.4, 0.5, ...) reaches users in two steps, so it is used
+for a few days before every user is offered it:
 
-- `src/version.h`: `VSLOP_VERSION_NUM` the new number. A release
-  candidate has the number it leads to: `v0.2.0-rc1` is built from a
-  commit with `0.2.0`.
-- `CHANGELOG.md`: the lines under "Unreleased" moved to a new
-  `## [X.Y.Z] - YYYY-MM-DD` heading, "Unreleased" left empty, the compare
-  links at the bottom updated. (Release candidates need no heading: their
-  notes are the "Unreleased" section.) The date is the day it is
-  expected to be published; change it in the draft if it slips.
-- AGENTS.md and `docs/status.js` if the state they describe changed.
+1. **Release candidate:** `vX.Y.0-rc1` (Release > Run workflow with that
+   tag), a pre-release offered only on the "Release candidates" and
+   "Development builds" channels. The owner runs the bench list and uses
+   it on real VMs. A bug found goes into a fix and `-rc2`, and so on.
+2. **Stable:** `vX.Y.0` on the commit of the last candidate (or a later
+   one with fixes only), when the last candidate has been in use for a few
+   days (3-5) with no new bug. Then the owner publishes it.
+
+Fixes to a published stable version come out as patch releases
+(`vX.Y.1`) whenever needed, without new features.
+
+## Version numbers and the CHANGELOG: no bump at release time
+
+- `src/version.h` holds the milestone being worked on from its **first**
+  commit: when 0.4 work starts, `VSLOP_VERSION_NUM` becomes `0.4.0`.
+  Every candidate (`v0.4.0-rc1`, `-rc2`) and the stable tag `v0.4.0` are
+  made from that number; the release check accepts a tag `vX.Y.Z` or
+  `vX.Y.Z-rcN` whose X.Y.Z is version.h's. A patch release's first fix
+  sets `0.4.1`.
+- What a build reports is the git description (`v0.3.0-12-gabc1234`):
+  a development build of 0.4 is older than `v0.4.0-rc1` for the update
+  check, as it should be.
+- `CHANGELOG.md`: new work goes under "Unreleased", and the release notes
+  of a candidate and of the stable release are that section (the release
+  tool takes `## [X.Y.Z]` if present, else "Unreleased"). The first commit
+  of the **next** milestone moves those lines to `## [X.Y.Z] - DATE` (the
+  stable release's publication date) and updates the compare links at the
+  bottom, in the same commit that sets the next version in version.h.
+- So the release itself needs no commit: tag, test, build, publish.
+  AGENTS.md and `docs/status.js` describe the state as each change lands.
 
 ## The gate (before a stable release)
 
