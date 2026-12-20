@@ -24,6 +24,12 @@
 
 #define NQ 64u
 static const uint64_t DESC = 0x100000, AVAIL = 0x108000, USED = 0x10C000;
+/* Request buffers stay at or above this: the descriptor, available and used
+ * rings (and with a queue size up to 128, all of their entries) sit below
+ * 0x110000, so a doorbell's DMA into a buffer can never rewrite them. That
+ * is what makes the descriptor table stable across a doorbell, which
+ * check_used() relies on when it walks the chain at a used head. */
+static const uint64_t BUF_LO = 0x200000;
 static uint64_t bar;
 static uint16_t aidx, useen;
 static uint64_t mr(uint32_t off, int sz) { return mmio_read(bar + off, sz); }
@@ -53,11 +59,12 @@ static void setup(uint16_t qs)
     mw(0x14, 1, 0x0F);
     aidx = useen = 0;
 }
-/* the writable bytes of the chain at head, as the device read it: the
- * descriptor table does not change between the doorbell and this check.
- * (The avail index can be forged - op 9 - so the chain at head is not
- * necessarily the one last posted with that head; the device's own bound is
- * the chain it popped, which virtq_pop() copied once: w <= its wr_len.) */
+/* the writable bytes of the chain at head, as the device read it. Buffers
+ * stay at BUF_LO and above, so the descriptor table does not change between
+ * the doorbell and this check. (The avail index can be forged - op 9 - so
+ * the chain at head is not necessarily the one last posted with that head;
+ * the device's own bound is the chain it popped, which virtq_pop() copied
+ * once: w <= its wr_len.) */
 static uint32_t chain_wr(uint16_t head)
 {
     uint32_t total = 0;
@@ -131,7 +138,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             int n = 1 + g8() % 6;
             uint64_t a[6]; uint32_t l[6]; uint16_t fl[6];
             for (int i = 0; i < n; i++) {
-                a[i] = g64() % (ram_size + 0x1000);
+                a[i] = BUF_LO + g64() % (ram_size + 0x1000 - BUF_LO);   /* off the rings, see BUF_LO */
                 l[i] = g32() % 0x20000;
                 fl[i] = g16() & 7;
             }

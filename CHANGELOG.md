@@ -205,11 +205,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
   buffer and copied over after the length check.
 - tests/fuzz/fuzz_virtio_rng.c: the harness no longer assumed the used
   ring's head was a chain it posted with the current avail index; op 9
-  can forge the avail index and the descriptor table can change between
-  the doorbell and the check, so a crashing input aborted on a
-  memory-safe device. It now walks the descriptor chain at the used head
-  and checks right after each doorbell. The crashing input is kept as
-  tests/fuzz/repro/virtio_rng-forged-avail.
+  can forge the avail index, so a crashing input aborted on a memory-safe
+  device. It now walks the descriptor chain at the used head and checks
+  right after each doorbell - and request buffers are kept above the
+  descriptor/avail/used rings (BUF_LO), so a doorbell's DMA cannot rewrite
+  them and the table is stable across the doorbell; without that, a buffer
+  over the rings made the check misread the chain (PR #26's fuzz run found
+  exactly that). The crashing inputs are kept as
+  tests/fuzz/repro/virtio_rng-forged-avail and
+  tests/fuzz/repro/virtio_rng-buffer-over-rings.
 
 ## [0.3.0] - 2026-12-20
 
