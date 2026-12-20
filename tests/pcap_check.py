@@ -6,10 +6,11 @@ link type 1 = Ethernet), then records whose lengths add up to the file's
 size exactly, time stamps that never go back, captured length <= original
 length <= 262144.
 
-    python3 tests/pcap_check.py FILE [--min-frames N] [--dhcp] [--max-bytes B]
+    python3 tests/pcap_check.py FILE [--min-frames N] [--dhcp] [--max-bytes B] [--peers]
 
 Frames must go both ways (from the guest, and from the NAT, whose MAC is
-52:55:0a:00:02:02). --dhcp: the guest's DHCP request (UDP to port 67) and
+52:55:0a:00:02:02; with --peers, an internal network's card: from at
+least two source MACs, the guest's and another guest's). --dhcp: the guest's DHCP request (UDP to port 67) and
 the NAT's answer (UDP to port 68) must be there. Prints a one-line
 summary; exit 1 with the reason on failure.
 Standard library only.
@@ -25,12 +26,13 @@ def main():
     if not args:
         sys.exit(__doc__)
     path, opts = args[0], args[1:]
-    min_frames, dhcp, max_bytes = 1, False, None
+    min_frames, dhcp, max_bytes, peers = 1, False, None, False
     while opts:
         o = opts.pop(0)
         if o == "--min-frames": min_frames = int(opts.pop(0))
         elif o == "--dhcp": dhcp = True
         elif o == "--max-bytes": max_bytes = int(opts.pop(0))
+        elif o == "--peers": peers = True
         else: fail("unknown option " + o)
     b = open(path, "rb").read()
     if len(b) < 24: fail("shorter than the pcap header (%d bytes)" % len(b))
@@ -51,12 +53,12 @@ def main():
             if len(f) >= 14 + ihl + 4:
                 ports.add(struct.unpack(">H", f[14 + ihl + 2:14 + ihl + 4])[0])
         if len(f) >= 14:
-            both.add("from-guest" if f[6:12] != b"\x52\x55\x0a\x00\x02\x02" else "to-guest")
+            both.add(bytes(f[6:12]) if peers else "from-guest" if f[6:12] != b"\x52\x55\x0a\x00\x02\x02" else "to-guest")
         off += 16 + incl
         n += 1
     if n < min_frames: fail("%d frames, want at least %d" % (n, min_frames))
     if max_bytes is not None and len(b) > max_bytes: fail("%d bytes, the cap was %d" % (len(b), max_bytes))
-    if len(both) < 2: fail("frames one way only: %s" % sorted(both))
+    if len(both) < 2: fail("frames one way only: %s" % sorted(str(x) for x in both))
     if dhcp and not {67, 68} <= ports: fail("no DHCP request and answer (UDP ports seen: %s)" % sorted(ports)[:20])
     print("%d frames, %d bytes, both directions%s" % (n, len(b), ", DHCP both ways" if dhcp else ""))
 
