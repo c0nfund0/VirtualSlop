@@ -30,6 +30,7 @@
 #include "dev/dev_virtiofs.h"
 #include "net/net_user.h"
 #include "ctl/agent.h"
+#include "dev/dev_virtio_rng.h"
 
 VmOpts vm_opts;
 
@@ -215,6 +216,7 @@ const OptDef opts_machine[] = {
           "            (keys, NV memory) is kept in file F, created if missing. Default with\n"
           "            -bios and a writable -hda: F = the disk's name + .tpm (win11.img.tpm,\n"
           "            DEV.vbox.tpm); -tpm none: no TPM\n"),
+    OPT_H("-rng", rng_option, RNG_USAGE),
     OPT_H("-agent", agent_opt, AGENT_USAGE),
     OPT_H("-noagent", agent_opt, NULL),
     OPT_H("-agent-dir", agent_opt, NULL),

@@ -528,6 +528,14 @@ Set-ItemProperty $k JobControl 1 -Type DWord
       <code>usbipd</code> and <code>usbip bind -b 1-4</code>; <code>vslop start NAME</code> finds vm.cfg's
       <code>usb-device</code> lines in its list.</p>
 
+    <h2 id="rng">Random numbers for the guest <span class="sub">new: not yet run on Windows</span></h2>
+    <p>Every VM has a virtio entropy device (virtio-rng) from 0.4 on: the guest's kernel gets random bytes
+      from the host's own random source, so a freshly installed guest makes its SSH host keys and TLS secrets
+      from a good pool, not from what little a new VM can gather itself. Linux uses it by itself
+      (<code>virtio_rng</code>); Windows guests get the viorng driver from the guest tools disc. The guest can
+      take at most 1 MB a second. To leave it out: <code>-rng off</code> (or <code>rng = off</code> in
+      vm.cfg). A machine snapshot taken by vslop 0.3 or older loads only with <code>-rng off</code>.</p>
+
     <h2 id="tools">Guest tools disc <span class="sub">new: not yet tried in a Windows guest</span></h2>
     <p>Like VirtualBox's Guest Additions CD: a second CD drive with the drivers a guest needs for vslop's
       devices and a script that installs them. Your <code>-cdrom</code> stays where it is.</p>

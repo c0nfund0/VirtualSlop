@@ -647,6 +647,20 @@ static void test_vnet_roundtrip(void)
     g_net = saved_net; g_net_virtio = saved_virt;
 }
 
+/* virtio-rng (-rng, on by default since 0.4): its section RNG0 round
+ * trips; a snapshot without it (vslop 0.3) is refused naming -rng off. */
+static void test_rng_roundtrip(void)
+{
+    CHECK(g_rng == 1, "virtio-rng is on by default");
+    SnapBuf b;
+    CHECK(snap_build(&b), "a machine with virtio-rng is saved: %s", snap_err);
+    CHECK(snap_apply(b.p, b.n), "and loaded: %s", snap_err);
+    for (size_t i = b.n - 4; i > 0; i--)   /* a snapshot without RNG0 (0.3) */
+        if (!memcmp(b.p + i, "RNG0", 4)) { memcpy(b.p + i, "XXX0", 4); break; }
+    CHECK(!snap_apply(b.p, b.n) && strstr(snap_err, "-rng off") && strstr(snap_err, "rng = off"), "a 0.3 snapshot is refused with the way out: %s", snap_err);
+    free(b.p);
+}
+
 /* Extra drives (-drive, 0.3): an AHCI disk and a virtio-blk disk of
  * their own are saved with their place and size (DRV0) and the virtio
  * device's transport (VBX0); other drives are refused. Last: it adds a
@@ -771,6 +785,7 @@ int main(void)
     test_vgpu_roundtrip();
     test_fwvars_roundtrip();
     test_vnet_roundtrip();
+    test_rng_roundtrip();
     test_drives_roundtrip();   /* last: adds a PCI device */
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

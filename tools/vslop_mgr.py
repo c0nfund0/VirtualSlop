@@ -154,7 +154,7 @@ OPTIONS = {
     "-display": "display", "-attach": "attach", "-werror": "werror", "-disk-reserve": "uint", "-close": "close",
     "-on-crash": "oncrash",
     "-hd-bus": "hdbus", "-virtio-blk-empty": None,
-    "-agent": "opt-onoff", "-noagent": None, "-agent-dir": "agentdir", "-agent-clip": "agentmode", "-agent-files": "agentmode",
+    "-agent": "opt-onoff", "-rng": "opt-onoff", "-noagent": None, "-agent-dir": "agentdir", "-agent-clip": "agentmode", "-agent-files": "agentmode",
     "-virtio-input": None, "-profile": "profile", "-audio": "audio",
     "-mem-pages": "mempages",
     "-usbdev": "usbdev",           # a host USB device from the USB/IP server on this host only

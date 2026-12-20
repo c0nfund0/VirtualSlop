@@ -19,7 +19,7 @@
  * start of a line, so values (paths) may hold "#", spaces and any UTF-8.
  * A value in double quotes keeps leading and trailing spaces; there are no
  * escapes. A switch may say "= on" / "= off" (also yes/no, true/false, 1/0);
- * for nested and agent "= off" is "-nested off" / "-agent off".
+ * for nested, agent and rng "= off" is "-nested off" / "-agent off" / "-rng off".
  * "tpm = none" is -tpm none (no TPM), not a file.
  * "name" and "os" describe the VM for the manager and are ignored here.
  *
@@ -87,7 +87,7 @@ static const CfgOpt cfg_opts[] = {
     { "ide", CFG_FLAG },     { "noapic", CFG_FLAG },  { "nofast", CFG_FLAG },
     { "gditext", CFG_FLAG }, { "guest-tools", CFG_PATH },
     { "werror", CFG_VALUE }, { "disk-reserve", CFG_VALUE }, { "on-crash", CFG_VALUE }, { "hd-bus", CFG_VALUE }, { "sandbox", CFG_GONE },
-    { "agent", CFG_ONOFF },  { "noagent", CFG_FLAG }, { "agent-dir", CFG_PATH },
+    { "agent", CFG_ONOFF },  { "rng", CFG_ONOFF },  { "noagent", CFG_FLAG }, { "agent-dir", CFG_PATH },
     { "agent-clip", CFG_VALUE }, { "agent-files", CFG_VALUE },
     { "virtio-input", CFG_FLAG }, { "virtio-blk-empty", CFG_FLAG }, { "profile", CFG_VALUE },
     { "audio", CFG_AUDIO },  { "capture-dir", CFG_PATH }, { "mem-pages", CFG_VALUE },

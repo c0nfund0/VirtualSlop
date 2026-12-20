@@ -131,6 +131,10 @@ if (-not $NoInput) {
     # without them): vioinput with its HID minidriver viohidkmdf
     Install-Driver 'vioinput'
 }
+# virtio-rng (vslop -rng, on by default since 0.4; harmless without it):
+# viorng, so the device is not an unknown one in Device Manager; Windows'
+# own random number generator can then take entropy from the host
+Install-Driver 'viorng'
 if (-not $NoDisk) {
     # virtio-blk disk driver (vslop -hd-bus virtio). Install it while Windows
     # still starts from its SATA/IDE disk: pnputil puts it in the driver

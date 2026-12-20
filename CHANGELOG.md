@@ -16,6 +16,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
 - tools/vslop_mgr.py (the bench's instance manager) takes `-usbdev BUSID`
   and `-usbdev usbip:127.0.0.1[:PORT],busid=BUSID`: this host's USB/IP
   server only, at most 4 devices. (`-bios-vars` it has taken since 2026-12-18.)
+- virtio-rng (`-rng [on|off]`, vm.cfg `rng = off`; **on by default**, also
+  under `-profile secure`): random bytes from the host's random source
+  for the guest's kernel at PCI 00:18.0 (1AF4:1044), so a fresh guest's
+  keys never come from a weak pool. At most 64 KB per doorbell, 1 MB/s on
+  average; a failing host source gives nothing (the request waits).
+  Snapshots get a section for it: a snapshot taken by 0.3 or older loads
+  only with `-rng off`. The guest tools disc installs viorng for Windows
+  guests. Linux's virtio_rng run on KVM; never run on WHP.
 
 ### Changed
 - `make test-changed` and CI's pull-request plan: a new fuzz target

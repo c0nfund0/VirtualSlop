@@ -76,6 +76,9 @@ USB stick and a USB serial adapter work in a Windows and a Linux guest.
   - **virtio-rng**: entropy for the guest from `host_random()`, so a fresh
     guest's crypto (SSH host keys, TLS) never starts with a weak pool;
     rate-limited, the guest's requests bounded like every ring.
+    Done 2026-12-20 on KVM (`-rng`, on by default; `src/dev/dev_virtio_rng.c`;
+    Alpine's virtio_rng reads /dev/hwrng at the 1 MB/s limit); never run on
+    WHP, viorng in a Windows guest never tried.
   - **Hyper-V enlightenments for Windows guests** (paravirtual reference
     timer, synthetic interrupt controller and timers, the hypercall page,
     as QEMU's `hv-*` options give them): first an experiment on which of
