@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# covers: src/disk/disk_copy.c src/disk/disk_copy.h src/ctl/vmlib.c src/ctl/vmlib.h src/vmlib_posix.h src/vmlib_win.h src/manager_core.h src/manager_usb.h src/usbipd_win.h tests/test_mgr_child.c tests/usbip_fake.py
+# covers: src/ctl/control.c src/disk/disk_copy.c src/disk/disk_copy.h src/ctl/vmlib.c src/ctl/vmlib.h src/vmlib_posix.h src/vmlib_win.h src/manager_core.h src/manager_usb.h src/usbipd_win.h tests/test_mgr_child.c tests/usbip_fake.py
 # "vslop list|show|start|stop|open|snapshot|set|clone" (src/ctl/vmlib.c,
 # clone's files: src/disk/disk_copy.c):
 #  1. tests/test_vmlib.c with ASan+UBSan: the library's location, name
@@ -76,6 +76,30 @@ if [ -c /dev/kvm ] && [ -w /dev/kvm ] && [ -x build/vslop ]; then
     grep -q "vslop test OK" "$L/Boot Demo/console.log" || { cat "$L/Boot Demo/console.log"; fail "the guest did not run"; }
     for s in kept "first one"; do $V snapshot "Boot Demo" delete "$s" >>$B/snap.txt 2>&1 || { cat $B/snap.txt; fail "delete $s powered off"; }; done
     [ -z "$(ls "$L/Boot Demo/Snapshots" 2>/dev/null)" ] || { ls -la "$L/Boot Demo/Snapshots"; fail "files left after deleting the live snapshots"; }
+    # save state (0.4): keys typed into the guest, stop --save, the next
+    # start resumes (the keys are still on the screen: no cold boot)
+    if command -v python3 >/dev/null; then
+        CTL="python3 tools/vslop_ctl.py pipe:$($V show "Boot Demo" | grep -o 'pipe:[^ ]*' | head -1 | cut -d: -f2) none"
+        $V start "Boot Demo" --headless >$B/ss.txt 2>&1 || { cat $B/ss.txt; fail "start for save state"; }
+        trap '$V stop "Boot Demo" --force --timeout 5 >/dev/null 2>&1 || true' EXIT
+        for i in $(seq 50); do grep -q "vslop test OK" "$L/Boot Demo/console.log" 2>/dev/null && break; sleep 0.2; done
+        $CTL keys zqxj >/dev/null && sleep 0.5
+        $CTL text | grep -q zqxj || fail "save state: the typed keys are not on the screen"
+        $V stop "Boot Demo" --save >$B/ss.txt 2>&1 || { cat $B/ss.txt; fail "stop --save"; }
+        grep -q 'Saved the state of "Boot Demo"' $B/ss.txt && grep -q "is stopped" $B/ss.txt || { cat $B/ss.txt; fail "stop --save's output"; }
+        $V list | grep -q "^Boot Demo .*saved" || { $V list; fail "list does not show the saved state"; }
+        $V list --json | grep -q '"state": "saved"' || fail "list --json: saved"
+        $V set "Boot Demo" m=32 >$B/ss.txt 2>&1 && fail "set on a saved VM was taken"
+        grep -q "has a saved state" $B/ss.txt || { cat $B/ss.txt; fail "set's refusal on a saved VM"; }
+        $V start "Boot Demo" --headless >$B/ss.txt 2>&1 || { cat $B/ss.txt; fail "start from the saved state"; }
+        for i in $(seq 50); do grep -q "resumed the saved state" "$L/Boot Demo/console.log" 2>/dev/null && break; sleep 0.2; done
+        grep -q "resumed the saved state" "$L/Boot Demo/console.log" || { cat "$L/Boot Demo/console.log"; fail "the saved state was not resumed"; }
+        $CTL text | grep -q zqxj || fail "save state: the screen after the resume is not the saved one"
+        [ ! -e "$L/Boot Demo/snapshots.cfg" ] && [ -z "$(ls "$L/Boot Demo/Snapshots" 2>/dev/null)" ] || { ls -la "$L/Boot Demo" "$L/Boot Demo/Snapshots"; fail "save state: files left after the resume"; }
+        $V stop "Boot Demo" --force >/dev/null 2>&1 || true
+        trap - EXIT
+        SSMSG=", save state (stop --save, listed saved, set refused, the next start resumes the screen as it was)"
+    fi
     $V nosuchcommand 2>$B/unk.txt && fail "an unknown command was taken"
     grep -q 'unknown command "nosuchcommand"' $B/unk.txt || fail "unknown command's hint"
     # a usb-device line: start finds its bus ID in the USB/IP server's list (tests/usbip_fake.py) and passes -usbdev
@@ -131,7 +155,7 @@ if [ -c /dev/kvm ] && [ -w /dev/kvm ] && [ -x build/vslop ]; then
         CLMSG=", clone (raw + VDI under a snapshot: cmp, qemu-img check/compare; the clone boots; refused while running)"
     fi
     unset VSLOP_LIBRARY
-    msg="$msg; KVM: set (vslop's checks, round trip, refused while running), start, list, live snapshot take/restore -keep (delete refused while running), stop (power button), stop --force on bootdemo$USBMSG$CLMSG"
+    msg="$msg; KVM: set (vslop's checks, round trip, refused while running), start, list, live snapshot take/restore -keep (delete refused while running), stop (power button), stop --force on bootdemo$SSMSG$USBMSG$CLMSG"
 else
     msg="$msg; KVM part skipped (no /dev/kvm or build/vslop)"
 fi

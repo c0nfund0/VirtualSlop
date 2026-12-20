@@ -1370,6 +1370,33 @@ MAYBE_UNUSED static int mgr_set_check_args(const char *dir, const char *key, con
     return mgr_copy(arg, argn, val);
 }
 
+/* ------------------------------------------------------- save state (0.4) */
+/* A VM is "saved" when its snapshots.cfg's current snapshot is the one
+ * "savestate" took (disk/disk_snap.h DSNAP_SAVED) with a running state:
+ * its next start resumes it. snapshots.cfg is a file (untrusted): read
+ * with vm.cfg's lexer, bounded; only looked at. */
+#define MGR_SAVED_NAME "Saved state"
+typedef struct { long current; int cur_named, cur_state, in_cur; } MgrSavedScan;
+static int mgr_saved_item(void *ctx, int line, const char *key, const char *val, char *err, size_t errn)
+{
+    MgrSavedScan *sc = (MgrSavedScan *)ctx;
+    (void)line; (void)err; (void)errn;
+    if (!val) return 1;
+    if (!strcmp(key, "current")) sc->current = atol(val);
+    else if (!strcmp(key, "snapshot")) sc->in_cur = sc->current > 0 && atol(val) == sc->current;
+    else if (sc->in_cur && !strcmp(key, "name")) sc->cur_named = !strcmp(val, MGR_SAVED_NAME);
+    else if (sc->in_cur && !strcmp(key, "state")) sc->cur_state = 1;
+    return 1;
+}
+MAYBE_UNUSED static int mgr_snap_saved(char *buf, size_t n)
+{
+    MgrSavedScan sc;
+    char e[200];
+    memset(&sc, 0, sizeof sc);
+    if (!cfg_lex_lim(buf, n, 512 * 1024, 8192, mgr_saved_item, &sc, e, sizeof e)) return 0;
+    return sc.cur_named && sc.cur_state;
+}
+
 /* ------------------------------------------------------- VirtualBox */
 #define VBOX_MAX_FILE  (4u << 20)
 #define VBOX_MAX_ATTR  4096

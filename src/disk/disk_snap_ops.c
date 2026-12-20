@@ -999,6 +999,110 @@ static int ds_command(DsVm *vm, int argc, char **argv)
     return ds_delete_run(vm, s, 0);
 }
 
+/* ------------------------------------------------------------ save state */
+typedef struct { char name[64]; int found; } DsResumeScan;
+/* "resume-ID-{UUID}.state": 1 with id and "{UUID}" */
+static int ds_resume_name(const char *name, uint32_t *id, char file[40])
+{
+    if (strncmp(name, "resume-", 7)) return 0;
+    const char *p = name + 7;
+    uint32_t v = 0;
+    int digits = 0;
+    for (; *p >= '0' && *p <= '9' && digits < 9; p++, digits++) v = v * 10 + (uint32_t)(*p - '0');
+    if (!digits || !v || *p++ != '-' || strlen(p) != 38 + 6 || strcmp(p + 38, ".state")) return 0;
+    char rel[80];
+    snprintf(rel, sizeof rel, "%s/%.38s.state", DSNAP_DIR, p);
+    if (!dsnap_state_ok("", rel)) return 0;   /* the {UUID} part as a state file's */
+    *id = v;
+    memcpy(file, p, 38);
+    file[38] = 0;
+    return 1;
+}
+static int ds_resume_seen(void *ctx, const char *name)
+{
+    DsResumeScan *sc = (DsResumeScan *)ctx;
+    uint32_t id;
+    char f[40];
+    if (strlen(name) < sizeof sc->name && ds_resume_name(name, &id, f)) { snprintf(sc->name, sizeof sc->name, "%s", name); sc->found++; }
+    return 1;
+}
+/* the snapshot can be resumed: current, newest, its children empty */
+static int ds_resumable(DsVm *vm, const DsSnap *s, const char **why)
+{
+    DsTree *t = &vm->t;
+    *why = NULL;
+    if (!s->state || !dsnap_state_ok(vm->folder, s->state)) *why = "it has no running state";
+    else if (t->current != s->id) *why = "another snapshot was restored since";
+    else if (t->pending) *why = "a snapshot operation was interrupted";
+    for (int i = 0; !*why && i < t->nsnap; i++) if (t->snap[i].parent == s->id) *why = "a later snapshot builds on it";
+    for (int d = 0; !*why && d < t->ndisk; d++) {
+        const DsImage *top = dsnap_image(t, t->top[d]);
+        if (!top || top->parent != s->img[d] || top->raw) { *why = "its disks are not the current state's"; break; }
+        char *p = ds_path(vm, top->path);
+        HostFile h;
+        int ro = 0;
+        VdiHdr hd;
+        const char *bad = NULL;
+        if (!p || !host_open(&h, p, 0, &ro)) *why = "a disk image cannot be read";
+        else {
+            if (!vdi_header(h, &hd, &bad) || bad || hd.type != 4) *why = "a disk image is damaged";
+            else if (hd.nalloc) *why = "its disks were written since";
+            host_close(h);
+        }
+        free(p);
+    }
+    return !*why;
+}
+DsResume dsnap_resume;
+int dsnap_resume_prepare(const char *cfg, char **path, uint32_t *snap, char file[40], char *msg, size_t msgn)
+{
+    DsVm vm;
+    *path = NULL;
+    msg[0] = 0;
+    if (!ds_vm_load(&vm, cfg)) { snprintf(msg, msgn, "%s", ds_err); ds_vm_free(&vm); return -1; }
+    DsResumeScan sc;
+    memset(&sc, 0, sizeof sc);
+    char *dir = ds_path(&vm, DSNAP_DIR);
+    if (dir && host_path_exists(dir)) host_list_dir(dir, ds_resume_seen, &sc);
+    free(dir);
+    int r = 0;
+    char rel[96];
+    if (sc.found > 1) { snprintf(msg, msgn, "%s holds %d resume-*.state files; delete them (a cold start)", DSNAP_DIR, sc.found); r = -1; }
+    else if (sc.found) {   /* an earlier start got this far */
+        ds_resume_name(sc.name, snap, file);
+        snprintf(rel, sizeof rel, "%s/%s", DSNAP_DIR, sc.name);
+        r = 1;
+    } else if (vm.have) {
+        DsSnap *s = dsnap_find(&vm.t, DSNAP_SAVED);
+        const char *why = NULL;
+        if (s && !ds_resumable(&vm, s, &why))
+            fprintf(stderr, "vslop: note: the snapshot \"%s\" is there, but %s: starting from power-off (the snapshot stays)\n", DSNAP_SAVED, why);
+        else if (s) {
+            *snap = (uint32_t)s->id;
+            memcpy(file, s->state + sizeof DSNAP_DIR, 38);
+            file[38] = 0;
+            snprintf(rel, sizeof rel, "%s/resume-%u-%s.state", DSNAP_DIR, *snap, file);
+            char *from = ds_path(&vm, s->state), *to = ds_path(&vm, rel);
+            if (!from || !to || !ds_need_host() || !dsnap_host->rename_dir || !dsnap_host->rename_dir(from, to)) {
+                snprintf(msg, msgn, "cannot rename %s for the resume", s->state);
+                r = -1;
+            } else r = 1;
+            free(from); free(to);
+        }
+    }
+    /* the snapshot goes: the disks are its images again, as saved */
+    DsSnap *s = r > 0 && vm.have ? dsnap_snap(&vm.t, (int)*snap) : NULL;
+    if (s && s->name && !strcmp(s->name, DSNAP_SAVED)) {
+        if (!ds_need_host() || !ds_vm_confine(&vm) || (vm.t.pending && (!ds_lock(&vm) || !ds_repair(&vm, 0))) ||
+            (ds_unlock(&vm), !ds_delete_run(&vm, s, 0))) {
+            snprintf(msg, msgn, "resuming the saved state: %s (the saved state is in %s)", ds_err, rel);
+            r = -1;
+        }
+    }
+    if (r > 0 && !(*path = ds_path(&vm, rel))) { snprintf(msg, msgn, "out of memory"); r = -1; }
+    ds_vm_free(&vm);
+    return r;
+}
 int dsnap_main(int argc, char **argv)
 {
     if (argc < 2) {

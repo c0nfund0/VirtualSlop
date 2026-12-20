@@ -50,6 +50,7 @@ typedef struct {
     const char *lib_arg;       /* --library */
     const char *exe;           /* --vslop: what start runs (tests), else h->exe */
     int json, headless, force, timeout;   /* timeout -1: the default */
+    int save;                  /* stop --save */
     int list;                  /* set --list */
     char *pos[8]; int npos;    /* words that are not options */
     char **pass; int npass;    /* start: after "--"; snapshot: after the VM's name */
@@ -229,9 +230,9 @@ static int vl_find(VlCtx *c, const char *name, VlVm *out, char *err, size_t errn
 }
 
 /* ------------------------------------------------------------ state */
-enum { VL_STOPPED, VL_RUNNING, VL_SVC_STOPPED, VL_SVC_RUNNING, VL_SVC_STARTING, VL_SVC_STOPPING, VL_ERROR };
+enum { VL_STOPPED, VL_RUNNING, VL_SVC_STOPPED, VL_SVC_RUNNING, VL_SVC_STARTING, VL_SVC_STOPPING, VL_ERROR, VL_SAVED };
 static const char *const vl_state_names[] = {
-    "stopped", "running", "stopped (service)", "running (service)", "starting (service)", "shutting down (service)", "error in vm.cfg"
+    "stopped", "running", "stopped (service)", "running (service)", "starting (service)", "shutting down (service)", "error in vm.cfg", "saved"
 };
 static void vl_svc_name(const VlVm *v, char *out, size_t n) { mgr_service_name(vl_name(v), out, n); }
 /* as the manager's list: its own run (running.pid), else the service's state */
@@ -249,7 +250,12 @@ static int vl_state(const VmlibHost *h, const VlVm *v, long *pid)
         if (st == 2) return VL_SVC_STARTING;
         if (st == 3) return VL_SVC_STOPPING;
     }
-    return VL_STOPPED;
+    char p[MGR_PATH];   /* save state: its next start resumes (snapshots.cfg) */
+    size_t n;
+    char *b = mgr_join(v->dir, "snapshots.cfg", p, sizeof p) ? h->read_file(p, 512 * 1024, &n) : NULL;
+    int saved = b && mgr_snap_saved(b, n);
+    free(b);
+    return saved ? VL_SAVED : VL_STOPPED;
 }
 static int vl_up(int st) { return st == VL_RUNNING || st == VL_SVC_RUNNING || st == VL_SVC_STARTING || st == VL_SVC_STOPPING; }
 
@@ -285,7 +291,8 @@ static void vl_print_list(FILE *f, const VmlibHost *h, VlVm *v, int n, int json)
             fputs(", \"os\": ", f); vl_json_str(f, v[i].vm.os);
             fputs(", \"type\": ", f); vl_json_str(f, vl_type(&v[i]));
             fputs(", \"state\": ", f);
-            vl_json_str(f, st == VL_ERROR ? "error" : vl_up(st) ? (st == VL_SVC_STARTING ? "starting" : st == VL_SVC_STOPPING ? "stopping" : "running") : "stopped");
+            vl_json_str(f, st == VL_ERROR ? "error" : vl_up(st) ? (st == VL_SVC_STARTING ? "starting" : st == VL_SVC_STOPPING ? "stopping" : "running") :
+                                                st == VL_SAVED ? "saved" : "stopped");
             fprintf(f, ", \"service\": %s", st >= VL_SVC_STOPPED && st <= VL_SVC_STOPPING ? "true" : "false");
             if (v[i].vm.ram_mb) fprintf(f, ", \"memory_mb\": %u", v[i].vm.ram_mb); else fputs(", \"memory_mb\": null", f);
             fprintf(f, ", \"cpus\": %d", v[i].vm.cpus ? v[i].vm.cpus : 1);
@@ -512,6 +519,11 @@ static int vl_stop(VlCtx *c, VlVm *v)
     int st = vl_state(h, v, &pid);
     int wait = c->timeout >= 0 ? c->timeout : c->force ? VL_WAIT_FORCE_S : VL_WAIT_STOP_S;
     vl_id(v, id, sizeof id);
+    if (c->save && c->force) { fprintf(stderr, "vslop stop: --save or --force, not both\n"); return 1; }
+    if (c->save && st >= VL_SVC_STOPPED && st <= VL_SVC_STOPPING) {
+        fprintf(stderr, "vslop stop --save: \"%s\" runs as a service; its state is saved only from a VM started by vslop-manager or vslop start\n", vl_name(v));
+        return 1;
+    }
     if (st == VL_SVC_RUNNING || st == VL_SVC_STARTING || st == VL_SVC_STOPPING) {   /* the manager's Shut down of a service VM */
         vl_svc_name(v, svc, sizeof svc);
         if (c->force) fprintf(stderr, "vslop: note: \"%s\" runs as a service: stopping the service (vslop presses the power button and switches off after %d s)\n", vl_name(v), VL_SHUTDOWN_S);
@@ -520,6 +532,13 @@ static int vl_stop(VlCtx *c, VlVm *v)
     } else if (st != VL_RUNNING) {
         printf("\"%s\" is not running.\n", vl_name(v));
         return 0;
+    } else if (c->save) {   /* the manager's Save state: a live snapshot "Saved state", then off */
+        int r = h->ctl(id, "savestate", reply, sizeof reply, err, sizeof err);
+        if (r <= 0) {
+            fprintf(stderr, "vslop: cannot save the state of \"%s\": %s\n", vl_name(v), r < 0 ? "it has no control pipe (started by an older vslop?)" : err);
+            return 1;
+        }
+        printf("Saved the state of \"%s\"; vslop start \"%s\" resumes it.\n", vl_name(v), vl_name(v));
     } else if (!c->force) {   /* the manager's Shut down: the power button; vslop switches off after VL_SHUTDOWN_S */
         char cmd[32];
         snprintf(cmd, sizeof cmd, "shutdown %d", VL_SHUTDOWN_S);
@@ -755,6 +774,11 @@ static int vl_set(VlCtx *c, VlVm *v)
     int st = vl_state(h, v, &pid);
     if (vl_up(st)) {   /* vslop reads vm.cfg at start: a change now would not apply, and the manager may write it too */
         fprintf(stderr, "vslop: \"%s\" is %s: power it off to change its settings (vslop stop \"%s\")\n", vl_name(v), vl_state_names[st], vl_name(v));
+        return 1;
+    }
+    if (st == VL_SAVED) {   /* the saved state holds the old settings: its resume would be refused */
+        fprintf(stderr, "vslop: \"%s\" has a saved state, taken with its settings as they are: start it and shut it down first,\n"
+                        "  or discard the saved state (vslop snapshot \"%s\" delete \"%s\")\n", vl_name(v), vl_name(v), MGR_SAVED_NAME);
         return 1;
     }
     if (!h->save_file) { fprintf(stderr, "vslop set: not supported by this build\n"); return 1; }
@@ -998,8 +1022,9 @@ static void vl_help(FILE *f, const VmlibHost *h)
         "  vslop start NAME [--headless] [-- OPTIONS]   start it as vslop-manager does (it shows the\n"
         "                               VM as running); returns at once. --headless: no window%s;\n"
         "                               OPTIONS: more vslop options for this run\n"
-        "  vslop stop NAME [--force] [--timeout S]   shut it down with the power button and wait (at\n"
-        "                               most %d s; vslop switches off after %d); --force: switch it off now\n"
+        "  vslop stop NAME [--force|--save] [--timeout S]   shut it down with the power button and wait\n"
+        "                               (at most %d s; vslop switches off after %d); --force: switch it off\n"
+        "                               now; --save: save its running state (the next start resumes it)\n"
         "  vslop open NAME              show the screen of a VM that runs without a window%s\n"
         "  vslop snapshot NAME list|take|restore|delete|repair ...   disk snapshots (vslop snapshot\n"
         "                               NAME alone explains); take and restore also while the VM\n"
@@ -1057,6 +1082,7 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
         else if (vl_opt(a, "-json") && !strcmp(cmd, "list")) c.json = 1;
         else if (vl_opt(a, "-headless") && start) c.headless = 1;
         else if (vl_opt(a, "-force") && !strcmp(cmd, "stop")) c.force = 1;
+        else if (vl_opt(a, "-save") && !strcmp(cmd, "stop")) c.save = 1;
         else if (vl_opt(a, "-list") && set) c.list = 1;
         else if (vl_opt(a, "-timeout") && !strcmp(cmd, "stop") && i + 1 < argc) {
             char *e;

@@ -137,6 +137,7 @@ static int run(VmlibHost *h, char *out, size_t n, ...)
     return rc;
 }
 
+static char ed0[PATH_MAX + 64];
 int main(void)
 {
     snprintf(root, sizeof root, "/tmp/vslop-vmlib-test-%d", (int)getpid());
@@ -350,6 +351,20 @@ int main(void)
     rc = run(&h, out, sizeof out, "set", "delta", NULL);
     CHECK(rc == 1, "set without KEY=VALUE: usage");
 
+    /* a saved VM (snapshots.cfg: the current snapshot is "Saved state" with a state) */
+    put("lib/Delta/snapshots.cfg", "format = 1\ndisk = d.img\ncurrent = 2\ntop = 3\n\nsnapshot = 1\nparent = 0\nname = Saved state\nimages = 1\n"
+        "\nsnapshot = 2\nparent = 1\nname = Saved state\nstate = Snapshots/{11111111-2222-4333-8444-555555555555}.state\nimages = 2\n");
+    rc = run(&h, out, sizeof out, "list", NULL);
+    CHECK(strstr(out, "Delta ") && strstr(out, " saved "), "list shows saved:\n%s", out);
+    saves0 = saves;
+    rc = run(&h, out, sizeof out, "set", "delta", "m=1024", NULL);
+    CHECK(rc == 1 && saves == saves0, "set on a saved VM refused");
+    put("lib/Delta/snapshots.cfg", "format = 1\ndisk = d.img\ncurrent = 1\ntop = 3\n\nsnapshot = 1\nparent = 0\nname = Saved state\nimages = 1\n"
+        "\nsnapshot = 2\nparent = 1\nname = Saved state\nstate = Snapshots/{11111111-2222-4333-8444-555555555555}.state\nimages = 2\n");
+    rc = run(&h, out, sizeof out, "list", NULL);
+    CHECK(!strstr(out, " saved "), "not saved: the current snapshot has no state:\n%s", out);
+    unlink(strcat(strcpy(ed0, lib), "/Delta/snapshots.cfg"));
+
     /* vslop clone: the plan (what is copied, what is named by its full
      * path), the new vm.cfg, the refusals */
     put("lib/Echo/vm.cfg", "# comment\nformat = 2\nname = Echo\nm = 512\nbios = OVMF.fd\nhda = sys.vbox\ncdrom = inst.iso\n"
@@ -442,6 +457,15 @@ int main(void)
     memset(longn, ' ', sizeof longn - 1); longn[sizeof longn - 1] = 0;
     rc = run(&h, out, sizeof out, "snapshot", "alpha", "take", longn, NULL);
     CHECK(rc == 1 && ctl_calls == 3, "a name too long to encode: refused before the pipe");
+    /* stop --save: "savestate" on the pipe; its refusal is the command's */
+    rc = run(&h, out, sizeof out, "stop", "alpha", "--save", "--timeout", "0", NULL);
+    CHECK(rc == 1 && ctl_calls == 4 && !strcmp(ctl_cmd, "savestate"), "stop --save refused by the VM: %s", ctl_cmd);
+    ctl_ret = 1;
+    rc = run(&h, out, sizeof out, "stop", "alpha", "--save", "--timeout", "0", NULL);
+    CHECK(rc == 0 && ctl_calls == 5 && strstr(out, "Saved the state of \"Alpha\""), "stop --save: %s", out);
+    rc = run(&h, out, sizeof out, "stop", "alpha", "--save", "--force", NULL);
+    CHECK(rc == 1 && ctl_calls == 5, "stop --save --force refused");
+    CHECK(VMLIB_CTL_WAIT_MS("savestate") > 60000 && VMLIB_CTL_WAIT_MS("poweroff") == 5000, "savestate's answer may take long");
     h.ctl = vlp_ctl;
     rc = run(&h, out, sizeof out, "snapshot", "alpha", "list", NULL);
     CHECK(rc == 7 && snap_calls == 2, "snapshot list while running");

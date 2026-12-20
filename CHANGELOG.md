@@ -26,6 +26,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   VDI stays VDI with a new UUID), a new TPM and SMBIOS UUID, UEFI
   variables copied, made in a temporary folder renamed at the end, the
   space checked first.
+- Save state: `vslop stop NAME --save` and the control port's
+  `savestate` keep the running state with the disks (a live snapshot
+  "Saved state") and switch off; the next start resumes from it and
+  removes it; `vslop list` shows such a VM as `saved`.
 - `vslop -resize IMAGE SIZE`: a disk image made larger (never smaller):
   raw as a sparse file, a dynamic VDI with its block map grown in place
   or with its first blocks moved, crash-safe; refused with snapshots, for

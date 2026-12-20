@@ -344,6 +344,7 @@ command; options for a VM still start with a dash.
     vslop set debian net=user net=user,model=e1000e   two network cards
     vslop set debian --list          every key with its value now
     vslop clone debian "debian 2"    a copy of the VM (powered off)
+    vslop stop debian --save         save its running state; start resumes it
     vslop help
 
 **NAME** is the VM's name as the manager shows it, in any letter case, or
@@ -1190,6 +1191,25 @@ manager shows those buttons off, with the reason. `vslop -snapshot DIR`
 The control port's own commands for this are `snapshot take NAME [NOTE]`
 and `snapshot restore NAME [KEEP]` (spaces and `%` as `%20`, `%25`).
 
+**Save state** (as VirtualBox's "Save the machine state"): `vslop stop
+NAME --save`, the control port's `savestate`. The running state and the
+disks are kept as a live snapshot named `Saved state`, then vslop
+switches off; `vslop list` shows the VM as `saved`. The next start
+(`vslop start`, the manager, `vslop -config vm.cfg`) resumes it: the
+snapshot is deleted (its disks are the VM's again, as saved) and the
+machine continues from the saved moment; the saved state is used once.
+Refused, with the reason, where a live snapshot is refused (a VM not
+started from its folder, no disk it writes, nested virtualization on, a
+crashed machine, gdb attached, a "Saved state" snapshot already there).
+If the disks changed after the save (a snapshot restored, a later
+snapshot taken) the start is a cold start with a note, and the snapshot
+stays. Settings cannot be changed while the VM is saved (`vslop set`
+refuses; the resume needs the settings it was saved with): start it and
+shut it down, or discard the saved state with `vslop snapshot NAME
+delete "Saved state"`. If the state cannot be loaded at the start (the
+settings were changed by hand, say), the machine stops as crashed with
+the reason; Reset starts it fresh, from the disks as saved.
+
 - **Take** freezes every writable disk of the VM - the boot disk and every
   `disk =` line that is not a CD, not `ro` - and puts a new, empty
   differencing image on top of each in the VM's `Snapshots` folder
@@ -1595,6 +1615,8 @@ the host at all). Commands (`help` lists them): `screen`
 (PNG or PPM), `text` (the text screen), `keys`, `key NAME down|up|press`,
 `mouse X Y [BUTTONS [WHEEL]]` (pixels; the virtio tablet with `-virtio-input` or the USB tablet with `-usb`), `reset`,
 `poweroff` (vslop exits, as when the guest switches itself off),
+`savestate` (save the running state and the disks as the snapshot "Saved
+state", then switch off: the next start resumes it; see "Save state"),
 `shutdown [SECONDS]` (presses the ACPI power button, so the guest shuts
 itself down; with SECONDS, vslop switches the machine off then if the guest
 has not - on WHP, 2026-12-18: Windows 11 at its lock screen shut down

@@ -158,6 +158,16 @@ in full and refuses a damaged one).
   is used; a restore of the VM powered off ignores it (a cold start from
   the snapshot's disks). A state file no snapshot names is deleted by the
   next operation's cleanup.
+- Save state (0.4): the snapshot named `Saved state` that the control
+  port's `savestate` takes (with a `state` line) before vslop switches
+  off. At the next start, when it is the current snapshot, has no later
+  one and its images are empty, its state file is renamed
+  `Snapshots/resume-ID-{UUID}.state` (ID the snapshot's number, {UUID}
+  its state file's), the snapshot is deleted, and the machine loads that
+  file before it runs and deletes it. A `resume-...` file found at a
+  start (a start cut off between those steps) is resumed from. The rest
+  of the format is unchanged; a vslop older than 0.4 sees `Saved state` as
+  an ordinary snapshot.
 - Limits: 9 disks, 200 snapshots, 2048 images, a chain at most 60 images
   deep, names 100 bytes, a note 2000 bytes. Checked: every reference
   exists, no loops, a raw image only at the bottom, unique UUIDs and

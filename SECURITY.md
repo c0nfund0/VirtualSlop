@@ -1494,6 +1494,16 @@ sandbox needed: no guest, no peer). New inputs and their attackers:
   header or map. Small files (fda, bios-vars, manager.cfg) are read only
   up to 64 MB. The temporary folder's leftover is emptied of plain files
   only. A failure removes what was written; the source is only read.
+- **Save state** (`savestate`, the resume at start): the control port's
+  command is one more machine command for an authenticated client (as
+  `snapshot take` and `poweroff`). The resume reads files in the VM
+  folder (untrusted): the name `resume-ID-{UUID}.state` is parsed
+  strictly (digits, the state file's UUID form, `dsnap_state_ok()`'s
+  confinement), at most one is taken, and the file goes through the
+  snapshot loader as any live restore does (checked whole, DSN0 link
+  required to match the ID and UUID of its name). It is deleted before
+  the guest runs - refused (crashed state) if it cannot be - so a state is
+  never loaded twice onto disks that changed since.
 - **`vslop -resize IMAGE SIZE`**: the image is a file the user opens (its
   header is the attacker's): vdi_header() checks it (SEC-012 limits:
   block count, block size, offsets inside the file), every block map

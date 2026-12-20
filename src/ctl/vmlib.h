@@ -106,7 +106,7 @@ typedef struct VmlibHost {
 
 /* ms the answer to cmd may take: a snapshot writes or reads the guest's
  * RAM (gigabytes) and switches its disks */
-#define VMLIB_CTL_WAIT_MS(cmd) (strncmp((cmd), "snapshot ", 9) ? 5000 : 900000)
+#define VMLIB_CTL_WAIT_MS(cmd) (strncmp((cmd), "snapshot ", 9) && strcmp((cmd), "savestate") ? 5000 : 900000)
 
 /* 1 = word is one of the commands (list, show, start, stop, open,
  * snapshot, set, clone, help) */

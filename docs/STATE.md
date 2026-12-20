@@ -135,6 +135,21 @@ Run on Linux/KVM:
   removed, the clone boots bootdemo; refused while running; Wine:
   vslop.exe clone, a share path made absolute). Not tested: the space
   refusal (no small drive here), large disks. **Never run on Windows.**
+- **Save state (0.4, 2026-12-20, branch feature/0.4-vmops).** Control
+  port `savestate` (`ctl_savestate()` in `src/ctl/control.c`: pause, live
+  take of "Saved state", power off), `vslop stop NAME --save`, `vslop
+  list` state `saved` (`mgr_snap_saved()`), `vslop set` refused while
+  saved. Resume: `dsnap_resume_prepare()` (`src/disk/disk_snap_ops.c`,
+  called by `opts_parse()`) renames the state file to
+  `Snapshots/resume-ID-{UUID}.state` and deletes the snapshot powered
+  off; `ctl_resume_set()`/`ctl_start()` keep the CPUs parked from the
+  start, a thread loads the file once all are parked (after
+  `machine_reset()`), deletes it, resumes. Tests: `tests/test_vmlib.sh`
+  (unit: --save on the pipe, refusals, `saved` in list; KVM: bootdemo
+  with typed keys saved, listed saved, set refused, resumed with the keys
+  on the screen, nothing left; by hand also with -smp 2). Not tested: a
+  start cut off between rename and delete, the not-resumable note, a
+  Linux or Windows guest. **Never run on Windows.**
 - **vslop -resize (0.4, 2026-12-20, branch feature/0.4-vmops).**
   `src/disk/disk_resize.c`: raw images truncated longer; dynamic VDIs get
   more blocks - the map extended in place when it fits, else data slots

@@ -199,4 +199,23 @@ typedef struct {
  * -keep: a live take of its own, then the restore) */
 int dsnap_live(const char *cfg, int restore, const char *name, const char *extra, const DsLiveOps *ops, char *msg, size_t msgn);
 
+/* Save state (0.4): "savestate" on the control port (ctl/control.c) is a
+ * live take of the snapshot DSNAP_SAVED, then power off. At the next
+ * start from vm.cfg (options.c, before dsnap_cfg_apply()) this finds it:
+ * when it is the newest snapshot, the current state builds on it and its
+ * images are empty (nothing written since), its state file is renamed
+ * Snapshots/resume-ID-{UUID}.state and the snapshot deleted (powered off,
+ * its images merged back: the disks are as saved); the machine then loads
+ * that file before it runs (dsnap_resume, ctl_start()) and deletes it. A crash
+ * between the steps: the next start goes on from the file. Not
+ * resumable (the disks changed since, a later snapshot): a note, a cold
+ * start, and the snapshot stays. 1 = resume from *path (malloc'ed; *snap
+ * and file: its link), 0 = nothing to resume, -1 = refused (msg). */
+#define DSNAP_SAVED "Saved state"
+int dsnap_resume_prepare(const char *cfg, char **path, uint32_t *snap, char file[40], char *msg, size_t msgn);
+/* What opts_parse() found to resume (path NULL: nothing); ctl_start()
+ * (src/ctl/control.c) loads it. Set once, before the machine starts. */
+typedef struct { char *path; uint32_t snap; char file[40]; } DsResume;
+extern DsResume dsnap_resume;
+
 #endif /* VSLOP_DISK_DISK_SNAP_H */

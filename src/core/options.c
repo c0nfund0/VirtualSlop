@@ -309,6 +309,20 @@ int opts_parse(int *argcp, char ***argvp, const OptPlat *p)
     int argc = *argcp;
     char **argv = *argvp;
     if (argc > 1 && !strcmp(argv[1], "-snapshot")) return dsnap_main(argc - 2, argv + 2);   /* disk snapshots: a command, not a VM */
+    if (cfg_file) {   /* save state: a "Saved state" snapshot to resume (disk/disk_snap.h) */
+        char *rp = NULL, rfile[40], rmsg[900];
+        uint32_t rsnap = 0;
+        int r = dsnap_resume_prepare(cfg_file, &rp, &rsnap, rfile, rmsg, sizeof rmsg);
+        if (r < 0) die("%s: %s", cfg_file, rmsg);
+        if (r > 0) {   /* src/ctl/control.c's ctl_start() takes it from here */
+            dsnap_resume.path = rp;
+            dsnap_resume.snap = rsnap;
+            snprintf(dsnap_resume.file, sizeof dsnap_resume.file, "%s", rfile);
+            rp = NULL;
+            fprintf(stderr, "vslop: resuming the saved state\n");
+        }
+        free(rp);
+    }
     dsnap_cfg_apply(cfg_file, argc, argv);   /* disk snapshots: the current state's images (disk/disk_snap.h) */
     for (int i = 1; i < argc; i++) {
         if (argv[i][0] == '-' && argv[i][1] == '-') argv[i]++;   /* --opt as well as -opt */
