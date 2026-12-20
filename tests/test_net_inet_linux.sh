@@ -5,7 +5,8 @@
 # vslops at once, Alpine's kernel and a busybox initramfs each.
 #  A  -net internal=lab-PID (virtio-net), 192.168.200.1: waits for a file
 #     with nc, prints its md5sum; `stat` on its control port.
-#  B  -net internal=lab-PID,model=e1000e,capture=FILE, 192.168.200.2: pings
+#  B  -net internal=lab-PID,model=e1000e,mac=...,capture=FILE, 192.168.200.2
+#     (the guest's driver must report that MAC address): pings
 #     A, sends A 2 MB with nc (TCP segmentation in both cards), and its md5sum.
 #  C  -net internal=other-PID, 192.168.200.3 (the same addresses, another
 #     network): its pings to A get no answer.
@@ -56,7 +57,7 @@ for try in 1 2 3; do
     C=$!
     i=0
     while [ $i -lt 600 ] && ! grep -aq '^a-ready-42' $W/a.log && kill -0 $A 2>/dev/null; do sleep 0.1; i=$((i+1)); done
-    build/vslop -net internal=lab-$$,model=e1000e,capture=$W/b.pcap -kernel $KRN -initrd $W/initrd.gz -m 256 -settle 3000 -failon "$FAILON" -timeout 90 \
+    build/vslop -net internal=lab-$$,model=e1000e,mac=52:54:00:00:be:ef,capture=$W/b.pcap -kernel $KRN -initrd $W/initrd.gz -m 256 -settle 3000 -failon "$FAILON" -timeout 90 \
         -keys "$E1K; ifconfig eth0 192.168.200.2 netmask 255.255.255.0 up; $UP; ping -c 3 -W 2 192.168.200.1; echo b-ping-rc=\$?; dd if=/dev/urandom of=/tmp/f bs=1k count=2048 2>/dev/null; md5sum /tmp/f; nc 192.168.200.1 5000 < /tmp/f; echo b-done-\$((6*7)); poweroff -f\r" \
         -expect b-done-42 </dev/null >$W/b.log 2>&1 &
     B=$!
@@ -83,6 +84,13 @@ if grep -aq 'b-ping-rc=0' $W/b.log && grep -aq '3 packets transmitted, 3 packets
 else
     for g in a b; do echo "--- $g"; tail -n 25 $W/$g.log; done
     echo "FAIL: ping or file transfer between the two guests (md5 A '$SA', B '$SB')"
+    exit 1
+fi
+if grep -aq 'eth0: (PCI Express.*52:54:00:00:be:ef' $W/b.log; then
+    echo "PASS: mac= on an internal card: the guest's e1000e has 52:54:00:00:be:ef"
+else
+    grep -a 'e1000e.*eth0' $W/b.log | head -3
+    echo "FAIL: B's MAC address is not the mac= given"
     exit 1
 fi
 if grep -aq 'c-ping-rc=1' $W/c.log && grep -aq '3 packets transmitted, 0 packets received' $W/c.log; then

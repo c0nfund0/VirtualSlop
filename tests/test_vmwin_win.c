@@ -38,7 +38,7 @@ static int st_box(HWND h, const wchar_t *t, const wchar_t *c, UINT f)
 static void st_power(void) {}
 static void st_hiding(HWND h) { (void)h; }
 static int st_view(void) { return 1; }
-static const CloseOps cops = { st_power, st_hiding, st_view };
+static const CloseOps cops = { st_power, st_hiding, st_view, NULL, NULL };
 
 static const char *shots;
 static int shot_menu_open;

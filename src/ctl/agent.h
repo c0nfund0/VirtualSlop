@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * agent.h - the host side of the guest agent: shared clipboard and file
- * transfer over the virtio-serial port (src/dev/dev_virtio_serial.c),
+ * transfer, and (protocol 2) the guest's addresses, a clean shutdown and
+ * setting its clock, over the virtio-serial port (src/dev/dev_virtio_serial.c),
  * speaking src/ctl/agent_proto.h. docs/GUEST_AGENT.md has the design.
  *
  *   -agent                 the device (also on with -guest-tools; -noagent: off)
@@ -23,6 +24,16 @@
  * half-written file is deleted on any error, cancel or session end. Text
  * from the guest's clipboard is only kept here; the window decides when it
  * reaches the host's clipboard (only while it is focused).
+ *
+ * Requests (protocol 2): the host asks, the guest answers. An answer counts
+ * only for the one request of its kind waiting, by id; anything else the
+ * guest sends of these types is dropped, so answering makes the host do
+ * nothing it did not ask for. An agent whose HELLO does not name the cap is
+ * not asked (AGENT_R_OLD: "update the guest tools"); one that answers
+ * AGP_R_UNKNOWN gets the same. The guest's interface list is bounded and
+ * cleaned by agp_parse_info(). Clock setting: on `agent time-sync`, and by
+ * itself after a snapshot load, a resume, or when the VM stood still or the
+ * host's clock jumped (host sleep) - at most once per AGENT_TSYNC_MIN_S.
  */
 #ifndef VSLOP_CTL_AGENT_H
 #define VSLOP_CTL_AGENT_H
@@ -89,5 +100,53 @@ void agent_status(char *out, size_t cap);
 /* For snapshots: a message half sent or received, or a file transfer
  * running. 1 = busy (and why in *why). */
 int agent_busy(const char **why);
+
+/* ---- protocol 2 requests */
+enum { AGENT_REQ_INFO, AGENT_REQ_POWER, AGENT_REQ_TIME, AGENT_REQ_N };
+enum {
+    AGENT_R_SENT = 1,      /* asked; no answer yet */
+    AGENT_R_OK = 0,
+    AGENT_R_OFF = -1,      /* -agent off */
+    AGENT_R_NOAGENT = -2,  /* no guest agent connected (or it went away) */
+    AGENT_R_OLD = -3,      /* the guest agent cannot do this: update the guest tools */
+    AGENT_R_BUSY = -4,     /* one of this kind is waiting, or no room to send */
+    AGENT_R_DENIED = -5,   /* the guest agent may not (no privilege) */
+    AGENT_R_FAILED = -6,   /* it failed in the guest */
+    AGENT_R_TIMEOUT = -7   /* no answer in time */
+};
+#define AGENT_REPLY_MS     3000u   /* how long an answer may take */
+#define AGENT_IP_FRESH_MS  10000u  /* `agent ip`: an older list is renewed for the next ask */
+#define AGENT_TSYNC_MIN_S  10u     /* automatic clock settings at most this often */
+#define AGENT_BUTTON_AFTER_S 30u   /* the guest agent took a shutdown: the power button if still running then */
+const char *agent_result_text(int r);
+/* Ask (any thread): AGENT_R_SENT and *id, or a result < 0. kind's arg:
+ * POWER: AGP_POWER_OFF or AGP_POWER_REBOOT; others 0. An INFO request
+ * joins one already waiting. */
+int agent_request(int kind, uint32_t arg, uint32_t *id);
+/* What became of request id: AGENT_R_SENT while waiting, else the result. */
+int agent_result(int kind, uint32_t id);
+/* agent_request() and wait up to ms for the result. Not from the vCPU
+ * thread (the answer arrives there). */
+int agent_wait(int kind, uint32_t arg, uint32_t ms);
+/* The guest's interfaces as agp_fmt_ifs() writes them: AGENT_R_OK, or a
+ * result < 0 (nothing known). Answers at once from the last list (asked at
+ * the agent's hello), asking for a new one for next time when that is
+ * older than AGENT_IP_FRESH_MS; waits up to wait_ms only when there is
+ * none. */
+int agent_ip(char *out, size_t cap, uint32_t wait_ms);
+/* The time to send the guest next (a snapshot load, a resume): from the
+ * poll, rate-limited. */
+void agent_time_sync_soon(void);
+/* Shut down cleanly (the control port's "shutdown", the manager's and
+ * `vslop stop`'s Shut down, a service stop): the guest agent first; the
+ * ACPI power button when it cannot (not connected, too old, refused, no
+ * answer in AGENT_REPLY_MS) or AGENT_BUTTON_AFTER_S after it agreed, if the
+ * guest still runs; switched off after `seconds` (0: never) as
+ * pm_shutdown() does. Not from the vCPU thread. 1 = the guest agent took
+ * it, 0 = the power button was pressed; *timer_ok 0 when the switch-off
+ * watcher could not start. */
+int agent_clean_shutdown(unsigned seconds, int *timer_ok);
+/* The platform's wall clock, UTC nanoseconds since 1970 (default: time()). */
+void agent_set_clock(uint64_t (*utc_ns)(void));
 
 #endif /* VSLOP_CTL_AGENT_H */

@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# covers: src/manager_* src/manager.rc src/manager.manifest src/usbipd_win.h
+# covers: src/manager_* src/manager.rc src/manager.manifest src/usbipd_win.h src/disk/linked_clones.h
 # The VM manager's logic (src/manager_core.h): tests/test_manager.c with
 # ASan and UBSan. Then, when MinGW-w64 and Wine are here (MANAGER_WINE=0
 # skips it), build/vslop-manager.exe --selftest under Wine: it creates a VM

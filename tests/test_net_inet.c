@@ -425,6 +425,16 @@ static void test_options(void)
         CHECK(!net_parse_card(no[i], 1, &c, err, sizeof err) && err[0], "'%s' refused with a reason (%s)", no[i], err);
     }
     CHECK(net_parse_card("user,host", 1, &c, err, sizeof err) && !inet_on(1), "user again: not internal");
+    /* mac= (0.4): taken on an internal card, and it wins over the address made from the UUID */
+    uint8_t m[6], want[6] = { 0x52, 0x54, 0x00, 0xab, 0xcd, 0xef };
+    CHECK(net_option("internal=lab,mac=52:54:00:AB:CD:EF,model=e1000e") && inet_on(0), "internal=lab,mac=...");
+    net_card_mac(0, m);
+    CHECK(!memcmp(m, want, 6), "-net internal=lab,mac=: the card has that address (%02x:%02x:%02x)", m[3], m[4], m[5]);
+    err[0] = 0;
+    CHECK(!net_parse_card("internal=lab,mac=01:00:5e:00:00:01", 1, &c, err, sizeof err), "a multicast mac= refused on an internal card");
+    CHECK(net_option("internal=lab") && inet_on(0), "internal=lab again, no mac=");
+    net_card_mac(0, m);
+    CHECK(memcmp(m, want, 6) && m[0] == 0x52 && m[1] == 0x54 && m[2] == 0, "without mac=: the internal card's own address again");
     CHECK(net_option("none") && !inet_on(0), "-net none");
 }
 

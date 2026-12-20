@@ -13,6 +13,17 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- tools/vslop_mgr.py (the bench's instance manager) takes `-usbdev BUSID`
+  and `-usbdev usbip:127.0.0.1[:PORT],busid=BUSID`: this host's USB/IP
+  server only, at most 4 devices. (`-bios-vars` it has taken since 2026-12-18.)
+- virtio-rng (`-rng [on|off]`, vm.cfg `rng = off`; **on by default**, also
+  under `-profile secure`): random bytes from the host's random source
+  for the guest's kernel at PCI 00:18.0 (1AF4:1044), so a fresh guest's
+  keys never come from a weak pool. At most 64 KB per doorbell, 1 MB/s on
+  average; a failing host source gives nothing (the request waits).
+  Snapshots get a section for it; a machine snapshot taken by 0.3 or
+  older loads as before, the new device starting as at power-on. The guest tools disc installs viorng for Windows
+  guests.
 - Network modes `-net user,restrict=hostonly` (the guest reaches this
   computer's 127.0.0.1 through 10.0.2.2 and DNS, nothing else) and
   `restrict=isolated` (nothing at all: DHCP, and DNS answered by the NAT
@@ -34,15 +45,107 @@ moves those lines under a new version heading (docs/RELEASING.md).
   answer and source in a text file, `dns log` and `stat` on the control
   port). In vm.cfg `net` lines and in vslop-manager's network card
   dialog (log, hosts file copied into the VM's folder, sinkhole).
+- `vslop set NAME KEY=VALUE ...`: change a powered-off library VM's
+  vm.cfg from a command line, as `VBoxManage modifyvm` and `Set-VM` do;
+  every key of the VM format, checked as the manager's Settings check it
+  and then by vslop's own option table (a refusal names the reason and
+  changes nothing); an empty value removes a key; the first value of a
+  repeating key (`disk`, `net`, `share`, `usb-device`, `usbdev`) replaces
+  its lines, further ones add; `--list` shows every key with its value.
+  Refused while the VM runs.
+- `vslop clone NAME NEWNAME`: a new library VM from a powered-off one;
+  its disks copied as they are now (through its snapshots, flat, sparse;
+  VDI stays VDI with a new UUID), a new TPM, SMBIOS UUID and MAC
+  addresses (`--keep-mac` keeps the MACs), UEFI variables copied, made in a temporary folder renamed at the end, the
+  space checked first.
+- `vslop clone NAME NEWNAME --linked SNAPSHOT`, and the manager's Clone...
+  "Linked clone" tick box: a clone that copies no disk; its disks are
+  differencing images on that snapshot of the source, which the source
+  then keeps (delete and restore of it refused, naming the clone) for as
+  long as the clone exists.
+- `mac=XX:XX:XX:XX:XX:XX` on `-net`, `-nic` and a VM file's `net` line:
+  the card's MAC address.
+- Save state: `vslop stop NAME --save` and the control port's
+  `savestate` keep the running state with the disks (a live snapshot
+  "Saved state") and switch off; the next start resumes from it and
+  removes it; `vslop list` shows such a VM as `saved`.
+- vslop-manager: a right-click menu on the VM list with Save state and
+  power off, Clone... (progress, Cancel), and the `saved` state in the
+  list; Settings > Storage > Size... makes a disk larger. The VM window:
+  Machine > Save state and power off, and Save state in its close dialog.
+- `vslop -resize IMAGE SIZE`: a disk image made larger (never smaller):
+  raw as a sparse file, a dynamic VDI with its block map grown in place
+  or with its first blocks moved, crash-safe; refused with snapshots, for
+  fixed-size VDIs and while in use.
+- Guest agent protocol 2 (`vslop-agent 2` on the guest tools disc): the
+  guest's network addresses are shown as "Guest IP" in vslop-manager's
+  details pane and by `vslop show NAME` (control port `agent ip`); Shut
+  down (manager, `vslop stop NAME`, control port `shutdown`, a service
+  stop) asks the guest agent first and presses the ACPI power button only
+  when the agent is missing, refuses or does not answer, or 30 s after
+  it agreed; the guest's clock is set to the host's after a snapshot is
+  loaded, a resume or host sleep, and by `agent time-sync`. The guest's
+  answers are checked and count only for a request the host made
+  (SECURITY.md "Guest agent"). An agent from the 0.3 disc keeps the
+  clipboard and files; vslop says "update the guest tools" for the rest.
+- **Hyper-V enlightenments** for Windows guests: `-hyperv [on|off|LIST]`
+  (vm.cfg `hyperv = on`; vslop-manager Settings > System, "Hyper-V
+  enlightenments (faster Windows guests)"). The guest then uses the
+  hypervisor's paravirtual reference clock, synthetic interrupt controller
+  and timers, hypercall page and frequency MSRs instead of emulated timers.
+  Off by default. `on` gives everything this Windows (Windows 11 or Server
+  2022 and later) or this KVM offers and leaves the rest out with a note;
+  a list such as `relaxed,vpindex,time,synic,stimer,frequencies` gives
+  exactly those or refuses to start. Features: relaxed, vpindex, runtime,
+  time, synic, stimer, stimer-direct, frequencies, vapic, ipi, tlbflush,
+  idle; those from synic on (except frequencies) need the APIC. A snapshot
+  cannot be saved while it is on. Details and the measurement plan:
+  docs/HYPERV_ENLIGHTENMENTS.md; `tools/hyperv_bench.ps1` measures a
+  Windows guest with and without it.
 - Internal networks between VMs: `-net internal=NAME` / `-nic
-  internal=NAME` (vm.cfg `net = internal=NAME`, vslop-manager's card
-  dialog: Network "Internal network" and its name) puts a card on a
+  internal=NAME` (with `model=`, `mac=` and `capture=`; vm.cfg `net =
+  internal=NAME`; vslop-manager's card dialog: Network "Internal
+  network" and its name) puts a card on a
   virtual switch shared by every VM of this user that names the same
   network; the guests reach each other and nothing else (no NAT, no DHCP:
   static addresses such as 192.168.200.0/24). No admin rights or drivers:
   loopback UDP with every frame encrypted and authenticated, at most 16
   cards per network, jumbo frames up to 9018 bytes; `stat` and
   `capture=` work on these cards.
+
+### Changed
+- `make test-changed` and CI's pull-request plan: a new fuzz target
+  (its harness, seeds, its name and case line in tests/fuzz/build.sh and
+  tests/test_fuzz_repro.sh) runs only that target; a change to the
+  scripts' shared parts still runs every target.
+- `-noapic` with `-bios` (a UEFI firmware) is refused: without the APIC
+  vslop gives no ACPI tables, and the firmware's guest had no PCI
+  interrupt routing it could use (a Linux guest's virtio-net got no
+  DHCP lease). `-noapic` with the built-in BIOS or `-kernel` routes PCI
+  interrupts through the PIC (IRQ 10/11, `$PIR`); virtio-net now shown to
+  work there too.
+- The control port's `shutdown [SECONDS]` tries the guest agent before
+  the power button; `shutdown button [SECONDS]` keeps the button alone.
+
+### Fixed
+- vslop-manager's Snapshots window, for a VM still running from an older
+  vslop (no control pipe): the line under the tree says "This VM was
+  started by an older vslop: power it off and start it again from this
+  manager to take live snapshots" and Take and Restore are off, where a
+  live Take used to fail with no clear reason. `vslop snapshot NAME
+  take|restore` says the same.
+- `vslop -snapshot ""` (an empty VM folder, as vslop-manager could pass)
+  never ended on Windows: the refusal went through `die()`, whose message
+  box nobody saw while the manager ran the command hidden. An empty or
+  missing VM folder is now refused with a message and exit status 1, and
+  every `vslop -snapshot` refusal is printed (through `term_filter()`)
+  instead of `die()`.
+- `-hda` (or a writable `-drive`) on a disk that another VM's disk
+  snapshot froze (a disk imported in place, outside its VM folder) only
+  warned "READ-ONLY", and the guest then got write errors. vslop now
+  looks for the VM in the manager's library whose `snapshots.cfg` froze
+  it and refuses at start: "DISK belongs to a snapshot of VM X: start that
+  VM, or restore or delete its snapshot". `-drive DISK,ro` still works.
 
 ### Security
 - A VM file's `audio = wav:FILE` must name a file inside the VM's folder
@@ -55,9 +158,7 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 Snapshots and USB devices: live snapshots of a running VM with its disks,
 webcams and other isochronous USB devices over USB/IP, host USB devices
-chosen in the manager, and a Captures window. Not yet run on Windows: live
-snapshots, the manager's USB page and the Captures window (see
-"Not yet run on Windows" in each entry).
+chosen in the manager, and a Captures window.
 
 ### Added
 - vslop-manager: a **Captures** window (toolbar button) lists the
@@ -65,23 +166,21 @@ snapshots, the manager's USB page and the Captures window (see
   thumbnails, kind, date and size, newest first, and opens, renames
   (the extension stays; a taken name is refused) and deletes them (to the
   Recycle Bin), or shows one in Explorer. Names from the folder are
-  treated as untrusted (SECURITY.md "Screenshots and recording"). Run
-  under Wine only; never on Windows.
+  treated as untrusted (SECURITY.md "Screenshots and recording").
 - Live snapshots: on a VM started from its folder (`-config`, as the
   manager starts it) `snapshot save/load NAME` hold the disks together
   with the running state - disk snapshots (snapshots.cfg) with a state
-  file `Snapshots/{UUID}.state` each. Not yet run on Windows.
+  file `Snapshots/{UUID}.state` each.
 - The manager's Snapshots window and `vslop snapshot NAME take|restore`
   work on a running VM: it takes or restores its disks with its running
   state and runs on (control port `snapshot take|restore`). Deleting a
-  snapshot still needs the VM powered off. Not yet run on Windows.
+  snapshot still needs the VM powered off.
 - Host USB devices: webcams and other isochronous IN devices over USB/IP
   (`-usbdev`). vslop keeps the camera's transfers requested from
   usbipd-win ahead of the guest and queues what comes back (up to about
   256 ms), so a briefly busy guest loses no frames; `stat` (and `usb`)
-  count every packet dropped, by reason. Run on Windows with two UVC
-  cameras in an Ubuntu 24.04 guest. Not yet: isochronous OUT (USB
-  speakers), Windows guests' camera driver.
+  count every packet dropped, by reason. Isochronous OUT (USB speakers)
+  is not supported yet.
 - vm.cfg `usb-device = VID:PID[,serial=S][,server=127.0.0.1[:PORT]]`: a
   host USB device named by its vendor and product ID (and serial), not by
   the bus ID that changes with the port; vslop-manager and `vslop start
@@ -96,7 +195,7 @@ snapshots, the manager's USB page and the Captures window (see
 - vslop-manager: Settings > USB devices - this computer's USB devices from
   usbipd-win (how to install it when it is missing), Add to this VM,
   Remove, Share (runs `usbipd bind --busid ID` as administrator after
-  asking; never run on Windows yet), Attach now / Detach now while the VM
+  asking), Attach now / Detach now while the VM
   runs.
 
 ### Changed

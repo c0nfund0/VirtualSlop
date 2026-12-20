@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# covers: src/disk/disk_snap.* src/disk/disk_snap_ops.c src/disk/vdi_diff.* src/disk/disk_vdi.* src/core/vslop_config.*
+# covers: src/disk/disk_resize.* src/disk/disk_snap.* src/bios/bios_disk.c src/disk/disk_snap_ops.c src/disk/linked_clones.h src/disk/vdi_diff.* src/disk/disk_vdi.* src/core/vslop_config.*
 # Disk snapshots of a powered-off VM (vslop -snapshot; src/disk/disk_snap*.c,
 # vdi_diff.c), no hypervisor: tests/test_disk_snap.c runs the same code as
 # vslop on real files.
@@ -16,7 +16,8 @@
 #     afterwards must leave the base equal to the current state.
 #  4. safety: a frozen base opened directly gets its writes in memory; a
 #     changed raw base and a missing image are refused; a running VM (its
-#     image locked) refuses every operation; -compact refuses a frozen base.
+#     image locked) refuses every operation; -compact refuses a frozen base;
+#     an empty or missing VM folder is refused with exit status 1.
 #  4b. a VM folder whose snapshots.cfg names files outside it (SECURITY.md
 #     AUD-02, AUD-03) is refused, by -hda and by the operations; a disk
 #     vm.cfg names outside the folder (imported in place) still works.
@@ -33,7 +34,7 @@ rm -rf $B; mkdir -p $B
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
 if ! echo 'int main(void){return 0;}' | cc $SAN -x c -o $B/probe - 2>/dev/null; then SAN=""; fi
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror $SAN -Isrc -Itests -o $B/t tests/test_disk_snap.c \
-    src/disk/disk_vdi.c src/disk/disk_vbox.c src/disk/disk_snap.c src/disk/disk_snap_ops.c src/disk/vdi_diff.c \
+    src/disk/disk_vdi.c src/disk/disk_vbox.c src/disk/disk_snap.c src/disk/disk_snap_ops.c src/disk/vdi_diff.c src/disk/disk_resize.c \
     src/core/vslop_config.c src/core/log.c src/core/term_filter.c
 export ASAN_OPTIONS=detect_leaks=0
 T=$(pwd)/$B/t
@@ -142,6 +143,21 @@ sleep 0.5
 qn $T snap s take S2
 grep -q "the VM is running" log || fail "no message for a VM that runs"
 wait
+# no VM, or a folder that is not there: refused with a message and exit
+# status 1, never through die() (on Windows a message box nobody sees when
+# vslop-manager runs the command; the test's die() exits 3)
+for vm in "" " " nothere nothere/vm.cfg; do
+    : >log; rc=0; $T snap "$vm" list >>log 2>&1 || rc=$?
+    [ $rc = 1 ] || { cat log; fail "snapshot of VM '$vm': exit $rc, not a refusal"; }
+done
+: >log; $T snap "" take S1 >>log 2>&1 || true
+grep -q "no VM given" log || fail "no message for an empty VM folder"
+: >log; $T snap nothere list >>log 2>&1 || true
+grep -q "cannot open nothere/vm.cfg" log || fail "no message for a missing VM folder"
+if [ -x ../vslop ]; then
+    : >log; rc=0; timeout 20 ../vslop -snapshot "" list >>log 2>&1 </dev/null || rc=$?
+    [ $rc = 1 ] && grep -q "no VM given" log || fail "vslop -snapshot \"\": exit $rc"
+fi
 if [ -x ../vslop ]; then
     qn ../vslop -compact s/disk.img
     q ../vslop -snapshot s list
@@ -198,7 +214,25 @@ printf 'format = 2\nname = t\ndisk = %s,bus=ahci\n' "$(pwd)/out/base.img" >ip/vm
 q $T snap ip take S1
 cp ip/m0 ip/m1; q $T write ip ip/m1 31; q $T read ip ip/m1
 q $T snap ip take S2; q $T snap ip restore S1; q $T read ip ip/m0
-q $T snap ip delete S2; q $T snap ip delete S1; q $T read ip ip/m0
+q $T snap ip delete S2
+# that frozen base given to another VM (-hda): refused at start, naming the
+# VM whose snapshot froze it (the library: VSLOP_LIBRARY), not opened for
+# the guest to get write errors; read-only (-drive FILE,ro) it still works
+if [ -x ../vslop ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+    : >log; rc=0
+    VSLOP_LIBRARY=$(pwd) timeout 30 ../vslop -hda out/base.img -fda ../../tests/bootdemo.img -boot a -m 16 -timeout 10 \
+        </dev/null >>log 2>&1 || rc=$?
+    [ $rc != 0 ] && grep -q 'out/base.img belongs to a snapshot of VM "t"' log || { cat log; fail "-hda on another VM's frozen base: exit $rc"; }
+    : >log
+    VSLOP_LIBRARY=$(pwd) timeout 30 ../vslop -drive out/base.img,ro -fda ../../tests/bootdemo.img -boot a -m 16 \
+        -keys 'hi\e' -expect 'vslop test OK' -timeout 20 </dev/null >>log 2>&1 || { cat log; fail "-drive FILE,ro on a frozen base"; }
+    : >log; rc=0   # outside the library: the warning (with its hint), as before
+    VSLOP_LIBRARY=$(pwd)/out timeout 30 ../vslop -hda out/base.img -fda ../../tests/bootdemo.img -boot a -m 16 \
+        -keys 'hi\e' -expect 'vslop test OK' -timeout 20 </dev/null >>log 2>&1 || rc=$?
+    grep -q "READ-ONLY" log && grep -q "start the VM it belongs to" log || { cat log; fail "the read-only warning's hint"; }
+    frozen_checked=", another VM's frozen base refused at start"
+fi
+q $T snap ip delete S1; q $T read ip ip/m0
 [ ! -f ip/snapshots.cfg ] || fail "in place: snapshots left"
 
 # ---------------------------------------------------------------- 5
@@ -322,5 +356,121 @@ for kind in raw vdi; do
     done
 done
 
+# 8. vslop -resize (0.4): raw and dynamic VDI grown, compared with qemu-img;
+#    the VDI's map grown in place, with blocks moved, in two steps; every
+#    write of each crashed: the image checks and reads as before (or as
+#    after), and running it again finishes; refusals change nothing
+R=resize
+rm -rf $R; mkdir -p $R
+head -c 3M /dev/urandom >$R/r3
+truncate -s 64M $R/src.raw
+dd if=$R/r3 of=$R/src.raw bs=1M seek=0 conv=notrunc status=none
+dd if=$R/r3 of=$R/src.raw bs=1M seek=30 conv=notrunc status=none
+dd if=$R/r3 of=$R/src.raw bs=1M seek=61 conv=notrunc status=none
+rcrash=0
+for target in 100M 2G 16T; do
+    qemu-img convert -f raw -O vdi $R/src.raw $R/a0.vdi
+    n=1
+    while :; do
+        cp $R/a0.vdi $R/a.vdi
+        rc=0; $T -crash $n resize $R/a.vdi $target >>log 2>&1 || rc=$?
+        [ $rc = 0 ] && break
+        [ $rc = 99 ] || { tail -n 5 log; fail "resize $target: exit $rc at write $n"; }
+        # whole: vslop opens it, qemu-img reads the same data (its check may
+        # count a moved block twice: a leak, not a loss - docs/USAGE.md)
+        q $T open $R/a.vdi
+        q qemu-img compare $R/a.vdi $R/src.raw
+        q $T resize $R/a.vdi $target                     # again: it finishes
+        q $T open $R/a.vdi
+        q qemu-img compare $R/a.vdi $R/src.raw
+        q ../vslop -compact $R/a.vdi                     # -compact gives a leaked block back
+        q qemu-img check $R/a.vdi
+        q qemu-img compare $R/a.vdi $R/src.raw
+        n=$((n + 1)); rcrash=$((rcrash + 1))
+        [ $n -lt 200 ] || fail "resize $target: no end"
+    done
+    q qemu-img check $R/a.vdi
+    q qemu-img compare $R/a.vdi $R/src.raw
+    qemu-img info $R/a.vdi | grep -q "virtual size: $(echo $target | sed 's/M$/ MiB/; s/G$/ GiB/; s/T$/ TiB/')" || { qemu-img info $R/a.vdi; fail "resize $target: size"; }
+done
+cp $R/src.raw $R/b.raw
+q $T resize $R/b.raw 1G
+[ "$(stat -c %s $R/b.raw)" = 1073741824 ] && cmp -n 67108864 $R/b.raw $R/src.raw || fail "resize of a raw image"
+qn $T resize $R/b.raw 512                            # never smaller
+qn $T resize $R/b.raw 2x
+cp $R/a0.vdi $R/c.vdi
+qn $T resize $R/c.vdi 32M
+head -c 8M /dev/urandom >$R/full.raw; qemu-img convert -f raw -O vdi $R/full.raw $R/full.vdi
+qn $T resize $R/full.vdi 4G                          # every block allocated, no room in the map
+grep -q "every block allocated.*copy it to a new VDI first" log || fail "resize: the full VDI's reason"
+qemu-img convert -f raw -O vdi -o static=on $R/full.raw $R/fixed.vdi
+qn $T resize $R/fixed.vdi 1G
+grep -q "fixed-size VDI" log || fail "resize: the fixed VDI's reason"
+mkvm $R/vm vdi                                      # with a snapshot: neither the base nor its top
+q $T snap $R/vm take one
+cp $R/vm/disk.vdi $R/before.vdi
+qn $T resize $R/vm/disk.vdi 1G
+grep -q "has snapshots" log || fail "resize: a disk with snapshots"
+top=$(ls $R/vm/Snapshots/*.vdi | head -1)
+qn $T resize "$top" 1G
+cmp -s $R/vm/disk.vdi $R/before.vdi || fail "resize: a refused resize changed the disk"
+rm -f $R/vm/snapshots.cfg; chmod u+w $R/vm/disk.vdi   # VirtualBox's way: only the child in Snapshots names it
+qn $T resize $R/vm/disk.vdi 1G
+grep -q "builds on it" log || fail "resize: a VDI with a child in Snapshots"
+qemu-img convert -f raw -O vdi $R/src.raw $R/busy.vdi
+flock -x $R/busy.vdi sleep 3 & FL=$!
+sleep 0.3
+qn $T resize $R/busy.vdi 1G
+wait $FL
+grep -q "in use" log || fail "resize: a disk in use"
+rm -rf $R
+
+# ---------------------------------------------------------------- 8
+# linked clones (0.4): the source's linked-clones.cfg (untrusted) keeps the
+# snapshots a clone builds on; a stale record (no vm.cfg) is ignored; a
+# damaged file refuses every delete and restore; the clone's own "linked"
+# snapshot is never deleted
+L=lib; rm -rf $L; mkdir -p $L
+mkvm $L/src raw
+q $T snap $L/src take one; q $T snap $L/src take two; q $T snap $L/src take three
+mkdir -p "$L/Cl Link"; : >"$L/Cl Link/vm.cfg"
+printf '# a comment\nclone = 2,Cl Link\n' >$L/src/linked-clones.cfg
+: >log; qn $T snap $L/src delete two
+grep -q 'the linked clone "Cl Link" is built on snapshot "two"; deleting "two"' log || fail "linked: delete of the clone's snapshot"
+: >log; qn $T snap $L/src restore two
+grep -q 'restoring "two" is refused' log || fail "linked: restore of the clone's snapshot"
+: >log; qn $T snap $L/src delete one                # two's images build on one's
+grep -q 'whose disks build on this one' log || fail "linked: delete of an ancestor"
+q $T snap $L/src delete three; q $T snap $L/src restore one
+rm "$L/Cl Link/vm.cfg"                                # the clone deleted: the record is stale
+q $T snap $L/src restore two; q $T snap $L/src delete two
+for bad in 'clone = 1,../x' 'clone = 1,a/b' 'clone = 1,.hid' 'clone = 0,x' 'clone = 1,' 'clone=1,x' 'clone = 99999999,x' 'other = 1'; do
+    printf '%s\n' "$bad" >$L/src/linked-clones.cfg
+    : >log; qn $T snap $L/src delete one
+    grep -q 'linked-clones.cfg line 1: not "clone = ID,NAME"' log || { cat log; fail "linked: bad record '$bad'"; }
+done
+i=0; : >$L/src/linked-clones.cfg; while [ $i -lt 65 ]; do echo "clone = 1,c$i" >>$L/src/linked-clones.cfg; i=$((i+1)); done
+: >log; qn $T snap $L/src delete one
+grep -q "more than 64 linked clones" log || fail "linked: too many records"
+head -c 70000 /dev/zero | tr '\0' '#' >$L/src/linked-clones.cfg
+: >log; qn $T snap $L/src delete one
+grep -q "larger than 64 KB" log || fail "linked: a large record file"
+printf 'clone = 9,x\n\0clone = 1,Cl Link\n' >$L/src/linked-clones.cfg   # a NUL could hide a record
+: >log; qn $T snap $L/src delete one
+grep -q "is not a text file" log || fail "linked: a record file with a NUL"
+rm $L/src/linked-clones.cfg
+q $T snap $L/src delete one
+# a clone's own snapshot marked linked: the tree round-trips it, delete refuses it
+mkvm $L/c raw
+q $T snap $L/c take base
+sed -i 's/^images = /linked = 1\nimages = /' $L/c/snapshots.cfg
+q $T tree $L/c/snapshots.cfg
+: >log; qn $T snap $L/c delete base
+grep -q "is this linked clone's base" log || fail "linked: the clone's base deleted"
+sed 's/^linked = 1/linked = 2/' $L/c/snapshots.cfg >$L/bad.cfg
+: >log; qn $T tree $L/bad.cfg; grep -q "linked: 1, once" log || fail "linked: a bad linked value"
+rm -rf $L
+lnk="linked clones (records keep the snapshot and its ancestors from delete and restore, stale ones ignored, 12 bad files refused, the clone's base kept)"
+
 cd ..; rm -rf disk-snap-test
-echo "PASS: disk snapshots: live snapshots (take, restore, refusals, $lcrash crash points), live push and switch on a running disk ($live), raw and VDI bases (take, restore, -keep, delete with merges; qemu-img checks the merged VDI), $crashes crash points each repaired, frozen bases kept unwritten, changed/missing images and a running VM refused, damaged snapshots.cfg refused, a VM folder that names files outside it refused (AUD-02/03), a disk outside named by vm.cfg works"
+echo "PASS: disk snapshots: $lnk, resize (raw; VDI in place, blocks moved, two steps to 16T, $rcrash crash points each checked by qemu-img, finished, compacted clean; fixed, full, snapshots, busy refused), live snapshots (take, restore, refusals, $lcrash crash points), live push and switch on a running disk ($live), raw and VDI bases (take, restore, -keep, delete with merges; qemu-img checks the merged VDI), $crashes crash points each repaired, frozen bases kept unwritten, changed/missing images and a running VM refused, damaged snapshots.cfg refused, a VM folder that names files outside it refused (AUD-02/03), a disk outside named by vm.cfg works${frozen_checked:-}"

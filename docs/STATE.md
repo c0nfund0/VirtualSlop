@@ -109,6 +109,105 @@ Run on Linux/KVM:
   running, the take going to `vslop snapshot`; picture
   `snapshots-running.png`). **Never run on Windows.** Online delete is
   a later item (ROADMAP Stage V).
+- **vslop set (0.4, 2026-12-20, branch feature/0.4-vmops).** `vslop set
+  NAME KEY=VALUE ...` and `--list` (`vl_set()` in `src/ctl/vmlib.c`;
+  `mgr_set_key()`, `mgr_set_finish()` in `src/manager_core.h`, sharing the
+  Settings dialog's limits `MGR_RAM_MIN/MAX`, `MGR_CPUS_MAX`,
+  `mgr_boot_ok()`, `MGR_TOKEN_MIN`; vslop's own check
+  `opts_check_words()` in `src/core/options.c`, the write through the
+  platform's `host_save_file()`). Tests: `tests/test_vmlib.sh` (unit: a
+  round trip with repeated keys, removal, 22 refusals each with its reason
+  and vm.cfg unchanged, refused while running and on a broken vm.cfg;
+  KVM part: `build/vslop set` with the real option checks, refused while
+  running; Wine: `vslop.exe set` with vslop.exe's checks). **Never run on
+  Windows.**
+- **vslop clone (0.4, 2026-12-20, branch feature/0.4-vmops).** `vslop
+  clone NAME NEWNAME`: the plan in `vl_clone()` (`src/ctl/vmlib.c`: what
+  is copied, renamed or made absolute, the new vm.cfg with a new SMBIOS
+  UUID and new MACs, `mac=` on each `net` line, unless `--keep-mac`;
+  `mac=` parsed by `net_parse()` in `src/net/net_user.c`, unit-tested in
+  `tests/test_nohost.c`), the files in `dcopy_clone()` (`src/disk/disk_copy.c`: the current
+  state of each disk through snapshots.cfg read with `disk_open()`,
+  written as a raw file or a new dynamic VDI (`vdi_create_dynamic()`),
+  zero blocks skipped; the space check; the temporary folder and its
+  rename through `DsnapHost.rename_dir`/`rmdir`). Tests:
+  `tests/test_vmlib.sh` (unit: the plan for a VM with every kind of path;
+  refusals; KVM: a raw disk and a VDI under a snapshot cloned, `cmp` and
+  `qemu-img check`/`compare`, the leftover of an interrupted clone
+  removed, the clone boots bootdemo; refused while running; Wine:
+  vslop.exe clone, a share path made absolute). Not tested: the space
+  refusal (no small drive here), large disks. **Never run on Windows.**
+  **Linked clones** (`--linked SNAPSHOT`): `vl_link_job()` in vmlib.c
+  (the source snapshot's image per disk through the host hook
+  `linked_image` = `dcopy_linked_image()`), `dc_link_build()` in
+  disk_copy.c (a differencing VDI per disk on that image, the clone's
+  snapshots.cfg with one snapshot marked `linked = 1`, the source's
+  record added through `dsnap_link_add()` before the rename);
+  `linked-clones.cfg` read by `dsnap_links()` (disk_snap.c, untrusted:
+  bounded, bare folder names only, fail closed), checked by
+  `ds_links_guard()` in disk_snap_ops.c on delete and restore. Tests:
+  `tests/test_disk_snap.sh` section 8 (delete/restore refused for the
+  snapshot and its ancestors, stale record ignored, 11 hostile files
+  refused, the clone's own base never deleted), `tests/test_vmlib.sh`
+  (unit: the plan; KVM: a clone linked to a snapshot of a raw disk +
+  VDI, nothing copied, the source refuses delete/restore, the clone
+  boots and takes a live snapshot, a stale record ignored), manager
+  `--selftest` under Wine (the tick box, vslop.exe clone --linked; Delete...
+  of a VM with a live linked clone or a damaged record file refused, a
+  stale record not), `tests/test_disk_snap_linux.sh` section 5 (KVM: an
+  Alpine guest reads the source snapshot's marker through a linked
+  clone on a differencing VDI and writes its own; the source's images
+  unchanged by sha256). The parser is `src/disk/linked_clones.h`, shared
+  by vslop and vslop-manager.
+  **Never run on Windows.**
+- **Manager and VM window for the 0.4 operations (2026-12-20, branch
+  feature/0.4-vmops).** `src/manager_vmops_win.h`: the VM list's
+  right-click menu, Save state (`vslop stop DIR --save` in a worker
+  thread), Clone... (`vslop clone`, output read line by line for the
+  progress bar; Cancel terminates it and deletes the `.NAME.clone`
+  folder's plain files), Settings > Storage > Size... (`vslop -resize`),
+  `saved` in the list (`mgr_snap_saved()`), a question before Settings of
+  a saved VM. `vslop.exe`: Machine > Save state and power off, the close
+  dialog's fourth choice (`CloseOps.can_save/savestate`). Tests:
+  `tests/test_manager.sh` (`--selftest` under Wine: saved listed, the
+  clone dialog clones through the real vslop.exe, Size... 2 MB -> 1 GB,
+  Size... under a snapshot refused, Save state without a control pipe
+  refused and the VM shown running again; picture
+  `dialog-clone.png`), `tests/test_close.sh` (the fourth choice in both
+  dialogs, absent when it cannot run), `tests/test_vmwin.sh` (the menu
+  item). Not tested: the right-click menu itself (TrackPopupMenu), a
+  Cancel during a real copy, Save state through a real VM's pipe from the
+  manager. **Never run on Windows.**
+- **Save state (0.4, 2026-12-20, branch feature/0.4-vmops).** Control
+  port `savestate` (`ctl_savestate()` in `src/ctl/control.c`: pause, live
+  take of "Saved state", power off), `vslop stop NAME --save`, `vslop
+  list` state `saved` (`mgr_snap_saved()`), `vslop set` refused while
+  saved. Resume: `dsnap_resume_prepare()` (`src/disk/disk_snap_ops.c`,
+  called by `opts_parse()`) renames the state file to
+  `Snapshots/resume-ID-{UUID}.state` and deletes the snapshot powered
+  off; `ctl_resume_set()`/`ctl_start()` keep the CPUs parked from the
+  start, a thread loads the file once all are parked (after
+  `machine_reset()`), deletes it, resumes. Tests: `tests/test_vmlib.sh`
+  (unit: --save on the pipe, refusals, `saved` in list; KVM: bootdemo
+  with typed keys saved, listed saved, set refused, resumed with the keys
+  on the screen, nothing left; by hand also with -smp 2). Not tested: a
+  start cut off between rename and delete, the not-resumable note, a
+  Linux or Windows guest. **Never run on Windows.**
+- **vslop -resize (0.4, 2026-12-20, branch feature/0.4-vmops).**
+  `src/disk/disk_resize.c`: raw images truncated longer; dynamic VDIs get
+  more blocks - the map extended in place when it fits, else data slots
+  below the new map's end moved (into unused slots, else new ones at the
+  end; the old header's block count limits a step, so a nearly full
+  image takes two), the new map written there, the header's layout
+  switched in one write of its first sector. Refusals: fixed VDI,
+  differencing VDI, snapshots (snapshots.cfg, or a child VDI in
+  Snapshots/), in use, every block allocated. Tests:
+  `tests/test_disk_snap.sh` section 8 (64 MB VDI to 100 MB, 2 GB and 16 TB,
+  qemu-img check/compare and size; every write of each crashed: the image
+  opens in vslop and reads the same in qemu-img, a second run finishes;
+  raw; the refusals). Known: after a crash midway `qemu-img check` may
+  count a moved block twice ("allocated blocks mismatch"), as after TRIM.
+  **Never run on Windows**, not with a VirtualBox-made VDI.
 - **vslop commands on the manager's library, and vslop.exe's double-click
   (2026-12-19).** `vslop list [--json]|show|start [--headless] [-- OPTS]|
   stop [--force] [--timeout S]|open|snapshot NAME ...` (`src/ctl/vmlib.c`,
@@ -489,7 +588,12 @@ Device status in one line each (Linux/KVM):
   (`pci_bios_route()` in `src/dev/dev_pci.c`); only without the APIC.
   `tests/test_fw_tables.sh` checks it, `tests/test_pirq_linux.sh` (KVM):
   Alpine `-noapic` finds INT A -> IRQ 11 and a virtio disk works on
-  XT-PIC. Not run on WHP. Known gaps: network: owner measured 1.1 Gbit/s
+  XT-PIC, and (2026-12-20) the virtio-net card gets a DHCP lease on its
+  XT-PIC line. With `-bios` (OVMF) `-noapic` is refused since 2026-12-20:
+  vslop gives no ACPI tables without the APIC, OVMF's own have no FADT,
+  Linux then clears the ELCR expecting ACPI to route the PCI IRQs, and
+  level interrupts are lost (tried on KVM: virtio-net got no DHCP lease).
+  Not run on WHP. Known gaps: network: owner measured 1.1 Gbit/s
   down, 310 Mbit/s up on Windows 11/WHP before the speed work above;
   after it (2026-12-17) 1.4-1.7 Gbit/s down (peaks 2.6), 300-430 Mbit/s up.
   Upload is bounded by per-packet cost: one 16 KB TSO packet per transmit
@@ -676,6 +780,32 @@ Device status in one line each (Linux/KVM):
   and without `-nested` saved). The same script: Alpine sees no `svm` in
   /proc/cpuinfo with no options, and sees it with `-nested` (this host's
   kvm_amd has nested=1).
+- Hyper-V enlightenments (`-hyperv [on|off|LIST]`, 0.4, 2026-12-20; off
+  by default): research and design in docs/HYPERV_ENLIGHTENMENTS.md (from
+  documentation and QEMU's WHPX code, not measured). Policy in
+  `src/core/cpu_hyperv.h` (names, needs, what needs the APIC, the WHP
+  synthetic processor feature bank, the Hyper-V CPUID leaves for KVM);
+  `on` narrows to what the host offers with a note, a list is all or
+  refused; `-noapic` with an APIC feature in a list is refused when the
+  options are read. WHP (`hyperv_enable()` in src/vslop.c): asks
+  `WHvCapabilityCodeSyntheticProcessorFeaturesBanks`, sets
+  `WHvPartitionPropertyCodeSyntheticProcessorFeaturesBanks` before
+  WHvSetupPartition (codes as numbers: this MinGW-w64 predates them), keeps
+  the hypervisor bit and the hypervisor's own answers for 40000000h-
+  40000010h (relaxed timing set by vslop); `VSLOP_DEBUG=hyperv` logs the
+  leaves. **Never run on WHP.** KVM (src/vslop_kvm.c): checks
+  `KVM_GET_SUPPORTED_HV_CPUID` and `KVM_CAP_HYPERV_SYNIC2`, writes
+  40000000h-40000005h, SynIC on per CPU, `KVM_EXIT_HYPERV` answered
+  (hypercalls: invalid code). `tests/test_hyperv_linux.sh` on this KVM
+  (Linux 6.8, AMD, 2026-12-20): Alpine 6.6 reports "Hypervisor detected:
+  Microsoft Hyper-V" and switches to hyperv_clocksource_tsc_page; a named
+  list with -smp 2 and -nested; no Hyper-V without the option; the
+  refusals; `snapshot save` refused with it, saved without. Every feature
+  but `idle` is offered by this KVM. vm.cfg `hyperv` (alone = on),
+  vslop-manager Settings > System tick box (keeps a hand-written list;
+  `--selftest` under Wine), `vslop_mgr.py` passes it.
+  `tools/hyperv_bench.ps1` (never run: no PowerShell here) is the
+  measurement; QUESTIONS.md 14 what the bench settles.
 - **No host access by default (2026-12-18, owner's decision, WP-A of
   docs/REVIEW_PLAN.md; SEC-011 fixed):** `-net user` now behaves as the
   old `-net user,nohost` (`src/net/net_nohost.c`: 10.0.2.2, 127/8 and
@@ -1068,6 +1198,21 @@ Device status in one line each (Linux/KVM):
   install.ps1 (the host's images folder still has the old disc; the new
   one is on the share as vslop-tools-agent.iso), the host's vslop_mgr.py
   does not know `-agent*` until reinstalled (use `-guest-tools`).
+  Protocol 2 (0.4, branch feature/0.4-guest-agent, drafted): INFO_REQ/
+  INFO (interfaces: control `agent ip`, manager "Guest IP",
+  `vslop show`), POWER (`agent shutdown|reboot`; `shutdown` tries the
+  agent, then the button: `agent_clean_shutdown()`, `pm_shutdown_later()`),
+  TIME_SET (`agent time-sync`, automatic after a snapshot load, resume,
+  poll gap, host clock jump; 10 s rate limit), REPLY; protocol 1 agents
+  get "update the guest tools". Tested: `tests/test_agent.sh` 2086 checks
+  (hostile lists, unasked answers, ids, timeouts), fuzz seeds,
+  `tests/test_agent_linux.sh` on KVM (agent ip, time-sync from 2001,
+  clock set after a snapshot load, shutdown through the agent with a
+  stand-in systemctl), `test_manager.sh` (mgr_agent_ips), `test_vmlib.sh`
+  (show with a hostile answer, stop through the agent). Never run on WHP:
+  the Windows agent's new code, the manager's Guest IP row, a service
+  stop through the agent, the platform UTC clock on Windows. Desktop
+  users lack the clock right on both systems (owner decision open).
 - Build hardening and releases (2026-12-18, WP-D, branch wp-d-build):
   Makefile `HARDEN_*` flags (Linux: canaries, FORTIFY 3 or 2, PIE, full
   RELRO, noexecstack, -fcf-protection, stack-clash; MinGW: canaries with
@@ -1167,6 +1312,28 @@ Device status in one line each (Linux/KVM):
   exit 1, after a recovery exit 0. Not run on WHP: the window title,
   -attach, snapshot save while crashed (D: space), `-on-crash` itself
   (the host's vslop_mgr.py does not know it until reinstalled).
+- virtio-rng (2026-12-20, branch feature/0.4-small; docs/ROADMAP_1.0.md
+  0.4): `-rng [on|off]`, on by default and kept under `-profile secure`
+  (paravirtual, reads nothing from the guest, rate-limited; an untrusted
+  guest is better off with good keys). `src/dev/dev_virtio_rng.c`: PCI
+  00:18.0, 1AF4:1044, class FF0000h, one queue of 64; bytes only from
+  `host_random()` (a failure rolls the request back into the ring: it
+  waits, nothing else is given); at most 4 KB per buffer, 64 KB per
+  doorbell, a 1 MB/s token bucket 64 KB deep, the rest served from
+  `vrng_poll()`. Snapshot section RNG0 (optional: a 0.3 snapshot is
+  loaded with `-rng on`, owner 2026-12-20: what 0.2/0.3 wrote keeps
+  loading - the PCI function is `snap_optional`, so the snapshot may lack
+  it, and the device is left as at power-on; a -rng off snapshot the same;
+  refused: the state with `-rng off`, or the state without its PCI
+  function). `stat` line. Guest tools
+  disc: viorng. Tested: `tests/test_virtio_rng.sh` (ASan+UBSan, 80
+  checks), fuzz target `virtio_rng` (seeds; gcc standalone run on 3000
+  mutated inputs, clean), `tests/test_snapshot.sh` (RNG0 round trip; a
+  0.3-style and a -rng off snapshot load with -rng on), KVM `tests/test_virtio_rng_linux.sh` (Alpine 6.6
+  virtio_rng: rng_current virtio_rng.0, 4096 bytes that gzip does not
+  shrink, 3 MB in about 3 s; `-rng off`: no device; a snapshot saved
+  with `-rng off` loaded into a `-rng on` vslop, the guest goes on). Never run on WHP;
+  viorng in a Windows guest never tried.
 - virtio-input and the secure profile (2026-12-19, branch
   feature/virtio-input; owner approved, docs/ROADMAP.md Stage S.5):
   `-virtio-input` adds a virtio keyboard (00:10.0) and tablet (00:11.0),

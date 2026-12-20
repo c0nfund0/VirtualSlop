@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
- * vmlib.c - the "vslop list|show|start|stop|open|snapshot" commands on
+ * vmlib.c - the "vslop list|show|start|stop|open|snapshot|set" commands on
  * vslop-manager's VM library (ctl/vmlib.h says what is shared with the
  * manager, and why).
  *
@@ -27,6 +27,7 @@
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
+#include "core/term_filter.h"
 
 #define VL_SHUTDOWN_S   120    /* the guest's time before vslop switches off: the manager's Shut down (SVC_TIMEOUT) */
 #define VL_WAIT_STOP_S  150    /* how long stop waits by default: that, and a margin */
@@ -49,11 +50,15 @@ typedef struct {
     const char *lib_arg;       /* --library */
     const char *exe;           /* --vslop: what start runs (tests), else h->exe */
     int json, headless, force, timeout;   /* timeout -1: the default */
+    int save;                  /* stop --save */
+    int keep_mac;              /* clone --keep-mac */
+    const char *linked;        /* clone --linked SNAPSHOT */
+    int list;                  /* set --list */
     char *pos[8]; int npos;    /* words that are not options */
     char **pass; int npass;    /* start: after "--"; snapshot: after the VM's name */
 } VlCtx;
 
-static const char *const vl_cmds[] = { "list", "show", "start", "stop", "open", "snapshot", "help" };
+static const char *const vl_cmds[] = { "list", "show", "start", "stop", "open", "snapshot", "set", "clone", "help" };
 
 int vmlib_is_command(const char *word)
 {
@@ -174,6 +179,22 @@ static int vl_scan(const VmlibHost *h, const char *lib, VlVm **out)
     return s.n;
 }
 
+int vmlib_disk_owner(const VmlibHost *h, const char *disk, int (*frozen_in)(const char *folder, const char *path),
+                     char *vm, size_t vmn)
+{
+    VlCtx c;
+    char err[300], full[MGR_PATH];
+    memset(&c, 0, sizeof c);
+    c.h = h;
+    if (!h->full_path(disk, full, sizeof full) || !vl_library(&c, err, sizeof err)) return 0;
+    VlVm *v;
+    int n = vl_scan(h, c.lib, &v), found = 0;
+    for (int i = 0; i < n && !found; i++)
+        if (frozen_in(v[i].dir, full)) { snprintf(vm, vmn, "%s", vl_name(&v[i])); found = 1; }
+    free(v);
+    return found;
+}
+
 /* NAME: the VM's name in the library (any case), else its folder (a path,
  * or the VM folder's vm.cfg). 1 = *out loaded (or with v->ok 0 and why) */
 static int vl_find(VlCtx *c, const char *name, VlVm *out, char *err, size_t errn)
@@ -227,9 +248,9 @@ static int vl_find(VlCtx *c, const char *name, VlVm *out, char *err, size_t errn
 }
 
 /* ------------------------------------------------------------ state */
-enum { VL_STOPPED, VL_RUNNING, VL_SVC_STOPPED, VL_SVC_RUNNING, VL_SVC_STARTING, VL_SVC_STOPPING, VL_ERROR };
+enum { VL_STOPPED, VL_RUNNING, VL_SVC_STOPPED, VL_SVC_RUNNING, VL_SVC_STARTING, VL_SVC_STOPPING, VL_ERROR, VL_SAVED };
 static const char *const vl_state_names[] = {
-    "stopped", "running", "stopped (service)", "running (service)", "starting (service)", "shutting down (service)", "error in vm.cfg"
+    "stopped", "running", "stopped (service)", "running (service)", "starting (service)", "shutting down (service)", "error in vm.cfg", "saved"
 };
 static void vl_svc_name(const VlVm *v, char *out, size_t n) { mgr_service_name(vl_name(v), out, n); }
 /* as the manager's list: its own run (running.pid), else the service's state */
@@ -247,7 +268,12 @@ static int vl_state(const VmlibHost *h, const VlVm *v, long *pid)
         if (st == 2) return VL_SVC_STARTING;
         if (st == 3) return VL_SVC_STOPPING;
     }
-    return VL_STOPPED;
+    char p[MGR_PATH];   /* save state: its next start resumes (snapshots.cfg) */
+    size_t n;
+    char *b = mgr_join(v->dir, "snapshots.cfg", p, sizeof p) ? h->read_file(p, 512 * 1024, &n) : NULL;
+    int saved = b && mgr_snap_saved(b, n);
+    free(b);
+    return saved ? VL_SAVED : VL_STOPPED;
 }
 static int vl_up(int st) { return st == VL_RUNNING || st == VL_SVC_RUNNING || st == VL_SVC_STARTING || st == VL_SVC_STOPPING; }
 
@@ -283,7 +309,8 @@ static void vl_print_list(FILE *f, const VmlibHost *h, VlVm *v, int n, int json)
             fputs(", \"os\": ", f); vl_json_str(f, v[i].vm.os);
             fputs(", \"type\": ", f); vl_json_str(f, vl_type(&v[i]));
             fputs(", \"state\": ", f);
-            vl_json_str(f, st == VL_ERROR ? "error" : vl_up(st) ? (st == VL_SVC_STARTING ? "starting" : st == VL_SVC_STOPPING ? "stopping" : "running") : "stopped");
+            vl_json_str(f, st == VL_ERROR ? "error" : vl_up(st) ? (st == VL_SVC_STARTING ? "starting" : st == VL_SVC_STOPPING ? "stopping" : "running") :
+                                                st == VL_SAVED ? "saved" : "stopped");
             fprintf(f, ", \"service\": %s", st >= VL_SVC_STOPPED && st <= VL_SVC_STOPPING ? "true" : "false");
             if (v[i].vm.ram_mb) fprintf(f, ", \"memory_mb\": %u", v[i].vm.ram_mb); else fputs(", \"memory_mb\": null", f);
             fprintf(f, ", \"cpus\": %d", v[i].vm.cpus ? v[i].vm.cpus : 1);
@@ -510,6 +537,11 @@ static int vl_stop(VlCtx *c, VlVm *v)
     int st = vl_state(h, v, &pid);
     int wait = c->timeout >= 0 ? c->timeout : c->force ? VL_WAIT_FORCE_S : VL_WAIT_STOP_S;
     vl_id(v, id, sizeof id);
+    if (c->save && c->force) { fprintf(stderr, "vslop stop: --save or --force, not both\n"); return 1; }
+    if (c->save && st >= VL_SVC_STOPPED && st <= VL_SVC_STOPPING) {
+        fprintf(stderr, "vslop stop --save: \"%s\" runs as a service; its state is saved only from a VM started by vslop-manager or vslop start\n", vl_name(v));
+        return 1;
+    }
     if (st == VL_SVC_RUNNING || st == VL_SVC_STARTING || st == VL_SVC_STOPPING) {   /* the manager's Shut down of a service VM */
         vl_svc_name(v, svc, sizeof svc);
         if (c->force) fprintf(stderr, "vslop: note: \"%s\" runs as a service: stopping the service (vslop presses the power button and switches off after %d s)\n", vl_name(v), VL_SHUTDOWN_S);
@@ -518,6 +550,13 @@ static int vl_stop(VlCtx *c, VlVm *v)
     } else if (st != VL_RUNNING) {
         printf("\"%s\" is not running.\n", vl_name(v));
         return 0;
+    } else if (c->save) {   /* the manager's Save state: a live snapshot "Saved state", then off */
+        int r = h->ctl(id, "savestate", reply, sizeof reply, err, sizeof err);
+        if (r <= 0) {
+            fprintf(stderr, "vslop: cannot save the state of \"%s\": %s\n", vl_name(v), r < 0 ? "it has no control pipe (started by an older vslop?)" : err);
+            return 1;
+        }
+        printf("Saved the state of \"%s\"; vslop start \"%s\" resumes it.\n", vl_name(v), vl_name(v));
     } else if (!c->force) {   /* the manager's Shut down: the power button; vslop switches off after VL_SHUTDOWN_S */
         char cmd[32];
         snprintf(cmd, sizeof cmd, "shutdown %d", VL_SHUTDOWN_S);
@@ -528,7 +567,10 @@ static int vl_stop(VlCtx *c, VlVm *v)
                     vl_name(v), r < 0 && !err[0] ? "it has no control pipe (started by an older vslop?)" : err, err2[0] ? "; " : "", err2, vl_name(v));
             return 1;
         }
-        printf("Pressed the power button of \"%s\"; vslop switches it off if the guest has not shut down in %d s.\n", vl_name(v), VL_SHUTDOWN_S);
+        if (strstr(reply, "guest agent"))
+            printf("Asked the guest agent of \"%s\" to shut it down; vslop presses the power button if it still runs in 30 s, "
+                   "and switches it off if the guest has not shut down in %d s.\n", vl_name(v), VL_SHUTDOWN_S);
+        else printf("Pressed the power button of \"%s\"; vslop switches it off if the guest has not shut down in %d s.\n", vl_name(v), VL_SHUTDOWN_S);
     } else {   /* the manager's Stop: off now, like pulling the plug */
         int r = h->ctl(id, "poweroff", reply, sizeof reply, err, sizeof err);
         if (r <= 0) {
@@ -599,8 +641,8 @@ static int vl_snap_live(VlCtx *c, VlVm *v)
     vl_id(v, id, sizeof id);
     int r = c->h->ctl(id, cmd, reply, sizeof reply, err, sizeof err);
     if (r < 0) {
-        fprintf(stderr, "vslop: \"%s\" is running without a control pipe (started by an older vslop?): power it off to %s snapshots\n",
-                vl_name(v), a[0]);
+        fprintf(stderr, "vslop: \"%s\": " VMLIB_OLD_VSLOP " (it has no control pipe; vslop start \"%s\" also starts it with one)\n",
+                vl_name(v), a[0], vl_name(v));
         return 1;
     }
     if (!r) { fprintf(stderr, "vslop: %s\n", err); return 1; }
@@ -633,6 +675,13 @@ static int vl_show(VlCtx *c, VlVm *v)
     vl_line("Folder:", v->dir);
     if (st == VL_RUNNING) { snprintf(b, sizeof b, "running (process %ld)", pid); vl_line("State:", b); }
     else vl_line("State:", vl_state_names[st]);
+    if (st == VL_RUNNING) {   /* the guest agent's list; only address characters reach the terminal (mgr_agent_ips()) */
+        char id[MGR_ID_MAX + 1], reply[4200], err[300], ips[600];
+        vl_id(v, id, sizeof id);
+        int r = h->ctl(id, "agent ip", reply, sizeof reply, err, sizeof err);
+        if (r > 0 && mgr_agent_ips(reply, ips, sizeof ips)) vl_line("Guest IP:", ips);
+        else vl_line("Guest IP:", "unknown (needs the guest agent in the guest)");
+    }
     if (!v->ok) { vl_line("Error:", v->err); return 1; }
     vl_line("Type:", vl_type(v));
     vl_line("Note:", vm->desc);
@@ -679,7 +728,370 @@ static int vl_show(VlCtx *c, VlVm *v)
     return 0;
 }
 
+/* ------------------------------------------------------------ set */
+/* text from vm.cfg (untrusted) to the terminal: through term_filter() */
+static void vl_say(FILE *f, const char *s)
+{
+    TermFilter tf;
+    uint8_t ob[TF_SEQ_MAX + 2];
+    memset(&tf, 0, sizeof tf);
+    for (; *s; s++) {
+        size_t k = term_filter(&tf, (uint8_t)*s, ob);
+        if (k) fwrite(ob, 1, k, f);
+    }
+}
+/* what each key takes, for --list (the rest: vslop's option of that name) */
+static const struct { const char *key, *what; } vl_set_help[] = {
+    { "name", "the name shown" }, { "note", "one line of description" },
+    { "os", "windows11, linux, linux-secure, other" }, { "icon", "windows, linux, dos, other" },
+    { "m", "memory in MB, 16 to 1048576" }, { "smp", "CPUs, 1 to 64" }, { "boot", "a, c, d in order (e.g. dc)" },
+    { "bios", "firmware file (OVMF); empty: the built-in BIOS" }, { "tpm", "TPM state file, or none" },
+    { "hda", "boot disk (format 1)" }, { "cdrom", "boot CD (format 1)" },
+    { "disk", "FILE[,bus=ide|ahci|virtio][,media=disk|cdrom][,ro]; repeat for more" },
+    { "net", "user[,host][,restrict=internet][,model=virtio|e1000e], or none; repeat for more cards" },
+    { "share", "TAG=FOLDER[,ro][,uid=N][,gid=N][,reserve=MB]; repeat for more" },
+    { "usb-device", "VID:PID[,serial=S][,server=127.0.0.1[:PORT]]; repeat for more" },
+    { "usbdev", "[usbip:HOST[:PORT],busid=]ID; repeat for more" },
+    { "usb", "on or off" }, { "nested", "on or off" }, { "kbd", "us or fi" },
+    { "control", "PORT,token=SECRET (8 or more characters)" }, { "vnc", "[ADDR:]PORT[,password=FILE]" },
+    { "uuid", "SMBIOS UUID xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" },
+};
+typedef struct { const char *key; FILE *f; int n; } VlSetShow;
+static int vl_set_show_one(void *ctx, int line, const char *key, const char *val, char *err, size_t errn)
+{
+    VlSetShow *s = (VlSetShow *)ctx;
+    (void)line; (void)err; (void)errn;
+    if (strcmp(mgr_set_canon(key), s->key)) return 1;
+    fputs(s->n++ ? ", " : "", s->f);
+    vl_say(s->f, val ? val : "on");
+    return 1;
+}
+/* every key with the VM's value(s) now, as vm.cfg would be written */
+static int vl_set_list(const VlVm *v)
+{
+    static char text[CFG_MAX_FILE + 1], copy[CFG_MAX_FILE + 1];
+    char err[300];
+    if (!mgr_vm_write(&v->vm, text, sizeof text - 1, err, sizeof err)) { fprintf(stderr, "vslop: %s\n", err); return 1; }
+    printf("vslop set \"");
+    vl_say(stdout, vl_name(v));
+    printf("\" KEY=VALUE ...  (an empty VALUE removes the key: vslop's default)\n");
+    for (size_t i = 0; i < sizeof cfg_opts / sizeof cfg_opts[0]; i++) {
+        const char *k = cfg_opts[i].key, *what = NULL;
+        if (cfg_opts[i].kind == CFG_GONE || cfg_opts[i].kind == CFG_FORMAT || strcmp(mgr_set_canon(k), k)) continue;
+        for (size_t j = 0; j < sizeof vl_set_help / sizeof vl_set_help[0]; j++) if (!strcmp(vl_set_help[j].key, k)) what = vl_set_help[j].what;
+        VlSetShow s = { k, stdout, 0 };
+        printf("  %-16s ", k);
+        size_t n = strlen(text);
+        memcpy(copy, text, n + 1);
+        cfg_lex(copy, n, vl_set_show_one, &s, err, sizeof err);
+        if (!s.n) printf("-");
+        if (what) printf("   (%s)\n", what);
+        else printf("   (as vslop's -%s)\n", k);
+    }
+    return 0;
+}
+
+static int vl_set(VlCtx *c, VlVm *v)
+{
+    const VmlibHost *h = c->h;
+    long pid;
+    char why[600];
+    if (!v->ok) { fprintf(stderr, "vslop: %s: %s (fix it by hand first)\n", v->dir, v->err); return 1; }
+    if (c->list) return vl_set_list(v);
+    if (!c->npass) { fprintf(stderr, "usage: vslop set NAME KEY=VALUE [KEY=VALUE...]   (vslop set NAME --list shows the keys)\n"); return 1; }
+    int st = vl_state(h, v, &pid);
+    if (vl_up(st)) {   /* vslop reads vm.cfg at start: a change now would not apply, and the manager may write it too */
+        fprintf(stderr, "vslop: \"%s\" is %s: power it off to change its settings (vslop stop \"%s\")\n", vl_name(v), vl_state_names[st], vl_name(v));
+        return 1;
+    }
+    if (st == VL_SAVED) {   /* the saved state holds the old settings: its resume would be refused */
+        fprintf(stderr, "vslop: \"%s\" has a saved state, taken with its settings as they are: start it and shut it down first,\n"
+                        "  or discard the saved state (vslop snapshot \"%s\" delete \"%s\")\n", vl_name(v), vl_name(v), MGR_SAVED_NAME);
+        return 1;
+    }
+    if (!h->save_file) { fprintf(stderr, "vslop set: not supported by this build\n"); return 1; }
+    static MgrVm vm;
+    vm = v->vm;
+    char seen[8][CFG_MAX_KEY + 1];
+    int nseen = 0;
+    for (int i = 0; i < c->npass; i++) {
+        char key[CFG_MAX_KEY + 1], opt[CFG_MAX_KEY + 2], arg[MGR_PATH];
+        const char *w = c->pass[i], *eq = strchr(w, '=');
+        while (*w == '-') w++;
+        size_t kl = eq ? (size_t)(eq - w) : 0;
+        if (!eq || !kl || kl > CFG_MAX_KEY || eq < w) {
+            fprintf(stderr, "vslop set: \"%s\": KEY=VALUE (vslop set NAME --list shows the keys)\n", c->pass[i]);
+            return 1;
+        }
+        for (size_t k = 0; k < kl; k++) key[k] = (char)tolower((unsigned char)w[k]);
+        key[kl] = 0;
+        const char *val = eq + 1, *ck = mgr_set_canon(key);
+        int first = 1;
+        for (int k = 0; k < nseen; k++) if (!strcmp(seen[k], ck)) first = 0;
+        if (first && mgr_set_is_list(ck) && nseen < 8) mgr_copy(seen[nseen++], sizeof seen[0], ck);
+        if (!mgr_set_key(&vm, key, val, first, why, sizeof why)) {
+            fprintf(stderr, "vslop set: %s: %s\n", key, why);
+            return 1;
+        }
+        if (h->check_opt && mgr_set_check_args(v->dir, key, val, opt, sizeof opt, arg, sizeof arg)) {
+            char *args[3] = { (char *)"vslop", opt, arg };
+            if (!h->check_opt(3, args, why, sizeof why)) {
+                fprintf(stderr, "vslop set: %s: ", key);
+                vl_say(stderr, why);   /* the option's message quotes the value */
+                fputc('\n', stderr);
+                return 1;
+            }
+        }
+    }
+    if (!mgr_set_finish(&vm, why, sizeof why)) { fprintf(stderr, "vslop set: %s\n", why); return 1; }
+    MgrVnc x;
+    if (vm.vnc[0] && mgr_vnc_parse(vm.vnc, &x) && x.password[0]) {   /* the Settings dialog's check */
+        char pw[MGR_PATH];
+        if (!mgr_join(v->dir, x.password, pw, sizeof pw) || !h->is_file(pw)) {
+            fprintf(stderr, "vslop set: vnc: the password file %s does not exist\n", x.password);
+            return 1;
+        }
+    }
+    /* written as the manager writes it, and read back before it replaces vm.cfg */
+    static char text[CFG_MAX_FILE + 1], copy[CFG_MAX_FILE + 1];
+    static MgrVm back;
+    char cfg[MGR_PATH];
+    if (!mgr_vm_write(&vm, text, sizeof text - 1, why, sizeof why)) { fprintf(stderr, "vslop set: %s\n", why); return 1; }
+    size_t n = strlen(text);
+    memcpy(copy, text, n + 1);
+    memset(&back, 0, sizeof back);
+    if (n > CFG_MAX_FILE || !mgr_vm_parse(copy, n, &back, why, sizeof why)) {
+        fprintf(stderr, "vslop set: the new vm.cfg would not read back (%s); nothing changed\n", n > CFG_MAX_FILE ? "too large" : why);
+        return 1;
+    }
+    if (!mgr_join(v->dir, "vm.cfg", cfg, sizeof cfg) || !h->save_file(cfg, text, n)) {
+        fprintf(stderr, "vslop set: cannot write %s; nothing changed\n", cfg);
+        return 1;
+    }
+    printf("Changed \"");
+    vl_say(stdout, vl_name(v));
+    printf("\":");
+    for (int i = 0; i < c->npass; i++) { printf(" "); vl_say(stdout, c->pass[i]); }
+    printf("\n");
+    return 0;
+}
+
 /* ------------------------------------------------------------ help */
+/* ------------------------------------------------------------ clone */
+/* vslop clone NAME NEWNAME: plan here (names, the new vm.cfg), files in
+ * h->clone (disk/disk_copy.h). The new VM: its writable disks copied as
+ * they are now (no snapshots), a floppy, the UEFI variables and
+ * manager.cfg copied; a new TPM (its state not copied: a new machine,
+ * new keys), a new SMBIOS UUID; CDs, read-only disks, firmware, kernel,
+ * shared folders and the like named by absolute path (the same files);
+ * output folders (snapdir, capture-dir, agent-dir, audio's WAV file)
+ * stay relative: the clone's own. */
+typedef struct {
+    DcJob job[DC_JOBS_MAX];
+    char src[DC_JOBS_MAX][MGR_PATH], dst[DC_JOBS_MAX][MGR_PATH];
+    int n;
+    char used[DC_JOBS_MAX + 4][MGR_PATH];   /* file names taken in the new folder */
+    int nused;
+} VlClone;
+/* a file name for the new folder from path's last part, unique ("disk-2.vdi") */
+static int vl_clone_name(VlClone *k, const char *path, const char *ext, char *out, size_t outn)
+{
+    char base[MGR_PATH];
+    snprintf(base, sizeof base, "%s", vl_base(path));
+    char *dot = strrchr(base, '.');
+    if (ext && dot) *dot = 0;
+    for (int i = 1; i < 100; i++) {
+        char suf[16] = "";
+        const char *e = ext ? ext : "";
+        if (i > 1) snprintf(suf, sizeof suf, "-%d", i);
+        char *d2 = ext ? NULL : strrchr(base, '.');
+        int w = d2 && d2 != base ? snprintf(out, outn, "%.*s%s%s", (int)(d2 - base), base, suf, d2)
+                                 : snprintf(out, outn, "%s%s%s", base, suf, e);
+        if (w < 0 || (size_t)w >= outn || !out[0] || out[0] == '.') return 0;
+        int taken = !vl_casecmp(out, "vm.cfg") || !vl_casecmp(out, "manager.cfg") || !vl_casecmp(out, "snapshots.cfg");
+        for (int j = 0; j < k->nused && !taken; j++) taken = !vl_casecmp(k->used[j], out);
+        if (taken) continue;
+        if (k->nused < DC_JOBS_MAX + 4) snprintf(k->used[k->nused++], MGR_PATH, "%s", out);
+        return 1;
+    }
+    return 0;
+}
+/* a copy job for the file vm.cfg names as *val (relative to dir); *val
+ * becomes the copy's name in the new folder */
+static int vl_clone_job(VlClone *k, const char *dir, char *val, size_t valn, int kind, const char *ext)
+{
+    if (k->n >= DC_JOBS_MAX) return 0;
+    if (!mgr_join(dir, val, k->src[k->n], MGR_PATH) || !vl_clone_name(k, val, ext, k->dst[k->n], MGR_PATH)) return 0;
+    k->job[k->n].src = k->src[k->n];
+    k->job[k->n].dst = k->dst[k->n];
+    k->job[k->n].kind = kind;
+    snprintf(val, valn, "%s", k->dst[k->n]);
+    k->n++;
+    return 1;
+}
+/* --linked: the disk vm.cfg names as *val stays the source's; *val becomes
+ * the absolute path of the image snapshot c->linked froze for it, on
+ * which the clone's differencing image goes (dcopy_clone()) */
+static int vl_link_job(const VlCtx *c, VlClone *k, const char *dir, char *val, size_t valn, char *why, size_t whyn)
+{
+    if (k->n >= DC_JOBS_MAX) { snprintf(why, whyn, "more than %d disks", DC_JOBS_MAX); return 0; }
+    if (!mgr_join(dir, val, k->src[k->n], MGR_PATH)) { snprintf(why, whyn, "a path too long"); return 0; }
+    if (!c->h->linked_image(dir, c->linked, k->src[k->n], k->dst[k->n], MGR_PATH, why, whyn)) return 0;
+    if (strlen(k->dst[k->n]) >= valn) { snprintf(why, whyn, "a path too long"); return 0; }
+    k->job[k->n].src = k->src[k->n];
+    k->job[k->n].dst = k->dst[k->n];
+    k->job[k->n].kind = DC_LINK;
+    snprintf(val, valn, "%s", k->dst[k->n]);
+    k->n++;
+    return 1;
+}
+static int vl_abs(const char *dir, char *val, size_t valn)
+{
+    char t[MGR_PATH];
+    if (!val[0] || mgr_path_abs(val)) return 1;
+    if (!mgr_join(dir, val, t, sizeof t) || strlen(t) >= valn) return 0;
+    snprintf(val, valn, "%s", t);
+    return 1;
+}
+static int vl_ends(const char *s, const char *e)
+{
+    size_t n = strlen(s), m = strlen(e);
+    return n > m && !vl_casecmp(s + n - m, e);
+}
+
+static int vl_clone(VlCtx *c, VlVm *v, const char *newname)
+{
+    const VmlibHost *h = c->h;
+    char why[600], dst[MGR_PATH], tmp[MGR_PATH], tname[MGR_NAME + 16];
+    if (!v->ok) { fprintf(stderr, "vslop clone: \"%s\": %s\n", vl_name(v), v->err); return 1; }
+    if (!h->clone || !h->random) { fprintf(stderr, "vslop clone: not built in\n"); return 1; }
+    long pid;
+    int st = vl_state(h, v, &pid);
+    if (vl_up(st)) {
+        fprintf(stderr, "vslop clone: \"%s\" is %s: shut it down first (its disks change while it runs)\n", vl_name(v), vl_state_names[st]);
+        return 1;
+    }
+    if (!mgr_name_ok(newname, why, sizeof why)) { fprintf(stderr, "vslop clone: \"%s\": %s\n", newname, why); return 1; }
+    VlVm *all;
+    int n = vl_scan(h, c->lib, &all), clash = 0;
+    for (int i = 0; i < n; i++) clash |= !vl_casecmp(vl_name(&all[i]), newname) || !vl_casecmp(all[i].folder, newname);
+    free(all);
+    snprintf(tname, sizeof tname, ".%s.clone", newname);
+    if (clash || !mgr_join(c->lib, newname, dst, sizeof dst) || h->is_dir(dst) || h->is_file(dst) ||
+        !mgr_join(c->lib, tname, tmp, sizeof tmp)) {
+        fprintf(stderr, "vslop clone: the library has a VM or folder named \"%s\" already\n", newname);
+        return 1;
+    }
+    static MgrVm nv;
+    static VlClone k;
+    memset(&k, 0, sizeof k);
+    nv = v->vm;
+    const char *dir = v->dir;
+    int ok = mgr_copy(nv.name, sizeof nv.name, newname);
+    if (c->linked && !h->linked_image) { fprintf(stderr, "vslop clone: --linked is not built in\n"); return 1; }
+    if (c->linked) {   /* the disks it writes: differencing images on the snapshot's (dcopy_clone()) */
+        why[0] = 0;
+        if (ok && nv.hda[0]) ok = vl_link_job(c, &k, dir, nv.hda, sizeof nv.hda, why, sizeof why);
+        for (int i = 0; ok && i < nv.ndisk; i++) {
+            MgrDisk *d = &nv.disk[i];
+            if (d->cdrom || d->ro) ok = vl_abs(dir, d->file, sizeof d->file);
+            else ok = vl_link_job(c, &k, dir, d->file, sizeof d->file, why, sizeof why);
+        }
+        if (!ok) {
+            fprintf(stderr, "vslop clone --linked \"");
+            vl_say(stderr, c->linked);
+            fprintf(stderr, "\": ");
+            vl_say(stderr, why[0] ? why : "out of memory");
+            fprintf(stderr, "\n");
+            return 1;
+        }
+    }
+    /* the disks it writes: copied; CDs and read-only disks: the same files */
+    if (ok && nv.hda[0] && !c->linked) ok = vl_clone_job(&k, dir, nv.hda, sizeof nv.hda, DC_DISK, vl_ends(nv.hda, ".vbox") ? ".vdi" : NULL);
+    for (int i = 0; ok && i < nv.ndisk && !c->linked; i++) {
+        MgrDisk *d = &nv.disk[i];
+        if (d->cdrom || d->ro) ok = vl_abs(dir, d->file, sizeof d->file);
+        else ok = vl_clone_job(&k, dir, d->file, sizeof d->file, DC_DISK, vl_ends(d->file, ".vbox") ? ".vdi" : NULL);
+    }
+    ok = ok && vl_abs(dir, nv.bios, sizeof nv.bios) && vl_abs(dir, nv.cdrom, sizeof nv.cdrom);
+    /* a TPM of its own: the state is not copied (vslop makes a new one) */
+    if (ok && nv.tpm[0] && strcmp(nv.tpm, "none")) ok = vl_clone_name(&k, nv.tpm, NULL, nv.tpm, sizeof nv.tpm);
+    for (int i = 0; ok && i < nv.nshare; i++) {
+        MgrShare sh;
+        ok = mgr_share_parse(nv.share[i], &sh) && vl_abs(dir, sh.dir, sizeof sh.dir) && mgr_share_format(&sh, nv.share[i], sizeof nv.share[i]);
+    }
+    if (ok && nv.vnc[0]) {
+        MgrVnc x;
+        ok = mgr_vnc_parse(nv.vnc, &x) && vl_abs(dir, x.password, sizeof x.password) && mgr_vnc_format(&x, nv.vnc, sizeof nv.vnc);
+    }
+    for (int i = 0; ok && i < nv.nother; i++) {
+        MgrOther *o = &nv.other[i];
+        if (!o->has_val || !o->val[0]) continue;
+        if (!strcmp(o->key, "fda")) ok = vl_clone_job(&k, dir, o->val, sizeof o->val, DC_FILE, NULL);
+        else if (!strcmp(o->key, "bios-vars")) {
+            char p[MGR_PATH];
+            if (mgr_join(dir, o->val, p, sizeof p) && h->is_file(p)) ok = vl_clone_job(&k, dir, o->val, sizeof o->val, DC_FILE, NULL);
+            else ok = vl_clone_name(&k, o->val, NULL, o->val, sizeof o->val);
+        } else if (!strcmp(o->key, "snapdir") || !strcmp(o->key, "capture-dir") || !strcmp(o->key, "agent-dir")) continue;
+        else if (cfg_find_opt(o->key) && cfg_find_opt(o->key)->kind == CFG_PATH) ok = vl_abs(dir, o->val, sizeof o->val);
+    }
+    char mcfg[MGR_PATH];
+    if (ok && mgr_join(dir, "manager.cfg", mcfg, sizeof mcfg) && h->is_file(mcfg)) {
+        char name[32] = "manager.cfg";
+        ok = vl_clone_job(&k, dir, name, sizeof name, DC_FILE, NULL);
+        if (ok) snprintf(k.dst[k.n - 1], MGR_PATH, "manager.cfg");
+    }
+    if (!ok) { fprintf(stderr, "vslop clone: \"%s\": more than %d files to copy, or a path too long\n", vl_name(v), DC_JOBS_MAX); return 1; }
+    /* a new machine to the guest: a new SMBIOS UUID */
+    uint8_t r[16];
+    char u[40];
+    if (!h->random(r, sizeof r)) { fprintf(stderr, "vslop clone: no random numbers from the host\n"); return 1; }
+    mgr_uuid_from(r, u, sizeof u);
+    if (!mgr_other_set(&nv, "uuid", u)) { fprintf(stderr, "vslop clone: vm.cfg has too many keys\n"); return 1; }
+    /* and new MAC addresses (two VMs on one network must not share one), unless --keep-mac */
+    for (int i = -1; i < nv.nnic && !c->keep_mac; i++) {
+        char *net = i < 0 ? nv.net : nv.nic[i], mac[24];
+        size_t netn = i < 0 ? sizeof nv.net : sizeof nv.nic[i];
+        if (!net[0] || !strcmp(net, "none")) continue;
+        uint8_t m[3];
+        if (!h->random(m, sizeof m)) { fprintf(stderr, "vslop clone: no random numbers from the host\n"); return 1; }
+        snprintf(mac, sizeof mac, "52:54:00:%02x:%02x:%02x", m[0], m[1], m[2]);
+        if (!mgr_net_mac(net, netn, mac)) { fprintf(stderr, "vslop clone: a net line is too long for a mac= (%s)\n", net); return 1; }
+    }
+    static char out[CFG_MAX_FILE + 1], back[CFG_MAX_FILE + 1];
+    static MgrVm chk;
+    if (!mgr_vm_write(&nv, out, sizeof out, why, sizeof why)) { fprintf(stderr, "vslop clone: %s\n", why); return 1; }
+    size_t len = strlen(out);
+    memcpy(back, out, len + 1);
+    if (!mgr_vm_parse(back, len, &chk, why, sizeof why)) { fprintf(stderr, "vslop clone: the new vm.cfg does not read back: %s\n", why); return 1; }
+    DcPlan plan;
+    memset(&plan, 0, sizeof plan);
+    plan.src_dir = v->dir; plan.tmp_dir = tmp; plan.dst_dir = dst;
+    plan.job = k.job; plan.njob = k.n;
+    plan.cfg = out; plan.ncfg = len;
+    plan.linked = c->linked;
+    plan.dst_name = newname;
+    if (!h->clone(&plan, why, sizeof why)) {
+        fprintf(stderr, "vslop clone: ");
+        vl_say(stderr, why);
+        fprintf(stderr, "; nothing was made\n");
+        return 1;
+    }
+    printf("Cloned \"");
+    vl_say(stdout, vl_name(v));
+    printf("\" as \"");
+    vl_say(stdout, newname);
+    printf("\" in ");
+    vl_say(stdout, dst);
+    if (c->linked) {
+        printf(" (linked to snapshot \"");
+        vl_say(stdout, c->linked);
+        printf("\")");
+    }
+    printf("\n");
+    return 0;
+}
+
 static void vl_help(FILE *f, const VmlibHost *h)
 {
     fprintf(f,
@@ -689,12 +1101,20 @@ static void vl_help(FILE *f, const VmlibHost *h)
         "  vslop start NAME [--headless] [-- OPTIONS]   start it as vslop-manager does (it shows the\n"
         "                               VM as running); returns at once. --headless: no window%s;\n"
         "                               OPTIONS: more vslop options for this run\n"
-        "  vslop stop NAME [--force] [--timeout S]   shut it down with the power button and wait (at\n"
-        "                               most %d s; vslop switches off after %d); --force: switch it off now\n"
+        "  vslop stop NAME [--force|--save] [--timeout S]   shut it down with the power button and wait\n"
+        "                               (at most %d s; vslop switches off after %d); --force: switch it off\n"
+        "                               now; --save: save its running state (the next start resumes it)\n"
         "  vslop open NAME              show the screen of a VM that runs without a window%s\n"
         "  vslop snapshot NAME list|take|restore|delete|repair ...   disk snapshots (vslop snapshot\n"
         "                               NAME alone explains); take and restore also while the VM\n"
         "                               runs (with its running state), delete and repair powered off\n"
+        "  vslop set NAME KEY=VALUE ...  change a powered-off VM's vm.cfg, checked as vslop-manager's\n"
+        "                               Settings check it; an empty VALUE removes the key; --list shows\n"
+        "                               every key with its value\n"
+        "  vslop clone NAME NEWNAME     a copy of a powered-off VM: its disks as they are now (no\n"
+        "                               snapshots), a new TPM, SMBIOS UUID and MAC addresses\n"
+        "                               (--keep-mac: the same MACs); --linked SNAPSHOT: no copies,\n"
+        "                               its disks build on that snapshot of NAME, which then keeps it\n"
         "NAME is the VM's name (any case) or its folder. The library: --library DIR, else\n"
         "VSLOP_LIBRARY, else vslop-manager's Preferences, else %s.\n"
         "VM options start with a dash: run vslop alone for them.\n",
@@ -714,7 +1134,7 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
 {
     const char *cmd = argv[1];
     if (!vmlib_is_command(cmd)) {
-        fprintf(stderr, "vslop: unknown command \"%s\". Commands: list, show, start, stop, open, snapshot (vslop help).\n"
+        fprintf(stderr, "vslop: unknown command \"%s\". Commands: list, show, start, stop, open, snapshot, set, clone (vslop help).\n"
                         "VM options start with a dash (run vslop alone for them).\n", cmd);
         if (h->is_file(cmd)) fprintf(stderr, "To boot the image %s: vslop -fda %s (a floppy), -hda (a disk) or -cdrom (a CD).\n", cmd, cmd);
         return 1;
@@ -727,10 +1147,15 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
     c.timeout = -1;
     static char *pass[256];
     c.pass = pass;
-    int snap = !strcmp(cmd, "snapshot"), start = !strcmp(cmd, "start");
+    int snap = !strcmp(cmd, "snapshot"), start = !strcmp(cmd, "start"), set = !strcmp(cmd, "set");
     for (int i = 2; i < argc; i++) {
         char *a = argv[i];
         if (snap && c.npos >= 1) { if (c.npass < 255) c.pass[c.npass++] = a; continue; }   /* snapshot NAME ...: dsnap_main()'s */
+        if (set && c.npos >= 1 && (a[0] != '-' || strchr(a, '='))) {   /* set NAME KEY=VALUE... (--key=value too) */
+            if (c.npass >= 255) { fprintf(stderr, "vslop set: too many settings at once\n"); return 1; }
+            c.pass[c.npass++] = a;
+            continue;
+        }
         if (start && !strcmp(a, "--")) { for (i++; i < argc; i++) if (c.npass < 255) c.pass[c.npass++] = argv[i]; break; }
         if (a[0] != '-' || !a[1]) { if (c.npos < 8) c.pos[c.npos++] = a; else { fprintf(stderr, "vslop %s: too many words\n", cmd); return 1; } continue; }
         if (vl_opt(a, "-library") && i + 1 < argc) c.lib_arg = argv[++i];
@@ -738,6 +1163,10 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
         else if (vl_opt(a, "-json") && !strcmp(cmd, "list")) c.json = 1;
         else if (vl_opt(a, "-headless") && start) c.headless = 1;
         else if (vl_opt(a, "-force") && !strcmp(cmd, "stop")) c.force = 1;
+        else if (vl_opt(a, "-save") && !strcmp(cmd, "stop")) c.save = 1;
+        else if (vl_opt(a, "-list") && set) c.list = 1;
+        else if (vl_opt(a, "-keep-mac") && !strcmp(cmd, "clone")) c.keep_mac = 1;
+        else if (vl_opt(a, "-linked") && !strcmp(cmd, "clone") && i + 1 < argc) c.linked = argv[++i];
         else if (vl_opt(a, "-timeout") && !strcmp(cmd, "stop") && i + 1 < argc) {
             char *e;
             long t = strtol(argv[++i], &e, 10);
@@ -762,7 +1191,9 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
         free(v);
         return 0;
     }
-    if (c.npos != 1) {
+    int clone = !strcmp(cmd, "clone");
+    if (clone && c.npos != 2) { fprintf(stderr, "usage: vslop clone NAME NEWNAME [--keep-mac] [--linked SNAPSHOT] (vslop help)\n"); return 1; }
+    if (c.npos != 1 && !clone) {
         if (snap && !c.npos) { fprintf(stderr, "usage: vslop snapshot NAME list|take|restore|delete|repair ...\n"); return 1; }
         fprintf(stderr, "usage: vslop %s NAME (vslop help)\n", cmd);
         return 1;
@@ -771,6 +1202,8 @@ int vmlib_main(int argc, char **argv, const VmlibHost *h)
     if (!vl_find(&c, c.pos[0], &v, err, sizeof err)) { fprintf(stderr, "vslop: %s\n", err); return 1; }
     if (!strcmp(cmd, "show")) return vl_show(&c, &v);
     if (start) return vl_start(&c, &v);
+    if (set) return vl_set(&c, &v);
+    if (clone) return vl_clone(&c, &v, c.pos[1]);
     if (!strcmp(cmd, "stop")) return vl_stop(&c, &v);
     long pid;
     int st = vl_state(h, &v, &pid);

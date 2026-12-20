@@ -993,7 +993,46 @@ own session (Windows). The Windows agent is unsigned; install.ps1 puts
 it under Program Files (Administrators-only writes) and starts it at
 logon, not elevated.
 
-Tested: `tests/test_agent.sh` (ASan + UBSan, 1889 checks incl. hostile
+**Protocol 2 (0.4): addresses, shutdown, clock.** New guest-controlled
+inputs: the INFO list (the guest's interfaces) and REPLY (the answer to
+a shutdown or clock request). What a guest could try, and what stops it:
+- **A crafted list**: `agp_parse_info()` reads it field by field against
+  the body length: at most 16 interfaces, 8 addresses each, names of
+  1-63 bytes, MAC 0 or 6 bytes, family 4 or 6, prefix within 32/128,
+  nothing left over; anything else ends the session. Names are cleaned to
+  printable ASCII without spaces or `;` before the host keeps them; the
+  manager and `vslop show` take only address tokens out of the text
+  (`mgr_agent_ips()`), so no guest text reaches a terminal or window.
+- **Answers nobody asked for**: each kind (list, shutdown, clock) has at
+  most one request waiting, with an id; an answer counts only with that
+  id and type, everything else is dropped and counted. Answering makes
+  the host act on nothing it did not ask for; a flood costs the guest's
+  own queue (128 chains per kick, as before).
+- **Holding the host up**: the host waits for an answer at most 3 s, on
+  the control thread or the service handler, never on the vCPU thread.
+  A shutdown the agent agreed to and did not carry out is followed by
+  the power button 30 s later and the switch-off timer as before, so an
+  agent that lies about shutting down gains nothing; a silent or old
+  agent gets the button at once. Never weaker than the button alone.
+- **The clock**: only the host sends the time (UTC, range-checked by
+  the guest agent); it is sent at most every 10 s, after a snapshot load,
+  a resume, a poll gap or a host clock jump. A protocol 1 agent is never
+  sent the new requests.
+Guest side: the agent runs no command the host names; shutdown is one of
+two fixed actions, clock values outside 2000..2200 are refused, and
+`--no-power`/`--no-time` turn them off.
+In the guest, `install.ps1` grants the desktop user one right,
+`SeSystemtimePrivilege`, through LSA: that one account, only when it does
+not hold it already, recorded under `HKLM\SOFTWARE\vslop-tools` so that
+`-UninstallAgent` removes exactly what was added (`-NoClock` skips it).
+That user's programs may then set the guest's clock, which a guest
+administrator chooses by running the installer; Linux has no automatic
+grant (`setcap cap_sys_time` is a documented opt-in).
+
+Tested: `tests/test_agent.sh` (ASan + UBSan, 2086 checks since protocol
+2 incl. hostile lists - every truncation, 17 interfaces, 9 addresses, bad
+lengths, families and prefixes - unasked answers and a flood, wrong ids;
+before it 1889 checks incl. hostile
 control messages, oversized chains, bad names, size lies, partial files);
 fuzz target `agent` (device + agent, files really written): 1.26 M runs
 in 5 minutes on 2026-12-18, no crash, no UBSan report.
@@ -1043,6 +1082,26 @@ key press is only queued while its release fits, so no key stays held.
 Tests: `tests/test_virtio_input.sh` (ASan+UBSan, every select/subsel,
 hostile buffers, looping chain, snapshot cuts), fuzz target
 `virtio_input`.
+
+## virtio-rng (2026-12-20)
+
+`-rng` (on by default, also under `-profile secure`) adds one more virtio
+device the guest can reach (`src/dev/dev_virtio_rng.c`). Attacker: the
+guest (the request queue and its buffers, from several vCPUs; the device
+works under the device lock). What it takes from the guest: the ring
+(dev_virtio.c's checks: chain length, loops, an index running ahead,
+addresses through guest_mem.h) and the buffers' lengths; it never reads
+their contents. A read-only or empty buffer is handed back with 0 bytes.
+Work per doorbell is bounded (64 buffers, 64 KB) and so is the total
+(1 MB/s, a 64 KB bucket): a guest asking without pause costs the host at
+most that much of `host_random()`, and what waits is served from the poll.
+No allocation, no thread. If the host's random source fails, nothing is
+given (the request goes back into the ring), never weaker bytes. The
+buffer the bytes pass through is cleared after each round. Tests:
+`tests/test_virtio_rng.sh` (ASan+UBSan: hostile buffers, looping chain,
+an index far ahead, a bad queue size, the full queue of 64 KB buffers),
+fuzz target `virtio_rng` (it also checks no buffer gets more than 4 KB
+or more than it holds).
 
 ## The process sandbox (WP-H, 2026-12-19; always on)
 
@@ -1199,6 +1258,39 @@ Off by default (`-mem-pages small`); `large` or `auto` asks for it
   path).
 - **Guest-visible:** nothing. The guest sees the same RAM; the page size
   is the host's and the hypervisor's business.
+
+## Hyper-V enlightenments (-hyperv, 0.4, 2026-12-20)
+
+Off by default (`-hyperv` turns it on; docs/HYPERV_ENLIGHTENMENTS.md).
+
+- **Who can attack it:** the guest, through the synthetic MSRs, the
+  hypercall page and hypercalls, SynIC's message and event pages and the
+  synthetic timers; a vm.cfg the user opens, through the `hyperv` value.
+- **What implements it:** the hypervisor, not vslop. On WHP every
+  enlightenment is Microsoft's code behind the synthetic processor features
+  vslop asks for (src/vslop.c `hyperv_enable()`); vslop parses nothing the
+  guest writes to them. On KVM the kernel implements them; the only guest
+  input vslop sees is `KVM_EXIT_HYPERV` (`hyperv_exit()`): a SynIC MSR
+  write (nothing to do) or a hypercall KVM leaves to user space, answered
+  "invalid hypercall code" with a rate-limited note - never a crash or
+  `die()`, no allocation, no guest memory read. So the attack surface
+  added is the hypervisor's own Hyper-V interface, which Microsoft's and
+  KVM's guests already face; vslop's own code gains no guest-driven loop.
+- **The option's value** (command line, or vm.cfg: a file the user opens)
+  is parsed by `hv_parse()` (src/core/cpu_hyperv.h): at most 200
+  characters, copied into a fixed buffer, only known names, each once;
+  a refusal quotes the bad word (at most 40 characters) only when it is
+  plain a-z, 0-9 and '-', so no terminal control reaches stderr from a
+  vm.cfg (CODING 2.10 without term_filter: nothing else is shown). Random
+  input in `tests/test_hyperv.c` under ASan/UBSan.
+- **Fail closed:** a named list the host cannot give whole refuses to
+  start; only `on` (a request for "what you have") is narrowed.
+- **Snapshots:** refused while it is on (`snap_hyperv_refused()`), because
+  the state lives in the hypervisor and a snapshot would silently drop it.
+- **Trusted:** what the guest can reach through the enlightenments
+  (hypercalls handled by the hypervisor) is Microsoft's documented Hyper-V
+  guest interface, the same that Hyper-V's own VMs have; vslop adds
+  nothing to it.
 
 ## Sound: the HD Audio controller (-audio, 2026-12-19)
 
@@ -1473,6 +1565,87 @@ relative PATH entries not used; the page's bind ran with exactly those
 parameters; an escape in the VM's answer not shown), `tests/test_vmlib.sh` (Linux: a
 usb-device line found in `tests/usbip_fake.py`'s list and imported; Wine:
 the stand-in found on PATH), fuzz target `usbipd`.
+
+## VM operations: vslop set, clone, save state, disk resize (0.4, 2026-12-20)
+
+Commands that change a powered-off VM of the library (docs/USAGE.md "vslop
+commands"). They run in the vslop process before any VM is made (no
+sandbox needed: no guest, no peer). New inputs and their attackers:
+- **`vslop set NAME KEY=VALUE`**: the words are the owner's (trusted); the
+  VM's vm.cfg it starts from is untrusted as always (read with
+  `mgr_vm_parse()`, bounded). Each value is bounded and checked twice: by
+  the manager's Settings checks (`mgr_set_key()`, the same limits as the
+  dialog) and by vslop's own option table (`opts_check_words()`: what a
+  start would refuse is refused now); text values must pass
+  `mgr_value_ok()` (one line, valid UTF-8, no control characters), so a
+  value cannot add a line to vm.cfg. The result is written as the manager
+  writes it, read back with the manager's parser, and only then written
+  through `host_save_file()` (one helper: a new file, links not
+  followed, renamed over vm.cfg). One refusal writes nothing. Values from
+  vm.cfg shown by `--list` and vslop's messages quoting a value go
+  through `term_filter()`. A running VM is refused (it holds what it read
+  at start; the manager may write the file too).
+- **`vslop clone NAME NEWNAME`**: NEWNAME is the owner's, checked as the
+  manager checks a VM name (no separators, no reserved device names), so
+  the new folder is one level inside the library. The source's vm.cfg,
+  snapshots.cfg and VDI headers are untrusted files, read as at a VM start
+  (the same parsers; snapshots.cfg's images confined to the VM folder or
+  vm.cfg's own disks, AUD-02/03); the copies are written only into the
+  temporary folder, by names vmlib.c makes from the last part of each path
+  (never a folder part, never a dot first, never vm.cfg/manager.cfg/
+  snapshots.cfg). The VDI copy is a new file vslop writes from what it
+  read through the checked chain reader, not a copy of the source's
+  header or map. Small files (fda, bios-vars, manager.cfg) are read only
+  up to 64 MB. The temporary folder's leftover is emptied of plain files
+  only. A failure removes what was written; the source is only read.
+- **Linked clones** (`vslop clone --linked SNAPSHOT`):
+  `linked-clones.cfg` in a VM folder is an untrusted file (a VM folder
+  may come from anywhere): read only up to 64 KB and 64 records, each
+  `clone = ID,NAME` with NAME a bare folder name (no separator, no `:`,
+  not starting with a dot, no control characters), resolved only as the
+  folder next to this VM's and only tested for a vm.cfg there - nothing
+  in it is opened, written or deleted. A file that does not read refuses
+  every snapshot delete and restore of the VM (fail closed: a clone's
+  base is never merged away because its record was damaged). The worst a
+  hostile file can do is keep the owner from deleting a snapshot, which
+  removing the file undoes. The clone's own snapshots.cfg names images
+  outside its folder only as its vm.cfg's disks (AUD-02's rule: the base
+  image is a vm.cfg disk; the differencing images are its own
+  `Snapshots/{UUID}.vdi`), and the snapshot marked `linked = 1` is never
+  deleted or merged into, so a clone never writes the source's files.
+  vslop-manager's Delete... reads the same file with the same parser
+  (`src/disk/linked_clones.h`) and refuses to delete a VM with a live
+  linked clone, or whose file does not read.
+  The record is written through host_save_file() before the clone's
+  folder appears: an interrupted clone leaves a stale record (ignored),
+  never a clone without one.
+- **vslop-manager's VM operations** (right-click menu, Clone...,
+  Size...): each runs vslop.exe with arguments the user typed (a name,
+  a size), so the checks are vslop's; its output is only shown, and a
+  progress line is read only for a number 0-100. Cancel of a clone
+  deletes the plain files of the library's `.NAME.clone` folder (its
+  path made from the library and the typed name, not read from a file;
+  folders and links in it are left alone) and then the folder if empty.
+  The size dialog reads a disk image's first 0x180 bytes for the size it
+  shows (a file the user chose; shown, not used).
+- **Save state** (`savestate`, the resume at start): the control port's
+  command is one more machine command for an authenticated client (as
+  `snapshot take` and `poweroff`). The resume reads files in the VM
+  folder (untrusted): the name `resume-ID-{UUID}.state` is parsed
+  strictly (digits, the state file's UUID form, `dsnap_state_ok()`'s
+  confinement), at most one is taken, and the file goes through the
+  snapshot loader as any live restore does (checked whole, DSN0 link
+  required to match the ID and UUID of its name). It is deleted before
+  the guest runs - refused (crashed state) if it cannot be - so a state is
+  never loaded twice onto disks that changed since.
+- **`vslop -resize IMAGE SIZE`**: the image is a file the user opens (its
+  header is the attacker's): vdi_header() checks it (SEC-012 limits:
+  block count, block size, offsets inside the file), every block map
+  entry is checked against the allocated count before it is used as a
+  slot number, SIZE is bounded (whole MB, at most 16 TB, parsed without
+  overflow), the new block count at most VDI_MAX_BLOCKS and the new data
+  offset within the header's 32 bits. VDIs in the Snapshots folder next
+  to it are opened read-only and only their header is read.
 
 ## Third-party dependencies: libtpms and OpenSSL (2026-12-18)
 

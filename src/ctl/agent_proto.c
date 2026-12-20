@@ -19,6 +19,18 @@ const char *agp_err_text(uint32_t e)
     }
 }
 
+const char *agp_reply_text(uint32_t r)
+{
+    switch (r) {
+    case AGP_R_OK: return "done";
+    case AGP_R_UNKNOWN: return "the guest agent does not know this request (update the guest tools)";
+    case AGP_R_DENIED: return "the guest agent is not allowed to do this";
+    case AGP_R_FAILED: return "it failed in the guest";
+    case AGP_R_BAD: return "the guest agent refused the request as malformed";
+    default: return "unknown answer";
+    }
+}
+
 void agp_put_hdr(uint8_t *out, uint16_t type, uint32_t len)
 {
     agp_p16(out, AGP_MAGIC);
@@ -237,4 +249,159 @@ size_t agp_name_variant(const char *name, int k, char *out, size_t cap)
     memcpy(out + stem + nn, name + stem, n - stem);
     out[n + nn] = 0;
     return n + nn;
+}
+
+/* ------------------------------------------------------------ interfaces */
+static char agp_name_char(uint8_t c) { return c > 0x20 && c < 0x7F && c != ';' ? (char)c : '_'; }
+
+int agp_parse_info(const uint8_t *b, uint32_t n, uint32_t *id, AgpIfList *out)
+{
+    uint32_t i = 5;
+    if (n < 5 || n > AGP_INFO_MAX || b[4] > AGP_IFS) return 0;
+    memset(out, 0, sizeof *out);
+    *id = agp_g32(b);
+    out->n = b[4];
+    for (uint32_t k = 0; k < out->n; k++) {
+        AgpIf *f = &out->ifs[k];
+        if (n - i < 1) return 0;
+        uint32_t nl = b[i++];
+        if (nl < 1 || nl > AGP_IFNAME_MAX || n - i < nl + 1u) return 0;
+        for (uint32_t j = 0; j < nl; j++) f->name[j] = agp_name_char(b[i + j]);
+        f->name[nl] = 0;
+        i += nl;
+        uint32_t ml = b[i++];
+        if ((ml != 0 && ml != 6) || n - i < ml + 1u) return 0;
+        if (ml) { memcpy(f->mac, b + i, 6); f->has_mac = 1; }
+        i += ml;
+        f->naddr = b[i++];
+        if (f->naddr > AGP_IF_ADDRS) return 0;
+        for (uint32_t j = 0; j < f->naddr; j++) {
+            AgpAddr *a = &f->addr[j];
+            if (n - i < 2) return 0;
+            a->family = b[i]; a->prefix = b[i + 1];
+            uint32_t al = a->family == 4 ? 4u : a->family == 6 ? 16u : 0u;
+            if (!al || a->prefix > al * 8u || n - i - 2u < al) return 0;
+            memcpy(a->a, b + i + 2, al);
+            i += 2u + al;
+        }
+    }
+    return i == n;
+}
+
+uint32_t agp_put_info(uint8_t *out, uint32_t cap, uint32_t id, const AgpIfList *l)
+{
+    uint32_t cnt = l->n > AGP_IFS ? AGP_IFS : l->n, o = 5;
+    if (cap < 5) return 0;
+    agp_p32(out, id);
+    out[4] = (uint8_t)cnt;
+    for (uint32_t k = 0; k < cnt; k++) {
+        const AgpIf *f = &l->ifs[k];
+        size_t nl = strnlen(f->name, AGP_IFNAME_MAX);
+        uint32_t na = f->naddr > AGP_IF_ADDRS ? AGP_IF_ADDRS : f->naddr;
+        if (!nl) { nl = 1; }
+        if (cap - o < 1u + nl + 7u + 1u) return 0;
+        out[o++] = (uint8_t)nl;
+        if (f->name[0]) memcpy(out + o, f->name, nl); else out[o] = '?';
+        o += (uint32_t)nl;
+        out[o++] = f->has_mac ? 6 : 0;
+        if (f->has_mac) { memcpy(out + o, f->mac, 6); o += 6; }
+        out[o++] = (uint8_t)na;
+        for (uint32_t j = 0; j < na; j++) {
+            const AgpAddr *a = &f->addr[j];
+            uint32_t al = a->family == 6 ? 16u : 4u;
+            if (cap - o < 2u + al) return 0;
+            out[o++] = a->family == 6 ? 6 : 4;
+            out[o++] = a->prefix;
+            memcpy(out + o, a->a, al);
+            o += al;
+        }
+    }
+    return o;
+}
+
+size_t agp_fmt_addr(const AgpAddr *a, char *out, size_t cap)
+{
+    static const char hx[] = "0123456789abcdef";
+    char t[64];
+    size_t o = 0;
+    if (a->family == 4) {
+        for (int i = 0; i < 4; i++) {
+            unsigned v = a->a[i];
+            if (i) t[o++] = '.';
+            if (v >= 100) t[o++] = (char)('0' + v / 100);
+            if (v >= 10) t[o++] = (char)('0' + v / 10 % 10);
+            t[o++] = (char)('0' + v % 10);
+        }
+    } else {
+        uint16_t g[8];
+        for (int i = 0; i < 8; i++) g[i] = (uint16_t)(a->a[2 * i] << 8 | a->a[2 * i + 1]);
+        int best = -1, bestn = 1;            /* the longest run of zero groups, at least two */
+        for (int i = 0; i < 8;) {
+            if (g[i]) { i++; continue; }
+            int j = i;
+            while (j < 8 && !g[j]) j++;
+            if (j - i > bestn) { best = i; bestn = j - i; }
+            i = j;
+        }
+        for (int i = 0; i < 8; i++) {
+            if (i == best) { t[o++] = ':'; t[o++] = ':'; i += bestn - 1; continue; }
+            if (i && !(best >= 0 && i == best + bestn)) t[o++] = ':';
+            int started = 0;
+            for (int s = 12; s >= 0; s -= 4) {
+                unsigned d = g[i] >> s & 15u;
+                if (d || started || s == 0) { t[o++] = hx[d]; started = 1; }
+            }
+        }
+    }
+    t[o++] = '/';
+    unsigned p = a->prefix;
+    if (p >= 100) t[o++] = (char)('0' + p / 100);
+    if (p >= 10) t[o++] = (char)('0' + p / 10 % 10);
+    t[o++] = (char)('0' + p % 10);
+    if (!cap) return 0;
+    if (o >= cap) o = cap - 1;
+    memcpy(out, t, o);
+    out[o] = 0;
+    return o;
+}
+
+size_t agp_fmt_ifs(const AgpIfList *l, char *out, size_t cap)
+{
+    static const char hx[] = "0123456789abcdef";
+    size_t o = 0;
+    if (!cap) return 0;
+    out[0] = 0;
+    if (!l->n) { if (cap > 4) { memcpy(out, "none", 5); return 4; } return 0; }
+    for (uint32_t k = 0; k < l->n && k < AGP_IFS; k++) {
+        const AgpIf *f = &l->ifs[k];
+        char t[AGP_IFNAME_MAX + 24 + AGP_IF_ADDRS * 48];
+        size_t n = 0, nl = strnlen(f->name, AGP_IFNAME_MAX);
+        if (k) { t[n++] = ';'; t[n++] = ' '; }
+        for (size_t j = 0; j < nl; j++) t[n++] = agp_name_char((uint8_t)f->name[j]);
+        t[n++] = ' ';
+        if (f->has_mac) {
+            for (int j = 0; j < 6; j++) { if (j) t[n++] = ':'; t[n++] = hx[f->mac[j] >> 4]; t[n++] = hx[f->mac[j] & 15]; }
+        } else t[n++] = '-';
+        for (uint32_t j = 0; j < f->naddr && j < AGP_IF_ADDRS; j++) {
+            t[n++] = ' ';
+            n += agp_fmt_addr(&f->addr[j], t + n, sizeof t - n);
+        }
+        if (o + n + 5 > cap) {                 /* room for " ..." and the NUL */
+            if (o + 5 <= cap) { memcpy(out + o, " ...", 4); o += 4; }
+            break;
+        }
+        memcpy(out + o, t, n);
+        o += n;
+    }
+    out[o] = 0;
+    return o;
+}
+
+int agp_parse_reply(const uint8_t *b, uint32_t n, uint32_t *id, uint16_t *type, uint16_t *status)
+{
+    if (n != 8) return 0;
+    *id = agp_g32(b);
+    *type = agp_g16(b + 4);
+    *status = agp_g16(b + 6);
+    return 1;
 }

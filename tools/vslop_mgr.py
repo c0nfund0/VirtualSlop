@@ -103,6 +103,8 @@ Rules start enforces (each instance is a vslop the guest may not escape):
     -serial (tcp:PORT[,token=T]) when the build knows serial tokens (vslop
     from 2026-12-19; older builds get none). Not pipe: (a guest could not
     reach it)
+  - -usbdev BUSID or usbip:127.0.0.1[:PORT],busid=BUSID: this host's USB/IP
+    server only (a device its owner shared with usbipd bind), at most 4
 Instances keep running if the manager ends; a new manager does not know them.
 """
 import argparse
@@ -138,7 +140,9 @@ WIN_DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$"} | \
 
 # vslop's options (src/vslop.c and src/vslop_kvm.c usage). Kind of value:
 #   None  a flag;  "opt-onoff" a flag that may be followed by on or off
-#   (-nested: off by default, -agent: on by default);  "ro"/"rw" a file
+#   (-nested: off by default, -agent: on by default);  "opt-hyperv" a flag
+#   that may be followed by on, off or a feature list (vslop checks the
+#   names);  "ro"/"rw" a file
 #   read / written;  "tpm" a file written, or none;  "out" a file vslop
 #   creates;  other strings: checked by check_value()
 OPTIONS = {
@@ -152,9 +156,10 @@ OPTIONS = {
     "-display": "display", "-attach": "attach", "-werror": "werror", "-disk-reserve": "uint", "-close": "close",
     "-on-crash": "oncrash",
     "-hd-bus": "hdbus", "-virtio-blk-empty": None,
-    "-agent": "opt-onoff", "-noagent": None, "-agent-dir": "agentdir", "-agent-clip": "agentmode", "-agent-files": "agentmode",
+    "-agent": "opt-onoff", "-rng": "opt-onoff", "-noagent": None, "-agent-dir": "agentdir", "-agent-clip": "agentmode", "-agent-files": "agentmode",
     "-virtio-input": None, "-profile": "profile", "-audio": "audio",
-    "-mem-pages": "mempages",
+    "-mem-pages": "mempages", "-hyperv": "opt-hyperv",
+    "-usbdev": "usbdev",           # a host USB device from the USB/IP server on this host only
     # Linux build only (scripted runs)
     "-keys": "text", "-expect": "text", "-waitfor": "text", "-failon": "text",
     "-timeout": "uint", "-settle": "uint", "-batch": None, "-trace": None, "-iotrace": None,
@@ -537,6 +542,18 @@ class Manager:
                 raise Refused("%s: both, to-guest, from-guest or off" % opt)
         elif kind == "agentdir":
             return self.resolve_dir(v, inst, False)
+        elif kind == "usbdev":
+            # The server on this host only (vslop connects to it, not the
+            # guest): ID, or usbip:127.0.0.1[:PORT],busid=ID. Another host
+            # would let an instance reach this host's network; a device is
+            # shared only once its owner bound it (usbipd bind).
+            busid = r"[0-9]{1,3}-[0-9]{1,3}(\.[0-9]{1,3}){0,5}"
+            if re.match(r"^%s$" % busid, v):
+                return v
+            m = re.match(r"^usbip:127\.0\.0\.1(:([0-9]{1,5}))?,busid=(%s)$" % busid, v)
+            if not m or (m.group(2) and not 1 <= int(m.group(2)) <= 65535):
+                raise Refused("-usbdev: BUSID or usbip:127.0.0.1[:PORT],busid=BUSID (this host's USB/IP server only)")
+            return "usbip:127.0.0.1:%s,busid=%s" % (m.group(2) or "3240", m.group(3))
         elif kind == "accel":
             if v not in ("whp", "hyperv", "kvm", "auto"):
                 raise Refused("-accel: whp, kvm or auto")
@@ -610,6 +627,11 @@ class Manager:
                 if i < len(args) and args[i] in ("on", "off"):
                     out.append(args[i]); i += 1
                 continue
+            if kind == "opt-hyperv":   # as vslop's hv_is_value(): lower-case names, '-' and ','
+                out.append(opt); i += 1
+                if i < len(args) and re.match(r"^[a-z,][a-z,-]{0,199}$", args[i]):
+                    out.append(args[i]); i += 1
+                continue
             need = 2 if kind == "create" else 1
             if i + need >= len(args):
                 raise Refused("%s needs %d value%s" % (opt, need, "s" if need > 1 else ""))
@@ -625,6 +647,8 @@ class Manager:
             else:
                 out += [opt, self.check_value(kind, opt, args[i + 1], inst)]
             i += 1 + need
+        if out.count("-usbdev") > 4:
+            raise Refused("-usbdev: at most 4 devices")
         self.default_tpm(out, inst)
         return out
 

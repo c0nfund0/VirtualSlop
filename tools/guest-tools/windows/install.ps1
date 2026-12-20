@@ -21,7 +21,18 @@
 # as that user, Limited), and its log tells whether it reached vslop; a VM
 # started without -agent (no virtio-serial device, 1AF4:1043) is named as
 # the reason.
-param([switch]$NoFs, [switch]$NoGpu, [switch]$NoNet, [switch]$NoAgent, [switch]$NoInput, [switch]$NoDisk)
+#
+# Setting the clock (vslop sets the guest's clock after a snapshot load or
+# host sleep) needs SeSystemtimePrivilege, which a desktop user does not
+# hold. The script grants that one right to that one account (the user at
+# the desktop) through LSA, records the account under
+# HKLM\SOFTWARE\vslop-tools, and -UninstallAgent takes it back (only from
+# the accounts it recorded, and only if the script added it). -NoClock
+# skips it. The right takes effect at the user's next logon. Under UAC an
+# administrator's everyday (filtered) token does not carry it; a standard
+# user's does.
+param([switch]$NoFs, [switch]$NoGpu, [switch]$NoNet, [switch]$NoAgent, [switch]$NoInput, [switch]$NoDisk,
+      [switch]$NoClock, [switch]$UninstallAgent)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 
@@ -31,6 +42,101 @@ $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
     [Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $admin) { Say 'run this as Administrator (right-click install.cmd, Run as administrator)'; exit 1 }
 if (-not [Environment]::Is64BitOperatingSystem) { Say 'only 64-bit Windows is supported'; exit 1 }
+
+# One user right for one account through LSA (advapi32): Has, Add, Remove;
+# each returns a Win32 error (0 = done).
+function Use-Lsa {
+    if ('VslopLsa' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class VslopLsa {
+    [StructLayout(LayoutKind.Sequential)]
+    struct LsaString { public ushort Length; public ushort MaximumLength; public IntPtr Buffer; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct LsaAttr { public int Length; public IntPtr RootDirectory; public IntPtr ObjectName; public uint Attributes; public IntPtr SecurityDescriptor; public IntPtr SecurityQualityOfService; }
+    [DllImport("advapi32.dll")] static extern uint LsaOpenPolicy(IntPtr system, ref LsaAttr attr, uint access, out IntPtr handle);
+    [DllImport("advapi32.dll")] static extern uint LsaAddAccountRights(IntPtr h, byte[] sid, LsaString[] rights, uint count);
+    [DllImport("advapi32.dll")] static extern uint LsaRemoveAccountRights(IntPtr h, byte[] sid, bool all, LsaString[] rights, uint count);
+    [DllImport("advapi32.dll")] static extern uint LsaEnumerateAccountRights(IntPtr h, byte[] sid, out IntPtr rights, out uint count);
+    [DllImport("advapi32.dll")] static extern uint LsaFreeMemory(IntPtr p);
+    [DllImport("advapi32.dll")] static extern uint LsaClose(IntPtr h);
+    [DllImport("advapi32.dll")] static extern int LsaNtStatusToWinError(uint status);
+    const uint POLICY_CREATE_ACCOUNT = 0x10, POLICY_LOOKUP_NAMES = 0x800;
+    const uint STATUS_OBJECT_NAME_NOT_FOUND = 0xC0000034;
+    static uint Open(out IntPtr h) {
+        LsaAttr a = new LsaAttr(); a.Length = Marshal.SizeOf(a);
+        return LsaOpenPolicy(IntPtr.Zero, ref a, POLICY_CREATE_ACCOUNT | POLICY_LOOKUP_NAMES, out h);
+    }
+    // 1 the account holds the right itself, 0 not, < 0 -Win32 error
+    public static int Has(byte[] sid, string right) {
+        IntPtr h; uint st = Open(out h);
+        if (st != 0) return -LsaNtStatusToWinError(st);
+        try {
+            IntPtr list; uint n;
+            st = LsaEnumerateAccountRights(h, sid, out list, out n);
+            if (st == STATUS_OBJECT_NAME_NOT_FOUND) return 0;
+            if (st != 0) return -LsaNtStatusToWinError(st);
+            try {
+                int size = Marshal.SizeOf(typeof(LsaString));
+                for (uint i = 0; i < n; i++) {
+                    LsaString s = (LsaString)Marshal.PtrToStructure(new IntPtr(list.ToInt64() + i * size), typeof(LsaString));
+                    if (Marshal.PtrToStringUni(s.Buffer, s.Length / 2) == right) return 1;
+                }
+                return 0;
+            } finally { LsaFreeMemory(list); }
+        } finally { LsaClose(h); }
+    }
+    static int Change(byte[] sid, string right, bool add) {
+        IntPtr h; uint st = Open(out h);
+        if (st != 0) return LsaNtStatusToWinError(st);
+        LsaString[] r = new LsaString[1];
+        r[0].Buffer = Marshal.StringToHGlobalUni(right);
+        r[0].Length = (ushort)(right.Length * 2);
+        r[0].MaximumLength = (ushort)(right.Length * 2 + 2);
+        try {
+            st = add ? LsaAddAccountRights(h, sid, r, 1) : LsaRemoveAccountRights(h, sid, false, r, 1);
+            if (!add && st == STATUS_OBJECT_NAME_NOT_FOUND) return 0;
+            return st == 0 ? 0 : LsaNtStatusToWinError(st);
+        } finally { Marshal.FreeHGlobal(r[0].Buffer); LsaClose(h); }
+    }
+    public static int Add(byte[] sid, string right) { return Change(sid, right, true); }
+    public static int Remove(byte[] sid, string right) { return Change(sid, right, false); }
+}
+'@
+}
+function Sid-Bytes($sidText) {
+    $s = New-Object Security.Principal.SecurityIdentifier($sidText)
+    $b = New-Object byte[] ($s.BinaryLength)
+    $s.GetBinaryForm($b, 0)
+    return ,$b
+}
+$toolsKey = 'HKLM:\SOFTWARE\vslop-tools'
+$clockRight = 'SeSystemtimePrivilege'
+
+if ($UninstallAgent) {
+    # What the agent part of this script added: the program, its logon
+    # entry, and the clock right for the accounts recorded when it was
+    # granted. Drivers, WinFsp and the shared-folder service stay.
+    $failed = 0
+    Get-Process -Name 'vslop-agent' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'vslop-agent' -ErrorAction SilentlyContinue
+    $dir = Join-Path (Join-Path $env:ProgramFiles 'vslop-tools') 'agent'
+    if (Test-Path $dir) { Start-Sleep -Milliseconds 500; Remove-Item -Recurse -Force $dir }
+    $sids = @()
+    try { $sids = @((Get-ItemProperty -Path $toolsKey -Name 'ClockRightSids' -ErrorAction Stop).ClockRightSids) } catch { }
+    if ($sids.Count) { Use-Lsa }
+    foreach ($sid in $sids) {
+        if ($sid -notmatch '^S-1-(5-21|12-1)-[0-9-]+$') { Say "skipped a recorded account that is not a local or domain user: $sid"; continue }
+        $r = [VslopLsa]::Remove((Sid-Bytes $sid), $clockRight)
+        if ($r) { Say "could not take back the clock right from $sid (error $r)"; $failed++ }
+        else { Say "took back the right to set the clock from $sid" }
+    }
+    if (-not $failed) { Remove-ItemProperty -Path $toolsKey -Name 'ClockRightSids' -ErrorAction SilentlyContinue }
+    Say 'guest agent removed (the Send to entry goes with each user''s SendTo folder: delete "VirtualSlop host" there)'
+    if ($failed) { exit 1 }
+    exit 0
+}
 
 $build = [Environment]::OSVersion.Version.Build
 $os = if ($build -ge 22000) { 'w11' } else { 'w10' }
@@ -131,6 +237,10 @@ if (-not $NoInput) {
     # without them): vioinput with its HID minidriver viohidkmdf
     Install-Driver 'vioinput'
 }
+# virtio-rng (vslop -rng, on by default since 0.4; harmless without it):
+# viorng, so the device is not an unknown one in Device Manager; Windows'
+# own random number generator can then take entropy from the host
+Install-Driver 'viorng'
 if (-not $NoDisk) {
     # virtio-blk disk driver (vslop -hd-bus virtio). Install it while Windows
     # still starts from its SATA/IDE disk: pnputil puts it in the driver
@@ -257,6 +367,32 @@ public static class VslopDevSec {
                 elseif ($p.Present) { $script:portRestart = $true }
             }
             Say 'agent port opened to the desktop user'
+        }
+
+        # The right to set the clock, for that one account (see the top)
+        if (-not $NoClock) {
+            $csid = $null
+            if ($user) { try { $csid = (New-Object Security.Principal.NTAccount($user)).Translate([Security.Principal.SecurityIdentifier]).Value } catch { } }
+            if (-not $csid) { Say 'clock right not granted: no user at the desktop (run this again from their session)' }
+            elseif ($csid -notmatch '^S-1-(5-21|12-1)-[0-9-]+$') { Say "clock right not granted: $user is not a local or domain user" }
+            else {
+                Use-Lsa
+                $b = Sid-Bytes $csid
+                $has = [VslopLsa]::Has($b, $clockRight)
+                if ($has -lt 0) { Say "could not read the rights of $user (error $(-$has))"; $failed++ }
+                elseif ($has -eq 1) { Say "$user may already set the clock (left as it is)" }   # granted before, by this script or a policy
+                else {
+                    $r = [VslopLsa]::Add($b, $clockRight)
+                    if ($r) { Say "could not let $user set the clock (error $r)"; $failed++ }
+                    else {
+                        $old = @()
+                        try { $old = @((Get-ItemProperty -Path $toolsKey -Name 'ClockRightSids' -ErrorAction Stop).ClockRightSids) } catch { }
+                        if (-not (Test-Path $toolsKey)) { New-Item -Path $toolsKey -Force | Out-Null }
+                        New-ItemProperty -Path $toolsKey -Name 'ClockRightSids' -PropertyType MultiString -Value (@($old + $csid) | Select-Object -Unique) -Force | Out-Null
+                        Say "granted $user the right to set the clock ($clockRight), so vslop can set it after a snapshot load or host sleep; from the next logon. Not for an administrator under UAC. install.cmd -UninstallAgent takes it back; -NoClock skips it"
+                    }
+                }
+            }
         }
 
         # Start it now in that user's session: a one-off scheduled task as

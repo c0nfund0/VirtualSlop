@@ -158,6 +158,30 @@ static const char *mgr_net_mode_text(const char *net)
     static const char *const t[4] = { "internet and LAN", "internet only", "this computer only", "isolated" };
     return t[mgr_net_mode(net)];
 }
+/* ,mac=: drop any (whatever its value), then add MAC if given. 0 = no room. */
+MAYBE_UNUSED static int mgr_net_mac(char *net, size_t n, const char *mac)
+{
+    char out[MGR_NET];
+    const char *p = strchr(net, ',');
+    size_t o = p ? (size_t)(p - net) : strlen(net);
+    if (!o || o >= sizeof out) return 0;
+    memcpy(out, net, o);
+    for (; p; p = strchr(p + 1, ',')) {
+        const char *e = strchr(p + 1, ',');
+        size_t l = e ? (size_t)(e - (p + 1)) : strlen(p + 1);
+        if (l >= 4 && !strncmp(p + 1, "mac=", 4)) continue;
+        if (o + 1 + l >= sizeof out) return 0;
+        out[o++] = ','; memcpy(out + o, p + 1, l); o += l;
+    }
+    if (mac) {
+        size_t k = strlen(mac);
+        if (o + 5 + k >= sizeof out) return 0;
+        memcpy(out + o, ",mac=", 5); o += 5;
+        memcpy(out + o, mac, k); o += k;
+    }
+    out[o] = 0;
+    return mgr_copy(net, n, out);
+}
 static int mgr_net_set(char *net, size_t n, const char *opt, int on)
 {
     char out[MGR_NET];
@@ -206,7 +230,7 @@ static int mgr_net_internal(const char *net, char *name, size_t n)
     return 1;
 }
 /* The card moved to internal network NAME (name NULL: back to the NAT,
- * "user"): model= and capture= / capture-max= kept, the NAT's own parts
+ * "user"): model=, mac= and capture= / capture-max= kept, the NAT's own parts
  * dropped (vslop refuses them on an internal card; a card going back to
  * the NAT starts with its defaults). 0 = an invalid name or no room. */
 static int mgr_net_to_internal(char *net, size_t n, const char *name)
@@ -216,7 +240,7 @@ static int mgr_net_to_internal(char *net, size_t n, const char *name)
     int o = snprintf(out, sizeof out, "%s%s", name ? "internal=" : "user", name ? name : "");
     for (const char *p = strchr(net, ','); p; p = strchr(p + 1, ',')) {
         size_t l = strcspn(p + 1, ",");
-        if (strncmp(p + 1, "model=", 6) && strncmp(p + 1, "capture=", 8) && strncmp(p + 1, "capture-max=", 12)) continue;
+        if (strncmp(p + 1, "model=", 6) && strncmp(p + 1, "mac=", 4) && strncmp(p + 1, "capture=", 8) && strncmp(p + 1, "capture-max=", 12)) continue;
         if ((size_t)o + 1 + l >= sizeof out) return 0;
         out[o++] = ','; memcpy(out + o, p + 1, l); o += (int)l;
     }
@@ -842,6 +866,15 @@ static int mgr_other_set(MgrVm *vm, const char *key, const char *val)
     return 1;
 }
 
+/* vm.cfg's "hyperv" for the Settings tick box: unticked, no line (vslop's
+ * default, off); ticked, the list the file had (a feature list chosen by
+ * hand is kept) or else "on". */
+static const char *mgr_hyperv_value(const char *had, int ticked)
+{
+    if (!ticked) return NULL;
+    return had && *had && strcmp(had, "off") ? had : "on";
+}
+
 /* an option without a value (vm.cfg: a key alone, e.g. virtio-input): on or off */
 static int mgr_other_flag(MgrVm *vm, const char *key, int on)
 {
@@ -1310,6 +1343,244 @@ static int mgr_grants_parse(const char *b, size_t n, MgrGrant *g, int max, char 
     return k;
 }
 
+/* ------------------------------------------------------- vslop set
+ * "vslop set NAME KEY=VALUE..." (src/ctl/vmlib.c) changes vm.cfg's keys
+ * one by one through the checks the Settings dialog applies (the same
+ * limits: MGR_RAM_MIN..., mgr_boot_ok(), mgr_vnc_ok(), mgr_uuid_ok(),
+ * the disk, share and USB parsers). vslop then checks each value with its
+ * own option table as well (opts_check_words()). An empty VALUE removes
+ * the key (back to vslop's default). The keys that may repeat (disk, net,
+ * share, usb-device, usbdev): the first KEY=VALUE of a command replaces
+ * every line of that key, each further one in the same command adds one,
+ * so "net=user net=user,model=e1000e" gives two cards. */
+#define MGR_RAM_MIN  16        /* MB: the Settings dialog's limits */
+#define MGR_RAM_MAX  1048576
+#define MGR_CPUS_MAX 64
+#define MGR_TOKEN_MIN 8        /* a control token the manager accepts */
+static const char *const mgr_icon_ids[] = { "windows", "linux", "dos", "other" };
+/* "dc", "a"...: the letters a, c and d only */
+static int mgr_boot_ok(const char *b)
+{
+    if (!*b || strlen(b) >= sizeof ((MgrVm *)0)->boot) return 0;
+    for (; *b; b++) if (!strchr("acd", *b)) return 0;
+    return 1;
+}
+/* key is one of the lines that may repeat (its canonical name in *canon) */
+MAYBE_UNUSED static int mgr_set_is_list(const char *key)
+{
+    return !strcmp(key, "disk") || !strcmp(key, "net") || !strcmp(key, "share") || !strcmp(key, "usb-device") || !strcmp(key, "usbdev");
+}
+/* "drive" is "disk", "nic" a further "net" (vm.cfg reads both) */
+MAYBE_UNUSED static const char *mgr_set_canon(const char *key)
+{
+    if (!strcmp(key, "drive")) return "disk";
+    if (!strcmp(key, "nic")) return "net";
+    return key;
+}
+/* a number from min to max, digits only */
+MAYBE_UNUSED static int mgr_num(const char *s, long min, long max, long *out)
+{
+    char *e;
+    if (!isdigit((unsigned char)s[0]) || strlen(s) > 12) return 0;
+    long v = strtol(s, &e, 10);
+    if (*e || v < min || v > max) return 0;
+    *out = v;
+    return 1;
+}
+/* drop the usb entries of one kind (usb-device: vid set; usbdev: not) */
+MAYBE_UNUSED static void mgr_usb_drop_kind(MgrVm *vm, int dev)
+{
+    int k = 0;
+    for (int i = 0; i < vm->nusb; i++) if ((vm->usbd[i].vid[0] != 0) != dev) vm->usbd[k++] = vm->usbd[i];
+    for (int i = k; i < vm->nusb; i++) memset(&vm->usbd[i], 0, sizeof vm->usbd[i]);
+    vm->nusb = k;
+}
+
+/* One KEY=VALUE onto vm. first: the first time this command names a key
+ * that may repeat. 1 = done; 0 = refused, vm unchanged in that key, why
+ * says what the key takes. */
+MAYBE_UNUSED static int mgr_set_key(MgrVm *vm, const char *key, const char *val, int first, char *why, size_t whyn)
+{
+#define SET_NO(...) do { snprintf(why, whyn, __VA_ARGS__); return 0; } while (0)
+    const CfgOpt *o = cfg_find_opt(key);
+    int clear = !*val;
+    long n;
+    if (!o || o->kind == CFG_GONE || o->kind == CFG_FORMAT) SET_NO("not a vm.cfg key (vslop set NAME --list shows them)");
+    if (!mgr_value_ok(val)) SET_NO("one line of text: no control characters, valid UTF-8, at most %d bytes", CFG_MAX_LINE - 40);
+    key = mgr_set_canon(key);
+    if (!strcmp(key, "name")) { if (!mgr_copy(vm->name, sizeof vm->name, val)) SET_NO("at most %d bytes", (int)sizeof vm->name - 1); return 1; }
+    if (!strcmp(key, "note")) { if (!mgr_copy(vm->desc, sizeof vm->desc, val)) SET_NO("one line of at most %d bytes", MGR_NOTE - 1); return 1; }
+    if (!strcmp(key, "os")) {
+        int ok = clear;
+        for (int i = 0; i < MGR_OS_N; i++) ok |= !strcmp(val, mgr_os_ids[i]);
+        if (!ok) SET_NO("windows11, linux, linux-secure or other");
+        snprintf(vm->os, sizeof vm->os, "%s", val);
+        return 1;
+    }
+    if (!strcmp(key, "icon")) {
+        int ok = clear;
+        for (int i = 0; i < 4; i++) ok |= !strcmp(val, mgr_icon_ids[i]);
+        if (!ok) SET_NO("windows, linux, dos or other");
+        snprintf(vm->icon, sizeof vm->icon, "%s", val);
+        return 1;
+    }
+    if (!strcmp(key, "m")) {
+        if (!clear && !mgr_num(val, MGR_RAM_MIN, MGR_RAM_MAX, &n)) SET_NO("memory in MB, %d to %d", MGR_RAM_MIN, MGR_RAM_MAX);
+        vm->ram_mb = clear ? 0 : (unsigned)n;
+        return 1;
+    }
+    if (!strcmp(key, "smp")) {
+        if (!clear && !mgr_num(val, 1, MGR_CPUS_MAX, &n)) SET_NO("CPUs, 1 to %d", MGR_CPUS_MAX);
+        vm->cpus = clear ? 0 : (int)n;
+        return 1;
+    }
+    if (!strcmp(key, "boot")) {
+        if (!clear && !mgr_boot_ok(val)) SET_NO("boot order: the letters a (floppy), c (disk) and d (CD) only");
+        snprintf(vm->boot, sizeof vm->boot, "%s", val);
+        return 1;
+    }
+    if (!strcmp(key, "bios") || !strcmp(key, "hda") || !strcmp(key, "cdrom") || !strcmp(key, "tpm")) {
+        char *f = key[0] == 'b' ? vm->bios : key[0] == 'h' ? vm->hda : key[0] == 'c' ? vm->cdrom : vm->tpm;
+        if (!mgr_copy(f, MGR_PATH, val)) SET_NO("a path of at most %d bytes", MGR_PATH - 1);
+        return 1;
+    }
+    if (!strcmp(key, "kbd")) {
+        if (!clear && strcmp(val, "us") && strcmp(val, "fi")) SET_NO("us or fi (Finnish/Swedish)");
+        snprintf(vm->kbd, sizeof vm->kbd, "%s", val);
+        return 1;
+    }
+    if (!strcmp(key, "usb") || !strcmp(key, "nested")) {
+        int on = 0;
+        if (!clear && !mgr_switch(val, &on)) SET_NO("on or off");
+        *(key[0] == 'u' ? &vm->usb : &vm->nested) = on;
+        return 1;
+    }
+    if (!strcmp(key, "control")) {
+        int port = 0;
+        char tok[MGR_TOKEN + 1] = "";
+        if (clear) { vm->control_port = 0; vm->control_token[0] = 0; return 1; }
+        if (!mgr_parse_control(val, &port, tok) || strlen(tok) < MGR_TOKEN_MIN)
+            SET_NO("PORT,token=SECRET: a port 1 to 65535 on 127.0.0.1, and a token of %d to %d letters, digits or -_.~+/=", MGR_TOKEN_MIN, MGR_TOKEN);
+        vm->control_port = port;
+        memcpy(vm->control_token, tok, sizeof tok);
+        return 1;
+    }
+    if (!strcmp(key, "vnc")) {
+        MgrVnc x;
+        if (!clear && !mgr_vnc_parse(val, &x)) SET_NO("[ADDR:]PORT[,password=FILE], a port 1 to 65535");
+        if (!clear && !mgr_vnc_ok(&x)) SET_NO("another address than 127.0.0.1 needs a password file (,password=FILE): other computers may connect only with one");
+        snprintf(vm->vnc, sizeof vm->vnc, "%s", val);
+        return 1;
+    }
+    if (!strcmp(key, "uuid")) {
+        if (!clear && !mgr_uuid_ok(val)) SET_NO("xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (hex digits)");
+        if (!mgr_other_set(vm, key, clear ? NULL : val)) SET_NO("too many options in vm.cfg");
+        return 1;
+    }
+    if (mgr_set_is_list(key)) {
+        if (first) {
+            if (!strcmp(key, "disk")) vm->ndisk = 0;
+            else if (!strcmp(key, "share")) vm->nshare = 0;
+            else if (!strcmp(key, "net")) { vm->net[0] = 0; vm->nnic = 0; }
+            else mgr_usb_drop_kind(vm, key[3] == '-');
+        }
+        if (clear) return 1;
+        if (!strcmp(key, "disk")) {
+            if (vm->ndisk >= MGR_DISKS) SET_NO("at most %d disk lines", MGR_DISKS);
+            if (!mgr_disk_parse(val, &vm->disk[vm->ndisk])) SET_NO("FILE[,bus=ide|ahci|virtio][,media=disk|cdrom][,ro] (a CD not on virtio)");
+            vm->ndisk++;
+        } else if (!strcmp(key, "share")) {
+            MgrShare s;
+            if (vm->nshare >= MGR_SHARES) SET_NO("at most %d shared folders", MGR_SHARES);
+            if (!mgr_share_parse(val, &s)) SET_NO("TAG=FOLDER[,ro][,uid=N][,gid=N][,reserve=MB]");
+            snprintf(vm->share[vm->nshare++], MGR_PATH, "%s", val);
+        } else if (!strcmp(key, "net")) {
+            if (!strcmp(val, "none")) {
+                if (vm->net[0]) SET_NO("none: no network card at all, so not with another net value");
+                return 1;
+            }
+            if (!vm->net[0]) { if (!mgr_copy(vm->net, sizeof vm->net, val)) SET_NO("at most %d bytes", (int)sizeof vm->net - 1); }
+            else if (vm->nnic >= MGR_NICS) SET_NO("at most %d network cards", MGR_NICS + 1);
+            else if (!mgr_copy(vm->nic[vm->nnic++], sizeof vm->nic[0], val)) { vm->nnic--; SET_NO("at most %d bytes", (int)sizeof vm->nic[0] - 1); }
+        } else {
+            if (vm->nusb >= MGR_USB) SET_NO("at most %d USB devices (usb-device and usbdev lines together)", MGR_USB);
+            if (!mgr_usb_parse(key, val, &vm->usbd[vm->nusb]))
+                SET_NO(key[3] == '-' ? "VID:PID[,serial=S][,server=127.0.0.1[:PORT]] (VID and PID 4 hex digits each)" : "[usbip:HOST[:PORT],busid=]ID");
+            vm->nusb++;
+        }
+        return 1;
+    }
+    /* every other option: kept in other[] as vslop's own option */
+    if (o->kind == CFG_FLAG) {
+        int on = 0;
+        if (!clear && !mgr_switch(val, &on)) SET_NO("on or off");
+        if (!mgr_other_flag(vm, key, on)) SET_NO("too many options in vm.cfg");
+        return 1;
+    }
+    if (o->kind == CFG_ONOFF || o->kind == CFG_AUDIO) {
+        int on = 0;
+        if (!clear && mgr_switch(val, &on)) val = on ? "on" : "off";
+        else if (!clear && o->kind == CFG_ONOFF) SET_NO("on or off");
+        if (o->kind == CFG_AUDIO && !strcmp(val, "off")) clear = 1;
+    }
+    if (!mgr_other_set(vm, key, clear ? NULL : val)) SET_NO("too many options in vm.cfg");
+    return 1;
+#undef SET_NO
+}
+/* The VM as a whole after vslop set's changes: what no single key can
+ * check. 1 = ok, else why. */
+MAYBE_UNUSED static int mgr_set_finish(const MgrVm *vm, char *why, size_t whyn)
+{
+    MgrVnc x;
+    if (vm->vnc[0] && mgr_vnc_parse(vm->vnc, &x) && vm->control_port == x.port) {
+        snprintf(why, whyn, "vnc and control need different ports");
+        return 0;
+    }
+    return 1;
+}
+/* What vslop's option check gets for key=val: the option and its value
+ * (NULL: none to check). CFG_PATH values are made absolute against dir,
+ * as -config would. 1 = there is something to check. */
+MAYBE_UNUSED static int mgr_set_check_args(const char *dir, const char *key, const char *val, char *opt, size_t optn, char *arg, size_t argn)
+{
+    const CfgOpt *o = cfg_find_opt(key);
+    key = mgr_set_canon(key);
+    if (!o || !*val || o->kind == CFG_INFO || o->kind == CFG_FLAG || o->kind == CFG_ONOFF || o->kind == CFG_DRIVE || o->kind == CFG_SHARE) return 0;
+    if (!strcmp(key, "tpm") && !strcmp(val, "none")) return 0;
+    if (o->kind == CFG_AUDIO && (!strcmp(val, "on") || !strcmp(val, "off"))) return 0;
+    if (!strcmp(key, "net") && !strcmp(val, "none")) return 0;
+    snprintf(opt, optn, "-%s", key);
+    if (o->kind == CFG_PATH) return mgr_join(dir, val, arg, argn);
+    return mgr_copy(arg, argn, val);
+}
+
+/* ------------------------------------------------------- save state (0.4) */
+/* A VM is "saved" when its snapshots.cfg's current snapshot is the one
+ * "savestate" took (disk/disk_snap.h DSNAP_SAVED) with a running state:
+ * its next start resumes it. snapshots.cfg is a file (untrusted): read
+ * with vm.cfg's lexer, bounded; only looked at. */
+#define MGR_SAVED_NAME "Saved state"
+typedef struct { long current; int cur_named, cur_state, in_cur; } MgrSavedScan;
+static int mgr_saved_item(void *ctx, int line, const char *key, const char *val, char *err, size_t errn)
+{
+    MgrSavedScan *sc = (MgrSavedScan *)ctx;
+    (void)line; (void)err; (void)errn;
+    if (!val) return 1;
+    if (!strcmp(key, "current")) sc->current = atol(val);
+    else if (!strcmp(key, "snapshot")) sc->in_cur = sc->current > 0 && atol(val) == sc->current;
+    else if (sc->in_cur && !strcmp(key, "name")) sc->cur_named = !strcmp(val, MGR_SAVED_NAME);
+    else if (sc->in_cur && !strcmp(key, "state")) sc->cur_state = 1;
+    return 1;
+}
+MAYBE_UNUSED static int mgr_snap_saved(char *buf, size_t n)
+{
+    MgrSavedScan sc;
+    char e[200];
+    memset(&sc, 0, sizeof sc);
+    if (!cfg_lex_lim(buf, n, 512 * 1024, 8192, mgr_saved_item, &sc, e, sizeof e)) return 0;
+    return sc.cur_named && sc.cur_state;
+}
+
 /* ------------------------------------------------------- VirtualBox */
 #define VBOX_MAX_FILE  (4u << 20)
 #define VBOX_MAX_ATTR  4096
@@ -1746,6 +2017,61 @@ static void mgr_vbox_to_vm(const MgrVbox *b, const char *ovmf, MgrVm *vm)
     snprintf(vm->note, sizeof vm->note,
              "# Imported from VirtualBox. Its disk is used in place: never run this VM\n"
              "# in VirtualBox and in vslop at the same time.\n");
+}
+
+/* The guest's addresses from the control port's "agent ip" answer (the
+ * text after "OK": "ip NAME MAC ADDR/P ...; NAME - ADDR/P"), for the
+ * details pane and `vslop show`: the addresses without their prefix,
+ * IPv4 first, IPv6 link-local (fe80::/10) left out, ", " between them.
+ * The answer carries the guest's text: only tokens of hex digits, '.' and
+ * ':' with a "/prefix" are taken, so nothing else reaches the screen.
+ * Returns how many; out "" for none. */
+static int mgr_agent_ips(const char *reply, char *out, size_t outn)
+{
+    int count = 0;
+    if (!outn) return 0;
+    out[0] = 0;
+    if (strncmp(reply, "ip ", 3)) return 0;
+    for (int pass = 4; pass <= 6; pass += 2) {
+        const char *p = reply + 3;
+        while (*p) {
+            /* one interface: NAME MAC ADDR... up to "; " */
+            const char *e = strstr(p, "; ");
+            size_t il = e ? (size_t)(e - p) : strlen(p);
+            int word = 0;
+            for (size_t i = 0; i < il;) {
+                while (i < il && p[i] == ' ') i++;
+                size_t st = i;
+                while (i < il && p[i] != ' ') i++;
+                size_t wl = i - st;
+                if (!wl || word++ < 2) continue;       /* the name and the MAC */
+                const char *w = p + st;
+                size_t al = 0, ok = 1, colons = 0, dots = 0;
+                while (al < wl && w[al] != '/') {
+                    char ch = w[al];
+                    if (ch == ':') colons++; else if (ch == '.') dots++;
+                    else if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F'))) ok = 0;
+                    al++;
+                }
+                size_t pl = wl - al - 1;                 /* the prefix: 1-3 digits */
+                for (size_t k = al + 1; k < wl; k++) if (w[k] < '0' || w[k] > '9') ok = 0;
+                if (!ok || al == wl || al == 0 || al > 45 || pl < 1 || pl > 3) continue;
+                int fam = colons ? 6 : dots == 3 ? 4 : 0;
+                if (fam != pass) continue;
+                if (fam == 6 && al >= 4 && (w[0] == 'f' || w[0] == 'F') && (w[1] == 'e' || w[1] == 'E') &&
+                    strchr("89abAB", w[2])) continue;   /* fe80::/10 */
+                size_t o = strlen(out);
+                if (o + (o ? 2 : 0) + al + 1 > outn) return count;
+                if (o) { memcpy(out + o, ", ", 2); o += 2; }
+                memcpy(out + o, w, al);
+                out[o + al] = 0;
+                count++;
+            }
+            if (!e) break;
+            p = e + 2;
+        }
+    }
+    return count;
 }
 
 #endif /* MANAGER_CORE_H */

@@ -56,11 +56,84 @@ static int fake_ctl(const char *id, const char *cmd, char *reply, size_t replyn,
     ctl_calls++;
     snprintf(ctl_id, sizeof ctl_id, "%s", id);
     snprintf(ctl_cmd, sizeof ctl_cmd, "%s", cmd);
-    if (ctl_ret > 0) snprintf(reply, replyn, "took snapshot");
+    if (ctl_ret > 0 && !strcmp(cmd, "agent ip"))   /* the guest's text, hostile */
+        snprintf(reply, replyn, "ip eth0 52:54:00:12:34:56 10.0.2.15/24 \x1b]0;pwn\x07/1 fe80::1/64; x - fd00::7/64");
+    else if (ctl_ret > 0 && !strncmp(cmd, "shutdown ", 9)) snprintf(reply, replyn, "the guest agent is shutting the guest down; switching off in 120 s");
+    else if (ctl_ret > 0) snprintf(reply, replyn, "took snapshot");
     else if (!ctl_ret) snprintf(err, errn, "snapshot take: refused here");
     return ctl_ret;
 }
+/* vslop set's host side: vslop's option check (here: -rtc refused unless
+ * utc/local, as vslop's own message), and the write (counted) */
+static int stub_check_opt(int argc, char **argv, char *why, size_t whyn)
+{
+    if (argc == 3 && !strcmp(argv[1], "-rtc") && strcmp(argv[2], "utc") && strcmp(argv[2], "local")) {
+        snprintf(why, whyn, "-rtc: utc or local, not %s", argv[2]);
+        return 0;
+    }
+    return 1;
+}
+static int saves;
+static int stub_save_file(const char *path, const void *p, size_t n)
+{
+    int f = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    if (f < 0) return 0;
+    int ok = write(f, p, n) == (ssize_t)n;
+    close(f);
+    saves += ok;
+    return ok;
+}
+/* vslop clone's host side: the plan kept, the new folder made with vm.cfg
+ * (the files themselves: dcopy_clone(), on KVM and under Wine) */
+static DcPlan cplan; static DcJob cjob[DC_JOBS_MAX]; static char cjobs[DC_JOBS_MAX][2][PATH_MAX], ccfg[CFG_MAX_FILE + 1], cdst[PATH_MAX], ctmp[PATH_MAX];
+static int clones, clone_ret = 1;
+static int stub_clone(const DcPlan *p, char *err, size_t errn)
+{
+    clones++;
+    cplan = *p;
+    for (int i = 0; i < p->njob && i < DC_JOBS_MAX; i++) {
+        snprintf(cjobs[i][0], PATH_MAX, "%s", p->job[i].src);
+        snprintf(cjobs[i][1], PATH_MAX, "%s", p->job[i].dst);
+        cjob[i] = p->job[i];
+    }
+    snprintf(ccfg, sizeof ccfg, "%.*s", (int)p->ncfg, p->cfg);
+    snprintf(cdst, sizeof cdst, "%s", p->dst_dir);
+    snprintf(ctmp, sizeof ctmp, "%s", p->tmp_dir);
+    if (!clone_ret) { snprintf(err, errn, "the copy needs up to 9 MB"); return 0; }
+    char c[PATH_MAX + 16];
+    snprintf(c, sizeof c, "%s/vm.cfg", p->dst_dir);
+    int ok = mkdir(p->dst_dir, 0700) == 0 && stub_save_file(c, p->cfg, p->ncfg);
+    saves -= ok;   /* counted are set's writes */
+    return ok;
+}
+static int stub_random(void *p, size_t n) { memset(p, 0xA5, n); return 1; }
+/* --linked: the snapshot "snap1" has each disk's image as SRC/Snapshots/{disk's name} */
+static int stub_linked_image(const char *src_dir, const char *snap, const char *disk, char *out, size_t n, char *err, size_t errn)
+{
+    if (strcmp(snap, "snap1")) { snprintf(err, errn, "the VM has no snapshot named \"%s\"", snap); return 0; }
+    const char *b = strrchr(disk, '/');
+    snprintf(out, n, "%s/Snapshots/%s", src_dir, b ? b + 1 : disk);
+    return 1;
+}
+static char *slurp(const char *rel)
+{
+    char p[PATH_MAX * 2];
+    size_t n;
+    snprintf(p, sizeof p, "%s/%s", root, rel);
+    char *b = vlp_read_file(p, 1 << 20, &n);
+    return b ? b : strdup("");
+}
 /* run a command, its stdout into out */
+/* frozen_in for vmlib_disk_owner(): Gamma Dir's snapshots froze .../outside.img */
+static int frozen_calls; static char frozen_path[PATH_MAX + 64];
+static int fake_frozen_in(const char *folder, const char *path)
+{
+    frozen_calls++;
+    snprintf(frozen_path, sizeof frozen_path, "%s", path);
+    size_t n = strlen(folder);
+    return n >= 10 && !strcmp(folder + n - 10, "/Gamma Dir") && strstr(path, "/outside.img") != NULL;
+}
+static int run_err;   /* 1: run() takes stderr into out too */
 static int run(VmlibHost *h, char *out, size_t n, ...)
 {
     char *argv[16] = { "vslop" };
@@ -72,12 +145,15 @@ static int run(VmlibHost *h, char *out, size_t n, ...)
     fflush(stdout);
     char tmp[PATH_MAX + 16];
     snprintf(tmp, sizeof tmp, "%s/out.txt", root);
-    int save = dup(1);
+    int save = dup(1), save2 = run_err ? dup(2) : -1;
     int f = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    dup2(f, 1); close(f);
+    dup2(f, 1);
+    if (run_err) dup2(f, 2);
+    close(f);
     int rc = vmlib_main(argc, argv, h);
-    fflush(stdout);
+    fflush(stdout); fflush(stderr);
     dup2(save, 1); close(save);
+    if (save2 >= 0) { dup2(save2, 2); close(save2); }
     size_t got = 0;
     char *b = vlp_read_file(tmp, 1 << 20, &got);
     snprintf(out, n, "%s", b ? b : "");
@@ -85,6 +161,7 @@ static int run(VmlibHost *h, char *out, size_t n, ...)
     return rc;
 }
 
+static char ed0[PATH_MAX + 64];
 int main(void)
 {
     snprintf(root, sizeof root, "/tmp/vslop-vmlib-test-%d", (int)getpid());
@@ -131,6 +208,18 @@ int main(void)
           !strcmp(v[3].folder, "Gamma Dir"), "order %s %s %s %s", v[0].folder, v[1].folder, v[2].folder, v[3].folder);
     CHECK(n == 7 && v[0].ok && !v[1].ok && strstr(v[1].err, "nonsense-key"), "ok flags; bad: %s", n == 7 ? v[1].err : "");
     free(v);
+
+    /* vmlib_disk_owner(): which library VM froze a disk; the path made full */
+    char owner[64] = "";
+    CHECK(vmlib_disk_owner(&h, "outside.img", fake_frozen_in, owner, sizeof owner) && !strcmp(owner, "Ünicode \"q\"") &&
+          frozen_path[0] == '/', "disk owner: \"%s\", asked about %s", owner, frozen_path);
+    frozen_calls = 0;
+    CHECK(!vmlib_disk_owner(&h, "/elsewhere/other.img", fake_frozen_in, owner, sizeof owner) && frozen_calls == 7,
+          "a disk no VM froze: every VM asked (%d), none found", frozen_calls);
+    setenv("VSLOP_LIBRARY", "/nonexistent/lib", 1);
+    frozen_calls = 0;
+    CHECK(!vmlib_disk_owner(&h, "outside.img", fake_frozen_in, owner, sizeof owner) && !frozen_calls, "no library: no owner");
+    setenv("VSLOP_LIBRARY", lib, 1);
 
     /* name matching */
     VlVm one;
@@ -234,6 +323,172 @@ int main(void)
     rc = run(&h, out, sizeof out, "snapshot", "--library", root, "beta", "list", NULL);
     CHECK(rc == 1 && snap_calls == 1, "snapshot --library elsewhere: no such VM");
 
+    /* vslop set: the manager's checks and vslop's, a round trip through vm.cfg */
+    h.check_opt = stub_check_opt;
+    h.save_file = stub_save_file;
+    h.clone = stub_clone;
+    h.random = stub_random;
+    put("lib/Delta/vm.cfg", "# my own comment\nformat = 2\nname = Delta\nm = 512\nhda = d.img\nserial = tcp:7001,token=k3y\nrtc = utc\n");
+    rc = run(&h, out, sizeof out, "set", "delta", "--list", NULL);
+    CHECK(rc == 0 && strstr(out, "  m                512") && strstr(out, "  rtc              utc") && strstr(out, "  smp              -") &&
+          strstr(out, "(memory in MB, 16 to 1048576)") && strstr(out, "(as vslop's -werror)") && !strstr(out, "  format ") && !strstr(out, "  sandbox "),
+          "set --list:\n%s", out);
+    rc = run(&h, out, sizeof out, "set", "delta", "m=2048", "smp=4", "net=user", "net=user,model=e1000e", "note=Two cards", "usb=on",
+             "--rtc=local", "virtio-input=on", "share=docs=/srv/docs,ro", NULL);
+    char *tx = slurp("lib/Delta/vm.cfg");
+    CHECK(rc == 0 && saves == 1 && strstr(out, "Changed \"Delta\": m=2048") && strstr(tx, "# my own comment\n") && strstr(tx, "\nm = 2048\n") &&
+          strstr(tx, "\nsmp = 4\n") && strstr(tx, "\nnet = user\nnet = user,model=e1000e\n") && strstr(tx, "\nnote = Two cards\n") &&
+          strstr(tx, "\nusb\n") && strstr(tx, "\nrtc = local\n") && strstr(tx, "\nvirtio-input\n") && strstr(tx, "\nshare = docs=/srv/docs,ro\n") &&
+          strstr(tx, "serial = tcp:7001,token=k3y"), "set round trip (%d):\n%s", rc, tx);
+    free(tx);
+    VlVm dv;
+    CHECK(vl_find(&c, "delta", &dv, err, sizeof err) && dv.ok && dv.vm.ram_mb == 2048 && dv.vm.cpus == 4 && dv.vm.nnic == 1 && dv.vm.usb,
+          "set: read back by the manager's parser");
+    rc = run(&h, out, sizeof out, "set", "delta", "net=user,model=virtio", "smp=", "usb=off", "virtio-input=", "rtc=", NULL);   /* first net replaces both */
+    tx = slurp("lib/Delta/vm.cfg");
+    CHECK(rc == 0 && strstr(tx, "\nnet = user,model=virtio\n") && !strstr(tx, "e1000e") && !strstr(tx, "smp") && !strstr(tx, "\nusb\n") &&
+          !strstr(tx, "virtio-input") && !strstr(tx, "rtc"), "set: replace and remove:\n%s", tx);
+    free(tx);
+    /* refusals: the reason, and vm.cfg untouched */
+    static const struct { const char *arg, *why; } sbad[] = {
+        { "m=8", "16 to 1048576" }, { "m=lots", "16 to 1048576" }, { "smp=65", "1 to 64" }, { "boot=cx", "a (floppy), c (disk) and d (CD)" },
+        { "uuid=12345", "hex digits" }, { "vnc=0.0.0.0:5901", "needs a password file" }, { "control=5555", "token of 8" },
+        { "control=5555,token=short", "token of 8" }, { "nonsense=1", "not a vm.cfg key" }, { "format=3", "not a vm.cfg key" },
+        { "sandbox=on", "not a vm.cfg key" }, { "rtc=bogus", "-rtc: utc or local, not bogus" }, { "os=beos", "windows11, linux" },
+        { "kbd=de", "us or fi" }, { "usb=maybe", "on or off" }, { "disk=bus=sata,file=x.img", "bus=ide|ahci|virtio" },
+        { "share=nodir", "TAG=FOLDER" }, { "usb-device=12:34", "4 hex digits" }, { "note=a\x01b", "no control characters" },
+        { "m", "KEY=VALUE" }, { "=5", "KEY=VALUE" }, { "vnc=5901,password=nope.txt", "password file nope.txt does not exist" },
+    };
+    char *before = slurp("lib/Delta/vm.cfg");
+    int saves0 = saves;
+    for (size_t i = 0; i < sizeof sbad / sizeof sbad[0]; i++) {
+        char eo[4096] = "";
+        fflush(stderr);
+        int se = dup(2), pf[2];
+        if (pipe(pf)) break;
+        dup2(pf[1], 2); close(pf[1]);
+        rc = run(&h, out, sizeof out, "set", "delta", "m=1024", sbad[i].arg, NULL);
+        fflush(stderr);
+        dup2(se, 2); close(se);
+        ssize_t got = read(pf[0], eo, sizeof eo - 1);
+        close(pf[0]);
+        eo[got > 0 ? got : 0] = 0;
+        CHECK(rc == 1 && strstr(eo, sbad[i].why), "set %s: rc %d, said: %s", sbad[i].arg, rc, eo);
+    }
+    rc = run(&h, out, sizeof out, "set", "delta", "net=user", "net=none", NULL);
+    CHECK(rc == 1, "net=none after a card refused");
+    rc = run(&h, out, sizeof out, "set", "delta", "vnc=5901", "control=5901,token=abcdefgh", NULL);
+    CHECK(rc == 1, "vnc and control on one port refused");
+    tx = slurp("lib/Delta/vm.cfg");
+    CHECK(saves == saves0 && !strcmp(tx, before), "refused sets wrote nothing");
+    free(tx); free(before);
+    rc = run(&h, out, sizeof out, "set", "bad", "m=512", NULL);
+    CHECK(rc == 1 && saves == saves0, "set on a broken vm.cfg refused");
+    rc = run(&h, out, sizeof out, "set", "delta", NULL);
+    CHECK(rc == 1, "set without KEY=VALUE: usage");
+
+    /* a saved VM (snapshots.cfg: the current snapshot is "Saved state" with a state) */
+    put("lib/Delta/snapshots.cfg", "format = 1\ndisk = d.img\ncurrent = 2\ntop = 3\n\nsnapshot = 1\nparent = 0\nname = Saved state\nimages = 1\n"
+        "\nsnapshot = 2\nparent = 1\nname = Saved state\nstate = Snapshots/{11111111-2222-4333-8444-555555555555}.state\nimages = 2\n");
+    rc = run(&h, out, sizeof out, "list", NULL);
+    CHECK(strstr(out, "Delta ") && strstr(out, " saved "), "list shows saved:\n%s", out);
+    saves0 = saves;
+    rc = run(&h, out, sizeof out, "set", "delta", "m=1024", NULL);
+    CHECK(rc == 1 && saves == saves0, "set on a saved VM refused");
+    put("lib/Delta/snapshots.cfg", "format = 1\ndisk = d.img\ncurrent = 1\ntop = 3\n\nsnapshot = 1\nparent = 0\nname = Saved state\nimages = 1\n"
+        "\nsnapshot = 2\nparent = 1\nname = Saved state\nstate = Snapshots/{11111111-2222-4333-8444-555555555555}.state\nimages = 2\n");
+    rc = run(&h, out, sizeof out, "list", NULL);
+    CHECK(!strstr(out, " saved "), "not saved: the current snapshot has no state:\n%s", out);
+    unlink(strcat(strcpy(ed0, lib), "/Delta/snapshots.cfg"));
+
+    /* vslop clone: the plan (what is copied, what is named by its full
+     * path), the new vm.cfg, the refusals */
+    put("lib/Echo/vm.cfg", "# comment\nformat = 2\nname = Echo\nm = 512\nbios = OVMF.fd\nhda = sys.vbox\ncdrom = inst.iso\n"
+        "disk = data.img\ndisk = sub/data.img,bus=ide\ndisk = tools.iso,media=cdrom\ndisk = /abs/ro.img,ro\n"
+        "tpm = /elsewhere/vm.tpm\nbios-vars = vars.fd\nfda = boot.img\nkernel = vmlinuz\nsnapdir = snaps\n"
+        "share = h=hostdir,ro\nvnc = 5905,password=pw.txt\nuuid = 11111111-2222-4333-8444-555555555555\n"
+        "net = user,host,mac=02:00:00:00:00:01\nnet = user,model=e1000e\nnet = internal=lab,model=virtio\n");
+    put("lib/Echo/vars.fd", "v");
+    put("lib/Echo/manager.cfg", "debug = stat\n");
+    rc = run(&h, out, sizeof out, "clone", "echo", "Foxtrot", NULL);
+    char ed[PATH_MAX + 16];
+    snprintf(ed, sizeof ed, "%s/Echo/", lib);
+#define CJ(i, s_, d_, k_) (cplan.njob > (i) && !strcmp(cjobs[i][0], s_) && !strcmp(cjobs[i][1], d_) && cjob[i].kind == (k_))
+    {
+        char s0[PATH_MAX + 32], s1[PATH_MAX + 32], s2[PATH_MAX + 32], s3[PATH_MAX + 32], s4[PATH_MAX + 32], s5[PATH_MAX + 32];
+        snprintf(s0, sizeof s0, "%ssys.vbox", ed); snprintf(s1, sizeof s1, "%sdata.img", ed); snprintf(s2, sizeof s2, "%ssub/data.img", ed);
+        snprintf(s3, sizeof s3, "%sboot.img", ed); snprintf(s4, sizeof s4, "%svars.fd", ed); snprintf(s5, sizeof s5, "%smanager.cfg", ed);
+        CHECK(rc == 0 && clones == 1 && cplan.njob == 6 && CJ(0, s0, "sys.vdi", DC_DISK) && CJ(1, s1, "data.img", DC_DISK) &&
+              CJ(2, s2, "data-2.img", DC_DISK) && CJ(3, s4, "vars.fd", DC_FILE) && CJ(4, s3, "boot.img", DC_FILE) && CJ(5, s5, "manager.cfg", DC_FILE),
+              "clone's copies: %d jobs: %s>%s %s>%s %s>%s", cplan.njob, cjobs[0][0], cjobs[0][1], cjobs[1][0], cjobs[1][1], cjobs[2][0], cjobs[2][1]);
+    }
+    CHECK(strstr(cdst, "/lib/Foxtrot") && strstr(ctmp, "/lib/.Foxtrot.clone") && strstr(out, "Cloned \"Echo\" as \"Foxtrot\""), "clone's folders: %s %s; %s", cdst, ctmp, out);
+    {
+        char want[64][PATH_MAX + 64];
+        int nw = 0;
+        snprintf(want[nw++], sizeof want[0], "\nname = Foxtrot\n");
+        snprintf(want[nw++], sizeof want[0], "\nhda = sys.vdi\n");
+        snprintf(want[nw++], sizeof want[0], "\nbios = %sOVMF.fd\n", ed);
+        snprintf(want[nw++], sizeof want[0], "\ncdrom = %sinst.iso\n", ed);
+        snprintf(want[nw++], sizeof want[0], "\ndisk = file=data.img\n");
+        snprintf(want[nw++], sizeof want[0], "\ndisk = bus=ide,file=data-2.img\n");
+        snprintf(want[nw++], sizeof want[0], "\ndisk = media=cdrom,file=%stools.iso\n", ed);
+        snprintf(want[nw++], sizeof want[0], "\ndisk = ro,file=/abs/ro.img\n");
+        snprintf(want[nw++], sizeof want[0], "\ntpm = vm.tpm\n");
+        snprintf(want[nw++], sizeof want[0], "\nbios-vars = vars.fd\n");
+        snprintf(want[nw++], sizeof want[0], "\nfda = boot.img\n");
+        snprintf(want[nw++], sizeof want[0], "\nkernel = %svmlinuz\n", ed);
+        snprintf(want[nw++], sizeof want[0], "\nsnapdir = snaps\n");
+        snprintf(want[nw++], sizeof want[0], "\nshare = h=%shostdir,ro\n", ed);
+        snprintf(want[nw++], sizeof want[0], "\nvnc = 5905,password=%spw.txt\n", ed);
+        snprintf(want[nw++], sizeof want[0], "\nuuid = a5a5a5a5-a5a5-45a5-a5a5-a5a5a5a5a5a5\n");
+        snprintf(want[nw++], sizeof want[0], "# comment\n");
+        snprintf(want[nw++], sizeof want[0], "\nnet = user,host,mac=52:54:00:a5:a5:a5\n");   /* new MACs */
+        snprintf(want[nw++], sizeof want[0], "\nnet = user,model=e1000e,mac=52:54:00:a5:a5:a5\n");
+        snprintf(want[nw++], sizeof want[0], "\nnet = internal=lab,model=virtio,mac=52:54:00:a5:a5:a5\n");   /* an internal card too */
+        for (int i = 0; i < nw; i++) CHECK(strstr(ccfg, want[i]), "clone's vm.cfg has %s:\n%s", want[i], ccfg);
+    }
+    rc = run(&h, out, sizeof out, "clone", "echo", "foxtrot", NULL);
+    CHECK(rc == 1 && clones == 1, "clone onto a VM that exists refused");
+    rc = run(&h, out, sizeof out, "clone", "echo", "Kilo", "--keep-mac", NULL);
+    CHECK(rc == 0 && clones == 2 && strstr(ccfg, "\nnet = user,host,mac=02:00:00:00:00:01\n") && strstr(ccfg, "\nnet = user,model=e1000e\n") &&
+          strstr(ccfg, "\nnet = internal=lab,model=virtio\n"),
+          "clone --keep-mac keeps them:\n%s", ccfg);
+    clones--;
+    /* --linked: no copies of the disks it writes, each named by the
+     * snapshot's image; the plan says which snapshot and the new folder */
+    rc = run(&h, out, sizeof out, "clone", "echo", "Lima", "--linked", "snap1", NULL);
+    CHECK(rc == 1 && clones == 1, "--linked without the host's lookup refused");
+    h.linked_image = stub_linked_image;
+    rc = run(&h, out, sizeof out, "clone", "echo", "Lima", "--linked", "snap1", NULL);
+    {
+        char s0[PATH_MAX + 32], w0[PATH_MAX + 64], w1[PATH_MAX + 64], w2[PATH_MAX + 64];
+        snprintf(s0, sizeof s0, "%ssys.vbox", ed);
+        snprintf(w0, sizeof w0, "\nhda = %sSnapshots/sys.vbox\n", ed);
+        snprintf(w1, sizeof w1, "\ndisk = file=%sSnapshots/data.img\n", ed);
+        snprintf(w2, sizeof w2, "\ndisk = bus=ide,file=%sSnapshots/data.img\n", ed);
+        CHECK(rc == 0 && clones == 2 && cplan.linked && !strcmp(cplan.linked, "snap1") && cplan.dst_name && !strcmp(cplan.dst_name, "Lima") &&
+              cplan.njob == 6 && cjob[0].kind == DC_LINK && !strcmp(cjobs[0][0], s0) && cjob[1].kind == DC_LINK && cjob[2].kind == DC_LINK &&
+              cjob[3].kind == DC_FILE && strstr(out, "(linked to snapshot \"snap1\")"),
+              "clone --linked's plan: %d jobs, %s; %s", cplan.njob, cjobs[0][0], out);
+        CHECK(strstr(ccfg, w0) && strstr(ccfg, w1) && strstr(ccfg, w2) && strstr(ccfg, "mac=52:54:00:a5:a5:a5"), "clone --linked's vm.cfg:\n%s", ccfg);
+    }
+    rc = run(&h, out, sizeof out, "clone", "echo", "Mike", "--linked", "nope", NULL);
+    CHECK(rc == 1 && clones == 2, "--linked to no such snapshot refused");
+    rc = run(&h, out, sizeof out, "clone", "echo", "Mike", "--linked", NULL);
+    CHECK(rc == 1 && clones == 2, "--linked without SNAPSHOT: usage");
+    clones--;
+    rc = run(&h, out, sizeof out, "clone", "echo", "Fox/trot", NULL);
+    CHECK(rc == 1 && clones == 1, "clone to a bad name refused");
+    rc = run(&h, out, sizeof out, "clone", "echo", NULL);
+    CHECK(rc == 1 && clones == 1, "clone without NEWNAME: usage");
+    rc = run(&h, out, sizeof out, "clone", "bad", "Golf", NULL);
+    CHECK(rc == 1 && clones == 1, "clone of a broken vm.cfg refused");
+    clone_ret = 0;
+    rc = run(&h, out, sizeof out, "clone", "echo", "Golf", NULL);
+    CHECK(rc == 1 && clones == 2, "a failed copy is the command's failure");
+    clone_ret = 1;
+
     /* a running VM (running.pid naming this process): its disk is busy for another */
     char pidl[64];
     unsigned long long t;
@@ -244,10 +499,19 @@ int main(void)
     put("lib/Alpha/disk.img", "x");
     rc = run(&h, out, sizeof out, "list", NULL);
     CHECK(strstr(out, "running"), "running.pid seen:\n%s", out);
+    rc = run(&h, out, sizeof out, "set", "alpha", "m=1024", NULL);
+    CHECK(rc == 1 && saves == saves0, "set on a running VM refused");
+    rc = run(&h, out, sizeof out, "clone", "alpha", "Hotel", NULL);
+    CHECK(rc == 1 && clones == 2, "clone of a running VM refused");
     vl_find(&c, "Ünicode \"q\"", &one, err, sizeof err);
     CHECK(vl_disk_busy(&c, &one, err, sizeof err) && strstr(err, "is in use by the running VM"), "disk busy: %s", err);
+    run_err = 1;
     rc = run(&h, out, sizeof out, "snapshot", "alpha", "take", "x", NULL);
-    CHECK(rc == 1 && snap_calls == 1, "snapshot take while running, no control pipe: refused");
+    CHECK(rc == 1 && snap_calls == 1 && strstr(out, "started by an older vslop: power it off and start it again from the manager to take live snapshots") &&
+          strstr(out, "vslop start \"Alpha\""), "snapshot take while running, no control pipe: refused, saying why: %s", out);
+    rc = run(&h, out, sizeof out, "snapshot", "alpha", "restore", "x", NULL);
+    CHECK(rc == 1 && snap_calls == 1 && strstr(out, "to restore live snapshots"), "and restore: %s", out);
+    run_err = 0;
     /* live snapshots: take and restore through the control pipe; the rest refused */
     h.ctl = fake_ctl;
     rc = run(&h, out, sizeof out, "snapshot", "alpha", "take", "my snap", "-note", "50% done\\nok", NULL);
@@ -259,6 +523,11 @@ int main(void)
     CHECK(rc == 1 && ctl_calls == 2 && snap_calls == 1, "delete while running: refused");
     rc = run(&h, out, sizeof out, "snapshot", "alpha", "take", "a", "-keep", "b", NULL);
     CHECK(rc == 1 && ctl_calls == 2, "take -keep: usage");
+    rc = run(&h, out, sizeof out, "show", "alpha", NULL);
+    CHECK(rc == 0 && strstr(out, "Guest IP:       10.0.2.15, fd00::7\n") && !strchr(out, 0x1b), "show: the guest's addresses only:\n%s", out);
+    rc = run(&h, out, sizeof out, "stop", "alpha", "--timeout", "0", NULL);
+    CHECK(rc == 0 && !strcmp(ctl_cmd, "shutdown 120") && strstr(out, "Asked the guest agent"), "stop through the agent: %s", out);
+    ctl_calls -= 2;
     ctl_ret = 0;
     rc = run(&h, out, sizeof out, "snapshot", "alpha", "take", "z", NULL);
     CHECK(rc == 1 && ctl_calls == 3, "the VM's refusal: exit 1");
@@ -266,6 +535,15 @@ int main(void)
     memset(longn, ' ', sizeof longn - 1); longn[sizeof longn - 1] = 0;
     rc = run(&h, out, sizeof out, "snapshot", "alpha", "take", longn, NULL);
     CHECK(rc == 1 && ctl_calls == 3, "a name too long to encode: refused before the pipe");
+    /* stop --save: "savestate" on the pipe; its refusal is the command's */
+    rc = run(&h, out, sizeof out, "stop", "alpha", "--save", "--timeout", "0", NULL);
+    CHECK(rc == 1 && ctl_calls == 4 && !strcmp(ctl_cmd, "savestate"), "stop --save refused by the VM: %s", ctl_cmd);
+    ctl_ret = 1;
+    rc = run(&h, out, sizeof out, "stop", "alpha", "--save", "--timeout", "0", NULL);
+    CHECK(rc == 0 && ctl_calls == 5 && strstr(out, "Saved the state of \"Alpha\""), "stop --save: %s", out);
+    rc = run(&h, out, sizeof out, "stop", "alpha", "--save", "--force", NULL);
+    CHECK(rc == 1 && ctl_calls == 5, "stop --save --force refused");
+    CHECK(VMLIB_CTL_WAIT_MS("savestate") > 60000 && VMLIB_CTL_WAIT_MS("poweroff") == 5000, "savestate's answer may take long");
     h.ctl = vlp_ctl;
     rc = run(&h, out, sizeof out, "snapshot", "alpha", "list", NULL);
     CHECK(rc == 7 && snap_calls == 2, "snapshot list while running");
@@ -276,6 +554,6 @@ int main(void)
     char rm[PATH_MAX + 16];
     snprintf(rm, sizeof rm, "rm -rf '%s'", root);
     if (system(rm)) {}
-    printf("%s: %d checks%s\n", fails ? "FAIL" : "PASS", checks, fails ? "" : ": library, names, start's command line = the manager's, list, show, errors");
+    printf("%s: %d checks%s\n", fails ? "FAIL" : "PASS", checks, fails ? "" : ": library, names, start's command line = the manager's, list, show, errors, a frozen disk's VM");
     return fails ? 1 : 0;
 }

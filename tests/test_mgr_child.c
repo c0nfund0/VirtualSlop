@@ -58,6 +58,7 @@ static DWORD WINAPI ctl_thread(LPVOID p)
                             !strncmp(line, "snapshot restore ", 17) ? "OK restored snapshot (stand-in)\n" :
                             !strncmp(line, "usb attach ", 11) ? "OK attached 1-4 as USB port 5 \x1b[31m\n" :
                             !strncmp(line, "usb detach ", 11) ? "OK detached 1-4\n" :
+                            !strcmp(line, "agent ip") ? "OK ip Ethernet 52:54:00:12:34:56 10.0.2.15/24 fe80::1/64\n" :
                             "ERR unknown command\n";
             if (!strcmp(line, "poweroff")) r = "OK poweroff\n";
             WriteFile(h, r, (DWORD)strlen(r), &k, NULL);

@@ -101,6 +101,7 @@
 #define IDC_MEMPAGES_HELP 1242
 #define IDC_MENU_ALWAYS 1243
 #define IDC_RTC_LOCAL   1244   /* System: rtc = local */
+#define IDC_HYPERV      1245   /* System: hyperv = on (or the list vm.cfg had) */
 /* settings: the category list and the pages (manager_ui_win.h) */
 #define IDC_PAGES       1250
 #define IDC_PAGE_TITLE  1251
@@ -225,3 +226,21 @@
 #define IDC_CA_REFRESH  1965
 #define IDC_CA_STATUS   1966
 #define IDC_CA_NAME     1967
+/* VM operations (manager_vmops_win.h, 0.4): the VM list's right-click
+ * menu, Clone..., Settings > Storage's Size... */
+#define IDD_CLONE       115
+#define IDD_DISKSIZE    116
+#define IDM_VM_START    1570
+#define IDM_VM_SETTINGS 1571
+#define IDM_VM_SNAPS    1572
+#define IDM_VM_SAVE     1573
+#define IDM_VM_CLONE    1574
+#define IDM_VM_DELETE   1575
+#define IDC_CL_NAME     1970
+#define IDC_CL_PROGRESS 1971
+#define IDC_CL_STATUS   1972
+#define IDC_CL_LINKED   1976
+#define IDC_CL_SNAP     1977
+#define IDC_DISK_SIZE   1973
+#define IDC_DS_GB       1974
+#define IDC_DS_NOW      1975

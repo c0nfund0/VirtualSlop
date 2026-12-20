@@ -79,6 +79,7 @@ typedef struct {
     int id, parent;        /* parent: a snapshot id, 0 = none (the first) */
     char *name, *time, *note, *state;   /* note: lines joined with \n; state: step 2's, kept */
     int img[DSNAP_MAX_DISKS];           /* per disk: the image frozen when it was taken */
+    int linked;            /* 0.4: a linked clone's base: its images are another VM's (never deleted, never merged into) */
 } DsSnap;
 
 typedef struct {
@@ -120,9 +121,30 @@ typedef struct {
     int (*set_readonly)(const char *path, int ro);
     int (*stamp)(const char *path, uint64_t *mtime);  /* the file's modification time, any unit, never 0 */
     int (*canon)(const char *path, char *out, size_t n);   /* an existing file's or folder's real path, links followed */
+    /* vslop clone (disk_copy.h): a folder renamed, refused when `to`
+     * exists; an empty folder removed */
+    int (*rename_dir)(const char *from, const char *to);
+    int (*rmdir)(const char *path);
 } DsnapHost;
 extern const DsnapHost *dsnap_host;
 extern const DsnapHost host_dsnap;      /* the platform's (src/host/host_posix.c, host_win.c) */
+
+/* Linked clones (0.4, `vslop clone NAME NEW --linked SNAPSHOT`): the
+ * clone's disks are differencing images on this VM's snapshot images, so
+ * those must never change while the clone exists. The source folder's
+ * DSNAP_LINKS lists each clone ("clone = SNAPSHOT_ID,FOLDER_NAME"; the
+ * clone's folder is FOLDER_NAME next to this one, a bare name); a record
+ * whose folder has no vm.cfg any more is stale and ignored. The file is
+ * untrusted (a VM folder may come from anywhere): at most DSNAP_LINKS_MAX
+ * records, the size bounded, a name that is not a bare folder name refused,
+ * and a file that does not read refuses every delete and restore (fail
+ * closed). dsnap_links(): the records (all, or only the live ones); n, or
+ * -1 with err. dsnap_link_add(): one more, stale ones dropped. */
+#include "disk/linked_clones.h"   /* DSNAP_LINKS, DsLink, the parser */
+int dsnap_links(const char *folder, DsLink *out, int max, int all, char *err, size_t errn);
+int dsnap_link_add(const char *folder, int snap, const char *name, char *err, size_t errn);
+char *dsnap_link_dir(const char *folder, const char *name);
+int dsnap_link_name_ok(const char *name, size_t n);          /* a bare folder name, as a record holds */   /* the folder NAME next to folder (malloc'ed) */
 
 /* Confinement (AUD-02, AUD-03; see the top). dsnap_path_inside(): path, as
  * a list or a .vbox file writes it, names a file inside folder ("" = the
@@ -149,6 +171,12 @@ char *dsnap_near_image(const char *near_path, const uint8_t child[16], const uin
 /* path is an image of those snapshots that is not one of the current
  * state's: writing it would change what the snapshots hold. */
 int dsnap_near_frozen(const char *path);
+/* The same for the snapshots.cfg of the VM folder `folder` (a full path):
+ * path (a full path) is one of its images that no disk's current state
+ * uses - a base or snapshot image frozen by a snapshot of that VM.
+ * Read only; a missing or damaged list is "no". For -hda/-drive on another
+ * VM's frozen disk (bios_disk.h disk_snap_owner, ctl/vmlib.h). */
+int dsnap_frozen_in(const char *folder, const char *path);
 
 /* -config (src/core/options.c, after cfg_expand_argv()): when the VM
  * folder has snapshots.cfg, each writable disk in argv that it lists
@@ -194,5 +222,24 @@ typedef struct {
  * restore - NULL, or the name to keep the current state under first (as
  * -keep: a live take of its own, then the restore) */
 int dsnap_live(const char *cfg, int restore, const char *name, const char *extra, const DsLiveOps *ops, char *msg, size_t msgn);
+
+/* Save state (0.4): "savestate" on the control port (ctl/control.c) is a
+ * live take of the snapshot DSNAP_SAVED, then power off. At the next
+ * start from vm.cfg (options.c, before dsnap_cfg_apply()) this finds it:
+ * when it is the newest snapshot, the current state builds on it and its
+ * images are empty (nothing written since), its state file is renamed
+ * Snapshots/resume-ID-{UUID}.state and the snapshot deleted (powered off,
+ * its images merged back: the disks are as saved); the machine then loads
+ * that file before it runs (dsnap_resume, ctl_start()) and deletes it. A crash
+ * between the steps: the next start goes on from the file. Not
+ * resumable (the disks changed since, a later snapshot): a note, a cold
+ * start, and the snapshot stays. 1 = resume from *path (malloc'ed; *snap
+ * and file: its link), 0 = nothing to resume, -1 = refused (msg). */
+#define DSNAP_SAVED "Saved state"
+int dsnap_resume_prepare(const char *cfg, char **path, uint32_t *snap, char file[40], char *msg, size_t msgn);
+/* What opts_parse() found to resume (path NULL: nothing); ctl_start()
+ * (src/ctl/control.c) loads it. Set once, before the machine starts. */
+typedef struct { char *path; uint32_t snap; char file[40]; } DsResume;
+extern DsResume dsnap_resume;
 
 #endif /* VSLOP_DISK_DISK_SNAP_H */

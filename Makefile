@@ -225,7 +225,7 @@ AGENT_SRCS := tools/guest-agent/vslop-agent.c src/ctl/agent_proto.c
 $(B)/vslop-agent: $(AGENT_SRCS) src/ctl/agent_proto.h src/version.h $(VER_STAMP) | $(B)
 	$(CC) $(CFLAGS) $(HARDEN_CF) $(VERSION_CF) $(if $(filter 1,$(HARDEN)),-static-pie $(LD_RELRO),-static) -s -Isrc -o $@ $(AGENT_SRCS)
 $(B)/vslop-agent.exe: $(AGENT_SRCS) src/ctl/agent_proto.h src/version.h $(VER_STAMP) | $(B)
-	$(MINGW) $(CFLAGS) $(MHARDEN_CF) $(VERSION_CF) -s -Isrc -municode -mwindows -o $@ $(AGENT_SRCS) $(MHARDEN_LD) -lole32 -luuid -lshell32
+	$(MINGW) $(CFLAGS) $(MHARDEN_CF) $(VERSION_CF) -s -Isrc -municode -mwindows -o $@ $(AGENT_SRCS) $(MHARDEN_LD) -lole32 -luuid -lshell32 -liphlpapi
 
 # tools/memlat: memory latency by pointer chasing (tools/memlat/README.md),
 # for the host and for guests (static: runs from a test initramfs). Not in
@@ -313,6 +313,8 @@ test: all
 	./tests/test_snapshot_linux.sh
 	./tests/test_gdb.sh
 	./tests/test_nested.sh
+	./tests/test_hyperv.sh
+	./tests/test_hyperv_linux.sh
 	./tests/test_mem_pages.sh
 	./tests/test_pmu.sh
 	./tests/test_topo.sh
@@ -329,6 +331,7 @@ test: all
 	./tests/test_virtio_gpu.sh
 	./tests/test_virtio_net.sh
 	./tests/test_virtio_input.sh
+	./tests/test_virtio_rng.sh
 	./tests/test_hda.sh
 	./tests/test_e1000e.sh
 	./tests/test_agent.sh
@@ -337,6 +340,7 @@ test: all
 	./tests/test_virtio_gpu_linux.sh
 	./tests/test_virtio_gpu_resize_linux.sh
 	./tests/test_virtio_input_linux.sh
+	./tests/test_virtio_rng_linux.sh
 	./tests/test_hda_linux.sh
 	./tests/test_record.sh
 	./tests/test_record_linux.sh

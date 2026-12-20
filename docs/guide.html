@@ -43,6 +43,7 @@
       <li><a href="#win11">Windows 11</a></li>
       <li><a href="#vdi">A VirtualBox disk</a></li>
       <li><a href="#nested">Nested virtualization</a></li>
+      <li><a href="#hyperv">Hyper-V enlightenments</a></li>
       <li><a href="#kernel">A Linux kernel directly</a></li>
       <li><a href="#share">Shared folders</a></li>
       <li><a href="#usb">USB devices of this computer</a></li>
@@ -288,10 +289,28 @@ net    = user</code></pre>
         <code>#</code> and non-English letters (save the file as UTF-8). A value in double quotes keeps spaces at
         its ends.</li>
       <li>Keys: <code>m smp bios kernel initrd append hda fda cdrom boot tpm net kbd control serial accel display
-        share usb nested ahci ide noapic nofast gditext</code>, and <code>name</code> and <code>os</code>, which only
+        share usb nested hyperv ahci ide noapic nofast gditext</code>, and <code>name</code> and <code>os</code>, which only
         describe the VM. Anything else stops vslop with the line number. A config file cannot load another one or
         create files.</li>
     </ul>
+    <h3 id="vmset">Changing a VM from a command line <span class="sub">new in 0.4: not yet run on Windows</span></h3>
+    <p><code>vslop set</code> changes a powered-off VM of the manager's library, as <code>VBoxManage modifyvm</code>
+      does, with the same checks as the manager's Settings and then vslop's own:</p>
+    <pre><code>.\vslop.exe set "Windows 11" m=16384 smp=4
+.\vslop.exe set debian net=user net=user,model=e1000e     # two network cards
+.\vslop.exe set debian smp=                               # empty: back to vslop's default
+.\vslop.exe set debian --list                             # every key and its value</code></pre>
+    <p>A refused value says why and changes nothing (<code>vslop set: rtc: -rtc: utc or local</code>). The first
+      value of <code>disk</code>, <code>net</code>, <code>share</code> or <code>usb-device</code> replaces those
+      lines, further ones add. A running VM is refused: power it off first.</p>
+    <p><code>vslop clone</code> copies a powered-off VM: its disks as they are now (without its snapshots), a new
+      TPM and a new SMBIOS UUID, so the guest sees a new machine:</p>
+    <pre><code>.\vslop.exe clone "Windows 11" "Windows 11 test"</code></pre>
+    <p>Save a running VM's state and switch it off; the next start continues where it was:</p>
+    <pre><code>.\vslop.exe stop "Windows 11" --save</code></pre>
+    <p>A disk that has become too small grows with <code>-resize</code> (the VM powered off, no snapshots on it);
+      then make the partition larger in the guest (Windows: Disk Management, Extend Volume):</p>
+    <pre><code>.\vslop.exe -resize "C:\Users\me\vslop VMs\Windows 11\disk.vdi" 120G</code></pre>
 
     <h2 id="window">The window and its keys</h2>
     <div class="tablewrap"><table>
@@ -414,6 +433,32 @@ net    = user</code></pre>
       Linux boot with 2 CPUs, SATA, network, shared folders). Not tried: Intel processors, and Windows guests
       running Hyper-V or WSL2.</p>
 
+    <h2 id="hyperv">Hyper-V enlightenments <span class="sub">new in 0.4, not yet tried on Windows</span></h2>
+    <p>A Windows guest that knows it runs on Microsoft's hypervisor uses a paravirtual clock, synthetic timers
+      and interrupts and hypercalls instead of emulated timer hardware, which should cost the host less CPU while
+      the guest is idle. <code>-hyperv</code> turns this on; it is off by default until it has been measured.
+      On Windows the hypervisor itself provides these features (Windows 11 or Server 2022 and later); on Linux,
+      KVM does.</p>
+    <pre><code>.\vslop.exe -config "C:\Users\me\vslop VMs\Windows 11\vm.cfg" -hyperv
+.\vslop.exe -config vm.cfg -hyperv relaxed,vpindex,time,synic,stimer,frequencies</code></pre>
+    <ul>
+      <li><code>-hyperv</code> or <code>-hyperv on</code>: every feature this Windows offers; what it cannot give
+        is left out with a note. A list gives exactly those features or vslop refuses to start and says which one
+        is missing.</li>
+      <li>Features: <code>relaxed vpindex runtime time synic stimer stimer-direct frequencies vapic ipi tlbflush
+        idle</code>. <code>synic</code> needs <code>vpindex</code>; <code>stimer</code> needs <code>vpindex</code>,
+        <code>synic</code> and <code>time</code>. SynIC, the timers, <code>vapic</code>, <code>ipi</code>,
+        <code>tlbflush</code> and <code>idle</code> need the APIC (no <code>-noapic</code>).</li>
+      <li>In vm.cfg: <code>hyperv = on</code> (or the list). In the VM manager: Settings, System, "Hyper-V
+        enlightenments (faster Windows guests)".</li>
+      <li>vslop's console says what the guest got: <code>vslop: Hyper-V enlightenments: ...</code>. In the
+        Windows guest, <code>systeminfo</code> then says "A hypervisor has been detected".</li>
+      <li>A snapshot cannot be saved while it is on.</li>
+    </ul>
+    <p>Tested with Linux guests on KVM: Linux detects Hyper-V and uses its reference clock. Not yet tried on
+      Windows: <code>tools\hyperv_bench.ps1</code> measures a Windows guest's boot and idle CPU with and without
+      it (docs/HYPERV_ENLIGHTENMENTS.md).</p>
+
     <h2 id="kernel">A Linux kernel directly</h2>
     <pre><code>.\vslop.exe -kernel bzImage -initrd initrd.gz -append "console=ttyS0"</code></pre>
     <p>No firmware, no window: the console vslop was started from is the guest's serial console. Run on Linux/KVM;
@@ -528,6 +573,15 @@ Set-ItemProperty $k JobControl 1 -Type DWord
       <code>usbipd</code> and <code>usbip bind -b 1-4</code>; <code>vslop start NAME</code> finds vm.cfg's
       <code>usb-device</code> lines in its list.</p>
 
+    <h2 id="rng">Random numbers for the guest <span class="sub">new: not yet run on Windows</span></h2>
+    <p>Every VM has a virtio entropy device (virtio-rng) from 0.4 on: the guest's kernel gets random bytes
+      from the host's own random source, so a freshly installed guest makes its SSH host keys and TLS secrets
+      from a good pool, not from what little a new VM can gather itself. Linux uses it by itself
+      (<code>virtio_rng</code>); Windows guests get the viorng driver from the guest tools disc. The guest can
+      take at most 1 MB a second. To leave it out: <code>-rng off</code> (or <code>rng = off</code> in
+      vm.cfg). Machine snapshots taken by vslop 0.3 or older still load: the device then starts as if the VM
+      had just been switched on.</p>
+
     <h2 id="tools">Guest tools disc <span class="sub">new: not yet tried in a Windows guest</span></h2>
     <p>Like VirtualBox's Guest Additions CD: a second CD drive with the drivers a guest needs for vslop's
       devices and a script that installs them. Your <code>-cdrom</code> stays where it is.</p>
@@ -552,6 +606,23 @@ vslop ... -guest-tools D:\iso\vslop-tools.iso</code></pre>
     <h3 id="tools-linux">Linux</h3>
     <p>Nothing to install: the kernel has the drivers. The disc's <code>linux/README.txt</code> repeats the mount
       commands.</p>
+    <h3 id="tools-agent">The guest agent: clipboard, files, guest IP, clean shutdown, clock</h3>
+    <p>The disc also carries <code>vslop-agent</code>, a small program that runs in the guest at logon
+      (<code>windows\install.cmd</code>, or <code>sh linux/install.sh</code> in a Linux desktop terminal). With it:</p>
+    <ul>
+      <li>the clipboard works both ways and files can be dropped on the vslop window;</li>
+      <li>vslop-manager's details pane and <code>vslop show NAME</code> show the guest's addresses
+        ("Guest IP");</li>
+      <li><em>Shut down</em> (manager, <code>vslop stop NAME</code>) asks the agent to shut the guest down,
+        and presses the power button only when that does not work;</li>
+      <li>after a snapshot is loaded, a resume or host sleep, the guest's clock is set to the host's
+        (the guest needs the right to set it: <code>install.cmd</code> gives it to the Windows user at
+        the desktop from the next logon, a standard user, not an administrator under UAC; on Linux run
+        <code>sudo setcap cap_sys_time+ep ~/.local/bin/vslop-agent</code> if you want it).</li>
+    </ul>
+    <p>An agent from an older disc (0.3) keeps the clipboard and files; vslop says "update the guest tools"
+      for the rest. On the control port: <code>agent ip</code>, <code>agent shutdown</code>,
+      <code>agent reboot</code>, <code>agent time-sync</code>.</p>
     <h3 id="tools-updates">Where the drivers come from, and updates</h3>
     <p>The disc is built from fixed versions listed in <code>tools/guest-tools.lock</code>: virtio-win 0.1.302
       (Fedora's release, BSD-3-Clause) and WinFsp 2.2 (GPLv3 with a FLOSS exception). Each download is checked

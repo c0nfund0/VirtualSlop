@@ -47,6 +47,7 @@ void plat_lock(void) { EnterCriticalSection(&g_lock); }
 void plat_unlock(void) { LeaveCriticalSection(&g_lock); }
 
 #include "core/vslop_core.h"   /* the machine: every module's interface */
+#include "core/cpu_hyperv.h"   /* -hyperv */
 #include "disk/disk_snap.h"     /* -snapshot, host_dsnap */
 #include "host/host_record.h"  /* screenshots, recording */
 #include "net/net_pcap.h"        /* capture= */
@@ -169,6 +170,14 @@ uint64_t host_ns(void)
     QueryPerformanceCounter(&c);
     return (uint64_t)(c.QuadPart / f.QuadPart) * 1000000000ULL +
            (uint64_t)(c.QuadPart % f.QuadPart) * 1000000000ULL / (uint64_t)f.QuadPart;
+}
+/* UTC ns since 1970, for the guest agent's time sync (agent_set_clock()) */
+static uint64_t host_utc_ns(void)
+{
+    FILETIME f;
+    GetSystemTimePreciseAsFileTime(&f);   /* 100 ns since 1601 */
+    uint64_t t = (uint64_t)f.dwHighDateTime << 32 | f.dwLowDateTime;
+    return (t - 116444736000000000ull) * 100u;
 }
 void host_time(HostTime *t)
 {
@@ -774,6 +783,58 @@ static void nested_enable(WHV_PARTITION_HANDLE p)
                 vendor, bank1 < 0 ? "not reported" : bank1 ? "1" : "0");
 }
 
+/* Hyper-V enlightenments (-hyperv; off by default; core/cpu_hyperv.h):
+ * the hypervisor implements them itself once the partition's synthetic
+ * processor features name them, set before WHvSetupPartition() (Windows
+ * 11 / Server 2022, build 20348, and later: QEMU's WHPX does the same).
+ * The MinGW-w64 headers this builds with predate the property, so its
+ * codes and layout are written here, as in the Windows SDK's
+ * WinHvPlatformDefs.h (docs/HYPERV_ENLIGHTENMENTS.md). What this Windows
+ * offers is asked first; a named list it cannot give whole refuses to
+ * start, "on" leaves the rest out with a note. Narrows vm_opts.hyperv to
+ * what the guest gets. Needs g_apic decided. */
+#define VSLOP_WHV_CAP_SYNTH_BANKS  ((WHV_CAPABILITY_CODE)0x00001008)          /* WHvCapabilityCodeSyntheticProcessorFeaturesBanks */
+#define VSLOP_WHV_PROP_SYNTH_BANKS ((WHV_PARTITION_PROPERTY_CODE)0x0000100C)  /* WHvPartitionPropertyCodeSyntheticProcessorFeaturesBanks */
+typedef struct { UINT32 BanksCount, Reserved0; UINT64 Bank0; } VslopSynthBanks;   /* WHV_SYNTHETIC_PROCESSOR_FEATURES_BANKS, 1 bank */
+static void hyperv_enable(WHV_PARTITION_HANDLE p)
+{
+    static int told;
+    if (!vm_opts.hyperv) return;
+    VslopSynthBanks cap;
+    UINT32 cap_len = 0;
+    memset(&cap, 0, sizeof cap);
+    HRESULT hr = WHvGetCapability(VSLOP_WHV_CAP_SYNTH_BANKS, &cap, sizeof cap, &cap_len);
+    uint64_t have = SUCCEEDED(hr) && cap.BanksCount >= 1 ? cap.Bank0 : 0;
+    uint32_t got = 0, dropped = 0;
+    char err[300], n1[160], n2[160];
+    if (!hv_settle(vm_opts.hyperv, vm_opts.hyperv_named, hv_from_whp_bank(have), g_apic, &got, &dropped, err, sizeof err))
+        die("%s (WHP synthetic features 0x%llX%s)", err, (unsigned long long)have,
+            FAILED(hr) ? "; this Windows cannot report them: Windows 11 or Server 2022 and later" : "");
+    if (got) {
+        VslopSynthBanks b;
+        memset(&b, 0, sizeof b);
+        b.BanksCount = 1;
+        b.Bank0 = hv_whp_bank(got);
+        hr = WHvSetPartitionProperty(p, VSLOP_WHV_PROP_SYNTH_BANKS, &b, sizeof b);
+        if (FAILED(hr)) {
+            if (vm_opts.hyperv_named)
+                die("-hyperv %s: WHP refused the synthetic features 0x%llX (0x%08lX)", hv_names(got, n1, sizeof n1),
+                    (unsigned long long)b.Bank0, (unsigned long)hr);
+            vlog(LOG_WARN, "note: -hyperv: WHP refused the synthetic features 0x%llX (0x%08lX): running without them",
+                 (unsigned long long)b.Bank0, (unsigned long)hr);
+            dropped |= got;
+            got = 0;
+        }
+    }
+    vm_opts.hyperv = got;
+    if (!told++) {
+        if (got) vlog(LOG_NOTE, "Hyper-V enlightenments: %s (WHP synthetic features 0x%llX of 0x%llX)",
+                      hv_names(got, n1, sizeof n1), (unsigned long long)hv_whp_bank(got), (unsigned long long)have);
+        if (dropped) vlog(LOG_NOTE, "note: -hyperv: left out %s (%s)", hv_names(dropped, n2, sizeof n2),
+                          !g_apic ? "no APIC, or not offered by this Windows" : "not offered by this Windows");
+    }
+}
+
 static int g_cpuid_exits;
 static void ap_start(int i);
 static void ap_stop(int i);
@@ -864,6 +925,7 @@ void vm_create(void)
             g_ncpu = 1;
         }
     }
+    hyperv_enable(p);
     memset(&pp, 0, sizeof pp);
     pp.ProcessorCount = (UINT32)g_ncpu;
     CHECK_SETUP(WHvSetPartitionProperty(p, WHvPartitionPropertyCodeProcessorCount, &pp, sizeof pp));
@@ -1222,7 +1284,8 @@ void hv_msi_pin(int pin, uint64_t addr, uint32_t data) { (void)pin; hv_msi(addr,
  * the hypervisor would have answered and remove what this machine lacks:
  * x2APIC and the TSC-deadline timer (the emulated APIC is xAPIC), without
  * APIC emulation the local APIC itself, the Hyper-V guest interface
- * (there is no VMBus here for a guest to use) and performance counters
+ * unless -hyperv set the partition up for it (hyperv_enable()) and
+ * performance counters
  * (cpu_pmu.h); and describe one package with -smp cores (cpu_topo.h). */
 static void cpuid_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
 {
@@ -1242,11 +1305,23 @@ static void cpuid_exit(UINT32 vp, WHV_RUN_VP_EXIT_CONTEXT *ex)
          * and synthetic timers this partition does not give it; its kernel
          * then stopped with interrupts off at the firmware logo (owner's
          * Windows 11 test, 2026-12-16). */
-        v[2].Reg64 &= ~((1ULL << 21) | (1ULL << 24) | (1ULL << 31));
+        v[2].Reg64 &= ~((1ULL << 21) | (1ULL << 24));
+        if (!vm_opts.hyperv) v[2].Reg64 &= ~(1ULL << 31);
     } else if (leaf == 0x80000001u) {
         if (!g_apic) v[3].Reg64 &= ~(1ULL << 9);
     } else if ((leaf & 0xFFFFFF00u) == 0x40000000u) {
-        v[0].Reg64 = v[1].Reg64 = v[2].Reg64 = v[3].Reg64 = 0;   /* no hypervisor leaves */
+        if (!vm_opts.hyperv) v[0].Reg64 = v[1].Reg64 = v[2].Reg64 = v[3].Reg64 = 0;   /* no hypervisor leaves */
+        else {   /* -hyperv: the hypervisor's own answer, which follows the synthetic features */
+            if (leaf == 0x40000004u) {   /* relaxed timing is a recommendation only vslop makes */
+                if (vm_opts.hyperv & HVF_RELAXED) v[0].Reg64 |= HVC4A_RELAXED;
+                else v[0].Reg64 &= ~(UINT64)HVC4A_RELAXED;
+            }
+            static int seen, on, told_leaf[17];   /* VSLOP_DEBUG=hyperv: each leaf once, for the bench */
+            if (leaf - 0x40000000u < 17 && !told_leaf[leaf - 0x40000000u]++ && debug_on("hyperv", &seen, &on))
+                vlog(LOG_NOTE, "hyperv: CPUID %08X = %08llX %08llX %08llX %08llX", (unsigned)leaf,
+                     (unsigned long long)v[0].Reg64, (unsigned long long)v[1].Reg64,
+                     (unsigned long long)v[2].Reg64, (unsigned long long)v[3].Reg64);
+        }
     }
     {   /* VT-x / AMD-V only with -nested; says once what the guest got */
         uint32_t r[4] = { (uint32_t)v[0].Reg64, (uint32_t)v[1].Reg64, (uint32_t)v[2].Reg64, (uint32_t)v[3].Reg64 };
@@ -2973,6 +3048,20 @@ static void win_snap_save(HWND h)
     MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 800);
     vmw.msgbox(h, wm, L"vslop: snapshot", MB_OK | MB_ICONWARNING);
 }
+/* Machine > Save state, the close dialog's Save state: a live snapshot
+ * "Saved state", then off (ctl_savestate()); the window waits for it */
+static void win_savestate(HWND h)
+{
+    char msg[1500];
+    HCURSOR c = SetCursor(LoadCursor(NULL, IDC_WAIT));
+    win_note("saving the state...");
+    int ok = ctl_savestate(msg, sizeof msg);
+    SetCursor(c);
+    if (ok) { fprintf(stderr, "vslop: %s\n", msg); return; }   /* vslop is switching off */
+    wchar_t wm[1500];
+    MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1500);
+    vmw.msgbox(h, wm, L"vslop: save state", MB_OK | MB_ICONWARNING);
+}
 static void win_snap_load(HWND h)
 {
     wchar_t file[MAX_PATH * 2] = L"", dir[MAX_PATH * 2];
@@ -3114,6 +3203,7 @@ static void win_cmd(HWND h, int cmd)
     case VMC_POWER_BUTTON: closewin_shutdown(h); break;   /* as the close dialog's Shut down: the title says so */
     case VMC_POWEROFF: closewin_do(h, CLOSE_POWEROFF); break;
     case VMC_SNAP_SAVE: win_snap_save(h); break;
+    case VMC_SAVESTATE: win_savestate(h); break;
     case VMC_SNAP_LOAD: win_snap_load(h); break;
     case VMC_CAD: win_send_cad(); break;
     case VMC_PASTE: paste_start(h); break;
@@ -3138,6 +3228,7 @@ static void win_state(VmwState *s)
     s->kbd_fi = g_kbd_fi;
     s->mouse_cap = mouse_cap;
     s->snapshot = 1;
+    s->savestate = cfg_file && drive_writable(0);
     s->recording = host_record_active();
 }
 static wchar_t win_about_text[900];
@@ -3334,7 +3425,8 @@ static void close_hiding(HWND h)
     ATOM_XCHG(&m_btn, 0);
 }
 static int close_can_view(void) { return att.on; }
-static const CloseOps close_ops = { pm_power_button, close_hiding, close_can_view };
+static int close_can_save(void) { return cfg_file && drive_writable(0) && !vm_crashed; }
+static const CloseOps close_ops = { pm_power_button, close_hiding, close_can_view, close_can_save, win_savestate };
 
 /* ------------------------------------------------------------ headless
  * -display none, and -service: no window. COM1 stays on this console when
@@ -3618,6 +3710,7 @@ static void devices_setup(void)
 {
     debugcon_register();   /* optional modules register themselves here */
     agent_setup(vm_opts.tools_iso != NULL);
+    agent_set_clock(host_utc_ns);
     legacy_devices_register();
     cp_init();
     host_pipe_owner = att.owner;   /* -attach-owner: whose pipes (-control/-serial pipe:) these are */
@@ -3714,13 +3807,33 @@ static int vslop_main(int argc, char **argv)
     return 0;
 }
 
+/* bios_disk.h disk_snap_owner: a read-only disk frozen by a library VM's snapshots */
+static int win_disk_snap_owner(const char *path, char *vm, size_t vmn)
+{
+    VmlibHost vh = vlw_host(NULL);
+    return vmlib_disk_owner(&vh, path, dsnap_frozen_in, vm, vmn);
+}
+/* vslop set (ctl/vmlib.h): vslop's own check of a vm.cfg value, and the write */
+static int win_check_opt(int argc, char **argv, char *why, size_t whyn) { return opts_check_words(argc, argv, &win_plat, why, whyn); }
+static int win_save_file(const char *path, const void *p, size_t n) { return host_save_file(path, p, n); }
+static int win_random(void *p, size_t n) { return host_random(p, n); }
+
 int main(int argc, char **argv)
 {
+    disk_snap_owner = win_disk_snap_owner;
     /* before anything else: neither starts a VM, so neither reaches the sandbox */
     if (argc == 1 && vlw_own_console()) return vlw_open_manager();   /* double-clicked: the manager */
     if (argc > 1 && argv[1][0] && argv[1][0] != '-') {   /* a command on the manager's VM library */
         dsnap_host = &host_dsnap;
-        return vlw_main(argc, argv, dsnap_main);
+        VmlibHost core;
+        memset(&core, 0, sizeof core);
+        core.snapshot = dsnap_main;
+        core.check_opt = win_check_opt;
+        core.save_file = win_save_file;
+        core.clone = dcopy_clone;
+        core.random = win_random;
+        core.linked_image = dcopy_linked_image;
+        return vlw_main(argc, argv, &core);
     }
     if (argc > 1 && !strcmp(argv[1], "-check-args")) return opts_check(argc - 1, argv + 1, &win_plat);   /* vslop-manager's import */
     int r = svc_dispatch(argc, argv, vslop_main);   /* -service NAME: the SCM runs vslop_main() */

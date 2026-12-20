@@ -643,6 +643,8 @@ static void ui_details_paint(HDC dc, RECT rc)
                      mgr_net_has_prefix(n, "dns-hosts=") || mgr_net_has_prefix(n, "dns=") ? ", DNS rules" : mgr_net_has_prefix(n, "dns-log") ? ", DNS logged" : "");
             ui_row(dc, &r, &y, lw, lab, line);
         }
+        if (run >= 0 && vm->net[0] && y < r.bottom)   /* mgr_agent_ips(): only address characters */
+            ui_row(dc, &r, &y, lw, "Guest IP", g_run[run].ip[0] ? g_run[run].ip : "unknown (needs the guest agent)");
     }
     if (y < r.bottom && vm->nshare) {
         ui_head(dc, &r, &y, L"Shared folders");
@@ -723,10 +725,10 @@ static const struct { int id, page; } ui_page_of[] = {
     { IDC_DBG_KEYS, PG_GENERAL }, { IDC_DBG_INTR, PG_GENERAL }, { IDC_DBG_AHCI, PG_GENERAL }, { IDC_DBG_XHCI, PG_GENERAL },
     { IDC_EXTRA, PG_GENERAL },
     { IDC_RAM, PG_SYSTEM }, { IDC_CPUS, PG_SYSTEM }, { IDC_FIRMWARE, PG_SYSTEM }, { IDC_OVMF, PG_SYSTEM }, { IDC_OVMF_BROWSE, PG_SYSTEM },
-    { IDC_BOOT, PG_SYSTEM }, { IDC_KBD, PG_SYSTEM }, { IDC_UUID, PG_SYSTEM }, { IDC_UUID_NEW, PG_SYSTEM }, { IDC_NESTED, PG_SYSTEM }, { IDC_MEMPAGES, PG_SYSTEM }, { IDC_MEMPAGES_HELP, PG_SYSTEM }, { IDC_RTC_LOCAL, PG_SYSTEM },
+    { IDC_BOOT, PG_SYSTEM }, { IDC_KBD, PG_SYSTEM }, { IDC_UUID, PG_SYSTEM }, { IDC_UUID_NEW, PG_SYSTEM }, { IDC_NESTED, PG_SYSTEM }, { IDC_MEMPAGES, PG_SYSTEM }, { IDC_MEMPAGES_HELP, PG_SYSTEM }, { IDC_RTC_LOCAL, PG_SYSTEM }, { IDC_HYPERV, PG_SYSTEM },
     { IDC_VGA, PG_DISPLAY }, { IDC_USB, PG_DISPLAY }, { IDC_VINPUT, PG_DISPLAY },
     { IDC_DISKS, PG_STORAGE }, { IDC_DISK_ADD, PG_STORAGE }, { IDC_DISK_CREATE, PG_STORAGE }, { IDC_CD_ADD, PG_STORAGE },
-    { IDC_DISK_EDIT, PG_STORAGE }, { IDC_DISK_REMOVE, PG_STORAGE }, { IDC_HDBUS, PG_STORAGE }, { IDC_TOOLS, PG_STORAGE },
+    { IDC_DISK_EDIT, PG_STORAGE }, { IDC_DISK_SIZE, PG_STORAGE }, { IDC_DISK_REMOVE, PG_STORAGE }, { IDC_HDBUS, PG_STORAGE }, { IDC_TOOLS, PG_STORAGE },
     { IDC_TOOLSFILE, PG_STORAGE }, { IDC_TOOLS_BROWSE, PG_STORAGE },
     { IDC_NICS, PG_NETWORK }, { IDC_NIC_ADD, PG_NETWORK }, { IDC_NIC_EDIT, PG_NETWORK }, { IDC_NIC_REMOVE, PG_NETWORK },
     { IDC_SHARELIST, PG_SHARE }, { IDC_SHARE_ADD, PG_SHARE }, { IDC_SHARE_EDIT, PG_SHARE }, { IDC_SHARE_REMOVE, PG_SHARE },
@@ -873,6 +875,7 @@ static void ui_drives_show(HWND d)
     int s = ui_lv_sel(d, IDC_DISKS);
     EnableWindow(GetDlgItem(d, IDC_DISK_EDIT), s >= 0);
     EnableWindow(GetDlgItem(d, IDC_DISK_REMOVE), s >= 0);
+    EnableWindow(GetDlgItem(d, IDC_DISK_SIZE), s >= 0 && s < g_ndrv && !g_drv[s].d.cdrom);
     int extra = 0;
     for (int i = 0; i < g_ndrv; i++) extra += g_drv[i].role == DR_EXTRA;
     int full = extra >= MGR_DISKS;

@@ -324,6 +324,7 @@ static int cfg_item(void *ctx, int line, const char *key, const char *val, char 
         if (!cfg_push(a, out)) goto oom;
         return 1;
     }
+    if (!strcmp(key, "hyperv") && (!val || !*val)) val = "on";   /* "hyperv" alone, as "-hyperv" alone */
     int onoff_off = 0;   /* CFG_ONOFF = off: "-key off" */
     if (o->kind == CFG_FLAG || o->kind == CFG_ONOFF) {
         if (val) {

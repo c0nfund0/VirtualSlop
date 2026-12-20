@@ -254,13 +254,15 @@ int net_option(const char *m);
 uint32_t nu_sockets_open(void);
 
 /* ------------------------------------------------- more cards (-nic)
- * "-nic user[,host|,nohost][,restrict=...][,model=virtio|e1000e][,capture=FILE]
+ * "-nic user[,host|,nohost][,restrict=...][,model=virtio|e1000e][,mac=M][,capture=FILE]
  * [,dns-hosts=FILE][,dns=sinkhole:IP][,redirect=...]" (net_pcap.h, net_dnsctl.h)
  * adds a card beside -net's (card 0), up to NET_CARDS in all. Each card
  * has a NAT of its own (its own connections, DHCP, network 10.0.(2+i).0/24:
  * the guest gets 10.0.(2+i).15, gateway .2, DNS .3) and its own host
  * access settings; card i's virtio-net/e1000e sits at PCI 00:(14h+i).0
- * with MAC 52:54:00:12:34:(56h+i). At most one card is an e1000e. Pings
+ * with MAC 52:54:00:12:34:(56h+i), or ,mac=XX:XX:XX:XX:XX:XX (0.4: a
+ * unicast address, not all zero; vslop clone gives each card a new one).
+ * At most one card is an e1000e. Pings
  * to the outside go through card 0 only (one host ping socket).
  *
  * How: every per-card state (the NAT's `nu`, virtio-net's `vn`, the
@@ -273,7 +275,7 @@ uint32_t nu_sockets_open(void);
  * load. */
 #define NET_CARDS 4
 #define NET_SLOT0 0x14                /* card i >= 1 at PCI device NET_SLOT0 + i */
-typedef struct { int virtio, nohost, restrict_; } NetCard;
+typedef struct { int virtio, nohost, restrict_; int has_mac; uint8_t mac[6]; } NetCard;   /* mac: ,mac= (0.4) */
 extern NetCard net_cards[NET_CARDS];
 extern int net_nextra;                /* cards added with -nic (1..NET_CARDS-1 when present) */
 extern int net_cur;                   /* the selected card */
@@ -287,10 +289,10 @@ int net_ncards(void);                 /* cards in the machine (0 without -net us
 int net_card_virtio(int card);        /* card's model: 1 virtio-net, 0 e1000e */
 void net_card_mac(int card, uint8_t mac[6]);
 #define NIC_USAGE \
-    "  -nic user[,host][,restrict=...][,model=...][,capture=FILE][,dns-...]  one more network card\n" \
+    "  -nic user[,host][,restrict=...][,model=...][,mac=M][,capture=FILE][,dns-...]  one more network card\n" \
     "            beside -net's (up to 4), with a NAT of its own: card N's guest address\n" \
     "            is 10.0.(2+N).15, gateway 10.0.(2+N).2 (card 0: -net, 10.0.2.15)\n" \
-    "  -nic internal=NAME[,model=...][,capture=FILE]  one more card, on internal\n" \
-    "            network NAME (as -net internal=NAME)\n"
+    "  -nic internal=NAME[,model=...][,mac=...][,capture=FILE]  one more card,\n" \
+    "            on internal network NAME (as -net internal=NAME)\n"
 
 #endif /* VSLOP_NET_NET_USER_H */

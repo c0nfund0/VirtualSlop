@@ -48,6 +48,7 @@ typedef struct {
     void (*open)(int open);        /* the guest opened (1) or closed (0) the port; a reset closes it */
     void (*room)(void);            /* the guest added receive buffers */
     void (*poll)(void);            /* from machine_poll(), while the device exists */
+    void (*restored)(void);        /* a snapshot was loaded (after open()); may be NULL */
 } VserBackend;
 
 extern int g_vser;                 /* -agent: the device exists */
