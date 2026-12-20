@@ -1298,6 +1298,7 @@ static int nv_vdi_child_dir(const char *dir, const uint8_t uuid[16], int *cand)
     FindClose(h);
     return r;
 }
+static int nv_vdi_child_subdirs(const char *dir, const uint8_t uuid[16], int *cand);
 /* a .vdi near `path` (its folder, its Snapshots subfolder, the folder above -
  * where disk_vdi.c looks for parents) that names `uuid` as its parent:
  * 1 = has children, -1 = could not be ruled out, 0 = none */
@@ -1315,7 +1316,41 @@ static int nv_vdi_child(const char *path, const uint8_t uuid[16])
     r = nv_vdi_child_dir(sd, uuid, &cand);
     if (r) return r;
     snprintf(sd, sizeof sd, "%s/..", dir);
-    return nv_vdi_child_dir(sd, uuid, &cand);
+    r = nv_vdi_child_dir(sd, uuid, &cand);
+    if (r) return r;
+    /* disk_vdi.c also searches a selected child's own folder and the folder
+     * above it: a child in ANY direct subfolder of the base's folder resolves
+     * the base through that "one above" rule without any registry. Scan them
+     * one level deep, fail closed like the other scans. */
+    return nv_vdi_child_subdirs(dir, uuid, &cand);
+}
+/* the direct subfolders of `dir` (Snapshots was scanned above), one level */
+static int nv_vdi_child_subdirs(const char *dir, const uint8_t uuid[16], int *cand)
+{
+    wchar_t sd[WPATH], pat[WPATH];
+    if (!u2w(dir, sd, WPATH)) return -1;
+    join_w(pat, sd, L"*");
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError();
+        return (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) ? 0 : -1;
+    }
+    int r = 0;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+        if (!_wcsicmp(fd.cFileName, L"Snapshots")) continue;   /* scanned already */
+        wchar_t sub[WPATH];
+        join_w(sub, sd, fd.cFileName);
+        char p8[MGR_PATH];
+        if (!w2u(sub, p8, sizeof p8)) { r = -1; break; }
+        int rr = nv_vdi_child_dir(p8, uuid, cand);
+        if (rr) { r = rr; break; }
+    } while (FindNextFileW(h, &fd));
+    if (r == 0 && GetLastError() != ERROR_NO_MORE_FILES) r = -1;
+    FindClose(h);
+    return r;
 }
 /* the file is writable on its own (not read-only, openable for writing): a
  * move renames it, so this must hold; 1 = ok, else why says why not */
@@ -1357,9 +1392,24 @@ static int nv_vbox_near(const char *path)
     }
     return 0;
 }
-/* the user's VirtualBox media registry (disk_vdi.c reads it for parents) */
+/* the user's VirtualBox media registry: the paths disk_vdi.c's
+ * vdi_global_xml reads on Windows ($VBOX_USER_HOME, else
+ * %USERPROFILE%\.VirtualBox) plus AppData - conservatively, any of them
+ * present means the registry may know the image */
 static int nv_vbox_registry(void)
 {
+    static const char *const envs[] = { "VBOX_USER_HOME", "USERPROFILE" };
+    static const char *const subs[] = { "VirtualBox.xml", ".VirtualBox/VirtualBox.xml" };
+    for (int e = 0; e < 2; e++) {
+        char v[MGR_PATH];
+        if (GetEnvironmentVariableA(envs[e], v, sizeof v) <= 0 || !v[0]) continue;
+        for (int s = 0; s < 2; s++) {
+            char p[MGR_PATH];
+            snprintf(p, sizeof p, "%s/%s", v, subs[s]);
+            wchar_t w[WPATH];
+            if (u2w(p, w, WPATH) && file_exists_w(w)) return 1;
+        }
+    }
     wchar_t app[MAX_PATH], f[WPATH];
     if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_APPDATA, NULL, 0, app))) {
         _snwprintf(f, WPATH, L"%ls\\VirtualBox\\VirtualBox.xml", app);
@@ -1368,27 +1418,23 @@ static int nv_vbox_registry(void)
     }
     return 0;
 }
-/* the names the VM's own config writers and failure cleanup use (the planner
- * reserves them too); a disk whose name - long or 8.3 alias - is one of
- * these must not be moved in */
+/* the names the VM's own files and config writers use, including the
+ * temporary names write_file_w writes before renaming over the real file
+ * (PATH.new): a moved-in file must never take one - CREATE_ALWAYS on the
+ * temporary would truncate it and failure cleanup would delete it.
+ * Reserved for the New VM flow only (passed to imp_plan as its extra list);
+ * NULL-terminated */
 static const char *const nv_reserved_names[] = { "vm.cfg", "manager.cfg", "console.log", "console.old.log", "running.pid",
-                                                  "vm.cfg.new", "manager.cfg.new", "console.log.new" };
-static int nv_name_reserved(const char *name)   /* long name */
-{
-    const char *b = imp_base(name);
-    for (int i = 0; i < 8; i++) if (imp_ieq(b, nv_reserved_names[i])) return 1;
-    return 0;
-}
-static int nv_alias_reserved(const char *path)  /* the file's 8.3 short-name alias */
+                                                  "vm.cfg.new", "manager.cfg.new", "console.log.new", NULL };
+static int nv_alias_reserved(const char *path)  /* the file's 8.3 short-name alias; unresolvable = reserved (fail closed) */
 {
     wchar_t w[WPATH], sh[WPATH];
-    if (u2w(path, w, WPATH) && GetShortPathNameW(w, sh, WPATH)) {
-        char s8[MGR_PATH];
-        if (w2u(sh, s8, sizeof s8)) {
-            const char *sb = imp_base(s8);
-            for (int i = 0; i < 8; i++) if (imp_ieq(sb, nv_reserved_names[i])) return 1;
-        }
-    }
+    if (!u2w(path, w, WPATH)) return 1;
+    if (!GetShortPathNameW(w, sh, WPATH)) return 1;   /* the alias cannot be established: fail closed */
+    char s8[MGR_PATH];
+    if (!w2u(sh, s8, sizeof s8)) return 1;
+    const char *sb = imp_base(s8);
+    for (int i = 0; nv_reserved_names[i]; i++) if (imp_ieq(sb, nv_reserved_names[i])) return 1;
     return 0;
 }
 /* Why the existing disk `path` cannot be moved into the VM's folder (ok = it
@@ -1403,7 +1449,15 @@ static int nv_move_why(const char *path, const MgrVm *base, int check_busy, MgrV
     int e = ic_exists(NULL, path);
     if (e != 1) { snprintf(why, whyn, e == 2 ? "%s is a folder, not a disk file" : "%s does not exist", path); return 0; }
     if (nv_snap_beside(path)) { snprintf(why, whyn, "snapshots.cfg beside %s: its disk snapshots need it where it is", imp_base(path)); return 0; }
-    if (!imp_plan(base, IMP_MOVE, g_set.library, ic_exists, NULL, out, pl, why, whyn)) return 0;
+    /* the writer-temporary names (PATH.new) are reserved here, in the New VM
+     * flow only (imp_plan's extra list), so the shared Import > VirtualBox
+     * plans are unchanged; the planner covers every planned destination */
+    if (!imp_plan(base, IMP_MOVE, g_set.library, ic_exists, NULL, nv_reserved_names, out, pl, why, whyn)) return 0;
+    /* EVERY planned source's 8.3 short alias must be resolvable and clear of
+     * the reserved names too (an 8.3 collision would hit the same writer
+     * files); an alias that cannot be established fails closed */
+    for (int i = 0; i < pl->n; i++)
+        if (pl->f[i].exists && nv_alias_reserved(pl->f[i].src)) { snprintf(why, whyn, "%s's file name is one the VM's own files use; it stays where it is", imp_base(pl->f[i].src)); return 0; }
     /* the disk's own metadata on the ACTUAL planned source, aligned with the
      * runtime parser and failing closed: a differencing image reads its
      * parent, found relative to where it is - moving it breaks the chain; an
@@ -1411,7 +1465,6 @@ static int nv_move_why(const char *path, const MgrVm *base, int check_busy, MgrV
      * ruled out, must not move either */
     for (int i = 0; i < pl->n; i++) {
         if (!pl->f[i].disk || !pl->f[i].exists) continue;
-        if (nv_name_reserved(pl->f[i].rel) || nv_alias_reserved(pl->f[i].src)) { snprintf(why, whyn, "%s's file name is one the VM's own files use; it stays where it is", imp_base(pl->f[i].src)); return 0; }
         uint32_t type = 0;
         uint8_t uuid[16], puuid[16];
         int v = nv_vdi_hdr(pl->f[i].src, &type, uuid, puuid);
@@ -2964,7 +3017,7 @@ static void ic_recheck(HWND d)
     int can[3];
     for (int m = IMP_INPLACE; m <= IMP_COPY; m++) {
         char w2[700];
-        can[m] = imp_plan(&r->vm, m, g_set.library, ic_exists, NULL, &fin, &pl, w2, sizeof w2);
+        can[m] = imp_plan(&r->vm, m, g_set.library, ic_exists, NULL, NULL, &fin, &pl, w2, sizeof w2);
         if (can[m] && m == IMP_COPY) {
             unsigned long long need = 0, fr = lib_free_bytes();
             for (int i = 0; i < pl.n; i++) if (pl.f[i].exists) need += ic_size(pl.f[i].src);
@@ -2977,7 +3030,7 @@ static void ic_recheck(HWND d)
     EnableWindow(GetDlgItem(d, IDC_IC_MOVE), can[IMP_MOVE] || g->mode == IMP_MOVE);
     EnableWindow(GetDlgItem(d, IDC_IC_COPY), can[IMP_COPY] || g->mode == IMP_COPY);
     int mode_ok = can[g->mode];
-    imp_plan(&r->vm, mode_ok ? g->mode : IMP_INPLACE, g_set.library, ic_exists, NULL, &g->final, &g->plan, files, sizeof files);
+    imp_plan(&r->vm, mode_ok ? g->mode : IMP_INPLACE, g_set.library, ic_exists, NULL, NULL, &g->final, &g->plan, files, sizeof files);
     files[0] = 0;
     if (!mode_ok) snprintf(files, sizeof files, "Not possible: %s.", why);
     else if (g->mode == IMP_INPLACE) snprintf(files, sizeof files, "Nothing is moved or copied: vm.cfg names the files where they are (never run them in two VMs at once).");
@@ -5065,6 +5118,25 @@ static int selftest(const wchar_t *libarg)
             st_wr32(bh + 0x4C, 1);
             write_file_w(f, (const char *)bh, sizeof bh);
         }
+        /* a clean folder (no .vbox anywhere near, no unreadable images) for
+         * the child-in-a-subfolder and registry checks, and a stand-in
+         * VBOX_USER_HOME holding VirtualBox.xml */
+        wchar_t clean2[WPATH], vboxhome[WPATH], sub2[WPATH];
+        join_w(clean2, lib, L"..\\st-clean2");
+        CreateDirectoryW(clean2, NULL);
+        join_w(vboxhome, lib, L"..\\st-vboxhome");
+        CreateDirectoryW(vboxhome, NULL);
+        join_w(f, vboxhome, L"VirtualBox.xml"); write_file_w(f, "<VBox/>", 7);
+        /* a base VDI whose only child sits in a DIRECT SUBFOLDER of the
+         * base's folder (disk_vdi.c resolves the parent through the folder
+         * above the child, with no registry) */
+        static const uint8_t uuid_f[16] = { 0xF0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1 };
+        static const uint8_t uuid_g[16] = { 0xA0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1 };
+        join_w(sub2, clean2, L"sub2");
+        CreateDirectoryW(sub2, NULL);
+        join_w(f, clean2, L"base2.vdi");   st_make_vdi(f, 1, uuid_f, NULL);
+        join_w(f, sub2, L"child2.vdi");   st_make_vdi(f, 4, uuid_g, uuid_f);
+        join_w(f, clean2, L"reg.vdi");     st_make_vdi(f, 1, uuid_g, NULL);
         join_w(f, ext, L"ro2.img");
         ST(SetFileAttributesW(f, FILE_ATTRIBUTE_READONLY) || GetFileAttributesW(f) & FILE_ATTRIBUTE_READONLY, "ro2.img made read-only");
         NewVm nvx;
@@ -5291,6 +5363,48 @@ static int selftest(const wchar_t *libarg)
         ST(file_exists_w(f), "the registry-suspect VDI stays where it is");
         join_w(rd, lib, L"StReg");
         ST(!dir_exists_w(rd), "nothing was created (registry)");
+        /* a child VDI in a DIRECT SUBFOLDER of the base's folder: the base
+         * cannot move (disk_vdi.c finds the parent through the folder above
+         * the child, no registry involved) */
+        memset(&nvx, 0, sizeof nvx);
+        snprintf(nvx.name, sizeof nvx.name, "StSub");
+        nvx.os = MGR_OS_OTHER;
+        nvx.disk = 1;
+        join_w(f, clean2, L"base2.vdi"); w2u(f, nvx.disk_path, sizeof nvx.disk_path);
+        nvx.disk_move = 1;
+        ST(!create_vm(&nvx, dirout, e8, sizeof e8), "a base with a child in a direct subfolder is kept: %s", e8);
+        ST(strstr(e8, "parent"), "the refusal names the child-parent link: %s", e8);
+        join_w(f, clean2, L"base2.vdi");
+        ST(file_exists_w(f), "the base stays where it is");
+        join_w(rd, lib, L"StSub");
+        ST(!dir_exists_w(rd), "nothing was created (subfolder child)");
+        /* the user's VirtualBox.xml via VBOX_USER_HOME: a VDI with no .vbox
+         * near is still kept while that registry exists; without it the same
+         * VDI may move */
+        memset(&nvx, 0, sizeof nvx);
+        snprintf(nvx.name, sizeof nvx.name, "StHome");
+        nvx.os = MGR_OS_OTHER;
+        nvx.disk = 1;
+        join_w(f, clean2, L"reg.vdi"); w2u(f, nvx.disk_path, sizeof nvx.disk_path);
+        nvx.disk_move = 1;
+        {
+            char home8[MGR_PATH];
+            w2u(vboxhome, home8, sizeof home8);
+            SetEnvironmentVariableA("VBOX_USER_HOME", home8);
+        }
+        ST(!create_vm(&nvx, dirout, e8, sizeof e8), "VBOX_USER_HOME with VirtualBox.xml: the VDI is kept: %s", e8);
+        ST(strstr(e8, "VirtualBox"), "the refusal names the media registry: %s", e8);
+        SetEnvironmentVariableA("VBOX_USER_HOME", NULL);
+        {
+            MgrVm base; ImpPlan pl2; MgrVm out2; char w2[700];
+            memset(&base, 0, sizeof base);
+            snprintf(base.hda, sizeof base.hda, "%s", nvx.disk_path);
+            ST(nv_move_why(nvx.disk_path, &base, 0, &out2, &pl2, w2, sizeof w2), "without the registry env the same VDI may move: %s", w2);
+        }
+        join_w(f, clean2, L"reg.vdi");
+        ST(file_exists_w(f), "the registry-suspect VDI stays where it is");
+        join_w(rd, lib, L"StHome");
+        ST(!dir_exists_w(rd), "nothing was created (VBOX_USER_HOME)");
         /* an explicit Move that goes stale between selection and confirmation:
          * IDOK shows the reason and asks; create_vm refuses */
         {

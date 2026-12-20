@@ -820,14 +820,13 @@ static int imp_same_drive(const char *a, const char *b)
     }
     return 1;
 }
-static int imp_plan_add(ImpPlan *p, const char *src, int exists, int disk, const char *want)
+static int imp_plan_add(ImpPlan *p, const char *src, int exists, int disk, const char *want, const char *const *extra)
 {
-    /* the manager's own files in a VM folder, and the temporary names its
-     * writers use before renaming over them (write_file_w writes PATH.new):
-     * a moved-in file must never take one of these names - CREATE_ALWAYS on
-     * the temporary would truncate it, and failure cleanup would delete it */
-    static const char *const ours[] = { "vm.cfg", "manager.cfg", "console.log", "console.old.log", "running.pid",
-                                        "vm.cfg.new", "manager.cfg.new", "console.log.new" };
+    /* the manager's own files in a VM folder: a moved-in file must never
+     * take one of these names. `extra` (NULL for the Import plans) adds
+     * caller-specific reserved names - the New VM flow passes its config
+     * writers' temporary names (PATH.new, nv_reserved_names in manager_win.c) */
+    static const char *const ours[] = { "vm.cfg", "manager.cfg", "console.log", "console.old.log", "running.pid" };
     if (p->n >= IMP_FILES) return -1;
     ImpFile *f = &p->f[p->n];
     snprintf(f->src, sizeof f->src, "%s", src);
@@ -836,6 +835,7 @@ static int imp_plan_add(ImpPlan *p, const char *src, int exists, int disk, const
     for (int k = 2; k < 100; k++) {
         int clash = 0;
         for (size_t i = 0; i < sizeof ours / sizeof ours[0]; i++) if (imp_ieq(f->rel, ours[i])) clash = 1;
+        for (int i = 0; extra && extra[i]; i++) if (imp_ieq(f->rel, extra[i])) clash = 1;
         for (int i = 0; i < p->n; i++) if (imp_ieq(p->f[i].rel, f->rel)) clash = 1;
         if (!clash) break;
         snprintf(f->rel, sizeof f->rel, "%d-%s", k, bn);
@@ -846,10 +846,11 @@ static int imp_plan_add(ImpPlan *p, const char *src, int exists, int disk, const
 }
 
 /* The VM as it will be written for mode (IMP_INPLACE, IMP_MOVE, IMP_COPY):
- * in out, its files in p. lib: the library folder (absolute). 0 = the mode
+ * in out, its files in p. lib: the library folder (absolute). extra: extra
+ * reserved destination names (NULL-terminated; NULL = none). 0 = the mode
  * cannot be used here; why says so. */
 static int imp_plan(const MgrVm *in, int mode, const char *lib, int (*exists)(void *, const char *), void *ctx,
-                    MgrVm *out, ImpPlan *p, char *why, size_t whyn)
+                    const char *const *extra, MgrVm *out, ImpPlan *p, char *why, size_t whyn)
 {
     *out = *in;
     memset(p, 0, sizeof *p);
@@ -865,7 +866,7 @@ static int imp_plan(const MgrVm *in, int mode, const char *lib, int (*exists)(vo
         }
         char old[MGR_PATH];
         snprintf(old, sizeof old, "%s", out->hda);
-        int k = imp_plan_add(p, old, EX(old), 1, NULL);
+        int k = imp_plan_add(p, old, EX(old), 1, NULL, extra);
         if (k < 0) goto full;
         snprintf(out->hda, sizeof out->hda, "%s", p->f[k].rel);
         nd++;
@@ -874,27 +875,27 @@ static int imp_plan(const MgrVm *in, int mode, const char *lib, int (*exists)(vo
         const char *tf = mgr_tpm_file(in, tb, sizeof tb);
         if (tf && !in->tpm[0] && EX(tb)) {
             snprintf(tn, sizeof tn, "%s.tpm", p->f[k].rel);
-            if (imp_plan_add(p, tb, 1, 0, tn) < 0) goto full;
+            if (imp_plan_add(p, tb, 1, 0, tn, extra) < 0) goto full;
             if (strcmp(p->f[p->n - 1].rel, tn)) { snprintf(why, whyn, "%s is taken in the VM's folder", tn); return 0; }
         }
     }
     for (int i = 0; i < out->ndisk; i++) {
         MgrDisk *d = &out->disk[i];
         if (d->cdrom || d->ro) continue;   /* CDs and read-only disks may be shared: they stay */
-        int k = imp_plan_add(p, d->file, EX(d->file), 1, NULL);
+        int k = imp_plan_add(p, d->file, EX(d->file), 1, NULL, extra);
         if (k < 0) goto full;
         snprintf(d->file, sizeof d->file, "%s", p->f[k].rel);
         nd++;
     }
     if (!nd) { snprintf(why, whyn, "there is no writable disk to %s", mode == IMP_MOVE ? "move" : "copy"); return 0; }
     if (out->tpm[0] && strcmp(out->tpm, "none")) {   /* the TPM state and UEFI variables follow the disk */
-        int k = imp_plan_add(p, out->tpm, EX(out->tpm), 0, NULL);
+        int k = imp_plan_add(p, out->tpm, EX(out->tpm), 0, NULL, extra);
         if (k < 0) goto full;
         snprintf(out->tpm, sizeof out->tpm, "%s", p->f[k].rel);
     }
     for (int i = 0; i < out->nother; i++) {
         if (strcmp(out->other[i].key, "bios-vars") || !out->other[i].has_val) continue;
-        int k = imp_plan_add(p, out->other[i].val, EX(out->other[i].val), 0, NULL);
+        int k = imp_plan_add(p, out->other[i].val, EX(out->other[i].val), 0, NULL, extra);
         if (k < 0) goto full;
         snprintf(out->other[i].val, sizeof out->other[i].val, "%s", p->f[k].rel);
     }
