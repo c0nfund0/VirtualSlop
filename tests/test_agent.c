@@ -11,7 +11,13 @@
  *    the guest (names cleaned, never replaced, refused when too big,
  *    partial files deleted on errors and when the guest goes away), files
  *    to the guest through small receive buffers, hostile streams, the
- *    snapshot section and the busy check.
+ *    snapshot section and the busy check;
+ *  - protocol 2 (test_proto2, test_requests): the interface list's codec
+ *    and address formatting with hostile bodies (counts, lengths,
+ *    families, prefixes, truncation, trailing bytes), requests and their
+ *    answers by id (unasked answers, floods, an old agent, UNKNOWN,
+ *    DENIED), the time sent, the automatic sync after a snapshot load and
+ *    its rate limit, a clean shutdown falling back to the power button.
  * tests/test_agent.sh runs it under ASan and UBSan.
  */
 #include <stdint.h>
@@ -96,6 +102,94 @@ static void test_proto(void)
     CHECK(!agp_name_variant("abc", 1, v, 6), "variant too long for the buffer");
     CHECK(agp_utf8_ok((const uint8_t *)"\xf0\x9f\x98\x80", 4) && !agp_utf8_ok((const uint8_t *)"\xf4\x90\x80\x80", 4) &&
           !agp_utf8_ok((const uint8_t *)"\xe0\x80\x80", 3), "UTF-8 checks");
+}
+
+
+/* ------------------------------------------------------------ protocol 2 codec */
+static void ifl_sample(AgpIfList *l)
+{
+    memset(l, 0, sizeof *l);
+    l->n = 2;
+    snprintf(l->ifs[0].name, sizeof l->ifs[0].name, "eth0");
+    static const uint8_t mac[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
+    memcpy(l->ifs[0].mac, mac, 6); l->ifs[0].has_mac = 1;
+    l->ifs[0].naddr = 2;
+    l->ifs[0].addr[0].family = 4; l->ifs[0].addr[0].prefix = 24;
+    static const uint8_t v4[4] = { 10, 0, 2, 15 };
+    memcpy(l->ifs[0].addr[0].a, v4, 4);
+    l->ifs[0].addr[1].family = 6; l->ifs[0].addr[1].prefix = 64;
+    static const uint8_t v6[16] = { 0xfe, 0xc0, 0, 0, 0, 0, 0, 0, 0x50, 0x54, 0, 0xff, 0xfe, 0x12, 0x34, 0x56 };
+    memcpy(l->ifs[0].addr[1].a, v6, 16);
+    snprintf(l->ifs[1].name, sizeof l->ifs[1].name, "Wi Fi;\x1b[2J\xc3\xa4");
+    l->ifs[1].naddr = 1;
+    l->ifs[1].addr[0].family = 4; l->ifs[1].addr[0].prefix = 8;
+    static const uint8_t w4[4] = { 192, 168, 1, 200 };
+    memcpy(l->ifs[1].addr[0].a, w4, 4);
+}
+#define SAMPLE_TEXT "eth0 52:54:00:12:34:56 10.0.2.15/24 fec0::5054:ff:fe12:3456/64; Wi_Fi__[2J__ - 192.168.1.200/8"
+
+static void test_proto2(void)
+{
+    static uint8_t b[AGP_INFO_MAX + 64];
+    AgpIfList l, o;
+    uint32_t id = 0;
+    char t[4096];
+    ifl_sample(&l);
+    uint32_t n = agp_put_info(b, sizeof b, 77, &l);
+    CHECK(n > 5 && agp_parse_info(b, n, &id, &o) && id == 77 && o.n == 2, "interface list round trip (%u bytes)", n);
+    agp_fmt_ifs(&o, t, sizeof t);
+    CHECK(!strcmp(t, SAMPLE_TEXT), "formatted, the name cleaned: %s", t);
+    for (uint32_t k = 0; k < n; k++) CHECK(!agp_parse_info(b, k, &id, &o), "cut to %u bytes: refused", k);
+    b[n] = 0;
+    CHECK(!agp_parse_info(b, n + 1, &id, &o), "a trailing byte: refused");
+    /* hostile fields, one at a time; offsets in the sample's body */
+    static const struct { uint32_t off; uint8_t v; const char *what; } bad[] = {
+        { 4, 17, "17 interfaces" }, { 5, 0, "an empty name" }, { 5, 64, "a 64-byte name" },
+        { 10, 5, "a 5-byte MAC" }, { 17, 9, "9 addresses" }, { 18, 5, "family 5" }, { 19, 33, "IPv4 prefix 33" },
+        { 24, 4, "IPv6 address said to be IPv4 (lengths no longer add up)" }, { 25, 129, "IPv6 prefix 129" },
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        uint8_t c[sizeof b];
+        memcpy(c, b, n);
+        c[bad[i].off] = bad[i].v;
+        CHECK(!agp_parse_info(c, n, &id, &o), "%s: refused", bad[i].what);
+    }
+    CHECK(!agp_parse_info(b, AGP_INFO_MAX + 1, &id, &o), "over AGP_INFO_MAX: refused");
+    /* the largest list: 16 interfaces of 63-byte names and 8 IPv6 addresses */
+    memset(&l, 0, sizeof l);
+    l.n = AGP_IFS;
+    for (uint32_t k = 0; k < AGP_IFS; k++) {
+        memset(l.ifs[k].name, 'n', AGP_IFNAME_MAX); l.ifs[k].has_mac = 1; l.ifs[k].naddr = AGP_IF_ADDRS;
+        for (uint32_t j = 0; j < AGP_IF_ADDRS; j++) { l.ifs[k].addr[j].family = 6; l.ifs[k].addr[j].prefix = 128; memset(l.ifs[k].addr[j].a, 0xAB, 16); }
+    }
+    n = agp_put_info(b, sizeof b, 1, &l);
+    CHECK(n == AGP_INFO_MAX && agp_parse_info(b, n, &id, &o) && o.n == AGP_IFS, "the largest list (%u of %u bytes)", n, AGP_INFO_MAX);
+    size_t k = agp_fmt_ifs(&o, t, 1000);
+    CHECK(k < 1000 && k >= 4 && !strcmp(t + k - 4, " ...") && t[k] == 0, "cut at a whole interface: %zu bytes", k);
+    CHECK(agp_put_info(b, 100, 1, &l) == 0, "agp_put_info: too small a buffer");
+    /* addresses */
+    static const struct { uint8_t fam, pre; uint8_t a[16]; const char *s; } ad[] = {
+        { 4, 0, { 0 }, "0.0.0.0/0" }, { 4, 32, { 255, 255, 255, 255 }, "255.255.255.255/32" },
+        { 6, 0, { 0 }, "::/0" }, { 6, 128, { [15] = 1 }, "::1/128" },
+        { 6, 64, { 0xfe, 0x80, [15] = 1 }, "fe80::1/64" },
+        { 6, 64, { 0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1 }, "2001:db8::1:0:0:1/64" },
+        { 6, 64, { 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0 }, "1:0:2:0:3:0:4:0/64" },
+        { 6, 48, { 0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, "2001:db8::/48" },
+        { 6, 96, { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 1, 2, 3, 4 }, "::ffff:102:304/96" },
+    };
+    for (size_t i = 0; i < sizeof ad / sizeof ad[0]; i++) {
+        AgpAddr a;
+        a.family = ad[i].fam; a.prefix = ad[i].pre; memcpy(a.a, ad[i].a, 16);
+        agp_fmt_addr(&a, t, 64);
+        CHECK(!strcmp(t, ad[i].s), "address %s (got %s)", ad[i].s, t);
+    }
+    memset(&l, 0, sizeof l);
+    agp_fmt_ifs(&l, t, sizeof t);
+    CHECK(!strcmp(t, "none"), "no interfaces: none");
+    uint16_t ty, st;
+    uint8_t r[9] = { 1, 0, 0, 0, 10, 0, 2, 0, 0 };
+    CHECK(agp_parse_reply(r, 8, &id, &ty, &st) && id == 1 && ty == AGP_POWER && st == AGP_R_DENIED, "reply parsed");
+    CHECK(!agp_parse_reply(r, 9, &id, &ty, &st) && !agp_parse_reply(r, 7, &id, &ty, &st), "reply of another length refused");
 }
 
 /* ------------------------------------------------------------ the guest driver */
@@ -446,7 +540,7 @@ static void test_agent(void)
     hello(AGP_CAP_ALL);
     CHECK(agent_connected(), "connected after hello");
     GMsg *h = gm_find(AGP_HELLO);
-    CHECK(h && h->len >= 8 && agp_g16(h->b) == 1 && agp_g32(h->b + 4) == AGP_CAP_ALL, "host hello with all caps");
+    CHECK(h && h->len >= 8 && agp_g16(h->b) == AGP_VERSION && agp_g32(h->b + 4) == AGP_CAP_ALL, "host hello with all caps");
 
     /* clipboard from the guest */
     msg_write(AGP_CLIP_TEXT, "guest text \xc3\xa4", 13);
@@ -643,6 +737,170 @@ static void test_agent(void)
     CHECK(!agent_connected(), "reset ends the session");
 }
 
+
+/* ------------------------------------------------------------ protocol 2 requests */
+static void hello_v(uint16_t ver, uint32_t caps)
+{
+    uint8_t h[16];
+    agp_p16(h, ver); agp_p16(h + 2, 0); agp_p32(h + 4, caps); memcpy(h + 8, "testagnt", 8);
+    msg_write(AGP_HELLO, h, 16);
+    pump(2);
+}
+static void reply(uint32_t id, uint16_t type, uint16_t st)
+{
+    uint8_t b[8];
+    agp_p32(b, id); agp_p16(b + 4, type); agp_p16(b + 6, st);
+    msg_write(AGP_REPLY, b, 8);
+    pump(1);
+}
+static uint64_t fake_utc(void) { return 1800000000ull * 1000000000ull + 123456789ull; }
+static int count_type(uint16_t type) { int k = 0; for (int i = 0; i < ngm; i++) k += gm[i].type == type; return k; }
+static void reconnect(uint16_t ver, uint32_t caps)
+{
+    ctl_send(1, 6, 0, 8); ctl_send(1, 6, 1, 8);
+    agp_dec_init(&gdec, gbody);
+    gm_clear();
+    hello_v(ver, caps);
+}
+
+static void test_requests(void)
+{
+    char t[4096];
+    uint32_t id = 0;
+    handshake();
+    /* a 0.3 agent (protocol 1): asked nothing it cannot do */
+    hello_v(1, AGP_CAP_ALL);
+    CHECK(agent_connected() && !gm_find(AGP_INFO_REQ), "protocol 1 agent: connected, no interface request sent");
+    CHECK(agent_request(AGENT_REQ_INFO, 0, &id) == AGENT_R_OLD && agent_request(AGENT_REQ_POWER, AGP_POWER_OFF, &id) == AGENT_R_OLD &&
+          agent_request(AGENT_REQ_TIME, 0, &id) == AGENT_R_OLD, "every request: update the guest tools");
+    CHECK(agent_ip(t, sizeof t, 100) == AGENT_R_OLD && strstr(agent_result_text(AGENT_R_OLD), "update the guest tools"), "agent ip: too old");
+    agent_status(t, sizeof t);
+    CHECK(strstr(t, "update the guest tools") != NULL, "status says so: %s", t);
+    uint32_t before = (uint32_t)pm_pwrbtn_presses;
+    int timer = -1;
+    CHECK(agent_clean_shutdown(0, &timer) == 0 && timer == 1, "clean shutdown with an old agent: the power button");
+    pump(1); pm_poll();
+    CHECK(!count_type(AGP_POWER), "...and nothing sent to the agent");
+    CHECK((uint32_t)pm_pwrbtn_presses == before + 1, "the button pressed (%u -> %u)", before, (unsigned)pm_pwrbtn_presses);
+
+    /* protocol 2: the interfaces asked for at hello */
+    reconnect(2, AGP_CAP_ALL | AGP_CAP_V2);
+    GMsg *q = gm_find(AGP_INFO_REQ);
+    CHECK(q && q->len == 4, "interface request sent at hello");
+    uint32_t qid = q ? agp_g32(q->b) : 0;
+    AgpIfList l;
+    ifl_sample(&l);
+    static uint8_t b[AGP_INFO_MAX];
+    uint32_t n = agp_put_info(b, sizeof b, qid + 1, &l);
+    msg_write(AGP_INFO, b, n);                       /* not the id asked: dropped */
+    pump(1);
+    CHECK(agent_connected() && agent_ip(t, sizeof t, 0) != AGENT_R_OK, "an answer with another id: not taken");
+    agp_p32(b, 0);
+    msg_write(AGP_INFO, b, n);
+    pump(1);
+    CHECK(agent_ip(t, sizeof t, 0) != AGENT_R_OK, "id 0: not taken");
+    gm_clear();
+    agent_request(AGENT_REQ_INFO, 0, &id);
+    CHECK(id == qid && !gm_find(AGP_INFO_REQ), "a second ask joins the one waiting");
+    agp_p32(b, qid);
+    msg_write(AGP_INFO, b, n);
+    pump(1);
+    CHECK(agent_result(AGENT_REQ_INFO, qid) == AGENT_R_OK, "answered");
+    CHECK(agent_ip(t, sizeof t, 0) == AGENT_R_OK && !strcmp(t, SAMPLE_TEXT), "agent ip: %s", t);
+    agent_status(t, sizeof t);
+    CHECK(strstr(t, "guest interfaces: eth0 ") && !strstr(t, "update the guest tools"), "status lists them");
+    /* a flood of unasked answers: dropped, the list unchanged, the session up */
+    memset(&l, 0, sizeof l);
+    l.n = 1; snprintf(l.ifs[0].name, sizeof l.ifs[0].name, "evil");
+    n = agp_put_info(b, sizeof b, qid, &l);
+    for (int i = 0; i < 2000; i++) {
+        if (i % 2) msg_write(AGP_INFO, b, n);
+        else reply((uint32_t)i, (uint16_t)(i % 16), (uint16_t)i);
+        if (i % 64 == 0) pump(1);
+    }
+    pump(2);
+    CHECK(agent_connected() && agent_ip(t, sizeof t, 0) == AGENT_R_OK && !strcmp(t, SAMPLE_TEXT), "after 2000 unasked answers: %s", t);
+    /* a malformed list breaks the session */
+    agent_request(AGENT_REQ_INFO, 0, &id);   /* stale after AGENT_IP_FRESH_MS? not yet: joins nothing, asks again */
+    b[4] = 17;
+    msg_write(AGP_INFO, b, n);
+    pump(1);
+    CHECK(!agent_connected() && agent_ip(t, sizeof t, 0) != AGENT_R_OK, "17 interfaces: the session ends, the list with it");
+    reconnect(2, AGP_CAP_ALL | AGP_CAP_V2);
+
+    /* shutdown and reboot */
+    gm_clear();
+    CHECK(agent_request(AGENT_REQ_POWER, AGP_POWER_REBOOT, &id) == AGENT_R_SENT, "reboot asked");
+    pump(1);
+    q = gm_find(AGP_POWER);
+    CHECK(q && q->len == 8 && agp_g32(q->b) == id && agp_g32(q->b + 4) == AGP_POWER_REBOOT, "the guest gets POWER reboot");
+    uint32_t id2;
+    CHECK(agent_request(AGENT_REQ_POWER, AGP_POWER_OFF, &id2) == AGENT_R_BUSY, "a second one while it waits: busy");
+    reply(id, AGP_TIME_SET, AGP_R_OK);
+    reply(id + 1, AGP_POWER, AGP_R_OK);
+    CHECK(agent_result(AGENT_REQ_POWER, id) == AGENT_R_SENT, "answers of another type or id: still waiting");
+    reply(id, AGP_POWER, AGP_R_OK);
+    CHECK(agent_result(AGENT_REQ_POWER, id) == AGENT_R_OK, "answered OK");
+    reply(id, AGP_POWER, AGP_R_FAILED);
+    CHECK(agent_result(AGENT_REQ_POWER, id) == AGENT_R_FAILED && agent_connected(), "then failed in the guest");
+    agent_request(AGENT_REQ_POWER, AGP_POWER_OFF, &id);
+    reply(id, AGP_POWER, AGP_R_UNKNOWN);
+    CHECK(agent_result(AGENT_REQ_POWER, id) == AGENT_R_OLD, "UNKNOWN: update the guest tools");
+    agent_request(AGENT_REQ_POWER, AGP_POWER_OFF, &id);
+    host_sleep_ms(AGENT_REPLY_MS + 10);
+    CHECK(agent_result(AGENT_REQ_POWER, id) == AGENT_R_TIMEOUT, "no answer: timeout");
+    CHECK(agent_wait(AGENT_REQ_POWER, AGP_POWER_OFF, 200) == AGENT_R_TIMEOUT, "agent_wait gives up");
+    host_sleep_ms(AGENT_REPLY_MS + 10);
+    pump(1);
+    gm_clear();
+    CHECK(agent_clean_shutdown(0, &timer) == 0 && timer == 1, "clean shutdown, the agent silent: the power button");
+    pump(1); pm_poll();
+    CHECK(count_type(AGP_POWER) == 1, "...after asking the agent once");
+    CHECK((uint32_t)pm_pwrbtn_presses == before + 2, "the button pressed");
+    host_sleep_ms(AGENT_REPLY_MS + 10);
+
+    /* the clock */
+    agent_set_clock(fake_utc);                    /* the host's clock jumped: the time sent by itself */
+    gm_clear();
+    pump(2);
+    q = gm_find(AGP_TIME_SET);
+    CHECK(q && count_type(AGP_TIME_SET) == 1, "a jump of the host's clock: the time sent by itself");
+    if (q) reply(agp_g32(q->b), AGP_TIME_SET, AGP_R_OK);
+    gm_clear();
+    CHECK(agent_request(AGENT_REQ_TIME, 0, &id) == AGENT_R_SENT, "time-sync asked");
+    pump(1);
+    q = gm_find(AGP_TIME_SET);
+    CHECK(q && q->len == 16 && agp_g32(q->b) == id && agp_g32(q->b + 4) == 123456789u && agp_g64(q->b + 8) == 1800000000ull,
+          "the guest gets the host's time");
+    reply(id, AGP_TIME_SET, AGP_R_DENIED);
+    CHECK(agent_result(AGENT_REQ_TIME, id) == AGENT_R_DENIED, "DENIED (%d)", agent_result(AGENT_REQ_TIME, id));
+    /* automatic: after a snapshot load, once; then rate-limited */
+    host_sleep_ms(AGENT_TSYNC_MIN_S * 1000 + 10);
+    SnapBuf sb = { 0 };
+    snap_save_vser(&sb);
+    SnapRd r = { sb.p + 12, sb.n - 12, 0, 0 };
+    CHECK(sb.n > 12 && snap_load_vser(&r, 1), "snapshot section loads");
+    free(sb.p);
+    agp_dec_init(&gdec, gbody);
+    gm_clear();
+    pump(2);
+    CHECK(!count_type(AGP_TIME_SET), "not before the agent's hello");
+    hello_v(2, AGP_CAP_ALL | AGP_CAP_V2);
+    pump(2);
+    q = gm_find(AGP_TIME_SET);
+    CHECK(count_type(AGP_TIME_SET) == 1 && q, "after a load: the time sent by itself (%d)", count_type(AGP_TIME_SET));
+    if (q) reply(agp_g32(q->b), AGP_TIME_SET, AGP_R_OK);
+    agent_time_sync_soon();
+    pump(3);
+    CHECK(count_type(AGP_TIME_SET) == 1, "a resume right after: not again within %u s", AGENT_TSYNC_MIN_S);
+    host_sleep_ms(AGENT_TSYNC_MIN_S * 1000 + 10);
+    pump(2);
+    CHECK(count_type(AGP_TIME_SET) == 2, "...but once that has passed (%d)", count_type(AGP_TIME_SET));
+    agent_set_clock(NULL);
+    mw(0x14, 1, 0);
+    CHECK(!agent_connected() && agent_request(AGENT_REQ_INFO, 0, &id) == AGENT_R_NOAGENT, "reset: no agent to ask");
+}
+
 int main(void)
 {
     ram_size = 64u << 20; ram_high = 0;
@@ -661,6 +919,8 @@ int main(void)
     fprintf(stderr, "-- proto\n");  test_proto();
     fprintf(stderr, "-- device\n"); test_device();
     fprintf(stderr, "-- agent\n");  test_agent();
+    fprintf(stderr, "-- proto 2\n"); test_proto2();
+    fprintf(stderr, "-- requests\n"); test_requests();
     gm_clear();
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

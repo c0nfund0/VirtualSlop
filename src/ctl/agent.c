@@ -3,13 +3,18 @@
 #include "ctl/agent.h"
 #include "core/base.h"
 #include "ctl/agent_proto.h"
+#include "dev/dev_pm.h"
 #include "dev/dev_virtio_serial.h"
 #include "dev/dev_virtiofs.h"
+#include <time.h>
 
 #define AGENT_OQ        ((2u << 20) + AGP_CHUNK + 64u)   /* bytes waiting for the guest's buffers */
 #define AGENT_PUMP_MAX  (1u << 20)                       /* file bytes read per poll */
 #define AGENT_LOG       8
 #define AGENT_DEF_DIR   "vslop-transfer"
+#define AG_NS           1000000000ull
+#define AG_STILL_NS     (30 * AG_NS)     /* no poll for this long: the VM stood still (host sleep, a pause) */
+#define AG_JUMP_NS      (5 * AG_NS)      /* the host's wall clock moved this far against its monotonic one */
 
 typedef struct { char path[AGENT_PATH_MAX]; int in_dir; } AgentJob;
 
@@ -46,7 +51,24 @@ static struct {
     uint32_t next_id;
     char log[AGENT_LOG][320];
     int logn;
+    /* protocol 2 requests: at most one of each kind waiting (id 0: none) */
+    struct { uint32_t id; uint64_t at; int state; } rq[AGENT_REQ_N];
+    uint32_t next_rq;
+    AgpIfList ifs;                      /* the guest's interfaces, as last reported */
+    int ifs_ok;
+    uint64_t ifs_at;
+    int chain;                          /* agent_clean_shutdown() went through the agent */
+    /* the guest's clock */
+    int tsync_want, tsync_told;
+    uint32_t tsync_auto;                /* id of an automatic TIME_SET waiting */
+    uint64_t tsync_last, last_poll, wm_check;
+    int64_t wm_off;                     /* wall clock - host_ns(), at wm_check */
+    uint32_t dropped;                   /* answers nobody asked for */
 } ag = { .root = HFS_NONE };
+
+static uint64_t ag_clock_default(void) { return (uint64_t)time(NULL) * AG_NS; }
+static uint64_t (*ag_clock)(void) = ag_clock_default;
+void agent_set_clock(uint64_t (*utc_ns)(void)) { ag_clock = utc_ns ? utc_ns : ag_clock_default; }
 
 static uint64_t ag_hash(const void *p, size_t n)
 {
@@ -353,6 +375,102 @@ static void ag_pump(void)
     }
 }
 
+/* ------------------------------------------------------------ protocol 2 requests (lock held) */
+static const uint32_t ag_req_cap[AGENT_REQ_N] = { AGP_CAP_INFO, AGP_CAP_POWER, AGP_CAP_TIME };
+static const uint16_t ag_req_type[AGENT_REQ_N] = { AGP_INFO_REQ, AGP_POWER, AGP_TIME_SET };
+static int ag_up(void) { return ag.on && ag.open && ag.hello && !ag.broken; }
+static int ag_req_send(int kind, uint32_t arg, uint32_t *id)
+{
+    uint64_t now = host_ns();
+    if (!ag.on) return AGENT_R_OFF;
+    if (!ag_up()) return AGENT_R_NOAGENT;
+    if (!(ag.gcaps & ag_req_cap[kind])) return AGENT_R_OLD;
+    if (ag.rq[kind].id && ag.rq[kind].state == AGENT_R_SENT && now - ag.rq[kind].at < AGENT_REPLY_MS * 1000000ull) {
+        if (kind != AGENT_REQ_INFO) return AGENT_R_BUSY;
+        *id = ag.rq[kind].id;                       /* the list asked for already */
+        return AGENT_R_SENT;
+    }
+    uint8_t b[16];
+    uint32_t n = 4, rid = ++ag.next_rq ? ag.next_rq : ++ag.next_rq;
+    agp_p32(b, rid);
+    if (kind == AGENT_REQ_POWER) { agp_p32(b + 4, arg); n = 8; }
+    else if (kind == AGENT_REQ_TIME) {
+        uint64_t t = ag_clock();
+        agp_p32(b + 4, (uint32_t)(t % AG_NS)); agp_p64(b + 8, t / AG_NS); n = 16;
+    }
+    if (!ag_send(ag_req_type[kind], b, n, NULL, 0)) return AGENT_R_BUSY;
+    ag_flush();
+    ag.rq[kind].id = rid; ag.rq[kind].at = now; ag.rq[kind].state = AGENT_R_SENT;
+    *id = rid;
+    return AGENT_R_SENT;
+}
+static int ag_req_result(int kind, uint32_t id)
+{
+    if (!ag.on) return AGENT_R_OFF;
+    if (ag.rq[kind].id != id) return AGENT_R_NOAGENT;   /* the session ended meanwhile */
+    if (ag.rq[kind].state == AGENT_R_SENT && host_ns() - ag.rq[kind].at >= AGENT_REPLY_MS * 1000000ull) return AGENT_R_TIMEOUT;
+    return ag.rq[kind].state;
+}
+static int ag_reply_result(uint16_t st)
+{
+    return st == AGP_R_OK ? AGENT_R_OK : st == AGP_R_UNKNOWN ? AGENT_R_OLD : st == AGP_R_DENIED ? AGENT_R_DENIED : AGENT_R_FAILED;
+}
+/* AGP_REPLY: the answer to the request of its kind waiting, by id. */
+static void ag_on_reply(uint32_t id, uint16_t type, uint16_t st)
+{
+    int kind = -1;
+    for (int k = 0; k < AGENT_REQ_N; k++) if (ag_req_type[k] == type) kind = k;
+    if (kind < 0 || !id || ag.rq[kind].id != id) { ag.dropped++; return; }
+    int r = ag_reply_result(st);
+    if (ag.rq[kind].state != AGENT_R_SENT) {
+        /* only a shutdown says more than once: "started", then "it failed" */
+        if (kind == AGENT_REQ_POWER && ag.rq[kind].state == AGENT_R_OK && r != AGENT_R_OK) {
+            ag.rq[kind].state = r;
+            ag_note("the guest agent's shutdown failed in the guest%s", ag.chain ? ": pressing the power button" : "");
+            if (ag.chain) { ag.chain = 0; pm_press_now(); }
+        } else ag.dropped++;
+        return;
+    }
+    ag.rq[kind].state = r;
+    if (kind == AGENT_REQ_TIME && id == ag.tsync_auto) {   /* automatic: said once per session if it cannot */
+        ag.tsync_auto = 0;
+        if (r == AGENT_R_OK) { if (ag_dbg()) fprintf(stderr, "vslop: agent: guest clock set\n"); }
+        else if (!ag.tsync_told) { ag.tsync_told = 1; ag_note("setting the guest's clock: %s", agent_result_text(r)); }
+    }
+}
+static void ag_on_info(const uint8_t *b, uint32_t n)
+{
+    uint32_t id;
+    static AgpIfList l;                 /* under the lock, like the rest */
+    if (!agp_parse_info(b, n, &id, &l)) { ag.broken = 1; return; }
+    if (!id || ag.rq[AGENT_REQ_INFO].id != id || ag.rq[AGENT_REQ_INFO].state != AGENT_R_SENT) { ag.dropped++; return; }
+    ag.ifs = l;
+    ag.ifs_ok = 1;
+    ag.ifs_at = host_ns();
+    ag.rq[AGENT_REQ_INFO].state = AGENT_R_OK;
+}
+/* From the poll: send the time when it is wanted, at most every
+ * AGENT_TSYNC_MIN_S. Wanted after a snapshot load or resume, when the polls
+ * stopped for AG_STILL_NS (host sleep, a long pause) or the wall clock moved
+ * AG_JUMP_NS against the monotonic one (host sleep where the monotonic
+ * clock stops, the host's clock set). */
+static void ag_clock_watch(void)
+{
+    uint64_t now = host_ns();
+    if (ag.last_poll && now - ag.last_poll >= AG_STILL_NS) ag.tsync_want = 1;
+    ag.last_poll = now;
+    if (!ag.wm_check || now - ag.wm_check >= AG_NS) {
+        int64_t off = (int64_t)(ag_clock() - now);
+        if (ag.wm_check && (off - ag.wm_off > (int64_t)AG_JUMP_NS || ag.wm_off - off > (int64_t)AG_JUMP_NS)) ag.tsync_want = 1;
+        ag.wm_off = off; ag.wm_check = now;
+    }
+    if (!ag.tsync_want || !ag_up() || !(ag.gcaps & AGP_CAP_TIME)) return;
+    if (ag.tsync_last && now - ag.tsync_last < AGENT_TSYNC_MIN_S * AG_NS) return;
+    uint32_t id;
+    if (ag_req_send(AGENT_REQ_TIME, 0, &id) != AGENT_R_SENT) return;   /* busy: the next poll */
+    ag.tsync_want = 0; ag.tsync_last = now; ag.tsync_auto = id;
+}
+
 /* ------------------------------------------------------------ messages */
 static void ag_msg(uint16_t type, const uint8_t *b, uint32_t n)
 {
@@ -367,10 +485,12 @@ static void ag_msg(uint16_t type, const uint8_t *b, uint32_t n)
         int again = ag.hello;
         ag.hello = 1; ag.gver = ver; ag.gcaps = caps;
         memcpy(ag.gname, nm, sizeof nm);
-        if (!again) ag_note("guest agent connected: \"%s\", protocol %u, can%s%s%s%s", nm, ver,
+        if (!again) ag_note("guest agent connected: \"%s\", protocol %u, can%s%s%s%s%s%s%s", nm, ver,
                             caps & AGP_CAP_CLIP_TO_GUEST ? " clipboard-in" : "", caps & AGP_CAP_CLIP_FROM_GUEST ? " clipboard-out" : "",
-                            caps & AGP_CAP_FILES_TO_GUEST ? " files-in" : "", caps & AGP_CAP_FILES_FROM_GUEST ? " files-out" : "");
+                            caps & AGP_CAP_FILES_TO_GUEST ? " files-in" : "", caps & AGP_CAP_FILES_FROM_GUEST ? " files-out" : "",
+                            caps & AGP_CAP_INFO ? " ip" : "", caps & AGP_CAP_POWER ? " shutdown" : "", caps & AGP_CAP_TIME ? " time" : "");
         ag_send_hello(0);
+        if (!again && (caps & AGP_CAP_INFO)) { uint32_t rid; ag_req_send(AGENT_REQ_INFO, 0, &rid); }   /* for the manager and `vslop show` */
         break; }
     case AGP_CLIP_TEXT: {
         if (!(ag.clip & AGENT_FROM_GUEST)) return;
@@ -401,6 +521,12 @@ static void ag_msg(uint16_t type, const uint8_t *b, uint32_t n)
             ag_out_close();
         }
         break;
+    case AGP_INFO: ag_on_info(b, n); break;
+    case AGP_REPLY: {
+        uint16_t rt, rs;
+        if (!agp_parse_reply(b, n, &id, &rt, &rs)) { ag.broken = 1; return; }
+        ag_on_reply(id, rt, rs);
+        break; }
     default: break;   /* a later protocol's message: skipped */
     }
 }
@@ -415,6 +541,8 @@ static void ag_session_end(void)
     if (ag.hello) ag_note("guest agent disconnected");
     ag.hello = 0; ag.broken = 0; ag.gcaps = 0; ag.gname[0] = 0;
     ag.refused = 0;
+    memset(ag.rq, 0, sizeof ag.rq);     /* waiting requests: AGENT_R_NOAGENT */
+    ag.ifs_ok = 0; ag.tsync_auto = 0; ag.tsync_told = 0;
 }
 static void ag_from_guest(const uint8_t *p, uint32_t n)
 {
@@ -445,8 +573,10 @@ static void ag_open(int open)
     if (open) { ag_send_hello(AGP_HELLO_REQUEST); ag_flush(); }
 }
 static void ag_room(void) { ag_pump(); }
-static void ag_poll(void) { ag_pump(); }
-static const VserBackend ag_backend = { ag_from_guest, ag_open, ag_room, ag_poll };
+static void ag_poll(void) { ag_clock_watch(); ag_pump(); }
+/* A snapshot was loaded: the guest's clock is what it was when it was saved. */
+static void ag_restored(void) { ag.tsync_want = 1; ag.tsync_last = 0; ag.last_poll = 0; }
+static const VserBackend ag_backend = { ag_from_guest, ag_open, ag_room, ag_poll, ag_restored };
 
 void agent_init(const AgentCfg *cfg)
 {
@@ -607,8 +737,17 @@ void agent_status(char *out, size_t cap)
     LOCK();
     if (!ag.on) AP("agent off\n");
     else {
-        if (ag.open && ag.hello && !ag.broken)
+        if (ag.open && ag.hello && !ag.broken) {
             AP("guest agent connected: \"%s\" protocol %u caps %u\n", ag.gname, ag.gver, (unsigned)ag.gcaps);
+            if ((ag.gcaps & AGP_CAP_V2) != AGP_CAP_V2)
+                AP("this guest agent cannot%s%s%s: update the guest tools in the guest\n", ag.gcaps & AGP_CAP_INFO ? "" : " report addresses",
+                   ag.gcaps & AGP_CAP_POWER ? "" : " shut down", ag.gcaps & AGP_CAP_TIME ? "" : " set the clock");
+            if (ag.ifs_ok) {
+                char t[1024];
+                agp_fmt_ifs(&ag.ifs, t, sizeof t);
+                AP("guest interfaces: %s\n", t);
+            }
+        }
         else AP("guest agent not connected (port %s%s)\n", ag.open ? "open" : "closed", ag.broken ? ", stream broken" : "");
         AP("clipboard %s, files %s, folder %s\n",
            ag.clip == AGENT_BOTH ? "both" : ag.clip == AGENT_TO_GUEST ? "to-guest" : ag.clip == AGENT_FROM_GUEST ? "from-guest" : "off",
@@ -637,4 +776,78 @@ int agent_busy(const char **why)
     }
     UNLOCK();
     return b;
+}
+
+/* ------------------------------------------------------------ protocol 2, for the control port and the platforms */
+const char *agent_result_text(int r)
+{
+    switch (r) {
+    case AGENT_R_SENT: return "asked; no answer yet";
+    case AGENT_R_OK: return "done";
+    case AGENT_R_OFF: return "the guest agent is off (-agent off)";
+    case AGENT_R_NOAGENT: return "no guest agent connected (is vslop-agent running in the guest?)";
+    case AGENT_R_OLD: return "the guest agent is too old for this: update the guest tools in the guest";
+    case AGENT_R_BUSY: return "the guest agent is busy with the same request; try again";
+    case AGENT_R_DENIED: return "the guest agent is not allowed to do this (it runs without the right in the guest)";
+    case AGENT_R_FAILED: return "it failed in the guest";
+    case AGENT_R_TIMEOUT: return "no answer from the guest agent";
+    default: return "unknown result";
+    }
+}
+int agent_request(int kind, uint32_t arg, uint32_t *id)
+{
+    if (kind < 0 || kind >= AGENT_REQ_N) return AGENT_R_FAILED;
+    LOCK();
+    int r = ag_req_send(kind, arg, id);
+    UNLOCK();
+    return r;
+}
+int agent_result(int kind, uint32_t id)
+{
+    if (kind < 0 || kind >= AGENT_REQ_N) return AGENT_R_FAILED;
+    LOCK();
+    int r = ag_req_result(kind, id);
+    UNLOCK();
+    return r;
+}
+int agent_wait(int kind, uint32_t arg, uint32_t ms)
+{
+    uint32_t id = 0;
+    int r = agent_request(kind, arg, &id);
+    for (uint32_t t = 0; r == AGENT_R_SENT; t += 20) {
+        if (t >= ms) return AGENT_R_TIMEOUT;
+        host_sleep_ms(20);
+        r = agent_result(kind, id);
+    }
+    return r;
+}
+int agent_ip(char *out, size_t cap, uint32_t wait_ms)
+{
+    LOCK();
+    int fresh = ag.ifs_ok && host_ns() - ag.ifs_at < AGENT_IP_FRESH_MS * 1000000ull;
+    UNLOCK();
+    int r = fresh ? AGENT_R_OK : agent_wait(AGENT_REQ_INFO, 0, wait_ms);
+    LOCK();
+    if (ag.ifs_ok && ag_up()) { agp_fmt_ifs(&ag.ifs, out, cap); r = AGENT_R_OK; }   /* an older list over none */
+    else if (r == AGENT_R_OK) r = AGENT_R_NOAGENT;
+    UNLOCK();
+    return r;
+}
+void agent_time_sync_soon(void) { LOCK(); ag.tsync_want = 1; UNLOCK(); }
+int agent_clean_shutdown(unsigned seconds, int *timer_ok)
+{
+    LOCK();
+    int can = ag_up() && (ag.gcaps & AGP_CAP_POWER);
+    UNLOCK();
+    int r = can ? agent_wait(AGENT_REQ_POWER, AGP_POWER_OFF, AGENT_REPLY_MS) : AGENT_R_NOAGENT;
+    int ok;
+    if (r == AGENT_R_OK) {
+        LOCK(); ag.chain = 1; UNLOCK();
+        ok = pm_shutdown_later(seconds, AGENT_BUTTON_AFTER_S);
+    } else {
+        if (can) { LOCK(); ag_note("clean shutdown through the guest agent: %s; pressing the power button", agent_result_text(r)); UNLOCK(); }
+        ok = pm_shutdown(seconds);
+    }
+    if (timer_ok) *timer_ok = ok;
+    return r == AGENT_R_OK;
 }

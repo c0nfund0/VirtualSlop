@@ -150,6 +150,13 @@ uint64_t host_ns(void)
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
 }
+/* UTC ns since 1970, for the guest agent's time sync (agent_set_clock()) */
+static uint64_t host_utc_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
 void host_time(HostTime *t)
 {
     time_t now = time(NULL);
@@ -1890,6 +1897,7 @@ static void devices_setup(void)
 {
     debugcon_register();
     agent_setup(vm_opts.tools_iso != NULL);
+    agent_set_clock(host_utc_ns);
     if (g_sdl) g_sandbox_lite = "SDL window";
     if (g_audio && host_audio_lite(g_audio_sink)) g_sandbox_lite = host_audio_lite(g_audio_sink);
     char d[1024];

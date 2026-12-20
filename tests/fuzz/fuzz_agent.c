@@ -14,10 +14,12 @@
  *   2  post buffers: u8 queue, u8 count, u16 size, u8 flags
  *   3  bytes to port 1: u16 length, raw
  *   4  an agent message to port 1: u8 type, then a template (hello, clipboard,
- *      file start with a fuzzed name and size, data, end, cancel, done) with
- *      fuzzed fields, split over 1-3 writes
+ *      file start with a fuzzed name and size, data, end, cancel, done; the
+ *      interface list and the reply of protocol 2) with fuzzed fields,
+ *      split over 1-3 writes
  *   5  BAR0 write: u16 offset, u8 size, u64 value;  6  BAR0 read
- *   7  the host's side: clipboard to the guest, a drop, a status, a busy check
+ *   7  the host's side: clipboard to the guest, a drop, a status, a busy
+ *      check; protocol 2 requests, their results, agent ip, a time sync
  *   8  poll;  9  device reset and set-up again (u32 features)
  *   10 the guest's port: take what the host sent (used receive buffers)
  *   11 snapshot section saved and loaded back
@@ -109,7 +111,7 @@ static void empty_dir(void)
 static uint8_t msg[AGP_CHUNK + 300];
 static void agent_msg(void)
 {
-    uint8_t type = (uint8_t)(g8() % 9);
+    uint8_t type = (uint8_t)(g8() % 14);
     uint32_t n = 0;
     uint8_t *b = msg + 8;
     switch (type) {
@@ -124,6 +126,24 @@ static void agent_msg(void)
     case AGP_FILE_DATA: agp_p32(b, g8() % 4); n = 4 + g16() % 3000; memset(b + 4, 0x5A, n - 4); break;
     case AGP_FILE_END: case AGP_FILE_CANCEL: agp_p32(b, g8() % 4); n = 4; break;
     case AGP_FILE_DONE: agp_p32(b, g8() % 8); agp_p32(b + 4, g8() % 10); n = 8; break;
+    case AGP_INFO: {   /* id (small: it may be the one asked), count, interfaces with fuzzed lengths */
+        agp_p32(b, g8() % 8);
+        uint32_t cnt = g8() % 20;
+        b[4] = (uint8_t)cnt; n = 5;
+        for (uint32_t k = 0; k < cnt && n + 300 < AGP_INFO_MAX + 64; k++) {
+            uint32_t nl = g8() % 70; b[n++] = (uint8_t)nl;
+            for (uint32_t j = 0; j < nl; j++) b[n++] = more(1) ? g8() : 'e';
+            uint32_t ml = g8() % 8; b[n++] = (uint8_t)ml;
+            for (uint32_t j = 0; j < ml; j++) b[n++] = g8();
+            uint32_t na = g8() % 10; b[n++] = (uint8_t)na;
+            for (uint32_t j = 0; j < na; j++) {
+                uint8_t fam = g8() % 8; b[n++] = fam; b[n++] = g8();
+                uint32_t al = fam == 6 ? 16 : 4;
+                for (uint32_t x = 0; x < al; x++) b[n++] = g8();
+            }
+        }
+        break; }
+    case AGP_REPLY: agp_p32(b, g8() % 8); agp_p16(b + 4, (uint16_t)(g8() % 14)); agp_p16(b + 6, (uint16_t)(g8() % 6)); n = 8; break;
     default: n = g8(); memset(b, 0, n); break;
     }
     if (g8() & 1) n = (uint32_t)(n + (g8() % 5)) - 2u;   /* lengths a little off */
@@ -189,11 +209,15 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         case 6: { uint16_t off = g16(); (void)mr(off % 0x4000, (int)(1u << (g8() % 4))); break; }
         case 7: {
             char err[128];
-            switch (g8() % 5) {
+            switch (g8() % 9) {
             case 0: { char t[64]; uint32_t n = g8() % 64; for (uint32_t i = 0; i < n; i++) t[i] = (char)(g8() | 0x20); agent_clip_to_guest(t, n); break; }
             case 1: agent_send_name("seed.bin", err, sizeof err); break;
             case 2: agent_send_path(XFER "/seed.bin", err, sizeof err); break;
             case 3: { char s[4096]; agent_status(s, sizeof s); break; }
+            case 4: { uint32_t id; agent_request(g8() % AGENT_REQ_N, g8() % 3, &id); break; }
+            case 5: agent_result(g8() % AGENT_REQ_N, g8() % 8); break;
+            case 6: { char s[4096]; agent_ip(s, 1 + g16() % sizeof s, 0); break; }
+            case 7: agent_time_sync_soon(); host_sleep_ms(g16()); break;
             default: { const char *why; uint32_t gen = 0; size_t n; agent_busy(&why); free(agent_clip_from_guest(&gen, &n)); break; }
             }
             break; }

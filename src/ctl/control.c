@@ -30,6 +30,7 @@
 #include "disk/disk_snap.h"
 #include "disk/drives.h"
 #include "ctl/agent.h"
+#include "ctl/agent_proto.h"
 #include "dev/usb_pass.h"
 
 #define CTL_READ_MAX   65536         /* most bytes one "read" returns */
@@ -433,8 +434,10 @@ static const char CTL_HELP[] =
     "                         2 middle; virtio or USB tablet (-virtio-input, -usb), else PS/2 (relative, DOS)\n"
     "  reset                  reset the machine (the window's Machine > Reset)\n"
     "  poweroff               switch the machine off now, as pulling the plug: vslop exits\n"
-    "  shutdown [SECONDS]     press the ACPI power button: the guest OS shuts down (if it is set to);\n"
-    "                         with SECONDS (1-3600), switch the machine off then if it has not\n"
+    "  shutdown [SECONDS]     shut the guest down cleanly: through the guest agent when it can (the\n"
+    "                         power button too if the guest still runs 30 s later), else the ACPI\n"
+    "                         power button; with SECONDS (1-3600), switch the machine off then if it\n"
+    "                         has not. shutdown button [SECONDS]: the power button only\n"
     "  pause / resume         stop / restart every virtual CPU (resume also retries a disk write the\n"
     "                         host drive refused, -werror stop; `stat` shows such a pause)\n"
     "                         crashed (stat's first line, -on-crash stop): CPUs stay stopped; regs,\n"
@@ -453,6 +456,10 @@ static const char CTL_HELP[] =
     "  debug [FLAGS|off]      show or set VSLOP_DEBUG traces (stat,intr,keys,xhci,ahci,net,msr,frame,tpm,gdb) on vslop's console\n"
     "                         (crashtest: treat the next VM exit as one vslop cannot handle)\n"
     "  agent                  the guest agent (-agent): connected?, transfers, recent events\n"
+    "  agent ip               the guest's interfaces: NAME MAC ADDR/PREFIX...; ... (one line)\n"
+    "  agent shutdown|reboot  ask the guest agent to shut the guest down or restart it\n"
+    "  agent time-sync        set the guest's clock to the host's (also by itself after a snapshot\n"
+    "                         load, a resume or host sleep)\n"
     "  clipboard              the guest's clipboard text, as its agent last sent it\n"
     "  clipboard set TEXT     put TEXT (keys' escapes) on the guest's clipboard, as a copy on the host does\n"
     "  drop NAME              send file NAME from the -agent-dir folder to the guest (a bare name)\n"
@@ -750,6 +757,7 @@ static void ctl_cmd_pause(CtlConn *c, int on)
         return;
     }
     if (!on && held) { ctl_reply(c, "OK resuming: retrying the held disk write (stat says if it is still held)"); return; }
+    if (!on && was) agent_time_sync_soon();   /* the guest's clock stood still while paused, on some hypervisors */
     if (!on) { ctl_reply(c, was ? "OK resumed" : "OK was not paused"); return; }
     if (ctl_pause_wait()) { ctl_reply(c, "OK paused"); return; }
     ctl_reply(c, "ERR not every CPU stopped within %d ms (still pausing)", CTL_WAIT_MS);
@@ -1062,9 +1070,43 @@ static void ctl_cmd_resize(CtlConn *c, const char *p)
                    r == VGPU_REQ_SENT ? "asked" : r == VGPU_REQ_SAME ? "unchanged" : "kept for the driver");
 }
 
-/* agent / clipboard [set TEXT] / drop NAME: the guest agent (src/ctl/agent.c) */
-static void ctl_cmd_agent(CtlConn *c)
+/* agent [ip | shutdown | reboot | time-sync] / clipboard [set TEXT] / drop
+ * NAME: the guest agent (src/ctl/agent.c). The requests wait for the
+ * guest's answer here (at most AGENT_REPLY_MS), as usb waits on its server. */
+static void ctl_cmd_agent(CtlConn *c, const char *p)
 {
+    size_t n, xn;
+    const char *w = ctl_word(&p, &n);
+    ctl_word(&p, &xn);
+    if (n && xn) { ctl_reply(c, "ERR agent [ip | shutdown | reboot | time-sync]"); return; }
+    if (n && ctl_is(w, n, "ip")) {
+        char *t = (char *)malloc(CTL_LINE_MAX);
+        if (!t) { ctl_reply(c, "ERR out of memory"); return; }
+        int r = agent_ip(t, CTL_LINE_MAX - 8, AGENT_REPLY_MS);
+        if (r == AGENT_R_OK) {
+            size_t k = strlen(t);
+            memmove(t + 6, t, k);
+            memcpy(t, "OK ip ", 6);
+            t[6 + k] = '\n';
+            if (!c->send(c, t, 7 + k)) c->closing = 1;
+        } else ctl_reply(c, "ERR agent ip: %s", agent_result_text(r));
+        free(t);
+        return;
+    }
+    if (n && (ctl_is(w, n, "shutdown") || ctl_is(w, n, "reboot"))) {
+        int reboot = ctl_is(w, n, "reboot");
+        int r = agent_wait(AGENT_REQ_POWER, reboot ? AGP_POWER_REBOOT : AGP_POWER_OFF, AGENT_REPLY_MS);
+        if (r == AGENT_R_OK) ctl_reply(c, "OK the guest agent is %s the guest", reboot ? "restarting" : "shutting down");
+        else ctl_reply(c, "ERR agent %s: %s", reboot ? "reboot" : "shutdown", agent_result_text(r));
+        return;
+    }
+    if (n && ctl_is(w, n, "time-sync")) {
+        int r = agent_wait(AGENT_REQ_TIME, 0, AGENT_REPLY_MS);
+        if (r == AGENT_R_OK) ctl_reply(c, "OK guest clock set to the host's");
+        else ctl_reply(c, "ERR agent time-sync: %s", agent_result_text(r));
+        return;
+    }
+    if (n) { ctl_reply(c, "ERR agent [ip | shutdown | reboot | time-sync]"); return; }
     CtlOut o = { 0 };
     char *t = (char *)malloc(8192);
     if (!t) { ctl_reply(c, "ERR out of memory"); return; }
@@ -1215,12 +1257,17 @@ static void ctl_command(CtlConn *c, const char *line)
     else if (ctl_is(w, n, "shutdown")) {
         size_t an, xn;
         const char *a = ctl_word(&p, &an);
+        int button = an && ctl_is(a, an, "button");
+        if (button) a = ctl_word(&p, &an);
         ctl_word(&p, &xn);
-        int sec = 0;
-        if (xn || (an && !ctl_int(a, an, 1, 3600, &sec))) ctl_reply(c, "ERR shutdown [SECONDS 1-3600]");
-        else if (!pm_shutdown((unsigned)sec)) ctl_reply(c, "ERR shutdown: power button pressed, but the timer could not start");
-        else if (sec) ctl_reply(c, "OK power button pressed; switching off in %d s unless the guest does first", sec);
-        else ctl_reply(c, "OK power button pressed");
+        int sec = 0, timer = 1, agent = 0;
+        if (xn || (an && !ctl_int(a, an, 1, 3600, &sec))) { ctl_reply(c, "ERR shutdown [button] [SECONDS 1-3600]"); return; }
+        if (button) timer = pm_shutdown((unsigned)sec);
+        else agent = agent_clean_shutdown((unsigned)sec, &timer);
+        const char *how = agent ? "the guest agent is shutting the guest down" : "power button pressed";
+        if (!timer) ctl_reply(c, "ERR shutdown: %s, but the timer could not start", how);
+        else if (sec) ctl_reply(c, "OK %s; switching off in %d s unless the guest does first", how, sec);
+        else ctl_reply(c, "OK %s", how);
     }
     else if (ctl_is(w, n, "pause") && noarg) ctl_cmd_pause(c, 1);
     else if (ctl_is(w, n, "resume") && noarg) ctl_cmd_pause(c, 0);
@@ -1231,7 +1278,7 @@ static void ctl_command(CtlConn *c, const char *line)
     else if (ctl_is(w, n, "debug")) ctl_cmd_debug(c, p);
     else if (ctl_is(w, n, "kbd")) ctl_cmd_kbd(c, p);
     else if (ctl_is(w, n, "resize")) ctl_cmd_resize(c, p);
-    else if (ctl_is(w, n, "agent") && noarg) ctl_cmd_agent(c);
+    else if (ctl_is(w, n, "agent")) ctl_cmd_agent(c, p);
     else if (ctl_is(w, n, "clipboard")) ctl_cmd_clipboard(c, p);
     else if (ctl_is(w, n, "drop")) ctl_cmd_drop(c, p);
     else if (ctl_is(w, n, "usb")) ctl_cmd_usb(c, p);
