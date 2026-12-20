@@ -175,9 +175,17 @@ creating, configuring, starting and stopping VMs, both imports, disk
 snapshots, screenshots and recording, the update check. (The script-driven
 `tools/vslop_mgr.py` below is a different program.)
 
-1. Put `vslop.exe`, `vslop-manager.exe` and `OVMF.fd` (UEFI firmware, see
-   [the guide](guide.html#need)) in one folder and start
-   `vslop-manager.exe`.
+1. Put `vslop.exe` and `vslop-manager.exe` in one folder and start
+   `vslop-manager.exe`. UEFI firmware: a bundled `OVMF_CODE.fd` +
+   `OVMF_VARS.fd` pair next to `vslop-manager.exe` is found by itself and
+   used by **New...** only (Settings and the VirtualBox import keep a single
+   `OVMF.fd`, or a firmware you choose in Settings). Each new VM gets
+   `bios-vars = OVMF_VARS.fd` in its own folder - vslop creates that private
+   store from the matching template at first start (never overwriting an
+   existing one). **Secure Boot**: tick the box in **New...**, needs
+   `OVMF_VARS_4M.ms.fd` beside the manager. Without the pair, a single
+   `OVMF.fd` (UEFI firmware, see [the guide](guide.html#need)) in that
+   folder is used as before.
 2. **New...**: a name, the type (Windows 11, Linux, Other), a new disk (size
    in GB; a sparse file) or an existing `.img`/`.vdi`, and an install ISO.
 3. **Start**. The VM's window opens; its console output goes to
