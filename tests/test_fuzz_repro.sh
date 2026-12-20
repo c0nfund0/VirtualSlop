@@ -42,7 +42,7 @@ if ! echo 'int main(void){return 0;}' | $CC $SAN -x c -o $B/probe - 2>/dev/null;
 fi
 CF="-std=gnu11 -O1 -g -fno-omit-frame-pointer -Wno-unused-function -Wno-unused-parameter -Wno-unused-result $SAN -Isrc"
 
-ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi control gdb virtiofs virtio_gpu pflash snapshot virtio_net agent virtio_input virtio_blk hda config vnc update snaptree usbip usbipd"
+ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi control gdb virtiofs virtio_gpu pflash snapshot virtio_net agent virtio_input virtio_blk hda config vnc update snaptree usbip usbipd dns"
 TARGETS=${*:-$ALL}
 
 # Each reproducer must name a target this script knows.
@@ -89,6 +89,7 @@ for t in $TARGETS; do
     pflash) $CC $CF -o $BIN tests/fuzz/fuzz_pflash.c "$(obj src/dev/dev_pflash.c)" $MAIN ;;
     config) $CC $CF -o $BIN tests/fuzz/fuzz_config.c "$(obj src/core/vslop_config.c)" $MAIN ;;
     update) $CC $CF -o $BIN tests/fuzz/fuzz_update.c $MAIN ;;
+    dns) $CC $CF -o $BIN tests/fuzz/fuzz_dns.c src/net/net_dns.c $MAIN ;;
     usbipd) $CC $CF -o $BIN tests/fuzz/fuzz_usbipd.c "$(obj src/core/vslop_config.c)" $MAIN ;;
     snaptree) $CC $CF -o $BIN tests/fuzz/fuzz_snaptree.c "$(obj src/disk/disk_snap.c)" "$(obj src/core/vslop_config.c)" "$(obj src/core/log.c)" $MAIN ;;
     ide2) $CC $CF -DFZ_IDE -DFZ_AVOID_KNOWN -o $BIN tests/fuzz/fuzz_vslop.c $M $MAIN ;;

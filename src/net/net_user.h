@@ -28,7 +28,7 @@
  * connections from the outside in (port forwarding).
  *
  * Where the guest may go: net_nohost.h (the host only with `,host`; the
- * LAN unless `,restrict=internet`).
+ * LAN unless `,restrict=internet`; `,restrict=hostonly|isolated`).
  *
  * How many connections (review S5, CODING.md 2.5). Each is a host socket,
  * so the guest must not be able to use up the host's descriptors or its
@@ -249,7 +249,7 @@ int net_option(const char *m);
 uint32_t nu_sockets_open(void);
 
 /* ------------------------------------------------- more cards (-nic)
- * "-nic user[,host|,nohost][,restrict=internet][,model=virtio|e1000e]"
+ * "-nic user[,host|,nohost][,restrict=...][,model=virtio|e1000e]"
  * adds a card beside -net's (card 0), up to NET_CARDS in all. Each card
  * has a NAT of its own (its own connections, DHCP, network 10.0.(2+i).0/24:
  * the guest gets 10.0.(2+i).15, gateway .2, DNS .3) and its own host
@@ -272,12 +272,16 @@ extern NetCard net_cards[NET_CARDS];
 extern int net_nextra;                /* cards added with -nic (1..NET_CARDS-1 when present) */
 extern int net_cur;                   /* the selected card */
 int nic_option(const char *m);        /* -nic VALUE: 0 = not understood */
+/* -net/-nic's VALUE for `card` (0: -net) into *c, err saying what is
+ * wrong (empty: not understood at all). 1 = ok. For tests: net_option()
+ * and nic_option() are this, and then die() with err. */
+int net_parse_card(const char *m, int card, NetCard *c, char *err, size_t errn);
 void net_select(int card);
 int net_ncards(void);                 /* cards in the machine (0 without -net user) */
 int net_card_virtio(int card);        /* card's model: 1 virtio-net, 0 e1000e */
 void net_card_mac(int card, uint8_t mac[6]);
 #define NIC_USAGE \
-    "  -nic user[,host][,restrict=internet][,model=virtio|e1000e]  one more network card\n" \
+    "  -nic user[,host][,restrict=...][,model=virtio|e1000e]  one more network card\n" \
     "            beside -net's (up to 4), with a NAT of its own: card N's guest address\n" \
     "            is 10.0.(2+N).15, gateway 10.0.(2+N).2 (card 0: -net, 10.0.2.15)\n"
 

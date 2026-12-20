@@ -5,6 +5,7 @@
 #include "dev/dev_e1000e.h"
 #include "net/net_nohost.h"
 #include "dev/dev_virtio_net.h"
+#include "net/net_dns.h"
 
 #define NU_BUF_MIN  (64u << 10)   /* a connection's buffer, each direction, while in use... */
 #define NU_TXMAX    (256u << 10)  /* ...growing to this (host -> guest) */
@@ -325,6 +326,11 @@ static void nu_udp_in(uint32_t dst, const uint8_t *u, uint32_t n)
     uint16_t sport = nu_get16(u), dport = nu_get16(u + 2), ul = nu_get16(u + 4);
     if (ul < 8 || ul > n) return;
     if (dport == 67) { nu_dhcp(u + 8, ul - 8u); return; }
+    if (g_net_restrict == NET_RESTRICT_ISOLATED && dst == NU_DNS && dport == 53) {   /* the NAT's own DNS */
+        uint32_t k = net_dns_answer(u + 8, ul - 8u, nu.fb + 42, 1472);
+        if (k) nu_udp_out(NU_DNS, 53, sport, NU_GUEST, k);
+        return;
+    }
     int ok;
     uint32_t hip = nu_host_addr(dst, dport, &ok);
     if (!ok) return;
@@ -354,7 +360,8 @@ static void nu_udp_poll(NuUdp *u)
         /* the reply's source, as the guest addressed it */
         uint32_t src = ip;
         int dns = ip == nu.dns && port == 53;
-        if (!dns && g_net_restrict && nu_private_addr(ip)) continue;   /* restrict=internet: not from the LAN either */
+        if (!dns && g_net_restrict == NET_RESTRICT_INTERNET && nu_private_addr(ip)) continue;   /* not from the LAN either */
+        if (!dns && g_net_restrict >= NET_RESTRICT_HOSTONLY && (ip >> 24) != 127) continue;    /* this host's loopback only */
         if (dns) src = NU_DNS;
         else if ((ip >> 24) == 127) src = NU_GW;
         u->t_active = host_ns();
@@ -1185,9 +1192,12 @@ void net_backend_reset(void)
 /* -net VALUE: "none", or "user" followed by any of ",host" (the guest
  * may reach this host; net_nohost.h), ",nohost" (the default, accepted for
  * old command lines), ",restrict=internet", ",model=e1000e",
- * ",model=virtio". 0 = not understood (also: host and nohost together). */
-static int net_parse(const char *m, NetCard *c)
+ * ",model=virtio", ",restrict=hostonly|isolated" (net_nohost.h). 0 = not
+ * understood (also: host and nohost together); err says why when it can. */
+int net_parse_card(const char *m, int card, NetCard *c, char *err, size_t errn)
 {
+    err[0] = 0;
+    memset(c, 0, sizeof *c);
     if (strncmp(m, "user", 4) || (m[4] && m[4] != ',')) return 0;
     int host = 0, nohost = 0, restrict_ = 0, virt = VNET_DEFAULT;
     for (const char *p = m + 4; *p; ) {
@@ -1195,29 +1205,47 @@ static int net_parse(const char *m, NetCard *c)
         size_t n = strcspn(p, ",");
         if (n == 4 && !strncmp(p, "host", 4)) host = 1;
         else if (n == 6 && !strncmp(p, "nohost", 6)) nohost = 1;
-        else if (n == 17 && !strncmp(p, "restrict=internet", 17)) restrict_ = 1;
+        else if (n == 17 && !strncmp(p, "restrict=internet", 17)) restrict_ = NET_RESTRICT_INTERNET;
+        else if (n == 17 && !strncmp(p, "restrict=hostonly", 17)) restrict_ = NET_RESTRICT_HOSTONLY;
+        else if (n == 17 && !strncmp(p, "restrict=isolated", 17)) restrict_ = NET_RESTRICT_ISOLATED;
         else if (n == 12 && !strncmp(p, "model=virtio", 12)) virt = 1;
         else if (n == 12 && !strncmp(p, "model=e1000e", 12)) virt = 0;
         else return 0;
         p += n;
     }
     if (host && nohost) return 0;
+    if (restrict_ == NET_RESTRICT_HOSTONLY) {   /* this host is the point of it */
+        if (nohost) { snprintf(err, errn, "restrict=hostonly is this host only: not with nohost"); return 0; }
+        host = 1;
+    }
     c->nohost = !host; c->restrict_ = restrict_; c->virtio = virt;
+    (void)card;
     return 1;
 }
 int net_option(const char *m)
 {
-    if (!strcmp(m, "none")) { g_net = 0; g_net_nohost = 1; g_net_restrict = 0; net_nextra = 0; return 1; }
+    char err[300];
     NetCard c;
-    if (!net_parse(m, &c)) return 0;
+    if (!strcmp(m, "none")) {
+        g_net = 0; g_net_nohost = 1; g_net_restrict = 0; net_nextra = 0;
+        return 1;
+    }
+    if (!net_parse_card(m, 0, &c, err, sizeof err)) {
+        if (err[0]) die("-net %s: %s", m, err);
+        return 0;
+    }
     g_net = 1; g_net_nohost = c.nohost; g_net_restrict = c.restrict_; g_net_virtio = c.virtio;
     return 1;
 }
 int nic_option(const char *m)
 {
+    char err[300];
     NetCard c;
-    if (!net_parse(m, &c)) return 0;
     if (net_nextra >= NET_CARDS - 1) die("-nic: at most %d network cards in all", NET_CARDS);
+    if (!net_parse_card(m, net_nextra + 1, &c, err, sizeof err)) {
+        if (err[0]) die("-nic %s: %s", m, err);
+        return 0;
+    }
     net_cards[++net_nextra] = c;
     return 1;
 }
