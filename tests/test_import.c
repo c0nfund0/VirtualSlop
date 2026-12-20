@@ -266,7 +266,7 @@ static void sample_for(const char *name, const char **w, int *n)
         { "-usb", { "-usb" } }, { "-audio", { "-audio", "wav:/d/out.wav" } }, { "-virtio-input", { "-virtio-input" } },
         { "-profile", { "-bios", "/fw/OVMF.fd", "-profile", "secure" } }, { "-kbd", { "-kbd", "us" } }, { "-rtc", { "-rtc", "local" } },
         { "-vga", { "-vga", "std" } }, { "-uuid", { "-uuid", "6f1c2a90-4be3-4a5e-9d0c-1b2c3d4e5f60" } }, { "-tpm", { "-tpm", "/d/t.tpm" } },
-        { "-agent", { "-agent", "off" } }, { "-noagent", { "-noagent" } }, { "-agent-dir", { "-agent-dir", "/d/recv" } },
+        { "-agent", { "-agent", "off" } }, { "-rng", { "-rng", "off" } }, { "-noagent", { "-noagent" } }, { "-agent-dir", { "-agent-dir", "/d/recv" } },
         { "-agent-clip", { "-agent-clip", "to-guest" } }, { "-agent-files", { "-agent-files", "from-guest" } },
         { "-share", { "-share", "docs=/home/me/My Docs,ro,uid=1000", "-share", "b=/srv/b,reserve=512" } },
         { "-snapdir", { "-snapdir", "/d/snaps" } }, { "-record", { "-record", "/d/run.mp4" } }, { "-capture-dir", { "-capture-dir", "/d/shots" } },
