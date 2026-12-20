@@ -639,6 +639,8 @@ static void ui_details_paint(HDC dc, RECT rc)
                      mgr_net_has_prefix(n, "dns-hosts=") || mgr_net_has_prefix(n, "dns=") ? ", DNS rules" : mgr_net_has_prefix(n, "dns-log") ? ", DNS logged" : "");
             ui_row(dc, &r, &y, lw, lab, line);
         }
+        if (run >= 0 && vm->net[0] && y < r.bottom)   /* mgr_agent_ips(): only address characters */
+            ui_row(dc, &r, &y, lw, "Guest IP", g_run[run].ip[0] ? g_run[run].ip : "unknown (needs the guest agent)");
     }
     if (y < r.bottom && vm->nshare) {
         ui_head(dc, &r, &y, L"Shared folders");

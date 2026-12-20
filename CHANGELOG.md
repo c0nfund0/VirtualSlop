@@ -77,6 +77,17 @@ moves those lines under a new version heading (docs/RELEASING.md).
   raw as a sparse file, a dynamic VDI with its block map grown in place
   or with its first blocks moved, crash-safe; refused with snapshots, for
   fixed-size VDIs and while in use.
+- Guest agent protocol 2 (`vslop-agent 2` on the guest tools disc): the
+  guest's network addresses are shown as "Guest IP" in vslop-manager's
+  details pane and by `vslop show NAME` (control port `agent ip`); Shut
+  down (manager, `vslop stop NAME`, control port `shutdown`, a service
+  stop) asks the guest agent first and presses the ACPI power button only
+  when the agent is missing, refuses or does not answer, or 30 s after
+  it agreed; the guest's clock is set to the host's after a snapshot is
+  loaded, a resume or host sleep, and by `agent time-sync`. The guest's
+  answers are checked and count only for a request the host made
+  (SECURITY.md "Guest agent"). An agent from the 0.3 disc keeps the
+  clipboard and files; vslop says "update the guest tools" for the rest.
 
 ### Changed
 - `make test-changed` and CI's pull-request plan: a new fuzz target
@@ -89,6 +100,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
   DHCP lease). `-noapic` with the built-in BIOS or `-kernel` routes PCI
   interrupts through the PIC (IRQ 10/11, `$PIR`); virtio-net now shown to
   work there too.
+- The control port's `shutdown [SECONDS]` tries the guest agent before
+  the power button; `shutdown button [SECONDS]` keeps the button alone.
 
 ### Fixed
 - vslop-manager's Snapshots window, for a VM still running from an older

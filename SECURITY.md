@@ -993,7 +993,46 @@ own session (Windows). The Windows agent is unsigned; install.ps1 puts
 it under Program Files (Administrators-only writes) and starts it at
 logon, not elevated.
 
-Tested: `tests/test_agent.sh` (ASan + UBSan, 1889 checks incl. hostile
+**Protocol 2 (0.4): addresses, shutdown, clock.** New guest-controlled
+inputs: the INFO list (the guest's interfaces) and REPLY (the answer to
+a shutdown or clock request). What a guest could try, and what stops it:
+- **A crafted list**: `agp_parse_info()` reads it field by field against
+  the body length: at most 16 interfaces, 8 addresses each, names of
+  1-63 bytes, MAC 0 or 6 bytes, family 4 or 6, prefix within 32/128,
+  nothing left over; anything else ends the session. Names are cleaned to
+  printable ASCII without spaces or `;` before the host keeps them; the
+  manager and `vslop show` take only address tokens out of the text
+  (`mgr_agent_ips()`), so no guest text reaches a terminal or window.
+- **Answers nobody asked for**: each kind (list, shutdown, clock) has at
+  most one request waiting, with an id; an answer counts only with that
+  id and type, everything else is dropped and counted. Answering makes
+  the host act on nothing it did not ask for; a flood costs the guest's
+  own queue (128 chains per kick, as before).
+- **Holding the host up**: the host waits for an answer at most 3 s, on
+  the control thread or the service handler, never on the vCPU thread.
+  A shutdown the agent agreed to and did not carry out is followed by
+  the power button 30 s later and the switch-off timer as before, so an
+  agent that lies about shutting down gains nothing; a silent or old
+  agent gets the button at once. Never weaker than the button alone.
+- **The clock**: only the host sends the time (UTC, range-checked by
+  the guest agent); it is sent at most every 10 s, after a snapshot load,
+  a resume, a poll gap or a host clock jump. A protocol 1 agent is never
+  sent the new requests.
+Guest side: the agent runs no command the host names; shutdown is one of
+two fixed actions, clock values outside 2000..2200 are refused, and
+`--no-power`/`--no-time` turn them off.
+In the guest, `install.ps1` grants the desktop user one right,
+`SeSystemtimePrivilege`, through LSA: that one account, only when it does
+not hold it already, recorded under `HKLM\SOFTWARE\vslop-tools` so that
+`-UninstallAgent` removes exactly what was added (`-NoClock` skips it).
+That user's programs may then set the guest's clock, which a guest
+administrator chooses by running the installer; Linux has no automatic
+grant (`setcap cap_sys_time` is a documented opt-in).
+
+Tested: `tests/test_agent.sh` (ASan + UBSan, 2086 checks since protocol
+2 incl. hostile lists - every truncation, 17 interfaces, 9 addresses, bad
+lengths, families and prefixes - unasked answers and a flood, wrong ids;
+before it 1889 checks incl. hostile
 control messages, oversized chains, bad names, size lies, partial files);
 fuzz target `agent` (device + agent, files really written): 1.26 M runs
 in 5 minutes on 2026-12-18, no crash, no UBSan report.

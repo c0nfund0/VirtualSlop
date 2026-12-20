@@ -252,6 +252,7 @@ int snap_load_vser(SnapRd *r, int apply)
         /* the backend's session starts again, as after the guest reopened the port */
         vser_set_open(0);
         vser_set_open(open != 0);
+        if (vs.be && vs.be->restored) vs.be->restored();
         UNLOCK();
     }
     free(t);

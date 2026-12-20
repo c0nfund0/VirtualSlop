@@ -1545,10 +1545,28 @@ whether it is connected.
   the window's title-bar menu has "Open received files"). Folders are not
   sent; zip them first. Existing files are never replaced.
 
+With the agent of the 0.4 guest tools (protocol 2) the host also learns
+the guest's addresses (`vslop show NAME` and the manager's details pane
+show them as "Guest IP"), Shut down (manager, `vslop stop NAME`, control
+port `shutdown`) asks the agent first and presses the power button only
+when that does not work, and the guest's clock is set to the host's
+after a snapshot is loaded, after a resume or host sleep (at most every
+10 s). Setting the clock needs a right the desktop user lacks by
+default: in Windows `install.cmd` grants that user `SeSystemtimePrivilege`
+(from the next logon; not in an administrator's everyday token under UAC;
+`-NoClock` skips it, `install.cmd -UninstallAgent` takes it back); in
+Linux it is your choice: `sudo setcap cap_sys_time+ep
+~/.local/bin/vslop-agent`. Without it the control port's `agent` says so. An older agent keeps working for
+the clipboard and files; vslop says "update the guest tools" for the rest.
+In the guest, `vslop-agent --no-power` and `--no-time` turn shutdown and
+clock setting off.
+
 Options: `-agent-dir DIR`, `-agent-clip both|to-guest|from-guest|off`,
 `-agent-files both|to-guest|from-guest|off`, `-agent off` (or `-noagent`). The control port
-has `agent` (status), `clipboard` / `clipboard set TEXT` and `drop NAME`
-(a file in `-agent-dir`). Design and protocol: docs/GUEST_AGENT.md;
+has `agent` (status), `clipboard` / `clipboard set TEXT`, `drop NAME`
+(a file in `-agent-dir`), `agent ip` (the guest's interfaces, one line:
+`OK ip NAME MAC ADDR/PREFIX ...; ...`), `agent shutdown`, `agent reboot`
+and `agent time-sync`. These replies are a stable format from 0.4 on. Design and protocol: docs/GUEST_AGENT.md;
 what a hostile guest can and cannot do: SECURITY.md "Guest agent".
 
 ### Background VMs: headless, and as Windows services
@@ -1676,9 +1694,12 @@ the host at all). Commands (`help` lists them): `screen`
 `poweroff` (vslop exits, as when the guest switches itself off),
 `savestate` (save the running state and the disks as the snapshot "Saved
 state", then switch off: the next start resumes it; see "Save state"),
-`shutdown [SECONDS]` (presses the ACPI power button, so the guest shuts
-itself down; with SECONDS, vslop switches the machine off then if the guest
-has not - on WHP, 2026-12-18: Windows 11 at its lock screen shut down
+`shutdown [SECONDS]` (asks the guest agent to shut the guest down, and
+presses the ACPI power button when there is no agent with that ability, it
+refuses or does not answer in 3 s, or 30 s after it agreed if the guest
+still runs; `shutdown button [SECONDS]` presses the button alone; with
+SECONDS, vslop switches the machine off then if the guest
+has not - the button on WHP, 2026-12-18: Windows 11 at its lock screen shut down
 cleanly in 6-7 s, event 1074 from winlogon; Ubuntu 24.04's live session
 went straight to its shutdown and then waited at "remove the installation
 medium", so the timeout switched it off), `pause`, `resume`, `snapshot save NAME` and `snapshot load NAME` (see

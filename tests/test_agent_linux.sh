@@ -7,7 +7,11 @@
 # over COM1 (-serial tcp:) and the control port: clipboard both ways (the
 # agent's file backend), a file from the host (`drop`) and one from the
 # guest (`vslop-agent send`), MD5s compared on both sides, a guest file
-# with a hostile name, and a snapshot refused mid-transfer.
+# with a hostile name, and a snapshot refused mid-transfer. Protocol 2:
+# `agent ip` (addresses put on lo: the initrd has no network driver),
+# `agent time-sync` and the clock set by itself after a snapshot load, and
+# `shutdown` done by the agent (a stand-in systemctl that runs poweroff -f;
+# the guest has nothing that answers the power button).
 #
 # Needs /dev/kvm, a static busybox, bsdtar, python3 and Alpine's ISO
 # (build/test-alpine.iso, as tests/test_iso_boot.sh downloads it). Skips
@@ -24,7 +28,10 @@ make -s build/vslop build/vslop-agent
 W=build/agent-linux
 rm -rf $W; mkdir -p $W/iso $W/xfer
 bsdtar -xf $ISO -C $W/iso boot/vmlinuz-virt
-python3 tests/make_initrd.py $W/initrd.gz "$BB" bin/vslop-agent=build/vslop-agent >/dev/null
+printf '%s\n' '#!/bin/sh' 'echo "fake systemctl: $*" >/dev/console' \
+    'case "$*" in *poweroff*) exec poweroff -f ;; *reboot*) exec reboot -f ;; esac' 'exit 1' > $W/systemctl
+chmod +x $W/systemctl
+python3 tests/make_initrd.py $W/initrd.gz "$BB" bin/vslop-agent=build/vslop-agent bin/systemctl=$W/systemctl >/dev/null
 head -c 1500000 /dev/urandom > $W/xfer/hostfile.bin
 . tests/free_port.sh; SP=$(free_port); CP=$(free_port)
 TOK=agenttest0123456789abcdef
@@ -34,6 +41,12 @@ build/vslop -kernel $W/iso/boot/vmlinuz-virt -initrd $W/initrd.gz -m 256 -append
 VP=$!
 trap 'kill $VP 2>/dev/null || true' EXIT
 python3 tests/test_agent_linux.py 127.0.0.1:$SP 127.0.0.1:$CP $TOK $W >$W/test.log 2>&1 && R=0 || R=1
+if [ $R = 0 ]; then   # the test ends with a shutdown through the agent: vslop exits by itself
+    for _ in $(seq 1 100); do kill -0 $VP 2>/dev/null || break; sleep 0.2; done
+    if kill -0 $VP 2>/dev/null; then echo "FAIL: vslop still running 20 s after the agent's shutdown" >>$W/test.log; R=1
+    elif grep -q "pressing its power button" $LOG; then echo "FAIL: the power button was pressed: the agent did not shut down" >>$W/test.log; R=1
+    fi
+fi
 kill $VP 2>/dev/null || true; wait $VP 2>/dev/null || true
 if [ $R = 0 ]; then
     tail -n 1 $W/test.log

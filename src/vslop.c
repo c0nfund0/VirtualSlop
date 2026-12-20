@@ -168,6 +168,14 @@ uint64_t host_ns(void)
     return (uint64_t)(c.QuadPart / f.QuadPart) * 1000000000ULL +
            (uint64_t)(c.QuadPart % f.QuadPart) * 1000000000ULL / (uint64_t)f.QuadPart;
 }
+/* UTC ns since 1970, for the guest agent's time sync (agent_set_clock()) */
+static uint64_t host_utc_ns(void)
+{
+    FILETIME f;
+    GetSystemTimePreciseAsFileTime(&f);   /* 100 ns since 1601 */
+    uint64_t t = (uint64_t)f.dwHighDateTime << 32 | f.dwLowDateTime;
+    return (t - 116444736000000000ull) * 100u;
+}
 void host_time(HostTime *t)
 {
     SYSTEMTIME s;
@@ -3633,6 +3641,7 @@ static void devices_setup(void)
 {
     debugcon_register();   /* optional modules register themselves here */
     agent_setup(vm_opts.tools_iso != NULL);
+    agent_set_clock(host_utc_ns);
     legacy_devices_register();
     cp_init();
     host_pipe_owner = att.owner;   /* -attach-owner: whose pipes (-control/-serial pipe:) these are */

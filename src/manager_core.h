@@ -1966,4 +1966,59 @@ static void mgr_vbox_to_vm(const MgrVbox *b, const char *ovmf, MgrVm *vm)
              "# in VirtualBox and in vslop at the same time.\n");
 }
 
+/* The guest's addresses from the control port's "agent ip" answer (the
+ * text after "OK": "ip NAME MAC ADDR/P ...; NAME - ADDR/P"), for the
+ * details pane and `vslop show`: the addresses without their prefix,
+ * IPv4 first, IPv6 link-local (fe80::/10) left out, ", " between them.
+ * The answer carries the guest's text: only tokens of hex digits, '.' and
+ * ':' with a "/prefix" are taken, so nothing else reaches the screen.
+ * Returns how many; out "" for none. */
+static int mgr_agent_ips(const char *reply, char *out, size_t outn)
+{
+    int count = 0;
+    if (!outn) return 0;
+    out[0] = 0;
+    if (strncmp(reply, "ip ", 3)) return 0;
+    for (int pass = 4; pass <= 6; pass += 2) {
+        const char *p = reply + 3;
+        while (*p) {
+            /* one interface: NAME MAC ADDR... up to "; " */
+            const char *e = strstr(p, "; ");
+            size_t il = e ? (size_t)(e - p) : strlen(p);
+            int word = 0;
+            for (size_t i = 0; i < il;) {
+                while (i < il && p[i] == ' ') i++;
+                size_t st = i;
+                while (i < il && p[i] != ' ') i++;
+                size_t wl = i - st;
+                if (!wl || word++ < 2) continue;       /* the name and the MAC */
+                const char *w = p + st;
+                size_t al = 0, ok = 1, colons = 0, dots = 0;
+                while (al < wl && w[al] != '/') {
+                    char ch = w[al];
+                    if (ch == ':') colons++; else if (ch == '.') dots++;
+                    else if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F'))) ok = 0;
+                    al++;
+                }
+                size_t pl = wl - al - 1;                 /* the prefix: 1-3 digits */
+                for (size_t k = al + 1; k < wl; k++) if (w[k] < '0' || w[k] > '9') ok = 0;
+                if (!ok || al == wl || al == 0 || al > 45 || pl < 1 || pl > 3) continue;
+                int fam = colons ? 6 : dots == 3 ? 4 : 0;
+                if (fam != pass) continue;
+                if (fam == 6 && al >= 4 && (w[0] == 'f' || w[0] == 'F') && (w[1] == 'e' || w[1] == 'E') &&
+                    strchr("89abAB", w[2])) continue;   /* fe80::/10 */
+                size_t o = strlen(out);
+                if (o + (o ? 2 : 0) + al + 1 > outn) return count;
+                if (o) { memcpy(out + o, ", ", 2); o += 2; }
+                memcpy(out + o, w, al);
+                out[o + al] = 0;
+                count++;
+            }
+            if (!e) break;
+            p = e + 2;
+        }
+    }
+    return count;
+}
+
 #endif /* MANAGER_CORE_H */

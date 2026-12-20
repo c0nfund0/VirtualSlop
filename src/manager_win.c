@@ -93,6 +93,8 @@ typedef struct {
     int stopping;
     int wait_s;                   /* how long a stop or shutdown is given before the manager asks */
     int recording;                /* "record start" answered OK, no stop yet (as far as the manager knows) */
+    char ip[160];                 /* the guest's addresses from its agent (mgr_agent_ips()), "" if unknown */
+    DWORD ip_tick;                /* when they were asked for */
 } Run;
 
 static int svc_query(const VmItem *it);              /* manager_service_win.h */
@@ -428,6 +430,7 @@ static int selected(void)
 static int browse_file(HWND owner, int id, const wchar_t *filter, int save);
 #include "manager_ui_win.h"   /* icons, toolbar, details pane, the settings pages */
 #include "manager_update.h"   /* the update check, Preferences > Updates */
+static void guest_ip_poll(int force);
 static void update_buttons(void)
 {
     int i = selected();
@@ -439,6 +442,7 @@ static void update_buttons(void)
     ui_tb_enable(IDC_STOP, run || svc == SERVICE_RUNNING);
     ui_tb_enable(IDC_SHUTDOWN, run || svc == SERVICE_RUNNING);
     ui_tb_enable(IDC_VIEW, run || svc_run);
+    guest_ip_poll(0);
     ui_tb_enable(IDC_SERVICE, ok && !run && !svc_run);
     ui_tb_text(IDC_SERVICE, svc >= 0 ? L"Remove service" : L"Service");
     ui_tb_enable(IDC_RESET, run);   /* through the control pipe the manager gives every VM */
@@ -964,6 +968,28 @@ static int ctl_pipe_ask(const char *id, const char *cmd, char *reply, size_t rep
 static int ctl_pipe_cmd(const char *id, const char *cmd, char *err, size_t errn)
 {
     return ctl_pipe_ask(id, cmd, NULL, 0, err, errn);
+}
+
+/* The selected running VM's addresses, through its control pipe's "agent
+ * ip" (vslop answers at once from its last list): on selection, and every
+ * GUEST_IP_MS from the timer. A short wait, as this is the UI thread. */
+#define GUEST_IP_MS 10000
+#define TIMER_GUEST_IP 90
+static void guest_ip_poll(int force)
+{
+    int i = selected(), r = i >= 0 ? run_find(g_vms[i].dir) : -1;
+    if (r < 0 || g_run[r].stopping) return;
+    DWORD now = GetTickCount();
+    if (!force && g_run[r].ip_tick && now - g_run[r].ip_tick < GUEST_IP_MS) return;
+    g_run[r].ip_tick = now ? now : 1;
+    char id[MGR_ID_MAX + 1], fname[MGR_NAME * 3], reply[1400], err[300], ips[sizeof g_run[r].ip];
+    w2u(vm_folder_name(&g_vms[i]), fname, sizeof fname);
+    mgr_attach_id(g_vms[i].vm.name[0] ? g_vms[i].vm.name : fname, id, sizeof id);
+    g_pipe_wait = 800;
+    int ok = ctl_pipe_ask(id, "agent ip", reply, sizeof reply, err, sizeof err) > 0;
+    g_pipe_wait = 5000;
+    if (!ok || !mgr_agent_ips(reply, ips, sizeof ips)) ips[0] = 0;
+    if (strcmp(ips, g_run[r].ip)) { memcpy(g_run[r].ip, ips, sizeof ips); ui_details_update(); }
 }
 
 /* Screenshot and recording: through the VM's control pipe (the VM saves
@@ -2853,6 +2879,7 @@ static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         SendMessageW(d, WM_SETICON, ICON_SMALL, (LPARAM)(sm ? sm : ic));
         ui_tb_create();
         ui_details_create();
+        SetTimer(d, TIMER_GUEST_IP, GUEST_IP_MS, NULL);
         list_columns();
         ui_list_images();
         layout_main();
@@ -2881,7 +2908,10 @@ static INT_PTR CALLBACK main_proc(HWND d, UINT m, WPARAM w, LPARAM l)
     case WM_APP_EXITED: on_exited((int)w); return TRUE;
     case WM_APP_VMOPDONE: vo_save_done((VoJob *)l); return TRUE;
     case WM_APP_CLPROG: free((void *)l); return TRUE;   /* Save state's lines: only the end is shown */
-    case WM_TIMER: if (w >= 100 && w < 100 + MAX_RUN) on_stop_timeout((int)w - 100); return TRUE;
+    case WM_TIMER:
+        if (w >= 100 && w < 100 + MAX_RUN) on_stop_timeout((int)w - 100);
+        else if (w == TIMER_GUEST_IP) guest_ip_poll(1);
+        return TRUE;
     case WM_NOTIFY: {
         NMHDR *h = (NMHDR *)l;
         if (ui_tb_tooltip(h)) return TRUE;

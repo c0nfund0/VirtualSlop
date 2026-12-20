@@ -1132,6 +1132,21 @@ Device status in one line each (Linux/KVM):
   install.ps1 (the host's images folder still has the old disc; the new
   one is on the share as vslop-tools-agent.iso), the host's vslop_mgr.py
   does not know `-agent*` until reinstalled (use `-guest-tools`).
+  Protocol 2 (0.4, branch feature/0.4-guest-agent, drafted): INFO_REQ/
+  INFO (interfaces: control `agent ip`, manager "Guest IP",
+  `vslop show`), POWER (`agent shutdown|reboot`; `shutdown` tries the
+  agent, then the button: `agent_clean_shutdown()`, `pm_shutdown_later()`),
+  TIME_SET (`agent time-sync`, automatic after a snapshot load, resume,
+  poll gap, host clock jump; 10 s rate limit), REPLY; protocol 1 agents
+  get "update the guest tools". Tested: `tests/test_agent.sh` 2086 checks
+  (hostile lists, unasked answers, ids, timeouts), fuzz seeds,
+  `tests/test_agent_linux.sh` on KVM (agent ip, time-sync from 2001,
+  clock set after a snapshot load, shutdown through the agent with a
+  stand-in systemctl), `test_manager.sh` (mgr_agent_ips), `test_vmlib.sh`
+  (show with a hostile answer, stop through the agent). Never run on WHP:
+  the Windows agent's new code, the manager's Guest IP row, a service
+  stop through the agent, the platform UTC clock on Windows. Desktop
+  users lack the clock right on both systems (owner decision open).
 - Build hardening and releases (2026-12-18, WP-D, branch wp-d-build):
   Makefile `HARDEN_*` flags (Linux: canaries, FORTIFY 3 or 2, PIE, full
   RELRO, noexecstack, -fcf-protection, stack-clash; MinGW: canaries with

@@ -579,6 +579,23 @@ vslop ... -guest-tools D:\iso\vslop-tools.iso</code></pre>
     <h3 id="tools-linux">Linux</h3>
     <p>Nothing to install: the kernel has the drivers. The disc's <code>linux/README.txt</code> repeats the mount
       commands.</p>
+    <h3 id="tools-agent">The guest agent: clipboard, files, guest IP, clean shutdown, clock</h3>
+    <p>The disc also carries <code>vslop-agent</code>, a small program that runs in the guest at logon
+      (<code>windows\install.cmd</code>, or <code>sh linux/install.sh</code> in a Linux desktop terminal). With it:</p>
+    <ul>
+      <li>the clipboard works both ways and files can be dropped on the vslop window;</li>
+      <li>vslop-manager's details pane and <code>vslop show NAME</code> show the guest's addresses
+        ("Guest IP");</li>
+      <li><em>Shut down</em> (manager, <code>vslop stop NAME</code>) asks the agent to shut the guest down,
+        and presses the power button only when that does not work;</li>
+      <li>after a snapshot is loaded, a resume or host sleep, the guest's clock is set to the host's
+        (the guest needs the right to set it: <code>install.cmd</code> gives it to the Windows user at
+        the desktop from the next logon, a standard user, not an administrator under UAC; on Linux run
+        <code>sudo setcap cap_sys_time+ep ~/.local/bin/vslop-agent</code> if you want it).</li>
+    </ul>
+    <p>An agent from an older disc (0.3) keeps the clipboard and files; vslop says "update the guest tools"
+      for the rest. On the control port: <code>agent ip</code>, <code>agent shutdown</code>,
+      <code>agent reboot</code>, <code>agent time-sync</code>.</p>
     <h3 id="tools-updates">Where the drivers come from, and updates</h3>
     <p>The disc is built from fixed versions listed in <code>tools/guest-tools.lock</code>: virtio-win 0.1.302
       (Fedora's release, BSD-3-Clause) and WinFsp 2.2 (GPLv3 with a FLOSS exception). Each download is checked
