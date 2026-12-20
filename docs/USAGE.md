@@ -179,7 +179,15 @@ snapshots, screenshots and recording, the update check. (The script-driven
    [the guide](guide.html#need)) in one folder and start
    `vslop-manager.exe`.
 2. **New...**: a name, the type (Windows 11, Linux, Other), a new disk (size
-   in GB; a sparse file) or an existing `.img`/`.vdi`, and an install ISO.
+   in GB; a sparse file) or an existing `.img`/`.vdi`/`.vbox`, and an install
+   ISO. With an existing disk, choose **Keep in current location** (the
+   default: vm.cfg names the file where it is) or **Move into this VM's
+   folder** (a rename on the same drive - nothing is copied; the disk's
+   default TPM state, `DISK.tpm` beside it, follows). Move is not offered
+   for a `.vbox` (a VirtualBox VM with its own snapshots), for a disk with
+   `snapshots.cfg` beside it, one that is in use, or one on another drive;
+   the reason is shown and Keep is used. **Import** > VirtualBox is
+   unchanged: it always uses the disks where they are.
 3. **Start**. The VM's window opens; its console output goes to
    `console.log` (**Log** shows it). **Stop** closes the VM's window, which
    is like pulling the plug: shut the guest down from inside first (or use
