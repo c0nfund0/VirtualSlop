@@ -745,6 +745,7 @@ int snap_load_ahci(SnapRd *r, int apply)
     if (present != (ahci.pci != NULL)) return snap_fail("the snapshot was taken %s AHCI (-ahci); this machine is the other way", present ? "with" : "without");
     AhciPort *p = (AhciPort *)malloc(AHCI_PORTS * sizeof *p);
     if (!p) return snap_fail("out of memory");
+    memcpy(p, ahci.p, AHCI_PORTS * sizeof *p);   /* fields the format does not save (held, ...) keep their live values - not malloc garbage */
     int ok = 1;
     for (int i = 0; i < AHCI_PORTS && ok; i++) {
         uint32_t v[14]; uint8_t d2h, halted;
