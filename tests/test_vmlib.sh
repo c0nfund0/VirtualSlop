@@ -120,6 +120,17 @@ bin\vslop.exe list --library lib
 echo == busy
 bin\vslop.exe start "same disk" --library lib --vslop %S%
 echo rc=%ERRORLEVEL%
+rem The stand-in makes its control pipe after start has returned: wait for it
+rem (show asks "agent ip" through it), at most 30 tries; only this wait is retried
+echo == pipe
+set T=0
+:pipewait
+set /a T+=1
+bin\vslop.exe show "Test VM" --library lib >pipe.txt 2>&1
+find "10.0.2.15" pipe.txt >nul
+if errorlevel 1 if %T% lss 30 (ping -n 2 127.0.0.1 >nul & goto pipewait)
+type pipe.txt
+echo tries=%T%
 echo == snap
 bin\vslop.exe snapshot --library lib "Test VM" take "a 50%%" -note "x y"
 echo rc=%ERRORLEVEL%
@@ -149,6 +160,7 @@ EOF
     sec start | grep -q "^rc=0" || { cat $B/wine.txt; fail "Wine: start"; }
     sec list | grep -q "^Test VM .*running" || { cat $B/wine.txt; fail "Wine: list after start"; }
     sec busy | grep -q "is in use by the running VM" && sec busy | grep -q "^rc=1" || { cat $B/wine.txt; fail "Wine: the disk check"; }
+    sec pipe | grep -q "^Guest IP: *10.0.2.15$" || { cat $B/wine.txt; fail "Wine: the stand-in's control pipe (show's Guest IP) not there after 30 tries"; }
     sec snap | grep -q "^took snapshot (stand-in)" && sec snap | grep -q "deleted and repaired with the VM powered off" &&
         [ "$(sec snap | grep -c '^rc=')" = 2 ] && sec snap | grep -q "^rc=0" && sec snap | grep -q "^rc=1" ||
         { cat $B/wine.txt; fail "Wine: a live snapshot through the control pipe"; }
@@ -166,7 +178,7 @@ EOF
     # usb-device lines: usbipd.exe (a stand-in, tests/test_usbipd_stub.c) found on PATH, its bus ID passed, the missing one noted
     tr -d '\r' <"$W/lib/Test VM/console.log" | grep -q '=usbip:127.0.0.1:3240,busid=1-4$' || { cat "$W/lib/Test VM/console.log"; fail "Wine: start's -usbdev from usbipd state"; }
     sec start2 | grep -q "note: USB device dead:beef is not plugged in" || { cat $B/wine.txt; fail "Wine: start's note on a USB device left out"; }
-    msg="$msg; Wine: vslop.exe show/start/list/snapshot take (control pipe)/stop/stop --force with a stand-in VM, the disk check, usage from a console, usb-device lines through a stand-in usbipd.exe on PATH"
+    msg="$msg; Wine: vslop.exe show (Guest IP through the pipe, $(sec pipe | sed -n 's/^tries=//p') tries)/start/list/snapshot take (control pipe)/stop/stop --force with a stand-in VM, the disk check, usage from a console, usb-device lines through a stand-in usbipd.exe on PATH"
 else
     msg="$msg; Wine part skipped (no wine, MinGW or build/vslop.exe, or Wine does not start)"
 fi
