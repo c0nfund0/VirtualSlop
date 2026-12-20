@@ -34,6 +34,15 @@ moves those lines under a new version heading (docs/RELEASING.md).
   answer and source in a text file, `dns log` and `stat` on the control
   port). In vm.cfg `net` lines and in vslop-manager's network card
   dialog (log, hosts file copied into the VM's folder, sinkhole).
+- Internal networks between VMs: `-net internal=NAME` / `-nic
+  internal=NAME` (vm.cfg `net = internal=NAME`, vslop-manager's card
+  dialog: Network "Internal network" and its name) puts a card on a
+  virtual switch shared by every VM of this user that names the same
+  network; the guests reach each other and nothing else (no NAT, no DHCP:
+  static addresses such as 192.168.200.0/24). No admin rights or drivers:
+  loopback UDP with every frame encrypted and authenticated, at most 16
+  cards per network, jumbo frames up to 9018 bytes; `stat` and
+  `capture=` work on these cards.
 
 ### Security
 - A VM file's `audio = wav:FILE` must name a file inside the VM's folder

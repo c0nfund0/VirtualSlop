@@ -781,6 +781,44 @@ Device status in one line each (Linux/KVM):
   none of it (the Windows file create for the log, the hosts file read
   under the Windows sandbox, the manager's DNS box and its copy, a Windows
   guest's resolver).
+- Internal networks (0.4, drafted 2026-12-20): `-net internal=NAME`,
+  `-nic internal=NAME`, vm.cfg `net = internal=NAME` (docs/USAGE.md
+  "Internal networks"; SECURITY.md "Internal networks"). A card on one has
+  no NAT: `net_user.c` hands its frames to `src/net/net_inet.c` (TSO
+  segmented by the cards, as `net_backend_whole_tso()` says no). Each card
+  binds a UDP socket on 127.0.0.1 (before the sandbox) and writes a member
+  file (`<id>.member`: port, a random 256-bit key) into the network's
+  folder (`$XDG_RUNTIME_DIR/vslop-net/NAME` or `/tmp/vslop-UID/...`, each
+  level 0700 and checked; Windows `%LOCALAPPDATA%\vslop\net\NAME` with
+  an owner-only ACL, reparse points refused), then reads the others' files
+  (a file whose port binds again is stale and removed; more than 15 others:
+  refused). Members send hellos once a second sealed under the receiver's
+  key (carrying the sender's id and key); frames are sealed under the
+  sender's key with a counting sequence (`src/net/net_seal.c`: ChaCha20,
+  RFC 8439, and a SipHash-2-4 tag over header and ciphertext; replays and
+  anything not from 127.0.0.1 refused and counted). A learning MAC table
+  (64 entries, 5 min) sends unicast to one peer, the rest to every live
+  one (heard from within 5 s; forgotten after 60 s). Bounds: 16 members,
+  frames 14-9018 bytes, 256 datagrams a poll, a full socket drops the
+  frame and counts it, a guest with no room leaves datagrams in the socket
+  (on the hello tick they are read and dropped, counted). MAC address
+  52:54:00 + 3 bytes of SipHash(the VM's UUID, card), random without
+  `-uuid`. `stat` lines per card; `capture=`; snapshot load resets the
+  switch's table; the member file removed at exit (atexit; `vslop_exit` on
+  Windows). The manager: the card dialog's Network "Internal network" and
+  a name field (DNS and host greyed), the list and details pane show it.
+  Tested: `tests/test_net_inet.sh` (171 checks with real sockets and
+  files: join, hellos, unicast/flood, replay, forged and foreign
+  datagrams, a 17th member refused, stale files, folder checks, timeouts;
+  ASan+UBSan; and 15 checks of host_win.c's folder and socket code under
+  Wine), fuzz target `inet` (reproducers, and 1.1 million libFuzzer runs
+  with the toolchain's clang 14), test_manager + `--selftest` under Wine
+  (the dialog), and `tests/test_net_inet_linux.sh` on KVM (three Alpine
+  guests: virtio-net and e1000e guests on one network ping each other and
+  send 2 MB over TCP with the same md5sum; a guest on another network gets
+  no answer; `stat`; the capture read back; no member file left). **Not
+  run on WHP**: none of it (the Windows folder ACL, Winsock's loopback
+  path under the sandbox, the manager dialog on Windows, a Windows guest).
 - Instance manager (`tools/vslop_mgr.py` + client `tools/vslop_mgrctl.py`,
   2026-12-17): runs on the Windows host; the agent in the stable development
   guest uploads builds, starts/stops test instances (forced to

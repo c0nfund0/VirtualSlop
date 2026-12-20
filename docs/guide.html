@@ -731,6 +731,19 @@ python tools\vslop_ctl.py 127.0.0.1:5555 dns reload</code></pre>
       last ones, <code>dns reload</code> reads a changed hosts file. In vslop-manager: Settings, Network, a card's
       DNS box (log, hosts file, sinkhole); a hosts file from elsewhere is copied into the VM's folder.</p>
 
+    <h3 id="intnet">Internal networks between VMs <span class="sub">new: run on Linux, not yet on Windows</span></h3>
+    <pre><code>.\vslop.exe ... -net internal=lab
+.\vslop.exe ... -net internal=lab -nic user</code></pre>
+    <p>Every VM of yours on this computer with a card on <code>internal=lab</code> is on one virtual switch: the
+      guests reach each other and nothing else, not this computer, not the LAN, not the internet. There is no DHCP:
+      give the guests addresses, such as 192.168.200.1, .2, .3 with netmask 255.255.255.0. A VM can have an
+      internal card and a NAT card (the second line). Up to 16 cards per network; the name is 1 to 32 letters,
+      digits, <code>-</code>, <code>_</code> or <code>.</code>. No admin rights or drivers: the frames travel
+      between the vslops over 127.0.0.1, encrypted, so other users and programs on the computer can neither read
+      nor inject them. <code>stat</code> shows the peers and the frames each way; <code>capture=FILE</code> works
+      as on a NAT card. In vslop-manager: Settings, Network, a card's Network drop-down, "Internal network", and its
+      name.</p>
+
     <h2 id="mgr">Test instances from a guest <span class="sub">tested on Windows</span></h2>
     <p><code>tools\vslop_mgr.py</code> (Python 3.8+, nothing to install) runs on the host and starts and stops vslop
       instances for a client inside one vslop guest, the long-lived development machine. From there an agent

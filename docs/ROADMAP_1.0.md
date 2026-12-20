@@ -58,7 +58,9 @@ USB stick and a USB serial adapter work in a Windows and a Linux guest.
   low integrity, if WHP allows it).
 - Networking: port forwarding into the guest; a host-only network and an
   internal network between VMs (guests only: no internet, no host); an
-  isolated mode with packet capture.
+  isolated mode with packet capture. (Internal networks drafted
+  2026-12-20 as `-net internal=NAME`, without DHCP: guests use static
+  addresses.)
 - DNS control in the built-in NAT (owner, 2026-12-19), no drivers or admin
   rights needed:
   - `dns-log`: every name the guest asks for, with the time and the answer,

@@ -2274,6 +2274,86 @@ replies read for the log). Options in docs/USAGE.md.
   the NAT carries none.
 - Not reviewed by a second party yet.
 
+## Internal networks (0.4, 2026-12-20)
+
+`src/net/net_inet.c` (the switch, members, hellos), `src/net/net_inet_proto.c`
+(names, member files, the datagram format, the MAC table),
+`src/net/net_seal.c` (ChaCha20 and SipHash-2-4, written from RFC 8439 and
+the SipHash paper; ChaCha20 checked against the RFC's test vector and
+Python's `cryptography`, SipHash against OpenSSL), `host_inet` in `src/host/host_posix.c` /
+`host_win.c` (the folder, the socket). Options in docs/USAGE.md
+"Internal networks".
+
+- **Who attacks it**: the guest - every frame it sends (length, MAC
+  addresses, pace); the other guests on the same network - every frame
+  they send arrives here; other users and programs on this computer -
+  any datagram to a member's 127.0.0.1 port, a port squatted after a
+  vslop ended, files they could place; the member files themselves (this
+  user's, but parsed as input). Not covered: a program running as this
+  user (it can read the keys, as it can read the VMs' disks), and an
+  administrator.
+- **What a guest can do to another guest on the network**: what it could
+  on a real Ethernet switch - send them anything, ARP-spoof, flood, claim
+  their MAC address so the switch sends it their unicast frames. Guests on
+  one internal network trust each other as machines on one LAN do; to
+  keep two guests apart, put them on different networks. A guest reaches
+  nothing else: there is no NAT, no DHCP, no DNS and no route to the host
+  or the LAN behind the card.
+- **The folder** is the only rendezvous: Linux
+  `$XDG_RUNTIME_DIR/vslop-net/NAME` (else `/tmp/vslop-UID/vslop-net/NAME`),
+  each level made 0700 and then checked with `lstat()` (a folder, this
+  user's, no group or other bits, not a link); Windows
+  `%LOCALAPPDATA%\vslop\net\NAME` with an owner-only ACL on `net` and
+  `NAME`, a reparse point refused. NAME is checked first (1-32 of
+  `[A-Za-z0-9._-]`, no leading or trailing dot, no Windows device name),
+  so it is one path component. A member file is written through
+  `host_save_file()` and made this user's only; it holds the port and a
+  256-bit key from the system's random source (no random numbers: start
+  refused). Other users can neither read the keys nor add a file.
+- **Member files read at start** (`inet_member_parse()`): at most 256
+  bytes, the exact layout `vslop-internal-network 1`, `port N`
+  (1024-65535, no leading zero), `key` + 64 lower-case hex digits;
+  anything else is left alone with a log line. A file whose port can be
+  bound is stale and removed. More than 15 others: start refused (at most
+  16 members). Fuzz target `inet` checks that whatever parses is written
+  back the same.
+- **Datagrams**: anything not from 127.0.0.1 is dropped and counted. The
+  format is `VSI1`, type, 3 zero bytes, an 8-byte sequence, ciphertext and
+  an 8-byte SipHash tag over header and ciphertext, checked (in constant
+  time) before anything is decrypted. Frames are sealed under the
+  sender's key with nonce 0||sequence, the sequence counting up from 1
+  for each key, and a key is new each start, so no nonce repeats; the
+  receiver finds the peer by the source port and refuses a sequence not
+  above the last one it took from that peer (a replay, or a datagram
+  from a squatted port). Hellos are sealed under the receiver's key with
+  nonce ffffffff||64 random bits; they carry the sender's id and key, so
+  the receiver learns a new member without reading files at run time.
+  A local attacker without the keys can therefore neither read a frame,
+  nor inject one, nor make itself a member; what it sees on a squatted
+  port of a gone member is at most hellos it cannot open (frames go only
+  to peers that sent a valid hello within 5 s). Lengths: a frame 14-9018
+  bytes, a hello exactly 48; every other length refused and counted.
+  Replaying a captured hello (capturing loopback traffic needs an
+  administrator) only keeps a peer marked live; it delivers nothing.
+- **Bounds**: 16 members (15 peers per card); a learning MAC table of 64
+  entries per card, unicast source addresses only, entries aged out after
+  5 minutes and dropped when their peer is forgotten (60 s silent);
+  256 datagrams read per poll; a guest that has no room for a frame
+  leaves datagrams in the socket (1 MB), and on the once-a-second hello
+  tick they are read and dropped (counted), so hellos still get through;
+  a full peer socket drops the frame and counts it (vslop never waits on
+  a peer). Each frame from the guest is sealed once, then sent to one
+  peer or every live one.
+- **Threads**: everything on the vCPU/poll path under the device lock;
+  `stat` copies under the lock; `inet_active()` (the platform's timer)
+  reads one int per card. The socket is made before the sandbox applies
+  (seccomp refuses `bind()` later), the folder is added to the sandbox
+  for the exit's file removal.
+- **Not run on Windows yet**: the folder ACL, Winsock's loopback path
+  under the Windows sandbox. `tests/test_net_inet.sh` runs the Windows
+  folder and socket code under Wine, which does not enforce ACLs.
+- Not reviewed by a second party yet.
+
 ## The instance manager (tools/vslop_mgr.py, 2026-12-17)
 
 `tools/vslop_mgr.py` runs on the host and starts vslop processes for a

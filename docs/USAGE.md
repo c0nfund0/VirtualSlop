@@ -533,7 +533,8 @@ to turn each off.
 | `-net user,dns=sinkhole:IP` | Every A query that the hosts file does not answer gets IP (other types an empty answer): a malware lab's fake internet, with `redirect=` to a server on this computer. With `restrict=isolated` it is the only way a name resolves; without it, nothing reaches the real resolver either. vslop-manager: a card's "Sinkhole" |
 | `-net user,redirect=IP:PORT-HOSTPORT` | The guest's TCP connections and UDP datagrams to IP:PORT go to this computer's 127.0.0.1:HOSTPORT instead (0.4), replies come back from IP:PORT. Allowed with every `restrict=` mode, isolated too (the one way out of it), and without `,host`; vslop listens on nothing for it. IP: an IPv4 address, not 0/8, 127/8, 224/4 and up, nor the card's own 10.0.N.0/24; ports 1-65535; at most 16 per card, each IP:PORT and each HOSTPORT once. Example: `-net user,restrict=isolated,dns=sinkhole:192.0.2.80,redirect=192.0.2.80:80-8080` sends every web request by name to the web server on this computer's port 8080 |
 | `-net user,dns-log[=FILE][,dns-log-max=MB]` | The guest's DNS queries to 10.0.2.3 in a text file (0.4), a line each once its answer is known: `2026-12-20T12:34:56Z A example.com 93.184.216.34 resolver` - time (`Z`: UTC, with `-rtc utc`), type, name, answer (the address, `NXDOMAIN`, `NODATA` for an answer with no address, `SERVFAIL`, `REFUSED`, `FORMERR`, `NOTIMP`, `no-reply` after 5 s, `sent-on` for a query the NAT could not read and passed on), source (`hosts`, `sinkhole`, `resolver`, `isolated`, `nat`). Every byte of a name other than letters, digits, `-`, `_` and `.` is written `\xHH`, so a line is printable text. Without FILE: `vslop-YYYYMMDD-HHMMSS-dns.log` (`-cardN-dns.log` for cards after the first) in the capture folder. FILE is made as `capture=` makes its file (new, yours only; a link refused). At most 100 lines a second (bursts of 500): the rest is counted in one `# N queries not logged` line; the file stops at `dns-log-max` MB (1-4096, default 64) with one log line. Only logging changes no answer. While running: `dns log [CARD] [N]`, `stat`. vslop-manager: a card's "Log the guest's DNS queries" |
-| `-nic user[,host][,restrict=...][,model=virtio\|e1000e][,capture=FILE][,dns-...][,redirect=...]` | One more network card, up to 4 cards with `-net`'s (2026-12-19). Each card has its own NAT and its own network: the second gets 10.0.3.15 (gateway 10.0.3.2, DNS 10.0.3.3), the third 10.0.4.x, and so on, and its own MAC (52:54:00:12:34:57, ...58, ...). `host`, `restrict=`, `model=`, `capture=`, `dns-hosts=`, `dns=`, `dns-log` and `redirect=` per card, as for `-net`; a typical use is one card that may reach this computer and one that may not. Only one card can be an e1000e; virtio cards sit at PCI 00:14.0 upwards. `-net none` drops them. In a VM file: a second `net = ...` line. Machine snapshots (`snapshot save`) hold every card (0.3) |
+| `-net internal=NAME[,model=virtio\|e1000e][,capture=FILE[,capture-max=MB]]` | A card on internal network NAME (0.4): every VM of this user on this computer with a card on NAME is on one virtual switch with it, and the guests reach each other and nothing else - no NAT, no DHCP, no DNS, no host, no internet. Give the guests static addresses, for example 192.168.200.1, .2, ... with netmask 255.255.255.0, or run a DHCP server in one of them. NAME: 1 to 32 letters, digits, `-`, `_` or `.` (not first or last), not a Windows device name (`con`, `nul`, `com1`...). At most 16 cards on one network. `model=` and `capture=` as for `-net user`; the NAT's options (`host`, `restrict=`, `dns...`, `redirect=`) are refused here. `-nic internal=NAME` adds such a card beside others; a VM can have NAT cards and internal cards. See "Internal networks" below. In a VM file: `net = internal=NAME`; vslop-manager: a card's Network "Internal network" and its name |
+| `-nic user[,host][,restrict=...][,model=virtio\|e1000e][,capture=FILE][,dns-...][,redirect=...]`, `-nic internal=NAME[,...]` | One more network card, up to 4 cards with `-net`'s (2026-12-19). Each card has its own NAT and its own network: the second gets 10.0.3.15 (gateway 10.0.3.2, DNS 10.0.3.3), the third 10.0.4.x, and so on, and its own MAC (52:54:00:12:34:57, ...58, ...). `host`, `restrict=`, `model=`, `capture=`, `dns-hosts=`, `dns=`, `dns-log` and `redirect=` per card, as for `-net`; a typical use is one card that may reach this computer and one that may not. Only one card can be an e1000e; virtio cards sit at PCI 00:14.0 upwards. `-net none` drops them. In a VM file: a second `net = ...` line. Machine snapshots (`snapshot save`) hold every card (0.3) |
 | `-net user,model=e1000e` | the Intel e1000e instead of virtio-net, the default since 2026-12-18 (combines with the options above). virtio-net has far fewer VM exits per packet and 64 KB TCP packets both ways; Linux has its driver, Windows needs NetKVM from the guest tools disc (`-guest-tools`) - use `model=e1000e` for a Windows guest without it, or for Windows setup |
 | `-kbd fi\|us` | The guest's keyboard layout, for text typed into it (Right Ctrl+V in the window, the control port's `keys`): Finnish/Swedish (default since 2026-12-19) or US. `-keys` on the Linux build always types US key words |
 | `-rtc utc\|local` | The guest's hardware clock: UTC (default since 2026-12-19, as Linux expects) or the host's local time (`local`: **Windows guests need it**, or Windows' RealTimeIsUniversal; see "Defaults" above) |
@@ -581,6 +582,52 @@ runs) it ends vslop with exit code 3 (1 is a failed `-expect`/`-failon`
 or a timeout, 2 a crash). `VSLOP_DEBUG=loop` prints the watchdog's line
 once a second; `VSLOP_DEBUG=hangtest` keeps the loop stuck on purpose (its
 test, tests/test_timeout_watchdog.sh).
+
+### Internal networks
+
+`-net internal=NAME` (or `-nic internal=NAME`, or `net = internal=NAME`
+in a VM file) puts a card on a virtual switch that every vslop of this
+user on this computer joins when one of its cards names the same NAME
+(0.4). Two VMs on `internal=lab` see each other's frames as on one
+Ethernet; a VM on `internal=other` sees none of them; nothing on the
+switch reaches the host, the LAN or the internet.
+
+    vslop -hda server.vdi -net internal=lab
+    vslop -hda client.vdi -net internal=lab -nic user     (a second card, with the NAT)
+
+There is no DHCP server on the switch: give each guest an address, for
+example (Linux) `ip addr add 192.168.200.2/24 dev eth0; ip link set eth0
+up`, or (Windows) Settings > Network > the adapter > IP assignment >
+Manual. 192.168.200.0/24 is a good choice: the NAT's networks are
+10.0.2.0/24 and up, so a VM with both kinds of card has no clash. A guest
+may also run its own DHCP server for the others.
+
+How it works, and what it costs:
+
+- Each card has a UDP socket on 127.0.0.1 and a member file in the
+  network's folder (Linux: `$XDG_RUNTIME_DIR/vslop-net/NAME`, else
+  `/tmp/vslop-UID/vslop-net/NAME`; Windows:
+  `%LOCALAPPDATA%\vslop\net\NAME`), readable by this user only. The file
+  holds the socket's port and a random key. No admin rights, no drivers.
+- Every frame between two vslops is encrypted and authenticated with the
+  sender's key (ChaCha20 and a SipHash tag), so another user or program
+  on this computer can neither read the frames nor send any in; a frame
+  seen twice is refused. The switch learns where each MAC address is, so
+  a frame for one guest goes to that vslop only; broadcasts go to all.
+- At most 16 cards on one network (a 17th is refused at start); frames up
+  to 9018 bytes (jumbo frames); members announce themselves once a
+  second, and one silent for 5 s gets no frames until it speaks again.
+  A vslop that ended without tidying up leaves a member file the next
+  one removes.
+- The card's MAC address is 52:54:00 and three bytes from the VM's UUID
+  (every VM made by vslop-manager has one), so it stays the same across
+  starts; without `-uuid` it is random each start.
+- `stat` on the control port shows, per internal card, the network, the
+  peers heard from and the frames and bytes each way, and what was
+  dropped and why (a peer's full socket, a refused datagram, a guest that
+  had no room). `capture=FILE` records the card's frames as on a NAT card.
+- Machine snapshots hold an internal card as they hold a NAT card; after
+  `snapshot load` the switch forgets the MAC addresses it learnt.
 
 ### Large pages for guest memory (-mem-pages)
 
