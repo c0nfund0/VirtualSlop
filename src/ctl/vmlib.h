@@ -112,4 +112,9 @@ int vmlib_disk_owner(const VmlibHost *h, const char *disk, int (*frozen_in)(cons
  * status (an unknown word: 1 and a hint). */
 int vmlib_main(int argc, char **argv, const VmlibHost *h);
 
+/* A running VM without a control pipe (started by an older vslop): what
+ * vslop snapshot NAME take|restore says, as the manager's Snapshots window
+ * does (SN_OLD_VSLOP in src/manager_snap_win.h). %s: take or restore. */
+#define VMLIB_OLD_VSLOP "This VM was started by an older vslop: power it off and start it again from the manager to %s live snapshots"
+
 #endif /* VSLOP_CTL_VMLIB_H */

@@ -615,8 +615,8 @@ static int vl_snap_live(VlCtx *c, VlVm *v)
     vl_id(v, id, sizeof id);
     int r = c->h->ctl(id, cmd, reply, sizeof reply, err, sizeof err);
     if (r < 0) {
-        fprintf(stderr, "vslop: \"%s\" is running without a control pipe (started by an older vslop?): power it off to %s snapshots\n",
-                vl_name(v), a[0]);
+        fprintf(stderr, "vslop: \"%s\": " VMLIB_OLD_VSLOP " (it has no control pipe; vslop start \"%s\" also starts it with one)\n",
+                vl_name(v), a[0], vl_name(v));
         return 1;
     }
     if (!r) { fprintf(stderr, "vslop: %s\n", err); return 1; }

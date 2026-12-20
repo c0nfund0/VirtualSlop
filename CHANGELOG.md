@@ -38,6 +38,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
   work there too. Never run on WHP.
 
 ### Fixed
+- vslop-manager's Snapshots window, for a VM still running from an older
+  vslop (no control pipe): the line under the tree says "This VM was
+  started by an older vslop: power it off and start it again from this
+  manager to take live snapshots" and Take and Restore are off, where a
+  live Take used to fail with no clear reason. `vslop snapshot NAME
+  take|restore` says the same. Run under Wine only.
 - `vslop -snapshot ""` (an empty VM folder, as vslop-manager could pass)
   never ended on Windows: the refusal went through `die()`, whose message
   box nobody saw while the manager ran the command hidden. An empty or
