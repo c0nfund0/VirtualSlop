@@ -39,6 +39,11 @@ what its harness tests/fuzz/fuzz_TARGET.c names and includes, plus the
 `# fuzz-covers TARGET: PATTERN ...` lines in tests/test_fuzz_repro.sh
 (the targets that share tests/fuzz/fuzz_vslop.c). Changing a harness,
 reproducer (tests/fuzz/repro/TARGET-*) or seed (corpus/TARGET/) runs it.
+A change to tests/test_fuzz_repro.sh or tests/fuzz/build.sh that only adds
+targets (their names in ALL, their case lines or alternatives, their
+fuzz-covers lines) runs those targets; any other change to them runs
+every target. The base version is the merge-base's (git show), or the
+file given by --old PATH=FILE.
 
 Escalation:
   FULL   (the whole `make test`): FULL_PATTERNS below - the files every
@@ -63,7 +68,8 @@ fuzz.yml; docs/CI_RUNNER.md) prints the plan as JSON instead of running:
            tests kept out of make test; test_net.sh with both cards)
   windows  the tests whose Windows programs CI's windows-native job runs
   fuzz     the libFuzzer targets of tests/fuzz/build.sh to run (all for
-           "full", for a changed harness script or fuzz.yml)
+           "full", for a changed harness script or fuzz.yml; only the new
+           ones when build.sh just gained targets)
 """
 import argparse
 import fnmatch
@@ -121,6 +127,68 @@ def read(path):
             return f.read()
     except OSError:
         return ""
+
+
+# The base version of a changed file, for the fuzz scripts (fuzz_added()):
+# --old PATH=FILE, else `git show MERGE-BASE:PATH`; None = unknown.
+OLD_FILES = {}
+BASE_REF = None
+
+
+def old_text(path):
+    if path in OLD_FILES:
+        try:
+            with open(OLD_FILES[path], encoding="utf-8", errors="replace") as f:
+                return f.read()
+        except OSError:
+            return None
+    try:
+        mb = subprocess.run(["git", "merge-base", "HEAD", BASE_REF or "origin/bootstrap"], cwd=ROOT, check=True,
+                            capture_output=True, text=True).stdout.strip()
+        return subprocess.run(["git", "show", "%s:%s" % (mb, path)], cwd=ROOT, check=True,
+                              capture_output=True, text=True, errors="replace").stdout
+    except (subprocess.CalledProcessError, OSError):
+        return None
+
+
+FUZZ_ALL_LINE = re.compile(r'^ALL="([^"]*)"', re.M)
+CASE_LINE = re.compile(r"^(\s*)([a-z0-9_]+(?:\|[a-z0-9_]+)*)\)(.*)$")
+
+
+def fuzz_added(path):
+    """The targets a change to a fuzz script (test_fuzz_repro.sh, build.sh)
+    only adds: a set, or None when it changes anything else (its shared
+    parts, or a target that was there) - then every target runs."""
+    new, old = read(path), old_text(path)
+    if old is None:
+        return None
+    mn, mo = FUZZ_ALL_LINE.search(new), FUZZ_ALL_LINE.search(old)
+    if not mn or not mo:
+        return None
+    added = set(mn.group(1).split()) - set(mo.group(1).split())
+    if not added or set(mo.group(1).split()) - set(mn.group(1).split()):
+        return None
+    # the new text with the added targets taken out must be the old text
+    out, skip = [], False
+    for line in new.split("\n"):
+        if skip:                                   # the rest of a dropped case entry
+            skip = not line.rstrip().endswith(";;")
+            continue
+        m = FUZZ_COVERS.match(line)
+        if m and m.group(1) in added:
+            continue
+        line = FUZZ_ALL_LINE.sub(lambda a: 'ALL="%s"' % " ".join(w for w in a.group(1).split() if w not in added), line)
+        m = CASE_LINE.match(line)
+        if m and not line.lstrip().startswith("#"):
+            alts = m.group(2).split("|")
+            keep = [a for a in alts if a not in added]
+            if not keep:
+                skip = not line.rstrip().endswith(";;")
+                continue
+            if len(keep) != len(alts):
+                line = "%s%s)%s" % (m.group(1), "|".join(keep), m.group(3))
+        out.append(line)
+    return added if "\n".join(out) == old else None
 
 
 def exists(path):
@@ -276,6 +344,10 @@ class Fuzz:
 
     def select(self, path):
         """(targets, all?) for one changed file."""
+        if path == "tests/test_fuzz_repro.sh":
+            added = fuzz_added(path)
+            if added and added <= set(self.targets):
+                return added, False
         if path in ("tests/test_fuzz_repro.sh", "tests/fuzz/standalone_main.c"):
             return set(self.targets), True
         m = re.match(r"tests/fuzz/(?:repro/([a-z0-9_]+)-|corpus/([a-z0-9_]+)/)", path)
@@ -396,7 +468,12 @@ def ci_plan(files):
         w = c.split()
         if w[0] == FUZZ_SCRIPT:
             fuzz |= set(w[1:]) if len(w) > 1 else set(every)
-    if full or any(matches(f, CI_FUZZ_ALL) for f in files):
+    for f in files:
+        if full or not matches(f, CI_FUZZ_ALL):
+            continue
+        added = fuzz_added(f) if f == "tests/fuzz/build.sh" else None
+        fuzz |= added if added and added <= set(every) else set(every)
+    if full:
         fuzz = set(every)
     if "ahci" in fuzz or "tests/fuzz/race_ahci.c" in files:
         fuzz.add("race_ahci")
@@ -428,7 +505,16 @@ def main():
     ap.add_argument("--list", action="store_true", help="with --dry-run: only the commands, one a line")
     ap.add_argument("--extra", action="store_true", help="also run the tests kept out of make test")
     ap.add_argument("--ci-plan", action="store_true", help="print CI's plan for the change as JSON, run nothing")
+    ap.add_argument("--old", action="append", default=[], metavar="PATH=FILE",
+                    help="the base version of PATH (a fuzz script), instead of the merge-base's")
     a = ap.parse_args()
+    global BASE_REF
+    BASE_REF = a.base
+    for o in a.old:
+        k, eq, v = o.partition("=")
+        if not eq:
+            ap.error("--old PATH=FILE")
+        OLD_FILES[k] = v
 
     if a.files is not None:
         files, where = sorted(set(a.files)), "the given list"

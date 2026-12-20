@@ -42,7 +42,7 @@ if ! echo 'int main(void){return 0;}' | $CC $SAN -x c -o $B/probe - 2>/dev/null;
 fi
 CF="-std=gnu11 -O1 -g -fno-omit-frame-pointer -Wno-unused-function -Wno-unused-parameter -Wno-unused-result $SAN -Isrc"
 
-ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi control gdb virtiofs virtio_gpu pflash snapshot virtio_net agent virtio_input virtio_blk hda config vnc update snaptree usbip usbipd"
+ALL="legacy ide ide2 ahci e1000e net xhci fwcfg tpm bios vdi control gdb virtiofs virtio_gpu pflash snapshot virtio_net agent virtio_input virtio_blk virtio_rng hda config vnc update snaptree usbip usbipd"
 TARGETS=${*:-$ALL}
 
 # Each reproducer must name a target this script knows.
@@ -83,7 +83,7 @@ for t in $TARGETS; do
     BIN=$B/fuzz_$t
     case $t in
     vdi) $CC $CF -o $BIN tests/fuzz/fuzz_vdi.c $MAIN ;;
-    control|gdb|virtio_gpu|snapshot|virtio_net|agent|virtio_input|virtio_blk|hda|vnc|usbip)
+    control|gdb|virtio_gpu|snapshot|virtio_net|agent|virtio_input|virtio_blk|virtio_rng|hda|vnc|usbip)
         $CC $CF -o $BIN tests/fuzz/fuzz_$t.c $MC $MAIN ;;
     virtiofs) $CC $CF -o $BIN tests/fuzz/fuzz_virtiofs.c $(objs_except src/dev/dev_virtiofs.c) $(objs_of $CTL_SRCS $HOST_FS_POSIX) $MAIN ;;
     pflash) $CC $CF -o $BIN tests/fuzz/fuzz_pflash.c "$(obj src/dev/dev_pflash.c)" $MAIN ;;

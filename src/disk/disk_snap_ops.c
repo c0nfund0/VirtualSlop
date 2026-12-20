@@ -63,8 +63,8 @@ typedef struct {
 #define SAY(...) fprintf(stderr, "vslop: snapshot: " __VA_ARGS__)
 
 /* An operation that cannot go on says why in ds_err and returns 0 (NULL
- * for a pointer); dsnap_main() is the only place that ends the process
- * (die(), as the command did before). Files are left as the crash-safe
+ * for a pointer); dsnap_main() prints it and returns the command's exit
+ * status 1. Files are left as the crash-safe
  * order above allows: the next operation repairs. */
 static char ds_err[1024];
 #if defined(__MINGW32__)
@@ -85,6 +85,7 @@ static int ds_fail(const char *fmt, ...)
  * (SEC-010, AUD-18); defined in the list section below */
 static void ds_say(const char *s);
 static void ds_say_n(const char *s, size_t n);
+static void ds_put(FILE *to, const char *s, size_t n);
 
 static char *ds_dup(const char *s)
 {
@@ -910,16 +911,17 @@ static int ds_delete_run(DsVm *vm, DsSnap *s, int resume)
 /* ------------------------------------------------------------ list */
 /* Names, notes and times come from snapshots.cfg - untrusted like guest
  * output: print them through the terminal filter (SEC-010, AUD-18). */
-static void ds_say_n(const char *s, size_t n)
+static void ds_put(FILE *to, const char *s, size_t n)
 {
     TermFilter tf;
     memset(&tf, 0, sizeof tf);
     uint8_t ob[TF_SEQ_MAX + 2];
     for (size_t i = 0; i < n; i++) {
         size_t k = term_filter(&tf, (uint8_t)s[i], ob);
-        if (k) fwrite(ob, 1, k, stdout);
+        if (k) fwrite(ob, 1, k, to);
     }
 }
+static void ds_say_n(const char *s, size_t n) { ds_put(stdout, s, n); }
 static void ds_say(const char *s) { ds_say_n(s, strlen(s)); }
 static void ds_list_one(const DsTree *t, int parent, int depth)
 {
@@ -1011,11 +1013,26 @@ int dsnap_main(int argc, char **argv)
                 "  VM is the VM's folder or its vm.cfg; NAME may also be #NUMBER. The VM must be powered off.\n");
         return 1;
     }
+    /* An empty or blank VM (a manager entry with no folder) would become
+     * "/vm.cfg", the root of the drive: refuse it by name. */
+    const char *a = argv[0];
+    while (*a == ' ' || *a == '\t') a++;
+    if (!*a) {
+        fprintf(stderr, "vslop: snapshot: no VM given: give the VM's folder or its vm.cfg\n");
+        return 1;
+    }
     DsVm vm;
-    /* die() here only, as the command always did (message, exit status) */
-    if (!ds_command(&vm, argc, argv)) die("%s", ds_err);
+    /* A refusal is a message and exit status 1, never die(): on Windows
+     * die() also opens a message box, which nobody sees when vslop-manager
+     * runs the command hidden, and the command would never end. */
+    int ok = ds_command(&vm, argc, argv);
+    if (!ok) {   /* ds_err may quote snapshots.cfg: filtered (SEC-010) */
+        fputs("vslop: ", stderr);
+        ds_put(stderr, ds_err, strlen(ds_err));
+        fputc('\n', stderr);
+    }
     ds_vm_free(&vm);
-    return 0;
+    return ok ? 0 : 1;
 }
 
 /* ------------------------------------------------------------ live */

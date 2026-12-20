@@ -2094,10 +2094,18 @@ static int run_end(void)
 #undef END
 }
 
+/* bios_disk.h disk_snap_owner: a read-only disk frozen by a library VM's snapshots */
+static int kvm_disk_snap_owner(const char *path, char *vm, size_t vmn)
+{
+    VmlibHost vh = vlp_host("", NULL);
+    return vmlib_disk_owner(&vh, path, dsnap_frozen_in, vm, vmn);
+}
+
 int main(int argc, char **argv)
 {
     signal(SIGXFSZ, SIG_IGN);   /* over a file-size limit: the write fails (EFBIG) and -werror decides */
     dsnap_host = &host_dsnap;   /* disk snapshots' file operations (disk/disk_snap.h, host_*.c) */
+    disk_snap_owner = kvm_disk_snap_owner;
     if (argc > 1 && argv[1][0] && argv[1][0] != '-') {   /* a command on the VM library: before any VM is made */
         static char self[PATH_MAX];
         vlp_self(self, sizeof self);

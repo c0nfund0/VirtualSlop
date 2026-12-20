@@ -12,6 +12,51 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+- tools/vslop_mgr.py (the bench's instance manager) takes `-usbdev BUSID`
+  and `-usbdev usbip:127.0.0.1[:PORT],busid=BUSID`: this host's USB/IP
+  server only, at most 4 devices. (`-bios-vars` it has taken since 2026-12-18.)
+- virtio-rng (`-rng [on|off]`, vm.cfg `rng = off`; **on by default**, also
+  under `-profile secure`): random bytes from the host's random source
+  for the guest's kernel at PCI 00:18.0 (1AF4:1044), so a fresh guest's
+  keys never come from a weak pool. At most 64 KB per doorbell, 1 MB/s on
+  average; a failing host source gives nothing (the request waits).
+  Snapshots get a section for it; a machine snapshot taken by 0.3 or
+  older loads as before, the new device starting as at power-on. The guest tools disc installs viorng for Windows
+  guests.
+
+### Changed
+- `make test-changed` and CI's pull-request plan: a new fuzz target
+  (its harness, seeds, its name and case line in tests/fuzz/build.sh and
+  tests/test_fuzz_repro.sh) runs only that target; a change to the
+  scripts' shared parts still runs every target.
+- `-noapic` with `-bios` (a UEFI firmware) is refused: without the APIC
+  vslop gives no ACPI tables, and the firmware's guest had no PCI
+  interrupt routing it could use (a Linux guest's virtio-net got no
+  DHCP lease). `-noapic` with the built-in BIOS or `-kernel` routes PCI
+  interrupts through the PIC (IRQ 10/11, `$PIR`); virtio-net now shown to
+  work there too.
+
+### Fixed
+- vslop-manager's Snapshots window, for a VM still running from an older
+  vslop (no control pipe): the line under the tree says "This VM was
+  started by an older vslop: power it off and start it again from this
+  manager to take live snapshots" and Take and Restore are off, where a
+  live Take used to fail with no clear reason. `vslop snapshot NAME
+  take|restore` says the same.
+- `vslop -snapshot ""` (an empty VM folder, as vslop-manager could pass)
+  never ended on Windows: the refusal went through `die()`, whose message
+  box nobody saw while the manager ran the command hidden. An empty or
+  missing VM folder is now refused with a message and exit status 1, and
+  every `vslop -snapshot` refusal is printed (through `term_filter()`)
+  instead of `die()`.
+- `-hda` (or a writable `-drive`) on a disk that another VM's disk
+  snapshot froze (a disk imported in place, outside its VM folder) only
+  warned "READ-ONLY", and the guest then got write errors. vslop now
+  looks for the VM in the manager's library whose `snapshots.cfg` froze
+  it and refuses at start: "DISK belongs to a snapshot of VM X: start that
+  VM, or restore or delete its snapshot". `-drive DISK,ro` still works.
+
 ## [0.3.0] - 2026-12-20
 
 Snapshots and USB devices: live snapshots of a running VM with its disks,

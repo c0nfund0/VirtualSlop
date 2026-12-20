@@ -400,27 +400,48 @@ void snap_save_pci(SnapBuf *out)
 static uint8_t (*snap_pci_cfg)[256];   /* staged by the parse, written by snap_pci_finish() */
 static uint8_t snap_pci_irq[32];
 static uint32_t snap_pci_addr;
+static uint32_t snap_pci_missing;     /* this machine's functions (by index) the snapshot lacks */
+/* A snapshot holds this machine's functions in order; one marked
+ * snap_optional (a device added since: virtio-rng in 0.4) may be missing
+ * from an older vslop's snapshot. It is then left as at power-on
+ * (snap_pci_finish()): that guest never saw it. */
 int snap_load_pci(SnapRd *r, int apply)
 {
     uint32_t addr, n;
+    snap_pci_missing = 0;
     if (!snap_gu32(r, &addr) || !snap_gu32(r, &n)) return 0;
-    if (n != (uint32_t)pci_nfns || n > 32) return snap_fail("the snapshot's PCI devices differ from this machine's (%u functions, here %d)", n, pci_nfns);
+    if (n > (uint32_t)pci_nfns || n > 32) return snap_fail("the snapshot's PCI devices differ from this machine's (%u functions, here %d)", n, pci_nfns);
     static uint8_t cfg[32][256];
-    uint8_t irq[32];
-    for (uint32_t i = 0; i < n; i++) {
-        uint8_t dev, fn;
-        if (!snap_gu8(r, &dev) || !snap_gu8(r, &fn) || !snap_get(r, cfg[i], 256) || !snap_gu8(r, &irq[i])) return 0;
-        const PciFn *f = &pci_fns[i];
-        if (dev != f->dev || fn != f->fn || memcmp(cfg[i], f->cfg, 4))
+    uint8_t irq[32] = { 0 };
+    int j = 0;
+    for (uint32_t i = 0; i < n; i++, j++) {
+        uint8_t dev, fn, c[256], q;
+        if (!snap_gu8(r, &dev) || !snap_gu8(r, &fn) || !snap_get(r, c, 256) || !snap_gu8(r, &q)) return 0;
+        while (j < pci_nfns && pci_fns[j].snap_optional && (dev != pci_fns[j].dev || fn != pci_fns[j].fn || memcmp(c, pci_fns[j].cfg, 4)))
+            snap_pci_missing |= 1u << j++;
+        if (j >= pci_nfns) return snap_fail("the snapshot's PCI devices differ from this machine's (%u functions, here %d)", n, pci_nfns);
+        const PciFn *f = &pci_fns[j];
+        if (dev != f->dev || fn != f->fn || memcmp(c, f->cfg, 4))
             return snap_fail("the snapshot's PCI device at %02x.%x (%02x%02x:%02x%02x) is not this machine's (%02x.%x) - "
                              "start vslop with the same options as when it was saved", dev, fn,
-                             cfg[i][1], cfg[i][0], cfg[i][3], cfg[i][2], f->dev, f->fn);
+                             c[1], c[0], c[3], c[2], f->dev, f->fn);
+        memcpy(cfg[j], c, 256);
+        irq[j] = q;
+    }
+    for (; j < pci_nfns; j++) {
+        if (!pci_fns[j].snap_optional) return snap_fail("the snapshot's PCI devices differ from this machine's (%u functions, here %d)", n, pci_nfns);
+        snap_pci_missing |= 1u << j;
     }
     if (!apply) return 1;
     snap_pci_cfg = cfg;
     memcpy(snap_pci_irq, irq, sizeof irq);
     snap_pci_addr = addr;
     return 1;
+}
+int snap_pci_absent(uint8_t dev)
+{
+    for (int i = 0; i < pci_nfns; i++) if (pci_fns[i].dev == dev && (snap_pci_missing >> i & 1)) return 1;
+    return 0;
 }
 /* Last: configuration space in, then each function's hook. */
 void snap_pci_finish(void)
@@ -431,6 +452,13 @@ void snap_pci_finish(void)
         /* what the guest could have written (wmask) and the status register
          * come from the file; read-only bytes stay this machine's own */
         PciFn *f = &pci_fns[i];
+        if (snap_pci_missing >> i & 1) {   /* not in the snapshot: as at power-on, decoding off, no MSI-X */
+            f->cfg[4] = f->cfg[5] = 0;
+            if (f->msix_cap) f->cfg[f->msix_cap + 3] &= (uint8_t)~0xC0;
+            if (f->msi_cap) f->cfg[f->msi_cap + 2] &= (uint8_t)~1;
+            f->irq_level = 0;
+            continue;
+        }
         for (int k = 0; k < 256; k++)
             f->cfg[k] = (k == 6 || k == 7) ? snap_pci_cfg[i][k]
                       : (uint8_t)((f->cfg[k] & ~f->wmask[k]) | (snap_pci_cfg[i][k] & f->wmask[k]));

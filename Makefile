@@ -326,6 +326,7 @@ test: all
 	./tests/test_virtio_gpu.sh
 	./tests/test_virtio_net.sh
 	./tests/test_virtio_input.sh
+	./tests/test_virtio_rng.sh
 	./tests/test_hda.sh
 	./tests/test_e1000e.sh
 	./tests/test_agent.sh
@@ -334,6 +335,7 @@ test: all
 	./tests/test_virtio_gpu_linux.sh
 	./tests/test_virtio_gpu_resize_linux.sh
 	./tests/test_virtio_input_linux.sh
+	./tests/test_virtio_rng_linux.sh
 	./tests/test_hda_linux.sh
 	./tests/test_record.sh
 	./tests/test_record_linux.sh

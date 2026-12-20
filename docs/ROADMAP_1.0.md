@@ -76,6 +76,9 @@ USB stick and a USB serial adapter work in a Windows and a Linux guest.
   - **virtio-rng**: entropy for the guest from `host_random()`, so a fresh
     guest's crypto (SSH host keys, TLS) never starts with a weak pool;
     rate-limited, the guest's requests bounded like every ring.
+    Done 2026-12-20 on KVM (`-rng`, on by default; `src/dev/dev_virtio_rng.c`;
+    Alpine's virtio_rng reads /dev/hwrng at the 1 MB/s limit); never run on
+    WHP, viorng in a Windows guest never tried.
   - **Hyper-V enlightenments for Windows guests** (paravirtual reference
     timer, synthetic interrupt controller and timers, the hypercall page,
     as QEMU's `hv-*` options give them): first an experiment on which of
@@ -99,7 +102,10 @@ USB stick and a USB serial adapter work in a Windows and a Linux guest.
     VirtualBox's.
   - **IPv6** in the NAT.
 - The `-noapic` gap closed (PCI interrupts routed without the APIC) or the
-  mode removed.
+  mode removed. Done 2026-12-20 on KVM: with the built-in BIOS and
+  `-kernel` the PIRQs are routed (virtio-blk and virtio-net on XT-PIC,
+  `tests/test_pirq_linux.sh`); `-noapic` with `-bios` (UEFI, which gets no
+  ACPI tables without the APIC) is refused. Never run on WHP.
 - Formats frozen: `vm.cfg`, snapshot files, TPM and UEFI variable state,
   the command-line options and the control-port protocol are reviewed
   once more and documented as stable; every later change must load the

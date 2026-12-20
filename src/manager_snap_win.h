@@ -86,6 +86,28 @@ static int sn_running(const VmItem *it)
     return svc >= 0 && svc != SERVICE_STOPPED;
 }
 
+/* A running VM without a control pipe was started by an older vslop
+ * (or by hand without -control pipe:ID): live snapshots cannot reach it. Said on the reason line,
+ * with Take and Restore off, rather than failing on a click (owner's bench,
+ * 2026-12-20); `vslop snapshot NAME take` says the same (VMLIB_OLD_VSLOP). */
+#define SN_OLD_VSLOP "This VM was started by an older vslop: power it off and start it again from this manager to take live snapshots"
+/* 1 = the VM's control pipe (\\.\pipe\vslop-ID, the id vm_media() uses)
+ * is there. WaitNamedPipeW only looks: it does not connect, so the VM sees
+ * no session; a busy pipe (another session) is there too. */
+static int sn_has_pipe(const VmItem *it)
+{
+    char id[MGR_ID_MAX + 1], fname[MGR_NAME * 3];
+    w2u(vm_folder_name(it), fname, sizeof fname);
+    mgr_attach_id(it->vm.name[0] ? it->vm.name : fname, id, sizeof id);
+    wchar_t pn[MGR_ID_MAX + 40];
+    _snwprintf(pn, MGR_ID_MAX + 39, L"\\\\.\\pipe\\vslop-%hs", id);
+    pn[MGR_ID_MAX + 39] = 0;
+    if (WaitNamedPipeW(pn, 1)) return 1;
+    return GetLastError() != ERROR_FILE_NOT_FOUND;
+}
+/* the VM runs, but without its control pipe */
+static int sn_old_vslop(const VmItem *it) { return sn_running(it) && !sn_has_pipe(it); }
+
 static wchar_t g_sn_vslop[WPATH];   /* the vslop.exe the window runs (--selftest: --snap-vslop) */
 typedef struct {
     HWND dlg;
@@ -195,16 +217,18 @@ static void sn_info(HWND d)
     u2w(u, w, 16000);
     SetDlgItemTextW(d, IDC_SN_INFO, w);
     int run = !g_sn.busy && sn_running(g_sn.it);
+    int old = run && !sn_has_pipe(g_sn.it);
     static char why[400];
     if (g_sn.busy) snprintf(why, sizeof why, "Working...");
+    else if (old) snprintf(why, sizeof why, "%s.", SN_OLD_VSLOP);
     else if (run && s && !s->state)
         snprintf(why, sizeof why, "The VM is running. \"%.100s\" was taken powered off (disks only): power the VM off to restore it. "
                  "Delete needs the VM powered off.", s->name);
     else if (run) snprintf(why, sizeof why, "The VM is running: Take and Restore include its running state. Delete needs the VM powered off.");
     else why[0] = 0;
     set_text8(d, IDC_SN_REASON, why);
-    EnableWindow(GetDlgItem(d, IDC_SN_TAKE), !g_sn.busy);
-    EnableWindow(GetDlgItem(d, IDC_SN_RESTORE), !g_sn.busy && s && (!run || s->state));
+    EnableWindow(GetDlgItem(d, IDC_SN_TAKE), !g_sn.busy && !old);
+    EnableWindow(GetDlgItem(d, IDC_SN_RESTORE), !g_sn.busy && !old && s && (!run || s->state));
     EnableWindow(GetDlgItem(d, IDC_SN_DELETE), !g_sn.busy && s && !run);
     EnableWindow(GetDlgItem(d, IDC_SN_TREE), !g_sn.busy);
 }
@@ -311,6 +335,7 @@ static void sn_default_name(char *out, size_t n)
 /* Take: with t given (the selftest) no dialog */
 static void sn_take(HWND d, SnTake *given)
 {
+    if (sn_old_vslop(g_sn.it)) { ask(d, MB_ICONINFORMATION, "%s.", SN_OLD_VSLOP); return; }
     SnTake t;
     if (given) t = *given;
     else {
@@ -325,6 +350,7 @@ static void sn_restore(HWND d)
 {
     const SnItem *s = sn_find(&g_sn.l, sn_selected(d)), *cur = sn_find(&g_sn.l, g_sn.l.current);
     if (!s) return;
+    if (sn_old_vslop(g_sn.it)) { ask(d, MB_ICONINFORMATION, "%s.", SN_OLD_VSLOP); return; }
     int run = sn_running(g_sn.it);
     int r = ask(d, MB_YESNOCANCEL | MB_ICONWARNING,
                 "Restore \"%s\"?\n\nThe VM's disks go back to how they were when it was taken%s. The changes made to them since \"%s\" "

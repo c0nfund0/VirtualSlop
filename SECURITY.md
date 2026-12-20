@@ -1032,6 +1032,26 @@ Tests: `tests/test_virtio_input.sh` (ASan+UBSan, every select/subsel,
 hostile buffers, looping chain, snapshot cuts), fuzz target
 `virtio_input`.
 
+## virtio-rng (2026-12-20)
+
+`-rng` (on by default, also under `-profile secure`) adds one more virtio
+device the guest can reach (`src/dev/dev_virtio_rng.c`). Attacker: the
+guest (the request queue and its buffers, from several vCPUs; the device
+works under the device lock). What it takes from the guest: the ring
+(dev_virtio.c's checks: chain length, loops, an index running ahead,
+addresses through guest_mem.h) and the buffers' lengths; it never reads
+their contents. A read-only or empty buffer is handed back with 0 bytes.
+Work per doorbell is bounded (64 buffers, 64 KB) and so is the total
+(1 MB/s, a 64 KB bucket): a guest asking without pause costs the host at
+most that much of `host_random()`, and what waits is served from the poll.
+No allocation, no thread. If the host's random source fails, nothing is
+given (the request goes back into the ring), never weaker bytes. The
+buffer the bytes pass through is cleared after each round. Tests:
+`tests/test_virtio_rng.sh` (ASan+UBSan: hostile buffers, looping chain,
+an index far ahead, a bad queue size, the full queue of 64 KB buffers),
+fuzz target `virtio_rng` (it also checks no buffer gets more than 4 KB
+or more than it holds).
+
 ## The process sandbox (WP-H, 2026-12-19; always on)
 
 Defence in depth for F6/S4 (docs/REVIEW_PLAN.md): every device model runs

@@ -3878,9 +3878,35 @@ static int selftest(const wchar_t *libarg)
             if (fs >= 0) {
                 g_run[fs].used = 1;
                 wcscpy(g_run[fs].dir, g_vms[k].dir);
-                TreeView_SelectItem(tv, TreeView_GetRoot(tv));   /* a snapshot taken powered off */
+                /* first as a VM an older vslop started: no control pipe. Said on
+                 * the reason line, Take and Restore off, a click refused with it */
+                for (int q = 0; q < g_sn.l.n; q++) if (g_sn.l.s[q].state) { TreeView_SelectItem(tv, g_sn.l.s[q].item); break; }
                 sn_info(sd);
                 char why[400];
+                get_text8(sd, IDC_SN_REASON, why, sizeof why);
+                ST(strstr(why, "started by an older vslop") && strstr(why, "power it off and start it again from this manager") &&
+                   !IsWindowEnabled(GetDlgItem(sd, IDC_SN_TAKE)) && !IsWindowEnabled(GetDlgItem(sd, IDC_SN_RESTORE)) &&
+                   !IsWindowEnabled(GetDlgItem(sd, IDC_SN_DELETE)),
+                   "running without a control pipe: Take, Restore and Delete off, and why: %s", why);
+                join_w(p, lib, L"snapshots-oldvslop.bmp"); save_bmp(sd, p);
+                wcscpy(g_sn_cmd, L"none");
+                g_st_last_ask[0] = 0;
+                SnTake t0 = { "Old one", "" };
+                sn_take(sd, &t0);
+                ST(!wcscmp(g_sn_cmd, L"none") && strstr(g_st_last_ask, "started by an older vslop"),
+                   "and Take refused with it, vslop not run: %s", g_st_last_ask);
+                /* then with its control pipe there (a stand-in that never answers) */
+                char pid8[MGR_ID_MAX + 1], fn8[MGR_NAME * 3];
+                w2u(vm_folder_name(&g_vms[k]), fn8, sizeof fn8);
+                mgr_attach_id(g_vms[k].vm.name[0] ? g_vms[k].vm.name : fn8, pid8, sizeof pid8);
+                wchar_t ppn[MGR_ID_MAX + 40];
+                _snwprintf(ppn, MGR_ID_MAX + 39, L"\\\\.\\pipe\\vslop-%hs", pid8);
+                ppn[MGR_ID_MAX + 39] = 0;
+                HANDLE ph = CreateNamedPipeW(ppn, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                                             1, 4096, 4096, 0, NULL);
+                ST(ph != INVALID_HANDLE_VALUE, "a stand-in control pipe");
+                TreeView_SelectItem(tv, TreeView_GetRoot(tv));   /* a snapshot taken powered off */
+                sn_info(sd);
                 get_text8(sd, IDC_SN_REASON, why, sizeof why);
                 int sel = sn_selected(sd);
                 ST(IsWindowEnabled(GetDlgItem(sd, IDC_SN_TAKE)) && !IsWindowEnabled(GetDlgItem(sd, IDC_SN_DELETE)) &&
@@ -3902,10 +3928,11 @@ static int selftest(const wchar_t *libarg)
                     int before = g_sn.l.n;
                     sn_take(sd, &t3);
                     ST(wcsstr(g_sn_cmd, L" snapshot \"") && !wcsstr(g_sn_cmd, L"-snapshot") && wcsstr(g_sn_cmd, L" take \"Live one\"") &&
-                       strstr(g_sn.last, "without a control pipe") && g_sn.l.n == before,
+                       strstr(g_sn.last, "control pipe did not answer") && g_sn.l.n == before,
                        "a running VM's take goes through vslop snapshot and its control pipe: %ls -> %s (%d -> %d)", g_sn_cmd, g_sn.last, before, g_sn.l.n);
                     DeleteFileW(pf);
                 }
+                if (ph != INVALID_HANDLE_VALUE) CloseHandle(ph);
                 g_run[fs].used = 0;
                 g_run[fs].dir[0] = 0;
             }

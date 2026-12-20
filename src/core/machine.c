@@ -36,6 +36,7 @@
 #include "dev/dev_virtio_net.h"
 #include "dev/dev_virtio_serial.h"
 #include "dev/dev_virtio_input.h"
+#include "dev/dev_virtio_rng.h"
 #include "dev/dev_virtio_blk.h"
 #include "bios/bios_boot.h"
 #include "dev/dev_fw.h"
@@ -112,6 +113,7 @@ static const MachDev machine_devs[] = {
     { "virtio-serial",virtio_serial_register,NULL,          vser_poll,     NULL },   /* -agent: the guest agent's port */
     { "virtio-input", virtio_input_register, NULL,          vin_poll,      NULL },   /* -virtio-input: keyboard and tablet */
     { "virtio-blk",   virtio_blk_register,   NULL,          vblk_poll,     NULL },   /* -hd-bus virtio: -hda on virtio-blk */
+    { "virtio-rng",   virtio_rng_register,   NULL,          vrng_poll,     NULL },   /* -rng (on by default): entropy at 00:18.0 */
     { "hda",          hda_register,          NULL,          hda_poll,      NULL },   /* -audio: HD Audio at 00:1B.0 */
     { "uefi vars",    NULL,                  NULL,          fw_vars_poll,  fw_vars_save },   /* -bios-vars (dev_fw.h) */
     { "tpm state",    NULL,                  NULL,          tpm_state_poll, tpm_state_save }, /* -tpm's file */

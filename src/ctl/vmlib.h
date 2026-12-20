@@ -101,8 +101,20 @@ int vmlib_is_command(const char *word);
 /* args[0..n) as one Windows command line (each quoted so that
  * CommandLineToArgvW gives it back: the manager's mgr_cmdline()). 1 = ok */
 int vmlib_cmdline(const char *const *args, int n, char *out, size_t outn);
+/* The library VM whose disk snapshots froze disk (a path as given to
+ * -hda or -drive): frozen_in(VM folder, disk's full path) is asked for each
+ * VM of the library (disk_snap.h dsnap_frozen_in()). 1 = found, its name
+ * (vm.cfg's, else the folder's; untrusted text) in vm; 0 = none, or no
+ * library to look in. */
+int vmlib_disk_owner(const VmlibHost *h, const char *disk, int (*frozen_in)(const char *folder, const char *path),
+                     char *vm, size_t vmn);
 /* argv[1] is a word that does not start with '-': the command. Exit
  * status (an unknown word: 1 and a hint). */
 int vmlib_main(int argc, char **argv, const VmlibHost *h);
+
+/* A running VM without a control pipe (started by an older vslop): what
+ * vslop snapshot NAME take|restore says, as the manager's Snapshots window
+ * does (SN_OLD_VSLOP in src/manager_snap_win.h). %s: take or restore. */
+#define VMLIB_OLD_VSLOP "This VM was started by an older vslop: power it off and start it again from the manager to %s live snapshots"
 
 #endif /* VSLOP_CTL_VMLIB_H */

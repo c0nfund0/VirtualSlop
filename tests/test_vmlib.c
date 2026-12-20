@@ -61,6 +61,16 @@ static int fake_ctl(const char *id, const char *cmd, char *reply, size_t replyn,
     return ctl_ret;
 }
 /* run a command, its stdout into out */
+/* frozen_in for vmlib_disk_owner(): Gamma Dir's snapshots froze .../outside.img */
+static int frozen_calls; static char frozen_path[PATH_MAX + 64];
+static int fake_frozen_in(const char *folder, const char *path)
+{
+    frozen_calls++;
+    snprintf(frozen_path, sizeof frozen_path, "%s", path);
+    size_t n = strlen(folder);
+    return n >= 10 && !strcmp(folder + n - 10, "/Gamma Dir") && strstr(path, "/outside.img") != NULL;
+}
+static int run_err;   /* 1: run() takes stderr into out too */
 static int run(VmlibHost *h, char *out, size_t n, ...)
 {
     char *argv[16] = { "vslop" };
@@ -72,12 +82,15 @@ static int run(VmlibHost *h, char *out, size_t n, ...)
     fflush(stdout);
     char tmp[PATH_MAX + 16];
     snprintf(tmp, sizeof tmp, "%s/out.txt", root);
-    int save = dup(1);
+    int save = dup(1), save2 = run_err ? dup(2) : -1;
     int f = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    dup2(f, 1); close(f);
+    dup2(f, 1);
+    if (run_err) dup2(f, 2);
+    close(f);
     int rc = vmlib_main(argc, argv, h);
-    fflush(stdout);
+    fflush(stdout); fflush(stderr);
     dup2(save, 1); close(save);
+    if (save2 >= 0) { dup2(save2, 2); close(save2); }
     size_t got = 0;
     char *b = vlp_read_file(tmp, 1 << 20, &got);
     snprintf(out, n, "%s", b ? b : "");
@@ -131,6 +144,18 @@ int main(void)
           !strcmp(v[3].folder, "Gamma Dir"), "order %s %s %s %s", v[0].folder, v[1].folder, v[2].folder, v[3].folder);
     CHECK(n == 7 && v[0].ok && !v[1].ok && strstr(v[1].err, "nonsense-key"), "ok flags; bad: %s", n == 7 ? v[1].err : "");
     free(v);
+
+    /* vmlib_disk_owner(): which library VM froze a disk; the path made full */
+    char owner[64] = "";
+    CHECK(vmlib_disk_owner(&h, "outside.img", fake_frozen_in, owner, sizeof owner) && !strcmp(owner, "Ünicode \"q\"") &&
+          frozen_path[0] == '/', "disk owner: \"%s\", asked about %s", owner, frozen_path);
+    frozen_calls = 0;
+    CHECK(!vmlib_disk_owner(&h, "/elsewhere/other.img", fake_frozen_in, owner, sizeof owner) && frozen_calls == 7,
+          "a disk no VM froze: every VM asked (%d), none found", frozen_calls);
+    setenv("VSLOP_LIBRARY", "/nonexistent/lib", 1);
+    frozen_calls = 0;
+    CHECK(!vmlib_disk_owner(&h, "outside.img", fake_frozen_in, owner, sizeof owner) && !frozen_calls, "no library: no owner");
+    setenv("VSLOP_LIBRARY", lib, 1);
 
     /* name matching */
     VlVm one;
@@ -246,8 +271,13 @@ int main(void)
     CHECK(strstr(out, "running"), "running.pid seen:\n%s", out);
     vl_find(&c, "Ünicode \"q\"", &one, err, sizeof err);
     CHECK(vl_disk_busy(&c, &one, err, sizeof err) && strstr(err, "is in use by the running VM"), "disk busy: %s", err);
+    run_err = 1;
     rc = run(&h, out, sizeof out, "snapshot", "alpha", "take", "x", NULL);
-    CHECK(rc == 1 && snap_calls == 1, "snapshot take while running, no control pipe: refused");
+    CHECK(rc == 1 && snap_calls == 1 && strstr(out, "started by an older vslop: power it off and start it again from the manager to take live snapshots") &&
+          strstr(out, "vslop start \"Alpha\""), "snapshot take while running, no control pipe: refused, saying why: %s", out);
+    rc = run(&h, out, sizeof out, "snapshot", "alpha", "restore", "x", NULL);
+    CHECK(rc == 1 && snap_calls == 1 && strstr(out, "to restore live snapshots"), "and restore: %s", out);
+    run_err = 0;
     /* live snapshots: take and restore through the control pipe; the rest refused */
     h.ctl = fake_ctl;
     rc = run(&h, out, sizeof out, "snapshot", "alpha", "take", "my snap", "-note", "50% done\\nok", NULL);
@@ -276,6 +306,6 @@ int main(void)
     char rm[PATH_MAX + 16];
     snprintf(rm, sizeof rm, "rm -rf '%s'", root);
     if (system(rm)) {}
-    printf("%s: %d checks%s\n", fails ? "FAIL" : "PASS", checks, fails ? "" : ": library, names, start's command line = the manager's, list, show, errors");
+    printf("%s: %d checks%s\n", fails ? "FAIL" : "PASS", checks, fails ? "" : ": library, names, start's command line = the manager's, list, show, errors, a frozen disk's VM");
     return fails ? 1 : 0;
 }

@@ -405,15 +405,13 @@ static int vlw_usb_list(int port, struct MgrUsbHost *out, int max, char *err, si
 
 static UINT vlw_old_cp;
 static void vlw_restore_cp(void) { if (vlw_old_cp) SetConsoleOutputCP(vlw_old_cp); }
-static int vlw_main(int argc, char **argv, int (*snapshot)(int argc, char **argv))
+/* The host for vmlib_main() and vmlib_disk_owner() */
+static VmlibHost vlw_host(int (*snapshot)(int argc, char **argv))
 {
     static char self[VLW_U8];
     wchar_t w[VLW_PATH];
     DWORD r = GetModuleFileNameW(NULL, w, VLW_PATH);
     if (!r || r >= VLW_PATH || !vlw_w2u(w, self, sizeof self)) self[0] = 0;
-    vlw_old_cp = GetConsoleOutputCP();   /* names and paths are UTF-8 */
-    if (vlw_old_cp && SetConsoleOutputCP(CP_UTF8)) atexit(vlw_restore_cp);
-    else vlw_old_cp = 0;
     VmlibHost h;
     memset(&h, 0, sizeof h);
     h.has_attach = 1;
@@ -436,6 +434,14 @@ static int vlw_main(int argc, char **argv, int (*snapshot)(int argc, char **argv
     h.snapshot = snapshot;
     h.sleep_ms = vlw_sleep_ms;
     h.usb_list = vlw_usb_list;
+    return h;
+}
+static int vlw_main(int argc, char **argv, int (*snapshot)(int argc, char **argv))
+{
+    vlw_old_cp = GetConsoleOutputCP();   /* names and paths are UTF-8 */
+    if (vlw_old_cp && SetConsoleOutputCP(CP_UTF8)) atexit(vlw_restore_cp);
+    else vlw_old_cp = 0;
+    VmlibHost h = vlw_host(snapshot);
     return vmlib_main(argc, argv, &h);
 }
 #endif /* VSLOP_VMLIB_WIN_H */

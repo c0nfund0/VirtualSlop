@@ -51,7 +51,7 @@ void die(const char *fmt, ...)
     vfprintf(stderr, fmt, a);
     va_end(a);
     fputc('\n', stderr);
-    exit(1);
+    exit(3);   /* not 1: the command's refusals (exit 1) must not come from die() */
 }
 int g_rtc_utc = 1;
 uint64_t g_disk_reserve = 0;

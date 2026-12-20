@@ -473,7 +473,7 @@ static void test_profile_machine(void)
     profile_finish(7, argv2);
     CHECK(g_ahci == 0, "no CD: no AHCI");
     pci_reset();
-    int ide = 0, xhci = 0, e1k = 0, net = 0, vin = 0, vga = 0;
+    int ide = 0, xhci = 0, e1k = 0, net = 0, vin = 0, vga = 0, rng = 0;
     for (int s = 0; s < 32; s++)
         for (int f = 0; f < 8; f++) {
             bus_out(0xCF8, 4, 0x80000000u | (uint32_t)s << 11 | (uint32_t)f << 8);
@@ -485,9 +485,11 @@ static void test_profile_machine(void)
             if (id == 0x10411AF4u) net++;
             if (id == 0x10521AF4u) vin++;
             if (id == 0x10501AF4u) vga++;
+            if (id == 0x10441AF4u) rng++;
         }
     CHECK(!ide && !xhci && !e1k, "no IDE, xHCI or e1000e function on the bus");
     CHECK(vin == 2, "two virtio-input functions (%d)", vin);
+    CHECK(rng == 1, "virtio-rng kept under the profile (%d)", rng);
     (void)net; (void)vga;
     g_profile_secure = 0;
 }

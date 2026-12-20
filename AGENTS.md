@@ -176,6 +176,7 @@ SECURITY.md. Update the row and its STATE.md entry together.
 | USB (xHCI tablet + keyboard) | OVMF, Linux | Ubuntu, Windows 11 | - |
 | Host USB devices over USB/IP (`-usbdev`, `usb attach/detach`), isochronous IN (webcams, 2026-12-19) | `test_usb_pass.sh` (fake server, hostile servers, hostile isochronous replies and their races, a fake UVC camera through Isoch TDs), `test_usb_pass_linux.sh` (Alpine reads/writes two fake disks), `test_usb_isoch_linux.sh` (two fake UVC cameras captured at once under uvcvideo, Ubuntu kernel) | owner 2026-12-19 (proof-of-concept build of the same code): two UVC cameras via usbipd-win in Ubuntu 24.04, 600 frames each at 1280x1024 MJPEG 10 fps, none missing | sticks and serial adapters via usbipd-win; a Windows guest; isochronous OUT (not implemented); the manager's USB page |
 | USB devices in the manager (vm.cfg `usb-device` by VID:PID, Settings > USB devices, Share = `usbipd bind` elevated, Attach/Detach now; `vslop start NAME`) | `test_manager.sh` (parser on hostile input, `--selftest` under Wine with a stand-in usbipd.exe), `test_vmlib.sh` (KVM: found in `usbip_fake.py`'s list), fuzz `usbipd` | - | all of it: usbipd-win, the elevation prompt, real devices |
+| virtio-rng (`-rng`, on by default since 0.4; `-rng off`) | `test_virtio_rng.sh` (unit, rate limit, failing source, hostile rings), fuzz `virtio_rng`, `test_virtio_rng_linux.sh` (Alpine virtio_rng: `/dev/hwrng`, 3 MB in 3 s) | - | all of it; viorng in a Windows guest; a 0.3 snapshot loaded on WHP |
 | virtio-input, `-profile secure` | Alpine evdev; secure profile with OVMF | - | all of it; vioinput in a Windows guest |
 | TPM 2.0 + PPI (default with `-bios` + `-hda`: DISK.tpm; `-tpm none`) | unit, Linux `tpm_crb`/`tpm_ppi`, measured boot; the default file (`test_defaults_linux.sh`) | Windows 11: setup check, `Get-Tpm` ready, PPI 1.3 | tpm.msc "Clear TPM"; the default TPM file on WHP; the state file written once a second (SEC-013) |
 | Shared folders (virtio-fs) | unit + escape suite; `test_virtiofs_linux.sh` written | Linux virtiofs; Windows viofs + WinFsp | `,reserve=` and the descriptor budget (WP-J) |
@@ -195,8 +196,11 @@ SECURITY.md. Update the row and its STATE.md entry together.
 | Releases, update check (vslop-manager Preferences > Updates; release.yml, dev-build.yml) | `test_update.sh`, fuzz `update`, `test_release_tool.sh` (+ actionlint), `--selftest` under Wine against a local fake server, pictures | bench 2026-12-19 (owner, 0.2 test build): first-start question, Check now, Development warning | the workflows' first runs; MSVC with winhttp.lib |
 | Large pages for guest RAM (`-mem-pages`, off by default) | THP: `test_mem_pages_linux.sh` (huge pages counted in `stat`), unit test; `tools/memlat` | - | all of it: the privilege, `MEM_LARGE_PAGES` mapped by WHP, 2 MB SLAT (memlat), the dialog, manager checkbox |
 
-Known gaps: with `-noapic` the PCI devices get no interrupts (the built-in
-BIOS does not route PIRQs). Linux guests that load kernel modules crash
+Known gaps: `-noapic` routes PCI interrupts through the PIC with the
+built-in BIOS and `-kernel` (PIRQ A-D -> IRQ 10/11, `$PIR`;
+`test_pirq_linux.sh`: virtio-blk and virtio-net on XT-PIC, never run on
+WHP); with a UEFI firmware (`-bios`) it is refused, since vslop gives no
+ACPI tables without the APIC. Linux guests that load kernel modules crash
 intermittently on this development machine (nested KVM under VirtualBox,
 QUESTIONS.md 11), so module-heavy Linux tests run in CI
 (`tests/test_iso_boot.sh`).
@@ -220,7 +224,7 @@ lists what adding a device touches.
 |---|---|
 | `src/core/` | `vm_crash` (the "crashed" state, `-on-crash`), `base` (helpers, RAM globals, `VSLOP_DEBUG` switches, platform contract `host_*`/`hv_*`), `log` (`vlog()`, `log_once()`: vslop's messages, `VSLOP_LOG`), `guest_mem` (the only guest-physical -> host pointer code; ring-field accessors `gpa_ld16`/`gm_ld32`), `bus` (port + MMIO ranges), `machine` (the device table `machine_devs[]`: register, reset, poll, exit-save; `machine_reset()`, BIOS dispatch, `machine_poll()`), `linux_boot` (`-kernel`), `kbd_layout` (`-kbd`, typing text, `i8042_register()`), `input` (where host keys and the pointer go: virtio-input, USB or PS/2), `profile` (`-profile secure`, `-virtio-input`), `term_filter`, `vslop_config` (`-config`), `options` (the command line, both programs: `opts_parse()`, one table with the help text), `mem_pages` (`-mem-pages`: the decision, sizes, `stat` line, explanations; the allocation is the platform's), `capture` (`-record`, `-capture-dir`, the capture folder), `snap_fmt` + `vslop_snap` + `vslop_snap_dev` (snapshot format, CPU section, save/load driver; device sections in `snap_sects[]`), `fd_budget` (host descriptors shared by virtio-fs and the NAT), `cpu_topo.h`/`cpu_pmu.h`/`cpu_nested.h` (CPUID/MSR policy, header-only), `vslop_core.h` (includes every interface) |
 | `src/bios/` | built-in BIOS: `regs` (real-mode registers, interrupt injection), `bios_video` (INT 10h, CRTC), `bios_kbd` (INT 09h/16h), `bios_mouse`, `bios_disk` (drives, INT 13h, El Torito), `bios_boot`, `bios_fast.S` |
-| `src/dev/` | one device each: `pic_pit` (PIC, PIT, port 61h), `cmos`, `i8042`, `uart` (COM1), `dev_pci`, `dev_ata`, `dev_ahci`, `dev_pm`, `dev_ioapic`, `dev_acpi`, `dev_smbios`, `dev_fwcfg`, `dev_fw` + `dev_pflash` (`-bios`, `-bios-vars`), `dev_vga`, `dev_display` (pixels for every display), `dev_e1000e`, `dev_virtio` (transport) + `dev_virtio_net` / `dev_virtio_blk` (`-hd-bus virtio`) / `dev_virtio_gpu` / `dev_virtiofs` / `dev_virtio_serial` / `dev_virtio_input`, `dev_xhci` + `usb_hid` + `usb_pass` (host USB devices over USB/IP), `dev_tpm` (+ `tpm_ppi.asl`), `dev_hda` (HD Audio, `-audio`) |
+| `src/dev/` | one device each: `pic_pit` (PIC, PIT, port 61h), `cmos`, `i8042`, `uart` (COM1), `dev_pci`, `dev_ata`, `dev_ahci`, `dev_pm`, `dev_ioapic`, `dev_acpi`, `dev_smbios`, `dev_fwcfg`, `dev_fw` + `dev_pflash` (`-bios`, `-bios-vars`), `dev_vga`, `dev_display` (pixels for every display), `dev_e1000e`, `dev_virtio` (transport) + `dev_virtio_net` / `dev_virtio_blk` (`-hd-bus virtio`) / `dev_virtio_gpu` / `dev_virtiofs` / `dev_virtio_serial` / `dev_virtio_input` / `dev_virtio_rng` (`-rng`), `dev_xhci` + `usb_hid` + `usb_pass` (host USB devices over USB/IP), `dev_tpm` (+ `tpm_ppi.asl`), `dev_hda` (HD Audio, `-audio`) |
 | `src/net/` | `net_user` (the NAT behind either card), `net_nohost`, `usbip` (the USB/IP protocol, client side) |
 | `src/disk/` | `disk_vdi`, `disk_vbox` (VirtualBox images and `.vbox`), `disk_guard` (write failures -> pause, `-werror`, `-disk-reserve`, `-compact`), `drives` (`-drive`: extra disks and CDs, where each one goes), `disk_snap` + `disk_snap_ops` (disk snapshots: snapshots.cfg, `vslop -snapshot`), `vdi_diff` (differencing VDIs, merge) |
 | `src/ctl/` | `control` (control port), `ctl_options` (`-control`/`-serial` for the option table), `gdbstub`, `serial_tcp`, `agent` + `agent_proto` (guest agent, `-agent`), `vnc` (`-vnc`: RFB server, its own DES), `vmlib` (`vslop list|start|stop...` on the manager's library) |
@@ -423,6 +427,9 @@ How the build and tests compile these: docs/CODING.md 1.3a.
   (+ `.c`), `tests/fuzz/fuzz_virtio_input.c`,
   `tests/test_virtio_input_linux.sh` (+ `tests/vin_evtest.c`, a static
   evtest for the guest's initramfs)
+- `src/dev/dev_virtio_rng.c` - virtio-rng (`-rng`, on by default; entropy
+  from `host_random()`, 64 KB per doorbell, 1 MB/s); `tests/test_virtio_rng.sh`
+  (+ `.c`), `tests/fuzz/fuzz_virtio_rng.c`, `tests/test_virtio_rng_linux.sh`
 - `src/dev/dev_virtio_blk.c` - virtio-blk (`-hd-bus virtio`); `tests/test_virtio_blk.sh`
   (+ `.c`), `tests/fuzz/fuzz_virtio_blk.c`, `tests/test_virtio_blk_linux.sh`
   (KVM: Alpine, OVMF, full drive, VDI, AHCI comparison)

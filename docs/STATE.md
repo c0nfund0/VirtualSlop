@@ -489,7 +489,12 @@ Device status in one line each (Linux/KVM):
   (`pci_bios_route()` in `src/dev/dev_pci.c`); only without the APIC.
   `tests/test_fw_tables.sh` checks it, `tests/test_pirq_linux.sh` (KVM):
   Alpine `-noapic` finds INT A -> IRQ 11 and a virtio disk works on
-  XT-PIC. Not run on WHP. Known gaps: network: owner measured 1.1 Gbit/s
+  XT-PIC, and (2026-12-20) the virtio-net card gets a DHCP lease on its
+  XT-PIC line. With `-bios` (OVMF) `-noapic` is refused since 2026-12-20:
+  vslop gives no ACPI tables without the APIC, OVMF's own have no FADT,
+  Linux then clears the ELCR expecting ACPI to route the PCI IRQs, and
+  level interrupts are lost (tried on KVM: virtio-net got no DHCP lease).
+  Not run on WHP. Known gaps: network: owner measured 1.1 Gbit/s
   down, 310 Mbit/s up on Windows 11/WHP before the speed work above;
   after it (2026-12-17) 1.4-1.7 Gbit/s down (peaks 2.6), 300-430 Mbit/s up.
   Upload is bounded by per-packet cost: one 16 KB TSO packet per transmit
@@ -1046,6 +1051,28 @@ Device status in one line each (Linux/KVM):
   exit 1, after a recovery exit 0. Not run on WHP: the window title,
   -attach, snapshot save while crashed (D: space), `-on-crash` itself
   (the host's vslop_mgr.py does not know it until reinstalled).
+- virtio-rng (2026-12-20, branch feature/0.4-small; docs/ROADMAP_1.0.md
+  0.4): `-rng [on|off]`, on by default and kept under `-profile secure`
+  (paravirtual, reads nothing from the guest, rate-limited; an untrusted
+  guest is better off with good keys). `src/dev/dev_virtio_rng.c`: PCI
+  00:18.0, 1AF4:1044, class FF0000h, one queue of 64; bytes only from
+  `host_random()` (a failure rolls the request back into the ring: it
+  waits, nothing else is given); at most 4 KB per buffer, 64 KB per
+  doorbell, a 1 MB/s token bucket 64 KB deep, the rest served from
+  `vrng_poll()`. Snapshot section RNG0 (optional: a 0.3 snapshot is
+  loaded with `-rng on`, owner 2026-12-20: what 0.2/0.3 wrote keeps
+  loading - the PCI function is `snap_optional`, so the snapshot may lack
+  it, and the device is left as at power-on; a -rng off snapshot the same;
+  refused: the state with `-rng off`, or the state without its PCI
+  function). `stat` line. Guest tools
+  disc: viorng. Tested: `tests/test_virtio_rng.sh` (ASan+UBSan, 80
+  checks), fuzz target `virtio_rng` (seeds; gcc standalone run on 3000
+  mutated inputs, clean), `tests/test_snapshot.sh` (RNG0 round trip; a
+  0.3-style and a -rng off snapshot load with -rng on), KVM `tests/test_virtio_rng_linux.sh` (Alpine 6.6
+  virtio_rng: rng_current virtio_rng.0, 4096 bytes that gzip does not
+  shrink, 3 MB in about 3 s; `-rng off`: no device; a snapshot saved
+  with `-rng off` loaded into a `-rng on` vslop, the guest goes on). Never run on WHP;
+  viorng in a Windows guest never tried.
 - virtio-input and the secure profile (2026-12-19, branch
   feature/virtio-input; owner approved, docs/ROADMAP.md Stage S.5):
   `-virtio-input` adds a virtio keyboard (00:10.0) and tablet (00:11.0),
