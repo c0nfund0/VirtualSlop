@@ -141,6 +141,9 @@ in full and refuses a damaged one).
     note = first line                      # repeat for more lines
     images = 1                             # the frozen image, per disk
 
+- vslop writes `format = 2` only when a raw base carries a hash; a
+  VDI-only tree, or one whose raw bases have none, is written as
+  `format = 1`, so a 0.4 vslop reads it unchanged.
 - `image = ID,PARENT,raw|vdi,{UUID},SIZE,MTIME,HASH,PATH` (format 2, 0.5;
   format 1, 0.4 and older, has no HASH field and is still read as it was):
   every image file of the chain. A raw base has a UUID only here, and its
@@ -163,6 +166,10 @@ in full and refuses a damaged one).
   AUD-03). HASH is recorded when a raw base is frozen (take) and
   refreshed when a delete merges into it (delete, repair); a linked
   clone's base record carries the source's HASH unchanged.
+  Limitation: the modification time is the fast path, so an edit that
+  also restores the recorded time is not detected (format 1 had the same
+  property); the hash catches every change whose time differs, which
+  includes copies of the folder that do not keep file times.
 - `drop = ID`, `pending = take|cleanup|delete N`: an operation that was
   cut off; the next one (or `repair`) finishes it.
 - `state = Snapshots/{UUID}.state` per snapshot: a snapshot of the running

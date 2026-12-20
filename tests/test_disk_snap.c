@@ -484,6 +484,19 @@ int main(int argc, char **argv)
         printf("%s\n", d.vdi && d.vdi->mem ? "memory" : "file");
         return 0;
     }
+    if (!strcmp(cmd, "hash")) {   /* SHA-256 of FILE (dsnap_hash_file), for known-answer tests */
+        HostFile h;
+        int ro = 0;
+        if (!host_open(&h, argv[i + 1], 0, &ro)) die("cannot open %s", argv[i + 1]);
+        uint8_t out[DSNAP_HASH_LEN];
+        int ok = dsnap_hash_file(h, host_size(h), out);
+        host_close(h);
+        if (!ok) die("read failed");
+        char hex[DSNAP_HASH_LEN * 2 + 1];
+        dsnap_hash_text(out, hex);
+        printf("%s\n", hex);
+        return 0;
+    }
     if (argc - i < 3) die("%s needs VM and MODEL", cmd);
     int wr = !strcmp(cmd, "write");
     char *path = current(argv[i + 1]);

@@ -56,7 +56,8 @@
 
 #define DSNAP_FILE      "snapshots.cfg"
 #define DSNAP_DIR       "Snapshots"
-#define DSNAP_FORMAT    2   /* 2 (0.5): image lines carry a content hash; 1 still read */
+#define DSNAP_FORMAT    2   /* 2 (0.5): image lines may carry a content hash; written only
+                              * when a raw base has one - otherwise the file stays format 1 */
 #define DSNAP_MAX_DISKS 9            /* -hda and 8 -drive disks */
 #define DSNAP_MAX_SNAPS 200
 #define DSNAP_MAX_IMAGES 2048

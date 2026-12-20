@@ -88,6 +88,18 @@ for kind in raw vdi; do
     V=vm-$kind
     mkvm $V $kind
     q $T snap $V take S1 -note 'first\nsecond line'
+    # the format written: 2 only when a raw base carries a content hash;
+    # a VDI-only tree stays format 1, so a 0.4 vslop reads it unchanged
+    if [ $kind = raw ]; then
+        grep -q '^format = 2' $V/snapshots.cfg || fail "raw tree is not format 2"
+        awk -F, '/^image = / && NF != 8 {exit 1}' $V/snapshots.cfg || fail "raw: an image line without the hash field"
+        grep -qE '^image = 1,0,raw,\{[^}]*\},[0-9]+,[0-9]+,[0-9a-f]{64},' $V/snapshots.cfg || fail "raw: the base has no content hash"
+        q $T tree $V/snapshots.cfg                     # format 2 round-trips
+    else
+        grep -q '^format = 1' $V/snapshots.cfg || fail "VDI-only tree is not format 1"
+        awk -F, '/^image = / && NF != 7 {exit 1}' $V/snapshots.cfg || fail "VDI-only: an image line with a hash field"
+        q $T tree $V/snapshots.cfg                     # re-reads as 0.4 does, round-trips
+    fi
     cp $V/m0 $V/m1; q $T write $V $V/m1 1
     q $T snap $V take S2
     cp $V/m1 $V/m2; q $T write $V $V/m2 2; q $T read $V $V/m2
@@ -298,6 +310,14 @@ bad "format = 2\ndisk = d.img\nimage = 1,0,raw,$U,10,0,0123,d.img\ntop = 1\n" "a
 bad "format = 2\ndisk = d.img\nimage = 1,0,raw,$U,10,0,$HU64,d.img\ntop = 1\n" "an uppercase hash"
 bad "format = 2\ndisk = d.img\nimage = 1,0,raw,$U,10,0,$HZ64,d.img\ntop = 1\n" "a non-hex hash"
 bad "format = 2\ndisk = d.img\nimage = 1,0,raw,$U,10,0,$H64,d.img\nimage = 2,1,vdi,$W,0,0,$H64,e\ntop = 2\n" "a vdi image with a hash"
+# SHA-256 known-answer tests (FIPS 180-4 vectors) and agreement with sha256sum
+printf 'abc' >kat3; [ "$($T hash kat3)" = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad ] || fail "SHA-256 KAT: abc"
+: >kat0; [ "$($T hash kat0)" = e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 ] || fail "SHA-256 KAT: empty"
+printf 'abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq' >kat448
+[ "$($T hash kat448)" = 248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1 ] || fail "SHA-256 KAT: 448-bit"
+head -c 5000000 /dev/urandom >katr
+[ "$($T hash katr)" = "$(sha256sum katr | cut -d' ' -f1)" ] || fail "SHA-256 vs sha256sum"
+rm -f kat3 kat0 kat448 katr
 bad 'format = 1\ndisk = d.img\nimage = 1,0,raw,{x},10,0,d.img\ntop = 1\n' "a bad UUID"
 bad "format = 1\ndisk = d.img\nimage = 1,2,raw,$U,0,0,d.img\nimage = 2,1,vdi,$W,0,0,e\ntop = 1\n" "a loop"
 bad "format = 1\ndisk = d.img\nimage = 1,0,raw,$U,0,0,d.img\nimage = 1,0,raw,$W,0,0,d.img\ntop = 1\n" "an id twice"

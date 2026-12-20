@@ -587,17 +587,28 @@ char *dsnap_format(const DsTree *t, size_t *n)
 {
     DsBuf b = { NULL, 0, 0, 0 };
     char u[40], v[4200];
+    /* Format 2 only when a raw base carries a content hash; a VDI-only
+     * tree, or one whose raw bases have none (carried over from format 1,
+     * or cleared while a delete's merge is pending), stays format 1, so a
+     * 0.4 vslop reads it unchanged. */
+    int f2 = 0;
+    for (int i = 0; i < t->nimg; i++) if (t->img[i].raw && t->img[i].have_hash) f2 = 1;
     ds_put(&b, "# vslop disk snapshots (docs/VM_FORMAT.md \"Disk snapshots\").\n"
                "# Written by vslop -snapshot and vslop-manager: do not edit.\n");
-    ds_put(&b, "format = %d\n", DSNAP_FORMAT);
+    ds_put(&b, "format = %d\n", f2 ? DSNAP_FORMAT : 1);
     for (int d = 0; d < t->ndisk; d++) ds_kv(&b, "disk", t->disk[d]);
     for (int i = 0; i < t->nimg; i++) {
         const DsImage *im = &t->img[i];
-        char hs[DSNAP_HASH_LEN * 2 + 1] = "-";
-        if (im->raw && im->have_hash) dsnap_hash_text(im->hash, hs);
         dsnap_uuid_text(im->uuid, u);
-        snprintf(v, sizeof v, "%d,%d,%s,%s,%llu,%llu,%s,%s", im->id, im->parent, im->raw ? "raw" : "vdi", u,
-                 (unsigned long long)im->size, (unsigned long long)im->mtime, hs, im->path);
+        if (f2) {
+            char hs[DSNAP_HASH_LEN * 2 + 1] = "-";
+            if (im->raw && im->have_hash) dsnap_hash_text(im->hash, hs);
+            snprintf(v, sizeof v, "%d,%d,%s,%s,%llu,%llu,%s,%s", im->id, im->parent, im->raw ? "raw" : "vdi", u,
+                     (unsigned long long)im->size, (unsigned long long)im->mtime, hs, im->path);
+        } else {
+            snprintf(v, sizeof v, "%d,%d,%s,%s,%llu,%llu,%s", im->id, im->parent, im->raw ? "raw" : "vdi", u,
+                     (unsigned long long)im->size, (unsigned long long)im->mtime, im->path);
+        }
         ds_kv(&b, "image", v);
     }
     for (int i = 0; i < t->nimg; i++) if (t->img[i].drop) ds_put(&b, "drop = %d\n", t->img[i].id);
