@@ -56,8 +56,8 @@ USB stick and a USB serial adapter work in a Windows and a Linux guest.
   reviewed, every SECURITY.md finding fixed, fuzzing of every device model
   in CI (already running), the Windows sandbox tightened (AppContainer or
   low integrity, if WHP allows it).
-- Networking: port forwarding into the guest; a host-only network and an
-  internal network between VMs (guests only: no internet, no host); an
+- Networking (port forwarding left out for now: owner, 2026-12-20): a
+  host-only network and an internal network between VMs (guests only: no internet, no host); an
   isolated mode with packet capture.
 - DNS control in the built-in NAT (owner, 2026-12-19), no drivers or admin
   rights needed:
@@ -106,8 +106,7 @@ USB stick and a USB serial adapter work in a Windows and a Linux guest.
   old form.
 
 Done when: the threat model and review are published in SECURITY.md with
-no open Critical or High findings; a guest's web server is reachable from
-the host through a port forward and two VMs reach each other on an
+no open Critical or High findings; two VMs reach each other on an
 internal network, on Windows; a guest's DNS queries are logged, an own
 entry and a sinkhole answer are used by the guest; the format documents carry a "stable since
 0.4" line and tests load files written by 0.2 and 0.3.
@@ -185,7 +184,10 @@ and both packages install, start a VM and uninstall cleanly in CI.
 
 ## After 1.0 (from the comparison, owner 2026-12-19)
 
-Wanted, but not needed to replace VirtualBox for everyday VMs: several
+Wanted, but not needed to replace VirtualBox for everyday VMs: port
+forwarding into the guest (left out of 0.4 by the owner, 2026-12-20; a
+forward off 127.0.0.1 would be a listener without a token, AGENTS.md
+security rule 5, to be decided with it); several
 monitors; a microphone (audio input); a remote display that carries sound,
 USB and the clipboard (RDP or SPICE); drag and drop and a seamless mode;
 PXE network boot; disk encryption (and the TPM state file encrypted);
