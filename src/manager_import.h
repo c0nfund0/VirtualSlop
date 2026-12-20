@@ -594,6 +594,32 @@ static int imp_fix_value(const ImpEnv *env, ImpResult *r, const char *name, cons
         int w = snprintf(out, outn, "wav:%s", b);
         return w > 0 && (size_t)w < outn;
     }
+    if (o->kind == CFG_NET) {   /* capture=FILE: the name only, into the VM's folder (as wav: above) */
+        size_t on = 0;
+        for (const char *q = val; ; ) {
+            size_t pl = strcspn(q, ",");
+            const char *part = q;
+            size_t partl = pl;
+            char nm[MGR_PATH];
+            if (pl > 8 && !strncmp(q, "capture=", 8) && pl - 8 < sizeof nm) {
+                memcpy(nm, q + 8, pl - 8); nm[pl - 8] = 0;
+                const char *b = imp_base(nm), *c = strrchr(b, ':');
+                if (c) b = c + 1;
+                if (!*b || !strcmp(b, "..") || !strcmp(b, ".")) { imp_say(&r->msgs, IMP_ERROR, "%s %s: capture= has no file name", name, val); return 0; }
+                if (b != nm) imp_say(&r->msgs, IMP_NOTE, "%s %s: the capture is written into the VM's folder as %s (a VM file names files inside its folder only)", name, val, b);
+                if (on + 8 + strlen(b) + 2 > outn) return 0;
+                memcpy(out + on, "capture=", 8); on += 8;
+                part = b; partl = strlen(b);
+            }
+            if (on + partl + 2 > outn) return 0;
+            memcpy(out + on, part, partl); on += partl;
+            q += pl;
+            if (!*q) break;
+            out[on++] = *q++;
+        }
+        out[on] = 0;
+        return 1;
+    }
     if (!strcmp(key, "vnc")) {
         MgrVnc x;
         if (!mgr_vnc_parse(val, &x) || !x.password[0]) return mgr_copy(out, outn, val);
@@ -705,7 +731,8 @@ static int imp_build(const ImpCmd *c, const ImpCheck *k, const ImpEnv *env, ImpR
         }
         if (!strcmp(key, "net") && v && (vm->net[0] || vm->nnic)) {   /* vslop: a second -net replaces card 0, -net none drops them all */
             if (!strcmp(v, "none")) { vm->net[0] = 0; vm->nnic = 0; }
-            else { snprintf(vm->net, sizeof vm->net, "%.63s", v); continue; }
+            else if (mgr_copy(vm->net, sizeof vm->net, v)) continue;
+            else { imp_say(&r->msgs, IMP_ERROR, "%s %s: too long for vm.cfg", it->name, v); continue; }
             imp_say(&r->msgs, IMP_NOTE, "%s %s: replaces the network card%s before it, as in vslop (the last -net wins)", it->name, v, vm->nnic ? "s" : "");
         }
         char err[300];

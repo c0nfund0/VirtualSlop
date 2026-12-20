@@ -262,7 +262,7 @@ static void sample_for(const char *name, const char **w, int *n)
         { "-drive", { "-drive", "/d/data,1.img,bus=virtio,ro", "-drive", "media=cdrom,file=/iso/b.iso" } },
         { "-vbox-snapshot", { "-hda", "/v/My VM.vbox", "-vbox-snapshot", "Before update" } },
         { "-guest-tools", { "-guest-tools", "/t/vslop-tools.iso", "-guest-tools" } },
-        { "-net", { "-net", "user,host,model=e1000e" } }, { "-nic", { "-net", "user", "-nic", "user,model=e1000e", "-nic", "user,restrict=internet" } },
+        { "-net", { "-net", "user,host,model=e1000e,capture=/d/n.pcap" } }, { "-nic", { "-net", "user", "-nic", "user,model=e1000e", "-nic", "user,restrict=internet" } },
         { "-usb", { "-usb" } }, { "-audio", { "-audio", "wav:/d/out.wav" } }, { "-virtio-input", { "-virtio-input" } },
         { "-profile", { "-bios", "/fw/OVMF.fd", "-profile", "secure" } }, { "-kbd", { "-kbd", "us" } }, { "-rtc", { "-rtc", "local" } },
         { "-vga", { "-vga", "std" } }, { "-uuid", { "-uuid", "6f1c2a90-4be3-4a5e-9d0c-1b2c3d4e5f60" } }, { "-tpm", { "-tpm", "/d/t.tpm" } },
@@ -285,6 +285,13 @@ static void sample_for(const char *name, const char **w, int *n)
  * is the VM's wav:out.wav, which reads back as /lib/VM/out.wav */
 static void imp_wav_rel(char *a)
 {
+    char *c = strstr(a, "capture=/d/n.pcap");   /* the same for a capture file */
+    if (c) {
+        static const char to2[] = "capture=/lib/VM/n.pcap";
+        size_t n2 = strlen(c + 17), k2 = sizeof to2 - 1;
+        memmove(c + k2, c + 17, n2 + 1);
+        memcpy(c, to2, k2);
+    }
     char *p = strstr(a, "wav:/d/out.wav");
     if (!p) return;
     static const char to[] = "wav:/lib/VM/out.wav";

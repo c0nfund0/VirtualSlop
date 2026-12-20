@@ -721,7 +721,7 @@ Device status in one line each (Linux/KVM):
   (CREATE_NEW + this-user ACL; reuse with FILE_FLAG_OPEN_REPARSE_POINT,
   no reparse point/folder/device, one link). Control `capture start
   [CARD] [NAME]` (bare name in the capture folder, never overwrites) /
-  `capture stop [CARD]`; `stat` lines. vm.cfg: capture= resolved against
+  `capture stop [CARD]`; `stat` lines. vm.cfg: capture= confined to (SEC-014) and resolved against
   the VM folder (as `audio = wav:`). vslop-manager: the card dialog's
   Network drop-down (4 modes; host only ticks and greys "reach this
   computer"), net lines up to 1200 bytes (`MGR_NET`) so a capture path

@@ -82,7 +82,7 @@ clang 14 static analyser. No product code was changed; the review added only
 | SEC-011 | Medium | NAT (`net_user.h`) | Guest reaches the host's loopback-only services through 10.0.2.2 | review | fixed (2026-12-18): no host access by default; `-net user,host` opts in; `restrict=internet` also blocks the LAN |
 | SEC-012 | Low | VDI parser (`disk_vdi.h`) | Header values drive huge allocations; 32-bit size wrap | review; fuzzer (out-of-memory) | fixed |
 | SEC-013 | Info | various | Hardening notes (emu_memory check, TPM state file writes, unchecked malloc, unlocked GUI reads) | review; gcc -fanalyzer | fixed (emu_memory, malloc; for 0.3 the TPM state file, written at most once a second); the GUI reads stay a note: a data race with no memory hazard |
-| SEC-014 | Medium | VM file (`vslop_config.c`) | `audio = wav:FILE` in a vm.cfg could name any file the user can write, outside the VM folder; vslop empties and overwrites it at start | review (2026-12-20, with the 0.4 capture= work) | fixed (2026-12-20): FILE must be inside the VM's folder (`cfg_path_inside()`), else the file is refused |
+| SEC-014 | Medium | VM file (`vslop_config.c`) | `audio = wav:FILE` in a vm.cfg could name any file the user can write, outside the VM folder; vslop empties and overwrites it at start | review (2026-12-20, with the 0.4 capture= work) | fixed (2026-12-20): FILE must be inside the VM's folder (`cfg_path_inside()`), else the file is refused; the same rule for `net = ...,capture=FILE` |
 
 Count: 2 Critical, 0 High, 4 Medium, 6 Low, 1 Info. Fixed so far (13 of 13):
 SEC-001, SEC-002, SEC-003, SEC-004, SEC-005, SEC-006 (2026-12-19: the last
@@ -2164,7 +2164,9 @@ anything, so it is the same trust level as the control port.
   length 0-299 with many byte values against the bounds.
 - **The capture file** is a new host file. From the command line or
   vm.cfg (the owner's path; vm.cfg's relative to the VM folder, as
-  `audio = wav:FILE`): made with O_CREAT|O_EXCL|O_NOFOLLOW, mode 0600
+  `audio = wav:FILE`, and like it confined to that folder: an absolute
+  path or `..` is refused, every `capture=` of the line checked,
+  SEC-014): made with O_CREAT|O_EXCL|O_NOFOLLOW, mode 0600
   (Windows: CREATE_NEW, an access list of this user, SYSTEM and the
   administrators); an existing file is only emptied and reused when it is
   a regular file of this user's with one link (Linux: opened
