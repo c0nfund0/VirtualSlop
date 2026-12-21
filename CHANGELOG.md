@@ -15,6 +15,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+## [0.4.1]
+
 ### Added
 - Release archives include `vslop-tools.iso` beside vslop for offline
   attachment with `-guest-tools`. The standalone ISO has the same contents.
@@ -761,6 +763,7 @@ date is the day of the version number; the tag is made by the owner
   see the warning at the top of README.md.
 
 [Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/e4e2b60...HEAD
+[0.4.1]: https://github.com/c0nfund0/VirtualSlop/pull/35
 [0.4.0]: https://github.com/c0nfund0/VirtualSlop/pull/29
 [0.3.0]: https://github.com/c0nfund0/VirtualSlop/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/c0nfund0/VirtualSlop/compare/v0.2.0...v0.2.1
