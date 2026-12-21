@@ -179,7 +179,28 @@ snapshots, screenshots and recording, the update check. (The script-driven
    [the guide](guide.html#need)) in one folder and start
    `vslop-manager.exe`.
 2. **New...**: a name, the type (Windows 11, Linux, Other), a new disk (size
-   in GB; a sparse file) or an existing `.img`/`.vdi`, and an install ISO.
+   in GB; a sparse file) or an existing `.img`/`.vdi`/`.vbox`, and an install
+   ISO. With an existing disk, choose **Keep in current location** (the
+   default: vm.cfg names the file where it is) or **Move into this VM's
+   folder** (a rename on the same drive - nothing is copied; the disk's
+   default TPM state, `DISK.tpm` beside it, follows). Move is not offered
+   for a `.vbox` (a VirtualBox VM with its own snapshots), for a disk with
+   `snapshots.cfg` beside it, for a VirtualBox differencing (snapshot)
+   `.vdi` or one that other images use as their parent (its snapshots are
+   found where it is), for a `.vdi` whose header is damaged, whose
+   dependents cannot be ruled out (a partial scan fails closed), or which
+   VirtualBox may know through a nearby `.vbox` or its media registry (the
+   checks mirror vslop's own VDI parser and fail closed), for a disk whose
+   file name (long or 8.3 alias) is one the VM's own files use, for a
+   read-only or otherwise not writable disk, one that is in use, or one on
+   another drive; the reason is shown, and when Move was selected but can
+   no longer be done, the dialog asks whether to Keep in place explicitly
+   (a `.vbox` is always kept in place). If a move or the saving of the new vm.cfg/manager.cfg
+   fails, what was moved is moved back, the config files are removed (a
+   folder without vm.cfg is not listed as a VM), the new folder is removed
+   when possible, and a file that cannot be moved back is named in the
+   message with where it stayed. **Import** > VirtualBox is unchanged: it
+   always uses the disks where they are.
 3. **Start**. The VM's window opens; its console output goes to
    `console.log` (**Log** shows it). **Stop** closes the VM's window, which
    is like pulling the plug: shut the guest down from inside first (or use
