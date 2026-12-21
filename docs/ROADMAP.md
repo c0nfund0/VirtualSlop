@@ -622,8 +622,9 @@ for debugging vslop itself (e.g. where a Windows boot stops).
 5. **Less detectable VM**: present as ordinary hardware where possible
    (CPUID hypervisor bit and leaves, device and firmware identity strings,
    ACPI OEM ids), for analysing software that behaves differently in a VM.
-   Timing differences cannot be hidden completely with hardware
-   virtualization.
+   Planned in detail in Stage A below (golden profile, SMBIOS/disk/MAC/
+   CPUID identity, probe logging). Timing differences cannot be hidden
+   completely with hardware virtualization.
 
 Out of scope with hardware virtualization: tracing every instruction, taint
 tracking, deterministic record/replay. Those need an emulator (QEMU TCG,
@@ -695,6 +696,99 @@ safe to run.
    (a build for sandboxes whose binary does not contain them at all).
 6. **Threat model document:** what is trusted, what the guest controls, and
    which configurations are supported for hostile guests.
+
+## Stage A - a realistic machine for malware analysis (anti-detection)
+Goal (2026-12-21): when a hostile sample is detonated in vslop, it should
+find ordinary hardware and run its full behaviour; the observation point
+stays outside the guest (Stage R), so there is nothing in the guest's
+address space to detect. This expands Stage R item 5 into a plan, from the
+standard anti-VM taxonomy (registry/process/file artifacts, MAC OUI,
+CPUID, SMBIOS, device names, hardware inventory, timing, backdoor ports,
+memory layout, environment, network, in-guest analysis artifacts).
+Everything identity-related is driven by a hardware template (item 1);
+vslop ships only templates built from public data - a lab's golden
+profile and golden images stay private to the team that owns the lab,
+and the repo never contains them.
+Current tells, verified in the code (2026-12-21): SMBIOS vendor/product
+are hardcoded "VirtualSlop"/"vslop PC" and the serial "VSLOP-..." (only
+`-uuid` is settable, `src/dev/dev_smbios.c`); the default MAC is QEMU's OUI
+52:54:00 (`,mac=` exists per card, `src/net/net_user.c`); disk identity
+strings are "VSLOP-HD-0001"/"vslop CD-ROM" (`src/dev/dev_ata.c`); the
+CPUID hypervisor leaves 0x40000000+ are exposed on WHP (`src/vslop.c`;
+on KVM they are filtered, `src/vslop_kvm.c`). Already good: no
+VMware/VirtualBox backdoor ports are emulated at all (nothing answers
+0x5658/0x5659 or the VBox ports), and WHP runs with hardware
+virtualization (EPT), so the classic timing and memory-layout tells are
+mostly gone.
+1. **Hardware templates and a golden profile file** (`-hw-template NAME`,
+   or `-profile-file FILE` / a section in vm.cfg; a new parser next to
+   `src/core/profile.c`): a template is one named real machine - "Dell
+   OptiPlex 7080", "ThinkPad T14 Gen 3", ... - described by public data
+   (SMBIOS strings, disk model, NIC model + PCI ID, MAC OUI, CPUID brand,
+   CPU count, RAM, disk size, screen size). A shipped `templates/` list
+   holds a few well-known models whose values are public; a lab's own
+   golden profile (captured from its physical reference machine) is a
+   file the user names, never shipped in the repo. Every device reads its
+   identity from the selected template, so the hardware inventory is
+   consistent by construction instead of a mix. A `randomize=` switch
+   varies the per-machine values per sample within the template's ranges
+   - UUID, SMBIOS serials, disk serials, the MAC's low 24 bits - so
+   samples cannot fingerprint the lab itself either.
+2. **SMBIOS strings** (`src/dev/dev_smbios.c`): vendor, product, version,
+   serial, manufacturer, board product - today only `-uuid` is settable.
+   Test: the table dump decoded by dmidecode in a Linux guest on KVM.
+3. **Disk and device identity**: model/serial strings from the template
+   in `dev_ata.c` / `dev_ahci.c` / `dev_virtio_blk.c` (today
+   "VSLOP-HD-..."). virtio's PCI vendor ID (Red Hat 0x1af4) is
+   identifiable by design: for analysis runs use e1000e + AHCI/IDE
+   (`,model=e1000e`, `-hd-bus`), which `-profile secure` already steers
+   toward. **NIC PCI identity**: today the e1000e is fixed at the Intel
+   82574L (8086:10D3); extend `,model=` to the real Intel NICs of the
+   template (82579LM 8086:1502, I219-LM 8086:15B7, ...) so `lspci` in the
+   guest shows the card the template machine actually has.
+4. **MAC cloned from known real devices**: each template carries the MAC
+   prefix of a real NIC (the OUI registrations are public IEEE data -
+   Intel, Realtek, Qualcomm/Atheros, ...), and `randomize=` fills the low
+   24 bits per sample. A MAC in a VM vendor's OUI range (52:54:00 QEMU,
+   00:0C:29 and 00:50:56 VMware, 08:00:27 VirtualBox, 00:03:FF Hyper-V)
+   is refused unless the profile names it explicitly.
+5. **CPUID masking**: hide the hypervisor bit (leaf 1 ECX bit 31) and the
+   0x40000000 signature, set a custom brand string - where the platform
+   allows. KVM can clear the bit; on WHP research first whether the bit
+   can be masked at all (WHP may set it unconditionally), and compensate
+   with items 2-4 where it cannot. Every read of a hypervisor leaf is
+   logged (item 7).
+6. **Consistent hardware inventory**: one profile fixes cores/RAM/disk/
+   screen so the guest sees one plausible machine.
+7. **Detection probes become intelligence** (the strongest defence, and
+   purely out-of-guest): trace hooks record every CPUID in the 0x40000000+
+   range, every IN to known backdoor ports (0x5658/0x5659 and the VBox
+   magic ports), and SIDT/SGDT/LIDT executions, into the run log, flagged
+   as sandbox-detection IOCs in the report. Builds on `-iotrace` and the
+   R.2 tracing.
+8. **Throwaway detonation runs** (mostly written): read-only or
+   snapshot-restored disks (Stage V, `disk_guard`), the fake internet of
+   0.4 (`restrict=isolated`, `dns-hosts=`, `dns=sinkhole:`, `redirect=`,
+   `dns-log`, `capture=`), `-net none` when no network is needed. The
+   workflow - one template, one golden disk, restore per sample - goes
+   into docs/USAGE.md as "Running a sample". **In-guest names** (guest
+   tools, services, drivers, process and file names - vmtoolsd.exe,
+   VBoxGuest, ...) live in the guest OS, so vslop cannot rename them;
+   they are scrubbed in the golden image itself (no VM-vendor strings,
+   no guest tools installed, plausible tool set), and the image build
+   randomizes per-sample names where a fixed profile would be
+   fingerprintable. vslop's own in-guest footprint stays off: the
+   analysis profile refuses `-agent` (item 9).
+9. **Out-of-guest instrumentation only for hostile samples**: the GDB
+   stub, the control port and tracing (R.2), physical memory dumps (R.3,
+   Volatility-readable). The analysis profile refuses `-agent` outright.
+
+Acceptance: run Al-Khaser and Pafish in a Windows 11 guest on WHP with
+the analysis profile; every check they can run from inside the guest
+either passes as real hardware or is a documented residual (timing
+side-channels; the hypervisor bit on WHP if it cannot be masked). Unit
+tests per feature: SMBIOS dump decoded by dmidecode, guest-visible MAC,
+CPUID leaves from a boot sector or Linux, the probe log lines present.
 
 ## Stage V - snapshots and fast restore
 **Status (2026-12-18): save and load work on a live guest**, through the

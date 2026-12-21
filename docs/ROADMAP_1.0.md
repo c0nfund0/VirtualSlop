@@ -251,7 +251,12 @@ monitors; a microphone (audio input); a remote display that carries sound,
 USB and the clipboard (RDP or SPICE); drag and drop and a seamless mode;
 PXE network boot; disk encryption (and the TPM state file encrypted);
 network filters per VM; PCI and GPU passthrough (to be researched: what
-WHP allows).
+WHP allows); a hardware-template "analysis" machine that presents as
+ordinary hardware to a detonated sample (Stage A in
+[ROADMAP.md](ROADMAP.md), 2026-12-21: named templates of real machines,
+SMBIOS/disk/NIC/MAC/CPUID identity from the template with per-sample
+randomization, MACs cloned from real NIC OUIs, detection-probe logging;
+the golden images and site profiles themselves are never shipped).
 
 ## Not in 1.0
 
