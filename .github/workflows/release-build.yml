@@ -10,9 +10,11 @@ name: Release build
 #   linux    Ubuntu 24.04: build/vslop (glibc 2.39; libtpms static, the
 #            system's OpenSSL and SDL2 dynamic) and the static
 #            build/vslop-agent; with MinGW-w64 and the pinned OpenSSL +
-#            libtpms + TRE (tools/build_mingw_tpm.sh): vslop.exe with the
-#            TPM, vslop-manager.exe, vslop-agent.exe; the guest tools disc;
-#            the libraries' licence texts. Hardening and version checks.
+#            libtpms + TRE (tools/build_mingw_tpm.sh) and libepoxy +
+#            virglrenderer (tools/build_mingw_virgl.sh, meson + ninja):
+#            vslop.exe with the TPM and the 3D GPU (-gpu3d), vslop-manager.exe,
+#            vslop-agent.exe; the guest tools disc; the libraries' licence
+#            texts. Hardening and version checks.
 #   firmware OVMF built from pinned source, checked and hashed for packaging.
 #   msvc     build.bat with MSVC on Windows (no TPM), hardening with --msvc.
 #   sign     HOOK for Authenticode signing of the Windows programs. Skipped
@@ -71,13 +73,18 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends \
             build-essential python3 file curl libssl-dev libsdl2-dev \
             mingw-w64 perl autoconf automake libtool pkg-config \
-            libarchive-tools xorriso
+            meson ninja-build libarchive-tools xorriso
 
       # From source, no cache: a release links exactly the pinned versions.
       - name: libtpms (Linux) and OpenSSL + libtpms + TRE (MinGW), pinned
         run: |
           ./tools/fetch_libtpms.sh
           ./tools/build_mingw_tpm.sh
+
+      - name: libepoxy + virglrenderer (MinGW, for -gpu3d), pinned
+        run: |
+          ./tools/fetch_virglrenderer.sh
+          ./tools/build_mingw_virgl.sh
 
       - name: Build (Linux and Windows programs)
         run: |
@@ -86,6 +93,8 @@ jobs:
           make -j"$(nproc)"
           git status --porcelain
           test -z "$(git status --porcelain)"   # nothing the build wrote outside build/
+          strings build/vslop.exe | grep -q virglrenderer ||
+            { echo "::error::build/vslop.exe has no 3D GPU (virglrenderer not linked; see tools/build_mingw_virgl.sh)"; exit 1; }
 
       - name: Version check (no -dirty; exactly the tag for a release)
         id: ver

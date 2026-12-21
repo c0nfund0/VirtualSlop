@@ -21,7 +21,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   the host GPU through virglrenderer, first on the Windows/WHP host (WHP
   offers third-party hypervisors no GPU passthrough, so the GPU is
   emulated, as VirtualBox does on WHP). The device side (capsets, contexts,
-  3D resources, transfers, submits, 3D scanout) is in; a build without
+  3D resources, transfers, submits, 3D scanout) is in, and the Windows
+  release build links virglrenderer (cross-built for MinGW by
+  tools/build_mingw_virgl.sh; virglrenderer loads the host's vulkan-1.dll at
+  run time), so `-gpu3d on` renders on the host GPU there. A build without
   virglrenderer (or Linux/KVM for now) offers no 3D capset and refuses 3D
   commands; machine snapshots are refused while a 3D context is active.
 - Release archives include `vslop-tools.iso` beside vslop for offline
