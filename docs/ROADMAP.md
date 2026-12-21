@@ -844,6 +844,25 @@ MSR hooks, say), the item says so.
 13. **Static triage before detonation**: a host-side `tools/` script -
     hashes, PE imports/sections, entropy, strings, archive unpack
     (password `infected`) - keeping the VM out of the triage path.
+14. **Adaptive fake C2** (how call-home tests get answered, in tiers):
+    (a) *alert on usage* - every query/connection already lands in
+    `dns-log`/`capture=`; add an "unexpected contact" flag to the report
+    and a control-port event when the guest asks for a name not in the
+    hosts file or opens TCP to a non-sinkhole IP.
+    (b) *canned responses* - a domain/URI -> response config next to
+    `dns-hosts=` (NCSI bodies, 204s, NTP time, generic 200s), served by
+    the fake-internet services of item 6.
+    (c) *read the expectation from memory* - after a call, the A2 item 2
+    introspection reads the response buffer and parse state from live
+    guest RAM; family templates (chosen by a YARA rule) supply a matching
+    response body.
+    (d) *behavioral oracle with snapshot forking* - restore the snapshot
+    taken just before the request, serve candidate responses, and use the
+    gdbstub's breakpoints/tracing to see which response unlocks the next
+    stage; iterate automatically.
+    (e) *key extraction* - session keys sit in guest memory after the
+    handshake; extracting them out-of-guest lets the sandbox forge validly
+    encrypted/signed responses, and doubles as a report feature.
 
 Acceptance: a scripted run against a known sample (a harmless test file
 plus a packed benign binary): the report lists the process tree, the
