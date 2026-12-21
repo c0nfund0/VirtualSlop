@@ -1426,15 +1426,18 @@ static int nv_vbox_registry(void)
  * NULL-terminated */
 static const char *const nv_reserved_names[] = { "vm.cfg", "manager.cfg", "console.log", "console.old.log", "running.pid",
                                                   "vm.cfg.new", "manager.cfg.new", "console.log.new", NULL };
-static int nv_alias_reserved(const char *path)  /* the file's 8.3 short-name alias; unresolvable = reserved (fail closed) */
+/* Check both the source filename and its 8.3 alias. A volume can return
+ * either the original name or a generated alias. Refuse an unreadable alias. */
+static int nv_source_reserved(const char *path)
 {
     wchar_t w[WPATH], sh[WPATH];
     if (!u2w(path, w, WPATH)) return 1;
     if (!GetShortPathNameW(w, sh, WPATH)) return 1;   /* the alias cannot be established: fail closed */
     char s8[MGR_PATH];
     if (!w2u(sh, s8, sizeof s8)) return 1;
-    const char *sb = imp_base(s8);
-    for (int i = 0; nv_reserved_names[i]; i++) if (imp_ieq(sb, nv_reserved_names[i])) return 1;
+    const char *name = imp_base(path), *alias = imp_base(s8);
+    for (int i = 0; nv_reserved_names[i]; i++)
+        if (imp_ieq(name, nv_reserved_names[i]) || imp_ieq(alias, nv_reserved_names[i])) return 1;
     return 0;
 }
 /* Why the existing disk `path` cannot be moved into the VM's folder (ok = it
@@ -1453,11 +1456,9 @@ static int nv_move_why(const char *path, const MgrVm *base, int check_busy, MgrV
      * flow only (imp_plan's extra list), so the shared Import > VirtualBox
      * plans are unchanged; the planner covers every planned destination */
     if (!imp_plan(base, IMP_MOVE, g_set.library, ic_exists, NULL, nv_reserved_names, out, pl, why, whyn)) return 0;
-    /* EVERY planned source's 8.3 short alias must be resolvable and clear of
-     * the reserved names too (an 8.3 collision would hit the same writer
-     * files); an alias that cannot be established fails closed */
+    /* Reject reserved names and aliases on every planned source. */
     for (int i = 0; i < pl->n; i++)
-        if (pl->f[i].exists && nv_alias_reserved(pl->f[i].src)) { snprintf(why, whyn, "%s's file name is one the VM's own files use; it stays where it is", imp_base(pl->f[i].src)); return 0; }
+        if (pl->f[i].exists && nv_source_reserved(pl->f[i].src)) { snprintf(why, whyn, "%s's file name is one the VM's own files use; it stays where it is", imp_base(pl->f[i].src)); return 0; }
     /* the disk's own metadata on the ACTUAL planned source, aligned with the
      * runtime parser and failing closed: a differencing image reads its
      * parent, found relative to where it is - moving it breaks the chain; an
@@ -5319,24 +5320,22 @@ static int selftest(const wchar_t *libarg)
         ST(file_exists_w(f), "a damaged VDI stays where it is even when Move was asked");
         join_w(rd, lib, L"StBad");
         ST(!dir_exists_w(rd), "nothing was created (damaged)");
-        /* a disk named like a config writer's temporary (vm.cfg.new): the
-         * planner reserves the name, the move lands as 2-vm.cfg.new and the
-         * original bytes survive the config write */
+        /* An explicit Move of a disk named like the config writer's
+         * temporary file is refused before creating the VM. */
         memset(&nvx, 0, sizeof nvx);
         snprintf(nvx.name, sizeof nvx.name, "StRes");
         nvx.os = MGR_OS_OTHER;
         nvx.disk = 1;
         join_w(f, ext, L"vm.cfg.new"); w2u(f, nvx.disk_path, sizeof nvx.disk_path);
         nvx.disk_move = 1;
-        ST(create_vm(&nvx, dirout, e8, sizeof e8), "New VM, a disk named vm.cfg.new: %s", e8);
-        join_w(cfgw, dirout, L"2-vm.cfg.new");
-        cfg = read_file_w(cfgw, 1 << 20, &cn);
-        ST(cfg && cn == 8 && !memcmp(cfg, "ORIGDISK", 8), "the reserved-name disk's bytes survive the config write");
+        ST(!create_vm(&nvx, dirout, e8, sizeof e8), "Move of a disk named vm.cfg.new is refused: %s", e8);
+        ST(strstr(e8, "vm.cfg.new") && strstr(e8, "the VM's own files use"),
+           "the refusal explains the reserved filename: %s", e8);
+        cfg = read_file_w(f, 1 << 20, &cn);
+        ST(cfg && cn == 8 && !memcmp(cfg, "ORIGDISK", 8), "the source disk keeps its original bytes");
         free(cfg);
-        join_w(cfgw, dirout, L"vm.cfg");
-        ST(file_exists_w(cfgw), "vm.cfg was written (its .new temporary did not truncate the disk)");
-        join_w(f, ext, L"vm.cfg.new");
-        ST(!file_exists_w(f), "the source is gone (a rename, not a copy)");
+        join_w(rd, lib, L"StRes");
+        ST(!dir_exists_w(rd), "no VM folder was created for the refused Move");
         /* a partial dependency scan fails closed: cap the scan at 1 candidate */
         g_st_cand_cap = 1;
         memset(&nvx, 0, sizeof nvx);
