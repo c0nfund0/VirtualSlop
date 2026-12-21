@@ -245,9 +245,18 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
+      # The tools the Package step runs come from this workflow's own ref
+      # (trusted: the tag or bootstrap the caller ran from). inputs.ref is
+      # checked out as data only, into src-ref/, and nothing from it is ever
+      # executed (CodeQL actions/cache-poisoning/poisonable-step).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
+          path: src-ref
           persist-credentials: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -264,39 +273,41 @@ jobs:
         run: |
           set -e
           [ "$V_LINUX" = "$V_MSVC" ] || { echo "::error::the builds differ: '$V_LINUX' and '$V_MSVC'"; exit 1; }
-          num=$(sed -n 's/^#define VSLOP_VERSION_NUM "\(.*\)"/\1/p' src/version.h)
+          num=$(sed -n 's/^#define VSLOP_VERSION_NUM "\(.*\)"/\1/p' src-ref/src/version.h)
           if [ "$L" = dev ]; then
-            python3 tools/release_tool.py notes Unreleased >CHANGES.md 2>/dev/null || echo "No changes listed since the last release." >CHANGES.md
+            python3 tools/release_tool.py notes Unreleased --changelog src-ref/CHANGELOG.md >CHANGES.md 2>/dev/null || echo "No changes listed since the last release." >CHANGES.md
           else
-            python3 tools/release_tool.py notes "$num" >CHANGES.md
+            python3 tools/release_tool.py notes "$num" --changelog src-ref/CHANGELOG.md >CHANGES.md
           fi
-          T=$(git log -1 --format=%ct)
+          T=$(cd src-ref && git log -1 --format=%ct)
           mkdir -p dist
           # Check the VARS pins and the exact files produced by the firmware job.
+          # the lock is data from the built commit; the tool that reads it is the trusted one
+          cp src-ref/tools/ovmf.lock tools/ovmf.lock
           python3 tools/ovmf_lock.py verify-artifacts dl/rel-ovmf
           firmware=(OVMF.fd OVMF_CODE.fd OVMF_VARS.fd OVMF_VARS_4M.ms.fd)
           (cd dl/rel-ovmf && sha256sum -- "${firmware[@]}" NOTICE-ovmf.txt BUILD-INFO.txt | cmp - OVMF-SHA256SUMS)
           stage() {  # DIR: the common files
             mkdir -p "$1"
-            cp README.md LICENSE CHANGES.md tests/bootdemo.img dl/rel-linux/vslbench.img "$1/"
+            cp src-ref/README.md src-ref/LICENSE CHANGES.md src-ref/tests/bootdemo.img dl/rel-linux/vslbench.img "$1/"
             cp dl/rel-ovmf/NOTICE-ovmf.txt "$1/"
             cp dl/rel-linux/vslop-tools.iso "$1/vslop-tools.iso"
           }
           W=stage/vslop-$L-windows-x64
           stage "$W"
           cp dl/rel-windows-mingw/vslop.exe dl/rel-windows-mingw/vslop-manager.exe dl/rel-windows-mingw/vslop-agent.exe "$W/"
-          cp tools/release/NOTICE-tpm.txt "$W/NOTICE.txt"
+          cp src-ref/tools/release/NOTICE-tpm.txt "$W/NOTICE.txt"
           mkdir -p "$W/licences" && cp dl/rel-linux/licences/* "$W/licences/"
           cp "${firmware[@]/#/dl/rel-ovmf/}" "$W/"          # beside the manager, which looks for them there
           M=stage/vslop-$L-windows-x64-msvc
           stage "$M"
           cp dl/rel-windows-msvc/vslop.exe dl/rel-windows-msvc/vslop-manager.exe "$M/"
-          cp tools/release/NOTICE-msvc.txt "$M/NOTICE.txt"
+          cp src-ref/tools/release/NOTICE-msvc.txt "$M/NOTICE.txt"
           cp "${firmware[@]/#/dl/rel-ovmf/}" "$M/"
           X=stage/vslop-$L-linux-x86_64
           stage "$X"
           install -m 755 dl/rel-linux/vslop dl/rel-linux/vslop-agent "$X/"
-          cp tools/release/NOTICE-tpm.txt "$X/NOTICE.txt"
+          cp src-ref/tools/release/NOTICE-tpm.txt "$X/NOTICE.txt"
           mkdir -p "$X/licences" && cp dl/rel-linux/licences/libtpms-* "$X/licences/"
           mkdir -p "$X/firmware" && cp "${firmware[@]/#/dl/rel-ovmf/}" "$X/firmware/"
           # Reproducible packaging from identical inputs: fixed times, sorted names.
