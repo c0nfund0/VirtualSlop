@@ -138,8 +138,10 @@ static uint32_t cmd(const uint8_t *req, uint32_t len)
 static void hdr(uint8_t *b, uint32_t type) { memset(b, 0, 24); p32(b, type); }
 
 enum { DISPLAY_INFO = 0x100, CREATE, UNREF, SCANOUT, FLUSH, TRANSFER, ATTACH, DETACH,
-       GET_EDID = 0x10A, UPD_CURSOR = 0x300, MOVE_CURSOR, OK = 0x1100, OK_INFO, OK_EDID = 0x1104, E_UNSPEC = 0x1200, E_OOM, E_SCANOUT, E_RES,
-       E_CTX, E_PARAM };
+       CAPSET_INFO = 0x108, CAPSET = 0x109,
+       GET_EDID = 0x10A, UPD_CURSOR = 0x300, MOVE_CURSOR, OK = 0x1100, OK_INFO, OK_CAPSET_INFO = 0x1102, OK_CAPSET = 0x1103,
+       OK_EDID = 0x1104, E_UNSPEC = 0x1200, E_OOM, E_SCANOUT, E_RES, E_CTX, E_PARAM };
+enum { CTX_CREATE = 0x200, CTX_DESTROY, CTX_ATTACH, CTX_DETACH, CREATE3D, XFER3D_TO, XFER3D_FROM, SUBMIT3D };
 
 static uint32_t create(uint32_t id, uint32_t fmt, uint32_t w, uint32_t h)
 {
@@ -180,6 +182,125 @@ static void cursor(uint32_t type, int32_t x, int32_t y, uint32_t id, uint32_t hx
     g_put(REQ_AT + 0x8000, b, 56);
     Desc d = { REQ_AT + 0x8000, 56, 0 };
     CHECK(post(1, &d, 1, NULL), "cursor command used");
+}
+
+/* ---- a recording host 3D backend (host/host_gpu3d.h), as the WHP build's
+ * virglrenderer one would be called; the fail-closed path (NULL backend) is
+ * checked at the end of test_3d(). */
+static struct {
+    int ctx_create, ctx_destroy, res_create, res_unref, attach, detach, t2h, tfh, submit, flush;
+    uint32_t last_ctx, last_res, submit_bytes;
+    uint64_t t_len;
+    int fail_res_create;
+} g3;
+static uint32_t be_capset_count(void) { return 1; }
+static void be_capset_info(uint32_t i, uint32_t *id, uint32_t *ver, uint32_t *sz)
+{
+    if (!i) { *id = 4; *ver = 2; *sz = 8; } else *id = *ver = *sz = 0;
+}
+static uint32_t be_capset(uint32_t id, uint32_t ver, uint8_t *buf, uint32_t cap)
+{
+    if (id != 4 || ver < 1 || ver > 2 || cap < 8) return 0;
+    memset(buf, 0x5A, 8);
+    return 8;
+}
+static int be_ctx_create(uint32_t id, const char *name, uint32_t ci)
+{
+    (void)ci;
+    if (!id || !name) return -1;
+    g3.ctx_create++; g3.last_ctx = id;
+    return 0;
+}
+static void be_ctx_destroy(uint32_t id) { g3.ctx_destroy++; g3.last_ctx = id; }
+static int be_res_create(uint32_t id, uint32_t t, uint32_t f, uint32_t b, uint32_t w, uint32_t h,
+                         uint32_t d, uint32_t a, uint32_t l, uint32_t ns, uint32_t fl)
+{
+    (void)f; (void)b; (void)a; (void)l; (void)ns; (void)fl;
+    if (g3.fail_res_create || !id || !t || !w || !h || !d) return -1;
+    g3.res_create++; g3.last_res = id;
+    return 0;
+}
+static void be_res_unref(uint32_t id) { g3.res_unref++; g3.last_res = id; }
+static int be_attach(uint32_t c, uint32_t r) { g3.attach++; g3.last_ctx = c; g3.last_res = r; return 0; }
+static int be_detach(uint32_t c, uint32_t r) { g3.detach++; g3.last_ctx = c; g3.last_res = r; return 0; }
+static int be_t2h(uint32_t c, uint32_t r, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, uint32_t d,
+                  uint32_t lvl, uint64_t off, uint32_t st, uint32_t ls, const void *data, uint64_t len)
+{
+    (void)x; (void)y; (void)z; (void)w; (void)h; (void)d; (void)lvl; (void)off; (void)st; (void)ls;
+    g3.t2h++; g3.last_ctx = c; g3.last_res = r; g3.t_len = len;
+    return data && len ? 0 : -1;
+}
+static int be_tfh(uint32_t c, uint32_t r, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, uint32_t d,
+                  uint32_t lvl, uint64_t off, uint32_t st, uint32_t ls, void *data, uint64_t len)
+{
+    (void)x; (void)y; (void)z; (void)w; (void)h; (void)d; (void)lvl; (void)off; (void)st; (void)ls;
+    g3.tfh++; g3.last_ctx = c; g3.last_res = r; g3.t_len = len;
+    if (data && len) memset(data, 0x77, (size_t)len);
+    return data && len ? 0 : -1;
+}
+static int be_submit(uint32_t c, const void *cmds, uint32_t bytes)
+{
+    g3.submit++; g3.last_ctx = c; g3.submit_bytes = bytes;
+    return cmds ? 0 : -1;
+}
+static int be_flush(uint32_t c, uint32_t r, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t *dst)
+{
+    (void)x; (void)y;
+    g3.flush++; g3.last_ctx = c; g3.last_res = r;
+    for (uint32_t i = 0; i < w * h * 4; i++) dst[i] = (uint8_t)(0x40 + (i & 63));   /* a recognisable pattern */
+    return 0;
+}
+static const Gpu3dBackend test_gpu3d = {
+    be_capset_count, be_capset_info, be_capset,
+    be_ctx_create, be_ctx_destroy, be_res_create, be_res_unref,
+    be_attach, be_detach, be_t2h, be_tfh, be_submit, be_flush,
+};
+
+static uint32_t capset_info_cmd(uint32_t idx) { uint8_t b[32]; hdr(b, CAPSET_INFO); p32(b + 24, idx); return cmd(b, 32); }
+static uint32_t capset_cmd(uint32_t id, uint32_t ver) { uint8_t b[32]; hdr(b, CAPSET); p32(b + 24, id); p32(b + 28, ver); return cmd(b, 32); }
+static uint32_t ctx_create_cmd(uint32_t id, uint32_t nlen, uint32_t ci)
+{
+    uint8_t b[96]; hdr(b, CTX_CREATE); p32(b + 16, id); p32(b + 24, nlen); p32(b + 28, ci);
+    memset(b + 32, 'A', 64);
+    return cmd(b, 96);
+}
+static uint32_t ctx_destroy_cmd(uint32_t id) { uint8_t b[24]; hdr(b, CTX_DESTROY); p32(b + 16, id); return cmd(b, 24); }
+static uint32_t ctx_res_cmd(uint32_t type, uint32_t ctx, uint32_t res)
+{
+    uint8_t b[32]; hdr(b, type); p32(b + 16, ctx); p32(b + 24, res);
+    return cmd(b, 32);
+}
+static uint32_t create3d_cmd(uint32_t id, uint32_t target, uint32_t fmt, uint32_t bind, uint32_t w, uint32_t h,
+                             uint32_t d, uint32_t arr, uint32_t last, uint32_t ns)
+{
+    uint8_t b[72]; hdr(b, CREATE3D);
+    p32(b + 24, id); p32(b + 28, target); p32(b + 32, fmt); p32(b + 36, bind);
+    p32(b + 40, w); p32(b + 44, h); p32(b + 48, d); p32(b + 52, arr); p32(b + 56, last); p32(b + 60, ns); p32(b + 64, 0);
+    return cmd(b, 72);
+}
+static uint32_t xfer3d_cmd(uint32_t type, uint32_t ctx, uint32_t res, uint32_t x, uint32_t y, uint32_t z,
+                           uint32_t w, uint32_t h, uint32_t d, uint32_t lvl, uint64_t off, uint32_t st, uint32_t ls)
+{
+    uint8_t b[72]; hdr(b, type); p32(b + 16, ctx);
+    p32(b + 24, x); p32(b + 28, y); p32(b + 32, z); p32(b + 36, w); p32(b + 40, h); p32(b + 44, d);
+    p64(b + 48, off); p32(b + 56, res); p32(b + 60, lvl); p32(b + 64, st); p32(b + 68, ls);
+    return cmd(b, 72);
+}
+/* SUBMIT_3D with n command bytes after the 32-byte header (a separate chain
+ * piece holds them, as a driver would) */
+static uint32_t submit3d_cmd(uint32_t ctx, const uint8_t *stream, uint32_t n, int fence)
+{
+    uint8_t b[32];
+    hdr(b, SUBMIT3D);
+    if (fence) { p32(b + 4, 1); p64(b + 8, 0xCAFEBABEDEADBEEFull); }
+    p32(b + 16, ctx); p32(b + 24, n);
+    g_put(REQ_AT, b, 32);
+    g_put(REQ_AT + 0x1000, stream, n);
+    Desc ds[3] = { { REQ_AT, 32, 0 }, { REQ_AT + 0x1000, n, 0 }, { REP_AT, sizeof rep, VIRTQ_DESC_F_WRITE } };
+    rep_n = 0;
+    if (!post(0, ds, 3, &rep_n)) return 0xDEAD;
+    g_get(REP_AT, rep, sizeof rep);
+    return u32(rep);
 }
 
 /* the picture as the windows get it */
@@ -687,6 +808,151 @@ static void test_bad_chain(void)
     CHECK(vgpu.mem_used == 0, "reset frees");
 }
 
+/* -gpu3d on: capsets, contexts, 3D resources, 3D transfers, submit, the 3D
+ * scanout blit - through a recording host backend - then hostile 3D input,
+ * and the fail-closed path with no backend registered. */
+static uint32_t flush3d(uint32_t ctx, uint32_t id, uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+{
+    uint8_t b[48]; hdr(b, FLUSH); p32(b + 16, ctx); rect(b + 24, x, y, w, h); p32(b + 40, id); p32(b + 44, 0);
+    return cmd(b, 48);
+}
+static void test_3d(void)
+{
+    /* no backend: no 3D offered, every 3D command refused (fail closed) */
+    CHECK(!(mr(0x04, 4) & 1) && mr(0x1000 + 12, 4) == 0, "no backend: no VIRGL feature, no capsets");
+    CHECK(capset_info_cmd(0) == OK_CAPSET_INFO && u32(rep + 24) == 0, "no backend: capset info answers none");
+    CHECK(ctx_create_cmd(1, 1, 0) == E_UNSPEC && create3d_cmd(1, 2, 44, 2, 8, 8, 1, 1, 0, 1) == E_UNSPEC &&
+          submit3d_cmd(1, (const uint8_t *)"abcd", 4, 0) == E_UNSPEC, "no backend: 3D commands refused");
+
+    g_gpu3d = 1;
+    gpu3d_backend = (Gpu3dBackend *)&test_gpu3d;
+    vgpu_refresh_3d();
+    CHECK((mr(0x04, 4) & 1) && mr(0x1000 + 12, 4) == 1, "backend + -gpu3d on: VIRGL feature, one capset");
+
+    CHECK(capset_info_cmd(0) == OK_CAPSET_INFO && u32(rep + 24) == 4 && u32(rep + 28) == 2 && u32(rep + 32) == 8,
+          "capset info: VENUS, max version 2, 8 bytes");
+    CHECK(capset_info_cmd(1) == OK_CAPSET_INFO && u32(rep + 24) == 0, "capset index 1: none");
+    CHECK(capset_cmd(4, 1) == OK_CAPSET && rep_n == 24 + 8 && rep[24] == 0x5A && rep[31] == 0x5A, "capset blob returned");
+    CHECK(capset_cmd(4, 3) == E_UNSPEC && capset_cmd(1, 1) == E_UNSPEC && capset_cmd(4, 0) == E_UNSPEC,
+          "bad capset id/version refused");
+
+    CHECK(ctx_create_cmd(7, 3, 0) == OK && g3.ctx_create == 1 && g3.last_ctx == 7, "ctx create");
+    CHECK(ctx_create_cmd(7, 3, 0) == E_CTX, "duplicate ctx refused");
+    CHECK(ctx_create_cmd(0, 3, 0) == E_PARAM, "ctx id 0 refused");
+    {
+        uint8_t b[96]; hdr(b, CTX_CREATE); p32(b + 16, 9); p32(b + 24, 65);   /* debug name over 64 bytes */
+        CHECK(cmd(b, 96) == E_PARAM, "debug name over 64 refused");
+        hdr(b, CTX_CREATE); p32(b + 16, 9);                                  /* only 24 bytes sent */
+        CHECK(cmd(b, 24) == E_UNSPEC, "short ctx create refused");
+    }
+
+    CHECK(create3d_cmd(100, 2, 44, 2, 64, 32, 1, 1, 0, 1) == OK && g3.res_create == 1 && g3.last_res == 100,
+          "create 3D resource");
+    CHECK(create3d_cmd(100, 2, 44, 2, 8, 8, 1, 1, 0, 1) == E_RES, "duplicate 3D resource refused");
+    CHECK(create3d_cmd(101, 0, 44, 2, 8, 8, 1, 1, 0, 1) == E_PARAM, "target 0 refused");
+    CHECK(create3d_cmd(101, 2, 44, 2, 0, 8, 1, 1, 0, 1) == E_PARAM, "width 0 refused");
+    CHECK(create3d_cmd(101, 2, 44, 2, 16385, 8, 1, 1, 0, 1) == E_PARAM, "over 16384 refused");
+    CHECK(create3d_cmd(101, 2, 44, 2, 8, 8, 0, 1, 0, 1) == E_PARAM, "depth 0 refused");
+    CHECK(create3d_cmd(101, 2, 44, 2, 8, 8, 1, 4097, 0, 1) == E_PARAM, "array_size 4097 refused");
+    CHECK(create3d_cmd(101, 2, 44, 2, 8, 8, 1, 1, 15, 1) == E_PARAM, "last_level 15 refused");
+    CHECK(create3d_cmd(101, 2, 44, 2, 8, 8, 1, 1, 0, 65) == E_PARAM, "65 samples refused");
+    CHECK(create3d_cmd(101, 2, 44, 2, 8192, 8192, 16, 1, 13, 1) == E_OOM, "4 GB reservation: over the budget");
+    g3.fail_res_create = 1;
+    CHECK(create3d_cmd(101, 2, 44, 2, 8, 8, 1, 1, 0, 1) == E_OOM, "backend failure answered OOM");
+    g3.fail_res_create = 0;
+
+    CHECK(ctx_res_cmd(CTX_ATTACH, 7, 100) == OK && g3.attach == 1 && g3.last_res == 100, "attach resource to ctx");
+    CHECK(ctx_res_cmd(CTX_ATTACH, 8, 100) == E_CTX, "unknown ctx refused");
+    CHECK(ctx_res_cmd(CTX_ATTACH, 7, 1) == E_RES, "2D resource refused");
+    CHECK(ctx_res_cmd(CTX_ATTACH, 7, 999) == E_RES, "missing resource refused");
+
+    uint64_t ad = FB_AT; uint32_t ln = 64 * 32 * 4;
+    CHECK(attach(100, 1, &ad, &ln) == OK, "3D resource backing attached");
+    fill_backing(0x777777);
+    CHECK(xfer3d_cmd(XFER3D_TO, 7, 100, 0, 0, 0, 64, 32, 1, 0, 0, 0, 0) == OK && g3.t2h == 1 &&
+          g3.t_len == (uint64_t)64 * 32 * 4, "transfer to host 3D (tight strides): len %llu",
+          (unsigned long long)g3.t_len);
+    CHECK(xfer3d_cmd(XFER3D_TO, 7, 100, 56, 30, 0, 8, 2, 1, 0, 0, 64 * 4, 0) == OK, "partial 3D transfer");
+    CHECK(xfer3d_cmd(XFER3D_TO, 7, 100, 60, 0, 0, 8, 32, 1, 0, 0, 64 * 4, 0) == E_PARAM, "box past the resource refused");
+    CHECK(xfer3d_cmd(XFER3D_TO, 7, 100, 0xFFFFFFF8u, 0, 0, 16, 1, 1, 0, 0, 64, 0) == E_PARAM, "x + w wrapping refused");
+    CHECK(xfer3d_cmd(XFER3D_TO, 7, 100, 0, 0, 0, 64, 32, 2, 0, 0, 64 * 4, 0) == E_PARAM, "z + d past depth refused");
+    CHECK(xfer3d_cmd(XFER3D_TO, 7, 100, 0, 0, 0, 64, 32, 1, 1, 0, 64 * 4, 0) == E_PARAM, "level past last_level refused");
+    CHECK(xfer3d_cmd(XFER3D_TO, 7, 100, 0, 0, 0, 64, 32, 1, 0, 64 * 32 * 4, 64 * 4, 0) == E_PARAM, "offset past the backing refused");
+    CHECK(xfer3d_cmd(XFER3D_TO, 7, 100, 0, 0, 0, 4096, 4096, 1, 0, 0, 0, 0) == E_PARAM, "64 MB transfer: over the cap refused");
+    CHECK(xfer3d_cmd(XFER3D_TO, 8, 100, 0, 0, 0, 64, 32, 1, 0, 0, 64 * 4, 0) == E_CTX, "unknown ctx refused");
+    CHECK(xfer3d_cmd(XFER3D_TO, 7, 1, 0, 0, 0, 1, 1, 1, 0, 0, 4, 0) == E_RES, "2D resource refused");
+    CHECK(xfer3d_cmd(XFER3D_FROM, 7, 100, 0, 0, 0, 4, 1, 1, 0, 0, 4 * 4, 0) == OK && g3.tfh == 1, "transfer from host");
+    {
+        uint8_t chk[16];
+        g_get(FB_AT, chk, 16);
+        CHECK(chk[0] == 0x77 && chk[15] == 0x77, "from-host bytes written to guest RAM");
+    }
+
+    uint8_t stream[300];
+    for (int i = 0; i < 300; i++) stream[i] = (uint8_t)i;
+    CHECK(submit3d_cmd(7, stream, 300, 1) == OK && g3.submit == 1 && g3.submit_bytes == 300, "submit 3D");
+    CHECK((u32(rep + 4) & 1) && u64(rep + 8) == 0xCAFEBABEDEADBEEFull, "fence echoed");
+    CHECK(submit3d_cmd(8, stream, 8, 0) == E_CTX, "submit to unknown ctx refused");
+    {
+        uint8_t b[32]; hdr(b, SUBMIT3D); p32(b + 16, 7); p32(b + 24, VGPU_SUBMIT_MAX + 1);
+        g_put(REQ_AT, b, 32);
+        Desc ds[2] = { { REQ_AT, 32, 0 }, { REP_AT, sizeof rep, VIRTQ_DESC_F_WRITE } };
+        rep_n = 0;
+        CHECK(post(0, ds, 2, &rep_n), "oversized submit used");
+        g_get(REP_AT, rep, 4);
+        CHECK(u32(rep) == E_PARAM, "submit over VGPU_SUBMIT_MAX refused");
+    }
+    {
+        uint8_t b[32]; hdr(b, SUBMIT3D); p32(b + 16, 7); p32(b + 24, 100);
+        g_put(REQ_AT, b, 32);
+        Desc ds[2] = { { REQ_AT, 32, 0 }, { REP_AT, sizeof rep, VIRTQ_DESC_F_WRITE } };
+        rep_n = 0;
+        CHECK(post(0, ds, 2, &rep_n), "short submit used");
+        g_get(REP_AT, rep, 4);
+        CHECK(u32(rep) == E_PARAM, "header promises 100 bytes, 32 sent");
+    }
+
+    /* the 3D scanout: the backend's blit lands on screen */
+    CHECK(scanout(0, 100, 0, 0, 64, 32) == OK, "3D scanout");
+    int r[4];
+    (void)display_take_dirty(r);
+    CHECK(flush3d(7, 100, 8, 4, 16, 8) == OK && g3.flush == 1 && g3.last_res == 100, "3D flush blits through the backend");
+    CHECK(display_take_dirty(r) && r[0] == 8 && r[1] == 4 && r[2] == 24 && r[3] == 12, "dirty %d,%d-%d,%d", r[0], r[1], r[2], r[3]);
+    render();
+    CHECK(at(8, 4) == 0x404142 && at(9, 4) == 0x444546, "blitted pixels on screen: %06X %06X", at(8, 4), at(9, 4));
+    CHECK(at(0, 0) == 0, "outside the flush: still black");
+    CHECK(flush3d(7, 100, 0xFFFFFFF8u, 0, 16, 1) == E_PARAM, "3D flush wrapping rect refused");
+    CHECK(flush3d(8, 100, 0, 0, 4, 4) == E_CTX, "flush with unknown ctx refused");
+    CHECK(create3d_cmd(102, 2, 44, 2, 4096, 4096, 1, 1, 0, 1) == OK, "big 3D resource");
+    CHECK(scanout(0, 102, 0, 0, 4096, 4096) == OK, "big scanout");
+    CHECK(flush3d(7, 102, 0, 0, 4096, 4096) == E_UNSPEC, "64 MB flush: over the per-command cap refused");
+    CHECK(unref(102) == OK && g3.res_unref == 1, "unref the big 3D resource");
+
+    CHECK(ctx_res_cmd(CTX_DETACH, 7, 100) == OK && g3.detach == 1, "detach");
+    CHECK(unref(100) == OK && g3.res_unref == 2 && g3.last_res == 100, "unref the 3D resource");
+    CHECK(ctx_destroy_cmd(7) == OK && g3.ctx_destroy == 1, "ctx destroy");
+    CHECK(ctx_destroy_cmd(7) == E_CTX, "destroy again refused");
+    CHECK(vgpu_3d_active() == 0, "nothing 3D left");
+
+    /* a device reset drops the contexts and 3D resources */
+    CHECK(ctx_create_cmd(9, 1, 0) == OK && create3d_cmd(103, 2, 44, 2, 8, 8, 1, 1, 0, 1) == OK, "ctx+res again");
+    CHECK(vgpu_3d_active() == 1, "3D active");
+    mw(0x14, 1, 0);                                   /* the driver resets the device */
+    CHECK(drv_setup(), "set up again");
+    CHECK(vgpu_3d_active() == 0 && g3.ctx_destroy == 2, "reset destroyed the ctx");
+    CHECK(ctx_res_cmd(CTX_ATTACH, 9, 103) == E_CTX, "ctx gone after reset");
+
+    /* backend gone: fail closed again */
+    gpu3d_backend = NULL;
+    vgpu_refresh_3d();
+    CHECK(!(mr(0x04, 4) & 1) && mr(0x1000 + 12, 4) == 0, "backend gone: feature off");
+    CHECK(capset_info_cmd(0) == OK_CAPSET_INFO && u32(rep + 24) == 0, "no capsets");
+    CHECK(ctx_create_cmd(1, 1, 0) == E_UNSPEC && create3d_cmd(1, 2, 44, 2, 8, 8, 1, 1, 0, 1) == E_UNSPEC &&
+          submit3d_cmd(1, stream, 8, 0) == E_UNSPEC && xfer3d_cmd(XFER3D_TO, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0, 4, 0) == E_UNSPEC,
+          "all 3D refused without a backend");
+    g_gpu3d = 0;
+    vgpu_refresh_3d();
+}
 #ifdef VGPU_RACE
 static volatile int race_stop;
 static void *race_render(void *arg)
@@ -766,6 +1032,7 @@ int main(void)
     fprintf(stderr, "-- reset\n");   test_unref_reset();
     fprintf(stderr, "-- chain\n");   test_bad_chain();
     fprintf(stderr, "-- resize\n");  test_resize();
+    fprintf(stderr, "-- 3d\n");      test_3d();
     free(pic);
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
