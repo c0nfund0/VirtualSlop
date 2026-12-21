@@ -105,6 +105,16 @@ static HINSTANCE g_inst;
 static HWND g_main, g_list, g_logdlg;
 static MgrSettings g_set;
 static wchar_t g_set_path[WPATH], g_exe_dir[WPATH], g_vslop[WPATH];
+/* the bundled UEFI firmware next to the manager: the split pair
+ * OVMF_CODE.fd + OVMF_VARS.fd, and optionally OVMF_VARS_4M.ms.fd for Secure
+ * Boot. Empty when not there; an incomplete pair is not used. Used by New VM
+ * only - Settings and the VirtualBox import keep g_set.ovmf (legacy OVMF.fd
+ * or a firmware the user chose). */
+static char g_fw_code[MGR_PATH], g_fw_vars[MGR_PATH], g_fw_vars_ms[MGR_PATH];
+static int g_ovmf_saved;               /* g_set.ovmf came from a saved choice, not the automatic legacy fallback */
+static char g_ovmf_shown[MGR_PATH];    /* the firmware the Preferences dialog showed at init (may be the automatic fallback) */
+static wchar_t g_st_fw_dir[WPATH];     /* --selftest: redirect firmware discovery here (under the scratch library) */
+static int g_st_block_mgrcfg;          /* --selftest: plant manager.cfg.new as a directory, so the real second write in vm_save fails */
 static wchar_t g_st_usbipd[WPATH];    /* --selftest: the stand-in usbipd.exe (tests/test_usbipd_stub.c) */
 static wchar_t g_vslop_check[WPATH];   /* the vslop.exe that checks an imported command line: g_vslop (--vslop-check in the self-test) */
 static VmItem *g_vms;
@@ -262,15 +272,20 @@ static int mkdirs_w(const wchar_t *p)
 }
 
 /* ------------------------------------------------------------ settings */
+static void fw_discover(void);
+static void fw_default_ovmf(void);
 static void settings_load(void)
 {
     size_t n;
     char *b = read_file_w(g_set_path, CFG_MAX_FILE, &n);
     if (b) {
         char err[300];
-        MgrSettings s = g_set;
+        MgrSettings s;
+        memset(&s, 0, sizeof s);   /* the file is the source of truth: an absent key is not a saved choice */
         if (mgr_settings_parse(b, n, &s, err, sizeof err)) g_set = s;
         free(b);
+    } else {
+        memset(&g_set, 0, sizeof g_set);
     }
     if (!g_set.library[0]) {
         wchar_t prof[MAX_PATH], lib[WPATH];
@@ -279,11 +294,47 @@ static void settings_load(void)
             w2u(lib, g_set.library, sizeof g_set.library);
         }
     }
-    if (!g_set.ovmf[0]) {                 /* OVMF.fd next to the manager */
-        wchar_t f[WPATH];
-        join_w(f, g_exe_dir, L"OVMF.fd");
-        if (file_exists_w(f)) w2u(f, g_set.ovmf, sizeof g_set.ovmf);
-    }
+    fw_discover();
+    int had_ovmf = g_set.ovmf[0] != 0;   /* a saved choice, vs the automatic legacy fallback below */
+    fw_default_ovmf();
+    g_ovmf_saved = had_ovmf;
+}
+/* find the bundled firmware next to the manager (--selftest: in g_st_fw_dir):
+ * the split pair and the optional Microsoft-keys template */
+static void fw_discover(void)
+{
+    wchar_t f[WPATH];
+    const wchar_t *base = g_st_fw_dir[0] ? g_st_fw_dir : g_exe_dir;
+    g_fw_code[0] = g_fw_vars[0] = g_fw_vars_ms[0] = 0;
+    join_w(f, base, L"OVMF_CODE.fd");
+    if (file_exists_w(f)) w2u(f, g_fw_code, sizeof g_fw_code);
+    join_w(f, base, L"OVMF_VARS.fd");
+    if (file_exists_w(f)) w2u(f, g_fw_vars, sizeof g_fw_vars);
+    join_w(f, base, L"OVMF_VARS_4M.ms.fd");
+    if (file_exists_w(f)) w2u(f, g_fw_vars_ms, sizeof g_fw_vars_ms);
+}
+/* the default firmware in Settings when the user has none chosen: legacy
+ * OVMF.fd next to the manager. The split pair is New VM's business only and
+ * never lands in g_set.ovmf, so Settings and imports are unaffected. */
+static void fw_default_ovmf(void)
+{
+    if (g_set.ovmf[0]) return;
+    wchar_t f[WPATH];
+    join_w(f, g_st_fw_dir[0] ? g_st_fw_dir : g_exe_dir, L"OVMF.fd");
+    if (file_exists_w(f)) w2u(f, g_set.ovmf, sizeof g_set.ovmf);
+}
+/* the file exists right now (discovery caches paths; files can disappear while
+ * the manager or the New dialog is open) */
+static int fw_file(const char *p)
+{
+    wchar_t w[WPATH];
+    return p[0] && u2w(p, w, WPATH) && file_exists_w(w);
+}
+/* the split pair is in use for this firmware file and complete right now
+ * (its VARS template matches it and both files exist) */
+static int fw_split_active(const char *bios)
+{
+    return fw_file(g_fw_code) && fw_file(g_fw_vars) && bios[0] && mgr_same_path(bios, g_fw_code);
 }
 static int settings_save(void)
 {
@@ -1172,6 +1223,7 @@ typedef struct {
     char name[MGR_NAME];
     int os;
     int disk;                /* 0 new, 1 existing, 2 none */
+    int secure_boot;         /* UEFI: start from the Microsoft-keys VARS template */
     unsigned disk_gb;
     char disk_path[MGR_PATH], iso[MGR_PATH], ovmf[MGR_PATH];
 } NewVm;
@@ -1194,6 +1246,34 @@ static int create_vm(const NewVm *nv, wchar_t *dirout, char *err, size_t errn)
     snprintf(vm.name, sizeof vm.name, "%s", nv->name);
     mgr_preset(&vm, nv->os, nv->ovmf);
     if (nv->os != MGR_OS_OTHER && !nv->ovmf[0]) vm.bios[0] = 0;
+    /* the bundled split pair (New VM only): vm.cfg names the code file, the
+     * private store in the VM's folder (bios-vars) and the matching template
+     * (bios-vars-from); vslop itself creates the store at first start through
+     * the shared safe-write path (dev_fw.c, host_save_file), only when it
+     * does not exist - never overwritten. Secure Boot uses the Microsoft
+     * template and is refused unless the actual firmware is the split pair
+     * and that template exists - never silently downgraded. */
+    /* revalidate the actual selected firmware and the required templates now
+     * (discovery cached their paths; files may have disappeared since) */
+    if (nv->secure_boot && !(fw_split_active(vm.bios) && fw_file(g_fw_vars_ms))) {
+        snprintf(err, errn, "Secure Boot was asked for, but the firmware in use is not the bundled OVMF_CODE.fd + OVMF_VARS.fd pair or OVMF_VARS_4M.ms.fd (Microsoft's keys) no longer exists next to vslop-manager.exe.\n\nChoose the firmware again; the request is not dropped or downgraded silently.");
+        RemoveDirectoryW(dir);
+        return 0;
+    }
+    if (fw_split_active(vm.bios)) {
+        const char *vars_tpl = nv->secure_boot ? g_fw_vars_ms : g_fw_vars;
+        if (!mgr_other_set(&vm, "bios-vars", "OVMF_VARS.fd") || !mgr_other_set(&vm, "bios-vars-from", vars_tpl)) {
+            snprintf(err, errn, "Too many options for vm.cfg.");
+            RemoveDirectoryW(dir);
+            return 0;
+        }
+    } else if (nv->ovmf[0] && g_fw_code[0] && mgr_same_path(nv->ovmf, g_fw_code)) {
+        /* the field still holds the bundled CODE, but the pair is no longer
+         * complete right now: refuse the stale selection, save nothing */
+        snprintf(err, errn, "The bundled firmware pair next to vslop-manager.exe is no longer complete (OVMF_CODE.fd + OVMF_VARS.fd), so %s cannot be used now.\n\nChoose the firmware again in the New VM dialog.", imp_base(nv->ovmf));
+        RemoveDirectoryW(dir);
+        return 0;
+    }
     snprintf(vm.cdrom, sizeof vm.cdrom, "%s", nv->iso);
     if (nv->iso[0]) snprintf(vm.boot, sizeof vm.boot, "dc");
     wchar_t diskp[WPATH];
@@ -1220,8 +1300,22 @@ static int create_vm(const NewVm *nv, wchar_t *dirout, char *err, size_t errn)
     } else if (nv->disk == 1) {
         snprintf(vm.hda, sizeof vm.hda, "%s", nv->disk_path);
     }
+    if (g_st_block_mgrcfg) {   /* --selftest: a real second-write failure - manager.cfg.new is a directory, so vm_save's second write really fails */
+        wchar_t q[WPATH];
+        join_w(q, dir, L"manager.cfg.new");
+        CreateDirectoryW(q, NULL);
+    }
     if (!vm_save(dir, &vm, err, errn)) {
         if (nv->disk == 0) DeleteFileW(diskp);
+        /* a failed save must leave no discoverable half-VM: vm.cfg (written
+         * first) and manager.cfg, and their .new leftovers, go too */
+        static const wchar_t *const clean[] = { L"vm.cfg", L"manager.cfg", L"vm.cfg.new", L"manager.cfg.new" };
+        for (int i = 0; i < 4; i++) {
+            wchar_t q[WPATH];
+            join_w(q, dir, clean[i]);
+            DeleteFileW(q);
+            RemoveDirectoryW(q);
+        }
         RemoveDirectoryW(dir);
         return 0;
     }
@@ -1246,10 +1340,24 @@ static int browse_file(HWND owner, int id, const wchar_t *filter, int save)
     return 1;
 }
 static const char *const ovmf_help =
-    "Windows 11 and Linux VMs start with UEFI firmware, OVMF.fd. Take Ubuntu's: package \"ovmf\", "
-    "file /usr/share/ovmf/OVMF.fd (2 MB; the guide, docs/guide.html, says how). Put it next to "
-    "vslop.exe and it is found by itself; the manager remembers where it is.";
+    "Windows 11 and Linux VMs start with UEFI firmware. A bundled OVMF_CODE.fd + OVMF_VARS.fd "
+    "next to vslop-manager.exe is found by itself; each VM then gets its own OVMF_VARS.fd copy in "
+    "its folder (Secure Boot: tick the box, needs OVMF_VARS_4M.ms.fd beside the manager). Else "
+    "take a single OVMF.fd (Ubuntu's: package \"ovmf\", /usr/share/ovmf/OVMF.fd, 2 MB; the guide, "
+    "docs/guide.html, says how); the manager remembers where it is.";
 
+/* the Secure Boot box: only when the firmware field actually holds the
+ * bundled split pair and the Microsoft template exists; without them it
+ * stays off and disabled (never silently dropped) */
+static void new_sb_update(HWND d)
+{
+    int os = (int)SendDlgItemMessageW(d, IDC_OS, CB_GETCURSEL, 0, 0);
+    char fw[MGR_PATH];
+    get_text8(d, IDC_OVMF, fw, sizeof fw);
+    int ok = os != MGR_OS_OTHER && g_fw_vars_ms[0] && fw_split_active(fw);
+    EnableWindow(GetDlgItem(d, IDC_SECUREBOOT), ok);
+    if (!ok) CheckDlgButton(d, IDC_SECUREBOOT, BST_UNCHECKED);
+}
 static INT_PTR CALLBACK new_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 {
     static NewVm *nv;
@@ -1261,8 +1369,13 @@ static INT_PTR CALLBACK new_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         SendMessageW(os, CB_SETCURSEL, 0, 0);
         CheckRadioButton(d, IDC_DISK_NEW, IDC_DISK_NONE, IDC_DISK_NEW);
         SetDlgItemInt(d, IDC_DISK_GB, 64, FALSE);
-        set_text8(d, IDC_OVMF, g_set.ovmf);
+        /* the firmware field: a saved choice if there is one; else the bundled
+         * split pair's OVMF_CODE.fd when the pair is complete (New VM only -
+         * it is not saved into the settings); else the automatic legacy
+         * fallback (or empty) */
+        set_text8(d, IDC_OVMF, g_ovmf_saved ? g_set.ovmf : (g_fw_code[0] && g_fw_vars[0] ? g_fw_code : g_set.ovmf));
         set_text8(d, IDC_OVMF_HELP, ovmf_help);
+        new_sb_update(d);
         SendDlgItemMessageW(d, IDC_NAME, EM_LIMITTEXT, MGR_NAME / 2, 0);
         return TRUE;
     }
@@ -1272,6 +1385,7 @@ static INT_PTR CALLBACK new_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             if (HIWORD(w) == CBN_SELCHANGE) {
                 int k = (int)SendDlgItemMessageW(d, IDC_OS, CB_GETCURSEL, 0, 0);
                 SetDlgItemInt(d, IDC_DISK_GB, k == MGR_OS_WIN11 ? 64 : k == MGR_OS_LINUX || k == MGR_OS_SECURE ? 32 : 2, FALSE);
+                new_sb_update(d);
             }
             return TRUE;
         case IDC_DISK_BROWSE:
@@ -1279,7 +1393,12 @@ static INT_PTR CALLBACK new_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 CheckRadioButton(d, IDC_DISK_NEW, IDC_DISK_NONE, IDC_DISK_OLD);
             return TRUE;
         case IDC_ISO_BROWSE: browse_file(d, IDC_ISO, L"CD/DVD images (*.iso)\0*.iso\0All files\0*.*\0", 0); return TRUE;
-        case IDC_OVMF_BROWSE: browse_file(d, IDC_OVMF, L"Firmware (*.fd)\0*.fd\0All files\0*.*\0", 0); return TRUE;
+        case IDC_OVMF_BROWSE:
+            if (browse_file(d, IDC_OVMF, L"Firmware (*.fd)\0*.fd\0All files\0*.*\0", 0)) new_sb_update(d);
+            return TRUE;
+        case IDC_OVMF:
+            if (HIWORD(w) == EN_CHANGE) new_sb_update(d);
+            return TRUE;
         case IDOK: {
             char why[300];
             memset(nv, 0, sizeof *nv);
@@ -1291,6 +1410,11 @@ static INT_PTR CALLBACK new_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             get_text8(d, IDC_DISK_PATH, nv->disk_path, sizeof nv->disk_path);
             get_text8(d, IDC_ISO, nv->iso, sizeof nv->iso);
             get_text8(d, IDC_OVMF, nv->ovmf, sizeof nv->ovmf);
+            nv->secure_boot = IsDlgButtonChecked(d, IDC_SECUREBOOT) == BST_CHECKED;
+            if (nv->secure_boot && !(g_fw_vars_ms[0] && fw_split_active(nv->ovmf[0] ? nv->ovmf : g_set.ovmf))) {
+                ask(d, MB_OK | MB_ICONWARNING, "Secure Boot needs the bundled OVMF_CODE.fd + OVMF_VARS_4M.ms.fd next to vslop-manager.exe, which were not found.\n\nUncheck Secure Boot to create the VM without it; it is not dropped silently.");
+                return TRUE;
+            }
             if (!mgr_name_ok(nv->name, why, sizeof why)) { ask(d, MB_OK | MB_ICONWARNING, "%s", why); SetFocus(GetDlgItem(d, IDC_NAME)); return TRUE; }
             if (nv->disk == 0 && (!okn || nv->disk_gb < 1 || nv->disk_gb > 65536)) { ask(d, MB_OK | MB_ICONWARNING, "The disk size must be 1 to 65536 GB."); SetFocus(GetDlgItem(d, IDC_DISK_GB)); return TRUE; }
             if (nv->disk == 1 && !nv->disk_path[0]) { ask(d, MB_OK | MB_ICONWARNING, "Choose the disk file."); SetFocus(GetDlgItem(d, IDC_DISK_PATH)); return TRUE; }
@@ -1298,13 +1422,27 @@ static INT_PTR CALLBACK new_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             if (nv->os != MGR_OS_OTHER) {
                 wchar_t f[WPATH];
                 u2w(nv->ovmf, f, WPATH);
-                if (!nv->ovmf[0] || !file_exists_w(f)) {
+                /* the bundled CODE is recognized by path, not by the pair
+                 * being complete: it has its own branch, so a stale selection
+                 * is refused there and never reaches the generic not-found
+                 * prompt (which could clear the firmware), never saved as a
+                 * custom choice; the final revalidation is create_vm's */
+                int is_bundled = g_fw_code[0] && nv->ovmf[0] && mgr_same_path(nv->ovmf, g_fw_code);
+                if (is_bundled && !fw_split_active(nv->ovmf)) {
+                    ask(d, MB_OK | MB_ICONWARNING, "The bundled firmware pair next to vslop-manager.exe (OVMF_CODE.fd + OVMF_VARS.fd) is no longer complete, so the selected %s cannot be used.\n\nChoose the firmware again; the VM is not created.", imp_base(nv->ovmf));
+                    return TRUE;
+                }
+                if (!is_bundled && (!nv->ovmf[0] || !file_exists_w(f))) {
                     if (ask(d, MB_YESNO | MB_ICONWARNING, "%s needs OVMF.fd, which was not found%s%s.\n\n%s\n\nCreate the VM anyway (choose the firmware later in Settings)?",
                             mgr_os_names[nv->os], nv->ovmf[0] ? " at " : "", nv->ovmf, ovmf_help) != IDYES) return TRUE;
                     nv->ovmf[0] = 0;
-                } else if (strcmp(nv->ovmf, g_set.ovmf)) {
+                } else if (!is_bundled && strcmp(nv->ovmf, g_set.ovmf)) {
+                    /* a firmware the user picked is remembered; the bundled
+                     * OVMF_CODE.fd shown by default is not written to the
+                     * settings (Settings and imports keep the legacy field) */
                     snprintf(g_set.ovmf, sizeof g_set.ovmf, "%s", nv->ovmf);
                     settings_save();
+                    g_ovmf_saved = 1;
                 }
             }
             EndDialog(d, IDOK);
@@ -1459,7 +1597,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         if (vm->ram_mb) SetDlgItemInt(d, IDC_RAM, vm->ram_mb, FALSE);
         SetDlgItemInt(d, IDC_CPUS, vm->cpus ? (UINT)vm->cpus : 1, FALSE);
         SendDlgItemMessageW(d, IDC_FIRMWARE, CB_ADDSTRING, 0, (LPARAM)L"Built-in BIOS");
-        SendDlgItemMessageW(d, IDC_FIRMWARE, CB_ADDSTRING, 0, (LPARAM)L"UEFI (OVMF.fd)");
+        SendDlgItemMessageW(d, IDC_FIRMWARE, CB_ADDSTRING, 0, (LPARAM)L"UEFI (OVMF firmware)");
         SendDlgItemMessageW(d, IDC_FIRMWARE, CB_SETCURSEL, vm->bios[0] ? 1 : 0, 0);
         set_text8(d, IDC_OVMF, vm->bios[0] ? vm->bios : g_set.ovmf);
         set_text8(d, IDC_BOOT, vm->boot);
@@ -2012,6 +2150,7 @@ static INT_PTR CALLBACK prefs_proc(HWND d, UINT m, WPARAM w, LPARAM l)
     case WM_INITDIALOG:
         set_text8(d, IDC_LIBRARY, g_set.library);
         set_text8(d, IDC_OVMF, g_set.ovmf);
+        get_text8(d, IDC_OVMF, g_ovmf_shown, sizeof g_ovmf_shown);
         set_text8(d, IDC_OVMF_HELP, ovmf_help);
         upd_prefs_init(d);
         return TRUE;
@@ -2025,11 +2164,18 @@ static INT_PTR CALLBACK prefs_proc(HWND d, UINT m, WPARAM w, LPARAM l)
         case IDC_OVMF_BROWSE: browse_file(d, IDC_OVMF, L"Firmware (*.fd)\0*.fd\0All files\0*.*\0", 0); return TRUE;
         case IDOK: {
             MgrSettings s = g_set;
+            char fo[MGR_PATH];
             get_text8(d, IDC_LIBRARY, s.library, sizeof s.library);
-            get_text8(d, IDC_OVMF, s.ovmf, sizeof s.ovmf);
-            if (!s.library[0] || !mgr_value_ok(s.library) || !mgr_value_ok(s.ovmf)) { ask(d, MB_OK | MB_ICONWARNING, "Choose a library folder."); return TRUE; }
+            get_text8(d, IDC_OVMF, fo, sizeof fo);
+            if (!s.library[0] || !mgr_value_ok(s.library) || !mgr_value_ok(fo)) { ask(d, MB_OK | MB_ICONWARNING, "Choose a library folder."); return TRUE; }
+            /* an unchanged automatic legacy fallback is not persisted as an
+             * explicit choice; clearing the field resets the explicit state */
+            if (!g_ovmf_saved && !strcmp(fo, g_ovmf_shown)) s.ovmf[0] = 0;
+            else snprintf(s.ovmf, sizeof s.ovmf, "%s", fo);
             g_set = s;
             if (!settings_save()) ask(d, MB_OK | MB_ICONWARNING, "The settings could not be saved.");
+            g_ovmf_saved = s.ovmf[0] != 0;
+            if (!g_set.ovmf[0]) fw_default_ovmf();   /* keep the automatic fallback in memory for Settings/Import */
             upd_prefs_done(d, 1);
             EndDialog(d, IDOK);
             return TRUE;
@@ -4519,6 +4665,325 @@ static int selftest(const wchar_t *libarg)
     NewVm nv2;
     HWND nd = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_NEW), mw, new_proc, (LPARAM)&nv2);
     if (nd) { join_w(p, lib, L"new.bmp"); ST(save_bmp(nd, p), "new VM picture"); DestroyWindow(nd); }
+    /* bundled UEFI firmware (0.5, revised per the coordinator review): the
+     * split OVMF_CODE.fd + OVMF_VARS.fd pair is discovered next to the manager
+     * (--selftest: in g_st_fw_dir under the scratch library) and used by New
+     * VM only - never saved into the settings, so Settings and the VirtualBox
+     * import keep the legacy field. vm.cfg names bios + the private store
+     * (bios-vars = OVMF_VARS.fd in the VM's folder) + bios-vars-from, and
+     * vslop creates the store at first start (dev_fw.c's safe write, only
+     * when missing). Secure Boot needs the pair's actual firmware in the
+     * field plus OVMF_VARS_4M.ms.fd, else refused. An incomplete pair or a
+     * saved preference falls back to legacy OVMF.fd. A real second-write
+     * failure in vm_save (manager.cfg) leaves no discoverable half-VM. */
+    {
+        MgrSettings keep_set = g_set;
+        int keep_saved = g_ovmf_saved;
+        wchar_t fwd[WPATH], fw[WPATH], f[WPATH], dirout[WPATH], cfgw[WPATH];
+        char e8[1200], w8[MGR_PATH];
+        size_t cn = 0;
+        char *cfg;
+        join_w(fwd, lib, L"fw");
+        CreateDirectoryW(fwd, NULL);
+        wcscpy(g_st_fw_dir, fwd);
+        join_w(fw, fwd, L"OVMF_CODE.fd");       write_file_w(fw, "CODE4M", 6);
+        join_w(fw, fwd, L"OVMF_VARS.fd");       write_file_w(fw, "VARSTPL", 7);
+        join_w(fw, fwd, L"OVMF_VARS_4M.ms.fd"); write_file_w(fw, "MSVARS6", 7);
+        join_w(fw, fwd, L"OVMF.fd");            write_file_w(fw, "LEGACY2M", 8);
+        fw_discover();
+        /* the real load/default path: fresh settings, all files present ->
+         * legacy OVMF.fd auto-fills g_set.ovmf as a NON-saved fallback, and the
+         * New VM field still shows the complete split pair's CODE */
+        {   /* fresh settings (library only, no firmware key), real load path */
+            char lbuf[900];
+            snprintf(lbuf, sizeof lbuf, "library = %s\n", g_set.library);
+            write_file_w(g_set_path, lbuf, strlen(lbuf));
+        }
+        settings_load();
+        ST(!g_ovmf_saved && strstr(g_set.ovmf, "OVMF.fd") && !strstr(g_set.ovmf, "CODE"), "fresh settings, all files present: legacy OVMF.fd is the automatic default, not a saved choice: %s", g_set.ovmf);
+        /* keep the loaded automatic legacy fallback in place - the dialog
+         * below must still prefer the complete split pair over it */
+        /* an unrelated Preferences save must not persist that fallback as an
+         * explicit choice */
+        {
+            HWND pd = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_PREFS), mw, prefs_proc, 0);
+            ST(pd != NULL, "preferences dialog");
+            if (pd) {
+                SendMessageW(pd, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+                DestroyWindow(pd);
+            }
+            cfg = read_file_w(g_set_path, 1 << 20, &cn);
+            ST(cfg && strstr(cfg, "library") && !strstr(cfg, "ovmf"), "unrelated Preferences save writes no ovmf line:\n%s", cfg ? cfg : "");
+            free(cfg);
+            ST(!g_ovmf_saved && strstr(g_set.ovmf, "OVMF.fd"), "the automatic fallback stays automatic in memory: saved=%d ovmf=%s", g_ovmf_saved, g_set.ovmf);
+            settings_load();
+            ST(!g_ovmf_saved && strstr(g_set.ovmf, "OVMF.fd") && !strstr(g_set.ovmf, "CODE"), "reload: still the automatic fallback: %s", g_set.ovmf);
+        }
+        /* the dialog shows the bundled OVMF_CODE.fd and enables Secure Boot */
+        {
+            NewVm nvd;
+            HWND nd4 = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_NEW), mw, new_proc, (LPARAM)&nvd);
+            ST(nd4 != NULL, "new VM dialog for the bundled firmware");
+            if (nd4) {
+                ShowWindow(nd4, SW_SHOW);
+                SendDlgItemMessageW(nd4, IDC_OS, CB_SETCURSEL, MGR_OS_WIN11, 0);
+                get_text8(nd4, IDC_OVMF, w8, sizeof w8);
+                ST(!strcmp(w8, g_fw_code), "fresh preferences: the field shows the bundled OVMF_CODE.fd: %s", w8);
+                ST(IsWindowEnabled(GetDlgItem(nd4, IDC_SECUREBOOT)), "the pair + MS template: Secure Boot enabled");
+                join_w(f, lib, L"fwdisk.img"); write_file_w(f, "D1", 2);
+                CheckRadioButton(nd4, IDC_DISK_NEW, IDC_DISK_NONE, IDC_DISK_OLD);
+                SetDlgItemTextW(nd4, IDC_DISK_PATH, f);
+                SendMessageW(nd4, WM_COMMAND, MAKEWPARAM(IDC_DISK_PATH, EN_CHANGE), 0);
+                /* editing the field away from CODE (MS template still present)
+                 * disables Secure Boot and clears a checked box */
+                CheckDlgButton(nd4, IDC_SECUREBOOT, BST_CHECKED);
+                join_w(f, fwd, L"OVMF.fd");
+                SetDlgItemTextW(nd4, IDC_OVMF, f);
+                SendMessageW(nd4, WM_COMMAND, MAKEWPARAM(IDC_OVMF, EN_CHANGE), 0);
+                ST(!IsWindowEnabled(GetDlgItem(nd4, IDC_SECUREBOOT)), "field edited away from CODE (MS still present): Secure Boot disabled");
+                ST(IsDlgButtonChecked(nd4, IDC_SECUREBOOT) != BST_CHECKED, "a checked Secure Boot is cleared when the field leaves CODE");
+                {   /* put the bundled CODE back for the IDOK flow */
+                    wchar_t cw[WPATH];
+                    join_w(cw, fwd, L"OVMF_CODE.fd");
+                    SetDlgItemTextW(nd4, IDC_OVMF, cw);
+                    SendMessageW(nd4, WM_COMMAND, MAKEWPARAM(IDC_OVMF, EN_CHANGE), 0);
+                }
+                ST(IsWindowEnabled(GetDlgItem(nd4, IDC_SECUREBOOT)), "back on CODE: Secure Boot enabled again");
+                CheckDlgButton(nd4, IDC_SECUREBOOT, BST_UNCHECKED);
+                SetDlgItemTextW(nd4, IDC_NAME, L"StFw");
+                SendMessageW(nd4, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+                ST(nvd.disk == 1 && !nvd.secure_boot && !strcmp(nvd.ovmf, g_fw_code), "IDOK: the bundled CODE firmware, Secure Boot off (disk=%d sb=%d)", nvd.disk, nvd.secure_boot);
+                ST(!g_ovmf_saved, "the bundled CODE is not saved as a settings choice");
+                DestroyWindow(nd4);
+                ST(create_vm(&nvd, dirout, e8, sizeof e8), "New VM with the bundled pair: %s", e8);
+                join_w(cfgw, dirout, L"vm.cfg");
+                cfg = read_file_w(cfgw, 1 << 20, &cn);
+                ST(cfg && strstr(cfg, g_fw_code), "vm.cfg: bios = the bundled OVMF_CODE.fd:\n%s", cfg ? cfg : "");
+                ST(cfg && strstr(cfg, "bios-vars = OVMF_VARS.fd"), "vm.cfg: the private store in the VM's folder:\n%s", cfg ? cfg : "");
+                ST(cfg && strstr(cfg, "bios-vars-from") && strstr(cfg, g_fw_vars), "vm.cfg: bios-vars-from = the template:\n%s", cfg ? cfg : "");
+                free(cfg);
+                join_w(cfgw, dirout, L"OVMF_VARS.fd");
+                ST(!file_exists_w(cfgw), "no store copy at creation - vslop makes it at first start (safe write, only when missing)");
+                /* Secure Boot from the MS template */
+                join_w(f, lib, L"fwdisk2.img"); write_file_w(f, "D2", 2);
+                memset(&nvd, 0, sizeof nvd);
+                snprintf(nvd.name, sizeof nvd.name, "StSb");
+                nvd.os = MGR_OS_WIN11;
+                snprintf(nvd.ovmf, sizeof nvd.ovmf, "%s", g_fw_code);
+                nvd.disk = 1;
+                w2u(f, nvd.disk_path, sizeof nvd.disk_path);
+                nvd.secure_boot = 1;
+                ST(create_vm(&nvd, dirout, e8, sizeof e8), "New VM with Secure Boot: %s", e8);
+                join_w(cfgw, dirout, L"vm.cfg");
+                cfg = read_file_w(cfgw, 1 << 20, &cn);
+                ST(cfg && strstr(cfg, g_fw_vars_ms), "Secure Boot: bios-vars-from = OVMF_VARS_4M.ms.fd:\n%s", cfg ? cfg : "");
+                free(cfg);
+            }
+        }
+        /* Secure Boot refused without the MS template, and with a legacy
+         * firmware in the field; nothing is created either way */
+        join_w(fw, fwd, L"OVMF_VARS_4M.ms.fd"); DeleteFileW(fw);
+        fw_discover();
+        {
+            NewVm nvd;
+            HWND nd5 = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_NEW), mw, new_proc, (LPARAM)&nvd);
+            if (nd5) {
+                ShowWindow(nd5, SW_SHOW);
+                SendDlgItemMessageW(nd5, IDC_OS, CB_SETCURSEL, MGR_OS_WIN11, 0);
+                ST(!IsWindowEnabled(GetDlgItem(nd5, IDC_SECUREBOOT)), "no MS template: Secure Boot disabled");
+                /* browsing to the legacy OVMF.fd also disables it */
+                join_w(f, fwd, L"OVMF.fd");
+                SetDlgItemTextW(nd5, IDC_OVMF, f);
+                SendMessageW(nd5, WM_COMMAND, MAKEWPARAM(IDC_OVMF, EN_CHANGE), 0);
+                get_text8(nd5, IDC_OVMF, w8, sizeof w8);
+                ST(strstr(w8, "OVMF.fd") && !strstr(w8, "CODE"), "browsed legacy firmware in the field: %s", w8);
+                ST(!IsWindowEnabled(GetDlgItem(nd5, IDC_SECUREBOOT)), "legacy firmware in the field: Secure Boot disabled");
+                DestroyWindow(nd5);
+            }
+            join_w(f, lib, L"fwdisk3.img"); write_file_w(f, "D3", 2);
+            memset(&nvd, 0, sizeof nvd);
+            snprintf(nvd.name, sizeof nvd.name, "StSbNo");
+            nvd.os = MGR_OS_WIN11;
+            snprintf(nvd.ovmf, sizeof nvd.ovmf, "%s", g_fw_code);
+            nvd.disk = 1;
+            w2u(f, nvd.disk_path, sizeof nvd.disk_path);
+            nvd.secure_boot = 1;
+            ST(!create_vm(&nvd, dirout, e8, sizeof e8), "Secure Boot without the MS template is refused: %s", e8);
+            ST(strstr(e8, "OVMF_VARS_4M.ms.fd"), "the refusal names the missing template: %s", e8);
+            join_w(cfgw, lib, L"StSbNo");
+            ST(!dir_exists_w(cfgw), "nothing was created");
+            memset(&nvd, 0, sizeof nvd);
+            snprintf(nvd.name, sizeof nvd.name, "StSbLeg");
+            nvd.os = MGR_OS_WIN11;
+            join_w(f, fwd, L"OVMF.fd"); w2u(f, nvd.ovmf, sizeof nvd.ovmf);
+            nvd.disk = 1;
+            join_w(f, lib, L"fwdisk3.img"); w2u(f, nvd.disk_path, sizeof nvd.disk_path);
+            nvd.secure_boot = 1;
+            ST(!create_vm(&nvd, dirout, e8, sizeof e8), "Secure Boot with a legacy firmware is refused: %s", e8);
+            join_w(cfgw, lib, L"StSbLeg");
+            ST(!dir_exists_w(cfgw), "nothing was created (legacy)");
+        }
+        /* saved preferences: g_set.ovmf set -> New VM uses it, no split pair,
+         * no bios-vars; Settings and imports are unaffected */
+        join_w(fw, fwd, L"OVMF_VARS_4M.ms.fd"); write_file_w(fw, "MSVARS6", 7);
+        fw_discover();
+        {
+            wchar_t leg[WPATH];
+            char leg8[MGR_PATH], sbuf[900];
+            join_w(leg, fwd, L"OVMF.fd");
+            w2u(leg, leg8, sizeof leg8);
+            snprintf(sbuf, sizeof sbuf, "library = %s\novmf = %s\n", g_set.library, leg8);
+            write_file_w(g_set_path, sbuf, strlen(sbuf));   /* a saved choice */
+            settings_load();
+            ST(g_ovmf_saved && !strcmp(g_set.ovmf, leg8), "a saved firmware choice loads as a saved choice: %s", g_set.ovmf);
+            NewVm nvd;
+            HWND nd6 = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_NEW), mw, new_proc, (LPARAM)&nvd);
+            if (nd6) {
+                ShowWindow(nd6, SW_SHOW);
+                get_text8(nd6, IDC_OVMF, w8, sizeof w8);
+                ST(!strcmp(w8, g_set.ovmf), "saved preferences: the field shows the chosen firmware: %s", w8);
+                ST(!IsWindowEnabled(GetDlgItem(nd6, IDC_SECUREBOOT)), "a non-split firmware: Secure Boot disabled");
+                DestroyWindow(nd6);
+            }
+            join_w(f, lib, L"fwdisk4.img"); write_file_w(f, "D4", 2);
+            memset(&nvd, 0, sizeof nvd);
+            snprintf(nvd.name, sizeof nvd.name, "StLegacy");
+            nvd.os = MGR_OS_WIN11;
+            snprintf(nvd.ovmf, sizeof nvd.ovmf, "%s", g_set.ovmf);
+            nvd.disk = 1;
+            w2u(f, nvd.disk_path, sizeof nvd.disk_path);
+            ST(create_vm(&nvd, dirout, e8, sizeof e8), "New VM with the chosen legacy OVMF.fd: %s", e8);
+            join_w(cfgw, dirout, L"vm.cfg");
+            cfg = read_file_w(cfgw, 1 << 20, &cn);
+            ST(cfg && strstr(cfg, "OVMF.fd") && !strstr(cfg, "bios-vars"), "legacy/saved: bios = OVMF.fd, no private store:\n%s", cfg ? cfg : "");
+            free(cfg);
+        }
+        /* stale bundled selections are refused through the real New VM
+         * dialog flow: each case opens with a COMPLETE pair and removes one
+         * file after the dialog is open (VARS in round 0, CODE in round 1);
+         * nothing is persisted, no VM folder appears, the firmware preference
+         * stays intact in memory and on disk */
+        {
+            NewVm nvd;
+            char libkeep[MGR_PATH], ovkeep[MGR_PATH], code8[MGR_PATH];
+            snprintf(libkeep, sizeof libkeep, "%s", g_set.library);
+            snprintf(ovkeep, sizeof ovkeep, "%s", g_set.ovmf);
+            snprintf(code8, sizeof code8, "%s", g_fw_code);
+            DeleteFileW(g_set_path);
+            for (int round = 0; round < 2; round++) {
+                HWND nd7 = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_NEW), mw, new_proc, (LPARAM)&nvd);
+                if (nd7) {
+                    wchar_t cw[WPATH];
+                    ShowWindow(nd7, SW_SHOW);
+                    SendDlgItemMessageW(nd7, IDC_OS, CB_SETCURSEL, MGR_OS_WIN11, 0);
+                    u2w(code8, cw, WPATH);
+                    SetDlgItemTextW(nd7, IDC_OVMF, cw);
+                    SendMessageW(nd7, WM_COMMAND, MAKEWPARAM(IDC_OVMF, EN_CHANGE), 0);
+                    join_w(f, lib, L"fwdisk8.img"); write_file_w(f, "D8", 2);
+                    CheckRadioButton(nd7, IDC_DISK_NEW, IDC_DISK_NONE, IDC_DISK_OLD);
+                    SetDlgItemTextW(nd7, IDC_DISK_PATH, f);
+                    SetDlgItemTextW(nd7, IDC_NAME, L"StStaleDlg");
+                    /* the pair was complete when the dialog opened; now one file goes */
+                    if (round == 0) { join_w(fw, fwd, L"OVMF_VARS.fd"); DeleteFileW(fw); }
+                    else { join_w(fw, fwd, L"OVMF_CODE.fd"); DeleteFileW(fw); }
+                    g_st_last_ask[0] = 0;
+                    SendMessageW(nd7, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+                    ST(strstr(g_st_last_ask, "no longer complete"), "IDOK refuses the stale bundled CODE (round %d): %s", round, g_st_last_ask);
+                    DestroyWindow(nd7);
+                }
+                join_w(cfgw, lib, L"StStaleDlg");
+                ST(!dir_exists_w(cfgw), "no VM folder was created (round %d)", round);
+                ST(!file_exists_w(g_set_path), "the stale bundled CODE was not persisted (round %d)", round);
+                ST(!strcmp(g_set.ovmf, ovkeep) && !strcmp(g_set.library, libkeep), "the firmware/library preferences are intact in memory (round %d)", round);
+                /* restore the file for the next round */
+                if (round == 0) { join_w(fw, fwd, L"OVMF_VARS.fd"); write_file_w(fw, "VARSTPL", 7); }
+                else { join_w(fw, fwd, L"OVMF_CODE.fd"); write_file_w(fw, "CODE4M", 6); }
+            }
+            fw_discover();
+            ST(fw_file(g_fw_code) && fw_file(g_fw_vars), "the pair is complete again after the stale cases");
+        }
+        /* an incomplete pair (no OVMF_VARS.fd): not used; falls back */
+        join_w(fw, fwd, L"OVMF_VARS.fd"); DeleteFileW(fw);
+        fw_discover();
+        ST(g_fw_code[0] && !g_fw_vars[0], "an incomplete pair is detected as such");
+        {
+            char keep2[MGR_PATH];
+            snprintf(keep2, sizeof keep2, "%s", g_set.ovmf);
+            g_set.ovmf[0] = 0;
+            fw_default_ovmf();
+            ST(strstr(g_set.ovmf, "OVMF.fd") && !strstr(g_set.ovmf, "CODE"), "incomplete pair: legacy OVMF.fd is the default firmware: %s", g_set.ovmf);
+            snprintf(g_set.ovmf, sizeof g_set.ovmf, "%s", keep2);
+            join_w(f, lib, L"fwdisk5.img"); write_file_w(f, "D5", 2);
+            NewVm nvd;
+            memset(&nvd, 0, sizeof nvd);
+            snprintf(nvd.name, sizeof nvd.name, "StInc");
+            nvd.os = MGR_OS_WIN11;
+            snprintf(nvd.ovmf, sizeof nvd.ovmf, "%s", keep2);   /* the field would show the legacy firmware, not CODE */
+            nvd.disk = 1;
+            w2u(f, nvd.disk_path, sizeof nvd.disk_path);
+            ST(create_vm(&nvd, dirout, e8, sizeof e8), "New VM with an incomplete pair present: %s", e8);
+            join_w(cfgw, dirout, L"vm.cfg");
+            cfg = read_file_w(cfgw, 1 << 20, &cn);
+            ST(cfg && !strstr(cfg, "bios-vars") && strstr(cfg, "OVMF.fd"), "incomplete pair: no bios-vars, legacy firmware:\n%s", cfg ? cfg : "");
+            free(cfg);
+        }
+        /* a real second-write failure: vm_save writes vm.cfg, then
+         * manager.cfg fails (manager.cfg.new is a directory) - the failed VM
+         * leaves no folder and is not discoverable */
+        join_w(fw, fwd, L"OVMF_VARS.fd"); write_file_w(fw, "VARSTPL", 7);
+        fw_discover();
+        {
+            list_refresh(NULL);   /* pick up the VMs made above, so the baseline is current */
+            int before = g_nvms;
+            g_st_block_mgrcfg = 1;
+            join_w(f, lib, L"fwdisk6.img"); write_file_w(f, "D6", 2);
+            NewVm nvd;
+            memset(&nvd, 0, sizeof nvd);
+            snprintf(nvd.name, sizeof nvd.name, "St2nd");
+            nvd.os = MGR_OS_WIN11;
+            snprintf(nvd.ovmf, sizeof nvd.ovmf, "%s", g_fw_code);
+            nvd.disk = 1;
+            w2u(f, nvd.disk_path, sizeof nvd.disk_path);
+            ST(!create_vm(&nvd, dirout, e8, sizeof e8), "a real manager.cfg write failure is refused: %s", e8);
+            ST(strstr(e8, "manager.cfg"), "the error names the second write: %s", e8);
+            join_w(cfgw, lib, L"St2nd");
+            ST(!dir_exists_w(cfgw), "no half-VM folder is left behind");
+            list_refresh(NULL);
+            ST(g_nvms == before, "the failed VM is not discoverable in the list (%d -> %d)", before, g_nvms);
+            g_st_block_mgrcfg = 0;
+        }
+        /* removal after discovery: the pair was discovered, then OVMF_VARS.fd
+         * disappeared - creation with the stale bundled CODE is refused and
+         * saves nothing */
+        join_w(fw, fwd, L"OVMF_VARS.fd"); DeleteFileW(fw);
+        {
+            join_w(f, lib, L"fwdisk7.img"); write_file_w(f, "D7", 2);
+            NewVm nvd;
+            memset(&nvd, 0, sizeof nvd);
+            snprintf(nvd.name, sizeof nvd.name, "StStale");
+            nvd.os = MGR_OS_WIN11;
+            snprintf(nvd.ovmf, sizeof nvd.ovmf, "%s", g_fw_code);
+            nvd.disk = 1;
+            w2u(f, nvd.disk_path, sizeof nvd.disk_path);
+            ST(!create_vm(&nvd, dirout, e8, sizeof e8), "a stale bundled selection (VARS gone since discovery) is refused: %s", e8);
+            ST(strstr(e8, "no longer complete"), "the refusal says the pair is no longer complete: %s", e8);
+            join_w(cfgw, lib, L"StStale");
+            ST(!dir_exists_w(cfgw), "nothing was saved");
+        }
+        join_w(fw, fwd, L"OVMF_VARS.fd"); write_file_w(fw, "VARSTPL", 7);
+        fw_discover();
+        /* restore */
+        g_set = keep_set;
+        g_ovmf_saved = keep_saved;
+        DeleteFileW(g_set_path);
+        g_st_fw_dir[0] = 0;
+        join_w(fw, fwd, L"OVMF_CODE.fd"); DeleteFileW(fw);
+        join_w(fw, fwd, L"OVMF_VARS.fd"); DeleteFileW(fw);
+        join_w(fw, fwd, L"OVMF_VARS_4M.ms.fd"); DeleteFileW(fw);
+        join_w(fw, fwd, L"OVMF.fd"); DeleteFileW(fw);
+        RemoveDirectoryW(fwd);
+        fw_discover();
+    }
     show_log(dir1);
     if (g_logdlg) { SetWindowPos(g_logdlg, NULL, 0, 0, 700, 300, SWP_NOZORDER | SWP_NOMOVE); join_w(p, lib, L"log.bmp"); ST(save_bmp(g_logdlg, p), "log picture"); }
     upd_selftest(mw, lib);

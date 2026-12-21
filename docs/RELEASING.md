@@ -151,9 +151,13 @@ A release candidate needs CI only; the WHP checks are what it is for.
      and the static `build/vslop-agent`; with MinGW-w64 and the pinned
      OpenSSL + libtpms + TRE (`tools/build_mingw_tpm.sh`): `vslop.exe`
      with the TPM, `vslop-manager.exe`, `vslop-agent.exe`; the guest tools
-     disc (`tools/make_guest_tools.py`); the libraries' licence texts from
-     their pinned tarballs (`tools/release_tool.py licences`).
+     disc (`tools/make_guest_tools.py`) and licence texts from the pinned
+     tarballs (`tools/release_tool.py licences`).
      `SOURCE_DATE_EPOCH` is the commit's time.
+   - Ubuntu 22.04: build OVMF from pinned EDK2 with Secure Boot and TPM 2.0
+     using `tools/make_ovmf_release.sh`. Verify the VARS templates against
+     `tools/ovmf.lock`, check the enrolled keys and Secure Boot setting,
+     and record the firmware hashes for packaging.
    - Windows: `build.bat` with MSVC (no TPM).
    - Checks: the version every program carries is exactly `X.Y.Z (vTAG)`
      (`tools/release_tool.py check-version`; no `-dirty`), `vslop
@@ -164,9 +168,13 @@ A release candidate needs CI only; the WHP checks are what it is for.
    - **package**: `vslop-X.Y.Z-windows-x64.zip` (MinGW + TPM programs,
      README, LICENSE, CHANGES.md = the CHANGELOG section, bootdemo.img, vslbench.img, NOTICE.txt on
      GPLv3 and the sources, `licences/`), `vslop-X.Y.Z-windows-x64-msvc.zip`,
-     `vslop-X.Y.Z-linux-x86_64.tar.gz`, `vslop-tools-X.Y.Z.iso`,
-     `SHA256SUMS`; fixed file times, so the same commit gives the same
-     archives.
+     and `vslop-X.Y.Z-linux-x86_64.tar.gz`. All three include
+     `vslop-tools.iso` beside vslop, identical to the standalone
+     `vslop-tools-X.Y.Z.iso`. The Windows ZIPs include OVMF beside the
+     programs, and the Linux tarball includes it under `firmware/`.
+     The four firmware files, `OVMF-BUILD-INFO.txt` and `NOTICE-ovmf.txt`
+     are also standalone release assets. `SHA256SUMS` covers the archives and standalone files.
+     Fixed file times make packaging reproducible from the same build outputs.
 5. **publish**: GitHub artifact attestations (build provenance, Sigstore)
    for every file, then `gh release create TAG --draft` (`--prerelease`
    for `-rc`) with the CHANGELOG section and a list of the files as notes.
@@ -247,3 +255,8 @@ should not be tagged on the same commit (git describe could name either).
   in the release notes); their licence texts are in `licences/`.
 - The guest tools disc carries virtio-win drivers and WinFsp under their
   own licences (`tools/guest-tools/README*`).
+- The OVMF firmware files are built from the pinned EDK2 commit
+  (`tools/ovmf.lock` also pins the certificate downloads and the VARS
+  template hashes); edk2 is BSD-2-Clause-Patent, the Microsoft certificates are
+  public under the Microsoft UEFI CA program, and `NOTICE-ovmf.txt` in each
+  package says so with the full license text and URLs.

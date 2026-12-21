@@ -18,7 +18,8 @@
 # mtools and dosfstools, build/test-initrd.gz (tests/test_linux_boot.sh).
 # OVMF_CODE=FILE OVMF_VARS=FILE run parts 2-4 with another split firmware,
 # e.g. tools/build_ovmf.sh's build/ovmf/OVMF_CODE.fd + OVMF_VARS.fd (4 MB
-# layout, so part 4 still uses Ubuntu's OVMF_VARS_4M.ms.fd for the keys).
+# layout, so part 4 still uses Ubuntu's OVMF_VARS_4M.ms.fd for the keys
+# (OVMF_VARS_MS=FILE overrides that template).
 # Add OVMF_NO_SHELL=1 for a build without the UEFI shell (EDK2 leaves it out
 # of Secure Boot builds since 2024): part 2 and part 4's shell check skip.
 cd "$(dirname "$0")/.."
@@ -78,7 +79,7 @@ else SKIP="$SKIP linux(no $K or initrd)"; fi
 
 # 4: Secure Boot
 SH=/usr/lib/shim/shimx64.efi.signed GR=/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed
-VMS=/usr/share/OVMF/OVMF_VARS_4M.ms.fd
+VMS=${OVMF_VARS_MS:-/usr/share/OVMF/OVMF_VARS_4M.ms.fd}
 if [ -f $C4 ] && [ -f $VMS ] && [ -f $SH ] && [ -f $GR ] && [ -f $K ] && [ -f build/test-initrd.gz ] &&
    command -v mkfs.vfat >/dev/null && command -v mcopy >/dev/null; then
     D=$T/sb.img

@@ -175,9 +175,12 @@ creating, configuring, starting and stopping VMs, both imports, disk
 snapshots, screenshots and recording, the update check. (The script-driven
 `tools/vslop_mgr.py` below is a different program.)
 
-1. Put `vslop.exe`, `vslop-manager.exe` and `OVMF.fd` (UEFI firmware, see
-   [the guide](guide.html#need)) in one folder and start
-   `vslop-manager.exe`.
+1. Extract the Windows ZIP into one folder and start
+   `vslop-manager.exe`. **New...** detects the bundled `OVMF_CODE.fd` and
+   `OVMF_VARS.fd` beside the manager. On first start, vslop creates a
+   private variable store in the VM folder. The **Secure Boot** checkbox
+   uses the bundled `OVMF_VARS_4M.ms.fd` template. A single `OVMF.fd`
+   remains available for Settings and VirtualBox import.
 2. **New...**: a name, the type (Windows 11, Linux, Other), a new disk (size
    in GB; a sparse file) or an existing `.img`/`.vdi`, and an install ISO.
 3. **Start**. The VM's window opens; its console output goes to
@@ -1226,7 +1229,10 @@ kernel lockdown "integrity") and an installed Windows 11 (below):
           -cdrom ubuntu-24.04.1-desktop-amd64.iso -m 4096 -smp 2 -usb -net user
 
 The two files come from Ubuntu's `ovmf` package (`/usr/share/OVMF/` on
-Ubuntu 22.04); copy them to the Windows machine. `tools/build_ovmf.sh` builds a firmware from a pinned
+Ubuntu 22.04); copy them to the Windows machine. The Windows ZIPs include a matching split pair from pinned EDK2 (`tools/make_ovmf_release.sh`, pins and
+VARS hashes in `tools/ovmf.lock`): `OVMF_CODE.fd` with `OVMF_VARS_4M.ms.fd`
+(Microsoft's KEK and db, the Ubuntu platform key as PK, Secure Boot on).
+`tools/build_ovmf.sh` alone builds a firmware from a pinned
 EDK2 release (Secure Boot, TPM 2.0, no SMM) for when no package is at hand
 (run on Linux 2026-12-19: Secure Boot boots on KVM with Ubuntu's
 `OVMF_VARS_4M.ms.fd` as the template, the store layouts match; it has no
@@ -1632,6 +1638,10 @@ Drivers and an install script for guests, as a second CD drive beside
     python3 tools/make_guest_tools.py        # writes build/vslop-tools.iso (about 5 MB)
     vslop ... -guest-tools                   # vslop-tools.iso next to vslop(.exe)
     vslop ... -guest-tools path/to/vslop-tools.iso
+
+The Windows ZIPs and Linux tarball carry `vslop-tools.iso` next to the
+programs, so `-guest-tools` works offline from an unpacked release; the
+standalone `vslop-tools-VERSION.iso` is published for a source build.
 
 In a Windows 10/11 guest, run `windows\install.cmd` from the disc as
 administrator: it installs the virtio-fs driver, WinFsp and the

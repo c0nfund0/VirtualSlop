@@ -246,3 +246,4 @@
 #define IDC_DISK_SIZE   1973
 #define IDC_DS_GB       1974
 #define IDC_DS_NOW      1975
+#define IDC_SECUREBOOT  1980

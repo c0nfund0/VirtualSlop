@@ -136,6 +136,14 @@ internal network, on Windows; a guest's DNS queries are logged, an own
 entry and a sinkhole answer are used by the guest; the format documents carry a "stable since
 0.4" line and tests load files written by 0.2 and 0.3.
 
+## 0.4.1 - bundled UEFI and Guest Tools
+
+- Include OVMF and the Guest Tools ISO in the release archives. New VMs
+  can use bundled UEFI and get their own variable stores.
+- On WHP, use the bundled firmware to install Windows 11 with Secure Boot
+  and boot Ubuntu. Check a second boot, offline guest tools installation,
+  and an existing VM with its configured firmware and variable store.
+
 ## 0.5 - everything on Windows, signed, installed
 
 - Raw base disks in snapshots.cfg are checked by size and modification

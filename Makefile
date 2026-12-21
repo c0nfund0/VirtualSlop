@@ -270,6 +270,7 @@ test: all
 	./tests/test_import.sh
 	./tests/test_update.sh
 	./tests/test_release_tool.sh
+	./tests/test_release_package.sh
 	./tests/test_bootdemo.sh
 	./tests/test_timeout_watchdog.sh
 	./tests/test_linux_boot.sh
@@ -303,6 +304,7 @@ test: all
 	./tests/test_fw_vars.sh
 	./tests/test_rust_pflash.sh
 	./tests/test_uefi_flash.sh
+	./tests/test_ovmf_package.sh
 	./tests/test_smbios.sh
 	./tests/test_fw_tables.sh
 	./tests/test_control.sh
