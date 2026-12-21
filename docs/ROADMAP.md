@@ -856,10 +856,20 @@ MSR hooks, say), the item says so.
     introspection reads the response buffer and parse state from live
     guest RAM; family templates (chosen by a YARA rule) supply a matching
     response body.
-    (d) *behavioral oracle with snapshot forking* - restore the snapshot
-    taken just before the request, serve candidate responses, and use the
-    gdbstub's breakpoints/tracing to see which response unlocks the next
-    stage; iterate automatically.
+    (d) *the egress-pause analysis loop* (owner's sketch, 2026-12-21): the
+    NAT raises a control-port event and pauses the VM on the first DNS
+    query or TCP connection to a non-allowlisted destination - a
+    breakpoint on egress - and an automatic pre-request snapshot is taken.
+    While paused, the analyzer (a script, or an AI agent over MCP reading
+    the run bundle and live memory through the control port, decompiling
+    the malware's response parser - A2 items 2-3, Stage A3 item 4) crafts
+    the response; a one-shot `dns answer` command or the fake-HTTP
+    service's reply delivers it, then the VM unpauses. If the next stage
+    does not fire (gdbstub breakpoints/tracing as the oracle), the
+    pre-request snapshot is restored - NAT and disk state included, the
+    analysis profile keeps the disk read-only - and the next candidate
+    response is tried. An attempt/time budget bounds the loop; every
+    attempt and its outcome lands in the report.
     (e) *key extraction* - session keys sit in guest memory after the
     handshake; extracting them out-of-guest lets the sandbox forge validly
     encrypted/signed responses, and doubles as a report feature.
