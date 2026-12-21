@@ -480,33 +480,42 @@ static void plan_tests(void)
     in.ndisk = 2;
     snprintf(in.disk[0].file, MGR_PATH, "E:\\data\\disk.img");
     snprintf(in.disk[1].file, MGR_PATH, "D:\\iso\\tools.iso"); in.disk[1].cdrom = 1;
-    CHECK(imp_plan(&in, IMP_INPLACE, "D:\\vslop VMs", ex_plan, NULL, &out, &p, why, sizeof why) && p.n == 0 && !strcmp(out.hda, in.hda), "in place");
-    CHECK(!imp_plan(&in, IMP_MOVE, "D:\\vslop VMs", ex_plan, NULL, &out, &p, why, sizeof why) && strstr(why, "E:\\data\\disk.img"), "move across drives: %s", why);
+    CHECK(imp_plan(&in, IMP_INPLACE, "D:\\vslop VMs", ex_plan, NULL, NULL, &out, &p, why, sizeof why) && p.n == 0 && !strcmp(out.hda, in.hda), "in place");
+    CHECK(!imp_plan(&in, IMP_MOVE, "D:\\vslop VMs", ex_plan, NULL, NULL, &out, &p, why, sizeof why) && strstr(why, "E:\\data\\disk.img"), "move across drives: %s", why);
     in.ndisk = 1;
     snprintf(in.disk[0].file, MGR_PATH, "D:\\iso\\tools.iso"); in.disk[0].cdrom = 1;
-    CHECK(imp_plan(&in, IMP_MOVE, "d:\\vslop VMs", ex_plan, NULL, &out, &p, why, sizeof why), "move: %s", why);
+    CHECK(imp_plan(&in, IMP_MOVE, "d:\\vslop VMs", ex_plan, NULL, NULL, &out, &p, why, sizeof why), "move: %s", why);
     CHECK(p.n == 3 && !strcmp(out.hda, "win11.img") && !strcmp(out.tpm, "win11.tpm") && !strcmp(mgr_other_get(&out, "bios-vars"), "win11-sb.vars") &&
           !strcmp(out.cdrom, in.cdrom) && !strcmp(out.disk[0].file, in.disk[0].file) && !strcmp(out.bios, in.bios), "moved: %d %s %s", p.n, out.hda, out.tpm);
-    CHECK(!imp_plan(&in, IMP_MOVE, "C:\\Users\\me\\vslop VMs", ex_plan, NULL, &out, &p, why, sizeof why) && strstr(why, "another drive"), "move to C:");
-    CHECK(imp_plan(&in, IMP_COPY, "C:\\Users\\me\\vslop VMs", ex_plan, NULL, &out, &p, why, sizeof why) && p.n == 3, "copy to C:");
+    CHECK(!imp_plan(&in, IMP_MOVE, "C:\\Users\\me\\vslop VMs", ex_plan, NULL, NULL, &out, &p, why, sizeof why) && strstr(why, "another drive"), "move to C:");
+    CHECK(imp_plan(&in, IMP_COPY, "C:\\Users\\me\\vslop VMs", ex_plan, NULL, NULL, &out, &p, why, sizeof why) && p.n == 3, "copy to C:");
     /* the default TPM file follows its disk; a TPM file not made yet is only pointed into the folder */
     in.tpm[0] = 0;
-    CHECK(imp_plan(&in, IMP_COPY, "C:\\l", ex_plan, NULL, &out, &p, why, sizeof why) && p.n == 3 && !strcmp(p.f[1].rel, "win11.img.tpm") &&
+    CHECK(imp_plan(&in, IMP_COPY, "C:\\l", ex_plan, NULL, NULL, &out, &p, why, sizeof why) && p.n == 3 && !strcmp(p.f[1].rel, "win11.img.tpm") &&
           !strcmp(p.f[1].src, "D:\\vslop-bench\\disks\\win11.img.tpm"), "default TPM: %d %s", p.n, p.f[1].rel);
     snprintf(in.tpm, sizeof in.tpm, "D:\\x\\new.tpm");
-    CHECK(imp_plan(&in, IMP_MOVE, "D:\\l", ex_plan, NULL, &out, &p, why, sizeof why) && !strcmp(out.tpm, "new.tpm") && !p.f[1].exists, "a TPM file not there yet");
+    CHECK(imp_plan(&in, IMP_MOVE, "D:\\l", ex_plan, NULL, NULL, &out, &p, why, sizeof why) && !strcmp(out.tpm, "new.tpm") && !p.f[1].exists, "a TPM file not there yet");
     /* names that clash, or are the manager's own */
     in.ndisk = 2;
     snprintf(in.hda, sizeof in.hda, "D:\\a\\disk.img");
     snprintf(in.disk[0].file, MGR_PATH, "D:\\b\\DISK.img"); in.disk[0].cdrom = 0;
     snprintf(in.disk[1].file, MGR_PATH, "D:\\c\\vm.cfg"); in.disk[1].cdrom = 0;
-    CHECK(imp_plan(&in, IMP_MOVE, "D:\\l", ex_plan, NULL, &out, &p, why, sizeof why) && !strcmp(out.hda, "disk.img") &&
+    CHECK(imp_plan(&in, IMP_MOVE, "D:\\l", ex_plan, NULL, NULL, &out, &p, why, sizeof why) && !strcmp(out.hda, "disk.img") &&
           !strcmp(out.disk[0].file, "2-DISK.img") && !strcmp(out.disk[1].file, "2-vm.cfg"), "clashes: %s %s", out.disk[0].file, out.disk[1].file);
+    /* the extra reserved names are caller-scoped: without them (Import) a
+     * writer-temporary name is NOT renamed; with the New VM list it is */
+    {
+        static const char *const nv_extra[] = { "vm.cfg.new", NULL };
+        snprintf(in.hda, sizeof in.hda, "D:\\a\\vm.cfg.new");
+        CHECK(imp_plan(&in, IMP_MOVE, "D:\\l", ex_plan, NULL, NULL, &out, &p, why, sizeof why) && !strcmp(out.hda, "vm.cfg.new"), "no extra list: vm.cfg.new kept: %s", out.hda);
+        CHECK(imp_plan(&in, IMP_MOVE, "D:\\l", ex_plan, NULL, nv_extra, &out, &p, why, sizeof why) && !strcmp(out.hda, "2-vm.cfg.new"), "extra list reserves it: %s", out.hda);
+        in.ndisk = 0;
+    }
     /* a .vbox stays; nothing writable: nothing to move */
     snprintf(in.hda, sizeof in.hda, "D:\\VirtualVM\\DEV\\DEV.vbox");
-    CHECK(!imp_plan(&in, IMP_MOVE, "D:\\l", ex_plan, NULL, &out, &p, why, sizeof why) && strstr(why, ".vbox"), ".vbox");
+    CHECK(!imp_plan(&in, IMP_MOVE, "D:\\l", ex_plan, NULL, NULL, &out, &p, why, sizeof why) && strstr(why, ".vbox"), ".vbox");
     in.hda[0] = 0; in.ndisk = 0;
-    CHECK(!imp_plan(&in, IMP_COPY, "D:\\l", ex_plan, NULL, &out, &p, why, sizeof why) && strstr(why, "no writable disk"), "nothing to copy");
+    CHECK(!imp_plan(&in, IMP_COPY, "D:\\l", ex_plan, NULL, NULL, &out, &p, why, sizeof why) && strstr(why, "no writable disk"), "nothing to copy");
     /* drives */
     CHECK(imp_same_drive("\\\\srv\\share\\a.img", "\\\\SRV\\Share\\lib") && !imp_same_drive("\\\\srv\\share\\a", "\\\\srv\\other\\b") &&
           !imp_same_drive("C:\\a", "D:\\a") && imp_same_drive("c:/a", "C:\\b"), "drives");

@@ -49,6 +49,9 @@
 #define IDC_DISK_GB     1105
 #define IDC_DISK_PATH   1106
 #define IDC_DISK_BROWSE 1107
+#define IDC_DISK_KEEP   1113   /* existing disk: keep in current location (default) */
+#define IDC_DISK_MOVE   1114   /* existing disk: move into this VM's folder */
+#define IDC_DISK_MOVE_WHY 1115 /* why Move is unavailable (or hidden for a .vbox) */
 #define IDC_ISO         1108
 #define IDC_ISO_BROWSE  1109
 #define IDC_OVMF        1110
