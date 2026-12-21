@@ -467,17 +467,39 @@ to 77 ms): SetTimer(33 ms) rounds up to Windows' 15.6 ms tick.
    Not run: dragging the window on Windows (letterbox, debounce, tablet
    mapping, host-pointer cursor), the SDL window on a desktop, Windows'
    viogpudo.
-4. **3D for Linux guests, large, separate decision.** virtio-gpu's 3D
-   modes run the guest's OpenGL (virgl) or Vulkan (Venus) on the host GPU
-   through the virglrenderer library. First a feasibility check:
-   virglrenderer is built mainly for Linux hosts, its Windows support is
-   immature and QEMU's is experimental; licence (MIT) is compatible.
-   Not before 3 works.
-5. **3D for Windows guests: watch only.** No mature open Windows 3D driver
-   for virtio-gpu exists; Hyper-V's GPU partitioning (GPU-P) is not
-   offered through WHP; VMware's SVGA 3D drivers are VMware's own. Windows
-   guests stay at 2D with their built-in software 3D. Re-check now and
-   then; do not plan work on it.
+4. **3D acceleration, started 2026-12-21 on branch feature/gpu3d-whp
+   (WHP/Windows host first, as the owner asked).** The feasibility check is
+   done: WHP gives third-party hypervisors no GPU-PV and no device
+   assignment (checked against Microsoft's docs 2026-12-21), so 3D is an
+   emulated virtio-gpu with the rendering on the host - the same shape as
+   VirtualBox on WHP. The guest protocol is virtio-gpu's 3D commands with
+   the Venus (Vulkan) capset, run on the host through virglrenderer (MIT,
+   compatible; pinned in tools/third_party.lock, 1.3.0 at 2026-12-21;
+   tools/fetch_virglrenderer.sh builds it; virglrenderer 1.3.0 has win32
+   sources and loads the host's vulkan-1.dll itself, so no SDK is linked).
+   Windows guests have an alpha 3D driver now (vgpu3d/Venera, Venus-based),
+   so item 5 below is no longer watch-only.
+   Done in the branch: `-gpu3d on|off` (default off), the device's whole
+   3D command surface in src/dev/dev_virtio_gpu.c (GET_CAPSET_INFO/GET_CAPSET,
+   CTX_CREATE/DESTROY, CTX_ATTACH/DETACH_RESOURCE, RESOURCE_CREATE_3D,
+   TRANSFER_TO/FROM_HOST_3D, SUBMIT_3D, and 3D scanout/flush), the host
+   backend contract src/host/host_gpu3d.h, the Windows/WHP backend
+   src/host/host_gpu3d.c (GPU3D_VIRGL, virglrenderer Venus over the host's
+   Vulkan, THREAD_SYNC so fences are honest), fail-closed without a backend,
+   snapshot saves refused while a 3D context is active, unit tests
+   (tests/test_virtio_gpu.c, 282 checks) and the fuzz target extended.
+   Not done: building virglrenderer for Windows here (needs meson + a mingw
+   cross file; the MinGW vslop.exe picks it up from
+   build/third_party/mingw-virgl when present), then the first real render
+   on WHP (owner's bench: a Linux guest with mesa's venus driver, and a
+   Windows guest with the vgpu3d alpha driver from the tools disc), virgl
+   (OpenGL) capset for older guests, blobs/UUIDs, a KVM/Linux backend, and
+   snapshots of 3D state.
+5. **3D for Windows guests: alpha drivers exist (2026-12-21).** vgpu3d and
+   Venera are Venus-based WDDM drivers in alpha (test-signed; disposable
+   VMs only). Plan: once item 4 renders on WHP, try vgpu3d from the
+   guest tools disc in a Windows 11 guest. Until then Windows guests stay
+   at 2D with their built-in software 3D.
 
 ## Stage N - nested virtualization (owner's requirement, 2026-12-15)
 **Status (2026-12-17): works on Windows + WHP with an AMD processor and a
