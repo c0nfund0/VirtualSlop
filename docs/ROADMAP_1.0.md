@@ -151,15 +151,17 @@ entry and a sinkhole answer are used by the guest; the format documents carry a 
   the GPU is emulated, as VirtualBox does on WHP: the guest's Vulkan (the
   virtio-gpu Venus capset) runs on the host GPU through virglrenderer. The
   device side (capsets, contexts, 3D resources, transfers, submits, 3D
-  scanout) is in this release; a build with virglrenderer linked renders,
-  without it no 3D capset is offered and 3D commands are refused (fail
-  closed). The release Windows build does not link virglrenderer yet (the
-  MinGW cross build is not wired into release-build.yml), so `-gpu3d on` is
-  inert there until that is done.
-- On WHP (once a build with virglrenderer exists): a Windows 11 guest with
-  `-vga virtio -gpu3d on` enumerates the Venus capset through the vgpu3d
-  driver; a Linux Venus guest renders on the host GPU. Until then, check
-  that `-gpu3d on` boots a guest and refuses 3D cleanly (no capset).
+  scanout) is in this release, and the release Windows (MinGW) build links
+  virglrenderer - cross-built by tools/build_mingw_virgl.sh (libepoxy +
+  virglrenderer 1.3.0, pinned, hash-checked) wired into release-build.yml - so
+  `-gpu3d on` renders on the host GPU there (virglrenderer loads the host's
+  vulkan-1.dll itself). A build without virglrenderer (the MSVC build, and
+  Linux/KVM for now) offers no 3D capset and refuses 3D commands (fail closed).
+- On WHP (release MinGW build, which links virglrenderer): a Windows 11 guest
+  with `-vga virtio -gpu3d on` enumerates the Venus capset through the vgpu3d
+  driver; a Linux Venus guest renders on the host GPU. With the MSVC build
+  (no virglrenderer), check that `-gpu3d on` boots a guest and refuses 3D
+  cleanly (no capset).
 
 ## 0.5 - everything on Windows, signed, installed
 
