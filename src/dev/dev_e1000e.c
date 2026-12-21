@@ -3,6 +3,7 @@
 #include "dev/dev_e1000e.h"
 #include "core/guest_mem.h"
 #include "core/bus.h"
+#include "core/vslop_snap_dev.h"
 #include "net/net_user.h"
 #define E1K_SLOT 4                /* card 0's; card i of -nic: NET_SLOT0 + i */
 static int e1k_card;              /* which card (net_user.h) the e1000e is: its NAT is selected on entry */
@@ -639,7 +640,6 @@ void snap_save_e1k(SnapBuf *out)
     }
     snap_section(out, SNAP_T_E1K, &b);
 }
-int snap_e1k_dropped;   /* the load dropped NAT connections: say so */
 int snap_load_e1k(SnapRd *r, int apply)
 {
     uint8_t present;
@@ -672,7 +672,7 @@ int snap_load_e1k(SnapRd *r, int apply)
         e1k.rx_frames = rxf; e1k.tx_frames = txf;
         e1k.tx_more = 3;   /* descriptors the saved machine had left: e1k_poll() looks */
         UNLOCK();
-        snap_e1k_dropped = 1;
+        snap_net_dropped = 1;
     }
     free(rr); free(phy); free(tq);
     return ok;

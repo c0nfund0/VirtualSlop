@@ -160,6 +160,7 @@ void snap_dev_save_all(SnapBuf *b)
 }
 
 static uint32_t snap_dev_seen;   /* the last load's device sections (snap_dev_finish()) */
+int snap_net_dropped;
 int snap_dev_complete(uint32_t seen, int optional)
 {
     snap_dev_seen = seen;
@@ -179,13 +180,13 @@ void snap_dev_finish(void)
     snap_pci_finish();
     int kr = snap_sect_find(SNAP_T_VRNG);
     if (kr >= 0 && (!(snap_dev_seen >> kr & 1) || !snap_vrng_had_state())) snap_vrng_absent();   /* an older vslop's snapshot */
-    if (snap_e1k_dropped) {   /* every card's NAT (-nic) */
+    if (snap_net_dropped) {   /* every card's NAT (-nic) */
         LOCK();
         for (int i = 0; i < net_ncards(); i++) { net_select(i); net_backend_reset(); }
         net_select(0);
         UNLOCK();
         fprintf(stderr, "vslop: snapshot loaded: the guest's network connections were closed (they cannot be saved)\n");
-        snap_e1k_dropped = 0;
+        snap_net_dropped = 0;
     }
     int w = 0, h = 0;
     display_size(&w, &h);
