@@ -16,6 +16,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- `-gpu3d [on|off]` (vm.cfg `gpu3d = on`; off by default): 3D acceleration for
+  `-vga virtio` - the guest's Vulkan (the virtio-gpu Venus capset) runs on
+  the host GPU through virglrenderer, first on the Windows/WHP host (WHP
+  offers third-party hypervisors no GPU passthrough, so the GPU is
+  emulated, as VirtualBox does on WHP). The device side (capsets, contexts,
+  3D resources, transfers, submits, 3D scanout) is in; a build without
+  virglrenderer (or Linux/KVM for now) offers no 3D capset and refuses 3D
+  commands; machine snapshots are refused while a 3D context is active.
 - Release archives include `vslop-tools.iso` beside vslop for offline
   attachment with `-guest-tools`. The standalone ISO has the same contents.
 - Release archives include pinned OVMF UEFI firmware. The Windows manager
