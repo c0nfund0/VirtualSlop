@@ -30,8 +30,16 @@
  * or the control port asks for another size), RESOURCE_CREATE_2D
  * (the eight 32-bit formats), RESOURCE_UNREF, RESOURCE_ATTACH_BACKING /
  * DETACH_BACKING, SET_SCANOUT, TRANSFER_TO_HOST_2D, RESOURCE_FLUSH,
- * UPDATE_CURSOR, MOVE_CURSOR, GET_EDID (feature EDID, 2026-12-18). No 3D
- * (VIRGL), no blobs or UUIDs, no context init.
+ * UPDATE_CURSOR, MOVE_CURSOR, GET_EDID (feature EDID, 2026-12-18).
+ * 3D (-gpu3d on, 2026-12-21): GET_CAPSET_INFO / GET_CAPSET, CTX_CREATE /
+ * DESTROY, CTX_ATTACH/DETACH_RESOURCE, RESOURCE_CREATE_3D,
+ * TRANSFER_TO_HOST_3D / FROM_HOST_3D, SUBMIT_3D, and SET_SCANOUT /
+ * RESOURCE_FLUSH on a 3D resource (blitted to the screen through the host
+ * backend's flush_rect). The rendering itself is the platform's backend
+ * (src/host/host_gpu3d.h): Windows/WHP first, virglrenderer's Venus over
+ * the host's Vulkan; with no backend registered the feature bit stays off
+ * and every 3D command is refused. No blobs, no UUIDs, no RESOURCE_MAP_BLOB,
+ * no cross-domain.
  *
  * The EDID (vgpu_edid()) has one mode, the display size, as its preferred
  * detailed timing, and nothing else. Without an EDID Linux offers its own
@@ -71,7 +79,17 @@
  *    worth of commands (AUD-05): a batch that passes it stops after the
  *    command that did, and vgpu_poll() (machine_poll(), CPU 0 kicked to
  *    it) carries on. One TRANSFER_TO_HOST_2D is not split: it copies at
- *    most one resource, at most VGPU_MEM_BUDGET.
+ *    most one resource, at most VGPU_MEM_BUDGET;
+ *  - 3D (-gpu3d): every 3D command is refused unless a host backend is
+ *    registered; context/resource ids are looked up, never used as
+ *    indexes; dims are clamped to VGPU_MAX_DIM and boxes checked in 64-bit
+ *    against the resource (and the mip level against last_level); one
+ *    SUBMIT_3D copies at most VGPU_SUBMIT_MAX bytes, one 3D transfer at
+ *    most VGPU_XFER3D_MAX, one 3D RESOURCE_FLUSH at most VGPU_FLUSH3D_MAX
+ *    bytes, the capset blob at most VGPU_CAPSET_MAX; the context's debug
+ *    name is copied into a fixed NUL-terminated buffer; the guest's bytes
+ *    are copied once through gpa_ptr() into a host buffer before the
+ *    backend sees them, and written back the same way (TRANSFER_FROM_HOST_3D).
  * Threads: commands run on a vCPU thread under LOCK(); the windows and
  * screenshots draw through vgpu_render(), which takes LOCK() itself (both
  * platforms' locks are recursive), so a resource cannot be freed under it.
@@ -81,29 +99,41 @@
 #include "core/base.h"
 #include "dev/dev_virtio.h"
 #include "core/snap_fmt.h"
+#include "host/host_gpu3d.h"
 #define VGPU_MAX_RES      1024u
 #define VGPU_MAX_DIM      16384u
 #define VGPU_MEM_BUDGET   (256ull << 20)
 #define VGPU_CURSOR       64
 #define VGPU_KICK_BYTES   (32u << 20)   /* work per doorbell (AUD-05); the rest from vgpu_poll() */
+#define VGPU_MAX_CTX      64u         /* 3D contexts (-gpu3d) */
+#define VGPU_SUBMIT_MAX   (4u << 20)     /* most 3D command-stream bytes in one SUBMIT_3D */
+#define VGPU_XFER3D_MAX   (16u << 20)    /* most bytes copied in one 3D transfer */
+#define VGPU_FLUSH3D_MAX  VGPU_KICK_BYTES /* most pixels flushed to the screen in one RESOURCE_FLUSH */
+#define VGPU_CAPSET_MAX   1024u           /* most capset blob bytes answered/reported */
+#define VGPU_F_VIRGL      1u              /* VIRTIO_GPU_F_VIRGL: 3D offered */
 
 typedef struct { uint64_t addr, start; uint32_t len; } VgpuSeg;   /* start: offset in the backing */
 typedef struct {
     uint32_t id;                   /* 0 = free slot */
     uint32_t fmt, w, h;
     uint8_t ri, gi, bi, ai;        /* byte of R, G, B and alpha in a pixel (ai 4 = none) */
-    uint8_t *px;                   /* w * h * 4 bytes, the guest's format */
+    uint8_t *px;                   /* w * h * 4 bytes, the guest's format (2D), or the scanout staging (3D: R8G8B8A8) */
     VgpuSeg *back;
     uint32_t nback;
     uint64_t back_len;
+    uint8_t is3d;                  /* RESOURCE_CREATE_3D: rendered by the host backend, px is the staging buffer */
+    uint32_t depth, array_size, last_level;   /* 3D dims kept for box/level checks */
+    uint64_t est;                  /* 3D: host memory reserved at create (charged to VGPU_MEM_BUDGET) */
 } VgpuRes;
 #ifndef VGPU_DEFAULT
 #define VGPU_DEFAULT 1             /* virtio-vga unless -vga std (default since 2026-12-17) */
 #endif
 extern int g_vga_virtio;
+extern int g_gpu3d;                  /* -gpu3d on: offer 3D (needs a host backend too) */
 struct vgpu_state {
     VirtioDev v;
     VgpuRes res[VGPU_MAX_RES];
+    uint32_t ctx[VGPU_MAX_CTX];      /* 3D context ids (0 = free slot) */
     uint64_t mem_used;
     VioChain chain;
     uint32_t disp_w, disp_h;        
@@ -114,7 +144,8 @@ struct vgpu_state {
     int hp_on;                      
     int32_t hp_x, hp_y;
     uint64_t size_events;           
-    uint64_t cmds, flushes, transfers;             
+    uint64_t cmds, flushes, transfers;
+    uint64_t submits;                /* SUBMIT_3D commands */
     uint64_t errors;                /* answers other than OK_* */
     uint32_t last_err_cmd, last_err;
     uint64_t work;                  /* bytes of work in this vgpu_run() */
@@ -124,6 +155,8 @@ struct vgpu_state {
 extern struct vgpu_state vgpu;
 int vgpu_format(uint32_t fmt, VgpuRes *r);
 void vgpu_free(VgpuRes *r);
+void vgpu_refresh_3d(void);          /* feature bit + num_capsets from g_gpu3d and gpu3d_backend */
+int  vgpu_3d_active(void);            /* a 3D context or resource exists (snapshots refuse) */
 
 enum { VGPU_REQ_NONE, VGPU_REQ_SAME, VGPU_REQ_SENT, VGPU_REQ_KEPT };
 void vgpu_poll(void);

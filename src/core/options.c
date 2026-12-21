@@ -68,6 +68,17 @@ static int opt_vga(const char *v)
     else return 0;
     return 1;
 }
+/* -gpu3d, -gpu3d on, -gpu3d off (the value optional, as -nested's: a
+ * following word is taken as it only when it is on or off, so a disk name
+ * after a bare -gpu3d stays a disk) */
+static int gpu3d_option(int argc, char **argv, int *i)
+{
+    if (strcmp(argv[*i], "-gpu3d")) return 0;
+    const char *v = *i + 1 < argc ? argv[*i + 1] : "";
+    if (!strcmp(v, "off")) { g_gpu3d = 0; ++*i; }
+    else { g_gpu3d = 1; if (!strcmp(v, "on")) ++*i; }
+    return 1;
+}
 static int opt_rtc(const char *v)
 {
     if (!strcmp(v, "utc")) g_rtc_utc = 1;
@@ -254,6 +265,17 @@ const OptDef opts_machine[] = {
           "  -vga V    display: virtio (default: virtio-vga, the standard VGA plus a virtio\n"
           "            GPU, 2D; Linux virtio_gpu, Windows viogpudo from -guest-tools; the\n"
           "            pointer is drawn by vslop) or std (the bochs/QEMU standard VGA only)\n"),
+    OPT_H("-gpu3d", gpu3d_option,
+          WL("  -gpu3d [on|off]  3D acceleration for -vga virtio (off by default): the guest's\n"
+             "            Vulkan (the virtio-gpu Venus capset) runs on the host GPU through\n"
+             "            virglrenderer. Windows/WHP host first; without a host backend (a build\n"
+             "            without virglrenderer, or Linux/KVM for now) the guest sees no 3D\n"
+             "            capset and every 3D command is refused\n",
+             "  -gpu3d [on|off]  3D acceleration for -vga virtio (off by default): the guest's\n"
+             "            Vulkan (the virtio-gpu Venus capset) runs on the host GPU through\n"
+             "            virglrenderer. Windows/WHP host first; without a host backend (a build\n"
+             "            without virglrenderer, or Linux/KVM for now) the guest sees no 3D\n"
+             "            capset and every 3D command is refused\n")),
     OPT_V("-uuid", opt_uuid, "-uuid: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (hex digits)",
           "  -uuid U   the machine's UUID in SMBIOS (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx;\n"
           "            default all zeros, \"not set\"); keep it the same for one VM\n"),

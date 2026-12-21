@@ -152,7 +152,7 @@ OPTIONS = {
     "-create": "create",           # -create PATH MB: two values
     "-net": "net", "-control": "control", "-serial": "serial", "-accel": "accel",
     "-nofast": None, "-noapic": None, "-ahci": None, "-ide": None, "-usb": None,
-    "-nested": "opt-onoff", "-gditext": None, "-kbd": "kbd", "-rtc": "rtc", "-vga": "vga", "-share": "share", "-uuid": "uuid",
+    "-nested": "opt-onoff", "-gditext": None, "-kbd": "kbd", "-rtc": "rtc", "-vga": "vga", "-gpu3d": "opt-onoff", "-share": "share", "-uuid": "uuid",
     "-display": "display", "-attach": "attach", "-werror": "werror", "-disk-reserve": "uint", "-close": "close",
     "-on-crash": "oncrash",
     "-hd-bus": "hdbus", "-virtio-blk-empty": None,

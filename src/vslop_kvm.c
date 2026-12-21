@@ -2040,6 +2040,7 @@ static void devices_setup(void)
     /* -audio wav:FILE needs no rule: audio_start() opens it before the sandbox applies (AUD-23) */
     host_record_sandbox(ctl_cfg.on);   /* the capture folder, -record's */
     host_sandbox_prepare();
+    gpu3d_host_init();     /* -gpu3d: the host 3D backend, before the device registers */
     legacy_devices_register();
 }
 

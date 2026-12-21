@@ -82,6 +82,7 @@ static const CfgOpt cfg_opts[] = {
     { "hda", CFG_PATH },     { "fda", CFG_PATH },     { "cdrom", CFG_PATH },
     { "boot", CFG_VALUE },   { "tpm", CFG_PATH },     { "net", CFG_NET },       { "nic", CFG_VALUE },
     { "kbd", CFG_VALUE },    { "rtc", CFG_VALUE },    { "vga", CFG_VALUE },    { "uuid", CFG_VALUE },
+    { "gpu3d", CFG_ONOFF },
     { "control", CFG_VALUE },{ "serial", CFG_VALUE },
     { "accel", CFG_VALUE },  { "display", CFG_VALUE },{ "close", CFG_VALUE },   { "menu", CFG_VALUE },   { "share", CFG_SHARE },
     { "usb", CFG_FLAG },     { "nested", CFG_ONOFF }, { "hyperv", CFG_VALUE }, { "ahci", CFG_FLAG },

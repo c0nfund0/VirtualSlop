@@ -90,6 +90,23 @@ MTPM_A := $(wildcard $(MINGW_TPM_DIR)/lib/libtpms.a)
 MTPM   := $(if $(and $(MTPM_A),$(wildcard $(MINGW_TPM_DIR)/lib/libcrypto.a)),1)
 MTPM_CFLAGS := $(if $(MTPM),-DVSLOP_TPM -I$(MINGW_TPM_DIR)/include)
 MTPM_LIBS   := $(if $(MTPM),$(MTPM_A) $(wildcard $(MINGW_TPM_DIR)/lib/libtre.a) $(MINGW_TPM_DIR)/lib/libcrypto.a -lcrypt32 -lbcrypt -ladvapi32 -lws2_32 -luser32 $(if $(MSSP_A),-l:libssp.a) -l:libwinpthread.a)
+# 3D GPU (-gpu3d on): virglrenderer (MIT), Venus over the host's Vulkan, run-
+# ning the guest's 3D command stream on the host GPU. Pinned in
+# tools/third_party.lock; tools/fetch_virglrenderer.sh builds the Linux one
+# into VIRGL_DIR (needs meson + ninja), the MinGW one into MINGW_VIRGL_DIR.
+# Without the library vslop builds as before and -gpu3d on offers no capset
+# (src/host/host_gpu3d.c: gpu3d_backend stays NULL, fail closed). virglren-
+# derer loads the Vulkan driver itself, so no SDK is linked.
+VIRGL_DIR ?= $(B)/third_party/virglrenderer
+VIRGL_A := $(wildcard $(VIRGL_DIR)/lib/libvirglrenderer.a)
+VIRGL   := $(if $(and $(VIRGL_A),$(wildcard $(VIRGL_DIR)/include/virglrenderer.h)),1)
+VIRGL_CFLAGS := $(if $(VIRGL),-DGPU3D_VIRGL -I$(VIRGL_DIR)/include)
+VIRGL_LIBS   := $(if $(VIRGL),$(VIRGL_A) -ldl -lpthread -lm)
+MINGW_VIRGL_DIR ?= $(B)/third_party/mingw-virgl
+MVIRGL_A := $(wildcard $(MINGW_VIRGL_DIR)/lib/libvirglrenderer.a)
+MVIRGL   := $(if $(and $(MVIRGL_A),$(wildcard $(MINGW_VIRGL_DIR)/include/virglrenderer.h)),1)
+MVIRGL_CFLAGS := $(if $(MVIRGL),-DGPU3D_VIRGL -I$(MINGW_VIRGL_DIR)/include)
+MVIRGL_LIBS   := $(if $(MVIRGL),$(MVIRGL_A) -lws2_32 -lbcrypt $(if $(MSSP_A),-l:libssp.a) -l:libwinpthread.a)
 # The Linux build's window (-display sdl) needs SDL2: from pkg-config
 # (libsdl2-dev), else from SDL_DIR (tools/fetch_sdl2.sh puts the headers
 # there). Without it vslop builds as before, terminal only. NOSDL=1: never.
@@ -122,8 +139,8 @@ MOD_DIRS := core bios dev net disk ctl
 MOD_SRCS := $(foreach d,$(MOD_DIRS),$(wildcard src/$(d)/*.c))
 # the screen recorder (src/host/host_record.h): both builds; Windows adds Media Foundation's
 REC_SRCS := src/host/host_record.c src/host/rec_avi.c src/host/jpeg_enc.c
-LNX_SRCS := src/vslop_kvm.c src/host/host_posix.c src/host/sandbox_posix.c src/host/host_fs_posix.c src/host/host_audio.c $(REC_SRCS) $(MOD_SRCS)
-WIN_SRCS := src/vslop.c src/host/host_win.c src/host/sandbox_win.c src/host/host_fs_win.c src/host/host_audio.c $(REC_SRCS) src/host/rec_mf_win.c $(MOD_SRCS)
+LNX_SRCS := src/vslop_kvm.c src/host/host_posix.c src/host/sandbox_posix.c src/host/host_fs_posix.c src/host/host_audio.c src/host/host_gpu3d.c $(REC_SRCS) $(MOD_SRCS)
+WIN_SRCS := src/vslop.c src/host/host_win.c src/host/sandbox_win.c src/host/host_fs_win.c src/host/host_audio.c src/host/host_gpu3d.c $(REC_SRCS) src/host/rec_mf_win.c $(MOD_SRCS)
 # The Rust pilot (docs/RUST_PILOT.md), off unless RUST=1: src/rust/ is built
 # with rustc alone (no cargo, no crates, so no network) into one static
 # library per target, linked in place of the C modules it replaces (same C
@@ -142,8 +159,8 @@ WIN_SRCS := $(filter-out $(RUST_REPLACES),$(WIN_SRCS))
 endif
 LNX_OBJS := $(patsubst src/%.c,$(B)/obj/linux/%.o,$(LNX_SRCS))
 WIN_OBJS := $(patsubst src/%.c,$(B)/obj/win/%.o,$(WIN_SRCS))
-LNX_FLAGS := $(CFLAGS) $(HARDEN_CF) $(HARDEN_PIE) $(SBX_CF) -Isrc $(TPM_CFLAGS) $(SDL_CFLAGS) $(ALSA_CFLAGS) -pthread
-WIN_FLAGS := $(CFLAGS) $(MHARDEN_CF) -Isrc $(MTPM_CFLAGS) -I$(B)/whp-shim
+LNX_FLAGS := $(CFLAGS) $(HARDEN_CF) $(HARDEN_PIE) $(SBX_CF) -Isrc $(TPM_CFLAGS) $(VIRGL_CFLAGS) $(SDL_CFLAGS) $(ALSA_CFLAGS) -pthread
+WIN_FLAGS := $(CFLAGS) $(MHARDEN_CF) -Isrc $(MTPM_CFLAGS) $(MVIRGL_CFLAGS) -I$(B)/whp-shim
 # Objects are rebuilt when the compiler flags change (TPM or SDL2 found or
 # gone): each build remembers its flags in a stamp file.
 flagstamp = $(shell mkdir -p $(dir $(1)) && { [ -f $(1) ] && [ "$$(cat $(1))" = "$(2)" ] || echo "$(2)" > $(1); } && echo $(1))
@@ -175,7 +192,7 @@ $(B)/rust/win/libvslop_rust.a: $(wildcard src/rust/*.rs) $(RUST_FSTAMP)
 	MAKEFLAGS= $(RUSTC) $(RUST_FLAGS) --target x86_64-pc-windows-gnu -o $@ src/rust/lib.rs
 
 $(B)/vslop: $(LNX_OBJS) $(TPM_A) $(LNX_RUST_A) $(RUST_STAMP) | $(B)
-	$(CC) $(CFLAGS) $(HARDEN_CF) $(HARDEN_LD) -pthread -o $@ $(LNX_OBJS) $(LNX_RUST_A) $(TPM_LIBS) $(SDL_LIBS) $(ALSA_LIBS)
+	$(CC) $(CFLAGS) $(HARDEN_CF) $(HARDEN_LD) -pthread -o $@ $(LNX_OBJS) $(LNX_RUST_A) $(TPM_LIBS) $(VIRGL_LIBS) $(SDL_LIBS) $(ALSA_LIBS)
 	@$(if $(TPM),echo "$@: with TPM 2.0 (libtpms from $(LIBTPMS_DIR))",echo "$@: without TPM (no libtpms in $(LIBTPMS_DIR), or no OpenSSL headers; see tools/fetch_libtpms.sh)")
 	@$(if $(SDL_CFLAGS),echo "$@: with an SDL2 window (-display sdl)",echo "$@: terminal only (no SDL2: install libsdl2-dev or see tools/fetch_sdl2.sh)")
 	@$(if $(ALSA_PC),echo "$@: -audio host through ALSA",echo "$@: -audio without host sound (no ALSA headers: libasound2-dev); wav:FILE works")
@@ -206,9 +223,10 @@ $(B)/whp-shim/WinHvPlatform.h:
 	ln -sf $(WHPHDR) $(B)/whp-shim/WinHvPlatform.h
 	ln -sf $(dir $(WHPHDR))winhvemulation.h $(B)/whp-shim/WinHvEmulation.h
 
-$(B)/vslop.exe: $(WIN_OBJS) $(MTPM_A) $(WIN_RUST_A) $(RUST_STAMP) $(B)/vslop_res.o | $(B)
-	$(MINGW) $(CFLAGS) $(MHARDEN_CF) -o $@ $(WIN_OBJS) $(WIN_RUST_A) $(B)/vslop_res.o $(MTPM_LIBS) $(MHARDEN_LD) -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lshell32 -lole32 -lcomdlg32 -lwinmm -lws2_32 -liphlpapi -lbcrypt -lmfuuid
+$(B)/vslop.exe: $(WIN_OBJS) $(MTPM_A) $(MVIRGL_A) $(WIN_RUST_A) $(RUST_STAMP) $(B)/vslop_res.o | $(B)
+	$(MINGW) $(CFLAGS) $(MHARDEN_CF) -o $@ $(WIN_OBJS) $(WIN_RUST_A) $(B)/vslop_res.o $(MTPM_LIBS) $(MVIRGL_LIBS) $(MHARDEN_LD) -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lshell32 -lole32 -lcomdlg32 -lwinmm -lws2_32 -liphlpapi -lbcrypt -lmfuuid
 	@$(if $(MTPM),echo "$@: with TPM 2.0 (OpenSSL + libtpms from $(MINGW_TPM_DIR))",echo "$@: without TPM (see tools/build_mingw_tpm.sh)")
+	@$(if $(MVIRGL),echo "$@: with 3D GPU (virglrenderer Venus from $(MINGW_VIRGL_DIR))",echo "$@: without 3D GPU (no virglrenderer in $(MINGW_VIRGL_DIR); see tools/fetch_virglrenderer.sh)")
 
 # The VM manager (Windows GUI): plain Win32 + common controls; dialogs and
 # manifest in src/manager.rc
@@ -359,7 +377,7 @@ test-changed:
 # guest over loopback sockets, no hypervisor needed (not part of `test`).
 bench: $(B)/bench_net
 	$(B)/bench_net
-BENCH_SRCS := tests/bench_net.c $(foreach d,core bios dev net disk,$(wildcard src/$(d)/*.c)) src/ctl/agent.c src/ctl/agent_proto.c src/host/host_posix.c src/host/sandbox_posix.c src/host/host_fs_posix.c
+BENCH_SRCS := tests/bench_net.c $(foreach d,core bios dev net disk,$(wildcard src/$(d)/*.c)) src/ctl/agent.c src/ctl/agent_proto.c src/host/host_posix.c src/host/sandbox_posix.c src/host/host_fs_posix.c src/host/host_gpu3d.c
 $(B)/bench_net: $(BENCH_SRCS) $(wildcard src/*/*.h) | $(B)
 	$(CC) $(CFLAGS) $(HARDEN_CF) $(HARDEN_PIE) $(HARDEN_LD) -Isrc -Wno-unused-function -pthread -o $@ $(BENCH_SRCS)
 
