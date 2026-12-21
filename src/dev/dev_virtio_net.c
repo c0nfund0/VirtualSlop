@@ -3,6 +3,7 @@
 #include "dev/dev_virtio_net.h"
 #include "dev/dev_pci.h"
 #include "dev/dev_e1000e.h"
+#include "core/vslop_snap_dev.h"
 #include "net/net_user.h"
 #define VNET_SLOT        4
 #define VNET_QSIZE       256
@@ -386,6 +387,7 @@ int snap_load_vnet(SnapRd *r, int apply)
             vn_all[i]->tx_more = more[i] != 0;
         }
         UNLOCK();
+        if (n) snap_net_dropped = 1;
     }
     free(t);
     return ok;

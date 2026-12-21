@@ -61,5 +61,6 @@ void snap_dev_save_all(SnapBuf *b);  /* every row's save, in order */
  * this machine needs (optional 1). */
 int snap_dev_complete(uint32_t seen, int optional);
 void snap_dev_finish(void);
+extern int snap_net_dropped;
 
 #endif /* VSLOP_CORE_VSLOP_SNAP_DEV_H */
