@@ -27,7 +27,7 @@ BEGIN
     LTEXT           "", IDC_STATUS, 7, 326, 586, 10, SS_NOPREFIX | SS_ENDELLIPSIS
 END
 
-IDD_NEW DIALOGEX 0, 0, 300, 272
+IDD_NEW DIALOGEX 0, 0, 300, 286
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "New VM"
 FONT 9, "Segoe UI", 400, 0, 0x1
@@ -50,12 +50,13 @@ BEGIN
     LTEXT           "Install &ISO (optional):", -1, 7, 158, 200, 8
     EDITTEXT        IDC_ISO, 7, 169, 230, 13, ES_AUTOHSCROLL
     PUSHBUTTON      "Bro&wse...", IDC_ISO_BROWSE, 241, 168, 52, 14
-    LTEXT           "&UEFI firmware (OVMF.fd), needed by Windows 11 and Linux:", -1, 7, 190, 280, 8
+    LTEXT           "&UEFI firmware, needed by Windows 11 and Linux:", -1, 7, 190, 280, 8
     EDITTEXT        IDC_OVMF, 7, 201, 230, 13, ES_AUTOHSCROLL
     PUSHBUTTON      "Brow&se...", IDC_OVMF_BROWSE, 241, 200, 52, 14
-    LTEXT           "", IDC_OVMF_HELP, 7, 218, 286, 26, SS_NOPREFIX
-    DEFPUSHBUTTON   "Create", IDOK, 187, 251, 50, 14
-    PUSHBUTTON      "Cancel", IDCANCEL, 243, 251, 50, 14
+    AUTOCHECKBOX    "Secure &Boot (OVMF_VARS_4M.ms.fd beside the manager)", IDC_SECUREBOOT, 7, 218, 286, 10
+    LTEXT           "", IDC_OVMF_HELP, 7, 231, 286, 26, SS_NOPREFIX
+    DEFPUSHBUTTON   "Create", IDOK, 187, 265, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 243, 265, 50, 14
 END
 
 IDD_SETTINGS DIALOGEX 0, 0, 430, 290

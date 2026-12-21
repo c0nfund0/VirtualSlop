@@ -16,6 +16,16 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- Release archives include `vslop-tools.iso` beside vslop for offline
+  attachment with `-guest-tools`. The standalone ISO has the same contents.
+- Release archives include pinned OVMF UEFI firmware. The Windows manager
+  finds the bundled firmware in **New...**, can initialize Secure Boot from
+  the provided template, and gives each VM a private UEFI variable store.
+  Existing VMs keep their configured firmware, variable stores and TPM state.
+
+## [0.4.0]
+
+### Added
 - tools/vslop_mgr.py (the bench's instance manager) takes `-usbdev BUSID`
   and `-usbdev usbip:127.0.0.1[:PORT],busid=BUSID`: this host's USB/IP
   server only, at most 4 devices. (`-bios-vars` it has taken since 2026-12-18.)
@@ -750,7 +760,8 @@ date is the day of the version number; the tag is made by the owner
   through `src/core/guest_mem.h`. vslop is not a security boundary yet:
   see the warning at the top of README.md.
 
-[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/e4e2b60...HEAD
+[0.4.0]: https://github.com/c0nfund0/VirtualSlop/pull/29
 [0.3.0]: https://github.com/c0nfund0/VirtualSlop/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/c0nfund0/VirtualSlop/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/c0nfund0/VirtualSlop/releases/tag/v0.2.0

@@ -1,0 +1,30 @@
+OVMF firmware files in this package (OVMF.fd, OVMF_CODE.fd, OVMF_VARS.fd,
+OVMF_VARS_4M.ms.fd, and firmware/ in the Linux archive)
+=====================================================================
+
+Built from pinned EDK2 source with tools/make_ovmf_release.sh.
+See tools/ovmf.lock for the EDK2 commit, certificate downloads and VARS
+template hashes. See OVMF-BUILD-INFO.txt and SHA256SUMS for the build
+and file hashes. The upstream BSD-2-Clause-Patent and component notices
+are appended below by the release build.
+
+Secure Boot certificates in OVMF_VARS_4M.ms.fd
+----------------------------------------------
+The variable store template carries these public X.509 certificates
+(certs are public and redistributable; pinned with SHA-256 in
+tools/ovmf.lock):
+
+  db  - Microsoft Windows Production PCA 2011
+        https://www.microsoft.com/pkiops/certs/MicWinProPCA2011_2011-10-19.crt
+  db  - Microsoft Corporation UEFI CA 2011
+        https://www.microsoft.com/pkiops/certs/MicCorUefCA2011_2011-06-27.crt
+  KEK - Microsoft Corporation KEK CA 2011
+        https://www.microsoft.com/pkiops/certs/MicCorKEKCA2011_2011-06-24.crt
+        (Microsoft UEFI CA program; see https://www.microsoft.com/pkiops/)
+  PK  - "Ubuntu OVMF Secure Boot (PK/KEK key)", as shipped in Ubuntu's
+        ovmf package (OVMF_VARS_4M.ms.fd of ovmf 2022.02-3ubuntu0.22.04.7,
+        https://archive.ubuntu.com/ubuntu/pool/main/e/edk2/ovmf_2022.02-3ubuntu0.22.04.7_all.deb)
+
+Enrollment was done offline with the pinned virt-firmware tools
+(gitlab.com/kraxel/virt-firmware @ e55bc5274c94eb480925dc70106f606e1d701848,
+Tool sources and notices are in the pinned archive identified by tools/ovmf.lock).

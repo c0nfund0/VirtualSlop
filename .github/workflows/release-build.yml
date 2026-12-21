@@ -13,12 +13,15 @@ name: Release build
 #            libtpms + TRE (tools/build_mingw_tpm.sh): vslop.exe with the
 #            TPM, vslop-manager.exe, vslop-agent.exe; the guest tools disc;
 #            the libraries' licence texts. Hardening and version checks.
+#   firmware OVMF built from pinned source, checked and hashed for packaging.
 #   msvc     build.bat with MSVC on Windows (no TPM), hardening with --msvc.
 #   sign     HOOK for Authenticode signing of the Windows programs. Skipped
 #            unless the repository variable SIGNING names a service; none
 #            is set up yet, so naming one fails the run (docs/RELEASING.md
 #            "Signing the Windows programs").
-#   package  the zips, the tarball, the ISO and SHA256SUMS, from the
+#   package  the zips and the tarball (each carrying the guest tools ISO,
+#            vslop-tools.iso, beside the programs - the same bytes as the
+#            standalone ISO), the standalone ISO and SHA256SUMS, from the
 #            (signed, when signing ran) programs: artifact "rel-dist".
 #
 # Third-party actions are pinned to full commit SHAs (tag in the comment).
@@ -132,6 +135,47 @@ jobs:
             build/vslop-agent.exe
           if-no-files-found: error
 
+  firmware:
+    # Keep the toolchain used to validate the pinned EDK2 release.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify the firmware checkout
+        env:
+          BUILD_SHA: ${{ inputs.ref }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$BUILD_SHA"
+
+      - name: Install firmware build dependencies
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            build-essential nasm acpica-tools uuid-dev curl python3-cryptography
+
+      - name: Build and verify OVMF firmware
+        run: |
+          KEEP=0 tools/make_ovmf_release.sh
+          python3 tests/ovmf_check.py vars build/ovmf/OVMF_VARS_4M.ms.fd
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rel-ovmf
+          path: |
+            build/ovmf/OVMF.fd
+            build/ovmf/OVMF_CODE.fd
+            build/ovmf/OVMF_VARS.fd
+            build/ovmf/OVMF_VARS_4M.ms.fd
+            build/ovmf/NOTICE-ovmf.txt
+            build/ovmf/OVMF-SHA256SUMS
+            build/ovmf/BUILD-INFO.txt
+            build/ovmf/build.log
+          if-no-files-found: error
+
   msvc:
     runs-on: windows-2025
     timeout-minutes: 30
@@ -193,9 +237,10 @@ jobs:
           exit 1
 
   package:
-    needs: [linux, msvc, sign]
+    needs: [linux, msvc, firmware, sign]
     if: >-
       ${{ !cancelled() && needs.linux.result == 'success' && needs.msvc.result == 'success' &&
+          needs.firmware.result == 'success' &&
           (needs.sign.result == 'success' || needs.sign.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -211,6 +256,7 @@ jobs:
           path: dl
 
       - name: Package
+        shell: bash
         env:
           L: ${{ inputs.label }}
           V_LINUX: ${{ needs.linux.outputs.version }}
@@ -226,25 +272,34 @@ jobs:
           fi
           T=$(git log -1 --format=%ct)
           mkdir -p dist
+          # Check the VARS pins and the exact files produced by the firmware job.
+          python3 tools/ovmf_lock.py verify-artifacts dl/rel-ovmf
+          firmware=(OVMF.fd OVMF_CODE.fd OVMF_VARS.fd OVMF_VARS_4M.ms.fd)
+          (cd dl/rel-ovmf && sha256sum -- "${firmware[@]}" NOTICE-ovmf.txt BUILD-INFO.txt | cmp - OVMF-SHA256SUMS)
           stage() {  # DIR: the common files
             mkdir -p "$1"
             cp README.md LICENSE CHANGES.md tests/bootdemo.img dl/rel-linux/vslbench.img "$1/"
+            cp dl/rel-ovmf/NOTICE-ovmf.txt "$1/"
+            cp dl/rel-linux/vslop-tools.iso "$1/vslop-tools.iso"
           }
           W=stage/vslop-$L-windows-x64
           stage "$W"
           cp dl/rel-windows-mingw/vslop.exe dl/rel-windows-mingw/vslop-manager.exe dl/rel-windows-mingw/vslop-agent.exe "$W/"
           cp tools/release/NOTICE-tpm.txt "$W/NOTICE.txt"
           mkdir -p "$W/licences" && cp dl/rel-linux/licences/* "$W/licences/"
+          cp "${firmware[@]/#/dl/rel-ovmf/}" "$W/"          # beside the manager, which looks for them there
           M=stage/vslop-$L-windows-x64-msvc
           stage "$M"
           cp dl/rel-windows-msvc/vslop.exe dl/rel-windows-msvc/vslop-manager.exe "$M/"
           cp tools/release/NOTICE-msvc.txt "$M/NOTICE.txt"
+          cp "${firmware[@]/#/dl/rel-ovmf/}" "$M/"
           X=stage/vslop-$L-linux-x86_64
           stage "$X"
           install -m 755 dl/rel-linux/vslop dl/rel-linux/vslop-agent "$X/"
           cp tools/release/NOTICE-tpm.txt "$X/NOTICE.txt"
           mkdir -p "$X/licences" && cp dl/rel-linux/licences/libtpms-* "$X/licences/"
-          # the same bytes for the same commit: fixed times, sorted names
+          mkdir -p "$X/firmware" && cp "${firmware[@]/#/dl/rel-ovmf/}" "$X/firmware/"
+          # Reproducible packaging from identical inputs: fixed times, sorted names.
           find stage -exec touch -h -d "@$T" {} +
           (cd stage && for d in "vslop-$L-windows-x64" "vslop-$L-windows-x64-msvc"; do
              find "$d" -print | LC_ALL=C sort | zip -X -q -@ "../dist/$d.zip"
@@ -252,7 +307,10 @@ jobs:
           tar -C stage --sort=name --mtime="@$T" --owner=0 --group=0 --numeric-owner \
               -czf "dist/vslop-$L-linux-x86_64.tar.gz" "vslop-$L-linux-x86_64"
           cp dl/rel-linux/vslop-tools.iso "dist/vslop-tools-$L.iso"
-          (cd dist && sha256sum -- * >SHA256SUMS && cat SHA256SUMS)
+          cp "${firmware[@]/#/dl/rel-ovmf/}" dist/
+          cp dl/rel-ovmf/BUILD-INFO.txt dist/OVMF-BUILD-INFO.txt
+          cp dl/rel-ovmf/NOTICE-ovmf.txt dist/
+          (cd dist && sha256sum -- *.zip *.tar.gz *.iso *.fd OVMF-BUILD-INFO.txt NOTICE-ovmf.txt >SHA256SUMS && cat SHA256SUMS)
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
