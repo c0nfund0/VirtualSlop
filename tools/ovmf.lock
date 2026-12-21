@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The pins for the OVMF firmware the release packages ship (task #9).
+# Grammar and tooling: tools/ovmf_lock.py. Like tools/third_party.lock: never
+# "latest"; change a line only in its own commit, noting where the hash was
+# checked in the comment above it. artifact lines are the SHA-256 of the
+# files tools/make_ovmf_release.sh produces; any mismatch fails the build.
+#
+# edk2: the commit tag edk2-stable202411 points at (git ls-remote
+#   https://github.com/tianocore/edk2.git 'refs/tags/edk2-stable202411^{}',
+#   checked 2026-12-19; same default as tools/build_ovmf.sh).
+edk2 edk2-stable202411 0f3867fa6ef0553e26c42f7d71ff6bdb98429742 https://github.com/tianocore/edk2.git
+#
+# virt-firmware (kraxel): the tool that enrolls the certificates below into
+#   the built variable store. GitLab archive of commit e55bc527, downloaded
+#   2026-12-21, hash computed from the download.
+fetch virt-firmware-e55bc5274c94eb480925dc70106f606e1d701848.tar.gz fa4f388846347f4c1b52e3ff1fc5a9c873bb1eb7e3aa34c159425c532cb53778 https://gitlab.com/kraxel/virt-firmware/-/archive/e55bc5274c94eb480925dc70106f606e1d701848/virt-firmware-e55bc5274c94eb480925dc70106f606e1d701848.tar.gz
+#
+# Microsoft's UEFI CA program certificates (public, redistributable; the same
+# bytes as in Ubuntu's OVMF_VARS_4M.ms.fd - verified byte-identical 2026-12-21).
+# Downloaded from microsoft.com/pkiops 2026-12-21, hashes computed from the
+# downloads.
+fetch MicCorKEKCA2011_2011-06-24.crt a1117f516a32cefcba3f2d1ace10a87972fd6bbe8fe0d0b996e09e65d802a503 https://www.microsoft.com/pkiops/certs/MicCorKEKCA2011_2011-06-24.crt
+fetch MicWinProPCA2011_2011-10-19.crt e8e95f0733a55e8bad7be0a1413ee23c51fcea64b3c8fa6a786935fddcc71961 https://www.microsoft.com/pkiops/certs/MicWinProPCA2011_2011-10-19.crt
+fetch MicCorUefCA2011_2011-06-27.crt 48e99b991f57fc52f76149599bff0a58c47154229b9f8d603ac40d3500248507 https://www.microsoft.com/pkiops/certs/MicCorUefCA2011_2011-06-27.crt
+#
+# Ubuntu's OVMF platform key (PK) cert, extracted from Ubuntu's ovmf package
+#   (the same PK as in the OVMF_VARS_4M.ms.fd Ubuntu ships, which boots
+#   Ubuntu's shim and Windows 11 with Secure Boot on). Deb downloaded from
+#   the Ubuntu archive 2026-12-21, hash computed from the download; the cert
+#   hash is of the DER extracted from OVMF_VARS_4M.ms.fd, PK, owner
+#   8be4df61-93ca-11d2-aa0d-00e098032b8c (verified with openssl x509 -subject:
+#   CN = Ubuntu OVMF Secure Boot (PK/KEK key)).
+fetch ovmf_2022.02-3ubuntu0.22.04.7_all.deb ed5ab0f71ef7de745ca63d088db6372cb8ca445201086209ed4904e431fe6e76 https://archive.ubuntu.com/ubuntu/pool/main/e/edk2/ovmf_2022.02-3ubuntu0.22.04.7_all.deb
+cert-extract UbuntuOVMF-SB-PK.der 258c6e9c3b21a5d7f121636070127d4194d1b66c2bd67dbaa734d34fa8147b17 ovmf_2022.02-3ubuntu0.22.04.7_all.deb OVMF_VARS_4M.ms.fd 8be4df61-93ca-11d2-aa0d-00e098032b8c
+#
+# Release artifacts (build/ovmf/), SHA-256 from the tools/make_ovmf_release.sh
+# run on Ubuntu 22.04 (gcc 11, nasm 2.15.05, iasl 20200925), 2026-12-21:
+artifact OVMF.fd a1d783a384a382f92ce4a27bd7dc8114111c41b8b091cd9fc786a329cdb24908
+artifact OVMF_CODE.fd 5226b529662ec20f8e8bc552940a062aac5e14cd266527d94d52e5e5cc918e7f
+artifact OVMF_VARS.fd 5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e
+artifact OVMF_VARS_4M.ms.fd 4fb0e516d7bcd1e6e694f41e22efc94466326d32750a03147ebd450dbb81af56

@@ -202,6 +202,7 @@ jobs:
             echo "- \`vslop-*-windows-x64-msvc.zip\`: vslop.exe and vslop-manager.exe built with MSVC, without the TPM."
             echo "- \`vslop-*-linux-x86_64.tar.gz\`: vslop (built on Ubuntu 24.04; needs glibc 2.39, libssl3, libSDL2) and the static vslop-agent."
             echo "- \`vslop-tools-*.iso\`: the guest tools disc (\`-guest-tools\`): guest agent, virtio-win drivers, WinFsp, under their own licences."
+            echo "- OVMF UEFI firmware built from pinned EDK2 (\`OVMF.fd\`, \`OVMF_CODE.fd\`, \`OVMF_VARS.fd\`, \`OVMF_VARS_4M.ms.fd\`; flat beside the programs in the Windows zips, under \`firmware/\` in the Linux tarball, also standalone under \`firmware/\` here): provenance and SHA-256 pins in \`tools/ovmf.lock\`, licences in \`NOTICE-ovmf.txt\` in each package."
             echo "- \`SHA256SUMS\`."
             echo
             echo "Linked libraries: $(grep -v '^#' tools/third_party.lock | awk 'NF {printf "%s%s %s", sep, $1, $2; sep=", "}') (tools/third_party.lock)."

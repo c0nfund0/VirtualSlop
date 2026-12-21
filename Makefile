@@ -303,6 +303,7 @@ test: all
 	./tests/test_fw_vars.sh
 	./tests/test_rust_pflash.sh
 	./tests/test_uefi_flash.sh
+	./tests/test_ovmf_package.sh
 	./tests/test_smbios.sh
 	./tests/test_fw_tables.sh
 	./tests/test_control.sh

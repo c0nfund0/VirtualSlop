@@ -16,6 +16,14 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- Release packages ship OVMF UEFI firmware built from pinned EDK2
+  (`tools/make_ovmf_release.sh`, pins and artifact hashes in
+  `tools/ovmf.lock`): `OVMF.fd`, `OVMF_CODE.fd`, `OVMF_VARS.fd` and
+  `OVMF_VARS_4M.ms.fd` (Microsoft's Secure Boot keys enrolled) flat beside
+  the programs in the Windows zips, under `firmware/` in the Linux tarball
+  and standalone in the release; `NOTICE-ovmf.txt` in each package.
+  `tests/test_ovmf_package.sh` checks the pins, the artifact hashes and the
+  enrolled certificates, and boots the built pair with Secure Boot on KVM.
 - tools/vslop_mgr.py (the bench's instance manager) takes `-usbdev BUSID`
   and `-usbdev usbip:127.0.0.1[:PORT],busid=BUSID`: this host's USB/IP
   server only, at most 4 devices. (`-bios-vars` it has taken since 2026-12-18.)

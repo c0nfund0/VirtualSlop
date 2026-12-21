@@ -1,0 +1,84 @@
+OVMF firmware files in this package (OVMF.fd, OVMF_CODE.fd, OVMF_VARS.fd,
+OVMF_VARS_4M.ms.fd, and firmware/ in the Linux archive)
+=====================================================================
+
+Built by vslop's release from pinned EDK2 source with tools/build_ovmf.sh
+and tools/make_ovmf_release.sh; the exact source commit, certificate
+downloads and artifact SHA-256 hashes are pinned in tools/ovmf.lock
+(edk2-stable202411 @ 0f3867fa6ef0553e26c42f7d71ff6bdb98429742).
+
+EDK2 (the firmware itself)
+--------------------------
+Copyright (c) 2019, TianoCore and contributors. All rights reserved.
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+Subject to the terms and conditions of this license, each copyright holder
+and contributor hereby grants to those receiving rights under this license
+a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+(except for failure to satisfy the conditions of this license) patent
+license to make, have made, use, offer to sell, sell, import, and otherwise
+transfer this software, where such license applies only to those patent
+claims, already acquired or hereafter acquired, licensable by such copyright
+holder or contributor that are necessarily infringed by:
+
+(a) their Contribution(s) (the licensed copyrights of copyright holders and
+    non-copyrightable additions of contributors, in source or binary form)
+    alone; or
+
+(b) combination of their Contribution(s) with the work of authorship to
+    which such Contribution(s) was added by such copyright holder or
+    contributor, if, at the time the Contribution is added, such addition
+    causes such combination to be covered by the licensed patent claims.
+    The patent license shall not apply to any other combinations which
+    include the Contribution.
+
+Except as expressly stated above, no rights, licenses, or other privileges
+are granted under this license, whether by implication, estoppel, or
+otherwise.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+(That is the full text of edk2's License.txt at the pinned commit,
+BSD-2-Clause-Patent; per-component license texts are in the edk2 source
+tree at that commit, e.g. CryptoPkg/Library/OpensslLib for OpenSSL.)
+
+Secure Boot certificates in OVMF_VARS_4M.ms.fd
+----------------------------------------------
+The variable store template carries these public X.509 certificates
+(certs are public and redistributable; pinned with SHA-256 in
+tools/ovmf.lock):
+
+  db  - Microsoft Windows Production PCA 2011
+        https://www.microsoft.com/pkiops/certs/MicWinProPCA2011_2011-10-19.crt
+  db  - Microsoft Corporation UEFI CA 2011
+        https://www.microsoft.com/pkiops/certs/MicCorUefCA2011_2011-06-27.crt
+  KEK - Microsoft Corporation KEK CA 2011
+        https://www.microsoft.com/pkiops/certs/MicCorKEKCA2011_2011-06-24.crt
+        (Microsoft UEFI CA program; see https://www.microsoft.com/pkiops/)
+  PK  - "Ubuntu OVMF Secure Boot (PK/KEK key)", as shipped in Ubuntu's
+        ovmf package (OVMF_VARS_4M.ms.fd of ovmf 2022.02-3ubuntu0.22.04.7,
+        https://archive.ubuntu.com/ubuntu/pool/main/e/edk2/ovmf_2022.02-3ubuntu0.22.04.7_all.deb)
+
+Enrollment was done offline with the pinned virt-firmware tools
+(gitlab.com/kraxel/virt-firmware @ e55bc5274c94eb480925dc70106f606e1d701848,
+BSD-2-Clause, (c) Gerd Hoffmann and contributors).

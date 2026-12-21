@@ -175,9 +175,10 @@ creating, configuring, starting and stopping VMs, both imports, disk
 snapshots, screenshots and recording, the update check. (The script-driven
 `tools/vslop_mgr.py` below is a different program.)
 
-1. Put `vslop.exe`, `vslop-manager.exe` and `OVMF.fd` (UEFI firmware, see
-   [the guide](guide.html#need)) in one folder and start
-   `vslop-manager.exe`.
+1. Put `vslop.exe`, `vslop-manager.exe` and the OVMF firmware files
+   (`OVMF.fd`, `OVMF_CODE.fd`, `OVMF_VARS.fd`, `OVMF_VARS_4M.ms.fd`, shipped
+   in the release zip; see [the guide](guide.html#need)) in one folder and
+   start `vslop-manager.exe`.
 2. **New...**: a name, the type (Windows 11, Linux, Other), a new disk (size
    in GB; a sparse file) or an existing `.img`/`.vdi`, and an install ISO.
 3. **Start**. The VM's window opens; its console output goes to
@@ -1226,7 +1227,11 @@ kernel lockdown "integrity") and an installed Windows 11 (below):
           -cdrom ubuntu-24.04.1-desktop-amd64.iso -m 4096 -smp 2 -usb -net user
 
 The two files come from Ubuntu's `ovmf` package (`/usr/share/OVMF/` on
-Ubuntu 22.04); copy them to the Windows machine. `tools/build_ovmf.sh` builds a firmware from a pinned
+Ubuntu 22.04); copy them to the Windows machine. Release zips ship the
+same names built from pinned EDK2 (`tools/make_ovmf_release.sh`, pins and
+hashes in `tools/ovmf.lock`): `OVMF_CODE.fd` with `OVMF_VARS_4M.ms.fd`
+(Microsoft's KEK and db, the Ubuntu platform key as PK, Secure Boot on).
+`tools/build_ovmf.sh` alone builds a firmware from a pinned
 EDK2 release (Secure Boot, TPM 2.0, no SMM) for when no package is at hand
 (run on Linux 2026-12-19: Secure Boot boots on KVM with Ubuntu's
 `OVMF_VARS_4M.ms.fd` as the template, the store layouts match; it has no

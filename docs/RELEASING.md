@@ -151,8 +151,13 @@ A release candidate needs CI only; the WHP checks are what it is for.
      and the static `build/vslop-agent`; with MinGW-w64 and the pinned
      OpenSSL + libtpms + TRE (`tools/build_mingw_tpm.sh`): `vslop.exe`
      with the TPM, `vslop-manager.exe`, `vslop-agent.exe`; the guest tools
-     disc (`tools/make_guest_tools.py`); the libraries' licence texts from
-     their pinned tarballs (`tools/release_tool.py licences`).
+     disc (`tools/make_guest_tools.py`); the OVMF firmware built from the
+     pinned EDK2 commit by `tools/make_ovmf_release.sh` (Secure Boot + TPM2,
+     no SMM; `OVMF.fd`, `OVMF_CODE.fd`, `OVMF_VARS.fd`, `OVMF_VARS_4M.ms.fd`
+     with Microsoft's keys and the Ubuntu platform key enrolled; every
+     artifact SHA-256 verified against `tools/ovmf.lock` before upload);
+     the libraries' licence texts from their pinned tarballs
+     (`tools/release_tool.py licences`).
      `SOURCE_DATE_EPOCH` is the commit's time.
    - Windows: `build.bat` with MSVC (no TPM).
    - Checks: the version every program carries is exactly `X.Y.Z (vTAG)`
@@ -163,8 +168,10 @@ A release candidate needs CI only; the WHP checks are what it is for.
    - **sign**: the hook for Authenticode signing (below); skipped today.
    - **package**: `vslop-X.Y.Z-windows-x64.zip` (MinGW + TPM programs,
      README, LICENSE, CHANGES.md = the CHANGELOG section, bootdemo.img, vslbench.img, NOTICE.txt on
-     GPLv3 and the sources, `licences/`), `vslop-X.Y.Z-windows-x64-msvc.zip`,
-     `vslop-X.Y.Z-linux-x86_64.tar.gz`, `vslop-tools-X.Y.Z.iso`,
+     GPLv3 and the sources, `licences/`, the OVMF `*.fd` flat beside the
+     programs, NOTICE-ovmf.txt), `vslop-X.Y.Z-windows-x64-msvc.zip`,
+     `vslop-X.Y.Z-linux-x86_64.tar.gz` (with `firmware/*.fd`),
+     `vslop-tools-X.Y.Z.iso`, `firmware/` (the standalone firmware files),
      `SHA256SUMS`; fixed file times, so the same commit gives the same
      archives.
 5. **publish**: GitHub artifact attestations (build provenance, Sigstore)
@@ -247,3 +254,8 @@ should not be tagged on the same commit (git describe could name either).
   in the release notes); their licence texts are in `licences/`.
 - The guest tools disc carries virtio-win drivers and WinFsp under their
   own licences (`tools/guest-tools/README*`).
+- The OVMF firmware files are built from the pinned EDK2 commit
+  (`tools/ovmf.lock` also pins the certificate downloads and the artifact
+  hashes); edk2 is BSD-2-Clause-Patent, the Microsoft certificates are
+  public under the Microsoft UEFI CA program, and `NOTICE-ovmf.txt` in each
+  package says so with the full license text and URLs.
