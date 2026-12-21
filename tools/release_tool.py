@@ -16,8 +16,8 @@ dev-build.yml (docs/RELEASING.md). Standard library only (CODING.md 8).
         VERSIONINFO): a build from the tag says exactly "X.Y.Z (vX.Y.Z)"
         and no -dirty. Exit 1 otherwise.
     tools/release_tool.py licences OUTDIR [--from DIR]
-        The licence texts of the libraries linked into the TPM builds
-        (OpenSSL, libtpms, TRE), taken from the source tarballs pinned in
+        The licence texts of the libraries linked into the builds
+        (OpenSSL, libtpms, TRE, virglrenderer, libepoxy), taken from the source tarballs pinned in
         tools/third_party.lock (downloaded, or from DIR, and checked against
         the SHA-256 there) into OUTDIR as NAME-VERSION-FILE.
 """
@@ -32,7 +32,7 @@ import urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TAG_RE = re.compile(r"^v(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})(-rc[1-9][0-9]{0,3})?$")
 # the licence files in each pinned tarball (paths below its top folder)
-LICENCE_FILES = {"openssl": ["LICENSE.txt"], "libtpms": ["LICENSE"], "tre": ["LICENSE"]}
+LICENCE_FILES = {"openssl": ["LICENSE.txt"], "libtpms": ["LICENSE"], "tre": ["LICENSE"], "virglrenderer": ["COPYING"], "libepoxy": ["COPYING"]}
 
 
 def die(msg):

@@ -92,11 +92,14 @@ MTPM_CFLAGS := $(if $(MTPM),-DVSLOP_TPM -I$(MINGW_TPM_DIR)/include)
 MTPM_LIBS   := $(if $(MTPM),$(MTPM_A) $(wildcard $(MINGW_TPM_DIR)/lib/libtre.a) $(MINGW_TPM_DIR)/lib/libcrypto.a -lcrypt32 -lbcrypt -ladvapi32 -lws2_32 -luser32 $(if $(MSSP_A),-l:libssp.a) -l:libwinpthread.a)
 # 3D GPU (-gpu3d on): virglrenderer (MIT), Venus over the host's Vulkan, run-
 # ning the guest's 3D command stream on the host GPU. Pinned in
-# tools/third_party.lock; tools/fetch_virglrenderer.sh builds the Linux one
-# into VIRGL_DIR (needs meson + ninja), the MinGW one into MINGW_VIRGL_DIR.
-# Without the library vslop builds as before and -gpu3d on offers no capset
-# (src/host/host_gpu3d.c: gpu3d_backend stays NULL, fail closed). virglren-
-# derer loads the Vulkan driver itself, so no SDK is linked.
+# tools/third_party.lock; tools/fetch_virglrenderer.sh installs the public
+# headers, tools/build_mingw_virgl.sh cross-builds the MinGW library
+# (libepoxy + virglrenderer) into MINGW_VIRGL_DIR (needs meson + ninja).
+# The release Linux/KVM build never links the library (fetch_virglrenderer.sh
+# installs headers only), so -gpu3d on there offers no capset
+# (src/host/host_gpu3d.c: gpu3d_backend stays NULL, fail closed). Without the
+# library the Windows build is the same; virglrenderer loads the Vulkan
+# driver (vulkan-1.dll) itself, so no SDK is linked.
 VIRGL_DIR ?= $(B)/third_party/virglrenderer
 VIRGL_A := $(wildcard $(VIRGL_DIR)/lib/libvirglrenderer.a)
 VIRGL   := $(if $(and $(VIRGL_A),$(wildcard $(VIRGL_DIR)/include/virglrenderer.h)),1)
@@ -106,7 +109,7 @@ MINGW_VIRGL_DIR ?= $(B)/third_party/mingw-virgl
 MVIRGL_A := $(wildcard $(MINGW_VIRGL_DIR)/lib/libvirglrenderer.a)
 MVIRGL   := $(if $(and $(MVIRGL_A),$(wildcard $(MINGW_VIRGL_DIR)/include/virglrenderer.h)),1)
 MVIRGL_CFLAGS := $(if $(MVIRGL),-DGPU3D_VIRGL -I$(MINGW_VIRGL_DIR)/include)
-MVIRGL_LIBS   := $(if $(MVIRGL),$(MVIRGL_A) -lws2_32 -lbcrypt $(if $(MSSP_A),-l:libssp.a) -l:libwinpthread.a)
+MVIRGL_LIBS   := $(if $(MVIRGL),$(MVIRGL_A) $(MINGW_VIRGL_DIR)/lib/libvirgl.a -L$(MINGW_VIRGL_DIR)/lib -lepoxy -lopengl32 -lgdi32 -lws2_32 -lbcrypt $(if $(MSSP_A),-l:libssp.a) -l:libwinpthread.a)
 # The Linux build's window (-display sdl) needs SDL2: from pkg-config
 # (libsdl2-dev), else from SDL_DIR (tools/fetch_sdl2.sh puts the headers
 # there). Without it vslop builds as before, terminal only. NOSDL=1: never.
