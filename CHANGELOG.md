@@ -15,6 +15,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+## [0.4.1]
+
 ### Added
 - `-gpu3d [on|off]` (vm.cfg `gpu3d = on`; off by default): 3D acceleration for
   `-vga virtio` - the guest's Vulkan (the virtio-gpu Venus capset) runs on
@@ -769,6 +771,7 @@ date is the day of the version number; the tag is made by the owner
   see the warning at the top of README.md.
 
 [Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/e4e2b60...HEAD
+[0.4.1]: https://github.com/c0nfund0/VirtualSlop/pull/35
 [0.4.0]: https://github.com/c0nfund0/VirtualSlop/pull/29
 [0.3.0]: https://github.com/c0nfund0/VirtualSlop/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/c0nfund0/VirtualSlop/compare/v0.2.0...v0.2.1
