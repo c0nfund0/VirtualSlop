@@ -790,6 +790,67 @@ side-channels; the hypervisor bit on WHP if it cannot be masked). Unit
 tests per feature: SMBIOS dump decoded by dmidecode, guest-visible MAC,
 CPUID leaves from a boot sector or Linux, the probe log lines present.
 
+## Stage A2 - detonation workflow, observation and reporting (2026-12-21)
+Built on Stage A (the realistic machine), Stage R (out-of-guest tools) and
+Stage V (snapshots): what turns a detonation into a report. None of it
+puts an agent inside the guest; where a platform cannot do something (WHP
+MSR hooks, say), the item says so.
+1. **One-command analysis run** (`vslop analyze NAME SAMPLE`, or the
+   manager's Analyze button): restore the VM's golden snapshot, attach
+   `capture=` + `dns-log` + the Stage A probe log, run time-boxed with a
+   screenshot every N seconds, power off, emit the report (the items
+   below). Glue over the control port, snapshots and the manager - every
+   piece exists.
+2. **Out-of-guest guest introspection** (`control: ps`, `modules`,
+   `handles`, `netstat`): walk the live guest's page tables and parse
+   EPROCESS/ETHREAD, loaded drivers, open sockets straight from RAM -
+   LibVMI-style, nothing in the guest to detect; cross-checking the lists
+   catches DKOM-hidden processes. The gdbstub already reads guest virtual
+   memory, so this is a parser on top of it.
+3. **Unpacked-payload extraction from live memory**: for a chosen PID,
+   walk its VADs through its own page tables, scan the mapped and private
+   regions for MZ/PE headers, and dump every carved image plus the raw
+   region around it to host files with hashes - pe-sieve / hollows_hunter
+   style, entirely out-of-guest, so packed or injected payloads come out
+   unpacked. Feeds the report and the host-side YARA scan.
+4. **File-write capture and dropper extraction**: hash every changed
+   sector of the disk image; at run end diff it against the golden
+   snapshot (Stage V disk snapshots + `vdi_diff`) and export new/modified
+   files to a host folder with hashes, scanned host-side (YARA/AV).
+5. **Persistence diff**: an automatic snapshot pair around each run;
+   the report lists changed files, registry hives, autorun entries and
+   new services from the diff.
+6. **Full fake internet**: beyond 0.4's DNS sinkhole/redirect, answer
+   HTTP/HTTPS/SMTP/FTP/... on the sinkhole IP (INetSim-style), with TLS
+   terminated by a lab CA baked into the golden image - HTTPS is where
+   most modern C2 hides.
+7. **Time manipulation**: control-port `clock set/jump`, an RTC offset
+   and an "accelerate idle" mode, so time-bombed and sleep-and-recheck
+   logic fires inside a short run.
+8. **Structured report + IOC extraction + ATT&CK mapping**: one JSON per
+   run - domains/IPs (dns-log + capture), files (4), processes/mutexes
+   (2, 3), detection probes (Stage A item 7) - mapped to ATT&CK.
+9. **Syscall-level tracing where the platform allows**: an LSTAR MSR hook
+   on KVM with argument decode for common Windows syscalls; on WHP,
+   research first what MSR/exception interception permits. Builds on R.2.
+10. **Live memory YARA scan**: scan guest RAM through the control port,
+    not only post-mortem dumps (R.3).
+11. **Campaign correlation**: a per-VM-folder IOC index (mutexes, C2
+    domains, cert serials, dropped-file hashes) compared across runs to
+    spot shared infrastructure.
+12. **Human-like input simulation**: randomized mouse paths, typing
+    cadence and browsing driven from the control port (`-keys` exists);
+    the lived-in desktop itself stays a golden-image job (Stage A item 8).
+13. **Static triage before detonation**: a host-side `tools/` script -
+    hashes, PE imports/sections, entropy, strings, archive unpack
+    (password `infected`) - keeping the VM out of the triage path.
+
+Acceptance: a scripted run against a known sample (a harmless test file
+plus a packed benign binary): the report lists the process tree, the
+carved unpacked image (hash matches a manual dump of the same process),
+the dropped files, the contacted domains and any sandbox-detection
+probes.
+
 ## Stage V - snapshots and fast restore
 **Status (2026-12-18): save and load work on a live guest**, through the
 control port (`snapshot save NAME` / `snapshot load NAME`, machine paused).

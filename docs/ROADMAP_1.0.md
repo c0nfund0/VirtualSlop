@@ -256,7 +256,11 @@ ordinary hardware to a detonated sample (Stage A in
 [ROADMAP.md](ROADMAP.md), 2026-12-21: named templates of real machines,
 SMBIOS/disk/NIC/MAC/CPUID identity from the template with per-sample
 randomization, MACs cloned from real NIC OUIs, detection-probe logging;
-the golden images and site profiles themselves are never shipped).
+the golden images and site profiles themselves are never shipped), and the
+detonation workflow that turns a run into a report (Stage A2 in
+[ROADMAP.md](ROADMAP.md): one-command analysis run, out-of-guest process
+introspection, unpacked-payload carving from live memory, dropper/persistence
+diffs, fake-internet services, report with IOCs and ATT&CK mapping).
 
 ## Not in 1.0
 
