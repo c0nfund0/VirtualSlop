@@ -919,6 +919,7 @@ static OVERLAPPED g_pipe_ov;
 static int g_pipe_pending, g_pipe_connect_pending, g_pipe_hello;
 static AgpDec g_pdec;
 static DWORD g_sess_cur = 0xFFFFFFFF;
+static WCHAR g_logon_cur[64] = L"";   /* the logon SID the pipe DACL was built for */
 static uint32_t g_relay[2];       /* bytes in flight per direction (port->pipe, pipe->port) */
 static uint32_t g_relay_drops;
 static uint32_t g_in_id, g_out_id;   /* the FILE_START last forwarded per direction, for cancellation */
@@ -992,11 +993,21 @@ static int sid_str_of(const WCHAR *account, WCHAR *out, size_t cap)
     free(sid);
     return ok;
 }
+/* A logon LUID to its SID string (S-1-5-5-<LUID>). Pure; 0 = invalid: a NULL
+ * LUID (WTSLogonId failed) or an all-zero LUID never names a logon session. */
+static int logon_sid_of(const LUID *luid, WCHAR *out, size_t cap)
+{
+    if (!luid || (luid->LowPart == 0 && luid->HighPart == 0)) return 0;
+    swprintf(out, cap, L"S-1-5-5-%lu-%lu", (unsigned long)luid->HighPart, (unsigned long)luid->LowPart);
+    return 1;
+}
 /* The active console session's user account SID and its logon SID
  * (S-1-5-5-<LUID>, which binds the pipe to THIS logon session, not just the
  * account - the same account in a second session gets a different logon
  * SID and is refused). Remote sessions (protocol type != console) are
- * refused. 1 = ok (sidout filled; logon_out filled when available). */
+ * refused. 1 = ok (sidout filled when given; logon_out filled when given).
+ * FAIL CLOSED: when logon_out is requested, a WTSLogonId lookup failure or
+ * an invalid LUID fails the whole call - there is never an empty logon SID. */
 static int session_user(WCHAR *sidout, size_t cap, DWORD *sess_out, WCHAR *logon_out, size_t lcap)
 {
     DWORD s = WTSGetActiveConsoleSessionId();
@@ -1008,35 +1019,51 @@ static int session_user(WCHAR *sidout, size_t cap, DWORD *sess_out, WCHAR *logon
     LPWSTR user = NULL;
     n = 0;
     if (ok && (!WTSQuerySessionInformationW(NULL, s, WTSUserName, &user, &n) || !user || !*user)) ok = 0;
-    if (ok) ok = sid_str_of(user, sidout, cap);
+    if (ok && sidout) ok = sid_str_of(user, sidout, cap);
     if (user) WTSFreeMemory(user);
     if (ok && logon_out) {
         LUID *luid = NULL;
         n = 0;
-        if (WTSQuerySessionInformationW(NULL, s, WTSLogonId, (LPWSTR *)&luid, &n) && luid)
-            swprintf(logon_out, lcap, L"S-1-5-5-%lu-%lu", (unsigned long)luid->HighPart, (unsigned long)luid->LowPart);
+        if (WTSQuerySessionInformationW(NULL, s, WTSLogonId, (LPWSTR *)&luid, &n) && n >= sizeof(LUID) &&
+            logon_sid_of(luid, logon_out, lcap))
+            ok = 1;
+        else
+            ok = 0;   /* WTSLogonId failed or returned an invalid LUID: fail closed */
         if (luid) WTSFreeMemory(luid);
     }
     if (ok && sess_out) *sess_out = s;
     return ok;
 }
-/* The pipe's DACL as SDDL: the service's own account plus the active
- * console user - never the interactive-users group, and clients get no
- * FILE_CREATE_PIPE_INSTANCE (the DACL grants GA only to the two ACEs) */
+/* Pure: the pipe's DACL as SDDL from the service SID and the logon SID.
+ * The desktop client is bound to the logon SID ONLY - the account SID is
+ * never an ACE (the same account in another logon session is refused), and
+ * without a valid logon SID the pipe is service-only (fail closed). Never
+ * the interactive-users group; clients get no FILE_CREATE_PIPE_INSTANCE
+ * (the DACL grants GA only). */
+static int pipe_sddl_from(WCHAR *out, size_t cap, const WCHAR *svc, const WCHAR *logon)
+{
+    if (!svc || !svc[0]) return 0;
+    if (logon && logon[0])
+        swprintf(out, cap, L"D:P(A;;GA;;;%ls)(A;;GA;;;%ls)", svc, logon);
+    else
+        swprintf(out, cap, L"D:P(A;;GA;;;%ls)", svc);
+    return 1;
+}
 static int build_pipe_sddl(WCHAR *out, size_t cap)
 {
-    WCHAR svc[300] = L"", usr[300] = L"", logon[64] = L"";
+    WCHAR svc[300] = L"", logon[64] = L"";
     if (!sid_str_of(L"NT SERVICE\\" SVC_NAME, svc, 300) && !sid_str_of(NULL, svc, 300)) return 0;
-    if (session_user(usr, 300, NULL, logon, 64)) {
-        /* the logon SID when there is one: the pipe is bound to this logon
-         * session, not to the account (the account in another session is
-         * refused); the account SID as fallback when WTSLogonId failed */
-        if (logon[0]) swprintf(out, cap, L"D:P(A;;GA;;;%ls)(A;;GA;;;%ls)", svc, logon);
-        else swprintf(out, cap, L"D:P(A;;GA;;;%ls)(A;;GA;;;%ls)", svc, usr);
-    } else {
-        swprintf(out, cap, L"D:P(A;;GA;;;%ls)", svc);   /* no/failed session lookup: service only (fail closed) */
-    }
-    return 1;
+    if (!session_user(NULL, 0, NULL, logon, 64)) logon[0] = 0;   /* fail closed: no valid logon SID */
+    return pipe_sddl_from(out, cap, svc, logon);
+}
+/* Pure: did the active session identity change? The numeric session ID alone
+ * is not enough: WTS can reuse it across logoff/logon, so the logon SID is
+ * compared too (empty string = no usable session, fail closed). */
+static int identity_differs(DWORD sess_a, const WCHAR *logon_a, DWORD sess_b, const WCHAR *logon_b)
+{
+    if (sess_a != sess_b) return 1;
+    const WCHAR *x = logon_a ? logon_a : L"", *y = logon_b ? logon_b : L"";
+    return wcscmp(x, y) != 0;
 }
 /* Is the pipe client the interactive agent in the active console session?
  * Image under Program Files (Administrators-only writes) or the guest
@@ -1343,15 +1370,22 @@ static int svc_loop(void)
             if (g_port == INVALID_HANDLE_VALUE) port_open();
             WCHAR usr[300] = L"", logon[64] = L"";
             DWORD sess = 0xFFFFFFFF;
-            if (session_user(usr, 300, &sess, logon, 64) && sess != g_sess_cur) {
-                g_sess_cur = sess;
-                say("active console session %lu (%ls, logon %ls)", sess, usr, logon);
-                pipe_server_restart();   /* the new logon SID gets the DACL; the old client fails client_ok */
-            } else if (sess == 0xFFFFFFFF && g_sess_cur != 0xFFFFFFFF) {
+            if (session_user(usr, 300, &sess, logon, 64)) {
+                /* rebuild the pipe when the session id OR the logon SID
+                 * changed - WTS can reuse the numeric id across
+                 * logoff/logon, and the old logon SID must not keep access */
+                if (identity_differs(sess, logon, g_sess_cur, g_logon_cur)) {
+                    g_sess_cur = sess;
+                    wcscpy_s(g_logon_cur, 64, logon);
+                    say("active console session %lu (%ls, logon %ls)", sess, usr, logon);
+                    pipe_server_restart();   /* new logon SID in the DACL; the stale client is disconnected and fails client_ok */
+                }
+            } else if (g_sess_cur != 0xFFFFFFFF || g_logon_cur[0]) {
                 /* WTS lookup failed / no console session (locked-away or
                  * disconnected console): fail closed - service-only DACL,
                  * any connected client is dropped; clock/power keep working */
                 g_sess_cur = 0xFFFFFFFF;
+                g_logon_cur[0] = 0;
                 say("no usable console session (WTS failed): pipe restricted to the service, client dropped");
                 pipe_server_restart();
             }
@@ -1392,6 +1426,42 @@ static int selftest(void)
     WCHAR sddl[700] = L"";
     CK(build_pipe_sddl(sddl, 700), "pipe SDDL builds");
     CK(wcsstr(sddl, L"(A;;GA;;;") != NULL && !wcsstr(sddl, L"IU"), "pipe SDDL: service(+user) ACEs only, no interactive users");
+    /* task #11 follow-up: fail closed on logon-SID lookup, logon-SID-only DACL */
+    CK(!wcsstr(sddl, L"S-1-5-5-"), "no console session here (Wine): no logon SID in the DACL (fail closed)");
+    {
+        /* count ACEs: exactly one (service only) without a session */
+        int aces = 0; const WCHAR *p = sddl;
+        while ((p = wcsstr(p, L"(A;;GA;;;"))) { aces++; p += 9; }
+        CK(aces == 1, "fail-closed DACL has exactly the service ACE");
+    }
+    {
+        WCHAR o[700] = L"";
+        CK(pipe_sddl_from(o, 700, L"S-1-5-80-123", L"S-1-5-5-0-999") &&
+           wcsstr(o, L"S-1-5-80-123") && wcsstr(o, L"S-1-5-5-0-999"), "DACL with a logon SID: service + logon ACEs");
+        CK(pipe_sddl_from(o, 700, L"S-1-5-80-123", L"") && !wcsstr(o, L"S-1-5-5-"),
+           "empty logon SID: service-only DACL (no account-SID fallback)");
+        CK(pipe_sddl_from(o, 700, L"S-1-5-80-123", NULL) && !wcsstr(o, L"S-1-5-5-"),
+           "NULL logon SID: service-only DACL");
+        CK(!pipe_sddl_from(o, 700, L"", L"S-1-5-5-0-999"), "empty service SID refused");
+        /* the account SID must never appear as an ACE: S-1-5-21-... style */
+        CK(pipe_sddl_from(o, 700, L"S-1-5-80-123", L"S-1-5-5-0-999") && !wcsstr(o, L"S-1-5-21-"),
+           "account SID never in the pipe DACL");
+    }
+    {
+        LUID z = { 0, 0 }, v = { 999, 0 };
+        WCHAR ls[64] = L"";
+        CK(!logon_sid_of(NULL, ls, 64), "WTSLogonId failure (NULL LUID) refused");
+        CK(!logon_sid_of(&z, ls, 64), "all-zero LUID refused");
+        CK(logon_sid_of(&v, ls, 64) && !wcscmp(ls, L"S-1-5-5-0-999"), "valid LUID formats S-1-5-5-<luid>");
+    }
+    {
+        /* same numeric session id, new logon SID (WTS reuse) must rebuild */
+        CK(identity_differs(2, L"S-1-5-5-0-111", 2, L"S-1-5-5-0-222"), "same session id, changed logon SID: rebuild");
+        CK(!identity_differs(2, L"S-1-5-5-0-111", 2, L"S-1-5-5-0-111"), "same session id and logon SID: no rebuild");
+        CK(identity_differs(2, L"S-1-5-5-0-111", 3, L"S-1-5-5-0-111"), "changed session id: rebuild");
+        CK(identity_differs(0xFFFFFFFF, L"", 2, L"S-1-5-5-0-111"), "session gone (fail closed): rebuild");
+        CK(!identity_differs(0xFFFFFFFF, L"", 0xFFFFFFFF, L""), "still no session: no rebuild");
+    }
     g_relay[0] = 0; g_relay_drops = 0;
     CK(relay_note(0, RELAY_BYTES), "relay at the cap allowed");
     CK(!relay_note(0, 1) && g_relay_drops == 1, "relay over the cap refused and counted");
@@ -1403,7 +1473,7 @@ static int selftest(void)
     CK(!client_image_ok(L"C:\\Windows\\System32\\evil.exe"), "System32 image refused");
 #undef CK
     if (fails) { printf("FAIL: agent service selftest: %d\n", fails); return 1; }
-    printf("PASS: agent service selftest (pipe allow-list, SDDL, relay caps, client image paths)\n");
+    printf("PASS: agent service selftest (pipe allow-list, SDDL, fail-closed logon SID, relay caps, client image paths)\n");
     return 0;
 }
 

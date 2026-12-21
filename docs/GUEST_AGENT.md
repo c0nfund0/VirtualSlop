@@ -297,7 +297,10 @@ interactive agent over the local named pipe `\\.\pipe\vslop-agent`.
   granting `GA` only to the service SID and the active console session's
   **logon SID** (`S-1-5-5-<LUID>` from `WTSLogonId` - bound to this logon
   session, so the same account in a second session is refused), never the
-  interactive-users group, and clients get no `FILE_CREATE_PIPE_INSTANCE`.
+  interactive-users group, and never the account SID (no fallback), and
+  clients get no `FILE_CREATE_PIPE_INSTANCE`. A failed `WTSLogonId` lookup
+  or an invalid (all-zero) LUID fails the session lookup entirely - the
+  pipe is then service-only, never bound to the account SID.
   The client's identity is checked on connect: its image must be
   `Program Files\vslop-tools\agent\...` or the tools disc's
   `<drive>:\agent\vslop-agent.exe`, and `ProcessIdToSessionId` of the
@@ -307,11 +310,13 @@ interactive agent over the local named pipe `\\.\pipe\vslop-agent`.
   with the pipe server's exact PID) plus that PID's image in session 0 -
   an image path alone does not identify the running service, and no shared
   secret is used. On a logon-session change the pipe is recreated with the
-  new logon SID; the old client then fails the check. If the WTS lookup
-  fails or there is no console session, the pipe is restricted to the
-  service only (fail closed) and any connected client is dropped; clock
-  and shutdown keep working. A locked console still has an active console
-  session, so nothing changes there.
+  new logon SID; the old client is disconnected and then fails the check.
+  The service tracks the logon SID as well as the numeric session ID, so
+  a logoff/logon that WTS reports under the same session ID still rebuilds
+  the DACL. If the WTS lookup fails or there is no console session, the
+  pipe is restricted to the service only (fail closed) and any connected
+  client is dropped; clock and shutdown keep working. A locked console
+  still has an active console session, so nothing changes there.
 - **No privileged dispatch over the pipe**: only the allow-listed frame
   types (HELLO, CLIP_TEXT, FILE_*) cross it; anything else - including a
   forged INFO/POWER/TIME_SET - is dropped and logged, never dispatched.
