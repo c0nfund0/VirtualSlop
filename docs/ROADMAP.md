@@ -851,6 +851,38 @@ carved unpacked image (hash matches a manual dump of the same process),
 the dropped files, the contacted domains and any sandbox-detection
 probes.
 
+## Stage A3 - RE-tool integration: Ghidra & co., and AI agents (2026-12-21)
+How a detonated sample gets into a reverse-engineering tool, live or after
+the run. Rule for a malware lab: sample bytes never go to an external
+service by default - AI backends run a local model, and no key or token
+ever enters the repo or a command line (working rule 4); the owner decides
+any exception.
+1. **Live attach, packaged**: `vslop debug NAME` starts the VM with the
+   GDB stub and prints the connect string, so Ghidra's GDB connector, IDA,
+   Binary Ninja, radare2 (`r2 -d gdb://...`) attach to the running guest -
+   registers, memory (virtual and physical), breakpoints, all CPUs. The
+   stub + `tools/vslop_ctl.py gdb-proxy` exist and run on WHP (Stage R
+   item 1); this adds the wrapper, the doc page (docs/USAGE.md "Debugging a
+   running VM") and a per-run Ghidra project saved with the run.
+2. **Run bundle in RE-tool formats**: every Stage A2 analysis run ends by
+   writing one folder - `memory.raw`, the ELF core (R.3), `carved/` (the
+   unpacked payloads of A2 item 3, named by PID and image base),
+   `dropped/` (A2 item 4), `report.json` (module list with base addresses
+   for rebasing, IOCs, ATT&CK mapping). Ghidra imports the raw dump and
+   ELF core directly and loads the carved PEs at their real bases.
+3. **Headless batch**: a `tools/ghidra/` wrapper around `analyzeHeadless`
+   that analyzes everything in `carved/` + `dropped/` and exports the
+   decompiled C next to `report.json`, so the report links each finding
+   to decompiled code.
+4. **AI-agent (MCP) integration, e.g. ZWord**: the agent reads the run
+   bundle from disk and queries the RE engine over MCP - vslop itself
+   never sends sample bytes anywhere. With a local model this stays
+   entirely inside the lab; document the check (no cloud endpoint, no key
+   in config) before any hosted backend is used.
+5. **Diffing**: Ghidra BinDiff / the RE engine's diff over `dropped/` and
+   `carved/` between two runs (or vs. a previous sample version), with
+   Stage V's disk-snapshot diff (A2 item 5) supplying the changed files.
+
 ## Stage V - snapshots and fast restore
 **Status (2026-12-18): save and load work on a live guest**, through the
 control port (`snapshot save NAME` / `snapshot load NAME`, machine paused).
