@@ -43,7 +43,9 @@ every other; docs/CODING.md section 2 has each one in detail with examples.
     a target release.
 11. No open Critical or High CodeQL alert at a push or a release: fix it, or
     dismiss it with its reason - a dismissal needs the owner's OK. CI's
-    "CodeQL gate" and the release check enforce it (tools/codeql_gate.sh).
+    "CodeQL gate" and the release check enforce it (tools/codeql_gate.sh; on a
+    checkout before pushing: `sh tools/codeql_gate.sh --local`, see
+    docs/CI_RUNNER.md).
     This includes test code and fixtures. A build and its tests can pass
     while an open High or Critical alert blocks the release. Keep tests
     in CodeQL. When testing invalid input, make the data invalid and keep
