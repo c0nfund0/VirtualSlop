@@ -1267,7 +1267,7 @@ static int create_vm(const NewVm *nv, wchar_t *dirout, char *err, size_t errn)
             RemoveDirectoryW(dir);
             return 0;
         }
-    } else if (nv->ovmf[0] && g_fw_code[0] && mgr_same_path(nv->ovmf, g_fw_code)) {
+    } else if (vm.bios[0] && g_fw_code[0] && mgr_same_path(vm.bios, g_fw_code)) {
         /* the field still holds the bundled CODE, but the pair is no longer
          * complete right now: refuse the stale selection, save nothing */
         snprintf(err, errn, "The bundled firmware pair next to vslop-manager.exe is no longer complete (OVMF_CODE.fd + OVMF_VARS.fd), so %s cannot be used now.\n\nChoose the firmware again in the New VM dialog.", imp_base(nv->ovmf));
@@ -4718,6 +4718,21 @@ static int selftest(const wchar_t *libarg)
             ST(!g_ovmf_saved && strstr(g_set.ovmf, "OVMF.fd"), "the automatic fallback stays automatic in memory: saved=%d ovmf=%s", g_ovmf_saved, g_set.ovmf);
             settings_load();
             ST(!g_ovmf_saved && strstr(g_set.ovmf, "OVMF.fd") && !strstr(g_set.ovmf, "CODE"), "reload: still the automatic fallback: %s", g_set.ovmf);
+        }
+        {
+            NewVm other;
+            memset(&other, 0, sizeof other);
+            snprintf(other.name, sizeof other.name, "StOtherFw");
+            other.os = MGR_OS_OTHER;
+            other.disk = 2;
+            snprintf(other.ovmf, sizeof other.ovmf, "%s", g_fw_code);
+            ST(create_vm(&other, dirout, e8, sizeof e8),
+               "Other can use built-in BIOS while the firmware field shows bundled CODE: %s", e8);
+            join_w(cfgw, dirout, L"vm.cfg");
+            cfg = read_file_w(cfgw, 1 << 20, &cn);
+            ST(cfg && !strstr(cfg, "\nbios =") && !strstr(cfg, "\nbios-vars"),
+               "Other writes a built-in BIOS configuration: %s", cfg ? cfg : "");
+            free(cfg);
         }
         /* the dialog shows the bundled OVMF_CODE.fd and enables Secure Boot */
         {

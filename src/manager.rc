@@ -47,7 +47,7 @@ BEGIN
     LTEXT           "Install &ISO (optional):", -1, 7, 124, 200, 8
     EDITTEXT        IDC_ISO, 7, 135, 230, 13, ES_AUTOHSCROLL
     PUSHBUTTON      "Bro&wse...", IDC_ISO_BROWSE, 241, 134, 52, 14
-    LTEXT           "&UEFI firmware (OVMF.fd), needed by Windows 11 and Linux:", -1, 7, 156, 280, 8
+    LTEXT           "&UEFI firmware, needed by Windows 11 and Linux:", -1, 7, 156, 280, 8
     EDITTEXT        IDC_OVMF, 7, 167, 230, 13, ES_AUTOHSCROLL
     PUSHBUTTON      "Brow&se...", IDC_OVMF_BROWSE, 241, 166, 52, 14
     AUTOCHECKBOX    "Secure &Boot (OVMF_VARS_4M.ms.fd beside the manager)", IDC_SECUREBOOT, 7, 184, 286, 10
