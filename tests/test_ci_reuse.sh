@@ -10,8 +10,8 @@ cd "$(dirname "$0")/.."
 python3 -I - <<'EOF'
 import io, os, sys, urllib.error
 sys.path.insert(0, "tools")
-os.environ.setdefault("GITHUB_REPOSITORY", "me/repo")
-os.environ.setdefault("GH_TOKEN", "x")
+os.environ["GITHUB_REPOSITORY"] = "me/repo"   # forced: CI sets the real one
+os.environ["GH_TOKEN"] = "x"
 import ci_reuse as c
 
 fails = checks = 0
