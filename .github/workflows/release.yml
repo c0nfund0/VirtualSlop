@@ -110,10 +110,13 @@ jobs:
     needs: check
     permissions:
       contents: read
-      actions: read     # linux-tests.yml's plan job asks for it (used only nightly)
+      actions: read     # linux-tests.yml's plan job: whether a full run passed on the same code (reuse)
     uses: ./.github/workflows/linux-tests.yml
     with:
       mode: full
+      # a full run (nightly, or an earlier release) that passed on code the
+      # same as this commit's is reused, not repeated (tools/ci_reuse.py)
+      reuse: true
 
   # Run workflow: makes the tag now that the tests passed (a lightweight
   # tag made with the workflow's token, which starts no second run). A
