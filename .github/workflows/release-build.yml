@@ -254,17 +254,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      # The tools the Package step runs come from this workflow's own ref
-      # (trusted: the tag or bootstrap the caller ran from). inputs.ref is
-      # checked out as data only, into src-ref/, and nothing from it is ever
-      # executed (CodeQL actions/cache-poisoning/poisonable-step).
+      # Both checkouts use the immutable event commit. The firmware job
+      # also requires this commit to match the requested build.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.ref }}
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
           path: src-ref
           persist-credentials: false
 
