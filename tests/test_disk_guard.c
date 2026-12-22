@@ -751,7 +751,26 @@ static void test_compact(void)
     stat(vdi, &st);
     uint64_t s0 = (uint64_t)st.st_size;
     CHECK(vdi_nalloc_of(vdi) == VN, "before: %u blocks counted", vdi_nalloc_of(vdi));
-    CHECK(disk_compact(vdi), "compact VDI");
+    /* stderr into a file for the call: the progress lines (owner bug #7) */
+    char errf[600];
+    snprintf(errf, sizeof errf, "%s.err", vdi);
+    fflush(stderr);
+    int saved = dup(2), ef = open(errf, O_CREAT | O_TRUNC | O_WRONLY, 0600);
+    if (ef >= 0) { dup2(ef, 2); close(ef); }
+    int ok = disk_compact(vdi);
+    fflush(stderr);
+    if (saved >= 0) { dup2(saved, 2); close(saved); }
+    CHECK(ok, "compact VDI");
+    {
+        char out[4096] = {0};
+        int rf = open(errf, O_RDONLY);
+        ssize_t n = rf >= 0 ? read(rf, out, sizeof out - 1) : -1;
+        if (rf >= 0) close(rf);
+        unlink(errf);
+        CHECK(n > 0 && strstr(out, "Scanning VDI 100%"), "scan progress shown");
+        CHECK(n > 0 && strstr(out, "Moving blocks 0% (0 of ") && strstr(out, "Moving blocks 100% ("),
+              "block-move progress shown, from 0%% to 100%%");
+    }
     stat(vdi, &st);
     CHECK(vdi_nalloc_of(vdi) == VN - 4, "after: %u blocks stored (4 zero or trimmed dropped)", vdi_nalloc_of(vdi));
     CHECK((uint64_t)st.st_size == 0x400 + (uint64_t)(VN - 4) * VB && (uint64_t)st.st_size < s0, "file shortened to %llu",
