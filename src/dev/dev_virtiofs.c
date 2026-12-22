@@ -551,6 +551,7 @@ static int vfs_op_open(VfsShare *s, VfsReq *q)
     uint8_t *o = vfs_payload(s, q, 16);
     if (!o) { hfs_close(f); vfs_handle_drop(s, k); return -VFS_EINVAL; }
     s->handles[k].h = f; s->handles[k].wr = (hf & HFS_O_WRITE) != 0;
+    s->handles[k].node = i; s->handles[k].ngen = s->nodes[i].gen; s->handles[k].hf = hf & (HFS_O_READ | HFS_O_WRITE);
     memset(o, 0, 16);
     vfs_p64(o, vfs_fh(s, k));
     return 0;
@@ -588,6 +589,7 @@ static int vfs_create(VfsShare *s, VfsReq *q, uint32_t p, const char *nm, size_t
     vfs_entry_out(s, o, i, &a);
     if (keep_open) {
         s->handles[k].h = f; s->handles[k].wr = (hf & HFS_O_WRITE) != 0;
+        s->handles[k].node = i; s->handles[k].ngen = s->nodes[i].gen; s->handles[k].hf = hf & (HFS_O_READ | HFS_O_WRITE);
         memset(o + 128, 0, 16);
         vfs_p64(o + 128, vfs_fh(s, k));
     } else hfs_close(f);
@@ -800,6 +802,7 @@ static int vfs_op_opendir(VfsShare *s, VfsReq *q)
     if (!o) { hfs_list_close(l); vfs_handle_drop(s, k); return -VFS_EINVAL; }
     VfsHandle *h = &s->handles[k];
     h->isdir = 1; h->l = l; h->pos = 0; h->stash = 0;
+    h->node = i; h->ngen = s->nodes[i].gen; h->hf = HFS_O_READ;
     memset(o, 0, 16);
     vfs_p64(o, vfs_fh(s, k));
     vfs_p64(o + 8, 0);
@@ -1119,25 +1122,215 @@ void virtiofs_register(void)
  * This device's section of a machine snapshot (src/core/vslop_snap.c,
  * docs/ROADMAP.md Stage V); src/core/snap_fmt.h has the format. */
 /* ----------------------------------------------------------- virtio-fs
- * Only while no guest driver uses the share (snap_dev_check()): then the
- * transport is all there is. Loading resets each share's device, so a
- * driver that was active in this run starts over the way it would after a
- * device reset (the restored guest never had it active). */
+ * A share no guest driver uses: the transport is all there is - the
+ * section is the share count alone (as before 0.4.3, so older vslop loads
+ * it), and loading resets such a share's device.
+ *
+ * A share in use (0.4.3, owner bug #2): the count has VFS_SNAP_STATE set,
+ * then per share its transport, FUSE_INIT's results, the node table (each
+ * slot's generation; the names, parents and lookup counts of those in use)
+ * and the open handles (their node, how they were opened, a listing's
+ * position). The files themselves are the host's: a snapshot does not hold
+ * them. Loading reopens every handle by its path - without O_TRUNC or
+ * O_CREAT - and walks a listing back to its position; a file gone from the
+ * host by then answers EBADF. An older vslop refuses such a snapshot (the
+ * count does not match), rather than resetting a driver the restored guest
+ * still uses. A file the guest holds open after it was deleted cannot be
+ * reopened: vfs_snap_ok() refuses the snapshot while one exists. */
+#define VFS_SNAP_STATE 0x80000000u
+/* 1 = every share's state can be saved; else why says which file. */
+int vfs_snap_ok(char *why, size_t whyn)
+{
+    for (int i = 0; i < vfs_nshares; i++) {
+        VfsShare *s = vfs_shares[i];
+        if (!s || !s->v.status || !s->handles) continue;
+        for (uint32_t k = 1; k < VFS_MAX_HANDLES; k++) {
+            const VfsHandle *h = &s->handles[k];
+            if (!h->used) continue;
+            uint32_t n = h->node;
+            if (!n || n >= s->ntop || !s->nodes[n].used || s->nodes[n].gen != h->ngen || s->nodes[n].gone) {
+                snprintf(why, whyn, "shared folder %s: the guest holds open a file that was deleted or renamed over "
+                         "(a snapshot cannot reopen it); close it in the guest and pause again", s->tag);
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+static int vfs_any_active(void)
+{
+    for (int i = 0; i < vfs_nshares; i++) if (vfs_shares[i] && vfs_shares[i]->v.status) return 1;
+    return 0;
+}
 void snap_save_vfs(SnapBuf *out)
 {
     SnapBuf b = { 0 };
-    snap_pu32(&b, (uint32_t)vfs_nshares);
+    LOCK();
+    if (!vfs_any_active()) {
+        snap_pu32(&b, (uint32_t)vfs_nshares);
+        UNLOCK();
+        snap_section(out, SNAP_T_VFS, &b);
+        return;
+    }
+    snap_pu32(&b, (uint32_t)vfs_nshares | VFS_SNAP_STATE);
+    for (int i = 0; i < vfs_nshares; i++) {
+        VfsShare *s = vfs_shares[i];
+        uint8_t on = s && s->v.status && s->nodes && s->handles;
+        snap_pu8(&b, on);
+        if (!on) continue;
+        snap_put_vio(&b, &s->v);
+        snap_pu8(&b, (uint8_t)s->inited); snap_pu32(&b, s->minor); snap_pu32(&b, s->uid); snap_pu32(&b, s->gid);
+        snap_pu32(&b, s->ntop);
+        for (uint32_t n = 0; n < s->ntop; n++) snap_pu32(&b, s->nodes[n].gen);
+        snap_pu32(&b, s->nused);
+        for (uint32_t n = 2; n < s->ntop; n++) {   /* the root (1) is implied */
+            const VfsNode *nd = &s->nodes[n];
+            if (!nd->used) continue;
+            size_t len = nd->name ? strlen(nd->name) : 0;
+            snap_pu32(&b, n); snap_pu32(&b, nd->parent); snap_pu8(&b, nd->gone); snap_pu64(&b, nd->nlookup);
+            snap_pu16(&b, (uint16_t)len); snap_put(&b, nd->name, len);
+        }
+        snap_pu64(&b, s->nodes[VFS_ROOT].nlookup);
+        uint32_t nh = 0;
+        for (uint32_t k = 0; k < VFS_MAX_HANDLES; k++) snap_pu32(&b, s->handles[k].gen);
+        for (uint32_t k = 1; k < VFS_MAX_HANDLES; k++) nh += s->handles[k].used;
+        snap_pu32(&b, nh);
+        for (uint32_t k = 1; k < VFS_MAX_HANDLES; k++) {
+            const VfsHandle *h = &s->handles[k];
+            if (!h->used) continue;
+            snap_pu32(&b, k); snap_pu8(&b, h->isdir); snap_pu8(&b, (uint8_t)h->hf); snap_pu32(&b, h->node);
+            snap_pu64(&b, h->isdir ? h->pos : 0);
+        }
+    }
+    UNLOCK();
     snap_section(out, SNAP_T_VFS, &b);
+}
+
+/* One share's saved state, read and checked (apply 0) or put in place. */
+static int vfs_load_share(SnapRd *r, VfsShare *s, int apply)
+{
+    VirtioDev *t = (VirtioDev *)malloc(sizeof *t);
+    VfsNode *nodes = (VfsNode *)calloc(VFS_MAX_NODES, sizeof *nodes);
+    VfsHandle *hs = (VfsHandle *)calloc(VFS_MAX_HANDLES, sizeof *hs);
+    int ok = t && nodes && hs;
+    if (!ok) { ok = snap_fail("out of memory"); goto out; }
+    uint8_t inited = 0;
+    uint32_t minor = 0, uid = 0, gid = 0, ntop = 0, nused = 0, nh = 0;
+    uint64_t rootlook = 0;
+    ok = snap_get_vio(r, t, &s->v) && snap_gu8(r, &inited) && inited <= 1 && snap_gu32(r, &minor) &&
+         snap_gu32(r, &uid) && snap_gu32(r, &gid) && snap_gu32(r, &ntop) && ntop >= 2 && ntop <= VFS_MAX_NODES;
+    for (uint32_t n = 0; ok && n < ntop; n++) ok = snap_gu32(r, &nodes[n].gen);
+    ok = ok && snap_gu32(r, &nused) && nused >= 1 && nused <= ntop - 1;
+    for (uint32_t c = 0; ok && c + 1 < nused; c++) {   /* the root is one of nused */
+        uint32_t n, parent; uint8_t gone; uint64_t look; uint16_t len;
+        ok = snap_gu32(r, &n) && n >= 2 && n < ntop && !nodes[n].used && snap_gu32(r, &parent) && parent >= 1 &&
+             parent < ntop && parent != n && snap_gu8(r, &gone) && gone <= 1 && snap_gu64(r, &look) &&
+             snap_gu16(r, &len) && len >= 1 && len <= 255 && len <= r->n - r->i && vfs_name_ok((const char *)r->p + r->i, len);
+        if (!ok) break;
+        char *nm = (char *)malloc((size_t)len + 1);
+        if (!nm) { ok = snap_fail("out of memory"); break; }
+        memcpy(nm, r->p + r->i, len); nm[len] = 0;
+        r->i += len;
+        VfsNode *nd = &nodes[n];
+        nd->used = 1; nd->gone = gone; nd->parent = parent; nd->nlookup = look; nd->name = nm;
+    }
+    ok = ok && snap_gu64(r, &rootlook);
+    if (ok) {   /* the root, then every parent a live node, chains reaching the root within VFS_MAX_DEPTH */
+        nodes[VFS_ROOT].used = 1; nodes[VFS_ROOT].parent = VFS_ROOT; nodes[VFS_ROOT].nlookup = rootlook ? rootlook : 1;
+        ok = nodes[VFS_ROOT].gen == 0;
+        for (uint32_t n = 2; ok && n < ntop; n++) {
+            if (!nodes[n].used) continue;
+            uint32_t p = n;
+            int d = 0;
+            while (ok && p != VFS_ROOT) {
+                p = nodes[p].parent;
+                ok = nodes[p].used && ++d <= VFS_MAX_DEPTH;
+            }
+            if (ok) nodes[nodes[n].parent].children++;
+        }
+    }
+    for (uint32_t k = 0; ok && k < VFS_MAX_HANDLES; k++) ok = snap_gu32(r, &hs[k].gen);
+    ok = ok && snap_gu32(r, &nh) && nh < VFS_MAX_HANDLES;
+    for (uint32_t c = 0; ok && c < nh; c++) {
+        uint32_t k, node; uint8_t isdir, hf; uint64_t pos;
+        ok = snap_gu32(r, &k) && k >= 1 && k < VFS_MAX_HANDLES && !hs[k].used && snap_gu8(r, &isdir) && isdir <= 1 &&
+             snap_gu8(r, &hf) && hf && !(hf & ~(HFS_O_READ | HFS_O_WRITE)) && !(isdir && hf != HFS_O_READ) &&
+             snap_gu32(r, &node) && node >= 1 && node < ntop && nodes[node].used && !nodes[node].gone &&
+             (isdir || node != VFS_ROOT) && snap_gu64(r, &pos) && (isdir || !pos) &&
+             !((hf & HFS_O_WRITE) && s->ro);
+        if (!ok) break;
+        VfsHandle *h = &hs[k];
+        h->used = 1; h->isdir = isdir; h->hf = hf; h->wr = (hf & HFS_O_WRITE) != 0; h->node = node;
+        h->ngen = nodes[node].gen; h->pos = pos; h->h = HFS_NONE;
+    }
+    if (!ok || !apply) goto out;
+    /* in place: everything this run held goes, the saved tables come in */
+    vfs_forget_all(s);
+    for (uint32_t n = 0; n < ntop; n++) {
+        free(s->nodes[n].name);
+        s->nodes[n] = nodes[n];
+        nodes[n].name = NULL;                       /* now the share's */
+    }
+    memset(s->hash, 0, VFS_HASH * sizeof *s->hash);
+    s->ntop = ntop; s->nfree = 0; s->nused = nused;
+    for (uint32_t n = 2; n < ntop; n++) {
+        if (!s->nodes[n].used) s->free_nodes[s->nfree++] = n;
+        else if (!s->nodes[n].gone) vfs_rehash(s, n);
+    }
+    unsigned lost = 0;
+    for (uint32_t k = 0; k < VFS_MAX_HANDLES; k++) {
+        VfsHandle *h = &s->handles[k];
+        *h = hs[k];
+        if (!h->used) continue;
+        vfs_fds++;
+        int rc;
+        if (h->isdir) {
+            HfsH d;
+            rc = vfs_walk(s, h->node, &d);
+            if (!rc) { rc = hfs_list_open(d, &h->l); vfs_unwalk(s, d); }
+            if (!rc) {   /* back to where the guest's listing was (no budget: this is the load, not a request) */
+                uint64_t want = h->pos;
+                h->pos = 0; h->stash = 0;
+                while (h->pos < want && vfs_dir_peek(h) == 1) { h->stash = 0; h->pos++; }
+            } else h->l = NULL;
+        } else {
+            HfsH d; const char *nm;
+            rc = vfs_entry(s, h->node, &d, &nm);
+            if (!rc) { rc = hfs_open(d, nm, h->hf, 0, &h->h); vfs_unwalk(s, d); }
+            if (rc) h->h = HFS_NONE;
+        }
+        lost += rc != 0;
+    }
+    if (lost)
+        fprintf(stderr, "virtio-fs: shared folder %s: %u file%s the guest had open could not be opened again "
+                "(gone from the host?); the guest gets EBADF on them\n", s->tag, lost, lost == 1 ? "" : "s");
+    snap_vio_apply(&s->v, t);
+    s->inited = inited; s->minor = minor;
+    if (!s->uid_set) s->uid = uid;
+    if (!s->gid_set) s->gid = gid;
+    s->more = 3;                                    /* requests the saved machine may have left queued */
+out:
+    if (nodes) for (uint32_t n = 0; n < VFS_MAX_NODES; n++) free(nodes[n].name);
+    free(nodes); free(hs); free(t);
+    return ok;
 }
 int snap_load_vfs(SnapRd *r, int apply)
 {
     uint32_t n;
     if (!snap_gu32(r, &n)) return 0;
-    if (n != (uint32_t)vfs_nshares) return snap_fail("the snapshot was taken with %u shared folder%s (-share), this machine has %d",
-                                                     n, n == 1 ? "" : "s", vfs_nshares);
-    if (!apply) return 1;
-    LOCK();
-    for (int i = 0; i < vfs_nshares; i++) if (vfs_shares[i] && vfs_shares[i]->v.status) vio_reset(&vfs_shares[i]->v);
-    UNLOCK();
-    return 1;
+    uint32_t cnt = n & ~VFS_SNAP_STATE;
+    if (cnt != (uint32_t)vfs_nshares) return snap_fail("the snapshot was taken with %u shared folder%s (-share), this machine has %d",
+                                                       cnt, cnt == 1 ? "" : "s", vfs_nshares);
+    int ok = 1;
+    if (apply) LOCK();
+    for (int i = 0; ok && i < vfs_nshares; i++) {
+        VfsShare *s = vfs_shares[i];
+        uint8_t on = 0;
+        if (n & VFS_SNAP_STATE) ok = snap_gu8(r, &on) && on <= 1 && (!on || (s && s->nodes && s->handles));
+        if (!ok) break;
+        if (on) ok = vfs_load_share(r, s, apply);
+        else if (apply && s && s->v.status) vio_reset(&s->v);   /* not in use in the snapshot: as a device reset */
+    }
+    if (apply) UNLOCK();
+    return ok;
 }

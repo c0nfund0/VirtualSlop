@@ -179,6 +179,8 @@ typedef struct {
     char sname[256];
     uint32_t stype;
     uint64_t sino;
+    uint32_t node, ngen;         /* the node it was opened on, and that node's generation then */
+    int hf;                      /* HFS_O_READ / HFS_O_WRITE it was opened with (a snapshot load reopens so) */
 } VfsHandle;
 
 typedef struct {
@@ -212,6 +214,7 @@ int vfs_parse_opt(const char *arg, char *err, size_t errn);
 void virtiofs_register(void);
 void vfs_poll(void);
 void snap_save_vfs(SnapBuf *out);
+int vfs_snap_ok(char *why, size_t whyn);
 int snap_load_vfs(SnapRd *r, int apply);
 
 #endif /* VSLOP_DEV_DEV_VIRTIOFS_H */

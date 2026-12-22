@@ -490,7 +490,8 @@ static void test_save_refusals(void)
     memset(&sh, 0, sizeof sh);
     strcpy(sh.tag, "work"); sh.v.status = 0x0F;
     vfs_shares[0] = &sh; vfs_nshares = 1;
-    CHECK(!snap_build(&b) && strstr(snap_err, "work"), "active virtio-fs share refused: %s", snap_err);
+    CHECK(snap_build(&b), "active virtio-fs share saved (0.4.3; its open files: test_virtiofs.c): %s", snap_err);
+    free(b.p); b.p = NULL; b.n = b.cap = 0;
     sh.v.status = 0;
     CHECK(snap_build(&b), "idle virtio-fs share allowed: %s", snap_err);
     free(b.p);
