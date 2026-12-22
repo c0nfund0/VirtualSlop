@@ -85,6 +85,9 @@ int snap_dev_check(void)
     const char *why;
     if (g_vser && agent_busy(&why)) return snap_fail("%s; pause again when it has finished", why);
     if (vblk_busy(&why)) return snap_fail("%s; pause again in a moment", why);
+    if (vgpu_3d_active())
+        return snap_fail("a virtio-gpu 3D context or resource exists (-gpu3d on): the host GPU's state "
+                         "cannot be saved yet; shut the guest's 3D down (unload its driver) or start without -gpu3d");
     return 1;
 }
 

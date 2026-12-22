@@ -3772,6 +3772,7 @@ static void devices_setup(void)
     debugcon_register();   /* optional modules register themselves here */
     agent_setup(vm_opts.tools_iso != NULL);
     agent_set_clock(host_utc_ns);
+    gpu3d_host_init();     /* -gpu3d: the host 3D backend (WHP build), before the device registers */
     legacy_devices_register();
     cp_init();
     host_pipe_owner = att.owner;   /* -attach-owner: whose pipes (-control/-serial pipe:) these are */

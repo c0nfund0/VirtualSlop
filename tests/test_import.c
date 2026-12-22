@@ -213,7 +213,7 @@ static void canon(int argc, const char *const *w, char *out, size_t outn)
         if (it->st != 'o' || !strcmp(it->cls, "run")) continue;
         char v[MGR_PATH] = "";
         if (it->n == 2) snprintf(v, sizeof v, "%s", w[it->i]);
-        if ((!strcmp(it->name, "-nested") || !strcmp(it->name, "-agent") || !strcmp(it->name, "-audio")) && !strcmp(v, "on")) v[0] = 0;
+        if ((!strcmp(it->name, "-nested") || !strcmp(it->name, "-agent") || !strcmp(it->name, "-audio") || !strcmp(it->name, "-gpu3d")) && !strcmp(v, "on")) v[0] = 0;
         if (!strcmp(it->name, "-drive")) { MgrDisk d; if (mgr_disk_parse(v, &d)) mgr_disk_format(&d, v, sizeof v); }
         if (!strcmp(it->name, "-share")) { MgrShare s; if (mgr_share_parse(v, &s)) mgr_share_format(&s, v, sizeof v); }
         if (!strcmp(it->name, "-vnc")) { MgrVnc x; if (mgr_vnc_parse(v, &x)) mgr_vnc_format(&x, v, sizeof v); }
@@ -265,7 +265,7 @@ static void sample_for(const char *name, const char **w, int *n)
         { "-net", { "-net", "user,host,model=e1000e,capture=/d/n.pcap,dns-log=/d/q.log,dns-hosts=/d/h.txt,dns=sinkhole:192.0.2.1,redirect=192.0.2.80:80-8080" } }, { "-nic", { "-net", "user", "-nic", "user,model=e1000e", "-nic", "user,restrict=internet" } },
         { "-usb", { "-usb" } }, { "-audio", { "-audio", "wav:/d/out.wav" } }, { "-virtio-input", { "-virtio-input" } },
         { "-profile", { "-bios", "/fw/OVMF.fd", "-profile", "secure" } }, { "-kbd", { "-kbd", "us" } }, { "-rtc", { "-rtc", "local" } },
-        { "-vga", { "-vga", "std" } }, { "-uuid", { "-uuid", "6f1c2a90-4be3-4a5e-9d0c-1b2c3d4e5f60" } }, { "-tpm", { "-tpm", "/d/t.tpm" } },
+        { "-vga", { "-vga", "std" } }, { "-gpu3d", { "-gpu3d", "on" } }, { "-uuid", { "-uuid", "6f1c2a90-4be3-4a5e-9d0c-1b2c3d4e5f60" } }, { "-tpm", { "-tpm", "/d/t.tpm" } },
         { "-agent", { "-agent", "off" } }, { "-rng", { "-rng", "off" } }, { "-noagent", { "-noagent" } }, { "-agent-dir", { "-agent-dir", "/d/recv" } },
         { "-agent-clip", { "-agent-clip", "to-guest" } }, { "-agent-files", { "-agent-files", "from-guest" } },
         { "-share", { "-share", "docs=/home/me/My Docs,ro,uid=1000", "-share", "b=/srv/b,reserve=512" } },

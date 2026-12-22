@@ -16,6 +16,21 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- `-gpu3d [on|off]` (vm.cfg `gpu3d = on`; off by default): 3D acceleration for
+  `-vga virtio` - the guest's Vulkan (the virtio-gpu Venus capset) runs on
+  the host GPU through virglrenderer, first on the Windows/WHP host (WHP
+  offers third-party hypervisors no GPU passthrough, so the GPU is
+  emulated, as VirtualBox does on WHP). The device side (capsets, contexts,
+  3D resources, transfers, submits, 3D scanout) is in, and the Windows
+  release build links virglrenderer (cross-built for MinGW by
+  tools/build_mingw_virgl.sh; virglrenderer loads the host's vulkan-1.dll at
+  run time), so `-gpu3d on` renders on the host GPU there. A build without
+  virglrenderer (or Linux/KVM for now) offers no 3D capset and refuses 3D
+  commands; machine snapshots are refused while a 3D context is active.
+
+## [0.4.1]
+
+### Added
 - Release archives include `vslop-tools.iso` beside vslop for offline
   attachment with `-guest-tools`. The standalone ISO has the same contents.
 - Release archives include pinned OVMF UEFI firmware. The Windows manager
@@ -761,6 +776,7 @@ date is the day of the version number; the tag is made by the owner
   see the warning at the top of README.md.
 
 [Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/e4e2b60...HEAD
+[0.4.1]: https://github.com/c0nfund0/VirtualSlop/pull/35
 [0.4.0]: https://github.com/c0nfund0/VirtualSlop/pull/29
 [0.3.0]: https://github.com/c0nfund0/VirtualSlop/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/c0nfund0/VirtualSlop/compare/v0.2.0...v0.2.1

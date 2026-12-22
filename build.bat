@@ -9,7 +9,11 @@ if exist build\vslop.exe del build\vslop.exe
 if exist build\vslop-manager.exe del build\vslop-manager.exe
 rem Every module of the machine (src\core, bios, dev, net, disk, ctl: one .c
 rem each, docs\CODING.md), the Windows platform layer and its host contract.
-set SRCS=src\vslop.c src\host\host_win.c src\host\sandbox_win.c src\host\host_fs_win.c src\host\host_audio.c
+set SRCS=src\vslop.c src\host\host_win.c src\host\sandbox_win.c src\host\host_fs_win.c src\host\host_audio.c src\host\host_gpu3d.c
+rem host_gpu3d.c compiles to the empty backend unless GPU3D_VIRGL is defined with
+rem virglrenderer's include/lib (the MinGW build gets that from the Makefile when
+rem build\third_party\mingw-virgl exists; an MSVC build of virglrenderer can be wired
+rem here the same way)
 rem the screen recorder: AVI writer and JPEG encoder (both builds), Media Foundation's MP4
 set SRCS=!SRCS! src\host\host_record.c src\host\rec_avi.c src\host\jpeg_enc.c src\host\rec_mf_win.c
 for %%d in (core bios dev net disk ctl) do for %%f in (src\%%d\*.c) do set SRCS=!SRCS! %%f
