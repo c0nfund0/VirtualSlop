@@ -27,7 +27,12 @@ name: Linux tests
 #             nightly success), a release (release.yml calls this file
 #             before it builds), Run workflow: all of `make test` four ways,
 #             the guest tests kept out of it, sanitizers, windows-native.
-#   none      a nightly run with nothing new.
+#   none      the code was tested already (tools/ci_reuse.py; owner,
+#             2026-12-22: each code version once): a nightly run, or a
+#             release (reuse: true), when a full run passed on a commit
+#             whose code is this one's (they differ in docs only); a push
+#             to bootstrap that merged a pull request which was up to date
+#             with bootstrap and passed here. Run workflow always runs.
 # Every job reports in every mode (jobs with nothing to do finish in
 # seconds): the branch ruleset requires them by name, and a check that
 # never reports leaves a pull request waiting.
@@ -58,6 +63,10 @@ on:
         description: "full or smoke"
         type: string
         default: full
+      reuse:
+        description: "true: none when a full run already passed on the same code (release.yml)"
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -88,7 +97,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      actions: read   # nightly: the last successful nightly run's commit
+      actions: read   # tools/ci_reuse.py: earlier runs on the same code
     outputs:
       mode: ${{ steps.p.outputs.mode }}
       shares: ${{ steps.p.outputs.shares }}
@@ -105,22 +114,25 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           IN_MODE: ${{ inputs.mode }}
+          REUSE: ${{ inputs.reuse }}
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ github.sha }}
         run: |
           set -eu
           D=$RUNNER_TEMP
           MODE=
+          REUSED=
           if [ -n "$IN_MODE" ]; then
             MODE=$IN_MODE      # Run workflow, or a caller (release.yml)
+            if [ "$MODE" = full ] && [ "$REUSE" = true ] && REUSED=$(python3 tools/ci_reuse.py full-tested "$SHA"); then MODE=none; fi
           elif [ "$EVENT" = pull_request ]; then
             MODE=selected
           elif [ "$EVENT" = push ]; then
             MODE=smoke
+            if REUSED=$(python3 tools/ci_reuse.py merge-tested linux-tests.yml "$SHA"); then MODE=none; fi
           elif [ "$EVENT" = schedule ]; then
-            LAST=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/linux-tests.yml/runs?event=schedule&status=success&branch=bootstrap&per_page=1" \
-                   --jq '.workflow_runs[0].head_sha // ""' || true)
-            if [ "$LAST" = "$SHA" ]; then echo "the last successful nightly run tested $SHA already"; MODE=none; else MODE=full; fi
+            MODE=full
+            if REUSED=$(python3 tools/ci_reuse.py full-tested "$SHA"); then MODE=none; fi
           fi
           case "$MODE" in full|smoke|selected|none) ;; *) echo "::error::unknown mode '$MODE'"; exit 1 ;; esac
           echo '[]' >"$D/tests.json"
@@ -165,7 +177,7 @@ jobs:
                         awk '{print "- `" $0 "`"}' "$D/tests.txt" ;;
               full) echo "the whole suite" ;;
               smoke) echo "builds, bootdemo, test_linux_boot.sh" ;;
-              none) echo "nothing new since the last nightly run" ;;
+              none) echo "the same code passed already: $REUSED" ;;
             esac
           } >>"$GITHUB_STEP_SUMMARY"
 

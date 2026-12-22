@@ -32,34 +32,49 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Which targets: a pull request's (its merge commit against bootstrap),
-  # else every target in tests/fuzz/build.sh.
+  # Which targets: a pull request's (its merge commit against bootstrap).
+  # Nightly (tools/ci_reuse.py; owner, 2026-12-22: each code version once):
+  # the targets tools/test_changed.py picks for what changed since the last
+  # successful nightly run - none when that was docs only - and every
+  # target on Sundays, or when there is no earlier nightly success. Run
+  # workflow: every target in tests/fuzz/build.sh.
   plan:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
+      actions: read     # nightly: the last successful nightly run's commit
     outputs:
       targets: ${{ steps.p.outputs.targets }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 0          # nightly: test_changed.py against the last nightly's commit
           persist-credentials: false
       - name: Targets to fuzz
         id: p
         env:
           EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
         run: |
           set -eu
+          plan() { python3 tools/test_changed.py --ci-plan --base "$1" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["fuzz"]))'; }
+          ALL=$(sed -n 's/^ALL="\(.*\)"$/\1/p' tests/fuzz/build.sh | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))')
+          T=$ALL WHY="every target"
           if [ "$EVENT" = pull_request ] && git rev-parse -q --verify 'HEAD^2' >/dev/null; then
-            T=$(python3 tools/test_changed.py --ci-plan --base 'HEAD^1' | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["fuzz"]))')
-          else
-            T=$(sed -n 's/^ALL="\(.*\)"$/\1/p' tests/fuzz/build.sh | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))')
+            T=$(plan 'HEAD^1') WHY="the pull request's"
+          elif [ "$EVENT" = schedule ]; then
+            LAST=$(python3 tools/ci_reuse.py last-success fuzz.yml schedule || true)
+            if [ "$(date -u +%u)" = 7 ]; then WHY="every target (Sunday)"
+            elif [ -z "$LAST" ] || ! git cat-file -e "$LAST^{commit}" 2>/dev/null; then WHY="every target (no earlier nightly success)"
+            elif [ "$LAST" = "$SHA" ]; then T='[]' WHY="nothing new since the last nightly run"
+            else T=$(plan "$LAST") WHY="changed since ${LAST:0:12}"
+            fi
           fi
-          echo "targets: $T"
+          echo "targets: $T ($WHY)"
           echo "targets=$T" >>"$GITHUB_OUTPUT"
-          echo "### Fuzz targets: $T" >>"$GITHUB_STEP_SUMMARY"
+          echo "### Fuzz targets: $T ($WHY)" >>"$GITHUB_STEP_SUMMARY"
 
   fuzz:
     needs: plan
