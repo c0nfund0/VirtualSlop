@@ -499,6 +499,24 @@ int main(int argc, char **argv)
     key(h, 'R', 0x13, 0, 1);
     CHECK(last_guest_vk == 'R' && guest_keys == 6, "after a focus loss R is the guest's");
     key(h, 'R', 0x13, 0, 0);
+    /* -host-key menu (0.4.3): the Menu key (E0 5D) is the host key, Right Ctrl the guest's */
+    ui_hostkey_set("menu");
+    int pz0 = ran[VMC_PAUSE], gk0 = guest_keys;
+    key(h, VK_APPS, 0x5D, 1, 1);
+    key(h, 'P', 0x19, 0, 1);
+    key(h, 'P', 0x19, 0, 0);
+    key(h, VK_APPS, 0x5D, 1, 0);
+    CHECK(ran[VMC_PAUSE] == pz0 + 1 && guest_keys == gk0, "-host-key menu: Menu+P pauses, the guest saw nothing");
+    key(h, VK_CONTROL, 0x1D, 1, 1);
+    CHECK(guest_keys == gk0 + 1 && last_guest_vk == VK_CONTROL, "-host-key menu: Right Ctrl is the guest's");
+    key(h, VK_CONTROL, 0x1D, 1, 0);
+    key(h, 'P', 0x19, 0, 1);
+    CHECK(ran[VMC_PAUSE] == pz0 + 1 && last_guest_vk == 'P', "-host-key menu: Right Ctrl+P is not a chord");
+    key(h, 'P', 0x19, 0, 0);
+    cmd(h, VMC_SHORTCUTS);
+    CHECK(wcsstr(box_text, L"Menu+R") && !wcsstr(box_text, L"Right Ctrl"), "-host-key menu: the shortcuts say so: %ls", box_text);
+    boxes--;
+    ui_hostkey_set("rctrl");
 
     /* Help */
     cmd(h, VMC_SHORTCUTS);

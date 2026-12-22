@@ -83,7 +83,8 @@ window's menu bar") keeps the bar shown as before; the tap then only
 opens it for the keyboard.
 
 **Every key goes to the guest** - F11, F12, Alt, Alt+F4, F10, Ctrl+Shift+V
-- except the **host key, Right Ctrl** (as VirtualBox's default). Pressed
+- except the **host key, Right Ctrl** (as VirtualBox's default; another
+key with `-host-key`, below). Pressed
 and let go alone it shows the menu (above) and releases a captured mouse;
 held down, the next key is one of the window's commands, and neither key
 reaches the guest:
@@ -105,8 +106,25 @@ reaches the guest:
 | Home | Open the menu as a pop-up |
 
 Alt and F10 do not open the window's menu (DOS and Windows programs use
-them); Right Ctrl alone or Right Ctrl+Home do. A laptop with no Right
-Ctrl: use `-menu always` and the mouse.
+them); Right Ctrl alone or Right Ctrl+Home do.
+
+**Another host key** (0.4.3): a laptop with no Right Ctrl, or a guest
+that needs it, picks another with `-host-key K` (vm.cfg `host-key = K`;
+vslop-manager: Settings, General, "Host key"). The menu, the title and
+Help > Keyboard shortcuts then name that key:
+
+| K | Key | Note |
+|---|---|---|
+| `rctrl` | Right Ctrl | the default |
+| `ralt` | Right Alt (AltGr) | the guest no longer gets AltGr: on a Finnish or German layout @, { and the like cannot be typed |
+| `rshift` | Right Shift | Shift+letter with the right Shift no longer reaches the guest |
+| `menu` | the context-menu key | |
+| `scrolllock` | Scroll Lock | |
+| `lctrl` | Left Ctrl | the guest still has Right Ctrl |
+| `lalt` | Left Alt | the guest still has Right Alt (AltGr) |
+
+The Windows keys cannot be the host key: Windows takes them itself. The
+Linux window (SDL) takes the same values.
 
 The menu bar:
 
@@ -696,6 +714,7 @@ to turn each off.
 | `-accel`   | Hypervisor: `whp` on Windows, `kvm` on Linux. Each build has only its own, and uses it by default |
 | `-display sdl\|term` | Linux: the screen in a window (SDL2; default when built with it, on a desktop, and not scripted) or in the terminal |
 | `-menu M` | The Windows VM window's menu bar: `auto` (default: hidden, Right Ctrl pressed and let go alone shows it) or `always`. Accepted by the Linux build (its window has no menu bar). See "The VM window" |
+| `-host-key K` | The VM window's host key (0.4.3): `rctrl` (default), `ralt`, `rshift`, `menu`, `scrolllock`, `lctrl` or `lalt`. Both the Windows and the Linux window. See "Another host key" |
 | `-close C` | What the window's close button does: `ask` (default), `background` (Windows: the VM runs on, a notification-area icon brings the window back), `shutdown` (the guest's power button), `poweroff` (at once). See "Closing the window" |
 | `-gditext` | Windows: text mode drawn by GDI with the Consolas font (the old way) instead of vslop's built-in VGA font |
 
@@ -726,7 +745,7 @@ starts again once the line is changed (vslop-manager's Settings).
 
 | | Options |
 |---|---|
-| Stable | `-config`, `-m`, `-smp`, `-fda`, `-hda`, `-cdrom`, `-drive`, `-boot`, `-kernel`, `-initrd`, `-append`, `-bios`, `-bios-vars`, `-bios-vars-from`, `-tpm`, `-ahci`, `-ide`, `-hd-bus`, `-vbox-snapshot`, `-net` and `-nic` (every value in the table above, `internal=` too), `-usb`, `-usbdev`, `-share`, `-vga`, `-kbd`, `-rtc`, `-uuid`, `-audio`, `-agent`, `-noagent`, `-agent-dir`, `-agent-clip`, `-agent-files`, `-rng`, `-nested`, `-noapic`, `-profile`, `-virtio-input`, `-control`, `-serial`, `-vnc`, `-snapdir`, `-capture-dir`, `-record`, `-on-crash`, `-werror`, `-disk-reserve`, `-display`, `-close`, `-menu`, `-guest-tools`; the commands `-create`, `-resize`, `-compact`, `-snapshot VM ...`, `-check-args` (its output's first line is `vslop-check 1 VERSION`), `-version`, `-help`, and `vslop list\|show\|start\|stop\|open\|snapshot\|set\|clone NAME` |
+| Stable | `-config`, `-m`, `-smp`, `-fda`, `-hda`, `-cdrom`, `-drive`, `-boot`, `-kernel`, `-initrd`, `-append`, `-bios`, `-bios-vars`, `-bios-vars-from`, `-tpm`, `-ahci`, `-ide`, `-hd-bus`, `-vbox-snapshot`, `-net` and `-nic` (every value in the table above, `internal=` too), `-usb`, `-usbdev`, `-share`, `-vga`, `-kbd`, `-rtc`, `-uuid`, `-audio`, `-agent`, `-noagent`, `-agent-dir`, `-agent-clip`, `-agent-files`, `-rng`, `-nested`, `-noapic`, `-profile`, `-virtio-input`, `-control`, `-serial`, `-vnc`, `-snapdir`, `-capture-dir`, `-record`, `-on-crash`, `-werror`, `-disk-reserve`, `-display`, `-close`, `-menu`, `-host-key`, `-guest-tools`; the commands `-create`, `-resize`, `-compact`, `-snapshot VM ...`, `-check-args` (its output's first line is `vslop-check 1 VERSION`), `-version`, `-help`, and `vslop list\|show\|start\|stop\|open\|snapshot\|set\|clone NAME` |
 | Experimental | `-hyperv` (until its benefit is measured on WHP), `-mem-pages` (until it has run on WHP), `-virtio-blk-empty`; for debugging and tests: `-nofast`, `-gditext`, `-accel`, `-trace`, `-iotrace`, `-keys`, `-expect`, `-failon`, `-waitfor`, `-settle`, `-timeout`, `-batch`, `-screenshot`; used by vslop-manager and the service between themselves: `-attach`, `-attach-owner`, `-service`, `-service-timeout` |
 
 `-sandbox` is refused since 2026-12-19 (the sandbox is always on); a

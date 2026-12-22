@@ -167,7 +167,12 @@ static void vmwin_build(HMENU parent, int bar)
     vmw_item(m, VMC_ABOUT, L"&About vslop...");
     AppendMenuW(parent, MF_POPUP, (UINT_PTR)m, L"&Help");
 
-    if (bar) AppendMenuW(parent, MF_STRING | MF_GRAYED | MF_RIGHTJUSTIFY, VMW_ID_HOSTKEY, L"Host key: " UI_HOSTKEY_NAME);
+    if (bar) {
+        wchar_t hk[48];
+        _snwprintf(hk, 47, L"Host key: %hs", UI_HOSTKEY_NAME);
+        hk[47] = 0;
+        AppendMenuW(parent, MF_STRING | MF_GRAYED | MF_RIGHTJUSTIFY, VMW_ID_HOSTKEY, hk);
+    }
 }
 
 /* Checks and greyed items, from the machine's state (WM_INITMENUPOPUP) */
@@ -268,12 +273,26 @@ static void vmwin_untap(HWND h)
     if (!vmw.always) vmwin_bar(h, 0);
 }
 
+/* The host key (-host-key): by the message's scan code and E0 bit */
+static int vmw_is_host(LPARAM l) { return ui_hostkey_is_sc((int)((l >> 16) & 0xFF), (int)((l >> 24) & 1)); }
+/* Its virtual key, to ask GetKeyState() whether it is held */
+static int vmw_host_vk(void)
+{
+    static const struct { uint8_t sc, ext; int vk; } v[] = {
+        { 0x1D, 1, VK_RCONTROL }, { 0x1D, 0, VK_LCONTROL }, { 0x38, 1, VK_RMENU }, { 0x38, 0, VK_LMENU },
+        { 0x36, 0, VK_RSHIFT }, { 0x5D, 1, VK_APPS }, { 0x46, 0, VK_SCROLL },
+    };
+    for (size_t i = 0; i < sizeof v / sizeof v[0]; i++)
+        if (ui_hostkey_is_sc(v[i].sc, v[i].ext)) return v[i].vk;
+    return VK_RCONTROL;
+}
+
 /* The menu's modal loop: the host key tapped there leaves the menu */
 static LRESULT CALLBACK vmw_filter(int code, WPARAM w, LPARAM l)
 {
     MSG *m = (MSG *)l;
     if (code == MSGF_MENU && m) {
-        int host = (m->wParam == VK_CONTROL && ((m->lParam >> 24) & 1)) || m->wParam == VK_RCONTROL;
+        int host = vmw_is_host(m->lParam);
         if (m->message == WM_KEYDOWN || m->message == WM_SYSKEYDOWN) {
             if (host) { if (!((m->lParam >> 30) & 1)) vmw.loop_host = 1; return 1; }
             vmw.loop_host = 0;
@@ -459,12 +478,15 @@ static void vmwin_fullscreen(HWND h, int on)
 static void vmwin_paint(HDC dc)
 {
     if (!vmw.fullscreen || GetTickCount() - vmw.fs_since >= 4000) return;
-    static const wchar_t t[] = L" Full screen: " UI_HOSTKEY_NAME L"+F leaves, " UI_HOSTKEY_NAME L" alone shows the menu ";
+    wchar_t t[96];
+    int tn = _snwprintf(t, 95, L" Full screen: %hs+F leaves, %hs alone shows the menu ", UI_HOSTKEY_NAME, UI_HOSTKEY_NAME);
+    if (tn < 0 || tn > 95) tn = 95;
+    t[95] = 0;
     SetBkMode(dc, OPAQUE);
     SetBkColor(dc, RGB(255, 255, 225));
     SetTextColor(dc, RGB(0, 0, 0));
     HGDIOBJ old = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
-    TextOutW(dc, 8, 8, t, (int)(sizeof t / sizeof t[0]) - 1);
+    TextOutW(dc, 8, 8, t, tn);
     SelectObject(dc, old);
 }
 
@@ -509,9 +531,9 @@ static int vmwin_key(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (m != WM_KEYDOWN && m != WM_SYSKEYDOWN && m != WM_KEYUP && m != WM_SYSKEYUP) return 0;
     int down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN, ext = (int)((l >> 24) & 1);
-    int host = (w == VK_CONTROL && ext) || w == VK_RCONTROL;
+    int host = vmw_is_host(l);
     /* a dialog or menu took the host key's key-up: it is not held any more */
-    if (vmw.hk.down && !host && !vmw.no_keystate && !(GetKeyState(VK_RCONTROL) & 0x8000)) vmw.hk.down = 0;
+    if (vmw.hk.down && !host && !vmw.no_keystate && !(GetKeyState(vmw_host_vk()) & 0x8000)) vmw.hk.down = 0;
     int key = UIK_OTHER;
     if ((w >= 'A' && w <= 'Z') || (w >= '0' && w <= '9')) key = (int)w;
     else if (w == VK_DELETE) key = UIK_DEL;

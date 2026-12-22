@@ -327,6 +327,18 @@ static void test_sdl(const char *dir)
     CHECK(!*queued(), "Right Ctrl: the host key, not the guest's");
     tap(SDL_SCANCODE_LCTRL, KMOD_LCTRL);
     CHECK(!strcmp(queued(), "1D 9D"), "Left Ctrl: %s", queued());
+    /* -host-key menu (0.4.3): the Menu key is the host key, Right Ctrl the guest's */
+    CHECK(ui_hostkey_set("menu") == 0, "-host-key menu");
+    tap(SDL_SCANCODE_RCTRL, KMOD_RCTRL);
+    CHECK(!strcmp(queued(), "E0 1D E0 9D"), "Right Ctrl with -host-key menu: the guest's (%s)", queued());
+    key(SDL_SCANCODE_APPLICATION, 0, 1);
+    tap(SDL_SCANCODE_P, 0);
+    key(SDL_SCANCODE_APPLICATION, 0, 0);
+    sdl_poll(host_ns());
+    CHECK(!*queued() && ctl_paused, "Menu+P pauses; the guest sees neither (%s)", queued());
+    key(SDL_SCANCODE_APPLICATION, 0, 1); tap(SDL_SCANCODE_P, 0); key(SDL_SCANCODE_APPLICATION, 0, 0); sdl_poll(host_ns());
+    CHECK(!ctl_paused, "Menu+P resumes");
+    ui_hostkey_set("rctrl");
     tap(SDL_SCANCODE_LSHIFT, KMOD_LSHIFT);
     CHECK(!strcmp(queued(), "2A AA"), "Left Shift");
     tap(SDL_SCANCODE_F1, 0);

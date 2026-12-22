@@ -85,6 +85,7 @@ static const CfgOpt cfg_opts[] = {
     { "gpu3d", CFG_ONOFF },
     { "control", CFG_VALUE },{ "serial", CFG_VALUE },
     { "accel", CFG_VALUE },  { "display", CFG_VALUE },{ "close", CFG_VALUE },   { "menu", CFG_VALUE },   { "share", CFG_SHARE },
+    { "host-key", CFG_VALUE },   /* since 0.4.3 */
     { "usb", CFG_FLAG },     { "nested", CFG_ONOFF }, { "hyperv", CFG_VALUE }, { "ahci", CFG_FLAG },
     { "ide", CFG_FLAG },     { "noapic", CFG_FLAG },  { "nofast", CFG_FLAG },
     { "gditext", CFG_FLAG }, { "guest-tools", CFG_PATH },

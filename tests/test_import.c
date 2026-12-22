@@ -275,6 +275,7 @@ static void sample_for(const char *name, const char **w, int *n)
         /* platform options with vm.cfg keys (the stub platform knows them) */
         { "-accel", { "-accel", "whp" } }, { "-display", { "-display", "none" } }, { "-close", { "-close", "poweroff" } }, { "-gditext", { "-gditext" } },
         { "-menu", { "-menu", "always" } },
+        { "-host-key", { "-host-key", "ralt" } },
     };
     *n = 0;
     for (size_t i = 0; i < sizeof s / sizeof s[0]; i++)
@@ -307,7 +308,7 @@ static void roundtrip_tests(void)
     int run[200];
     int nn = chk_names(names, run, 200);
     CHECK(nn > 40 && nn < 200, "names: %d", nn);
-    static const char *const plat_keys[] = { "-accel", "-display", "-close", "-gditext", "-menu" };
+    static const char *const plat_keys[] = { "-accel", "-display", "-close", "-gditext", "-menu", "-host-key" };
     const int npk = (int)(sizeof plat_keys / sizeof plat_keys[0]);
     for (size_t c = 0; c < sizeof cfg_opts / sizeof cfg_opts[0]; c++) {   /* every vm.cfg key is covered below */
         int kd = cfg_opts[c].kind, found = !strcmp(cfg_opts[c].key, "disk");

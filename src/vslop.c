@@ -130,7 +130,7 @@ void die(const char *fmt, ...)
  * vslop does not handle. -on-crash exit (and before the options are read):
  * die() as before. stop: the process stays; every CPU parks at its
  * stopping point (control.c's ctl_held()); the control port, the window
- * (title: CRASHED; Right Ctrl+R resets) and -attach stay up for the owner to decide
+ * (title: CRASHED; Right Ctrl+R, the host key, resets) and -attach stay up for the owner to decide
  * (src/core/vm_crash.h). The caller carries on as if the call had worked
  * and the CPU parks before its next guest entry. */
 static void crash(const char *fmt, ...)
@@ -143,7 +143,7 @@ static void crash(const char *fmt, ...)
     if (g_on_crash != VM_CRASH_STOP) die("%s", b);
     if (vm_crash_set(b))
         fprintf(stderr, "\nvslop: CRASHED: %s\nvslop: every CPU is stopped; the control port (stat, regs, read, screen,\n"
-                        "  snapshot save, reset, poweroff), the window (Right Ctrl+R resets) and -attach stay up\n", b);
+                        "  snapshot save, reset, poweroff), the window (%s+R resets) and -attach stay up\n", b, UI_HOSTKEY_NAME);
     ctl_plat_kick(1);
 }
 /* CHECK: a WHP call while the machine runs; a failure is a crash().
@@ -3587,6 +3587,9 @@ static int win_option(int argc, char **argv, int *i, int *rc)
     else if (!strcmp(a, "-menu")) {
         if ((g_menu = ui_menu_parse(v)) < 0) die("-menu: auto or always");
     }
+    else if (!strcmp(a, "-host-key")) {
+        if (ui_hostkey_set(v) < 0) die("-host-key %s: one of %s", v, ui_hostkey_choices());
+    }
     else if (!strcmp(a, "-attach")) {
         if (!att_parse_name(v)) die("-attach NAME: 1 to %d of letters, digits, - _ . (not starting with .)", ATT_NAME_MAX);
     }
@@ -3619,6 +3622,8 @@ static const OptPlat win_plat = {
             "            icon shows it again), shutdown (the guest's power button), poweroff (at once)\n"
             "  -menu M   the window's menu bar: auto (default: hidden; Right Ctrl pressed and let go\n"
             "            alone shows it) or always\n"
+            "  -host-key K  the window's host key instead of Right Ctrl: rctrl, ralt, rshift,\n"
+            "            menu (the context-menu key), scrolllock, lctrl or lalt\n"
             "  -attach NAME  let a viewer (vslop-manager's Open screen) show this VM's screen and\n"
             "            type into it, while it runs; only the VM's owner and administrators may\n"
             "            (-attach-owner SID: whose VM it is, default the user vslop runs as)\n"
@@ -3627,9 +3632,9 @@ static const OptPlat win_plat = {
             "            -service-timeout SEC, default 120, before switching the VM off)\n"
             "  -gditext  text mode (and mode 13h) drawn by Windows with the Consolas font, the\n"
             "            old way, instead of vslop's built-in VGA font (the same on every platform)\n",
-    .tail = "  Window: menus Machine, Input, Devices, View, Help; the host key Right Ctrl + R reset\n"
+    .tail = "  Window: menus Machine, Input, Devices, View, Help; the host key (-host-key; Right Ctrl) + R reset\n"
             "  (asks), P pause, Del Ctrl+Alt+Del, V types the clipboard, F full screen, Home the menu;\n"
-            "  Right Ctrl alone releases the mouse; every other key (F11, F12, Alt) is the guest's\n",
+            "  the host key alone releases the mouse; every other key (F11, F12, Alt) is the guest's\n",
     .tables = win_tables,
     .option = win_option,
     .guest_tools_default = guest_tools_default,

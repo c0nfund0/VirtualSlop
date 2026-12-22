@@ -45,7 +45,7 @@ static int takes_value(const char *a)
     static const char *const one[] = {
         "-m", "-kernel", "-bios", "-bios-vars", "-bios-vars-from", "-initrd", "-append", "-hda", "-vbox-snapshot",
         "-fda", "-cdrom", "-boot", "-keys", "-expect", "-waitfor", "-failon", "-timeout", "-settle", "-screenshot",
-        "-display", "-close", "-menu", "-kbd", "-vga", "-uuid", "-rtc", "-tpm", "-snapdir", "-share", "-control", "-serial",
+        "-display", "-close", "-menu", "-host-key", "-kbd", "-vga", "-uuid", "-rtc", "-tpm", "-snapdir", "-share", "-control", "-serial",
         "-smp", "-accel", "-attach", "-attach-owner", "-service", "-service-timeout", "-net", "-werror",
         "-disk-reserve", "-agent-dir", "-agent-clip", "-agent-files", "-profile", "-compact", "-hd-bus", "-on-crash",
         "-drive", "-nic", "-vnc", "-record", "-capture-dir", "-usbdev",
