@@ -47,7 +47,10 @@ ISO_H=$(sha256sum "$B/dl/rel-linux/vslop-tools.iso" | cut -d' ' -f1)
 
 OVMF_FILES="OVMF.fd OVMF_CODE.fd OVMF_VARS.fd OVMF_VARS_4M.ms.fd"
 mkdir -p "$B/dl/rel-ovmf" "$B/tools"
-cp "$R/tools/ovmf_lock.py" "$R/tools/ovmf.lock" "$R/tools/release_tool.py" "$B/tools/"
+# the workspace root holds the workflow's own (trusted) ref: only the tools
+# the Package step runs come from it; everything read as data comes from
+# src-ref/, the inputs.ref checkout (CodeQL poisonable-step fix)
+cp "$R/tools/ovmf_lock.py" "$R/tools/release_tool.py" "$B/tools/"
 ln -s "$R/tools/release" "$B/tools/release"
 if [ -n "${OVMF_DIR:-}" ]; then
     for f in $OVMF_FILES NOTICE-ovmf.txt BUILD-INFO.txt OVMF-SHA256SUMS; do
@@ -55,13 +58,14 @@ if [ -n "${OVMF_DIR:-}" ]; then
     done
 else
     # Keep the real verifier in the package step and pin the fixture bytes
-    # in the scratch copy of the lock.
-    sed -i '/^artifact /d' "$B/tools/ovmf.lock"
+    # in the src-ref copy of the lock (src-ref/tools/ovmf.lock), which the
+    # package step copies over the root's.
+    : >"$B/ovmf-lock-fragment"
     for f in $OVMF_FILES; do
         printf 'fixture for %s\n' "$f" >"$B/dl/rel-ovmf/$f"
         hash=$(sha256sum "$B/dl/rel-ovmf/$f" | cut -d' ' -f1)
         case "$f" in
-            OVMF_VARS*) printf 'artifact %s %s\n' "$f" "$hash" >>"$B/tools/ovmf.lock" ;;
+            OVMF_VARS*) printf 'artifact %s %s\n' "$f" "$hash" >>"$B/ovmf-lock-fragment" ;;
         esac
     done
     printf 'firmware build info\n' >"$B/dl/rel-ovmf/BUILD-INFO.txt"
@@ -71,7 +75,9 @@ fi
 
 pack() {
     mkdir -p "$1"
-    (cd "$1" && ln -s "$R/README.md" "$R/LICENSE" "$R/CHANGELOG.md" "$R/tests" "$R/src" . &&
+    (cd "$1" &&
+        git clone -q --no-hardlinks "$R" src-ref &&
+        [ -z "${OVMF_DIR:-}" ] && sed -i '/^artifact /d' src-ref/tools/ovmf.lock && cat "$B/ovmf-lock-fragment" >>src-ref/tools/ovmf.lock || true
         ln -s "$B/dl" dl && ln -s "$B/tools" tools &&
         L=0.4.1 V_LINUX=t V_MSVC=t bash "$B/package.sh" >/dev/null)
 }
