@@ -141,6 +141,7 @@ typedef struct {
     uint32_t nback;
     uint64_t back_len;
     uint8_t is3d;                  /* RESOURCE_CREATE_3D: rendered by the host backend, px is the staging buffer */
+    uint8_t from2d;                /* is3d, but made by RESOURCE_CREATE_2D (-gpu3d on): a snapshot keeps its pixels */
     uint32_t target;               /* 3D: gallium's pipe_texture_target */
     uint32_t depth, array_size, last_level;   /* 3D dims kept for box/level checks */
     uint64_t est;                  /* 3D: host memory reserved at create (charged to VGPU_MEM_BUDGET) */

@@ -69,7 +69,9 @@ void vgpu_refresh_3d(void)
 int vgpu_3d_active(void)
 {
     for (uint32_t i = 0; i < VGPU_MAX_CTX; i++) if (vgpu.ctx[i]) return 1;
-    for (uint32_t i = 0; i < VGPU_MAX_RES; i++) if (vgpu.res[i].id && vgpu.res[i].is3d) return 1;
+    /* a 2D resource the renderer holds (-gpu3d on) is no 3D state: its
+     * pixels go into the snapshot (snap_save_vgpu reads them back) */
+    for (uint32_t i = 0; i < VGPU_MAX_RES; i++) if (vgpu.res[i].id && vgpu.res[i].is3d && !vgpu.res[i].from2d) return 1;
     return 0;
 }
 static int vgpu_find_ctx(uint32_t id)
@@ -167,8 +169,12 @@ static uint32_t vgpu_cmd_create(const uint8_t *q)
      * guest's GL may draw into any resource, the kernel's dumb buffers among
      * them (seen on WHP: Xorg's CREATE_SURFACE on one - "Illegal resource",
      * its context failed). A 2D texture, render target, rows top-down. */
-    if (vgpu_3d_on())
-        return vgpu_create3d(id, VGPU_TARGET_2D, fmt, VGPU_BIND_RENDER_TARGET, w, h, 1, 1, 0, 0, VGPU_FLAG_Y_0_TOP);
+    if (vgpu_3d_on()) {
+        uint32_t rc = vgpu_create3d(id, VGPU_TARGET_2D, fmt, VGPU_BIND_RENDER_TARGET, w, h, 1, 1, 0, 0, VGPU_FLAG_Y_0_TOP);
+        VgpuRes *r3 = rc == VGPU_RESP_OK_NODATA ? vgpu_find(id) : NULL;
+        if (r3) r3->from2d = 1;
+        return rc;
+    }
     uint64_t bytes = (uint64_t)w * h * 4;
     if (bytes > VGPU_MEM_BUDGET - vgpu.mem_used) return VGPU_RESP_ERR_OUT_OF_MEMORY;
     VgpuRes *r = NULL;
@@ -958,13 +964,52 @@ void snap_save_vgpu(SnapBuf *out)
             const VgpuRes *rs = &vgpu.res[i];
             if (!rs->id) continue;
             snap_pu32(&b, i); snap_pu32(&b, rs->id); snap_pu32(&b, rs->fmt); snap_pu32(&b, rs->w); snap_pu32(&b, rs->h);
-            snap_put(&b, rs->px, (size_t)rs->w * rs->h * 4);
+            if (rs->is3d) {   /* a 2D resource the renderer holds (vgpu_3d_active allowed no other): its pixels read back */
+                size_t bytes = (size_t)rs->w * rs->h * 4;
+                uint8_t *at = snap_reserve(&b, bytes);   /* NULL: b dropped, as snap_put does; the caller sees it */
+                if (at && (!vgpu_3d_on() || gpu3d_backend->read_rect(rs->id, 0, 0, rs->w, rs->h, at))) {
+                    if (rs->px) memcpy(at, rs->px, bytes);   /* no read-back: the last flushed picture */
+                    else memset(at, 0, bytes);
+                }
+            } else
+                snap_put(&b, rs->px, (size_t)rs->w * rs->h * 4);
             snap_pu32(&b, rs->nback);
             for (uint32_t k = 0; k < rs->nback; k++) { snap_pu64(&b, rs->back[k].addr); snap_pu64(&b, rs->back[k].start); snap_pu32(&b, rs->back[k].len); }
         }
         UNLOCK();
     }
     snap_section(out, SNAP_T_VGPU, &b);
+}
+/* After a snapshot load with -gpu3d on: every resource (a snapshot holds 2D
+ * ones only) made in the renderer again, as RESOURCE_CREATE_2D makes it with
+ * 3D on, its backing handed over and its pixels uploaded from it. A failure
+ * leaves that resource without a picture (the guest redraws); logged. */
+static void vgpu_snap_to_renderer(void)
+{
+    for (uint32_t i = 0; i < VGPU_MAX_RES; i++) {
+        VgpuRes *rs = &vgpu.res[i];
+        if (!rs->id) continue;
+        uint64_t est = (uint64_t)rs->w * rs->h * 4;
+        if (est > VGPU_MEM3D_BUDGET - vgpu.mem3d_used ||
+            gpu3d_backend->res_create(rs->id, VGPU_TARGET_2D, rs->fmt, VGPU_BIND_RENDER_TARGET, rs->w, rs->h, 1, 1, 0, 0,
+                                      VGPU_FLAG_Y_0_TOP)) {
+            vlog(LOG_WARN, "virtio-gpu: snapshot load: resource %u not made in the renderer\n", rs->id);
+            continue;
+        }
+        rs->is3d = 1; rs->from2d = 1; rs->target = VGPU_TARGET_2D; rs->depth = 1; rs->array_size = 1; rs->last_level = 0;
+        rs->est = est;
+        vgpu.mem3d_used += est;
+        if (!rs->nback) continue;
+        Gpu3dIov *iov = (Gpu3dIov *)malloc((size_t)rs->nback * sizeof *iov);
+        int rc = -1;
+        if (iov) {
+            for (uint32_t k = 0; k < rs->nback; k++) { iov[k].base = gpa_ptr(rs->back[k].addr, rs->back[k].len); iov[k].len = rs->back[k].len; }
+            rc = gpu3d_backend->res_attach(rs->id, iov, rs->nback);
+            free(iov);
+        }
+        if (!rc) rc = gpu3d_backend->transfer(0, rs->id, 1, 0, 0, 0, rs->w, rs->h, 1, 0, 0, 0, 0);
+        if (rc) vlog(LOG_WARN, "virtio-gpu: snapshot load: resource %u: backing or upload failed\n", rs->id);
+    }
 }
 int snap_load_vgpu(SnapRd *r, int apply)
 {
@@ -1042,6 +1087,7 @@ int snap_load_vgpu(SnapRd *r, int apply)
         memcpy(vgpu.res, res, VGPU_MAX_RES * sizeof *res);
         memset(res, 0, VGPU_MAX_RES * sizeof *res);   /* now vgpu's */
         vgpu.mem_used = mem;
+        if (vgpu_3d_on()) vgpu_snap_to_renderer();   /* -gpu3d on: the 2D resources the renderer's again */
         vgpu.disp_w = dw; vgpu.disp_h = dh;
         vgpu.so_res = so[0]; vgpu.so_x = so[1]; vgpu.so_y = so[2]; vgpu.so_w = so[3]; vgpu.so_h = so[4];
         vgpu.cur_on = con; memcpy(vgpu.cur_px, cur, sizeof vgpu.cur_px);

@@ -1006,6 +1006,30 @@ static void test_3d(void)
     CHECK(vgpu_3d_active() == 0 && g3.ctx_destroy == 2 && g3.iov0 == NULL, "reset destroyed the ctx and dropped the backing");
     CHECK(ctx_res_cmd(CTX_ATTACH, 9, 103) == E_CTX, "ctx gone after reset");
 
+    /* -gpu3d on, a 2D resource only (a Windows guest, the kernel's dumb
+     * buffers before any GL): no 3D state, so a snapshot keeps it - its
+     * pixels read back on save, the resource made in the renderer again on
+     * load (owner bug #2) */
+    {
+        CHECK(create(60, 2, 16, 8) == OK && vgpu_3d_active() == 0, "a 2D resource with 3D on: no 3D state (snapshots allowed)");
+        ad = FB_AT; ln = 16 * 8 * 4;
+        CHECK(attach(60, 1, &ad, &ln) == OK, "its backing");
+        int fl = g3.flush, made = g3.res_create, bat = g3.battach, t2h = g3.t2h;
+        SnapBuf sb = { 0 };
+        snap_save_vgpu(&sb);
+        CHECK(sb.p && g3.flush == fl + 1 && g3.last_res == 60, "save read its pixels back through the renderer");
+        SnapRd rd = { sb.p, sb.n, 12, 0 };                /* past the section's tag and length */
+        CHECK(snap_load_vgpu(&rd, 0) && g3.res_create == made, "the snapshot checks out (no renderer calls)");
+        rd.i = 12; rd.bad = 0;
+        CHECK(snap_load_vgpu(&rd, 1), "loaded");
+        CHECK(g3.res_create == made + 1 && g3.last_target == 2 && g3.last_flags == 1 && g3.battach == bat + 1 && g3.t2h == t2h + 1,
+              "load: made in the renderer again, backing handed over, pixels uploaded from it");
+        CHECK(vgpu_3d_active() == 0 && unref(60) == OK, "still a 2D resource; unref");
+        free(sb.p);
+        CHECK(ctx_create_cmd(11, 1, 0) == OK && vgpu_3d_active() == 1, "a 3D context: 3D state (snapshots refused)");
+        CHECK(ctx_destroy_cmd(11) == OK && vgpu_3d_active() == 0, "context gone");
+    }
+
     /* backend gone: fail closed again */
     gpu3d_backend = NULL;
     vgpu_refresh_3d();
