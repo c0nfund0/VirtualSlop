@@ -1471,9 +1471,16 @@ the reason; Reset starts it fresh, from the disks as saved.
   restore or delete its snapshot" - when VM X is in the manager's library
   (`vslop list`'s; `VSLOP_LIBRARY`); elsewhere vslop warns that the disk
   is read-only. `-drive DISK,ro` still opens it read-only, on purpose.
-  A raw base image changed behind vslop's back
-  (size or modification time differ from the snapshot's record) is
-  refused, as is a missing image.
+  A missing image or a raw base of the wrong size stops startup.
+- **Copying raw disk snapshots (0.5).** Power off the VM and copy the
+  whole VM folder, including `Snapshots` and `snapshots.cfg`. Disks
+  stored outside that folder still need their original paths. Preserve
+  file times for older raw bases without a recorded hash. For newly
+  frozen raw bases, a changed timestamp makes vslop read the whole
+  base and compare its contents on each open. This can take minutes
+  for large disks. A byte-identical copy passes. Changing the contents
+  while preserving both size and timestamp can go undetected.
+  Older vslop builds cannot read format 2. VDI-only trees stay in format 1.
 - **VirtualBox.** On a `.vdi` base the chain is a normal VirtualBox
   snapshot chain (qemu-img can read the base but not the differencing
   images). A raw `.img` base cannot be the parent of a VirtualBox

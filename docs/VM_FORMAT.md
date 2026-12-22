@@ -275,7 +275,8 @@ fixtures.
   as well as the second `net` line. `#` starts a comment only at the start
   of a line. `name`, `os`, `icon`, `note` and `usb-device` are the
   manager's; vslop itself ignores them.
-- **snapshots.cfg**: a raw base image is recognised by its size and
+- **snapshots.cfg, raw bases without a hash** (including format 1):
+  a raw base image is recognised by its size and
   modification time. The time is the host's own (Linux: nanoseconds + 1,
   Windows: FILETIME), so a VM folder with snapshots must be copied with
   its files' times (Explorer, robocopy, `cp -p`, tar), and moving one

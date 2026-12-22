@@ -889,8 +889,8 @@ command line and in vslop-manager's Settings:
   Host Compute Network (HCN/HNS) API (fits WHP; needs Hyper-V's switch,
   which WHP hosts usually have), Npcap/WinPcap-style injection (third-party
   driver, licence check needed) or a TAP adapter. Research first, then one
-  backend; Linux: a TAP device on a bridge. Planned for 0.5 (owner, 2026-12-19;
-  docs/ROADMAP_1.0.md).
+  backend. On Linux use a TAP device on a bridge. Planned for 0.6.0
+  (owner, 2026-12-20, [release roadmap](ROADMAP_1.0.md)).
 - **Internal network (VMs only):** VMs on the same named network see each
   other, with no internet and no host - a virtual switch inside vslop
   between processes (`-net internal,name=NAME`; a hub over owner-only
