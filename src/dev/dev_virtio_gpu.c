@@ -487,7 +487,9 @@ static void vgpu_cursor_cmd(uint32_t type, const uint8_t *q)
     if (type == VGPU_CMD_UPDATE_CURSOR) {
         VgpuRes *r = vgpu_find(vg_u32(q + 40));
         vgpu.cur_on = 0;
-        if (r && r->w <= VGPU_CURSOR && r->h <= VGPU_CURSOR) {   /* copied now: the guest may unref it */
+        /* a 3D resource has no staging pixels until its first transfer/scanout
+         * (r->px == NULL): no cursor image then (UBSan: NULL + 0 is UB) */
+        if (r && r->px && r->w <= VGPU_CURSOR && r->h <= VGPU_CURSOR) {   /* copied now: the guest may unref it */
             /* The fourth byte is alpha even in an "X" format: Linux makes
              * every dumb buffer, the cursor's too, B8G8R8X8 and puts ARGB
              * in it (seen on WHP with Ubuntu 24.04: an opaque black box). */

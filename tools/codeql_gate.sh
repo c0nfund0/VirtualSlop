@@ -119,7 +119,8 @@ if [ "$LOCAL" = 1 ]; then
     echo "codeql_gate --local: analysing this checkout ($LANGS)"
     AF=build/codeql/alerts.tsv
     local_analyze "$AF"
-    ALERTS=$(cat "$AF")
+    ALERTS_ALL=$(cat "$AF")
+    ALERTS=$ALERTS_ALL
     # Subtract what GitHub has dismissed on the ref (rule + path), so a local
     # run agrees with the CI gate. Without gh/GH_TOKEN nothing is subtracted.
     if command -v gh >/dev/null 2>&1 && [ -n "${GITHUB_REPOSITORY:-}" ]; then
@@ -139,17 +140,33 @@ if [ "$LOCAL" = 1 ]; then
     else
         echo "codeql_gate --local: no gh/GH_TOKEN/GITHUB_REPOSITORY: dismissed alerts on $REF are NOT subtracted"
     fi
-    # The gate's contract is "no open Critical/High on the branch". Locally the
-    # CLI's whole-tree results differ from GitHub's (different build trace, e.g.
-    # cpp/wrong-type-format-argument on the Windows files), so --local fails on
-    # Critical/High in the files this checkout changes vs the merge-base with
-    # --ref (uncommitted included), minus what GitHub dismissed; everything else
-    # is listed as a warning. CI's whole-branch gate stays authoritative.
+    # The gate's contract is "no open Critical/High on the ref". GitHub tracks
+    # alerts per ref: a dismissal on the base ref does NOT carry to a new alert
+    # instance on a PR (e.g. a newly added run step after an untrusted
+    # checkout is a new poisonable-step alert, however many of that rule were
+    # dismissed on the base). So --local fails on Critical/High on the LINES
+    # this checkout changes vs the merge-base with --ref (uncommitted included)
+    # regardless of dismissals - matching what the PR gate reports as "new
+    # alerts in code changed by this pull request". Dismissals are subtracted
+    # only outside the changed lines; everything else is listed as a warning.
+    # (The CLI's whole-tree results differ from GitHub's anyway - different
+    # build trace - so unchanged files are only warnings.) CI's whole-branch
+    # gate stays authoritative.
     base=$(git merge-base HEAD "origin/${REF#refs/heads/}" 2>/dev/null || git merge-base HEAD "$REF" 2>/dev/null || echo HEAD)
-    changed=$( { git diff --name-only "$base" -- 2>/dev/null; git ls-files -o --exclude-standard 2>/dev/null; } | LC_ALL=C sort -u)
-    printf '%s\n' "$changed" >"$DB/changed.txt"
-    bad=$(printf '%s\n' "$ALERTS" | awk -F'\t' 'NR == FNR { ch[substr($0, 1, length($0))] = 1; next }
-        NF && ($1 == "critical" || $1 == "high") && (substr($4, 1, index($4, ":") - 1) in ch)' "$DB/changed.txt" -)
+    { git diff --unified=0 "$base" -- 2>/dev/null | awk '
+          /^\+\+\+ b\// { f = substr($0, 7) }
+          /^@@/ {
+              t = $3; sub(/^\+/, "", t); split(t, m, ",")
+              start = m[1] + 0; n = (m[2] == "" ? 1 : m[2] + 0)
+              for (i = 0; i < n; i++) print f "\t" (start + i)
+          }'
+      git ls-files -o --exclude-standard 2>/dev/null | awk '{ print $0 "\t*" }'
+    } | LC_ALL=C sort -u >"$DB/changedlines.txt"
+    bad=$(printf '%s\n' "$ALERTS_ALL" | awk -F'\t' 'NR == FNR { cl[$1 "\t" $2] = 1; next }
+        NF && ($1 == "critical" || $1 == "high") {
+            n = split($4, p, ":"); line = (n >= 2 ? p[2] : 0) + 0
+            if ((p[1] "\t" line) in cl || (p[1] "\t*") in cl) print
+        }' "$DB/changedlines.txt" -)
     warn=$(printf '%s\n' "$ALERTS" | awk -F'\t' 'NF && $1 != "critical" && $1 != "high"')
     {
         echo "## CodeQL gate (--local, this checkout vs $base; dismissals from $REF)"

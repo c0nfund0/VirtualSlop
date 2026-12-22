@@ -76,13 +76,13 @@ jobs:
             meson ninja-build libarchive-tools xorriso
 
       # From source, no cache: a release links exactly the pinned versions.
-      - name: libtpms (Linux) and OpenSSL + libtpms + TRE (MinGW), pinned
+      # One pinned step, not two: each run step after the inputs.ref checkout is
+      # a poisonable-step alert instance, and a new step would need a fresh
+      # dismissal (actions/cache-poisoning/poisonable-step, see the package job)
+      - name: libtpms (Linux); OpenSSL + libtpms + TRE and libepoxy + virglrenderer (MinGW), pinned
         run: |
           ./tools/fetch_libtpms.sh
           ./tools/build_mingw_tpm.sh
-
-      - name: libepoxy + virglrenderer (MinGW, for -gpu3d), pinned
-        run: |
           ./tools/fetch_virglrenderer.sh
           ./tools/build_mingw_virgl.sh
 
