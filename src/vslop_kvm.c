@@ -2023,6 +2023,10 @@ static void devices_setup(void)
     agent_set_clock(host_utc_ns);
     if (g_sdl) g_sandbox_lite = "SDL window";
     if (g_audio && host_audio_lite(g_audio_sink)) g_sandbox_lite = host_audio_lite(g_audio_sink);
+    /* -gpu3d: the renderer's thread opens the GPU driver (or JITs llvmpipe's
+     * shaders) after start-up; Landlock is per thread, so decide before
+     * host_sandbox_prepare() (host/host_gpu3d.c) */
+    if (g_gpu3d) g_sandbox_lite = "-gpu3d (the host GPU driver)";
     char d[1024];
     sandbox_collect();
     if (ctl_cfg.on) sandbox_add(g_snapdir, SBX_READ | SBX_WRITE | SBX_CREATE | SBX_DIR);   /* snapshot save/load */

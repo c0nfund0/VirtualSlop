@@ -91,43 +91,52 @@ static void request(int q, const uint8_t *req, uint32_t len, uint32_t cap)
 
 /* a stub host 3D backend (host/host_gpu3d.h): always succeeds, so the device's
  * 3D paths all run; the toggle op below switches it off to fuzz the
- * fail-closed path. */
-static uint32_t fz_capset_count(void) { return 1; }
+ * fail-closed path. The backing it is handed must be guest RAM: each range
+ * is checked against `ram` and its first and last bytes touched (ASan). */
+static uint32_t fz_capset_count(void) { return 2; }
 static void fz_capset_info(uint32_t i, uint32_t *id, uint32_t *ver, uint32_t *sz)
 {
-    if (!i) { *id = 4; *ver = 2; *sz = 8; } else *id = *ver = *sz = 0;
+    if (i < 2) { *id = i + 1; *ver = i + 1; *sz = i ? 1408 : 308; } else *id = *ver = *sz = 0;
 }
 static uint32_t fz_capset(uint32_t id, uint32_t ver, uint8_t *buf, uint32_t cap)
 {
-    if (id != 4 || !ver || ver > 2 || cap < 8) return 0;
-    memset(buf, 0x5A, 8);
-    return 8;
+    uint32_t n = id == 2 ? 1408 : 308;
+    if ((id != 1 && id != 2) || !ver || ver > id || cap < n) return 0;
+    memset(buf, 0x5A, n);
+    return n;
 }
 static int fz_ctx_create(uint32_t id, const char *name, uint32_t ci)
-{ (void)ci; return id && name ? 0 : -1; }
+{ return id && name && !ci ? 0 : -1; }
 static void fz_ctx_destroy(uint32_t id) { (void)id; }
 static int fz_res_create(uint32_t id, uint32_t t, uint32_t f, uint32_t b, uint32_t w, uint32_t h,
                           uint32_t d, uint32_t a, uint32_t l, uint32_t ns, uint32_t fl)
-{ (void)f; (void)b; (void)a; (void)l; (void)ns; (void)fl; return id && t && w && h && d ? 0 : -1; }
+{ (void)t; (void)f; (void)b; (void)a; (void)l; (void)ns; (void)fl; return id && w && h && d ? 0 : -1; }
 static void fz_res_unref(uint32_t id) { (void)id; }
+static int fz_res_attach(uint32_t id, const Gpu3dIov *iov, uint32_t n)
+{
+    const uint8_t *lo = ram, *hi = ram + (size_t)ram_size + (size_t)ram_high;
+    for (uint32_t i = 0; i < n; i++) {
+        const uint8_t *p = (const uint8_t *)iov[i].base;
+        if (!id || !p || !iov[i].len || p < lo || iov[i].len > (size_t)(hi - p)) abort();   /* not guest RAM */
+        volatile uint8_t t = p[0]; t = p[iov[i].len - 1]; (void)t;
+    }
+    return 0;
+}
+static void fz_res_detach(uint32_t id) { (void)id; }
 static int fz_attach(uint32_t c, uint32_t r) { (void)c; (void)r; return 0; }
 static int fz_detach(uint32_t c, uint32_t r) { (void)c; (void)r; return 0; }
-static int fz_t2h(uint32_t c, uint32_t r, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, uint32_t d,
-                  uint32_t lvl, uint64_t off, uint32_t st, uint32_t ls, const void *data, uint64_t len)
-{ (void)c; (void)r; (void)x; (void)y; (void)z; (void)w; (void)h; (void)d; (void)lvl; (void)off; (void)st; (void)ls;
-  return data && len ? 0 : -1; }
-static int fz_tfh(uint32_t c, uint32_t r, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, uint32_t d,
-                  uint32_t lvl, uint64_t off, uint32_t st, uint32_t ls, void *data, uint64_t len)
-{ (void)c; (void)r; (void)x; (void)y; (void)z; (void)w; (void)h; (void)d; (void)lvl; (void)off; (void)st; (void)ls;
-  if (data && len) memset(data, 0x33, (size_t)len);
-  return data && len ? 0 : -1; }
-static int fz_submit(uint32_t c, const void *cmds, uint32_t bytes) { (void)c; return cmds ? 0 : -1; (void)bytes; }
-static int fz_flush(uint32_t c, uint32_t r, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t *dst)
-{ (void)c; (void)r; (void)x; (void)y; if (dst) memset(dst, 0x40, (size_t)w * h * 4); return 0; }
+static int fz_transfer(uint32_t c, uint32_t r, int to_host, uint32_t x, uint32_t y, uint32_t z, uint32_t w,
+                       uint32_t h, uint32_t d, uint32_t lvl, uint64_t off, uint32_t st, uint32_t ls)
+{ (void)c; (void)r; (void)to_host; (void)x; (void)y; (void)z; (void)w; (void)h; (void)d; (void)lvl; (void)off;
+  (void)st; (void)ls; return 0; }
+static int fz_submit(uint32_t c, const void *cmds, uint32_t bytes) { (void)c; return cmds && !(bytes & 3u) ? 0 : -1; }
+static int fz_read_rect(uint32_t r, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t *dst)
+{ (void)r; (void)x; (void)y; if (dst) memset(dst, 0x40, (size_t)w * h * 4); return 0; }
 static const Gpu3dBackend fuzz_gpu3d = {
     fz_capset_count, fz_capset_info, fz_capset,
     fz_ctx_create, fz_ctx_destroy, fz_res_create, fz_res_unref,
-    fz_attach, fz_detach, fz_t2h, fz_tfh, fz_submit, fz_flush,
+    fz_res_attach, fz_res_detach,
+    fz_attach, fz_detach, fz_transfer, fz_submit, fz_read_rect,
 };
 
 static const uint8_t *p, *end;

@@ -90,6 +90,9 @@ int profile_check(int argc, char **argv, char *err, size_t errn)
         else if (!strcmp(a, "-nested") && strcmp(v, "off"))   /* -nested off: harmless, it is off anyway */
             REFUSE("-nested: nested virtualization is not part of the profile");
         else if (!strcmp(a, "-noapic")) REFUSE("-noapic: virtio devices need the APIC's interrupts");
+        else if (!strcmp(a, "-gpu3d") && !(i + 1 < argc && !strcmp(v, "off")))
+            REFUSE("-gpu3d: 3D runs the guest's command stream through the host's GPU driver, and the "
+                   "sandbox cannot hold that driver (SECURITY.md \"3D GPU\")");
         else if (!strcmp(a, "-audio") && !(i + 1 < argc && !strcmp(v, "off")))
             REFUSE("-audio: the HD Audio controller is an emulated DMA device, not paravirtual");
 #ifndef PROFILE_HD_VIRTIO

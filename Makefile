@@ -104,7 +104,7 @@ VIRGL_DIR ?= $(B)/third_party/virglrenderer
 VIRGL_A := $(wildcard $(VIRGL_DIR)/lib/libvirglrenderer.a)
 VIRGL   := $(if $(and $(VIRGL_A),$(wildcard $(VIRGL_DIR)/include/virglrenderer.h)),1)
 VIRGL_CFLAGS := $(if $(VIRGL),-DGPU3D_VIRGL -I$(VIRGL_DIR)/include)
-VIRGL_LIBS   := $(if $(VIRGL),$(VIRGL_A) -ldl -lpthread -lm)
+VIRGL_LIBS   := $(if $(VIRGL),$(VIRGL_A) $(wildcard $(VIRGL_DIR)/lib/libvirgl.a) -lepoxy -ldl -lpthread -lm)
 MINGW_VIRGL_DIR ?= $(B)/third_party/mingw-virgl
 MVIRGL_A := $(wildcard $(MINGW_VIRGL_DIR)/lib/libvirglrenderer.a)
 MVIRGL   := $(if $(and $(MVIRGL_A),$(wildcard $(MINGW_VIRGL_DIR)/include/virglrenderer.h)),1)
@@ -229,7 +229,7 @@ $(B)/whp-shim/WinHvPlatform.h:
 $(B)/vslop.exe: $(WIN_OBJS) $(MTPM_A) $(MVIRGL_A) $(WIN_RUST_A) $(RUST_STAMP) $(B)/vslop_res.o | $(B)
 	$(MINGW) $(CFLAGS) $(MHARDEN_CF) -o $@ $(WIN_OBJS) $(WIN_RUST_A) $(B)/vslop_res.o $(MTPM_LIBS) $(MVIRGL_LIBS) $(MHARDEN_LD) -lwinhvplatform -lwinhvemulation -luser32 -lgdi32 -lshell32 -lole32 -lcomdlg32 -lwinmm -lws2_32 -liphlpapi -lbcrypt -lmfuuid
 	@$(if $(MTPM),echo "$@: with TPM 2.0 (OpenSSL + libtpms from $(MINGW_TPM_DIR))",echo "$@: without TPM (see tools/build_mingw_tpm.sh)")
-	@$(if $(MVIRGL),echo "$@: with 3D GPU (virglrenderer Venus from $(MINGW_VIRGL_DIR))",echo "$@: without 3D GPU (no virglrenderer in $(MINGW_VIRGL_DIR); see tools/fetch_virglrenderer.sh)")
+	@$(if $(MVIRGL),echo "$@: with 3D GPU (virglrenderer OpenGL from $(MINGW_VIRGL_DIR))",echo "$@: without 3D GPU (no virglrenderer in $(MINGW_VIRGL_DIR); see tools/fetch_virglrenderer.sh)")
 
 # The VM manager (Windows GUI): plain Win32 + common controls; dialogs and
 # manifest in src/manager.rc

@@ -15,20 +15,21 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
-### Added
-- `-gpu3d [on|off]` (vm.cfg `gpu3d = on`; off by default): 3D acceleration for
-  `-vga virtio` - the guest's Vulkan (the virtio-gpu Venus capset) runs on
-  the host GPU through virglrenderer, first on the Windows/WHP host (WHP
-  offers third-party hypervisors no GPU passthrough, so the GPU is
-  emulated, as VirtualBox does on WHP). The device side (capsets, contexts,
-  3D resources, transfers, submits, 3D scanout) is in, and the Windows
-  release build links virglrenderer (cross-built for MinGW by
-  tools/build_mingw_virgl.sh; virglrenderer loads the host's vulkan-1.dll at
-  run time), so `-gpu3d on` renders on the host GPU there. A build without
-  virglrenderer (or Linux/KVM for now) offers no 3D capset and refuses 3D
-  commands; machine snapshots are refused while a 3D context is active.
-
 ### Fixed
+- `-gpu3d on` works: the guest's OpenGL now runs on the host GPU. In 0.4.2
+  it never started - virglrenderer refused vslop's start-up call, and the
+  Vulkan (Venus) path it aimed at cannot run in virglrenderer 1.3.0 outside
+  its separate render server, nor without mapping the GPU's memory into the
+  guest. 3D is now virglrenderer's OpenGL renderer, which Mesa's virgl
+  driver in any Linux guest uses (no Vulkan in the guest): vslop makes the
+  OpenGL context itself (WGL on Windows, EGL on Linux) and runs the
+  renderer on a thread of its own. The device now takes 3D buffers (vertex
+  and index data), hands a 3D resource's memory to the renderer, accepts
+  the screen flushes Linux sends, and answers the 1408-byte VIRGL2 capset.
+  The control port's `stat` shows whether the guest uses 3D. The GPU
+  driver needs what the sandbox forbids, so with `-gpu3d on` the sandbox
+  runs lite (SECURITY.md "3D GPU"), and `-profile secure` refuses `-gpu3d`.
+  Linux builds get the renderer from tools/build_virgl_linux.sh.
 - A single firmware image with its own variable store (`-bios OVMF.fd`)
   without `-bios-vars` now gets an emulated flash chip, kept in memory for
   the run. Before, vslop mapped such an image as plain memory, so OVMF found
@@ -48,6 +49,21 @@ moves those lines under a new version heading (docs/RELEASING.md).
 - `vslop -compact` shows how far the scan of a raw or VDI disk has got.
 - The manager's toolbar wraps onto a second row when the window is too
   narrow for all its buttons, instead of hiding the last ones.
+
+## [0.4.2]
+
+### Added
+- `-gpu3d [on|off]` (vm.cfg `gpu3d = on`; off by default): 3D acceleration for
+  `-vga virtio` - the guest's Vulkan (the virtio-gpu Venus capset) runs on
+  the host GPU through virglrenderer, first on the Windows/WHP host (WHP
+  offers third-party hypervisors no GPU passthrough, so the GPU is
+  emulated, as VirtualBox does on WHP). The device side (capsets, contexts,
+  3D resources, transfers, submits, 3D scanout) is in, and the Windows
+  release build links virglrenderer (cross-built for MinGW by
+  tools/build_mingw_virgl.sh; virglrenderer loads the host's vulkan-1.dll at
+  run time), so `-gpu3d on` renders on the host GPU there. A build without
+  virglrenderer (or Linux/KVM for now) offers no 3D capset and refuses 3D
+  commands; machine snapshots are refused while a 3D context is active.
 
 ## [0.4.1]
 

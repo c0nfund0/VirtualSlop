@@ -390,12 +390,14 @@ PKG_CONFIG_LIBDIR="$P/lib/pkgconfig" \
 meson compile -C "$W/build-epoxy" >/dev/null
 meson install -C "$W/build-epoxy" >/dev/null
 
-# --- virglrenderer, Venus only (Vulkan dlopened at run time), no GL platforms
+# --- virglrenderer: its OpenGL renderer (vrend) with no window system of its
+# own - vslop hands it WGL contexts (src/host/host_gpu3d.c). No Venus: in
+# 1.3.0 Venus runs only in the separate render server (0.4.3, 2026-12-22).
 PKG_CONFIG_LIBDIR="$P/lib/pkgconfig" \
     meson setup "$W/build-virgl" "$VIRGL_SRC" --cross-file "$W/mingw-cross.ini" \
-        --prefix="$P" -Dvenus=true -Dvulkan-dload=true -Dplatforms=[] \
+        --prefix="$P" -Dvenus=false -Dplatforms=[] \
         -Dtests=false -Dfuzzer=false -Dvideo=false -Dtracing=none \
-        -Drender-server-worker=thread -Ddefault_library=static \
+        -Ddefault_library=static \
         -Dc_args="-D_WIN32_WINNT=0x0601 -I$C -include $C/compat.h" >/dev/null
 meson compile -C "$W/build-virgl" >/dev/null
 meson install -C "$W/build-virgl" >/dev/null
