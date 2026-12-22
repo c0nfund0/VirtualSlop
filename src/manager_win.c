@@ -3421,6 +3421,11 @@ static void layout_main(void)
     GetClientRect(g_main, &rc);
     MapDialogRect(g_main, &u);
     int m = u.left, sth = u.bottom;
+    if (g_tb) {
+        RECT old;
+        GetClientRect(g_tb, &old);
+        if (old.right != rc.right) MoveWindow(g_tb, 0, 0, rc.right, old.bottom, FALSE);
+    }
     int tbh = g_tb ? ui_tb_height() : 0;
     if (g_tb) MoveWindow(g_tb, 0, 0, rc.right, tbh, TRUE);
     int top = tbh + m / 2, bottom = rc.bottom - m - sth - m / 2;

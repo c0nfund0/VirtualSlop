@@ -1139,7 +1139,13 @@ int vdi_compact(const char *path)
     /* 1. blocks of zeros: unmapped (zeros in a differencing image, which
      * must not show the parent's data instead) */
     uint32_t gone = v->parent ? VDI_ZERO : VDI_FREE;
+    int last_percent = -1;
     for (uint32_t b = 0; b < v->nblocks; b++) {
+        int percent = (int)(100.0 * b / v->nblocks);
+        if (percent != last_percent) {
+            fprintf(stderr, "\rScanning VDI %d%%", percent);
+            last_percent = percent;
+        }
         uint32_t e = v->map[b];
         if (e >= VDI_ZERO) continue;
         if (!host_pread(v->h, vdi_block_at(v, e), blk, v->bsize)) die("%s: cannot read block %u", path, b);
@@ -1150,6 +1156,7 @@ int vdi_compact(const char *path)
         v->map[b] = gone;
         zeros++;
     }
+    fprintf(stderr, "\rScanning VDI 100%%\n");
     /* 2. the used blocks move down into unused slots, from the top */
     for (uint32_t i = 0; i < v->nalloc; i++) owner[i] = VDI_FREE;
     uint32_t live = 0;

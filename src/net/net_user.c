@@ -1239,6 +1239,11 @@ static void net_poll_one(void)
     nip6_poll(now);  /* IPv6: Router Advertisements */
     if (nu_age(now, nu.t_poll) < NU_POLL_GAP) return;
     nu.t_poll = now;
+    if (nu_age(now, nu.t_dns_refresh) >= NU_DNS_REFRESH_NS) {   /* the host joined a network, or changed it */
+        nu.t_dns_refresh = now;
+        uint32_t d = host_dns_server();
+        if (d) nu.dns = d;   /* none found (offline, or the file replaced under the sandbox): keep the last one */
+    }
     net_polled_at = now;
     if (net_card_room(2)) {   /* echo replies from the outside */
         uint32_t from;
@@ -1347,8 +1352,9 @@ void net_backend_reset(void)
     nu.gmac_known = 0;
     if (nu.ready) return;
     if (!host_net_init()) { fprintf(stderr, "vslop: cannot start host networking; the network card has no connection\n"); return; }
+    nu.t_dns_refresh = host_ns();
     nu.dns = host_dns_server();
-    if (!nu.dns) fprintf(stderr, "vslop: no DNS server found on the host; DNS through 10.0.2.3 will not answer\n");
+    if (!nu.dns) fprintf(stderr, "vslop: no DNS server found on the host; retrying DNS discovery while the guest runs\n");
     nu.iss_seed = (uint32_t)host_ns();
     static int budget_added;
     if (!budget_added++) fd_budget_add(nu_sockets_open);   /* one count for every card's NAT */

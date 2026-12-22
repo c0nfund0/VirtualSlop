@@ -147,7 +147,8 @@ int host_sock_poll(const intptr_t *s, const uint8_t *want, uint8_t *got, int n)
     for (int i = 0; i < n; i++) { got[i] = (uint8_t)(s[i] == 7 && rx_len ? want[i] & 1 : 0); k += got[i] != 0; }
     return k;
 }
-uint32_t host_dns_server(void) { return 0x7F000035u; }   /* 127.0.0.53 */
+static uint32_t td_dns = 0x7F000035u;   /* 127.0.0.53; 0 = the host has none (offline) */
+uint32_t host_dns_server(void) { return td_dns; }
 int host_ping_send(uint32_t ip, const uint8_t *icmp, int n) { (void)ip; (void)icmp; (void)n; return -1; }
 int host_ping_recv(uint32_t *ip, uint8_t *icmp, int max) { (void)ip; (void)icmp; (void)max; return -1; }
 int host_ping_busy(void) { return 0; }
@@ -469,8 +470,26 @@ static void test_nat(void)
     static const uint8_t own6[16] = { 0x20, 0x01, 0x0d, 0xb8, [15] = 1 }, sink6[16] = { 0x20, 0x01, 0x0d, 0xb8, [14] = 0xbe, [15] = 0xef };
 
     /* nothing set: every query goes to the resolver, as before */
+    td_dns = 0;   /* started while the host is offline */
     start("user");
     int s = n_sendto;
+    ask("own.example", 1, &ip, &has);
+    CHECK(n_sendto == s, "offline boot has no upstream resolver");
+    td_dns = 0xC0000235u;
+    td_now += 6000000000ULL;
+    net_poll();
+    ask("own.example", 1, &ip, &has);
+    CHECK(n_sendto == s + 1 && last_ip == td_dns, "running NAT picks up the new resolver");
+    td_dns = 0;   /* the host lost its resolver for a moment: the last one is kept */
+    td_now += 6000000000ULL;
+    net_poll();
+    s = n_sendto;
+    ask("own.example", 1, &ip, &has);
+    CHECK(n_sendto == s + 1 && last_ip == 0xC0000235u, "a refresh that finds no resolver keeps the last one");
+    td_dns = 0x7F000035u;
+    td_now += 6000000000ULL;
+    net_poll();
+    s = n_sendto;
     CHECK(ask("own.example", 1, &ip, &has) == -1 && n_sendto == s + 1 && last_ip == 0x7F000035u && last_port == 53, "no DNS control: forwarded");
     {   /* even a malformed one */
         uint8_t q[40]; uint32_t n = query(q, 1, "x", 1);
