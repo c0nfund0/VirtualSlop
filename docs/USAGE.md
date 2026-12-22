@@ -681,7 +681,7 @@ to turn each off.
 | `-net user,model=e1000e` | the Intel e1000e instead of virtio-net, the default since 2026-12-18 (combines with the options above). virtio-net has far fewer VM exits per packet and 64 KB TCP packets both ways; Linux has its driver, Windows needs NetKVM from the guest tools disc (`-guest-tools`) - use `model=e1000e` for a Windows guest without it, or for Windows setup |
 | `-kbd fi\|us` | The guest's keyboard layout, for text typed into it (Right Ctrl+V in the window, the control port's `keys`): Finnish/Swedish (default since 2026-12-19) or US. `-keys` on the Linux build always types US key words |
 | `-rtc utc\|local` | The guest's hardware clock: UTC (default since 2026-12-19, as Linux expects) or the host's local time (`local`: **Windows guests need it**, or Windows' RealTimeIsUniversal; see "Defaults" above) |
-| `-gpu3d [on\|off]` | 3D acceleration for `-vga virtio` (off by default): the guest's OpenGL runs on the host GPU through virglrenderer (the virtio-gpu VIRGL/VIRGL2 capsets: Mesa's virgl driver, in every Linux distribution; no Vulkan in the guest). Needs a build with virglrenderer (the release vslop.exe links it; Linux: `tools/build_virgl_linux.sh`, then `make`) and OpenGL 3.3 on the host; without them the guest sees no 3D and 3D commands are refused. The GPU driver runs in vslop, so the sandbox runs lite (SECURITY.md "3D GPU"), `-profile secure` refuses it, and a snapshot is refused while the guest uses 3D. The control port's `stat` says whether the guest uses it (`3D on: N contexts, ... submits`). In a VM file: `gpu3d = on` |
+| `-gpu3d [on\|off]` | 3D acceleration for `-vga virtio` (off by default): the guest's OpenGL runs on the host GPU through virglrenderer (the virtio-gpu VIRGL/VIRGL2 capsets: Mesa's virgl driver, in every Linux distribution; no Vulkan in the guest). Needs a build with virglrenderer (the release vslop.exe links it; Linux: `tools/build_virgl_linux.sh`, then `make`) and OpenGL 3.3 on the host; without them the guest sees no 3D and 3D commands are refused. The GPU driver runs in vslop, so the sandbox runs lite (SECURITY.md "3D GPU"), `-profile secure` refuses it, and a snapshot is refused while the guest uses 3D (a GL context or a 3D resource; a guest that draws only in 2D - a Windows guest, a Linux console - can be snapshotted). The control port's `stat` says whether the guest uses it (`3D on: N contexts, ... submits`). In a VM file: `gpu3d = on`; vslop-manager: Settings > Display, "3D acceleration". Diagnostics (environment variables): `VSLOP_GPU3D_DEBUG=1` makes debug GL contexts and prints each distinct GL error the host driver reports after start-up (at most 100); `VSLOP_GPU3D_SHADERS=FILE` appends every distinct shader the guest's programs compile to FILE (up to 64 MB), to compare a misdrawn program's shaders. Known issue: Firefox's GPU renderer (WebRender) draws no text; set `gfx.text.subpixel-position.force-disabled = true` in about:config, or `gfx.webrender.software = true` |
 | `-agent [on\|off]` | The guest agent's port (virtio-serial at PCI 00:06.0, 1AF4:1043): clipboard and files with `vslop-agent` in the guest. On by default since 2026-12-19 (before: only with `-guest-tools`); `-agent off` or `-noagent`: no port; under `-profile secure` only with `-agent`. See "Clipboard and files with the guest" |
 | `-usb`     | USB 3 controller with a tablet and keyboard: once the guest has a USB driver, the pointer follows the host's without capture |
 | `-usbdev ID` | a USB device of the host, shared by a USB/IP server (usbipd-win: `usbipd bind --busid ID` once as administrator); `usbip:HOST[:PORT],busid=ID` for another server; up to 4; see "USB devices from the host" |
@@ -1670,6 +1670,18 @@ device and its FUSE server are tested without a hypervisor (see SECURITY.md,
 Ubuntu 22.04 guest (2026-12-17: read, write, mkdir, rename, truncate,
 delete, a 64 MB file with matching md5, `cp -r`; links and `..` refused).
 **The Windows guest driver (viofs + WinFsp) has not been tried.**
+
+Snapshots (0.4.3): a live snapshot can be taken while the guest uses a
+share. It holds the guest's view of the share - the files and folders it
+knows and those it has open - but not the files: they stay the host's.
+Loading the snapshot opens those files again by name, never truncating
+or creating one, so the restored guest reads and writes on where it was;
+a file that is gone by then answers the guest's next read or write with
+an error, and vslop says how many it could not open. Refused: a snapshot
+while the guest holds open a file that was deleted or replaced since (it
+cannot be found by name again) - close it, then save. vslop older than
+0.4.3 cannot load such a snapshot (one taken with no share in use it
+can).
 
 ### Guest tools disc
 

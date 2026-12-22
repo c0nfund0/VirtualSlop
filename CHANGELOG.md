@@ -15,6 +15,27 @@ moves those lines under a new version heading (docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+- The VM window's host key can be another key than Right Ctrl, for
+  laptops without one: `-host-key ralt|rshift|menu|scrolllock|lctrl|lalt`
+  (vm.cfg `host-key`; vslop-manager: Settings > General > "Host key"). The
+  menu, the mouse release and every Host+key shortcut move to it, and the
+  title, the menu bar and Help > Keyboard shortcuts name it. Both the
+  Windows and the Linux window.
+- Live snapshots while the guest uses a shared folder (`-share`). Before,
+  a snapshot was refused once the guest's virtiofs driver was active. The
+  snapshot now holds the guest's view of each share: which files and
+  folders it knows, and which it has open. Loading it opens those files
+  again by name (never truncating or creating them), so the restored
+  guest reads and writes on through the descriptors it had. The share's
+  files themselves stay the host's: a snapshot does not hold them, and a
+  file gone by then answers the guest with an error. Still refused: a
+  file the guest holds open after it was deleted or replaced, which
+  cannot be opened again by name. A vslop older than 0.4.3 refuses such a
+  snapshot; snapshots taken with no share in use are unchanged.
+- vslop-manager: a "3D acceleration" checkbox in Settings > Display
+  (`gpu3d = on`).
+
 ### Fixed
 - `-gpu3d on` works: the guest's OpenGL now runs on the host GPU. In 0.4.2
   it never started - virglrenderer refused vslop's start-up call, and the
@@ -30,6 +51,20 @@ moves those lines under a new version heading (docs/RELEASING.md).
   driver needs what the sandbox forbids, so with `-gpu3d on` the sandbox
   runs lite (SECURITY.md "3D GPU"), and `-profile secure` refuses `-gpu3d`.
   Linux builds get the renderer from tools/build_virgl_linux.sh.
+  Ubuntu's login screen and GNOME (Xorg with glamor) draw through it, the
+  pointer included, on Windows with an Intel UHD 620. To get there: the
+  screen's 2D buffers are made in the renderer too (Xorg draws on them
+  with GL), every GL context shares one group (the guest's contexts use
+  each other's buffers), and the contexts are core-profile ones, as on
+  QEMU. A snapshot of a guest that uses only 2D with `-gpu3d on` works;
+  one with a 3D context is refused (the host GPU's state cannot be
+  saved). Diagnostics: `VSLOP_GPU3D_DEBUG=1` prints the host driver's GL
+  errors, and `VSLOP_GPU3D_SHADERS=FILE` writes the shaders the guest
+  sends (docs/USAGE.md).
+  Known issue: Firefox's GPU renderer (WebRender) draws no text in such a
+  guest. Set `gfx.text.subpixel-position.force-disabled` to `true` in
+  about:config, or use the software renderer (`gfx.webrender.software` =
+  `true`).
 - A single firmware image with its own variable store (`-bios OVMF.fd`)
   without `-bios-vars` now gets an emulated flash chip, kept in memory for
   the run. Before, vslop mapped such an image as plain memory, so OVMF found
@@ -46,7 +81,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
   host that moved to another network with a different resolver, gets DNS
   back without a restart. Connections that broke during the outage have to
   be opened again by the guest's programs.
-- `vslop -compact` shows how far the scan of a raw or VDI disk has got.
+- `vslop -compact` shows how far the scan of a raw or VDI disk has got,
+  and how far a VDI's block move has got.
 - The manager's toolbar wraps onto a second row when the window is too
   narrow for all its buttons, instead of hiding the last ones.
 

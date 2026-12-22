@@ -1137,6 +1137,16 @@ Device status in one line each (Linux/KVM):
   + WinFsp work (see "Run on Windows + WHP"); for Windows, READDIRPLUS
   had to give `.` and `..` the directory type (they were listed as files
   and broke recursive deletes; fixed in 2c42065).
+  **Live snapshots with a share in use (0.4.3, owner bug #2):** the
+  section saves each active share's node table (names, parents, lookup
+  counts, generations) and open handles (node, read/write, a listing's
+  position); a load reopens files by name (no O_TRUNC/O_CREAT) and walks
+  listings back. Refused: a file held open after it was deleted. Format:
+  `VFS_SNAP_STATE` on the count; the count-only form (no share in use)
+  is unchanged. Tested: `tests/test_virtiofs.c` test_snapshot (853
+  checks; Windows build under Wine 816), `tests/test_virtiofs_snap_linux.sh`
+  (Alpine on KVM: a file open for reading and one for appending survive
+  save, close, load; reads past the dropped page cache). Never run on WHP.
 - Guest tools disc (`-guest-tools [FILE]`, 2026-12-17): a second,
   read-only CD drive (AHCI port 2 / IDE secondary slave, its own serial
   number) with virtio-win's viofs and viogpudo drivers, WinFsp and an
@@ -1158,7 +1168,8 @@ Device status in one line each (Linux/KVM):
   1280x800, create/unref, attach/detach backing, set scanout, transfer,
   flush) and cursor queue (the guest's pointer image drawn by vslop on
   top); `display_frame()`/`display_take_dirty()` in `src/dev/dev_display.c`
-  report what a flush changed. No 3D, EDID, blobs, resize. Tested: unit
+  report what a flush changed. No EDID, blobs, resize (3D: the next
+  entry). Tested: unit
   test with hostile requests (`tests/test_virtio_gpu.sh`, ASan+UBSan),
   fuzz target `virtio_gpu`, OVMF shell on it (KVM), Alpine's virtio_gpu
   (`tests/test_virtio_gpu_linux.sh`, KVM), and on WHP Ubuntu 24.04 live to
@@ -1177,6 +1188,29 @@ Device status in one line each (Linux/KVM):
   (`tests/test_virtio_gpu_resize_linux.sh`) and on WHP with Ubuntu 24.04
   live through `resize` (7 sizes, each followed in under a second). The
   Windows window's resize, letterbox and pointer code: compiled only.
+- **3D GPU (`-gpu3d on`, OpenGL, 0.4.3).** 0.4.0-0.4.2's Venus design
+  never started (virgl_renderer_init() refused it). Now virglrenderer
+  1.3.0's OpenGL renderer (vrend, Venus off) runs on one GL thread of
+  vslop's (`src/host/host_gpu3d.c`), with contexts vslop makes: WGL on a
+  hidden window (Windows, libepoxy static), surfaceless EGL (Linux).
+  What it took on the owner's Intel UHD 620 (2026-12-22/23, DEV guest
+  Ubuntu 22.04): core-profile contexts with a placeholder VAO bound when
+  the renderer binds none (the compatibility profile made glDrawPixels
+  fail), `virgl_renderer_force_ctx_0()` before each command, every context
+  in ws_first's share group, GL errors drained after fill_caps, the
+  screen's 2D resources made in the renderer as render targets (Xorg's
+  glamor drew on a dumb buffer: "Illegal resource"), the cursor read back
+  with read_rect. Result: login screen, GNOME, pointer, glxgears about
+  112 FPS, exact-pixel tests, no refused submits. Snapshots: refused with
+  a 3D context or resource; a 2D-only guest with 3D on is saved (pixels
+  read back) and loaded (made again, uploaded). Diagnostics
+  `VSLOP_GPU3D_DEBUG`, `VSLOP_GPU3D_SHADERS`. Manager: Settings >
+  Display "3D acceleration". Tests: `tests/test_virtio_gpu.c` (315
+  checks, 248 under TSan), fuzz `virtio_gpu`. **Open:** Firefox's
+  WebRender draws no text (glyphs with subpixel positioning; the text
+  shader's integer decode verified on the driver, the cause not found;
+  workaround `gfx.text.subpixel-position.force-disabled`); AMD/NVIDIA
+  hosts never tried; a snapshot with 3D on never run on WHP.
 - SMBIOS (`src/dev/dev_smbios.c`, 2026-12-17): types 0 (built-in BIOS only;
   OVMF adds its own), 1 (`-uuid U`; default all zeros, as QEMU), 3, 4 (one
   package, -smp cores), 16/17/19 (memory), 32, 127; through fw_cfg for
@@ -1311,6 +1345,14 @@ Device status in one line each (Linux/KVM):
   dialogs, full screen, snapshot/screenshot/send-files from the menu (the
   file dialog under the sandbox's mitigations), F11 inside a Windows guest,
   the MSVC build's rc with the generated header.
+  Another host key (0.4.3, owner bug #4: "Choose another host key"):
+  `-host-key rctrl|ralt|rshift|menu|scrolllock|lctrl|lalt` (vm.cfg
+  `host-key`; manager Settings > General "Host key"), matched by scan
+  code + E0 on Windows and SDL usage on Linux (ui_hostkey_defs[]); every
+  message names the chosen key. Tests: test_vmwin.c, test_vmwin_win.c
+  under Wine (Menu as host key: Menu+P pauses, Right Ctrl the guest's),
+  test_display.c with SDL, the manager's selftest (host-key = ralt
+  saved). **Never run on WHP.**
   The menu bar hidden until asked for (2026-12-19, owner: "show only
   when the Ctrl key is pressed"): `-menu auto|always` (default auto;
   vm.cfg `menu`; manager Settings > General checkbox). Auto: no bar at
