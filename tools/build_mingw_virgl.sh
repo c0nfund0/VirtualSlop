@@ -382,6 +382,15 @@ sed -i 's/thrd_equal(ring->thread, thrd_current())/(GetThreadId(ring->thread) ==
 grep -q 'GetThreadId(ring->thread) == GetCurrentThreadId()' "$VIRGL_SRC"src/venus/vkr_ring.c ||
     { echo "patch 4 (thrd_current) did not apply" >&2; exit 1; }
 
+# 5. libepoxy's Windows per-thread dispatch tables are set up in its DllMain
+#    (TlsAlloc), which never runs when it is linked statically into an .exe:
+#    the first wglMakeCurrent then copies its table to NULL (vslop 0.4.3's
+#    first Windows test). Rename it; src/host/host_gpu3d.c calls it on the
+#    renderer's thread, the only one that calls OpenGL.
+sed -i 's/^DllMain(HINSTANCE dll, DWORD reason, LPVOID reserved)/epoxy_static_attach(HINSTANCE dll, DWORD reason, LPVOID reserved)/' "$EPOXY_SRC"src/dispatch_wgl.c
+[ "$(grep -c '^epoxy_static_attach(HINSTANCE dll, DWORD reason, LPVOID reserved)' "$EPOXY_SRC"src/dispatch_wgl.c)" = 2 ] ||
+    { echo "patch 5 (epoxy DllMain) did not apply" >&2; exit 1; }
+
 # --- libepoxy first (virglrenderer's meson requires epoxy >= 1.5.4 via pkg-config)
 PKG_CONFIG_LIBDIR="$P/lib/pkgconfig" \
     meson setup "$W/build-epoxy" "$EPOXY_SRC" --cross-file "$W/mingw-cross.ini" \

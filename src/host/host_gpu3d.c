@@ -67,8 +67,15 @@ static HWND ws_wnd;
 static HDC ws_dc;
 static HGLRC ws_dummy;
 
+/* libepoxy's DllMain, renamed by tools/build_mingw_virgl.sh: statically
+ * linked it never runs, and it is what allocates the per-thread dispatch
+ * tables epoxy switches to at the second wglMakeCurrent */
+BOOL WINAPI epoxy_static_attach(HINSTANCE dll, DWORD reason, LPVOID reserved);
+
 static int ws_init(void)
 {
+    /* this thread (the renderer's, the only one calling OpenGL) gets its tables */
+    if (!epoxy_static_attach(NULL, DLL_PROCESS_ATTACH, NULL)) return -1;
     WNDCLASSA wc;
     memset(&wc, 0, sizeof wc);
     wc.style = CS_OWNDC;
