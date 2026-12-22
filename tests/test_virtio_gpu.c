@@ -189,7 +189,7 @@ static void cursor(uint32_t type, int32_t x, int32_t y, uint32_t id, uint32_t hx
  * of test_3d(). */
 static struct {
     int ctx_create, ctx_destroy, res_create, res_unref, attach, detach, battach, bdetach, t2h, tfh, submit, flush;
-    uint32_t last_ctx, last_res, submit_bytes, t_stride, niov;
+    uint32_t last_ctx, last_res, submit_bytes, t_stride, niov, last_target, last_bind, last_flags;
     uint64_t t_off;
     uint8_t *iov0;                      /* the first backing range handed over */
     size_t iov_len;
@@ -218,9 +218,9 @@ static void be_ctx_destroy(uint32_t id) { g3.ctx_destroy++; g3.last_ctx = id; }
 static int be_res_create(uint32_t id, uint32_t t, uint32_t f, uint32_t b, uint32_t w, uint32_t h,
                          uint32_t d, uint32_t a, uint32_t l, uint32_t ns, uint32_t fl)
 {
-    (void)t; (void)f; (void)b; (void)a; (void)l; (void)ns; (void)fl;
+    (void)f; (void)a; (void)l; (void)ns;
     if (g3.fail_res_create || !id || !w || !h || !d) return -1;
-    g3.res_create++; g3.last_res = id;
+    g3.res_create++; g3.last_res = id; g3.last_target = t; g3.last_bind = b; g3.last_flags = fl;
     return 0;
 }
 static void be_res_unref(uint32_t id) { g3.res_unref++; g3.last_res = id; }
@@ -879,11 +879,14 @@ static void test_3d(void)
     CHECK(ctx_res_cmd(CTX_ATTACH, 7, 100) == OK && g3.attach == 1 && g3.last_res == 100, "attach resource to ctx");
     CHECK(ctx_res_cmd(CTX_ATTACH, 8, 100) == E_CTX, "unknown ctx refused");
     {
-        int before = g3.attach;
-        CHECK(create(50, 2, 8, 8) == OK, "a 2D resource");
-        CHECK(ctx_res_cmd(CTX_ATTACH, 7, 50) == OK && ctx_res_cmd(CTX_DETACH, 7, 50) == OK && g3.attach == before &&
-              unref(50) == OK,
-              "2D resource attach/detach: OK, nothing for the renderer (Linux does it for its framebuffer)");
+        /* with 3D on a 2D resource is the renderer's too, as QEMU has it: the
+         * guest's GL may draw into a dumb buffer (Xorg on WHP did) */
+        int before = g3.attach, made = g3.res_create, dt = g3.detach;
+        CHECK(create(50, 2, 8, 8) == OK && g3.res_create == made + 1 && g3.last_res == 50, "a 2D resource: made in the renderer");
+        CHECK(g3.last_target == 2 && g3.last_bind == 2 && g3.last_flags == 1, "as QEMU: 2D texture, render target, rows top-down (%u %u %u)",
+              g3.last_target, g3.last_bind, g3.last_flags);
+        CHECK(ctx_res_cmd(CTX_ATTACH, 7, 50) == OK && g3.attach == before + 1 && ctx_res_cmd(CTX_DETACH, 7, 50) == OK &&
+              g3.detach == dt + 1 && unref(50) == OK, "2D resource attached to a context in the renderer");
     }
     CHECK(ctx_res_cmd(CTX_ATTACH, 7, 999) == E_RES, "missing resource refused");
 
@@ -953,6 +956,22 @@ static void test_3d(void)
     /* B8G8R8X8: bytes 40 41 42 43 are B G R X */
     CHECK(at(8, 4) == 0x424140 && at(9, 4) == 0x464544, "read-back pixels on screen: %06X %06X", at(8, 4), at(9, 4));
     CHECK(at(0, 0) == 0, "outside the flush: still black");
+    /* a 3D cursor (GDM's login screen draws its cursor with GL): its image
+     * read back through the renderer, not left invisible */
+    {
+        uint32_t before = at(40, 20);
+        int fl = g3.flush;
+        CHECK(create3d_cmd(108, 2, 2, 2, 64, 64, 1, 1, 0, 1) == OK, "3D cursor resource");
+        cursor(UPD_CURSOR, 40, 20, 108, 0, 0);
+        render();
+        CHECK(g3.flush == fl + 1 && g3.last_res == 108, "3D cursor image read through the backend");
+        CHECK(at(40, 20) != before, "3D cursor drawn: %06X", at(40, 20));
+        CHECK(create3d_cmd(109, 2, 44, 2, 8, 8, 1, 1, 0, 1) == OK, "3D resource in a format the screen cannot show");
+        cursor(UPD_CURSOR, 40, 20, 109, 0, 0);
+        render();
+        CHECK(g3.flush == fl + 1 && at(40, 20) == before, "as a cursor: not read, no cursor drawn");
+        CHECK(unref(108) == OK && unref(109) == OK, "3D cursor resources gone");
+    }
     CHECK(flush3d(0, 100, 0xFFFFFFF8u, 0, 16, 1) == E_PARAM, "3D flush wrapping rect refused");
     CHECK(create3d_cmd(106, 2, 44, 2, 8, 8, 1, 1, 0, 1) == OK && scanout(0, 106, 0, 0, 8, 8) == E_PARAM,
           "a 3D format the screen cannot show: scanout refused");
@@ -964,7 +983,10 @@ static void test_3d(void)
     CHECK(flush3d(0, 102, 0, 0, 4096, 4096) == E_UNSPEC, "64 MB flush: over the per-command cap refused");
     CHECK(unref(102) == OK, "unref the big 3D resource");
 
-    CHECK(ctx_res_cmd(CTX_DETACH, 7, 100) == OK && g3.detach == 1, "detach from ctx");
+    {
+        int dt = g3.detach;
+        CHECK(ctx_res_cmd(CTX_DETACH, 7, 100) == OK && g3.detach == dt + 1, "detach from ctx");
+    }
     {
         int ub = g3.bdetach;
         CHECK(unref(100) == OK && g3.bdetach == ub + 1 && g3.last_res == 100 && g3.iov0 == NULL,

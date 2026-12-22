@@ -124,6 +124,8 @@
 #define VGPU_BUF3D_MAX    (256u << 20)   /* the largest 3D buffer resource */
 #define VGPU_TARGET_BUFFER 0u            /* gallium's PIPE_BUFFER */
 #define VGPU_TARGET_2D     2u            /* PIPE_TEXTURE_2D: the only 3D resource shown on screen */
+#define VGPU_BIND_RENDER_TARGET 2u   /* PIPE_BIND_RENDER_TARGET */
+#define VGPU_FLAG_Y_0_TOP 1u         /* VIRTIO_GPU_RESOURCE_FLAG_Y_0_TOP: rows top-down */
 #define VGPU_TARGET_MAX    8u            /* PIPE_TEXTURE_CUBE_ARRAY */
 #define VGPU_FLUSH3D_MAX  VGPU_KICK_BYTES /* most pixels flushed to the screen in one RESOURCE_FLUSH */
 #define VGPU_CAPSET_MAX   4096u           /* most capset blob bytes answered/reported (VIRGL2: 1408) */

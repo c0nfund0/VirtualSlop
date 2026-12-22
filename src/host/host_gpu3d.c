@@ -35,6 +35,8 @@
 #include "host/host_gpu3d.h"
 #include "core/log.h"
 #include "core/sandbox.h"
+#include <stdio.h>
+#include <stdlib.h>
 
 extern int g_gpu3d;                    /* dev/dev_virtio_gpu.c: -gpu3d on */
 
@@ -43,12 +45,14 @@ extern int g_gpu3d;                    /* dev/dev_virtio_gpu.c: -gpu3d on */
 #include "plat.h"
 #if defined(_WIN32)
 #include <windows.h>
+#include <epoxy/gl.h>
 #include <epoxy/wgl.h>
 /* Windows (MSVC and MinGW) has no sys/uio.h. virglrenderer.h only
  * forward-declares struct iovec; its layout is the POSIX one everywhere. */
 struct iovec { void *iov_base; size_t iov_len; };
 #else
 #include <epoxy/egl.h>
+#include <epoxy/gl.h>
 #include <sys/uio.h>
 #endif
 #include "virglrenderer.h"
@@ -61,6 +65,10 @@ struct virgl_box { uint32_t x, y, z, w, h, d; };
 
 /* ---------------------------------------------------- the GL contexts */
 static void *ws_first;                 /* the first context: the others share with it */
+/* VSLOP_GPU3D_DEBUG=1 (a diagnostic, read at start): debug contexts, and the
+ * driver's own messages about GL errors on stderr - which call failed and
+ * why, where virglrenderer only says "error 1281" */
+static int ws_debug;
 
 #if defined(_WIN32)
 static HWND ws_wnd;
@@ -112,9 +120,15 @@ static void *ws_create(void *share, int major, int minor, int compat)
         WGL_CONTEXT_MAJOR_VERSION_ARB, major, WGL_CONTEXT_MINOR_VERSION_ARB, minor,
         WGL_CONTEXT_PROFILE_MASK_ARB,
         compat ? WGL_CONTEXT_COMPATIBILITY_PROFILE_BIT_ARB : WGL_CONTEXT_CORE_PROFILE_BIT_ARB,
+        WGL_CONTEXT_FLAGS_ARB, ws_debug ? WGL_CONTEXT_DEBUG_BIT_ARB : 0,
         0
     };
-    return wglCreateContextAttribsARB(ws_dc, (HGLRC)share, a);
+    HGLRC c = wglCreateContextAttribsARB(ws_dc, (HGLRC)share, a);
+    if (!c && ws_debug) {                  /* no debug contexts: an ordinary one */
+        ws_debug = 0;
+        return ws_create(share, major, minor, compat);
+    }
+    return c;
 }
 static void ws_destroy(void *c) { wglDeleteContext((HGLRC)c); }
 static int ws_current(void *c) { return wglMakeCurrent(ws_dc, (HGLRC)c) ? 0 : -1; }
@@ -147,13 +161,18 @@ static int ws_init(void)
 
 static void *ws_create(void *share, int major, int minor, int compat)
 {
-    const EGLint a[] = {
+    EGLint a[] = {
         EGL_CONTEXT_MAJOR_VERSION, major, EGL_CONTEXT_MINOR_VERSION, minor,
         EGL_CONTEXT_OPENGL_PROFILE_MASK,
         compat ? EGL_CONTEXT_OPENGL_COMPATIBILITY_PROFILE_BIT : EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,
-        EGL_NONE
+        EGL_NONE, EGL_NONE, EGL_NONE       /* the debug attribute, only when asked: EGL 1.4 refuses it */
     };
+    if (ws_debug) { a[6] = EGL_CONTEXT_OPENGL_DEBUG; a[7] = EGL_TRUE; }
     EGLContext c = eglCreateContext(ws_dpy, EGL_NO_CONFIG_KHR, share ? (EGLContext)share : EGL_NO_CONTEXT, a);
+    if (c == EGL_NO_CONTEXT && ws_debug) {  /* no debug contexts: an ordinary one */
+        ws_debug = 0;
+        return ws_create(share, major, minor, compat);
+    }
     return c == EGL_NO_CONTEXT ? NULL : (void *)c;
 }
 static void ws_destroy(void *c) { eglDestroyContext(ws_dpy, (EGLContext)c); }
@@ -164,12 +183,22 @@ static int ws_current(void *c)
 static void ws_pump(void) { }
 #endif
 
+static void ws_vao_forget(void *c);
+
 /* virglrenderer's callbacks (version 1: the caller's contexts) */
 static void cb_fence(void *cookie, uint32_t fence) { (void)cookie; (void)fence; }
 static virgl_renderer_gl_context cb_create(void *cookie, int scanout, struct virgl_renderer_gl_ctx_param *p)
 {
     (void)cookie; (void)scanout;
-    void *c = ws_create(p->shared ? ws_first : NULL, p->major_ver, p->minor_ver, p->compat_ctx);
+    /* Every context in one share group, whatever p->shared says (QEMU's
+     * contexts likewise all share). virglrenderer destroys the context it
+     * probed the driver with, then makes its context 0 unshared; guest
+     * contexts shared with the probe context could not see context 0's
+     * buffers and textures (on WHP: glBindBuffer GL_INVALID_OPERATION on a
+     * name unknown there, then MapBufferRange and BufferSubData - a black
+     * login screen). ws_first, the probe context, stays the group's anchor. */
+    (void)p->shared;
+    void *c = ws_create(ws_first, p->major_ver, p->minor_ver, p->compat_ctx);
     if (c && !ws_first) ws_first = c;
     return c;
 }
@@ -177,12 +206,109 @@ static void cb_destroy(void *cookie, virgl_renderer_gl_context c)
 {
     (void)cookie;
     if (c == ws_first) return;          /* kept: the others share with it (vslop exits with it) */
+    ws_vao_forget(c);
     ws_destroy(c);
+}
+/* A placeholder vertex array object per context. With
+ * ARB_vertex_attrib_binding virglrenderer binds its own only at the first
+ * draw, so an index-buffer upload before that (Xorg's first, on WHP) binds
+ * GL_ELEMENT_ARRAY_BUFFER with no VAO: GL_INVALID_OPERATION in a strict core
+ * profile (Windows' drivers; Mesa lets it pass), and a context's first GL
+ * error fails it for good - a black login screen. Whenever a context
+ * becomes current with none bound, it gets its placeholder; virglrenderer
+ * binds its own before drawing, as before. */
+#define WS_MAX_VAO 256
+static struct { void *ctx; GLuint vao; } ws_vao[WS_MAX_VAO];
+/* Only after start-up: virglrenderer probes every format with
+ * glTexImage2D/glTexStorage* then, and the driver's refusals are expected.
+ * Each distinct message once (by a hash of its text), at most 100. */
+static int ws_debug_live;
+static uint32_t ws_debug_seen[100];
+static int ws_debug_n;
+static void GLAPIENTRY ws_debug_cb(GLenum src, GLenum type, GLuint id, GLenum sev, GLsizei len,
+                                   const GLchar *msg, const void *user)
+{
+    (void)src; (void)len; (void)user;
+    if (!ws_debug_live || (type != GL_DEBUG_TYPE_ERROR && sev != GL_DEBUG_SEVERITY_HIGH)) return;
+    uint32_t h = 2166136261u;
+    for (const GLchar *m = msg; *m; m++) h = (h ^ (uint8_t)*m) * 16777619u;
+    for (int i = 0; i < ws_debug_n; i++) if (ws_debug_seen[i] == h) return;
+    if (ws_debug_n == 100) return;
+    ws_debug_seen[ws_debug_n++] = h;
+    fprintf(stderr, "vslop: gpu3d: GL %s (id %u): %s\n",
+            type == GL_DEBUG_TYPE_ERROR ? "error" : "high-severity message", id, msg);
+}
+/* VSLOP_GPU3D_SHADERS=<file> (a diagnostic, read at start): every distinct
+ * GLSL shader virglrenderer hands the driver, appended to that file - to see
+ * what a driver gets wrong. Each once (by a hash of its text), 64 MB at most. */
+static void (GLAPIENTRY *ws_ss_next)(GLuint, GLsizei, const GLchar *const *, const GLint *);
+static FILE *ws_ss_fp;
+static uint32_t ws_ss_seen[8192];
+static unsigned ws_ss_n, ws_ss_count;
+static uint64_t ws_ss_bytes;
+static void GLAPIENTRY ws_ss_dump(GLuint sh, GLsizei n, const GLchar *const *str, const GLint *len)
+{
+    uint32_t h = 2166136261u;
+    size_t total = 0;
+    for (GLsizei i = 0; i < n; i++) {
+        size_t l = len && len[i] >= 0 ? (size_t)len[i] : strlen(str[i]);
+        for (size_t k = 0; k < l; k++) h = (h ^ (uint8_t)str[i][k]) * 16777619u;
+        total += l;
+    }
+    unsigned i;
+    for (i = 0; i < ws_ss_n && ws_ss_seen[i] != h; i++) {}
+    if (i == ws_ss_n && ws_ss_n < 8192 && ws_ss_bytes + total < (64u << 20)) {
+        ws_ss_seen[ws_ss_n++] = h;
+        ws_ss_bytes += total;
+        fprintf(ws_ss_fp, "\n/* ===== vslop: shader %u (hash %08x) ===== */\n", ++ws_ss_count, h);
+        for (GLsizei j = 0; j < n; j++)
+            fwrite(str[j], 1, len && len[j] >= 0 ? (size_t)len[j] : strlen(str[j]), ws_ss_fp);
+        fflush(ws_ss_fp);
+    }
+    ws_ss_next(sh, n, str, len);
+}
+static void ws_ss_hook(void)
+{
+    const char *path = getenv("VSLOP_GPU3D_SHADERS");
+    if (!path || !*path) return;
+    ws_ss_fp = fopen(path, "ab");
+    if (!ws_ss_fp) { vlog(LOG_WARN, "gpu3d: VSLOP_GPU3D_SHADERS: cannot open %s\n", path); return; }
+    glShaderSource(0, 0, NULL, NULL);      /* resolves epoxy's pointer (GL_INVALID_VALUE, drained) */
+    while (glGetError() != GL_NO_ERROR) {}
+    ws_ss_next = epoxy_glShaderSource;
+    epoxy_glShaderSource = ws_ss_dump;
+    vlog(LOG_NOTE, "gpu3d: VSLOP_GPU3D_SHADERS: the guest's shaders into %s\n", path);
+}
+static void ws_vao_bind(void *c)
+{
+    int i, free_i = -1;
+    for (i = 0; i < WS_MAX_VAO && ws_vao[i].ctx != c; i++)
+        if (!ws_vao[i].ctx && free_i < 0) free_i = i;
+    if (i == WS_MAX_VAO) {                  /* the first time this context is current */
+        if (free_i < 0) return;            /* table full: as virglrenderer has it */
+        i = free_i;
+        ws_vao[i].ctx = c;
+        glGenVertexArrays(1, &ws_vao[i].vao);
+        if (ws_debug && epoxy_has_gl_extension("GL_KHR_debug")) {
+            glEnable(GL_DEBUG_OUTPUT);
+            glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);   /* the message before virglrenderer's check */
+            glDebugMessageCallback(ws_debug_cb, NULL);
+        }
+    }
+    GLint cur = 0;
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &cur);
+    if (!cur) glBindVertexArray(ws_vao[i].vao);
+}
+static void ws_vao_forget(void *c)       /* the context is going: its VAO with it */
+{
+    for (int i = 0; i < WS_MAX_VAO; i++) if (ws_vao[i].ctx == c) ws_vao[i].ctx = NULL;
 }
 static int cb_current(void *cookie, int scanout, virgl_renderer_gl_context c)
 {
     (void)cookie; (void)scanout;
-    return ws_current(c);
+    int rc = ws_current(c);
+    if (!rc && c) ws_vao_bind(c);
+    return rc;
 }
 static struct virgl_renderer_callbacks gl_cbs = {
     .version = 1, .write_fence = cb_fence,
@@ -203,6 +329,13 @@ static void gl_main(void *unused)
         host_event_wait(gl_go, 5);
         ws_pump();
         if (ATOM_LOAD(&gl_state) == 1) {
+            /* Every command starts in virglrenderer's own context 0, as QEMU
+             * runs it: otherwise resources are created in whichever guest
+             * context was current last, with its state (on WHP: an index
+             * buffer bound in a context that refused it - GL_INVALID_OPERATION
+             * in glBindBuffer, the guest's context failed, a black login
+             * screen). Commands for a guest context switch to it themselves. */
+            if (gpu3d_backend) virgl_renderer_force_ctx_0();
             gl_fn(gl_arg);
             ATOM_XCHG(&gl_state, 2);
             host_event_set(gl_done);
@@ -248,6 +381,10 @@ static void do_capset(void *p)
 {
     Call *c = p;
     virgl_renderer_fill_caps(c->a, c->b, c->q);
+    /* the caps queries include ones a core profile refuses
+     * (GL_ALIASED_POINT_SIZE_RANGE: GL_INVALID_ENUM on Intel's driver); the
+     * error would wait in context 0 and be counted against a later command */
+    while (glGetError() != GL_NO_ERROR) {}
 }
 static uint32_t be_capset(uint32_t id, uint32_t version, uint8_t *buf, uint32_t cap)
 {
@@ -413,14 +550,23 @@ static void do_init(void *p)
 {
     Call *c = p;
     c->rc = -1;
+    const char *dbg = getenv("VSLOP_GPU3D_DEBUG");
+    ws_debug = dbg && *dbg && strcmp(dbg, "0");
+    if (ws_debug) vlog(LOG_NOTE, "gpu3d: VSLOP_GPU3D_DEBUG: debug GL contexts, GL errors explained on stderr\n");
     if (ws_init()) { vlog(LOG_WARN, "gpu3d: no OpenGL on this host\n"); return; }
+    /* core-profile contexts, as QEMU runs it (the compatibility profile
+     * takes old paths - glDrawPixels uploads - that Intel's Windows driver
+     * refused with GL_INVALID_VALUE); the vertex array object that a strict
+     * core profile wants is cb_current()'s */
     if (virgl_renderer_init(&gl_cookie, 0, &gl_cbs)) {
         vlog(LOG_WARN, "gpu3d: virglrenderer did not start (it needs OpenGL 3.3 or later)\n");
         return;
     }
     for (uint32_t id = CAPSET_VIRGL; id <= CAPSET_VIRGL2; id++)
         virgl_renderer_get_cap_set(id, &cap_ver[id], &cap_size[id]);
+    ws_debug_live = 1;                     /* the format probes are over */
     c->rc = cap_size[CAPSET_VIRGL] ? 0 : -1;
+    if (c->rc == 0) ws_ss_hook();
 }
 #endif /* GPU3D_VIRGL */
 

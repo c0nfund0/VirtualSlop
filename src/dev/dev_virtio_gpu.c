@@ -154,6 +154,8 @@ static int vgpu_rect_ok(const uint8_t *rc, uint32_t w, uint32_t h)
     return x + rw <= w && y + rh <= h;
 }
 
+static uint32_t vgpu_create3d(uint32_t id, uint32_t target, uint32_t fmt, uint32_t bind, uint32_t w, uint32_t h,
+                              uint32_t depth, uint32_t arr, uint32_t last, uint32_t ns, uint32_t fl);
 static uint32_t vgpu_cmd_create(const uint8_t *q)
 {
     uint32_t id = vg_u32(q + 24), fmt = vg_u32(q + 28), w = vg_u32(q + 32), h = vg_u32(q + 36);
@@ -161,6 +163,12 @@ static uint32_t vgpu_cmd_create(const uint8_t *q)
     VgpuRes t;
     memset(&t, 0, sizeof t);
     if (!vgpu_format(fmt, &t) || !w || !h || w > VGPU_MAX_DIM || h > VGPU_MAX_DIM) return VGPU_RESP_ERR_INVALID_PARAMETER;
+    /* With 3D on, a 2D resource is the renderer's too, as QEMU makes it: the
+     * guest's GL may draw into any resource, the kernel's dumb buffers among
+     * them (seen on WHP: Xorg's CREATE_SURFACE on one - "Illegal resource",
+     * its context failed). A 2D texture, render target, rows top-down. */
+    if (vgpu_3d_on())
+        return vgpu_create3d(id, VGPU_TARGET_2D, fmt, VGPU_BIND_RENDER_TARGET, w, h, 1, 1, 0, 0, VGPU_FLAG_Y_0_TOP);
     uint64_t bytes = (uint64_t)w * h * 4;
     if (bytes > VGPU_MEM_BUDGET - vgpu.mem_used) return VGPU_RESP_ERR_OUT_OF_MEMORY;
     VgpuRes *r = NULL;
@@ -380,12 +388,9 @@ static uint32_t vgpu_cmd_ctx_res(const uint8_t *q, int attach)
     return rc ? VGPU_RESP_ERR_UNSPEC : VGPU_RESP_OK_NODATA;
 }
 
-static uint32_t vgpu_cmd_create3d(const uint8_t *q)
+static uint32_t vgpu_create3d(uint32_t id, uint32_t target, uint32_t fmt, uint32_t bind, uint32_t w, uint32_t h,
+                              uint32_t depth, uint32_t arr, uint32_t last, uint32_t ns, uint32_t fl)
 {
-    if (!vgpu_3d_on()) return VGPU_RESP_ERR_UNSPEC;
-    uint32_t id = vg_u32(q + 24), target = vg_u32(q + 28), fmt = vg_u32(q + 32), bind = vg_u32(q + 36);
-    uint32_t w = vg_u32(q + 40), h = vg_u32(q + 44), depth = vg_u32(q + 48), arr = vg_u32(q + 52);
-    uint32_t last = vg_u32(q + 56), ns = vg_u32(q + 60), fl = vg_u32(q + 64);
     if (!id || vgpu_find(id)) return VGPU_RESP_ERR_INVALID_RESOURCE_ID;
     uint64_t bytes;                                         /* host-side reservation, 64-bit */
     if (target == VGPU_TARGET_BUFFER) {                     /* a buffer: w bytes */
@@ -411,6 +416,13 @@ static uint32_t vgpu_cmd_create3d(const uint8_t *q)
     r->est = bytes;
     vgpu.mem3d_used += bytes;
     return VGPU_RESP_OK_NODATA;
+}
+static uint32_t vgpu_cmd_create3d(const uint8_t *q)
+{
+    if (!vgpu_3d_on()) return VGPU_RESP_ERR_UNSPEC;
+    return vgpu_create3d(vg_u32(q + 24), vg_u32(q + 28), vg_u32(q + 32), vg_u32(q + 36), vg_u32(q + 40),
+                         vg_u32(q + 44), vg_u32(q + 48), vg_u32(q + 52), vg_u32(q + 56), vg_u32(q + 60),
+                         vg_u32(q + 64));
 }
 
 static uint32_t vgpu_cmd_transfer3d(VirtioDev *v, const uint8_t *q, int to_host)
@@ -484,9 +496,20 @@ static void vgpu_cursor_cmd(uint32_t type, const uint8_t *q)
     if (type == VGPU_CMD_UPDATE_CURSOR) {
         VgpuRes *r = vgpu_find(vg_u32(q + 40));
         vgpu.cur_on = 0;
-        /* a 3D resource has no staging pixels until its first transfer/scanout
-         * (r->px == NULL): no cursor image then (UBSan: NULL + 0 is UB) */
-        if (r && r->px && r->w <= VGPU_CURSOR && r->h <= VGPU_CURSOR) {   /* copied now: the guest may unref it */
+        /* A 3D resource's image is the renderer's: read back now (the
+         * login screen's cursor is one - GDM draws it with GL; it was
+         * invisible there). One without a known format, or no renderer:
+         * no cursor image. A 2D one without pixels: none either (UBSan:
+         * NULL + 0 is UB). */
+        const uint8_t *src = NULL;
+        uint8_t *tmp = NULL;
+        if (r && r->w <= VGPU_CURSOR && r->h <= VGPU_CURSOR) {
+            if (!r->is3d) src = r->px;
+            else if (r->fmt && vgpu_3d_on() && (tmp = (uint8_t *)malloc((size_t)r->w * r->h * 4)) != NULL) {
+                if (!gpu3d_backend->read_rect(r->id, 0, 0, r->w, r->h, tmp)) src = tmp;
+            }
+        }
+        if (src) {   /* copied now: the guest may unref it */
             /* The fourth byte is alpha even in an "X" format: Linux makes
              * every dumb buffer, the cursor's too, B8G8R8X8 and puts ARGB
              * in it (seen on WHP with Ubuntu 24.04: an opaque black box). */
@@ -494,7 +517,7 @@ static void vgpu_cursor_cmd(uint32_t type, const uint8_t *q)
             memset(vgpu.cur_px, 0, sizeof vgpu.cur_px);
             for (uint32_t y = 0; y < r->h; y++)
                 for (uint32_t x = 0; x < r->w; x++) {
-                    const uint8_t *p = r->px + ((uint64_t)y * r->w + x) * 4;
+                    const uint8_t *p = src + ((uint64_t)y * r->w + x) * 4;
                     uint32_t a = p[ai];
                     vgpu.cur_px[y * VGPU_CURSOR + x] = a << 24 | (uint32_t)p[r->ri] << 16 | (uint32_t)p[r->gi] << 8 | p[r->bi];
                 }
@@ -503,6 +526,7 @@ static void vgpu_cursor_cmd(uint32_t type, const uint8_t *q)
             vgpu.cur_hy = (int32_t)(hy < VGPU_CURSOR ? hy : 0);
             vgpu.cur_on = 1;
         }
+        free(tmp);
     }
     vgpu_cursor_dirty();                           /* where it is now */
 }
