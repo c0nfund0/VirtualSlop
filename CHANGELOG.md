@@ -28,6 +28,27 @@ moves those lines under a new version heading (docs/RELEASING.md).
   virglrenderer (or Linux/KVM for now) offers no 3D capset and refuses 3D
   commands; machine snapshots are refused while a 3D context is active.
 
+### Fixed
+- A single firmware image with its own variable store (`-bios OVMF.fd`)
+  without `-bios-vars` now gets an emulated flash chip, kept in memory for
+  the run. Before, vslop mapped such an image as plain memory, so OVMF found
+  no flash and kept its variables in memory that a reset clears. The OVMF
+  bundled since 0.4.1 has no way around that, so a Linux guest whose boot
+  entry was missing looped before GRUB: shim's fallback created the entry,
+  reset the machine, and the entry was gone. Older OVMF builds hid the
+  problem by saving the variables to `\NvVars` on the guest's EFI
+  partition. Without `-bios-vars` the variables are still lost when vslop
+  exits; give the VM a `-bios-vars` file to keep them. Snapshots taken
+  without `-bios-vars` by older versions still load.
+- The NAT (`-net user`) now looks up the host's DNS server again every 5 s
+  while the guest runs. A guest started while the host was offline, or a
+  host that moved to another network with a different resolver, gets DNS
+  back without a restart. Connections that broke during the outage have to
+  be opened again by the guest's programs.
+- `vslop -compact` shows how far the scan of a raw or VDI disk has got.
+- The manager's toolbar wraps onto a second row when the window is too
+  narrow for all its buttons, instead of hiding the last ones.
+
 ## [0.4.1]
 
 ### Added

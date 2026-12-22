@@ -12,11 +12,15 @@
  * sits just below 4 GB, where the CPU's first instruction (FFFFFFF0h) is,
  * and its last 128 KB also appear at E0000h-FFFFFh, as on a PC.
  *
- * Without -bios-vars the whole image is writable memory, as it always was:
- * OVMF finds no flash and keeps its UEFI variables in RAM, so they last
- * until vslop exits. Every existing setup (the Windows 11 and Ubuntu test
- * guests, the tests that share a read-only system OVMF.fd) runs this way,
- * unchanged.
+ * Without -bios-vars, an image with a variable store of its own gets a
+ * flash chip over that store as below, kept in memory only (0.4.3): OVMF
+ * detects flash, so its variables survive a guest reset, and are lost when
+ * vslop exits (nothing is written; a read-only system OVMF.fd is fine).
+ * Up to 0.4.2 the whole image was plain memory: OVMF found no flash and
+ * kept its variables where a reset lost them - older OVMF builds hid that
+ * by saving them to \NvVars on the guest's EFI partition, edk2 2024 and
+ * later do not, and shim's fallback then looped (create the boot entry,
+ * reset, entry gone). An image without a store is still all memory.
  *
  * -bios-vars FILE turns the image's variable store - its first firmware
  * volume, the one with EFI_SYSTEM_NV_DATA_FV_GUID - into a flash chip
