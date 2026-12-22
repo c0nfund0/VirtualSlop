@@ -124,7 +124,9 @@ if [ "$LOCAL" = 1 ]; then
     # run agrees with the CI gate. Without gh/GH_TOKEN nothing is subtracted.
     if command -v gh >/dev/null 2>&1 && [ -n "${GITHUB_REPOSITORY:-}" ]; then
         R=$GITHUB_REPOSITORY
-        DIS=$(gh api --paginate "repos/$R/code-scanning/alerts?state=closed&ref=$REF&per_page=100" \
+        # the API wants the branch name, not a remote-tracking ref
+        APIREF=${REF#origin/}
+        DIS=$(gh api --paginate "repos/$R/code-scanning/alerts?state=closed&ref=$APIREF&per_page=100" \
             --jq '.[] | select(.dismissed_by) | [.rule.id, (.most_recent_instance.location.path // "?")] | @tsv' 2>/dev/null) || DIS=
         if [ -n "$DIS" ]; then
             n0=$(printf '%s\n' "$ALERTS" | grep -c . || true)
