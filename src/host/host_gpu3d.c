@@ -252,7 +252,10 @@ static void do_capset(void *p)
 static uint32_t be_capset(uint32_t id, uint32_t version, uint8_t *buf, uint32_t cap)
 {
     if ((id != CAPSET_VIRGL && id != CAPSET_VIRGL2) || !cap_size[id]) return 0;
-    if (!version || version > cap_ver[id] || cap_size[id] > cap) return 0;
+    /* Mesa's virgl winsys asks with version 0 (the kernel passes it on);
+     * virglrenderer fills the same caps whatever the version, as QEMU
+     * answers: any version up to the advertised one */
+    if (version > cap_ver[id] || cap_size[id] > cap) return 0;
     Call c = { 0 };
     c.a = id; c.b = version; c.q = buf;
     memset(buf, 0, cap_size[id]);

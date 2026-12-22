@@ -204,7 +204,7 @@ static void be_capset_info(uint32_t i, uint32_t *id, uint32_t *ver, uint32_t *sz
 }
 static uint32_t be_capset(uint32_t id, uint32_t ver, uint8_t *buf, uint32_t cap)
 {
-    if (id != 2 || ver < 1 || ver > 2 || cap < 1408) return 0;
+    if (id != 2 || ver > 2 || cap < 1408) return 0;     /* version 0: what Mesa sends */
     memset(buf, 0x5A, 1408);
     return 1408;
 }
@@ -841,8 +841,8 @@ static void test_3d(void)
     CHECK(capset_info_cmd(2) == OK_CAPSET_INFO && u32(rep + 24) == 0, "capset index 2: none");
     CHECK(capset_cmd(2, 2) == OK_CAPSET && rep_n == 24 + 1408 && rep[24] == 0x5A && rep[24 + 1407] == 0x5A,
           "VIRGL2 blob returned whole (1408 bytes, over the old 1024 limit)");
-    CHECK(capset_cmd(2, 3) == E_UNSPEC && capset_cmd(4, 1) == E_UNSPEC && capset_cmd(2, 0) == E_UNSPEC,
-          "bad capset id/version refused");
+    CHECK(capset_cmd(2, 0) == OK_CAPSET && rep_n == 24 + 1408, "version 0 (Mesa's virgl winsys asks so) answered");
+    CHECK(capset_cmd(2, 3) == E_UNSPEC && capset_cmd(4, 1) == E_UNSPEC, "bad capset id/version refused");
 
     CHECK(ctx_create_cmd(7, 3, 0) == OK && g3.ctx_create == 1 && g3.last_ctx == 7, "ctx create");
     CHECK(ctx_create_cmd(7, 3, 0) == E_CTX, "duplicate ctx refused");
