@@ -87,6 +87,7 @@
 #define IDC_DBG_XHCI    1225
 #define IDC_EXTRA       1226
 #define IDC_VGA         1227
+#define IDC_GPU3D       1246   /* "3D acceleration": gpu3d = on */
 #define IDC_HEADLESS    1228
 #define IDC_UUID        1229
 #define IDC_UUID_NEW    1230
