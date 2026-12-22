@@ -2,7 +2,8 @@
 name: Development build
 
 # After a push to bootstrap whose "Linux tests" and "Windows build" both
-# passed: builds that commit (release-build.yml) and replaces the one
+# passed, and whose code differs from the dev build's (not docs only,
+# tools/ci_reuse.py): builds that commit (release-build.yml) and replaces the one
 # pre-release "Development build" (tag `dev`, moved to the commit) and its
 # files. Untested on WHP; vslop-manager offers it only on its Development
 # builds channel, by the "vslop-build:" line in the notes.
@@ -44,6 +45,11 @@ jobs:
       go: ${{ steps.g.outputs.go }}
       sha: ${{ steps.g.outputs.sha }}
     steps:
+      # bootstrap's tip (a workflow_run checks out the default branch, never
+      # the triggering run's code): only for tools/ci_reuse.py
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Both workflows passed on bootstrap's tip, and dev is not there yet
         id: g
         env:
@@ -63,6 +69,11 @@ jobs:
           DEV=$(gh api "repos/$R/git/ref/tags/dev" --jq .object.sha 2>/dev/null || true)
           if [ "$DEV" = "$SHA" ] && gh release view dev -R "$R" >/dev/null 2>&1; then
             echo "dev is on $SHA already"; echo go=false >>"$GITHUB_OUTPUT"; exit 0
+          fi
+          # each code version once (owner, 2026-12-22): docs since dev's commit need no new build
+          if [ -n "$DEV" ] && gh release view dev -R "$R" >/dev/null 2>&1 &&
+             WHY=$(python3 tools/ci_reuse.py docs-only "$DEV" "$SHA"); then
+            echo "dev ($DEV) has the same code: $WHY"; echo go=false >>"$GITHUB_OUTPUT"; exit 0
           fi
           { echo go=true; echo "sha=$SHA"; } >>"$GITHUB_OUTPUT"
 

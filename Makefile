@@ -291,6 +291,7 @@ test: all
 	./tests/test_import.sh
 	./tests/test_update.sh
 	./tests/test_release_tool.sh
+	./tests/test_ci_reuse.sh
 	./tests/test_release_package.sh
 	./tests/test_bootdemo.sh
 	./tests/test_timeout_watchdog.sh
