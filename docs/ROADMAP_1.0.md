@@ -171,6 +171,33 @@ entry and a sinkhole answer are used by the guest; the format documents carry a 
   check that survives copying (a hash of the disk's first and last MB
   with the size, or a stamp file) as a new snapshots.cfg format, the old
   one still read.
+- The guest's clock after a pause, a host sleep or a snapshot load
+  (owner, 2026-12-23: the DEV guest showed 00:59 at 10:02, after the host
+  slept overnight). The guest's system clock stops while the VM does not
+  run and Linux never re-reads the RTC (which was right: 08:02 UTC).
+  vslop already notices and sends the host's time through the agent
+  (docs/GUEST_AGENT.md "Clock"), but a Linux agent installed the default
+  way runs as the desktop user without CAP_SYS_TIME, so it is answered
+  "not allowed" (setcap is an opt-in nothing does), and the guest had no
+  NTP running either. To do: the clock set out of the box - on Linux a
+  small root service for TIME_SET only (as the Windows service below;
+  not setcap on a user-writable binary), installed by `install.sh`; the
+  manager and `agent` saying plainly when the guest's clock could not be
+  set; a test that pauses a guest for minutes and checks its clock after
+  resume. Also found then: (1) vslop sends the time only on an event
+  (resume, stalled polls, a host clock jump), not when an agent
+  connects, so an agent started or given the right later never fixes a
+  clock already behind - send it on HELLO too; (2) the RTC's IRQ 8 never
+  reached the DEV guest on WHP (`/proc/interrupts`: rtc0 0 on every CPU),
+  so `hwclock --hctosys` timed out waiting for the update interrupt
+  (`--directisa`, polling the UIP bit, is the workaround) - find why
+  cmos.c's UIE/alarm interrupt is lost on the I/O APIC path, with a
+  Linux guest test (`hwclock`, an RTC wakealarm).
+  The Linux agent's split (owner, 2026-12-23: "should the agent be
+  system service"): a root systemd service for the clock and shutdown,
+  the per-user agent for clipboard and files (they belong to the
+  desktop session), talking over a local socket only the user's session
+  may use - the same split as the Windows service.
 - The Windows guest agent as a service (found while building 0.4): the
   part that sets the clock (and shuts down) runs as a small SYSTEM
   service, the desktop part (clipboard, files) talks to it over a local
