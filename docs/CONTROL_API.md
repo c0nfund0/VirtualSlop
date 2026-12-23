@@ -135,7 +135,7 @@ words after it are for people and may change.
 
 | Command | Since | Reply |
 |---|---|---|
-| `agent` | 0.2 | `DATA N text`: connected or not, transfers, recent events (for people) |
+| `agent` | 0.2 | `DATA N text`: connected or not, transfers, recent events (for people); since 0.6 a line `guest clock: not set: REASON` when the last time sent this session could not be set (vslop-manager shows it) |
 | `agent ip` | 0.4 | `OK ip IFACE MAC ADDR/PREFIX ...; IFACE ...` on one line (`-` for no MAC); from the agent's last list, renewed for the next ask when older than 10 s |
 | `agent shutdown` / `agent reboot` | 0.4 | `OK the guest agent is shutting down\|restarting the guest`; `ERR agent ...: REASON` (no agent, an old agent, refused) |
 | `agent time-sync` | 0.4 | `OK guest clock set to the host's` |

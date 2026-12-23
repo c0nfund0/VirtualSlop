@@ -32,6 +32,10 @@ VP=$!
 trap 'kill $VP 2>/dev/null || true' EXIT
 python3 tests/test_snapshot_linux.py 127.0.0.1:$SP 127.0.0.1:$CP $TOK $D/serial.log >$D/test.log 2>&1 && R=0 || R=1
 kill $VP 2>/dev/null || true; wait $VP 2>/dev/null || true
+# a load sets the TSC without moving IA32_TSC_ADJUST: Linux would "restore" it, and its TSC jump
+if [ $R = 0 ] && grep -a "TSC ADJUST" $D/serial.log >>$D/test.log; then
+    echo "FAIL: the guest saw IA32_TSC_ADJUST move (above)" >>$D/test.log; R=1
+fi
 if [ $R = 0 ]; then
     tail -n 1 $D/test.log
     ls -la $D/s1 | awk '{print "  snapshot file: " $5 " bytes"}'

@@ -2081,4 +2081,24 @@ static int mgr_agent_ips(const char *reply, char *out, size_t outn)
     return count;
 }
 
+/* The control port's `agent` text (vslop's own words): its "guest
+ * clock: not set: REASON" line, as "not set: REASON" for the details
+ * pane; out "" when the clock was set or never tried. Printable ASCII
+ * only, cut to OUTN. Returns 1 when there is one. */
+static int mgr_agent_clock(const char *status, char *out, size_t outn)
+{
+    static const char key[] = "guest clock: ";
+    if (!outn) return 0;
+    out[0] = 0;
+    for (const char *p = status; p && *p; p = strchr(p, '\n') ? strchr(p, '\n') + 1 : NULL) {
+        if (strncmp(p, key, sizeof key - 1) || strncmp(p + sizeof key - 1, "not set", 7)) continue;
+        size_t o = 0;
+        for (const char *q = p + sizeof key - 1; *q && *q != '\n' && o + 1 < outn; q++)
+            if (*q >= 0x20 && *q < 0x7F) out[o++] = *q;
+        out[o] = 0;
+        return 1;
+    }
+    return 0;
+}
+
 #endif /* MANAGER_CORE_H */

@@ -78,6 +78,27 @@ moves those lines under a new version heading (docs/RELEASING.md).
   time when a guest agent connects (a restarted agent fixed nothing
   before), when the Windows host reports it woke, and measures a host
   clock jump against a clock that stops during sleep.
+- `-host-key win`: Windows+P (and every other Windows+key chord) did
+  nothing; the VM window took the Windows key but then asked Windows
+  whether it was held, and Windows never knew. The keyboard hook now keeps
+  that record itself, and takes the keys pressed while the Windows key is
+  held too, so they reach the window in the order they were typed.
+  `VSLOP_DEBUG=keys` shows what the hook takes.
+- A snapshot save (the control port's `snapshot save`, a disk snapshot
+  of a running VM, Save state, the window's menu) was often refused with
+  "the guest agent is in the middle of a message": the agent talks every
+  few seconds, and a pause stopped the guest half way through. The save
+  now lets the guest run a moment, at most a second, to finish the
+  message; a file transfer is still refused.
+- A snapshot load on Windows set the guest's TSC by writing it, which also
+  moved its IA32_TSC_ADJUST; a Linux guest then reported "TSC ADJUST
+  differs ... Restoring" and its clock jumped. The TSC is now set through
+  the partition's TSC offset (the write stays as a fallback where Windows
+  has no such register).
+- The manager says when a guest's clock could not be set: a "Guest clock"
+  row in the details pane ("not set: the guest agent is not allowed to do
+  this" and the like), from a new "guest clock: not set: REASON" line in
+  the control port's `agent`.
 
 ## [0.4.3]
 

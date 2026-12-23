@@ -751,6 +751,9 @@ void agent_status(char *out, size_t cap)
             if ((ag.gcaps & AGP_CAP_V2) != AGP_CAP_V2)
                 AP("this guest agent cannot%s%s%s: update the guest tools in the guest\n", ag.gcaps & AGP_CAP_INFO ? "" : " report addresses",
                    ag.gcaps & AGP_CAP_POWER ? "" : " shut down", ag.gcaps & AGP_CAP_TIME ? "" : " set the clock");
+            /* the last time sent this session (automatic or asked for); the manager shows it (mgr_agent_clock()) */
+            int tr = ag.rq[AGENT_REQ_TIME].id ? ag_req_result(AGENT_REQ_TIME, ag.rq[AGENT_REQ_TIME].id) : AGENT_R_OK;
+            if (tr < 0) AP("guest clock: not set: %s\n", agent_result_text(tr));
             if (ag.ifs_ok) {
                 char t[1024];
                 agp_fmt_ifs(&ag.ifs, t, sizeof t);
@@ -783,6 +786,14 @@ int agent_busy(const char **why)
         if (ag.in.active || ag.out.active || ag.qn) { b = 1; *why = "a file transfer with the guest agent is running"; }
         else if (ag.oq_len || agp_dec_busy(&ag.dec)) { b = 1; *why = "the guest agent is in the middle of a message"; }
     }
+    UNLOCK();
+    return b;
+}
+
+int agent_mid_message(void)
+{
+    LOCK();
+    int b = ag.on && !ag.in.active && !ag.out.active && !ag.qn && (ag.oq_len || agp_dec_busy(&ag.dec));
     UNLOCK();
     return b;
 }

@@ -97,6 +97,7 @@ typedef struct {
     int paused;                   /* paused (0.5): the manager's Pause, or `stat` said so at the last look */
     char ip[160];                 /* the guest's addresses from its agent (mgr_agent_ips()), "" if unknown */
     DWORD ip_tick;                /* when they were asked for */
+    char clock[120];              /* "not set: REASON" when its agent could not set the guest's clock (mgr_agent_clock()) */
 } Run;
 
 static int svc_query(const VmItem *it);              /* manager_service_win.h */
@@ -1029,8 +1030,10 @@ static int pipe_line(HANDLE h, HANDLE ev, char *b, int n)
     b[o] = 0;
     return 1;
 }
-/* ctl_pipe_cmd() that also gives the answer's text (after "OK ") in reply */
-static int ctl_pipe_ask(const char *id, const char *cmd, char *reply, size_t replyn, char *err, size_t errn)
+/* ctl_pipe_cmd() that also gives the answer's text (after "OK ") in reply;
+ * of a "DATA N" answer its first line, or with WHOLE its lines up to N
+ * bytes (as many as fit), each ending in '\n' */
+static int ctl_pipe_talk(const char *id, const char *cmd, char *reply, size_t replyn, char *err, size_t errn, int whole)
 {
     wchar_t pn[MGR_ID_MAX + 40];
     _snwprintf(pn, MGR_ID_MAX + 39, L"\\\\.\\pipe\\vslop-%hs", id);
@@ -1051,17 +1054,32 @@ static int ctl_pipe_ask(const char *id, const char *cmd, char *reply, size_t rep
     int ok = ev && pipe_line(h, ev, line, sizeof line) && !strncmp(line, "OK", 2);
     if (!ok) snprintf(err, errn, "The VM's control pipe did not answer (%s).", line);
     snprintf(c, sizeof c, "%s\n", cmd);
-    int data = 0;   /* "DATA N text" (stat): the answer is its first line; the rest is not read */
+    int data = 0;   /* "DATA N text" (stat): the answer is its first line; the rest is not read (but with WHOLE) */
+    unsigned long dn = 0;
     if (ok && !(pipe_io(h, ev, 1, c, (DWORD)strlen(c), &got) && pipe_line(h, ev, line, sizeof line) &&
-                (!strncmp(line, "OK", 2) || ((data = !strncmp(line, "DATA ", 5)) && pipe_line(h, ev, line, sizeof line))))) {
+                (!strncmp(line, "OK", 2) || ((data = !strncmp(line, "DATA ", 5)) && (dn = strtoul(line + 5, NULL, 10), 1) &&
+                                              pipe_line(h, ev, line, sizeof line))))) {
         ok = 0;
         snprintf(err, errn, "%s", line[0] == 'E' && line[1] == 'R' && line[2] == 'R' ? line + (line[3] ? 4 : 3) : line);
     }
     if (ok && reply && replyn) snprintf(reply, replyn, "%s", data ? line : line + (line[2] ? 3 : 2));
+    if (ok && reply && replyn && data && whole) {   /* the lines after the first, up to N bytes in all */
+        size_t o = strlen(reply), used = strlen(line) + 1;
+        if (o + 1 < replyn) reply[o++] = '\n', reply[o] = 0;
+        while (used < dn && dn <= 65536 && pipe_line(h, ev, line, sizeof line)) {
+            used += strlen(line) + 1;
+            snprintf(reply + o, replyn - o, "%s\n", line);
+            o += strlen(reply + o);
+        }
+    }
     if (ok) pipe_io(h, ev, 1, "quit\n", 5, &got);
     if (ev) CloseHandle(ev);
     CloseHandle(h);
     return ok;
+}
+static int ctl_pipe_ask(const char *id, const char *cmd, char *reply, size_t replyn, char *err, size_t errn)
+{
+    return ctl_pipe_talk(id, cmd, reply, replyn, err, errn, 0);
 }
 static int ctl_pipe_cmd(const char *id, const char *cmd, char *err, size_t errn)
 {
@@ -1093,6 +1111,16 @@ static void vm_pause_poll(int i, int r)
     list_state(i);
     update_buttons();
 }
+/* Could its agent not set the guest's clock? `agent`'s "guest clock: not
+ * set: REASON" line, for the details pane (run slot r). */
+static void guest_clock_poll(const char *id, int r)
+{
+    char st[4096], err[300], ck[sizeof g_run[r].clock];
+    g_pipe_wait = 800;
+    if (ctl_pipe_talk(id, "agent", st, sizeof st, err, sizeof err, 1) <= 0 || !mgr_agent_clock(st, ck, sizeof ck)) ck[0] = 0;
+    g_pipe_wait = 5000;
+    if (strcmp(ck, g_run[r].clock)) { memcpy(g_run[r].clock, ck, sizeof ck); ui_details_update(); }
+}
 static void guest_ip_poll(int force)
 {
     int i = selected(), r = i >= 0 ? run_find(g_vms[i].dir) : -1;
@@ -1108,6 +1136,7 @@ static void guest_ip_poll(int force)
     g_pipe_wait = 5000;
     if (!ok || !mgr_agent_ips(reply, ips, sizeof ips)) ips[0] = 0;
     if (strcmp(ips, g_run[r].ip)) { memcpy(g_run[r].ip, ips, sizeof ips); ui_details_update(); }
+    guest_clock_poll(id, r);
     vm_pause_poll(i, r);
 }
 

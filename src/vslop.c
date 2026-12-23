@@ -2025,6 +2025,49 @@ static int whp_snap_get(int cpu, struct CpuState *s)
     }
     return 1;
 }
+/* The guest's TSC back to TSC. A write of the TSC register moves the
+ * guest's IA32_TSC_ADJUST by the same step, as WRMSR does on hardware, and
+ * a Linux guest then "restores" TSC_ADJUST ("TSC ADJUST differs: CPU0 0
+ * --> -245217820156. Restoring" after a load) and its TSC jumps by it.
+ * The partition's TSC offset (TscVirtualOffset) moves the TSC without
+ * touching TSC_ADJUST. Which way the offset counts is not documented: the
+ * step is tried, read back and checked, then the other sign; if neither
+ * lands (or this Windows has no such register), the offset goes back and
+ * the TSC is written as before. 1 = set. */
+#define WHP_REG_TSC_OFFSET ((WHV_REGISTER_NAME)0x00002087)   /* WHvX64RegisterTscVirtualOffset: older SDKs lack the name */
+#define WHP_TSC_SLACK (1ull << 28)                           /* ~0.1 s at 3 GHz: the read-back's margin */
+static int whp_tsc_set(UINT32 vp, uint64_t tsc)
+{
+    static int told;
+    WHV_REGISTER_NAME nt = WHvX64RegisterTsc, no = WHP_REG_TSC_OFFSET;
+    WHV_REGISTER_VALUE off0, now, v;
+    memset(&off0, 0, sizeof off0);
+    memset(&now, 0, sizeof now);
+    if (SUCCEEDED(WHvGetVirtualProcessorRegisters(g_part, vp, &no, 1, &off0)) &&
+        SUCCEEDED(WHvGetVirtualProcessorRegisters(g_part, vp, &nt, 1, &now))) {
+        uint64_t step = tsc - now.Reg64;   /* modulo 2^64 */
+        for (int sign = 0; sign < 2; sign++) {
+            memset(&v, 0, sizeof v);
+            v.Reg64 = sign ? off0.Reg64 - step : off0.Reg64 + step;
+            if (FAILED(WHvSetVirtualProcessorRegisters(g_part, vp, &no, 1, &v))) break;
+            memset(&now, 0, sizeof now);
+            if (FAILED(WHvGetVirtualProcessorRegisters(g_part, vp, &nt, 1, &now))) break;
+            if (now.Reg64 - tsc < WHP_TSC_SLACK) {   /* at or just past TSC (unsigned: behind it is huge) */
+                if (!told++) log_debug("snap", "snapshot: the TSC set through its offset (%s)", sign ? "subtracted" : "added");
+                return 1;
+            }
+        }
+        WHvSetVirtualProcessorRegisters(g_part, vp, &no, 1, &off0);   /* as it was */
+    }
+    if (!told++) vlog(LOG_NOTE, "snapshot: the TSC offset cannot be set here; the TSC is written (a Linux guest may "
+                                "then report \"TSC ADJUST differs\")");
+    memset(&v, 0, sizeof v);
+    v.Reg64 = tsc;
+    HRESULT hr = WHvSetVirtualProcessorRegisters(g_part, vp, &nt, 1, &v);
+    if (FAILED(hr)) fprintf(stderr, "vslop: snapshot: CPU %u: MSR 00000010 refused (0x%08lX)\n", (unsigned)vp, (unsigned long)hr);
+    return SUCCEEDED(hr);
+}
+
 /* After the plain registers: XSAVE, XCR0, APIC_BASE, the local APIC, the
  * other MSRs (TSC first), the event registers, the activity state. */
 static int whp_snap_set(int cpu, const struct CpuState *s)
@@ -2071,6 +2114,7 @@ static int whp_snap_set(int cpu, const struct CpuState *s)
     for (uint32_t i = 0; i < s->nmsr && i < SNAP_MSR_MAX; i++) {
         WHV_REGISTER_NAME n;
         if (s->msr_idx[i] == 0x1B || !whp_msr_name(s->msr_idx[i], &n)) continue;
+        if (s->msr_idx[i] == 0x10) { whp_tsc_set(vp, s->msr_val[i]); continue; }   /* not moving TSC_ADJUST */
         WHV_REGISTER_VALUE v;
         memset(&v, 0, sizeof v);
         v.Reg64 = s->msr_val[i];
@@ -3931,6 +3975,7 @@ static void window_create(void)
         CW_USEDEFAULT, CW_USEDEFAULT, rc.right - rc.left, rc.bottom - rc.top, NULL, NULL, wc.hInstance, NULL);
     win_fitting--;
     win_about_init();
+    vmw.trace = keys_dbg;   /* -debug keys: the Windows key's hook says what it takes */
     vmwin_init(g_hwnd, &vmw_ops, g_menu);   /* the menu bar: hidden until a host-key tap, or always (AdjustWindowRect above) */
     if (g_vser) {   /* the guest agent: our clipboard's changes, and files dropped on the window */
         agent_clip_listen(g_hwnd);
