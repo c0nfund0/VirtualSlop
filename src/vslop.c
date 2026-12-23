@@ -2705,6 +2705,31 @@ static void win_bars(HDC dc, const RECT *rc, const int v[4])
     if (r.left < r.right) FillRect(dc, &r, b);
 }
 
+static void win_pause(HWND h, int on);
+/* the pause picture's lines (render_fb(); the same for the click on its mark) */
+#define WIN_PAUSE_LINE3 "or clear Machine > Pause"
+static void win_pause_line2(char *b, size_t n) { snprintf(b, n, "Click the mark or press %s+P to resume", UI_HOSTKEY_NAME); }
+/* A click while the pause picture shows: on its mark, it resumes. Any
+ * click is the window's then, not the guest's (it is not running). 1 = taken. */
+static int win_pause_click(HWND h, UINT m, LPARAM l)
+{
+    if (m != WM_LBUTTONDOWN && m != WM_RBUTTONDOWN && m != WM_MBUTTONDOWN) return 0;
+    if (!ctl_paused || vm_crashed || disk_hold == DG_GONE) return 0;
+    if (m == WM_LBUTTONDOWN) {
+        RECT rc;
+        GetClientRect(h, &rc);
+        int w, ht, v[4], px, py;
+        display_size(&w, &ht);
+        display_view(rc.right, rc.bottom, w, ht, v);
+        char l2[120];
+        win_pause_line2(l2, sizeof l2);
+        if (display_view_pixel(v, w, ht, (short)LOWORD(l), (short)HIWORD(l), &px, &py) &&
+            ui_pause_hit(w, ht, "Paused", l2, WIN_PAUSE_LINE3, px, py))
+            win_pause(h, 0);
+    }
+    return 1;
+}
+
 static int render_fb(HDC dc)
 {
     static uint32_t *pix;
@@ -2732,8 +2757,8 @@ static int render_fb(HDC dc)
                                "the machine resumes by itself");
     else if (paused) {
         char l2[120];
-        snprintf(l2, sizeof l2, "Press %s+P to resume", UI_HOSTKEY_NAME);
-        ui_pause_overlay(pix, w, h, "Paused", l2, "or clear Machine > Pause");
+        win_pause_line2(l2, sizeof l2);
+        ui_pause_overlay(pix, w, h, "Paused", l2, WIN_PAUSE_LINE3);
     }
     RECT rc;
     GetClientRect(g_hwnd, &rc);
@@ -3405,6 +3430,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     }
     if ((m == WM_CHAR || m == WM_SYSCHAR) && input_kbd_active()) return 0;
+    if (win_pause_click(h, m, l)) return 0;
     if (input_tablet_active()) {
         /* the tablet wins: a capture made earlier (a click before the guest's
          * USB driver ran) would send the pointer to the PS/2 mouse instead */

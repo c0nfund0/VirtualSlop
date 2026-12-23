@@ -69,6 +69,24 @@ static inline void ui_pause_text(uint32_t *pix, int w, int h, int cx, int y, int
 
 /* Shade the picture and draw the mark; line1 big ("Paused"), line2 and
  * line3 (may be NULL or "") the way out, below it. */
+/* Where ui_pause_overlay() puts the mark, for a click on it (vslop.c: a
+ * click on the pause mark resumes): 1 = (x, y) is on the ring (or within a
+ * few pixels of it), for the same w, h and lines. */
+static inline int ui_pause_hit(int w, int h, const char *line1, const char *line2, const char *line3,
+                               int x, int y)
+{
+    if (w <= 0 || h <= 0) return 0;
+    int k = h / 400 > 1 ? h / 400 : 1;
+    int text_h = (line1 && *line1 ? 32 * k + 12 * k : 0) + (line2 && *line2 ? 20 * k : 0) +
+                 (line3 && *line3 ? 20 * k : 0);
+    int d = (w < h ? w : h) * 2 / 7;
+    if (d > h - text_h - 24 * k) d = h - text_h - 24 * k;
+    if (d < 24) return 0;
+    int top = (h - d - 16 * k - text_h) / 2;
+    if (top < 0) top = 0;
+    int64_t r = d / 2 + 8, dx = x - w / 2, dy = y - (top + d / 2);
+    return dx * dx + dy * dy <= r * r;
+}
 static inline void ui_pause_overlay(uint32_t *pix, int w, int h, const char *line1, const char *line2,
                                     const char *line3)
 {

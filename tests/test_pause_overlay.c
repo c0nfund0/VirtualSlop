@@ -94,6 +94,26 @@ int main(int argc, char **argv)
     ui_pause_overlay(p, 720, 400, "P\xc3\xa4used", "\x01\x7f\xff", NULL);
     free(p);
     checks++;
+    /* the click on the mark (ui_pause_hit): the bars' centre is on it, the
+     * corners and the text below are not; it moves with the picture's size */
+    {
+        static const int sz[][2] = { { 640, 480 }, { 1024, 768 }, { 1920, 1080 }, { 800, 200 } };
+        for (int i = 0; i < 4; i++) {
+            int w = sz[i][0], h = sz[i][1];
+            static uint32_t pic[1920 * 1080];
+            for (int j = 0; j < w * h; j++) pic[j] = 0;
+            ui_pause_overlay(pic, w, h, "Paused", "line two", "line three");
+            /* the brightest pixel near the middle column above the text: the bars */
+            int by = -1;
+            for (int y = 0; y < h && by < 0; y++)
+                if ((pic[y * w + w / 2 - 2] & 0xFF) > 0x80 || (pic[y * w + w / 2 + (w < h ? w : h) / 28] & 0xFF) > 0xC0) by = y;
+            CHECK(ui_pause_hit(w, h, "Paused", "line two", "line three", w / 2, by >= 0 ? by + 2 : h / 3),
+                  "%dx%d: a click on the mark hits", w, h);
+            CHECK(!ui_pause_hit(w, h, "Paused", "line two", "line three", 2, 2), "%dx%d: the corner misses", w, h);
+            CHECK(!ui_pause_hit(w, h, "Paused", "line two", "line three", w / 2, h - 3), "%dx%d: the bottom misses", w, h);
+        }
+        CHECK(!ui_pause_hit(0, 0, "a", "b", "c", 0, 0) && !ui_pause_hit(30, 20, "a", "b", "c", 15, 10), "too small: no mark, no hit");
+    }
     printf("%s: ui_pause.h: %d checks, %d failed\n", fails ? "FAIL" : "PASS", checks, fails);
     return fails != 0;
 }

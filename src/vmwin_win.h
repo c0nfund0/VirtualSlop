@@ -91,9 +91,10 @@ static struct {
     int loop_host;               /* the host key went down inside it (a tap there leaves the menu) */
     int eat_esc_up;              /* Esc hid the bar: its key-up is not the guest's either */
     HHOOK filter;                /* WH_MSGFILTER while in the menu's loop */
-    HHOOK ll;                    /* WH_KEYBOARD_LL while focused and the host key is the Windows key */
-    HWND ll_win;                 /* ... the window it hands that key to */
-    int ll_down;                 /* ... the Windows key is down (for the repeat bit) */
+    HANDLE ll_thread;            /* -host-key win: the thread holding the WH_KEYBOARD_LL hook */
+    DWORD ll_tid;
+    HWND volatile ll_win;        /* ... the window it hands the Windows key to (NULL: none) */
+    int ll_down;                 /* ... the Windows key is down (for the repeat bit; the hook's thread only) */
     DWORD hint_until;            /* GetTickCount(): the title's hint until then */
     /* tests (tests/test_vmwin_win.c) */
     int test_click;              /* the confirm dialog's button to click as it opens; 0: the user picks */
@@ -228,9 +229,11 @@ static void vmwin_update(HMENU m)
 
 /* MENU: UI_MENU_AUTO (the bar hidden until a tap) or UI_MENU_ALWAYS. The
  * window should have been made for that: AdjustWindowRect(..., always). */
+static void vmw_llkey_set(HWND h, int on);
 static void vmwin_init(HWND h, const VmwOps *ops, int menu)
 {
     vmw.ops = ops;
+    vmw_llkey_set(h, 1);   /* -host-key win: the Windows key's hook */
     if (!vmw.msgbox) vmw.msgbox = vmw_msgbox_real;
     ui_hostkey_reset(&vmw.hk);
     vmw.always = menu == UI_MENU_ALWAYS;
@@ -580,8 +583,8 @@ static int vmwin_key(HWND h, UINT m, WPARAM w, LPARAM l)
  * them to the window as ordinary key messages (the scan code and E0 as
  * the hardware sent them), so Windows never sees it held and Win+P is
  * just P to it - and Host+P to vslop. Only the Windows keys are taken,
- * nothing is stored or passed elsewhere; the hook is removed when the
- * window loses the focus. Injected events (SendInput) are left alone.
+ * nothing is stored or passed elsewhere; while another window is in front
+ * the hook passes everything on. Injected events (SendInput) are left alone.
  * Win+L and Ctrl+Alt+Del cannot be taken (Windows keeps them). */
 static LRESULT CALLBACK vmw_llkey(int code, WPARAM w, LPARAM l)
 {
@@ -601,18 +604,34 @@ static LRESULT CALLBACK vmw_llkey(int code, WPARAM w, LPARAM l)
     }
     return CallNextHookEx(NULL, code, w, l);
 }
+/* The hook lives on a thread of its own, for the window's whole life:
+ * Windows silently drops a low-level hook whose thread is slow to answer
+ * (LowLevelHooksTimeout), and the window's thread may be busy drawing or
+ * saving a snapshot. The hook acts only while the window is in front. */
+static DWORD WINAPI vmw_llkey_thread(LPVOID arg)
+{
+    (void)arg;
+    MSG m;
+    PeekMessageW(&m, NULL, 0, 0, PM_NOREMOVE);   /* this thread's message queue, before anyone posts to it */
+    HHOOK hk = SetWindowsHookExW(WH_KEYBOARD_LL, vmw_llkey, GetModuleHandleW(NULL), 0);
+    if (!hk) return 1;
+    while (GetMessageW(&m, NULL, 0, 0) > 0) DispatchMessageW(&m);
+    UnhookWindowsHookEx(hk);
+    return 0;
+}
 static void vmw_llkey_set(HWND h, int on)
 {
-    on = on && !strcmp(ui_hostkey_def()->opt, "win");
-    if (on && !vmw.ll) {
+    on = on && h && !strcmp(ui_hostkey_def()->opt, "win");
+    if (on && !vmw.ll_thread) {
         vmw.ll_win = h;
-        vmw.ll_down = 0;
-        vmw.ll = SetWindowsHookExW(WH_KEYBOARD_LL, vmw_llkey, GetModuleHandleW(NULL), 0);
-    } else if (!on && vmw.ll) {
-        UnhookWindowsHookEx(vmw.ll);
-        vmw.ll = NULL;
+        vmw.ll_thread = CreateThread(NULL, 0, vmw_llkey_thread, NULL, 0, &vmw.ll_tid);
+        if (!vmw.ll_thread) vmw.ll_win = NULL;
+    } else if (!on && vmw.ll_thread) {
         vmw.ll_win = NULL;
-        vmw.ll_down = 0;
+        PostThreadMessageW(vmw.ll_tid, WM_QUIT, 0, 0);
+        WaitForSingleObject(vmw.ll_thread, 2000);
+        CloseHandle(vmw.ll_thread);
+        vmw.ll_thread = NULL;
     }
 }
 
@@ -652,8 +671,7 @@ static int vmwin_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res)
         KillTimer(h, VMW_TIMER_HINT);
         InvalidateRect(h, NULL, FALSE);
         return 1;
-    case WM_KILLFOCUS: ui_hostkey_reset(&vmw.hk); vmw_llkey_set(h, 0); return 0;   /* and on to the window's own */
-    case WM_SETFOCUS: vmw_llkey_set(h, 1); return 0;
+    case WM_KILLFOCUS: ui_hostkey_reset(&vmw.hk); return 0;   /* and on to the window's own */
     case WM_DESTROY: vmw_llkey_set(h, 0); return 0;
     }
     return 0;
