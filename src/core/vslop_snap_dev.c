@@ -125,6 +125,7 @@ static const char *need_vblk(void)
 {
     return vb.v.pci && vb.disk ? "the snapshot was taken without -hd-bus virtio; this machine has it" : NULL;
 }
+static const char *need_nothing(void) { return NULL; }
 static const char *need_hda(void) { return g_audio ? "the snapshot was taken without -audio; this machine has it" : NULL; }
 const SnapSect snap_sects[] = {
     { SNAP_T_IOA,  snap_save_ioapic, snap_load_ioapic, NULL },
@@ -138,6 +139,7 @@ const SnapSect snap_sects[] = {
     { SNAP_T_XHCI, snap_save_xhci,   snap_load_xhci,   NULL },
     { SNAP_T_E1K,  snap_save_e1k,    snap_load_e1k,    NULL },
     { SNAP_T_VGPU, snap_save_vgpu,   snap_load_vgpu,   NULL },
+    { SNAP_T_VGP1, snap_save_none,   snap_load_vgpu1,  need_nothing },   /* since 0.6: VGP0 with 3D state, in its place */
     { SNAP_T_VFS,  snap_save_vfs,    snap_load_vfs,    NULL },
     { SNAP_T_TPM,  snap_save_tpm,    snap_load_tpm,    NULL },
     { SNAP_T_FWV,  snap_save_fwvars, snap_load_fwvars, NULL },
@@ -171,6 +173,11 @@ static uint32_t snap_dev_seen;   /* the last load's device sections (snap_dev_fi
 int snap_net_dropped;
 int snap_dev_complete(uint32_t seen, int optional)
 {
+    int k0 = snap_sect_find(SNAP_T_VGPU), k1 = snap_sect_find(SNAP_T_VGP1);
+    if (k0 >= 0 && k1 >= 0 && (seen >> k1 & 1)) {   /* VGP1 stands for VGP0 */
+        if (seen >> k0 & 1) return snap_fail("the snapshot has the virtio GPU's state twice: it is damaged");
+        seen |= 1u << k0;
+    }
     snap_dev_seen = seen;
     int kr = snap_sect_find(SNAP_T_VRNG);   /* its section and its PCI function come together */
     if (optional && kr >= 0 && (seen >> kr & 1) && snap_vrng_had_state() && snap_pci_absent(VRNG_SLOT))

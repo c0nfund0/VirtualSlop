@@ -177,6 +177,7 @@ static int snap_build_ex(SnapBuf *out, const CpuState *cpus, int ram_inline)
     for (int i = 0; cpus && i < g_ncpu && i < 64; i++)
         if (snap_virt_refused(i, &cpus[i])) return 0;
     if (!snap_dev_check()) return 0;
+    snap_save_bad = 0;
     uint64_t now = host_ns();
     SnapBuf b = { 0 };
     snap_pu32(&b, SNAP_MAGIC);
@@ -198,6 +199,7 @@ static int snap_build_ex(SnapBuf *out, const CpuState *cpus, int ram_inline)
     snap_save_kbd(&b);
     snap_save_uart(&b);
     snap_dev_save_all(&b);
+    if (snap_save_bad) { free(b.p); return 0; }   /* a device could not save (snap_err says why) */
     CpuState *tmp = cpus ? NULL : (CpuState *)malloc(sizeof *tmp);
     if (!cpus && !tmp) { free(b.p); return snap_fail("out of memory"); }
     for (int i = 0; i < g_ncpu && i < 64; i++) {

@@ -145,6 +145,7 @@ typedef struct {
     uint32_t target;               /* 3D: gallium's pipe_texture_target */
     uint32_t depth, array_size, last_level;   /* 3D dims kept for box/level checks */
     uint64_t est;                  /* 3D: host memory reserved at create (charged to VGPU_MEM_BUDGET) */
+    uint32_t fmt3d, bind, flags, samples;   /* 3D: as created (a snapshot makes it again from them) */
 } VgpuRes;
 #ifndef VGPU_DEFAULT
 #define VGPU_DEFAULT 1             /* virtio-vga unless -vga std (default since 2026-12-17) */
@@ -155,6 +156,9 @@ struct vgpu_state {
     VirtioDev v;
     VgpuRes res[VGPU_MAX_RES];
     uint32_t ctx[VGPU_MAX_CTX];      /* 3D context ids (0 = free slot) */
+    struct VgpuRp *rp[VGPU_MAX_CTX]; /* each context's record for a snapshot (dev/vgpu_replay.h); NULL: none */
+    char ctx_name[VGPU_MAX_CTX][65]; /* each context's debug name, as created */
+    uint8_t ctx_att[VGPU_MAX_CTX][VGPU_MAX_RES / 8];   /* bit = resource slot attached to the context */
     uint64_t mem_used;
     uint64_t mem3d_used;             /* the 3D resources' reservations (VGPU_MEM3D_BUDGET) */
     VioChain chain;
@@ -190,5 +194,8 @@ void vgpu_stat(char *s, size_t n);
 void virtio_gpu_register(void);
 void snap_save_vgpu(SnapBuf *out);
 int snap_load_vgpu(SnapRd *r, int apply);
+int snap_load_vgpu1(SnapRd *r, int apply);   /* SNAP_T_VGP1: with 3D state (docs/GPU3D_SNAPSHOTS.md) */
+void snap_save_none(SnapBuf *out);           /* VGP1's table entry: snap_save_vgpu() writes whichever applies */
+#define VGPU_SNAP3D_MAX   (768ull << 20)  /* most 3D resource contents one snapshot holds (SNAP_DEV_BYTES_MAX is 1 GB) */
 
 #endif /* VSLOP_DEV_DEV_VIRTIO_GPU_H */
