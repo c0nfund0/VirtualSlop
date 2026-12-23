@@ -16,6 +16,23 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- A pulled or disconnected drive no longer kills the VM. When the drive
+  holding a disk image goes away, the guest's reads and writes to it are
+  held and the machine pauses ("the drive holding X is not answering").
+  Plug the drive back in and vslop opens the image again by its path and
+  the machine goes on by itself; the guest sees no error. A different file
+  found at that path is not used. vslop.exe, vslop-manager.exe and
+  vslop-agent.exe are marked "run from swap", so Windows keeps them running
+  when the drive they were started from is pulled.
+- A paused VM's window is shaded dark with a large pause mark and "Press
+  HOST+P to resume" (or, when a disk's drive is gone, "Plug the drive back
+  in"), so a pause is not mistaken for a hang.
+- More host keys: `-host-key win` (the Windows key: the window takes it
+  before Windows does while it has the focus, so Win+P is vslop's) and
+  `-host-key ralt+rshift` (AltGr and Right Shift held together; each alone
+  still types in the guest). Host+W and Input > Send the Windows key give
+  the guest a Windows key. `rshift` gets a warning: a capital letter typed
+  with it runs a shortcut.
 - The VM window's host key can be another key than Right Ctrl, for
   laptops without one: `-host-key ralt|rshift|menu|scrolllock|lctrl|lalt`
   (vm.cfg `host-key`; vslop-manager: Settings > General > "Host key"). The
