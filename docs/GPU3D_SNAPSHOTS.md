@@ -4,7 +4,7 @@ Owner's finding on 0.4.3 (docs/ROADMAP_1.0.md "0.5.0", item 1): a live
 snapshot of a guest that uses 3D (GNOME on Ubuntu 22.04 through Mesa's
 virgl driver) is refused, because the host GPU's state is not saved. This
 is the design for saving and loading that state, the options weighed
-against it, and what is built.
+against it, and what is built so far (the last section).
 
 ## What has to survive
 
@@ -178,3 +178,24 @@ loaded.
   saved, everything destroyed, loaded, drawn again: the pixels equal.
 - On the owner's Windows machine: GNOME with 3D on, snapshot save and
   load, the desktop keeps running (docs/BENCH_REPORTS.md).
+
+## What is built (0.5.0)
+
+Only the first step; the record-and-replay design above is not built yet.
+
+- The refusal says what to do. With a 3D context alive, a live snapshot
+  (and Save state) is refused with: shut the guest down and take the
+  snapshot powered off, or turn 3D off (vslop-manager: Settings > Display
+  > 3D acceleration; command line `-gpu3d off`) and start the VM again
+  (`vgpu_snap_ok()` in src/dev/dev_virtio_gpu.c, reached through
+  `snap_dev_lasting()`).
+- `snapshot check` on the control port (docs/CONTROL_API.md) gives that
+  answer without trying. vslop-manager's Snapshots window asks a running
+  VM, turns Take off and shows why before it is clicked.
+- No `VGP1` section exists yet: snapshots keep the 0.4 layout, and a
+  snapshot taken before a guest starts 3D (or with 3D off) loads as before.
+
+Next steps, in order: the recorder (src/dev/vgpu_replay.c) with its unit
+tests and fuzz target, the backend's resource read/write through an
+explicit iov, the format block-size table, then `VGP1` save and load and
+`tests/test_gpu3d_snap.sh`.
