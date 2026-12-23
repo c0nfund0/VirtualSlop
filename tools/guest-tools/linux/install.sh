@@ -35,19 +35,27 @@ RULE='KERNEL=="vport*", ATTR{name}=="org.virtualslop.agent.0", TAG+="uaccess"'
 RULE_FILE=/etc/udev/rules.d/70-vslop-agent.rules
 SVC_BIN=/usr/local/libexec/vslop-agent/vslop-agent
 UNIT_FILE=/etc/systemd/system/vslop-clock.service
+# Who may hand the service the host's time: the desktop user running this
+# (the clock socket is theirs, mode 0600); run as root, the user sudo came
+# from; none known: root only (the RTC catch-up works without it).
+CLOCK_UID=$(id -u)
+[ "$CLOCK_UID" = 0 ] && CLOCK_UID=${SUDO_UID:-0}
+CLOCK_USER_ARG=
+[ "$CLOCK_UID" != 0 ] && CLOCK_USER_ARG=" --clock-user $CLOCK_UID"
 # No network, no files but its socket in /run/vslop-agent, /dev/rtc0 read
-# only, and of root's rights only setting the clock.
+# only, and of root's rights only setting the clock (and giving its
+# socket to the desktop user: CAP_CHOWN, on a read-only system).
 UNIT="[Unit]
 Description=vslop guest clock: set after the VM stood still (vslop-agent --clock-service)
 ConditionPathExists=/dev/rtc0
 
 [Service]
-ExecStart=$SVC_BIN --clock-service
+ExecStart=$SVC_BIN --clock-service$CLOCK_USER_ARG
 Restart=on-failure
 RestartSec=5
 RuntimeDirectory=vslop-agent
 RuntimeDirectoryMode=0755
-CapabilityBoundingSet=CAP_SYS_TIME
+CapabilityBoundingSet=CAP_SYS_TIME CAP_CHOWN
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

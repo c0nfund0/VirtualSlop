@@ -67,7 +67,7 @@ end = time.time() + 90
 while not re.search(r"(~ #|/ #) ", buf) and time.time() < end:
     send("\r"); pump(0.5)
 expect(r"(~ #|/ #) ", 5)
-sh("mkdir -p /run/vslop-agent; vslop-agent --clock-service 2>/tmp/cs.log & echo $! >/tmp/cs.pid; sleep 3")
+sh("mkdir -p /run/vslop-agent; vslop-agent --clock-service --clock-user 65534 2>/tmp/cs.log & echo $! >/tmp/cs.pid; sleep 3")
 sh("date -s '2001-01-01 00:00:00' >/dev/null")
 if abs(guest_clock() - time.time()) < 3600:
     raise SystemExit("FAIL: the guest's clock did not move to 2001")

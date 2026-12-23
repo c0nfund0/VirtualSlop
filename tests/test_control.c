@@ -818,7 +818,8 @@ static void test_serial(void)
  * guest's ATAPI driver on the IDE secondary channel, programmed I/O */
 static void cd_file(const char *path, uint32_t secs, uint8_t fill)
 {
-    FILE *f = fopen(path, "wb");
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    FILE *f = fd >= 0 ? fdopen(fd, "wb") : NULL;
     if (!f) die("cannot write %s", path);
     uint8_t b[2048];
     memset(b, fill, sizeof b);

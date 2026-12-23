@@ -302,8 +302,10 @@ the seat shut down). Its two jobs:
   time zone and leaves NTP's corrections alone (they move the system
   clock, not the RTC).
 - **The host's time for the desktop agent:** when `clock_settime()` is
-  refused, the agent connects to `/run/vslop-agent/clock.sock` (any local
-  user may; the agent checks with `SO_PEERCRED` that root listens) and
+  refused, the agent connects to `/run/vslop-agent/clock.sock` (mode
+  0600, owned by the user who ran `install.sh`: the unit's `--clock-user
+  UID`; without it only root may; the agent checks with `SO_PEERCRED` that
+  root listens) and
   sends 12 bytes, u64 seconds + u32 nanoseconds UTC; the service sets
   that time only when it is within 3 s of the RTC (UTC, or local time
   when `/etc/adjtime` says `LOCAL`), and answers one byte, a REPLY status.

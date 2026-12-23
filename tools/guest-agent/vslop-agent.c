@@ -1891,7 +1891,8 @@ static int clock_set(uint64_t sec, uint32_t nsec)
  *    snapshot load) and the system clock is moved on by what was lost.
  *    Works with no one logged in, whatever the RTC's time zone, and leaves
  *    NTP's corrections alone (they move the system clock, not the RTC).
- * 2. On CLOCK_SOCK (any local user may connect) a request of 12 bytes,
+ * 2. On CLOCK_SOCK (mode 0600, owned by --clock-user: the desktop user
+ *    install.sh was run by; without it only root) a request of 12 bytes,
  *    u64 seconds + u32 nanoseconds UTC (what the host sent the desktop
  *    agent), sets the clock to it only when it is within CLOCK_GATE_S of
  *    the RTC (UTC, or local time when /etc/adjtime says LOCAL): a user can
@@ -1902,6 +1903,7 @@ static int clock_set(uint64_t sec, uint32_t nsec)
 #define CLOCK_LOST_S    3
 #define CLOCK_GATE_S    3
 static const char *g_rtc_path = "/dev/rtc0", *g_clock_sock = CLOCK_SOCK;
+static long g_clock_uid = -1;   /* --clock-user UID: who may ask (the socket's owner); -1 root only */
 
 static int64_t mono_ns(void)
 {
@@ -1997,7 +1999,11 @@ static int clock_service(void)
     snprintf(a.sun_path, sizeof a.sun_path, "%s", g_clock_sock);
     unlink(g_clock_sock);
     int ls = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (ls < 0 || bind(ls, (struct sockaddr *)&a, sizeof a) || chmod(g_clock_sock, 0666) || listen(ls, 4)) {
+    mode_t um = umask(0177);   /* the socket is made 0600: no moment with more */
+    int bad = ls < 0 || bind(ls, (struct sockaddr *)&a, sizeof a);
+    umask(um);
+    if (!bad && g_clock_uid >= 0 && chown(g_clock_sock, (uid_t)g_clock_uid, (gid_t)-1)) bad = 1;
+    if (bad || listen(ls, 4)) {
         say("cannot listen on %s: %s (clock requests from the desktop agent will not work)", g_clock_sock, strerror(errno));
         if (ls >= 0) close(ls);
         ls = -1;
@@ -2251,7 +2257,15 @@ int main(int argc, char **argv)
         for (int i = 2; i < argc; i++) {
             if (!strcmp(argv[i], "--rtc") && i + 1 < argc) g_rtc_path = argv[++i];
             else if (!strcmp(argv[i], "--clock-sock") && i + 1 < argc) g_clock_sock = argv[++i];
-            else { fprintf(stderr, "usage: vslop-agent --clock-service [--rtc PATH] [--clock-sock PATH]\n"); return 2; }
+            else if (!strcmp(argv[i], "--clock-user") && i + 1 < argc) {   /* a numeric uid */
+                const char *u = argv[++i];
+                char *e = NULL;
+                errno = 0;
+                long v = strtol(u, &e, 10);
+                if (!*u || *e || errno || v < 0 || v > 0x7FFFFFFFL) { fprintf(stderr, "--clock-user: a numeric uid\n"); return 2; }
+                g_clock_uid = v;
+            }
+            else { fprintf(stderr, "usage: vslop-agent --clock-service [--rtc PATH] [--clock-sock PATH] [--clock-user UID]\n"); return 2; }
         }
         return clock_service();
     }

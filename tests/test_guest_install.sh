@@ -108,8 +108,8 @@ grep -q "^Exec=$B/home/.local/bin/vslop-agent" "$B/home/.config/autostart/vslop-
 grep -q "agent started: connected to the host (clipboard: wayland)" "$B/out" || fail "not reported connected with wl-clipboard"
 XDG_RUNTIME_DIR="$B/run" "$B/home/.local/bin/vslop-agent" status | grep -q "^connected" || fail "status"
 cmp -s "$B/home/.local/bin/vslop-agent" "$R/usr/local/libexec/vslop-agent/vslop-agent" || fail "clock service: the agent not copied"
-grep -qx "ExecStart=/usr/local/libexec/vslop-agent/vslop-agent --clock-service" "$R/etc/systemd/system/vslop-clock.service" &&
-    grep -qx "CapabilityBoundingSet=CAP_SYS_TIME" "$R/etc/systemd/system/vslop-clock.service" || fail "clock service: the unit"
+grep -qx "ExecStart=/usr/local/libexec/vslop-agent/vslop-agent --clock-service --clock-user $(id -u)" "$R/etc/systemd/system/vslop-clock.service" &&
+    grep -qx "CapabilityBoundingSet=CAP_SYS_TIME CAP_CHOWN" "$R/etc/systemd/system/vslop-clock.service" || fail "clock service: the unit"
 grep -q '^systemctl daemon-reload$' "$B/stub.log" && grep -q '^systemctl enable vslop-clock.service$' "$B/stub.log" &&
     grep -q '^systemctl restart vslop-clock.service$' "$B/stub.log" || fail "clock service: not enabled and started"
 
@@ -150,7 +150,7 @@ grep -q '^sudo ' "$B/stub.log" && fail "--no-root used sudo"
 grep -qF "echo '$rule' > /etc/udev/rules.d/70-vslop-agent.rules" "$B/out" || fail "--no-root: rule command"
 grep -q "udevadm trigger --action=change --subsystem-match=virtio-ports" "$B/out" || fail "--no-root: trigger command"
 grep -q "install -D -m 755 .*/vslop-agent /usr/local/libexec/vslop-agent/vslop-agent" "$B/out" &&
-    grep -q "^    ExecStart=/usr/local/libexec/vslop-agent/vslop-agent --clock-service" "$B/out" || fail "--no-root: clock service commands"
+    grep -q "^    ExecStart=/usr/local/libexec/vslop-agent/vslop-agent --clock-service --clock-user $(id -u)" "$B/out" || fail "--no-root: clock service commands"
 
 # 5. a prebuilt agent that does not run here: built from linux/src
 if command -v cc >/dev/null; then

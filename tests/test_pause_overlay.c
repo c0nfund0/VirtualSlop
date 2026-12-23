@@ -2,8 +2,11 @@
 /* src/ui_pause.h: a paused VM's picture - shaded, the pause mark in the
  * middle, the words below - on sizes from 1x1 to 4K (ASan/UBSan: nothing
  * outside the buffer). Writes build/vmwin-shots/paused-WxH.ppm to look at. */
+#define _POSIX_C_SOURCE 200809L   /* fdopen */
 #include <stdio.h>
 #include <stdlib.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include "ui_pause.h"
 
 static int checks, fails;
@@ -21,8 +24,9 @@ static void shot(const uint32_t *p, int w, int h, const char *dir)
 {
     char f[300];
     snprintf(f, sizeof f, "%s/paused-%dx%d.ppm", dir, w, h);
-    FILE *o = fopen(f, "wb");
-    if (!o) return;
+    int fd = open(f, O_WRONLY | O_CREAT | O_TRUNC, 0600);   /* the test's own picture: private */
+    FILE *o = fd >= 0 ? fdopen(fd, "wb") : NULL;
+    if (!o) { if (fd >= 0) close(fd); return; }
     fprintf(o, "P6\n%d %d\n255\n", w, h);
     for (size_t i = 0; i < (size_t)w * (size_t)h; i++) { fputc((int)(p[i] >> 16) & 255, o); fputc((int)(p[i] >> 8) & 255, o); fputc((int)p[i] & 255, o); }
     fclose(o);
