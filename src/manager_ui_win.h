@@ -552,8 +552,38 @@ static void ui_head(HDC dc, RECT *r, int *y, const wchar_t *t)
     SelectObject(dc, o); DeleteObject(p);
     *y = a.bottom + ui_px(g_details, 3);
 }
+/* the details pane's "Command line" (manager_cmdline_win.h): the link's
+ * place, for a click; empty when there is none */
+static RECT g_ui_cl_link;
+static int cl_text_for(const VmItem *it, int shell, int expanded, char *out, size_t outn, unsigned *fl, char *err, size_t errn);
+static void ui_details_cmdline(HDC dc, const RECT *r, int *y, const VmItem *it)
+{
+    static char line[8192];
+    char err[300];
+    unsigned fl;
+    if (*y >= r->bottom - ui_px(g_details, 90)) return;
+    ui_head(dc, (RECT *)r, y, L"Command line");
+    if (!cl_text_for(it, 0, 0, line, sizeof line, &fl, err, sizeof err)) snprintf(line, sizeof line, "%s", err);
+    wchar_t *w = (wchar_t *)malloc(sizeof line * sizeof(wchar_t));
+    if (!w) return;
+    u2w(line, w, (int)sizeof line);
+    RECT e = { r->left, *y, r->right, *y + ui_px(g_details, 42) };
+    SelectObject(dc, g_df_small);
+    SetTextColor(dc, RGB(0x1E, 0x24, 0x2C));
+    DrawTextW(dc, w, -1, &e, DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS | DT_NOPREFIX);
+    free(w);
+    *y = e.bottom + ui_px(g_details, 2);
+    RECT k = { r->left, *y, r->right, *y + ui_px(g_details, 18) };
+    SelectObject(dc, g_df_body);
+    SetTextColor(dc, UI_BLUE);
+    DrawTextW(dc, L"Show and copy...", -1, &k, DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_CALCRECT);
+    DrawTextW(dc, L"Show and copy...", -1, &k, DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER);
+    g_ui_cl_link = k;
+    *y = k.bottom + ui_px(g_details, 2);
+}
 static void ui_details_paint(HDC dc, RECT rc)
 {
+    SetRectEmpty(&g_ui_cl_link);
     FillRect(dc, &rc, GetSysColorBrush(COLOR_WINDOW));
     SetBkMode(dc, TRANSPARENT);
     int i = selected();
@@ -610,6 +640,15 @@ static void ui_details_paint(HDC dc, RECT rc)
         y = e.bottom;
     }
     int lw = ui_px(g_details, 96);
+    if (!mgr_labels_empty(&vm->lbl)) {   /* labels.cfg: names checked when read (mgr_label_clean) */
+        char tg[MGR_TAGS * (MGR_TAG_MAX + 2) + 1];
+        mgr_tags_text(&vm->lbl, tg, sizeof tg);
+        y += ui_px(g_details, 6);
+        if (vm->lbl.group[0]) ui_row(dc, &r, &y, lw, "Group", vm->lbl.group);
+        if (vm->lbl.ntag) ui_row(dc, &r, &y, lw, "Tags", tg);
+    }
+    if (vm->lbl.ro && vm->lbl.why[0]) { y += ui_px(g_details, 6); ui_row(dc, &r, &y, lw, MGR_LABELS_FILE, vm->lbl.why); }
+    ui_details_cmdline(dc, &r, &y, it);   /* near the top: the pane does not scroll */
     ui_head(dc, &r, &y, L"System");
     snprintf(line, sizeof line, "%u MB", vm->ram_mb ? vm->ram_mb : 512);
     ui_row(dc, &r, &y, lw, "Memory", line);
@@ -700,6 +739,18 @@ static LRESULT CALLBACK ui_details_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     }
     case WM_ERASEBKGND: return 1;
+    case WM_SETCURSOR: {   /* the hand over the "Command line" link */
+        POINT p;
+        GetCursorPos(&p);
+        ScreenToClient(h, &p);
+        if (LOWORD(l) == HTCLIENT && PtInRect(&g_ui_cl_link, p)) { SetCursor(LoadCursor(NULL, IDC_HAND)); return TRUE; }
+        break;
+    }
+    case WM_LBUTTONUP: {
+        POINT p = { (short)LOWORD(l), (short)HIWORD(l) };
+        if (PtInRect(&g_ui_cl_link, p)) PostMessageW(g_main, WM_COMMAND, IDM_VM_CMDLINE, 0);
+        return 0;
+    }
     }
     return DefWindowProcW(h, m, w, l);
 }
@@ -724,7 +775,7 @@ static const wchar_t *const ui_page_names[PG_N] = { L"General", L"System", L"Dis
 static const int ui_page_icons[PG_N] = { IC_CAT_GENERAL, IC_CAT_SYSTEM, IC_CAT_DISPLAY, IC_CAT_STORAGE, IC_CAT_NETWORK, IC_CAT_SHARE,
                                          IC_CAT_SOUND, IC_CAT_SECURITY, IC_CAT_REMOTE, IC_CAT_USB };
 static const struct { int id, page; } ui_page_of[] = {
-    { IDC_GEN_NAME, PG_GENERAL }, { IDC_GEN_OS, PG_GENERAL }, { IDC_GEN_NOTE, PG_GENERAL }, { IDC_CLOSE, PG_GENERAL },
+    { IDC_GEN_NAME, PG_GENERAL }, { IDC_GEN_OS, PG_GENERAL }, { IDC_GEN_NOTE, PG_GENERAL }, { IDC_GEN_GROUP, PG_GENERAL }, { IDC_GEN_TAGS, PG_GENERAL }, { IDC_CLOSE, PG_GENERAL },
     { IDC_ONCRASH, PG_GENERAL }, { IDC_HEADLESS, PG_GENERAL }, { IDC_MENU_ALWAYS, PG_GENERAL }, { IDC_HOSTKEY, PG_GENERAL }, { IDC_DBG_STAT, PG_GENERAL }, { IDC_DBG_NET, PG_GENERAL },
     { IDC_DBG_KEYS, PG_GENERAL }, { IDC_DBG_INTR, PG_GENERAL }, { IDC_DBG_AHCI, PG_GENERAL }, { IDC_DBG_XHCI, PG_GENERAL },
     { IDC_EXTRA, PG_GENERAL },

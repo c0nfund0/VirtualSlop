@@ -24,6 +24,7 @@
 #endif
 #include "manager_core.h"
 #include "manager_usb.h"
+#include "manager_cmdline.h"   /* mgr_secret_hide(): show's extra options */
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
@@ -143,6 +144,9 @@ static int vl_load(const VmlibHost *h, VlVm *v)
     v->ok = mgr_vm_parse(b, n, &v->vm, e, sizeof e);
     free(b);
     if (!v->ok) snprintf(v->err, sizeof v->err, "vm.cfg: %.280s", e);
+    /* labels.cfg (the group and tags, 0.6): after vm.cfg, which clears them */
+    b = mgr_join(v->dir, MGR_LABELS_FILE, p, sizeof p) ? h->read_file(p, MGR_LABELS_MAX_FILE + 1, &n) : NULL;
+    if (b) { mgr_labels_parse(b, n, &v->vm.lbl); free(b); }
     return v->ok;
 }
 
@@ -308,6 +312,11 @@ static void vl_print_list(FILE *f, const VmlibHost *h, VlVm *v, int n, int json)
             fputs(", \"folder\": ", f); vl_json_str(f, v[i].dir);
             fputs(", \"os\": ", f); vl_json_str(f, v[i].vm.os);
             fputs(", \"type\": ", f); vl_json_str(f, vl_type(&v[i]));
+            fputs(", \"group\": ", f);   /* 0.6: labels.cfg */
+            if (v[i].vm.lbl.group[0]) vl_json_str(f, v[i].vm.lbl.group); else fputs("null", f);
+            fputs(", \"tags\": [", f);
+            for (int t = 0; t < v[i].vm.lbl.ntag; t++) { if (t) fputs(", ", f); vl_json_str(f, v[i].vm.lbl.tag[t]); }
+            fputs("]", f);
             fputs(", \"state\": ", f);
             vl_json_str(f, st == VL_ERROR ? "error" : vl_up(st) ? (st == VL_SVC_STARTING ? "starting" : st == VL_SVC_STOPPING ? "stopping" : "running") :
                                                 st == VL_SAVED ? "saved" : "stopped");
@@ -763,6 +772,7 @@ static void vl_hide_token(const char *in, char *out, size_t outn)
 }
 static void vl_line(const char *key, const char *val) { if (val && *val) printf("%-15s %s\n", key, val); }
 
+static void vl_say(FILE *f, const char *s);
 static int vl_show(VlCtx *c, VlVm *v)
 {
     const VmlibHost *h = c->h;
@@ -784,6 +794,13 @@ static int vl_show(VlCtx *c, VlVm *v)
     if (!v->ok) { vl_line("Error:", v->err); return 1; }
     vl_line("Type:", vl_type(v));
     vl_line("Note:", vm->desc);
+    if (vm->lbl.group[0]) { printf("%-15s ", "Group:"); vl_say(stdout, vm->lbl.group); printf("\n"); }
+    if (vm->lbl.ntag) {
+        char tg[MGR_TAGS * (MGR_TAG_MAX + 2) + 1];
+        mgr_tags_text(&vm->lbl, tg, sizeof tg);
+        printf("%-15s ", "Tags:"); vl_say(stdout, tg); printf("\n");
+    }
+    if (vm->lbl.ro && vm->lbl.why[0]) { printf("%-15s ", MGR_LABELS_FILE ":"); vl_say(stdout, vm->lbl.why); printf("\n"); }
     snprintf(b, sizeof b, vm->ram_mb ? "%u MB" : "default", vm->ram_mb); vl_line("Memory:", b);
     snprintf(b, sizeof b, "%d", vm->cpus ? vm->cpus : 1); vl_line("CPUs:", b);
     vl_line("Firmware:", vm->bios[0] ? vm->bios : "built-in BIOS");
@@ -814,13 +831,18 @@ static int vl_show(VlCtx *c, VlVm *v)
         vl_line("Option:", b);
     }
     vl_line("Debug:", vm->debug);
-    vl_line("Extra options:", vm->extra);
-    static char store[MGR_RUN_ARGS][MGR_PATH];
+    {   /* a token in the extra options is not shown (manager_cmdline.h) */
+        char ex[MGR_EXTRA + 64];
+        mgr_secret_hide_ex(vm->extra, ex, sizeof ex, 1);
+        vl_line("Extra options:", ex);
+    }
+    static char store[MGR_RUN_ARGS][MGR_PATH], hid[VL_ARGS_MAX][MGR_PATH];
     const char *args[VL_ARGS_MAX];
     char err[300];
     static char line[8192];
     int n = vl_start_args(h, c->exe, v, 0, NULL, 0, args, store, err, sizeof err);
-    if (n > 0) {   /* -control pipe:ID has no token: nothing in it to hide */
+    if (n > 0) {   /* -control pipe:ID has no token; the extra options may have one */
+        for (int i = 0; i < n; i++) { mgr_secret_hide(args[i], hid[i], MGR_PATH); args[i] = hid[i]; }
         vl_cmdline_text(args, n, line, sizeof line);
         vl_line("Start command:", line);
     } else vl_line("Start command:", err);
@@ -1007,7 +1029,8 @@ static int vl_clone_name(VlClone *k, const char *path, const char *ext, char *ou
         int w = d2 && d2 != base ? snprintf(out, outn, "%.*s%s%s", (int)(d2 - base), base, suf, d2)
                                  : snprintf(out, outn, "%s%s%s", base, suf, e);
         if (w < 0 || (size_t)w >= outn || !out[0] || out[0] == '.') return 0;
-        int taken = !vl_casecmp(out, "vm.cfg") || !vl_casecmp(out, "manager.cfg") || !vl_casecmp(out, "snapshots.cfg");
+        int taken = !vl_casecmp(out, "vm.cfg") || !vl_casecmp(out, "manager.cfg") || !vl_casecmp(out, "snapshots.cfg") ||
+                    !vl_casecmp(out, MGR_LABELS_FILE);
         for (int j = 0; j < k->nused && !taken; j++) taken = !vl_casecmp(k->used[j], out);
         if (taken) continue;
         if (k->nused < DC_JOBS_MAX + 4) snprintf(k->used[k->nused++], MGR_PATH, "%s", out);
@@ -1139,6 +1162,11 @@ static int vl_clone(VlCtx *c, VlVm *v, const char *newname)
         char name[32] = "manager.cfg";
         ok = vl_clone_job(&k, dir, name, sizeof name, DC_FILE, NULL);
         if (ok) snprintf(k.dst[k.n - 1], MGR_PATH, "manager.cfg");
+    }
+    if (ok && mgr_join(dir, MGR_LABELS_FILE, mcfg, sizeof mcfg) && h->is_file(mcfg)) {   /* the group and tags go along */
+        char name[32] = MGR_LABELS_FILE;
+        ok = vl_clone_job(&k, dir, name, sizeof name, DC_FILE, NULL);
+        if (ok) snprintf(k.dst[k.n - 1], MGR_PATH, MGR_LABELS_FILE);
     }
     if (!ok) { fprintf(stderr, "vslop clone: \"%s\": more than %d files to copy, or a path too long\n", vl_name(v), DC_JOBS_MAX); return 1; }
     /* a new machine to the guest: a new SMBIOS UUID */

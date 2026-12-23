@@ -16,6 +16,16 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- vslop-manager: **Show command line...** (the VM list's right-click
+  menu, and "Command line" in the details pane) shows the exact command
+  the manager starts the VM with, quoted for Command Prompt or
+  PowerShell, with a Copy button; "Expanded" shows the options vm.cfg
+  turns into instead of `-config`. Tokens and passwords read `<hidden>`.
+- vslop-manager: groups and tags. Settings > General gives a VM a group
+  and tags; the list has a Group column, is ordered by group (or by the
+  column header clicked) and can show one group or one tag. Kept in the
+  VM folder's new `labels.cfg`, so older vslop and manager versions load
+  the VM unchanged. `vslop show` and `vslop list --json` show them.
 - A pulled or disconnected drive no longer kills the VM. When the drive
   holding a disk image goes away, the guest's reads and writes to it are
   held and the machine pauses ("the drive holding X is not answering").
@@ -55,6 +65,8 @@ moves those lines under a new version heading (docs/RELEASING.md).
   the VM window.
 
 ### Fixed
+- `vslop show NAME` no longer prints a `token=` that manager.cfg's extra
+  options hold, in "Extra options" or in "Start command" (`<hidden>`).
 - The RTC's alarm rang only when every field was "don't care", so a
   Linux guest never got an RTC interrupt (`/proc/interrupts`: rtc0 0) and
   `hwclock --hctosys` timed out waiting for the clock tick: Linux runs

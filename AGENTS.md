@@ -370,6 +370,9 @@ How the build and tests compile these: docs/CODING.md 1.3a.
   `src/manager_import.h` - Import of a vslop command line (split as
   cmd.exe would, checked by `vslop -check-args`, vm.cfg, disk plans);
   `tests/test_import.sh` (+ `test_import.c`, `test_import_chk.c`);
+  `src/manager_labels.h` (+ `_win.h`: labels.cfg, the group and tags,
+  the list's Group column, order and filter; 0.6), `src/manager_cmdline.h`
+  (+ `_win.h`: Show command line..., secrets hidden; 0.6);
   `src/manager_capt.h` (names, folder, sorting; unit-tested in
   `tests/test_manager.c`) + `src/manager_capt_win.h` - the Captures
   window (a VM's screenshots and recordings)

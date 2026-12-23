@@ -254,3 +254,18 @@
 #define IDC_DS_GB       1974
 #define IDC_DS_NOW      1975
 #define IDC_SECUREBOOT  1980
+/* 0.6: groups and tags (manager_labels_win.h), Show command line
+ * (manager_cmdline_win.h) */
+#define IDC_GEN_GROUP   1985   /* Settings > General */
+#define IDC_GEN_TAGS    1986
+#define IDC_TAGFILTER   1987   /* the main window: the list's tag filter */
+#define IDC_TAGLABEL    1988
+#define IDD_CMDLINE     117
+#define IDM_VM_CMDLINE  1577
+#define IDC_CMD_SHCMD   1990
+#define IDC_CMD_SHPS    1991
+#define IDC_CMD_EXPAND  1992
+#define IDC_CMD_TEXT    1993
+#define IDC_CMD_NOTE    1994
+#define IDC_CMD_COPY    1995
+#define IDC_CMD_INTRO   1996

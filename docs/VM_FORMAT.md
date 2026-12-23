@@ -11,6 +11,7 @@ vslop VMs\
   Windows 11\
     vm.cfg            the VM: settings and devices (this document)
     manager.cfg       the manager's own extras for it (debug flags, extra options)
+    labels.cfg        its group and tags in the manager (0.6; below)
     disk.vdi          its disk(s), unless vm.cfg points elsewhere
     tpm.state         the TPM's permanent state (-tpm)
     efivars.fd        UEFI variables: boot entries, Secure Boot keys (-bios-vars)
@@ -118,6 +119,38 @@ Every other key is the command-line option of the same name: `m`, `smp`,
 explains each option). Paths in `bios`, `bios-vars`, `tpm`, `snapdir`,
 `kernel`, `initrd`, `agent-dir`, `guest-tools`, `disk`, `share` are
 relative to the folder.
+
+## labels.cfg: the group and tags (vslop-manager 0.6)
+
+The manager's group and tags of a VM (Settings > General) live in a file
+of their own, because vm.cfg and manager.cfg cannot take a new key: vslop
+and every manager before 0.6 stop at a key they do not know in vm.cfg,
+and an older manager that cannot read manager.cfg drops its debug and
+extra options. Nothing but vslop-manager 0.6 and later (and `vslop show`,
+`vslop list --json`) ever opens labels.cfg, so a VM with a group still
+starts in vslop 0.5 and loads in manager 0.5 exactly as before
+(`tests/test_compat.sh` checks it). `vslop clone` copies it.
+
+    # vslop-manager's group and tags for this VM (not vslop options)
+    format = 1
+    group = Lab VMs
+    tag = ci
+    tag = windows
+
+- Read with vslop's config lexer (UTF-8, no control characters), at
+  most 8 KB. `group` once (at most 48 bytes), `tag` once per tag (at most
+  16, 32 bytes each). Names are trimmed and each run of spaces becomes
+  one; a control character, an invisible one (U+200B-U+200F, direction
+  overrides U+202A-U+202E and U+2066-U+2069, U+FEFF and the like) or a
+  comma in a tag is refused. Tags are compared without ASCII case.
+- A key this manager does not know is ignored (later managers may add
+  some). `format` above 1, or a line that breaks the rules: the labels
+  are shown as far as they read, the reason is shown, and the manager
+  never writes over the file.
+- No group and no tags: the manager removes the file. Written the way
+  vm.cfg is (a temporary `labels.cfg.new`, then renamed over it).
+- Code: `src/manager_labels.h`; `tests/test_manager.c` (rules, hostile
+  and random files), fuzz target `config` (bit 7 of the first byte).
 
 ## snapshots.cfg: disk snapshots
 
@@ -258,7 +291,10 @@ vslop-manager:
 
 What may change: new keys and values (a vslop older than the file then
 stops at the first one it does not know, with its line number, which is
-the intended refusal), new optional sections, new files in the folder.
+the intended refusal), new optional sections, new files in the folder
+(such as `labels.cfg`, 0.6: data a newer manager keeps that older
+programs need not read goes into a file of its own, never a new vm.cfg
+or manager.cfg key).
 
 `tests/test_compat.sh` holds vslop to this: it loads what vslop 0.2 and
 0.3 wrote (`tests/compat/0.2/`, `tests/compat/0.3/`, written by those
