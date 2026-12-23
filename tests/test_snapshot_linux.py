@@ -88,8 +88,10 @@ class Serial:
 def irqs(ser):
     """Per-CPU local timer counts (LOC), or the PIC timer's (-noapic)."""
     start = ser.mark
-    ser.send("grep -E '^ *(LOC|0):' /proc/interrupts; echo irqs-done\r")
-    m = ser.expect(r"(?<!echo )irqs-done\r?\n", 10)
+    # irqs-$((5+6)): the typed command's echo, which a "tick" line may
+    # split, never matches; only the shell's output does
+    ser.send("grep -E '^ *(LOC|0):' /proc/interrupts; echo irqs-$((5+6))\r")
+    m = ser.expect(r"irqs-11\r?\n", 10)
     text = ser.buf[start:m.start()]
     for name in ("LOC:", "0:"):
         for line in text.splitlines():
