@@ -2177,10 +2177,12 @@ static void mempages_help(HWND d)
 static void disk_size_dialog(HWND d, const VmItem *it, const char *file);   /* manager_vmops_win.h */
 static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
 {
-    static VmItem *it;
+    /* it = &item, the window's own copy: g_vms is freed by every list_refresh(),
+     * which can run while the window is open (WM_ACTIVATEAPP, the self-test) */
+    static VmItem item, *it = &item;
     switch (m) {
     case WM_INITDIALOG: {
-        it = (VmItem *)l;
+        item = *(const VmItem *)l;
         MgrVm *vm = &it->vm;
         wchar_t title[MGR_NAME + 32], nm[MGR_NAME];
         u2w(vm->name[0] ? vm->name : "VM", nm, MGR_NAME);
@@ -2618,6 +2620,8 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             char err[300];
             if (!vm_save(it->dir, &v, err, sizeof err)) { ask(d, MB_OK | MB_ICONERROR, "Cannot save: %s", err); return TRUE; }
             it->vm = v;
+            for (int k = 0; k < g_nvms; k++)   /* the list's entry too, until its next list_refresh() */
+                if (!_wcsicmp(g_vms[k].dir, it->dir)) g_vms[k].vm = v;
             EndDialog(d, IDOK);
             return TRUE;
         }
@@ -4238,6 +4242,48 @@ static void st_labels_cmdline(HWND mw, const wchar_t *lib, const char *name1, co
     ST(vm_save(g_vms[i].dir, &sv, err, sizeof err), "save without labels: %s", err);
     join_w(p, dir1, L"" MGR_LABELS_FILE);
     ST(!file_exists_w(p), "no labels: labels.cfg removed");
+    list_refresh(dir1);
+}
+
+/* Settings open while the list is read again (list_refresh() frees g_vms; a
+ * VM folder that sorts first moves the open VM's entry): OK still saves the
+ * VM the window was opened for, and no other. The window once kept a pointer
+ * into g_vms: this saved the other VM, or crashed on freed memory. */
+static void st_settings_refresh(HWND mw, const wchar_t *lib, const char *name1, const wchar_t *dir1)
+{
+    static const char other[] = "name = AAA refresh\nm = 64\n";
+    wchar_t d2[WPATH], p[WPATH];
+    char err[300];
+    list_refresh(dir1);
+    int i = find_vm(name1);
+    ST(i >= 0, "the first VM for Settings over a refresh");
+    if (i < 0) return;
+    MgrVm keep = g_vms[i].vm;
+    HWND sd = CreateDialogParamW(g_inst, MAKEINTRESOURCEW(IDD_SETTINGS), mw, settings_proc, (LPARAM)&g_vms[i]);
+    ST(sd != NULL, "settings over a refresh");
+    if (!sd) return;
+    join_w(d2, lib, L"AAA refresh");
+    mkdirs_w(d2);
+    join_w(p, d2, L"vm.cfg");
+    write_file_w(p, other, sizeof other - 1);
+    list_refresh(NULL);
+    set_text8(sd, IDC_GEN_NOTE, "saved after a refresh");
+    SendMessageW(sd, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+    DestroyWindow(sd);
+    size_t n = 0;
+    char *b = read_file_w(p, CFG_MAX_FILE, &n);
+    ST(b && n == sizeof other - 1 && !memcmp(b, other, n), "Settings over a refresh: the VM that moved in is untouched: %s", b ? b : "(none)");
+    free(b);
+    join_w(p, dir1, L"vm.cfg");
+    b = read_file_w(p, CFG_MAX_FILE, &n);
+    ST(b && strstr(b, "saved after a refresh"), "Settings over a refresh: saved into its own VM");
+    free(b);
+    i = find_vm(name1);
+    ST(i >= 0 && !strcmp(g_vms[i].vm.desc, "saved after a refresh"), "Settings over a refresh: the list's entry updated");
+    /* clean up: the second VM gone, the first one as it was */
+    join_w(p, d2, L"vm.cfg"); DeleteFileW(p);
+    RemoveDirectoryW(d2);
+    ST(vm_save(dir1, &keep, err, sizeof err), "Settings over a refresh: restored: %s", err);
     list_refresh(dir1);
 }
 
@@ -6558,6 +6604,7 @@ static int selftest(const wchar_t *libarg)
         }
     }
     st_labels_cmdline(mw, lib, name1, dir1);
+    st_settings_refresh(mw, lib, name1, dir1);
     show_log(dir1);
     if (g_logdlg) { SetWindowPos(g_logdlg, NULL, 0, 0, 700, 300, SWP_NOZORDER | SWP_NOMOVE); join_w(p, lib, L"log.bmp"); ST(save_bmp(g_logdlg, p), "log picture"); }
     upd_selftest(mw, lib);

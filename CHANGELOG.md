@@ -128,6 +128,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   row in the details pane ("not set: the guest agent is not allowed to do
   this" and the like), from a new "guest clock: not set: REASON" line in
   the control port's `agent`.
+- vslop-manager: the Settings window works on its own copy of the VM;
+  it kept a pointer into the VM list, so the list read again while it was
+  open (the manager's self-test under Wine did, now and then) could save
+  the settings into another VM or crash the manager.
 
 ## [0.4.3]
 
