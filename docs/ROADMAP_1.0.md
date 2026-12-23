@@ -165,6 +165,47 @@ entry and a sinkhole answer are used by the guest; the format documents carry a 
 
 ## 0.5 - everything on Windows, signed, installed
 
+**Owner's findings on 0.4.3 (2026-12-23), first in 0.5:**
+
+1. **Snapshots with `-gpu3d on` while the guest uses 3D** (a GNOME
+   desktop) are refused: the host GPU's state is not saved. Design first
+   (docs/GPU3D_SNAPSHOTS.md): keep per context the commands that create
+   lasting objects (shaders, states, samplers, surfaces, vertex
+   elements), read every 3D resource's contents back through the
+   renderer, and on load make the contexts and resources again, upload
+   the contents and replay the kept commands; refuse (as now) whatever
+   cannot be replayed. Until then the refusal says what to do and the
+   manager's Snapshot button says why before it is pressed.
+2. **Machine > Load snapshot offers `*.snap` files** but a VM started from
+   its folder (every manager VM) keeps live snapshots as
+   `Snapshots/{uuid}.state` + `.vdi` images named in snapshots.cfg. The
+   menu lists those snapshots by name (as the manager's Snapshots
+   window) and loads the chosen one; the file dialog stays only for
+   `-snapdir` machine snapshots.
+3. **Host key combinations** (follow-up to 0.4.3's `-host-key`): two keys
+   held together as the host key, e.g. `-host-key ralt+rshift`, Right
+   Alt + Right Shift, Left Ctrl + Left Alt; the manager's list offers the
+   common pairs.
+4. **The DEV guest froze** (no input, no picture change) until Save state
+   and a restore brought it back. Leads: (a) a lost CPU wake-up - a CPU
+   halted waiting for a timer or interrupt that never comes (STATE.md's
+   `-timeout` watchdog note on KVM); pausing and restoring re-arms
+   everything; add a watchdog that sees a halted CPU past its timer
+   deadline, logs which interrupt was lost and wakes it; (b) the restore
+   changed IA32_TSC_ADJUST on every CPU (guest log: "TSC ADJUST differs:
+   CPU0 0 --> -245217820156. Restoring"), so Linux reset it and its clock
+   jumped; journald was killed by its watchdog right after - restore the
+   TSC without moving TSC_ADJUST (WHP's TSC offset, not a TSC write). Ask
+   the owner for that run's console.log.
+5. **Pause / resume in the manager**: a toolbar button and a menu item
+   (and the right-click menu) for the selected running VM, through the
+   control port's `pause`/`resume`; the list shows "Paused".
+6. **Devices > Insert Guest Tools CD** in the VM window: puts the bundled
+   vslop-tools.iso into the CD drive of the running VM (a CD drive is
+   added at start when the VM has none), with eject; the control port
+   gets `cdrom insert FILE|tools` and `cdrom eject` (media change with
+   the ATAPI unit-attention the guest expects).
+
 - Raw base disks in snapshots.cfg are checked by size and modification
   time (found in 0.4's format review): a VM folder copied without file
   times (some zip tools, Linux <-> Windows) refuses its snapshots. A
