@@ -20,6 +20,7 @@
 #define MANAGER_CORE_H
 
 #include "core/vslop_config.h"
+#include "manager_labels.h"   /* labels.cfg: the group and tags */
 #include <ctype.h>
 #include <stdint.h>
 
@@ -100,6 +101,8 @@ typedef struct {
     /* manager.cfg */
     char debug[128];              /* VSLOP_DEBUG for the child, e.g. "stat,net" */
     char extra[MGR_EXTRA];        /* more command-line options, appended */
+    /* labels.cfg (0.6, manager_labels.h): read after vm.cfg (mgr_vm_parse() clears it) */
+    MgrLabels lbl;                /* the group and tags */
 } MgrVm;
 
 /* the manager's own settings */
@@ -952,11 +955,15 @@ static int mgr_name_ok(const char *name, char *why, size_t whyn)
  * CommandLineToArgvW and the C runtime give it back unchanged: 2n
  * backslashes before a quote mean n backslashes, 2n+1 mean n and a
  * literal quote; backslashes elsewhere are literal. 1 = ok. */
-static int mgr_quote_arg(const char *in, char *out, size_t outn)
+static int mgr_quote_arg_q(const char *in, char *out, size_t outn, int force);
+static int mgr_quote_arg(const char *in, char *out, size_t outn) { return mgr_quote_arg_q(in, out, outn, 0); }
+/* the same, in quotes also without a space when force (manager_cmdline.h:
+ * cmd.exe's special characters are plain text inside quotes) */
+static int mgr_quote_arg_q(const char *in, char *out, size_t outn, int force)
 {
     size_t o = 0;
 #define QOUT(c) do { if (o + 1 >= outn) return 0; out[o++] = (c); } while (0)
-    if (*in && !strpbrk(in, " \t\n\v\"")) {
+    if (*in && !force && !strpbrk(in, " \t\n\v\"")) {
         for (const char *p = in; *p; p++) QOUT(*p);
         out[o] = 0;
         return 1;
