@@ -19,14 +19,18 @@ dev-build.yml (docs/RELEASING.md). Standard library only (CODING.md 8).
         The licence texts of the libraries linked into the builds
         (OpenSSL, libtpms, TRE, virglrenderer, libepoxy), taken from the source tarballs pinned in
         tools/third_party.lock (downloaded, or from DIR, and checked against
-        the SHA-256 there) into OUTDIR as NAME-VERSION-FILE.
+        the SHA-256 there; a git: pin is fetched by tools/fetch_pinned.sh,
+        which checks the commit) into OUTDIR as NAME-VERSION-FILE.
 """
 import hashlib
 import io
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tarfile
+import tempfile
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -111,10 +115,33 @@ def lock_entries(root=ROOT):
             yield name, ver, sha, url
 
 
+def licences_git(outdir, name, ver, root=ROOT):
+    """NAME's licence files from the commit the lock pins (fetch_pinned.sh)."""
+    want = LICENCE_FILES[name]
+    with tempfile.TemporaryDirectory() as tmp:
+        r = subprocess.run([os.path.join(root, "tools", "fetch_pinned.sh"), name, tmp],
+                           stdout=subprocess.PIPE, universal_newlines=True)
+        if r.returncode != 0:
+            die("%s: tools/fetch_pinned.sh refused it" % name)
+        src = r.stdout.strip().splitlines()[-1]
+        found = []
+        for w in want:
+            p = os.path.join(src, w)
+            if os.path.isfile(p) and not os.path.islink(p):
+                shutil.copyfile(p, os.path.join(outdir, "%s-%s-%s" % (name, ver, w)))
+                found.append(w)
+        if set(found) != set(want):
+            die("%s: no %s in its source" % (name, ", ".join(sorted(set(want) - set(found)))))
+    print("%s %s: %s" % (name, ver, ", ".join(sorted(found))))
+
+
 def licences(outdir, from_dir=None, root=ROOT):
     os.makedirs(outdir, exist_ok=True)
     for name, ver, sha, url in lock_entries(root):
         if name not in LICENCE_FILES:
+            continue
+        if sha.startswith("git:"):   # pinned by commit: tools/fetch_pinned.sh checks it
+            licences_git(outdir, name, ver, root)
             continue
         local = os.path.join(from_dir, os.path.basename(url)) if from_dir else None
         if local and os.path.exists(local):

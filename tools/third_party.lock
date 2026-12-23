@@ -36,14 +36,18 @@
 openssl 3.5.10 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03 https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz
 libtpms 0.10.3 624b1bb12f0c491c1bcad7ea5255997a3b2620a05daae3d6ad0f803891cb4723 https://github.com/stefanberger/libtpms/archive/refs/tags/v0.10.3.tar.gz
 tre 0.9.0 f57f5698cafdfe516d11fb0b71705916fe1162f14b08cf69d7cf86923b5a2477 https://github.com/laurikari/tre/releases/download/v0.9.0/tre-0.9.0.tar.gz
-# virglrenderer: the host 3D renderer for -gpu3d (MIT; the guest's Venus/Vulkan
-#   stream runs on the host GPU; WHP build first). GitLab release archive; hash
-#   computed from the download on 2026-12-21.
-virglrenderer 1.3.0 065bc56e89e6f631f96101cd62eba0748e48eb888b434edc86e89d05395e76f3 https://gitlab.freedesktop.org/virgl/virglrenderer/-/archive/1.3.0/virglrenderer-1.3.0.tar.gz
-# libepoxy: virglrenderer requires it (>= 1.5.4) even for a Venus-only build;
-#   cross-built for MinGW by tools/build_mingw_virgl.sh. GitHub release
-#   archive; hash computed from the download on 2026-12-22.
-libepoxy 1.5.10 a7ced37f4102b745ac86d6a70a9da399cc139ff168ba6b8002b4d8d43c900c15 https://codeload.github.com/anholt/libepoxy/tar.gz/refs/tags/1.5.10
+# virglrenderer: the host 3D renderer for -gpu3d (MIT; its OpenGL renderer
+#   since 0.4.3). Pinned by commit (git:, tools/fetch_pinned.sh): upstream
+#   publishes no release file, and the forge's generated archive changed its
+#   bytes on 2026-12-23 with the same files (the 2026-12-21 hash 065bc56e...
+#   no longer matched; its tree compared equal to this commit's). The commit
+#   tag 1.3.0 names (git ls-remote, 2026-12-23: refs/tags/1.3.0^{}).
+virglrenderer 1.3.0 git:ca50e008863837e094747a69974dde3ae148aeaa https://gitlab.freedesktop.org/virgl/virglrenderer.git
+# libepoxy: virglrenderer requires it (>= 1.5.4); cross-built for MinGW by
+#   tools/build_mingw_virgl.sh. Pinned by commit for the same reason (it was a
+#   codeload archive, hash a7ced37f..., whose tree compared equal to this
+#   commit's on 2026-12-23); refs/tags/1.5.10^{}.
+libepoxy 1.5.10 git:c84bc9459357a40e46e2fec0408d04fbdde2c973 https://github.com/anholt/libepoxy.git
 # CodeQL CLI bundle for tools/codeql_gate.sh --local (Apache-2.0), from
 # github/codeql-action's release; the bundle's own upstream checksum file is
 # pinned too and both are verified on download (tools/fetch_codeql.sh).
