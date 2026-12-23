@@ -254,6 +254,17 @@ The owner approved the split into 0.5.0 through 0.8.0 on 2026-12-20.
   the per-user agent for clipboard and files (they belong to the
   desktop session), talking over a local socket only the user's session
   may use - the same split as the Windows service.
+  Done (feature/0.5-clock): TIME_SET at HELLO and when the Windows host
+  says it woke (`WM_POWERBROADCAST`), the clock-jump check against
+  `QueryUnbiasedInterruptTime`; IRQ 8 found - cmos.c's alarm rang only
+  with every field "don't care", and Linux runs /dev/rtc's update
+  interrupts on an exact alarm (`tests/test_rtc.sh`,
+  `tests/test_rtc_linux.sh`); the Linux clock service
+  (`vslop-agent --clock-service`, docs/GUEST_AGENT.md "Clock service
+  (Linux)"): RTC against the guest's monotonic clock, plus the desktop
+  agent's requests near the RTC's time, so no relay was needed. Open:
+  WHP runs (host sleep, `hwclock --hctosys` on DEV), the manager saying
+  when the clock could not be set, a pause of minutes on WHP.
 - The Windows guest agent as a service (found while building 0.4): the
   part that sets the clock (and shuts down) runs as a small SYSTEM
   service, the desktop part (clipboard, files) talks to it over a local
