@@ -19,17 +19,19 @@ It asks sudo once to install the clipboard tool your session needs
 (wl-clipboard on Wayland, xclip on X11) and a udev rule that gives the user
 at the desktop the agent's port (/etc/udev/rules.d/70-vslop-agent.rules),
 copies the agent to ~/.local/bin, adds an autostart entry, starts it and
-says whether it is connected. Safe to run again. Options: --no-packages,
---no-root (prints the root commands instead), --no-start.
+says whether it is connected. Where systemd runs it also installs the
+clock service (vslop-clock.service: the guest's clock set again after the
+VM was paused, the host slept or a snapshot was loaded). Safe to run
+again. Options: --no-packages, --no-root (prints the root commands
+instead), --no-start, --no-clock.
 Files from the host land in ~/Downloads/vslop; send one to the host with
     vslop-agent send FILE...
 Is it connected?   vslop-agent status
 "no agent port": vslop was started without -agent (or -guest-tools).
 The agent also tells vslop the guest's addresses, shuts the guest down
 when vslop asks (systemctl poweroff; Shut down tries it before the power
-button) and sets the clock after a snapshot load when it may (root or
-CAP_SYS_TIME: sudo setcap cap_sys_time+ep ~/.local/bin/vslop-agent).
---no-power and --no-time turn those off.
+button) and has the host's time set (through the clock service, or itself
+when run as root). --no-power and --no-time turn those off.
 
 Clock: start vslop with -rtc utc for Linux guests (Linux keeps the hardware
 clock in UTC).

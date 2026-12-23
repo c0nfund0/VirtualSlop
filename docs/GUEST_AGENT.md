@@ -227,10 +227,11 @@ neither by default. Windows: `install.ps1` (elevated) grants
 `ClockRightSids` only when it added the right, and `install.cmd
 -UninstallAgent` removes it from those accounts again; `-NoClock` skips
 it. It takes effect at the next logon, and UAC strips it from an
-administrator's filtered token, so it helps standard users. Linux: an
-opt-in, `sudo setcap cap_sys_time+ep ~/.local/bin/vslop-agent`, nothing
-automatic. Without the right setting the clock answers "not allowed",
-noted once per session. `--no-power` and
+administrator's filtered token, so it helps standard users. Linux (0.5):
+the clock service below, which `install.sh` sets up where systemd runs;
+the desktop agent hands it the host's time when it may not set the clock
+itself. Without either the agent answers "not allowed", noted once per
+session. `--no-power` and
 `--no-time` turn the two off. Nothing the host sends is run as a command.
 
 One C program, `vslop-agent.c`, for both OSes (MinGW for Windows, static
@@ -275,6 +276,51 @@ for Linux), linked with `src/ctl/agent_proto.c`.
 
 Neither agent runs or opens a received file; names are cleaned again on
 the guest side before use.
+
+## Clock service (Linux, 0.5)
+
+The desktop agent runs as the user and may not set the clock, and a
+guest that stood still (a pause, the host asleep, a snapshot load) is
+left behind: its kernel never reads the RTC again (owner, 2026-12-23: the
+DEV guest 9 hours behind after the host slept overnight). `install.sh`
+therefore installs, where systemd runs, a root copy of the agent as
+`/usr/local/libexec/vslop-agent/vslop-agent` (not the user's
+`~/.local/bin` one: a root service never runs a file the user can
+replace) and `vslop-clock.service` running `vslop-agent
+--clock-service`; `--no-clock` skips it. The service opens no
+virtio-serial port and takes no command; the desktop agent keeps the port
+with clipboard, files, addresses and shutdown (logind lets the user at
+the seat shut down). Its two jobs:
+
+- **Stood still:** every 10 s it reads the RTC (`/dev/rtc0`; vslop's RTC
+  computes the host's wall clock on every read) and the guest's
+  `CLOCK_MONOTONIC`. When the RTC moved 3 s or more beyond the monotonic
+  clock since the last reading, the guest did not run for that long, and
+  the system clock is moved on by what was lost (`clock_adjtime`
+  `ADJ_SETOFFSET`, measured at the RTC's second boundary, within about
+  10 ms). This works with no one logged in, does not depend on the RTC's
+  time zone and leaves NTP's corrections alone (they move the system
+  clock, not the RTC).
+- **The host's time for the desktop agent:** when `clock_settime()` is
+  refused, the agent connects to `/run/vslop-agent/clock.sock` (any local
+  user may; the agent checks with `SO_PEERCRED` that root listens) and
+  sends 12 bytes, u64 seconds + u32 nanoseconds UTC; the service sets
+  that time only when it is within 3 s of the RTC (UTC, or local time
+  when `/etc/adjtime` says `LOCAL`), and answers one byte, a REPLY status.
+  So a local user can set no time the hardware clock does not already
+  say. `vslop-agent clock-ask SECONDS [NANOSECONDS]` sends one by hand.
+
+The unit keeps root's rights to setting the clock: `CapabilityBoundingSet=CAP_SYS_TIME`,
+`NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`,
+`PrivateNetwork`, `RestrictAddressFamilies=AF_UNIX`, `DevicePolicy=closed`
+with `/dev/rtc0` read-only. The roadmap's other option, the root service
+owning the port and relaying clipboard and files to the user (as the
+Windows service does), was not needed for the clock: nothing from the
+host reaches root this way. Tests: `tests/test_rtc_linux.sh` (KVM,
+Alpine: `clock-ask` from uid 65534 taken, an hour off refused, none
+without the service; a snapshot loaded 20 s after it was saved, the
+clock right within one check), `tests/test_guest_install.sh` (the unit,
+the copy, idempotence, `--no-clock`, no systemd, `--no-root`).
 
 ## Service mode (Windows, 0.5)
 

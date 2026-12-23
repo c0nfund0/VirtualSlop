@@ -1800,8 +1800,10 @@ after a snapshot is loaded, after a resume or host sleep (at most every
 default: in Windows `install.cmd` grants that user `SeSystemtimePrivilege`
 (from the next logon; not in an administrator's everyday token under UAC;
 `-NoClock` skips it, `install.cmd -UninstallAgent` takes it back); in
-Linux it is your choice: `sudo setcap cap_sys_time+ep
-~/.local/bin/vslop-agent`. Without it the control port's `agent` says so. An older agent keeps working for
+Linux `install.sh` installs a small root clock service (systemd; since
+0.5, `--no-clock` skips it) which also moves the clock on by itself after
+the guest stood still, with no one logged in (docs/GUEST_AGENT.md "Clock
+service (Linux)"). Without it the control port's `agent` says so. An older agent keeps working for
 the clipboard and files; vslop says "update the guest tools" for the rest.
 In the guest, `vslop-agent --no-power` and `--no-time` turn shutdown and
 clock setting off.

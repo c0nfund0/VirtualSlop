@@ -8,14 +8,21 @@
 #      (TAG+="uaccess", as for sound cards; other users get nothing) (root)
 #   3. ~/.local/bin/vslop-agent (the static binary on this disc; built from
 #      linux/src with cc if that does not run here) and an autostart entry
-#   4. starts the agent and checks that it talks to vslop
-# Both root steps are one sudo call (one password prompt). Run it again at
+#   4. the clock service (systemd only): a root copy of the agent in
+#      /usr/local/libexec/vslop-agent run as vslop-clock.service
+#      (vslop-agent --clock-service): it sets the guest's clock after the
+#      VM stood still (a pause, the host asleep, a snapshot load), also with
+#      no one logged in, and for the desktop agent, which may not  (root)
+#   5. starts the agent and checks that it talks to vslop
+# All root steps are one sudo call (one password prompt). Run it again at
 # any time: what is already in place is left alone.
 #
-#   sh install.sh [--no-packages] [--no-root] [--no-start]
+#   sh install.sh [--no-packages] [--no-root] [--no-start] [--no-clock]
 #     --no-packages  install no packages (say which are missing)
 #     --no-root      no sudo at all: print the commands to run as root
 #     --no-start     do not start the agent now (it starts at the next login)
+#     --no-clock     no clock service (the guest's clock is then set only by
+#                    NTP, or by the agent if it has CAP_SYS_TIME)
 # Exit status: 0 the agent is connected (or --no-start), 1 failed,
 # 2 installed but not connected (the reason is printed).
 #
@@ -26,18 +33,50 @@ here=$(cd "$(dirname "$0")" && pwd)
 PORT_NAME=org.virtualslop.agent.0
 RULE='KERNEL=="vport*", ATTR{name}=="org.virtualslop.agent.0", TAG+="uaccess"'
 RULE_FILE=/etc/udev/rules.d/70-vslop-agent.rules
+SVC_BIN=/usr/local/libexec/vslop-agent/vslop-agent
+UNIT_FILE=/etc/systemd/system/vslop-clock.service
+# No network, no files but its socket in /run/vslop-agent, /dev/rtc0 read
+# only, and of root's rights only setting the clock.
+UNIT="[Unit]
+Description=vslop guest clock: set after the VM stood still (vslop-agent --clock-service)
+ConditionPathExists=/dev/rtc0
+
+[Service]
+ExecStart=$SVC_BIN --clock-service
+Restart=on-failure
+RestartSec=5
+RuntimeDirectory=vslop-agent
+RuntimeDirectoryMode=0755
+CapabilityBoundingSet=CAP_SYS_TIME
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+DevicePolicy=closed
+DeviceAllow=/dev/rtc0 r
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target"
 
 say() { echo "vslop-tools: $*"; }
 die() { say "$*"; exit 1; }
 
-no_pkg=0 no_root=0 no_start=0
+no_pkg=0 no_root=0 no_start=0 no_clock=0
 for a in "$@"; do
     case $a in
     --no-packages) no_pkg=1 ;;
     --no-root) no_root=1 ;;
     --no-start) no_start=1 ;;
-    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
-    *) die "unknown option $a (--no-packages, --no-root, --no-start)" ;;
+    --no-clock) no_clock=1 ;;
+    -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
+    *) die "unknown option $a (--no-packages, --no-root, --no-start, --no-clock)" ;;
     esac
 done
 [ "$(id -u)" != 0 ] || die "run this as your own desktop user, not as root (it uses sudo for the system steps): sh $0"
@@ -94,53 +133,6 @@ pkgs=""
 [ $no_pkg = 0 ] && pkgs=$want
 [ $no_pkg = 1 ] && [ -n "$want" ] && say "not installing packages (--no-packages); the clipboard needs: $want"
 
-# ---- the root steps, in one sudo call
-# shellcheck disable=SC2016  # expanded by the root shell, not here
-ROOT_SCRIPT='
-R=$1 pm=$2 rule=$3 rule_file=$4; shift 4
-rc=0
-if [ $# -gt 0 ]; then
-    echo "vslop-tools: installing $* with $pm"
-    case $pm in
-    apt-get) DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" ||
-             { DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y "$@"; } || rc=1 ;;
-    dnf) dnf install -y "$@" || rc=1 ;;
-    zypper) zypper --non-interactive install "$@" || rc=1 ;;
-    pacman) pacman -S --needed --noconfirm "$@" || rc=1 ;;
-    apk) apk add "$@" || rc=1 ;;
-    *) echo "vslop-tools: no known package manager: install $* yourself"; rc=1 ;;
-    esac
-fi
-if [ -n "$rule" ]; then
-    echo "vslop-tools: writing $rule_file"
-    mkdir -p "$R${rule_file%/*}" && printf "%s\n" "$rule" > "$R$rule_file" || rc=1
-    udevadm control --reload || rc=1
-    udevadm trigger --action=change --subsystem-match=virtio-ports || rc=1
-fi
-exit $rc
-'
-root_rule=""
-[ $need_rule = 1 ] && root_rule=$RULE
-if [ -n "$pkgs" ] || [ -n "$root_rule" ]; then
-    if [ $no_root = 0 ] && command -v sudo >/dev/null 2>&1; then
-        say "system steps need root: ${pkgs:+packages ($pkgs)}${pkgs:+${root_rule:+, }}${root_rule:+the udev rule for the agent port}; asking sudo"
-        # shellcheck disable=SC2086  # $pkgs: one word per package
-        if ! sudo sh -c "$ROOT_SCRIPT" vslop-install "$R" "$pm" "$root_rule" "$RULE_FILE" $pkgs; then
-            say "a system step failed (see above); the rest goes on"
-        fi
-    else
-        if [ $no_root = 1 ]; then say "not using sudo (--no-root). As root, run:"; else say "no sudo here. As root, run:"; fi
-        [ -n "$pkgs" ] && echo "  $(pm_cmd "$pkgs")"
-        if [ -n "$root_rule" ]; then
-            echo "  echo '$RULE' > $RULE_FILE"
-            echo "  udevadm control --reload"
-            echo "  udevadm trigger --action=change --subsystem-match=virtio-ports"
-        fi
-    fi
-else
-    say "udev rule already in place"
-fi
-
 # ---- the program
 bin="$HOME/.local/bin"
 auto="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
@@ -183,6 +175,80 @@ X-GNOME-Autostart-enabled=true
 NoDisplay=true
 DESK
 say "installed $bin/vslop-agent; it starts at every desktop login"
+
+# ---- the root steps, in one sudo call
+# shellcheck disable=SC2016  # expanded by the root shell, not here
+ROOT_SCRIPT='
+R=$1 pm=$2 rule=$3 rule_file=$4 svc_from=$5 svc_bin=$6 unit=$7 unit_file=$8; shift 8
+rc=0
+if [ $# -gt 0 ]; then
+    echo "vslop-tools: installing $* with $pm"
+    case $pm in
+    apt-get) DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" ||
+             { DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y "$@"; } || rc=1 ;;
+    dnf) dnf install -y "$@" || rc=1 ;;
+    zypper) zypper --non-interactive install "$@" || rc=1 ;;
+    pacman) pacman -S --needed --noconfirm "$@" || rc=1 ;;
+    apk) apk add "$@" || rc=1 ;;
+    *) echo "vslop-tools: no known package manager: install $* yourself"; rc=1 ;;
+    esac
+fi
+if [ -n "$rule" ]; then
+    echo "vslop-tools: writing $rule_file"
+    mkdir -p "$R${rule_file%/*}" && printf "%s\n" "$rule" > "$R$rule_file" || rc=1
+    udevadm control --reload || rc=1
+    udevadm trigger --action=change --subsystem-match=virtio-ports || rc=1
+fi
+if [ -n "$svc_from" ]; then
+    echo "vslop-tools: installing the clock service ($unit_file, $svc_bin)"
+    if mkdir -p "$R${svc_bin%/*}" "$R${unit_file%/*}" && cp "$svc_from" "$R$svc_bin.new" && chmod 755 "$R$svc_bin.new" &&
+       mv -f "$R$svc_bin.new" "$R$svc_bin" && printf "%s\n" "$unit" > "$R$unit_file"; then
+        systemctl daemon-reload && systemctl enable vslop-clock.service && systemctl restart vslop-clock.service || rc=1
+    else
+        rc=1
+    fi
+fi
+exit $rc
+'
+root_rule=""
+[ $need_rule = 1 ] && root_rule=$RULE
+# the clock service: where systemd runs; again only when the program or the
+# unit changed
+svc_from=""
+if [ $no_clock = 1 ]; then
+    say "no clock service (--no-clock)"
+elif [ ! -d "$R/run/systemd/system" ]; then
+    say "no systemd here: no clock service (the guest's clock follows NTP only)"
+elif cmp -s "$bin/vslop-agent" "$R$SVC_BIN" && [ "$(cat "$R$UNIT_FILE" 2>/dev/null)" = "$UNIT" ]; then
+    say "clock service already in place"
+else
+    svc_from=$bin/vslop-agent
+fi
+steps="${pkgs:+packages ($pkgs), }${root_rule:+the udev rule for the agent port, }${svc_from:+the clock service, }"
+if [ -n "$steps" ]; then
+    if [ $no_root = 0 ] && command -v sudo >/dev/null 2>&1; then
+        say "system steps need root: ${steps%, }; asking sudo"
+        # shellcheck disable=SC2086  # $pkgs: one word per package
+        if ! sudo sh -c "$ROOT_SCRIPT" vslop-install "$R" "$pm" "$root_rule" "$RULE_FILE" "$svc_from" "$SVC_BIN" "$UNIT" "$UNIT_FILE" $pkgs; then
+            say "a system step failed (see above); the rest goes on"
+        fi
+    else
+        if [ $no_root = 1 ]; then say "not using sudo (--no-root). As root, run:"; else say "no sudo here. As root, run:"; fi
+        [ -n "$pkgs" ] && echo "  $(pm_cmd "$pkgs")"
+        if [ -n "$root_rule" ]; then
+            echo "  echo '$RULE' > $RULE_FILE"
+            echo "  udevadm control --reload"
+            echo "  udevadm trigger --action=change --subsystem-match=virtio-ports"
+        fi
+        if [ -n "$svc_from" ]; then
+            echo "  install -D -m 755 $svc_from $SVC_BIN"
+            echo "  systemctl daemon-reload; systemctl enable --now vslop-clock.service"
+            echo "  with $UNIT_FILE (written before the systemctl lines) holding:"
+            printf '%s\n' "$UNIT" | sed 's/^/    /'
+        fi
+    fi
+fi
+[ -z "$root_rule" ] && say "udev rule already in place"
 
 # ---- the port and the check
 if [ -z "$port_dev" ]; then

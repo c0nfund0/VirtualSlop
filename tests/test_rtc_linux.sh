@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# covers: src/dev/cmos.* src/dev/pic_pit.* src/dev/dev_ioapic.*
+# covers: src/dev/cmos.* src/dev/pic_pit.* src/dev/dev_ioapic.* tools/guest-agent/*
 # The RTC's IRQ 8 in a real Linux guest on KVM (Alpine's kernel, rtc_cmos
 # built in): tests/rtc_probe.c in the initramfs waits on /dev/rtc0 for the
 # update interrupts `hwclock --hctosys` waits for (Linux runs them on the
@@ -9,7 +9,8 @@
 # the first four (3 + 1) on rtc0. Through the I/O APIC (the
 # default, -smp 2) and through the PIC (-noapic). Until 0.5 only an
 # all-"don't care" alarm rang: uie=0, rtc0 0 (owner's DEV guest on WHP,
-# 2026-12-23). Needs /dev/kvm, a static busybox, bsdtar, cc -static and
+# 2026-12-23). Then the Linux clock service (vslop-agent --clock-service,
+# tests/test_rtc_clock.py). Needs /dev/kvm, a static busybox, bsdtar, cc -static and
 # build/test-alpine.iso (tests/test_iso_boot.sh downloads it); skips
 # (exit 0) without them.
 set -e
@@ -25,7 +26,8 @@ W=build/rtc-linux
 rm -rf $W; mkdir -p $W
 cc -static -O1 -Wall -Werror -o $W/rtc_probe tests/rtc_probe.c 2>$W/cc.log || { cat $W/cc.log; echo "SKIP: RTC guest (no static libc to build tests/rtc_probe.c)"; exit 0; }
 bsdtar -xf $ISO -C $W boot/vmlinuz-virt
-python3 tests/make_initrd.py $W/initrd.gz "$BB" bin/rtc_probe=$W/rtc_probe >/dev/null
+make -s build/vslop-agent
+python3 tests/make_initrd.py $W/initrd.gz "$BB" bin/rtc_probe=$W/rtc_probe bin/vslop-agent=build/vslop-agent >/dev/null
 KEYS="rtc_probe; grep -a rtc /proc/interrupts | tr -s ' ' | sed 's/^/irq: /'; echo rtc-done-\$((6*7)); poweroff -f\r"
 OUT=""
 for opt in "-smp 2" "-noapic"; do
@@ -50,4 +52,16 @@ for opt in "-smp 2" "-noapic"; do
         echo "FAIL: RTC guest ($opt): '$UIE' '$AL' '$PIE' rtc0 '$CNT' (log in $L)"; exit 1
     fi
 done
-echo "PASS: RTC guest${OUT#;}"
+# 3. the clock service (tests/test_rtc_clock.py): requests from a user,
+# and the clock moved on after the guest stood still (a snapshot loaded
+# 20 s after it was saved)
+. tests/free_port.sh; SP=$(free_port); CP=$(free_port)
+TOK=rtcclock0123456789abcdef
+build/vslop -kernel $W/boot/vmlinuz-virt -initrd $W/initrd.gz -m 256 -append console=ttyS0 \
+    -serial tcp:127.0.0.1:$SP -control 127.0.0.1:$CP,token=$TOK -snapdir $W </dev/null >$W/svc.log 2>&1 &
+VP=$!
+trap 'kill $VP 2>/dev/null || true' EXIT
+python3 tests/test_rtc_clock.py 127.0.0.1:$SP 127.0.0.1:$CP $TOK >$W/clock.log 2>&1 && R=0 || R=1
+kill $VP 2>/dev/null || true; wait $VP 2>/dev/null || true
+[ $R = 0 ] || { cat $W/clock.log; tail -n 20 $W/svc.log; echo "FAIL: RTC guest: the clock service"; exit 1; }
+echo "PASS: RTC guest${OUT#;}; $(sed -n 's/^PASS-CLOCK: //p' $W/clock.log)"

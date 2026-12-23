@@ -16,6 +16,13 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- Linux guest tools: a clock service (`vslop-clock.service`, a root copy
+  of the agent run as `vslop-agent --clock-service`, installed by
+  `install.sh` where systemd runs; `--no-clock` skips it). It moves the
+  guest's clock on after the VM stood still (a pause, the host asleep, a
+  snapshot load), measured against the RTC, also with no one logged in,
+  and sets the host's time for the desktop agent when it is within 3 s
+  of the RTC. No port, no network, only the right to set the clock.
 - The VM window's host key can be another key than Right Ctrl, for
   laptops without one: `-host-key ralt|rshift|menu|scrolllock|lctrl|lalt`
   (vm.cfg `host-key`; vslop-manager: Settings > General > "Host key"). The

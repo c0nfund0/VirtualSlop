@@ -10,6 +10,10 @@
 # Wayland, and "vslop-agent status" reports it connected; a second run
 # changes nothing; no port -> exit 2 with the fix; --no-root prints the
 # root commands; a prebuilt binary that does not run -> built from linux/src.
+# The clock service (systemd: a fake /run/systemd/system, systemctl a
+# stub): the agent copied to /usr/local/libexec/vslop-agent, the unit
+# written and enabled in the same sudo call, left alone the second time,
+# --no-clock and no systemd: none.
 set -e
 cd "$(dirname "$0")/.."
 B=$(pwd)/build/guest-install-test
@@ -57,6 +61,10 @@ cat > "$S/udevadm" <<'EOF'
 #!/bin/sh
 echo "udevadm $*" >> "$STUBLOG"
 EOF
+cat > "$S/systemctl" <<'EOF'
+#!/bin/sh
+echo "systemctl $*" >> "$STUBLOG"
+EOF
 cat > "$S/pkill" <<'EOF'
 #!/bin/sh
 echo "pkill $*" >> "$STUBLOG"
@@ -66,7 +74,7 @@ chmod 755 "$S"/*
 for p in dnf zypper pacman apk; do command -v $p >/dev/null && fail "the test assumes apt-get, but $p is here"; done
 
 R=$B/root
-mkdir -p "$R/sys/class/virtio-ports/vport1p1" "$R/dev" "$B/home" "$B/run"
+mkdir -p "$R/sys/class/virtio-ports/vport1p1" "$R/dev" "$B/home" "$B/run" "$R/run/systemd/system"
 chmod 700 "$B/run"
 echo org.virtualslop.agent.0 > "$R/sys/class/virtio-ports/vport1p1/name"
 
@@ -99,6 +107,11 @@ grep -q '^udevadm trigger --action=change --subsystem-match=virtio-ports$' "$B/s
 grep -q "^Exec=$B/home/.local/bin/vslop-agent" "$B/home/.config/autostart/vslop-agent.desktop" || fail "autostart entry"
 grep -q "agent started: connected to the host (clipboard: wayland)" "$B/out" || fail "not reported connected with wl-clipboard"
 XDG_RUNTIME_DIR="$B/run" "$B/home/.local/bin/vslop-agent" status | grep -q "^connected" || fail "status"
+cmp -s "$B/home/.local/bin/vslop-agent" "$R/usr/local/libexec/vslop-agent/vslop-agent" || fail "clock service: the agent not copied"
+grep -qx "ExecStart=/usr/local/libexec/vslop-agent/vslop-agent --clock-service" "$R/etc/systemd/system/vslop-clock.service" &&
+    grep -qx "CapabilityBoundingSet=CAP_SYS_TIME" "$R/etc/systemd/system/vslop-clock.service" || fail "clock service: the unit"
+grep -q '^systemctl daemon-reload$' "$B/stub.log" && grep -q '^systemctl enable vslop-clock.service$' "$B/stub.log" &&
+    grep -q '^systemctl restart vslop-clock.service$' "$B/stub.log" || fail "clock service: not enabled and started"
 
 # 2. again: nothing for root to do
 pkill -f "$B/home/.local/bin/vslop-agent" || true
@@ -107,8 +120,21 @@ run
 [ $rc = 0 ] || fail "second run: exit $rc"
 grep -q '^sudo ' "$B/stub.log" && fail "second run asked sudo again"
 grep -q "udev rule already in place" "$B/out" || fail "second run: rule"
+grep -q "clock service already in place" "$B/out" && ! grep -q '^systemctl' "$B/stub.log" || fail "second run: clock service"
 grep -q "agent started: connected" "$B/out" || fail "second run: not connected"
 pkill -f "$B/home/.local/bin/vslop-agent" || true
+
+# 2b. --no-clock, and no systemd: no clock service, no sudo for it
+rm -rf "$R/etc/systemd" "$R/usr/local/libexec"
+run --no-clock --no-start
+grep -q '^sudo ' "$B/stub.log" && fail "--no-clock asked sudo"
+[ -e "$R/etc/systemd/system/vslop-clock.service" ] && fail "--no-clock wrote the unit"
+grep -q "no clock service (--no-clock)" "$B/out" || fail "--no-clock: message"
+mv "$R/run/systemd" "$B/systemd.off"
+run --no-start
+grep -q '^sudo ' "$B/stub.log" && fail "no systemd: asked sudo"
+grep -q "no systemd here: no clock service" "$B/out" || fail "no systemd: message"
+mv "$B/systemd.off" "$R/run/systemd"
 
 # 3. no port in this VM
 mv "$R/sys/class/virtio-ports/vport1p1" "$B/vport1p1.off"
@@ -118,11 +144,13 @@ grep -q "no agent port" "$B/out" && grep -q -- "-agent" "$B/out" || fail "no por
 mv "$B/vport1p1.off" "$R/sys/class/virtio-ports/vport1p1"
 
 # 4. --no-root with the rule missing: the commands are printed, no sudo
-rm "$R/etc/udev/rules.d/70-vslop-agent.rules"
+rm "$R/etc/udev/rules.d/70-vslop-agent.rules"; rm -rf "$R/etc/systemd" "$R/usr/local/libexec"
 run --no-root --no-start
 grep -q '^sudo ' "$B/stub.log" && fail "--no-root used sudo"
 grep -qF "echo '$rule' > /etc/udev/rules.d/70-vslop-agent.rules" "$B/out" || fail "--no-root: rule command"
 grep -q "udevadm trigger --action=change --subsystem-match=virtio-ports" "$B/out" || fail "--no-root: trigger command"
+grep -q "install -D -m 755 .*/vslop-agent /usr/local/libexec/vslop-agent/vslop-agent" "$B/out" &&
+    grep -q "^    ExecStart=/usr/local/libexec/vslop-agent/vslop-agent --clock-service" "$B/out" || fail "--no-root: clock service commands"
 
 # 5. a prebuilt agent that does not run here: built from linux/src
 if command -v cc >/dev/null; then
@@ -131,4 +159,4 @@ if command -v cc >/dev/null; then
     grep -q "does not run here; building it from source" "$B/out" && grep -q "built with" "$B/out" || fail "build from source"
     "$B/home/.local/bin/vslop-agent" --version | grep -q "^vslop-agent " || fail "built agent"
 fi
-echo "PASS: guest tools install.sh (packages, udev rule, start + status, idempotent, no port, --no-root, build from source)"
+echo "PASS: guest tools install.sh (packages, udev rule, clock service, start + status, idempotent, --no-clock, no systemd, no port, --no-root, build from source)"

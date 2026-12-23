@@ -7,7 +7,13 @@
  * RTC_WKALM_SET 3 s ahead, "pie" the periodic interrupt at 64 Hz. Prints
  * one line each, "uie=N/3", "alarm=ok|timeout MS", "pie=N/16", then
  * "RTC-PROBE-DONE".
+ *
+ *     rtc_probe as UID PROGRAM [ARGS...]   run PROGRAM as UID (and GID UID):
+ *                                          the clock service's requests
+ *                                          from an unprivileged user
  */
+#include <grp.h>
+#include <stdlib.h>
 #include <fcntl.h>
 #include <linux/rtc.h>
 #include <stdio.h>
@@ -28,8 +34,15 @@ static int wait_irq(int fd, int ms)
 }
 static long now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000 + t.tv_nsec / 1000000; }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc >= 4 && !strcmp(argv[1], "as")) {
+        gid_t g = (gid_t)atoi(argv[2]);
+        if (setgroups(1, &g) || setgid(g) || setuid((uid_t)atoi(argv[2]))) { perror("rtc_probe as"); return 125; }
+        execv(argv[3], argv + 3);
+        perror("rtc_probe as: exec");
+        return 126;
+    }
     int fd = open("/dev/rtc0", O_RDONLY);
     if (fd < 0) { perror("rtc-probe: /dev/rtc0"); printf("RTC-PROBE-DONE\n"); return 1; }
     int n = 0;
