@@ -1231,6 +1231,33 @@ int dsnap_main(int argc, char **argv)
  * process: refusals before the commit are undone at once (ds_finish():
  * the new images and state file deleted, the list as before). */
 static int ds_live1(const char *cfg, int restore, const char *name, const char *note, const DsLiveOps *ops, char *msg, size_t msgn);
+int dsnap_list_cfg(const char *cfg, DsListed *out, int max, int *n, char *msg, size_t msgn)
+{
+    DsVm vm;
+    *n = 0;
+    ds_err[0] = 0;
+    if (!ds_vm_load(&vm, cfg)) {
+        snprintf(msg, msgn, "%s", ds_err[0] ? ds_err : "snapshot: cannot read the VM's snapshots");
+        ds_vm_free(&vm);
+        return -1;
+    }
+    int have = vm.have;
+    for (int k = 0; have && k < vm.t.nsnap && *n < max; k++) {   /* newest first: the highest ids */
+        int best = -1;
+        for (int i = 0; i < vm.t.nsnap; i++) {
+            int seen = 0;
+            for (int j = 0; j < *n && !seen; j++) seen = out[j].id == vm.t.snap[i].id;
+            if (!seen && (best < 0 || vm.t.snap[i].id > vm.t.snap[best].id)) best = i;
+        }
+        if (best < 0) break;
+        DsListed *o = &out[(*n)++];
+        o->id = vm.t.snap[best].id;
+        o->state = vm.t.snap[best].state != NULL;
+        snprintf(o->name, sizeof o->name, "%s", vm.t.snap[best].name ? vm.t.snap[best].name : "");
+    }
+    ds_vm_free(&vm);
+    return have ? 1 : 0;
+}
 int dsnap_live(const char *cfg, int restore, const char *name, const char *extra, const DsLiveOps *ops, char *msg, size_t msgn)
 {
     if (!restore || !extra) return ds_live1(cfg, restore, name, extra, ops, msg, msgn);

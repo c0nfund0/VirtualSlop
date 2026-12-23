@@ -3192,8 +3192,98 @@ static void win_savestate(HWND h)
     MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1500);
     vmw.msgbox(h, wm, L"vslop: save state", MB_OK | MB_ICONWARNING);
 }
+/* Load the snapshot NAME (a -snapdir file, or "#ID" of a VM folder's live
+ * snapshot) into the running machine, pausing it for that; shown: what
+ * the note in the title calls it. */
+static void win_snap_do_load(HWND h, const char *name, const char *shown)
+{
+    char msg[1400];
+    int was = ctl_paused;
+    if (!was) ctl_pause_set(1, NULL);
+    HCURSOR c = SetCursor(LoadCursor(NULL, IDC_WAIT));
+    int ok = ctl_snapshot(1, name, strlen(name), msg, sizeof msg);
+    SetCursor(c);
+    if (ok || !strstr(msg, "partly loaded")) { if (!was) ctl_pause_set(0, NULL); }
+    if (ok) { win_note("snapshot loaded: %s", shown); return; }
+    wchar_t wm[1400];
+    MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1400);
+    vmw.msgbox(h, wm, L"vslop: snapshot", MB_OK | MB_ICONWARNING);
+}
+/* A snapshot's name from snapshots.cfg (file data) for a menu: control
+ * characters shown as '?', '&' doubled (else it underlines the next letter). */
+static void win_menu_text(const char *u8, wchar_t *out, int n)
+{
+    wchar_t w[DSNAP_NAME_MAX + 4];
+    if (!MultiByteToWideChar(CP_UTF8, 0, u8, -1, w, DSNAP_NAME_MAX + 4)) wcscpy(w, L"?");
+    int k = 0;
+    for (const wchar_t *p = w; *p && k + 2 < n; p++) {
+        if (*p == L'&') out[k++] = L'&';
+        out[k++] = *p < 0x20 || *p == 0x7f ? L'?' : *p;
+    }
+    out[k] = 0;
+}
+/* Machine > Load snapshot on a VM started from its folder (-config) with a
+ * disk it writes: its live snapshots (snapshots.cfg: Snapshots/{uuid}.state
+ * and the disks' images, as vslop-manager's Snapshots window shows them),
+ * listed by name, newest first; the chosen one is loaded by its id. Those
+ * taken powered off hold no running state: listed, greyed. */
+#define WIN_SNAP_LIST 40
+static void win_snap_load_live(HWND h)
+{
+    static DsListed l[WIN_SNAP_LIST];
+    char msg[1400];
+    int n = 0;
+    int r = dsnap_list_cfg(cfg_file, l, WIN_SNAP_LIST, &n, msg, sizeof msg);
+    if (r < 0 || !n) {
+        wchar_t wm[1400];
+        if (r < 0) MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 1400);
+        else wcscpy(wm, L"This VM has no snapshots yet: Machine > Save snapshot takes one "
+                        L"(vslop-manager's Snapshots window lists and restores them too).");
+        vmw.msgbox(h, wm, L"vslop: snapshot", MB_OK | (r < 0 ? MB_ICONWARNING : MB_ICONINFORMATION));
+        return;
+    }
+    HMENU m = CreatePopupMenu();
+    if (!m) return;
+    AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"Load which snapshot? (newest first)");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    for (int k = 0; k < n; k++) {
+        wchar_t t[DSNAP_NAME_MAX * 2 + 60], nm[DSNAP_NAME_MAX * 2 + 4];
+        win_menu_text(l[k].name, nm, DSNAP_NAME_MAX * 2 + 4);
+        _snwprintf(t, DSNAP_NAME_MAX * 2 + 59, L"%ls%ls", nm, l[k].state ? L"" : L"   (taken powered off: disks only)");
+        t[DSNAP_NAME_MAX * 2 + 59] = 0;
+        AppendMenuW(m, MF_STRING | (l[k].state ? 0 : MF_GRAYED), (UINT_PTR)(k + 1), t);
+    }
+    POINT p = { 8, 8 };
+    ClientToScreen(h, &p);
+    int id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN | TPM_TOPALIGN, p.x, p.y, 0, h, NULL);
+    DestroyMenu(m);
+    if (id < 1 || id > n || !l[id - 1].state) return;
+    const DsListed *s = &l[id - 1];
+    wchar_t head[DSNAP_NAME_MAX * 2 + 40], nm[DSNAP_NAME_MAX * 2 + 4];
+    win_menu_text(s->name, nm, DSNAP_NAME_MAX * 2 + 4);
+    _snwprintf(head, DSNAP_NAME_MAX * 2 + 39, L"Load the snapshot \"%ls\"?", nm);
+    head[DSNAP_NAME_MAX * 2 + 39] = 0;
+    if (!vmwin_ask(h, head, L"The machine and its disks go back to the moment the snapshot was taken; what it is "
+                            L"doing now, and what was written to its disks since, are lost.", L"&Load"))
+        return;
+    char ref[24], shown[DSNAP_NAME_MAX * 2 + 8];
+    snprintf(ref, sizeof ref, "#%d", s->id);
+    TermFilter tf;   /* the note goes to stderr too: snapshots.cfg's name is untrusted text (SEC-010) */
+    memset(&tf, 0, sizeof tf);
+    size_t k = 0;
+    uint8_t ob[TF_SEQ_MAX + 2];
+    for (const char *c = s->name; *c; c++) {
+        size_t m = term_filter(&tf, (uint8_t)*c, ob);
+        if (k + m >= sizeof shown) break;
+        memcpy(shown + k, ob, m);
+        k += m;
+    }
+    shown[k] = 0;
+    win_snap_do_load(h, ref, shown);
+}
 static void win_snap_load(HWND h)
 {
+    if (cfg_file && drive_writable(0)) { win_snap_load_live(h); return; }
     wchar_t file[MAX_PATH * 2] = L"", dir[MAX_PATH * 2];
     char d8[MAX_PATH * 2];
     if (!GetFullPathNameA(g_snapdir, sizeof d8, d8, NULL) || !MultiByteToWideChar(CP_UTF8, 0, d8, -1, dir, MAX_PATH * 2)) return;
@@ -3231,18 +3321,9 @@ static void win_snap_load(HWND h)
                             L"Disk contents are not part of a snapshot: load one only while the disks are as they "
                             L"were when it was saved, or the guest's file systems may be damaged.", L"&Load"))
         return;
-    char name[MAX_PATH * 3], msg[700];
+    char name[MAX_PATH * 3];
     if (!WideCharToMultiByte(CP_UTF8, 0, base, -1, name, sizeof name, NULL, NULL)) return;
-    int was = ctl_paused;
-    if (!was) ctl_pause_set(1, NULL);
-    HCURSOR c = SetCursor(LoadCursor(NULL, IDC_WAIT));
-    int ok = ctl_snapshot(1, name, strlen(name), msg, sizeof msg);
-    SetCursor(c);
-    if (ok || !strstr(msg, "partly loaded")) { if (!was) ctl_pause_set(0, NULL); }
-    if (ok) { win_note("snapshot loaded: %s", name); return; }
-    wchar_t wm[800];
-    MultiByteToWideChar(CP_UTF8, 0, msg, -1, wm, 800);
-    vmw.msgbox(h, wm, L"vslop: snapshot", MB_OK | MB_ICONWARNING);
+    win_snap_do_load(h, name, name);
 }
 static void win_send_files(HWND h)
 {

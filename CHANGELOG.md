@@ -20,6 +20,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
   now and, if not, what stands in the way and what to do. vslop-manager's
   Snapshots window asks a running VM, turns Take off and says why before
   it is clicked (for example, while the guest uses the 3D GPU).
+- The VM window's Machine > Load snapshot, for a VM started from its folder
+  (vslop-manager, `-config`), lists that VM's snapshots by name, newest
+  first, instead of opening a file dialog; snapshots taken powered off
+  (disks only) are shown but cannot be picked. With `-snapdir` the file
+  dialog stays.
 - docs/GPU3D_SNAPSHOTS.md: how snapshots will hold the host GPU's state with
   `-gpu3d on` (record and replay), and the options weighed against it.
 - A pulled or disconnected drive no longer kills the VM. When the drive
