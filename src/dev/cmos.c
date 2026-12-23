@@ -21,9 +21,13 @@
  * consistent rather than garbage.
  *
  * Interrupts (IRQ 8): the periodic interrupt at status A's rate (PIE), the
- * update-ended interrupt once a second (UIE) and an alarm whose fields are
- * all "don't care" (AIE), with their flags in status C (read clears them
- * and drops IRQ 8). Status A's update-in-progress bit is set for the last
+ * update-ended interrupt once a second (UIE) and the alarm (AIE: hours,
+ * minutes and seconds each equal to the time or "don't care", 11xxxxxxb),
+ * with their flags in status C (read clears them and drops IRQ 8). Linux
+ * runs /dev/rtc's update interrupts (hwclock) on the alarm, set to the next
+ * second: until 0.5 only an all-"don't care" alarm rang, so they never came
+ * (owner's DEV guest, 2026-12-23: rtc0 0 in /proc/interrupts). A second the
+ * polls missed (a late poll) is checked afterwards, up to RTC_ALARM_CATCHUP. Status A's update-in-progress bit is set for the last
  * 244 us of each second. Windows, with no HPET, times its clocks with these;
  * without them its kernel waited forever (owner's Windows 11 test,
  * 2026-12-16). Seconds here follow host_ns(), not the wall clock's second
@@ -32,6 +36,50 @@ uint8_t cmos[128];
 uint8_t cmos_idx;
 uint64_t rtc_per_next, rtc_upd_next;   /* host_ns() of the next periodic / update event, 0 = none */
 volatile uint64_t rtc_irq_at;          /* host_ns() at which IRQ 8 is next due, 0 = nothing scheduled */
+
+#define RTC_ALARM_CATCHUP 64   /* seconds checked against the alarm at one update, at most */
+static int rtc_alarm_last = -1;   /* second of the day last checked against the alarm, -1 = none */
+
+/* a time field as the guest reads it (status B: BCD or binary, 12 or 24 h; in
+ * 12 h the hour's bit 7 is PM) */
+static uint8_t rtc_field(int idx, const HostTime *t)
+{
+    int bin = cmos[0x0B] & 4, h24 = cmos[0x0B] & 2, val, pm = 0;
+    switch (idx) {
+    case 0x00: val = t->sec; break;
+    case 0x02: val = t->min; break;
+    case 0x04: val = h24 ? t->hour : (t->hour % 12 ? t->hour % 12 : 12); pm = !h24 && t->hour >= 12; break;
+    case 0x06: val = t->dow + 1; break;
+    case 0x07: val = t->day; break;
+    case 0x08: val = t->month; break;
+    default:   val = t->year % 100; break;  /* 0x09 */
+    }
+    return (uint8_t)((bin ? (uint8_t)val : bcd(val)) | (pm ? 0x80 : 0));
+}
+/* the alarm (01h, 03h, 05h) against a second of the day */
+static int rtc_alarm_at(int tod)
+{
+    HostTime t = { 0 };
+    t.hour = tod / 3600; t.min = tod / 60 % 60; t.sec = tod % 60;
+    static const uint8_t al[3] = { 0x01, 0x03, 0x05 }, tf[3] = { 0x00, 0x02, 0x04 };
+    for (int i = 0; i < 3; i++)
+        if ((cmos[al[i]] & 0xC0) != 0xC0 && cmos[al[i]] != rtc_field(tf[i], &t)) return 0;
+    return 1;
+}
+/* any second since the last check, this one included, the alarm's */
+static int rtc_alarm_due(void)
+{
+    HostTime t;
+    host_time(&t);
+    int now = (t.hour * 60 + t.min) * 60 + t.sec;
+    if (now < 0 || now >= 86400) now = 0;   /* a host clock out of range: no wrap arithmetic on it */
+    int from = rtc_alarm_last, hit = 0;
+    int gap = from < 0 ? 0 : (now - from + 86400) % 86400;
+    if (gap == 0 || gap > RTC_ALARM_CATCHUP) gap = 1, from = (now + 86399) % 86400;   /* first check, a repeat or a long stop: now only */
+    for (int k = 1; k <= gap && !hit; k++) hit = rtc_alarm_at((from + k) % 86400);
+    rtc_alarm_last = now;
+    return hit;
+}
 
 static uint64_t rtc_period_ns(void)
 {
@@ -55,7 +103,7 @@ void rtc_poll(void)
     if (!rtc_upd_next) rtc_upd_next = (now / 1000000000ULL + 1) * 1000000000ULL;
     if (now >= rtc_upd_next && !(cmos[0x0B] & 0x80)) {
         cmos[0x0C] |= 0x10;
-        if (cmos[0x01] >= 0xC0 && cmos[0x03] >= 0xC0 && cmos[0x05] >= 0xC0) cmos[0x0C] |= 0x20;
+        if (rtc_alarm_due()) cmos[0x0C] |= 0x20;
         rtc_upd_next = (now / 1000000000ULL + 1) * 1000000000ULL;
     }
     if ((cmos[0x0C] & cmos[0x0B] & 0x70) && !(cmos[0x0C] & 0x80)) {
@@ -83,19 +131,7 @@ static uint32_t cmos_in(void *ctx, uint16_t port, int sz)
     case 0x00: case 0x02: case 0x04: case 0x06: case 0x07: case 0x08: case 0x09: {
         HostTime t;
         host_time(&t);
-        int bcd_mode = !(cmos[0x0B] & 4);  /* status B bit 2: 0 = BCD, 1 = binary */
-        int h24 = cmos[0x0B] & 2;          /* status B bit 1: 24-hour mode */
-        int val;
-        switch (idx) {
-        case 0x00: val = t.sec; break;
-        case 0x02: val = t.min; break;
-        case 0x04: val = h24 ? t.hour : (t.hour % 12 ? t.hour % 12 : 12); break;
-        case 0x06: val = t.dow + 1; break;
-        case 0x07: val = t.day; break;
-        case 0x08: val = t.month; break;
-        default:   val = t.year % 100; break;  /* 0x09 */
-        }
-        return bcd_mode ? bcd(val) : (uint8_t)val;
+        return rtc_field(idx, &t);
     }
     case 0x0A: {
         uint64_t ns = host_ns() % 1000000000ULL;
@@ -120,6 +156,7 @@ static void cmos_out(void *ctx, uint16_t port, int sz, uint32_t v)
     if (idx == 0x0C || idx == 0x0D) return;   /* status C and D are read-only (D: "valid RAM and time") */
     cmos[idx] = (uint8_t)v;  /* writes to the RTC fields don't stick, see above */
     if (idx == 0x0A) rtc_per_next = 0;   /* new rate: restart the periodic timer */
+    if (idx == 0x01 || idx == 0x03 || idx == 0x05 || idx == 0x0B) rtc_alarm_last = -1;   /* a new alarm: from now on */
     if (idx == 0x0A || idx == 0x0B) rtc_poll();
 }
 void cmos_register(void)
@@ -131,6 +168,7 @@ void cmos_register(void)
     cmos_idx = 0;
     rtc_per_next = rtc_upd_next = 0;
     rtc_irq_at = 0;
+    rtc_alarm_last = -1;
     bus_add_port(0x70, 0x71, cmos_in, cmos_out, NULL);
 }
 
@@ -156,5 +194,6 @@ int snap_load_cmos(SnapRd *r, uint64_t now, int apply)
     if (!apply) return 1;
     memcpy(cmos, loaded, sizeof cmos); cmos_idx = idx;
     rtc_per_next = snap_t_load(now, peroff); rtc_upd_next = snap_t_load(now, updoff); rtc_irq_at = snap_t_load(now, irqoff);
+    rtc_alarm_last = -1;
     return 1;
 }

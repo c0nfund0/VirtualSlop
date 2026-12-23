@@ -37,6 +37,13 @@ moves those lines under a new version heading (docs/RELEASING.md).
   (`gpu3d = on`).
 
 ### Fixed
+- The RTC's alarm rang only when every field was "don't care", so a
+  Linux guest never got an RTC interrupt (`/proc/interrupts`: rtc0 0) and
+  `hwclock --hctosys` timed out waiting for the clock tick: Linux runs
+  /dev/rtc's update interrupts on the alarm. The alarm now compares the
+  hours, minutes and seconds (BCD or binary, 12 h with the PM bit, which
+  the hour register now also shows), and rings for a second a late poll
+  skipped.
 - The guest's clock after the host slept: vslop also sends the host's
   time when a guest agent connects (a restarted agent fixed nothing
   before), when the Windows host reports it woke, and measures a host
