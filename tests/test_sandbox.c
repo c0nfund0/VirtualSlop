@@ -14,8 +14,6 @@
 #include "ctl/agent.h"
 #include "bios/bios_disk.h"
 #include "core/options.h"
-#include "core/vslop_config.h"
-#include "ctl/control.h"
 #include <sys/stat.h>
 #include <stdarg.h>
 
@@ -41,8 +39,6 @@ VmOpts vm_opts;
 int host_path_exists(const char *path) { struct stat st; return path && stat(path, &st) == 0; }
 static const char *dns_hosts_v;   /* net_dnsctl.c's part: a card's dns-hosts= file, read on `dns reload` */
 void ndc_sandbox(void) { if (dns_hosts_v) sandbox_add(dns_hosts_v, SBX_READ); }
-const char *cfg_file;                /* -config: `disk attach` reads and writes its folder */
-struct ctl_cfg_state ctl_cfg;
 
 static int fails;
 #define CHECK(c, what) do { if (!(c)) { printf("FAIL: %s\n", what); fails++; } } while (0)
@@ -78,18 +74,9 @@ int main(void)
     CHECK(what_of("xfer") == (SBX_READ | SBX_DIR), "agent folder, files only to the guest: read only");
     CHECK(what_of("lab/hosts.txt") == SBX_READ, "a dns-hosts= file: read only");
     CHECK(sbx_npaths == 5, "five paths");
-    /* disk attach (0.6): with -config and a control port, the VM's folder (images opened later, vm.cfg replaced) */
-    cfg_file = "vms/a/vm.cfg";
-    sandbox_collect();
-    CHECK(what_of("vms/a") == 0 && sbx_npaths == 5, "no control port: the VM folder is not added for disk attach");
-    ctl_cfg.on = 1;
-    sandbox_collect();
-    CHECK(what_of("vms/a") == (SBX_READ | SBX_WRITE | SBX_CREATE | SBX_DIR), "disk attach: the VM folder read, written, files replaced");
-    CHECK(sbx_npaths == 6, "six paths");
-    ctl_cfg.on = 0; cfg_file = NULL;
     /* AUD-23: no limit (it was 48, the rest silently dropped) */
     for (int k = 0; k < 300; k++) { char p[32]; snprintf(p, sizeof p, "p%d", k); sandbox_add(p, SBX_READ); }
-    CHECK(sbx_npaths == 306, "every path kept, past the old limit of 48");
+    CHECK(sbx_npaths == 305, "every path kept, past the old limit of 48");
     CHECK(what_of("p299") == SBX_READ, "the last one too");
     CHECK(!strstr(sandbox_status(), "left out"), "nothing left out, no stop (a die() would have exited)");
 

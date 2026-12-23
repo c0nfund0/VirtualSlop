@@ -3,7 +3,9 @@
 # covers: src/disk/drives.* src/dev/dev_ahci.* src/ctl/control.* src/core/vslop_config.* src/core/sandbox.*
 # Disk hot-plug (0.6) with a real Linux guest on KVM (Alpine's kernel:
 # libata and ahci built in, its own sd_mod), started from a VM folder
-# (-config vm.cfg, the process sandbox on as always) with one AHCI disk:
+# (-config vm.cfg, the process sandbox on as always) with one read-only
+# AHCI disk (so only disk attach's own sandbox rule lets vslop open the
+# VM folder's files):
 #   - `disk attach hot.img` on the control port while the guest runs: the
 #     guest's ahci driver sees the SATA hot-plug and makes /dev/sdb, of the
 #     image's size, reading the marker the host put in sector 0; vm.cfg has
@@ -44,7 +46,7 @@ truncate -s 16M $W/vm/base.raw
 truncate -s 24M $W/vm/hot.img
 printf 'vslop-hot-marker' | dd of=$W/vm/hot.img conv=notrunc 2>/dev/null
 K=$(cd $W && pwd)
-printf 'format = 2\nm = 256\nkernel = %s/boot/vmlinuz-virt\ninitrd = %s/initrd.gz\nahci\nhda = base.raw\n' "$K" "$K" >$W/vm/vm.cfg
+printf 'format = 2\nm = 256\nkernel = %s/boot/vmlinuz-virt\ninitrd = %s/initrd.gz\nahci\ndisk = base.raw,bus=ahci,ro\n' "$K" "$K" >$W/vm/vm.cfg
 cp $W/vm/vm.cfg $W/cfg.before
 
 . tests/free_port.sh; PORT=$(free_port); TOK=hotplug$$
