@@ -16,6 +16,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- An NVMe disk controller: `-hd-bus nvme` (vm.cfg `hd-bus = nvme`;
+  vslop-manager: Settings, Storage, "Boot disk controller") puts the hard
+  disk on NVMe, which Windows 10/11 and Linux drive with their built-in
+  drivers and OVMF boots from. TRIM, write zeroes and flushes reach the
+  image; a full or pulled host drive pauses the machine as with SATA;
+  machine snapshots include it.
 - A pulled or disconnected drive no longer kills the VM. When the drive
   holding a disk image goes away, the guest's reads and writes to it are
   held and the machine pauses ("the drive holding X is not answering").

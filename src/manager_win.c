@@ -2063,9 +2063,11 @@ static const wchar_t *const close_labels[4] = {
     L"Ask (default)", L"Keep the VM running in the background", L"Shut down the guest (power button)", L"Turn the VM off at once" };
 
 /* Settings' "Boot disk controller" (vslop -hd-bus): the first is the default, not written */
-static const char *const hdbus_values[4] = { NULL, "ide", "ahci", "virtio" };
-static const wchar_t *const hdbus_labels[4] = {
-    L"Default (SATA with UEFI, else IDE)", L"IDE", L"SATA (AHCI)", L"virtio-blk (fastest; Windows: viostor first)" };
+#define HDBUS_N 5
+static const char *const hdbus_values[HDBUS_N] = { NULL, "ide", "ahci", "virtio", "nvme" };
+static const wchar_t *const hdbus_labels[HDBUS_N] = {
+    L"Default (SATA with UEFI, else IDE)", L"IDE", L"SATA (AHCI)", L"virtio-blk (fastest; Windows: viostor first)",
+    L"NVMe (Windows 10/11 and Linux have the driver)" };
 
 /* Settings' "On a crash" (vslop -on-crash): the first is vslop's default
  * (stop with a window or control port, else exit), not written */
@@ -2199,9 +2201,9 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             for (int k = 1; k < 4; k++) if (cl && !strcmp(cl, close_values[k])) ck = k;
             SendDlgItemMessageW(d, IDC_CLOSE, CB_SETCURSEL, ck, 0);
             const char *hb = mgr_other_get(vm, "hd-bus");
-            for (int k = 0; k < 4; k++) SendDlgItemMessageW(d, IDC_HDBUS, CB_ADDSTRING, 0, (LPARAM)hdbus_labels[k]);
+            for (int k = 0; k < HDBUS_N; k++) SendDlgItemMessageW(d, IDC_HDBUS, CB_ADDSTRING, 0, (LPARAM)hdbus_labels[k]);
             int hk = 0;
-            for (int k = 1; k < 4; k++) if (hb && (!strcmp(hb, hdbus_values[k]) || (k == 2 && !strcmp(hb, "sata")))) hk = k;
+            for (int k = 1; k < HDBUS_N; k++) if (hb && (!strcmp(hb, hdbus_values[k]) || (k == 2 && !strcmp(hb, "sata")))) hk = k;
             SendDlgItemMessageW(d, IDC_HDBUS, CB_SETCURSEL, hk, 0);
             const char *oc = mgr_other_get(vm, "on-crash");
             for (int k = 0; k < 3; k++) SendDlgItemMessageW(d, IDC_ONCRASH, CB_ADDSTRING, 0, (LPARAM)oncrash_labels[k]);
@@ -2539,7 +2541,7 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                     !mgr_other_set(&v, "menu", IsDlgButtonChecked(d, IDC_MENU_ALWAYS) == BST_CHECKED ? "always" : NULL) ||
                     !mgr_other_set(&v, "host-key", hk_val) ||
                     !mgr_other_set(&v, "close", close_sel > 0 && close_sel < 4 ? close_values[close_sel] : NULL) ||
-                    !mgr_other_set(&v, "hd-bus", hb_sel > 0 && hb_sel < 4 ? hdbus_values[hb_sel] : NULL) ||
+                    !mgr_other_set(&v, "hd-bus", hb_sel > 0 && hb_sel < HDBUS_N ? hdbus_values[hb_sel] : NULL) ||
                     !mgr_other_set(&v, "on-crash", oc_sel > 0 && oc_sel < 3 ? oncrash_values[oc_sel] : NULL) ||
                     !mgr_other_flag(&v, "virtio-input", IsDlgButtonChecked(d, IDC_VINPUT) == BST_CHECKED) ||
                     !mgr_other_set(&v, "gpu3d", IsDlgButtonChecked(d, IDC_GPU3D) == BST_CHECKED ? "on" : NULL) ||
@@ -4404,7 +4406,7 @@ static int selftest(const wchar_t *libarg)
            "settings dialog shows display, UUID, guest tools (%s, %s)", u, t);
         ST(SendDlgItemMessageW(sd, IDC_CLOSE, CB_GETCURSEL, 0, 0) == 0 && SendDlgItemMessageW(sd, IDC_CLOSE, CB_GETCOUNT, 0, 0) == 4,
            "settings dialog: closing the window = ask");
-        ST(SendDlgItemMessageW(sd, IDC_HDBUS, CB_GETCURSEL, 0, 0) == 0 && SendDlgItemMessageW(sd, IDC_HDBUS, CB_GETCOUNT, 0, 0) == 4,
+        ST(SendDlgItemMessageW(sd, IDC_HDBUS, CB_GETCURSEL, 0, 0) == 0 && SendDlgItemMessageW(sd, IDC_HDBUS, CB_GETCOUNT, 0, 0) == HDBUS_N,
            "settings dialog: hard disk controller = default");
         ST(SendDlgItemMessageW(sd, IDC_ONCRASH, CB_GETCURSEL, 0, 0) == 0 && SendDlgItemMessageW(sd, IDC_ONCRASH, CB_GETCOUNT, 0, 0) == 3 &&
            !IsDlgButtonChecked(sd, IDC_VINPUT) && !IsDlgButtonChecked(sd, IDC_AUDIO), "settings dialog: on a crash = default, no virtio-input, no sound");
