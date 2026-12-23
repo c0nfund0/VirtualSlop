@@ -245,6 +245,32 @@ and beside it a details pane with the selected VM's memory, CPUs,
 firmware, TPM, disks, network cards, shared folders, display and remote
 access. The icons are drawn by the manager itself for the screen's DPI.
 
+**Groups and tags** (0.6): Settings > General gives a VM one group (pick
+one the library has, or type a new one) and tags (comma-separated, e.g.
+`ci, windows`). The list then has a Group column and is ordered by group
+(VMs without one first); a click on a column header orders by that
+column, a second click reverses it. **Show:** above the list shows all
+VMs, one group or one tag. A group is at most 48 bytes, a tag 32 (16
+tags); spaces at the ends are dropped, control and invisible characters
+(direction overrides, zero-width spaces) and a comma in a tag are
+refused. They are kept in `labels.cfg` in the VM's folder, not in vm.cfg:
+vslop and older managers never read it, so the VM starts and loads in
+them unchanged ([VM_FORMAT.md](VM_FORMAT.md) "labels.cfg"). `vslop show
+NAME` and `vslop list --json` show them too.
+
+**Show command line...** (0.6; the VM list's right-click menu, and the
+details pane's "Command line" > Show and copy...) shows the exact command
+the manager starts the VM with, `vslop.exe -config "...\vm.cfg" -attach ID
+-control pipe:ID [extra options]`, quoted for Command Prompt or
+PowerShell, with **Copy**. Run it in a terminal to start the VM by hand or
+from a script (`vslop start NAME` does the same and also looks up the
+VM's USB devices, whose bus IDs change). **Expanded** shows instead the
+options vm.cfg turns into, in place of `-config`, for reading: started
+that way, vslop uses none of the VM's disk snapshots or a saved state. A
+token or password (the control port's token, a VNC password file, a
+`token=` in the extra options) is never shown: it reads `<hidden>`. A `%`
+in a path is pointed out (cmd.exe expands `%NAME%` even inside quotes).
+
 **Pause** (also in the VM list's right-click menu) stops the selected
 running VM's CPUs through its control pipe's `pause`, as the VM window's
 Machine > Pause (Host+P) does; nothing is lost, the VM's memory stays,
@@ -259,7 +285,7 @@ disks, TPM state and `console.log`. **Settings** has a page per category:
 
 | Page | What it sets |
 |---|---|
-| General | type (Windows 11, Linux, ...), a one-line description (`note =`), what the window's X does, on a crash, run without a window, always show the VM window's menu bar, `VSLOP_DEBUG` traces, extra command-line options |
+| General | type (Windows 11, Linux, ...), a one-line description (`note =`), the group and tags (0.6, `labels.cfg`), what the window's X does, on a crash, run without a window, always show the VM window's menu bar, `VSLOP_DEBUG` traces, extra command-line options |
 | System | memory, CPUs, firmware (built-in BIOS or UEFI with OVMF.fd), boot order, keyboard layout, SMBIOS UUID (**Generate**; keep it for the VM's life), nested virtualization, large RAM pages, hardware clock in local time (`rtc = local`: tick it for Windows guests), Hyper-V enlightenments (`hyperv = on`; a feature list already in vm.cfg is kept while ticked) |
 | Display | virtio-gpu or the standard VGA only, USB tablet and keyboard, virtio keyboard and tablet |
 | Storage | a list of the boot disk, the CD and up to 8 more disks and CDs (`disk =` lines, vslop's `-drive`): **Add disk...** (an existing `.img`/`.vdi`), **Create disk...** (a new sparse image in the VM's folder, through `vslop -create`), **Add CD/DVD...**, **Change...**, **Size...** (makes the selected disk larger at once, through `vslop -resize`; powered off, not under a snapshot), **Remove** (takes it out of the VM, never deletes the file); per disk the controller (IDE, SATA/AHCI, virtio-blk) and read-only; the boot disk's controller; the guest tools disc |

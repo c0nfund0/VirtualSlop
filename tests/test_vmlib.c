@@ -319,6 +319,24 @@ int main(void)
     CHECK(rc == 0 && strstr(out, "Name:           Alpha") && strstr(out, "Memory:         512 MB") && strstr(out, "serial = tcp:7000,token=...") &&
           !strstr(out, "s3cret") && strstr(out, "Start command:  /usr/bin/vslop-test -config ") && strstr(out, "'a b'") &&
           strstr(out, "Debug:          stat"), "show:\n%s", out);
+    {   /* 0.6: a token in manager.cfg's extra options is not shown, labels.cfg's group and tags are */
+        put("lib/Alpha/manager.cfg", "debug = stat\nextra = -nofast -control 5599,token=XTOKEN9 \"-append\" \"a b\"\n");
+        put("lib/Alpha/labels.cfg", "format = 1\ngroup = Lab \xC3\xA4\ntag = linux\ntag = ci\n");
+        rc = run(&h, out, sizeof out, "show", "ALPHA", NULL);
+        CHECK(rc == 0 && !strstr(out, "XTOKEN9") && strstr(out, "Extra options:  -nofast -control 5599,token=<hidden> ") &&
+              strstr(out, "'5599,token=<hidden>'") && strstr(out, "Group:          Lab \xC3\xA4\n") && strstr(out, "Tags:           linux, ci\n"),
+              "show hides the extra options' token, shows the labels:\n%s", out);
+        rc = run(&h, out, sizeof out, "list", "--json", NULL);
+        CHECK(rc == 0 && strstr(out, "\"group\": \"Lab \xC3\xA4\", \"tags\": [\"linux\", \"ci\"], \"state\"") && strstr(out, "\"group\": null, \"tags\": [], \"state\""),
+              "json: group and tags:\n%s", out);
+        put("lib/Alpha/labels.cfg", "group = bad\xE2\x80\xAEname\n");
+        rc = run(&h, out, sizeof out, "show", "ALPHA", NULL);
+        CHECK(rc == 0 && !strstr(out, "Group:") && strstr(out, "labels.cfg:") && !strstr(out, "\xE2\x80\xAE"), "a bad labels.cfg: said, not shown:\n%s", out);
+        put("lib/Alpha/manager.cfg", "debug = stat\nextra = -nofast \"-append\" \"a b\"\n");
+        char lp[PATH_MAX * 2];
+        snprintf(lp, sizeof lp, "%s/Alpha/labels.cfg", lib);
+        unlink(lp);
+    }
     rc = run(&h, out, sizeof out, "show", NULL);
     CHECK(rc == 1, "show without NAME");
     rc = run(&h, out, sizeof out, "frobnicate", NULL);
@@ -431,6 +449,7 @@ int main(void)
         "net = user,host,mac=02:00:00:00:00:01\nnet = user,model=e1000e\nnet = internal=lab,model=virtio\n");
     put("lib/Echo/vars.fd", "v");
     put("lib/Echo/manager.cfg", "debug = stat\n");
+    put("lib/Echo/labels.cfg", "group = G\n");
     rc = run(&h, out, sizeof out, "clone", "echo", "Foxtrot", NULL);
     char ed[PATH_MAX + 16];
     snprintf(ed, sizeof ed, "%s/Echo/", lib);
@@ -438,9 +457,12 @@ int main(void)
     {
         char s0[PATH_MAX + 32], s1[PATH_MAX + 32], s2[PATH_MAX + 32], s3[PATH_MAX + 32], s4[PATH_MAX + 32], s5[PATH_MAX + 32];
         snprintf(s0, sizeof s0, "%ssys.vbox", ed); snprintf(s1, sizeof s1, "%sdata.img", ed); snprintf(s2, sizeof s2, "%ssub/data.img", ed);
+        char s6[PATH_MAX + 32];
         snprintf(s3, sizeof s3, "%sboot.img", ed); snprintf(s4, sizeof s4, "%svars.fd", ed); snprintf(s5, sizeof s5, "%smanager.cfg", ed);
-        CHECK(rc == 0 && clones == 1 && cplan.njob == 6 && CJ(0, s0, "sys.vdi", DC_DISK) && CJ(1, s1, "data.img", DC_DISK) &&
-              CJ(2, s2, "data-2.img", DC_DISK) && CJ(3, s4, "vars.fd", DC_FILE) && CJ(4, s3, "boot.img", DC_FILE) && CJ(5, s5, "manager.cfg", DC_FILE),
+        snprintf(s6, sizeof s6, "%slabels.cfg", ed);
+        CHECK(rc == 0 && clones == 1 && cplan.njob == 7 && CJ(0, s0, "sys.vdi", DC_DISK) && CJ(1, s1, "data.img", DC_DISK) &&
+              CJ(2, s2, "data-2.img", DC_DISK) && CJ(3, s4, "vars.fd", DC_FILE) && CJ(4, s3, "boot.img", DC_FILE) && CJ(5, s5, "manager.cfg", DC_FILE) &&
+              CJ(6, s6, "labels.cfg", DC_FILE),
               "clone's copies: %d jobs: %s>%s %s>%s %s>%s", cplan.njob, cjobs[0][0], cjobs[0][1], cjobs[1][0], cjobs[1][1], cjobs[2][0], cjobs[2][1]);
     }
     CHECK(strstr(cdst, "/lib/Foxtrot") && strstr(ctmp, "/lib/.Foxtrot.clone") && strstr(out, "Cloned \"Echo\" as \"Foxtrot\""), "clone's folders: %s %s; %s", cdst, ctmp, out);
@@ -489,7 +511,7 @@ int main(void)
         snprintf(w1, sizeof w1, "\ndisk = file=%sSnapshots/data.img\n", ed);
         snprintf(w2, sizeof w2, "\ndisk = bus=ide,file=%sSnapshots/data.img\n", ed);
         CHECK(rc == 0 && clones == 2 && cplan.linked && !strcmp(cplan.linked, "snap1") && cplan.dst_name && !strcmp(cplan.dst_name, "Lima") &&
-              cplan.njob == 6 && cjob[0].kind == DC_LINK && !strcmp(cjobs[0][0], s0) && cjob[1].kind == DC_LINK && cjob[2].kind == DC_LINK &&
+              cplan.njob == 7 && cjob[0].kind == DC_LINK && !strcmp(cjobs[0][0], s0) && cjob[1].kind == DC_LINK && cjob[2].kind == DC_LINK &&
               cjob[3].kind == DC_FILE && strstr(out, "(linked to snapshot \"snap1\")"),
               "clone --linked's plan: %d jobs, %s; %s", cplan.njob, cjobs[0][0], out);
         CHECK(strstr(ccfg, w0) && strstr(ccfg, w1) && strstr(ccfg, w2) && strstr(ccfg, "mac=52:54:00:a5:a5:a5"), "clone --linked's vm.cfg:\n%s", ccfg);
