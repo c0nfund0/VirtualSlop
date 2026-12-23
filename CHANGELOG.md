@@ -39,6 +39,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
   `-gpu3d on` (record and replay), and the options weighed against it.
 
 ### Fixed
+- vslop-manager could save a vm.cfg it then refused to open: a disk
+  whose file name is close to 1 KB, with options, read fine but was
+  written back as `disk = OPTIONS,file=NAME`, longer than the reader
+  took. The reader now limits the file name, not the whole line, so
+  every disk line it writes opens again.
 - A snapshot save (the control port's `snapshot save`, a disk snapshot
   of a running VM, Save state, the window's menu) was often refused with
   "the guest agent is in the middle of a message": the agent talks every
