@@ -237,13 +237,20 @@ snapshots, screenshots and recording, the update check. (The script-driven
    and **Open screen**, **Shut down** and **Stop** work on it.
 
 The main window (2026-12-19) has a toolbar (New, Import, Settings, Service,
-Snapshots (see "Disk snapshots" below), Start, Shut down, Stop, Reset, Screen, Screenshot, Record (Stop recording
+Snapshots (see "Disk snapshots" below), Start, Pause (Resume while the VM is paused; 0.5), Shut down, Stop, Reset, Screen, Screenshot, Record (Stop recording
 while it records), Captures (see "Screenshots and recording"), Log, Folder, Delete, Preferences;
 hover for a tip), the VM list with a tile per guest type and a state dot
-(green running, grey stopped, amber in between, red: vm.cfg has an error),
+(green running, grey stopped, amber in between and paused, red: vm.cfg has an error),
 and beside it a details pane with the selected VM's memory, CPUs,
 firmware, TPM, disks, network cards, shared folders, display and remote
 access. The icons are drawn by the manager itself for the screen's DPI.
+
+**Pause** (also in the VM list's right-click menu) stops the selected
+running VM's CPUs through its control pipe's `pause`, as the VM window's
+Machine > Pause (Host+P) does; nothing is lost, the VM's memory stays,
+and **Resume** (the same button) lets it run on. The list then says
+"paused". A pause made in the VM window shows there too: the manager asks
+the selected VM (`stat`) when it is selected and every 10 seconds.
 
 Each VM is a folder in the library (`%USERPROFILE%\vslop VMs` unless
 **Preferences** says otherwise) holding `vm.cfg` (the VM's options in
