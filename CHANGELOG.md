@@ -72,6 +72,12 @@ moves those lines under a new version heading (docs/RELEASING.md).
   that record itself, and takes the keys pressed while the Windows key is
   held too, so they reach the window in the order they were typed.
   `VSLOP_DEBUG=keys` shows what the hook takes.
+- A snapshot save (the control port's `snapshot save`, a disk snapshot
+  of a running VM, Save state, the window's menu) was often refused with
+  "the guest agent is in the middle of a message": the agent talks every
+  few seconds, and a pause stopped the guest half way through. The save
+  now lets the guest run a moment, at most a second, to finish the
+  message; a file transfer is still refused.
 
 ## [0.4.3]
 

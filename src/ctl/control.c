@@ -780,6 +780,29 @@ static int ctl_pause_wait(void)
     return 0;
 }
 
+/* Before a snapshot save, the machine pausing or paused: a guest-agent
+ * message half sent or received cannot be saved (snap_dev_check() refuses
+ * it), and while the guest is stopped it stays half way - its agent sends
+ * and reads every few seconds, so a pause often lands in one. The guest
+ * runs a moment and stops again, until the message is through or about a
+ * second has gone by (then the save refuses, as before). Not while a
+ * debugger or a held disk write keeps the CPUs stopped anyway.
+ * 1 = every CPU parked again (or nothing to wait for). */
+#define CTL_SETTLE_MS 1000
+static int ctl_agent_settle(void)
+{
+    for (int ms = 0; ms < CTL_SETTLE_MS && !vm_crashed && !gdb_hold && !disk_hold && agent_mid_message(); ms += 10) {
+        if (!ms) log_debug("agent", "snapshot save: the guest agent is mid-message; the guest runs a moment to finish it");
+        LOCK(); ctl_paused = 0; UNLOCK();
+        ctl_plat_kick(1);
+        host_sleep_ms(5);
+        LOCK(); ctl_paused = 1; UNLOCK();
+        ctl_plat_kick(1);
+        if (!ctl_pause_wait()) return 0;
+    }
+    return 1;
+}
+
 static void ctl_cmd_pause(CtlConn *c, int on)
 {
     int held = 0, was = ctl_pause_set(on, &held);
@@ -914,6 +937,8 @@ static int ctl_snapshot_live(int load, const char *name, const char *extra, char
 static int ctl_snapshot_held(int load, const char *a, size_t an, char *msg, size_t msgn);
 int ctl_snapshot(int load, const char *a, size_t an, char *msg, size_t msgn)
 {
+    if (!load && ctl_paused && !ctl_agent_settle())
+        return snprintf(msg, msgn, "snapshot save: not every CPU stopped within %d ms", CTL_WAIT_MS), 0;
     ATOM_XCHG(&ctl_snap_busy, 1);
     int ok = ctl_snapshot_held(load, a, an, msg, msgn);
     ATOM_XCHG(&ctl_snap_busy, 0);
@@ -1029,7 +1054,8 @@ static void ctl_cmd_dsnap(CtlConn *c, int restore, const char *p)
     if (was == CTL_PAUSE_CRASHED) { ctl_reply(c, "ERR snapshot %s: the machine crashed; reset it first", what); return; }
     char msg[1400];
     int ok = 0;
-    if (!ctl_pause_wait()) snprintf(msg, sizeof msg, "snapshot %s: not every CPU stopped within %d ms", what, CTL_WAIT_MS);
+    if (!ctl_pause_wait() || (!restore && !ctl_agent_settle()))
+        snprintf(msg, sizeof msg, "snapshot %s: not every CPU stopped within %d ms", what, CTL_WAIT_MS);
     else {
         ATOM_XCHG(&ctl_snap_busy, 1);
         ok = ctl_snapshot_live(restore, name, en ? extra : NULL, msg, sizeof msg);
@@ -1143,7 +1169,7 @@ int ctl_savestate(char *msg, size_t msgn)
     if (was == CTL_PAUSE_CRASHED) return snprintf(msg, msgn, "savestate: the machine crashed"), 0;
     char m[1400];
     int ok = 0;
-    if (!ctl_pause_wait()) snprintf(m, sizeof m, "not every CPU stopped within %d ms", CTL_WAIT_MS);
+    if (!ctl_pause_wait() || !ctl_agent_settle()) snprintf(m, sizeof m, "not every CPU stopped within %d ms", CTL_WAIT_MS);
     else {
         ATOM_XCHG(&ctl_snap_busy, 1);
         ok = ctl_snapshot_live(0, DSNAP_SAVED, "Saved by Save state: the next start resumes from it and deletes it.", m, sizeof m);
