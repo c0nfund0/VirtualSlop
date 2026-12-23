@@ -188,17 +188,20 @@ The owner approved the split into 0.5.0 through 0.8.0 on 2026-12-20.
    held together as the host key, e.g. `-host-key ralt+rshift`, Right
    Alt + Right Shift, Left Ctrl + Left Alt; the manager's list offers the
    common pairs.
-4. **The DEV guest froze** (no input, no picture change) until Save state
-   and a restore brought it back. Leads: (a) a lost CPU wake-up - a CPU
-   halted waiting for a timer or interrupt that never comes (STATE.md's
-   `-timeout` watchdog note on KVM); pausing and restoring re-arms
-   everything; add a watchdog that sees a halted CPU past its timer
-   deadline, logs which interrupt was lost and wakes it; (b) the restore
-   changed IA32_TSC_ADJUST on every CPU (guest log: "TSC ADJUST differs:
-   CPU0 0 --> -245217820156. Restoring"), so Linux reset it and its clock
-   jumped; journald was killed by its watchdog right after - restore the
-   TSC without moving TSC_ADJUST (WHP's TSC offset, not a TSC write). Ask
-   the owner for that run's console.log.
+4. **The "freeze" was an unseen pause** (found by the owner 2026-12-23):
+   the host key was Right Shift, so typing a capital P with the right
+   Shift is Host+P and paused the VM; pressing it again resumed. The only
+   sign was " - Paused" in the title bar. Fixes: (a) while paused the VM
+   picture is dimmed with "Paused - HOST+P resumes" drawn over it (both
+   windows, also full screen), and the manager list shows Paused (item 5);
+   (b) a host key that is a typing modifier (Right/Left Shift) gets a
+   warning in the manager and in `-host-key` help, and the default
+   suggestion for it is a combination (item 3); (c) a pause from the
+   keyboard is logged with the key that did it.
+   Seen in the same session, separate and lower: a restore moved
+   IA32_TSC_ADJUST on every CPU ("TSC ADJUST differs: CPU0 0 -->
+   -245217820156. Restoring"); restore the TSC without moving it (WHP's
+   TSC offset, not a TSC write).
 5. **Pause / resume in the manager**: a toolbar button and a menu item
    (and the right-click menu) for the selected running VM, through the
    control port's `pause`/`resume`; the list shows "Paused".
