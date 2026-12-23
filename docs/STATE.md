@@ -1783,3 +1783,12 @@ tested on WHP by the bench (2026-12-17): DOS installs to and boots from a hard
 disk; Alt/Ctrl combinations (BIOS shift flags, fixed by the feature agent)
 and a mouse click work, re-tested 2026-12-17 13:09: Stage 1 done.
 
+**Disk hot-plug (0.6).** `disk attach FILE` / `disk detach N` on the
+control port, the VM window's Devices > Attach disk... / Detach disk and
+the manager's right-click items: a raw image from the VM's folder onto
+the first free AHCI port as a SATA hot-plug (PxSERR.DIAG.X/N, PxIS.PCS/
+PRCS, PxCMD.HPCP on ports without hd/CD), vm.cfg's disk line added and
+removed. KVM: `tests/test_disk_hotplug_linux.sh` (Alpine's ahci makes
+/dev/sdb, a write reaches the image, sdb goes at detach) passed on the
+first boot (2026-12-23); unit `tests/test_disk_hotplug.sh`. Never run on
+WHP; storahci (Windows guests) never tried.

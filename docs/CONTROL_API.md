@@ -164,6 +164,39 @@ present). A refused insert leaves the old disc in. Snapshots record which
 disc size the drive held: one taken after a change loads only with the
 same disc in (`ERR` says which).
 
+### Disks (hot-plug)
+
+| Command | Since | Reply |
+|---|---|---|
+| `disk` | 0.6 | `OK ahci N NAME; N NAME ...`: each AHCI port with a disk or CD drive, its file name, `(hd)` for the boot disk, `(CD)` for a CD drive (`(empty)` without a disc); `OK ahci none`; `OK ahci (no AHCI controller)` |
+| `disk attach FILE [bus=ahci]` | 0.6 | `OK disk: FILE on AHCI port N (SIZE MB); kept in vm.cfg`: FILE, a bare file name ending in `.img` or `.raw` in the VM's folder (`-config`) or else the `-snapdir` folder, onto the first free AHCI port. Never a path |
+| `disk detach N` | 0.6 | `OK disk: FILE off AHCI port N; removed from vm.cfg`: the extra disk on AHCI port N taken off |
+
+What the guest sees is a SATA hot-plug, as a real controller reports
+one: on the port the link comes up (or goes down), PxSERR.DIAG.X and .N
+are set and with them PxIS.PCS and PxIS.PRCS (the port interrupt), and
+the guest's AHCI driver (Linux `ahci`, Windows `storahci`) resets the
+link, reads the signature and IDENTIFY, or drops the device. Ports that
+hold no boot disk or CD say they are hot-plug capable (PxCMD.HPCP). The
+machine needs an AHCI controller from its start (`-ahci`, or `-bios`,
+which has one by default): none is added while it runs.
+
+The image is raw (a VirtualBox `.vdi` is refused: its reader cannot be
+closed again), opened for writing; refused: a file that can only be
+read, an empty one, one this machine has open already. A detach flushes
+the image first and is refused while the port has commands in flight or
+the machine is held for a disk (`stat` says why); `-hda`'s disk and CD
+drives cannot be detached, `-drive`'s extra disks can. With `-config`,
+vslop adds a `disk = FILE,bus=ahci` line to vm.cfg at attach and removes
+the line naming that file at detach (written as every vm.cfg change is:
+a new file renamed over the old one), so the disk is there at the next
+start; the reply ends with `; vm.cfg could not be changed: ...` when it
+could not. After an attach or detach, live disk snapshots (`snapshot
+take|restore`, `snapshot save|load` of a VM folder) and `savestate`
+answer `ERR` until the VM is started again (vm.cfg and snapshots.cfg
+name the disks it started with); a machine snapshot from another set of
+drives refuses to load, as before.
+
 ### Host USB devices (USB/IP)
 
 | Command | Since | Reply |

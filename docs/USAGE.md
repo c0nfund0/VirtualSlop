@@ -1753,6 +1753,26 @@ shows it in Explorer). A VM needs a CD drive from its start for this
 (`-cdrom FILE` or `-guest-tools`): none is added while it runs, and the
 menu items are greyed without one.
 
+### Adding a disk to a running VM
+
+A raw disk image can be attached to a running VM and taken off again
+(0.6), as a SATA disk plugged into a free AHCI port: the VM window's
+Devices > Attach disk... and Devices > Detach disk, the manager's
+right-click Attach disk... / Detach disk..., or the control port's `disk
+attach FILE` / `disk detach N` (docs/CONTROL_API.md "Disks"). The image
+must be in the VM's folder (or `-snapdir` without `-config`): vslop takes
+only a bare file name ending in `.img` or `.raw` there, so a control
+client cannot make any other host file a disk the guest writes. Make one
+with `vslop -create data.img 20480` (MB) in that folder. Linux sees a new
+`/dev/sdX` at once; Windows a new disk in Disk Management (initialise
+it there the first time). With a VM folder the disk is kept in vm.cfg,
+so it is there at the next start; Detach removes it from vm.cfg again
+(the image file stays). Stop using a disk in the guest before detaching
+it (unmount it, or Safely Remove it in Windows): the guest loses it at
+once, as an unplugged disk. The VM needs an AHCI controller (`-ahci`, or
+`-bios`, which has one); disk snapshots and Save state wait until the VM
+was restarted after a change of its disks.
+
 ### Moving Windows to virtio-blk
 
 `-hd-bus virtio` gives the guest a virtio-blk disk instead of a SATA one.
