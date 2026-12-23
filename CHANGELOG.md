@@ -37,6 +37,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
   dialog stays.
 - docs/GPU3D_SNAPSHOTS.md: how snapshots will hold the host GPU's state with
   `-gpu3d on` (record and replay), and the options weighed against it.
+
+## [0.5.0]
+
+### Added
 - A pulled or disconnected drive no longer kills the VM. When the drive
   holding a disk image goes away, the guest's reads and writes to it are
   held and the machine pauses ("the drive holding X is not answering").
@@ -923,7 +927,8 @@ date is the day of the version number; the tag is made by the owner
   through `src/core/guest_mem.h`. vslop is not a security boundary yet:
   see the warning at the top of README.md.
 
-[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/e4e2b60...HEAD
+[Unreleased]: https://github.com/c0nfund0/VirtualSlop/compare/04757ce...HEAD
+[0.5.0]: https://github.com/c0nfund0/VirtualSlop/pull/45
 [0.4.1]: https://github.com/c0nfund0/VirtualSlop/pull/35
 [0.4.0]: https://github.com/c0nfund0/VirtualSlop/pull/29
 [0.3.0]: https://github.com/c0nfund0/VirtualSlop/compare/v0.2.1...v0.3.0
