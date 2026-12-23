@@ -266,7 +266,7 @@
 #define IDC_TAGFILTER   1987   /* the main window: the list's tag filter */
 #define IDC_TAGLABEL    1988
 #define IDD_CMDLINE     117
-#define IDM_VM_CMDLINE  1577
+#define IDM_VM_CMDLINE  1579
 #define IDC_CMD_SHCMD   1990
 #define IDC_CMD_SHPS    1991
 #define IDC_CMD_EXPAND  1992

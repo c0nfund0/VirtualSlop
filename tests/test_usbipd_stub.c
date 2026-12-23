@@ -56,7 +56,14 @@ int wmain(int argc, wchar_t **argv)
     if (!wcscmp(mode, L"hang")) { Sleep(60000); return 0; }
     if (!wcscmp(mode, L"fail")) { printf("Required command was not provided.\n"); return 1; }
     if (!wcscmp(mode, L"garbage")) { printf("\x1b[2J\x1b]0;owned\x07 not json\n"); return 0; }
-    if (!wcscmp(mode, L"huge")) { for (int i = 0; i < 300 * 1024 / 64; i++) printf("%063d\n", i); return 0; }
+    if (!wcscmp(mode, L"huge")) {   /* one write: 4800 printf()s took over the manager's 1.5 s under a loaded Wine,
+                                     * so the time limit answered before the size limit this mode is for */
+        static char big[300 * 1024];
+        memset(big, '0', sizeof big);
+        for (size_t i = 63; i < sizeof big; i += 64) big[i] = '\n';
+        fwrite(big, 1, sizeof big, stdout);
+        return 0;
+    }
     printf("{\r\n  \"Devices\": [\r\n"
            "    {\"BusId\": \"1-4\", \"ClientIPAddress\": null, \"Description\": \"USB Mass Storage Device\",\r\n"
            "     \"InstanceId\": \"USB\\\\VID_0781&PID_5581\\\\4C530001234\", \"IsForced\": false, \"PersistedGuid\": \"6f1c2a90-4be3-4a5e-9d0c-1b2c3d4e5f60\", \"StubInstanceId\": null},\r\n"
