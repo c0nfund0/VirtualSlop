@@ -74,11 +74,10 @@ int snap_dev_check(void)
         for (int i = 0; i < AHCI_PORTS; i++)
             if (ahci.p[i].ci || ahci.p[i].sact || !snap_ata_idle(&ahci.p[i].ch))
                 return snap_fail("a SATA command is in progress; pause again in a moment");
-    for (int i = 0; i < vfs_nshares; i++)
-        if (vfs_shares[i] && vfs_shares[i]->v.status)
-            return snap_fail("shared folder %s is in use by the guest (virtio-fs keeps open host files, which a snapshot "
-                             "cannot hold): unmount it in the guest and unload its driver, or start without -share",
-                             vfs_shares[i]->tag);
+    {   /* shared folders in use are saved (0.4.3); an open file deleted on the host cannot be reopened */
+        char why[300];
+        if (!vfs_snap_ok(why, sizeof why)) return snap_fail("%s", why);
+    }
     if (usb_pass_attached())
         return snap_fail("%d host USB device(s) attached (-usbdev): a real device's state cannot be saved; "
                          "detach them first (usb detach BUSID)", usb_pass_attached());

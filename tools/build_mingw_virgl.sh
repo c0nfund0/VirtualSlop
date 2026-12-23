@@ -382,6 +382,15 @@ sed -i 's/thrd_equal(ring->thread, thrd_current())/(GetThreadId(ring->thread) ==
 grep -q 'GetThreadId(ring->thread) == GetCurrentThreadId()' "$VIRGL_SRC"src/venus/vkr_ring.c ||
     { echo "patch 4 (thrd_current) did not apply" >&2; exit 1; }
 
+# 5. libepoxy's Windows per-thread dispatch tables are set up in its DllMain
+#    (TlsAlloc), which never runs when it is linked statically into an .exe:
+#    the first wglMakeCurrent then copies its table to NULL (vslop 0.4.3's
+#    first Windows test). Rename it; src/host/host_gpu3d.c calls it on the
+#    renderer's thread, the only one that calls OpenGL.
+sed -i 's/^DllMain(HINSTANCE dll, DWORD reason, LPVOID reserved)/epoxy_static_attach(HINSTANCE dll, DWORD reason, LPVOID reserved)/' "$EPOXY_SRC"src/dispatch_wgl.c
+[ "$(grep -c '^epoxy_static_attach(HINSTANCE dll, DWORD reason, LPVOID reserved)' "$EPOXY_SRC"src/dispatch_wgl.c)" = 2 ] ||
+    { echo "patch 5 (epoxy DllMain) did not apply" >&2; exit 1; }
+
 # --- libepoxy first (virglrenderer's meson requires epoxy >= 1.5.4 via pkg-config)
 PKG_CONFIG_LIBDIR="$P/lib/pkgconfig" \
     meson setup "$W/build-epoxy" "$EPOXY_SRC" --cross-file "$W/mingw-cross.ini" \
@@ -390,12 +399,14 @@ PKG_CONFIG_LIBDIR="$P/lib/pkgconfig" \
 meson compile -C "$W/build-epoxy" >/dev/null
 meson install -C "$W/build-epoxy" >/dev/null
 
-# --- virglrenderer, Venus only (Vulkan dlopened at run time), no GL platforms
+# --- virglrenderer: its OpenGL renderer (vrend) with no window system of its
+# own - vslop hands it WGL contexts (src/host/host_gpu3d.c). No Venus: in
+# 1.3.0 Venus runs only in the separate render server (0.4.3, 2026-12-22).
 PKG_CONFIG_LIBDIR="$P/lib/pkgconfig" \
     meson setup "$W/build-virgl" "$VIRGL_SRC" --cross-file "$W/mingw-cross.ini" \
-        --prefix="$P" -Dvenus=true -Dvulkan-dload=true -Dplatforms=[] \
+        --prefix="$P" -Dvenus=false -Dplatforms=[] \
         -Dtests=false -Dfuzzer=false -Dvideo=false -Dtracing=none \
-        -Drender-server-worker=thread -Ddefault_library=static \
+        -Ddefault_library=static \
         -Dc_args="-D_WIN32_WINNT=0x0601 -I$C -include $C/compat.h" >/dev/null
 meson compile -C "$W/build-virgl" >/dev/null
 meson install -C "$W/build-virgl" >/dev/null

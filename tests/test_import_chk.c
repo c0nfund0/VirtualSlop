@@ -12,7 +12,7 @@
 #include "control_stub.h"
 
 /* the platform options of both builds that vm.cfg has keys for (accel,
- * display, close, menu, gditext), and two that it has not (-keys, -attach) */
+ * display, close, menu, host-key, gditext), and two that it has not (-keys, -attach) */
 static int plat_option(int argc, char **argv, int *i, int *rc)
 {
     (void)rc;
@@ -21,6 +21,7 @@ static int plat_option(int argc, char **argv, int *i, int *rc)
     if (*i + 1 >= argc) return 0;
     if (!strcmp(a, "-accel") || !strcmp(a, "-keys") || !strcmp(a, "-attach")) { ++*i; return 1; }
     if (!strcmp(a, "-display")) { if (strcmp(argv[*i + 1], "none") && strcmp(argv[*i + 1], "window")) die("-display: window or none"); ++*i; return 1; }
+    if (!strcmp(a, "-host-key")) { if (strcmp(argv[*i + 1], "ralt") && strcmp(argv[*i + 1], "rctrl")) die("-host-key: rctrl, ralt..."); ++*i; return 1; }
     if (!strcmp(a, "-menu")) { if (strcmp(argv[*i + 1], "always") && strcmp(argv[*i + 1], "auto")) die("-menu: always or auto"); ++*i; return 1; }
     if (!strcmp(a, "-close")) { if (strcmp(argv[*i + 1], "ask") && strcmp(argv[*i + 1], "poweroff")) die("-close: ask..."); ++*i; return 1; }
     return 0;

@@ -51,7 +51,7 @@ static void fw_flash_wr(void *c, uint64_t a, int sz, uint64_t v)
 {
     (void)c;
     pflash_write(&fw_flash, (uint32_t)(a - FW_BASE), sz, v);
-    if (pflash_take_dirty(&fw_flash)) {
+    if (pflash_take_dirty(&fw_flash) && g_bios_vars) {   /* without -bios-vars: kept in memory for this run */
         fw_vars_last = host_ns();
         if (!fw_vars_first) fw_vars_first = fw_vars_last;
     }
@@ -65,7 +65,7 @@ void fw_load(const char *path)
     if (n < (128u << 10) || (n & 0xFFF))
         die("%s: a firmware image must be 128 KB to 16 MB, in whole 4 KB pages", path);
     uint32_t nv = fw_nv_len(img, n);
-    if (!g_bios_vars) {   /* all memory, as before -bios-vars existed */
+    if (!g_bios_vars && !(nv && nv < n)) {   /* no store of its own (or only one): all memory */
         fw_img = img; fw_size = n;
         return;
     }
@@ -73,9 +73,9 @@ void fw_load(const char *path)
         die("%s is a variable store (OVMF_VARS), not firmware: give the code image to -bios "
             "and this file to -bios-vars", path);
     uint32_t vn = 0;
-    uint8_t *vars = fw_read_file(g_bios_vars, 16u << 20, &vn, 0);
+    uint8_t *vars = g_bios_vars ? fw_read_file(g_bios_vars, 16u << 20, &vn, 0) : NULL;
     int from_template = 0;
-    if (!vars && g_bios_vars_from) {
+    if (!vars && g_bios_vars && g_bios_vars_from) {
         vars = fw_read_file(g_bios_vars_from, 16u << 20, &vn, 1);
         if (fw_nv_len(vars, vn) != vn)
             die("%s (-bios-vars-from) is not a UEFI variable store (OVMF_VARS)", g_bios_vars_from);
@@ -98,7 +98,7 @@ void fw_load(const char *path)
         fw_vars = (uint8_t *)malloc(nv);
         if (!fw_vars) die("out of memory");
         memcpy(fw_vars, vars ? vars : img, nv);
-        fw_vars_create = !vars;
+        fw_vars_create = g_bios_vars && !vars;
         free(vars);
     } else {    /* code only: the store goes right below it, as QEMU's two pflash chips */
         if (!vars)
@@ -140,6 +140,9 @@ int snap_load_fwvars(SnapRd *r, int apply)
 {
     uint8_t present, cmd, wc, st; uint32_t n;
     if (!snap_gu8(r, &present)) return 0;
+    if (!present && fw_flash_len && !g_bios_vars)
+        return 1;   /* taken by vslop 0.4.2 or older, which kept a one-file firmware all in memory: the store
+                     * stays as the image has it (as such a run started), the rest of the machine loads */
     if (present != (fw_flash_len != 0))
         return snap_fail("the snapshot was taken %s -bios-vars; this machine is the other way", present ? "with" : "without");
     if (!present) return 1;

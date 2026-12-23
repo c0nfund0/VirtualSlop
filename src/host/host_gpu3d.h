@@ -8,24 +8,37 @@
  * registers one, and with NULL it offers no 3D capsets and refuses every
  * 3D command (fail closed, AGENTS.md rule 8). Tests set their own backend.
  *
- * Windows/WHP first (2026-12-21): WHP gives third-party hypervisors no
- * GPU-PV and no device assignment (docs/ROADMAP.md Stage D item 4,
- * docs/WHP_VERIFY.md), so 3D is an emulated virtio-gpu whose rendering
- * happens on the host - the same shape as VirtualBox on WHP. The Windows
- * backend (src/host/host_gpu3d.c, GPU3D_VIRGL) runs the guest's Venus
- * (Vulkan) stream through virglrenderer (MIT, pinned in
- * tools/third_party.lock, built by tools/fetch_virglrenderer.sh) over the
- * host's own Vulkan driver. The KVM build has no backend yet: on Linux,
- * -gpu3d on simply offers no capsets until one is added there.
+ * OpenGL (0.4.3, 2026-12-22): WHP gives third-party hypervisors no GPU-PV
+ * and no device assignment (docs/ROADMAP.md Stage D item 4), so 3D is an
+ * emulated virtio-gpu whose rendering happens on the host. The backend
+ * (src/host/host_gpu3d.c, GPU3D_VIRGL) runs the guest's virgl (OpenGL)
+ * stream - what Mesa's virgl driver in every Linux guest sends - through
+ * virglrenderer (MIT, pinned in tools/third_party.lock) on an OpenGL
+ * context vslop makes itself: WGL on Windows, EGL (surfaceless) on Linux.
+ * The 0.4.0-0.4.2 design was Venus (Vulkan), which cannot work there:
+ * virglrenderer 1.3.0 runs Venus only in its separate render server, and a
+ * Venus guest needs the host GPU's memory mapped into guest RAM.
  *
- * All guest data crosses this contract as host memory: the device copies
- * guest RAM through core/guest_mem.h once, checks the copy, and hands it over
- * (AGENTS.md rule 2). The device validates every length the guest sends
- * before calling; nothing here touches guest memory.
+ * Guest data crosses this contract as host memory. Two kinds:
+ *  - copies: the command stream (submit) and the capset blob, copied once
+ *    by the device through core/guest_mem.h and bounded;
+ *  - a resource's backing (res_attach): host pointers to the guest RAM the
+ *    guest attached, each range checked with gpa_ptr() by the device. The
+ *    renderer reads and writes pixel/vertex bytes there (transfers, and the
+ *    COPY_TRANSFER3D commands in the stream, which Mesa uses for uploads)
+ *    and bounds every access by these ranges (virglrenderer's
+ *    check_iov_bounds); it never interprets the bytes as commands. They
+ *    are dropped (res_detach) before the device lets the guest reuse or
+ *    reset that memory. This is the exception to "copy once" for 3D
+ *    (SECURITY.md "3D GPU"); -profile secure refuses -gpu3d.
+ * The device validates every id, box and length the guest sends before
+ * calling; calls come one at a time (under the machine lock).
  */
 #ifndef VSLOP_HOST_HOST_GPU3D_H
 #define VSLOP_HOST_HOST_GPU3D_H
 #include "core/base.h"
+
+typedef struct { void *base; size_t len; } Gpu3dIov;   /* host memory (guest RAM, checked) */
 
 /* One host 3D backend. Handles are the guest's own context/resource ids. */
 typedef struct Gpu3dBackend {
@@ -38,23 +51,25 @@ typedef struct Gpu3dBackend {
                        uint32_t w, uint32_t h, uint32_t depth, uint32_t array_size,
                        uint32_t last_level, uint32_t nr_samples, uint32_t flags); /* 0 = ok */
     void (*res_unref)(uint32_t res_id);
+    /* the guest's backing for res_id: n ranges of guest RAM, in order */
+    int  (*res_attach)(uint32_t res_id, const Gpu3dIov *iov, uint32_t n);   /* 0 = ok */
+    void (*res_detach)(uint32_t res_id);
     int  (*ctx_attach_res)(uint32_t ctx_id, uint32_t res_id);  /* 0 = ok */
     int  (*ctx_detach_res)(uint32_t ctx_id, uint32_t res_id);
-    /* data: the device's host copy of the guest's backing at offset (len bytes) */
-    int  (*transfer_to_host)(uint32_t ctx_id, uint32_t res_id,
-                            uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, uint32_t d,
-                            uint32_t level, uint64_t offset, uint32_t stride, uint32_t layer_stride,
-                            const void *data, uint64_t len);
-    int  (*transfer_from_host)(uint32_t ctx_id, uint32_t res_id,
-                              uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, uint32_t d,
-                              uint32_t level, uint64_t offset, uint32_t stride, uint32_t layer_stride,
-                              void *data, uint64_t len);
+    /* between the resource and its attached backing, at offset in it */
+    int  (*transfer)(uint32_t ctx_id, uint32_t res_id, int to_host,
+                     uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, uint32_t d,
+                     uint32_t level, uint64_t offset, uint32_t stride, uint32_t layer_stride); /* 0 = ok */
     int  (*submit)(uint32_t ctx_id, const void *cmds, uint32_t bytes);   /* the 3D command stream */
-    /* the flushed rect into dst: w*h*4 bytes, tightly packed rows, R8G8B8A8 */
-    int  (*flush_rect)(uint32_t ctx_id, uint32_t res_id, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t *dst);
+    /* the rect of a 2D texture with 4-byte pixels into dst: w*h*4 bytes,
+     * tightly packed rows, top row first, in the resource's own format */
+    int  (*read_rect)(uint32_t res_id, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t *dst);
 } Gpu3dBackend;
 
 extern Gpu3dBackend *gpu3d_backend;    /* defined in dev_virtio_gpu.c; NULL = no 3D */
-void gpu3d_host_init(void);           /* src/host/host_gpu3d.c: registers the platform's backend, if any */
+/* src/host/host_gpu3d.c: registers the platform's backend if -gpu3d is on
+ * and the host can render (after host_sandbox_prepare(): it starts the
+ * renderer's thread). */
+void gpu3d_host_init(void);
 
 #endif /* VSLOP_HOST_HOST_GPU3D_H */

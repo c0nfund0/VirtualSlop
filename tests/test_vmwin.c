@@ -117,6 +117,26 @@ int main(void)
     CHECK(ui_menu_parse("on") < 0 && ui_menu_parse("") < 0 && ui_menu_parse(NULL) < 0, "-menu: others refused");
     ui_title(&ut, t, 10);
     CHECK(strlen(t) == 9, "short buffer");
+    /* -host-key (0.4.3): another key's name everywhere, and the key itself */
+    CHECK(ui_hostkey_is_sc(0x1D, 1) && !ui_hostkey_is_sc(0x1D, 0) && ui_hostkey_is_sdl(228), "default: Right Ctrl");
+    CHECK(ui_hostkey_set("bogus") < 0 && ui_hostkey_set("") < 0 && ui_hostkey_set(NULL) < 0 && ui_hostkey_set("rctrlx") < 0 &&
+          ui_hostkey_is_sc(0x1D, 1), "-host-key: others refused, the key unchanged");
+    CHECK(strstr(ui_hostkey_choices(), "rctrl, ralt") == ui_hostkey_choices() && strstr(ui_hostkey_choices(), "scrolllock"),
+          "choices: %s", ui_hostkey_choices());
+    CHECK(ui_hostkey_set("Menu") == 0 && ui_hostkey_is_sc(0x5D, 1) && !ui_hostkey_is_sc(0x1D, 1) && ui_hostkey_is_sdl(101) &&
+          !ui_hostkey_is_sdl(228), "-host-key menu (case ignored)");
+    CHECK(!strcmp(ui_hostkey_of(VMC_RESET), "Menu+R"), "menu text: %s", ui_hostkey_of(VMC_RESET));
+    ui_title(&ut, t, sizeof t);
+    CHECK(!strcmp(t, "DEV - vslop - mouse captured (Menu releases)"), "captured: %s", t);
+    ut.mouse_cap = 0;
+    ui_title(&ut, t, sizeof t);
+    CHECK(!strcmp(t, "DEV - vslop - Menu: menu"), "menu hint: %s", t);
+    CHECK(ui_hostkey_set("rshift") == 0 && ui_hostkey_is_sc(0x36, 0) && !ui_hostkey_is_sc(0x2A, 0), "rshift");
+    CHECK(ui_hostkey_set("ralt") == 0 && ui_hostkey_is_sc(0x38, 1) && !ui_hostkey_is_sc(0x38, 0) && ui_hostkey_is_sdl(230), "ralt");
+    for (int i = 0; i < UI_HOSTKEY_NDEFS; i++) {
+        CHECK(ui_hostkey_set(ui_hostkey_defs[i].opt) == 0 && ui_hostkey_def() == &ui_hostkey_defs[i], "%s", ui_hostkey_defs[i].opt);
+    }
+    ui_hostkey_set("rctrl");
     printf("%s: vmwin (host key, chords, asking twice, name, title): %d checks\n", fails ? "FAIL" : "PASS", checks);
     return fails != 0;
 }

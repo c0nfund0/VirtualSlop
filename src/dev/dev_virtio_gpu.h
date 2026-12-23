@@ -31,15 +31,18 @@
  * (the eight 32-bit formats), RESOURCE_UNREF, RESOURCE_ATTACH_BACKING /
  * DETACH_BACKING, SET_SCANOUT, TRANSFER_TO_HOST_2D, RESOURCE_FLUSH,
  * UPDATE_CURSOR, MOVE_CURSOR, GET_EDID (feature EDID, 2026-12-18).
- * 3D (-gpu3d on, 2026-12-21): GET_CAPSET_INFO / GET_CAPSET, CTX_CREATE /
- * DESTROY, CTX_ATTACH/DETACH_RESOURCE, RESOURCE_CREATE_3D,
- * TRANSFER_TO_HOST_3D / FROM_HOST_3D, SUBMIT_3D, and SET_SCANOUT /
- * RESOURCE_FLUSH on a 3D resource (blitted to the screen through the host
- * backend's flush_rect). The rendering itself is the platform's backend
- * (src/host/host_gpu3d.h): Windows/WHP first, virglrenderer's Venus over
- * the host's Vulkan; with no backend registered the feature bit stays off
- * and every 3D command is refused. No blobs, no UUIDs, no RESOURCE_MAP_BLOB,
- * no cross-domain.
+ * 3D (-gpu3d on; OpenGL since 0.4.3): GET_CAPSET_INFO / GET_CAPSET (VIRGL,
+ * VIRGL2), CTX_CREATE / DESTROY, CTX_ATTACH/DETACH_RESOURCE,
+ * RESOURCE_CREATE_3D (textures and buffers), ATTACH/DETACH_BACKING of a 3D
+ * resource (handed to the renderer), TRANSFER_TO_HOST_3D / FROM_HOST_3D
+ * (and TRANSFER_TO_HOST_2D on a 3D resource), SUBMIT_3D, and SET_SCANOUT /
+ * RESOURCE_FLUSH on a 3D 2D-texture (read back to the screen through the
+ * backend's read_rect). The rendering itself is the platform's backend
+ * (src/host/host_gpu3d.h): virglrenderer on the host's OpenGL, what Mesa's
+ * virgl driver in a Linux guest speaks; with no backend registered the
+ * feature bit stays off and every 3D command is refused. No blobs, no
+ * CONTEXT_INIT, no UUIDs, no RESOURCE_MAP_BLOB, no cross-domain (so no
+ * Venus/Vulkan in the guest).
  *
  * The EDID (vgpu_edid()) has one mode, the display size, as its preferred
  * detailed timing, and nothing else. Without an EDID Linux offers its own
@@ -72,8 +75,9 @@
  *  - a backing list has at most VGPU_MAX_ENTRIES entries, each checked to
  *    lie in guest RAM when attached and again (gpa_ptr()) at every copy;
  *    a transfer's source range must lie within the backing's total length;
- *  - the guest's pages are only read, never kept as host pointers: guest
- *    memory can be moved or remapped by the guest between commands;
+ *  - 2D: the guest's pages are only read, never kept as host pointers (the
+ *    guest can re-point its backing between commands); 3D is the one
+ *    exception, below;
  *  - per doorbell at most VGPU_KICK_BYTES of work (bytes copied, the
  *    request's length and VGPU_CMD_COST per command) and one queue's
  *    worth of commands (AUD-05): a batch that passes it stops after the
@@ -84,12 +88,21 @@
  *    registered; context/resource ids are looked up, never used as
  *    indexes; dims are clamped to VGPU_MAX_DIM and boxes checked in 64-bit
  *    against the resource (and the mip level against last_level); one
- *    SUBMIT_3D copies at most VGPU_SUBMIT_MAX bytes, one 3D transfer at
- *    most VGPU_XFER3D_MAX, one 3D RESOURCE_FLUSH at most VGPU_FLUSH3D_MAX
- *    bytes, the capset blob at most VGPU_CAPSET_MAX; the context's debug
- *    name is copied into a fixed NUL-terminated buffer; the guest's bytes
- *    are copied once through gpa_ptr() into a host buffer before the
- *    backend sees them, and written back the same way (TRANSFER_FROM_HOST_3D).
+ *    SUBMIT_3D copies at most VGPU_SUBMIT_MAX bytes (whole 32-bit words)
+ *    once into a host buffer before the backend sees it, one 3D
+ *    RESOURCE_FLUSH reads at most VGPU_FLUSH3D_MAX bytes, the capset blob
+ *    at most VGPU_CAPSET_MAX; the context's debug name is copied into a
+ *    fixed NUL-terminated buffer; 3D resources reserve at most
+ *    VGPU_MEM3D_BUDGET (a buffer at most VGPU_BUF3D_MAX bytes);
+ *  - 3D backing (the exception): a 3D resource's backing is handed to the
+ *    renderer as host pointers into guest RAM - each range checked with
+ *    gpa_ptr() at attach, RAM being one allocation that never moves for
+ *    the life of the process - because Mesa's uploads (COPY_TRANSFER3D in
+ *    the command stream) read it in place. The renderer bounds every
+ *    access by those ranges and treats the bytes as pixels/vertices only;
+ *    the pointers are dropped (backend res_detach) on DETACH_BACKING,
+ *    UNREF, a device reset and a snapshot load, before the guest can reuse
+ *    them. A snapshot is refused while any 3D object exists.
  * Threads: commands run on a vCPU thread under LOCK(); the windows and
  * screenshots draw through vgpu_render(), which takes LOCK() itself (both
  * platforms' locks are recursive), so a resource cannot be freed under it.
@@ -107,9 +120,15 @@
 #define VGPU_KICK_BYTES   (32u << 20)   /* work per doorbell (AUD-05); the rest from vgpu_poll() */
 #define VGPU_MAX_CTX      64u         /* 3D contexts (-gpu3d) */
 #define VGPU_SUBMIT_MAX   (4u << 20)     /* most 3D command-stream bytes in one SUBMIT_3D */
-#define VGPU_XFER3D_MAX   (16u << 20)    /* most bytes copied in one 3D transfer */
+#define VGPU_MEM3D_BUDGET (1ull << 30)   /* host GPU memory the guest's 3D resources may reserve */
+#define VGPU_BUF3D_MAX    (256u << 20)   /* the largest 3D buffer resource */
+#define VGPU_TARGET_BUFFER 0u            /* gallium's PIPE_BUFFER */
+#define VGPU_TARGET_2D     2u            /* PIPE_TEXTURE_2D: the only 3D resource shown on screen */
+#define VGPU_BIND_RENDER_TARGET 2u   /* PIPE_BIND_RENDER_TARGET */
+#define VGPU_FLAG_Y_0_TOP 1u         /* VIRTIO_GPU_RESOURCE_FLAG_Y_0_TOP: rows top-down */
+#define VGPU_TARGET_MAX    8u            /* PIPE_TEXTURE_CUBE_ARRAY */
 #define VGPU_FLUSH3D_MAX  VGPU_KICK_BYTES /* most pixels flushed to the screen in one RESOURCE_FLUSH */
-#define VGPU_CAPSET_MAX   1024u           /* most capset blob bytes answered/reported */
+#define VGPU_CAPSET_MAX   4096u           /* most capset blob bytes answered/reported (VIRGL2: 1408) */
 #define VGPU_F_VIRGL      1u              /* VIRTIO_GPU_F_VIRGL: 3D offered */
 
 typedef struct { uint64_t addr, start; uint32_t len; } VgpuSeg;   /* start: offset in the backing */
@@ -122,6 +141,8 @@ typedef struct {
     uint32_t nback;
     uint64_t back_len;
     uint8_t is3d;                  /* RESOURCE_CREATE_3D: rendered by the host backend, px is the staging buffer */
+    uint8_t from2d;                /* is3d, but made by RESOURCE_CREATE_2D (-gpu3d on): a snapshot keeps its pixels */
+    uint32_t target;               /* 3D: gallium's pipe_texture_target */
     uint32_t depth, array_size, last_level;   /* 3D dims kept for box/level checks */
     uint64_t est;                  /* 3D: host memory reserved at create (charged to VGPU_MEM_BUDGET) */
 } VgpuRes;
@@ -135,6 +156,7 @@ struct vgpu_state {
     VgpuRes res[VGPU_MAX_RES];
     uint32_t ctx[VGPU_MAX_CTX];      /* 3D context ids (0 = free slot) */
     uint64_t mem_used;
+    uint64_t mem3d_used;             /* the 3D resources' reservations (VGPU_MEM3D_BUDGET) */
     VioChain chain;
     uint32_t disp_w, disp_h;        
     uint32_t so_res, so_x, so_y, so_w, so_h;    

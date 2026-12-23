@@ -79,6 +79,7 @@ void plat_unlock(void) { pthread_mutex_unlock(&g_mtx); }
 #include "net/net_inet.h"        /* -net internal= */
 #include "version.h"
 #include "ui_close.h"           /* -close */
+#include "ui_vmwin.h"           /* -host-key (SDL2 builds use it; the others accept it) */
 #ifdef HAVE_SDL2
 #include "ui_sdl.h"
 #endif
@@ -1836,6 +1837,9 @@ static int kvm_option(int argc, char **argv, int *i, int *rc)
     else if (!strcmp(a, "-menu")) {   /* the Windows window's menu bar; the SDL window has none (vm.cfg's "menu" is shared) */
         if (strcmp(v, "auto") && strcmp(v, "always")) die("-menu: auto or always");
     }
+    else if (!strcmp(a, "-host-key")) {   /* the SDL window's host key (ui_vmwin.h) */
+        if (ui_hostkey_set(v) < 0) die("-host-key %s: one of %s", v, ui_hostkey_choices());
+    }
     else if (!strcmp(a, "-accel")) {
         if (strcmp(v, "kvm") && strcmp(v, "auto")) die("-accel %s is not available in the Linux build (only kvm)", v);
     }
@@ -1885,12 +1889,14 @@ static const OptPlat kvm_plat = {
             "            framebuffer) to F: PNG if F ends in .png, else PPM\n"
             "  -display sdl|term|none  show the screen in a window (SDL2; the default with\n"
             "            a graphical desktop and no batch option) or in this terminal (none: the same)\n"
-            "            Window: the host key Right Ctrl + R reset (twice), P pause, V types the\n"
+            "            Window: the host key (Right Ctrl) + R reset (twice), P pause, V types the\n"
             "            clipboard, F full screen, Home lists the rest; alone: release the mouse\n"
             "  -close C  the window's close button: ask (default: the first press is the guest's\n"
             "            power button, a second turns the VM off), shutdown (the power button\n"
             "            only) or poweroff (at once)\n"
-            "  -menu M   auto or always: the Windows window's menu bar (accepted here: no menu bar)\n",
+            "  -menu M   auto or always: the Windows window's menu bar (accepted here: no menu bar)\n"
+            "  -host-key K  the window's host key instead of Right Ctrl: rctrl, ralt, rshift,\n"
+            "            menu (the context-menu key), scrolllock, lctrl or lalt\n",
     .tables = kvm_tables,
     .option = kvm_option,
     .guest_tools_default = guest_tools_default,
@@ -2023,6 +2029,10 @@ static void devices_setup(void)
     agent_set_clock(host_utc_ns);
     if (g_sdl) g_sandbox_lite = "SDL window";
     if (g_audio && host_audio_lite(g_audio_sink)) g_sandbox_lite = host_audio_lite(g_audio_sink);
+    /* -gpu3d: the renderer's thread opens the GPU driver (or JITs llvmpipe's
+     * shaders) after start-up; Landlock is per thread, so decide before
+     * host_sandbox_prepare() (host/host_gpu3d.c) */
+    if (g_gpu3d) g_sandbox_lite = "-gpu3d (the host GPU driver)";
     char d[1024];
     sandbox_collect();
     if (ctl_cfg.on) sandbox_add(g_snapdir, SBX_READ | SBX_WRITE | SBX_CREATE | SBX_DIR);   /* snapshot save/load */

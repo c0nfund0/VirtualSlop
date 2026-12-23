@@ -90,6 +90,12 @@ static void sbx_mitigations(void)
     };
     char ok[256] = "", bad[256] = "";
     for (size_t i = 0; i < sizeof m / sizeof m[0]; i++) {
+        /* -gpu3d (g_sandbox_lite, host/host_gpu3d.c): the GPU driver's
+         * shader compilers make executable memory; the rest stays */
+        if (g_sandbox_lite && m[i].policy == MP_DYNAMIC_CODE) {
+            sandbox_note("%s: dynamic code allowed", g_sandbox_lite);
+            continue;
+        }
         DWORD f = m[i].flags;
         char *o = set(m[i].policy, &f, sizeof f) ? ok : bad;
         size_t n = strlen(o);

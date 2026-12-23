@@ -82,15 +82,17 @@ BEGIN
     COMBOBOX        IDC_ONCRASH, 182, 102, 241, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     AUTOCHECKBOX    "Run without a &window (a background VM; Open screen shows it)", IDC_HEADLESS, 182, 121, 241, 10
     AUTOCHECKBOX    "Always show the VM window's &menu bar", IDC_MENU_ALWAYS, 182, 135, 241, 10
-    GROUPBOX        "Debug traces into console.log (VSLOP_DEBUG)", 3005, 108, 152, 315, 28
-    AUTOCHECKBOX    "stat", IDC_DBG_STAT, 116, 164, 45, 10, WS_GROUP
-    AUTOCHECKBOX    "net", IDC_DBG_NET, 166, 164, 45, 10
-    AUTOCHECKBOX    "keys", IDC_DBG_KEYS, 216, 164, 45, 10
-    AUTOCHECKBOX    "intr", IDC_DBG_INTR, 266, 164, 45, 10
-    AUTOCHECKBOX    "ahci", IDC_DBG_AHCI, 316, 164, 45, 10
-    AUTOCHECKBOX    "xhci", IDC_DBG_XHCI, 366, 164, 45, 10
-    LTEXT           "E&xtra options, added to vslop's command line:", 3006, 108, 188, 315, 8
-    EDITTEXT        IDC_EXTRA, 108, 199, 315, 13, ES_AUTOHSCROLL | WS_GROUP
+    LTEXT           "Host &key:", 3007, 108, 152, 70, 8
+    COMBOBOX        IDC_HOSTKEY, 182, 150, 241, 100, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    GROUPBOX        "Debug traces into console.log (VSLOP_DEBUG)", 3005, 108, 170, 315, 28
+    AUTOCHECKBOX    "stat", IDC_DBG_STAT, 116, 182, 45, 10, WS_GROUP
+    AUTOCHECKBOX    "net", IDC_DBG_NET, 166, 182, 45, 10
+    AUTOCHECKBOX    "keys", IDC_DBG_KEYS, 216, 182, 45, 10
+    AUTOCHECKBOX    "intr", IDC_DBG_INTR, 266, 182, 45, 10
+    AUTOCHECKBOX    "ahci", IDC_DBG_AHCI, 316, 182, 45, 10
+    AUTOCHECKBOX    "xhci", IDC_DBG_XHCI, 366, 182, 45, 10
+    LTEXT           "E&xtra options, added to vslop's command line:", 3006, 108, 206, 315, 8
+    EDITTEXT        IDC_EXTRA, 108, 217, 315, 13, ES_AUTOHSCROLL | WS_GROUP
 
     /* 1 System */
     LTEXT           "&Memory (MB):", 3100, 108, 30, 70, 8
@@ -121,7 +123,8 @@ BEGIN
     COMBOBOX        IDC_VGA, 182, 28, 183, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     AUTOCHECKBOX    "&USB tablet and keyboard (the mouse needs no capture)", IDC_USB, 182, 48, 241, 10
     AUTOCHECKBOX    "&virtio keyboard and tablet", IDC_VINPUT, 182, 64, 241, 10
-    LTEXT           "virtio-gpu (the default) follows the window's size in Linux, and in Windows with viogpudo from the guest tools disc. Standard VGA works with every guest. The USB or virtio tablet lets the pointer move in and out of the window freely.", 3201, 108, 84, 315, 34
+    AUTOCHECKBOX    "&3D acceleration (virtio-gpu, Linux guests: OpenGL on the host GPU)", IDC_GPU3D, 182, 80, 241, 10
+    LTEXT           "virtio-gpu (the default) follows the window's size in Linux, and in Windows with viogpudo from the guest tools disc. Standard VGA works with every guest. The USB or virtio tablet lets the pointer move in and out of the window freely. 3D runs the host's GPU driver inside vslop, so its sandbox is lighter, and the VM cannot take live snapshots while 3D is on.", 3201, 108, 98, 315, 42
 
     /* 3 Storage */
     CONTROL         "", IDC_DISKS, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 108, 28, 315, 118

@@ -235,7 +235,7 @@ int main(void)
 
     /* every -config key (vslop_config.h) is an option of the tables or a
      * platform's (those the stub platform does not know are listed) */
-    static const char *const plat_keys[] = { "display", "close", "menu", "accel", "gditext", NULL };
+    static const char *const plat_keys[] = { "display", "close", "menu", "host-key", "accel", "gditext", NULL };
     for (size_t k = 0; k < sizeof cfg_opts / sizeof cfg_opts[0]; k++) {
         const CfgOpt *o = &cfg_opts[k];
         if (o->kind == CFG_INFO || o->kind == CFG_GONE || o->kind == CFG_FORMAT) continue;
@@ -252,7 +252,7 @@ int main(void)
                         : !strcmp(o->key, "share") ? "tag=." : !strcmp(o->key, "agent-clip") ? "both"
                         : !strcmp(o->key, "agent-files") ? "both" : !strcmp(o->key, "smp") ? "1"
                         : !strcmp(o->key, "disk-reserve") ? "0" : !strcmp(o->key, "audio") ? "none"
-                        : !strcmp(o->key, "menu") ? "auto" : !strcmp(o->key, "nic") ? "user" : !strcmp(o->key, "vnc") ? "5900" : !strcmp(o->key, "mem-pages") ? "small"
+                        : !strcmp(o->key, "menu") ? "auto" : !strcmp(o->key, "host-key") ? "ralt" : !strcmp(o->key, "nic") ? "user" : !strcmp(o->key, "vnc") ? "5900" : !strcmp(o->key, "mem-pages") ? "small"
                         : !strcmp(o->key, "hyperv") ? "relaxed,time" : "1";
         plat_calls = 0;
         int r = val ? parse(opt, val, "-fda", "x", (char *)NULL) : parse(opt, "-fda", "x", (char *)NULL);

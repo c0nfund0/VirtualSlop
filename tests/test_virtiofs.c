@@ -608,6 +608,95 @@ static void test_readdir(void)
     CHECK(unlink_(&D, 1, "dir", 1) == 0, "rmdir dir");
 }
 
+/* Snapshots with a share in use (0.4.3, owner bug #2): the tables saved,
+ * every open file and listing reopened by its path on load. */
+static void test_snapshot(void)
+{
+    char buf[4096], sd[1100];
+    CHECK(do_init(&D) == 0, "INIT");
+    hwrite(SHARE, "snap.txt", "snapshot data\n");
+    CHECK(mkdir_(&D, 1, "snapdir") == 0, "mkdir snapdir");
+    uint64_t dir = l_node;
+    hpath(sd, sizeof sd, SHARE, "snapdir");
+    hwrite(sd, "a1", "1"); hwrite(sd, "b2", "2"); hwrite(sd, "c3", "3");
+    CHECK(lookup(&D, 1, "snap.txt") == 0, "lookup snap.txt");
+    uint64_t node = l_node;
+    CHECK(open_(&D, node, 2) == 0 && o_fh, "open O_RDWR");
+    uint64_t fh = o_fh;
+    CHECK(opendir_(&D, dir) == 0 && o_fh, "opendir");
+    uint64_t dfh = o_fh;
+    char want[4096]; int calls;
+    CHECK(list_dir(&D, dir, 0, 4096, want, sizeof want, &calls) == 0, "listing: %s", want);
+
+    /* a file held open after its deletion cannot be reopened: refused */
+    hwrite(SHARE, "doomed.txt", "x");
+    CHECK(lookup(&D, 1, "doomed.txt") == 0 && open_(&D, l_node, 0) == 0, "open doomed.txt");
+    uint64_t dnode = l_node, dofh = o_fh;
+    CHECK(unlink_(&D, 1, "doomed.txt", 0) == 0, "unlink it while open");
+    char why[300];
+    CHECK(!vfs_snap_ok(why, sizeof why) && strstr(why, "deleted"), "snapshot refused: %s", why);
+    CHECK(release(&D, dofh, 0) == 0, "release it");
+    forget(&D, dnode, 1);
+    CHECK(vfs_snap_ok(why, sizeof why), "then allowed");
+
+    SnapBuf sb = { 0 };
+    snap_save_vfs(&sb);
+    CHECK(sb.p && sb.n > 16 && (u32(sb.p + 12) & 0x80000000u), "saved with the shares' state (%zu bytes)", sb.n);
+    SnapRd rd = { sb.p + 12, sb.n - 12, 0, 0 };
+    CHECK(snap_load_vfs(&rd, 0) && rd.i == rd.n, "the snapshot checks out, all of it read");
+
+    /* the guest moves on: closes both, forgets the file, writes the file */
+    CHECK(release(&D, fh, 0) == 0 && release(&D, dfh, 1) == 0, "released after the save");
+    forget(&D, node, 1);
+    CHECK(read_(&D, node, fh, 0, 100) == E(EBADF), "handle gone");
+
+    rd.i = 0; rd.bad = 0;
+    CHECK(snap_load_vfs(&rd, 1), "loaded");
+    CHECK(read_(&D, node, fh, 0, 100) == 0 && rn == 14 && !memcmp(rep, "snapshot data\n", 14), "the saved handle reads again");
+    CHECK(write_(&D, node, fh, 0, "S") == 0, "and writes (O_RDWR kept)");
+    CHECK(hread(SHARE, "snap.txt", buf, sizeof buf) > 0 && buf[0] == 'S' && !strncmp(buf + 1, "napshot data", 12),
+          "not truncated by the reopen: %s", buf);
+    CHECK(lookup(&D, 1, "snap.txt") == 0 && l_node == node, "the same node id for the name");
+    forget(&D, node, 1);
+    {   /* the saved listing handle reads from its start */
+        uint8_t b[40]; uint64_t off = 0; uint32_t size = 4096;
+        memset(b, 0, 40); memcpy(b, &dfh, 8); memcpy(b + 8, &off, 8); memcpy(b + 16, &size, 4);
+        CHECK(fuse(&D, READDIR, dir, b, 40) == 0 && rn > 0, "the saved directory handle lists (%u bytes)", rn);
+    }
+    char got[4096];
+    CHECK(list_dir(&D, dir, 0, 4096, got, sizeof got, &calls) == 0 && !strcmp(got, want), "same listing: %s", got);
+    CHECK(release(&D, fh, 0) == 0 && release(&D, dfh, 1) == 0, "both release");
+    CHECK(read_(&D, node, fh, 0, 10) == E(EBADF), "and are gone");
+
+    /* damaged: a node's parent out of range */
+    {
+        uint8_t *bad = (uint8_t *)malloc(sb.n);
+        memcpy(bad, sb.p, sb.n);
+        /* the first node record follows: count, on, transport... find it by scanning for snapdir's name */
+        int hit = 0;
+        for (size_t i = 12; i + 7 < sb.n; i++)
+            if (!memcmp(bad + i, "snapdir", 7) && bad[i - 2] == 7 && bad[i - 1] == 0) {
+                uint32_t big = 0x7fffffffu;
+                memcpy(bad + i - 2 - 8 - 1 - 4, &big, 4);   /* parent: before gone (1) and nlookup (8) and len (2) */
+                hit = 1;
+                break;
+            }
+        SnapRd br = { bad + 12, sb.n - 12, 0, 0 };
+        CHECK(hit && !snap_load_vfs(&br, 0), "a node with a parent out of range refused");
+        free(bad);
+    }
+    /* the count alone, as before 0.4.3 */
+    {
+        uint8_t old[4]; uint32_t n = (uint32_t)vfs_nshares;
+        memcpy(old, &n, 4);
+        SnapRd orr = { old, 4, 0, 0 };
+        CHECK(snap_load_vfs(&orr, 0), "an older snapshot's section (the count only) still loads");
+    }
+    free(sb.p);
+    CHECK(unlink_(&D, dir, "a1", 0) == 0 && unlink_(&D, dir, "b2", 0) == 0 && unlink_(&D, dir, "c3", 0) == 0 &&
+          unlink_(&D, 1, "snapdir", 1) == 0 && unlink_(&D, 1, "snap.txt", 0) == 0, "cleaned up");
+}
+
 static void test_names(void)
 {
     char buf[512];
@@ -1340,6 +1429,8 @@ int main(int argc, char **argv)
     test_fuse_basic();
     fprintf(stderr, "-- %s\n", "test_readdir();");
     test_readdir();
+    fprintf(stderr, "-- %s\n", "test_snapshot();");
+    test_snapshot();
     fprintf(stderr, "-- %s\n", "test_names();");
     test_names();
 #ifndef _WIN32

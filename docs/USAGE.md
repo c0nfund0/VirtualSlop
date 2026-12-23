@@ -83,7 +83,8 @@ window's menu bar") keeps the bar shown as before; the tap then only
 opens it for the keyboard.
 
 **Every key goes to the guest** - F11, F12, Alt, Alt+F4, F10, Ctrl+Shift+V
-- except the **host key, Right Ctrl** (as VirtualBox's default). Pressed
+- except the **host key, Right Ctrl** (as VirtualBox's default; another
+key with `-host-key`, below). Pressed
 and let go alone it shows the menu (above) and releases a captured mouse;
 held down, the next key is one of the window's commands, and neither key
 reaches the guest:
@@ -105,8 +106,25 @@ reaches the guest:
 | Home | Open the menu as a pop-up |
 
 Alt and F10 do not open the window's menu (DOS and Windows programs use
-them); Right Ctrl alone or Right Ctrl+Home do. A laptop with no Right
-Ctrl: use `-menu always` and the mouse.
+them); Right Ctrl alone or Right Ctrl+Home do.
+
+**Another host key** (0.4.3): a laptop with no Right Ctrl, or a guest
+that needs it, picks another with `-host-key K` (vm.cfg `host-key = K`;
+vslop-manager: Settings, General, "Host key"). The menu, the title and
+Help > Keyboard shortcuts then name that key:
+
+| K | Key | Note |
+|---|---|---|
+| `rctrl` | Right Ctrl | the default |
+| `ralt` | Right Alt (AltGr) | the guest no longer gets AltGr: on a Finnish or German layout @, { and the like cannot be typed |
+| `rshift` | Right Shift | Shift+letter with the right Shift no longer reaches the guest |
+| `menu` | the context-menu key | |
+| `scrolllock` | Scroll Lock | |
+| `lctrl` | Left Ctrl | the guest still has Right Ctrl |
+| `lalt` | Left Alt | the guest still has Right Alt (AltGr) |
+
+The Windows keys cannot be the host key: Windows takes them itself. The
+Linux window (SDL) takes the same values.
 
 The menu bar:
 
@@ -663,7 +681,7 @@ to turn each off.
 | `-net user,model=e1000e` | the Intel e1000e instead of virtio-net, the default since 2026-12-18 (combines with the options above). virtio-net has far fewer VM exits per packet and 64 KB TCP packets both ways; Linux has its driver, Windows needs NetKVM from the guest tools disc (`-guest-tools`) - use `model=e1000e` for a Windows guest without it, or for Windows setup |
 | `-kbd fi\|us` | The guest's keyboard layout, for text typed into it (Right Ctrl+V in the window, the control port's `keys`): Finnish/Swedish (default since 2026-12-19) or US. `-keys` on the Linux build always types US key words |
 | `-rtc utc\|local` | The guest's hardware clock: UTC (default since 2026-12-19, as Linux expects) or the host's local time (`local`: **Windows guests need it**, or Windows' RealTimeIsUniversal; see "Defaults" above) |
-| `-gpu3d [on\|off]` | 3D acceleration for `-vga virtio` (off by default): the guest's Vulkan runs on the host GPU through virglrenderer (the virtio-gpu Venus capset; Windows/WHP host first). Needs a build with virglrenderer (release Windows builds link it, built by `tools/build_mingw_virgl.sh`; `tools/fetch_virglrenderer.sh` installs the headers only); without it the guest sees no 3D capset and 3D commands are refused. Linux/KVM: no host backend yet. A machine snapshot is refused while a 3D context is active. In a VM file: `gpu3d = on` |
+| `-gpu3d [on\|off]` | 3D acceleration for `-vga virtio` (off by default): the guest's OpenGL runs on the host GPU through virglrenderer (the virtio-gpu VIRGL/VIRGL2 capsets: Mesa's virgl driver, in every Linux distribution; no Vulkan in the guest). Needs a build with virglrenderer (the release vslop.exe links it; Linux: `tools/build_virgl_linux.sh`, then `make`) and OpenGL 3.3 on the host; without them the guest sees no 3D and 3D commands are refused. The GPU driver runs in vslop, so the sandbox runs lite (SECURITY.md "3D GPU"), `-profile secure` refuses it, and a snapshot is refused while the guest uses 3D (a GL context or a 3D resource; a guest that draws only in 2D - a Windows guest, a Linux console - can be snapshotted). The control port's `stat` says whether the guest uses it (`3D on: N contexts, ... submits`). In a VM file: `gpu3d = on`; vslop-manager: Settings > Display, "3D acceleration". Diagnostics (environment variables): `VSLOP_GPU3D_DEBUG=1` makes debug GL contexts and prints each distinct GL error the host driver reports after start-up (at most 100); `VSLOP_GPU3D_SHADERS=FILE` appends every distinct shader the guest's programs compile to FILE (up to 64 MB), to compare a misdrawn program's shaders. Known issue: Firefox's GPU renderer (WebRender) draws no text; set `gfx.text.subpixel-position.force-disabled = true` in about:config, or `gfx.webrender.software = true` |
 | `-agent [on\|off]` | The guest agent's port (virtio-serial at PCI 00:06.0, 1AF4:1043): clipboard and files with `vslop-agent` in the guest. On by default since 2026-12-19 (before: only with `-guest-tools`); `-agent off` or `-noagent`: no port; under `-profile secure` only with `-agent`. See "Clipboard and files with the guest" |
 | `-usb`     | USB 3 controller with a tablet and keyboard: once the guest has a USB driver, the pointer follows the host's without capture |
 | `-usbdev ID` | a USB device of the host, shared by a USB/IP server (usbipd-win: `usbipd bind --busid ID` once as administrator); `usbip:HOST[:PORT],busid=ID` for another server; up to 4; see "USB devices from the host" |
@@ -696,6 +714,7 @@ to turn each off.
 | `-accel`   | Hypervisor: `whp` on Windows, `kvm` on Linux. Each build has only its own, and uses it by default |
 | `-display sdl\|term` | Linux: the screen in a window (SDL2; default when built with it, on a desktop, and not scripted) or in the terminal |
 | `-menu M` | The Windows VM window's menu bar: `auto` (default: hidden, Right Ctrl pressed and let go alone shows it) or `always`. Accepted by the Linux build (its window has no menu bar). See "The VM window" |
+| `-host-key K` | The VM window's host key (0.4.3): `rctrl` (default), `ralt`, `rshift`, `menu`, `scrolllock`, `lctrl` or `lalt`. Both the Windows and the Linux window. See "Another host key" |
 | `-close C` | What the window's close button does: `ask` (default), `background` (Windows: the VM runs on, a notification-area icon brings the window back), `shutdown` (the guest's power button), `poweroff` (at once). See "Closing the window" |
 | `-gditext` | Windows: text mode drawn by GDI with the Consolas font (the old way) instead of vslop's built-in VGA font |
 
@@ -726,7 +745,7 @@ starts again once the line is changed (vslop-manager's Settings).
 
 | | Options |
 |---|---|
-| Stable | `-config`, `-m`, `-smp`, `-fda`, `-hda`, `-cdrom`, `-drive`, `-boot`, `-kernel`, `-initrd`, `-append`, `-bios`, `-bios-vars`, `-bios-vars-from`, `-tpm`, `-ahci`, `-ide`, `-hd-bus`, `-vbox-snapshot`, `-net` and `-nic` (every value in the table above, `internal=` too), `-usb`, `-usbdev`, `-share`, `-vga`, `-kbd`, `-rtc`, `-uuid`, `-audio`, `-agent`, `-noagent`, `-agent-dir`, `-agent-clip`, `-agent-files`, `-rng`, `-nested`, `-noapic`, `-profile`, `-virtio-input`, `-control`, `-serial`, `-vnc`, `-snapdir`, `-capture-dir`, `-record`, `-on-crash`, `-werror`, `-disk-reserve`, `-display`, `-close`, `-menu`, `-guest-tools`; the commands `-create`, `-resize`, `-compact`, `-snapshot VM ...`, `-check-args` (its output's first line is `vslop-check 1 VERSION`), `-version`, `-help`, and `vslop list\|show\|start\|stop\|open\|snapshot\|set\|clone NAME` |
+| Stable | `-config`, `-m`, `-smp`, `-fda`, `-hda`, `-cdrom`, `-drive`, `-boot`, `-kernel`, `-initrd`, `-append`, `-bios`, `-bios-vars`, `-bios-vars-from`, `-tpm`, `-ahci`, `-ide`, `-hd-bus`, `-vbox-snapshot`, `-net` and `-nic` (every value in the table above, `internal=` too), `-usb`, `-usbdev`, `-share`, `-vga`, `-kbd`, `-rtc`, `-uuid`, `-audio`, `-agent`, `-noagent`, `-agent-dir`, `-agent-clip`, `-agent-files`, `-rng`, `-nested`, `-noapic`, `-profile`, `-virtio-input`, `-control`, `-serial`, `-vnc`, `-snapdir`, `-capture-dir`, `-record`, `-on-crash`, `-werror`, `-disk-reserve`, `-display`, `-close`, `-menu`, `-host-key`, `-guest-tools`; the commands `-create`, `-resize`, `-compact`, `-snapshot VM ...`, `-check-args` (its output's first line is `vslop-check 1 VERSION`), `-version`, `-help`, and `vslop list\|show\|start\|stop\|open\|snapshot\|set\|clone NAME` |
 | Experimental | `-hyperv` (until its benefit is measured on WHP), `-mem-pages` (until it has run on WHP), `-virtio-blk-empty`; for debugging and tests: `-nofast`, `-gditext`, `-accel`, `-trace`, `-iotrace`, `-keys`, `-expect`, `-failon`, `-waitfor`, `-settle`, `-timeout`, `-batch`, `-screenshot`; used by vslop-manager and the service between themselves: `-attach`, `-attach-owner`, `-service`, `-service-timeout` |
 
 `-sandbox` is refused since 2026-12-19 (the sandbox is always on); a
@@ -1651,6 +1670,18 @@ device and its FUSE server are tested without a hypervisor (see SECURITY.md,
 Ubuntu 22.04 guest (2026-12-17: read, write, mkdir, rename, truncate,
 delete, a 64 MB file with matching md5, `cp -r`; links and `..` refused).
 **The Windows guest driver (viofs + WinFsp) has not been tried.**
+
+Snapshots (0.4.3): a live snapshot can be taken while the guest uses a
+share. It holds the guest's view of the share - the files and folders it
+knows and those it has open - but not the files: they stay the host's.
+Loading the snapshot opens those files again by name, never truncating
+or creating one, so the restored guest reads and writes on where it was;
+a file that is gone by then answers the guest's next read or write with
+an error, and vslop says how many it could not open. Refused: a snapshot
+while the guest holds open a file that was deleted or replaced since (it
+cannot be found by name again) - close it, then save. vslop older than
+0.4.3 cannot load such a snapshot (one taken with no share in use it
+can).
 
 ### Guest tools disc
 

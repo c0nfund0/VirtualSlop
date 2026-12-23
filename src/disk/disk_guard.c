@@ -209,7 +209,13 @@ int disk_compact(const char *path)
     const uint32_t chunk = 1u << 20, page = 4096;
     uint8_t *b = (uint8_t *)malloc(chunk);
     if (!b) die("out of memory");
+    int last_percent = -1;
     for (uint64_t off = 0; off < size; off += chunk) {
+        int percent = (int)(100.0 * off / size);
+        if (percent != last_percent) {
+            fprintf(stderr, "\rScanning raw disk %d%%", percent);
+            last_percent = percent;
+        }
         uint32_t n = size - off < chunk ? (uint32_t)(size - off) : chunk;
         if (!host_pread(f, off, b, n)) die("%s: cannot read at %llu", path, (unsigned long long)off);
         for (uint32_t p = 0; p < n; p += page) {
@@ -224,6 +230,7 @@ int disk_compact(const char *path)
             }
         }
     }
+    fprintf(stderr, "\rScanning raw disk 100%%\n");
     if (inrun && host_punch(f, run0, size / page * page - run0)) { runs++; freed += size / page * page - run0; }
     host_io_error();
     host_flush(f);

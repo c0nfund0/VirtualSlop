@@ -71,7 +71,7 @@ static struct {
     uint64_t unfocus_at;        /* the guest agent: when the window lost the keyboard focus */
     int agent_was;              /* ... the agent was connected at the last poll */
     uint32_t clip_seen;         /* ... the guest's last clipboard text taken */
-    UiHostKeyState hk;          /* the host key (Right Ctrl) */
+    UiHostKeyState hk;          /* the host key (Right Ctrl, or -host-key's) */
     UiConfirm ask;              /* Right Ctrl+R waiting for its second press */
     char name[200];             /* the VM's name for the title (ui_vm_name()) */
     char last_title[1000];
@@ -261,7 +261,7 @@ static void sdl_cmd(int cmd)
     switch (cmd) {
     case VMC_RESET:
         if (!ui_confirm_press(&sdl.ask, VMC_RESET, host_ns())) {
-            fprintf(stderr, "vslop: press " UI_HOSTKEY_NAME "+R again within 5 s to reset the machine\r\n");
+            fprintf(stderr, "vslop: press %s+R again within 5 s to reset the machine\r\n", UI_HOSTKEY_NAME);
             break;
         }
         if (ctl_paused) ctl_pause_set(0, NULL);
@@ -270,7 +270,7 @@ static void sdl_cmd(int cmd)
         fprintf(stderr, "vslop: reset from the window\r\n");
         break;
     case VMC_PAUSE:
-        if (ctl_pause_set(!ctl_paused, NULL) == CTL_PAUSE_CRASHED) fprintf(stderr, "vslop: crashed: reset it (" UI_HOSTKEY_NAME "+R)\r\n");
+        if (ctl_pause_set(!ctl_paused, NULL) == CTL_PAUSE_CRASHED) fprintf(stderr, "vslop: crashed: reset it (%s+R)\r\n", UI_HOSTKEY_NAME);
         break;
     case VMC_POWER_BUTTON:
         pm_power_button();
@@ -298,11 +298,11 @@ static void sdl_cmd(int cmd)
         fprintf(stderr, "vslop: %s%s\r\n", cmd == VMC_SCREENSHOT ? (ok ? "screenshot saved: " : "screenshot NOT saved: ") : "", msg);
         break; }
     case VMC_MENU:
-        fprintf(stderr, "vslop: the window's keys - hold " UI_HOSTKEY_NAME " and press:\r\n");
+        fprintf(stderr, "vslop: the window's keys - hold %s and press:\r\n", UI_HOSTKEY_NAME);
         for (int i = 0; i < UI_HOSTKEY_N; i++)
             if (ui_hostkey_keys[i].cmd != VMC_SNAP_SAVE && ui_hostkey_keys[i].cmd != VMC_MENU)
                 fprintf(stderr, "  %-5s %s\r\n", ui_hostkey_keys[i].name, ui_hostkey_keys[i].what);
-        fprintf(stderr, "  " UI_HOSTKEY_NAME " alone releases the mouse; every other key goes to the guest\r\n");
+        fprintf(stderr, "  %s alone releases the mouse; every other key goes to the guest\r\n", UI_HOSTKEY_NAME);
         break;
     default:   /* snapshots: the control port (this window runs on CPU 0's thread, which a snapshot stops) */
         fprintf(stderr, "vslop: not in this window: use the control port (-control; snapshot save NAME)\r\n");
@@ -324,7 +324,7 @@ static void sdl_key(const SDL_KeyboardEvent *k)
     else if (s == SDL_SCANCODE_0) key = '0';
     else if (s == SDL_SCANCODE_DELETE) key = UIK_DEL;
     else if (s == SDL_SCANCODE_HOME) key = UIK_HOME;
-    int r = ui_hostkey(&sdl.hk, s == SDL_SCANCODE_RCTRL, key, (int)s & 511, down, down && k->repeat);
+    int r = ui_hostkey(&sdl.hk, ui_hostkey_is_sdl((int)s), key, (int)s & 511, down, down && k->repeat);
     if (r > 0) { sdl_cmd(r); return; }
     if (r == UI_HK_EAT) return;
     if (down && sdl.ask.cmd) { sdl.ask.cmd = 0; sdl_title(); }   /* any other key: no reset */

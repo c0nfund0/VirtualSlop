@@ -190,7 +190,7 @@ struct nu_state {
     uint8_t gmac[6]; int gmac_known;
     uint16_t ip_id;
     uint32_t dns;                  
-    uint64_t t_poll;
+    uint64_t t_poll, t_dns_refresh;
     int ready, ping_off;           
     uint8_t fb[65536 + 128];       
     uint32_t iss_seed;             /* initial sequence numbers if host_random() fails */
@@ -257,6 +257,9 @@ void net_backend_tx(const uint8_t *f, uint32_t len);
 void net_poll(void);
 /* net_poll() looks at the host sockets at most every NU_POLL_GAP ns */
 #define NU_POLL_GAP 500000ULL
+/* how often a running NAT asks the host for its DNS server again (0.4.3: a
+ * guest started while the host was offline, or after a network change) */
+#define NU_DNS_REFRESH_NS 5000000000ULL
 /* host_ns() of net_poll()'s last pass over the host sockets (src/vslop.c's
  * net_watch_thread() waits for the gap before it wakes CPU 0) */
 extern volatile uint64_t net_polled_at;

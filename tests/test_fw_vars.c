@@ -3,7 +3,8 @@
  * test_fw_vars.c - -bios-vars (src/dev/dev_fw.c) and the flash chip under it
  * (src/dev/dev_pflash.c), with real file I/O in a temp directory, no
  * hypervisor:
- *  - without -bios-vars an image loads whole, as memory, with no flash;
+ *  - without -bios-vars, an image with its own store gets a flash chip kept
+ *    in memory (0.4.3); one without a store loads whole, as memory;
  *  - one image with a variable store: the store becomes the flash, the file
  *    is created from the image's own store, and reused on the next load;
  *  - split CODE + VARS: laid out VARS then CODE, as QEMU's two chips;
@@ -159,14 +160,52 @@ static int load_dies(const char *bios)
 
 static void test_no_option(void)
 {
+    /* one image with its own store, no -bios-vars (0.4.3): a flash chip in
+     * memory for the run - OVMF must detect FLASH, or (edk2 2024 and later,
+     * no \NvVars fallback) its variables do not survive a reset and shim's
+     * fallback loops: create the boot entry, reset, entry gone */
     uint8_t *img = make_img(IMG, NV, 0x44);
     write_file(path("a.fd"), img, IMG);
     write_file(path("a.vars"), img, NV);   /* lying around, not asked for */
     fw_load(path("a.fd"));
-    CHECK(fw_size == IMG && !memcmp(fw_img, img, IMG), "without -bios-vars: the whole image, as memory");
-    CHECK(fw_flash_len == 0 && nmm == 0, "without -bios-vars: no flash device");
+    CHECK(fw_size == IMG && !memcmp(fw_img, img, IMG), "without -bios-vars: the image is all there");
+    CHECK(fw_flash_len == NV && nmm == 1 && mm.lo == FW_BASE && mm.hi == FW_BASE + NV - 1,
+          "without -bios-vars: the image's own store is a flash chip (%u bytes, %d devices)", fw_flash_len, nmm);
+    CHECK(!memcmp(fw_vars, img, NV), "the chip starts as the image's store");
+    /* QemuFlashDetected(): 50h then read, 70h then read, program the byte back */
+    uint8_t orig = (uint8_t)RD(100, 1);
+    WR(100, 1, 0x50);
+    CHECK(RD(100, 1) == orig, "after 50h: the array (not RAM)");
+    WR(100, 1, 0x70);
+    CHECK(RD(100, 1) == 0x00, "after 70h: cleared status, so FLASH");
+    WR(100, 1, 0x10); WR(100, 1, orig); WR(100, 1, 0x70);
+    CHECK((RD(100, 1) & 0x10) == 0, "programming the byte back: no error, so writable");
+    WR(100, 1, 0xFF);
+    WR(300, 1, 0x40); WR(300, 1, 0xA5); WR(300, 1, 0xFF);
+    CHECK(fw_vars[300] == 0xA5 && RD(300, 1) == 0xA5, "a variable write lands in the chip");
+    pflash_reset(&fw_flash);
+    CHECK(RD(300, 1) == 0xA5, "a guest reset keeps it (the boot entry shim's fallback made)");
+    CHECK(!fw_vars_first && !fw_vars_create, "without -bios-vars: nothing pending to save");
+    fw_vars_poll();
     fw_vars_save();
-    CHECK(saves == 0, "without -bios-vars: nothing saved");
+    CHECK(saves == 0, "without -bios-vars: no file written");
+    {
+        uint8_t *back = malloc(NV);
+        CHECK(read_file(path("a.vars"), back, NV) == NV && !memcmp(back, img, NV), "the stray a.vars is untouched");
+        free(back);
+    }
+    free(img);
+    reset_fw();
+}
+
+static void test_no_option_no_store(void)
+{
+    /* no store of its own (a CODE image, or something else): as before, all memory */
+    uint8_t *img = make_img(IMG, 0, 0x44);
+    write_file(path("a2.fd"), img, IMG);
+    fw_load(path("a2.fd"));
+    CHECK(fw_size == IMG && !memcmp(fw_img, img, IMG) && fw_flash_len == 0 && nmm == 0,
+          "no store, no -bios-vars: the whole image as memory, no flash device");
     free(img);
     reset_fw();
 }
@@ -477,6 +516,7 @@ int main(void)
 {
     if (!mkdtemp(dir)) { fprintf(stderr, "cannot create a temp dir\n"); return 2; }
     test_no_option();
+    test_no_option_no_store();
     test_single_image();
     test_create_at_exit();
     test_split();

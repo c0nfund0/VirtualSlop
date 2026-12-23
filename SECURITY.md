@@ -1680,6 +1680,65 @@ sandbox needed: no guest, no peer). New inputs and their attackers:
   offset within the header's 32 bits. VDIs in the Snapshots folder next
   to it are opened read-only and only their header is read.
 
+## 3D GPU (-gpu3d, OpenGL; 0.4.3, 2026-12-22)
+
+Off by default. With `-gpu3d on` and a build with virglrenderer (the
+release vslop.exe), the guest's virtio-gpu 3D commands run on the host's
+OpenGL: Mesa's virgl driver in the guest sends a gallium command stream,
+virglrenderer 1.3.0 (MIT, pinned in tools/third_party.lock) translates it
+to OpenGL calls on a context vslop makes (WGL on Windows, surfaceless EGL
+on Linux), on one thread of its own (src/host/host_gpu3d.c). Every context
+is a core-profile one in a single share group (a guest's contexts use one
+another's resources, as on QEMU); the renderer's own context 0 is made
+current before each command. With 3D on, the screen's 2D resources
+(RESOURCE_CREATE_2D) are made in the renderer too, as render targets,
+because Xorg's glamor draws on them with GL; their backing is attached as
+for a 3D resource (below), and the cursor's image is read back from the
+renderer through a bounded buffer.
+
+What this exposes, and what holds it:
+- **The renderer parses guest data.** The command stream is a guest-made
+  program for virglrenderer's decoder and, through it, the host GPU
+  driver's shader compiler. A bug in either is reachable from the guest.
+  The device bounds what reaches them (dev_virtio_gpu.h "Security"): at
+  most VGPU_SUBMIT_MAX bytes per submit, whole words, copied once; ids
+  looked up, boxes and levels checked in 64-bit; 3D resources capped by
+  VGPU_MEM3D_BUDGET; a context must exist for its commands.
+- **The backing is guest RAM, in place.** A 3D resource's backing is handed
+  to the renderer as host pointers into guest RAM, each range checked with
+  gpa_ptr() at attach. This is the one exception to "copy guest memory
+  once" (AGENTS.md rule 2): Mesa's uploads (COPY_TRANSFER3D in the stream)
+  read the backing directly. The renderer bounds every access by the
+  ranges it holds and treats the bytes as pixels or vertices only, so a
+  guest changing them concurrently changes only its own picture. Guest RAM
+  is one allocation that is never moved or decommitted while vslop runs;
+  the pointers are dropped on DETACH_BACKING, UNREF, a device reset and a
+  snapshot load, before the guest can reuse the memory.
+- **The sandbox is lite.** GPU drivers make executable memory (shader
+  compilers) and, on Linux, use their own ioctls and files, which the
+  sandbox forbids. With -gpu3d on, Windows keeps everything except the
+  "no dynamic code" mitigation; Linux keeps "no new privileges" only
+  (Landlock and seccomp off, as with the SDL window). The status line says
+  so.
+- **`-profile secure` refuses `-gpu3d`**, and a snapshot is refused while
+  any 3D context or 3D resource exists (the host GPU's state is not
+  saved). A 2D resource made in the renderer is saved as a 2D one: its
+  pixels read back into vslop's buffer, size-checked, and on load made
+  again and uploaded from the attached backing.
+- **Diagnostics change nothing by default.** `VSLOP_GPU3D_DEBUG=1` (debug
+  contexts, the driver's messages printed - each distinct one once, at
+  most 100) and `VSLOP_GPU3D_SHADERS=FILE` (the guest's shader sources
+  appended to FILE, each distinct one once, up to 64 MB) are read from
+  the environment at start by the person running vslop; the guest cannot
+  turn them on. FILE gets guest-chosen text: it is for reading, not for
+  running.
+
+Fail closed: without the library, with no OpenGL 3.3 context on the host,
+or with -gpu3d off, the device offers no capset and refuses every 3D
+command. The 0.4.0-0.4.2 design (Venus, Vulkan) never started: it passed
+no callbacks to virgl_renderer_init(), which 1.3.0 refuses, and Venus in
+1.3.0 runs only in its separate render server.
+
 ## Third-party dependencies: libtpms and OpenSSL (2026-12-18)
 
 The TPM runs guest-supplied commands through libtpms, and libtpms reads

@@ -15,7 +15,9 @@
  * pressed with it reach the guest. Right Ctrl because a guest rarely needs
  * it (left Ctrl does the same), it is a single key, and VirtualBox users
  * know it; Alt (menus in DOS and Windows programs) and the F keys (F11:
- * browser full screen, Windows setup) stay the guest's.
+ * browser full screen, Windows setup) stay the guest's. Another key can
+ * be the host key (0.4.3, owner: "Choose another host key", for laptops
+ * without Right Ctrl): -host-key / vm.cfg "host-key", ui_hostkey_defs[].
  *
  * The Windows window's menu bar (owner, 2026-12-19: "show only when the
  * Ctrl key is pressed"): hidden by default (-menu auto), the window is the
@@ -55,7 +57,51 @@ enum {
 };
 
 #define UI_PROJECT_URL "https://c0nfund0.github.io/VirtualSlop/"
-#define UI_HOSTKEY_NAME "Right Ctrl"
+
+/* The keys that can be the host key (-host-key NAME, vm.cfg "host-key").
+ * sc/ext: the PC set-1 scan code and its E0 prefix (Windows' key
+ * messages carry them); sdl: the USB HID usage SDL names it by (its
+ * SDL_Scancode). Not the Windows keys: Windows takes those itself. */
+typedef struct { const char *opt, *name; uint8_t sc, ext; uint16_t sdl; } UiHostKeyDef;
+static const UiHostKeyDef ui_hostkey_defs[] = {
+    { "rctrl",      "Right Ctrl",  0x1D, 1, 228 },   /* the default */
+    { "ralt",       "Right Alt",   0x38, 1, 230 },   /* AltGr: its made-up left Ctrl is dropped (vslop.c) */
+    { "rshift",     "Right Shift", 0x36, 0, 229 },
+    { "menu",       "Menu",        0x5D, 1, 101 },   /* the context menu (Application) key */
+    { "scrolllock", "Scroll Lock", 0x46, 0, 71 },
+    { "lctrl",      "Left Ctrl",   0x1D, 0, 224 },
+    { "lalt",       "Left Alt",    0x38, 0, 226 },
+};
+#define UI_HOSTKEY_NDEFS ((int)(sizeof ui_hostkey_defs / sizeof ui_hostkey_defs[0]))
+static inline int *ui_hostkey_selp(void) { static int sel; return &sel; }
+static inline const UiHostKeyDef *ui_hostkey_def(void) { return &ui_hostkey_defs[*ui_hostkey_selp()]; }
+#define UI_HOSTKEY_NAME (ui_hostkey_def()->name)
+/* -host-key / "host-key": a name from ui_hostkey_defs[] (case ignored).
+ * 0 = set, -1 = not one of them (the setting is unchanged). */
+static inline int ui_hostkey_set(const char *v)
+{
+    for (int i = 0; v && i < UI_HOSTKEY_NDEFS; i++) {
+        const char *a = v, *b = ui_hostkey_defs[i].opt;
+        while (*a && *b && (*a | 0x20) == *b) a++, b++;
+        if (!*a && !*b) { *ui_hostkey_selp() = i; return 0; }
+    }
+    return -1;
+}
+/* "rctrl, ralt, ..." for messages */
+static inline const char *ui_hostkey_choices(void)
+{
+    static char b[128];
+    size_t o = 0;
+    b[0] = 0;
+    for (int i = 0; i < UI_HOSTKEY_NDEFS && o < sizeof b; i++) {
+        int k = snprintf(b + o, sizeof b - o, "%s%s", i ? ", " : "", ui_hostkey_defs[i].opt);
+        if (k > 0) o += (size_t)k;
+    }
+    return b;
+}
+/* Is this key the host key: by its scan code (Windows) or SDL usage */
+static inline int ui_hostkey_is_sc(int sc, int ext) { return sc == ui_hostkey_def()->sc && !ext == !ui_hostkey_def()->ext; }
+static inline int ui_hostkey_is_sdl(int usage) { return usage == ui_hostkey_def()->sdl; }
 
 /* Keys named by the platforms: letters and digits as their upper-case
  * ASCII, these for the rest. */
@@ -90,7 +136,7 @@ static inline const char *ui_hostkey_of(int cmd)
     static char b[VMC_COUNT][24];
     for (int i = 0; i < UI_HOSTKEY_N; i++)
         if (ui_hostkey_keys[i].cmd == cmd && cmd > 0 && cmd < VMC_COUNT) {
-            snprintf(b[cmd], sizeof b[cmd], UI_HOSTKEY_NAME "+%s", ui_hostkey_keys[i].name);
+            snprintf(b[cmd], sizeof b[cmd], "%s+%s", UI_HOSTKEY_NAME, ui_hostkey_keys[i].name);
             return b[cmd];
         }
     return "";
@@ -106,7 +152,13 @@ static inline int ui_menu_parse(const char *v)
     if (!strcmp(v, "always")) return UI_MENU_ALWAYS;
     return -1;
 }
-#define UI_MENU_HINT " - " UI_HOSTKEY_NAME ": menu"
+/* " - Right Ctrl: menu" */
+static inline const char *ui_menu_hint(void)
+{
+    static char b[40];
+    snprintf(b, sizeof b, " - %s: menu", UI_HOSTKEY_NAME);
+    return b;
+}
 
 /* Commands that ask before they run */
 static inline int ui_cmd_asks(int cmd) { return cmd == VMC_RESET || cmd == VMC_POWEROFF; }
@@ -220,7 +272,7 @@ typedef struct {
     const char *note;        /* " - shutting down (...)" or "" */
     int asking;              /* a command waiting for its second press (SDL) */
     int recording;           /* host_record.h: "[REC] " in front */
-    int menu_hint;           /* the hidden menu bar: UI_MENU_HINT at the end (first seconds) */
+    int menu_hint;           /* the hidden menu bar: ui_menu_hint() at the end (first seconds) */
 } UiTitle;
 
 static inline void ui_title(const UiTitle *t, char *out, size_t n)
@@ -230,13 +282,13 @@ static inline void ui_title(const UiTitle *t, char *out, size_t n)
                      t->name && *t->name ? " - " : "");
     o = k > 0 ? (size_t)k : 0;
 #define UI_T_ADD(...) do { if (o < n) { int r_ = snprintf(out + o, n - o, __VA_ARGS__); if (r_ > 0) o += (size_t)r_; } } while (0)
-    if (t->crashed) UI_T_ADD(" - CRASHED: %s (" UI_HOSTKEY_NAME "+R resets)", t->crash_why ? t->crash_why : "");
+    if (t->crashed) UI_T_ADD(" - CRASHED: %s (%s+R resets)", t->crash_why ? t->crash_why : "", UI_HOSTKEY_NAME);
     else if (t->held) UI_T_ADD(" - PAUSED: %s", t->held);
-    else if (t->paused) UI_T_ADD(" - Paused (" UI_HOSTKEY_NAME "+P resumes)");
-    if (t->asking == VMC_RESET) UI_T_ADD(" - press " UI_HOSTKEY_NAME "+R again within 5 s to RESET the machine");
+    else if (t->paused) UI_T_ADD(" - Paused (%s+P resumes)", UI_HOSTKEY_NAME);
+    if (t->asking == VMC_RESET) UI_T_ADD(" - press %s+R again within 5 s to RESET the machine", UI_HOSTKEY_NAME);
     if (t->note) UI_T_ADD("%s", t->note);
-    if (t->mouse_cap && !t->crashed) UI_T_ADD(" - mouse captured (" UI_HOSTKEY_NAME " releases)");
-    else if (t->menu_hint) UI_T_ADD("%s", UI_MENU_HINT);
+    if (t->mouse_cap && !t->crashed) UI_T_ADD(" - mouse captured (%s releases)", UI_HOSTKEY_NAME);
+    else if (t->menu_hint) UI_T_ADD("%s", ui_menu_hint());
 #undef UI_T_ADD
 }
 

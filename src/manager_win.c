@@ -2011,6 +2011,10 @@ static void settings_enable(HWND d)
     ui_vnc_enable(d);
 }
 
+/* Settings' "Host key" (vslop -host-key, 0.4.3): ui_vmwin.h's keys; the
+ * first, Right Ctrl, is the default and not written */
+#include "ui_vmwin.h"
+
 /* Settings' "Closing the window" (vslop -close): the first is the default, not written */
 static const char *const close_values[4] = { "ask", "background", "shutdown", "poweroff" };
 static const wchar_t *const close_labels[4] = {
@@ -2163,6 +2167,8 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             for (int k = 1; k < 3; k++) if (oc && !strcmp(oc, oncrash_values[k])) ok_ = k;
             SendDlgItemMessageW(d, IDC_ONCRASH, CB_SETCURSEL, ok_, 0);
             CheckDlgButton(d, IDC_VINPUT, mgr_other_get(vm, "virtio-input") ? BST_CHECKED : BST_UNCHECKED);
+            { const char *g3 = mgr_other_get(vm, "gpu3d");      /* -gpu3d on: ticked; off (the default) or absent: not */
+              CheckDlgButton(d, IDC_GPU3D, g3 && !strcmp(g3, "on") ? BST_CHECKED : BST_UNCHECKED); }
             { const char *au = mgr_other_get(vm, "audio");
               CheckDlgButton(d, IDC_AUDIO, au && strcmp(au, "off") ? BST_CHECKED : BST_UNCHECKED); }
             { const char *mp = mgr_other_get(vm, "mem-pages");   /* -mem-pages: large or auto = on */
@@ -2177,6 +2183,27 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
             CheckDlgButton(d, IDC_HEADLESS, disp && !strcmp(disp, "none") ? BST_CHECKED : BST_UNCHECKED);
             { const char *mn = mgr_other_get(vm, "menu");   /* -menu always: the VM window's menu bar stays */
               CheckDlgButton(d, IDC_MENU_ALWAYS, mn && !strcmp(mn, "always") ? BST_CHECKED : BST_UNCHECKED); }
+            {   /* host-key: one of ui_hostkey_defs[]; another value (a newer vslop's) shown as it is, and kept */
+                const char *hkv = mgr_other_get(vm, "host-key");
+                int hsel = 0, nh = 0;
+                for (int k = 0; k < UI_HOSTKEY_NDEFS; k++, nh++) {
+                    wchar_t lb[64];
+                    _snwprintf(lb, 63, L"%hs%ls", ui_hostkey_defs[k].name,
+                               k == 0 ? L" (default)" : !strcmp(ui_hostkey_defs[k].opt, "menu") ? L" (the context-menu key)"
+                               : !strcmp(ui_hostkey_defs[k].opt, "ralt") ? L" (AltGr)" : L"");
+                    lb[63] = 0;
+                    SendDlgItemMessageW(d, IDC_HOSTKEY, CB_ADDSTRING, 0, (LPARAM)lb);
+                    if (hkv && !_stricmp(hkv, ui_hostkey_defs[k].opt)) hsel = k;
+                }
+                if (hkv && *hkv && !hsel && _stricmp(hkv, ui_hostkey_defs[0].opt)) {
+                    wchar_t lb[80];
+                    _snwprintf(lb, 79, L"%hs", hkv);
+                    lb[79] = 0;
+                    SendDlgItemMessageW(d, IDC_HOSTKEY, CB_ADDSTRING, 0, (LPARAM)lb);
+                    hsel = nh;
+                }
+                SendDlgItemMessageW(d, IDC_HOSTKEY, CB_SETCURSEL, hsel, 0);
+            }
             set_text8(d, IDC_UUID, uu ? uu : "");
             CheckDlgButton(d, IDC_TOOLS, gt ? BST_CHECKED : BST_UNCHECKED);
             char td[MGR_PATH];
@@ -2456,14 +2483,21 @@ static INT_PTR CALLBACK settings_proc(HWND d, UINT m, WPARAM w, LPARAM l)
                 int close_sel = (int)SendDlgItemMessageW(d, IDC_CLOSE, CB_GETCURSEL, 0, 0);
                 int hb_sel = (int)SendDlgItemMessageW(d, IDC_HDBUS, CB_GETCURSEL, 0, 0);
                 int oc_sel = (int)SendDlgItemMessageW(d, IDC_ONCRASH, CB_GETCURSEL, 0, 0);
+                int hk_sel = (int)SendDlgItemMessageW(d, IDC_HOSTKEY, CB_GETCURSEL, 0, 0);
+                char hk_keep[64] = "";   /* a value this manager does not know: kept as it was */
+                { const char *o = mgr_other_get(&v, "host-key"); if (o) snprintf(hk_keep, sizeof hk_keep, "%s", o); }
+                const char *hk_val = hk_sel > 0 && hk_sel < UI_HOSTKEY_NDEFS ? ui_hostkey_defs[hk_sel].opt
+                                   : hk_sel >= UI_HOSTKEY_NDEFS && *hk_keep ? hk_keep : NULL;
                 const char *was = mgr_other_get(&v, "vga");
                 if (!mgr_other_set(&v, "vga", std ? "std" : (was ? "virtio" : NULL)) ||
                     !mgr_other_set(&v, "display", IsDlgButtonChecked(d, IDC_HEADLESS) ? "none" : NULL) ||
                     !mgr_other_set(&v, "menu", IsDlgButtonChecked(d, IDC_MENU_ALWAYS) == BST_CHECKED ? "always" : NULL) ||
+                    !mgr_other_set(&v, "host-key", hk_val) ||
                     !mgr_other_set(&v, "close", close_sel > 0 && close_sel < 4 ? close_values[close_sel] : NULL) ||
                     !mgr_other_set(&v, "hd-bus", hb_sel > 0 && hb_sel < 4 ? hdbus_values[hb_sel] : NULL) ||
                     !mgr_other_set(&v, "on-crash", oc_sel > 0 && oc_sel < 3 ? oncrash_values[oc_sel] : NULL) ||
                     !mgr_other_flag(&v, "virtio-input", IsDlgButtonChecked(d, IDC_VINPUT) == BST_CHECKED) ||
+                    !mgr_other_set(&v, "gpu3d", IsDlgButtonChecked(d, IDC_GPU3D) == BST_CHECKED ? "on" : NULL) ||
                     !mgr_audio_set(&v, IsDlgButtonChecked(d, IDC_AUDIO) == BST_CHECKED) ||
                     !mgr_other_set(&v, "mem-pages", IsDlgButtonChecked(d, IDC_MEMPAGES) != BST_CHECKED ? NULL :
                                    (mgr_other_get(&it->vm, "mem-pages") && !strcmp(mgr_other_get(&it->vm, "mem-pages"), "auto") ? "auto" : "large")) ||
@@ -3421,6 +3455,11 @@ static void layout_main(void)
     GetClientRect(g_main, &rc);
     MapDialogRect(g_main, &u);
     int m = u.left, sth = u.bottom;
+    if (g_tb) {
+        RECT old;
+        GetClientRect(g_tb, &old);
+        if (old.right != rc.right) MoveWindow(g_tb, 0, 0, rc.right, old.bottom, FALSE);
+    }
     int tbh = g_tb ? ui_tb_height() : 0;
     if (g_tb) MoveWindow(g_tb, 0, 0, rc.right, tbh, TRUE);
     int top = tbh + m / 2, bottom = rc.bottom - m - sth - m / 2;
@@ -4274,11 +4313,15 @@ static int selftest(const wchar_t *libarg)
         SendDlgItemMessageW(sd, IDC_ONCRASH, CB_SETCURSEL, 2, 0);
         ST(!IsDlgButtonChecked(sd, IDC_MEMPAGES), "settings dialog: large RAM pages off");
         ST(!IsDlgButtonChecked(sd, IDC_MENU_ALWAYS), "settings dialog: the VM window's menu bar = auto");
+        ST(SendDlgItemMessageW(sd, IDC_HOSTKEY, CB_GETCURSEL, 0, 0) == 0 &&
+           SendDlgItemMessageW(sd, IDC_HOSTKEY, CB_GETCOUNT, 0, 0) == UI_HOSTKEY_NDEFS, "settings dialog: host key = Right Ctrl");
+        SendDlgItemMessageW(sd, IDC_HOSTKEY, CB_SETCURSEL, 1, 0);   /* Right Alt */
         ST(!IsDlgButtonChecked(sd, IDC_HYPERV), "settings dialog: Hyper-V enlightenments off (the Windows 11 preset leaves vslop's default)");
         CheckDlgButton(sd, IDC_MENU_ALWAYS, BST_CHECKED);
         CheckDlgButton(sd, IDC_HYPERV, BST_CHECKED);
         CheckDlgButton(sd, IDC_MEMPAGES, BST_CHECKED);
         CheckDlgButton(sd, IDC_VINPUT, BST_CHECKED);
+        CheckDlgButton(sd, IDC_GPU3D, BST_CHECKED);
         CheckDlgButton(sd, IDC_AUDIO, BST_CHECKED);
         /* change them through the dialog: headless on, a new UUID, no guest tools, virtio, close to the background */
         CheckDlgButton(sd, IDC_HEADLESS, BST_CHECKED);
@@ -4564,6 +4607,7 @@ static int selftest(const wchar_t *libarg)
         ST(sv && mgr_other_get(sv, "hd-bus") && !strcmp(mgr_other_get(sv, "hd-bus"), "virtio"), "settings saved: hd-bus = virtio");
         ST(sv && mgr_other_get(sv, "on-crash") && !strcmp(mgr_other_get(sv, "on-crash"), "exit"), "settings saved: on-crash = exit");
         ST(sv && mgr_other_get(sv, "menu") && !strcmp(mgr_other_get(sv, "menu"), "always"), "settings saved: menu = always");
+        ST(sv && mgr_other_get(sv, "host-key") && !strcmp(mgr_other_get(sv, "host-key"), "ralt"), "settings saved: host-key = ralt");
         {
             static char cb[CFG_MAX_FILE];
             char e2[200];
@@ -4573,6 +4617,7 @@ static int selftest(const wchar_t *libarg)
             ST(sv && strstr(cb, "\nmem-pages = large\n"), "settings saved: mem-pages = large");
             ST(sv && strstr(cb, "\nhyperv = on\n"), "settings saved: hyperv = on (the tick box)");
             ST(sv && strstr(cb, "\nnested = on\n") && strstr(cb, "\nrtc = local\n"), "settings saved: nested = on, rtc = local kept");
+            ST(sv && strstr(cb, "\ngpu3d = on\n"), "settings saved: 3D acceleration ticked: gpu3d = on");
             ST(sv && strstr(cb, "\nformat = 2\n") && strstr(cb, "\ndisk = bus=virtio,file=disk2.img\n") &&
                strstr(cb, "\ndisk = bus=ahci,media=cdrom,file=C:\\iso\\drivers.iso\n") && strstr(cb, "\nnet = user,host\n") &&
                strstr(cb, "\nnet = user,restrict=internet,model=e1000e\n") && strstr(cb, "\nshare = projects=") && strstr(cb, ",uid=1000,gid=1000\n") &&

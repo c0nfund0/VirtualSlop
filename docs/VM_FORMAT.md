@@ -113,7 +113,7 @@ optionally a serial) into a `usb-device` line.
 Every other key is the command-line option of the same name: `m`, `smp`,
 `bios`, `bios-vars`, `bios-vars-from`, `tpm`, `usb`, `nested`, `hyperv`, `kbd`,
 `rtc`, `vga`, `boot`, `audio`, `agent`, `rng`, `virtio-input`, `profile`,
-`control`, `serial`, `snapdir`, `werror`, `disk-reserve`, `on-crash`, `menu`, ...
+`control`, `serial`, `snapdir`, `werror`, `disk-reserve`, `on-crash`, `menu`, `host-key` (0.4.3), ...
 (the list is `cfg_opts[]` in `src/core/vslop_config.h`; `docs/USAGE.md`
 explains each option). Paths in `bios`, `bios-vars`, `tpm`, `snapdir`,
 `kernel`, `initrd`, `agent-dir`, `guest-tools`, `disk`, `share` are

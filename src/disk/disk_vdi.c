@@ -1139,7 +1139,13 @@ int vdi_compact(const char *path)
     /* 1. blocks of zeros: unmapped (zeros in a differencing image, which
      * must not show the parent's data instead) */
     uint32_t gone = v->parent ? VDI_ZERO : VDI_FREE;
+    int last_percent = -1;
     for (uint32_t b = 0; b < v->nblocks; b++) {
+        int percent = (int)(100.0 * b / v->nblocks);
+        if (percent != last_percent) {
+            fprintf(stderr, "\rScanning VDI %d%%", percent);
+            last_percent = percent;
+        }
         uint32_t e = v->map[b];
         if (e >= VDI_ZERO) continue;
         if (!host_pread(v->h, vdi_block_at(v, e), blk, v->bsize)) die("%s: cannot read block %u", path, b);
@@ -1150,17 +1156,29 @@ int vdi_compact(const char *path)
         v->map[b] = gone;
         zeros++;
     }
+    fprintf(stderr, "\rScanning VDI 100%%\n");
     /* 2. the used blocks move down into unused slots, from the top */
     for (uint32_t i = 0; i < v->nalloc; i++) owner[i] = VDI_FREE;
     uint32_t live = 0;
     for (uint32_t b = 0; b < v->nblocks; b++)
         if (v->map[b] < VDI_ZERO) { owner[v->map[b]] = b; live++; }
     if (!host_flush(v->h)) die("%s: cannot flush", path);
+    /* each stored block at or past slot "live" moves once, into a free slot
+     * below it: the count is known now, for the progress line (owner bug
+     * #7: a big image sat silent in this phase after the scan's 100%) */
+    uint32_t to_move = 0;
+    for (uint32_t i = live; i < v->nalloc; i++) to_move += owner[i] != VDI_FREE;
+    last_percent = -1;
     uint32_t lo = 0, hi = v->nalloc;
     for (;;) {
         while (lo < hi && owner[lo] != VDI_FREE) lo++;
         while (hi > lo && owner[hi - 1] == VDI_FREE) hi--;
         if (lo >= hi) break;
+        int percent = to_move ? (int)(100.0 * moved / to_move) : 100;
+        if (percent != last_percent) {
+            fprintf(stderr, "\rMoving blocks %d%% (%u of %u)", percent, moved, to_move);
+            last_percent = percent;
+        }
         uint32_t src = hi - 1, b = owner[src];
         if (!host_pread(v->h, vdi_block_at(v, src) - v->extra, blk, (uint32_t)stride) ||
             !host_pwrite(v->h, vdi_block_at(v, lo) - v->extra, blk, (uint32_t)stride) || !host_flush(v->h))
@@ -1171,6 +1189,7 @@ int vdi_compact(const char *path)
         owner[lo] = b; owner[src] = VDI_FREE;
         moved++;
     }
+    if (to_move) fprintf(stderr, "\rMoving blocks 100%% (%u of %u)\n", moved, to_move);
     /* 3. the count, then the file's end */
     if (!host_flush(v->h) || !vdi_pwrite32(v->h, 0x184, live) || !host_flush(v->h))
         die("%s: cannot write the header (the image is still whole)", path);
