@@ -14,6 +14,19 @@
  *                                  talks to the host: exit 0 connected,
  *                                  3 running but not connected (the reason
  *                                  printed), 1 not running
+ * Windows modes (one binary, chosen by flag - docs/GUEST_AGENT.md "Service
+ * mode"):
+ *   --interactive    the default: the desktop agent. With the vslop-agent-svc
+ *                    service installed and running it does NOT open the port
+ *                    itself: it connects to the service's local named pipe
+ *                    and only clipboard/file frames cross the pipe. Without
+ *                    the service it opens the port directly (standalone).
+ *   --service        the Windows service (SCM entry point): owns the port,
+ *                    answers the host's INFO/POWER/TIME itself (off/restart
+ *                    and a bounded clock set only) and relays clipboard/file
+ *                    frames to the interactive agent over the pipe.
+ *   --standalone     always open the port directly, even if the service runs
+ *   --selftest       (Windows) run the pipe/relay policy checks and exit
  * Options (both):
  *   --dir DIR        where files from the host land (default: Downloads\vslop
  *                    on Windows, ~/Downloads/vslop on Linux)
@@ -50,6 +63,12 @@
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
 #include <windows.h>
+#include <winsvc.h>
+#include <wtsapi32.h>
+#ifndef WTSLogonId
+#define WTSLogonId ((WTS_INFO_CLASS)26)   /* not in older MinGW headers; the SDK value */
+#endif
+#include <sddl.h>
 #include <shlobj.h>
 #include <shellapi.h>
 #include <objbase.h>
@@ -85,6 +104,38 @@
 #define SEND_QUEUE 256
 #define TEXT_MAX AGP_CLIP_MAX
 
+#ifdef _WIN32
+/* run modes (see the top comment) */
+#define MODE_INTERACTIVE 0
+#define MODE_SERVICE     1
+#define MODE_STANDALONE  2
+/* the pipe between the service and the interactive agent carries only
+ * clipboard/file frames plus HELLO (the host's hello is forwarded so the
+ * client knows the caps); everything else is dropped, never dispatched */
+static int pipe_frame_allowed(uint16_t t)
+{
+    switch (t) {
+    case AGP_HELLO: case AGP_CLIP_TEXT:
+    case AGP_FILE_START: case AGP_FILE_DATA: case AGP_FILE_END:
+    case AGP_FILE_DONE: case AGP_FILE_CANCEL:
+        return 1;
+    default:
+        return 0;   /* INFO/POWER/TIME_SET/REPLY/INFO and unknowns: never relayed */
+    }
+}
+/* relay caps: one frame is at most AGP_BODY_MAX; a direction may have at
+ * most RELAY_FRAMES frames / RELAY_BYTES bytes in flight; overflow cancels
+ * the in-flight transfer toward that peer and is counted */
+#define RELAY_FRAMES 64u
+#define RELAY_BYTES  (16u << 20)
+#define PIPE_NAME    L"\\\\.\\pipe\\vslop-agent"
+#define SVC_NAME     L"vslop-agent-svc"
+#define AGP_HELLO_PIPE 2u     /* HELLO flag: this hello came over the pipe */
+static int g_mode = MODE_INTERACTIVE;
+static HANDLE g_pipe = INVALID_HANDLE_VALUE;   /* interactive: our pipe to the service; service: the connected client */
+static void svc_on_msg(uint16_t type, const uint8_t *b, uint32_t n);
+#endif
+
 static uint64_t hash64(const void *p, size_t n)
 {
     const uint8_t *b = (const uint8_t *)p;
@@ -111,6 +162,9 @@ static struct {
     struct { int active, ended; uint32_t id; uint64_t size, sent; char name[AGP_NAME_OUT + 1]; } out;
     uint32_t next_id;
     uint32_t received_batch;       /* files received since the folder was last shown */
+#ifdef _WIN32
+    uint8_t *body2;                /* service mode: the pipe input decoder's buffer */
+#endif
 } ag;
 
 #if defined(__MINGW32__)
@@ -157,7 +211,13 @@ static void send_hello(void)
     caps |= AGP_CAP_INFO;
     if (!ag.no_power) caps |= AGP_CAP_POWER;
     if (!ag.no_time) caps |= AGP_CAP_TIME;
-    agp_p16(b, AGP_VERSION); agp_p16(b + 2, 0); agp_p32(b + 4, caps);
+    agp_p16(b, AGP_VERSION);
+#ifdef _WIN32
+    agp_p16(b + 2, (g_mode == MODE_INTERACTIVE && g_pipe != INVALID_HANDLE_VALUE) ? AGP_HELLO_PIPE : 0);
+#else
+    agp_p16(b + 2, 0);
+#endif
+    agp_p32(b + 4, caps);
     send_msg(AGP_HELLO, b, 8, AGENT_NAME, (uint32_t)strlen(AGENT_NAME));
 }
 static void send_done(uint32_t id, uint32_t st)
@@ -308,13 +368,20 @@ static void queue_send(const char *path)
 static void on_msg(uint16_t type, const uint8_t *b, uint32_t n)
 {
     uint32_t id, st;
+#ifdef _WIN32
+    if (g_mode == MODE_SERVICE) { svc_on_msg(type, b, n); return; }   /* the service dispatches INFO/POWER/TIME itself, relays the rest */
+#endif
     switch (type) {
     case AGP_HELLO: {
         uint16_t ver; uint32_t caps; char nm[AGP_AGENT_NAME_MAX + 1];
         if (!agp_parse_hello(b, n, &ver, &caps, nm)) return;
         if (!ag.hello) say("connected to %s (protocol %u, caps %u)", nm, ver, (unsigned)caps);
         ag.hello = 1; ag.hcaps = caps;
-        if (agp_g16(b + 2) & AGP_HELLO_REQUEST) send_hello();   /* the host started again (a snapshot load) */
+#ifdef _WIN32
+        /* over the pipe the service answers the host's hello request itself */
+        if ((agp_g16(b + 2) & AGP_HELLO_REQUEST) && !(g_mode == MODE_INTERACTIVE && g_pipe != INVALID_HANDLE_VALUE))
+#endif
+            send_hello();   /* the host started again (a snapshot load) */
         break; }
     case AGP_CLIP_TEXT:
         if (ag.no_clip || n > AGP_CLIP_MAX || !agp_utf8_ok(b, n)) return;
@@ -387,6 +454,9 @@ static DWORD g_last_open_tick;
 #define WM_SENDQ (WM_APP + 1)
 #define TIMER_PORT 1
 #define TIMER_OPEN 2
+static int svc_running(void);
+static int pipe_connect(void);
+static void pipe_close(void);
 
 static void say(const char *fmt, ...)
 {
@@ -500,7 +570,8 @@ static int port_open(void)
     read_start();
     return g_port != INVALID_HANDLE_VALUE;
 }
-static int port_write(const void *p, size_t n)
+static int pipe_write_raw(const void *p, size_t n);   /* below */
+static int port_write_raw(const void *p, size_t n)
 {
     const uint8_t *b = (const uint8_t *)p;
     while (n && g_port != INVALID_HANDLE_VALUE) {
@@ -520,6 +591,14 @@ static int port_write(const void *p, size_t n)
         b += put; n -= put;
     }
     return n == 0;
+}
+static int port_write(const void *p, size_t n)
+{
+    /* interactive mode with the service connected: our transport is the
+     * pipe (the service owns the port). Service and standalone write to
+     * the port itself */
+    if (g_mode == MODE_INTERACTIVE && g_pipe != INVALID_HANDLE_VALUE) return pipe_write_raw(p, n);
+    return port_write_raw(p, n);
 }
 
 /* ---- the clipboard */
@@ -715,7 +794,13 @@ static int priv_on(const WCHAR *name)
     CloseHandle(t);
     return ok;
 }
-static int power_check(uint32_t action) { (void)action; return priv_on(L"SeShutdownPrivilege") ? AGP_R_OK : AGP_R_DENIED; }
+static int power_check(uint32_t action)
+{
+    (void)action;
+    /* the AGP_REPLY status is numeric only; the privilege name goes to the log */
+    if (!priv_on(L"SeShutdownPrivilege")) { say("SeShutdownPrivilege is not held: shutdown denied"); return AGP_R_DENIED; }
+    return AGP_R_OK;
+}
 static int power_do(uint32_t action)
 {
     UINT how = (action == AGP_POWER_REBOOT ? EWX_REBOOT : EWX_POWEROFF) | EWX_FORCEIFHUNG;
@@ -724,7 +809,7 @@ static int power_do(uint32_t action)
 }
 static int clock_set(uint64_t sec, uint32_t nsec)
 {
-    if (!priv_on(L"SeSystemtimePrivilege")) return AGP_R_DENIED;
+    if (!priv_on(L"SeSystemtimePrivilege")) { say("SeSystemtimePrivilege is not held: clock set denied"); return AGP_R_DENIED; }
     uint64_t ft = (sec * 10000000ull + nsec / 100u) + 116444736000000000ull;   /* 100 ns since 1601 */
     FILETIME f;
     SYSTEMTIME st;
@@ -762,7 +847,17 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
     switch (m) {
     case WM_CLIPBOARDUPDATE: if (ag.connected) clip_read(); return 0;
     case WM_TIMER:
-        if (w == TIMER_PORT && g_port == INVALID_HANDLE_VALUE) port_open();
+        if (w == TIMER_PORT) {
+            /* with the service installed and running, it owns the port: we
+             * use the pipe; without it (or --standalone) we open the port */
+            if (g_mode != MODE_STANDALONE && svc_running()) {
+                if (g_port != INVALID_HANDLE_VALUE) port_close();
+                if (g_pipe == INVALID_HANDLE_VALUE) pipe_connect();
+            } else if (g_pipe != INVALID_HANDLE_VALUE) {
+                pipe_close();
+                if (g_port == INVALID_HANDLE_VALUE) port_open();
+            } else if (g_port == INVALID_HANDLE_VALUE) port_open();
+        }
         return 0;
     case WM_COPYDATA: {   /* "vslop-agent send FILE...": UTF-16 paths, NUL-separated */
         const COPYDATASTRUCT *cd = (const COPYDATASTRUCT *)l;
@@ -810,6 +905,578 @@ static int send_mode(int argc, WCHAR **argv)
     return r ? 0 : 1;
 }
 
+/* ================================================================ service mode
+ * One binary, explicit modes: --service runs as the Windows service
+ * vslop-agent-svc (its own virtual account NT SERVICE\vslop-agent-svc) and
+ * owns the virtio-serial port; it answers the host's INFO/POWER/TIME_SET
+ * itself and relays only clipboard/file frames to the interactive agent
+ * over the local named pipe \\.\pipe\vslop-agent. The pipe's DACL grants
+ * only the service SID and the active console session's user SID, and no
+ * client may create pipe instances. See docs/GUEST_AGENT.md "Service mode". */
+static HANDLE g_pipe_srv = INVALID_HANDLE_VALUE;   /* the listening instance (service) */
+static HANDLE g_pipe_ev, g_svc_ev, g_sess_timer;
+static OVERLAPPED g_pipe_ov;
+static int g_pipe_pending, g_pipe_connect_pending, g_pipe_hello;
+static AgpDec g_pdec;
+static DWORD g_sess_cur = 0xFFFFFFFF;
+static WCHAR g_logon_cur[64] = L"";   /* the logon SID the pipe DACL was built for */
+static uint32_t g_relay[2];       /* bytes in flight per direction (port->pipe, pipe->port) */
+static uint32_t g_relay_drops;
+static uint32_t g_in_id, g_out_id;   /* the FILE_START last forwarded per direction, for cancellation */
+static SERVICE_STATUS g_svc_st;
+static SERVICE_STATUS_HANDLE g_svc_h;
+static void pipe_on_msg(uint16_t type, const uint8_t *b, uint32_t n);
+
+/* ---- relay accounting: a direction may have RELAY_BYTES in flight; over
+ * the cap the frame is dropped and counted (the in-flight file transfer
+ * toward that peer is cancelled by the session reset on disconnect) */
+static int relay_note(int dir, uint32_t n)
+{
+    if (g_relay[dir] + n > RELAY_BYTES) { g_relay_drops++; say("relay dir %d over the %u-byte cap: dropped (%u)", dir, RELAY_BYTES, g_relay_drops); return 0; }
+    g_relay[dir] += n;
+    return 1;
+}
+static void relay_done(int dir, uint32_t n)
+{
+    if (g_relay[dir] >= n) g_relay[dir] -= n; else g_relay[dir] = 0;
+}
+
+/* ---- the pipe write (both roles) */
+static void pipe_close(void)
+{
+    if (g_pipe == INVALID_HANDLE_VALUE) return;
+    CancelIo(g_pipe);
+    CloseHandle(g_pipe);
+    g_pipe = INVALID_HANDLE_VALUE;
+    g_pipe_pending = 0;
+    if (ag.connected) say("pipe closed");
+    ag.connected = 0;
+    session_end();
+}
+static int pipe_write_raw(const void *p, size_t n)
+{
+    if (g_pipe == INVALID_HANDLE_VALUE) return 0;
+    const uint8_t *b = (const uint8_t *)p;
+    while (n) {
+        DWORD k = n > 32768 ? 32768 : (DWORD)n, put = 0;
+        OVERLAPPED ov;
+        memset(&ov, 0, sizeof ov);
+        ov.hEvent = g_wr_ev;
+        if (!WriteFile(g_pipe, b, k, &put, &ov)) {
+            if (GetLastError() != ERROR_IO_PENDING || !GetOverlappedResult(g_pipe, &ov, &put, TRUE)) {
+                say("writing the pipe failed (%lu)", GetLastError());
+                pipe_close();
+                return 0;
+            }
+        }
+        if (!put) { pipe_close(); return 0; }
+        b += put; n -= put;
+    }
+    return 1;
+}
+
+/* ---- session and identity (no SeTcb needed from session 0) */
+static int sid_str_of(const WCHAR *account, WCHAR *out, size_t cap)
+{
+    DWORD sz = 0, dn = 256;
+    WCHAR dom[256];
+    SID_NAME_USE nu;
+    LookupAccountNameW(NULL, account, NULL, &sz, dom, &dn, &nu);
+    if (!sz) return 0;
+    PSID sid = (PSID)malloc(sz);
+    if (!sid) return 0;
+    int ok = LookupAccountNameW(NULL, account, sid, &sz, dom, &dn, &nu) != 0;
+    LPWSTR s = NULL;
+    if (ok) ok = ConvertSidToStringSidW(sid, &s) != 0 && s && wcslen(s) < cap;
+    if (ok) wcscpy_s(out, cap, s);
+    if (s) LocalFree(s);
+    free(sid);
+    return ok;
+}
+/* A logon LUID to its SID string (S-1-5-5-<LUID>). Pure; 0 = invalid: a NULL
+ * LUID (WTSLogonId failed) or an all-zero LUID never names a logon session. */
+static int logon_sid_of(const LUID *luid, WCHAR *out, size_t cap)
+{
+    if (!luid || (luid->LowPart == 0 && luid->HighPart == 0)) return 0;
+    swprintf(out, cap, L"S-1-5-5-%lu-%lu", (unsigned long)luid->HighPart, (unsigned long)luid->LowPart);
+    return 1;
+}
+/* The active console session's user account SID and its logon SID
+ * (S-1-5-5-<LUID>, which binds the pipe to THIS logon session, not just the
+ * account - the same account in a second session gets a different logon
+ * SID and is refused). Remote sessions (protocol type != console) are
+ * refused. 1 = ok (sidout filled when given; logon_out filled when given).
+ * FAIL CLOSED: when logon_out is requested, a WTSLogonId lookup failure or
+ * an invalid LUID fails the whole call - there is never an empty logon SID. */
+static int session_user(WCHAR *sidout, size_t cap, DWORD *sess_out, WCHAR *logon_out, size_t lcap)
+{
+    DWORD s = WTSGetActiveConsoleSessionId();
+    if (s == 0xFFFFFFFF) return 0;   /* no console session: fail closed */
+    DWORD *proto = NULL, n = 0;
+    if (!WTSQuerySessionInformationW(NULL, s, WTSClientProtocolType, (LPWSTR *)&proto, &n) || !proto) return 0;
+    int ok = (*proto == 0);   /* 0 = console; ICA/RDP refused */
+    WTSFreeMemory(proto);
+    LPWSTR user = NULL;
+    n = 0;
+    if (ok && (!WTSQuerySessionInformationW(NULL, s, WTSUserName, &user, &n) || !user || !*user)) ok = 0;
+    if (ok && sidout) ok = sid_str_of(user, sidout, cap);
+    if (user) WTSFreeMemory(user);
+    if (ok && logon_out) {
+        LUID *luid = NULL;
+        n = 0;
+        if (WTSQuerySessionInformationW(NULL, s, WTSLogonId, (LPWSTR *)&luid, &n) && n >= sizeof(LUID) &&
+            logon_sid_of(luid, logon_out, lcap))
+            ok = 1;
+        else
+            ok = 0;   /* WTSLogonId failed or returned an invalid LUID: fail closed */
+        if (luid) WTSFreeMemory(luid);
+    }
+    if (ok && sess_out) *sess_out = s;
+    return ok;
+}
+/* Pure: the pipe's DACL as SDDL from the service SID and the logon SID.
+ * The desktop client is bound to the logon SID ONLY - the account SID is
+ * never an ACE (the same account in another logon session is refused), and
+ * without a valid logon SID the pipe is service-only (fail closed). Never
+ * the interactive-users group; clients get no FILE_CREATE_PIPE_INSTANCE
+ * (the DACL grants GA only). */
+static int pipe_sddl_from(WCHAR *out, size_t cap, const WCHAR *svc, const WCHAR *logon)
+{
+    if (!svc || !svc[0]) return 0;
+    if (logon && logon[0])
+        swprintf(out, cap, L"D:P(A;;GA;;;%ls)(A;;GA;;;%ls)", svc, logon);
+    else
+        swprintf(out, cap, L"D:P(A;;GA;;;%ls)", svc);
+    return 1;
+}
+static int build_pipe_sddl(WCHAR *out, size_t cap)
+{
+    WCHAR svc[300] = L"", logon[64] = L"";
+    if (!sid_str_of(L"NT SERVICE\\" SVC_NAME, svc, 300) && !sid_str_of(NULL, svc, 300)) return 0;
+    if (!session_user(NULL, 0, NULL, logon, 64)) logon[0] = 0;   /* fail closed: no valid logon SID */
+    return pipe_sddl_from(out, cap, svc, logon);
+}
+/* Pure: did the active session identity change? The numeric session ID alone
+ * is not enough: WTS can reuse it across logoff/logon, so the logon SID is
+ * compared too (empty string = no usable session, fail closed). */
+static int identity_differs(DWORD sess_a, const WCHAR *logon_a, DWORD sess_b, const WCHAR *logon_b)
+{
+    if (sess_a != sess_b) return 1;
+    const WCHAR *x = logon_a ? logon_a : L"", *y = logon_b ? logon_b : L"";
+    return wcscmp(x, y) != 0;
+}
+/* Is the pipe client the interactive agent in the active console session?
+ * Image under Program Files (Administrators-only writes) or the guest
+ * tools disc's agent folder, and its session id = the active console
+ * session. The pipe DACL already limits who can connect at all. */
+static int path_eq_ci(const WCHAR *a, const WCHAR *b) { return !_wcsicmp(a, b); }
+static int client_image_ok(const WCHAR *img)
+{
+    WCHAR pf[MAX_PATH];
+    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_PROGRAM_FILES, NULL, 0, pf))) {
+        WCHAR want[MAX_PATH + 40];
+        swprintf(want, sizeof want / sizeof want[0], L"%ls\\vslop-tools\\agent\\vslop-agent.exe", pf);
+        if (path_eq_ci(img, want)) return 1;
+    }
+    static const WCHAR disc_suf[] = L"\\agent\\vslop-agent.exe";   /* the tools disc: <drive>:\agent\vslop-agent.exe */
+    size_t l = wcslen(img), sl = wcslen(disc_suf);
+    if (l >= sl && img[1] == L':' && img[2] == L'\\' && !_wcsicmp(img + l - sl, disc_suf)) return 1;
+    return 0;
+}
+static int client_ok(void)
+{
+    DWORD pid = 0;
+    if (g_pipe == INVALID_HANDLE_VALUE || !GetNamedPipeClientProcessId(g_pipe, &pid)) return 0;
+    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!p) return 0;
+    WCHAR img[1024];
+    DWORD sz = 1024;
+    int ok = QueryFullProcessImageNameW(p, 0, img, &sz) && client_image_ok(img);
+    if (ok) {
+        DWORD sess = 0xFFFFFFFF;
+        if (!ProcessIdToSessionId(pid, &sess)) ok = 0;
+        else if (sess != WTSGetActiveConsoleSessionId()) ok = 0;
+    }
+    CloseHandle(p);
+    if (!ok) say("pipe client pid %lu refused (image or session)", pid);
+    return ok;
+}
+
+/* ---- the pipe server (service) */
+static void pipe_server_restart(void)
+{
+    if (g_pipe != INVALID_HANDLE_VALUE) { DisconnectNamedPipe(g_pipe); CloseHandle(g_pipe); g_pipe = INVALID_HANDLE_VALUE; }
+    if (g_pipe_srv != INVALID_HANDLE_VALUE) { CloseHandle(g_pipe_srv); g_pipe_srv = INVALID_HANDLE_VALUE; }
+    g_pipe_connect_pending = 0;
+    g_pipe_hello = 0;
+    WCHAR sddl[700];
+    if (!build_pipe_sddl(sddl, 700)) { say("no service SID: the pipe is not recreated"); return; }
+    PSECURITY_DESCRIPTOR sd = NULL;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, NULL)) { say("pipe SDDL refused (%lu)", GetLastError()); return; }
+    SECURITY_ATTRIBUTES sa;
+    sa.nLength = sizeof sa; sa.lpSecurityDescriptor = sd; sa.bInheritHandle = FALSE;
+    HANDLE h = CreateNamedPipeW(PIPE_NAME, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+                                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+                                1, 65536, 65536, 0, &sa);
+    LocalFree(sd);
+    if (h == INVALID_HANDLE_VALUE) { say("cannot make the pipe (%lu)", GetLastError()); return; }
+    g_pipe_srv = h;
+    memset(&g_pipe_ov, 0, sizeof g_pipe_ov);
+    g_pipe_ov.hEvent = g_pipe_ev;
+    if (ConnectNamedPipe(h, &g_pipe_ov)) { g_pipe = h; }
+    else {
+        DWORD e = GetLastError();
+        if (e == ERROR_IO_PENDING) g_pipe_connect_pending = 1;
+        else if (e == ERROR_PIPE_CONNECTED) { g_pipe = h; SetEvent(g_pipe_ev); }
+        else { say("ConnectNamedPipe failed (%lu)", e); CloseHandle(h); g_pipe_srv = INVALID_HANDLE_VALUE; }
+    }
+}
+
+/* ---- pipe reads (both roles; the dispatcher differs by mode) */
+static int pipe_on_bytes(const uint8_t *p, size_t n)
+{
+    while (n) {
+        size_t k = agp_dec_feed(&g_pdec, p, n);
+        p += k; n -= k;
+        if (g_pdec.bad) { say("the pipe stream is broken"); return 0; }
+        if (g_pdec.ready) { pipe_on_msg(g_pdec.type, g_pdec.body, g_pdec.len); agp_dec_next(&g_pdec); }
+    }
+    return 1;
+}
+static void pipe_read_start(void)
+{
+    while (g_pipe != INVALID_HANDLE_VALUE && !g_pipe_pending) {
+        memset(&g_pipe_ov, 0, sizeof g_pipe_ov);
+        g_pipe_ov.hEvent = g_pipe_ev;
+        DWORD got = 0;
+        if (ReadFile(g_pipe, g_rd_buf, sizeof g_rd_buf, &got, &g_pipe_ov)) {
+            if (got && !(g_mode == MODE_SERVICE ? pipe_on_bytes(g_rd_buf, got) : on_bytes(g_rd_buf, got))) { if (g_mode == MODE_SERVICE) pipe_server_restart(); else pipe_close(); return; }
+            continue;
+        }
+        if (GetLastError() == ERROR_IO_PENDING) { g_pipe_pending = 1; return; }
+        say("reading the pipe failed (%lu)", GetLastError());
+        if (g_mode == MODE_SERVICE) pipe_server_restart(); else pipe_close();
+        return;
+    }
+}
+static void pipe_read_done(void)
+{
+    DWORD got = 0;
+    g_pipe_pending = 0;
+    if (!GetOverlappedResult(g_pipe, &g_pipe_ov, &got, FALSE)) {
+        if (g_mode == MODE_SERVICE) pipe_server_restart(); else pipe_close();
+        return;
+    }
+    if (got && !(g_mode == MODE_SERVICE ? pipe_on_bytes(g_rd_buf, got) : on_bytes(g_rd_buf, got))) { if (g_mode == MODE_SERVICE) pipe_server_restart(); else pipe_close(); return; }
+    pipe_read_start();
+}
+/* The pipe server must be the exact SCM service: the SCM's own record
+ * (vslop-agent-svc RUNNING with THIS pid, from QueryServiceStatusEx) must
+ * match the pipe's server pid, and the image must be the installed agent in
+ * session 0. The pipe name or an image path alone prove nothing - any local
+ * process could squat them; no shared secret is used. */
+static int server_ok(void)
+{
+    DWORD pid = 0;
+    if (g_pipe == INVALID_HANDLE_VALUE || !GetNamedPipeServerProcessId(g_pipe, &pid)) return 0;
+    int scm_ok = 0;
+    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+    if (scm) {
+        SC_HANDLE sv = OpenServiceW(scm, SVC_NAME, SERVICE_QUERY_STATUS);
+        if (sv) {
+            SERVICE_STATUS_PROCESS st;
+            DWORD need = 0;
+            if (QueryServiceStatusEx(sv, SC_STATUS_PROCESS_INFO, (LPBYTE)&st, sizeof st, &need))
+                scm_ok = (st.dwCurrentState == SERVICE_RUNNING && st.dwProcessId != 0 && st.dwProcessId == pid);
+            if (!scm_ok) say("SCM does not confirm %ls running as pid %lu", SVC_NAME, (unsigned long)pid);
+            CloseServiceHandle(sv);
+        }
+        CloseServiceHandle(scm);
+    }
+    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!p) return 0;
+    WCHAR img[1024];
+    DWORD sz = 1024;
+    int ok = QueryFullProcessImageNameW(p, 0, img, &sz) && client_image_ok(img);
+    if (ok) {
+        DWORD sess = 0xFFFFFFFF;
+        if (!ProcessIdToSessionId(pid, &sess) || sess != 0) ok = 0;   /* session 0: the service */
+    }
+    CloseHandle(p);
+    if (!ok) say("pipe server pid %lu refused (image or session)", pid);
+    return scm_ok && ok;
+}
+/* The interactive client connecting to the service's pipe */
+static int svc_running(void)
+{
+    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+    if (!scm) return 0;
+    SC_HANDLE s = OpenServiceW(scm, SVC_NAME, SERVICE_QUERY_STATUS);
+    int r = 0;
+    if (s) {
+        SERVICE_STATUS st;
+        if (QueryServiceStatus(s, &st)) r = (st.dwCurrentState == SERVICE_RUNNING);
+        CloseServiceHandle(s);
+    }
+    CloseServiceHandle(scm);
+    return r;
+}
+static int pipe_connect(void)
+{
+    if (g_pipe != INVALID_HANDLE_VALUE) return 1;
+    HANDLE h = CreateFileW(PIPE_NAME, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    g_pipe = h;
+    if (!server_ok()) {   /* not our service: refuse, never fall back silently */
+        say("the pipe's server is not the vslop agent service; not connecting");
+        pipe_close();
+        return 0;
+    }
+    ag.connected = 1;
+    say("connected to the agent service's pipe");
+    session_start();
+    pipe_read_start();
+    return 1;
+}
+
+/* ---- service-side dispatch: port input. INFO/POWER/TIME are answered here;
+ * clip/file (and the host's HELLO, so the client learns the caps) are
+ * relayed to the pipe client */
+/* Relay failure keeps the wire contract: a host->guest transfer is ended
+ * toward the host with FILE_DONE(id, AGP_E_CANCELLED) (the receiver's
+ * terminal response); a guest->host transfer is cancelled toward the host
+ * with FILE_CANCEL(id) (the sender's). AGP_R_* stays on AGP_REPLY only. */
+static void relay_cancel_to_port(int incoming)
+{
+    uint32_t id = incoming ? g_in_id : g_out_id;
+    if (!id) return;
+    uint8_t h[AGP_HDR], b[8];
+    if (incoming) {   /* host->guest: the receiver's terminal response to the host */
+        agp_put_hdr(h, AGP_FILE_DONE, 8);
+        agp_p32(b, id); agp_p32(b + 4, AGP_E_CANCELLED);
+        port_write_raw(h, AGP_HDR);
+        port_write_raw(b, 8);
+    } else {          /* guest->host: the sender's cancellation to the host */
+        agp_put_hdr(h, AGP_FILE_CANCEL, 4);
+        agp_p32(b, id);
+        port_write_raw(h, AGP_HDR);
+        port_write_raw(b, 4);
+    }
+    /* a failed port is itself the host-visible signal; this is best effort */
+}
+static void pipe_forward(uint16_t type, const uint8_t *b, uint32_t n)
+{
+    if (g_pipe == INVALID_HANDLE_VALUE || !g_pipe_hello) return;   /* no session: dropped; clock/power are answered directly, never via the pipe */
+    if (type == AGP_FILE_START && n >= 4) g_in_id = agp_g32(b);
+    if (!relay_note(0, AGP_HDR + n)) return;
+    uint8_t h[AGP_HDR];
+    agp_put_hdr(h, type, n);
+    int ok = pipe_write_raw(h, AGP_HDR) && (!n || pipe_write_raw(b, n));
+    relay_done(0, AGP_HDR + n);
+    if (!ok) { say("relay to the pipe failed; telling the host the transfer is cancelled"); relay_cancel_to_port(1); }
+}
+static void svc_on_msg(uint16_t type, const uint8_t *b, uint32_t n)
+{
+    switch (type) {
+    case AGP_HELLO: {
+        uint16_t ver; uint32_t caps; char nm[AGP_AGENT_NAME_MAX + 1];
+        if (!agp_parse_hello(b, n, &ver, &caps, nm)) return;
+        ag.hello = 1; ag.hcaps = caps;
+        if (agp_g16(b + 2) & AGP_HELLO_REQUEST) send_hello();   /* answered here, on the port */
+        pipe_forward(type, b, n);
+        break; }
+    case AGP_INFO_REQ: on_info_req(b, n); break;
+    case AGP_POWER: on_power(b, n); break;
+    case AGP_TIME_SET: on_time_set(b, n); break;
+    default:
+        if (pipe_frame_allowed(type)) pipe_forward(type, b, n);
+        else send_reply(n >= 4 ? agp_g32(b) : 0, type, AGP_R_UNKNOWN);
+        break;
+    }
+}
+/* ---- service-side pipe input: only the relay allow-list crosses, and only
+ * toward the port; a privileged frame from the pipe is dropped, never
+ * dispatched (unit-tested by --selftest via pipe_frame_allowed) */
+static void pipe_on_msg(uint16_t type, const uint8_t *b, uint32_t n)
+{
+    if (type == AGP_HELLO && n >= 4 && (agp_g16(b + 2) & AGP_HELLO_PIPE)) {
+        if (agp_g16(b) == AGP_VERSION) g_pipe_hello = 1;
+        else { say("pipe client protocol %u refused", agp_g16(b)); pipe_server_restart(); }
+        return;
+    }
+    if (!g_pipe_hello || type == AGP_HELLO) return;
+    if (!pipe_frame_allowed(type)) { g_relay_drops++; say("dropped frame type %u from the pipe (never relayed)", type); return; }
+    if (type == AGP_FILE_START && n >= 4) g_out_id = agp_g32(b);
+    if (!relay_note(1, AGP_HDR + n)) return;
+    uint8_t h[AGP_HDR];
+    agp_put_hdr(h, type, n);
+    int ok = port_write_raw(h, AGP_HDR) && (!n || port_write_raw(b, n));
+    relay_done(1, AGP_HDR + n);
+    if (!ok) { say("relay to the port failed; cancelling the guest->host transfer"); relay_cancel_to_port(0); }
+}
+
+/* ---- the service loop */
+static void svc_set(DWORD st, DWORD wait)
+{
+    g_svc_st.dwCurrentState = st;
+    g_svc_st.dwWaitHint = wait;
+    if (g_svc_h) SetServiceStatus(g_svc_h, &g_svc_st);
+}
+static VOID WINAPI svc_ctrl(DWORD c)
+{
+    if (c == SERVICE_CONTROL_STOP || c == SERVICE_CONTROL_SHUTDOWN) { svc_set(SERVICE_STOP_PENDING, 5000); SetEvent(g_svc_ev); }
+}
+static int svc_loop(void)
+{
+    WCHAR *pd = NULL;
+    if (SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_ProgramData, 0, NULL, &pd))) {
+        swprintf(g_logpath, MAX_PATH, L"%ls\\vslop-agent-svc.log", pd);
+        CoTaskMemFree(pd);
+    } else swprintf(g_logpath, MAX_PATH, L"C:\\vslop-agent-svc.log");
+    ag.body = (uint8_t *)malloc(AGP_BODY_MAX);
+    ag.body2 = (uint8_t *)malloc(AGP_BODY_MAX);
+    g_rd_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    g_wr_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    g_pipe_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    g_svc_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    g_sess_timer = CreateWaitableTimerW(NULL, FALSE, NULL);
+    if (!ag.body || !ag.body2 || !g_rd_ev || !g_wr_ev || !g_pipe_ev || !g_svc_ev || !g_sess_timer) return 1;
+    agp_dec_init(&g_pdec, ag.body2);
+    LARGE_INTEGER due;
+    due.QuadPart = -5000000ll;   /* 5 s */
+    SetWaitableTimer(g_sess_timer, &due, 5000, NULL, NULL, FALSE);
+    say("service loop starting");
+    pipe_server_restart();
+    port_open();
+    for (;;) {
+        HANDLE hs[4] = { g_rd_ev, g_pipe_ev, g_svc_ev, g_sess_timer };
+        DWORD r = WaitForMultipleObjects(4, hs, FALSE, INFINITE);
+        if (r == WAIT_OBJECT_0 + 2 || r == WAIT_FAILED) break;
+        if (r == WAIT_OBJECT_0 && g_rd_pending) { read_done(); continue; }
+        if (r == WAIT_OBJECT_0 + 1) {
+            ResetEvent(g_pipe_ev);
+            if (g_pipe_connect_pending) {
+                g_pipe_connect_pending = 0;
+                DWORD got = 0;
+                if (GetOverlappedResult(g_pipe_srv, &g_pipe_ov, &got, FALSE) || GetLastError() == ERROR_PIPE_CONNECTED) {
+                    g_pipe = g_pipe_srv;
+                    if (client_ok()) { say("pipe client accepted"); g_pipe_hello = 0; pipe_read_start(); }
+                    else pipe_server_restart();
+                } else pipe_server_restart();
+            } else if (g_pipe_pending) pipe_read_done();
+            continue;
+        }
+        if (r == WAIT_OBJECT_0 + 3) {
+            if (g_port == INVALID_HANDLE_VALUE) port_open();
+            WCHAR usr[300] = L"", logon[64] = L"";
+            DWORD sess = 0xFFFFFFFF;
+            if (session_user(usr, 300, &sess, logon, 64)) {
+                /* rebuild the pipe when the session id OR the logon SID
+                 * changed - WTS can reuse the numeric id across
+                 * logoff/logon, and the old logon SID must not keep access */
+                if (identity_differs(sess, logon, g_sess_cur, g_logon_cur)) {
+                    g_sess_cur = sess;
+                    wcscpy_s(g_logon_cur, 64, logon);
+                    say("active console session %lu (%ls, logon %ls)", sess, usr, logon);
+                    pipe_server_restart();   /* new logon SID in the DACL; the stale client is disconnected and fails client_ok */
+                }
+            } else if (g_sess_cur != 0xFFFFFFFF || g_logon_cur[0]) {
+                /* WTS lookup failed / no console session (locked-away or
+                 * disconnected console): fail closed - service-only DACL,
+                 * any connected client is dropped; clock/power keep working */
+                g_sess_cur = 0xFFFFFFFF;
+                g_logon_cur[0] = 0;
+                say("no usable console session (WTS failed): pipe restricted to the service, client dropped");
+                pipe_server_restart();
+            }
+            continue;
+        }
+    }
+    say("service loop ending");
+    port_close();
+    if (g_pipe != INVALID_HANDLE_VALUE) { DisconnectNamedPipe(g_pipe); CloseHandle(g_pipe); g_pipe = INVALID_HANDLE_VALUE; }
+    if (g_pipe_srv != INVALID_HANDLE_VALUE) { CloseHandle(g_pipe_srv); g_pipe_srv = INVALID_HANDLE_VALUE; }
+    return 0;
+}
+static void WINAPI svc_main(DWORD argc, LPWSTR *argv)
+{
+    (void)argc; (void)argv;
+    g_svc_h = RegisterServiceCtrlHandlerW(SVC_NAME, svc_ctrl);
+    if (!g_svc_h) return;
+    memset(&g_svc_st, 0, sizeof g_svc_st);
+    g_svc_st.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
+    g_svc_st.dwControlsAccepted = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN;
+    svc_set(SERVICE_RUNNING, 0);
+    svc_loop();
+    svc_set(SERVICE_STOPPED, 0);
+}
+
+/* ---- Windows selftest: the pipe/relay policy (no port, no SCM; Wine ok) */
+static int selftest(void)
+{
+    int fails = 0;
+#define CK(c, m) do { if (!(c)) { printf("FAIL: %s\n", m); fails++; } } while (0)
+    CK(pipe_frame_allowed(AGP_HELLO) && pipe_frame_allowed(AGP_CLIP_TEXT) &&
+       pipe_frame_allowed(AGP_FILE_START) && pipe_frame_allowed(AGP_FILE_DATA) &&
+       pipe_frame_allowed(AGP_FILE_END) && pipe_frame_allowed(AGP_FILE_DONE) &&
+       pipe_frame_allowed(AGP_FILE_CANCEL), "clip/file frames allowed over the pipe");
+    CK(!pipe_frame_allowed(AGP_INFO_REQ) && !pipe_frame_allowed(AGP_POWER) &&
+       !pipe_frame_allowed(AGP_TIME_SET) && !pipe_frame_allowed(AGP_REPLY) &&
+       !pipe_frame_allowed(AGP_INFO) && !pipe_frame_allowed(99), "privileged/unknown frames refused over the pipe");
+    WCHAR sddl[700] = L"";
+    CK(build_pipe_sddl(sddl, 700), "pipe SDDL builds");
+    CK(wcsstr(sddl, L"(A;;GA;;;") != NULL && !wcsstr(sddl, L"IU"), "pipe SDDL: service(+user) ACEs only, no interactive users");
+    /* task #11 follow-up: fail closed on logon-SID lookup, logon-SID-only DACL */
+    CK(!wcsstr(sddl, L"S-1-5-5-"), "no console session here (Wine): no logon SID in the DACL (fail closed)");
+    {
+        /* count ACEs: exactly one (service only) without a session */
+        int aces = 0; const WCHAR *p = sddl;
+        while ((p = wcsstr(p, L"(A;;GA;;;"))) { aces++; p += 9; }
+        CK(aces == 1, "fail-closed DACL has exactly the service ACE");
+    }
+    {
+        WCHAR o[700] = L"";
+        CK(pipe_sddl_from(o, 700, L"S-1-5-80-123", L"S-1-5-5-0-999") &&
+           wcsstr(o, L"S-1-5-80-123") && wcsstr(o, L"S-1-5-5-0-999"), "DACL with a logon SID: service + logon ACEs");
+        CK(pipe_sddl_from(o, 700, L"S-1-5-80-123", L"") && !wcsstr(o, L"S-1-5-5-"),
+           "empty logon SID: service-only DACL (no account-SID fallback)");
+        CK(pipe_sddl_from(o, 700, L"S-1-5-80-123", NULL) && !wcsstr(o, L"S-1-5-5-"),
+           "NULL logon SID: service-only DACL");
+        CK(!pipe_sddl_from(o, 700, L"", L"S-1-5-5-0-999"), "empty service SID refused");
+        /* the account SID must never appear as an ACE: S-1-5-21-... style */
+        CK(pipe_sddl_from(o, 700, L"S-1-5-80-123", L"S-1-5-5-0-999") && !wcsstr(o, L"S-1-5-21-"),
+           "account SID never in the pipe DACL");
+    }
+    {
+        LUID z = { 0, 0 }, v = { 999, 0 };
+        WCHAR ls[64] = L"";
+        CK(!logon_sid_of(NULL, ls, 64), "WTSLogonId failure (NULL LUID) refused");
+        CK(!logon_sid_of(&z, ls, 64), "all-zero LUID refused");
+        CK(logon_sid_of(&v, ls, 64) && !wcscmp(ls, L"S-1-5-5-0-999"), "valid LUID formats S-1-5-5-<luid>");
+    }
+    {
+        /* same numeric session id, new logon SID (WTS reuse) must rebuild */
+        CK(identity_differs(2, L"S-1-5-5-0-111", 2, L"S-1-5-5-0-222"), "same session id, changed logon SID: rebuild");
+        CK(!identity_differs(2, L"S-1-5-5-0-111", 2, L"S-1-5-5-0-111"), "same session id and logon SID: no rebuild");
+        CK(identity_differs(2, L"S-1-5-5-0-111", 3, L"S-1-5-5-0-111"), "changed session id: rebuild");
+        CK(identity_differs(0xFFFFFFFF, L"", 2, L"S-1-5-5-0-111"), "session gone (fail closed): rebuild");
+        CK(!identity_differs(0xFFFFFFFF, L"", 0xFFFFFFFF, L""), "still no session: no rebuild");
+    }
+    g_relay[0] = 0; g_relay_drops = 0;
+    CK(relay_note(0, RELAY_BYTES), "relay at the cap allowed");
+    CK(!relay_note(0, 1) && g_relay_drops == 1, "relay over the cap refused and counted");
+    relay_done(0, RELAY_BYTES);
+    CK(relay_note(0, 1024), "relay after release allowed");
+    CK(client_image_ok(L"C:\\Program Files\\vslop-tools\\agent\\vslop-agent.exe"), "Program Files image accepted");
+    CK(client_image_ok(L"D:\\agent\\vslop-agent.exe"), "tools-disc image accepted");
+    CK(!client_image_ok(L"C:\\Users\\x\\Downloads\\vslop-agent.exe"), "Downloads image refused");
+    CK(!client_image_ok(L"C:\\Windows\\System32\\evil.exe"), "System32 image refused");
+#undef CK
+    if (fails) { printf("FAIL: agent service selftest: %d\n", fails); return 1; }
+    printf("PASS: agent service selftest (pipe allow-list, SDDL, fail-closed logon SID, relay caps, client image paths)\n");
+    return 0;
+}
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 {
     (void)prev; (void)cmd; (void)show;
@@ -817,6 +1484,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     WCHAR **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!argv) return 1;
     if (argc >= 2 && !wcscmp(argv[1], L"send")) return send_mode(argc, argv);
+    if (argc >= 2 && !wcscmp(argv[1], L"--selftest")) return selftest();
+    if (argc >= 2 && !wcscmp(argv[1], L"--service")) {
+        /* the SCM entry point; without an SCM (tests, Wine) run the loop */
+        SERVICE_TABLE_ENTRYW t[] = { { (LPWSTR)SVC_NAME, svc_main }, { NULL, NULL } };
+        if (StartServiceCtrlDispatcherW(t)) return 0;
+        if (GetLastError() == ERROR_FAILED_SERVICE_CONTROLLER_CONNECT) return svc_loop();
+        return 1;
+    }
     WCHAR *dl = NULL;
     if (SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_Downloads, 0, NULL, &dl))) {
         swprintf(g_dir, MAX_PATH, L"%ls\\vslop", dl);
@@ -828,6 +1503,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
         else if (!wcscmp(argv[i], L"--no-open")) ag.no_open = 1;
         else if (!wcscmp(argv[i], L"--no-power")) ag.no_power = 1;
         else if (!wcscmp(argv[i], L"--no-time")) ag.no_time = 1;
+        else if (!wcscmp(argv[i], L"--standalone")) g_mode = MODE_STANDALONE;
+        else if (!wcscmp(argv[i], L"--interactive")) g_mode = MODE_INTERACTIVE;
         else if (!wcscmp(argv[i], L"--dir") && i + 1 < argc) swprintf(g_dir, MAX_PATH, L"%ls", argv[++i]);
     }
     WCHAR *la = NULL;
@@ -855,16 +1532,25 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     ChangeWindowMessageFilterEx(g_wnd, WM_COPYDATA, MSGFLT_ALLOW, NULL);   /* Send To from a non-elevated Explorer */
     AddClipboardFormatListener(g_wnd);
     say("started; files from the host go to %ls", g_dir);
-    port_open();
+    if (g_mode != MODE_STANDALONE && svc_running()) pipe_connect();
+    else port_open();
     SetTimer(g_wnd, TIMER_PORT, 5000, NULL);
 
     for (;;) {
         int busy = ag.connected && ag.hello && (ag.qn || (ag.out.active && !ag.out.ended));
-        DWORD r = MsgWaitForMultipleObjects(g_rd_pending ? 1 : 0, &g_rd_ev, FALSE, busy ? 0 : INFINITE, QS_ALLINPUT);
-        if (r == WAIT_OBJECT_0 && g_rd_pending) { read_done(); continue; }
+        HANDLE hs[2];
+        int nh = 0;
+        if (g_rd_pending) hs[nh++] = g_rd_ev;
+        if (g_pipe_pending) hs[nh++] = g_pipe_ev;
+        DWORD r = MsgWaitForMultipleObjects(nh, hs, FALSE, busy ? 0 : INFINITE, QS_ALLINPUT);
+        if (r != WAIT_FAILED && r - WAIT_OBJECT_0 < (DWORD)nh) {
+            HANDLE h = hs[r - WAIT_OBJECT_0];
+            if (h == g_rd_ev && g_rd_pending) { read_done(); continue; }
+            if (h == g_pipe_ev && g_pipe_pending) { pipe_read_done(); continue; }
+        }
         MSG msg;
         while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
-            if (msg.message == WM_QUIT) { port_close(); return 0; }
+            if (msg.message == WM_QUIT) { port_close(); if (g_pipe != INVALID_HANDLE_VALUE) pipe_close(); return 0; }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

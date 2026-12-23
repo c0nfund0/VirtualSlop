@@ -111,8 +111,57 @@ function Sid-Bytes($sidText) {
     $s.GetBinaryForm($b, 0)
     return ,$b
 }
+# The device security descriptor setter (setupapi), used by the agent port
+# ACL transaction below and by -UninstallAgent's rollback.
+function Use-DevSec {
+    if ('VslopDevSec' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class VslopDevSec {
+    [StructLayout(LayoutKind.Sequential)]
+    struct DevInfo { public int cbSize; public Guid ClassGuid; public int DevInst; public IntPtr Reserved; }
+    [DllImport("setupapi.dll", SetLastError = true)]
+    static extern IntPtr SetupDiCreateDeviceInfoList(IntPtr guid, IntPtr hwnd);
+    [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool SetupDiOpenDeviceInfoW(IntPtr set, string id, IntPtr hwnd, int flags, ref DevInfo d);
+    [DllImport("setupapi.dll", SetLastError = true)]
+    static extern bool SetupDiSetDeviceRegistryPropertyW(IntPtr set, ref DevInfo d, int prop, byte[] buf, int len);
+    [DllImport("setupapi.dll")]
+    static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
+    // SPDRP_SECURITY_SDS (0x18): the device's security descriptor as SDDL; 0 or a Win32 error
+    public static int SetSddl(string id, string sddl) {
+        IntPtr set = SetupDiCreateDeviceInfoList(IntPtr.Zero, IntPtr.Zero);
+        if (set == new IntPtr(-1)) return Marshal.GetLastWin32Error();
+        try {
+            DevInfo d = new DevInfo(); d.cbSize = Marshal.SizeOf(d);
+            if (!SetupDiOpenDeviceInfoW(set, id, IntPtr.Zero, 0, ref d)) return Marshal.GetLastWin32Error();
+            byte[] b = System.Text.Encoding.Unicode.GetBytes(sddl + "\0");
+            if (!SetupDiSetDeviceRegistryPropertyW(set, ref d, 0x18, b, b.Length)) return Marshal.GetLastWin32Error();
+            return 0;
+        } finally { SetupDiDestroyDeviceInfoList(set); }
+    }
+    // the current SPDRP_SECURITY_SDS, or null when there is none
+    [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool SetupDiGetDeviceRegistryPropertyW(IntPtr set, ref DevInfo d, int prop, out int type, byte[] buf, int len, out int req);
+    public static string GetSddl(string id) {
+        IntPtr set = SetupDiCreateDeviceInfoList(IntPtr.Zero, IntPtr.Zero);
+        if (set == new IntPtr(-1)) return null;
+        try {
+            DevInfo d = new DevInfo(); d.cbSize = Marshal.SizeOf(d);
+            if (!SetupDiOpenDeviceInfoW(set, id, IntPtr.Zero, 0, ref d)) return null;
+            int type, req;
+            byte[] b = new byte[8192];
+            if (!SetupDiGetDeviceRegistryPropertyW(set, ref d, 0x18, out type, b, b.Length, out req)) return null;
+            return System.Text.Encoding.Unicode.GetString(b).TrimEnd('\0');
+        } finally { SetupDiDestroyDeviceInfoList(set); }
+    }
+}
+'@
+}
 $toolsKey = 'HKLM:\SOFTWARE\vslop-tools'
 $clockRight = 'SeSystemtimePrivilege'
+$svcName = 'vslop-agent-svc'
 
 if ($UninstallAgent) {
     # What the agent part of this script added: the program, its logon
@@ -133,6 +182,41 @@ if ($UninstallAgent) {
         else { Say "took back the right to set the clock from $sid" }
     }
     if (-not $failed) { Remove-ItemProperty -Path $toolsKey -Name 'ClockRightSids' -ErrorAction SilentlyContinue }
+    # The service (0.5): stop and delete it, take back the two rights from
+    # the service's own SID (only the ones recorded when granted)
+    $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue
+    if ($svc) {
+        Stop-Service $svcName -Force -ErrorAction SilentlyContinue
+        & sc.exe delete $svcName | Out-Null
+        Say "service $svcName removed"
+    }
+    $svcRights = @()
+    try { $svcRights = @((Get-ItemProperty -Path $toolsKey -Name 'SvcRights' -ErrorAction Stop).SvcRights) } catch { }
+    if ($svcRights.Count) { Use-Lsa }
+    foreach ($line in $svcRights) {
+        $parts = $line -split '\|', 2
+        if ($parts.Count -ne 2) { continue }
+        $sid, $right = $parts[0], $parts[1]
+        if ($sid -notmatch '^S-1-5-80-[0-9-]+$') { Say "skipped a recorded account that is not a service SID: $sid"; continue }
+        $r = [VslopLsa]::Remove((Sid-Bytes $sid), $right)
+        if ($r) { Say "could not take back $right from $sid (error $r)"; $failed++ }
+        else { Say "took back $right from the service account" }
+    }
+    if (-not $failed) { Remove-ItemProperty -Path $toolsKey -Name 'SvcRights' -ErrorAction SilentlyContinue }
+    # Roll the agent-port ACLs back to exactly what this installer recorded
+    # (standalone mode opens the port to interactive users again)
+    $aclSub = "$toolsKey\PortAcl"
+    if (Test-Path $aclSub) {
+        Use-DevSec
+        foreach ($v in (Get-ItemProperty -Path $aclSub).PSObject.Properties) {
+            if ($v.Name -like 'PS*') { continue }
+            $r = [VslopDevSec]::SetSddl($v.Name, [string]$v.Value)
+            if ($r) { Say "could not restore the port ACL of $($v.Name) (error $r)"; $failed++ }
+            else { Say "restored the port ACL of $($v.Name)" }
+        }
+        Remove-Item -Path $aclSub -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-ItemProperty -Path $toolsKey -Name 'PortAclBy' -ErrorAction SilentlyContinue
+    }
     Say 'guest agent removed (the Send to entry goes with each user''s SendTo folder: delete "VirtualSlop host" there)'
     if ($failed) { exit 1 }
     exit 0
@@ -295,8 +379,52 @@ if (-not $NoAgent) {
         Start-Sleep -Milliseconds 500
         Copy-Item -Force $src $exe
         (Get-Item $exe).Attributes = 'Normal'
-        Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'vslop-agent' -Value "`"$exe`""
+        Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'vslop-agent' -Value "`"$exe`" --interactive"
         Say 'guest agent installed (starts at every logon)'
+
+        # The service (0.5, one binary with --service): created LAST, so a
+        # failed service install leaves the Run-entry agent working
+        # standalone. It runs under its own virtual account and gets exactly
+        # the two rights it needs - granted to that SID only, never to a
+        # shared account or group - recorded for -UninstallAgent.
+        $svcSid = $null
+        try { $svcSid = (New-Object Security.Principal.NTAccount("NT SERVICE\$svcName")).Translate([Security.Principal.SecurityIdentifier]).Value } catch { }
+        $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue
+        if (-not $svc) {
+            Say "creating the $svcName service (delayed autostart, own virtual account)"
+            & sc.exe create $svcName binPath= "`"$exe`" --service" start= delayed-auto obj= "NT SERVICE\$svcName" DisplayName= 'vslop guest agent service' | Out-Host
+            if ($LASTEXITCODE -ne 0) { Say "could not create the service ($LASTEXITCODE): the Run-entry agent keeps working standalone" }
+        }
+        $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue
+        if ($svc) {
+            & sc.exe config $svcName start= delayed-auto | Out-Null
+            if ($svcSid) {
+                Use-Lsa
+                foreach ($right in @('SeShutdownPrivilege', $clockRight)) {
+                    $has = [VslopLsa]::Has((Sid-Bytes $svcSid), $right)
+                    if ($has -lt 0) { Say "could not read the rights of the service account (error $(-$has))"; $failed++ }
+                    elseif ($has -eq 1) { Say "the service account may already $right (left as it is)" }
+                    else {
+                        $r = [VslopLsa]::Add((Sid-Bytes $svcSid), $right)
+                        if ($r) { Say "could not grant $right to the service account (error $r)"; $failed++ }
+                        else {
+                            if (-not (Test-Path $toolsKey)) { New-Item -Path $toolsKey -Force | Out-Null }
+                            $old = @()
+                            try { $old = @((Get-ItemProperty -Path $toolsKey -Name 'SvcRights' -ErrorAction Stop).SvcRights) } catch { }
+                            New-ItemProperty -Path $toolsKey -Name 'SvcRights' -PropertyType MultiString -Value (@($old + "$svcSid|$right") | Select-Object -Unique) -Force | Out-Null
+                            Say "granted the service account $right (recorded; -UninstallAgent takes it back)"
+                        }
+                    }
+                }
+            }
+            Start-Service $svcName -ErrorAction SilentlyContinue
+            $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue
+            if ($svc -and $svc.Status -eq 'Running') {
+                Say "$svcName running: it owns the agent port; clock sync and shutdown now work with no user logged on"
+            } else {
+                Say "the service did not start now; it starts at the next boot (delayed autostart) - until then the Run-entry agent works standalone"
+            }
+        }
 
         # The agent port: vslop's virtio-serial device (1AF4:1043), there only
         # when vslop runs with -agent (or -guest-tools)
@@ -327,46 +455,53 @@ if (-not $NoAgent) {
         # script runs again.
         $ports = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like '*\VIOSERIALPORT\*' })
         if ($ports) {
-            if (-not ('VslopDevSec' -as [type])) {
-                Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class VslopDevSec {
-    [StructLayout(LayoutKind.Sequential)]
-    struct DevInfo { public int cbSize; public Guid ClassGuid; public int DevInst; public IntPtr Reserved; }
-    [DllImport("setupapi.dll", SetLastError = true)]
-    static extern IntPtr SetupDiCreateDeviceInfoList(IntPtr guid, IntPtr hwnd);
-    [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-    static extern bool SetupDiOpenDeviceInfoW(IntPtr set, string id, IntPtr hwnd, int flags, ref DevInfo d);
-    [DllImport("setupapi.dll", SetLastError = true)]
-    static extern bool SetupDiSetDeviceRegistryPropertyW(IntPtr set, ref DevInfo d, int prop, byte[] buf, int len);
-    [DllImport("setupapi.dll")]
-    static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
-    // SPDRP_SECURITY_SDS (0x18): the device's security descriptor as SDDL; 0 or a Win32 error
-    public static int SetSddl(string id, string sddl) {
-        IntPtr set = SetupDiCreateDeviceInfoList(IntPtr.Zero, IntPtr.Zero);
-        if (set == new IntPtr(-1)) return Marshal.GetLastWin32Error();
-        try {
-            DevInfo d = new DevInfo(); d.cbSize = Marshal.SizeOf(d);
-            if (!SetupDiOpenDeviceInfoW(set, id, IntPtr.Zero, 0, ref d)) return Marshal.GetLastWin32Error();
-            byte[] b = System.Text.Encoding.Unicode.GetBytes(sddl + "\0");
-            if (!SetupDiSetDeviceRegistryPropertyW(set, ref d, 0x18, b, b.Length)) return Marshal.GetLastWin32Error();
-            return 0;
-        } finally { SetupDiDestroyDeviceInfoList(set); }
-    }
-}
-'@
-            }
-            $sddl = 'D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GWGR;;;IU)'   # as Windows stores it (GRGW comes back GWGR)
+            Use-DevSec
+            # With the service running it owns the port: grant the service's
+            # own SID instead of the interactive-users group, and record the
+            # previous SDDL first (marker-owned transaction: one owner, the
+            # recorded SDDL is restored on -UninstallAgent's rollback).
+            # Without the service the legacy grant stays (standalone mode).
+            $svcRunning = ($svc -and $svc.Status -eq 'Running' -and $svcSid)
+            $sddl = if ($svcRunning) { "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;$svcSid)" }
+                    else { 'D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GWGR;;;IU)' }   # as Windows stores it (GRGW comes back GWGR)
+            # SDDL compare with Windows' normalisation (GRGW is stored GWGR)
+            function Norm-Sddl($s) { return ($s -replace 'GWGR', 'GRGW').ToUpperInvariant() }
             foreach ($p in $ports) {
-                $had = $null
-                try { $had = (Get-PnpDeviceProperty -InstanceId $p.InstanceId -KeyName 'DEVPKEY_Device_SecuritySDS' -ErrorAction Stop).Data } catch { }
-                if ($had -eq $sddl) { continue }
+                # read the current ACL via setupapi (authoritative); if it cannot
+                # be read, fail closed: leave this port exactly as it is
+                $had = [VslopDevSec]::GetSddl($p.InstanceId)
+                if ($null -eq $had) {
+                    if ($svcRunning) { Say "cannot read the current port ACL of $($p.InstanceId): leaving it unchanged (standalone mode for this port)"; $script:failed++ }
+                    continue
+                }
+                if ((Norm-Sddl $had) -eq (Norm-Sddl $sddl)) { continue }
+                if ($svcRunning) {
+                    # marker-owned transaction: record the previous SDDL verbatim
+                    # BEFORE changing it; a crash mid-way resumes from the record
+                    $aclSub = "$toolsKey\PortAcl"
+                    if (-not (Test-Path $aclSub)) {
+                        New-Item -Path $aclSub -Force | Out-Null
+                        if (-not (Test-Path $toolsKey)) { New-Item -Path $toolsKey -Force | Out-Null }
+                        New-ItemProperty -Path $toolsKey -Name 'PortAclBy' -Value '0.5-service' -Force | Out-Null
+                    }
+                    if (-not (Get-ItemProperty -Path $aclSub -Name $p.InstanceId -ErrorAction SilentlyContinue)) {
+                        New-ItemProperty -Path $aclSub -Name $p.InstanceId -Value $had -Force | Out-Null
+                    }
+                }
                 $r = [VslopDevSec]::SetSddl($p.InstanceId, $sddl)
-                if ($r) { Say "could not open the agent port to the desktop user (error $r)"; $script:failed++ }
-                elseif ($p.Present) { $script:portRestart = $true }
+                if ($r) { Say "could not set the agent port ACL of $($p.InstanceId) (error $r)"; $script:failed++; continue }
+                # verify the read-back; on mismatch restore the recorded SDDL and fail closed
+                $back = [VslopDevSec]::GetSddl($p.InstanceId)
+                if ($null -eq $back -or (Norm-Sddl $back) -ne (Norm-Sddl $sddl)) {
+                    Say "the new port ACL of $($p.InstanceId) did not verify: restoring the previous one"
+                    [VslopDevSec]::SetSddl($p.InstanceId, $had) | Out-Null
+                    $script:failed++
+                    continue
+                }
+                if ($p.Present) { $script:portRestart = $true }
             }
-            Say 'agent port opened to the desktop user'
+            if ($svcRunning) { Say 'agent port given to the vslop-agent-svc service account (previous SDDL recorded per device for rollback; verified read-back)' }
+            else { Say 'agent port opened to the desktop user (standalone mode; no service running)' }
         }
 
         # The right to set the clock, for that one account (see the top)
@@ -402,7 +537,7 @@ public static class VslopDevSec {
         if ($user) {
             try {
                 $task = 'vslop-agent-start'
-                $act = New-ScheduledTaskAction -Execute $exe
+                $act = New-ScheduledTaskAction -Execute $exe -Argument '--interactive'
                 $pri = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
                 Register-ScheduledTask -TaskName $task -Action $act -Principal $pri -Force | Out-Null
                 Start-ScheduledTask -TaskName $task
