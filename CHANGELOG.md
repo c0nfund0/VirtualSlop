@@ -20,13 +20,17 @@ moves those lines under a new version heading (docs/RELEASING.md).
   holding a disk image goes away, the guest's reads and writes to it are
   held and the machine pauses ("the drive holding X is not answering").
   Plug the drive back in and vslop opens the image again by its path and
-  the machine goes on by itself; the guest sees no error. A different file
-  found at that path is not used. vslop.exe, vslop-manager.exe and
-  vslop-agent.exe are marked "run from swap", so Windows keeps them running
-  when the drive they were started from is pulled.
-- A paused VM's window is shaded dark with a large pause mark and "Press
-  HOST+P to resume" (or, when a disk's drive is gone, "Plug the drive back
-  in"), so a pause is not mistaken for a hang.
+  the machine goes on by itself; the guest sees no error. It waits until
+  the image reads again (a BitLocker drive is back before it is unlocked),
+  and a different file found at that path is not used. vslop.exe and
+  vslop-manager.exe keep their whole program in memory, so they run on
+  when the drive they were started from is pulled (USB disks included,
+  not only drives Windows calls removable), and a crash of either now
+  leaves a line in `%LOCALAPPDATA%\vslop\crash.log`.
+- A paused VM's window is shaded dark with a large pause mark and "Click
+  the mark or press HOST+P to resume" (or, when a disk's drive is gone,
+  "Plug the drive back in"), so a pause is not mistaken for a hang; a
+  click on the mark resumes.
 - More host keys: `-host-key win` (the Windows key: the window takes it
   before Windows does while it has the focus, so Win+P is vslop's) and
   `-host-key ralt+rshift` (AltGr and Right Shift held together; each alone

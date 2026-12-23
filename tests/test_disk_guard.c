@@ -48,6 +48,7 @@ static int pw_all_fail;        /* every write fails ("the drive is full") */
  * opens until it is plugged in again. */
 static int drive_pulled;
 static int dead_fd = -1;
+static int drive_locked;      /* back, but nothing reads yet (BitLocker not unlocked) */
 int host_open(HostFile *f, const char *path, int rw, int *ro)
 {
     *ro = 0;
@@ -61,7 +62,7 @@ int host_open(HostFile *f, const char *path, int rw, int *ro)
 uint64_t host_size(HostFile f) { struct stat st; return fstat(f, &st) ? 0 : (uint64_t)st.st_size; }
 int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n)
 {
-    if (f == dead_fd) { stub_ioerr = HOST_IO_GONE; return 0; }
+    if (f == dead_fd || drive_locked) { stub_ioerr = HOST_IO_GONE; return 0; }
     return pread(f, buf, n, (off_t)off) == (ssize_t)n;
 }
 int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n)
@@ -891,6 +892,20 @@ static void test_pulled(void)
         CHECK(!disk_hold && write_done() && file_has(lba, cnt, 30 + how), "%s %s: back: the held write went through", name, kind);
         parked();
     }
+    /* back but locked (BitLocker): it opens, nothing reads - wait, say so */
+    dead_fd = hd.h; drive_pulled = 1;
+    guest_read(1, 300, 8);
+    CHECK(write_held() && disk_hold == DG_GONE, "%s: pulled (locked drive)", name);
+    drive_pulled = 0; drive_locked = 1;
+    later(6); disk_guard_park();
+    CHECK(disk_hold == DG_GONE && write_held(), "%s: back but locked: still held", name);
+    CHECK(disk_guard_msg(m, sizeof m) && strstr(m, "cannot be read yet") && strstr(m, "waiting"), "%s: says it waits: %s", name, m);
+    later(6); disk_guard_park();
+    CHECK(disk_hold == DG_GONE, "%s: still locked: still held", name);
+    drive_locked = 0;   /* unlocked */
+    later(6); disk_guard_park();
+    CHECK(!disk_hold && write_done() && ram_has(300, 8, 30), "%s: unlocked: the read completed with the data", name);
+    parked();
     /* another file at the path when the drive comes back: not used */
     char orig[600], other[600];
     snprintf(orig, sizeof orig, "%s.orig", g_img);

@@ -50,6 +50,7 @@ void plat_unlock(void) { LeaveCriticalSection(&g_lock); }
 #include "core/cpu_hyperv.h"   /* -hyperv */
 #include "disk/disk_snap.h"     /* -snapshot, host_dsnap */
 #include "host/host_record.h"  /* screenshots, recording */
+#include "host/win_resident.h"   /* the program stays in memory; crash.log */
 #include "net/net_pcap.h"        /* capture= */
 #include "net/net_dnsctl.h"      /* dns-hosts= */
 #include "net/net_inet.h"        /* -net internal= */
@@ -3986,6 +3987,8 @@ static int win_random(void *p, size_t n) { return host_random(p, n); }
 
 int main(int argc, char **argv)
 {
+    win_keep_resident();   /* runs on when the drive with vslop.exe goes away (win_resident.h) */
+    win_crash_note_init("vslop");
     disk_snap_owner = win_disk_snap_owner;
     /* before anything else: neither starts a VM, so neither reaches the sandbox */
     if (argc == 1 && vlw_own_console()) return vlw_open_manager();   /* double-clicked: the manager */

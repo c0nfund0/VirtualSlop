@@ -108,12 +108,18 @@ int disk_reopen(Disk *d, char *why, size_t n)
     HostFile h;
     int ro = 0;
     if (!d->path || !host_open(&h, d->path, !d->ro, &ro)) return 0;
+    if (!disk_file_readable(h) || (ro && !d->ro)) {   /* back but not ready (disk_vdi.c) */
+        host_close(h);
+        snprintf(why, n, "%s is there again but %s yet (a locked drive? unlock it): waiting", d->path,
+                 ro && !d->ro ? "opens only read-only" : "cannot be read");
+        return 0;
+    }
     uint64_t id[2];
-    int same = (!ro || d->ro) && host_size(h) == d->fsize &&
+    int same = host_size(h) == d->fsize &&
                (!d->fid_ok || (host_file_id(h, id) && id[0] == d->fid[0] && id[1] == d->fid[1]));
     if (!same) {
         host_close(h);
-        snprintf(why, n, "%s is there again but is not the same file (or opens only read-only): not used", d->path);
+        snprintf(why, n, "%s is there again but is not the same file: not used (put the right one back)", d->path);
         return -1;
     }
     host_close(d->h);

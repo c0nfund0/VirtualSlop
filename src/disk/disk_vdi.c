@@ -1145,6 +1145,18 @@ void vdi_note_ids(Vdi *top)
     for (Vdi *v = top; v; v = v->parent)
         if (v->has_h) { v->fid_ok = host_file_id(v->h, v->fid); v->fsize = host_size(v->h); }
 }
+/* A file found again after its drive went away: can it be read, at both
+ * ends? A drive that is back but not ready (BitLocker still locked, still
+ * mounting) opens or answers late; until then vslop waits (0), and only a
+ * file that reads well is compared with the one that went away. */
+int disk_file_readable(HostFile h)
+{
+    uint8_t b[512];
+    uint64_t sz = host_size(h);
+    int ok = sz >= 512 && host_pread(h, 0, b, 512) && host_pread(h, sz - 512, b, 512);
+    host_io_error();
+    return ok;
+}
 int vdi_reopen(Vdi *v, char *why, size_t n)
 {
     uint8_t b;
@@ -1154,8 +1166,14 @@ int vdi_reopen(Vdi *v, char *why, size_t n)
     HostFile h;
     int ro = 0;
     if (!v->path || !host_open(&h, v->path, !v->ro, &ro)) return 0;
+    if (!disk_file_readable(h) || (ro && !v->ro)) {
+        host_close(h);
+        snprintf(why, n, "%s is there again but %s yet (a locked drive? unlock it): waiting", v->path,
+                 ro && !v->ro ? "opens only read-only" : "cannot be read");
+        return 0;
+    }
     uint64_t id[2];
-    int same = !ro || v->ro;
+    int same = 1;
     if (same && v->fid_ok) same = host_file_id(h, id) && id[0] == v->fid[0] && id[1] == v->fid[1];
     if (same && v->raw) same = host_size(h) == v->fsize;
     if (same && !v->raw) {   /* a VDI: the same image, by its UUID */
@@ -1165,7 +1183,7 @@ int vdi_reopen(Vdi *v, char *why, size_t n)
     }
     if (!same) {
         host_close(h);
-        snprintf(why, n, "%s is there again but is not the same image (or opens only read-only): not used", v->path);
+        snprintf(why, n, "%s is there again but is not the same image: not used (put the right one back)", v->path);
         return -1;
     }
     host_close(v->h);

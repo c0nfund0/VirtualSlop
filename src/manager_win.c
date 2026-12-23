@@ -50,6 +50,7 @@
 #include "manager_import.h"   /* manager_core.h, and Import command line */
 #include "usbipd_win.h"        /* usbipd state: host USB devices (manager_usb.h) */
 #include "host/win_acl.h"   /* owner-only VM folders (review S9, D24) */
+#include "host/win_resident.h"   /* the program stays in memory; crash.log */
 #include "manager_res.h"
 #include "version.h"
 #include "disk/linked_clones.h"   /* a VM's linked clones: Delete... refused while they exist */
@@ -6291,6 +6292,8 @@ static int selftest(const wchar_t *libarg)
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show)
 {
     (void)prev; (void)cmdline;
+    win_keep_resident();   /* runs on when the drive with it goes away (win_resident.h) */
+    win_crash_note_init("vslop-manager");
     g_inst = inst;
     INITCOMMONCONTROLSEX icc = { sizeof icc, ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES | ICC_WIN95_CLASSES };
     InitCommonControlsEx(&icc);

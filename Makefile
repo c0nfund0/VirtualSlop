@@ -324,6 +324,7 @@ test: all
 	./tests/test_attach.sh
 	./tests/test_close.sh
 	./tests/test_vmwin.sh
+	./tests/test_win_resident.sh
 	./tests/test_version.sh
 	./tests/test_guest_tools.sh
 	./tests/test_tpm.sh

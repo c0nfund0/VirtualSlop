@@ -174,7 +174,7 @@ static int dg_reopen_all(void)
         int r = disk_reopen(dg_gone[0], why, sizeof why);
         if (r <= 0) {
             uint64_t now = host_ns();
-            if (r < 0 && strcmp(why, dg_msg)) {   /* a different file there: say so, stay held */
+            if (why[0] && strcmp(why, dg_msg)) {   /* back but not ready, or a different file: say so, stay held */
                 snprintf(dg_msg, sizeof dg_msg, "%s", why);
                 disk_hold_gen++;
                 fprintf(stderr, "vslop: PAUSED: %s\n", dg_msg);

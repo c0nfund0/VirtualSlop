@@ -145,6 +145,7 @@ typedef struct Vdi {
 } Vdi;
 /* disk_reopen()'s part for one image of a chain: see bios_disk.h. */
 void vdi_note_ids(Vdi *top);
+int disk_file_readable(HostFile h);
 int vdi_reopen(Vdi *v, char *why, size_t n);
 extern const char *vdi_snapshot;
 extern int vdi_snapshot_used;
